@@ -1611,10 +1611,7 @@ void Vdp2::_renderNBG(const LayerConfig& layer, int ccMode)
 			if(layer.bitmap)
 				color = this->_fetchPixelCell(layer, layer.charBase, x, yy, layer.paladdr, layer.cellw);
 			else
-			{
-				TileInfo tile = this->_pixelTile(layer, x, yy, layer.planetbl);
-				color = this->_fetchPixelCell(layer, tile.charaddr, x, yy, tile.paladdr, layer.cellw);
-			}
+				color = this->_pixelTile(layer, x, yy, layer.planetbl);   // vdp2.js:1577
 			if(color[0] < 0) continue;
 
 			// Color calculation window: where the window test passes the pixel is
@@ -1758,10 +1755,7 @@ void Vdp2::_renderRBG(const LayerConfig& layer, int ccMode)
 				color = this->_fetchPixelCell(layer, layer.charBase, x, y, layer.paladdr, layer.cellw);
 			}
 			else
-			{
-				TileInfo info = this->_pixelTile(layer, x, y, *tbl);
-				color = this->_fetchPixelCell(layer, info.charaddr, info.flipX ? 7 - (x & 7) : (x & 7), info.flipY ? 7 - (y & 7) : (y & 7), info.paladdr, 8);
-			}
+				color = this->_pixelTile(layer, x, y, *tbl);   // vdp2.js:1707
 			if(color == std::array<int, 3>{-1, -1, -1}) continue;
 
 			bool makeCC = ccFixedValid ? ccFixed : (this->_testBothWindows(winCC, i, j) != 0);
@@ -1874,7 +1868,7 @@ void Vdp2::_readCoef(LayerConfig::RotationParams& rot, int idx)
 // B's table for rotated backgrounds with RPMD 2/3.
 // Returns [r,g,b] or null (transparent).
 // ---------------------------------------------------------------------------
-Vdp2::TileInfo Vdp2::_pixelTile(const LayerConfig& layer, int x, int y, const std::vector<uint32_t>& planetbl)
+std::array<int, 3> Vdp2::_pixelTile(const LayerConfig& layer, int x, int y, const std::vector<uint32_t>& planetbl)
 {
 	const std::vector<uint32_t>& tbl = planetbl.empty() ? layer.planetbl : planetbl;
 
@@ -1969,12 +1963,9 @@ Vdp2::TileInfo Vdp2::_pixelTile(const LayerConfig& layer, int x, int y, const st
 		}
 	}
 
-	TileInfo info;
-	info.charaddr = static_cast<uint32_t>(charaddr);
-	info.paladdr = static_cast<uint32_t>(paladdr);
-	info.flipX = (flip & 1) ? 1 : 0;
-	info.flipY = (flip & 2) ? 1 : 0;
-	return info;
+	// vdp2.js:1915. It used to return only the addresses and the flip, and its callers redid the
+	// pixel as 8x8 (x & 7): 16x16 cells read the wrong sub-cell (#64)
+	return this->_fetchPixelCell(layer, static_cast<uint32_t>(charaddr), px, py, static_cast<uint32_t>(paladdr), 8);
 }
 // ==== chunk vdp2_07 ====
 std::array<int, 3> Vdp2::_fetchPixelCell(const LayerConfig& layer, uint32_t charaddr, int x, int y, uint32_t paladdr, int cellw)

@@ -284,13 +284,8 @@ public:
     RotationLine _lineRotation(const LayerConfig::RotationParams& p, int j);
     void _coefOfPixel(LayerConfig::RotationParams& p, int i, int j); // sets p.msb, as the JS
     void _readCoef(LayerConfig::RotationParams& rot, int idx);
-    struct TileInfo {
-        uint32_t charaddr;
-        uint32_t paladdr;
-        int flipX;
-        int flipY;
-    };
-    TileInfo _pixelTile(const LayerConfig& layer, int x, int y, const std::vector<uint32_t>& planetbl);
+    // the pixel's colour, as the JS: the pixel inside the cell is worked out here, 16x16 sub-cells included (#64)
+    std::array<int, 3> _pixelTile(const LayerConfig& layer, int x, int y, const std::vector<uint32_t>& planetbl);
     std::array<int, 3> _fetchPixelCell(const LayerConfig& layer, uint32_t charaddr, int x, int y, uint32_t paladdr, int cellw);
     
     // --- Debug ---
