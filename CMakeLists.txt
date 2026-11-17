@@ -63,3 +63,11 @@ target_link_libraries(test_m68k_differential PRIVATE saturn_core)
 if(EXISTS ${CMAKE_CURRENT_BINARY_DIR}/m68k-differential.txt)
 	add_test(NAME m68k_differential COMMAND test_m68k_differential ${CMAKE_CURRENT_BINARY_DIR}/m68k-differential.txt)
 endif()
+
+# The SCSP DSP's float conversions against htmlsaturn's. The case file is generated (not in the
+# repo): node tests/scsp/export-dspfloat.mjs <htmlsaturn> build/scsp-dspfloat.txt
+add_executable(test_scsp_dspfloat tests/scsp/dspfloat.cpp)
+target_link_libraries(test_scsp_dspfloat PRIVATE saturn_core)
+if(EXISTS ${CMAKE_CURRENT_BINARY_DIR}/scsp-dspfloat.txt)
+	add_test(NAME scsp_dspfloat COMMAND test_scsp_dspfloat ${CMAKE_CURRENT_BINARY_DIR}/scsp-dspfloat.txt)
+endif()

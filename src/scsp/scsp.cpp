@@ -295,7 +295,9 @@ void _gainPan(int output[2], int sdl, int pan)
 // Converts a DSP float (16 bits) to the internal signed 24-bit integer.
 int dspFloatAInteger(int v)
 {
-	int signXor = ((static_cast<uint32_t>(v) & 0x8000) << 16) >> 1;
+	// the JS's << gives the signed 0x80000000 and its >> is arithmetic: 0xC0000000. Shifting the
+	// uint32_t itself was a logical shift, 0x40000000, and negative floats came out wrong (#65)
+	int signXor = static_cast<int32_t>(static_cast<uint32_t>(v & 0x8000) << 16) >> 1;
 	int exp = (v >> 11) & 0xF;
 	int r = v & 0x7FF;
 	if(exp < 12) r |= 0x800;         // implicit bit, except in the high exponents
