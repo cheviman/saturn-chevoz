@@ -579,6 +579,7 @@ int main(int argc, char** argv)
 					<< " wh=" << hexStr(fnv1a(bus.wramHigh.data(), bus.wramHigh.size()), 8)
 					<< " vr=" << hexStr(fnv1a(bus.vdp2Vram.data(), bus.vdp2Vram.size()), 8)
 					<< " sr=" << hexStr(fnv1a(bus.soundRam.data(), bus.soundRam.size()), 8)
+					<< " rt=" << bus.rtcMs // clock for frame-by-frame comparison (#66)
 					<< "\n";
 				if(argc > 5 && f == std::atoi(argv[5]))   // optional: write the four hashed blocks at that frame (trace.mjs does the same)
 				{

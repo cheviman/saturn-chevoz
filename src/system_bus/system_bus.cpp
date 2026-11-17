@@ -294,7 +294,7 @@ saturn::SystemBus::SystemBus() {
     //? and not in emulated time, so in turbo (or when fps dropped) it came loose from
     //? the cycles: for the console, time jumped.
     //ok, 16-07-2026
-    rtcMs = 0; //? PORT: JS uses Date.UTC(1996, 0, 1, 12, 0, 0). C++ needs a fixed epoch. Assuming 0 for now or specific calculation.
+    rtcMs = 820497600000; // JS value Date.UTC(1996, 0, 1, 12, 0, 0), 01/01/1996 12:00 UTC; was 0 (1970) (#66)
     rtcRemainderMs = 0.0;                            // fractional frame accumulator
 
     // --- SCSP (sound chip): registers + timers + interrupts ---

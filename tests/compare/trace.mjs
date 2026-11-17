@@ -1,7 +1,7 @@
 /**
  *    Name:         trace.mjs
  *    Description:  Per-frame state of htmlsaturn's headless (SH-2 PCs and cycles, hashes of WRAM, VDP2
- *                  VRAM and sound RAM): the JS side of the frame-by-frame comparison with saturn_headless --trace.
+ *                  VRAM and sound RAM, RTC clock): the JS side of the frame-by-frame comparison with saturn_headless --trace.
  *                  Usage: node trace.mjs <htmlsaturn dir> <game folder or .cue> <frames> <bios file>
  *    Version:      0.1.0
  *    Created:      17-11-2026
@@ -50,7 +50,7 @@ for(let f = 0; f < frames; f++)
 	const { bus, cpu, cpuSlave } = H;
 	console.log(
 		`f=${f} m=${hex8(cpu.pc)} mc=${cpu.cycles} s=${hex8(cpuSlave.pc)} sh=${bus.smpcSlaveOn ? 1 : 0} ` +
-		`wl=${fnv1a(bus.wramLow)} wh=${fnv1a(bus.wramHigh)} vr=${fnv1a(bus.vdp2Vram)} sr=${fnv1a(bus.soundRam)}`
+		`wl=${fnv1a(bus.wramLow)} wh=${fnv1a(bus.wramHigh)} vr=${fnv1a(bus.vdp2Vram)} sr=${fnv1a(bus.soundRam)} rt=${String(bus.rtcMs)}` // clock for frame-by-frame comparison (#66)
 	);
 	if(f === dumpFrame)
 		for(const [n, m] of [["wl", bus.wramLow], ["wh", bus.wramHigh], ["vr", bus.vdp2Vram], ["sr", bus.soundRam]])
