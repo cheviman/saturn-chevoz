@@ -84,7 +84,7 @@ public:
 
 	// ISO9660 parsing
 	void parsePvd();
-	DirRecord parseDirRecord(const uint8_t* buf, size_t off);
+	DirRecord parseDirRecord(const uint8_t* buf, size_t bufLen, size_t off);
 	std::vector<DirRecord> readDirectory(uint32_t lba, uint32_t size);
 	DirRecord* resolvePath(const std::string& path);
 	std::vector<DirRecord> listFiles(const std::string& path = "/");
@@ -146,6 +146,7 @@ public: // the nested types are used by the bus (the JS has no private)
 		uint32_t lba;
 		uint32_t size;
 		bool isDirectory;
+		uint8_t len; // #67: record length, matches htmlsaturn cd.js:690
 	};
 };
 

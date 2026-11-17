@@ -97,7 +97,8 @@ void CdReader::buildTrack(uint32_t number, const std::string& type, uint32_t sec
 	// how many sectors fit from offsetFile to the end of the file
 	// (clamped to 0: an offset outside the file must not give a negative track)
 	int64_t available = static_cast<int64_t>(bytesLen) - static_cast<int64_t>(offsetFile);
-	int64_t count = (available > 0) ? (available / sectorSize) : 0;
+	int64_t count = 0;
+	if(sectorSize > 0 && available > 0) count = available / sectorSize; // hardening: a sector size of 0 would divide by zero
 	if(count < 0) count = 0;
 	track.sectorsCount = static_cast<uint32_t>(count);
 	
@@ -130,14 +131,17 @@ bool CdReader::loadImage(const uint8_t* bytesImage, size_t bytesImageLen, const 
 
 uint32_t CdReader::detectSizeSector(const uint8_t* bytes, size_t bytesLen)
 {
-	// sync of a raw sector (mode1/mode2)
-	const uint8_t sync[12] = {0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00};
-	bool isSync = true;
-	for(int i = 0; i < 12; i++) if(bytes[i] != sync[i]) { isSync = false; break; }
-	if(isSync) return 2352;
+	if(bytesLen >= 16) // hardening: bytes[0..15] are only valid when the buffer is at least 16 bytes
+	{
+		// sync of a raw sector (mode1/mode2)
+		const uint8_t sync[12] = {0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00};
+		bool isSync = true;
+		for(int i = 0; i < 12; i++) if(bytes[i] != sync[i]) { isSync = false; break; }
+		if(isSync) return 2352;
 
-	// If the Saturn magic is at offset 0 -> plain user data (2048).
-	if(CdReader::text(bytes, 0, 15) == "SEGA SEGASATURN") return 2048;
+		// If the Saturn magic is at offset 0 -> plain user data (2048).
+		if(CdReader::text(bytes, 0, 15) == "SEGA SEGASATURN") return 2048;
+	}
 
 	// ISO9660 PVD check: for 2048 the "CD001" is at LBA16 (+1 byte).
 	if(bytesLen > 16 * 2048 + 6 && CdReader::text(bytes, 16 * 2048 + 1, 5) == "CD001") return 2048;
@@ -152,182 +156,186 @@ uint32_t CdReader::detectSizeSector(const uint8_t* bytes, size_t bytesLen)
 bool CdReader::loadCue(const std::string& textCue, const std::map<std::string, std::vector<uint8_t>>& mapOfBins)
 {
 	this->reset();
+	try { // hardening: std::stoi throws on non-numeric CUE text
 
-	std::vector<std::string> lines;
-	std::stringstream ss(textCue);
-	std::string line;
-	while(std::getline(ss, line))
-	{
-		if(!line.empty() && line.back() == '\r') line.pop_back();
-		lines.push_back(line);
-	}
+		std::vector<std::string> lines;
+		std::stringstream ss(textCue);
+		std::string line;
+		while(std::getline(ss, line))
+		{
+			if(!line.empty() && line.back() == '\r') line.pop_back();
+			lines.push_back(line);
+		}
 
-	std::vector<uint8_t>* currentBin = nullptr;          // Uint8Array of the FILE in progress
-	uint32_t baseDisc = 0;             // FAD of byte 0 of the FILE in progress (0 = first FILE)
-	uint32_t pregap = 0;                // accumulated in FAD (frames)
-	int numTrack = 0;
-	std::string trackType = "data";
-	uint32_t sizeSectorTrack = 2352;
-	std::vector<Track> pending;           // tracks before resolving fad_end
+		std::vector<uint8_t>* currentBin = nullptr;          // Uint8Array of the FILE in progress
+		uint32_t baseDisc = 0;             // FAD of byte 0 of the FILE in progress (0 = first FILE)
+		uint32_t pregap = 0;                // accumulated in FAD (frames)
+		int numTrack = 0;
+		std::string trackType = "data";
+		uint32_t sizeSectorTrack = 2352;
+		std::vector<Track> pending;           // tracks before resolving fad_end
 
-	auto msfAFad = [](uint8_t m, uint8_t s, uint8_t f) -> uint32_t {
-		return (m * 4500) + (s * 75) + f;
-	};
+		auto msfAFad = [](uint8_t m, uint8_t s, uint8_t f) -> uint32_t {
+			return (m * 4500) + (s * 75) + f;
+		};
 
-	for(size_t ln = 0; ln < lines.size(); ln++)
-	{
-		std::string line = lines[ln];
-		// Trim
-		size_t start = line.find_first_not_of(" \t\n\r");
-		size_t end = line.find_last_not_of(" \t\n\r");
-		if(start == std::string::npos) continue;
-		line = line.substr(start, end - start + 1);
+		for(size_t ln = 0; ln < lines.size(); ln++)
+		{
+			std::string line = lines[ln];
+			// Trim
+			size_t start = line.find_first_not_of(" \t\n\r");
+			size_t end = line.find_last_not_of(" \t\n\r");
+			if(start == std::string::npos) continue;
+			line = line.substr(start, end - start + 1);
 		
-		if(line.empty()) continue;
+			if(line.empty()) continue;
 
-		// Split by whitespace
-		std::vector<std::string> parts;
-		std::stringstream ssLine(line);
-		std::string part;
-		while(ssLine >> part)
-		{
-			parts.push_back(part);
-		}
-
-		if(parts.empty()) continue;
-
-		std::string word = parts[0];
-		for(char& c : word) c = toupper(c);
-
-		if(word == "FILE")
-		{
-			// Close the previous FILE: its bytes take up REAL sectors on the disc,
-			// so the next one starts after it. sizeSectorTrack still holds the one
-			// from the last TRACK read, which is exactly that of the file being closed.
-			// In a single-FILE cue this never runs (currentBin is null the
-			// first time) and baseDisc stays at 0 -> the INDEXes are still
-			// absolute, same as before.
-			if(currentBin) baseDisc += static_cast<uint32_t>(currentBin->size() / sizeSectorTrack);
-
-			// FILE "name.bin" BINARY  -> extract the name between quotes
-			size_t q1 = line.find('"');
-			size_t q2 = std::string::npos;
-			if(q1 != std::string::npos)
+			// Split by whitespace
+			std::vector<std::string> parts;
+			std::stringstream ssLine(line);
+			std::string part;
+			while(ssLine >> part)
 			{
-				q2 = line.find('"', q1 + 1);
+				parts.push_back(part);
 			}
-			
-			std::string name;
-			if(q1 != std::string::npos && q2 != std::string::npos)
+
+			if(parts.empty()) continue;
+
+			std::string word = parts[0];
+			for(char& c : word) c = toupper(c);
+
+			if(word == "FILE")
 			{
-				name = line.substr(q1 + 1, q2 - q1 - 1);
-			}
-			else if(parts.size() > 1)
-			{
-				name = parts[1];
-			}
-			
-			currentBin = this->resolveBin(name, mapOfBins);
-			if(!currentBin)
-			{
-				// Fallback: first bin in the map if the name does not match.
-				if(mapOfBins.size() == 1)
+				// Close the previous FILE: its bytes take up REAL sectors on the disc,
+				// so the next one starts after it. sizeSectorTrack still holds the one
+				// from the last TRACK read, which is exactly that of the file being closed.
+				// In a single-FILE cue this never runs (currentBin is null the
+				// first time) and baseDisc stays at 0 -> the INDEXes are still
+				// absolute, same as before.
+				if(currentBin) baseDisc += static_cast<uint32_t>(currentBin->size() / sizeSectorTrack);
+
+				// FILE "name.bin" BINARY  -> extract the name between quotes
+				size_t q1 = line.find('"');
+				size_t q2 = std::string::npos;
+				if(q1 != std::string::npos)
 				{
-					auto it = mapOfBins.begin();
-					currentBin = const_cast<std::vector<uint8_t>*>(&it->second);
+					q2 = line.find('"', q1 + 1);
+				}
+			
+				std::string name;
+				if(q1 != std::string::npos && q2 != std::string::npos)
+				{
+					name = line.substr(q1 + 1, q2 - q1 - 1);
+				}
+				else if(parts.size() > 1)
+				{
+					name = parts[1];
+				}
+			
+				currentBin = this->resolveBin(name, mapOfBins);
+				if(!currentBin)
+				{
+					// Fallback: first bin in the map if the name does not match.
+					if(mapOfBins.size() == 1)
+					{
+						auto it = mapOfBins.begin();
+						currentBin = const_cast<std::vector<uint8_t>*>(&it->second);
+					}
 				}
 			}
-		}
-		else if(word == "TRACK")
-		{
-			if(parts.size() > 1)
+			else if(word == "TRACK")
 			{
-				numTrack = std::stoi(parts[1]);
-			}
-			std::string mode = (parts.size() > 2) ? parts[2] : "";
-			for(char& c : mode) c = toupper(c);
-			
-			if(mode.find("AUDIO") == 0)
-			{
-				trackType = "audio";
-				sizeSectorTrack = 2352;
-			}
-			else // MODE1/xxxx or MODE2/xxxx
-			{
-				trackType = "data";
-				size_t bar = mode.find("/");
-				if(bar != std::string::npos)
+				if(parts.size() > 1)
 				{
-					sizeSectorTrack = std::stoi(mode.substr(bar + 1));
+					numTrack = std::stoi(parts[1]);
 				}
-				else
+				std::string mode = (parts.size() > 2) ? parts[2] : "";
+				for(char& c : mode) c = toupper(c);
+			
+				if(mode.find("AUDIO") == 0)
 				{
+					trackType = "audio";
 					sizeSectorTrack = 2352;
 				}
-			}
-		}
-		else if(word == "PREGAP")
-		{
-			if(parts.size() > 1)
-			{
-				Msf t = this->parseMsf(parts[1]);
-				pregap += msfAFad(t.minute, t.second, t.frame);
-			}
-		}
-		else if(word == "INDEX")
-		{
-			if(parts.size() > 2)
-			{
-				int idx = std::stoi(parts[1]);
-				Msf t = this->parseMsf(parts[2]);
-				if(idx == 1 && currentBin)
+				else // MODE1/xxxx or MODE2/xxxx
 				{
-					uint32_t fadMsf = msfAFad(t.minute, t.second, t.frame);
-					// The INDEX places the track INSIDE its file; baseDisc places the
-					// file inside the disc. Added together they give the absolute FAD of INDEX 01.
-					uint32_t fadStart = baseDisc + fadMsf + pregap + 150;
-					uint32_t offset = fadMsf * sizeSectorTrack;  // byte inside the bin
+					trackType = "data";
+					size_t bar = mode.find("/");
+					if(bar != std::string::npos)
+					{
+						sizeSectorTrack = std::stoi(mode.substr(bar + 1));
+						if(sizeSectorTrack <= 0) return false;   // hardening: a size of 0 divides by zero below
+					}
+					else
+					{
+						sizeSectorTrack = 2352;
+					}
+				}
+			}
+			else if(word == "PREGAP")
+			{
+				if(parts.size() > 1)
+				{
+					Msf t = this->parseMsf(parts[1]);
+					pregap += msfAFad(t.minute, t.second, t.frame);
+				}
+			}
+			else if(word == "INDEX")
+			{
+				if(parts.size() > 2)
+				{
+					int idx = std::stoi(parts[1]);
+					Msf t = this->parseMsf(parts[2]);
+					if(idx == 1 && currentBin)
+					{
+						uint32_t fadMsf = msfAFad(t.minute, t.second, t.frame);
+						// The INDEX places the track INSIDE its file; baseDisc places the
+						// file inside the disc. Added together they give the absolute FAD of INDEX 01.
+						uint32_t fadStart = baseDisc + fadMsf + pregap + 150;
+						uint32_t offset = fadMsf * sizeSectorTrack;  // byte inside the bin
 					
-					Track p;
-					p.number = numTrack;
-					p.type = trackType;
-					p.sectorSize = sizeSectorTrack;
-					p.lbaStart = fadStart - 150;             // we work in LBA
-					p.offsetFile = offset;
-					p.bytes = *currentBin;
-					pending.push_back(p);
+						Track p;
+						p.number = numTrack;
+						p.type = trackType;
+						p.sectorSize = sizeSectorTrack;
+						p.lbaStart = fadStart - 150;             // we work in LBA
+						p.offsetFile = offset;
+						p.bytes = *currentBin;
+						pending.push_back(p);
+					}
 				}
 			}
 		}
-	}
 
-	// Materialize the tracks (buildTrack computes lbaEnd from the file size).
-	std::sort(pending.begin(), pending.end(), [](const Track& a, const Track& b) {
-		return a.lbaStart < b.lbaStart;
-	});
-	for(const auto& p : pending)
-	{
-		this->buildTrack(p.number, p.type, p.sectorSize, p.lbaStart, p.offsetFile, p.bytes.data(), p.bytes.size());
-	}
+		// Materialize the tracks (buildTrack computes lbaEnd from the file size).
+		std::sort(pending.begin(), pending.end(), [](const Track& a, const Track& b) {
+			return a.lbaStart < b.lbaStart;
+		});
+		for(const auto& p : pending)
+		{
+			this->buildTrack(p.number, p.type, p.sectorSize, p.lbaStart, p.offsetFile, p.bytes.data(), p.bytes.size());
+		}
 
-	// buildTrack stretches each track to the END OF ITS FILE. In a split cue that
-	// is already correct (one file = one track), but in a single-FILE one it leaves
-	// ALL the tracks ending at the end of the bin: track 1 eats the whole
-	// disc and trackOf() returns it for any LBA, hiding the audio ones.
-	// A track ends where the next one starts: trim (it only shrinks).
-	for(size_t i = 0; i < this->tracks.size() - 1; i++)
-	{
-		Track& p = this->tracks[i];
-		uint32_t limit = this->tracks[i + 1].lbaStart - 1;
-		if(p.lbaEnd <= limit) continue;
-		p.lbaEnd = limit;
-		int64_t count = static_cast<int64_t>(limit) - static_cast<int64_t>(p.lbaStart) + 1;
-		if(count < 0) count = 0;
-		p.sectorsCount = static_cast<uint32_t>(count);
-	}
+		// buildTrack stretches each track to the END OF ITS FILE. In a split cue that
+		// is already correct (one file = one track), but in a single-FILE one it leaves
+		// ALL the tracks ending at the end of the bin: track 1 eats the whole
+		// disc and trackOf() returns it for any LBA, hiding the audio ones.
+		// A track ends where the next one starts: trim (it only shrinks).
+		for(size_t i = 0; i + 1 < this->tracks.size(); i++) // hardening: i < size() - 1 wraps when tracks is empty
+		{
+			Track& p = this->tracks[i];
+			uint32_t limit = this->tracks[i + 1].lbaStart - 1;
+			if(p.lbaEnd <= limit) continue;
+			p.lbaEnd = limit;
+			int64_t count = static_cast<int64_t>(limit) - static_cast<int64_t>(p.lbaStart) + 1;
+			if(count < 0) count = 0;
+			p.sectorsCount = static_cast<uint32_t>(count);
+		}
 
-	this->postMount();
-	return this->tracks.size() > 0;
+		this->postMount();
+		return this->tracks.size() > 0;
+	}
+	catch(const std::exception&) { return false; } // hardening: reject the image on any parse error
 }
 
 std::vector<uint8_t> CdReader::normUint8(const std::vector<uint8_t>& x)
@@ -686,21 +694,22 @@ std::array<uint8_t, 2048> CdReader::readSectorFad(uint32_t fad)
 void CdReader::parsePvd()
 {
 	// Look for the PVD (type 1) from LBA 16; stop at the terminator (type 255).
-	const uint8_t* pvd = nullptr;
+	std::array<uint8_t, 2048> pvdSector;
+	bool found = false;
 	for(uint32_t lba = 16; lba < 32; lba++)
 	{
 		std::array<uint8_t, 2048> s = this->readSector(lba);
 		if(CdReader::text(s.data(), 1, 5) != "CD001") break;
 		uint8_t type = s[0];
-		if(type == 1) { pvd = s.data(); break; }
+		if(type == 1) { pvdSector = s; found = true; break; } // hardening: keep the sector alive (s dies each turn)
 		if(type == 255) break; // set terminator
 	}
-	if(!pvd) { this->rootDir = nullptr; return; }
+	if(!found) { this->rootDir = nullptr; return; }
 
-	this->sizeBlockIso = CdReader::u16le(pvd, 128) || 2048;
+	this->sizeBlockIso = CdReader::u16le(pvdSector.data(), 128) ? CdReader::u16le(pvdSector.data(), 128) : 2048; // hardening: JS || returns the value, C++ || gives a bool
 
 	// Directory record of the root starting at offset 156.
-	DirRecord rr = this->parseDirRecord(pvd, 156);
+	DirRecord rr = this->parseDirRecord(pvdSector.data(), 2048, 156); // hardening: pass the sector length
 	this->rootDir = new RootDir{ rr.lba, rr.size };
 }
 
@@ -708,14 +717,16 @@ void CdReader::parsePvd()
 // Structure: [0]=len, [1]=extAttrLen, [2..9]=extent LBA (both-endian, LE at 2),
 // [10..17]=data length (both-endian, LE at 10), [25]=flags (bit1=directory),
 // [32]=identifier len, [33..]=identifier.
-CdReader::DirRecord CdReader::parseDirRecord(const uint8_t* buf, size_t off)
+CdReader::DirRecord CdReader::parseDirRecord(const uint8_t* buf, size_t bufLen, size_t off)
 {
+	if(off + 33 > bufLen) return { "", 0, 0, false, 0 }; // hardening: the fixed offsets must fit the buffer
 	uint8_t len = buf[off];
-	if(len == 0) return { "", 0, 0, false };
+	if(len == 0) return { "", 0, 0, false, 0 };
 	uint32_t lba    = CdReader::u32le(buf, off + 2);
 	uint32_t size = CdReader::u32le(buf, off + 10);
 	uint8_t flags  = buf[off + 25];
 	uint8_t idLen  = buf[off + 32];
+	if(off + 33 + idLen > bufLen) return { "", 0, 0, false, 0 }; // hardening: the name must fit the buffer
 	std::string name;
 	if(idLen == 1 && buf[off + 33] == 0x00)      name = ".";
 	else if(idLen == 1 && buf[off + 33] == 0x01) name = "..";
@@ -730,7 +741,8 @@ CdReader::DirRecord CdReader::parseDirRecord(const uint8_t* buf, size_t off)
 		name,
 		lba,
 		size,
-		(flags & 0x02) != 0
+		(flags & 0x02) != 0,
+		len // #67: record length from buf[off], same byte htmlsaturn reads at cd.js:641
 	};
 }
 
@@ -740,9 +752,14 @@ CdReader::DirRecord CdReader::parseDirRecord(const uint8_t* buf, size_t off)
 //ok, 15-07-2026
 std::vector<CdReader::DirRecord> CdReader::readDirectory(uint32_t lba, uint32_t size)
 {
-	uint32_t sectors = std::max<uint32_t>(1, static_cast<uint32_t>(std::ceil(static_cast<double>(size) / 2048.0)));
+	// hardening: compute in size_t so a crafted size cannot overflow the buffer
+	size_t sectors = std::max<size_t>(1, (static_cast<size_t>(size) + 2047) / 2048);
+	// never more sectors than the image has
+	size_t totalSectors = 0;
+	for(const Track& t : this->tracks) totalSectors += t.sectorsCount;
+	if(sectors > totalSectors) sectors = totalSectors;
 	std::vector<uint8_t> buf(sectors * 2048);
-	for(uint32_t i = 0; i < sectors; i++)
+	for(size_t i = 0; i < sectors; i++)
 	{
 		std::array<uint8_t, 2048> s = this->readSector(lba + i);
 		std::copy(s.begin(), s.end(), buf.begin() + i * 2048);
@@ -750,7 +767,7 @@ std::vector<CdReader::DirRecord> CdReader::readDirectory(uint32_t lba, uint32_t 
 
 	std::vector<DirRecord> inputs;
 	size_t off = 0;
-	while(off < size)
+	while(off < size && off < buf.size())   // hardening: the buffer may be shorter than the size the record declares
 	{
 		uint8_t len = buf[off];
 		if(len == 0)
@@ -761,9 +778,9 @@ std::vector<CdReader::DirRecord> CdReader::readDirectory(uint32_t lba, uint32_t 
 			off = nextBoundary;
 			continue;
 		}
-		DirRecord rec = this->parseDirRecord(buf.data(), off);
-		if(rec.size > 0 && rec.name != "." && rec.name != "..")
-			inputs.push_back({ rec.name, rec.lba, rec.size, rec.isDirectory });
+		DirRecord rec = this->parseDirRecord(buf.data(), buf.size(), off); // hardening: pass the buffer length
+		if(rec.len > 0 && rec.name != "." && rec.name != "..") // #67: filter on record length, matching htmlsaturn cd.js:690
+			inputs.push_back({ rec.name, rec.lba, rec.size, rec.isDirectory, rec.len });
 		off += len;
 	}
 	return inputs;
