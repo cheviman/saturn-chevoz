@@ -1,0 +1,153 @@
+/**
+ *    Name:         sh2.h
+ *    Description:  The Hitachi SH-2 (SH7604), master or slave: the interpreter, the on-chip
+ *                  modules (DIVU, DMAC, FRT, WDT, SCI, BSC, INTC) and the instruction cache.
+ *                  A line-for-line port of htmlsaturn's sh2.js: the comments there carry the
+ *                  hardware facts and are kept in sh2.cpp.
+ *    Version:      0.1.0
+ *    Created:      16-11-2026
+ *    Modified:     16-11-2026
+ *    Author:       Sebastian Toyos
+ */
+#pragma once
+
+#include "bus.h"
+
+#include <array>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace saturn
+{
+
+enum class LogLevel
+{
+	Info,
+	Warn,
+	Error
+};
+
+class Sh2
+{
+public:
+	Sh2(Bus& bus, const char* name);
+
+	// --- Execution ---
+	int32_t step();
+	int32_t runDry(int32_t cyclesMax);
+	void reset();
+	void turnOn();
+	void requestInterrupt(int32_t level, int32_t vector);
+	void requestNmi();
+	void inputCapture();
+
+	// --- Memory as the CPU sees it (on-chip registers, cache data array, then the bus) ---
+	uint8_t readByte(uint32_t addr);
+	uint16_t readWord(uint32_t addr);
+	uint32_t readLong(uint32_t addr);
+	void writeByte(uint32_t addr, uint32_t value);
+	void writeWord(uint32_t addr, uint32_t value);
+	void writeLong(uint32_t addr, uint32_t value);
+	uint16_t readInstr(uint32_t addr);
+	void invalidateFetch();
+
+	// --- SR flags ---
+	bool flagT() const;
+	void setFlagT(bool v);
+	bool flagS() const;
+	void setFlagS(bool v);
+	bool flagQ() const;
+	void setFlagQ(bool v);
+	bool flagM() const;
+	void setFlagM(bool v);
+
+	// --- Architectural state ---
+	Bus& bus;
+	std::string name;
+	bool slave;
+	uint32_t bcr1;
+	std::array<int32_t, 16> r;
+	uint32_t pc;
+	uint32_t pr;
+	uint32_t gbr;
+	uint32_t vbr;
+	uint32_t sr;
+	int32_t mach;
+	int32_t macl;
+
+	//? JS numbers don't wrap: 64 bits here so a long run can't overflow where the JS wouldn't.
+	int64_t cycles;
+	bool halted;
+	bool sleeping;
+	bool nmiPending;
+
+	// --- Idle-loop detection ---
+	bool idle;
+	int32_t idleBackPC;
+	bool writeOnWrap;
+	bool readInternalReg;
+	std::array<int32_t, 22> idleSnap;
+
+	// --- PC history ---
+	bool tracing;
+	std::array<int32_t, 16> histPc;
+	int32_t histIdx;
+
+	// --- Interrupts ---
+	struct Irq
+	{
+		int32_t level;
+		int32_t vector;
+	};
+	std::vector<Irq> irqPending;
+	int32_t irqLevelMax;
+
+	// --- Cache ---
+	std::array<uint8_t, 0x1000> cacheData;
+	std::array<uint8_t, 4096> icData;
+	std::array<int32_t, 256> icTags;
+	std::array<uint8_t, 64> icWay;
+	bool cacheOn;
+	int32_t icLastLine;
+	int32_t icLastIdx;
+
+	// --- Fetch shortcut through the bus's page table ---
+	int32_t _fetchPage;
+	const uint8_t* _fetchBuf;
+	uint32_t _fetchMask;
+
+	// --- On-chip modules ---
+	struct Divu
+	{
+		uint32_t dvsr, dvdnth, dvdntl, dvdntuh, dvdntul, dvcr, vcrdiv;
+	} divu;
+	struct Dmac
+	{
+		uint32_t sar[2], dar[2], tcr[2], chcr[2], vcrdma[2], drcr[2];
+		uint32_t dmaor;
+	} dmac;
+	struct Frt
+	{
+		uint32_t ocra, ocrb, remainder, shift, period;
+		bool active;
+	} frt;
+	struct Wdt
+	{
+		uint32_t remainder, shift, period;
+		bool active;
+	} wdt;
+	struct Sci
+	{
+		int64_t tsrUntil;
+		int64_t cyclesChar;
+	} sci;
+	std::array<uint8_t, 0x200> internalRegs;
+
+private:
+	void log(LogLevel level, const std::string& msg);
+
+#include "sh2-private.inc"
+};
+
+}

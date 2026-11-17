@@ -1,0 +1,193 @@
+# The debugging contract (draft, #6)
+
+What the native emulator's core exposes to everything that drives it: the window, the command line,
+the MCP, the gdb stub, the VS Code extension and, one day, the real console through the link. **It is
+written at the hardware level** (registers, memory, events of the Saturn), never at the level of the
+implementation, so the port can organize its insides as it wants and the console can answer the same
+questions.
+
+Sources: htmlsaturn's code, mapped chip by chip (64 maps, 16-11-2026, names cross-checked against the
+source), its `diag/` probes and its debug panels. The JS hooks the port keeps are listed at the end.
+
+## 1. Principles
+
+- **Observing never changes the machine.** Reading state, tracing, alerts and dumps leave the state
+  and frame hash identical to a run without them. Checked in CI: the same run with every probe on and
+  off gives the same hash.
+- **Everything is deterministic.** Same disc, BIOS, inputs and settings give the same frames. That is
+  what makes breakpoints reproducible, save states exact and time travel possible.
+- **One contract, many faces.** The window, `--user`, the command line, the MCP, gdb and the
+  extension are clients of the same calls. Nothing is reachable from one face only.
+- **The emulator says what it doesn't model.** An access to something not emulated is an alert of
+  its own (section 5.3), never a silent zero.
+
+## 2. Running it
+
+```
+saturn [options] <disc.cue | disc.iso | program.elf | program.bin>
+```
+
+| option | what |
+|---|---|
+| `--bios <file \| region>` | BIOS file, or the region to pick it (`us`, `eu`, `jp`); default: the disc's region |
+| `--region <us\|eu\|jp>` | console region (also PAL or NTSC) |
+| `--cart <none\|ram1m\|ram4m\|backup\|rom:file\|ours>` | cartridge; `ours` is our emulated cartridge (#51) |
+| `--frames <n>` | run n frames and exit (with `--headless`) |
+| `--headless` | no window, no audio device; for CI, tests and the MCP |
+| `--paused` | start frozen at the first instruction |
+| `--script <file>` | run debugger commands from a file (breakpoints, alerts, dumps, inputs per frame) |
+| `--input <file>` | replay recorded inputs |
+| `--break <expr>` / `--alert <name>` | set breakpoints and alerts from the command line |
+| `--dump-on <alert\|exit>` / `--dump-dir <dir>` | when to dump and where |
+| `--state <file>` | load a save state before running |
+| `--hash` | print the state and frame hash at exit (the CI criterion) |
+| `--gdb <port>` | open the gdb remote protocol on a TCP port |
+| `--mcp` | speak MCP over stdio |
+| `--link <addr>` | connect the emulated link cable or our cartridge's network to another emulator |
+| `--user` | the full-fledged emulator for playing: library, controller mapping, full screen, save states; the contract stays underneath, hidden |
+
+## 3. Execution control
+
+- **Run, pause, resume** at any moment, from any face.
+- **Step**: one instruction of a chosen processor (master SH-2, slave SH-2, 68k, SCU DSP, SCSP DSP),
+  stepping over or into calls; one scanline; one frame; until an event (next V blank, next VDP1
+  draw end, next interrupt of a given vector, next CD command).
+- **Run to**: an address, a source line (with the ELF's debug info), a frame number, a cycle count.
+- **Time travel**: step back one instruction or one frame, run back to the last write of an address.
+  Built on save states taken every N frames plus deterministic replay.
+- **Speed**: unthrottled, real time, slow motion, frame advance.
+
+## 4. Breakpoints and watchpoints
+
+| kind | on |
+|---|---|
+| execution | an address on a chosen processor, or any processor |
+| memory | read, write or both, on an address or a range, on any bus (work RAM high and low, VRAM, CRAM, sound RAM, cartridge, backup RAM) |
+| MMIO | a register of any chip (VDP1, VDP2, SCU, SMPC, SCSP, CD block, the SH-2's on-chip modules), by name |
+| value | a write of a given value, or a change of a given bit |
+| interrupt | the entry of an interrupt by vector or level, on either SH-2 or the 68k |
+| exception | illegal instruction, address error, TRAPA, RTE, NMI, reset |
+| chip event | a VDP1 command of a given type or at a given address, a framebuffer swap, an erase, a DMA start or end (SCU or SH-2 DMAC), a CD command, an SMPC command, a slave SH-2 start |
+
+Every breakpoint can carry a **condition** (an expression on registers and memory), a **hit count**,
+and an **action** instead of stopping: log, dump, take a screenshot, run a script line.
+
+## 5. Hardware alerts
+
+An alert is a condition on the hardware, not on an address. Each one can be off, logged, or set to
+**stop and dump** (section 7). They come in three kinds, because they mean different things.
+
+### 5.1 Illegal for the hardware (the program is wrong)
+
+| alert | condition |
+|---|---|
+| `illegal-opcode` | an SH-2 or the 68k executes an undefined instruction (htmlsaturn halts the CPU today) |
+| `address-error` | a misaligned word or long access, or an access to a reserved area |
+| `vdp1-bad-command` | a VDP1 command of an undefined type, or a command list that loops (the guard counter trips) |
+| `vdp2-bad-pattern` | an illegal VRAM access pattern in the cycle pattern registers |
+| `vram-out-of-range` | a plane, character, coefficient table, line or back screen address that falls outside VRAM |
+| `scu-dsp-undefined` | an undefined SCU DSP operation, load condition or jump condition |
+| `dma-bad-transfer` | an SCU DMA with a zero count, an unaligned count, an unrecognized pattern, or an A-Bus address overflow |
+| `rom-write` | a write to a ROM cartridge, the BIOS or a read-only register |
+| `sound-ram-overrun` | the 68k or the SCSP DSP addressing outside sound RAM |
+| `cd-command-overlap` | a CD command issued while the previous one is still pending (the handshake broken) |
+| `watchdog-reset` | the SH-2 watchdog overflows with reset enabled |
+
+### 5.2 Suspicious for a game (the program may be wrong)
+
+From htmlsaturn's probes, which find these without knowing which game it is:
+
+| alert | condition | from |
+|---|---|---|
+| `stuck-wait` | a CPU polls an address whose value nobody is going to change | `diag/stuck-waits.mjs`, `what-waits.mjs` |
+| `pulse` | a register written and reverted within the same frame | `diag/pulses.mjs` |
+| `self-modifying-code` | a write to code that sits in the SH-2's instruction cache | `sh2.js`, `_icInvalidate` |
+| `vdp1-overload` | the VDP1 command list doesn't finish within the frame | `vdp1.js`, the pixel budget |
+| `cd-buffer-full` | the CD block runs out of sectors while reading (BFUL) | `bus.js`, the CD partitions |
+| `cpu-halted-or-asleep` | a CPU stops (halt, SLEEP with no wake-up, the slave never started) | `diag/health.mjs` |
+| `68k-dead` | the sound 68k jumps outside sound RAM or stops | `diag/68k-alive.mjs`, `68k-jump.mjs` |
+| `audio-underrun` | the SCSP or CD audio output runs dry | `scsp.js` |
+| `divergence` | the run departs from a reference run (another build, Sega's SGL against ours) at a given event | `diag/divergence-since.mjs` |
+
+### 5.3 Not modeled (the emulator is the one missing something)
+
+| alert | condition | from |
+|---|---|---|
+| `unknown-mmio` | an access to a register the emulator doesn't consume | `bus.mmioUnknown`, `diag/radar-onchip.mjs` |
+| `unknown-command` | an SMPC or CD command outside the emulated table | `diag/smpc-commands.mjs`, `cd-commands.mjs` |
+| `orphan` | a value the emulator computes and nobody reads | `orphans.mjs` |
+
+These are not the program's fault: each one is a candidate issue for the emulator (the rule "when
+something is missing, it becomes an issue").
+
+## 6. Inspectable state
+
+Read everything; write what is marked **W** (writes are logged, and a write breaks determinism
+against a recorded run, which the emulator says).
+
+| chip | state |
+|---|---|
+| **SH-2 (each)** | R0-R15, PC, PR, GBR, VBR, SR (T, S, Q, M, IMASK), MACH, MACL **W**; sleep, halt, pending interrupts with level and vector; the on-chip modules: DIVU, DMAC (two channels), FRT, WDT, SCI, BSC, interrupt controller, cache control and the instruction cache contents and tags; cycle count; PC history |
+| **Memory** | work RAM high and low, the cartridge, backup RAM **W**; a memory map that names each region |
+| **SCU** | registers, interrupt mask and status, the three DMA channels with their activation factors, timers 0 and 1; the DSP: program RAM, data RAM, registers, PC, flags **W** |
+| **VDP1** | TVMR, FBCR, PTMR, EWDR, EWLR, EWRR, ENDR, EDSR, LOPR, COPR, MODR; VRAM **W**; both framebuffers (displayed and drawn); the command list decoded command by command, with the clipping and local coordinates in force at each one; commands and pixels drawn in the last frame |
+| **VDP2** | every register, decoded (screen mode, each plane's configuration, priorities, color calculation, windows, line and back screens, rotation parameters, cycle patterns); VRAM and CRAM **W**; each plane rendered alone |
+| **SMPC** | command and status registers, IREG and OREG, the real-time clock, the peripherals as last read |
+| **SCSP and 68k** | the 32 slots with their parameters and envelope state, the DSP's program and memory, timers and interrupts, sound RAM **W**; the 68k's registers **W**, PC, SR |
+| **CD block** | CR1-CR4, HIRQ and its mask, the drive state (position, phase, seek), the sector buffers, partitions and filters, the TOC, the last commands with their timing |
+| **Cartridge** | its type, its registers; ours, its full state (#51) |
+
+**Disassembly** of each processor around the PC, with symbols from the ELF and the PC-relative
+literals already resolved (`diag/disassemble.mjs` does it today).
+
+## 7. Dumps, screenshots and save states
+
+- **A dump** is a folder: every memory region as a raw binary, every chip's state as JSON, the
+  disassembly around each PC, the trace ring, the screenshot, and the alert or breakpoint that
+  caused it. It loads back into the emulator's viewers.
+- **Screenshots**: the composed frame, each VDP2 plane alone, the VDP1 framebuffer alone, with or
+  without the visual controls applied.
+- **Save states**: the whole machine, exact; they load on any of the three platforms and between
+  builds of the same version.
+
+## 8. Visual controls
+
+None of them changes the emulated state: they act on how the frame is composed for the viewer.
+
+- **Layers**: each VDP2 plane (NBG0-NBG3, RBG0, RBG1), the back and line screens, and the VDP1
+  sprite layer, on or off.
+- **VDP1**: textures off (**wireframe**: the edges of each command), Gouraud off, half-transparency
+  and mesh off, a single command type only (sprites, polygons, lines), the clipping rectangles and the
+  local origin drawn on top, each command highlighted when hovered in the list.
+- **VDP2**: priorities shown as colors, color calculation off, windows drawn, the rotation's
+  coefficient table shown.
+- **Timing**: interlace off for viewing, VDP1 drawn in one go.
+
+## 9. Trace
+
+- A ring of the last N instructions of each processor, with registers before and after.
+- A log of MMIO accesses, filterable by chip, register and frame, with the PC that made each one
+  (`diag/address-trace.mjs`, `path-to-write.mjs`).
+- Events on a timeline per frame: interrupts, DMAs, VDP1 draw start and end, swaps, CD and SMPC
+  commands, at the scanline and cycle where they happen.
+
+## 10. Faces
+
+| face | what it uses |
+|---|---|
+| window | everything, with the panels |
+| `--user` | run, pause, save states, screenshots |
+| command line and `--script` | everything, as text commands |
+| MCP (#11) | everything, plus filing what is missing as an issue |
+| gdb remote (`--gdb`) | execution control, breakpoints and memory on the SH-2s, so any gdb client (VS Code included) debugs the C source |
+| VS Code extension (#45) | the panels inside the editor |
+| a model (#12) | the alerts' context, read only |
+| the real console, over the link | the subset the console can answer (memory, registers through a stub, breakpoints by trap) with the same calls |
+
+## 11. htmlsaturn's hooks the port keeps
+
+PC history per SH-2 (`histPc`), the halt and sleep flags, idle-loop detection, the interrupt queue
+with levels, the VDP1 counters (commands and pixels per frame, plot, erase and swap of the last
+frame), the MMIO radar (`bus.mmioUnknown`), the frame log, and every `diag/` probe as a built-in query.
+The idle-loop skipping is a speed technique, not a debugging one: the port keeps it only if the hash
+stays identical.

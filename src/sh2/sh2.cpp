@@ -1,0 +1,2373 @@
+/**
+ *    Name:         sh2.cpp
+ *    Description:  The SH-2, ported line for line from htmlsaturn's sh2.js (comments kept).
+ *    Version:      0.1.0
+ *    Created:      16-11-2026
+ *    Modified:     16-11-2026
+ *    Author:       Sebastian Toyos
+ */
+#include "sh2/sh2.h"
+
+#include <cstdio>
+#include <cstring>
+#include <cmath>
+#include <algorithm>
+
+namespace saturn
+{
+
+// ---- from fix_a.cpp.txt ----
+static const std::array<uint8_t, 65536> SH2_CYCLES = []()
+{
+	auto t = std::array<uint8_t, 65536>{};
+	t.fill(1);
+	// Expands a 16-bit pattern (fixed 0/1, n/m/i/d wildcards) into all of its opcodes.
+	auto put = [&](const char* pattern, uint8_t cycles)
+	{
+		uint32_t mask = 0, val = 0;
+		int freeBits[16];
+		int freeCount = 0;
+		for(int b = 0; b < 16; b++)
+		{
+			char c = pattern[b];
+			int bit = 15 - b;
+			if(c == '0') mask |= (1u << bit);
+			else if(c == '1'){ mask |= (1u << bit); val |= (1u << bit); }
+			else freeBits[freeCount++] = bit;
+		}
+		for(int k = 0; k < (1 << freeCount); k++)
+		{
+			uint32_t op = val;
+			for(int j = 0; j < freeCount; j++) if(k & (1 << j)) op |= (1u << freeBits[j]);
+			t[op] = cycles;
+		}
+	};
+	put("11000011iiiiiiii", 8);   // TRAPA #imm
+	put("0011nnnnmmmm1101", 4);   // DMULS.L Rm,Rn
+	put("0011nnnnmmmm0101", 4);   // DMULU.L Rm,Rn
+	put("0000nnnnmmmm1111", 4);   // MAC.L @Rm+,@Rn+
+	put("0000nnnnmmmm0111", 4);   // MUL.L Rm,Rn
+	put("0100nnnn00011011", 4);   // TAS.B @Rn
+	put("0000000000101011", 4);   // RTE
+	put("0100nnnnmmmm1111", 3);   // MAC.W @Rm+,@Rn+
+	put("0010nnnnmmmm1111", 3);   // MULS.W Rm,Rn
+	put("0010nnnnmmmm1110", 3);   // MULU.W Rm,Rn
+	put("11001101iiiiiiii", 3);   // AND.B #imm,@(R0,GBR)
+	put("11001111iiiiiiii", 3);   // OR.B  #imm,@(R0,GBR)
+	put("11001100iiiiiiii", 3);   // TST.B #imm,@(R0,GBR)
+	put("11001110iiiiiiii", 3);   // XOR.B #imm,@(R0,GBR)
+	put("0100mmmm00000111", 3);   // LDC.L @Rm+,SR
+	put("0100mmmm00010111", 3);   // LDC.L @Rm+,GBR
+	put("0100mmmm00100111", 3);   // LDC.L @Rm+,VBR
+	put("0000000000011011", 3);   // SLEEP
+	put("1010dddddddddddd", 2);   // BRA label
+	put("0000mmmm00100011", 2);   // BRAF Rm
+	put("1011dddddddddddd", 2);   // BSR label
+	put("0000mmmm00000011", 2);   // BSRF Rm
+	put("0100mmmm00101011", 2);   // JMP @Rm
+	put("0100mmmm00001011", 2);   // JSR @Rm
+	put("0000000000001011", 2);   // RTS
+	put("0100nnnn00000011", 2);   // STC.L SR,@-Rn
+	put("0100nnnn00010011", 2);   // STC.L GBR,@-Rn
+	put("0100nnnn00100011", 2);   // STC.L VBR,@-Rn
+	// BT/BF and BT/S BF/S cost 1 when they do NOT branch (what the table leaves) and more when they do:
+	// that extra is added by group8() at the moment the branch is taken, because it depends on the
+	// T flag and cannot be known at decode time.
+	return t;
+}();
+// EXTRA cycles when the conditional actually branches: BT/BF go from 1 to 3 (+2),
+// BT/S and BF/S from 1 to 2 (+1).
+static const int SH2_EXTRA_JUMP = 2;
+static const int SH2_EXTRA_JUMP_S = 1;
+
+Sh2::Sh2(Bus& bus, const char* name)
+	: bus(bus)
+{
+	this->name = name ? name : "SH2";       // "master" or "slave"
+	this->slave = (name && strcmp(name, "slave") == 0);
+
+	// BCR1 (0xFFFFFFE0): bit 15 = MASTER, the bit that tells the TWO SH-2s apart. On the
+	// real chip it is set by a pin, so it is READ-ONLY: it survives reset and
+	// writes. Both CPUs start at the SAME reset vector and it is the
+	// BIOS itself that checks this bit to know which one it is running on
+	// (disassembly of BIOS 1.01a at 0x20000204):
+	//     MOV.L @(0xd0,PC),R1   ; R1 = 0xFFFFFFE0 (BCR1)
+	//     MOV.L @R1,R0          ; R0 = BCR1
+	//     SHLL16 R0 / SHLL R0   ; bit 15 ends up in the T flag
+	//     BT 0x2000022a         ; T=1 -> I am the SLAVE
+	// Without this bit the slave would take the MASTER's path and boot the whole
+	// console again on top of the master. Ported from Yabause (sh2core.c: SH2Init
+	// "SSH2->onchip.BCR1 = 0x8000" and OnchipReset "preserve MASTER bit").
+	this->bcr1 = this->slave ? 0x8000 : 0x0000;
+
+	this->r.fill(0);                       // R0-R15 (R15 = stack pointer)
+
+	this->pc = 0;                         // Program Counter
+	// Idle-loop skip: when the CPU spins in a spin loop waiting for something external (the
+	// other CPU, a DMA, an interrupt) to change an address, running the loop millions
+	// of times is pure waste. We detect the loop by comparing the COMPLETE ARCHITECTURAL
+	// STATE between two passes through the same target: if it is identical and no memory was
+	// written, spinning again is a provable no-op and we skip it (see step()).
+	this->idle = false;                   // in a confirmed idle loop (do not execute until the next event)
+	this->idleBackPC = -1;                // target of the last short backward branch
+	this->writeOnWrap = false;      // there was a memory write since the last back-branch
+	this->readInternalReg = false;         // the loop read an internal register (FRT/WDT/DIVU): it advances on its own, it is not idle
+	this->idleSnap.fill(0);               // snapshot: R0-15 + SR, GBR, VBR, PR, MACH, MACL
+	this->pr = 0;                         // Procedure Register (return)
+	this->gbr = 0;                        // Global Base Register
+	this->vbr = 0;                        // Vector Base Register
+	this->sr = 0;                         // Status Register (T/S/Q/M + IMASK)
+	this->mach = 0;                       // Multiply-ACcumulate High
+	this->macl = 0;                       // Multiply-ACcumulate Low
+
+	this->cycles = 0;
+	this->halted = false;               // true if it hit an illegal opcode
+	this->sleeping = false;              // true after SLEEP (waits for an interrupt)
+	this->nmiPending = false;                // NMI pending (IMASK does NOT filter it)
+
+	// PC history for the illegal() post-mortem. The dump only shows WHERE
+	// the core died (empty memory); this says WHERE IT CAME FROM -the jump that sent it
+	// there-, which is the question the dump does not answer. Ring buffer of 16: the
+	// slave does not have the external history the master builds in index.html/stepsBlock.
+	// OFF by default: recording on every step() is a hot path and perf is already
+	// tight. It is turned on from the console (cpuSlave.tracing = true) before
+	// reproducing the hang.
+	this->tracing = false;
+	this->histPc.fill(0);
+	this->histIdx = 0;
+
+	// Pending interrupts: a list of {level, vector}. The one with the highest
+	// level above IMASK is served; the rest keep waiting (they are NOT lost).
+	this->irqPending.clear();
+	this->irqLevelMax = -1;         // highest level in irqPending, cached for runDry
+
+	// --- Cache data array (0xC0000000): 4 KB usable as CPU RAM ---
+	// Each SH-2 has its own (it is ITS cache). See isDataArray().
+	this->cacheData.fill(0);
+
+	// ---------- INSTRUCTION cache ----------
+	// 4 KB: 4 ways x 64 sets x 16-byte lines, same as the chip. BOUNDED BY
+	// CONSTRUCTION (fixed-size arrays): it cannot grow or leak memory.
+	// It caches ONLY instruction fetch, never data. That is on purpose: the slave
+	// polls the master's mailboxes with DATA READS, and caching that would leave it blind to
+	// what the master writes (it would hang forever). Instructions alone are enough
+	// for what needs fixing.
+	// WHY IT IS NEEDED (measured, diag/sfa-slave-death.mjs): the SF Alpha ERASES the
+	// slave's code (0x0600ff12) while the slave is executing it, without turning it off
+	// first through SSHOFF -> the slave executes zeros and dies, in a loop, and the game never
+	// gets to the fight. On the real hardware the slave survives because it spins from ITS cache, which
+	// is NOT coherent with what the master or the DMA write (each CPU
+	// has its own cache and they do not snoop each other). The SFA turns on the slave's cache (CCR=0x01,
+	// measured in diag/ccr-usage.mjs), so this is the missing piece.
+	this->icData.fill(0);
+	this->icTags.fill(-1);
+	this->icWay.fill(0);
+	this->cacheOn = false;                       // CCR bit 0 (CE), cached: not reread on every instruction
+	this->icLastLine = -1;                       // shortcut: last line served (addr >>> 4)
+	this->icLastIdx = -1;                         // and its (set,way) index in icData
+
+	// Fetch PAGE shortcut (see readInstr / _fetchSlow). It keeps the buffer of the
+	// 64 KB page where the PC is: the common case -staying in the same one- is resolved
+	// with one comparison and two reads, without the three calls of the normal path.
+	this->_fetchPage  = -1;
+	this->_fetchBuf  = nullptr;
+	this->_fetchMask = 0;
+
+	// --- SH7604 on-chip peripherals (0xFFFFFE00-0xFFFFFFFF) ---
+	// The SH-2 has its peripherals mapped at the top of the address space.
+	// They do NOT go out to the bus: the CPU itself handles them. The BIOS does ALL its divisions
+	// with the DIVU (hardware divider), so it is mandatory for it to boot.
+	this->divu.dvsr = 0;        // DVSR   (0xFFFFFF00) divisor
+	this->divu.dvdnth = 0;      // DVDNTH (0xFFFFFF10) dividend high / remainder when done
+	this->divu.dvdntl = 0;      // DVDNTL (0xFFFFFF14) dividend low / quotient when done
+	this->divu.dvdntuh = 0;     // DVDNTUH(0xFFFFFF18) copy of the remainder
+	this->divu.dvdntul = 0;     // DVDNTUL(0xFFFFFF1C) copy of the quotient
+	this->divu.dvcr = 0;        // DVCR   (0xFFFFFF08) control: bit0=OVF, bit1=OVFIE
+	this->divu.vcrdiv = 0;      // VCRDIV (0xFFFFFF0C) vector of the overflow interrupt
+	// On-chip DMAC (2 channels). Games use it to move data (from the CD, from
+	// WRAM to the VDP...) and then POLL the TE bit of CHCR waiting for the end. Without
+	// the DMAC, CHCR returned the last value written (DE=1, TE=0) and the game spun
+	// forever: it starts, shows the license screen, and never draws.
+	this->dmac.sar[0] = 0; this->dmac.sar[1] = 0;
+	this->dmac.dar[0] = 0; this->dmac.dar[1] = 0;
+	this->dmac.tcr[0] = 0; this->dmac.tcr[1] = 0;
+	this->dmac.chcr[0] = 0; this->dmac.chcr[1] = 0;
+	this->dmac.vcrdma[0] = 0; this->dmac.vcrdma[1] = 0;
+	// DRCR0/DRCR1 (0xFFFFFE71 / 0xFFFFFE72): which source the request comes from when the
+	// channel is NOT in auto-request. Bits 1-0 = RS1/RS0. Initial H'00.
+	this->dmac.drcr[0] = 0; this->dmac.drcr[1] = 0;
+	this->dmac.dmaor = 0;      // DMAOR       (0xFFFFFFB0) bit0=DME bit1=NMIF bit2=AE bit3=PR
+
+	// On-chip FRT (Free-Running Timer). The FRC (0xFFFFFE12/13) lives in the raw array
+	// internalRegs, which already handles the byte access the hardware requires. OCRA and
+	// OCRB, on the other hand, CANNOT live there: they SHARE the address 0xFFFFFE14/15 and the
+	// OCRS bit of TOCR picks which one is visible,
+	// so they need state of their own.
+	this->frt.ocra = 0xFFFF;   // OCRA (0xFFFFFE14/15 with OCRS=0). Reset H'FFFF
+	this->frt.ocrb = 0xFFFF;   // OCRB (0xFFFFFE14/15 with OCRS=1). Reset H'FFFF
+	this->frt.remainder = 0;   // CPU cycles that have not yet completed a prescaler tick
+	// CACHED prescaler: it is recalculated only when the game writes TCR (via
+	// _frtRecalc), not on every instruction. Before, _frtRun read TCR and recalculated
+	// the shift 642k times per frame (4.4 ms/frame measured) — it was the SH-2's bottleneck.
+	this->frt.shift = 3;       // TCR reset = CKS 0 -> f/8 -> shift 3
+	this->frt.period = 8;      // 1 << shift
+	this->frt.active = true;   // CKS != 3 (with the internal clock; CKS=3 would be external FTCI, not wired)
+
+	// On-chip WDT (Watchdog Timer). WTCSR/WTCNT/RSTCSR live in the raw array
+	// internalRegs (0x80/0x81/0x83, which are their READ addresses); here only goes
+	// the prescaler remainder, same as in the FRT.
+	this->wdt.remainder = 0;   // CPU cycles that have not yet completed a WTCNT tick
+	// CACHED prescaler, same as the FRT: it is recalculated only when WTCSR is written
+	// (via _wdtRecalc). Before, _wdtRun read WTCSR and recalculated the shift on every
+	// instruction (4.0 ms/frame measured).
+	this->wdt.shift = 1;       // WTCSR reset -> CKS 0 -> /2 -> shift 1
+	this->wdt.period = 2;      // 1 << shift
+	this->wdt.active = false;  // TME off at reset
+
+	// SCI (serial port). Its registers live in internalRegs (0x00-0x05); here goes the
+	// state of the TRANSMITTER, which is what the raw bank cannot represent.
+	//? Only transmission is modeled. Reception (RDRF, ORER, FER, PER) stays in the
+	//? raw bank: on a stock Saturn there is nothing connected that answers, so there is
+	//? no data to verify when those flags should be raised.
+	this->sci.tsrUntil = 0;    // CPU cycle at which TSR finishes shifting out the character (0 = free)
+	this->sci.cyclesChar = 0;  // character length in cycles (see _sciRecalc)
+
+	// Remaining on-chip registers (cache, BSC, INTC): stored raw
+	// (reading returns what was written). Enough for the BIOS to move forward.
+	this->internalRegs.fill(0);
+	this->_resetInternalReg();
+}
+// ---- from fix_b.cpp.txt ----
+void Sh2::requestInterrupt(int32_t level, int32_t vector)
+	{
+		level &= 0xF; vector &= 0xFF;
+		for(auto& q : this->irqPending)
+			if(q.vector == vector) { q.level = level; if(level > this->irqLevelMax) this->irqLevelMax = level; return; }
+		this->irqPending.push_back({ level, vector });
+		// Highest level in the queue, so runDry can decide in O(1) whether there is something
+		// SERVABLE without walking it (see the comment on its guard).
+		if(level > this->irqLevelMax) this->irqLevelMax = level;
+	}
+
+	// NMI (Non Maskable Interrupt): the SMPC uses it to wake the SH-2 up after
+	// a clock change (CKCHG320/CKCHG352). Unlike normal
+	// interrupts, the SR's IMASK does NOT filter it: it is always served. It is essential
+	// because the BIOS does "SLEEP; BRA self" (parks itself) right after requesting the
+	// CKCHG, with IMASK at 15: without NMI NOTHING wakes it up and the CPU sleeps
+	// forever (the cycles stay frozen and it looks like the emulator hung).
+	void Sh2::requestNmi()
+	{
+		this->nmiPending = true;
+	}
+
+	// Serves the NMI: pushes SR and PC like a normal exception, but with FIXED vector 11
+	// (SH-2 table) and without looking at IMASK. The SH-2 enters with IMASK at 15.
+	void Sh2::_serveNmi()
+	{
+		this->nmiPending = false;
+		this->sleeping = false;
+		this->idle = false;                   // waking from idle: the PC goes to the handler, not to the loop
+		this->r[15] = (this->r[15] - 4) | 0;
+		this->writeLong(static_cast<uint32_t>(this->r[15]), static_cast<uint32_t>(this->sr));
+		this->r[15] = (this->r[15] - 4) | 0;
+		this->writeLong(static_cast<uint32_t>(this->r[15]), static_cast<uint32_t>(this->pc));
+		this->sr = (this->sr & ~0xF0) | 0xF0;
+		this->pc = this->readLong(static_cast<uint32_t>(this->vbr + 11 * 4));
+	}
+
+	// Handles an interrupt: pushes SR and PC, raises IMASK to the level, jumps to the vector.
+	void Sh2::_serveInterrupt(int32_t level, int32_t vector)
+	{
+		this->sleeping = false;
+		this->idle = false;                   // waking from idle: the PC goes to the handler, not to the loop
+		this->r[15] = (this->r[15] - 4) | 0;
+		this->writeLong(static_cast<uint32_t>(this->r[15]), static_cast<uint32_t>(this->sr));
+		this->r[15] = (this->r[15] - 4) | 0;
+		this->writeLong(static_cast<uint32_t>(this->r[15]), static_cast<uint32_t>(this->pc));
+		this->sr = (this->sr & ~0xF0) | ((level & 0xF) << 4);
+		this->pc = this->readLong(static_cast<uint32_t>(this->vbr + vector * 4));
+	}
+
+	// --- Status Register flags ---
+	bool Sh2::flagT() const { return this->sr & 0x1; }
+	void Sh2::setFlagT(bool v) { this->sr = v ? (this->sr | 0x1) : (this->sr & ~0x1); }
+	bool Sh2::flagS() const { return (this->sr >> 1) & 0x1; }
+	void Sh2::setFlagS(bool v) { this->sr = v ? (this->sr | 0x2) : (this->sr & ~0x2); }
+	bool Sh2::flagQ() const { return (this->sr >> 8) & 0x1; }
+	void Sh2::setFlagQ(bool v) { this->sr = v ? (this->sr | 0x100) : (this->sr & ~0x100); }
+	bool Sh2::flagM() const { return (this->sr >> 9) & 0x1; }
+	void Sh2::setFlagM(bool v) { this->sr = v ? (this->sr | 0x200) : (this->sr & ~0x200); }
+
+	// Reset: the SH-2 reads the initial PC and SP from the vector table (at boot, the BIOS).
+	void Sh2::reset()
+	{
+		// Clear all state: a warm reset must not drag old registers along.
+		for(int i = 0; i < 15; i++) this->r[i] = 0;
+		this->pr = 0; this->gbr = 0; this->vbr = 0; this->mach = 0; this->macl = 0;
+
+		this->pc = this->readLong(0x00000000);
+		this->idle = false; this->idleBackPC = -1; this->writeOnWrap = false; this->readInternalReg = false;   // the PC jumped to the vector: cut idle detection
+		this->r[15] = static_cast<int32_t>(this->readLong(0x00000004));
+		this->sr = 0x000000F0;                // IMASK = 15 (interrupts masked)
+		this->halted = false;
+		this->sleeping = false;
+		this->nmiPending = false;
+		this->irqPending = {};
+		this->irqLevelMax = -1;
+		this->cycles = 0;
+
+		this->divu.dvsr = 0; this->divu.dvdnth = 0; this->divu.dvdntl = 0;
+		this->divu.dvdntuh = 0; this->divu.dvdntul = 0; this->divu.dvcr = 0; this->divu.vcrdiv = 0;
+		for(int ch = 0; ch < 2; ch++)
+		{
+			this->dmac.sar[ch] = 0; this->dmac.dar[ch] = 0; this->dmac.tcr[ch] = 0;
+			this->dmac.chcr[ch] = 0; this->dmac.vcrdma[ch] = 0;
+			this->dmac.drcr[ch] = 0;   // initialized to H'00 by a reset
+		}
+		this->dmac.dmaor = 0;
+		this->_resetInternalReg();
+		// The MASTER bit (15) is NOT cleared: it is set by a pin of the chip, not by reset. The rest
+		// of BCR1 returns to its power-on value H'03F0 (Yabause, OnchipReset).
+		this->bcr1 = (this->bcr1 & 0x8000) | 0x03F0;
+	}
+
+	// Reset values of the on-chip registers. Most start at zero, but a
+	// few do NOT, and setting them to zero is not "almost the same": with OCRA=0 instead of H'FFFF the
+	// output compare A matches as soon as the FRC starts running, and if the game turned on CCLRA
+	// the FRC stays STUCK at 0 forever (every timeout that looks at it hangs).
+	// All the values are the SH7604's register initial values, as the chip leaves them
+	// after a power-on reset.
+	void Sh2::_resetInternalReg()
+	{
+		auto& b = this->internalRegs;
+		b.fill(0);
+		// --- SCI ---
+		b[0x01] = 0xFF;    // BRR    (0xFFFFFE01) bit rate register
+		b[0x03] = 0xFF;    // TDR    (0xFFFFFE03) transmit data register
+		b[0x04] = 0x84;    // SSR    (0xFFFFFE04) TDRE=1 + TEND=1: the transmitter starts empty
+		// The transmitter state goes with the reset. It is MANDATORY to restore it here and not only in
+		// the constructor: cpu.reset() sets this.cycles to 0, and an old tsrUntil measured against
+		// the previous counter would stay in the future forever — the transmitter would never
+		// start again. It is measurement trap #2, now on the emulator side.
+		this->sci.tsrUntil = 0; this->_sciRecalc();
+		// --- FRT ---
+		// CAREFUL with TIER: its H'01 is NOT an enabled interrupt. Bit 0 is a
+		// reserved bit that ALWAYS reads 1; ICIE/OCIAE/OCIBE/OVIE all start at 0.
+		b[0x10] = 0x01;    // TIER   (0xFFFFFE10)
+		b[0x17] = 0xE0;    // TOCR   (0xFFFFFE17) bits 7-5 reserved, read 1
+		// ICR (0xFFFFFEE0): a reset initializes ICR to H'8000 or H'0000 depending on the level of the
+		// NMI pin. At rest the line is HIGH -the NMI is triggered on the falling
+		// edge-, so the reset value is H'8000. The read rebuilds it anyway (see
+		// readInternal), but the raw bank has to stay consistent.
+		b[0xE0] = 0x80; b[0xE1] = 0x00;
+		this->frt.ocra = 0xFFFF;   // OCRA (0xFFFFFE14/15, OCRS=0)
+		this->frt.ocrb = 0xFFFF;   // OCRB (0xFFFFFE14/15, OCRS=1)
+		this->frt.remainder = 0;
+		// --- WDT ---
+		// The READ addresses are FE80/FE81/FE83 (writes go to FE80/FE82 with the
+		// magic byte, see _writeWdt).
+		b[0x80] = 0x18;    // WTCSR  (0xFFFFFE80). Bits 4-3 are reserved and read 1
+		b[0x81] = 0x00;    // WTCNT  (0xFFFFFE81). Initialized to H'00 by a reset
+		b[0x83] = 0x1F;    // RSTCSR (0xFFFFFE83). Bits 4-0 are reserved and read 1
+		this->wdt.remainder = 0;
+		// Sync the cached FRT/WDT prescaler with the freshly reset registers.
+		this->_frtRecalc(); this->_wdtRecalc();
+		// Instruction cache: CCR starts at 0 (cache off) and the cache empty.
+		this->icTags.fill(-1); this->icWay.fill(0); this->cacheOn = false; this->icLastLine = -1; this->icLastIdx = -1;
+		// And the fetch page shortcut: between the reset and now the memory map could have
+		// changed (a new BIOS, a cartridge), and its buffer would be left hanging from the old one.
+		this->invalidateFetch();
+		// --- Power-down ---
+		b[0x91] = 0x60;    // SBYCR  (0xFFFFFE91)
+		// --- BSC ---
+		// Like BCR1, the real register is the LOW 16 bits of the long, so the
+		// value is left in the low half: both the long and the word read it correctly.
+		// BCR1 does not go here: it has the MASTER bit, which reset CANNOT overwrite (see reset()).
+		b[0x1E6] = 0x00; b[0x1E7] = 0xFC;   // BCR2 (0xFFFFFFE4) = H'00FC
+		b[0x1EA] = 0xAA; b[0x1EB] = 0xFF;   // WCR  (0xFFFFFFE8) = H'AAFF
+	}
+
+	// FRT input capture: the DOORBELL the two SH-2s use to signal each other. On the Saturn the
+	// FTI pin (input capture) of each one is wired so that the OTHER CPU triggers it
+	// by writing a WORD to a bus address: 0x21000000 rings the doorbell of the
+	// SLAVE and 0x21800000 that of the MASTER (see the routing in bus.js _mmioWrite).
+	// Raises ICF (bit 7 of FTCSR) and copies FRC into FICR. The slave's command dispatcher
+	// that the game leaves in WRAM polls EXACTLY this bit:
+	//     MOV.B @R12,R2   ; R12 = 0xFFFFFE11 (FTCSR)
+	//     AND R13,R2      ; R13 = 0x80 (ICF)
+	//     CMP/EQ R13,R2   ; did a command arrive?
+	//     MOV.B R14,@R12  ; acknowledges it (clears FTCSR) and jumps to the handler
+	// NO LONGER A -ISM: this was ported from Yabause (sh2core.c,
+	// SSH2InputCaptureWriteWord / MSH2InputCaptureWriteWord) and marked as such. It is
+	// confirmed now, with the exact addresses: the FRT input capture can be
+	// triggered on the slave CPU by storing any 16-bit word at address 21000000H.
+	// The same FRT input capture can also be triggered on the master CPU by storing any
+	// 16-bit word at address 21800000H. That matches exactly what we already had,
+	// including that it is a 16-BIT (word) write
+	// and not a byte or long one.
+	// How the slave is left at power-on is confirmed as well: the boot ROM
+	// sets VBR=0x6000400, SP=0x6001000 and enables the FRT input capture
+	// interrupt (64H, level 15) — so the doorbell comes in through vector 0x64 at
+	// level 15, which is the ICIE below.
+// ---- from fix_c.cpp.txt ----
+void Sh2::inputCapture()
+	{
+		auto& b = this->internalRegs;
+		b[0x11] |= 0x80;                       // FTCSR: ICF (Input Capture Flag)
+		b[0x18] = b[0x12]; b[0x19] = b[0x13];  // FICR = copy of the current FRC
+		// It also interrupts if TIER has ICIE (bit 7) enabled. The slave's dispatcher
+		// leaves it OFF (TIER=0x01) and polls the flag, so in practice
+		// this branch is not used; it stays anyway because Yabause has it and other games may
+		// need it. Level = IPRB>>8 (0x60), vector = VCRC>>8 (0x66).
+		if(b[0x10] & 0x80)
+			this->requestInterrupt(b[0x60] & 0xF, b[0x66] & 0x7F);
+	}
+
+	// ---------- SH7604 on-chip FRT (Free-Running Timer) ----------
+	// The FRC (free-running counter, 0xFFFFFE12/13) is a 16-bit counter that counts up
+	// on its own with the CPU clock divided by the TCR prescaler. It is THE stopwatch that
+	// a game has at hand without depending on the VDP or anyone else; the typical
+	// pattern is:
+	//     start = FRC; while((FRC - start) < N);      // wait N ticks
+	// With the FRC stuck always returning the last value written, that subtraction gives 0
+	// FOREVER: the game spins eternally and does NOT throw any error. It is a silent hang.
+	// Level of all the FRT interrupts: IPRB bits 11-8 (FRTIP, 0xFFFFFE60).
+
+	// Runs the FRT for the given CPU cycles. The prescaler gathers the loose cycles in
+	// this.frt.remainder until a counter tick is completed.
+	// Recalculates the FRT's cached prescaler from TCR. Called ONLY when the game
+	// writes TCR (0xFFFFFE16) and at reset — not on every instruction.
+	// TCR bits 1-0 = CKS1/CKS0: 00 = f/8, 01 = f/32, 10 = f/128, 11 = EXTERNAL clock
+	// through the FTCI pin. On the Saturn FTCI is not wired, so with CKS=11 the FRC does not
+	// advance (active=false, it is not an oversight).
+	void Sh2::_frtRecalc()
+	{
+		uint32_t cks = this->internalRegs[0x16] & 0x3;
+		this->frt.active  = (cks != 3);
+		this->frt.shift   = 3 + cks * 2;               // /8 -> 3, /32 -> 5, /128 -> 7
+		this->frt.period = 1 << this->frt.shift;
+	}
+
+	// Runs the FRT for the given cycles using the CACHED prescaler. The common path
+	// (total < period) is just adding to the remainder: no reading TCR or recalculating the shift.
+	// The slow path (>= period, i.e. a tick) is identical to the original.
+	void Sh2::_frtRun(uint32_t cycles)
+	{
+		auto& f = this->frt;
+		if(!f.active) return;
+		uint32_t total = f.remainder + cycles;
+		if(total < f.period){ f.remainder = total; return; }
+		f.remainder = total & (f.period - 1);
+		uint32_t steps = total >> f.shift;
+		while(steps-- > 0) this->_frtIncrement();
+	}
+
+	// One FRC tick: increments and evaluates overflow and both output compares.
+	// The flags are raised on EXACT EQUALITY, not on crossing: the set condition
+	// is that the FRC value becomes equal to OCRA. The difference
+	// matters with OCR=0, where the match falls right when the counter wraps around.
+	//? Yabause (sh2core.c FRTExec) uses a crossing test "frctemp >= ocra && frcold < ocra",
+	//? which with OCRA=0 NEVER matches, and it also sends all three interrupts to the
+	//? input capture vector (vcrc >> 8). Here we follow the hardware, not Yabause. //ok, 16-07-2026
+	void Sh2::_frtIncrement()
+	{
+		auto& b = this->internalRegs;
+		uint32_t frc = (((b[0x12] << 8) | b[0x13]) + 1) & 0xFFFF;
+
+		// Overflow: OVF (FTCSR bit 1) is raised when going from H'FFFF to H'0000.
+		// Interrupts if OVIE (TIER bit 1). Vector FOVV = VCRD bits 14-8 (0xFFFFFE68).
+		if(frc == 0)
+		{
+			b[0x11] |= 0x02;
+			if(b[0x10] & 0x02) this->requestInterrupt(b[0x60] & 0xF, b[0x68] & 0x7F);
+		}
+
+		// Output compare A: OCFA (FTCSR bit 3), interrupts if OCIAE (TIER bit 3).
+		// The clear by CCLRA is applied AFTER evaluating comparator B: on the chip both
+		// look at the SAME FRC value on the same edge, so clearing first would
+		// force a match on an OCRB=0.
+		bool clear = false;
+		if(frc == this->frt.ocra)
+		{
+			b[0x11] |= 0x08;
+			if(b[0x10] & 0x08) this->requestInterrupt(b[0x60] & 0xF, b[0x67] & 0x7F);
+			clear = (b[0x11] & 0x01) != 0;   // CCLRA (FTCSR bit 0): the FRC goes back to 0
+		}
+		// Output compare B: OCFB (FTCSR bit 2), interrupts if OCIBE (TIER bit 2). It shares
+		// the FOCV vector with A (VCRC bits 6-0, 0xFFFFFE67): it is the same OCI line.
+		if(frc == this->frt.ocrb)
+		{
+			b[0x11] |= 0x04;
+			if(b[0x10] & 0x04) this->requestInterrupt(b[0x60] & 0xF, b[0x67] & 0x7F);
+		}
+		if(clear) frc = 0;
+
+		b[0x12] = frc >> 8; b[0x13] = frc & 0xFF;
+	}
+
+	// OCRA and OCRB share the address 0xFFFFFE14/15: the OCRS bit (bit 4) of TOCR
+	// picks which of the two the access hits. It does NOT affect the operation of the
+	// comparators, only access from the CPU.
+	bool Sh2::_ocrIsB() { return (this->internalRegs[0x17] & 0x10) != 0; }
+
+	uint32_t Sh2::_readOcr(uint32_t off, uint32_t size)
+	{
+		uint32_t v = this->_ocrIsB() ? this->frt.ocrb : this->frt.ocra;
+		if(size == 1) return (off == 0x14) ? ((v >> 8) & 0xFF) : (v & 0xFF);
+		return v & 0xFFFF;   // the hardware requires byte access, but the H:L pair reads the same
+	}
+
+	void Sh2::_writeOcr(uint32_t off, uint32_t value, uint32_t size)
+	{
+		uint32_t previous = this->_ocrIsB() ? this->frt.ocrb : this->frt.ocra;
+		uint32_t v;
+		if(size != 1)         v = value & 0xFFFF;
+		else if(off == 0x14) v = ((value & 0xFF) << 8) | (previous & 0xFF);
+		else                  v = (previous & 0xFF00) | (value & 0xFF);
+		if(this->_ocrIsB()) this->frt.ocrb = v; else this->frt.ocra = v;
+	}
+
+	// ---------- SH7604 on-chip WDT (Watchdog Timer) ----------
+	// A single channel, with
+	// TWO modes selected by the WT/IT bit of WTCSR:
+	//   - Interval timer (WT/IT=0): every WTCNT overflow raises OVF and requests an
+	//     ITI interrupt. It is a normal periodic timer.
+	//   - Watchdog (WT/IT=1): the software has to rewrite WTCNT before it
+	//     overflows; if it does not, the chip outputs WDTOVF and -if RSTE is set- it
+	//     resets itself.
+	// Until today the three registers were stored raw: WTCNT never ran, so
+	// interval mode never fired its IRQ and a watchdog reset never happened.
+	// On top of that, writing was BROKEN (see _writeWdt).
+
+	// WTCNT prescaler by CKS2-CKS0 (WTCSR bits 2-0):
+	//   000 = /2, 001 = /64, 010 = /128, 011 = /256, 100 = /512, 101 = /1024,
+	//   110 = /4096, 111 = /8192. CAREFUL: the jump from /2 to /64 is NOT a regular progression
+	//   like the FRT's, it is the hardware's table as is. Matches Yabause (sh2core.c:1546-1571).
+	//ok, 16-07-2026
+
+static const uint32_t WDT_SHIFT[8] = { 1, 6, 7, 8, 9, 10, 12, 13 };
+
+	// Runs the WDT for the given CPU cycles. The prescaler gathers the loose cycles in
+	// this.wdt.remainder until a tick is completed, same as the FRT.
+	// Recalculates the WDT's cached prescaler from WTCSR. Called ONLY when
+	// WTCSR (0x80) is written and at reset.
+	// TME (WTCSR bit 5) is the ONLY thing that gates counting: when the timer enable bit (TME)
+	// goes to 1, the watchdog timer counter begins to count.
+	//? Yabause also stops the counter if OVF or WOVF are set (sh2core.c:2041). The
+	//? hardware does NOT do that: the interval timer overflows AGAIN AND
+	//? AGAIN, with an ITI on every overflow: the hardware raises a new interval timer
+	//? interrupt (ITI) EACH TIME the WTCNT overflows. With Yabause's brake, a game that never
+	//? clears OVF would get ONE SINGLE ITI in the whole session. We go with the hardware: here only TME stops it.
+	void Sh2::_wdtRecalc()
+	{
+		uint32_t w = this->internalRegs[0x80];
+		this->wdt.active  = (w & 0x20) != 0;
+		this->wdt.shift   = WDT_SHIFT[w & 0x7];
+		this->wdt.period = 1 << this->wdt.shift;
+	}
+
+	// Runs the WDT for the given cycles with the CACHED prescaler (same scheme as the FRT).
+	void Sh2::_wdtRun(uint32_t cycles)
+	{
+		auto& w = this->wdt;
+		if(!w.active) return;
+		uint32_t total = w.remainder + cycles;
+		if(total < w.period){ w.remainder = total; return; }
+		w.remainder = total & (w.period - 1);
+		uint32_t steps = total >> w.shift;
+		while(steps-- > 0) this->_wdtIncrement();
+	}
+
+	// One WTCNT tick: increments and, if it overflowed from H'FF to H'00, acts according to the mode.
+	void Sh2::_wdtIncrement()
+	{
+		auto& b = this->internalRegs;
+		uint32_t cnt = (b[0x81] + 1) & 0xFF;
+		b[0x81] = cnt;
+		if(cnt != 0) return;   // overflows (changes from H'FF to H'00)
+
+		if(b[0x80] & 0x40) this->_wdtOverflowWatchdog();
+		else               this->_wdtOverflowInterval();
+	}
+
+	// Overflow in INTERVAL TIMER mode (WT/IT=0): OVF + ITI interrupt.
+	void Sh2::_wdtOverflowInterval()
+	{
+		auto& b = this->internalRegs;
+		b[0x80] |= 0x80;   // OVF (WTCSR bit 7). Does not get set when using watchdog timer mode
+		// Level = IPRA bits 7-4 (WDTIP, 0xFFFFFEE2) and vector = VCRWDT bits 14-8
+		// (WITV, 0xFFFFFEE4). IPRA is a big-endian word: its bits 7-4 are the
+		// HIGH nibble of the byte at 0xFEE3.
+		this->requestInterrupt((b[0xE3] >> 4) & 0xF, b[0xE4] & 0x7F);
+	}
+
+	// Overflow in WATCHDOG mode (WT/IT=1): WOVF and, with RSTE, internal reset of the chip.
+	// Yabause does not even try: "Watchdog Timer
+	// Mode(untested) / LOG(Watchdog timer(WDT mode) overflow not implemented)"
+	// (sh2core.c:2065-2068).
+	void Sh2::_wdtOverflowWatchdog()
+	{
+		auto& b = this->internalRegs;
+		b[0x83] |= 0x80;   // WOVF (RSTCSR bit 7). This bit does not get set when using interval timer mode
+		// RSTE=0 (initial value) means not reset when WTCNT overflows: the LSI is not reset
+		// internally, but WTCNT and WTCSR are reset within the WDT. The chip stays alive
+		// but the WDT itself resets.
+		if(!(b[0x83] & 0x40))
+		{
+			b[0x81] = 0x00;   // WTCNT
+			b[0x80] = 0x18;   // WTCSR (the reserved bits 4-3 read 1 again)
+			this->wdt.remainder = 0;
+			return;
+		}
+		// RSTE=1: a reset of the chip is raised inside the chip at the very moment
+		// the WDTOVF signal fires when WTCNT overflows. RSTS selects power-on or
+		// manual reset; here both fall into the same reset() (we do not model the difference,
+		// which is that a manual reset respects the bus transfers in progress).
+		// RSTCSR is NOT reinitialized: it is set to H'1F when a reset arrives
+		// on the RES pin, but an internal reset from a WDT overflow leaves it alone.
+		// Thanks to that the software can read
+		// WOVF=1 at boot and know it was woken by the watchdog and not by the reset button.
+		uint32_t rstcsr = b[0x83];
+		this->reset();
+		this->internalRegs[0x83] = rstcsr;
+	}
+
+	// Writing the WDT registers. IT IS DIFFERENT FROM ALL THE REST OF THE CHIP:
+	// these registers have to be written with a WORD
+	// store, and WTCNT and WTCSR share the same write address. The value
+	// goes into the LOWER byte of that word, while the upper one has to hold
+	// H'5A (for WTCNT) or H'A5 (for WTCSR).
+	// WITHOUT this the generic path stored the two raw bytes: a "MOV.W R0,@R1" with
+	// R0=0xA518 (that is, WTCSR <- 0x18, the most ordinary thing in the world) left WTCSR=0xA5 -the
+	// MAGIC byte- and WTCNT=0x18. Both registers ended up with garbage from a single write.
+	// It takes the WHOLE range 0x80-0x83 so that no access slips through to the raw
+	// path: the only valid WDT writes are a word to 0x80 and a word to 0x82.
+	// 0x81 (WTCNT) and 0x83 (RSTCSR) are READ addresses, and writing them
+	// would dodge the magic byte, which is exactly the protection the chip wants.
+	//ok, 16-07-2026
+	void Sh2::_writeWdt(uint32_t off, uint32_t value, uint32_t size)
+	{
+		auto& b = this->internalRegs;
+		// Word only. It cannot be accessed via byte or longword transfer instructions.
+		if(size != 2) return;
+		uint32_t high = (value >> 8) & 0xFF, data = value & 0xFF;
+
+		if(off == 0x80)
+		{
+			if(high == 0x5A) { b[0x81] = data; return; }               // WTCNT
+			if(high != 0xA5) return;                                   // invalid magic byte
+			// WTCSR, bit by bit:
+			//   7   OVF   R/(W): only 0 can be written to bit 7, to clear the flag
+			//             -> new = old AND written,
+			//             so a 0 clears it and a 1 leaves it as it was. It is the same pattern
+			//             as the FRT's FTCSR.
+			//             //? Yabause does "WTCSR = (u8)val | 0x18" (sh2core.c:1577), which
+			//             //? lets a write of 1 RAISE OVF by hand and fire an ITI on its own.
+			//             //? The hardware does not allow it.
+			//   6-5 WT/IT and TME: normal R/W.
+			//   4-3 reserved: always read 1.
+			//   2-0 CKS2-CKS0: normal R/W.
+			uint32_t tmeBefore = b[0x80] & 0x20;
+			b[0x80] = ((b[0x80] & data) & 0x80) | (data & 0x67) | 0x18;
+			// Reset puts H'00 into WTCNT, and clearing the TME bit to 0 does the same.
+			// Yabause does not do this: it only turns off its isenable flag and WTCNT
+			// stays where it was.
+			if(tmeBefore && !(b[0x80] & 0x20)) { b[0x81] = 0x00; this->wdt.remainder = 0; }
+			this->_wdtRecalc();   // TME/CKS may have changed the cached prescaler
+			return;
+		}
+		if(off == 0x82)
+		{
+			// RSTCSR. Two different protocols:
+			//   A500H  -> clears WOVF and does NOT touch RSTE/RSTS.
+			//   5AxxH  -> writes RSTE (bit 6) and RSTS (bit 5) and does NOT touch WOVF.
+			if(value == 0xA500) { b[0x83] &= 0x7F; return; }
+			if(high == 0x5A) b[0x83] = (b[0x83] & 0x80) | (data & 0x60) | 0x1F;
+		}
+	}
+
+	// CPU power-on (Yabause's SH2PowerOn): loads the PC and the stack pointer from the
+	// vector table VBR points to. It is NOT a reset: it is what the SMPC does when it
+	// sends SSHON to start the slave running (which was left reset, with VBR=0, since
+	// the console reset) without touching the rest of its state.
+// ---- from fix_d.cpp.txt ----
+void Sh2::turnOn()
+{
+	this->pc = this->readLong(this->vbr);
+	this->r[15] = static_cast<int32_t>(this->readLong((this->vbr + 4)));
+}
+
+// --- Sign extension helpers ---
+int32_t Sh2::sign8(uint32_t v)  { return (v & 0x80)   ? static_cast<int32_t>(v | 0xFFFFFF00u) : static_cast<int32_t>(v); }
+int32_t Sh2::sign12(uint32_t v) { return (v & 0x800)  ? static_cast<int32_t>(v | 0xFFFFF000u) : static_cast<int32_t>(v); }
+int32_t Sh2::sign16(uint32_t v) { return (v & 0x8000) ? static_cast<int32_t>(v | 0xFFFF0000u) : static_cast<int32_t>(v); }
+
+// ---------- CPU memory accesses ----------
+// Every access goes through here: if it falls in the SH7604's on-chip peripheral area
+// the CPU itself handles it; if not, it goes out to the bus.
+bool Sh2::isInternalReg(uint32_t addr) { return addr >= 0xFFFFFE00; }
+
+// Cache DATA ARRAY (partition 110 = 0xC0000000-0xDFFFFFFF): the 4 KB of the
+// cache addressable as RAM ("cache-as-RAM", an SDK technique with the cache in
+// two-way mode; data array, read/write space, 4 KB, mirrored across
+// the whole partition). BEFORE, it fell to the bus masked to 27 bits -> the Boot
+// ROM page: writes were silently swallowed and reads returned bytes from the
+// BIOS — SILENT corruption that the MMIO radar cannot see (the page is valid).
+//ok, 18-07-2026
+bool Sh2::isDataArray(uint32_t addr) { return (addr >> 29) == 6; }
+
+// CACHE PURGE area (0x40000000-0x5FFFFFFF, i.e. addr>>>29 === 2): writing there
+// invalidates the cache line that contains the mirrored address; it does NOT write to
+// memory. It is a NO-OP (Yabause, memory.c MappedMemoryWrite*Nocache: "case 0x2:
+// // Purge Area / return;").
+// It is ESSENTIAL for the slave: the BIOS boot loop purges and polls
+//     MOV.L R0,@R3   ; R3 = 0x46000240, R0 = 0  -> purges the mailbox line
+//     MOV.L @R1,R4   ; R1 = 0x06000240          -> reads the mailbox
+//     CMP/EQ R4,R6   ; R6 = 0x32524459 ("2RDY") -> the magic value the master leaves
+// Since the bus masks to 27 bits (addr & 0x07FFFFFF), without this 0x46000240
+// would fall on WRAM 0x06000240 and the slave would ERASE the mailbox it polls on every
+// pass: it would never boot.
+bool Sh2::isPurge(uint32_t addr) { return (addr >> 29) == 2; }
+
+// A loop that polls an internal COUNTER that goes up on its own with the clock -the timer's FRC
+// (0x12-0x13) or the watchdog's WTCNT (0x81)- is NOT idle even if the CPU state looks
+// stable for an instant: the counter advances anyway and the loop is waiting for it. Status flags,
+// on the other hand (FTCSR/ICF at 0x11, TIER...), are events set by ANOTHER chip, not by the passing of
+// time, so polling them IS idle. Telling the three offsets apart is what makes
+// the slave's spin on ICF get skipped but the FRC timeout not.
+bool Sh2::_isInternalCounter(uint32_t addr) { uint32_t o = addr & 0x1FF; return o == 0x12 || o == 0x13 || o == 0x81; }
+
+// ---------- Instruction cache: fetch, invalidation and purge ----------
+// FETCH. With the cache off (CE=0) or outside the cacheable partition (addr>>>29 != 0)
+// it goes straight to the bus, same as before: a game that does not turn it on changes in nothing.
+// A word never crosses a line (instructions are aligned to 2 and the line is
+// 16), so reading the two bytes from the same line is enough.
+uint16_t Sh2::readInstr(uint32_t addr)
+{
+	if(!this->cacheOn || (addr >> 29) != 0)
+	{
+		// PAGE SHORTCUT. Fetch is 13% of the frame (V8 profile, 25-07-2026) and almost
+		// all of that cost is PATH, not work: readInstr -> SH2.readWord (two
+		// range checks) -> Bus.readWord (the page table). Three calls and four
+		// tests to get two bytes out of a Uint8Array.
+		// But the PC does not jump pages: it stays in the SAME 64 KB page as the previous
+		// fetch except on a long jump. Remembering its buffer, the common case comes down to
+		// one comparison and two reads, with no calls. It is the same pattern that already worked
+		// with the timers' prescaler and with icLastLine below: cache what almost
+		// never changes and recalculate only when it changes.
+		if((addr >> 16) == this->_fetchPage)
+		{
+			const uint8_t* b = this->_fetchBuf;
+			uint32_t m = this->_fetchMask;
+			return static_cast<uint16_t>(((static_cast<uint16_t>(b[addr & m]) << 8) | b[(addr + 1) & m]) );
+		}
+		return this->_fetchSlow(addr);
+	}
+	// LAST LINE shortcut: code runs almost always in order, so two
+	// consecutive fetches fall in the same 16-byte line. Remembering it avoids redoing the
+	// search through the 4 ways in the common case (without this the cache cost ~4% of the frame).
+	if((addr >> 4) == this->icLastLine)
+	{
+		const uint8_t* du = this->icData.data();
+		uint32_t bu = (this->icLastIdx << 4) + (addr & 0xF);
+		return static_cast<uint16_t>(((static_cast<uint16_t>(du[bu]) << 8) | du[bu + 1]) );
+	}
+	uint32_t setIdx = (addr >> 4) & 0x3F;
+	uint32_t tag = (addr >> 10);
+	uint32_t i0 = setIdx << 2;                      // 4 contiguous ways per set
+	int32_t* t = this->icTags.data();
+	int32_t idx = -1;
+	if(t[i0] == static_cast<int32_t>(tag))          idx = static_cast<int32_t>(i0);
+	else if(t[i0 + 1] == static_cast<int32_t>(tag)) idx = static_cast<int32_t>(i0 + 1);
+	else if(t[i0 + 2] == static_cast<int32_t>(tag)) idx = static_cast<int32_t>(i0 + 2);
+	else if(t[i0 + 3] == static_cast<int32_t>(tag)) idx = static_cast<int32_t>(i0 + 3);
+	if(idx < 0)
+	{
+		// Miss: the line is filled from memory and replaced round-robin (the chip
+		// uses LRU; for what matters to us -that a hot loop stays resident- it makes no difference).
+		uint32_t way = this->icWay[setIdx];
+		this->icWay[setIdx] = (way + 1) & 3;
+		idx = static_cast<int32_t>(i0 + way);
+		uint32_t line = (addr & ~0xF);
+		uint8_t* d = this->icData.data();
+		uint32_t b = static_cast<uint32_t>(idx) << 4;
+		for(uint32_t j = 0; j < 16; j++) d[b + j] = this->bus.readByte((line + j)) & 0xFF;
+		t[idx] = static_cast<int32_t>(tag);
+	}
+	this->icLastLine = addr >> 4; this->icLastIdx = idx;   // feeds the shortcut above
+	uint8_t* d = this->icData.data();
+	uint32_t b = (static_cast<uint32_t>(idx) << 4) + (addr & 0xF);
+	return static_cast<uint16_t>(((static_cast<uint16_t>(d[b]) << 8) | d[b + 1]) );
+}
+
+// Long path of the fetch: resolves the address and, if it fell in flat memory (RAM or ROM
+// from the bus page table), leaves that page cached for the next fetches.
+//
+// NOTHING that is not flat memory is cached, and that is why the shortcut is safe:
+//   - the CPU's own internal registers (0xFFFFFE00+) and the cache data array
+//     (0xC0000000): they do not go out to the bus, SH2.readWord resolves them.
+//   - MMIO: it has no entry in the page table (this.bus.pages[p] is undefined),
+//     so it goes through readWord and is NOT cached.
+// The cache is invalidated when the bus rebuilds its pages (Bus._buildPages, e.g.
+// when a cartridge is inserted) and on CPU reset.
+//
+// A word never crosses a page: instructions are aligned to 2 and pages are
+// 64 KB, so addr and addr+1 always fall in the same one.
+uint16_t Sh2::_fetchSlow(uint32_t addr)
+{
+	if(this->isInternalReg(addr) || this->isDataArray(addr)) return this->readWord(addr);
+	uint32_t a = addr & 0x07FFFFFF;
+	// A bus WITHOUT a page table cannot provide the shortcut, and they exist: the SH-2 tests
+	// run it against a fake bus that only implements read/write. There the answer goes
+	// through the normal path and the shortcut simply never kicks in.
+	const Page* pages = this->bus.pages;
+	const Page* e = pages ? &pages[a >> 16] : nullptr;
+	if(e && !e->buf) e = nullptr;   // a page without memory is MMIO
+	if(!e) return this->bus.readWord(addr);      // MMIO (or a bus without pages): no shortcut possible
+	this->_fetchPage  = addr >> 16;
+	this->_fetchBuf  = e->buf;
+	this->_fetchMask = e->mask;
+	const uint8_t* b = e->buf;
+	uint32_t m = e->mask;
+	return static_cast<uint16_t>(((static_cast<uint16_t>(b[a & m]) << 8) | b[(a + 1) & m]) );
+}
+
+// Drops the fetch page shortcut. Called by reset and by the bus when it rebuilds its
+// pages: if that page's buffer changed, the shortcut would be reading the old one.
+void Sh2::invalidateFetch()
+{
+	this->_fetchPage = -1;
+	this->_fetchBuf = nullptr;
+	this->_fetchMask = 0;
+}
+
+// Invalidates the line that contains the address, if it is cached. Called by the
+// writes of THIS CPU (self-modifying code) and by the purge area. CAREFUL: it is NOT called by
+// the other CPU or the DMA — that NON-coherence is precisely what saves the slave when
+// the master erases its code.
+void Sh2::_icInvalidate(uint32_t addr)
+{
+	if((addr >> 29) != 0) return;
+	uint32_t setIdx = (addr >> 4) & 0x3F, tag = (addr >> 10), i0 = setIdx << 2;
+	int32_t* t = this->icTags.data();
+	if(t[i0] == static_cast<int32_t>(tag))          t[i0] = -1;
+	else if(t[i0 + 1] == static_cast<int32_t>(tag)) t[i0 + 1] = -1;
+	else if(t[i0 + 2] == static_cast<int32_t>(tag)) t[i0 + 2] = -1;
+	else if(t[i0 + 3] == static_cast<int32_t>(tag)) t[i0 + 3] = -1;
+	else return;
+	if((addr >> 4) == this->icLastLine) this->icLastLine = -1;   // the shortcut cannot outlive its line
+}
+
+// Full purge (CCR bit 4 = CP) and sync of the cached CE flag.
+void Sh2::_ccrChange()
+{
+	uint32_t ccr = this->internalRegs[0x92];
+	// SWITCH: the instruction cache stays OFF (25-07-2026). It fixed the
+	// SF Alpha slave crash (9-10 crashes -> 0, and headless gave an IDENTICAL
+	// result in the 5 games), but in Sebas's browser the Sega Rally stopped
+	// loading. Since the symptom is on the browser path and does not reproduce headless,
+	// it is turned off until it can be tested in isolation with the browser in front. Set to true
+	// to test it again; the rest of the cache code stays intact.
+	const bool CACHE_INSTR_ENABLED = true;
+	this->cacheOn = CACHE_INSTR_ENABLED && (ccr & 0x01) != 0;   // CE
+	if(ccr & 0x10)                              // CP: purges everything and the bit reads 0
+	{
+		std::fill(this->icTags.begin(), this->icTags.end(), -1);
+		this->icLastLine = -1;
+		this->internalRegs[0x92] = ccr & ~0x10;
+	}
+}
+
+uint8_t Sh2::readByte(uint32_t addr)  { if(this->isInternalReg(addr)){ if(this->_isInternalCounter(addr)) this->readInternalReg = true; return this->readInternal(addr, 1) & 0xFF; }   if(this->isDataArray(addr)) return this->cacheData[addr & 0xFFF]; return this->bus.readByte(addr); }
+uint16_t Sh2::readWord(uint32_t addr)  { if(this->isInternalReg(addr)){ if(this->_isInternalCounter(addr)) this->readInternalReg = true; return this->readInternal(addr, 2) & 0xFFFF; } if(this->isDataArray(addr)){ const uint8_t* c = this->cacheData.data(); uint32_t o = addr & 0xFFF; return static_cast<uint16_t>(((static_cast<uint16_t>(c[o]) << 8) | c[(o + 1) & 0xFFF]) ); } return this->bus.readWord(addr); }
+uint32_t Sh2::readLong(uint32_t addr)  { if(this->isInternalReg(addr)){ if(this->_isInternalCounter(addr)) this->readInternalReg = true; return this->readInternal(addr, 4); }    if(this->isDataArray(addr)){ const uint8_t* c = this->cacheData.data(); uint32_t o = addr & 0xFFF; return ((static_cast<uint32_t>(c[o]) << 24) | (static_cast<uint32_t>(c[(o + 1) & 0xFFF]) << 16) | (static_cast<uint32_t>(c[(o + 2) & 0xFFF]) << 8) | static_cast<uint32_t>(c[(o + 3) & 0xFFF])); } return this->bus.readLong(addr); }
+
+// this.writeOnWrap marks that the loop pass touched memory: if it wrote, it is NOT
+// an idle loop (it moves state forward outside the registers), so it is not skipped.
+// Writes from THIS CPU invalidate its own cache line (self-modifying code),
+// and those to the purge area invalidate the mirrored line. Those from the OTHER CPU and from the DMA do not
+// invalidate anything: that non-coherence is what saves the slave (see readInstr).
+void Sh2::writeByte(uint32_t addr, uint32_t value) { this->writeOnWrap = true; if(this->isInternalReg(addr)) this->writeInternal(addr, value, 1); else if(this->isDataArray(addr)) this->cacheData[addr & 0xFFF] = value & 0xFF; else if(this->isPurge(addr)){ if(this->cacheOn) this->_icInvalidate((addr & 0x1FFFFFFF)); } else { this->bus.writeByte(addr, value); if(this->cacheOn) this->_icInvalidate(addr); } }
+void Sh2::writeWord(uint32_t addr, uint32_t value) { this->writeOnWrap = true; if(this->isInternalReg(addr)) this->writeInternal(addr, value, 2); else if(this->isDataArray(addr)){ uint8_t* c = this->cacheData.data(); uint32_t o = addr & 0xFFF; c[o] = (value >> 8) & 0xFF; c[(o + 1) & 0xFFF] = value & 0xFF; } else if(this->isPurge(addr)){ if(this->cacheOn) this->_icInvalidate((addr & 0x1FFFFFFF)); } else { this->bus.writeWord(addr, value); if(this->cacheOn) this->_icInvalidate(addr); } }
+void Sh2::writeLong(uint32_t addr, uint32_t value) { this->writeOnWrap = true; if(this->isInternalReg(addr)) this->writeInternal(addr, value, 4); else if(this->isDataArray(addr)){ uint8_t* c = this->cacheData.data(); uint32_t o = addr & 0xFFF; c[o] = (value >> 24) & 0xFF; c[(o + 1) & 0xFFF] = (value >> 16) & 0xFF; c[(o + 2) & 0xFFF] = (value >> 8) & 0xFF; c[(o + 3) & 0xFFF] = value & 0xFF; } else if(this->isPurge(addr)){ if(this->cacheOn) this->_icInvalidate((addr & 0x1FFFFFFF)); } else { this->bus.writeLong(addr, value); if(this->cacheOn) this->_icInvalidate(addr); } }
+
+// ---------- On-chip peripherals: read ----------
+// The DIVU registers are mirrored at 0x100-0x11C and 0x120-0x13C, hence
+// the & ~0x20 to normalize the offset.
+// THE SCI CHARACTER TIME. It is resolved ON THE READ of SSR and not with a tick per
+// instruction: the transmitter state is only observable through that register, so
+// as long as nobody asks it costs nothing — the same criterion CA and the SCSP's MIDI
+// flags already use, and the one that avoids the fat the timers had before 24-07.
+//
+// The model comes entirely from the chip's specified SCI behavior, not from an emulator:
+//  - TSR: the SCI moves transmit data held in TDR into TSR, then shifts that data
+//    serially out of the TxD pin. Once a single data byte has gone, the SCI itself
+//    fetches the following transmit byte out of TDR into TSR and starts sending again. If the
+//    TDRE bit inside SSR holds 1, though, the SCI will not move the TDR contents into TSR
+//  - TDRE: the flag becomes 1 on chip reset, whenever the TE bit in SCR gets
+//    cleared to 0, or when the TDR contents are loaded into TSR.
+// In other words: TDRE is released by the TRANSFER TO TSR, and that transfer can only happen when TSR
+// has finished shifting out the previous character. That is what sets the pace of the burst.
+//ok, 29-07-2026
+void Sh2::_sciPutToDay()
+{
+	Sci& s = this->sci;
+	if(s.tsrUntil == 0) return;              // transmitter stopped: nothing to bring up to date
+	if(this->cycles < s.tsrUntil) return;      // the character is still going out
+	s.tsrUntil = 0;                           // TSR became free
+	uint8_t* b = this->internalRegs.data();
+	// With TDRE at 0 there is valid data waiting in TDR: it is loaded and the next one starts.
+	// With TDRE at 1 there is nothing to send, and only then is TEND raised.
+	if(!(b[0x04] & 0x80) && (b[0x02] & 0x20)) this->_sciLoadTsr();
+	else b[0x04] |= 0x04;                     // TEND: the transmission finished
+}
+
+// Moves TDR to TSR: TDRE goes back to 1 and TSR stays busy for as long as the character lasts.
+void Sh2::_sciLoadTsr()
+{
+	uint8_t* b = this->internalRegs.data();
+	b[0x04] |= 0x80;                          // TDRE = 1 (TDR became free)
+	b[0x04] &= ~0x04;                         // TEND = 0 (a transmission is in progress)
+	this->sci.tsrUntil = this->cycles + this->sci.cyclesChar;
+}
+
+// Character length IN CPU CYCLES, recalculated only when the game touches SMR or BRR
+// (it writes them once per session). Caching it is the same lesson as the timers'
+// prescaler, which was recalculated 642k times per frame.
+//
+// Solving the chip's bit-rate formula:
+//     asynchronous:  N = f / (256 x 2^(2n-1) x B) x 10^6 - 1
+//     synchronous:   N = f / ( 32 x 2^(2n-1) x B) x 10^6 - 1
+// The value we need is not B but the CYCLES PER BIT, which are f/B — and there the
+// frequency CANCELS OUT, so there is no need to know at how many MHz the chip runs:
+//     cycles per bit = 256 x 2^(2n-1) x (N+1)  =  128 x 4^n x (N+1)   (asynchronous)
+//     cycles per bit =  32 x 2^(2n-1) x (N+1)  =   16 x 4^n x (N+1)   (synchronous)
+// VERIFIED against the chip's own bit-rate table: with f=14.7456 MHz and 9600 bit/s it gives
+// n=0, N=11 with 0.00% error, and 14.7456e6 / (128 x 12) = 9600 exactly.
+//
+// Bits per character (SMR):
+//   asynchronous: 1 start + 8 or 7 data (CHR) + parity if PE + 1 or 2 stop (STOP)
+//   synchronous:  8, with no start or stop (no stop bits are added)
+void Sh2::_sciRecalc()
+{
+	uint8_t* b = this->internalRegs.data();
+	uint32_t smr = b[0x00], n = smr & 0x3, brr = b[0x01];
+	bool sync = (smr & 0x80) != 0;
+	uint32_t cyclesPerBit = (sync ? 16 : 128) * static_cast<uint32_t>(std::pow(4, n)) * (brr + 1);
+	uint32_t bits = sync ? 8
+		: 1 + ((smr & 0x40) ? 7 : 8) + ((smr & 0x20) ? 1 : 0) + ((smr & 0x08) ? 2 : 1);
+	this->sci.cyclesChar = cyclesPerBit * bits;
+}
+// ---- from fix_e.cpp.txt ----
+uint32_t Sh2::readInternal(uint32_t addr, uint32_t size)
+	{
+		const uint32_t off = (addr & 0x1FF);
+		// SSR: it is the only point through which the transmitter is observed. See _sciPutToDay.
+		if(off == 0x04) this->_sciPutToDay();
+		// The DMAC is resolved BEFORE the switch: its registers are NOT mirrored and the
+		// DIVU's & ~0x20 would clobber them (VCRDMA0, at 0x1A0, would fall on SAR0, at 0x180).
+		if(off >= 0x180 && off <= 0x1B3) return this->_readDmac(off, size);
+		// BCR1: also before the switch (the & ~0x20 would send it to 0x1C0). The real
+		// register is the LOW 16 bits of the long at 0x1E0, so the long is read at 0x1E0
+		// and the word at 0x1E2 (Yabause: "real BCR1 register is located at 0x1E2-0x1E3;
+		// Sega Rally OK"). This is where the MASTER bit lives, which the BIOS checks to know whether it is the
+		// slave: see the constructor's comment.
+		if(off == 0x1E0 && size == 4) return this->bcr1;
+		if(off == 0x1E2 && size == 2) return this->bcr1 & 0xFFFF;
+		// OCRA/OCRB: they share an address, the OCRS bit of TOCR breaks the tie.
+		if(off == 0x14 || off == 0x15) return this->_readOcr(off, size);
+		// ICR (0xFFFFFEE0): the last value written is NOT returned. It is built like this:
+		//   bit 15 NMIL  (R)   level of the NMI pin — this bit cannot be modified
+		//   bits 14-9         reserved: these bits always read 0
+		//   bit  8 NMIE  (R/W) NMI edge (0 = falling, initial)
+		//   bits 7-1          reserved: always read 0
+		//   bit  0 VECMD (R/W) 0 = auto-vector (initial), 1 = external vector
+		// Returning the written value broke all three things: NMIL came out with whatever the game
+		// had put there, the reserved bits did not read 0, and the reset did not leave H'8000.
+		//? NMIL is ALWAYS answered as 1 (pin high = NMI inactive, which is its rest state: the NMI is
+		//? detected on the FALLING edge). We do not model the interval during which the line is low
+		//? during the pulse because our NMI comes in through requestNmi(), which is an edge with no
+		//? duration. If some day a game measures the pulse width, the missing piece goes here.
+		if(off == 0xE0 || off == 0xE1)
+		{
+			auto& b = this->internalRegs;
+			const uint32_t icr = 0x8000 | (b[0xE0] & 0x01 ? 0x0100 : 0) | (b[0xE1] & 0x01);
+			if(size == 1) return (off == 0xE0) ? (icr >> 8) & 0xFF : icr & 0xFF;
+			return icr & 0xFFFF;
+		}
+		switch(off & ~0x20)
+		{
+			case 0x100: return this->divu.dvsr;      // DVSR
+			case 0x104: return this->divu.dvdntl;    // DVDNT: returns the quotient
+			case 0x108: return this->divu.dvcr;      // DVCR
+			case 0x10C: return this->divu.vcrdiv;    // VCRDIV
+			case 0x110: return this->divu.dvdnth;    // DVDNTH: remainder
+			case 0x114: return this->divu.dvdntl;    // DVDNTL: quotient
+			case 0x118: return this->divu.dvdntuh;   // DVDNTUH
+			case 0x11C: return this->divu.dvdntul;   // DVDNTUL
+		}
+		// Remaining registers: the last value written is returned (big-endian).
+		auto& b = this->internalRegs;
+		if(size == 1) return b[off];
+		if(size == 2) return (b[off] << 8) | b[(off + 1) & 0x1FF];
+		return (((b[off] << 24) | (b[(off + 1) & 0x1FF] << 16) |
+			(b[(off + 2) & 0x1FF] << 8) | b[(off + 3) & 0x1FF]));
+	}
+
+	// ---------- On-chip peripherals: write ----------
+	void Sh2::writeInternal(uint32_t addr, uint32_t value, uint32_t size)
+	{
+		const uint32_t off = (addr & 0x1FF);
+		if(off >= 0x180 && off <= 0x1B3) { this->_writeDmac(off, value, size); return; }
+		// BCR1: only written as a LONG (Yabause has no word case). The high 16 bits
+		// of the value are the write key 0xA55A and are discarded; bit 15
+		// (MASTER) CANNOT be overwritten: the chip sets it. The BIOS writes 0xA55A03F1.
+		if(off == 0x1E0 && size == 4) { this->bcr1 = (this->bcr1 & 0x8000) | (value & 0x1FF7); return; }
+		// OCRA/OCRB: they share an address, the OCRS bit of TOCR breaks the tie.
+		if(off == 0x14 || off == 0x15) { this->_writeOcr(off, value, size); return; }
+		// WDT (0x80-0x83): the write carries a magic byte and cannot be resolved with the
+		// generic path.
+		if(off >= 0x80 && off <= 0x83) { this->_writeWdt(off, value, size); return; }
+		// FTCSR (0xFFFFFE11): it is R/(W). The flags (bits 7 and 3-1) can ONLY be CLEARED
+		// by writing a 0; writing a 1 does NOT raise them, it leaves them as they were (only
+		// a 0 can be written, and it clears flags).
+		// Bit 0 (CCLRA) is normal R/W. Without this a game that writes FTCSR to
+		// turn on CCLRA could raise flags by hand and fire interrupts on its own.
+		if(off == 0x11 && size == 1)
+		{
+			auto& f = this->internalRegs;
+			f[0x11] = (f[0x11] & (value & 0xFE)) | (value & 0x01);
+			return;
+		}
+		// The SCI's SSR (0xFFFFFE04): SAME CLASS AS FTCSR, and we stored it raw.
+		//
+		// WHY IT MATTERS, measured on 28-07-2026 with diag/sci-usage.mjs: **7 of the 10 games
+		// use the SCI** (daytona, daycce, rally, vc, vf2, touring, xmenvs). They all do the
+		// same: configure SMR/BRR, turn on TE in SCR, load TDR and then POLL
+		// SSR waiting for TDRE. With the register stored raw, the TDRE the game clears is
+		// raised again by NOBODY, so that wait runs until the game's own timeout:
+		// the SSR reads came out at 32,770, 65,538 and 98,306 — exact multiples of 32,768,
+		// which is the game's retry counter reaching its limit IN FULL, again and again.
+		// That is ~262,000 instructions thrown away per attempt, i.e. ALMOST A FRAME AND A HALF of
+		// CPU each time, and that shifts the phase of everything else in the frame.
+		// (PENDING.md had the SCI down as "dev/debug, no game uses it". It was false.)
+		//
+		// The Serial Status Register:
+		//   bit 7 TDRE  R/(W)  can only be cleared by writing 0 after reading 1
+		//   bit 6 RDRF  R/(W)  same      bits 5-3 ORER/FER/PER  R/(W)  same
+		//   bit 2 TEND  (R)    READ ONLY
+		//   bit 1 MPB   (R)    READ ONLY
+		//   bit 0 MPBT  R/W
+		// And what was missing altogether: **TDRE is set back to 1 by the HARDWARE when it moves
+		// the data from TDR to TSR**. That transfer is immediate if the transmitter is free; what
+		// takes time is shifting the character out of the pin, and that is signaled by TEND, not TDRE.
+		if(off == 0x04 && size == 1)
+		{
+			auto& b = this->internalRegs;
+			const uint32_t CLR = 0xF8, RO = 0x06, RW = 0x01;   // "write 0 to clear" / read only / R/W
+			// The clear-with-zero ones: writing 1 leaves them as they were, writing 0 clears them.
+			uint32_t n = (b[0x04] & ~CLR) | (b[0x04] & CLR & value);
+			n = (n & ~RW) | (value & RW);             // MPBT is normal R/W
+			n = (n & ~RO) | (b[0x04] & RO);           // TEND and MPB are not overwritten
+			b[0x04] = n & 0xFF;
+			// ★ WITH THE TRANSMITTER OFF, TDRE CANNOT BE CLEARED. The TE bit of SCR
+			// works like this:
+			//   0 — Transmitter disabled. The TDRE flag (transmit data register empty) of the
+			//    serial status register (SSR) stays LOCKED AT 1.
+			//   1 — Transmitter enabled. Serial transmission begins once data is in
+			//    TDR and the program has cleared TDRE (transmit data register empty)
+			//    in SSR to 0.
+			// Without this the chip enters a state it never leaves, and it is MEASURED
+			// (diag/sci-trace.mjs, Daytona USA frame 1106): the game clears TDRE with TE=0, and
+			// only AFTERWARDS turns on TE. Since the load from TDR to TSR is triggered by clearing TDRE and
+			// that trigger had already gone by, it was left at TDRE=0 / TEND=1 / TSR free, i.e. "there is data
+			// waiting" with nobody ever moving it — and the game polled the 32,767 passes
+			// of its timeout INSIDE a critical section with IMASK=15. It never came back from there.
+			// With the lock, that write clears nothing, the game sees TDRE=1, sends the byte with TE
+			// already on, and the flow continues the way the hardware does it.
+			//ok, 29-07-2026
+			if(!(b[0x02] & 0x20)) b[0x04] |= 0x80;
+			// TDR -> TSR: clearing TDRE is the signal that TDR holds valid data. The SCI moves it
+			// to TSR *when TSR is free*, and only then does TDRE go back to 1.
+			// If TSR is still busy with the previous character, TDRE stays at 0 and it is raised by
+			// _sciPutToDay when the character time is up: THAT is the real pace of
+			// the burst, and it is what did not exist before.
+			if((b[0x02] & 0x20) && !(b[0x04] & 0x80) && this->sci.tsrUntil == 0)
+				this->_sciLoadTsr();
+			return;
+		}
+		const int32_t v = static_cast<int32_t>(value);
+		switch(off & ~0x20)
+		{
+			case 0x100: this->divu.dvsr = static_cast<uint32_t>(v); return;                       // DVSR
+			case 0x104: this->divide32(v); return;                        // DVDNT: starts 32/32
+			case 0x108: this->divu.dvcr = value & 0x3; return;             // DVCR
+			case 0x10C: this->divu.vcrdiv = value & 0xFFFF; return;        // VCRDIV
+			case 0x110: this->divu.dvdnth = static_cast<uint32_t>(v); return;                     // DVDNTH
+			case 0x114: this->divide64(v); return;                        // DVDNTL: starts 64/32
+			case 0x118: this->divu.dvdntuh = static_cast<uint32_t>(v); return;                    // DVDNTUH
+			case 0x11C: this->divu.dvdntul = static_cast<uint32_t>(v); return;                    // DVDNTUL
+		}
+		// SMR (0x00) and BRR (0x01) set the character length; SCR (0x02) the TE bit. All three
+		// go through the raw path below and then the transmitter is readjusted.
+		if(off <= 0x02)
+		{
+			auto& b = this->internalRegs;
+			const bool teBefore = (b[0x02] & 0x20) != 0;
+			if(size == 1) b[off] = value & 0xFF;
+			else { b[off] = (value >> 8) & 0xFF; b[(off + 1) & 0x1FF] = value & 0xFF; }
+			if(off <= 0x01) this->_sciRecalc();
+			// TDRE is set to 1 when the TE bit in SCR is cleared to 0: turning off
+			// the transmitter leaves it empty and stops TSR.
+			if(teBefore && !(b[0x02] & 0x20)){ b[0x04] |= 0x84; this->sci.tsrUntil = 0; }
+			return;
+		}
+		auto& b = this->internalRegs;
+		if(size == 1) b[off] = value & 0xFF;
+		else if(size == 2) { b[off] = (value >> 8) & 0xFF; b[(off + 1) & 0x1FF] = value & 0xFF; }
+		else {
+			b[off] = (value >> 24) & 0xFF; b[(off + 1) & 0x1FF] = (value >> 16) & 0xFF;
+			b[(off + 2) & 0x1FF] = (value >> 8) & 0xFF; b[(off + 3) & 0x1FF] = value & 0xFF;
+		}
+		// TCR (0x16) sets the FRT's cached prescaler: if the write touches it, recalculate.
+		if(off <= 0x16 && off + size > 0x16) this->_frtRecalc();
+		// CCR (0x92) turns the cache on/off (CE) and purges it (CP).
+		if(off <= 0x92 && off + size > 0x92) this->_ccrChange();
+	}
+
+	// ---------- SH7604 on-chip DMAC (0xFFFFFF80-0xFFFFFFB3) ----------
+	// Ported from Yabause (sh2core.c: OnchipRead/WriteLong, DMAExec, DMATransfer).
+	//? HLE: the transfer is INSTANTANEOUS when armed, not cycle by cycle. Yabause does
+	//? the same unless asked for fine timing (use_sh2_dma_timing). //!wip, 16-07-2026
+
+	// Full value (32 bits) of the DMAC register that contains the offset.
+// ---- from fix_f.cpp.txt ----
+uint32_t Sh2::_dmacValue(uint32_t off)
+	{
+		switch(off & ~0x3)
+		{
+			case 0x180: return this->dmac.sar[0]    ;   // SAR0
+			case 0x184: return this->dmac.dar[0]    ;   // DAR0
+			case 0x188: return this->dmac.tcr[0]    ;   // TCR0
+			case 0x18C: return this->dmac.chcr[0]   ;   // CHCR0
+			case 0x190: return this->dmac.sar[1]    ;   // SAR1
+			case 0x194: return this->dmac.dar[1]    ;   // DAR1
+			case 0x198: return this->dmac.tcr[1]    ;   // TCR1
+			case 0x19C: return this->dmac.chcr[1]   ;   // CHCR1
+			case 0x1A0: return this->dmac.vcrdma[0] ;   // VCRDMA0
+			case 0x1A8: return this->dmac.vcrdma[1] ;   // VCRDMA1
+			case 0x1B0: return this->dmac.dmaor     ;   // DMAOR
+		}
+		return 0;   // reserved holes in the map (0x1A4, 0x1AC...)
+	}
+
+	// Read of a DMAC register respecting the access width (big-endian).
+	uint32_t Sh2::_readDmac(uint32_t off, uint32_t size)
+	{
+		const uint32_t v = this->_dmacValue(off);
+		if(size == 4) return v;
+		const uint32_t offset = (4 - size - (off & 3)) * 8;
+		return (v >> offset) & (size == 2 ? 0xFFFF : 0xFF);
+	}
+
+	// Write of a DMAC register. 8/16-bit accesses are read-modify-write
+	// on the whole register so as not to lose the rest of the bits.
+	void Sh2::_writeDmac(uint32_t off, uint32_t value, uint32_t size)
+	{
+		uint32_t v = value;
+		if(size != 4)
+		{
+			const uint32_t offset = (4 - size - (off & 3)) * 8;
+			const uint32_t m = (((size == 2 ? 0xFFFF : 0xFF) << offset));
+			v = ((this->_dmacValue(off) & ~m) | ((value << offset) & m));
+		}
+		switch(off & ~0x3)
+		{
+			case 0x180: this->dmac.sar[0] = v; return;
+			case 0x184: this->dmac.dar[0] = v; return;
+			case 0x188: this->dmac.tcr[0] = v & 0xFFFFFF; return;
+			case 0x190: this->dmac.sar[1] = v; return;
+			case 0x194: this->dmac.dar[1] = v; return;
+			case 0x198: this->dmac.tcr[1] = v & 0xFFFFFF; return;
+			case 0x1A0: this->dmac.vcrdma[0] = v & 0xFFFF; return;
+			case 0x1A8: this->dmac.vcrdma[1] = v & 0xFFFF; return;
+			// CHCR: arming the channel (DE=1, TE=0) with the DMAC enabled starts the
+			// transfer. It is THE trigger games wait for.
+			case 0x18C:
+			case 0x19C:
+			{
+				const int channel = ((off & ~0x3) == 0x18C) ? 0 : 1;
+				this->dmac.chcr[channel] = v & 0xFFFF;
+				if((this->dmac.dmaor & 7) == 1 && (v & 0x3) == 1) this->_dmaExecute();
+				return;
+			}
+			// DRCR0/DRCR1: which source the transfer request comes from (see _dmaExecute).
+			// They are 8-bit R/W, bits 7-2 reserved, bits 1-0 = RS1/RS0.
+			case 0x71:
+			case 0x72:
+				this->dmac.drcr[off - 0x71] = value & 0x3;
+				return;
+			// DMAOR: enabling the DMAC (DME) starts the channels that were already armed.
+			case 0x1B0:
+				this->dmac.dmaor = v & 0xF;
+				if((v & 7) == 1) this->_dmaExecute();
+				return;
+		}
+	}
+
+	// DMAExec: runs the armed channels (DE=1, TE=0). With AE (address error) or NMIF
+	// on, the DMAC does not start.
+	// THE CHANNEL ONLY STARTS BY ITSELF IN AUTO-REQUEST. CHCR bit 9 = AR:
+	// 0 selects module request mode (the reset value), 1 selects auto-request mode, and the bit
+	// chooses whether the transfer request comes from within the DMAC itself or from an external
+	// source / the on-chip SCI module.
+	// With AR=0 the request has to be brought by the source DRCR selects:
+	// RS1/RS0 = 00 DREQ (external pin), 01 SCI RXI, 10 SCI TXI, 11 prohibited.
+	//? On the Saturn the SCI is not used (no game touches it) and there is no record of the DREQ pin being
+	//? wired, same as the FRT's FTCI: that is why a channel with AR=0 is started by NOBODY here.
+	//? If some day a game shows up that arms with AR=0 and expects it to transfer, the missing
+	//? piece is whoever asserts DREQ, and it goes in that place — not by loosening this gate.
+	// Before, it ALWAYS started with DE=1, i.e. treating everything as auto-request. Measured on
+	// 28-07-2026 over 6 games and 1,500 frames: **all 4,025 armed channels have AR=1**
+	// (sfa 292, sonic 629, vc 3,006, touring 76, rally 22; daytona does not use the on-chip DMAC),
+	// so the gate does not change the behavior of any of them — it is there for accuracy and for the
+	// other 490 discs, not to fix a symptom.
+	// ✔ AUDITED AGAINST THE CHIP'S SPEC AND CORRECT (29-07-2026) — do not re-audit.
+	// The gate is `chcr & 0x203 === 0x201`, i.e. DE=1 (bit 0), TE=0 (bit 1) and **AR=1** (bit 9).
+	// The DE bit: in auto-request the transfer starts as soon as this bit and the
+	// DME bit of DMAOR both read 1... **In the modes where the request is external or
+	// comes from an on-chip peripheral module, the transfer starts once that DMA
+	// transfer request arrives**, and only while this bit and DME stay set
+	// to 1.
+	// In other words: with AR=0 writing DE=1 starts NOTHING, and that is exactly what we do.
+	//
+	// The THREE request sources that would remain with AR=0 (DRCR) and why none of them fires:
+	//   RS=00 external DREQ  -> there is no record of the pin being wired on the Saturn (same case as
+	//                          the FRT's FTCI).
+	//   RS=01 SCI RXI        -> **impossible, and now measured**: the 7 games that use the SCI
+	//                          ask for `SCR=0x12`, i.e. RE=1 with CKE=2 (EXTERNAL clock). Without a cable
+	//                          there is no clock, no reception, and RXI is never generated.
+	//   RS=10 SCI TXI        -> this one COULD happen (the transmitter works since 28-07), but
+	//                          no game arms a channel with AR=0: measured over 6 games and 1,500
+	//                          frames, **all 4,025 armed channels have AR=1**.
+	//? What is still missing from this chip is not the gate but the TIME: the transfer runs
+	//? entirely inside the CHCR write, with zero latency. It is the "the hardware
+	//? TAKES TIME" pattern unresolved here, but there is no measured symptom that can be attributed to it.
+	//ok, 29-07-2026
+	void Sh2::_dmaExecute()
+	{
+		if(this->dmac.dmaor & 0x6) return;
+		if((this->dmac.chcr[0] & 0x203) == 0x201) this->_dmaTransfer(0);
+		if((this->dmac.chcr[1] & 0x203) == 0x201) this->_dmaTransfer(1);
+	}
+
+	// DMATransfer: moves a channel's block and, when done, SETS TE (bit 1) in
+	// CHCR. That bit is the one games poll ("spin while CHCR & 3 == 1"), so
+	// without setting it they are left waiting forever.
+	void Sh2::_dmaTransfer(int channel)
+	{
+		const uint32_t chcr = this->dmac.chcr[channel];
+		if(!(chcr & 0x2))   // TE off: there is transfer left to do
+		{
+			// SM (bits 13-12) and DM (bits 15-14): 0 = fixed, 1 = increment, 2 = decrement.
+			int incSrc = 0, incDst = 0;
+			switch(chcr & 0x3000) { case 0x1000: incSrc = 1; break; case 0x2000: incSrc = -1; break; }
+			switch(chcr & 0xC000) { case 0x4000: incDst = 1; break; case 0x8000: incDst = -1; break; }
+
+			// TS (bits 11-10): 0 = byte, 1 = word, 2 = long, 3 = 16-byte block (by longs).
+			const int ts = (chcr >> 10) & 0x3;
+			int width = (ts == 0) ? 1 : (ts == 1) ? 2 : 4;
+			incSrc *= width; incDst *= width;
+
+			uint32_t sar = this->dmac.sar[channel];
+			uint32_t dar = this->dmac.dar[channel];
+			const uint32_t cnt = this->dmac.tcr[channel];
+			for(uint32_t i = 0; i < cnt; i++)
+			{
+				if(width == 1)      this->bus.writeByte(dar, this->bus.readByte(sar));
+				else if(width == 2) this->bus.writeWord(dar, this->bus.readWord(sar));
+				else                 this->bus.writeLong(dar, this->bus.readLong(sar));
+				sar = (sar + incSrc);
+				dar = (dar + incDst);
+			}
+			this->dmac.sar[channel] = sar;
+			this->dmac.dar[channel] = dar;
+			this->dmac.tcr[channel] = 0;
+		}
+
+		// IE (bit 2): transfer end interrupt. The level comes from IPRA
+		// (bits 11-8) and the vector from the channel's VCRDMA.
+		if(chcr & 0x4)
+		{
+			const uint32_t ipra = this->readInternal(0xFFFFFEE2, 2) & 0xFFFF;
+			this->requestInterrupt((ipra >> 8) & 0xF, this->dmac.vcrdma[channel] & 0x7F);
+		}
+
+		this->dmac.chcr[channel] |= 0x2;   // TE: transfer finished
+	}
+
+	// Division overflow: sets OVF and, if OVFIE is active, requests the interrupt.
+	// The level comes from IPRA (bits 15-12), which lives in the on-chip area (0xFFFFFEE2).
+	void Sh2::_divOverflow()
+	{
+		this->divu.dvcr |= 1;
+		if(this->divu.dvcr & 0x2)
+		{
+			const uint32_t ipra = this->readInternal(0xFFFFFEE2, 2) & 0xFFFF;
+			this->requestInterrupt((ipra >> 12) & 0xF, this->divu.vcrdiv & 0x7F);
+		}
+	}
+
+	// DIVU: 32/32 division (triggered by writing DVDNT). Quotient -> DVDNTL/DVDNT,
+	// remainder -> DVDNTH. Truncates toward zero, same as the HW.
+	void Sh2::divide32(int32_t dividend)
+	{
+		const int32_t divisor = this->divu.dvsr;
+		if(divisor == 0)
+		{
+			// Division by zero: saturates and uses the dividend's 3 high bits for DVDNTH.
+			if(dividend & 0x80000000)
+			{
+				this->divu.dvdntl = 0x80000000 | 0;
+				this->divu.dvdnth = (0xFFFFFFFC | ((static_cast<uint32_t>(dividend) >> 29) & 0x3)) | 0;
+			}
+			else
+			{
+				this->divu.dvdntl = 0x7FFFFFFF;
+				this->divu.dvdnth = (static_cast<uint32_t>(dividend) >> 29) | 0;
+			}
+			this->_divOverflow();
+		}
+		else
+		{
+			const int32_t d = dividend;
+			this->divu.dvdntl = (d / divisor) | 0;   // the | 0 truncates toward zero
+			this->divu.dvdnth = (d % divisor) | 0;
+		}
+		this->divu.dvdntul = this->divu.dvdntl;
+		this->divu.dvdntuh = this->divu.dvdnth;
+	}
+
+	// DIVU: 64/32 division (triggered by writing DVDNTL). The dividend is
+	// DVDNTH:DVDNTL, signed. Quotient -> DVDNTL, remainder -> DVDNTH.
+	void Sh2::divide64(int32_t low)
+	{
+		const int32_t divisor = this->divu.dvsr;
+		int64_t dividend = (static_cast<int64_t>(this->divu.dvdnth) << 32) | (static_cast<uint32_t>(low));
+
+		if(divisor == 0)
+		{
+			this->divu.dvdntl = (this->divu.dvdnth & 0x80000000) ? (0x80000000 | 0) : 0x7FFFFFFF;
+			this->divu.dvdnth = (this->divu.dvdnth << 3) | 0;
+			this->_divOverflow();
+		}
+		else
+		{
+			int64_t q = dividend / static_cast<int64_t>(divisor);   // BigInt also truncates toward zero
+			int64_t r = dividend % static_cast<int64_t>(divisor);
+			if(q > 0x7FFFFFFF)
+			{
+				this->divu.dvdntl = 0x7FFFFFFF;
+				this->divu.dvdnth = 0xFFFFFFFE | 0;
+				this->_divOverflow();
+			}
+			else if((q >> 32) < -1)
+			{
+				this->divu.dvdntl = 0x80000000 | 0;
+				this->divu.dvdnth = 0xFFFFFFFE | 0;
+				this->_divOverflow();
+			}
+			else
+			{
+				this->divu.dvdntl = static_cast<int32_t>(q) | 0;
+				this->divu.dvdnth = static_cast<int32_t>(r) | 0;
+			}
+		}
+		this->divu.dvdntul = this->divu.dvdntl;
+		this->divu.dvdntuh = this->divu.dvdnth;
+	}
+// ---- from fix_g.cpp.txt ----
+int32_t Sh2::step()
+{
+	// The FRT runs on the CPU clock, and it goes BEFORE everything for two reasons:
+	// 1) It does NOT stop in SLEEP: the CPU halts
+	//    right after SLEEP executes, but the on-chip peripheral
+	//    modules keep clocking while sleeping. An output compare or
+	//    the FRC overflow are among the few things that can WAKE the CPU, so
+	//    it has to keep counting even if below we exit through sleeping.
+	// 2) Running it first, the interrupt it raises is handled in this same
+	//    step() and not in the next one.
+	this->_frtRun(1);
+	// The WDT goes next to the FRT for the same two reasons. It is another on-chip module,
+	// so it does not stop in SLEEP either: all on-chip peripherals keep running in sleep
+	// mode, with no exception, and the interval mode's ITI
+	// is one of the things that can WAKE the CPU. Careful with STANDBY,
+	// which is something else: there everything does stop, but to enter standby the hardware
+	// requires TME=0 (the chip cannot enter standby with the TME bit still set to
+	// 1), so the WDT is already stopped by TME before entering.
+	this->_wdtRun(1);
+
+	// The NMI goes FIRST and IMASK does not filter it: it is the only one that can bring the
+	// CPU out of a SLEEP done with IMASK at 15 (see requestNmi).
+	if(this->nmiPending)
+		this->_serveNmi();
+	// Serve the pending interrupt with the HIGHEST level above IMASK.
+	else if(this->irqPending.size() > 0)
+	{
+		const uint32_t imask = (this->sr >> 4) & 0xF;
+		int best = -1; uint32_t bestLevel = imask;
+		for(size_t i = 0; i < this->irqPending.size(); i++)
+			if(this->irqPending[i].level > bestLevel) { bestLevel = this->irqPending[i].level; best = (int)i; }
+		if(best >= 0)
+		{
+			const auto irq = this->irqPending[best];
+			this->irqPending.erase(this->irqPending.begin() + best);
+			// Recalculate the maximum: the highest one was just removed. It is O(n) but
+			// happens once per interrupt served, not per step.
+			int32_t mx = -1;
+			for(size_t i = 0; i < this->irqPending.size(); i++)
+				if(this->irqPending[i].level > mx) mx = (int32_t)this->irqPending[i].level;
+			this->irqLevelMax = mx;
+			this->_serveInterrupt(irq.level, irq.vector);
+		}
+	}
+
+	if(this->halted || this->sleeping)
+		return 0;
+
+	// Idle skip: in a spin loop confirmed idle, spinning is a no-op (same state, no
+	// writes). The timers and IRQs already ran above, so the CPU spends the cycle
+	// without executing the loop. this.idle is cleared every chunk (stepsBlock) and when serving an IRQ.
+	if(this->idle){ this->cycles++; return 1; }
+
+	// The PC is recorded BEFORE the fetch: that way the second to last in the history is the
+	// instruction that jumped into nothing, and the last one the first opcode of zeros.
+	if(this->tracing){ this->histPc[this->histIdx] = (int32_t)this->pc; this->histIdx = (this->histIdx + 1) & 15; }
+
+	const uint32_t pcBefore = this->pc;
+	const uint16_t op = this->readInstr(this->pc);   // through the instruction cache (or directly if it is off)
+	this->pc = (this->pc + 2) & 0xFFFFFFFF;
+	this->execute(op);
+	// REAL cost of the instruction (see SH2_CYCLES above), not a fixed 1. The
+	// conditionals that branch add their extra from group8(), so here the table is read
+	// AFTER executing: if it were added before, group8's += would be overwritten.
+	this->cycles += SH2_CYCLES[op & 0xFFFF];
+
+	// Idle loop detection: if it was a short branch BACKWARD (delta <= 16 bytes, a
+	// loop of <= 8 instructions) and the complete architectural state was IDENTICAL to that of
+	// the previous pass through the same target, WITHOUT having written memory, the loop is not
+	// progressing -> it is provably idle (not a heuristic) and we mark it to skip it.
+	const uint32_t delta = (pcBefore - this->pc) & 0xFFFFFFFF;
+	// Limit of the back-branch we consider an idle loop: 44 bytes (<= 22 instructions).
+	// Proven transparent (final state hash IDENTICAL at 16, 32 and 44 in the 5 games):
+	// _snapEqual() gates EVERY skip, so a larger limit only enables skipping
+	// slightly longer loops, it never skips too much. At 32 the 24-byte spin-wait of the
+	// SF Alpha's slave falls into the idle-skip (Sebas: "+100%").
+	// At 44 the DAYTONA's slave one falls in too, which measures 42 bytes (0x6034f34-0x6034f5e, 8
+	// instructions) and spun 40,680 times per frame -325,437 steps- burning 27.7%
+	// of the frame to do nothing. Measured interleaved A/B with the minimum of each branch:
+	//    daytona +46.4%   sonic +0.4%   rally -0.1%   sfa -2.5%
+	// The SF Alpha's -2.5% is the real price: more back-branches qualify, i.e. more
+	// calls to _snapEqual() (22 registers) in loops that are NOT idle. It is paid because
+	// it is on the order of the noise and on the other side there are 46 points.
+	//? Do NOT raise it "just in case": at 64 the SF Alpha sinks -29.1% from that same cost,
+	//? and the Daytona gains nothing more (its loop already fits in 44). The limit is raised when
+	//? there is a measured loop that does not fit, not before.
+	if(delta != 0 && delta <= 44)
+	{
+		if(this->pc == this->idleBackPC && !this->writeOnWrap && !this->readInternalReg && this->_snapEqual())
+			this->idle = true;
+		else { this->idleBackPC = (int32_t)this->pc; this->_saveSnap(); }
+		this->writeOnWrap = false;
+		this->readInternalReg = false;
+	}
+	return 1;
+}
+
+// ------------------------------------------------------------------------------
+// DRY RUN: spend in one go the cycles in which the CPU is not going to do ANYTHING.
+//
+// Measured on 25-07-2026 with diag/instr-per-frame.mjs: 58-74% of the master's steps
+// are IDLE-SKIP (the SF Alpha's slave, 97%). In the Rally that is ~235,000 passes per
+// frame that enter step(), run two timers ONE cycle at a time, check for an IRQ, charge
+// one cycle and leave. The useful work of those passes is "let time go by".
+//
+// Here we compute HOW MANY cycles can go by without anything in the chip changing state, and
+// charge them in one go. It is transparent BY CONSTRUCTION, not by luck: the cap is the
+// cycle BEFORE the next tick that could do something observable, so inside the
+// jump there is no event to miss. The tick itself is still executed by step(),
+// on its exact cycle and through the usual path.
+//
+// Returns the cycles skipped (0 = nothing to skip, keep going step by step).
+// It can only be called by someone who knows the CPU is not going to execute instructions: idle
+// (spin-loop proven by _snapEqual) or sleeping (SLEEP waiting for an IRQ).
+int32_t Sh2::runDry(int32_t cyclesMax)
+{
+	if(cyclesMax <= 0) return 0;
+	// With something pending to serve NOTHING is skipped: step() handles that right away,
+	// and besides it is what brings the CPU out of idle or SLEEP.
+	if(this->nmiPending) return 0;
+	// BUT "pending" is NOT "there is something in the queue": it is that there is something that can be SERVED.
+	// The SAME criterion as step() a few lines above —level > IMASK— is used, and not one
+	// of its own, because any difference between the two jams this again.
+	//
+	// THE BUG IT FIXES (27-07-2026, Sebas sent it for review): looking at irqPending.length
+	// alone SELF-BLOCKS with a masked IRQ. Measured on the Rally's master: the queue
+	// stays with levels 14 and 15 while SR has IMASK at 15, i.e. NEITHER of the
+	// two exceeds the mask and step() is never going to serve them. With the old check,
+	// 100% of the 17,845,320 calls over 40 frames left through here without even evaluating
+	// the jump: the CPU stayed marked idle, step() came in through its early-return and left, and
+	// the runFrame loop called it 446,919 TIMES PER FRAME to spend one cycle
+	// each time.
+	//
+	// Jumping with masked IRQs in the queue is correct: in a dry run NO code is executed,
+	// so SR does not change and those IRQs remain unservable for the whole jump.
+	// The ones that could appear in the middle are those of the on-chip timers, and the jump is already
+	// capped at their next event (the FRT/WDT calculation below); external ones
+	// arrive through requestInterrupt and at most wait as long as the chunk lasts, same as today.
+	// The check goes against irqLevelMax (cached) and NOT by walking the queue: this path
+	// runs millions of times per frame and walking it cost -8.5% in the SF Alpha,
+	// so the fix was eating its own gain.
+	if(this->irqLevelMax > ((int32_t)((this->sr >> 4) & 0xF))) return 0;
+
+	uint32_t k = cyclesMax;
+
+	// FRT: the FRC goes up by 1 every `period` cycles. It does something observable when it reaches
+	// OCRA, OCRB or 0 (overflow -> OVF, and it may interrupt). The closest one is taken.
+	const auto& f = this->frt;
+	if(f.active)
+	{
+		auto& b = this->internalRegs;
+		const uint16_t frc = ((b[0x12] << 8) | b[0x13]) & 0xFFFF;
+		// Distance in ticks. A 0 means "it is already there", i.e. it goes all the way
+		// around (65536) before matching again.
+		auto dist = [frc](uint16_t obj) -> uint16_t { uint16_t d = (obj - frc) & 0xFFFF; return d == 0 ? 0x10000 : d; };
+		const uint16_t ticks = std::min({dist(f.ocra), dist(f.ocrb), dist(0)});
+		// Cycles until THAT tick: what is left to complete the tick in progress, plus the
+		// whole periods of the ticks that follow. 1 is subtracted to stay on the cycle
+		// BEFORE: step() does the tick.
+		const uint32_t until = (f.period - f.remainder) + (uint32_t)(ticks - 1) * f.period - 1;
+		if(until < k) k = until;
+	}
+
+	// WDT: same, but its counter is 8 bits and the only event is the overflow
+	// (H'FF -> H'00), which depending on the mode interrupts (interval) or resets the chip
+	// (watchdog). With TME off it does not count and there is nothing to wait for.
+	const auto& w = this->wdt;
+	if(w.active)
+	{
+		const uint8_t cnt = this->internalRegs[0x81] & 0xFF;
+		const uint8_t ticks = 0x100 - cnt;             // the ones left to wrap around to 0
+		const uint32_t until = (w.period - w.remainder) + (uint32_t)(ticks - 1) * w.period - 1;
+		if(until < k) k = until;
+	}
+
+	if(k <= 0) return 0;
+	// The timers advance anyway (they keep counting in SLEEP: the built-in peripheral
+	// modules remain active even during sleep mode). With the cap above, none of them
+	// reaches a tick with consequences inside this block.
+	this->_frtRun(k);
+	this->_wdtRun(k);
+	this->cycles += k;
+	return k;
+}
+
+// Snapshot of the complete architectural state (R0-15 + SR, GBR, VBR, PR, MACH, MACL).
+// Unrolled on purpose: it is called on every short back-branch, it is a hot path.
+void Sh2::_saveSnap()
+{
+	auto& s = this->idleSnap; auto& r = this->r;
+	s[0]=r[0];s[1]=r[1];s[2]=r[2];s[3]=r[3];s[4]=r[4];s[5]=r[5];s[6]=r[6];s[7]=r[7];
+	s[8]=r[8];s[9]=r[9];s[10]=r[10];s[11]=r[11];s[12]=r[12];s[13]=r[13];s[14]=r[14];s[15]=r[15];
+	s[16]=(int32_t)this->sr; s[17]=(int32_t)this->gbr; s[18]=(int32_t)this->vbr; s[19]=(int32_t)this->pr; s[20]=this->mach; s[21]=this->macl;
+}
+// true if the current state is identical to the last snapshot: the CPU came back to the same exact
+// point, so the loop did nothing observable in that pass.
+bool Sh2::_snapEqual()
+{
+	const auto& s = this->idleSnap; auto& r = this->r;
+	return s[0]==r[0]&&s[1]==r[1]&&s[2]==r[2]&&s[3]==r[3]&&s[4]==r[4]&&s[5]==r[5]&&s[6]==r[6]&&s[7]==r[7]&&
+		s[8]==r[8]&&s[9]==r[9]&&s[10]==r[10]&&s[11]==r[11]&&s[12]==r[12]&&s[13]==r[13]&&s[14]==r[14]&&s[15]==r[15]&&
+		s[16]==(int32_t)this->sr&&s[17]==(int32_t)this->gbr&&s[18]==(int32_t)this->vbr&&s[19]==(int32_t)this->pr&&s[20]==this->mach&&s[21]==this->macl;
+}
+
+// Executes the "delay slot" (instruction following a branch) and then jumps.
+// At the moment the branch executes, this.pc points to the delay slot.
+void Sh2::jumpDelayed(uint32_t dest)
+{
+	// The delay slot is an INSTRUCTION: it goes through the cache just like the normal fetch. Reading it
+	// with readWord skipped the cache, and with that the SF Alpha's slave died anyway
+	// even though its loop was cached (the bra came out of the cache but its delay slot was
+	// read from memory already erased by the master).
+	const uint16_t slot = this->readInstr(this->pc);
+	this->pc = (this->pc + 2) & 0xFFFFFFFF;
+	this->execute(slot);
+	this->pc = dest;
+}
+// ---- from fix_h.cpp.txt ----
+void Sh2::execute(uint16_t op)
+{
+	const int n = (op >> 8) & 0xF;
+	const int m = (op >> 4) & 0xF;
+
+	switch(op >> 12)
+	{
+		case 0x0: group0(op, n, m); break;
+		case 0x1: // MOV.L Rm, @(disp,Rn)
+			writeLong((static_cast<uint32_t>(r[n]) + ((op & 0xF) << 2)) & 0xFFFFFFFF, static_cast<uint32_t>(r[m]));
+			break;
+		case 0x2: group2(op, n, m); break;
+		case 0x3: group3(op, n, m); break;
+		case 0x4: group4(op, n, m); break;
+		case 0x5: // MOV.L @(disp,Rm), Rn
+			r[n] = static_cast<int32_t>(readLong((static_cast<uint32_t>(r[m]) + ((op & 0xF) << 2)) & 0xFFFFFFFF));
+			break;
+		case 0x6: group6(op, n, m); break;
+		case 0x7: // ADD #imm, Rn
+			r[n] = static_cast<int32_t>(static_cast<int32_t>(r[n]) + sign8(op & 0xFF));
+			break;
+		case 0x8: group8(op, n, m); break;
+		case 0x9: // MOV.W @(disp,PC), Rn
+			r[n] = static_cast<int32_t>(sign16(readWord(((static_cast<uint32_t>(pc) + 2) + ((op & 0xFF) << 1)) & 0xFFFFFFFF)));
+			break;
+		case 0xA: // BRA disp
+			jumpDelayed(((static_cast<uint32_t>(pc) + 2) + (static_cast<uint32_t>(sign12(op & 0xFFF)) << 1)) & 0xFFFFFFFF);
+			break;
+		case 0xB: // BSR disp
+			pr = static_cast<uint32_t>(static_cast<uint32_t>(pc) + 2);
+			jumpDelayed(((static_cast<uint32_t>(pc) + 2) + (static_cast<uint32_t>(sign12(op & 0xFFF)) << 1)) & 0xFFFFFFFF);
+			break;
+		case 0xC: groupC(op, n, m); break;
+		case 0xD: // MOV.L @(disp,PC), Rn
+			r[n] = static_cast<int32_t>(readLong(((((static_cast<uint32_t>(pc) + 2) & 0xFFFFFFFC) & 0xFFFFFFFF) + ((op & 0xFF) << 2)) & 0xFFFFFFFF));
+			break;
+		case 0xE: // MOV #imm, Rn
+			r[n] = static_cast<int32_t>(sign8(op & 0xFF));
+			break;
+		default:
+			illegal(op);
+	}
+}
+
+// ---------- Group 0x0nnn ----------
+void Sh2::group0(uint16_t op, int n, int m)
+{
+	switch(op & 0xF)
+	{
+		case 0x2: // STC (various control registers to Rn)
+			switch((op >> 4) & 0xF)
+			{
+				case 0x0: r[n] = static_cast<int32_t>(sr); break;   // STC SR, Rn
+				case 0x1: r[n] = static_cast<int32_t>(gbr); break;  // STC GBR, Rn
+				case 0x2: r[n] = static_cast<int32_t>(vbr); break;  // STC VBR, Rn
+				default: illegal(op);
+			}
+			break;
+
+		case 0x3: // indirect branches with delay slot
+			switch((op >> 4) & 0xF)
+			{
+				case 0x0: // BSRF Rm
+					pr = static_cast<uint32_t>(static_cast<uint32_t>(pc) + 2);
+					jumpDelayed(((static_cast<uint32_t>(pc) + 2) + static_cast<uint32_t>(r[n])) & 0xFFFFFFFF);
+					break;
+				case 0x2: // BRAF Rm
+					jumpDelayed(((static_cast<uint32_t>(pc) + 2) + static_cast<uint32_t>(r[n])) & 0xFFFFFFFF);
+					break;
+				case 0x8: // PREF @Rn: prefetch of the cache line that contains @Rn.
+					// It is only a performance hint: with no cache model it does nothing
+					// (same as Yabause). SH-2 compilers emit it, so
+					// treating it as illegal stops the core on perfectly valid code.
+					break;
+				default: illegal(op);
+			}
+			break;
+
+		case 0x4: // MOV.B Rm, @(R0,Rn)
+			writeByte((static_cast<uint32_t>(r[n]) + static_cast<uint32_t>(r[0])) & 0xFFFFFFFF, static_cast<uint8_t>(r[m] & 0xFF));
+			break;
+		case 0x5: // MOV.W Rm, @(R0,Rn)
+			writeWord((static_cast<uint32_t>(r[n]) + static_cast<uint32_t>(r[0])) & 0xFFFFFFFF, static_cast<uint16_t>(r[m] & 0xFFFF));
+			break;
+		case 0x6: // MOV.L Rm, @(R0,Rn)
+			writeLong((static_cast<uint32_t>(r[n]) + static_cast<uint32_t>(r[0])) & 0xFFFFFFFF, static_cast<uint32_t>(r[m]));
+			break;
+
+		case 0x7: // MUL.L Rm, Rn -> MACL
+			macl = static_cast<int32_t>(static_cast<int32_t>(r[n]) * static_cast<int32_t>(r[m]));
+			break;
+
+		case 0x8: // instructions with no operand
+			switch(op)
+			{
+				case 0x0008: setFlagT(false); break;             // CLRT
+				case 0x0018: setFlagT(true); break;             // SETT
+				case 0x0028: mach = 0; macl = 0; break; // CLRMAC
+				default: illegal(op);
+			}
+			break;
+
+		case 0x9:
+			if(op == 0x0009)      { /* NOP */ }
+			else if(op == 0x0019) { setFlagQ(false); setFlagM(false); setFlagT(false); }   // DIV0U (M=Q=T=0)
+			else if((op & 0xF0FF) == 0x0029) { r[n] = static_cast<int32_t>(flagT()); } // MOVT Rn
+			else illegal(op);
+			break;
+
+		case 0xA: // STS (MACH/MACL/PR to Rn)
+			switch((op >> 4) & 0xF)
+			{
+				case 0x0: r[n] = static_cast<int32_t>(mach); break;  // STS MACH, Rn
+				case 0x1: r[n] = static_cast<int32_t>(macl); break;  // STS MACL, Rn
+				case 0x2: r[n] = static_cast<int32_t>(pr); break;    // STS PR, Rn
+				default: illegal(op);
+			}
+			break;
+
+		case 0xB: // RTS / RTE / SLEEP
+			if(op == 0x000B)      { jumpDelayed(static_cast<uint32_t>(pr)); }        // RTS
+			else if(op == 0x002B) { rte(); }                                 // RTE
+			else if(op == 0x001B) { sleeping = true; }                      // SLEEP
+			else illegal(op);
+			break;
+
+		case 0xC: // MOV.B @(R0,Rm), Rn (signed)
+			r[n] = static_cast<int32_t>(static_cast<int8_t>(readByte((static_cast<uint32_t>(r[m]) + static_cast<uint32_t>(r[0])) & 0xFFFFFFFF)));
+			break;
+		case 0xD: // MOV.W @(R0,Rm), Rn (signed)
+			r[n] = static_cast<int32_t>(static_cast<int16_t>(readWord((static_cast<uint32_t>(r[m]) + static_cast<uint32_t>(r[0])) & 0xFFFFFFFF)));
+			break;
+		case 0xE: // MOV.L @(R0,Rm), Rn
+			r[n] = static_cast<int32_t>(readLong((static_cast<uint32_t>(r[m]) + static_cast<uint32_t>(r[0])) & 0xFFFFFFFF));
+			break;
+
+		case 0xF: // MAC.L @Rm+, @Rn+
+			macLong(n, m);
+			break;
+
+		default:
+			illegal(op);
+	}
+}
+
+// ---------- Group 0x2nnn ----------
+void Sh2::group2(uint16_t op, int n, int m)
+{
+	switch(op & 0xF)
+	{
+		case 0x0: writeByte(static_cast<uint32_t>(r[n]), static_cast<uint8_t>(r[m] & 0xFF)); break;   // MOV.B Rm,@Rn
+		case 0x1: writeWord(static_cast<uint32_t>(r[n]), static_cast<uint16_t>(r[m] & 0xFFFF)); break; // MOV.W Rm,@Rn
+		case 0x2: writeLong(static_cast<uint32_t>(r[n]), static_cast<uint32_t>(r[m])); break;    // MOV.L Rm,@Rn
+
+		// Pre-decrement: the ORIGINAL value of Rm is written. With n==m it has to be
+		// read before decrementing, otherwise the already decremented pointer is stored.
+		case 0x4: // MOV.B Rm, @-Rn
+		{
+			const uint8_t v = static_cast<uint8_t>(r[m] & 0xFF);
+			r[n] = static_cast<int32_t>(static_cast<int32_t>(r[n]) - 1);
+			writeByte(static_cast<uint32_t>(r[n]), v);
+			break;
+		}
+		case 0x5: // MOV.W Rm, @-Rn
+		{
+			const uint16_t v = static_cast<uint16_t>(r[m] & 0xFFFF);
+			r[n] = static_cast<int32_t>(static_cast<int32_t>(r[n]) - 2);
+			writeWord(static_cast<uint32_t>(r[n]), v);
+			break;
+		}
+		case 0x6: // MOV.L Rm, @-Rn
+		{
+			const uint32_t v = static_cast<uint32_t>(r[m]);
+			r[n] = static_cast<int32_t>(static_cast<int32_t>(r[n]) - 4);
+			writeLong(static_cast<uint32_t>(r[n]), v);
+			break;
+		}
+
+		case 0x7: // DIV0S Rm, Rn
+			setFlagQ((static_cast<uint32_t>(r[n]) >> 31) & 1);
+			setFlagM((static_cast<uint32_t>(r[m]) >> 31) & 1);
+			setFlagT(flagQ() ^ flagM());
+			break;
+
+		case 0x8: // TST Rm, Rn
+			setFlagT(((r[n] & r[m]) == 0) ? 1 : 0);
+			break;
+		case 0x9: r[n] = static_cast<int32_t>(r[n] & r[m]); break;   // AND Rm,Rn
+		case 0xA: r[n] = static_cast<int32_t>(r[n] ^ r[m]); break;   // XOR Rm,Rn
+		case 0xB: r[n] = static_cast<int32_t>(r[n] | r[m]); break;   // OR Rm,Rn
+
+		case 0xC: // CMP/STR Rm, Rn (some byte equal)
+		{
+			const uint32_t x = static_cast<uint32_t>(r[n]) ^ static_cast<uint32_t>(r[m]);
+			const bool hasZero =
+				((x & 0xFF000000) == 0) || ((x & 0x00FF0000) == 0) ||
+				((x & 0x0000FF00) == 0) || ((x & 0x000000FF) == 0);
+			setFlagT(hasZero ? 1 : 0);
+			break;
+		}
+
+		case 0xD: // XTRCT Rm, Rn
+			r[n] = static_cast<int32_t>(((static_cast<uint32_t>(r[m]) << 16) & 0xFFFF0000) | ((static_cast<uint32_t>(r[n]) >> 16) & 0xFFFF));
+			break;
+
+		case 0xE: // MULU.W Rm, Rn -> MACL (unsigned, 16x16)
+			macl = static_cast<int32_t>((static_cast<uint32_t>(r[n]) & 0xFFFF) * (static_cast<uint32_t>(r[m]) & 0xFFFF));
+			break;
+		case 0xF: // MULS.W Rm, Rn -> MACL (signed, 16x16)
+			macl = static_cast<int32_t>((static_cast<int32_t>(static_cast<int16_t>(r[n])) * static_cast<int32_t>(static_cast<int16_t>(r[m]))));
+			break;
+
+		default:
+			illegal(op);
+	}
+}
+
+// ---------- Group 0x3nnn (register-register arithmetic and comparison) ----------
+void Sh2::group3(uint16_t op, int n, int m)
+{
+	switch(op & 0xF)
+	{
+		case 0x0: setFlagT((r[n] == r[m]) ? 1 : 0); break;                       // CMP/EQ
+		case 0x2: setFlagT(((static_cast<uint32_t>(r[n]) >= static_cast<uint32_t>(r[m])) ? 1 : 0)); break;        // CMP/HS
+		case 0x3: setFlagT((r[n] >= r[m]) ? 1 : 0); break;                        // CMP/GE
+		case 0x6: setFlagT(((static_cast<uint32_t>(r[n]) >  static_cast<uint32_t>(r[m])) ? 1 : 0)); break;        // CMP/HI
+		case 0x7: setFlagT((r[n] >  r[m]) ? 1 : 0); break;                        // CMP/GT
+
+		case 0x4: div1(m, n); break;                                                     // DIV1
+
+		case 0x5: // DMULU.L (unsigned, 64 bits)
+			dmul(n, m, false);
+			break;
+		case 0xD: // DMULS.L (signed, 64 bits)
+			dmul(n, m, true);
+			break;
+
+		case 0x8: r[n] = static_cast<int32_t>(r[n] - r[m]); break;                             // SUB
+		case 0xA: subc(n, m); break;                                                     // SUBC
+		case 0xB: subv(n, m); break;                                                     // SUBV
+		case 0xC: r[n] = static_cast<int32_t>(r[n] + r[m]); break;                             // ADD
+		case 0xE: addc(n, m); break;                                                     // ADDC
+		case 0xF: addv(n, m); break;                                                     // ADDV
+
+		default:
+			illegal(op);
+	}
+}
+
+// ---------- Group 0x4nnn (shifts, system control, indirect jumps) ----------
+void Sh2::group4(uint16_t op, int n, int m)
+{
+	// MAC.W @Rm+,@Rn+ is 0100nnnnmmmm1111: the m field varies, so it cannot be
+	// dispatched by (op & 0xFF) like the rest of the group. It is handled separately.
+	if((op & 0xF) == 0xF)
+	{
+		macWord(n, m);
+		return;
+	}
+
+	switch(op & 0xFF)
+	{
+		case 0x00: shll(n); break;                 // SHLL Rn
+		case 0x01: shlr(n); break;                 // SHLR Rn
+		case 0x04: rotl(n); break;                 // ROTL Rn
+		case 0x05: rotr(n); break;                 // ROTR Rn
+		case 0x08: r[n] = static_cast<int32_t>(r[n] << 2); break;    // SHLL2
+		case 0x09: r[n] = static_cast<int32_t>(static_cast<uint32_t>(r[n]) >> 2); break;   // SHLR2
+		case 0x18: r[n] = static_cast<int32_t>(r[n] << 8); break;    // SHLL8
+		case 0x19: r[n] = static_cast<int32_t>(static_cast<uint32_t>(r[n]) >> 8); break;   // SHLR8
+		case 0x28: r[n] = static_cast<int32_t>(r[n] << 16); break;   // SHLL16
+		case 0x29: r[n] = static_cast<int32_t>(static_cast<uint32_t>(r[n]) >> 16); break;  // SHLR16
+		case 0x20: shal(n); break;                 // SHAL Rn
+		case 0x21: shar(n); break;                 // SHAR Rn
+		case 0x24: rotcl(n); break;                // ROTCL Rn
+		case 0x25: rotcr(n); break;                // ROTCR Rn
+
+		case 0x10: // DT Rn
+			r[n] = static_cast<int32_t>(r[n] - 1);
+			setFlagT((r[n] == 0) ? 1 : 0);
+			break;
+		case 0x11: setFlagT((r[n] >= 0) ? 1 : 0); break;   // CMP/PZ
+		case 0x15: setFlagT((r[n] >  0) ? 1 : 0); break;   // CMP/PL
+
+		case 0x0B: // JSR @Rn (saves the return address in PR)
+			pr = static_cast<uint32_t>(static_cast<uint32_t>(pc) + 2);
+			jumpDelayed(static_cast<uint32_t>(r[n]));
+			break;
+		case 0x2B: jumpDelayed(static_cast<uint32_t>(r[n])); break;                     // JMP @Rn
+
+		case 0x1B: tas(n); break;                  // TAS.B @Rn
+
+		// LDC (Rn -> control register)
+		case 0x0E: sr = static_cast<uint32_t>(r[n]) & 0x000003F3; break;   // LDC Rm,SR
+		case 0x1E: gbr = static_cast<uint32_t>(r[n]); break;           // LDC Rm,GBR
+		case 0x2E: vbr = static_cast<uint32_t>(r[n]); break;           // LDC Rm,VBR
+
+		// LDS (Rn -> MACH/MACL/PR)
+		case 0x0A: mach = static_cast<int32_t>(r[n]); break;          // LDS Rm,MACH
+		case 0x1A: macl = static_cast<int32_t>(r[n]); break;          // LDS Rm,MACL
+		case 0x2A: pr = static_cast<uint32_t>(r[n]); break;            // LDS Rm,PR
+
+		// STS.L (MACH/MACL/PR -> @-Rn)
+		case 0x02: r[n] = static_cast<int32_t>(r[n] - 4); writeLong(static_cast<uint32_t>(r[n]), static_cast<uint32_t>(mach)); break; // STS.L MACH
+		case 0x12: r[n] = static_cast<int32_t>(r[n] - 4); writeLong(static_cast<uint32_t>(r[n]), static_cast<uint32_t>(macl)); break; // STS.L MACL
+		case 0x22: r[n] = static_cast<int32_t>(r[n] - 4); writeLong(static_cast<uint32_t>(r[n]), static_cast<uint32_t>(pr)); break;   // STS.L PR
+
+		// STC.L (SR/GBR/VBR -> @-Rn)
+		case 0x03: r[n] = static_cast<int32_t>(r[n] - 4); writeLong(static_cast<uint32_t>(r[n]), sr); break;   // STC.L SR
+		case 0x13: r[n] = static_cast<int32_t>(r[n] - 4); writeLong(static_cast<uint32_t>(r[n]), gbr); break;  // STC.L GBR
+		case 0x23: r[n] = static_cast<int32_t>(r[n] - 4); writeLong(static_cast<uint32_t>(r[n]), vbr); break;  // STC.L VBR
+
+		// LDS.L (@Rn+ -> MACH/MACL/PR)
+		case 0x06: mach = static_cast<int32_t>(readLong(static_cast<uint32_t>(r[n]))); r[n] = static_cast<int32_t>(r[n] + 4); break; // LDS.L MACH
+		case 0x16: macl = static_cast<int32_t>(readLong(static_cast<uint32_t>(r[n]))); r[n] = static_cast<int32_t>(r[n] + 4); break; // LDS.L MACL
+		case 0x26: pr   = static_cast<uint32_t>(readLong(static_cast<uint32_t>(r[n]))); r[n] = static_cast<int32_t>(r[n] + 4); break; // LDS.L PR
+
+		// LDC.L (@Rn+ -> SR/GBR/VBR)
+		case 0x07: sr  = readLong(static_cast<uint32_t>(r[n])) & 0x000003F3; r[n] = static_cast<int32_t>(r[n] + 4); break; // LDC.L SR
+		case 0x17: gbr = readLong(static_cast<uint32_t>(r[n])); r[n] = static_cast<int32_t>(r[n] + 4); break; // LDC.L GBR
+		case 0x27: vbr = readLong(static_cast<uint32_t>(r[n])); r[n] = static_cast<int32_t>(r[n] + 4); break; // LDC.L VBR
+
+		default:
+			illegal(op);
+	}
+}
+
+// ---------- Group 0x6nnn (register/indirect MOV and unary ops) ----------
+void Sh2::group6(uint16_t op, int n, int m)
+{
+	switch(op & 0xF)
+	{
+		case 0x0: r[n] = static_cast<int32_t>(static_cast<int8_t>(readByte(static_cast<uint32_t>(r[m])))); break;   // MOV.B @Rm,Rn
+		case 0x1: r[n] = static_cast<int32_t>(static_cast<int16_t>(readWord(static_cast<uint32_t>(r[m])))); break;   // MOV.W @Rm,Rn
+		case 0x2: r[n] = static_cast<int32_t>(readLong(static_cast<uint32_t>(r[m]))); break;             // MOV.L @Rm,Rn
+		case 0x3: r[n] = r[m]; break;                                   // MOV Rm,Rn
+
+		// Post-increment: if n==m the register is left with the data read, it is NOT
+		// incremented (the data overwrites the pointer). It is the SH-2's rule.
+		case 0x4: // MOV.B @Rm+, Rn
+			r[n] = static_cast<int32_t>(static_cast<int8_t>(readByte(static_cast<uint32_t>(r[m]))));
+			if(n != m) r[m] = static_cast<int32_t>(r[m] + 1);
+			break;
+		case 0x5: // MOV.W @Rm+, Rn
+			r[n] = static_cast<int32_t>(static_cast<int16_t>(readWord(static_cast<uint32_t>(r[m]))));
+			if(n != m) r[m] = static_cast<int32_t>(r[m] + 2);
+			break;
+		case 0x6: // MOV.L @Rm+, Rn
+			r[n] = static_cast<int32_t>(readLong(static_cast<uint32_t>(r[m])));
+			if(n != m) r[m] = static_cast<int32_t>(r[m] + 4);
+			break;
+
+		case 0x7: r[n] = static_cast<int32_t>(~r[m]); break;                                  // NOT Rm,Rn
+		case 0x8: // SWAP.B Rm,Rn
+			r[n] = static_cast<int32_t>(((static_cast<uint32_t>(r[m]) & 0xFFFF0000) | ((static_cast<uint32_t>(r[m]) & 0xFF) << 8) | ((static_cast<uint32_t>(r[m]) >> 8) & 0xFF)));
+			break;
+		case 0x9: // SWAP.W Rm,Rn
+			r[n] = static_cast<int32_t>(((static_cast<uint32_t>(r[m]) << 16) | ((static_cast<uint32_t>(r[m]) >> 16) & 0xFFFF)));
+			break;
+		case 0xA: negc(n, m); break;                                             // NEGC Rm,Rn
+		case 0xB: r[n] = static_cast<int32_t>(0 - r[m]); break;                             // NEG Rm,Rn
+		case 0xC: r[n] = r[m] & 0xFF; break;                               // EXTU.B
+		case 0xD: r[n] = r[m] & 0xFFFF; break;                             // EXTU.W
+		case 0xE: r[n] = static_cast<int32_t>(static_cast<int8_t>(r[m])); break;                        // EXTS.B
+		case 0xF: r[n] = static_cast<int32_t>(static_cast<int16_t>(r[m])); break;                        // EXTS.W
+
+		default:
+			illegal(op);
+	}
+}
+
+// ---------- Group 0x8nnn (MOV with R0 disp, CMP/EQ imm, conditional branches) ----------
+void Sh2::group8(uint16_t op, int n, int m)
+{
+	switch((op >> 8) & 0xF)
+	{
+		case 0x0: // MOV.B R0, @(disp,Rn)
+			writeByte((static_cast<uint32_t>(r[m]) + (op & 0xF)) & 0xFFFFFFFF, static_cast<uint8_t>(r[0] & 0xFF));
+			break;
+		case 0x1: // MOV.W R0, @(disp,Rn)
+			writeWord((static_cast<uint32_t>(r[m]) + ((op & 0xF) << 1)) & 0xFFFFFFFF, static_cast<uint16_t>(r[0] & 0xFFFF));
+			break;
+		case 0x4: // MOV.B @(disp,Rm), R0 (signed)
+			r[0] = static_cast<int32_t>(static_cast<int8_t>(readByte((static_cast<uint32_t>(r[m]) + (op & 0xF)) & 0xFFFFFFFF)));
+			break;
+		case 0x5: // MOV.W @(disp,Rm), R0 (signed)
+			r[0] = static_cast<int32_t>(static_cast<int16_t>(readWord((static_cast<uint32_t>(r[m]) + ((op & 0xF) << 1)) & 0xFFFFFFFF)));
+			break;
+
+		case 0x8: // CMP/EQ #imm, R0
+			setFlagT((r[0] == static_cast<int32_t>(sign8(op & 0xFF))) ? 1 : 0);
+			break;
+
+		// The 4 conditionals cost MORE when they take the branch (SH7604:
+		// BT/BF 3 versus 1, BT/S and BF/S 2 versus 1). The SH2_CYCLES table has the
+		// "does not branch" case; the extra is added here, which is where the T flag is known.
+		case 0x9: // BT disp (no delay slot)
+			if(flagT())
+			{
+				pc = ((static_cast<uint32_t>(pc) + 2) + (static_cast<uint32_t>(sign8(op & 0xFF)) << 1)) & 0xFFFFFFFF;
+				cycles += SH2_EXTRA_JUMP;
+			}
+			break;
+		case 0xB: // BF disp
+			if(!flagT())
+			{
+				pc = ((static_cast<uint32_t>(pc) + 2) + (static_cast<uint32_t>(sign8(op & 0xFF)) << 1)) & 0xFFFFFFFF;
+				cycles += SH2_EXTRA_JUMP;
+			}
+			break;
+		case 0xD: // BT/S disp (with delay slot)
+			if(flagT())
+			{
+				jumpDelayed(((static_cast<uint32_t>(pc) + 2) + (static_cast<uint32_t>(sign8(op & 0xFF)) << 1)) & 0xFFFFFFFF);
+				cycles += SH2_EXTRA_JUMP_S;
+			}
+			break;
+		case 0xF: // BF/S disp
+			if(!flagT())
+			{
+				jumpDelayed(((static_cast<uint32_t>(pc) + 2) + (static_cast<uint32_t>(sign8(op & 0xFF)) << 1)) & 0xFFFFFFFF);
+				cycles += SH2_EXTRA_JUMP_S;
+			}
+			break;
+
+		default:
+			illegal(op);
+	}
+}
+// ---- from fix_i.cpp.txt ----
+void Sh2::groupC(uint32_t op, int n, int m)
+{
+	const uint8_t imm = op & 0xFF;
+	switch((op >> 8) & 0xF)
+	{
+		case 0x0: this->writeByte(static_cast<uint32_t>(this->gbr + imm), this->r[0] & 0xFF); break;        // MOV.B R0,@(disp,GBR)
+		case 0x1: this->writeWord(static_cast<uint32_t>(this->gbr + (imm << 1)), this->r[0] & 0xFFFF); break; // MOV.W
+		case 0x2: this->writeLong(static_cast<uint32_t>(this->gbr + (imm << 2)), static_cast<uint32_t>(this->r[0])); break;   // MOV.L
+		case 0x4: this->r[0] = static_cast<int32_t>(static_cast<int8_t>(this->readByte(static_cast<uint32_t>(this->gbr + imm)))); break;     // MOV.B @(disp,GBR),R0
+		case 0x5: this->r[0] = static_cast<int32_t>(static_cast<int16_t>(this->readWord(static_cast<uint32_t>(this->gbr + (imm << 1))))); break; // MOV.W
+		case 0x6: this->r[0] = static_cast<int32_t>(this->readLong(static_cast<uint32_t>(this->gbr + (imm << 2)))); break;        // MOV.L
+
+		case 0x7: // MOVA @(disp,PC), R0
+			this->r[0] = static_cast<int32_t>(static_cast<uint32_t>((this->pc + 2) & 0xFFFFFFFC) + (imm << 2));
+			break;
+
+		case 0x3: this->trapa(imm); break;                                                        // TRAPA #imm
+
+		case 0x8: this->setFlagT(((this->r[0] & imm) == 0) ? true : false); break;                          // TST #imm,R0
+		case 0x9: this->r[0] = static_cast<int32_t>(this->r[0] & imm); break;                                       // AND #imm,R0
+		case 0xA: this->r[0] = static_cast<int32_t>(this->r[0] ^ imm); break;                                       // XOR #imm,R0
+		case 0xB: this->r[0] = static_cast<int32_t>(this->r[0] | imm); break;                                       // OR #imm,R0
+
+		case 0xC: // TST.B #imm, @(R0,GBR)
+			this->setFlagT(((this->readByte(static_cast<uint32_t>(this->r[0] + this->gbr)) & imm) == 0) ? true : false);
+			break;
+		case 0xD: // AND.B #imm, @(R0,GBR)
+		{
+			const uint32_t d = static_cast<uint32_t>(this->r[0] + this->gbr);
+			this->writeByte(d, this->readByte(d) & imm);
+			break;
+		}
+		case 0xE: // XOR.B #imm, @(R0,GBR)
+		{
+			const uint32_t d = static_cast<uint32_t>(this->r[0] + this->gbr);
+			this->writeByte(d, this->readByte(d) ^ imm);
+			break;
+		}
+		case 0xF: // OR.B #imm, @(R0,GBR)
+		{
+			const uint32_t d = static_cast<uint32_t>(this->r[0] + this->gbr);
+			this->writeByte(d, this->readByte(d) | imm);
+			break;
+		}
+
+		default:
+			this->illegal(op);
+	}
+}
+
+// ---------- Arithmetic with carry/overflow ----------
+void Sh2::addc(int n, int m)
+{
+	// JS numbers don't wrap at 32 bits: the carry is seen in the 64-bit sum.
+	const uint64_t sum = static_cast<uint64_t>(static_cast<uint32_t>(this->r[n])) + static_cast<uint32_t>(this->r[m]) + (this->flagT() ? 1 : 0);
+	this->setFlagT(sum > 0xFFFFFFFF ? true : false);
+	this->r[n] = static_cast<int32_t>(sum);
+}
+
+void Sh2::addv(int n, int m)
+{
+	const int32_t dst = this->r[n], src = this->r[m];
+	const int32_t res = static_cast<int32_t>(dst + src);
+	this->setFlagT((((dst ^ res) & (src ^ res)) < 0) ? true : false);
+	this->r[n] = res;
+}
+
+void Sh2::subc(int n, int m)
+{
+	// JS numbers don't wrap at 32 bits: the borrow is the 64-bit result going negative.
+	const int64_t remaining = static_cast<int64_t>(static_cast<uint32_t>(this->r[n])) - static_cast<uint32_t>(this->r[m]) - (this->flagT() ? 1 : 0);
+	this->setFlagT(remaining < 0 ? true : false);
+	this->r[n] = static_cast<int32_t>(remaining);
+}
+
+void Sh2::subv(int n, int m)
+{
+	const int32_t dst = this->r[n], src = this->r[m];
+	const int32_t res = static_cast<int32_t>(dst - src);
+	this->setFlagT((((dst ^ src) & (dst ^ res)) < 0) ? true : false);
+	this->r[n] = res;
+}
+
+void Sh2::negc(int n, int m)
+{
+	// JS numbers don't wrap at 32 bits: the borrow is the 64-bit result going negative.
+	const int64_t remaining = (0 - static_cast<int64_t>(static_cast<uint32_t>(this->r[m])) - (this->flagT() ? 1 : 0));
+	this->setFlagT(remaining < 0 ? true : false);
+	this->r[n] = static_cast<int32_t>(remaining);
+}
+
+// ---------- Step-by-step division (the SH-2's DIV1 algorithm) ----------
+void Sh2::div1(int m, int n)
+{
+	const bool oldQ = this->flagQ();
+	const bool M = this->flagM();
+	this->setFlagQ((static_cast<uint32_t>(this->r[n]) >> 31) & 1);
+	//? Known divergence vs Yabause, only with n==m: the SH-2 reads Rm
+	//? BEFORE the shift of Rn (tmp2 = R[m]) and Yabause reads it after. We follow
+	//? the hardware. With n!=m they are identical and no compiler emits DIV1 Rn,Rn.
+	const uint32_t tmp2 = static_cast<uint32_t>(this->r[m]);
+	this->r[n] = static_cast<int32_t>((static_cast<uint32_t>(this->r[n]) << 1) | (this->flagT() ? 1 : 0));
+	const uint32_t tmp0 = static_cast<uint32_t>(this->r[n]);
+	uint32_t tmp1;
+
+	// Subtract if oldQ==M, add otherwise.
+	if(oldQ == M)
+	{
+		this->r[n] = static_cast<int32_t>(static_cast<uint32_t>(this->r[n]) - tmp2);
+		tmp1 = (static_cast<uint32_t>(this->r[n]) > tmp0) ? 1 : 0;
+	}
+	else
+	{
+		this->r[n] = static_cast<int32_t>(static_cast<uint32_t>(this->r[n]) + tmp2);
+		tmp1 = (static_cast<uint32_t>(this->r[n]) < tmp0) ? 1 : 0;
+	}
+
+	// The Q update rule depends on M (not on whether it subtracted or added).
+	if(M == false)
+		this->setFlagQ(this->flagQ() ? (tmp1 ? false : true) : (tmp1 ? true : false));
+	else
+		this->setFlagQ(this->flagQ() ? (tmp1 ? true : false) : (tmp1 ? false : true));
+
+	this->setFlagT((this->flagQ() == M) ? true : false);
+}
+
+// ---------- 64-bit multiplications ----------
+void Sh2::dmul(int n, int m, bool withSign)
+{
+	// 64-bit product without BigInt (avoids ~7 heap allocs per MUL/DMUL). The core is the
+	// UNSIGNED product by 16-bit halves; for signed, the adjustment subtracts each negative
+	// operand from hi. Verified bit by bit vs BigInt in the mul64 oracle (1.2M cases, 0 failures).
+	const int32_t a = static_cast<int32_t>(this->r[n]), b = static_cast<int32_t>(this->r[m]);
+	const uint16_t aLo = a & 0xFFFF, aHi = static_cast<uint16_t>(static_cast<uint32_t>(a) >> 16), bLo = b & 0xFFFF, bHi = static_cast<uint16_t>(static_cast<uint32_t>(b) >> 16);
+	const uint32_t p0 = aLo * bLo, p1 = aHi * bLo, p2 = aLo * bHi, p3 = aHi * bHi;
+	const uint32_t c = (p0 >> 16) + (p1 & 0xFFFF) + (p2 & 0xFFFF);
+	this->macl = static_cast<int32_t>(((c & 0xFFFF) << 16) | (p0 & 0xFFFF));
+	uint32_t hi = static_cast<uint32_t>(p3 + (p1 >> 16) + (p2 >> 16) + (c >> 16));
+	if(withSign) { if(a < 0) hi = static_cast<uint32_t>(hi - static_cast<uint32_t>(b)); if(b < 0) hi = static_cast<uint32_t>(hi - static_cast<uint32_t>(a)); }
+	this->mach = static_cast<int32_t>(hi);
+}
+
+// MAC.W @Rm+, @Rn+ : multiplies signed words and accumulates into MACH:MACL.
+void Sh2::macWord(int n, int m)
+{
+	const int32_t valN = static_cast<int32_t>(static_cast<int16_t>(this->readWord(static_cast<uint32_t>(this->r[n]))));
+	this->r[n] = static_cast<int32_t>(this->r[n] + 2);
+	const int32_t valM = static_cast<int32_t>(static_cast<int16_t>(this->readWord(static_cast<uint32_t>(this->r[m]))));
+	this->r[m] = static_cast<int32_t>(this->r[m] + 2);
+	const int32_t prod = valN * valM;   // 16x16 signed: always fits in 32 bits
+	// SATURATION MODE (SR's S bit): with S=1, MAC.W is 16x16+32 -> 32
+	// ONLY on MACL, clamped to H'80000000..H'7FFFFFFF. Overflow detection is
+	// by SIGNS, exactly as in the instruction's pseudocode: dest = sign of the old MACL, src =
+	// sign of the product + dest, ans = sign of the new MACL + dest; there was overflow if ans==1,
+	// and src tells the side (0 = it went over the top, 2 = under the bottom).
+	// MACH IS NOT TOUCHED: the "MACH |= 1" in the pseudocode is SH-1 ONLY (it is marked
+	// as SH-1-specific, under #if SH1).
+	// The descriptive text contradicts it without distinguishing CPUs; the specific annotation wins.
+	if(this->sr & 0x2)
+	{
+		const int dest = static_cast<int32_t>(this->macl) < 0 ? 1 : 0;
+		const int src  = (static_cast<int32_t>(prod) < 0 ? 1 : 0) + dest;
+		const int32_t newMacl = static_cast<int32_t>(static_cast<uint32_t>(this->macl) + static_cast<uint32_t>(prod));
+		const int ans = (newMacl < 0 ? 1 : 0) + dest;
+		this->macl = newMacl;
+		if(ans == 1)
+		{
+			if(src == 0)      this->macl = static_cast<int32_t>(0x7FFFFFFF);
+			else if(src == 2) this->macl = static_cast<int32_t>(0x80000000);
+		}
+		return;
+	}
+	// 64-bit accumulation without BigInt: the 16x16 product fits in 32 and is added to mach:macl
+	// with a manual carry (verified bit by bit vs BigInt in the mul64 oracle).
+	const int32_t pLo = static_cast<int32_t>(prod), pHi = prod < 0 ? -1 : 0;
+	// JS numbers don't wrap: the carry out of MACL is seen in a 64-bit sum.
+	const uint64_t sumLo = static_cast<uint64_t>(static_cast<uint32_t>(this->macl)) + static_cast<uint32_t>(pLo);
+	const uint32_t carry = sumLo >= 4294967296ull ? 1 : 0;
+	this->macl = static_cast<int32_t>(static_cast<uint32_t>(sumLo));
+	this->mach = static_cast<int32_t>(static_cast<uint32_t>(this->mach) + static_cast<uint32_t>(pHi) + carry);
+}
+
+// MAC.L @Rm+, @Rn+ : multiplies signed longs and accumulates.
+void Sh2::macLong(int n, int m)
+{
+	const int32_t valN = static_cast<int32_t>(this->readLong(static_cast<uint32_t>(this->r[n])));
+	this->r[n] = static_cast<int32_t>(static_cast<uint32_t>(this->r[n]) + 4);
+	const int32_t valM = static_cast<int32_t>(this->readLong(static_cast<uint32_t>(this->r[m])));
+	this->r[m] = static_cast<int32_t>(static_cast<uint32_t>(this->r[m]) + 4);
+	const uint32_t aLo = static_cast<uint32_t>(valN) & 0xFFFF, aHi = static_cast<uint32_t>(valN) >> 16, bLo = static_cast<uint32_t>(valM) & 0xFFFF, bHi = static_cast<uint32_t>(valM) >> 16;
+	const uint32_t p0 = aLo * bLo, p1 = aHi * bLo, p2 = aLo * bHi, p3 = aHi * bHi;
+	const uint32_t c = (p0 >> 16) + (p1 & 0xFFFF) + (p2 & 0xFFFF);
+	const uint32_t pLo = ((c & 0xFFFF) << 16) | (p0 & 0xFFFF);
+	uint32_t pHi = p3 + (p1 >> 16) + (p2 >> 16) + (c >> 16);
+	if(valN < 0) pHi = pHi - static_cast<uint32_t>(valM);
+	if(valM < 0) pHi = pHi - static_cast<uint32_t>(valN);
+	// JS numbers don't wrap: the carry out of MACL is seen in a 64-bit sum.
+	const uint64_t sumLo = static_cast<uint64_t>(static_cast<uint32_t>(this->macl)) + pLo;
+	const uint32_t carry = sumLo >= 4294967296ull ? 1 : 0;
+	const int32_t res0 = static_cast<int32_t>(static_cast<uint32_t>(sumLo));
+	const int32_t res2 = static_cast<int32_t>(static_cast<uint32_t>(this->mach) + pHi + carry);
+	if(this->sr & 0x2)
+	{
+		// THE SATURATED ACCUMULATOR IS 48 BITS, AND IT HAS TO BE BUILT AS SUCH. The
+		// MAC.L operation with S=1 starts like this:
+		//     Res2 = MACH & 0x0000FFFF;
+		//     if (Res2 & 0x00008000) Res2 |= 0xFFFF0000;   // sign extension of bit 15
+		//     Res2 += ...
+		// i.e. it adds onto the LOW 16 bits of MACH WITH THE SIGN EXTENDED, not onto the
+		// raw 32. The difference is not cosmetic: the high 16 of MACH are garbage that
+		// saturation mode itself PRESERVES without using (see the final MACH, below), so
+		// adding them in brings in a gigantic value and both clamp comparisons fire
+		// when they should not.
+		//
+		// THIS WAS THE SEGA TOURING CAR BLACK CAR BUG (25-07-2026). The slave does
+		// geometry and lighting with MAC.L and S=1: 34,680 per 10 frames, of which
+		// 2,300 over-saturated (typical: MACH 0xFFFF0000 -> clamp to 0xFFFF8000,
+		// when in 48 bits 0xFFFF0000 has its low 16 at ZERO and is not negative). The
+		// light level always came out at the minimum, the slave always wrote CMDCOLR=0x200
+		// (a bank whose index 6 is 0x0001, black) and the car was drawn as a silhouette.
+		int32_t r0 = res0;
+		int32_t r2 = static_cast<int32_t>(static_cast<uint32_t>(static_cast<int32_t>(static_cast<int16_t>(this->mach & 0xFFFF))) + pHi + carry);   // MACH sign-extended from bit 15
+		if(r2 < 0 && static_cast<uint32_t>(r2) < 0xFFFF8000)      { r2 = static_cast<int32_t>(0xFFFF8000); r0 = static_cast<int32_t>(0x00000000); }
+		else if(r2 > 0 && static_cast<uint32_t>(r2) > 0x00007FFF) { r2 = static_cast<int32_t>(0x00007FFF); r0 = static_cast<int32_t>(0xFFFFFFFF); }
+		this->macl = r0;
+		this->mach = static_cast<int32_t>((r2 & 0xFFFF) | (this->mach & 0xFFFF0000));
+		return;
+	}
+	this->macl = res0;
+	this->mach = res2;
+}
+
+// ---------- Shifts and rotations (set T with the bit shifted out) ----------
+void Sh2::shll(int n)  { this->setFlagT((static_cast<uint32_t>(this->r[n]) >> 31) & 1); this->r[n] = static_cast<int32_t>(static_cast<uint32_t>(this->r[n]) << 1); }
+void Sh2::shlr(int n)  { this->setFlagT(this->r[n] & 1); this->r[n] = static_cast<int32_t>(static_cast<uint32_t>(this->r[n]) >> 1); }
+void Sh2::shal(int n)  { this->setFlagT((static_cast<uint32_t>(this->r[n]) >> 31) & 1); this->r[n] = static_cast<int32_t>(static_cast<uint32_t>(this->r[n]) << 1); }
+void Sh2::shar(int n)  { this->setFlagT(this->r[n] & 1); this->r[n] = this->r[n] >> 1; }   // arithmetic: >> on int32_t (defined since C++20, what every compiler does)
+void Sh2::rotl(int n)  { this->setFlagT((static_cast<uint32_t>(this->r[n]) >> 31) & 1); this->r[n] = static_cast<int32_t>((static_cast<uint32_t>(this->r[n]) << 1) | (this->flagT() ? 1 : 0)); }
+void Sh2::rotr(int n)  { this->setFlagT(this->r[n] & 1); this->r[n] = static_cast<int32_t>((static_cast<uint32_t>(this->r[n]) >> 1) | (static_cast<uint32_t>(this->flagT() ? 1 : 0) << 31)); }
+
+void Sh2::rotcl(int n)
+{
+	const int bit = (static_cast<uint32_t>(this->r[n]) >> 31) & 1;
+	this->r[n] = static_cast<int32_t>((static_cast<uint32_t>(this->r[n]) << 1) | (this->flagT() ? 1 : 0));
+	this->setFlagT(bit);
+}
+void Sh2::rotcr(int n)
+{
+	const int bit = this->r[n] & 1;
+	this->r[n] = static_cast<int32_t>((static_cast<uint32_t>(this->r[n]) >> 1) | (static_cast<uint32_t>(this->flagT() ? 1 : 0) << 31));
+	this->setFlagT(bit);
+}
+
+// TAS.B @Rn : atomic test-and-set. T = (byte==0), then sets bit 7.
+void Sh2::tas(int n)
+{
+	const uint32_t addr = static_cast<uint32_t>(this->r[n]);
+	const uint8_t val = this->readByte(addr);
+	this->setFlagT((val == 0) ? true : false);
+	this->writeByte(addr, val | 0x80);
+}
+
+// TRAPA #imm : software exception.
+void Sh2::trapa(uint8_t imm)
+{
+	this->r[15] = static_cast<int32_t>(this->r[15] - 4);
+	this->writeLong(static_cast<uint32_t>(this->r[15]), static_cast<uint32_t>(this->sr));
+	this->r[15] = static_cast<int32_t>(this->r[15] - 4);
+	this->writeLong(static_cast<uint32_t>(this->r[15]), this->pc);
+	this->pc = this->readLong(static_cast<uint32_t>(this->vbr + (imm << 2)));
+}
+
+// RTE : return from exception (with delay slot). Restores PC and SR from the stack.
+void Sh2::rte()
+{
+	const uint32_t newPc = this->readLong(static_cast<uint32_t>(this->r[15]));
+	this->r[15] = static_cast<int32_t>(this->r[15] + 4);
+	const uint32_t newSr = this->readLong(static_cast<uint32_t>(this->r[15])) & 0x000003F3;
+	this->r[15] = static_cast<int32_t>(this->r[15] + 4);
+	this->sr = newSr;
+	this->jumpDelayed(newPc);
+}
+
+// Unimplemented opcode: stops the core and reports it (radar of what the BIOS is missing).
+// It also dumps WHERE it came from: a 0x0000 is not an opcode left to implement, it is
+// the core executing empty RAM because someone sent it there. The PC says where it died;
+// PR says who called it, and the pointer-looking registers, with what data.
+// Costs zero on the hot path: it only runs once it has already failed.
+void Sh2::illegal(uint32_t op)
+{
+	this->halted = true;
+	auto hex = [](uint32_t v, int n) -> std::string {
+		return std::string(n - std::to_string(v).length(), '0') + std::to_string(v);
+	};
+	const uint32_t addr = static_cast<uint32_t>(this->pc - 2);
+
+	std::string msg = "[" + this->name + "] illegal/unimplemented opcode: 0x" + hex(op & 0xFFFF, 4)
+		+ " at PC=0x" + hex(addr, 8);
+
+	// 0x0000 does not exist as an instruction: the core is not missing it, the core got lost.
+	if((op & 0xFFFF) == 0x0000)
+		msg += "\n  (0x0000 is not an opcode: it is executing empty memory)";
+
+	msg += "\n  PR=0x" + hex(this->pr, 8) + " (who called it)"
+		+ "   VBR=0x" + hex(this->vbr, 8) + "   SR=0x" + hex(this->sr, 4);
+
+	std::vector<std::string> regs;
+	for(int i = 0; i < 16; i++) regs.push_back("R" + std::to_string(i) + "=0x" + hex(static_cast<uint32_t>(this->r[i]), 8));
+	msg += "\n  " + regs[0] + "  " + regs[1] + "  " + regs[2] + "  " + regs[3] + "  " + regs[4] + "  " + regs[5] + "  " + regs[6] + "  " + regs[7]
+		+ "\n  " + regs[8] + "  " + regs[9] + "  " + regs[10] + "  " + regs[11] + "  " + regs[12] + "  " + regs[13] + "  " + regs[14] + "  " + regs[15];
+
+	// The jump trail, if tracing was on (cpuSlave.tracing = true). From the
+	// oldest to the newest: the second to last is the instruction that jumped into empty memory.
+	if(this->tracing)
+	{
+		std::vector<std::string> h;
+		for(int i = 0; i < 16; i++) h.push_back("0x" + hex(static_cast<uint32_t>(this->histPc[(this->histIdx + i) & 15]), 8));
+		msg += "\n  last PCs (old -> new):\n  " + h[0] + " " + h[1] + " " + h[2] + " " + h[3] + " " + h[4] + " " + h[5] + " " + h[6] + " " + h[7]
+			+ "\n  " + h[8] + " " + h[9] + " " + h[10] + " " + h[11] + " " + h[12] + " " + h[13] + " " + h[14] + " " + h[15];
+	}
+
+	log(LogLevel::Warn, msg);
+}
+
+}
+
+namespace saturn
+{
+
+// The JS used console.warn; the debugger's log takes over later (docs/debug-contract.md, section 9).
+void Sh2::log(LogLevel level, const std::string& msg)
+{
+	std::fprintf(stderr, "[sh2 %s] %s%s\n", name.c_str(), level == LogLevel::Error ? "ERROR " : (level == LogLevel::Warn ? "warn " : ""), msg.c_str());
+}
+
+}
