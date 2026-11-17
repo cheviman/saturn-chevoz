@@ -776,25 +776,12 @@ std::uint32_t ScuDspEngine::_addDma(std::uint32_t inst)
 
 // checks whether an address falls on the A-Bus (affects the increment step)
 
-void ScuDspEngine::_dspDma05(std::uint32_t inst)
-{
-	//? PORT: _dspDma05 logic not in provided chunk
-}
-
-void ScuDspEngine::_dspDma06(std::uint32_t inst)
-{
-	//? PORT: _dspDma06 logic not in provided chunk
-}
-
-void ScuDspEngine::_dspDma07(std::uint32_t inst)
-{
-	//? PORT: _dspDma07 logic not in provided chunk
-}
-
-void ScuDspEngine::_dspDma08(std::uint32_t inst)
-{
-	//? PORT: _dspDma08 logic not in provided chunk
-}
+// DMA05..08: the "hold" variants of DMA01..04, which put RA0/WA0 back when done (scu.js:924-927).
+// They were empty stubs: the assembly's de-duplication kept a stub over the real body (#63)
+void ScuDspEngine::_dspDma05(std::uint32_t inst) { const std::uint32_t s = this->ra0; this->_dspDma01(inst); this->ra0 = s; }
+void ScuDspEngine::_dspDma06(std::uint32_t inst) { const std::uint32_t s = this->wa0; this->_dspDma02(inst); this->wa0 = s; }
+void ScuDspEngine::_dspDma07(std::uint32_t inst) { const std::uint32_t s = this->ra0; this->_dspDma03(inst); this->ra0 = s; }
+void ScuDspEngine::_dspDma08(std::uint32_t inst) { const std::uint32_t s = this->wa0; this->_dspDma04(inst); this->wa0 = s; }
 // ==== chunk scu_03 ====
 //ok, 15-07-2026 - DMA01: bus -> Data RAM, immediate count (imm)
 void ScuDspEngine::_dspDma01(std::uint32_t inst)
