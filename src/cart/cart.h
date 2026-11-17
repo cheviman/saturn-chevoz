@@ -1,0 +1,187 @@
+/**
+ *    Name:         cart.h
+ *    Description:  Sega Saturn A-bus cartridge emulation (DRAM, Backup RAM, ROM); a line-for-line port of htmlsaturn's cart.js.
+ *    Version:      0.1.0
+ *    Created:      16-11-2026
+ *    Modified:     16-11-2026
+ *    Author:       Sebastian Toyos
+ */
+
+#pragma once
+
+#include <cstdint>
+#include <cstddef>
+#include <vector>
+#include <string>
+#include <array>
+#include <functional>
+
+namespace saturn {
+
+// ===================== A-bus map =====================
+// The cartridge slot hangs off two A-bus chip-selects. The ranges come
+// from Yabause memory.c (MappedMemoryInit), which fills the handler table like this:
+//   FillMemoryArea(sh2, 0x200, 0x3FF, CartridgeArea->Cs0*)  -> CS0
+//   FillMemoryArea(sh2, 0x400, 0x4FF, Cs1*)                 -> CS1
+// The indices are 64 KB pages (addr >> 16), same as the bus.js table.
+static constexpr uint32_t CART_CS0_START = 0x02000000;   // CS0: 32 MB. The DRAM and the ROM cart live here.
+static constexpr uint32_t CART_CS0_END = 0x04000000;
+static constexpr uint32_t CART_CS1_START = 0x04000000;   // CS1: 16 MB. The backup cart and the ID live here.
+static constexpr uint32_t CART_CS1_END = 0x05000000;
+
+// Cartridge ID register: it is the LAST byte of CS1 (Yabause cs1.c).
+// The BIOS and the games read it to know which cartridge is inserted; if the ID is not
+// the one they expect, they do not detect the cartridge and do not boot.
+// Mednafen confirms it from the other side (extram.c / backup.c):
+//   if((A & ~1) == 0x04FFFFFE) *DB = Cart_ID;
+static constexpr uint32_t CART_ADDR_ID = 0x04FFFFFF;
+
+// Signature the BIOS expects at the start of a formatted backup memory.
+// It goes in the ODD bytes; the even ones are open bus (0xFF).
+static constexpr const char* CART_SIGNATURE_BACKUP = "BackUpRam Format";
+
+// ===================== Type table =====================
+// One row per cartridge type:
+//   id     value returned by the ID register (0x04FFFFFF). CRITICAL.
+//   size   size of the buffer to allocate, in bytes.
+//   kind   "dram" (CS0) | "backup" (CS1) | "rom" (CS0, read-only) | null.
+//   win    address window mask (backup only).
+//
+// The IDs are verified in BOTH sources and they match:
+//   Yabause cs0.c CartInit:  DRAM8MBIT=0x5A  DRAM32MBIT=0x5C
+//                            BACKUPRAM 4/8/16/32 Mbit = 0x21/0x22/0x23/0x24
+//                            CART_NONE (default) = 0xFF
+//   Mednafen extram.c:       R4MiB ? 0x5C : 0x5A
+//   Mednafen backup.c:       0x21
+
+struct CartSpec {
+    const char* name;
+    uint8_t id;
+    size_t size;
+    const char* kind; // "dram" | "backup" | "rom" | nullptr
+    uint32_t win;
+};
+
+// The table is defined in cart.cpp to allow for string literals and static initialization.
+extern const CartSpec CART_SPECS[10];
+
+class Cartridge
+{
+public:
+    // ---- Types. The values are Yabause's (cs0.h) on purpose, so that
+    //      a save state or a log can be compared against that source. ----
+    static constexpr int NONE     = 0;   // CART_NONE
+    static constexpr int BACKUP_512K = 2;   // CART_BACKUPRAM4MBIT   (4 Mbit  -> 512 KB usable)
+    static constexpr int BACKUP_1M   = 3;   // CART_BACKUPRAM8MBIT   (8 Mbit  -> 1 MB usable)
+    static constexpr int BACKUP_2M   = 4;   // CART_BACKUPRAM16MBIT  (16 Mbit -> 2 MB usable)
+    static constexpr int BACKUP_4M   = 5;   // CART_BACKUPRAM32MBIT  (32 Mbit -> 4 MB usable)
+    static constexpr int RAM_1M      = 6;   // CART_DRAM8MBIT
+    static constexpr int RAM_4M      = 7;   // CART_DRAM32MBIT
+    static constexpr int ROM_16M     = 9;   // CART_ROM16MBIT
+
+    // type: one of the constants above. Without an argument -> no cartridge.
+    //ok, 16-07-2026
+    explicit Cartridge(int type = NONE);
+    ~Cartridge();
+
+    // ==================================================================
+    //   PAGE TABLE (the fast path)
+    // ==================================================================
+
+    // Returns the cartridge's memory ranges in the format eaten by bus.js's
+    // _buildPages(): 64 KB pages with {buf, mask, ro}, where
+    // byte(a) = buf[a & mask]. bus.js installs them as is (see "HOW TO HOOK IT UP").
+    //
+    // Everything this table does NOT cover (open bus, the ID register, the tail
+    // of the backup) falls to the slow path: _mmioRead/_mmioWrite -> readMmio().
+    // The two paths must ALWAYS give the same result; cart.test.mjs verifies it.
+    //ok, 16-07-2026
+    struct PageEntry {
+        uint32_t start;
+        uint32_t end;
+        uint8_t* buf;
+        uint32_t mask;
+        bool ro;
+        bool backup = false; // backup RAM (bytes at odd addresses)
+    };
+    std::vector<PageEntry> pages() const;
+
+    // ==================================================================
+    //   MMIO (the slow path)
+    // ==================================================================
+
+    // Entry point for bus MMIO reads, delegating to _read.
+    uint32_t readMmio(uint32_t addr, int size) const;
+    // Entry point for bus MMIO writes, delegating to _write.
+    void writeMmio(uint32_t addr, uint32_t val, int size);
+
+    // ==================================================================
+    //   Core Read/Write
+    // ==================================================================
+
+    uint32_t _read(uint32_t addr, int size) const;
+    void _write(uint32_t addr, uint32_t val, int size);
+
+    // ==================================================================
+    //   Helpers
+    // ==================================================================
+
+    uint32_t _offsetDram(uint32_t a) const;
+    uint32_t _readBuf(const std::vector<uint8_t>& buf, uint32_t a, uint32_t mask, int size) const;
+    void _writeBuf(std::vector<uint8_t>& buf, uint32_t a, uint32_t mask, uint32_t val, int size);
+    uint32_t _readBufOffset(const std::vector<uint8_t>& buf, uint32_t o, int size) const;
+    void _writeBufOffset(std::vector<uint8_t>& buf, uint32_t o, uint32_t val, int size);
+    uint32_t _busOpen(int size) const;
+
+    // ==================================================================
+    //   Backup RAM Management
+    // ==================================================================
+
+    void formatBackup();
+    bool estaFormatted() const;
+    size_t backupUsed() const;
+
+    // ==================================================================
+    //   Persistence / State
+    // ==================================================================
+
+    // Sets the dirty flag to false after the buffer has been flushed to persistence.
+    void clearDirty();
+    // Returns a direct reference (live pointer) to the internal cartridge buffer this.buf, or null if none exists.
+    const uint8_t* bufferRaw() const;
+    // Copies raw bytes into the cartridge buffer up to its capacity, sets the dirty flag, and returns a boolean indicating if the input size matched the buffer size exactly.
+    bool loadBuffer(const uint8_t* bytes, size_t n);
+    // Returns the usable size of the cartridge buffer in bytes, accounting for the fact that backup RAM cartridges only utilize half the physical memory (odd bytes).
+    size_t utilSize() const;
+
+    // ==================================================================
+    //   Static Utilities
+    // ==================================================================
+
+    // Static method that maps a disc product number (serial) to the corresponding cartridge type constant using the CART_GAMES database, returning Cartridge::NONE if not found.
+    static int typeForSerial(const std::string& serial);
+    // Static method that returns the human-readable name string for a given cartridge type constant.
+    static const char* nameOfType(int type);
+    // Static method that returns the hardware ID byte associated with a given cartridge type constant.
+    static uint8_t idOfType(int type);
+
+    // ==================================================================
+    //   Public State (Debugger Access)
+    // ==================================================================
+
+    int type;              // Cartridge type identifier (constant enum value).
+    std::string name;      // Human-readable name of the cartridge type.
+    uint8_t id;            // Value returned by the ID register (0x04FFFFFF).
+    std::string kind;      // Cartridge category: "dram", "backup", "rom", or empty string (null).
+    uint32_t window;       // Address window mask for backup RAM.
+    
+    std::vector<uint8_t> buf; // Main memory buffer for the cartridge.
+    uint8_t* dram;       // Alias for buf if kind is "dram". (Raw pointer for debugger convenience, points to buf.data())
+    uint8_t* bupram;     // Alias for buf if kind is "backup".
+    const uint8_t* rom;  // Alias for buf if kind is "rom".
+    
+    bool dirty;          // Flag indicating backup RAM has been modified and needs persistence.
+
+};
+
+} // namespace saturn

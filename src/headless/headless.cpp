@@ -1,0 +1,685 @@
+/**
+ *    Name:         headless.cpp
+ *    Description:  Runs the native emulator without a window, frame by frame; a line-for-line port of htmlsaturn's headless.mjs.
+ *    Version:      0.1.0
+ *    Created:      17-11-2026
+ *    Modified:     17-11-2026
+ *    Author:       Sebastian Toyos
+ */
+
+#include "sh2/sh2.h"
+#include "scheduler/scheduler.h"
+#include "system_bus/system_bus.h"
+#include "vdp1/vdp1.h"
+#include "vdp2/vdp2.h"
+#include "m68k/m68k.h"
+#include "cd/cd.h"
+#include "cart/cart.h"
+#include "scsp/scsp.h"
+
+#include <iostream>
+#include <fstream>
+#include <sstream>
+#include <string>
+#include <vector>
+#include <map>
+#include <memory>
+#include <filesystem>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <iomanip>
+#include <chrono>
+#include <algorithm>
+#include <cctype>
+
+namespace fs = std::filesystem;
+using namespace saturn;
+
+namespace
+{
+	// ============================================================================
+	//   GLOBAL STATE AND TIMING CONSTANTS (ported from index.html as is).
+	// ============================================================================
+	static SystemBus bus;
+	static Scheduler plan;
+	static std::unique_ptr<Sh2> cpu;
+	static std::unique_ptr<Sh2> cpuSlave;
+	static Vdp2* vdp2 = nullptr;
+	static Vdp1* vdp1 = nullptr;
+	static bool biosLoaded = false;
+	static std::unique_ptr<M68k> m68k;
+	static std::unique_ptr<CdReader> reader;     // the disc must outlive the run
+	static std::unique_ptr<Cartridge> cart;      // same for the cartridge (bus.putCartridge keeps a pointer)
+	static int64_t framesEmulated = 0;
+
+	static const int32_t HISTORY_PC_SIZE = 64;
+	static std::vector<int32_t> pcHistory(HISTORY_PC_SIZE, 0);
+	static int32_t historyPcWritten = 0;
+
+	static const int32_t HZ_AUDIO = 44100;
+	static const int32_t HZ_M68K = HZ_AUDIO * 256;
+
+	struct RegionInfo
+	{
+		std::string name;
+		double fps;
+		int64_t cyclesPerFrame;
+		int32_t lines;
+		int32_t vertical;
+		double samplesPerFrame;
+		double cycles68kPerFrame;
+	};
+
+	static RegionInfo REGIONS_ntsc;
+	static RegionInfo REGIONS_pal;
+
+	static const RegionInfo& currentRegion()
+	{
+		return bus.isPal() ? REGIONS_pal : REGIONS_ntsc;
+	}
+
+	static const int32_t CD_SECTORS_PER_SEC = 150;
+	static double remainderSamples = 0;
+	static double remainder68k = 0;
+	static bool m68kDied = false;
+
+	// ============================================================================
+	//   ORCHESTRATION PORTED FROM index.html (without the UI). Faithful copies of:
+	//   stepsBlock / correrInterleaved / runFrame / reset.
+	// ============================================================================
+	static void stepsBlock(int32_t n)
+	{
+		cpu->idle = false; if(cpuSlave) cpuSlave->idle = false;   // re-evaluate idle every chunk: the other CPU/DMA may have touched the polled memory
+		// By CYCLES, not by steps (faithful copy of index.html: see the long comment there).
+		// It is counted RELATIVE: the cycle counter goes back to zero on cpu.reset(), and against an
+		// absolute target that reset left the while spinning. The `d <= 0` covers the CPU
+		// asleep (SLEEP, it consumes no cycles) and the reset.
+		int64_t spentM = 0;
+		while(spentM < n && !cpu->halted)
+		{
+			// Dry jump (see SH2.runDry): 58-74% of the steps are idle-skip, i.e.
+			// iterations that only make time pass. They are charged in one go up to the cycle before
+			// the next timer event, without changing anything of what happens.
+			if(cpu->idle || cpu->sleeping)
+			{
+				const int32_t jump = cpu->runDry(static_cast<int32_t>(n - spentM));
+				if(jump > 0){ spentM += jump; continue; }
+			}
+			pcHistory[historyPcWritten++ & (HISTORY_PC_SIZE - 1)] = static_cast<int32_t>(cpu->pc);
+			int64_t before = cpu->cycles;
+			cpu->step();
+			int64_t d = cpu->cycles - before;
+			spentM += d > 0 ? d : 1;
+		}
+		if(bus.smpcSlaveOn && cpuSlave)
+		{
+			int64_t spentS = 0;
+			while(spentS < n && !cpuSlave->halted)
+			{
+				if(cpuSlave->idle || cpuSlave->sleeping)
+				{
+					const int32_t jump = cpuSlave->runDry(static_cast<int32_t>(n - spentS));
+					if(jump > 0){ spentS += jump; continue; }
+				}
+				int64_t before = cpuSlave->cycles;
+				cpuSlave->step();
+				int64_t d = cpuSlave->cycles - before;
+				spentS += d > 0 ? d : 1;
+			}
+		}
+	}
+
+	// Advances the chips that do NOT need cycle precision -the sound 68k, the SCSP and the
+	// CD reader- by their share of the SH-2's `cycles`. It is "catch-up": they are brought up to
+	// date every time the CPU stops at an event, instead of running them on their own
+	// event. One event per audio sample would be 735 per frame, more cuts than the 281
+	// chunks we came here precisely to remove; and audio does not depend on the exact cycle.
+	//
+	// The fractional accumulators (remainderSamples, remainder68k, and the internal cd.accum) make sure
+	// nothing is lost between segments: it is the same reason they existed before.
+	static void advancePeripherals(int64_t cycles)
+	{
+		if(cycles <= 0) return;
+		const RegionInfo& region = currentRegion();
+		int64_t cpf = region.cyclesPerFrame;
+
+		remainderSamples += (double)cycles * region.samplesPerFrame / (double)cpf;
+		int32_t samples = (int32_t)std::floor(remainderSamples);
+		remainderSamples -= samples;
+
+		remainder68k += (double)cycles * region.cycles68kPerFrame / (double)cpf;
+		int32_t cycles68k = (int32_t)std::floor(remainder68k);
+		remainder68k -= cycles68k;
+
+		// The CD delivers SPREAD OUT over time (one sector every ~6.67 ms on the real HW), not in a
+		// burst: in a burst, 2-3 sectors arrived TOGETHER at the frame edge and the games'
+		// sequencer saw impossible states at the end of a stream.
+		bus.cdTick((double)cycles * (CD_SECTORS_PER_SEC / region.fps) / (double)cpf);
+		bus.smpcTick(cycles);   // the SMPC command takes time: see bus.smpcTick
+
+		// THE SCSP ALWAYS RUNS, whether or not the sound 68000 is on. On power-up
+		// the SMPC first releases the reset of the SCSP -the sound system
+		// operates once the SMPC has released the SCSP reset- and only afterwards, with
+		// the driver already downloaded, it resets the 68000 so that it starts (once the download has finished,
+		// the SMPC resets the sound CPU, which enables it to operate). That is, SNDON/
+		// SNDOFF gate the CPU, not the chip.
+		// Hanging it off the 68k left MUTE everything the SCSP does on its own: the envelopes in progress
+		// froze and CD audio -which comes in through EXTS and does not go through the 68000- did not play.
+		// The SCSP's internal DMA steals memory cycles from the 68000, which executes from the sound
+		// RAM: while it runs, the sound CPU advances less.
+		bool withSound = (m68k != nullptr) && bus.smpcSoundOn;
+		if(withSound && bus.scsp.dmaRemaining > 0)
+			cycles68k = (int32_t)std::floor((double)cycles68k * (1.0 - bus.scsp.dmaFrac));
+
+		auto run68k = [&](int32_t c) {
+			if(!withSound || !m68k) return;
+			try{ m68k->run(c); }
+			catch(const M68kCore::FatalError& e){ std::cerr << "HEADLESS: the sound 68k failed, it is disabled: " << e.message << std::endl; m68k.reset(); m68kDied = true; }
+			catch(const std::exception& e){ std::cerr << "HEADLESS: the sound 68k failed, it is disabled: " << e.what() << std::endl; m68k.reset(); m68kDied = true; }
+			catch(...){ std::cerr << "HEADLESS: the sound 68k failed, it is disabled" << std::endl; m68k.reset(); m68kDied = true; }   // the JS catch(e) takes anything
+		};
+
+		// ✖ DEAD HYPOTHESIS (27-07-2026): interleaving the SCSP and the 68000 PER SAMPLE.
+		// The idea was to give the sound CPU the resolution the chip asks for -the timers and bit 10
+		// of SCIPD, one interrupt per sample (1 sample = 22.68 us), change at
+		// 44,100 Hz, and advancing the whole segment in one go the 68000 only sees the state every 2-3
+		// samples-. The cost was measured and it was cheap: diag/bench-audio.mjs gave 18.21 -> 19.95
+		// ms per second of audio with grain 1, i.e. +0.03 ms per 16.68 ms frame.
+		// BUT IT BROKE SEGA RALLY: `health.mjs` dropped it from 80% image and 230 colors to 28% and
+		// 144, which is exactly where it was before the SCSP always ran. The rest
+		// of the 10 games did not move. It was not investigated further: the repo's rule is to first remove the
+		// change that breaks something that worked. It is noted that Rally is sensitive to the ORDER in which
+		// the cycles are handed to the 68000, not only to how many.
+		bus.scspTick(static_cast<uint32_t>(samples));
+		run68k(cycles68k);
+	}
+
+	// Dispatches a scheduler event. It is the only place where WHAT happens at each
+	// moment of the frame is decided; the WHEN belongs to the scheduler.
+	static void dispatchEvent(int ev)
+	{
+		switch(ev)
+		{
+			case EV_HBLANK_IN:
+				plan.nextLine();
+				bus.hblankIn();
+				break;
+			case EV_VBLANK_OUT:
+				// The vertical retrace ended: the active display comes back.
+				bus.vblankOut();
+				break;
+		}
+	}
+
+	// ONE FRAME, BY EVENTS.
+	//
+	// Replaces correrInterleaved and the two "phases" with their magic fractions
+	// (FRAC_CICLOS_FASE_LARGA = 400000/446880). Now the CPU runs from event to event and each
+	// event lands on ITS cycle, taken from the real geometry of the frame.
+	//
+	// Along the way it fixes something that was gross: with the phases, VBlank lasted 89.5% of the
+	// frame (vblankIn started the frame and vblankOut only arrived after the long phase).
+	// On the hardware it is 38 lines out of 262 = 14.5%, and now it comes from there: the frame starts in
+	// active display (VBlank-OUT) and enters VBlank on reaching line 224.
+	static void runFrame()
+	{
+		if(bus.reset68k)
+		{
+			bus.reset68k = false;
+			try{ if(!m68k) m68k = std::make_unique<M68k>(&bus); m68k->reset(); }
+			catch(const M68kCore::FatalError& e){ std::cerr << "HEADLESS: the sound 68k failed to start: " << e.message << std::endl; m68k.reset(); m68kDied = true; }
+			catch(const std::exception& e){ std::cerr << "HEADLESS: the sound 68k failed to start: " << e.what() << std::endl; m68k.reset(); m68kDied = true; }
+			catch(...){ std::cerr << "HEADLESS: the sound 68k failed to start" << std::endl; m68k.reset(); m68kDied = true; }
+		}
+		const RegionInfo& region = currentRegion();
+
+		// Starts the frame: leaves VBlank and the video events of this frame are scheduled.
+		// The frame STARTS at VBlank-IN (see Scheduler.bootFrame): it is the tick the games
+		// sync to, and it leaves the whole frame ahead for their work.
+		bus.vblankIn();
+		// The VISIBLE lines come from the TVMD's VRESO, not from a per-region constant: with 240
+		// or 256 the V blank lasts less and VBlank-OUT lands earlier. See bus.linesVisibleTv().
+		plan.bootFrame(region.cyclesPerFrame, region.lines, bus.linesVisibleTv());
+		int64_t frameEnd = plan.cycle + region.cyclesPerFrame;
+
+		while(plan.cycle < frameEnd && !cpu->halted)
+		{
+			// The CPU runs in one go up to the next event. That segment is what used to be
+			// a fixed chunk of 1700 cycles, but now its length is decided by the HARDWARE (when
+			// the next line is due, the next VBlank...), not by a constant.
+			int64_t until = std::min(plan.nextCycle(), frameEnd);
+			int64_t segment = until - plan.cycle;
+			if(segment > 0)
+			{
+				// markSegment: while the CPU runs, beam position queries
+				// interpolate with its progress (see Scheduler.cycleAlive). Without this the clock
+				// stays frozen at the edge during the whole line.
+				plan.markSegment();
+				stepsBlock((int32_t)segment);
+				advancePeripherals(segment);
+				plan.cycle = until;
+			}
+			int ev;
+			while((ev = plan.takeExpired()) != -1) dispatchEvent(ev);
+		}
+		// If the CPU ended up halted, the system clock carries on the same: time does not stop
+		// because a chip hangs. That is exactly what did not happen when the clock was
+		// cpuMaster.cycles.
+		if(plan.cycle < frameEnd){ advancePeripherals(frameEnd - plan.cycle); plan.cycle = frameEnd; }
+
+		// THE VDP1 PLOT GOES AT THE END OF THE FRAME, not at the VBlank-IN event.
+		//
+		// It looks more faithful to put it at VBlank-IN -that is when the real chip starts drawing
+		// with PTMR=2- but it breaks: the VBlank-IN IRQ gets QUEUED, the game's handler runs
+		// afterwards, and the game requests the plot (writes PTMR) INSIDE that handler. Plotting at
+		// the same instant as VBlank-IN, the plot runs BEFORE the request and lags a whole
+		// frame. Measured on 25-07-2026: with the plot at VBlank-IN SF Alpha falls into the
+		// BootROM (PC 0x2000056c) at ~750 frames; at the end of the frame, it keeps running.
+		// Here the game has already had the whole VBlank to request it, which is the window it uses.
+		if(biosLoaded){ vdp2->configureResolution(); vdp1->plot(); }   // cfgVideo is always null in the headless
+
+		bus.cdPeriodic();
+		bus.rtcTick();
+		framesEmulated++;
+	}
+
+	// reset() from index.html, without setRunUI/refresh.
+	static void reset()
+	{
+		cpu = std::make_unique<Sh2>(bus, "master");
+		bus.connectCpu(cpu.get());
+		// The scheduler interpolates its clock with the progress of THIS CPU: if it is not reconnected,
+		// it keeps the old object -which no longer runs- and the clock stops advancing within the
+		// segment. It is the same trap the probes have documented ("do not destructure
+		// cpu/cpuSlave: reset() reassigns them").
+		plan.connectCpu(cpu.get());
+		cpuSlave = std::make_unique<Sh2>(bus, "slave");
+		bus.connectCpuSlave(cpuSlave.get());
+		bus.smpcSlaveOn = false;
+		bus.resetCdBlock();
+		if(biosLoaded){ cpu->reset(); cpuSlave->reset(); }
+		historyPcWritten = 0;
+		if(bus.scspEngine) bus.scspEngine->reset();
+	}
+
+	// applyBios() from index.html, without the UI.
+	static void applyBios(const std::string& name, const uint8_t* data, size_t size)
+	{
+		bus.loadBios(data, size, name);
+		biosLoaded = true;
+		reset();
+	}
+
+	// loadDisc() from index.html, adapted to files from the Node filesystem.
+	// folder = the game's directory; the .cue lists the .bin files that are read from there.
+	// the extension in lower case: the JS tests it with /\.cue$/i
+	static std::string lowerExt(const fs::path& p)
+	{
+		std::string e = p.extension().string();
+		for(auto& c : e) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+		return e;
+	}
+
+	static std::unique_ptr<CdReader> loadDiscFromCue(const std::string& path)
+	{
+		// ACCEPTS A FOLDER OR A LOOSE FILE (.cue/.iso/.bin/.img). It used to be folders only:
+		// a game saved as "X-Men vs. Street Fighter (Japan).cue" + its .bin next to it
+		// threw "ENOTDIR: not a directory" and NO probe could mount it (26-07-2026,
+		// Sebas asked for all the Japanese games to boot). With a file we work
+		// on its containing folder, which is where the .bin files the cue references live.
+		fs::path folder = path;
+		try { if(!fs::is_directory(path)) folder = fs::path(path).parent_path(); }
+		catch(const std::exception&){ /* if it does not exist, let it fail below with the usual message */ }
+
+		std::vector<std::string> files;
+		for(const auto& entry : fs::directory_iterator(folder))
+			files.push_back(entry.path().filename().string());
+
+		// If we were given a specific .cue, IT IS THAT ONE. If we were given a folder, the first one there is.
+		std::string cueName;
+		if(path != folder.string() && lowerExt(fs::path(path)) == ".cue")
+			cueName = fs::path(path).filename().string();
+		else
+		{
+			for(const auto& f : files)
+				if(lowerExt(fs::path(f)) == ".cue")
+				{
+					cueName = f;
+					break;
+				}
+		}
+
+		auto reader = std::make_unique<CdReader>();
+		bool ok = false;
+
+		if(!cueName.empty())
+		{
+			std::ifstream cueFile(folder / cueName);
+			if(!cueFile.is_open())
+			{
+				std::cerr << "HEADLESS: failed to open cue file: " << cueName << std::endl;
+				exit(1);
+			}
+			std::stringstream buffer;
+			buffer << cueFile.rdbuf();
+			std::string text = buffer.str();
+
+			auto requests = CdReader::filesOfCue(text);
+			// Map name->bytes, resolving each .bin relative to the game's folder.
+			std::map<std::string, std::string> available;
+			for(const auto& n : files) available[n] = n; // case sensitive map for now, JS uses lower
+
+			std::map<std::string, std::vector<uint8_t>> mapOfBins;
+			for(const auto& n : requests)
+			{
+				std::string lowerN = n;
+				for(auto& c : lowerN) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+				std::string real;
+				for(const auto& [k, v] : available)
+				{
+					std::string lowerK = k;
+					for(auto& c : lowerK) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+					if(lowerK == lowerN) { real = v; break; }
+				}
+				if(real.empty())
+				{
+					std::cerr << "HEADLESS: The .bin the cue asks for is missing: " << n << std::endl;
+					exit(1);
+				}
+				std::ifstream binFile(folder / real, std::ios::binary);
+				if(!binFile.is_open())
+				{
+					std::cerr << "HEADLESS: failed to open bin file: " << real << std::endl;
+					exit(1);
+				}
+				std::vector<uint8_t> data((std::istreambuf_iterator<char>(binFile)), std::istreambuf_iterator<char>());
+				mapOfBins[n] = data;
+			}
+			ok = reader->loadCue(text, mapOfBins);
+		}
+		else
+		{
+			// No cue: first loose .iso/.bin/.img.
+			std::string loose;
+			for(const auto& f : files)
+			{
+				const auto ext = lowerExt(fs::path(f));
+				if(ext == ".iso" || ext == ".bin" || ext == ".img")
+				{
+					loose = f;
+					break;
+				}
+			}
+			if(loose.empty())
+			{
+				std::cerr << "HEADLESS: The folder has no .cue or .iso/.bin/.img: " << folder.string() << std::endl;
+				exit(1);
+			}
+			std::ifstream imgFile(folder / loose, std::ios::binary);
+			if(!imgFile.is_open())
+			{
+				std::cerr << "HEADLESS: failed to open image file: " << loose << std::endl;
+				exit(1);
+			}
+			std::vector<uint8_t> data((std::istreambuf_iterator<char>(imgFile)), std::istreambuf_iterator<char>());
+			ok = reader->loadImage(data.data(), data.size(), loose);
+		}
+
+		if(!ok || !bus.mountDisc(reader.get()))
+		{
+			std::cerr << "HEADLESS: Could not mount the disc (image without readable tracks)" << std::endl;
+			exit(1);
+		}
+
+		auto* info = reader->info();
+		int cartType = Cartridge::NONE;
+		if(info)
+			cartType = Cartridge::typeForSerial(info->productNumber);
+		cart = (cartType == Cartridge::NONE) ? nullptr : std::make_unique<Cartridge>(cartType);
+		bus.putCartridge(cart.get());
+
+		return reader;
+	}
+
+	// ============================================================================
+	//   MAIN PROGRAM
+	// ============================================================================
+	static std::string hexStr(uint32_t v, int width)
+	{
+		std::stringstream ss;
+		ss << "0x" << std::hex << std::setfill('0') << std::setw(width) << v;
+		return ss.str();
+	}
+
+	// FNV-1a 32 over a memory block: the per-frame state hash of --trace (same as emu/tests/compare/trace.mjs)
+	static uint32_t fnv1a(const uint8_t* data, size_t len)
+	{
+		uint32_t h = 0x811C9DC5;
+		for(size_t i = 0; i < len; i++)
+		{
+			h ^= data[i];
+			h *= 0x01000193;
+		}
+		return h;
+	}
+
+	static uint32_t tvmd(){ return vdp2->_r(0x00); }
+	static uint32_t bgon(){ return vdp2->_r(0x20); }
+}
+
+int main(int argc, char** argv)
+{
+	{
+		if(argc < 4)
+		{
+			std::cerr << "Usage: " << argv[0] << " <game folder or .cue> <frames> <bios file>" << std::endl;
+			return 2;
+		}
+
+		const std::string gamePath = argv[1];
+		const int maxFrames = std::atoi(argv[2]);
+		const std::string biosPath = argv[3];
+		// --trace: one state line per frame (emu/tests/compare/trace.mjs prints the same from the JS), nothing else
+		const bool traceMode = argc > 4 && std::string(argv[4]) == "--trace";
+		std::ostream& out = traceMode ? std::clog : std::cout;
+
+		out << "HEADLESS: BIOS = " << fs::path(biosPath).filename().string() << std::endl;
+		out << "HEADLESS: game = " << gamePath << std::endl;
+		out << "HEADLESS: frame cap = " << maxFrames << std::endl;
+
+		// Initialize regions
+		REGIONS_ntsc.name = "NTSC";
+		REGIONS_ntsc.fps = 60000.0 / 1001.0;
+		REGIONS_ntsc.cyclesPerFrame = 447443;
+		REGIONS_ntsc.lines = 262;
+		REGIONS_ntsc.vertical = 224;
+		REGIONS_ntsc.samplesPerFrame = HZ_AUDIO / REGIONS_ntsc.fps;
+		REGIONS_ntsc.cycles68kPerFrame = HZ_M68K / REGIONS_ntsc.fps;
+
+		REGIONS_pal.name = "PAL";
+		REGIONS_pal.fps = 50.0;
+		REGIONS_pal.cyclesPerFrame = 537482;
+		REGIONS_pal.lines = 313;
+		REGIONS_pal.vertical = 240;
+		REGIONS_pal.samplesPerFrame = HZ_AUDIO / REGIONS_pal.fps;
+		REGIONS_pal.cycles68kPerFrame = HZ_M68K / REGIONS_pal.fps;
+
+		// The state block of headless.mjs: the system clock on the bus, both SH-2 connected, the VDPs.
+		bus.connectScheduler(&plan);
+		cpu = std::make_unique<Sh2>(bus, "master");
+		bus.connectCpu(cpu.get());
+		plan.connectCpu(cpu.get());   // its progress interpolates the clock within each segment
+		cpuSlave = std::make_unique<Sh2>(bus, "slave");
+		bus.connectCpuSlave(cpuSlave.get());
+		vdp2 = new Vdp2(&bus);
+		vdp1 = new Vdp1(&bus);
+
+		// --- Boot: BIOS, disc, reset (same order as the browser) ---
+		std::ifstream biosFile(biosPath, std::ios::binary);
+		if(!biosFile.is_open())
+		{
+			std::cerr << "HEADLESS: failed to open BIOS file: " << biosPath << std::endl;
+			return 1;
+		}
+		std::vector<uint8_t> biosBytes((std::istreambuf_iterator<char>(biosFile)), std::istreambuf_iterator<char>());
+		applyBios(fs::path(biosPath).filename().string(), biosBytes.data(), biosBytes.size());
+
+		out << "HEADLESS: detected region = " << currentRegion().name << " (esPal=" << (bus.isPal() ? "true" : "false") << ")" << std::endl;
+
+		reader = loadDiscFromCue(gamePath);
+		const auto* info = reader->info();
+		std::string regions;
+		if(info) for(const auto& r : info->regions) regions += (regions.empty() ? "" : ",") + r;
+		out << "HEADLESS: disc mounted -> " << ((info && !info->title.empty()) ? info->title : "(no header)")
+			<< " | " << ((info && !info->productNumber.empty()) ? info->productNumber : "-")
+			<< " | tracks: " << reader->tracks.size() << " | disc region: " << (regions.empty() ? "-" : regions) << std::endl;
+
+		// Slave tracing from now on: when X-Men stops the slave (halted), its histPc
+		// keeps the last 16 PCs BEFORE dying (where it jumped into nowhere from).
+		cpuSlave->tracing = true;
+		cpu->tracing = true;
+
+		// --- Run frames, instrumenting the boot and detecting the hang ---
+		bool tvmdSawDisp = false;
+		int64_t cyclesPeak = 0;
+		bool hangDetected = false;
+		std::string reasonHang;
+		bool candidateLogged = false;
+
+		// Window of end-of-frame PCs to detect the tight loop by its MODE (not by
+		// range): that way it tolerates the frame occasionally cutting inside the VBlank handler,
+		// which brings in a distant PC and used to break the range-based detector.
+		const int WINDOW_PC = 96;
+		std::vector<int32_t> ringPc(WINDOW_PC, -1);
+		int ringIdx = 0, ringFull = 0;
+		bool tightLoop = false;
+		uint32_t pcMode = 0;
+		int cntMode = 0;
+
+		auto startTime = std::chrono::steady_clock::now();
+		const auto CAP_MS = std::chrono::milliseconds(8 * 60 * 1000);
+
+		for(int f = 0; f < maxFrames; f++)
+		{
+			try { runFrame(); }
+			catch(const M68kCore::FatalError& e) { std::cerr << "DIAG frame " << f << ": FatalError " << e.error << " " << e.message << std::endl; throw; }
+			catch(const M68kCore::Exception23& e) { std::cerr << "DIAG frame " << f << ": Exception23 " << e.num << std::endl; throw; }
+			catch(const std::exception& e) { std::cerr << "DIAG frame " << f << ": " << e.what() << std::endl; throw; }
+			catch(...) { std::cerr << "DIAG frame " << f << ": unknown exception" << std::endl; throw; }
+
+			if(traceMode)
+			{
+				std::cout << "f=" << f
+					<< " m=" << hexStr(cpu->pc, 8)
+					<< " mc=" << cpu->cycles
+					<< " s=" << hexStr(cpuSlave->pc, 8)
+					<< " sh=" << (bus.smpcSlaveOn ? 1 : 0)
+					<< " wl=" << hexStr(fnv1a(bus.wramLow.data(), bus.wramLow.size()), 8)
+					<< " wh=" << hexStr(fnv1a(bus.wramHigh.data(), bus.wramHigh.size()), 8)
+					<< " vr=" << hexStr(fnv1a(bus.vdp2Vram.data(), bus.vdp2Vram.size()), 8)
+					<< " sr=" << hexStr(fnv1a(bus.soundRam.data(), bus.soundRam.size()), 8)
+					<< "\n";
+				if(argc > 5 && f == std::atoi(argv[5]))   // optional: write the four hashed blocks at that frame (trace.mjs does the same)
+				{
+					const auto dumpBlock = [f](const char* n, const uint8_t* d, size_t len) {
+						std::ofstream out(std::string(n) + "_cpp_" + std::to_string(f) + ".bin", std::ios::binary);
+						out.write(reinterpret_cast<const char*>(d), static_cast<std::streamsize>(len));
+					};
+					dumpBlock("wl", bus.wramLow.data(), bus.wramLow.size());
+					dumpBlock("wh", bus.wramHigh.data(), bus.wramHigh.size());
+					dumpBlock("vr", bus.vdp2Vram.data(), bus.vdp2Vram.size());
+					dumpBlock("sr", bus.soundRam.data(), bus.soundRam.size());
+				}
+				continue;   // trace.mjs runs plain frames: no progress lines, no hang detection
+			}
+
+			const uint32_t tvmdVal = tvmd();
+
+			if(tvmdVal & 0x8000) tvmdSawDisp = true;
+			if(cpu->cycles > cyclesPeak) cyclesPeak = cpu->cycles;
+
+			// Periodic log of the boot.
+			if(f < 20 || f % 200 == 0)
+			{
+				std::cout << "f=" << f
+					<< " pc=" << hexStr(cpu->pc, 8)
+					<< " cycles=" << cpu->cycles
+					<< " TVMD=" << hexStr(tvmdVal, 4) << (tvmdVal & 0x8000 ? " DISP" : " ----")
+					<< " BGON=" << hexStr(bgon(), 4)
+					<< " slaveOn=" << (bus.smpcSlaveOn ? "true" : "false")
+					<< " sndOn=" << (bus.smpcSoundOn ? "true" : "false")
+					<< " auth=" << (bus.cd ? std::to_string(bus.cd->authType) : "-")
+					<< " cdSt=" << (bus.cd ? hexStr(bus.cd->pos.status & 0xFF, 2) : "-")
+					<< std::endl;
+			}
+
+			// Hang detection by the MODE of the end-of-frame PCs.
+			ringPc[ringIdx] = static_cast<int32_t>(cpu->pc); ringIdx = (ringIdx + 1) % WINDOW_PC;
+			if(ringFull < WINDOW_PC) ringFull++;
+			if(ringFull == WINDOW_PC && (f & 15) == 0)
+			{
+				// Most populated cluster: for each PC, how many land in [pc, pc+0x40).
+				cntMode = 0; pcMode = 0;
+				for(int i = 0; i < WINDOW_PC; i++)
+				{
+					const int64_t base = static_cast<uint32_t>(ringPc[i]);
+					int c = 0;
+					for(int j = 0; j < WINDOW_PC; j++){ const int64_t d = static_cast<int64_t>(static_cast<uint32_t>(ringPc[j])) - base; if(d >= 0 && d < 0x40) c++; }   // JS numbers: no wrap
+					if(c > cntMode){ cntMode = c; pcMode = static_cast<uint32_t>(base); }
+				}
+				tightLoop = cntMode >= static_cast<int>(std::floor(WINDOW_PC * 0.78));   // >= ~75 out of 96 in a loop of <0x40
+			}
+
+			// REAL hang: a tight master loop + a DEAD CPU that corroborates that something
+			// broke (the slave jumping into nowhere, or the sound 68k). A CD loading
+			// wait is also a tight loop, but there no CPU dies: that is NOT a hang.
+			if(tightLoop && tvmdSawDisp && (cpuSlave->halted || m68kDied))
+			{
+				hangDetected = true;
+				reasonHang = "master in loop " + hexStr(pcMode, 8) + " (" + std::to_string(cntMode) + "/" + std::to_string(WINDOW_PC) + " frames)";
+				if(cpuSlave->halted) reasonHang += " + slave HALTED at " + hexStr(cpuSlave->pc, 8);
+				if(m68kDied) reasonHang += " + sound 68k DEAD";
+				std::cout << "HEADLESS: hang detected at frame " << f << " -> " << reasonHang << std::endl;
+				break;
+			}
+			// Tight loop without a dead CPU: probably a loading wait. Warn once and carry on.
+			if(tightLoop && tvmdSawDisp && !candidateLogged)
+			{
+				std::cout << "HEADLESS: master confined to " << hexStr(pcMode, 8)
+					<< " but no CPU died (probably a CD loading wait, not a hang); still running" << std::endl;
+				candidateLogged = true;
+			}
+
+			auto now = std::chrono::steady_clock::now();
+			if(std::chrono::duration_cast<std::chrono::milliseconds>(now - startTime) > CAP_MS)
+			{
+				std::cout << "HEADLESS: cut by wall clock (" << (CAP_MS.count() / 1000) << "s) at frame " << f << std::endl;
+				break;
+			}
+		}
+
+		if(traceMode) { delete vdp2; delete vdp1; return 0; }
+
+		std::string reason = hangDetected ? "hang-detected" : (tvmdSawDisp ? "frame-cap" : "video-never-started");
+
+		// (the JSON state dump of headless.mjs is not ported yet)
+
+		std::cout << std::endl << "===================== SUMMARY =====================" << std::endl;
+		std::cout << "reason: " << reason << std::endl;
+		std::cout << "frames run: " << framesEmulated << std::endl;
+		std::cout << "TVMD ever saw DISP: " << (tvmdSawDisp ? "true" : "false") << " | TVMD now: " << hexStr(tvmd(), 4) << std::endl;
+		std::cout << "master cycles (peak): " << cyclesPeak << std::endl;
+		std::cout << "master pc: " << hexStr(cpu->pc, 8) << " sr: " << hexStr(cpu->sr, 8) << " imask: " << ((cpu->sr >> 4) & 0xF) << " halted: " << (cpu->halted ? "true" : "false") << std::endl;
+		std::cout << "slave on: " << (bus.smpcSlaveOn ? "true" : "false") << " pc: " << hexStr(cpuSlave->pc, 8) << " halted: " << (cpuSlave->halted ? "true" : "false") << std::endl;
+
+		uint32_t imr = bus._readRegBE(bus.scuRegs.data(), 0xA0, 4);
+		uint32_t ist = bus._readRegBE(bus.scuRegs.data(), 0xA4, 4);
+		std::cout << "scuPending: " << hexStr(bus.scuPending, 8) << " | IMR: " << hexStr(imr, 8) << " | IST: " << hexStr(ist, 8) << std::endl;
+
+		// (headless.mjs then prints the master loop and its PC-relative literals, from the dump: not ported yet)
+		delete vdp2;
+		delete vdp1;
+	}
+	return 0;
+}

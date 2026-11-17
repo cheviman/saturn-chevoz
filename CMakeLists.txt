@@ -2,7 +2,7 @@
 # Description:  The native debugging emulator: the core as a library, its tests.
 # Version:      0.1.0
 # Created:      16-11-2026
-# Modified:     16-11-2026
+# Modified:     17-11-2026
 # Author:       Sebastian Toyos
 
 cmake_minimum_required(VERSION 3.20)
@@ -19,10 +19,27 @@ else()
 endif()
 
 # The core: no platform dependencies, so the headless runs and the tests build anywhere.
+# vdp1_worker / vdp2_worker are out: the native core runs the VDPs in line, like htmlsaturn's
+# headless.mjs (the browser workers only move them off the page's thread)
 add_library(saturn_core
 	src/sh2/sh2.cpp
+	src/scheduler/scheduler.cpp
+	src/scu/scu.cpp
+	src/vdp1/vdp1.cpp
+	src/vdp2/vdp2.cpp
+	src/scsp/scsp.cpp
+	src/cd/cd.cpp
+	src/cart/cart.cpp
+	src/m68k/m68k.cpp
+	src/m68k_core/m68k_core.cpp
+	src/system_bus/system_bus.cpp
 )
 target_include_directories(saturn_core PUBLIC src)
+
+# Runs the emulator without a window, frame by frame (port of htmlsaturn's headless.mjs): the native
+# side of the frame-by-frame comparison against the JS.
+add_executable(saturn_headless src/headless/headless.cpp)
+target_link_libraries(saturn_headless PRIVATE saturn_core)
 
 enable_testing()
 
@@ -37,4 +54,12 @@ add_executable(test_sh2_differential tests/sh2/differential.cpp)
 target_link_libraries(test_sh2_differential PRIVATE saturn_core)
 if(EXISTS ${CMAKE_CURRENT_BINARY_DIR}/sh2-differential.txt)
 	add_test(NAME sh2_differential COMMAND test_sh2_differential ${CMAKE_CURRENT_BINARY_DIR}/sh2-differential.txt)
+endif()
+
+# The 68000 against htmlsaturn's EstyJs core on every opcode. The case file is generated (not in the
+# repo): node tests/m68k/export-differential.mjs <htmlsaturn> build/m68k-differential.txt
+add_executable(test_m68k_differential tests/m68k/differential.cpp)
+target_link_libraries(test_m68k_differential PRIVATE saturn_core)
+if(EXISTS ${CMAKE_CURRENT_BINARY_DIR}/m68k-differential.txt)
+	add_test(NAME m68k_differential COMMAND test_m68k_differential ${CMAKE_CURRENT_BINARY_DIR}/m68k-differential.txt)
 endif()

@@ -1,0 +1,137 @@
+/**
+ *    Name:         m68k.cpp
+ *    Description:  Ported from htmlsaturn (comments kept).
+ *    Version:      0.1.0
+ *    Created:      17-11-2026
+ *    Modified:     17-11-2026
+ *    Author:       Sebastian Toyos
+ */
+#include "sh2/sh2.h"
+#include "cart/cart.h"
+#include "cd/cd.h"
+#include "m68k/m68k.h"
+#include "m68k_core/m68k_core.h"
+#include "scheduler/scheduler.h"
+#include "scsp/scsp.h"
+#include "scu/scu.h"
+#include "system_bus/system_bus.h"
+#include "vdp1/vdp1.h"
+#include "vdp1_worker/vdp1_worker.h"
+#include "vdp2/vdp2.h"
+#include "vdp2_worker/vdp2_worker.h"
+
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <cmath>
+#include <cctype>
+#include <algorithm>
+#include <string>
+#include <vector>
+#include <array>
+#include <functional>
+#include <sstream>
+#include <stdexcept>
+#include <memory>
+#include <regex>
+#include <map>
+
+namespace saturn
+{
+
+// ==== chunk m68k_00 ====
+M68k::M68k(SystemBus* bus) : bus(bus)
+{
+	auto& R = bus->soundRam;
+	const uint32_t M = 0x7FFFF;   // sound RAM: 512 KB
+
+	// Memory interface EstyJs expects (big-endian, like the 68000).
+	this->memory.readByte  = [bus, &R, M](uint32_t a) -> uint32_t { return (a & 0x100000) ? bus->scspRead(a, 1) : R[a & M]; };
+	this->memory.readWord  = [bus, &R, M](uint32_t a) -> uint32_t { return (a & 0x100000) ? bus->scspRead(a, 2) : ((static_cast<uint32_t>(R[a & M]) << 8) | R[(a + 1) & M]); };
+	this->memory.readLong  = [bus, &R, M](uint32_t a) -> uint32_t { return (a & 0x100000) ? bus->scspRead(a, 4) : ((static_cast<uint32_t>(R[a & M]) << 24) | (static_cast<uint32_t>(R[(a + 1) & M]) << 16) | (static_cast<uint32_t>(R[(a + 2) & M]) << 8) | R[(a + 3) & M]); };
+	this->memory.writeByte = [bus, &R, M](uint32_t a, uint32_t v) { if(a & 0x100000) bus->scspWrite(a, v, 1); else R[a & M] = v & 0xFF; };
+	this->memory.writeWord = [bus, &R, M](uint32_t a, uint32_t v) { if(a & 0x100000) bus->scspWrite(a, v, 2); else { R[a & M] = (v >> 8) & 0xFF; R[(a + 1) & M] = v & 0xFF; } };
+	this->memory.writeLong = [bus, &R, M](uint32_t a, uint32_t v) { if(a & 0x100000) bus->scspWrite(a, v, 4); else { R[a & M] = (v >> 24) & 0xFF; R[(a + 1) & M] = (v >> 16) & 0xFF; R[(a + 2) & M] = (v >> 8) & 0xFF; R[(a + 3) & M] = v & 0xFF; } };
+
+	// The SCSP interrupts the 68k. We reuse EstyJs's "mfp" hook to
+	// hand it the SCSP's interrupt level (SCIPD & SCIEB via SCILV).
+	//
+	// getInterrupt() = 30 (the level 6 autovector), NOT 0:
+	// EstyJs is an Atari ST core and in interrupt(nr) it treats level 6 as the
+	// ST MFP's VECTORED interrupt -> it does exception(mfp.getInterrupt())
+	// instead of exception(nr + 24) like the other levels. On the Saturn the SCSP is
+	// AUTOVECTORED on all 7 levels (Yabause: C68K_INTERRUPT_AUTOVECTOR_EX = 24 and
+	// C68K_AUTOVECTOR_CALLBACK commented out -> vector = level + 24 always; scsp.c only
+	// does M68K->SetIRQ(level) without installing an ack callback). With getInterrupt()=>0
+	// a level 6 IRQ did exception(0) -> memory.readLong(0) = the initial stack pointer
+	// from the vector table, and the 68k jumped off to execute garbage. Returning 30
+	// (= 6 + 24) reproduces the correct autovector without touching the vendor code.
+	M68kCore::Mfp mfp;
+	mfp.doInterrupts = [bus]() -> int { return bus->scspLevel68k(); };
+	mfp.getInterrupt = []() -> int { return 30; };
+	mfp.timerCycles = []() {};
+	// BUG is EstyJs's debug logger. By default it is a no-op, but if a
+	// sink is installed (this.sinkLog) the logger hands it every line. It is useful for
+	// using the disassembler EstyJs already ships: since Processor() is called WITHOUT
+	// `new`, its `this.diss(addr, n)` / `this.dissFault(n)` end up hanging off the
+	// global object and spit the text out through BUG.say(). With the sink in place you
+	// can disassemble the routine the sound driver is running.
+	M68k* yo = this;
+	M68kCore::Bug bug;
+	bug.say = [yo](const std::string& s) { if(yo->sinkLog) yo->sinkLog(s); };
+	bug.colFn = [](int) {};
+	bug.info = [](const std::string&) {};
+
+	// access (memory.readWord(...)), so wrapping m68k.memory.readWord from
+	// the outside is enough to instrument/trace the 68k's accesses without touching the
+	// vendor code. The tests and the debug probes use it.
+
+	this->cpu.reset(new M68kCore(&this->memory, mfp, bug));
+	this->cpu->setup();
+	this->halted = false;
+}
+
+// Reset: reads SP and PC from the vector table at address 0 (like the real 68000).
+// RESET is also the ONLY way out of the HALT state (see run()).
+void M68k::reset()
+{
+	this->halted = false;
+	this->cpu->reset(0);
+}
+
+// Runs `cycles` cycles of the 68000. EstyJs cannot cut an instruction in
+// half, so the block overshoots a bit and the leftover is carried to the next one
+// (the core's tot_cycles): amortized, it delivers exactly the cycles requested, which
+// is what it takes to mesh it with the SH-2 without running it ahead or behind.
+// The default of 512 is EstyJs's historical block (one Atari ST scanline).
+void M68k::run(int cycles)
+{
+	// HALT: the 68000 with the HALT line asserted executes nothing and only leaves through RESET.
+	// Handing it cycles would be making it
+	// run; doing nothing is what the real hardware does.
+	if(this->halted) return;
+
+	this->cpu->setRowCycles(cycles);
+	try { this->cpu->runCode(); }
+	catch(const std::runtime_error& e)
+	{
+		// DOUBLE BUS FAULT: an access failed while a group 0 exception was being processed
+		// (bus/address error). The real MC68000 halts and asserts the HALT line
+		// and stays there until the next RESET; it does NOT disappear.
+		// Before, this reached index.html/headless, which did m68k = null: the chip
+		// vanished because of a state the hardware does have, and on top of that with no way back.
+		// The rest of the exceptions are rethrown ON PURPOSE: a FatalError from the core
+		// ('invalid size', invalid addressing mode) is a bug of OURS and covering it
+		// with a halt would make it invisible.
+		if(std::string(e.what()) == "double address/bus-error")
+		{
+			this->halted = true;
+			const auto& r = this->cpu->getRegs();
+			std::fprintf(stderr, "HTMLSATURN: double bus fault in the sound 68000 -> HALT (it leaves with the next SMPC reset), PC=0x%x\n", static_cast<uint32_t>(r.pc));
+			return;
+		}
+		throw;
+	}
+}
+
+}

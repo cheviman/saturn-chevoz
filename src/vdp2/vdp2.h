@@ -1,0 +1,300 @@
+/**
+ *    Name:         vdp2.h
+ *    Description:  Sega Saturn VDP2 background/layer processor and final video composition; a line-for-line port of htmlsaturn's vdp2.js.
+ *    Version:      0.1.0
+ *    Created:      16-11-2026
+ *    Modified:     16-11-2026
+ *    Author:       Sebastian Toyos
+ */
+
+#pragma once
+
+#include <cstdint>
+#include <array>
+#include <vector>
+#include <string>
+#include <functional>
+#include <memory>
+#include <set>
+
+namespace saturn {
+
+class Sh2;
+class SystemBus;
+class Scheduler;
+class ScuDspEngine;
+class Vdp1;
+class Vdp2;
+class ScspEngine;
+class CdReader;
+class Cartridge;
+class M68k;
+class M68kCore;
+
+// File-level constants
+extern const bool VDP2_LITTLE_ENDIAN;
+extern const std::array<int, 8> VDP2_HRESO_WIDTH;
+extern const std::array<int, 4> VDP2_VRESO_HEIGHT;
+
+class Vdp2
+{
+public:
+    // --- Nested Structures for Layer/Config Data ---
+    struct LayerConfig {
+        std::string name;
+        std::string type;
+        int order;
+        int priority;
+        int colornumber;
+        int offsetCram;
+        bool transparency;
+        int colorMode;
+        bool vramBig;
+        
+        // Common fields
+        bool ccEnable;
+        bool sdEnable;
+        uint8_t alpha;
+        std::array<int, 3> offsetColor; // [r, g, b]; {0, 0, 0} is the JS null (CLOFEN off)
+        bool lncEnable;
+        int wctl;
+        int mosaicX;
+        int mosaicY;
+        
+        // Scroll/Zoom
+        double scrollX;   // integer + the 8-bit fraction (SCXDN / 256)
+        double scrollY;
+        double coordincx;
+        double coordincy;
+        
+        // Line Scroll
+        int lineScroll; // bitmask
+        uint32_t lineScrollTbl;
+        int lineInc;
+        
+        // Vertical Cell Scroll
+        bool vcsc;
+        uint32_t vcscBase;
+        int vcscStep;
+        int vcscSlot;
+        
+        // Plane/Pattern Data
+        int planew;
+        int planew_bits;
+        int planeh;
+        int planeh_bits;
+        int patterndatasize;
+        int patterndatasize_bits;
+        int patternwh;
+        int patternwh_bits;
+        int pagewh_bits;
+        int supplementdata;
+        bool auxmode;
+        
+        // Bitmap
+        bool bitmap;
+        int cellw;
+        int cellh;
+        int xmask;
+        int ymask;
+        
+        // Tile Layer specifics
+        int planepixelwidth_bits;
+        int planepixelwidth_mask;
+        int planepixelheight_bits;
+        int planepixelheight_mask;
+        int mapwh;
+        uint32_t charBase;
+        uint32_t paladdr;
+        std::vector<uint32_t> planetbl;
+        
+        // Rotation specifics
+        int rotMode;
+        struct RotationParams {
+            // the JS reads the table registers / 65536: fractions, as JS numbers
+            double Xst, Yst, Zst;
+            double deltaXst, deltaYst;
+            double deltaX, deltaY;
+            double A, B, C, D, E, F;
+            double Px, Py, Pz;
+            double Cx, Cy, Cz;
+            double Mx, My;
+            double kx, ky;
+            double KAst;
+            double deltaKAst, deltaKAx;
+            bool coefenab;
+            int screenover;
+            int coefdatasize;
+            uint32_t coeftbladdr;
+            int coefmode;
+            // Precomputed
+            double Xp, Yp;
+            bool msb;
+        } rot;
+        RotationParams rot2;
+        std::vector<uint32_t> planetbl2;
+    };
+
+    struct WindowClip {
+        int xstart;
+        int xend;
+        int ystart;
+        int yend;
+    };
+
+    struct WindowState {
+        int lineFlags;
+        uint32_t lineAddr0;
+        uint32_t lineAddr1;
+        WindowClip clips[2];
+        int wctl;
+        int maskEnable;
+        int maskInOut;
+    };
+
+    struct BackScreen {
+        std::array<int, 3> color;
+        std::vector<std::array<int, 3>> lines;
+        uint8_t alpha;
+    };
+
+    struct LineScreen {
+        std::array<int, 3> color;
+        std::vector<std::array<int, 3>> lines;
+        uint8_t alpha;
+    };
+
+    struct PatternsCycle {
+        std::vector<int> timings; // per bank?
+        int cpuPerPixel;
+        int illegal;
+    };
+
+    struct Vdp2Config {
+        BackScreen bs;
+        LineScreen lncl;
+        int ccMode;
+        std::vector<LayerConfig> layers;
+        PatternsCycle patternsCycle;
+    };
+
+    // --- State ---
+    SystemBus* bus;
+    int width;
+    int height;
+    std::vector<uint8_t> fb; // RGBA
+    std::vector<uint8_t> _alpha;
+    std::vector<uint8_t> priorities;
+    std::vector<uint8_t> shadowOk;
+    
+    std::set<std::string> layersOff;
+    bool ignorePriority;
+    
+    int _field;
+    int _fieldStart;
+    int _fieldStep;
+    int bandStart;
+    int bandStep;
+    int fieldForced;
+    
+    // Internal state for rendering
+    std::vector<uint32_t> _fb32; // View of fb
+    Vdp2Config* _lnc; //? JS uses this._lnc in render, but configFromRegisters returns cfg. Maybe _lnc is the current config?
+
+    // --- Constructor ---
+    Vdp2(SystemBus* bus);
+
+    // --- Low-level Readers ---
+    uint16_t _r(uint32_t o);
+    uint32_t _rl(uint32_t o);
+    uint16_t _vw(uint32_t a);
+    uint32_t _vl(uint32_t a);
+    uint32_t _packRgb(const std::array<int, 3>& c);
+    std::array<int, 3> _rgb555(uint16_t w);
+    std::array<int, 3> colorFromCram(int index, int mode);
+    void _fillField(std::vector<uint8_t>& buf, uint8_t value);
+    void _putPixel(int i, int j, const std::array<int, 3>& rgb);
+    void _putPixelLayer(int i, int j, const std::array<int, 3>& rgb, const LayerConfig& layer, int ccMode, bool makeCC);
+    
+    // --- Window Logic ---
+    WindowClip _readCoordWindow(int num);
+    WindowState _prepareWindows(int wctl);
+    void _readClipLine(WindowClip& clip, uint32_t addr);
+    void _clipOfLine(WindowState& v, int j);
+    int _testWindow(int wctl, int maskEnable, int maskInOut, const WindowClip& clip, int x, int y);
+    int _testWindowSprite(int wctl, int x, int y);
+    int _logicWindow(int wctl, int w0, int w1);
+    bool _noWindows(const WindowState& v);
+    int _testBothWindows(const WindowState& v, int x, int y);
+    
+    // --- Configuration ---
+    bool configureResolution();
+    bool _configureResolution();
+    bool _resize(int width, int height);
+    void onlyLayer(const std::string& name);
+    void showAll();
+    
+    // --- Rendering ---
+    void render(Vdp2Config* cfg);
+    Vdp2Config* configFromRegisters();
+    
+    // --- Config Helpers ---
+    BackScreen _readBackScreen(int colorMode, bool vramBig);
+    LineScreen _readLineScreen(int colorMode, bool vramBig);
+    void _addOffset(std::array<int, 3>& rgb, const std::array<int, 3>& off);
+    std::array<int, 3> _readColorOffset(int mask);
+    uint8_t _alphaOfRatio(int bitIn, int ratio);
+    void _configCommon(LayerConfig& layer, int bit, int ratio, int wctl);
+    void _readMosaic(LayerConfig& layer, int bit);
+    void _readLineScroll(LayerConfig& layer, int ctl, int tbl);
+    void _readVerticalCellScroll(LayerConfig& layer, bool isNbg0);
+    PatternsCycle _readPatternsCycle();
+    void _readZoom(LayerConfig& layer, int regX, int regY);
+    void _readSizePlane(LayerConfig& layer, int reg);
+    void _readPatternData(LayerConfig& layer, int pnc, int chctlwh);
+    void _readSizeBitmap(LayerConfig& layer, int bm, int mask);
+    uint32_t _calcPlaneAddr(const LayerConfig& layer, int tmp);
+    void _prepareLayerTile(LayerConfig& layer);
+    std::vector<uint32_t> _planesTable(const LayerConfig& layer, int offset, const std::vector<int>& regs);
+    
+    // --- Layer Configs ---
+    LayerConfig _configNBG0(int colorMode, bool vramBig);
+    LayerConfig _configNBG1(int colorMode, bool vramBig);
+    LayerConfig _configNBG2(int colorMode, bool vramBig);
+    LayerConfig _configNBG3(int colorMode, bool vramBig);
+    std::vector<uint32_t> _tablePlanesRot(const LayerConfig& layer, int which);
+    LayerConfig _configRBG0(int colorMode, bool vramBig);
+    LayerConfig _configRBG1(int colorMode, bool vramBig);
+    LayerConfig::RotationParams _readTableRotation(int which);
+    
+    // --- Rendering Internals ---
+    void _renderNBG(const LayerConfig& layer, int ccMode);
+    struct LineScrollTables {
+        std::vector<int> x;
+        std::vector<int> y;
+        std::vector<double> zoom;
+    };
+    LineScrollTables _tablesLineScroll(const LayerConfig& layer);
+    std::vector<int> _tableVerticalCellScroll(const LayerConfig& layer);
+    void _renderRBG(const LayerConfig& layer, int ccMode);
+    // What the JS returns as {dX, dY} and {Xsp, Ysp}.
+    struct RotationPre { double dX; double dY; };
+    struct RotationLine { double Xsp; double Ysp; };
+    RotationPre _preRotation(LayerConfig::RotationParams& p);   // also sets p.Xp, p.Yp
+    RotationLine _lineRotation(const LayerConfig::RotationParams& p, int j);
+    void _coefOfPixel(LayerConfig::RotationParams& p, int i, int j); // sets p.msb, as the JS
+    void _readCoef(LayerConfig::RotationParams& rot, int idx);
+    struct TileInfo {
+        uint32_t charaddr;
+        uint32_t paladdr;
+        int flipX;
+        int flipY;
+    };
+    TileInfo _pixelTile(const LayerConfig& layer, int x, int y, const std::vector<uint32_t>& planetbl);
+    std::array<int, 3> _fetchPixelCell(const LayerConfig& layer, uint32_t charaddr, int x, int y, uint32_t paladdr, int cellw);
+    
+    // --- Debug ---
+    Vdp2Config sceneOfTest();   // builds the test scene and returns the ready cfg
+};
+
+} // namespace saturn

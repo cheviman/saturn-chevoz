@@ -1,0 +1,58 @@
+/**
+ *    Name:         trace.mjs
+ *    Description:  Per-frame state of htmlsaturn's headless (SH-2 PCs and cycles, hashes of WRAM, VDP2
+ *                  VRAM and sound RAM): the JS side of the frame-by-frame comparison with saturn_headless --trace.
+ *                  Usage: node trace.mjs <htmlsaturn dir> <game folder or .cue> <frames> <bios file>
+ *    Version:      0.1.0
+ *    Created:      17-11-2026
+ *    Modified:     17-11-2026
+ *    Author:       Sebastian Toyos
+ */
+
+import { pathToFileURL } from "url";
+import { readFileSync, writeFileSync } from "fs";
+import { basename, join } from "path";
+
+const dir = process.argv[2];
+const game = process.argv[3];
+const frames = parseInt(process.argv[4], 10);
+const biosFile = process.argv[5];
+const dumpFrame = process.argv[6] !== undefined ? parseInt(process.argv[6], 10) : -1;   // optional: write the four hashed blocks at that frame
+
+if(!dir || !game || !frames || !biosFile)
+{
+	console.error("Usage: node trace.mjs <htmlsaturn dir> <game folder or .cue> <frames> <bios file>");
+	process.exit(1);
+}
+
+const H = await import(pathToFileURL(join(dir, "headless.mjs")).href);
+
+function fnv1a(data)
+{
+	let h = 0x811C9DC5;
+	for(let i = 0; i < data.length; i++)
+	{
+		h ^= data[i];                       // FNV-1a: xor, then multiply
+		h = Math.imul(h, 0x01000193);
+	}
+	return "0x" + (h >>> 0).toString(16).padStart(8, "0");
+}
+
+const hex8 = (v) => "0x" + (v >>> 0).toString(16).padStart(8, "0");
+
+const biosBytes = new Uint8Array(readFileSync(biosFile));
+H.applyBios(basename(biosFile), biosBytes);
+H.loadDiscFromCue(game);
+
+for(let f = 0; f < frames; f++)
+{
+	H.runFrame();
+	const { bus, cpu, cpuSlave } = H;
+	console.log(
+		`f=${f} m=${hex8(cpu.pc)} mc=${cpu.cycles} s=${hex8(cpuSlave.pc)} sh=${bus.smpcSlaveOn ? 1 : 0} ` +
+		`wl=${fnv1a(bus.wramLow)} wh=${fnv1a(bus.wramHigh)} vr=${fnv1a(bus.vdp2Vram)} sr=${fnv1a(bus.soundRam)}`
+	);
+	if(f === dumpFrame)
+		for(const [n, m] of [["wl", bus.wramLow], ["wh", bus.wramHigh], ["vr", bus.vdp2Vram], ["sr", bus.soundRam]])
+			writeFileSync(n + "_js_" + f + ".bin", m);
+}

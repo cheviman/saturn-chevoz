@@ -1,0 +1,2161 @@
+/**
+ *    Name:         vdp2.cpp
+ *    Description:  Ported from htmlsaturn (comments kept).
+ *    Version:      0.1.0
+ *    Created:      17-11-2026
+ *    Modified:     17-11-2026
+ *    Author:       Sebastian Toyos
+ */
+#include "sh2/sh2.h"
+#include "cart/cart.h"
+#include "cd/cd.h"
+#include "m68k/m68k.h"
+#include "m68k_core/m68k_core.h"
+#include "scheduler/scheduler.h"
+#include "scsp/scsp.h"
+#include "scu/scu.h"
+#include "system_bus/system_bus.h"
+#include "vdp1/vdp1.h"
+#include "vdp1_worker/vdp1_worker.h"
+#include "vdp2/vdp2.h"
+#include "vdp2_worker/vdp2_worker.h"
+
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <cmath>
+#include <cctype>
+#include <algorithm>
+#include <string>
+#include <vector>
+#include <array>
+#include <functional>
+#include <sstream>
+#include <stdexcept>
+#include <memory>
+#include <regex>
+#include <map>
+
+namespace saturn
+{
+
+// ==== chunk vdp2_00 ====
+const bool VDP2_LITTLE_ENDIAN = [] {
+    uint8_t b[4] = { 0, 0, 0, 0 };
+    uint32_t* p = reinterpret_cast<uint32_t*>(b);
+    *p = 1;
+    return b[0] == 1;
+}();
+
+const std::array<int, 8> VDP2_HRESO_WIDTH = { 320, 352, 640, 704, 320, 352, 640, 704 };
+const std::array<int, 4> VDP2_VRESO_HEIGHT = { 224, 240, 256, -1 };
+
+
+Vdp2::Vdp2(SystemBus* bus)
+{
+    this->bus = bus;
+    // Startup values; _configureResolution() overwrites them with what TVMD says on
+    // every render(). 320x224 is mode 0 of HRESO/VRESO, i.e. what is left if the
+    // register is zero (test bus, synthetic scene, before the first frame).
+    this->width = 320;
+    this->height = 224;
+    this->fb = std::vector<uint8_t>(this->width * this->height * 4);   // output RGBA
+    // Color calculation ratio (6 bits) of the layer that ended up on top at each
+    // pixel. The CCRTMD mode needs it (blending with the ratio of the layer
+    // below), and it is equivalent to the alpha channel that Titan stores per pixel in Yabause.
+    this->_alpha = std::vector<uint8_t>(this->width * this->height);
+    // Priority (0-7) of the layer that ended up IN FRONT at each pixel, so that the sprite
+    // layer knows what to compare against. It is per pixel and not per layer because the
+    // sprite priority is ALSO per pixel: the PR bits of the VDP1 word
+    // index PRISA-D, so the sprite layer cannot
+    // enter the render() sort as one more layer. 0 = backdrop.
+    this->priorities = std::vector<uint8_t>(this->width * this->height);
+    // Shadow: 1 if the layer that ended up IN FRONT at that pixel accepts having
+    // a shadow cast on it (SDCTL). It is separate from priorities[] because they are
+    // two different questions: priorities[] says WHICH PRIORITY won, and the sprite
+    // layer also needs to know whether that layer enabled shadow. The VDP1 does not
+    // know WHICH layer painted each pixel -only with what priority-, so we give it
+    // the answer from here.
+    this->shadowOk = std::vector<uint8_t>(this->width * this->height);
+
+    // --- Layer isolation (debug) ---
+    // Bisection by layers: turn layers off one at a time to see which one draws what, and by
+    // elimination which one is MISSING (the one that should paint something and does not show up). It is the only
+    // way to know which layer is Rally's "sky" without guessing. Each layer carries
+    // its 'name' (nbg0..nbg3, rbg0, rbg1), which is labeled in configFromRegisters.
+    this->layersOff = std::set<std::string>();       // layer names that are NOT drawn
+    // Also show the layers the priority filter would discard (priority 0):
+    // if the sky is on a layer with priority 0, it only shows up with this set to true.
+    this->ignorePriority = false;
+
+    // Interlace field for double-density (see render()): it toggles 0/1 per frame and
+    // says which half of the lines is rasterized. Outside that mode it is not used: the
+    // walk stays at start 0 / step 1, identical to always.
+    this->_field = 0;
+    this->_fieldStart = 0;
+    this->_fieldStep = 1;
+    // Band of this rasterizer when the render is split among several threads: this one
+    // rasterizes lines bandStart, bandStart+bandStep, ... See render(). With step 1
+    // (the default) it does the whole frame, which is the usual behavior.
+    this->bandStart = 0;
+    this->bandStep = 1;
+    // Interlace field imposed from outside; -1 = toggle on its own (see render()).
+    this->fieldForced = -1;
+}
+
+// --- Low-level readers (READ ONLY on the bus) ---
+
+// Reads a 16-bit VDP2 register (big-endian). 'o' is the offset within
+// vdp2Regs (0x00..0x1FF), equivalent to address 0x25F800xx.
+uint16_t Vdp2::_r(uint32_t o)
+{
+    return static_cast<uint16_t>((this->bus->vdp2Regs[o] << 8) | this->bus->vdp2Regs[o + 1]);
+}
+
+// Reads a pair of 16-bit registers as a 32-bit value (the register at
+// 'o' is the high part). That is how LSTA0/LSTA1/VCSTA/LWTA0/LWTA1/RPTA are defined.
+uint32_t Vdp2::_rl(uint32_t o)
+{
+    return static_cast<uint32_t>((static_cast<uint32_t>(this->_r(o)) << 16) | this->_r(o + 2));
+}
+
+// Big-endian 16-bit word from VRAM (with wrap at 512 KB).
+uint16_t Vdp2::_vw(uint32_t a)
+{
+    const auto& v = this->bus->vdp2Vram;
+    return static_cast<uint16_t>((v[a & 0x7FFFF] << 8) | v[(a + 1) & 0x7FFFF]);
+}
+
+// Big-endian 32-bit long from VRAM (with wrap at 512 KB).
+uint32_t Vdp2::_vl(uint32_t a)
+{
+    const auto& v = this->bus->vdp2Vram;
+    return static_cast<uint32_t>((static_cast<uint32_t>(v[a & 0x7FFFF]) << 24) | (static_cast<uint32_t>(v[(a + 1) & 0x7FFFF]) << 16) |
+             (static_cast<uint32_t>(v[(a + 2) & 0x7FFFF]) << 8) | v[(a + 3) & 0x7FFFF]);
+}
+
+// Packs [r,g,b] into the matching uint32 of the RGBA framebuffer (alpha 255).
+// The framebuffer byte order is always RGBA, so the uint32 depends
+// on the machine's endianness.
+uint32_t Vdp2::_packRgb(const std::array<int, 3>& c)
+{
+    return VDP2_LITTLE_ENDIAN
+        ? static_cast<uint32_t>((255 << 24) | (c[2] << 16) | (c[1] << 8) | c[0])
+        : static_cast<uint32_t>((c[0] << 24) | (c[1] << 16) | (c[2] << 8) | 255);
+}
+
+// Converts a Saturn RGB555 word (0BBBBBGGGGGRRRRR) to [r,g,b] 0-255.
+std::array<int, 3> Vdp2::_rgb555(uint16_t w)
+{
+    return { (w & 0x1F) * 8, ((w >> 5) & 0x1F) * 8, ((w >> 10) & 0x1F) * 8 };
+}
+
+// Converts a Color RAM index to [r,g,b]. 'mode' is the CRAM mode
+// (RAMCTL CRMD): 0/1 = RGB555 (word), 2 = RGB888 (long).
+std::array<int, 3> Vdp2::colorFromCram(int index, int mode)
+{
+    if(mode == 2)
+    {
+        // The CRAM long in mode 2 is 0x00BBGGRR: RED in the LOW bits,
+        // same as in RGB555 (R in 0-4, B in 10-14). The Saturn's convention is
+        // consistent across all color formats. This used to read R from bits
+        // 16-23 citing Yabause, and the channels came out swapped (the FMV
+        // Sonic showed up RED): it was another Yabause-ism, the hardware has the last word.
+        // In big-endian bytes of the long: o+0=flag, o+1=B, o+2=G, o+3=R.
+        int o = (index * 4) & 0xFFF;
+        const auto& c = this->bus->cram;
+        return { c[o + 3], c[o + 2], c[o + 1] };
+    }
+    int o = (index * 2) & 0xFFF;
+    uint16_t w = static_cast<uint16_t>((this->bus->cram[o] << 8) | this->bus->cram[o + 1]);
+    return this->_rgb555(w);
+}
+
+// Fills a ONE BYTE PER PIXEL buffer only on the lines of the current field. Outside
+// double-density the step is 1 and it does exactly the same single-pass fill() as
+// before; with step 2 it respects the lines of the other field, which are the previous frame's.
+void Vdp2::_fillField(std::vector<uint8_t>& buf, uint8_t value)
+{
+    if(this->_fieldStep == 1){ std::fill(buf.begin(), buf.end(), value); return; }
+    for(int j = this->_fieldStart; j < this->height; j += 2)
+    {
+        int o = j * this->width;
+        std::fill(buf.begin() + o, buf.begin() + o + this->width, value);
+    }
+}
+
+// Writes an RGB pixel to the output framebuffer (no windows or blending).
+void Vdp2::_putPixel(int i, int j, const std::array<int, 3>& rgb)
+{
+    int o = (j * this->width + i) * 4;
+    auto& fb = this->fb;
+    fb[o] = static_cast<uint8_t>(rgb[0]); fb[o + 1] = static_cast<uint8_t>(rgb[1]); fb[o + 2] = static_cast<uint8_t>(rgb[2]); fb[o + 3] = 255;
+}
+
+// ---------------------------------------------------------------------------
+// Writes a layer's pixel applying color offset and color calculation.
+// Composition goes back to front, so "the layer below" is what
+// is already in the framebuffer. 'ccMode': 0 = ratio of the top layer,
+// 1 = add (CCCTL CCMD), 2 = ratio of the layer below (CCCTL CCRTMD).
+// 'makeCC' comes from the color calculation window test.
+//
+// //? The hardware does color calculation only between the top layer and the
+// //  second one; here, painting back to front, every layer with CC
+// //  blends with everything underneath it. It matches in the usual case (one
+// //  translucent layer over an opaque background) and differs with three or more
+// //  overlapping translucent layers. The extended mode (CCCTL EXCCEN, bit 10, which
+// //  blends three layers) is not implemented either.
+//
+// //? With LINE COLOR inserted (layer.lncEnable) the blend is against the LNCL and not
+// //  against the framebuffer, which is what the hardware does for the layer that ended up
+// //  TOP IMAGE. Where it does not match is with sprites: vdp1.js composes afterwards, so
+// //  if the sprite ends up on top and does color calculation it blends against the
+// //  result already blended with LNCL instead of against the layer's raw color.
+// //  It is the same case as the //? above, not a new one.
+//
+// //? The hardware applies the COLOR OFFSET after color calculation, not before:
+// //  since the color offset function is processed after the
+// //  color calculation function, the color offset value is added
+// //  to the color data resulting from the color calculation; and since the color
+// //  operation result screen is considered the top image screen, the color
+// //  offset enable register is specified using the top image screen bits.
+// //  Here it is applied BEFORE and per layer. It is a debt
+// //  PRIOR to line color and it is left as it was: flipping it changes the color of
+// //  any game that uses both things at once and it cannot be verified without
+// //  looking at the screen. Noted, not touched.
+// ---------------------------------------------------------------------------
+void Vdp2::_putPixelLayer(int i, int j, const std::array<int, 3>& rgb, const LayerConfig& layer, int ccMode, bool makeCC)
+{
+    int p = j * this->width + i;
+    int o = p * 4;
+    auto& fb = this->fb;
+    int r = rgb[0], g = rgb[1], b = rgb[2];
+
+    // Color offset (CLOFEN/CLOFSL + COAR..COBB): signed add per channel and
+    // saturation to 0-255 (COLOR_ADD from vidsoft.c).
+    const auto& off = layer.offsetColor;
+    if(true)   // the JS null (CLOFEN off) comes as {0, 0, 0}: adding it and clamping changes nothing; -1 is a real offset
+    {
+        r += off[0]; if(r < 0) r = 0; else if(r > 255) r = 255;
+        g += off[1]; if(g < 0) g = 0; else if(g > 255) g = 255;
+        b += off[2]; if(b < 0) b = 0; else if(b > 255) b = 255;
+    }
+
+    int alphaLayer = layer.alpha;
+
+    if(makeCC && layer.ccEnable)
+    {
+        // LINE COLOR (LNCL): if this layer has its bit in LNCLEN, the second image is
+        // NOT what is underneath but the line color of THIS line. The line color
+        // screen is a screen that has no priority number register, and it is
+        // forcibly inserted as a second image in the area where the specified
+        // screen is the top image, where it takes part in the color
+        // calculation.
+        // That the insertion happens only where the layer is the TOP IMAGE comes for free with this
+        // compositor: it paints back to front, so if another layer overwrites the
+        // pixel this result is discarded and only the one from the layer that ended up
+        // on top survives. See the //? below for the only case where it does not match (sprites).
+        const std::array<int, 3>* lnc = nullptr;
+        if(layer.lncEnable && this->_lnc)
+        {
+            if(!this->_lnc->lncl.lines.empty())
+                lnc = &this->_lnc->lncl.lines[j];
+            else
+                lnc = &this->_lnc->lncl.color;
+        }
+        int s0 = lnc ? (*lnc)[0] : fb[o];
+        int s1 = lnc ? (*lnc)[1] : fb[o + 1];
+        int s2 = lnc ? (*lnc)[2] : fb[o + 2];
+
+        if(ccMode == 1)
+        {
+            // CCMD=1: saturated add with the second image (TitanBlendPixelsAdd).
+            r += s0; if(r > 255) r = 255;
+            g += s1; if(g > 255) g = 255;
+            b += s2; if(b > 255) b = 255;
+        }
+        else
+        {
+            // Ratio: the second image's if CCRTMD, otherwise its own. With line color
+            // inserted the second image is the LNCL, so the ratio is the LNCL's own
+            // (CCRLB LCCCRT) and not the one of the layer that was covered.
+            int a6 = (ccMode == 2) ? (lnc ? this->_lnc->lncl.alpha : this->_alpha[p]) : alphaLayer;
+            if(a6 < 0x3F)
+            {
+                // titan.c: 8-bit alpha = (alpha6 << 2) + 3 (0x3F -> 0xFF = opaque).
+                int a = (a6 << 2) + 3;
+                int ra = 0xFF - a;
+                r = static_cast<int32_t>((r * a) / 0xFF) + static_cast<int32_t>((s0 * ra) / 0xFF);
+                g = static_cast<int32_t>((g * a) / 0xFF) + static_cast<int32_t>((s1 * ra) / 0xFF);
+                b = static_cast<int32_t>((b * a) / 0xFF) + static_cast<int32_t>((s2 * ra) / 0xFF);
+            }
+        }
+    }
+
+    fb[o] = static_cast<uint8_t>(r); fb[o + 1] = static_cast<uint8_t>(g); fb[o + 2] = static_cast<uint8_t>(b); fb[o + 3] = 255;
+    this->_alpha[p] = makeCC ? static_cast<uint8_t>(alphaLayer) : 0x3F;
+    // It paints back to front, so the last one to write is the one that
+    // ended up furthest in front: its priority is the one the sprite layer has to see.
+    this->priorities[p] = static_cast<uint8_t>(layer.priority);
+    this->shadowOk[p] = layer.sdEnable ? 1 : 0;
+}
+
+// ---------------------------------------------------------------------------
+// WINDOWS (window clipping). Port of vidshared.h (ReadWindowCoordinates /
+// ReadWindowData / ReadLineWindowData / ReadLineWindowClip) and of vidsoft.c
+// (TestWindow / TestSpriteWindow / WindowLogic / TestBothWindow).
+//
+// Bits of a WCTLx byte (one per layer):
+//   0x01 W0 inside(1)/outside(0)   0x02 W0 enabled
+//   0x04 W1 inside/outside         0x08 W1 enabled
+//   0x10 sprite window inside/outside   0x20 sprite window enabled
+//   0x80 logic AND(1) / OR(0)
+// ---------------------------------------------------------------------------
+
+// Coordinates of W0 (num=0, WPSX0/WPSY0/WPEX0/WPEY0) or W1 (num=1).
+// The horizontal scaling depends on the screen mode (TVMD HRESO).
+//
+//? MISSING an edge case of the chip: when normal windows are used in
+//?   interlaced high resolution video mode and the vertical end coordinate window
+//?   position registers (WPEY0: 1800C6H, WPEY: 1800CEH) are set
+//?   between 1FCH and 1FFH, THE WINDOW BECOMES INVALID.
+//? It is not a restriction on the programmer like the other documented caveats: it says the chip
+//? INVALIDATES the window, i.e. it is behavior. We leave it valid and the window
+//? clips anyway.
+//? It is not implemented because the case needs all three conditions at once (normal window + INTERLACED
+//? hi-res + `yend` in the last 4 of the 512 possible values), and modeling it wrong —
+//? invalidating a window that the hardware does apply— is worse than not modeling it: it shows as a
+//? layer that appears where it should not. It stays written down here, in its place.
+// ==== chunk vdp2_01 ====
+Vdp2::WindowClip Vdp2::_readCoordWindow(int num)
+{
+	WindowClip c;
+	if(num == 0)
+	{
+		c.xstart = this->_r(0xC0); c.ystart = this->_r(0xC2) & 0x1FF;
+		c.xend   = this->_r(0xC4); c.yend   = this->_r(0xC6) & 0x1FF;
+	}
+	else
+	{
+		c.xstart = this->_r(0xC8); c.ystart = this->_r(0xCA) & 0x1FF;
+		c.xend   = this->_r(0xCC); c.yend   = this->_r(0xCE) & 0x1FF;
+	}
+	switch((this->_r(0x00) >> 1) & 0x3)
+	{
+		case 0:                                 // normal
+			c.xstart = (c.xstart >> 1) & 0x1FF; c.xend = (c.xend >> 1) & 0x1FF;
+			break;
+		case 1:                                 // hi-res
+			c.xstart &= 0x3FF; c.xend &= 0x3FF;
+			break;
+		case 2:                                 // exclusive normal
+			c.xstart &= 0x1FF; c.xend &= 0x1FF;
+			break;
+		case 3:                                 // exclusive hi-res
+			c.xstart = (c.xstart & 0x3FF) >> 1; c.xend = (c.xend & 0x3FF) >> 1;
+			break;
+	}
+	return c;
+}
+
+	// Prepares a layer's window state from its WCTLx byte:
+	// W0/W1 coordinates and addresses of the per-line window tables.
+Vdp2::WindowState Vdp2::_prepareWindows(int wctl)
+{
+	wctl = wctl & 0xFF;   // the JS: (wctl || 0) & 0xFF
+	WindowState v;
+	v.wctl = wctl;
+	v.clips[0] = { 0, 0, 0, 0 };
+	v.clips[1] = { 0, 0, 0, 0 };
+	v.lineFlags = 0; v.lineAddr0 = 0; v.lineAddr1 = 0;
+	if(wctl & 0x2) v.clips[0] = this->_readCoordWindow(0);
+	if(wctl & 0x8) v.clips[1] = this->_readCoordWindow(1);
+
+	// Per-line window table: only if bit 31 of LWTA0/LWTA1 is set.
+	const uint32_t lwta0 = this->_rl(0xD8), lwta1 = this->_rl(0xDC);
+	if((wctl & 0x2) && (lwta0 & 0x80000000) != 0)
+	{
+		v.lineFlags |= 0x1;
+		v.lineAddr0 = (lwta0 & 0x7FFFE) << 1;
+	}
+	if((wctl & 0x8) && (lwta1 & 0x80000000) != 0)
+	{
+		v.lineFlags |= 0x2;
+		v.lineAddr1 = (lwta1 & 0x7FFFE) << 1;
+	}
+	return v;
+}
+
+	// Reads from VRAM the xstart/xend of one line of the window table.
+void Vdp2::_readClipLine(WindowClip& clip, uint32_t addr)
+{
+	int xs = this->_vw(addr);
+	int xe = this->_vw(addr + 2);
+
+	// 3D Baseball and Panzer Dragoon Saga set xend=0xFFFF to invalidate the
+	// window on those lines (case documented in Yabause).
+	if(xe == 0xFFFF) { clip.xstart = 0; clip.xend = 0; return; }
+
+	xs &= 0x3FF; xe &= 0x3FF;
+	switch((this->_r(0x00) >> 1) & 0x3)
+	{
+		case 0: clip.xstart = (xs >> 1) & 0x1FF; clip.xend = (xe >> 1) & 0x1FF; break;
+		case 1: clip.xstart = xs & 0x3FF;        clip.xend = xe & 0x3FF;        break;
+		case 2: clip.xstart = xs & 0x1FF;        clip.xend = xe & 0x1FF;        break;
+		case 3: clip.xstart = (xs & 0x3FF) >> 1; clip.xend = (xe & 0x3FF) >> 1; break;
+	}
+}
+
+	// Adjusts the clips of 'v' with the per-line window table for line 'j'.
+	// Each line takes 4 bytes (xstart, xend) per window.
+void Vdp2::_clipOfLine(WindowState& v, int j)
+{
+	if(v.lineFlags & 0x1) this->_readClipLine(v.clips[0], v.lineAddr0 + j * 4);
+	if(v.lineFlags & 0x2) this->_readClipLine(v.clips[1], v.lineAddr1 + j * 4);
+}
+
+	// TestWindow: 0 = pixel clipped, 1 = active and does not clip, 3 = disabled.
+int Vdp2::_testWindow(int wctl, int maskEnable, int maskInOut, const WindowClip& clip, int x, int y)
+{
+	if(wctl & maskEnable)
+	{
+		if(wctl & maskInOut)
+		{
+			// Draw inside the window.
+			if(x < clip.xstart || x > clip.xend || y < clip.ystart || y > clip.yend)
+				return 0;
+		}
+		else
+		{
+			// Draw outside the window.
+			if(x >= clip.xstart && x <= clip.xend && y >= clip.ystart && y <= clip.yend)
+				return 0;
+			// On hardware the window overflows vertically (Yabause note).
+			if(clip.yend > this->height && x >= clip.xstart && x <= clip.xend)
+				return 0;
+		}
+		return 1;
+	}
+	return 3;
+}
+
+	// Sprite window: the mask is generated by the VDP1 when drawing the sprites with
+	// the shadow/window bit. This emulator does not publish it yet, so it is
+	// taken from bus.vdp2SpriteWin if it exists (1 = pixel inside the window) and otherwise
+	// it is assumed empty. //? sprite window mask (depends on the VDP1)
+int Vdp2::_testWindowSprite(int wctl, int x, int y)
+{
+	if(!(wctl & 0x20)) return 3;
+	const std::vector<uint8_t>& m = this->bus->vdp2SpriteWin;
+	const int mask = (!m.empty() && m.size() > (static_cast<size_t>(y) * this->width + x)) ? m[y * this->width + x] : 0;
+	if(wctl & 0x10)
+	{
+		if(mask == 0) return 0;                // inside the window
+	}
+	else if(mask)
+	{
+		return 0;                               // outside the window
+	}
+	return 1;
+}
+
+	// WindowLogic: combines the result of two windows according to the logic bit.
+int Vdp2::_logicWindow(int wctl, int w0, int w1)
+{
+	// AND: it only clips if both windows clip. OR: it clips with just one.
+	if((wctl & 0x80) == 0x80) return (w0 || w1) ? 1 : 0;
+	return (w0 && w1) ? 1 : 0;
+}
+
+	// Tells whether a WCTLx byte enables no window at all. In that case the
+	// result of _testBothWindows is constant and can be hoisted out of the pixel
+	// loop (0 with AND logic, 1 with OR logic).
+bool Vdp2::_noWindows(const WindowState& v)
+{
+	return (v.wctl & 0x2A) == 0;
+}
+
+	// TestBothWindow: combines W0, W1 and the sprite window. 0 = pixel clipped.
+int Vdp2::_testBothWindows(const WindowState& v, int x, int y)
+{
+	const int wctl = v.wctl;
+	const int w0 = this->_testWindow(wctl, 0x2, 0x1, v.clips[0], x, y);
+	const int w1 = this->_testWindow(wctl, 0x8, 0x4, v.clips[1], x, y);
+	const int spr = this->_testWindowSprite(wctl, x, y);
+
+	// No window enabled.
+	if((wctl & 0x2A) == 0)
+		return ((wctl & 0x80) == 0x80) ? 0 : 1;
+
+	if((w1 & 2) && (spr & 2)) return w0 & 1;    // W0 only
+	if((w0 & 2) && (spr & 2)) return w1 & 1;    // W1 only
+	if(spr & 2) return this->_logicWindow(wctl, w0, w1);   // W0 and W1
+	if((w1 & 2) && (w0 & 2)) return spr & 1;    // sprite window only
+	if((wctl & 0x2A) == 0x22) return this->_logicWindow(wctl, w0, spr);
+	if((wctl & 0x2A) == 0x28) return this->_logicWindow(wctl, w1, spr);
+	if((wctl & 0x2A) == 0x2A)
+	{
+		if((wctl & 0x80) == 0x80) return (w0 || w1 || spr) ? 1 : 0;
+		return (w0 && w1 && spr) ? 1 : 0;
+	}
+	return 1;
+}
+
+	// ---------------------------------------------------------------------------
+	// Screen resolution: it is set by TVMD (180000H) and until today it was HARDCODED
+	// at 320x224. HRESO (bits 2-0) gives the
+	// width and VRESO (bits 5-4) the height. MEASURED: SF Alpha sets TVMD=0x8011 -> HRESO=1
+	// -> 352 px, and we gave it 320: it lost 32 columns on the right.
+	// Returns true if the geometry changed (useful for the tests).
+	// CONSOLE side of the resolution: TVMD sets it and it has to be known BEFORE the
+	// VDP1 plots, because the VDP1 follows the VDP2 (otherwise index.html composes with a different
+	// stride and the sprites come out diagonal). runFrame() calls it once per
+	// Saturn frame. It also runs inside render(), but render() lives on the
+	// canvas path: hanging only from there, a frame without painting left the VDP1
+	// rasterizing with the previous frame's resolution. Games change
+	// resolution live (SF Alpha goes from 320x224 on the license screen to 352x240 in the
+	// intro), so the moment of the change is exactly the worst one to have it stale.
+	//!wip, 16-07-2026
+	bool Vdp2::configureResolution() { return this->_configureResolution(); }
+
+	//ok, 16-07-2026
+	bool Vdp2::_configureResolution()
+	{
+		// The geometry comes from the BUS (bus.tvGeometry), which is the only source: the VDP1 uses
+		// exactly the same one to put its framebuffer over this image. See the
+		// comment on Bus.tvGeometry about why it CANNOT be duplicated.
+		const auto g = this->bus->tvGeometry();
+		if(g) { return this->_resize(g.width, g.height < 0 ? this->height : g.height); }
+
+		// Fallback path for a bus without tvGeometry (the test mocks).
+		const int tvmd = this->_r(0x00);
+		int width = VDP2_HRESO_WIDTH[tvmd & 0x7];
+
+		// HI-RES (640/704, HRESO=010/011/110/111): rasterized at the REAL width since
+		// 25-07-2026. Until then it was rasterized at half (320/352) as a debt
+		// bounded on purpose, because asking _composeOutput() in vdp1.js for 640 columns
+		// without scaling the read made it read PAST the end of the bank's 512 row and
+		// the sprites came out shifted diagonally. That is already solved over there: the read
+		// step is computed against the bank size (the HW doubles the pixel when the
+		// screen asks for more than the bank has).
+		// Sebas reported it on 25-07 in Sega Touring Car and Daytona CCE, which ask for
+		// 704x448 and got 352x224 — a QUARTER of the image, stretched. Measured with
+		// diag/resolution.mjs: Touring spends 2255 of 3000 frames in that mode.
+		//? Point 2 of the old debt is still pending: the hi-res VDP2 has its own
+		//? paths on the HW (Yabause: Rbg0PutHiresPixel, and the vertical scroll "seems to be
+		//? ignored in hi res", vidsoft.c:958). It is rasterized with the normal path at the real
+		//? width, which is much closer than giving a quarter of the screen.
+
+		int height = VDP2_VRESO_HEIGHT[(tvmd >> 4) & 0x3];
+		// LSMD (bits 7-6) = interlace mode. In DOUBLE-DENSITY (11B) the frame has
+		// TWICE the lines: 224 -> 448. It is the mode of AM2's
+		// racing games (Touring Car and Daytona CCE ask for 704x448) and without this the height
+		// came out halved.
+		// The 448 lines are rasterized as a progressive frame: it is not really interlaced
+		// (even/odd fields are not alternated), which is fidelity still missing, but the
+		// GEOMETRY ends up right and that is what was breaking the image.
+		const int lsmd = (tvmd >> 6) & 0x3;
+		if(lsmd == 3 && height > 0) height *= 2;
+
+		// VRESO=11B is "Not Allowed": what the HW does there is not documented, so the previous height
+		// is kept instead of inventing one (Yabause does the same: "default: break").
+		return this->_resize(width, height < 0 ? this->height : height);
+	}
+
+	// Changes the output geometry. The buffers are reallocated ONLY if something changed: they are
+	// ~280 KB and this runs on every frame.
+	bool Vdp2::_resize(int width, int height)
+	{
+		if(width == this->width && height == this->height) return false;
+		this->width = width;
+		this->height = height;
+		this->fb.resize(width * height * 4);
+		this->_alpha.resize(width * height);
+		this->priorities.resize(width * height);
+		this->shadowOk.resize(width * height);
+		this->_fb32.clear();   // the 32-bit view was hanging off the old buffer
+		return true;
+	}
+
+	// Debug: shows ONLY 'name' (nbg0..nbg3, rbg0, rbg1) and ignores the priority
+	// filter, so the layer shows up even if the game gave it priority 0. It is the
+	// bisection by layers to find out which one is the "sky": you isolate each one and see which one
+	// paints it (or, if none does, the problem is that the game does not enable it).
+	// showAll() reverts. Meant for the console (vdp2.onlyLayer("nbg1")) and the harness.
+// ==== chunk vdp2_02 ====
+void Vdp2::onlyLayer(const std::string& name)
+{
+	this->layersOff = { "nbg0", "nbg1", "nbg2", "nbg3", "rbg0", "rbg1" };
+	this->layersOff.erase(name);
+	this->ignorePriority = true;
+}
+
+void Vdp2::showAll()
+{
+	this->layersOff.clear();
+	this->ignorePriority = false;
+}
+
+// ---------------------------------------------------------------------------
+// RENDER: composes the back screen and all the layers according to their priority.
+// cfg = { backdrop:[r,g,b], backdropLines:[[r,g,b],...]|null, ccMode:0-2,
+//         alphaBack:0-63, lineColor:{color,lines,alpha}|null,
+//         layers:[ {type, priority, order, ...}, ... ] }.
+// Public signature: fills this.fb (do not change). The new fields are optional: without
+// them (render({}) or an old cfg) the result is identical to before.
+// ---------------------------------------------------------------------------
+void Vdp2::render(Vdp2Config* cfg)
+{
+	// The geometry is reread HERE, before rasterizing: this.fb can change
+	// size and all the loops below go against this.width/this.height.
+	// index.html already reads vdp2.width/vdp2.height AFTER render() and rebuilds its
+	// ImageData only when they change (see imageDataTv()), so it follows the change.
+	this->_configureResolution();
+	if(!cfg) cfg = new Vdp2Config();
+	const std::array<int, 3> bd = cfg->bs.color;
+	const std::vector<std::array<int, 3>>* lines = &cfg->bs.lines;
+	const auto& fb = this->fb;
+
+	// --- DOUBLE-DENSITY: ONE FIELD PER FRAME (what the hardware does) ---
+	//
+	// With LSMD=3 (TVMD bits 7-6) the screen has 448 lines, but the Saturn does NOT
+	// show them all on every frame: it shows one FIELD -the even or the odd lines- every
+	// 1/60 s, and the CRT weaves the two. Rasterizing all 448 on every frame was doing
+	// TWICE the work of the console, and it is what put Sega Touring Car and
+	// Daytona CCE at 31 ms of video against the 16.68 budget (measured with
+	// diag/bench-video.mjs; the ceiling of this optimization was measured before writing it
+	// and gave exactly 2x: 30.89 -> 15.16 ms).
+	//
+	// The weaving comes for free: this.fb, priorities, shadowOk and _alpha PERSIST between
+	// frames, so by writing only the current field's lines the other field's lines
+	// stay as the previous frame's. Same as the CRT.
+	//
+	// Outside double-density -the other 7 games of the bench- start=0 and step=1, i.e.
+	// exactly the usual walk: their output stays bit-identical.
+	// THE FIELD CAN BE FORCED FROM OUTSIDE (fieldForced >= 0) and then it is NOT toggled.
+	// It is needed when the render is split among several threads: each one has its own
+	// instance, and if each toggled its _field on its own, a single frame
+	// missed by one of them would be enough for them to rasterize OPPOSITE fields and the frame would come out
+	// mixed. The one that knows how many frames went by is the main thread, so the field
+	// is decided by it and travels in the message.
+	// With -1 (the default) it toggles on its own, exactly as always.
+	const bool interlaced = ((this->_r(0x00) >> 6) & 0x3) == 3;
+	int fieldStart;
+	if(interlaced) {
+		if(this->fieldForced >= 0) {
+			fieldStart = this->fieldForced;
+		} else {
+			this->_field ^= 1;
+			fieldStart = this->_field;
+		}
+	} else {
+		fieldStart = 0;
+	}
+	const int fieldStep = interlaced ? 2 : 1;
+
+	// --- BAND: THE SAME MECHANISM, TO SPLIT THE RENDER AMONG SEVERAL THREADS ---
+	//
+	// The walk above already knows how to rasterize a SUBSET of lines (it is what
+	// interlacing does). Splitting the render among N threads is exactly the same thing with another
+	// step: thread k does lines k, k+N, k+2N... It COMPOSES with the field, it does not
+	// replace it — an interlaced game split across 2 threads ends up with step 4.
+        //
+	// Interleaved and not contiguous bands on purpose: lines do not all cost the same
+	// (one with three layers costs much more than one of sky), so splitting into contiguous
+	// halves would unbalance the threads. Alternating, each thread gets an even
+	// sample of the frame without having to measure anything.
+	//
+	// bandStep = 1 (the default value) is the usual walk: bit-identical output.
+	this->_fieldStart = fieldStart + this->bandStart * fieldStep;
+	this->_fieldStep = fieldStep * this->bandStep;
+
+	// Back screen: uniform color or one per line (BKTAU bit15). It is filled with
+	// a 32-bit view (one fill per line, or a single one if the color is
+	// uniform) instead of writing the 4 bytes of each pixel by hand.
+	uint32_t* fb32 = reinterpret_cast<uint32_t*>(this->fb.data());
+	// The fill also goes per field: a whole fill would erase the lines of the previous
+	// field, which are exactly the ones being preserved.
+	if(cfg->bs.lines.empty() && this->_fieldStep == 1)
+	{
+		uint32_t packed = this->_packRgb(bd);
+		for(size_t i = 0; i < this->width * this->height; ++i) {
+			fb32[i] = packed;
+		}
+	}
+	else
+	{
+		uint32_t pk = cfg->bs.lines.empty() ? this->_packRgb(bd) : 0;
+		for(int j = this->_fieldStart; j < this->height; j += this->_fieldStep)
+		{
+			int o = j * this->width;
+			uint32_t color;
+			if(!cfg->bs.lines.empty()) {
+				color = this->_packRgb(cfg->bs.lines[j]);
+			} else {
+				color = pk;
+			}
+			for(int i = 0; i < this->width; ++i) {
+				fb32[o + i] = color;
+			}
+		}
+	}
+	// Line screen: color per line (or a single one) + its ratio. _putPixelLayer() reads it
+	// as the SECOND IMAGE in the layers that have their bit in LNCLEN. With no layers asking
+	// for it, it stays null and the compositor behaves the same as before.
+	this->_lnc = cfg;
+
+	// Ratio of the back screen as second image (CCRLB BKCCRT); see _readBackScreen().
+	// Without cfg.alphaBack (render({}) in the tests) it stays 0x3F = opaque, as always.
+	this->_fillField(this->_alpha, cfg->bs.alpha);
+	// Priority 0 = "considered transparent and not displayed".
+	// It is the right value for the backdrop, which is always behind everything: it lets
+	// any sprite with priority >= 1 beat it without any special case.
+	this->_fillField(this->priorities, 0);
+	// The backdrop has its own shadow bit: BKSDEN (SDCTL bit 5,
+	// 1800E2H, "for BACK"). It is filled with it because the backdrop is
+	// what is left if no layer paints the pixel.
+	this->_fillField(this->shadowOk, (this->_r(0xE2) & 0x20) ? 1 : 0);
+
+	if(cfg->layers.empty()) return;
+
+	const int ccMode = cfg->ccMode;
+
+	// Composition by priority: layers with priority 0 are discarded (on
+	// the Saturn they are not displayed) and drawing goes back to front. At equal
+	// priority 'order' is used as the tiebreaker (higher order = further in front).
+	// The tiebreak is fixed in hardware: when priorities are equal, the
+	// priority is decided by a fixed order. From front to
+	// back: sprite -> RBG0 -> NBG0 -> NBG1 -> NBG2 -> NBG3. Hence RBG0=4, NBG0=3,
+	// NBG1=2, NBG2=1, NBG3=0. The sprite does not enter this sort: its priority is PER
+	// PIXEL and vdp1.js resolves it against this.priorities.
+	// The other three configurations of that order do NOT reorder anything: they REPLACE who
+	// occupies each rank (RBG1 replaces NBG0, EXBG replaces NBG1), so a fixed 'order'
+	// is enough and there is no need to recompute it per configuration.
+	// 17-07-2026: NBG0 and RBG0 were SWAPPED. 'order' is a transcription of the
+	// TITAN_* constants of Yabause (titan.h: SPRITE=5, RBG0=4, NBG0=3, NBG1=2,
+	// NBG2=1, NBG3=0), which THIS TIME match the hardware; when copying them
+	// those two got inverted. That NBG1/NBG2/NBG3 land exactly on 2/1/0 is the proof
+	// that this scheme was being copied.
+	std::vector<LayerConfig> layers;
+	for(const auto& l : cfg->layers) {
+		if(this->ignorePriority || l.priority > 0) {
+			if(this->layersOff.find(l.name) == this->layersOff.end()) {
+				layers.push_back(l);
+			}
+		}
+	}
+	
+	std::sort(layers.begin(), layers.end(), [](const LayerConfig& a, const LayerConfig& b) {
+		if(a.priority != b.priority) return a.priority < b.priority;
+		return a.order < b.order;
+	});
+
+	for(const auto& layer : layers)
+	{
+		if(layer.type == "rbg")
+			this->_renderRBG(layer, ccMode);
+		else
+			this->_renderNBG(layer, ccMode);
+	}
+}
+
+// ---------------------------------------------------------------------------
+// configFromRegisters(): decodes the real registers and builds the cfg.
+// Returns null if the display is off (TVMD DISP=0). Public signature.
+// ---------------------------------------------------------------------------
+Vdp2::Vdp2Config* Vdp2::configFromRegisters()
+{
+	const uint16_t tvmd = this->_r(0x00);
+	if(!(tvmd & 0x8000)) return nullptr;          // DISP off -> no signal
+
+	const uint16_t ramctl = this->_r(0x0E);
+	const int colorMode = (ramctl >> 12) & 0x3;    // CRMD: Color RAM mode
+	const bool vramBig = (this->_r(0x06) & 0x8000) != 0;   // VRSIZE VRAMSZ
+
+	// ★ THE VRAM CYCLE PATTERN REGISTERS, decoded (29-07-2026).
+	// `CYCA0L/U` `CYCA1L/U` `CYCB0L/U` `CYCB1L/U` — 180010H to 18001EH. They were the only 8
+	// gaps left from the register sweep.
+	//
+	// Layout: each register carries FOUR 4-bit fields, one per
+	// pixel "timing", from most significant to least:
+	//     CYCxxL: T0 (bits 15-12), T1 (11-8), T2 (7-4), T3 (3-0)
+	//     CYCxxU: T4, T5, T6, T7
+	// and there is a pair for each VRAM bank: A0, A1, B0, B1.
+	//
+	// What each value means:
+	//   0-3   pattern name data of NBG0-NBG3
+	//   4-7   character pattern data (or bitmap) of NBG0-NBG3
+	//   8-11  illegal value
+	//   12-13 vertical cell scroll table of NBG0 / NBG1
+	//   14    CPU data (the CPU is allowed to read from or write to VRAM)
+	//   15    no one can access VRAM
+	//
+	// And the reason this matters: the hardware runs EIGHT MEMORY CYCLES for each pixel (four in
+	// hi-res mode), with VRAM split into up to 4 banks, i.e. up to 32 accesses per pixel.
+	//? WHAT IS NOT DONE WITH THIS YET, and why:
+	//? 1. ✖ CHARGING THE SH-2 THE VDP2 VRAM WAIT — **the model does NOT explain what was measured**,
+	//?    so it is not implemented. These registers set the degree to which
+	//?    the SH-2 can reach VDP2 VRAM while the screen is on display (the SH-2 can reach
+	//?    VRAM without restriction during the vertical blanking interval), and value 14 is the
+	//?    only one that says "CPU data". From that it follows that a game with cpuPerPixel = 0
+	//?    should not be able to touch the VDP2 VRAM during display.
+	//?    THAT PREDICTION WAS TESTED AND IT FAILS (diag/vdp2-cycles.mjs crossed with
+	//?    diag/bbus-when.mjs, accesses per frame to the VDP2 VRAM during display):
+	//?        game      cpuPerPixel   in display   in vblank
+	//?        sfa           0.0          3,036         66
+	//?        touring       0.0            886        270
+	//?        rally         0.0            317         28
+	//?        xmen          0.0             20          6
+	//?        vc            5.5            114          8
+	//?        sonic         3.7            243         58
+	//?    The four with ZERO reserved cycles touch it anyway, and SF Alpha 3,036 times per
+	//?    frame. If the hardware blocked the CPU, that would be impossible.
+	//?    The reading that would close it: the cycle patterns RESERVE accesses for the VDP2's
+	//?    consumers and the CPU uses the gaps left over -i.e. 15 ("nobody can access
+	//?    VRAM") means "no VDP2 consumer", not "not the CPU either"-. With 8 cycles x
+	//?    320 x 224 there are 573,440 memory cycles per frame, and SFA's 3,036 are 0.5%:
+	//?    it slips in easily. But THAT IS NOT IN ANY SOURCE, so it is a hypothesis.
+	//?    → Charging a wait on a model that does not explain what is observed would be inventing the
+	//?    number, which is the same thing that already killed the Mednafen rates hypothesis.
+	//? 2. Validating the configuration. The number of accesses needed per data type is known
+	//?    (1 for pattern name; 1/2/4/8 for character depending on the colors; 1 for vertical cell
+	//?    scroll; x2 or x4 if the layer is reduced). If the game does not reserve enough for
+	//?    a layer, the real chip does not draw it right and we draw it anyway.
+	//? See PENDING.md section 2.2.
+
+	const BackScreen bs = this->_readBackScreen(colorMode, vramBig);
+	auto cfg = new Vdp2Config();
+	cfg->bs = bs;
+	cfg->patternsCycle = this->_readPatternsCycle();   // see the block above
+
+	// Line screen (LNCLEN 1800E8H). The table is only built if some VDP2 layer
+	// asks for it: it is up to 'height' VRAM + CRAM reads per frame and the register starts at
+	// 0 (power-on and reset both zero it).
+	// //? SPLCEN (LNCLEN bit 5, "for sprites") is left out on purpose: in this
+	// //  emulator the sprite layer is composed by vdp1.js after the VDP2, so the
+	// //  insertion of line color under a sprite left as top image cannot be done
+	// //  from this file. That is why the mask is 0x1F and not 0x3F.
+	const uint16_t lnclen = this->_r(0xE8);
+	if(lnclen & 0x1F) {
+		cfg->lncl = this->_readLineScreen(colorMode, vramBig);
+	}
+
+	// Global color calculation mode (CCCTL): CCMD (bit8) takes priority
+	// over CCRTMD (bit9), same as in vidsoft.c.
+	const uint16_t ccctl = this->_r(0xEC);
+	cfg->ccMode = (ccctl & 0x100) ? 1 : ((ccctl & 0x200) ? 2 : 0);
+
+	const uint16_t bgon = this->_r(0x20);
+
+	// Labels each layer with its name (for debug layer isolation) and
+	// adds it. The name travels in the layer object to render(), which skips the ones
+	// that are in this.layersOff.
+	auto add = [&](const std::string& name, LayerConfig layer) {
+		layer.name = name;
+		cfg->layers.push_back(layer);
+	};
+
+	// NBG0 and RBG1 share registers: if BGON bit5 is set RBG1 is drawn
+	// (rotated with parameter B) instead of NBG0.
+	if(bgon & 0x20)
+		add("rbg1", this->_configRBG1(colorMode, vramBig));
+	else if(bgon & 0x01)
+		add("nbg0", this->_configNBG0(colorMode, vramBig));
+
+	if(bgon & 0x02) add("nbg1", this->_configNBG1(colorMode, vramBig));
+	if(bgon & 0x04) add("nbg2", this->_configNBG2(colorMode, vramBig));
+	if(bgon & 0x08) add("nbg3", this->_configNBG3(colorMode, vramBig));
+	if(bgon & 0x10) add("rbg0", this->_configRBG0(colorMode, vramBig));
+
+	return cfg;
+}
+
+// Back screen (BKTAU/BKTAL). Returns { color:[r,g,b], lines:[[r,g,b],...] }.
+// With BKTAU bit15 the color is per line; otherwise, uniform (lines = null).
+// ==== chunk vdp2_03 ====
+void Vdp2::_addOffset(std::array<int, 3>& rgb, const std::array<int, 3>& off)
+{
+	const auto cl = [](int v) -> int { return (v < 0) ? 0 : ((v > 255) ? 255 : v); };
+	rgb = { cl(rgb[0] + off[0]), cl(rgb[1] + off[1]), cl(rgb[2] + off[2]) };
+}
+
+// --- Register decoding helpers (ported from vidshared.h) ---
+
+// ReadVdp2ColorOffset: returns [cor,cog,cob] (signed 9 bits, -256..255) or
+// null if the layer has no color offset. 'mask' is the layer's bit in
+// CLOFEN; the same bit in CLOFSL picks register set A or B.
+std::array<int, 3> Vdp2::_readColorOffset(int mask)
+{
+	if(!(this->_r(0x110) & mask)) { // CLOFEN
+		return {0, 0, 0};
+	}
+	const auto s9 = [](int v) -> int { 
+		v &= 0x1FF; 
+		return (v & 0x100) ? v - 0x200 : v; 
+	};
+	if(this->_r(0x112) & mask) // CLOFSL: 1 = offset B
+		return { s9(this->_r(0x11A)), s9(this->_r(0x11C)), s9(this->_r(0x11E)) }; // COBR/COBG/COBB
+	return { s9(this->_r(0x114)), s9(this->_r(0x116)), s9(this->_r(0x118)) }; // COAR/COAG/COAB
+}
+
+// Color calculation ratio of a layer: 6 bits, 0x3F = opaque. 'bitIn' is the
+// layer's bit in CCCTL and 'ratio' the 5-bit field of the CCRxx register.
+// Yabause takes the ratio also when CCRTMD (bit9) is active, because in
+// that mode any layer can contribute its own as "second image".
+uint8_t Vdp2::_alphaOfRatio(int bitIn, int ratio)
+{
+	const int ccctl = this->_r(0xEC);
+	if((ccctl & bitIn) || (ccctl & 0x200))
+		return static_cast<uint8_t>(((~ratio & 0x1F) << 1) + 1);
+	return 0x3F;
+}
+
+// Fills in the color calculation / color offset / window / mosaic fields
+// common to all layers. 'bit' is the layer's bit (0x1 NBG0 ... 0x10 RBG0),
+// which is the same in CCCTL, CLOFEN, CLOFSL and MZCTL.
+void Vdp2::_configCommon(LayerConfig& layer, int bit, int ratio, int wctl)
+{
+	layer.ccEnable = (this->_r(0xEC) & bit) != 0; // CCCTL xxCCEN
+	// SDCTL (1800E2H) lays out the bits THE SAME as CCCTL/CLOFEN/LNCLEN: N0SDEN bit0,
+	// N1SDEN bit1, N2SDEN bit2, N3SDEN bit3, R0SDEN bit4 (the
+	// "Shadow enable bits"), so 'bit' works as is. It says whether THIS layer accepts
+	// a shadow sprite halving its brightness. The register is cleared to 0
+	// on reset (the game has to set it), i.e. by default NOBODY accepts shadow.
+	layer.sdEnable = (this->_r(0xE2) & bit) != 0; // SDCTL xxSDEN
+	layer.alpha = this->_alphaOfRatio(bit, ratio);
+	layer.offsetColor = this->_readColorOffset(bit);
+	// LNCLEN (1800E8H) uses EXACTLY the same bit layout as CCCTL/CLOFEN for
+	// the 5 layers: N0LCEN bit0, N1LCEN bit1, N2LCEN bit2, N3LCEN bit3, R0LCEN bit4,
+	// so 'bit' works as is. RBG1 goes in through bit0
+	// because N0LCEN (1800E8H bit 0) is for NBG0 (or for RBG1).
+	layer.lncEnable = (this->_r(0xE8) & bit) != 0; // LNCLEN xxLCEN
+	layer.wctl = wctl & 0xFF;
+	this->_readMosaic(layer, bit);
+}
+
+// ReadMosaicData: mosaic size (MZCTL). Bits 0-4 enable the layer,
+// bits 8-11 give the width and 12-15 the height (minus 1).
+void Vdp2::_readMosaic(LayerConfig& layer, int bit)
+{
+	const int mz = this->_r(0x22);
+	if(mz & bit)
+	{
+		layer.mosaicX = ((mz >> 8) & 0xF) + 1;
+		layer.mosaicY = ((mz >> 12) & 0xF) + 1;
+	}
+	else
+	{
+		layer.mosaicX = 1;
+		layer.mosaicY = 1;
+	}
+}
+
+// ReadLineScrollData: line scroll of NBG0/NBG1. 'ctl' is the layer's SCRCTL byte
+// and 'tbl' the value of LSTA0/LSTA1.
+//   bit1 = X scroll per line, bit2 = Y scroll per line, bit3 = zoom per line
+//   bits 4-5 = line interval per table entry (1, 2, 4 or 8)
+void Vdp2::_readLineScroll(LayerConfig& layer, int ctl, int tbl)
+{
+	if(ctl & 0xE)
+	{
+		layer.lineScroll = (ctl >> 1) & 0x7;
+		layer.lineScrollTbl = (tbl & 0x7FFFE) << 1;
+		layer.lineInc = 1 << ((ctl >> 4) & 0x3);
+	}
+	else
+	{
+		layer.lineScroll = 0;
+		layer.lineInc = 0;
+	}
+}
+
+// Vertical cell scroll (SCRCTL bit0 = NBG0, bit8 = NBG1). The table VCSTA points to
+// has one long per cell column (8 px) and per enabled layer, with
+// the layers interleaved (NBG0 first).
+void Vdp2::_readVerticalCellScroll(LayerConfig& layer, bool isNbg0)
+{
+	const int scrctl = this->_r(0x9A);
+	const bool in0 = (scrctl & 0x1) != 0;
+	const bool in1 = (scrctl & 0x100) != 0;
+	if(isNbg0 ? !in0 : !in1) { layer.vcsc = false; return; }
+
+	layer.vcsc = true;
+	layer.vcscBase = (this->_rl(0x9C) & 0x7FFFE) << 1;
+	layer.vcscStep = ((in0 ? 1 : 0) + (in1 ? 1 : 0)) * 4; // bytes per column
+	layer.vcscSlot = (isNbg0 || !in0) ? 0 : 4; // offset within the column
+}
+
+// Layer zoom (ZMXNx/ZMYNx): 3 integer bits + 8 fraction bits. It is the increment
+// in background pixels per screen pixel (1 = 1:1, 0.5 = double size).
+// Decodes the 8 cycle pattern registers into something consumable. Returns, per bank, the
+// timings (8, or 4 in hi-res), plus the summary that matters: how many accesses per pixel are
+// left to the CPU (value 14) and whether the configuration uses any illegal value (8-11).
+//
+// THE WIDTH MATTERS: banks A1 and B1 only count if VRAM is SPLIT. If
+// the VDP2 VRAM is set up as two large banks rather than four small ones, the registers that
+// set the cycle pattern of banks A1 and B1 are then ignored. The split is given by RAMCTL (0x0E):
+// bit 8 = VRAMD (bank A), bit 9 = VRBMD (bank B).
+//ok, 29-07-2026
+Vdp2::PatternsCycle Vdp2::_readPatternsCycle()
+{
+	const int ramctl = this->_r(0x0E);
+	const bool splitA = (ramctl & 0x100) != 0;
+	const bool splitB = (ramctl & 0x200) != 0;
+	// In hi-res (HRESO >= 2) there are FOUR memory cycles per pixel, not eight.
+	const int timings = ((this->_r(0x00) & 0x7) >= 2) ? 4 : 8;
+
+	struct BankDef {
+		std::string name;
+		int regL;
+		bool active;
+	};
+	const std::vector<BankDef> defs = {
+		{ "A0", 0x10, true },
+		{ "A1", 0x14, splitA },
+		{ "B0", 0x18, true },
+		{ "B1", 0x1C, splitB }
+	};
+	int cpuPerPixel = 0;
+	int illegal = 0;
+	for(const auto& d : defs)
+	{
+		if(!d.active) continue;
+		const int lo = this->_r(d.regL);
+		const int hi = this->_r(d.regL + 2);
+		for(int k = 0; k < timings; k++)
+		{
+			// T0 is in the MOST significant bits of the low register; T4 in those of the high one.
+			const int reg = (k < 4) ? lo : hi;
+			const int v = (reg >> (12 - (k % 4) * 4)) & 0xF;
+			if(v == 14) cpuPerPixel++;
+			if(v >= 8 && v <= 11) illegal++;
+		}
+	}
+	PatternsCycle pc;
+	pc.timings.assign(timings, 0); //? PORT: JS returns `timings` as an int count, C++ struct has vector<int>. JS `banks` array is dead code.
+	pc.cpuPerPixel = cpuPerPixel;
+	pc.illegal = illegal;
+	return pc;
+}
+//? MISSING: `ZMCTL` (180098H), the Zoom Half bits — `N0ZMQT`/`N0ZMHF` and `N1ZMQT`/`N1ZMHF`.
+//? The zoom we read here is the 11.8-bit fractional factor (integer + fraction, both
+//? halves since 28-07-2026). What 180098H adds is which reduction STEP the
+//? layer is at —half or quarter—, and the chip does not use that only for the size:
+//? it changes HOW MANY VRAM ACCESSES have to be reserved for it
+//? (shrinking the display by a scale factor greater than one but at most two doubles the
+//? number of accesses needed for the pattern name data and the character pattern data;
+//? a reduction of up to four times the size quadruples them).
+//? So its natural consumer is the cycle patterns, which are not there either (see the //? on
+//? the CYCxxx). As long as the VRAM access split does not exist, this register has nobody
+//? to report to. It came out of the register sweep.
+
+Vdp2::BackScreen Vdp2::_readBackScreen(int colorMode, bool vramBig)
+{
+	const int bktau = this->_r(0xAC);
+	const int bktal = this->_r(0xAE);
+	// VRSIZE widens the BKTAU range from 2 to 3 bits (vidsoft.c).
+	const uint32_t addr = (((bktau & (vramBig ? 0x7 : 0x3)) << 16) | bktal) * 2;
+	const std::array<int, 3> off = this->_readColorOffset(1 << 5);      // the back screen uses CLOFEN bit5
+
+	const auto conv = [&](int dot) -> std::array<int, 3> {
+		std::array<int, 3> c = this->_rgb555(static_cast<uint16_t>(dot));
+		this->_addOffset(c, off);
+		return c; 
+	};
+
+	if(bktau & 0x8000)
+	{
+		std::vector<std::array<int, 3>> lines;
+		for(int j = 0; j < this->height; j++) lines.push_back(conv(this->_vw(addr + j * 2)));
+		BackScreen bs;
+		bs.color = lines[0];
+		bs.lines = lines;
+		bs.alpha = this->_alphaOfRatio(0, (this->_r(0x10E) >> 8) & 0x1F); // CCRLB BKCCRT
+		return bs;
+	}
+	BackScreen bs;
+	bs.color = conv(this->_vw(addr));
+	bs.lines = {}; // null in JS
+	bs.alpha = this->_alphaOfRatio(0, (this->_r(0x10E) >> 8) & 0x1F);   // CCRLB BKCCRT
+	return bs;
+}
+
+// ---------------------------------------------------------------------------
+// LINE COLOR SCREEN (LNCL). Returns { color:[r,g,b], lines:[[r,g,b],...]|null, alpha }.
+// configFromRegisters() calls it ONLY if some layer asks for it in LNCLEN.
+// It is the relative of the back screen, but with two differences:
+//
+// 1) The table stores a COLOR RAM ADDRESS, not an RGB color: each entry is the
+//    color RAM address of the color used in
+//    that line, and its format is
+//    an 11-bit color RAM address (bits 15-11 are ignored). The back screen, on the
+//    other hand, stores direct RGB (BLUE data 5 bits / GREEN data 5 bits /
+//    RED data 5 bits).
+// 2) Additionally, when operating in CRAM mode 0 or mode 2, the topmost
+//    address bit is disregarded. That fits the CRAM modes: modes 0 and 2
+//    have 1024 colors (10-bit index) and mode 1 has 2048 (11 bits).
+//
+// LCCLMD (LCTAU bit15) picks a single color or one per line: 0 = make it monochrome /
+// 1 = specify for each line, and in monochrome the data at the beginning of the table
+// is used for the entire screen.
+//!wip, 17-07-2026
+Vdp2::LineScreen Vdp2::_readLineScreen(int colorMode, bool vramBig)
+{
+	const int lctau = this->_r(0xA8);
+	const int lctal = this->_r(0xAA);
+	// (Line color screen table start address) = (line color screen table address
+	// register value, 19 bits) x 2H (LCTA18-16 in 1800A8H bits 2-0 and LCTA15-0
+	// in 1800AAH). When VRAM holds 4 Mbits, the top address bit is disregarded:
+	// same criterion as BKTAU in _readBackScreen().
+	const uint32_t addr = (((lctau & (vramBig ? 0x7 : 0x3)) << 16) | lctal) * 2;
+	const int mask = (colorMode == 1) ? 0x7FF : 0x3FF;
+	// Ratio of the LNCL as second image (CCRLB LCCCRT, bits 4-0). Its bit in CCCTL is
+	// LCCCEN (bit 5), same as the rest of the layers in _configCommon().
+	const uint8_t alpha = this->_alphaOfRatio(0x20, this->_r(0x10E) & 0x1F);
+
+	// //? The line color screen can also be rotated using
+	// //  the line color screen data in the coefficient data: the coefficient table
+	// //  of RBG0/RBG1 can carry its own line color address per pixel. That is not
+	// //  here: here the line color is always the line's. Without hard data on that case
+	// //  nothing is invented.
+	if(lctau & 0x8000)                          // LCCLMD: one color per line
+	{
+		std::vector<std::array<int, 3>> lines;
+		for(int j = 0; j < this->height; j++)
+			lines.push_back(this->colorFromCram(this->_vw(addr + j * 2) & mask, colorMode));
+		LineScreen ls;
+		ls.color = lines[0];
+		ls.lines = lines;
+		ls.alpha = alpha;
+		return ls;
+	}
+	LineScreen ls;
+	ls.color = this->colorFromCram(this->_vw(addr) & mask, colorMode);
+	ls.lines = {}; // null in JS
+	ls.alpha = alpha;
+	return ls;
+}
+// ==== chunk vdp2_04 ====
+void Vdp2::_readZoom(LayerConfig& layer, int regX, int regY)
+{
+	layer.coordincx = (this->_rl(regX) & 0x7FF00) / 65536.0;
+	layer.coordincy = (this->_rl(regY) & 0x7FF00) / 65536.0;
+}
+
+// ReadPlaneSize: plane size (in pages) according to the 2 PLSZ bits.
+void Vdp2::_readSizePlane(LayerConfig& layer, int reg)
+{
+	switch(reg & 0x3)
+	{
+		case 1:
+			layer.planew = 2; layer.planew_bits = 1;
+			layer.planeh = 1; layer.planeh_bits = 0;
+			break;
+		case 3:
+			layer.planew = layer.planeh = 2;
+			layer.planew_bits = layer.planeh_bits = 1;
+			break;
+		default:                                // 0 and 2
+			layer.planew = layer.planeh = 1;
+			layer.planew_bits = layer.planeh_bits = 0;
+			break;
+	}
+}
+
+// ReadPatternData: format of the pattern-name table (PNCNx).
+void Vdp2::_readPatternData(LayerConfig& layer, int pnc, int chctlwh)
+{
+	layer.patterndatasize = (pnc & 0x8000) ? 1 : 2;          // 1 or 2 words per cell
+	layer.patterndatasize_bits = (pnc & 0x8000) ? 0 : 1;
+	layer.patternwh = chctlwh ? 2 : 1;                        // 16x16 or 8x8 cell
+	layer.patternwh_bits = chctlwh ? 1 : 0;
+	layer.pagewh_bits = 6 - layer.patternwh_bits;              // 6 (8x8) or 5 (16x16)
+	layer.supplementdata = pnc & 0x3FF;
+	layer.auxmode = (pnc & 0x4000) >> 14;
+}
+
+// ReadBitmapSize: bitmap dimensions according to bits of CHCTLA/B.
+void Vdp2::_readSizeBitmap(LayerConfig& layer, int bm, int mask)
+{
+	switch(bm & mask)
+	{
+		case 0: layer.cellw = 512;  layer.cellh = 256;  break;
+		case 1: layer.cellw = 512;  layer.cellh = 512;  break;
+		case 2: layer.cellw = 1024; layer.cellh = 256;  break;
+		case 3: layer.cellw = 1024; layer.cellh = 512;  break;
+	}
+	// SetupScreenVars uses the bitmap dimensions as screen masks.
+	layer.xmask = layer.cellw - 1;
+	layer.ymask = layer.cellh - 1;
+}
+
+// CalcPlaneAddr: base address (in VRAM bytes) of a plane from the
+// value of its map register. Yabause always uses the large VRSIZE branch.
+uint32_t Vdp2::_calcPlaneAddr(const LayerConfig& layer, int tmp)
+{
+	const int deca = layer.planeh + layer.planew - 2;
+	const int multi = layer.planeh * layer.planew;
+	if(layer.patterndatasize == 1)
+	{
+		if(layer.patternwh == 1)
+			return ((tmp & 0x3F) >> deca) * (multi * 0x2000);
+		return (tmp >> deca) * (multi * 0x800);
+	}
+	if(layer.patternwh == 1)
+		return ((tmp & 0x1F) >> deca) * (multi * 0x4000);
+	return ((tmp & 0x7F) >> deca) * (multi * 0x1000);
+}
+
+// Computes the derived screen variables (SetupScreenVars) for a tile
+// layer: plane/screen masks used when mapping coordinates.
+void Vdp2::_prepareLayerTile(LayerConfig& layer)
+{
+	layer.planepixelwidth_bits = 8 + layer.planew;            // 9 (1 page) or 10 (2)
+	layer.planepixelwidth_mask = (1 << layer.planepixelwidth_bits) - 1;
+	layer.planepixelheight_bits = 8 + layer.planeh;
+	layer.planepixelheight_mask = (1 << layer.planepixelheight_bits) - 1;
+	const int screenwidth = layer.mapwh * layer.planew * 512;
+	const int screenheight = layer.mapwh * layer.planeh * 512;
+	layer.xmask = screenwidth - 1;
+	layer.ymask = screenheight - 1;
+}
+
+// Builds the plane address table (GeneratePlaneAddrTable). 'regs'
+// is the list of map register values (MPABNx/MPCDNx or the 8 for
+// rotation), each one contributes 2 entries (low and high byte). 'offset' comes from
+// MPOFN/MPOFR.
+std::vector<uint32_t> Vdp2::_planesTable(const LayerConfig& layer, int offset, const std::vector<int>& regs)
+{
+	std::vector<uint32_t> tbl;
+	const int total = layer.mapwh * layer.mapwh;
+	for(int i = 0; i < total; i++)
+	{
+		const int w = regs[i >> 1];
+		const int tmp = offset | ((i & 1) ? (w >> 8) : (w & 0xFF));
+		tbl.push_back(this->_calcPlaneAddr(layer, tmp));
+	}
+	return tbl;
+}
+
+// --- Configuration of each scroll layer (NBG0-3) ---
+
+Vdp2::LayerConfig Vdp2::_configNBG0(int colorMode, bool vramBig)
+{
+	const int chctla = this->_r(0x28);
+	LayerConfig layer;
+	layer.type = "nbg"; layer.order = 3;
+	layer.priority = this->_r(0xF8) & 0x7;                     // PRINA bits 0-2
+	layer.colornumber = (chctla & 0x70) >> 4;                  // CHCTLA N0CHCN
+	layer.offsetCram = (this->_r(0xE4) & 0x7) << 8;            // CRAOFA
+	layer.transparency = !(this->_r(0x20) & 0x100);            // BGON N0TPON
+	layer.colorMode = colorMode; layer.vramBig = vramBig;
+	// SCROLL WITH ITS FRACTIONAL PART (sub-pixel). The hardware splits the value across
+	// TWO registers: SCXIN0 (0x70) carries the integer in bits
+	// 10-0 and SCXDN0 (0x72) the fraction in bits 15-8 -8 bits, i.e. 1/256 of a
+	// pixel-; bits 7-0 of that second register do not exist.
+	// We read ONLY the integer, which is like having the sub-pixel always at 0.
+	//
+	// ⚠ Where it DOES show and where it does NOT, so as not to over-read it: with increment 1 (no
+	// zoom) not a single pixel changes, because sampling does floor(scroll + x) and adding
+	// a fraction smaller than 1 to an integer does not move the floor. What changes is the
+	// PHASE when the layer is ZOOMED (ZMXN != 1) or with line scroll, which is
+	// exactly where the hardware shows the smooth movement. That is why the zoom was already
+	// fractional (_readZoom) and this was not: half of the math was missing.
+	layer.scrollX = (this->_r(0x70) & 0x7FF) + ((this->_r(0x72) >> 8) & 0xFF) / 256.0;   // SCXIN0 + SCXDN0
+	layer.scrollY = (this->_r(0x74) & 0x7FF) + ((this->_r(0x76) >> 8) & 0xFF) / 256.0;    // SCYIN0 + SCYDN0
+
+	if(chctla & 0x2)                                        // N0BMEN: bitmap
+	{
+		layer.bitmap = true;
+		this->_readSizeBitmap(layer, chctla >> 2, 0x3);        // N0BMSZ
+		layer.charBase = (this->_r(0x3C) & 0x7) * 0x20000;    // MPOFN
+		layer.paladdr = (this->_r(0x2C) & 0x7) << 8;          // BMPNA
+	}
+	else
+	{
+		layer.bitmap = false;
+		layer.mapwh = 2;
+		this->_readSizePlane(layer, this->_r(0x3A));            // PLSZ N0PLSZ
+		this->_readPatternData(layer, this->_r(0x30), chctla & 0x1);   // PNCN0, N0CHSZ
+		this->_prepareLayerTile(layer);
+		const int offset = (this->_r(0x3C) & 0x7) << 6;          // MPOFN N0MP
+		layer.planetbl = this->_planesTable(layer, offset,
+			{ this->_r(0x40), this->_r(0x42) });              // MPABN0, MPCDN0
+	}
+
+	this->_configCommon(layer, 0x1, this->_r(0x108) & 0x1F, this->_r(0xD0));   // CCRNA, WCTLA
+	this->_readZoom(layer, 0x78, 0x7C);                       // ZMXN0, ZMYN0
+	this->_readLineScroll(layer, this->_r(0x9A) & 0xFF, this->_rl(0xA0));     // SCRCTL, LSTA0
+	this->_readVerticalCellScroll(layer, true);
+	return layer;
+}
+
+Vdp2::LayerConfig Vdp2::_configNBG1(int colorMode, bool vramBig)
+{
+	const int chctla = this->_r(0x28);
+	LayerConfig layer;
+	layer.type = "nbg"; layer.order = 2;
+	layer.priority = (this->_r(0xF8) >> 8) & 0x7;              // PRINA bits 8-10
+	layer.colornumber = (chctla & 0x3000) >> 12;               // N1CHCN
+	layer.offsetCram = (this->_r(0xE4) & 0x70) << 4;           // CRAOFA
+	layer.transparency = !(this->_r(0x20) & 0x200);            // N1TPON
+	layer.colorMode = colorMode; layer.vramBig = vramBig;
+	// Same as NBG0: integer + 8-bit fraction. See the note in _configNBG0.
+	layer.scrollX = (this->_r(0x80) & 0x7FF) + ((this->_r(0x82) >> 8) & 0xFF) / 256.0;   // SCXIN1 + SCXDN1
+	layer.scrollY = (this->_r(0x84) & 0x7FF) + ((this->_r(0x86) >> 8) & 0xFF) / 256.0;    // SCYIN1 + SCYDN1
+
+	if(chctla & 0x200)                                      // N1BMEN
+	{
+		layer.bitmap = true;
+		this->_readSizeBitmap(layer, chctla >> 10, 0x3);       // N1BMSZ
+		layer.charBase = ((this->_r(0x3C) & 0x70) >> 4) * 0x20000;
+		layer.paladdr = this->_r(0x2C) & 0x700;               // BMPNA
+	}
+	else
+	{
+		layer.bitmap = false;
+		layer.mapwh = 2;
+		this->_readSizePlane(layer, this->_r(0x3A) >> 2);       // PLSZ N1PLSZ
+		this->_readPatternData(layer, this->_r(0x32), chctla & 0x100);  // PNCN1, N1CHSZ
+		this->_prepareLayerTile(layer);
+		const int offset = (this->_r(0x3C) & 0x70) << 2;         // MPOFN N1MP
+		layer.planetbl = this->_planesTable(layer, offset,
+			{ this->_r(0x44), this->_r(0x46) });              // MPABN1, MPCDN1
+	}
+
+	this->_configCommon(layer, 0x2, (this->_r(0x108) >> 8) & 0x1F, this->_r(0xD0) >> 8);
+	this->_readZoom(layer, 0x88, 0x8C);                       // ZMXN1, ZMYN1
+	this->_readLineScroll(layer, this->_r(0x9A) >> 8, this->_rl(0xA4));       // SCRCTL, LSTA1
+	this->_readVerticalCellScroll(layer, false);
+	return layer;
+}
+
+Vdp2::LayerConfig Vdp2::_configNBG2(int colorMode, bool vramBig)
+{
+	const int chctlb = this->_r(0x2A);
+	LayerConfig layer;
+	layer.type = "nbg"; layer.order = 1; layer.bitmap = false;
+	layer.priority = this->_r(0xFA) & 0x7;                     // PRINB bits 0-2
+	layer.colornumber = (chctlb & 0x2) >> 1;                   // N2CHCN (16/256 only)
+	layer.offsetCram = this->_r(0xE4) & 0x700;                 // CRAOFA
+	layer.transparency = !(this->_r(0x20) & 0x400);            // N2TPON
+	layer.colorMode = colorMode; layer.vramBig = vramBig;
+	layer.mapwh = 2;
+	layer.scrollX = this->_r(0x90) & 0x7FF;                     // SCXN2
+	layer.scrollY = this->_r(0x92) & 0x7FF;                     // SCYN2
+	this->_readSizePlane(layer, this->_r(0x3A) >> 4);           // PLSZ N2PLSZ
+	this->_readPatternData(layer, this->_r(0x34), chctlb & 0x1);   // PNCN2, N2CHSZ
+	this->_prepareLayerTile(layer);
+	const int offset = (this->_r(0x3C) & 0x700) >> 2;            // MPOFN N2MP
+	layer.planetbl = this->_planesTable(layer, offset,
+		{ this->_r(0x48), this->_r(0x4A) });                  // MPABN2, MPCDN2
+
+	this->_configCommon(layer, 0x4, this->_r(0x10A) & 0x1F, this->_r(0xD2));   // CCRNB, WCTLB
+	return layer;                                            // NBG2/NBG3 have no zoom
+}
+
+Vdp2::LayerConfig Vdp2::_configNBG3(int colorMode, bool vramBig)
+{
+	const int chctlb = this->_r(0x2A);
+	LayerConfig layer;
+	layer.type = "nbg"; layer.order = 0; layer.bitmap = false;
+	layer.priority = (this->_r(0xFA) >> 8) & 0x7;              // PRINB bits 8-10
+	layer.colornumber = (chctlb & 0x20) >> 5;                  // N3CHCN (16/256 only)
+	layer.offsetCram = (this->_r(0xE4) & 0x7000) >> 4;         // CRAOFA
+	layer.transparency = !(this->_r(0x20) & 0x800);            // N3TPON
+	layer.colorMode = colorMode; layer.vramBig = vramBig;
+	layer.mapwh = 2;
+	layer.scrollX = this->_r(0x94) & 0x7FF;                     // SCXN3
+	layer.scrollY = this->_r(0x96) & 0x7FF;                     // SCYN3
+	this->_readSizePlane(layer, this->_r(0x3A) >> 6);           // PLSZ N3PLSZ
+	this->_readPatternData(layer, this->_r(0x36), chctlb & 0x10);  // PNCN3, N3CHSZ
+	this->_prepareLayerTile(layer);
+	const int offset = (this->_r(0x3C) & 0x7000) >> 6;           // MPOFN N3MP
+	layer.planetbl = this->_planesTable(layer, offset,
+		{ this->_r(0x4C), this->_r(0x4E) });                  // MPABN3, MPCDN3
+
+	this->_configCommon(layer, 0x8, (this->_r(0x10A) >> 8) & 0x1F, this->_r(0xD2) >> 8);
+	return layer;
+}
+
+// Plane table of a rotated background. 'which' = 0 (parameter A: MPOFR bits 0-2
+// and MPABRA..MPOPRA) or 1 (parameter B: MPOFR bits 4-6 and MPABRB..MPOPRB).
+// ==== chunk vdp2_05 ====
+std::vector<uint32_t> Vdp2::_tablePlanesRot(const LayerConfig& layer, int which)
+{
+	const uint16_t mpofr = this->_r(0x3E);
+	const int offset = (which == 0) ? ((mpofr & 0x7) << 6) : ((mpofr & 0x70) << 2);
+	const int baseReg = (which == 0) ? 0x50 : 0x60;
+	std::vector<int> regs;
+	for(int k = 0; k < 8; k++) regs.push_back(this->_r(baseReg + k * 2));
+	return this->_planesTable(layer, offset, regs);
+}
+
+Vdp2::LayerConfig Vdp2::_configRBG0(int colorMode, bool vramBig)
+{
+	const uint16_t chctlb = this->_r(0x2A);
+	LayerConfig layer;
+	layer.type = "rbg"; layer.order = 4;
+	layer.priority = this->_r(0xFC) & 0x7;                     // PRIR
+	layer.colornumber = (chctlb & 0x7000) >> 12;               // R0CHCN
+	layer.offsetCram = (this->_r(0xE6) & 0x7) << 8;            // CRAOFB
+	layer.transparency = !(this->_r(0x20) & 0x1000);           // R0TPON
+	layer.colorMode = colorMode; layer.vramBig = vramBig;
+
+	// RPMD: 0 = parameter A, 1 = parameter B, 2 = A/B according to the msb of the
+	// coefficient, 3 = A/B according to the rotation parameter window.
+	const int rpmd = this->_r(0xB0) & 0x3;
+	const int which = (rpmd == 1) ? 1 : 0;
+	layer.rotMode = (rpmd < 2) ? 0 : (rpmd - 1);             // 0 = simple, 1 = coef, 2 = window
+	layer.rot = this->_readTableRotation(which);
+	if(layer.rotMode) layer.rot2 = this->_readTableRotation(1 - which);
+
+	if(chctlb & 0x200)                                      // R0BMEN
+	{
+		layer.bitmap = true;
+		this->_readSizeBitmap(layer, chctlb >> 10, 0x1);       // R0BMSZ
+		// MPOFR: parameter A uses bits 0-2 (x0x20000), B uses bits 4-6 (x0x2000)
+		layer.charBase = (which == 0)
+			? (this->_r(0x3E) & 0x7) * 0x20000
+			: (this->_r(0x3E) & 0x70) * 0x2000;
+		layer.paladdr = (this->_r(0x2E) & 0x7) << 8;          // BMPNB
+	}
+	else
+	{
+		layer.bitmap = false;
+		layer.mapwh = 4;
+		// PLSZ: parameter A bits 8-9, B bits 12-13. Yabause uses the size of the
+		// primary parameter for the secondary one too in RPMD 2/3, so
+		// both tables share masks and only change base address.
+		this->_readSizePlane(layer, this->_r(0x3A) >> (which == 0 ? 8 : 12));
+		this->_readPatternData(layer, this->_r(0x38), chctlb & 0x100);   // PNCR, R0CHSZ
+		this->_prepareLayerTile(layer);
+		layer.planetbl = this->_tablePlanesRot(layer, which);
+		if(layer.rotMode) layer.planetbl2 = this->_tablePlanesRot(layer, 1 - which);
+	}
+
+	this->_configCommon(layer, 0x10, this->_r(0x10C) & 0x1F, this->_r(0xD4));  // CCRR, WCTLC
+	return layer;
+}
+
+Vdp2::LayerConfig Vdp2::_configRBG1(int colorMode, bool vramBig)
+{
+	const uint16_t chctla = this->_r(0x28);
+	LayerConfig layer;
+	layer.type = "rbg"; layer.order = 3; layer.rotMode = 0;
+	layer.priority = this->_r(0xF8) & 0x7;                     // PRINA bits 0-2
+	layer.colornumber = (chctla & 0x70) >> 4;                  // N0CHCN
+	layer.offsetCram = (this->_r(0xE4) & 0x7) << 8;            // CRAOFA
+	layer.transparency = !(this->_r(0x20) & 0x100);            // N0TPON
+	layer.colorMode = colorMode; layer.vramBig = vramBig;
+
+	layer.rot = this->_readTableRotation(1);                  // always parameter B
+
+	if(chctla & 0x2)                                        // N0BMEN
+	{
+		layer.bitmap = true;
+		this->_readSizeBitmap(layer, chctla >> 2, 0x3);        // N0BMSZ
+		layer.charBase = (this->_r(0x3E) & 0x70) * 0x2000;    // MPOFR parameter B
+		layer.paladdr = (this->_r(0x2C) & 0x7) << 8;          // BMPNA
+	}
+	else
+	{
+		layer.bitmap = false;
+		layer.mapwh = 4;
+		this->_readSizePlane(layer, this->_r(0x3A) >> 12);      // PLSZ parameter B
+		this->_readPatternData(layer, this->_r(0x30), chctla & 0x1);   // PNCN0, N0CHSZ
+		this->_prepareLayerTile(layer);
+		layer.planetbl = this->_tablePlanesRot(layer, 1);
+	}
+
+	this->_configCommon(layer, 0x1, this->_r(0x108) & 0x1F, this->_r(0xD0));   // CCRNA, WCTLA
+	return layer;
+}
+
+Vdp2::LayerConfig::RotationParams Vdp2::_readTableRotation(int which)
+{
+	const uint32_t resp = this->_rl(0xBC);
+	uint32_t addr = (resp << 1);
+	const uint16_t ktctl = this->_r(0xB4);
+	const uint16_t plsz = this->_r(0x3A);
+	LayerConfig::RotationParams rot;
+	rot.msb = 0;
+	if(which == 0)
+	{
+		addr &= 0x000FFF7C;
+		rot.coefenab = (ktctl & 0x1) != 0;
+		rot.screenover = (plsz >> 10) & 0x3;
+	}
+	else
+	{
+		addr = (addr & 0x000FFFFC) | 0x00000080;
+		rot.coefenab = (ktctl & 0x100) != 0;
+		rot.screenover = (plsz >> 14) & 0x3;
+	}
+
+	// Sign extension of a value with mask 'mask' and sign bit 'sb'.
+	auto sx = [](int32_t i, uint32_t mask, uint32_t sb) -> int32_t {
+		int32_t v = i & static_cast<int32_t>(mask);
+		if(i & static_cast<int32_t>(sb)) v |= static_cast<int32_t>(~(mask | (mask - 1)) & 0xFFFFFFFF);   // high bits to 1
+		return v;                                        // interpret as int32
+	};
+
+	//? MISSING: `RxxxSTRE` (1800B2H), the Parameter Read Enable. This table is read ONCE PER
+	//? FRAME, and three of its fields can be reread PER LINE:
+	//?   Parameter Read Enable (RxxxSTRE, 1800B2H) controls rotation parameter A: Xst
+	//?    (RAXSTRE, bit 0), Yst (RAYSTRE, bit 1), KAst (RAKASTRE, bit 2)
+	//?    [and bits 8/9/10 for parameter B]
+	//?    0 : the chosen parameter is not reloaded on each line
+	//?    1 : the chosen parameter is reloaded on each line
+	//? With those bits at 1 the chip fetches Xst, Yst and KAst again on EVERY LINE, i.e. the
+	//? rotation can change row by row — which is how a floor in perspective is
+	//? done. We freeze all three when the frame opens.
+	//? It is not implemented today because moving this read to per-line is a change on the hot
+	//? path of the rotation render; it stays written down here, in its place. It came out of the
+	//? register sweep.
+	uint32_t i;
+	i = this->_vl(addr); rot.Xst = sx(static_cast<int32_t>(i), 0x1FFFFFC0, 0x10000000) / 65536.0; addr += 4;
+	i = this->_vl(addr); rot.Yst = sx(static_cast<int32_t>(i), 0x1FFFFFC0, 0x10000000) / 65536.0; addr += 4;
+	i = this->_vl(addr); rot.Zst = sx(static_cast<int32_t>(i), 0x1FFFFFC0, 0x10000000) / 65536.0; addr += 4;
+	i = this->_vl(addr); rot.deltaXst = sx(static_cast<int32_t>(i), 0x0007FFC0, 0x00040000) / 65536.0; addr += 4;
+	i = this->_vl(addr); rot.deltaYst = sx(static_cast<int32_t>(i), 0x0007FFC0, 0x00040000) / 65536.0; addr += 4;
+	i = this->_vl(addr); rot.deltaX = sx(static_cast<int32_t>(i), 0x0007FFC0, 0x00040000) / 65536.0; addr += 4;
+	i = this->_vl(addr); rot.deltaY = sx(static_cast<int32_t>(i), 0x0007FFC0, 0x00040000) / 65536.0; addr += 4;
+	i = this->_vl(addr); rot.A = sx(static_cast<int32_t>(i), 0x000FFFC0, 0x00080000) / 65536.0; addr += 4;
+	i = this->_vl(addr); rot.B = sx(static_cast<int32_t>(i), 0x000FFFC0, 0x00080000) / 65536.0; addr += 4;
+	i = this->_vl(addr); rot.C = sx(static_cast<int32_t>(i), 0x000FFFC0, 0x00080000) / 65536.0; addr += 4;
+	i = this->_vl(addr); rot.D = sx(static_cast<int32_t>(i), 0x000FFFC0, 0x00080000) / 65536.0; addr += 4;
+	i = this->_vl(addr); rot.E = sx(static_cast<int32_t>(i), 0x000FFFC0, 0x00080000) / 65536.0; addr += 4;
+	i = this->_vl(addr); rot.F = sx(static_cast<int32_t>(i), 0x000FFFC0, 0x00080000) / 65536.0; addr += 4;
+
+	// Px/Py/Pz, Cx/Cy/Cz are signed 14-bit integers (unscaled).
+	auto sxw = [](uint16_t w) -> int32_t { int32_t v = w & 0x3FFF; if(w & 0x2000) v |= 0xFFFFC000; return v; };
+	i = this->_vw(addr); rot.Px = sxw(static_cast<uint16_t>(i)); addr += 2;
+	i = this->_vw(addr); rot.Py = sxw(static_cast<uint16_t>(i)); addr += 2;
+	i = this->_vw(addr); rot.Pz = sxw(static_cast<uint16_t>(i)); addr += 4;
+	i = this->_vw(addr); rot.Cx = sxw(static_cast<uint16_t>(i)); addr += 2;
+	i = this->_vw(addr); rot.Cy = sxw(static_cast<uint16_t>(i)); addr += 2;
+	i = this->_vw(addr); rot.Cz = sxw(static_cast<uint16_t>(i)); addr += 4;
+
+	i = this->_vl(addr); rot.Mx = sx(static_cast<int32_t>(i), 0x3FFFFFC0, 0x20000000) / 65536.0; addr += 4;
+	i = this->_vl(addr); rot.My = sx(static_cast<int32_t>(i), 0x3FFFFFC0, 0x20000000) / 65536.0; addr += 4;
+	i = this->_vl(addr); rot.kx = sx(static_cast<int32_t>(i), 0x00FFFFFF, 0x00800000) / 65536.0; addr += 4;
+	i = this->_vl(addr); rot.ky = sx(static_cast<int32_t>(i), 0x00FFFFFF, 0x00800000) / 65536.0; addr += 4;
+
+	if(rot.coefenab)
+	{
+		i = this->_vl(addr); rot.KAst = static_cast<uint32_t>(i & 0xFFFFFFC0); rot.KAst /= 65536; addr += 4;
+		i = this->_vl(addr); rot.deltaKAst = sx(static_cast<int32_t>(i), 0x03FFFFC0, 0x02000000) / 65536.0; addr += 4;
+		i = this->_vl(addr); rot.deltaKAx = sx(static_cast<int32_t>(i), 0x03FFFFC0, 0x02000000) / 65536.0; addr += 4;
+		const uint16_t ktaof = this->_r(0xB6);
+		if(which == 0)
+		{
+			rot.coefdatasize = (ktctl & 0x2) ? 2 : 4;
+			rot.coeftbladdr = ((ktaof & 0x7) * 0x10000 + static_cast<int32_t>(rot.KAst)) * rot.coefdatasize;
+			rot.coefmode = (ktctl >> 2) & 0x3;
+		}
+		else
+		{
+			rot.coefdatasize = (ktctl & 0x200) ? 2 : 4;
+			rot.coeftbladdr = (((ktaof >> 8) & 0x7) * 0x10000 + static_cast<int32_t>(rot.KAst)) * rot.coefdatasize;
+			rot.coefmode = (ktctl >> 10) & 0x3;
+		}
+	}
+	return rot;
+}
+
+void Vdp2::_renderNBG(const LayerConfig& layer, int ccMode)
+{
+	WindowState win = this->_prepareWindows(layer.wctl);
+	WindowState winCC = this->_prepareWindows(this->_r(0xD6) >> 8);   // WCTLD: color calc window
+	LineScrollTables lsTables;
+	if(layer.lineScroll) lsTables = this->_tablesLineScroll(layer);
+	std::vector<int> vcs = this->_tableVerticalCellScroll(layer);
+	const int mzx = layer.mosaicX ? layer.mosaicX : 1;
+	const int mzy = layer.mosaicY ? layer.mosaicY : 1;
+	const double incx0 = (layer.coordincx != 0) ? layer.coordincx : 1.0;
+	const double incy = (layer.coordincy != 0) ? layer.coordincy : 1.0;
+	// With no windows configured the test always gives the same result: it is evaluated once.
+	const int winFixed = this->_noWindows(win) ? this->_testBothWindows(win, 0, 0) : -1;
+	const bool ccFixed = this->_noWindows(winCC) ? (this->_testBothWindows(winCC, 0, 0) != 0) : false;
+	if(winFixed == 0) return;                   // the whole layer is clipped
+
+	for(int j = this->_fieldStart; j < this->height; j += this->_fieldStep)
+	{
+		const int jm = (mzy > 1) ? (static_cast<int>(std::floor(static_cast<double>(j) / mzy)) * mzy) : j;
+
+		// Vertical scroll: per line (table) or the layer's fixed one, with zoom.
+		double yf = (layer.lineScroll & 0x2) ? static_cast<double>(lsTables.y[j]) : (layer.scrollY + incy * jm);   // the JS ls.y[j]
+		const int y = static_cast<int>(std::floor(yf)) & layer.ymask;
+
+		const double incx = (layer.lineScroll & 0x4) ? lsTables.zoom[j] : incx0;
+		const int offsetX = (layer.lineScroll & 0x1) ? lsTables.x[j] : 0;
+
+		if(win.lineFlags) this->_clipOfLine(win, j);
+		if(winCC.lineFlags) this->_clipOfLine(winCC, j);
+
+		for(int i = 0; i < this->width; i++)
+		{
+			// Layer windows: if they clip, the pixel is not drawn.
+			if(winFixed < 0 && !this->_testBothWindows(win, i, j)) continue;
+
+			const int im = (mzx > 1) ? (static_cast<int>(std::floor(static_cast<double>(i) / mzx)) * mzx) : i;
+			int x = static_cast<int>(std::floor(static_cast<double>(layer.scrollX) + im * incx)) & layer.xmask;
+			if(offsetX) x = (x + offsetX) & 0x3FF;
+
+			// Vertical cell scroll: one offset per cell column.
+			int yy = y;
+			if(!vcs.empty()) yy = (yy + vcs[i >> 3]) & 0x1FF;
+
+			std::array<int, 3> color;
+			if(layer.bitmap)
+				color = this->_fetchPixelCell(layer, layer.charBase, x, yy, layer.paladdr, layer.cellw);
+			else
+			{
+				TileInfo tile = this->_pixelTile(layer, x, yy, layer.planetbl);
+				color = this->_fetchPixelCell(layer, tile.charaddr, x, yy, tile.paladdr, layer.cellw);
+			}
+			if(color[0] < 0) continue;
+
+			// Color calculation window: where the window test passes the pixel is
+			// blended, where it clips the pixel stays opaque. The "inside/outside" bit
+			// of WCTLD is what picks which side gets blended (vidsoft.c).
+			const bool makeCC = this->_noWindows(winCC) ? ccFixed : (this->_testBothWindows(winCC, i, j) != 0);
+			this->_putPixelLayer(i, j, color, layer, ccMode, makeCC);
+		}
+	}
+}
+// ==== chunk vdp2_06 ====
+Vdp2::LineScrollTables Vdp2::_tablesLineScroll(const LayerConfig& layer)
+{
+	const int n = ((layer.lineScroll & 1) ? 1 : 0) + ((layer.lineScroll & 2) ? 1 : 0) +
+		          ((layer.lineScroll & 4) ? 1 : 0);
+	const int size = n * 4;                                  // bytes per entry
+	LineScrollTables t;
+	t.x.resize(this->height);
+	t.y.resize(this->height);
+	t.zoom.resize(this->height);
+
+	for(int j = 0; j < this->height; j++)
+	{
+		int32_t a = layer.lineScrollTbl + (j / layer.lineInc) * size;
+		// The three fields are 11 integer bits (bits 26-16) + 8 of fraction.
+		if(layer.lineScroll & 0x1) { t.x[j] = (static_cast<uint32_t>(this->_vl(a)) >> 16) & 0x7FF; a += 4; }
+		if(layer.lineScroll & 0x2) { t.y[j] = (this->_vw(a) & 0x7FF) + layer.scrollY; a += 4; }
+		if(layer.lineScroll & 0x4) { t.zoom[j] = (static_cast<uint32_t>(this->_vl(a)) & 0x7FF00) / 65536.0; a += 4; }
+	}
+	return t;
+}
+
+// Vertical cell scroll table: one value per cell column of the screen.
+// Returns null if the layer does not use it.
+// //? on hardware the table is reread at every HBlank; here it is read once per
+// //  frame, so if a game rewrites it mid-frame, the change is not seen.
+std::vector<int> Vdp2::_tableVerticalCellScroll(const LayerConfig& layer)
+{
+	if(!layer.vcsc) return {};
+	const int n = (this->width >> 3) + 1;
+	std::vector<int> t(n);
+	for(int c = 0; c < n; c++)
+		t[c] = (static_cast<uint32_t>(this->_vl(layer.vcscBase + c * layer.vcscStep + layer.vcscSlot)) >> 16) & 0x7FF;
+	return t;
+}
+
+// ---------------------------------------------------------------------------
+// Render of RBG0/RBG1 (affine rotation). For each screen pixel it computes the
+// coordinate in the rotation plane with the A-F matrix (and kx/ky, optionally
+// via the coefficient table) and looks up the resulting tile/bitmap.
+// With RPMD 2/3 it switches between parameter A and B per pixel.
+// ---------------------------------------------------------------------------
+void Vdp2::_renderRBG(const LayerConfig& layer, int ccMode)
+{
+	LayerConfig::RotationParams p = layer.rot;
+	LayerConfig::RotationParams p2 = layer.rot2;
+	const bool hasP2 = layer.rotMode != 0;
+	const int mode = layer.rotMode;             // 0 = simple, 1 = by msb, 2 = by window
+	WindowState win = this->_prepareWindows(layer.wctl);
+	WindowState winCC = this->_prepareWindows(this->_r(0xD6) >> 8);
+	// RPMD 3: the rotation parameter window is the low byte of WCTLD.
+	WindowState winRP;
+	bool hasWinRP = false;
+	if (mode == 2) {
+		winRP = this->_prepareWindows(this->_r(0xD6) & 0xFF);
+		hasWinRP = true;
+	}
+
+	const RotationPre pre = this->_preRotation(p);
+	RotationPre pre2;
+	if(hasP2) pre2 = this->_preRotation(p2);
+	const int winFixed = this->_noWindows(win) ? this->_testBothWindows(win, 0, 0) : -1;
+	bool ccFixed = false;
+	bool ccFixedValid = false;
+	if(this->_noWindows(winCC)) { ccFixed = (this->_testBothWindows(winCC, 0, 0) != 0); ccFixedValid = true; }
+	if(winFixed == 0) return;
+
+	for(int j = this->_fieldStart; j < this->height; j += this->_fieldStep)
+	{
+		RotationLine lin = this->_lineRotation(p, j);
+		RotationLine lin2;
+		if(hasP2) lin2 = this->_lineRotation(p2, j);
+
+		if(win.lineFlags) this->_clipOfLine(win, j);
+		if(winCC.lineFlags) this->_clipOfLine(winCC, j);
+		if(hasWinRP && winRP.lineFlags) this->_clipOfLine(winRP, j);
+
+		for(int i = 0; i < this->width; i++)
+		{
+			if(winFixed < 0 && !this->_testBothWindows(win, i, j)) continue;
+
+			// Read each parameter's coefficients for this pixel (leaves the
+			// msb in rot.msb, which is what decides the A/B switch with RPMD 2).
+			this->_coefOfPixel(p, i, j);
+			if(hasP2) this->_coefOfPixel(p2, i, j);
+
+			// Pick the parameter. With RPMD 0/1 and RPMD 2 the msb of A's
+			// coefficient decides; with RPMD 3, the rotation parameter window.
+			bool useB = (mode == 2)
+				? (this->_testBothWindows(winRP, i, j) == 0)
+				: (p.msb != 0);
+
+			LayerConfig::RotationParams* cur;
+			const RotationPre* curPre;
+			const RotationLine* curLin;
+			const std::vector<uint32_t>* tbl;
+			if(useB)
+			{
+				// Without parameter B (RPMD 0/1) the msb marks the pixel transparent.
+				if(!hasP2 || (p2.coefenab && p2.msb)) continue;
+				cur = &p2; curPre = &pre2; curLin = &lin2; tbl = layer.planetbl2.empty() ? &layer.planetbl : &layer.planetbl2;
+			}
+			else
+			{
+				if(p.msb) continue;
+				cur = &p; curPre = &pre; curLin = &lin; tbl = &layer.planetbl;
+			}
+
+			int x = static_cast<int>(std::floor(cur->kx * (curLin->Xsp + curPre->dX * i) + cur->Xp));
+			int y = static_cast<int>(std::floor(cur->ky * (curLin->Ysp + curPre->dY * i) + cur->Yp));
+
+			// screen-over: 0/1 = repeat (mask), 2/3 = transparent outside.
+			// //? screen-over 1 (fill with the OVPNRA/OVPNRB pattern) is
+			// //  treated as 0, same as in Yabause.
+			if(cur->screenover == 0 || cur->screenover == 1)
+			{
+				x &= layer.xmask; y &= layer.ymask;
+			}
+			else if(cur->screenover == 2)
+			{
+				if(x < 0 || x > layer.xmask || y < 0 || y > layer.ymask) continue;
+			}
+			else
+			{
+				if(x < 0 || x > 512 || y < 0 || y > 512) continue;
+			}
+
+			std::array<int, 3> color;
+			if(layer.bitmap)
+			{
+				color = this->_fetchPixelCell(layer, layer.charBase, x, y, layer.paladdr, layer.cellw);
+			}
+			else
+			{
+				TileInfo info = this->_pixelTile(layer, x, y, *tbl);
+				color = this->_fetchPixelCell(layer, info.charaddr, info.flipX ? 7 - (x & 7) : (x & 7), info.flipY ? 7 - (y & 7) : (y & 7), info.paladdr, 8);
+			}
+			if(color == std::array<int, 3>{-1, -1, -1}) continue;
+
+			bool makeCC = ccFixedValid ? ccFixed : (this->_testBothWindows(winCC, i, j) != 0);
+			this->_putPixelLayer(i, j, color, layer, ccMode, makeCC);
+		}
+	}
+}
+
+// CalculateRotationValues: precomputes Xp/Yp and the dX/dY increments of a
+// rotation parameter. Xp/Yp are stored in the parameter itself because the
+// coefficient in mode 3 rewrites them per pixel.
+Vdp2::RotationPre Vdp2::_preRotation(LayerConfig::RotationParams& p)
+{
+	p.Xp = p.A * (p.Px - p.Cx) + p.B * (p.Py - p.Cy) + p.C * (p.Pz - p.Cz) + p.Cx + p.Mx;
+	p.Yp = p.D * (p.Px - p.Cx) + p.E * (p.Py - p.Cy) + p.F * (p.Pz - p.Cz) + p.Cy + p.My;
+	return {
+		p.A * p.deltaX + p.B * p.deltaY,
+		p.D * p.deltaX + p.E * p.deltaY
+	};
+}
+
+// Per-line term (GenerateRotatedVar + the fixed part of X/YPos).
+Vdp2::RotationLine Vdp2::_lineRotation(const LayerConfig::RotationParams& p, int j)
+{
+	const double xmul = (p.Xst + p.deltaXst * j) - p.Px;
+	const double ymul = (p.Yst + p.deltaYst * j) - p.Py;
+	return {
+		p.A * xmul + p.B * ymul + p.C * (p.Zst - p.Pz),
+		p.D * xmul + p.E * ymul + p.F * (p.Zst - p.Pz)
+	};
+}
+
+// Reads the coefficient for pixel (i,j) and applies it to the parameter.
+// Without a coefficient table it does nothing (kx/ky stay as the rotation table
+// left them) and the msb is cleared.
+void Vdp2::_coefOfPixel(LayerConfig::RotationParams& p, int i, int j)
+{
+	if(!p.coefenab) { p.msb = 0; return; }
+	// Yabause accumulates the integer and fractional parts separately; in floating
+	// point that is equivalent to truncating the total advance per line and per column.
+	const int idx = static_cast<int>(std::floor(p.deltaKAst * j + p.deltaKAx * i));
+	this->_readCoef(p, idx);
+}
+
+// Reads a coefficient from the rotation table (Vdp2ReadCoefficient) and applies it
+// according to coefmode. Leaves the msb in rot.msb (1 = pixel outside the plane), which
+// is what the compositing of rotated layers further up consumes.
+// There was also a this._msbCoef with the same value "for compatibility" that NOBODY read
+// (orphans.mjs flagged it, 27-07-2026): it duplicated the state and could only drift apart.
+void Vdp2::_readCoef(LayerConfig::RotationParams& rot, int idx)
+{
+	int32_t addr = rot.coeftbladdr + idx * rot.coefdatasize;
+	int msb;
+	double val;   // the coefficient, a fraction (v / 4 ... v / 65536)
+
+	if(rot.coefmode == 3)
+	{
+		// Mode 3: the coefficient offsets Xp instead of scaling kx/ky.
+		if(rot.coefdatasize == 2)
+		{
+			addr &= 0x7FFFE;
+			const int i = this->_vw(addr);
+			msb = (i >> 15) & 0x1;
+			int v = i & 0x7FFF; if(v & 0x4000) v -= 0x8000;
+			val = v / 4.0;
+		}
+		else
+		{
+			addr &= 0x7FFFC;
+			const int i = static_cast<int32_t>(this->_vl(addr));
+			msb = (static_cast<uint32_t>(i) >> 31) & 0x1;
+			int v = i & 0x007FFFFF; if(v & 0x00800000) v -= 0x01000000;
+			val = v / 256.0;
+		}
+		rot.msb = msb;
+		rot.Xp = val;
+		return;
+	}
+
+	if(rot.coefdatasize == 2)
+	{
+		addr &= 0x7FFFE;
+		const int i = this->_vw(addr);
+		msb = (i >> 15) & 0x1;
+		int v = i & 0x7FFF; if(v & 0x4000) v -= 0x8000;
+		val = v / 1024.0;
+	}
+	else
+	{
+		addr &= 0x7FFFC;
+		const int i = static_cast<int32_t>(this->_vl(addr));
+		msb = (static_cast<uint32_t>(i) >> 31) & 0x1;
+		int v = i & 0x00FFFFFF; if(v & 0x00800000) v -= 0x01000000;
+		val = v / 65536.0;
+	}
+
+	rot.msb = msb;
+	switch(rot.coefmode)
+	{
+		case 0: rot.kx = rot.ky = val; break;   // coefficient for kx and ky
+		case 1: rot.kx = val; break;            // coefficient for kx only
+		case 2: rot.ky = val; break;            // coefficient for ky only
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Looks up the pixel of a tile layer at coordinate (x,y) of the background
+// (already masked to the screen size). Implements Vdp2MapCalcXY +
+// Vdp2PatternAddr + Vdp2FetchPixel. 'planetbl' lets the caller pass parameter
+// B's table for rotated backgrounds with RPMD 2/3.
+// Returns [r,g,b] or null (transparent).
+// ---------------------------------------------------------------------------
+Vdp2::TileInfo Vdp2::_pixelTile(const LayerConfig& layer, int x, int y, const std::vector<uint32_t>& planetbl)
+{
+	const std::vector<uint32_t>& tbl = planetbl.empty() ? layer.planetbl : planetbl;
+
+	// --- Vdp2MapCalcXY: locate plane, page and cell ---
+	const int cellwh = 2 + layer.patternwh;                      // 3 (8x8) or 4 (16x16)
+	const int pagesize_bits = layer.pagewh_bits * 2;
+	const int planenum = ((y >> layer.planepixelheight_bits) * layer.mapwh) +
+	                 (x >> layer.planepixelwidth_bits);
+	const int lx = x & layer.planepixelwidth_mask;
+	const int ly = y & layer.planepixelheight_mask;
+
+	int32_t addr = tbl[planenum] | 0;
+	addr += ((((ly >> 9) << pagesize_bits) << layer.planew_bits) +
+	         ((lx >> 9) << pagesize_bits) +
+	         (((ly & 511) >> cellwh) << layer.pagewh_bits) +
+	         ((lx & 511) >> cellwh)) << (layer.patterndatasize_bits + 1);
+
+	// --- Vdp2PatternAddr: decode the pattern-name ---
+	int32_t charaddr, paladdr, flip;
+	if(layer.patterndatasize == 2)
+	{
+		const int t1 = this->_vw(addr);
+		const int t2 = this->_vw(addr + 2);
+		charaddr = t2 & 0x7FFF;
+		flip = (t1 >> 14) & 0x3;
+		paladdr = (layer.colornumber == 0) ? ((t1 & 0x7F) << 4) : ((t1 & 0x70) << 4);
+	}
+	else
+	{
+		const int t = this->_vw(addr);
+		const int sup = layer.supplementdata;
+		if(layer.colornumber == 0)
+			paladdr = ((t & 0xF000) >> 8) | ((sup & 0xE0) << 3);
+		else
+			paladdr = (t & 0x7000) >> 4;
+
+		if(layer.auxmode == 0)
+		{
+			flip = (t & 0xC00) >> 10;
+			if(layer.patternwh == 1)
+				charaddr = (t & 0x3FF) | ((sup & 0x1F) << 10);
+			else
+				charaddr = ((t & 0x3FF) << 2) | (sup & 0x3) | ((sup & 0x1C) << 10);
+		}
+		else
+		{
+			flip = 0;
+			if(layer.patternwh == 1)
+				charaddr = (t & 0xFFF) | ((sup & 0x1C) << 10);
+			else
+				charaddr = ((t & 0xFFF) << 2) | (sup & 0x3) | ((sup & 0x10) << 10);
+		}
+	}
+
+	if(!layer.vramBig) charaddr &= 0x3FFF;
+	charaddr *= 0x20;
+
+	// --- pixel within the cell (with flip) ---
+	int px, py;
+	if(layer.patternwh == 1)
+	{
+		px = lx & 7; py = ly & 7;
+		if(flip & 1) px = 7 - px;
+		if(flip & 2) py = 7 - py;
+	}
+	else
+	{
+		// 16x16 cell = 4 consecutive 8x8 sub-cells; the flip moves between them.
+		px = lx; py = ly & 15;
+		if(flip)
+		{
+			if(flip & 2)
+			{
+				if(!(py & 8)) py = 8 - 1 - py + 16;
+				else py = 16 - 1 - py;
+			}
+			else if(py & 8) py += 8;
+
+			if(flip & 1)
+			{
+				if(!(px & 8)) py += 8;
+				px &= 7; px = 7 - px;
+			}
+			else if(px & 8) { py += 8; px &= 7; }
+			else px &= 7;
+		}
+		else
+		{
+			if(py & 8) py += 8;
+			if(px & 8) py += 8;
+			px &= 7;
+		}
+	}
+
+	TileInfo info;
+	info.charaddr = static_cast<uint32_t>(charaddr);
+	info.paladdr = static_cast<uint32_t>(paladdr);
+	info.flipX = (flip & 1) ? 1 : 0;
+	info.flipY = (flip & 2) ? 1 : 0;
+	return info;
+}
+// ==== chunk vdp2_07 ====
+std::array<int, 3> Vdp2::_fetchPixelCell(const LayerConfig& layer, uint32_t charaddr, int x, int y, uint32_t paladdr, int cellw)
+{
+	const std::vector<uint8_t>& vram = this->bus->vdp2Vram;
+	switch(layer.colornumber)
+	{
+		case 0:                                             // 16 colors (4 bpp)
+		{
+			uint8_t dot = vram[(charaddr + (((y * cellw) + x) >> 1)) & 0x7FFFF];
+			if(!(x & 1)) dot >>= 4;
+			dot &= 0xF;
+			if(dot == 0 && layer.transparency) return { -1, -1, -1 };
+			return this->colorFromCram(layer.offsetCram + (paladdr | dot), layer.colorMode);
+		}
+		case 1:                                             // 256 colors (8 bpp)
+		{
+			const uint8_t dot = vram[(charaddr + (y * cellw) + x) & 0x7FFFF];
+			if(dot == 0 && layer.transparency) return { -1, -1, -1 };
+			return this->colorFromCram(layer.offsetCram + (paladdr | dot), layer.colorMode);
+		}
+		case 2:                                             // 2048 colors (16 bpp palette)
+		{
+			const uint16_t dot = this->_vw(charaddr + ((y * cellw) + x) * 2);
+			if(dot == 0 && layer.transparency) return { -1, -1, -1 };
+			return this->colorFromCram(layer.offsetCram + dot, layer.colorMode);
+		}
+		case 3:                                             // RGB555 (16 bpp direct)
+		{
+			const uint16_t dot = this->_vw(charaddr + ((y * cellw) + x) * 2);
+			if(!(dot & 0x8000) && layer.transparency) return { -1, -1, -1 };
+			return this->_rgb555(dot);
+		}
+		case 4:                                             // RGB888 (32 bpp direct)
+		{
+			const uint32_t dot = this->_vl(charaddr + ((y * cellw) + x) * 4);
+			if(!(dot & 0x80000000) && layer.transparency) return { -1, -1, -1 };
+			// 0x00BBGGRR: red in the low bits, as in RGB555. Read the other way round,
+			// the Sonic FMV showed Sonic red with a blue face.
+			return { dot & 0xFF, (dot >> 8) & 0xFF, (dot >> 16) & 0xFF };
+		}
+		default:
+			return { -1, -1, -1 };
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Test scene: builds synthetic VRAM/CRAM with several layers (NBG0 256c,
+// NBG1 16c and an RBG0 rotated 30°) to verify tiles, palette, scroll,
+// priority and rotation without depending on a ROM. Returns the ready cfg.
+// ---------------------------------------------------------------------------
+Vdp2::Vdp2Config Vdp2::sceneOfTest()
+{
+	std::vector<uint8_t>& vram = this->bus->vdp2Vram;
+	std::vector<uint8_t>& cram = this->bus->cram;
+	std::fill(vram.begin(), vram.end(), 0);
+
+	// Palette (CRAM RGB555). Bank 0 (indices 0-15) for NBG1's 16 colors and as
+	// the first indices of NBG0; RBG0 uses the same bank.
+	auto putColor = [&](int i, int r, int g, int b) {
+		const uint16_t w = ((b >> 3) << 10) | ((g >> 3) << 5) | (r >> 3);
+		cram[i * 2] = (w >> 8) & 0xFF; cram[i * 2 + 1] = w & 0xFF;
+	};
+	putColor(0, 0, 0, 0);
+	putColor(1, 92, 140, 255);    // accent blue
+	putColor(2, 87, 194, 107);    // green
+	putColor(3, 226, 179, 64);    // yellow
+	putColor(4, 224, 85, 97);     // red
+	putColor(5, 230, 232, 236);   // white
+
+	// --- NBG0: 256-color tiles (8x8), 2-word pattern-name ---
+	const uint32_t nbg0Char = 0x00000;       // character data
+	const uint32_t nbg0Name = 0x40000;       // pattern-name table
+	// Cell A: fill color 1. Cell B: border color 3, center color 2.
+	// Each 256c cell takes 64 bytes (2 units of 0x20 -> even charNo).
+	for(int p = 0; p < 64; p++) vram[nbg0Char + 0x40 + p] = 1;            // charNo 2 -> cell A
+	for(int ty = 0; ty < 8; ty++) for(int tx = 0; tx < 8; tx++)
+	{
+		const bool border = (tx == 0 || ty == 0 || tx == 7 || ty == 7);
+		vram[nbg0Char + 0x80 + ty * 8 + tx] = border ? 3 : 2;             // charNo 4 -> cell B
+	}
+	// Pattern-name (2 BE words): word0 = palette/flip, word1 = charNo.
+	auto write2w = [&](uint32_t base, int cellX, int cellY, int charNo, int palette) {
+		const uint32_t a = base + (cellY * 64 + cellX) * 4;
+		const uint16_t w0 = (palette & 0x70) << 4;               // 256c: (t1&0x70)<<4
+		vram[a] = (w0 >> 8) & 0xFF; vram[a + 1] = w0 & 0xFF;
+		vram[a + 2] = (charNo >> 8) & 0xFF; vram[a + 3] = charNo & 0xFF;
+	};
+	for(int cy = 0; cy < 64; cy++) for(int cx = 0; cx < 64; cx++)
+		write2w(nbg0Name, cx, cy, ((cx + cy) & 1) ? 2 : 4, 0);        // A/B checkerboard
+
+	LayerConfig layerN0;
+	layerN0.type = "nbg"; layerN0.order = 3; layerN0.priority = 5; layerN0.bitmap = false;
+	layerN0.colornumber = 1; layerN0.offsetCram = 0; layerN0.transparency = true;
+	layerN0.colorMode = 0; layerN0.vramBig = false; layerN0.mapwh = 2;
+	layerN0.patterndatasize = 2; layerN0.patterndatasize_bits = 1;
+	layerN0.patternwh = 1; layerN0.patternwh_bits = 0; layerN0.pagewh_bits = 6;
+	layerN0.supplementdata = 0; layerN0.auxmode = 0;
+	layerN0.planew = 1; layerN0.planeh = 1; layerN0.planew_bits = 0; layerN0.planeh_bits = 0;
+	layerN0.scrollX = 0; layerN0.scrollY = 0;
+	this->_prepareLayerTile(layerN0);
+	// 4 planes pointing to the same page (nbg0Name). With datasize=2,wh=1 the
+	// plane step is 0x4000; nbg0Name/0x4000 = 0x10.
+	layerN0.planetbl = this->_planesTable(layerN0, 0, { 0x1010, 0x1010 });
+
+	// --- NBG1: 16-color tiles, 1 word, diagonal stripe ---
+	const uint32_t nbg1Char = 0x10000;
+	const uint32_t nbg1Name = 0x50000;
+	// 16c cell (32 bytes): diagonal gradient using colors 1..5.
+	for(int ty = 0; ty < 8; ty++) for(int tx = 0; tx < 8; tx++)
+	{
+		const int c = 1 + ((tx + ty) % 5);
+		const uint32_t o = nbg1Char + 0x20 + (ty * 8 + tx >> 1);     // charNo 1 -> +0x20
+		if((tx & 1) == 0) vram[o] = (vram[o] & 0x0F) | (c << 4);
+		else vram[o] = (vram[o] & 0xF0) | c;
+	}
+	// 1-word pattern-name: low charNo, palette in supplement. We use charNo=1.
+	for(int cy = 0; cy < 64; cy++) for(int cx = 0; cx < 64; cx++)
+	{
+		const uint32_t a = nbg1Name + (cy * 64 + cx) * 2;
+		const uint16_t w = 0x0001;                                    // charNo 1, no flip
+		vram[a] = (w >> 8) & 0xFF; vram[a + 1] = w & 0xFF;
+	}
+	LayerConfig layerN1;
+	layerN1.type = "nbg"; layerN1.order = 2; layerN1.priority = 3; layerN1.bitmap = false;
+	layerN1.colornumber = 0; layerN1.offsetCram = 0; layerN1.transparency = true;
+	layerN1.colorMode = 0; layerN1.vramBig = false; layerN1.mapwh = 2;
+	layerN1.patterndatasize = 1; layerN1.patterndatasize_bits = 0;
+	layerN1.patternwh = 1; layerN1.patternwh_bits = 0; layerN1.pagewh_bits = 6;
+	layerN1.supplementdata = (nbg1Char >> 15) & 0x1F;            // char base (bits 10-14) via supplement
+	layerN1.auxmode = 0;
+	layerN1.planew = 1; layerN1.planeh = 1; layerN1.planew_bits = 0; layerN1.planeh_bits = 0;
+	layerN1.scrollX = 0; layerN1.scrollY = 0;
+	this->_prepareLayerTile(layerN1);
+	// datasize=1,wh=1 -> plane step 0x2000; nbg1Name/0x2000 = 0x28.
+	layerN1.planetbl = this->_planesTable(layerN1, 0, { 0x2828, 0x2828 });
+
+	// --- RBG0: tile plane rotated 30° (affine matrix, no coefficients) ---
+	const uint32_t rbg0Char = 0x20000;
+	const uint32_t rbg0Name = 0x60000;
+	// 16c cell, checkered in colors 4/5.
+	for(int ty = 0; ty < 8; ty++) for(int tx = 0; tx < 8; tx++)
+	{
+		const int c = ((tx ^ ty) & 1) ? 4 : 5;
+		const uint32_t o = rbg0Char + 0x20 + (ty * 8 + tx >> 1);
+		if((tx & 1) == 0) vram[o] = (vram[o] & 0x0F) | (c << 4);
+		else vram[o] = (vram[o] & 0xF0) | c;
+	}
+	for(int cy = 0; cy < 128; cy++) for(int cx = 0; cx < 128; cx++)
+	{
+		const uint32_t a = rbg0Name + (cy * 64 + cx) * 2;            // mapwh=4 but we write page 0
+		const uint16_t w = 0x0001;
+		vram[a] = (w >> 8) & 0xFF; vram[a + 1] = w & 0xFF;
+	}
+	const double ang = 3.14159265358979323846 / 6;                   // 30°
+	LayerConfig layerR0;
+	layerR0.type = "rbg"; layerR0.order = 4; layerR0.priority = 2; layerR0.bitmap = false; layerR0.rotMode = 0;
+	layerR0.colornumber = 0; layerR0.offsetCram = 0; layerR0.transparency = true;
+	layerR0.colorMode = 0; layerR0.vramBig = false; layerR0.mapwh = 4;
+	layerR0.patterndatasize = 1; layerR0.patterndatasize_bits = 0;
+	layerR0.patternwh = 1; layerR0.patternwh_bits = 0; layerR0.pagewh_bits = 6;
+	layerR0.supplementdata = (rbg0Char >> 15) & 0x1F; layerR0.auxmode = 0;
+	layerR0.planew = 1; layerR0.planeh = 1; layerR0.planew_bits = 0; layerR0.planeh_bits = 0;
+	layerR0.rot.A = cos(ang); layerR0.rot.B = -sin(ang); layerR0.rot.C = 0;
+	layerR0.rot.D = sin(ang); layerR0.rot.E = cos(ang); layerR0.rot.F = 0;
+	layerR0.rot.Xst = 0; layerR0.rot.Yst = 0; layerR0.rot.Zst = 0;
+	layerR0.rot.deltaXst = 0; layerR0.rot.deltaYst = 1; layerR0.rot.deltaX = 1; layerR0.rot.deltaY = 0;
+	layerR0.rot.Px = this->width / 2; layerR0.rot.Py = this->height / 2; layerR0.rot.Pz = 0;
+	layerR0.rot.Cx = this->width / 2; layerR0.rot.Cy = this->height / 2; layerR0.rot.Cz = 0;
+	layerR0.rot.Mx = 0; layerR0.rot.My = 0; layerR0.rot.kx = 1; layerR0.rot.ky = 1;
+	layerR0.rot.coefenab = false; layerR0.rot.screenover = 0; layerR0.rot.msb = false;
+	this->_prepareLayerTile(layerR0);
+	// datasize=1,wh=1 -> step 0x2000; rbg0Name/0x2000 = 0x30. 16 planes -> page 0.
+	layerR0.planetbl = this->_planesTable(layerR0, 0, { 0x3030, 0x3030, 0x3030, 0x3030, 0x3030, 0x3030, 0x3030, 0x3030 });
+
+	Vdp2Config cfg;
+	cfg.bs.color = { 22, 24, 29 };
+	cfg.bs.lines.clear();
+	cfg.ccMode = 0;
+	cfg.layers = { layerN0, layerN1, layerR0 };
+	return cfg;
+}
+
+}

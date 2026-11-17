@@ -1,0 +1,511 @@
+/**
+ *    Name:         system_bus.h
+ *    Description:  Sega Saturn System Bus (memory map, MMIO, SCU, SMPC, CD Block, SCSP, VDP); a line-for-line port of htmlsaturn's bus.js.
+ *    Version:      0.1.0
+ *    Created:      16-11-2026
+ *    Modified:     16-11-2026
+ *    Author:       Sebastian Toyos
+ */
+
+#pragma once
+
+#include <cstdint>
+#include <optional>
+#include <array>
+#include <vector>
+#include <string>
+#include <functional>
+#include <memory>
+#include <map>
+
+#include "bus.h"
+
+namespace saturn {
+
+// Forward declarations
+class Sh2;
+class Scheduler;
+class ScuDspEngine;
+class Vdp1;
+class Vdp2;
+class ScspEngine;
+class CdReader;
+class Cartridge;
+class M68k;
+class M68kCore;
+
+class SystemBus : public Bus {
+public:
+    // --- Constants ---
+    static constexpr uint8_t SMPC_AREA_JAPAN     = 0x01;   // Japan                    -> NTSC
+    static constexpr uint8_t SMPC_AREA_ASIA_NTSC = 0x02;   // Asia NTSC                -> NTSC
+    static constexpr uint8_t SMPC_AREA_NA        = 0x04;   // North America            -> NTSC
+    static constexpr uint8_t SMPC_AREA_CSA_NTSC  = 0x05;   // Central/S. America NTSC  -> NTSC
+    static constexpr uint8_t SMPC_AREA_KOREA     = 0x06;   // Korea                    -> NTSC
+    static constexpr uint8_t SMPC_AREA_ASIA_PAL  = 0x0A;   // Asia PAL                 -> PAL
+    static constexpr uint8_t SMPC_AREA_EU_PAL    = 0x0C;   // Europe                   -> PAL
+    static constexpr uint8_t SMPC_AREA_CSA_PAL   = 0x0D;   // Central/S. America PAL   -> PAL
+    static constexpr uint8_t SMPC_AREA_MASK_PAL  = 0x08;   // bit 3 set = PAL region
+    // SMPC_RE_BIOS_PAL is a regex in JS, handled in .cpp or via string matching.
+    static constexpr int SMPC_LATENCY_CMD = 2000;
+    static constexpr double SMPC_US = 26.8741;
+    
+    static constexpr uint8_t CD_ST_BUSY = 0x00; // busy (seeking, spinning up the motor...)
+    static constexpr uint8_t CD_ST_PAUSE = 0x01; // paused on a sector
+    static constexpr uint8_t CD_ST_STANDBY = 0x02; // motor stopped
+    static constexpr uint8_t CD_ST_PLAY = 0x03; // playing/reading
+    static constexpr uint8_t CD_ST_SEEK = 0x04; // seeking
+    static constexpr uint8_t CD_ST_SCAN = 0x05; // scan (fast forward/rewind)
+    static constexpr uint8_t CD_ST_OPEN = 0x06; // tray open
+    static constexpr uint8_t CD_ST_NODISC = 0x07; // no disc
+    static constexpr uint8_t CD_ST_RETRY = 0x08; // retrying a read
+    static constexpr uint8_t CD_ST_ERROR = 0x09; // read error
+    static constexpr uint8_t CD_ST_FATAL = 0x0A; // fatal error
+    static constexpr uint8_t CD_ST_PERIODIC = 0x20; // periodic report (not a response to a command)
+    static constexpr uint8_t CD_ST_DTREQ = 0x40; // there is a data transfer pending
+    static constexpr uint8_t CD_ST_WAIT = 0x80; // the block is busy, retry the command
+    static constexpr uint8_t CD_ST_REJECTED = 0xFF; // command rejected (invalid parameters)
+    
+    static constexpr uint16_t CD_HIRQ_CMOK = 0x0001;
+    static constexpr uint16_t CD_HIRQ_DCHG = 0x0020; // disc change
+    static constexpr uint16_t CD_HIRQ_ESEL = 0x0040; // a selector (filters) operation finished
+    static constexpr uint16_t CD_HIRQ_EHST = 0x0080; // a transfer to the host finished
+    static constexpr uint16_t CD_HIRQ_MPED = 0x0800; // an MPEG operation finished
+    static constexpr uint16_t CD_HIRQ_ECPY = 0x0100; // a sector copy/move finished
+    static constexpr uint16_t CD_HIRQ_EFLS = 0x0200; // a filesystem operation finished
+    static constexpr uint16_t CD_HIRQ_DRDY = 0x0002; // data ready to transfer
+    
+    static constexpr uint32_t CD_BUFFERS = 0xC8;
+    static constexpr uint32_t CD_PARTITIONS = 0x18;
+    static constexpr uint32_t CD_SECTOR_SIZE = 2352;
+    static constexpr uint32_t CD_SECTORS_PER_SEC = 150;
+    
+    static constexpr double FRAC_ACTIVE_LINE = 0.80;
+    static constexpr uint32_t POINTS_PER_LINE = 0x1AB;
+    
+    static constexpr double CD_CMD_LATENCY = 0.05;
+    
+    static constexpr uint32_t CD_FI_SIZE = 12;
+    // From bus.js, missing until now:
+    static constexpr uint32_t CD_HIRQ_CSCT = 0x0004; // a complete sector was read
+    static constexpr uint32_t CD_HIRQ_BFUL = 0x0008; // buffers full
+    static constexpr uint32_t CD_HIRQ_PENDING = 0x0010; // playback finished
+    static constexpr uint32_t CD_HIRQ_SCDQ = 0x0400; // the Q subchannel was updated
+    static constexpr uint32_t CD_FI_WORDS = 6;
+    static constexpr uint32_t CD_FI_BUFVIRT = 0xF0; // "virtual buffer" code of the table in the DTR
+    static constexpr uint8_t CD_FATTR_DIR = 0x02;
+    static constexpr uint8_t CD_FMODE_FILE = 0x01;
+    static constexpr uint8_t CD_FMODE_FADR = 0x40; // filter by FAD range
+    
+    // Tables (defined in .cpp)
+    static const uint32_t BUS_HRESO_WIDTH[8];
+    static const int32_t BUS_VRESO_HEIGHT[4]; // -1 for Not Allowed
+    
+    // --- Nested Structs for CD State ---
+    struct CdPos {
+        uint8_t status;
+        uint32_t fad;
+        uint32_t relFad;
+        uint8_t tno;
+        uint8_t idx;
+        uint8_t ctrlAdr;
+        bool isCdrom;
+        uint8_t repcount;
+    };
+
+    struct CdFilter {
+        uint8_t mode;
+        uint32_t fad;
+        uint32_t range;
+        uint32_t file;
+        uint8_t channel;
+        uint8_t submode;
+        uint8_t submodeMask;
+        uint8_t cinfo;
+        uint8_t cinfoMask;
+        int32_t connTrue;
+        int32_t connFalse;
+    };
+
+    struct CdTrack {
+        bool valid;
+        uint32_t lba;
+        uint8_t control;
+        uint8_t adr;
+    };
+
+    struct CdToc {
+        std::vector<CdTrack> tracks;
+        uint8_t last;
+        uint8_t first;
+        uint8_t discType;
+    };
+
+    struct CdDt {
+        bool active;
+        bool writing;
+        std::vector<int32_t> list;
+        int32_t currentIdx;
+        uint32_t total;
+        bool freeAtEnd;
+        int32_t fnum;
+        uint32_t offWord;
+        uint32_t remaining;
+    };
+
+    struct CdFls {
+        bool active;
+        bool doAuth;
+        bool abort;
+        int32_t pnum;
+        std::array<uint8_t, 2048> pbuf;
+        uint32_t pbufOffs;
+        uint32_t totalCount;
+        uint32_t totalMax;
+        std::array<uint8_t, 256> record;
+        uint32_t recordCount;
+        uint32_t fioffs;
+        uint32_t fiaoffs;
+        // The JS keeps a generator here (gen = this._cdFlsCoroutine()) and resumes it once per
+        // tick; the C++ resumes _cdFlsCoroutine from genStep. 0 = not started (the JS gen: null).
+        int32_t genStep = 0;
+        uint32_t readI = 0; // bytes a suspended _cdFlsRead had read
+        bool gen = false;
+    };
+
+    struct CdState {
+        int32_t repetitionsDone = 0; // CD-DA repeats played (cd.repetitionsDone)
+        std::vector<uint8_t> data; // CD_BUFFERS * CD_SECTOR_SIZE
+        std::vector<int32_t> free;
+        std::vector<std::vector<int32_t>> part; // CD_PARTITIONS
+        std::vector<CdFilter> filters; // CD_PARTITIONS
+        int32_t driveConn;
+        int32_t lastDest;
+        CdPos pos;
+        std::string phase;
+        uint32_t currentSector;
+        double accum;
+        uint32_t playStart;
+        uint32_t playEnd;
+        uint8_t playRepeat;
+        uint16_t playEndIrq;
+        int32_t seekRemaining;
+        uint32_t sectorsAfterSeek;
+        uint32_t playCmdStart;
+        uint32_t playCmdEnd;
+        uint8_t playCmdRep;
+        int8_t scanMode;
+        int32_t scanCount;
+        std::array<uint8_t, 2352> scanBuf;
+        struct {
+            uint32_t fad;
+            int32_t pnum;
+            uint32_t spos;
+        } fadSearch;
+        uint8_t authType;
+        CdDt dt;
+        uint8_t getSecLen;
+        uint8_t putSecLen;
+        uint32_t computedSize;
+        bool resultsRead;
+        CdToc toc;
+        std::array<uint8_t, 408> tocBuf;
+        std::array<uint8_t, 5 * 2> subQ;      // Q subchannel (5 words)
+        std::array<uint8_t, 12 * 2> subRW;    // R-W subchannel (12 words)
+        std::array<uint8_t, 256 * CD_FI_SIZE> fileInfo;
+        bool fileInfoValid;
+        uint32_t fileInfoCount;
+        uint32_t fileInfoOffs;
+        bool fileInfoMore;
+        std::array<uint8_t, CD_FI_SIZE> rootDir;   // file info of the root directory
+        bool rootDirValid;
+        CdFls fls;
+    };
+
+    struct ScspState {
+        uint32_t sample;
+        std::array<int32_t, 3> tCount;
+        std::array<int32_t, 3> tReload;
+        bool dmaInProgress;
+        int64_t dmaRemaining;   // samples left; -= samples can pass 0 (a JS number)
+        double dmaFrac;
+    };
+
+    struct ScuDmaState {
+        bool built;
+    };
+
+    // --- Memory Regions ---
+    std::array<uint8_t, 0x80000> bootRom;   // 512 KB - BIOS
+    std::array<uint8_t, 0x100000> wramLow;  // 1 MB - Work RAM Low
+    std::array<uint8_t, 0x100000> wramHigh; // 1 MB - Work RAM High
+    std::array<uint8_t, 0x10000> backupRam; // 64 KB - Backup RAM
+    bool backupDirty = false;
+    int32_t cdBootRest = 0;
+    std::array<uint8_t, 0x80000> soundRam;  // 512 KB - Sound RAM
+    
+    // VDP1/VDP2 buffers (SharedArrayBuffer logic handled in .cpp, type is uint8_t)
+    std::vector<uint8_t> vdp1Vram;
+    std::vector<uint8_t> vdp1Fb;
+    std::vector<uint8_t> vdp2Vram;
+    std::vector<uint8_t> cram;
+    
+    // MMIO Registers
+    std::vector<uint8_t> vdp2Regs;
+    std::vector<uint8_t> vdp2SpriteWin;   // the sprite window mask; the JS never publishes it (empty = absent)
+    bool cramMirror = true;
+    std::vector<uint8_t> vdp1Regs;
+    
+    bool vdp1ChangeManual = false;
+    bool vdp1EraseManual = false;
+    bool vdp1PlotRequest = false;
+    bool _doorbellInBurst = false;
+    
+    std::array<uint8_t, 0x100> scuRegs;
+    std::array<uint8_t, 0x80> smpc;
+    std::array<uint8_t, 0x40> cdRegs;
+    
+    uint16_t cdHirq = 0;
+    bool cdSignaturePresent = false;
+    
+    CdReader* cdReader = nullptr;
+    std::unique_ptr<CdState> cd;
+    
+    Sh2* cpuMaster = nullptr;
+    Sh2* cpuSlave = nullptr;
+    
+    struct ScuDspEngine* scuDsp = nullptr;
+    
+    // SCU Interrupts
+    struct ScuDspInt {
+        int bit;
+        uint8_t level;
+        uint8_t vec;
+    };
+    std::vector<ScuDspInt> scuInts;
+    
+    std::array<bool, 3> scuDmaBuilt = {false, false, false};
+    uint32_t scuTimer0 = 0;
+    uint32_t scuTimer1Count = 0;
+    bool scuTimer1Stopped = true;
+    uint32_t scuPending = 0;
+    uint16_t cdHirqMask = 0x0000;
+    double cdCmdPending = -1;   // sectors still to wait; CD_CMD_LATENCY is 0.05
+    std::array<uint32_t, 4> cdCmdCr = {0, 0, 0, 0};
+    
+    // Input State
+    uint8_t pad1a = 0xFF;
+    uint8_t pad1b = 0xFF;
+    std::string peripheral1 = "pad";
+    
+    // Analog/Wheel/Mouse/Gun
+    uint8_t an1x = 0x80;
+    uint8_t an1y = 0x80;
+    uint8_t an1r = 0x00;
+    uint8_t an1l = 0x00;
+    uint8_t wheel1 = 0x80;
+    uint8_t mouse1btn = 0x00;
+    int32_t mouse1dx = 0;
+    int32_t mouse1dy = 0;
+    uint16_t gun1x = 0;
+    uint16_t gun1y = 0;
+    bool gun1trigger = false;
+    bool gun1start = false;
+    
+    // SMPC State
+    bool intbackPeriphPending = false;
+    struct SmpcPending {
+        double remaining;   // SH-2 cycles; the table has fractions (30 * 26.8741)
+        bool irq;
+    };
+    std::optional<SmpcPending> smpcPending;   // the JS {remaining, irq} or null
+    int32_t intbackBit7 = -1;
+    bool smpcSlaveOn = false;
+    uint8_t smpcDotsel = 0;
+    bool smpcResetHab = true;
+    bool smpcSoundOn = false;
+    bool smpcCdOn = false;
+    std::array<uint8_t, 4> smpcSmem = {0, 0, 0, 0};
+    uint8_t areaCode = SMPC_AREA_NA;   // the constructor sets it; _detectAreaBios replaces it
+    int64_t rtcMs = 0;
+    double rtcRemainderMs = 0.0;
+    
+    // SCSP State
+    std::array<uint8_t, 0x1000> scspRam;
+    ScspState scsp;
+    bool reset68k = false;
+    ScspEngine* scspEngine = nullptr;
+    
+    // Cartridge
+    Cartridge* cart = nullptr;
+    
+    // Video State
+    uint16_t tvstat = 0x0002;
+    uint32_t cyclesPerLine = 1708;
+    uint32_t cyclesHblank = 0;
+    uint32_t linesPerFrame = 262;
+    int32_t hblankLastLine = -1;
+    Scheduler* plan = nullptr;
+    uint16_t hcntLatch = 0;
+    uint16_t vcntLatch = 0;
+    
+    // MMIO Unknown Tracking
+    std::map<std::string, int32_t> _mmioUnknown; // "type:0xADDRESS" -> accesses, as the JS Map
+    uint32_t _descAddr = 0;
+    std::string _descType;
+    int32_t _descN = 0;
+    bool logging = false;
+    
+    // Page Table
+    std::vector<Page> pages;
+
+    // --- Methods ---
+    SystemBus();
+    ~SystemBus();
+    
+    void loadBios(const uint8_t* bytes, size_t size, const std::string& name);
+    void _detectAreaBios(const std::string& name);
+    bool isPal() const;
+    void smpcTick(int64_t cycles);
+    void rtcTick();
+    // rtcDate returns a Date object in JS. In C++ we might return a struct or time_t
+    struct RtcDate {
+        int year, month, day, hour, minute, second;
+        int weekday;   // getUTCDay(): 0 = Sunday
+    };
+    RtcDate rtcDate() const;
+    std::string regionName() const;
+    void _applyRegionTvstat();
+    void connectCpu(Sh2* cpu);
+    void connectCpuSlave(Sh2* cpu);
+    void _scuIrq(int bit, uint8_t level, uint8_t vector);
+    void vdp1EndDraw();
+    void _cdUpdateIrq();
+    uint32_t _scuDmaCount(int channel, uint32_t raw);
+    void _scuDmaCopy(uint32_t src, uint32_t incRead, uint32_t dst, uint32_t incWrite, uint32_t cnt);
+    void _scuDma(int channel);
+    void _scuDmaPerEvent(int factor);
+    void _intbackStatus();
+    void _intbackPeripheral();
+    // o writes OREG n (the JS passes the function); returns the next index
+    uint32_t _reportPeripheral1(const std::function<void(int, uint32_t)>& o, uint32_t base);
+    std::array<uint32_t, 3> _reportMouse1();
+    uint8_t _reportGunFlags1();
+    bool _hasInputPeripheral1();
+    uint8_t _nibblePadDirect(bool th, bool tr);
+    uint8_t _readPdr(int port);
+    void _cdCommand();
+    static bool _cdDecodes(uint32_t a);
+    void formatBackup();
+    bool mountDisc(CdReader* reader);
+    void ejectDisc();
+    void _cdStateInitial();
+    void _cdSoftReset();
+    void _cdFlsReset();
+    void _cdBuildToc();
+    void _cdTranslateToc();
+    void _cdIrq(uint16_t bits);
+    uint8_t _cdStatusBase(bool rejected, uint8_t mod);
+    void _cdMakeReport(bool rejected, uint8_t mod);
+    void _cdWriteCr(uint16_t r0, uint16_t r1, uint16_t r2, uint16_t r3);
+    void _cdPresentSignature();
+    void resetCdBlock();
+    void _cdRespStatus(bool rejected, uint8_t mod);
+    void _cdResp(uint16_t r0, uint16_t r1, uint16_t r2, uint16_t r3);
+    int32_t _cdBufAlloc();
+    void _cdBufFree(int32_t b);
+    void _cdClearPartition(int32_t pnum);
+    void _cdResetCondFilter(int32_t fnum);
+    void _cdSetConnectionDrive(int32_t fnum);
+    void _cdDisconnectInput(int32_t fnum);
+    uint32_t _cdFadOfSector(int32_t b);
+    bool _cdTestFilter(int32_t fnum, int32_t b);
+    int32_t _cdFilterBuffer(int32_t fnum, int32_t b);   // the partition that took the sector, 0xFF if none
+    void _cdPositionFrom(uint32_t playStart);
+    void _cdInitSeek(uint32_t dest, uint32_t end, uint8_t repeat, uint16_t irqEnd, bool noMovePickup);
+    void _cdInitScan(int8_t mode);
+    bool _cdEndReached();
+    void _cdVerifyResume();
+    void cdTick(double sectors);   // a fraction of a sector per segment (the JS number)
+    void cdPeriodic();
+    uint32_t _cdCostSector();
+    void _cdDriveStep();
+    void _cdUpdateSubQ();
+    uint32_t _cdFiFad(const uint8_t* table, uint32_t off);
+    uint32_t _cdFiSize(const uint8_t* table, uint32_t off);
+    void _cdReadRecord(uint8_t* table, uint32_t off, const uint8_t* rec);
+    void _cdFlsBuildFilter(int32_t fnum, uint32_t fad, uint32_t range, uint8_t mode, uint32_t file);
+    bool _cdFlsStep();
+    bool _cdFlsTakeBuf();
+    bool _cdFlsRead(uint8_t* dest, uint32_t off, uint32_t mask, uint32_t count);
+    bool _cdFlsCoroutine();
+    void _cdDtConfigureBuf(int32_t b);
+    uint16_t _cdDtReadWord();
+    uint32_t _cdReadDtr(int size);
+    void _cdWriteDtr(uint32_t value, int size);
+    void _cdDtInit(const std::vector<int32_t>& list, int32_t words, bool freeAtEnd, uint32_t offWord = 0);
+    void _cdDtInitWrite(const std::vector<int32_t>& list, int32_t fnum);
+    void _cdDtConfigureBufWrite();
+    void _cdDtWriteWord(uint16_t val);
+    void _cdExecute();
+    
+    uint32_t scspRead(uint32_t off, int size);
+    void _scspRefreshDsp(uint32_t off);
+    void _scspRefreshMidi();
+    uint32_t _scspWordWritten(uint32_t base, uint32_t off, uint32_t val, int size);
+    uint32_t _scspTimWritten(uint32_t base, uint32_t off, uint32_t val, int size);
+    void _scspRefreshCa();
+    void _scspDma();
+    void scspWrite(uint32_t off, uint32_t val, int size);
+    void scspTick(uint32_t samples);
+    void _scspSetPending(uint32_t bits);
+    void _scspEvalInt();
+    uint8_t scspLevel68k();
+    void vblankIn();
+    void vblankOut();
+    bool _scuTimer0Check();
+    void _scuTimer1Check(bool matchT0);
+    
+    void connectScheduler(Scheduler* plan);
+    struct TvGeometry {
+        bool ok;           // false where the JS returns null (no VDP2 registers yet)
+        uint32_t width;
+        int32_t height;    // -1: VRESO "Not Allowed", do not touch
+        explicit operator bool() const { return ok; }
+    };
+    TvGeometry tvGeometry();
+    uint32_t linesVisibleTv();
+    void _markReadTemp();
+    void hblankIn();
+    void hblankTick();
+    void _latchHv();
+    uint16_t _vcntOfLine(uint32_t line);
+    void _buildPages();
+    void putCartridge(Cartridge* cart);
+    
+    // Bus Interface Overrides
+    uint8_t readByte(uint32_t addr) override;
+    uint16_t readWord(uint32_t addr) override;
+    uint32_t readLong(uint32_t addr) override;
+    void writeByte(uint32_t addr, uint8_t value) override;
+    void writeWord(uint32_t addr, uint16_t value) override;
+    void writeLong(uint32_t addr, uint32_t value) override;
+    
+    uint32_t _mmioRead(uint32_t a, int size);
+    void _mmioWrite(uint32_t a, uint32_t value, int size);
+    
+    uint32_t _readRegBE(const uint8_t* buf, uint32_t off, int size);
+    void _writeRegBE(uint8_t* buf, uint32_t off, uint32_t value, int size);
+    
+    void _cdCommandRequest();
+    void _cdResolveCommand();
+    void _registerUnknown(const std::string& type, uint32_t a, int size);
+    void _descDump();
+    std::map<std::string, int32_t>& mmioUnknown(); // the JS getter: flushes the accumulator first
+    
+private:
+    // Helper for SharedArrayBuffer logic
+    std::vector<uint8_t> createCompBuffer(uint32_t size);
+};
+
+} // namespace saturn

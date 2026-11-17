@@ -4,12 +4,20 @@ The native LLE debugging emulator for the Sega Saturn. It implements the
 [debugging contract](../docs/debug-contract.md) and uses
 [htmlsaturn](https://github.com/cheviman/htmlsaturn) (plain JavaScript) as the reference.
 
+## License
+
+**emu/ is GPL v2 or later** (`LICENSE`), not MIT like the rest of the repository: it is a port of
+htmlsaturn, which incorporates or ports GPL code from EstyJS (the 68000 core), Yabause and Mednafen
+(`CREDITS.md`). The emulator is a separate program: the SDK, the tools, the games and anything that
+talks to the emulator through the MCP or gdb stay MIT.
+
 ## State
 
 | chip | state | checked by |
 |---|---|---|
 | SH-2 (interpreter, on-chip modules, instruction cache) | ported line for line from `sh2.js` | the oracle: **6,770 / 6,770**; the differential against the JS on every opcode: **215,072 / 215,072** |
-| the rest | not started | |
+| 68000 (EstyJS core) | ported from htmlsaturn's EstyJS | the differential against the JS on every opcode: **258,512 / 262,144** (the address-error frame and `EXT.W` still differ) |
+| bus, scheduler, SCU, VDP1, VDP2, SCSP, CD block, cartridge | ported from htmlsaturn; compiles | the whole machine on Sega Rally, 300 frames: SH-2 PCs and cycles, WRAM and VDP2 VRAM identical every frame; the sound RAM differs from frame 87 |
 
 ## Building and testing
 

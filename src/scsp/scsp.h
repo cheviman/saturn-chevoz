@@ -1,0 +1,270 @@
+/**
+ *    Name:         scsp.h
+ *    Description:  Sega Saturn SCSP (Sound Control and Synthesis Processor); a line-for-line port of htmlsaturn's scsp.js.
+ *    Version:      0.1.0
+ *    Created:      16-11-2026
+ *    Modified:     16-11-2026
+ *    Author:       Sebastian Toyos
+ */
+
+#pragma once
+
+#include <cstdint>
+#include <array>
+#include <vector>
+#include <string>
+#include <functional>
+#include <memory>
+
+namespace saturn {
+
+// Forward declarations
+class SystemBus;
+class Sh2;
+class Scheduler;
+class ScuDspEngine;
+class Vdp1;
+class Vdp2;
+class CdReader;
+class Cartridge;
+class M68k;
+class M68kCore;
+
+// --- Constants ---
+static constexpr int SCSP_FREQ     = 44100;
+static constexpr int SCSP_FREQ_LB  = 10;
+static constexpr int SCSP_ENV_LB   = 10;
+static constexpr int SCSP_ENV_HB   = 10;
+static constexpr int SCSP_ENV_LEN  = 1 << SCSP_ENV_HB;         // 1024
+static constexpr int SCSP_ENV_MASK = SCSP_ENV_LEN - 1;         // 0x3FF
+static constexpr int SCSP_ENV_AS   = 0;
+static constexpr int SCSP_ENV_DS   = SCSP_ENV_LEN << SCSP_ENV_LB;             // 0x100000
+static constexpr int SCSP_ENV_AE   = SCSP_ENV_DS - 1;                         // 0xFFFFF
+static constexpr int SCSP_ENV_DE   = ((2 * SCSP_ENV_LEN) << SCSP_ENV_LB) - 1; // 0x1FFFFF
+static constexpr int SCSP_ATTACK_R = 8 * 44100;
+static constexpr int SCSP_DECAY_R  = 12 * SCSP_ATTACK_R;
+static constexpr int SCSP_RAM_MASK = 0x7FFFF;
+
+static constexpr int SCSP_LFO_HB   = 10;
+static constexpr int SCSP_LFO_LB   = 10;
+static constexpr int SCSP_LFO_LEN  = 1 << SCSP_LFO_HB;         // 1024
+static constexpr int SCSP_LFO_MASK = SCSP_LFO_LEN - 1;         // 0x3FF
+
+static constexpr int PHASE_ATTACK  = 0;
+static constexpr int PHASE_DECAY   = 1;
+static constexpr int PHASE_SUSTAIN = 2;
+static constexpr int PHASE_RELEASE = 3;
+
+static constexpr int EINC_NULL    = 0;
+static constexpr int EINC_ATTACK  = 1;
+static constexpr int EINC_DECAY   = 2;
+static constexpr int EINC_SUSTAIN = 3;
+static constexpr int EINC_RELEASE = 4;
+
+static constexpr int NEXT_NULL    = 0;
+static constexpr int NEXT_ATTACK  = 1;
+static constexpr int NEXT_DECAY   = 2;
+static constexpr int NEXT_SUSTAIN = 3;
+static constexpr int NEXT_RELEASE = 4;
+
+static constexpr int MUTE_LEVEL = 31;
+
+static constexpr int DSPF_NXADDR = 1 << 0;
+static constexpr int DSPF_ADRGB  = 1 << 1;
+static constexpr int DSPF_NOFL   = 1 << 2;
+static constexpr int DSPF_BSEL   = 1 << 3;
+static constexpr int DSPF_ZERO   = 1 << 4;
+static constexpr int DSPF_NEGB   = 1 << 5;
+static constexpr int DSPF_YRL    = 1 << 6;
+static constexpr int DSPF_SHFT0  = 1 << 7;
+static constexpr int DSPF_SHFT1  = 1 << 8;
+static constexpr int DSPF_FRCL   = 1 << 9;
+static constexpr int DSPF_ADRL   = 1 << 10;
+static constexpr int DSPF_EWT    = 1 << 11;
+static constexpr int DSPF_MRT    = 1 << 12;
+static constexpr int DSPF_MWT    = 1 << 13;
+static constexpr int DSPF_TABLE  = 1 << 14;
+static constexpr int DSPF_IWT    = 1 << 15;
+static constexpr int DSPF_XSEL   = 1 << 16;
+static constexpr int DSPF_TWT    = 1 << 17;
+
+static constexpr int DSPR_SFT   = 1 << 0;
+
+static constexpr int DSPW_SFT   = 1 << 0;
+static constexpr int DSPW_FRC   = 1 << 1;
+static constexpr int DSPW_Y     = 1 << 2;
+static constexpr int DSPW_ADRS  = 1 << 3;
+static constexpr int DSPW_TEMP  = 1 << 4;
+static constexpr int DSPW_MEMS  = 1 << 5;
+static constexpr int DSPW_EFREG = 1 << 6;
+static constexpr int DSPW_RAM   = 1 << 7;
+
+static constexpr double EG_DB_LSB = 0.09375;
+
+// Extern tables (defined in scsp.cpp)
+extern int TABLE_EG_ATT[SCSP_ENV_LEN * 2];
+extern int TABLE_EG_GAIN[SCSP_ENV_LEN];
+extern int ATTACK_TABLE[0x40 + 0x20];
+extern int DECAY_TABLE[0x40 + 0x20];
+extern int TL_TABLE[256];
+
+extern int TABLE_LFO_SAWT_E[SCSP_LFO_LEN];
+extern int TABLE_LFO_SQUA_E[SCSP_LFO_LEN];
+extern int TABLE_LFO_TRI_E[SCSP_LFO_LEN];
+extern int TABLE_LFO_NOI_E[SCSP_LFO_LEN];
+extern int TABLE_LFO_SAWT_F[SCSP_LFO_LEN];
+extern int TABLE_LFO_SQUA_F[SCSP_LFO_LEN];
+extern int TABLE_LFO_TRI_F[SCSP_LFO_LEN];
+extern int TABLE_LFO_NOI_F[SCSP_LFO_LEN];
+
+extern int TABLE_LFO_STEP[32];
+
+extern const int* LFO_WAVES_F[4];
+extern const int* LFO_WAVES_E[4];
+
+extern int DIRECT_GAIN[2];
+
+// Helper functions
+int _gainPan(int output, int sdl, int pan);
+int dspFloatAInteger(int v);
+int integerADspFloat(int v);
+
+// Slot structure
+// A slot, field for field as htmlsaturn's _newSlot (Yabause's slot_t): the fields derived from the
+// registers plus the internal synthesis state. _newSlot gives the initial values.
+struct ScspSlot {
+	int32_t num;
+	// --- derived from registers ---
+	int32_t pcm8b, lpctl, ssctl, key;
+	int32_t sbctl;                      // source bit inversion ($00 b10:9)
+	int32_t eghold, lpslnk;             // attack hold ($08 b5) / loop start link ($0A b14)
+	int32_t stwinh, sdir;               // inhibit SOUS ($0C b9) / direct output ($0C b8)
+	int32_t sa, lsa, lea;               // addresses (lsa/lea in fixed point <<FREQ_LB)
+	int32_t fsft, finc;                 // frequency shift and phase step
+	int32_t ar, dr, sr, rr;             // attack/decay1/decay2(sustain)/release rates
+	int32_t krs, sl, tl;                // key rate scale, sustain level, total level
+	// 16-bit linear gains (65535 = 0 dB, 0 = mute). See _gainPan().
+	int32_t directGainLeft, directGainRight;   // DISDL/DIPAN: direct output of the slot to the DAC
+	int32_t gainEfLeft, gainEfRight;           // EFSDL/EFPAN: level of EFREG/EXTS to the DAC
+	int32_t isel, imxl;                 // destination and send level to the DSP (MIXS)
+	int32_t mdl, mdx, mdy;              // FM modulation: level and source slots X/Y
+	// --- LFO ---
+	int32_t lfocnt, lfoinc;             // LFO counter and step
+	int32_t lfofmw, lfoemw;             // frequency / envelope waveform
+	int32_t lfofms;                     // frequency modulation sensitivity
+	int32_t lfoems;                     // envelope modulation sensitivity
+	// --- envelope steps per phase (recomputed by _refreshEinc) ---
+	int32_t einca, eincd, eincs, eincr;
+	// --- internal synthesis state ---
+	int32_t fcnt;                       // phase counter
+	int32_t dirRev;                     // read direction: 0 = forward, 1 = in reverse
+	int32_t noise;                      // noise oscillator state (SSCTL=01B)
+	int32_t ecnt;                       // envelope counter (DE = slot off)
+	int32_t ecmp;                       // threshold to move to the next phase
+	int32_t ecurp;                      // current EG phase
+	int32_t einc;                       // which envelope step is active
+	int32_t nextEvent;                  // which transition happens on reaching ecmp
+	int32_t env;                        // envelope multiplier (last sample)
+};
+
+class ScspEngine {
+public:
+    SystemBus* bus;
+    
+    // Registers and RAM
+    uint8_t* reg;      // SCSP registers (0x000-0xFFF)
+    uint8_t* ram;      // sound RAM (512 KB)
+
+    // Slots
+    ScspSlot slots[32];
+
+    // Stereo ring buffer
+    static constexpr int CAP = 16384;
+    float bufLeft[CAP];
+    float bufRight[CAP];
+    int writePos;
+    int posRead;
+    int count;
+
+    // Sound stack
+    int16_t soundStack[64];
+    int16_t outputSlot[32];
+
+    // DSP state
+    int32_t dspTemp[0x80];
+    int32_t dspMems[0x20];
+    int32_t dspCoef[64];
+    int32_t dspMadrs[32];
+    int32_t dspMixs[0x10];
+    int32_t dspEfreg[0x10];
+    int32_t dspExts[2];
+
+    // Decoded microprogram
+    uint8_t mpIra[128];
+    uint8_t mpIwa[128];
+    uint8_t mpEwa[128];
+    uint8_t mpMasa[128];
+    uint8_t mpCra[128];
+    uint8_t mpTwa[128];
+    uint8_t mpTra[128];
+    uint8_t mpYsel[128];
+    int32_t mpFlags[128];
+    uint8_t mpReads[128];
+    uint8_t mpWrites[128];
+    uint8_t mpAlive[128];
+
+    bool dspDirty;
+    bool activeDsp;
+    bool dspOptimize;
+
+    // CDDA
+    uint8_t cddaBuf[2 * 75 * 2352];
+    int cddaNextEnt;
+    int cddaRemaining;
+
+    // Additional DSP state fields from contract
+    int dspRbl;
+    int dspRbp;
+    int dspMdecCt;
+    int dspInputs;
+    int dspFrcReg;
+    int dspYReg;
+    int dspSftReg;
+    bool dspReadsPending;
+    int dspReadsValue;
+    bool dspWritePending;
+    int dspWriteValue;
+    int dspRwAddr;
+    int dspAdrsReg;
+
+    // Methods
+    explicit ScspEngine(SystemBus* bus);
+    ScspSlot* _newSlot(int num);
+    void reset();
+    int _word(int off);
+    void _decodeSlot(int num);
+    void _decodeLfo(ScspSlot* s, int d);
+    void _refreshEinc(ScspSlot* s);
+    void notifyWrite(int off, int size);
+    void _keyOnOff();
+    void _keyOn(ScspSlot* s);
+    void _keyOff(ScspSlot* s);
+    void _eventEnv(ScspSlot* s);
+    bool _limitPhase(ScspSlot* s); // false when the sample is over (LPCTL = 0), as the JS
+    int _stepEinc(ScspSlot* s);
+    void _syncDsp();
+    void _decodeDsp();
+    void _analyzeStepsAlive();
+    void _executeDsp();
+    void _mirrorEfreg();
+    void receiveCdda(const uint8_t* sector);
+    void _readCdda();
+    int cddaPending();
+    void advance(int n);
+    void _mirrorSous();
+    void _push(float l, float r);
+    int samplesAvailable();
+    int readAudio(float* outputLeft, float* outputRight, int n);
+};
+
+} // namespace saturn

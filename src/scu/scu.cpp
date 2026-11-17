@@ -1,0 +1,924 @@
+/**
+ *    Name:         scu.cpp
+ *    Description:  Ported from htmlsaturn (comments kept).
+ *    Version:      0.1.0
+ *    Created:      17-11-2026
+ *    Modified:     17-11-2026
+ *    Author:       Sebastian Toyos
+ */
+#include "sh2/sh2.h"
+#include "cart/cart.h"
+#include "cd/cd.h"
+#include "m68k/m68k.h"
+#include "m68k_core/m68k_core.h"
+#include "scheduler/scheduler.h"
+#include "scsp/scsp.h"
+#include "scu/scu.h"
+#include "system_bus/system_bus.h"
+#include "vdp1/vdp1.h"
+#include "vdp1_worker/vdp1_worker.h"
+#include "vdp2/vdp2.h"
+#include "vdp2_worker/vdp2_worker.h"
+
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <cmath>
+#include <cctype>
+#include <algorithm>
+#include <string>
+#include <vector>
+#include <array>
+#include <functional>
+#include <sstream>
+#include <stdexcept>
+#include <memory>
+#include <regex>
+#include <map>
+
+namespace saturn
+{
+
+// ==== chunk scu_00 ====
+ScuDspEngine::ScuDspEngine()
+{
+	// Program RAM: 256 32-bit words (the game's microprogram).
+	// (Initialized by reset() called below)
+
+	// Data RAM: 4 banks (CT0..CT3) of 64 32-bit words.
+	// (Initialized by reset() called below)
+
+	// SCU bus callbacks (bus.js injects them). No-op by default.
+	this->readLong = [](std::uint32_t) -> std::uint32_t { return 0; }; //? with no bus connected, it reads 0
+	this->writeLong = [](std::uint32_t, std::uint32_t) -> void {};
+
+	// Optional callback for the end-of-program IRQ (ENDI).
+	this->onFinish = nullptr;
+
+	this->reset();
+}
+
+void ScuDspEngine::connectBus(std::function<std::uint32_t(std::uint32_t)> readLong, std::function<void(std::uint32_t, std::uint32_t)> writeLong)
+{
+	if (readLong)
+		this->readLong = readLong;
+	if (writeLong)
+		this->writeLong = writeLong;
+}
+
+void ScuDspEngine::reset()
+{
+	this->programRam.fill(0);
+	for (int b = 0; b < 4; b++)
+		this->md[b].fill(0);
+
+	this->pcp = 0;                 // Program Control Port (u32, source of truth for the flags)
+	this->pc = 0;                  // program counter (0..255)
+	this->top = 0;                 // loop top address (for BTM)
+	this->lop = 0;                 // loop counter
+	this->jmpaddr = -1;            // -1 == no pending jump (0xFFFFFFFF in C)
+	this->delayed = false;         // handling of the jumps' delay slot
+
+	this->dataRamPage = 0;         // page selected by the Data RAM Address Port
+	this->dataRamReadAddress = 0;  // offset within the page
+
+	this->ct = {0, 0, 0, 0};       // pointers of each Data RAM bank (0..63)
+
+	this->rx = 0;                  // multiplier X register (s32)
+	this->ry = 0;                  // multiplier Y register (s32)
+
+	// 48-bit registers (BigInt, signed).
+	this->ac = 0;                  // accumulator (ALU input)
+	this->p = 0;                   // P register (product/ALU operand)
+	this->alu = 0;                 // ALU output
+	this->mul = 0;                 // multiplier output (RX*RY)
+
+	// CT auto-increment flags used by the MC0..MC3 sources.
+	this->incFlg = {false, false, false, false};
+}
+
+bool ScuDspEngine::_bit(int b)
+{
+	return (static_cast<uint32_t>(this->pcp) >> b) & 1;
+}
+
+void ScuDspEngine::_setBit(int b, bool v)
+{
+	if (v)
+		this->pcp = static_cast<uint32_t>(this->pcp | (1 << b));
+	else
+		this->pcp = static_cast<uint32_t>(this->pcp & ~(1 << b));
+}
+
+bool ScuDspEngine::executing() const
+{
+	return ((static_cast<uint32_t>(this->pcp) >> PCP_EX) & 1) == 1;
+}
+
+bool ScuDspEngine::flagZ() const
+{
+	return (static_cast<uint32_t>(this->pcp) >> PCP_Z) & 1;
+}
+
+bool ScuDspEngine::flagS() const
+{
+	return (static_cast<uint32_t>(this->pcp) >> PCP_S) & 1;
+}
+
+bool ScuDspEngine::flagC() const
+{
+	return (static_cast<uint32_t>(this->pcp) >> PCP_C) & 1;
+}
+
+bool ScuDspEngine::flagT0() const
+{
+	return (static_cast<uint32_t>(this->pcp) >> PCP_T0) & 1;
+}
+
+void ScuDspEngine::writeRegister(std::uint32_t offset, std::uint32_t value)
+{
+	value = static_cast<uint32_t>(value);
+	switch (offset & 0xFF)
+	{
+		case 0x80: // Program Control Port
+			this->_writeControl(value);
+			break;
+		case 0x84: // Program RAM Data Port (loads one microprogram word)
+			this->_writeProgram(value);
+			break;
+		case 0x88: // Data RAM Address Port (selects page + offset)
+			this->dataRamPage = (value >> 6) & 3;
+			this->dataRamReadAddress = value & 0x3F;
+			break;
+		case 0x8C: // Data RAM Data Port (writes into the selected data RAM)
+			this->_writeDataDataRam(value);
+			break;
+		default:
+			//? unrecognized control offset; bus.js should not route it here
+			break;
+	}
+}
+
+std::uint32_t ScuDspEngine::readRegister(std::uint32_t offset)
+{
+	switch (offset & 0xFF)
+	{
+		case 0x80: // Program Control Port
+		{
+			// Yabause exposes only these bits on read.
+			std::uint32_t v = static_cast<uint32_t>(this->pcp & 0x00FD00FF);
+			// READING THIS PORT CLEARS THE V FLAG. On hardware, a read of the
+			// program control port of the DSP (address 25FE0080H) also resets
+			// the V flag (overflow flag), so the flag cannot be sampled while
+			// the DSP is running. Easy to miss: nothing in the port's bit
+			// description mentions it; the read itself is what causes it.
+			// The value returned is the one from BEFORE clearing, which is the
+			// same treatment EXLTFG/EXSYFG of TVSTAT already get in bus.js:
+			// whoever reads learns about the overflow once, and the second read
+			// already gives 0.
+			this->_setBit(PCP_V, false);
+			//? Also, polling this port while the DSP runs "may" keep its end interrupt
+			//? factor from coming up. That is not modeled:
+			//? it is a "may", that is a hardware race with no published condition, and
+			//? making up a deterministic rule for it would be worse than not having one.
+			return v;
+		}
+		case 0x8C: // Data RAM Data Port
+			return this->_readDataDataRam();
+		default:
+			//? only 0x80 and 0x8C are readable on the hardware
+			return 0;
+	}
+}
+
+void ScuDspEngine::_writeControl(std::uint32_t val)
+{
+	// Only certain bits are writable; the rest are preserved.
+	//   writable (val & 0x060380FF): P, LE, EX, ES, EP, PR
+	//   preserved (pcp & 0x00FC0000): E, V, C, Z, S, T0
+	this->pcp = static_cast<uint32_t>((this->pcp & 0x00FC0000) | (val & 0x060380FF));
+
+	if (this->_bit(PCP_LE))
+	{
+		// Load the program counter with the P field (bits 0..7).
+		this->pc = this->pcp & 0xFF;
+	}
+}
+
+void ScuDspEngine::_writeProgram(std::uint32_t val)
+{
+	this->programRam[this->pc] = static_cast<uint32_t>(val);
+	this->pc = (this->pc + 1) & 0xFF;
+	// Reflect the new PC in the P field of the control port.
+	this->pcp = static_cast<uint32_t>((this->pcp & ~0xFF) | (this->pc & 0xFF));
+}
+// ==== chunk scu_01 ====
+void ScuDspEngine::_writeDataDataRam(std::uint32_t val)
+{
+	// Only allowed while the DSP is NOT executing.
+	if (!this->executing())
+	{
+		this->md[this->dataRamPage][this->dataRamReadAddress & 0x3F] = static_cast<std::uint32_t>(val);
+		this->dataRamReadAddress = (this->dataRamReadAddress + 1) & 0x3F; //? the HW uses u8 without a mask
+	}
+}
+
+//ok, 15-07-2026 - read of Data RAM through the Data Ram Data Port
+std::uint32_t ScuDspEngine::_readDataDataRam()
+{
+	if (!this->executing())
+	{
+		const std::uint32_t v = this->md[this->dataRamPage][this->dataRamReadAddress & 0x3F];
+		this->dataRamReadAddress = (this->dataRamReadAddress + 1) & 0x3F; //? the HW uses u8 without a mask
+		return static_cast<std::uint32_t>(v);
+	}
+	return 0;
+}
+
+// ------------------------------------------------------------------
+//  Internal buses: sources (readgensrc) and destinations (writed1busdest,
+//  writeloadimdest) of the DSP.
+// ------------------------------------------------------------------
+
+//ok, 15-07-2026 - reads a generic source (MD0..MC3, ALL, ALH). Returns u32.
+std::uint32_t ScuDspEngine::_readSource(std::uint32_t num)
+{
+	if (num <= 7)
+	{
+		const std::uint32_t bank = num & 3;
+		// num 4..7 == MC0..MC3: flags auto-increment of the CT pointer.
+		this->incFlg[bank] |= (num >> 2) & 1;
+		return static_cast<std::uint32_t>(this->md[bank][this->ct[bank] & 0x3F]);
+	}
+	if (num == 0x9) // ALL: low part (32 bits) of the ALU
+		return static_cast<std::uint32_t>(this->alu & SCU_MASK32);
+	if (num == 0xA) // ALH: bits 16..47 of the ALU
+		return static_cast<std::uint32_t>((this->alu & SCU_MASK_MH) >> 16 & SCU_MASK32);
+	return 0; //? other sources not defined by the ISA
+}
+
+//ok, 15-07-2026 - D1 bus destination (MOV [s],[d] / MOV SImm,[d])
+void ScuDspEngine::_writeD1(std::uint32_t num, std::uint32_t val)
+{
+	switch (num)
+	{
+		case 0x0: // MC0 (with auto-increment)
+		case 0x1: // MC1
+		case 0x2: // MC2
+		case 0x3: // MC3
+			this->md[num][this->ct[num] & 0x3F] = static_cast<std::uint32_t>(val);
+			this->ct[num] = (this->ct[num] + 1) & 0x3F;
+			return;
+		case 0x4: // RX
+			this->rx = static_cast<std::int32_t>(val);
+			return;
+		case 0x5: // P (sign extension from 32 to 48 bits)
+			this->p = static_cast<std::uint64_t>(static_cast<std::int64_t>(static_cast<std::int32_t>(val)));
+			return;
+		case 0x6: // RA0
+			this->ra0 = static_cast<std::uint32_t>(val);
+			return;
+		case 0x7: // WA0
+			this->wa0 = static_cast<std::uint32_t>(val);
+			return;
+		case 0xA: // LOP
+			this->lop = val & 0xFFFF;
+			return;
+		case 0xB: // TOP
+			this->top = val & 0xFF;
+			return;
+		case 0xC: // CT0
+			this->ct[0] = val & 0x3F; //? the HW stores u8; we mask to 6 bits
+			return;
+		case 0xD: // CT1
+			this->ct[1] = val & 0x3F;
+			return;
+		case 0xE: // CT2
+			this->ct[2] = val & 0x3F;
+			return;
+		case 0xF: // CT3
+			this->ct[3] = val & 0x3F;
+			return;
+		default:
+			return;
+	}
+}
+
+//ok, 15-07-2026 - MVI (load immediate) destination. val already comes sign-extended.
+void ScuDspEngine::_writeLoadImm(std::uint32_t num, std::uint32_t val)
+{
+	switch (num)
+	{
+		case 0x0: // MC0
+		case 0x1: // MC1
+		case 0x2: // MC2
+		case 0x3: // MC3
+			this->md[num][this->ct[num] & 0x3F] = static_cast<std::uint32_t>(val);
+			this->ct[num] = (this->ct[num] + 1) & 0x3F;
+			return;
+		case 0x4: // RX
+			this->rx = static_cast<std::int32_t>(val);
+			return;
+		case 0x5: // PL
+			this->p = static_cast<std::uint64_t>(static_cast<std::int64_t>(static_cast<std::int32_t>(val)));
+			return;
+		case 0x6: // RA0
+			this->ra0 = static_cast<std::uint32_t>(val & 0x1FFFFFF);
+			return;
+		case 0x7: // WA0
+			this->wa0 = static_cast<std::uint32_t>(val & 0x1FFFFFF);
+			return;
+		case 0xA: // LOP
+			this->lop = val & 0xFFFF;
+			return;
+		case 0xC: // PC -> TOP, jumps to val
+			this->top = (this->pc + 1) & 0xFF;
+			this->jmpaddr = static_cast<std::int32_t>(val & 0xFF);
+			this->delayed = false;
+			return;
+		default:
+			return;
+	}
+}
+
+// ------------------------------------------------------------------
+//  Execution core
+// ------------------------------------------------------------------
+
+//ok, 15-07-2026 - executes up to maxSteps instructions while EX is active
+void ScuDspEngine::execute(int maxSteps)
+{
+	if (maxSteps == 0) //? PORT: JS default 0x10000 if undefined; C++ has no undefined, using 0 as sentinel for "no limit" or caller passes 0x10000. Actually header says void execute(int maxSteps). JS: if (maxSteps === undefined) maxSteps = 0x10000.
+		maxSteps = 0x10000;
+	int n = 0;
+	while (this->executing() && n < maxSteps)
+	{
+		this->step();
+		n++;
+	}
+}
+
+//ok, 15-07-2026 - executes exactly one VLIW instruction of the microprogram
+void ScuDspEngine::step()
+{
+	if (!this->executing())
+		return;
+
+	const std::uint32_t instruction = static_cast<std::uint32_t>(this->programRam[this->pc]);
+
+	this->incFlg[0] = false;
+	this->incFlg[1] = false;
+	this->incFlg[2] = false;
+	this->incFlg[3] = false;
+
+	this->_executeAlu(instruction);
+
+	switch (static_cast<std::uint32_t>(instruction) >> 30)
+	{
+		case 0x0: // Operation Commands (X/Y/D1 buses)
+			this->_executeOperation(instruction);
+			break;
+		case 0x2: // Load Immediate Commands (MVI)
+			this->_executeLoadImm(instruction);
+			break;
+		case 0x3: // Other (DMA / JMP / LOOP / END)
+			this->_executeOthers(instruction);
+			break;
+		default:
+			//? invalid DSP opcode
+			break;
+	}
+
+	// The multiplier is updated every cycle with the current RX/RY.
+	this->mul = static_cast<std::uint64_t>(static_cast<std::int64_t>(this->rx) * static_cast<std::int64_t>(this->ry));
+
+	this->pc = (this->pc + 1) & 0xFF;
+
+	// Handling of the delayed jump (1 delay slot).
+	if (this->jmpaddr != -1)
+	{
+		if (this->delayed)
+		{
+			this->pc = static_cast<std::uint32_t>(this->jmpaddr & 0xFF);
+			this->jmpaddr = -1;
+		}
+		else
+		{
+			this->delayed = true;
+		}
+	}
+}
+
+//ok, 15-07-2026 - ALU commands (bits 26..29 of the instruction)
+void ScuDspEngine::_executeAlu(std::uint32_t inst)
+{
+	const std::uint32_t op = (inst >> 26) & 0xF;
+	const std::uint64_t acLu = this->ac & SCU_MASK32;      // low part (unsigned 32) of AC
+	const std::uint64_t acHi = this->ac & SCU_UPPER16;     // bits 32..47 of AC (preserved)
+	const std::uint64_t pLu = this->p & SCU_MASK32;        // low part of P
+
+	std::uint64_t low;
+
+	switch (op)
+	{
+		case 0x0: // NOP: AC passes as is to the ALU (low part only)
+			this->alu = acLu;
+			break;
+
+		case 0x1: // AND
+			low = (acLu & pLu);
+			this->alu = low | acHi;
+			this->_fixZS32(static_cast<std::uint32_t>(low));
+			this->_setBit(PCP_C, false);
+			break;
+
+		case 0x2: // OR
+			low = (acLu | pLu);
+			this->alu = low | acHi;
+			this->_fixZS32(static_cast<std::uint32_t>(low));
+			this->_setBit(PCP_C, false);
+			break;
+
+		case 0x3: // XOR
+			low = (acLu ^ pLu);
+			this->alu = low | acHi;
+			this->_fixZS32(static_cast<std::uint32_t>(low));
+			this->_setBit(PCP_C, false);
+			break;
+
+		case 0x4: // ADD
+		{
+			const std::uint64_t sum = acLu + pLu;
+			low = sum & SCU_MASK32;
+			this->alu = low | acHi;
+			this->_fixZS32(static_cast<std::uint32_t>(low));
+			// carry = bit 32 of the unsigned sum
+			this->_setBit(PCP_C, (sum & 0x100000000ULL) != 0ULL);
+			break;
+		}
+
+		case 0x5: // SUB
+		{
+			const std::int64_t remaining = static_cast<std::int64_t>(acLu) - static_cast<std::int64_t>(pLu); // BigInt: it can be negative
+			low = static_cast<std::uint64_t>(remaining) & SCU_MASK32;
+			this->alu = low | acHi;
+			this->_fixZS32(static_cast<std::uint32_t>(low));
+			// carry if there was a borrow (AC.L < P.L)
+			this->_setBit(PCP_C, acLu < pLu);
+			break;
+		}
+
+		case 0x6: // AD2 (full 48-bit addition)
+		{
+			this->alu = this->ac + this->p;
+			this->_setBit(PCP_Z, this->alu == 0ULL);
+			this->_setBit(PCP_S, (this->alu & SCU_BIT47) != 0ULL);
+			const std::uint64_t carry = ((this->ac & SCU_MASK48) + (this->p & SCU_MASK48)) & SCU_BIT48;
+			this->_setBit(PCP_C, carry != 0ULL);
+			break;
+		}
+
+		case 0x8: // SR (arithmetic shift right: preserves the sign bit)
+			this->_setBit(PCP_C, (acLu & 0x1ULL) != 0ULL);
+			low = ((acLu & 0x80000000ULL) | (acLu >> 1));
+			this->alu = low | acHi;
+			this->_setBit(PCP_Z, this->alu == 0ULL);
+			this->_setBit(PCP_S, (low & 0x80000000ULL) != 0ULL);
+			break;
+
+		case 0x9: // RR (rotate right)
+		{
+			const std::uint32_t c = static_cast<std::uint32_t>(acLu & 0x1ULL);
+			this->_setBit(PCP_C, c != 0);
+			low = ((static_cast<std::uint64_t>(c) << 31) | (acLu >> 1));
+			this->alu = low | acHi;
+			this->_setBit(PCP_Z, this->alu == 0ULL);
+			this->_setBit(PCP_S, (low & 0x80000000ULL) != 0ULL);
+			break;
+		}
+
+		case 0xA: // SL (shift left)
+			this->_setBit(PCP_C, ((acLu >> 31) & 0x1ULL) != 0ULL);
+			low = (acLu << 1) & SCU_MASK32;
+			this->alu = low | acHi;
+			this->_fixZS32(static_cast<std::uint32_t>(low));
+			break;
+
+		case 0xB: // RL (rotate left by 1)
+		{
+			const std::uint32_t c = static_cast<std::uint32_t>((acLu >> 31) & 0x1ULL);
+			this->_setBit(PCP_C, c != 0);
+			low = ((acLu << 1) | c) & SCU_MASK32;
+			this->alu = low | acHi;
+			this->_setBit(PCP_Z, this->alu == 0ULL);
+			this->_setBit(PCP_S, (low & 0x80000000ULL) != 0ULL);
+			break;
+		}
+
+		case 0xF: // RL8 (rotate left by 8)
+			low = ((acLu << 8) | ((acLu >> 24) & 0xFFULL)) & SCU_MASK32;
+			this->alu = low | acHi;
+			this->_setBit(PCP_Z, this->alu == 0ULL);
+			this->_setBit(PCP_S, (low & 0x80000000ULL) != 0ULL);
+			this->_setBit(PCP_C, ((acLu >> 24) & 0x1ULL) != 0ULL);
+			break;
+
+		default:
+			//? undefined ALU sub-opcode (7, C, D, E): no-op
+			break;
+	}
+}
+
+//ok, 15-07-2026 - sets Z and S looking at the low 32-bit part (BigInt)
+// ==== chunk scu_02 ====
+void ScuDspEngine::_fixZS32(std::uint32_t low)
+{
+	this->_setBit(PCP_Z, (low & SCU_MASK32) == 0 ? true : false);
+	this->_setBit(PCP_S, (low & 0x80000000u) != 0 ? true : false);
+}
+
+//ok, 15-07-2026 - Operation Commands: X, Y and D1 buses
+void ScuDspEngine::_executeOperation(std::uint32_t inst)
+{
+	// --- X bus ---
+	if ((static_cast<uint32_t>(inst) >> 23) & 0x4)
+		this->rx = static_cast<int32_t>(this->_readSource((static_cast<uint32_t>(inst) >> 20) & 0x7)); // MOV [s], X
+
+	switch ((static_cast<uint32_t>(inst) >> 23) & 0x3)
+	{
+		case 2: // MOV MUL, P
+			this->p = this->mul;
+			break;
+		case 3: // MOV [s], P (with sign extension)
+			this->p = static_cast<std::uint64_t>(static_cast<int32_t>(this->_readSource((static_cast<uint32_t>(inst) >> 20) & 0x7)));
+			break;
+		default:
+			break;
+	}
+
+	// --- Y bus ---
+	if ((static_cast<uint32_t>(inst) >> 17) & 0x4)
+		this->ry = static_cast<int32_t>(this->_readSource((static_cast<uint32_t>(inst) >> 14) & 0x7)); // MOV [s], Y
+
+	switch ((static_cast<uint32_t>(inst) >> 17) & 0x3)
+	{
+		case 1: // CLR A
+			this->ac = 0;
+			break;
+		case 2: // MOV ALU, A
+			this->ac = this->alu;
+			break;
+		case 3: // MOV [s], A (with sign extension)
+			this->ac = static_cast<std::uint64_t>(static_cast<int32_t>(this->_readSource((static_cast<uint32_t>(inst) >> 14) & 0x7)));
+			break;
+		default:
+			break;
+	}
+
+	// Apply pending CT auto-increments (MC0..MC3 sources).
+	this->_applyIncrements();
+
+	// --- D1 bus ---
+	switch ((static_cast<uint32_t>(inst) >> 12) & 0x3)
+	{
+		case 1: // MOV SImm, [d]  (signed 8-bit immediate)
+			this->_writeD1((static_cast<uint32_t>(inst) >> 8) & 0xF, (inst & 0x80) ? static_cast<std::uint32_t>(static_cast<int32_t>(inst | 0xFFFFFF00u)) : (inst & 0xFF));
+			break;
+		case 3: // MOV [s], [d]
+			this->_writeD1((static_cast<uint32_t>(inst) >> 8) & 0xF, this->_readSource(inst & 0xF));
+			this->_applyIncrements();
+			break;
+		default:
+			break;
+	}
+}
+
+//ok, 15-07-2026 - applies the CT auto-increments flagged by incFlg
+void ScuDspEngine::_applyIncrements()
+{
+	for (int i = 0; i < 4; i++)
+	{
+		if (this->incFlg[i] != false)
+		{
+			this->ct[i] = (this->ct[i] + 1) & 0x3F;
+			this->incFlg[i] = false;
+		}
+	}
+}
+
+//ok, 15-07-2026 - Load Immediate Commands (MVI, with or without condition)
+void ScuDspEngine::_executeLoadImm(std::uint32_t inst)
+{
+	const std::uint32_t dst = (static_cast<uint32_t>(inst) >> 26) & 0xF;
+	// Signed 19-bit immediate (bit 18 is the sign).
+	const std::uint32_t imm19 = (inst & 0x7FFFF) | ((inst & 0x40000) ? 0xFFF80000u : 0);
+
+	if ((static_cast<uint32_t>(inst) >> 25) & 1)
+	{
+		// Conditional MVI: the condition code is in bits 19..24.
+		const std::uint32_t cond = (static_cast<uint32_t>(inst) >> 19) & 0x3F;
+		bool ok = false;
+		switch (cond)
+		{
+			case 0x01: ok = !this->flagZ(); break;                    // NZ
+			case 0x02: ok = !this->flagS(); break;                    // NS
+			case 0x03: ok = !this->flagZ() || !this->flagS(); break;  // NZS
+			case 0x04: ok = !this->flagC(); break;                    // NC
+			case 0x08: ok = !this->flagT0(); break;                   // NT0
+			case 0x21: ok = this->flagZ() != false; break;                   // Z
+			case 0x22: ok = this->flagS() != false; break;                   // S
+			case 0x23: ok = this->flagZ() || this->flagS(); break;    // ZS
+			case 0x24: ok = this->flagC() != false; break;                   // C
+			case 0x28: ok = this->flagT0() != false; break;                  // T0
+			default: ok = false; break;                              //? undefined condition
+		}
+		if (ok)
+			this->_writeLoadImm(dst, static_cast<int32_t>(imm19));
+	}
+	else
+	{
+		// Unconditional MVI: signed 25-bit immediate.
+		std::uint32_t value = inst & 0x1FFFFFF;
+		if (value & 0x1000000)
+			value |= 0xFE000000u;
+		this->_writeLoadImm(dst, static_cast<int32_t>(value));
+	}
+}
+
+//ok, 15-07-2026 - "Other" commands: DMA, JMP, LOOP (BTM/LPS) and END/ENDI
+void ScuDspEngine::_executeOthers(std::uint32_t inst)
+{
+	switch ((static_cast<uint32_t>(inst) >> 28) & 0xF)
+	{
+		case 0x0C: // DMA Commands
+			this->_executeDma(inst);
+			break;
+
+		case 0x0D: // Jump Commands
+		{
+			const std::uint32_t cond = (static_cast<uint32_t>(inst) >> 19) & 0x7F;
+			bool jumps = false;
+			switch (cond)
+			{
+				case 0x00: jumps = true; break;                            // JMP
+				case 0x41: jumps = !this->flagZ(); break;                  // JMP NZ
+				case 0x42: jumps = !this->flagS(); break;                  // JMP NS
+				case 0x43: jumps = !this->flagZ() || !this->flagS(); break;// JMP NZS
+				case 0x44: jumps = !this->flagC(); break;                  // JMP NC
+				case 0x48: jumps = !this->flagT0(); break;                 // JMP NT0
+				case 0x61: jumps = this->flagZ() != false; break;                 // JMP Z
+				case 0x62: jumps = this->flagS() != false; break;                 // JMP S
+				case 0x63: jumps = this->flagZ() || this->flagS(); break;  // JMP ZS
+				case 0x64: jumps = this->flagC() != false; break;                 // JMP C
+				case 0x68: jumps = this->flagT0() != false; break;                // JMP T0
+				default: jumps = false; break;                            //? unrecognized JMP
+			}
+			if (jumps)
+			{
+				this->jmpaddr = static_cast<std::int32_t>(inst & 0xFF);
+				this->delayed = false;
+			}
+			break;
+		}
+
+		case 0x0E: // Loop bottom (BTM / LPS)
+			if (inst & 0x8000000)
+			{
+				// LPS: repeats the last block (jumps to the current PC)
+				if (this->lop != 0)
+				{
+					this->jmpaddr = static_cast<std::int32_t>(this->pc);
+					this->delayed = false;
+					this->lop--;
+				}
+			}
+			else
+			{
+				// BTM: goes back to the loop TOP
+				if (this->lop != 0)
+				{
+					this->jmpaddr = static_cast<std::int32_t>(this->top);
+					this->delayed = false;
+					this->lop--;
+				}
+			}
+			break;
+
+		case 0x0F: // End Commands (END / ENDI)
+			this->_setBit(PCP_EX, false); // stops execution
+			if (inst & 0x8000000)
+			{
+				// ENDI: finishes with an interrupt.
+				// BUT IF THE E FLAG WAS ALREADY 1, IT IS NOT ISSUED. It is easy to miss,
+				// because it is not in the basic description of ENDI: when activating
+				// the DSP, the program termination interrupt flag of the DSP program
+				// control port, bit 18 (E), has to be set to 0. While that flag reads 1,
+				// the termination interrupt is NOT issued, not even when the DSP program
+				// is terminated by the ENDI
+				// instruction.
+				// So E is not a simple "I finished" notice: it is also the gate of
+				// its own interrupt, and whoever wants it again has to clear it
+				// before starting the DSP. We fired it ALWAYS, so a game
+				// that does not clear it got an IRQ the hardware holds back.
+				const bool alreadyWas = (static_cast<uint32_t>(this->pcp) >> PCP_E) & 1;
+				this->_setBit(PCP_E, true);
+				if (!alreadyWas && this->onFinish != nullptr)
+					this->onFinish();
+			}
+			// Reflect PC+1 in the P field of the control port.
+			this->pcp = static_cast<uint32_t>((static_cast<uint32_t>(this->pcp) & ~0xFFu) | ((this->pc + 1) & 0xFFu));
+			break;
+
+		default:
+			//? undefined "Other" sub-command
+			break;
+	}
+}
+
+// ------------------------------------------------------------------
+//  DSP DMA instructions (transfers with the SCU bus)
+//  The immediate path is implemented (without per-cycle timing).
+// ------------------------------------------------------------------
+
+//ok, 15-07-2026 - decodes which of the 8 DMA types it is and executes it
+void ScuDspEngine::_executeDma(std::uint32_t inst)
+{
+	const std::uint32_t sub10 = (static_cast<uint32_t>(inst) >> 10) & 0x1F;
+	const std::uint32_t sub11 = (static_cast<uint32_t>(inst) >> 11) & 0x0F;
+
+	if (sub10 == 0x00)      this->_dspDma01(inst);
+	else if (sub10 == 0x04) this->_dspDma02(inst);
+	else if (sub11 == 0x04) this->_dspDma03(inst);
+	else if (sub10 == 0x0C) this->_dspDma04(inst);
+	else if (sub11 == 0x08) this->_dspDma05(inst);
+	else if (sub10 == 0x14) this->_dspDma06(inst);
+	else if (sub11 == 0x0C) this->_dspDma07(inst);
+	else if (sub10 == 0x1C) this->_dspDma08(inst);
+	//? else: unrecognized DMA pattern
+}
+
+// "add" table (address step) according to bits 15..17
+std::uint32_t ScuDspEngine::_addDma(std::uint32_t inst)
+{
+	switch ((static_cast<uint32_t>(inst) >> 15) & 0x07)
+	{
+		case 0: return 0;
+		case 1: return 1;
+		case 2: return 2;
+		case 3: return 4;
+		case 4: return 8;
+		case 5: return 16;
+		case 6: return 32;
+		case 7: return 64;
+	}
+	return 0;
+}
+
+// checks whether an address falls on the A-Bus (affects the increment step)
+
+void ScuDspEngine::_dspDma05(std::uint32_t inst)
+{
+	//? PORT: _dspDma05 logic not in provided chunk
+}
+
+void ScuDspEngine::_dspDma06(std::uint32_t inst)
+{
+	//? PORT: _dspDma06 logic not in provided chunk
+}
+
+void ScuDspEngine::_dspDma07(std::uint32_t inst)
+{
+	//? PORT: _dspDma07 logic not in provided chunk
+}
+
+void ScuDspEngine::_dspDma08(std::uint32_t inst)
+{
+	//? PORT: _dspDma08 logic not in provided chunk
+}
+// ==== chunk scu_03 ====
+//ok, 15-07-2026 - DMA01: bus -> Data RAM, immediate count (imm)
+void ScuDspEngine::_dspDma01(std::uint32_t inst)
+{
+	const std::uint32_t imm = inst & 0xFF;
+	const std::uint32_t sel = (inst >> 8) & 0x03;
+	std::uint32_t add = this->_addDma(inst);
+
+	if (this->_isABus(static_cast<uint32_t>(this->ra0 << 2)))
+	{
+		if (add > 1) add = 1;
+		for (std::uint32_t i = 0; i < imm; i++)
+		{
+			this->md[sel][this->ct[sel] & 0x3F] = this->readLong(static_cast<uint32_t>(this->ra0 << 2));
+			this->ct[sel] = (this->ct[sel] + 1) & 0x3F;
+			this->ra0 = static_cast<uint32_t>(this->ra0 + add);
+		}
+	}
+	else
+	{
+		for (std::uint32_t i = 0; i < imm; i++)
+		{
+			this->md[sel][this->ct[sel] & 0x3F] = this->readLong(static_cast<uint32_t>(this->ra0 << 2));
+			this->ct[sel] = (this->ct[sel] + 1) & 0x3F;
+			this->ra0 = static_cast<uint32_t>(this->ra0 + (add >> 1));
+		}
+	}
+	this->_setBit(PCP_T0, 0);
+}
+
+//ok, 15-07-2026 - DMA02: Data RAM -> bus, immediate count (imm)
+void ScuDspEngine::_dspDma02(std::uint32_t inst)
+{
+	const std::uint32_t imm = inst & 0xFF;
+	const std::uint32_t sel = (inst >> 8) & 0x03;
+	const std::uint32_t add = this->_addDma(inst);
+
+	if (add != 1)
+	{
+		for (std::uint32_t i = 0; i < imm; i++)
+		{
+			const std::uint32_t val = static_cast<uint32_t>(this->md[sel][this->ct[sel] & 0x3F]);
+			this->writeLong(static_cast<uint32_t>(this->wa0 << 2), val);
+			this->ct[sel] = (this->ct[sel] + 1) & 0x3F;
+			this->wa0 = static_cast<uint32_t>(this->wa0 + (add >> 1));
+		}
+	}
+	else
+	{
+		for (std::uint32_t i = 0; i < imm; i++)
+		{
+			const std::uint32_t val = static_cast<uint32_t>(this->md[sel][this->ct[sel] & 0x3F]);
+			this->writeLong(static_cast<uint32_t>(this->wa0 << 2), val);
+			this->ct[sel] = (this->ct[sel] + 1) & 0x3F;
+			this->wa0 = static_cast<uint32_t>(this->wa0 + 1);
+		}
+	}
+	this->_setBit(PCP_T0, 0);
+}
+
+//ok, 15-07-2026 - DMA03: bus -> Data RAM, indirect count (from MD)
+void ScuDspEngine::_dspDma03(std::uint32_t inst)
+{
+	std::uint32_t count = this->_readCounterMd(inst);
+	std::uint32_t add = this->_addDma(inst);
+	const std::uint32_t sel = (inst >> 8) & 0x3;
+
+	if (this->_isABus(static_cast<uint32_t>(this->ra0 << 2)))
+	{
+		if (add > 1) add = 1;
+		for (std::uint32_t i = 0; i < count; i++)
+		{
+			this->md[sel][this->ct[sel] & 0x3F] = this->readLong(static_cast<uint32_t>(this->ra0 << 2));
+			this->ct[sel] = (this->ct[sel] + 1) & 0x3F;
+			this->ra0 = static_cast<uint32_t>(this->ra0 + add);
+		}
+	}
+	else
+	{
+		for (std::uint32_t i = 0; i < count; i++)
+		{
+			this->md[sel][this->ct[sel] & 0x3F] = this->readLong(static_cast<uint32_t>(this->ra0 << 2));
+			this->ct[sel] = (this->ct[sel] + 1) & 0x3F;
+			this->ra0 = static_cast<uint32_t>(this->ra0 + (add >> 1));
+		}
+	}
+	this->_setBit(PCP_T0, 0);
+}
+
+//ok, 15-07-2026 - DMA04: Data RAM -> bus, indirect count (from MD)
+void ScuDspEngine::_dspDma04(std::uint32_t inst)
+{
+	std::uint32_t count = this->_readCounterMd(inst);
+	const std::uint32_t add = this->_addDma(inst);
+	const std::uint32_t sel = (inst >> 8) & 0x03;
+
+	for (std::uint32_t i = 0; i < count; i++)
+	{
+		const std::uint32_t val = static_cast<uint32_t>(this->md[sel][this->ct[sel] & 0x3F]);
+		this->writeLong(static_cast<uint32_t>(this->wa0 << 2), val);
+		this->ct[sel] = (this->ct[sel] + 1) & 0x3F;
+		this->wa0 = static_cast<uint32_t>(this->wa0 + add);
+	}
+	this->_setBit(PCP_T0, 0);
+}
+
+// DMA05..08: "hold" variants (they restore RA0/WA0 when done)
+
+// reads the count of an indirect DMA from Data RAM (with optional CT++)
+std::uint32_t ScuDspEngine::_readCounterMd(std::uint32_t inst)
+{
+	const std::uint32_t idx = inst & 0x7;
+	const std::uint32_t bank = idx & 0x3;
+	const std::uint32_t count = static_cast<uint32_t>(this->md[bank][this->ct[bank] & 0x3F]);
+	if (idx >= 0x04) // 4..7: increments the bank pointer
+		this->ct[bank] = (this->ct[bank] + 1) & 0x3F;
+	return count;
+}
+
+// restored from the translation (a fix had dropped them)
+bool ScuDspEngine::_isABus(std::uint32_t addr)
+{
+	const std::uint32_t chk = addr & 0x0FF00000;
+	return (chk >= 0x02000000 && chk < 0x05900000);
+}
+
+}

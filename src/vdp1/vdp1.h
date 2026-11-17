@@ -1,0 +1,272 @@
+/**
+ *    Name:         vdp1.h
+ *    Description:  The Saturn's VDP1: sprite and polygon processor. A line-for-line port of htmlsaturn's vdp1.js.
+ *    Version:      0.1.0
+ *    Created:      16-11-2026
+ *    Modified:     16-11-2026
+ *    Author:       Sebastian Toyos
+ */
+
+#pragma once
+
+#include <cstdint>
+#include <array>
+#include <vector>
+#include <string>
+#include <functional>
+#include <memory>
+#include <limits>
+#include <cmath>
+
+#include "bus.h"
+
+namespace saturn {
+
+class SystemBus;
+
+class Vdp1 {
+public:
+    // --- Types ---
+    // A 32-byte command as _readCommand reads it (the JS object, field for field;
+    // "already" is the JS name of the A vertex Y)
+    struct Command {
+        uint32_t addr;
+        uint16_t ctrl;
+        uint16_t link;
+        uint16_t pmod;
+        uint16_t colr;
+        uint16_t srca;
+        uint16_t size;
+        int32_t xa;
+        int32_t already;
+        int32_t xb;
+        int32_t yb;
+        int32_t xc;
+        int32_t yc;
+        int32_t xd;
+        int32_t yd;
+        uint16_t grda;
+    };
+
+    // {r, g, b} as JS numbers: the gouraud walk adds fractional steps to it (_colLeft)
+    struct ColorRGB {
+        double r;
+        double g;
+        double b;
+    };
+
+    struct SpriteInfo {
+        uint32_t index;
+        uint32_t priority;
+        uint32_t calcColor;
+        bool shadowMsb;
+        bool shadowNormal;
+    };
+
+    // --- Constructor / Destructor ---
+    Vdp1(SystemBus* bus);
+    ~Vdp1() = default;   // the JS has no destructor and the VDP1 allocates nothing
+
+    // --- State (Public for debugging) ---
+    SystemBus* bus;
+    uint32_t width;
+    uint32_t height;
+    std::vector<uint8_t> fb; // RGBA output framebuffer (w * h * 4)
+
+    // --- Real double buffer ---
+    std::vector<uint8_t> _fbDisplay; // Private display bank (front)
+    bool workerMode;
+    std::vector<uint8_t> _fbTmp; // Temporary buffer for swapping
+
+    // Bank geometry
+    uint32_t _fbWidth;
+    uint32_t _fbHeight;
+    uint32_t _fbBpp; // 1 or 2
+    uint32_t _interlaced;
+    uint32_t _cramMode;
+
+    // Local coordinate
+    int32_t localX;
+    int32_t localY;
+
+    // Clip windows
+    int32_t sysX2;
+    int32_t sysY2;
+    int32_t userX1;
+    int32_t userY1;
+    int32_t userX2;
+    int32_t userY2;
+
+    // Current pixel state
+    uint32_t _pixel;
+    uint32_t _pixVisible;
+    uint32_t _charWidth;
+    uint32_t _charHeight;
+
+    // Interpolated gouraud color of the current scanline's left column
+    ColorRGB _colLeft;
+
+    // State of the rasterization hot path
+    Command* _drawCmd; //? Pointer to command in VRAM or local copy? JS uses object reference
+    int32_t _drawNumLine;
+    double _drawStepTex;
+    double _drawStepR;
+    double _drawStepG;
+    double _drawStepB;
+    double _drawPreviousStep;
+    uint32_t _drawEnds;
+
+    // Invariants of the current command
+    bool _gpIsTextured;
+    bool _gpSPD;
+    bool _gpEndsOn;
+    uint32_t _gpMode;
+    uint32_t _gpFlip;
+    uint32_t _gpAddrChar;
+    uint32_t _gpColorbank;
+    uint32_t _gpColorlut;
+    uint32_t _gpMaskVis;
+    bool _gpMesh;
+    uint32_t _gpMsbon;
+    uint32_t _gpSubmode;
+
+    // Gouraud table of the current command (4 vertices xBGR555)
+    std::array<ColorRGB, 4> _grd;
+
+    // Reusable buffers for the quad edges
+    std::array<int32_t, 1024> _xLeft;
+    std::array<int32_t, 1024> _yLeft;
+    std::array<int32_t, 1024> _xRight;
+    std::array<int32_t, 1024> _yRight;
+
+    // Reusable object for sprite info
+    SpriteInfo _spi;
+    std::array<uint8_t, 8> _pris;
+    std::array<uint8_t, 8> _ccrs;
+
+    // Latched LOPR
+    uint32_t _loprPending;
+
+    // Diagnostics
+    bool lastPlot;
+    bool lastErase;
+    bool lastSwap;
+    uint32_t commandsDrawn;
+
+    // State of the drawing IN PROGRESS
+    bool _activeDraw;
+    uint32_t _drawAddr;
+    uint32_t _drawGuard;
+    int32_t _drawReturn;
+    uint32_t pxFrame;
+    uint32_t _pxSegment;
+
+    // --- Methods ---
+
+    // VRAM Reads
+    uint8_t _r8(uint32_t a);
+    uint16_t _r16(uint32_t a);
+    int16_t _s16(uint16_t v);
+    uint16_t _reg(uint32_t a);
+    void _setReg(uint32_t a, uint16_t v);
+
+    // Register Accessors
+    uint16_t _tvmr();
+    uint16_t _fbcr();
+    uint16_t _ptmr();
+    uint16_t _ewdr();
+    uint16_t _ewlr();
+    uint16_t _ewrr();
+
+    // Framebuffer Access
+    uint16_t _fbRead(uint32_t idx);
+    void _fbWrite(uint32_t idx, uint16_t v);
+
+    // Color Helpers
+    ColorRGB _cram5(uint32_t idx);
+    ColorRGB _word5(uint16_t w);
+    ColorRGB colorCram(uint32_t idx);
+    ColorRGB colorOf(uint16_t w);
+    uint16_t _color555(uint32_t r, uint32_t g, uint32_t b);
+    uint16_t _mix555(uint16_t d, uint16_t s);
+
+    // Command Reading
+    Command _readCommand(uint32_t addr);
+    void _localCoordinate(const Command& cmd);
+
+    // Main Cycle
+    void plot();
+    // The bank geometry the worker sends along (the JS object {width, height, bpp, interlaced})
+    struct GeoBank {
+        uint32_t width;
+        uint32_t height;
+        uint32_t bpp;
+        uint32_t interlaced;
+    };
+    // The VDP2 buffers are per pixel and may be absent (null in the JS): pointers, nullptr = absent
+    std::vector<uint8_t>& compose(const std::vector<uint8_t>* prioVdp2, const std::vector<uint8_t>* fbVdp2, const std::vector<uint8_t>* shadowOk, const GeoBank* geoBank = nullptr);
+    std::vector<uint8_t>& render();
+
+    // Configuration
+    void _configureGeometry();
+    uint32_t _readModeCram();
+    void _configureResolutionTv();
+    bool _mustPlot();
+
+    // Framebuffer Ops
+    void _erase();
+    void _buildEraseVBlank();
+    bool _swapBanks();
+    void _refreshState();
+
+    // Drawing
+    bool _drawCommands(double budget = std::numeric_limits<double>::infinity());
+    uint32_t _commandCost(uint32_t type, const Command& cmd);
+
+    // Command Handlers
+    void _userClipping(const Command& cmd);
+    void _systemClipping(const Command& cmd);
+    void _spriteNormal(const Command& cmd);
+    void _spriteScaled(const Command& cmd);
+    void _spriteDistorted(const Command& cmd);
+    void _polygon(const Command& cmd);
+    void _polyline(const Command& cmd);
+    void _line(const Command& cmd);
+    void _loadGouraud(const Command& cmd);
+    uint32_t _gouraudAdjust(uint32_t color, int32_t tableValue);
+    uint32_t _maskVisible(uint32_t mode);
+    void _precomputeCommand(const Command& cmd);
+    bool _getpixel(int32_t numLine, int32_t lineIndex);
+    uint32_t _readPattern16(uint32_t base, uint32_t offset);
+    bool _userClipped(int32_t x, int32_t y);
+    bool _sysClipped(int32_t x, int32_t y);
+    bool _estaClipped(const Command& cmd, int32_t x, int32_t y);
+    bool _checkDil(int32_t y);
+    void _putpixel(const Command& cmd, int32_t x, int32_t y);
+
+    // Rasterization Helpers
+    uint16_t _gouraudPixel(uint16_t pix);
+    void _putpixel8(const Command& cmd, uint32_t idx);
+    // cb(x, y, i) != 0 stops the walk; an empty cb is the JS null. Returns the steps (0x7FFFFFFF for a giant shape)
+    int32_t _iterateLine(int32_t x1, int32_t y1, int32_t x2, int32_t y2, bool greedy, const std::function<int32_t(int32_t, int32_t, int32_t)>& cb);
+    double _interp(double start, double end, double steps);
+    void _drawLine(const Command& cmd, int32_t x1, int32_t y1, int32_t x2, int32_t y2, bool greedy, int32_t numLine, double stepTex, double stepR, double stepG, double stepB);
+    bool _pixelDraw(int32_t x, int32_t y, int32_t i);
+    void _lineGouraud(const Command& cmd, int32_t x1, int32_t y1, int32_t x2, int32_t y2, const ColorRGB& table1, const ColorRGB& table2);
+    bool _preClipped(int32_t tlx, int32_t tly, int32_t blx, int32_t bly, int32_t trx, int32_t try_, int32_t brx, int32_t bry);
+    void _drawQuad(const Command& cmd, int32_t tlx, int32_t tly, int32_t blx, int32_t bly, int32_t trx, int32_t try_, int32_t brx, int32_t bry);
+
+    // VDP2 Interaction
+    // regs2: the VDP2 registers, nullptr where the JS has none (the test bus)
+    // the JS returns null (CLOFEN off, no VDP2) or [r, g, b]: ok = false is the null
+    struct ColorOffset { bool ok; std::array<int32_t, 3> c; };
+    ColorOffset _readColorOffsetSprite(const std::vector<uint8_t>* regs2);
+    std::array<uint8_t, 8>& _readPrioritiesSprite(const std::vector<uint8_t>* regs2);
+    bool _ccApplies(uint32_t spcccs, uint32_t spccn, uint32_t prio, uint16_t pix);
+    void _mixWithVdp2(std::vector<uint8_t>& out, uint32_t o, const std::vector<uint8_t>& fbVdp2, int32_t r, int32_t g, int32_t b, uint32_t alpha6);
+    std::array<uint8_t, 8>& _readRatiosSprite(const std::vector<uint8_t>* regs2);
+    std::vector<uint8_t>& _composeOutput(const std::vector<uint8_t>* prioVdp2 = nullptr, const std::vector<uint8_t>* fbVdp2 = nullptr, const std::vector<uint8_t>* shadowOk = nullptr);
+    void _infoPixelSprite(uint32_t type, uint16_t pix, SpriteInfo& res);
+};
+
+} // namespace saturn

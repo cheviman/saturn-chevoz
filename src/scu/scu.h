@@ -1,0 +1,166 @@
+/**
+ *    Name:         scu.h
+ *    Description:  Sega Saturn SCU DSP (32-bit VLIW processor); a line-for-line port of htmlsaturn's scu.js.
+ *    Version:      0.1.0
+ *    Created:      16-11-2026
+ *    Modified:     16-11-2026
+ *    Author:       Sebastian Toyos
+ */
+
+#pragma once
+
+#include <cstdint>
+#include <array>
+#include <functional>
+#include <memory>
+
+namespace saturn {
+
+// File-level JS constants (BigInt masks for 48-bit registers)
+static constexpr std::uint64_t SCU_MASK32 = 0xFFFFFFFFULL;
+static constexpr std::uint64_t SCU_UPPER16 = 0xffff00000000ULL;       // bits 32..47 (high part of 48)
+static constexpr std::uint64_t SCU_MASK_MH = 0x0000ffffffff0000ULL;   // bits 16..47 (to read ALH)
+static constexpr std::uint64_t SCU_BIT47 = 0x800000000000ULL;         // sign of a 48-bit value
+static constexpr std::uint64_t SCU_BIT48 = 0x1000000000000ULL;        // carry of a 48-bit addition
+static constexpr std::uint64_t SCU_MASK48 = 0xFFFFFFFFFFFFULL;
+
+// Bit positions of the Program Control Port
+static constexpr int PCP_LE = 15; // Program counter load enable
+static constexpr int PCP_EX = 16; // Program execute control (starts the DSP)
+static constexpr int PCP_ES = 17; // Program step execute control
+static constexpr int PCP_E  = 18; // Program end interrupt flag
+static constexpr int PCP_V  = 19; // Overflow
+static constexpr int PCP_C  = 20; // Carry
+static constexpr int PCP_Z  = 21; // Zero
+static constexpr int PCP_S  = 22; // Sign
+static constexpr int PCP_T0 = 23; // D0 bus use / DMA execute flag
+static constexpr int PCP_EP = 25; // Temporary stop (pause)
+static constexpr int PCP_PR = 26; // Pause cancel
+
+class ScuDspEngine {
+public:
+    // Program RAM: 256 32-bit words (the game's microprogram).
+    std::array<std::uint32_t, 256> programRam;
+
+    // Data RAM: 4 banks (CT0..CT3) of 64 32-bit words.
+    std::array<std::array<std::uint32_t, 64>, 4> md;
+
+    // SCU bus callbacks (bus.js injects them). No-op by default.
+    std::function<std::uint32_t(std::uint32_t)> readLong;         //? with no bus connected, it reads 0
+    std::function<void(std::uint32_t, std::uint32_t)> writeLong;
+
+    // Optional callback for the end-of-program IRQ (ENDI).
+    std::function<void()> onFinish;
+
+    // Program Control Port state (flags and control bits).
+    std::uint32_t pcp;
+
+    // Program counter (0-255).
+    std::uint32_t pc;
+
+    // Loop top address for BTM (Branch To Memory) instructions.
+    std::uint32_t top;
+
+    // Loop counter.
+    std::uint32_t lop;
+
+    // Pending jump address (-1 if none).
+    std::int32_t jmpaddr;
+
+    // Flag for handling jump delay slots.
+    bool delayed;
+
+    // Current page selection for Data RAM access (0-3).
+    std::uint32_t dataRamPage;
+
+    // Current offset within the Data RAM page (0-63).
+    std::uint32_t dataRamReadAddress;
+
+    // Array of 4 integers holding the current pointers for Data RAM banks CT0-CT3.
+    std::array<std::uint32_t, 4> ct;
+
+    // 32-bit integer holding the multiplier X register.
+    std::uint32_t rx;
+
+    // 32-bit integer holding the multiplier Y register.
+    std::uint32_t ry;
+
+    // 48-bit Accumulator register.
+    std::uint64_t ac;
+
+    // 48-bit P register (Product/ALU operand).
+    std::uint64_t p;
+
+    // 48-bit ALU output.
+    std::uint64_t alu;
+
+    // 48-bit Multiplier output.
+    std::uint64_t mul;
+
+    // Array of 4 flags indicating auto-increment status for MC0-MC3 sources.
+    std::array<bool, 4> incFlg;
+
+    // 32-bit integer holding the RA0 register (written by _writeD1/_writeLoadImm).
+    std::uint32_t ra0;
+
+    // 32-bit integer holding the WA0 register (written by _writeD1/_writeLoadImm).
+    std::uint32_t wa0;
+
+    ScuDspEngine();
+
+    void connectBus(std::function<std::uint32_t(std::uint32_t)> readLong, std::function<void(std::uint32_t, std::uint32_t)> writeLong);
+    void reset();
+
+    // Internal bit manipulation helpers
+    bool _bit(int b);
+    void _setBit(int b, bool v);
+
+    // Public API
+    bool executing() const;
+    bool flagZ() const;
+    bool flagS() const;
+    bool flagC() const;
+    bool flagT0() const;
+
+    void writeRegister(std::uint32_t offset, std::uint32_t value);
+    std::uint32_t readRegister(std::uint32_t offset);
+
+    // Register write handlers
+    void _writeControl(std::uint32_t val);
+    void _writeProgram(std::uint32_t val);
+    void _writeDataDataRam(std::uint32_t val);
+    std::uint32_t _readDataDataRam();
+
+    // Operand read/write handlers
+    std::uint32_t _readSource(std::uint32_t num);
+    void _writeD1(std::uint32_t num, std::uint32_t val);
+    void _writeLoadImm(std::uint32_t num, std::uint32_t val);
+
+    // Execution
+    void execute(int maxSteps);
+    void step();
+
+    // Instruction execution handlers
+    void _executeAlu(std::uint32_t inst);
+    void _fixZS32(std::uint32_t low);
+    void _executeOperation(std::uint32_t inst);
+    void _applyIncrements();
+    void _executeLoadImm(std::uint32_t inst);
+    void _executeOthers(std::uint32_t inst);
+    void _executeDma(std::uint32_t inst);
+    std::uint32_t _addDma(std::uint32_t inst);
+
+    // DMA helpers
+    bool _isABus(std::uint32_t addr);
+    void _dspDma01(std::uint32_t inst);
+    void _dspDma02(std::uint32_t inst);
+    void _dspDma03(std::uint32_t inst);
+    void _dspDma04(std::uint32_t inst);
+    void _dspDma05(std::uint32_t inst);
+    void _dspDma06(std::uint32_t inst);
+    void _dspDma07(std::uint32_t inst);
+    void _dspDma08(std::uint32_t inst);
+    std::uint32_t _readCounterMd(std::uint32_t inst);
+};
+
+} // namespace saturn
