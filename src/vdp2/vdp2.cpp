@@ -3,7 +3,7 @@
  *    Description:  Ported from htmlsaturn (comments kept).
  *    Version:      0.1.0
  *    Created:      17-11-2026
- *    Modified:     17-11-2026
+ *    Modified:     20-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -2004,8 +2004,9 @@ std::array<int, 3> Vdp2::_fetchPixelCell(const LayerConfig& layer, uint32_t char
 			const uint32_t dot = this->_vl(charaddr + ((y * cellw) + x) * 4);
 			if(!(dot & 0x80000000) && layer.transparency) return { -1, -1, -1 };
 			// 0x00BBGGRR: red in the low bits, as in RGB555. Read the other way round,
-			// the Sonic FMV showed Sonic red with a blue face.
-			return { dot & 0xFF, (dot >> 8) & 0xFF, (dot >> 16) & 0xFF };
+			// the Sonic FMV showed Sonic red with a blue face. dot is uint32_t: narrowing it to int inside
+			// braces is an error in clang (gcc only warns), so each channel (0-255) is cast.
+			return { static_cast<int>(dot & 0xFF), static_cast<int>((dot >> 8) & 0xFF), static_cast<int>((dot >> 16) & 0xFF) };
 		}
 		default:
 			return { -1, -1, -1 };

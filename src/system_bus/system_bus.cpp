@@ -3,7 +3,7 @@
  *    Description:  Ported from htmlsaturn (comments kept).
  *    Version:      0.1.0
  *    Created:      17-11-2026
- *    Modified:     17-11-2026
+ *    Modified:     20-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -2318,9 +2318,12 @@ void SystemBus::_cdDtWriteWord(uint16_t val)
 void SystemBus::_cdExecute()
 {
 	auto& cd = *this->cd;
-	// CD[0]=CR1, CD[1]=CR2, CD[2]=CR3, CD[3]=CR4.
-	const uint16_t cr[4] = { this->_readRegBE(this->cdRegs.data(), 0x18, 2), this->_readRegBE(this->cdRegs.data(), 0x1C, 2),
-		             this->_readRegBE(this->cdRegs.data(), 0x20, 2), this->_readRegBE(this->cdRegs.data(), 0x24, 2) };
+	// CD[0]=CR1, CD[1]=CR2, CD[2]=CR3, CD[3]=CR4. _readRegBE returns uint32_t: narrowing it inside braces
+	// is an error in clang (gcc only warns), and a 2-byte read fits in 16 bits, so each one is cast.
+	const uint16_t cr[4] = { static_cast<uint16_t>(this->_readRegBE(this->cdRegs.data(), 0x18, 2)),
+		             static_cast<uint16_t>(this->_readRegBE(this->cdRegs.data(), 0x1C, 2)),
+		             static_cast<uint16_t>(this->_readRegBE(this->cdRegs.data(), 0x20, 2)),
+		             static_cast<uint16_t>(this->_readRegBE(this->cdRegs.data(), 0x24, 2)) };
 	const uint8_t cmd = (cr[0] >> 8) & 0xFF;
 	// Many commands carry the filter/partition number in the high byte of CR3.
 	const uint8_t pnum = (cr[2] >> 8) & 0xFF;
