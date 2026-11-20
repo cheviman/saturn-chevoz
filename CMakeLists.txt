@@ -1,8 +1,8 @@
 # Name:         CMakeLists.txt
 # Description:  The native debugging emulator: the core as a library, its tests.
-# Version:      0.1.0
+# Version:      0.2.0
 # Created:      16-11-2026
-# Modified:     17-11-2026
+# Modified:     20-11-2026
 # Author:       Sebastian Toyos
 
 cmake_minimum_required(VERSION 3.20)
@@ -70,4 +70,12 @@ add_executable(test_scsp_dspfloat tests/scsp/dspfloat.cpp)
 target_link_libraries(test_scsp_dspfloat PRIVATE saturn_core)
 if(EXISTS ${CMAKE_CURRENT_BINARY_DIR}/scsp-dspfloat.txt)
 	add_test(NAME scsp_dspfloat COMMAND test_scsp_dspfloat ${CMAKE_CURRENT_BINARY_DIR}/scsp-dspfloat.txt)
+endif()
+
+# VDP2 8x8 and 16x16 cells, flipped and not, on NBG0 and RBG0, against htmlsaturn's frame (#64). The case
+# file is generated (not in the repo): node tests/vdp2/export-cells.mjs <htmlsaturn> build/vdp2-cells.txt
+add_executable(test_vdp2_cells tests/vdp2/cells.cpp)
+target_link_libraries(test_vdp2_cells PRIVATE saturn_core)
+if(EXISTS ${CMAKE_CURRENT_BINARY_DIR}/vdp2-cells.txt)
+	add_test(NAME vdp2_cells COMMAND test_vdp2_cells ${CMAKE_CURRENT_BINARY_DIR}/vdp2-cells.txt)
 endif()
