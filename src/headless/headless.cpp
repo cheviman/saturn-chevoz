@@ -3,7 +3,7 @@
  *    Description:  Runs the native emulator without a window, frame by frame; a line-for-line port of htmlsaturn's headless.mjs.
  *    Version:      0.1.0
  *    Created:      17-11-2026
- *    Modified:     17-11-2026
+ *    Modified:     21-11-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -482,6 +482,13 @@ int main(int argc, char** argv)
 		const std::string biosPath = argv[3];
 		// --trace: one state line per frame (emu/tests/compare/trace.mjs prints the same from the JS), nothing else
 		const bool traceMode = argc > 4 && std::string(argv[4]) == "--trace";
+		// --events=F0-F1 (#134): inside those frames, one "ev" line per chip register access and per
+		// interrupt the master takes, with its PC and cycles (trace.mjs prints the same from the JS)
+		int eventFrom = -1, eventTo = -1;
+		for(int i = 4; i < argc; i++)
+			if(std::sscanf(argv[i], "--events=%d-%d", &eventFrom, &eventTo) == 2) break;
+			else eventFrom = eventTo = -1;
+		const int dumpFrame = argc > 5 && argv[5][0] != '-' ? std::atoi(argv[5]) : -1;
 		std::ostream& out = traceMode ? std::clog : std::cout;
 
 		out << "HEADLESS: BIOS = " << fs::path(biosPath).filename().string() << std::endl;
@@ -562,6 +569,7 @@ int main(int argc, char** argv)
 
 		for(int f = 0; f < maxFrames; f++)
 		{
+			bus.traceEvents = cpu->traceEvents = f >= eventFrom && f <= eventTo;
 			try { runFrame(); }
 			catch(const M68kCore::FatalError& e) { std::cerr << "DIAG frame " << f << ": FatalError " << e.error << " " << e.message << std::endl; throw; }
 			catch(const M68kCore::Exception23& e) { std::cerr << "DIAG frame " << f << ": Exception23 " << e.num << std::endl; throw; }
@@ -581,7 +589,7 @@ int main(int argc, char** argv)
 					<< " sr=" << hexStr(fnv1a(bus.soundRam.data(), bus.soundRam.size()), 8)
 					<< " rt=" << bus.rtcMs // clock for frame-by-frame comparison (#66)
 					<< "\n";
-				if(argc > 5 && f == std::atoi(argv[5]))   // optional: write the four hashed blocks at that frame (trace.mjs does the same)
+				if(f == dumpFrame)   // optional: write the four hashed blocks at that frame (trace.mjs does the same)
 				{
 					const auto dumpBlock = [f](const char* n, const uint8_t* d, size_t len) {
 						std::ofstream out(std::string(n) + "_cpp_" + std::to_string(f) + ".bin", std::ios::binary);

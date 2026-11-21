@@ -6,7 +6,7 @@
  *                  hardware facts and are kept in sh2.cpp.
  *    Version:      0.1.0
  *    Created:      16-11-2026
- *    Modified:     16-11-2026
+ *    Modified:     21-11-2026
  *    Author:       Sebastian Toyos
  */
 #pragma once
@@ -84,6 +84,8 @@ public:
 
 	// --- Idle-loop detection ---
 	bool idle;
+	// --events (#134): print each interrupt this CPU takes, with the PC it leaves and its cycles
+	bool traceEvents = false;
 	int32_t idleBackPC;
 	bool writeOnWrap;
 	bool readInternalReg;

@@ -278,6 +278,8 @@ void Sh2::requestInterrupt(int32_t level, int32_t vector)
 	// Handles an interrupt: pushes SR and PC, raises IMASK to the level, jumps to the vector.
 	void Sh2::_serveInterrupt(int32_t level, int32_t vector)
 	{
+		if(this->traceEvents)
+			std::printf("ev irq l=%d v=%02x m=%08x mc=%lld\n", level, vector, this->pc, static_cast<long long>(this->cycles));
 		this->sleeping = false;
 		this->idle = false;                   // waking from idle: the PC goes to the handler, not to the loop
 		this->r[15] = (this->r[15] - 4) | 0;

@@ -3,7 +3,7 @@
  *    Description:  Sega Saturn System Bus (memory map, MMIO, SCU, SMPC, CD Block, SCSP, VDP); a line-for-line port of htmlsaturn's bus.js.
  *    Version:      0.1.0
  *    Created:      16-11-2026
- *    Modified:     16-11-2026
+ *    Modified:     21-11-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -493,6 +493,12 @@ public:
     
     uint32_t _mmioRead(uint32_t a, int size);
     void _mmioWrite(uint32_t a, uint32_t value, int size);
+    uint32_t _mmioReadDevice(uint32_t a, int size);
+    void _mmioWriteDevice(uint32_t a, uint32_t value, int size);
+    // --events (#134): one line per chip register access, with the master SH-2's PC and cycles,
+    // the same format as htmlsaturn's bus.js, so the two can be diffed inside a frame.
+    bool traceEvents = false;
+    void _traceMmio(char kind, uint32_t a, int size, uint32_t value);
     
     uint32_t _readRegBE(const uint8_t* buf, uint32_t off, int size);
     void _writeRegBE(uint8_t* buf, uint32_t off, uint32_t value, int size);

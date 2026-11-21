@@ -3,7 +3,7 @@
  *    Description:  Ported from htmlsaturn (comments kept).
  *    Version:      0.1.0
  *    Created:      17-11-2026
- *    Modified:     20-11-2026
+ *    Modified:     21-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -22,6 +22,7 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <iostream>
 #include <cstring>
 #include <cmath>
 #include <cctype>
@@ -1337,6 +1338,12 @@ void SystemBus::_cdFlsReset()
 	f->doAuth = false;
 	f->abort = false;
 	f->gen = false;
+	// The JS drops its generator (gen = null) and the next operation starts from the top; the
+	// C++ state machine has to be put back to its start by hand. Without it the Change Directory
+	// that follows Auth Device resumed at step 1 (waiting for the auth sector) and never sought
+	// the volume descriptors: measured with --events at frame 417 (#134). //ok, 21-11-2026
+	f->genStep = 0;
+	f->readI = 0;
 	f->pbufOffs = 0;
 	f->totalCount = 0;
 	f->totalMax = 0;
@@ -1445,6 +1452,7 @@ void SystemBus::_cdTranslateToc()
 // Sets HIRQ bits and re-evaluates the CD interrupt.
 void SystemBus::_cdIrq(uint16_t bits)
 {
+	if(this->traceEvents) this->_traceMmio('i', 0x05890008, 2, bits);   // --events: HIRQ bits the CD block raises
 	this->cdHirq |= (bits & 0xFFFF);
 	this->_cdUpdateIrq();
 	// Wake the pollers RIGHT NOW: a CD event (sector delivered, transfer
@@ -1536,7 +1544,13 @@ void SystemBus::_cdResp(uint16_t r0, uint16_t r1, uint16_t r2, uint16_t r3)
 int32_t SystemBus::_cdBufAlloc()
 {
 	auto& cd = *this->cd;
-	return cd.free.size() > 0 ? cd.free.back() : 0xFF;
+	// The JS's cd.free.pop() takes the buffer OUT of the free list. The port read back() and left it
+	// there, so every sector went into the same buffer, the list never emptied and BFUL never rose:
+	// the BIOS read IP.BIN back as zeros at frame 416, measured with --events (#134). //ok, 21-11-2026
+	if(cd.free.empty()) return 0xFF;
+	const int32_t b = cd.free.back();
+	cd.free.pop_back();
+	return b;
 }
 
 // Returns a buffer to the free stack (the special codes >= 0xF0 are
@@ -2328,6 +2342,9 @@ void SystemBus::_cdExecute()
 	// Many commands carry the filter/partition number in the high byte of CR3.
 	const uint8_t pnum = (cr[2] >> 8) & 0xFF;
 	auto& fls = cd.fls;
+	if(this->traceEvents)   // --events (#134): the command the CD block runs, with what the host wrote in CR1-CR4
+		std::printf("ev cmd cr=%04x %04x %04x %04x m=%08x mc=%lld\n", cr[0], cr[1], cr[2], cr[3],
+			this->cpuMaster ? this->cpuMaster->pc : 0u, this->cpuMaster ? static_cast<long long>(this->cpuMaster->cycles) : 0LL);
 
 	// While the CD block is authenticating the disc it does NOT serve anything: it answers
 	// everything with 0xFFFF (and the usual CMOK). Faithful to Mednafen's cdb.cpp.
@@ -4155,7 +4172,31 @@ void SystemBus::writeLong(uint32_t addr, uint32_t value)
 }
 
 // ---------- MMIO: chip registers (stubs with logging) ----------
+// --events (#134): the access goes to the chip first, then the line is printed, so a read shows
+// what the chip answered. The PC and cycles are the master's whoever made the access (the slave,
+// the SCU DMA): the master is the one compared against htmlsaturn.
 uint32_t SystemBus::_mmioRead(uint32_t a, int size)
+{
+	const uint32_t v = this->_mmioReadDevice(a, size);
+	if(this->traceEvents) this->_traceMmio('r', a, size, v);
+	return v;
+}
+
+void SystemBus::_mmioWrite(uint32_t a, uint32_t value, int size)
+{
+	this->_mmioWriteDevice(a, value, size);
+	if(this->traceEvents) this->_traceMmio('w', a, size, value);
+}
+
+void SystemBus::_traceMmio(char kind, uint32_t a, int size, uint32_t value)
+{
+	char line[96];
+	std::snprintf(line, sizeof line, "ev %c%d a=%08x v=%08x m=%08x mc=%lld", kind, size, a, value,
+		this->cpuMaster ? this->cpuMaster->pc : 0u, this->cpuMaster ? static_cast<long long>(this->cpuMaster->cycles) : 0LL);
+	std::cout << line << '\n';
+}
+
+uint32_t SystemBus::_mmioReadDevice(uint32_t a, int size)
 {
 	// SMPC (0x00100000 - 0x0017FFFF): byte-wide registers at odd addresses.
 	if(a >= 0x00100000 && a < 0x00180000)
@@ -4328,7 +4369,7 @@ static const std::map<uint32_t, double> SMPC_LATENCY = {
 	{0x0D, 100000 * SMPC_US}, {0x0E, 100000 * SMPC_US}, {0x0F, 100000 * SMPC_US}   // SYSRES CKCHG352/320
 };
 
-void SystemBus::_mmioWrite(uint32_t a, uint32_t value, int size)
+void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 	{
 		// Input capture of the SH-2s (0x21000000-0x21FFFFFF from the CPU, which the bus already
 		// masked to 27 bits -> 0x01000000-0x01FFFFFF): the DOORBELL between the two CPUs.

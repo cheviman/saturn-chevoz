@@ -2,10 +2,10 @@
  *    Name:         trace.mjs
  *    Description:  Per-frame state of htmlsaturn's headless (SH-2 PCs and cycles, hashes of WRAM, VDP2
  *                  VRAM and sound RAM, RTC clock): the JS side of the frame-by-frame comparison with saturn_headless --trace.
- *                  Usage: node trace.mjs <htmlsaturn dir> <game folder or .cue> <frames> <bios file>
- *    Version:      0.1.0
+ *                  Usage: node trace.mjs <htmlsaturn dir> <game folder or .cue> <frames> <bios file> [dumpFrame] [--events=F0-F1]
+ *    Version:      0.2.0
  *    Created:      17-11-2026
- *    Modified:     17-11-2026
+ *    Modified:     21-11-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -17,7 +17,12 @@ const dir = process.argv[2];
 const game = process.argv[3];
 const frames = parseInt(process.argv[4], 10);
 const biosFile = process.argv[5];
-const dumpFrame = process.argv[6] !== undefined ? parseInt(process.argv[6], 10) : -1;   // optional: write the four hashed blocks at that frame
+const dumpFrame = process.argv[6] !== undefined && !process.argv[6].startsWith("-") ? parseInt(process.argv[6], 10) : -1;   // optional: write the four hashed blocks at that frame
+// --events=F0-F1 (#134): inside those frames, one "ev" line per chip register access and per interrupt the
+// master takes, with its PC and cycles (saturn_headless --trace --events=F0-F1 prints the same)
+const evArg = process.argv.slice(6).map((a) => /^--events=(\d+)-(\d+)$/.exec(a)).find((m) => m);
+const eventFrom = evArg ? parseInt(evArg[1], 10) : -1;
+const eventTo = evArg ? parseInt(evArg[2], 10) : -1;
 
 if(!dir || !game || !frames || !biosFile)
 {
@@ -46,6 +51,7 @@ H.loadDiscFromCue(game);
 
 for(let f = 0; f < frames; f++)
 {
+	H.bus.traceEvents = H.cpu.traceEvents = f >= eventFrom && f <= eventTo;
 	H.runFrame();
 	const { bus, cpu, cpuSlave } = H;
 	console.log(
