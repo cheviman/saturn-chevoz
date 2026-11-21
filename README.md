@@ -19,6 +19,7 @@ talks to the emulator through the MCP or gdb stay MIT.
 | 68000 (EstyJS core) | ported from htmlsaturn's EstyJS | the differential against the JS on every opcode: **258,512 / 262,144** (the address-error frame and `EXT.W` still differ) |
 | bus, scheduler, SCU, VDP1, VDP2, SCSP, CD block, cartridge | ported from htmlsaturn; compiles | the whole machine on Sega Rally, 300 frames: SH-2 PCs and cycles, WRAM and VDP2 VRAM identical every frame; the sound RAM differs from frame 87 |
 | VDP2 character cells (NBG0 and RBG0; 8x8 and 16x16; no flip, H, V, HV) | ported from htmlsaturn | the frame against htmlsaturn's, pixel by pixel: **16 / 16** scenes (#64) |
+| SCU DSP DMAs (DMA01-08; A-Bus and WRAM-H; address steps 1 and 2) | ported from htmlsaturn | the bus accesses, Data RAM and registers against htmlsaturn's: **33 / 33** programs (#63) |
 
 ## Building and testing
 
@@ -34,11 +35,12 @@ On Windows, from a Visual Studio developer prompt (Build Tools are enough), usin
 comes with Visual Studio: an MSYS2 CMake can't drive MSVC.
 
 The differential cases are generated, not stored (48 MB), and so are the VDP2 scenes with
-htmlsaturn's frames (7.5 MB):
+htmlsaturn's frames (7.5 MB) and the SCU DSP programs with what htmlsaturn left (120 KB):
 
 ```
 node tests/sh2/export-differential.mjs <path to htmlsaturn> build/sh2-differential.txt
 node tests/vdp2/export-cells.mjs <path to htmlsaturn> build/vdp2-cells.txt
+node tests/scu/export-dma.mjs <path to htmlsaturn> build/scu-dsp-dma.txt
 ```
 
 Configure again after generating them, and `ctest` picks them up.

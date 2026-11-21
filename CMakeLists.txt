@@ -1,6 +1,6 @@
 # Name:         CMakeLists.txt
 # Description:  The native debugging emulator: the core as a library, its tests.
-# Version:      0.2.0
+# Version:      0.3.0
 # Created:      16-11-2026
 # Modified:     20-11-2026
 # Author:       Sebastian Toyos
@@ -78,4 +78,13 @@ add_executable(test_vdp2_cells tests/vdp2/cells.cpp)
 target_link_libraries(test_vdp2_cells PRIVATE saturn_core)
 if(EXISTS ${CMAKE_CURRENT_BINARY_DIR}/vdp2-cells.txt)
 	add_test(NAME vdp2_cells COMMAND test_vdp2_cells ${CMAKE_CURRENT_BINARY_DIR}/vdp2-cells.txt)
+endif()
+
+# The SCU DSP's DMAs: the hold ones (DMA05-08), with DMA01-04 and no DMA as the control, against htmlsaturn's
+# bus accesses, Data RAM and registers (#63). The case file is generated (not in the repo):
+# node tests/scu/export-dma.mjs <htmlsaturn> build/scu-dsp-dma.txt
+add_executable(test_scu_dsp_dma tests/scu/dma.cpp)
+target_link_libraries(test_scu_dsp_dma PRIVATE saturn_core)
+if(EXISTS ${CMAKE_CURRENT_BINARY_DIR}/scu-dsp-dma.txt)
+	add_test(NAME scu_dsp_dma COMMAND test_scu_dsp_dma ${CMAKE_CURRENT_BINARY_DIR}/scu-dsp-dma.txt)
 endif()
