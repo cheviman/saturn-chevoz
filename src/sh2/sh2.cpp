@@ -1,9 +1,9 @@
 /**
  *    Name:         sh2.cpp
  *    Description:  The SH-2, ported line for line from htmlsaturn's sh2.js (comments kept).
- *    Version:      0.1.0
+ *    Version:      0.1.1
  *    Created:      16-11-2026
- *    Modified:     16-11-2026
+ *    Modified:     21-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -1447,11 +1447,20 @@ int32_t Sh2::step()
 	const uint32_t pcBefore = this->pc;
 	const uint16_t op = this->readInstr(this->pc);   // through the instruction cache (or directly if it is off)
 	this->pc = (this->pc + 2) & 0xFFFFFFFF;
+	const auto cyclesBefore = this->cycles;
 	this->execute(op);
 	// REAL cost of the instruction (see SH2_CYCLES above), not a fixed 1. The
 	// conditionals that branch add their extra from group8(), so here the table is read
 	// AFTER executing: if it were added before, group8's += would be overwritten.
 	this->cycles += SH2_CYCLES[op & 0xFFFF];
+	// The FRT and the WDT count the instruction's cycles, not one per instruction (#73). One was
+	// advanced at the start of step(), so the rest goes here, with the extra cycles of a taken
+	// branch (group 8) that execute() adds.
+	//? One cycle before the instruction and the rest after it: where inside the instruction the
+	//? real timers tick is not measured.
+	const uint32_t cost = (uint32_t)(this->cycles - cyclesBefore);
+	this->_frtRun(cost - 1);
+	this->_wdtRun(cost - 1);
 
 	// Idle loop detection: if it was a short branch BACKWARD (delta <= 16 bytes, a
 	// loop of <= 8 instructions) and the complete architectural state was IDENTICAL to that of
