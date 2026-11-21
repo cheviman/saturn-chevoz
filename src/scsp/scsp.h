@@ -1,9 +1,9 @@
 /**
  *    Name:         scsp.h
  *    Description:  Sega Saturn SCSP (Sound Control and Synthesis Processor); a line-for-line port of htmlsaturn's scsp.js.
- *    Version:      0.1.0
+ *    Version:      0.1.1
  *    Created:      16-11-2026
- *    Modified:     16-11-2026
+ *    Modified:     21-11-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -230,7 +230,7 @@ public:
     int dspFrcReg;
     int dspYReg;
     int dspSftReg;
-    bool dspReadsPending;
+    uint8_t dspReadsPending;   // 0 = none, 1 = read pending, 2 = pending with NOFL: as a bool the 2 became 1 and a NOFL read was converted as a float (#134)
     int dspReadsValue;
     bool dspWritePending;
     int dspWriteValue;

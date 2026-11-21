@@ -1,9 +1,9 @@
 /**
  *    Name:         scsp.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.0
+ *    Version:      0.1.1
  *    Created:      17-11-2026
- *    Modified:     17-11-2026
+ *    Modified:     21-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -1021,7 +1021,9 @@ void ScspEngine::_executeDsp()
 		// the shift is done with division (>> would truncate to 32 bits in JS).
 		int32_t ySigned = static_cast<int32_t>(static_cast<uint32_t>(yInput) << 19) >> 19;
 		int64_t product64 = static_cast<int64_t>(ySigned) * static_cast<int64_t>(xInput);
-		int product = static_cast<int>(product64 / 4096);   // the JS Math.floor
+		// The multiplier's output is the product's bits from 12 up, so a negative product rounds down (the JS
+		// Math.floor): / alone rounds toward zero and gave one more on every negative product (#134).
+		int product = static_cast<int>((product64 - ((product64 < 0) ? 4095 : 0)) / 4096);
 
 		int outSum = (f & DSPF_BSEL) ? this->dspSftReg : temp;
 		if(f & DSPF_NEGB) outSum = -outSum;
