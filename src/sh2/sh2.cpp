@@ -1,7 +1,7 @@
 /**
  *    Name:         sh2.cpp
  *    Description:  The SH-2, ported line for line from htmlsaturn's sh2.js (comments kept).
- *    Version:      0.1.2
+ *    Version:      0.1.3
  *    Created:      16-11-2026
  *    Modified:     22-11-2026
  *    Author:       Sebastian Toyos
@@ -1597,9 +1597,11 @@ int32_t Sh2::runDry(int32_t cyclesMax)
 		auto& b = this->internalRegs;
 		const uint16_t frc = ((b[0x12] << 8) | b[0x13]) & 0xFFFF;
 		// Distance in ticks. A 0 means "it is already there", i.e. it goes all the way
-		// around (65536) before matching again.
-		auto dist = [frc](uint16_t obj) -> uint16_t { uint16_t d = (obj - frc) & 0xFFFF; return d == 0 ? 0x10000 : d; };
-		const uint16_t ticks = std::min({dist(f.ocra), dist(f.ocrb), dist(0)});
+		// around (65536) before matching again. 32 bits and not 16: 65536 does not fit in a
+		// uint16_t, and as 0 it made `ticks - 1` wrap and lifted the cap (sh2.js's numbers keep
+		// 65536). //ok, 22-11-2026 (#155)
+		auto dist = [frc](uint32_t obj) -> uint32_t { uint32_t d = (obj - frc) & 0xFFFF; return d == 0 ? 0x10000 : d; };
+		const uint32_t ticks = std::min({dist(f.ocra), dist(f.ocrb), dist(0)});
 		// Cycles until THAT tick: what is left to complete the tick in progress, plus the
 		// whole periods of the ticks that follow. 1 is subtracted to stay on the cycle
 		// BEFORE: step() does the tick.
@@ -1614,7 +1616,9 @@ int32_t Sh2::runDry(int32_t cyclesMax)
 	if(w.active)
 	{
 		const uint8_t cnt = this->internalRegs[0x81] & 0xFF;
-		const uint8_t ticks = 0x100 - cnt;             // the ones left to wrap around to 0
+		// The ones left to wrap around to 0: 256 with WTCNT at 0, which a uint8_t made 0, the
+		// same slip as the FRT's dist above. //ok, 22-11-2026 (#155)
+		const uint32_t ticks = 0x100 - cnt;
 		const uint32_t until = (w.period - w.remainder) + (uint32_t)(ticks - 1) * w.period - 1;
 		if(until < k) k = until;
 	}

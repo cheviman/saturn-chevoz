@@ -1,6 +1,6 @@
 # Name:         CMakeLists.txt
 # Description:  The native debugging emulator: the core as a library, its tests.
-# Version:      0.3.1
+# Version:      0.3.2
 # Created:      16-11-2026
 # Modified:     22-11-2026
 # Author:       Sebastian Toyos
@@ -53,6 +53,12 @@ add_test(NAME sh2_oracle COMMAND test_sh2_oracle ${CMAKE_CURRENT_SOURCE_DIR}/tes
 add_executable(test_sh2_sci tests/sh2/sci.cpp)
 target_link_libraries(test_sh2_sci PRIVATE saturn_core)
 add_test(NAME sh2_sci COMMAND test_sh2_sci)
+
+# The SH-2's idle skip against its timers (#155): runDry stops one cycle before the FRT's and the WDT's
+# next event, a whole turn away when the counter already sits on one. Needs no exported file.
+add_executable(test_sh2_rundry_timers tests/sh2/rundry_timers.cpp)
+target_link_libraries(test_sh2_rundry_timers PRIVATE saturn_core)
+add_test(NAME sh2_rundry_timers COMMAND test_sh2_rundry_timers)
 
 # The SH-2 against htmlsaturn's SH-2 on every opcode. The case file is generated (48 MB, not in the
 # repo): node tests/sh2/export-differential.mjs <htmlsaturn> build/sh2-differential.txt
