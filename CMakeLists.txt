@@ -2,7 +2,7 @@
 # Description:  The native debugging emulator: the core as a library, its tests.
 # Version:      0.3.0
 # Created:      16-11-2026
-# Modified:     20-11-2026
+# Modified:     22-11-2026
 # Author:       Sebastian Toyos
 
 cmake_minimum_required(VERSION 3.20)
@@ -38,7 +38,7 @@ target_include_directories(saturn_core PUBLIC src)
 
 # Runs the emulator without a window, frame by frame (port of htmlsaturn's headless.mjs): the native
 # side of the frame-by-frame comparison against the JS.
-add_executable(saturn_headless src/headless/headless.cpp src/headless/frame_io.cpp src/headless/audio_out.cpp)
+add_executable(saturn_headless src/headless/headless.cpp src/headless/frame_io.cpp src/headless/audio_out.cpp src/headless/smem_io.cpp)
 target_link_libraries(saturn_headless PRIVATE saturn_core)
 
 enable_testing()

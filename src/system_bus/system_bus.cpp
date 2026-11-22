@@ -3,7 +3,7 @@
  *    Description:  Ported from htmlsaturn (comments kept).
  *    Version:      0.1.0
  *    Created:      17-11-2026
- *    Modified:     21-11-2026
+ *    Modified:     22-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -269,18 +269,20 @@ saturn::SystemBus::SystemBus() {
     smpcResetHab = true;     // reset button enabled (RESENAB/RESDISA)
     smpcSoundOn = false;     // sound CPU (68000)
     smpcCdOn = false;        // CD block
-    // SMEM: the 4 bytes of battery-backed memory that the SMPC provides. They
-    // are written by the SETSMEM command (17H) and read back in the INTBACK status
-    // (OREG12-15). They start at 0: the contents of SMEM are cleared to 0 on an
-    // SMPC cold reset, and a cold reset is exactly what happens when the console is
-    // powered on without a battery (which is our case: we do not persist SMEM
-    // yet).
-    //? Mednafen DOES persist it together with the RTC (smpc.c:400, same file as the
-    //? clock) and also puts the language in the low nibble of SMEM4
-    //? (SaveMem[3] = (SaveMem[3] & 0xF0) | lang, smpc.c:467). We have nowhere
-    //? to store it: backupDirty persists the backup RAM, not the SMPC.
-    //? //!wip, 16-07-2026
-    smpcSmem = {0, 0, 0, 0};
+    // SMEM: the 4 bytes of battery-backed memory that the SMPC provides (ST-169-R1
+    // p.44). They are written by the SETSMEM command (17H, Table 2.2) and read back in
+    // the INTBACK status (OREG12-15, p.41). They start at 0: a cold reset zeroes them,
+    // and a cold reset is what happens when the main power comes on with no battery or a
+    // dead one (p.44, SETSMEM's remarks), which is the bus's own case: it has no battery.
+    // The battery is the headless's: --smem gives the 4 bytes at power-on and --smem-file
+    // keeps them between runs (emu/src/headless/smem_io.cpp, #151), both after this
+    // constructor.
+    //? Mednafen persists it together with the RTC (smpc.c:400, same file as the
+    //? clock) and puts the language in the low nibble of SMEM4
+    //? (SaveMem[3] = (SaveMem[3] & 0xF0) | lang, smpc.c:467). Where the BIOS keeps
+    //? the language is not in ST-169-R1 (it only says SMEM is the user's 4 bytes):
+    //? unmeasured here.
+    smpcSmem.fill(0);
     // Console region (OREG9 of the INTBACK). It is overwritten by loadBios() according to the
     // ROM header; the default only applies if a BIOS was never loaded.
     areaCode = SMPC_AREA_NA;
@@ -861,8 +863,9 @@ void SystemBus::_intbackStatus()
 	// memory, written by SETSMEM (17H). THIS is the only reader of SMEM: the
 	// game reads it back through here (SETSMEM sets all 4 bytes
 	// at the same time; to update the contents, the INTBACK command is used to read the
-	// currently held data). Mednafen smpc.c:1349-1350: OREG[0xC + i] = SaveMem[i].
-	for(int i = 0; i < 4; i++) o(0xC + i, this->smpcSmem[i]);
+	// currently held data, ST-169-R1 p.44). OREG12-15 are "SMEM 1-4 Saved Data" in
+	// INTBACK's result (p.41). Mednafen smpc.c:1349-1350: OREG[0xC + i] = SaveMem[i].
+	for(int i = 0; i < SMPC_SMEM_BYTES; i++) o(SMPC_OREG_SMEM1 + i, this->smpcSmem[i]);
 }
 
 // INTBACK peripheral data, from OREG0 (overwrites the status).
@@ -4564,17 +4567,17 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 					//? implemented wrong. //!wip, 16-07-2026
 					case 0x17:                                    // SETSMEM: write the SMEM
 						// The SMPC's 4 bytes of battery-backed memory come from IREG0-3.
-						// SETSMEM = 17H, input IREG 0-3, output OREG 31: the SMPC
-						// provides 4 bytes of battery-backed memory (SMEM), and this
-						// command sets data into SMEM.
+						// SETSMEM = 17H, input IREG 0-3, output OREG 31 (ST-169-R1
+						// Table 2.2, p.44): the SMPC provides 4 bytes of battery-backed
+						// memory (SMEM), and this command sets data into SMEM.
 						// It is "category C": its ONLY result is the echo in OREG31,
 						// which we already wrote above. The IREGs live at 0x01,0x03,0x05,0x07
 						// (byte-wide at odd addresses).
 						// Yabause smpc.c SmpcSETSMEM: for(i=0;i<4;i++) SMEM[i] = IREG[i];
 						// Mednafen smpc.c:1641-1642: for(i<4) SaveMem[i] = IREG[i];
 						// On hardware the 4 bytes are ALWAYS written together
-						// (SETSMEM sets the 4 bytes at the same time).
-						for(int i = 0; i < 4; i++)
+						// (SETSMEM sets the 4 bytes at the same time, p.44).
+						for(int i = 0; i < SMPC_SMEM_BYTES; i++)
 							this->smpcSmem[i] = this->smpc[0x01 + i * 2];
 						break;
 					case 0x18:                                    // NMIREQ: NMI on request

@@ -3,7 +3,7 @@
  *    Description:  Sega Saturn System Bus (memory map, MMIO, SCU, SMPC, CD Block, SCSP, VDP); a line-for-line port of htmlsaturn's bus.js.
  *    Version:      0.1.0
  *    Created:      16-11-2026
- *    Modified:     21-11-2026
+ *    Modified:     22-11-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -46,6 +46,10 @@ public:
     static constexpr uint8_t SMPC_AREA_EU_PAL    = 0x0C;   // Europe                   -> PAL
     static constexpr uint8_t SMPC_AREA_CSA_PAL   = 0x0D;   // Central/S. America PAL   -> PAL
     static constexpr uint8_t SMPC_AREA_MASK_PAL  = 0x08;   // bit 3 set = PAL region
+    // SMEM: the SMPC's battery-backed memory is 4 bytes (ST-169-R1 p.44, SETSMEM: "a 4-byte battery backupable
+    // memory"; Table 2.2: SETSMEM takes IREG0-3), and the INTBACK status returns it in OREG12-15 (p.41).
+    static constexpr int SMPC_SMEM_BYTES = 4;
+    static constexpr int SMPC_OREG_SMEM1 = 0xC;   // OREG12 = SMEM1, up to OREG15 = SMEM4 (ST-169-R1 p.41)
     // SMPC_RE_BIOS_PAL is a regex in JS, handled in .cpp or via string matching.
     static constexpr int SMPC_LATENCY_CMD = 2000;
     static constexpr double SMPC_US = 26.8741;
@@ -325,7 +329,7 @@ public:
     bool smpcResetHab = true;
     bool smpcSoundOn = false;
     bool smpcCdOn = false;
-    std::array<uint8_t, 4> smpcSmem = {0, 0, 0, 0};
+    std::array<uint8_t, SMPC_SMEM_BYTES> smpcSmem = {0, 0, 0, 0};   // the headless seeds it (--smem, --smem-file, #151)
     uint8_t areaCode = SMPC_AREA_NA;   // the constructor sets it; _detectAreaBios replaces it
     int64_t rtcMs = 0;
     double rtcRemainderMs = 0.0;

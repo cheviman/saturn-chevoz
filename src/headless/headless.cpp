@@ -1,7 +1,7 @@
 /**
  *    Name:         headless.cpp
  *    Description:  Runs the native emulator without a window, frame by frame; a line-for-line port of htmlsaturn's headless.mjs.
- *    Version:      0.4.0
+ *    Version:      0.5.0
  *    Created:      17-11-2026
  *    Modified:     22-11-2026
  *    Author:       Sebastian Toyos
@@ -18,6 +18,7 @@
 #include "scsp/scsp.h"
 #include "headless/frame_io.h"
 #include "headless/audio_out.h"
+#include "headless/smem_io.h"
 
 #include <iostream>
 #include <fstream>
@@ -583,8 +584,10 @@ int main(int argc, char** argv)
 	{
 		if(argc < 4)
 		{
-			std::cerr << "Usage: " << argv[0] << " <game folder or .cue> <frames> <bios file> [--trace [dumpFrame]] [--events=F0-F1] [--png <file>] [--input <file.json>] [--dump <dir>] [--audio <file.wav>]" << std::endl;
+			std::cerr << "Usage: " << argv[0] << " <game folder or .cue> <frames> <bios file> [--trace [dumpFrame]] [--events=F0-F1] [--png <file>] [--input <file.json>] [--dump <dir>] [--audio <file.wav>] [--smem <8 hex digits>] [--smem-file <file>]" << std::endl;
 			std::cerr << "  --audio: the SCSP's output as a 32-bit float stereo WAV at 44,100 Hz, float so the samples keep the engine's bits (diag/audio-hash.mjs's hash, #105)" << std::endl;
+			std::cerr << "  --smem: the SMPC's 4 bytes of battery-backed memory at power-on, SMEM1 first as INTBACK returns them in OREG12-15 (ST-169-R1 p.41); without it they are 0, a console with no battery (p.44) (#151)" << std::endl;
+			std::cerr << "  --smem-file: the battery: SMEM at power-on comes from the file (4 bytes; a missing file is 0, a battery just put in), and after the last frame the file gets SMEM as the run left it, so what the BIOS or the program wrote with SETSMEM is there for the next run; --smem, if given too, replaces the file's bytes at power-on (#151)" << std::endl;
 			return 2;
 		}
 
@@ -610,12 +613,37 @@ int main(int argc, char** argv)
 		// --audio <file.wav> (#105): the SCSP's output of every frame run, as a 32-bit float stereo WAV at 44,100 Hz.
 		// Float and not 16-bit: the samples keep the bits the engine produced, so the file reproduces
 		// diag/audio-hash.mjs's hash and a difference between emulators is not rounded away (docs/decisions.md).
-		std::string inputPath, dumpDir, audioPath;
+		// --smem <8 hex digits> and --smem-file <file> (#151): the SMPC's SMEM at power-on, and the file that keeps it
+		// between runs. The file is written at the end of the run, not at each SETSMEM: SETSMEM already keeps the
+		// bytes for the rest of the run (system_bus.cpp), and the battery only matters at the next power-on, so one
+		// write after the last frame keeps the run itself untouched (docs/decisions.md).
+		std::string inputPath, dumpDir, audioPath, smemArg, smemPath;
 		for(int i = 4; i + 1 < argc; i++)
 		{
 			if(std::string(argv[i]) == "--input") inputPath = argv[i + 1];
 			else if(std::string(argv[i]) == "--dump") dumpDir = argv[i + 1];
 			else if(std::string(argv[i]) == "--audio") audioPath = argv[i + 1];
+			else if(std::string(argv[i]) == "--smem") smemArg = argv[i + 1];
+			else if(std::string(argv[i]) == "--smem-file") smemPath = argv[i + 1];
+		}
+		// An option with no value after it is a usage error, not an option left out: a run that silently started
+		// with a cold SMEM would be taken for one that started with the bytes asked for.
+		if(std::string(argv[argc - 1]) == "--smem" || std::string(argv[argc - 1]) == "--smem-file")
+		{
+			std::cerr << "HEADLESS: " << argv[argc - 1] << " needs a value" << std::endl;
+			return 2;
+		}
+		Smem smemPowerOn{};
+		bool smemFileExisted = false;
+		if(!smemPath.empty())
+		{
+			try { smemPowerOn = readSmemFile(smemPath, &smemFileExisted); }
+			catch(const std::exception& e) { std::cerr << "HEADLESS: --smem-file: " << e.what() << std::endl; return 2; }
+		}
+		if(!smemArg.empty() && !parseSmem(smemArg, smemPowerOn))
+		{
+			std::cerr << "HEADLESS: --smem: " << smemArg << " is not 8 hex digits (SMEM1 to SMEM4)" << std::endl;
+			return 2;
 		}
 		// A run that writes the frame or the dump wants the state at exactly frame N, as frame.mjs runs it:
 		// no hang detection, no wall clock, and stdout keeps only frame.mjs's lines (input, dump, FAIL).
@@ -669,6 +697,12 @@ int main(int argc, char** argv)
 		}
 		std::vector<uint8_t> biosBytes((std::istreambuf_iterator<char>(biosFile)), std::istreambuf_iterator<char>());
 		applyBios(fs::path(biosPath).filename().string(), biosBytes.data(), biosBytes.size());
+		// SMEM at power-on (#151): the bus's constructor left it at 0, a console with no battery; nothing before the
+		// first frame writes it, so this is what the BIOS's first INTBACK reads.
+		bus.smpcSmem = smemPowerOn;
+		if(!smemArg.empty() || !smemPath.empty())
+			out << "HEADLESS: SMEM at power-on = " << smemText(smemPowerOn)
+				<< (smemArg.empty() ? (smemFileExisted ? " (from --smem-file)" : " (--smem-file not there yet: 0)") : " (--smem)") << std::endl;
 
 		out << "HEADLESS: detected region = " << currentRegion().name << " (esPal=" << (bus.isPal() ? "true" : "false") << ")" << std::endl;
 
@@ -840,6 +874,13 @@ int main(int argc, char** argv)
 			catch(const std::exception& e) { std::cerr << "HEADLESS: --dump: " << e.what() << std::endl; delete vdp2; delete vdp1; return 2; }
 		}
 		if(!audioPath.empty() && !audioFile.close()) { std::cerr << "HEADLESS: --audio: can't write " << audioPath << std::endl; delete vdp2; delete vdp1; return 2; }
+		// The battery keeps SMEM as the run left it (#151): what the BIOS or the program set with SETSMEM.
+		if(!smemPath.empty())
+		{
+			try { writeSmemFile(smemPath, bus.smpcSmem); }
+			catch(const std::exception& e) { std::cerr << "HEADLESS: --smem-file: " << e.what() << std::endl; delete vdp2; delete vdp1; return 2; }
+			out << "HEADLESS: SMEM at the end = " << smemText(bus.smpcSmem) << " -> " << smemPath << std::endl;
+		}
 		const int pngResult = pngPath.empty() ? 0 : writeFramePng(pngPath, maxFrames);
 		if(traceMode || frameMode) { delete vdp2; delete vdp1; return pngResult; }
 

@@ -58,6 +58,17 @@ node tests/compare/trace.mjs <path to htmlsaturn> <disc> 1200 <bios> > js.txt
 py tests/compare/audio_hash.py rally.wav rally 1200
 ```
 
+The console's settings go in through the SMPC's SMEM, the 4 bytes of battery-backed memory the BIOS keeps
+the language and the rest in (#151): `--smem <8 hex digits>` gives them at power-on, SMEM1 first as INTBACK
+returns them, and `--smem-file <file>` is the battery, read at power-on (a missing file is 0) and written
+with SMEM as the run left it after the last frame, so what SETSMEM wrote reaches the next run. Without
+either, SMEM is 0, a console with no battery. `sdk/tests/smem_intback.py` checks both on a disc that reads
+SMEM through INTBACK and writes it with SETSMEM:
+
+```
+py ../sdk/tests/smem_intback.py <repository's build of the sdk>
+```
+
 ## How a chip is accepted
 
 1. **Against its specification**, where there is an oracle (the SH-2's, exported from htmlsaturn's
