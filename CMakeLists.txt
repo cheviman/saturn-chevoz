@@ -1,6 +1,6 @@
 # Name:         CMakeLists.txt
 # Description:  The native debugging emulator: the core as a library, its tests.
-# Version:      0.3.0
+# Version:      0.3.1
 # Created:      16-11-2026
 # Modified:     22-11-2026
 # Author:       Sebastian Toyos
@@ -38,7 +38,7 @@ target_include_directories(saturn_core PUBLIC src)
 
 # Runs the emulator without a window, frame by frame (port of htmlsaturn's headless.mjs): the native
 # side of the frame-by-frame comparison against the JS.
-add_executable(saturn_headless src/headless/headless.cpp src/headless/frame_io.cpp src/headless/audio_out.cpp src/headless/smem_io.cpp)
+add_executable(saturn_headless src/headless/headless.cpp src/headless/frame_io.cpp src/headless/audio_out.cpp src/headless/smem_io.cpp src/headless/sci_out.cpp)
 target_link_libraries(saturn_headless PRIVATE saturn_core)
 
 enable_testing()
@@ -47,6 +47,12 @@ enable_testing()
 add_executable(test_sh2_oracle tests/sh2/oracle.cpp)
 target_link_libraries(test_sh2_oracle PRIVATE saturn_core)
 add_test(NAME sh2_oracle COMMAND test_sh2_oracle ${CMAKE_CURRENT_SOURCE_DIR}/tests/sh2/oracle-cases.txt)
+
+# The SH-2's SCI transmitter (#149): each character at the cycle the SH7604 manual's bit-rate formula gives,
+# worked out in the test from the manual and not read back from the emulator. Needs no exported file.
+add_executable(test_sh2_sci tests/sh2/sci.cpp)
+target_link_libraries(test_sh2_sci PRIVATE saturn_core)
+add_test(NAME sh2_sci COMMAND test_sh2_sci)
 
 # The SH-2 against htmlsaturn's SH-2 on every opcode. The case file is generated (48 MB, not in the
 # repo): node tests/sh2/export-differential.mjs <htmlsaturn> build/sh2-differential.txt

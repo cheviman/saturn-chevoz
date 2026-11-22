@@ -6,7 +6,7 @@
  *                  hardware facts and are kept in sh2.cpp.
  *    Version:      0.1.0
  *    Created:      16-11-2026
- *    Modified:     21-11-2026
+ *    Modified:     22-11-2026
  *    Author:       Sebastian Toyos
  */
 #pragma once
@@ -15,6 +15,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -143,7 +144,15 @@ public:
 	{
 		int64_t tsrUntil;
 		int64_t cyclesChar;
+		uint8_t tsr;   // the character in TSR, taken from TDR when it was loaded (#149)
 	} sci;
+	// --sci-out (#149): called with each character the SCI finished shifting out of TxD and the cycle of
+	// this CPU's counter at which its last stop bit ended. Empty: nothing is called. It survives reset().
+	// It only records: it is called in the middle of _sciPutToDay, so it must not touch the CPU's registers.
+	std::function<void(const Sh2& cpu, int64_t cycle, uint8_t byte)> sciOut;
+	// Brings the transmitter up to this CPU's cycle (the characters that finished go to sciOut). The state
+	// it leaves depends only on the cycle, not on when it is called (sh2.cpp, _sciPutToDay).
+	void sciFlush();
 	std::array<uint8_t, 0x200> internalRegs;
 
 private:

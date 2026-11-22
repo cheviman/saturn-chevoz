@@ -1,9 +1,9 @@
 /**
  *    Name:         sh2.cpp
  *    Description:  The SH-2, ported line for line from htmlsaturn's sh2.js (comments kept).
- *    Version:      0.1.1
+ *    Version:      0.1.2
  *    Created:      16-11-2026
- *    Modified:     21-11-2026
+ *    Modified:     22-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -231,6 +231,7 @@ Sh2::Sh2(Bus& bus, const char* name)
 	//? no data to verify when those flags should be raised.
 	this->sci.tsrUntil = 0;    // CPU cycle at which TSR finishes shifting out the character (0 = free)
 	this->sci.cyclesChar = 0;  // character length in cycles (see _sciRecalc)
+	this->sci.tsr = 0;         // the character in TSR (#149): only read once a load has set it
 
 	// Remaining on-chip registers (cache, BSC, INTC): stored raw
 	// (reading returns what was written). Enough for the BIOS to move forward.
@@ -893,6 +894,19 @@ void Sh2::writeByte(uint32_t addr, uint32_t value) { this->writeOnWrap = true; i
 void Sh2::writeWord(uint32_t addr, uint32_t value) { this->writeOnWrap = true; if(this->isInternalReg(addr)) this->writeInternal(addr, value, 2); else if(this->isDataArray(addr)){ uint8_t* c = this->cacheData.data(); uint32_t o = addr & 0xFFF; c[o] = (value >> 8) & 0xFF; c[(o + 1) & 0xFFF] = value & 0xFF; } else if(this->isPurge(addr)){ if(this->cacheOn) this->_icInvalidate((addr & 0x1FFFFFFF)); } else { this->bus.writeWord(addr, value); if(this->cacheOn) this->_icInvalidate(addr); } }
 void Sh2::writeLong(uint32_t addr, uint32_t value) { this->writeOnWrap = true; if(this->isInternalReg(addr)) this->writeInternal(addr, value, 4); else if(this->isDataArray(addr)){ uint8_t* c = this->cacheData.data(); uint32_t o = addr & 0xFFF; c[o] = (value >> 24) & 0xFF; c[(o + 1) & 0xFFF] = (value >> 16) & 0xFF; c[(o + 2) & 0xFFF] = (value >> 8) & 0xFF; c[(o + 3) & 0xFFF] = value & 0xFF; } else if(this->isPurge(addr)){ if(this->cacheOn) this->_icInvalidate((addr & 0x1FFFFFFF)); } else { this->bus.writeLong(addr, value); if(this->cacheOn) this->_icInvalidate(addr); } }
 
+// The SCI's registers (offsets from H'FFFFFE00) and the bits the transmitter uses: SH7604 hardware
+// manual, section 13.2, table 13.2 (p. 335) for the addresses, 13.2.5 SMR (p. 336), 13.2.6 SCR
+// (p. 339) and 13.2.7 SSR (p. 342) for the bits.
+#define SCI_SMR		0x00	// serial mode register
+#define SCI_SCR		0x02	// serial control register
+#define SCI_TDR		0x03	// transmit data register
+#define SCI_SSR		0x04	// serial status register
+#define SMR_CA		0x80	// C/A: 1 = clocked synchronous mode
+#define SMR_CHR		0x40	// CHR: 1 = 7-bit data in asynchronous mode
+#define SCR_TE		0x20	// TE: transmitter enabled
+#define SSR_TDRE	0x80	// TDRE: TDR holds no valid data
+#define SSR_TEND	0x04	// TEND: the transmission ended
+
 // ---------- On-chip peripherals: read ----------
 // The DIVU registers are mirrored at 0x100-0x11C and 0x120-0x13C, hence
 // the & ~0x20 to normalize the offset.
@@ -911,26 +925,54 @@ void Sh2::writeLong(uint32_t addr, uint32_t value) { this->writeOnWrap = true; i
 // In other words: TDRE is released by the TRANSFER TO TSR, and that transfer can only happen when TSR
 // has finished shifting out the previous character. That is what sets the pace of the burst.
 //ok, 29-07-2026
+//
+// THE NEXT CHARACTER STARTS WHERE THE LAST ONE ENDED, not where somebody looked (#149). The SCI checks
+// TDRE when it outputs the stop bit; with TDRE at 0 it loads TDR into TSR, outputs the stop bit and
+// begins the next frame (SH7604 manual, 13.3.2, "Transmitting Serial Data", step 3, p. 359). sh2.js
+// loads it at the SSR read that notices the end, so the gap between two characters was the program's
+// polling and the idle skip's, and no byte landed on the cycle the bit-rate formula gives. Here the
+// load is dated at the old tsrUntil, so the state this leaves depends only on `cycles`: it can be
+// called at any moment after the end (an SSR read, a write to the SCI, runDry, the headless's
+// flush) and it gives the same result. A loop because by then up to two characters may have ended:
+// TSR's and the one waiting in TDR. This departs from htmlsaturn, which stays as it is (docs/decisions.md).
+//? TEND and the load are dated at the end of the last stop bit, not at its start, where the manual's
+//? step 3 and figure 13.6 put the check: a program that clears TDRE during the stop bit gets its
+//? character one character later than the chip would send it. No measurement decides it yet.
+//ok, 22-11-2026
 void Sh2::_sciPutToDay()
 {
 	Sci& s = this->sci;
-	if(s.tsrUntil == 0) return;              // transmitter stopped: nothing to bring up to date
-	if(this->cycles < s.tsrUntil) return;      // the character is still going out
-	s.tsrUntil = 0;                           // TSR became free
 	uint8_t* b = this->internalRegs.data();
-	// With TDRE at 0 there is valid data waiting in TDR: it is loaded and the next one starts.
-	// With TDRE at 1 there is nothing to send, and only then is TEND raised.
-	if(!(b[0x04] & 0x80) && (b[0x02] & 0x20)) this->_sciLoadTsr();
-	else b[0x04] |= 0x04;                     // TEND: the transmission finished
+	while(s.tsrUntil != 0 && this->cycles >= s.tsrUntil)   // 0: transmitter stopped; future: still going out
+	{
+		const int64_t end = s.tsrUntil;
+		s.tsrUntil = 0;                           // TSR became free
+		if(this->sciOut) this->sciOut(*this, end, s.tsr);   // the character left TxD whole
+		// With TDRE at 0 there is valid data waiting in TDR: it is loaded and the next one starts.
+		// With TDRE at 1 there is nothing to send, and only then is TEND raised.
+		if(!(b[SCI_SSR] & SSR_TDRE) && (b[SCI_SCR] & SCR_TE)) this->_sciLoadTsr(end);
+		else b[SCI_SSR] |= SSR_TEND;              // TEND: the transmission finished
+	}
 }
 
-// Moves TDR to TSR: TDRE goes back to 1 and TSR stays busy for as long as the character lasts.
-void Sh2::_sciLoadTsr()
+void Sh2::sciFlush()
+{
+	this->_sciPutToDay();
+}
+
+// Moves TDR to TSR at cycle `start`: TDRE goes back to 1 and TSR stays busy for as long as the
+// character lasts. The character is taken here, not when it ends: TDRE is 1 from now on, so the
+// program may already write the next one into TDR while this one is shifting out.
+void Sh2::_sciLoadTsr(int64_t start)
 {
 	uint8_t* b = this->internalRegs.data();
-	b[0x04] |= 0x80;                          // TDRE = 1 (TDR became free)
-	b[0x04] &= ~0x04;                         // TEND = 0 (a transmission is in progress)
-	this->sci.tsrUntil = this->cycles + this->sci.cyclesChar;
+	b[SCI_SSR] |= SSR_TDRE;                   // TDRE = 1 (TDR became free)
+	b[SCI_SSR] &= ~SSR_TEND;                  // TEND = 0 (a transmission is in progress)
+	// With 7-bit data the MSB of TDR is not transmitted (SMR CHR, 13.2.5, p. 337); in clocked
+	// synchronous mode the data are always eight bits, whatever CHR says.
+	const bool sevenBits = !(b[SCI_SMR] & SMR_CA) && (b[SCI_SMR] & SMR_CHR);
+	this->sci.tsr = b[SCI_TDR] & (sevenBits ? 0x7F : 0xFF);
+	this->sci.tsrUntil = start + this->sci.cyclesChar;
 }
 
 // Character length IN CPU CYCLES, recalculated only when the game touches SMR or BRR
@@ -1063,6 +1105,10 @@ uint32_t Sh2::readInternal(uint32_t addr, uint32_t size)
 		// And what was missing altogether: **TDRE is set back to 1 by the HARDWARE when it moves
 		// the data from TDR to TSR**. That transfer is immediate if the transmitter is free; what
 		// takes time is shifting the character out of the pin, and that is signaled by TEND, not TDRE.
+		// Every write to the SCI first brings the transmitter up to this cycle (#149): a character that
+		// already ended is out before TE goes off (it is not aborted), and TSR is free for a TDRE that
+		// is cleared after the end even if nobody read SSR in between.
+		if(off <= SCI_SSR) this->_sciPutToDay();
 		if(off == 0x04 && size == 1)
 		{
 			auto& b = this->internalRegs;
@@ -1095,7 +1141,7 @@ uint32_t Sh2::readInternal(uint32_t addr, uint32_t size)
 			// _sciPutToDay when the character time is up: THAT is the real pace of
 			// the burst, and it is what did not exist before.
 			if((b[0x02] & 0x20) && !(b[0x04] & 0x80) && this->sci.tsrUntil == 0)
-				this->_sciLoadTsr();
+				this->_sciLoadTsr(this->cycles);
 			return;
 		}
 		const int32_t v = static_cast<int32_t>(value);
@@ -1571,6 +1617,19 @@ int32_t Sh2::runDry(int32_t cyclesMax)
 		const uint8_t ticks = 0x100 - cnt;             // the ones left to wrap around to 0
 		const uint32_t until = (w.period - w.remainder) + (uint32_t)(ticks - 1) * w.period - 1;
 		if(until < k) k = until;
+	}
+
+	// SCI (#149): the end of a character raises TDRE or TEND, which a loop polling SSR is waiting for,
+	// so it is an event like the timers' and the jump stops on the cycle before it. Without the cap the
+	// poll loop is idle (SSR's value doesn't change while the character goes out) and the jump went
+	// past the end up to the chunk's, so the program wrote its next character late. It is brought up
+	// to date first: the state depends only on the cycle (_sciPutToDay), and a character that ended
+	// with nobody polling would otherwise stop every jump until somebody read SSR.
+	this->_sciPutToDay();
+	if(this->sci.tsrUntil != 0)
+	{
+		const int64_t until = this->sci.tsrUntil - this->cycles - 1;   // > 0 after _sciPutToDay, or 0
+		if(until < static_cast<int64_t>(k)) k = static_cast<uint32_t>(until);
 	}
 
 	if(k <= 0) return 0;

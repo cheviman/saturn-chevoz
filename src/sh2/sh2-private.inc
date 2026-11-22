@@ -15,7 +15,7 @@ uint32_t _readDmac(uint32_t off, uint32_t size);
 uint32_t _readOcr(uint32_t off, uint32_t size);
 void _resetInternalReg();
 void _saveSnap();
-void _sciLoadTsr();
+void _sciLoadTsr(int64_t start);
 void _sciPutToDay();
 void _sciRecalc();
 void _serveInterrupt(int32_t level, int32_t vector);

@@ -15,9 +15,9 @@ talks to the emulator through the MCP or gdb stay MIT.
 
 | chip | state | checked by |
 |---|---|---|
-| SH-2 (interpreter, on-chip modules, instruction cache) | ported line for line from `sh2.js` | the oracle: **6,770 / 6,770**; the differential against the JS on every opcode: **215,072 / 215,072** |
+| SH-2 (interpreter, on-chip modules, instruction cache) | ported line for line from `sh2.js`; the SCI's transmitter follows the SH7604 manual where `sh2.js` doesn't: the next character starts where the last one ended, and the idle skip stops before an end (#149) | the oracle: **6,770 / 6,770**; the differential against the JS on every opcode: **215,072 / 215,072**; the SCI against the manual's bit-rate formula: `tests/sh2/sci.cpp` (#149) |
 | 68000 (EstyJS core) | ported from htmlsaturn's EstyJS | the differential against the JS on every opcode: **258,512 / 262,144** (the address-error frame and `EXT.W` still differ) |
-| bus, scheduler, SCU, VDP1, VDP2, SCSP, CD block, cartridge | ported from htmlsaturn | the whole machine on Sega Rally, 1200 frames (BIOS 1.00a (U)): SH-2 PCs and cycles, WRAM, VDP2 VRAM, sound RAM and the SCSP's output identical every frame (#134, #105) |
+| bus, scheduler, SCU, VDP1, VDP2, SCSP, CD block, cartridge | ported from htmlsaturn | the whole machine against htmlsaturn (BIOS 1.00a (U)): SH-2 PCs and cycles, WRAM, VDP1 and VDP2 VRAM, sound RAM and the SCSP's output identical every frame, Sonic 3D Blast for 1200 frames and Sega Rally to frame 863: at 864 the BIOS sends on the SCI, which the native times by the manual and htmlsaturn doesn't (#134, #105, #149; `docs/decisions.md`) |
 | VDP2 character cells (NBG0 and RBG0; 8x8 and 16x16; no flip, H, V, HV) | ported from htmlsaturn | the frame against htmlsaturn's, pixel by pixel: **16 / 16** scenes (#64) |
 | SCU DSP DMAs (DMA01-08; A-Bus and WRAM-H; address steps 1 and 2) | ported from htmlsaturn | the bus accesses, Data RAM and registers against htmlsaturn's: **33 / 33** programs (#63) |
 
@@ -79,6 +79,11 @@ loads what run 1 wrote in run 2, and checks the controls against images it compu
 ```
 py tests/compare/backup_images.py build/saturn_headless <bios> <roms dir> <work dir>
 ```
+
+`--sci-out <file>` writes each character the SH-2s' SCI shifts out, one line `<frame> <master|slave> <cycle>
+<byte>`: the cycle on that CPU's counter (`mc=`/`sc=` above) at which its last stop bit ended, the byte in hex
+(#149). `sdk/tests/sci_out.py` checks it with a disc that sends a known text at two bit rates. The native
+emulator only: htmlsaturn stays as it is.
 
 ## How a chip is accepted
 
