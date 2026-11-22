@@ -1,9 +1,9 @@
 /**
  *    Name:         vdp2.h
  *    Description:  Sega Saturn VDP2 background/layer processor and final video composition; a line-for-line port of htmlsaturn's vdp2.js.
- *    Version:      0.1.0
+ *    Version:      0.1.1
  *    Created:      16-11-2026
- *    Modified:     16-11-2026
+ *    Modified:     22-11-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -40,134 +40,139 @@ class Vdp2
 {
 public:
     // --- Nested Structures for Layer/Config Data ---
+    // Every member starts at zero, false or empty (#153): the JS builds a layer as an object and a
+    // field its _configXXX() does not set stays undefined, which the render reads as "off" (no zoom,
+    // no line scroll, no mosaic). Left uninitialized here, NBG2 and NBG3 (which have no zoom or line
+    // scroll registers) got stack garbage: coordincy 4.9e-324 made every line read row 0 of the map and
+    // lineScroll -1976479763 read tables that were never built, so hello's text never reached the frame.
     struct LayerConfig {
         std::string name;
         std::string type;
-        int order;
-        int priority;
-        int colornumber;
-        int offsetCram;
-        bool transparency;
-        int colorMode;
-        bool vramBig;
+        int order{};
+        int priority{};
+        int colornumber{};
+        int offsetCram{};
+        bool transparency{};
+        int colorMode{};
+        bool vramBig{};
         
         // Common fields
-        bool ccEnable;
-        bool sdEnable;
-        uint8_t alpha;
-        std::array<int, 3> offsetColor; // [r, g, b]; {0, 0, 0} is the JS null (CLOFEN off)
-        bool lncEnable;
-        int wctl;
-        int mosaicX;
-        int mosaicY;
+        bool ccEnable{};
+        bool sdEnable{};
+        uint8_t alpha{};
+        std::array<int, 3> offsetColor{}; // [r, g, b]; {0, 0, 0} is the JS null (CLOFEN off)
+        bool lncEnable{};
+        int wctl{};
+        int mosaicX{};
+        int mosaicY{};
         
         // Scroll/Zoom
-        double scrollX;   // integer + the 8-bit fraction (SCXDN / 256)
-        double scrollY;
-        double coordincx;
-        double coordincy;
+        double scrollX{};   // integer + the 8-bit fraction (SCXDN / 256)
+        double scrollY{};
+        double coordincx{};
+        double coordincy{};
         
         // Line Scroll
-        int lineScroll; // bitmask
-        uint32_t lineScrollTbl;
-        int lineInc;
+        int lineScroll{}; // bitmask
+        uint32_t lineScrollTbl{};
+        int lineInc{};
         
         // Vertical Cell Scroll
-        bool vcsc;
-        uint32_t vcscBase;
-        int vcscStep;
-        int vcscSlot;
+        bool vcsc{};
+        uint32_t vcscBase{};
+        int vcscStep{};
+        int vcscSlot{};
         
         // Plane/Pattern Data
-        int planew;
-        int planew_bits;
-        int planeh;
-        int planeh_bits;
-        int patterndatasize;
-        int patterndatasize_bits;
-        int patternwh;
-        int patternwh_bits;
-        int pagewh_bits;
-        int supplementdata;
-        bool auxmode;
+        int planew{};
+        int planew_bits{};
+        int planeh{};
+        int planeh_bits{};
+        int patterndatasize{};
+        int patterndatasize_bits{};
+        int patternwh{};
+        int patternwh_bits{};
+        int pagewh_bits{};
+        int supplementdata{};
+        bool auxmode{};
         
         // Bitmap
-        bool bitmap;
-        int cellw;
-        int cellh;
-        int xmask;
-        int ymask;
+        bool bitmap{};
+        int cellw{};
+        int cellh{};
+        int xmask{};
+        int ymask{};
         
         // Tile Layer specifics
-        int planepixelwidth_bits;
-        int planepixelwidth_mask;
-        int planepixelheight_bits;
-        int planepixelheight_mask;
-        int mapwh;
-        uint32_t charBase;
-        uint32_t paladdr;
+        int planepixelwidth_bits{};
+        int planepixelwidth_mask{};
+        int planepixelheight_bits{};
+        int planepixelheight_mask{};
+        int mapwh{};
+        uint32_t charBase{};
+        uint32_t paladdr{};
         std::vector<uint32_t> planetbl;
         
         // Rotation specifics
-        int rotMode;
+        int rotMode{};
         struct RotationParams {
             // the JS reads the table registers / 65536: fractions, as JS numbers
-            double Xst, Yst, Zst;
-            double deltaXst, deltaYst;
-            double deltaX, deltaY;
-            double A, B, C, D, E, F;
-            double Px, Py, Pz;
-            double Cx, Cy, Cz;
-            double Mx, My;
-            double kx, ky;
-            double KAst;
-            double deltaKAst, deltaKAx;
-            bool coefenab;
-            int screenover;
-            int coefdatasize;
-            uint32_t coeftbladdr;
-            int coefmode;
+            double Xst{}, Yst{}, Zst{};
+            double deltaXst{}, deltaYst{};
+            double deltaX{}, deltaY{};
+            double A{}, B{}, C{}, D{}, E{}, F{};
+            double Px{}, Py{}, Pz{};
+            double Cx{}, Cy{}, Cz{};
+            double Mx{}, My{};
+            double kx{}, ky{};
+            double KAst{};
+            double deltaKAst{}, deltaKAx{};
+            bool coefenab{};
+            int screenover{};
+            int coefdatasize{};
+            uint32_t coeftbladdr{};
+            int coefmode{};
             // Precomputed
-            double Xp, Yp;
-            bool msb;
-        } rot;
-        RotationParams rot2;
+            double Xp{}, Yp{};
+            bool msb{};
+        } rot{};
+        RotationParams rot2{};
         std::vector<uint32_t> planetbl2;
     };
 
     struct WindowClip {
-        int xstart;
-        int xend;
-        int ystart;
-        int yend;
+        int xstart{};
+        int xend{};
+        int ystart{};
+        int yend{};
     };
 
     struct WindowState {
-        int lineFlags;
-        uint32_t lineAddr0;
-        uint32_t lineAddr1;
-        WindowClip clips[2];
-        int wctl;
-        int maskEnable;
-        int maskInOut;
+        int lineFlags{};
+        uint32_t lineAddr0{};
+        uint32_t lineAddr1{};
+        WindowClip clips[2]{};
+        int wctl{};
+        int maskEnable{};
+        int maskInOut{};
     };
 
     struct BackScreen {
-        std::array<int, 3> color;
+        std::array<int, 3> color{};
         std::vector<std::array<int, 3>> lines;
-        uint8_t alpha;
+        uint8_t alpha{};
     };
 
     struct LineScreen {
-        std::array<int, 3> color;
+        std::array<int, 3> color{};
         std::vector<std::array<int, 3>> lines;
-        uint8_t alpha;
+        uint8_t alpha{};
     };
 
     struct PatternsCycle {
         std::vector<int> timings; // per bank?
-        int cpuPerPixel;
-        int illegal;
+        int cpuPerPixel{};
+        int illegal{};
     };
 
     struct Vdp2Config {

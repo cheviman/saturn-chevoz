@@ -1,9 +1,9 @@
 /**
  *    Name:         vdp1.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.0
+ *    Version:      0.1.1
  *    Created:      17-11-2026
- *    Modified:     17-11-2026
+ *    Modified:     22-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -167,17 +167,21 @@ uint16_t Vdp1::_ewrr()
 	return _reg(0x0A);
 }
 
-uint16_t Vdp1::_fbRead(uint32_t i)
+// The bank is the caller's, as in vdp1.js (_fbRead(buf, i)): the pixel writes go to the draw bank
+// (bus.vdp1Fb) and the compose reads the display bank (_fbDisplay). The port had dropped the parameter
+// and wired both to _fbDisplay, so every sprite was drawn into the bank on screen and the next swap sent
+// it to the draw bank, where the erase took it: Sonic 3D Blast's frame 1200 came out black (#153).
+uint16_t Vdp1::_fbRead(const std::vector<uint8_t>& buf, uint32_t i)
 {
 	const uint32_t o = i * 2;
-	return static_cast<uint16_t>(((_fbDisplay[o] << 8) | _fbDisplay[o + 1]) & 0xFFFF);
+	return static_cast<uint16_t>(((buf[o] << 8) | buf[o + 1]) & 0xFFFF);
 }
 
-void Vdp1::_fbWrite(uint32_t i, uint16_t v)
+void Vdp1::_fbWrite(std::vector<uint8_t>& buf, uint32_t i, uint16_t v)
 {
 	const uint32_t o = i * 2;
-	_fbDisplay[o] = (v >> 8) & 0xFF;
-	_fbDisplay[o + 1] = v & 0xFF;
+	buf[o] = (v >> 8) & 0xFF;
+	buf[o + 1] = v & 0xFF;
 }
 
 saturn::Vdp1::ColorRGB Vdp1::_cram5(uint32_t idx)
@@ -1142,6 +1146,9 @@ void Vdp1::_putpixel(const Command& cmd, int32_t x, int32_t y)
 	const uint32_t idx = static_cast<uint32_t>(y) * this->_fbWidth + static_cast<uint32_t>(x);
 	if(this->_fbBpp == 1) { this->_putpixel8(cmd, idx); return; }
 
+	// The draw bank, as vdp1.js:1144: the VDP1 draws where the CPU sees, never into the bank on screen (#153)
+	auto& fb = this->bus->vdp1Fb;
+
 	const uint16_t pix = this->_pixel;
 	const bool SPD = this->_gpSPD;
 
@@ -1151,7 +1158,7 @@ void Vdp1::_putpixel(const Command& cmd, int32_t x, int32_t y)
 	// 2-7. It is the first stage of the VDP1->VDP2 shadow pipeline.
 	if(this->_gpMsbon)
 	{
-		if(pix) this->_fbWrite(idx, this->_fbRead(idx) | 0x8000);
+		if(pix) this->_fbWrite(fb, idx, this->_fbRead(fb, idx) | 0x8000);
 		return;
 	}
 
@@ -1166,49 +1173,49 @@ void Vdp1::_putpixel(const Command& cmd, int32_t x, int32_t y)
 	switch(this->_gpSubmode)   // blend sub-mode
 	{
 		case 0:  // replace
-			if(!(pix == 0 && !SPD)) this->_fbWrite(idx, pix);
+			if(!(pix == 0 && !SPD)) this->_fbWrite(fb, idx, pix);
 			break;
 
 		case 1:  // shadow: darkens by half the pixel already in the
 		         // framebuffer, and ONLY if it has the MSB set (that is, if it is
 		         // an RGB color and not a palette index).
 		{
-			const uint16_t dst = this->_fbRead(idx);
-			if(dst & 0x8000) this->_fbWrite(idx, this->_mix555(dst, 0) | 0x8000);
+			const uint16_t dst = this->_fbRead(fb, idx);
+			if(dst & 0x8000) this->_fbWrite(fb, idx, this->_mix555(dst, 0) | 0x8000);
 			break;
 		}
 
 		case 2:  // half luminance: half the brightness of the source color. The mask
 		         // ~0x8421 drops the low bit of each component before the shift
 		         // so that it does not leak into the neighboring component.
-			this->_fbWrite(idx, ((pix & ~0x8421) >> 1) | 0x8000);
+			this->_fbWrite(fb, idx, ((pix & ~0x8421) >> 1) | 0x8000);
 			break;
 
 		case 3:  // half transparent: 50% blend with what is already in the bank,
 		         // only if that pixel has the MSB. Since the bank persists between
 		         // frames, it now really blends against the previous frame.
 		{
-			const uint16_t dst = this->_fbRead(idx);
-			if(dst & 0x8000) this->_fbWrite(idx, this->_mix555(dst, pix) | 0x8000);
-			else this->_fbWrite(idx, pix);
+			const uint16_t dst = this->_fbRead(fb, idx);
+			if(dst & 0x8000) this->_fbWrite(fb, idx, this->_mix555(dst, pix) | 0x8000);
+			else this->_fbWrite(fb, idx, pix);
 			break;
 		}
 
 		case 4:  // gouraud
-			this->_fbWrite(idx, this->_gouraudPixel(pix));
+			this->_fbWrite(fb, idx, this->_gouraudPixel(pix));
 			break;
 
 		//? 5 is FORBIDDEN (the combination does not exist among the encodings of
 		//? bits 2-0) and there is no HW data: the closest DEFINED one is gouraud alone.
 		case 5:
-			this->_fbWrite(idx, this->_gouraudPixel(pix));
+			this->_fbWrite(fb, idx, this->_gouraudPixel(pix));
 			break;
 
 		case 6:  // gouraud + half-luminance: FIRST the gouraud on the texture
 		         // pixel, THEN half the brightness. This used to
 		         // blend 50% the FLAT gouraud color against the texture — something else:
 		         // the hardware chains the two operations on the same pixel.
-			this->_fbWrite(idx, ((this->_gouraudPixel(pix) & ~0x8421) >> 1) | 0x8000);
+			this->_fbWrite(fb, idx, ((this->_gouraudPixel(pix) & ~0x8421) >> 1) | 0x8000);
 			break;
 
 		default:  // 7: gouraud + half-transparent: the gouraud on the pixel and
@@ -1216,9 +1223,9 @@ void Vdp1::_putpixel(const Command& cmd, int32_t x, int32_t y)
 		          // the MSB (same rule as the pure half-transparent of case 3).
 		{
 			const uint16_t g = this->_gouraudPixel(pix);
-			const uint16_t dst = this->_fbRead(idx);
-			if(dst & 0x8000) this->_fbWrite(idx, this->_mix555(dst, g) | 0x8000);
-			else this->_fbWrite(idx, g);
+			const uint16_t dst = this->_fbRead(fb, idx);
+			if(dst & 0x8000) this->_fbWrite(fb, idx, this->_mix555(dst, g) | 0x8000);
+			else this->_fbWrite(fb, idx, g);
 			break;
 		}
 	}
@@ -1650,7 +1657,7 @@ std::vector<uint8_t>& Vdp1::_composeOutput(const std::vector<uint8_t>* prioVdp2,
 			uint32_t k = y * this->width + x;
 			uint32_t o = k * 4;
 			uint32_t sx = dupX ? (x >> 1) : x;
-			uint16_t pix = bpp16 ? this->_fbRead(rowFb + sx) : src[rowFb + sx];
+			uint16_t pix = bpp16 ? this->_fbRead(src, rowFb + sx) : src[rowFb + sx];
 
 			if(pix == 0) { out[o + 3] = 0; continue; }   // 0 is always transparent
 

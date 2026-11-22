@@ -1,9 +1,9 @@
 /**
  *    Name:         vdp1.h
  *    Description:  The Saturn's VDP1: sprite and polygon processor. A line-for-line port of htmlsaturn's vdp1.js.
- *    Version:      0.1.0
+ *    Version:      0.1.1
  *    Created:      16-11-2026
- *    Modified:     16-11-2026
+ *    Modified:     22-11-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -179,8 +179,8 @@ public:
     uint16_t _ewrr();
 
     // Framebuffer Access
-    uint16_t _fbRead(uint32_t idx);
-    void _fbWrite(uint32_t idx, uint16_t v);
+    uint16_t _fbRead(const std::vector<uint8_t>& buf, uint32_t idx);   // the bank is the caller's, as in vdp1.js (#153)
+    void _fbWrite(std::vector<uint8_t>& buf, uint32_t idx, uint16_t v);
 
     // Color Helpers
     ColorRGB _cram5(uint32_t idx);

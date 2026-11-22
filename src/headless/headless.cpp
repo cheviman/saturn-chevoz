@@ -1,9 +1,9 @@
 /**
  *    Name:         headless.cpp
  *    Description:  Runs the native emulator without a window, frame by frame; a line-for-line port of htmlsaturn's headless.mjs.
- *    Version:      0.1.0
+ *    Version:      0.2.0
  *    Created:      17-11-2026
- *    Modified:     21-11-2026
+ *    Modified:     22-11-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -466,6 +466,113 @@ namespace
 
 	static uint32_t tvmd(){ return vdp2->_r(0x00); }
 	static uint32_t bgon(){ return vdp2->_r(0x20); }
+
+	// ============================================================================
+	//   THE FRAME AS A PNG (#153): what sdk/tests/frame.mjs writes from htmlsaturn.
+	// ============================================================================
+	// PNG (ISO/IEC 15948, W3C PNG 2nd ed.): the 8-byte signature, chunks of length, type, data and the
+	// CRC-32 of type and data (polynomial 0xEDB88320, reflected), IHDR at 8 bits per channel colour type
+	// 6 (RGBA), each row led by filter type 0. The IDAT stream is zlib (RFC 1950) holding deflate
+	// (RFC 1951) stored blocks: the emulator links no zlib, and the test compares the decoded pixels,
+	// not the file's bytes, so an uncompressed stream is the same picture.
+	#define PNG_CRC_POLY       0xEDB88320u   // PNG spec, annex D
+	#define PNG_BIT_DEPTH      8
+	#define PNG_COLOUR_RGBA    6             // PNG spec, IHDR: truecolour with alpha
+	#define PNG_FILTER_NONE    0
+	#define ZLIB_CMF           0x78          // RFC 1950: deflate, 32 KiB window
+	#define ZLIB_FLG           0x01          // RFC 1950: FCHECK so that (CMF*256 + FLG) % 31 == 0, no dictionary
+	#define ADLER_MOD          65521u        // RFC 1950: the largest prime below 65536
+	#define DEFLATE_STORED_MAX 65535u        // RFC 1951: a stored block's LEN is 16 bits
+
+	static uint32_t pngCrc(const uint8_t* data, size_t len, uint32_t crc = 0xFFFFFFFFu)
+	{
+		for(size_t i = 0; i < len; i++)
+		{
+			crc ^= data[i];
+			for(int k = 0; k < 8; k++) crc = (crc >> 1) ^ (PNG_CRC_POLY & (0u - (crc & 1u)));
+		}
+		return crc;
+	}
+
+	static void putBe32(std::vector<uint8_t>& v, uint32_t x)
+	{
+		v.push_back(static_cast<uint8_t>(x >> 24)); v.push_back(static_cast<uint8_t>(x >> 16));
+		v.push_back(static_cast<uint8_t>(x >> 8)); v.push_back(static_cast<uint8_t>(x));
+	}
+
+	static void pngChunk(std::vector<uint8_t>& out, const char* type, const std::vector<uint8_t>& data)
+	{
+		putBe32(out, static_cast<uint32_t>(data.size()));
+		const size_t at = out.size();
+		out.insert(out.end(), type, type + 4);
+		out.insert(out.end(), data.begin(), data.end());
+		putBe32(out, pngCrc(out.data() + at, out.size() - at) ^ 0xFFFFFFFFu);
+	}
+
+	// w x h pixels, RGBA, row after row: the layout of Vdp2::fb.
+	static bool writePng(const std::string& path, int w, int h, const std::vector<uint8_t>& rgba)
+	{
+		const size_t row = static_cast<size_t>(w) * 4;
+		std::vector<uint8_t> raw;
+		raw.reserve((row + 1) * h);
+		for(int y = 0; y < h; y++)
+		{
+			raw.push_back(PNG_FILTER_NONE);
+			raw.insert(raw.end(), rgba.begin() + y * row, rgba.begin() + (y + 1) * row);
+		}
+
+		std::vector<uint8_t> z = { ZLIB_CMF, ZLIB_FLG };
+		for(size_t p = 0; p < raw.size() || p == 0; )
+		{
+			const size_t n = std::min<size_t>(DEFLATE_STORED_MAX, raw.size() - p);
+			const bool last = p + n == raw.size();
+			z.push_back(last ? 1 : 0);   // BFINAL, BTYPE 00 (stored)
+			z.push_back(static_cast<uint8_t>(n)); z.push_back(static_cast<uint8_t>(n >> 8));
+			z.push_back(static_cast<uint8_t>(~n)); z.push_back(static_cast<uint8_t>(~n >> 8));
+			z.insert(z.end(), raw.begin() + p, raw.begin() + p + n);
+			p += n;
+			if(last) break;
+		}
+		uint32_t a = 1, b = 0;
+		for(uint8_t c : raw) { a = (a + c) % ADLER_MOD; b = (b + a) % ADLER_MOD; }
+		putBe32(z, (b << 16) | a);
+
+		std::vector<uint8_t> ihdr;
+		putBe32(ihdr, static_cast<uint32_t>(w)); putBe32(ihdr, static_cast<uint32_t>(h));
+		ihdr.push_back(PNG_BIT_DEPTH); ihdr.push_back(PNG_COLOUR_RGBA);
+		ihdr.push_back(0); ihdr.push_back(0); ihdr.push_back(0);   // compression, filter method, no interlace
+
+		std::vector<uint8_t> file = { 0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n' };
+		pngChunk(file, "IHDR", ihdr);
+		pngChunk(file, "IDAT", z);
+		pngChunk(file, "IEND", {});
+		std::ofstream f(path, std::ios::binary);
+		f.write(reinterpret_cast<const char*>(file.data()), static_cast<std::streamsize>(file.size()));
+		return static_cast<bool>(f);
+	}
+
+	// The frame as frame.mjs composes it (htmlsaturn's index.html, drawTv): VDP2's layers, then VDP1's
+	// framebuffer composed by priority, and every sprite pixel compose() leaves opaque (alpha not 0) put
+	// over the VDP2 frame, byte by byte; the VDP2 frame keeps its own alpha. Returns 0 written, 1 no video
+	// or a compose error (frame.mjs's FAIL exits), 2 the file could not be written.
+	static int writeFramePng(const std::string& path)
+	{
+		std::unique_ptr<Vdp2::Vdp2Config> cfg(vdp2->configFromRegisters());
+		if(!cfg) { std::cerr << "HEADLESS: --png: no video configured" << std::endl; return 1; }
+		vdp2->render(cfg.get());
+		const std::vector<uint8_t>* sprites = nullptr;
+		try { sprites = &vdp1->compose(&vdp2->priorities, &vdp2->fb, &vdp2->shadowOk); }
+		catch(const std::exception& e) { std::cerr << "HEADLESS: --png: VDP1 compose: " << e.what() << std::endl; return 1; }
+		std::vector<uint8_t>& fb = vdp2->fb;
+		for(size_t i = 0, n = std::min(sprites->size(), fb.size()); i + 3 < n; i += 4)
+		{
+			if((*sprites)[i + 3] == 0) continue;
+			fb[i] = (*sprites)[i]; fb[i + 1] = (*sprites)[i + 1]; fb[i + 2] = (*sprites)[i + 2];
+		}
+		if(!writePng(path, vdp2->width, vdp2->height, fb)) { std::cerr << "HEADLESS: --png: can't write " << path << std::endl; return 2; }
+		std::clog << "HEADLESS: frame " << vdp2->width << "x" << vdp2->height << " -> " << path << std::endl;
+		return 0;
+	}
 }
 
 int main(int argc, char** argv)
@@ -473,7 +580,7 @@ int main(int argc, char** argv)
 	{
 		if(argc < 4)
 		{
-			std::cerr << "Usage: " << argv[0] << " <game folder or .cue> <frames> <bios file>" << std::endl;
+			std::cerr << "Usage: " << argv[0] << " <game folder or .cue> <frames> <bios file> [--trace [dumpFrame]] [--events=F0-F1] [--png <file>]" << std::endl;
 			return 2;
 		}
 
@@ -489,6 +596,10 @@ int main(int argc, char** argv)
 			if(std::sscanf(argv[i], "--events=%d-%d", &eventFrom, &eventTo) == 2) break;
 			else eventFrom = eventTo = -1;
 		const int dumpFrame = argc > 5 && argv[5][0] != '-' ? std::atoi(argv[5]) : -1;
+		// --png <file> (#153): after the last frame, the frame as sdk/tests/frame.mjs writes it
+		std::string pngPath;
+		for(int i = 4; i + 1 < argc; i++)
+			if(std::string(argv[i]) == "--png") { pngPath = argv[i + 1]; break; }
 		std::ostream& out = traceMode ? std::clog : std::cout;
 
 		out << "HEADLESS: BIOS = " << fs::path(biosPath).filename().string() << std::endl;
@@ -668,7 +779,8 @@ int main(int argc, char** argv)
 			}
 		}
 
-		if(traceMode) { delete vdp2; delete vdp1; return 0; }
+		const int pngResult = pngPath.empty() ? 0 : writeFramePng(pngPath);
+		if(traceMode) { delete vdp2; delete vdp1; return pngResult; }
 
 		std::string reason = hangDetected ? "hang-detected" : (tvmdSawDisp ? "frame-cap" : "video-never-started");
 
@@ -689,6 +801,6 @@ int main(int argc, char** argv)
 		// (headless.mjs then prints the master loop and its PC-relative literals, from the dump: not ported yet)
 		delete vdp2;
 		delete vdp1;
+		return pngResult;
 	}
-	return 0;
 }
