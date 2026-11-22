@@ -17,7 +17,7 @@ talks to the emulator through the MCP or gdb stay MIT.
 |---|---|---|
 | SH-2 (interpreter, on-chip modules, instruction cache) | ported line for line from `sh2.js` | the oracle: **6,770 / 6,770**; the differential against the JS on every opcode: **215,072 / 215,072** |
 | 68000 (EstyJS core) | ported from htmlsaturn's EstyJS | the differential against the JS on every opcode: **258,512 / 262,144** (the address-error frame and `EXT.W` still differ) |
-| bus, scheduler, SCU, VDP1, VDP2, SCSP, CD block, cartridge | ported from htmlsaturn; compiles | the whole machine on Sega Rally, 300 frames: SH-2 PCs and cycles, WRAM and VDP2 VRAM identical every frame; the sound RAM differs from frame 87 |
+| bus, scheduler, SCU, VDP1, VDP2, SCSP, CD block, cartridge | ported from htmlsaturn | the whole machine on Sega Rally, 1200 frames (BIOS 1.00a (U)): SH-2 PCs and cycles, WRAM, VDP2 VRAM, sound RAM and the SCSP's output identical every frame (#134, #105) |
 | VDP2 character cells (NBG0 and RBG0; 8x8 and 16x16; no flip, H, V, HV) | ported from htmlsaturn | the frame against htmlsaturn's, pixel by pixel: **16 / 16** scenes (#64) |
 | SCU DSP DMAs (DMA01-08; A-Bus and WRAM-H; address steps 1 and 2) | ported from htmlsaturn | the bus accesses, Data RAM and registers against htmlsaturn's: **33 / 33** programs (#63) |
 
@@ -44,6 +44,19 @@ node tests/scu/export-dma.mjs <path to htmlsaturn> build/scu-dsp-dma.txt
 ```
 
 Configure again after generating them, and `ctest` picks them up.
+
+The whole machine is compared with htmlsaturn frame by frame: `saturn_headless --trace` and
+`tests/compare/trace.mjs` print the same line per frame, and the two outputs must be identical. Each line
+ends with the SCSP's output of the frame: `an=` its stereo samples and `au=` their hash, the mix of
+htmlsaturn's `diag/audio-hash.mjs` (#105). `--audio <file.wav>` writes that output as a 32-bit float
+stereo WAV at 44,100 Hz, and `tests/compare/audio_hash.py` reads it back as `audio-hash.mjs` hashes the
+same run (`--silence` gives its first audible sample):
+
+```
+build/saturn_headless <disc> 1200 <bios> --trace --audio rally.wav > native.txt
+node tests/compare/trace.mjs <path to htmlsaturn> <disc> 1200 <bios> > js.txt
+py tests/compare/audio_hash.py rally.wav rally 1200
+```
 
 ## How a chip is accepted
 

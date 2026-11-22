@@ -1,7 +1,7 @@
 /**
  *    Name:         headless.cpp
  *    Description:  Runs the native emulator without a window, frame by frame; a line-for-line port of htmlsaturn's headless.mjs.
- *    Version:      0.3.0
+ *    Version:      0.4.0
  *    Created:      17-11-2026
  *    Modified:     22-11-2026
  *    Author:       Sebastian Toyos
@@ -17,6 +17,7 @@
 #include "cart/cart.h"
 #include "scsp/scsp.h"
 #include "headless/frame_io.h"
+#include "headless/audio_out.h"
 
 #include <iostream>
 #include <fstream>
@@ -582,7 +583,8 @@ int main(int argc, char** argv)
 	{
 		if(argc < 4)
 		{
-			std::cerr << "Usage: " << argv[0] << " <game folder or .cue> <frames> <bios file> [--trace [dumpFrame]] [--events=F0-F1] [--png <file>] [--input <file.json>] [--dump <dir>]" << std::endl;
+			std::cerr << "Usage: " << argv[0] << " <game folder or .cue> <frames> <bios file> [--trace [dumpFrame]] [--events=F0-F1] [--png <file>] [--input <file.json>] [--dump <dir>] [--audio <file.wav>]" << std::endl;
+			std::cerr << "  --audio: the SCSP's output as a 32-bit float stereo WAV at 44,100 Hz, float so the samples keep the engine's bits (diag/audio-hash.mjs's hash, #105)" << std::endl;
 			return 2;
 		}
 
@@ -605,15 +607,19 @@ int main(int argc, char** argv)
 		// --input <file.json> and --dump <dir> (#154): sdk/tests/frame.mjs's, so sdk/tests/framecheck.py runs
 		// the SDK's frame checks on either emulator with the same arguments: the input steps set bus fields
 		// before their frame, the dump is the chips' memories after the last one.
-		std::string inputPath, dumpDir;
+		// --audio <file.wav> (#105): the SCSP's output of every frame run, as a 32-bit float stereo WAV at 44,100 Hz.
+		// Float and not 16-bit: the samples keep the bits the engine produced, so the file reproduces
+		// diag/audio-hash.mjs's hash and a difference between emulators is not rounded away (docs/decisions.md).
+		std::string inputPath, dumpDir, audioPath;
 		for(int i = 4; i + 1 < argc; i++)
 		{
 			if(std::string(argv[i]) == "--input") inputPath = argv[i + 1];
 			else if(std::string(argv[i]) == "--dump") dumpDir = argv[i + 1];
+			else if(std::string(argv[i]) == "--audio") audioPath = argv[i + 1];
 		}
 		// A run that writes the frame or the dump wants the state at exactly frame N, as frame.mjs runs it:
 		// no hang detection, no wall clock, and stdout keeps only frame.mjs's lines (input, dump, FAIL).
-		const bool frameMode = !pngPath.empty() || !inputPath.empty() || !dumpDir.empty();
+		const bool frameMode = !pngPath.empty() || !inputPath.empty() || !dumpDir.empty() || !audioPath.empty();
 		if(frameMode && maxFrames < 1) { std::cerr << "HEADLESS: <frames> must be a positive integer" << std::endl; return 2; }
 		std::vector<InputStep> inputSteps;
 		if(!inputPath.empty())
@@ -679,6 +685,16 @@ int main(int argc, char** argv)
 		cpuSlave->tracing = true;
 		cpu->tracing = true;
 
+		// The audio of each frame (#105): drained after every frame when --trace hashes it or --audio writes it.
+		WavFloatWriter audioFile;
+		if(!audioPath.empty() && !audioFile.open(audioPath))
+		{
+			std::cerr << "HEADLESS: --audio: can't write " << audioPath << std::endl;
+			delete vdp2; delete vdp1;
+			return 2;
+		}
+		AudioFrame audio;
+
 		// --- Run frames, instrumenting the boot and detecting the hang ---
 		bool tvmdSawDisp = false;
 		int64_t cyclesPeak = 0;
@@ -713,6 +729,11 @@ int main(int argc, char** argv)
 			catch(const M68kCore::Exception23& e) { std::cerr << "DIAG frame " << f << ": Exception23 " << e.num << std::endl; throw; }
 			catch(const std::exception& e) { std::cerr << "DIAG frame " << f << ": " << e.what() << std::endl; throw; }
 			catch(...) { std::cerr << "DIAG frame " << f << ": unknown exception" << std::endl; throw; }
+			if(traceMode || !audioPath.empty())
+			{
+				drainAudio(bus.scspEngine, audio);
+				audioFile.write(audio);
+			}
 
 			if(traceMode)
 			{
@@ -728,6 +749,7 @@ int main(int argc, char** argv)
 					<< " v1=" << hexStr(fnv1a(bus.vdp1Vram.data(), bus.vdp1Vram.size()), 8)   // VDP1 VRAM: command and Gouraud tables (#118)
 					<< " sr=" << hexStr(fnv1a(bus.soundRam.data(), bus.soundRam.size()), 8)
 					<< " rt=" << bus.rtcMs // clock for frame-by-frame comparison (#66)
+					<< " an=" << audio.left.size() << " au=" << hexStr(audioHash(audio), 8)   // the frame's samples and their hash, diag/audio-hash.mjs's mix (#105)
 					<< "\n";
 				if(f == dumpFrame)   // optional: write the five hashed blocks at that frame (trace.mjs does the same)
 				{
@@ -817,6 +839,7 @@ int main(int argc, char** argv)
 			try { std::cout << writeDump(bus, dumpDir) << std::endl; }
 			catch(const std::exception& e) { std::cerr << "HEADLESS: --dump: " << e.what() << std::endl; delete vdp2; delete vdp1; return 2; }
 		}
+		if(!audioPath.empty() && !audioFile.close()) { std::cerr << "HEADLESS: --audio: can't write " << audioPath << std::endl; delete vdp2; delete vdp1; return 2; }
 		const int pngResult = pngPath.empty() ? 0 : writeFramePng(pngPath, maxFrames);
 		if(traceMode || frameMode) { delete vdp2; delete vdp1; return pngResult; }
 
