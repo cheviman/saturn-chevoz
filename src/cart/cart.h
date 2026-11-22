@@ -1,9 +1,9 @@
 /**
  *    Name:         cart.h
  *    Description:  Sega Saturn A-bus cartridge emulation (DRAM, Backup RAM, ROM); a line-for-line port of htmlsaturn's cart.js.
- *    Version:      0.1.0
+ *    Version:      0.2.0
  *    Created:      16-11-2026
- *    Modified:     16-11-2026
+ *    Modified:     22-11-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -53,6 +53,13 @@ static constexpr const char* CART_SIGNATURE_BACKUP = "BackUpRam Format";
 //                            CART_NONE (default) = 0xFF
 //   Mednafen extram.c:       R4MiB ? 0x5C : 0x5A
 //   Mednafen backup.c:       0x21
+//
+// What the hardware manuals say (#150): the slot is the SCU's A-bus CS0 (32 Mbyte at 0x02000000) and
+// CS1 (16 Mbyte at 0x04000000) regions (SCU User's Manual, third version, Figure 1.3 "SCU Mapping",
+// p. 4), and the SMPC reports a two-bit cartridge code, CTG1 and CTG0, in bits 1-0 of OREG8 with bits
+// 7-2 at 0 (SMPC User's Manual ST-169-R1, INTBACK's result, p. 39).
+//? Neither manual gives the backup carts' sizes or the byte the ID register returns: the rows' size
+//? and id are Yabause's and Mednafen's, which agree, until a cartridge on the bench says.
 
 struct CartSpec {
     const char* name;
@@ -138,6 +145,9 @@ public:
     // ==================================================================
 
     void formatBackup();
+    // Leaves the backup cart as nothing has formatted it yet, so formatting it is the BIOS's own work
+    // (saturn_headless --unformatted, #150).
+    void blankBackup();
     bool estaFormatted() const;
     size_t backupUsed() const;
 

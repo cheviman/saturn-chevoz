@@ -401,6 +401,8 @@ public:
     void _cdCommand();
     static bool _cdDecodes(uint32_t a);
     void formatBackup();
+    // Leaves the internal backup memory as nothing has formatted it yet (saturn_headless --unformatted, #150).
+    void blankBackup();
     bool mountDisc(CdReader* reader);
     void ejectDisc();
     void _cdStateInitial();

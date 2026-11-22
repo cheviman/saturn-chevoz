@@ -69,6 +69,17 @@ SMEM through INTBACK and writes it with SETSMEM:
 py ../sdk/tests/smem_intback.py <repository's build of the sdk>
 ```
 
+The backup memories go in and out as images (#150): `--cart backup-4m|backup-8m|backup-16m|backup-32m`
+puts that cartridge in the slot, `--backup <file>` and `--cart-backup <file>` load the internal and the
+cartridge's memory at power-on when the file exists and write them back after the last frame,
+`--unformatted` starts both as nothing has formatted them, and `--dump` adds `backup.bin` and
+`cart-backup.bin`. `tests/compare/backup_images.py` runs two Daytona USA discs that save by themselves,
+loads what run 1 wrote in run 2, and checks the controls against images it computes:
+
+```
+py tests/compare/backup_images.py build/saturn_headless <bios> <roms dir> <work dir>
+```
+
 ## How a chip is accepted
 
 1. **Against its specification**, where there is an oracle (the SH-2's, exported from htmlsaturn's

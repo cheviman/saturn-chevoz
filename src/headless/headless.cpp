@@ -1,7 +1,7 @@
 /**
  *    Name:         headless.cpp
  *    Description:  Runs the native emulator without a window, frame by frame; a line-for-line port of htmlsaturn's headless.mjs.
- *    Version:      0.5.0
+ *    Version:      0.6.0
  *    Created:      17-11-2026
  *    Modified:     22-11-2026
  *    Author:       Sebastian Toyos
@@ -324,6 +324,52 @@ namespace
 		return e;
 	}
 
+	// --cart (#150): the backup carts by the name the issue gives them, the chip's Mbit as Yabause names its
+	// types. Their sizes and IDs are cart.cpp's CART_SPECS (//? there: not in the manuals Sebas allows).
+	struct CartOption { const char* name; int type; };
+	static const CartOption CART_OPTIONS[] = {
+		{ "backup-4m", Cartridge::BACKUP_512K },
+		{ "backup-8m", Cartridge::BACKUP_1M },
+		{ "backup-16m", Cartridge::BACKUP_2M },
+		{ "backup-32m", Cartridge::BACKUP_4M },
+	};
+	static const int CART_BY_SERIAL = -1;
+	// The cartridge --cart puts in the slot instead of the one the disc's serial asks for (headless.mjs's choice).
+	static int cartOverride = CART_BY_SERIAL;
+	// --unformatted (#150): the backup memories start as nothing has formatted them, so the format is the BIOS's own
+	// work, instead of formatted as bus.js and cart.js leave them (an image loaded with --backup or --cart-backup wins).
+	static bool unformattedBackup = false;
+
+	// Reads a backup image (--backup, --cart-backup, #150) over `size` bytes at `dest`. A missing file is not an
+	// error: the run starts with the memory as the console leaves it and the file is written at the end. A file of
+	// another size is: half an image loaded would be a memory no run wrote. Returns false with the reason in `error`.
+	static bool readBackupImage(const std::string& path, uint8_t* dest, size_t size, bool& loaded, std::string& error)
+	{
+		loaded = false;
+		std::error_code ec;
+		if(!fs::exists(path, ec)) return true;
+		std::ifstream file(path, std::ios::binary);
+		if(!file.is_open()) { error = "can't read " + path; return false; }
+		std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+		if(bytes.size() != size)
+		{
+			error = path + " has " + std::to_string(bytes.size()) + " bytes, the memory " + std::to_string(size);
+			return false;
+		}
+		std::copy(bytes.begin(), bytes.end(), dest);
+		loaded = true;
+		return true;
+	}
+
+	// Writes a backup memory back to its image at the end of the run (#150), the bytes as the bus holds them.
+	static bool writeBackupImage(const std::string& path, const uint8_t* data, size_t size)
+	{
+		std::ofstream file(path, std::ios::binary);
+		if(!file.is_open()) return false;
+		file.write(reinterpret_cast<const char*>(data), static_cast<std::streamsize>(size));
+		return static_cast<bool>(file);
+	}
+
 	static std::unique_ptr<CdReader> loadDiscFromCue(const std::string& path)
 	{
 		// ACCEPTS A FOLDER OR A LOOSE FILE (.cue/.iso/.bin/.img). It used to be folders only:
@@ -437,9 +483,12 @@ namespace
 
 		auto* info = reader->info();
 		int cartType = Cartridge::NONE;
-		if(info)
+		if(cartOverride != CART_BY_SERIAL)
+			cartType = cartOverride;   // --cart (#150)
+		else if(info)
 			cartType = Cartridge::typeForSerial(info->productNumber);
 		cart = (cartType == Cartridge::NONE) ? nullptr : std::make_unique<Cartridge>(cartType);
+		if(cart && unformattedBackup) cart->blankBackup();   // --unformatted (#150): only a backup cart has one
 		bus.putCartridge(cart.get());
 
 		return reader;
@@ -584,10 +633,13 @@ int main(int argc, char** argv)
 	{
 		if(argc < 4)
 		{
-			std::cerr << "Usage: " << argv[0] << " <game folder or .cue> <frames> <bios file> [--trace [dumpFrame]] [--events=F0-F1] [--png <file>] [--input <file.json>] [--dump <dir>] [--audio <file.wav>] [--smem <8 hex digits>] [--smem-file <file>]" << std::endl;
+			std::cerr << "Usage: " << argv[0] << " <game folder or .cue> <frames> <bios file> [--trace [dumpFrame]] [--events=F0-F1] [--png <file>] [--input <file.json>] [--dump <dir>] [--audio <file.wav>] [--smem <8 hex digits>] [--smem-file <file>] [--cart backup-4m|backup-8m|backup-16m|backup-32m] [--backup <file>] [--cart-backup <file>] [--unformatted]" << std::endl;
 			std::cerr << "  --audio: the SCSP's output as a 32-bit float stereo WAV at 44,100 Hz, float so the samples keep the engine's bits (diag/audio-hash.mjs's hash, #105)" << std::endl;
 			std::cerr << "  --smem: the SMPC's 4 bytes of battery-backed memory at power-on, SMEM1 first as INTBACK returns them in OREG12-15 (ST-169-R1 p.41); without it they are 0, a console with no battery (p.44) (#151)" << std::endl;
 			std::cerr << "  --smem-file: the battery: SMEM at power-on comes from the file (4 bytes; a missing file is 0, a battery just put in), and after the last frame the file gets SMEM as the run left it, so what the BIOS or the program wrote with SETSMEM is there for the next run; --smem, if given too, replaces the file's bytes at power-on (#151)" << std::endl;
+			std::cerr << "  --cart: that backup cartridge in the slot instead of the one the disc's serial asks for (#150)" << std::endl;
+			std::cerr << "  --backup, --cart-backup: the internal and the cartridge's backup memory, loaded from the image at power-on when the file exists and written to it at the end (#150)" << std::endl;
+			std::cerr << "  --unformatted: both backup memories start as nothing has formatted them, so formatting them is the BIOS's own work (#150)" << std::endl;
 			return 2;
 		}
 
@@ -617,12 +669,17 @@ int main(int argc, char** argv)
 		// between runs. The file is written at the end of the run, not at each SETSMEM: SETSMEM already keeps the
 		// bytes for the rest of the run (system_bus.cpp), and the battery only matters at the next power-on, so one
 		// write after the last frame keeps the run itself untouched (docs/decisions.md).
-		std::string inputPath, dumpDir, audioPath, smemArg, smemPath;
+		// --cart, --backup, --cart-backup and --unformatted (#150): the backup memories a program saves to (#35 checks
+		// its output with them). Native only: htmlsaturn and sdk/tests/frame.mjs stay as they are (22-11-2026).
+		std::string inputPath, dumpDir, audioPath, smemArg, smemPath, cartName, backupPath, cartBackupPath;
 		for(int i = 4; i + 1 < argc; i++)
 		{
 			if(std::string(argv[i]) == "--input") inputPath = argv[i + 1];
 			else if(std::string(argv[i]) == "--dump") dumpDir = argv[i + 1];
 			else if(std::string(argv[i]) == "--audio") audioPath = argv[i + 1];
+			else if(std::string(argv[i]) == "--cart") cartName = argv[i + 1];
+			else if(std::string(argv[i]) == "--backup") backupPath = argv[i + 1];
+			else if(std::string(argv[i]) == "--cart-backup") cartBackupPath = argv[i + 1];
 			else if(std::string(argv[i]) == "--smem") smemArg = argv[i + 1];
 			else if(std::string(argv[i]) == "--smem-file") smemPath = argv[i + 1];
 		}
@@ -645,9 +702,22 @@ int main(int argc, char** argv)
 			std::cerr << "HEADLESS: --smem: " << smemArg << " is not 8 hex digits (SMEM1 to SMEM4)" << std::endl;
 			return 2;
 		}
-		// A run that writes the frame or the dump wants the state at exactly frame N, as frame.mjs runs it:
-		// no hang detection, no wall clock, and stdout keeps only frame.mjs's lines (input, dump, FAIL).
-		const bool frameMode = !pngPath.empty() || !inputPath.empty() || !dumpDir.empty() || !audioPath.empty();
+		for(int i = 4; i < argc; i++)
+			if(std::string(argv[i]) == "--unformatted") unformattedBackup = true;
+		if(!cartName.empty())
+		{
+			for(const CartOption& c : CART_OPTIONS)
+				if(cartName == c.name) cartOverride = c.type;
+			if(cartOverride == CART_BY_SERIAL)
+			{
+				std::cerr << "HEADLESS: --cart " << cartName << ": not a cartridge (backup-4m, backup-8m, backup-16m or backup-32m)" << std::endl;
+				return 2;
+			}
+		}
+		// A run that writes the frame, the dump or a backup image wants the state at exactly frame N, as frame.mjs
+		// runs it: no hang detection, no wall clock, and stdout keeps only frame.mjs's lines (input, dump, FAIL).
+		const bool frameMode = !pngPath.empty() || !inputPath.empty() || !dumpDir.empty() || !audioPath.empty()
+			|| !backupPath.empty() || !cartBackupPath.empty();
 		if(frameMode && maxFrames < 1) { std::cerr << "HEADLESS: <frames> must be a positive integer" << std::endl; return 2; }
 		std::vector<InputStep> inputSteps;
 		if(!inputPath.empty())
@@ -713,6 +783,41 @@ int main(int argc, char** argv)
 		out << "HEADLESS: disc mounted -> " << ((info && !info->title.empty()) ? info->title : "(no header)")
 			<< " | " << ((info && !info->productNumber.empty()) ? info->productNumber : "-")
 			<< " | tracks: " << reader->tracks.size() << " | disc region: " << (regions.empty() ? "-" : regions) << std::endl;
+
+		// The backup memories at power-on (#150): as the console leaves them unformatted with --unformatted (the
+		// cartridge's was left so by loadDiscFromCue), then the images that exist over them.
+		if(unformattedBackup) bus.blankBackup();
+		if(!cartBackupPath.empty() && !(cart && cart->bupram))
+		{
+			std::cerr << "HEADLESS: --cart-backup: the slot has no backup cartridge (--cart backup-4m, backup-8m, backup-16m or backup-32m)" << std::endl;
+			delete vdp2; delete vdp1;
+			return 2;
+		}
+		{
+			std::string error;
+			bool loaded = false;
+			if(!backupPath.empty())
+			{
+				if(!readBackupImage(backupPath, bus.backupRam.data(), bus.backupRam.size(), loaded, error))
+				{
+					std::cerr << "HEADLESS: --backup: " << error << std::endl;
+					delete vdp2; delete vdp1;
+					return 2;
+				}
+				out << "HEADLESS: internal backup memory = " << (loaded ? backupPath : "(no image yet: the console's, written at the end)") << std::endl;
+			}
+			if(!cartBackupPath.empty())
+			{
+				if(!readBackupImage(cartBackupPath, cart->buf.data(), cart->buf.size(), loaded, error))
+				{
+					std::cerr << "HEADLESS: --cart-backup: " << error << std::endl;
+					delete vdp2; delete vdp1;
+					return 2;
+				}
+				out << "HEADLESS: cartridge backup memory = " << (loaded ? cartBackupPath : "(no image yet: the cartridge's, written at the end)") << std::endl;
+			}
+		}
+		if(cart) out << "HEADLESS: cartridge = " << cart->name << " (id " << hexStr(cart->id, 2) << ")" << (unformattedBackup ? ", unformatted" : "") << std::endl;
 
 		// Slave tracing from now on: when X-Men stops the slave (halted), its histPc
 		// keeps the last 16 PCs BEFORE dying (where it jumped into nowhere from).
@@ -881,6 +986,11 @@ int main(int argc, char** argv)
 			catch(const std::exception& e) { std::cerr << "HEADLESS: --smem-file: " << e.what() << std::endl; delete vdp2; delete vdp1; return 2; }
 			out << "HEADLESS: SMEM at the end = " << smemText(bus.smpcSmem) << " -> " << smemPath << std::endl;
 		}
+		// The backup memories back to their images (#150), after the last frame as the dump takes them.
+		if(!backupPath.empty() && !writeBackupImage(backupPath, bus.backupRam.data(), bus.backupRam.size()))
+			{ std::cerr << "HEADLESS: --backup: can't write " << backupPath << std::endl; delete vdp2; delete vdp1; return 2; }
+		if(!cartBackupPath.empty() && !writeBackupImage(cartBackupPath, cart->bufferRaw(), cart->buf.size()))
+			{ std::cerr << "HEADLESS: --cart-backup: can't write " << cartBackupPath << std::endl; delete vdp2; delete vdp1; return 2; }
 		const int pngResult = pngPath.empty() ? 0 : writeFramePng(pngPath, maxFrames);
 		if(traceMode || frameMode) { delete vdp2; delete vdp1; return pngResult; }
 

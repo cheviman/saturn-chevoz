@@ -1,9 +1,9 @@
 /**
  *    Name:         cart.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.0
+ *    Version:      0.2.0
  *    Created:      17-11-2026
- *    Modified:     17-11-2026
+ *    Modified:     22-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -52,6 +52,8 @@ const CartSpec CART_SPECS[10] =
 	// 64 KB internal backup in bus.js, which gives 32 KB usable).
 	// The type name goes by the USABLE size; in parentheses, what
 	// Yabause calls it (it names it by the chip's Mbit).
+	//? The sizes and the IDs of these four rows are not in the hardware manuals Sebas allows (cart.h,
+	//? #150): Yabause's and Mednafen's, which agree.
 	{ nullptr, 0, 0, nullptr, 0 }, // index 1 unused
 	{ "Backup RAM 512 KB (4 Mbit)", 0x21, 0x100000, "backup", 0x0FFFFF },
 	{ "Backup RAM 1 MB (8 Mbit)", 0x22, 0x200000, "backup", 0x1FFFFF },
@@ -335,6 +337,20 @@ void Cartridge::formatBackup()
 	for(size_t i = 0x80; i < n; i += 2) { b[i] = 0xFF; b[i + 1] = 0x00; }
 
 	this->dirty = true;
+}
+
+// Leaves the backup cart as nothing has formatted it yet (saturn_headless --unformatted, #150): the area
+// formatBackup() leaves empty, without the signature, so the BIOS finds no format and doing it is its own
+// work. The even bytes stay 0xFF, the open bus formatBackup() gives them.
+//? What a cart's memory holds before its first format is not in the manuals Sebas allows: 0x00 in the
+//? odd bytes, as formatBackup() leaves the area past the signature, until a cartridge on the bench says.
+//ok, 22-11-2026
+void Cartridge::blankBackup()
+{
+	if(!this->bupram) return;
+	auto& b = this->buf;
+	for(size_t i = 0; i < b.size(); i += 2) { b[i] = 0xFF; b[i + 1] = 0x00; }
+	this->dirty = false;
 }
 
 // Does it have the format signature? (for the UI: "formatted / unformatted")

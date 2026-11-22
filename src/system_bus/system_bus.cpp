@@ -1094,6 +1094,20 @@ void SystemBus::formatBackup()
         b[i * 2 + 1] = static_cast<uint8_t>(SIGNATURE[i % SIGNATURE.length()]);
 }
 
+// Leaves the internal backup memory as nothing has formatted it yet (saturn_headless --unformatted, #150):
+// all zeros, as the constructor finds it before formatBackup(), so the BIOS finds no signature and
+// formatting it is its own work. The memory is the 256 Kbit battery backup RAM that a SYSRES keeps (SMPC
+// User's Manual ST-169-R1, p. 29), in the 64 Kbyte region at 0x00180000 (SCU User's Manual, third
+// version, Figure 1.3, p. 4).
+//? What it holds after its battery dies, and whether a console's memory comes up formatted then, is not
+//? in the manuals: zeros here, until the console says.
+//ok, 22-11-2026
+void SystemBus::blankBackup()
+{
+    this->backupRam.fill(0x00);
+    this->backupDirty = false;
+}
+
 bool SystemBus::mountDisc(CdReader* reader)
 {
     if(!reader || reader->tracks.empty()) return false;

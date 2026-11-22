@@ -1,8 +1,8 @@
 /**
  *    Name:         frame_io.cpp
  *    Description:  What sdk/tests/frame.mjs does around htmlsaturn's frame, for the native headless (#154): the
- *                  input steps of --input and the chips' memories of --dump.
- *    Version:      0.1.0
+ *                  input steps of --input and the chips' memories of --dump, with both backup memories (#150).
+ *    Version:      0.2.0
  *    Created:      22-11-2026
  *    Modified:     22-11-2026
  *    Author:       Sebastian Toyos
@@ -12,6 +12,7 @@
 
 #include "system_bus/system_bus.h"
 #include "scsp/scsp.h"
+#include "cart/cart.h"
 
 #include <fstream>
 #include <sstream>
@@ -581,6 +582,18 @@ namespace saturn
 			file << oss.str();
 
 			result += " scsp-slots.json";
+		}
+
+		// The two backup memories (#150), which frame.mjs's dump doesn't have: htmlsaturn stays as it is
+		// (22-11-2026), so they go after its files and the line is frame.mjs's up to them. Each is the
+		// image --backup and --cart-backup read and write: the bus's 64 KB, and the backup cart's whole
+		// buffer (its bytes at odd addresses and the even ones between them).
+		writeBin("backup.bin", bus.backupRam.data(), bus.backupRam.size());
+		result += " backup.bin";
+		if (bus.cart != nullptr && bus.cart->bupram != nullptr)
+		{
+			writeBin("cart-backup.bin", bus.cart->bufferRaw(), bus.cart->buf.size());
+			result += " cart-backup.bin";
 		}
 
 		return result;
