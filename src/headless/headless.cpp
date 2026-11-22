@@ -720,14 +720,16 @@ int main(int argc, char** argv)
 					<< " m=" << hexStr(cpu->pc, 8)
 					<< " mc=" << cpu->cycles
 					<< " s=" << hexStr(cpuSlave->pc, 8)
+					<< " sc=" << cpuSlave->cycles   // the slave's own counter, as mc= is the master's (#118: #115's split of the frame)
 					<< " sh=" << (bus.smpcSlaveOn ? 1 : 0)
 					<< " wl=" << hexStr(fnv1a(bus.wramLow.data(), bus.wramLow.size()), 8)
 					<< " wh=" << hexStr(fnv1a(bus.wramHigh.data(), bus.wramHigh.size()), 8)
 					<< " vr=" << hexStr(fnv1a(bus.vdp2Vram.data(), bus.vdp2Vram.size()), 8)
+					<< " v1=" << hexStr(fnv1a(bus.vdp1Vram.data(), bus.vdp1Vram.size()), 8)   // VDP1 VRAM: command and Gouraud tables (#118)
 					<< " sr=" << hexStr(fnv1a(bus.soundRam.data(), bus.soundRam.size()), 8)
 					<< " rt=" << bus.rtcMs // clock for frame-by-frame comparison (#66)
 					<< "\n";
-				if(f == dumpFrame)   // optional: write the four hashed blocks at that frame (trace.mjs does the same)
+				if(f == dumpFrame)   // optional: write the five hashed blocks at that frame (trace.mjs does the same)
 				{
 					const auto dumpBlock = [f](const char* n, const uint8_t* d, size_t len) {
 						std::ofstream out(std::string(n) + "_cpp_" + std::to_string(f) + ".bin", std::ios::binary);
@@ -736,6 +738,7 @@ int main(int argc, char** argv)
 					dumpBlock("wl", bus.wramLow.data(), bus.wramLow.size());
 					dumpBlock("wh", bus.wramHigh.data(), bus.wramHigh.size());
 					dumpBlock("vr", bus.vdp2Vram.data(), bus.vdp2Vram.size());
+					dumpBlock("v1", bus.vdp1Vram.data(), bus.vdp1Vram.size());
 					dumpBlock("sr", bus.soundRam.data(), bus.soundRam.size());
 				}
 				continue;   // trace.mjs runs plain frames: no progress lines, no hang detection
