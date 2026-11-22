@@ -38,7 +38,7 @@ target_include_directories(saturn_core PUBLIC src)
 
 # Runs the emulator without a window, frame by frame (port of htmlsaturn's headless.mjs): the native
 # side of the frame-by-frame comparison against the JS.
-add_executable(saturn_headless src/headless/headless.cpp)
+add_executable(saturn_headless src/headless/headless.cpp src/headless/frame_io.cpp)
 target_link_libraries(saturn_headless PRIVATE saturn_core)
 
 enable_testing()

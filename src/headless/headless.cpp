@@ -1,7 +1,7 @@
 /**
  *    Name:         headless.cpp
  *    Description:  Runs the native emulator without a window, frame by frame; a line-for-line port of htmlsaturn's headless.mjs.
- *    Version:      0.2.0
+ *    Version:      0.3.0
  *    Created:      17-11-2026
  *    Modified:     22-11-2026
  *    Author:       Sebastian Toyos
@@ -16,6 +16,7 @@
 #include "cd/cd.h"
 #include "cart/cart.h"
 #include "scsp/scsp.h"
+#include "headless/frame_io.h"
 
 #include <iostream>
 #include <fstream>
@@ -554,15 +555,16 @@ namespace
 	// The frame as frame.mjs composes it (htmlsaturn's index.html, drawTv): VDP2's layers, then VDP1's
 	// framebuffer composed by priority, and every sprite pixel compose() leaves opaque (alpha not 0) put
 	// over the VDP2 frame, byte by byte; the VDP2 frame keeps its own alpha. Returns 0 written, 1 no video
-	// or a compose error (frame.mjs's FAIL exits), 2 the file could not be written.
-	static int writeFramePng(const std::string& path)
+	// or a compose error, with frame.mjs's FAIL line on stdout (sdk/tests/framecheck.py reads it, #154), 2 the
+	// file could not be written.
+	static int writeFramePng(const std::string& path, int frames)
 	{
 		std::unique_ptr<Vdp2::Vdp2Config> cfg(vdp2->configFromRegisters());
-		if(!cfg) { std::cerr << "HEADLESS: --png: no video configured" << std::endl; return 1; }
+		if(!cfg) { std::cout << "FAIL no video configured after " << frames << " frames" << std::endl; return 1; }
 		vdp2->render(cfg.get());
 		const std::vector<uint8_t>* sprites = nullptr;
 		try { sprites = &vdp1->compose(&vdp2->priorities, &vdp2->fb, &vdp2->shadowOk); }
-		catch(const std::exception& e) { std::cerr << "HEADLESS: --png: VDP1 compose: " << e.what() << std::endl; return 1; }
+		catch(const std::exception& e) { std::cout << "FAIL VDP1 compose: " << e.what() << std::endl; return 1; }
 		std::vector<uint8_t>& fb = vdp2->fb;
 		for(size_t i = 0, n = std::min(sprites->size(), fb.size()); i + 3 < n; i += 4)
 		{
@@ -580,7 +582,7 @@ int main(int argc, char** argv)
 	{
 		if(argc < 4)
 		{
-			std::cerr << "Usage: " << argv[0] << " <game folder or .cue> <frames> <bios file> [--trace [dumpFrame]] [--events=F0-F1] [--png <file>]" << std::endl;
+			std::cerr << "Usage: " << argv[0] << " <game folder or .cue> <frames> <bios file> [--trace [dumpFrame]] [--events=F0-F1] [--png <file>] [--input <file.json>] [--dump <dir>]" << std::endl;
 			return 2;
 		}
 
@@ -600,7 +602,26 @@ int main(int argc, char** argv)
 		std::string pngPath;
 		for(int i = 4; i + 1 < argc; i++)
 			if(std::string(argv[i]) == "--png") { pngPath = argv[i + 1]; break; }
-		std::ostream& out = traceMode ? std::clog : std::cout;
+		// --input <file.json> and --dump <dir> (#154): sdk/tests/frame.mjs's, so sdk/tests/framecheck.py runs
+		// the SDK's frame checks on either emulator with the same arguments: the input steps set bus fields
+		// before their frame, the dump is the chips' memories after the last one.
+		std::string inputPath, dumpDir;
+		for(int i = 4; i + 1 < argc; i++)
+		{
+			if(std::string(argv[i]) == "--input") inputPath = argv[i + 1];
+			else if(std::string(argv[i]) == "--dump") dumpDir = argv[i + 1];
+		}
+		// A run that writes the frame or the dump wants the state at exactly frame N, as frame.mjs runs it:
+		// no hang detection, no wall clock, and stdout keeps only frame.mjs's lines (input, dump, FAIL).
+		const bool frameMode = !pngPath.empty() || !inputPath.empty() || !dumpDir.empty();
+		if(frameMode && maxFrames < 1) { std::cerr << "HEADLESS: <frames> must be a positive integer" << std::endl; return 2; }
+		std::vector<InputStep> inputSteps;
+		if(!inputPath.empty())
+		{
+			try { inputSteps = readInputSteps(inputPath, maxFrames); }
+			catch(const std::exception& e) { std::cerr << "HEADLESS: " << e.what() << std::endl; return 2; }
+		}
+		std::ostream& out = (traceMode || frameMode) ? std::clog : std::cout;
 
 		out << "HEADLESS: BIOS = " << fs::path(biosPath).filename().string() << std::endl;
 		out << "HEADLESS: game = " << gamePath << std::endl;
@@ -638,7 +659,7 @@ int main(int argc, char** argv)
 		if(!biosFile.is_open())
 		{
 			std::cerr << "HEADLESS: failed to open BIOS file: " << biosPath << std::endl;
-			return 1;
+			return 2;   // a load error, as frame.mjs's (#154)
 		}
 		std::vector<uint8_t> biosBytes((std::istreambuf_iterator<char>(biosFile)), std::istreambuf_iterator<char>());
 		applyBios(fs::path(biosPath).filename().string(), biosBytes.data(), biosBytes.size());
@@ -681,6 +702,12 @@ int main(int argc, char** argv)
 		for(int f = 0; f < maxFrames; f++)
 		{
 			bus.traceEvents = cpu->traceEvents = f >= eventFrom && f <= eventTo;
+			for(const InputStep& step : inputSteps)
+				if(step.frame == f)
+				{
+					applyInputStep(bus, step);
+					std::cout << describeInputStep(step, f) << std::endl;
+				}
 			try { runFrame(); }
 			catch(const M68kCore::FatalError& e) { std::cerr << "DIAG frame " << f << ": FatalError " << e.error << " " << e.message << std::endl; throw; }
 			catch(const M68kCore::Exception23& e) { std::cerr << "DIAG frame " << f << ": Exception23 " << e.num << std::endl; throw; }
@@ -713,6 +740,7 @@ int main(int argc, char** argv)
 				}
 				continue;   // trace.mjs runs plain frames: no progress lines, no hang detection
 			}
+			if(frameMode) continue;   // frame.mjs runs plain frames too
 
 			const uint32_t tvmdVal = tvmd();
 
@@ -779,8 +807,15 @@ int main(int argc, char** argv)
 			}
 		}
 
-		const int pngResult = pngPath.empty() ? 0 : writeFramePng(pngPath);
-		if(traceMode) { delete vdp2; delete vdp1; return pngResult; }
+		// The dump goes out before the frame and whatever it gives, as frame.mjs's: a run with no video is
+		// exactly when a test wants the chips' state.
+		if(!dumpDir.empty())
+		{
+			try { std::cout << writeDump(bus, dumpDir) << std::endl; }
+			catch(const std::exception& e) { std::cerr << "HEADLESS: --dump: " << e.what() << std::endl; delete vdp2; delete vdp1; return 2; }
+		}
+		const int pngResult = pngPath.empty() ? 0 : writeFramePng(pngPath, maxFrames);
+		if(traceMode || frameMode) { delete vdp2; delete vdp1; return pngResult; }
 
 		std::string reason = hangDetected ? "hang-detected" : (tvmdSawDisp ? "frame-cap" : "video-never-started");
 
