@@ -5,9 +5,9 @@
  *                  of table 4.1, p. 65), for the tests that tell undefined code apart (#72): a code that
  *                  matches none is undefined code, which takes the general (4) or slot (6) illegal
  *                  instruction exception (4.5.3 and 4.5.4, pp. 74-75).
- *    Version:      0.1.0
+ *    Version:      0.1.1
  *    Created:      22-11-2026
- *    Modified:     22-11-2026
+ *    Modified:     23-11-2026
  *    Author:       Sebastian Toyos
  */
 #pragma once
@@ -54,11 +54,6 @@ static const char* const REWRITES_PC[] = {
 	"10001101dddddddd", "0000mmmm00000011", "0000mmmm00100011",
 };
 
-//? PREF @Rn (0000nnnn10000011) is not among the SH7604's codes, so by the manual it is undefined code; the
-//? native keeps it as the no-op it was (sh2.cpp, group0) until the console says (#72).
-constexpr uint16_t PREF_MASK = 0xF0FF;
-constexpr uint16_t PREF_CODE = 0x0083;
-
 // '0' and '1' must equal the bit; n, m, i and d match either.
 inline bool matches(const char* pattern, uint16_t op)
 {
@@ -82,8 +77,8 @@ template<size_t N> inline bool matchesAny(const char* const (&codes)[N], uint16_
 
 inline bool defined(uint16_t op) { return matchesAny(INSTRUCTION_CODES, op); }
 inline bool rewritesPc(uint16_t op) { return matchesAny(REWRITES_PC, op); }
-inline bool isPref(uint16_t op) { return (op & PREF_MASK) == PREF_CODE; }
-// Undefined code as the native treats it: not in the manual's codes, PREF left out (see above).
-inline bool undefinedCode(uint16_t op) { return !defined(op) && !isPref(op); }
+// Undefined code: not in the manual's codes. PREF @Rn (0000nnnn10000011) is one of them, as the console measured it
+// (vector 4 with its own address, #161's disc, row 34; #163).
+inline bool undefinedCode(uint16_t op) { return !defined(op); }
 
 }

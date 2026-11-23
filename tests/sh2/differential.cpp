@@ -4,13 +4,15 @@
  *                  SH-2: every 16-bit opcode, run for one step on N seeded random states, compared with
  *                  htmlsaturn's JS. Rebuilds the same states as the exporter: xorshift32 PRNG, 1 MB of flat
  *                  RAM per state, registers per (opcode, state), the instruction at 0x1000 and a NOP behind it.
- *    Version:      0.1.0
+ *                  Undefined code (PREF @Rn's, the only one in the cases) is counted and not compared (#163).
+ *    Version:      0.1.1
  *    Created:      16-11-2026
- *    Modified:     16-11-2026
+ *    Modified:     23-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "bus.h"
 #include "sh2/sh2.h"
+#include "sh7604_codes.h"
 
 #include <array>
 #include <cstdio>
@@ -172,7 +174,7 @@ int main(int argc, char** argv)
 	}
 
 	static FlatBus bus;
-	int ok = 0, bad = 0, shown = 0;
+	int ok = 0, bad = 0, shown = 0, undefinedSkipped = 0;
 	std::map<uint32_t, int> failedByNibble;
 	int curN = -1;
 	uint32_t seed = 1;
@@ -198,6 +200,15 @@ int main(int argc, char** argv)
 		{
 			std::fprintf(stderr, "Bad line: %s\n", line.c_str());
 			return 2;
+		}
+
+		// Undefined code is not compared: the native takes vector 4 there as the manual (4.5.3, p. 74) and the
+		// console say, and htmlsaturn halts, so the exporter left out every such code but PREF @Rn's 16, which
+		// sh2.js runs as a no-op and the console takes as undefined code (#161's disc, row 34; #163).
+		if(sh7604::undefinedCode(static_cast<uint16_t>(c.op)))
+		{
+			undefinedSkipped++;
+			continue;
 		}
 
 		// Rebuild RAM when n changes.
@@ -326,7 +337,8 @@ int main(int argc, char** argv)
 		bus.ram[0x1003] = op0[3];
 	}
 
-	std::printf("\nSH-2 DIFFERENTIAL against htmlsaturn (native)\n  passed: %d   FAILED: %d\n", ok, bad);
+	std::printf("\nSH-2 DIFFERENTIAL against htmlsaturn (native)\n  passed: %d   FAILED: %d   not compared (undefined code): %d\n",
+		ok, bad, undefinedSkipped);
 	if(bad)
 	{
 		std::printf("  failures by top nibble:");

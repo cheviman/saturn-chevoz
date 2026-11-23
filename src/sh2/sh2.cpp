@@ -1,9 +1,9 @@
 /**
  *    Name:         sh2.cpp
  *    Description:  The SH-2, ported line for line from htmlsaturn's sh2.js (comments kept).
- *    Version:      0.1.4
+ *    Version:      0.1.5
  *    Created:      16-11-2026
- *    Modified:     22-11-2026
+ *    Modified:     23-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -1957,11 +1957,11 @@ void Sh2::group0(uint16_t op, int n, int m)
 				case 0x2: // BRAF Rm
 					jumpDelayed(((static_cast<uint32_t>(pc) + 2) + static_cast<uint32_t>(r[n])) & 0xFFFFFFFF);
 					break;
-				case 0x8: // PREF @Rn: prefetch of the cache line that contains @Rn.
-					// It is only a performance hint: with no cache model it does nothing
-					// (same as Yabause). SH-2 compilers emit it, so
-					// treating it as illegal stops the core on perfectly valid code.
-					break;
+				// PREF @Rn (0000nnnn10000011) is not among the SH7604's codes (tables 2.12-2.17, pp. 33-41), and the
+				// console takes it as undefined code: vector 4 with its own address stacked, none of the three ADDs
+				// after it run (#161's disc, row 34, US Model 2 with SAROO 0.9; docs/decisions.md). So it falls to
+				// illegal() like any other undefined code, vector 6 in a delay slot (#163). htmlsaturn and Yabause
+				// run it as a no-op.
 				default: illegal(op);
 			}
 			break;
