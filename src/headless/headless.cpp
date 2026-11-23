@@ -337,8 +337,8 @@ namespace
 
 	// --cart (#150): the backup carts by the name the issue gives them, the chip's Mbit as Yabause names its
 	// types. Their sizes and IDs are cart.cpp's CART_SPECS (//? there: not in the manuals Sebas allows).
-	// "none" (#156) leaves the slot empty whatever the disc's serial asks for: every Janus disc carries
-	// libjanus/ip/ip.sx's product ID T-99901G, which CART_GAMES gives the 1 MB RAM cart.
+	// "none" (#156) leaves the slot empty whatever the disc's serial asks for. Until #167 every Janus disc
+	// carried the product ID T-99901G, which CART_GAMES gives the 1 MB RAM cart; now its default is JANUS.
 	struct CartOption { const char* name; int type; };
 	static const CartOption CART_OPTIONS[] = {
 		{ "none", Cartridge::NONE },
