@@ -1,5 +1,8 @@
 // Generated from the drafts' definitions: the private members of Sh2.
-void _addressError(uint32_t addr, uint32_t size, const char* what);
+void _addressError(uint32_t addr, uint32_t size, const char* what, uint32_t late);
+uint32_t _aeLate(uint32_t addr, bool write) const;
+bool _aeWaits() const;
+void _aeCount(bool pendingBefore);
 void _ccrChange();
 std::string _dump(const std::string& head);
 void _illegal(uint16_t op, uint32_t addr, uint32_t vector, uint32_t savedPc);

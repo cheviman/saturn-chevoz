@@ -6,10 +6,11 @@
  *                  controls where table 4.6 says "None (normal)"; then every one of the 65,536 codes, alone
  *                  and in a delay slot, against the manual's instruction codes (sh7604_codes.h). The expected
  *                  values are written from the SH7604 hardware manual, section 4, not read from the emulator.
- *                  It builds against the core before #72 too, and fails there: that is the control.
- *    Version:      0.1.0
+ *                  It builds against the core before #72 too, and fails there: that is the control. Since #162
+ *                  the address errors expect what the console measured (#161's disc, docs/decisions.md).
+ *    Version:      0.2.0
  *    Created:      22-11-2026
- *    Modified:     22-11-2026
+ *    Modified:     23-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "bus.h"
@@ -114,6 +115,7 @@ constexpr uint16_t OP_BSR_TARGET = 0xB07E;
 constexpr uint16_t OP_BTS_TARGET = 0x8D7E;
 constexpr uint16_t OP_BFS_TARGET = 0x8F7E;
 constexpr uint32_t BRANCH_PC_OFFSET = 4;     // a branch's displacement counts from its address + 4
+constexpr uint32_t LATE_NOPS = 3;            // NOPs after CODE and from TARGET: room for the latest error (#162)
 
 // Cache partitions by A31-A29 (table 8.2, p. 216): purge 010, address array 011, data array 110, I/O 111,
 // cache-through 001.
@@ -200,10 +202,12 @@ void prepare(FlatBus& bus, saturn::Sh2& cpu)
 		put16(bus, handler(v) + 2, OP_NOP);
 		put16(bus, handler(v) + 4, OP_NOP);
 	}
-	put16(bus, CODE + 2, OP_NOP);
-	put16(bus, CODE + 4, OP_NOP);
-	put16(bus, TARGET, OP_NOP);
-	put16(bus, TARGET + 2, OP_NOP);
+	// The instructions a late address error lets complete (#162: up to two after the faulting one, or after
+	// a delay slot) are NOPs.
+	for(uint32_t i = 1; i <= LATE_NOPS; i++)
+		put16(bus, CODE + 2 * i, OP_NOP);
+	for(uint32_t i = 0; i < LATE_NOPS; i++)
+		put16(bus, TARGET + 2 * i, OP_NOP);
 }
 
 void setup(FlatBus& bus, saturn::Sh2& cpu)
@@ -307,18 +311,19 @@ int main()
 	FlatBus& bus = theBus();
 
 	// ---- CPU address errors, vector 9, table 4.6 (p. 71) ----
-	// The PC stacked points at the address where execution resumes after the instruction just
-	// run (4.3.2, p. 72), here CODE + 2. Two steps: the first runs the instruction, the second takes the
-	// error at the instruction boundary.
+	// The PC stacked is the instruction after the last one executed (table 4.11, p. 76), but the console
+	// completes one more instruction after a faulting MOV, two after a write to the on-chip modules and after
+	// a read in a delay slot, and none after TAS.B (#162, docs/decisions.md "The console answers the SH-2
+	// exceptions disc"); this test's former expectation of table 4.11 alone was the native's mistake.
 	{
 		saturn::Sh2 cpu(bus, "master");
-		runOne(bus, cpu, OP_MOVW_LOAD, DATA + 1, 2);
-		expectException("AE: word read at an odd address", cpu, bus, VEC_CPU_ADDRESS_ERROR, CODE + 2);
+		runOne(bus, cpu, OP_MOVW_LOAD, DATA + 1, 3);
+		expectException("AE: word read at an odd address", cpu, bus, VEC_CPU_ADDRESS_ERROR, CODE + 4);
 	}
 	{
 		saturn::Sh2 cpu(bus, "master");
-		runOne(bus, cpu, OP_MOVW_STORE, DATA + 1, 2);
-		expectException("AE: word write at an odd address", cpu, bus, VEC_CPU_ADDRESS_ERROR, CODE + 2);
+		runOne(bus, cpu, OP_MOVW_STORE, DATA + 1, 3);
+		expectException("AE: word write at an odd address", cpu, bus, VEC_CPU_ADDRESS_ERROR, CODE + 4);
 	}
 	{
 		const char* names[] = {"", "AE: longword read off a 4-byte boundary (+1)", "AE: longword read off a 4-byte boundary (+2)",
@@ -326,29 +331,29 @@ int main()
 		for(uint32_t off = 1; off <= 3; off++)
 		{
 			saturn::Sh2 cpu(bus, "master");
-			runOne(bus, cpu, OP_MOVL_LOAD, DATA + off, 2);
-			expectException(names[off], cpu, bus, VEC_CPU_ADDRESS_ERROR, CODE + 2);
+			runOne(bus, cpu, OP_MOVL_LOAD, DATA + off, 3);
+			expectException(names[off], cpu, bus, VEC_CPU_ADDRESS_ERROR, CODE + 4);
 		}
 	}
 	{
 		saturn::Sh2 cpu(bus, "master");
-		runOne(bus, cpu, OP_MOVL_STORE, DATA + 2, 2);
-		expectException("AE: longword write off a 4-byte boundary", cpu, bus, VEC_CPU_ADDRESS_ERROR, CODE + 2);
+		runOne(bus, cpu, OP_MOVL_STORE, DATA + 2, 3);
+		expectException("AE: longword write off a 4-byte boundary", cpu, bus, VEC_CPU_ADDRESS_ERROR, CODE + 4);
 	}
 	{
 		saturn::Sh2 cpu(bus, "master");
-		runOne(bus, cpu, OP_MOVB_LOAD, ONCHIP_HIGH, 2);
-		expectException("AE: byte read in H'FFFFFF00-H'FFFFFFFF", cpu, bus, VEC_CPU_ADDRESS_ERROR, CODE + 2);
+		runOne(bus, cpu, OP_MOVB_LOAD, ONCHIP_HIGH, 3);
+		expectException("AE: byte read in H'FFFFFF00-H'FFFFFFFF", cpu, bus, VEC_CPU_ADDRESS_ERROR, CODE + 4);
 	}
 	{
 		saturn::Sh2 cpu(bus, "master");
-		runOne(bus, cpu, OP_MOVB_STORE, ONCHIP_HIGH_BYTE, 2);
-		expectException("AE: byte write in H'FFFFFF00-H'FFFFFFFF", cpu, bus, VEC_CPU_ADDRESS_ERROR, CODE + 2);
+		runOne(bus, cpu, OP_MOVB_STORE, ONCHIP_HIGH_BYTE, 4);
+		expectException("AE: byte write in H'FFFFFF00-H'FFFFFFFF, two instructions late", cpu, bus, VEC_CPU_ADDRESS_ERROR, CODE + 6);
 	}
 	{
 		saturn::Sh2 cpu(bus, "master");
-		runOne(bus, cpu, OP_MOVL_LOAD, ONCHIP_LOW_LONG, 2);
-		expectException("AE: longword read in H'FFFFFE00-H'FFFFFEFF", cpu, bus, VEC_CPU_ADDRESS_ERROR, CODE + 2);
+		runOne(bus, cpu, OP_MOVL_LOAD, ONCHIP_LOW_LONG, 3);
+		expectException("AE: longword read in H'FFFFFE00-H'FFFFFEFF", cpu, bus, VEC_CPU_ADDRESS_ERROR, CODE + 4);
 	}
 	{
 		const struct { uint32_t addr; const char* name; } tas[] = {
@@ -376,8 +381,9 @@ int main()
 			cpu.pc = p.code;
 			put16(bus, p.code, OP_MOVL_PC);
 			put16(bus, p.code + 2, OP_NOP);
-			steps(cpu, 2);
-			expectException(p.name, cpu, bus, VEC_CPU_ADDRESS_ERROR, p.code + 2);
+			put16(bus, p.code + 4, OP_NOP);
+			steps(cpu, 3);
+			expectException(p.name, cpu, bus, VEC_CPU_ADDRESS_ERROR, p.code + 4);
 		}
 	}
 	{
@@ -394,14 +400,24 @@ int main()
 	}
 	{
 		// No address error is accepted right after a delayed branch (table 4.10 and 4.6.1, p. 75), so the
-		// boundary that takes it is at the target.
+		// boundary that takes it is at the target; the console completes two more instructions there.
 		saturn::Sh2 cpu(bus, "master");
 		setup(bus, cpu);
 		put16(bus, CODE, OP_BRA_TARGET);
 		put16(bus, CODE + 2, OP_MOVW_LOAD);
 		cpu.r[1] = static_cast<int32_t>(DATA + 1);
-		steps(cpu, 2);
-		expectException("AE: in a delay slot, held until the branch is done", cpu, bus, VEC_CPU_ADDRESS_ERROR, TARGET);
+		steps(cpu, 4);
+		expectException("AE: in a delay slot, held until the branch is done", cpu, bus, VEC_CPU_ADDRESS_ERROR, TARGET + 4);
+	}
+	{
+		// The second error is not taken while the first is pending; one exception is stacked.
+		saturn::Sh2 cpu(bus, "master");
+		setup(bus, cpu);
+		put16(bus, CODE, OP_MOVW_LOAD);
+		put16(bus, CODE + 2, OP_MOVW_LOAD);
+		cpu.r[1] = static_cast<int32_t>(DATA + 1);
+		steps(cpu, 3);
+		expectException("AE: a second error while one waits: one exception", cpu, bus, VEC_CPU_ADDRESS_ERROR, CODE + 4);
 	}
 	{
 		// 4.8.3 (p. 77): the general illegal instruction stacks with SP off a multiple of four, which errs; the
@@ -430,14 +446,16 @@ int main()
 			{OP_MOVL_LOAD, ONCHIP_HIGH_LONG, "normal: longword read in H'FFFFFF00-H'FFFFFFFF"},
 			{OP_TAS, IN_CACHE_THROUGH, "normal: TAS.B to the cache-through area"},
 		};
+		// Three steps: the instruction and the two after it, so an error would have been taken even two late
+		// (#162).
 		for(const auto& c : normal)
 		{
 			saturn::Sh2 cpu(bus, "master");
-			runOne(bus, cpu, c.op, c.r1, 1);
-			expectNone(c.name, cpu, CODE + 2);
+			runOne(bus, cpu, c.op, c.r1, 3);
+			expectNone(c.name, cpu, CODE + 6);
 		}
 		// No address error in the synchronous DRAM mode register write cycle (note 1 of table 4.6), i.e. a
-		// write to H'FFFF8000-H'FFFFBFFF (table 7.3, p. 135). Two steps: the next boundary had its chance too.
+		// write to H'FFFF8000-H'FFFFBFFF (table 7.3, p. 135). Three steps, as above.
 		const struct { uint16_t op; uint32_t r1; const char* name; } sdram[] = {
 			{OP_MOVW_STORE, SDRAM_MODE_ODD, "normal: word write at an odd address of the SDRAM mode space"},
 			{OP_MOVL_STORE, SDRAM_MODE_HALF, "normal: longword write off a boundary in the SDRAM mode space"},
@@ -445,8 +463,8 @@ int main()
 		for(const auto& c : sdram)
 		{
 			saturn::Sh2 cpu(bus, "master");
-			runOne(bus, cpu, c.op, c.r1, 2);
-			expectNone(c.name, cpu, CODE + 4);
+			runOne(bus, cpu, c.op, c.r1, 3);
+			expectNone(c.name, cpu, CODE + 6);
 		}
 	}
 

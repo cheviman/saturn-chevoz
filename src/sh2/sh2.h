@@ -4,9 +4,9 @@
  *                  modules (DIVU, DMAC, FRT, WDT, SCI, BSC, INTC) and the instruction cache.
  *                  A line-for-line port of htmlsaturn's sh2.js: the comments there carry the
  *                  hardware facts and are kept in sh2.cpp.
- *    Version:      0.1.1
+ *    Version:      0.1.2
  *    Created:      16-11-2026
- *    Modified:     22-11-2026
+ *    Modified:     23-11-2026
  *    Author:       Sebastian Toyos
  */
 #pragma once
@@ -109,7 +109,9 @@ public:
 	};
 	Alert alertIllegal = Alert::Log;        // illegal-opcode: undefined code (vectors 4 and 6)
 	Alert alertAddressError = Alert::Log;   // address-error: table 4.6 (vectors 9 and 10)
-	bool aeCpu;       // a CPU address error waits for the next instruction boundary (vector 9)
+	bool aeCpu;       // a CPU address error waits to be taken (vector 9)
+	uint32_t aeLate;  // the instructions that still complete before it is taken (#162, _aeLate)
+	bool executing;   // an instruction is running (step's execute): its accesses' errors come late
 	bool aeDma;       // a DMAC address error waits for it (vector 10)
 	bool aeMuted;     // an address error's own exception is stacking: none is accepted (4.8.3, p. 77)
 	bool inSlot;      // a delay slot is running (jumpDelayed)

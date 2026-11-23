@@ -1,7 +1,7 @@
 /**
  *    Name:         sh2.cpp
  *    Description:  The SH-2, ported line for line from htmlsaturn's sh2.js (comments kept).
- *    Version:      0.1.5
+ *    Version:      0.1.6
  *    Created:      16-11-2026
  *    Modified:     23-11-2026
  *    Author:       Sebastian Toyos
@@ -103,6 +103,21 @@ static const int SH2_EXTRA_JUMP_S = 1;
 #define PART_ADDRESS_ARRAY	3	// 011
 #define PART_DATA_ARRAY		6	// 110
 #define PART_IO			7	// 111
+// When a CPU address error is taken (#162): 4.3.2 (p. 72) says after the bus cycle and "completion of the
+// executing instruction", and table 4.11 (p. 76) stacks "the instruction after executed instruction". The
+// console completes more instructions after the faulting one than the native did (#161's disc 0.2.0, US Model
+// 2 MK-80000A, SAROO 0.9; three ADD #1,R6 follow each trigger and R6 counts the ones that ran; docs/decisions.md):
+#define AE_LATE_ACCESS		1	// rows 08-14 and 16: a MOV whose read or write errs, R6 = 1
+#define AE_LATE_ONCHIP_WRITE	2	// row 15: MOV.B write to H'FFFFFFF0, in the on-chip modules, R6 = 2
+#define AE_LATE_SLOT		1	// row 17: MOV.W read at an odd address in BRA's slot, R6 = 2: one more
+#define AE_LATE_TAS		0	// rows 39, 41, 42 and 44: TAS.B is on time, R6 = 0
+#define AE_LATE_NOW		0	// exception handling's own accesses and the fetch: taken at once (4.8.3, p. 77)
+//? The rule behind one and two is not measured. One fits the pipeline (F D E M, figure 5.7, p. 100): the error
+//? is seen at the faulting instruction's memory access, when the next instruction is already executing, and
+//? that is the "executing instruction" 4.3.2 lets complete. Why a write to the modules adds one more and why
+//? TAS.B adds none is not known. Taken as measured until the console says more: every write to the modules
+//? two (row 15 wrote a byte to RTCSR), every other access of an instruction one, one more in a delay slot (row
+//? 17 read), TAS.B none, a PC-relative read as the MOV it is. Disc 0.3.0 asks the rest (sdk/tests/sh2_exceptions).
 // The cost of taking one of these exceptions.
 //? The manual gives the time of only one exception, TRAPA's 8 states (table 2.17, p. 41), which does the
 //? same work (stacks SR and PC, reads the vector, jumps without a delay slot): it is taken for the others.
@@ -174,7 +189,8 @@ Sh2::Sh2(Bus& bus, const char* name)
 	this->halted = false;               // true if it hit an illegal opcode
 	this->sleeping = false;              // true after SLEEP (waits for an interrupt)
 	this->nmiPending = false;                // NMI pending (IMASK does NOT filter it)
-	this->aeCpu = false; this->aeDma = false; this->aeMuted = false;   // address errors (#72)
+	this->aeCpu = false; this->aeLate = 0; this->aeDma = false; this->aeMuted = false;   // address errors (#72)
+	this->executing = false;                // step() sets it around execute(): its accesses' errors come late (#162)
 	this->inSlot = false; this->slotIllegal = false;
 
 	// PC history for the illegal() post-mortem. The dump only shows WHERE
@@ -355,25 +371,32 @@ void Sh2::requestInterrupt(int32_t level, int32_t vector)
 			std::printf("ev exc v=%02x m=%08x mc=%lld\n", vector, savedPc, static_cast<long long>(this->cycles));
 		this->sleeping = false;   // a DMA address error also ends SLEEP (14.3.2, p. 389)
 		this->idle = false;       // the PC goes to the handler, not to the loop
+		// Its stacking is exception handling, not the instruction's access: an error there is taken at once.
+		const bool executing = this->executing;
+		this->executing = false;
 		this->r[15] = static_cast<int32_t>(static_cast<uint32_t>(this->r[15]) - 4);
 		this->writeLong(static_cast<uint32_t>(this->r[15]), this->sr);
 		this->r[15] = static_cast<int32_t>(static_cast<uint32_t>(this->r[15]) - 4);
 		this->writeLong(static_cast<uint32_t>(this->r[15]), savedPc);
 		this->pc = this->readLong(this->vbr + vector * 4);
+		this->executing = executing;
 		this->cycles += SH2_EXCEPTION_CYCLES;
 	}
 
 	// An access of table 4.6 (p. 71) by the CPU: the error is held until the instruction ends (4.3.2, p. 72:
-	// it is raised once the bus cycle containing the fault finishes and the running instruction
-	// completes); the next instruction boundary takes it (_takeAddressErrors). The bus cycle itself is
-	// not stopped: the accessors still make it.
+	// after the bus cycle where the error arose and the executing instruction finishes) and `late` more
+	// instructions complete (_aeLate, #162); then an instruction boundary takes it (_takeAddressErrors). The
+	// bus cycle itself is not stopped: the accessors still make it.
 	//? What a misaligned access reads or writes: "the data accessed cannot be guaranteed" (2.2.2, p. 18)
 	//? and, for the stacking, the stacked write data is not defined (4.8.3, p. 77). The bytes at the
 	//? address as given are read and written, as before #72.
-	void Sh2::_addressError(uint32_t addr, uint32_t size, const char* what)
+	//? An error while another waits (the instructions after the faulting one that err themselves) is not
+	//? accepted: one exception, at the first one's time. Not measured: disc 0.3.0's row 48 asks.
+	void Sh2::_addressError(uint32_t addr, uint32_t size, const char* what, uint32_t late)
 	{
-		if(this->aeMuted || this->aeCpu) return;   // 4.8.3; one error per instruction is enough to take it
+		if(this->aeMuted || this->aeCpu) return;   // 4.8.3; one error at a time is enough to take it
 		this->aeCpu = true;
+		this->aeLate = late;
 		if(this->alertAddressError != Alert::Off)
 		{
 			char head[128];
@@ -397,11 +420,38 @@ void Sh2::requestInterrupt(int32_t level, int32_t vector)
 			return;
 		}
 		const uint32_t vector = this->aeCpu ? VEC_CPU_ADDRESS_ERROR : VEC_DMA_ADDRESS_ERROR;
-		if(this->aeCpu) this->aeCpu = false;
+		if(this->aeCpu) { this->aeCpu = false; this->aeLate = 0; }
 		else this->aeDma = false;
 		this->aeMuted = true;
 		this->_exception(vector, this->pc);
 		this->aeMuted = false;
+	}
+
+	// How many instructions complete after the one whose access errs before the CPU takes the error (#162,
+	// the AE_LATE_ macros): the accesses of an instruction come late, exception handling's own come at once.
+	//ok, 23-11-2026 (#162)
+	uint32_t Sh2::_aeLate(uint32_t addr, bool write) const
+	{
+		if(!this->executing) return AE_LATE_NOW;
+		uint32_t late = (write && addr >= ONCHIP_PERIPHERAL_BASE) ? AE_LATE_ONCHIP_WRITE : AE_LATE_ACCESS;
+		if(this->inSlot) late += AE_LATE_SLOT;
+		return late;
+	}
+
+	// A CPU address error waits at this boundary while instructions are still to complete before it. While it
+	// waits no other exception is accepted: it is already under way, and the interrupts rank below it (table 4.1,
+	// p. 65). In SLEEP no instruction completes, so it is taken.
+	//? Whether an interrupt is accepted between the faulting instruction and the late error is not measured.
+	bool Sh2::_aeWaits() const
+	{
+		return this->aeCpu && this->aeLate > 0 && !this->sleeping && !this->halted;
+	}
+
+	// An instruction (or a delay slot) completed: if an error was already waiting before it began, one fewer is
+	// left. The instruction whose access erred doesn't count for its own error.
+	void Sh2::_aeCount(bool pendingBefore)
+	{
+		if(pendingBefore && this->aeCpu && this->aeLate > 0) this->aeLate--;
 	}
 
 	// --- Status Register flags ---
@@ -428,7 +478,7 @@ void Sh2::requestInterrupt(int32_t level, int32_t vector)
 		this->halted = false;
 		this->sleeping = false;
 		this->nmiPending = false;
-		this->aeCpu = false; this->aeDma = false; this->aeMuted = false;
+		this->aeCpu = false; this->aeLate = 0; this->aeDma = false; this->aeMuted = false; this->executing = false;
 		this->inSlot = false; this->slotIllegal = false;
 		this->irqPending = {};
 		this->irqLevelMax = -1;
@@ -999,18 +1049,18 @@ void Sh2::_ccrChange()
 // Each access first checks table 4.6 (p. 71, accessErrs): the error waits for the instruction's end
 // (_addressError) and the access goes on. Writes to the synchronous DRAM mode space never err (note 1).
 //ok, 22-11-2026 (#72)
-uint8_t Sh2::readByte(uint32_t addr)  { if(accessErrs(addr, 1)) this->_addressError(addr, 1, "byte read"); if(this->isInternalReg(addr)){ if(this->_isInternalCounter(addr)) this->readInternalReg = true; return this->readInternal(addr, 1) & 0xFF; }   if(this->isDataArray(addr)) return this->cacheData[addr & 0xFFF]; return this->bus.readByte(addr); }
-uint16_t Sh2::readWord(uint32_t addr)  { if(accessErrs(addr, 2)) this->_addressError(addr, 2, "word read"); if(this->isInternalReg(addr)){ if(this->_isInternalCounter(addr)) this->readInternalReg = true; return this->readInternal(addr, 2) & 0xFFFF; } if(this->isDataArray(addr)){ const uint8_t* c = this->cacheData.data(); uint32_t o = addr & 0xFFF; return static_cast<uint16_t>(((static_cast<uint16_t>(c[o]) << 8) | c[(o + 1) & 0xFFF]) ); } return this->bus.readWord(addr); }
-uint32_t Sh2::readLong(uint32_t addr)  { if(accessErrs(addr, 4)) this->_addressError(addr, 4, "longword read"); if(this->isInternalReg(addr)){ if(this->_isInternalCounter(addr)) this->readInternalReg = true; return this->readInternal(addr, 4); }    if(this->isDataArray(addr)){ const uint8_t* c = this->cacheData.data(); uint32_t o = addr & 0xFFF; return ((static_cast<uint32_t>(c[o]) << 24) | (static_cast<uint32_t>(c[(o + 1) & 0xFFF]) << 16) | (static_cast<uint32_t>(c[(o + 2) & 0xFFF]) << 8) | static_cast<uint32_t>(c[(o + 3) & 0xFFF])); } return this->bus.readLong(addr); }
+uint8_t Sh2::readByte(uint32_t addr)  { if(accessErrs(addr, 1)) this->_addressError(addr, 1, "byte read", this->_aeLate(addr, false)); if(this->isInternalReg(addr)){ if(this->_isInternalCounter(addr)) this->readInternalReg = true; return this->readInternal(addr, 1) & 0xFF; }   if(this->isDataArray(addr)) return this->cacheData[addr & 0xFFF]; return this->bus.readByte(addr); }
+uint16_t Sh2::readWord(uint32_t addr)  { if(accessErrs(addr, 2)) this->_addressError(addr, 2, "word read", this->_aeLate(addr, false)); if(this->isInternalReg(addr)){ if(this->_isInternalCounter(addr)) this->readInternalReg = true; return this->readInternal(addr, 2) & 0xFFFF; } if(this->isDataArray(addr)){ const uint8_t* c = this->cacheData.data(); uint32_t o = addr & 0xFFF; return static_cast<uint16_t>(((static_cast<uint16_t>(c[o]) << 8) | c[(o + 1) & 0xFFF]) ); } return this->bus.readWord(addr); }
+uint32_t Sh2::readLong(uint32_t addr)  { if(accessErrs(addr, 4)) this->_addressError(addr, 4, "longword read", this->_aeLate(addr, false)); if(this->isInternalReg(addr)){ if(this->_isInternalCounter(addr)) this->readInternalReg = true; return this->readInternal(addr, 4); }    if(this->isDataArray(addr)){ const uint8_t* c = this->cacheData.data(); uint32_t o = addr & 0xFFF; return ((static_cast<uint32_t>(c[o]) << 24) | (static_cast<uint32_t>(c[(o + 1) & 0xFFF]) << 16) | (static_cast<uint32_t>(c[(o + 2) & 0xFFF]) << 8) | static_cast<uint32_t>(c[(o + 3) & 0xFFF])); } return this->bus.readLong(addr); }
 
 // this.writeOnWrap marks that the loop pass touched memory: if it wrote, it is NOT
 // an idle loop (it moves state forward outside the registers), so it is not skipped.
 // Writes from THIS CPU invalidate its own cache line (self-modifying code),
 // and those to the purge area invalidate the mirrored line. Those from the OTHER CPU and from the DMA do not
 // invalidate anything: that non-coherence is what saves the slave (see readInstr).
-void Sh2::writeByte(uint32_t addr, uint32_t value) { if(accessErrs(addr, 1) && !isSdramMode(addr)) this->_addressError(addr, 1, "byte write"); this->writeOnWrap = true; if(this->isInternalReg(addr)) this->writeInternal(addr, value, 1); else if(this->isDataArray(addr)) this->cacheData[addr & 0xFFF] = value & 0xFF; else if(this->isPurge(addr)){ if(this->cacheOn) this->_icInvalidate((addr & 0x1FFFFFFF)); } else { this->bus.writeByte(addr, value); if(this->cacheOn) this->_icInvalidate(addr); } }
-void Sh2::writeWord(uint32_t addr, uint32_t value) { if(accessErrs(addr, 2) && !isSdramMode(addr)) this->_addressError(addr, 2, "word write"); this->writeOnWrap = true; if(this->isInternalReg(addr)) this->writeInternal(addr, value, 2); else if(this->isDataArray(addr)){ uint8_t* c = this->cacheData.data(); uint32_t o = addr & 0xFFF; c[o] = (value >> 8) & 0xFF; c[(o + 1) & 0xFFF] = value & 0xFF; } else if(this->isPurge(addr)){ if(this->cacheOn) this->_icInvalidate((addr & 0x1FFFFFFF)); } else { this->bus.writeWord(addr, value); if(this->cacheOn) this->_icInvalidate(addr); } }
-void Sh2::writeLong(uint32_t addr, uint32_t value) { if(accessErrs(addr, 4) && !isSdramMode(addr)) this->_addressError(addr, 4, "longword write"); this->writeOnWrap = true; if(this->isInternalReg(addr)) this->writeInternal(addr, value, 4); else if(this->isDataArray(addr)){ uint8_t* c = this->cacheData.data(); uint32_t o = addr & 0xFFF; c[o] = (value >> 24) & 0xFF; c[(o + 1) & 0xFFF] = (value >> 16) & 0xFF; c[(o + 2) & 0xFFF] = (value >> 8) & 0xFF; c[(o + 3) & 0xFFF] = value & 0xFF; } else if(this->isPurge(addr)){ if(this->cacheOn) this->_icInvalidate((addr & 0x1FFFFFFF)); } else { this->bus.writeLong(addr, value); if(this->cacheOn) this->_icInvalidate(addr); } }
+void Sh2::writeByte(uint32_t addr, uint32_t value) { if(accessErrs(addr, 1) && !isSdramMode(addr)) this->_addressError(addr, 1, "byte write", this->_aeLate(addr, true)); this->writeOnWrap = true; if(this->isInternalReg(addr)) this->writeInternal(addr, value, 1); else if(this->isDataArray(addr)) this->cacheData[addr & 0xFFF] = value & 0xFF; else if(this->isPurge(addr)){ if(this->cacheOn) this->_icInvalidate((addr & 0x1FFFFFFF)); } else { this->bus.writeByte(addr, value); if(this->cacheOn) this->_icInvalidate(addr); } }
+void Sh2::writeWord(uint32_t addr, uint32_t value) { if(accessErrs(addr, 2) && !isSdramMode(addr)) this->_addressError(addr, 2, "word write", this->_aeLate(addr, true)); this->writeOnWrap = true; if(this->isInternalReg(addr)) this->writeInternal(addr, value, 2); else if(this->isDataArray(addr)){ uint8_t* c = this->cacheData.data(); uint32_t o = addr & 0xFFF; c[o] = (value >> 8) & 0xFF; c[(o + 1) & 0xFFF] = value & 0xFF; } else if(this->isPurge(addr)){ if(this->cacheOn) this->_icInvalidate((addr & 0x1FFFFFFF)); } else { this->bus.writeWord(addr, value); if(this->cacheOn) this->_icInvalidate(addr); } }
+void Sh2::writeLong(uint32_t addr, uint32_t value) { if(accessErrs(addr, 4) && !isSdramMode(addr)) this->_addressError(addr, 4, "longword write", this->_aeLate(addr, true)); this->writeOnWrap = true; if(this->isInternalReg(addr)) this->writeInternal(addr, value, 4); else if(this->isDataArray(addr)){ uint8_t* c = this->cacheData.data(); uint32_t o = addr & 0xFFF; c[o] = (value >> 24) & 0xFF; c[(o + 1) & 0xFFF] = (value >> 16) & 0xFF; c[(o + 2) & 0xFFF] = (value >> 8) & 0xFF; c[(o + 3) & 0xFFF] = value & 0xFF; } else if(this->isPurge(addr)){ if(this->cacheOn) this->_icInvalidate((addr & 0x1FFFFFFF)); } else { this->bus.writeLong(addr, value); if(this->cacheOn) this->_icInvalidate(addr); } }
 
 // The SCI's registers (offsets from H'FFFFFE00) and the bits the transmitter uses: SH7604 hardware
 // manual, section 13.2, table 13.2 (p. 335) for the addresses, 13.2.5 SMR (p. 336), 13.2.6 SCR
@@ -1600,37 +1650,42 @@ int32_t Sh2::step()
 	// The exceptions taken from here on count with the instruction for the timers (below, `cost`).
 	const auto cyclesStart = this->cycles;
 
-	// Address errors go before NMI and the interrupts (table 4.1, p. 65): the one the last instruction
-	// (or its delay slot, or the exception it took) made is taken here, at the boundary (#72).
-	this->_takeAddressErrors();
-
-	// The NMI goes FIRST and IMASK does not filter it: it is the only one that can bring the
-	// CPU out of a SLEEP done with IMASK at 15 (see requestNmi).
-	if(this->nmiPending)
-		this->_serveNmi();
-	// Serve the pending interrupt with the HIGHEST level above IMASK.
-	else if(this->irqPending.size() > 0)
+	// Address errors go before NMI and the interrupts (table 4.1, p. 65): the one an instruction (or its delay
+	// slot, or the exception it took) made is taken here, at a boundary (#72), once the instructions the console
+	// completes after it have run (#162). While it waits, nothing else is accepted (_aeWaits).
+	const bool aeWaits = this->_aeWaits();
+	if(!aeWaits)
 	{
-		const uint32_t imask = (this->sr >> 4) & 0xF;
-		int best = -1; uint32_t bestLevel = imask;
-		for(size_t i = 0; i < this->irqPending.size(); i++)
-			if(this->irqPending[i].level > bestLevel) { bestLevel = this->irqPending[i].level; best = (int)i; }
-		if(best >= 0)
+		this->_takeAddressErrors();
+
+		// The NMI goes FIRST and IMASK does not filter it: it is the only one that can bring the
+		// CPU out of a SLEEP done with IMASK at 15 (see requestNmi).
+		if(this->nmiPending)
+			this->_serveNmi();
+		// Serve the pending interrupt with the HIGHEST level above IMASK.
+		else if(this->irqPending.size() > 0)
 		{
-			const auto irq = this->irqPending[best];
-			this->irqPending.erase(this->irqPending.begin() + best);
-			// Recalculate the maximum: the highest one was just removed. It is O(n) but
-			// happens once per interrupt served, not per step.
-			int32_t mx = -1;
+			const uint32_t imask = (this->sr >> 4) & 0xF;
+			int best = -1; uint32_t bestLevel = imask;
 			for(size_t i = 0; i < this->irqPending.size(); i++)
-				if(this->irqPending[i].level > mx) mx = (int32_t)this->irqPending[i].level;
-			this->irqLevelMax = mx;
-			this->_serveInterrupt(irq.level, irq.vector);
+				if(this->irqPending[i].level > bestLevel) { bestLevel = this->irqPending[i].level; best = (int)i; }
+			if(best >= 0)
+			{
+				const auto irq = this->irqPending[best];
+				this->irqPending.erase(this->irqPending.begin() + best);
+				// Recalculate the maximum: the highest one was just removed. It is O(n) but
+				// happens once per interrupt served, not per step.
+				int32_t mx = -1;
+				for(size_t i = 0; i < this->irqPending.size(); i++)
+					if(this->irqPending[i].level > mx) mx = (int32_t)this->irqPending[i].level;
+				this->irqLevelMax = mx;
+				this->_serveInterrupt(irq.level, irq.vector);
+			}
 		}
+		// An interrupt stacked with SP off a multiple of four: its address error starts the moment
+		// the current exception handler finishes (4.8.3, p. 77).
+		this->_takeAddressErrors();
 	}
-	// An interrupt stacked with SP off a multiple of four: its address error starts the moment
-	// the current exception handler finishes (4.8.3, p. 77).
-	this->_takeAddressErrors();
 
 	if(this->halted || this->sleeping)
 		return 0;
@@ -1652,9 +1707,11 @@ int32_t Sh2::step()
 	//? fetch, so it waits for the console (#72).
 	//? The rest of the I/O area (H'E0000000-H'FFFFFDFF) is reserved space (table 7.3, p. 135): a fetch
 	//? there is not in table 4.6 and is let through.
+	//? A late error still waiting (#162) is taken here with the fetch's: no instruction can complete. Not measured.
 	if((pcBefore & 1) || pcBefore >= ONCHIP_PERIPHERAL_BASE)
 	{
-		this->_addressError(pcBefore, 2, "instruction fetch");
+		this->_addressError(pcBefore, 2, "instruction fetch", AE_LATE_NOW);
+		this->aeLate = 0;
 		this->_takeAddressErrors();
 		const uint32_t cost = (uint32_t)(this->cycles - cyclesStart);
 		if(cost > 1)
@@ -1666,7 +1723,10 @@ int32_t Sh2::step()
 	}
 	const uint16_t op = this->readInstr(this->pc);   // through the instruction cache (or directly if it is off)
 	this->pc = (this->pc + 2) & 0xFFFFFFFF;
+	this->executing = true;
 	this->execute(op);
+	this->executing = false;
+	this->_aeCount(aeWaits);
 	// REAL cost of the instruction (see SH2_CYCLES above), not a fixed 1. The
 	// conditionals that branch add their extra from group8(), so here the table is read
 	// AFTER executing: if it were added before, group8's += would be overwritten.
@@ -1852,10 +1912,14 @@ void Sh2::jumpDelayed(uint32_t dest)
 	// stacked is the branch's target (table 4.11, p. 76). An address error of the slot (or of the branch)
 	// waits: "neither address errors nor interrupts are accepted" after a delayed branch (4.6.1, p. 75), so
 	// step() takes it with the PC at the target.
+	// The slot is an instruction of its own for a late address error (#162): one the branch or an instruction
+	// before it made counts it.
+	const bool aePendingBefore = this->aeCpu;
 	this->inSlot = true;
 	if(rewritesPc(slot)) this->slotIllegal = true;
 	else this->execute(slot);   // undefined code there sets slotIllegal in illegal()
 	this->inSlot = false;
+	this->_aeCount(aePendingBefore);
 	this->pc = dest;
 	if(this->slotIllegal)
 	{
@@ -1905,7 +1969,7 @@ void Sh2::execute(uint16_t op)
 		case 0x9: // MOV.W @(disp,PC), Rn
 		{
 			const uint32_t a = ((static_cast<uint32_t>(pc) + 2) + ((op & 0xFF) << 1)) & 0xFFFFFFFF;
-			if(pcRelativeErrs(a)) _addressError(a, 2, "PC-relative read");
+			if(pcRelativeErrs(a)) _addressError(a, 2, "PC-relative read", _aeLate(a, false));
 			r[n] = static_cast<int32_t>(sign16(readWord(a)));
 			break;
 		}
@@ -1920,7 +1984,7 @@ void Sh2::execute(uint16_t op)
 		case 0xD: // MOV.L @(disp,PC), Rn
 		{
 			const uint32_t a = ((((static_cast<uint32_t>(pc) + 2) & 0xFFFFFFFC) & 0xFFFFFFFF) + ((op & 0xFF) << 2)) & 0xFFFFFFFF;
-			if(pcRelativeErrs(a)) _addressError(a, 4, "PC-relative read");
+			if(pcRelativeErrs(a)) _addressError(a, 4, "PC-relative read", _aeLate(a, false));
 			r[n] = static_cast<int32_t>(readLong(a));
 			break;
 		}
@@ -2572,23 +2636,28 @@ void Sh2::rotcr(int n)
 }
 
 // TAS.B @Rn : atomic test-and-set. T = (byte==0), then sets bit 7.
+// Its address error is on time (AE_LATE_TAS, #162).
 void Sh2::tas(int n)
 {
 	const uint32_t addr = static_cast<uint32_t>(this->r[n]);
-	if(tasErrs(addr)) this->_addressError(addr, 1, "TAS.B");   // table 4.6 (#72)
+	if(tasErrs(addr)) this->_addressError(addr, 1, "TAS.B", AE_LATE_TAS);   // table 4.6 (#72)
 	const uint8_t val = this->readByte(addr);
 	this->setFlagT((val == 0) ? true : false);
 	this->writeByte(addr, val | 0x80);
 }
 
 // TRAPA #imm : software exception.
+// Its stacking is exception handling (4.8.3, p. 77): an address error there is taken at once (#162).
 void Sh2::trapa(uint8_t imm)
 {
+	const bool executing = this->executing;
+	this->executing = false;
 	this->r[15] = static_cast<int32_t>(this->r[15] - 4);
 	this->writeLong(static_cast<uint32_t>(this->r[15]), static_cast<uint32_t>(this->sr));
 	this->r[15] = static_cast<int32_t>(this->r[15] - 4);
 	this->writeLong(static_cast<uint32_t>(this->r[15]), this->pc);
 	this->pc = this->readLong(static_cast<uint32_t>(this->vbr + (imm << 2)));
+	this->executing = executing;
 }
 
 // RTE : return from exception (with delay slot). Restores PC and SR from the stack.
