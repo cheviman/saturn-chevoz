@@ -86,6 +86,9 @@ Vdp1::Vdp1(SystemBus* bus)
 	  _gpMesh(false),
 	  _gpMsbon(0),
 	  _gpSubmode(0),
+	  _gpHss(false),
+	  _gpEos(0),
+	  _drawTexLength(0),
 	  _grd{{{0, 0, 0}, {0, 0, 0}, {0, 0, 0}, {0, 0, 0}}},
 	  _xLeft{},
 	  _yLeft{},
@@ -988,6 +991,18 @@ uint32_t Vdp1::_maskVisible(uint32_t mode)
 // sub-mode. It is called ONCE per scanline from _drawLine -the only entry point to
 // per-pixel drawing-, instead of being recomputed a million times per pixel inside
 // _getpixel/_putpixel. It is the hoisting of the hot path's invariants.
+// High-speed shrink (#133), VDP1 User's Manual ST-013-R3. HSS is bit 12 of CMDPMOD (p.79, described on p.81)
+// and is valid only for the scaled and distorted sprite commands (p.81: the other drawing commands must
+// write 0); FBCR's EOS, bit 4 (p.44), picks the even or the odd coordinates.
+namespace
+{
+	constexpr uint32_t CMDPMOD_HSS = 0x1000;         // CMDPMOD bit 12, p.79
+	constexpr uint32_t FBCR_EOS_SHIFT = 4;           // FBCR bit 4, p.44
+	constexpr uint32_t CMDCTRL_SCALED = 0x1;         // command selection bits, p.70
+	constexpr uint32_t CMDCTRL_DISTORTED = 0x2;
+	constexpr uint32_t CMDCTRL_DISTORTED_MIRROR = 0x3;   // undocumented, drawn as 2 (_drawCommands)
+}
+
 void Vdp1::_precomputeCommand(const Command& cmd)
 {
 	uint32_t ctrl = cmd.ctrl;
@@ -1006,6 +1021,51 @@ void Vdp1::_precomputeCommand(const Command& cmd)
 	this->_gpMesh = (pmod & 0x0100) != 0;
 	this->_gpMsbon = pmod & 0x8000;
 	this->_gpSubmode = pmod & 0x7;
+	// HSS on another command is a setting the manual forbids (p.81) and doesn't describe: it is read as off.
+	//? What the console draws with it, untested (#1-#3).
+	this->_gpHss = (pmod & CMDPMOD_HSS) != 0 && (type == CMDCTRL_SCALED || type == CMDCTRL_DISTORTED || type == CMDCTRL_DISTORTED_MIRROR);
+	// The manual says EOS changes when the frame buffers switch (p.35); it is read here as it stands, as
+	// _configureGeometry and _checkDil read DIE and DIL of the same register.
+	//? The latch at the switch, which the three share, is not emulated (#166).
+	this->_gpEos = (this->_fbcr() >> FBCR_EOS_SHIFT) & 1;
+	// Selecting 1 makes the source picture's end code be ignored, whether the sprite is
+	// scaled up or down (p.81); the command notes repeat it (p.158). The end code table on
+	// p.145 disagrees in one row: HSS 1 with ECD 0 on an enlarged sprite keeps the end code. The two texts
+	// win over the one row; ignored is read as ECD 1, "the color of the code is expressed" (p.145).
+	//? An enlarged HSS sprite with end codes on the console says which one is right (#1-#3).
+	if(this->_gpHss) this->_gpEndsOn = false;
+}
+
+// The column of the character a reduced line samples with high-speed shrink on (#133). For lines to be reduced,
+// the sampling uses only pixels whose coordinates are even or odd in the original picture data (p.81), and
+// Figure 6.5 (p.82) shows how, for an 8-dot character drawn 3 to 10 dots wide: the line keeps the W/2 dots
+// of EOS's parity and draws them as a line of W/2 dots drawn n wide. The figure's dots, with and without
+// HSS, follow two rules, which emu/tests/vdp1/hss.py checks against every row of it: reduced (n < m dots),
+// pixel k takes dot floor((2k + 1) * m / (2n)), the centre of its share; enlarged (n > m), the dot nearest
+// k * (m - 1) / (n - 1), a half going to the lower one, so the first and last dots are both drawn.
+// Lines HSS doesn't reduce keep the native's own rule, which differs from the figure's rows with HSS off (#165).
+//? The figure has only an 8-dot character and X; other widths follow the same rules, and the rows a sprite
+//? reduced vertically samples are left as without HSS: the console with the link (#1-#3).
+// Parity is the character's own (the original picture's coordinates): with horizontal flip, which
+// _getpixel applies after this, the column handed over is the mirror's, so the dot read keeps EOS's parity.
+//? Whether flip keeps the parity of the character or of the drawing order, untested (#1-#3).
+int32_t Vdp1::_hssColumn(int32_t i)
+{
+	const int32_t n = this->_drawTexLength;
+	const int32_t m = static_cast<int32_t>(this->_charWidth >> 1);
+	int32_t s;
+	if(n <= m) s = ((2 * i + 1) * m) / (2 * n);
+	else
+	{
+		// The nearest dot with a half going down: ceil((2i(m - 1) - (n - 1)) / (2(n - 1))); a negative
+		// numerator lies between -den and 0, where the ceiling is 0
+		const int32_t num = 2 * i * (m - 1) - (n - 1);
+		const int32_t den = 2 * (n - 1);
+		s = (num >= 0) ? (num + den - 1) / den : -((-num) / den);
+	}
+	s = std::min(std::max(s, 0), m - 1);
+	const uint32_t parity = (this->_gpFlip & 1) ? (this->_gpEos ^ 1) : this->_gpEos;
+	return 2 * s + static_cast<int32_t>(parity);
 }
 
 // --- Texture sampling and color format (equivalent to getpixel) ---
@@ -1404,7 +1464,9 @@ void Vdp1::_drawLine(const Command& cmd, int32_t x1, int32_t y1, int32_t x2, int
 bool Vdp1::_pixelDraw(int32_t x, int32_t y, int32_t i)
 {
 	this->_colLeft.r += this->_drawStepR; this->_colLeft.g += this->_drawStepG; this->_colLeft.b += this->_drawStepB;
-	const int32_t currentStep = static_cast<int32_t>(i * this->_drawStepTex);
+	// High-speed shrink changes only the lines to be reduced, fewer dots than the character is wide (p.81)
+	const int32_t currentStep = (this->_gpHss && this->_drawTexLength < static_cast<int32_t>(this->_charWidth))
+		? this->_hssColumn(i) : static_cast<int32_t>(i * this->_drawStepTex);
 	if(this->_getpixel(this->_drawNumLine, currentStep))
 	{
 		if(currentStep != this->_drawPreviousStep) { this->_drawPreviousStep = currentStep; if(++this->_drawEnds == 2) return true; }
@@ -1504,6 +1566,7 @@ void Vdp1::_drawQuad(const Command& cmd, int32_t tlx, int32_t tly, int32_t blx, 
 			this->_colLeft.r = leftR; this->_colLeft.g = leftG; this->_colLeft.b = leftB;
 		}
 
+		this->_drawTexLength = length;
 		this->_drawLine(cmd, xL, yL, xR, yR, true, static_cast<int32_t>(stepTexY * i), stepTexX, stepLRr, stepLRg, stepLRb);
 	}
 }

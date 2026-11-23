@@ -125,6 +125,16 @@ add_executable(test_vdp2_sprite_layer tests/vdp2/sprite_layer.cpp)
 target_link_libraries(test_vdp2_sprite_layer PRIVATE saturn_core)
 add_test(NAME vdp2_sprite_layer COMMAND test_vdp2_sprite_layer)
 
+# The VDP1's high-speed shrink against ST-013-R3 (#133): reduced scaled and distorted sprites show the columns
+# hss.py works out from the manual's Figure 6.5, after checking its rules against every row of it; the rest of
+# what HSS leaves alone is checked against the same sprite without it. The case file is generated (not in the
+# repo): py tests/vdp1/hss.py build/vdp1-hss.txt
+add_executable(test_vdp1_hss tests/vdp1/hss.cpp)
+target_link_libraries(test_vdp1_hss PRIVATE saturn_core)
+if(EXISTS ${CMAKE_CURRENT_BINARY_DIR}/vdp1-hss.txt)
+	add_test(NAME vdp1_hss COMMAND test_vdp1_hss ${CMAKE_CURRENT_BINARY_DIR}/vdp1-hss.txt)
+endif()
+
 # The CD reader's directory listing against htmlsaturn's (#67): files of size 0 in the root and in a
 # subdirectory stay listed. The image and its listing are generated (not in the repo):
 # node tests/cd/export-listing.mjs <htmlsaturn> build/cd-listing.txt

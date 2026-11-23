@@ -129,6 +129,12 @@ public:
     bool _gpMesh;
     uint32_t _gpMsbon;
     uint32_t _gpSubmode;
+    // High-speed shrink (CMDPMOD bit 12) on a scaled or distorted sprite, and FBCR's EOS (#133)
+    bool _gpHss;
+    uint32_t _gpEos;
+    // Pixels in the line being drawn, as _drawQuad measures it: high-speed shrink compares it with the
+    // character's width to know whether the line is reduced (#133)
+    int32_t _drawTexLength;
 
     // Gouraud table of the current command (4 vertices xBGR555)
     std::array<ColorRGB, 4> _grd;
@@ -241,6 +247,7 @@ public:
     uint32_t _maskVisible(uint32_t mode);
     void _precomputeCommand(const Command& cmd);
     bool _getpixel(int32_t numLine, int32_t lineIndex);
+    int32_t _hssColumn(int32_t i);
     uint32_t _readPattern16(uint32_t base, uint32_t offset);
     bool _userClipped(int32_t x, int32_t y);
     bool _sysClipped(int32_t x, int32_t y);
