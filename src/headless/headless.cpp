@@ -1,7 +1,7 @@
 /**
  *    Name:         headless.cpp
  *    Description:  Runs the native emulator without a window, frame by frame; a line-for-line port of htmlsaturn's headless.mjs.
- *    Version:      0.8.5
+ *    Version:      0.8.6
  *    Created:      17-11-2026
  *    Modified:     23-11-2026
  *    Author:       Sebastian Toyos
@@ -143,6 +143,22 @@ namespace
 	//
 	// The fractional accumulators (remainderSamples, remainder68k, and the internal cd.accum) make sure
 	// nothing is lost between segments: it is the same reason they existed before.
+	// SNDON's reset of the sound CPU (#173). The SMPC's manual: the 68000 is held in reset at power on and
+	// begins execution via a power-on vector from the SNDON command (ST-169-R1 p. 3, Table 1.1), when the command ends
+	// (30 us at least, p. 25). It used to be applied only at the start of the next frame, and until then the
+	// 68000 ran on from the PC and registers it was stopped with, over the memory the SH-2 had just loaded:
+	// with Janus's sound driver (#106) the BIOS driver's stale context wrote 0x501-0x551, 0x700 and 0x770 of
+	// the new image between SNDON and the frame's end, and the driver refused or never took its commands.
+	static void reset68kIfPending()
+	{
+		if(!bus.reset68k) return;
+		bus.reset68k = false;
+		try{ if(!m68k) m68k = std::make_unique<M68k>(&bus); m68k->reset(); }
+		catch(const M68kCore::FatalError& e){ std::cerr << "HEADLESS: the sound 68k failed to start: " << e.message << std::endl; m68k.reset(); m68kDied = true; }
+		catch(const std::exception& e){ std::cerr << "HEADLESS: the sound 68k failed to start: " << e.what() << std::endl; m68k.reset(); m68kDied = true; }
+		catch(...){ std::cerr << "HEADLESS: the sound 68k failed to start" << std::endl; m68k.reset(); m68kDied = true; }
+	}
+
 	static void advancePeripherals(int64_t cycles)
 	{
 		if(cycles <= 0) return;
@@ -162,6 +178,8 @@ namespace
 		// sequencer saw impossible states at the end of a stream.
 		bus.cdTick((double)cycles * (CD_SECTORS_PER_SEC / region.fps) / (double)cpf);
 		bus.smpcTick(cycles);   // the SMPC command takes time: see bus.smpcTick
+		// A SNDON that ended in this segment resets the 68000 now, before it runs its cycles of the segment.
+		reset68kIfPending();
 
 		// THE SCSP ALWAYS RUNS, whether or not the sound 68000 is on. On power-up
 		// the SMPC first releases the reset of the SCSP -the sound system
@@ -237,14 +255,7 @@ namespace
 	// active display (VBlank-OUT) and enters VBlank on reaching line 224.
 	static void runFrame()
 	{
-		if(bus.reset68k)
-		{
-			bus.reset68k = false;
-			try{ if(!m68k) m68k = std::make_unique<M68k>(&bus); m68k->reset(); }
-			catch(const M68kCore::FatalError& e){ std::cerr << "HEADLESS: the sound 68k failed to start: " << e.message << std::endl; m68k.reset(); m68kDied = true; }
-			catch(const std::exception& e){ std::cerr << "HEADLESS: the sound 68k failed to start: " << e.what() << std::endl; m68k.reset(); m68kDied = true; }
-			catch(...){ std::cerr << "HEADLESS: the sound 68k failed to start" << std::endl; m68k.reset(); m68kDied = true; }
-		}
+		reset68kIfPending();
 		const RegionInfo& region = currentRegion();
 
 		// Starts the frame: leaves VBlank and the video events of this frame are scheduled.
