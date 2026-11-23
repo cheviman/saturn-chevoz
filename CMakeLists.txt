@@ -119,7 +119,8 @@ target_link_libraries(test_vdp2_window_offset PRIVATE saturn_core)
 add_test(NAME vdp2_window_offset COMMAND test_vdp2_window_offset)
 
 # The sprite layer against frames worked out by hand from ST-058-R2: its color offset after its color calculation
-# (#157). Built with -DSPRITE_LAYER_BEFORE_157_159 against the core before it fails the feature scenes: the control.
+# (#157) and its window, WCTLC's upper byte (#159). Built with -DSPRITE_LAYER_BEFORE_157_159 against the core before
+# them it fails the feature scenes: the control.
 add_executable(test_vdp2_sprite_layer tests/vdp2/sprite_layer.cpp)
 target_link_libraries(test_vdp2_sprite_layer PRIVATE saturn_core)
 add_test(NAME vdp2_sprite_layer COMMAND test_vdp2_sprite_layer)

@@ -78,6 +78,10 @@ constexpr int VDP2_SPCTL_SPCLMD = 0x20;
 constexpr int VDP2_SPCTL_TYPE_MASK = 0xF;
 constexpr int VDP2_SPWIN_TYPE_FIRST = 2;
 constexpr int VDP2_SPWIN_TYPE_LAST = 7;
+// WCTLC (1800D4H, ST-058-R2 p.193): the sprite's transparent process window is its upper byte, SPW0A (bit 8) to
+// SPLOG (bit 15), laid out as each scroll screen's byte (N0W0A bit 0 to N0LOG bit 7).
+constexpr uint32_t VDP2_REG_WCTLC = 0xD4;
+constexpr int VDP2_WCTL_SPRITE_SHIFT = 8;
 
 
 Vdp2::Vdp2(SystemBus* bus)
@@ -111,6 +115,8 @@ Vdp2::Vdp2(SystemBus* bus)
     this->_offsetTop = std::vector<int16_t>(this->width * this->height * VDP2_OFFSET_CHANNELS);
     // The same image before that offset: what a sprite that ends up in front blends with (#157).
     this->fbBeforeOffset = std::vector<uint8_t>(this->width * this->height * VDP2_FB_BYTES_PER_PIXEL);
+    // Where the sprite layer's window lets it show (#159); with no window, everywhere.
+    this->spriteShown = std::vector<uint8_t>(this->width * this->height, 1);
 
     // --- Layer isolation (debug) ---
     // Bisection by layers: turn layers off one at a time to see which one draws what, and by
@@ -574,6 +580,29 @@ int Vdp2::_testWindowSprite(int wctl, int x, int y)
 	return 1;
 }
 
+	// The sprite layer's transparent process window (#159): SPW0E/SPW0A, SPW1E/SPW1A, SPSWE/SPSWA and SPLOG
+	// in WCTLC's upper byte (ST-058-R2 p.193) show or hide the sprite as each scroll screen's byte does its
+	// screen. The sprite layer is composed by the VDP1 compositor (Vdp1::_composeOutput), so the answer is
+	// left per pixel in spriteShown, from the same _prepareWindows/_testBothWindows the scroll screens use:
+	// the window is evaluated in one place. Only the current field's lines, as the other per-pixel buffers.
+	//ok, 23-11-2026
+void Vdp2::_windowSpriteLayer()
+{
+	WindowState win = this->_prepareWindows(this->_r(VDP2_REG_WCTLC) >> VDP2_WCTL_SPRITE_SHIFT);
+	if(this->_noWindows(win))
+	{
+		this->_fillField(this->spriteShown, this->_testBothWindows(win, 0, 0) ? 1 : 0);
+		return;
+	}
+	for(int j = this->_fieldStart; j < this->height; j += this->_fieldStep)
+	{
+		if(win.lineFlags) this->_clipOfLine(win, j);
+		uint8_t* row = this->spriteShown.data() + static_cast<size_t>(j) * this->width;
+		for(int i = 0; i < this->width; i++)
+			row[i] = this->_testBothWindows(win, i, j) ? 1 : 0;
+	}
+}
+
 	// WindowLogic: combines the result of two windows according to the logic bit.
 int Vdp2::_logicWindow(int wctl, int w0, int w1)
 {
@@ -690,6 +719,7 @@ int Vdp2::_testBothWindows(const WindowState& v, int x, int y)
 		this->shadowOk.resize(width * height);
 		this->_offsetTop.resize(static_cast<size_t>(width) * height * VDP2_OFFSET_CHANNELS);
 		this->fbBeforeOffset.resize(static_cast<size_t>(width) * height * VDP2_FB_BYTES_PER_PIXEL);
+		this->spriteShown.resize(static_cast<size_t>(width) * height);
 		this->_fb32.clear();   // the 32-bit view was hanging off the old buffer
 		return true;
 	}
@@ -834,6 +864,8 @@ void Vdp2::render(Vdp2Config* cfg)
 	this->_fillField(this->shadowOk, (this->_r(0xE2) & 0x20) ? 1 : 0);
 	// The back screen's color offset (BKCOEN): the top image's wherever no layer paints (#132).
 	this->_fillOffsetField(cfg->bs.offset);
+	// The sprite layer's window, for the VDP1 compositor (#159).
+	this->_windowSpriteLayer();
 
 	if(cfg->layers.empty()) { this->_applyColorOffset(); return; }
 

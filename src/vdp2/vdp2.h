@@ -226,6 +226,9 @@ public:
     // The finished image before that offset (RGBA): the second image a sprite that is the top image blends
     // with, since the offset is the top image's and comes after the color calculation (#157).
     std::vector<uint8_t> fbBeforeOffset;
+    // 1 where the sprite layer's transparent process window (WCTLC bits 15-8) lets the sprite show, 0 where it
+    // makes it transparent: the VDP1 compositor reads it, so the window is evaluated here only (#159).
+    std::vector<uint8_t> spriteShown;
 
     std::set<std::string> layersOff;
     bool ignorePriority;
@@ -272,6 +275,7 @@ public:
     void _putPixelLayer(int i, int j, const std::array<int, 3>& rgb, const LayerConfig& layer, int ccMode, bool makeCC);
     void _fillOffsetField(const std::array<int, 3>& off);
     void _applyColorOffset();
+    void _windowSpriteLayer();
     
     // --- Window Logic ---
     WindowClip _readCoordWindow(int num);

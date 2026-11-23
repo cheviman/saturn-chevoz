@@ -2,9 +2,9 @@
  *    Name:         sprite_layer.cpp
  *    Description:  The sprite layer against frames worked out by hand from the VDP2 manual (ST-058-R2): its
  *                  color offset added after its color calculation, with the top image's enable bit (CLOFEN's
- *                  note, p.251, #157).
+ *                  note, p.251, #157), and its transparent process window, WCTLC's upper byte (p.193, #159).
  *                  Each feature has its controls, the same scene without it. Built with
- *                  -DSPRITE_LAYER_BEFORE_157_159 against the core before #157 it composes as that core
+ *                  -DSPRITE_LAYER_BEFORE_157_159 against the core before #157 and #159 it composes as that core
  *                  can, and fails the feature scenes.
  *    Version:      0.1.0
  *    Created:      23-11-2026
@@ -123,6 +123,36 @@ namespace
 	constexpr uint16_t NBG0_OFF_G = 0x064;  // offset B green, +100
 	constexpr uint16_t NBG0_OFF_B = 0x100;  // offset B blue, -256
 
+	// --- B. The sprite layer's window (#159) ---
+	// WCTLA low byte (NBG0), p.193: the area bit at 0 makes the inside transparent, at 1 the outside
+	constexpr uint16_t W0_INSIDE = 0x0003;   // N0W0E, N0W0A (inside is the drawn area)
+	constexpr uint16_t W1_INSIDE = 0x000C;   // N0W1E, N0W1A
+	// WCTLC upper byte (sprite), p.193: same rule for the sprite's transparent process window
+	constexpr uint16_t SPW0A = 0x0100;       // window W0 area
+	constexpr uint16_t SPW0E = 0x0200;       // window W0 enable
+	constexpr uint16_t SPW1A = 0x0400;       // window W1 area
+	constexpr uint16_t SPW1E = 0x0800;       // window W1 enable
+	constexpr uint16_t SPSWA = 0x1000;       // sprite window area
+	constexpr uint16_t SPSWE = 0x2000;       // sprite window enable
+	constexpr uint16_t SPLOG = 0x8000;       // 1 = AND, 0 = OR
+	// SPCTL: type 2, SPWINEN on: the MSB of the sprite data is the sprite window bit, p.187
+	constexpr uint16_t SPCTL_TYPE2_WIN = 0x0012;
+	// The sprite's palette entry 1: r5 31, g5 0, b5 16
+	constexpr uint16_t SPR = 0x401F;
+	constexpr std::array<int, 3> SPR_RGB = { 248, 0, 128 };
+	// VDP1 display bank words: MSB set (the window bit for types 2-7, p.187) and a pixel without it
+	constexpr uint16_t SPRITE_WINDOW_DOT = 0x8001;
+	constexpr uint16_t SPRITE_PLAIN_DOT = 0x0001;
+	// The sprite covers the top half of the screen only; the bottom half shows NBG0 alone
+	constexpr int SPRITE_LAST_Y = 111;
+	// W0 x 0-99 and W1 x 50-149, every line: in normal resolution the register's LSB is dropped (p.182)
+	constexpr uint16_t W0_X_START = 0;
+	constexpr uint16_t W0_X_END = 198;
+	constexpr uint16_t W1_X_START = 100;
+	constexpr uint16_t W1_X_END = 298;
+	constexpr uint16_t W_Y_START = 0;
+	constexpr uint16_t W_Y_END = 223;
+
 	using Rgb = std::array<int, 3>;
 	using Expect = std::function<Rgb(int x, int y)>;
 
@@ -188,7 +218,7 @@ namespace
 				const std::vector<uint8_t>& s = vdp1->compose(&vdp2->priorities, &vdp2->fb, &vdp2->shadowOk);
 #else
 				const std::vector<uint8_t>& s = vdp1->compose(&vdp2->priorities, &vdp2->fb, &vdp2->shadowOk,
-					&vdp2->fbBeforeOffset);
+					&vdp2->fbBeforeOffset, &vdp2->spriteShown);
 #endif
 				std::vector<uint8_t>& fb = vdp2->fb;
 				for(size_t i = 0, n = std::min(s.size(), fb.size()); i + 3 < n; i += 4)
@@ -302,11 +332,111 @@ namespace
 		}
 	}
 
+	// --- B. The sprite layer's transparent process window, WCTLC's upper byte (p.193, #159) ---
+	// The sprite (type 2, SPWINEN on) covers the top half of the screen, x 0-319, y 0-111; the bottom half has
+	// no sprite. W0 is x 0-99, W1 x 50-149, the sprite window x 120-179 (the MSB of the sprite data, p.187).
+	// The window makes the sprite transparent where it says so; NBG0 shows through there.
+	std::function<bool(int)> span(int x0, int x1)
+	{
+		return [x0, x1](int x) { return x >= x0 && x <= x1; };
+	}
+	std::function<bool(int)> spanOr(int a0, int a1, int b0, int b1)
+	{
+		return [a0, a1, b0, b1](int x) { return (x >= a0 && x <= a1) || (x >= b0 && x <= b1); };
+	}
+	const std::function<bool(int)> allX = [](int) { return true; };
+
+	Expect windowExpect(const std::function<bool(int)>& spriteDrawn, const std::function<bool(int)>& nbg0Drawn)
+	{
+		return [spriteDrawn, nbg0Drawn](int x, int y) -> Rgb {
+			if(y <= SPRITE_LAST_Y && spriteDrawn(x)) return SPR_RGB;
+			return nbg0Drawn(x) ? TOP_RGB : BACK_RGB;
+		};
+	}
+
+	void windowScene(Rig& r, uint16_t wctla, uint16_t wctlc)
+	{
+		r.baseScene(TV_320);
+		r.fillBitmap(0, BITMAP_W - 1, TOP);
+		r.reg(SPCTL, SPCTL_TYPE2_WIN);
+		r.reg(PRISA, PRIS_TIES_NBG0);
+		r.cramWord(1, SPR);
+		for(int y = 0; y <= SPRITE_LAST_Y; y++)
+			for(int x = 0; x < 320; x++)
+				r.spriteDot(x, y, (x >= 120 && x <= 179) ? SPRITE_WINDOW_DOT : SPRITE_PLAIN_DOT);
+		r.reg(WCTLA, wctla);
+		r.reg(WCTLC, wctlc);
+		r.reg(WPSX0, W0_X_START); r.reg(WPSY0, W_Y_START); r.reg(WPEX0, W0_X_END); r.reg(WPEY0, W_Y_END);
+		r.reg(WPSX1, W1_X_START); r.reg(WPSY1, W_Y_START); r.reg(WPEX1, W1_X_END); r.reg(WPEY1, W_Y_END);
+	}
+
+	void casesWindow()
+	{
+		{
+			// W0 (x 0-99) with its area bit 1: the outside is transparent, so the sprite shows inside W0
+			Rig r; windowScene(r, 0, SPW0E | SPW0A);
+			check("sprite_w0_inside", r, 320, 224, windowExpect(span(0, 99), allX));
+		}
+		{
+			// W0 with its area bit 0: the inside is transparent, so the sprite shows outside W0
+			Rig r; windowScene(r, 0, SPW0E);
+			check("sprite_w0_outside", r, 320, 224, windowExpect(span(100, 319), allX));
+		}
+		{
+			// W1 (x 50-149) with its area bit 1: the sprite shows inside W1
+			Rig r; windowScene(r, 0, SPW1E | SPW1A);
+			check("sprite_w1_inside", r, 320, 224, windowExpect(span(50, 149), allX));
+		}
+		{
+			// the sprite window (x 120-179) with its area bit 1: the sprite shows inside it
+			Rig r; windowScene(r, 0, SPSWE | SPSWA);
+			check("sprite_sw_inside", r, 320, 224, windowExpect(span(120, 179), allX));
+		}
+		{
+			// SPLOG 0: OR joins the transparent areas, outside W0 (x 100-319) or outside W1 (x < 50, x > 149),
+			// so the sprite shows at x 50-99
+			Rig r; windowScene(r, 0, SPW0E | SPW0A | SPW1E | SPW1A);
+			check("sprite_w0_w1_or", r, 320, 224, windowExpect(span(50, 99), allX));
+		}
+		{
+			// SPLOG 1: AND, transparent only outside both, x 150-319, so the sprite shows at x 0-149
+			Rig r; windowScene(r, 0, SPLOG | SPW0E | SPW0A | SPW1E | SPW1A);
+			check("sprite_w0_w1_and", r, 320, 224, windowExpect(span(0, 149), allX));
+		}
+		{
+			// OR of W1 (outside x < 50, x > 149) and the sprite window (outside x < 120, x > 179): the sprite
+			// shows at x 120-149
+			Rig r; windowScene(r, 0, SPW1E | SPW1A | SPSWE | SPSWA);
+			check("sprite_w1_sw_or", r, 320, 224, windowExpect(span(120, 149), allX));
+		}
+		{
+			// AND of W0 (outside x 100-319) and the sprite window (outside x < 120, x > 179): transparent at
+			// x 100-119 and 180-319, so the sprite shows at x 0-99 and 120-179
+			Rig r; windowScene(r, 0, SPLOG | SPW0E | SPW0A | SPSWE | SPSWA);
+			check("sprite_w0_sw_and", r, 320, 224, windowExpect(spanOr(0, 99, 120, 179), allX));
+		}
+		{
+			// NBG0's own window: W1 inside (x 50-149) drawn, BACK elsewhere; the sprite's W0 inside (x 0-99)
+			Rig r; windowScene(r, W1_INSIDE, SPW0E | SPW0A);
+			check("nbg0_w1_sprite_w0", r, 320, 224, windowExpect(span(0, 99), span(50, 149)));
+		}
+		{
+			// control: no window at all, the sprite shows everywhere on the top half
+			Rig r; windowScene(r, 0, 0);
+			check("sprite_no_window", r, 320, 224, windowExpect(allX, allX));
+		}
+		{
+			// control: NBG0's W0 inside (x 0-99), the sprite has no window and shows everywhere on the top half
+			Rig r; windowScene(r, W0_INSIDE, 0);
+			check("nbg0_w0_sprite_whole", r, 320, 224, windowExpect(allX, span(0, 99)));
+		}
+	}
 }
 
 int main()
 {
 	casesOffset();
-	std::printf("Sprite layer offset: %d cases, %d differ\n", cases, failed);
+	casesWindow();
+	std::printf("Sprite layer offset and window: %d cases, %d differ\n", cases, failed);
 	return failed == 0 ? 0 : 1;
 }

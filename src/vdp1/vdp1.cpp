@@ -337,6 +337,8 @@ void Vdp1::plot()   //!wip, 16-07-2026
 // priority-, so without this buffer it cannot decide whether to darken.
 // 'fbBeforeOffset' (vdp2.fbBeforeOffset) is the VDP2's image before its color offset: a sprite that is the top
 // image blends with it, and adds its own offset after the blend (#157). Without it the blend takes fbVdp2.
+// 'spriteShown' (vdp2.spriteShown) is the sprite layer's window, per pixel: 0 where it makes the sprite
+// transparent (#159). Without it no window reaches the sprite.
 // 'geoBank' ({width, height, bpp}) is the geometry the bank about to be read WAS RASTERIZED
 // WITH, and it is mandatory in worker mode. Without it TVMR is reread from the bus, i.e. the
 // state of NOW, while the bank that came from the worker was drawn with the TVMR of
@@ -348,7 +350,7 @@ void Vdp1::plot()   //!wip, 16-07-2026
 // SF Alpha uncovers by switching from 352x240 to 320x224 to 352x224 (Sebas, 26/27-07-2026,
 // translated: "with the worker it ran badly, it's erratic"). In synchronous mode it does not exist:
 // there it rasterizes and composes in the same instant, and that is why no 1-to-1 probe could see it.
-std::vector<uint8_t>& Vdp1::compose(const std::vector<uint8_t>* prioVdp2, const std::vector<uint8_t>* fbVdp2, const std::vector<uint8_t>* shadowOk, const std::vector<uint8_t>* fbBeforeOffset, const GeoBank* geoBank)   //!wip, 16-07-2026
+std::vector<uint8_t>& Vdp1::compose(const std::vector<uint8_t>* prioVdp2, const std::vector<uint8_t>* fbVdp2, const std::vector<uint8_t>* shadowOk, const std::vector<uint8_t>* fbBeforeOffset, const std::vector<uint8_t>* spriteShown, const GeoBank* geoBank)   //!wip, 16-07-2026
 {
     if(geoBank)
     {
@@ -357,7 +359,7 @@ std::vector<uint8_t>& Vdp1::compose(const std::vector<uint8_t>* prioVdp2, const 
     }
     else this->_configureGeometry();
     this->_cramMode = this->_readModeCram();
-    return this->_composeOutput(prioVdp2, fbVdp2, shadowOk, fbBeforeOffset);  // display bank -> RGBA
+    return this->_composeOutput(prioVdp2, fbVdp2, shadowOk, fbBeforeOffset, spriteShown);  // display bank -> RGBA
 }
 
 // The sprite window's source (#132): the VDP2 takes the sprite window from the most significant bit of the
@@ -1620,7 +1622,7 @@ std::array<uint8_t, 8>& Vdp1::_readRatiosSprite(const std::vector<uint8_t>* regs
 	return p;
 }
 // ==== chunk vdp1_06 ====
-std::vector<uint8_t>& Vdp1::_composeOutput(const std::vector<uint8_t>* prioVdp2, const std::vector<uint8_t>* fbVdp2, const std::vector<uint8_t>* shadowOk, const std::vector<uint8_t>* fbBeforeOffset)
+std::vector<uint8_t>& Vdp1::_composeOutput(const std::vector<uint8_t>* prioVdp2, const std::vector<uint8_t>* fbVdp2, const std::vector<uint8_t>* shadowOk, const std::vector<uint8_t>* fbBeforeOffset, const std::vector<uint8_t>* spriteShown)
 {
 	this->_configureResolutionTv();   // this.fb can change size: it goes FIRST
 	auto& out = this->fb;
@@ -1633,8 +1635,8 @@ std::vector<uint8_t>& Vdp1::_composeOutput(const std::vector<uint8_t>* prioVdp2,
 	uint32_t type = spctl & 0xF;
 	bool rgbMode = (spctl & 0x20) != 0;         // SPCLMD
 	bool windowSprite = (spctl & 0x10) != 0;   // SPWINEN
-	//? The sprite layer is not windowed here: WCTLC's sprite bits (W0, W1, the sprite window; ST-058-R2
-	//? p.193) are read by nobody, so windowed sprites are drawn whole (#159).
+	// The sprite layer's window (WCTLC's upper byte, ST-058-R2 p.193) is the VDP2's: it leaves the answer per
+	// pixel in spriteShown, and a pixel it hides is transparent here, before anything else (#159).
 	uint32_t offColor = (craofb & 0x70) << 4;
 	// Signed sum per channel (COLOR_ADD from vidsoft.c), after the color calculation (#157, the comment over
 	// _mixWithVdp2). The clamp to 0-255 is done on its own by the Uint8ClampedArray of this.fb, same as COLOR_ADDt.
@@ -1700,6 +1702,9 @@ std::vector<uint8_t>& Vdp1::_composeOutput(const std::vector<uint8_t>* prioVdp2,
 			uint16_t pix = bpp16 ? this->_fbRead(src, rowFb + sx) : src[rowFb + sx];
 
 			if(pix == 0) { out[o + 3] = 0; continue; }   // 0 is always transparent
+			//? A shadow sprite the window hides casts no shadow: the window makes the sprite transparent and the
+			//? manual says nothing of shadows under it; not measured on a console.
+			if(spriteShown && !(*spriteShown)[k]) { out[o + 3] = 0; continue; }   // the sprite layer's window (#159)
 
 			if(bpp16 && (pix & 0x8000) && rgbMode)
 			{
