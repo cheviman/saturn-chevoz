@@ -1,9 +1,9 @@
 /**
  *    Name:         scsp.h
  *    Description:  Sega Saturn SCSP (Sound Control and Synthesis Processor); a line-for-line port of htmlsaturn's scsp.js.
- *    Version:      0.1.1
+ *    Version:      0.1.2
  *    Created:      16-11-2026
- *    Modified:     21-11-2026
+ *    Modified:     23-11-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -221,6 +221,8 @@ public:
     uint8_t cddaBuf[2 * 75 * 2352];
     int cddaNextEnt;
     int cddaRemaining;
+    // Samples the external input still waits before it reads a stream that starts with the ring empty (#180).
+    int cddaPreroll;
 
     // Additional DSP state fields from contract
     int dspRbl;

@@ -1,9 +1,9 @@
 /**
  *    Name:         scsp.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.1
+ *    Version:      0.1.2
  *    Created:      17-11-2026
- *    Modified:     21-11-2026
+ *    Modified:     23-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -322,7 +322,7 @@ int integerADspFloat(int v)
 }
 
 
-saturn::ScspEngine::ScspEngine(SystemBus* bus) : bus(bus), writePos(0), posRead(0), count(0), dspDirty(true), activeDsp(false), dspOptimize(true), cddaNextEnt(0), cddaRemaining(0), dspRbl(0), dspRbp(0), dspMdecCt(0), dspInputs(0), dspFrcReg(0), dspYReg(0), dspSftReg(0), dspReadsPending(0), dspReadsValue(0), dspWritePending(false), dspWriteValue(0), dspRwAddr(0), dspAdrsReg(0)
+saturn::ScspEngine::ScspEngine(SystemBus* bus) : bus(bus), writePos(0), posRead(0), count(0), dspDirty(true), activeDsp(false), dspOptimize(true), cddaNextEnt(0), cddaRemaining(0), cddaPreroll(0), dspRbl(0), dspRbp(0), dspMdecCt(0), dspInputs(0), dspFrcReg(0), dspYReg(0), dspSftReg(0), dspReadsPending(0), dspReadsValue(0), dspWritePending(false), dspWriteValue(0), dspRwAddr(0), dspAdrsReg(0)
 {
 	this->reg = this->bus->scspRam.data();      // SCSP registers (0x000-0xFFF)
 	this->ram = this->bus->soundRam.data();     // sound RAM (512 KB) the samples are read from
@@ -354,6 +354,7 @@ saturn::ScspEngine::ScspEngine(SystemBus* bus) : bus(bus), writePos(0), posRead(
 	// CDDA buffer: 150 sectors of 2352 bytes, same as Yabause.
 	this->cddaNextEnt = 0;        // next write offset
 	this->cddaRemaining = 0;       // CDDA bytes pending playback
+	this->cddaPreroll = 0;         // samples a starting stream still waits (#180)
 
 	this->reset();
 }
@@ -450,7 +451,7 @@ void saturn::ScspEngine::reset()
 	this->dspDirty = true;
 	this->activeDsp = false;
 
-	this->cddaNextEnt = 0; this->cddaRemaining = 0;
+	this->cddaNextEnt = 0; this->cddaRemaining = 0; this->cddaPreroll = 0;
 }
 
 // Reads a big-endian word from the SCSP registers.
@@ -1115,9 +1116,21 @@ void ScspEngine::_mirrorEfreg()
 	// at 44100 Hz stereo. The hardware does not ask either: the CD block sends continuous
 	// serial digital audio to the SCSP.
 	// --------------------------------------------------------------------------
+	// A stream that starts with the ring empty waits CDDA_PREROLL_SAMPLES before the external input reads it
+	// (#180). The sectors arrive from cdTick, which the headless runs once per scheduler segment, and a segment
+	// ends at the next event, a line's HBlank-IN at the latest while the CPU runs (263 lines to 735.7 samples a
+	// frame: 2.8 samples), so each sector lands up to that much after its time. Read from its first sample, a
+	// stream had no slack, and a sector later than the one before left the input empty: zeros in the middle of
+	// the track (#108's repeat and its play after a pause: 2 samples). 16 samples is more than any segment's
+	// lateness, and less than a sector (588), so a stream whose drive stops for a sector, as a repeat does when
+	// it goes back to its start, is heard with that sector's silence before it and not in its middle.
+	//? The console's delay from the drive to the DAC isn't known: this one is the emulator's.
+	static constexpr int CDDA_PREROLL_SAMPLES = 16;
+
 	void ScspEngine::receiveCdda(const uint8_t* sector)
 	{
 		uint8_t* buf = this->cddaBuf;
+		if(this->cddaRemaining == 0) this->cddaPreroll = CDDA_PREROLL_SAMPLES;
 		std::memcpy(buf + this->cddaNextEnt, sector, 2352);
 
 		if(static_cast<int>(sizeof(this->cddaBuf)) - this->cddaNextEnt <= 2352) this->cddaNextEnt = 0;
@@ -1200,7 +1213,9 @@ void ScspEngine::_mirrorEfreg()
 			int mixLeft = 0, mixRight = 0;
 
 			// --- EXTS: external digital input (CDDA) ---
-			if(this->cddaRemaining > 0) this->_readCdda();
+			// A starting stream waits its pre-roll first (receiveCdda, #180).
+			if(this->cddaRemaining > 0 && this->cddaPreroll > 0) { this->cddaPreroll--; this->dspExts[0] = 0; this->dspExts[1] = 0; }
+			else if(this->cddaRemaining > 0) this->_readCdda();
 			else { this->dspExts[0] = 0; this->dspExts[1] = 0; }
 
 			// --- Effects DSP ---
