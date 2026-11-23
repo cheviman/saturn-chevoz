@@ -6,8 +6,8 @@
  *                  controls where table 4.6 says "None (normal)"; then every one of the 65,536 codes, alone
  *                  and in a delay slot, against the manual's instruction codes (sh7604_codes.h). The expected
  *                  values are written from the SH7604 hardware manual, section 4, not read from the emulator.
- *                  It builds against the core before #72 too, and fails there: that is the control. Since #162
- *                  the address errors expect what the console measured (#161's disc, docs/decisions.md).
+ *                  It builds against the core before #72 too, and fails there: that is the control. Since #162 and
+ *                  #164 the address errors expect what the console measured (#161's disc, docs/decisions.md).
  *    Version:      0.2.0
  *    Created:      22-11-2026
  *    Modified:     23-11-2026
@@ -356,18 +356,29 @@ int main()
 		expectException("AE: longword read in H'FFFFFE00-H'FFFFFEFF", cpu, bus, VEC_CPU_ADDRESS_ERROR, CODE + 4);
 	}
 	{
-		const struct { uint32_t addr; const char* name; } tas[] = {
-			{IN_PURGE, "AE: TAS.B to the purge partition"},
-			{IN_ADDRESS_ARRAY, "AE: TAS.B to the address array partition"},
-			{IN_DATA_ARRAY, "AE: TAS.B to the data array partition"},
-			{IN_IO, "AE: TAS.B to the I/O partition"},
+		constexpr uint32_t ONCHIP_SCI_TDR = 0xFFFFFE03;   // the SCI's TDR, a byte of the on-chip modules (table 7.3, p. 135)
+		// TAS.B still sets T from the byte it read (the error waits for the instruction, 4.3.2): the partitions
+		// read 0 here, so T stays 1; TDR is H'FF after a reset (13.2.4), so T ends at 0 and is stacked so.
+		const struct { uint32_t addr; uint32_t sr; const char* name; } tas[] = {
+			{IN_PURGE, SR0, "AE: TAS.B to the purge partition"},
+			{IN_ADDRESS_ARRAY, SR0, "AE: TAS.B to the address array partition"},
+			{IN_DATA_ARRAY, SR0, "AE: TAS.B to the data array partition"},
+			{ONCHIP_SCI_TDR, SR0 & ~SR_T, "AE: TAS.B to an on-chip module register (H'FFFFFE03)"},
 		};
 		for(const auto& t : tas)
 		{
 			saturn::Sh2 cpu(bus, "master");
 			runOne(bus, cpu, OP_TAS, t.addr, 2);
-			expectException(t.name, cpu, bus, VEC_CPU_ADDRESS_ERROR, CODE + 2);
+			expectException(t.name, cpu, bus, VEC_CPU_ADDRESS_ERROR, CODE + 2, STACK, t.sr);
 		}
+	}
+	{
+		saturn::Sh2 cpu(bus, "master");
+		runOne(bus, cpu, OP_TAS, IN_IO, 2);
+		char buf[120];
+		std::snprintf(buf, sizeof buf, "pc=0x%08X r15=0x%08X halted=%d", cpu.pc, static_cast<uint32_t>(cpu.r[15]), cpu.halted ? 1 : 0);
+		check(cpu.halted && cpu.pc == CODE && static_cast<uint32_t>(cpu.r[15]) == STACK,
+			"TAS.B to the I/O partition outside the on-chip modules halts the CPU (#164)", buf);
 	}
 	{
 		const struct { uint32_t code; const char* name; } pcrel[] = {

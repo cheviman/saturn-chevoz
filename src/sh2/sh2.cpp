@@ -95,10 +95,10 @@ static const int SH2_EXTRA_JUMP_S = 1;
 // write to H'FFFF8000-H'FFFFBFFF (table 7.3).
 #define SDRAM_MODE_BASE		0xFFFF8000u
 #define SDRAM_MODE_END		0xFFFFBFFFu
-// The cache partitions, address bits A31-A29 (table 8.2, p. 216). Table 4.6 names
-// the purge, address array and data array spaces, and the "on-chip I/O space", which is the I/O area.
-//? The I/O area is taken as table 4.6's "on-chip I/O space": the manual uses the two names and does not
-//? say whether they are the same range or only its peripheral modules (H'FFFFFE00 up).
+// The cache partitions, address bits A31-A29 (table 8.2, p. 216). Table 4.6 names the purge, address array
+// and data array spaces, and the "on-chip I/O space". That one is the on-chip peripheral modules, not the whole
+// I/O partition (#164): on the console (#161's disc, docs/decisions.md) TAS.B to the SCI's TDR (H'FFFFFE03)
+// takes vector 9, and TAS.B to H'E0003000, in the partition outside the modules, takes no exception: it hangs.
 #define PART_PURGE		2	// 010, associative purge
 #define PART_ADDRESS_ARRAY	3	// 011
 #define PART_DATA_ARRAY		6	// 110
@@ -136,14 +136,18 @@ static inline bool accessErrs(uint32_t addr, uint32_t size)
 }
 static inline bool isSdramMode(uint32_t addr) { return addr >= SDRAM_MODE_BASE && addr <= SDRAM_MODE_END; }
 static bool rewritesPc(uint16_t op);
-// Table 4.6: a PC-relative access to the purge, address array or I/O partition, and a TAS.B to those or
-// to the data array, is an address error whatever its size.
+// Table 4.6: a PC-relative access to the purge or address array partition or to the on-chip modules, and a
+// TAS.B to those or to the data array, is an address error whatever its size.
+//? A PC-relative read of the I/O partition outside the modules is not measured, and cannot be on the Saturn
+//? (the code would sit in that partition): it is let through as a plain read is.
 static inline bool pcRelativeErrs(uint32_t addr)
 {
 	const uint32_t p = addr >> 29;
-	return p == PART_PURGE || p == PART_ADDRESS_ARRAY || p == PART_IO;
+	return p == PART_PURGE || p == PART_ADDRESS_ARRAY || addr >= ONCHIP_PERIPHERAL_BASE;
 }
 static inline bool tasErrs(uint32_t addr) { return pcRelativeErrs(addr) || (addr >> 29) == PART_DATA_ARRAY; }
+// TAS.B to the I/O partition outside the on-chip modules (H'E0000000-H'FFFFFDFF): the console hangs (#164).
+static inline bool tasHangs(uint32_t addr) { return (addr >> 29) == PART_IO && addr < ONCHIP_PERIPHERAL_BASE; }
 
 Sh2::Sh2(Bus& bus, const char* name)
 	: bus(bus)
@@ -1920,6 +1924,7 @@ void Sh2::jumpDelayed(uint32_t dest)
 	else this->execute(slot);   // undefined code there sets slotIllegal in illegal()
 	this->inSlot = false;
 	this->_aeCount(aePendingBefore);
+	if(this->halted) return;   // a slot that hangs the CPU (TAS.B, #164) keeps its own PC
 	this->pc = dest;
 	if(this->slotIllegal)
 	{
@@ -2636,10 +2641,27 @@ void Sh2::rotcr(int n)
 }
 
 // TAS.B @Rn : atomic test-and-set. T = (byte==0), then sets bit 7.
-// Its address error is on time (AE_LATE_TAS, #162).
+// Its address error is on time (AE_LATE_TAS, #162). In the I/O partition outside the on-chip modules it takes
+// none and the console hangs (#164, #161's disc 0.1.0, row 40 at H'E0003000: no handler ran, nothing after
+// it was drawn): the CPU halts there, as on a bus that never answers.
+//? Why it hangs is not measured (a guess: the locked read-modify-write cycle of 8.4.4, p. 220, that no device
+//? answers); whether the bus stays locked for the other SH-2 and the DMAC too is not either: only this CPU stops.
+//? What a plain read or write there does is disc 0.3.0's row 52; until then they go to the bus as before.
 void Sh2::tas(int n)
 {
 	const uint32_t addr = static_cast<uint32_t>(this->r[n]);
+	if(tasHangs(addr))
+	{
+		this->pc = (this->pc - 2) & 0xFFFFFFFF;   // it never completes: the PC stays on it
+		this->halted = true;
+		if(this->alertAddressError != Alert::Off)   // the address-error alert's log: the access of table 4.6's row
+		{
+			char head[128];
+			std::snprintf(head, sizeof head, "TAS.B at 0x%08X, in the I/O partition outside the on-chip modules: the console hangs (#164)", addr);
+			this->log(LogLevel::Warn, this->_dump(head));
+		}
+		return;
+	}
 	if(tasErrs(addr)) this->_addressError(addr, 1, "TAS.B", AE_LATE_TAS);   // table 4.6 (#72)
 	const uint8_t val = this->readByte(addr);
 	this->setFlagT((val == 0) ? true : false);
