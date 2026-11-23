@@ -154,6 +154,9 @@ public:
         int xend{};
         int ystart{};
         int yend{};
+        // ystart/yend are lines of 2^yShift frame lines: 1 in double-density interlace, where the window's
+        // vertical coordinates give the field's line (#158, see _readCoordWindow), 0 otherwise.
+        int yShift{};
     };
 
     struct WindowState {

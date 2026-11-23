@@ -64,6 +64,15 @@ constexpr int VDP2_TVMD_HIRES_SHIFT = 1;
 constexpr int VDP2_TVMD_HIRES_MASK = 0x3;
 constexpr int VDP2_TVMD_HIRES = 0x1;
 constexpr int VDP2_TVMD_LSMD1 = 0x80;
+// TVMD LSMD (bits 7-6, p.16) at 11B is double-density interlace; HRESO bit 2 (TVMD bit 2) set is the
+// exclusive monitor's modes (HRESO 100B to 111B, p.16).
+constexpr int VDP2_TVMD_LSMD_SHIFT = 6;
+constexpr int VDP2_TVMD_LSMD_MASK = 0x3;
+constexpr int VDP2_TVMD_LSMD_DOUBLE_DENSITY = 0x3;
+constexpr int VDP2_TVMD_HRESO_EXCLUSIVE = 0x4;
+// In double-density interlace the window's vertical coordinates drop bit 0 (Table 8.2, ST-058-R2 p.183): the
+// register's value shifted right by one is the field's line, as a frame line shifted right by one is.
+constexpr int VDP2_WINDOW_Y_DOUBLE_DENSITY_SHIFT = 1;
 // WPEY0 (1800C6H) and WPEY1 (1800CEH), the normal windows' vertical end (ST-058-R2 p.181), 9 bits, and the
 // first of the four values the restriction on them names (see _windowEndInvalid).
 constexpr uint32_t VDP2_REG_WPEY0 = 0xC6;
@@ -460,8 +469,22 @@ Vdp2::WindowClip Vdp2::_readCoordWindow(int num)
 			c.xstart = (c.xstart & 0x3FF) >> 1; c.xend = (c.xend & 0x3FF) >> 1;
 			break;
 	}
-	//? In double-density interlace bit 0 of the vertical coordinates is invalid and bits 8-1 give the
-	//? field's line (ST-058-R2 Table 8.2, p.183); here they are compared with the 448-line y as written (#158).
+	// In double-density interlace of the normal and hi-res modes the lowest bit of the vertical coordinates is
+	// invalid and bits 8-1 (V7-V0) give the V counter's value in the field (ST-058-R2 p.183, Table 8.2; the
+	// exclusive monitor keeps V8-V0). The frame here has 448 lines, field j & 1 on line j, its line j >> 1:
+	// so the coordinates and the y they are tested against are both shifted right by one (_testWindow), and an
+	// odd value is the even one below it.
+	//? The table says "in various fields" and gives one V7-V0 for both: read as the same field line in the
+	//? even and the odd field (frame lines 2L and 2L + 1). Not measured on a console (#1-#3), nor whether
+	//? the odd field's V counter starts one line apart.
+	//ok, 23-11-2026
+	const int tvmd = this->_r(0x00);
+	const bool doubleDensity = ((tvmd >> VDP2_TVMD_LSMD_SHIFT) & VDP2_TVMD_LSMD_MASK) == VDP2_TVMD_LSMD_DOUBLE_DENSITY;
+	if(doubleDensity && !(tvmd & VDP2_TVMD_HRESO_EXCLUSIVE))
+	{
+		c.yShift = VDP2_WINDOW_Y_DOUBLE_DENSITY_SHIFT;
+		c.ystart >>= c.yShift; c.yend >>= c.yShift;
+	}
 	return c;
 }
 
@@ -529,6 +552,9 @@ int Vdp2::_testWindow(int wctl, int maskEnable, int maskInOut, const WindowClip&
 {
 	if(wctl & maskEnable)
 	{
+		// The frame's line and line count in the coordinates' units: the field's in double-density (#158).
+		y >>= clip.yShift;
+		const int lines = this->height >> clip.yShift;
 		if(wctl & maskInOut)
 		{
 			// Draw inside the window.
@@ -541,7 +567,7 @@ int Vdp2::_testWindow(int wctl, int maskEnable, int maskInOut, const WindowClip&
 			if(x >= clip.xstart && x <= clip.xend && y >= clip.ystart && y <= clip.yend)
 				return 0;
 			// On hardware the window overflows vertically (Yabause note).
-			if(clip.yend > this->height && x >= clip.xstart && x <= clip.xend)
+			if(clip.yend > lines && x >= clip.xstart && x <= clip.xend)
 				return 0;
 		}
 		return 1;

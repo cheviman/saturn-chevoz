@@ -4,10 +4,12 @@
  *                  manual (ST-058-R2), #132: the sprite window (p.187), the color offset added after color
  *                  calculation with the top image's enable bits (p.251), and a normal window the chip
  *                  invalidates when WPEY0/WPEY1 is 1FCH-1FFH in interlaced hi-res (restriction on the window
- *                  position register, p.181). Each feature has its controls, the same scene without it.
- *    Version:      0.1.0
+ *                  position register, p.181), and #158: in double-density interlace the window's vertical
+ *                  coordinates give the field's line, bit 0 invalid (Table 8.2, p.183). Each feature has its
+ *                  controls, the same scene without it.
+ *    Version:      0.2.0
  *    Created:      22-11-2026
- *    Modified:     22-11-2026
+ *    Modified:     23-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "system_bus/system_bus.h"
@@ -318,6 +320,85 @@ namespace
 		}
 	}
 
+	// --- D. In double-density interlace the window's vertical coordinates give the field's line (Table 8.2, p.183, #158) ---
+	// NBG0 covers the screen, the window spans the whole width, so only its lines are tested; Rig::render() renders
+	// both fields, so the frame's even lines are field 0's and its odd lines field 1's.
+	constexpr uint16_t TV_320_SINGLE = 0x8080;   // 320x224, single-density interlace (DISP bit 15, LSMD 10B), p.16
+	constexpr uint16_t W0_OUTSIDE = 0x0002;      // N0W0E only, the outside of W0 is the drawn area, p.193
+	constexpr uint16_t WPEX_FULL = 0x3FF;        // past every mode's last dot (normal 0x3FF >> 1 = 511, hi-res 1023), p.181
+
+	void windowYScene(Rig& r, uint16_t tvmd, uint16_t wctl, uint16_t sy0, uint16_t ey0, uint16_t sy1, uint16_t ey1)
+	{
+		r.baseScene(tvmd);
+		r.fillBitmap(0, BITMAP_W - 1, TOP);
+		r.reg(WCTLA, wctl);
+		r.reg(WPSX0, 0); r.reg(WPSY0, sy0); r.reg(WPEX0, WPEX_FULL); r.reg(WPEY0, ey0);
+		r.reg(WPSX1, 0); r.reg(WPSY1, sy1); r.reg(WPEX1, WPEX_FULL); r.reg(WPEY1, ey1);
+	}
+
+	Expect topOnLines(int y0, int y1) { return [y0, y1](int, int y) -> Rgb { return (y >= y0 && y <= y1) ? TOP_RGB : BACK_RGB; }; }
+	Expect backOnLines(int y0, int y1) { return [y0, y1](int, int y) -> Rgb { return (y >= y0 && y <= y1) ? BACK_RGB : TOP_RGB; }; }
+
+	void casesWindowY()
+	{
+		{
+			// field lines 101 >> 1 = 50 to 200 >> 1 = 100, frame lines 100-201; as written it would be 101-200
+			// (line 100 is field 0's, 201 field 1's)
+			Rig r; windowYScene(r, TV_320_DOUBLE, W0_INSIDE, 101, 200, 0, 0);
+			check("dd_w0_inside_101_200", r, 320, 448, topOnLines(100, 201));
+		}
+		{
+			// field lines 50-100, frame lines 100-201, the same as written: an even start and odd end agree
+			Rig r; windowYScene(r, TV_320_DOUBLE, W0_INSIDE, 100, 201, 0, 0);
+			check("dd_w0_inside_100_201", r, 320, 448, topOnLines(100, 201));
+		}
+		{
+			// field lines 16-32, frame lines 32-65 clipped; as written 33-64
+			Rig r; windowYScene(r, TV_320_DOUBLE, W0_OUTSIDE, 33, 64, 0, 0);
+			check("dd_w0_outside_33_64", r, 320, 448, backOnLines(32, 65));
+		}
+		{
+			// field lines 3-4, frame lines 6-9; as written 7-8
+			Rig r; windowYScene(r, TV_320_DOUBLE, W1_INSIDE, 0, 0, 7, 8);
+			check("dd_w1_inside_7_8", r, 320, 448, topOnLines(6, 9));
+		}
+		{
+			// start and end odd and equal: field line 0, frame lines 0-1; as written line 1 alone
+			Rig r; windowYScene(r, TV_320_DOUBLE, W0_INSIDE, 1, 1, 0, 0);
+			check("dd_w0_inside_1_1", r, 320, 448, topOnLines(0, 1));
+		}
+		{
+			// hi-res too (Table 8.2's row is "Normal, Hi-Res"): field lines 150-151, frame lines 300-303
+			Rig r; windowYScene(r, TV_640_DOUBLE, W0_INSIDE, 301, 302, 0, 0);
+			check("dd_hires_w0_inside_301_302", r, 640, 448, topOnLines(300, 303));
+		}
+		{
+			// not interlaced: coordinates as written (V8-V0, Table 8.2)
+			Rig r; windowYScene(r, TV_320, W0_INSIDE, 101, 200, 0, 0);
+			check("ni_w0_inside_101_200", r, 320, 224, topOnLines(101, 200));
+		}
+		{
+			// single-density interlace: coordinates as written (V8-V0, Table 8.2)
+			Rig r; windowYScene(r, TV_320_SINGLE, W0_INSIDE, 101, 200, 0, 0);
+			check("sd_w0_inside_101_200", r, 320, 224, topOnLines(101, 200));
+		}
+		{
+			// not interlaced, outside window: coordinates as written
+			Rig r; windowYScene(r, TV_320, W0_OUTSIDE, 33, 64, 0, 0);
+			check("ni_w0_outside_33_64", r, 320, 224, backOnLines(33, 64));
+		}
+		{
+			// single-density interlace, W1: coordinates as written
+			Rig r; windowYScene(r, TV_320_SINGLE, W1_INSIDE, 0, 0, 7, 8);
+			check("sd_w1_inside_7_8", r, 320, 224, topOnLines(7, 8));
+		}
+		{
+			// single-density hi-res: coordinates as written
+			Rig r; windowYScene(r, TV_640_SINGLE, W0_INSIDE, 101, 200, 0, 0);
+			check("sd_hires_w0_inside_101_200", r, 640, 224, topOnLines(101, 200));
+		}
+	}
+
 	// --- C. The sprite window: the MSB of palette sprite data of types 2-7, MSB 1 inside (p.187) ---
 	bool inRect(int x, int y) { return x >= 40 && x <= 119 && y >= 20 && y <= 99; }
 
@@ -355,6 +436,7 @@ int main()
 {
 	casesOffset();
 	casesWindow();
+	casesWindowY();
 	casesSprite();
 	std::printf("VDP2 window and color offset: %d cases, %d differ\n", cases, failed);
 	return failed == 0 ? 0 : 1;
