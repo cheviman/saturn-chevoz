@@ -60,6 +60,14 @@ add_executable(test_sh2_rundry_timers tests/sh2/rundry_timers.cpp)
 target_link_libraries(test_sh2_rundry_timers PRIVATE saturn_core)
 add_test(NAME sh2_rundry_timers COMMAND test_sh2_rundry_timers)
 
+# The SH-2's exceptions of a program's error (#72): address errors (vectors 9 and 10) and undefined code
+# (vectors 4 and 6), with the vector, the stacked SR and PC and R15 written from the SH7604 hardware
+# manual's section 4; every one of the 65,536 codes against the manual's instruction codes. Needs no
+# exported file.
+add_executable(test_sh2_exceptions tests/sh2/exceptions.cpp)
+target_link_libraries(test_sh2_exceptions PRIVATE saturn_core)
+add_test(NAME sh2_exceptions COMMAND test_sh2_exceptions)
+
 # The SH-2 against htmlsaturn's SH-2 on every opcode. The case file is generated (48 MB, not in the
 # repo): node tests/sh2/export-differential.mjs <htmlsaturn> build/sh2-differential.txt
 add_executable(test_sh2_differential tests/sh2/differential.cpp)

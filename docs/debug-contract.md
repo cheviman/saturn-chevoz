@@ -81,8 +81,8 @@ An alert is a condition on the hardware, not on an address. Each one can be off,
 
 | alert | condition |
 |---|---|
-| `illegal-opcode` | an SH-2 or the 68k executes an undefined instruction (htmlsaturn halts the CPU today) |
-| `address-error` | a misaligned word or long access, or an access to a reserved area |
+| `illegal-opcode` | an SH-2 or the 68k executes an undefined instruction (htmlsaturn halts the CPU; the native SH-2 takes vector 4 or 6, as the console does, #72) |
+| `address-error` | an access of the SH7604 manual's table 4.6 (a misaligned word or long, a byte or long in the wrong half of the on-chip modules, an odd fetch...), or an access to a reserved area; the native SH-2 takes vector 9 or 10 (#72) |
 | `vdp1-bad-command` | a VDP1 command of an undefined type, or a command list that loops (the guard counter trips) |
 | `vdp2-bad-pattern` | an illegal VRAM access pattern in the cycle pattern registers |
 | `vram-out-of-range` | a plane, character, coefficient table, line or back screen address that falls outside VRAM |
@@ -92,6 +92,10 @@ An alert is a condition on the hardware, not on an address. Each one can be off,
 | `sound-ram-overrun` | the 68k or the SCSP DSP addressing outside sound RAM |
 | `cd-command-overlap` | a CD command issued while the previous one is still pending (the handshake broken) |
 | `watchdog-reset` | the SH-2 watchdog overflows with reset enabled |
+
+The native SH-2 has the core side of the first two (#72): `Sh2::alertIllegal` and `Sh2::alertAddressError`,
+each `Off`, `Log` (the dump on stderr, then the exception; the default) or `Stop` (the dump, and the CPU
+halts instead of taking the exception). Off and Log leave the machine as the console leaves it.
 
 ### 5.2 Suspicious for a game (the program may be wrong)
 

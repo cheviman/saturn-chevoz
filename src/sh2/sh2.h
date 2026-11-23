@@ -4,7 +4,7 @@
  *                  modules (DIVU, DMAC, FRT, WDT, SCI, BSC, INTC) and the instruction cache.
  *                  A line-for-line port of htmlsaturn's sh2.js: the comments there carry the
  *                  hardware facts and are kept in sh2.cpp.
- *    Version:      0.1.0
+ *    Version:      0.1.1
  *    Created:      16-11-2026
  *    Modified:     22-11-2026
  *    Author:       Sebastian Toyos
@@ -96,6 +96,24 @@ public:
 	bool tracing;
 	std::array<int32_t, 16> histPc;
 	int32_t histIdx;
+
+	// --- Exceptions of a program's error (#72): SH7604 hardware manual, section 4 ---
+	// What an alert does before the exception is taken (docs/debug-contract.md, section 5.1): Off says
+	// nothing, Log writes the dump to stderr and takes it, Stop writes the dump and halts the CPU instead
+	// of taking it. Off and Log leave the machine as the console leaves it.
+	enum class Alert : uint8_t
+	{
+		Off,
+		Log,
+		Stop
+	};
+	Alert alertIllegal = Alert::Log;        // illegal-opcode: undefined code (vectors 4 and 6)
+	Alert alertAddressError = Alert::Log;   // address-error: table 4.6 (vectors 9 and 10)
+	bool aeCpu;       // a CPU address error waits for the next instruction boundary (vector 9)
+	bool aeDma;       // a DMAC address error waits for it (vector 10)
+	bool aeMuted;     // an address error's own exception is stacking: none is accepted (4.8.3, p. 77)
+	bool inSlot;      // a delay slot is running (jumpDelayed)
+	bool slotIllegal; // the slot was undefined code: jumpDelayed takes vector 6 once the branch is done
 
 	// --- Interrupts ---
 	struct Irq

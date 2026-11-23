@@ -1,5 +1,9 @@
 // Generated from the drafts' definitions: the private members of Sh2.
+void _addressError(uint32_t addr, uint32_t size, const char* what);
 void _ccrChange();
+std::string _dump(const std::string& head);
+void _illegal(uint16_t op, uint32_t addr, uint32_t vector, uint32_t savedPc);
+void _exception(uint32_t vector, uint32_t savedPc);
 void _divOverflow();
 void _dmaExecute();
 void _dmaTransfer(int channel);
@@ -18,6 +22,7 @@ void _saveSnap();
 void _sciLoadTsr(int64_t start);
 void _sciPutToDay();
 void _sciRecalc();
+void _takeAddressErrors();
 void _serveInterrupt(int32_t level, int32_t vector);
 void _serveNmi();
 bool _snapEqual();
