@@ -1,8 +1,8 @@
 # Name:         CMakeLists.txt
 # Description:  The native debugging emulator: the core as a library, its tests.
-# Version:      0.3.3
+# Version:      0.3.4
 # Created:      16-11-2026
-# Modified:     22-11-2026
+# Modified:     23-11-2026
 # Author:       Sebastian Toyos
 
 cmake_minimum_required(VERSION 3.20)
@@ -117,6 +117,15 @@ add_test(NAME vdp2_rotation COMMAND test_vdp2_rotation)
 add_executable(test_vdp2_window_offset tests/vdp2/window_offset.cpp)
 target_link_libraries(test_vdp2_window_offset PRIVATE saturn_core)
 add_test(NAME vdp2_window_offset COMMAND test_vdp2_window_offset)
+
+# The CD reader's directory listing against htmlsaturn's (#67): files of size 0 in the root and in a
+# subdirectory stay listed. The image and its listing are generated (not in the repo):
+# node tests/cd/export-listing.mjs <htmlsaturn> build/cd-listing.txt
+add_executable(test_cd_listing tests/cd/listing.cpp)
+target_link_libraries(test_cd_listing PRIVATE saturn_core)
+if(EXISTS ${CMAKE_CURRENT_BINARY_DIR}/cd-listing.txt)
+	add_test(NAME cd_listing COMMAND test_cd_listing ${CMAKE_CURRENT_BINARY_DIR}/cd-listing.txt)
+endif()
 
 # The SCU DSP's DMAs: the hold ones (DMA05-08), with DMA01-04 and no DMA as the control, against htmlsaturn's
 # bus accesses, Data RAM and registers (#63). The case file is generated (not in the repo):
