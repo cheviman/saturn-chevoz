@@ -1,9 +1,9 @@
 /**
  *    Name:         vdp2.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.0
+ *    Version:      0.1.1
  *    Created:      17-11-2026
- *    Modified:     20-11-2026
+ *    Modified:     22-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -817,11 +817,10 @@ Vdp2::Vdp2Config* Vdp2::configFromRegisters()
 	//?    it slips in easily. But THAT IS NOT IN ANY SOURCE, so it is a hypothesis.
 	//?    → Charging a wait on a model that does not explain what is observed would be inventing the
 	//?    number, which is the same thing that already killed the Mednafen rates hypothesis.
-	//? 2. Validating the configuration. The number of accesses needed per data type is known
-	//?    (1 for pattern name; 1/2/4/8 for character depending on the colors; 1 for vertical cell
-	//?    scroll; x2 or x4 if the layer is reduced). If the game does not reserve enough for
-	//?    a layer, the real chip does not draw it right and we draw it anyway.
 	//? See PENDING.md section 2.2.
+	// 2. Validating the configuration: since #130, _checkCycles() (below _readPatternsCycle) counts the
+	//    reads each NBG needs against what these registers and ZMCTL give it, reports the shortfalls in
+	//    cfg->cycleFaults and leaves out of the frame a screen the chip cannot draw.
 
 	const BackScreen bs = this->_readBackScreen(colorMode, vramBig);
 	auto cfg = new Vdp2Config();
@@ -867,6 +866,7 @@ Vdp2::Vdp2Config* Vdp2::configFromRegisters()
 	if(bgon & 0x08) add("nbg3", this->_configNBG3(colorMode, vramBig));
 	if(bgon & 0x10) add("rbg0", this->_configRBG0(colorMode, vramBig));
 
+	this->_checkCycles(*cfg);   // #130: the screens without their VRAM reads, reported and left out
 	return cfg;
 }
 
@@ -987,67 +987,321 @@ void Vdp2::_readVerticalCellScroll(LayerConfig& layer, bool isNbg0)
 
 // Layer zoom (ZMXNx/ZMYNx): 3 integer bits + 8 fraction bits. It is the increment
 // in background pixels per screen pixel (1 = 1:1, 0.5 = double size).
-// Decodes the 8 cycle pattern registers into something consumable. Returns, per bank, the
-// timings (8, or 4 in hi-res), plus the summary that matters: how many accesses per pixel are
-// left to the CPU (value 14) and whether the configuration uses any illegal value (8-11).
-//
-// THE WIDTH MATTERS: banks A1 and B1 only count if VRAM is SPLIT. If
-// the VDP2 VRAM is set up as two large banks rather than four small ones, the registers that
-// set the cycle pattern of banks A1 and B1 are then ignored. The split is given by RAMCTL (0x0E):
-// bit 8 = VRAMD (bank A), bit 9 = VRBMD (bank B).
-//ok, 29-07-2026
+// ---- The VRAM cycle patterns and ZMCTL (#130). Every value from ST-058-R2. ----
+// Registers, as offsets from 180000H
+#define CYC_REG_TVMD		0x00	// TVMD, HRESO2-0 in bits 2-0 (p. 16; the modes: Table 2.1, p. 12)
+#define CYC_REG_RAMCTL		0x0E	// RAMCTL (p. 29; p. 45)
+#define CYC_REG_CYCA0L		0x10	// CYCA0L, VRAM-A0's T0-T3 (pp. 39-41)
+#define CYC_REG_U		2	// CYCxxU, T4-T7, follows its CYCxxL
+#define CYC_REG_BANK_STRIDE	4	// the pairs of A1, B0 and B1 follow A0's (180014H, 180018H, 18001CH)
+#define CYC_REG_BGON		0x20	// BGON, screen display enable (p. 48)
+#define CYC_REG_ZMCTL		0x98	// ZMCTL, Reduction Enable Register (p. 129)
+// TVMD
+#define CYC_HRESO_MASK		0x7	// HRESO2-0
+#define CYC_HRESO_HIRES		2	// HRESO 2 and up: hi-res and exclusive monitor, 4 accesses a cycle (p. 31)
+// RAMCTL
+#define CYC_RAMCTL_VRAMD	0x100	// bit 8: VRAM-A split in A0 and A1 (p. 29)
+#define CYC_RAMCTL_VRBMD	0x200	// bit 9: VRAM-B split in B0 and B1 (p. 29)
+#define CYC_RAMCTL_RDBS_BITS	2	// RDBSxx: 2 bits a bank, A0 in bits 1-0, A1 3-2, B0 5-4, B1 7-6 (p. 149)
+#define CYC_RAMCTL_RDBS_MASK	0x3	// 00: not RBG0 RAM; 01, 10, 11: RBG0's coefficients, pattern names, characters (p. 149)
+// BGON
+#define CYC_BGON_R0ON		0x10	// bit 4: RBG0 displayed (p. 48)
+#define CYC_BGON_R1ON		0x20	// bit 5: RBG1 displayed, in NBG0's place (p. 48)
+// ZMCTL: NBG0 in bits 1-0, NBG1 in bits 9-8 (p. 129)
+#define CYC_ZMCTL_NBG1_SHIFT	8
+#define CYC_ZMCTL_ZMHF		0x1	// NxZMHF: up to 1/2
+#define CYC_ZMCTL_ZMQT		0x2	// NxZMQT: up to 1/4 (with or without ZMHF)
+// The banks, in the order of the registers: VRAM-A0 (or VRAM-A), A1, B0 (or VRAM-B), B1
+#define CYC_BANKS		4
+#define CYC_BANK_A0		0
+#define CYC_BANK_A1		1
+#define CYC_BANK_B0		2
+#define CYC_BANK_B1		3
+#define CYC_TIMINGS_NORMAL	8	// T0-T7 in the normal modes (p. 31)
+#define CYC_TIMINGS_HIRES	4	// T0-T3 in hi-res and exclusive monitor (p. 31)
+#define CYC_FIELD_BITS		4	// one access command a timing, T0 in bits 15-12 of the L register (p. 39)
+#define CYC_FIELDS_PER_REG	4	// T0-T3 in CYCxxL, T4-T7 in CYCxxU
+#define CYC_FIELD_MASK		0xF
+// Access commands, Table 3.5 (p. 40; the same in the register list, p. 337)
+#define CYC_PN_NBG0		0x0	// 0-3: NBG0-NBG3 pattern name data read
+#define CYC_CG_NBG0		0x4	// 4-7: NBG0-NBG3 character pattern data read (or bitmap pattern data)
+#define CYC_ILLEGAL_FIRST	0x8	// 8-11: setting not allowed
+#define CYC_ILLEGAL_LAST	0xB
+#define CYC_VCS_NBG0		0xC	// NBG0 vertical cell scroll table data read
+#define CYC_VCS_NBG1		0xD	// NBG1 vertical cell scroll table data read
+#define CYC_CPU			0xE	// CPU read/write
+#define CYC_NO_ACCESS		0xF	// no access
+#define CYC_NBGS		4	// NBG0-NBG3
+// Reduction steps: the ZMCTL designation, x1, up to 1/2, up to 1/4 (p. 129), as the column of Tables 3.2 and 3.3
+#define CYC_STEPS		3
+#define CYC_STEP_X1		0
+#define CYC_STEP_HALF		1
+#define CYC_STEP_QUARTER	2
+// Character colour counts, the CHCTLA/CHCTLB NxCHCN code: 16, 256, 2048, 32,768, 16,770,000 (p. 60)
+#define CYC_COLOURS		5
+#define CYC_COLOURS_16		0
+#define CYC_COLOURS_256		1
+// NBG0 and NBG1 are the screens with zoom (ZMCTL, p. 129) and vertical cell scroll (p. 35)
+#define CYC_NBGS_ZOOM		2
+
+// Table 3.2 (p. 33): pattern name data reads a cycle, by reduction step.
+static const int CYC_PN_READS[CYC_STEPS] = { 1, 2, 4 };
+// Table 3.3 (p. 34): character (or bitmap) pattern data reads a cycle, by colour count and reduction step;
+// 0 where the table has no column (that reduction is not allowed with those colours: ZMCTL, p. 129).
+static const int CYC_CG_READS[CYC_COLOURS][CYC_STEPS] = {
+	{ 1, 2, 4 },	// 16 colours
+	{ 2, 4, 0 },	// 256 colours
+	{ 4, 0, 0 },	// 2048 colours
+	{ 4, 0, 0 },	// 32,768 colours
+	{ 8, 0, 0 },	// 16,770,000 colours
+};
+// Table 3.4's limits bind at x1 only from this many character reads: when the character pattern data read
+// access count is two or more (p. 34)
+#define CYC_CG_LIMITED_FROM	2
+static const char* const CYC_STEP_NAME[CYC_STEPS] = { "x1", "1/2", "1/4" };
+static const char* const CYC_COLOURS_NAME[CYC_COLOURS] = { "16", "256", "2048", "32768", "16770000" };
+
+// Decodes the 8 cycle pattern registers into the access command of each timing of each bank AS THE VDP2
+// OBEYS THEM, plus the old summary: how many accesses the CPU gets (command 14) and whether an illegal
+// command (8-11) is used. A register the chip ignores becomes CYC_NO_ACCESS, so _checkCycles() counts
+// only the reads that happen:
+//  - VRAM-A1 or VRAM-B1 when that VRAM is not split (RAMCTL VRAMD, VRBMD): the register's value is ignored
+//    when VRAM is not partitioned in two (p. 40, said of the A1 and the B1 registers); the
+//    A0 register then serves VRAM-A and the B0 register VRAM-B (p. 33);
+//  - a bank RAMCTL's RDBSxx gives to RBG0 while RBG0 is displayed: the bank VRAM cycle pattern register
+//    that selects (6) through (8) VRAM access has no effect (p. 31; p. 149: the cycle pattern register of
+//    the VRAM bank chosen in RAM for the rotational scroll is ignored). Without split the A0 bits name all
+//    of VRAM-A and the B0 bits VRAM-B (p. 149);
+//  - VRAM-B0 and VRAM-B1 while RBG1 is displayed: its reads are fixed in B1 and B0 and the cycle pattern
+//    registers for VRAM-B0 and VRAM-B1 have no effect (p. 31);
+//  - T4 to T7 in hi-res and exclusive monitor modes: one cycle is four accesses there (p. 31, Figure 3.3).
+// cpuPerPixel and illegal keep counting the split banks' T0-T7 as before #130 (diag/vdp2-cycles.mjs's
+// figures); nothing in the frame reads them.
+//ok, 22-11-2026
 Vdp2::PatternsCycle Vdp2::_readPatternsCycle()
 {
-	const int ramctl = this->_r(0x0E);
-	const bool splitA = (ramctl & 0x100) != 0;
-	const bool splitB = (ramctl & 0x200) != 0;
-	// In hi-res (HRESO >= 2) there are FOUR memory cycles per pixel, not eight.
-	const int timings = ((this->_r(0x00) & 0x7) >= 2) ? 4 : 8;
+	const int ramctl = this->_r(CYC_REG_RAMCTL);
+	const int bgon = this->_r(CYC_REG_BGON);
+	const bool splitA = (ramctl & CYC_RAMCTL_VRAMD) != 0;
+	const bool splitB = (ramctl & CYC_RAMCTL_VRBMD) != 0;
+	const bool hires = (this->_r(CYC_REG_TVMD) & CYC_HRESO_MASK) >= CYC_HRESO_HIRES;
+	const bool rbg0 = (bgon & CYC_BGON_R0ON) != 0;
+	const bool rbg1 = (bgon & CYC_BGON_R1ON) != 0;
 
-	struct BankDef {
-		std::string name;
-		int regL;
-		bool active;
-	};
-	const std::vector<BankDef> defs = {
-		{ "A0", 0x10, true },
-		{ "A1", 0x14, splitA },
-		{ "B0", 0x18, true },
-		{ "B1", 0x1C, splitB }
-	};
-	int cpuPerPixel = 0;
-	int illegal = 0;
-	for(const auto& d : defs)
+	PatternsCycle pc;
+	pc.timings = hires ? CYC_TIMINGS_HIRES : CYC_TIMINGS_NORMAL;
+	for(auto& bank : pc.cmd) bank.fill(CYC_NO_ACCESS);
+
+	for(int b = 0; b < CYC_BANKS; b++)
 	{
-		if(!d.active) continue;
-		const int lo = this->_r(d.regL);
-		const int hi = this->_r(d.regL + 2);
-		for(int k = 0; k < timings; k++)
+		const bool split = (b == CYC_BANK_A0 || b == CYC_BANK_A1) ? splitA : splitB;
+		const bool second = b == CYC_BANK_A1 || b == CYC_BANK_B1;
+		if(second && !split) continue;   // the A1 / B1 register is ignored (p. 40)
+
+		// RBG0's banks: without split, the A0 (B0) bits name the whole VRAM-A (VRAM-B) (p. 149)
+		const int rdbs = (ramctl >> (b * CYC_RAMCTL_RDBS_BITS)) & CYC_RAMCTL_RDBS_MASK;
+		const bool takenByRbg = (rbg0 && rdbs != 0) || (rbg1 && (b == CYC_BANK_B0 || b == CYC_BANK_B1));
+
+		const int lo = this->_r(CYC_REG_CYCA0L + b * CYC_REG_BANK_STRIDE);
+		const int hi = this->_r(CYC_REG_CYCA0L + b * CYC_REG_BANK_STRIDE + CYC_REG_U);
+		for(int k = 0; k < CYC_TIMINGS_NORMAL; k++)
 		{
 			// T0 is in the MOST significant bits of the low register; T4 in those of the high one.
-			const int reg = (k < 4) ? lo : hi;
-			const int v = (reg >> (12 - (k % 4) * 4)) & 0xF;
-			if(v == 14) cpuPerPixel++;
-			if(v >= 8 && v <= 11) illegal++;
+			const int reg = (k < CYC_FIELDS_PER_REG) ? lo : hi;
+			const int shift = (CYC_FIELDS_PER_REG - 1 - k % CYC_FIELDS_PER_REG) * CYC_FIELD_BITS;
+			const int v = (reg >> shift) & CYC_FIELD_MASK;
+			// the old summary, over the timings it counted (8, or 4 in hi-res)
+			if(k < pc.timings)
+			{
+				if(v == CYC_CPU) pc.cpuPerPixel++;
+				if(v >= CYC_ILLEGAL_FIRST && v <= CYC_ILLEGAL_LAST) pc.illegal++;
+			}
+			if(k < pc.timings && !takenByRbg) pc.cmd[b][k] = static_cast<uint8_t>(v);
 		}
 	}
-	PatternsCycle pc;
-	pc.timings.assign(timings, 0); //? PORT: JS returns `timings` as an int count, C++ struct has vector<int>. JS `banks` array is dead code.
-	pc.cpuPerPixel = cpuPerPixel;
-	pc.illegal = illegal;
 	return pc;
 }
-//? MISSING: `ZMCTL` (180098H), the Zoom Half bits — `N0ZMQT`/`N0ZMHF` and `N1ZMQT`/`N1ZMHF`.
-//? The zoom we read here is the 11.8-bit fractional factor (integer + fraction, both
-//? halves since 28-07-2026). What 180098H adds is which reduction STEP the
-//? layer is at —half or quarter—, and the chip does not use that only for the size:
-//? it changes HOW MANY VRAM ACCESSES have to be reserved for it
-//? (shrinking the display by a scale factor greater than one but at most two doubles the
-//? number of accesses needed for the pattern name data and the character pattern data;
-//? a reduction of up to four times the size quadruples them).
-//? So its natural consumer is the cycle patterns, which are not there either (see the //? on
-//? the CYCxxx). As long as the VRAM access split does not exist, this register has nobody
-//? to report to. It came out of the register sweep.
+
+// Table 3.4 (p. 34): the timings a character pattern data read may take, given the timing of the screen's
+// pattern name data read, one bit a timing (bit k = Tk).
+static const uint8_t CYC_CG_RANGE_NORMAL[CYC_TIMINGS_NORMAL] = {
+	0xF7,	// PN in T0: T0-T2, T4-T7
+	0xEF,	// PN in T1: T0-T3, T5-T7
+	0xCF,	// PN in T2: T0-T3, T6-T7
+	0x8F,	// PN in T3: T0-T3, T7
+	0x0F,	// PN in T4: T0-T3
+	0x0E,	// PN in T5: T1-T3
+	0x0C,	// PN in T6: T2, T3
+	0x08,	// PN in T7: T3
+};
+static const uint8_t CYC_CG_RANGE_HIRES[CYC_TIMINGS_HIRES] = {
+	0x07,	// PN in T0: T0-T2
+	0x0E,	// PN in T1: T1-T3
+	0x0D,	// PN in T2: T0, T2, T3
+	0x0B,	// PN in T3: T0, T1, T3
+};
+// Figure 3.5 (p. 35): the timings a vertical cell scroll table read may take: NBG0 T0 or T1, NBG1 T0 to T2.
+static const uint8_t CYC_VCS_RANGE[CYC_NBGS_ZOOM] = { 0x03, 0x07 };
+
+// Checks each displayed NBG against what the cycle patterns and ZMCTL give it, fills cfg.cycleFaults and
+// leaves out of cfg.layers the screens the VDP2 cannot draw. The rules, all from ST-058-R2:
+//  - READS A CYCLE (Tables 3.2 and 3.3, pp. 33-34; p. 35 for the vertical cell scroll): a cell screen
+//    needs 1, 2 or 4 pattern name reads (x1, up to 1/2, up to 1/4); a cell or bitmap screen 1 to 8
+//    character (bitmap) reads by colours and reduction; NBG0 and NBG1 with vertical cell scroll one
+//    table read. The reduction is ZMCTL's designation (p. 129), not the zoom register: it is what tells
+//    the chip how many reads to make (the zoom is not meant to go past the range those bits set).
+//    A SHORT COUNT LEAVES THE SCREEN OUT of the frame (drawn = false): the data it would draw cannot
+//    reach the chip in the cycle.
+//    //? What the console shows instead (nothing, garbage, the last data read, half the dots) is not in the
+//    //? manual and has not been measured on the console (#1-#3); leaving the screen out is the choice
+//    //? because the image the program asked for cannot be drawn and the emulator, as the SDK's judge,
+//    //? must not draw it anyway. Measure it when the link allows (the issue's last Done when).
+//    The reads are counted over all the banks the chip obeys, not bank by bank: the manual's tables
+//    count "VRAM accesses required during 1 cycle", and its own example (Figure 3.8, p. 38) feeds
+//    NBG3's 256 colours (2 reads) with one read in VRAM-A1 and one in VRAM-B0, which a per-bank rule
+//    would call short.
+//    //? Whether a read reserved in a bank that does not hold the screen's data is of any use is not said;
+//    //? the count does not look at where the data is.
+//  - SCREENS THAT CANNOT DISPLAY (Table 5.2, p. 130): NBG0 at 16 colours up to 1/4, or 256 colours up to
+//    1/2, takes NBG2 off the screen; NBG1 the same with NBG3. Left out of the frame (drawn = false).
+//    //? Taken only while NBG0 (NBG1) is displayed: the table names the setting, not the screen being on.
+//  - REPORTED, DRAWN AS BEFORE (what the console does is not in the manual):
+//    - a reduction ZMCTL does not allow with those colours (p. 129: up to 1/2 only at 16 or 256 colours,
+//      up to 1/4 only at 16), where Table 3.3 has no count;
+//    - a zoom increment past ZMCTL's range (p. 129);
+//      //? The per-line increment of the line scroll table (p. 131: it must not be given a value
+//      //? above what the reduction enable register is set to) is not checked: it is VRAM data.
+//    - too few character reads in the range Table 3.4 (p. 34) allows after each pattern name read: the
+//      x1 count (Table 3.3) must fall in it, when it is 2 or more or the screen is reduced. The text says
+//      every character pattern data read must respect the selection limits; it is read as all
+//      the reads the screen needs, as Figure 3.4's note counts them ("must be selected twice in each
+//      selectable range"), because Sonic 3D Blast feeds its 256-colour NBG2 six character reads, two in
+//      the range of its pattern name read (T4) and four outside, and draws on the console;
+//      //? Yabause (vidsoft.c) shifts such a screen by a cell; that is an emulator, not the console.
+//    - a vertical cell scroll read outside Figure 3.5's timings (p. 35).
+// RBG0 and RBG1 are not checked here: their reads are the RDBSxx banks (p. 31), not the cycle patterns.
+//ok, 22-11-2026
+void Vdp2::_checkCycles(Vdp2Config& cfg)
+{
+	const PatternsCycle& pc = cfg.patternsCycle;
+	const int zmctl = this->_r(CYC_REG_ZMCTL);
+
+	// the reads each NBG gets: counts, and the timings they fall on (bit k = Tk) over the obeyed banks
+	int pnCount[CYC_NBGS] = {}, cgCount[CYC_NBGS] = {}, vcsCount[CYC_NBGS_ZOOM] = {};
+	uint8_t pnTimings[CYC_NBGS] = {}, vcsTimings[CYC_NBGS_ZOOM] = {};
+	int cgAt[CYC_NBGS][CYC_TIMINGS_NORMAL] = {};
+	for(int b = 0; b < CYC_BANKS; b++)
+		for(int k = 0; k < pc.timings; k++)
+		{
+			const int v = pc.cmd[b][k];
+			if(v >= CYC_PN_NBG0 && v < CYC_PN_NBG0 + CYC_NBGS) { pnCount[v - CYC_PN_NBG0]++; pnTimings[v - CYC_PN_NBG0] |= 1 << k; }
+			else if(v >= CYC_CG_NBG0 && v < CYC_CG_NBG0 + CYC_NBGS) { cgCount[v - CYC_CG_NBG0]++; cgAt[v - CYC_CG_NBG0][k]++; }
+			else if(v == CYC_VCS_NBG0 || v == CYC_VCS_NBG1) { vcsCount[v - CYC_VCS_NBG0]++; vcsTimings[v - CYC_VCS_NBG0] |= 1 << k; }
+		}
+	const uint8_t* cgRange = (pc.timings == CYC_TIMINGS_HIRES) ? CYC_CG_RANGE_HIRES : CYC_CG_RANGE_NORMAL;
+
+	const auto fault = [&cfg](const std::string& screen, const std::string& read, const std::string& detail, bool drawn) {
+		CycleFault f;
+		f.screen = screen; f.read = read; f.detail = detail; f.drawn = drawn;
+		cfg.cycleFaults.push_back(f);
+	};
+	const auto counts = [](int needed, int reserved) {
+		return "needed " + std::to_string(needed) + " reserved " + std::to_string(reserved);
+	};
+
+	// the reduction step and colours of each displayed NBG, for Table 5.2
+	int stepOf[CYC_NBGS] = {}, coloursOf[CYC_NBGS] = {};
+	bool shown[CYC_NBGS] = {};
+
+	for(const LayerConfig& layer : cfg.layers)
+	{
+		if(layer.type != "nbg") continue;
+		const int n = layer.name.back() - '0';
+		if(n < 0 || n >= CYC_NBGS) continue;
+		shown[n] = true;
+
+		// ZMCTL: only NBG0 and NBG1 reduce (p. 129); QT wins over HF ("1 1: up to 1/4")
+		int step = CYC_STEP_X1;
+		if(n < CYC_NBGS_ZOOM)
+		{
+			const int z = zmctl >> (n * CYC_ZMCTL_NBG1_SHIFT);
+			step = (z & CYC_ZMCTL_ZMQT) ? CYC_STEP_QUARTER : ((z & CYC_ZMCTL_ZMHF) ? CYC_STEP_HALF : CYC_STEP_X1);
+		}
+		const int colours = (layer.colornumber >= 0 && layer.colornumber < CYC_COLOURS) ? layer.colornumber : 0;
+		stepOf[n] = step; coloursOf[n] = colours;
+
+		// the zoom increment against ZMCTL's range (p. 129): x1 allows 1, up to 1/2 allows 2, up to 1/4 allows 4
+		const double range = static_cast<double>(CYC_PN_READS[step]);
+		if(n < CYC_NBGS_ZOOM && layer.coordincx > range)
+		{
+			std::ostringstream os;
+			os << "increment " << layer.coordincx << " past zmctl " << CYC_STEP_NAME[step];
+			fault(layer.name, "reduction", os.str(), true);
+		}
+
+		const int cgNeeded = CYC_CG_READS[colours][step];
+		if(cgNeeded == 0)
+		{
+			fault(layer.name, "reduction", std::string("zmctl ") + CYC_STEP_NAME[step] + " not allowed at "
+				+ CYC_COLOURS_NAME[colours] + " colours", true);
+		}
+		else if(cgCount[n] < cgNeeded)
+			fault(layer.name, "character", counts(cgNeeded, cgCount[n]), false);
+
+		if(!layer.bitmap && pnCount[n] < CYC_PN_READS[step])
+			fault(layer.name, "pattern-name", counts(CYC_PN_READS[step], pnCount[n]), false);
+
+		if(n < CYC_NBGS_ZOOM && layer.vcsc)
+		{
+			if(vcsCount[n] < 1)
+				fault(layer.name, "vertical-cell-scroll", counts(1, vcsCount[n]), false);
+			else if(vcsTimings[n] & ~CYC_VCS_RANGE[n])
+				fault(layer.name, "vertical-cell-scroll", "timing outside figure 3.5", true);
+		}
+
+		// Table 3.4: the character reads against the range of each pattern name read. Only once the counts
+		// are met: a screen already short of reads is left out, and one cause a screen keeps the report readable.
+		if(!layer.bitmap && cgNeeded > 0 && cgCount[n] >= cgNeeded && pnCount[n] >= CYC_PN_READS[step])
+		{
+			const int perPn = CYC_CG_READS[colours][CYC_STEP_X1];
+			const bool limited = step != CYC_STEP_X1 || perPn >= CYC_CG_LIMITED_FROM;
+			for(int k = 0; limited && k < pc.timings; k++)
+			{
+				if(!(pnTimings[n] & (1 << k))) continue;
+				int inRange = 0;
+				for(int t = 0; t < pc.timings; t++)
+					if(cgRange[k] & (1 << t)) inRange += cgAt[n][t];
+				// the x1 count in the range of each pattern name read (Figure 3.4)
+				const int want = perPn;
+				if(inRange < want)
+				{
+					fault(layer.name, "character-timing", "pattern name at t" + std::to_string(k) + ": "
+						+ std::to_string(inRange) + " of " + std::to_string(want) + " in table 3.4's range", true);
+					break;
+				}
+			}
+		}
+	}
+
+	// Table 5.2: NBG0 (NBG1) reduced at 16 colours up to 1/4 or at 256 colours up to 1/2 takes NBG2 (NBG3)
+	for(int n = 0; n < CYC_NBGS_ZOOM; n++)
+	{
+		const int other = n + CYC_NBGS_ZOOM;   // NBG0 takes NBG2, NBG1 takes NBG3
+		const bool takes = shown[n]
+			&& ((coloursOf[n] == CYC_COLOURS_16 && stepOf[n] == CYC_STEP_QUARTER)
+				|| (coloursOf[n] == CYC_COLOURS_256 && stepOf[n] >= CYC_STEP_HALF));
+		if(takes && shown[other])
+			fault("nbg" + std::to_string(other), "cannot-display", "nbg" + std::to_string(n) + " at "
+				+ CYC_COLOURS_NAME[coloursOf[n]] + " colours up to " + CYC_STEP_NAME[stepOf[n]], false);
+	}
+
+	// the screens left out of the frame
+	cfg.layers.erase(std::remove_if(cfg.layers.begin(), cfg.layers.end(), [&cfg](const LayerConfig& l) {
+		for(const CycleFault& f : cfg.cycleFaults)
+			if(!f.drawn && f.screen == l.name) return true;
+		return false;
+	}), cfg.layers.end());
+}
 
 Vdp2::BackScreen Vdp2::_readBackScreen(int colorMode, bool vramBig)
 {

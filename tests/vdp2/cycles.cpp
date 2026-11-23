@@ -1,0 +1,579 @@
+/**
+ *    Name:         cycles.cpp
+ *    Description:  The VDP2's VRAM cycle patterns and ZMCTL (#130): scenes whose answers come from ST-058-R2's tables (3.2, 3.3, 3.4, 5.2, Figure 3.5, ZMCTL p. 129),
+ *                  each checked for the report Vdp2::configFromRegisters() leaves in cfg->cycleFaults, the screens left in
+ *                  cfg->layers and, where it says, a pixel of the rendered frame. The expected values come from
+ *                  the manual's rules, never from a run. Built with -DVDP2_CYCLES_FRAMES_ONLY against the VDP2
+ *                  before #130, it checks only the layers and pixels, and fails: there the screens without
+ *                  their reads are still drawn.
+ *    Version:      0.1.0
+ *    Created:      22-11-2026
+ *    Modified:     22-11-2026
+ *    Author:       Sebastian Toyos
+ */
+#include "system_bus/system_bus.h"
+#include "vdp2/vdp2.h"
+
+#include <cstdint>
+#include <cstdio>
+#include <functional>
+#include <memory>
+#include <string>
+#include <vector>
+
+// VDP2 register base on the Saturn bus
+#define VDP2_REG_BASE 0x05F80000u
+
+// Register offsets from 180000H (ST-058-R2)
+#define REG_TVMD 0x00 // TV Screen Mode Register (p. 16; HRESO's modes: Table 2.1, p. 12)
+#define REG_RAMCTL 0x0E // RAM Control Register (p. 45; VRAMD/VRBMD p. 29; RDBSxx p. 149)
+#define REG_BGON 0x20 // Screen Display Enable Register (p. 48)
+#define REG_CHCTLA 0x28 // Character Control Register, NBG0/NBG1 (p. 60)
+#define REG_CHCTLB 0x2A // Character Control Register, NBG2/NBG3 and RBG0 (p. 60)
+#define REG_PNCN0 0x30 // Pattern Name Control Register, NBG0 (p. 76)
+#define REG_PNCN2 0x34 // Pattern Name Control Register, NBG2 (p. 76)
+#define REG_PLSZ 0x3A // Plane Size Register (p. 80)
+#define REG_MPOFN 0x3C // Map Offset Register (p. 85)
+#define REG_MPABN0 0x40 // Normal Scroll Screen Map Register, NBG0 planes A and B (p. 87)
+#define REG_MPCDN0 0x42 // Normal Scroll Screen Map Register, NBG0 planes C and D (p. 87)
+#define REG_MPABN2 0x48 // Normal Scroll Screen Map Register, NBG2 planes A and B (p. 87)
+#define REG_MPCDN2 0x4A // Normal Scroll Screen Map Register, NBG2 planes C and D (p. 87)
+#define REG_ZMXIN0 0x78 // Coordinate Increment Register, NBG0 horizontal, integer part (p. 127)
+#define REG_ZMYIN0 0x7C // Coordinate Increment Register, NBG0 vertical, integer part (p. 127)
+#define REG_PRINA 0xF8 // Priority Number Register, NBG0/NBG1 (p. 209)
+#define REG_PRINB 0xFA // Priority Number Register, NBG2/NBG3 (p. 209)
+#define REG_ZMCTL 0x98 // Reduction Enable Register (p. 129)
+#define REG_SCRCTL 0x9A // Line and Vertical Cell Scroll Control Register (p. 137)
+#define REG_VCSTAU 0x9C // Vertical Cell Scroll Table Address Register, upper (p. 141)
+#define REG_VCSTAL 0x9E // Vertical Cell Scroll Table Address Register, lower (p. 141)
+
+// VRAM Cycle Pattern Registers (p. 39)
+#define CYCA0L 0x10 // VRAM cycle pattern A0, T0-T3 (ST-058-R2 p. 39)
+#define CYCA0U 0x12 // VRAM cycle pattern A0, T4-T7 (ST-058-R2 p. 39)
+#define CYCA1L 0x14 // VRAM cycle pattern A1, T0-T3 (ST-058-R2 p. 39)
+#define CYCA1U 0x16 // VRAM cycle pattern A1, T4-T7 (ST-058-R2 p. 39)
+#define CYCB0L 0x18 // VRAM cycle pattern B0, T0-T3 (ST-058-R2 p. 39)
+#define CYCB0U 0x1A // VRAM cycle pattern B0, T4-T7 (ST-058-R2 p. 39)
+#define CYCB1L 0x1C // VRAM cycle pattern B1, T0-T3 (ST-058-R2 p. 39)
+#define CYCB1U 0x1E // VRAM cycle pattern B1, T4-T7 (ST-058-R2 p. 39)
+
+// One 4-bit access command a timing, T0 in the register's top bits (p. 39)
+#define CYC_FIELD_BITS 4
+
+// Access commands (Table 3.5, p. 40)
+#define CMD_N0PN 0x0 // NBG0 pattern name read
+#define CMD_N1PN 0x1 // NBG1 pattern name read
+#define CMD_N2PN 0x2 // NBG2 pattern name read
+#define CMD_N3PN 0x3 // NBG3 pattern name read
+#define CMD_N0CG 0x4 // NBG0 character read
+#define CMD_N1CG 0x5 // NBG1 character read
+#define CMD_N2CG 0x6 // NBG2 character read
+#define CMD_N3CG 0x7 // NBG3 character read
+#define CMD_N0VCS 0xC // NBG0 vertical cell scroll read
+#define CMD_NONE 0xF // No access
+
+// VRAM addresses
+#define VRAM_CHAR_ADDR 0x40 // 8x8 character at 0x40 (character number 2)
+#define VRAM_PNT_ADDR 0x4000 // Pattern name table at 0x4000
+#define VRAM_VCS_ADDR 0x10000 // Vertical cell scroll table address: zeros, so no scroll
+#define VCSTA_HIGH 0 // VCSTAU for VRAM_VCS_ADDR
+#define VCSTA_LOW ((VRAM_VCS_ADDR >> 1) & 0xFFFF) // VCSTAL: the register holds the table's address / 2
+
+// The scene's data
+#define CRAM_COLOURS 256 // CRAM entries written, one per 256-colour dot value
+#define CRAM_BLUE 0x7C00 // RGB555 blue ORed with the index: every colour differs from the black back screen
+#define CHAR_BYTES 64 // an 8x8 cell at 256 colours: one byte a dot
+#define CHAR_DOT 0x11 // the value of every dot of the character: CRAM entry 0x11
+#define PN_ENTRIES 4096 // two-word pattern names of one 64x64 page
+#define PN_ENTRY_BYTES 4 // a two-word pattern name
+#define PN_CHAR_NO 2 // the character number, in the name's last byte: 0x40 / 0x20
+#define PNCN_TWO_WORDS 0x0000 // PNCNx bit 15 = 0: two-word pattern names
+#define PLSZ_1X1 0 // one-page planes
+#define MPOFN_0 0 // map offset 0
+#define MAP_AT_PN_TABLE 0x0101 // map value 1 for both planes: the table at 0x4000 for 8x8 cells
+#define ZOOM_1 1 // increment 1: no reduction
+#define ZOOM_2 2 // increment 2: a 1/2 reduction
+#define CYC_ALL_NONE 0xFFFF // all four timings of a register: no access
+#define ZMCTL_OFF 0 // no reduction on either screen
+#define CHCTLB_16_8X8 0 // NBG2 16 colours, 8x8 cells
+
+// Base register values
+#define TVMD_ON_320 0x8000 // Display on, 320x224
+#define TVMD_ON_640 0x8002 // Display on, 640x224
+#define RAMCTL_SPLIT_AB 0x0300 // VRAM-A and VRAM-B split
+#define RAMCTL_NO_SPLIT_A 0x0200 // VRAM-A not split
+#define RAMCTL_SPLIT_RBG 0x03C0 // Split, RDBSB1 = 3 (VRAM-B1 is RBG0)
+#define CHCTLA_256_8x8 0x0010 // NBG0 256 colours, 8x8 cells
+#define CHCTLA_16_8x8 0x0000 // NBG0 16 colours, 8x8 cells
+#define CHCTLA_BITMAP_256 0x0012 // NBG0 bitmap, 256 colours
+#define CHCTLA_2048 0x0020 // NBG0 2048 colours
+#define BGON_NBG0 0x0101 // NBG0 on, dot 0 not transparent
+#define BGON_NBG0_NBG2 0x0105 // NBG0 and NBG2 on
+#define BGON_NBG0_RBG0 0x0111 // NBG0 and RBG0 on
+#define ZMCTL_N0ZMHF 0x0001 // NBG0 zoom 1/2 horizontal
+#define ZMCTL_N0ZMQT 0x0002 // NBG0 zoom 1/4
+#define SCRCTL_N0VCSC 0x0001 // NBG0 vertical cell scroll enable
+#define PRINA_7 7 // NBG0 priority 7
+#define PRINB_6 6 // NBG2 priority 6
+
+// Expected pixel colours: CRAM[0x11] = 0x7C11, each RGB555 channel times 8 (the emulator's expansion)
+#define EXPECTED_R 136 // red 0x11
+#define EXPECTED_G 0 // green 0
+#define EXPECTED_B 248 // blue 0x1F
+#define BACK_R 0 // the back screen: BKTAU/BKTAL at 0 point at VRAM 0, which is zero: black
+#define BACK_G 0
+#define BACK_B 0
+
+namespace
+{
+	constexpr uint16_t cyc(int t0, int t1, int t2, int t3)
+	{
+		return static_cast<uint16_t>((t0 << (3 * CYC_FIELD_BITS)) | (t1 << (2 * CYC_FIELD_BITS)) | (t2 << CYC_FIELD_BITS) | t3);
+	}
+
+	struct Case
+	{
+		std::string name;
+		std::function<void(saturn::SystemBus&)> setup;
+		std::vector<std::string> expectedReport;
+		std::vector<std::string> expectedLayers;
+		bool checkPixel = false;
+		int pixelR = 0, pixelG = 0, pixelB = 0;
+	};
+
+	void setupBase(saturn::SystemBus& bus)
+	{
+		// CRAM: 256 entries, entry i at bytes 2i (high) and 2i+1 (low) = 0x7C00 | i
+		for(int i = 0; i < CRAM_COLOURS; i++)
+		{
+			uint16_t val = static_cast<uint16_t>(CRAM_BLUE | i);
+			bus.cram[2 * i] = static_cast<uint8_t>(val >> 8);
+			bus.cram[2 * i + 1] = static_cast<uint8_t>(val & 0xFF);
+		}
+
+		// VRAM: 8x8 character at 0x40, 64 bytes all 0x11
+		for(int i = 0; i < CHAR_BYTES; i++)
+			bus.vdp2Vram[VRAM_CHAR_ADDR + i] = CHAR_DOT;
+
+		// Pattern name table at 0x4000: 4096 two-word entries, each {0x00, 0x00, 0x00, 0x02}
+		for(int i = 0; i < PN_ENTRIES; i++)
+		{
+			int addr = VRAM_PNT_ADDR + i * PN_ENTRY_BYTES;
+			bus.vdp2Vram[addr + PN_ENTRY_BYTES - 1] = PN_CHAR_NO;   // the other three bytes stay 0: palette 0, no flip
+		}
+
+		// Registers
+		bus.writeWord(VDP2_REG_BASE + REG_TVMD, TVMD_ON_320);
+		bus.writeWord(VDP2_REG_BASE + REG_RAMCTL, RAMCTL_SPLIT_AB);
+		bus.writeWord(VDP2_REG_BASE + REG_CHCTLA, CHCTLA_256_8x8);
+		bus.writeWord(VDP2_REG_BASE + REG_PNCN0, PNCN_TWO_WORDS);
+		bus.writeWord(VDP2_REG_BASE + REG_PLSZ, PLSZ_1X1);
+		bus.writeWord(VDP2_REG_BASE + REG_MPOFN, MPOFN_0);
+		bus.writeWord(VDP2_REG_BASE + REG_MPABN0, MAP_AT_PN_TABLE);
+		bus.writeWord(VDP2_REG_BASE + REG_MPCDN0, MAP_AT_PN_TABLE);
+		bus.writeWord(VDP2_REG_BASE + REG_ZMXIN0, ZOOM_1);
+		bus.writeWord(VDP2_REG_BASE + REG_ZMYIN0, ZOOM_1);
+		bus.writeWord(VDP2_REG_BASE + REG_PRINA, PRINA_7);
+		bus.writeWord(VDP2_REG_BASE + REG_BGON, BGON_NBG0);
+
+		// Default cycle patterns: no access
+		bus.writeWord(VDP2_REG_BASE + CYCA0L, CYC_ALL_NONE);
+		bus.writeWord(VDP2_REG_BASE + CYCA0U, CYC_ALL_NONE);
+		bus.writeWord(VDP2_REG_BASE + CYCA1L, CYC_ALL_NONE);
+		bus.writeWord(VDP2_REG_BASE + CYCA1U, CYC_ALL_NONE);
+		bus.writeWord(VDP2_REG_BASE + CYCB0L, CYC_ALL_NONE);
+		bus.writeWord(VDP2_REG_BASE + CYCB0U, CYC_ALL_NONE);
+		bus.writeWord(VDP2_REG_BASE + CYCB1L, CYC_ALL_NONE);
+		bus.writeWord(VDP2_REG_BASE + CYCB1U, CYC_ALL_NONE);
+	}
+
+#ifndef VDP2_CYCLES_FRAMES_ONLY
+	std::string formatFault(const saturn::Vdp2::CycleFault& f)
+	{
+		return f.screen + " " + f.read + " " + (f.drawn ? "drawn" : "left-out") + " " + f.detail;
+	}
+#endif
+
+	std::vector<std::string> getLayerNames(const saturn::Vdp2::Vdp2Config& cfg)
+	{
+		std::vector<std::string> names;
+		for(const auto& l : cfg.layers)
+			names.push_back(l.name);
+		return names;
+	}
+
+	std::string joinNames(const std::vector<std::string>& names)
+	{
+		std::string out;
+		for(size_t i = 0; i < names.size(); i++)
+			out += (i ? ", " : "") + names[i];
+		return out.empty() ? "(none)" : out;
+	}
+} // anonymous namespace
+
+int main()
+{
+	std::vector<Case> cases;
+
+	// 1. fed: Tables 3.2 and 3.3 (pp. 33-34): 256 colours at x1 need 1 pattern name and 2 character reads; given
+	cases.push_back({
+		"fed",
+		[](saturn::SystemBus& bus) {
+			bus.writeWord(VDP2_REG_BASE + CYCA0L, cyc(CMD_N0PN, CMD_N0CG, CMD_N0CG, CMD_NONE));
+		},
+		{},
+		{"nbg0"},
+		true, EXPECTED_R, EXPECTED_G, EXPECTED_B
+	});
+
+	// 2. no-pattern-name: Table 3.2 (p. 33): a cell screen at x1 needs one pattern name read; none is reserved
+	cases.push_back({
+		"no-pattern-name",
+		[](saturn::SystemBus& bus) {
+			bus.writeWord(VDP2_REG_BASE + CYCA0L, cyc(CMD_NONE, CMD_N0CG, CMD_N0CG, CMD_NONE));
+		},
+		{"nbg0 pattern-name left-out needed 1 reserved 0"},
+		{},
+		true, BACK_R, BACK_G, BACK_B
+	});
+
+	// 3. short-character: Table 3.3 (p. 34): 256 colours at x1 need two character reads; one is reserved
+	cases.push_back({
+		"short-character",
+		[](saturn::SystemBus& bus) {
+			bus.writeWord(VDP2_REG_BASE + CYCA0L, cyc(CMD_N0PN, CMD_N0CG, CMD_NONE, CMD_NONE));
+		},
+		{"nbg0 character left-out needed 2 reserved 1"},
+		{},
+		true, BACK_R, BACK_G, BACK_B
+	});
+
+	// 4. vertical-cell-scroll-fed: p. 35: one vertical cell scroll table read a cycle, NBG0's in T0 or T1 (Figure 3.5); given
+	cases.push_back({
+		"vertical-cell-scroll-fed",
+		[](saturn::SystemBus& bus) {
+			bus.writeWord(VDP2_REG_BASE + REG_SCRCTL, SCRCTL_N0VCSC);
+			bus.writeWord(VDP2_REG_BASE + REG_VCSTAU, VCSTA_HIGH);
+			bus.writeWord(VDP2_REG_BASE + REG_VCSTAL, VCSTA_LOW);
+			bus.writeWord(VDP2_REG_BASE + CYCA0L, cyc(CMD_N0VCS, CMD_N0PN, CMD_N0CG, CMD_N0CG));
+		},
+		{},
+		{"nbg0"},
+		true, EXPECTED_R, EXPECTED_G, EXPECTED_B
+	});
+
+	// 5. no-vertical-cell-scroll: p. 35: vertical cell scroll on needs its table read; none is reserved
+	cases.push_back({
+		"no-vertical-cell-scroll",
+		[](saturn::SystemBus& bus) {
+			bus.writeWord(VDP2_REG_BASE + REG_SCRCTL, SCRCTL_N0VCSC);
+			bus.writeWord(VDP2_REG_BASE + REG_VCSTAU, VCSTA_HIGH);
+			bus.writeWord(VDP2_REG_BASE + REG_VCSTAL, VCSTA_LOW);
+			bus.writeWord(VDP2_REG_BASE + CYCA0L, cyc(CMD_NONE, CMD_N0PN, CMD_N0CG, CMD_N0CG));
+		},
+		{"nbg0 vertical-cell-scroll left-out needed 1 reserved 0"},
+		{},
+		true, BACK_R, BACK_G, BACK_B
+	});
+
+	// 6. half-not-doubled: ZMCTL up to 1/2 (p. 129) doubles Tables 3.2 and 3.3's reads: 2 and 4; the x1 counts are reserved
+	cases.push_back({
+		"half-not-doubled",
+		[](saturn::SystemBus& bus) {
+			bus.writeWord(VDP2_REG_BASE + REG_ZMCTL, ZMCTL_N0ZMHF);
+			bus.writeWord(VDP2_REG_BASE + CYCA0L, cyc(CMD_N0PN, CMD_N0CG, CMD_N0CG, CMD_NONE));
+		},
+		{"nbg0 character left-out needed 4 reserved 2",
+		 "nbg0 pattern-name left-out needed 2 reserved 1"},
+		{},
+		false, 0, 0, 0
+	});
+
+	// 7. half-doubled: ZMCTL up to 1/2: 2 pattern name and 4 character reads, over VRAM-A0 and A1
+	cases.push_back({
+		"half-doubled",
+		[](saturn::SystemBus& bus) {
+			bus.writeWord(VDP2_REG_BASE + REG_ZMCTL, ZMCTL_N0ZMHF);
+			bus.writeWord(VDP2_REG_BASE + CYCA0L, cyc(CMD_N0PN, CMD_N0CG, CMD_N0CG, CMD_NONE));
+			bus.writeWord(VDP2_REG_BASE + CYCA1L, cyc(CMD_N0PN, CMD_N0CG, CMD_N0CG, CMD_NONE));
+		},
+		{},
+		{"nbg0"},
+		true, EXPECTED_R, EXPECTED_G, EXPECTED_B
+	});
+
+	// 8. quarter-not-quadrupled: ZMCTL up to 1/4 at 16 colours (p. 129) quadruples the reads: 4 and 4; half are reserved
+	cases.push_back({
+		"quarter-not-quadrupled",
+		[](saturn::SystemBus& bus) {
+			bus.writeWord(VDP2_REG_BASE + REG_CHCTLA, CHCTLA_16_8x8);
+			bus.writeWord(VDP2_REG_BASE + REG_ZMCTL, ZMCTL_N0ZMQT);
+			bus.writeWord(VDP2_REG_BASE + CYCA0L, cyc(CMD_N0PN, CMD_N0CG, CMD_NONE, CMD_NONE));
+			bus.writeWord(VDP2_REG_BASE + CYCA1L, cyc(CMD_N0PN, CMD_N0CG, CMD_NONE, CMD_NONE));
+		},
+		{"nbg0 character left-out needed 4 reserved 2",
+		 "nbg0 pattern-name left-out needed 4 reserved 2"},
+		{},
+		false, 0, 0, 0
+	});
+
+	// 9. quarter-quadrupled: ZMCTL up to 1/4 at 16 colours: 4 pattern name and 4 character reads
+	cases.push_back({
+		"quarter-quadrupled",
+		[](saturn::SystemBus& bus) {
+			bus.writeWord(VDP2_REG_BASE + REG_CHCTLA, CHCTLA_16_8x8);
+			bus.writeWord(VDP2_REG_BASE + REG_ZMCTL, ZMCTL_N0ZMQT);
+			bus.writeWord(VDP2_REG_BASE + CYCA0L, cyc(CMD_N0PN, CMD_N0CG, CMD_NONE, CMD_NONE));
+			bus.writeWord(VDP2_REG_BASE + CYCA0U, cyc(CMD_N0PN, CMD_N0CG, CMD_NONE, CMD_NONE));
+			bus.writeWord(VDP2_REG_BASE + CYCA1L, cyc(CMD_N0PN, CMD_N0CG, CMD_NONE, CMD_NONE));
+			bus.writeWord(VDP2_REG_BASE + CYCA1U, cyc(CMD_N0PN, CMD_N0CG, CMD_NONE, CMD_NONE));
+		},
+		{},
+		{"nbg0"},
+		false, 0, 0, 0
+	});
+
+	// 10. nbg2-cannot-display: Table 5.2 (p. 130): NBG0 at 256 colours up to 1/2 takes NBG2 off the screen
+	cases.push_back({
+		"nbg2-cannot-display",
+		[](saturn::SystemBus& bus) {
+			bus.writeWord(VDP2_REG_BASE + REG_ZMCTL, ZMCTL_N0ZMHF);
+			bus.writeWord(VDP2_REG_BASE + REG_BGON, BGON_NBG0_NBG2);
+			bus.writeWord(VDP2_REG_BASE + REG_CHCTLB, CHCTLB_16_8X8);
+			bus.writeWord(VDP2_REG_BASE + REG_PNCN2, PNCN_TWO_WORDS);
+			bus.writeWord(VDP2_REG_BASE + REG_MPABN2, MAP_AT_PN_TABLE);
+			bus.writeWord(VDP2_REG_BASE + REG_MPCDN2, MAP_AT_PN_TABLE);
+			bus.writeWord(VDP2_REG_BASE + REG_PRINB, PRINB_6);
+			bus.writeWord(VDP2_REG_BASE + CYCA0L, cyc(CMD_N0PN, CMD_N0CG, CMD_N0CG, CMD_NONE));
+			bus.writeWord(VDP2_REG_BASE + CYCA1L, cyc(CMD_N0PN, CMD_N0CG, CMD_N0CG, CMD_NONE));
+			bus.writeWord(VDP2_REG_BASE + CYCB0L, cyc(CMD_N2PN, CMD_N2CG, CMD_NONE, CMD_NONE));
+		},
+		{"nbg2 cannot-display left-out nbg0 at 256 colours up to 1/2"},
+		{"nbg0"},
+		false, 0, 0, 0
+	});
+
+	// 11. nbg2-control: Table 5.2's control: NBG0 at x1, both screens fed and shown
+	cases.push_back({
+		"nbg2-control",
+		[](saturn::SystemBus& bus) {
+			bus.writeWord(VDP2_REG_BASE + REG_ZMCTL, ZMCTL_OFF);
+			bus.writeWord(VDP2_REG_BASE + REG_BGON, BGON_NBG0_NBG2);
+			bus.writeWord(VDP2_REG_BASE + REG_CHCTLB, CHCTLB_16_8X8);
+			bus.writeWord(VDP2_REG_BASE + REG_PNCN2, PNCN_TWO_WORDS);
+			bus.writeWord(VDP2_REG_BASE + REG_MPABN2, MAP_AT_PN_TABLE);
+			bus.writeWord(VDP2_REG_BASE + REG_MPCDN2, MAP_AT_PN_TABLE);
+			bus.writeWord(VDP2_REG_BASE + REG_PRINB, PRINB_6);
+			bus.writeWord(VDP2_REG_BASE + CYCA0L, cyc(CMD_N0PN, CMD_N0CG, CMD_N0CG, CMD_NONE));
+			bus.writeWord(VDP2_REG_BASE + CYCB0L, cyc(CMD_N2PN, CMD_N2CG, CMD_NONE, CMD_NONE));
+		},
+		{},
+		{"nbg0", "nbg2"},
+		false, 0, 0, 0
+	});
+
+	// 12. a1-ignored-unsplit: p. 40: with VRAM-A not split the A1 register is ignored, so its character read does not count
+	cases.push_back({
+		"a1-ignored-unsplit",
+		[](saturn::SystemBus& bus) {
+			bus.writeWord(VDP2_REG_BASE + REG_RAMCTL, RAMCTL_NO_SPLIT_A);
+			bus.writeWord(VDP2_REG_BASE + CYCA0L, cyc(CMD_N0PN, CMD_N0CG, CMD_NONE, CMD_NONE));
+			bus.writeWord(VDP2_REG_BASE + CYCA1L, cyc(CMD_NONE, CMD_N0CG, CMD_NONE, CMD_NONE));
+		},
+		{"nbg0 character left-out needed 2 reserved 1"},
+		{},
+		false, 0, 0, 0
+	});
+
+	// 13. a1-counted-split: p. 40's control: with VRAM-A split the A1 read counts
+	cases.push_back({
+		"a1-counted-split",
+		[](saturn::SystemBus& bus) {
+			bus.writeWord(VDP2_REG_BASE + REG_RAMCTL, RAMCTL_SPLIT_AB);
+			bus.writeWord(VDP2_REG_BASE + CYCA0L, cyc(CMD_N0PN, CMD_N0CG, CMD_NONE, CMD_NONE));
+			bus.writeWord(VDP2_REG_BASE + CYCA1L, cyc(CMD_NONE, CMD_N0CG, CMD_NONE, CMD_NONE));
+		},
+		{},
+		{"nbg0"},
+		false, 0, 0, 0
+	});
+
+	// 14. hires-ignores-t4-t7: p. 31: a hi-res cycle is four accesses, T0-T3, so reads in T4-T7 do not happen
+	cases.push_back({
+		"hires-ignores-t4-t7",
+		[](saturn::SystemBus& bus) {
+			bus.writeWord(VDP2_REG_BASE + REG_TVMD, TVMD_ON_640);
+			bus.writeWord(VDP2_REG_BASE + CYCA0L, cyc(CMD_N0PN, CMD_NONE, CMD_NONE, CMD_NONE));
+			bus.writeWord(VDP2_REG_BASE + CYCA0U, cyc(CMD_N0CG, CMD_N0CG, CMD_NONE, CMD_NONE));
+		},
+		{"nbg0 character left-out needed 2 reserved 0"},
+		{},
+		false, 0, 0, 0
+	});
+
+	// 15. normal-counts-t4-t7: p. 31's control: a normal cycle is eight accesses
+	cases.push_back({
+		"normal-counts-t4-t7",
+		[](saturn::SystemBus& bus) {
+			bus.writeWord(VDP2_REG_BASE + REG_TVMD, TVMD_ON_320);
+			bus.writeWord(VDP2_REG_BASE + CYCA0L, cyc(CMD_N0PN, CMD_NONE, CMD_NONE, CMD_NONE));
+			bus.writeWord(VDP2_REG_BASE + CYCA0U, cyc(CMD_N0CG, CMD_N0CG, CMD_NONE, CMD_NONE));
+		},
+		{},
+		{"nbg0"},
+		false, 0, 0, 0
+	});
+
+	// 16. rbg0-takes-b1: pp. 31, 149: a bank RAMCTL gives to RBG0 ignores its cycle pattern while RBG0 is displayed
+	cases.push_back({
+		"rbg0-takes-b1",
+		[](saturn::SystemBus& bus) {
+			bus.writeWord(VDP2_REG_BASE + REG_BGON, BGON_NBG0_RBG0);
+			bus.writeWord(VDP2_REG_BASE + REG_RAMCTL, RAMCTL_SPLIT_RBG);
+			bus.writeWord(VDP2_REG_BASE + CYCA0L, cyc(CMD_N0PN, CMD_N0CG, CMD_NONE, CMD_NONE));
+			bus.writeWord(VDP2_REG_BASE + CYCB1L, cyc(CMD_NONE, CMD_N0CG, CMD_NONE, CMD_NONE));
+		},
+		{"nbg0 character left-out needed 2 reserved 1"},
+		{"rbg0"},
+		false, 0, 0, 0
+	});
+
+	// 17. b1-counted-without-rbg0: pp. 31, 149's control: without RBG0 the B1 read counts
+	cases.push_back({
+		"b1-counted-without-rbg0",
+		[](saturn::SystemBus& bus) {
+			bus.writeWord(VDP2_REG_BASE + REG_BGON, BGON_NBG0);
+			bus.writeWord(VDP2_REG_BASE + REG_RAMCTL, RAMCTL_SPLIT_AB);
+			bus.writeWord(VDP2_REG_BASE + CYCA0L, cyc(CMD_N0PN, CMD_N0CG, CMD_NONE, CMD_NONE));
+			bus.writeWord(VDP2_REG_BASE + CYCB1L, cyc(CMD_NONE, CMD_N0CG, CMD_NONE, CMD_NONE));
+		},
+		{},
+		{"nbg0"},
+		false, 0, 0, 0
+	});
+
+	// 18. bitmap-fed: Table 3.3 (p. 34): a 256-colour bitmap needs 2 bitmap reads and no pattern name read
+	cases.push_back({
+		"bitmap-fed",
+		[](saturn::SystemBus& bus) {
+			bus.writeWord(VDP2_REG_BASE + REG_CHCTLA, CHCTLA_BITMAP_256);
+			bus.writeWord(VDP2_REG_BASE + CYCA0L, cyc(CMD_N0CG, CMD_N0CG, CMD_NONE, CMD_NONE));
+		},
+		{},
+		{"nbg0"},
+		false, 0, 0, 0
+	});
+
+	// 19. bitmap-short: Table 3.3: one bitmap read of the two needed
+	cases.push_back({
+		"bitmap-short",
+		[](saturn::SystemBus& bus) {
+			bus.writeWord(VDP2_REG_BASE + REG_CHCTLA, CHCTLA_BITMAP_256);
+			bus.writeWord(VDP2_REG_BASE + CYCA0L, cyc(CMD_NONE, CMD_N0CG, CMD_NONE, CMD_NONE));
+		},
+		{"nbg0 character left-out needed 2 reserved 1"},
+		{},
+		false, 0, 0, 0
+	});
+
+	// 20. character-timing: Table 3.4 (p. 34): after a pattern name read in T7 only T3 may hold character reads; reported, drawn
+	cases.push_back({
+		"character-timing",
+		[](saturn::SystemBus& bus) {
+			bus.writeWord(VDP2_REG_BASE + CYCA0L, cyc(CMD_N0CG, CMD_N0CG, CMD_NONE, CMD_NONE));
+			bus.writeWord(VDP2_REG_BASE + CYCA0U, cyc(CMD_NONE, CMD_NONE, CMD_NONE, CMD_N0PN));
+		},
+		{"nbg0 character-timing drawn pattern name at t7: 0 of 2 in table 3.4's range"},
+		{"nbg0"},
+		false, 0, 0, 0
+	});
+
+	// 21. zoom-past-zmctl: p. 129: the increment must not exceed ZMCTL's range (x1 here); reported, drawn
+	cases.push_back({
+		"zoom-past-zmctl",
+		[](saturn::SystemBus& bus) {
+			bus.writeWord(VDP2_REG_BASE + REG_ZMXIN0, ZOOM_2);
+			bus.writeWord(VDP2_REG_BASE + CYCA0L, cyc(CMD_N0PN, CMD_N0CG, CMD_N0CG, CMD_NONE));
+		},
+		{"nbg0 reduction drawn increment 2 past zmctl x1"},
+		{"nbg0"},
+		false, 0, 0, 0
+	});
+
+	// 22. reduction-not-allowed: p. 129: up to 1/2 only at 16 or 256 colours, not 2048; reported, drawn
+	cases.push_back({
+		"reduction-not-allowed",
+		[](saturn::SystemBus& bus) {
+			bus.writeWord(VDP2_REG_BASE + REG_CHCTLA, CHCTLA_2048);
+			bus.writeWord(VDP2_REG_BASE + REG_ZMCTL, ZMCTL_N0ZMHF);
+			bus.writeWord(VDP2_REG_BASE + CYCA0L, cyc(CMD_N0PN, CMD_N0CG, CMD_N0CG, CMD_NONE));
+			bus.writeWord(VDP2_REG_BASE + CYCA1L, cyc(CMD_N0PN, CMD_N0CG, CMD_N0CG, CMD_NONE));
+		},
+		{"nbg0 reduction drawn zmctl 1/2 not allowed at 2048 colours"},
+		{"nbg0"},
+		false, 0, 0, 0
+	});
+
+	int totalCases = static_cast<int>(cases.size());
+	int failCases = 0;
+
+	for(const auto& c : cases)
+	{
+		auto bus = std::make_unique<saturn::SystemBus>();
+		auto vdp2 = std::make_unique<saturn::Vdp2>(bus.get());
+
+		setupBase(*bus);
+		c.setup(*bus);
+
+		std::vector<std::string> diffs;
+		// configFromRegisters() returns a config the caller owns (new)
+		std::unique_ptr<saturn::Vdp2::Vdp2Config> cfg(vdp2->configFromRegisters());
+		if(!cfg)
+		{
+			std::printf("%s: FAIL\n\tno config (display off)\n", c.name.c_str());
+			failCases++;
+			continue;
+		}
+
+#ifndef VDP2_CYCLES_FRAMES_ONLY
+		// the report, line for line and in order
+		std::vector<std::string> gotReport;
+		for(const auto& f : cfg->cycleFaults)
+			gotReport.push_back(formatFault(f));
+		if(gotReport != c.expectedReport)
+		{
+			diffs.push_back("expected report:");
+			for(const auto& line : c.expectedReport) diffs.push_back("\t" + line);
+			diffs.push_back("got report:");
+			for(const auto& line : gotReport) diffs.push_back("\t" + line);
+		}
+#endif
+
+		// the screens left in the frame
+		const std::vector<std::string> gotLayers = getLayerNames(*cfg);
+		if(gotLayers != c.expectedLayers)
+			diffs.push_back("expected layers: " + joinNames(c.expectedLayers) + "; got: " + joinNames(gotLayers));
+
+		// the pixel at (0, 0)
+		if(c.checkPixel)
+		{
+			vdp2->render(cfg.get());
+			const int r = vdp2->fb[0], g = vdp2->fb[1], b = vdp2->fb[2];
+			if(r != c.pixelR || g != c.pixelG || b != c.pixelB)
+				diffs.push_back("expected pixel (" + std::to_string(c.pixelR) + "," + std::to_string(c.pixelG) + ","
+					+ std::to_string(c.pixelB) + "), got (" + std::to_string(r) + "," + std::to_string(g) + "," + std::to_string(b) + ")");
+		}
+
+		if(diffs.empty())
+			std::printf("%s: ok\n", c.name.c_str());
+		else
+		{
+			std::printf("%s: FAIL\n", c.name.c_str());
+			for(const auto& d : diffs) std::printf("\t%s\n", d.c_str());
+			failCases++;
+		}
+	}
+
+	std::printf("VDP2 cycle patterns: %d cases, %d fail\n", totalCases, failCases);
+	return (failCases == 0) ? 0 : 1;
+}

@@ -38,7 +38,7 @@ target_include_directories(saturn_core PUBLIC src)
 
 # Runs the emulator without a window, frame by frame (port of htmlsaturn's headless.mjs): the native
 # side of the frame-by-frame comparison against the JS.
-add_executable(saturn_headless src/headless/headless.cpp src/headless/frame_io.cpp src/headless/audio_out.cpp src/headless/smem_io.cpp src/headless/sci_out.cpp)
+add_executable(saturn_headless src/headless/headless.cpp src/headless/frame_io.cpp src/headless/audio_out.cpp src/headless/smem_io.cpp src/headless/sci_out.cpp src/headless/vdp2_reads.cpp)
 target_link_libraries(saturn_headless PRIVATE saturn_core)
 
 enable_testing()
@@ -94,6 +94,11 @@ endif()
 
 # VDP2 8x8 and 16x16 cells, flipped and not, on NBG0 and RBG0, against htmlsaturn's frame (#64). The case
 # file is generated (not in the repo): node tests/vdp2/export-cells.mjs <htmlsaturn> build/vdp2-cells.txt
+# The VDP2's cycle patterns and ZMCTL (#130): scenes whose answers come from ST-058-R2's tables, no case file.
+# Built with -DVDP2_CYCLES_FRAMES_ONLY against the core before #130 it checks only the frames, and fails: the control.
+add_executable(test_vdp2_cycles tests/vdp2/cycles.cpp)
+target_link_libraries(test_vdp2_cycles PRIVATE saturn_core)
+add_test(NAME vdp2_cycles COMMAND test_vdp2_cycles)
 add_executable(test_vdp2_cells tests/vdp2/cells.cpp)
 target_link_libraries(test_vdp2_cells PRIVATE saturn_core)
 if(EXISTS ${CMAKE_CURRENT_BINARY_DIR}/vdp2-cells.txt)

@@ -3,9 +3,9 @@
  *    Description:  Renders VDP2 cell scenes with htmlsaturn and writes them and the frames into a case file
  *                  for tests/vdp2/cells.cpp: 8x8 and 16x16 cells, flipped and not, on NBG0 and RBG0.
  *                  Usage: node export-cells.mjs <htmlsaturn dir> <output file>
- *    Version:      0.1.0
+ *    Version:      0.1.1
  *    Created:      20-11-2026
- *    Modified:     20-11-2026
+ *    Modified:     22-11-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -29,6 +29,7 @@ eval(readFileSync(join(dir, "vdp1.js"), "utf8") + "\nglobalThis.VDP1=VDP1;");
 // VDP2 register offsets (base 0x05F80000 = the chip's 180000H).
 const REG = {
 	TVMD: 0x00, RAMCTL: 0x0E, BGON: 0x20,
+	CYCA0L: 0x10, CYCA0U: 0x12, CYCB0L: 0x18, CYCB0U: 0x1A,
 	CHCTLA: 0x28, CHCTLB: 0x2A,
 	PNCN0: 0x30, PNCR: 0x38,
 	PLSZ: 0x3A, MPOFN: 0x3C, MPOFR: 0x3E,
@@ -52,6 +53,14 @@ const MAP_OFFSET_0 = 0x0000; // MPOFN / MPOFR
 const ZOOM_1 = 0x0001; // ZMXIN0 / ZMYIN0: integer part 1, the fraction register left at 0
 const PRIORITY_7 = 0x0007; // PRINA bits 2-0 for NBG0, PRIR bits 2-0 for RBG0
 const BGON_N0 = 0x0101; // N0ON bit 0 + N0TPON bit 8: dot 0 is drawn, not transparent
+// NBG0's VRAM reads (#130): VRAM is not split (RAMCTL 0), so the A0 register is VRAM-A's and the B0 register
+// VRAM-B's (ST-058-R2 p. 33). The pattern names (0x4000) and the character (0x40) are in VRAM-A: T0 reads the
+// pattern name (command 0), T1 and T2 the character (command 4), two for 256 colours at x1 (Tables 3.2, 3.3;
+// T1 and T2 are in Table 3.4's range after a T0 read), the rest no access (command 0xF, Table 3.5 p. 40).
+// Before #130 the scene left them at 0, every timing a pattern name read: htmlsaturn draws it anyway, the
+// native leaves out a screen with no character reads.
+const CYC_NBG0_PN_CG_CG = 0x044F; // CYCA0L: T0 N0PN, T1 N0CG, T2 N0CG, T3 none
+const CYC_NONE = 0xFFFF; // every timing no access
 const BGON_R0 = 0x1010; // R0ON bit 4 + R0TPON bit 12
 const RPMD_PARAM_A = 0x0000; // RPMD: parameter A
 const KTCTL_NO_COEF = 0x0000; // KTCTL: no coefficient table
@@ -145,6 +154,10 @@ for(const layer of ["NBG0", "RBG0"])
 				w(REG.ZMYIN0, ZOOM_1);
 				w(REG.PRINA, PRIORITY_7);
 				w(REG.BGON, BGON_N0);
+				w(REG.CYCA0L, CYC_NBG0_PN_CG_CG);
+				w(REG.CYCA0U, CYC_NONE);
+				w(REG.CYCB0L, CYC_NONE);
+				w(REG.CYCB0U, CYC_NONE);
 			}
 			else
 			{

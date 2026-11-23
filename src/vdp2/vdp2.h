@@ -1,7 +1,7 @@
 /**
  *    Name:         vdp2.h
  *    Description:  Sega Saturn VDP2 background/layer processor and final video composition; a line-for-line port of htmlsaturn's vdp2.js.
- *    Version:      0.1.1
+ *    Version:      0.1.2
  *    Created:      16-11-2026
  *    Modified:     22-11-2026
  *    Author:       Sebastian Toyos
@@ -169,10 +169,23 @@ public:
         uint8_t alpha{};
     };
 
+    // The VRAM cycle pattern registers as the VDP2 obeys them (#130): the access command of each
+    // timing of each bank, CYC_NO_ACCESS (vdp2.cpp) where the register is ignored (bank not split, bank taken
+    // by a rotation screen, T4-T7 in hi-res). ST-058-R2 pp. 31-41.
     struct PatternsCycle {
-        std::vector<int> timings; // per bank?
+        int timings{};                                  // 8, or 4 in hi-res and exclusive monitor (p. 31)
+        std::array<std::array<uint8_t, 8>, 4> cmd{};    // [A0, A1, B0, B1][T0..T7], Table 3.5 (p. 40)
         int cpuPerPixel{};
         int illegal{};
+    };
+
+    // A screen the cycle patterns or ZMCTL leave without what it needs (#130), one report line:
+    // "<screen> <read> <detail>". drawn = false: the screen is left out of the frame.
+    struct CycleFault {
+        std::string screen;
+        std::string read;
+        std::string detail;
+        bool drawn{};
     };
 
     struct Vdp2Config {
@@ -181,6 +194,7 @@ public:
         int ccMode;
         std::vector<LayerConfig> layers;
         PatternsCycle patternsCycle;
+        std::vector<CycleFault> cycleFaults;   // #130: empty when every screen has its reads
     };
 
     // --- State ---
@@ -254,6 +268,7 @@ public:
     void _readLineScroll(LayerConfig& layer, int ctl, int tbl);
     void _readVerticalCellScroll(LayerConfig& layer, bool isNbg0);
     PatternsCycle _readPatternsCycle();
+    void _checkCycles(Vdp2Config& cfg);   // #130: the reads each NBG needs against what the patterns give
     void _readZoom(LayerConfig& layer, int regX, int regY);
     void _readSizePlane(LayerConfig& layer, int reg);
     void _readPatternData(LayerConfig& layer, int pnc, int chctlwh);
