@@ -118,6 +118,12 @@ add_executable(test_vdp2_window_offset tests/vdp2/window_offset.cpp)
 target_link_libraries(test_vdp2_window_offset PRIVATE saturn_core)
 add_test(NAME vdp2_window_offset COMMAND test_vdp2_window_offset)
 
+# The sprite layer against frames worked out by hand from ST-058-R2: its color offset after its color calculation
+# (#157). Built with -DSPRITE_LAYER_BEFORE_157_159 against the core before it fails the feature scenes: the control.
+add_executable(test_vdp2_sprite_layer tests/vdp2/sprite_layer.cpp)
+target_link_libraries(test_vdp2_sprite_layer PRIVATE saturn_core)
+add_test(NAME vdp2_sprite_layer COMMAND test_vdp2_sprite_layer)
+
 # The CD reader's directory listing against htmlsaturn's (#67): files of size 0 in the root and in a
 # subdirectory stay listed. The image and its listing are generated (not in the repo):
 # node tests/cd/export-listing.mjs <htmlsaturn> build/cd-listing.txt

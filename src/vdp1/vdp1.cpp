@@ -1,9 +1,9 @@
 /**
  *    Name:         vdp1.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.2
+ *    Version:      0.1.3
  *    Created:      17-11-2026
- *    Modified:     22-11-2026
+ *    Modified:     23-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -335,6 +335,8 @@ void Vdp1::plot()   //!wip, 16-07-2026
 // 'shadowOk' (vdp2.shadowOk) says, per pixel, whether the layer left in front ACCEPTS
 // shadow (its bit in SDCTL). The VDP1 does not know WHICH layer painted each pixel -only with what
 // priority-, so without this buffer it cannot decide whether to darken.
+// 'fbBeforeOffset' (vdp2.fbBeforeOffset) is the VDP2's image before its color offset: a sprite that is the top
+// image blends with it, and adds its own offset after the blend (#157). Without it the blend takes fbVdp2.
 // 'geoBank' ({width, height, bpp}) is the geometry the bank about to be read WAS RASTERIZED
 // WITH, and it is mandatory in worker mode. Without it TVMR is reread from the bus, i.e. the
 // state of NOW, while the bank that came from the worker was drawn with the TVMR of
@@ -346,7 +348,7 @@ void Vdp1::plot()   //!wip, 16-07-2026
 // SF Alpha uncovers by switching from 352x240 to 320x224 to 352x224 (Sebas, 26/27-07-2026,
 // translated: "with the worker it ran badly, it's erratic"). In synchronous mode it does not exist:
 // there it rasterizes and composes in the same instant, and that is why no 1-to-1 probe could see it.
-std::vector<uint8_t>& Vdp1::compose(const std::vector<uint8_t>* prioVdp2, const std::vector<uint8_t>* fbVdp2, const std::vector<uint8_t>* shadowOk, const GeoBank* geoBank)   //!wip, 16-07-2026
+std::vector<uint8_t>& Vdp1::compose(const std::vector<uint8_t>* prioVdp2, const std::vector<uint8_t>* fbVdp2, const std::vector<uint8_t>* shadowOk, const std::vector<uint8_t>* fbBeforeOffset, const GeoBank* geoBank)   //!wip, 16-07-2026
 {
     if(geoBank)
     {
@@ -355,7 +357,7 @@ std::vector<uint8_t>& Vdp1::compose(const std::vector<uint8_t>* prioVdp2, const 
     }
     else this->_configureGeometry();
     this->_cramMode = this->_readModeCram();
-    return this->_composeOutput(prioVdp2, fbVdp2, shadowOk);  // display bank -> RGBA
+    return this->_composeOutput(prioVdp2, fbVdp2, shadowOk, fbBeforeOffset);  // display bank -> RGBA
 }
 
 // The sprite window's source (#132): the VDP2 takes the sprite window from the most significant bit of the
@@ -1514,7 +1516,8 @@ void Vdp1::_drawQuad(const Command& cmd, int32_t tlx, int32_t tly, int32_t blx, 
 // ReadVdp2ColorOffset(regs, info, 0x40, 0x40) from vidsoft.c: bit 6 of CLOFEN
 // enables the offset for sprites and bit 6 of CLOFSL picks register set
 // A (COAR/COAG/COAB) or B (COBR/COBG/COBB). Each COxx is a signed 9-bit
-// value. Returns [r,g,b] or null if it is disabled.
+// value. Returns [r,g,b] or null if it is disabled. It is added where the sprite is the top image,
+// after its color calculation (_mixWithVdp2, #157).
 //ok, 16-07-2026
 Vdp1::ColorOffset Vdp1::_readColorOffsetSprite(const std::vector<uint8_t>* regs2)
 {
@@ -1581,19 +1584,26 @@ bool Vdp1::_ccApplies(uint32_t spcccs, uint32_t spccn, uint32_t prio, uint16_t p
 // 0x3F lands exactly on 0xFF (opaque). The clamp to 0-255 is done on its own by the
 // Uint8ClampedArray of this.fb.
 //ok, 17-07-2026
+// THE COLOR OFFSET GOES AFTER THE BLEND (#157): the color offset function is processed after the color
+// calculation function, and the color calculation result is the top image screen, so the enable bit that
+// counts is the top image's (CLOFEN's note, ST-058-R2 p.251), the rule #132 applied to the VDP2's layers. So
+// 'second' is the VDP2's image BEFORE its offset (vdp2.fbBeforeOffset), and 'offset' is the sprite's own
+// (SPCOEN/SPCOSL, {0, 0, 0} when off), added to the blend's result and then saturated. Before, the sprite's
+// offset went in before the blend and the second image carried the layer's offset.
+//ok, 23-11-2026
 // The JS writes into a Uint8ClampedArray: below 0 -> 0, above 255 -> 255
 static inline uint8_t clamp8(int32_t v)
 {
 	return static_cast<uint8_t>(v < 0 ? 0 : (v > 255 ? 255 : v));
 }
 
-void Vdp1::_mixWithVdp2(std::vector<uint8_t>& out, uint32_t o, const std::vector<uint8_t>& fbVdp2, int32_t r, int32_t g, int32_t b, uint32_t alpha6)
+void Vdp1::_mixWithVdp2(std::vector<uint8_t>& out, uint32_t o, const std::vector<uint8_t>& second, int32_t r, int32_t g, int32_t b, uint32_t alpha6, const std::array<int32_t, 3>& offset)
 {
 	const int32_t a = static_cast<int32_t>((alpha6 << 2) + 3);
 	const int32_t ra = 0xFF - a;
-	out[o]     = clamp8(((r * a) / 0xFF) + ((fbVdp2[o]     * ra) / 0xFF));
-	out[o + 1] = clamp8(((g * a) / 0xFF) + ((fbVdp2[o + 1] * ra) / 0xFF));
-	out[o + 2] = clamp8(((b * a) / 0xFF) + ((fbVdp2[o + 2] * ra) / 0xFF));
+	out[o]     = clamp8(((r * a) / 0xFF) + ((second[o]     * ra) / 0xFF) + offset[0]);
+	out[o + 1] = clamp8(((g * a) / 0xFF) + ((second[o + 1] * ra) / 0xFF) + offset[1]);
+	out[o + 2] = clamp8(((b * a) / 0xFF) + ((second[o + 2] * ra) / 0xFF) + offset[2]);
 	out[o + 3] = 255;
 }
 
@@ -1610,7 +1620,7 @@ std::array<uint8_t, 8>& Vdp1::_readRatiosSprite(const std::vector<uint8_t>* regs
 	return p;
 }
 // ==== chunk vdp1_06 ====
-std::vector<uint8_t>& Vdp1::_composeOutput(const std::vector<uint8_t>* prioVdp2, const std::vector<uint8_t>* fbVdp2, const std::vector<uint8_t>* shadowOk)
+std::vector<uint8_t>& Vdp1::_composeOutput(const std::vector<uint8_t>* prioVdp2, const std::vector<uint8_t>* fbVdp2, const std::vector<uint8_t>* shadowOk, const std::vector<uint8_t>* fbBeforeOffset)
 {
 	this->_configureResolutionTv();   // this.fb can change size: it goes FIRST
 	auto& out = this->fb;
@@ -1626,12 +1636,10 @@ std::vector<uint8_t>& Vdp1::_composeOutput(const std::vector<uint8_t>* prioVdp2,
 	//? The sprite layer is not windowed here: WCTLC's sprite bits (W0, W1, the sprite window; ST-058-R2
 	//? p.193) are read by nobody, so windowed sprites are drawn whole (#159).
 	uint32_t offColor = (craofb & 0x70) << 4;
-	// Signed sum per channel (COLOR_ADD from vidsoft.c). The clamp to 0-255 is done on its
-	// own by the Uint8ClampedArray of this.fb, same as COLOR_ADDt.
+	// Signed sum per channel (COLOR_ADD from vidsoft.c), after the color calculation (#157, the comment over
+	// _mixWithVdp2). The clamp to 0-255 is done on its own by the Uint8ClampedArray of this.fb, same as COLOR_ADDt.
 	auto colorOffset = this->_readColorOffsetSprite(regs2);
-	int32_t cor = colorOffset.ok ? colorOffset.c[0] : 0;
-	int32_t cog = colorOffset.ok ? colorOffset.c[1] : 0;
-	int32_t cov = colorOffset.ok ? colorOffset.c[2] : 0;
+	const std::array<int32_t, 3> offset = colorOffset.ok ? colorOffset.c : std::array<int32_t, 3>{ 0, 0, 0 };
 	bool bpp16 = this->_fbBpp == 2;
 	SpriteInfo& spi = this->_spi;
 	auto& pris = this->_readPrioritiesSprite(regs2);
@@ -1654,6 +1662,8 @@ std::vector<uint8_t>& Vdp1::_composeOutput(const std::vector<uint8_t>* prioVdp2,
 	uint16_t ccctl = regs2 ? ((((*regs2)[0xEC] << 8) | (*regs2)[0xED]) & 0xFFFF) : 0;
 	// Without the VDP2 framebuffer there is nothing to blend with: it composes opaque.
 	bool makeCC = ((ccctl & 0x40) != 0) && fbVdp2 != nullptr;
+	// The second image of the blend: the VDP2's image before its color offset (#157); without it, fbVdp2.
+	const std::vector<uint8_t>* second = fbBeforeOffset ? fbBeforeOffset : fbVdp2;
 	// The shadow needs both things: the background to darken, and shadowOk to
 	// know whether that layer accepts it. Without either of the two it is left transparent, which is
 	// how it used to behave.
@@ -1704,12 +1714,12 @@ std::vector<uint8_t>& Vdp1::_composeOutput(const std::vector<uint8_t>* prioVdp2,
 				// Same rule: the CC index is also 0, so the ratio
 				// comes from sprite register 0 no matter what those bits hold (which in
 				// RGB are color, not CC).
-				int32_t rD = static_cast<int32_t>((pix & 0x1F) * 8 + cor);
-				int32_t gD = static_cast<int32_t>(((pix >> 5) & 0x1F) * 8 + cog);
-				int32_t bD = static_cast<int32_t>(((pix >> 10) & 0x1F) * 8 + cov);
+				int32_t rD = static_cast<int32_t>((pix & 0x1F) * 8);
+				int32_t gD = static_cast<int32_t>(((pix >> 5) & 0x1F) * 8);
+				int32_t bD = static_cast<int32_t>(((pix >> 10) & 0x1F) * 8);
 				if(makeCC && ccrs[0] < 0x3F && this->_ccApplies(spcccs, spccn, pris[0], pix))
-					this->_mixWithVdp2(out, o, *fbVdp2, rD, gD, bD, ccrs[0]);
-				else { out[o] = clamp8(rD); out[o + 1] = clamp8(gD); out[o + 2] = clamp8(bD); out[o + 3] = 255; }
+					this->_mixWithVdp2(out, o, *second, rD, gD, bD, ccrs[0], offset);
+				else { out[o] = clamp8(rD + offset[0]); out[o + 1] = clamp8(gD + offset[1]); out[o + 2] = clamp8(bD + offset[2]); out[o + 3] = 255; }
 				continue;
 			}
 
@@ -1771,6 +1781,8 @@ std::vector<uint8_t>& Vdp1::_composeOutput(const std::vector<uint8_t>* prioVdp2,
 			// before and it is still preferable to painting a black that does not belong.
 			// SDCTL is cleared to 0 on reset, so a game that does not ask for it sees
 			// EXACTLY what it saw before.
+			//? The shadow halves the VDP2's finished image, its color offset included, as before #157: chapters 13
+			//? and 14 of ST-058-R2 (color offset, shadow) do not order one against the other; not measured on a console.
 			if(spi.shadowNormal)
 			{
 				uint32_t prioS = pris[spi.priority];
@@ -1809,16 +1821,16 @@ std::vector<uint8_t>& Vdp1::_composeOutput(const std::vector<uint8_t>* prioVdp2,
 			uint32_t r5 = static_cast<uint32_t>(cram.r);
 			uint32_t g5 = static_cast<uint32_t>(cram.g);
 			uint32_t b5 = static_cast<uint32_t>(cram.b);
-			int32_t rC = static_cast<int32_t>(r5 * 8 + cor);
-			int32_t gC = static_cast<int32_t>(g5 * 8 + cog);
-			int32_t bC = static_cast<int32_t>(b5 * 8 + cov);
+			int32_t rC = static_cast<int32_t>(r5 * 8);
+			int32_t gC = static_cast<int32_t>(g5 * 8);
+			int32_t bC = static_cast<int32_t>(b5 * 8);
 			// Color calculation: spi.calcColor holds the CC bits, which are an INDEX into
 			// CCRSA-D just as the PR bits are into PRISA-D. It only applies if SPCCEN is
 			// set AND the condition chosen by SPCCCS holds.
 			uint32_t alpha6 = ccrs[spi.calcColor];
 			if(makeCC && alpha6 < 0x3F && this->_ccApplies(spcccs, spccn, prio, pix))
-				this->_mixWithVdp2(out, o, *fbVdp2, rC, gC, bC, alpha6);
-			else { out[o] = clamp8(rC); out[o + 1] = clamp8(gC); out[o + 2] = clamp8(bC); out[o + 3] = 255; }
+				this->_mixWithVdp2(out, o, *second, rC, gC, bC, alpha6, offset);
+			else { out[o] = clamp8(rC + offset[0]); out[o + 1] = clamp8(gC + offset[1]); out[o + 2] = clamp8(bC + offset[2]); out[o + 3] = 255; }
 		}
 	}
 	return out;

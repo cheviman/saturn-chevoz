@@ -1,9 +1,9 @@
 /**
  *    Name:         vdp2.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.3
+ *    Version:      0.1.4
  *    Created:      17-11-2026
- *    Modified:     22-11-2026
+ *    Modified:     23-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -109,6 +109,8 @@ Vdp2::Vdp2(SystemBus* bus)
     // Color offset of the layer that ended up IN FRONT at each pixel, three signed values (r, g, b)
     // per pixel: render() adds it to the finished image, after color calculation (#132).
     this->_offsetTop = std::vector<int16_t>(this->width * this->height * VDP2_OFFSET_CHANNELS);
+    // The same image before that offset: what a sprite that ends up in front blends with (#157).
+    this->fbBeforeOffset = std::vector<uint8_t>(this->width * this->height * VDP2_FB_BYTES_PER_PIXEL);
 
     // --- Layer isolation (debug) ---
     // Bisection by layers: turn layers off one at a time to see which one draws what, and by
@@ -256,10 +258,10 @@ void Vdp2::_putPixel(int i, int j, const std::array<int, 3>& rgb)
 // back to front, the last one written is the top image's, and render() adds it to the finished image
 // (_applyColorOffset). The back screen's, BKCOEN, is in _offsetTop wherever no layer covers it.
 //
-// //? The sprite is composed afterwards by vdp1.cpp, which adds the sprite's offset BEFORE its own
-// //  blend and blends against this image, offset included: with a sprite as the top image and a
-// //  layer as the second one, the layer's offset still enters the result. Same family as the //?
-// //  above about sprites; it is the VDP1 compositor's, not this file's (#157).
+// The sprite layer joins the same rule (#157): it is composed afterwards by vdp1.cpp, so _applyColorOffset
+// keeps the image as it was before the offset (fbBeforeOffset); a sprite that ends up as the top image blends
+// with that one and adds its own offset after the blend, and where a layer stays on top this image's offset
+// stands.
 // ---------------------------------------------------------------------------
 void Vdp2::_putPixelLayer(int i, int j, const std::array<int, 3>& rgb, const LayerConfig& layer, int ccMode, bool makeCC)
 {
@@ -354,13 +356,16 @@ void Vdp2::_fillOffsetField(const std::array<int, 3>& off)
 // Adds to the finished image the color offset of the top image at each pixel, after every layer's color
 // calculation (#132, the comment over _putPixelLayer): signed add per channel and saturation to 0-255
 // (COLOR_ADD from vidsoft.c, as the per-layer add did). Only the current field's lines: the other field's
-// are the previous frame's, which already have theirs.
-//ok, 22-11-2026
+// are the previous frame's, which already have theirs. Each line is first copied to fbBeforeOffset: where a
+// sprite ends up as the top image, the VDP1 compositor blends with the image before this offset (#157).
+//ok, 23-11-2026
 void Vdp2::_applyColorOffset()
 {
+	const size_t lineBytes = static_cast<size_t>(this->width) * VDP2_FB_BYTES_PER_PIXEL;
 	for(int j = this->_fieldStart; j < this->height; j += this->_fieldStep)
 	{
 		const size_t p0 = static_cast<size_t>(j) * this->width;
+		std::memcpy(this->fbBeforeOffset.data() + p0 * VDP2_FB_BYTES_PER_PIXEL, this->fb.data() + p0 * VDP2_FB_BYTES_PER_PIXEL, lineBytes);
 		for(int i = 0; i < this->width; i++)
 		{
 			const size_t p = p0 + i;
@@ -684,6 +689,7 @@ int Vdp2::_testBothWindows(const WindowState& v, int x, int y)
 		this->priorities.resize(width * height);
 		this->shadowOk.resize(width * height);
 		this->_offsetTop.resize(static_cast<size_t>(width) * height * VDP2_OFFSET_CHANNELS);
+		this->fbBeforeOffset.resize(static_cast<size_t>(width) * height * VDP2_FB_BYTES_PER_PIXEL);
 		this->_fb32.clear();   // the 32-bit view was hanging off the old buffer
 		return true;
 	}

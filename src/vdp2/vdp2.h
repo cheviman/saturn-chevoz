@@ -1,9 +1,9 @@
 /**
  *    Name:         vdp2.h
  *    Description:  Sega Saturn VDP2 background/layer processor and final video composition; a line-for-line port of htmlsaturn's vdp2.js.
- *    Version:      0.1.4
+ *    Version:      0.1.5
  *    Created:      16-11-2026
- *    Modified:     22-11-2026
+ *    Modified:     23-11-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -223,7 +223,10 @@ public:
     // The color offset of the layer that ended up IN FRONT at each pixel (r, g, b per pixel), added
     // to the finished image at the end of render() (#132).
     std::vector<int16_t> _offsetTop;
-    
+    // The finished image before that offset (RGBA): the second image a sprite that is the top image blends
+    // with, since the offset is the top image's and comes after the color calculation (#157).
+    std::vector<uint8_t> fbBeforeOffset;
+
     std::set<std::string> layersOff;
     bool ignorePriority;
     

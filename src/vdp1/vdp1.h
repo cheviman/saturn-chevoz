@@ -1,9 +1,9 @@
 /**
  *    Name:         vdp1.h
  *    Description:  The Saturn's VDP1: sprite and polygon processor. A line-for-line port of htmlsaturn's vdp1.js.
- *    Version:      0.1.2
+ *    Version:      0.1.3
  *    Created:      16-11-2026
- *    Modified:     22-11-2026
+ *    Modified:     23-11-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -206,7 +206,8 @@ public:
     // The VDP2 buffers are per pixel and may be absent (null in the JS): pointers, nullptr = absent
     // The sprite window's source for the VDP2: the MSB of the display bank's word under each screen pixel (#132).
     void publishSpriteWindow();
-    std::vector<uint8_t>& compose(const std::vector<uint8_t>* prioVdp2, const std::vector<uint8_t>* fbVdp2, const std::vector<uint8_t>* shadowOk, const GeoBank* geoBank = nullptr);
+    // fbBeforeOffset: the VDP2's image before its color offset (Vdp2::fbBeforeOffset), the second image of a sprite's blend (#157)
+    std::vector<uint8_t>& compose(const std::vector<uint8_t>* prioVdp2, const std::vector<uint8_t>* fbVdp2, const std::vector<uint8_t>* shadowOk, const std::vector<uint8_t>* fbBeforeOffset = nullptr, const GeoBank* geoBank = nullptr);
     std::vector<uint8_t>& render();
 
     // Configuration
@@ -265,9 +266,9 @@ public:
     ColorOffset _readColorOffsetSprite(const std::vector<uint8_t>* regs2);
     std::array<uint8_t, 8>& _readPrioritiesSprite(const std::vector<uint8_t>* regs2);
     bool _ccApplies(uint32_t spcccs, uint32_t spccn, uint32_t prio, uint16_t pix);
-    void _mixWithVdp2(std::vector<uint8_t>& out, uint32_t o, const std::vector<uint8_t>& fbVdp2, int32_t r, int32_t g, int32_t b, uint32_t alpha6);
+    void _mixWithVdp2(std::vector<uint8_t>& out, uint32_t o, const std::vector<uint8_t>& second, int32_t r, int32_t g, int32_t b, uint32_t alpha6, const std::array<int32_t, 3>& offset);
     std::array<uint8_t, 8>& _readRatiosSprite(const std::vector<uint8_t>* regs2);
-    std::vector<uint8_t>& _composeOutput(const std::vector<uint8_t>* prioVdp2 = nullptr, const std::vector<uint8_t>* fbVdp2 = nullptr, const std::vector<uint8_t>* shadowOk = nullptr);
+    std::vector<uint8_t>& _composeOutput(const std::vector<uint8_t>* prioVdp2 = nullptr, const std::vector<uint8_t>* fbVdp2 = nullptr, const std::vector<uint8_t>* shadowOk = nullptr, const std::vector<uint8_t>* fbBeforeOffset = nullptr);
     void _infoPixelSprite(uint32_t type, uint16_t pix, SpriteInfo& res);
 };
 
