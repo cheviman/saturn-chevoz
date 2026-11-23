@@ -1,9 +1,9 @@
 /**
  *    Name:         cd.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.0
+ *    Version:      0.1.1
  *    Created:      17-11-2026
- *    Modified:     17-11-2026
+ *    Modified:     23-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -84,7 +84,7 @@ uint16_t CdReader::u16le(const uint8_t* bytes, size_t off)
 	return static_cast<uint16_t>((static_cast<uint16_t>(bytes[off]) | (static_cast<uint16_t>(bytes[off + 1]) << 8)) & 0xFFFF);
 }
 
-void CdReader::buildTrack(uint32_t number, const std::string& type, uint32_t sectorSize, uint32_t lbaStart, size_t offsetFile, const uint8_t* bytes, size_t bytesLen)
+void CdReader::buildTrack(uint32_t number, const std::string& type, uint32_t sectorSize, uint32_t lbaStart, size_t offsetFile, const CdBin& file)
 {
 	Track track;
 	track.number = number;
@@ -92,7 +92,8 @@ void CdReader::buildTrack(uint32_t number, const std::string& type, uint32_t sec
 	track.sectorSize = sectorSize;
 	track.lbaStart = lbaStart;
 	track.offsetFile = offsetFile;
-	track.bytes.assign(bytes, bytes + bytesLen);
+	track.bytes.file = file; // the file's bytes are shared, as cd.js keeps the same Uint8Array (#160)
+	const size_t bytesLen = track.bytes.size();
 	
 	// how many sectors fit from offsetFile to the end of the file
 	// (clamped to 0: an offset outside the file must not give a negative track)
@@ -118,12 +119,19 @@ CdReader::Track* CdReader::trackOf(uint32_t lba)
 
 bool CdReader::loadImage(const uint8_t* bytesImage, size_t bytesImageLen, const std::string& fileName)
 {
-	std::vector<uint8_t> bytes(bytesImage, bytesImage + bytesImageLen);
+	return this->loadImage(std::make_shared<const std::vector<uint8_t>>(bytesImage, bytesImage + bytesImageLen), fileName);
+}
+
+// The image's bytes are taken as they are, with no copy (#160).
+bool CdReader::loadImage(CdBin image, const std::string& fileName)
+{
+	(void)fileName;
+	if(!image) image = std::make_shared<const std::vector<uint8_t>>();
 	this->reset();
 
-	const uint32_t sectorSize = this->detectSizeSector(bytes.data(), bytes.size());
+	const uint32_t sectorSize = this->detectSizeSector(image->data(), image->size());
 	// Data track 1, starts at LBA 0 (FAD 150), offset 0.
-	this->buildTrack(1, "data", sectorSize, 0, 0, bytes.data(), bytes.size());
+	this->buildTrack(1, "data", sectorSize, 0, 0, image);
 
 	this->postMount();
 	return this->tracks.size() > 0;
@@ -153,7 +161,7 @@ uint32_t CdReader::detectSizeSector(const uint8_t* bytes, size_t bytesLen)
 	return 2048;
 }
 
-bool CdReader::loadCue(const std::string& textCue, const std::map<std::string, std::vector<uint8_t>>& mapOfBins)
+bool CdReader::loadCue(const std::string& textCue, const CdBinMap& mapOfBins)
 {
 	this->reset();
 	try { // hardening: std::stoi throws on non-numeric CUE text
@@ -167,7 +175,7 @@ bool CdReader::loadCue(const std::string& textCue, const std::map<std::string, s
 			lines.push_back(line);
 		}
 
-		std::vector<uint8_t>* currentBin = nullptr;          // Uint8Array of the FILE in progress
+		CdBin currentBin;          // Uint8Array of the FILE in progress
 		uint32_t baseDisc = 0;             // FAD of byte 0 of the FILE in progress (0 = first FILE)
 		uint32_t pregap = 0;                // accumulated in FAD (frames)
 		int numTrack = 0;
@@ -239,7 +247,7 @@ bool CdReader::loadCue(const std::string& textCue, const std::map<std::string, s
 					if(mapOfBins.size() == 1)
 					{
 						auto it = mapOfBins.begin();
-						currentBin = const_cast<std::vector<uint8_t>*>(&it->second);
+						currentBin = it->second;
 					}
 				}
 			}
@@ -300,7 +308,7 @@ bool CdReader::loadCue(const std::string& textCue, const std::map<std::string, s
 						p.sectorSize = sizeSectorTrack;
 						p.lbaStart = fadStart - 150;             // we work in LBA
 						p.offsetFile = offset;
-						p.bytes = *currentBin;
+						p.bytes.file = currentBin; // shared, not copied (#160)
 						pending.push_back(p);
 					}
 				}
@@ -313,7 +321,7 @@ bool CdReader::loadCue(const std::string& textCue, const std::map<std::string, s
 		});
 		for(const auto& p : pending)
 		{
-			this->buildTrack(p.number, p.type, p.sectorSize, p.lbaStart, p.offsetFile, p.bytes.data(), p.bytes.size());
+			this->buildTrack(p.number, p.type, p.sectorSize, p.lbaStart, p.offsetFile, p.bytes.file);
 		}
 
 		// buildTrack stretches each track to the END OF ITS FILE. In a split cue that
@@ -437,7 +445,7 @@ std::vector<std::string> saturn::CdReader::filesOfCue(const std::string& textCue
 	return result;
 }
 
-std::vector<uint8_t>* saturn::CdReader::resolveBin(const std::string& name, const std::map<std::string, std::vector<uint8_t>>& mapOfBins)
+saturn::CdBin saturn::CdReader::resolveBin(const std::string& name, const CdBinMap& mapOfBins)
 {
 	if (mapOfBins.empty()) return nullptr;
 	
@@ -459,7 +467,7 @@ std::vector<uint8_t>* saturn::CdReader::resolveBin(const std::string& name, cons
 		for (auto& c : key) c = std::tolower(c);
 
 		if (key == base)
-			return const_cast<std::vector<uint8_t>*>(&pair.second);
+			return pair.second;
 	}
 	return nullptr;
 }

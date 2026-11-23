@@ -1,9 +1,9 @@
 /**
  *    Name:         headless.cpp
  *    Description:  Runs the native emulator without a window, frame by frame; a line-for-line port of htmlsaturn's headless.mjs.
- *    Version:      0.8.2
+ *    Version:      0.8.3
  *    Created:      17-11-2026
- *    Modified:     22-11-2026
+ *    Modified:     23-11-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -430,7 +430,7 @@ namespace
 			std::map<std::string, std::string> available;
 			for(const auto& n : files) available[n] = n; // case sensitive map for now, JS uses lower
 
-			std::map<std::string, std::vector<uint8_t>> mapOfBins;
+			CdBinMap mapOfBins;
 			for(const auto& n : requests)
 			{
 				std::string lowerN = n;
@@ -454,7 +454,7 @@ namespace
 					exit(1);
 				}
 				std::vector<uint8_t> data((std::istreambuf_iterator<char>(binFile)), std::istreambuf_iterator<char>());
-				mapOfBins[n] = data;
+				mapOfBins[n] = std::make_shared<const std::vector<uint8_t>>(std::move(data)); // held once, the tracks share it (#160)
 			}
 			ok = reader->loadCue(text, mapOfBins);
 		}
@@ -483,7 +483,7 @@ namespace
 				exit(1);
 			}
 			std::vector<uint8_t> data((std::istreambuf_iterator<char>(imgFile)), std::istreambuf_iterator<char>());
-			ok = reader->loadImage(data.data(), data.size(), loose);
+			ok = reader->loadImage(std::make_shared<const std::vector<uint8_t>>(std::move(data)), loose); // no copy (#160)
 		}
 
 		if(!ok || !bus.mountDisc(reader.get()))

@@ -1,9 +1,9 @@
 /**
  *    Name:         cd.h
  *    Description:  Sega Saturn disc image reader/parser; a line-for-line port of htmlsaturn's cd.js.
- *    Version:      0.1.0
+ *    Version:      0.1.1
  *    Created:      16-11-2026
- *    Modified:     16-11-2026
+ *    Modified:     23-11-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -32,6 +32,12 @@ class Cartridge;
 class M68k;
 class M68kCore;
 
+// The bytes of one FILE of a cue (or of a loose image), held once and shared by every track
+// that file holds, as cd.js shares one Uint8Array between them: a copy per track cost tracks x
+// file size, 40 GB for a 500 MB single-FILE disc of 41 tracks (#160).
+using CdBin = std::shared_ptr<const std::vector<uint8_t>>;
+using CdBinMap = std::map<std::string, CdBin>;
+
 class CdReader
 {
 public:
@@ -56,15 +62,16 @@ public:
 	static uint16_t u16le(const uint8_t* bytes, size_t off);
 
 	// Track management
-	void buildTrack(uint32_t number, const std::string& type, uint32_t sectorSize, uint32_t lbaStart, size_t offsetFile, const uint8_t* bytes, size_t bytesLen);
+	void buildTrack(uint32_t number, const std::string& type, uint32_t sectorSize, uint32_t lbaStart, size_t offsetFile, const CdBin& file);
 	Track* trackOf(uint32_t lba);
 
 	// Loading
 	bool loadImage(const uint8_t* bytesImage, size_t bytesImageLen, const std::string& fileName);
+	bool loadImage(CdBin image, const std::string& fileName);
 	uint32_t detectSizeSector(const uint8_t* bytes, size_t bytesLen);
-	bool loadCue(const std::string& textCue, const std::map<std::string, std::vector<uint8_t>>& mapOfBins);
+	bool loadCue(const std::string& textCue, const CdBinMap& mapOfBins);
 	static std::vector<std::string> filesOfCue(const std::string& textCue);
-	std::vector<uint8_t>* resolveBin(const std::string& name, const std::map<std::string, std::vector<uint8_t>>& mapOfBins);
+	CdBin resolveBin(const std::string& name, const CdBinMap& mapOfBins);
 	std::vector<uint8_t> normUint8(const std::vector<uint8_t>& x);
 	Msf parseMsf(const std::string& str);
 	void reset();
@@ -93,6 +100,15 @@ public:
 
 public: // the nested types are used by the bus (the JS has no private)
 	// Internal structures
+	// A track's view of its file: the whole file, as in cd.js, read from offsetFile on (#160)
+	struct FileBytes
+	{
+		CdBin file;
+		size_t size() const { return this->file ? this->file->size() : 0; }
+		uint8_t operator[](size_t i) const { return (*this->file)[i]; }
+		const uint8_t* data() const { return this->file ? this->file->data() : nullptr; }
+	};
+
 	struct Track
 	{
 		uint32_t number;
@@ -100,7 +116,7 @@ public: // the nested types are used by the bus (the JS has no private)
 		uint32_t sectorSize;
 		uint32_t lbaStart;
 		size_t offsetFile;
-		std::vector<uint8_t> bytes;
+		FileBytes bytes; // shared with the other tracks of its file, never copied (#160)
 		uint32_t sectorsCount;
 		uint32_t lbaEnd;
 	};
