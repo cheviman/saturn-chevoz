@@ -6,10 +6,12 @@
 #	              off, and on with each EOS. The script first checks its rules against every row of the figure
 #	              and stops if one differs; then it writes the case file emu/tests/vdp1/hss.cpp reads:
 #	                  py emu/tests/vdp1/hss.py build/vdp1-hss.txt
-#	              Each line is one sprite: the command (1 scaled, 2 distorted), the character's width W in
-#	              dots, the sprite's width n in dots, EOS, horizontal flip, and the n columns of the character
-#	              the sprite's dots show, left to right.
-#	Version:      0.1.0
+#	              Each line is one sprite: the command (1 scaled, 2 distorted), HSS (1 on, 0 off), the
+#	              character's width W in dots, the sprite's width n in dots, EOS, horizontal flip, and the n
+#	              columns of the character the sprite's dots show, left to right. With HSS off (#165) the
+#	              sprites are reduced and enlarged and take the figure's rules over the whole character; with
+#	              it on, reduced (#133), and enlarged or as wide as the character, where HSS changes nothing.
+#	Version:      0.1.1
 #	Created:      23-11-2026
 #	Modified:     23-11-2026
 #	Author:       Sebastian Toyos
@@ -78,6 +80,16 @@ def hss_columns(w, n, eos, flip):
 	return cols
 
 
+def plain_columns(w, n, flip):
+	"""A line of a W-dot character drawn n dots wide that HSS doesn't reduce (HSS off, or n >= W): the figure's
+	rules over the whole character. Flip mirrors the column each dot takes, as the native's _getpixel does after
+	picking it; the figure has no flipped rows (#1-#3)."""
+	cols = scale(w, n)
+	if flip:
+		cols = [w - 1 - c for c in cols]
+	return cols
+
+
 def check_figure():
 	bad = 0
 	for n, cols in FIGURE_HSS_OFF.items():
@@ -93,9 +105,17 @@ def check_figure():
 	return bad
 
 
-# The sprites: every reduced width of an 8, 16 and 32-dot character, and some of a 64-dot one
+# The sprites with HSS on: every reduced width of an 8, 16 and 32-dot character, and some of a 64-dot one
 SIZES = [(8, n) for n in range(1, 8)] + [(16, n) for n in range(1, 16)] + [(32, n) for n in range(1, 32)] \
 	+ [(64, n) for n in (1, 2, 3, 5, 7, 11, 20, 31, 32, 33, 40, 47, 50, 63)]
+# With HSS on, lines it doesn't reduce: as wide as the character and enlarged
+SIZES_HSS_WIDE = [(8, n) for n in range(8, 13)] + [(16, n) for n in (16, 17, 20, 31, 33)] \
+	+ [(32, n) for n in (32, 33, 40, 63, 64)]
+# With HSS off (#165): every width of an 8 and 16-dot character up to three times as wide, and some of 32 and
+# 64-dot ones, reduced and enlarged
+SIZES_OFF = [(8, n) for n in range(1, 25)] + [(16, n) for n in range(1, 49)] \
+	+ [(32, n) for n in (1, 2, 3, 5, 7, 11, 16, 20, 31, 32, 33, 40, 47, 63, 64, 65, 96, 100)] \
+	+ [(64, n) for n in (1, 3, 7, 20, 31, 63, 64, 65, 100, 127, 128, 129, 200)]
 
 
 def main():
@@ -109,11 +129,12 @@ def main():
 	rows = sum(len(t) for t in (FIGURE_HSS_OFF, FIGURE_HSS_EOS0, FIGURE_HSS_EOS1))
 	lines = []
 	for cmd in (CMD_SCALED, CMD_DISTORTED):
-		for w, n in SIZES:
-			for eos in (0, 1):
-				for flip in (0, 1):
-					cols = hss_columns(w, n, eos, flip)
-					lines.append(" ".join(str(v) for v in [cmd, w, n, eos, flip] + cols))
+		for hss, sizes in ((1, SIZES), (1, SIZES_HSS_WIDE), (0, SIZES_OFF)):
+			for w, n in sizes:
+				for eos in (0, 1):
+					for flip in (0, 1):
+						cols = hss_columns(w, n, eos, flip) if hss and n < w else plain_columns(w, n, flip)
+						lines.append(" ".join(str(v) for v in [cmd, hss, w, n, eos, flip] + cols))
 	with open(sys.argv[1], "w", newline="\n") as f:
 		f.write("\n".join(lines) + "\n")
 	print(f"Figure 6.5: {rows} rows as the rules give them; {len(lines)} sprites written to {sys.argv[1]}")

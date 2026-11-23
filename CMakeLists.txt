@@ -1,6 +1,6 @@
 # Name:         CMakeLists.txt
 # Description:  The native debugging emulator: the core as a library, its tests.
-# Version:      0.3.4
+# Version:      0.3.5
 # Created:      16-11-2026
 # Modified:     23-11-2026
 # Author:       Sebastian Toyos
@@ -125,10 +125,11 @@ add_executable(test_vdp2_sprite_layer tests/vdp2/sprite_layer.cpp)
 target_link_libraries(test_vdp2_sprite_layer PRIVATE saturn_core)
 add_test(NAME vdp2_sprite_layer COMMAND test_vdp2_sprite_layer)
 
-# The VDP1's high-speed shrink against ST-013-R3 (#133): reduced scaled and distorted sprites show the columns
-# hss.py works out from the manual's Figure 6.5, after checking its rules against every row of it; the rest of
-# what HSS leaves alone is checked against the same sprite without it. The case file is generated (not in the
-# repo): py tests/vdp1/hss.py build/vdp1-hss.txt
+# The VDP1's high-speed shrink against ST-013-R3 (#133) and the dots a scaled sprite shows without it (#165):
+# scaled and distorted sprites, reduced and enlarged, HSS on and off, show the columns hss.py works out from the
+# manual's Figure 6.5, after checking its rules against every row of it; the rest of what HSS leaves alone is
+# checked against the same sprite without it, and the last line hashes control scenes #165 doesn't change. The
+# case file is generated (not in the repo): py tests/vdp1/hss.py build/vdp1-hss.txt
 add_executable(test_vdp1_hss tests/vdp1/hss.cpp)
 target_link_libraries(test_vdp1_hss PRIVATE saturn_core)
 if(EXISTS ${CMAKE_CURRENT_BINARY_DIR}/vdp1-hss.txt)

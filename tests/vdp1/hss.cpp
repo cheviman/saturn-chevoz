@@ -1,14 +1,15 @@
 /**
  *    Name:         hss.cpp
- *    Description:  The VDP1's high-speed shrink (CMDPMOD bit 12, ST-013-R3 p.81), #133. Scaled and distorted
- *                  sprites reduced with it on must show the character's columns hss.py works out from the
- *                  manual (Figure 6.5, p.82) for each width, EOS and flip, in every row. Beside them, what the
- *                  manual says HSS leaves alone, checked against the same sprite drawn with it off: a line
+ *    Description:  The dots a scaled or distorted sprite shows, by the VDP1 manual's Figure 6.5 (ST-013-R3
+ *                  p.82): with high-speed shrink (CMDPMOD bit 12, p.81, #133) on reduced lines, and without it,
+ *                  reduced and enlarged (#165). Every sprite of hss.py's case file (each width, EOS and flip,
+ *                  HSS on and off) is checked against the columns it works out, in every row. Beside them, what
+ *                  the manual says HSS leaves alone, checked against the same sprite drawn with it off: a line
  *                  not reduced, a normal sprite (HSS is valid only for scaled and distorted ones), and the end
  *                  codes, ignored with HSS on whether reduced or enlarged (p.81) as ECD 1 ignores them. The
- *                  last line is a hash of every sprite drawn with HSS off, for the control: it must not change
- *                  with the fix.
- *    Version:      0.1.0
+ *                  last line is a hash of control scenes (polygons, lines, polylines, normal sprites, sprites
+ *                  as wide as their character) that #165 must leave as they were: the same in both builds.
+ *    Version:      0.1.1
  *    Created:      23-11-2026
  *    Modified:     23-11-2026
  *    Author:       Sebastian Toyos
@@ -40,13 +41,17 @@ namespace
 	constexpr uint16_t CTRL_NORMAL = 0x0;
 	constexpr uint16_t CTRL_SCALED = 0x1;   // zoom point bits 11-8 at 0: vertices A and C given
 	constexpr uint16_t CTRL_DISTORTED = 0x2;
+	constexpr uint16_t CTRL_POLYGON = 0x4;   // polygon, p.70
+	constexpr uint16_t CTRL_POLYLINE = 0x5;  // polyline, p.70
+	constexpr uint16_t CTRL_LINE = 0x6;      // line, p.70
 	constexpr uint16_t CTRL_FLIP_H = 0x0010;
 
-	// CMDPMOD (p.79): HSS bit 12, ECD bit 7, colour mode bits 5-3
+	// CMDPMOD (p.79): HSS bit 12, ECD bit 7, colour mode bits 5-3, gouraud bit 2
 	constexpr uint16_t PMOD_HSS = 0x1000;
 	constexpr uint16_t PMOD_ECD = 0x0080;
 	constexpr uint16_t PMOD_RGB = 0x0028;    // colour mode 5, RGB, p.91
 	constexpr uint16_t PMOD_BANK16 = 0x0000; // colour mode 0, 16-colour bank, p.89
+	constexpr uint16_t PMOD_GOURAUD = 0x0004; // gouraud shading, p.79
 
 	// The character: RGB dots that say where they come from, MSB set (an RGB dot, p.91) | row << 8 | column,
 	// so no dot is transparent and none is RGB's end code 7FFFH (p.86)
@@ -67,6 +72,19 @@ namespace
 	// The sprite's top-left corner in the bank
 	constexpr int X0 = 16;
 	constexpr int Y0 = 8;
+
+	// Control scenes: a polygon's colour (an RGB colour, MSB set, p.91), the gouraud table's address in VDP1
+	// VRAM (CMDGRDA holds it divided by 8, as _loadGouraud reads it) and its four entries, one per vertex,
+	// 5 bits each of R, G and B as _loadGouraud reads them
+	constexpr uint16_t POLY_COLR = 0x801F;
+	constexpr uint32_t GOURAUD_ADDR = 0x20000;
+	constexpr uint16_t GRD_0 = 0x8000 | 0x001F;
+	constexpr uint16_t GRD_1 = 0x8000 | 0x03E0;
+	constexpr uint16_t GRD_2 = 0x8000 | 0x7C00;
+	constexpr uint16_t GRD_3 = 0x8000 | 0x7FFF;
+	// The control quad (polygon, polyline) A, B, C, D, and the control line from A to E
+	constexpr int QA_X = 16, QA_Y = 8, QB_X = 60, QB_Y = 12, QC_X = 50, QC_Y = 40, QD_X = 20, QD_Y = 36;
+	constexpr int LE_X = 80, LE_Y = 30;
 
 	struct Rig
 	{
@@ -134,38 +152,52 @@ namespace
 			else vdp1->_spriteNormal(c);
 		}
 		std::vector<uint8_t> bank() const { return bus->vdp1Fb; }
+		// the gouraud table of the control scenes, and the command that reads it
+		void gouraud(saturn::Vdp1::Command& c)
+		{
+			vram16(GOURAUD_ADDR, GRD_0);
+			vram16(GOURAUD_ADDR + 2, GRD_1);
+			vram16(GOURAUD_ADDR + 4, GRD_2);
+			vram16(GOURAUD_ADDR + 6, GRD_3);
+			c.pmod = static_cast<uint16_t>(c.pmod | PMOD_GOURAUD);
+			c.grda = static_cast<uint16_t>(GOURAUD_ADDR / SRCA_UNIT);
+		}
 	};
 
 	int cases = 0, failed = 0;
-	uint64_t offHash = 1469598103934665603ull;   // FNV-1a over every HSS-off bank
+	int hssOnReduced = 0, hssOnNotReduced = 0, hssOff = 0;
+	int hssOnReducedFailed = 0, hssOnNotReducedFailed = 0, hssOffFailed = 0;
+	uint64_t controlHashValue = 14695981039346656037ull;   // FNV-1a over every control scene's bank
 
 	void hashBank(const std::vector<uint8_t>& b)
 	{
-		for(uint8_t v : b) { offHash ^= v; offHash *= 1099511628211ull; }
+		for(uint8_t v : b) { controlHashValue ^= v; controlHashValue *= 1099511628211ull; }
 	}
 
 	const char* cmdName(uint16_t t) { return t == CTRL_SCALED ? "scaled" : t == CTRL_DISTORTED ? "distorted" : "normal"; }
 
-	// the bank of the sprite drawn as given; the HSS-off ones go into the control's hash
+	// the bank of the sprite drawn as given
 	std::vector<uint8_t> drawn(uint32_t eos, uint16_t type, uint16_t flip, uint16_t pmod, int w, int n, bool endCodes)
 	{
 		Rig rig;
 		rig.reset(eos);
 		if(endCodes) rig.endCodeCharacter(); else rig.rgbCharacter(w);
 		rig.draw(type, flip, pmod, w, n);
-		std::vector<uint8_t> b = rig.bank();
-		if(!(pmod & PMOD_HSS)) hashBank(b);
-		return b;
+		return rig.bank();
 	}
 
-	// one reduced sprite against hss.py's columns, every row; and the same sprite with HSS off for the hash
-	void reducedCase(uint16_t type, int w, int n, uint32_t eos, uint16_t flip, const std::vector<int>& cols)
+	// one sprite against hss.py's columns, every row
+	void spriteCase(uint16_t type, int hss, int w, int n, uint32_t eos, uint16_t flip, const std::vector<int>& cols)
 	{
 		cases++;
+		const bool isReduced = (hss && n < w);
+		const bool isNotReduced = (hss && n >= w);
+		const bool isOff = (!hss);
+
 		Rig rig;
 		rig.reset(eos);
 		rig.rgbCharacter(w);
-		rig.draw(type, flip, PMOD_RGB | PMOD_HSS, w, n);
+		rig.draw(type, flip, static_cast<uint16_t>(PMOD_RGB | (hss ? PMOD_HSS : 0)), w, n);
 		int bad = 0;
 		std::string first;
 		for(int y = 0; y < CHAR_ROWS; y++)
@@ -186,9 +218,18 @@ namespace
 		if(bad || outside)
 		{
 			failed++;
-			std::printf("%s W=%d n=%d EOS=%u flip=%d: %d dots differ (%s), %d outside\n", cmdName(type), w, n, eos, flip ? 1 : 0, bad, first.c_str(), outside);
+			const char* hssStr = hss ? "HSS on" : "HSS off";
+			std::printf("%s %s W=%d n=%d EOS=%u flip=%d: %d dots differ (%s), %d outside\n", hssStr, cmdName(type), w, n, eos, flip ? 1 : 0, bad, first.c_str(), outside);
+			if(isReduced) hssOnReducedFailed++;
+			else if(isNotReduced) hssOnNotReducedFailed++;
+			else if(isOff) hssOffFailed++;
 		}
-		drawn(eos, type, flip, PMOD_RGB, w, n, false);
+		else
+		{
+			if(isReduced) hssOnReduced++;
+			else if(isNotReduced) hssOnNotReduced++;
+			else if(isOff) hssOff++;
+		}
 	}
 
 	// two banks that must be equal
@@ -202,6 +243,60 @@ namespace
 		cases++;
 		if(a == b) { failed++; std::printf("%s: the banks are equal\n", what); }
 	}
+
+	// Scenes #165 must not change: lines, polylines and polygons have no character to pick dots from, and a
+	// normal sprite or a sprite as wide as its character gets dot i from either rule, so every one of these
+	// banks is the same before and after the fix, and so is their hash
+	saturn::Vdp1::Command controlCommand(uint16_t ctrl, bool gouraud, Rig& rig)
+	{
+		saturn::Vdp1::Command c{};
+		c.ctrl = ctrl;
+		c.pmod = PMOD_RGB;
+		c.colr = POLY_COLR;
+		c.xa = QA_X; c.already = QA_Y;
+		if(ctrl == CTRL_LINE) { c.xb = LE_X; c.yb = LE_Y; }
+		else { c.xb = QB_X; c.yb = QB_Y; c.xc = QC_X; c.yc = QC_Y; c.xd = QD_X; c.yd = QD_Y; }
+		if(gouraud) rig.gouraud(c);
+		return c;
+	}
+	void controlHash()
+	{
+		// a, b. polygons, lines and polylines, each without gouraud and with it
+		for(uint16_t ctrl : { CTRL_POLYGON, CTRL_LINE, CTRL_POLYLINE })
+			for(bool gouraud : { false, true })
+			{
+				Rig rig;
+				rig.reset(0);
+				const saturn::Vdp1::Command c = controlCommand(ctrl, gouraud, rig);
+				if(ctrl == CTRL_POLYGON) rig.vdp1->_polygon(c);
+				else if(ctrl == CTRL_LINE) rig.vdp1->_line(c);
+				else rig.vdp1->_polyline(c);
+				hashBank(rig.bank());
+			}
+
+		// c. normal sprites: no scaling, so no rule to change
+		for(int w : { 8, 16, 32 })
+			for(uint16_t flip : { uint16_t(0), CTRL_FLIP_H })
+			{
+				Rig rig;
+				rig.reset(0);
+				rig.rgbCharacter(w);
+				rig.draw(CTRL_NORMAL, flip, PMOD_RGB, w, w);
+				hashBank(rig.bank());
+			}
+
+		// d. scaled and distorted sprites as wide as their character, HSS off: dot i either way
+		for(uint16_t type : { CTRL_SCALED, CTRL_DISTORTED })
+			for(int w : { 8, 16, 32 })
+				for(uint16_t flip : { uint16_t(0), CTRL_FLIP_H })
+				{
+					Rig rig;
+					rig.reset(0);
+					rig.rgbCharacter(w);
+					rig.draw(type, flip, PMOD_RGB, w, w);
+					hashBank(rig.bank());
+				}
+	}
 }
 
 int main(int argc, char** argv)
@@ -210,21 +305,18 @@ int main(int argc, char** argv)
 	std::ifstream in(argv[1]);
 	if(!in) { std::printf("cannot read %s\n", argv[1]); return 2; }
 
-	// The reduced sprites, from hss.py
-	int reduced = 0;
+	// The sprites, from hss.py
 	std::string line;
 	while(std::getline(in, line))
 	{
 		std::istringstream ls(line);
-		int cmd, w, n, flip; uint32_t eos;
-		if(!(ls >> cmd >> w >> n >> eos >> flip)) continue;
+		int cmd, hss, w, n, flip; uint32_t eos;
+		if(!(ls >> cmd >> hss >> w >> n >> eos >> flip)) continue;
 		std::vector<int> cols;
 		for(int v; ls >> v;) cols.push_back(v);
 		if(static_cast<int>(cols.size()) != n) { std::printf("bad case line: %s\n", line.c_str()); return 2; }
-		reducedCase(cmd == 1 ? CTRL_SCALED : CTRL_DISTORTED, w, n, eos, flip ? CTRL_FLIP_H : 0, cols);
-		reduced++;
+		spriteCase(cmd == 1 ? CTRL_SCALED : CTRL_DISTORTED, hss, w, n, eos, flip ? CTRL_FLIP_H : 0, cols);
 	}
-	const int reducedFailed = failed;
 
 	// What HSS leaves alone, against the same sprite without it
 	for(uint16_t type : { CTRL_SCALED, CTRL_DISTORTED })
@@ -257,8 +349,16 @@ int main(int argc, char** argv)
 		}
 	}
 
-	std::printf("reduced sprites: %d of %d pass\n", reduced - reducedFailed, reduced);
-	std::printf("the rest: %d of %d pass\n", (cases - reduced) - (failed - reducedFailed), cases - reduced);
-	std::printf("HSS-off banks hash: %016llx\n", static_cast<unsigned long long>(offHash));
+	controlHash();
+
+	const int groupCases = hssOnReduced + hssOnNotReduced + hssOff
+		+ hssOnReducedFailed + hssOnNotReducedFailed + hssOffFailed;
+	const int groupFailed = hssOnReducedFailed + hssOnNotReducedFailed + hssOffFailed;
+
+	std::printf("HSS on, reduced: %d of %d pass\n", hssOnReduced, hssOnReduced + hssOnReducedFailed);
+	std::printf("HSS on, not reduced: %d of %d pass\n", hssOnNotReduced, hssOnNotReduced + hssOnNotReducedFailed);
+	std::printf("HSS off: %d of %d pass\n", hssOff, hssOff + hssOffFailed);
+	std::printf("the rest: %d of %d pass\n", (cases - groupCases) - (failed - groupFailed), cases - groupCases);
+	std::printf("control hash: %016llx\n", static_cast<unsigned long long>(controlHashValue));
 	return failed ? 1 : 0;
 }

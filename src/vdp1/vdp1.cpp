@@ -1,7 +1,7 @@
 /**
  *    Name:         vdp1.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.3
+ *    Version:      0.1.4
  *    Created:      17-11-2026
  *    Modified:     23-11-2026
  *    Author:       Sebastian Toyos
@@ -1043,7 +1043,7 @@ void Vdp1::_precomputeCommand(const Command& cmd)
 // HSS, follow two rules, which emu/tests/vdp1/hss.py checks against every row of it: reduced (n < m dots),
 // pixel k takes dot floor((2k + 1) * m / (2n)), the centre of its share; enlarged (n > m), the dot nearest
 // k * (m - 1) / (n - 1), a half going to the lower one, so the first and last dots are both drawn.
-// Lines HSS doesn't reduce keep the native's own rule, which differs from the figure's rows with HSS off (#165).
+// Lines HSS doesn't reduce take the same rules over the whole character (_figureDot, #165).
 //? The figure has only an 8-dot character and X; other widths follow the same rules, and the rows a sprite
 //? reduced vertically samples are left as without HSS: the console with the link (#1-#3).
 // Parity is the character's own (the original picture's coordinates): with horizontal flip, which
@@ -1051,21 +1051,32 @@ void Vdp1::_precomputeCommand(const Command& cmd)
 //? Whether flip keeps the parity of the character or of the drawing order, untested (#1-#3).
 int32_t Vdp1::_hssColumn(int32_t i)
 {
-	const int32_t n = this->_drawTexLength;
 	const int32_t m = static_cast<int32_t>(this->_charWidth >> 1);
+	const int32_t s = _figureDot(i, this->_drawTexLength, m);
+	const uint32_t parity = (this->_gpFlip & 1) ? (this->_gpEos ^ 1) : this->_gpEos;
+	return 2 * s + static_cast<int32_t>(parity);
+}
+
+// Figure 6.5's two rules (ST-013-R3 p.82), the dot k of an m-dot line drawn n dots wide takes: reduced (n <= m),
+// floor((2k + 1) * m / (2n)), the centre of its share; enlarged (n > m), the dot nearest k * (m - 1) / (n - 1),
+// a half going to the lower one, so the first and last dots are both drawn. Every row of the figure, with HSS
+// off and on, follows them (emu/tests/vdp1/hss.py checks it). The result is kept inside the line: k runs past
+// n - 1 only if _drawLine's count and _drawQuad's length disagree, and an empty character gives dot 0.
+//ok, 23-11-2026
+int32_t Vdp1::_figureDot(int32_t k, int32_t n, int32_t m)
+{
+	if(m <= 0 || n <= 0) return 0;
 	int32_t s;
-	if(n <= m) s = ((2 * i + 1) * m) / (2 * n);
+	if(n <= m) s = ((2 * k + 1) * m) / (2 * n);
 	else
 	{
-		// The nearest dot with a half going down: ceil((2i(m - 1) - (n - 1)) / (2(n - 1))); a negative
+		// The nearest dot with a half going down: ceil((2k(m - 1) - (n - 1)) / (2(n - 1))); a negative
 		// numerator lies between -den and 0, where the ceiling is 0
-		const int32_t num = 2 * i * (m - 1) - (n - 1);
+		const int32_t num = 2 * k * (m - 1) - (n - 1);
 		const int32_t den = 2 * (n - 1);
 		s = (num >= 0) ? (num + den - 1) / den : -((-num) / den);
 	}
-	s = std::min(std::max(s, 0), m - 1);
-	const uint32_t parity = (this->_gpFlip & 1) ? (this->_gpEos ^ 1) : this->_gpEos;
-	return 2 * s + static_cast<int32_t>(parity);
+	return std::min(std::max(s, 0), m - 1);
 }
 
 // --- Texture sampling and color format (equivalent to getpixel) ---
@@ -1464,9 +1475,15 @@ void Vdp1::_drawLine(const Command& cmd, int32_t x1, int32_t y1, int32_t x2, int
 bool Vdp1::_pixelDraw(int32_t x, int32_t y, int32_t i)
 {
 	this->_colLeft.r += this->_drawStepR; this->_colLeft.g += this->_drawStepG; this->_colLeft.b += this->_drawStepB;
-	// High-speed shrink changes only the lines to be reduced, fewer dots than the character is wide (p.81)
-	const int32_t currentStep = (this->_gpHss && this->_drawTexLength < static_cast<int32_t>(this->_charWidth))
-		? this->_hssColumn(i) : static_cast<int32_t>(i * this->_drawStepTex);
+	// A line of a quad (_drawTexLength > 0) takes its character's dots by Figure 6.5's rules (p.82), and
+	// high-speed shrink changes only the lines to be reduced, fewer dots than the character is wide (p.81).
+	// Lines and polylines (_lineGouraud) have no character and keep their step, 0.
+	//? Only X: the rows a sprite drawn taller or shorter than its character shows are still floor(i * H / total)
+	//? (_drawQuad), which the figure doesn't show: the console with the link (#1-#3).
+	int32_t currentStep;
+	if(this->_drawTexLength <= 0) currentStep = static_cast<int32_t>(i * this->_drawStepTex);
+	else if(this->_gpHss && this->_drawTexLength < static_cast<int32_t>(this->_charWidth)) currentStep = this->_hssColumn(i);
+	else currentStep = _figureDot(i, this->_drawTexLength, static_cast<int32_t>(this->_charWidth));
 	if(this->_getpixel(this->_drawNumLine, currentStep))
 	{
 		if(currentStep != this->_drawPreviousStep) { this->_drawPreviousStep = currentStep; if(++this->_drawEnds == 2) return true; }
@@ -1483,6 +1500,7 @@ void Vdp1::_lineGouraud(const Command& cmd, int32_t x1, int32_t y1, int32_t x2, 
 	const double stepG = this->_interp(table1.g, table2.g, len);
 	const double stepB = this->_interp(table1.b, table2.b, len);
 	this->_colLeft.r = table1.r; this->_colLeft.g = table1.g; this->_colLeft.b = table1.b;
+	this->_drawTexLength = 0;   // no character: _pixelDraw keeps the step, not the last quad's line (#165)
 	this->_drawLine(cmd, x1, y1, x2, y2, false, 0, 0, stepR, stepG, stepB);
 }
 
