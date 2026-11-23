@@ -1,7 +1,7 @@
 /**
  *    Name:         headless.cpp
  *    Description:  Runs the native emulator without a window, frame by frame; a line-for-line port of htmlsaturn's headless.mjs.
- *    Version:      0.8.3
+ *    Version:      0.8.4
  *    Created:      17-11-2026
  *    Modified:     23-11-2026
  *    Author:       Sebastian Toyos
@@ -337,8 +337,11 @@ namespace
 
 	// --cart (#150): the backup carts by the name the issue gives them, the chip's Mbit as Yabause names its
 	// types. Their sizes and IDs are cart.cpp's CART_SPECS (//? there: not in the manuals Sebas allows).
+	// "none" (#156) leaves the slot empty whatever the disc's serial asks for: every Janus disc carries
+	// libjanus/ip/ip.sx's product ID T-99901G, which CART_GAMES gives the 1 MB RAM cart.
 	struct CartOption { const char* name; int type; };
 	static const CartOption CART_OPTIONS[] = {
+		{ "none", Cartridge::NONE },
 		{ "backup-4m", Cartridge::BACKUP_512K },
 		{ "backup-8m", Cartridge::BACKUP_1M },
 		{ "backup-16m", Cartridge::BACKUP_2M },
@@ -645,11 +648,11 @@ int main(int argc, char** argv)
 	{
 		if(argc < 4)
 		{
-			std::cerr << "Usage: " << argv[0] << " <game folder or .cue> <frames> <bios file> [--trace [dumpFrame]] [--events=F0-F1] [--png <file>] [--input <file.json>] [--dump <dir>] [--audio <file.wav>] [--smem <8 hex digits>] [--smem-file <file>] [--cart backup-4m|backup-8m|backup-16m|backup-32m] [--backup <file>] [--cart-backup <file>] [--unformatted] [--sci-out <file>] [--vdp2-reads <file>]" << std::endl;
+			std::cerr << "Usage: " << argv[0] << " <game folder or .cue> <frames> <bios file> [--trace [dumpFrame]] [--events=F0-F1] [--png <file>] [--input <file.json>] [--dump <dir>] [--audio <file.wav>] [--smem <8 hex digits>] [--smem-file <file>] [--cart none|backup-4m|backup-8m|backup-16m|backup-32m] [--backup <file>] [--cart-backup <file>] [--unformatted] [--sci-out <file>] [--vdp2-reads <file>]" << std::endl;
 			std::cerr << "  --audio: the SCSP's output as a 32-bit float stereo WAV at 44,100 Hz, float so the samples keep the engine's bits (diag/audio-hash.mjs's hash, #105)" << std::endl;
 			std::cerr << "  --smem: the SMPC's 4 bytes of battery-backed memory at power-on, SMEM1 first as INTBACK returns them in OREG12-15 (ST-169-R1 p.41); without it they are 0, a console with no battery (p.44) (#151)" << std::endl;
 			std::cerr << "  --smem-file: the battery: SMEM at power-on comes from the file (4 bytes; a missing file is 0, a battery just put in), and after the last frame the file gets SMEM as the run left it, so what the BIOS or the program wrote with SETSMEM is there for the next run; --smem, if given too, replaces the file's bytes at power-on (#151)" << std::endl;
-			std::cerr << "  --cart: that backup cartridge in the slot instead of the one the disc's serial asks for (#150)" << std::endl;
+			std::cerr << "  --cart: that backup cartridge in the slot instead of the one the disc's serial asks for (#150); none: the slot empty (#156)" << std::endl;
 			std::cerr << "  --backup, --cart-backup: the internal and the cartridge's backup memory, loaded from the image at power-on when the file exists and written to it at the end (#150)" << std::endl;
 			std::cerr << "  --unformatted: both backup memories start as nothing has formatted them, so formatting them is the BIOS's own work (#150)" << std::endl;
 			std::cerr << "  --sci-out: each character the SH-2s' SCI shifts out, one text line \"<frame> <master|slave> <cycle> <byte>\": the cycle its last stop bit ended on that CPU's counter (--trace's mc=/sc=), the byte in hex; text, so a diff or a grep reads it and one file keeps both CPUs apart (#149)" << std::endl;
@@ -729,7 +732,7 @@ int main(int argc, char** argv)
 				if(cartName == c.name) cartOverride = c.type;
 			if(cartOverride == CART_BY_SERIAL)
 			{
-				std::cerr << "HEADLESS: --cart " << cartName << ": not a cartridge (backup-4m, backup-8m, backup-16m or backup-32m)" << std::endl;
+				std::cerr << "HEADLESS: --cart " << cartName << ": not a cartridge (none, backup-4m, backup-8m, backup-16m or backup-32m)" << std::endl;
 				return 2;
 			}
 		}

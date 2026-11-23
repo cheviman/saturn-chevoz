@@ -1,9 +1,9 @@
 /**
  *    Name:         cart.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.2.0
+ *    Version:      0.2.1
  *    Created:      17-11-2026
- *    Modified:     22-11-2026
+ *    Modified:     23-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -44,7 +44,7 @@ const CartSpec CART_SPECS[10] =
 {
 	// --- No cartridge ---
 	// Yabause: the Dummy handlers return 0xFF/0xFFFF/0xFFFFFFFF and cartid=0xFF.
-	{ "No cartridge", 0xFF, 0, nullptr, 0 },
+	{ "No cartridge", 0xFF, CART_CTG_UNMEASURED, 0, nullptr, 0 },
 
 	// --- Backup RAM cart (external backup memory, for saves) ---
 	// The "usable" size is HALF the buffer: the chip is 8-bit on a
@@ -54,21 +54,22 @@ const CartSpec CART_SPECS[10] =
 	// Yabause calls it (it names it by the chip's Mbit).
 	//? The sizes and the IDs of these four rows are not in the hardware manuals Sebas allows (cart.h,
 	//? #150): Yabause's and Mednafen's, which agree.
-	{ nullptr, 0, 0, nullptr, 0 }, // index 1 unused
-	{ "Backup RAM 512 KB (4 Mbit)", 0x21, 0x100000, "backup", 0x0FFFFF },
-	{ "Backup RAM 1 MB (8 Mbit)", 0x22, 0x200000, "backup", 0x1FFFFF },
-	{ "Backup RAM 2 MB (16 Mbit)", 0x23, 0x400000, "backup", 0x3FFFFF },
-	{ "Backup RAM 4 MB (32 Mbit)", 0x24, 0x800000, "backup", 0x7FFFFF },
+	//? No row's cartridge code (ctg) is in them either: CART_CTG_UNMEASURED, the open emulators' 0 (cart.h, #156).
+	{ nullptr, 0, 0, 0, nullptr, 0 }, // index 1 unused
+	{ "Backup RAM 512 KB (4 Mbit)", 0x21, CART_CTG_UNMEASURED, 0x100000, "backup", 0x0FFFFF },
+	{ "Backup RAM 1 MB (8 Mbit)", 0x22, CART_CTG_UNMEASURED, 0x200000, "backup", 0x1FFFFF },
+	{ "Backup RAM 2 MB (16 Mbit)", 0x23, CART_CTG_UNMEASURED, 0x400000, "backup", 0x3FFFFF },
+	{ "Backup RAM 4 MB (32 Mbit)", 0x24, CART_CTG_UNMEASURED, 0x800000, "backup", 0x7FFFFF },
 
 	// --- RAM cart (expansion DRAM) ---
-	{ "RAM cart 1 MB (8 Mbit DRAM)", 0x5A, 0x100000, "dram", 0 },
-	{ "RAM cart 4 MB (32 Mbit DRAM)", 0x5C, 0x400000, "dram", 0 },
+	{ "RAM cart 1 MB (8 Mbit DRAM)", 0x5A, CART_CTG_UNMEASURED, 0x100000, "dram", 0 },
+	{ "RAM cart 4 MB (32 Mbit DRAM)", 0x5C, CART_CTG_UNMEASURED, 0x400000, "dram", 0 },
 
 	// --- ROM cart (KOF'95, Ultraman) ---
 	// Yabause sets cartid=0xFF with the comment "I have no idea what the real
 	// id is", and Mednafen (rom.c) simply registers no ID handler: so
 	// the ID stays at open bus. Both sources agree on 0xFF.
-	{ "ROM cart 2 MB (16 Mbit)", 0xFF, 0x200000, "rom", 0 }
+	{ "ROM cart 2 MB (16 Mbit)", 0xFF, CART_CTG_UNMEASURED, 0x200000, "rom", 0 }
 };
 
 Cartridge::Cartridge(int type)
@@ -79,6 +80,7 @@ Cartridge::Cartridge(int type)
 
 	this->name = spec.name;
 	this->id = spec.id;          // what readId() returns
+	this->ctg = spec.ctg;        // what INTBACK reports in OREG8 (#156)
 	this->kind = spec.kind ? spec.kind : "";       // "dram" | "backup" | "rom" | null
 	this->window = spec.win;       // window mask (backup only)
 

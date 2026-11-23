@@ -1,9 +1,9 @@
 /**
  *    Name:         cart.h
  *    Description:  Sega Saturn A-bus cartridge emulation (DRAM, Backup RAM, ROM); a line-for-line port of htmlsaturn's cart.js.
- *    Version:      0.2.0
+ *    Version:      0.2.1
  *    Created:      16-11-2026
- *    Modified:     22-11-2026
+ *    Modified:     23-11-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -61,9 +61,22 @@ static constexpr const char* CART_SIGNATURE_BACKUP = "BackUpRam Format";
 //? Neither manual gives the backup carts' sizes or the byte the ID register returns: the rows' size
 //? and id are Yabause's and Mednafen's, which agree, until a cartridge on the bench says.
 
+// OREG8's cartridge code (#156): INTBACK's status gives only CTG1 and CTG0, in bits 1-0, with bits 7-2 at
+// 0 (ST-169-R1, OREG8 20100031H, p. 39; Technical Bulletin's INTBACK table says the same). It is not the ID
+// register's byte: that one is read on the A-bus, at CART_ADDR_ID.
+static constexpr uint8_t CART_CTG_MASK = 0x03;
+//? Which code each cartridge gives, and the slot's code with nothing in it, are in no manual Sebas allows:
+//? p. 39 names the two bits and nothing more. Every row, the empty slot's included, carries 0, which is what
+//? Ymir (smpc.cpp, "TODO: read cartridge code from cartridge"), Mednafen (smpc.cpp, "TODO FIXME: Cartridge
+//? code?") and Yabause (smpc.c, "FIXME : random value") report for any cartridge. A console with each
+//? cartridge in the slot is what settles it; the SAROO sits in that slot itself, so the empty slot needs
+//? another way to boot a disc.
+static constexpr uint8_t CART_CTG_UNMEASURED = 0x00;
+
 struct CartSpec {
     const char* name;
     uint8_t id;
+    uint8_t ctg;      // the cartridge code INTBACK reports in OREG8's bits 1-0 (CART_CTG_MASK, #156)
     size_t size;
     const char* kind; // "dram" | "backup" | "rom" | nullptr
     uint32_t win;
@@ -182,6 +195,7 @@ public:
     int type;              // Cartridge type identifier (constant enum value).
     std::string name;      // Human-readable name of the cartridge type.
     uint8_t id;            // Value returned by the ID register (0x04FFFFFF).
+    uint8_t ctg;           // Cartridge code the SMPC reports in OREG8 (CART_CTG_MASK, #156).
     std::string kind;      // Cartridge category: "dram", "backup", "rom", or empty string (null).
     uint32_t window;       // Address window mask for backup RAM.
     

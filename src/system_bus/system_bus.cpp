@@ -1,9 +1,9 @@
 /**
  *    Name:         system_bus.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.0
+ *    Version:      0.1.1
  *    Created:      17-11-2026
- *    Modified:     22-11-2026
+ *    Modified:     23-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -838,12 +838,12 @@ void SystemBus::_intbackStatus()
 	o(0x5, bcd(f.hour));        // hour (0-23)
 	o(0x6, bcd(f.minute));      // minute (0-59)
 	o(0x7, bcd(f.second));      // second (0-59)
-	// OREG8: code of the inserted cartridge. It was stuck at 0x00 -"no cartridge"-
-	// even when there was one: putCartridge() connects the RAM cart by the game's serial
-	// (cart.js, CART_GAMES) but the SMPC kept reporting there was nothing. A
-	// game that REQUIRES the cartridge -X-Men vs. Street Fighter asks for the 4 MB one- asks
-	// through here and does not boot if we tell it it is not there.
-	o(0x8, this->cart ? (this->cart->id & 0xFF) : 0x00);
+	// OREG8: the cartridge code, CTG1 and CTG0 in bits 1-0 and bits 7-2 at 0 (ST-169-R1, OREG8 20100031H,
+	// p. 39). bus.js put the cartridge's whole ID here (0x5C for the 4 MB RAM cart, 0x21 for a 4 Mbit backup
+	// cart): that byte is the ID register's, which a program reads on the A-bus (CART_ADDR_ID), not the SMPC's
+	// (#156). The code of each cartridge and of the empty slot is cart.h's ctg, //? there: no manual Sebas
+	// allows gives it.
+	o(0x8, (this->cart ? this->cart->ctg : CART_SPECS[Cartridge::NONE].ctg) & CART_CTG_MASK);
 	o(0x9, this->areaCode);               // area code: comes from the BIOS (_detectAreaBios)
 	// OREG10 = system status 1 (INTBACK status):
 	//     bit7=0 | bit6=DOTSEL | bit5=1 | bit4=1 | bit3=MSHNMI | bit2=1 | bit1=SYSRES | bit0=SNDRES
