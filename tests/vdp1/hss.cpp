@@ -9,7 +9,7 @@
  *                  codes, ignored with HSS on whether reduced or enlarged (p.81) as ECD 1 ignores them. The
  *                  last line is a hash of control scenes (polygons, lines, polylines, normal sprites, sprites
  *                  as wide as their character) that #165 must leave as they were: the same in both builds.
- *    Version:      0.1.1
+ *    Version:      0.1.2
  *    Created:      23-11-2026
  *    Modified:     23-11-2026
  *    Author:       Sebastian Toyos
@@ -104,11 +104,13 @@ namespace
 			return static_cast<uint16_t>((bus->vdp1Fb[o] << 8) | bus->vdp1Fb[o + 1]);
 		}
 
-		// a clean bank, TVMR 0 and FBCR with EOS, the system clipping over the whole bank
+		// a clean bank, TVMR 0 and FBCR with EOS, latched by a frame buffer switch as the drawing reads it
+		// (p.35, #166), the system clipping over the whole bank
 		void reset(uint32_t eos)
 		{
 			reg(TVMR, 0);
 			reg(FBCR, eos ? FBCR_EOS : 0);
+			vdp1->_swapBanks();
 			vdp1->_configureGeometry();
 			vdp1->sysX2 = BANK_W - 1;
 			vdp1->sysY2 = BANK_H - 1;

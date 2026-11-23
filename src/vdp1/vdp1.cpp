@@ -97,6 +97,7 @@ Vdp1::Vdp1(SystemBus* bus)
 	  _spi{0, 0, 0, false, false},
 	  _pris{},
 	  _ccrs{},
+	  _fbcrSwitch(0),
 	  _loprPending(0),
 	  lastPlot(false),
 	  lastErase(false),
@@ -401,11 +402,22 @@ std::vector<uint8_t>& Vdp1::render()
     return this->_composeOutput();
 }
 
+// FBCR's bits that vary when the frame buffer is switched (ST-013-R3 p.35): EOS (bit 4, p.44), DIE
+// (bit 3) and DIL (bit 2). _swapBanks latches them; the drawing reads the latch (#166).
+namespace
+{
+	constexpr uint16_t FBCR_EOS = 0x0010;
+	constexpr uint16_t FBCR_DIE = 0x0008;
+	constexpr uint16_t FBCR_DIL = 0x0004;
+	constexpr uint16_t FBCR_AT_SWITCH = FBCR_EOS | FBCR_DIE | FBCR_DIL;
+}
+
 // TVMR sets the size and depth of the bank (VIDSoftVdp1DrawStartBody).
+// DIE is the one the last switch latched (#166), as the bank being drawn uses it.
 void Vdp1::_configureGeometry()
 {
     const uint16_t tvmr = this->_tvmr();
-    this->_interlaced = (this->_fbcr() & 0x8) ? 2 : 1;   // DIE: double interlace
+    this->_interlaced = (this->_fbcrSwitch & FBCR_DIE) ? 2 : 1;   // DIE: double interlace
     if(tvmr & 0x1)   // TVM0: 8 bits per pixel framebuffer
     {
         if(tvmr & 0x2) { this->_fbWidth = 512;  this->_fbHeight = 512; }   // TVM1: rotation
@@ -573,6 +585,14 @@ bool Vdp1::_swapBanks()
 	}
 	this->bus->vdp1ChangeManual = false;
 	this->lastSwap = true;
+	// EOS, DIE and DIL take effect here, at the switch, automatic (FCM 0) or asked for (FCM 1): the frame buffer
+	// switching settings (p.35). The drawing after it reads them from the latch, so a write between two
+	// commands or after the switch waits for the next one (#166).
+	//? The native switches at the end of plot(), after the frame's drawing and one frame before the console
+	//? (see plot()): a write in the V blank is latched here before the next drawing, as at the console's
+	//? switch; a write during the display, before the console's switch, reaches the drawing one frame later
+	//? here. Not measured on a console (#1-#3).
+	this->_fbcrSwitch = this->_fbcr() & FBCR_AT_SWITCH;
 	// LOPR: the bank change LATCHES COPR (the address of the last command
 	// processed in this frame). The register is written in the next plot();
 	// see the long comment up above.
@@ -997,7 +1017,6 @@ uint32_t Vdp1::_maskVisible(uint32_t mode)
 namespace
 {
 	constexpr uint32_t CMDPMOD_HSS = 0x1000;         // CMDPMOD bit 12, p.79
-	constexpr uint32_t FBCR_EOS_SHIFT = 4;           // FBCR bit 4, p.44
 	constexpr uint32_t CMDCTRL_SCALED = 0x1;         // command selection bits, p.70
 	constexpr uint32_t CMDCTRL_DISTORTED = 0x2;
 	constexpr uint32_t CMDCTRL_DISTORTED_MIRROR = 0x3;   // undocumented, drawn as 2 (_drawCommands)
@@ -1024,10 +1043,8 @@ void Vdp1::_precomputeCommand(const Command& cmd)
 	// HSS on another command is a setting the manual forbids (p.81) and doesn't describe: it is read as off.
 	//? What the console draws with it, untested (#1-#3).
 	this->_gpHss = (pmod & CMDPMOD_HSS) != 0 && (type == CMDCTRL_SCALED || type == CMDCTRL_DISTORTED || type == CMDCTRL_DISTORTED_MIRROR);
-	// The manual says EOS changes when the frame buffers switch (p.35); it is read here as it stands, as
-	// _configureGeometry and _checkDil read DIE and DIL of the same register.
-	//? The latch at the switch, which the three share, is not emulated (#166).
-	this->_gpEos = (this->_fbcr() >> FBCR_EOS_SHIFT) & 1;
+	// EOS changes when the frame buffers switch (p.35): the one the last switch latched (#166).
+	this->_gpEos = (this->_fbcrSwitch & FBCR_EOS) ? 1 : 0;
 	// Selecting 1 makes the source picture's end code be ignored, whether the sprite is
 	// scaled up or down (p.81); the command notes repeat it (p.158). The end code table on
 	// p.145 disagrees in one row: HSS 1 with ECD 0 on an enlarged sprite keeps the end code. The two texts
@@ -1211,11 +1228,11 @@ bool Vdp1::_estaClipped(const Command& cmd, int32_t x, int32_t y)
 }
 
 // CheckDil: in double interlace (FBCR bit 3 = DIE) only every other line is drawn
-// (one field); DIL (bit 2) picks which.
+// (one field); DIL (bit 2) picks which, as the last switch latched it (#166).
 bool Vdp1::_checkDil(int32_t y)
 {
 	if(this->_interlaced != 2) return false;
-	const uint32_t dil = (this->_fbcr() >> 2) & 1;
+	const uint32_t dil = (this->_fbcrSwitch & FBCR_DIL) ? 1 : 0;
 	return dil ? ((y & 1) == 0) : ((y & 1) != 0);
 }
 

@@ -151,6 +151,10 @@ public:
     std::array<uint8_t, 8> _pris;
     std::array<uint8_t, 8> _ccrs;
 
+    // FBCR's EOS, DIE and DIL as the last frame buffer switch left them (_swapBanks): the drawing takes them
+    // from here, not from the register (ST-013-R3 p.35, #166)
+    uint16_t _fbcrSwitch;
+
     // Latched LOPR
     uint32_t _loprPending;
 
