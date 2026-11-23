@@ -662,9 +662,14 @@ void Vdp2::_lineColorSpriteLayer()
 	for(int j = this->_fieldStart; j < this->height; j += this->_fieldStep)
 	{
 		uint8_t* e = this->spriteLineColor.data() + static_cast<size_t>(j) * VDP2_SPRITE_LNC_BYTES;
-		e[VDP2_SPRITE_LNC_ON] = on ? 1 : 0;
-		if(!on) continue;
-		const LineScreen& ls = this->_lnc->lncl;
+		const LineScreen* lsp = on ? &this->_lnc->lncl : nullptr;
+		//? configFromRegisters reads the table with the height before render()'s _configureResolution, so on the
+		// frame the height grows the lines past it were not read: they get no line color rather than a guessed one.
+		// _putPixelLayer's lncl.lines[j] and the back screen's bs.lines[j] read past the table there too.
+		if(lsp && !lsp->lines.empty() && static_cast<size_t>(j) >= lsp->lines.size()) lsp = nullptr;
+		e[VDP2_SPRITE_LNC_ON] = lsp ? 1 : 0;
+		if(!lsp) continue;
+		const LineScreen& ls = *lsp;
 		const std::array<int, 3>& c = ls.lines.empty() ? ls.color : ls.lines[j];
 		e[0] = static_cast<uint8_t>(c[0]);
 		e[1] = static_cast<uint8_t>(c[1]);
