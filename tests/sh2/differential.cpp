@@ -5,7 +5,9 @@
  *                  htmlsaturn's JS. Rebuilds the same states as the exporter: xorshift32 PRNG, 1 MB of flat
  *                  RAM per state, registers per (opcode, state), the instruction at 0x1000 and a NOP behind it.
  *                  Undefined code (PREF @Rn's, the only one in the cases) is counted and not compared (#163).
- *    Version:      0.1.1
+ *                  A delayed branch that runs its slot costs the native the slot's states more than htmlsaturn
+ *                  (#172), and its expected cycles say so.
+ *    Version:      0.1.2
  *    Created:      16-11-2026
  *    Modified:     23-11-2026
  *    Author:       Sebastian Toyos
@@ -157,6 +159,33 @@ bool parse(const std::string& line, Case& c)
 	return true;
 }
 
+// The slot the cases put behind every instruction: a NOP, 1 state (SH7604 manual, table 2.17, p.40).
+const int64_t SLOT_NOP_CYCLES = 1;
+// SR's T bit (2.1.3).
+const uint32_t SR_T = 1;
+
+// Whether `op` is a delayed branch that runs its slot from a state whose SR is `sr`: BRA, BSR, BRAF, BSRF, JMP, JSR,
+// RTS and RTE always, BT/S when T is 1 and BF/S when T is 0 (table 2.16, p.39; table 2.17 for RTE). The native adds
+// the slot's states to the branch's (#172); htmlsaturn, which exported the cases, charges the branch's alone, as
+// the native did before. The manual gives each instruction its own states, the slot's included: the native follows
+// it, and the cases' cycles are htmlsaturn's, so this is where the two are told apart.
+bool slotRuns(uint16_t op, uint32_t sr)
+{
+	switch(op >> 12)
+	{
+		case 0xA: case 0xB: return true;                                   // BRA, BSR
+		case 0x8:
+			if((op & 0xFF00) == 0x8D00) return (sr & SR_T) != 0;          // BT/S
+			if((op & 0xFF00) == 0x8F00) return (sr & SR_T) == 0;          // BF/S
+			return false;
+		case 0x0:
+			if(op == 0x000B || op == 0x002B) return true;                  // RTS, RTE
+			return (op & 0x00FF) == 0x0003 || (op & 0x00FF) == 0x0023;   // BSRF, BRAF
+		case 0x4: return (op & 0x00FF) == 0x000B || (op & 0x00FF) == 0x002B;   // JSR, JMP
+		default: return false;
+	}
+}
+
 }
 
 int main(int argc, char** argv)
@@ -246,6 +275,7 @@ int main(int argc, char** argv)
 		bus.undo.clear();
 		bus.writes.clear();
 
+		const uint32_t srBefore = cpu.sr;
 		int64_t c0 = cpu.cycles;
 		cpu.step();
 		int64_t c1 = cpu.cycles;
@@ -294,9 +324,10 @@ int main(int argc, char** argv)
 			std::snprintf(buf, sizeof buf, "pc expected 0x%08x, got 0x%08x", c.pc, cpu.pc);
 			why = buf;
 		}
-		if(why.empty() && (c1 - c0) != c.cycles)
+		const int64_t cyclesExpected = c.cycles + (slotRuns(static_cast<uint16_t>(c.op), srBefore) ? SLOT_NOP_CYCLES : 0);
+		if(why.empty() && (c1 - c0) != cyclesExpected)
 		{
-			std::snprintf(buf, sizeof buf, "cycles expected %lld, got %lld", static_cast<long long>(c.cycles), static_cast<long long>(c1 - c0));
+			std::snprintf(buf, sizeof buf, "cycles expected %lld, got %lld", static_cast<long long>(cyclesExpected), static_cast<long long>(c1 - c0));
 			why = buf;
 		}
 		if(why.empty() && static_cast<int>(bus.writes.size()) != c.nwrites)

@@ -1921,7 +1921,15 @@ void Sh2::jumpDelayed(uint32_t dest)
 	const bool aePendingBefore = this->aeCpu;
 	this->inSlot = true;
 	if(rewritesPc(slot)) this->slotIllegal = true;
-	else this->execute(slot);   // undefined code there sets slotIllegal in illegal()
+	else
+	{
+		this->execute(slot);   // undefined code there sets slotIllegal in illegal()
+		// The slot is an instruction with its own execution states (SH7604 manual, tables 2.12-2.17, pp.35-41:
+		// BRA's 2 states don't hold its slot's), and step() charges only the branch's. Before, every delayed
+		// branch cost its slot's states less than on the console: #114's DT; NOP x4; BF/S; NOP loop, 8 cycles
+		// by the tables, measured 7 (#172). Undefined code is charged here as step() charges it outside a slot.
+		this->cycles += SH2_CYCLES[slot];
+	}
 	this->inSlot = false;
 	this->_aeCount(aePendingBefore);
 	if(this->halted) return;   // a slot that hangs the CPU (TAS.B, #164) keeps its own PC
