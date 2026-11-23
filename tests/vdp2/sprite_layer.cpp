@@ -2,11 +2,13 @@
  *    Name:         sprite_layer.cpp
  *    Description:  The sprite layer against frames worked out by hand from the VDP2 manual (ST-058-R2): its
  *                  color offset added after its color calculation, with the top image's enable bit (CLOFEN's
- *                  note, p.251, #157), and its transparent process window, WCTLC's upper byte (p.193, #159).
- *                  Each feature has its controls, the same scene without it. Built with
- *                  -DSPRITE_LAYER_BEFORE_157_159 against the core before #157 and #159 it composes as that core
- *                  can, and fails the feature scenes.
- *    Version:      0.1.0
+ *                  note, p.251, #157), its transparent process window, WCTLC's upper byte (p.193, #159), and its
+ *                  color calculation by CCCTL's mode, CCMD's add and CCRTMD's second image's ratio, with the
+ *                  line color SPLCEN inserts under it (pp.231-235, #168). Each feature has its controls, the same
+ *                  scene without it. Built with -DSPRITE_LAYER_BEFORE_157_159 against the core before #157 and
+ *                  #159, or -DSPRITE_LAYER_BEFORE_168 against the core before #168, it composes as that core can,
+ *                  and fails the feature scenes.
+ *    Version:      0.1.1
  *    Created:      23-11-2026
  *    Modified:     23-11-2026
  *    Author:       Sebastian Toyos
@@ -214,11 +216,14 @@ namespace
 			vdp2->render(cfg.get());
 			if(vdp1)
 			{
-#ifdef SPRITE_LAYER_BEFORE_157_159
+#if defined(SPRITE_LAYER_BEFORE_157_159)
 				const std::vector<uint8_t>& s = vdp1->compose(&vdp2->priorities, &vdp2->fb, &vdp2->shadowOk);
-#else
+#elif defined(SPRITE_LAYER_BEFORE_168)
 				const std::vector<uint8_t>& s = vdp1->compose(&vdp2->priorities, &vdp2->fb, &vdp2->shadowOk,
 					&vdp2->fbBeforeOffset, &vdp2->spriteShown);
+#else
+				const std::vector<uint8_t>& s = vdp1->compose(&vdp2->priorities, &vdp2->fb, &vdp2->shadowOk,
+					&vdp2->fbBeforeOffset, &vdp2->spriteShown, &vdp2->_alpha, &vdp2->spriteLineColor);
 #endif
 				std::vector<uint8_t>& fb = vdp2->fb;
 				for(size_t i = 0, n = std::min(s.size(), fb.size()); i + 3 < n; i += 4)
@@ -431,12 +436,143 @@ namespace
 			check("nbg0_w0_sprite_whole", r, 320, 224, windowExpect(allX, span(0, 99)));
 		}
 	}
+
+	// --- C. The sprite's color calculation by CCCTL's mode (ST-058-R2 pp.234-235, #168) ---
+	// The sprite (x 40-119, y 20-99, inRectA) ties NBG0's priority, so it is the top image there; NBG0 is the
+	// bitmap TOP over the whole screen, with no color calculation of its own (N0CCEN 0), so it shows TOP
+	// unblended. CCMD adds the top image and the second image, saturating at FFH; CCRTMD takes the ratio of the
+	// second image's screen: NBG0's, the back screen's where NBG0 is off, the line color's where SPLCEN inserts
+	// it. The frames are worked out with the native's blend, top * a / 255 + second * (255 - a) / 255 with
+	// integer division, a = (31 - ratio) * 8 + 7 (the 6-bit alpha of Vdp2::_alphaOfRatio, then (alpha6 << 2) +
+	// 3); how the console rounds its 32 steps is #169. Ratios: the sprite's own 8 (a 191), NBG0's 16 (a 127),
+	// the back screen's 24 (a 63), the line color's 28 (a 31).
+	constexpr uint32_t CCRNA = 0x108;          // NBG0's color calculation ratio, bits 4-0, p.243
+	constexpr uint32_t CCRLB = 0x10E;          // line color screen ratio bits 4-0 (LCCCRT), back screen bits 12-8 (BKCCRT), p.243
+	constexpr uint32_t LNCLEN = 0xE8;          // line color screen enable, p.231
+	constexpr uint32_t LCTAU = 0xA8;           // line color screen table address, p.171
+	constexpr uint32_t LCTAL = 0xAA;
+	constexpr uint16_t CCCTL_CCMD = 0x0100;    // CCCTL bit 8, add, p.240
+	constexpr uint16_t CCCTL_CCRTMD = 0x0200;  // CCCTL bit 9, the second image's ratio, p.240
+	constexpr uint16_t LNCLEN_SPLCEN = 0x0020; // bit 5, the line color screen inserted under the sprite, p.231
+	constexpr uint16_t CCRSA_RATIO_8 = 0x0008;     // the sprite's ratio 8, CCRSA register 0 in bits 4-0, p.210
+	constexpr uint16_t CCRNA_RATIO_16 = 0x0010;   // NBG0's ratio 16, CCRNA bits 4-0, p.243
+	constexpr uint16_t CCRLB_LINE_28_BACK_24 = 0x181C;   // LCCCRT 28 (0x1C) in bits 4-0, BKCCRT 24 (0x18) in bits 12-8
+	constexpr uint32_t LINE_ADDR = 0x60100;    // the line color table, one entry: VRAM 0x60100 = (LCTA 0x30080) * 2, p.171
+	constexpr uint16_t LCTAU_VALUE = 0x0003;   // LCTA18-16 = 3, LCCLMD (bit 15) 0: one color for every line, p.171
+	constexpr uint16_t LCTAL_VALUE = 0x0080;
+	constexpr uint16_t LINE_CRAM_INDEX = 0x0002;   // the table entry: color RAM entry 2
+	constexpr uint16_t LINE = 0x03E0;              // color RAM entry 2: r5 0, g5 31, b5 0
+
+	void ccScene(Rig& r, uint16_t ccctl, bool nbg0On, uint16_t lnclen, uint16_t prisa)
+	{
+		r.baseScene(TV_320);
+		if(!nbg0On) r.reg(BGON, 0);
+		r.fillBitmap(0, BITMAP_W - 1, TOP);
+		r.reg(SPCTL, SPCTL_TYPE0_CCN7);
+		r.reg(PRISA, prisa);
+		r.reg(CCRSA, CCRSA_RATIO_8);
+		r.reg(CCRNA, CCRNA_RATIO_16);
+		r.reg(CCRLB, CCRLB_LINE_28_BACK_24);
+		r.reg(CCCTL, ccctl);
+		r.reg(LNCLEN, lnclen);
+		r.reg(LCTAU, LCTAU_VALUE);
+		r.reg(LCTAL, LCTAL_VALUE);
+		r.vramWord(LINE_ADDR, LINE_CRAM_INDEX);
+		r.cramWord(1, SPR);
+		r.cramWord(2, LINE);
+		for(int y = 20; y <= 99; y++)
+			for(int x = 40; x <= 119; x++) r.spriteDot(x, y, SPR_DOT_TYPE0);
+	}
+
+	void casesColorCalc()
+	{
+		{
+			// CCMD adds the top image and the second image, saturating at FFH: SPR (248, 0, 128) + TOP (96, 64,
+			// 128) = (344, 64, 256), saturated at 255
+			Rig r; ccScene(r, CCCTL_SPCCEN | CCCTL_CCMD, true, 0, PRIS_TIES_NBG0);
+			check("sprite_ccmd_add_nbg0", r, 320, 224, [](int x, int y) -> Rgb {
+				return inRectA(x, y) ? Rgb{ 255, 64, 255 } : TOP_RGB;
+			});
+		}
+		{
+			// CCRTMD takes NBG0's ratio 16 (a 127): 248*127/255 = 123 + 96*128/255 = 48; 0 + 64*128/255 = 32;
+			// 128*127/255 = 63 + 128*128/255 = 64
+			Rig r; ccScene(r, CCCTL_SPCCEN | CCCTL_CCRTMD, true, 0, PRIS_TIES_NBG0);
+			check("sprite_ccrtmd_nbg0_ratio", r, 320, 224, [](int x, int y) -> Rgb {
+				return inRectA(x, y) ? Rgb{ 171, 32, 127 } : TOP_RGB;
+			});
+		}
+		{
+			// NBG0 off: the second image is the back screen BACK (64, 128, 32) with its ratio 24 (a 63):
+			// 61 + 48; 0 + 96; 31 + 24
+			Rig r; ccScene(r, CCCTL_SPCCEN | CCCTL_CCRTMD, false, 0, PRIS_TIES_NBG0);
+			check("sprite_ccrtmd_back_ratio", r, 320, 224, [](int x, int y) -> Rgb {
+				return inRectA(x, y) ? Rgb{ 109, 96, 55 } : BACK_RGB;
+			});
+		}
+		{
+			// SPLCEN inserts the line color (0, 248, 0) under the sprite with its ratio 28 (a 31): 30 + 0; 0 +
+			// 217; 15 + 0
+			Rig r; ccScene(r, CCCTL_SPCCEN | CCCTL_CCRTMD, true, LNCLEN_SPLCEN, PRIS_TIES_NBG0);
+			check("sprite_ccrtmd_line_color_ratio", r, 320, 224, [](int x, int y) -> Rgb {
+				return inRectA(x, y) ? Rgb{ 30, 217, 15 } : TOP_RGB;
+			});
+		}
+		{
+			// CCMD adds the top image and the line color: SPR (248, 0, 128) + LINE (0, 248, 0)
+			Rig r; ccScene(r, CCCTL_SPCCEN | CCCTL_CCMD, true, LNCLEN_SPLCEN, PRIS_TIES_NBG0);
+			check("sprite_ccmd_add_line_color", r, 320, 224, [](int x, int y) -> Rgb {
+				return inRectA(x, y) ? Rgb{ 248, 248, 128 } : TOP_RGB;
+			});
+		}
+		{
+			// no CCMD or CCRTMD: the sprite's own ratio 8 (a 191) with the line color: 185 + 0; 0 + 62; 95 + 0
+			Rig r; ccScene(r, CCCTL_SPCCEN, true, LNCLEN_SPLCEN, PRIS_TIES_NBG0);
+			check("sprite_own_ratio_line_color", r, 320, 224, [](int x, int y) -> Rgb {
+				return inRectA(x, y) ? Rgb{ 185, 62, 95 } : TOP_RGB;
+			});
+		}
+		// the controls are the same scenes with CCMD and CCRTMD at 0, or with the sprite not the top image, or
+		// without SPCCEN, and the core before #168 passes them
+		{
+			// the sprite's own ratio 8 (a 191) with TOP: 185 + 24; 0 + 16; 95 + 32
+			Rig r; ccScene(r, CCCTL_SPCCEN, true, 0, PRIS_TIES_NBG0);
+			check("sprite_own_ratio_nbg0", r, 320, 224, [](int x, int y) -> Rgb {
+				return inRectA(x, y) ? Rgb{ 209, 16, 127 } : TOP_RGB;
+			});
+		}
+		{
+			// the sprite's own ratio 8 (a 191) with BACK: 185 + 16; 0 + 32; 95 + 8
+			Rig r; ccScene(r, CCCTL_SPCCEN, false, 0, PRIS_TIES_NBG0);
+			check("sprite_own_ratio_back", r, 320, 224, [](int x, int y) -> Rgb {
+				return inRectA(x, y) ? Rgb{ 201, 32, 103 } : BACK_RGB;
+			});
+		}
+		{
+			// the sprite's priority 6 loses to NBG0's 7, so NBG0 is the top image and has no color calculation
+			Rig r; ccScene(r, CCCTL_SPCCEN | CCCTL_CCMD, true, 0, PRIS_BELOW_NBG0);
+			check("layer_over_sprite_ccmd", r, 320, 224, [](int, int) -> Rgb { return TOP_RGB; });
+		}
+		{
+			// no SPCCEN: the sprite is opaque whatever the mode
+			Rig r; ccScene(r, CCCTL_CCMD, true, 0, PRIS_TIES_NBG0);
+			check("sprite_ccmd_no_spccen", r, 320, 224, [](int x, int y) -> Rgb {
+				return inRectA(x, y) ? SPR_RGB : TOP_RGB;
+			});
+		}
+		{
+			// the line color goes only under a sprite that is the top image
+			Rig r; ccScene(r, CCCTL_SPCCEN | CCCTL_CCRTMD, true, LNCLEN_SPLCEN, PRIS_BELOW_NBG0);
+			check("layer_over_sprite_splcen", r, 320, 224, [](int, int) -> Rgb { return TOP_RGB; });
+		}
+	}
 }
 
 int main()
 {
 	casesOffset();
 	casesWindow();
-	std::printf("Sprite layer offset and window: %d cases, %d differ\n", cases, failed);
+	casesColorCalc();
+	std::printf("Sprite layer offset, window and color calculation: %d cases, %d differ\n", cases, failed);
 	return failed == 0 ? 0 : 1;
 }

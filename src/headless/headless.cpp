@@ -1,7 +1,7 @@
 /**
  *    Name:         headless.cpp
  *    Description:  Runs the native emulator without a window, frame by frame; a line-for-line port of htmlsaturn's headless.mjs.
- *    Version:      0.8.4
+ *    Version:      0.8.5
  *    Created:      17-11-2026
  *    Modified:     23-11-2026
  *    Author:       Sebastian Toyos
@@ -629,7 +629,7 @@ namespace
 		vdp1->publishSpriteWindow();   // the VDP2 reads the sprite window from the VDP1's display bank (#132)
 		vdp2->render(cfg.get());
 		const std::vector<uint8_t>* sprites = nullptr;
-		try { sprites = &vdp1->compose(&vdp2->priorities, &vdp2->fb, &vdp2->shadowOk, &vdp2->fbBeforeOffset, &vdp2->spriteShown); }
+		try { sprites = &vdp1->compose(&vdp2->priorities, &vdp2->fb, &vdp2->shadowOk, &vdp2->fbBeforeOffset, &vdp2->spriteShown, &vdp2->_alpha, &vdp2->spriteLineColor); }
 		catch(const std::exception& e) { std::cout << "FAIL VDP1 compose: " << e.what() << std::endl; return 1; }
 		std::vector<uint8_t>& fb = vdp2->fb;
 		for(size_t i = 0, n = std::min(sprites->size(), fb.size()); i + 3 < n; i += 4)

@@ -219,7 +219,9 @@ public:
     void publishSpriteWindow();
     // fbBeforeOffset: the VDP2's image before its color offset (Vdp2::fbBeforeOffset), the second image of a sprite's blend (#157)
     // spriteShown: where the sprite layer's window lets it show (Vdp2::spriteShown, #159)
-    std::vector<uint8_t>& compose(const std::vector<uint8_t>* prioVdp2, const std::vector<uint8_t>* fbVdp2, const std::vector<uint8_t>* shadowOk, const std::vector<uint8_t>* fbBeforeOffset = nullptr, const std::vector<uint8_t>* spriteShown = nullptr, const GeoBank* geoBank = nullptr);
+    // ratioVdp2: the color calculation ratio of the VDP2's top image at each pixel (Vdp2::_alpha), the second image's under CCRTMD (#168)
+    // lineColorSprite: the line color SPLCEN inserts under the sprite layer, per line (Vdp2::spriteLineColor, #168)
+    std::vector<uint8_t>& compose(const std::vector<uint8_t>* prioVdp2, const std::vector<uint8_t>* fbVdp2, const std::vector<uint8_t>* shadowOk, const std::vector<uint8_t>* fbBeforeOffset = nullptr, const std::vector<uint8_t>* spriteShown = nullptr, const std::vector<uint8_t>* ratioVdp2 = nullptr, const std::vector<uint8_t>* lineColorSprite = nullptr, const GeoBank* geoBank = nullptr);
     std::vector<uint8_t>& render();
 
     // Configuration
@@ -280,9 +282,9 @@ public:
     ColorOffset _readColorOffsetSprite(const std::vector<uint8_t>* regs2);
     std::array<uint8_t, 8>& _readPrioritiesSprite(const std::vector<uint8_t>* regs2);
     bool _ccApplies(uint32_t spcccs, uint32_t spccn, uint32_t prio, uint16_t pix);
-    void _mixWithVdp2(std::vector<uint8_t>& out, uint32_t o, const std::vector<uint8_t>& second, int32_t r, int32_t g, int32_t b, uint32_t alpha6, const std::array<int32_t, 3>& offset);
+    void _mixWithVdp2(std::vector<uint8_t>& out, uint32_t o, int ccMode, const std::array<int, 3>& second, int alphaTop, int alphaSecond, int32_t r, int32_t g, int32_t b, const std::array<int32_t, 3>& offset);
     std::array<uint8_t, 8>& _readRatiosSprite(const std::vector<uint8_t>* regs2);
-    std::vector<uint8_t>& _composeOutput(const std::vector<uint8_t>* prioVdp2 = nullptr, const std::vector<uint8_t>* fbVdp2 = nullptr, const std::vector<uint8_t>* shadowOk = nullptr, const std::vector<uint8_t>* fbBeforeOffset = nullptr, const std::vector<uint8_t>* spriteShown = nullptr);
+    std::vector<uint8_t>& _composeOutput(const std::vector<uint8_t>* prioVdp2 = nullptr, const std::vector<uint8_t>* fbVdp2 = nullptr, const std::vector<uint8_t>* shadowOk = nullptr, const std::vector<uint8_t>* fbBeforeOffset = nullptr, const std::vector<uint8_t>* spriteShown = nullptr, const std::vector<uint8_t>* ratioVdp2 = nullptr, const std::vector<uint8_t>* lineColorSprite = nullptr);
     void _infoPixelSprite(uint32_t type, uint16_t pix, SpriteInfo& res);
 };
 

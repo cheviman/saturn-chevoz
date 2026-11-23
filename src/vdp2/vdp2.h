@@ -1,7 +1,7 @@
 /**
  *    Name:         vdp2.h
  *    Description:  Sega Saturn VDP2 background/layer processor and final video composition; a line-for-line port of htmlsaturn's vdp2.js.
- *    Version:      0.1.5
+ *    Version:      0.1.6
  *    Created:      16-11-2026
  *    Modified:     23-11-2026
  *    Author:       Sebastian Toyos
@@ -35,6 +35,26 @@ class M68kCore;
 extern const bool VDP2_LITTLE_ENDIAN;
 extern const std::array<int, 8> VDP2_HRESO_WIDTH;
 extern const std::array<int, 4> VDP2_VRESO_HEIGHT;
+
+// CCCTL (1800ECH, ST-058-R2 p.240): CCMD (bit 8) adds the top image and the second image, CCRTMD (bit 9) takes
+// the ratio from the second image's screen (p.235). Vdp2::ccModeOf reads them for the layers and the sprite.
+constexpr uint16_t VDP2_CCCTL_CCMD = 0x100;
+constexpr uint16_t VDP2_CCCTL_CCRTMD = 0x200;
+// The color calculation modes Vdp2::colorCalc takes: the top image's ratio, add, the second image's ratio
+constexpr int VDP2_CC_RATIO_TOP = 0;
+constexpr int VDP2_CC_ADD = 1;
+constexpr int VDP2_CC_RATIO_SECOND = 2;
+// The 6-bit alpha of a ratio (Vdp2::_alphaOfRatio) that leaves the top image opaque, and a channel's top value,
+// where the sum saturates to FFH when it overflows (sums above FFH clamp to FFH, p.235)
+constexpr int VDP2_ALPHA_OPAQUE = 0x3F;
+constexpr int VDP2_CC_CHANNEL_MAX = 0xFF;
+// LNCLEN (1800E8H, p.231): SPLCEN, bit 5, inserts the line color screen under the sprite layer (#168)
+constexpr uint16_t VDP2_LNCLEN_SPLCEN = 0x20;
+// Vdp2::spriteLineColor, one entry per display line (#168): the line color's R, G and B, its ratio as the 6-bit
+// alpha of _alphaOfRatio, and 1 where SPLCEN inserts it under the sprite layer (0: the second image is the VDP2's)
+constexpr size_t VDP2_SPRITE_LNC_BYTES = 5;
+constexpr size_t VDP2_SPRITE_LNC_RATIO = 3;
+constexpr size_t VDP2_SPRITE_LNC_ON = 4;
 
 class Vdp2
 {
@@ -232,6 +252,9 @@ public:
     // 1 where the sprite layer's transparent process window (WCTLC bits 15-8) lets the sprite show, 0 where it
     // makes it transparent: the VDP1 compositor reads it, so the window is evaluated here only (#159).
     std::vector<uint8_t> spriteShown;
+    // The line color screen as the sprite layer's second image, VDP2_SPRITE_LNC_BYTES per display line: the
+    // VDP1 compositor blends a sprite that is the top image with it where SPLCEN inserts it (#168).
+    std::vector<uint8_t> spriteLineColor;
 
     std::set<std::string> layersOff;
     bool ignorePriority;
@@ -279,7 +302,11 @@ public:
     void _fillOffsetField(const std::array<int, 3>& off);
     void _applyColorOffset();
     void _windowSpriteLayer();
-    
+    void _lineColorSpriteLayer();
+    // The color calculation of a top image with its second image, for the layers and the sprite (#168)
+    static int ccModeOf(uint16_t ccctl);
+    static void colorCalc(int ccMode, int alphaTop, int alphaSecond, const std::array<int, 3>& second, int& r, int& g, int& b);
+
     // --- Window Logic ---
     WindowClip _readCoordWindow(int num);
     bool _windowEndInvalid(int num);

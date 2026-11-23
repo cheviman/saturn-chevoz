@@ -1,7 +1,7 @@
 /**
  *    Name:         vdp2.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.4
+ *    Version:      0.1.5
  *    Created:      17-11-2026
  *    Modified:     23-11-2026
  *    Author:       Sebastian Toyos
@@ -91,6 +91,10 @@ constexpr int VDP2_SPWIN_TYPE_LAST = 7;
 // SPLOG (bit 15), laid out as each scroll screen's byte (N0W0A bit 0 to N0LOG bit 7).
 constexpr uint32_t VDP2_REG_WCTLC = 0xD4;
 constexpr int VDP2_WCTL_SPRITE_SHIFT = 8;
+// colorCalc's 8-bit alpha from the 6-bit one, titan.c's (alpha6 << 2) + 3: 0x3F lands on 0xFF (#169 asks the
+// console how its 32 steps round)
+constexpr int VDP2_ALPHA8_SHIFT = 2;
+constexpr int VDP2_ALPHA8_LOW = 3;
 
 
 Vdp2::Vdp2(SystemBus* bus)
@@ -126,6 +130,8 @@ Vdp2::Vdp2(SystemBus* bus)
     this->fbBeforeOffset = std::vector<uint8_t>(this->width * this->height * VDP2_FB_BYTES_PER_PIXEL);
     // Where the sprite layer's window lets it show (#159); with no window, everywhere.
     this->spriteShown = std::vector<uint8_t>(this->width * this->height, 1);
+    // The line color under the sprite layer, per line (#168); none inserted until SPLCEN asks.
+    this->spriteLineColor = std::vector<uint8_t>(this->height * VDP2_SPRITE_LNC_BYTES);
 
     // --- Layer isolation (debug) ---
     // Bisection by layers: turn layers off one at a time to see which one draws what, and by
@@ -309,33 +315,10 @@ void Vdp2::_putPixelLayer(int i, int j, const std::array<int, 3>& rgb, const Lay
             else
                 lnc = &this->_lnc->lncl.color;
         }
-        int s0 = lnc ? (*lnc)[0] : fb[o];
-        int s1 = lnc ? (*lnc)[1] : fb[o + 1];
-        int s2 = lnc ? (*lnc)[2] : fb[o + 2];
-
-        if(ccMode == 1)
-        {
-            // CCMD=1: saturated add with the second image (TitanBlendPixelsAdd).
-            r += s0; if(r > 255) r = 255;
-            g += s1; if(g > 255) g = 255;
-            b += s2; if(b > 255) b = 255;
-        }
-        else
-        {
-            // Ratio: the second image's if CCRTMD, otherwise its own. With line color
-            // inserted the second image is the LNCL, so the ratio is the LNCL's own
-            // (CCRLB LCCCRT) and not the one of the layer that was covered.
-            int a6 = (ccMode == 2) ? (lnc ? this->_lnc->lncl.alpha : this->_alpha[p]) : alphaLayer;
-            if(a6 < 0x3F)
-            {
-                // titan.c: 8-bit alpha = (alpha6 << 2) + 3 (0x3F -> 0xFF = opaque).
-                int a = (a6 << 2) + 3;
-                int ra = 0xFF - a;
-                r = static_cast<int32_t>((r * a) / 0xFF) + static_cast<int32_t>((s0 * ra) / 0xFF);
-                g = static_cast<int32_t>((g * a) / 0xFF) + static_cast<int32_t>((s1 * ra) / 0xFF);
-                b = static_cast<int32_t>((b * a) / 0xFF) + static_cast<int32_t>((s2 * ra) / 0xFF);
-            }
-        }
+        const std::array<int, 3> second = lnc ? *lnc : std::array<int, 3>{ fb[o], fb[o + 1], fb[o + 2] };
+        // With line color inserted the second image is the LNCL, so its ratio, under CCRTMD, is the LNCL's own
+        // (CCRLB LCCCRT) and not the one of the layer that was covered.
+        Vdp2::colorCalc(ccMode, alphaLayer, lnc ? this->_lnc->lncl.alpha : this->_alpha[p], second, r, g, b);
     }
 
     fb[o] = static_cast<uint8_t>(r); fb[o + 1] = static_cast<uint8_t>(g); fb[o + 2] = static_cast<uint8_t>(b); fb[o + 3] = 255;
@@ -349,6 +332,42 @@ void Vdp2::_putPixelLayer(int i, int j, const std::array<int, 3>& rgb, const Lay
     to[0] = static_cast<int16_t>(layer.offsetColor[0]);
     to[1] = static_cast<int16_t>(layer.offsetColor[1]);
     to[2] = static_cast<int16_t>(layer.offsetColor[2]);
+}
+
+// The color calculation mode CCCTL picks (p.240): CCMD adds, and with it the ratio mode does not count (the add
+// takes no ratio); otherwise CCRTMD takes the second image's ratio, and with both at 0 the top image's.
+//ok, 23-11-2026
+int Vdp2::ccModeOf(uint16_t ccctl)
+{
+	if(ccctl & VDP2_CCCTL_CCMD) return VDP2_CC_ADD;
+	return (ccctl & VDP2_CCCTL_CCRTMD) ? VDP2_CC_RATIO_SECOND : VDP2_CC_RATIO_TOP;
+}
+
+// The color calculation of a top image (r, g, b) with its second image, ST-058-R2 chapter 12 (pp.234-235), in
+// one place for the scroll screens (_putPixelLayer) and the sprite that is the top image (Vdp1::_composeOutput,
+// #168). VDP2_CC_ADD adds the two and saturates each channel at FFH. Otherwise the ratio is the top image's
+// (alphaTop) or, with CCRTMD, the second image's screen's (alphaSecond: a scroll screen's, the sprite's, the
+// line color's or the back screen's), both as the 6-bit alpha of _alphaOfRatio, and VDP2_ALPHA_OPAQUE leaves
+// the top image as it is.
+//? The blend's arithmetic is titan.c's, 8-bit alpha = (alpha6 << 2) + 3 so that 0x3F lands on 0xFF: whether
+//? the console's steps of 1/32 round like this, and what ratio 0 gives, is #169.
+//ok, 23-11-2026
+void Vdp2::colorCalc(int ccMode, int alphaTop, int alphaSecond, const std::array<int, 3>& second, int& r, int& g, int& b)
+{
+	if(ccMode == VDP2_CC_ADD)
+	{
+		r = std::min(r + second[0], VDP2_CC_CHANNEL_MAX);
+		g = std::min(g + second[1], VDP2_CC_CHANNEL_MAX);
+		b = std::min(b + second[2], VDP2_CC_CHANNEL_MAX);
+		return;
+	}
+	const int a6 = (ccMode == VDP2_CC_RATIO_SECOND) ? alphaSecond : alphaTop;
+	if(a6 >= VDP2_ALPHA_OPAQUE) return;
+	const int a = (a6 << VDP2_ALPHA8_SHIFT) + VDP2_ALPHA8_LOW;
+	const int ra = VDP2_CC_CHANNEL_MAX - a;
+	r = (r * a) / VDP2_CC_CHANNEL_MAX + (second[0] * ra) / VDP2_CC_CHANNEL_MAX;
+	g = (g * a) / VDP2_CC_CHANNEL_MAX + (second[1] * ra) / VDP2_CC_CHANNEL_MAX;
+	b = (b * a) / VDP2_CC_CHANNEL_MAX + (second[2] * ra) / VDP2_CC_CHANNEL_MAX;
 }
 
 // Puts the back screen's color offset in _offsetTop on the lines of the current field, as _fillField does
@@ -629,6 +648,31 @@ void Vdp2::_windowSpriteLayer()
 	}
 }
 
+	// The line color screen under the sprite layer (#168). It is placed only within the second
+	// image section of a screen chosen for insertion, and sprites can only be designated in their
+	// entirety (LNCLEN's note, ST-058-R2 p.231): with SPLCEN set, a sprite that is the top image takes the line
+	// color of its line as its second image, and under CCRTMD its ratio (CCRLB LCCCRT, p.235), as a scroll screen
+	// with its LNCLEN bit does in _putPixelLayer. The sprite layer is composed by the VDP1 compositor, so the
+	// line's color and ratio are left per line in spriteLineColor; only the current field's lines, as the other
+	// buffers the compositor reads.
+	//ok, 23-11-2026
+void Vdp2::_lineColorSpriteLayer()
+{
+	const bool on = this->_lnc && (this->_r(0xE8) & VDP2_LNCLEN_SPLCEN);
+	for(int j = this->_fieldStart; j < this->height; j += this->_fieldStep)
+	{
+		uint8_t* e = this->spriteLineColor.data() + static_cast<size_t>(j) * VDP2_SPRITE_LNC_BYTES;
+		e[VDP2_SPRITE_LNC_ON] = on ? 1 : 0;
+		if(!on) continue;
+		const LineScreen& ls = this->_lnc->lncl;
+		const std::array<int, 3>& c = ls.lines.empty() ? ls.color : ls.lines[j];
+		e[0] = static_cast<uint8_t>(c[0]);
+		e[1] = static_cast<uint8_t>(c[1]);
+		e[2] = static_cast<uint8_t>(c[2]);
+		e[VDP2_SPRITE_LNC_RATIO] = ls.alpha;
+	}
+}
+
 	// WindowLogic: combines the result of two windows according to the logic bit.
 int Vdp2::_logicWindow(int wctl, int w0, int w1)
 {
@@ -746,6 +790,7 @@ int Vdp2::_testBothWindows(const WindowState& v, int x, int y)
 		this->_offsetTop.resize(static_cast<size_t>(width) * height * VDP2_OFFSET_CHANNELS);
 		this->fbBeforeOffset.resize(static_cast<size_t>(width) * height * VDP2_FB_BYTES_PER_PIXEL);
 		this->spriteShown.resize(static_cast<size_t>(width) * height);
+		this->spriteLineColor.resize(static_cast<size_t>(height) * VDP2_SPRITE_LNC_BYTES);
 		this->_fb32.clear();   // the 32-bit view was hanging off the old buffer
 		return true;
 	}
@@ -892,6 +937,8 @@ void Vdp2::render(Vdp2Config* cfg)
 	this->_fillOffsetField(cfg->bs.offset);
 	// The sprite layer's window, for the VDP1 compositor (#159).
 	this->_windowSpriteLayer();
+	// The line color under the sprite layer, for the VDP1 compositor (#168).
+	this->_lineColorSpriteLayer();
 
 	if(cfg->layers.empty()) { this->_applyColorOffset(); return; }
 
@@ -1009,19 +1056,17 @@ Vdp2::Vdp2Config* Vdp2::configFromRegisters()
 	// Line screen (LNCLEN 1800E8H). The table is only built if some VDP2 layer
 	// asks for it: it is up to 'height' VRAM + CRAM reads per frame and the register starts at
 	// 0 (power-on and reset both zero it).
-	// //? SPLCEN (LNCLEN bit 5, "for sprites") is left out on purpose: in this
-	// //  emulator the sprite layer is composed by vdp1.js after the VDP2, so the
-	// //  insertion of line color under a sprite left as top image cannot be done
-	// //  from this file. That is why the mask is 0x1F and not 0x3F.
+	// SPLCEN (LNCLEN bit 5, "for sprites") asks for it too (#168): the sprite layer is composed by the VDP1
+	// compositor after the VDP2, so render() leaves the line color the sprite takes as its second image in
+	// spriteLineColor (_lineColorSpriteLayer).
 	const uint16_t lnclen = this->_r(0xE8);
-	if(lnclen & 0x1F) {
+	if(lnclen & 0x3F) {
 		cfg->lncl = this->_readLineScreen(colorMode, vramBig);
 	}
 
-	// Global color calculation mode (CCCTL): CCMD (bit8) takes priority
-	// over CCRTMD (bit9), same as in vidsoft.c.
+	// Global color calculation mode (CCCTL CCMD, CCRTMD), the same for the sprite (#168)
 	const uint16_t ccctl = this->_r(0xEC);
-	cfg->ccMode = (ccctl & 0x100) ? 1 : ((ccctl & 0x200) ? 2 : 0);
+	cfg->ccMode = Vdp2::ccModeOf(ccctl);
 
 	const uint16_t bgon = this->_r(0x20);
 
