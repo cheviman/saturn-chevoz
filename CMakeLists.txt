@@ -105,6 +105,13 @@ if(EXISTS ${CMAKE_CURRENT_BINARY_DIR}/vdp2-cells.txt)
 	add_test(NAME vdp2_cells COMMAND test_vdp2_cells ${CMAKE_CURRENT_BINARY_DIR}/vdp2-cells.txt)
 endif()
 
+# VDP2 rotation against the manual's rules, with no case file (#131): screen-over 1 draws OVPNRA outside the
+# plane, a table changed between lines moves the lines below when RPRCTL reads Xst again, and a 2-word
+# coefficient's line colour data colours each line; each with its control.
+add_executable(test_vdp2_rotation tests/vdp2/rotation.cpp)
+target_link_libraries(test_vdp2_rotation PRIVATE saturn_core)
+add_test(NAME vdp2_rotation COMMAND test_vdp2_rotation)
+
 # The SCU DSP's DMAs: the hold ones (DMA05-08), with DMA01-04 and no DMA as the control, against htmlsaturn's
 # bus accesses, Data RAM and registers (#63). The case file is generated (not in the repo):
 # node tests/scu/export-dma.mjs <htmlsaturn> build/scu-dsp-dma.txt

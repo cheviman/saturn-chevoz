@@ -1,7 +1,7 @@
 /**
  *    Name:         headless.cpp
  *    Description:  Runs the native emulator without a window, frame by frame; a line-for-line port of htmlsaturn's headless.mjs.
- *    Version:      0.8.0
+ *    Version:      0.8.1
  *    Created:      17-11-2026
  *    Modified:     22-11-2026
  *    Author:       Sebastian Toyos
@@ -207,9 +207,17 @@ namespace
 		switch(ev)
 		{
 			case EV_HBLANK_IN:
-				plan.nextLine();
+			{
+				const int32_t line = plan.nextLine();
+				// #131: the VDP2 reads the rotation parameter tables on every display line; the
+				// frame is drawn at its end, so each line's read is kept now. The frame starts at
+				// VBlank-IN, so the display lines are the last linesVisibleTv() ones. It goes before
+				// hblankIn(): what an HBlank-IN interrupt or DMA writes lands on the next line.
+				const RegionInfo& region = currentRegion();
+				vdp2->latchRotationLine(line - (region.lines - bus.linesVisibleTv()));
 				bus.hblankIn();
 				break;
+			}
 			case EV_VBLANK_OUT:
 				// The vertical retrace ended: the active display comes back.
 				bus.vblankOut();
@@ -243,6 +251,7 @@ namespace
 		// The frame STARTS at VBlank-IN (see Scheduler.bootFrame): it is the tick the games
 		// sync to, and it leaves the whole frame ahead for their work.
 		bus.vblankIn();
+		vdp2->rotationFrameStart();   // #131: none of this frame's lines has read the rotation tables yet
 		// The VISIBLE lines come from the TVMD's VRESO, not from a per-region constant: with 240
 		// or 256 the V blank lasts less and VBlank-OUT lands earlier. See bus.linesVisibleTv().
 		plan.bootFrame(region.cyclesPerFrame, region.lines, bus.linesVisibleTv());

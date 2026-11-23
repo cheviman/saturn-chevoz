@@ -1,7 +1,7 @@
 /**
  *    Name:         vdp2.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.1
+ *    Version:      0.1.2
  *    Created:      17-11-2026
  *    Modified:     22-11-2026
  *    Author:       Sebastian Toyos
@@ -258,7 +258,9 @@ void Vdp2::_putPixelLayer(int i, int j, const std::array<int, 3>& rgb, const Lay
         const std::array<int, 3>* lnc = nullptr;
         if(layer.lncEnable && this->_lnc)
         {
-            if(!this->_lnc->lncl.lines.empty())
+            if(this->_lncPixel)                     // a rotation pixel's own, from its coefficient (#131)
+                lnc = this->_lncPixel;
+            else if(!this->_lnc->lncl.lines.empty())
                 lnc = &this->_lnc->lncl.lines[j];
             else
                 lnc = &this->_lnc->lncl.color;
@@ -1367,26 +1369,34 @@ Vdp2::LineScreen Vdp2::_readLineScreen(int colorMode, bool vramBig)
 	// LCCCEN (bit 5), same as the rest of the layers in _configCommon().
 	const uint8_t alpha = this->_alphaOfRatio(0x20, this->_r(0x10E) & 0x1F);
 
-	// //? The line color screen can also be rotated using
-	// //  the line color screen data in the coefficient data: the coefficient table
-	// //  of RBG0/RBG1 can carry its own line color address per pixel. That is not
-	// //  here: here the line color is always the line's. Without hard data on that case
-	// //  nothing is invented.
+	// The coefficient data of RBG0/RBG1 can carry its own line colour per pixel (RxKLCE): the
+	// colour RAM addresses are kept with the colours, and _renderRBG() puts the coefficient's 7
+	// bits in them (#131).
 	if(lctau & 0x8000)                          // LCCLMD: one color per line
 	{
 		std::vector<std::array<int, 3>> lines;
+		std::vector<int> cram;
 		for(int j = 0; j < this->height; j++)
-			lines.push_back(this->colorFromCram(this->_vw(addr + j * 2) & mask, colorMode));
+		{
+			cram.push_back(this->_vw(addr + j * 2) & mask);
+			lines.push_back(this->colorFromCram(cram.back(), colorMode));
+		}
 		LineScreen ls;
 		ls.color = lines[0];
 		ls.lines = lines;
 		ls.alpha = alpha;
+		ls.cram = cram;
+		ls.cramMask = mask;
+		ls.colorMode = colorMode;
 		return ls;
 	}
 	LineScreen ls;
 	ls.color = this->colorFromCram(this->_vw(addr) & mask, colorMode);
 	ls.lines = {}; // null in JS
 	ls.alpha = alpha;
+	ls.cram = { this->_vw(addr) & mask };
+	ls.cramMask = mask;
+	ls.colorMode = colorMode;
 	return ls;
 }
 // ==== chunk vdp2_04 ====
@@ -1726,6 +1736,36 @@ Vdp2::LayerConfig Vdp2::_configRBG1(int colorMode, bool vramBig)
 	return layer;
 }
 
+// #131, from the VDP2 User's Manual ST-058-R2.
+// RPRCTL (1800B2H; section 6.3, p.157): whether Xst, Yst and KAst are read again on a line, bits 0, 1
+// and 2 for rotation parameter A and the same bits 8 up for parameter B.
+#define VDP2_REG_RPRCTL 0xB2
+#define VDP2_RPRCTL_XSTRE 0x1
+#define VDP2_RPRCTL_YSTRE 0x2
+#define VDP2_RPRCTL_KASTRE 0x4
+#define VDP2_RPRCTL_B_SHIFT 8
+// KTCTL (1800B4H; section 6.4, p.168): RAKLCE bit 4, RBKLCE bit 12, the line colour screen data in
+// the coefficient data is used
+#define VDP2_KTCTL_KLCE 0x10
+#define VDP2_KTCTL_B_SHIFT 8
+// the screen-over pattern names OVPNRA (1800B8H) and OVPNRB (1800BAH) (section 4.10, p.115)
+#define VDP2_REG_OVPNRA 0xB8
+#define VDP2_REG_OVPNRB 0xBA
+// PLSZ RxOVR (18003AH bits 11-10 for A, 15-14 for B; p.81 and section 4.10, p.115): 1 = past the display area, the
+// screen-over pattern name register's character repeats, in cell format only
+#define VDP2_OVER_PATTERN 1
+// a 2-word coefficient carries a 7-bit line colour screen data in bits 30-24, in every coefficient
+// data mode; a 1-word one has none (Figure 6.7, p.165)
+#define VDP2_COEF_LC_SHIFT 24
+#define VDP2_COEF_LC_MASK 0x7F
+// the line colour table holds an 11-bit colour RAM address (Figure 7.3, p.173); the coefficient's 7
+// bits take its low 7 and the table keeps bits 10-7 (see _renderRBG for where that comes from)
+#define VDP2_LNCL_HIGH_MASK 0x780
+// BGON (180020H; section 4.1, p.48): R0ON bit 4, R1ON bit 5
+#define VDP2_BGON_ROTATION 0x30
+// TVMD LSMD (180000H bits 7-6, TV screen mode register; p.16): 3 = double-density interlace, as render() tests it
+#define VDP2_TVMD_LSMD_DOUBLE 3
+
 Vdp2::LayerConfig::RotationParams Vdp2::_readTableRotation(int which)
 {
 	const uint32_t resp = this->_rl(0xBC);
@@ -1734,17 +1774,22 @@ Vdp2::LayerConfig::RotationParams Vdp2::_readTableRotation(int which)
 	const uint16_t plsz = this->_r(0x3A);
 	LayerConfig::RotationParams rot;
 	rot.msb = 0;
+	rot.which = which;
 	if(which == 0)
 	{
 		addr &= 0x000FFF7C;
 		rot.coefenab = (ktctl & 0x1) != 0;
 		rot.screenover = (plsz >> 10) & 0x3;
+		rot.overPattern = this->_r(VDP2_REG_OVPNRA);
+		rot.klce = (ktctl & VDP2_KTCTL_KLCE) != 0;
 	}
 	else
 	{
 		addr = (addr & 0x000FFFFC) | 0x00000080;
 		rot.coefenab = (ktctl & 0x100) != 0;
 		rot.screenover = (plsz >> 14) & 0x3;
+		rot.overPattern = this->_r(VDP2_REG_OVPNRB);
+		rot.klce = (ktctl & (VDP2_KTCTL_KLCE << VDP2_KTCTL_B_SHIFT)) != 0;
 	}
 
 	// Sign extension of a value with mask 'mask' and sign bit 'sb'.
@@ -1754,19 +1799,11 @@ Vdp2::LayerConfig::RotationParams Vdp2::_readTableRotation(int which)
 		return v;                                        // interpret as int32
 	};
 
-	//? MISSING: `RxxxSTRE` (1800B2H), the Parameter Read Enable. This table is read ONCE PER
-	//? FRAME, and three of its fields can be reread PER LINE:
-	//?   Parameter Read Enable (RxxxSTRE, 1800B2H) controls rotation parameter A: Xst
-	//?    (RAXSTRE, bit 0), Yst (RAYSTRE, bit 1), KAst (RAKASTRE, bit 2)
-	//?    [and bits 8/9/10 for parameter B]
-	//?    0 : the chosen parameter is not reloaded on each line
-	//?    1 : the chosen parameter is reloaded on each line
-	//? With those bits at 1 the chip fetches Xst, Yst and KAst again on EVERY LINE, i.e. the
-	//? rotation can change row by row — which is how a floor in perspective is
-	//? done. We freeze all three when the frame opens.
-	//? It is not implemented today because moving this read to per-line is a change on the hot
-	//? path of the rotation render; it stays written down here, in its place. It came out of the
-	//? register sweep.
+	// The VDP2 reads this table on every line (section 6.1, p.146-147: it fetches per line every parameter
+	// from the rotation parameter table in VRAM; section 6.3, p.151). latchRotationLine() calls
+	// this at each display line's HBlank-IN and _renderRBG() uses what each line read, with RPRCTL
+	// (Xst, Yst, KAst) applied there. Called from configFromRegisters() it is the frame-end read, which
+	// is what the lines get when none was latched (#131).
 	uint32_t i;
 	i = this->_vl(addr); rot.Xst = sx(static_cast<int32_t>(i), 0x1FFFFFC0, 0x10000000) / 65536.0; addr += 4;
 	i = this->_vl(addr); rot.Yst = sx(static_cast<int32_t>(i), 0x1FFFFFC0, 0x10000000) / 65536.0; addr += 4;
@@ -1816,6 +1853,81 @@ Vdp2::LayerConfig::RotationParams Vdp2::_readTableRotation(int which)
 		}
 	}
 	return rot;
+}
+
+// #131. The frame starts (VBlank-IN): no line of it has read the rotation tables yet.
+//ok, 22-11-2026
+void Vdp2::rotationFrameStart()
+{
+	for(RotationLatch& lt : this->_rotLatch) lt.valid = false;
+}
+
+// #131. The VDP2 reads the rotation parameter tables for display line `line`: both tables and RPRCTL,
+// as they are in VRAM and the registers now. The headless calls it at that line's HBlank-IN, so a
+// table the program changes between lines reaches the lines below the change, as the manual's
+// per-line read does (p.146-147, p.151).
+//? The exact point of the line where the chip reads the table is not in the manual; HBlank-IN,
+//? before the line's pixels, is the choice, and something an HBlank-IN interrupt or DMA writes
+//? lands on the next line. The console can settle it.
+//ok, 22-11-2026
+void Vdp2::latchRotationLine(int line)
+{
+	if(line < 0) return;
+	// only with RBG0 or RBG1 on: the frame of a game without rotation pays nothing
+	if(!(this->_r(0x20) & VDP2_BGON_ROTATION)) return;
+	if(static_cast<int>(this->_rotLatch.size()) <= line) this->_rotLatch.resize(line + 1);
+	RotationLatch& lt = this->_rotLatch[line];
+	lt.rprctl = this->_r(VDP2_REG_RPRCTL);
+	lt.p[0] = this->_readTableRotation(0);
+	lt.p[1] = this->_readTableRotation(1);
+	lt.valid = true;
+}
+
+// #131. The parameters of every display line, from what each line read (latchRotationLine). Every
+// field is the line's own read, except the three RPRCTL governs: Xst, Yst and KAst are where the
+// screen and the coefficient table start, the lines below add delta Xst, delta Yst and delta KAst
+// to them (Xsp's formula, p.146: Xst + delta Xst x Vcnt), and a line whose RxXSTRE, RxYSTRE or
+// RxKASTRE is 1 reads that start again and the lines below add from there (p.157: "Selected
+// parameters are read for that line"). The first line always reads them: it is the screen's start.
+// With the table unchanged and RPRCTL 0 the sums are the frame-end read's Xst + delta Xst x j, bit for
+// bit: both are multiples of 2^-10 far inside a double's 53 bits.
+//? The manual gives RPRCTL as a setting that holds until rewritten ("cleared to 0" only at power on
+//? or reset, p.157), so it is read on every line here. Mednafen (ss/vdp2.c, FetchRotParams) instead
+//? clears it after each line's read, so a write reaches one line only, and reloads the three at line 0
+//? the same way; until the console says which, the manual's reading is the one taken.
+//? Double-density interlace is left out (false: the frame-end read, as before #131): which latch is
+//? which line of the 448 is not modelled.
+//ok, 22-11-2026
+bool Vdp2::_rotationRows(std::vector<LayerConfig::RotationParams> rows[2])
+{
+	if(((this->_r(0x00) >> 6) & 0x3) == VDP2_TVMD_LSMD_DOUBLE) return false;
+	if(static_cast<int>(this->_rotLatch.size()) < this->height) return false;
+	for(int j = 0; j < this->height; j++)
+		if(!this->_rotLatch[j].valid) return false;
+
+	double accX[2] = {}, accY[2] = {}, kaSum[2] = {};
+	uint32_t kaBase[2] = {};
+	rows[0].resize(this->height);
+	rows[1].resize(this->height);
+	for(int j = 0; j < this->height; j++)
+	{
+		const RotationLatch& lt = this->_rotLatch[j];
+		for(int k = 0; k < 2; k++)
+		{
+			LayerConfig::RotationParams r = lt.p[k];
+			const int bits = (lt.rprctl >> (k * VDP2_RPRCTL_B_SHIFT)) & 0x7;
+			if(j == 0 || (bits & VDP2_RPRCTL_XSTRE)) accX[k] = r.Xst; else accX[k] += r.deltaXst;
+			if(j == 0 || (bits & VDP2_RPRCTL_YSTRE)) accY[k] = r.Yst; else accY[k] += r.deltaYst;
+			if(j == 0 || (bits & VDP2_RPRCTL_KASTRE)) { kaBase[k] = r.coeftbladdr; kaSum[k] = 0; }
+			else kaSum[k] += r.deltaKAst;
+			// _lineRotation() and _coefOfPixel() take the line's start from here, with j's term at 0
+			r.Xst = accX[k]; r.deltaXst = 0;
+			r.Yst = accY[k]; r.deltaYst = 0;
+			r.coeftbladdr = kaBase[k]; r.KAacc = kaSum[k];
+			rows[k][j] = r;
+		}
+	}
+	return true;
 }
 
 void Vdp2::_renderNBG(const LayerConfig& layer, int ccMode)
@@ -1934,7 +2046,7 @@ void Vdp2::_renderRBG(const LayerConfig& layer, int ccMode)
 		hasWinRP = true;
 	}
 
-	const RotationPre pre = this->_preRotation(p);
+	RotationPre pre = this->_preRotation(p);
 	RotationPre pre2;
 	if(hasP2) pre2 = this->_preRotation(p2);
 	const int winFixed = this->_noWindows(win) ? this->_testBothWindows(win, 0, 0) : -1;
@@ -1943,8 +2055,27 @@ void Vdp2::_renderRBG(const LayerConfig& layer, int ccMode)
 	if(this->_noWindows(winCC)) { ccFixed = (this->_testBothWindows(winCC, 0, 0) != 0); ccFixedValid = true; }
 	if(winFixed == 0) return;
 
+	// #131: the tables as each line read them; without this frame's latches (a test's bare render(),
+	// interlace) every line takes the frame-end read, as before
+	std::vector<LayerConfig::RotationParams> rows[2];
+	const bool perLine = this->_rotationRows(rows);
+	// the line colour a pixel takes from its coefficient (#131), alive across _putPixelLayer()
+	std::array<int, 3> lcPixel;
+
 	for(int j = this->_fieldStart; j < this->height; j += this->_fieldStep)
 	{
+		if(perLine)
+		{
+			p = rows[layer.rot.which][j];
+			pre = this->_preRotation(p);
+			if(hasP2) { p2 = rows[layer.rot2.which][j]; pre2 = this->_preRotation(p2); }
+		}
+		else
+		{
+			// the coefficient table's advance down to line j (_coefOfPixel), the frame-end read's
+			p.KAacc = p.deltaKAst * j;
+			p2.KAacc = p2.deltaKAst * j;
+		}
 		RotationLine lin = this->_lineRotation(p, j);
 		RotationLine lin2;
 		if(hasP2) lin2 = this->_lineRotation(p2, j);
@@ -1987,12 +2118,21 @@ void Vdp2::_renderRBG(const LayerConfig& layer, int ccMode)
 			int x = static_cast<int>(std::floor(cur->kx * (curLin->Xsp + curPre->dX * i) + cur->Xp));
 			int y = static_cast<int>(std::floor(cur->ky * (curLin->Ysp + curPre->dY * i) + cur->Yp));
 
-			// screen-over: 0/1 = repeat (mask), 2/3 = transparent outside.
-			// //? screen-over 1 (fill with the OVPNRA/OVPNRB pattern) is
-			// //  treated as 0, same as in Yabause.
-			if(cur->screenover == 0 || cur->screenover == 1)
+			// screen-over (PLSZ RxOVR, p.81 and p.115): 0 = repeat (mask), 1 = outside the plane the
+			// character pattern of OVPNRA/OVPNRB is repeated, 2/3 = transparent outside.
+			// Mode 1's pattern name is handled as a 1-word one with PNCR's supplement bits, its
+			// character size and colours the plane's (p.115), whatever the plane's pattern name size
+			// is. Outside is beyond the plane's map (xmask/ymask), as for mode 2.
+			//? In bitmap format the manual says only that mode 1 cannot be used (p.115), not what the
+			//? chip then draws; it repeats the bitmap as mode 0 does, as before #131.
+			bool over = false;
+			if(cur->screenover == 0 || (cur->screenover == VDP2_OVER_PATTERN && layer.bitmap))
 			{
 				x &= layer.xmask; y &= layer.ymask;
+			}
+			else if(cur->screenover == VDP2_OVER_PATTERN)
+			{
+				over = (x < 0 || x > layer.xmask || y < 0 || y > layer.ymask);
 			}
 			else if(cur->screenover == 2)
 			{
@@ -2008,12 +2148,37 @@ void Vdp2::_renderRBG(const LayerConfig& layer, int ccMode)
 			{
 				color = this->_fetchPixelCell(layer, layer.charBase, x, y, layer.paladdr, layer.cellw);
 			}
+			else if(over)
+				color = this->_pixelOfName(layer, false, cur->overPattern, 0,
+					x & layer.planepixelwidth_mask, y & layer.planepixelheight_mask);
 			else
 				color = this->_pixelTile(layer, x, y, *tbl);   // vdp2.js:1707
 			if(color == std::array<int, 3>{-1, -1, -1}) continue;
 
+			// Line colour from the coefficient (RxKLCE, p.168): a 2-word coefficient's 7-bit line
+			// colour screen data (Figure 6.7, p.165) replaces the low 7 bits of the line's colour RAM
+			// address, so each pixel can take its own line colour.
+			//? Page 164 of our copy of the manual ("Line Color Screen Data", Figure 6.6), which says
+			//? how the 7 bits make the address, is missing. Bits 10-7 from the line colour table and
+			//? 6-0 from the coefficient is Mednafen's (ss/vdp2_render.c: ColorCache[CurLCColor &~0x7F]
+			//? indexed by (coefficient >> 24) & 0x7F), and it fits the two figures we have: an 11-bit
+			//? address and a 7-bit field. A 1-word coefficient has no field (Figure 6.7) and leaves the
+			//? line's colour; Mednafen reads it as 0. Mednafen also notes that with RBG1 on, the line
+			//? colour uses parameter A's coefficients; that case is not modelled.
+			this->_lncPixel = nullptr;
+			if(layer.lncEnable && this->_lnc && cur->klce && cur->coefenab && cur->lineColorCoef >= 0 &&
+			   !this->_lnc->lncl.cram.empty())
+			{
+				const LineScreen& ls = this->_lnc->lncl;
+				const int base = (ls.cram.size() > 1) ? ls.cram[j] : ls.cram[0];
+				lcPixel = this->colorFromCram(((base & VDP2_LNCL_HIGH_MASK) | cur->lineColorCoef) & ls.cramMask,
+					ls.colorMode);
+				this->_lncPixel = &lcPixel;
+			}
+
 			bool makeCC = ccFixedValid ? ccFixed : (this->_testBothWindows(winCC, i, j) != 0);
 			this->_putPixelLayer(i, j, color, layer, ccMode, makeCC);
+			this->_lncPixel = nullptr;
 		}
 	}
 }
@@ -2050,7 +2215,11 @@ void Vdp2::_coefOfPixel(LayerConfig::RotationParams& p, int i, int j)
 	if(!p.coefenab) { p.msb = 0; return; }
 	// Yabause accumulates the integer and fractional parts separately; in floating
 	// point that is equivalent to truncating the total advance per line and per column.
-	const int idx = static_cast<int>(std::floor(p.deltaKAst * j + p.deltaKAx * i));
+	// KAacc is the advance down to line j: delta KAst x j, or the lines' sum since KAst was last
+	// read when RxKASTRE reads it again (#131; set by _renderRBG). j stays in the signature for
+	// the callers that pass it.
+	(void)j;
+	const int idx = static_cast<int>(std::floor(p.KAacc + p.deltaKAx * i));
 	this->_readCoef(p, idx);
 }
 
@@ -2083,6 +2252,7 @@ void Vdp2::_readCoef(LayerConfig::RotationParams& rot, int idx)
 			msb = (static_cast<uint32_t>(i) >> 31) & 0x1;
 			int v = i & 0x007FFFFF; if(v & 0x00800000) v -= 0x01000000;
 			val = v / 256.0;
+			rot.lineColorCoef = (static_cast<uint32_t>(i) >> VDP2_COEF_LC_SHIFT) & VDP2_COEF_LC_MASK;   // #131
 		}
 		rot.msb = msb;
 		rot.Xp = val;
@@ -2104,6 +2274,8 @@ void Vdp2::_readCoef(LayerConfig::RotationParams& rot, int idx)
 		msb = (static_cast<uint32_t>(i) >> 31) & 0x1;
 		int v = i & 0x00FFFFFF; if(v & 0x00800000) v -= 0x01000000;
 		val = v / 65536.0;
+		// bits 30-24: the 7-bit line colour screen data (Figure 6.7, p.165), used with RxKLCE (#131)
+		rot.lineColorCoef = (static_cast<uint32_t>(i) >> VDP2_COEF_LC_SHIFT) & VDP2_COEF_LC_MASK;
 	}
 
 	rot.msb = msb;
@@ -2140,19 +2312,26 @@ std::array<int, 3> Vdp2::_pixelTile(const LayerConfig& layer, int x, int y, cons
 	         (((ly & 511) >> cellwh) << layer.pagewh_bits) +
 	         ((lx & 511) >> cellwh)) << (layer.patterndatasize_bits + 1);
 
+	if(layer.patterndatasize == 2)
+		return this->_pixelOfName(layer, true, this->_vw(addr), this->_vw(addr + 2), lx, ly);
+	return this->_pixelOfName(layer, false, this->_vw(addr), 0, lx, ly);
+}
+
+// The pixel of a pattern name: t1 (and t2 for 2-word ones) at (lx, ly) of its plane. Split out of
+// _pixelTile so screen-over 1 decodes OVPNRA/OVPNRB the same way, as a 1-word name (#131).
+std::array<int, 3> Vdp2::_pixelOfName(const LayerConfig& layer, bool twoWords, int t1, int t2, int lx, int ly)
+{
 	// --- Vdp2PatternAddr: decode the pattern-name ---
 	int32_t charaddr, paladdr, flip;
-	if(layer.patterndatasize == 2)
+	if(twoWords)
 	{
-		const int t1 = this->_vw(addr);
-		const int t2 = this->_vw(addr + 2);
 		charaddr = t2 & 0x7FFF;
 		flip = (t1 >> 14) & 0x3;
 		paladdr = (layer.colornumber == 0) ? ((t1 & 0x7F) << 4) : ((t1 & 0x70) << 4);
 	}
 	else
 	{
-		const int t = this->_vw(addr);
+		const int t = t1;
 		const int sup = layer.supplementdata;
 		if(layer.colornumber == 0)
 			paladdr = ((t & 0xF000) >> 8) | ((sup & 0xE0) << 3);

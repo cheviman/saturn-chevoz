@@ -1,7 +1,7 @@
 /**
  *    Name:         vdp2.h
  *    Description:  Sega Saturn VDP2 background/layer processor and final video composition; a line-for-line port of htmlsaturn's vdp2.js.
- *    Version:      0.1.2
+ *    Version:      0.1.3
  *    Created:      16-11-2026
  *    Modified:     22-11-2026
  *    Author:       Sebastian Toyos
@@ -132,6 +132,15 @@ public:
             int coefdatasize{};
             uint32_t coeftbladdr{};
             int coefmode{};
+            // #131: which table (0 = parameter A, 1 = B), the screen-over pattern name (OVPNRA/OVPNRB),
+            // whether the coefficient carries the line colour (RxKLCE), the coefficient table advance
+            // of this line (the sum of the lines' delta KAst since KAst was last read) and the 7-bit
+            // line colour screen data of the last coefficient read (-1: none)
+            int which{};
+            uint16_t overPattern{};
+            bool klce{};
+            double KAacc{};
+            int lineColorCoef{-1};
             // Precomputed
             double Xp{}, Yp{};
             bool msb{};
@@ -167,6 +176,11 @@ public:
         std::array<int, 3> color{};
         std::vector<std::array<int, 3>> lines;
         uint8_t alpha{};
+        // #131: the colour RAM address of each line (one entry with a single colour), already masked,
+        // the mask and the colour RAM mode: the coefficient's line colour data replaces its low 7 bits
+        std::vector<int> cram;
+        int cramMask{};
+        int colorMode{};
     };
 
     // The VRAM cycle pattern registers as the VDP2 obeys them (#130): the access command of each
@@ -219,6 +233,21 @@ public:
     // Internal state for rendering
     std::vector<uint32_t> _fb32; // View of fb
     Vdp2Config* _lnc; //? JS uses this._lnc in render, but configFromRegisters returns cfg. Maybe _lnc is the current config?
+    // #131: the line colour a rotation pixel takes from its coefficient, or null (the line's own)
+    const std::array<int, 3>* _lncPixel = nullptr;
+
+    // #131: the rotation parameter tables as the VDP2 read them at each display line, and RPRCTL
+    // with them. The frame is drawn at its end, so what the chip read per line is kept here.
+    struct RotationLatch {
+        bool valid{};
+        uint16_t rprctl{};
+        LayerConfig::RotationParams p[2];
+    };
+    std::vector<RotationLatch> _rotLatch;
+    // the frame starts: no line read yet (VBlank-IN)
+    void rotationFrameStart();
+    // the VDP2 reads the rotation parameter tables for display line `line` (its HBlank-IN)
+    void latchRotationLine(int line);
 
     // --- Constructor ---
     Vdp2(SystemBus* bus);
@@ -304,6 +333,11 @@ public:
     RotationLine _lineRotation(const LayerConfig::RotationParams& p, int j);
     void _coefOfPixel(LayerConfig::RotationParams& p, int i, int j); // sets p.msb, as the JS
     void _readCoef(LayerConfig::RotationParams& rot, int idx);
+    // #131: the parameters of every line, from this frame's latches; false when a line was not read
+    bool _rotationRows(std::vector<LayerConfig::RotationParams> rows[2]);
+    // the pixel of a pattern name at (lx, ly) of its plane: the decode half of _pixelTile, shared
+    // with screen-over 1, whose OVPNR pattern name is always a 1-word one (#131)
+    std::array<int, 3> _pixelOfName(const LayerConfig& layer, bool twoWords, int t1, int t2, int lx, int ly);
     // the pixel's colour, as the JS: the pixel inside the cell is worked out here, 16x16 sub-cells included (#64)
     std::array<int, 3> _pixelTile(const LayerConfig& layer, int x, int y, const std::vector<uint32_t>& planetbl);
     std::array<int, 3> _fetchPixelCell(const LayerConfig& layer, uint32_t charaddr, int x, int y, uint32_t paladdr, int cellw);

@@ -1,0 +1,481 @@
+/**
+ *    Name:         rotation.cpp
+ *    Description:  VDP2 rotation planes against the VDP2 manual's rules (ST-058-R2), #131: screen-over 1 draws
+ *                  OVPNRA's character outside the plane, a table changed between lines moves the lines below when
+ *                  RPRCTL reads Xst again, and a 2-word coefficient's line colour data colours each line; each with
+ *                  its control (screen-over 0, RPRCTL 0, KLCE off, 1-word coefficients). The expected CRAM index of
+ *                  every pixel comes from the registers and the manual, not from a run. Built against the VDP2
+ *                  before #131 (the two latch calls as no-ops) the three cases and the RPRCTL 0 control fail: that
+ *                  build read the table once, at the frame's end, after the change.
+ *    Version:      0.1.0
+ *    Created:      22-11-2026
+ *    Modified:     22-11-2026
+ *    Author:       Sebastian Toyos
+ */
+#include "system_bus/system_bus.h"
+#include "vdp2/vdp2.h"
+
+#include <cstdint>
+#include <cstdio>
+#include <functional>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace
+{
+	// VDP2 register base on the Saturn bus (vdp2.js: bus.writeWord(0x05F80000 + offset, value))
+	constexpr uint32_t VDP2_REG_BASE = 0x05F80000u;
+
+	// VDP2 register offsets (VDP2 manual ST-058-R2, the register list of chapter 15)
+	constexpr uint16_t REG_TVMD = 0x00;
+	constexpr uint16_t REG_RAMCTL = 0x0E;
+	constexpr uint16_t REG_BGON = 0x20;
+	constexpr uint16_t REG_CHCTLB = 0x2A;
+	constexpr uint16_t REG_PNCR = 0x32;
+	constexpr uint16_t REG_PLSZ = 0x3A;
+	constexpr uint16_t REG_MPOFR = 0x3E;
+	constexpr uint16_t REG_MPABRA = 0x50;   // the first of RBG0's 8 map registers, one word apart
+	constexpr int MAP_REGS = 8;
+	constexpr uint16_t REG_LCTAU = 0xA8;
+	constexpr uint16_t REG_LCTAL = 0xAA;
+	constexpr uint16_t REG_RPMD = 0xB0;
+	constexpr uint16_t REG_RPRCTL = 0xB2;
+	constexpr uint16_t REG_KTCTL = 0xB4;
+	constexpr uint16_t REG_KTAOF = 0xB6;
+	constexpr uint16_t REG_OVPNRA = 0xB8;
+	constexpr uint16_t REG_RPTAU = 0xBC;
+	constexpr uint16_t REG_RPTAL = 0xBE;
+	constexpr uint16_t REG_LNCLEN = 0xE8;
+	constexpr uint16_t REG_CCCTL = 0xEC;
+	constexpr uint16_t REG_PRIR = 0xFC;
+
+	// register values of the scene, with the bits they set
+	constexpr uint16_t TVMD_320X224 = 0x8000;        // DISP on, HRESO 0, VRESO 0 (p.16)
+	constexpr uint16_t CHCTLB_R0_256 = 0x1000;       // R0CHCN = 1: 256 colours, 8x8 cells (p.60)
+	constexpr uint16_t MAP_PLANES_AT_1 = 0x0101;     // both planes of a map register at map value 1: 0x4000
+	constexpr uint16_t PLSZ_RAOVR_PATTERN = 0x0400;  // RAOVR (bits 11-10) = 01: OVPNRA's pattern outside (p.81)
+	constexpr uint16_t RPRCTL_RAXSTRE = 0x0001;      // read Xst of parameter A again on each line (p.157)
+	constexpr uint16_t KTAOF_1 = 1;                  // RAKTAOS = 1: coefficient table at 0x10000 x data size (p.170)
+	constexpr uint16_t KTCTL_RAKTE = 0x0001;         // coefficient table on, 2 words, mode 0 (kx, ky) (p.168)
+	constexpr uint16_t KTCTL_RAKDBS = 0x0002;        // 1-word coefficients (p.168)
+	constexpr uint16_t KTCTL_RAKLCE = 0x0010;        // line colour screen data in the coefficient data used (p.168)
+	constexpr uint16_t LNCLEN_R0LCEN = 0x0010;       // insert the line colour screen where RBG0 is on top (p.230)
+	constexpr uint16_t CCCTL_ADD_R0 = 0x0110;        // CCMD (bit 8) = add the second image, R0CCEN (bit 4)
+	constexpr uint16_t PRIORITY_7 = 7;               // PRIR bits 2-0
+	constexpr uint16_t BGON_R0 = 0x1010;             // R0ON (bit 4) + R0TPON (bit 12): dot 0 is drawn
+
+	// the 2-word coefficient's line colour data: bits 30-24 (Figure 6.7, p.165), and the line colour table's
+	// 11-bit colour RAM address keeps bits 10-7 (Figure 7.3, p.173; the composition is #131's //? in vdp2.cpp)
+	constexpr int COEF_LC_SHIFT = 24;
+	constexpr uint32_t COEF_LC_MASK = 0x7F;
+	constexpr uint16_t LNCL_HIGH_MASK = 0x780;
+	constexpr uint32_t COEF_KX_KY_ONE = 0x00010000u;   // bits 23-0: 1.0, bit 31 = 0: the dot is drawn
+
+	// 16.16 fixed-point 1.0 (VDP2 manual ST-058-R2, p.155)
+	constexpr uint32_t ONE = 0x10000u;
+
+	// 1-word coefficient 1.0: sign 0, 4-bit integer 1, 10-bit fraction 0 (Figure 6.7, p.165)
+	constexpr uint16_t ONE_1WORD = 0x0400u;
+
+	// character numbers (CHCTLB R0CHCN = 1: 256 colours, 8x8 cells, p.60); a 256-colour cell takes two 32-byte
+	// units, so they go two apart
+	constexpr uint8_t CHAR_EVEN = 2;
+	constexpr uint8_t CHAR_ODD = 4;
+	constexpr uint8_t CHAR_OVER = 6;
+
+	// a character number counts 32-byte units, and an 8x8 cell of 256 colours is 64 bytes, a byte a dot
+	constexpr uint32_t CHAR_UNIT = 0x20;
+	constexpr int CELL_BYTES = 64;
+	// RGB555 blue at its top, ORed with the index: entries 1-3 distinct and none black
+	constexpr uint16_t CRAM_BLUE = 0x7C00;
+	// the line colours, entries 0x100-0x1FF: green at its top, ORed with the index, distinct and none black
+	constexpr int LC_FIRST = 0x100;
+	constexpr int LC_END = 0x200;
+	constexpr uint16_t CRAM_GREEN = 0x4000;
+
+	// CRAM indices
+	constexpr uint8_t IDX_EVEN = 1;
+	constexpr uint8_t IDX_ODD = 2;
+	constexpr uint8_t IDX_OVER = 3;
+	constexpr uint8_t IDX_BLACK = 4;
+
+	// pattern-name table: 64 x 64 two-word entries at 0x4000 (PNCR = 0, 2-word names)
+	constexpr uint32_t PNT_BASE = 0x4000u;
+	constexpr uint32_t PNT_STRIDE = 64u;
+
+	// rotation table (RPTAU/RPTAL, p.155)
+	constexpr uint32_t ROT_TABLE = 0x3FF00u;
+	constexpr uint32_t ROT_XST = 0x00u;
+	constexpr uint32_t ROT_YST = 0x04u;
+	constexpr uint32_t ROT_ZST = 0x08u;
+	constexpr uint32_t ROT_DXST = 0x0Cu;
+	constexpr uint32_t ROT_DYST = 0x10u;
+	constexpr uint32_t ROT_DX = 0x14u;
+	constexpr uint32_t ROT_DY = 0x18u;
+	constexpr uint32_t ROT_A = 0x1Cu;
+	constexpr uint32_t ROT_B = 0x20u;
+	constexpr uint32_t ROT_C = 0x24u;
+	constexpr uint32_t ROT_D = 0x28u;
+	constexpr uint32_t ROT_E = 0x2Cu;
+	constexpr uint32_t ROT_F = 0x30u;
+	constexpr uint32_t ROT_PX = 0x34u;
+	constexpr uint32_t ROT_PY = 0x36u;
+	constexpr uint32_t ROT_PZ = 0x38u;
+	constexpr uint32_t ROT_CX = 0x3Cu;
+	constexpr uint32_t ROT_CY = 0x3Eu;
+	constexpr uint32_t ROT_CZ = 0x40u;
+	constexpr uint32_t ROT_MX = 0x44u;
+	constexpr uint32_t ROT_MY = 0x48u;
+	constexpr uint32_t ROT_KX = 0x4Cu;
+	constexpr uint32_t ROT_KY = 0x50u;
+	constexpr uint32_t ROT_KAST = 0x54u;
+	constexpr uint32_t ROT_DKAST = 0x58u;
+	constexpr uint32_t ROT_DKAX = 0x5Cu;
+
+	// coefficient table (KTAOF = 1, KAst = 0: (1 * 0x10000 + 0) * 4 = 0x40000, p.168)
+	constexpr uint32_t COEF_TABLE = 0x40000u;
+
+	// 1-word coefficient table (KTAOF = 1, KAst = 0: (1 * 0x10000 + 0) * 2 = 0x20000, p.168)
+	constexpr uint32_t COEF_TABLE_1WORD = 0x20000u;
+
+	// line colour table (LCTAU/LCTAL, Figure 7.3, p.173)
+	constexpr uint32_t LNCL_TABLE = 0x3FE00u;
+	constexpr uint16_t LNCL_CRAM = 0x0180u;
+
+	// screen-over 1 covers the rightmost 160 pixels (case 1)
+	constexpr int SCREENOVER_WIDTH = 160;
+
+	// plane is 2048 x 2048 (4 x 4 planes of 512 pixels)
+	constexpr int PLANE_SIZE = 2048;
+
+	// frame size (TVMD = 0x8000, p.16)
+	constexpr int FRAME_W = 320;
+	constexpr int FRAME_H = 224;
+
+	// RPRCTL split line (cases 3 and 4)
+	constexpr int SPLIT_LINE = 112;
+
+	struct Scene
+	{
+		std::unique_ptr<saturn::SystemBus> bus;
+		std::unique_ptr<saturn::Vdp2> vdp2;
+	};
+
+	void w16(std::unique_ptr<saturn::SystemBus>& bus, uint32_t vramAddr, uint16_t value)
+	{
+		bus->vdp2Vram[vramAddr] = static_cast<uint8_t>(value >> 8);
+		bus->vdp2Vram[vramAddr + 1] = static_cast<uint8_t>(value & 0xFF);
+	}
+
+	void w32(std::unique_ptr<saturn::SystemBus>& bus, uint32_t vramAddr, uint32_t value)
+	{
+		bus->vdp2Vram[vramAddr] = static_cast<uint8_t>(value >> 24);
+		bus->vdp2Vram[vramAddr + 1] = static_cast<uint8_t>((value >> 16) & 0xFF);
+		bus->vdp2Vram[vramAddr + 2] = static_cast<uint8_t>((value >> 8) & 0xFF);
+		bus->vdp2Vram[vramAddr + 3] = static_cast<uint8_t>(value & 0xFF);
+	}
+
+	void setCram(std::unique_ptr<saturn::SystemBus>& bus, int i, uint16_t rgb555)
+	{
+		bus->cram[2 * i] = static_cast<uint8_t>(rgb555 >> 8);
+		bus->cram[2 * i + 1] = static_cast<uint8_t>(rgb555 & 0xFF);
+	}
+
+	void reg(std::unique_ptr<saturn::SystemBus>& bus, uint16_t off, uint16_t value)
+	{
+		bus->writeWord(VDP2_REG_BASE + off, value);
+	}
+
+	Scene makeScene()
+	{
+		Scene s;
+		s.bus = std::make_unique<saturn::SystemBus>();
+		s.vdp2 = std::make_unique<saturn::Vdp2>(s.bus.get());
+
+		// TVMD = 0x8000: DISP on, 320x224 (p.16)
+		reg(s.bus, REG_TVMD, TVMD_320X224);
+		// RAMCTL = 0: CRAM mode 0, RGB555
+		reg(s.bus, REG_RAMCTL, 0);
+
+		// CHCTLB = 0x1000: R0CHCN = 1 (256 colours, 8x8 cells, p.60)
+		reg(s.bus, REG_CHCTLB, CHCTLB_R0_256);
+		// PNCR = 0: 2-word pattern names
+		reg(s.bus, REG_PNCR, 0);
+
+		// PLSZ = 0: RBG0 plane 1x1 page, screen-over 0 (p.81)
+		reg(s.bus, REG_PLSZ, 0);
+		// MPOFR = 0
+		reg(s.bus, REG_MPOFR, 0);
+
+		// all 8 map registers = 0x0101: every plane at map value 1 (pattern-name table at 0x4000)
+		for(int i = 0; i < MAP_REGS; i++)
+			reg(s.bus, static_cast<uint16_t>(REG_MPABRA + 2 * i), MAP_PLANES_AT_1);
+
+		// pattern-name table at 0x4000: 64 x 64 two-word entries
+		// entry (r, c) at 0x4000 + (r * 64 + c) * 4
+		// word0 = 0 (no flip, palette 0), word1 = character number
+		// character CHAR_EVEN when c is even, CHAR_ODD when c is odd
+		for(int r = 0; r < 64; r++)
+		{
+			for(int c = 0; c < 64; c++)
+			{
+				uint32_t addr = PNT_BASE + (static_cast<uint32_t>(r) * PNT_STRIDE + static_cast<uint32_t>(c)) * 4;
+				uint8_t ch = (c & 1) ? CHAR_ODD : CHAR_EVEN;
+				w16(s.bus, addr, 0);
+				w16(s.bus, addr + 2, ch);
+			}
+		}
+
+		// characters: 8x8 256-colour cell = 64 bytes, one byte per dot = CRAM index
+		// CHAR_EVEN: all bytes IDX_EVEN
+		for(int i = 0; i < CELL_BYTES; i++)
+			s.bus->vdp2Vram[CHAR_EVEN * CHAR_UNIT + i] = IDX_EVEN;
+		// CHAR_ODD: all bytes IDX_ODD
+		for(int i = 0; i < CELL_BYTES; i++)
+			s.bus->vdp2Vram[CHAR_ODD * CHAR_UNIT + i] = IDX_ODD;
+		// CHAR_OVER: all bytes IDX_OVER
+		for(int i = 0; i < CELL_BYTES; i++)
+			s.bus->vdp2Vram[CHAR_OVER * CHAR_UNIT + i] = IDX_OVER;
+
+		// CRAM
+		setCram(s.bus, 0, 0x0000);
+		setCram(s.bus, IDX_EVEN, static_cast<uint16_t>(CRAM_BLUE | IDX_EVEN));
+		setCram(s.bus, IDX_ODD, static_cast<uint16_t>(CRAM_BLUE | IDX_ODD));
+		setCram(s.bus, IDX_OVER, static_cast<uint16_t>(CRAM_BLUE | IDX_OVER));
+		setCram(s.bus, IDX_BLACK, 0x0000);
+		// entries 0x100..0x1FF: distinct non-black line colours
+		for(int i = LC_FIRST; i < LC_END; i++)
+			setCram(s.bus, i, static_cast<uint16_t>(CRAM_GREEN | i));
+
+		// rotation table at 0x3FF00: identity
+		// RPTAU = (0x3FF00 >> 1) >> 16 = 0x001F, RPTAL = (0x3FF00 >> 1) & 0xFFFF = 0xFF80
+		reg(s.bus, REG_RPTAU, static_cast<uint16_t>((ROT_TABLE >> 1) >> 16));
+		reg(s.bus, REG_RPTAL, static_cast<uint16_t>((ROT_TABLE >> 1) & 0xFFFF));
+
+		// identity: dYst = ONE, dX = ONE, A = ONE, E = ONE, kx = ONE, ky = ONE, everything else 0
+		w32(s.bus, ROT_TABLE + ROT_DYST, ONE);
+		w32(s.bus, ROT_TABLE + ROT_DX, ONE);
+		w32(s.bus, ROT_TABLE + ROT_A, ONE);
+		w32(s.bus, ROT_TABLE + ROT_E, ONE);
+		w32(s.bus, ROT_TABLE + ROT_KX, ONE);
+		w32(s.bus, ROT_TABLE + ROT_KY, ONE);
+
+		// RPMD = 0 (parameter A), KTCTL = 0, PRIR = 7
+		reg(s.bus, REG_RPMD, 0);
+		reg(s.bus, REG_KTCTL, 0);
+		reg(s.bus, REG_PRIR, PRIORITY_7);
+
+		// BGON = 0x1010: R0ON + R0TPON
+		reg(s.bus, REG_BGON, BGON_R0);
+
+		return s;
+	}
+
+	bool gAllPass = true;
+
+	void check(const std::string& name, saturn::Vdp2* vdp2, const std::function<int(int, int)>& expectFn)
+	{
+		int total = 0;
+		int diff = 0;
+		int firstX = -1, firstY = -1;
+		int gotR = 0, gotG = 0, gotB = 0;
+		int wantR = 0, wantG = 0, wantB = 0;
+
+		for(int y = 0; y < FRAME_H; y++)
+		{
+			for(int x = 0; x < FRAME_W; x++)
+			{
+				total++;
+				int wantIdx = expectFn(x, y);
+				auto want = vdp2->colorFromCram(wantIdx, 0);
+				int ni = (y * vdp2->width + x) * 4;
+				int gr = vdp2->fb[ni];
+				int gg = vdp2->fb[ni + 1];
+				int gb = vdp2->fb[ni + 2];
+				if(gr != want[0] || gg != want[1] || gb != want[2])
+				{
+					if(diff == 0)
+					{
+						firstX = x;
+						firstY = y;
+						gotR = gr;
+						gotG = gg;
+						gotB = gb;
+						wantR = want[0];
+						wantG = want[1];
+						wantB = want[2];
+					}
+					diff++;
+				}
+			}
+		}
+
+		if(diff == 0)
+		{
+			std::printf("PASS %s\n", name.c_str());
+		}
+		else
+		{
+			gAllPass = false;
+			std::printf("FAIL %s: %d pixels differ, first at (%d,%d) got %d,%d,%d want %d,%d,%d\n",
+				name.c_str(), diff, firstX, firstY, gotR, gotG, gotB, wantR, wantG, wantB);
+		}
+	}
+
+	// case 1: screen-over 1, rightmost 160 pixels
+	void caseScreenover1()
+	{
+		Scene s = makeScene();
+		// OVPNRA = CHAR_OVER = 4 (1-word pattern name: character number in bits 9-0, p.115)
+		reg(s.bus, REG_OVPNRA, CHAR_OVER);
+		// PLSZ = 0x0400: RAOVR = 01 (screen-over 1)
+		reg(s.bus, REG_PLSZ, PLSZ_RAOVR_PATTERN);
+		// table Xst = (2048 - 160) * ONE = 1888 * ONE
+		w32(s.bus, ROT_TABLE + ROT_XST, static_cast<uint32_t>(PLANE_SIZE - SCREENOVER_WIDTH) * ONE);
+
+		std::unique_ptr<saturn::Vdp2::Vdp2Config> cfg(s.vdp2->configFromRegisters());
+		s.vdp2->render(cfg.get());
+
+		check("screenover1", s.vdp2.get(), [](int x, int y) -> int {
+			(void)y;
+			if(x < SCREENOVER_WIDTH)
+			{
+				int planeX = (PLANE_SIZE - SCREENOVER_WIDTH) + x;
+				return (((planeX >> 3) & 1) == 0) ? IDX_EVEN : IDX_ODD;
+			}
+			return IDX_OVER;
+		});
+	}
+
+	// case 2: screen-over 0 (repeat), control
+	void caseScreenover0Control()
+	{
+		Scene s = makeScene();
+		// OVPNRA = CHAR_OVER = 4
+		reg(s.bus, REG_OVPNRA, CHAR_OVER);
+		// PLSZ = 0: RAOVR = 00 (repeat)
+		reg(s.bus, REG_PLSZ, 0);
+		// table Xst = (2048 - 160) * ONE
+		w32(s.bus, ROT_TABLE + ROT_XST, static_cast<uint32_t>(PLANE_SIZE - SCREENOVER_WIDTH) * ONE);
+
+		std::unique_ptr<saturn::Vdp2::Vdp2Config> cfg(s.vdp2->configFromRegisters());
+		s.vdp2->render(cfg.get());
+
+		check("screenover0_control", s.vdp2.get(), [](int x, int y) -> int {
+			(void)y;
+			int planeX = ((PLANE_SIZE - SCREENOVER_WIDTH) + x) & (PLANE_SIZE - 1);
+			return (((planeX >> 3) & 1) == 0) ? IDX_EVEN : IDX_ODD;
+		});
+	}
+
+	// case 3: RPRCTL = 1, table Xst changes between lines
+	void caseRprctlXst()
+	{
+		Scene s = makeScene();
+		// RPRCTL = 0x0001: RAXSTRE (p.157)
+		reg(s.bus, REG_RPRCTL, RPRCTL_RAXSTRE);
+		// table Xst = 0 initially
+		w32(s.bus, ROT_TABLE + ROT_XST, 0);
+
+		s.vdp2->rotationFrameStart();
+		for(int j = 0; j < SPLIT_LINE; j++)
+			s.vdp2->latchRotationLine(j);
+		// write Xst = 8 * ONE
+		w32(s.bus, ROT_TABLE + ROT_XST, 8 * ONE);
+		for(int j = SPLIT_LINE; j < FRAME_H; j++)
+			s.vdp2->latchRotationLine(j);
+
+		std::unique_ptr<saturn::Vdp2::Vdp2Config> cfg(s.vdp2->configFromRegisters());
+		s.vdp2->render(cfg.get());
+
+		check("rprctl_xst", s.vdp2.get(), [](int x, int y) -> int {
+			if(y < SPLIT_LINE)
+				return (((x >> 3) & 1) == 0) ? IDX_EVEN : IDX_ODD;
+			return ((((x + 8) >> 3) & 1) == 0) ? IDX_EVEN : IDX_ODD;
+		});
+	}
+
+	// case 4: RPRCTL = 0, control
+	void caseRprctlOffControl()
+	{
+		Scene s = makeScene();
+		// RPRCTL = 0
+		reg(s.bus, REG_RPRCTL, 0);
+		// table Xst = 0 initially
+		w32(s.bus, ROT_TABLE + ROT_XST, 0);
+
+		s.vdp2->rotationFrameStart();
+		for(int j = 0; j < SPLIT_LINE; j++)
+			s.vdp2->latchRotationLine(j);
+		// write Xst = 8 * ONE (ignored because RPRCTL = 0)
+		w32(s.bus, ROT_TABLE + ROT_XST, 8 * ONE);
+		for(int j = SPLIT_LINE; j < FRAME_H; j++)
+			s.vdp2->latchRotationLine(j);
+
+		std::unique_ptr<saturn::Vdp2::Vdp2Config> cfg(s.vdp2->configFromRegisters());
+		s.vdp2->render(cfg.get());
+
+		check("rprctl_off_control", s.vdp2.get(), [](int x, int y) -> int {
+			(void)y;
+			return (((x >> 3) & 1) == 0) ? IDX_EVEN : IDX_ODD;
+		});
+	}
+
+	// cases 5-7: the layer black (CHAR_EVEN and CHAR_ODD all IDX_BLACK), one coefficient per line (KAst 0, delta KAst 1,
+	// delta KAx 0) in the table KTAOF puts at COEF_TABLE (2 words) or COEF_TABLE_1WORD (1 word), RBG0 inserts the
+	// line colour screen, single colour LNCL_CRAM, and adds it to its black: each pixel shows its line colour
+	void caseLineColour(const char* name, uint16_t ktctl, const std::function<int(int, int)>& expectFn)
+	{
+		Scene s = makeScene();
+		for(int i = 0; i < CELL_BYTES; i++)
+		{
+			s.bus->vdp2Vram[CHAR_EVEN * CHAR_UNIT + i] = IDX_BLACK;
+			s.bus->vdp2Vram[CHAR_ODD * CHAR_UNIT + i] = IDX_BLACK;
+		}
+		w32(s.bus, ROT_TABLE + ROT_KAST, 0);
+		w32(s.bus, ROT_TABLE + ROT_DKAST, ONE);
+		w32(s.bus, ROT_TABLE + ROT_DKAX, 0);
+		reg(s.bus, REG_KTAOF, KTAOF_1);
+		reg(s.bus, REG_KTCTL, ktctl);
+		for(int j = 0; j < FRAME_H; j++)
+		{
+			// 2 words: line j's line colour data in bits 30-24 and 1.0; 1 word: 1.0 (no line colour field)
+			w32(s.bus, COEF_TABLE + static_cast<uint32_t>(j) * 4,
+				((static_cast<uint32_t>(j) & COEF_LC_MASK) << COEF_LC_SHIFT) | COEF_KX_KY_ONE);
+			w16(s.bus, COEF_TABLE_1WORD + static_cast<uint32_t>(j) * 2, ONE_1WORD);
+		}
+		reg(s.bus, REG_LNCLEN, LNCLEN_R0LCEN);
+		reg(s.bus, REG_LCTAU, static_cast<uint16_t>((LNCL_TABLE >> 1) >> 16));   // LCCLMD 0: single colour
+		reg(s.bus, REG_LCTAL, static_cast<uint16_t>((LNCL_TABLE >> 1) & 0xFFFF));
+		w16(s.bus, LNCL_TABLE, LNCL_CRAM);
+		reg(s.bus, REG_CCCTL, CCCTL_ADD_R0);
+
+		std::unique_ptr<saturn::Vdp2::Vdp2Config> cfg(s.vdp2->configFromRegisters());
+		s.vdp2->render(cfg.get());
+		check(name, s.vdp2.get(), expectFn);
+	}
+
+} // anonymous namespace
+
+int main()
+{
+	caseScreenover1();
+	caseScreenover0Control();
+	caseRprctlXst();
+	caseRprctlOffControl();
+	// case 5: RAKLCE on, 2-word coefficients: line y's colour RAM address is the table's bits 10-7 and y's 7 bits
+	caseLineColour("coef_linecolour", KTCTL_RAKTE | KTCTL_RAKLCE, [](int, int y) -> int {
+		return static_cast<int>((LNCL_CRAM & LNCL_HIGH_MASK) | (static_cast<uint32_t>(y) & COEF_LC_MASK));
+	});
+	// case 6, control: RAKLCE off, every line the table's colour, as before #131
+	caseLineColour("coef_linecolour_off_control", KTCTL_RAKTE, [](int, int) -> int {
+		return LNCL_CRAM;
+	});
+	// case 7, control: RAKLCE on with 1-word coefficients, which carry no line colour data (Figure 6.7)
+	caseLineColour("coef_linecolour_1word_control", KTCTL_RAKTE | KTCTL_RAKDBS | KTCTL_RAKLCE, [](int, int) -> int {
+		return LNCL_CRAM;
+	});
+
+	return gAllPass ? 0 : 1;
+}
