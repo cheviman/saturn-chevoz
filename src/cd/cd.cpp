@@ -1,7 +1,7 @@
 /**
  *    Name:         cd.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.1
+ *    Version:      0.1.2
  *    Created:      17-11-2026
  *    Modified:     23-11-2026
  *    Author:       Sebastian Toyos
@@ -433,14 +433,11 @@ std::vector<std::string> saturn::CdReader::filesOfCue(const std::string& textCue
 			name = l.substr(pos, endPos - pos);
 		}
 
+		// The name as the cue writes it, its folder included: the native headless reads it relative to the
+		// cue's folder (#178). htmlsaturn's cd.js drops the folder because the browser hands it a flat list of
+		// files; resolveBin() still falls back to the base name.
 		if (!name.empty())
-		{
-			// Replace path
-			size_t lastSlash = name.find_last_of("/\\");
-			if (lastSlash != std::string::npos)
-				name = name.substr(lastSlash + 1);
 			result.push_back(name);
-		}
 	}
 	return result;
 }
@@ -448,7 +445,11 @@ std::vector<std::string> saturn::CdReader::filesOfCue(const std::string& textCue
 saturn::CdBin saturn::CdReader::resolveBin(const std::string& name, const CdBinMap& mapOfBins)
 {
 	if (mapOfBins.empty()) return nullptr;
-	
+
+	// The name as the cue writes it first: two files of the same base name in two folders are two files (#178).
+	auto exact = mapOfBins.find(name);
+	if (exact != mapOfBins.end()) return exact->second;
+
 	// Get base name
 	std::string base = name;
 	size_t lastSlash = base.find_last_of("/\\");

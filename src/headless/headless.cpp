@@ -1,7 +1,7 @@
 /**
  *    Name:         headless.cpp
  *    Description:  Runs the native emulator without a window, frame by frame; a line-for-line port of htmlsaturn's headless.mjs.
- *    Version:      0.8.6
+ *    Version:      0.8.7
  *    Created:      17-11-2026
  *    Modified:     23-11-2026
  *    Author:       Sebastian Toyos
@@ -447,24 +447,32 @@ namespace
 			CdBinMap mapOfBins;
 			for(const auto& n : requests)
 			{
-				std::string lowerN = n;
-				for(auto& c : lowerN) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-				std::string real;
-				for(const auto& [k, v] : available)
+				// The path the cue writes, relative to its folder, folders included: libyaul's make-cue and
+				// Janus's satdisc cue put the audio tracks in a folder beside the cue (#178).
+				fs::path real;
+				std::error_code ec;
+				if(fs::is_regular_file(folder / fs::path(n), ec)) real = folder / fs::path(n);
+				else
 				{
-					std::string lowerK = k;
-					for(auto& c : lowerK) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-					if(lowerK == lowerN) { real = v; break; }
+					// Otherwise its base name in the cue's folder, in any case, as htmlsaturn finds it.
+					std::string lowerN = fs::path(n).filename().string();
+					for(auto& c : lowerN) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+					for(const auto& [k, v] : available)
+					{
+						std::string lowerK = k;
+						for(auto& c : lowerK) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+						if(lowerK == lowerN) { real = folder / v; break; }
+					}
 				}
 				if(real.empty())
 				{
 					std::cerr << "HEADLESS: The .bin the cue asks for is missing: " << n << std::endl;
 					exit(1);
 				}
-				std::ifstream binFile(folder / real, std::ios::binary);
+				std::ifstream binFile(real, std::ios::binary);
 				if(!binFile.is_open())
 				{
-					std::cerr << "HEADLESS: failed to open bin file: " << real << std::endl;
+					std::cerr << "HEADLESS: failed to open bin file: " << real.string() << std::endl;
 					exit(1);
 				}
 				std::vector<uint8_t> data((std::istreambuf_iterator<char>(binFile)), std::istreambuf_iterator<char>());
