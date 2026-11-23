@@ -665,7 +665,7 @@ void Vdp2::_lineColorSpriteLayer()
 		const LineScreen* lsp = on ? &this->_lnc->lncl : nullptr;
 		//? configFromRegisters reads the table with the height before render()'s _configureResolution, so on the
 		// frame the height grows the lines past it were not read: they get no line color rather than a guessed one.
-		// _putPixelLayer's lncl.lines[j] and the back screen's bs.lines[j] read past the table there too.
+		// _putPixelLayer's lncl.lines[j] and the back screen's bs.lines[j] read past the table there too (#170).
 		if(lsp && !lsp->lines.empty() && static_cast<size_t>(j) >= lsp->lines.size()) lsp = nullptr;
 		e[VDP2_SPRITE_LNC_ON] = lsp ? 1 : 0;
 		if(!lsp) continue;
