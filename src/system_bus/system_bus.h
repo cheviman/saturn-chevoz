@@ -1,7 +1,7 @@
 /**
  *    Name:         system_bus.h
  *    Description:  Sega Saturn System Bus (memory map, MMIO, SCU, SMPC, CD Block, SCSP, VDP); a line-for-line port of htmlsaturn's bus.js.
- *    Version:      0.1.0
+ *    Version:      0.1.1
  *    Created:      16-11-2026
  *    Modified:     22-11-2026
  *    Author:       Sebastian Toyos
@@ -256,7 +256,7 @@ public:
     
     // MMIO Registers
     std::vector<uint8_t> vdp2Regs;
-    std::vector<uint8_t> vdp2SpriteWin;   // the sprite window mask; the JS never publishes it (empty = absent)
+    std::vector<uint8_t> vdp2SpriteWin;   // per screen pixel, the MSB of the VDP1 display bank's word: Vdp1::publishSpriteWindow fills it before the VDP2 renders (#132; htmlsaturn never does, empty = absent)
     bool cramMirror = true;
     std::vector<uint8_t> vdp1Regs;
     

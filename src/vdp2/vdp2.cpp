@@ -1,7 +1,7 @@
 /**
  *    Name:         vdp2.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.2
+ *    Version:      0.1.3
  *    Created:      17-11-2026
  *    Modified:     22-11-2026
  *    Author:       Sebastian Toyos
@@ -50,6 +50,35 @@ const bool VDP2_LITTLE_ENDIAN = [] {
 const std::array<int, 8> VDP2_HRESO_WIDTH = { 320, 352, 640, 704, 320, 352, 640, 704 };
 const std::array<int, 4> VDP2_VRESO_HEIGHT = { 224, 240, 256, -1 };
 
+// Values per pixel in _offsetTop: the offset's R, G and B, each a signed 9-bit COxR/COxG/COxB (180114H to
+// 18011EH, ST-058-R2 p.253).
+constexpr int VDP2_OFFSET_CHANNELS = 3;
+// The output framebuffer's bytes per pixel (R, G, B, A) and a channel's top value, where the offset saturates
+// (8 bits per channel in fb, as COLOR_ADD in vidsoft.c clamps).
+constexpr size_t VDP2_FB_BYTES_PER_PIXEL = 4;
+constexpr int VDP2_CHANNEL_MAX = 255;
+// TVMD (180000H, ST-058-R2 p.16): HRESO bits 2-1 at 01B are Hi-Res graphic A and B (640 and 704 dots, HRESO
+// 010B and 011B), not the exclusive monitor's (11B); LSMD1 (bit 7) is set in single-density (10B) and
+// double-density (11B) interlace.
+constexpr int VDP2_TVMD_HIRES_SHIFT = 1;
+constexpr int VDP2_TVMD_HIRES_MASK = 0x3;
+constexpr int VDP2_TVMD_HIRES = 0x1;
+constexpr int VDP2_TVMD_LSMD1 = 0x80;
+// WPEY0 (1800C6H) and WPEY1 (1800CEH), the normal windows' vertical end (ST-058-R2 p.181), 9 bits, and the
+// first of the four values the restriction on them names (see _windowEndInvalid).
+constexpr uint32_t VDP2_REG_WPEY0 = 0xC6;
+constexpr uint32_t VDP2_REG_WPEY1 = 0xCE;
+constexpr int VDP2_WINDOW_Y_MASK = 0x1FF;
+constexpr int VDP2_WPEY_INVALID_FROM = 0x1FC;
+// SPCTL (1800E0H, ST-058-R2 p.207): SPWINEN bit 4, SPCLMD bit 5, the sprite type in bits 3-0. The sprite
+// window exists for sprite types 2 to 7 with every sprite pixel in palette format (p.187).
+constexpr uint32_t VDP2_REG_SPCTL = 0xE0;
+constexpr int VDP2_SPCTL_SPWINEN = 0x10;
+constexpr int VDP2_SPCTL_SPCLMD = 0x20;
+constexpr int VDP2_SPCTL_TYPE_MASK = 0xF;
+constexpr int VDP2_SPWIN_TYPE_FIRST = 2;
+constexpr int VDP2_SPWIN_TYPE_LAST = 7;
+
 
 Vdp2::Vdp2(SystemBus* bus)
 {
@@ -77,6 +106,9 @@ Vdp2::Vdp2(SystemBus* bus)
     // know WHICH layer painted each pixel -only with what priority-, so we give it
     // the answer from here.
     this->shadowOk = std::vector<uint8_t>(this->width * this->height);
+    // Color offset of the layer that ended up IN FRONT at each pixel, three signed values (r, g, b)
+    // per pixel: render() adds it to the finished image, after color calculation (#132).
+    this->_offsetTop = std::vector<int16_t>(this->width * this->height * VDP2_OFFSET_CHANNELS);
 
     // --- Layer isolation (debug) ---
     // Bisection by layers: turn layers off one at a time to see which one draws what, and by
@@ -193,7 +225,7 @@ void Vdp2::_putPixel(int i, int j, const std::array<int, 3>& rgb)
 }
 
 // ---------------------------------------------------------------------------
-// Writes a layer's pixel applying color offset and color calculation.
+// Writes a layer's pixel applying color calculation; its color offset is recorded, not applied.
 // Composition goes back to front, so "the layer below" is what
 // is already in the framebuffer. 'ccMode': 0 = ratio of the top layer,
 // 1 = add (CCCTL CCMD), 2 = ratio of the layer below (CCCTL CCRTMD).
@@ -213,16 +245,21 @@ void Vdp2::_putPixel(int i, int j, const std::array<int, 3>& rgb)
 // //  result already blended with LNCL instead of against the layer's raw color.
 // //  It is the same case as the //? above, not a new one.
 //
-// //? The hardware applies the COLOR OFFSET after color calculation, not before:
-// //  since the color offset function is processed after the
-// //  color calculation function, the color offset value is added
-// //  to the color data resulting from the color calculation; and since the color
-// //  operation result screen is considered the top image screen, the color
-// //  offset enable register is specified using the top image screen bits.
-// //  Here it is applied BEFORE and per layer. It is a debt
-// //  PRIOR to line color and it is left as it was: flipping it changes the color of
-// //  any game that uses both things at once and it cannot be verified without
-// //  looking at the screen. Noted, not touched.
+// COLOR OFFSET (#132): the hardware applies it AFTER color calculation: since the color offset
+// function is processed after the color calculation function, the color offset value is added to
+// the color data resulting from the color calculation; and since the color operation result screen
+// is considered the top image screen, the color offset enable register is specified using the top
+// image screen bits (CLOFEN's note, ST-058-R2 p.251: with color calculation, the color offset enable
+// bit that counts is the top image screen's). Adding it here, per layer and before the blend, put the
+// second image's offset into the result too, and the blend rounded the offset along with the colors.
+// So this function only records, per pixel, the offset of the layer it writes (_offsetTop): painting
+// back to front, the last one written is the top image's, and render() adds it to the finished image
+// (_applyColorOffset). The back screen's, BKCOEN, is in _offsetTop wherever no layer covers it.
+//
+// //? The sprite is composed afterwards by vdp1.cpp, which adds the sprite's offset BEFORE its own
+// //  blend and blends against this image, offset included: with a sprite as the top image and a
+// //  layer as the second one, the layer's offset still enters the result. Same family as the //?
+// //  above about sprites; it is the VDP1 compositor's, not this file's (#157).
 // ---------------------------------------------------------------------------
 void Vdp2::_putPixelLayer(int i, int j, const std::array<int, 3>& rgb, const LayerConfig& layer, int ccMode, bool makeCC)
 {
@@ -230,16 +267,6 @@ void Vdp2::_putPixelLayer(int i, int j, const std::array<int, 3>& rgb, const Lay
     int o = p * 4;
     auto& fb = this->fb;
     int r = rgb[0], g = rgb[1], b = rgb[2];
-
-    // Color offset (CLOFEN/CLOFSL + COAR..COBB): signed add per channel and
-    // saturation to 0-255 (COLOR_ADD from vidsoft.c).
-    const auto& off = layer.offsetColor;
-    if(true)   // the JS null (CLOFEN off) comes as {0, 0, 0}: adding it and clamping changes nothing; -1 is a real offset
-    {
-        r += off[0]; if(r < 0) r = 0; else if(r > 255) r = 255;
-        g += off[1]; if(g < 0) g = 0; else if(g > 255) g = 255;
-        b += off[2]; if(b < 0) b = 0; else if(b > 255) b = 255;
-    }
 
     int alphaLayer = layer.alpha;
 
@@ -300,6 +327,53 @@ void Vdp2::_putPixelLayer(int i, int j, const std::array<int, 3>& rgb, const Lay
     // ended up furthest in front: its priority is the one the sprite layer has to see.
     this->priorities[p] = static_cast<uint8_t>(layer.priority);
     this->shadowOk[p] = layer.sdEnable ? 1 : 0;
+    // The offset this pixel gets if this layer stays in front: CLOFEN/CLOFSL + COxR..COxB, {0, 0, 0} when off.
+    int16_t* to = &this->_offsetTop[static_cast<size_t>(p) * VDP2_OFFSET_CHANNELS];
+    to[0] = static_cast<int16_t>(layer.offsetColor[0]);
+    to[1] = static_cast<int16_t>(layer.offsetColor[1]);
+    to[2] = static_cast<int16_t>(layer.offsetColor[2]);
+}
+
+// Puts the back screen's color offset in _offsetTop on the lines of the current field, as _fillField does
+// with the one-byte buffers: the back screen is the top image wherever no layer paints (#132).
+//ok, 22-11-2026
+void Vdp2::_fillOffsetField(const std::array<int, 3>& off)
+{
+	for(int j = this->_fieldStart; j < this->height; j += this->_fieldStep)
+	{
+		int16_t* to = &this->_offsetTop[static_cast<size_t>(j) * this->width * VDP2_OFFSET_CHANNELS];
+		for(int i = 0; i < this->width; i++, to += VDP2_OFFSET_CHANNELS)
+		{
+			to[0] = static_cast<int16_t>(off[0]);
+			to[1] = static_cast<int16_t>(off[1]);
+			to[2] = static_cast<int16_t>(off[2]);
+		}
+	}
+}
+
+// Adds to the finished image the color offset of the top image at each pixel, after every layer's color
+// calculation (#132, the comment over _putPixelLayer): signed add per channel and saturation to 0-255
+// (COLOR_ADD from vidsoft.c, as the per-layer add did). Only the current field's lines: the other field's
+// are the previous frame's, which already have theirs.
+//ok, 22-11-2026
+void Vdp2::_applyColorOffset()
+{
+	for(int j = this->_fieldStart; j < this->height; j += this->_fieldStep)
+	{
+		const size_t p0 = static_cast<size_t>(j) * this->width;
+		for(int i = 0; i < this->width; i++)
+		{
+			const size_t p = p0 + i;
+			const int16_t* off = &this->_offsetTop[p * VDP2_OFFSET_CHANNELS];
+			if(off[0] == 0 && off[1] == 0 && off[2] == 0) continue;
+			uint8_t* c = &this->fb[p * VDP2_FB_BYTES_PER_PIXEL];
+			for(int k = 0; k < VDP2_OFFSET_CHANNELS; k++)
+			{
+				const int v = c[k] + off[k];
+				c[k] = static_cast<uint8_t>(v < 0 ? 0 : (v > VDP2_CHANNEL_MAX ? VDP2_CHANNEL_MAX : v));
+			}
+		}
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -316,19 +390,37 @@ void Vdp2::_putPixelLayer(int i, int j, const std::array<int, 3>& rgb, const Lay
 
 // Coordinates of W0 (num=0, WPSX0/WPSY0/WPEX0/WPEY0) or W1 (num=1).
 // The horizontal scaling depends on the screen mode (TVMD HRESO).
-//
-//? MISSING an edge case of the chip: when normal windows are used in
-//?   interlaced high resolution video mode and the vertical end coordinate window
-//?   position registers (WPEY0: 1800C6H, WPEY: 1800CEH) are set
-//?   between 1FCH and 1FFH, THE WINDOW BECOMES INVALID.
-//? It is not a restriction on the programmer like the other documented caveats: it says the chip
-//? INVALIDATES the window, i.e. it is behavior. We leave it valid and the window
-//? clips anyway.
-//? It is not implemented because the case needs all three conditions at once (normal window + INTERLACED
-//? hi-res + `yend` in the last 4 of the 512 possible values), and modeling it wrong —
-//? invalidating a window that the hardware does apply— is worse than not modeling it: it shows as a
-//? layer that appears where it should not. It stays written down here, in its place.
 // ==== chunk vdp2_01 ====
+//
+// The chip's edge case (#132): when normal windows are used in interlaced high resolution video mode
+// and the vertical end coordinate window position registers (WPEY0: 1800C6H, WPEY1: 1800CEH) are set
+// between 1FCH and 1FFH, THE WINDOW BECOMES INVALID (the VDP2 restrictions, restriction 5, on the window
+// position register of ST-058-R2 p.181). It is not a rule for the programmer only: it says what the chip
+// does with those values, so it is behavior, and _prepareWindows() applies it.
+// What each word covers, and why:
+//   - "Normal windows" are W0 and W1, rectangular or with a line window table: the table holds only
+//     horizontal coordinates (Figure 8.4, p.185) and the vertical end is still WPEYx, so both count.
+//   - "High resolution" is HRESO 010B and 011B (Hi-Res graphic A and B, 640 and 704 dots, p.16), the case 1
+//     of the switch below; the exclusive monitor's hi-res (110B, 111B) has no interlace (Table 8.2, p.183,
+//     gives it only V8 to V0).
+//   - "Interlaced" is either interlace mode, single-density (LSMD 10B) or double-density (11B): the text
+//     does not name one, so both, as it is written.
+//   - "Invalid" is read as the window not taking part, as if its enable bit (W0E, W1E) were 0: the manual
+//     uses "invalid" for what has no effect (Table 8.2's "Invalid" bit), and so every combination in
+//     _testBothWindows() sees the same thing.
+//? Not measured on a console: whether single-density interlace is included, and whether the window is
+//? ignored (what is done here) or keeps some other area. Only the case named changes: a window outside
+//? it is read as always.
+//ok, 22-11-2026
+bool Vdp2::_windowEndInvalid(int num)
+{
+	const int tvmd = this->_r(0x00);
+	const bool hiRes = ((tvmd >> VDP2_TVMD_HIRES_SHIFT) & VDP2_TVMD_HIRES_MASK) == VDP2_TVMD_HIRES;
+	const bool interlaced = (tvmd & VDP2_TVMD_LSMD1) != 0;
+	const int yend = this->_r(num == 0 ? VDP2_REG_WPEY0 : VDP2_REG_WPEY1) & VDP2_WINDOW_Y_MASK;
+	return hiRes && interlaced && yend >= VDP2_WPEY_INVALID_FROM;
+}
+
 Vdp2::WindowClip Vdp2::_readCoordWindow(int num)
 {
 	WindowClip c;
@@ -357,6 +449,8 @@ Vdp2::WindowClip Vdp2::_readCoordWindow(int num)
 			c.xstart = (c.xstart & 0x3FF) >> 1; c.xend = (c.xend & 0x3FF) >> 1;
 			break;
 	}
+	//? In double-density interlace bit 0 of the vertical coordinates is invalid and bits 8-1 give the
+	//? field's line (ST-058-R2 Table 8.2, p.183); here they are compared with the 448-line y as written (#158).
 	return c;
 }
 
@@ -365,6 +459,9 @@ Vdp2::WindowClip Vdp2::_readCoordWindow(int num)
 Vdp2::WindowState Vdp2::_prepareWindows(int wctl)
 {
 	wctl = wctl & 0xFF;   // the JS: (wctl || 0) & 0xFF
+	// A normal window the chip invalidates (WPEYx in 1FCH-1FFH in interlaced hi-res) takes no part (#132).
+	if((wctl & 0x2) && this->_windowEndInvalid(0)) wctl &= ~0x2;
+	if((wctl & 0x8) && this->_windowEndInvalid(1)) wctl &= ~0x8;
 	WindowState v;
 	v.wctl = wctl;
 	v.clips[0] = { 0, 0, 0, 0 };
@@ -441,15 +538,26 @@ int Vdp2::_testWindow(int wctl, int maskEnable, int maskInOut, const WindowClip&
 	return 3;
 }
 
-	// Sprite window: the mask is generated by the VDP1 when drawing the sprites with
-	// the shadow/window bit. This emulator does not publish it yet, so it is
-	// taken from bus.vdp2SpriteWin if it exists (1 = pixel inside the window) and otherwise
-	// it is assumed empty. //? sprite window mask (depends on the VDP1)
+	// Sprite window (#132): the window is derived from the most significant bit of the pixel data, taken
+	// only when the sprite's frame buffer words are all palette format data and its type is 2 through 7;
+	// where that bit is set the pixel counts as inside, and the rest of the area counts as outside (ST-058-R2 p.187,
+	// Figure 8.5). The VDP1 publishes, per screen pixel, the MSB of the display bank's word the VDP2 reads
+	// there (bus.vdp2SpriteWin, Vdp1::publishSpriteWindow); the conditions on it are SPCTL's, which is a VDP2
+	// register, so they are read here: SPWINEN on (the note on WCTLA-D, p.194: when using the sprite window,
+	// set SPWINEN to 1), SPCLMD at 0 (all palette format) and the type in 2-7.
+	//? Without those conditions, or with no mask published (a bus without a VDP1, the tests), no pixel is
+	//? inside: the window is all outside. The manual says when the window is obtained, not what an
+	//? enabled sprite window is when it is not; not measured on a console.
 int Vdp2::_testWindowSprite(int wctl, int x, int y)
 {
 	if(!(wctl & 0x20)) return 3;
+	const int spctl = this->_r(VDP2_REG_SPCTL);
+	const int type = spctl & VDP2_SPCTL_TYPE_MASK;
+	const bool obtained = (spctl & VDP2_SPCTL_SPWINEN) && !(spctl & VDP2_SPCTL_SPCLMD)
+		&& type >= VDP2_SPWIN_TYPE_FIRST && type <= VDP2_SPWIN_TYPE_LAST;
 	const std::vector<uint8_t>& m = this->bus->vdp2SpriteWin;
-	const int mask = (!m.empty() && m.size() > (static_cast<size_t>(y) * this->width + x)) ? m[y * this->width + x] : 0;
+	const size_t k = static_cast<size_t>(y) * this->width + x;
+	const int mask = (obtained && m.size() > k) ? m[k] : 0;
 	if(wctl & 0x10)
 	{
 		if(mask == 0) return 0;                // inside the window
@@ -575,6 +683,7 @@ int Vdp2::_testBothWindows(const WindowState& v, int x, int y)
 		this->_alpha.resize(width * height);
 		this->priorities.resize(width * height);
 		this->shadowOk.resize(width * height);
+		this->_offsetTop.resize(static_cast<size_t>(width) * height * VDP2_OFFSET_CHANNELS);
 		this->_fb32.clear();   // the 32-bit view was hanging off the old buffer
 		return true;
 	}
@@ -717,8 +826,10 @@ void Vdp2::render(Vdp2Config* cfg)
 	// 1800E2H, "for BACK"). It is filled with it because the backdrop is
 	// what is left if no layer paints the pixel.
 	this->_fillField(this->shadowOk, (this->_r(0xE2) & 0x20) ? 1 : 0);
+	// The back screen's color offset (BKCOEN): the top image's wherever no layer paints (#132).
+	this->_fillOffsetField(cfg->bs.offset);
 
-	if(cfg->layers.empty()) return;
+	if(cfg->layers.empty()) { this->_applyColorOffset(); return; }
 
 	const int ccMode = cfg->ccMode;
 
@@ -759,6 +870,8 @@ void Vdp2::render(Vdp2Config* cfg)
 		else
 			this->_renderNBG(layer, ccMode);
 	}
+	// After every layer's color calculation, the top image's color offset (#132).
+	this->_applyColorOffset();
 }
 
 // ---------------------------------------------------------------------------
@@ -875,11 +988,6 @@ Vdp2::Vdp2Config* Vdp2::configFromRegisters()
 // Back screen (BKTAU/BKTAL). Returns { color:[r,g,b], lines:[[r,g,b],...] }.
 // With BKTAU bit15 the color is per line; otherwise, uniform (lines = null).
 // ==== chunk vdp2_03 ====
-void Vdp2::_addOffset(std::array<int, 3>& rgb, const std::array<int, 3>& off)
-{
-	const auto cl = [](int v) -> int { return (v < 0) ? 0 : ((v > 255) ? 255 : v); };
-	rgb = { cl(rgb[0] + off[0]), cl(rgb[1] + off[1]), cl(rgb[2] + off[2]) };
-}
 
 // --- Register decoding helpers (ported from vidshared.h) ---
 
@@ -1311,12 +1419,13 @@ Vdp2::BackScreen Vdp2::_readBackScreen(int colorMode, bool vramBig)
 	const int bktal = this->_r(0xAE);
 	// VRSIZE widens the BKTAU range from 2 to 3 bits (vidsoft.c).
 	const uint32_t addr = (((bktau & (vramBig ? 0x7 : 0x3)) << 16) | bktal) * 2;
-	const std::array<int, 3> off = this->_readColorOffset(1 << 5);      // the back screen uses CLOFEN bit5
+	// The back screen uses CLOFEN bit 5 (BKCOEN). Its offset is not added to the color here: it goes with the
+	// screen (bs.offset) and render() adds it only where the back screen is the top image, after color
+	// calculation; as the second image under a translucent layer it does not count (#132, see _putPixelLayer).
+	const std::array<int, 3> off = this->_readColorOffset(1 << 5);
 
 	const auto conv = [&](int dot) -> std::array<int, 3> {
-		std::array<int, 3> c = this->_rgb555(static_cast<uint16_t>(dot));
-		this->_addOffset(c, off);
-		return c; 
+		return this->_rgb555(static_cast<uint16_t>(dot));
 	};
 
 	if(bktau & 0x8000)
@@ -1327,12 +1436,14 @@ Vdp2::BackScreen Vdp2::_readBackScreen(int colorMode, bool vramBig)
 		bs.color = lines[0];
 		bs.lines = lines;
 		bs.alpha = this->_alphaOfRatio(0, (this->_r(0x10E) >> 8) & 0x1F); // CCRLB BKCCRT
+		bs.offset = off;
 		return bs;
 	}
 	BackScreen bs;
 	bs.color = conv(this->_vw(addr));
 	bs.lines = {}; // null in JS
 	bs.alpha = this->_alphaOfRatio(0, (this->_r(0x10E) >> 8) & 0x1F);   // CCRLB BKCCRT
+	bs.offset = off;
 	return bs;
 }
 

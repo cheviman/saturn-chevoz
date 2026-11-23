@@ -1,7 +1,7 @@
 /**
  *    Name:         headless.cpp
  *    Description:  Runs the native emulator without a window, frame by frame; a line-for-line port of htmlsaturn's headless.mjs.
- *    Version:      0.8.1
+ *    Version:      0.8.2
  *    Created:      17-11-2026
  *    Modified:     22-11-2026
  *    Author:       Sebastian Toyos
@@ -623,6 +623,7 @@ namespace
 	{
 		std::unique_ptr<Vdp2::Vdp2Config> cfg(vdp2->configFromRegisters());
 		if(!cfg) { std::cout << "FAIL no video configured after " << frames << " frames" << std::endl; return 1; }
+		vdp1->publishSpriteWindow();   // the VDP2 reads the sprite window from the VDP1's display bank (#132)
 		vdp2->render(cfg.get());
 		const std::vector<uint8_t>* sprites = nullptr;
 		try { sprites = &vdp1->compose(&vdp2->priorities, &vdp2->fb, &vdp2->shadowOk); }

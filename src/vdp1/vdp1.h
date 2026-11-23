@@ -1,7 +1,7 @@
 /**
  *    Name:         vdp1.h
  *    Description:  The Saturn's VDP1: sprite and polygon processor. A line-for-line port of htmlsaturn's vdp1.js.
- *    Version:      0.1.1
+ *    Version:      0.1.2
  *    Created:      16-11-2026
  *    Modified:     22-11-2026
  *    Author:       Sebastian Toyos
@@ -204,6 +204,8 @@ public:
         uint32_t interlaced;
     };
     // The VDP2 buffers are per pixel and may be absent (null in the JS): pointers, nullptr = absent
+    // The sprite window's source for the VDP2: the MSB of the display bank's word under each screen pixel (#132).
+    void publishSpriteWindow();
     std::vector<uint8_t>& compose(const std::vector<uint8_t>* prioVdp2, const std::vector<uint8_t>* fbVdp2, const std::vector<uint8_t>* shadowOk, const GeoBank* geoBank = nullptr);
     std::vector<uint8_t>& render();
 

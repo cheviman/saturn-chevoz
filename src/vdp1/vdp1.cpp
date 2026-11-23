@@ -1,7 +1,7 @@
 /**
  *    Name:         vdp1.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.1
+ *    Version:      0.1.2
  *    Created:      17-11-2026
  *    Modified:     22-11-2026
  *    Author:       Sebastian Toyos
@@ -356,6 +356,34 @@ std::vector<uint8_t>& Vdp1::compose(const std::vector<uint8_t>* prioVdp2, const 
     else this->_configureGeometry();
     this->_cramMode = this->_readModeCram();
     return this->_composeOutput(prioVdp2, fbVdp2, shadowOk);  // display bank -> RGBA
+}
+
+// The sprite window's source (#132): the VDP2 takes the sprite window from the most significant bit of the
+// sprite data it reads from the VDP1's framebuffer (ST-058-R2 p.187, Figure 8.5), so before the VDP2 renders,
+// bus.vdp2SpriteWin gets, per screen pixel, that bit of the display bank's word under it, read as
+// _composeOutput() reads it (the same geometry, and the pixel doubled when the screen asks for more than the
+// bank has). An 8-bit bank has no such bit for the window (types 8-F, p.187 names 2-7): all 0. Whether the
+// window is obtained at all (SPWINEN, SPCLMD, the type) is SPCTL's, a VDP2 register, so the VDP2 decides it
+// (Vdp2::_testWindowSprite).
+//ok, 22-11-2026
+void Vdp1::publishSpriteWindow()
+{
+	this->_configureGeometry();
+	this->_configureResolutionTv();
+	auto& mask = this->bus->vdp2SpriteWin;
+	mask.assign(static_cast<size_t>(this->width) * this->height, 0);
+	if(this->_fbBpp != 2) return;
+	const bool dupX = this->width > this->_fbWidth;
+	const bool dupY = this->height > this->_fbHeight;
+	for(uint32_t y = 0; y < this->height; y++)
+	{
+		const uint32_t rowFb = (dupY ? (y >> 1) : y) * this->_fbWidth;
+		for(uint32_t x = 0; x < this->width; x++)
+		{
+			const uint16_t pix = this->_fbRead(this->_fbDisplay, rowFb + (dupX ? (x >> 1) : x));
+			mask[static_cast<size_t>(y) * this->width + x] = static_cast<uint8_t>(pix >> 15);
+		}
+	}
 }
 
 // Whole frame (console + screen). The emulator calls the two halves
@@ -1595,6 +1623,8 @@ std::vector<uint8_t>& Vdp1::_composeOutput(const std::vector<uint8_t>* prioVdp2,
 	uint32_t type = spctl & 0xF;
 	bool rgbMode = (spctl & 0x20) != 0;         // SPCLMD
 	bool windowSprite = (spctl & 0x10) != 0;   // SPWINEN
+	//? The sprite layer is not windowed here: WCTLC's sprite bits (W0, W1, the sprite window; ST-058-R2
+	//? p.193) are read by nobody, so windowed sprites are drawn whole (#159).
 	uint32_t offColor = (craofb & 0x70) << 4;
 	// Signed sum per channel (COLOR_ADD from vidsoft.c). The clamp to 0-255 is done on its
 	// own by the Uint8ClampedArray of this.fb, same as COLOR_ADDt.

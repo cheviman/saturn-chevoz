@@ -1,6 +1,6 @@
 # Name:         CMakeLists.txt
 # Description:  The native debugging emulator: the core as a library, its tests.
-# Version:      0.3.2
+# Version:      0.3.3
 # Created:      16-11-2026
 # Modified:     22-11-2026
 # Author:       Sebastian Toyos
@@ -111,6 +111,12 @@ endif()
 add_executable(test_vdp2_rotation tests/vdp2/rotation.cpp)
 target_link_libraries(test_vdp2_rotation PRIVATE saturn_core)
 add_test(NAME vdp2_rotation COMMAND test_vdp2_rotation)
+
+# The VDP2's window and color offset rules against frames worked out by hand from ST-058-R2 (#132): the
+# sprite window, the color offset after color calculation, and the normal window the chip invalidates.
+add_executable(test_vdp2_window_offset tests/vdp2/window_offset.cpp)
+target_link_libraries(test_vdp2_window_offset PRIVATE saturn_core)
+add_test(NAME vdp2_window_offset COMMAND test_vdp2_window_offset)
 
 # The SCU DSP's DMAs: the hold ones (DMA05-08), with DMA01-04 and no DMA as the control, against htmlsaturn's
 # bus accesses, Data RAM and registers (#63). The case file is generated (not in the repo):

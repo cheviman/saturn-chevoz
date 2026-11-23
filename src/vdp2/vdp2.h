@@ -1,7 +1,7 @@
 /**
  *    Name:         vdp2.h
  *    Description:  Sega Saturn VDP2 background/layer processor and final video composition; a line-for-line port of htmlsaturn's vdp2.js.
- *    Version:      0.1.3
+ *    Version:      0.1.4
  *    Created:      16-11-2026
  *    Modified:     22-11-2026
  *    Author:       Sebastian Toyos
@@ -167,9 +167,10 @@ public:
     };
 
     struct BackScreen {
-        std::array<int, 3> color{};
+        std::array<int, 3> color{};             // without the color offset: render() adds the top image's (#132)
         std::vector<std::array<int, 3>> lines;
         uint8_t alpha{};
+        std::array<int, 3> offset{};            // BKCOEN's offset, {0, 0, 0} when off: the top image's where nothing covers it
     };
 
     struct LineScreen {
@@ -219,6 +220,9 @@ public:
     std::vector<uint8_t> _alpha;
     std::vector<uint8_t> priorities;
     std::vector<uint8_t> shadowOk;
+    // The color offset of the layer that ended up IN FRONT at each pixel (r, g, b per pixel), added
+    // to the finished image at the end of render() (#132).
+    std::vector<int16_t> _offsetTop;
     
     std::set<std::string> layersOff;
     bool ignorePriority;
@@ -263,9 +267,12 @@ public:
     void _fillField(std::vector<uint8_t>& buf, uint8_t value);
     void _putPixel(int i, int j, const std::array<int, 3>& rgb);
     void _putPixelLayer(int i, int j, const std::array<int, 3>& rgb, const LayerConfig& layer, int ccMode, bool makeCC);
+    void _fillOffsetField(const std::array<int, 3>& off);
+    void _applyColorOffset();
     
     // --- Window Logic ---
     WindowClip _readCoordWindow(int num);
+    bool _windowEndInvalid(int num);
     WindowState _prepareWindows(int wctl);
     void _readClipLine(WindowClip& clip, uint32_t addr);
     void _clipOfLine(WindowState& v, int j);
@@ -289,7 +296,6 @@ public:
     // --- Config Helpers ---
     BackScreen _readBackScreen(int colorMode, bool vramBig);
     LineScreen _readLineScreen(int colorMode, bool vramBig);
-    void _addOffset(std::array<int, 3>& rgb, const std::array<int, 3>& off);
     std::array<int, 3> _readColorOffset(int mask);
     uint8_t _alphaOfRatio(int bitIn, int ratio);
     void _configCommon(LayerConfig& layer, int bit, int ratio, int wctl);
