@@ -1,7 +1,7 @@
 /**
  *    Name:         scsp.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.2
+ *    Version:      0.1.3
  *    Created:      17-11-2026
  *    Modified:     23-11-2026
  *    Author:       Sebastian Toyos
@@ -787,7 +787,25 @@ bool ScspEngine::_limitPhase(ScspSlot* s)
 			break;
 
 		case 1:                        // normal forward loop
-			if(s->fcnt > s->lea) s->fcnt = s->lsa;
+			// LEA is the same point as LSA: the manual says that for normal or reverse loops,
+			// the data at SA+LSA and SA+LEA must be the same value (ST-077-R2 p. 38), and the
+			// address pointer goes back through an adder/subtractor driven by comparators with
+			// LSA and LEA (p. 48, Figure 4.19), not by loading LSA. So when the phase reaches LEA
+			// it goes back by LEA - LSA and keeps its fraction: a lap is LEA - LSA samples at
+			// any step. Before (#185) it went to LSA once it passed LEA, from Yabause: the
+			// sample at LEA played, the same data as LSA's twice in a row, and the fraction was
+			// lost, so at a step of 0.75 a lap slipped and a looped wave's pitch moved.
+			//? The console's lap is not measured (#1-#3). LEA at or before LSA, a loop of no
+			//? length, isn't in the manual: the phase goes to LSA, as before.
+			if(s->fcnt >= s->lea)
+			{
+				if(s->lea > s->lsa)
+				{
+					const int32_t lap = s->lea - s->lsa;
+					s->fcnt = s->lsa + (s->fcnt - s->lsa) % lap;
+				}
+				else s->fcnt = s->lsa;
+			}
 			break;
 
 		case 2:                        // reverse loop
