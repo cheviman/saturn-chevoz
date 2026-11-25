@@ -698,6 +698,7 @@ void ScspEngine::_keyOn(ScspSlot* s)
 	s->ecurp = PHASE_ATTACK;         // current phase: attack
 	s->ecmp = SCSP_ENV_AE;          // threshold: end of attack
 	s->nextEvent = NEXT_ATTACK;    // event on arrival: end of attack
+	if(this->keyHook) this->keyHook(s->num, true);   // --scsp-keys (#200)
 }
 
 void ScspEngine::_keyOff(ScspSlot* s)
@@ -723,6 +724,7 @@ void ScspEngine::_keyOff(ScspSlot* s)
 	s->ecmp = SCSP_ENV_DE;
 	s->ecurp = PHASE_RELEASE;
 	s->nextEvent = NEXT_RELEASE;
+	if(this->keyHook) this->keyHook(s->num, false);   // --scsp-keys (#200)
 }
 
 // EG phase transition when ecnt reaches ecmp (scsp_*_next functions).
@@ -1578,6 +1580,7 @@ void ScspEngine::_push(float l, float r)
 	this->bufLeft[this->writePos] = l;
 	this->bufRight[this->writePos] = r;
 	this->writePos = (this->writePos + 1) % this->CAP;
+	this->pushed++;
 	if(this->count < this->CAP) this->count++;
 	else this->posRead = (this->posRead + 1) % this->CAP;   // buffer full: overwrite the oldest
 }

@@ -18,6 +18,7 @@
 #include "scsp/scsp.h"
 #include "headless/frame_io.h"
 #include "headless/audio_out.h"
+#include "headless/scsp_keys.h"
 #include "headless/smem_io.h"
 #include "headless/sci_out.h"
 #include "headless/vdp2_reads.h"
@@ -667,7 +668,7 @@ int main(int argc, char** argv)
 	{
 		if(argc < 4)
 		{
-			std::cerr << "Usage: " << argv[0] << " <game folder or .cue> <frames> <bios file> [--trace [dumpFrame]] [--events=F0-F1] [--png <file>] [--input <file.json>] [--dump <dir>] [--audio <file.wav>] [--smem <8 hex digits>] [--smem-file <file>] [--cart none|backup-4m|backup-8m|backup-16m|backup-32m] [--backup <file>] [--cart-backup <file>] [--unformatted] [--sci-out <file>] [--vdp2-reads <file>]" << std::endl;
+			std::cerr << "Usage: " << argv[0] << " <game folder or .cue> <frames> <bios file> [--trace [dumpFrame]] [--events=F0-F1] [--png <file>] [--input <file.json>] [--dump <dir>] [--audio <file.wav>] [--smem <8 hex digits>] [--smem-file <file>] [--cart none|backup-4m|backup-8m|backup-16m|backup-32m] [--backup <file>] [--cart-backup <file>] [--unformatted] [--sci-out <file>] [--vdp2-reads <file>] [--scsp-keys <file>]" << std::endl;
 			std::cerr << "  --audio: the SCSP's output as a 32-bit float stereo WAV at 44,100 Hz, float so the samples keep the engine's bits (diag/audio-hash.mjs's hash, #105)" << std::endl;
 			std::cerr << "  --smem: the SMPC's 4 bytes of battery-backed memory at power-on, SMEM1 first as INTBACK returns them in OREG12-15 (ST-169-R1 p.41); without it they are 0, a console with no battery (p.44) (#151)" << std::endl;
 			std::cerr << "  --smem-file: the battery: SMEM at power-on comes from the file (4 bytes; a missing file is 0, a battery just put in), and after the last frame the file gets SMEM as the run left it, so what the BIOS or the program wrote with SETSMEM is there for the next run; --smem, if given too, replaces the file's bytes at power-on (#151)" << std::endl;
@@ -676,6 +677,7 @@ int main(int argc, char** argv)
 			std::cerr << "  --unformatted: both backup memories start as nothing has formatted them, so formatting them is the BIOS's own work (#150)" << std::endl;
 			std::cerr << "  --sci-out: each character the SH-2s' SCI shifts out, one text line \"<frame> <master|slave> <cycle> <byte>\": the cycle its last stop bit ended on that CPU's counter (--trace's mc=/sc=), the byte in hex; text, so a diff or a grep reads it and one file keeps both CPUs apart (#149)" << std::endl;
 			std::cerr << "  --vdp2-reads: after every frame, each screen the VDP2's cycle patterns or ZMCTL leave without the VRAM reads it needs, one text line \"<frame> <screen> <read> <drawn|left-out> <detail>\" (ST-058-R2 Tables 3.2-3.4, 5.2; vdp2_reads.h has the format) (#130)" << std::endl;
+			std::cerr << "  --scsp-keys: every key on and off a slot takes, one text line \"<frame> <sample> <on|off> <slot> <the slot's 16 register words>\", sample being the index in --audio's WAV of the first sample after it (scsp_keys.h has the format) (#200)" << std::endl;
 			return 2;
 		}
 
@@ -710,7 +712,7 @@ int main(int argc, char** argv)
 		// --sci-out <file> (#149): every character the SCI of either SH-2 shifts out (sci_out.h has the format).
 		// --vdp2-reads <file> (#130): the screens the cycle patterns or ZMCTL leave without their reads, every frame
 		// (vdp2_reads.h has the format). Native only: htmlsaturn stays fixed since 22-11-2026.
-		std::string inputPath, dumpDir, audioPath, smemArg, smemPath, cartName, backupPath, cartBackupPath, sciOutPath, vdp2ReadsPath;
+		std::string inputPath, dumpDir, audioPath, smemArg, smemPath, cartName, backupPath, cartBackupPath, sciOutPath, vdp2ReadsPath, scspKeysPath;
 		for(int i = 4; i + 1 < argc; i++)
 		{
 			if(std::string(argv[i]) == "--input") inputPath = argv[i + 1];
@@ -723,6 +725,7 @@ int main(int argc, char** argv)
 			else if(std::string(argv[i]) == "--smem-file") smemPath = argv[i + 1];
 			else if(std::string(argv[i]) == "--sci-out") sciOutPath = argv[i + 1];
 			else if(std::string(argv[i]) == "--vdp2-reads") vdp2ReadsPath = argv[i + 1];
+			else if(std::string(argv[i]) == "--scsp-keys") scspKeysPath = argv[i + 1];
 		}
 		// An option with no value after it is a usage error, not an option left out: a run that silently started
 		// with a cold SMEM would be taken for one that started with the bytes asked for.
@@ -755,10 +758,10 @@ int main(int argc, char** argv)
 				return 2;
 			}
 		}
-		// A run that writes the frame, the dump, a backup image, the SCI's output or the VDP2's reads wants the state at exactly frame N, as frame.mjs
+		// A run that writes the frame, the dump, a backup image, the SCI's output, the VDP2's reads or the SCSP's keys wants the state at exactly frame N, as frame.mjs
 		// runs it: no hang detection, no wall clock, and stdout keeps only frame.mjs's lines (input, dump, FAIL).
 		const bool frameMode = !pngPath.empty() || !inputPath.empty() || !dumpDir.empty() || !audioPath.empty()
-			|| !backupPath.empty() || !cartBackupPath.empty() || !sciOutPath.empty() || !vdp2ReadsPath.empty();
+			|| !backupPath.empty() || !cartBackupPath.empty() || !sciOutPath.empty() || !vdp2ReadsPath.empty() || !scspKeysPath.empty();
 		if(frameMode && maxFrames < 1) { std::cerr << "HEADLESS: <frames> must be a positive integer" << std::endl; return 2; }
 		std::vector<InputStep> inputSteps;
 		if(!inputPath.empty())
@@ -895,6 +898,19 @@ int main(int argc, char** argv)
 			delete vdp2; delete vdp1;
 			return 2;
 		}
+		// The SCSP's key on and off, with the slot's registers (#200). Connected after applyBios, as the SCI: the
+		// engine is the bus's own, built once, and reset() keeps its hook.
+		ScspKeysWriter scspKeys;
+		if(!scspKeysPath.empty())
+		{
+			if(!bus.scspEngine || !scspKeys.open(scspKeysPath))
+			{
+				std::cerr << "HEADLESS: --scsp-keys: can't write " << scspKeysPath << std::endl;
+				delete vdp2; delete vdp1;
+				return 2;
+			}
+			scspKeys.attach(*bus.scspEngine);
+		}
 
 		// --- Run frames, instrumenting the boot and detecting the hang ---
 		bool tvmdSawDisp = false;
@@ -926,6 +942,7 @@ int main(int argc, char** argv)
 					std::cout << describeInputStep(step, f) << std::endl;
 				}
 			sciOut.setFrame(f);
+			scspKeys.setFrame(f);
 			try { runFrame(); }
 			catch(const M68kCore::FatalError& e) { std::cerr << "DIAG frame " << f << ": FatalError " << e.error << " " << e.message << std::endl; throw; }
 			catch(const M68kCore::Exception23& e) { std::cerr << "DIAG frame " << f << ": Exception23 " << e.num << std::endl; throw; }
@@ -1044,6 +1061,11 @@ int main(int argc, char** argv)
 			catch(const std::exception& e) { std::cerr << "HEADLESS: --dump: " << e.what() << std::endl; delete vdp2; delete vdp1; return 2; }
 		}
 		if(!vdp2ReadsPath.empty() && !vdp2Reads.close()) { std::cerr << "HEADLESS: --vdp2-reads: can't write " << vdp2ReadsPath << std::endl; delete vdp2; delete vdp1; return 2; }
+		if(!scspKeysPath.empty())
+		{
+			bus.scspEngine->keyHook = nullptr;   // the writer goes out of scope with this block
+			if(!scspKeys.close()) { std::cerr << "HEADLESS: --scsp-keys: can't write " << scspKeysPath << std::endl; delete vdp2; delete vdp1; return 2; }
+		}
 		if(!sciOutPath.empty() && !sciOut.close()) { std::cerr << "HEADLESS: --sci-out: can't write " << sciOutPath << std::endl; delete vdp2; delete vdp1; return 2; }
 		if(!audioPath.empty() && !audioFile.close()) { std::cerr << "HEADLESS: --audio: can't write " << audioPath << std::endl; delete vdp2; delete vdp1; return 2; }
 		// The battery keeps SMEM as the run left it (#151): what the BIOS or the program set with SETSMEM.

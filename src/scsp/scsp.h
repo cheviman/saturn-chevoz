@@ -185,6 +185,12 @@ public:
     int writePos;
     int posRead;
     int count;
+    // Samples pushed since the engine was built (#200): drained every frame, the index in --audio's WAV of the next
+    // sample. Not cleared by reset(), which the headless calls before its first frame.
+    uint64_t pushed = 0;
+    // Called when a slot keys on or off, past the guards that ignore a key on while the slot is on and a key off
+    // while it is released (ST-077-R2 p. 35, Figure 4.8): only what the circuit does (--scsp-keys, #200).
+    std::function<void(int slot, bool on)> keyHook;
 
     // Sound stack
     int16_t soundStack[64];
