@@ -161,3 +161,11 @@ target_link_libraries(test_scu_dsp_dma PRIVATE saturn_core)
 if(EXISTS ${CMAKE_CURRENT_BINARY_DIR}/scu-dsp-dma.txt)
 	add_test(NAME scu_dsp_dma COMMAND test_scu_dsp_dma ${CMAKE_CURRENT_BINARY_DIR}/scu-dsp-dma.txt)
 endif()
+
+# The SMPC's peripheral ports as ST-169-R1 section 3.3 and Sega's peripheral bulletins describe them (#74): each
+# controller's INTBACK bytes on port 1, on port 2 and through a 6P multitap, the batches of 32 OREGs with PDL and
+# NPE, the 0-byte port mode, and the Stunner's lines in SH-2 direct mode and its H/V latch; the expected bytes are
+# written from the manual's tables.
+add_executable(test_smpc_peripherals tests/smpc/peripherals.cpp)
+target_link_libraries(test_smpc_peripherals PRIVATE saturn_core)
+add_test(NAME smpc_peripherals COMMAND test_smpc_peripherals)

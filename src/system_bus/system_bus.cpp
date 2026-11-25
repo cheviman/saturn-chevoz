@@ -1,9 +1,9 @@
 /**
  *    Name:         system_bus.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.1
+ *    Version:      0.1.2
  *    Created:      17-11-2026
- *    Modified:     23-11-2026
+ *    Modified:     25-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -199,58 +199,9 @@ saturn::SystemBus::SystemBus() {
         this->scuDsp->onFinish = [this]() { this->_scuIrq(5, 0xA, 0x45); };
     }
 
-    // Digital pad state (active-low: 0 = pressed). Two bytes.
-    // byte A: [7]Right [6]Left [5]Down [4]Up [3]Start [2]A [1]C [0]B
-    // byte B: [7]R [6]X [5]Y [4]Z [3]L [2-0]=1
-    pad1a = 0xFF;
-    pad1b = 0xFF;
-
-    // --- Peripheral connected to port 1 (selectable) ---
-    // The SMPC reports in the INTBACK which peripheral is present and its data. The HIGH nibble
-    // of the ID is the family and the LOW nibble the number of data bytes that follow
-    // (the "Saturn Peripheral Standard Format"). Supported types:
-    //   "pad"   -> standard digital Control Pad    ID 0x02, 2 bytes  (default)
-    //   "pad3d" -> analog 3D Control Pad           ID 0x16, 6 bytes  (the NiGHTS one)
-    //   "wheel" -> Racing/Arcade Racer (wheel)     ID 0x13, 3 bytes
-    //   "mouse" -> Shuttle Mouse                   ID 0xE3, 3 bytes
-    //   "gun"   -> Virtua Gun / Stunner (gun)      ID 0x25, 5 bytes  (see //? below)
-    // The digital buttons (pad1a/pad1b) are SHARED by pad/pad3d/wheel: all three
-    // carry the same two-byte layout up front. Only what is
-    // added after it changes (analog axes, wheel, etc.).
-    peripheral1 = "pad";
-
-    // 3D Control Pad (ID 0x16): 4 analog bytes ON TOP OF pad1a/pad1b. Unsigned,
-    // center 0x80; the triggers at rest 0x00 and fully pressed 0xFF (analog device format:
-    // "unsigned absolute value", "(0,0) upper-left .. (255,255)").
-    an1x = 0x80;   // AX: horizontal stick (0=left, 0xFF=right)
-    an1y = 0x80;   // AY: vertical stick   (0=up, 0xFF=down)
-    an1r = 0x00;   // AR: analog R trigger (0=released, 0xFF=fully pressed)
-    an1l = 0x00;   // AL: analog L trigger (0=released, 0xFF=fully pressed)
-
-    // Racing Controller (ID 0x13): 1 wheel byte on top of pad1a/pad1b. Center
-    // 0x80 (on hardware it is 127/0x7F; we use 0x80 as neutral, //? one LSB).
-    // The shift paddles go in the Up/Down bits of pad1a ("butterfly shift").
-    wheel1 = 0x80;
-
-    // Shuttle Mouse (ID 0xE3): 3 bytes = [flags, dX, dY]. CAREFUL: the mouse buttons
-    // are ACTIVE-HIGH (1 = pressed), the opposite of the pad (pointing device format:
-    // "buttons register as 1 when pressed"). The movement is RELATIVE and goes in
-    // sign+magnitude+overflow: mouse1dx/mouse1dy are SIGNED integers (encoded by
-    // _reportMouse1). The harness sets them and the report consumes/clears them.
-    mouse1btn = 0x00;   // [3]Start [2]Middle [1]Right [0]Left (1 = pressed)
-    mouse1dx = 0;       // relative X movement (>0 and <0; useful magnitude 0-255)
-    mouse1dy = 0;       // relative Y movement
-
-    // Virtua Gun / Stunner (ID 0x25): 5 bytes = [flags, Xhi, Xlo, Yhi, Ylo].
-    //? The gun has NO SMPC peripheral data format (no gun format exists among them): on the
-    //? hardware the position comes from the VDP2's H/V latch, not from SMPC bytes. This
-    //? format is Yabause's (peripheral.c: trigger=bit4/0x10, start=bit5/0x20
-    //? active-low; X and Y in 16-bit big-endian). ID 0x25 still respects the rule of
-    //? low nibble = 5 bytes. It stays as //! until confirmed against real hardware.
-    gun1x = 0;          // X position of the shot (0-1023, 16 bits)
-    gun1y = 0;          // Y position of the shot
-    gun1trigger = false;   // trigger
-    gun1start = false;     // Start button
+    // The controllers in the ports and in a 6P multitap's connectors are `ports` and `tapConnectors`
+    // (system_bus.h, #74): port 1 starts with a SATURN pad and port 2 empty, as bus.js. Each kind's report
+    // is in _reportController, the Stunner's lines in _readPdr and its shot in _gunLine.
 
     // State of the SMPC INTBACK handshake (status -> continue -> peripherals).
     intbackPeriphPending = false;
@@ -868,179 +819,304 @@ void SystemBus::_intbackStatus()
 	for(int i = 0; i < SMPC_SMEM_BYTES; i++) o(SMPC_OREG_SMEM1 + i, this->smpcSmem[i]);
 }
 
-// INTBACK peripheral data, from OREG0 (overwrites the status).
-// Port 1 with the selected peripheral (see peripheral1); port 2 empty.
-// Format: IDTap(0xF1), ID, data..., 0xF0 (see Mednafen smpc.c).
-void SystemBus::_intbackPeripheral()
+// The peripheral data's layout (ST-169-R1 section 3.3) and the controllers' formats (#74).
+namespace
 {
-	auto o = [this](int n, uint32_t v) { this->smpc[0x21 + n * 2] = v & 0xFF; };
-	o(0, 0xF1);                               // port 1: direct connection, 1 peripheral
-	const uint32_t n = this->_reportPeripheral1(o, 1);   // ID + data from OREG1; returns the next index
-	o(n, 0xF0);                               // port 2: no peripherals
+	// A batch of peripheral data fills OREG0 to OREG31; the SMPC stops when they are full and goes on at the
+	// next CONTINUE (p.49). OREG31 holds the command code only until data overwrites it (p.41).
+	constexpr size_t OREG_COUNT = 32;
+	constexpr uint32_t OREG0 = 0x21;   // OREG n is smpc[OREG0 + 2n] (2010_0021H, odd bytes)
+	constexpr uint32_t SMPC_IREG1 = 0x03, SMPC_PDR1 = 0x75, SMPC_PDR2 = 0x77, SMPC_DDR1 = 0x79, SMPC_DDR2 = 0x7B;
+	constexpr uint32_t SMPC_IOSEL = 0x7D, SMPC_EXLE = 0x7F;   // bit 0 port 1, bit 1 port 2 (p.8-9)
+
+	// The port status: the multitap ID in the high nibble, the number of connectors in the low one (figure 3.14)
+	constexpr uint8_t PORT_STATUS_NOTHING = 0xF0;   // ID F, 0 connectors: nothing connected (tables 3.5, 3.6)
+	constexpr uint8_t PORT_STATUS_DIRECT = 0xF1;    // ID F, 1 connector: one peripheral, directly
+	constexpr uint8_t PORT_STATUS_6P = 0x16;        // SATURN 6P multitap: ID 1, 6 connectors (table 3.21)
+	// An SMPC UNKNOWN device shows its Mega Drive peripheral ID where the multitap ID goes, with no connectors
+	// (p.68): the Stunner is ID A (Stunner bulletin, section on retrieving the Stunner ID via SMPC Control Mode).
+	constexpr uint8_t PORT_STATUS_STUNNER = 0xA0;
+	constexpr uint8_t ID_UNCONNECTED = 0xFF;   // a multitap connector with nothing on it (figure 3.19)
+
+	// SATURN peripheral IDs: the type in the high nibble, the data size in the low one (figure 3.15)
+	constexpr uint8_t ID_PAD = 0x02;        // table 3.10
+	constexpr uint8_t ID_WHEEL = 0x13;      // Arcade Racer bulletin, table 1
+	constexpr uint8_t ID_MISSION = 0x15;    // Mission Stick bulletin, table 1.1
+	constexpr uint8_t ID_PAD3D = 0x16;      // libyaul's and bus.js's
+	constexpr uint8_t ID_MISSION6 = 0x19;   // Mission Stick bulletin, table 2.1
+	constexpr uint8_t ID_KEYBOARD = 0x34;   // table 3.20
+	constexpr uint8_t ID_MD3 = 0xE1;        // table 3.14
+	constexpr uint8_t ID_MD6 = 0xE2;        // table 3.15
+	constexpr uint8_t ID_MOUSE = 0xE3;      // table 3.16
+
+	// IREG1's port modes (figure 3.8): bits 5-4 port 1, bits 7-6 port 2; 11 is the 0-byte mode, in which the
+	// port is not accessed and its data is left out of the result (figure 3.11)
+	constexpr int IREG1_P1MD_SHIFT = 4;
+	constexpr int IREG1_P2MD_SHIFT = 6;
+	constexpr uint8_t PORT_MODE_MASK = 0x03;
+	constexpr uint8_t PORT_MODE_0BYTE = 0x03;
+
+	// The SR with peripheral data (figure 3.13): bit 7 always 1, PDL (bit 6) on the first batch, NPE (bit 5)
+	// while data remains
+	constexpr uint8_t SR_PERIPHERAL = 0x80;
+	constexpr uint8_t SR_PDL = 0x40;
+	constexpr uint8_t SR_NPE = 0x20;
+
+	// The second data byte: which of its bits are buttons, and the fixed ones
+	constexpr uint8_t PAD_B_BUTTONS = 0xF8, PAD_B_FIXED = 0x07;           // R X Y Z L 1 1 1 (table 3.10, bulletin table 1.1)
+	constexpr uint8_t WHEEL_B_BUTTONS = 0x70, WHEEL_B_FIXED = 0x8F;       // 1 X Y Z 1 1 1 1 (Arcade Racer bulletin, table 1)
+	constexpr uint8_t MD6_B_BUTTONS = 0xF0, MD6_B_FIXED = 0x0F;           // MODE X Y Z 1 1 1 1 (table 3.15)
+	constexpr uint8_t KEYBOARD_B_BUTTONS = 0xF8, KBTYPE_SATURN = 0x00;    // R X Y Z L, KBTYPE 000: a SATURN keyboard (table 3.20)
+	//? The six-axis Mission Stick's 2nd byte ends in "expansion data" and its 6th byte is four undefined bits and
+	//? expansion data (bulletin table 2.1), neither described: they are reported as the three-axis mode's 1s.
+	constexpr uint8_t MISSION6_EXPANSION = 0x07, MISSION6_6TH = 0xFF;
+	// The keyboard's 3rd byte: 0 Caps Num Scroll Make 1 1 Break (table 3.20)
+	constexpr uint8_t KEY_CAPS = 0x40, KEY_NUM = 0x20, KEY_SCROLL = 0x10, KEY_MAKE = 0x08, KEY_FIXED = 0x06, KEY_BREAK = 0x01;
+	// The mouse's 1st byte: YOver XOver YSign XSign Start Middle Right Left (table 3.16)
+	constexpr uint8_t MOUSE_Y_OVER = 0x80, MOUSE_X_OVER = 0x40, MOUSE_Y_SIGN = 0x20, MOUSE_X_SIGN = 0x10;
+	constexpr uint8_t MOUSE_BUTTONS = 0x0F;
+	constexpr int32_t MOUSE_MAGNITUDE_MAX = 255;
+
+	// The port's lines in SH-2 direct mode: PDR and DDR bits 6-0 (p.7)
+	constexpr uint8_t PORT_LINES = 0x7F;
+	constexpr int LINE_TH = 6, LINE_TR = 5;          // the pad's direct-mode select lines (table 3.36)
+	constexpr uint8_t PAD_DIRECT_HIGH = 0x70;        // what the pad drives on bits 6-4 while it gives a nibble
+	// The Stunner's lines (Stunner bulletin, "Reading Buttons"): bit 6 the external latch, bit 5 start, bit 4
+	// trigger, bits 3-0 undefined.
+	//? Neither button's level is stated: they are taken as 0 when pressed, as every pad's lines on this port
+	//? (tables 3.25 and 3.36) and as Yabause's model. The bulletin's direct-mode ID check gives ID A when
+	//? (bit 3 | bit 2) is 1 and (bit 1 | bit 0) is 0 with TH at either level; which of bits 3 and 2 is set is
+	//? not stated, both are. Bit 6 reads 1: the photodiode's pulse is as short as the beam's pass (its length
+	//? is not stated) and is modelled only as the latch it causes (_gunLine).
+	constexpr uint8_t GUN_LATCH_LINE = 0x40, GUN_START = 0x20, GUN_TRIGGER = 0x10, GUN_ID_LINES = 0x0C;
+
+	// VDP2 (ST-058-R2): EXTEN's EXLTEN (bit 9) latches the H/V counters on the external signal; TVSTAT's EXLTFG
+	// (bit 9) says they were; HCNT carries the dot shifted one bit and both counters are 10 bits (_latchHv)
+	constexpr uint32_t VDP2_EXTEN = 0x02;
+	constexpr uint16_t EXTEN_EXLTEN = 0x0200;
+	constexpr uint16_t TVSTAT_EXLTFG = 0x0200;
+	constexpr uint16_t HV_COUNTER_MASK = 0x3FF;
+
+	// The SCU's PAD interrupt: bit 8 of IST, level 8, vector 48H (the source table above)
+	constexpr int SCU_IRQ_PAD_BIT = 8;
+	constexpr uint8_t SCU_IRQ_PAD_LEVEL = 0x8;
+	constexpr uint8_t SCU_IRQ_PAD_VECTOR = 0x48;
+
+	struct KindName { ControllerKind kind; const char* name; };
+	constexpr KindName KIND_NAMES[] = {
+		{ CONTROLLER_NONE, "none" }, { CONTROLLER_PAD, "pad" }, { CONTROLLER_PAD3D, "pad3d" },
+		{ CONTROLLER_WHEEL, "wheel" }, { CONTROLLER_MOUSE, "mouse" }, { CONTROLLER_KEYBOARD, "keyboard" },
+		{ CONTROLLER_MISSION, "mission" }, { CONTROLLER_MISSION6, "mission6" }, { CONTROLLER_MD3, "md3" },
+		{ CONTROLLER_MD6, "md6" }, { CONTROLLER_GUN, "gun" }, { CONTROLLER_6P, "6p" }
+	};
 }
 
-// Emits the ID and data bytes of the port 1 peripheral starting at OREG[base]
-// (using the writer `o`). Returns the index of the next free OREG, so that the
-// caller puts the port 2 header there. The low nibble of the ID is ALWAYS the
-// number of data bytes emitted.
-uint32_t SystemBus::_reportPeripheral1(const std::function<void(int, uint32_t)>& o, uint32_t base)
+const char* controllerKindName(ControllerKind kind)
 {
-	uint32_t i = base;
-	if(this->peripheral1 == "pad3d")                    // analog 3D Control Pad (ID 0x16, 6 bytes)
-	{
-		this->smpc[0x21 + i * 2] = 0x16; i++;
-		this->smpc[0x21 + i * 2] = this->pad1a;          // digital byte 1 (Right/Left/Down/Up/Start/A/C/B)
-		i++;
-		this->smpc[0x21 + i * 2] = this->pad1b;          // digital byte 2 (R/X/Y/Z/L)
-		i++;
-		this->smpc[0x21 + i * 2] = this->an1x;           // AX: horizontal stick
-		i++;
-		this->smpc[0x21 + i * 2] = this->an1y;           // AY: vertical stick
-		i++;
-		this->smpc[0x21 + i * 2] = this->an1r;           // AR: analog R trigger
-		i++;
-		this->smpc[0x21 + i * 2] = this->an1l;           // AL: analog L trigger
-		i++;
-	}
-	else if(this->peripheral1 == "wheel")                    // Racing/Arcade Racer (ID 0x13, 3 bytes)
-	{
-		this->smpc[0x21 + i * 2] = 0x13; i++;
-		this->smpc[0x21 + i * 2] = this->pad1a;          // digital byte 1 (Up/Down = shift paddles)
-		i++;
-		this->smpc[0x21 + i * 2] = this->pad1b;          // digital byte 2 (X/Y/Z)
-		i++;
-		this->smpc[0x21 + i * 2] = this->wheel1;         // AX: wheel (0=left, 0xFF=right, center 0x80)
-		i++;
-	}
-	else if(this->peripheral1 == "mouse")                    // Shuttle Mouse (ID 0xE3, 3 bytes)
-	{
-		//? PORT: unverified here, check against the JS
-		std::array<uint32_t, 3> m = this->_reportMouse1();
-		this->smpc[0x21 + i * 2] = 0xE3; i++;
-		this->smpc[0x21 + i * 2] = m[0];                // flags: YOver/XOver/YSign/XSign/Start/Middle/Right/Left
-		i++;
-		this->smpc[0x21 + i * 2] = m[1];                // XD: magnitude of the X movement (unsigned)
-		i++;
-		this->smpc[0x21 + i * 2] = m[2];                // YD: magnitude of the Y movement (unsigned)
-		i++;
-	}
-	else if(this->peripheral1 == "gun")                      // Virtua Gun / Stunner (ID 0x25, 5 bytes)  //?
-	{
-		this->smpc[0x21 + i * 2] = 0x25; i++;
-		this->smpc[0x21 + i * 2] = this->_reportGunFlags1();   // trigger (bit4) / start (bit5), active-low
-		i++;
-		this->smpc[0x21 + i * 2] = (this->gun1x >> 8) & 0xFF;   // Xhi
-		i++;
-		this->smpc[0x21 + i * 2] = this->gun1x & 0xFF;          // Xlo
-		i++;
-		this->smpc[0x21 + i * 2] = (this->gun1y >> 8) & 0xFF;   // Yhi
-		i++;
-		this->smpc[0x21 + i * 2] = this->gun1y & 0xFF;          // Ylo
-		i++;
-	}
-	else                         // "pad": standard digital Control Pad (ID 0x02, 2 bytes)
-	{
-		this->smpc[0x21 + i * 2] = 0x02; i++;
-		this->smpc[0x21 + i * 2] = this->pad1a;          // data byte 1 (Right/Left/Down/Up/Start/A/C/B)
-		i++;
-		this->smpc[0x21 + i * 2] = this->pad1b;          // data byte 2 (R/X/Y/Z/L)
-		i++;
-	}
-	return i;
+	for(const KindName& k : KIND_NAMES) if(k.kind == kind) return k.name;
+	return "none";
 }
 
-// Encodes the Shuttle Mouse's relative movement into the SMPC format. Returns
-// [flags, XD, YD]. The movement goes in SIGN+MAGNITUDE+OVERFLOW (pointing device
-// format): flags = [7]YOver [6]XOver [5]YSign [4]XSign [3]Start [2]Middle
-// [1]Right [0]Left; XD/YD = absolute magnitude 0-255; the Over bit is set if the
-// magnitude went past 255 (and it saturates). The buttons are active-HIGH (1 = pressed).
+bool controllerKindFromName(const std::string& name, ControllerKind& kind)
+{
+	for(const KindName& k : KIND_NAMES)
+	{
+		if(name == k.name) { kind = k.kind; return true; }
+	}
+	return false;
+}
+
+// INTBACK peripheral data (#74). The SMPC collects every port whose IREG1 mode is not the 0-byte one, port 1 first
+// (figure 3.10), and gives the result in batches of OREG0-31, from OREG0 (it overwrites the status): when the
+// OREGs are full it sets NPE and waits for a CONTINUE (p.49). `fresh` starts a collection; otherwise the next batch
+// of the one in progress goes out. Returns the SR for the batch.
+// It used to report port 1 and an empty port 2 in one batch, as bus.js still does; with what bus.js emulates
+// (a pad, 3D pad, wheel or mouse on port 1, port 2 empty) the bytes and the SR (C0H) are the same.
+//? The SR's port mode bits (3-0) stay 0 as before: the manual shows them in the SR (figure 3.13) without saying
+//? whether they echo IREG1, and the games measured against bus.js read the SR with them at 0.
+uint8_t SystemBus::_intbackPeripheral(bool fresh)
+{
+	if(fresh)
+	{
+		this->intbackStream.clear();
+		const uint8_t ireg1 = this->smpc[SMPC_IREG1];
+		for(int port = 0; port < SMPC_PORTS; port++)
+		{
+			const int shift = port ? IREG1_P2MD_SHIFT : IREG1_P1MD_SHIFT;
+			if(((ireg1 >> shift) & PORT_MODE_MASK) != PORT_MODE_0BYTE) this->_reportPort(port, this->intbackStream);
+		}
+		this->intbackStreamSent = 0;
+	}
+	const bool first = this->intbackStreamSent == 0;
+	const size_t n = std::min(OREG_COUNT, this->intbackStream.size() - this->intbackStreamSent);
+	for(size_t i = 0; i < n; i++) this->smpc[OREG0 + i * 2] = this->intbackStream[this->intbackStreamSent + i];
+	this->intbackStreamSent += n;
+	const bool more = this->intbackStreamSent < this->intbackStream.size();
+	return SR_PERIPHERAL | (first ? SR_PDL : 0) | (more ? SR_NPE : 0);
+}
+
+// A port's part of the peripheral data: its status byte (figure 3.14), then its peripheral's ID and data, or a
+// 6P multitap's six connectors, each its peripheral's ID and data or FFH when empty (figure 3.19).
+void SystemBus::_reportPort(int port, std::vector<uint8_t>& out) const
+{
+	const Controller& c = this->ports[port];
+	switch(c.kind)
+	{
+		case CONTROLLER_NONE:
+			out.push_back(PORT_STATUS_NOTHING);
+			break;
+		case CONTROLLER_GUN:
+			// SMPC control mode can't read the Stunner: it is an UNKNOWN device and nothing follows its status.
+			//? What the SMPC reports for a port in SH-2 direct mode (IOSEL) whose IREG1 mode is not 0-byte is not
+			//? stated (the manual asks for the 0-byte mode then, figure 3.8's note): the status is reported as in
+			//? control mode, for every controller, as the emulator did before.
+			out.push_back(PORT_STATUS_STUNNER);
+			break;
+		case CONTROLLER_6P:
+			out.push_back(PORT_STATUS_6P);
+			for(const Controller& tap : this->tapConnectors[port])
+			{
+				if(tap.kind == CONTROLLER_NONE) out.push_back(ID_UNCONNECTED);
+				else _reportController(tap, out);
+			}
+			break;
+		default:
+			out.push_back(PORT_STATUS_DIRECT);
+			_reportController(c, out);
+			break;
+	}
+}
+
+// One peripheral's SATURN ID and data bytes, as its format gives them. The low nibble of the ID is always the
+// number of data bytes that follow (figure 3.15).
+void SystemBus::_reportController(const Controller& c, std::vector<uint8_t>& out)
+{
+	switch(c.kind)
+	{
+		case CONTROLLER_PAD:
+			out.insert(out.end(), { ID_PAD, c.a, static_cast<uint8_t>((c.b & PAD_B_BUTTONS) | PAD_B_FIXED) });
+			break;
+		case CONTROLLER_PAD3D:
+			// Not in a manual read: the two button bytes as the harness gives them, then AX, AY, AR, AL (bus.js).
+			out.insert(out.end(), { ID_PAD3D, c.a, c.b, c.ax, c.ay, c.ar, c.al });
+			break;
+		case CONTROLLER_WHEEL:
+			out.insert(out.end(), { ID_WHEEL, c.a, static_cast<uint8_t>((c.b & WHEEL_B_BUTTONS) | WHEEL_B_FIXED), c.wheel });
+			break;
+		case CONTROLLER_MOUSE:
+		{
+			const std::array<uint8_t, 3> m = _reportMouse(c);
+			out.insert(out.end(), { ID_MOUSE, m[0], m[1], m[2] });
+			break;
+		}
+		case CONTROLLER_KEYBOARD:
+		{
+			const uint8_t flags = (c.capsLock ? KEY_CAPS : 0) | (c.numLock ? KEY_NUM : 0) | (c.scrollLock ? KEY_SCROLL : 0) |
+				(c.keyMake ? KEY_MAKE : 0) | KEY_FIXED | (c.keyBreak ? KEY_BREAK : 0);
+			out.insert(out.end(), { ID_KEYBOARD, c.a, static_cast<uint8_t>((c.b & KEYBOARD_B_BUTTONS) | KBTYPE_SATURN), flags, c.key });
+			break;
+		}
+		case CONTROLLER_MISSION:
+			// The direction bits come from the harness: the stick sets them from AX and AY with the bulletin's
+			// thresholds, which it gives twice (147 in the text, 149 in the figure for Right and Down's OFF).
+			out.insert(out.end(), { ID_MISSION, c.a, static_cast<uint8_t>((c.b & PAD_B_BUTTONS) | PAD_B_FIXED), c.ax, c.ay, c.az });
+			break;
+		case CONTROLLER_MISSION6:
+			out.insert(out.end(), { ID_MISSION6, c.a, static_cast<uint8_t>((c.b & PAD_B_BUTTONS) | MISSION6_EXPANSION),
+				c.ax, c.ay, c.az, MISSION6_6TH, c.bx, c.by, c.bz });
+			break;
+		case CONTROLLER_MD3:
+			out.insert(out.end(), { ID_MD3, c.a });
+			break;
+		case CONTROLLER_MD6:
+			out.insert(out.end(), { ID_MD6, c.a, static_cast<uint8_t>((c.b & MD6_B_BUTTONS) | MD6_B_FIXED) });
+			break;
+		default:
+			// None, a gun or a multitap on a connector: frame_io refuses the last two there (the Stunner
+			// bulletin says never plug it into a 6Player), so only an empty connector gets here.
+			out.push_back(ID_UNCONNECTED);
+			break;
+	}
+}
+
+// Encodes the mouse's movement (table 3.16): [flags, XD, YD]. Sign and magnitude, the Over bit set when the
+// magnitude went past 255 (and it saturates); the buttons are 1 when pressed. The movement is not cleared: each
+// report carries it while the harness leaves it set, as bus.js (#74's comment on bus.js:438).
 //? Which physical direction is "positive" is not specified: we take negative -> sign=1.
-// ==== chunk system_bus_04 ====
-std::array<uint32_t, 3> SystemBus::_reportMouse1()
+std::array<uint8_t, 3> SystemBus::_reportMouse(const Controller& c)
 {
-    const int32_t dx = static_cast<int32_t>(this->mouse1dx);
-    const int32_t dy = static_cast<int32_t>(this->mouse1dy);
-    const uint8_t xSign = dx < 0 ? 1 : 0;
-    const uint8_t ySign = dy < 0 ? 1 : 0;
-    uint32_t xMag = static_cast<uint32_t>(std::abs(dx));
-    uint32_t yMag = static_cast<uint32_t>(std::abs(dy));
-    const uint8_t xOver = xMag > 255 ? 1 : 0;
-    const uint8_t yOver = yMag > 255 ? 1 : 0;
-    if(xMag > 255) xMag = 255;
-    if(yMag > 255) yMag = 255;
-    const uint8_t flags = (yOver << 7) | (xOver << 6) | (ySign << 5) | (xSign << 4) |
-                          (this->mouse1btn & 0x0F);
-    return {static_cast<uint32_t>(flags & 0xFF), xMag & 0xFF, yMag & 0xFF};
+	const int32_t dx = c.mouseDx;
+	const int32_t dy = c.mouseDy;
+	int32_t xMag = std::abs(dx);
+	int32_t yMag = std::abs(dy);
+	uint8_t flags = c.mouseButtons & MOUSE_BUTTONS;
+	if(xMag > MOUSE_MAGNITUDE_MAX) { flags |= MOUSE_X_OVER; xMag = MOUSE_MAGNITUDE_MAX; }
+	if(yMag > MOUSE_MAGNITUDE_MAX) { flags |= MOUSE_Y_OVER; yMag = MOUSE_MAGNITUDE_MAX; }
+	if(dx < 0) flags |= MOUSE_X_SIGN;
+	if(dy < 0) flags |= MOUSE_Y_SIGN;
+	return { flags, static_cast<uint8_t>(xMag), static_cast<uint8_t>(yMag) };
 }
 
-uint8_t SystemBus::_reportGunFlags1()
-{
-    uint8_t f = 0xFF;
-    if(this->gun1trigger) f &= ~0x10;
-    if(this->gun1start)   f &= ~0x20;
-    return f & 0xFF;
-}
-
-bool SystemBus::_hasInputPeripheral1()
-{
-    if(this->peripheral1 == "pad3d")
-    {
-        return (this->pad1a != 0xFF) || (this->pad1b != 0xFF) ||
-               (this->an1x != 0x80) || (this->an1y != 0x80) ||
-               (this->an1r != 0x00) || (this->an1l != 0x00);
-    }
-    else if(this->peripheral1 == "wheel")
-    {
-        return (this->pad1a != 0xFF) || (this->pad1b != 0xFF) ||
-               (this->wheel1 != 0x80);
-    }
-    else if(this->peripheral1 == "mouse")
-    {
-        return (this->mouse1btn != 0x00) ||
-               (this->mouse1dx != 0) || (this->mouse1dy != 0);
-    }
-    else if(this->peripheral1 == "gun")
-    {
-        return this->gun1trigger || this->gun1start;
-    }
-    else
-    {
-        // "pad"
-        return (this->pad1a != 0xFF) || (this->pad1b != 0xFF);
-    }
-}
-
-uint8_t SystemBus::_nibblePadDirect(bool th, bool tr)
+// The SATURN pad in SH-2 direct mode (table 3.36): TH and TR select which nibble of the buttons it drives.
+uint8_t SystemBus::_nibblePadDirect(const Controller& c, bool th, bool tr)
 {
     uint8_t key = (static_cast<uint8_t>(th) << 1) | static_cast<uint8_t>(tr);
     switch(key)
     {
-        case 3: return (((this->pad1b >> 3) & 1) << 3) | 0x4;   // 1st: L,1,0,0
-        case 1: return (this->pad1a >> 4) & 0xF;                // 2nd: Right,Left,Down,Up
-        case 2: return this->pad1a & 0xF;                       // 3rd: Start,A,C,B
-        default: return (this->pad1b >> 4) & 0xF;               // 4th: R,X,Y,Z
+        case 3: return (((c.b >> 3) & 1) << 3) | 0x4;   // 1st: L,1,0,0
+        case 1: return (c.a >> 4) & 0xF;                // 2nd: Right,Left,Down,Up
+        case 2: return c.a & 0xF;                       // 3rd: Start,A,C,B
+        default: return (c.b >> 4) & 0xF;               // 4th: R,X,Y,Z
     }
 }
 
+// PDR1/PDR2 (p.7): an output line reads what was written, an input line what the device drives. Only a port in
+// SH-2 direct mode (IOSEL) has a device on its lines here; the SATURN pad and the Stunner are modelled.
+//? The other controllers' direct-mode protocols (tables 3.25-3.39) are not: their lines read 1, as nothing.
 uint8_t SystemBus::_readPdr(int port)
 {
-    uint32_t pdrIdx = port ? 0x77 : 0x75;
-    uint32_t ddrIdx = port ? 0x7B : 0x79;
-    uint8_t pdrWritten = this->smpc[pdrIdx] & 0x7F;
-    uint8_t ddr = this->smpc[ddrIdx] & 0x7F;
-    uint8_t iosel = this->smpc[0x7D] & 0x3;
-    // Port 2: no peripheral connected -> all inputs read 1 (ID 0xF).
-    uint8_t device = 0x7F;
-    if((iosel & (1 << port)) && port == 0)
+    const uint8_t pdrWritten = this->smpc[port ? SMPC_PDR2 : SMPC_PDR1] & PORT_LINES;
+    const uint8_t ddr = this->smpc[port ? SMPC_DDR2 : SMPC_DDR1] & PORT_LINES;
+    uint8_t device = PORT_LINES;
+    if((this->smpc[SMPC_IOSEL] >> port) & 1)
     {
-        // What the bus "shows": outputs = written value, inputs = pull-up. From
-        // there come the TH/TR the pad sees to choose the phase.
-        uint8_t handled = (pdrWritten | (~ddr & 0x7F)) & 0x7F;
-        bool th = (handled >> 6) & 1;
-        bool tr = (handled >> 5) & 1;
-        device = 0x70 | 0x10 | this->_nibblePadDirect(th, tr);
+        const Controller& c = this->ports[port];
+        if(c.kind == CONTROLLER_PAD)
+        {
+            // What the bus "shows": outputs = written value, inputs = pull-up. From
+            // there come the TH/TR the pad sees to choose the phase.
+            const uint8_t handled = (pdrWritten | (~ddr & PORT_LINES)) & PORT_LINES;
+            device = PAD_DIRECT_HIGH | _nibblePadDirect(c, (handled >> LINE_TH) & 1, (handled >> LINE_TR) & 1);
+        }
+        else if(c.kind == CONTROLLER_GUN)
+            device = GUN_LATCH_LINE | (c.gunStart ? 0 : GUN_START) | (c.gunTrigger ? 0 : GUN_TRIGGER) | GUN_ID_LINES;
     }
-    return ((pdrWritten & ddr) | (device & ~ddr)) & 0x7F;
+    return ((pdrWritten & ddr) | (device & ~ddr)) & PORT_LINES;
+}
+
+// The beam is on `line` (the V counter's line, as _latchHv counts it): a Stunner aimed at a bright spot on it
+// pulls its port's bit 6 low as the beam passes. With EXLE set for the port that bit is the VDP2's external latch
+// input and the SCU's PAD interrupt (ST-169-R1 p.8-9; SCU source "PAD"), and with EXLTEN set the VDP2 latches
+// the H/V counters and raises EXLTFG (Stunner bulletin, "Initialization" and "Reading Coordinates").
+//? The bulletin sets IOSEL as well, and with IOSEL 0 the SMPC drives the port's lines itself: the shot needs both.
+//? The latch is taken at the line's HBlank-IN with the counters of the spot: when in the line it happens is not
+//? what a program reads (it reads them in the V-blank, as the bulletin asks), and the active level of bit 6 is
+//? Mednafen's (smpc.c UpdateIOBus, quoted above), the bulletin doesn't give it.
+void SystemBus::_gunLine(uint32_t line)
+{
+	for(int port = 0; port < SMPC_PORTS; port++)
+	{
+		const Controller& c = this->ports[port];
+		if(c.kind != CONTROLLER_GUN || !c.gunLight || c.gunY != line) continue;
+		if(!((this->smpc[SMPC_IOSEL] >> port) & 1) || !((this->smpc[SMPC_EXLE] >> port) & 1)) continue;
+		if(this->_readRegBE(this->vdp2Regs.data(), VDP2_EXTEN, 2) & EXTEN_EXLTEN)
+		{
+			this->hcntLatch = static_cast<uint16_t>((static_cast<uint32_t>(c.gunX) << 1) & HV_COUNTER_MASK);
+			this->vcntLatch = this->_vcntOfLine(c.gunY);
+			this->tvstat |= TVSTAT_EXLTFG;
+		}
+		this->_scuIrq(SCU_IRQ_PAD_BIT, SCU_IRQ_PAD_LEVEL, SCU_IRQ_PAD_VECTOR);
+	}
 }
 
 void SystemBus::_cdCommand()
@@ -3946,8 +4022,9 @@ void SystemBus::_markReadTemp()
 // Starts a video line. With the scheduler it is called by the EV_HBLANK_IN event, which
 // falls on the EXACT cycle of the line; without it, it is still called per chunk and we have to
 // guess whether the line changed (the old path, below).
-void SystemBus::hblankIn()
+void SystemBus::hblankIn(int32_t line)
 {
+	if(line >= 0) this->_gunLine(static_cast<uint32_t>(line));   // a Stunner's shot on this line (#74)
 	this->_scuDmaPerEvent(2);   // DMA channels armed on HBlank-IN
 	// A single IRQ even if several lines went by in one jump: the SCU does not
 	// queue them (it only raises the IST bit), so N missed lines are worth to the
@@ -3969,6 +4046,7 @@ void SystemBus::hblankTick()
 	uint32_t line = static_cast<uint32_t>(std::floor(static_cast<double>(this->cpuMaster->cycles) / static_cast<double>(this->cyclesPerLine)));
 	if(line == static_cast<uint32_t>(this->hblankLastLine)) return;
 	this->hblankLastLine = static_cast<int32_t>(line);
+	this->_gunLine(line);   // a Stunner's shot on this line (#74)
 	// A single IRQ even if several lines went by in one jump: the SCU does not
 	// queue them (it only raises the IST bit), so N missed lines are worth to the
 	// SH-2 the same as one. It is what happens on hardware if it does not get to service them.
@@ -4455,7 +4533,7 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 				// on this). BREAK (bit 6) ends the session. It used to be one-shot: the
 				// first continue delivered and the following ones NEVER answered (no
 				// IRQ) — with the faithful SR the game entered the protocol and hung there.
-				if(value & 0x40) { this->intbackPeriphPending = false; this->intbackBit7 = -1; return; }
+				if(value & 0x40) { this->intbackPeriphPending = false; this->intbackBit7 = -1; this->intbackStream.clear(); this->intbackStreamSent = 0; return; }
 				// CONTINUE IS A TOGGLE OF BIT 7, not just any write to IREG0.
 				// Within a session, the host asks for the next peripheral
 				// by INVERTING bit 7 of IREG0, and the SMPC answers when it sees the CHANGE.
@@ -4468,9 +4546,11 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 				this->intbackBit7 = bit7;
 				if(change)                           // continue -> deliver peripherals
 				{
-					this->_intbackPeripheral();
-					// SR FAITHFUL to the hardware: bit7 PDL (first batch of peripheral
-					// data), bit6 FIXED at 1, bit5 NPE=0 (no more data left),
+					// The next batch of the collection in progress, or a fresh collection once it was all given
+					// (#74): a CONTINUE after NPE=0 polls the peripherals again, as above.
+					const uint8_t sr = this->_intbackPeripheral(this->intbackStreamSent >= this->intbackStream.size());
+					// SR FAITHFUL to the hardware: bit7 FIXED at 1, bit6 PDL (first batch of peripheral
+					// data), bit5 NPE=0 (no more data left) (figure 3.13),
 					// bits 3-0 port modes (00 = 15-byte mode). The previous heuristic
 					// ("bit7 only if a button is pressed, otherwise SR=0") made a game
 					// that parses the SR for real DISCARD the report: the
@@ -4494,7 +4574,9 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 					// The model below is the one the game accepts. **The SR is not the cause of the
 					// Virtua Cop bug**: see PENDING.md, the live lead is the condition at
 					// 0x0600A530 that can skip the OREG copy.
-					this->smpc[0x61] = 0xC0;
+					// Since #74 the SR is C0H only for a collection that fits one batch (all the games measured):
+					// PDL goes with the first batch alone and NPE stays 1 while batches remain (figure 3.13).
+					this->smpc[0x61] = sr;
 					// SF=1 (busy): the response and the IRQ are given by smpcTick().
 					// irq:true because this IS the INTBACK (its peripheral phase), which is the
 					// only class D command and the only one that asks for an interrupt. See smpcTick.
@@ -4635,6 +4717,8 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 					case 0x10:                                    // INTBACK
 					{
 						uint8_t ireg1 = this->smpc[0x03];
+						this->intbackStream.clear();   // a new INTBACK starts its own collection (#74)
+						this->intbackStreamSent = 0;
 						if(this->smpc[0x01] & 0x0F)    // asks for the SMPC status (phase 1)
 						{
 							// Status faithful to Mednafen: real RTC + area code + hardware
@@ -4652,9 +4736,8 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 						}
 						else if(ireg1 & 0x08)         // peripherals only (single phase)
 						{
-							this->_intbackPeripheral();
-							// Faithful SR: PDL + fixed bit6 + RESD (see phase 2 above).
-							this->smpc[0x61] = 0xC0;
+							// Faithful SR: PDL + fixed bit6 + RESD (see phase 2 above), NPE while batches remain (#74).
+							this->smpc[0x61] = this->_intbackPeripheral(true);
 							// Opens the session: the CONTINUEs via IREG0 re-deliver fresh data.
 							this->intbackPeriphPending = true;
 						}

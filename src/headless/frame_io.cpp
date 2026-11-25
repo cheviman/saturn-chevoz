@@ -2,9 +2,9 @@
  *    Name:         frame_io.cpp
  *    Description:  What sdk/tests/frame.mjs does around htmlsaturn's frame, for the native headless (#154): the
  *                  input steps of --input and the chips' memories of --dump, with both backup memories (#150).
- *    Version:      0.2.0
+ *    Version:      0.2.1
  *    Created:      22-11-2026
- *    Modified:     22-11-2026
+ *    Modified:     25-11-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -343,35 +343,111 @@ namespace saturn
 
 	struct Field
 	{
-		const char* name;
+		std::string name;
 		InputValue::Kind kind;
 		double min, max;
 		std::function<void(SystemBus&, const InputValue&)> set;
+		std::function<bool(const std::string&)> accepts;   // STRING fields: the values it takes; empty = any
 	};
+
+	constexpr double BYTE_MAX = 255;         // a data byte, an axis or a key number
+	constexpr double COUNTER_MAX = 65535;    // the Stunner's dot and line (uint16_t)
+	constexpr int SLOT_PORT = -1;            // the slot is the port itself, not one of its multitap's connectors
+
+	// The controller a slot names: port p's (connector SLOT_PORT) or its 6P multitap's connector c.
+	Controller& slotController(SystemBus& bus, int p, int c)
+	{
+		return c == SLOT_PORT ? bus.ports[p] : bus.tapConnectors[p][c];
+	}
+
+	// The fields of one slot, named prefix + slot + suffix: slot "1" or "2" for a port, "<port>_<connector>"
+	// ("1_1" to "2_6") for a 6P multitap's connector.
+	void addSlotFields(std::vector<Field>& fields, const std::string& s, int p, int c)
+	{
+		const auto byte = [&](const std::string& name, uint8_t Controller::*member)
+		{
+			fields.push_back({ name, InputValue::NUMBER, 0, BYTE_MAX,
+				[p, c, member](SystemBus& bus, const InputValue& v) { slotController(bus, p, c).*member = static_cast<uint8_t>(v.number); }, {} });
+		};
+		const auto movement = [&](const std::string& name, int32_t Controller::*member)
+		{
+			fields.push_back({ name, InputValue::NUMBER, static_cast<double>(std::numeric_limits<int32_t>::min()),
+				static_cast<double>(std::numeric_limits<int32_t>::max()),
+				[p, c, member](SystemBus& bus, const InputValue& v) { slotController(bus, p, c).*member = static_cast<int32_t>(v.number); }, {} });
+		};
+		const auto counter = [&](const std::string& name, uint16_t Controller::*member)
+		{
+			fields.push_back({ name, InputValue::NUMBER, 0, COUNTER_MAX,
+				[p, c, member](SystemBus& bus, const InputValue& v) { slotController(bus, p, c).*member = static_cast<uint16_t>(v.number); }, {} });
+		};
+		const auto flag = [&](const std::string& name, bool Controller::*member)
+		{
+			fields.push_back({ name, InputValue::BOOLEAN, 0, 0,
+				[p, c, member](SystemBus& bus, const InputValue& v) { slotController(bus, p, c).*member = v.flag; }, {} });
+		};
+
+		// A connector accepts neither a multitap nor the Stunner (the Stunner bulletin warns against
+		// plugging the Stunner into a 6Player adapter).
+		const bool connector = c != SLOT_PORT;
+		fields.push_back({ "peripheral" + s, InputValue::STRING, 0, 0,
+			[p, c](SystemBus& bus, const InputValue& v)
+			{
+				ControllerKind kind;
+				if (controllerKindFromName(v.text, kind)) slotController(bus, p, c).kind = kind;
+			},
+			[connector](const std::string& name)
+			{
+				ControllerKind kind;
+				if (!controllerKindFromName(name, kind)) return false;
+				return !connector || (kind != CONTROLLER_6P && kind != CONTROLLER_GUN);
+			} });
+		byte("pad" + s + "a", &Controller::a);
+		byte("pad" + s + "b", &Controller::b);
+		byte("an" + s + "x", &Controller::ax);
+		byte("an" + s + "y", &Controller::ay);
+		byte("an" + s + "z", &Controller::az);
+		byte("an" + s + "r", &Controller::ar);
+		byte("an" + s + "l", &Controller::al);
+		byte("an" + s + "x2", &Controller::bx);
+		byte("an" + s + "y2", &Controller::by);
+		byte("an" + s + "z2", &Controller::bz);
+		byte("wheel" + s, &Controller::wheel);
+		byte("mouse" + s + "btn", &Controller::mouseButtons);
+		movement("mouse" + s + "dx", &Controller::mouseDx);
+		movement("mouse" + s + "dy", &Controller::mouseDy);
+		byte("key" + s, &Controller::key);
+		flag("key" + s + "make", &Controller::keyMake);
+		flag("key" + s + "break", &Controller::keyBreak);
+		flag("key" + s + "caps", &Controller::capsLock);
+		flag("key" + s + "num", &Controller::numLock);
+		flag("key" + s + "scroll", &Controller::scrollLock);
+		if (connector) return;
+		counter("gun" + s + "x", &Controller::gunX);
+		counter("gun" + s + "y", &Controller::gunY);
+		flag("gun" + s + "trigger", &Controller::gunTrigger);
+		flag("gun" + s + "start", &Controller::gunStart);
+		flag("gun" + s + "light", &Controller::gunLight);
+	}
 
 	const std::vector<Field>& getFields()
 	{
-		static const std::vector<Field> fields = {
-			// htmlsaturn's frame.mjs accepts any bus field whose typeof matches; these are the fields its bus reads
-			// for the peripherals (smpc's port 1), the only ones an input file sets. A number must be an integer that
-			// fits the field: //? the JS stores any number and its SMPC masks it when it reads; no input file sets one
-			// outside the field, so the native refuses it rather than guess the mask.
-			{ "peripheral1", InputValue::STRING, 0, 0, [](SystemBus& bus, const InputValue& v) { bus.peripheral1 = v.text; } },
-			{ "pad1a", InputValue::NUMBER, 0, 255, [](SystemBus& bus, const InputValue& v) { bus.pad1a = static_cast<uint8_t>(v.number); } },
-			{ "pad1b", InputValue::NUMBER, 0, 255, [](SystemBus& bus, const InputValue& v) { bus.pad1b = static_cast<uint8_t>(v.number); } },
-			{ "an1x", InputValue::NUMBER, 0, 255, [](SystemBus& bus, const InputValue& v) { bus.an1x = static_cast<uint8_t>(v.number); } },
-			{ "an1y", InputValue::NUMBER, 0, 255, [](SystemBus& bus, const InputValue& v) { bus.an1y = static_cast<uint8_t>(v.number); } },
-			{ "an1r", InputValue::NUMBER, 0, 255, [](SystemBus& bus, const InputValue& v) { bus.an1r = static_cast<uint8_t>(v.number); } },
-			{ "an1l", InputValue::NUMBER, 0, 255, [](SystemBus& bus, const InputValue& v) { bus.an1l = static_cast<uint8_t>(v.number); } },
-			{ "wheel1", InputValue::NUMBER, 0, 255, [](SystemBus& bus, const InputValue& v) { bus.wheel1 = static_cast<uint8_t>(v.number); } },
-			{ "mouse1btn", InputValue::NUMBER, 0, 255, [](SystemBus& bus, const InputValue& v) { bus.mouse1btn = static_cast<uint8_t>(v.number); } },
-			{ "mouse1dx", InputValue::NUMBER, static_cast<double>(std::numeric_limits<int32_t>::min()), static_cast<double>(std::numeric_limits<int32_t>::max()), [](SystemBus& bus, const InputValue& v) { bus.mouse1dx = static_cast<int32_t>(v.number); } },
-			{ "mouse1dy", InputValue::NUMBER, static_cast<double>(std::numeric_limits<int32_t>::min()), static_cast<double>(std::numeric_limits<int32_t>::max()), [](SystemBus& bus, const InputValue& v) { bus.mouse1dy = static_cast<int32_t>(v.number); } },
-			{ "gun1x", InputValue::NUMBER, 0, 65535, [](SystemBus& bus, const InputValue& v) { bus.gun1x = static_cast<uint16_t>(v.number); } },
-			{ "gun1y", InputValue::NUMBER, 0, 65535, [](SystemBus& bus, const InputValue& v) { bus.gun1y = static_cast<uint16_t>(v.number); } },
-			{ "gun1trigger", InputValue::BOOLEAN, 0, 0, [](SystemBus& bus, const InputValue& v) { bus.gun1trigger = v.flag; } },
-			{ "gun1start", InputValue::BOOLEAN, 0, 0, [](SystemBus& bus, const InputValue& v) { bus.gun1start = v.flag; } },
-		};
+		// htmlsaturn's frame.mjs accepts any bus field whose typeof matches. Port 1's names are the fields its
+		// bus.js reads for the peripherals; port 2's and the 6P connectors' are the native's own (#74), which
+		// bus.js doesn't have. A number must be an integer that fits the field: //? the JS stores any number and
+		// its SMPC masks it when it reads; no input file sets one outside the field, so the native refuses it
+		// rather than guess the mask. A controller's name must be one the slot takes.
+		static const std::vector<Field> fields = []
+		{
+			std::vector<Field> all;
+			for (int p = 0; p < SMPC_PORTS; p++)
+			{
+				const std::string port = std::to_string(p + 1);
+				addSlotFields(all, port, p, SLOT_PORT);
+				for (int c = 0; c < SMPC_6P_CONNECTORS; c++)
+					addSlotFields(all, port + "_" + std::to_string(c + 1), p, c);
+			}
+			return all;
+		}();
 		return fields;
 	}
 	}
@@ -434,7 +510,7 @@ namespace saturn
 						const Field* field = nullptr;
 						for (const auto& f : fields)
 						{
-							if (std::string(f.name) == fieldKey)
+							if (f.name == fieldKey)
 							{
 								field = &f;
 								break;
@@ -466,6 +542,8 @@ namespace saturn
 							break;
 						}
 						case InputValue::STRING:
+							if (field->accepts && !field->accepts(fieldVal.s))
+								throw std::runtime_error(path + ": step " + std::to_string(i) + " sets " + fieldKey + ": " + fieldVal.s + " is not a controller it takes");
 							iv.kind = InputValue::STRING;
 							iv.text = fieldVal.s;
 							break;
@@ -495,7 +573,7 @@ namespace saturn
 		{
 			for (const auto& f : fields)
 			{
-				if (std::string(f.name) == key)
+				if (f.name == key)
 				{
 					f.set(bus, value);
 					break;

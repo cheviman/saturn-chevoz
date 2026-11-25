@@ -1,9 +1,9 @@
 /**
  *    Name:         headless.cpp
  *    Description:  Runs the native emulator without a window, frame by frame; a line-for-line port of htmlsaturn's headless.mjs.
- *    Version:      0.8.7
+ *    Version:      0.8.8
  *    Created:      17-11-2026
- *    Modified:     23-11-2026
+ *    Modified:     25-11-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -234,7 +234,7 @@ namespace
 				// hblankIn(): what an HBlank-IN interrupt or DMA writes lands on the next line.
 				const RegionInfo& region = currentRegion();
 				vdp2->latchRotationLine(line - (region.lines - bus.linesVisibleTv()));
-				bus.hblankIn();
+				bus.hblankIn(line);
 				break;
 			}
 			case EV_VBLANK_OUT:

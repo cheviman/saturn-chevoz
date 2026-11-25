@@ -1,9 +1,9 @@
 /**
  *    Name:         system_bus.h
  *    Description:  Sega Saturn System Bus (memory map, MMIO, SCU, SMPC, CD Block, SCSP, VDP); a line-for-line port of htmlsaturn's bus.js.
- *    Version:      0.1.1
+ *    Version:      0.1.2
  *    Created:      16-11-2026
- *    Modified:     22-11-2026
+ *    Modified:     25-11-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -33,6 +33,52 @@ class CdReader;
 class Cartridge;
 class M68k;
 class M68kCore;
+
+// The SMPC's two peripheral ports, and the connectors of a SATURN 6P multitap (ST-169-R1 table 3.7).
+constexpr int SMPC_PORTS = 2;
+constexpr int SMPC_6P_CONNECTORS = 6;
+
+// What the harness plugs into a port or a 6P connector (#74), by the names --input gives them (frame_io.cpp).
+enum ControllerKind : uint8_t
+{
+	CONTROLLER_NONE,
+	CONTROLLER_PAD,        // SATURN pad, ID 02H (ST-169-R1 table 3.10)
+	CONTROLLER_PAD3D,      // 3D Control Pad, ID 16H (libyaul's and bus.js's format, in no manual read)
+	CONTROLLER_WHEEL,      // Arcade Racer, ID 13H (Arcade Racer bulletin, table 1)
+	CONTROLLER_MOUSE,      // SATURN mouse, ID E3H (ST-169-R1 table 3.16)
+	CONTROLLER_KEYBOARD,   // SATURN keyboard, ID 34H (ST-169-R1 table 3.20)
+	CONTROLLER_MISSION,    // Mission Stick in three-axis mode, ID 15H (Mission Stick bulletin, table 1.1)
+	CONTROLLER_MISSION6,   // Mission Stick in six-axis mode, ID 19H (Mission Stick bulletin, table 2.1)
+	CONTROLLER_MD3,        // Mega Drive 3-button pad, ID E1H (ST-169-R1 table 3.14)
+	CONTROLLER_MD6,        // Mega Drive 6-button pad, ID E2H (ST-169-R1 table 3.15)
+	CONTROLLER_GUN,        // Stunner / Virtua Gun: no INTBACK format, read in SH-2 direct mode (Stunner bulletin)
+	CONTROLLER_6P          // SATURN 6P multitap, ports only (ST-169-R1 table 3.21)
+};
+
+// The kind's --input name ("none", "pad", "pad3d", "wheel", "mouse", "keyboard", "mission", "mission6", "md3",
+// "md6", "gun", "6p"), and back; false for a name that is none of them.
+const char* controllerKindName(ControllerKind kind);
+bool controllerKindFromName(const std::string& name, ControllerKind& kind);
+
+// One controller's state, as the harness sets it. Each kind's report takes the fields its format has: the
+// buttons are bits as the cable sends them (0 = pressed, except the mouse's), the axes unsigned bytes.
+struct Controller
+{
+	ControllerKind kind = CONTROLLER_NONE;
+	uint8_t a = 0xFF;   // 1st data byte: Right Left Down Up Start A C B (MD 3B and 6B, keyboard, wheel, Mission Stick alike)
+	uint8_t b = 0xFF;   // 2nd data byte's buttons: R X Y Z L (MD 6B: MODE X Y Z; wheel: X Y Z)
+	uint8_t ax = 0x80, ay = 0x80, az = 0x80;   // stick axes (3D pad, Mission Stick); AZ is the Mission Stick's throttle
+	uint8_t ar = 0x00, al = 0x00;              // the 3D pad's triggers
+	uint8_t bx = 0x80, by = 0x80, bz = 0x80;   // the Mission Stick's second stick, six-axis mode
+	uint8_t wheel = 127;   // the Arcade Racer's AX: left 0, right 255, centre 127 (Arcade Racer bulletin, table 1)
+	uint8_t mouseButtons = 0x00;   // [3]Start [2]Middle [1]Right [0]Left, 1 = pressed (ST-169-R1 table 3.16)
+	int32_t mouseDx = 0, mouseDy = 0;   // the movement each report carries, signed
+	uint8_t key = 0;   // the keyboard's key number, D7-D0 (table 3.20)
+	bool keyMake = false, keyBreak = false, capsLock = false, numLock = false, scrollLock = false;
+	uint16_t gunX = 0, gunY = 0;   // the Stunner: the dot and line where its photodiode sees the beam
+	bool gunTrigger = false, gunStart = false;
+	bool gunLight = false;   // the spot at (gunX, gunY) is bright enough to be seen, every frame while it is set
+};
 
 class SystemBus : public Bus {
 public:
@@ -297,27 +343,17 @@ public:
     double cdCmdPending = -1;   // sectors still to wait; CD_CMD_LATENCY is 0.05
     std::array<uint32_t, 4> cdCmdCr = {0, 0, 0, 0};
     
-    // Input State
-    uint8_t pad1a = 0xFF;
-    uint8_t pad1b = 0xFF;
-    std::string peripheral1 = "pad";
-    
-    // Analog/Wheel/Mouse/Gun
-    uint8_t an1x = 0x80;
-    uint8_t an1y = 0x80;
-    uint8_t an1r = 0x00;
-    uint8_t an1l = 0x00;
-    uint8_t wheel1 = 0x80;
-    uint8_t mouse1btn = 0x00;
-    int32_t mouse1dx = 0;
-    int32_t mouse1dy = 0;
-    uint16_t gun1x = 0;
-    uint16_t gun1y = 0;
-    bool gun1trigger = false;
-    bool gun1start = false;
-    
+    // Input State (#74): what is plugged into each port, and into each connector of a port's 6P multitap
+    // (Controller, above). Port 1 starts with a SATURN pad and port 2 empty, as htmlsaturn's bus.js.
+    std::array<Controller, SMPC_PORTS> ports = {Controller{CONTROLLER_PAD}, Controller{}};
+    std::array<std::array<Controller, SMPC_6P_CONNECTORS>, SMPC_PORTS> tapConnectors = {};
+
     // SMPC State
     bool intbackPeriphPending = false;
+    // The INTBACK's peripheral data (ST-169-R1 figure 3.10) as one stream of bytes, and how much of it the
+    // OREGs already gave: the SMPC stops when the OREGs are full and goes on at the next CONTINUE (p.49).
+    std::vector<uint8_t> intbackStream;
+    size_t intbackStreamSent = 0;
     struct SmpcPending {
         double remaining;   // SH-2 cycles; the table has fractions (30 * 26.8741)
         bool irq;
@@ -390,14 +426,16 @@ public:
     void _scuDma(int channel);
     void _scuDmaPerEvent(int factor);
     void _intbackStatus();
-    void _intbackPeripheral();
-    // o writes OREG n (the JS passes the function); returns the next index
-    uint32_t _reportPeripheral1(const std::function<void(int, uint32_t)>& o, uint32_t base);
-    std::array<uint32_t, 3> _reportMouse1();
-    uint8_t _reportGunFlags1();
-    bool _hasInputPeripheral1();
-    uint8_t _nibblePadDirect(bool th, bool tr);
+    // Builds the peripheral data of the INTBACK in progress (fresh) or goes on with it, puts the next batch in
+    // the OREGs and returns the SR that goes with it.
+    uint8_t _intbackPeripheral(bool fresh);
+    void _reportPort(int port, std::vector<uint8_t>& out) const;
+    static void _reportController(const Controller& c, std::vector<uint8_t>& out);
+    static std::array<uint8_t, 3> _reportMouse(const Controller& c);
+    static uint8_t _nibblePadDirect(const Controller& c, bool th, bool tr);
     uint8_t _readPdr(int port);
+    // The beam is on `line`: a Stunner that sees it there pulses its port's bit 6 (#74).
+    void _gunLine(uint32_t line);
     void _cdCommand();
     static bool _cdDecodes(uint32_t a);
     void formatBackup();
@@ -482,7 +520,8 @@ public:
     TvGeometry tvGeometry();
     uint32_t linesVisibleTv();
     void _markReadTemp();
-    void hblankIn();
+    // `line`: the line that starts, counted from VBlank-IN as the scheduler and _latchHv count it (-1: unknown).
+    void hblankIn(int32_t line = -1);
     void hblankTick();
     void _latchHv();
     uint16_t _vcntOfLine(uint32_t line);
