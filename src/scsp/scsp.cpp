@@ -1,7 +1,7 @@
 /**
  *    Name:         scsp.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.4
+ *    Version:      0.1.5
  *    Created:      17-11-2026
  *    Modified:     26-11-2026
  *    Author:       Sebastian Toyos
@@ -1257,8 +1257,15 @@ void ScspEngine::_mirrorEfreg()
 			if(activeDsp)
 			{
 				this->_executeDsp();
-				std::fill(this->dspMixs, this->dspMixs + 0x10, 0);
 			}
+			// MIXS is cleared and fed every sample whether a microprogram is loaded or not (#202): on the
+			// chip the DSP runs its 128 steps every sample, an empty program being steps that write
+			// nothing, and the slots' sends reach MIXS all the same; the CPU reads MIXS at $E80
+			// (_scspRefreshDsp). Skipping the DSP when no step is set stays an optimization: nothing it
+			// would write changes. Before, MIXS was fed only with a program loaded, so a CPU read of it
+			// returned 0 where the chip has the slots' sum. //? That MIXS reads the slots' sum with no
+			// program is the chip's own reading's to confirm (sdk/tests/scsp_envelope).
+			std::fill(this->dspMixs, this->dspMixs + 0x10, 0);
 
 			for(int i = 0; i < 32; i++)
 			{
@@ -1402,7 +1409,7 @@ void ScspEngine::_mirrorEfreg()
 					output16 = s->pcm8b ? (v >> (SCSP_ENV_HB - 8)) : (v >> SCSP_ENV_HB);
 
 					// Send to the DSP (MIXS) according to ISEL/OMXL.
-					if(activeDsp && s->imxl != MUTE_LEVEL)
+					if(s->imxl != MUTE_LEVEL)
 					{
 						this->dspMixs[s->isel] =
 							(this->dspMixs[s->isel] + ((output16 << 4) >> s->imxl)) & 0xFFFFF;
