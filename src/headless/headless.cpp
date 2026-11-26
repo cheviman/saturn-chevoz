@@ -1053,6 +1053,10 @@ int main(int argc, char** argv)
 			}
 		}
 
+		// The counts of the warnings each CPU folded (#196), at the end of the run they were counted in.
+		cpu->warnFlush();
+		cpuSlave->warnFlush();
+
 		// The dump goes out before the frame and whatever it gives, as frame.mjs's: a run with no video is
 		// exactly when a test wants the chips' state.
 		if(!dumpDir.empty())
