@@ -1,9 +1,9 @@
 /**
  *    Name:         scsp.h
  *    Description:  Sega Saturn SCSP (Sound Control and Synthesis Processor); a line-for-line port of htmlsaturn's scsp.js.
- *    Version:      0.1.2
+ *    Version:      0.1.3
  *    Created:      16-11-2026
- *    Modified:     23-11-2026
+ *    Modified:     26-11-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -191,6 +191,10 @@ public:
     // Called when a slot keys on or off, past the guards that ignore a key on while the slot is on and a key off
     // while it is released (ST-077-R2 p. 35, Figure 4.8): only what the circuit does (--scsp-keys, #200).
     std::function<void(int slot, bool on)> keyHook;
+    // Called when a slot that sounds (keyed on, not released) has its pitch ($10: OCT, FNS), its level ($0C: TL) or
+    // its place ($16: DISDL, DIPAN) written, after the write (--scsp-keys's "set" lines, #203): what a song's
+    // pitch bends, fades and pans do to a note while it plays.
+    std::function<void(int slot)> setHook;
 
     // Sound stack
     int16_t soundStack[64];

@@ -1,9 +1,9 @@
 /**
  *    Name:         scsp.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.3
+ *    Version:      0.1.4
  *    Created:      17-11-2026
- *    Modified:     23-11-2026
+ *    Modified:     26-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -649,6 +649,21 @@ void ScspEngine::notifyWrite(int off, int size)
 
 	int num = (off >> 5) & 0x1F;
 	this->_decodeSlot(num);
+
+	// A sounding slot's pitch, level or place written (--scsp-keys's "set", #203): the words $0C, $10 and $16 of
+	// the slot (ST-077-R2 p. 25, Figure 4.2), by overlap, as a byte or a word may be written.
+	if(this->setHook && this->slots[num].ecurp != PHASE_RELEASE)
+	{
+		const int first = off & 0x1F, last = first + size - 1;
+		for(int word : { 0x0C, 0x10, 0x16 })
+		{
+			if(first <= word + 1 && last >= word)
+			{
+				this->setHook(num);
+				break;
+			}
+		}
+	}
 
 	// KYONEX (bit 12 of word $00): fires key-on/off on ALL slots.
 	int base = num * 0x20;
