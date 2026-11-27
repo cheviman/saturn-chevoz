@@ -1,8 +1,8 @@
 # Name:         CMakeLists.txt
 # Description:  The native debugging emulator: the core as a library, its tests.
-# Version:      0.3.6
+# Version:      0.3.7
 # Created:      16-11-2026
-# Modified:     23-11-2026
+# Modified:     26-11-2026
 # Author:       Sebastian Toyos
 
 cmake_minimum_required(VERSION 3.20)
@@ -35,6 +35,12 @@ add_library(saturn_core
 	src/system_bus/system_bus.cpp
 )
 target_include_directories(saturn_core PUBLIC src)
+
+# The headless runner and the tests besides the core. recomp/ builds the core alone (#56): its own tests are its own.
+option(SATURN_EMU_PROGRAMS "Build saturn_headless and the emulator's tests" ON)
+if(NOT SATURN_EMU_PROGRAMS)
+	return()
+endif()
 
 # Runs the emulator without a window, frame by frame (port of htmlsaturn's headless.mjs): the native
 # side of the frame-by-frame comparison against the JS.
