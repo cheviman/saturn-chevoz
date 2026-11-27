@@ -1,9 +1,9 @@
 /**
  *    Name:         scsp.h
  *    Description:  Sega Saturn SCSP (Sound Control and Synthesis Processor); a line-for-line port of htmlsaturn's scsp.js.
- *    Version:      0.1.2
+ *    Version:      0.2.0
  *    Created:      16-11-2026
- *    Modified:     23-11-2026
+ *    Modified:     26-11-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -37,12 +37,10 @@ static constexpr int SCSP_ENV_LB   = 10;
 static constexpr int SCSP_ENV_HB   = 10;
 static constexpr int SCSP_ENV_LEN  = 1 << SCSP_ENV_HB;         // 1024
 static constexpr int SCSP_ENV_MASK = SCSP_ENV_LEN - 1;         // 0x3FF
-static constexpr int SCSP_ENV_AS   = 0;
-static constexpr int SCSP_ENV_DS   = SCSP_ENV_LEN << SCSP_ENV_LB;             // 0x100000
-static constexpr int SCSP_ENV_AE   = SCSP_ENV_DS - 1;                         // 0xFFFFF
-static constexpr int SCSP_ENV_DE   = ((2 * SCSP_ENV_LEN) << SCSP_ENV_LB) - 1; // 0x1FFFFF
-static constexpr int SCSP_ATTACK_R = 8 * 44100;
-static constexpr int SCSP_DECAY_R  = 12 * SCSP_ATTACK_R;
+// The envelope as the console runs it (docs/decisions.md, 26-11-2026, #202): the 10-bit attenuation moves a step at
+// each of the rate's ticks; the attack starts at 280H and takes (att >> 4) + 1 a step.
+static constexpr int SCSP_EG_ATTACK_START = 0x280;
+static constexpr int SCSP_EG_ATTACK_SHIFT = 4;
 static constexpr int SCSP_RAM_MASK = 0x7FFFF;
 
 static constexpr int SCSP_LFO_HB   = 10;
@@ -54,18 +52,6 @@ static constexpr int PHASE_ATTACK  = 0;
 static constexpr int PHASE_DECAY   = 1;
 static constexpr int PHASE_SUSTAIN = 2;
 static constexpr int PHASE_RELEASE = 3;
-
-static constexpr int EINC_NULL    = 0;
-static constexpr int EINC_ATTACK  = 1;
-static constexpr int EINC_DECAY   = 2;
-static constexpr int EINC_SUSTAIN = 3;
-static constexpr int EINC_RELEASE = 4;
-
-static constexpr int NEXT_NULL    = 0;
-static constexpr int NEXT_ATTACK  = 1;
-static constexpr int NEXT_DECAY   = 2;
-static constexpr int NEXT_SUSTAIN = 3;
-static constexpr int NEXT_RELEASE = 4;
 
 static constexpr int MUTE_LEVEL = 31;
 
@@ -102,10 +88,7 @@ static constexpr int DSPW_RAM   = 1 << 7;
 static constexpr double EG_DB_LSB = 0.09375;
 
 // Extern tables (defined in scsp.cpp)
-extern int TABLE_EG_ATT[SCSP_ENV_LEN * 2];
 extern int TABLE_EG_GAIN[SCSP_ENV_LEN];
-extern int ATTACK_TABLE[0x40 + 0x20];
-extern int DECAY_TABLE[0x40 + 0x20];
 extern int TL_TABLE[256];
 
 extern int TABLE_LFO_SAWT_E[SCSP_LFO_LEN];
@@ -142,7 +125,8 @@ struct ScspSlot {
 	int32_t sa, lsa, lea;               // addresses (lsa/lea in fixed point <<FREQ_LB)
 	int32_t fsft, finc;                 // frequency shift and phase step
 	int32_t ar, dr, sr, rr;             // attack/decay1/decay2(sustain)/release rates
-	int32_t krs, sl, tl;                // key rate scale, sustain level, total level
+	int32_t krs, dl, tl;                // KRS as written (0FH: off), DL (5 bits), total level
+	int32_t oct, fns;                   // OCT (-8 to 7) and FNS, for the key rate scale
 	// 16-bit linear gains (65535 = 0 dB, 0 = mute). See _gainPan().
 	int32_t directGainLeft, directGainRight;   // DISDL/DIPAN: direct output of the slot to the DAC
 	int32_t gainEfLeft, gainEfRight;           // EFSDL/EFPAN: level of EFREG/EXTS to the DAC
@@ -153,17 +137,15 @@ struct ScspSlot {
 	int32_t lfofmw, lfoemw;             // frequency / envelope waveform
 	int32_t lfofms;                     // frequency modulation sensitivity
 	int32_t lfoems;                     // envelope modulation sensitivity
-	// --- envelope steps per phase (recomputed by _refreshEinc) ---
-	int32_t einca, eincd, eincs, eincr;
 	// --- internal synthesis state ---
 	int32_t fcnt;                       // phase counter
 	int32_t dirRev;                     // read direction: 0 = forward, 1 = in reverse
 	int32_t noise;                      // noise oscillator state (SSCTL=01B)
-	int32_t ecnt;                       // envelope counter (DE = slot off)
-	int32_t ecmp;                       // threshold to move to the next phase
-	int32_t ecurp;                      // current EG phase
-	int32_t einc;                       // which envelope step is active
-	int32_t nextEvent;                  // which transition happens on reaching ecmp
+	int32_t att;                        // the EG's attenuation, 0 (the loudest) to 3FFH
+	int32_t egOff;                      // 1: the slot is off (released to 3FFH)
+	int32_t attackDone;                 // 1: the attack reached 0 at this sample; decay 1 starts at the next
+	int32_t attackAcc;                  // the fast attacks' tick accumulator, 1/256 samples (_egAdvance)
+	int32_t ecurp;                      // current EG phase (PHASE_*: $408's bits 6-5)
 	int32_t env;                        // envelope multiplier (last sample)
 };
 
@@ -191,6 +173,10 @@ public:
     // Called when a slot keys on or off, past the guards that ignore a key on while the slot is on and a key off
     // while it is released (ST-077-R2 p. 35, Figure 4.8): only what the circuit does (--scsp-keys, #200).
     std::function<void(int slot, bool on)> keyHook;
+    // Called when a slot that sounds (keyed on, not released) has its pitch ($10: OCT, FNS), its level ($0C: TL) or
+    // its place ($16: DISDL, DIPAN) written, after the write (--scsp-keys's "set" lines, #203): what a song's
+    // pitch bends, fades and pans do to a note while it plays.
+    std::function<void(int slot)> setHook;
 
     // Sound stack
     int16_t soundStack[64];
@@ -252,14 +238,18 @@ public:
     int _word(int off);
     void _decodeSlot(int num);
     void _decodeLfo(ScspSlot* s, int d);
-    void _refreshEinc(ScspSlot* s);
+    int _egKeyScale(const ScspSlot* s) const;
+    int _egSteps(int eff) const;
+    void _egAdvance(ScspSlot* s);
+    // Samples run since the engine was built: the envelope's ticks are counted on it, so every slot ticks together
+    // (the console's first step of an attack comes at a time of its own: 25 samples after the key on at AR 10H,
+    // 41 at 08H, 26-11-2026).
+    uint32_t egCounter = 0;
     void notifyWrite(int off, int size);
     void _keyOnOff();
     void _keyOn(ScspSlot* s);
     void _keyOff(ScspSlot* s);
-    void _eventEnv(ScspSlot* s);
     bool _limitPhase(ScspSlot* s); // false when the sample is over (LPCTL = 0), as the JS
-    int _stepEinc(ScspSlot* s);
     void _syncDsp();
     void _decodeDsp();
     void _analyzeStepsAlive();
