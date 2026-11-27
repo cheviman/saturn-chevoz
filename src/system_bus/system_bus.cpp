@@ -1,7 +1,7 @@
 /**
  *    Name:         system_bus.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.5
+ *    Version:      0.1.6
  *    Created:      17-11-2026
  *    Modified:     27-11-2026
  *    Author:       Sebastian Toyos
@@ -1128,7 +1128,7 @@ void SystemBus::_cdCommand()
     if(!this->cdReader)
     {
         // Which command was requested. It has to be looked at BEFORE CR1 is overwritten with NODISC.
-        uint8_t cmd = (this->_readRegBE(this->cdRegs.data(), 0x18, 2) >> 8) & 0xFF;
+        uint8_t cmd = (this->cdCmdCr[0] >> 8) & 0xFF;
         auto w = [this](uint32_t off, uint16_t v) { this->_writeRegBE(this->cdRegs.data(), off, v & 0xFFFF, 2); };
         w(0x18, 0x0700);   // CR1: (status 0x07 NODISC << 8) | is_cdrom<<7 | repcount
         w(0x1C, 0xFFFF);   // CR2: (ctrl_adr << 8) | tno  (no track)
@@ -2425,10 +2425,9 @@ void SystemBus::_cdExecute()
 	auto& cd = *this->cd;
 	// CD[0]=CR1, CD[1]=CR2, CD[2]=CR3, CD[3]=CR4. _readRegBE returns uint32_t: narrowing it inside braces
 	// is an error in clang (gcc only warns), and a 2-byte read fits in 16 bits, so each one is cast.
-	const uint16_t cr[4] = { static_cast<uint16_t>(this->_readRegBE(this->cdRegs.data(), 0x18, 2)),
-		             static_cast<uint16_t>(this->_readRegBE(this->cdRegs.data(), 0x1C, 2)),
-		             static_cast<uint16_t>(this->_readRegBE(this->cdRegs.data(), 0x20, 2)),
-		             static_cast<uint16_t>(this->_readRegBE(this->cdRegs.data(), 0x24, 2)) };
+	// The request as the block took it when the host wrote CR4 (_cdCommandRequest, #232).
+	const uint16_t cr[4] = { static_cast<uint16_t>(this->cdCmdCr[0]), static_cast<uint16_t>(this->cdCmdCr[1]),
+		             static_cast<uint16_t>(this->cdCmdCr[2]), static_cast<uint16_t>(this->cdCmdCr[3]) };
 	const uint8_t cmd = (cr[0] >> 8) & 0xFF;
 	// Many commands carry the filter/partition number in the high byte of CR3.
 	const uint8_t pnum = (cr[2] >> 8) & 0xFF;
@@ -5067,7 +5066,14 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 				this->_cdWriteDtr(value, size);
 				return;
 			}
-			this->_writeRegBE(this->cdRegs.data(), off, value, size);
+			// CR1-CR4: what the host writes goes to the command latches, not to the responses it reads at the same
+			// addresses (#232). With one set, a periodic report the block wrote between the host's CR3 and its CR4 was
+			// taken as the command: Sonic 3D Blast's Get Status ran as 0x23 and was rejected, and its next file never
+			// loaded (docs/decisions.md).
+			if(off >= CD_CR_FIRST && off < CD_CR_FIRST + this->cdHostCr.size())
+				this->_writeRegBE(this->cdHostCr.data(), off - CD_CR_FIRST, value, size);
+			else
+				this->_writeRegBE(this->cdRegs.data(), off, value, size);
 			// Writing CR4 REQUESTS the command; the response arrives when the CD block finishes
 			// processing it (see _cdCommandRequest and the timing model above).
 			if(off == 0x24) this->_cdCommandRequest();
@@ -5135,10 +5141,8 @@ void SystemBus::_cdCommandRequest()
 	// command; after that the host can write whatever it wants, it no longer changes what was
 	// requested. Without this capture, a command arriving while another one was pending
 	// ran the old one READING THE NEW ONE'S REGISTERS.
-	this->cdCmdCr[0] = this->_readRegBE(this->cdRegs.data(), 0x18, 2);
-	this->cdCmdCr[1] = this->_readRegBE(this->cdRegs.data(), 0x1C, 2);
-	this->cdCmdCr[2] = this->_readRegBE(this->cdRegs.data(), 0x20, 2);
-	this->cdCmdCr[3] = this->_readRegBE(this->cdRegs.data(), 0x24, 2);
+	// From the host's latches (#232), which the block's responses and periodic reports never touch.
+	for(uint32_t i = 0; i < 4; i++) this->cdCmdCr[i] = this->_readRegBE(this->cdHostCr.data(), i * 4, 2);
 	this->cdHirq &= ~CD_HIRQ_CMOK;   // busy
 	this->_cdUpdateIrq();
 	this->cdCmdPending = CD_CMD_LATENCY;
@@ -5147,13 +5151,9 @@ void SystemBus::_cdCommandRequest()
 // Runs the pending command with the parameters captured when it was accepted.
 void SystemBus::_cdResolveCommand()
 {
-	const auto& g = this->cdCmdCr;
 	this->cdCmdPending = -1;
-	// Put the request back into the CRs: _cdCommand() reads them from there, and the response overwrites them.
-	this->_writeRegBE(this->cdRegs.data(), 0x18, g[0], 2);
-	this->_writeRegBE(this->cdRegs.data(), 0x1C, g[1], 2);
-	this->_writeRegBE(this->cdRegs.data(), 0x20, g[2], 2);
-	this->_writeRegBE(this->cdRegs.data(), 0x24, g[3], 2);
+	// _cdCommand() reads the request from cdCmdCr. It used to be put back into the CRs first, where the host would
+	// read its own request until the response came; the host reads only responses there (#232).
 	this->_cdCommand();
 }
 

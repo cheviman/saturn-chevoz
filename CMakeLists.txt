@@ -173,6 +173,12 @@ if(EXISTS ${CMAKE_CURRENT_BINARY_DIR}/cd-listing.txt)
 	add_test(NAME cd_listing COMMAND test_cd_listing ${CMAKE_CURRENT_BINARY_DIR}/cd-listing.txt)
 endif()
 
+# The CD block's CR1-CR4 are two sets of latches (#232): what the host writes is not what it reads back, and a
+# periodic report the block writes between the host's CR3 and CR4 does not change the command the block takes.
+add_executable(test_cd_cr_latches tests/cd/cr_latches.cpp)
+target_link_libraries(test_cd_cr_latches PRIVATE saturn_core)
+add_test(NAME cd_cr_latches COMMAND test_cd_cr_latches)
+
 # The SCU DSP's DMAs: the hold ones (DMA05-08), with DMA01-04 and no DMA as the control, against htmlsaturn's
 # bus accesses, Data RAM and registers (#63). The case file is generated (not in the repo):
 # node tests/scu/export-dma.mjs <htmlsaturn> build/scu-dsp-dma.txt

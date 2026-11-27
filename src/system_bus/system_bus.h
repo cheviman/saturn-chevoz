@@ -1,7 +1,7 @@
 /**
  *    Name:         system_bus.h
  *    Description:  Sega Saturn System Bus (memory map, MMIO, SCU, SMPC, CD Block, SCSP, VDP); a line-for-line port of htmlsaturn's bus.js.
- *    Version:      0.1.4
+ *    Version:      0.1.5
  *    Created:      16-11-2026
  *    Modified:     27-11-2026
  *    Author:       Sebastian Toyos
@@ -152,7 +152,9 @@ public:
     static constexpr uint32_t CLOCK_PAL_352_HZ = 28437500;
     
     static constexpr double CD_CMD_LATENCY = 0.05;
-    
+    // CR1's offset in the CD block's registers (0x25890018): CR1-CR4 are 16-bit, 4 bytes apart, to 0x27 (#232).
+    static constexpr uint32_t CD_CR_FIRST = 0x18;
+
     static constexpr uint32_t CD_FI_SIZE = 12;
     // From bus.js, missing until now:
     static constexpr uint32_t CD_HIRQ_CSCT = 0x0004; // a complete sector was read
@@ -340,7 +342,11 @@ public:
     std::array<uint8_t, 0x100> scuRegs;
     std::array<uint8_t, 0x80> smpc;
     std::array<uint8_t, 0x40> cdRegs;
-    
+    // What the host writes at CR1-CR4 (0x18-0x27), kept apart from the responses it reads there, which stay in
+    // cdRegs (#232): the two directions are two sets of latches (Mednafen's cdb.c CData[] and Results[]; SAROO's
+    // FPGA, which takes the CD block's place on the console, a CRn and a RESPn register at each address).
+    std::array<uint8_t, 0x10> cdHostCr = {};
+
     uint16_t cdHirq = 0;
     bool cdSignaturePresent = false;
     
