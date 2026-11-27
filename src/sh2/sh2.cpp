@@ -1,12 +1,13 @@
 /**
  *    Name:         sh2.cpp
- *    Description:  The SH-2, ported line for line from htmlsaturn's sh2.js (comments kept).
- *    Version:      0.1.8
+ *    Description:  The SH-2, ported line for line from htmlsaturn's sh2.js (comments kept). Its instructions'
+ *                  code is in sh2-ops.h, one handler each, which execute() dispatches to (#56).
+ *    Version:      0.2.2
  *    Created:      16-11-2026
- *    Modified:     26-11-2026
+ *    Modified:     27-11-2026
  *    Author:       Sebastian Toyos
  */
-#include "sh2/sh2.h"
+#include "sh2/sh2-ops.h"
 
 #include <cstdio>
 #include <cstring>
@@ -42,43 +43,16 @@ static const std::array<uint8_t, 65536> SH2_CYCLES = []()
 			t[op] = cycles;
 		}
 	};
-	put("11000011iiiiiiii", 8);   // TRAPA #imm
-	put("0011nnnnmmmm1101", 4);   // DMULS.L Rm,Rn
-	put("0011nnnnmmmm0101", 4);   // DMULU.L Rm,Rn
-	put("0000nnnnmmmm1111", 4);   // MAC.L @Rm+,@Rn+
-	put("0000nnnnmmmm0111", 4);   // MUL.L Rm,Rn
-	put("0100nnnn00011011", 4);   // TAS.B @Rn
-	put("0000000000101011", 4);   // RTE
-	put("0100nnnnmmmm1111", 3);   // MAC.W @Rm+,@Rn+
-	put("0010nnnnmmmm1111", 3);   // MULS.W Rm,Rn
-	put("0010nnnnmmmm1110", 3);   // MULU.W Rm,Rn
-	put("11001101iiiiiiii", 3);   // AND.B #imm,@(R0,GBR)
-	put("11001111iiiiiiii", 3);   // OR.B  #imm,@(R0,GBR)
-	put("11001100iiiiiiii", 3);   // TST.B #imm,@(R0,GBR)
-	put("11001110iiiiiiii", 3);   // XOR.B #imm,@(R0,GBR)
-	put("0100mmmm00000111", 3);   // LDC.L @Rm+,SR
-	put("0100mmmm00010111", 3);   // LDC.L @Rm+,GBR
-	put("0100mmmm00100111", 3);   // LDC.L @Rm+,VBR
-	put("0000000000011011", 3);   // SLEEP
-	put("1010dddddddddddd", 2);   // BRA label
-	put("0000mmmm00100011", 2);   // BRAF Rm
-	put("1011dddddddddddd", 2);   // BSR label
-	put("0000mmmm00000011", 2);   // BSRF Rm
-	put("0100mmmm00101011", 2);   // JMP @Rm
-	put("0100mmmm00001011", 2);   // JSR @Rm
-	put("0000000000001011", 2);   // RTS
-	put("0100nnnn00000011", 2);   // STC.L SR,@-Rn
-	put("0100nnnn00010011", 2);   // STC.L GBR,@-Rn
-	put("0100nnnn00100011", 2);   // STC.L VBR,@-Rn
+	// Every instruction's states, table 2.17's when it doesn't branch (sh2-ops.def, the SH7604 manual's tables
+	// 2.12-2.17, pp. 35-41); undefined code keeps the 1 of the fill.
+#define SH2_OP(handler, code, states, mnemonic) put(code, states);
+#include "sh2/sh2-ops.def"
+#undef SH2_OP
 	// BT/BF and BT/S BF/S cost 1 when they do NOT branch (what the table leaves) and more when they do:
 	// that extra is added by group8() at the moment the branch is taken, because it depends on the
 	// T flag and cannot be known at decode time.
 	return t;
 }();
-// EXTRA cycles when the conditional actually branches: BT/BF go from 1 to 3 (+2),
-// BT/S and BF/S from 1 to 2 (+1).
-static const int SH2_EXTRA_JUMP = 2;
-static const int SH2_EXTRA_JUMP_S = 1;
 
 // ---------- Exceptions of a program's error (#72) ----------
 // SH7604 hardware manual, section 4. Vector numbers: table 4.3 (p. 67).
@@ -135,23 +109,6 @@ static const int SH2_EXTRA_JUMP_S = 1;
 #define BRCR_DBEB		0x0008	// channel B compares the data bus too
 #define BRCR_PCBB		0x0004	// channel B's instruction fetch break comes after the instruction
 #define BRCR_WRITABLE		0xF4DC	// bits 11, 9, 8, 5, 1 and 0 "always read 0"
-// Table 4.6's address ranges. The on-chip peripheral modules: H'FFFFFE00-H'FFFFFFFF (table 7.3, p. 135),
-// a byte access errs in their upper half and a longword access in their lower half.
-#define ONCHIP_PERIPHERAL_BASE	0xFFFFFE00u
-#define ONCHIP_BYTE_ERROR_BASE	0xFFFFFF00u
-#define ONCHIP_LONG_ERROR_PAGE	0xFFFFFEu	// addr >> 8 of H'FFFFFE00-H'FFFFFEFF
-// Note 1 of table 4.6: no address error in the synchronous DRAM mode register write cycle, which is a
-// write to H'FFFF8000-H'FFFFBFFF (table 7.3).
-#define SDRAM_MODE_BASE		0xFFFF8000u
-#define SDRAM_MODE_END		0xFFFFBFFFu
-// The cache partitions, address bits A31-A29 (table 8.2, p. 216). Table 4.6 names the purge, address array
-// and data array spaces, and the "on-chip I/O space". That one is the on-chip peripheral modules, not the whole
-// I/O partition (#164): on the console (#161's disc, docs/decisions.md) TAS.B to the SCI's TDR (H'FFFFFE03)
-// takes vector 9, and TAS.B to H'E0003000, in the partition outside the modules, takes no exception: it hangs.
-#define PART_PURGE		2	// 010, associative purge
-#define PART_ADDRESS_ARRAY	3	// 011
-#define PART_DATA_ARRAY		6	// 110
-#define PART_IO			7	// 111
 // When a CPU address error is taken (#162): 4.3.2 (p. 72) says after the bus cycle and "completion of the
 // executing instruction", and table 4.11 (p. 76) stacks "the instruction after executed instruction". The
 // console completes more instructions after the faulting one than the native did (#161's disc 0.2.0, US Model
@@ -185,15 +142,6 @@ static inline bool accessErrs(uint32_t addr, uint32_t size)
 }
 static inline bool isSdramMode(uint32_t addr) { return addr >= SDRAM_MODE_BASE && addr <= SDRAM_MODE_END; }
 static bool rewritesPc(uint16_t op);
-// Table 4.6: a PC-relative access to the purge or address array partition or to the on-chip modules, and a
-// TAS.B to those or to the data array, is an address error whatever its size.
-//? A PC-relative read of the I/O partition outside the modules is not measured, and cannot be on the Saturn
-//? (the code would sit in that partition): it is let through as a plain read is.
-static inline bool pcRelativeErrs(uint32_t addr)
-{
-	const uint32_t p = addr >> 29;
-	return p == PART_PURGE || p == PART_ADDRESS_ARRAY || addr >= ONCHIP_PERIPHERAL_BASE;
-}
 static inline bool tasErrs(uint32_t addr) { return pcRelativeErrs(addr) || (addr >> 29) == PART_DATA_ARRAY; }
 // TAS.B to the I/O partition outside the on-chip modules (H'E0000000-H'FFFFFDFF): the console hangs (#164).
 static inline bool tasHangs(uint32_t addr) { return (addr >> 29) == PART_IO && addr < ONCHIP_PERIPHERAL_BASE; }
@@ -507,15 +455,6 @@ void Sh2::requestInterrupt(int32_t level, int32_t vector)
 		if(pendingBefore && this->aeCpu && this->aeLate > 0) this->aeLate--;
 	}
 
-	// --- Status Register flags ---
-	bool Sh2::flagT() const { return this->sr & 0x1; }
-	void Sh2::setFlagT(bool v) { this->sr = v ? (this->sr | 0x1) : (this->sr & ~0x1); }
-	bool Sh2::flagS() const { return (this->sr >> 1) & 0x1; }
-	void Sh2::setFlagS(bool v) { this->sr = v ? (this->sr | 0x2) : (this->sr & ~0x2); }
-	bool Sh2::flagQ() const { return (this->sr >> 8) & 0x1; }
-	void Sh2::setFlagQ(bool v) { this->sr = v ? (this->sr | 0x100) : (this->sr & ~0x100); }
-	bool Sh2::flagM() const { return (this->sr >> 9) & 0x1; }
-	void Sh2::setFlagM(bool v) { this->sr = v ? (this->sr | 0x200) : (this->sr & ~0x200); }
 
 	// Reset: the SH-2 reads the initial PC and SP from the vector table (at boot, the BIOS).
 	void Sh2::reset()
@@ -923,10 +862,6 @@ void Sh2::turnOn()
 	this->r[15] = static_cast<int32_t>(this->readLong((this->vbr + 4)));
 }
 
-// --- Sign extension helpers ---
-int32_t Sh2::sign8(uint32_t v)  { return (v & 0x80)   ? static_cast<int32_t>(v | 0xFFFFFF00u) : static_cast<int32_t>(v); }
-int32_t Sh2::sign12(uint32_t v) { return (v & 0x800)  ? static_cast<int32_t>(v | 0xFFFFF000u) : static_cast<int32_t>(v); }
-int32_t Sh2::sign16(uint32_t v) { return (v & 0x8000) ? static_cast<int32_t>(v | 0xFFFF0000u) : static_cast<int32_t>(v); }
 
 // ---------- CPU memory accesses ----------
 // Every access goes through here: if it falls in the SH7604's on-chip peripheral area
@@ -1899,7 +1834,18 @@ uint32_t Sh2::_dmacValue(uint32_t off)
 		this->divu.dvdntuh = this->divu.dvdnth;
 	}
 // ---- from fix_g.cpp.txt ----
-int32_t Sh2::step()
+// step()'s three parts go into step() inline, so the interpreter's step is one function as it was before #56;
+// stepBegin, stepFetch and stepEnd are the same parts out of line, for a translated instruction (sh2-block.h).
+#if defined(_MSC_VER)
+#define SH2_STEP_INLINE __forceinline
+#else
+#define SH2_STEP_INLINE inline __attribute__((always_inline))
+#endif
+
+// step()'s work before the fetch: the timers' first cycle, the address errors that wait, the NMI and the interrupts,
+// a halted, sleeping or idle CPU, and a fetch that errs. -1 when an instruction is to be fetched at the PC, else
+// what step() returns.
+SH2_STEP_INLINE int32_t Sh2::_stepBegin(StepFrame& frame)
 {
 	// The FRT runs on the CPU clock, and it goes BEFORE everything for two reasons:
 	// 1) It does NOT stop in SLEEP: the CPU halts
@@ -1919,13 +1865,13 @@ int32_t Sh2::step()
 	// 1), so the WDT is already stopped by TME before entering.
 	this->_wdtRun(1);
 	// The exceptions taken from here on count with the instruction for the timers (below, `cost`).
-	const auto cyclesStart = this->cycles;
+	frame.cyclesStart = this->cycles;
 
 	// Address errors go before NMI and the interrupts (table 4.1, p. 65): the one an instruction (or its delay
 	// slot, or the exception it took) made is taken here, at a boundary (#72), once the instructions the console
 	// completes after it have run (#162). While it waits, nothing else is accepted (_aeWaits).
-	const bool aeWaits = this->_aeWaits();
-	if(!aeWaits)
+	frame.aeWaits = this->_aeWaits();
+	if(!frame.aeWaits)
 	{
 		this->_takeAddressErrors();
 
@@ -1970,11 +1916,12 @@ int32_t Sh2::step()
 	// instruction that jumped into nothing, and the last one the first opcode of zeros.
 	// The UBC's break on an instruction fetch (#213): the instruction at the PC is about to be fetched and run,
 	// so its address goes past the comparator, and a break before execution is taken here.
-	if(this->ubc.fetch) this->_ubcFetch(aeWaits);
+	if(this->ubc.fetch) this->_ubcFetch(frame.aeWaits);
 
 	if(this->tracing){ this->histPc[this->histIdx] = (int32_t)this->pc; this->histIdx = (this->histIdx + 1) & 15; }
 
 	const uint32_t pcBefore = this->pc;
+	frame.pcBefore = pcBefore;
 	// An instruction fetched from an odd address or from the on-chip peripheral modules is an address
 	// error (table 4.6, p. 71): nothing is executed and the error is taken at once.
 	//? The PC stacked is the address that could not be fetched, the address where the instruction that
@@ -1988,7 +1935,7 @@ int32_t Sh2::step()
 		this->_addressError(pcBefore, 2, "instruction fetch", AE_LATE_NOW);
 		this->aeLate = 0;
 		this->_takeAddressErrors();
-		const uint32_t cost = (uint32_t)(this->cycles - cyclesStart);
+		const uint32_t cost = (uint32_t)(this->cycles - frame.cyclesStart);
 		if(cost > 1)
 		{
 			this->_frtRun(cost - 1);
@@ -1996,12 +1943,22 @@ int32_t Sh2::step()
 		}
 		return 1;
 	}
+	return -1;
+}
+
+// step()'s fetch, through the instruction cache.
+SH2_STEP_INLINE uint16_t Sh2::_stepFetch()
+{
 	const uint16_t op = this->readInstr(this->pc);   // through the instruction cache (or directly if it is off)
 	this->pc = (this->pc + 2) & 0xFFFFFFFF;
-	this->executing = true;
-	this->execute(op);
-	this->executing = false;
-	this->_aeCount(aeWaits);
+	return op;
+}
+
+// step()'s work after the instruction: the late address errors, the instruction's states (SH2_CYCLES), the timers'
+// rest, the idle loop's detection.
+SH2_STEP_INLINE void Sh2::_stepEnd(const StepFrame& frame, uint16_t op)
+{
+	this->_aeCount(frame.aeWaits);
 	// REAL cost of the instruction (see SH2_CYCLES above), not a fixed 1. The
 	// conditionals that branch add their extra from group8(), so here the table is read
 	// AFTER executing: if it were added before, group8's += would be overwritten.
@@ -2011,7 +1968,7 @@ int32_t Sh2::step()
 	// branch (group 8) that execute() adds.
 	//? One cycle before the instruction and the rest after it: where inside the instruction the
 	//? real timers tick is not measured.
-	const uint32_t cost = (uint32_t)(this->cycles - cyclesStart);
+	const uint32_t cost = (uint32_t)(this->cycles - frame.cyclesStart);
 	this->_frtRun(cost - 1);
 	this->_wdtRun(cost - 1);
 
@@ -2019,7 +1976,7 @@ int32_t Sh2::step()
 	// loop of <= 8 instructions) and the complete architectural state was IDENTICAL to that of
 	// the previous pass through the same target, WITHOUT having written memory, the loop is not
 	// progressing -> it is provably idle (not a heuristic) and we mark it to skip it.
-	const uint32_t delta = (pcBefore - this->pc) & 0xFFFFFFFF;
+	const uint32_t delta = (frame.pcBefore - this->pc) & 0xFFFFFFFF;
 	// Limit of the back-branch we consider an idle loop: 44 bytes (<= 22 instructions).
 	// Proven transparent (final state hash IDENTICAL at 16, 32 and 44 in the 5 games):
 	// _snapEqual() gates EVERY skip, so a larger limit only enables skipping
@@ -2043,8 +2000,25 @@ int32_t Sh2::step()
 		this->writeOnWrap = false;
 		this->readInternalReg = false;
 	}
+}
+
+int32_t Sh2::step()
+{
+	StepFrame frame;
+	const int32_t early = this->_stepBegin(frame);
+	if(early >= 0)
+		return early;
+	const uint16_t op = this->_stepFetch();
+	this->executing = true;
+	this->execute(op);
+	this->executing = false;
+	this->_stepEnd(frame, op);
 	return 1;
 }
+
+int32_t Sh2::stepBegin(StepFrame& frame) { return this->_stepBegin(frame); }
+uint16_t Sh2::stepFetch() { return this->_stepFetch(); }
+void Sh2::stepEnd(const StepFrame& frame, uint16_t op) { this->_stepEnd(frame, op); }
 
 // ------------------------------------------------------------------------------
 // DRY RUN: spend in one go the cycles in which the CPU is not going to do ANYTHING.
@@ -2237,67 +2211,39 @@ static bool rewritesPc(uint16_t op)
 // ---- from fix_h.cpp.txt ----
 void Sh2::execute(uint16_t op)
 {
-	const int n = (op >> 8) & 0xF;
-	const int m = (op >> 4) & 0xF;
-
 	switch(op >> 12)
 	{
-		case 0x0: group0(op, n, m); break;
-		case 0x1: // MOV.L Rm, @(disp,Rn)
-			writeLong((static_cast<uint32_t>(r[n]) + ((op & 0xF) << 2)) & 0xFFFFFFFF, static_cast<uint32_t>(r[m]));
-			break;
-		case 0x2: group2(op, n, m); break;
-		case 0x3: group3(op, n, m); break;
-		case 0x4: group4(op, n, m); break;
-		case 0x5: // MOV.L @(disp,Rm), Rn
-			r[n] = static_cast<int32_t>(readLong((static_cast<uint32_t>(r[m]) + ((op & 0xF) << 2)) & 0xFFFFFFFF));
-			break;
-		case 0x6: group6(op, n, m); break;
-		case 0x7: // ADD #imm, Rn
-			r[n] = static_cast<int32_t>(static_cast<int32_t>(r[n]) + sign8(op & 0xFF));
-			break;
-		case 0x8: group8(op, n, m); break;
-		case 0x9: // MOV.W @(disp,PC), Rn
-		{
-			const uint32_t a = ((static_cast<uint32_t>(pc) + 2) + ((op & 0xFF) << 1)) & 0xFFFFFFFF;
-			if(pcRelativeErrs(a)) _addressError(a, 2, "PC-relative read", _aeLate(a, false));
-			r[n] = static_cast<int32_t>(sign16(readWord(a)));
-			break;
-		}
-		case 0xA: // BRA disp
-			jumpDelayed(((static_cast<uint32_t>(pc) + 2) + (static_cast<uint32_t>(sign12(op & 0xFFF)) << 1)) & 0xFFFFFFFF);
-			break;
-		case 0xB: // BSR disp
-			pr = static_cast<uint32_t>(static_cast<uint32_t>(pc) + 2);
-			jumpDelayed(((static_cast<uint32_t>(pc) + 2) + (static_cast<uint32_t>(sign12(op & 0xFFF)) << 1)) & 0xFFFFFFFF);
-			break;
-		case 0xC: groupC(op, n, m); break;
-		case 0xD: // MOV.L @(disp,PC), Rn
-		{
-			const uint32_t a = ((((static_cast<uint32_t>(pc) + 2) & 0xFFFFFFFC) & 0xFFFFFFFF) + ((op & 0xFF) << 2)) & 0xFFFFFFFF;
-			if(pcRelativeErrs(a)) _addressError(a, 4, "PC-relative read", _aeLate(a, false));
-			r[n] = static_cast<int32_t>(readLong(a));
-			break;
-		}
-		case 0xE: // MOV #imm, Rn
-			r[n] = static_cast<int32_t>(sign8(op & 0xFF));
-			break;
+		case 0x0: group0(op); break;
+		case 0x1: opMovLStoreDisp(op); break;   // MOV.L Rm, @(disp,Rn)
+		case 0x2: group2(op); break;
+		case 0x3: group3(op); break;
+		case 0x4: group4(op); break;
+		case 0x5: opMovLLoadDisp(op); break;    // MOV.L @(disp,Rm), Rn
+		case 0x6: group6(op); break;
+		case 0x7: opAddImm(op); break;          // ADD #imm, Rn
+		case 0x8: group8(op); break;
+		case 0x9: opMovWLoadPc(op); break;      // MOV.W @(disp,PC), Rn
+		case 0xA: opBra(op); break;             // BRA disp
+		case 0xB: opBsr(op); break;             // BSR disp
+		case 0xC: groupC(op); break;
+		case 0xD: opMovLLoadPc(op); break;      // MOV.L @(disp,PC), Rn
+		case 0xE: opMovImm(op); break;          // MOV #imm, Rn
 		default:
 			illegal(op);
 	}
 }
 
 // ---------- Group 0x0nnn ----------
-void Sh2::group0(uint16_t op, int n, int m)
+void Sh2::group0(uint16_t op)
 {
 	switch(op & 0xF)
 	{
 		case 0x2: // STC (various control registers to Rn)
 			switch((op >> 4) & 0xF)
 			{
-				case 0x0: r[n] = static_cast<int32_t>(sr); break;   // STC SR, Rn
-				case 0x1: r[n] = static_cast<int32_t>(gbr); break;  // STC GBR, Rn
-				case 0x2: r[n] = static_cast<int32_t>(vbr); break;  // STC VBR, Rn
+				case 0x0: opStcSr(op); break;   // STC SR, Rn
+				case 0x1: opStcGbr(op); break;  // STC GBR, Rn
+				case 0x2: opStcVbr(op); break;  // STC VBR, Rn
 				default: illegal(op);
 			}
 			break;
@@ -2305,13 +2251,8 @@ void Sh2::group0(uint16_t op, int n, int m)
 		case 0x3: // indirect branches with delay slot
 			switch((op >> 4) & 0xF)
 			{
-				case 0x0: // BSRF Rm
-					pr = static_cast<uint32_t>(static_cast<uint32_t>(pc) + 2);
-					jumpDelayed(((static_cast<uint32_t>(pc) + 2) + static_cast<uint32_t>(r[n])) & 0xFFFFFFFF);
-					break;
-				case 0x2: // BRAF Rm
-					jumpDelayed(((static_cast<uint32_t>(pc) + 2) + static_cast<uint32_t>(r[n])) & 0xFFFFFFFF);
-					break;
+				case 0x0: opBsrf(op); break; // BSRF Rm
+				case 0x2: opBraf(op); break; // BRAF Rm
 				// PREF @Rn (0000nnnn10000011) is not among the SH7604's codes (tables 2.12-2.17, pp. 33-41), and the
 				// console takes it as undefined code: vector 4 with its own address stacked, none of the three ADDs
 				// after it run (#161's disc, row 34, US Model 2 with SAROO 0.9; docs/decisions.md). So it falls to
@@ -2321,67 +2262,51 @@ void Sh2::group0(uint16_t op, int n, int m)
 			}
 			break;
 
-		case 0x4: // MOV.B Rm, @(R0,Rn)
-			writeByte((static_cast<uint32_t>(r[n]) + static_cast<uint32_t>(r[0])) & 0xFFFFFFFF, static_cast<uint8_t>(r[m] & 0xFF));
-			break;
-		case 0x5: // MOV.W Rm, @(R0,Rn)
-			writeWord((static_cast<uint32_t>(r[n]) + static_cast<uint32_t>(r[0])) & 0xFFFFFFFF, static_cast<uint16_t>(r[m] & 0xFFFF));
-			break;
-		case 0x6: // MOV.L Rm, @(R0,Rn)
-			writeLong((static_cast<uint32_t>(r[n]) + static_cast<uint32_t>(r[0])) & 0xFFFFFFFF, static_cast<uint32_t>(r[m]));
-			break;
+		case 0x4: opMovBStoreR0(op); break; // MOV.B Rm, @(R0,Rn)
+		case 0x5: opMovWStoreR0(op); break; // MOV.W Rm, @(R0,Rn)
+		case 0x6: opMovLStoreR0(op); break; // MOV.L Rm, @(R0,Rn)
 
-		case 0x7: // MUL.L Rm, Rn -> MACL
-			macl = static_cast<int32_t>(static_cast<int32_t>(r[n]) * static_cast<int32_t>(r[m]));
-			break;
+		case 0x7: opMulL(op); break; // MUL.L Rm, Rn -> MACL
 
 		case 0x8: // instructions with no operand
 			switch(op)
 			{
-				case 0x0008: setFlagT(false); break;             // CLRT
-				case 0x0018: setFlagT(true); break;             // SETT
-				case 0x0028: mach = 0; macl = 0; break; // CLRMAC
+				case 0x0008: opClrt(op); break;
+				case 0x0018: opSett(op); break;
+				case 0x0028: opClrmac(op); break;
 				default: illegal(op);
 			}
 			break;
 
 		case 0x9:
-			if(op == 0x0009)      { /* NOP */ }
-			else if(op == 0x0019) { setFlagQ(false); setFlagM(false); setFlagT(false); }   // DIV0U (M=Q=T=0)
-			else if((op & 0xF0FF) == 0x0029) { r[n] = static_cast<int32_t>(flagT()); } // MOVT Rn
+			if(op == 0x0009)      { opNop(op); }
+			else if(op == 0x0019) { opDiv0u(op); }
+			else if((op & 0xF0FF) == 0x0029) { opMovt(op); }
 			else illegal(op);
 			break;
 
 		case 0xA: // STS (MACH/MACL/PR to Rn)
 			switch((op >> 4) & 0xF)
 			{
-				case 0x0: r[n] = static_cast<int32_t>(mach); break;  // STS MACH, Rn
-				case 0x1: r[n] = static_cast<int32_t>(macl); break;  // STS MACL, Rn
-				case 0x2: r[n] = static_cast<int32_t>(pr); break;    // STS PR, Rn
+				case 0x0: opStsMach(op); break;  // STS MACH, Rn
+				case 0x1: opStsMacl(op); break;  // STS MACL, Rn
+				case 0x2: opStsPr(op); break;    // STS PR, Rn
 				default: illegal(op);
 			}
 			break;
 
 		case 0xB: // RTS / RTE / SLEEP
-			if(op == 0x000B)      { jumpDelayed(static_cast<uint32_t>(pr)); }        // RTS
-			else if(op == 0x002B) { rte(); }                                 // RTE
-			else if(op == 0x001B) { sleeping = true; }                      // SLEEP
+			if(op == 0x000B)      { opRts(op); }
+			else if(op == 0x002B) { opRte(op); }
+			else if(op == 0x001B) { opSleep(op); }
 			else illegal(op);
 			break;
 
-		case 0xC: // MOV.B @(R0,Rm), Rn (signed)
-			r[n] = static_cast<int32_t>(static_cast<int8_t>(readByte((static_cast<uint32_t>(r[m]) + static_cast<uint32_t>(r[0])) & 0xFFFFFFFF)));
-			break;
-		case 0xD: // MOV.W @(R0,Rm), Rn (signed)
-			r[n] = static_cast<int32_t>(static_cast<int16_t>(readWord((static_cast<uint32_t>(r[m]) + static_cast<uint32_t>(r[0])) & 0xFFFFFFFF)));
-			break;
-		case 0xE: // MOV.L @(R0,Rm), Rn
-			r[n] = static_cast<int32_t>(readLong((static_cast<uint32_t>(r[m]) + static_cast<uint32_t>(r[0])) & 0xFFFFFFFF));
-			break;
+		case 0xC: opMovBLoadR0(op); break; // MOV.B @(R0,Rm), Rn (signed)
+		case 0xD: opMovWLoadR0(op); break; // MOV.W @(R0,Rm), Rn (signed)
+		case 0xE: opMovLLoadR0(op); break; // MOV.L @(R0,Rm), Rn
 
-		case 0xF: // MAC.L @Rm+, @Rn+
-			macLong(n, m);
-			break;
+		case 0xF: opMacL(op); break; // MAC.L @Rm+, @Rn+
 
 		default:
 			illegal(op);
@@ -2389,103 +2314,52 @@ void Sh2::group0(uint16_t op, int n, int m)
 }
 
 // ---------- Group 0x2nnn ----------
-void Sh2::group2(uint16_t op, int n, int m)
+void Sh2::group2(uint16_t op)
 {
 	switch(op & 0xF)
 	{
-		case 0x0: writeByte(static_cast<uint32_t>(r[n]), static_cast<uint8_t>(r[m] & 0xFF)); break;   // MOV.B Rm,@Rn
-		case 0x1: writeWord(static_cast<uint32_t>(r[n]), static_cast<uint16_t>(r[m] & 0xFFFF)); break; // MOV.W Rm,@Rn
-		case 0x2: writeLong(static_cast<uint32_t>(r[n]), static_cast<uint32_t>(r[m])); break;    // MOV.L Rm,@Rn
-
-		// Pre-decrement: the ORIGINAL value of Rm is written. With n==m it has to be
-		// read before decrementing, otherwise the already decremented pointer is stored.
-		case 0x4: // MOV.B Rm, @-Rn
-		{
-			const uint8_t v = static_cast<uint8_t>(r[m] & 0xFF);
-			r[n] = static_cast<int32_t>(static_cast<int32_t>(r[n]) - 1);
-			writeByte(static_cast<uint32_t>(r[n]), v);
-			break;
-		}
-		case 0x5: // MOV.W Rm, @-Rn
-		{
-			const uint16_t v = static_cast<uint16_t>(r[m] & 0xFFFF);
-			r[n] = static_cast<int32_t>(static_cast<int32_t>(r[n]) - 2);
-			writeWord(static_cast<uint32_t>(r[n]), v);
-			break;
-		}
-		case 0x6: // MOV.L Rm, @-Rn
-		{
-			const uint32_t v = static_cast<uint32_t>(r[m]);
-			r[n] = static_cast<int32_t>(static_cast<int32_t>(r[n]) - 4);
-			writeLong(static_cast<uint32_t>(r[n]), v);
-			break;
-		}
-
-		case 0x7: // DIV0S Rm, Rn
-			setFlagQ((static_cast<uint32_t>(r[n]) >> 31) & 1);
-			setFlagM((static_cast<uint32_t>(r[m]) >> 31) & 1);
-			setFlagT(flagQ() ^ flagM());
-			break;
-
-		case 0x8: // TST Rm, Rn
-			setFlagT(((r[n] & r[m]) == 0) ? 1 : 0);
-			break;
-		case 0x9: r[n] = static_cast<int32_t>(r[n] & r[m]); break;   // AND Rm,Rn
-		case 0xA: r[n] = static_cast<int32_t>(r[n] ^ r[m]); break;   // XOR Rm,Rn
-		case 0xB: r[n] = static_cast<int32_t>(r[n] | r[m]); break;   // OR Rm,Rn
-
-		case 0xC: // CMP/STR Rm, Rn (some byte equal)
-		{
-			const uint32_t x = static_cast<uint32_t>(r[n]) ^ static_cast<uint32_t>(r[m]);
-			const bool hasZero =
-				((x & 0xFF000000) == 0) || ((x & 0x00FF0000) == 0) ||
-				((x & 0x0000FF00) == 0) || ((x & 0x000000FF) == 0);
-			setFlagT(hasZero ? 1 : 0);
-			break;
-		}
-
-		case 0xD: // XTRCT Rm, Rn
-			r[n] = static_cast<int32_t>(((static_cast<uint32_t>(r[m]) << 16) & 0xFFFF0000) | ((static_cast<uint32_t>(r[n]) >> 16) & 0xFFFF));
-			break;
-
-		case 0xE: // MULU.W Rm, Rn -> MACL (unsigned, 16x16)
-			macl = static_cast<int32_t>((static_cast<uint32_t>(r[n]) & 0xFFFF) * (static_cast<uint32_t>(r[m]) & 0xFFFF));
-			break;
-		case 0xF: // MULS.W Rm, Rn -> MACL (signed, 16x16)
-			macl = static_cast<int32_t>((static_cast<int32_t>(static_cast<int16_t>(r[n])) * static_cast<int32_t>(static_cast<int16_t>(r[m]))));
-			break;
-
+		case 0x0: opMovBStore(op); break;
+		case 0x1: opMovWStore(op); break;
+		case 0x2: opMovLStore(op); break;
+		case 0x4: opMovBStoreDec(op); break;
+		case 0x5: opMovWStoreDec(op); break;
+		case 0x6: opMovLStoreDec(op); break;
+		case 0x7: opDiv0s(op); break;
+		case 0x8: opTst(op); break;
+		case 0x9: opAnd(op); break;
+		case 0xA: opXor(op); break;
+		case 0xB: opOr(op); break;
+		case 0xC: opCmpStr(op); break;
+		case 0xD: opXtrct(op); break;
+		case 0xE: opMuluW(op); break;
+		case 0xF: opMulsW(op); break;
 		default:
 			illegal(op);
 	}
 }
 
 // ---------- Group 0x3nnn (register-register arithmetic and comparison) ----------
-void Sh2::group3(uint16_t op, int n, int m)
+void Sh2::group3(uint16_t op)
 {
 	switch(op & 0xF)
 	{
-		case 0x0: setFlagT((r[n] == r[m]) ? 1 : 0); break;                       // CMP/EQ
-		case 0x2: setFlagT(((static_cast<uint32_t>(r[n]) >= static_cast<uint32_t>(r[m])) ? 1 : 0)); break;        // CMP/HS
-		case 0x3: setFlagT((r[n] >= r[m]) ? 1 : 0); break;                        // CMP/GE
-		case 0x6: setFlagT(((static_cast<uint32_t>(r[n]) >  static_cast<uint32_t>(r[m])) ? 1 : 0)); break;        // CMP/HI
-		case 0x7: setFlagT((r[n] >  r[m]) ? 1 : 0); break;                        // CMP/GT
+		case 0x0: opCmpEq(op); break;                       // CMP/EQ
+		case 0x2: opCmpHs(op); break;                       // CMP/HS
+		case 0x3: opCmpGe(op); break;                       // CMP/GE
+		case 0x6: opCmpHi(op); break;                       // CMP/HI
+		case 0x7: opCmpGt(op); break;                       // CMP/GT
 
-		case 0x4: div1(m, n); break;                                                     // DIV1
+		case 0x4: opDiv1(op); break;                        // DIV1
 
-		case 0x5: // DMULU.L (unsigned, 64 bits)
-			dmul(n, m, false);
-			break;
-		case 0xD: // DMULS.L (signed, 64 bits)
-			dmul(n, m, true);
-			break;
+		case 0x5: opDmuluL(op); break;                      // DMULU.L (unsigned, 64 bits)
+		case 0xD: opDmulsL(op); break;                      // DMULS.L (signed, 64 bits)
 
-		case 0x8: r[n] = static_cast<int32_t>(r[n] - r[m]); break;                             // SUB
-		case 0xA: subc(n, m); break;                                                     // SUBC
-		case 0xB: subv(n, m); break;                                                     // SUBV
-		case 0xC: r[n] = static_cast<int32_t>(r[n] + r[m]); break;                             // ADD
-		case 0xE: addc(n, m); break;                                                     // ADDC
-		case 0xF: addv(n, m); break;                                                     // ADDV
+		case 0x8: opSub(op); break;                         // SUB
+		case 0xA: opSubc(op); break;                        // SUBC
+		case 0xB: opSubv(op); break;                        // SUBV
+		case 0xC: opAdd(op); break;                         // ADD
+		case 0xE: opAddc(op); break;                        // ADDC
+		case 0xF: opAddv(op); break;                        // ADDV
 
 		default:
 			illegal(op);
@@ -2493,231 +2367,126 @@ void Sh2::group3(uint16_t op, int n, int m)
 }
 
 // ---------- Group 0x4nnn (shifts, system control, indirect jumps) ----------
-void Sh2::group4(uint16_t op, int n, int m)
+void Sh2::group4(uint16_t op)
 {
 	// MAC.W @Rm+,@Rn+ is 0100nnnnmmmm1111: the m field varies, so it cannot be
 	// dispatched by (op & 0xFF) like the rest of the group. It is handled separately.
 	if((op & 0xF) == 0xF)
 	{
-		macWord(n, m);
+		opMacW(op);
 		return;
 	}
 
 	switch(op & 0xFF)
 	{
-		case 0x00: shll(n); break;                 // SHLL Rn
-		case 0x01: shlr(n); break;                 // SHLR Rn
-		case 0x04: rotl(n); break;                 // ROTL Rn
-		case 0x05: rotr(n); break;                 // ROTR Rn
-		case 0x08: r[n] = static_cast<int32_t>(r[n] << 2); break;    // SHLL2
-		case 0x09: r[n] = static_cast<int32_t>(static_cast<uint32_t>(r[n]) >> 2); break;   // SHLR2
-		case 0x18: r[n] = static_cast<int32_t>(r[n] << 8); break;    // SHLL8
-		case 0x19: r[n] = static_cast<int32_t>(static_cast<uint32_t>(r[n]) >> 8); break;   // SHLR8
-		case 0x28: r[n] = static_cast<int32_t>(r[n] << 16); break;   // SHLL16
-		case 0x29: r[n] = static_cast<int32_t>(static_cast<uint32_t>(r[n]) >> 16); break;  // SHLR16
-		case 0x20: shal(n); break;                 // SHAL Rn
-		case 0x21: shar(n); break;                 // SHAR Rn
-		case 0x24: rotcl(n); break;                // ROTCL Rn
-		case 0x25: rotcr(n); break;                // ROTCR Rn
-
-		case 0x10: // DT Rn
-			r[n] = static_cast<int32_t>(r[n] - 1);
-			setFlagT((r[n] == 0) ? 1 : 0);
-			break;
-		case 0x11: setFlagT((r[n] >= 0) ? 1 : 0); break;   // CMP/PZ
-		case 0x15: setFlagT((r[n] >  0) ? 1 : 0); break;   // CMP/PL
-
-		case 0x0B: // JSR @Rn (saves the return address in PR)
-			pr = static_cast<uint32_t>(static_cast<uint32_t>(pc) + 2);
-			jumpDelayed(static_cast<uint32_t>(r[n]));
-			break;
-		case 0x2B: jumpDelayed(static_cast<uint32_t>(r[n])); break;                     // JMP @Rn
-
-		case 0x1B: tas(n); break;                  // TAS.B @Rn
-
-		// LDC (Rn -> control register)
-		case 0x0E: sr = static_cast<uint32_t>(r[n]) & 0x000003F3; break;   // LDC Rm,SR
-		case 0x1E: gbr = static_cast<uint32_t>(r[n]); break;           // LDC Rm,GBR
-		case 0x2E: vbr = static_cast<uint32_t>(r[n]); break;           // LDC Rm,VBR
-
-		// LDS (Rn -> MACH/MACL/PR)
-		case 0x0A: mach = static_cast<int32_t>(r[n]); break;          // LDS Rm,MACH
-		case 0x1A: macl = static_cast<int32_t>(r[n]); break;          // LDS Rm,MACL
-		case 0x2A: pr = static_cast<uint32_t>(r[n]); break;            // LDS Rm,PR
-
-		// STS.L (MACH/MACL/PR -> @-Rn)
-		case 0x02: r[n] = static_cast<int32_t>(r[n] - 4); writeLong(static_cast<uint32_t>(r[n]), static_cast<uint32_t>(mach)); break; // STS.L MACH
-		case 0x12: r[n] = static_cast<int32_t>(r[n] - 4); writeLong(static_cast<uint32_t>(r[n]), static_cast<uint32_t>(macl)); break; // STS.L MACL
-		case 0x22: r[n] = static_cast<int32_t>(r[n] - 4); writeLong(static_cast<uint32_t>(r[n]), static_cast<uint32_t>(pr)); break;   // STS.L PR
-
-		// STC.L (SR/GBR/VBR -> @-Rn)
-		case 0x03: r[n] = static_cast<int32_t>(r[n] - 4); writeLong(static_cast<uint32_t>(r[n]), sr); break;   // STC.L SR
-		case 0x13: r[n] = static_cast<int32_t>(r[n] - 4); writeLong(static_cast<uint32_t>(r[n]), gbr); break;  // STC.L GBR
-		case 0x23: r[n] = static_cast<int32_t>(r[n] - 4); writeLong(static_cast<uint32_t>(r[n]), vbr); break;  // STC.L VBR
-
-		// LDS.L (@Rn+ -> MACH/MACL/PR)
-		case 0x06: mach = static_cast<int32_t>(readLong(static_cast<uint32_t>(r[n]))); r[n] = static_cast<int32_t>(r[n] + 4); break; // LDS.L MACH
-		case 0x16: macl = static_cast<int32_t>(readLong(static_cast<uint32_t>(r[n]))); r[n] = static_cast<int32_t>(r[n] + 4); break; // LDS.L MACL
-		case 0x26: pr   = static_cast<uint32_t>(readLong(static_cast<uint32_t>(r[n]))); r[n] = static_cast<int32_t>(r[n] + 4); break; // LDS.L PR
-
-		// LDC.L (@Rn+ -> SR/GBR/VBR)
-		case 0x07: sr  = readLong(static_cast<uint32_t>(r[n])) & 0x000003F3; r[n] = static_cast<int32_t>(r[n] + 4); break; // LDC.L SR
-		case 0x17: gbr = readLong(static_cast<uint32_t>(r[n])); r[n] = static_cast<int32_t>(r[n] + 4); break; // LDC.L GBR
-		case 0x27: vbr = readLong(static_cast<uint32_t>(r[n])); r[n] = static_cast<int32_t>(r[n] + 4); break; // LDC.L VBR
-
+		case 0x00: opShll(op); break;
+		case 0x01: opShlr(op); break;
+		case 0x04: opRotl(op); break;
+		case 0x05: opRotr(op); break;
+		case 0x08: opShll2(op); break;
+		case 0x09: opShlr2(op); break;
+		case 0x18: opShll8(op); break;
+		case 0x19: opShlr8(op); break;
+		case 0x28: opShll16(op); break;
+		case 0x29: opShlr16(op); break;
+		case 0x20: opShal(op); break;
+		case 0x21: opShar(op); break;
+		case 0x24: opRotcl(op); break;
+		case 0x25: opRotcr(op); break;
+		case 0x10: opDt(op); break;
+		case 0x11: opCmpPz(op); break;
+		case 0x15: opCmpPl(op); break;
+		case 0x0B: opJsr(op); break;
+		case 0x2B: opJmp(op); break;
+		case 0x1B: opTasB(op); break;
+		case 0x0E: opLdcSr(op); break;
+		case 0x1E: opLdcGbr(op); break;
+		case 0x2E: opLdcVbr(op); break;
+		case 0x0A: opLdsMach(op); break;
+		case 0x1A: opLdsMacl(op); break;
+		case 0x2A: opLdsPr(op); break;
+		case 0x02: opStsLMach(op); break;
+		case 0x12: opStsLMacl(op); break;
+		case 0x22: opStsLPr(op); break;
+		case 0x03: opStcLSr(op); break;
+		case 0x13: opStcLGbr(op); break;
+		case 0x23: opStcLVbr(op); break;
+		case 0x06: opLdsLMach(op); break; // LDS.L MACH
+		case 0x16: opLdsLMacl(op); break; // LDS.L MACL
+		case 0x26: opLdsLPr(op); break; // LDS.L PR
+		case 0x07: opLdcLSr(op); break; // LDC.L SR
+		case 0x17: opLdcLGbr(op); break; // LDC.L GBR
+		case 0x27: opLdcLVbr(op); break; // LDC.L VBR
 		default:
 			illegal(op);
 	}
 }
 
 // ---------- Group 0x6nnn (register/indirect MOV and unary ops) ----------
-void Sh2::group6(uint16_t op, int n, int m)
+void Sh2::group6(uint16_t op)
 {
 	switch(op & 0xF)
 	{
-		case 0x0: r[n] = static_cast<int32_t>(static_cast<int8_t>(readByte(static_cast<uint32_t>(r[m])))); break;   // MOV.B @Rm,Rn
-		case 0x1: r[n] = static_cast<int32_t>(static_cast<int16_t>(readWord(static_cast<uint32_t>(r[m])))); break;   // MOV.W @Rm,Rn
-		case 0x2: r[n] = static_cast<int32_t>(readLong(static_cast<uint32_t>(r[m]))); break;             // MOV.L @Rm,Rn
-		case 0x3: r[n] = r[m]; break;                                   // MOV Rm,Rn
-
-		// Post-increment: if n==m the register is left with the data read, it is NOT
-		// incremented (the data overwrites the pointer). It is the SH-2's rule.
-		case 0x4: // MOV.B @Rm+, Rn
-			r[n] = static_cast<int32_t>(static_cast<int8_t>(readByte(static_cast<uint32_t>(r[m]))));
-			if(n != m) r[m] = static_cast<int32_t>(r[m] + 1);
-			break;
-		case 0x5: // MOV.W @Rm+, Rn
-			r[n] = static_cast<int32_t>(static_cast<int16_t>(readWord(static_cast<uint32_t>(r[m]))));
-			if(n != m) r[m] = static_cast<int32_t>(r[m] + 2);
-			break;
-		case 0x6: // MOV.L @Rm+, Rn
-			r[n] = static_cast<int32_t>(readLong(static_cast<uint32_t>(r[m])));
-			if(n != m) r[m] = static_cast<int32_t>(r[m] + 4);
-			break;
-
-		case 0x7: r[n] = static_cast<int32_t>(~r[m]); break;                                  // NOT Rm,Rn
-		case 0x8: // SWAP.B Rm,Rn
-			r[n] = static_cast<int32_t>(((static_cast<uint32_t>(r[m]) & 0xFFFF0000) | ((static_cast<uint32_t>(r[m]) & 0xFF) << 8) | ((static_cast<uint32_t>(r[m]) >> 8) & 0xFF)));
-			break;
-		case 0x9: // SWAP.W Rm,Rn
-			r[n] = static_cast<int32_t>(((static_cast<uint32_t>(r[m]) << 16) | ((static_cast<uint32_t>(r[m]) >> 16) & 0xFFFF)));
-			break;
-		case 0xA: negc(n, m); break;                                             // NEGC Rm,Rn
-		case 0xB: r[n] = static_cast<int32_t>(0 - r[m]); break;                             // NEG Rm,Rn
-		case 0xC: r[n] = r[m] & 0xFF; break;                               // EXTU.B
-		case 0xD: r[n] = r[m] & 0xFFFF; break;                             // EXTU.W
-		case 0xE: r[n] = static_cast<int32_t>(static_cast<int8_t>(r[m])); break;                        // EXTS.B
-		case 0xF: r[n] = static_cast<int32_t>(static_cast<int16_t>(r[m])); break;                        // EXTS.W
-
+		case 0x0: opMovBLoad(op); break;
+		case 0x1: opMovWLoad(op); break;
+		case 0x2: opMovLLoad(op); break;
+		case 0x3: opMov(op); break;
+		case 0x4: opMovBLoadInc(op); break;
+		case 0x5: opMovWLoadInc(op); break;
+		case 0x6: opMovLLoadInc(op); break;
+		case 0x7: opNot(op); break;
+		case 0x8: opSwapB(op); break;
+		case 0x9: opSwapW(op); break;
+		case 0xA: opNegc(op); break;
+		case 0xB: opNeg(op); break;
+		case 0xC: opExtuB(op); break;
+		case 0xD: opExtuW(op); break;
+		case 0xE: opExtsB(op); break;
+		case 0xF: opExtsW(op); break;
 		default:
 			illegal(op);
 	}
 }
 
 // ---------- Group 0x8nnn (MOV with R0 disp, CMP/EQ imm, conditional branches) ----------
-void Sh2::group8(uint16_t op, int n, int m)
+void Sh2::group8(uint16_t op)
 {
 	switch((op >> 8) & 0xF)
 	{
-		case 0x0: // MOV.B R0, @(disp,Rn)
-			writeByte((static_cast<uint32_t>(r[m]) + (op & 0xF)) & 0xFFFFFFFF, static_cast<uint8_t>(r[0] & 0xFF));
-			break;
-		case 0x1: // MOV.W R0, @(disp,Rn)
-			writeWord((static_cast<uint32_t>(r[m]) + ((op & 0xF) << 1)) & 0xFFFFFFFF, static_cast<uint16_t>(r[0] & 0xFFFF));
-			break;
-		case 0x4: // MOV.B @(disp,Rm), R0 (signed)
-			r[0] = static_cast<int32_t>(static_cast<int8_t>(readByte((static_cast<uint32_t>(r[m]) + (op & 0xF)) & 0xFFFFFFFF)));
-			break;
-		case 0x5: // MOV.W @(disp,Rm), R0 (signed)
-			r[0] = static_cast<int32_t>(static_cast<int16_t>(readWord((static_cast<uint32_t>(r[m]) + ((op & 0xF) << 1)) & 0xFFFFFFFF)));
-			break;
-
-		case 0x8: // CMP/EQ #imm, R0
-			setFlagT((r[0] == static_cast<int32_t>(sign8(op & 0xFF))) ? 1 : 0);
-			break;
-
-		// The 4 conditionals cost MORE when they take the branch (SH7604:
-		// BT/BF 3 versus 1, BT/S and BF/S 2 versus 1). The SH2_CYCLES table has the
-		// "does not branch" case; the extra is added here, which is where the T flag is known.
-		case 0x9: // BT disp (no delay slot)
-			if(flagT())
-			{
-				pc = ((static_cast<uint32_t>(pc) + 2) + (static_cast<uint32_t>(sign8(op & 0xFF)) << 1)) & 0xFFFFFFFF;
-				cycles += SH2_EXTRA_JUMP;
-			}
-			break;
-		case 0xB: // BF disp
-			if(!flagT())
-			{
-				pc = ((static_cast<uint32_t>(pc) + 2) + (static_cast<uint32_t>(sign8(op & 0xFF)) << 1)) & 0xFFFFFFFF;
-				cycles += SH2_EXTRA_JUMP;
-			}
-			break;
-		case 0xD: // BT/S disp (with delay slot)
-			if(flagT())
-			{
-				jumpDelayed(((static_cast<uint32_t>(pc) + 2) + (static_cast<uint32_t>(sign8(op & 0xFF)) << 1)) & 0xFFFFFFFF);
-				cycles += SH2_EXTRA_JUMP_S;
-			}
-			break;
-		case 0xF: // BF/S disp
-			if(!flagT())
-			{
-				jumpDelayed(((static_cast<uint32_t>(pc) + 2) + (static_cast<uint32_t>(sign8(op & 0xFF)) << 1)) & 0xFFFFFFFF);
-				cycles += SH2_EXTRA_JUMP_S;
-			}
-			break;
-
+		case 0x0: opMovBStoreDispR0(op); break;
+		case 0x1: opMovWStoreDispR0(op); break;
+		case 0x4: opMovBLoadDispR0(op); break;
+		case 0x5: opMovWLoadDispR0(op); break;
+		case 0x8: opCmpEqImm(op); break;
+		case 0x9: opBt(op); break;
+		case 0xB: opBf(op); break;
+		case 0xD: opBtS(op); break;
+		case 0xF: opBfS(op); break;
 		default:
 			illegal(op);
 	}
 }
 // ---- from fix_i.cpp.txt ----
-void Sh2::groupC(uint32_t op, int n, int m)
+void Sh2::groupC(uint16_t op)
 {
-	const uint8_t imm = op & 0xFF;
 	switch((op >> 8) & 0xF)
 	{
-		case 0x0: this->writeByte(static_cast<uint32_t>(this->gbr + imm), this->r[0] & 0xFF); break;        // MOV.B R0,@(disp,GBR)
-		case 0x1: this->writeWord(static_cast<uint32_t>(this->gbr + (imm << 1)), this->r[0] & 0xFFFF); break; // MOV.W
-		case 0x2: this->writeLong(static_cast<uint32_t>(this->gbr + (imm << 2)), static_cast<uint32_t>(this->r[0])); break;   // MOV.L
-		case 0x4: this->r[0] = static_cast<int32_t>(static_cast<int8_t>(this->readByte(static_cast<uint32_t>(this->gbr + imm)))); break;     // MOV.B @(disp,GBR),R0
-		case 0x5: this->r[0] = static_cast<int32_t>(static_cast<int16_t>(this->readWord(static_cast<uint32_t>(this->gbr + (imm << 1))))); break; // MOV.W
-		case 0x6: this->r[0] = static_cast<int32_t>(this->readLong(static_cast<uint32_t>(this->gbr + (imm << 2)))); break;        // MOV.L
-
-		case 0x7: // MOVA @(disp,PC), R0
-			this->r[0] = static_cast<int32_t>(static_cast<uint32_t>((this->pc + 2) & 0xFFFFFFFC) + (imm << 2));
-			break;
-
-		case 0x3: this->trapa(imm); break;                                                        // TRAPA #imm
-
-		case 0x8: this->setFlagT(((this->r[0] & imm) == 0) ? true : false); break;                          // TST #imm,R0
-		case 0x9: this->r[0] = static_cast<int32_t>(this->r[0] & imm); break;                                       // AND #imm,R0
-		case 0xA: this->r[0] = static_cast<int32_t>(this->r[0] ^ imm); break;                                       // XOR #imm,R0
-		case 0xB: this->r[0] = static_cast<int32_t>(this->r[0] | imm); break;                                       // OR #imm,R0
-
-		case 0xC: // TST.B #imm, @(R0,GBR)
-			this->setFlagT(((this->readByte(static_cast<uint32_t>(this->r[0] + this->gbr)) & imm) == 0) ? true : false);
-			break;
-		case 0xD: // AND.B #imm, @(R0,GBR)
-		{
-			const uint32_t d = static_cast<uint32_t>(this->r[0] + this->gbr);
-			this->writeByte(d, this->readByte(d) & imm);
-			break;
-		}
-		case 0xE: // XOR.B #imm, @(R0,GBR)
-		{
-			const uint32_t d = static_cast<uint32_t>(this->r[0] + this->gbr);
-			this->writeByte(d, this->readByte(d) ^ imm);
-			break;
-		}
-		case 0xF: // OR.B #imm, @(R0,GBR)
-		{
-			const uint32_t d = static_cast<uint32_t>(this->r[0] + this->gbr);
-			this->writeByte(d, this->readByte(d) | imm);
-			break;
-		}
-
+		case 0x0: opMovBStoreGbr(op); break;
+		case 0x1: opMovWStoreGbr(op); break;
+		case 0x2: opMovLStoreGbr(op); break;
+		case 0x3: opTrapa(op); break;
+		case 0x4: opMovBLoadGbr(op); break;
+		case 0x5: opMovWLoadGbr(op); break;
+		case 0x6: opMovLLoadGbr(op); break;
+		case 0x7: opMova(op); break;
+		case 0x8: opTstImm(op); break;
+		case 0x9: opAndImm(op); break;
+		case 0xA: opXorImm(op); break;
+		case 0xB: opOrImm(op); break;
+		case 0xC: opTstB(op); break;
+		case 0xD: opAndB(op); break;
+		case 0xE: opXorB(op); break;
+		case 0xF: opOrB(op); break;
 		default:
 			this->illegal(op);
 	}

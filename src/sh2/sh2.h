@@ -39,6 +39,20 @@ public:
 
 	// --- Execution ---
 	int32_t step();
+
+	// --- step() in its three parts, for a translated instruction (sh2-block.h, #56): it runs them with its handler
+	// between, where step() runs execute() ---
+	struct StepFrame
+	{
+		int64_t cyclesStart;   // the counter after the timers' first cycle: the instruction's cost is counted from it
+		bool aeWaits;          // an address error was waiting when the step began (_aeCount)
+		uint32_t pcBefore;     // the instruction's address
+	};
+	int32_t stepBegin(StepFrame& frame);
+	uint16_t stepFetch();
+	void stepEnd(const StepFrame& frame, uint16_t op);
+	void execute(uint16_t op);
+
 	int32_t runDry(int32_t cyclesMax);
 	void reset();
 	void turnOn();
@@ -55,6 +69,12 @@ public:
 	void writeLong(uint32_t addr, uint32_t value);
 	uint16_t readInstr(uint32_t addr);
 	void invalidateFetch();
+
+	// --- The instructions, one handler each (sh2-ops.def, defined in sh2-ops.h): execute() and the code the
+	// translator emits (#56) call them, so the two are one model of the CPU ---
+#define SH2_OP(handler, code, states, mnemonic) void handler(uint16_t op);
+#include "sh2/sh2-ops.def"
+#undef SH2_OP
 
 	// --- SR flags ---
 	bool flagT() const;
