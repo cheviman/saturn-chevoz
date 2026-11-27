@@ -392,12 +392,12 @@ void Sh2::requestInterrupt(int32_t level, int32_t vector)
 	}
 
 	// An access of table 4.6 (p. 71) by the CPU: the error is held until the instruction ends (4.3.2, p. 72:
-	// after the bus cycle where the error arose and the executing instruction finishes) and `late` more
-	// instructions complete (_aeLate, #162); then an instruction boundary takes it (_takeAddressErrors). The
-	// bus cycle itself is not stopped: the accessors still make it.
+	// it fires once the bus cycle that hit the error is over and the instruction itself has finished) and
+	// `late` more instructions complete (_aeLate, #162); then an instruction boundary takes
+	// it (_takeAddressErrors). The bus cycle itself is not stopped: the accessors still make it.
 	//? What a misaligned access reads or writes: "the data accessed cannot be guaranteed" (2.2.2, p. 18)
-	//? and, for the stacking, the stacked write data is not defined (4.8.3, p. 77). The bytes at the
-	//? address as given are read and written, as before #72.
+	//? and, for the stacking, the data pushed onto the stack is left unspecified (4.8.3, p. 77). The bytes at
+	//? the address as given are read and written, as before #72; the console's answer is #233.
 	//? An error while another waits (the instructions after the faulting one that err themselves) is not
 	//? accepted: one exception, at the first one's time. Not measured: disc 0.3.0's row 48 asks.
 	void Sh2::_addressError(uint32_t addr, uint32_t size, const char* what, uint32_t late)

@@ -4522,7 +4522,7 @@ uint32_t SystemBus::_mmioReadDevice(uint32_t a, int size)
 			if(off == 0x24) this->cd->resultsRead = true;
 		}
 		//? A misaligned read past the last register (see the write path) is not known either: it reads 0, not past
-		//? the registers (#232).
+		//? the registers (#232, #233).
 		if(off + static_cast<uint32_t>(size) > this->cdRegs.size()) return 0;
 		return this->_readRegBE(this->cdRegs.data(), off, size);
 	}
@@ -5075,7 +5075,7 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 			// loaded (docs/decisions.md).
 			// An access goes to a set of latches only when it fits in it whole: a misaligned word or longword (an SH-2
 			// address error, whose access still reaches the bus: Sh2::_addressError) would otherwise write past it.
-			//? What the block does with a misaligned access past its last register is not known: it is dropped.
+			//? What the block does with a misaligned access past its last register is not known: it is dropped (#233).
 			const uint32_t end = off + static_cast<uint32_t>(size);
 			if(off >= CD_CR_FIRST && end <= CD_CR_FIRST + this->cdHostCr.size())
 				this->_writeRegBE(this->cdHostCr.data(), off - CD_CR_FIRST, value, size);
