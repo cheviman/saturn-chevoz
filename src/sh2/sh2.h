@@ -5,9 +5,9 @@
  *                  A line-for-line port of htmlsaturn's sh2.js: the comments there carry the
  *                  hardware facts and are kept in sh2.cpp. The user break controller is not in
  *                  sh2.js: it is written from section 6 of the SH7604 hardware manual (#213).
- *    Version:      0.1.4
+ *    Version:      0.1.5
  *    Created:      16-11-2026
- *    Modified:     26-11-2026
+ *    Modified:     27-11-2026
  *    Author:       Sebastian Toyos
  */
 #pragma once
@@ -102,9 +102,25 @@ public:
 
 	//? JS numbers don't wrap: 64 bits here so a long run can't overflow where the JS wouldn't.
 	int64_t cycles;
-	// The cycles the bus held this CPU in the instruction running (#117): its data accesses through the bus, each
-	// by the bus's table (Bus::waits). _stepEnd charges them with the instruction's states and clears them.
+	// The bus's hold on this CPU (#117), in hundredths of a cycle. busWait: the instruction running's, from its
+	// accesses that reach the bus by the bus's table (Bus::waits); _stepEnd charges the whole cycles with the
+	// instruction's states and carries the rest (busCarry). busFree: when the bus lets go of this CPU's last write,
+	// on the scale cycles * 100; an access before then waits for it.
 	uint32_t busWait = 0;
+	uint32_t busCarry = 0;
+	int64_t busFree = 0;
+	// The other SH-2 on the same bus (#117): what this CPU held the bus for in the segment running (busHeld, its
+	// accesses busCount) and in the last one (the *Last pair), and the wait each of its own accesses takes for the
+	// other's (busContention), set by busSegmentBegin from the other's last segment. A slave's read also pays the
+	// bus request (busArbitration), part of which it makes while the master holds the bus.
+	uint64_t busHeld = 0;
+	uint32_t busCount = 0;
+	uint64_t busHeldLast = 0;
+	uint32_t busCountLast = 0;
+	uint32_t busContention = 0;
+	uint32_t busArbitration = 0;
+	void busSegmentBegin(const Sh2* other);
+	void busSegmentEnd();
 	bool halted;
 	bool sleeping;
 	bool nmiPending;

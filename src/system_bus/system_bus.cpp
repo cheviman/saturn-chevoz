@@ -1,7 +1,7 @@
 /**
  *    Name:         system_bus.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.4
+ *    Version:      0.1.5
  *    Created:      17-11-2026
  *    Modified:     27-11-2026
  *    Author:       Sebastian Toyos
@@ -4253,11 +4253,65 @@ void SystemBus::_buildPages()
 
 // ---------- What an SH-2 waits on each area (#117) ----------
 // An access costs its instruction's state (SH2_CYCLES, the SH7604 tables) and the cycles the bus holds the CPU
-// past it, which the manuals don't give whole: the console's measurement (sdk/tests/bus_timing) does, area by
-// area. A page with no figure charges nothing.
+// past it, which the manuals don't give whole: the console does (sdk/tests/bus_timing on a US Model 2 with SAROO
+// 0.9, 27-11-2026; the figures and the model in docs/decisions.md). Each area's row, in hundredths of a cycle, by
+// byte, word and longword:
+//	read	the console's cycles a read, its state included, the master alone
+//	write	what the CPU pays for a write with the bus free: the console's write followed by 15 NOPs, calibrated so
+//		that the native, measuring as the console did, gives the console's figure (the kernel's N run pays its
+//		first cache misses, which move a one-access kernel's figure by up to 0.13; docs/decisions.md)
+//	hold	how long the bus stays busy from a write's start, fitted so that 8 writes in a row cost the console's
+//		figure (the two kernels simulated, docs/decisions.md)
+//	fetch	an instruction fetch with the cache off, its state included: the NOPs kernel's 55.12 cycles an
+//		iteration less its 12 states, over its 11 fetches
+//	fill	an instruction cache miss's line fill past a hit (a data miss's 9.15 less a hit's 1.48)
+//? Byte and word writes take the longword's spaced figure: only the longword was spaced. Colour RAM's byte takes
+//? the word's. A register's other sizes take the one measured, and its writes nothing. Not measured, so charged
+//? nothing: backup RAM, the A-bus, the SCSP's registers, fetches outside high work RAM, the SCU's DMA.
+//? VDP2 VRAM is charged its display-off figures with the display on too, a lower bound (#228).
+struct WaitArea
+{
+	uint32_t since, until;
+	uint16_t read[3], write[3], hold[3];
+	uint16_t fetch, fill;
+};
+
+static const WaitArea WAIT_AREAS[] = {
+	//	since		until		read b, w, l		write b, w, l		hold b, w, l		fetch	fill
+	{ 0x06000000, 0x08000000, { 829, 833, 830 },	{ 209, 209, 209 },	{ 382, 383, 382 },	492,	767 },	// high work RAM
+	{ 0x00200000, 0x00300000, { 836, 838, 1550 },	{ 193, 193, 193 },	{ 730, 734, 1461 },	0,	0 },	// low work RAM
+	{ 0x05C00000, 0x05C80000, { 4621, 4627, 4621 },	{ 206, 206, 206 },	{ 1112, 1112, 1220 },	0,	0 },	// VDP1 VRAM
+	{ 0x05C80000, 0x05D00000, { 4622, 4619, 4619 },	{ 206, 206, 206 },	{ 1113, 1112, 1212 },	0,	0 },	// VDP1 frame buffer
+	{ 0x05E00000, 0x05E80000, { 4093, 4090, 4097 },	{ 209, 209, 209 },	{ 537, 537, 607 },	0,	0 },	// VDP2 VRAM, display off
+	{ 0x05F00000, 0x05F80000, { 4064, 4064, 4069 },	{ 203, 203, 203 },	{ 531, 531, 800 },	0,	0 },	// colour RAM
+	{ 0x05A00000, 0x05B00000, { 4948, 4936, 4948 },	{ 1524, 1524, 1524 },	{ 1901, 1902, 3430 },	0,	0 },	// sound RAM
+	{ 0x00000000, 0x00080000, { 935, 932, 1750 },	{ 100, 100, 100 },	{ 0, 0, 0 },		0,	0 },	// BIOS ROM
+	{ 0x00100000, 0x00110000, { 932, 932, 932 },	{ 100, 100, 100 },	{ 0, 0, 0 },		0,	0 },	// SMPC
+	{ 0x05FE0000, 0x05FF0000, { 827, 827, 827 },	{ 100, 100, 100 },	{ 0, 0, 0 },		0,	0 },	// SCU registers
+	{ 0x05D00000, 0x05D10000, { 2958, 2958, 2958 },	{ 100, 100, 100 },	{ 0, 0, 0 },		0,	0 },	// VDP1 registers
+	{ 0x05F80000, 0x05F90000, { 4059, 4059, 4059 },	{ 100, 100, 100 },	{ 0, 0, 0 },		0,	0 },	// VDP2 registers
+};
+
+// The figures include the access's own state, which SH2_CYCLES already charges: a row's table entry is past it.
+#define STATE_HUNDREDTHS	100
+
 void SystemBus::_buildWaits()
 {
-	this->waitTable.assign(0x800, BusWaits{ { 0, 0, 0 }, { 0, 0, 0 } });
+	this->waitTable.assign(0x800, BusWaits{ { 0, 0, 0 }, { 0, 0, 0 }, { 0, 0, 0 }, 0, 0 });
+	for(const WaitArea& a : WAIT_AREAS)
+	{
+		BusWaits w;
+		for(int i = 0; i < 3; i++)
+		{
+			w.read[i] = static_cast<uint16_t>(a.read[i] - STATE_HUNDREDTHS);
+			w.write[i] = static_cast<uint16_t>(a.write[i] - STATE_HUNDREDTHS);
+			w.hold[i] = a.hold[i];
+		}
+		w.fetch = a.fetch ? static_cast<uint16_t>(a.fetch - STATE_HUNDREDTHS) : 0;
+		w.fill = a.fill;
+		for(uint32_t p = (a.since >> 16); p <= ((a.until - 1) >> 16); p++)
+			this->waitTable[p] = w;
+	}
 	this->Bus::waits = this->waitTable.data();
 }
 

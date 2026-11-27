@@ -2,7 +2,7 @@
  *    Name:         sh2.cpp
  *    Description:  The SH-2, ported line for line from htmlsaturn's sh2.js (comments kept). Its instructions'
  *                  code is in sh2-ops.h, one handler each, which execute() dispatches to (#56).
- *    Version:      0.2.2
+ *    Version:      0.2.3
  *    Created:      16-11-2026
  *    Modified:     27-11-2026
  *    Author:       Sebastian Toyos
@@ -60,6 +60,9 @@ static const std::array<uint8_t, 65536> SH2_CYCLES = []()
 #define VEC_SLOT_ILLEGAL	6	// undefined code, or an instruction that rewrites the PC, in a delay slot (4.5.3, p. 74)
 #define VEC_CPU_ADDRESS_ERROR	9	// table 4.6 (p. 71), the CPU as bus master
 #define VEC_DMA_ADDRESS_ERROR	10	// table 4.6, the DMAC as bus master
+// What the slave's bus request adds to each of its reads, in hundredths of a cycle (#117): 11.51 less the master's
+// 8.30 for a read of high work RAM, on the console (sdk/tests/bus_timing, docs/decisions.md).
+#define SH2_SLAVE_BUS_REQUEST	321
 
 // ---------- User break controller (#213) ----------
 // SH7604 hardware manual, section 6 (pp. 107-127). It is not in htmlsaturn's sh2.js: every line is the manual's.
@@ -151,6 +154,10 @@ Sh2::Sh2(Bus& bus, const char* name)
 {
 	this->name = name ? name : "SH2";       // "master" or "slave"
 	this->slave = (name && strcmp(name, "slave") == 0);
+	// The slave asks the master for the bus on each access (BCR1's MASTER bit, 7.2.1): on the console its read of
+	// high work RAM costs 11.51 cycles alone, the master's 8.30 (sdk/tests/bus_timing, #117).
+	//? Measured on reads only: its writes and fetches are charged as the master's.
+	this->busArbitration = this->slave ? SH2_SLAVE_BUS_REQUEST : 0;
 
 	// BCR1 (0xFFFFFFE0): bit 15 = MASTER, the bit that tells the TWO SH-2s apart. On the
 	// real chip it is set by a pin, so it is READ-ONLY: it survives reset and
@@ -534,6 +541,7 @@ void Sh2::requestInterrupt(int32_t level, int32_t vector)
 		this->_frtRecalc(); this->_wdtRecalc();
 		// Instruction cache: CCR starts at 0 (cache off) and the cache empty.
 		this->icTags.fill(-1); this->icWay.fill(0); this->cacheOn = false; this->icLastLine = -1; this->icLastIdx = -1;
+		this->busWait = 0; this->busCarry = 0; this->busFree = 0;   // the cycle counter starts again (#117)
 		// And the fetch page shortcut: between the reset and now the memory map could have
 		// changed (a new BIOS, a cartridge), and its buffer would be left hanging from the old one.
 		this->invalidateFetch();
@@ -907,6 +915,9 @@ uint16_t Sh2::readInstr(uint32_t addr)
 {
 	if(!this->cacheOn || (addr >> 29) != 0)
 	{
+		// A fetch that reaches the bus costs this CPU the bus's time (#117): the cacheable partition with the cache
+		// off, or the cache-through one.
+		if((addr >> 29) <= 1) this->_busFetchAdd(addr, false);
 		// PAGE SHORTCUT. Fetch is 13% of the frame (V8 profile, 25-07-2026) and almost
 		// all of that cost is PATH, not work: readInstr -> SH2.readWord (two
 		// range checks) -> Bus.readWord (the page table). Three calls and four
@@ -954,6 +965,7 @@ uint16_t Sh2::readInstr(uint32_t addr)
 		uint32_t b = static_cast<uint32_t>(idx) << 4;
 		for(uint32_t j = 0; j < 16; j++) d[b + j] = this->bus.readByte((line + j)) & 0xFF;
 		t[idx] = static_cast<int32_t>(tag);
+		this->_busFetchAdd(line, true);   // the line fill's bus time (#117)
 	}
 	this->icLastLine = addr >> 4; this->icLastIdx = idx;   // feeds the shortcut above
 	uint8_t* d = this->icData.data();
@@ -1039,22 +1051,90 @@ void Sh2::_ccrChange()
 	}
 }
 
-// Each access first checks table 4.6 (p. 71, accessErrs): the error waits for the instruction's end
-// (_addressError) and the access goes on. Writes to the synchronous DRAM mode space never err (note 1).
-//ok, 22-11-2026 (#72)
-// What the bus holds this CPU for an access that reaches it (#117): through the cache-through partition (001), or
-// through the cacheable one (000) with the cache off. The other partitions are the chip's own (table 8.2, p. 216)
-// and the callers resolve them before. With the cache on, an access to the cacheable partition is taken as a hit.
-//? The data cache is not emulated (#116): its misses' line fills aren't charged until it is.
+// ---------- What the bus holds this CPU for (#117) ----------
+// The console's figures (sdk/tests/bus_timing) and the model are in docs/decisions.md; the table by page is
+// SystemBus::_buildWaits's. Everything here is in hundredths of a cycle.
+//
+// An access that reaches the bus: through the cache-through partition (001), or through the cacheable one (000)
+// with the cache off. The other partitions are the chip's own (table 8.2, p. 216) and the callers resolve them
+// before. With the cache on, a read of the cacheable partition is taken as a hit; a write goes to the bus all
+// the same (write-through).
+//? The data cache is not emulated (#116): its misses' line fills aren't charged until it is. A hit costs the
+//? console more than its state when its access meets a fetch in the cache (#227).
+//
+// It first waits for the bus: until this CPU's last write has let it go (busFree), and for the other SH-2's share
+// of the last segment (busContention). A read then holds the CPU its figure; a write holds it less (the bus finishes
+// it while the CPU goes on) and keeps the bus for its hold.
 void Sh2::_busWaitAdd(uint32_t addr, uint32_t size, bool write)
 {
 	const BusWaits* w = this->bus.waits;
 	const uint32_t part = addr >> 29;
-	if(!w || part > 1 || (part == 0 && this->cacheOn)) return;
+	// The cache is write-through (SH7604 manual 8.1): a write to the cacheable partition goes to the bus as well.
+	if(!w || part > 1 || (part == 0 && this->cacheOn && !write)) return;
 	const BusWaits& e = w[(addr & 0x07FFFFFF) >> 16];
-	this->busWait += write ? e.write[size >> 1] : e.read[size >> 1];
+	const uint32_t i = size >> 1;
+	const int64_t now = this->cycles * 100 + this->busWait;
+	const uint32_t stall = (this->busFree > now) ? static_cast<uint32_t>(this->busFree - now) : 0;
+	const uint32_t wait = stall + this->busContention;
+	if(write)
+	{
+		this->busWait += wait + e.write[i];
+		this->busFree = now + wait + e.hold[i];
+		this->busHeld += e.hold[i];
+	}
+	else
+	{
+		const uint32_t cost = e.read[i] + this->busArbitration;
+		this->busWait += wait + cost;
+		this->busHeld += e.read[i] + 100;
+	}
+	this->busCount++;
 }
 
+// An instruction fetch that reaches the bus (the cache off, or outside its partition): its own cost, as a read's
+// wait. fill: false for a fetch, true for an instruction cache miss's line fill.
+//? Measured from high work RAM only (the NOPs with the cache off, a data miss's fill): the table charges no other
+//? area's fetch.
+void Sh2::_busFetchAdd(uint32_t addr, bool fill)
+{
+	const BusWaits* w = this->bus.waits;
+	if(!w) return;
+	const BusWaits& e = w[(addr & 0x07FFFFFF) >> 16];
+	const uint32_t cost = fill ? e.fill : e.fetch;
+	if(cost == 0) return;
+	const int64_t now = this->cycles * 100 + this->busWait;
+	const uint32_t stall = (this->busFree > now) ? static_cast<uint32_t>(this->busFree - now) : 0;
+	this->busWait += stall + this->busContention + cost;
+	this->busHeld += cost + 100;
+	this->busCount++;
+}
+
+// The segment's bookkeeping for the other SH-2's share (#117), called by the scheduler around each CPU's run. Each
+// access of this CPU waits for the other's bus time of its last segment spread over this CPU's accesses of its own
+// last one, at most one of the other's accesses (they alternate when both keep at it); a slave makes part of its
+// bus request meanwhile, so its wait is less its arbitration. other: nullptr when this CPU is alone.
+//? Both writing, and against a B-bus access, the console differs by 17% and 14% (#230).
+void Sh2::busSegmentBegin(const Sh2* other)
+{
+	this->busHeld = 0;
+	this->busCount = 0;
+	this->busContention = 0;
+	if(!other || other->busCountLast == 0) return;
+	const uint64_t mean = other->busHeldLast / other->busCountLast;
+	const uint64_t spread = other->busHeldLast / (this->busCountLast ? this->busCountLast : 1);
+	const uint64_t share = (spread < mean) ? spread : mean;
+	this->busContention = (share > this->busArbitration) ? static_cast<uint32_t>(share - this->busArbitration) : 0;
+}
+
+void Sh2::busSegmentEnd()
+{
+	this->busHeldLast = this->busHeld;
+	this->busCountLast = this->busCount;
+}
+
+// Each access first checks table 4.6 (p. 71, accessErrs): the error waits for the instruction's end
+// (_addressError) and the access goes on. Writes to the synchronous DRAM mode space never err (note 1).
+//ok, 22-11-2026 (#72)
 uint8_t Sh2::readByte(uint32_t addr)  { if(this->ubc.data) return static_cast<uint8_t>(this->_ubcRead(addr, 1)); if(accessErrs(addr, 1)) this->_addressError(addr, 1, "byte read", this->_aeLate(addr, false)); if(this->isInternalReg(addr)){ if(this->_isInternalCounter(addr)) this->readInternalReg = true; return this->readInternal(addr, 1) & 0xFF; }   if(this->isDataArray(addr)) return this->cacheData[addr & 0xFFF]; this->_busWaitAdd(addr, 1, false); return this->bus.readByte(addr); }
 uint16_t Sh2::readWord(uint32_t addr)  { if(this->ubc.data) return static_cast<uint16_t>(this->_ubcRead(addr, 2)); if(accessErrs(addr, 2)) this->_addressError(addr, 2, "word read", this->_aeLate(addr, false)); if(this->isInternalReg(addr)){ if(this->_isInternalCounter(addr)) this->readInternalReg = true; return this->readInternal(addr, 2) & 0xFFFF; } if(this->isDataArray(addr)){ const uint8_t* c = this->cacheData.data(); uint32_t o = addr & 0xFFF; return static_cast<uint16_t>(((static_cast<uint16_t>(c[o]) << 8) | c[(o + 1) & 0xFFF]) ); } this->_busWaitAdd(addr, 2, false); return this->bus.readWord(addr); }
 uint32_t Sh2::readLong(uint32_t addr)  { if(this->ubc.data) return this->_ubcRead(addr, 4); if(accessErrs(addr, 4)) this->_addressError(addr, 4, "longword read", this->_aeLate(addr, false)); if(this->isInternalReg(addr)){ if(this->_isInternalCounter(addr)) this->readInternalReg = true; return this->readInternal(addr, 4); }    if(this->isDataArray(addr)){ const uint8_t* c = this->cacheData.data(); uint32_t o = addr & 0xFFF; return ((static_cast<uint32_t>(c[o]) << 24) | (static_cast<uint32_t>(c[(o + 1) & 0xFFF]) << 16) | (static_cast<uint32_t>(c[(o + 2) & 0xFFF]) << 8) | static_cast<uint32_t>(c[(o + 3) & 0xFFF])); } this->_busWaitAdd(addr, 4, false); return this->bus.readLong(addr); }
@@ -1976,8 +2056,11 @@ SH2_STEP_INLINE void Sh2::_stepEnd(const StepFrame& frame, uint16_t op)
 	// conditionals that branch add their extra from group8(), so here the table is read
 	// AFTER executing: if it were added before, group8's += would be overwritten.
 	this->cycles += SH2_CYCLES[op & 0xFFFF];
-	// What the bus held the CPU in it (#117), counted by the timers with the rest.
-	this->cycles += this->busWait;
+	// What the bus held the CPU in it (#117), counted by the timers with the rest: its whole cycles, the hundredths
+	// left carried to the next instruction.
+	const uint32_t held = this->busWait + this->busCarry;
+	this->cycles += held / 100;
+	this->busCarry = held % 100;
 	this->busWait = 0;
 	// The FRT and the WDT count the instruction's cycles, not one per instruction (#73). One was
 	// advanced at the start of step(), so the rest goes here, with the extra cycles of a taken

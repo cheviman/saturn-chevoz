@@ -5,6 +5,7 @@ bool _aeWaits() const;
 void _aeCount(bool pendingBefore);
 void _ccrChange();
 void _busWaitAdd(uint32_t addr, uint32_t size, bool write);
+void _busFetchAdd(uint32_t addr, bool fill);
 std::string _dump(const std::string& head);
 void _illegal(uint16_t op, uint32_t addr, uint32_t vector, uint32_t savedPc);
 void _exception(uint32_t vector, uint32_t savedPc);

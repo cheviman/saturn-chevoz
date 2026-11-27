@@ -1,7 +1,7 @@
 /**
  *    Name:         headless.cpp
  *    Description:  Runs the native emulator without a window, frame by frame; a line-for-line port of htmlsaturn's headless.mjs.
- *    Version:      0.8.9
+ *    Version:      0.8.10
  *    Created:      17-11-2026
  *    Modified:     27-11-2026
  *    Author:       Sebastian Toyos
@@ -116,6 +116,12 @@ namespace
 		// Each CPU runs the segment less what it already ran of it (#197): its cycles and the clock's stay one count.
 		const int64_t targetM = n - masterAhead;
 		int64_t spentM = 0;
+		// The bus the two SH-2 share (#117): each one's accesses wait for the other's bus time, the master's for the
+		// slave's last segment, the slave's for the master's segment just run.
+		//? A dry jump (runDry) charges no bus time: a CPU spinning on a cache-through flag takes the bus from the
+		//? other on the console, and not here.
+		const bool slaveRuns = bus.smpcSlaveOn && cpuSlave;
+		cpu->busSegmentBegin(slaveRuns ? cpuSlave.get() : nullptr);
 		while(spentM < targetM && !cpu->halted)
 		{
 			// Dry jump (see SH2.runDry): 58-74% of the steps are idle-skip, i.e.
@@ -134,8 +140,10 @@ namespace
 		}
 		// A halted CPU owes nothing: time goes on without it.
 		masterAhead = std::max<int64_t>(0, spentM - targetM);
-		if(bus.smpcSlaveOn && cpuSlave)
+		cpu->busSegmentEnd();
+		if(slaveRuns)
 		{
+			cpuSlave->busSegmentBegin(cpu.get());
 			const int64_t targetS = n - slaveAhead;
 			int64_t spentS = 0;
 			while(spentS < targetS && !cpuSlave->halted)
@@ -151,9 +159,14 @@ namespace
 				spentS += d > 0 ? d : 1;
 			}
 			slaveAhead = std::max<int64_t>(0, spentS - targetS);
+			cpuSlave->busSegmentEnd();
 		}
 		else
+		{
 			slaveAhead = 0;
+			// A slave that doesn't run takes nothing from the master's bus.
+			if(cpuSlave) { cpuSlave->busHeldLast = 0; cpuSlave->busCountLast = 0; }
+		}
 	}
 
 	// Advances the chips that do NOT need cycle precision -the sound 68k, the SCSP and the

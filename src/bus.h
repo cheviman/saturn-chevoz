@@ -27,13 +27,17 @@ struct Page
 	bool cram;
 };
 
-// The cycles an SH-2 waits on a page past its instruction's own state (#117): a data access by size (byte, word,
-// longword: index size >> 1) and direction, through the cache-through partition or with the cache off. What each
-// area costs is the console's measurement (sdk/tests/bus_timing), in system_bus.cpp.
+// What an SH-2's access to a page costs past its instruction's own state (#117), in hundredths of a cycle, by size
+// (byte, word, longword: index size >> 1), for an access that reaches the bus: through the cache-through partition,
+// or with the cache off. What each area costs is the console's measurement (sdk/tests/bus_timing), in
+// system_bus.cpp; docs/decisions.md has the model.
 struct BusWaits
 {
-	uint8_t read[3];
-	uint8_t write[3];
+	uint16_t read[3];	// a read's cycles past its state; the bus is the CPU's meanwhile
+	uint16_t write[3];	// a write's cycles past its state with the bus free: the CPU goes on while it finishes
+	uint16_t hold[3];	// the cycles the bus stays busy from a write's start: an access before then waits
+	uint16_t fetch;		// an instruction fetch's cycles past its state, with the cache off
+	uint16_t fill;		// an instruction cache miss's line fill, past what a hit costs
 };
 
 class Bus
