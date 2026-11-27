@@ -3,8 +3,8 @@
  *    Description:  The Saturn CD block's command registers: the host write and response read latches at CR1-CR4
  *                  are separate, and a periodic report between CR3 and CR4 does not change the command. The
  *                  expected bytes are written from Mednafen's cdb.c and SAROO's FPGA, not from what the emulator
- *                  does.
- *    Version:      0.1.0
+ *                  does. A misaligned longword write past CR4 changes nothing outside the registers.
+ *    Version:      0.1.1
  *    Created:      27-11-2026
  *    Modified:     27-11-2026
  *    Author:       Sebastian Toyos
@@ -25,6 +25,9 @@ namespace
 	constexpr uint32_t CR2 = 0x2589001C;
 	constexpr uint32_t CR3 = 0x25890020;
 	constexpr uint32_t CR4 = 0x25890024;
+
+	// HIRQ (handshake interrupt request) register, word at 0x25890008
+	constexpr uint32_t HIRQ = 0x25890008;
 
 	// Signature bytes before the first command (Mednafen cdb.c lines 4039-4042)
 	constexpr uint16_t SIG_CR1 = 0x0043;
@@ -52,6 +55,13 @@ namespace
 
 	// The user data of a mode 1 sector, ISO 9660
 	constexpr int SECTOR_BYTES = 2048;
+
+	// Misaligned longword write address: CR4 + 3, an SH-2 address error whose access still reaches the bus
+	constexpr uint32_t MISALIGNED_ADDR = CR4 + 3;
+
+	// The longword value written to the misaligned address; its last three bytes fall past CR4, the CD block's last
+	// command register
+	constexpr uint32_t MISALIGNED_VALUE = 0x12345678;
 
 	std::string hex(uint32_t v)
 	{
@@ -193,6 +203,41 @@ int main()
 					}
 				}
 				check("a periodic report between CR3 and CR4 does not change the command", what);
+			}
+		}
+	}
+
+	// 3. A misaligned longword write past CR4 changes nothing outside the registers
+	// The emulator must not write past its CD block registers whatever the program does (#232's review); what the
+	// block does with such an access is not known, so the test checks only that nothing outside the registers
+	// changes.
+	{
+		saturn::CdReader reader;
+		std::vector<uint8_t> image(BLANK_SECTORS * SECTOR_BYTES, 0);
+		if(!reader.loadImage(image.data(), image.size(), "blank.iso"))
+		{
+			check("a misaligned longword write past CR4 changes nothing outside the registers", "loadImage failed");
+		}
+		else
+		{
+			auto bus = std::make_unique<saturn::SystemBus>();
+			if(!bus->mountDisc(&reader))
+			{
+				check("a misaligned longword write past CR4 changes nothing outside the registers", "mountDisc failed");
+			}
+			else
+			{
+				std::string what;
+				uint16_t hirq_before = bus->readWord(HIRQ);
+
+				bus->writeLong(MISALIGNED_ADDR, MISALIGNED_VALUE);
+
+				uint16_t hirq_after = bus->readWord(HIRQ);
+				if(hirq_after != hirq_before)
+				{
+					what = "HIRQ changed: before 0x" + hex(hirq_before) + ", after 0x" + hex(hirq_after);
+				}
+				check("a misaligned longword write past CR4 changes nothing outside the registers", what);
 			}
 		}
 	}
