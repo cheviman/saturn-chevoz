@@ -1,9 +1,9 @@
 /**
  *    Name:         system_bus.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.3
+ *    Version:      0.1.4
  *    Created:      17-11-2026
- *    Modified:     26-11-2026
+ *    Modified:     27-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -277,10 +277,10 @@ saturn::SystemBus::SystemBus() {
     // TVSTAT (VBLANK/HBLANK/ODD/PAL...). It starts with ODD=1: we run progressive and
     // on hardware that bit is fixed at 1 in that mode (see _applyRegionTvstat).
     tvstat = 0x0002;
-    // HBLANK derivation (overwritten by _applyRegionTvstat with the region's values).
-    cyclesPerLine = 1708;                 // SH-2 cycles per line (NTSC)
-    cyclesHblank = static_cast<uint32_t>(std::round(1708 * FRAC_ACTIVE_LINE));
-    linesPerFrame = 262;                  // video lines per frame (NTSC)
+    // HBLANK derivation: an NTSC field in 320 mode until latchFieldTiming sets the region's and HRESO's (#197).
+    cyclesPerLine = CYCLES_PER_DOT * POINTS_PER_LINE;   // SH-2 cycles per line
+    cyclesHblank = static_cast<uint32_t>(std::round(static_cast<double>(cyclesPerLine) * FRAC_ACTIVE_LINE));
+    linesPerFrame = FIELD_LINES_NTSC;                   // video lines per field
     hblankLastLine = -1;                // last line that fired HBlank-IN
     // System master clock (scheduler.js). While it is not connected, the
     // beam position keeps being derived from cpuMaster.cycles as it was until 25-07-2026
@@ -488,11 +488,9 @@ void saturn::SystemBus::_applyRegionTvstat()
 	// Mednafen does the same (md_vdp2.c:448: in the non-interlaced branch, Odd = true).
 	// Nobody ever asserted it: a game waiting for ODD==1 spun forever.
 	this->tvstat |= 0x0002;
-	// SH-2 cycles per video line, to derive the TVSTAT HBLANK
-	// (see _mmioRead). NTSC: 447443 cycles / 262 lines. PAL: 537482 / 313.
-	this->cyclesPerLine = this->isPal() ? 1717 : 1708;
-	this->cyclesHblank   = static_cast<uint32_t>(std::round(static_cast<double>(this->cyclesPerLine) * saturn::SystemBus::FRAC_ACTIVE_LINE));
-	this->linesPerFrame = this->isPal() ? 313 : 262;
+	// SH-2 cycles per video line, to derive the TVSTAT HBLANK (see _mmioRead), and lines per field: the
+	// region's (#197).
+	this->latchFieldTiming();
 }
 
 // Connects the master SH-2 so interrupts can be injected into it.
@@ -4005,6 +4003,28 @@ uint32_t SystemBus::linesVisibleTv()
 	uint32_t tvmd = ((static_cast<uint32_t>(r[0x00]) << 8) | r[0x01]) & 0xFFFF;
 	int32_t height = BUS_VRESO_HEIGHT[(tvmd >> 4) & 0x3];
 	return height > 0 ? static_cast<uint32_t>(height) : 224;   // 11B "Not Allowed": keep the default value
+}
+
+// The field and the line in SH-2 cycles (#197): the region's lines, and four cycles a dot of the line the TVMD's
+// HRESO gives, 427 dots in the 320 family (HRESO even; 640 is the same line with the dot at half) and 455 in the
+// 352 family (HRESO odd), as _scuTimer1Tick counts them. The line is the VDP2's, so HRESO decides it, not the
+// clock CKCHG chose: the CPU and the VDP2 run on that clock alike.
+//? A program with one family's HRESO and the other's clock is not measured: here the line follows HRESO.
+//? Not modelled: the exclusive monitor's lines (HRESO 1xx) and interlace's fields, here the TV's progressive
+//? field.
+void SystemBus::latchFieldTiming()
+{
+	const bool family352 = !this->vdp2Regs.empty() && (this->_readRegBE(this->vdp2Regs.data(), 0x00, 2) & 0x1);
+	this->cyclesPerLine = CYCLES_PER_DOT * (family352 ? POINTS_PER_LINE_352 : POINTS_PER_LINE);
+	this->cyclesHblank = static_cast<uint32_t>(std::round(static_cast<double>(this->cyclesPerLine) * FRAC_ACTIVE_LINE));
+	this->linesPerFrame = this->isPal() ? FIELD_LINES_PAL : FIELD_LINES_NTSC;
+}
+
+// The system clock by region and by the last CKCHG320/CKCHG352 (smpcDotsel), ST-169-R1 p. 3, Table 1.1 (#197).
+uint32_t SystemBus::clockHz() const
+{
+	if(this->isPal()) return this->smpcDotsel ? CLOCK_PAL_352_HZ : CLOCK_PAL_320_HZ;
+	return this->smpcDotsel ? CLOCK_NTSC_352_HZ : CLOCK_NTSC_320_HZ;
 }
 
 // THE EMULATED CODE READ SOMETHING THAT CHANGES ONLY WITH TIME.

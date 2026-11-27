@@ -1,9 +1,9 @@
 /**
  *    Name:         scheduler.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.0
+ *    Version:      0.1.1
  *    Created:      17-11-2026
- *    Modified:     17-11-2026
+ *    Modified:     27-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -48,9 +48,11 @@ void Scheduler::connectCpu(Sh2* cpu)
 	this->cpuBase = cpu ? static_cast<int64_t>(cpu->cycles) : 0;
 }
 
-void Scheduler::markSegment()
+// `ahead`: the cycles of this segment the CPU already ran, past the last one's end (#197), so its progress is
+// counted from where the segment starts and not from where the CPU stands.
+void Scheduler::markSegment(int64_t ahead)
 {
-	if(this->cpu) this->cpuBase = static_cast<int64_t>(this->cpu->cycles);
+	if(this->cpu) this->cpuBase = static_cast<int64_t>(this->cpu->cycles) - ahead;
 }
 
 int64_t Scheduler::cycleAlive()

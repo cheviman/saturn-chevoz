@@ -1,9 +1,9 @@
 /**
  *    Name:         scheduler.h
  *    Description:  MASTER CLOCK of the system and event queue; a line-for-line port of htmlsaturn's scheduler.js.
- *    Version:      0.1.0
+ *    Version:      0.1.1
  *    Created:      16-11-2026
- *    Modified:     16-11-2026
+ *    Modified:     27-11-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -82,7 +82,7 @@ public:
 
 	// Updates the internal base cycle counter to the current CPU cycle count,
 	// establishing the start of the current execution segment.
-	void markSegment();
+	void markSegment(int64_t ahead = 0);
 
 	// Calculates the current system cycle by adding the CPU's progress within the
 	// current segment to the base scheduler cycle, handling negative progress from CPU resets.

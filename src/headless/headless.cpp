@@ -1,9 +1,9 @@
 /**
  *    Name:         headless.cpp
  *    Description:  Runs the native emulator without a window, frame by frame; a line-for-line port of htmlsaturn's headless.mjs.
- *    Version:      0.8.8
+ *    Version:      0.8.9
  *    Created:      17-11-2026
- *    Modified:     25-11-2026
+ *    Modified:     27-11-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -75,13 +75,19 @@ namespace
 	struct RegionInfo
 	{
 		std::string name;
-		double fps;
-		int64_t cyclesPerFrame;
-		int32_t lines;
 		int32_t vertical;
-		double samplesPerFrame;
-		double cycles68kPerFrame;
 	};
+
+	// The field in progress (#197): its lines and its SH-2 cycles, from the bus (latchFieldTiming) as the frame
+	// starts, by region and HRESO. They used to be a constant per region (447,443 and 537,482 cycles), agreeing
+	// with neither the bus's lines nor the console.
+	static int32_t fieldLines = 0;
+	static int64_t fieldCycles = 0;
+	// What each SH-2 ran past the last segment's end, charged to the next segment (#197). An instruction, or a dry
+	// jump, can end past the segment; that overshoot was never charged, so the CPU ran more cycles a field than
+	// the field has: 447,522.99 against the 447,443 it was given, measured with sdk/tests/field_length.
+	static int64_t masterAhead = 0;
+	static int64_t slaveAhead = 0;
 
 	static RegionInfo REGIONS_ntsc;
 	static RegionInfo REGIONS_pal;
@@ -107,15 +113,17 @@ namespace
 		// It is counted RELATIVE: the cycle counter goes back to zero on cpu.reset(), and against an
 		// absolute target that reset left the while spinning. The `d <= 0` covers the CPU
 		// asleep (SLEEP, it consumes no cycles) and the reset.
+		// Each CPU runs the segment less what it already ran of it (#197): its cycles and the clock's stay one count.
+		const int64_t targetM = n - masterAhead;
 		int64_t spentM = 0;
-		while(spentM < n && !cpu->halted)
+		while(spentM < targetM && !cpu->halted)
 		{
 			// Dry jump (see SH2.runDry): 58-74% of the steps are idle-skip, i.e.
 			// iterations that only make time pass. They are charged in one go up to the cycle before
 			// the next timer event, without changing anything of what happens.
 			if(cpu->idle || cpu->sleeping)
 			{
-				const int32_t jump = cpu->runDry(static_cast<int32_t>(n - spentM));
+				const int32_t jump = cpu->runDry(static_cast<int32_t>(targetM - spentM));
 				if(jump > 0){ spentM += jump; continue; }
 			}
 			pcHistory[historyPcWritten++ & (HISTORY_PC_SIZE - 1)] = static_cast<int32_t>(cpu->pc);
@@ -124,14 +132,17 @@ namespace
 			int64_t d = cpu->cycles - before;
 			spentM += d > 0 ? d : 1;
 		}
+		// A halted CPU owes nothing: time goes on without it.
+		masterAhead = std::max<int64_t>(0, spentM - targetM);
 		if(bus.smpcSlaveOn && cpuSlave)
 		{
+			const int64_t targetS = n - slaveAhead;
 			int64_t spentS = 0;
-			while(spentS < n && !cpuSlave->halted)
+			while(spentS < targetS && !cpuSlave->halted)
 			{
 				if(cpuSlave->idle || cpuSlave->sleeping)
 				{
-					const int32_t jump = cpuSlave->runDry(static_cast<int32_t>(n - spentS));
+					const int32_t jump = cpuSlave->runDry(static_cast<int32_t>(targetS - spentS));
 					if(jump > 0){ spentS += jump; continue; }
 				}
 				int64_t before = cpuSlave->cycles;
@@ -139,7 +150,10 @@ namespace
 				int64_t d = cpuSlave->cycles - before;
 				spentS += d > 0 ? d : 1;
 			}
+			slaveAhead = std::max<int64_t>(0, spentS - targetS);
 		}
+		else
+			slaveAhead = 0;
 	}
 
 	// Advances the chips that do NOT need cycle precision -the sound 68k, the SCSP and the
@@ -169,21 +183,22 @@ namespace
 	static void advancePeripherals(int64_t cycles)
 	{
 		if(cycles <= 0) return;
-		const RegionInfo& region = currentRegion();
-		int64_t cpf = region.cyclesPerFrame;
+		// The SCSP, the sound CPU and the CD run on their own clocks: an SH-2 cycle is 1 / clockHz() of a second,
+		// the clock CKCHG320/CKCHG352 set for the region (#197; before, a field's share at 60000/1001 or 50 Hz).
+		const double hz = static_cast<double>(bus.clockHz());
 
-		remainderSamples += (double)cycles * region.samplesPerFrame / (double)cpf;
+		remainderSamples += (double)cycles * HZ_AUDIO / hz;
 		int32_t samples = (int32_t)std::floor(remainderSamples);
 		remainderSamples -= samples;
 
-		remainder68k += (double)cycles * region.cycles68kPerFrame / (double)cpf;
+		remainder68k += (double)cycles * HZ_M68K / hz;
 		int32_t cycles68k = (int32_t)std::floor(remainder68k);
 		remainder68k -= cycles68k;
 
 		// The CD delivers SPREAD OUT over time (one sector every ~6.67 ms on the real HW), not in a
 		// burst: in a burst, 2-3 sectors arrived TOGETHER at the frame edge and the games'
 		// sequencer saw impossible states at the end of a stream.
-		bus.cdTick((double)cycles * (CD_SECTORS_PER_SEC / region.fps) / (double)cpf);
+		bus.cdTick((double)cycles * CD_SECTORS_PER_SEC / hz);
 		bus.smpcTick(cycles);   // the SMPC command takes time: see bus.smpcTick
 		// A SNDON that ended in this segment resets the 68000 now, before it runs its cycles of the segment.
 		reset68kIfPending();
@@ -238,8 +253,7 @@ namespace
 				// frame is drawn at its end, so each line's read is kept now. The frame starts at
 				// VBlank-IN, so the display lines are the last linesVisibleTv() ones. It goes before
 				// hblankIn(): what an HBlank-IN interrupt or DMA writes lands on the next line.
-				const RegionInfo& region = currentRegion();
-				vdp2->latchRotationLine(line - (region.lines - bus.linesVisibleTv()));
+				vdp2->latchRotationLine(line - (fieldLines - static_cast<int32_t>(bus.linesVisibleTv())));
 				bus.hblankIn(line);
 				break;
 			}
@@ -258,12 +272,16 @@ namespace
 	//
 	// Along the way it fixes something that was gross: with the phases, VBlank lasted 89.5% of the
 	// frame (vblankIn started the frame and vblankOut only arrived after the long phase).
-	// On the hardware it is 38 lines out of 262 = 14.5%, and now it comes from there: the frame starts in
+	// On the hardware it is 39 lines out of 263 = 14.8% (#197), and now it comes from there: the frame starts in
 	// active display (VBlank-OUT) and enters VBlank on reaching line 224.
 	static void runFrame()
 	{
 		reset68kIfPending();
-		const RegionInfo& region = currentRegion();
+		// The field's lines and cycles, by region and HRESO (#197): a TVMD written in the frame takes effect at the
+		// next one.
+		bus.latchFieldTiming();
+		fieldLines = static_cast<int32_t>(bus.linesPerFrame);
+		fieldCycles = static_cast<int64_t>(bus.linesPerFrame) * bus.cyclesPerLine;
 
 		// Starts the frame: leaves VBlank and the video events of this frame are scheduled.
 		// The frame STARTS at VBlank-IN (see Scheduler.bootFrame): it is the tick the games
@@ -272,8 +290,8 @@ namespace
 		vdp2->rotationFrameStart();   // #131: none of this frame's lines has read the rotation tables yet
 		// The VISIBLE lines come from the TVMD's VRESO, not from a per-region constant: with 240
 		// or 256 the V blank lasts less and VBlank-OUT lands earlier. See bus.linesVisibleTv().
-		plan.bootFrame(region.cyclesPerFrame, region.lines, bus.linesVisibleTv());
-		int64_t frameEnd = plan.cycle + region.cyclesPerFrame;
+		plan.bootFrame(fieldCycles, fieldLines, bus.linesVisibleTv());
+		int64_t frameEnd = plan.cycle + fieldCycles;
 
 		while(plan.cycle < frameEnd && !cpu->halted)
 		{
@@ -287,7 +305,7 @@ namespace
 				// markSegment: while the CPU runs, beam position queries
 				// interpolate with its progress (see Scheduler.cycleAlive). Without this the clock
 				// stays frozen at the edge during the whole line.
-				plan.markSegment();
+				plan.markSegment(masterAhead);
 				stepsBlock((int32_t)segment);
 				advancePeripherals(segment);
 				plan.cycle = until;
@@ -794,21 +812,12 @@ int main(int argc, char** argv)
 		out << "HEADLESS: frame cap = " << maxFrames << std::endl;
 
 		// Initialize regions
+		// The field's timing is the bus's (latchFieldTiming, #197).
 		REGIONS_ntsc.name = "NTSC";
-		REGIONS_ntsc.fps = 60000.0 / 1001.0;
-		REGIONS_ntsc.cyclesPerFrame = 447443;
-		REGIONS_ntsc.lines = 262;
 		REGIONS_ntsc.vertical = 224;
-		REGIONS_ntsc.samplesPerFrame = HZ_AUDIO / REGIONS_ntsc.fps;
-		REGIONS_ntsc.cycles68kPerFrame = HZ_M68K / REGIONS_ntsc.fps;
 
 		REGIONS_pal.name = "PAL";
-		REGIONS_pal.fps = 50.0;
-		REGIONS_pal.cyclesPerFrame = 537482;
-		REGIONS_pal.lines = 313;
 		REGIONS_pal.vertical = 240;
-		REGIONS_pal.samplesPerFrame = HZ_AUDIO / REGIONS_pal.fps;
-		REGIONS_pal.cycles68kPerFrame = HZ_M68K / REGIONS_pal.fps;
 
 		// The state block of headless.mjs: the system clock on the bus, both SH-2 connected, the VDPs.
 		bus.connectScheduler(&plan);

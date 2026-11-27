@@ -1,9 +1,9 @@
 /**
  *    Name:         system_bus.h
  *    Description:  Sega Saturn System Bus (memory map, MMIO, SCU, SMPC, CD Block, SCSP, VDP); a line-for-line port of htmlsaturn's bus.js.
- *    Version:      0.1.2
+ *    Version:      0.1.3
  *    Created:      16-11-2026
- *    Modified:     25-11-2026
+ *    Modified:     27-11-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -132,6 +132,24 @@ public:
     
     static constexpr double FRAC_ACTIVE_LINE = 0.80;
     static constexpr uint32_t POINTS_PER_LINE = 0x1AB;
+    // The dots of a whole line in the 352 family (HRESO odd), as _scuTimer1Tick counts them.
+    static constexpr uint32_t POINTS_PER_LINE_352 = 0x1C7;
+
+    // The field and the line in master SH-2 cycles (#197), measured on the console: US Model 2, 26-11-2026,
+    // sdk/tests/field_length's two discs, the FRT at phi/32 over 600 fields: 449,204.00 cycles a field in 320
+    // mode and 478,659.95 in 352. Both are 263 lines, of 1708 and of 1820 cycles: four cycles a dot of the
+    // line's 427 and 455 (POINTS_PER_LINE, POINTS_PER_LINE_352), the CPU and the VDP2 on the same clock.
+    static constexpr uint32_t CYCLES_PER_DOT = 4;
+    static constexpr uint32_t FIELD_LINES_NTSC = 263;
+    //? PAL is not measured (no PAL console at hand): 313 lines a field is htmlsaturn's. Four cycles a dot
+    //? agrees with ST-169-R1's PAL clocks: 26.6875 MHz / 1708 and 28.4375 MHz / 1820 are PAL's 15,625 Hz line.
+    static constexpr uint32_t FIELD_LINES_PAL = 313;
+    // The system clock (ST-169-R1 p. 3, Table 1.1), 320 mode at power on and 352 after CKCHG352, in Hz: what
+    // turns the SH-2's cycles into the time the SCSP, the sound CPU and the CD run on their own clocks.
+    static constexpr uint32_t CLOCK_NTSC_320_HZ = 26874100;
+    static constexpr uint32_t CLOCK_NTSC_352_HZ = 28636400;
+    static constexpr uint32_t CLOCK_PAL_320_HZ = 26687500;
+    static constexpr uint32_t CLOCK_PAL_352_HZ = 28437500;
     
     static constexpr double CD_CMD_LATENCY = 0.05;
     
@@ -381,9 +399,9 @@ public:
     
     // Video State
     uint16_t tvstat = 0x0002;
-    uint32_t cyclesPerLine = 1708;
+    uint32_t cyclesPerLine = CYCLES_PER_DOT * POINTS_PER_LINE;
     uint32_t cyclesHblank = 0;
-    uint32_t linesPerFrame = 262;
+    uint32_t linesPerFrame = FIELD_LINES_NTSC;
     int32_t hblankLastLine = -1;
     Scheduler* plan = nullptr;
     uint16_t hcntLatch = 0;
@@ -519,6 +537,11 @@ public:
     };
     TvGeometry tvGeometry();
     uint32_t linesVisibleTv();
+    // #197: the field's lines and the line's cycles for the region and the TVMD's HRESO, into linesPerFrame,
+    // cyclesPerLine and cyclesHblank; the frame calls it as it starts.
+    void latchFieldTiming();
+    // #197: the system clock in Hz, by region and CKCHG320/CKCHG352 (smpcDotsel).
+    uint32_t clockHz() const;
     void _markReadTemp();
     // `line`: the line that starts, counted from VBlank-IN as the scheduler and _latchHv count it (-1: unknown).
     void hblankIn(int32_t line = -1);
