@@ -1,7 +1,7 @@
 /**
  *    Name:         sh2.cpp
  *    Description:  The SH-2, ported line for line from htmlsaturn's sh2.js (comments kept).
- *    Version:      0.1.7
+ *    Version:      0.1.8
  *    Created:      16-11-2026
  *    Modified:     26-11-2026
  *    Author:       Sebastian Toyos
@@ -86,6 +86,55 @@ static const int SH2_EXTRA_JUMP_S = 1;
 #define VEC_SLOT_ILLEGAL	6	// undefined code, or an instruction that rewrites the PC, in a delay slot (4.5.3, p. 74)
 #define VEC_CPU_ADDRESS_ERROR	9	// table 4.6 (p. 71), the CPU as bus master
 #define VEC_DMA_ADDRESS_ERROR	10	// table 4.6, the DMAC as bus master
+
+// ---------- User break controller (#213) ----------
+// SH7604 hardware manual, section 6 (pp. 107-127). It is not in htmlsaturn's sh2.js: every line is the manual's.
+#define VEC_USER_BREAK		12	// table 5.4 (p. 87)
+#define UBC_LEVEL		15	// UBC's level 15 (5.2.2, p. 82): fixed (table 4.8, p. 73)
+// The registers' offsets from H'FFFFFE00 (table 6.1, p. 109). Each is 16 bits; a pair is also read and
+// written as one longword.
+#define UBC_BARAH		0x140
+#define UBC_BARAL		0x142
+#define UBC_BAMRAH		0x144
+#define UBC_BAMRAL		0x146
+#define UBC_BBRA		0x148
+#define UBC_BARBH		0x160
+#define UBC_BARBL		0x162
+#define UBC_BAMRBH		0x164
+#define UBC_BAMRBL		0x166
+#define UBC_BBRB		0x168
+#define UBC_BDRBH		0x170
+#define UBC_BDRBL		0x172
+#define UBC_BDMRBH		0x174
+#define UBC_BDMRBL		0x176
+#define UBC_BRCR		0x178
+#define UBC_FIRST		UBC_BARAH		// the first byte of the first register
+#define UBC_END			(UBC_BRCR + 2)	// one past the last byte of the last
+// BBRA and BBRB (6.2.3, pp. 112-113): four groups of two bits. A 00 in any group prevents the user break
+// interrupt from firing, regardless of operand size (6.3.1 item 1, p. 120).
+#define BBR_CP_PERIPHERAL	0x80	// CPA1: the on-chip DMAC's cycles (and an external bus master's, with EBBE)
+#define BBR_CP_CPU		0x40	// CPA0: the CPU's cycles
+#define BBR_ID_DATA		0x20	// IDA1: data access cycles
+#define BBR_ID_FETCH		0x10	// IDA0: instruction fetch cycles
+#define BBR_RW_WRITE		0x08	// RWA1: write cycles
+#define BBR_RW_READ		0x04	// RWA0: read cycles
+#define BBR_SZ			0x03	// SZA1-SZA0: 00 not a condition, 01 byte, 10 word, 11 longword
+#define BBR_SZ_BYTE		0x01
+#define BBR_SZ_WORD		0x02
+#define BBR_SZ_LONG		0x03
+#define BBR_WRITABLE		0x00FF	// bits 15-8 "always read 0"
+// BRCR (6.2.9, pp. 116-119).
+#define BRCR_CMFCA		0x8000	// channel A matched a CPU cycle
+#define BRCR_CMFPA		0x4000	// channel A matched a peripheral cycle
+#define BRCR_EBBE		0x2000	// an external bus master's cycles are compared too
+#define BRCR_UMD		0x1000	// 1: SH7604 mode; 0: the mode compatible with the SH7000 series' UBC
+#define BRCR_PCBA		0x0400	// channel A's instruction fetch break comes after the instruction, not before
+#define BRCR_CMFCB		0x0080	// channel B matched a CPU cycle
+#define BRCR_CMFPB		0x0040	// channel B matched a peripheral cycle
+#define BRCR_SEQ		0x0010	// channel A, then channel B, instead of each on its own
+#define BRCR_DBEB		0x0008	// channel B compares the data bus too
+#define BRCR_PCBB		0x0004	// channel B's instruction fetch break comes after the instruction
+#define BRCR_WRITABLE		0xF4DC	// bits 11, 9, 8, 5, 1 and 0 "always read 0"
 // Table 4.6's address ranges. The on-chip peripheral modules: H'FFFFFE00-H'FFFFFFFF (table 7.3, p. 135),
 // a byte access errs in their upper half and a longword access in their lower half.
 #define ONCHIP_PERIPHERAL_BASE	0xFFFFFE00u
@@ -557,6 +606,11 @@ void Sh2::requestInterrupt(int32_t level, int32_t vector)
 		// BCR1 does not go here: it has the MASTER bit, which reset CANNOT overwrite (see reset()).
 		b[0x1E6] = 0x00; b[0x1E7] = 0xFC;   // BCR2 (0xFFFFFFE4) = H'00FC
 		b[0x1EA] = 0xAA; b[0x1EB] = 0xFF;   // WCR  (0xFFFFFFE8) = H'AAFF
+		// --- UBC ---
+		// Every register is H'0000 after a power-on reset (table 6.1, p. 109), which the fill above left.
+		//? "Value undefined after a manual reset" (table 6.1, note 1): this reset is the only one there is here.
+		this->ubc.seqA = false;
+		this->_ubcRecalc();
 	}
 
 	// FRT input capture: the DOORBELL the two SH-2s use to signal each other. On the Saturn the
@@ -1053,18 +1107,18 @@ void Sh2::_ccrChange()
 // Each access first checks table 4.6 (p. 71, accessErrs): the error waits for the instruction's end
 // (_addressError) and the access goes on. Writes to the synchronous DRAM mode space never err (note 1).
 //ok, 22-11-2026 (#72)
-uint8_t Sh2::readByte(uint32_t addr)  { if(accessErrs(addr, 1)) this->_addressError(addr, 1, "byte read", this->_aeLate(addr, false)); if(this->isInternalReg(addr)){ if(this->_isInternalCounter(addr)) this->readInternalReg = true; return this->readInternal(addr, 1) & 0xFF; }   if(this->isDataArray(addr)) return this->cacheData[addr & 0xFFF]; return this->bus.readByte(addr); }
-uint16_t Sh2::readWord(uint32_t addr)  { if(accessErrs(addr, 2)) this->_addressError(addr, 2, "word read", this->_aeLate(addr, false)); if(this->isInternalReg(addr)){ if(this->_isInternalCounter(addr)) this->readInternalReg = true; return this->readInternal(addr, 2) & 0xFFFF; } if(this->isDataArray(addr)){ const uint8_t* c = this->cacheData.data(); uint32_t o = addr & 0xFFF; return static_cast<uint16_t>(((static_cast<uint16_t>(c[o]) << 8) | c[(o + 1) & 0xFFF]) ); } return this->bus.readWord(addr); }
-uint32_t Sh2::readLong(uint32_t addr)  { if(accessErrs(addr, 4)) this->_addressError(addr, 4, "longword read", this->_aeLate(addr, false)); if(this->isInternalReg(addr)){ if(this->_isInternalCounter(addr)) this->readInternalReg = true; return this->readInternal(addr, 4); }    if(this->isDataArray(addr)){ const uint8_t* c = this->cacheData.data(); uint32_t o = addr & 0xFFF; return ((static_cast<uint32_t>(c[o]) << 24) | (static_cast<uint32_t>(c[(o + 1) & 0xFFF]) << 16) | (static_cast<uint32_t>(c[(o + 2) & 0xFFF]) << 8) | static_cast<uint32_t>(c[(o + 3) & 0xFFF])); } return this->bus.readLong(addr); }
+uint8_t Sh2::readByte(uint32_t addr)  { if(this->ubc.data) return static_cast<uint8_t>(this->_ubcRead(addr, 1)); if(accessErrs(addr, 1)) this->_addressError(addr, 1, "byte read", this->_aeLate(addr, false)); if(this->isInternalReg(addr)){ if(this->_isInternalCounter(addr)) this->readInternalReg = true; return this->readInternal(addr, 1) & 0xFF; }   if(this->isDataArray(addr)) return this->cacheData[addr & 0xFFF]; return this->bus.readByte(addr); }
+uint16_t Sh2::readWord(uint32_t addr)  { if(this->ubc.data) return static_cast<uint16_t>(this->_ubcRead(addr, 2)); if(accessErrs(addr, 2)) this->_addressError(addr, 2, "word read", this->_aeLate(addr, false)); if(this->isInternalReg(addr)){ if(this->_isInternalCounter(addr)) this->readInternalReg = true; return this->readInternal(addr, 2) & 0xFFFF; } if(this->isDataArray(addr)){ const uint8_t* c = this->cacheData.data(); uint32_t o = addr & 0xFFF; return static_cast<uint16_t>(((static_cast<uint16_t>(c[o]) << 8) | c[(o + 1) & 0xFFF]) ); } return this->bus.readWord(addr); }
+uint32_t Sh2::readLong(uint32_t addr)  { if(this->ubc.data) return this->_ubcRead(addr, 4); if(accessErrs(addr, 4)) this->_addressError(addr, 4, "longword read", this->_aeLate(addr, false)); if(this->isInternalReg(addr)){ if(this->_isInternalCounter(addr)) this->readInternalReg = true; return this->readInternal(addr, 4); }    if(this->isDataArray(addr)){ const uint8_t* c = this->cacheData.data(); uint32_t o = addr & 0xFFF; return ((static_cast<uint32_t>(c[o]) << 24) | (static_cast<uint32_t>(c[(o + 1) & 0xFFF]) << 16) | (static_cast<uint32_t>(c[(o + 2) & 0xFFF]) << 8) | static_cast<uint32_t>(c[(o + 3) & 0xFFF])); } return this->bus.readLong(addr); }
 
 // this.writeOnWrap marks that the loop pass touched memory: if it wrote, it is NOT
 // an idle loop (it moves state forward outside the registers), so it is not skipped.
 // Writes from THIS CPU invalidate its own cache line (self-modifying code),
 // and those to the purge area invalidate the mirrored line. Those from the OTHER CPU and from the DMA do not
 // invalidate anything: that non-coherence is what saves the slave (see readInstr).
-void Sh2::writeByte(uint32_t addr, uint32_t value) { if(accessErrs(addr, 1) && !isSdramMode(addr)) this->_addressError(addr, 1, "byte write", this->_aeLate(addr, true)); this->writeOnWrap = true; if(this->isInternalReg(addr)) this->writeInternal(addr, value, 1); else if(this->isDataArray(addr)) this->cacheData[addr & 0xFFF] = value & 0xFF; else if(this->isPurge(addr)){ if(this->cacheOn) this->_icInvalidate((addr & 0x1FFFFFFF)); } else { this->bus.writeByte(addr, value); if(this->cacheOn) this->_icInvalidate(addr); } }
-void Sh2::writeWord(uint32_t addr, uint32_t value) { if(accessErrs(addr, 2) && !isSdramMode(addr)) this->_addressError(addr, 2, "word write", this->_aeLate(addr, true)); this->writeOnWrap = true; if(this->isInternalReg(addr)) this->writeInternal(addr, value, 2); else if(this->isDataArray(addr)){ uint8_t* c = this->cacheData.data(); uint32_t o = addr & 0xFFF; c[o] = (value >> 8) & 0xFF; c[(o + 1) & 0xFFF] = value & 0xFF; } else if(this->isPurge(addr)){ if(this->cacheOn) this->_icInvalidate((addr & 0x1FFFFFFF)); } else { this->bus.writeWord(addr, value); if(this->cacheOn) this->_icInvalidate(addr); } }
-void Sh2::writeLong(uint32_t addr, uint32_t value) { if(accessErrs(addr, 4) && !isSdramMode(addr)) this->_addressError(addr, 4, "longword write", this->_aeLate(addr, true)); this->writeOnWrap = true; if(this->isInternalReg(addr)) this->writeInternal(addr, value, 4); else if(this->isDataArray(addr)){ uint8_t* c = this->cacheData.data(); uint32_t o = addr & 0xFFF; c[o] = (value >> 24) & 0xFF; c[(o + 1) & 0xFFF] = (value >> 16) & 0xFF; c[(o + 2) & 0xFFF] = (value >> 8) & 0xFF; c[(o + 3) & 0xFFF] = value & 0xFF; } else if(this->isPurge(addr)){ if(this->cacheOn) this->_icInvalidate((addr & 0x1FFFFFFF)); } else { this->bus.writeLong(addr, value); if(this->cacheOn) this->_icInvalidate(addr); } }
+void Sh2::writeByte(uint32_t addr, uint32_t value) { if(this->ubc.data) this->_ubcCycle(addr, 1, true, false, false, value & 0xFF); if(accessErrs(addr, 1) && !isSdramMode(addr)) this->_addressError(addr, 1, "byte write", this->_aeLate(addr, true)); this->writeOnWrap = true; if(this->isInternalReg(addr)) this->writeInternal(addr, value, 1); else if(this->isDataArray(addr)) this->cacheData[addr & 0xFFF] = value & 0xFF; else if(this->isPurge(addr)){ if(this->cacheOn) this->_icInvalidate((addr & 0x1FFFFFFF)); } else { this->bus.writeByte(addr, value); if(this->cacheOn) this->_icInvalidate(addr); } }
+void Sh2::writeWord(uint32_t addr, uint32_t value) { if(this->ubc.data) this->_ubcCycle(addr, 2, true, false, false, value & 0xFFFF); if(accessErrs(addr, 2) && !isSdramMode(addr)) this->_addressError(addr, 2, "word write", this->_aeLate(addr, true)); this->writeOnWrap = true; if(this->isInternalReg(addr)) this->writeInternal(addr, value, 2); else if(this->isDataArray(addr)){ uint8_t* c = this->cacheData.data(); uint32_t o = addr & 0xFFF; c[o] = (value >> 8) & 0xFF; c[(o + 1) & 0xFFF] = value & 0xFF; } else if(this->isPurge(addr)){ if(this->cacheOn) this->_icInvalidate((addr & 0x1FFFFFFF)); } else { this->bus.writeWord(addr, value); if(this->cacheOn) this->_icInvalidate(addr); } }
+void Sh2::writeLong(uint32_t addr, uint32_t value) { if(this->ubc.data) this->_ubcCycle(addr, 4, true, false, false, value); if(accessErrs(addr, 4) && !isSdramMode(addr)) this->_addressError(addr, 4, "longword write", this->_aeLate(addr, true)); this->writeOnWrap = true; if(this->isInternalReg(addr)) this->writeInternal(addr, value, 4); else if(this->isDataArray(addr)){ uint8_t* c = this->cacheData.data(); uint32_t o = addr & 0xFFF; c[o] = (value >> 24) & 0xFF; c[(o + 1) & 0xFFF] = (value >> 16) & 0xFF; c[(o + 2) & 0xFFF] = (value >> 8) & 0xFF; c[(o + 3) & 0xFFF] = value & 0xFF; } else if(this->isPurge(addr)){ if(this->cacheOn) this->_icInvalidate((addr & 0x1FFFFFFF)); } else { this->bus.writeLong(addr, value); if(this->cacheOn) this->_icInvalidate(addr); } }
 
 // The SCI's registers (offsets from H'FFFFFE00) and the bits the transmitter uses: SH7604 hardware
 // manual, section 13.2, table 13.2 (p. 335) for the addresses, 13.2.5 SMR (p. 336), 13.2.6 SCR
@@ -1353,6 +1407,207 @@ uint32_t Sh2::readInternal(uint32_t addr, uint32_t size)
 		if(off <= 0x16 && off + size > 0x16) this->_frtRecalc();
 		// CCR (0x92) turns the cache on/off (CE) and purges it (CP).
 		if(off <= 0x92 && off + size > 0x92) this->_ccrChange();
+		// The UBC's registers (#213): what the bus cycles are compared against is put together again.
+		if(off < UBC_END && off + size > UBC_FIRST) this->_ubcRecalc();
+	}
+
+	// ---------- SH7604 user break controller (0xFFFFFF40-0xFFFFFF79) (#213) ----------
+	// Section 6 of the hardware manual (pp. 107-127). The registers are the raw bank's bytes; after a write
+	// their reserved bits are put back to 0 there and the values are gathered in this->ubc.
+	//? A byte access to them is "not permitted" (table 6.1, note 2) and is already an address error (table 4.6:
+	//? a byte access to H'FFFFFF00-H'FFFFFFFF); the byte is still stored, like any access that errs.
+	//? BBRA, BBRB and BRCR are 16 bits and their access size is "16, 32": the longword is taken as the register
+	//? in its upper half and nothing in the lower, as the bank's big-endian bytes give it. Not measured.
+	//? Section 6.3.7 item 4 (p. 126) says a new value normally takes effect only after three cycles: here
+	//? they are valid for the next bus cycle.
+	void Sh2::_ubcRecalc()
+	{
+		auto& b = this->internalRegs;
+		b[UBC_BBRA] &= BBR_WRITABLE >> 8; b[UBC_BBRA + 1] &= BBR_WRITABLE & 0xFF;
+		b[UBC_BBRB] &= BBR_WRITABLE >> 8; b[UBC_BBRB + 1] &= BBR_WRITABLE & 0xFF;
+		b[UBC_BRCR] &= BRCR_WRITABLE >> 8; b[UBC_BRCR + 1] &= BRCR_WRITABLE & 0xFF;
+		auto word = [&b](uint32_t off) -> uint32_t { return (static_cast<uint32_t>(b[off]) << 8) | b[off + 1]; };
+		Ubc& u = this->ubc;
+		u.bara = (word(UBC_BARAH) << 16) | word(UBC_BARAL);
+		u.bamra = (word(UBC_BAMRAH) << 16) | word(UBC_BAMRAL);
+		u.bbra = static_cast<uint16_t>(word(UBC_BBRA));
+		u.barb = (word(UBC_BARBH) << 16) | word(UBC_BARBL);
+		u.bamrb = (word(UBC_BAMRBH) << 16) | word(UBC_BAMRBL);
+		u.bbrb = static_cast<uint16_t>(word(UBC_BBRB));
+		u.bdrb = (word(UBC_BDRBH) << 16) | word(UBC_BDRBL);
+		u.bdmrb = (word(UBC_BDMRBH) << 16) | word(UBC_BDMRBL);
+		u.brcr = static_cast<uint16_t>(word(UBC_BRCR));
+		// A channel breaks only with its three groups set (6.3.1 item 1, p. 120); in the compatible mode
+		// channel B's registers are not valid (6.3.8 item 1, p. 127: only table 6.2's are).
+		auto can = [](uint16_t bbr, uint16_t cp, uint16_t id) -> bool
+		{
+			return (bbr & cp) && (bbr & id) && (bbr & (BBR_RW_WRITE | BBR_RW_READ));
+		};
+		const uint16_t bbrb = (u.brcr & BRCR_UMD) ? u.bbrb : static_cast<uint16_t>(0);
+		u.data = can(u.bbra, BBR_CP_CPU, BBR_ID_DATA) || can(bbrb, BBR_CP_CPU, BBR_ID_DATA);
+		// An instruction fetch is a read (6.3.6's example C, p. 124: set for write, it does not break).
+		u.fetch = (can(u.bbra, BBR_CP_CPU, BBR_ID_FETCH) && (u.bbra & BBR_RW_READ))
+			|| (can(bbrb, BBR_CP_CPU, BBR_ID_FETCH) && (bbrb & BBR_RW_READ));
+		// The DMAC fetches no instruction (6.3.6's DMAC example, p. 125).
+		u.dma = can(u.bbra, BBR_CP_PERIPHERAL, BBR_ID_DATA) || can(bbrb, BBR_CP_PERIPHERAL, BBR_ID_DATA);
+		// The sequence is channel A, then channel B: outside it there is no channel A to remember.
+		if(!(u.brcr & BRCR_UMD) || !(u.brcr & BRCR_SEQ)) u.seqA = false;
+		//? EBBE: the cycles of an external bus master while this chip has released the bus (6.3.4, p. 122). On
+		//? the Saturn each SH-2 would see the other's and the SCU's that way; which of them reach the comparator
+		//? is not known here, so none is compared, and a program that sets the bit is told.
+		if((u.brcr & BRCR_EBBE) && this->alertIllegal != Alert::Off)
+			this->_warn("user break controller: EBBE is set in BRCR, and an external bus master's cycles are not compared (#213)");
+	}
+
+	// Whether a bus cycle meets a channel's conditions: 0 is channel A, 1 is channel B.
+	bool Sh2::_ubcChannel(int channel, uint32_t addr, uint32_t size, bool write, bool fetch, bool peripheral, uint32_t value) const
+	{
+		const Ubc& u = this->ubc;
+		const bool compatible = !(u.brcr & BRCR_UMD);
+		if(channel && compatible) return false;   // 6.3.8 item 1 (p. 127)
+		const uint16_t bbr = channel ? u.bbrb : u.bbra;
+		// The three groups (6.2.3, pp. 112-113). A group at 00 has neither of its bits, so it never passes.
+		if(!(bbr & (peripheral ? BBR_CP_PERIPHERAL : BBR_CP_CPU))) return false;
+		if(!(bbr & (fetch ? BBR_ID_FETCH : BBR_ID_DATA))) return false;
+		if(!(bbr & (write ? BBR_RW_WRITE : BBR_RW_READ))) return false;
+		// The operand size, when it is a condition. An instruction is a word access (6.2.3's note, p. 113),
+		// and so is given here as size 2.
+		const uint16_t sz = bbr & BBR_SZ;
+		if(sz != 0 && sz != (size == 1 ? BBR_SZ_BYTE : size == 2 ? BBR_SZ_WORD : BBR_SZ_LONG)) return false;
+		// The address, less the bits the mask register takes out of the condition (6.2.2, p. 112). A data
+		// access is compared from the bit its size starts at (table 6.3, p. 121): a longword's bits 31-2, a
+		// word's 31-1, a byte's 31-0; the compatible mode always compares the 32 (6.3.8 item 2, p. 127). A
+		// fetch compares them all too: 6.3.6's example C (p. 124) does not break for an odd address.
+		uint32_t ignored = channel ? u.bamrb : u.bamra;
+		if(!fetch && !compatible) ignored |= size - 1;
+		if(((addr ^ (channel ? u.barb : u.bara)) & ~ignored) != 0) return false;
+		// Channel B's data, in a data access only: if channel B is selected for an instruction fetch cycle,
+		// the value in break data register B (BDRB) is disregarded (6.3.2 item 5, p. 121). A word or a byte is
+		// compared with the register's low bits; bits 31-16 of BDRB and BDMRB carry no weight (6.3.3 item 3, p. 122).
+		//? The manual asks for a byte's value in both bits 15-8 and 7-0, which says the byte arrives on one
+		//? lane or the other; which one is not said. It is compared with bits 7-0: a program that sets both as
+		//? asked gets the same answer either way.
+		//? DBEB with no operand size set ("specify the operand size", 6.2.7 note 1, p. 116): the access's own
+		//? size is used.
+		if(channel && !fetch && (u.brcr & BRCR_DBEB))
+		{
+			uint32_t compared = ~u.bdmrb;
+			if(size == 2) compared &= 0xFFFF;
+			else if(size == 1) compared &= 0xFF;
+			if(((value ^ u.bdrb) & compared) != 0) return false;
+		}
+		return true;
+	}
+
+	// A bus cycle of the CPU (an instruction fetch, a data access, the stacking and the vector read of
+	// exception handling: 6.3.3 item 1, p. 121) or of the on-chip DMAC goes past the comparator. Returns true
+	// when it asked for the user break interrupt.
+	// The interrupt is level 15 and waits like any other while SR's mask is 15 (6.3.1 item 3, p. 120): it goes
+	// in the queue step() serves, at its front, since at level 15 it is above IRL15 (table 5.4, p. 87) and the
+	// first of a level is the one served.
+	//? The flags are "set when conditions match" and "not cleared" by the chip (6.2.9): a match with a flag
+	//? already at 1 asks again, and one request is kept (the queue holds one per vector). Whether the chip
+	//? would hold a second request apart is not said.
+	//? In the sequence, each channel's flag is set by its own match, as its bit's description reads, and only
+	//? channel B's match after channel A's asks for the interrupt; whether channel B's flag is set without the
+	//? sequence met is not said. Channel A's match is forgotten once the sequence is met.
+	bool Sh2::_ubcCycle(uint32_t addr, uint32_t size, bool write, bool fetch, bool peripheral, uint32_t value)
+	{
+		const bool a = this->_ubcChannel(0, addr, size, write, fetch, peripheral, value);
+		const bool b = this->_ubcChannel(1, addr, size, write, fetch, peripheral, value);
+		if(!a && !b) return false;
+		Ubc& u = this->ubc;
+		const bool compatible = !(u.brcr & BRCR_UMD);
+		bool asks = false;
+		uint16_t flags = 0;
+		if(!compatible && (u.brcr & BRCR_SEQ))
+		{
+			// Channel A and B conditions are considered matched only when B matches in a later bus cycle than the one
+			// where A matched (6.3.7 item 2, p. 126): channel B is looked at first, against the channel A of the
+			// cycles before this one.
+			if(b)
+			{
+				flags |= peripheral ? BRCR_CMFPB : BRCR_CMFCB;
+				if(u.seqA) { asks = true; u.seqA = false; }
+			}
+			if(a)
+			{
+				flags |= peripheral ? BRCR_CMFPA : BRCR_CMFCA;
+				u.seqA = true;
+			}
+		}
+		else
+		{
+			if(a) flags |= peripheral ? BRCR_CMFPA : BRCR_CMFCA;
+			if(b) flags |= peripheral ? BRCR_CMFPB : BRCR_CMFCB;
+			asks = true;
+		}
+		// In the compatible mode, a match of the break conditions sets no flag (6.3.8 item 1, p. 127).
+		if(!compatible)
+		{
+			u.brcr |= flags;
+			this->internalRegs[UBC_BRCR] = static_cast<uint8_t>(u.brcr >> 8);
+			this->internalRegs[UBC_BRCR + 1] = static_cast<uint8_t>(u.brcr & 0xFF);
+		}
+		if(!asks) return false;
+		for(const auto& q : this->irqPending)
+			if(q.vector == VEC_USER_BREAK) return true;
+		this->irqPending.insert(this->irqPending.begin(), { UBC_LEVEL, VEC_USER_BREAK });
+		if(UBC_LEVEL > this->irqLevelMax) this->irqLevelMax = UBC_LEVEL;
+		return true;
+	}
+
+	// The fetch of the instruction step() is about to execute, with the break before or after it (PCBA, PCBB;
+	// the compatible mode's is before: 6.3.8 item 1, p. 127).
+	// Before: the PC saved is the one matching the break condition, and the user break interrupt fires ahead
+	// of the instruction being fetched (6.3.5 item 1, p. 122), so with SR's mask at 14 or lower it is taken
+	// here; at 15 it waits and the instruction runs (6.3.1 item 3). The handler's first instruction is fetched
+	// too and goes past the comparator the same way, now with the mask at 15.
+	// After: the request waits for the next instruction boundary, where step() serves it with the PC "executed
+	// after the one that matches" stacked (6.3.5 item 2).
+	// It is called once the instruction is sure to run: overrun-fetched instructions (those grabbed at a branch
+	// or while switching into an interrupt handler and never executed) are excluded (6.3.2 item 3, p. 121).
+	// While an address error waits nothing is accepted (step(), _aeWaits).
+	//? With both channels matching one fetch, one before and one after, it is taken before.
+	//? The instructions after which the chip accepts no interrupt (LDC, STC and their like: "an instruction
+	//? following an interrupt-disabled instruction", 6.3.2 item 3) are not told apart by this core for any
+	//? interrupt, the user break among them: a break set on the instruction after one is taken before it, where
+	//? the chip takes it one instruction later.
+	void Sh2::_ubcFetch(bool aeWaits)
+	{
+		for(;;)
+		{
+			const uint32_t pc = this->pc;
+			// No instruction is fetched there: it is an address error (step(), table 4.6).
+			if((pc & 1) || pc >= ONCHIP_PERIPHERAL_BASE) return;
+			const Ubc& u = this->ubc;
+			const bool compatible = !(u.brcr & BRCR_UMD);
+			const bool beforeA = this->_ubcChannel(0, pc, 2, false, true, false, 0) && (compatible || !(u.brcr & BRCR_PCBA));
+			const bool beforeB = this->_ubcChannel(1, pc, 2, false, true, false, 0) && !(u.brcr & BRCR_PCBB);
+			// In the sequence only channel B's match can ask (6.3.7 item 3 wants channel A's set before).
+			const bool before = (!compatible && (u.brcr & BRCR_SEQ)) ? beforeB : (beforeA || beforeB);
+			if(!this->_ubcCycle(pc, 2, false, true, false, 0)) return;
+			if(!before || aeWaits || ((this->sr >> 4) & 0xF) >= UBC_LEVEL) return;
+			for(size_t i = 0; i < this->irqPending.size(); i++)
+				if(this->irqPending[i].vector == VEC_USER_BREAK) { this->irqPending.erase(this->irqPending.begin() + i); break; }
+			int32_t mx = -1;
+			for(const auto& q : this->irqPending)
+				if(q.level > mx) mx = q.level;
+			this->irqLevelMax = mx;
+			this->_serveInterrupt(UBC_LEVEL, VEC_USER_BREAK);
+		}
+	}
+
+	// A data read of the CPU with a channel able to match one: the read is made through the same accessor,
+	// with the comparator off for it, and then compared with the value it gave (channel B's data condition
+	// needs it; 6.3.3 item 3, p. 121).
+	uint32_t Sh2::_ubcRead(uint32_t addr, uint32_t size)
+	{
+		this->ubc.data = false;
+		const uint32_t value = size == 1 ? this->readByte(addr) : size == 2 ? this->readWord(addr) : this->readLong(addr);
+		this->ubc.data = true;
+		this->_ubcCycle(addr, size, false, false, false, value);
+		return value;
 	}
 
 	// ---------- SH7604 on-chip DMAC (0xFFFFFF80-0xFFFFFFB3) ----------
@@ -1512,7 +1767,19 @@ uint32_t Sh2::_dmacValue(uint32_t off)
 				// count it; then AE is set and the DMAC stops (9.2.7, p. 243; p. 283) and the CPU takes the
 				// DMA address error, vector 10, at its next instruction boundary (#72).
 				const bool errs = accessErrs(sar, static_cast<uint32_t>(width)) || accessErrs(dar, static_cast<uint32_t>(width));
-				if(width == 1)      this->bus.writeByte(dar, this->bus.readByte(sar));
+				if(this->ubc.dma)
+				{
+					// The DMAC's read and write are peripheral cycles for the UBC (6.2.3, p. 112; #213), each a
+					// data access of the transfer's size (the size the CPU/DMAC data access operand
+					// specifies, p. 113).
+					const uint32_t v = (width == 1) ? this->bus.readByte(sar) : (width == 2) ? this->bus.readWord(sar) : this->bus.readLong(sar);
+					this->_ubcCycle(sar, static_cast<uint32_t>(width), false, false, true, v);
+					this->_ubcCycle(dar, static_cast<uint32_t>(width), true, false, true, v);
+					if(width == 1)      this->bus.writeByte(dar, v);
+					else if(width == 2) this->bus.writeWord(dar, v);
+					else                 this->bus.writeLong(dar, v);
+				}
+				else if(width == 1) this->bus.writeByte(dar, this->bus.readByte(sar));
 				else if(width == 2) this->bus.writeWord(dar, this->bus.readWord(sar));
 				else                 this->bus.writeLong(dar, this->bus.readLong(sar));
 				sar = (sar + incSrc);
@@ -1701,6 +1968,10 @@ int32_t Sh2::step()
 
 	// The PC is recorded BEFORE the fetch: that way the second to last in the history is the
 	// instruction that jumped into nothing, and the last one the first opcode of zeros.
+	// The UBC's break on an instruction fetch (#213): the instruction at the PC is about to be fetched and run,
+	// so its address goes past the comparator, and a break before execution is taken here.
+	if(this->ubc.fetch) this->_ubcFetch(aeWaits);
+
 	if(this->tracing){ this->histPc[this->histIdx] = (int32_t)this->pc; this->histIdx = (this->histIdx + 1) & 15; }
 
 	const uint32_t pcBefore = this->pc;
@@ -1909,6 +2180,13 @@ void Sh2::jumpDelayed(uint32_t dest)
 	// even though its loop was cached (the bra came out of the cache but its delay slot was
 	// read from memory already erased by the master).
 	const uint32_t slotPc = this->pc;
+	// The UBC's break on the slot's fetch (#213), before or after: the interrupt is raised ahead of the
+	// first instruction it is then accepted on (6.3.2 items 3
+	// and 4, p. 121), which is the branch's target: step() serves the request there.
+	//? The PC stacked is then the target's: the break happens ahead of the instruction on which the
+	//? following interrupt gets accepted, so the PC stored points at the break (6.3.5 item 1, p. 122),
+	//? read as the address where the break is taken, not the slot's. The console is to say.
+	if(this->ubc.fetch && !(slotPc & 1) && slotPc < ONCHIP_PERIPHERAL_BASE) this->_ubcCycle(slotPc, 2, false, true, false, 0);
 	const uint16_t slot = this->readInstr(this->pc);
 	this->pc = (this->pc + 2) & 0xFFFFFFFF;
 	// An instruction that rewrites the PC in a delay slot is an illegal slot instruction, like undefined
