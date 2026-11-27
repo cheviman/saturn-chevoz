@@ -1,10 +1,11 @@
 /**
  *    Name:         sh2.h
  *    Description:  The Hitachi SH-2 (SH7604), master or slave: the interpreter, the on-chip
- *                  modules (DIVU, DMAC, FRT, WDT, SCI, BSC, INTC) and the instruction cache.
+ *                  modules (DIVU, DMAC, FRT, WDT, SCI, BSC, INTC, UBC) and the instruction cache.
  *                  A line-for-line port of htmlsaturn's sh2.js: the comments there carry the
- *                  hardware facts and are kept in sh2.cpp.
- *    Version:      0.1.3
+ *                  hardware facts and are kept in sh2.cpp. The user break controller is not in
+ *                  sh2.js: it is written from section 6 of the SH7604 hardware manual (#213).
+ *    Version:      0.1.4
  *    Created:      16-11-2026
  *    Modified:     26-11-2026
  *    Author:       Sebastian Toyos
@@ -176,6 +177,24 @@ public:
 	// it leaves depends only on the cycle, not on when it is called (sh2.cpp, _sciPutToDay).
 	void sciFlush();
 	std::array<uint8_t, 0x200> internalRegs;
+
+	// --- User break controller (#213): SH7604 hardware manual, section 6 (pp. 107-127) ---
+	// The registers stay in internalRegs, where the program reads them back; these are the same values put
+	// together when one is written (_ubcRecalc), and what a bus cycle is compared against (_ubcCycle).
+	struct Ubc
+	{
+		uint32_t bara, bamra;   // channel A: address and its mask (6.2.1, 6.2.2)
+		uint32_t barb, bamrb;   // channel B's (6.2.4, 6.2.5)
+		uint32_t bdrb, bdmrb;   // channel B: data and its mask (6.2.6, 6.2.7)
+		uint16_t bbra, bbrb;    // the bus cycles each channel breaks on (6.2.3, 6.2.8)
+		uint16_t brcr;          // the control register and its four flags (6.2.9)
+		// What the accessors look at before comparing anything: with the three false, as a reset leaves
+		// them and as every game measured so far keeps them, a bus cycle costs one test more and no call.
+		bool data;              // a channel can match a data access of the CPU
+		bool fetch;             // a channel can match an instruction fetch
+		bool dma;               // a channel can match a cycle of the on-chip DMAC
+		bool seqA;              // sequential condition: channel A matched in an earlier bus cycle (6.3.7 item 2)
+	} ubc;
 
 	// --- Folded warnings (#196) ---
 	// A program in an exception loop meets the same undefined code at the same PC every few instructions,
