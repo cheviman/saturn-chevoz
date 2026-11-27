@@ -98,6 +98,8 @@ Vdp1::Vdp1(SystemBus* bus)
 	  _pris{},
 	  _ccrs{},
 	  _fbcrSwitch(0),
+	  _fbcrDisplay(0),
+	  weaveFields(false),
 	  _loprPending(0),
 	  lastPlot(false),
 	  lastErase(false),
@@ -592,6 +594,8 @@ bool Vdp1::_swapBanks()
 	//? (see plot()): a write in the V blank is latched here before the next drawing, as at the console's
 	//? switch; a write during the display, before the console's switch, reaches the drawing one frame later
 	//? here. Not measured on a console (#1-#3).
+	// The bank now displayed was drawn with the latch before this one (#215)
+	this->_fbcrDisplay = this->_fbcrSwitch;
 	this->_fbcrSwitch = this->_fbcr() & FBCR_AT_SWITCH;
 	// LOPR: the bank change LATCHES COPR (the address of the last command
 	// processed in this frame). The register is written in the next plot();
@@ -1807,16 +1811,23 @@ std::vector<uint8_t>& Vdp1::_composeOutput(const std::vector<uint8_t>* prioVdp2,
 	// belong to it.
 	bool dupX = this->width > this->_fbWidth;
 	bool dupY = this->height  > this->_fbHeight;
+	// #215: a capture in double-density interlace whose two banks were each drawn with DIE takes, for each VDP2
+	// line, the bank whose DIL is the line's field (DIL 1 draws the odd lines, _checkDil); the drawing bank is
+	// whole by then, its frame drawn. Otherwise the display bank, as always.
+	const bool weave = this->weaveFields && dupY && !this->workerMode && ((this->_fbcrDisplay & FBCR_DIE) != 0) &&
+		((this->_fbcrSwitch & FBCR_DIE) != 0) && (this->bus->vdp1Fb.size() == src.size());
+	const uint32_t displayField = ((this->_fbcrDisplay & FBCR_DIL) != 0) ? 1 : 0;
 
 	for(uint32_t y = 0; y < this->height; y++)
 	{
 		uint32_t rowFb = (dupY ? (y >> 1) : y) * this->_fbWidth;
+		const std::vector<uint8_t>& bank = (weave && ((y & 1) != displayField)) ? this->bus->vdp1Fb : src;
 		for(uint32_t x = 0; x < this->width; x++)
 		{
 			uint32_t k = y * this->width + x;
 			uint32_t o = k * 4;
 			uint32_t sx = dupX ? (x >> 1) : x;
-			uint16_t pix = bpp16 ? this->_fbRead(src, rowFb + sx) : src[rowFb + sx];
+			uint16_t pix = bpp16 ? this->_fbRead(bank, rowFb + sx) : bank[rowFb + sx];
 
 			if(pix == 0) { out[o + 3] = 0; continue; }   // 0 is always transparent
 			//? A shadow sprite the window hides casts no shadow: the window makes the sprite transparent and the

@@ -667,8 +667,11 @@ namespace
 		else
 			vdp2->render(cfg.get());
 		const std::vector<uint8_t>* sprites = nullptr;
+		// #215: in double-density interlace each field takes the VDP1 bank drawn for it
+		vdp1->weaveFields = (((vdp2->_r(HEADLESS_TVMD) >> HEADLESS_LSMD_SHIFT) & HEADLESS_LSMD_MASK) == HEADLESS_LSMD_DOUBLE);
 		try { sprites = &vdp1->compose(&vdp2->priorities, &vdp2->fb, &vdp2->shadowOk, &vdp2->fbBeforeOffset, &vdp2->spriteShown, &vdp2->_alpha, &vdp2->spriteLineColor); }
-		catch(const std::exception& e) { std::cout << "FAIL VDP1 compose: " << e.what() << std::endl; return 1; }
+		catch(const std::exception& e) { vdp1->weaveFields = false; std::cout << "FAIL VDP1 compose: " << e.what() << std::endl; return 1; }
+		vdp1->weaveFields = false;
 		std::vector<uint8_t>& fb = vdp2->fb;
 		for(size_t i = 0, n = std::min(sprites->size(), fb.size()); i + 3 < n; i += 4)
 		{

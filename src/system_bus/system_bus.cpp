@@ -3799,6 +3799,14 @@ void SystemBus::vblankIn()
 void SystemBus::vblankOut()
 {
 	tvstat &= ~0x0008;
+	// A field starts: in interlace (TVMD LSMD 10B or 11B) ODD names it, the fields alternating; non-interlaced it is
+	// always 1 (ST-058-R2 p. 22, "Scan Field Flag"; #217).
+	//? Whether ODD changes at VBLANK-OUT or at VBLANK-IN, and which field comes first, is not measured: here at
+	//? VBLANK-OUT, the field after an odd one even.
+	if(!this->vdp2Regs.empty() && (((this->vdp2Regs[BUS_TVMD_LOW] >> BUS_LSMD_SHIFT) & BUS_LSMD_MASK) >= BUS_LSMD_SINGLE))
+		tvstat ^= BUS_TVSTAT_ODD;
+	else
+		tvstat |= BUS_TVSTAT_ODD;
 	_scuDmaPerEvent(1);   // DMA channels armed on VBlank-OUT
 	_scuIrq(1, 0xE, 0x41);
 	// The Timer 0 line counter starts from zero every frame and is compared
@@ -3968,6 +3976,10 @@ SystemBus::TvGeometry SystemBus::tvGeometry()
 	// Double-density: 224 -> 448. It is the mode of Sega Touring Car and Daytona CCE
 	// (704x448), which without this got half the height.
 	if(((tvmd >> 6) & 0x3) == 3 && height > 0) height *= 2;
+	// The exclusive monitor (HRESO 100B-111B) shows 480 lines and ignores VRESO (ST-058-R2 p. 17; #216).
+	//? Its scan at 31 kHz (the lines a frame, where VBLANK falls) is not in our copy's text: the timing is left
+	//? as VRESO's, only the picture's geometry is the manual's.
+	if((tvmd & BUS_HRESO_MASK) >= BUS_HRESO_EXCLUSIVE) height = BUS_EXCLUSIVE_LINES;
 	return { true, width, height };
 }
 
@@ -5328,6 +5340,17 @@ bool SystemBus::_cdFlsStep()
 // TVMD screen geometry (see tvGeometry): bus.js BUS_HRESO_WIDTH / BUS_VRESO_HEIGHT
 const uint32_t SystemBus::BUS_HRESO_WIDTH[8] = { 320, 352, 640, 704, 320, 352, 640, 704 };
 const int32_t SystemBus::BUS_VRESO_HEIGHT[4]  = { 224, 240, 256, -1 };   // -1 = "Not Allowed": do not touch the height
+// TVMD's low byte in the register area, LSMD's bits there (7-6) and its single-density value, and TVSTAT's ODD
+// (ST-058-R2 pp. 16-17, p. 22; #217)
+const uint32_t SystemBus::BUS_TVMD_LOW = 0x01;
+const int SystemBus::BUS_LSMD_SHIFT = 6;
+const int SystemBus::BUS_LSMD_MASK = 0x3;
+const int SystemBus::BUS_LSMD_SINGLE = 2;
+const uint16_t SystemBus::BUS_TVSTAT_ODD = 0x0002;
+// TVMD HRESO's mask, the first exclusive monitor value and its lines (ST-058-R2 pp. 16-17; #216)
+const uint32_t SystemBus::BUS_HRESO_MASK = 0x7;
+const uint32_t SystemBus::BUS_HRESO_EXCLUSIVE = 4;
+const int32_t SystemBus::BUS_EXCLUSIVE_LINES = 480;
 
 // The JS comp(n): a SharedArrayBuffer where the browser can share it with the VDP1 worker, a plain
 // buffer otherwise. The native core has no worker: always a plain zeroed buffer of n bytes.

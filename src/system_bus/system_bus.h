@@ -150,6 +150,14 @@ public:
     // Tables (defined in .cpp)
     static const uint32_t BUS_HRESO_WIDTH[8];
     static const int32_t BUS_VRESO_HEIGHT[4]; // -1 for Not Allowed
+    static const uint32_t BUS_HRESO_MASK;
+    static const uint32_t BUS_HRESO_EXCLUSIVE;
+    static const int32_t BUS_EXCLUSIVE_LINES;
+    static const uint32_t BUS_TVMD_LOW;
+    static const int BUS_LSMD_SHIFT;
+    static const int BUS_LSMD_MASK;
+    static const int BUS_LSMD_SINGLE;
+    static const uint16_t BUS_TVSTAT_ODD;
     
     // --- Nested Structs for CD State ---
     struct CdPos {

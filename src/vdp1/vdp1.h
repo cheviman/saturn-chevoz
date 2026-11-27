@@ -154,6 +154,12 @@ public:
     // FBCR's EOS, DIE and DIL as the last frame buffer switch left them (_swapBanks): the drawing takes them
     // from here, not from the register (ST-013-R3 p.35, #166)
     uint16_t _fbcrSwitch;
+    // #215: the latch the display bank was drawn with (the one before the last switch), so a double-density
+    // capture can tell which field each bank holds
+    uint16_t _fbcrDisplay;
+    // #215: the headless's capture in double-density interlace sets it while it composes: each VDP2 field takes the
+    // bank drawn for it (the display bank or the drawing one), as the TV weaves two frames
+    bool weaveFields;
 
     // Latched LOPR
     uint32_t _loprPending;
