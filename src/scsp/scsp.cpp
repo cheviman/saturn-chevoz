@@ -1,9 +1,9 @@
 /**
  *    Name:         scsp.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.2.0
+ *    Version:      0.3.0
  *    Created:      17-11-2026
- *    Modified:     26-11-2026
+ *    Modified:     27-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -631,7 +631,11 @@ void ScspEngine::_egAdvance(ScspSlot* s)
 	if(s->att >= SCSP_ENV_MASK)
 	{
 		s->att = SCSP_ENV_MASK;
-		if(s->ecurp == PHASE_RELEASE) s->egOff = 1;
+		if(s->ecurp == PHASE_RELEASE && !s->egOff)
+		{
+			s->egOff = 1;
+			if(this->endHook) this->endHook(s->num);   // --scsp-keys (#208)
+		}
 	}
 }
 
@@ -654,8 +658,9 @@ void ScspEngine::notifyWrite(int off, int size)
 	this->_decodeSlot(num);
 
 	// A sounding slot's pitch, level or place written (--scsp-keys's "set", #203): the words $0C, $10 and $16 of
-	// the slot (ST-077-R2 p. 25, Figure 4.2), by overlap, as a byte or a word may be written.
-	if(this->setHook && this->slots[num].ecurp != PHASE_RELEASE)
+	// the slot (ST-077-R2 p. 25, Figure 4.2), by overlap, as a byte or a word may be written. Sounding: keyed on, or
+	// released and its release not ended (#208: a song's changes reach a note in its release).
+	if(this->setHook && (this->slots[num].ecurp != PHASE_RELEASE || !this->slots[num].egOff))
 	{
 		const int first = off & 0x1F, last = first + size - 1;
 		for(int word : { 0x0C, 0x10, 0x16 })
@@ -728,6 +733,8 @@ void ScspEngine::_keyOff(ScspSlot* s)
 	// the key off, then 60H, 26-11-2026).
 	s->ecurp = PHASE_RELEASE;
 	if(this->keyHook) this->keyHook(s->num, false);   // --scsp-keys (#200)
+	// A one-pass sample already past LEA: the slot was silent keyed on, and released it sounds no more (#208).
+	if(s->egOff && this->endHook) this->endHook(s->num);
 }
 
 // --------------------------------------------------------------------------
@@ -757,7 +764,12 @@ bool ScspEngine::_limitPhase(ScspSlot* s)
 	switch(s->lpctl)
 	{
 		case 0:                        // no loop: the slot dies when it passes LEA
-			if(s->fcnt > s->lea) { s->egOff = 1; s->att = SCSP_ENV_MASK; return false; }
+			if(s->fcnt > s->lea)
+			{
+				// Released, it stops sounding here (--scsp-keys's "end", #208); keyed on, at its key off.
+				if(!s->egOff && s->ecurp == PHASE_RELEASE && this->endHook) this->endHook(s->num);
+				s->egOff = 1; s->att = SCSP_ENV_MASK; return false;
+			}
 			break;
 
 		case 1:                        // normal forward loop
