@@ -63,8 +63,9 @@ py tests/compare/audio_hash.py rally.wav rally 1200
 `--scsp-keys <file>` writes every key on and key off the SCSP's slots take (#200), one text line each:
 `<frame> <sample> <on|off> <slot>` and the slot's 16 register words as they were written, four hex digits each,
 `sample` being the index in `--audio`'s WAV of the first sample after it. A key on while the slot is on, or a key off
-while it is released, is ignored by the chip and writes nothing. The sequence test of the sound driver (#107) checks
-every note against it.
+while it is released, is ignored by the chip and writes nothing. A `set` line is a write of a sounding slot's pitch,
+level or place (#203): keyed on, or released until its release ends (#208), which an `end` line marks. The sequence
+test of the sound driver (#107) checks every note against it.
 
 The console's settings go in through the SMPC's SMEM, the 4 bytes of battery-backed memory the BIOS keeps
 the language and the rest in (#151): `--smem <8 hex digits>` gives them at power-on, SMEM1 first as INTBACK

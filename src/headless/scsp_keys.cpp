@@ -1,11 +1,11 @@
 /**
  *    Name:         scsp_keys.cpp
  *    Description:  saturn_headless --scsp-keys <file> (#200): every key on and key off the SCSP's slots take, and
- *                  every write of a sounding slot's pitch, level or place (#203), with the frame, the sample it
- *                  took effect at and the slot's registers, one text line each.
- *    Version:      0.2.0
+ *                  every write of a sounding slot's pitch, level or place (#203), and every release's end (#208),
+ *                  with the frame, the sample it took effect at and the slot's registers, one text line each.
+ *    Version:      0.3.0
  *    Created:      25-11-2026
- *    Modified:     26-11-2026
+ *    Modified:     27-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "headless/scsp_keys.h"
@@ -31,6 +31,7 @@ void ScspKeysWriter::attach(ScspEngine& engine)
 {
 	engine.keyHook = [this, &engine](int slot, bool on) { _line(engine, slot, on ? "on" : "off"); };
 	engine.setHook = [this, &engine](int slot) { _line(engine, slot, "set"); };
+	engine.endHook = [this, &engine](int slot) { _line(engine, slot, "end"); };
 }
 
 void ScspKeysWriter::_line(const ScspEngine& engine, int slot, const char* kind)
