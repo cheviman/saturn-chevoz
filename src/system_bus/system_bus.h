@@ -424,6 +424,8 @@ public:
     
     // Page Table
     std::vector<Page> pages;
+    // What an SH-2 waits on each page (#117), the table Bus::waits points at: built with the pages (_buildWaits).
+    std::vector<BusWaits> waitTable;
 
     // --- Methods ---
     SystemBus();
@@ -557,6 +559,7 @@ public:
     void _latchHv();
     uint16_t _vcntOfLine(uint32_t line);
     void _buildPages();
+    void _buildWaits();
     void putCartridge(Cartridge* cart);
     
     // Bus Interface Overrides

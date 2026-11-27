@@ -102,6 +102,9 @@ public:
 
 	//? JS numbers don't wrap: 64 bits here so a long run can't overflow where the JS wouldn't.
 	int64_t cycles;
+	// The cycles the bus held this CPU in the instruction running (#117): its data accesses through the bus, each
+	// by the bus's table (Bus::waits). _stepEnd charges them with the instruction's states and clears them.
+	uint32_t busWait = 0;
 	bool halted;
 	bool sleeping;
 	bool nmiPending;

@@ -1,10 +1,11 @@
 /**
  *    Name:         bus.h
  *    Description:  What a CPU sees of the rest of the machine: byte, word and long accesses, and
- *                  an optional page table for the fast paths (a null page means MMIO).
- *    Version:      0.1.0
+ *                  an optional page table for the fast paths (a null page means MMIO), and what an SH-2 waits on each
+ *                  page (#117).
+ *    Version:      0.1.1
  *    Created:      16-11-2026
- *    Modified:     16-11-2026
+ *    Modified:     27-11-2026
  *    Author:       Sebastian Toyos
  */
 #pragma once
@@ -26,6 +27,15 @@ struct Page
 	bool cram;
 };
 
+// The cycles an SH-2 waits on a page past its instruction's own state (#117): a data access by size (byte, word,
+// longword: index size >> 1) and direction, through the cache-through partition or with the cache off. What each
+// area costs is the console's measurement (sdk/tests/bus_timing), in system_bus.cpp.
+struct BusWaits
+{
+	uint8_t read[3];
+	uint8_t write[3];
+};
+
 class Bus
 {
 public:
@@ -40,6 +50,10 @@ public:
 
 	// nullptr when the bus has no page table (the tests' flat RAM, for instance).
 	const Page* pages = nullptr;
+
+	// What an SH-2's access to each 64 KB page costs past its instruction's state (#117), by page as `pages` is;
+	// nullptr when the bus charges nothing (the tests' flat RAM).
+	const BusWaits* waits = nullptr;
 };
 
 }

@@ -4247,6 +4247,18 @@ void SystemBus::_buildPages()
 	// inserting or removing a cartridge would leave the CPU reading the old map.
 	if(this->cpuMaster) this->cpuMaster->invalidateFetch();
 	if(this->cpuSlave) this->cpuSlave->invalidateFetch();
+
+	this->_buildWaits();
+}
+
+// ---------- What an SH-2 waits on each area (#117) ----------
+// An access costs its instruction's state (SH2_CYCLES, the SH7604 tables) and the cycles the bus holds the CPU
+// past it, which the manuals don't give whole: the console's measurement (sdk/tests/bus_timing) does, area by
+// area. A page with no figure charges nothing.
+void SystemBus::_buildWaits()
+{
+	this->waitTable.assign(0x800, BusWaits{ { 0, 0, 0 }, { 0, 0, 0 } });
+	this->Bus::waits = this->waitTable.data();
 }
 
 // Puts a cartridge in the A-bus slot (a Cartridge instance, or null to
