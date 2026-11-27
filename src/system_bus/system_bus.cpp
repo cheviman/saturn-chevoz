@@ -1,9 +1,9 @@
 /**
  *    Name:         system_bus.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.2
+ *    Version:      0.1.3
  *    Created:      17-11-2026
- *    Modified:     25-11-2026
+ *    Modified:     26-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -3460,12 +3460,23 @@ uint32_t SystemBus::_scspTimWritten(uint32_t base, uint32_t off, uint32_t val, i
 // Why it matters: a driver that waits for a sample to end or loop
 // polls CA. Always returning 0 spins forever.
 // Called by scspRead when the read touches $408 (see further up in this file).
-void SystemBus::_scspRefreshCa()   //ok, 17-07-2026
+//
+// Bits 6-0, under CA, are the monitored slot's envelope (#202): bits 6-5 its segment (0 attack, 1 decay 1,
+// 2 decay 2, 3 release) and bits 4-0 the top 5 bits of its attenuation (0 the loudest, 1FH silence).
+// The manual places nothing there; the console reads it (26-11-2026, US Model 2, sdk/tests/scsp_envelope
+// 0.2.0: 7FH at rest, and in each of its 128 tests the bits moved as the segment and level do, e.g.
+// release 10H: 40H at full level in decay 2, 60H at the key off, 61H 1005 samples later, 62H at 2030),
+// the layout MAME reads. The native gives its own envelope's segment and level there, so the disc reads the
+// native's tables as it reads the console's rates.
+void SystemBus::_scspRefreshCa()   //ok, 26-11-2026
 {
 	if(!this->scspEngine) return;
 	uint32_t mslc = (this->scspRam[0x408] >> 3) & 0x1F;
-	uint32_t ca = (static_cast<uint32_t>(this->scspEngine->slots[mslc].fcnt) >> (10 + 12)) & 0xF;
-	uint32_t w = (mslc << 11) | (ca << 7);
+	const ScspSlot& slot = this->scspEngine->slots[mslc];
+	uint32_t ca = (static_cast<uint32_t>(slot.fcnt) >> (10 + 12)) & 0xF;
+	// The attenuation the engine plays with, 3FFH once the slot is off.
+	uint32_t att = slot.egOff ? SCSP_ENV_MASK : static_cast<uint32_t>(slot.att);
+	uint32_t w = (mslc << 11) | (ca << 7) | ((static_cast<uint32_t>(slot.ecurp) & 3) << 5) | ((att >> 5) & 0x1F);
 	this->scspRam[0x408] = (w >> 8) & 0xFF;
 	this->scspRam[0x409] = w & 0xFF;
 }

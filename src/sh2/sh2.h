@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <functional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace saturn
@@ -33,6 +34,7 @@ class Sh2
 {
 public:
 	Sh2(Bus& bus, const char* name);
+	~Sh2();   // writes the counts of the folded warnings still pending (warnFlush)
 
 	// --- Execution ---
 	int32_t step();
@@ -195,8 +197,26 @@ public:
 	void sciFlush();
 	std::array<uint8_t, 0x200> internalRegs;
 
+	// --- Folded warnings (#196) ---
+	// A program in an exception loop meets the same undefined code at the same PC every few instructions,
+	// and each alert's dump is 8 lines: cJSON's misc_tests (#194) wrote without limit until a run of 3,000
+	// frames was stopped at 11 GB. So a warning whose head and PC were already written is counted instead of
+	// written again, and its count is written when a warning not seen before is (the program moved on), at
+	// the end of the run (the front end calls warnFlush) and when this CPU goes away (the destructor).
+	// A run whose warnings are all different writes what it wrote before.
+	void warnFlush();
+
 private:
 	void log(LogLevel level, const std::string& msg);
+	struct WarnFolded
+	{
+		std::string head;   // the alert's first line, as written
+		uint32_t pc;        // the PC it was met at
+		uint64_t count;     // the times it came again since it, or its last count, was written
+	};
+	std::vector<WarnFolded> warnFolded;                   // in the order they were first written
+	std::unordered_map<std::string, size_t> warnIndex;    // head and PC -> warnFolded
+	void _warn(const std::string& head, const std::string& note = std::string());
 
 #include "sh2-private.inc"
 };

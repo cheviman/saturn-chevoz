@@ -66,6 +66,12 @@ namespace
 	static const int32_t HZ_AUDIO = 44100;
 	static const int32_t HZ_M68K = HZ_AUDIO * 256;
 
+	// TVMD (VDP2 180000H, ST-058-R2 p. 16): LSMD bits 7-6, 3 = double-density interlace (#211).
+	static const uint32_t HEADLESS_TVMD = 0x00;
+	static const int HEADLESS_LSMD_SHIFT = 6;
+	static const int HEADLESS_LSMD_MASK = 0x3;
+	static const int HEADLESS_LSMD_DOUBLE = 3;
+
 	struct RegionInfo
 	{
 		std::string name;
@@ -647,7 +653,19 @@ namespace
 		std::unique_ptr<Vdp2::Vdp2Config> cfg(vdp2->configFromRegisters());
 		if(!cfg) { std::cout << "FAIL no video configured after " << frames << " frames" << std::endl; return 1; }
 		vdp1->publishSpriteWindow();   // the VDP2 reads the sprite window from the VDP1's display bank (#132)
-		vdp2->render(cfg.get());
+		// Double-density interlace: render() draws one field a call (vdp2.cpp), so the picture gets both fields of
+		// these registers and memory, as the TV weaves them (#211); otherwise one call, as before.
+		if(((vdp2->_r(HEADLESS_TVMD) >> HEADLESS_LSMD_SHIFT) & HEADLESS_LSMD_MASK) == HEADLESS_LSMD_DOUBLE)
+		{
+			const int forced = vdp2->fieldForced;
+			vdp2->fieldForced = 0;
+			vdp2->render(cfg.get());
+			vdp2->fieldForced = 1;
+			vdp2->render(cfg.get());
+			vdp2->fieldForced = forced;
+		}
+		else
+			vdp2->render(cfg.get());
 		const std::vector<uint8_t>* sprites = nullptr;
 		try { sprites = &vdp1->compose(&vdp2->priorities, &vdp2->fb, &vdp2->shadowOk, &vdp2->fbBeforeOffset, &vdp2->spriteShown, &vdp2->_alpha, &vdp2->spriteLineColor); }
 		catch(const std::exception& e) { std::cout << "FAIL VDP1 compose: " << e.what() << std::endl; return 1; }
@@ -677,7 +695,7 @@ int main(int argc, char** argv)
 			std::cerr << "  --unformatted: both backup memories start as nothing has formatted them, so formatting them is the BIOS's own work (#150)" << std::endl;
 			std::cerr << "  --sci-out: each character the SH-2s' SCI shifts out, one text line \"<frame> <master|slave> <cycle> <byte>\": the cycle its last stop bit ended on that CPU's counter (--trace's mc=/sc=), the byte in hex; text, so a diff or a grep reads it and one file keeps both CPUs apart (#149)" << std::endl;
 			std::cerr << "  --vdp2-reads: after every frame, each screen the VDP2's cycle patterns or ZMCTL leave without the VRAM reads it needs, one text line \"<frame> <screen> <read> <drawn|left-out> <detail>\" (ST-058-R2 Tables 3.2-3.4, 5.2; vdp2_reads.h has the format) (#130)" << std::endl;
-			std::cerr << "  --scsp-keys: every key on and off a slot takes, one text line \"<frame> <sample> <on|off> <slot> <the slot's 16 register words>\", sample being the index in --audio's WAV of the first sample after it (scsp_keys.h has the format) (#200)" << std::endl;
+			std::cerr << "  --scsp-keys: every key on and off a slot takes, and every write of a sounding slot's pitch, level or place (#203), one text line \"<frame> <sample> <on|off|set> <slot> <the slot's 16 register words>\", sample being the index in --audio's WAV of the first sample after it (scsp_keys.h has the format) (#200)" << std::endl;
 			return 2;
 		}
 
@@ -1052,6 +1070,10 @@ int main(int argc, char** argv)
 				break;
 			}
 		}
+
+		// The counts of the warnings each CPU folded (#196), at the end of the run they were counted in.
+		cpu->warnFlush();
+		cpuSlave->warnFlush();
 
 		// The dump goes out before the frame and whatever it gives, as frame.mjs's: a run with no video is
 		// exactly when a test wants the chips' state.

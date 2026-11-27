@@ -2,9 +2,9 @@
  *    Name:         sh2.cpp
  *    Description:  The SH-2, ported line for line from htmlsaturn's sh2.js (comments kept). Its instructions'
  *                  code is in sh2-ops.h, one handler each, which execute() dispatches to (#56).
- *    Version:      0.2.0
+ *    Version:      0.2.1
  *    Created:      16-11-2026
- *    Modified:     26-11-2026
+ *    Modified:     27-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2-ops.h"
@@ -353,7 +353,7 @@ void Sh2::requestInterrupt(int32_t level, int32_t vector)
 		{
 			char head[128];
 			std::snprintf(head, sizeof head, "address error: %s of %u byte(s) at 0x%08X", what, size, addr);
-			this->log(LogLevel::Warn, this->_dump(head));
+			this->_warn(head);
 		}
 	}
 
@@ -1462,7 +1462,7 @@ uint32_t Sh2::_dmacValue(uint32_t off)
 						char head[128];
 						std::snprintf(head, sizeof head, "DMA address error: channel %d, %d-byte transfer from 0x%08X to 0x%08X",
 							channel, width, sar - incSrc, dar - incDst);
-						this->log(LogLevel::Warn, this->_dump(head));
+						this->_warn(head);
 					}
 					break;
 				}
@@ -2435,7 +2435,7 @@ void Sh2::tas(int n)
 		{
 			char head[128];
 			std::snprintf(head, sizeof head, "TAS.B at 0x%08X, in the I/O partition outside the on-chip modules: the console hangs (#164)", addr);
-			this->log(LogLevel::Warn, this->_dump(head));
+			this->_warn(head);
 		}
 		return;
 	}
@@ -2529,11 +2529,8 @@ void Sh2::_illegal(uint16_t op, uint32_t addr, uint32_t vector, uint32_t savedPc
 		char head[128];
 		std::snprintf(head, sizeof head, "%s: 0x%04X at 0x%08X (vector %u)",
 			vector == VEC_SLOT_ILLEGAL ? "illegal slot instruction" : "undefined code", op, addr, vector);
-		std::string msg = this->_dump(head);
 		// 0x0000 does not exist as an instruction: the core is not missing it, the core got lost.
-		if(op == 0x0000)
-			msg += "\n  (0x0000 is not an opcode: it is executing empty memory)";
-		this->log(LogLevel::Warn, msg);
+		this->_warn(head, op == 0x0000 ? "\n  (0x0000 is not an opcode: it is executing empty memory)" : "");
 	}
 	if(this->alertIllegal == Alert::Stop)
 	{
@@ -2552,6 +2549,53 @@ namespace saturn
 void Sh2::log(LogLevel level, const std::string& msg)
 {
 	std::fprintf(stderr, "[sh2 %s] %s%s\n", name.c_str(), level == LogLevel::Error ? "ERROR " : (level == LogLevel::Warn ? "warn " : ""), msg.c_str());
+}
+
+// The most warnings kept to fold (#196). Past it a new one is written whole and not kept, as before the
+// fold: a program that walks through memory meets a new PC every time, and keeping each would only grow.
+// 4,096 is far above the different alerts a run has met so far (one to a few dozen).
+static constexpr size_t WARN_FOLD_MAX = 4096;
+
+// An alert's warning, folded (#196, sh2.h): the first time a head is met at a PC it is written with its dump
+// and note; after that it is counted. A warning written for the first time writes the pending counts first,
+// so what came before it stays before it.
+void Sh2::_warn(const std::string& head, const std::string& note)
+{
+	char pcText[12];
+	std::snprintf(pcText, sizeof pcText, "@%08X", static_cast<uint32_t>(this->pc));
+	const std::string key = head + pcText;
+	const auto it = this->warnIndex.find(key);
+	if(it != this->warnIndex.end())
+	{
+		this->warnFolded[it->second].count++;
+		return;
+	}
+	this->warnFlush();
+	if(this->warnFolded.size() < WARN_FOLD_MAX)
+	{
+		this->warnIndex.emplace(key, this->warnFolded.size());
+		this->warnFolded.push_back({ head, static_cast<uint32_t>(this->pc), 0 });
+	}
+	this->log(LogLevel::Warn, this->_dump(head) + note);
+}
+
+// Writes the counts of the warnings that came again since they, or their last count, were written.
+void Sh2::warnFlush()
+{
+	for(WarnFolded& w : this->warnFolded)
+	{
+		if(w.count == 0) continue;
+		char buf[80];
+		std::snprintf(buf, sizeof buf, " (PC=0x%08X): %llu more time%s, not written again", w.pc,
+			static_cast<unsigned long long>(w.count), w.count == 1 ? "" : "s");
+		this->log(LogLevel::Warn, "[" + this->name + "] " + w.head + buf);
+		w.count = 0;
+	}
+}
+
+Sh2::~Sh2()
+{
+	this->warnFlush();
 }
 
 }

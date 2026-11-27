@@ -2,9 +2,9 @@
  *    Name:         frame_io.cpp
  *    Description:  What sdk/tests/frame.mjs does around htmlsaturn's frame, for the native headless (#154): the
  *                  input steps of --input and the chips' memories of --dump, with both backup memories (#150).
- *    Version:      0.2.1
+ *    Version:      0.2.2
  *    Created:      22-11-2026
- *    Modified:     25-11-2026
+ *    Modified:     26-11-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -648,7 +648,7 @@ namespace saturn
 				oss << "  \"finc\": " << slot.finc << ",\n";
 				oss << "  \"fcnt\": " << slot.fcnt << ",\n";
 				oss << "  \"ecurp\": " << slot.ecurp << ",\n";
-				oss << "  \"ecnt\": " << slot.ecnt << "\n";
+				oss << "  \"att\": " << slot.att << "\n";
 				oss << " }";
 			}
 			oss << "\n]";   // JSON.stringify(slots, null, 1) closes the list on its own line

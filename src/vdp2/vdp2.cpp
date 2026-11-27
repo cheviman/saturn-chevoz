@@ -1174,17 +1174,33 @@ void Vdp2::_readMosaic(LayerConfig& layer, int bit)
 	}
 }
 
+// TVMD LSMD (180000H bits 7-6, p. 16): 2 = single-density interlace (#210)
+#define VDP2_TVMD_LSMD_SHIFT 6
+#define VDP2_TVMD_LSMD_MASK 0x3
+#define VDP2_TVMD_LSMD_SINGLE 2
+// A line scroll table's scroll (Figure 5.4, p. 132): 11 integer bits and 8 of fraction, bits 26-8 (#209)
+#define VDP2_LS_SCROLL_SHIFT 8
+#define VDP2_LS_SCROLL_MASK 0x7FFFF
+#define VDP2_LS_FRACTION 256.0
+// The horizontal scroll taken whole, bits 26-16, and the wrap the native has always given its sum (#209, //?)
+#define VDP2_LS_X_SHIFT 16
+#define VDP2_LS_X_MASK 0x7FF
+#define VDP2_LS_X_WRAP 0x3FF
+
 // ReadLineScrollData: line scroll of NBG0/NBG1. 'ctl' is the layer's SCRCTL byte
 // and 'tbl' the value of LSTA0/LSTA1.
 //   bit1 = X scroll per line, bit2 = Y scroll per line, bit3 = zoom per line
-//   bits 4-5 = line interval per table entry (1, 2, 4 or 8)
+//   bits 4-5 = line interval per table entry: 1, 2, 4 or 8 lines, and 2, 4, 8 or 16 in single-density
+//   interlace (NxLSS, ST-058-R2 p. 137; #210)
+//ok, 26-11-2026
 void Vdp2::_readLineScroll(LayerConfig& layer, int ctl, int tbl)
 {
 	if(ctl & 0xE)
 	{
+		const int lsmd = (this->_r(0x00) >> VDP2_TVMD_LSMD_SHIFT) & VDP2_TVMD_LSMD_MASK;
 		layer.lineScroll = (ctl >> 1) & 0x7;
 		layer.lineScrollTbl = (tbl & 0x7FFFE) << 1;
-		layer.lineInc = 1 << ((ctl >> 4) & 0x3);
+		layer.lineInc = ((lsmd == VDP2_TVMD_LSMD_SINGLE) ? 2 : 1) << ((ctl >> 4) & 0x3);
 	}
 	else
 	{
@@ -2175,12 +2191,18 @@ void Vdp2::_renderNBG(const LayerConfig& layer, int ccMode)
 	{
 		const int jm = (mzy > 1) ? (static_cast<int>(std::floor(static_cast<double>(j) / mzy)) * mzy) : j;
 
-		// Vertical scroll: per line (table) or the layer's fixed one, with zoom.
-		double yf = (layer.lineScroll & 0x2) ? static_cast<double>(lsTables.y[j]) : (layer.scrollY + incy * jm);   // the JS ls.y[j]
+		// Vertical scroll: per line (table) or the layer's fixed one, with zoom. Every line of a mosaic block
+		// takes its top line's (jm) table entries, so the block is the top-left dot's colour (4.11, p. 117; #212).
+		double yf = (layer.lineScroll & 0x2) ? lsTables.y[jm] : (layer.scrollY + incy * jm);
 		const int y = static_cast<int>(std::floor(yf)) & layer.ymask;
 
-		const double incx = (layer.lineScroll & 0x4) ? lsTables.zoom[j] : incx0;
-		const int offsetX = (layer.lineScroll & 0x1) ? lsTables.x[j] : 0;
+		const double incx = (layer.lineScroll & 0x4) ? lsTables.zoom[jm] : incx0;
+		// The table's horizontal scroll, a whole number added after the plane's mask and wrapped at 1024.
+		//? Figure 5.4 (p. 132) gives the table 8 fraction bits and the display area wraps a bit map at its
+		//? width (Table 4.12, p. 114), but Street Fighter Alpha's CAPCOM logo (frame 1200, a 512-wide bit map of
+		//? 16,770,000 colours, offsets of 64 k) is drawn whole only this way, the reading the native had before
+		//? (from Yabause): taking the manual's broke 2,964 of its dots (#209). The console can say.
+		const int offsetX = (layer.lineScroll & 0x1) ? static_cast<int>(lsTables.x[jm]) : 0;
 
 		if(win.lineFlags) this->_clipOfLine(win, j);
 		if(winCC.lineFlags) this->_clipOfLine(winCC, j);
@@ -2192,7 +2214,7 @@ void Vdp2::_renderNBG(const LayerConfig& layer, int ccMode)
 
 			const int im = (mzx > 1) ? (static_cast<int>(std::floor(static_cast<double>(i) / mzx)) * mzx) : i;
 			int x = static_cast<int>(std::floor(static_cast<double>(layer.scrollX) + im * incx)) & layer.xmask;
-			if(offsetX) x = (x + offsetX) & 0x3FF;
+			if(offsetX) x = (x + offsetX) & VDP2_LS_X_WRAP;
 
 			// Vertical cell scroll: one offset per cell column.
 			int yy = y;
@@ -2224,12 +2246,27 @@ Vdp2::LineScrollTables Vdp2::_tablesLineScroll(const LayerConfig& layer)
 	t.y.resize(this->height);
 	t.zoom.resize(this->height);
 
+	// The vertical increment, as _renderNBG takes it.
+	const double incy = (layer.coordincy != 0) ? layer.coordincy : 1.0;
 	for(int j = 0; j < this->height; j++)
 	{
-		int32_t a = layer.lineScrollTbl + (j / layer.lineInc) * size;
-		// The three fields are 11 integer bits (bits 26-16) + 8 of fraction.
-		if(layer.lineScroll & 0x1) { t.x[j] = (static_cast<uint32_t>(this->_vl(a)) >> 16) & 0x7FF; a += 4; }
-		if(layer.lineScroll & 0x2) { t.y[j] = (this->_vw(a) & 0x7FF) + layer.scrollY; a += 4; }
+		const int k = j / layer.lineInc;
+		int32_t a = layer.lineScrollTbl + k * size;
+		// The scrolls are 11 integer bits + 8 of fraction (bits 26-8), the increment 3 + 8 (Figure 5.4, p. 132):
+		// the vertical one's fraction counts (#209); the horizontal one is taken whole (see _renderNBG).
+		if(layer.lineScroll & 0x1)
+		{
+			t.x[j] = (static_cast<uint32_t>(this->_vl(a)) >> VDP2_LS_X_SHIFT) & VDP2_LS_X_MASK;
+			a += 4;
+		}
+		// A line between two read lines goes on from the read line's vertical scroll by the vertical
+		// coordinate increment (p. 137's note; Figure 5.5's, p. 133; #209).
+		if(layer.lineScroll & 0x2)
+		{
+			t.y[j] = ((static_cast<uint32_t>(this->_vl(a)) >> VDP2_LS_SCROLL_SHIFT) & VDP2_LS_SCROLL_MASK) / VDP2_LS_FRACTION +
+				layer.scrollY + incy * (j - k * layer.lineInc);
+			a += 4;
+		}
 		if(layer.lineScroll & 0x4) { t.zoom[j] = (static_cast<uint32_t>(this->_vl(a)) & 0x7FF00) / 65536.0; a += 4; }
 	}
 	return t;
