@@ -1,9 +1,9 @@
 /**
  *    Name:         system_bus.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.2
+ *    Version:      0.1.3
  *    Created:      17-11-2026
- *    Modified:     25-11-2026
+ *    Modified:     26-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -3474,9 +3474,8 @@ void SystemBus::_scspRefreshCa()   //ok, 26-11-2026
 	uint32_t mslc = (this->scspRam[0x408] >> 3) & 0x1F;
 	const ScspSlot& slot = this->scspEngine->slots[mslc];
 	uint32_t ca = (static_cast<uint32_t>(slot.fcnt) >> (10 + 12)) & 0xF;
-	// The attenuation the engine plays with (ScspEngine::advance's TABLE_EG_ATT), 3FFH once the slot is off.
-	uint32_t att = (slot.ecnt >= SCSP_ENV_DE) ? SCSP_ENV_MASK :
-		static_cast<uint32_t>(TABLE_EG_ATT[static_cast<uint32_t>(slot.ecnt) >> SCSP_ENV_LB]);
+	// The attenuation the engine plays with, 3FFH once the slot is off.
+	uint32_t att = slot.egOff ? SCSP_ENV_MASK : static_cast<uint32_t>(slot.att);
 	uint32_t w = (mslc << 11) | (ca << 7) | ((static_cast<uint32_t>(slot.ecurp) & 3) << 5) | ((att >> 5) & 0x1F);
 	this->scspRam[0x408] = (w >> 8) & 0xFF;
 	this->scspRam[0x409] = w & 0xFF;

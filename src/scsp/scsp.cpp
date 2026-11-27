@@ -1,7 +1,7 @@
 /**
  *    Name:         scsp.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.6
+ *    Version:      0.2.0
  *    Created:      17-11-2026
  *    Modified:     26-11-2026
  *    Author:       Sebastian Toyos
@@ -56,16 +56,9 @@ namespace saturn
 //   - The volume chain is implemented as (128 - att[5:0])/128 >> (att>>6),
 //     that is 6 dB every 64 LSB -> 6/64 = 0.09375 dB per LSB.
 
-// Envelope curve -> EG ATTENUATION (0..3FFH). It is indexed with
-// (ecnt >> SCSP_ENV_LB): the first half is the attack and the second the
-// decay/sustain/release, where the index IS the EG value.
-int TABLE_EG_ATT[SCSP_ENV_LEN * 2];
 // EG attenuation (0..3FFH) -> linear gain (0..1023). It is the table that makes
 // the envelope logarithmic.
 int TABLE_EG_GAIN[SCSP_ENV_LEN];
-// Envelope steps per rate for attack and for decay/sustain/release.
-int ATTACK_TABLE[0x40 + 0x20];   // 96 entries
-int DECAY_TABLE[0x40 + 0x20];    // 96 entries
 // Attenuation per Total Level (256 steps of 0.3762 dB).
 int TL_TABLE[256];
 
@@ -97,104 +90,6 @@ static void buildTables()
 	// memory.
 	for(int i = 0; i < SCSP_ENV_LEN; i++)
 		TABLE_EG_GAIN[i] = static_cast<int>(std::round(std::pow(10.0, (i * -EG_DB_LSB) / 20.0) * SCSP_ENV_MASK));
-
-	for(int i = 0; i < SCSP_ENV_LEN; i++)
-	{
-		// ATTACK CURVE: exponential over the ATTENUATION, starting at 3FFH.
-		//
-		// What IS fixed on the hardware, and the previous curve did not honor:
-		//  - The attack goes FROM 3FFH TOWARD 000H. Key-off proves it from the other side:
-		//    on a KEY-OFF during the attack the EG value does not reach 000H; taking
-		//    KEY_OFF as its turning point, the value INCREASES back to 3FFH. So 3FFH is
-		//    the endpoint it comes from and the one it returns to.
-		//    The change in attenuation volume uses that same axis for all four phases,
-		//    000H at the top and 3FFH at the bottom.
-		//  - Setting AR = 00H yields the lowest change volume (level attenuation volume) of 0:
-		//    the envelope does NOT advance. Combined with the above, a slot with
-		//    AR = 0 stays at 3FFH, that is MUTE.
-		//
-		// The old curve (x^7 over the amplitude, from Yabause's classic engine) started
-		// at 6/1023 = -44.6 dB instead of -95.9 dB. That broke both things: the attack did not
-		// start at the endpoint fixed above, and a slot with AR = 0 sounded
-		// quiet instead of staying mute. The very comment that was here had it
-		// noted as a "known side effect"; it was a symptom of the curve, not a
-		// separate detail.
-		//
-		//? The SHAPE is still unknown: AR only sets the EG's change volume in the
-		//? attack state, and the equation is not public. The exponential is taken
-		//? over the attenuation, which is the Yamaha family's (the SCSP is the YMF292) and
-		//? the one Yabause's new engine uses (yab_scsp.c:690), tested against hardware:
-		//? attenuation -= (attenuation >> rate) + 1. Here its continuous form is tabulated
-		//? -exp(-k) normalized to close at 000H- because the engine indexes the curve by
-		//? the EG counter and does not iterate it. Marked as a "-ism" until it can be measured
-		//? against a real Saturn; what is NO longer a -ism are the two endpoints, which are
-		//? fixed by the hardware.
-		// The exponential is NORMALIZED so it closes exactly at the two endpoints the
-		// hardware fixes: 3FFH on the first step and 000H on the last. Without normalizing, the end
-		// landed at 1 LSB of attenuation instead of 0 -inaudible, but it broke the continuity
-		// with the decay, which starts at 000H, and the key-off during the attack, which reindexes
-		// through this same table-.
-		const double K_ATTACK = std::log(SCSP_ENV_LEN);
-		const double E_END = std::exp(-K_ATTACK);
-		const double e = std::exp(-K_ATTACK * i / SCSP_ENV_MASK);
-		int val = static_cast<int>(std::round(SCSP_ENV_MASK * (e - E_END) / (1.0 - E_END)));
-		if(val < 0) val = 0;
-		if(val > SCSP_ENV_MASK) val = SCSP_ENV_MASK;
-		TABLE_EG_ATT[i] = val;
-
-		// Decay/sustain/release: the index IS the EG value. The rest of the engine
-		// already took it for granted -s.sl compares (ecnt - ENV_DS) >> ENV_LB against
-		// DL<<5, which is exactly the "upper 5 bits of the attenuation level" the hardware
-		// uses-, but the table mapped it to a LINEAR amplitude ramp.
-		TABLE_EG_ATT[i + SCSP_ENV_LEN] = i;
-	}
-
-	// Envelope steps per rate. The index is (rate << 1) + key rate scale, so
-	// entries 0-3 are only reached with rate = 1: rate = 0 is caught by
-	// _refreshEinc with an explicit 0, which is the "amount of change minimum (0)"
-	// the hardware reserves for AR/D1R/D2R/RR = 00H. Yabause sets all 4 to zero, and with
-	// that an RR=01H with a low key rate scale leaves the envelope FROZEN: the note
-	// NEVER dies. The hardware does not reserve "no attenuation" for 01H (only for
-	// 00H), so entries 0-3 carry the step the formula gives them:
-	// mantissa 1.00/1.25/1.50/1.75 with the next exponent down (2^-1),
-	// that is half the step of entries 4-7.
-	for(int i = 0; i < 4; i++)
-	{
-		double x = (1.0 + (i * 0.25)) * 0.5 * (SCSP_ENV_LEN << SCSP_ENV_LB);
-		int av = static_cast<int>(std::round(x / SCSP_ATTACK_R));
-		if(av < 1) av = 1;
-		ATTACK_TABLE[i] = av;
-
-		int dv = static_cast<int>(std::round(x / SCSP_DECAY_R));
-		if(dv < 1) dv = 1;
-		DECAY_TABLE[i] = dv;
-	}
-
-	for(int i = 0; i < 60; i++)
-	{
-		double x = 1.0 + ((i & 3) * 0.25);                 // bits 0-1: x1.00, x1.25, x1.50, x1.75
-		x *= (1 << (i >> 2));                           // bits 2-5: shift (x2^0 .. x2^14)
-		x *= (SCSP_ENV_LEN << SCSP_ENV_LB);             // scaled to the envelope counter's range
-
-		int av = static_cast<int>(std::round(x / SCSP_ATTACK_R));
-		if(av == 0) av = 1;
-		ATTACK_TABLE[i + 4] = av;
-
-		int dv = static_cast<int>(std::round(x / SCSP_DECAY_R));
-		if(dv == 0) dv = 1;
-		DECAY_TABLE[i + 4] = dv;
-	}
-
-	ATTACK_TABLE[63] = SCSP_ENV_AE;
-	DECAY_TABLE[61]  = DECAY_TABLE[60];
-	DECAY_TABLE[62]  = DECAY_TABLE[60];
-	DECAY_TABLE[63]  = DECAY_TABLE[60];
-
-	for(int i = 64; i < 96; i++)
-	{
-		ATTACK_TABLE[i] = ATTACK_TABLE[63];
-		DECAY_TABLE[i]  = DECAY_TABLE[63];
-	}
 
 	for(int i = 0; i < 256; i++)
 		TL_TABLE[i] = static_cast<int>(std::round(std::pow(10.0, (i * -0.3762) / 20.0) * 1024.0));
@@ -373,7 +268,8 @@ saturn::ScspSlot* saturn::ScspEngine::_newSlot(int num)
 	s->sa = 0; s->lsa = 0; s->lea = 0;            // addresses (lsa/lea in fixed point <<FREQ_LB)
 	s->fsft = 7; s->finc = 0;                 // frequency shift and phase step
 	s->ar = 0; s->dr = 0; s->sr = 0; s->rr = 0;       // attack/decay1/decay2(sustain)/release rates
-	s->krs = 0; s->sl = SCSP_ENV_DS; s->tl = 1024;// key rate scale, sustain level, total level
+	s->krs = 0; s->dl = 0; s->tl = 1024;      // key rate scale, decay level, total level
+	s->oct = 0; s->fns = 0;                   // the pitch, for the key rate scale
 	// 16-bit linear gains (65535 = 0 dB, 0 = mute). See _gainPan().
 	s->directGainLeft = 0; s->directGainRight = 0;       // DISDL/DIPAN: direct output of the slot to the DAC
 	s->gainEfLeft = 0; s->gainEfRight = 0;         // EFSDL/EFPAN: level of EFREG/EXTS to the DAC
@@ -384,17 +280,15 @@ saturn::ScspSlot* saturn::ScspEngine::_newSlot(int num)
 	s->lfofmw = 0; s->lfoemw = 0;             // frequency / envelope waveform
 	s->lfofms = MUTE_LEVEL;               // frequency modulation sensitivity
 	s->lfoems = MUTE_LEVEL;               // envelope modulation sensitivity
-	// --- envelope steps per phase (recomputed by _refreshEinc) ---
-	s->einca = 0; s->eincd = 0; s->eincs = 0; s->eincr = 0;
 	// --- internal synthesis state ---
 	s->fcnt = 0;                          // phase counter
 	s->dirRev = 0;                        // read direction: 0 = forward, 1 = in reverse
 	s->noise = 0x2A5F | (num << 16);      // noise oscillator state (SSCTL=01B)
-	s->ecnt = SCSP_ENV_DE;                // envelope counter (DE = slot off)
-	s->ecmp = SCSP_ENV_DE + 1;            // threshold to move to the next phase
-	s->ecurp = PHASE_RELEASE;              // current EG phase
-	s->einc = EINC_NULL;                  // which envelope step is active
-	s->nextEvent = NEXT_NULL;            // which transition happens on reaching ecmp
+	s->att = SCSP_ENV_MASK;               // silence
+	s->egOff = 1;                         // off
+	s->attackDone = 0;
+	s->attackAcc = 0;
+	s->ecurp = PHASE_RELEASE;              // current EG phase: released (7FH in $408 at rest, 26-11-2026)
 	s->env = 0;                            // envelope multiplier (last sample)
 	return s;
 }
@@ -411,7 +305,7 @@ void saturn::ScspEngine::reset()
 		s.sa = 0; s.lsa = 0; s.lea = 0;
 		s.fsft = 7; s.finc = 0;
 		s.ar = 0; s.dr = 0; s.sr = 0; s.rr = 0;
-		s.krs = 0; s.sl = SCSP_ENV_DS; s.tl = 1024;
+		s.krs = 0; s.dl = 0; s.tl = 1024; s.oct = 0; s.fns = 0;
 		s.directGainLeft = 0; s.directGainRight = 0;
 		s.gainEfLeft = 0; s.gainEfRight = 0;
 		s.isel = 0; s.imxl = MUTE_LEVEL;
@@ -423,12 +317,12 @@ void saturn::ScspEngine::reset()
 		//? MUTE_LEVEL (LFO off), which is the sane state and also the one that lets
 		//? $12 be decoded with value 0.
 		s.lfofms = MUTE_LEVEL; s.lfoems = MUTE_LEVEL;
-		s.einca = 0; s.eincd = 0; s.eincs = 0; s.eincr = 0;
-		s.fcnt = 0; s.dirRev = 0; s.ecnt = SCSP_ENV_DE; s.ecmp = SCSP_ENV_DE + 1;
-		s.ecurp = PHASE_RELEASE; s.einc = EINC_NULL; s.nextEvent = NEXT_NULL;
+		s.fcnt = 0; s.dirRev = 0; s.att = SCSP_ENV_MASK; s.egOff = 1; s.attackDone = 0; s.attackAcc = 0;
+		s.ecurp = PHASE_RELEASE;
 		s.env = 0;
 	}
 	this->writePos = 0; this->posRead = 0; this->count = 0;
+	this->egCounter = 0;
 
 	std::fill(std::begin(this->soundStack), std::end(this->soundStack), 0);
 	std::fill(std::begin(this->outputSlot), std::end(this->outputSlot), 0);
@@ -463,8 +357,8 @@ int saturn::ScspEngine::_word(int off)
 // --------------------------------------------------------------------------
 // Decoding of a slot's registers -> slot fields.
 // Reproduces Yabause's scsp_slot_set_w but reading directly from the register
-// bank (big-endian). It does NOT touch the live EG state (ecnt/ecmp/ecurp/
-// einc/nextEvent/fcnt): those only change on key-on/off and by advancing.
+// bank (big-endian). It does NOT touch the live EG state (att/ecurp/fcnt): those only change on key-on/off and by
+// advancing.
 // --------------------------------------------------------------------------
 void saturn::ScspEngine::_decodeSlot(int num)
 {
@@ -496,12 +390,9 @@ void saturn::ScspEngine::_decodeSlot(int num)
 	// $0A: LPSLNK/KRS/DL/RR
 	const int w5 = this->_word(base + 0x0A);
 	s->lpslnk = (w5 >> 14) & 1;
-	int krs = (w5 >> 10) & 0xF;
-	s->krs = (krs == 0xF) ? 4 : (krs >> 2);
-	// Sustain level (DL) adjusted to compare against ecnt. DL is "the
-	// upper 5 bits of the attenuation level", and in the decay half
-	// the ecnt index IS the attenuation: ecnt >= sl <=> (att >> 5) >= DL.
-	s->sl = ((w5 & 0x3E0) << SCSP_ENV_LB) + SCSP_ENV_DS;
+	s->krs = (w5 >> 10) & 0xF;
+	// DL is "the upper 5 bits of the attenuation level" where decay 1 hands over to decay 2 (p. 43).
+	s->dl = (w5 >> 5) & 0x1F;
 	s->rr = w5 & 0x1F;
 
 	// $0C: STWINH/SDIR/TL
@@ -541,6 +432,8 @@ void saturn::ScspEngine::_decodeSlot(int num)
 	else
 		s->fsft = ((w8 >> 11) & 7) ^ 7;
 	s->finc = ((0x400 + (w8 & 0x3FF)) << 7) >> s->fsft;
+	s->oct = ((w8 >> 11) & 0x7) - ((w8 >> 11) & 0x8);   // a 4-bit two's complement (p. 73)
+	s->fns = w8 & 0x3FF;
 
 	// $12: LFORE/LFOF/PLFOWS/PLFOS/ALFOWS/ALFOS
 	this->_decodeLfo(s, this->_word(base + 0x12));
@@ -573,8 +466,6 @@ void saturn::ScspEngine::_decodeSlot(int num)
 	_gainPan(DIRECT_GAIN, (d >> 5) & 7, d & 0x1F);
 	s->gainEfLeft = DIRECT_GAIN[0];
 	s->gainEfRight = DIRECT_GAIN[1];
-
-	this->_refreshEinc(s);
 }
 // ==== chunk scsp_02 ====
 void ScspEngine::_decodeLfo(ScspSlot* s, int d)
@@ -603,33 +494,145 @@ void ScspEngine::_decodeLfo(ScspSlot* s, int d)
 	s->lfoemw = (d >> 3) & 3;   // ALFOWS: tremolo waveform //? PORT: lfoemw
 }
 
-// Recomputes the envelope steps (einca/d/s/r) from the rates, the
-// frequency shift and the key rate scale (scsp_slot_refresh_einc).
-//
-// About clamping (14 - fsft) to >= 0 (quirk reviewed on 16-07-2026):
-// Yabause does arp[(14 - slot->fsft) >> slot->krs], where arp points to
-// &scsp_attack_rate[ar << 1]. Going through every possible OCT/FNS,
-// (14 - fsft) goes from -1 to 14: -1 only comes out with OCT = -8 (the lowest
-// octave, fsft = 15). So the negative index reaches -1, no further.
-//   - With ar >= 1 the final index (ar<<1) + (-1) >> krs still lands INSIDE
-//     the table (minimum 1): Yabause does not read out of range, it simply
-//     takes a lower entry = an envelope one step slower.
-//   - With ar == 0 Yabause uses scsp_null_rate[], and scsp_null_rate[-1] would be
-//     truly out of range; here it does not happen because the ar == 0 case is
-//     resolved with 0 without touching the table.
-// Clamping at 0 is correct: Mednafen computes the same key rate
-// scale contribution as clamp(KRS + OCT, 0x00, 0x0F), that is, it also clamps it at 0 from below.
-// The only difference from Yabause remains at OCT = -8, where the envelope
-// advances one rate step faster (inaudible, and it matches Mednafen).
-void ScspEngine::_refreshEinc(ScspSlot* s)
+// The key rate scale added to a rate's effective value (2R + scale), as the console's KRS run showed it (26-11-2026,
+// scsp_envelope_krs 0.4.1: a release at RR 08H for KRS 0, 1, 2, 4, 8, EH and FH at every OCT, FNS's top bit 0 and 1,
+// docs/decisions.md): 2 * (KRS + OCT) plus FNS's top bit, KRS + OCT at most 15; nothing when KRS + OCT is under 0
+// (FNS's bit included) or KRS is FH. E.g. KRS 0 at OCT 7 with FNS 200H: 31; KRS EH at OCT 1 and up: 30 or 31.
+int ScspEngine::_egKeyScale(const ScspSlot* s) const
 {
-	int offset = 14 - s->fsft;
-	if(offset < 0) offset = 0;                 // see the note above
-	int idx = offset >> s->krs;
-	s->einca = s->ar ? ATTACK_TABLE[(s->ar << 1) + idx] : 0;
-	s->eincd = s->dr ? DECAY_TABLE[(s->dr << 1) + idx] : 0;
-	s->eincs = s->sr ? DECAY_TABLE[(s->sr << 1) + idx] : 0;
-	s->eincr = s->rr ? DECAY_TABLE[(s->rr << 1) + idx] : 0;
+	static constexpr int KRS_OFF = 0xF;
+	static constexpr int KEY_MAX = 15;
+	static constexpr int FNS_TOP = 0x200;
+
+	if(s->krs == KRS_OFF) return 0;
+	int key = s->krs + s->oct;
+	if(key < 0) return 0;
+	if(key > KEY_MAX) key = KEY_MAX;
+	return 2 * key + ((s->fns & FNS_TOP) ? 1 : 0);
+}
+
+// The steps the attenuation takes at this sample at effective rate `eff` (2R + the key scale), as the console
+// runs them (docs/decisions.md, 26-11-2026, #202): a step every 2^(13 - eff / 4) samples for eff a multiple of 4
+// (R 02H: 4,096; 10H: 32; 1EH: 4 steps a sample), and 1.25, 1.5 and 1.75 times as many for eff 1, 2 and 3 more (the
+// odd rates give 2 more; the key scale 1 and 3 more, the KRS run's 13,141 and 9,387 samples a level against 16,384).
+// Every slot ticks on the same counter. 1FH is as fast as 1EH (eff 62 as 60).
+//
+// The steps come one at a time, spread over quarters of the period: 4, 5, 6 or 7 of every 16 quarters. Two steps at
+// once would end an odd rate's attack a period early, where the console's AR 01H, 05H, 0DH and 11H end within a
+// period of 66 even steps (#202). //? Which quarters carry the extra steps is not measured, only how many.
+int ScspEngine::_egSteps(int eff) const
+{
+	static const uint16_t QUARTERS[4] = {
+		0x1111,		// 4 of 16: bits 0, 4, 8, 12
+		0x2449,		// 5: 0, 3, 6, 10, 13
+		0x2929,		// 6: 0, 3, 5, 8, 11, 13
+		0x4AA5		// 7: 0, 2, 5, 7, 9, 11, 14
+	};
+	static constexpr int EFF_FASTEST = 60;
+	static constexpr int SHIFT_SLOWEST = 13;
+	static constexpr int QUARTER_SHIFT = 2;
+	static constexpr uint32_t QUARTER_MASK = 15;
+
+	if(eff < 2) return 0;
+	if(eff > EFF_FASTEST) eff = EFF_FASTEST;
+	const int quarter = SHIFT_SLOWEST - (eff >> 2) - QUARTER_SHIFT;   // a quarter is 2^quarter samples
+	const uint16_t pattern = QUARTERS[eff & 3];
+	if(quarter >= 0)
+	{
+		if((this->egCounter & ((1u << quarter) - 1)) != 0) return 0;
+		return (pattern >> ((this->egCounter >> quarter) & QUARTER_MASK)) & 1;
+	}
+	// Faster: 2^-quarter quarters go by in one sample.
+	const int n = 1 << (-quarter);
+	const uint32_t first = (this->egCounter * static_cast<uint32_t>(n)) & QUARTER_MASK;
+	int steps = 0;
+	for(int i = 0; i < n; i++)
+		steps += (pattern >> ((first + static_cast<uint32_t>(i)) & QUARTER_MASK)) & 1;
+	return steps;
+}
+
+// One sample of a slot's envelope (#202). The phase changes are seen at the sample after the one that met them, as
+// the console's $408 shows: an attack that reaches 0 goes to decay 1 one sample later, and decay 1 goes to decay 2
+// one sample after its level reaches DL.
+void ScspEngine::_egAdvance(ScspSlot* s)
+{
+	// The fast attacks (eff 50 and up, AR 19H-1FH with KRS off) take longer than 66 ticks on the console: their
+	// measured lengths (96, 76, 52, 40, 26, 20 and 20 samples, 26-11-2026) over the attack's 66 steps give a step
+	// every this many 1/256 samples. //? How the chip steps them is not measured, only how long they take.
+	static const int FAST_ATTACK_STEP[6] = { 365, 287, 194, 147, 93, 70 };
+	static constexpr int FAST_ATTACK_EFF = 50;
+	static constexpr int ACC_ONE = 256;
+
+	const int scale = this->_egKeyScale(s);
+	switch(s->ecurp)
+	{
+		case PHASE_ATTACK:
+		{
+			// LPSLNK: the attack goes to decay 1 when the read address reaches the loop start (SA + LSA) and not
+			// before; reached earlier, the top is held (p. 43, Figure 4.15).
+			if(s->lpslnk && s->fcnt >= s->lsa)
+			{
+				s->ecurp = PHASE_DECAY;
+				return;
+			}
+			if(s->attackDone)
+			{
+				if(!s->lpslnk) s->ecurp = PHASE_DECAY;
+				return;
+			}
+			if(s->ar == 0) return;   // AR 00H: the level stays where the key on put it (280H, 26-11-2026)
+			const int eff = 2 * s->ar + scale;
+			int steps;
+			if(eff >= FAST_ATTACK_EFF)
+			{
+				int i = (eff - FAST_ATTACK_EFF) >> 1;
+				if(i > 5) i = 5;
+				s->attackAcc += ACC_ONE;
+				steps = 0;
+				while(s->attackAcc >= FAST_ATTACK_STEP[i])
+				{
+					s->attackAcc -= FAST_ATTACK_STEP[i];
+					steps++;
+				}
+			}
+			else
+				steps = this->_egSteps(eff);
+			for(int k = 0; k < steps; k++)
+			{
+				s->att -= (s->att >> SCSP_EG_ATTACK_SHIFT) + 1;
+				if(s->att <= 0)
+				{
+					s->att = 0;
+					s->attackDone = 1;
+					break;
+				}
+			}
+			return;
+		}
+		case PHASE_DECAY:
+			if((s->att >> 5) >= s->dl)
+			{
+				s->ecurp = PHASE_SUSTAIN;
+				return;
+			}
+			if(s->dr == 0) return;
+			s->att += this->_egSteps(2 * s->dr + scale);
+			break;
+		case PHASE_SUSTAIN:
+			if(s->sr == 0) return;
+			s->att += this->_egSteps(2 * s->sr + scale);
+			break;
+		default:
+			if(s->rr == 0) return;
+			s->att += this->_egSteps(2 * s->rr + scale);
+			break;
+	}
+	// Decay 2 stays at 3FFH in its segment (5FH in $408, 26-11-2026); the release ends the slot there.
+	if(s->att >= SCSP_ENV_MASK)
+	{
+		s->att = SCSP_ENV_MASK;
+		if(s->ecurp == PHASE_RELEASE) s->egOff = 1;
+	}
 }
 
 // The bus reports that a register was written. If it falls in the slot region
@@ -707,12 +710,12 @@ void ScspEngine::_keyOn(ScspSlot* s)
 
 	s->fcnt = 0;                    // reset phase counter
 	s->dirRev = 0;                  // all modes start reading forward
-	s->ecnt = SCSP_ENV_AS;          // reset envelope counter
+	s->att = SCSP_EG_ATTACK_START;  // the console's attack starts at 280H (level 14H), not at silence (26-11-2026)
+	s->egOff = 0;
+	s->attackDone = 0;
+	s->attackAcc = 0;
 	s->env = 0;
-	s->einc = EINC_ATTACK;          // the active step is the attack one
 	s->ecurp = PHASE_ATTACK;         // current phase: attack
-	s->ecmp = SCSP_ENV_AE;          // threshold: end of attack
-	s->nextEvent = NEXT_ATTACK;    // event on arrival: end of attack
 	if(this->keyHook) this->keyHook(s->num, true);   // --scsp-keys (#200)
 }
 
@@ -721,56 +724,10 @@ void ScspEngine::_keyOff(ScspSlot* s)
 	// The key has to be pressed before it is released.
 	if(s->ecurp == PHASE_RELEASE) return;
 
-	// If we are still in attack the counter has to move to the decay half
-	// KEEPING the EG value. On KEY-OFF, the level at that point (KEY_OFF LEVEL)
-	// attenuates (increases as an EG value) according to the release rate (RR)
-	// setting, so the level is continuous and from there it grows
-	// up to 3FFH.
-	//
-	// Yabause does ecnt = SCSP_ENV_DE - ecnt, which only keeps the level if the
-	// two halves of the curve are mirrors of each other. They are not (the attack is
-	// x^7 and the decay is the EG value), so that trick puts a level jump
-	// in the key-off: with the old curve it dropped the note 6 dB at once, and with
-	// the envelope already logarithmic it would drop it 48 dB. Reindexing through TABLE_EG_ATT
-	// leaves the exact level whatever the shape of the attack curve.
-	if(s->ecurp == PHASE_ATTACK)
-		s->ecnt = SCSP_ENV_DS + (TABLE_EG_ATT[static_cast<uint32_t>(s->ecnt) >> SCSP_ENV_LB] << SCSP_ENV_LB);
-	s->einc = EINC_RELEASE;
-	s->ecmp = SCSP_ENV_DE;
+	// The release starts from the level the key off finds (p. 40, Figure 4.12; the console's release 10H: 40H at
+	// the key off, then 60H, 26-11-2026).
 	s->ecurp = PHASE_RELEASE;
-	s->nextEvent = NEXT_RELEASE;
 	if(this->keyHook) this->keyHook(s->num, false);   // --scsp-keys (#200)
-}
-
-// EG phase transition when ecnt reaches ecmp (scsp_*_next functions).
-void ScspEngine::_eventEnv(ScspSlot* s)
-{
-	switch(s->nextEvent)
-	{
-		case NEXT_ATTACK:    // end of attack -> decay 1
-			s->ecnt = SCSP_ENV_DS;
-			s->einc = EINC_DECAY;
-			s->ecmp = s->sl;
-			s->ecurp = PHASE_DECAY;
-			s->nextEvent = NEXT_DECAY;
-			break;
-		case NEXT_DECAY:     // end of decay 1 -> sustain (decay 2)
-			s->ecnt = s->sl;
-			s->einc = EINC_SUSTAIN;
-			s->ecmp = SCSP_ENV_DE;
-			s->ecurp = PHASE_SUSTAIN;
-			s->nextEvent = NEXT_SUSTAIN;
-			break;
-		case NEXT_SUSTAIN:   // end of sustain -> silence
-		case NEXT_RELEASE:   // end of release -> silence
-			s->ecnt = SCSP_ENV_DE;
-			s->einc = EINC_NULL;
-			s->ecmp = SCSP_ENV_DE + 1;
-			s->nextEvent = NEXT_NULL;
-			break;
-		default:
-			break;
-	}
 }
 
 // --------------------------------------------------------------------------
@@ -778,7 +735,7 @@ void ScspEngine::_eventEnv(ScspSlot* s)
 // Returns false if the slot turned off (only happens with LPCTL = 0).
 //
 // The hardware's 4 modes (bits 5-6 of the slot's $00 register):
-//   0 = no loop       : SA -> LEA once and the slot DIES (ecnt = SCSP_ENV_DE).
+//   0 = no loop       : SA -> LEA once and the slot DIES (its envelope off at 3FFH).
 //   1 = normal loop   : SA -> LEA and then LSA -> LEA forward, always.
 //   2 = reverse loop  : SA -> LSA forward and then LEA -> LSA in reverse.
 //   3 = alternating loop (ping-pong): SA -> LEA, then bounces between LEA and LSA
@@ -800,7 +757,7 @@ bool ScspEngine::_limitPhase(ScspSlot* s)
 	switch(s->lpctl)
 	{
 		case 0:                        // no loop: the slot dies when it passes LEA
-			if(s->fcnt > s->lea) { s->ecnt = SCSP_ENV_DE; return false; }
+			if(s->fcnt > s->lea) { s->egOff = 1; s->att = SCSP_ENV_MASK; return false; }
 			break;
 
 		case 1:                        // normal forward loop
@@ -854,20 +811,6 @@ bool ScspEngine::_limitPhase(ScspSlot* s)
 			break;
 	}
 	return true;
-}
-
-// Returns the active envelope step (or null if the envelope is stopped).
-// ==== chunk scsp_03 ====
-int ScspEngine::_stepEinc(ScspSlot* s)
-{
-	switch(s->einc)
-	{
-		case EINC_ATTACK:  return s->einca;
-		case EINC_DECAY:   return s->eincd;
-		case EINC_SUSTAIN: return s->eincs;
-		case EINC_RELEASE: return s->eincr;
-		default:           return 0;
-	}
 }
 
 // --------------------------------------------------------------------------
@@ -1269,7 +1212,7 @@ void ScspEngine::_mirrorEfreg()
 			{
 				ScspSlot* s = &slots[i];
 
-				if(s->ecnt >= SCSP_ENV_DE) continue;   // slot off (null envelope)
+				if(s->egOff) continue;   // slot off (released to 3FFH)
 
 				// SSCTL = 10B: internally generated data, all 0s, that is
 				// silence. Only the phase advances. (11B = not available.)
@@ -1367,7 +1310,7 @@ void ScspEngine::_mirrorEfreg()
 				// 10-bit logarithmic domain (see EG_DB_LSB). Here the EG and the
 				// ALFO are added in dB and the TL is applied as an already converted gain
 				// (multiplying gains == adding attenuations).
-				int att = TABLE_EG_ATT[s->ecnt >> SCSP_ENV_LB];
+				int att = s->att;
 				// EGHOLD: when this bit is 1B, the value during attack is held at
 				// 000H. The counter still keeps running at the AR pace,
 				// which is what sets how long the hold lasts (the time the EG holds
@@ -1485,55 +1428,15 @@ void ScspEngine::_mirrorEfreg()
 			if(!_limitPhase(s)) continue;   // LPCTL = 0: the sample is over
 
 			// --- envelope advance ---
-			const int step = _stepEinc(s);
-			if(step != 0) s->ecnt += step; //? PORT: JS uses null check, C++ returns 0 for null case per header/int convention
-
-			if(s->lpslnk && s->ecurp == PHASE_ATTACK)
-			{
-				// LPSLNK (loop start link): its function is to synchronize the start
-				// of the loop and the transition from the EG attack state to the
-				// decay 1 state. So the attack
-				// does NOT move to decay 1 on its own: it moves when the read
-				// address reaches the start of the loop (SA + LSA).
-				//   - If the EG reaches 000H first, the EG continues
-				//     to hold the MAX level until that point: it sticks at the end
-				//     of the attack.
-				//   - If the address arrives first, it moves to
-				//     decay 1 with whatever level it has at that moment.
-				if(s->ecnt > SCSP_ENV_AE) s->ecnt = SCSP_ENV_AE;
-				if(s->fcnt >= s->lsa)
-				{
-					// EG level right when the start of the loop is reached.
-					const int attLoop = TABLE_EG_ATT[s->ecnt >> SCSP_ENV_LB];
-					_eventEnv(s);
-					// _eventEnv starts the decay at 000H (complete attack); with
-					// LPSLNK the level the EG carried at this point (SCL, the EG
-					// level) has to be respected.
-					s->ecnt = SCSP_ENV_DS + (attLoop << SCSP_ENV_LB);
-					if(s->ecnt >= s->ecmp)
-					{
-						// If on reaching the start of the loop the EG has already
-						// passed DL, the EG value will never reach DL (decay
-						// level), so it keeps maintaining level 0 (EG
-						// value 3FFH) without transitioning to the Decay 2
-						// state: it stays in decay 1 (with D1R) until
-						// maximum attenuation. Without this, the _eventEnv of the next
-						// sample would re-latch ecnt = sl and give full volume back
-						// to a note that was already attenuated.
-						s->ecmp = SCSP_ENV_DE;
-						s->nextEvent = NEXT_SUSTAIN;
-					}
-				}
-			}
-			else if(s->ecnt >= s->ecmp)
-			{
-				_eventEnv(s);
-				if(s->ecnt >= SCSP_ENV_DE) continue;
-			}
+			this->_egAdvance(s);
+			if(s->egOff) continue;
 
 			// --- LFO advance ---
 			if(withFm || withEm) s->lfocnt = static_cast<int32_t>(static_cast<uint32_t>(s->lfocnt) + static_cast<uint32_t>(s->lfoinc));
 		}
+
+		// The envelope's ticks count samples (_egSteps).
+		this->egCounter++;
 
 		// --- sound stack (SOUS): the current generation becomes the previous one ---
 		// It is done after walking the 32 slots so that all of them have read the

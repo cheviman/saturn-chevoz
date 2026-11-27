@@ -92,6 +92,12 @@ if(EXISTS ${CMAKE_CURRENT_BINARY_DIR}/scsp-dspfloat.txt)
 	add_test(NAME scsp_dspfloat COMMAND test_scsp_dspfloat ${CMAKE_CURRENT_BINARY_DIR}/scsp-dspfloat.txt)
 endif()
 
+# The SCSP's envelope against the console's measured times (#202): the attack's curve and length, the decays' and
+# the release's step, the key rate scale.
+add_executable(test_scsp_envelope tests/scsp/envelope.cpp)
+target_link_libraries(test_scsp_envelope PRIVATE saturn_core)
+add_test(NAME scsp_envelope COMMAND test_scsp_envelope)
+
 # VDP2 8x8 and 16x16 cells, flipped and not, on NBG0 and RBG0, against htmlsaturn's frame (#64). The case
 # file is generated (not in the repo): node tests/vdp2/export-cells.mjs <htmlsaturn> build/vdp2-cells.txt
 # The VDP2's cycle patterns and ZMCTL (#130): scenes whose answers come from ST-058-R2's tables, no case file.
