@@ -362,8 +362,9 @@ public:
     // --- Rendering Internals ---
     void _renderNBG(const LayerConfig& layer, int ccMode);
     struct LineScrollTables {
-        std::vector<int> x;
-        std::vector<int> y;
+        // #209: the scrolls with their 8 fraction bits (ST-058-R2 Figure 5.4, p. 132)
+        std::vector<double> x;
+        std::vector<double> y;
         std::vector<double> zoom;
     };
     LineScrollTables _tablesLineScroll(const LayerConfig& layer);
