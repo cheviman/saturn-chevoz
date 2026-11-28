@@ -4756,15 +4756,19 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 					case 0x0E:                                    // CKCHG352 -> dotsel 1
 					case 0x0F:                                    // CKCHG320 -> dotsel 0
 						this->smpcDotsel = (cmd == 0x0E) ? 1 : 0;
-						//? The hardware CKCHG also TURNS OFF the slave SH-2 and the 68k and
-						//? resets SCSP/VDP1/VDP2/SCU before the NMI, and waits a few
-						//? vblanks (Mednafen smpc.c:1291-1325: SlaveSH2Pending=-1,
-						//? TurnSoundCPUOff, SOUND_Reset, VDP1_Reset, VDP2_Reset,
-						//? SCU_Reset; Yabause does the same). Not implemented: the
-						//? CKCHG320 is ON THE BOOT PATH that works today, resetting
-						//? VDP1/VDP2/SCSP touches other agents' files and there is no way
-						//? to verify the boot without the browser. Changing it blindly could
-						//? break what works. //!wip, 16-07-2026
+						// The slave is OFF after the clock change: the manual's list of the state each LSI is
+						// left in by the clock change routine has the slave SH-2 OFF (SMPC User's Manual
+						// ST-169-R1, CKCHG352 p.30, CKCHG320 p.31). Turned off as SSHOFF does, so the next
+						// SSHON boots it again from the reset vector; a program that doesn't start it
+						// again after the clock change has no slave, here as on the console (#239).
+						this->smpcSlaveOn = false;
+						if(this->cpuSlave) this->cpuSlave->reset();
+						//? The same remarks give VDP1, VDP2, SCU and SCSP their power-on values and VRAM
+						//? not retained (Mednafen smpc.c:1291-1325 also turns the 68k off and resets
+						//? SCSP/VDP1/VDP2/SCU before the NMI, and waits a few vblanks; Yabause does the
+						//? same). Not implemented: the CKCHG320 is on the boot path that works today, and
+						//? resetting VDP1/VDP2/SCSP there is a change of its own to measure. //!wip,
+						//? 16-07-2026
 						if(this->cpuMaster) this->cpuMaster->requestNmi();
 						break;
 					//? SYSRES (0x0D) is a reset of the WHOLE system (Yabause does
