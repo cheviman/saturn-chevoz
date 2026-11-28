@@ -1,9 +1,9 @@
 /**
  *    Name:         system_bus.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.6
+ *    Version:      0.1.7
  *    Created:      17-11-2026
- *    Modified:     27-11-2026
+ *    Modified:     28-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -4350,11 +4350,24 @@ uint32_t SystemBus::readLong(uint32_t addr)
 }
 
 // --- Writes (big-endian) ---
+// The address libjanus's DBGIO_DEV_MEDNAFEN_DEBUG device (kernel/dbgio/devices/mednafen-debug.c, WRITE_ADDRESS)
+// writes its text to, a byte at a time: CS0(0x00100001), 0x22100001 cache-through. The bus takes 27 bits, so the
+// cached 0x02100001 is the same address; the SH-2's cache is write-through (Sh2::writeByte), so both reach here.
+// Only the device's own access is taken, a byte at the odd address: a word or longword over it is not text.
+//? Mednafen's side was not found: mednafen-git master (src/ss/scu.inc ABusRW_DB, cart.cpp, cart/*.cpp, read
+//? 28-11-2026) sends every CS0 write to the cartridge's handlers, and 0x021xxxxx has none in any cart type: the
+//? default DummyWrite drops it, with a dev-build SS_DBG warning at most. What prints the text is not known
+//? (another build or a fork), so the file's format is ours: the bytes, raw (docs/decisions.md, #207).
+static constexpr uint32_t MEDNAFEN_DEBUG_ADDR = 0x02100001;
+
 void SystemBus::writeByte(uint32_t addr, uint8_t value)
 {
 	uint32_t a = addr & 0x07FFFFFF;
 	auto& e = this->pages[a >> 16];
-	if(e.buf) { if(!e.ro) { uint32_t o = a & e.mask; e.buf[o] = value & 0xFF; if(e.cram && this->cramMirror) e.buf[o ^ 0x800] = value & 0xFF; if(e.backup) this->backupDirty = true; } return; }
+	// A read-only page (the ROM cart's, all of CS0) drops the write; the debug port still sees it (#207).
+	if(e.buf) { if(!e.ro) { uint32_t o = a & e.mask; e.buf[o] = value & 0xFF; if(e.cram && this->cramMirror) e.buf[o ^ 0x800] = value & 0xFF; if(e.backup) this->backupDirty = true; } else if(a == MEDNAFEN_DEBUG_ADDR && this->mednafenDebugOut) this->mednafenDebugOut(value); return; }
+	// The debug port (#207): seen, and the write goes on to the A-bus as it did without the option.
+	if(a == MEDNAFEN_DEBUG_ADDR && this->mednafenDebugOut) this->mednafenDebugOut(value);
 	this->_mmioWrite(a, value & 0xFF, 1);
 }
 

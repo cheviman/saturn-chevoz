@@ -94,6 +94,11 @@ py tests/compare/backup_images.py build/saturn_headless <bios> <roms dir> <work 
 (#149). `sdk/tests/sci_out.py` checks it with a disc that sends a known text at two bit rates. The native
 emulator only: htmlsaturn stays as it is.
 
+`--mednafen-debug <file>` writes every byte the SH-2s write to CS0's 0x02100001 (0x22100001 cache-through), raw
+and in order: the text libjanus's `DBGIO_DEV_MEDNAFEN_DEBUG` device and libyaul-examples' gamemath send there a
+byte at a time (#207). Only byte writes at that address; the write still goes to the A-bus, so the program sees the
+same machine with or without the option (`docs/decisions.md`). The native emulator only.
+
 `--vdp2-reads <file>` writes, after every frame, each screen the VDP2's cycle pattern registers or ZMCTL leave
 without the VRAM reads it needs, one line `<frame> <screen> <read> <drawn|left-out> <detail>` (#130). A screen
 short of reads is left out of the frame (`docs/decisions.md` says why); `tests/vdp2/cycles.cpp` checks the rules

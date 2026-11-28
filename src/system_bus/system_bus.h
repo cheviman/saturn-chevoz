@@ -1,9 +1,9 @@
 /**
  *    Name:         system_bus.h
  *    Description:  Sega Saturn System Bus (memory map, MMIO, SCU, SMPC, CD Block, SCSP, VDP); a line-for-line port of htmlsaturn's bus.js.
- *    Version:      0.1.5
+ *    Version:      0.1.6
  *    Created:      16-11-2026
- *    Modified:     27-11-2026
+ *    Modified:     28-11-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -410,6 +410,12 @@ public:
     
     // Cartridge
     Cartridge* cart = nullptr;
+
+    // --mednafen-debug (#207): called with each byte an SH-2 (or its DMAC) writes to CS0's 0x02100001, the address
+    // libjanus's DBGIO_DEV_MEDNAFEN_DEBUG device writes its text to (MEDNAFEN_DEBUG_ADDR in system_bus.cpp). Empty
+    // when the option is off. It is an output of the harness only: the write goes on to the A-bus as before, so
+    // the program sees what a Saturn with nothing answering there gives it (docs/decisions.md).
+    std::function<void(uint8_t)> mednafenDebugOut;
     
     // Video State
     uint16_t tvstat = 0x0002;
