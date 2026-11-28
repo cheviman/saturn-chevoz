@@ -1,9 +1,9 @@
 /**
  *    Name:         headless.cpp
  *    Description:  Runs the native emulator without a window, frame by frame; a line-for-line port of htmlsaturn's headless.mjs.
- *    Version:      0.8.10
+ *    Version:      0.8.11
  *    Created:      17-11-2026
- *    Modified:     27-11-2026
+ *    Modified:     28-11-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -441,12 +441,23 @@ namespace
 		// Sebas asked for all the Japanese games to boot). With a file we work
 		// on its containing folder, which is where the .bin files the cue references live.
 		fs::path folder = path;
-		try { if(!fs::is_directory(path)) folder = fs::path(path).parent_path(); }
-		catch(const std::exception&){ /* if it does not exist, let it fail below with the usual message */ }
+		std::error_code listError;
+		// An error here (the path doesn't exist, no permission) reads as "not a folder": the listing below says it.
+		if(!fs::is_directory(path, listError)) folder = fs::path(path).parent_path();
+		// A bare name ("X.cue", run from its folder) has an empty parent, and listing "" throws a filesystem_error
+		// nothing caught: the run ended in a fail-fast (0xC0000409 on Windows) with no message (#246). Its folder is
+		// the current one, as "./X.cue" gives and as headless.mjs's dirname() returns.
+		if(folder.empty()) folder = ".";
 
+		// Listed with error codes: a folder the emulator can't list is a message and exit 1, not an exception.
 		std::vector<std::string> files;
-		for(const auto& entry : fs::directory_iterator(folder))
-			files.push_back(entry.path().filename().string());
+		for(fs::directory_iterator it(folder, listError), end; !listError && it != end; it.increment(listError))
+			files.push_back(it->path().filename().string());
+		if(listError)
+		{
+			std::cerr << "HEADLESS: can't list the disc's folder " << folder.string() << ": " << listError.message() << std::endl;
+			exit(1);
+		}
 
 		// If we were given a specific .cue, IT IS THAT ONE. If we were given a folder, the first one there is.
 		std::string cueName;
