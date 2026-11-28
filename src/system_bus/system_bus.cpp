@@ -1,9 +1,9 @@
 /**
  *    Name:         system_bus.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.6
+ *    Version:      0.1.7
  *    Created:      17-11-2026
- *    Modified:     27-11-2026
+ *    Modified:     28-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -4240,6 +4240,11 @@ void SystemBus::_buildPages()
 					if(this->pages[p].buf) this->pages[p].backup = true;
 		}
 	}
+
+	// The base's pointer is the one the SH-2's fetch reads (Sh2::_fetchSlow): left null, every fetch that
+	// reaches the bus went through readWord, and its page shortcut never engaged (#231). The vector was just
+	// rebuilt, so its storage may have moved: the pointer is set again on every build.
+	this->Bus::pages = this->pages.data();
 
 	// The table was rebuilt: the SH-2s have cached the page they are fetching
 	// instructions from (SH2._fetchSlow) and that buffer may have changed. Without this,

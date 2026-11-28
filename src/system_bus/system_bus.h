@@ -1,9 +1,9 @@
 /**
  *    Name:         system_bus.h
  *    Description:  Sega Saturn System Bus (memory map, MMIO, SCU, SMPC, CD Block, SCSP, VDP); a line-for-line port of htmlsaturn's bus.js.
- *    Version:      0.1.5
+ *    Version:      0.1.6
  *    Created:      16-11-2026
- *    Modified:     27-11-2026
+ *    Modified:     28-11-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -428,7 +428,7 @@ public:
     int32_t _descN = 0;
     bool logging = false;
     
-    // Page Table
+    // Page Table: the table Bus::pages points at, set by _buildPages each time it builds it (#231).
     std::vector<Page> pages;
     // What an SH-2 waits on each page (#117), the table Bus::waits points at: built with the pages (_buildWaits).
     std::vector<BusWaits> waitTable;
