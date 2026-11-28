@@ -66,6 +66,13 @@ add_executable(test_sh2_rundry_timers tests/sh2/rundry_timers.cpp)
 target_link_libraries(test_sh2_rundry_timers PRIVATE saturn_core)
 add_test(NAME sh2_rundry_timers COMMAND test_sh2_rundry_timers)
 
+# The SH-2 bus state controller's refresh timer (#229): RTCNT at RTCSR's clock, CMF and RTCNT back to 0 on the
+# match with RTCOR, the CMI request while CMF and CMIE are 1 and the H'A55A write key, worked out in the test
+# from the SH7604 hardware manual's section 7. Needs no exported file.
+add_executable(test_sh2_refresh tests/sh2/refresh.cpp)
+target_link_libraries(test_sh2_refresh PRIVATE saturn_core)
+add_test(NAME sh2_refresh COMMAND test_sh2_refresh)
+
 # The SH-2's exceptions of a program's error (#72): address errors (vectors 9 and 10) and undefined code
 # (vectors 4 and 6), with the vector, the stacked SR and PC and R15 written from the SH7604 hardware
 # manual's section 4; every one of the 65,536 codes against the manual's instruction codes. Needs no
