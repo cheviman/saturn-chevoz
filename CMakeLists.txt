@@ -160,6 +160,13 @@ add_executable(test_vdp2_sprite_layer tests/vdp2/sprite_layer.cpp)
 target_link_libraries(test_vdp2_sprite_layer PRIVATE saturn_core)
 add_test(NAME vdp2_sprite_layer COMMAND test_vdp2_sprite_layer)
 
+# The back screen and line color screen tables read for the height the frame is drawn at (#170): TVMD's vertical
+# resolution changed between two frames, the second frame's lines past the old height against the tables' entries
+# for them, worked out by hand from ST-058-R2 (Figures 7.2 and 7.4, pp.173-175).
+add_executable(test_vdp2_line_tables tests/vdp2/line_tables.cpp)
+target_link_libraries(test_vdp2_line_tables PRIVATE saturn_core)
+add_test(NAME vdp2_line_tables COMMAND test_vdp2_line_tables)
+
 # The VDP1's high-speed shrink against ST-013-R3 (#133) and the dots a scaled sprite shows without it (#165):
 # scaled and distorted sprites, reduced and enlarged, HSS on and off, show the columns hss.py works out from the
 # manual's Figure 6.5, after checking its rules against every row of it; the rest of what HSS leaves alone is
