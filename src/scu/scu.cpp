@@ -1,9 +1,9 @@
 /**
  *    Name:         scu.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.0
+ *    Version:      0.1.1
  *    Created:      17-11-2026
- *    Modified:     17-11-2026
+ *    Modified:     28-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -358,7 +358,7 @@ void ScuDspEngine::execute(int maxSteps)
 	}
 }
 
-//ok, 15-07-2026 - executes exactly one VLIW instruction of the microprogram
+//ok, 28-11-2026 - executes exactly one VLIW instruction of the microprogram (the ALU only for operation commands, #102)
 void ScuDspEngine::step()
 {
 	if (!this->executing())
@@ -371,11 +371,24 @@ void ScuDspEngine::step()
 	this->incFlg[2] = false;
 	this->incFlg[3] = false;
 
-	this->_executeAlu(instruction);
-
 	switch (static_cast<std::uint32_t>(instruction) >> 30)
 	{
-		case 0x0: // Operation Commands (X/Y/D1 buses)
+		case 0x0: // Operation Commands (ALU + X/Y/D1 buses)
+			// Only an operation command has an ALU field: SCU User's Manual (ST-097-R5, third
+			// version), 4.5, Figure 4.5 p. 92 gives bits 31-30 = 00 and ALU control in 29-26.
+			// In the other formats those bits are other fields: MVI's destination (Figures
+			// 4.6-4.7 p. 120), DMA's (4.8-4.9 p. 132), JMP's 1101 + status (4.10 p. 141),
+			// BTM/LPS's 1110 + MOD (4.11 p. 153), END/ENDI's (4.12 p. 156). The command pages
+			// say the same: every JMP's flag line is "No change" (pp. 142-152), LPS's names
+			// only LOP (p. 155), END's only EX (p. 157), MVI's only its destination (from p.
+			// 121). Running the ALU on every word (htmlsaturn's scu.js:407, ported here) gave JMP
+			// an ADD, MVI to RA0 an AD2, BTM an SR and LPS an SL, each writing Z/S/C before
+			// the command ran, so a conditional JMP or MVI tested AC+P instead of the last
+			// operation's flags (#102). MAME, Mednafen, Yabause and Kronos run it only here.
+			// The ALU runs before the buses, which read its latch (the D1 bus's ALU source).
+			//? No console has run #102's jmp_z and its control yet: the manual's formats and
+			// the four emulators agree, the hardware hasn't been asked.
+			this->_executeAlu(instruction);
 			this->_executeOperation(instruction);
 			break;
 		case 0x2: // Load Immediate Commands (MVI)
