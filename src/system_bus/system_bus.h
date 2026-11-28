@@ -97,9 +97,39 @@ public:
     static constexpr int SMPC_SMEM_BYTES = 4;
     static constexpr int SMPC_OREG_SMEM1 = 0xC;   // OREG12 = SMEM1, up to OREG15 = SMEM4 (ST-169-R1 p.41)
     // SMPC_RE_BIOS_PAL is a regex in JS, handled in .cpp or via string matching.
+    // The SMPC's command codes (ST-169-R1 Tables 2.1-2.3, p.12).
+    static constexpr uint8_t SMPC_CMD_MSHON = 0x00;
+    static constexpr uint8_t SMPC_CMD_SSHON = 0x02;
+    static constexpr uint8_t SMPC_CMD_SSHOFF = 0x03;
+    static constexpr uint8_t SMPC_CMD_SNDON = 0x06;
+    static constexpr uint8_t SMPC_CMD_SNDOFF = 0x07;
+    static constexpr uint8_t SMPC_CMD_CDON = 0x08;
+    static constexpr uint8_t SMPC_CMD_CDOFF = 0x09;
+    static constexpr uint8_t SMPC_CMD_SYSRES = 0x0D;
+    static constexpr uint8_t SMPC_CMD_CKCHG352 = 0x0E;
+    static constexpr uint8_t SMPC_CMD_CKCHG320 = 0x0F;
+    static constexpr uint8_t SMPC_CMD_INTBACK = 0x10;
+    static constexpr uint8_t SMPC_CMD_SETTIME = 0x16;
+    static constexpr uint8_t SMPC_CMD_SETSMEM = 0x17;
+    static constexpr uint8_t SMPC_CMD_NMIREQ = 0x18;
+    static constexpr uint8_t SMPC_CMD_RESENAB = 0x19;
+    static constexpr uint8_t SMPC_CMD_RESDISA = 0x1A;
+    // The commands' execution times in microseconds: the minimum each command's page gives, its maximum being XXX
+    // (ST-169-R1 p.22-46; Tables 2.1-2.3, p.12). They are the SMPC's firmware steps, so they are kept in time and
+    // turned into SH-2 cycles at the clock in force when the command is issued (clockHz()).
+    static constexpr double SMPC_TIME_30_US = 30.0;     // MSHON SSHON SSHOFF SNDON SNDOFF NMIREQ RESENAB RESDISA (p.22-26, 32-34)
+    static constexpr double SMPC_TIME_40_US = 40.0;     // CDON CDOFF (p.27-28), SETSMEM (p.44)
+    static constexpr double SMPC_TIME_SETTIME_US = 70.0;   // p.46
+    static constexpr double SMPC_TIME_100MS_US = 100000.0;   // SYSRES CKCHG352 CKCHG320: "100 msec +" (p.29-31)
+    // INTBACK's status: the SMPC finishes reading the status some 300 us after the INTBACK command is issued, and an
+    // SMPC interrupt request follows (p.17). The 320 ms of p.12 and p.36 is the INTBACK's maximum, with its peripheral
+    // data (which ends by V-BLANK-IN at the latest, p.50).
+    static constexpr double SMPC_TIME_INTBACK_STATUS_US = 300.0;
+    //? A batch of peripheral data (an INTBACK without the status, or a continue) is given 2000 SH-2 cycles (~75 us,
+    //? htmlsaturn's figure for the whole INTBACK): on the console the collection begins at V-BLANK-OUT (p.17, p.56),
+    //? which the native doesn't wait for (#281). Also the time of a command that isn't in Tables 2.1-2.3.
     static constexpr int SMPC_LATENCY_CMD = 2000;
-    static constexpr double SMPC_US = 26.8741;
-    
+
     static constexpr uint8_t CD_ST_BUSY = 0x00; // busy (seeking, spinning up the motor...)
     static constexpr uint8_t CD_ST_PAUSE = 0x01; // paused on a sector
     static constexpr uint8_t CD_ST_STANDBY = 0x02; // motor stopped
@@ -340,7 +370,9 @@ public:
     bool _doorbellInBurst = false;
     
     std::array<uint8_t, 0x100> scuRegs;
-    std::array<uint8_t, 0x80> smpc;
+    // The SMPC's registers start at 0 (bus.js's Uint8Array did): a bus built on the heap (the tests) left them
+    // undefined, the headless's static one at 0 (#276).
+    std::array<uint8_t, 0x80> smpc{};
     std::array<uint8_t, 0x40> cdRegs;
     // What the host writes at CR1-CR4 (0x18-0x27), kept apart from the responses it reads there, which stay in
     // cdRegs (#232): the two directions are two sets of latches (Mednafen's cdb.c CData[] and Results[]; SAROO's
@@ -394,7 +426,7 @@ public:
     int32_t intbackBit7 = -1;
     bool smpcSlaveOn = false;
     uint8_t smpcDotsel = 0;
-    bool smpcResetHab = true;
+    bool smpcResetHab = false;   // RESD 1 at power on (ST-169-R1 p.33, p.39)
     bool smpcSoundOn = false;
     bool smpcCdOn = false;
     std::array<uint8_t, SMPC_SMEM_BYTES> smpcSmem = {0, 0, 0, 0};   // the headless seeds it (--smem, --smem-file, #151)
