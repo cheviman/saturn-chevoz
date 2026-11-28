@@ -1,9 +1,9 @@
 /**
  *    Name:         vdp1.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.4
+ *    Version:      0.1.5
  *    Created:      17-11-2026
- *    Modified:     23-11-2026
+ *    Modified:     28-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -62,7 +62,7 @@ Vdp1::Vdp1(SystemBus* bus)
 	  userX2(512),
 	  userY2(256),
 	  _pixel(0),
-	  _pixVisible(0),
+	  _pixOpaque(false),
 	  _charWidth(0),
 	  _charHeight(0),
 	  _colLeft{0, 0, 0},
@@ -875,7 +875,9 @@ void Vdp1::_spriteNormal(const Command& cmd)
 	this->_drawQuad(cmd, tlx, tly, blx, bly, trx, try_, brx, bry);
 }
 
-// Scaled sprite: uses the zoom point (CMDCTRL bits 8-11) or two coordinates.
+// Scaled sprite: uses the zoom point (CMDCTRL bits 8-11) or two coordinates. Figure 6.2 (p.75): a centred side
+// goes from XA - XB/2 to XA + (XB + 1)/2, rounding off what the manual calls the digits left of the point, read as the
+// fraction dropped, which keeps every zoom point XB + 1 dots wide (#273, docs/decisions.md).
 void Vdp1::_spriteScaled(const Command& cmd)
 {
 	int32_t x0 = static_cast<int32_t>(cmd.xa) + this->localX;
@@ -1101,8 +1103,8 @@ int32_t Vdp1::_figureDot(int32_t k, int32_t n, int32_t m)
 }
 
 // --- Texture sampling and color format (equivalent to getpixel) ---
-// Leaves the RAW 16-bit value in this._pixel and the index bit mask
-// in this._pixVisible. It does NOT resolve the color against CRAM: that happens only at
+// Leaves the RAW 16-bit value in this._pixel and whether the dot is drawn
+// in this._pixOpaque. It does NOT resolve the color against CRAM: that happens only at
 // the output, same as on the HW. The command's invariants come already precomputed
 // in _precomputeCommand (this._gpXxx); here only what depends on the pixel.
 // Returns true if it detected an END CODE (the pixel is not drawn and the line is cut).
@@ -1115,10 +1117,13 @@ bool Vdp1::_getpixel(int32_t numLine, int32_t lineIndex)
 	// of CMDPMOD, so a polygon whose low CMDCOLR bits are 0 and without
 	// SPD is skipped. It is Yabause's behavior and therefore the one
 	// expected by the games that depend on it.
+	//? The manual gives the transparent pixel and SPD to the character pattern only (p.79, p.88) and says nothing of
+	//? a non-textured colour being transparent; with MSB on, the colour is not even reflected (p.97). The console
+	//? decides (#282).
 	if(!this->_gpIsTextured)
 	{
 		this->_pixel = this->_gpColorbank;
-		this->_pixVisible = this->_gpMaskVis;
+		this->_pixOpaque = this->_gpSPD || (this->_gpColorbank & this->_gpMaskVis) != 0;
 		return false;
 	}
 
@@ -1127,6 +1132,9 @@ bool Vdp1::_getpixel(int32_t numLine, int32_t lineIndex)
 	int32_t li = lineIndex;
 	int32_t ln = numLine;
 	uint32_t flip = this->_gpFlip;
+	//? With horizontal inversion the line reads the character from its right end, so it meets the end codes in
+	//? the reverse order; Figure 6.10 (p.87) draws an inverted line right to left, which would meet them in the
+	//? character's order. The figure is only a picture in the repository's copy (#283)
 	if(flip == 1) li = static_cast<int32_t>(this->_charWidth) - li - 1;
 	else if(flip == 2) ln = static_cast<int32_t>(this->_charHeight) - ln - 1;
 	else if(flip == 3) { ln = static_cast<int32_t>(this->_charHeight) - ln - 1; li = static_cast<int32_t>(this->_charWidth) - li - 1; }
@@ -1141,17 +1149,19 @@ bool Vdp1::_getpixel(int32_t numLine, int32_t lineIndex)
 		case 0x0:  // 16 colors, color bank (4 bpp)
 			raw = this->_readPattern16(addrChar + static_cast<uint32_t>(ln) * (this->_charWidth >> 1), static_cast<uint32_t>(li));
 			if(endsOn && raw == 0xF) return true;
-			if(!(raw == 0 && !SPD)) raw = (colorbank & 0xFFF0) | raw;
+			this->_pixOpaque = SPD || raw != 0;
+			if(this->_pixOpaque) raw = (colorbank & 0xFFF0) | raw;
 			this->_pixel = raw;
-			this->_pixVisible = 0xF;
 			return false;
 
 		case 0x1:  // 16 colors, lookup table in VRAM (4 bpp)
 			raw = this->_readPattern16(addrChar + static_cast<uint32_t>(ln) * (this->_charWidth >> 1), static_cast<uint32_t>(li));
 			if(endsOn && raw == 0xF) return true;
-			if(!(raw == 0 && !SPD)) raw = this->_r16((raw * 2 + colorlut) & 0x7FFFF);
+			// The code decides the transparent pixel; the table's word, 0000H too, is written as it is (Figure 6.18,
+			// p.101): the palette bank code and the RGB code are not treated differently (#273)
+			this->_pixOpaque = SPD || raw != 0;
+			if(this->_pixOpaque) raw = this->_r16((raw * 2 + colorlut) & 0x7FFFF);
 			this->_pixel = raw;
-			this->_pixVisible = 0xFFFF;
 			return false;
 
 		case 0x2:  // 64 colors (8 bpp), bank
@@ -1163,28 +1173,31 @@ bool Vdp1::_getpixel(int32_t numLine, int32_t lineIndex)
 			// index 63 as transparent (pixel 0). We keep that workaround.
 			//? Still pending a test against real HW. Careful: with SPD=1 pixel 0
 			//? is still written (it ends up black/transparent instead of being skipped),
-			//? which is exactly what Yabause does.
+			//? which is exactly what Yabause does. The manual's end codes are on pp.86-87, which the
+			//? repository's copy of ST-013-R3 holds only as pictures; the console decides (#283).
 			raw = this->_r8(addrChar + static_cast<uint32_t>(ln) * this->_charWidth + static_cast<uint32_t>(li)) & 0x3F;
 			if(endsOn && raw == 63) raw = 0;
-			if(!(raw == 0 && !SPD)) raw = (colorbank & 0xFFC0) | raw;
+			this->_pixOpaque = SPD || raw != 0;
+			if(this->_pixOpaque) raw = (colorbank & 0xFFC0) | raw;
 			this->_pixel = raw;
-			this->_pixVisible = 0x3F;
 			return false;
 
 		case 0x3:  // 128 colors (8 bpp), bank
 			raw = this->_r8(addrChar + static_cast<uint32_t>(ln) * this->_charWidth + static_cast<uint32_t>(li)) & 0x7F;
-			if(endsOn && raw == 0xFF) return true;   // unreachable with the 7-bit mask, as in Yabause
-			if(!(raw == 0 && !SPD)) raw = (colorbank & 0xFF80) | raw;   // Dead or Alive needs the masking
+			//? unreachable with the 7-bit mask, as in Yabause: 128 colours draw no end code. Whether the console
+			//? reads FFH before the dot's upper bit is ignored (Mode 3, p.91) is #283's
+			if(endsOn && raw == 0xFF) return true;
+			this->_pixOpaque = SPD || raw != 0;
+			if(this->_pixOpaque) raw = (colorbank & 0xFF80) | raw;   // Dead or Alive needs the masking
 			this->_pixel = raw;
-			this->_pixVisible = 0x7F;
 			return false;
 
 		case 0x4:  // 256 colors (8 bpp), bank
 			raw = this->_r8(addrChar + static_cast<uint32_t>(ln) * this->_charWidth + static_cast<uint32_t>(li)) & 0xFF;
 			if(endsOn && raw == 0xFF) return true;
-			if(!(raw == 0 && !SPD)) raw = (colorbank & 0xFF00) | raw;
+			this->_pixOpaque = SPD || raw != 0;
+			if(this->_pixOpaque) raw = (colorbank & 0xFF00) | raw;
 			this->_pixel = raw;
-			this->_pixVisible = 0xFF;
 			return false;
 
 		case 0x5:  // Direct 16-bit RGB
@@ -1194,14 +1207,17 @@ bool Vdp1::_getpixel(int32_t numLine, int32_t lineIndex)
 			// The transparent pixel in 16bpp should be 0x0000, but some
 			// games use invalid values and expect them to be transparent:
 			// without MSB and without SPD -> 0.
+			//? The manual's transparent code for RGB is on p.88, which the repository's copy holds only as a picture;
+			//? a word without the MSB is not RGB code (Mode 5, p.91), and the console decides whether it is
+			//? transparent (#282).
 			if(!(raw & 0x8000) && !SPD) raw = 0;
+			this->_pixOpaque = SPD || raw != 0;
 			this->_pixel = raw;
-			this->_pixVisible = 0xFFFF;
 			return false;
 	}
 
 	this->_pixel = 0;
-	this->_pixVisible = 0;
+	this->_pixOpaque = SPD;
 	return false;
 }
 // ==== chunk vdp1_04 ====
@@ -1225,7 +1241,11 @@ bool Vdp1::_estaClipped(const Command& cmd, int32_t x, int32_t y)
 	if(cmd.pmod & 0x0400)   // user clipping enabled
 	{
 		bool uc = this->_userClipped(x, y);
-		if(((cmd.pmod >> 9) & 0x3) == 0x3) uc = !uc;   // "outside the rectangle" mode
+		// Outside mode (Cmod 1, p.84): the rectangle's lines are not drawn. p.84's own text says the opposite of
+		// both modes (with Cmod = 0 the area leaves the lines out), against 7.2, which says the lines appear in the
+		// inside drawing mode and are omitted in the outside drawing mode (p.113), which Figure 7.3 and the system
+		// clipping's rule (p.111) agree with: p.113 is taken (#273, docs/decisions.md)
+		if(((cmd.pmod >> 9) & 0x3) == 0x3) uc = !uc;
 		return uc || this->_sysClipped(x, y);
 	}
 	return this->_sysClipped(x, y);
@@ -1274,7 +1294,6 @@ void Vdp1::_putpixel(const Command& cmd, int32_t x, int32_t y)
 	auto& fb = this->bus->vdp1Fb;
 
 	const uint16_t pix = this->_pixel;
-	const bool SPD = this->_gpSPD;
 
 	// MSBON (CMDPMOD bit 15): writes no color, only sets the MSB of the pixel that
 	// was already in the framebuffer. That MSB is what later enables shadow and
@@ -1282,11 +1301,14 @@ void Vdp1::_putpixel(const Command& cmd, int32_t x, int32_t y)
 	// 2-7. It is the first stage of the VDP1->VDP2 shadow pipeline.
 	if(this->_gpMsbon)
 	{
-		if(pix) this->_fbWrite(fb, idx, this->_fbRead(fb, idx) | 0x8000);
+		// a textured part's dot is there unless it is transparent or an end code (p.97), its word 0000H too (#273)
+		//? A non-textured part's colour is "not reflected" (p.97), so its 0000H would set the MSB too; kept as the
+		//? colour != 0 it was until the console says (#282)
+		if(this->_gpIsTextured ? this->_pixOpaque : pix != 0) this->_fbWrite(fb, idx, this->_fbRead(fb, idx) | 0x8000);
 		return;
 	}
 
-	if(!(SPD || (pix & this->_pixVisible))) return;
+	if(!this->_pixOpaque) return;
 
 	// THE FRAMEBUFFER PIXEL (dst) IS READ ONLY WHERE IT IS USED. Three of the
 	// eight sub-modes use it —shadow (1), half-transparent (3) and gouraud+half-transparent
@@ -1296,8 +1318,8 @@ void Vdp1::_putpixel(const Command& cmd, int32_t x, int32_t y)
 	// and ZERO needing dst (diag/vdp1-bench.mjs).
 	switch(this->_gpSubmode)   // blend sub-mode
 	{
-		case 0:  // replace
-			if(!(pix == 0 && !SPD)) this->_fbWrite(fb, idx, pix);
+		case 0:  // replace: an opaque dot is written as it is, a lookup table's 0000H too (#273)
+			this->_fbWrite(fb, idx, pix);
 			break;
 
 		case 1:  // shadow: darkens by half the pixel already in the
@@ -1379,10 +1401,9 @@ uint16_t Vdp1::_gouraudPixel(uint16_t pix)
 //? MSB to build shadow or half-transparency on.
 void Vdp1::_putpixel8(const Command& cmd, uint32_t idx)
 {
-	const bool SPD = this->_gpSPD;
-	const uint16_t pix = this->_pixel & 0xFF;
-	if(!(SPD || (pix & this->_pixVisible))) return;
-	if(!(pix == 0 && !SPD)) this->bus->vdp1Fb[idx] = pix;
+	// with 8 bits a dot the lower 8 bits are written (Figure 6.17, p.99), of every opaque dot (#273)
+	if(!this->_pixOpaque) return;
+	this->bus->vdp1Fb[idx] = static_cast<uint8_t>(this->_pixel & 0xFF);
 }
 
 // --- Line rasterizing (Bresenham, equivalent to iterateOverLine) ---
@@ -1501,6 +1522,9 @@ bool Vdp1::_pixelDraw(int32_t x, int32_t y, int32_t i)
 	// Lines and polylines (_lineGouraud) have no character and keep their step, 0.
 	//? Only X: the rows a sprite drawn taller or shorter than its character shows are still floor(i * H / total)
 	//? (_drawQuad), which the figure doesn't show: the console with the link (#1-#3).
+	//? The colour steps before the first dot is drawn, so a line's or quad's first dot takes one step from its
+	//? vertex and a quad's last row and column never reach theirs; the manual interpolates "between the points"
+	//? (p.64) and says no more. The console decides (#285)
 	int32_t currentStep;
 	if(this->_drawTexLength <= 0) currentStep = static_cast<int32_t>(i * this->_drawStepTex);
 	else if(this->_gpHss && this->_drawTexLength < static_cast<int32_t>(this->_charWidth)) currentStep = this->_hssColumn(i);
