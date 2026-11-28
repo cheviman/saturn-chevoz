@@ -4241,6 +4241,11 @@ void SystemBus::_buildPages()
 		}
 	}
 
+	// The base's pointer is the one the SH-2's fetch reads (Sh2::_fetchSlow): left null, every fetch that
+	// reaches the bus went through readWord, and its page shortcut never engaged (#231). The vector was just
+	// rebuilt, so its storage may have moved: the pointer is set again on every build.
+	this->Bus::pages = this->pages.data();
+
 	// The table was rebuilt: the SH-2s have cached the page they are fetching
 	// instructions from (SH2._fetchSlow) and that buffer may have changed. Without this,
 	// inserting or removing a cartridge would leave the CPU reading the old map.

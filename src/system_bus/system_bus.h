@@ -434,7 +434,7 @@ public:
     int32_t _descN = 0;
     bool logging = false;
     
-    // Page Table
+    // Page Table: the table Bus::pages points at, set by _buildPages each time it builds it (#231).
     std::vector<Page> pages;
     // What an SH-2 waits on each page (#117), the table Bus::waits points at: built with the pages (_buildWaits).
     std::vector<BusWaits> waitTable;

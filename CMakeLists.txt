@@ -1,8 +1,8 @@
 # Name:         CMakeLists.txt
 # Description:  The native debugging emulator: the core as a library, its tests.
-# Version:      0.3.7
+# Version:      0.3.8
 # Created:      16-11-2026
-# Modified:     26-11-2026
+# Modified:     28-11-2026
 # Author:       Sebastian Toyos
 
 cmake_minimum_required(VERSION 3.20)
@@ -81,6 +81,13 @@ add_test(NAME sh2_exceptions COMMAND test_sh2_exceptions)
 add_executable(test_sh2_ubc tests/sh2/ubc.cpp)
 target_link_libraries(test_sh2_ubc PRIVATE saturn_core)
 add_test(NAME sh2_ubc COMMAND test_sh2_ubc)
+
+# The SH-2's fetch page shortcut on the system bus (#231): SystemBus sets Bus::pages each time it builds its page
+# table, so a fetch of code in work RAM with the cache off skips the bus's readWord, and it costs the same cycles as
+# through it. Needs no exported file.
+add_executable(test_sh2_fetch_pages tests/sh2/fetch_pages.cpp)
+target_link_libraries(test_sh2_fetch_pages PRIVATE saturn_core)
+add_test(NAME sh2_fetch_pages COMMAND test_sh2_fetch_pages)
 
 # The SH-2 against htmlsaturn's SH-2 on every opcode. The case file is generated (48 MB, not in the
 # repo): node tests/sh2/export-differential.mjs <htmlsaturn> build/sh2-differential.txt
