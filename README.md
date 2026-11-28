@@ -16,7 +16,7 @@ talks to the emulator through the MCP or gdb stay MIT.
 | chip | state | checked by |
 |---|---|---|
 | SH-2 (interpreter, on-chip modules, instruction cache) | ported line for line from `sh2.js`, its instructions one handler each (`sh2-ops.def`, `sh2-ops.h`), which `recomp/`'s translated code calls too (#56); the SCI's transmitter follows the SH7604 manual where `sh2.js` doesn't: the next character starts where the last one ended, and the idle skip stops before an end (#149); a program's errors take their exception as the manual's section 4 says, where `sh2.js` reads through and halts: address errors vectors 9 (CPU) and 10 (DMAC), undefined code vectors 4 and 6 (#72); the user break controller, which `sh2.js` doesn't have, is the manual's section 6: both channels on the CPU's fetches and data accesses and the DMAC's cycles, the break at level 15, vector 12 (#213); what the bus holds a CPU for each access that reaches it, from the console's figures: each area's reads and writes, a write's buffer, an uncached fetch, an instruction cache miss's fill, the slave's bus request and the other SH-2's share of the bus (#117) | the oracle: **6,770 / 6,770**; the differential against the JS on every opcode: **215,072 / 215,072**; the SCI against the manual's bit-rate formula: `tests/sh2/sci.cpp` (#149); the exceptions against the manual, and the 65,536 codes against its instruction codes: `tests/sh2/exceptions.cpp` (#72); the user break controller against the examples of the manual's 6.3.6: `tests/sh2/ubc.cpp` (#213); the bus's waits against the console's: `sdk/tests/bus_timing.py` (#117) |
-| 68000 (EstyJS core) | ported from htmlsaturn's EstyJS | the differential against the JS on every opcode: **258,512 / 262,144** (the address-error frame and `EXT.W` still differ) |
+| 68000 (EstyJS core) | ported from htmlsaturn's EstyJS | the differential against the JS on every opcode: **262,144 / 262,144** on Windows and Linux, with the JS's two faults against the 68000 mended in the generator's copy (#222) |
 | bus, scheduler, SCU, VDP1, VDP2, SCSP, CD block, cartridge | ported from htmlsaturn | the whole machine against htmlsaturn (BIOS 1.00a (U)): SH-2 PCs and cycles, WRAM, VDP1 and VDP2 VRAM, sound RAM and the SCSP's output identical every frame, Sonic 3D Blast for 1200 frames and Sega Rally to frame 863: at 864 the BIOS sends on the SCI, which the native times by the manual and htmlsaturn doesn't (#134, #105, #149; `docs/decisions.md`) |
 | VDP2 character cells (NBG0 and RBG0; 8x8 and 16x16; no flip, H, V, HV) | ported from htmlsaturn | the frame against htmlsaturn's, pixel by pixel: **16 / 16** scenes (#64) |
 | VDP2 rotation planes: the parameter table read on every line with RPRCTL, screen-over 1, the line colour from the coefficient | the VDP2 manual where htmlsaturn freezes the table at the frame's end, draws screen-over 1 as 0 and has no coefficient line colour (#131; `docs/decisions.md`) | the manual's rules: `tests/vdp2/rotation.cpp`, **7 / 7** scenes, three of them fail on the build before |
@@ -93,6 +93,11 @@ py tests/compare/backup_images.py build/saturn_headless <bios> <roms dir> <work 
 <byte>`: the cycle on that CPU's counter (`mc=`/`sc=` above) at which its last stop bit ended, the byte in hex
 (#149). `sdk/tests/sci_out.py` checks it with a disc that sends a known text at two bit rates. The native
 emulator only: htmlsaturn stays as it is.
+
+`--mednafen-debug <file>` writes every byte the SH-2s write to CS0's 0x02100001 (0x22100001 cache-through), raw
+and in order: the text libjanus's `DBGIO_DEV_MEDNAFEN_DEBUG` device and libyaul-examples' gamemath send there a
+byte at a time (#207). Only byte writes at that address; the write still goes to the A-bus, so the program sees the
+same machine with or without the option (`docs/decisions.md`). The native emulator only.
 
 `--vdp2-reads <file>` writes, after every frame, each screen the VDP2's cycle pattern registers or ZMCTL leave
 without the VRAM reads it needs, one line `<frame> <screen> <read> <drawn|left-out> <detail>` (#130). A screen

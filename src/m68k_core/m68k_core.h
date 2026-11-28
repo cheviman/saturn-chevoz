@@ -280,7 +280,7 @@ public:
     uint16_t castUWord(uint32_t v);
     int32_t castLong(uint32_t v);
     uint32_t castULong(uint32_t v);
-    int16_t extByteToWord(uint32_t v);
+    uint16_t extByteToWord(uint32_t v);
     int32_t extByte(uint32_t v);
     int32_t extWord(uint32_t v);
     int32_t add32(int32_t a, int32_t b);

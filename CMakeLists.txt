@@ -1,8 +1,8 @@
 # Name:         CMakeLists.txt
 # Description:  The native debugging emulator: the core as a library, its tests.
-# Version:      0.3.7
+# Version:      0.3.8
 # Created:      16-11-2026
-# Modified:     26-11-2026
+# Modified:     28-11-2026
 # Author:       Sebastian Toyos
 
 cmake_minimum_required(VERSION 3.20)
@@ -44,7 +44,7 @@ endif()
 
 # Runs the emulator without a window, frame by frame (port of htmlsaturn's headless.mjs): the native
 # side of the frame-by-frame comparison against the JS.
-add_executable(saturn_headless src/headless/headless.cpp src/headless/frame_io.cpp src/headless/audio_out.cpp src/headless/smem_io.cpp src/headless/sci_out.cpp src/headless/vdp2_reads.cpp src/headless/scsp_keys.cpp)
+add_executable(saturn_headless src/headless/headless.cpp src/headless/frame_io.cpp src/headless/audio_out.cpp src/headless/smem_io.cpp src/headless/sci_out.cpp src/headless/mednafen_debug.cpp src/headless/vdp2_reads.cpp src/headless/scsp_keys.cpp)
 target_link_libraries(saturn_headless PRIVATE saturn_core)
 
 enable_testing()
@@ -66,6 +66,13 @@ add_executable(test_sh2_rundry_timers tests/sh2/rundry_timers.cpp)
 target_link_libraries(test_sh2_rundry_timers PRIVATE saturn_core)
 add_test(NAME sh2_rundry_timers COMMAND test_sh2_rundry_timers)
 
+# The SH-2 bus state controller's refresh timer (#229): RTCNT at RTCSR's clock, CMF and RTCNT back to 0 on the
+# match with RTCOR, the CMI request while CMF and CMIE are 1 and the H'A55A write key, worked out in the test
+# from the SH7604 hardware manual's section 7. Needs no exported file.
+add_executable(test_sh2_refresh tests/sh2/refresh.cpp)
+target_link_libraries(test_sh2_refresh PRIVATE saturn_core)
+add_test(NAME sh2_refresh COMMAND test_sh2_refresh)
+
 # The SH-2's exceptions of a program's error (#72): address errors (vectors 9 and 10) and undefined code
 # (vectors 4 and 6), with the vector, the stacked SR and PC and R15 written from the SH7604 hardware
 # manual's section 4; every one of the 65,536 codes against the manual's instruction codes. Needs no
@@ -81,6 +88,13 @@ add_test(NAME sh2_exceptions COMMAND test_sh2_exceptions)
 add_executable(test_sh2_ubc tests/sh2/ubc.cpp)
 target_link_libraries(test_sh2_ubc PRIVATE saturn_core)
 add_test(NAME sh2_ubc COMMAND test_sh2_ubc)
+
+# The SH-2's fetch page shortcut on the system bus (#231): SystemBus sets Bus::pages each time it builds its page
+# table, so a fetch of code in work RAM with the cache off skips the bus's readWord, and it costs the same cycles as
+# through it. Needs no exported file.
+add_executable(test_sh2_fetch_pages tests/sh2/fetch_pages.cpp)
+target_link_libraries(test_sh2_fetch_pages PRIVATE saturn_core)
+add_test(NAME sh2_fetch_pages COMMAND test_sh2_fetch_pages)
 
 # The SH-2 against htmlsaturn's SH-2 on every opcode. The case file is generated (48 MB, not in the
 # repo): node tests/sh2/export-differential.mjs <htmlsaturn> build/sh2-differential.txt
@@ -146,6 +160,13 @@ add_executable(test_vdp2_sprite_layer tests/vdp2/sprite_layer.cpp)
 target_link_libraries(test_vdp2_sprite_layer PRIVATE saturn_core)
 add_test(NAME vdp2_sprite_layer COMMAND test_vdp2_sprite_layer)
 
+# The back screen and line color screen tables read for the height the frame is drawn at (#170): TVMD's vertical
+# resolution changed between two frames, the second frame's lines past the old height against the tables' entries
+# for them, worked out by hand from ST-058-R2 (Figures 7.2 and 7.4, pp.173-175).
+add_executable(test_vdp2_line_tables tests/vdp2/line_tables.cpp)
+target_link_libraries(test_vdp2_line_tables PRIVATE saturn_core)
+add_test(NAME vdp2_line_tables COMMAND test_vdp2_line_tables)
+
 # The VDP1's high-speed shrink against ST-013-R3 (#133) and the dots a scaled sprite shows without it (#165):
 # scaled and distorted sprites, reduced and enlarged, HSS on and off, show the columns hss.py works out from the
 # manual's Figure 6.5, after checking its rules against every row of it; the rest of what HSS leaves alone is
@@ -187,6 +208,13 @@ target_link_libraries(test_scu_dsp_dma PRIVATE saturn_core)
 if(EXISTS ${CMAKE_CURRENT_BINARY_DIR}/scu-dsp-dma.txt)
 	add_test(NAME scu_dsp_dma COMMAND test_scu_dsp_dma ${CMAKE_CURRENT_BINARY_DIR}/scu-dsp-dma.txt)
 endif()
+
+# The SCU DSP's ALU runs only for operation commands (#102): JMP, MVI, BTM, LPS and END leave Z/S/C as they were,
+# so a conditional JMP or MVI tests the last operation's flags. The expected registers, flags and Data RAM are
+# worked out from the SCU User's Manual's command pages (htmlsaturn still runs the ALU on every word).
+add_executable(test_scu_dsp_alu tests/scu/alu.cpp)
+target_link_libraries(test_scu_dsp_alu PRIVATE saturn_core)
+add_test(NAME scu_dsp_alu COMMAND test_scu_dsp_alu)
 
 # The SMPC's peripheral ports as ST-169-R1 section 3.3 and Sega's peripheral bulletins describe them (#74): each
 # controller's INTBACK bytes on port 1, on port 2 and through a 6P multitap, the batches of 32 OREGs with PDL and

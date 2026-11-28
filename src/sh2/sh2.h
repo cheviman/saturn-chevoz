@@ -5,9 +5,9 @@
  *                  A line-for-line port of htmlsaturn's sh2.js: the comments there carry the
  *                  hardware facts and are kept in sh2.cpp. The user break controller is not in
  *                  sh2.js: it is written from section 6 of the SH7604 hardware manual (#213).
- *    Version:      0.1.5
+ *    Version:      0.1.6
  *    Created:      16-11-2026
- *    Modified:     27-11-2026
+ *    Modified:     28-11-2026
  *    Author:       Sebastian Toyos
  */
 #pragma once
@@ -202,6 +202,14 @@ public:
 		uint32_t remainder, shift, period;
 		bool active;
 	} wdt;
+	// The bus state controller's refresh timer (#229, SH7604 hardware manual 7.2.5-7.2.7, pp. 146-148): RTCSR,
+	// RTCNT and RTCOR live in internalRegs; this is the prescaler, cached from RTCSR's CKS2-CKS0 as the FRT's.
+	struct Rtc
+	{
+		uint32_t remainder, shift, period;
+		bool active;    // CKS2-CKS0 not 000, "count-up disabled"
+		bool cmfRead;   // RTCSR was read with CMF at 1: a 0 written to CMF now clears it (7.2.5)
+	} rtc;
 	struct Sci
 	{
 		int64_t tsrUntil;

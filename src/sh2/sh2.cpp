@@ -2,9 +2,9 @@
  *    Name:         sh2.cpp
  *    Description:  The SH-2, ported line for line from htmlsaturn's sh2.js (comments kept). Its instructions'
  *                  code is in sh2-ops.h, one handler each, which execute() dispatches to (#56).
- *    Version:      0.2.3
+ *    Version:      0.2.4
  *    Created:      16-11-2026
- *    Modified:     27-11-2026
+ *    Modified:     28-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2-ops.h"
@@ -134,6 +134,41 @@ static const std::array<uint8_t, 65536> SH2_CYCLES = []()
 #define SH2_EXCEPTION_CYCLES	8
 // DMAOR bit 2, AE: an address error stopped the DMAC (section 9.2.7, p. 243).
 #define DMAOR_AE		0x4
+
+// The bus state controller (#229), SH7604 hardware manual section 7. Its registers are 16 bits, at these
+// offsets of the on-chip area for a longword access (table 7.2, p. 134; a word access adds 2). BCR1 (0x1E0)
+// is apart, in bcr1, for its MASTER bit.
+#define BSC_BCR2		0x1E4
+#define BSC_RTCSR		0x1F0
+#define BSC_RTCNT		0x1F4
+#define BSC_RTCOR		0x1F8
+#define BSC_END			0x1FC	// one past RTCOR, the last of the seven
+// A 32-bit store is carried out only when the upper 16 bits of its data are H'A55A; any other store is
+// skipped. 16-bit access serves reads alone (7.1.4, p. 133; table 7.2 note 2, p. 134).
+#define BSC_WRITE_KEY		0xA55A
+// RTCSR, RTCNT and RTCOR keep their value in bits 7-0, "bits 15 to 8 always read 0" (7.2.5-7.2.7,
+// pp. 146-148): the byte of internalRegs that holds each one.
+#define RTCSR_BYTE		(BSC_RTCSR + 3)
+#define RTCNT_BYTE		(BSC_RTCNT + 3)
+#define RTCOR_BYTE		(BSC_RTCOR + 3)
+// RTCSR (7.2.5, pp. 146-147).
+#define RTCSR_CMF		0x80	// compare match flag: RTCNT = RTCOR
+#define RTCSR_CMIE		0x40	// the compare match interrupt (CMI) is requested while CMF is 1
+#define RTCSR_CKS		0x38	// CKS2-CKS0, the clock RTCNT counts
+#define RTCSR_CKS_SHIFT		3
+#define RTCSR_RW		(RTCSR_CMIE | RTCSR_CKS)	// bits 2-0 "always read 0"; CMF is only cleared
+// The counter is 8 bits: it wraps to 0 after 255 (7.2.6, p. 147).
+#define RTC_TURN		0x100
+// The interrupt controller's registers the CMI uses: its level is IPRA bits 7-4, which set the priority
+// level of the watchdog timer (WDT) interrupt and of the bus state controller (BSC) interrupt (5.3.1, pp. 88-89;
+// table 5.4, p. 88), the high nibble of the byte at 0xFEE3; its vector is VCRWDT bits 6-0, BCMV6-BCMV0
+// (5.3.3, pp. 90-91), the byte at 0xFEE5. WITV, the WDT's vector, is the byte at 0xFEE4.
+#define INTC_IPRA_LOW		0xE3
+#define INTC_VCRWDT_WITV	0xE4
+#define INTC_VCRWDT_BCMV	0xE5
+// RTCSR's CKS2-CKS0 (7.2.5, p. 147): 000 count-up disabled, then CLK/4, /16, /64, /256, /1024, /2048 and
+// /4096, as the shift of the CPU clock (the SH7604's CLK is the clock the CPU's cycles count).
+static const uint32_t RTC_SHIFT[8] = { 0, 2, 4, 6, 8, 10, 11, 12 };
 
 // Table 4.6 for an access of `size` bytes (1, 2 or 4) by the CPU or the DMAC: a word at an odd address, a
 // longword off a 4-byte boundary, a byte in H'FFFFFF00-H'FFFFFFFF, a longword in H'FFFFFE00-H'FFFFFEFF.
@@ -537,8 +572,12 @@ void Sh2::requestInterrupt(int32_t level, int32_t vector)
 		b[0x81] = 0x00;    // WTCNT  (0xFFFFFE81). Initialized to H'00 by a reset
 		b[0x83] = 0x1F;    // RSTCSR (0xFFFFFE83). Bits 4-0 are reserved and read 1
 		this->wdt.remainder = 0;
-		// Sync the cached FRT/WDT prescaler with the freshly reset registers.
-		this->_frtRecalc(); this->_wdtRecalc();
+		// --- BSC's refresh timer (#229) ---
+		// RTCSR, RTCNT and RTCOR are H'0000 after a reset (table 7.2, p. 134), which the fill above left:
+		// count-up disabled.
+		this->rtc.remainder = 0; this->rtc.cmfRead = false;
+		// Sync the cached FRT/WDT/refresh timer prescaler with the freshly reset registers.
+		this->_frtRecalc(); this->_wdtRecalc(); this->_rtcRecalc();
 		// Instruction cache: CCR starts at 0 (cache off) and the cache empty.
 		this->icTags.fill(-1); this->icWay.fill(0); this->cacheOn = false; this->icLastLine = -1; this->icLastIdx = -1;
 		this->busWait = 0; this->busCarry = 0; this->busFree = 0;   // the cycle counter starts again (#117)
@@ -859,6 +898,126 @@ static const uint32_t WDT_SHIFT[8] = { 1, 6, 7, 8, 9, 10, 12, 13 };
 		}
 	}
 
+	// ---------- SH7604 bus state controller: the refresh timer (#229) ----------
+	// RTCNT is an 8-bit counter that "counts up with input clocks", the one RTCSR's CKS2-CKS0 pick; RTCOR is
+	// "constantly compared" with it, and once the two match, RTCSR's compare match flag goes set and RTCNT
+	// resets to 0 (7.2.6 and 7.2.7, pp. 147-148). The refresh it requests for the DRAM is the
+	// memory's business; what a program sees is the counter, CMF and, with CMIE, the CMI interrupt. The
+	// Saturn's BIOS leaves the master's at CLK/4 with RTCOR H'36 and CMIE off (the console's sdk/tests/
+	// bus_timing, 27-11-2026: RTCSR H'0088), so its CMF is set 216 cycles after that and stays set.
+	//? The refresh cycles themselves, which hold the bus while the DRAM is refreshed (7.5.7, figure 7.25,
+	//? p. 174), are not modelled: the native's bus costs (#117) don't take them.
+
+	// Recalculates the cached prescaler from RTCSR's CKS2-CKS0: at reset and when RTCSR is written.
+	void Sh2::_rtcRecalc()
+	{
+		const uint32_t cks = (this->internalRegs[RTCSR_BYTE] & RTCSR_CKS) >> RTCSR_CKS_SHIFT;
+		this->rtc.active = (cks != 0);
+		this->rtc.shift  = RTC_SHIFT[cks];
+		this->rtc.period = 1u << this->rtc.shift;
+	}
+
+	// Runs the refresh timer for the given CPU cycles, with the cached prescaler (the FRT's scheme).
+	void Sh2::_rtcRun(uint32_t elapsed)
+	{
+		auto& t = this->rtc;
+		if(!t.active) return;
+		const uint32_t total = t.remainder + elapsed;
+		if(total < t.period){ t.remainder = total; return; }
+		t.remainder = total & (t.period - 1);
+		this->_rtcAdvance(total >> t.shift);
+	}
+
+	// RTCNT goes up `ticks` times. The match is on the count, the tick that makes RTCNT equal to RTCOR: that
+	// tick resets it to 0 and counting resumes (7.5.7, p. 174), so from 0 the next match is RTCOR ticks away,
+	// and a whole turn with RTCOR at 0 (0 is reached by wrapping, 7.2.6). Worked out in one go and not tick by
+	// tick: a dry jump (runDry) can cover thousands of ticks, and between two matches nothing but the counter
+	// changes. Several matches in one go leave what one leaves, CMF set and the request made: both are levels,
+	// not counts.
+	//? The CPU writing RTCNT equal to RTCOR is not taken as a match: the manual's advice to write RTCOR - 1
+	//? into RTCNT to trigger an immediate refresh (7.5.7, p. 174) speaks of the count's match.
+	//? Not measured on the console, and neither is the phase of the prescaler when CKS2-CKS0 are written.
+	void Sh2::_rtcAdvance(uint32_t ticks)
+	{
+		auto& b = this->internalRegs;
+		const uint32_t cnt = b[RTCNT_BYTE], cor = b[RTCOR_BYTE];
+		uint32_t dist = (cor - cnt) & (RTC_TURN - 1);
+		if(dist == 0) dist = RTC_TURN;
+		if(ticks < dist){ b[RTCNT_BYTE] = (cnt + ticks) & (RTC_TURN - 1); return; }
+		const uint32_t turn = (cor == 0) ? RTC_TURN : cor;
+		b[RTCNT_BYTE] = ((ticks - dist) % turn) & (RTC_TURN - 1);
+		b[RTCSR_BYTE] |= RTCSR_CMF;
+		this->_rtcLine();
+	}
+
+	// The CMI line: the request is held asserted for as long as CMF in RTSCR remains set
+	// (7.2.7, p. 148), and only while CMIE enables it (7.2.5). Called when CMF or CMIE change: with both at 1
+	// the interrupt is requested (requestInterrupt keeps one entry per vector), otherwise a request not yet
+	// served is withdrawn.
+	//? A served request is taken out of the queue, and it is asked again only when CMF or CMIE are written
+	//? or the next match comes: a handler that returns with CMF still 1 is not interrupted again at once, as
+	//? the level would do. The FRT's and the WDT's interrupts are modelled the same way (#268).
+	//? When WDT and BSC interrupts happen at the same time the WDT's has priority (5.3.1, p. 89): the queue
+	//? takes the first of the same level, not that order (#268).
+	void Sh2::_rtcLine()
+	{
+		auto& b = this->internalRegs;
+		const int32_t vector = b[INTC_VCRWDT_BCMV] & 0x7F;
+		if((b[RTCSR_BYTE] & RTCSR_CMF) && (b[RTCSR_BYTE] & RTCSR_CMIE))
+		{
+			this->requestInterrupt((b[INTC_IPRA_LOW] >> 4) & 0xF, vector);
+			return;
+		}
+		//? With BCMV equal to WITV the queue can't tell the two apart: the request is left, it may be the WDT's.
+		if(vector == (b[INTC_VCRWDT_WITV] & 0x7F)) return;
+		for(size_t i = 0; i < this->irqPending.size(); i++)
+		{
+			if(this->irqPending[i].vector != vector) continue;
+			this->irqPending.erase(this->irqPending.begin() + i);
+			int32_t mx = -1;
+			for(const auto& q : this->irqPending) if(q.level > mx) mx = q.level;
+			this->irqLevelMax = mx;
+			return;
+		}
+	}
+
+	// Writing the BSC's registers from BCR2 to RTCOR (BCR1 is apart, for its MASTER bit). A write is a
+	// longword whose upper 16 bits are H'A55A; any other is not performed (7.1.4, p. 133; table 7.2, p. 134).
+	// The register takes the low 16 bits and its upper half reads 0; read as 32 bits, the upper half
+	// returns 0.
+	//? BCR2, WCR and MCR are kept as written: their reserved bits are not masked. Nothing in the native
+	//? reads them back but the program.
+	void Sh2::_writeBsc(uint32_t off, uint32_t value, uint32_t size)
+	{
+		if(size != 4 || (value >> 16) != BSC_WRITE_KEY) return;
+		auto& b = this->internalRegs;
+		const uint32_t data = value & 0xFFFF;
+		const uint32_t reg = off & ~3u;
+		b[reg] = 0; b[reg + 1] = 0;
+		if(reg == BSC_RTCNT || reg == BSC_RTCOR)
+		{
+			// "Bits 15 to 8 always read 0" (7.2.6, 7.2.7): an 8-bit register.
+			b[reg + 2] = 0; b[reg + 3] = data & 0xFF;
+			return;
+		}
+		if(reg != BSC_RTCSR)
+		{
+			b[reg + 2] = (data >> 8) & 0xFF; b[reg + 3] = data & 0xFF;
+			return;
+		}
+		// RTCSR (7.2.5, pp. 146-147): CMIE and CKS2-CKS0 are R/W, bits 15-8 and 2-0 read 0. CMF is only
+		// cleared, by a 0 written after the RTCSR read that showed CMF set to 1; a 1 leaves it as it was.
+		bool cmf = (b[RTCSR_BYTE] & RTCSR_CMF) != 0;
+		if(cmf && !(data & RTCSR_CMF) && this->rtc.cmfRead){ cmf = false; this->rtc.cmfRead = false; }
+		const uint32_t cksBefore = b[RTCSR_BYTE] & static_cast<uint32_t>(RTCSR_CKS);
+		b[reg + 2] = 0;
+		b[RTCSR_BYTE] = static_cast<uint8_t>((data & RTCSR_RW) | (cmf ? RTCSR_CMF : 0));
+		// Selecting a clock through the CKS2-CKS0 bits makes RTCNT count up from whatever value it holds
+		// at that point (7.5.7, p. 174): the counter is left as it is; the prescaler starts again.
+		if((b[RTCSR_BYTE] & static_cast<uint32_t>(RTCSR_CKS)) != cksBefore){ this->rtc.remainder = 0; this->_rtcRecalc(); }
+		this->_rtcLine();
+	}
+
 	// CPU power-on (Yabause's SH2PowerOn): loads the PC and the stack pointer from the
 	// vector table VBR points to. It is NOT a reset: it is what the SMPC does when it
 	// sends SSHON to start the slave running (which was left reset, with VBR=0, since
@@ -903,8 +1062,9 @@ bool Sh2::isPurge(uint32_t addr) { return (addr >> 29) == 2; }
 // stable for an instant: the counter advances anyway and the loop is waiting for it. Status flags,
 // on the other hand (FTCSR/ICF at 0x11, TIER...), are events set by ANOTHER chip, not by the passing of
 // time, so polling them IS idle. Telling the three offsets apart is what makes
-// the slave's spin on ICF get skipped but the FRC timeout not.
-bool Sh2::_isInternalCounter(uint32_t addr) { uint32_t o = addr & 0x1FF; return o == 0x12 || o == 0x13 || o == 0x81; }
+// the slave's spin on ICF get skipped but the FRC timeout not. The BSC's RTCNT (#229), its longword at 0x1F4 or
+// its word at 0x1F6, is a counter of the same kind.
+bool Sh2::_isInternalCounter(uint32_t addr) { uint32_t o = addr & 0x1FF; return o == 0x12 || o == 0x13 || o == 0x81 || (o >= BSC_RTCNT && o <= RTCNT_BYTE); }
 
 // ---------- Instruction cache: fetch, invalidation and purge ----------
 // FETCH. With the cache off (CE=0) or outside the cacheable partition (addr>>>29 != 0)
@@ -1272,6 +1432,10 @@ uint32_t Sh2::readInternal(uint32_t addr, uint32_t size)
 		// slave: see the constructor's comment.
 		if(off == 0x1E0 && size == 4) return this->bcr1;
 		if(off == 0x1E2 && size == 2) return this->bcr1 & 0xFFFF;
+		// RTCSR read with CMF at 1: the read CMF's clear asks for (7.2.5, p. 146). Only an access that
+		// carries the register's low byte, the longword at 0x1F0 or the word at 0x1F2 (table 7.2, p. 134).
+		if(off <= RTCSR_BYTE && off + size > RTCSR_BYTE && (this->internalRegs[RTCSR_BYTE] & RTCSR_CMF))
+			this->rtc.cmfRead = true;
 		// OCRA/OCRB: they share an address, the OCRS bit of TOCR breaks the tie.
 		if(off == 0x14 || off == 0x15) return this->_readOcr(off, size);
 		// ICR (0xFFFFFEE0): the last value written is NOT returned. It is built like this:
@@ -1321,6 +1485,8 @@ uint32_t Sh2::readInternal(uint32_t addr, uint32_t size)
 		// of the value are the write key 0xA55A and are discarded; bit 15
 		// (MASTER) CANNOT be overwritten: the chip sets it. The BIOS writes 0xA55A03F1.
 		if(off == 0x1E0 && size == 4) { this->bcr1 = (this->bcr1 & 0x8000) | (value & 0x1FF7); return; }
+		// The rest of the BSC, BCR2 to RTCOR (#229): the H'A55A key, and the refresh timer.
+		if(off >= BSC_BCR2 && off < BSC_END) { this->_writeBsc(off, value, size); return; }
 		// OCRA/OCRB: they share an address, the OCRS bit of TOCR breaks the tie.
 		if(off == 0x14 || off == 0x15) { this->_writeOcr(off, value, size); return; }
 		// WDT (0x80-0x83): the write carries a magic byte and cannot be resolved with the
@@ -1957,6 +2123,8 @@ SH2_STEP_INLINE int32_t Sh2::_stepBegin(StepFrame& frame)
 	// requires TME=0 (the chip cannot enter standby with the TME bit still set to
 	// 1), so the WDT is already stopped by TME before entering.
 	this->_wdtRun(1);
+	// The BSC's refresh timer (#229) is one more on-chip module, and its CMI can wake the CPU as well.
+	this->_rtcRun(1);
 	// The exceptions taken from here on count with the instruction for the timers (below, `cost`).
 	frame.cyclesStart = this->cycles;
 
@@ -1997,8 +2165,14 @@ SH2_STEP_INLINE int32_t Sh2::_stepBegin(StepFrame& frame)
 		this->_takeAddressErrors();
 	}
 
-	if(this->halted || this->sleeping)
+	if(this->halted)
 		return 0;
+	// A sleeping CPU spends the cycle the FRT and the WDT just ran: its clock stays alive during SLEEP (peripheral
+	// modules keep operating while the CPU sleeps), and `cycles` is that clock. Returning without the cycle left
+	// the counter one behind the timers at every step a sleeping CPU took, i.e. at every FRT event a dry jump
+	// (runDry) stops on: -17 cycles over 80 fields of field_length 0.3.0 in 320 mode (#245). The same as an idle
+	// CPU below. //ok, 28-11-2026 (#245)
+	if(this->sleeping){ this->cycles++; return 1; }
 
 	// Idle skip: in a spin loop confirmed idle, spinning is a no-op (same state, no
 	// writes). The timers and IRQs already ran above, so the CPU spends the cycle
@@ -2033,6 +2207,7 @@ SH2_STEP_INLINE int32_t Sh2::_stepBegin(StepFrame& frame)
 		{
 			this->_frtRun(cost - 1);
 			this->_wdtRun(cost - 1);
+			this->_rtcRun(cost - 1);
 		}
 		return 1;
 	}
@@ -2070,6 +2245,7 @@ SH2_STEP_INLINE void Sh2::_stepEnd(const StepFrame& frame, uint16_t op)
 	const uint32_t cost = (uint32_t)(this->cycles - frame.cyclesStart);
 	this->_frtRun(cost - 1);
 	this->_wdtRun(cost - 1);
+	this->_rtcRun(cost - 1);
 
 	// Idle loop detection: if it was a short branch BACKWARD (delta <= 16 bytes, a
 	// loop of <= 8 instructions) and the complete architectural state was IDENTICAL to that of
@@ -2202,6 +2378,23 @@ int32_t Sh2::runDry(int32_t cyclesMax)
 		if(until < k) k = until;
 	}
 
+	// The BSC's refresh timer (#229): its event is RTCNT matching RTCOR. Only a match that changes something
+	// stops the jump: one that sets CMF, or one with CMIE on, which asks for the interrupt again. With CMF
+	// already set and CMIE off, as the BIOS leaves the master, a match only takes RTCNT back to 0, which
+	// _rtcAdvance works out for the whole jump; capping there would end every jump within 216 cycles.
+	const auto& t = this->rtc;
+	if(t.active)
+	{
+		const auto& b = this->internalRegs;
+		if(!(b[RTCSR_BYTE] & RTCSR_CMF) || (b[RTCSR_BYTE] & RTCSR_CMIE))
+		{
+			uint32_t ticks = (b[RTCOR_BYTE] - b[RTCNT_BYTE]) & (RTC_TURN - 1);
+			if(ticks == 0) ticks = RTC_TURN;
+			const uint32_t until = (t.period - t.remainder) + (ticks - 1) * t.period - 1;
+			if(until < k) k = until;
+		}
+	}
+
 	// SCI (#149): the end of a character raises TDRE or TEND, which a loop polling SSR is waiting for,
 	// so it is an event like the timers' and the jump stops on the cycle before it. Without the cap the
 	// poll loop is idle (SSR's value doesn't change while the character goes out) and the jump went
@@ -2221,6 +2414,7 @@ int32_t Sh2::runDry(int32_t cyclesMax)
 	// reaches a tick with consequences inside this block.
 	this->_frtRun(k);
 	this->_wdtRun(k);
+	this->_rtcRun(k);
 	this->cycles += k;
 	return k;
 }

@@ -1,9 +1,9 @@
 /**
  *    Name:         vdp2.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.5
+ *    Version:      0.1.6
  *    Created:      17-11-2026
- *    Modified:     23-11-2026
+ *    Modified:     28-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -663,10 +663,6 @@ void Vdp2::_lineColorSpriteLayer()
 	{
 		uint8_t* e = this->spriteLineColor.data() + static_cast<size_t>(j) * VDP2_SPRITE_LNC_BYTES;
 		const LineScreen* lsp = on ? &this->_lnc->lncl : nullptr;
-		//? configFromRegisters reads the table with the height before render()'s _configureResolution, so on the
-		// frame the height grows the lines past it were not read: they get no line color rather than a guessed one.
-		// _putPixelLayer's lncl.lines[j] and the back screen's bs.lines[j] read past the table there too (#170).
-		if(lsp && !lsp->lines.empty() && static_cast<size_t>(j) >= lsp->lines.size()) lsp = nullptr;
 		e[VDP2_SPRITE_LNC_ON] = lsp ? 1 : 0;
 		if(!lsp) continue;
 		const LineScreen& ls = *lsp;
@@ -835,6 +831,8 @@ void Vdp2::render(Vdp2Config* cfg)
 	// ImageData only when they change (see imageDataTv()), so it follows the change.
 	this->_configureResolution();
 	if(!cfg) cfg = new Vdp2Config();
+	// A cfg read before TVMD changed the height has its per-line tables for the other height (#170).
+	this->_fitLineTables(cfg);
 	const std::array<int, 3> bd = cfg->bs.color;
 	const std::vector<std::array<int, 3>>* lines = &cfg->bs.lines;
 	const auto& fb = this->fb;
@@ -999,9 +997,16 @@ Vdp2::Vdp2Config* Vdp2::configFromRegisters()
 	const uint16_t tvmd = this->_r(0x00);
 	if(!(tvmd & 0x8000)) return nullptr;          // DISP off -> no signal
 
-	const uint16_t ramctl = this->_r(0x0E);
-	const int colorMode = (ramctl >> 12) & 0x3;    // CRMD: Color RAM mode
-	const bool vramBig = (this->_r(0x06) & 0x8000) != 0;   // VRSIZE VRAMSZ
+	// #170: the back screen and line color screen tables hold one entry per line of the frame (Figures 7.2 and
+	// 7.4, ST-058-R2 pp.173-175; in double-density interlace both fields' lines, stored together), and they are
+	// read below for this->height lines. So the resolution TVMD gives now is configured first, as render() does
+	// before it draws: read with the previous frame's height, the frame where VRESO or LSMD grows it read the
+	// lines past the old height out of the tables' end.
+	this->_configureResolution();
+
+	const uint16_t ramctl = this->_r(VDP2_REG_RAMCTL);
+	const int colorMode = (ramctl >> VDP2_RAMCTL_CRMD_SHIFT) & VDP2_RAMCTL_CRMD_MASK;    // CRMD: Color RAM mode
+	const bool vramBig = (this->_r(VDP2_REG_VRSIZE) & VDP2_VRSIZE_VRAMSZ) != 0;   // VRSIZE VRAMSZ
 
 	// ★ THE VRAM CYCLE PATTERN REGISTERS, decoded (29-07-2026).
 	// `CYCA0L/U` `CYCA1L/U` `CYCB0L/U` `CYCB1L/U` — 180010H to 18001EH. They were the only 8
@@ -1639,6 +1644,25 @@ Vdp2::LineScreen Vdp2::_readLineScreen(int colorMode, bool vramBig)
 	ls.cramMask = mask;
 	ls.colorMode = colorMode;
 	return ls;
+}
+
+// #170: render() draws this->height lines and reads lines[j] of the back screen and line color screen tables for
+// each of them, so a table must hold one entry per line drawn (Figures 7.2 and 7.4, pp.173-175). configFromRegisters()
+// configures the resolution before it reads them; a cfg whose table has another length was read before TVMD changed
+// the height (TVMD written between that read and this draw): the table is read again from VRAM and the registers as
+// they are now, the same read for the height drawn, rather than drawing lines that have no entry. A single colour
+// table (no lines) has nothing per line and stays.
+//ok, 28-11-2026
+void Vdp2::_fitLineTables(Vdp2Config* cfg)
+{
+	const size_t lines = static_cast<size_t>(this->height);
+	const bool backStale = !cfg->bs.lines.empty() && cfg->bs.lines.size() != lines;
+	const bool lineColorStale = !cfg->lncl.lines.empty() && cfg->lncl.lines.size() != lines;
+	if(!backStale && !lineColorStale) return;
+	const int colorMode = (this->_r(VDP2_REG_RAMCTL) >> VDP2_RAMCTL_CRMD_SHIFT) & VDP2_RAMCTL_CRMD_MASK;
+	const bool vramBig = (this->_r(VDP2_REG_VRSIZE) & VDP2_VRSIZE_VRAMSZ) != 0;
+	if(backStale) cfg->bs = this->_readBackScreen(colorMode, vramBig);
+	if(lineColorStale) cfg->lncl = this->_readLineScreen(colorMode, vramBig);
 }
 // ==== chunk vdp2_04 ====
 void Vdp2::_readZoom(LayerConfig& layer, int regX, int regY)

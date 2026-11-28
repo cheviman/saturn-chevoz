@@ -100,8 +100,11 @@ namespace saturn
 		return (v < 0) ? (0x100000000 + v) : v;
 	}
 
-	int16_t saturn::M68kCore::extByteToWord(uint32_t v) {
-		return static_cast<int16_t>((v & 0x80) ? (0xff00 | v) : v);
+	// The word as the JS gives it, 0x0000-0xFFFF (//ok, 28-11-2026, #222): a port fault, not the JS's. It
+	// returned int16_t, so EXT.W's r = 0xFF9D became 0xFFFFFF9D and stEA's word store,
+	// (Dn & 0xFFFF0000) | v, set Dn's upper word to FFFF, where EXT.W writes only the word.
+	uint16_t saturn::M68kCore::extByteToWord(uint32_t v) {
+		return static_cast<uint16_t>((v & 0x80) ? (0xff00 | v) : v);
 	}
 
 	int32_t saturn::M68kCore::extByte(uint32_t v) {
@@ -387,6 +390,12 @@ int saturn::M68kCore::exEAM(EffAddr& ea) {
 			regs.a[7]++;
 			return static_cast<uint32_t>(static_cast<uint32_t>(memory->readWord(regs.a[7] - 2)) >> 8);
 		}
+		// The address error frame stacks the full 32-bit address, top byte included (//ok, 28-11-2026,
+		// #222; docs/decisions.md): only A23-A1 reach the bus, so the mask is for the access, not for the
+		// frame. The JS masks before exception3 too, but its `ea.a > 0xffffff` is false for a negative
+		// int, so it kept the top byte only when the address came out negative (htmlsaturn's fault, left
+		// as it is; export-differential.mjs mends its copy).
+		const uint32_t accessAddress = static_cast<uint32_t>(ea.a);   // ea.a is int64_t; the frame takes its low 32 bits
 		if (ea.a > 0xffffff) { //&& ea.m != M_absl) {
 			//BUG.say(sprintf('ldEA() BUS ERROR, $%08x > 24bit, reducing address to $%08x', ea.a, ea.a & 0xffffff));
 			ea.a &= 0xffffff;
@@ -395,7 +404,7 @@ int saturn::M68kCore::exEAM(EffAddr& ea) {
 			//BUG.say(sprintf('ldEA() ADDRESS ERROR $%08x, pc $%08x', ea.a, fault.pc));
 			//AMIGA.cpu.diss(fault.pc-8, 20);
 			//AMIGA.cpu.dump();  
-			exception3(ea.a, 1);
+			exception3(accessAddress, 1);
 		}
 		switch (z) {
 			case 1: return memory->readByte(ea.a);
@@ -437,6 +446,12 @@ int saturn::M68kCore::exEAM(EffAddr& ea) {
 			memory->writeWord(--regs.a[7], static_cast<uint32_t>(static_cast<uint32_t>(v) << 8));
 			return;
 		}
+		// The address error frame stacks the full 32-bit address, top byte included (//ok, 28-11-2026,
+		// #222; docs/decisions.md): only A23-A1 reach the bus, so the mask is for the access, not for the
+		// frame. The JS masks before exception3 too, but its `ea.a > 0xffffff` is false for a negative
+		// int, so it kept the top byte only when the address came out negative (htmlsaturn's fault, left
+		// as it is; export-differential.mjs mends its copy).
+		const uint32_t accessAddress = static_cast<uint32_t>(ea.a);   // ea.a is int64_t; the frame takes its low 32 bits
 		if (ea.a > 0xffffff) { //&& ea.m != M_absl) {
 			//BUG.say(sprintf('stEA() BUS ERROR, $%08x > 24bit, reducing address to $%08x', ea.a, ea.a & 0xffffff));
 			ea.a &= 0xffffff;
@@ -445,7 +460,7 @@ int saturn::M68kCore::exEAM(EffAddr& ea) {
 			//BUG.say(sprintf('stEA() ADDRESS ERROR $%08x, pc $%08x', ea.a, fault.pc));
 			//AMIGA.cpu.diss(fault.pc-8, 20);
 			//AMIGA.cpu.dump();  
-			exception3(ea.a, 1);
+			exception3(accessAddress, 1);
 		}
 		switch (z) {
 			case 1: memory->writeByte(ea.a, static_cast<uint8_t>(v)); break;
@@ -696,7 +711,11 @@ std::array<int, 3> M68kCore::I_LINK(IPar& p) {
 
 	EffAddr tmp;
 	effAddr_init(tmp, M_ripr, 7);   // the JS new effAddr(M_ripr, 7)
-	this->stEA(this->exEA(tmp, 4), 4, static_cast<uint32_t>(this->regs.a[An]));
+	// The JS evaluates its arguments left to right: exEA predecrements A7 before An is read, so LINK A7
+	// pushes A7 - 4. C++ leaves the order unspecified and MSVC read An first, pushing the old A7
+	// (//ok, 28-11-2026, #222: m68k_differential's 3 LINK cases). Sequenced here as the JS runs it.
+	EffAddr& linkSlot = this->exEA(tmp, 4);
+	this->stEA(linkSlot, 4, static_cast<uint32_t>(this->regs.a[An]));
 	this->regs.a[An] = this->regs.a[7];
 	this->regs.a[7] = static_cast<int32_t>(this->add32(this->regs.a[7], static_cast<int32_t>(dp)));
 	//ccna
@@ -5479,7 +5498,23 @@ void saturn::M68kCore::runCode() {
 		}
 
 
-		if (SPCFLAG_DOTRACE_val) exception(9);
+		// A bus or address error while taking the trace exception is taken as that exception, and
+		// one inside that a double bus fault (M68000UM 6.3.9.1 p.6-16, 6.3.10 p.6-19: only reset, bus
+		// error and address error halt when they fail), as the instruction's catch above already does
+		// (//ok, 28-11-2026, #222). It escaped runCode, as it does in the JS (htmlsaturn's, left as it is): with an
+		// odd SSP and T set, an Exception23 m68k.cpp doesn't catch, where the 68000 halts. The trace exception's
+		// cycles stay uncounted, as before.
+		if (SPCFLAG_DOTRACE_val) {
+			try {
+				exception(9);
+			} catch (const Exception23& eTrace) {
+				try {
+					exception(eTrace.num);
+				} catch (const Exception23&) {
+					throw std::runtime_error("double address/bus-error");
+				}
+			}
+		}
 		if (SPCFLAG_TRACE_val) trace();
 
 

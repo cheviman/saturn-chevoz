@@ -5,9 +5,9 @@
  *                  and every memory write. The native side rebuilds the same states and compares the
  *                  output against this JS reference.
  *                  Usage: node export-differential.mjs <htmlsaturn dir> <out file> [cases per opcode, default 4] [seed, default 1]
- *    Version:      0.1.0
+ *    Version:      0.2.0
  *    Created:      17-11-2026
- *    Modified:     17-11-2026
+ *    Modified:     28-11-2026
  *    Author:       Sebastian Toyos
  */
 import { readFileSync, createWriteStream } from "fs";
@@ -22,9 +22,38 @@ if(!htmlsaturn || !outFile)
 const N = nStr ? parseInt(nStr, 10) : 4;
 const SEED = seedStr ? (parseInt(seedStr, 10) >>> 0) : 1;
 
+// The JS core's two faults against the 68000, mended in the copy this script runs (#222): htmlsaturn
+// stays as it is, and the native core is fixed to the hardware.
+// - The address error frame's access address. The 68000 stacks the full 32-bit address, top byte
+//   included (docs/decisions.md, #222). ldEA and stEA mask it to 24 bits before exception3, but
+//   `ea.a > 0xffffff` is false when ea.a is a negative int: the frame kept the top byte when the address
+//   came out negative and lost it otherwise. The copy hands exception3 the address as it was.
+// - A bus or address error while taking the trace exception escaped runCode. Only reset, bus error and
+//   address error halt when they fail (M68000UM 6.3.9.1 p.6-16, 6.3.10 p.6-19), so it is taken as that
+//   exception, and one inside that is a double bus fault: the catch runCode already has for the
+//   instruction.
+// Each mend checks how many places it changed, so a different htmlsaturn stops here instead of
+// writing cases against a core no one read.
+function mendOracle(src)
+{
+	const mend = (re, to, expected, what) =>
+	{
+		const n = (src.match(re) || []).length;
+		if(n !== expected) throw new Error(`export-differential: ${what}: ${n} places in estyjs-processor.js, ${expected} expected`);
+		src = src.replace(re, to);
+	};
+	mend(/if \(ea\.a > 0xffffff\) \{/g, "var accessAddress = ea.a; if (ea.a > 0xffffff) {", 4, "the 24-bit mask in ldEA/stEA");
+	mend(/exception3\(ea\.a, 1\);/g, "exception3(accessAddress, 1);", 4, "exception3 in ldEA/stEA");
+	mend(/if \(SPCFLAG_DOTRACE\) exception\(9\);/g,
+		"if (SPCFLAG_DOTRACE) { try { exception(9); } catch (eTrace) { if (!(eTrace instanceof Exception23)) throw eTrace; " +
+		"try { exception(eTrace.num); } catch (e2) { if (e2 instanceof Exception23) throw new Error('double address/bus-error'); throw e2; } } }",
+		1, "the trace exception in runCode");
+	return src;
+}
+
 // Load the JS core
 globalThis.EstyJs = {};
-eval(readFileSync(join(htmlsaturn, "vendor", "estyjs-processor.js"), "utf8"));
+eval(mendOracle(readFileSync(join(htmlsaturn, "vendor", "estyjs-processor.js"), "utf8")));
 
 // Minimal sprintf if missing
 if(typeof globalThis.sprintf !== "function")
@@ -209,7 +238,10 @@ for(let op = 0; op < 0x10000; op++)
 		}
 		catch(e)
 		{
-			outcome = "X:" + String(e && e.message).replace(/\s+/g, "_");   // one token: the line is split on spaces
+			// An Exception23 has no message (its prototype is a bare Error): it is written as the native writes it,
+			// "Exception23 <num>", where before it came out as a bare "X:" no native outcome could match.
+			const what = (e && e.message) ? e.message : (e && typeof e.num === "number") ? "Exception23 " + e.num : String(e);
+			outcome = "X:" + what.replace(/\s+/g, "_");   // one token: the line is split on spaces
 		}
 		
 		let after = cpu.getRowCycleCount();
