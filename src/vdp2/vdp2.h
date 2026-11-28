@@ -1,9 +1,9 @@
 /**
  *    Name:         vdp2.h
  *    Description:  Sega Saturn VDP2 background/layer processor and final video composition; a line-for-line port of htmlsaturn's vdp2.js.
- *    Version:      0.1.6
+ *    Version:      0.1.7
  *    Created:      16-11-2026
- *    Modified:     23-11-2026
+ *    Modified:     28-11-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -55,6 +55,14 @@ constexpr uint16_t VDP2_LNCLEN_SPLCEN = 0x20;
 constexpr size_t VDP2_SPRITE_LNC_BYTES = 5;
 constexpr size_t VDP2_SPRITE_LNC_RATIO = 3;
 constexpr size_t VDP2_SPRITE_LNC_ON = 4;
+
+// RAMCTL (18000EH, p.45): CRMD, bits 13-12, the color RAM mode; VRSIZE (180006H, p.296): VRAMSZ, bit 15, 8 Mbits of VRAM.
+// configFromRegisters() and _fitLineTables (#170) read them for the back screen and line color screen tables.
+constexpr uint32_t VDP2_REG_RAMCTL = 0x0E;
+constexpr int VDP2_RAMCTL_CRMD_SHIFT = 12;
+constexpr int VDP2_RAMCTL_CRMD_MASK = 0x3;
+constexpr uint32_t VDP2_REG_VRSIZE = 0x06;
+constexpr uint16_t VDP2_VRSIZE_VRAMSZ = 0x8000;
 
 class Vdp2
 {
@@ -333,6 +341,7 @@ public:
     // --- Config Helpers ---
     BackScreen _readBackScreen(int colorMode, bool vramBig);
     LineScreen _readLineScreen(int colorMode, bool vramBig);
+    void _fitLineTables(Vdp2Config* cfg);
     std::array<int, 3> _readColorOffset(int mask);
     uint8_t _alphaOfRatio(int bitIn, int ratio);
     void _configCommon(LayerConfig& layer, int bit, int ratio, int wctl);
