@@ -188,6 +188,13 @@ if(EXISTS ${CMAKE_CURRENT_BINARY_DIR}/scu-dsp-dma.txt)
 	add_test(NAME scu_dsp_dma COMMAND test_scu_dsp_dma ${CMAKE_CURRENT_BINARY_DIR}/scu-dsp-dma.txt)
 endif()
 
+# The SCU DSP's ALU runs only for operation commands (#102): JMP, MVI, BTM, LPS and END leave Z/S/C as they were,
+# so a conditional JMP or MVI tests the last operation's flags. The expected registers, flags and Data RAM are
+# worked out from the SCU User's Manual's command pages (htmlsaturn still runs the ALU on every word).
+add_executable(test_scu_dsp_alu tests/scu/alu.cpp)
+target_link_libraries(test_scu_dsp_alu PRIVATE saturn_core)
+add_test(NAME scu_dsp_alu COMMAND test_scu_dsp_alu)
+
 # The SMPC's peripheral ports as ST-169-R1 section 3.3 and Sega's peripheral bulletins describe them (#74): each
 # controller's INTBACK bytes on port 1, on port 2 and through a 6P multitap, the batches of 32 OREGs with PDL and
 # NPE, the 0-byte port mode, and the Stunner's lines in SH-2 direct mode and its H/V latch; the expected bytes are
