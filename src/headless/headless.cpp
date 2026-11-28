@@ -1,9 +1,9 @@
 /**
  *    Name:         headless.cpp
  *    Description:  Runs the native emulator without a window, frame by frame; a line-for-line port of htmlsaturn's headless.mjs.
- *    Version:      0.8.10
+ *    Version:      0.8.11
  *    Created:      17-11-2026
- *    Modified:     27-11-2026
+ *    Modified:     28-11-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -21,6 +21,7 @@
 #include "headless/scsp_keys.h"
 #include "headless/smem_io.h"
 #include "headless/sci_out.h"
+#include "headless/mednafen_debug.h"
 #include "headless/vdp2_reads.h"
 
 #include <iostream>
@@ -720,7 +721,7 @@ int main(int argc, char** argv)
 	{
 		if(argc < 4)
 		{
-			std::cerr << "Usage: " << argv[0] << " <game folder or .cue> <frames> <bios file> [--trace [dumpFrame]] [--events=F0-F1] [--png <file>] [--input <file.json>] [--dump <dir>] [--audio <file.wav>] [--smem <8 hex digits>] [--smem-file <file>] [--cart none|backup-4m|backup-8m|backup-16m|backup-32m] [--backup <file>] [--cart-backup <file>] [--unformatted] [--sci-out <file>] [--vdp2-reads <file>] [--scsp-keys <file>]" << std::endl;
+			std::cerr << "Usage: " << argv[0] << " <game folder or .cue> <frames> <bios file> [--trace [dumpFrame]] [--events=F0-F1] [--png <file>] [--input <file.json>] [--dump <dir>] [--audio <file.wav>] [--smem <8 hex digits>] [--smem-file <file>] [--cart none|backup-4m|backup-8m|backup-16m|backup-32m] [--backup <file>] [--cart-backup <file>] [--unformatted] [--sci-out <file>] [--mednafen-debug <file>] [--vdp2-reads <file>] [--scsp-keys <file>]" << std::endl;
 			std::cerr << "  --audio: the SCSP's output as a 32-bit float stereo WAV at 44,100 Hz, float so the samples keep the engine's bits (diag/audio-hash.mjs's hash, #105)" << std::endl;
 			std::cerr << "  --smem: the SMPC's 4 bytes of battery-backed memory at power-on, SMEM1 first as INTBACK returns them in OREG12-15 (ST-169-R1 p.41); without it they are 0, a console with no battery (p.44) (#151)" << std::endl;
 			std::cerr << "  --smem-file: the battery: SMEM at power-on comes from the file (4 bytes; a missing file is 0, a battery just put in), and after the last frame the file gets SMEM as the run left it, so what the BIOS or the program wrote with SETSMEM is there for the next run; --smem, if given too, replaces the file's bytes at power-on (#151)" << std::endl;
@@ -728,6 +729,7 @@ int main(int argc, char** argv)
 			std::cerr << "  --backup, --cart-backup: the internal and the cartridge's backup memory, loaded from the image at power-on when the file exists and written to it at the end (#150)" << std::endl;
 			std::cerr << "  --unformatted: both backup memories start as nothing has formatted them, so formatting them is the BIOS's own work (#150)" << std::endl;
 			std::cerr << "  --sci-out: each character the SH-2s' SCI shifts out, one text line \"<frame> <master|slave> <cycle> <byte>\": the cycle its last stop bit ended on that CPU's counter (--trace's mc=/sc=), the byte in hex; text, so a diff or a grep reads it and one file keeps both CPUs apart (#149)" << std::endl;
+			std::cerr << "  --mednafen-debug: every byte the SH-2s write to CS0's 0x02100001 (0x22100001), where libjanus's DBGIO_DEV_MEDNAFEN_DEBUG device puts its text, raw and in order; the program sees the same bus with or without it (#207)" << std::endl;
 			std::cerr << "  --vdp2-reads: after every frame, each screen the VDP2's cycle patterns or ZMCTL leave without the VRAM reads it needs, one text line \"<frame> <screen> <read> <drawn|left-out> <detail>\" (ST-058-R2 Tables 3.2-3.4, 5.2; vdp2_reads.h has the format) (#130)" << std::endl;
 			std::cerr << "  --scsp-keys: every key on and off a slot takes, and every write of a sounding slot's pitch, level or place (#203), keyed on or in its release, and every release's end (#208), one text line \"<frame> <sample> <on|off|set|end> <slot> <the slot's 16 register words>\", sample being the index in --audio's WAV of the first sample after it (scsp_keys.h has the format) (#200)" << std::endl;
 			return 2;
@@ -762,9 +764,10 @@ int main(int argc, char** argv)
 		// --cart, --backup, --cart-backup and --unformatted (#150): the backup memories a program saves to (#35 checks
 		// its output with them). Native only: htmlsaturn and sdk/tests/frame.mjs stay as they are (22-11-2026).
 		// --sci-out <file> (#149): every character the SCI of either SH-2 shifts out (sci_out.h has the format).
+		// --mednafen-debug <file> (#207): the bytes written to the Mednafen debug port, 0x02100001 (mednafen_debug.h).
 		// --vdp2-reads <file> (#130): the screens the cycle patterns or ZMCTL leave without their reads, every frame
 		// (vdp2_reads.h has the format). Native only: htmlsaturn stays fixed since 22-11-2026.
-		std::string inputPath, dumpDir, audioPath, smemArg, smemPath, cartName, backupPath, cartBackupPath, sciOutPath, vdp2ReadsPath, scspKeysPath;
+		std::string inputPath, dumpDir, audioPath, smemArg, smemPath, cartName, backupPath, cartBackupPath, sciOutPath, mednafenDebugPath, vdp2ReadsPath, scspKeysPath;
 		for(int i = 4; i + 1 < argc; i++)
 		{
 			if(std::string(argv[i]) == "--input") inputPath = argv[i + 1];
@@ -776,6 +779,7 @@ int main(int argc, char** argv)
 			else if(std::string(argv[i]) == "--smem") smemArg = argv[i + 1];
 			else if(std::string(argv[i]) == "--smem-file") smemPath = argv[i + 1];
 			else if(std::string(argv[i]) == "--sci-out") sciOutPath = argv[i + 1];
+			else if(std::string(argv[i]) == "--mednafen-debug") mednafenDebugPath = argv[i + 1];
 			else if(std::string(argv[i]) == "--vdp2-reads") vdp2ReadsPath = argv[i + 1];
 			else if(std::string(argv[i]) == "--scsp-keys") scspKeysPath = argv[i + 1];
 		}
@@ -932,6 +936,18 @@ int main(int argc, char** argv)
 				return 2;
 			}
 			sciOut.attach(*cpu, *cpuSlave);
+		}
+		// The Mednafen debug port (#207): the bus's own hook, which reset() doesn't touch.
+		MednafenDebugWriter mednafenDebug;
+		if(!mednafenDebugPath.empty())
+		{
+			if(!mednafenDebug.open(mednafenDebugPath))
+			{
+				std::cerr << "HEADLESS: --mednafen-debug: can't write " << mednafenDebugPath << std::endl;
+				delete vdp2; delete vdp1;
+				return 2;
+			}
+			mednafenDebug.attach(bus);
 		}
 		// The VDP2's missing reads (#130).
 		Vdp2ReadsWriter vdp2Reads;
@@ -1113,6 +1129,7 @@ int main(int argc, char** argv)
 			bus.scspEngine->keyHook = nullptr;   // the writer goes out of scope with this block
 			if(!scspKeys.close()) { std::cerr << "HEADLESS: --scsp-keys: can't write " << scspKeysPath << std::endl; delete vdp2; delete vdp1; return 2; }
 		}
+		if(!mednafenDebugPath.empty() && !mednafenDebug.close(bus)) { std::cerr << "HEADLESS: --mednafen-debug: can't write " << mednafenDebugPath << std::endl; delete vdp2; delete vdp1; return 2; }
 		if(!sciOutPath.empty() && !sciOut.close()) { std::cerr << "HEADLESS: --sci-out: can't write " << sciOutPath << std::endl; delete vdp2; delete vdp1; return 2; }
 		if(!audioPath.empty() && !audioFile.close()) { std::cerr << "HEADLESS: --audio: can't write " << audioPath << std::endl; delete vdp2; delete vdp1; return 2; }
 		// The battery keeps SMEM as the run left it (#151): what the BIOS or the program set with SETSMEM.
