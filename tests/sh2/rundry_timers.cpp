@@ -6,9 +6,12 @@
  *                  ticks), as htmlsaturn's sh2.js computes it, and the next step() makes the match and
  *                  requests its interrupt. The expected cycles are worked out here from the tick periods,
  *                  not read from the emulator. The first draft was the local worker's, reviewed.
- *    Version:      0.1.0
+ *                  #245: a CPU asleep, run as headless.cpp's stepsBlock runs it over three FRC turns, ends with
+ *                  `cycles` equal to the time run and the FRC that time gives (before #245 one cycle short at
+ *                  each step a dry jump stopped on); an idle CPU, which already charged its step, is the control.
+ *    Version:      0.2.0
  *    Created:      22-11-2026
- *    Modified:     22-11-2026
+ *    Modified:     28-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "bus.h"
@@ -115,6 +118,9 @@ constexpr uint32_t WDT_PERIOD = 2;
 // A dry run far longer than any cap, so the cap itself determines the stop.
 constexpr int32_t DRY_MAX = 1000000;
 
+// Three FRC turns and a few cycles, so the run stops on several OCRA, OCRB and overflow events.
+constexpr int64_t SLEEP_RUN = 3 * 0x10000 * FRT_PERIOD + 5;
+
 // From a tick boundary (remainder 0) the Nth tick lands at N*period cycles; runDry stops one cycle
 // before it, so step() does the tick.
 uint32_t untilTick(uint32_t period, uint32_t ticks)
@@ -165,6 +171,32 @@ FlatBus& freshBus()
 	static FlatBus bus;
 	bus.ram.fill(0);
 	return bus;
+}
+
+// headless.cpp's stepsBlock loop for one CPU: dry jumps while it is idle or asleep, a step() on each event they
+// stop on, and the time a step took that left `cycles` where it was counted as 1. Returns the steps taken.
+uint32_t runLikeStepsBlock(saturn::Sh2& cpu, int64_t target, int64_t& spent)
+{
+	spent = 0;
+	uint32_t steps = 0;
+	while(spent < target)
+	{
+		if(cpu.idle || cpu.sleeping)
+		{
+			int32_t jump = cpu.runDry(static_cast<int32_t>(target - spent));
+			if(jump > 0)
+			{
+				spent += jump;
+				continue;
+			}
+		}
+		int64_t before = cpu.cycles;
+		cpu.step();
+		steps++;
+		int64_t d = cpu.cycles - before;
+		spent += d > 0 ? d : 1;
+	}
+	return steps;
 }
 
 int g_fail = 0;
@@ -314,6 +346,54 @@ int main()
 			"wtcnt=" + std::to_string(cpu.readByte(WTCNT_R)) + " wtcsr=" + std::to_string(cpu.readByte(WTCSR_R)));
 		check(pending(cpu, IRQ_LEVEL, WDT_VECTOR), "wdt WTCNT at 0: the overflow one turn later (ITI)",
 			"pending=" + std::to_string(cpu.irqPending.size()));
+	}
+
+	// 6. sleep: every cycle the FRT ran is on the counter (#245)
+	{
+		FlatBus& bus = freshBus();
+		saturn::Sh2 cpu(bus, "master");
+		cpu.reset();
+		cpu.cycles = 0;
+
+		setOcr(cpu, false, 0x8000);
+		setOcr(cpu, true, 0x4000);
+		setFrc(cpu, 0);
+		cpu.sleeping = true;
+
+		int64_t spent;
+		uint32_t steps = runLikeStepsBlock(cpu, SLEEP_RUN, spent);
+		check(steps >= 9, "sleep: the run stopped on the FRT events (steps)",
+			"steps=" + std::to_string(steps) + " expected >= 9");
+		check(cpu.cycles == spent, "sleep: the counter is the time run (cpu.cycles)",
+			"cpu.cycles=" + std::to_string(cpu.cycles) + " expected " + std::to_string(spent) + " steps=" + std::to_string(steps));
+		check(frc(cpu) == static_cast<uint16_t>(spent / FRT_PERIOD), "sleep: the FRT counted the same time (FRC)",
+			"frc=" + std::to_string(frc(cpu)) + " expected " + std::to_string(spent / FRT_PERIOD));
+		check(cpu.sleeping, "sleep: no interrupt woke it",
+			"sleeping=" + std::to_string(cpu.sleeping));
+	}
+
+	// 7. idle control: the idle CPU already charged its step (#245)
+	{
+		FlatBus& bus = freshBus();
+		saturn::Sh2 cpu(bus, "master");
+		cpu.reset();
+		cpu.cycles = 0;
+
+		setOcr(cpu, false, 0x8000);
+		setOcr(cpu, true, 0x4000);
+		setFrc(cpu, 0);
+		cpu.idle = true;
+
+		int64_t spent;
+		uint32_t steps = runLikeStepsBlock(cpu, SLEEP_RUN, spent);
+		check(steps >= 9, "idle control: the run stopped on the FRT events (steps)",
+			"steps=" + std::to_string(steps) + " expected >= 9");
+		check(cpu.cycles == spent, "idle control: the counter is the time run (cpu.cycles)",
+			"cpu.cycles=" + std::to_string(cpu.cycles) + " expected " + std::to_string(spent) + " steps=" + std::to_string(steps));
+		check(frc(cpu) == static_cast<uint16_t>(spent / FRT_PERIOD), "idle control: the FRT counted the same time (FRC)",
+			"frc=" + std::to_string(frc(cpu)) + " expected " + std::to_string(spent / FRT_PERIOD));
+		check(cpu.idle, "idle control: no interrupt woke it",
+			"idle=" + std::to_string(cpu.idle));
 	}
 
 	if(g_fail)

@@ -1997,8 +1997,14 @@ SH2_STEP_INLINE int32_t Sh2::_stepBegin(StepFrame& frame)
 		this->_takeAddressErrors();
 	}
 
-	if(this->halted || this->sleeping)
+	if(this->halted)
 		return 0;
+	// A sleeping CPU spends the cycle the FRT and the WDT just ran: its clock stays alive during SLEEP (peripheral
+	// modules keep operating while the CPU sleeps), and `cycles` is that clock. Returning without the cycle left
+	// the counter one behind the timers at every step a sleeping CPU took, i.e. at every FRT event a dry jump
+	// (runDry) stops on: -17 cycles over 80 fields of field_length 0.3.0 in 320 mode (#245). The same as an idle
+	// CPU below. //ok, 28-11-2026 (#245)
+	if(this->sleeping){ this->cycles++; return 1; }
 
 	// Idle skip: in a spin loop confirmed idle, spinning is a no-op (same state, no
 	// writes). The timers and IRQs already ran above, so the CPU spends the cycle
