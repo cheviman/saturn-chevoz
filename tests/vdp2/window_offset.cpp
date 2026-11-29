@@ -7,9 +7,9 @@
  *                  position register, p.181), and #158: in double-density interlace the window's vertical
  *                  coordinates give the field's line, bit 0 invalid (Table 8.2, p.183). Each feature has its
  *                  controls, the same scene without it.
- *    Version:      0.2.0
+ *    Version:      0.2.1
  *    Created:      22-11-2026
- *    Modified:     23-11-2026
+ *    Modified:     29-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "system_bus/system_bus.h"
@@ -182,7 +182,7 @@ namespace
 			{
 				vdp2->fieldForced = f;
 				std::unique_ptr<saturn::Vdp2::Vdp2Config> cfg(vdp2->configFromRegisters());
-				if(!cfg) return false;
+				if(cfg->displayOff) return false;
 				vdp2->render(cfg.get());
 			}
 			return true;

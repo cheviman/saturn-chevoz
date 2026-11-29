@@ -1,9 +1,9 @@
 /**
  *    Name:         headless.cpp
  *    Description:  Runs the native emulator without a window, frame by frame; a line-for-line port of htmlsaturn's headless.mjs.
- *    Version:      0.8.11
+ *    Version:      0.8.13
  *    Created:      17-11-2026
- *    Modified:     28-11-2026
+ *    Modified:     29-11-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -23,6 +23,7 @@
 #include "headless/sci_out.h"
 #include "headless/mednafen_debug.h"
 #include "headless/vdp2_reads.h"
+#include "headless/disc_folder.h"
 
 #include <iostream>
 #include <fstream>
@@ -122,7 +123,8 @@ namespace
 		//? A dry jump (runDry) charges no bus time: a CPU spinning on a cache-through flag takes the bus from the
 		//? other on the console, and not here.
 		const bool slaveRuns = bus.smpcSlaveOn && cpuSlave;
-		cpu->busSegmentBegin(slaveRuns ? cpuSlave.get() : nullptr);
+		// The beam's clock (#228): the segment starts at plan.cycle, and each CPU stands past it by what it already ran.
+		cpu->busSegmentBegin(slaveRuns ? cpuSlave.get() : nullptr, plan.cycle + masterAhead);
 		while(spentM < targetM && !cpu->halted)
 		{
 			// Dry jump (see SH2.runDry): 58-74% of the steps are idle-skip, i.e.
@@ -144,7 +146,7 @@ namespace
 		cpu->busSegmentEnd();
 		if(slaveRuns)
 		{
-			cpuSlave->busSegmentBegin(cpu.get());
+			cpuSlave->busSegmentBegin(cpu.get(), plan.cycle + slaveAhead);
 			const int64_t targetS = n - slaveAhead;
 			int64_t spentS = 0;
 			while(spentS < targetS && !cpuSlave->halted)
@@ -403,6 +405,9 @@ namespace
 	// --unformatted (#150): the backup memories start as nothing has formatted them, so the format is the BIOS's own
 	// work, instead of formatted as bus.js and cart.js leave them (an image loaded with --backup or --cart-backup wins).
 	static bool unformattedBackup = false;
+	// --full-names (#248): a disc folder's image takes full ISO 9660 names in its primary volume, as satdisc iso
+	// --full-names masters it (saturn_add_disc's ISO9660_FULL_NAMES); without it, Level 1. An image is read as it is.
+	static bool fullNamesDisc = false;
 
 	// Reads a backup image (--backup, --cart-backup, #150) over `size` bytes at `dest`. A missing file is not an
 	// error: the run starts with the memory as the console leaves it and the file is written at the end. A file of
@@ -436,7 +441,7 @@ namespace
 
 	static std::unique_ptr<CdReader> loadDiscFromCue(const std::string& path)
 	{
-		// ACCEPTS A FOLDER OR A LOOSE FILE (.cue/.iso/.bin/.img). It used to be folders only:
+		// ACCEPTS A FOLDER, A DISC FOLDER (#70) OR A LOOSE FILE (.cue/.iso/.bin/.img). It used to be folders only:
 		// a game saved as "X-Men vs. Street Fighter (Japan).cue" + its .bin next to it
 		// threw "ENOTDIR: not a directory" and NO probe could mount it (26-07-2026,
 		// Sebas asked for all the Japanese games to boot). With a file we work
@@ -477,7 +482,22 @@ namespace
 		auto reader = std::make_unique<CdReader>();
 		bool ok = false;
 
-		if(!cueName.empty())
+		// A DISC FOLDER (#70): a folder holding an IP.BIN is the SDK's <name>.cd before mastering. It is checked first:
+		// its A.BIN is a .bin, which the loose-image search below would take as an image. The folder becomes the image
+		// satdisc would write from it, in memory, and the CD block reads it sector by sector as any image: no file is
+		// served above the sector.
+		if(fs::is_directory(path, listError) && isDiscFolder(files))
+		{
+			std::string error;
+			CdBin image = buildDiscFolderImage(folder, fullNamesDisc, error);
+			if(!image)
+			{
+				std::cerr << "HEADLESS: the disc folder " << folder.string() << " can't be a disc: " << error << std::endl;
+				exit(1);
+			}
+			ok = reader->loadImage(image, folder.filename().string());
+		}
+		else if(!cueName.empty())
 		{
 			std::ifstream cueFile(folder / cueName);
 			if(!cueFile.is_open())
@@ -688,13 +708,13 @@ namespace
 
 	// The frame as frame.mjs composes it (htmlsaturn's index.html, drawTv): VDP2's layers, then VDP1's
 	// framebuffer composed by priority, and every sprite pixel compose() leaves opaque (alpha not 0) put
-	// over the VDP2 frame, byte by byte; the VDP2 frame keeps its own alpha. Returns 0 written, 1 no video
-	// or a compose error, with frame.mjs's FAIL line on stdout (sdk/tests/framecheck.py reads it, #154), 2 the
-	// file could not be written.
-	static int writeFramePng(const std::string& path, int frames)
+	// over the VDP2 frame, byte by byte; the VDP2 frame keeps its own alpha. Returns 0 written, 1 a compose
+	// error, with frame.mjs's FAIL line on stdout (sdk/tests/framecheck.py reads it, #154), 2 the file could not
+	// be written. With the display off (TVMD DISP 0) the frame is the one the VDP2 outputs then, the blanking's
+	// colour at the resolution TVMD gives, and is written like any other (#249; frame.mjs still says "no video").
+	static int writeFramePng(const std::string& path)
 	{
 		std::unique_ptr<Vdp2::Vdp2Config> cfg(vdp2->configFromRegisters());
-		if(!cfg) { std::cout << "FAIL no video configured after " << frames << " frames" << std::endl; return 1; }
 		vdp1->publishSpriteWindow();   // the VDP2 reads the sprite window from the VDP1's display bank (#132)
 		// Double-density interlace: render() draws one field a call (vdp2.cpp), so the picture gets both fields of
 		// these registers and memory, as the TV weaves them (#211); otherwise one call, as before.
@@ -722,7 +742,7 @@ namespace
 			fb[i] = (*sprites)[i]; fb[i + 1] = (*sprites)[i + 1]; fb[i + 2] = (*sprites)[i + 2];
 		}
 		if(!writePng(path, vdp2->width, vdp2->height, fb)) { std::cerr << "HEADLESS: --png: can't write " << path << std::endl; return 2; }
-		std::clog << "HEADLESS: frame " << vdp2->width << "x" << vdp2->height << " -> " << path << std::endl;
+		std::clog << "HEADLESS: frame " << vdp2->width << "x" << vdp2->height << (cfg->displayOff ? " (display off)" : "") << " -> " << path << std::endl;
 		return 0;
 	}
 }
@@ -732,16 +752,17 @@ int main(int argc, char** argv)
 	{
 		if(argc < 4)
 		{
-			std::cerr << "Usage: " << argv[0] << " <game folder or .cue> <frames> <bios file> [--trace [dumpFrame]] [--events=F0-F1] [--png <file>] [--input <file.json>] [--dump <dir>] [--audio <file.wav>] [--smem <8 hex digits>] [--smem-file <file>] [--cart none|backup-4m|backup-8m|backup-16m|backup-32m] [--backup <file>] [--cart-backup <file>] [--unformatted] [--sci-out <file>] [--mednafen-debug <file>] [--vdp2-reads <file>] [--scsp-keys <file>]" << std::endl;
+			std::cerr << "Usage: " << argv[0] << " <game folder or .cue> <frames> <bios file> [--trace [dumpFrame]] [--events=F0-F1] [--png <file>] [--input <file.json>] [--dump <dir>] [--audio <file.wav>] [--smem <8 hex digits>] [--smem-file <file>] [--cart none|backup-4m|backup-8m|backup-16m|backup-32m] [--backup <file>] [--cart-backup <file>] [--unformatted] [--full-names] [--sci-out <file>] [--mednafen-debug <file>] [--vdp2-reads <file>] [--scsp-keys <file>]" << std::endl;
 			std::cerr << "  --audio: the SCSP's output as a 32-bit float stereo WAV at 44,100 Hz, float so the samples keep the engine's bits (diag/audio-hash.mjs's hash, #105)" << std::endl;
 			std::cerr << "  --smem: the SMPC's 4 bytes of battery-backed memory at power-on, SMEM1 first as INTBACK returns them in OREG12-15 (ST-169-R1 p.41); without it they are 0, a console with no battery (p.44) (#151)" << std::endl;
 			std::cerr << "  --smem-file: the battery: SMEM at power-on comes from the file (4 bytes; a missing file is 0, a battery just put in), and after the last frame the file gets SMEM as the run left it, so what the BIOS or the program wrote with SETSMEM is there for the next run; --smem, if given too, replaces the file's bytes at power-on (#151)" << std::endl;
 			std::cerr << "  --cart: that backup cartridge in the slot instead of the one the disc's serial asks for (#150); none: the slot empty (#156)" << std::endl;
 			std::cerr << "  --backup, --cart-backup: the internal and the cartridge's backup memory, loaded from the image at power-on when the file exists and written to it at the end (#150)" << std::endl;
 			std::cerr << "  --unformatted: both backup memories start as nothing has formatted them, so formatting them is the BIOS's own work (#150)" << std::endl;
+			std::cerr << "  --full-names: a disc folder's image takes full ISO 9660 names in its primary volume, as satdisc iso --full-names writes it (saturn_add_disc's ISO9660_FULL_NAMES); without it, Level 1 (#248)" << std::endl;
 			std::cerr << "  --sci-out: each character the SH-2s' SCI shifts out, one text line \"<frame> <master|slave> <cycle> <byte>\": the cycle its last stop bit ended on that CPU's counter (--trace's mc=/sc=), the byte in hex; text, so a diff or a grep reads it and one file keeps both CPUs apart (#149)" << std::endl;
 			std::cerr << "  --mednafen-debug: every byte the SH-2s write to CS0's 0x02100001 (0x22100001), where libjanus's DBGIO_DEV_MEDNAFEN_DEBUG device puts its text, raw and in order; the program sees the same bus with or without it (#207)" << std::endl;
-			std::cerr << "  --vdp2-reads: after every frame, each screen the VDP2's cycle patterns or ZMCTL leave without the VRAM reads it needs, one text line \"<frame> <screen> <read> <drawn|left-out> <detail>\" (ST-058-R2 Tables 3.2-3.4, 5.2; vdp2_reads.h has the format) (#130)" << std::endl;
+			std::cerr << "  --vdp2-reads: after every frame, each screen the VDP2's cycle patterns or ZMCTL leave without the VRAM reads it needs, one text line \"<frame> <screen> <read> <drawn|left-out> <detail>\" (ST-058-R2 Tables 3.2-3.4, 5.2 and p. 61; vdp2_reads.h has the format) (#130, #176)" << std::endl;
 			std::cerr << "  --scsp-keys: every key on and off a slot takes, and every write of a sounding slot's pitch, level or place (#203), keyed on or in its release, and every release's end (#208), one text line \"<frame> <sample> <on|off|set|end> <slot> <the slot's 16 register words>\", sample being the index in --audio's WAV of the first sample after it (scsp_keys.h has the format) (#200)" << std::endl;
 			return 2;
 		}
@@ -815,6 +836,7 @@ int main(int argc, char** argv)
 		}
 		for(int i = 4; i < argc; i++)
 			if(std::string(argv[i]) == "--unformatted") unformattedBackup = true;
+			else if(std::string(argv[i]) == "--full-names") fullNamesDisc = true;
 		if(!cartName.empty())
 		{
 			for(const CartOption& c : CART_OPTIONS)
@@ -858,6 +880,7 @@ int main(int argc, char** argv)
 		cpuSlave = std::make_unique<Sh2>(bus, "slave");
 		bus.connectCpuSlave(cpuSlave.get());
 		vdp2 = new Vdp2(&bus);
+		bus.connectVdp2(vdp2);   // its cycle patterns grant the CPU's VRAM accesses (#228)
 		vdp1 = new Vdp1(&bus);
 
 		// --- Boot: BIOS, disc, reset (same order as the browser) ---
@@ -1155,7 +1178,7 @@ int main(int argc, char** argv)
 			{ std::cerr << "HEADLESS: --backup: can't write " << backupPath << std::endl; delete vdp2; delete vdp1; return 2; }
 		if(!cartBackupPath.empty() && !writeBackupImage(cartBackupPath, cart->bufferRaw(), cart->buf.size()))
 			{ std::cerr << "HEADLESS: --cart-backup: can't write " << cartBackupPath << std::endl; delete vdp2; delete vdp1; return 2; }
-		const int pngResult = pngPath.empty() ? 0 : writeFramePng(pngPath, maxFrames);
+		const int pngResult = pngPath.empty() ? 0 : writeFramePng(pngPath);
 		if(traceMode || frameMode) { delete vdp2; delete vdp1; return pngResult; }
 
 		std::string reason = hangDetected ? "hang-detected" : (tvmdSawDisp ? "frame-cap" : "video-never-started");

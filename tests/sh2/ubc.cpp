@@ -9,15 +9,20 @@
  *                  6.2.9), the reset (table 6.1) and the mode compatible with the SH7000 series (6.3.8). The
  *                  expected values are written from the manual, not read from the emulator. It builds
  *                  against the core before #213 too, where no break is ever taken: that is the control.
- *    Version:      0.1.0
+ *                  Last, the paths #56's split opened (#226): a fetch, a delay slot and a data access made
+ *                  inside a translated block (sh2-block.h, the handlers of sh2-ops.h called directly), each
+ *                  beside the same break through step(), the interpreter, as its control.
+ *    Version:      0.2.0
  *    Created:      26-11-2026
- *    Modified:     26-11-2026
+ *    Modified:     29-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "bus.h"
 #include "sh2/sh2.h"
+#include "sh2/sh2-block.h"
 
 #include <array>
+#include <cstddef>
 #include <cstdio>
 #include <cstdint>
 #include <initializer_list>
@@ -809,6 +814,166 @@ void casesRegisters(FlatBus& bus)
 	}
 }
 
+// ---- The translated blocks (#56, #226): the same breaks inside a block, the interpreter as the control ----
+
+// BBRA's conditions of these cases (6.2.3, pp. 112-113): CPA0 the CPU's cycles, IDA0 a fetch or IDA1 a data
+// access, RWA0 read or RWA1 write, SZA 00 any size, 10 word.
+constexpr uint32_t BBR_CPU_FETCH_READ = 0x0054;
+constexpr uint32_t BBR_CPU_DATA_READ = 0x0064;
+constexpr uint32_t BBR_CPU_DATA_WRITE_WORD = 0x006A;
+// BRCR (6.2.9, pp. 117-118): UMD, the SH7604 mode, with channel A's fetch break before the instruction; with
+// PCBA too, after it.
+constexpr uint32_t BRCR_BEFORE = 0x1000;
+constexpr uint32_t BRCR_AFTER = 0x1400;
+constexpr uint32_t CODE_SLOT = CODE + 4;        // the delay slot of the BRA at CODE + 2
+constexpr uint32_t CODE_TARGET = CODE + 10;     // that BRA's target: CODE + 2 + 4 + 2 x 2
+constexpr uint32_t DATA_WORD = 0x000ABC00;      // a word of 6.3.6's channel B range (p. 125), here with no mask
+constexpr uint32_t DATA_WORD_VALUE = 0xA512;    // that example's BDRB
+constexpr int32_t STEPS_MAX = 16;               // more than any case below runs
+constexpr size_t CASE_NAME_SIZE = 160;          // a case's name with its path's in front
+
+// The blocks, written as sh2c writes them (recomp/sh2c/sh2c.cpp): one SH2_BLOCK_STEP per instruction with the
+// handler sh2-ops.def gives its code, a BRA ending its block, its slot not one of the block's instructions.
+
+// CODE: ADD #1,R0 eight times.
+int32_t blockAdds(saturn::Sh2& cpu, int32_t steps)
+{
+	int32_t done = 0;
+	SH2_BLOCK_STEP(CODE + 0x0, OP_ADD1, opAddImm)
+	SH2_BLOCK_STEP(CODE + 0x2, OP_ADD1, opAddImm)
+	SH2_BLOCK_STEP(CODE + 0x4, OP_ADD1, opAddImm)
+	SH2_BLOCK_STEP(CODE + 0x6, OP_ADD1, opAddImm)
+	SH2_BLOCK_STEP(CODE + 0x8, OP_ADD1, opAddImm)
+	SH2_BLOCK_STEP(CODE + 0xA, OP_ADD1, opAddImm)
+	SH2_BLOCK_STEP(CODE + 0xC, OP_ADD1, opAddImm)
+	SH2_BLOCK_STEP(CODE + 0xE, OP_ADD1, opAddImm)
+	return done;
+}
+
+// CODE: ADD #1,R0; BRA to CODE_TARGET, its slot at CODE_SLOT.
+int32_t blockBra(saturn::Sh2& cpu, int32_t steps)
+{
+	int32_t done = 0;
+	SH2_BLOCK_STEP(CODE + 0x0, OP_ADD1, opAddImm)
+	SH2_BLOCK_STEP(CODE + 0x2, OP_BRA_PLUS_8, opBra)
+	return done;
+}
+
+// CODE: MOV.L @R1,R2, then ADD #1,R0 three times.
+int32_t blockLoad(saturn::Sh2& cpu, int32_t steps)
+{
+	int32_t done = 0;
+	SH2_BLOCK_STEP(CODE + 0x0, OP_MOVL_LOAD, opMovLLoad)
+	SH2_BLOCK_STEP(CODE + 0x2, OP_ADD1, opAddImm)
+	SH2_BLOCK_STEP(CODE + 0x4, OP_ADD1, opAddImm)
+	SH2_BLOCK_STEP(CODE + 0x6, OP_ADD1, opAddImm)
+	return done;
+}
+
+// CODE: MOV.W R3,@R1, then ADD #1,R0 three times.
+int32_t blockStore(saturn::Sh2& cpu, int32_t steps)
+{
+	int32_t done = 0;
+	SH2_BLOCK_STEP(CODE + 0x0, OP_MOVW_STORE, opMovWStore)
+	SH2_BLOCK_STEP(CODE + 0x2, OP_ADD1, opAddImm)
+	SH2_BLOCK_STEP(CODE + 0x4, OP_ADD1, opAddImm)
+	SH2_BLOCK_STEP(CODE + 0x6, OP_ADD1, opAddImm)
+	return done;
+}
+
+// Runs as a caller of translated code does (sh2-block.h): the block where the PC is its first instruction, and
+// step() where the block stopped; with no block, step() alone, the interpreter. Until the PC is in the user
+// break's handler, `STEPS_MAX` steps at the most.
+void runTo(saturn::Sh2& cpu, saturn::Sh2BlockFn block)
+{
+	int32_t left = STEPS_MAX;
+	while(left > 0 && !inHandler(cpu))
+	{
+		const int32_t ran = (block && cpu.pc == CODE) ? block(cpu, left) : cpu.step();
+		left -= ran > 0 ? ran : 1;
+	}
+}
+
+void casesTranslated(FlatBus& bus)
+{
+	// Each case twice: through step() (the control: the same path casesFetch and casesData measure) and through
+	// the block, with the same expected values, written from the manual.
+	struct Path { const char* name; bool translated; };
+	const Path paths[] = { { "interpreter", false }, { "translated", true } };
+	char name[CASE_NAME_SIZE];
+
+	for(const Path& p : paths)
+	{
+		// A fetch break before the instruction at CODE + 4 (6.3.5 item 1, p. 122): taken before it runs, with
+		// CODE + 4 stacked; two ADDs ran.
+		{
+			saturn::Sh2 cpu(bus, "master");
+			fresh(bus, cpu);
+			fill(bus, CODE, OP_ADD1, 8);
+			ubcSet(cpu, CODE + 4, 0, BBR_CPU_FETCH_READ, 0, 0, 0, 0, 0, BRCR_BEFORE);
+			runTo(cpu, p.translated ? blockAdds : nullptr);
+			std::snprintf(name, sizeof name, "%s: a fetch break before CODE + 4, inside the block", p.name);
+			expectBreak(name, cpu, bus, CODE + 4, SR0, CMFCA);
+			expectValue(name, "R0, the instructions that ran", static_cast<uint32_t>(cpu.r[0]), 2);
+		}
+
+		// A fetch break after the instruction at CODE + 4 (6.3.5 item 2, p. 122): taken at the next boundary,
+		// with CODE + 6 stacked; three ADDs ran.
+		{
+			saturn::Sh2 cpu(bus, "master");
+			fresh(bus, cpu);
+			fill(bus, CODE, OP_ADD1, 8);
+			ubcSet(cpu, CODE + 4, 0, BBR_CPU_FETCH_READ, 0, 0, 0, 0, 0, BRCR_AFTER);
+			runTo(cpu, p.translated ? blockAdds : nullptr);
+			std::snprintf(name, sizeof name, "%s: a fetch break after CODE + 4, inside the block", p.name);
+			expectBreak(name, cpu, bus, CODE + 6, SR0, CMFCA);
+			expectValue(name, "R0, the instructions that ran", static_cast<uint32_t>(cpu.r[0]), 3);
+		}
+
+		// The delay slot's fetch (6.3.2 item 3, p. 121), the slot run by the BRA's handler: the break comes before
+		// the branch's target, which is stacked; the ADD before the BRA and the slot's ran.
+		{
+			saturn::Sh2 cpu(bus, "master");
+			fresh(bus, cpu);
+			code(bus, CODE, {OP_ADD1, OP_BRA_PLUS_8, OP_ADD1, OP_ADD1, OP_ADD1, OP_ADD1, OP_ADD1, OP_ADD1});
+			ubcSet(cpu, CODE_SLOT, 0, BBR_CPU_FETCH_READ, 0, 0, 0, 0, 0, BRCR_BEFORE);
+			runTo(cpu, p.translated ? blockBra : nullptr);
+			std::snprintf(name, sizeof name, "%s: a delay slot's fetch, the slot run by the block's BRA", p.name);
+			expectBreak(name, cpu, bus, CODE_TARGET, SR0, CMFCA);
+			expectValue(name, "R0, the instructions that ran", static_cast<uint32_t>(cpu.r[0]), 2);
+		}
+
+		// A data read by the MOV.L handler (6.3.3, p. 121; the stacked PC is the next instruction's, 6.3.5 item 3,
+		// p. 122): no ADD ran.
+		{
+			saturn::Sh2 cpu(bus, "master");
+			fresh(bus, cpu);
+			code(bus, CODE, {OP_MOVL_LOAD, OP_ADD1, OP_ADD1, OP_ADD1});
+			cpu.r[1] = static_cast<int32_t>(DATA);
+			ubcSet(cpu, DATA, 0, BBR_CPU_DATA_READ, 0, 0, 0, 0, 0, BRCR_BEFORE);
+			runTo(cpu, p.translated ? blockLoad : nullptr);
+			std::snprintf(name, sizeof name, "%s: a data read by the MOV.L handler", p.name);
+			expectBreak(name, cpu, bus, CODE + 2, SR0, CMFCA);
+			expectValue(name, "R0, the instructions that ran", static_cast<uint32_t>(cpu.r[0]), 0);
+		}
+
+		// A data write by the MOV.W handler on channel B, with its data condition (6.3.6's example, p. 125): the
+		// value written is compared too.
+		{
+			saturn::Sh2 cpu(bus, "master");
+			fresh(bus, cpu);
+			code(bus, CODE, {OP_MOVW_STORE, OP_ADD1, OP_ADD1, OP_ADD1});
+			cpu.r[1] = static_cast<int32_t>(DATA_WORD);
+			cpu.r[3] = static_cast<int32_t>(DATA_WORD_VALUE);
+			ubcSet(cpu, 0, 0, 0, DATA_WORD, 0, BBR_CPU_DATA_WRITE_WORD, DATA_WORD_VALUE, 0, BRCR_BEFORE);
+			runTo(cpu, p.translated ? blockStore : nullptr);
+			std::snprintf(name, sizeof name, "%s: a data write by the MOV.W handler, with channel B's data", p.name);
+			expectBreak(name, cpu, bus, CODE + 2, SR0, CMFCB);
+			expectValue(name, "R0, the instructions that ran", static_cast<uint32_t>(cpu.r[0]), 0);
+		}
+	}
+}
+
 }
 
 int main()
@@ -819,6 +984,7 @@ int main()
 	casesData(bus);
 	casesDmac(bus);
 	casesRegisters(bus);
+	casesTranslated(bus);
 	std::printf("%d checks, %d failed\n", g_checks, g_failures);
 	return g_failures ? 1 : 0;
 }

@@ -5,9 +5,9 @@
  *                  flip, compared pixel by pixel. Before #64 the native _pixelTile returned only the character
  *                  address and the flip, and its callers worked the pixel out as in an 8x8 cell, so 16x16 cells
  *                  read the wrong sub-cell; htmlsaturn's frame is the reference, 8x8 cells are the control.
- *    Version:      0.1.0
+ *    Version:      0.1.1
  *    Created:      20-11-2026
- *    Modified:     20-11-2026
+ *    Modified:     29-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "system_bus/system_bus.h"
@@ -225,7 +225,7 @@ int main(int argc, char** argv)
 			// unique_ptr; render() keeps a pointer to it (_lnc), which is never used again because
 			// the next case builds a new Vdp2.
 			std::unique_ptr<saturn::Vdp2::Vdp2Config> cfg(vdp2->configFromRegisters());
-			if(!cfg)
+			if(cfg->displayOff)
 			{
 				std::printf("%s: no picture (DISP off)\n", cur.name.c_str());
 				differCases++;
