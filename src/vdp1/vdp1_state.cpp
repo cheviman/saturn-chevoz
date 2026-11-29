@@ -13,8 +13,22 @@
 
 namespace saturn
 {
-	// ColorRGB is trivially copyable (three doubles): s.io walks it whole. SpriteInfo holds no container: it is
-	// trivially copyable too.
+	static void walkColorRGB(StateIo& s, Vdp1::ColorRGB& v)
+	{
+		s.io(v.r);
+		s.io(v.g);
+		s.io(v.b);
+	}
+
+	static void walkSpriteInfo(StateIo& s, Vdp1::SpriteInfo& v)
+	{
+		s.io(v.index);
+		s.io(v.priority);
+		s.io(v.calcColor);
+		s.io(v.shadowMsb);
+		s.io(v.shadowNormal);
+	}
+
 	void Vdp1::serialize(StateIo& s)
 	{
 		s.tag("vdp1");
@@ -40,7 +54,7 @@ namespace saturn
 		s.io(_pixOpaque);
 		s.io(_charWidth);
 		s.io(_charHeight);
-		s.io(_colLeft);
+		walkColorRGB(s, _colLeft);
 		s.io(_drawNumLine);
 		s.io(_drawStepTex);
 		s.io(_drawStepR);
@@ -63,12 +77,12 @@ namespace saturn
 		s.io(_gpHss);
 		s.io(_gpEos);
 		s.io(_drawTexLength);
-		s.io(_grd);
+		for(auto& c : _grd) walkColorRGB(s, c);
 		s.io(_xLeft);
 		s.io(_yLeft);
 		s.io(_xRight);
 		s.io(_yRight);
-		s.io(_spi);
+		walkSpriteInfo(s, _spi);
 		s.io(_pris);
 		s.io(_ccrs);
 		s.io(_fbcrSwitch);

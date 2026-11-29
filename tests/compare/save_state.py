@@ -4,7 +4,7 @@
 #    Description:  #264's measure of the save state: a run saved at frame N and a run loaded from that state give,
 #                  from frame N on, the same frame hashes as the run that never stopped, and the same whole machine
 #                  at the end (its state, byte for byte). The control: the run that never stopped, twice.
-#    Version:      0.1.0
+#    Version:      0.2.0
 #    Created:      29-11-2026
 #    Modified:     29-11-2026
 #    Author:       Sebastian Toyos
@@ -19,10 +19,32 @@
 #   B   --load-state of A's state, to <frames>, --frame-hashes, --save-state <frames>
 # Pass: A == A2 (else the measure means nothing), B's lines == A's lines past N, and B's final state == E's.
 
-import filecmp
 import os
+import struct
 import subprocess
 import sys
+
+# saturn's --save-state writes a slot file (app/state_slots.h): this magic, then the date it was saved, 8 bytes.
+SLOT_MAGIC = b"SATSLOT1"
+SLOT_DATE_BYTES = struct.calcsize("<q")
+
+
+# A saved file without a slot's date, the host's clock and not the machine's: two runs a second apart differ there
+# and nowhere else. Everything after it is compared: the frame number, the thumbnail, the whole machine.
+def saved(path):
+	with open(path, "rb") as f:
+		data = f.read()
+	if data.startswith(SLOT_MAGIC):
+		return data[len(SLOT_MAGIC) + SLOT_DATE_BYTES:]
+	return data
+
+
+# How two saved files differ, for the line that reports it.
+def difference(a, b):
+	if len(a) != len(b):
+		return "%d and %d bytes" % (len(a), len(b))
+	apart = [i for i in range(len(a)) if a[i] != b[i]]
+	return "%d bytes, the first at %d" % (len(apart), apart[0])
 
 
 def run(program, disc, frames, bios, options, log):
@@ -53,16 +75,20 @@ def check_disc(program, bios, work, n, frames, disc):
 		if code != 0:
 			return "%s: run %s exited %d (see %s)" % (name, label, code, p(label + ".log"))
 	a, a2, b = lines(p("a.txt")), lines(p("a2.txt")), lines(p("b.txt"))
-	if a != a2 or not filecmp.cmp(p("n.state"), p("n2.state"), shallow=False):
-		return "%s: CONTROL FAILED: two runs that never stopped differ" % name
+	if a != a2:
+		return "%s: CONTROL FAILED: the frames of two runs that never stopped differ" % name
+	n1, n2 = saved(p("n.state")), saved(p("n2.state"))
+	if n1 != n2:
+		return "%s: CONTROL FAILED: the same frames, but the states of two runs that never stopped differ (%s)" % (name, difference(n1, n2))
 	after = [l for l in a if int(l.split()[0]) > n]
 	if len(after) != frames - n:
 		return "%s: A has %d lines past %d, expected %d" % (name, len(after), n, frames - n)
 	if b != after:
 		first = next((i for i, (x, y) in enumerate(zip(after, b)) if x != y), min(len(after), len(b)))
 		return "%s: FAIL: the loaded run's hashes part at line %d (A: %s, B: %s)" % (name, first, after[first] if first < len(after) else "-", b[first] if first < len(b) else "-")
-	if not filecmp.cmp(p("end-a.state"), p("end-b.state"), shallow=False):
-		return "%s: FAIL: same frames, but the machine at frame %d differs (end-a.state vs end-b.state)" % (name, frames)
+	end_a, end_b = saved(p("end-a.state")), saved(p("end-b.state"))
+	if end_a != end_b:
+		return "%s: FAIL: same frames, but the machine at frame %d differs (end-a.state vs end-b.state: %s)" % (name, frames, difference(end_a, end_b))
 	changed = len(set(l.split()[1] for l in after))
 	return "%s: ok: %d frames from %d the same (%d different pictures), the state at %d byte for byte (%d bytes)" % (
 		name, len(b), n + 1, changed, frames, os.path.getsize(p("end-b.state")))

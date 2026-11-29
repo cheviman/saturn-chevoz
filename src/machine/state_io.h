@@ -41,12 +41,21 @@ namespace saturn
 		std::vector<uint8_t> data;
 		size_t pos = 0;
 
-		// A plain value: integers, floats, enums, bools, and the structs of these (trivially copyable, no pointer).
-		// A pointer is refused at compile time: its address means nothing in another run (wiring is build()'s).
+		// Every byte of a T is its value: a float, or a type with no padding. A padded struct copied raw writes
+		// the host's uninitialized memory into the state: CdTrack (12 bytes, 7 of them its own) made two equal runs'
+		// states differ in 404 bytes of the CD's table of contents, 4 in each of 101 tracks (29-11-2026, Linux).
+		// A struct with padding, or with a float in it, walks its own members.
+		template<class T>
+		static constexpr bool wholeBytes = std::is_floating_point<T>::value || std::has_unique_object_representations<T>::value;
+
+		// A plain value: integers, floats, enums, bools, and the structs without padding (trivially copyable, no
+		// pointer). A pointer is refused at compile time: its address means nothing in another run (wiring is
+		// build()'s).
 		template<class T>
 		typename std::enable_if<std::is_trivially_copyable<T>::value>::type io(T& v)
 		{
 			static_assert(!std::is_pointer<T>::value, "a pointer is wiring, not state");
+			static_assert(wholeBytes<T>, "a struct with padding (or floats) walks its own members");
 			raw(&v, sizeof(T));
 		}
 
@@ -67,7 +76,7 @@ namespace saturn
 			uint64_t n = v.size();
 			raw(&n, sizeof(n));
 			if(loading) { fits(n); v.resize(static_cast<size_t>(n)); }
-			if constexpr(std::is_trivially_copyable<T>::value)
+			if constexpr(std::is_trivially_copyable<T>::value && wholeBytes<T>)
 				rawVector(v);
 			else
 				for(auto& e : v) io(e);
@@ -81,6 +90,16 @@ namespace saturn
 			raw(&n, sizeof(n));
 			if(loading) { fits(n); v.resize(static_cast<size_t>(n)); }
 			for(auto& e : v) e.state(*this);
+		}
+
+		// A vector of a struct with a walk function of its own file: `walk(StateIo&, T&)` for each element.
+		template<class T, class Walk>
+		void ioEach(std::vector<T>& v, Walk walk)
+		{
+			uint64_t n = v.size();
+			raw(&n, sizeof(n));
+			if(loading) { fits(n); v.resize(static_cast<size_t>(n)); }
+			for(auto& e : v) walk(*this, e);
 		}
 
 		template<class T>
