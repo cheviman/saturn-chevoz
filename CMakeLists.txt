@@ -249,3 +249,8 @@ add_test(NAME scu_timers COMMAND test_scu_timers)
 add_executable(test_smpc_peripherals tests/smpc/peripherals.cpp)
 target_link_libraries(test_smpc_peripherals PRIVATE saturn_core)
 add_test(NAME smpc_peripherals COMMAND test_smpc_peripherals)
+
+# The SMPC's commands checked against ST-169-R1 (#276): OREG31, SF, the effect and the time of each one.
+add_executable(test_smpc_commands tests/smpc/commands.cpp)
+target_link_libraries(test_smpc_commands PRIVATE saturn_core)
+add_test(NAME smpc_commands COMMAND test_smpc_commands)

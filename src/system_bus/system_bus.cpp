@@ -215,7 +215,10 @@ saturn::SystemBus::SystemBus() {
     // States the BIOS turns on/off by command and queries in the status.
     smpcSlaveOn = false;     // second SH-2
     smpcDotsel = 0;          // 0 = 320 pixels wide, 1 = 352 (CKCHG320/352)
-    smpcResetHab = true;     // reset button enabled (RESENAB/RESDISA)
+    // The reset button's NMI is disabled at power on, which is the manual's default state (ST-169-R1
+    // RESENAB p.33, RESDISA p.34), and the INTBACK status's RESD reads "1: Reset disable (default)" (p.39). It
+    // started enabled (bus.js), so the status's OREG0 read 80H until a program sent RESDISA (#276).
+    smpcResetHab = false;
     smpcSoundOn = false;     // sound CPU (68000)
     smpcCdOn = false;        // CD block
     // SMEM: the 4 bytes of battery-backed memory that the SMPC provides (ST-169-R1
@@ -851,6 +854,18 @@ void SystemBus::_scuDmaPerEvent(int factor)
 	}
 }
 
+// The INTBACK status's system status bytes (ST-169-R1 p.40): the SMPC's control signals, 0 off and 1 on.
+namespace
+{
+	constexpr uint8_t OREG10_FIXED = 0x34;    // b5, b4 and b2 are 1B; b7 is 0B
+	constexpr uint8_t OREG10_DOTSEL = 0x40;   // b6: 0 = 320, 1 = 352
+	constexpr uint8_t OREG10_MSHNMI = 0x08;   // b3: the master's NMI line, high while no NMI is asked
+	constexpr uint8_t OREG10_SYSRES = 0x02;   // b1: the system reset line, high while running
+	constexpr uint8_t OREG10_SNDRES = 0x01;   // b0: the 68000's reset line, high while it runs (SNDON)
+	constexpr uint8_t OREG11_CDRES = 0x40;    // b6: the CD block's reset line (CDON)
+	constexpr uint8_t OREG11_BIT1 = 0x02;     // b1: RESERVED, see _intbackStatus
+}
+
 // INTBACK: fills the SMPC's OREGs with the peripheral report.
 // Port 1 = a standard digital pad; port 2 empty.
 // INTBACK phase 1: SMPC status (RTC, area code, hardware flags).
@@ -872,12 +887,9 @@ void SystemBus::_intbackStatus()
 	// only reader smpcResetHab had: the RESENAB (19H) and RESDISA
 	// (1AH) commands were implemented but their effect showed up nowhere.
 	// Mednafen smpc.c:1333: OREG[0] = (RTC.Valid << 7) | (!ResetNMIEnable << 6).
-	//? Careful with the INITIAL VALUE: on hardware the default of RESD is 1 (reset
-	//? disabled) and Mednafen starts the same way (ResetNMIEnable = false, smpc.c:626),
-	//? but we start with smpcResetHab = true -> RESD = 0. It is not touched:
-	//? changing it moves the BOOT's OREG0 (0x80 -> 0xC0) and there is no way to verify
-	//? the boot without the browser. Since we do not emulate the physical reset button, the
-	//? flag does nothing beyond this. //!wip, 16-07-2026
+	// The INITIAL VALUE is the manual's: RESD 1 (reset disabled) at power on (p.33, p.39), as Mednafen
+	// (ResetNMIEnable = false, smpc.c:626); see the constructor. The physical reset button is not emulated,
+	// so the flag does nothing beyond this.
 	o(0x0, 0x80 | (this->smpcResetHab ? 0 : 0x40));
 	o(0x1, bcd(19 + (yearTm / 100)));   // year high byte (century): 2026 -> 0x20
 	o(0x2, bcd(yearTm % 100));                // year low byte: 2026 -> 0x26
@@ -905,9 +917,15 @@ void SystemBus::_intbackStatus()
 	//                 (SlaveSH2On << 4) | (true << 3) | (true << 1) | (SoundCPUOn << 0);
 	// and starts at CLOCK_DIVISOR_26M (smpc.c:662), i.e. DOTSEL=0 = 320, same as
 	// our smpcDotsel = 0 in the constructor.
-	o(0xA, 0x24 | (this->smpcDotsel ? (1 << 6) : 0) | (this->smpcSlaveOn ? (1 << 4) : 0) |
-	       (1 << 3) | (1 << 1) | (this->smpcSoundOn ? 1 : 0));
-	o(0xB, (this->smpcCdOn ? (1 << 6) : 0) | (1 << 1));
+	// Bit 4 is a fixed 1 in the manual ("b4 1B", ST-169-R1 p.40), as bits 5 and 2. Mednafen reports the slave's
+	// state there (SlaveSH2On << 4, above), and the native did until #276; Yabause keeps the manual's 1. The manual
+	// is chosen: an emulator's reading is not the console's, and no SMPC signal of the slave is listed.
+	//? A console reading of OREG10 with the slave off would settle it.
+	o(0xA, OREG10_FIXED | (this->smpcDotsel ? OREG10_DOTSEL : 0) | OREG10_MSHNMI | OREG10_SYSRES |
+	       (this->smpcSoundOn ? OREG10_SNDRES : 0));
+	//? OREG11's bit 1 is RESERVED (p.40) and the native reports it at 1, as Mednafen; what the console reads there is
+	//? not measured.
+	o(0xB, (this->smpcCdOn ? OREG11_CDRES : 0) | OREG11_BIT1);
 	// OREG12-15 = "SMEM1~4 retained data": the SMPC's 4 bytes of battery-backed
 	// memory, written by SETSMEM (17H). THIS is the only reader of SMEM: the
 	// game reads it back through here (SETSMEM sets all 4 bytes
@@ -4682,18 +4700,21 @@ uint32_t SystemBus::_mmioReadDevice(uint32_t a, int size)
 	return 0;
 }
 // ==== chunk system_bus_16 ====
-// SMPC command latencies in SH-2 cycles (bus.js SMPC_LATENCY); a command not in it takes SMPC_LATENCY_CMD
-static const double SMPC_US = 26.8741;
-static const std::map<uint32_t, double> SMPC_LATENCY = {
-	{0x00, 30 * SMPC_US}, {0x02, 30 * SMPC_US}, {0x03, 30 * SMPC_US},   // MSHON SSHON SSHOFF
-	{0x06, 30 * SMPC_US}, {0x07, 30 * SMPC_US}, {0x18, 30 * SMPC_US},   // SNDON SNDOFF NMIREQ
-	{0x19, 30 * SMPC_US}, {0x1A, 30 * SMPC_US},                         // RESENAB RESDISA
-	{0x08, 40 * SMPC_US}, {0x09, 40 * SMPC_US}, {0x17, 40 * SMPC_US},   // CDON CDOFF SETSMEM
-	{0x16, 70 * SMPC_US},                                               // SETTIME
-	// "100m + alpha": that is ~6 NTSC frames. All three reset the system clock or the whole
-	// console, so on real hardware the video resyncs — it is not just any wait.
-	{0x0D, 100000 * SMPC_US}, {0x0E, 100000 * SMPC_US}, {0x0F, 100000 * SMPC_US}   // SYSRES CKCHG352/320
+// SMPC command times in microseconds (ST-169-R1 p.12 and p.22-46, the macros' comments in system_bus.h); a command
+// not in it takes SMPC_LATENCY_CMD cycles. It used to be bus.js's table in SH-2 cycles at 26.8741 MHz, the NTSC 320
+// clock, so in the 352 modes and on PAL a command took a time the manual doesn't give (#276).
+static const std::map<uint32_t, double> SMPC_TIME_US = {
+	{SystemBus::SMPC_CMD_MSHON, SystemBus::SMPC_TIME_30_US}, {SystemBus::SMPC_CMD_SSHON, SystemBus::SMPC_TIME_30_US},
+	{SystemBus::SMPC_CMD_SSHOFF, SystemBus::SMPC_TIME_30_US}, {SystemBus::SMPC_CMD_SNDON, SystemBus::SMPC_TIME_30_US},
+	{SystemBus::SMPC_CMD_SNDOFF, SystemBus::SMPC_TIME_30_US}, {SystemBus::SMPC_CMD_NMIREQ, SystemBus::SMPC_TIME_30_US},
+	{SystemBus::SMPC_CMD_RESENAB, SystemBus::SMPC_TIME_30_US}, {SystemBus::SMPC_CMD_RESDISA, SystemBus::SMPC_TIME_30_US},
+	{SystemBus::SMPC_CMD_CDON, SystemBus::SMPC_TIME_40_US}, {SystemBus::SMPC_CMD_CDOFF, SystemBus::SMPC_TIME_40_US},
+	{SystemBus::SMPC_CMD_SETSMEM, SystemBus::SMPC_TIME_40_US}, {SystemBus::SMPC_CMD_SETTIME, SystemBus::SMPC_TIME_SETTIME_US},
+	// "100 msec +": ~6 NTSC frames. All three reset the system clock or the whole console.
+	{SystemBus::SMPC_CMD_SYSRES, SystemBus::SMPC_TIME_100MS_US}, {SystemBus::SMPC_CMD_CKCHG352, SystemBus::SMPC_TIME_100MS_US},
+	{SystemBus::SMPC_CMD_CKCHG320, SystemBus::SMPC_TIME_100MS_US}
 };
+static constexpr double US_PER_S = 1e6;
 
 void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 	{
@@ -4756,6 +4777,11 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 			// continue we deliver PHASE 2: the pad overwrites OREG0+, with the SR
 			// sequenced (bit7 = data ready, PDL). With the faithful status this does not
 			// divert the boot, and the BIOS also reads the pad -> it navigates.
+			//? Not as ST-169-R1 gives it (#281): the INTBACK that acquires peripheral data ends when all of it was
+			//? given, at V-BLANK-IN (time over) or on a break (p.50), and here the session stays open after the last
+			//? batch and collects again on the next toggle; the collection doesn't wait for V-BLANK-OUT (p.17, p.56);
+			//? SF is lowered with each batch, where p.43 has it busy; and an IREG0 write for a new INTBACK's
+			//? parameters, while the session is open, is taken as a continue or a break.
 			if(off == 0x01 && this->intbackPeriphPending)
 			{
 				// INTBACK SESSION with peripherals: each CONTINUE (toggle
@@ -4839,9 +4865,20 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 				// code in OREG31 may be overwritten by peripheral
 				// data); with a single pad we do not come anywhere close, so it stays.
 				if(cmd < 0x20) this->smpc[0x5F] = cmd;
+				// The clock the command's time is counted at: the one in force when it is issued, before a CKCHG
+				// changes it.
+				//? Whether the SMPC's own clock follows CKCHG is not stated: its times are given in microseconds.
+				const double cyclesPerUs = static_cast<double>(this->clockHz()) / US_PER_S;
+				const bool intbackStatus = cmd == SMPC_CMD_INTBACK && (this->smpc[0x01] & 0x0F);
+				//? Which commands the slave SH-2 may issue is limited (SSHON, SSHOFF, CKCHG352, CKCHG320 and INTBACK
+				//? only from the master, ST-169-R1 Table 2.5, p.20), but what the SMPC does when the slave issues one
+				//? is not stated; the bus doesn't know which SH-2 wrote, and executes it.
 				switch(cmd)
 				{
-					case 0x00: break;                            // MSHON (master SH-2 on): already running
+					// MSHON (master SH-2 on): the master is always running here.
+					//? It is a type A command, which per ST-169-R1 p.13 restarts the master SH-2 after the command
+					//? or switches it to exception processing such as NMI; what its issuer sees is not stated (#279).
+					case SMPC_CMD_MSHON: break;
 					// SSHON: the SMPC turns on the second SH-2. With a real BIOS, Yabause
 					// (yabause.c: YabauseStartSlave) only does SH2PowerOn(SSH2): it loads PC and
 					// SP from the VBR vector table, which the console reset left at 0.
@@ -4850,14 +4887,14 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 					// of BCR1 (see the SH2 constructor) and starts polling the mailbox
 					// 0x06000240 waiting for the master's magic "2RDY" to jump to the
 					// slave code at 0x06000600.
-					case 0x02:
+					case SMPC_CMD_SSHON:
 						this->smpcSlaveOn = true;
 						if(this->cpuSlave) this->cpuSlave->turnOn();
 						break;
 					// SSHOFF: turns the slave off. Yabause (YabauseStopSlave) gives it a full
 					// reset, so the next SSHON finds it with VBR at 0 and
 					// it boots again from the reset vector.
-					case 0x03:
+					case SMPC_CMD_SSHOFF:
 						this->smpcSlaveOn = false;
 						if(this->cpuSlave) this->cpuSlave->reset();
 						break;
@@ -4873,9 +4910,9 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 					// two implementations: Yabause smpc.c (case 0xE -> SmpcCKCHG352,
 					// case 0xF -> SmpcCKCHG320) and Mednafen smpc.c:78-79 (CMD_CKCHG352 =
 					// 0x0E, CMD_CKCHG320 = 0x0F). They were swapped.
-					case 0x0E:                                    // CKCHG352 -> dotsel 1
-					case 0x0F:                                    // CKCHG320 -> dotsel 0
-						this->smpcDotsel = (cmd == 0x0E) ? 1 : 0;
+					case SMPC_CMD_CKCHG352:                       // CKCHG352 -> dotsel 1
+					case SMPC_CMD_CKCHG320:                       // CKCHG320 -> dotsel 0
+						this->smpcDotsel = (cmd == SMPC_CMD_CKCHG352) ? 1 : 0;
 						// The slave is OFF after the clock change: the manual's list of the state each LSI is
 						// left in by the clock change routine has the slave SH-2 OFF (SMPC User's Manual
 						// ST-169-R1, CKCHG352 p.30, CKCHG320 p.31). Turned off as SSHOFF does, so the next
@@ -4887,22 +4924,25 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 						//? not retained (Mednafen smpc.c:1291-1325 also turns the 68k off and resets
 						//? SCSP/VDP1/VDP2/SCU before the NMI, and waits a few vblanks; Yabause does the
 						//? same). Not implemented: the CKCHG320 is on the boot path that works today, and
-						//? resetting VDP1/VDP2/SCSP there is a change of its own to measure. //!wip,
-						//? 16-07-2026
+						//? resetting VDP1/VDP2/SCSP there is a change of its own to measure (#279). The NMI is given at the
+						//? write; on the console the master waits for it through the command's 100 ms or more (p.13, p.30-31).
+						//!wip, 16-07-2026
 						if(this->cpuMaster) this->cpuMaster->requestNmi();
 						break;
-					//? SYSRES (0x0D) is a reset of the WHOLE system (Yabause does
-					//? YabauseResetNoLoad), not an NMI. Since reset() lives in index.html
-					//? we would need a flag like reset68k to ask the loop for it. No
-					//? tested game sends it, so it is left unimplemented rather than
-					//? implemented wrong. //!wip, 16-07-2026
-					case 0x17:                                    // SETSMEM: write the SMEM
+					//? SYSRES (0x0D) is a reset of the WHOLE system: it initializes all functions, makes the SH-2
+					//? execute the power on vector, and boots from the boot ROM, the 256 Kbit backup RAM kept (ST-169-R1
+					//? p.29). The native has no system reset the bus can ask for; no tested game sends it, so it falls to
+					//? the default below (OREG31, SF for its 100 ms, the radar) rather than being implemented wrong (#278).
+					//!wip, 16-07-2026
+					case SMPC_CMD_SETSMEM:                        // SETSMEM: write the SMEM
 						// The SMPC's 4 bytes of battery-backed memory come from IREG0-3.
 						// SETSMEM = 17H, input IREG 0-3, output OREG 31 (ST-169-R1
 						// Table 2.2, p.44): the SMPC provides 4 bytes of battery-backed
 						// memory (SMEM), and this command sets data into SMEM.
 						// It is "category C": its ONLY result is the echo in OREG31,
-						// which we already wrote above. The IREGs live at 0x01,0x03,0x05,0x07
+						// which we already wrote above. And no interrupt: its page says "SMPC Interrupt Generation:
+						// Possible" (p.44), but Table 2.2 (p.12) gives it "Unused" and Table 2.4 (p.13) makes it type C,
+						// whose flow (figure 2.3) has none; two places against one, and only INTBACK is type D (#276). The IREGs live at 0x01,0x03,0x05,0x07
 						// (byte-wide at odd addresses).
 						// Yabause smpc.c SmpcSETSMEM: for(i=0;i<4;i++) SMEM[i] = IREG[i];
 						// Mednafen smpc.c:1641-1642: for(i<4) SaveMem[i] = IREG[i];
@@ -4911,16 +4951,18 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 						for(int i = 0; i < SMPC_SMEM_BYTES; i++)
 							this->smpcSmem[i] = this->smpc[0x01 + i * 2];
 						break;
-					case 0x18:                                    // NMIREQ: NMI on request
+					case SMPC_CMD_NMIREQ:                         // NMIREQ: NMI on request, even after RESDISA (p.32)
 						if(this->cpuMaster) this->cpuMaster->requestNmi();
 						break;
-					case 0x19: this->smpcResetHab = true;  break;  // RESENAB: enables reset
-					case 0x1A: this->smpcResetHab = false; break;  // RESDISA: disables it
-					case 0x06: this->smpcSoundOn = true; this->reset68k = true; break;   // SNDON: starts the 68k
-					case 0x07: this->smpcSoundOn = false; break;                       // SNDOFF
-					case 0x08: this->smpcCdOn = true;     break;   // CDON
-					case 0x09: this->smpcCdOn = false;    break;   // CDOFF
-					case 0x16:                                    // SETTIME: set the RTC
+					case SMPC_CMD_RESENAB: this->smpcResetHab = true;  break;  // RESENAB: enables reset
+					case SMPC_CMD_RESDISA: this->smpcResetHab = false; break;  // RESDISA: disables it
+					case SMPC_CMD_SNDON: this->smpcSoundOn = true; this->reset68k = true; break;   // SNDON: starts the 68k
+					case SMPC_CMD_SNDOFF: this->smpcSoundOn = false; break;   // SNDOFF: sound RAM kept (p.26)
+					//? CDON and CDOFF only move CDRES (OREG11 bit 6): the CD block isn't held or released, and CDOFF keeps
+					//? its buffer, which the console doesn't: the CD buffer's DRAM contents are not retained (p.28) (#280).
+					case SMPC_CMD_CDON: this->smpcCdOn = true;     break;
+					case SMPC_CMD_CDOFF: this->smpcCdOn = false;    break;
+					case SMPC_CMD_SETTIME:                        // SETTIME: set the RTC
 					{
 						// The BIOS writes the date/time in BCD into IREG0-6 (same layout
 						// as the status: year[2], (weekday<<4)|month, day, hour, min, sec).
@@ -4930,6 +4972,8 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 						auto fromBcd = [](uint8_t b) -> int { return (((b >> 4) & 0xF) * 10) + (b & 0xF); };
 						auto ir = [&](int n) -> uint8_t { return this->smpc[0x01 + n * 2]; };
 						int year = fromBcd(ir(0)) * 100 + fromBcd(ir(1));  // 0x20,0x26 -> 2026
+						//? IREG2's day of the week (bits 7-4, p.46) is not kept: the status derives it from the date. Whether the
+						//? SMPC counts it on its own, so a day set that doesn't match the date stays as set, is not stated.
 						int month  = (ir(2) & 0x0F) - 1;                 // month 1-12 -> 0-11 (JS)
 						int day  = fromBcd(ir(3));
 						int hour = fromBcd(ir(4));
@@ -4949,7 +4993,7 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 						this->rtcRemainderMs = 0;
 						break;
 					}
-					case 0x10:                                    // INTBACK
+					case SMPC_CMD_INTBACK:
 					{
 						uint8_t ireg1 = this->smpc[0x03];
 						this->intbackStream.clear();   // a new INTBACK starts its own collection (#74)
@@ -5015,13 +5059,15 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 				// And the INTERRUPT is only requested by INTBACK (0x10), which is the only
 				// class D command. The rest signal by LOWERING SF and nothing else: see
 				// the full explanation in smpcTick(), which is where it is decided.
-				// The TIME is per command (see SMPC_LATENCY). INTBACK
-				// keeps the default and its //?: the published figure is inconsistent with what was
-				// measured.
+				// The TIME is per command (SMPC_TIME_US). INTBACK's status takes the ~300 us of p.17: bus.js left it
+				// at its default because it read the "320m" of p.12 as the status's time, which the games' ~0.8
+				// INTBACK a frame rule out; p.17 and p.36 make 320 ms the maximum of the whole INTBACK (#276).
 				this->smpc[0x63] = 0x01;              // SF = busy
-				const auto itLat = SMPC_LATENCY.find(cmd);
-				const double latency = itLat != SMPC_LATENCY.end() ? itLat->second : SMPC_LATENCY_CMD;
-				this->smpcPending = SmpcPending{ latency, cmd == 0x10 };
+				const auto itTime = SMPC_TIME_US.find(cmd);
+				double latency = SMPC_LATENCY_CMD;
+				if(intbackStatus) latency = SMPC_TIME_INTBACK_STATUS_US * cyclesPerUs;
+				else if(itTime != SMPC_TIME_US.end()) latency = itTime->second * cyclesPerUs;
+				this->smpcPending = SmpcPending{ latency, cmd == SMPC_CMD_INTBACK };
 			}
 			return;
 		}
