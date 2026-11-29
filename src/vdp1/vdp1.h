@@ -1,9 +1,9 @@
 /**
  *    Name:         vdp1.h
  *    Description:  The Saturn's VDP1: sprite and polygon processor. A line-for-line port of htmlsaturn's vdp1.js.
- *    Version:      0.1.4
+ *    Version:      0.1.5
  *    Created:      16-11-2026
- *    Modified:     23-11-2026
+ *    Modified:     28-11-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -99,7 +99,9 @@ public:
 
     // Current pixel state
     uint32_t _pixel;
-    uint32_t _pixVisible;
+    // Whether the dot is drawn: decided by the character's code (transparent 0 unless SPD), not by the word it
+    // becomes, since a lookup table's word 0000H is written as it is (ST-013-R3 Figure 6.18, p.101; #273)
+    bool _pixOpaque;
     uint32_t _charWidth;
     uint32_t _charHeight;
 

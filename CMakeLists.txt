@@ -185,6 +185,12 @@ add_executable(test_vdp1_fbcr_latch tests/vdp1/fbcr_latch.cpp)
 target_link_libraries(test_vdp1_fbcr_latch PRIVATE saturn_core)
 add_test(NAME vdp1_fbcr_latch COMMAND test_vdp1_fbcr_latch)
 
+# The drawing commands against ST-013-R3 (#273): scenes worked out by hand from the manual, each case naming its
+# page and figure, the whole draw bank compared word for word with what the manual says.
+add_executable(test_vdp1_commands tests/vdp1/commands.cpp)
+target_link_libraries(test_vdp1_commands PRIVATE saturn_core)
+add_test(NAME vdp1_commands COMMAND test_vdp1_commands)
+
 # The CD reader's directory listing against htmlsaturn's (#67): files of size 0 in the root and in a
 # subdirectory stay listed. The image and its listing are generated (not in the repo):
 # node tests/cd/export-listing.mjs <htmlsaturn> build/cd-listing.txt
