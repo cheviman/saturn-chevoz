@@ -177,6 +177,11 @@ public:
 	uint32_t ccrDelay = 0;                   // instructions left before a CCR write lands (#242); 0: none pending
 	bool cacheThroughRead = false;           // TAS.B's read: cache-through whatever its partition (8.4.4, p. 221)
 	int32_t icLastLine;                      // the fetch shortcut: the last line a fetch hit (addr >> 4), -1 for none
+	// #227: which of the last instructions accessed data through the cache (bit 0 the last one fetched before), the
+	// running one's access, and the last fetch's address (a sequential fetch follows it by 2).
+	uint32_t cacheMaHistory = 0;
+	bool cacheMaThis = false;
+	uint32_t lastFetchAddr = 0;
 	uint32_t icLastOff;                      // and where it is in cacheData, its entry and its way
 	uint32_t icLastEntry;
 	uint32_t icLastWay;

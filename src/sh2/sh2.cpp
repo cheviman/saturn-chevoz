@@ -1109,6 +1109,24 @@ static const uint8_t CACHE_VICTIM_BITS[CACHE_WAYS] = {0x38, 0x06, 0x01, 0x00};
 // In two-way mode only ways 2 and 3 are replaced (8.4.5, p. 222; 8.5.4, p. 228), and bit 0 is the one bit of the
 // LRU information between them (figure 8.8, p. 223): set, way 3 was the later and way 2 goes.
 #define CACHE_LRU_2_3		0x01
+// The contention of an instruction fetch and a data access on the cache (#227). The SH7604 hardware manual: the cache
+// answers one access a cycle, address and data pipelined with the CPU's stages (8.4.1 and figure 8.3, pp. 216-217);
+// an instruction fetch is always a longword, two instructions (BBRA's note on SZA1-SZA0, 6.2.3, p. 113); the pipeline has five
+// stages, fetch, decode, execute, memory access and write-back (1.1, p. 2; figure 5.7, p. 101); and the tables'
+// states are minimums that grow when a fetch and a data access contend (table 2.12's
+// note, p. 32; table 2.17's, p. 41). So the memory access of instruction k is in the same cycle as the fetch of
+// instruction k + 3, and when that fetch is a new longword from the cache, one of the two waits a cycle.
+//? The manual gives no more: which waits, how a stall moves the later stages, and what a miss or a multi-state
+//? instruction between does. Here: a fetch that starts a longword sequentially and hits the cache, three
+//? instructions after one whose data access went through the cache (a hit or a miss, a read or a write of the cache
+//? area with CE set, the data or address array, a purge), costs a cycle; a branch target's fetch costs nothing (its
+//? fetch comes after the branch's execute stage, past that memory access). It gives the console's 1.48 a cached load
+//? in bus_timing's kernel (8 loads, 4 meeting a fetch: 1.50); the loads and stores at other spacings are the
+//? cache_timing disc's, to run on the console.
+#define CACHE_CONTENTION_HUNDREDTHS	100	// one cycle, in the bus wait's hundredths
+#define CACHE_CONTENTION_DISTANCE	3	// the fetch three instructions after the memory access
+#define CACHE_LONGWORD_MASK		3u	// a fetch starts a longword at a multiple of 4
+#define CACHE_FETCH_STEP		2	// the next instruction in sequence
 
 // ---------- The cache: the instruction fetch ----------
 // FETCH. With the cache off (CE=0) or outside the cacheable partition (addr>>>29 != 0)
@@ -1117,6 +1135,11 @@ static const uint8_t CACHE_VICTIM_BITS[CACHE_WAYS] = {0x38, 0x06, 0x01, 0x00};
 // 16), so reading the two bytes from the same line is enough.
 uint16_t Sh2::readInstr(uint32_t addr)
 {
+	// #227: one bit an instruction, the instruction before this fetch's in bit 0.
+	this->cacheMaHistory = (this->cacheMaHistory << 1) | (this->cacheMaThis ? 1u : 0u);
+	this->cacheMaThis = false;
+	const bool sequential = addr == this->lastFetchAddr + CACHE_FETCH_STEP;
+	this->lastFetchAddr = addr;
 	if(!this->cacheOn || (addr >> 29) != 0)
 	{
 		// A fetch that reaches the bus costs this CPU the bus's time (#117): the cacheable partition with the cache
@@ -1143,8 +1166,12 @@ uint16_t Sh2::readInstr(uint32_t addr)
 	// consecutive fetches fall in the same 16-byte line. Remembering it avoids redoing the
 	// search through the 4 ways in the common case (without this the cache cost ~4% of the frame).
 	// The hit still updates the LRU information, as every hit does (8.4.5, p. 222).
+	// A hit that starts a longword in sequence meets the memory access of three instructions before (#227).
+	const bool contends = sequential && (addr & CACHE_LONGWORD_MASK) == 0
+		&& (this->cacheMaHistory & (1u << (CACHE_CONTENTION_DISTANCE - 1))) != 0;
 	if(static_cast<int32_t>(addr >> CACHE_LINE_SHIFT) == this->icLastLine)
 	{
+		if(contends) this->busWait += CACHE_CONTENTION_HUNDREDTHS;
 		this->_cacheTouch(this->icLastEntry, this->icLastWay);
 		const uint8_t* du = this->cacheData.data() + this->icLastOff + (addr & CACHE_BYTE_MASK);
 		return static_cast<uint16_t>((static_cast<uint16_t>(du[0]) << 8) | du[1]);
@@ -1162,6 +1189,7 @@ uint16_t Sh2::readInstr(uint32_t addr)
 		way = static_cast<int32_t>(this->_cacheFill(addr, entry));
 		this->_busFetchAdd(addr & ~CACHE_BYTE_MASK, true);   // the line fill's bus time (#117)
 	}
+	else if(contends) this->busWait += CACHE_CONTENTION_HUNDREDTHS;
 	this->_cacheTouch(entry, static_cast<uint32_t>(way));
 	// Feeds the shortcut above.
 	this->icLastLine = static_cast<int32_t>(addr >> CACHE_LINE_SHIFT);
@@ -1399,9 +1427,13 @@ uint32_t Sh2::_busRead(uint32_t addr, uint32_t size)
 uint32_t Sh2::_memRead(uint32_t addr, uint32_t size)
 {
 	const uint32_t part = addr >> 29;
-	if(part == PART_DATA_ARRAY) return this->_arrayRead(addr & CACHE_ARRAY_MASK, size);
-	if(part == PART_ADDRESS_ARRAY) return this->_addressArrayRead(addr, size);
-	if(part == PART_CACHE && this->cacheOn && !this->cacheThroughRead) return this->_cacheRead(addr, size);
+	if(part == PART_DATA_ARRAY) { this->cacheMaThis = true; return this->_arrayRead(addr & CACHE_ARRAY_MASK, size); }
+	if(part == PART_ADDRESS_ARRAY) { this->cacheMaThis = true; return this->_addressArrayRead(addr, size); }
+	if(part == PART_CACHE && this->cacheOn && !this->cacheThroughRead)
+	{
+		this->cacheMaThis = true;
+		return this->_cacheRead(addr, size);
+	}
 	this->_busWaitAdd(addr, size, false);
 	return this->_busRead(addr, size);
 }
@@ -1412,14 +1444,18 @@ uint32_t Sh2::_memRead(uint32_t addr, uint32_t size)
 void Sh2::_memWrite(uint32_t addr, uint32_t value, uint32_t size)
 {
 	const uint32_t part = addr >> 29;
-	if(part == PART_DATA_ARRAY) { this->_arrayWrite(addr & CACHE_ARRAY_MASK, value, size); return; }
-	if(part == PART_PURGE) { this->_cachePurgeLine(addr); return; }
-	if(part == PART_ADDRESS_ARRAY) { this->_addressArrayWrite(addr, value, size); return; }
+	if(part == PART_DATA_ARRAY) { this->cacheMaThis = true; this->_arrayWrite(addr & CACHE_ARRAY_MASK, value, size); return; }
+	if(part == PART_PURGE) { this->cacheMaThis = true; this->_cachePurgeLine(addr); return; }
+	if(part == PART_ADDRESS_ARRAY) { this->cacheMaThis = true; this->_addressArrayWrite(addr, value, size); return; }
 	this->_busWaitAdd(addr, size, true);
 	if(size == 1) this->bus.writeByte(addr, static_cast<uint8_t>(value));
 	else if(size == 2) this->bus.writeWord(addr, static_cast<uint16_t>(value));
 	else this->bus.writeLong(addr, value);
-	if(part == PART_CACHE && this->cacheOn) this->_cacheWriteHit(addr, value, size);
+	if(part == PART_CACHE && this->cacheOn)
+	{
+		this->cacheMaThis = true;
+		this->_cacheWriteHit(addr, value, size);
+	}
 }
 
 // ---------- What the bus holds this CPU for (#117) ----------
@@ -1430,7 +1466,7 @@ void Sh2::_memWrite(uint32_t addr, uint32_t value, uint32_t size)
 // with the cache off. The other partitions are the chip's own (table 8.2, p. 216) and the callers resolve them
 // before. With the cache on, a read of the cacheable partition goes through the cache (_cacheRead), which calls this
 // only for a miss with OD set; a write goes to the bus all the same (write-through).
-//? A hit costs the console more than its state when its access meets a fetch in the cache (#227).
+// A hit costs more than its state when its access meets a fetch in the cache: readInstr charges it (#227).
 //
 // It first waits for the bus: until this CPU's last write has let it go (busFree), and for the other SH-2's share
 // of the last segment (busContention). A read then holds the CPU its figure; a write holds it less (the bus finishes
