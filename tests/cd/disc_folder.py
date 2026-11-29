@@ -5,8 +5,10 @@ Description:  The emulator's disc folders against satdisc (#70): for each folder
               SOURCE_DATE_EPOCH set and test_cd_disc_folder checks that the image the emulator builds in memory,
               and every sector its CD reader serves, is that .iso byte for byte. Controls: a different date must
               differ (the dates are compared), and with SOURCE_DATE_EPOCH unset the emulator's image is the one
-              dated DISC_FOLDER_DATE (two runs give the same hash).
-Version:      0.1.0
+              dated DISC_FOLDER_DATE (two runs give the same hash). Each folder in both of satdisc's names (#248):
+              Level 1, and full ISO 9660 names (satdisc iso --full-names, the headless's --full-names); control: the
+              Level 1 image of the folder against its full names one, the same only where every name is 8.3.
+Version:      0.2.0
 Created:      29-11-2026
 Modified:     29-11-2026
 Author:       Sebastian Toyos
@@ -39,7 +41,15 @@ FOLDERS = {
 	"tree": {"A.BIN": 3000, "ABS.TXT": 6, "BIB.TXT": 6, "CPY.TXT": 6, "IP.BIN": SYSTEM_AREA_BYTES,
 		"inputs/test1": 700, "inputs/test1.expected": 900, "json-patch-tests/spec_tests.json": 0,
 		"Ñandú.txt": 10, "deep/a/b/c/d/e/f/leaf.bin": 1},
+	# SaturnRingLib's "VDP2 - RBG0 Rotation Parameters" data names (#248), without testgrass2.aseprite, which Level 1
+	# refuses (TESTGRAS.ASE twice).
+	"long": {"A.BIN": 3000, "ABS.TXT": 6, "BIB.TXT": 6, "CPY.TXT": 6, "IP.BIN": 4352, "data/GROUND.bin": 2048,
+		"data/testgrass.aseprite": 300, "data/overworld_tileset_grass.aseprite": 700},
 }
+# The folders whose names are all 8.3 d-characters: their full names image is their Level 1 one.
+SAME_IN_BOTH = {"flat"}
+# satdisc's switch and test_cd_disc_folder's (the headless's) for each of the two names.
+NAMES = {"level1": [], "full": ["--full-names"]}
 
 
 def run(cmd, date):
@@ -69,28 +79,35 @@ def main():
 		folders += [Path(p).resolve() for p in sys.argv[3:]]
 
 		for n, folder in enumerate(folders):
-			out = tmp / f"out{n}"
-			out.mkdir()
 			images = {}
-			for date in (DATE, DATE_CONTROL, DISC_FOLDER_DATE):
-				res = run([satdisc, "iso", str(folder), str(folder / "IP.BIN"), str(out), f"d{date}"], date)
-				if res.returncode != 0:
-					failures.append(f"{folder}: satdisc iso exited {res.returncode}: {res.stderr.strip()}")
-				images[date] = out / f"d{date}.iso"
+			for names, switch in NAMES.items():
+				out = tmp / f"out{n}{names}"
+				out.mkdir()
+				for date in (DATE, DATE_CONTROL, DISC_FOLDER_DATE):
+					res = run([satdisc, "iso", *switch, str(folder), str(folder / "IP.BIN"), str(out), f"d{date}"], date)
+					if res.returncode != 0:
+						failures.append(f"{folder}: satdisc iso {' '.join(switch)} exited {res.returncode}: {res.stderr.strip()}")
+					images[names, date] = out / f"d{date}.iso"
 			if any(not p.exists() for p in images.values()):
 				continue
-			checks = (
-				(DATE, images[DATE], True, "the image satdisc writes with the same date"),
-				(DATE, images[DATE_CONTROL], False, "control: satdisc's image of a day later"),
-				(None, images[DISC_FOLDER_DATE], True, "SOURCE_DATE_EPOCH unset: satdisc's image of DISC_FOLDER_DATE"),
-			)
-			for date, iso, same, what in checks:
-				res = run([checker, str(folder), str(iso)], date)
+			checks = []
+			for names in NAMES:
+				checks += [
+					(names, DATE, images[names, DATE], True, "the image satdisc writes with the same date"),
+					(names, DATE, images[names, DATE_CONTROL], False, "control: satdisc's image of a day later"),
+					(names, None, images[names, DISC_FOLDER_DATE], True,
+						"SOURCE_DATE_EPOCH unset: satdisc's image of DISC_FOLDER_DATE"),
+				]
+			# The folder's other names (#248): the same image only when every name is 8.3.
+			checks.append(("level1", DATE, images["full", DATE], folder.name in SAME_IN_BOTH,
+				"control: satdisc's full names image against the Level 1 one"))
+			for names, date, iso, same, what in checks:
+				res = run([checker, str(folder), str(iso), *NAMES[names]], date)
 				if (res.returncode == 0) != same:
-					failures.append(f"{folder.name}, {what}: test_cd_disc_folder exited {res.returncode}, want "
-						f"{'0' if same else '1'}: {(res.stdout + res.stderr).strip()}")
+					failures.append(f"{folder.name} ({names}), {what}: test_cd_disc_folder exited {res.returncode}, "
+						f"want {'0' if same else '1'}: {(res.stdout + res.stderr).strip()}")
 				else:
-					print(f"ok: {folder.name}, {what}: {'identical' if same else 'differs'}"
+					print(f"ok: {folder.name} ({names}), {what}: {'identical' if same else 'differs'}"
 						+ (f" ({res.stdout.strip()[4:]})" if same else ""))
 	for f in failures:
 		print("FAIL:", f)

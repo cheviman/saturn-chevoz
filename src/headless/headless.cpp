@@ -1,7 +1,7 @@
 /**
  *    Name:         headless.cpp
  *    Description:  Runs the native emulator without a window, frame by frame; a line-for-line port of htmlsaturn's headless.mjs.
- *    Version:      0.8.12
+ *    Version:      0.8.13
  *    Created:      17-11-2026
  *    Modified:     29-11-2026
  *    Author:       Sebastian Toyos
@@ -405,6 +405,9 @@ namespace
 	// --unformatted (#150): the backup memories start as nothing has formatted them, so the format is the BIOS's own
 	// work, instead of formatted as bus.js and cart.js leave them (an image loaded with --backup or --cart-backup wins).
 	static bool unformattedBackup = false;
+	// --full-names (#248): a disc folder's image takes full ISO 9660 names in its primary volume, as satdisc iso
+	// --full-names masters it (saturn_add_disc's ISO9660_FULL_NAMES); without it, Level 1. An image is read as it is.
+	static bool fullNamesDisc = false;
 
 	// Reads a backup image (--backup, --cart-backup, #150) over `size` bytes at `dest`. A missing file is not an
 	// error: the run starts with the memory as the console leaves it and the file is written at the end. A file of
@@ -486,7 +489,7 @@ namespace
 		if(fs::is_directory(path, listError) && isDiscFolder(files))
 		{
 			std::string error;
-			CdBin image = buildDiscFolderImage(folder, error);
+			CdBin image = buildDiscFolderImage(folder, fullNamesDisc, error);
 			if(!image)
 			{
 				std::cerr << "HEADLESS: the disc folder " << folder.string() << " can't be a disc: " << error << std::endl;
@@ -749,13 +752,14 @@ int main(int argc, char** argv)
 	{
 		if(argc < 4)
 		{
-			std::cerr << "Usage: " << argv[0] << " <game folder or .cue> <frames> <bios file> [--trace [dumpFrame]] [--events=F0-F1] [--png <file>] [--input <file.json>] [--dump <dir>] [--audio <file.wav>] [--smem <8 hex digits>] [--smem-file <file>] [--cart none|backup-4m|backup-8m|backup-16m|backup-32m] [--backup <file>] [--cart-backup <file>] [--unformatted] [--sci-out <file>] [--mednafen-debug <file>] [--vdp2-reads <file>] [--scsp-keys <file>]" << std::endl;
+			std::cerr << "Usage: " << argv[0] << " <game folder or .cue> <frames> <bios file> [--trace [dumpFrame]] [--events=F0-F1] [--png <file>] [--input <file.json>] [--dump <dir>] [--audio <file.wav>] [--smem <8 hex digits>] [--smem-file <file>] [--cart none|backup-4m|backup-8m|backup-16m|backup-32m] [--backup <file>] [--cart-backup <file>] [--unformatted] [--full-names] [--sci-out <file>] [--mednafen-debug <file>] [--vdp2-reads <file>] [--scsp-keys <file>]" << std::endl;
 			std::cerr << "  --audio: the SCSP's output as a 32-bit float stereo WAV at 44,100 Hz, float so the samples keep the engine's bits (diag/audio-hash.mjs's hash, #105)" << std::endl;
 			std::cerr << "  --smem: the SMPC's 4 bytes of battery-backed memory at power-on, SMEM1 first as INTBACK returns them in OREG12-15 (ST-169-R1 p.41); without it they are 0, a console with no battery (p.44) (#151)" << std::endl;
 			std::cerr << "  --smem-file: the battery: SMEM at power-on comes from the file (4 bytes; a missing file is 0, a battery just put in), and after the last frame the file gets SMEM as the run left it, so what the BIOS or the program wrote with SETSMEM is there for the next run; --smem, if given too, replaces the file's bytes at power-on (#151)" << std::endl;
 			std::cerr << "  --cart: that backup cartridge in the slot instead of the one the disc's serial asks for (#150); none: the slot empty (#156)" << std::endl;
 			std::cerr << "  --backup, --cart-backup: the internal and the cartridge's backup memory, loaded from the image at power-on when the file exists and written to it at the end (#150)" << std::endl;
 			std::cerr << "  --unformatted: both backup memories start as nothing has formatted them, so formatting them is the BIOS's own work (#150)" << std::endl;
+			std::cerr << "  --full-names: a disc folder's image takes full ISO 9660 names in its primary volume, as satdisc iso --full-names writes it (saturn_add_disc's ISO9660_FULL_NAMES); without it, Level 1 (#248)" << std::endl;
 			std::cerr << "  --sci-out: each character the SH-2s' SCI shifts out, one text line \"<frame> <master|slave> <cycle> <byte>\": the cycle its last stop bit ended on that CPU's counter (--trace's mc=/sc=), the byte in hex; text, so a diff or a grep reads it and one file keeps both CPUs apart (#149)" << std::endl;
 			std::cerr << "  --mednafen-debug: every byte the SH-2s write to CS0's 0x02100001 (0x22100001), where libjanus's DBGIO_DEV_MEDNAFEN_DEBUG device puts its text, raw and in order; the program sees the same bus with or without it (#207)" << std::endl;
 			std::cerr << "  --vdp2-reads: after every frame, each screen the VDP2's cycle patterns or ZMCTL leave without the VRAM reads it needs, one text line \"<frame> <screen> <read> <drawn|left-out> <detail>\" (ST-058-R2 Tables 3.2-3.4, 5.2 and p. 61; vdp2_reads.h has the format) (#130, #176)" << std::endl;
@@ -832,6 +836,7 @@ int main(int argc, char** argv)
 		}
 		for(int i = 4; i < argc; i++)
 			if(std::string(argv[i]) == "--unformatted") unformattedBackup = true;
+			else if(std::string(argv[i]) == "--full-names") fullNamesDisc = true;
 		if(!cartName.empty())
 		{
 			for(const CartOption& c : CART_OPTIONS)

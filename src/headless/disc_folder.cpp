@@ -1,7 +1,7 @@
 /**
  *    Name:         disc_folder.cpp
  *    Description:  A disc folder as a disc (#70): its image in memory, from satdisc's builder through a sink.
- *    Version:      0.1.0
+ *    Version:      0.2.0
  *    Created:      29-11-2026
  *    Modified:     29-11-2026
  *    Author:       Sebastian Toyos
@@ -30,7 +30,7 @@ namespace saturn
 		return std::find(files.begin(), files.end(), SATDISC_IP_NAME) != files.end();
 	}
 
-	CdBin buildDiscFolderImage(const std::filesystem::path& folder, std::string& error)
+	CdBin buildDiscFolderImage(const std::filesystem::path& folder, bool fullNames, std::string& error)
 	{
 		// satdisc_iso.c takes UTF-8 paths on every system (on Windows it opens them as UTF-16).
 		const std::string folderUtf8 = folder.u8string();
@@ -38,8 +38,8 @@ namespace saturn
 		auto image = std::make_shared<std::vector<uint8_t>>();
 		SatdiscSink sink = { appendToImage, image.get() };
 		char message[SATDISC_ERROR_MAX] = {};
-		if(satdisc_iso_write(folderUtf8.c_str(), ipUtf8.c_str(), satdisc_iso_date(DISC_FOLDER_DATE), &sink, message,
-			sizeof message) != 0)
+		if(satdisc_iso_write(folderUtf8.c_str(), ipUtf8.c_str(), satdisc_iso_date(DISC_FOLDER_DATE),
+			fullNames ? SATDISC_NAMES_FULL : SATDISC_NAMES_LEVEL1, &sink, message, sizeof message) != 0)
 		{
 			error = message;
 			return nullptr;
