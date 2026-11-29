@@ -1,9 +1,9 @@
 /**
  *    Name:         system_bus.h
  *    Description:  Sega Saturn System Bus (memory map, MMIO, SCU, SMPC, CD Block, SCSP, VDP); a line-for-line port of htmlsaturn's bus.js.
- *    Version:      0.1.6
+ *    Version:      0.1.7
  *    Created:      16-11-2026
- *    Modified:     28-11-2026
+ *    Modified:     29-11-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -438,6 +438,22 @@ public:
     std::vector<Page> pages;
     // What an SH-2 waits on each page (#117), the table Bus::waits points at: built with the pages (_buildWaits).
     std::vector<BusWaits> waitTable;
+
+    // The CPU's access to VDP2 VRAM by the cycle patterns and the beam (#228, system_bus.cpp's block).
+    Vdp2* vdp2 = nullptr;
+    // Bumped by every write to the VDP2 registers the timings depend on (TVMD to BGON); the CPU's timings by bank
+    // are decoded again when it moved (vdp2CpuSeen).
+    uint32_t vdp2CpuGen = 0;
+    uint32_t vdp2CpuSeen = UINT32_MAX;
+    std::array<uint8_t, 4> vdp2CpuTimings{};   // by bank A0, A1, B0, B1: bit k set where timing Tk is the CPU's
+    uint32_t vdp2TimingsPerCycle = 8;
+    // The VDP2's write buffer: when each word in it is written to VRAM, on the system clock in hundredths, oldest
+    // first (#228).
+    std::vector<int64_t> vdp2WriteDone;
+    int64_t vdp2WriteLast = 0;
+    void connectVdp2(Vdp2* v);
+    uint32_t slotWait(uint32_t addr, uint32_t size, bool write, int64_t when) override;
+    uint32_t _vdp2VramOpen(uint32_t bank, int64_t when);
 
     // --- Methods ---
     SystemBus();

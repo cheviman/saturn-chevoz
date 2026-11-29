@@ -5,9 +5,9 @@
  *                  A line-for-line port of htmlsaturn's sh2.js: the comments there carry the
  *                  hardware facts and are kept in sh2.cpp. The user break controller is not in
  *                  sh2.js: it is written from section 6 of the SH7604 hardware manual (#213).
- *    Version:      0.1.6
+ *    Version:      0.1.7
  *    Created:      16-11-2026
- *    Modified:     28-11-2026
+ *    Modified:     29-11-2026
  *    Author:       Sebastian Toyos
  */
 #pragma once
@@ -119,7 +119,12 @@ public:
 	uint32_t busCountLast = 0;
 	uint32_t busContention = 0;
 	uint32_t busArbitration = 0;
-	void busSegmentBegin(const Sh2* other);
+	// The system clock less this CPU's cycles (#228), set as each segment starts: an access's time on the clock
+	// the beam runs on is cycles + busClock, which a chip that grants its accesses by slots needs (Bus::slotWait).
+	int64_t busClock = 0;
+	// clock: the system cycle this CPU stands at as its segment starts (the segment's start plus what it already
+	// ran of it).
+	void busSegmentBegin(const Sh2* other, int64_t clock);
 	void busSegmentEnd();
 	bool halted;
 	bool sleeping;

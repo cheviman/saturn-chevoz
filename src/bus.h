@@ -2,10 +2,10 @@
  *    Name:         bus.h
  *    Description:  What a CPU sees of the rest of the machine: byte, word and long accesses, and
  *                  an optional page table for the fast paths (a null page means MMIO), and what an SH-2 waits on each
- *                  page (#117).
- *    Version:      0.1.1
+ *                  page (#117), and what a chip that grants its accesses by slots adds to that (#228).
+ *    Version:      0.1.2
  *    Created:      16-11-2026
- *    Modified:     27-11-2026
+ *    Modified:     29-11-2026
  *    Author:       Sebastian Toyos
  */
 #pragma once
@@ -38,6 +38,7 @@ struct BusWaits
 	uint16_t hold[3];	// the cycles the bus stays busy from a write's start: an access before then waits
 	uint16_t fetch;		// an instruction fetch's cycles past its state, with the cache off
 	uint16_t fill;		// an instruction cache miss's line fill, past what a hit costs
+	bool slots = false;	// the chip grants the access by its own slots: Bus::slotWait says what it adds (#228)
 };
 
 class Bus
@@ -58,6 +59,15 @@ public:
 	// What an SH-2's access to each 64 KB page costs past its instruction's state (#117), by page as `pages` is;
 	// nullptr when the bus charges nothing (the tests' flat RAM).
 	const BusWaits* waits = nullptr;
+
+	// What an access to a page whose BusWaits::slots is set waits past its figure for the chip to grant it (#228),
+	// in hundredths of a cycle. when: the access's start on the system clock, in hundredths of a cycle. A bus with
+	// no such chip adds nothing.
+	virtual uint32_t slotWait(uint32_t addr, uint32_t size, bool write, int64_t when)
+	{
+		(void)addr; (void)size; (void)write; (void)when;
+		return 0;
+	}
 };
 
 }

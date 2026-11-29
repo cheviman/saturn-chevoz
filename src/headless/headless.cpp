@@ -1,9 +1,9 @@
 /**
  *    Name:         headless.cpp
  *    Description:  Runs the native emulator without a window, frame by frame; a line-for-line port of htmlsaturn's headless.mjs.
- *    Version:      0.8.11
+ *    Version:      0.8.12
  *    Created:      17-11-2026
- *    Modified:     28-11-2026
+ *    Modified:     29-11-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -122,7 +122,8 @@ namespace
 		//? A dry jump (runDry) charges no bus time: a CPU spinning on a cache-through flag takes the bus from the
 		//? other on the console, and not here.
 		const bool slaveRuns = bus.smpcSlaveOn && cpuSlave;
-		cpu->busSegmentBegin(slaveRuns ? cpuSlave.get() : nullptr);
+		// The beam's clock (#228): the segment starts at plan.cycle, and each CPU stands past it by what it already ran.
+		cpu->busSegmentBegin(slaveRuns ? cpuSlave.get() : nullptr, plan.cycle + masterAhead);
 		while(spentM < targetM && !cpu->halted)
 		{
 			// Dry jump (see SH2.runDry): 58-74% of the steps are idle-skip, i.e.
@@ -144,7 +145,7 @@ namespace
 		cpu->busSegmentEnd();
 		if(slaveRuns)
 		{
-			cpuSlave->busSegmentBegin(cpu.get());
+			cpuSlave->busSegmentBegin(cpu.get(), plan.cycle + slaveAhead);
 			const int64_t targetS = n - slaveAhead;
 			int64_t spentS = 0;
 			while(spentS < targetS && !cpuSlave->halted)
@@ -858,6 +859,7 @@ int main(int argc, char** argv)
 		cpuSlave = std::make_unique<Sh2>(bus, "slave");
 		bus.connectCpuSlave(cpuSlave.get());
 		vdp2 = new Vdp2(&bus);
+		bus.connectVdp2(vdp2);   // its cycle patterns grant the CPU's VRAM accesses (#228)
 		vdp1 = new Vdp1(&bus);
 
 		// --- Boot: BIOS, disc, reset (same order as the browser) ---
