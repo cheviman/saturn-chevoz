@@ -1,9 +1,9 @@
 /**
  *    Name:         vdp1.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.5
+ *    Version:      0.1.6
  *    Created:      17-11-2026
- *    Modified:     28-11-2026
+ *    Modified:     29-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -1758,6 +1758,8 @@ std::vector<uint8_t>& Vdp1::_composeOutput(const std::vector<uint8_t>* prioVdp2,
 	//? permissive: it lets RGB sprites show without depending on the VDP2 config.
 	uint16_t spctl = regs2 ? ((((*regs2)[0xE0] << 8) | (*regs2)[0xE1]) & 0xFFFF) : 0x0020;
 	uint16_t craofb = regs2 ? ((((*regs2)[0xE6] << 8) | (*regs2)[0xE7]) & 0xFFFF) : 0;
+	// SDCTL: its TPSDSL decides the transparent shadow (#292); the screens' bits come per pixel in shadowOk
+	uint16_t sdctl = regs2 ? ((((*regs2)[VDP2_REG_SDCTL] << 8) | (*regs2)[VDP2_REG_SDCTL + 1]) & 0xFFFF) : 0;
 	uint32_t type = spctl & 0xF;
 	bool rgbMode = (spctl & 0x20) != 0;         // SPCLMD
 	bool windowSprite = (spctl & 0x10) != 0;   // SPWINEN
@@ -1886,48 +1888,28 @@ std::vector<uint8_t>& Vdp1::_composeOutput(const std::vector<uint8_t>* prioVdp2,
 			// Color bank: the sprite type splits the word and marks the shadows.
 			this->_infoPixelSprite(type, pix, spi);
 
-			//? "Normal" shadow (the index is 0x7FE for types 0-3 and 5, 0x3FE
-			//? for 4 and 6, 0x1FE for 7, 0x7E for 8, 0x3E for 9-B and 0xFE for C-F:
-			//? all 16 cases verified on 17-07-2026) and
-			//? MSB shadow: on the HW they are a REQUEST to the VDP2 to darken the
-			//? layers below, not a color. The shadow sprite is
-			//? forcibly made transparent, and the brightness of the part of the top image where the
-			//? sprite was is halved. That is, half brightness.
-			//?
-			//? STATUS AS OF 29-07-2026 (the old comment of this block went stale
-			//? twice and this is what has to be read, not that):
-			//?   - NORMAL shadow is DONE, with SDCTL and shadowOk[] (below).
-			//?   - MSB shadow is NOT, and what is known about it is documented here.
-			//?
-			//? The finer points of the MSB shadow, which are not obvious from the
-			//? general shadow rules:
-			//?   1. In the sprite control register (0x25f800e0), bits 4 and 5
-			//?      must be cleared. Bit 5 (SPCLMD) turns off RGB sprites and bit 4 turns off
-			//?      the sprite window. That is: an MSB shadow sprite cannot be created
-			//?      without completely giving up displaying RGB sprites.
-			//?   2. It is limited to sprite types 2 to 7 — and since those types are
-			//?      all 16-bit, the MSB cannot be used in the VDP1's high
-			//?      resolution modes.
-			//?   3. Pixel 0x8000 (MSB alone) is a TRANSPARENT shadow and darkens the
-			//?      background **only if SDCTL bit 8 is set** (transparent shadow
-			//?      enable), which is clear by default. With that bit at 0 the
-			//?      transparent shadow is NOT shown over the backgrounds — which is
-			//?      exactly what we do below (`shadowMsb && index === 0` ->
-			//?      transparent), so in the default case we are already correct.
-			//?   4. A pixel > 0x8000 (MSB at 1 and the rest NOT all zero) is interpreted as
-			//?      OPAQUE but with its luminance reduced. **We do NOT do that**: today
-			//?      it is drawn with normal luminance. It is the real gap of the MSB.
-			//?   5. If a pixel qualifies for both, it is treated as an ordinary
-			//?      shadow pixel — the order this block already has.
-			//?
-			//? WHY IT IS NOT IMPLEMENTED: measured with diag/vdp2-shadows.mjs over the 10
-			//? games and 1,500 frames, **NONE asks for shadows of any kind**: SDCTL
-			//? reads 0 in all 10 (its reset value), i.e. no layer accepts them. The
-			//? probe has self-verification (it writes SDCTL/SPCTL by hand and checks that
-			//? it sees them), so the 0 is the fact and not a read error. Touching the
-			//? compositor —a hot path that already broke twice— for a path that nobody
-			//? exercises is not warranted. If a disc that uses them shows up, point 4
-			//? is the first thing to write.
+			// THE SHADOWS (ST-058-R2 chapter 14, pp.256-259, #292). Three, and the word decides which:
+			//   - the NORMAL shadow: the type's dot color data all 1 but its lowest bit (Figure 14.3, p.257: 0x7FE for
+			//     types 0-3 and 5, 0x3FE for 4 and 6, 0x1FE for 7, 0x7E for 8, 0x3E for 9-B, 0xFE for C-F). It is
+			//     checked FIRST: the remaining bits of the sprite shadow belong to the sprite itself, provided the
+			//     dot color data of the chosen sprite type does not satisfy the Normal Shadow conditions (Figure 14.5,
+			//     p.259), so a word with MSB 1 meeting them is a normal shadow;
+			//   - the TRANSPARENT shadow: types 2-7, the word exactly 8000H (Figure 14.5). It darkens the screens
+			//     under it like the normal shadow, the screens whose SDCTL bit is on (sprites under the Normal and
+			//     transparent shadow, p.259), and only with TPSDSL (SDCTL bit 8, p.259) at 1; at 0 it is a
+			//     transparent dot;
+			//   - the SPRITE shadow: types 2-7, the MSB (their SD bit, Figure 9.1, p.201) at 1 and any other word. It
+			//     is drawn as its sprite dot, and darkened: a sprite shadow sprite always applies the shadow function
+			//     to itself (p.259), whatever SDCTL holds.
+			// The MSB is the shadow bit only with palette data alone: with palette and RGB mixed (SPCLMD 1) a word
+			// with its MSB at 1 is an RGB dot, and a palette dot's type MSB, "priority bit or shadow bit", is
+			// processed as 0 (p.203) — the RGB path above takes them, so no MSB shadow reaches here in that mode.
+			// With the sprite window on (SPWINEN, types 2-7) the MSB is the window's bit (p.187), and here it is
+			// only that: no shadow, the way SPCLMD 1 makes it the RGB flag and nothing else (p.203).
+			//? The manual doesn't say whether the window's bit still makes a sprite or transparent shadow; one bit
+			//? read two ways would darken every window sprite (#159's frames), so it is read one way. Not measured.
+			//? The word 8000H under the window stays a transparent dot, as before #292; not measured either.
+			const bool msbShadow = spi.shadowMsb && !windowSprite;
 			// NORMAL SHADOW. The sprite ALWAYS becomes transparent
 			// -it is forcibly made transparent- and it also halves the brightness
 			// of what was left underneath, but only if BOTH hold:
@@ -1943,10 +1925,17 @@ std::vector<uint8_t>& Vdp1::_composeOutput(const std::vector<uint8_t>* prioVdp2,
 			// EXACTLY what it saw before.
 			//? The shadow halves the VDP2's finished image, its color offset included, as before #157: chapters 13
 			//? and 14 of ST-058-R2 (color offset, shadow) do not order one against the other; not measured on a console.
-			if(spi.shadowNormal)
+			// THE TRANSPARENT SHADOW does the same with TPSDSL at 1. Its PR bits are 0, so its priority is sprite
+			// register 0's, as any dot whose PR bits are 0.
+			//? The normal shadow's two conditions are taken for the transparent shadow as they are (p.259 names the
+			//? two together for SDCTL); p.258's picture, Figure 14.4, is lost in our copy. Not measured.
+			if(spi.shadowMsb && windowSprite && pix == VDP2_SPRITE_TRANSPARENT_SHADOW) { out[o + 3] = 0; continue; }
+			const bool transparentShadow = msbShadow && pix == VDP2_SPRITE_TRANSPARENT_SHADOW;
+			if(spi.shadowNormal || transparentShadow)
 			{
 				uint32_t prioS = pris[spi.priority];
 				if(makeShadow && (*shadowOk)[k] && prioS != 0
+					&& (spi.shadowNormal || (sdctl & VDP2_SDCTL_TPSDSL) != 0)
 					&& !(resolvePrio && prioS < (*prioVdp2)[k]))
 				{
 					out[o]     = (*fbVdp2)[o]     >> 1;
@@ -1957,18 +1946,6 @@ std::vector<uint8_t>& Vdp1::_composeOutput(const std::vector<uint8_t>* prioVdp2,
 				else out[o + 3] = 0;
 				continue;
 			}
-			//? MSB SHADOW: still not applied (#292), and there is an unresolved hardware
-			//? question. It applies to types 2-7, where bit 15 is
-			//? SD. But with SPCLMD=1 bit 15 means "direct RGB", and the RGB path
-			//? above eats it BEFORE it gets here: so today, with SPCLMD=1, the
-			//? MSB shadow never fires. It could not be determined whether that is correct
-			//? (SPCLMD=1 = the MSB is RGB, period) or a bug. Two subtleties
-			//? for when it gets resolved: the "sprite shadow" (MSB=1 with the other
-			//? 15 bits NOT zero) does NOT look at SDCTL -sprite shadow sprites always use
-			//? shadowing on themselves-, and the "transparent shadow" (word == 0x8000
-			//? exactly) takes its priority from sprite register 0, not from its PR bits, and
-			//? it is enabled by TPSDSL (SDCTL bit 8).
-			if(spi.shadowMsb && spi.index == 0) { out[o + 3] = 0; continue; }
 
 			// Priority: spi.priority holds the PR bits, which are an INDEX into PRISA-D, not
 			// the priority. A tie against the VDP2 goes to the sprite (the
@@ -1993,6 +1970,16 @@ std::vector<uint8_t>& Vdp1::_composeOutput(const std::vector<uint8_t>* prioVdp2,
 				this->_mixWithVdp2(out, o, ccMode, secondRgb, ccrs[spi.calcColor], alphaSecond, rC, gC, bC, offset);
 			}
 			else { out[o] = clamp8(rC + offset[0]); out[o + 1] = clamp8(gC + offset[1]); out[o + 2] = clamp8(bC + offset[2]); out[o + 3] = 255; }
+			// THE SPRITE SHADOW (#292): the dot drawn, then darkened by half as the normal shadow darkens a screen.
+			//? Halved after its color calculation and color offset, the order the normal shadow has (it halves the
+			//? VDP2's finished image): chapters 12 to 14 of ST-058-R2 don't order the shadow against either (#157's
+			//? //?). Not measured on a console.
+			if(msbShadow)
+			{
+				out[o]     >>= 1;
+				out[o + 1] >>= 1;
+				out[o + 2] >>= 1;
+			}
 		}
 	}
 	return out;

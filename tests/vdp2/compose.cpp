@@ -2,8 +2,8 @@
  *    Name:         compose.cpp
  *    Description:  The VDP2's composition against frames worked out by hand from the VDP2 manual (ST-058-R2),
  *                  #274: cell screens NBG0-NBG3, bitmaps, priorities, colour calculation, transparency, shadow
- *                  and the back screen.
- *    Version:      0.1.1
+ *                  and the back screen; #292: the MSB shadow (the sprite shadow and the transparent shadow).
+ *    Version:      0.1.2
  *    Created:      28-11-2026
  *    Modified:     29-11-2026
  *    Author:       Sebastian Toyos
@@ -788,6 +788,73 @@ namespace
 		{ Rig r; shadowScene(r, 0, true); check("shadow_refused_by_sdctl", r, 320, 224, everywhere(C_D.rgb)); }
 		{ Rig r; shadowScene(r, SDCTL_BK, false); check("shadow_normal_back", r, 320, 224, leftRight(half(BACK_RGB), BACK_RGB)); }
 	}
+
+	// --- The MSB shadow (chapter 14, Figure 14.5 and SDCTL, p.259), #292 ---
+	constexpr uint16_t SDCTL_TPSDSL = 0x0100;     // TPSDSL (bit 8): enables the transparent shadow sprite, p.259
+	constexpr uint32_t PRISB = 0xF2;              // sprite priority register 2 in bits 2-0, p.209
+	constexpr uint16_t PRISB_S2_7 = 0x0007;
+	constexpr uint16_t SPCTL_SPWINEN = 0x0010;    // the sprite window on: types 2-7's MSB is its bit, p.187 and p.207
+	constexpr uint16_t SPCTL_SPCLMD = 0x0020;     // palette and RGB mixed: an MSB of 1 is an RGB dot, p.203 and p.207
+	constexpr uint16_t SPRITE_MSB = 0x8000;       // the SD bit of types 2-7 (Figure 14.5, p.259)
+	constexpr uint16_t TRANSPARENT_SHADOW = 0x8000;   // MSB 1 and the other 15 bits 0 (Figure 14.5, p.259)
+	constexpr uint16_t NORMAL_SHADOW_TYPE2 = 0x07FE;  // type 2's normal shadow (Figure 14.3, p.257)
+	constexpr int MSB_TYPE_FIRST = 2, MSB_TYPE_LAST = 7;   // the types whose bit 15 is the shadow bit (p.259)
+	constexpr int SPRITE_COLOR = 5;               // a dot color every type 2-7 holds in its low 9 bits and none takes
+	                                              // for a normal shadow; types 2-7 with PR and CC bits 0 take sprite
+	                                              // registers 0 (PRISA, CCRSA)
+	constexpr Col C_SPRITE = C_E;
+	constexpr Col C_RGB_DOT = rgb5(SPRITE_COLOR, 0, 0);   // 8005H read as RGB: r5 5 (Figure 9.2, p.203)
+
+	// NBG0 (C_D at priority 7, or none: the back screen) and the left half of the screen covered by sprite dots 'w'
+	// of type 'type' at sprite priority 7, which ties NBG0's 7 and wins (p.224). Sprite color 5 is C_SPRITE.
+	void msbScene(Rig& r, uint16_t sdctl, bool nbg0, uint16_t spctl, uint16_t w)
+	{
+		r.cellScene();
+		if(nbg0) { r.reg(BGON, BGON_N0); r.reg(PRINA, PRINA_N0_7); screen(r, 0, 0, LAST_CELL_X, 1, C_D); }
+		r.reg(SDCTL, sdctl);
+		r.reg(SPCTL, spctl); r.reg(PRISA, PRISA_S0_7); r.reg(PRISB, PRISB_S2_7);
+		r.cramWord(SPRITE_COLOR, C_SPRITE.w);
+		for(int y = 0; y < 224; y++) for(int x = 0; x < HALF_X; x++) r.spriteDot(x, y, w);
+	}
+
+	void casesMsbShadow()
+	{
+		char name[64];
+		for(int t = MSB_TYPE_FIRST; t <= MSB_TYPE_LAST; t++)
+		{
+			const uint16_t type = static_cast<uint16_t>(t);
+			// The transparent shadow: the dot is not drawn and the screen under it, if its SDCTL bit is on, shows at half
+			// brightness, as the normal shadow (SDCTL's shadow enable bits are for the normal and the transparent shadow)
+			std::snprintf(name, sizeof name, "msb_transparent_type%d", t);
+			{ Rig r; msbScene(r, SDCTL_TPSDSL | SDCTL_N0, true, type, TRANSPARENT_SHADOW); check(name, r, 320, 224, leftRight(half(C_D.rgb), C_D.rgb)); }
+			std::snprintf(name, sizeof name, "msb_transparent_back_type%d", t);
+			{ Rig r; msbScene(r, SDCTL_TPSDSL | SDCTL_BK, false, type, TRANSPARENT_SHADOW); check(name, r, 320, 224, leftRight(half(BACK_RGB), BACK_RGB)); }
+			// The sprite shadow: the dot is drawn and darkened itself, whatever SDCTL holds (a sprite used as
+			// a shadow applies the shadow function to itself, p.259)
+			std::snprintf(name, sizeof name, "msb_sprite_type%d", t);
+			{ Rig r; msbScene(r, 0, true, type, static_cast<uint16_t>(SPRITE_MSB | SPRITE_COLOR)); check(name, r, 320, 224, leftRight(half(C_SPRITE.rgb), C_D.rgb)); }
+			// Control: the same dot without the MSB is a plain sprite dot
+			std::snprintf(name, sizeof name, "msb_control_no_msb_type%d", t);
+			{ Rig r; msbScene(r, SDCTL_TPSDSL | SDCTL_N0, true, type, SPRITE_COLOR); check(name, r, 320, 224, leftRight(C_SPRITE.rgb, C_D.rgb)); }
+		}
+		// Controls of the transparent shadow: TPSDSL 0 leaves the word transparent and the screen whole; with TPSDSL
+		// 1 a screen whose SDCTL bit is off is not darkened
+		{ Rig r; msbScene(r, SDCTL_N0, true, 2, TRANSPARENT_SHADOW); check("msb_transparent_tpsdsl_off", r, 320, 224, everywhere(C_D.rgb)); }
+		{ Rig r; msbScene(r, SDCTL_TPSDSL | SDCTL_BK, true, 2, TRANSPARENT_SHADOW); check("msb_transparent_nbg0_sden_off", r, 320, 224, everywhere(C_D.rgb)); }
+		// Control: a word that meets the normal shadow's condition is a normal shadow with its MSB at 1 too (the X bits of
+		// Figure 14.5 must not meet it): with N0SDEN NBG0 is darkened, without it the dot leaves NBG0 whole
+		{ Rig r; msbScene(r, SDCTL_N0, true, 2, static_cast<uint16_t>(SPRITE_MSB | NORMAL_SHADOW_TYPE2)); check("msb_normal_wins", r, 320, 224, leftRight(half(C_D.rgb), C_D.rgb)); }
+		{ Rig r; msbScene(r, 0, true, 2, static_cast<uint16_t>(SPRITE_MSB | NORMAL_SHADOW_TYPE2)); check("msb_normal_wins_sden_off", r, 320, 224, everywhere(C_D.rgb)); }
+		// Control: a type without the shadow bit. Type 0's bits 15-14 are the priority (Figure 9.1, p.201): 8005H is
+		// register 2's priority 7 and color 5, drawn whole
+		{ Rig r; msbScene(r, SDCTL_TPSDSL | SDCTL_N0, true, 0, static_cast<uint16_t>(SPRITE_MSB | SPRITE_COLOR)); check("msb_control_type0", r, 320, 224, leftRight(C_SPRITE.rgb, C_D.rgb)); }
+		// Control: palette and RGB mixed (SPCLMD 1) makes the MSB the RGB flag and the shadow bit is taken as 0 (p.203):
+		// 8005H is an RGB dot, drawn whole
+		{ Rig r; msbScene(r, 0, true, static_cast<uint16_t>(SPCTL_SPCLMD | 2), static_cast<uint16_t>(SPRITE_MSB | SPRITE_COLOR)); check("msb_control_rgb_mode", r, 320, 224, leftRight(C_RGB_DOT.rgb, C_D.rgb)); }
+		// Control: with the sprite window on (SPWINEN) the MSB of types 2-7 is the window's bit (p.187), read here as
+		// that alone (vdp1.cpp's //?): 8005H is drawn whole, no window being enabled on the sprite layer
+		{ Rig r; msbScene(r, 0, true, static_cast<uint16_t>(SPCTL_SPWINEN | 2), static_cast<uint16_t>(SPRITE_MSB | SPRITE_COLOR)); check("msb_control_sprite_window", r, 320, 224, leftRight(C_SPRITE.rgb, C_D.rgb)); }
+	}
 }
 
 int main()
@@ -800,6 +867,7 @@ int main()
 	casesExtended();
 	casesSpecialCc();
 	casesBackShadow();
+	casesMsbShadow();
 	std::printf("VDP2 composition: %d cases, %d differ\n", cases, failed);
 	return failed == 0 ? 0 : 1;
 }

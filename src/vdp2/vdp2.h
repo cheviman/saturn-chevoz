@@ -55,6 +55,11 @@ constexpr uint16_t VDP2_LNCLEN_SPLCEN = 0x20;
 constexpr size_t VDP2_SPRITE_LNC_BYTES = 5;
 constexpr size_t VDP2_SPRITE_LNC_RATIO = 3;
 constexpr size_t VDP2_SPRITE_LNC_ON = 4;
+// SDCTL (1800E2H, p.259): TPSDSL, bit 8, enables the transparent shadow sprite, whose word is the MSB at 1 and the other
+// 15 bits 0 (Figure 14.5, p.259); Vdp1::_composeOutput reads them for the MSB shadow (#292)
+constexpr uint32_t VDP2_REG_SDCTL = 0xE2;
+constexpr uint16_t VDP2_SDCTL_TPSDSL = 0x100;
+constexpr uint16_t VDP2_SPRITE_TRANSPARENT_SHADOW = 0x8000;
 
 // RAMCTL (18000EH, p.45): CRMD, bits 13-12, the color RAM mode; VRSIZE (180006H, p.296): VRAMSZ, bit 15, 8 Mbits of VRAM.
 // configFromRegisters() and _fitLineTables (#170) read them for the back screen and line color screen tables.
