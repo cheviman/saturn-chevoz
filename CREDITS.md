@@ -74,6 +74,21 @@ and/or ports the following GPL components.
 - Repo: https://github.com/dexie/Dexie.js
 - License: Apache-2.0 (GPL-compatible).
 
+## SDL3, Dear ImGui and the fonts of `saturn`'s window (#261)
+
+Not GPL: each keeps its own licence, all of them compatible with distribution inside a GPL program.
+
+- **SDL3** (submodule `third_party/SDL`, `release-3.4.20`): window, audio, gamepads, file dialogs and SDL_GPU.
+  https://github.com/libsdl-org/SDL, zlib licence.
+- **Dear ImGui** (submodule `third_party/imgui`, `v1.93.1-docking`): every menu and panel, with its SDL3 and
+  SDL_GPU backends. https://github.com/ocornut/imgui, MIT licence.
+- **Font Awesome Free 7.3.1** (`third_party/fonts/fontawesome`, `fa-solid-900.otf` and `fa-regular-400.otf`): the
+  interface's icons. https://fontawesome.com, Fonticons, Inc.: fonts SIL OFL 1.1, icons CC BY 4.0 (`LICENSE.txt`).
+- **Inter 4.1** (`third_party/fonts/inter`, Regular and SemiBold): the interface's text. https://rsms.me/inter,
+  Rasmus Andersson, SIL OFL 1.1 (`LICENSE.txt`).
+- **JetBrains Mono 2.304** (`third_party/fonts/jetbrains-mono`, Regular): numbers and addresses.
+  https://github.com/JetBrains/JetBrainsMono, SIL OFL 1.1 (`OFL.txt`).
+
 ## What is NOT distributed
 
 The Sega Saturn **BIOS** and the **games' disc images** are the property of their respective owners

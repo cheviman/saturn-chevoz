@@ -1,0 +1,99 @@
+/**
+ *    Name:         machine.h
+ *    Description:  The emulated console as one machine: its chips, the frame loop, the BIOS and the disc loader, shared
+ *                  by saturn_headless and saturn's window (#261: one loader, not two).
+ *    Version:      0.1.0
+ *    Created:      29-11-2026
+ *    Modified:     29-11-2026
+ *    Author:       Sebastian Toyos
+ */
+#pragma once
+
+#include "sh2/sh2.h"
+#include "scheduler/scheduler.h"
+#include "system_bus/system_bus.h"
+#include "vdp1/vdp1.h"
+#include "vdp2/vdp2.h"
+#include "m68k/m68k.h"
+#include "cd/cd.h"
+#include "cart/cart.h"
+
+#include <cstdint>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+// One machine per process: the state headless.cpp kept in file statics (htmlsaturn's index.html globals), moved here
+// as it was, so the headless's runs stay byte for byte what they were. A second machine in one process (a libretro
+// frontend reloading the core, #267) is that issue's to need.
+namespace saturn
+{
+namespace machine
+{
+	// A disc that can't be loaded, with the reason and without a program's prefix: the headless prints "HEADLESS: "
+	// before it and exits 1, as it did when the loader exited by itself; the window shows it.
+	struct DiscError : std::runtime_error
+	{
+		explicit DiscError(const std::string& what) : std::runtime_error(what) {}
+	};
+
+	// TVMD (VDP2 180000H, ST-058-R2 p. 16): LSMD bits 7-6, 3 = double-density interlace (#211).
+	const uint32_t HEADLESS_TVMD = 0x00;
+	const int HEADLESS_LSMD_SHIFT = 6;
+	const int HEADLESS_LSMD_MASK = 0x3;
+	const int HEADLESS_LSMD_DOUBLE = 3;
+
+	struct RegionInfo
+	{
+		std::string name;
+		int32_t vertical;
+	};
+
+	// --cart (#150): the backup carts by the name the issue gives them, the chip's Mbit as Yabause names its
+	// types. Their sizes and IDs are cart.cpp's CART_SPECS (//? there: not in the manuals Sebas allows).
+	// "none" (#156) leaves the slot empty whatever the disc's serial asks for. Until #167 every Janus disc
+	// carried the product ID T-99901G, which CART_GAMES gives the 1 MB RAM cart; now its default is JANUS.
+	struct CartOption { const char* name; int type; };
+	const CartOption CART_OPTIONS[] = {
+		{ "none", Cartridge::NONE },
+		{ "backup-4m", Cartridge::BACKUP_512K },
+		{ "backup-8m", Cartridge::BACKUP_1M },
+		{ "backup-16m", Cartridge::BACKUP_2M },
+		{ "backup-32m", Cartridge::BACKUP_4M },
+	};
+	const int CART_BY_SERIAL = -1;
+
+	extern SystemBus bus;
+	extern Scheduler plan;
+	extern std::unique_ptr<Sh2> cpu;
+	extern std::unique_ptr<Sh2> cpuSlave;
+	extern Vdp2* vdp2;
+	extern Vdp1* vdp1;
+	extern bool biosLoaded;
+	extern std::unique_ptr<M68k> m68k;
+	extern std::unique_ptr<CdReader> reader;
+	extern std::unique_ptr<Cartridge> cart;
+	extern int64_t framesEmulated;
+	extern RegionInfo REGIONS_ntsc;
+	extern RegionInfo REGIONS_pal;
+	extern bool m68kDied;
+	extern int cartOverride;
+	extern bool unformattedBackup;
+	extern bool fullNamesDisc;
+
+	const RegionInfo& currentRegion();
+	// Wires the chips as a console; once per process, before applyBios.
+	void build();
+	void runFrame();
+	void reset();
+	void applyBios(const std::string& name, const uint8_t* data, size_t size);
+	bool readBackupImage(const std::string& path, uint8_t* dest, size_t size, bool& loaded, std::string& error);
+	bool writeBackupImage(const std::string& path, const uint8_t* data, size_t size);
+	// A folder, a disc folder or a loose .cue/.iso/.bin/.img, mounted on the bus with its cartridge. Throws DiscError.
+	std::unique_ptr<CdReader> loadDiscFromCue(const std::string& path);
+	// Composes the frame into vdp2->fb (RGBA, vdp2->width x vdp2->height). False with the reason when the VDP1's
+	// compose throws; displayOff says whether TVMD's DISP was 0 (the frame is then the blanking's colour, #249).
+	bool composeFrame(bool& displayOff, std::string& error);
+}
+}
