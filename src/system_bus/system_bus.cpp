@@ -3,7 +3,7 @@
  *    Description:  Ported from htmlsaturn (comments kept).
  *    Version:      0.1.8
  *    Created:      17-11-2026
- *    Modified:     28-11-2026
+ *    Modified:     29-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -4469,7 +4469,9 @@ void SystemBus::_buildPages()
 //	read	the console's cycles a read, its state included, the master alone
 //	write	what the CPU pays for a write with the bus free: the console's write followed by 15 NOPs, calibrated so
 //		that the native, measuring as the console did, gives the console's figure (the kernel's N run pays its
-//		first cache misses, which move a one-access kernel's figure by up to 0.13; docs/decisions.md)
+//		first cache misses, which move a one-access kernel's figure by up to 0.13; docs/decisions.md). Low work
+//		RAM's was the console's 1.93 until the data cache (#116) moved its kernel's first misses: the native
+//		measured 1.81 with it; 2.05 gives 1.91 and 2.07 gives 1.94 (a tick is 0.03 here)
 //	hold	how long the bus stays busy from a write's start, fitted so that 8 writes in a row cost the console's
 //		figure (the two kernels simulated, docs/decisions.md)
 //	fetch	an instruction fetch with the cache off, its state included: the NOPs kernel's 55.12 cycles an
@@ -4490,7 +4492,7 @@ struct WaitArea
 static const WaitArea WAIT_AREAS[] = {
 	//	since		until		read b, w, l		write b, w, l		hold b, w, l		fetch	fill
 	{ 0x06000000, 0x08000000, { 829, 833, 830 },	{ 209, 209, 209 },	{ 382, 383, 382 },	492,	767 },	// high work RAM
-	{ 0x00200000, 0x00300000, { 836, 838, 1550 },	{ 193, 193, 193 },	{ 730, 734, 1461 },	0,	0 },	// low work RAM
+	{ 0x00200000, 0x00300000, { 836, 838, 1550 },	{ 207, 207, 207 },	{ 730, 734, 1461 },	0,	0 },	// low work RAM
 	{ 0x05C00000, 0x05C80000, { 4621, 4627, 4621 },	{ 206, 206, 206 },	{ 1112, 1112, 1220 },	0,	0 },	// VDP1 VRAM
 	{ 0x05C80000, 0x05D00000, { 4622, 4619, 4619 },	{ 206, 206, 206 },	{ 1113, 1112, 1212 },	0,	0 },	// VDP1 frame buffer
 	{ 0x05E00000, 0x05E80000, { 4093, 4090, 4097 },	{ 209, 209, 209 },	{ 537, 537, 607 },	0,	0 },	// VDP2 VRAM, display off

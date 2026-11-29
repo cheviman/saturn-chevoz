@@ -99,6 +99,11 @@ add_executable(test_sh2_ubc tests/sh2/ubc.cpp)
 target_link_libraries(test_sh2_ubc PRIVATE saturn_core)
 add_test(NAME sh2_ubc COMMAND test_sh2_ubc)
 
+# The SH-2's cache holds data (#116): the stale read across two CPUs, OD, TW, the LRU, TAS.B and CCR's landing.
+add_executable(test_sh2_cache tests/sh2/cache.cpp)
+target_link_libraries(test_sh2_cache PRIVATE saturn_core)
+add_test(NAME sh2_cache COMMAND test_sh2_cache)
+
 # The SH-2's fetch page shortcut on the system bus (#231): SystemBus sets Bus::pages each time it builds its page
 # table, so a fetch of code in work RAM with the cache off skips the bus's readWord, and it costs the same cycles as
 # through it. Needs no exported file.

@@ -252,30 +252,28 @@ Sh2::Sh2(Bus& bus, const char* name)
 	this->irqPending.clear();
 	this->irqLevelMax = -1;         // highest level in irqPending, cached for runDry
 
-	// --- Cache data array (0xC0000000): 4 KB usable as CPU RAM ---
-	// Each SH-2 has its own (it is ITS cache). See isDataArray().
+	// ---------- The cache: instructions and data (#116) ----------
+	// 4 KB: 4 ways x 64 entries x 16-byte lines of mixed instructions and data (SH7604 hardware manual 8.1,
+	// p. 213). BOUNDED BY CONSTRUCTION (fixed-size arrays): it cannot grow or leak memory. Each SH-2 has its own,
+	// and neither sees the other's writes nor the DMA's (no snoop, 8.5.2, p. 227): the slave that polls the
+	// master's mailboxes through the cache area reads its own stale copy until it purges the line, as the BIOS's
+	// loop does before each poll (see isPurge) and as Janus's dual-CPU code does.
+	//? The arrays' contents at power-on are not known: they start empty (no valid line, LRU 0). A reset leaves them
+	//? as they are (8.5.1, p. 226), and programs purge before turning the cache on (8.4.6, p. 224).
 	this->cacheData.fill(0);
-
-	// ---------- INSTRUCTION cache ----------
-	// 4 KB: 4 ways x 64 sets x 16-byte lines, same as the chip. BOUNDED BY
-	// CONSTRUCTION (fixed-size arrays): it cannot grow or leak memory.
-	// It caches ONLY instruction fetch, never data. That is on purpose: the slave
-	// polls the master's mailboxes with DATA READS, and caching that would leave it blind to
-	// what the master writes (it would hang forever). Instructions alone are enough
-	// for what needs fixing.
-	// WHY IT IS NEEDED (measured, diag/sfa-slave-death.mjs): the SF Alpha ERASES the
+	this->cacheTags.fill(0);
+	this->cacheLru.fill(0);
+	// WHY THE INSTRUCTIONS' SIDE WAS NEEDED FIRST (measured, diag/sfa-slave-death.mjs): the SF Alpha ERASES the
 	// slave's code (0x0600ff12) while the slave is executing it, without turning it off
 	// first through SSHOFF -> the slave executes zeros and dies, in a loop, and the game never
 	// gets to the fight. On the real hardware the slave survives because it spins from ITS cache, which
 	// is NOT coherent with what the master or the DMA write (each CPU
 	// has its own cache and they do not snoop each other). The SFA turns on the slave's cache (CCR=0x01,
 	// measured in diag/ccr-usage.mjs), so this is the missing piece.
-	this->icData.fill(0);
-	this->icTags.fill(-1);
-	this->icWay.fill(0);
 	this->cacheOn = false;                       // CCR bit 0 (CE), cached: not reread on every instruction
+	this->cacheCcr = 0;
 	this->icLastLine = -1;                       // shortcut: last line served (addr >>> 4)
-	this->icLastIdx = -1;                         // and its (set,way) index in icData
+	this->icLastOff = 0; this->icLastEntry = 0; this->icLastWay = 0;
 
 	// Fetch PAGE shortcut (see readInstr / _fetchSlow). It keeps the buffer of the
 	// 64 KB page where the PC is: the common case -staying in the same one- is resolved
@@ -579,8 +577,9 @@ void Sh2::requestInterrupt(int32_t level, int32_t vector)
 		this->rtc.remainder = 0; this->rtc.cmfRead = false;
 		// Sync the cached FRT/WDT/refresh timer prescaler with the freshly reset registers.
 		this->_frtRecalc(); this->_wdtRecalc(); this->_rtcRecalc();
-		// Instruction cache: CCR starts at 0 (cache off) and the cache empty.
-		this->icTags.fill(-1); this->icWay.fill(0); this->cacheOn = false; this->icLastLine = -1; this->icLastIdx = -1;
+		// The cache: CCR is H'00 after a reset (table 8.1, p. 214), the cache off and no CCR write pending. The
+		// arrays are not initialized by a reset (8.5.1, p. 226): the lines stay as they were.
+		this->cacheCcr = 0; this->cacheOn = false; this->ccrDelay = 0; this->icLastLine = -1;
 		this->busWait = 0; this->busCarry = 0; this->busFree = 0;   // the cycle counter starts again (#117)
 		// And the fetch page shortcut: between the reset and now the memory map could have
 		// changed (a new BIOS, a cartridge), and its buffer would be left hanging from the old one.
@@ -1076,7 +1075,52 @@ bool Sh2::isPurge(uint32_t addr) { return (addr >> 29) == 2; }
 // its word at 0x1F6, is a counter of the same kind.
 bool Sh2::_isInternalCounter(uint32_t addr) { uint32_t o = addr & 0x1FF; return o == 0x12 || o == 0x13 || o == 0x81 || (o >= BSC_RTCNT && o <= RTCNT_BYTE); }
 
-// ---------- Instruction cache: fetch, invalidation and purge ----------
+// ---------- The cache's geometry, CCR and the LRU (#116) ----------
+// SH7604 hardware manual, section 8: 4 ways of 64 entries, 16-byte lines; the entry is A9-A4 and the tag A28-A10
+// (8.1 and figure 8.2, p. 213-214).
+#define CACHE_LINE_SHIFT	4		// 16-byte lines
+#define CACHE_BYTE_MASK		0xFu		// the byte in the line, A3-A0
+#define CACHE_ENTRY_MASK	0x3Fu		// 64 entries, A9-A4 once shifted
+#define CACHE_WAYS		4
+#define CACHE_WAY_SHIFT		10		// the data array's way bits, A11-A10 (8.4.8, figure 8.10, p. 225)
+#define CACHE_ARRAY_MASK	0xFFFu		// the 4 KB data array, mirrored across its partition
+#define CACHE_TAG_MASK		0x1FFFFC00u	// the tag address, A28-A10
+#define CACHE_TAG_VALID		0x1u		// the valid bit, kept beside the tag in cacheTags (A3-A0 are never a tag)
+#define CACHE_LINE_LONGS	4		// a line is filled by four longword reads (8.1, p. 213)
+// Where a line's 16 bytes are in cacheData: way << 10 | entry << 4, the data array's own map (8.4.8, p. 224).
+#define CACHE_LINE_OFFSET(entry, way)	(((way) << CACHE_WAY_SHIFT) | ((entry) << CACHE_LINE_SHIFT))
+// The address array's map (8.4.9, figure 8.11, p. 226): read, the tag A28-A10, the LRU information in D9-D4 and the
+// valid bit in D2; written, the tag and the valid bit come from the address (A28-A10, A2) and the LRU from D9-D4.
+#define ADDRESS_ARRAY_LRU_SHIFT	4
+#define ADDRESS_ARRAY_VALID	0x4u
+// CCR, H'FFFFFE92 (8.2, table 8.1 and the bits, pp. 214-215).
+#define CCR_OFF			0x92		// its offset in the on-chip bank
+#define CCR_CE			0x01		// cache enable
+#define CCR_ID			0x02		// instruction replacement disable
+#define CCR_OD			0x04		// data replacement disable
+#define CCR_TW			0x08		// two-way mode: ways 2 and 3 cache, ways 0 and 1 RAM
+#define CCR_CP			0x10		// cache purge; always reads 0
+#define CCR_RESERVED		0x20		// always reads 0
+#define CCR_WAY_SHIFT		6		// W1-W0: the way the address array is accessed in
+// A write to CCR lands at the end of the instruction after the one that wrote it: on the console (SAROO,
+// 28-11-2026, sh2_cache 0.2.0, docs/decisions.md, #242) a load on the very next instruction still used the CCR
+// before the write, in both directions, and a load two instructions after cpu_cache_purge's write of CE used the
+// new one (0.1.0). A read of CCR waits for the write (7.11.2, pp. 210-211). Counted in _stepEnd: the writing
+// instruction's end leaves 1, the next one's lands it.
+//? Measured: one instruction late, not two; eight NOPs late. The cycles it takes are not known.
+#define CCR_LAND_STEPS		2
+// The LRU information after a hit or a replacement in each way (table 8.3, p. 223): the bits the way keeps, and the
+// bits it sets.
+static const uint8_t CACHE_LRU_KEEP[CACHE_WAYS] = {0x07, 0x19, 0x2A, 0x34};
+static const uint8_t CACHE_LRU_SET[CACHE_WAYS] = {0x00, 0x20, 0x14, 0x0B};
+// The way replaced on a miss (table 8.4, p. 223): the way whose bits under its mask equal its value.
+static const uint8_t CACHE_VICTIM_MASK[CACHE_WAYS] = {0x38, 0x26, 0x15, 0x0B};
+static const uint8_t CACHE_VICTIM_BITS[CACHE_WAYS] = {0x38, 0x06, 0x01, 0x00};
+// In two-way mode only ways 2 and 3 are replaced (8.4.5, p. 222; 8.5.4, p. 228), and bit 0 is the one bit of the
+// LRU information between them (figure 8.8, p. 223): set, way 3 was the later and way 2 goes.
+#define CACHE_LRU_2_3		0x01
+
+// ---------- The cache: the instruction fetch ----------
 // FETCH. With the cache off (CE=0) or outside the cacheable partition (addr>>>29 != 0)
 // it goes straight to the bus, same as before: a game that does not turn it on changes in nothing.
 // A word never crosses a line (instructions are aligned to 2 and the line is
@@ -1108,39 +1152,33 @@ uint16_t Sh2::readInstr(uint32_t addr)
 	// LAST LINE shortcut: code runs almost always in order, so two
 	// consecutive fetches fall in the same 16-byte line. Remembering it avoids redoing the
 	// search through the 4 ways in the common case (without this the cache cost ~4% of the frame).
-	if((addr >> 4) == this->icLastLine)
+	// The hit still updates the LRU information, as every hit does (8.4.5, p. 222).
+	if(static_cast<int32_t>(addr >> CACHE_LINE_SHIFT) == this->icLastLine)
 	{
-		const uint8_t* du = this->icData.data();
-		uint32_t bu = (this->icLastIdx << 4) + (addr & 0xF);
-		return static_cast<uint16_t>(((static_cast<uint16_t>(du[bu]) << 8) | du[bu + 1]) );
+		this->_cacheTouch(this->icLastEntry, this->icLastWay);
+		const uint8_t* du = this->cacheData.data() + this->icLastOff + (addr & CACHE_BYTE_MASK);
+		return static_cast<uint16_t>((static_cast<uint16_t>(du[0]) << 8) | du[1]);
 	}
-	uint32_t setIdx = (addr >> 4) & 0x3F;
-	uint32_t tag = (addr >> 10);
-	uint32_t i0 = setIdx << 2;                      // 4 contiguous ways per set
-	int32_t* t = this->icTags.data();
-	int32_t idx = -1;
-	if(t[i0] == static_cast<int32_t>(tag))          idx = static_cast<int32_t>(i0);
-	else if(t[i0 + 1] == static_cast<int32_t>(tag)) idx = static_cast<int32_t>(i0 + 1);
-	else if(t[i0 + 2] == static_cast<int32_t>(tag)) idx = static_cast<int32_t>(i0 + 2);
-	else if(t[i0 + 3] == static_cast<int32_t>(tag)) idx = static_cast<int32_t>(i0 + 3);
-	if(idx < 0)
+	const uint32_t entry = (addr >> CACHE_LINE_SHIFT) & CACHE_ENTRY_MASK;
+	int32_t way = this->_cacheFind(addr);
+	if(way < 0)
 	{
-		// Miss: the line is filled from memory and replaced round-robin (the chip
-		// uses LRU; for what matters to us -that a hot loop stays resident- it makes no difference).
-		uint32_t way = this->icWay[setIdx];
-		this->icWay[setIdx] = (way + 1) & 3;
-		idx = static_cast<int32_t>(i0 + way);
-		uint32_t line = (addr & ~0xF);
-		uint8_t* d = this->icData.data();
-		uint32_t b = static_cast<uint32_t>(idx) << 4;
-		for(uint32_t j = 0; j < 16; j++) d[b + j] = this->bus.readByte((line + j)) & 0xFF;
-		t[idx] = static_cast<int32_t>(tag);
-		this->_busFetchAdd(line, true);   // the line fill's bus time (#117)
+		// ID: a miss reads the instruction and replaces nothing (CCR, p. 215; 8.4.5, p. 222).
+		if(this->cacheCcr & CCR_ID)
+		{
+			this->_busFetchAdd(addr, false);
+			return this->bus.readWord(addr);
+		}
+		way = static_cast<int32_t>(this->_cacheFill(addr, entry));
+		this->_busFetchAdd(addr & ~CACHE_BYTE_MASK, true);   // the line fill's bus time (#117)
 	}
-	this->icLastLine = addr >> 4; this->icLastIdx = idx;   // feeds the shortcut above
-	uint8_t* d = this->icData.data();
-	uint32_t b = (static_cast<uint32_t>(idx) << 4) + (addr & 0xF);
-	return static_cast<uint16_t>(((static_cast<uint16_t>(d[b]) << 8) | d[b + 1]) );
+	this->_cacheTouch(entry, static_cast<uint32_t>(way));
+	// Feeds the shortcut above.
+	this->icLastLine = static_cast<int32_t>(addr >> CACHE_LINE_SHIFT);
+	this->icLastEntry = entry; this->icLastWay = static_cast<uint32_t>(way);
+	this->icLastOff = CACHE_LINE_OFFSET(entry, static_cast<uint32_t>(way));
+	const uint8_t* d = this->cacheData.data() + this->icLastOff + (addr & CACHE_BYTE_MASK);
+	return static_cast<uint16_t>((static_cast<uint16_t>(d[0]) << 8) | d[1]);
 }
 
 // Long path of the fetch: resolves the address and, if it fell in flat memory (RAM or ROM
@@ -1184,41 +1222,214 @@ void Sh2::invalidateFetch()
 	this->_fetchMask = 0;
 }
 
-// Invalidates the line that contains the address, if it is cached. Called by the
-// writes of THIS CPU (self-modifying code) and by the purge area. CAREFUL: it is NOT called by
-// the other CPU or the DMA — that NON-coherence is precisely what saves the slave when
-// the master erases its code.
-void Sh2::_icInvalidate(uint32_t addr)
+// The way of the entry whose valid line holds the address, or -1 on a miss. The tags of all four ways are
+// compared, in two-way mode too (8.4.5, p. 222).
+int32_t Sh2::_cacheFind(uint32_t addr) const
 {
-	if((addr >> 29) != 0) return;
-	uint32_t setIdx = (addr >> 4) & 0x3F, tag = (addr >> 10), i0 = setIdx << 2;
-	int32_t* t = this->icTags.data();
-	if(t[i0] == static_cast<int32_t>(tag))          t[i0] = -1;
-	else if(t[i0 + 1] == static_cast<int32_t>(tag)) t[i0 + 1] = -1;
-	else if(t[i0 + 2] == static_cast<int32_t>(tag)) t[i0 + 2] = -1;
-	else if(t[i0 + 3] == static_cast<int32_t>(tag)) t[i0 + 3] = -1;
-	else return;
-	if((addr >> 4) == this->icLastLine) this->icLastLine = -1;   // the shortcut cannot outlive its line
+	const uint32_t want = (addr & CACHE_TAG_MASK) | CACHE_TAG_VALID;
+	const uint32_t* t = this->cacheTags.data() + (((addr >> CACHE_LINE_SHIFT) & CACHE_ENTRY_MASK) << 2);
+	if(t[0] == want) return 0;
+	if(t[1] == want) return 1;
+	if(t[2] == want) return 2;
+	if(t[3] == want) return 3;
+	return -1;
 }
 
-// Full purge (CCR bit 4 = CP) and sync of the cached CE flag.
+// The way a miss replaces, by the entry's LRU information (table 8.4, p. 223), or by bit 0 alone in two-way mode.
+//? LRU information that matches no row of table 8.4 can only come from an address array write of a value other
+//? than 0, which the manual forbids (8.4.5, p. 222) without saying what is replaced then: way 3 here.
+uint32_t Sh2::_cacheVictim(uint32_t entry) const
+{
+	const uint8_t lru = this->cacheLru[entry];
+	if(this->cacheCcr & CCR_TW) return (lru & CACHE_LRU_2_3) ? 2 : 3;
+	for(uint32_t w = 0; w < CACHE_WAYS; w++)
+		if((lru & CACHE_VICTIM_MASK[w]) == CACHE_VICTIM_BITS[w]) return w;
+	return CACHE_WAYS - 1;
+}
+
+// A hit or a replacement in the way updates the entry's LRU information (table 8.3, p. 223).
+void Sh2::_cacheTouch(uint32_t entry, uint32_t way)
+{
+	uint8_t& lru = this->cacheLru[entry];
+	lru = static_cast<uint8_t>((lru & CACHE_LRU_KEEP[way]) | CACHE_LRU_SET[way]);
+}
+
+// A miss's replacement (8.4.1, pp. 217-218): the way the LRU information picks gets the address's tag and its valid
+// bit, and the line is read with four longwords, from the one after the longword that missed, so that one comes
+// last. Returns the way. The caller charges the fill's bus time and touches the LRU.
+uint32_t Sh2::_cacheFill(uint32_t addr, uint32_t entry)
+{
+	const uint32_t way = this->_cacheVictim(entry);
+	this->cacheTags[(entry << 2) | way] = (addr & CACHE_TAG_MASK) | CACHE_TAG_VALID;
+	if(static_cast<int32_t>(entry) == (this->icLastLine & static_cast<int32_t>(CACHE_ENTRY_MASK))) this->icLastLine = -1;
+	uint8_t* d = this->cacheData.data() + CACHE_LINE_OFFSET(entry, way);
+	const uint32_t line = addr & ~CACHE_BYTE_MASK;
+	for(uint32_t k = 1; k <= CACHE_LINE_LONGS; k++)
+	{
+		const uint32_t o = ((addr & CACHE_BYTE_MASK & ~3u) + 4 * k) & CACHE_BYTE_MASK;
+		const uint32_t v = this->bus.readLong(line | o);
+		d[o] = static_cast<uint8_t>(v >> 24); d[o + 1] = static_cast<uint8_t>(v >> 16);
+		d[o + 2] = static_cast<uint8_t>(v >> 8); d[o + 3] = static_cast<uint8_t>(v);
+	}
+	return way;
+}
+
+// A data read of the cache area with the cache on (8.4.1, p. 216): a hit is read from the line; a miss replaces a
+// line and is read from it, or with OD set, is read from memory and replaces nothing (CCR, p. 215; 8.4.5, p. 222).
+//? A read misaligned for its size (an address error, table 4.6) is read within its line here: what the console
+//? reads then is #233's.
+uint32_t Sh2::_cacheRead(uint32_t addr, uint32_t size)
+{
+	const uint32_t entry = (addr >> CACHE_LINE_SHIFT) & CACHE_ENTRY_MASK;
+	int32_t way = this->_cacheFind(addr);
+	if(way < 0)
+	{
+		if(this->cacheCcr & CCR_OD)
+		{
+			this->_busWaitAdd(addr, size, false);
+			return this->_busRead(addr, size);
+		}
+		way = static_cast<int32_t>(this->_cacheFill(addr, entry));
+		// The fill's bus time, the one an instruction miss's fill is charged (#117: measured from a data miss's).
+		this->_busFetchAdd(addr & ~CACHE_BYTE_MASK, true);
+	}
+	this->_cacheTouch(entry, static_cast<uint32_t>(way));
+	const uint8_t* d = this->cacheData.data() + CACHE_LINE_OFFSET(entry, static_cast<uint32_t>(way));
+	const uint32_t o = addr & CACHE_BYTE_MASK;
+	uint32_t v = 0;
+	for(uint32_t k = 0; k < size; k++) v = (v << 8) | d[(o + k) & CACHE_BYTE_MASK];
+	return v;
+}
+
+// A write to the cache area with the cache on (8.4.2, p. 219): the cache is write-through, so the caller has
+// written memory; a hit writes the line as well and updates the LRU information, a miss writes nothing to the cache.
+void Sh2::_cacheWriteHit(uint32_t addr, uint32_t value, uint32_t size)
+{
+	const int32_t way = this->_cacheFind(addr);
+	if(way < 0) return;
+	const uint32_t entry = (addr >> CACHE_LINE_SHIFT) & CACHE_ENTRY_MASK;
+	this->_cacheTouch(entry, static_cast<uint32_t>(way));
+	uint8_t* d = this->cacheData.data() + CACHE_LINE_OFFSET(entry, static_cast<uint32_t>(way));
+	const uint32_t o = addr & CACHE_BYTE_MASK;
+	for(uint32_t k = 0; k < size; k++) d[(o + k) & CACHE_BYTE_MASK] = static_cast<uint8_t>(value >> (8 * (size - 1 - k)));
+}
+
+// An associative purge (8.4.7, p. 224): a write to the purge area clears the valid bit of every way of the entry
+// whose tag is the address's; the LRU information is left as it was (8.4.5 lists what rewrites it, p. 222). Writes
+// from the OTHER CPU and from the DMA purge nothing: there is no snoop (8.5.2, p. 227).
+//? Table 8.2 (p. 216) purges whatever CE is; with CE clear it is not measured. A purge takes 2 cycles (8.4.7):
+//? not charged past the instruction's state.
+void Sh2::_cachePurgeLine(uint32_t addr)
+{
+	const uint32_t entry = (addr >> CACHE_LINE_SHIFT) & CACHE_ENTRY_MASK;
+	const uint32_t want = (addr & CACHE_TAG_MASK) | CACHE_TAG_VALID;
+	uint32_t* t = this->cacheTags.data() + (entry << 2);
+	for(uint32_t w = 0; w < CACHE_WAYS; w++)
+		if(t[w] == want) t[w] &= ~CACHE_TAG_VALID;
+	if(static_cast<int32_t>(entry) == (this->icLastLine & static_cast<int32_t>(CACHE_ENTRY_MASK))) this->icLastLine = -1;
+}
+
+// The data array read or written directly (8.4.8, p. 224), by its offset: byte, word or longword, big-endian. With
+// two-way mode ways 0 and 1 are the 2 KB of RAM; the ways in use as cache are the cache's lines, and writing them
+// leaves the cache and memory apart, as the manual warns (p. 225).
+uint32_t Sh2::_arrayRead(uint32_t off, uint32_t size) const
+{
+	const uint8_t* c = this->cacheData.data();
+	uint32_t v = 0;
+	for(uint32_t k = 0; k < size; k++) v = (v << 8) | c[(off + k) & CACHE_ARRAY_MASK];
+	return v;
+}
+
+void Sh2::_arrayWrite(uint32_t off, uint32_t value, uint32_t size)
+{
+	uint8_t* c = this->cacheData.data();
+	for(uint32_t k = 0; k < size; k++) c[(off + k) & CACHE_ARRAY_MASK] = static_cast<uint8_t>(value >> (8 * (size - 1 - k)));
+}
+
+// The address array (8.4.9, pp. 225-226): the entry comes from A9-A4 and the way from CCR's W1-W0.
+//? It is accessed in longwords only (p. 225); a byte or word read gives those bytes of the longword here, a byte or
+//? word write is taken as the longword's: what the console does with them is not measured.
+uint32_t Sh2::_addressArrayRead(uint32_t addr, uint32_t size) const
+{
+	const uint32_t entry = (addr >> CACHE_LINE_SHIFT) & CACHE_ENTRY_MASK;
+	const uint32_t way = static_cast<uint32_t>(this->cacheCcr) >> CCR_WAY_SHIFT;
+	const uint32_t t = this->cacheTags[(entry << 2) | way];
+	const uint32_t v = (t & CACHE_TAG_MASK) | (static_cast<uint32_t>(this->cacheLru[entry]) << ADDRESS_ARRAY_LRU_SHIFT)
+		| ((t & CACHE_TAG_VALID) ? ADDRESS_ARRAY_VALID : 0);
+	if(size == 4) return v;
+	const uint32_t shift = 8 * (4 - size - (addr & (4 - size)));
+	return (v >> shift) & ((1u << (8 * size)) - 1);
+}
+
+void Sh2::_addressArrayWrite(uint32_t addr, uint32_t value, uint32_t size)
+{
+	(void)size;
+	const uint32_t entry = (addr >> CACHE_LINE_SHIFT) & CACHE_ENTRY_MASK;
+	const uint32_t way = static_cast<uint32_t>(this->cacheCcr) >> CCR_WAY_SHIFT;
+	this->cacheTags[(entry << 2) | way] = (addr & CACHE_TAG_MASK) | ((addr & ADDRESS_ARRAY_VALID) ? CACHE_TAG_VALID : 0);
+	this->cacheLru[entry] = static_cast<uint8_t>((value >> ADDRESS_ARRAY_LRU_SHIFT) & CACHE_ENTRY_MASK);
+	if(static_cast<int32_t>(entry) == (this->icLastLine & static_cast<int32_t>(CACHE_ENTRY_MASK))) this->icLastLine = -1;
+}
+
+// A write to CCR (writeInternal): the reserved bit reads 0 (p. 214) and the write lands CCR_LAND_STEPS later.
+void Sh2::_ccrWrite()
+{
+	this->internalRegs[CCR_OFF] &= static_cast<uint8_t>(~CCR_RESERVED);
+	this->ccrDelay = CCR_LAND_STEPS;
+}
+
+// A write to CCR lands: CE, ID, OD, TW and the way take effect, and CP purges the whole cache: the valid bits and
+// the LRU information go to 0 (8.4.6, p. 224), and the bit reads 0 again (p. 214).
 void Sh2::_ccrChange()
 {
-	uint32_t ccr = this->internalRegs[0x92];
-	// SWITCH: the instruction cache stays OFF (25-07-2026). It fixed the
-	// SF Alpha slave crash (9-10 crashes -> 0, and headless gave an IDENTICAL
-	// result in the 5 games), but in Sebas's browser the Sega Rally stopped
-	// loading. Since the symptom is on the browser path and does not reproduce headless,
-	// it is turned off until it can be tested in isolation with the browser in front. Set to true
-	// to test it again; the rest of the cache code stays intact.
-	const bool CACHE_INSTR_ENABLED = true;
-	this->cacheOn = CACHE_INSTR_ENABLED && (ccr & 0x01) != 0;   // CE
-	if(ccr & 0x10)                              // CP: purges everything and the bit reads 0
+	this->ccrDelay = 0;
+	const uint8_t ccr = static_cast<uint8_t>(this->internalRegs[CCR_OFF]);
+	this->cacheCcr = static_cast<uint8_t>(ccr & ~CCR_CP);
+	this->cacheOn = (ccr & CCR_CE) != 0;
+	if(ccr & CCR_CP)
 	{
-		std::fill(this->icTags.begin(), this->icTags.end(), -1);
+		for(uint32_t& t : this->cacheTags) t &= ~CACHE_TAG_VALID;
+		this->cacheLru.fill(0);
 		this->icLastLine = -1;
-		this->internalRegs[0x92] = ccr & ~0x10;
+		this->internalRegs[CCR_OFF] = static_cast<uint8_t>(ccr & ~CCR_CP);
 	}
+}
+
+// What the bus answers to a read of the size, with no cache in the way.
+uint32_t Sh2::_busRead(uint32_t addr, uint32_t size)
+{
+	if(size == 1) return this->bus.readByte(addr);
+	if(size == 2) return this->bus.readWord(addr);
+	return this->bus.readLong(addr);
+}
+
+// A data read after the on-chip modules: the partition decides (table 8.2, p. 216). The data array and the address
+// array are the cache's own; the cache area with the cache on goes through it, but TAS.B's read never does (8.4.4,
+// p. 221); the rest reaches the bus.
+uint32_t Sh2::_memRead(uint32_t addr, uint32_t size)
+{
+	const uint32_t part = addr >> 29;
+	if(part == PART_DATA_ARRAY) return this->_arrayRead(addr & CACHE_ARRAY_MASK, size);
+	if(part == PART_ADDRESS_ARRAY) return this->_addressArrayRead(addr, size);
+	if(part == PART_CACHE && this->cacheOn && !this->cacheThroughRead) return this->_cacheRead(addr, size);
+	this->_busWaitAdd(addr, size, false);
+	return this->_busRead(addr, size);
+}
+
+// A data write after the on-chip modules: the data array, an associative purge, the address array, or the bus, and
+// with the cache on a write to the cache area also writes a line that holds it (write-through, 8.4.2, p. 219). A
+// write to the cache-through area writes no line, even one that holds the address (8.4.3, p. 220).
+void Sh2::_memWrite(uint32_t addr, uint32_t value, uint32_t size)
+{
+	const uint32_t part = addr >> 29;
+	if(part == PART_DATA_ARRAY) { this->_arrayWrite(addr & CACHE_ARRAY_MASK, value, size); return; }
+	if(part == PART_PURGE) { this->_cachePurgeLine(addr); return; }
+	if(part == PART_ADDRESS_ARRAY) { this->_addressArrayWrite(addr, value, size); return; }
+	this->_busWaitAdd(addr, size, true);
+	if(size == 1) this->bus.writeByte(addr, static_cast<uint8_t>(value));
+	else if(size == 2) this->bus.writeWord(addr, static_cast<uint16_t>(value));
+	else this->bus.writeLong(addr, value);
+	if(part == PART_CACHE && this->cacheOn) this->_cacheWriteHit(addr, value, size);
 }
 
 // ---------- What the bus holds this CPU for (#117) ----------
@@ -1227,10 +1438,9 @@ void Sh2::_ccrChange()
 //
 // An access that reaches the bus: through the cache-through partition (001), or through the cacheable one (000)
 // with the cache off. The other partitions are the chip's own (table 8.2, p. 216) and the callers resolve them
-// before. With the cache on, a read of the cacheable partition is taken as a hit; a write goes to the bus all
-// the same (write-through).
-//? The data cache is not emulated (#116): its misses' line fills aren't charged until it is. A hit costs the
-//? console more than its state when its access meets a fetch in the cache (#227).
+// before. With the cache on, a read of the cacheable partition goes through the cache (_cacheRead), which calls this
+// only for a miss with OD set; a write goes to the bus all the same (write-through).
+//? A hit costs the console more than its state when its access meets a fetch in the cache (#227).
 //
 // It first waits for the bus: until this CPU's last write has let it go (busFree), and for the other SH-2's share
 // of the last segment (busContention). A read then holds the CPU its figure; a write holds it less (the bus finishes
@@ -1243,8 +1453,7 @@ void Sh2::_busWaitAdd(uint32_t addr, uint32_t size, bool write)
 {
 	const BusWaits* w = this->bus.waits;
 	const uint32_t part = addr >> 29;
-	// The cache is write-through (SH7604 manual 8.1): a write to the cacheable partition goes to the bus as well.
-	if(!w || part > 1 || (part == 0 && this->cacheOn && !write)) return;
+	if(!w || part > PART_CACHE_THROUGH) return;
 	const BusWaits& e = w[(addr & 0x07FFFFFF) >> 16];
 	const uint32_t i = size >> 1;
 	const int64_t now = this->cycles * 100 + this->busWait;
@@ -1311,18 +1520,18 @@ void Sh2::busSegmentEnd()
 // Each access first checks table 4.6 (p. 71, accessErrs): the error waits for the instruction's end
 // (_addressError) and the access goes on. Writes to the synchronous DRAM mode space never err (note 1).
 //ok, 22-11-2026 (#72)
-uint8_t Sh2::readByte(uint32_t addr)  { if(this->ubc.data) return static_cast<uint8_t>(this->_ubcRead(addr, 1)); if(accessErrs(addr, 1)) this->_addressError(addr, 1, "byte read", this->_aeLate(addr, false)); if(this->isInternalReg(addr)){ if(this->_isInternalCounter(addr)) this->readInternalReg = true; return this->readInternal(addr, 1) & 0xFF; }   if(this->isDataArray(addr)) return this->cacheData[addr & 0xFFF]; this->_busWaitAdd(addr, 1, false); return this->bus.readByte(addr); }
-uint16_t Sh2::readWord(uint32_t addr)  { if(this->ubc.data) return static_cast<uint16_t>(this->_ubcRead(addr, 2)); if(accessErrs(addr, 2)) this->_addressError(addr, 2, "word read", this->_aeLate(addr, false)); if(this->isInternalReg(addr)){ if(this->_isInternalCounter(addr)) this->readInternalReg = true; return this->readInternal(addr, 2) & 0xFFFF; } if(this->isDataArray(addr)){ const uint8_t* c = this->cacheData.data(); uint32_t o = addr & 0xFFF; return static_cast<uint16_t>(((static_cast<uint16_t>(c[o]) << 8) | c[(o + 1) & 0xFFF]) ); } this->_busWaitAdd(addr, 2, false); return this->bus.readWord(addr); }
-uint32_t Sh2::readLong(uint32_t addr)  { if(this->ubc.data) return this->_ubcRead(addr, 4); if(accessErrs(addr, 4)) this->_addressError(addr, 4, "longword read", this->_aeLate(addr, false)); if(this->isInternalReg(addr)){ if(this->_isInternalCounter(addr)) this->readInternalReg = true; return this->readInternal(addr, 4); }    if(this->isDataArray(addr)){ const uint8_t* c = this->cacheData.data(); uint32_t o = addr & 0xFFF; return ((static_cast<uint32_t>(c[o]) << 24) | (static_cast<uint32_t>(c[(o + 1) & 0xFFF]) << 16) | (static_cast<uint32_t>(c[(o + 2) & 0xFFF]) << 8) | static_cast<uint32_t>(c[(o + 3) & 0xFFF])); } this->_busWaitAdd(addr, 4, false); return this->bus.readLong(addr); }
+uint8_t Sh2::readByte(uint32_t addr)  { if(this->ubc.data) return static_cast<uint8_t>(this->_ubcRead(addr, 1)); if(accessErrs(addr, 1)) this->_addressError(addr, 1, "byte read", this->_aeLate(addr, false)); if(this->isInternalReg(addr)){ if(this->_isInternalCounter(addr)) this->readInternalReg = true; return this->readInternal(addr, 1) & 0xFF; }   return static_cast<uint8_t>(this->_memRead(addr, 1)); }
+uint16_t Sh2::readWord(uint32_t addr)  { if(this->ubc.data) return static_cast<uint16_t>(this->_ubcRead(addr, 2)); if(accessErrs(addr, 2)) this->_addressError(addr, 2, "word read", this->_aeLate(addr, false)); if(this->isInternalReg(addr)){ if(this->_isInternalCounter(addr)) this->readInternalReg = true; return this->readInternal(addr, 2) & 0xFFFF; } return static_cast<uint16_t>(this->_memRead(addr, 2)); }
+uint32_t Sh2::readLong(uint32_t addr)  { if(this->ubc.data) return this->_ubcRead(addr, 4); if(accessErrs(addr, 4)) this->_addressError(addr, 4, "longword read", this->_aeLate(addr, false)); if(this->isInternalReg(addr)){ if(this->_isInternalCounter(addr)) this->readInternalReg = true; return this->readInternal(addr, 4); }    return this->_memRead(addr, 4); }
 
 // this.writeOnWrap marks that the loop pass touched memory: if it wrote, it is NOT
 // an idle loop (it moves state forward outside the registers), so it is not skipped.
-// Writes from THIS CPU invalidate its own cache line (self-modifying code),
-// and those to the purge area invalidate the mirrored line. Those from the OTHER CPU and from the DMA do not
-// invalidate anything: that non-coherence is what saves the slave (see readInstr).
-void Sh2::writeByte(uint32_t addr, uint32_t value) { if(this->ubc.data) this->_ubcCycle(addr, 1, true, false, false, value & 0xFF); if(accessErrs(addr, 1) && !isSdramMode(addr)) this->_addressError(addr, 1, "byte write", this->_aeLate(addr, true)); this->writeOnWrap = true; if(this->isInternalReg(addr)) this->writeInternal(addr, value, 1); else if(this->isDataArray(addr)) this->cacheData[addr & 0xFFF] = value & 0xFF; else if(this->isPurge(addr)){ if(this->cacheOn) this->_icInvalidate((addr & 0x1FFFFFFF)); } else { this->_busWaitAdd(addr, 1, true); this->bus.writeByte(addr, value); if(this->cacheOn) this->_icInvalidate(addr); } }
-void Sh2::writeWord(uint32_t addr, uint32_t value) { if(this->ubc.data) this->_ubcCycle(addr, 2, true, false, false, value & 0xFFFF); if(accessErrs(addr, 2) && !isSdramMode(addr)) this->_addressError(addr, 2, "word write", this->_aeLate(addr, true)); this->writeOnWrap = true; if(this->isInternalReg(addr)) this->writeInternal(addr, value, 2); else if(this->isDataArray(addr)){ uint8_t* c = this->cacheData.data(); uint32_t o = addr & 0xFFF; c[o] = (value >> 8) & 0xFF; c[(o + 1) & 0xFFF] = value & 0xFF; } else if(this->isPurge(addr)){ if(this->cacheOn) this->_icInvalidate((addr & 0x1FFFFFFF)); } else { this->_busWaitAdd(addr, 2, true); this->bus.writeWord(addr, value); if(this->cacheOn) this->_icInvalidate(addr); } }
-void Sh2::writeLong(uint32_t addr, uint32_t value) { if(this->ubc.data) this->_ubcCycle(addr, 4, true, false, false, value); if(accessErrs(addr, 4) && !isSdramMode(addr)) this->_addressError(addr, 4, "longword write", this->_aeLate(addr, true)); this->writeOnWrap = true; if(this->isInternalReg(addr)) this->writeInternal(addr, value, 4); else if(this->isDataArray(addr)){ uint8_t* c = this->cacheData.data(); uint32_t o = addr & 0xFFF; c[o] = (value >> 24) & 0xFF; c[(o + 1) & 0xFFF] = (value >> 16) & 0xFF; c[(o + 2) & 0xFFF] = (value >> 8) & 0xFF; c[(o + 3) & 0xFFF] = value & 0xFF; } else if(this->isPurge(addr)){ if(this->cacheOn) this->_icInvalidate((addr & 0x1FFFFFFF)); } else { this->_busWaitAdd(addr, 4, true); this->bus.writeLong(addr, value); if(this->cacheOn) this->_icInvalidate(addr); } }
+// Writes from THIS CPU write a line of its cache that holds the address (_memWrite), and those to the purge area
+// clear the mirrored line. Those from the OTHER CPU and from the DMA reach no line: that non-coherence is what
+// saves the SF Alpha's slave (see the constructor).
+void Sh2::writeByte(uint32_t addr, uint32_t value) { if(this->ubc.data) this->_ubcCycle(addr, 1, true, false, false, value & 0xFF); if(accessErrs(addr, 1) && !isSdramMode(addr)) this->_addressError(addr, 1, "byte write", this->_aeLate(addr, true)); this->writeOnWrap = true; if(this->isInternalReg(addr)) this->writeInternal(addr, value, 1); else this->_memWrite(addr, value & 0xFF, 1); }
+void Sh2::writeWord(uint32_t addr, uint32_t value) { if(this->ubc.data) this->_ubcCycle(addr, 2, true, false, false, value & 0xFFFF); if(accessErrs(addr, 2) && !isSdramMode(addr)) this->_addressError(addr, 2, "word write", this->_aeLate(addr, true)); this->writeOnWrap = true; if(this->isInternalReg(addr)) this->writeInternal(addr, value, 2); else this->_memWrite(addr, value & 0xFFFF, 2); }
+void Sh2::writeLong(uint32_t addr, uint32_t value) { if(this->ubc.data) this->_ubcCycle(addr, 4, true, false, false, value); if(accessErrs(addr, 4) && !isSdramMode(addr)) this->_addressError(addr, 4, "longword write", this->_aeLate(addr, true)); this->writeOnWrap = true; if(this->isInternalReg(addr)) this->writeInternal(addr, value, 4); else this->_memWrite(addr, value, 4); }
 
 // The SCI's registers (offsets from H'FFFFFE00) and the bits the transmitter uses: SH7604 hardware
 // manual, section 13.2, table 13.2 (p. 335) for the addresses, 13.2.5 SMR (p. 336), 13.2.6 SCR
@@ -1436,6 +1645,8 @@ void Sh2::_sciRecalc()
 uint32_t Sh2::readInternal(uint32_t addr, uint32_t size)
 	{
 		const uint32_t off = (addr & 0x1FF);
+		// A read of CCR waits for a write to it that hasn't landed (7.11.2, pp. 210-211; CCR_LAND_STEPS).
+		if(this->ccrDelay != 0 && off <= CCR_OFF && off + size > CCR_OFF) this->_ccrChange();
 		// SSR: it is the only point through which the transmitter is observed. See _sciPutToDay.
 		if(off == 0x04) this->_sciPutToDay();
 		// The DMAC is resolved BEFORE the switch: its registers are NOT mirrored and the
@@ -1615,8 +1826,8 @@ uint32_t Sh2::readInternal(uint32_t addr, uint32_t size)
 		}
 		// TCR (0x16) sets the FRT's cached prescaler: if the write touches it, recalculate.
 		if(off <= 0x16 && off + size > 0x16) this->_frtRecalc();
-		// CCR (0x92) turns the cache on/off (CE) and purges it (CP).
-		if(off <= 0x92 && off + size > 0x92) this->_ccrChange();
+		// CCR (0x92) turns the cache on/off (CE) and purges it (CP), once the write lands (_ccrWrite).
+		if(off <= CCR_OFF && off + size > CCR_OFF) this->_ccrWrite();
 		// The UBC's registers (#213): what the bus cycles are compared against is put together again.
 		if(off < UBC_END && off + size > UBC_FIRST) this->_ubcRecalc();
 	}
@@ -2243,6 +2454,8 @@ SH2_STEP_INLINE uint16_t Sh2::_stepFetch()
 SH2_STEP_INLINE void Sh2::_stepEnd(const StepFrame& frame, uint16_t op)
 {
 	this->_aeCount(frame.aeWaits);
+	// A CCR write lands at the end of the instruction after the one that wrote it (CCR_LAND_STEPS).
+	if(this->ccrDelay != 0 && --this->ccrDelay == 0) this->_ccrChange();
 	// REAL cost of the instruction (see SH2_CYCLES above), not a fixed 1. The
 	// conditionals that branch add their extra from group8(), so here the table is read
 	// AFTER executing: if it were added before, group8's += would be overwritten.
@@ -3027,7 +3240,11 @@ void Sh2::tas(int n)
 		return;
 	}
 	if(tasErrs(addr)) this->_addressError(addr, 1, "TAS.B", AE_LATE_TAS);   // table 4.6 (#72)
+	// Its read is cache-through even in the cache area; its write compares the tags and writes a line that holds the
+	// address, as any write (8.4.4, p. 221).
+	this->cacheThroughRead = true;
 	const uint8_t val = this->readByte(addr);
+	this->cacheThroughRead = false;
 	this->setFlagT((val == 0) ? true : false);
 	this->writeByte(addr, val | 0x80);
 }
