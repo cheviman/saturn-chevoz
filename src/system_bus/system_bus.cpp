@@ -258,6 +258,8 @@ saturn::SystemBus::SystemBus() {
     scsp.sample = 0;
     scsp.tCount = {0, 0, 0};
     scsp.tReload = {-1, -1, -1};
+    scsp.midiOutCount = 0;
+    scsp.midiOutLeft = 0.0;
     scsp.dmaInProgress = false;
     scsp.dmaRemaining = 0;
     scsp.dmaFrac = 0.0;
@@ -3340,6 +3342,20 @@ case 0x55:   // Exec FAD Search: searches for a sector by FAD within a partition
 	}
 
 	// ---------- SCSP: sound registers, accessible by the SH-2 and the 68k ----------
+// The MIDI interface (ST-077-R2 p. 89-92, #277): 31.25 Kbps, a 4-byte FIFO each way, MOBUF in $407, the flags
+// in $404's high byte (Figure 4.3).
+//? Ten bits a byte (a start, eight data and a stop) is the MIDI standard's framing: the manual names only the rate.
+static constexpr double BUS_MIDI_BAUD = 31250.0;
+static constexpr double BUS_MIDI_BITS_PER_BYTE = 10.0;
+static constexpr double BUS_SCSP_FS = 44100.0;
+static constexpr double BUS_MIDI_BYTE_SAMPLES = BUS_MIDI_BITS_PER_BYTE / BUS_MIDI_BAUD * BUS_SCSP_FS;
+static constexpr int32_t BUS_MIDI_FIFO_BYTES = 4;
+static constexpr uint32_t BUS_MIDI_MOBUF = 0x407;
+static constexpr uint8_t BUS_MIDI_MOFULL = 0x10;   // bit 12 of $404
+static constexpr uint8_t BUS_MIDI_MOEMP = 0x08;    // bit 11
+static constexpr uint8_t BUS_MIDI_MIEMP = 0x01;    // bit 8
+static constexpr uint32_t BUS_SCI_MIDI_OUT = 0x200;   // SCIPD/MCIPD bit 9 (p. 97, Figure 4.63)
+
 // ==== chunk system_bus_12 ====
 uint32_t SystemBus::scspRead(uint32_t off, int size)
 {
@@ -3350,6 +3366,8 @@ uint32_t SystemBus::scspRead(uint32_t off, int size)
 	if(off < 0x406 && off + size > 0x404) this->_scspRefreshMidi();
 	// DSP internal buffers ($C00-$EBF): TEMP, MEMS and MIXS.
 	if(off >= 0xC00 && off < 0xEC0) this->_scspRefreshDsp(off);
+	//? Write-only bits read 0 (ST-077-R2 p. 35); here every other bit reads what was written, and the manual's own
+	//? tables disagree on MCIEB and MCIRE: #291, for the console to decide.
 	return this->_readRegBE(this->scspRam.data(), off, size);
 }
 
@@ -3393,23 +3411,21 @@ void SystemBus::_scspRefreshDsp(uint32_t off)   //ok, 28-07-2026
 }
 
 // $404: MOFULL(12) MOEMP(11) MIOVF(10) MIFULL(9) MIEMP(8) + MIBUF[7:0].
-// The two MIDI FIFOs are ALWAYS EMPTY, and it is not a simplification: the SCSP
-// has the 31.25 Kbps serial interface, but the Saturn includes no MIDI
-// peripheral circuit and no MIDI DIN connector, so MIDI
-// applications cannot be created. Without a connector not a single byte comes in through MIDI-IN, and whatever
-// is written to MOBUF goes out and leaves the output FIFO empty again.
-// Why it matters: the bank started at ZEROS, i.e. MOEMP=0 and MIEMP=0 -both FIFOs
-// "with data"-, which is the impossible state. A driver waiting for MOEMP to transmit
-// spins forever. Daytona and Virtua Cop READ this register (measured with
-// diag/scsp-fidelity.mjs).
-//? The associated interrupt bits (SCIPD bit 3 "MIDI input" and bit 9 "MIDI output")
-//? are never raised, and rightly so: they are defined by TRANSITION -when the
-//? MIDI-IN side FIFO captures data from an empty state, and when the
-//? MIDI-OUT side FIFO becomes empty- and without a connector there is
-//? neither of the two transitions.
-void SystemBus::_scspRefreshMidi()   //ok, 27-07-2026
+// The SCSP has the 31.25 Kbps serial interface, but the Saturn includes no MIDI peripheral circuit and no MIDI DIN
+// connector (ST-077-R2 p. 89): not a single byte comes in through MIDI-IN, so its FIFO is always empty (MIEMP 1,
+// MIBUF 0) and SCIPD bit 3, raised when it captures data from empty (p. 98, Table 4.38), never comes.
+// MIDI-OUT needs no connector: a byte written to MOBUF goes out at 31.25 Kbps from a 4-byte FIFO (p. 90-92), so
+// MOEMP is 0 until it is all out, MOFULL 1 while the four are in, and bit 9 is raised when the FIFO becomes empty
+// and cancelled when MOBUF is written (p. 98, Table 4.38). (Before #277 a written byte was out at once: MOEMP never
+// fell and bit 9 never came.)
+// Why the flags matter: the bank started at ZEROS, i.e. MOEMP=0 and MIEMP=0 -both FIFOs "with data"-, the
+// impossible state. A driver waiting for MOEMP to transmit spins forever. Daytona and Virtua Cop READ this register
+// (measured with diag/scsp-fidelity.mjs).
+void SystemBus::_scspRefreshMidi()
 {
-	this->scspRam[0x404] = 0x09;   // MOEMP (bit 11) + MIEMP (bit 8)
+	const int32_t out = this->scsp.midiOutCount;
+	this->scspRam[0x404] = static_cast<uint8_t>(BUS_MIDI_MIEMP | (out == 0 ? BUS_MIDI_MOEMP : 0) |
+		(out >= BUS_MIDI_FIFO_BYTES ? BUS_MIDI_MOFULL : 0));
 	this->scspRam[0x405] = 0x00;   // MIBUF: no data
 }
 
@@ -3666,10 +3682,24 @@ void SystemBus::scspWrite(uint32_t off, uint32_t val, int size)
 	// per frame, so the error shows right away.
 	//? To try it again it has to be done ONE AT A TIME and with Rally alongside: the
 	//? symptom comes from the driver running faster, not from the mix.
-	if(off >= 0x418 && off < 0x41E)
+	//? #289: the count from the write, with bit 10 every sample and the 68000 at sample grain.
+	// Only a write that reaches TIMx's byte sets the count: a byte written to TxCTL alone sets no TIMx (p. 94:
+	// counting begins after TIMA, TIMB and TIMC are set). (Before #277 any write to the word reloaded it.)
+	for(int i = 0; i < 3; i++)
 	{
-		int i = (off - 0x418) >> 1;
-		scsp.tReload[i] = scspRam[0x419 + i * 2] & 0xFF;
+		const uint32_t tim = 0x419 + i * 2;
+		if(off <= tim && off + size > tim) scsp.tReload[i] = scspRam[tim] & 0xFF;
+	}
+	// MOBUF ($407): a byte into the MIDI-OUT FIFO, which cancels the "became empty" interrupt (p. 98, Table 4.38).
+	//? A byte written while the FIFO is full is dropped: the manual says nothing of it.
+	if(off <= BUS_MIDI_MOBUF && off + size > BUS_MIDI_MOBUF)
+	{
+		if(scsp.midiOutCount < BUS_MIDI_FIFO_BYTES)
+		{
+			if(scsp.midiOutCount == 0) scsp.midiOutLeft = BUS_MIDI_BYTE_SAMPLES;
+			scsp.midiOutCount++;
+		}
+		_scspClearPending(BUS_SCI_MIDI_OUT);
 	}
 	// DEXE ($416 bit 12): the DMA transfer starts when this bit is set to 1.
 	// The range starts at 0x414 because a long there overwrites both registers.
@@ -3709,6 +3739,17 @@ void SystemBus::scspTick(uint32_t samples)
 	for(uint32_t n = 0; n < samples; n++)
 	{
 		s.sample = (s.sample + 1) & 0x7FFFFFFF;
+		// MIDI-OUT: the FIFO sends a byte every BUS_MIDI_BYTE_SAMPLES; emptied, it raises bit 9 (p. 98).
+		if(s.midiOutCount > 0)
+		{
+			s.midiOutLeft -= 1.0;
+			if(s.midiOutLeft <= 0.0)
+			{
+				s.midiOutCount--;
+				if(s.midiOutCount > 0) s.midiOutLeft += BUS_MIDI_BYTE_SAMPLES;
+				else _scspSetPending(BUS_SCI_MIDI_OUT);
+			}
+		}
 		for(int i = 0; i < 3; i++)
 		{
 			// TxCTL sets every how many samples it increments (0 = once
@@ -3740,11 +3781,20 @@ void SystemBus::scspTick(uint32_t samples)
 	//? So the underlying bug is NOT this flag: it is that the 68000 can only observe the
 	//? chip every 2-3 samples (see "the grain is set by the interleave"). Raising it per
 	//? sample without the 68000 running per sample gives the driver more edges than
-	//? the hardware would show it. The two things go TOGETHER or not at all.
+	//? the hardware would show it. The two things go TOGETHER or not at all. #289.
 	_scspSetPending(0x400);
 	_scspEvalInt();
 	// Generate the audio of the 32 slots for this block of samples.
 	if(scspEngine) scspEngine->advance(samples);
+}
+
+// Cancels interrupt requests in SCIPD and MCIPD by themselves, as the MIDI-OUT one is when MOBUF is written.
+void SystemBus::_scspClearPending(uint32_t bits)
+{
+	uint32_t scipd = ((static_cast<uint32_t>(scspRam[0x420]) << 8) | static_cast<uint32_t>(scspRam[0x421])) & ~bits;
+	scspRam[0x420] = (scipd >> 8) & 0xFF; scspRam[0x421] = scipd & 0xFF;
+	uint32_t mcipd = ((static_cast<uint32_t>(scspRam[0x42C]) << 8) | static_cast<uint32_t>(scspRam[0x42D])) & ~bits;
+	scspRam[0x42C] = (mcipd >> 8) & 0xFF; scspRam[0x42D] = mcipd & 0xFF;
 }
 
 void SystemBus::_scspSetPending(uint32_t bits)
