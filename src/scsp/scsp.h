@@ -1,9 +1,9 @@
 /**
  *    Name:         scsp.h
  *    Description:  Sega Saturn SCSP (Sound Control and Synthesis Processor); a line-for-line port of htmlsaturn's scsp.js.
- *    Version:      0.4.0
+ *    Version:      0.4.1
  *    Created:      16-11-2026
- *    Modified:     28-11-2026
+ *    Modified:     29-11-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -59,6 +59,17 @@ static constexpr int SCSP_MDSL_LATEST_BIAS = 0x20 - 0x1C;
 static constexpr int SCSP_MDSL_GENERATION = 0x20;
 // The FM shift has 10 valid address bits: past 1K words it goes back to 0 (p. 68, "Concerning Clipping Process").
 static constexpr int SCSP_FM_SHIFT_WRAP = 1 << 10;
+// The interpolator: the sound source block is "44.1KHz fixed, primary interpolation" (ST-077-R2 p. 11), the block
+// diagram's Interpolator "interpolates the wave form data" (p. 15) and it runs in OP4, after the read (p. 56, Figure
+// 4.30). A slot's sample is the line between the two samples around the phase, weighted by the phase's fraction.
+//? Which bits of the fraction the chip's interpolator keeps is not in the manual: all of the phase counter's
+//? SCSP_FREQ_LB, the resolution FNS has at OCT 0 (p. 73), so a step the registers can name lands on its own weight.
+static constexpr int SCSP_INTERP_FRAC_BITS = SCSP_FREQ_LB;
+static constexpr int SCSP_INTERP_FRAC_MASK = (1 << SCSP_INTERP_FRAC_BITS) - 1;
+// An 8-bit sample goes into the interpolator as the high byte of a 16-bit one, so both formats are interpolated and
+// leveled at the same scale. //? The manual gives only "8Bit PCM data 2'S complement" (p. 37, Table 4.13): the scale
+// is the engine's since htmlsaturn (the shift by SCSP_ENV_HB - 8 it replaces gave the same level).
+static constexpr int SCSP_PCM8_TO_16 = 8;
 
 static constexpr int PHASE_ATTACK  = 0;
 static constexpr int PHASE_DECAY   = 1;
