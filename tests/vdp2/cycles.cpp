@@ -6,9 +6,9 @@
  *                  the manual's rules, never from a run. Built with -DVDP2_CYCLES_FRAMES_ONLY against the VDP2
  *                  before #130, it checks only the layers and pixels, and fails: there the screens without
  *                  their reads are still drawn.
- *    Version:      0.1.0
+ *    Version:      0.1.1
  *    Created:      22-11-2026
- *    Modified:     22-11-2026
+ *    Modified:     29-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "system_bus/system_bus.h"
@@ -528,7 +528,7 @@ int main()
 		std::vector<std::string> diffs;
 		// configFromRegisters() returns a config the caller owns (new)
 		std::unique_ptr<saturn::Vdp2::Vdp2Config> cfg(vdp2->configFromRegisters());
-		if(!cfg)
+		if(cfg->displayOff)
 		{
 			std::printf("%s: FAIL\n\tno config (display off)\n", c.name.c_str());
 			failCases++;

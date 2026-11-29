@@ -1,9 +1,9 @@
 /**
  *    Name:         vdp2.h
  *    Description:  Sega Saturn VDP2 background/layer processor and final video composition; a line-for-line port of htmlsaturn's vdp2.js.
- *    Version:      0.1.7
+ *    Version:      0.1.8
  *    Created:      16-11-2026
- *    Modified:     28-11-2026
+ *    Modified:     29-11-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -241,6 +241,7 @@ public:
         std::vector<LayerConfig> layers;
         PatternsCycle patternsCycle;
         std::vector<CycleFault> cycleFaults;   // #130: empty when every screen has its reads
+        bool displayOff{};                     // #249: TVMD DISP at 0, the frame is the blanking's colour
     };
 
     // --- State ---

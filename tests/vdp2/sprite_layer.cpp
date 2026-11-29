@@ -8,9 +8,9 @@
  *                  scene without it. Built with -DSPRITE_LAYER_BEFORE_157_159 against the core before #157 and
  *                  #159, or -DSPRITE_LAYER_BEFORE_168 against the core before #168, it composes as that core can,
  *                  and fails the feature scenes.
- *    Version:      0.1.1
+ *    Version:      0.1.2
  *    Created:      23-11-2026
- *    Modified:     23-11-2026
+ *    Modified:     29-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "system_bus/system_bus.h"
@@ -212,7 +212,7 @@ namespace
 			if(vdp1) vdp1->publishSpriteWindow();
 			vdp2->fieldForced = 0;
 			std::unique_ptr<saturn::Vdp2::Vdp2Config> cfg(vdp2->configFromRegisters());
-			if(!cfg) return false;
+			if(cfg->displayOff) return false;
 			vdp2->render(cfg.get());
 			if(vdp1)
 			{

@@ -6,9 +6,9 @@
  *                  (Figures 7.2 and 7.4, pp.173-175: one entry per line, both fields' lines stored together in
  *                  double-density interlace). The core before #170 fails grow_240, grow_448 and tvmd_between and
  *                  passes the controls (steady_224, shrink_224 and every first frame).
- *    Version:      0.1.0
+ *    Version:      0.1.1
  *    Created:      28-11-2026
- *    Modified:     28-11-2026
+ *    Modified:     29-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "system_bus/system_bus.h"
@@ -172,7 +172,7 @@ namespace
 			{
 				vdp2->fieldForced = f;
 				std::unique_ptr<saturn::Vdp2::Vdp2Config> cfg(vdp2->configFromRegisters());
-				if(!cfg)
+				if(cfg->displayOff)
 				{
 					std::printf("%s: no picture\n", name);
 					return false;
@@ -309,7 +309,7 @@ int main()
 		// now), so it must read the tables again for them. On the core before #170 this render reads past the end of
 		// the 224-entry tables (no table check here: that read is the case).
 		std::unique_ptr<saturn::Vdp2::Vdp2Config> cfg(r.vdp2->configFromRegisters());
-		if(cfg)
+		if(!cfg->displayOff)
 		{
 			r.reg(TVMD, TV_240);
 			r.vdp2->render(cfg.get());
