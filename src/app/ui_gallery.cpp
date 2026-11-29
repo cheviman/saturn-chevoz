@@ -227,17 +227,25 @@ namespace app
 	{
 		const ImVec2 at = ImGui::GetCursorScreenPos();
 		ImGui::PushID(d.path.c_str());
-		const bool pressed = ImGui::InvisibleButton("card", ImVec2(CARD_WIDTH * k, CARD_HEIGHT * k));
+		// EnableNav: ImGui 1.92 leaves an InvisibleButton out of the pad's navigation otherwise (ImGuiItemFlags_NoNav).
+		const bool pressed = ImGui::InvisibleButton("card", ImVec2(CARD_WIDTH * k, CARD_HEIGHT * k), ImGuiButtonFlags_EnableNav);
 		const bool focused = ImGui::IsItemFocused();
 		const bool hovered = ImGui::IsItemHovered();
 		bool start = false;
-		// A press by the mouse selects (it comes with the button's release); by the pad or the keyboard it starts.
+		// A press by the mouse selects (it comes with the button's release); by the pad (A) or the keyboard (Enter),
+		// ImGui's nav activation, it starts.
 		if(pressed && !ImGui::IsMouseReleased(ImGuiMouseButton_Left)) start = true;
-		// The grid takes no nav inputs of ImGui's (drawGallery), so A and Enter are read here.
-		if(ImGui::IsItemFocused() && (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceDown, false) || ImGui::IsKeyPressed(ImGuiKey_Enter, false)
-			|| ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false))) start = true;
 		if(hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) start = true;
-		if(pressed || focused || (hovered && ImGui::GetIO().MouseDelta.x + ImGui::GetIO().MouseDelta.y != 0.0f)) state.selectedKey = d.key();
+		// The pointer moving onto a card takes the focus too, so the card the pad focused before doesn't take the
+		// selection back on the frames the mouse stands still (Sebas, 29-11-2026: it marked the hovered card, then
+		// flickered back to the one selected before).
+		const ImVec2 delta = ImGui::GetIO().MouseDelta;
+		if(hovered && !focused && (delta.x != 0.0f || delta.y != 0.0f))
+		{
+			ImGui::SetFocusID(ImGui::GetItemID(), ImGui::GetCurrentWindow());
+			ImGui::SetNavCursorVisible(false);
+		}
+		if(pressed || focused || (hovered && (delta.x != 0.0f || delta.y != 0.0f))) state.selectedKey = d.key();
 		if(focused)
 		{
 			state.focusedTitle = d.title;
@@ -297,14 +305,39 @@ namespace app
 		dl->AddText(app.fonts.mono, size, ImVec2(at.x + width - ROW_INSET * k - w, y), theme::TEXT, cut.c_str());
 	}
 
+	// A tooltip of the gallery's: a charcoal pill with light text, the design's small size, padded and rounded,
+	// shown after the pointer rests on the item (Sebas, 29-11-2026: "el tooltip esta feo", ImGui's default box).
+	constexpr float TIP_PAD_X = 10.0f;
+	constexpr float TIP_PAD_Y = 6.0f;
+	constexpr float TIP_ROUNDING = 8.0f;
+	constexpr float TIP_OFFSET = 10.0f;        // under the item, not under the pointer
+
+	static void tooltip(App& app, const char* text, float k)
+	{
+		if(!ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) return;
+		const ImVec2 item = ImGui::GetItemRectMin(), itemMax = ImGui::GetItemRectMax();
+		ImGui::SetNextWindowPos(ImVec2((item.x + itemMax.x) * 0.5f, itemMax.y + TIP_OFFSET * k), ImGuiCond_Always, ImVec2(0.5f, 0.0f));
+		ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(TIP_PAD_X * k, TIP_PAD_Y * k));
+		ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, TIP_ROUNDING * k);
+		ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize, 0.0f);
+		ImGui::PushStyleColor(ImGuiCol_PopupBg, theme::TEXT);
+		ImGui::PushStyleColor(ImGuiCol_Text, theme::ON_ACCENT);
+		if(ImGui::BeginTooltip())
+		{
+			ImGui::PushFont(app.fonts.ui, SIZE_SMALL * k);
+			ImGui::TextUnformatted(text);
+			ImGui::PopFont();
+			ImGui::EndTooltip();
+		}
+		ImGui::PopStyleColor(2);
+		ImGui::PopStyleVar(3);
+	}
+
 	// A button of the design's: a rounded box filled with `fill`, its label centred. Nav-focusable.
 	static bool boxButton(const char* id, const char* label, ImVec2 size, ImU32 fill, ImU32 text, ImFont* font, float points, float k)
 	{
 		const ImVec2 at = ImGui::GetCursorScreenPos();
-		bool pressed = ImGui::InvisibleButton(id, size);
-		// The details take no nav inputs of ImGui's (drawGallery): A and Enter are read here.
-		if(ImGui::IsItemFocused() && (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceDown, false) || ImGui::IsKeyPressed(ImGuiKey_Enter, false)))
-			pressed = true;
+		const bool pressed = ImGui::InvisibleButton(id, size, ImGuiButtonFlags_EnableNav);
 		ImDrawList* dl = ImGui::GetWindowDrawList();
 		const bool hot = ImGui::IsItemHovered() || ImGui::IsItemFocused();
 		dl->AddRectFilled(at, ImVec2(at.x + size.x, at.y + size.y), fill, theme::ROUNDING * k);
@@ -379,21 +412,17 @@ namespace app
 		const ImGuiID star = ImGui::GetItemID();
 		const bool onStar = ImGui::IsItemFocused();
 		state.inDetails = onPlay || onStar;
-		// The pad in the details, moved by hand as the grid is: X brings it to Play, right and left go between Play
-		// and the star, left from Play or B goes back to the card.
-		auto pressed = [](ImGuiKey pad, ImGuiKey arrow) { return ImGui::IsKeyPressed(pad, false) || ImGui::IsKeyPressed(arrow, false); };
-		ImGuiID target = 0;
-		if(state.focusDetails) { target = play; state.focusDetails = false; }
-		else if(onPlay && pressed(ImGuiKey_GamepadDpadRight, ImGuiKey_RightArrow)) target = star;
-		else if(onStar && pressed(ImGuiKey_GamepadDpadLeft, ImGuiKey_LeftArrow)) target = play;
-		else if((onPlay && pressed(ImGuiKey_GamepadDpadLeft, ImGuiKey_LeftArrow)) || ((onPlay || onStar) && ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false)))
-			state.focusGrid = true;
-		if(target)
+		(void)star;
+		// The dpad moves in and out of the details with ImGui's navigation; X brings the focus straight to Play and B
+		// takes it back to the card.
+		if(state.focusDetails)
 		{
 			ImGui::FocusWindow(panel);
-			ImGui::SetFocusID(target, panel);
+			ImGui::SetFocusID(play, panel);
 			ImGui::SetNavCursorVisible(true);
+			state.focusDetails = false;
 		}
+		else if((onPlay || onStar) && ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false)) state.focusGrid = true;
 	}
 
 	static void glyph(ImDrawList* dl, App& app, ImVec2 centre, float k, const char* letter, ImU32 colour)
@@ -414,8 +443,11 @@ namespace app
 			{ "LB RB", theme::MUTED, "Tabs" } };
 		float x = a.x + EDGE * k;
 		const float cy = (a.y + b.y) * 0.5f;
+		// The pad's buttons are explained only while a pad is connected (Sebas, 29-11-2026): with the mouse they are
+		// noise; the count and the folder stay.
 		for(const auto& h : hints)
 		{
+			if(!model.padConnected) break;
 			const bool wide = std::strlen(h.letter) > 3;
 			if(wide)
 			{
@@ -463,7 +495,7 @@ namespace app
 			ImGui::SetCursorPos(ImVec2(x, (TOP_BAR_HEIGHT - TAB_HEIGHT) * 0.5f * k));
 			ImGui::PushID(t);
 			const ImVec2 ta = ImGui::GetCursorScreenPos();
-			if(ImGui::InvisibleButton("tab", ImVec2(tw, TAB_HEIGHT * k))) { state.tab = t; state.focusGrid = true; }
+			if(ImGui::InvisibleButton("tab", ImVec2(tw, TAB_HEIGHT * k), ImGuiButtonFlags_EnableNav)) { state.tab = t; state.focusGrid = true; }
 			const bool hot = ImGui::IsItemHovered() || ImGui::IsItemFocused();
 			ImGui::PopID();
 			const ImVec2 tb(ta.x + tw, ta.y + TAB_HEIGHT * k);
@@ -485,18 +517,18 @@ namespace app
 		ImGui::SetCursorPos(ImVec2(right, (TOP_BAR_HEIGHT - SEARCH_HEIGHT) * 0.5f * k));
 		if(boxButton("settings", ICON_GEAR, ImVec2(SEARCH_HEIGHT * k, SEARCH_HEIGHT * k), theme::SURFACE, theme::MUTED, app.fonts.ui, SIZE_VALUE, k))
 			state.settingsOpen = true;
-		ImGui::SetItemTooltip("Settings (Start)");
+		tooltip(app, "Settings (Menu)", k);
 		right -= BAR_GAP * k + SEARCH_HEIGHT * k;
 		ImGui::SetCursorPos(ImVec2(right, (TOP_BAR_HEIGHT - SEARCH_HEIGHT) * 0.5f * k));
 		if(boxButton("folder", ICON_FOLDER_OPEN, ImVec2(SEARCH_HEIGHT * k, SEARCH_HEIGHT * k), theme::SURFACE, theme::MUTED, app.fonts.ui, SIZE_VALUE, k))
 			actions.chooseFolder = true;
-		ImGui::SetItemTooltip("Add a library folder");
+		tooltip(app, "Add a library folder", k);
 		// The search takes the room between the tabs and the buttons, up to the design's width.
 		const float searchW = std::max(SEARCH_MIN_WIDTH * k, std::min(SEARCH_WIDTH * k, right - BAR_GAP * k - x));
 		right -= BAR_GAP * k + searchW;
 		ImGui::SetCursorPos(ImVec2(right, (TOP_BAR_HEIGHT - SEARCH_HEIGHT) * 0.5f * k));
 		const ImVec2 sa = ImGui::GetCursorScreenPos();
-		if(ImGui::InvisibleButton("search", ImVec2(searchW, SEARCH_HEIGHT * k))) state.keyboardOpen = true;
+		if(ImGui::InvisibleButton("search", ImVec2(searchW, SEARCH_HEIGHT * k), ImGuiButtonFlags_EnableNav)) state.keyboardOpen = true;
 		const bool hot = ImGui::IsItemHovered() || ImGui::IsItemFocused();
 		const ImVec2 sb(sa.x + searchW, sa.y + SEARCH_HEIGHT * k);
 		dl->AddRectFilled(sa, sb, theme::SURFACE, theme::ROUNDING * k);
@@ -627,7 +659,7 @@ namespace app
 			{
 				ImGui::PushID((int)i);
 				if(ImGui::SmallButton(ICON_XMARK)) remove = (int)i;
-				ImGui::SetItemTooltip("Take this folder out of the library (its files stay)");
+				tooltip(app, "Take this folder out of the library (its files stay)", k);
 				ImGui::SameLine();
 				ImGui::PushFont(app.fonts.mono, 0.0f);
 				ImGui::TextUnformatted(library->folders[i].c_str());
@@ -724,10 +756,9 @@ namespace app
 		const float bodyH = view->WorkSize.y - (TOP_BAR_HEIGHT + HINT_BAR_HEIGHT) * k;
 		const float gridW = view->WorkSize.x - DETAILS_WIDTH * k;
 
-		// The grid: as many columns as the width holds, scrolling down.
-		// The grid moves its pad focus itself (below), so ImGui's own directional navigation is off in it: measured
-		// on ImGui v1.93.1, a dpad move in this grid is submitted and scores no card, so the focus never moved.
-		ImGui::BeginChild("grid", ImVec2(gridW, bodyH), ImGuiChildFlags_None, ImGuiWindowFlags_NoNavInputs);
+		// The grid: as many columns as the width holds, scrolling down. NavFlattened with the top bar and the details,
+		// so the dpad goes from a card up to the tabs and right to Play.
+		ImGui::BeginChild("grid", ImVec2(gridW, bodyH), ImGuiChildFlags_NavFlattened);
 		ImGuiWindow* grid = ImGui::GetCurrentWindow();
 		ImGui::SetCursorPos(ImVec2(EDGE * k, SECTION_TOP * k));
 		ImGui::PushStyleColor(ImGuiCol_Text, theme::MUTED);
@@ -741,7 +772,7 @@ namespace app
 		bool anySelected = false;
 		std::vector<ImGuiID> cardIds(shown.size());
 		std::vector<ImRect> cardRects(shown.size());
-		int focusedCard = -1, selectedCard = -1;
+		int selectedCard = -1, focusedCard = -1;
 		for(size_t i = 0; i < shown.size(); i++)
 		{
 			const int col = (int)(i % columns), row = (int)(i / columns);
@@ -752,25 +783,28 @@ namespace app
 			cardRects[i] = ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
 			if(ImGui::IsItemFocused()) focusedCard = (int)i;
 			if(shown[i]->key() == state.selectedKey) { anySelected = true; selectedCard = (int)i; }
+			// The card ImGui's own first focus takes (a window's nav init), instead of the first tab of the top bar.
+			if(i == 0) ImGui::SetItemDefaultFocus();
 		}
 		// The pad's focus: on the selected card when the grid takes it back (from the details, a tab, the search), on
-		// the first one when that card isn't shown; then the dpad (or the arrows) moves it a card or a row at a time.
-		// The id is made the nav focus directly: SetKeyboardFocusHere landed on no card (measured).
+		// the first one when that card isn't shown. The dpad then moves it with ImGui's navigation.
 		int target = -1;
+		auto pressed = [](ImGuiKey pad, ImGuiKey arrow) { return ImGui::IsKeyPressed(pad, true) || ImGui::IsKeyPressed(arrow, true); };
+		const ImVec2 mouseMove = ImGui::GetIO().MouseDelta;
+		const bool userMoved = mouseMove.x != 0.0f || mouseMove.y != 0.0f
+			|| pressed(ImGuiKey_GamepadDpadRight, ImGuiKey_RightArrow) || pressed(ImGuiKey_GamepadDpadLeft, ImGuiKey_LeftArrow)
+			|| pressed(ImGuiKey_GamepadDpadUp, ImGuiKey_UpArrow) || pressed(ImGuiKey_GamepadDpadDown, ImGuiKey_DownArrow);
 		if(state.focusGrid && !modal && !shown.empty())
 		{
-			target = selectedCard >= 0 ? selectedCard : 0;
-			state.focusGrid = false;
-		}
-		else if(focusedCard >= 0 && !modal)
-		{
-			const int n = (int)shown.size();
-			auto pressed = [](ImGuiKey pad, ImGuiKey arrow) { return ImGui::IsKeyPressed(pad, true) || ImGui::IsKeyPressed(arrow, true); };
-			if(pressed(ImGuiKey_GamepadDpadRight, ImGuiKey_RightArrow) && focusedCard + 1 < n && (focusedCard + 1) % columns != 0) target = focusedCard + 1;
-			if(pressed(ImGuiKey_GamepadDpadLeft, ImGuiKey_LeftArrow) && focusedCard % columns != 0) target = focusedCard - 1;
-			if(pressed(ImGuiKey_GamepadDpadUp, ImGuiKey_UpArrow) && focusedCard >= columns) target = focusedCard - columns;
-			if(pressed(ImGuiKey_GamepadDpadDown, ImGuiKey_DownArrow) && focusedCard / columns < (n - 1) / columns)
-				target = std::min(focusedCard + columns, n - 1);   // a short last row takes its last card
+			// While the scan still adds cards, the focus stays on the first in the grid's order (it landed on the
+			// first card found, not the first sorted, seen 29-11-2026), until the user moves the pad or the mouse:
+			// a first scan of a large library takes long, and the grid is usable meanwhile. Once it ends, the focus
+			// goes on the selected card.
+			// Asked again until the card has it: ImGui's nav init of the window can take the first frame.
+			const int wanted = model.scanning ? 0 : (selectedCard >= 0 ? selectedCard : 0);
+			if(model.scanning && userMoved) state.focusGrid = false;
+			else if(!model.scanning && focusedCard == wanted) state.focusGrid = false;
+			else target = wanted;
 		}
 		if(target >= 0)
 		{
@@ -799,7 +833,7 @@ namespace app
 		// The details of the selected card.
 		ImGui::SameLine(0.0f, 0.0f);
 		ImGui::PushStyleColor(ImGuiCol_ChildBg, theme::SURFACE);
-		ImGui::BeginChild("details", ImVec2(DETAILS_WIDTH * k, bodyH), ImGuiChildFlags_None, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoNavInputs);
+		ImGui::BeginChild("details", ImVec2(DETAILS_WIDTH * k, bodyH), ImGuiChildFlags_NavFlattened, ImGuiWindowFlags_NoScrollbar);
 		ImGui::GetWindowDrawList()->AddLine(ImGui::GetWindowPos(), ImVec2(ImGui::GetWindowPos().x, ImGui::GetWindowPos().y + bodyH), theme::LINE);
 		const Disc* selected = nullptr;
 		for(const Disc* d : shown) if(d->key() == state.selectedKey) { selected = d; break; }

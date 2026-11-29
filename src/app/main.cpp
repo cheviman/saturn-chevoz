@@ -34,8 +34,10 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cfloat>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <ctime>
 #include <filesystem>
 #include <fstream>
@@ -344,7 +346,9 @@ namespace app
 		// After the SDL3 backend's NewFrame, before ImGui's: the script's mouse wins over the real cursor.
 		void inject(ImGuiIO& io)
 		{
-			if(!mouseOwned) return;
+			// Until a "mouse" line places it, the pointer is kept off the window: the real cursor moving over the
+			// window took the focus in a run on a machine in use (measured), so the script owns the mouse throughout.
+			if(!mouseOwned) { io.AddMousePosEvent(-FLT_MAX, -FLT_MAX); return; }
 			io.AddMousePosEvent(mouseX, mouseY);
 			if(buttonPending) io.AddMouseButtonEvent(ImGuiMouseButton_Left, buttonDown);
 			buttonPending = false;
@@ -423,7 +427,16 @@ namespace app
 		if(!playing.active) return;
 		playing.active = false;
 		library.addPlayed(playing.key, (int64_t)playing.seconds, nowSeconds());
-		if(frame.number >= 0 && frame.width > 0 && machine::writePng(playing.framePicture, frame.width, frame.height, frame.rgba))
+		// A frame of one colour (the display off, the BIOS's black before the game draws) is no picture of the game:
+		// a play stopped during the boot left a black card (seen 29-11-2026), so the picture before it stays.
+		bool oneColour = frame.displayOff || frame.rgba.size() < 4;
+		if(!oneColour)
+		{
+			oneColour = true;
+			for(size_t i = 4; i + 3 < frame.rgba.size() && oneColour; i += 4)
+				oneColour = std::equal(frame.rgba.begin() + i, frame.rgba.begin() + i + 3, frame.rgba.begin());
+		}
+		if(!oneColour && frame.number >= 0 && frame.width > 0 && machine::writePng(playing.framePicture, frame.width, frame.height, frame.rgba))
 		{
 			library.frameWritten(playing.key);
 			if(pictures) pictures->forget(playing.framePicture);
@@ -528,14 +541,16 @@ namespace app
 			startIfReady(app, hashFrames);
 
 			bool done = false;
+			const char* endedBy = "a quit asked for (the menu, the script or the hash run's end)";
 			while(!done)
 			{
 				SDL_Event event;
 				while(SDL_PollEvent(&event))
 				{
 					ImGui_ImplSDL3_ProcessEvent(&event);
-					if(event.type == SDL_EVENT_QUIT) done = true;
-					if(event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED && event.window.windowID == SDL_GetWindowID(window)) done = true;
+					// SDL's quit after the window's close request is the window closing; alone, a signal (SIGINT, SIGTERM).
+					if(event.type == SDL_EVENT_QUIT) { done = true; if(std::strcmp(endedBy, "the window closed") != 0) endedBy = "SDL's quit event (a signal, or the system)"; }
+					if(event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED && event.window.windowID == SDL_GetWindowID(window)) { done = true; endedBy = "the window closed"; }
 					if(event.type == SDL_EVENT_GAMEPAD_ADDED && !gamepad) gamepad = SDL_OpenGamepad(event.gdevice.which);
 					if(event.type == SDL_EVENT_GAMEPAD_REMOVED && gamepad && SDL_GetGamepadID(gamepad) == event.gdevice.which)
 					{
@@ -747,7 +762,9 @@ namespace app
 			if(scripted)
 			{
 				script.say("end: discs=" + std::to_string(library.discs().size()) + " opened=" + std::to_string(library.discFilesOpened()) +
-					" cached=" + std::to_string(library.discsFromCache()) + (script.ok() ? " ok" : " FAIL"));
+					" cached=" + std::to_string(library.discsFromCache()) + " ended by " + endedBy + "; the game ran " +
+					std::to_string(core.frameCount()) + " frames" + (core.failure().empty() ? "" : ", failed: " + core.failure()) +
+					(script.ok() ? " ok" : " FAIL"));
 				if(!script.ok() && exitCode == 0) exitCode = 3;
 			}
 #endif

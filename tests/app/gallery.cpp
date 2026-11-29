@@ -285,6 +285,15 @@ int main()
 	m = click(1280 - 24 - 60 - 24 - 38 - 24 - 38 - 140, 32, false);
 	checkInt("15. a click on the search opens the keyboard", 1, state.keyboardOpen ? 1 : 0);
 
+	// 16. Hovering: the pointer moved onto a card keeps it selected while it stands still, though the pad's focus
+	// was on another (Sebas, 29-11-2026: it flickered back to the card selected before).
+	for(int i = 0; i < 3; i++) frame();
+	press(ImGuiKey_GamepadFaceRight);                   // the search's keyboard closes; the grid takes the focus
+	io.AddMousePosEvent(24 + 2 * 178 + 80, cardY);      // onto CHARLIE GOLF
+	frame();
+	for(int i = 0; i < 10; i++) frame();                 // standing still
+	checkStr("16. the hovered card stays selected", discs[2].key(), state.selectedKey);
+
 	ImGui_ImplNullRender_Shutdown();
 	ImGui_ImplNullPlatform_Shutdown();
 	ImGui::DestroyContext();
