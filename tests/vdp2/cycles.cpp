@@ -1,14 +1,15 @@
 /**
  *    Name:         cycles.cpp
  *    Description:  The VDP2's VRAM cycle patterns and ZMCTL (#130): scenes whose answers come from ST-058-R2's tables (3.2, 3.3, 3.4, 5.2, Figure 3.5, ZMCTL p. 129),
+ *                  and the screens the NBG0 and NBG1 colour counts take off (p. 61, #176),
  *                  each checked for the report Vdp2::configFromRegisters() leaves in cfg->cycleFaults, the screens left in
  *                  cfg->layers and, where it says, a pixel of the rendered frame. The expected values come from
  *                  the manual's rules, never from a run. Built with -DVDP2_CYCLES_FRAMES_ONLY against the VDP2
  *                  before #130, it checks only the layers and pixels, and fails: there the screens without
  *                  their reads are still drawn.
- *    Version:      0.1.0
+ *    Version:      0.2.0
  *    Created:      22-11-2026
- *    Modified:     22-11-2026
+ *    Modified:     29-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "system_bus/system_bus.h"
@@ -31,13 +32,19 @@
 #define REG_CHCTLA 0x28 // Character Control Register, NBG0/NBG1 (p. 60)
 #define REG_CHCTLB 0x2A // Character Control Register, NBG2/NBG3 and RBG0 (p. 60)
 #define REG_PNCN0 0x30 // Pattern Name Control Register, NBG0 (p. 76)
+#define REG_PNCN1 0x32 // Pattern Name Control Register, NBG1 (p. 76)
 #define REG_PNCN2 0x34 // Pattern Name Control Register, NBG2 (p. 76)
+#define REG_PNCN3 0x36 // Pattern Name Control Register, NBG3 (p. 76)
 #define REG_PLSZ 0x3A // Plane Size Register (p. 80)
 #define REG_MPOFN 0x3C // Map Offset Register (p. 85)
 #define REG_MPABN0 0x40 // Normal Scroll Screen Map Register, NBG0 planes A and B (p. 87)
 #define REG_MPCDN0 0x42 // Normal Scroll Screen Map Register, NBG0 planes C and D (p. 87)
+#define REG_MPABN1 0x44 // Normal Scroll Screen Map Register, NBG1 planes A and B (p. 87)
+#define REG_MPCDN1 0x46 // Normal Scroll Screen Map Register, NBG1 planes C and D (p. 87)
 #define REG_MPABN2 0x48 // Normal Scroll Screen Map Register, NBG2 planes A and B (p. 87)
 #define REG_MPCDN2 0x4A // Normal Scroll Screen Map Register, NBG2 planes C and D (p. 87)
+#define REG_MPABN3 0x4C // Normal Scroll Screen Map Register, NBG3 planes A and B (p. 87)
+#define REG_MPCDN3 0x4E // Normal Scroll Screen Map Register, NBG3 planes C and D (p. 87)
 #define REG_ZMXIN0 0x78 // Coordinate Increment Register, NBG0 horizontal, integer part (p. 127)
 #define REG_ZMYIN0 0x7C // Coordinate Increment Register, NBG0 vertical, integer part (p. 127)
 #define REG_PRINA 0xF8 // Priority Number Register, NBG0/NBG1 (p. 209)
@@ -107,14 +114,25 @@
 #define CHCTLA_16_8x8 0x0000 // NBG0 16 colours, 8x8 cells
 #define CHCTLA_BITMAP_256 0x0012 // NBG0 bitmap, 256 colours
 #define CHCTLA_2048 0x0020 // NBG0 2048 colours
+// p. 61's colour counts (N0CHCN bits 6-4, N1CHCN bits 13-12, p. 60); the other screen's bits 0: 16 colours
+#define CHCTLA_N0_32768 0x0030 // NBG0 32,768 colours, 8x8 cells
+#define CHCTLA_N0_16M 0x0040 // NBG0 16,770,000 colours, 8x8 cells
+#define CHCTLA_N1_256 0x1000 // NBG1 256 colours, 8x8 cells
+#define CHCTLA_N1_2048 0x2000 // NBG1 2048 colours, 8x8 cells
+#define CHCTLA_N1_32768 0x3000 // NBG1 32,768 colours, 8x8 cells
+#define CHCTLB_N2N3_16 0x0000 // NBG2 and NBG3 16 colours, 8x8 cells
 #define BGON_NBG0 0x0101 // NBG0 on, dot 0 not transparent
 #define BGON_NBG0_NBG2 0x0105 // NBG0 and NBG2 on
 #define BGON_NBG0_RBG0 0x0111 // NBG0 and RBG0 on
+#define BGON_NBG0_TO_NBG3 0x010F // NBG0 to NBG3 on (N0ON-N3ON, bits 0-3, p. 48)
+#define BGON_NBG1_NBG3 0x000A // NBG1 and NBG3 on (N1ON bit 1, N3ON bit 3, p. 48)
 #define ZMCTL_N0ZMHF 0x0001 // NBG0 zoom 1/2 horizontal
 #define ZMCTL_N0ZMQT 0x0002 // NBG0 zoom 1/4
 #define SCRCTL_N0VCSC 0x0001 // NBG0 vertical cell scroll enable
 #define PRINA_7 7 // NBG0 priority 7
 #define PRINB_6 6 // NBG2 priority 6
+#define PRINA_N0_7_N1_5 0x0507 // NBG0 priority 7, NBG1 priority 5 (bits 10-8, p. 209)
+#define PRINB_N2_6_N3_4 0x0406 // NBG2 priority 6, NBG3 priority 4 (bits 10-8, p. 209)
 
 // Expected pixel colours: CRAM[0x11] = 0x7C11, each RGB555 channel times 8 (the emulator's expansion)
 #define EXPECTED_R 136 // red 0x11
@@ -185,6 +203,65 @@ namespace
 		bus.writeWord(VDP2_REG_BASE + CYCB0U, CYC_ALL_NONE);
 		bus.writeWord(VDP2_REG_BASE + CYCB1L, CYC_ALL_NONE);
 		bus.writeWord(VDP2_REG_BASE + CYCB1U, CYC_ALL_NONE);
+	}
+
+	// NBG1, NBG2 and NBG3 on the base scene's pattern name table, 16 colours (CHCTLB 0), priorities apart
+	void setupOtherNbgs(saturn::SystemBus& bus)
+	{
+		bus.writeWord(VDP2_REG_BASE + REG_CHCTLB, CHCTLB_N2N3_16);
+		bus.writeWord(VDP2_REG_BASE + REG_PNCN1, PNCN_TWO_WORDS);
+		bus.writeWord(VDP2_REG_BASE + REG_PNCN2, PNCN_TWO_WORDS);
+		bus.writeWord(VDP2_REG_BASE + REG_PNCN3, PNCN_TWO_WORDS);
+		bus.writeWord(VDP2_REG_BASE + REG_MPABN1, MAP_AT_PN_TABLE);
+		bus.writeWord(VDP2_REG_BASE + REG_MPCDN1, MAP_AT_PN_TABLE);
+		bus.writeWord(VDP2_REG_BASE + REG_MPABN2, MAP_AT_PN_TABLE);
+		bus.writeWord(VDP2_REG_BASE + REG_MPCDN2, MAP_AT_PN_TABLE);
+		bus.writeWord(VDP2_REG_BASE + REG_MPABN3, MAP_AT_PN_TABLE);
+		bus.writeWord(VDP2_REG_BASE + REG_MPCDN3, MAP_AT_PN_TABLE);
+		bus.writeWord(VDP2_REG_BASE + REG_PRINA, PRINA_N0_7_N1_5);
+		bus.writeWord(VDP2_REG_BASE + REG_PRINB, PRINB_N2_6_N3_4);
+	}
+
+	// p. 61's first case: NBG0 at the colours given, with NBG2 on. NBG0's reads are enough for 32,768 colours
+	// (Table 3.3, p. 34: 1 pattern name, 4 character reads at x1), all four character reads in the range of
+	// its pattern name read in T0 (Table 3.4: T0-T2, T4-T7); NBG2 at 16 colours gets its 1 and 1 in VRAM-B0.
+	void setupNbg0Nbg2(saturn::SystemBus& bus, uint16_t chctla)
+	{
+		setupOtherNbgs(bus);
+		bus.writeWord(VDP2_REG_BASE + REG_CHCTLA, chctla);
+		bus.writeWord(VDP2_REG_BASE + REG_BGON, BGON_NBG0_NBG2);
+		bus.writeWord(VDP2_REG_BASE + CYCA0L, cyc(CMD_N0PN, CMD_N0CG, CMD_N0CG, CMD_NONE));
+		bus.writeWord(VDP2_REG_BASE + CYCA1L, cyc(CMD_NONE, CMD_N0CG, CMD_N0CG, CMD_NONE));
+		bus.writeWord(VDP2_REG_BASE + CYCB0L, cyc(CMD_N2PN, CMD_N2CG, CMD_NONE, CMD_NONE));
+	}
+
+	// p. 61's second case: NBG0 at the colours given, with NBG1 to NBG3 on. NBG0's reads are enough for
+	// 16,770,000 colours (Table 3.3: 1 pattern name, 8 character reads at x1), all eight in the range of its
+	// pattern name read in T0 (Table 3.4); NBG1 to NBG3 at 16 colours get their 1 and 1 in VRAM-B0 and B1.
+	void setupNbg0ToNbg3(saturn::SystemBus& bus, uint16_t chctla)
+	{
+		setupOtherNbgs(bus);
+		bus.writeWord(VDP2_REG_BASE + REG_CHCTLA, chctla);
+		bus.writeWord(VDP2_REG_BASE + REG_BGON, BGON_NBG0_TO_NBG3);
+		bus.writeWord(VDP2_REG_BASE + CYCA0L, cyc(CMD_N0PN, CMD_N0CG, CMD_N0CG, CMD_NONE));
+		bus.writeWord(VDP2_REG_BASE + CYCA0U, cyc(CMD_N0CG, CMD_N0CG, CMD_NONE, CMD_NONE));
+		bus.writeWord(VDP2_REG_BASE + CYCA1L, cyc(CMD_NONE, CMD_N0CG, CMD_N0CG, CMD_NONE));
+		bus.writeWord(VDP2_REG_BASE + CYCA1U, cyc(CMD_N0CG, CMD_N0CG, CMD_NONE, CMD_NONE));
+		bus.writeWord(VDP2_REG_BASE + CYCB0L, cyc(CMD_N1PN, CMD_N1CG, CMD_N2PN, CMD_N2CG));
+		bus.writeWord(VDP2_REG_BASE + CYCB1L, cyc(CMD_N3PN, CMD_N3CG, CMD_NONE, CMD_NONE));
+	}
+
+	// p. 61's third case: NBG1 at the colours given (NBG0 off), with NBG3 on. NBG1's reads are enough for
+	// 32,768 colours (1 pattern name, 4 character reads, all in Table 3.4's range of T0); NBG3 at 16 colours
+	// gets its 1 and 1 in VRAM-B0.
+	void setupNbg1Nbg3(saturn::SystemBus& bus, uint16_t chctla)
+	{
+		setupOtherNbgs(bus);
+		bus.writeWord(VDP2_REG_BASE + REG_CHCTLA, chctla);
+		bus.writeWord(VDP2_REG_BASE + REG_BGON, BGON_NBG1_NBG3);
+		bus.writeWord(VDP2_REG_BASE + CYCA0L, cyc(CMD_N1PN, CMD_N1CG, CMD_N1CG, CMD_NONE));
+		bus.writeWord(VDP2_REG_BASE + CYCA1L, cyc(CMD_NONE, CMD_N1CG, CMD_N1CG, CMD_NONE));
+		bus.writeWord(VDP2_REG_BASE + CYCB0L, cyc(CMD_N3PN, CMD_N3CG, CMD_NONE, CMD_NONE));
 	}
 
 #ifndef VDP2_CYCLES_FRAMES_ONLY
@@ -511,6 +588,76 @@ int main()
 		},
 		{"nbg0 reduction drawn zmctl 1/2 not allowed at 2048 colours"},
 		{"nbg0"},
+		false, 0, 0, 0
+	});
+
+	// 23-24. nbg0-2048 / nbg0-32768-takes-nbg2: p. 61: NBG0 at 2048 or 32,768 colours takes NBG2 off the screen
+	cases.push_back({
+		"nbg0-2048-takes-nbg2",
+		[](saturn::SystemBus& bus) { setupNbg0Nbg2(bus, CHCTLA_2048); },
+		{"nbg2 cannot-display left-out nbg0 at 2048 colours"},
+		{"nbg0"},
+		false, 0, 0, 0
+	});
+	cases.push_back({
+		"nbg0-32768-takes-nbg2",
+		[](saturn::SystemBus& bus) { setupNbg0Nbg2(bus, CHCTLA_N0_32768); },
+		{"nbg2 cannot-display left-out nbg0 at 32768 colours"},
+		{"nbg0"},
+		false, 0, 0, 0
+	});
+
+	// 25. nbg0-256-keeps-nbg2: p. 61's control: the same screens with NBG0 at 256 colours, nothing taken off
+	cases.push_back({
+		"nbg0-256-keeps-nbg2",
+		[](saturn::SystemBus& bus) { setupNbg0Nbg2(bus, CHCTLA_256_8x8); },
+		{},
+		{"nbg0", "nbg2"},
+		false, 0, 0, 0
+	});
+
+	// 26. nbg0-16m-takes-nbg1-to-nbg3: p. 61: NBG0 at 16,770,000 colours takes NBG1 to NBG3 off the screen
+	cases.push_back({
+		"nbg0-16m-takes-nbg1-to-nbg3",
+		[](saturn::SystemBus& bus) { setupNbg0ToNbg3(bus, CHCTLA_N0_16M); },
+		{"nbg1 cannot-display left-out nbg0 at 16770000 colours",
+		 "nbg2 cannot-display left-out nbg0 at 16770000 colours",
+		 "nbg3 cannot-display left-out nbg0 at 16770000 colours"},
+		{"nbg0"},
+		false, 0, 0, 0
+	});
+
+	// 27. nbg0-256-keeps-nbg1-to-nbg3: p. 61's control: the same screens with NBG0 at 256 colours
+	cases.push_back({
+		"nbg0-256-keeps-nbg1-to-nbg3",
+		[](saturn::SystemBus& bus) { setupNbg0ToNbg3(bus, CHCTLA_256_8x8); },
+		{},
+		{"nbg0", "nbg1", "nbg2", "nbg3"},
+		false, 0, 0, 0
+	});
+
+	// 28-29. nbg1-2048 / nbg1-32768-takes-nbg3: p. 61: NBG1 at 2048 or 32,768 colours takes NBG3 off the screen
+	cases.push_back({
+		"nbg1-2048-takes-nbg3",
+		[](saturn::SystemBus& bus) { setupNbg1Nbg3(bus, CHCTLA_N1_2048); },
+		{"nbg3 cannot-display left-out nbg1 at 2048 colours"},
+		{"nbg1"},
+		false, 0, 0, 0
+	});
+	cases.push_back({
+		"nbg1-32768-takes-nbg3",
+		[](saturn::SystemBus& bus) { setupNbg1Nbg3(bus, CHCTLA_N1_32768); },
+		{"nbg3 cannot-display left-out nbg1 at 32768 colours"},
+		{"nbg1"},
+		false, 0, 0, 0
+	});
+
+	// 30. nbg1-256-keeps-nbg3: p. 61's control: the same screens with NBG1 at 256 colours
+	cases.push_back({
+		"nbg1-256-keeps-nbg3",
+		[](saturn::SystemBus& bus) { setupNbg1Nbg3(bus, CHCTLA_N1_256); },
+		{},
+		{"nbg1", "nbg3"},
 		false, 0, 0, 0
 	});
 
