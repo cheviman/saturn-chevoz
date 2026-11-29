@@ -88,6 +88,11 @@ Not GPL: each keeps its own licence, all of them compatible with distribution in
   Rasmus Andersson, SIL OFL 1.1 (`LICENSE.txt`).
 - **JetBrains Mono 2.304** (`third_party/fonts/jetbrains-mono`, Regular): numbers and addresses.
   https://github.com/JetBrains/JetBrainsMono, SIL OFL 1.1 (`OFL.txt`).
+- **stb_image v2.27** (the SDK's copy, `tools/third_party/stb/stb_image.h`, built by `src/app/stb_image.c` with PNG
+  and JPEG): the gallery's pictures (#263). https://github.com/nothings/stb, Sean Barrett, public domain or MIT.
+- **curl** is not part of saturn: the gallery runs the one on the system's PATH, and only when the user asks it to
+  find covers (#263). The covers come from libretro-thumbnails and the Redump names from libretro-database's DAT,
+  fetched by the user; saturn ships no box art.
 
 ## libchdr — CHD disc images (#262)
 

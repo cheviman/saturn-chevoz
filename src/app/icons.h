@@ -60,3 +60,5 @@
 #define ICON_CODE                     "\xef\x84\xa1"   // U+F121 fa-code
 #define ICON_BARS_STAGGERED           "\xef\x95\x90"   // U+F550 fa-bars-staggered
 #define ICON_EXPAND                   "\xef\x81\xa5"   // U+F065 fa-expand
+#define ICON_BARS                     "\xef\x83\x89"   // U+F0C9 fa-bars: the pad's Menu (Start) in the hints
+#define ICON_WINDOW_RESTORE           "\xef\x8b\x92"   // U+F2D2 fa-window-restore: the pad's View (Back) in the hints
