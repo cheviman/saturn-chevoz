@@ -1,7 +1,7 @@
 /**
  *    Name:         ui_user.cpp
  *    Description:  saturn's user layer (#261): the menu bar, the start screen while no disc runs, and the notice.
- *    Version:      0.1.0
+ *    Version:      0.1.1
  *    Created:      29-11-2026
  *    Modified:     29-11-2026
  *    Author:       Sebastian Toyos
@@ -502,7 +502,7 @@ namespace app
 				app.requests.openDisc = true;
 			ImGui::PopStyleColor(4);
 			ImGui::PushStyleColor(ImGuiCol_Text, theme::DIM);
-			ImGui::TextUnformatted("A .cue, .iso, .bin or .img, or a disc folder.");
+			ImGui::TextUnformatted("A .cue, .chd, .iso, .bin or .img, or a disc folder.");
 			ImGui::PopStyleColor();
 
 			ImGui::EndChild();

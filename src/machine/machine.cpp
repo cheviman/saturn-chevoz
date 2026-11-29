@@ -1,7 +1,7 @@
 /**
  *    Name:         machine.cpp
  *    Description:  The emulated console as one machine (machine.h), moved out of headless.cpp as it was (#261).
- *    Version:      0.1.0
+ *    Version:      0.1.1
  *    Created:      29-11-2026
  *    Modified:     29-11-2026
  *    Author:       Sebastian Toyos
@@ -10,6 +10,7 @@
 #include "machine/machine.h"
 #include "scsp/scsp.h"
 #include "headless/disc_folder.h"
+#include "machine/chd_disc.h"
 
 #include <iostream>
 #include <fstream>
@@ -398,7 +399,7 @@ namespace machine
 
 	std::unique_ptr<CdReader> loadDiscFromCue(const std::string& path)
 	{
-		// ACCEPTS A FOLDER, A DISC FOLDER (#70) OR A LOOSE FILE (.cue/.iso/.bin/.img). It used to be folders only:
+		// ACCEPTS A FOLDER, A DISC FOLDER (#70) OR A LOOSE FILE (.cue/.chd/.iso/.bin/.img, CHD since #262). It used to be folders only:
 		// a game saved as "X-Men vs. Street Fighter (Japan).cue" + its .bin next to it
 		// threw "ENOTDIR: not a directory" and NO probe could mount it (26-07-2026,
 		// Sebas asked for all the Japanese games to boot). With a file we work
@@ -421,10 +422,16 @@ namespace machine
 			{ std::ostringstream message; message << "can't list the disc's folder " << folder.string() << ": " << listError.message(); throw DiscError(message.str()); }
 		}
 
-		// If we were given a specific .cue, IT IS THAT ONE. If we were given a folder, the first one there is.
+		// If we were given a specific .cue or .chd, IT IS THAT ONE. If we were given a folder, its first .cue is, and
+		// without one its first .chd (#262): a folder holding both a game's .cue/.bin and its CHD mounts the .cue/.bin,
+		// the image the CHD was made from.
 		std::string cueName;
-		if(path != folder.string() && lowerExt(fs::path(path)) == ".cue")
+		std::string chdName;
+		const bool givenFile = path != folder.string();
+		if(givenFile && lowerExt(fs::path(path)) == ".cue")
 			cueName = fs::path(path).filename().string();
+		else if(givenFile && lowerExt(fs::path(path)) == ".chd")
+			chdName = fs::path(path).filename().string();
 		else
 		{
 			for(const auto& f : files)
@@ -433,6 +440,13 @@ namespace machine
 					cueName = f;
 					break;
 				}
+			if(cueName.empty())
+				for(const auto& f : files)
+					if(lowerExt(fs::path(f)) == ".chd")
+					{
+						chdName = f;
+						break;
+					}
 		}
 
 		auto reader = std::make_unique<CdReader>();
@@ -502,9 +516,17 @@ namespace machine
 			}
 			ok = reader->loadCue(text, mapOfBins);
 		}
+		else if(!chdName.empty())
+		{
+			// A CHD (#262) becomes the cue and the bins it was made from, and is mounted as they are: one loader of
+			// tracks, the cue's, so the CD block gets from the CHD the sector the .bin gives. Every hunk is read
+			// here, before the machine runs: a damaged one stops the load with its DiscError.
+			ChdAsCue chd = readChdAsCue(folder / chdName);
+			ok = reader->loadCue(chd.textCue, chd.bins);
+		}
 		else
 		{
-			// No cue: first loose .iso/.bin/.img.
+			// No cue or CHD: first loose .iso/.bin/.img.
 			std::string loose;
 			for(const auto& f : files)
 			{
