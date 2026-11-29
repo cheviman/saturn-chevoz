@@ -1,0 +1,72 @@
+/**
+ *    Name:         app.h
+ *    Description:  What saturn's window shares between its main loop and its interface layers (#261): the running
+ *                  machine, the presentation settings and the requests the menus make of the main loop.
+ *    Version:      0.1.0
+ *    Created:      29-11-2026
+ *    Modified:     29-11-2026
+ *    Author:       Sebastian Toyos
+ */
+#pragma once
+
+#include "app/core_thread.h"
+
+#include <SDL3/SDL.h>
+
+#include <string>
+
+struct ImFont;
+
+namespace saturn
+{
+namespace app
+{
+	// The interface's fonts (ui_theme.cpp), each with Font Awesome 7 Free's solid glyphs merged in.
+	struct Fonts
+	{
+		ImFont* ui = nullptr;        // Inter Regular
+		ImFont* uiBold = nullptr;    // Inter SemiBold
+		ImFont* mono = nullptr;      // JetBrains Mono Regular: frame numbers, product numbers, addresses
+	};
+
+	// How the frame reaches the screen. None of it touches the frame hash: the core's frame is composed on the
+	// CPU before the GPU takes it (#261).
+	struct Presentation
+	{
+		bool integerScale = true;    // whole multiples of the frame's size only
+		bool linearFilter = false;   // false: nearest
+		bool fullscreen = false;
+		bool vsync = true;
+	};
+
+	// What a menu asks of the main loop, done there after the interface is drawn: the file dialogs and the
+	// window belong to the main thread (macOS wants them there).
+	struct Requests
+	{
+		bool openDisc = false;
+		bool openBios = false;
+		bool quit = false;
+		bool toggleFullscreen = false;
+		bool stop = false;           // end the run and go back to the start screen
+	};
+
+	struct App
+	{
+		SDL_Window* window = nullptr;
+		CoreThread* core = nullptr;
+		Fonts fonts;
+		Presentation present;
+		Requests requests;
+		std::string biosPath;        // the BIOS the user chose; the run starts once both are set
+		std::string discPath;
+		std::string notice;          // one line the user layer shows until dismissed (a load error, a failure)
+		bool devVisible = false;     // the development layer's panels (--dev, or its menu)
+		// The pause guide (ui_user.cpp): Home on the pad or Esc opens and closes it over the paused game, as a
+		// console's guide button does (Sebas, 29-11-2026: "como tenia la 360 cuando apretabas el boton del home").
+		bool guideOpen = false;
+		bool guideResumes = false;   // the game ran when the guide opened, so closing it resumes
+		int guideTab = 0;
+		bool menuBarVisible = true;  // hidden in full screen until the pointer reaches the top or a pad's Guide
+	};
+}
+}

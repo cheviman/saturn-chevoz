@@ -4,7 +4,7 @@
  *                  builds in memory, and every sector the CD reader serves from it once mounted, must be byte for byte
  *                  the .iso given (written by satdisc with the same SOURCE_DATE_EPOCH). disc_folder.py runs it on
  *                  folders it makes, with satdisc's images, and with a different date as the control.
- *    Version:      0.1.0
+ *    Version:      0.2.0
  *    Created:      29-11-2026
  *    Modified:     29-11-2026
  *    Author:       Sebastian Toyos
@@ -24,9 +24,11 @@
 
 int main(int argc, char** argv)
 {
-	if(argc != 3)
+	// --full-names (#248): the folder's image with full ISO 9660 names, as satdisc iso --full-names writes it.
+	const bool fullNames = argc == 4 && std::string(argv[3]) == "--full-names";
+	if(argc != 3 && !fullNames)
 	{
-		std::cerr << "usage: " << argv[0] << " <disc folder> <image.iso written by satdisc from it>" << std::endl;
+		std::cerr << "usage: " << argv[0] << " <disc folder> <image.iso written by satdisc from it> [--full-names]" << std::endl;
 		return 2;
 	}
 	std::ifstream isoFile(argv[2], std::ios::binary);
@@ -44,7 +46,7 @@ int main(int argc, char** argv)
 		std::cerr << "isDiscFolder doesn't take a listing holding " << SATDISC_IP_NAME << std::endl;
 		return 1;
 	}
-	saturn::CdBin image = saturn::buildDiscFolderImage(folder, error);
+	saturn::CdBin image = saturn::buildDiscFolderImage(folder, fullNames, error);
 	if(!image)
 	{
 		std::cerr << "the folder is refused: " << error << std::endl;

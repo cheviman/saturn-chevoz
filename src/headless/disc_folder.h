@@ -3,7 +3,7 @@
  *    Description:  A disc folder as a disc (#70): the folder the SDK writes before mastering (<name>.cd, A.BIN and the
  *                  rest of the root, with its IP.BIN) becomes, in memory, the ISO 9660 image satdisc would write from
  *                  it, and the CD block reads that image sector by sector as it reads any other.
- *    Version:      0.1.0
+ *    Version:      0.2.0
  *    Created:      29-11-2026
  *    Modified:     29-11-2026
  *    Author:       Sebastian Toyos
@@ -34,6 +34,8 @@ namespace saturn
 	// The folder's image, built by satdisc's own builder (tools/disc/satdisc_iso.c) with nothing above the sector:
 	// the IP.BIN in sectors 0-15 and left out of the root's listing, the rest of the files (and folders, as satdisc
 	// takes them since #195) as the root. Dated SOURCE_DATE_EPOCH, or DISC_FOLDER_DATE. Null, with satdisc's reason
-	// in `error`, when satdisc would refuse the folder.
-	CdBin buildDiscFolderImage(const std::filesystem::path& folder, std::string& error);
+	// in `error`, when satdisc would refuse the folder. fullNames (#248): the primary volume's names are full ISO 9660
+	// names, as satdisc iso --full-names writes them (saturn_add_disc's ISO9660_FULL_NAMES); otherwise Level 1. The
+	// folder doesn't say which: it holds the files, and the names are the build's choice, so the run says it too.
+	CdBin buildDiscFolderImage(const std::filesystem::path& folder, bool fullNames, std::string& error);
 }
