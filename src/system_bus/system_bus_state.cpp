@@ -28,9 +28,39 @@ namespace saturn
 		s.io(v.repcount);
 	}
 
+	static void walkCdTrack(StateIo& s, SystemBus::CdTrack& v)
+	{
+		s.io(v.valid);
+		s.io(v.lba);
+		s.io(v.control);
+		s.io(v.adr);
+	}
+
+	static void walkCdFilter(StateIo& s, SystemBus::CdFilter& v)
+	{
+		s.io(v.mode);
+		s.io(v.fad);
+		s.io(v.range);
+		s.io(v.file);
+		s.io(v.channel);
+		s.io(v.submode);
+		s.io(v.submodeMask);
+		s.io(v.cinfo);
+		s.io(v.cinfoMask);
+		s.io(v.connTrue);
+		s.io(v.connFalse);
+	}
+
+	static void walkScuDspInt(StateIo& s, SystemBus::ScuDspInt& v)
+	{
+		s.io(v.bit);
+		s.io(v.level);
+		s.io(v.vec);
+	}
+
 	static void walkCdToc(StateIo& s, SystemBus::CdToc& v)
 	{
-		s.io(v.tracks);
+		s.ioEach(v.tracks, walkCdTrack);
 		s.io(v.last);
 		s.io(v.first);
 		s.io(v.discType);
@@ -74,7 +104,7 @@ namespace saturn
 		s.io(v.data);
 		s.io(v.free);
 		s.io(v.part);
-		s.io(v.filters);
+		s.ioEach(v.filters, walkCdFilter);
 		s.io(v.driveConn);
 		s.io(v.lastDest);
 		walkCdPos(s, v.pos);
@@ -196,7 +226,7 @@ namespace saturn
 		if(s.loading && hasCd && !cd) cd = std::make_unique<CdState>();
 		if(s.loading && !hasCd) cd.reset();
 		if(hasCd) walkCdState(s, *cd);
-		s.io(scuInts);
+		s.ioEach(scuInts, walkScuDspInt);
 		s.io(scuTimer0);
 		s.io(scuTimer1Count);
 		s.io(scuTimer1Stopped);
@@ -205,7 +235,8 @@ namespace saturn
 		s.io(cdCmdPending);
 		s.io(cdCmdCr);
 		for(auto& p : ports) walkController(s, p);
-		s.io(tapConnectors);
+		for(auto& tap : tapConnectors)
+			for(auto& connector : tap) walkController(s, connector);
 		s.io(intbackPeriphPending);
 		s.io(intbackStream);
 		s.io(intbackStreamSent);

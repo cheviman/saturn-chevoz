@@ -100,7 +100,7 @@ namespace machine
 	//  - loadState: throws StateError with the reason and leaves the machine as it was (it takes a state of its own
 	//    first and puts it back).
 	// The disc and the BIOS are not in the state: they are files the load needs mounted as they were.
-	const uint32_t STATE_VERSION = 1;
+	const uint32_t STATE_VERSION = 2;   // 2: the padded structs walk their members (StateIo's wholeBytes)
 	std::vector<uint8_t> saveState();
 	void loadState(const std::vector<uint8_t>& bytes);
 	// The product number a state was saved with, without loading it ("" when the bytes aren't a state).
