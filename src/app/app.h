@@ -33,7 +33,11 @@ namespace app
 	// CPU before the GPU takes it (#261).
 	struct Presentation
 	{
-		bool integerScale = true;    // whole multiples of the frame's size only
+		// The picture reaches the window's edges (Sebas, 29-11-2026: "no dejes margen de la pantalla con el output"):
+		// the window keeps 4:3 while a game runs, the in-game bar floats over the picture, and whole multiples are
+		// an option, not the default, since they leave a border.
+		bool integerScale = false;   // whole multiples of the frame's size only
+		bool stretch = false;        // fill the whole target, 4:3 or not (a 16:9 screen in full screen)
 		bool linearFilter = false;   // false: nearest
 		bool fullscreen = false;
 		bool vsync = true;
@@ -66,7 +70,7 @@ namespace app
 		bool guideOpen = false;
 		bool guideResumes = false;   // the game ran when the guide opened, so closing it resumes
 		int guideTab = 0;
-		bool menuBarVisible = true;  // hidden in full screen until the pointer reaches the top or a pad's Guide
+		bool menuBarVisible = true;  // the start screen's menu bar; in a game the bar floats and hides (ui_user.cpp)
 	};
 }
 }

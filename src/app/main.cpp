@@ -31,9 +31,11 @@
 #include <mutex>
 #include <string>
 
-// The window at a content scale of 1: the design's 1280x720 (local/ui.pen) plus the menu bar and some room.
-#define WINDOW_WIDTH       1280
-#define WINDOW_HEIGHT      800
+// The window at a content scale of 1: 4:3, so the picture fills it edge to edge (960x720 is 320x240 three times).
+#define WINDOW_WIDTH       960
+#define WINDOW_HEIGHT      720
+// 4:3: every Saturn width shows 4:3 on a TV (present.h).
+#define PICTURE_ASPECT     (4.0f / 3.0f)
 // The SCSP's output: stereo float at 44,100 Hz (core_thread.cpp's CORE_AUDIO_RATE, drainAudio's samples).
 #define AUDIO_RATE         44100
 #define AUDIO_CHANNELS     2
@@ -180,6 +182,7 @@ namespace app
 			Frame frame;
 			Pending pendingDisc, pendingBios;
 			SDL_Gamepad* gamepad = nullptr;
+			bool aspectLocked = false;
 			startIfReady(app);
 
 			bool done = false;
@@ -233,8 +236,14 @@ namespace app
 				startIfReady(app);
 				if(!core.failure().empty() && app.notice.empty()) app.notice = core.failure();
 
-				// In full screen the menu bar gives the whole screen to the game; the guide has what it had.
-				app.menuBarVisible = !app.present.fullscreen;
+				// While a game runs in a window, the window keeps the picture's 4:3, so the picture touches every edge;
+				// the start screen and full screen are free.
+				const bool lockAspect = core.started() && !app.present.fullscreen;
+				if(lockAspect != aspectLocked)
+				{
+					SDL_SetWindowAspectRatio(window, lockAspect ? PICTURE_ASPECT : 0.0f, lockAspect ? PICTURE_ASPECT : 0.0f);
+					aspectLocked = lockAspect;
+				}
 
 				ImGui_ImplSDLGPU3_NewFrame();
 				ImGui_ImplSDL3_NewFrame();
@@ -289,8 +298,9 @@ namespace app
 				if(swapchain && draw->DisplaySize.x > 0.0f && draw->DisplaySize.y > 0.0f)
 				{
 					// The frame first, under the interface. The GPU only scales the frame the machine composed: the
-					// frame hash is taken before it (docs/decisions.md, #261).
-					const int top = app.menuBarVisible ? (int)(ImGui::GetFrameHeight() * draw->FramebufferScale.y) : 0;
+					// frame hash is taken before it (docs/decisions.md, #261). In a game the bar floats over the
+					// picture, so nothing is kept for it at the top.
+					const int top = (app.menuBarVisible && !core.started()) ? (int)(ImGui::GetFrameHeight() * draw->FramebufferScale.y) : 0;
 					presenter.draw(cmd, swapchain, (int)width, (int)height, top, app.present, fcolor(theme::BG));
 					ImGui_ImplSDLGPU3_PrepareDrawData(draw, cmd);
 					SDL_GPUColorTargetInfo target = {};
