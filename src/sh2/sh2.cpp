@@ -4,7 +4,7 @@
  *                  code is in sh2-ops.h, one handler each, which execute() dispatches to (#56).
  *    Version:      0.2.5
  *    Created:      16-11-2026
- *    Modified:     28-11-2026
+ *    Modified:     29-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2-ops.h"
@@ -1233,7 +1233,11 @@ void Sh2::_ccrChange()
 //
 // It first waits for the bus: until this CPU's last write has let it go (busFree), and for the other SH-2's share
 // of the last segment (busContention). A read then holds the CPU its figure; a write holds it less (the bus finishes
-// it while the CPU goes on) and keeps the bus for its hold.
+// it while the CPU goes on) and keeps the bus for its hold. A chip that grants its accesses by slots (VDP2 VRAM, #228)
+// adds what it holds the access for, by the beam (Bus::slotWait): a read waits for it, a write only when the chip's
+// buffer is full.
+//? The other SH-2 is not made to wait for that time (busHeld): the pair against a VDP2 VRAM access with the display
+//? on is not measured, and against one with the display off the model already holds the bus too long (#230).
 void Sh2::_busWaitAdd(uint32_t addr, uint32_t size, bool write)
 {
 	const BusWaits* w = this->bus.waits;
@@ -1244,7 +1248,8 @@ void Sh2::_busWaitAdd(uint32_t addr, uint32_t size, bool write)
 	const uint32_t i = size >> 1;
 	const int64_t now = this->cycles * 100 + this->busWait;
 	const uint32_t stall = (this->busFree > now) ? static_cast<uint32_t>(this->busFree - now) : 0;
-	const uint32_t wait = stall + this->busContention;
+	uint32_t wait = stall + this->busContention;
+	if(e.slots) wait += this->bus.slotWait(addr, size, write, now + this->busClock * 100 + wait);
 	if(write)
 	{
 		this->busWait += wait + e.write[i];
@@ -1283,8 +1288,9 @@ void Sh2::_busFetchAdd(uint32_t addr, bool fill)
 // last one, at most one of the other's accesses (they alternate when both keep at it); a slave makes part of its
 // bus request meanwhile, so its wait is less its arbitration. other: nullptr when this CPU is alone.
 //? Both writing, and against a B-bus access, the console differs by 17% and 14% (#230).
-void Sh2::busSegmentBegin(const Sh2* other)
+void Sh2::busSegmentBegin(const Sh2* other, int64_t clock)
 {
+	this->busClock = clock - this->cycles;
 	this->busHeld = 0;
 	this->busCount = 0;
 	this->busContention = 0;
