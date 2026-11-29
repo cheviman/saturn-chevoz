@@ -1,7 +1,7 @@
 /**
  *    Name:         system_bus.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.9
+ *    Version:      0.1.10
  *    Created:      17-11-2026
  *    Modified:     29-11-2026
  *    Author:       Sebastian Toyos
@@ -595,6 +595,8 @@ namespace
 	constexpr uint32_t SCU_CS2_END = 0x05900000;
 	// The C-bus's unit, a long word (Figure 2.1, p. 16)
 	constexpr uint32_t SCU_LONG = 4;
+	// What a DMA write takes, in cycles (#326; see the DMA section's head)
+	constexpr uint64_t SCU_DMA_WRITE_CYCLES = 1;
 
 	constexpr uint32_t SCU_T0C = 0x90;          // timer 0 compare (Figure 3.18, p. 55)
 	constexpr uint32_t SCU_T0C_MASK = 0x3FF;    // T0C9-0
@@ -713,10 +715,34 @@ void saturn::SystemBus::_cdUpdateIrq()
 
 // ---------------- SCU DMA (levels 0-2) ----------------
 // Each level's set registers are SCU_DXR to SCU_DXMD, SCU_DMA_LEVEL_STRIDE apart (Table 3.1, p. 40).
-//? The transfer is made whole at its start, not cycle by cycle: no level is ever in operation when another starts,
-//? so the priorities between levels (Figure 3.12, p. 48), the start factor held while a level runs (the bulletin,
-//? item 22), item 35's level 2 started during level 1 and the DMA status register (p. 48; item 13 deletes it) are
-//? not modelled.
+//
+// A TRANSFER TAKES TIME (#326). The SCU has one DMA engine: a level started while another runs waits on standby and
+// runs after it (p. 47), and a start factor that comes while a transfer runs is held until it ends (the bulletin,
+// item 22, whose example is an H-Blank DMA too big to finish in a single line). So a transfer ends, and
+// raises its end interrupt, when it has made all its writes, one a cycle: a 16-bit word on the B-bus, a long word
+// elsewhere (p. 43; Figure 2.1, p. 16), the most a bus of that width moves in a cycle.
+// Without it the end interrupt came in the same instant as the start. X-Men vs. Street Fighter sends its 24 KB VDP1
+// list at V-Blank-OUT and its timer 0 handler, a line later, waits for that end before it starts the VDP1 (PTMR):
+// the end now comes inside that wait, about 12,300 cycles on, and not before the handler.
+// That game also shows what the time of a frame decides there (#326, docs/decisions.md): its main loop decodes a
+// sprite stream from V-Blank-OUT on, and the timer 0 interrupt a line later lands inside the decoder in most frames.
+// Its interrupt dispatcher keeps neither MACH nor MACL, and the handler's code leaves MACL at 8: when it lands
+// between the decoder's MULS.W and STS MACL (an interrupt is accepted there, SH7604 Table 4.10, p. 75) an object's
+// index comes out wrong and the decoded table loses objects for good, the holes in its title. Where it lands is the
+// cycle the frame's work reaches, so the native hits it or not by its timing, as the console would.
+//? A write a cycle is the best case: the console's figure is not measured. Mednafen's scu.inc (mednafen-git master,
+//? read 29-11-2026) charges a VDP1 or VDP2 write one cycle too, calling its A-/B-bus speed "best-case", and the
+//? read of work RAM-H a few cycles every 31 reads as a guess. The CPU's own write to VDP1 VRAM keeps the bus 11.12
+//? cycles (bus_timing): taken for the DMA, X-Men vs. Street Fighter's intro was cut short (its 24 KB list took 75
+//? lines and the game skipped from the factory scene to its demo), so the DMA does not pay the CPU's way through
+//? the SCU. The read of the source is taken as overlapped with the writes, and the SCU's clock as the SH-2's. To be
+//? measured on the console.
+//? The data is still copied whole at the start (and a held start's at its trigger), not as the transfer goes: a
+//? program that reads the destination or rewrites the source before the end sees it done.
+//? Not modelled either: the priorities between levels (Figure 3.12, p. 48: a higher level stops a lower one, here
+//? they run in the order they started), item 35's level 2 started during level 1, the CPU held off the A-bus and
+//? the B-bus while a DMA uses them (item 08), the CPUs' own work RAM-H accesses against the DMA's, and the DMA status
+//? register (p. 48; item 13 deletes it).
 
 // The transfer byte number. 0 is not "transfer nothing": it is the maximum (Technical Bulletin #39, 06-05-1996):
 // in direct mode 100000H bytes for level 0 and 1000H for levels 1 and 2, whose D1C/D2C have 12 bits (p. 42), and in
@@ -764,6 +790,8 @@ void SystemBus::_scuDmaCopy(uint32_t src, uint32_t readAdd, uint32_t dst, uint32
 {
 	uint32_t s = src, d = dst, i = 0;
 	const bool bBus = dst >= SCU_BBUS_FIRST && dst < SCU_BBUS_END;
+	// Each write's time (#326): a cycle (see the section's head).
+	const auto charge = [this]() { this->scuDmaTime += SCU_DMA_WRITE_CYCLES; };
 	if(bBus)
 	{
 		while(i < cnt)
@@ -775,9 +803,10 @@ void SystemBus::_scuDmaCopy(uint32_t src, uint32_t readAdd, uint32_t dst, uint32
 			for(; inLong - done >= SCU_BBUS_UNIT; done += SCU_BBUS_UNIT)
 			{
 				this->writeWord(d, (val >> (16 - done * 8)) & 0xFFFF);
+				charge();
 				d += writeAdd;
 			}
-			if(inLong - done == 1) this->writeByte(d, (val >> (24 - done * 8)) & 0xFF);
+			if(inLong - done == 1) { this->writeByte(d, (val >> (24 - done * 8)) & 0xFF); charge(); }
 			s += readAdd;
 			i += SCU_LONG;
 		}
@@ -790,9 +819,12 @@ void SystemBus::_scuDmaCopy(uint32_t src, uint32_t readAdd, uint32_t dst, uint32
 		{
 			const uint32_t inLong = std::min(cnt - i, SCU_LONG);
 			const uint32_t val = this->readLong(s);
-			if(inLong == SCU_LONG) this->writeLong(d, val);
+			if(inLong == SCU_LONG) { this->writeLong(d, val); charge(); }
 			else for(uint32_t k = 0; k < inLong; k++)
+			{
 				this->writeByte((d + k), (val >> (24 - k * 8)) & 0xFF);
+				charge();
+			}
 			d += step ? inLong : 0;
 			s += readAdd;
 			i += SCU_LONG;
@@ -817,6 +849,7 @@ void SystemBus::_scuDma(int channel)
 	//? DxEN is write-only (p. 45): what a read of it gives is not stated.
 	const uint32_t en = this->_readRegBE(this->scuRegs.data(), base + SCU_DXEN, 4);
 	this->_writeRegBE(this->scuRegs.data(), base + SCU_DXEN, en & ~SCU_DXEN_GO, 4);
+	this->scuDmaTime = 0;   // _scuDmaCopy adds each write's time (#326)
 
 	static constexpr uint32_t WRITE_ADD_BYTES[SCU_DXWA_MASK + 1] = {0, 2, 4, 8, 16, 32, 64, 128};   // Table 3.3, p. 43
 	const uint32_t readAdd = (add & SCU_DXRA) ? SCU_DXRA_BYTES : 0;
@@ -862,10 +895,39 @@ void SystemBus::_scuDma(int channel)
 	if(mode & SCU_DXMD_RUP) this->_writeRegBE(this->scuRegs.data(), base + SCU_DXR, srcEnd & SCU_ADDR_MASK, 4);
 	if(mode & SCU_DXMD_WUP) this->_writeRegBE(this->scuRegs.data(), base + SCU_DXW, dstEnd & SCU_ADDR_MASK, 4);
 
-	// End of DMA: interrupt of the matching level (level 0 = bit11, etc.).
-	if(channel == 0)      this->_scuIrq(11, 0x5, 0x4B);   // Level 0 DMA End
-	else if(channel == 1) this->_scuIrq(10, 0x6, 0x4A);   // Level 1 DMA End
-	else                 this->_scuIrq(9,  0x6, 0x49);   // Level 2 DMA End
+	// The end comes when the transfer's time is up (#326): from now, or from the end of the transfer the engine is
+	// running (p. 47; the bulletin, item 22). A bus without the system clock (a test's rig) ends it at once, and so
+	// does a transfer that takes no time with the engine free, as before.
+	const int64_t time = static_cast<int64_t>(this->scuDmaTime);
+	if(!this->plan) { this->_scuDmaEnd(channel); return; }
+	const int64_t now = this->plan->cycleAlive();
+	const int64_t end = std::max(now, this->scuDmaFree) + time;
+	if(end <= now && this->scuDmaRuns.empty()) { this->_scuDmaEnd(channel); return; }
+	this->scuDmaFree = end;
+	this->scuDmaRuns.push_back({ end, channel });
+	this->plan->scheduleIn(EV_SCU_DMA, this->scuDmaRuns.front().end);
+	// The master is running a segment that may end past this: it is cut where the event is (stepsBlock).
+	this->segmentCut = true;
+}
+
+// End of DMA: the interrupt of its level (level 0 = bit 11, etc.).
+void SystemBus::_scuDmaEnd(int level)
+{
+	if(level == 0)      this->_scuIrq(11, 0x5, 0x4B);   // Level 0 DMA End
+	else if(level == 1) this->_scuIrq(10, 0x6, 0x4A);   // Level 1 DMA End
+	else               this->_scuIrq(9,  0x6, 0x49);   // Level 2 DMA End
+}
+
+// EV_SCU_DMA (#326): every transfer whose time is up raises its end, in the order the engine ran them, and the
+// event goes to the next one's end.
+void SystemBus::scuDmaEvent()
+{
+	if(!this->plan) return;
+	const int64_t now = this->plan->cycle;
+	size_t done = 0;
+	while(done < this->scuDmaRuns.size() && this->scuDmaRuns[done].end <= now) this->_scuDmaEnd(this->scuDmaRuns[done++].level);
+	this->scuDmaRuns.erase(this->scuDmaRuns.begin(), this->scuDmaRuns.begin() + static_cast<std::ptrdiff_t>(done));
+	if(!this->scuDmaRuns.empty()) this->plan->scheduleIn(EV_SCU_DMA, this->scuDmaRuns.front().end);
 }
 
 // Runs the levels whose start factor is this one.
@@ -5405,8 +5467,8 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 			// SCU DSP (0x80-0x8C): control, microprogram load and data RAM.
 			// When the Program Control Port is written with the EX bit started, the DSP
 			// has to run: the BIOS sits in a busy-wait on EX and does not advance
-			// until the program ends (END instruction). It is executed right away,
-			// same as the SCU DMAs (see _scuDma): HLE, without cycle timing.
+			// until the program ends (END instruction). It is executed right away:
+			// HLE, without cycle timing (the SCU DMAs take their time since #326, see _scuDma).
 			if(this->scuDsp && size == 4 && off >= 0x80 && off <= 0x8C)
 			{
 				this->scuDsp->writeRegister(off, value);

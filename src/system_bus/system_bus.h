@@ -1,7 +1,7 @@
 /**
  *    Name:         system_bus.h
  *    Description:  Sega Saturn System Bus (memory map, MMIO, SCU, SMPC, CD Block, SCSP, VDP); a line-for-line port of htmlsaturn's bus.js.
- *    Version:      0.1.7
+ *    Version:      0.1.8
  *    Created:      16-11-2026
  *    Modified:     29-11-2026
  *    Author:       Sebastian Toyos
@@ -409,6 +409,18 @@ public:
     int32_t scuTimer1Count = 0;
     bool scuTimer1Stopped = true;
     uint32_t scuPending = 0;
+    // The SCU DMA's time (#326): a transfer ends when it has made its writes (_scuDma), and the one
+    // engine runs one transfer at a time (SCU User's Manual p. 47; the bulletin, item 22). scuDmaRuns: the
+    // transfers made whose end interrupt is still to come, in end order (one engine, so the order they ran in);
+    // scuDmaFree: the system cycle the engine is free from; scuDmaTime: the transfer being made's time, in cycles
+    // (_scuDmaCopy adds each write's).
+    struct ScuDmaRun { int64_t end; int level; };
+    std::vector<ScuDmaRun> scuDmaRuns;
+    int64_t scuDmaFree = 0;
+    uint64_t scuDmaTime = 0;
+    // Set when an event lands inside the segment the master is running (an SCU DMA's end): the frame runner cuts
+    // the segment there (headless.cpp's stepsBlock) and clears it.
+    bool segmentCut = false;
     uint16_t cdHirqMask = 0x0000;
     double cdCmdPending = -1;   // sectors still to wait; CD_CMD_LATENCY is 0.05
     std::array<uint32_t, 4> cdCmdCr = {0, 0, 0, 0};
@@ -524,6 +536,9 @@ public:
     void _scuDmaCopy(uint32_t src, uint32_t readAdd, uint32_t dst, uint32_t writeAdd, uint32_t cnt,
         uint32_t& srcEnd, uint32_t& dstEnd);
     void _scuDma(int channel);
+    void _scuDmaEnd(int level);
+    // EV_SCU_DMA: the transfers whose time is up raise their end interrupt (#326).
+    void scuDmaEvent();
     void _scuDmaPerEvent(int factor);
     void _intbackStatus();
     // Builds the peripheral data of the INTBACK in progress (fresh) or goes on with it, puts the next batch in
