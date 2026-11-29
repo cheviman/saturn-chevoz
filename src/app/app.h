@@ -99,8 +99,11 @@ namespace app
 		Settings settings;
 		LogFile log;
 		AudioSettings audio;
-		bool settingsForGame = false;   // the Settings tab writes the running game's own values, not the global ones
-		int settingsSection = 0;
+		// The Settings page (ui_settings.cpp): the whole window over whatever shows, on one section.
+		bool settingsPageOpen = false;
+		bool settingsPageFocus = false;   // the pad's focus goes to the section once the page opens
+		bool settingsForGame = false;     // the page writes the running game's own values, not the global ones
+		int settingsSection = 0;          // a SettingsSection
 		std::string biosName;           // what checkBios called the BIOS file, for the BIOS section
 		std::vector<StateSlot> slots;   // the States tab's slots, read again when slotsStale
 		bool slotsStale = true;
@@ -110,7 +113,7 @@ namespace app
 		// Controllers (#264): the first two gamepads connected are ports 1 and 2, each read through its device's map.
 		SDL_Gamepad* pads[2] = {nullptr, nullptr};
 		PadMap padMaps[2];
-		int controllersPort = 0;        // the port the Controllers tab shows
+		int controllersPort = 0;        // the port the Controllers section shows
 		int padCapture = -1;            // the SaturnButton waiting for a press on that port's pad, -1 for none
 	};
 }

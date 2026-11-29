@@ -16,7 +16,9 @@
 #include "app/player_settings.h"
 #include "app/present.h"
 #include "app/texture_cache.h"
+#include "machine/machine.h"
 #include "app/ui_theme.h"
+#include "app/ui_settings.h"
 #include "app/ui_user.h"
 #if SATURN_DEV_LAYER
 #include "app/ui_dev.h"
@@ -51,7 +53,6 @@
 #define WINDOW_BASE_WIDTH  320
 #define WINDOW_BASE_HEIGHT 240
 // A GUID's text: 32 hex digits and the terminator (SDL_GUIDToString).
-#define PAD_GUID_CHARS     33
 // How far a stick or trigger must move to be taken as a binding: half its throw.
 #define PAD_AXIS_THRESHOLD 16384
 
@@ -113,6 +114,12 @@ namespace app
 			const std::string folder = app.settings.folder();
 			core.setBackupFolder(folder.empty() ? std::string() : folder + "/" + BACKUP_FOLDER,
 				app.settings.get(KEY_BACKUP_MODE, "per-game") == "shared");
+			// Expansion: a cartridge by its CART_OPTIONS name, or the one the disc's serial asks for.
+			const std::string cartName = app.settings.get(KEY_CART, CART_BY_DISC);
+			int cart = machine::CART_BY_SERIAL;
+			for(const machine::CartOption& option : machine::CART_OPTIONS)
+				if(cartName == option.name) cart = option.type;
+			core.setCart(cart);
 		});
 	}
 
@@ -217,13 +224,6 @@ namespace app
 	}
 
 	// A gamepad's GUID as SDL_GUIDToString writes it: the key of its mapping in settings.ini.
-	static std::string guidOf(SDL_Gamepad* pad)
-	{
-		char text[PAD_GUID_CHARS];
-		SDL_GUIDToString(SDL_GetGamepadGUIDForID(SDL_GetGamepadID(pad)), text, sizeof text);
-		return text;
-	}
-
 	static std::string urlOfFolder(const std::string& folder)
 	{
 		std::string url = "file:///" + folder;
@@ -335,9 +335,9 @@ namespace app
 							if(!app.pads[port])
 							{
 								app.pads[port] = SDL_OpenGamepad(event.gdevice.which);
-								app.padMaps[port] = loadPadMap(app.settings, guidOf(app.pads[port]));
+								app.padMaps[port] = loadPadMap(app.settings, padGuid(app.pads[port]));
 								std::clog << "saturn: port " << port + 1 << ": " << (SDL_GetGamepadName(app.pads[port]) ? SDL_GetGamepadName(app.pads[port]) : "gamepad")
-									<< " (" << guidOf(app.pads[port]) << ")" << std::endl;
+									<< " (" << padGuid(app.pads[port]) << ")" << std::endl;
 								break;
 							}
 					if(event.type == SDL_EVENT_GAMEPAD_REMOVED)
@@ -349,7 +349,7 @@ namespace app
 								app.padMaps[port] = defaultPadMap();
 								if(app.controllersPort == port) app.padCapture = -1;
 							}
-					// The Controllers tab waits for a press (#264): the next button, or an axis pushed past its threshold,
+					// The Controllers section waits for a press (#264): the next button, or an axis pushed past its threshold,
 					// of the port's pad is the Saturn button's new binding; Back cancels.
 					SDL_Gamepad* capturing = app.padCapture >= 0 ? app.pads[app.controllersPort] : nullptr;
 					if(capturing && (event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || event.type == SDL_EVENT_GAMEPAD_AXIS_MOTION)
@@ -366,22 +366,28 @@ namespace app
 						if(bound.button == SDL_GAMEPAD_BUTTON_BACK) app.padCapture = -1;
 						else if(bound.button >= 0 || bound.axis >= 0)
 						{
-							savePadBinding(app.settings, guidOf(capturing), app.padCapture, bound);
-							app.padMaps[app.controllersPort] = loadPadMap(app.settings, guidOf(capturing));
+							savePadBinding(app.settings, padGuid(capturing), app.padCapture, bound);
+							app.padMaps[app.controllersPort] = loadPadMap(app.settings, padGuid(capturing));
 							app.requests.saveSettings = true;
 							app.padCapture = -1;
 						}
 						continue;   // the press was the binding's, not the interface's
 					}
 					// Home on the pad opens and closes the guide whatever has the focus, as a console's guide button.
-					if(event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && event.gbutton.button == SDL_GAMEPAD_BUTTON_GUIDE) toggleGuide(app);
+					// With the Settings page open, Home and Esc close the page first (back to the guide, if it was under it).
+					if(event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && event.gbutton.button == SDL_GAMEPAD_BUTTON_GUIDE)
+					{
+						if(app.settingsPageOpen) closeSettingsPage(app);
+						else toggleGuide(app);
+					}
 					if(event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat)
 					{
 						const SDL_Keycode key = event.key.key;
 						const bool alt = (event.key.mod & SDL_KMOD_ALT) != 0, ctrl = (event.key.mod & SDL_KMOD_CTRL) != 0;
-						if(key == SDLK_ESCAPE) toggleGuide(app);
+						if(key == SDLK_ESCAPE && app.settingsPageOpen) closeSettingsPage(app);
+						else if(key == SDLK_ESCAPE) toggleGuide(app);
 						else if(key == SDLK_RETURN && alt) app.requests.toggleFullscreen = true;
-						else if(!io.WantCaptureKeyboard && !app.guideOpen)
+						else if(!io.WantCaptureKeyboard && !app.guideOpen && !app.settingsPageOpen)
 						{
 							if(key == SDLK_SPACE && core.started()) core.setPaused(!core.paused());
 							else if(key == SDLK_F10 && core.started() && core.paused()) core.stepFrame();
@@ -404,7 +410,7 @@ namespace app
 				// Port 1 reads the keyboard when it has no pad; port 2 only a pad.
 				for(int port = 0; port < 2; port++)
 				{
-					const bool toGame = !app.guideOpen && !io.WantCaptureKeyboard && (port == 0 || app.pads[port]);
+					const bool toGame = !app.guideOpen && !app.settingsPageOpen && !io.WantCaptureKeyboard && (port == 0 || app.pads[port]);
 					core.setPad(port, toGame ? readPad(app.pads[port], app.padMaps[port]) : PadBytes{});
 				}
 				// While a binding waits for its press the pad mustn't also move the interface.

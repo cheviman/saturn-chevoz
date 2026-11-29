@@ -398,6 +398,19 @@ namespace machine
 		return static_cast<bool>(file);
 	}
 
+	void chooseCartridge(CdReader* disc)
+	{
+		const auto* info = disc ? disc->info() : nullptr;
+		int cartType = Cartridge::NONE;
+		if(cartOverride != CART_BY_SERIAL)
+			cartType = cartOverride;   // --cart (#150), or the window's Expansion setting (#264)
+		else if(info)
+			cartType = Cartridge::typeForSerial(info->productNumber);
+		cart = (cartType == Cartridge::NONE) ? nullptr : std::make_unique<Cartridge>(cartType);
+		if(cart && unformattedBackup) cart->blankBackup();   // --unformatted (#150): only a backup cart has one
+		bus.putCartridge(cart.get());
+	}
+
 	std::unique_ptr<CdReader> loadDiscFromCue(const std::string& path)
 	{
 		// ACCEPTS A FOLDER, A DISC FOLDER (#70) OR A LOOSE FILE (.cue/.iso/.bin/.img). It used to be folders only:
@@ -535,16 +548,7 @@ namespace machine
 			{ std::ostringstream message; message << "Could not mount the disc (image without readable tracks)"; throw DiscError(message.str()); }
 		}
 
-		auto* info = reader->info();
-		int cartType = Cartridge::NONE;
-		if(cartOverride != CART_BY_SERIAL)
-			cartType = cartOverride;   // --cart (#150)
-		else if(info)
-			cartType = Cartridge::typeForSerial(info->productNumber);
-		cart = (cartType == Cartridge::NONE) ? nullptr : std::make_unique<Cartridge>(cartType);
-		if(cart && unformattedBackup) cart->blankBackup();   // --unformatted (#150): only a backup cart has one
-		bus.putCartridge(cart.get());
-
+		chooseCartridge(reader.get());
 		return reader;
 	}
 

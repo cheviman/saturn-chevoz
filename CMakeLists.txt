@@ -408,7 +408,7 @@ if(SATURN_WINDOW)
 		VERBATIM)
 
 	add_executable(saturn WIN32 src/app/main.cpp src/app/core_thread.cpp src/app/present.cpp src/app/pad_input.cpp
-	src/app/ui_theme.cpp src/app/ui_user.cpp src/app/settings.cpp src/app/player_settings.cpp src/app/state_slots.cpp src/app/log_file.cpp
+	src/app/ui_theme.cpp src/app/ui_user.cpp src/app/ui_settings.cpp src/app/settings.cpp src/app/player_settings.cpp src/app/state_slots.cpp src/app/log_file.cpp
 	src/app/texture_cache.cpp ${FONTS_CPP})
 	target_link_libraries(saturn PRIVATE saturn_machine saturn_imgui)
 	if(SATURN_DEV_LAYER)
@@ -420,4 +420,16 @@ if(SATURN_WINDOW)
 	target_include_directories(test_app_pad_map PRIVATE src)
 	target_link_libraries(test_app_pad_map PRIVATE SDL3::SDL3-static)
 	add_test(NAME app_pad_map COMMAND test_app_pad_map ${CMAKE_CURRENT_BINARY_DIR})
+	# The Settings page driven by the pad alone (#264): the user layer on ImGui's null backends, with ImGui built
+	# again with assertions that fail in every build type (tests/app/imgui_test_config.h).
+	set(PAGE_TEST_SOURCES src/app/core_thread.cpp src/app/pad_input.cpp src/app/ui_theme.cpp src/app/ui_user.cpp
+		src/app/ui_settings.cpp src/app/settings.cpp src/app/player_settings.cpp src/app/state_slots.cpp src/app/log_file.cpp
+		src/app/texture_cache.cpp ${FONTS_CPP})
+	add_executable(test_app_settings_page tests/app/settings_page.cpp ${PAGE_TEST_SOURCES}
+		${IMGUI_DIR}/imgui.cpp ${IMGUI_DIR}/imgui_draw.cpp ${IMGUI_DIR}/imgui_tables.cpp ${IMGUI_DIR}/imgui_widgets.cpp
+		${IMGUI_DIR}/backends/imgui_impl_null.cpp)
+	target_include_directories(test_app_settings_page PRIVATE src tests ${IMGUI_DIR} ${IMGUI_DIR}/backends)
+	target_compile_definitions(test_app_settings_page PRIVATE "IMGUI_USER_CONFIG=\"app/imgui_test_config.h\"")
+	target_link_libraries(test_app_settings_page PRIVATE saturn_machine SDL3::SDL3-static)
+	add_test(NAME app_settings_page COMMAND test_app_settings_page ${CMAKE_CURRENT_BINARY_DIR})
 endif()

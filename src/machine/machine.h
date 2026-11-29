@@ -93,6 +93,9 @@ namespace machine
 	bool writeBackupImage(const std::string& path, const uint8_t* data, size_t size);
 	// A folder, a disc folder or a loose .cue/.iso/.bin/.img, mounted on the bus with its cartridge. Throws DiscError.
 	std::unique_ptr<CdReader> loadDiscFromCue(const std::string& path);
+	// Puts a cartridge in the slot: cartOverride's, or the one `disc`'s serial asks for. loadDiscFromCue calls it; the
+	// window calls it again once the game's own settings are known, before the first frame (#264).
+	void chooseCartridge(CdReader* disc);
 	// The save state (#264): the whole machine between two frames, every chip's members walked by its serialize()
 	// (machine/state_io.h) after this file's own. Taken and loaded only between runFrame() calls.
 	//  - saveState: the bytes, with a header naming this build's state version, the disc's product number and the

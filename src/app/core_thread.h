@@ -53,6 +53,9 @@ namespace app
 
 	// The machine is one per process (machine.h), so there is one CoreThread, started once: a second disc in
 	// the same run needs a machine that powers on again, which the machine doesn't do yet. //? #332
+	// machine::CART_BY_SERIAL, which this header doesn't include (core_thread.cpp checks the two agree).
+	const int CORE_CART_BY_SERIAL = -1;
+
 	class CoreThread
 	{
 	public:
@@ -122,6 +125,9 @@ namespace app
 		// backup memories are applied: the per-game settings set them there (#264).
 		void onDiscMounted(std::function<void(const std::string&)> callback) { discMounted = std::move(callback); }
 		void setRegion(const std::string& mode) { regionMode = mode; }
+		// The cartridge for the next start (machine::CART_OPTIONS's type, or machine::CART_BY_SERIAL): set by the
+		// disc-mounted callback, so a game's own Expansion setting picks it (#264).
+		void setCart(int type) { cartType = type; }
 		std::string regionName() const { return regionText; }
 		// Frames of sound queued ahead of the speakers (Settings, Audio: latency), 1 to 8.
 		void setAudioLead(int lead) { audioLeadFrames = lead < 1 ? 1 : (lead > 8 ? 8 : lead); }
@@ -135,6 +141,7 @@ namespace app
 		void publishFrame(Frame& made);
 		void writeBackups();
 		std::string backupFolder, backupPath, cartBackupPath, backupText, regionMode = "bios", regionText;
+		int cartType = CORE_CART_BY_SERIAL;
 		bool backupShared = false;
 		std::function<void(const std::string&)> discMounted;
 		std::atomic<int> audioLeadFrames{3};

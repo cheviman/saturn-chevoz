@@ -159,6 +159,17 @@ namespace app
 		return false;
 	}
 
+	// 32 hex digits and the terminator (SDL_GUIDToString's size).
+	constexpr int PAD_GUID_CHARS = 33;
+
+	std::string padGuid(SDL_Gamepad* pad)
+	{
+		if(!pad) return "";
+		char text[PAD_GUID_CHARS];
+		SDL_GUIDToString(SDL_GetGamepadGUIDForID(SDL_GetGamepadID(pad)), text, sizeof text);
+		return text;
+	}
+
 	PadMap loadPadMap(const Settings& settings, const std::string& guid)
 	{
 		PadMap m = defaultPadMap();

@@ -89,7 +89,14 @@ namespace app
 		}
 		cpuSlave->tracing = true;
 		cpu->tracing = true;
+		static_assert(CORE_CART_BY_SERIAL == machine::CART_BY_SERIAL, "core_thread.h's copy of CART_BY_SERIAL");
 		if(discMounted) discMounted(product);
+		// The callback chose the cartridge from the settings: the slot takes it before the first frame (#264).
+		if(cartType != machine::cartOverride)
+		{
+			machine::cartOverride = cartType;
+			machine::chooseCartridge(reader.get());
+		}
 		regionText = applyRegion(regionMode);
 		// The backup memories' files (#264), over the memories the console powers on with.
 		backupText.clear();

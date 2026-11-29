@@ -54,6 +54,7 @@ namespace app
 	// and port has the same GUID, so a mapping follows the pad, not the socket).
 	// The map from settings: "pad.<guid>.<button key>" = bindingName; a key that is missing or unreadable keeps the
 	// default's binding. Kept in the global section: a pad's mapping is the pad's, not a game's.
+	std::string padGuid(SDL_Gamepad* pad);   // "" for none
 	PadMap loadPadMap(const Settings& settings, const std::string& guid);
 	void savePadBinding(Settings& settings, const std::string& guid, int saturnButton, const PadBinding& binding);
 	// Removes every "pad.<guid>." key: the device goes back to the default map.
