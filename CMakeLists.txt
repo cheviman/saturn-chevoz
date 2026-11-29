@@ -253,10 +253,37 @@ if(Python3_Interpreter_FOUND)
 endif()
 
 # The CD block's CR1-CR4 are two sets of latches (#232): what the host writes is not what it reads back, and a
-# periodic report the block writes between the host's CR3 and CR4 does not change the command the block takes.
+# periodic report the block writes between the host's CR3 and CR4 does not change the command the block takes. And
+# the rows of sdk/tests/cr_latches against the console's answers (#234), open until the console has answered.
 add_executable(test_cd_cr_latches tests/cd/cr_latches.cpp)
 target_link_libraries(test_cd_cr_latches PRIVATE saturn_core)
 add_test(NAME cd_cr_latches COMMAND test_cd_cr_latches)
+
+# Its control (#234): the same test built against the core before 1fd8da5, one set of latches, which must fail where
+# one set differs from two and give what that core gave the disc. The core is an emu/ folder of that commit, outside
+# this tree: git worktree add --detach <dir> 1fd8da5^, then -DSATURN_EMU_CORE_BEFORE_1FD8DA5=<dir>/emu.
+set(SATURN_EMU_CORE_BEFORE_1FD8DA5 "" CACHE PATH "emu/ of the commit before 1fd8da5, for cd_cr_latches' control")
+if(SATURN_EMU_CORE_BEFORE_1FD8DA5)
+	set(_before "${SATURN_EMU_CORE_BEFORE_1FD8DA5}/src")
+	add_library(saturn_core_before_1fd8da5 STATIC
+		${_before}/sh2/sh2.cpp
+		${_before}/scheduler/scheduler.cpp
+		${_before}/scu/scu.cpp
+		${_before}/vdp1/vdp1.cpp
+		${_before}/vdp2/vdp2.cpp
+		${_before}/scsp/scsp.cpp
+		${_before}/cd/cd.cpp
+		${_before}/cart/cart.cpp
+		${_before}/m68k/m68k.cpp
+		${_before}/m68k_core/m68k_core.cpp
+		${_before}/system_bus/system_bus.cpp
+	)
+	target_include_directories(saturn_core_before_1fd8da5 PUBLIC ${_before})
+	add_executable(test_cd_cr_latches_control tests/cd/cr_latches.cpp)
+	target_compile_definitions(test_cd_cr_latches_control PRIVATE CR_LATCHES_CONTROL=1)
+	target_link_libraries(test_cd_cr_latches_control PRIVATE saturn_core_before_1fd8da5)
+	add_test(NAME cd_cr_latches_control COMMAND test_cd_cr_latches_control)
+endif()
 
 # The SCU DSP's DMAs: the hold ones (DMA05-08), with DMA01-04 and no DMA as the control, against htmlsaturn's
 # bus accesses, Data RAM and registers (#63). The case file is generated (not in the repo):
