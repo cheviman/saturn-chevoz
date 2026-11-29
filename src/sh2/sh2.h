@@ -1,13 +1,13 @@
 /**
  *    Name:         sh2.h
  *    Description:  The Hitachi SH-2 (SH7604), master or slave: the interpreter, the on-chip
- *                  modules (DIVU, DMAC, FRT, WDT, SCI, BSC, INTC, UBC) and the instruction cache.
+ *                  modules (DIVU, DMAC, FRT, WDT, SCI, BSC, INTC, UBC) and the cache, instructions and data (#116).
  *                  A line-for-line port of htmlsaturn's sh2.js: the comments there carry the
  *                  hardware facts and are kept in sh2.cpp. The user break controller is not in
  *                  sh2.js: it is written from section 6 of the SH7604 hardware manual (#213).
- *    Version:      0.1.6
+ *    Version:      0.1.7
  *    Created:      16-11-2026
- *    Modified:     28-11-2026
+ *    Modified:     29-11-2026
  *    Author:       Sebastian Toyos
  */
 #pragma once
@@ -168,14 +168,18 @@ public:
 	std::vector<Irq> irqPending;
 	int32_t irqLevelMax;
 
-	// --- Cache ---
-	std::array<uint8_t, 0x1000> cacheData;
-	std::array<uint8_t, 4096> icData;
-	std::array<int32_t, 256> icTags;
-	std::array<uint8_t, 64> icWay;
-	bool cacheOn;
-	int32_t icLastLine;
-	int32_t icLastIdx;
+	// --- Cache (SH7604 hardware manual, section 8, pp. 213-229): instructions and data in one, its own per CPU ---
+	std::array<uint8_t, 0x1000> cacheData;   // the data array as 8.4.8 maps it (p. 224): way << 10 | entry << 4 | byte
+	std::array<uint32_t, 256> cacheTags;     // by entry << 2 | way: the line's A28-A10, and CACHE_TAG_VALID
+	std::array<uint8_t, 64> cacheLru;        // each entry's six bits of LRU information (8.4.5, p. 222)
+	bool cacheOn;                            // CCR's CE as the last write to CCR landed
+	uint8_t cacheCcr;                        // CCR as it landed: W1-W0, TW, OD, ID, CE
+	uint32_t ccrDelay = 0;                   // instructions left before a CCR write lands (#242); 0: none pending
+	bool cacheThroughRead = false;           // TAS.B's read: cache-through whatever its partition (8.4.4, p. 221)
+	int32_t icLastLine;                      // the fetch shortcut: the last line a fetch hit (addr >> 4), -1 for none
+	uint32_t icLastOff;                      // and where it is in cacheData, its entry and its way
+	uint32_t icLastEntry;
+	uint32_t icLastWay;
 
 	// --- Fetch shortcut through the bus's page table ---
 	int32_t _fetchPage;
