@@ -5,7 +5,7 @@
  *                  A line-for-line port of htmlsaturn's sh2.js: the comments there carry the
  *                  hardware facts and are kept in sh2.cpp. The user break controller is not in
  *                  sh2.js: it is written from section 6 of the SH7604 hardware manual (#213).
- *    Version:      0.1.7
+ *    Version:      0.1.8
  *    Created:      16-11-2026
  *    Modified:     29-11-2026
  *    Author:       Sebastian Toyos
@@ -183,6 +183,12 @@ public:
 	uint32_t ccrDelay = 0;                   // instructions left before a CCR write lands (#242); 0: none pending
 	bool cacheThroughRead = false;           // TAS.B's read: cache-through whatever its partition (8.4.4, p. 221)
 	int32_t icLastLine;                      // the fetch shortcut: the last line a fetch hit (addr >> 4), -1 for none
+	// #227: what the last instructions' accesses owe a fetch three on (8 bits each, the last one fetched before
+	// lowest) and the running one's, in hundredths of a cycle, and the last fetch's address (a sequential fetch
+	// follows it by 2).
+	uint32_t cacheOwedHistory = 0;
+	uint32_t cacheOwedThis = 0;
+	uint32_t lastFetchAddr = 0;
 	uint32_t icLastOff;                      // and where it is in cacheData, its entry and its way
 	uint32_t icLastEntry;
 	uint32_t icLastWay;
