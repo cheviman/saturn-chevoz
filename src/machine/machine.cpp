@@ -396,6 +396,79 @@ namespace machine
 		return static_cast<bool>(file);
 	}
 
+	// Where a FILE of a cue is: the path the cue writes, relative to its folder, folders included (libyaul's make-cue
+	// and Janus's satdisc cue put the audio tracks in a folder beside the cue, #178); otherwise its base name in the
+	// cue's folder, in any case, as htmlsaturn finds it. Empty when neither is there. `available` is the folder's
+	// listing, name to name. Shared by the loader and peekDisc (#263), so the gallery finds the files the run mounts.
+	// The path the cue writes is taken only inside the cue's folder: a rooted one (a drive, a UNC \\host\share, a
+	// leading / or \) or one with ".." is not followed, only its base name is looked for. The gallery reads every cue
+	// of a library by itself (#263), and a FILE naming \\host\share\x.bin would have Windows contact that host and
+	// send it the user's credentials.
+	static bool insideFolder(const fs::path& n)
+	{
+		if(n.has_root_name() || n.has_root_directory()) return false;
+		for(const fs::path& part : n)
+			if(part == "..") return false;
+		return true;
+	}
+
+	static fs::path resolveCueFile(const fs::path& folder, const std::map<std::string, std::string>& available, const std::string& n)
+	{
+		std::error_code ec;
+		if(insideFolder(fs::path(n)) && fs::is_regular_file(folder / fs::path(n), ec)) return folder / fs::path(n);
+		std::string lowerN = fs::path(n).filename().string();
+		for(auto& c : lowerN) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+		for(const auto& [k, v] : available)
+		{
+			std::string lowerK = k;
+			for(auto& c : lowerK) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+			if(lowerK == lowerN) return folder / v;
+		}
+		return {};
+	}
+
+	DiscPeek peekDisc(const std::string& path)
+	{
+		DiscPeek peek;
+		const fs::path file = path;
+		fs::path track = file;
+		if(lowerExt(file) == ".cue")
+		{
+			std::ifstream cueFile(file, std::ios::binary);
+			if(!cueFile.is_open()) throw DiscError("failed to open cue file: " + file.string());
+			peek.filesOpened++;
+			std::stringstream buffer;
+			buffer << cueFile.rdbuf();
+			fs::path folder = file.parent_path();
+			if(folder.empty()) folder = ".";
+			std::map<std::string, std::string> available;
+			std::error_code listError;
+			for(fs::directory_iterator it(folder, listError), end; !listError && it != end; it.increment(listError))
+				available[it->path().filename().string()] = it->path().filename().string();
+			track.clear();
+			for(const auto& n : CdReader::filesOfCue(buffer.str()))
+			{
+				const fs::path real = resolveCueFile(folder, available, n);
+				if(real.empty()) throw DiscError("The .bin the cue asks for is missing: " + n);
+				if(track.empty()) track = real;
+				peek.files.push_back(real.string());
+			}
+			if(track.empty()) throw DiscError("the cue names no file: " + file.string());
+		}
+		peek.trackFile = track.string();
+		// Track 1 from byte 0 of its file, as loadImage takes a loose image: a Saturn disc's first track is its data
+		// track, INDEX 01 at 00:00:00 of its FILE.
+		std::ifstream image(track, std::ios::binary);
+		if(!image.is_open()) throw DiscError("failed to open image file: " + track.string());
+		peek.filesOpened++;
+		std::vector<uint8_t> head(PEEK_SECTORS * PEEK_SECTOR_MAX);
+		image.read(reinterpret_cast<char*>(head.data()), static_cast<std::streamsize>(head.size()));
+		head.resize(static_cast<size_t>(image.gcount()));
+		peek.reader = std::make_unique<CdReader>();
+		peek.reader->loadImage(std::make_shared<const std::vector<uint8_t>>(std::move(head)), track.filename().string());
+		return peek;
+	}
+
 	std::unique_ptr<CdReader> loadDiscFromCue(const std::string& path)
 	{
 		// ACCEPTS A FOLDER, A DISC FOLDER (#70) OR A LOOSE FILE (.cue/.iso/.bin/.img). It used to be folders only:
@@ -471,23 +544,7 @@ namespace machine
 			CdBinMap mapOfBins;
 			for(const auto& n : requests)
 			{
-				// The path the cue writes, relative to its folder, folders included: libyaul's make-cue and
-				// Janus's satdisc cue put the audio tracks in a folder beside the cue (#178).
-				fs::path real;
-				std::error_code ec;
-				if(fs::is_regular_file(folder / fs::path(n), ec)) real = folder / fs::path(n);
-				else
-				{
-					// Otherwise its base name in the cue's folder, in any case, as htmlsaturn finds it.
-					std::string lowerN = fs::path(n).filename().string();
-					for(auto& c : lowerN) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-					for(const auto& [k, v] : available)
-					{
-						std::string lowerK = k;
-						for(auto& c : lowerK) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-						if(lowerK == lowerN) { real = folder / v; break; }
-					}
-				}
+				const fs::path real = resolveCueFile(folder, available, n);
 				if(real.empty())
 				{
 					{ std::ostringstream message; message << "The .bin the cue asks for is missing: " << n; throw DiscError(message.str()); }

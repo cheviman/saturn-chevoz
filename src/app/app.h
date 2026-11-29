@@ -2,7 +2,7 @@
  *    Name:         app.h
  *    Description:  What saturn's window shares between its main loop and its interface layers (#261): the running
  *                  machine, the presentation settings and the requests the menus make of the main loop.
- *    Version:      0.1.0
+ *    Version:      0.2.0
  *    Created:      29-11-2026
  *    Modified:     29-11-2026
  *    Author:       Sebastian Toyos
@@ -51,7 +51,8 @@ namespace app
 		bool openBios = false;
 		bool quit = false;
 		bool toggleFullscreen = false;
-		bool stop = false;           // end the run and go back to the start screen
+		bool stop = false;           // end the run and go back to the start screen or the gallery
+		bool chooseLibrary = false;  // the start screen's "choose a library folder" (#263)
 	};
 
 	struct App
@@ -71,6 +72,9 @@ namespace app
 		bool guideResumes = false;   // the game ran when the guide opened, so closing it resumes
 		int guideTab = 0;
 		bool menuBarVisible = true;  // the start screen's menu bar; in a game the bar floats and hides (ui_user.cpp)
+		// The gallery (#263) is the first screen once a library folder is chosen: main.cpp draws it, and the user
+		// layer then draws neither the start screen nor its menu bar (the gallery's top bar has their place).
+		bool galleryShown = false;
 	};
 }
 }

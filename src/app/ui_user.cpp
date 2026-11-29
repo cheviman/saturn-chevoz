@@ -1,7 +1,7 @@
 /**
  *    Name:         ui_user.cpp
  *    Description:  saturn's user layer (#261): the menu bar, the start screen while no disc runs, and the notice.
- *    Version:      0.1.0
+ *    Version:      0.2.0
  *    Created:      29-11-2026
  *    Modified:     29-11-2026
  *    Author:       Sebastian Toyos
@@ -343,7 +343,7 @@ namespace app
 		if(inGame) drawGameBar(app);
 
 		// 1. The menu bar, on the start screen; in a game, drawGameBar's.
-		if(!inGame && app.menuBarVisible && ImGui::BeginMainMenuBar())
+		if(!inGame && !app.galleryShown && app.menuBarVisible && ImGui::BeginMainMenuBar())
 		{
 			// The brand: an accent dot, then "saturn" in the bold font.
 			ImDrawList* dl = ImGui::GetWindowDrawList();
@@ -404,8 +404,8 @@ namespace app
 			ImGui::EndMainMenuBar();
 		}
 
-		// 2. The start screen, when no disc runs.
-		if(!(app.core && app.core->started()))
+		// 2. The start screen, when no disc runs and no library folder is chosen (then the gallery has its place).
+		if(!(app.core && app.core->started()) && !app.galleryShown)
 		{
 			ImVec2 workPos = ImGui::GetMainViewport()->WorkPos;
 			ImVec2 workSize = ImGui::GetMainViewport()->WorkSize;
@@ -503,6 +503,18 @@ namespace app
 			ImGui::PopStyleColor(4);
 			ImGui::PushStyleColor(ImGuiCol_Text, theme::DIM);
 			ImGui::TextUnformatted("A .cue, .iso, .bin or .img, or a disc folder.");
+			ImGui::PopStyleColor();
+			ImGui::Spacing();
+
+			// Row 3: the library (#263): once a folder is chosen, the gallery is the first screen.
+			ImGui::PushStyleColor(ImGuiCol_Text, theme::MUTED);
+			ImGui::TextUnformatted(ICON_FOLDER_OPEN "  Library");
+			ImGui::PopStyleColor();
+			ImGui::SameLine(buttonX);
+			if(ImGui::Button("Folder...", ImVec2(START_BTN_WIDTH * k, 0.0f)))
+				app.requests.chooseLibrary = true;
+			ImGui::PushStyleColor(ImGuiCol_Text, theme::DIM);
+			ImGui::TextUnformatted("A folder of your discs: saturn shows them as a gallery.");
 			ImGui::PopStyleColor();
 
 			ImGui::EndChild();

@@ -1,0 +1,821 @@
+/**
+ *    Name:         ui_gallery.cpp
+ *    Description:  saturn's gallery (#263), as Sebas's pen.dev frame "Gallery" (local/ui.pen): the top bar with the
+ *                  tabs and the search, the grid of cards, the details with the IP.BIN table, the hint bar, the
+ *                  on-screen keyboard and the settings panel. Every size below is the frame's, in points at a scale
+ *                  of 1 (a 1280x720 window).
+ *    Version:      0.1.0
+ *    Created:      29-11-2026
+ *    Modified:     29-11-2026
+ *    Author:       Sebastian Toyos
+ */
+#include "app/ui_gallery.h"
+#include "app/icons.h"
+#include "app/ui_theme.h"
+
+#include <imgui.h>
+#include <imgui_internal.h>   // NavInputSource: whether the pad or the keyboard opened the search
+
+#include <SDL3/SDL.h>
+
+#include <algorithm>
+#include <cctype>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+
+namespace saturn
+{
+namespace app
+{
+	// The frame's regions: the top bar, the hint bar, the details panel on the right, the grid's margins.
+	constexpr float TOP_BAR_HEIGHT = 64.0f;
+	constexpr float HINT_BAR_HEIGHT = 48.0f;
+	constexpr float DETAILS_WIDTH = 360.0f;
+	constexpr float EDGE = 24.0f;                 // the grid's and the bars' side margin
+	constexpr float SECTION_TOP = 20.0f;          // the grid's title from the top bar
+	constexpr float SECTION_GAP = 16.0f;          // the title to the first row
+	// The Game Card component: the cover, the title and the meta line under it, the gaps between cards.
+	constexpr float CARD_WIDTH = 160.0f;
+	constexpr float CARD_COVER = 200.0f;
+	constexpr float CARD_HEIGHT = 245.0f;
+	constexpr float CARD_GAP_X = 18.0f;
+	constexpr float CARD_GAP_Y = 16.0f;
+	constexpr float CARD_TITLE_Y = 208.0f;
+	constexpr float CARD_META_Y = 232.0f;
+	constexpr float CARD_INSET = 12.0f;           // the fallback's text from the cover's edge
+	constexpr float CARD_FALLBACK_PRODUCT_Y = 155.0f;
+	constexpr float CARD_FALLBACK_TITLE_Y = 172.0f;
+	constexpr float BADGE = 24.0f;                // the picture source's badge, at 8,8
+	constexpr float BADGE_INSET = 8.0f;
+	constexpr float BADGE_ROUNDING = 6.0f;
+	constexpr float STAR_INSET = 12.0f;           // the favourite's star from the cover's top right
+	constexpr float FOCUS_RING = 2.0f;
+	constexpr ImU32 FALLBACK_TOP = IM_COL32(0xEC, 0xEA, 0xE6, 0xFF);    // the cover's gradient with no picture
+	constexpr ImU32 FALLBACK_BOTTOM = IM_COL32(0xDC, 0xDA, 0xD5, 0xFF);
+	constexpr ImU32 TEST_DISC_ICON = IM_COL32(0xA3, 0xAB, 0xB9, 0xFF);  // the design's compact-disc on a test disc
+	// The details panel: its padding, the hero picture, the IP.BIN table's rows, the stats, the actions.
+	constexpr float DETAILS_PAD = 20.0f;
+	constexpr float HERO_HEIGHT = 112.0f;
+	constexpr float ROW_HEIGHT = 30.0f;
+	constexpr float ROW_INSET = 12.0f;
+	constexpr float STAT_HEIGHT = 55.0f;
+	constexpr float STAT_GAP = 12.0f;
+	constexpr float ACTION_HEIGHT = 44.0f;
+	constexpr float ACTION_GAP = 10.0f;
+	// The top bar: the brand mark, the tabs (pills), the search box, the square buttons.
+	constexpr float BRAND_MARK = 7.0f;            // the mark's radius (14 across)
+	constexpr float TAB_HEIGHT = 33.0f;
+	constexpr float TAB_PAD = 14.0f;
+	constexpr float TAB_GAP = 4.0f;
+	constexpr float SEARCH_WIDTH = 280.0f;
+	constexpr float SEARCH_MIN_WIDTH = 160.0f;   // a narrow window (960 points since 1e1ca27) shrinks the search
+	constexpr float SEARCH_HEIGHT = 38.0f;
+	constexpr float BAR_GAP = 24.0f;
+	// The hint bar's glyphs: a ring 24 across with the button's letter.
+	constexpr float GLYPH = 12.0f;
+	constexpr float HINT_GAP = 28.0f;
+	// Type sizes in points.
+	constexpr float SIZE_BRAND = 20.0f;
+	constexpr float SIZE_NAME = 22.0f;
+	constexpr float SIZE_VALUE = 15.0f;
+	constexpr float SIZE_CARD = 13.0f;
+	constexpr float SIZE_SMALL = 12.0f;
+	constexpr float SIZE_META = 11.0f;
+	constexpr float SIZE_FALLBACK = 10.0f;
+	// The on-screen keyboard: its keys and its rows, a key's size.
+	// A key is 48 by 48 points with 8 between keys: a pad's focus and a pointer both need targets that size, apart
+	// (ui-ux-pro-max: 44-48 points, at least 8 between; Sebas, 29-11-2026: "tenes los botones pegados").
+	constexpr float KEY_WIDTH = 48.0f;
+	constexpr float KEY_HEIGHT = 48.0f;
+	constexpr float KEY_GAP = 8.0f;
+	constexpr int KEYS_PER_ROW = 13;
+	static const char* const KEY_ROWS[] = { "ABCDEFGHIJKLM", "NOPQRSTUVWXYZ", "0123456789-.'" };
+	constexpr int SEARCH_TEXT_SIZE = 128;
+	constexpr float SETTINGS_WIDTH = 620.0f;
+	constexpr float PANEL_PAD = 20.0f;           // the panels' padding, the details panel's
+	constexpr int64_t SECONDS_PER_MINUTE = 60;
+	constexpr int64_t SECONDS_PER_HOUR = 3600;
+	constexpr int DAYS_AS_WORDS = 7;              // "N days ago" up to a week, a date after
+	// The test discs' product ID (Disc::testDisc).
+	static const char* const TAB_NAMES[GALLERY_TABS] = { "All", "Favourites", "Recent", "Test discs" };
+	static const char* const SECTION_NAMES[GALLERY_TABS] = { "All games", "Favourites", "Recently played", "Test discs" };
+
+	static std::string lower(std::string s)
+	{
+		for(char& c : s) c = (char)std::tolower((unsigned char)c);
+		return s;
+	}
+
+	std::vector<const Disc*> galleryView(const GalleryModel& model, int tab, const std::string& search)
+	{
+		const std::string needle = lower(search);
+		std::vector<const Disc*> out;
+		for(const Disc& d : model.discs)
+		{
+			const DiscState st = model.state ? model.state(d.key()) : DiscState{};
+			if(tab == TAB_FAVOURITES && !st.favourite) continue;
+			if(tab == TAB_RECENT && st.lastPlayed == 0) continue;
+			if(tab == TAB_TEST && !d.testDisc()) continue;
+			if(!needle.empty())
+			{
+				const std::string name = std::filesystem::path(d.path).filename().string();
+				if(lower(d.title).find(needle) == std::string::npos && lower(d.product).find(needle) == std::string::npos
+					&& lower(name).find(needle) == std::string::npos) continue;
+			}
+			out.push_back(&d);
+		}
+		if(tab == TAB_RECENT)
+			std::stable_sort(out.begin(), out.end(), [&](const Disc* a, const Disc* b)
+				{ return model.state(a->key()).lastPlayed > model.state(b->key()).lastPlayed; });
+		return out;
+	}
+
+	std::string playedText(int64_t seconds)
+	{
+		char text[32];
+		const int64_t minutes = seconds / SECONDS_PER_MINUTE;
+		if(seconds >= SECONDS_PER_HOUR)
+			std::snprintf(text, sizeof text, "%lld h %02lld", (long long)(seconds / SECONDS_PER_HOUR), (long long)(minutes % 60));
+		else std::snprintf(text, sizeof text, "%lld min", (long long)minutes);
+		return text;
+	}
+
+	std::string lastPlayedText(int64_t when, int64_t now)
+	{
+		if(when <= 0) return "Never";
+		SDL_DateTime a{}, b{};
+		if(!SDL_TimeToDateTime(SDL_SECONDS_TO_NS(when), &a, true) || !SDL_TimeToDateTime(SDL_SECONDS_TO_NS(now), &b, true)) return "Never";
+		// Days between the two local dates, counted by the calendar, not by 24-hour spans.
+		auto dayNumber = [](const SDL_DateTime& t) { return (int64_t)t.year * 372 + (t.month - 1) * 31 + (t.day - 1); };
+		const int64_t yearsApart = b.year - a.year;
+		char text[32];
+		if(yearsApart == 0 && a.month == b.month)
+		{
+			const int64_t days = dayNumber(b) - dayNumber(a);
+			if(days <= 0) return "Today";
+			if(days == 1) return "Yesterday";
+			if(days < DAYS_AS_WORDS) { std::snprintf(text, sizeof text, "%lld days ago", (long long)days); return text; }
+		}
+		else
+		{
+			const int64_t days = (now - when) / (SECONDS_PER_HOUR * 24);
+			if(days < 1) return "Yesterday";   // a month or a year changed overnight
+			if(days < DAYS_AS_WORDS) { std::snprintf(text, sizeof text, "%lld days ago", (long long)days + 1); return text; }
+		}
+		std::snprintf(text, sizeof text, "%02d-%02d-%04d", a.day, a.month, a.year);
+		return text;
+	}
+
+	static void textAt(ImDrawList* dl, ImFont* font, float points, float k, ImVec2 at, ImU32 colour, const char* text,
+		float clip = 0.0f)
+	{
+		if(clip > 0.0f)
+		{
+			// Cut with an ellipsis to the width, so a long title never runs past its card.
+			std::string cut = text;
+			const float size = points * k;
+			if(font->CalcTextSizeA(size, FLT_MAX, 0.0f, cut.c_str()).x > clip)
+			{
+				while(!cut.empty() && font->CalcTextSizeA(size, FLT_MAX, 0.0f, (cut + "...").c_str()).x > clip) cut.pop_back();
+				cut += "...";
+			}
+			dl->AddText(font, size, at, colour, cut.c_str());
+			return;
+		}
+		dl->AddText(font, points * k, at, colour, text);
+	}
+
+	// A picture filling a rectangle as the design's "cover" mode: scaled to cover it, centred, the rest cut.
+	static void coverImage(ImDrawList* dl, ImTextureID texture, ImVec2 size, ImVec2 a, ImVec2 b, float rounding)
+	{
+		const float w = b.x - a.x, h = b.y - a.y;
+		const float scale = std::max(w / size.x, h / size.y);
+		const float u = (w / scale) / size.x, v = (h / scale) / size.y;
+		const ImVec2 uv0((1.0f - u) * 0.5f, (1.0f - v) * 0.5f), uv1(uv0.x + u, uv0.y + v);
+		dl->AddImageRounded(ImTextureRef(texture), a, b, uv0, uv1, IM_COL32_WHITE, rounding);
+	}
+
+	static const char* sourceIcon(PictureSource source)
+	{
+		switch(source)
+		{
+		case PictureSource::USER: return ICON_IMAGE;
+		case PictureSource::FRAME: return ICON_CAMERA;
+		case PictureSource::DOWNLOADED: return ICON_CLOUD_ARROW_DOWN;
+		default: return ICON_COMPACT_DISC;
+		}
+	}
+
+	static std::string sourceText(const Disc& d)
+	{
+		switch(d.pictureSource())
+		{
+		case PictureSource::USER:
+		{
+			const bool covers = lower(std::filesystem::path(d.userPicture).parent_path().filename().string()) == "covers";
+			return covers ? "Your picture \xC2\xB7 covers folder" : "Your picture \xC2\xB7 beside the disc";
+		}
+		case PictureSource::FRAME: return "The game's last screen";
+		case PictureSource::DOWNLOADED: return "Downloaded \xC2\xB7 libretro-thumbnails";
+		default: return "No picture yet: play it once, or put one beside the disc";
+		}
+	}
+
+	// One card of the grid. Returns true when it asks to start the game: A or Enter on it, or a double click.
+	static bool drawCard(App& app, GalleryState& state, const GalleryModel& model, const Disc& d, float k, GalleryActions& actions)
+	{
+		const ImVec2 at = ImGui::GetCursorScreenPos();
+		ImGui::PushID(d.path.c_str());
+		const bool pressed = ImGui::InvisibleButton("card", ImVec2(CARD_WIDTH * k, CARD_HEIGHT * k));
+		const bool focused = ImGui::IsItemFocused();
+		const bool hovered = ImGui::IsItemHovered();
+		bool start = false;
+		// A press by the mouse selects (it comes with the button's release); by the pad or the keyboard it starts.
+		if(pressed && !ImGui::IsMouseReleased(ImGuiMouseButton_Left)) start = true;
+		// The grid takes no nav inputs of ImGui's (drawGallery), so A and Enter are read here.
+		if(ImGui::IsItemFocused() && (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceDown, false) || ImGui::IsKeyPressed(ImGuiKey_Enter, false)
+			|| ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false))) start = true;
+		if(hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) start = true;
+		if(pressed || focused || (hovered && ImGui::GetIO().MouseDelta.x + ImGui::GetIO().MouseDelta.y != 0.0f)) state.selectedKey = d.key();
+		if(focused)
+		{
+			state.focusedTitle = d.title;
+			if(ImGui::IsKeyPressed(ImGuiKey_GamepadFaceUp, false)) actions.favourite = d.key();
+		}
+		ImGui::PopID();
+
+		ImDrawList* dl = ImGui::GetWindowDrawList();
+		const DiscState st = model.state ? model.state(d.key()) : DiscState{};
+		const ImVec2 a = at, b(at.x + CARD_WIDTH * k, at.y + CARD_COVER * k);
+		const float r = theme::ROUNDING * k;
+		ImVec2 size;
+		const ImTextureID texture = model.picture ? model.picture(d.picture(), size) : ImTextureID_Invalid;
+		if(texture != ImTextureID_Invalid) coverImage(dl, texture, size, a, b, r);
+		else
+		{
+			dl->AddRectFilledMultiColor(ImVec2(a.x + r, a.y), ImVec2(b.x - r, b.y), FALLBACK_TOP, FALLBACK_TOP, FALLBACK_BOTTOM, FALLBACK_BOTTOM);
+			dl->AddRectFilled(a, b, FALLBACK_BOTTOM, r);
+			dl->AddRectFilledMultiColor(ImVec2(a.x, a.y + r), ImVec2(b.x, b.y - r), FALLBACK_TOP, FALLBACK_TOP, FALLBACK_BOTTOM, FALLBACK_BOTTOM);
+			textAt(dl, app.fonts.mono, SIZE_FALLBACK, k, ImVec2(a.x + CARD_INSET * k, a.y + CARD_FALLBACK_PRODUCT_Y * k), theme::DIM, d.product.c_str());
+			textAt(dl, app.fonts.uiBold, SIZE_CARD, k, ImVec2(a.x + CARD_INSET * k, a.y + CARD_FALLBACK_TITLE_Y * k), theme::MUTED,
+				d.title.c_str(), (CARD_WIDTH - 2 * CARD_INSET) * k);
+		}
+		const bool lit = focused || state.selectedKey == d.key();
+		dl->AddRect(a, b, lit ? theme::ACCENT : theme::LINE, r, 0, (lit ? FOCUS_RING : 1.0f) * k);
+		// The picture's source, a badge at the top left; the favourite's star at the top right.
+		const ImVec2 ba(a.x + BADGE_INSET * k, a.y + BADGE_INSET * k), bb(ba.x + BADGE * k, ba.y + BADGE * k);
+		dl->AddRectFilled(ba, bb, theme::SURFACE, BADGE_ROUNDING * k);
+		const char* icon = sourceIcon(d.pictureSource());
+		const ImVec2 is = app.fonts.ui->CalcTextSizeA(SIZE_SMALL * k, FLT_MAX, 0.0f, icon);
+		textAt(dl, app.fonts.ui, SIZE_SMALL, k, ImVec2(ba.x + (BADGE * k - is.x) * 0.5f, ba.y + (BADGE * k - is.y) * 0.5f),
+			d.testDisc() && d.pictureSource() == PictureSource::NONE ? TEST_DISC_ICON : theme::MUTED, icon);
+		if(st.favourite)
+		{
+			const ImVec2 ss = app.fonts.ui->CalcTextSizeA(SIZE_VALUE * k, FLT_MAX, 0.0f, ICON_STAR);
+			textAt(dl, app.fonts.ui, SIZE_VALUE, k, ImVec2(b.x - STAR_INSET * k - ss.x, a.y + STAR_INSET * k), theme::ACCENT, ICON_STAR);
+		}
+		textAt(dl, app.fonts.ui, SIZE_CARD, k, ImVec2(a.x, a.y + CARD_TITLE_Y * k), theme::TEXT, d.title.c_str(), CARD_WIDTH * k);
+		const std::string meta = (d.testDisc() ? std::string("Test disc") : d.region) + " \xC2\xB7 " + playedText(st.playedSeconds);
+		textAt(dl, app.fonts.ui, SIZE_META, k, ImVec2(a.x, a.y + CARD_META_Y * k), theme::DIM, meta.c_str(), CARD_WIDTH * k);
+		return start;
+	}
+
+	// A row of the IP.BIN table: the label on the left, the value on the right in the mono font, every other row
+	// with the zebra's wash.
+	static void tableRow(App& app, ImDrawList* dl, ImVec2 at, float width, float k, int row, const char* label, const std::string& value)
+	{
+		if(row % 2 == 0) dl->AddRectFilled(at, ImVec2(at.x + width, at.y + ROW_HEIGHT * k), theme::ZEBRA, theme::ROUNDING_ROW * k);
+		const float y = at.y + (ROW_HEIGHT * k - SIZE_SMALL * k) * 0.5f;
+		textAt(dl, app.fonts.ui, SIZE_SMALL, k, ImVec2(at.x + ROW_INSET * k, y), theme::DIM, label);
+		const float labelRoom = app.fonts.ui->CalcTextSizeA(SIZE_SMALL * k, FLT_MAX, 0.0f, label).x + 2 * ROW_INSET * k;
+		const float room = width - labelRoom - ROW_INSET * k;
+		std::string cut = value;
+		const float size = SIZE_SMALL * k;
+		while(!cut.empty() && app.fonts.mono->CalcTextSizeA(size, FLT_MAX, 0.0f, cut.c_str()).x > room) cut.pop_back();
+		const float w = app.fonts.mono->CalcTextSizeA(size, FLT_MAX, 0.0f, cut.c_str()).x;
+		dl->AddText(app.fonts.mono, size, ImVec2(at.x + width - ROW_INSET * k - w, y), theme::TEXT, cut.c_str());
+	}
+
+	// A button of the design's: a rounded box filled with `fill`, its label centred. Nav-focusable.
+	static bool boxButton(const char* id, const char* label, ImVec2 size, ImU32 fill, ImU32 text, ImFont* font, float points, float k)
+	{
+		const ImVec2 at = ImGui::GetCursorScreenPos();
+		bool pressed = ImGui::InvisibleButton(id, size);
+		// The details take no nav inputs of ImGui's (drawGallery): A and Enter are read here.
+		if(ImGui::IsItemFocused() && (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceDown, false) || ImGui::IsKeyPressed(ImGuiKey_Enter, false)))
+			pressed = true;
+		ImDrawList* dl = ImGui::GetWindowDrawList();
+		const bool hot = ImGui::IsItemHovered() || ImGui::IsItemFocused();
+		dl->AddRectFilled(at, ImVec2(at.x + size.x, at.y + size.y), fill, theme::ROUNDING * k);
+		if(hot) dl->AddRect(at, ImVec2(at.x + size.x, at.y + size.y), theme::ACCENT, theme::ROUNDING * k, 0, FOCUS_RING * k);
+		const ImVec2 ts = font->CalcTextSizeA(points * k, FLT_MAX, 0.0f, label);
+		dl->AddText(font, points * k, ImVec2(at.x + (size.x - ts.x) * 0.5f, at.y + (size.y - ts.y) * 0.5f), text, label);
+		return pressed;
+	}
+
+	static void drawDetails(App& app, GalleryState& state, const GalleryModel& model, const Disc* d, float k, GalleryActions& actions)
+	{
+		const float w = (DETAILS_WIDTH - 2 * DETAILS_PAD) * k;
+		ImDrawList* dl = ImGui::GetWindowDrawList();
+		ImGui::SetCursorPos(ImVec2(DETAILS_PAD * k, DETAILS_PAD * k));
+		if(!d)
+		{
+			ImGui::PushStyleColor(ImGuiCol_Text, theme::DIM);
+			ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + w);
+			ImGui::TextUnformatted(model.scanning ? "Looking for discs in the library..." : "No disc here. Add a folder in Settings, or try another tab.");
+			ImGui::PopTextWrapPos();
+			ImGui::PopStyleColor();
+			return;
+		}
+		const DiscState st = model.state ? model.state(d->key()) : DiscState{};
+		ImVec2 at = ImGui::GetCursorScreenPos();
+		// The hero: the game's picture, or the fallback's gradient.
+		ImVec2 size;
+		const ImTextureID texture = model.picture ? model.picture(d->picture(), size) : ImTextureID_Invalid;
+		const ImVec2 hb(at.x + w, at.y + HERO_HEIGHT * k);
+		if(texture != ImTextureID_Invalid) coverImage(dl, texture, size, at, hb, theme::ROUNDING * k);
+		else dl->AddRectFilled(at, hb, FALLBACK_BOTTOM, theme::ROUNDING * k);
+		dl->AddRect(at, hb, theme::LINE, theme::ROUNDING * k);
+		at.y += (HERO_HEIGHT + 14.0f) * k;
+		// The name and where its picture comes from.
+		textAt(dl, app.fonts.uiBold, SIZE_NAME, k, at, theme::TEXT, d->title.c_str(), w);
+		at.y += (SIZE_NAME + 11.0f) * k;
+		const std::string source = std::string(sourceIcon(d->pictureSource())) + "  " + sourceText(*d);
+		textAt(dl, app.fonts.ui, SIZE_SMALL, k, at, theme::DIM, source.c_str(), w);
+		at.y += (SIZE_SMALL + 2.0f + 14.0f) * k;
+		// The IP.BIN table: what identifies the disc.
+		const struct { const char* label; std::string value; } rows[] = {
+			{ "Title (IP.BIN)", d->title }, { "Product", d->product }, { "Version", d->version }, { "Region", d->region },
+			{ "Peripherals", d->peripherals } };
+		int n = 0;
+		for(const auto& row : rows) { tableRow(app, dl, at, w, k, n++, row.label, row.value); at.y += ROW_HEIGHT * k; }
+		at.y += 14.0f * k;
+		// The stats: played and last played.
+		const float sw = (w - STAT_GAP * k) * 0.5f;
+		const struct { const char* icon; std::string value; const char* label; } stats[] = {
+			{ ICON_STOPWATCH, playedText(st.playedSeconds), "played" }, { ICON_CLOCK_ROTATE_LEFT, lastPlayedText(st.lastPlayed, model.now), "last played" } };
+		for(int i = 0; i < 2; i++)
+		{
+			const ImVec2 sa(at.x + i * (sw + STAT_GAP * k), at.y);
+			dl->AddRectFilled(sa, ImVec2(sa.x + sw, sa.y + STAT_HEIGHT * k), theme::RAISED, theme::ROUNDING * k);
+			const std::string value = std::string(stats[i].icon) + "  " + stats[i].value;
+			textAt(dl, app.fonts.uiBold, SIZE_VALUE, k, ImVec2(sa.x + 10 * k, sa.y + 9 * k), theme::TEXT, value.c_str(), sw - 20 * k);
+			textAt(dl, app.fonts.ui, SIZE_META, k, ImVec2(sa.x + 10 * k, sa.y + 33 * k), theme::DIM, stats[i].label);
+		}
+		at.y += (STAT_HEIGHT + 14.0f) * k;
+		//? #265: the SAROO marks (which firmware launched it) and the SAROO button come with the launch through SAROO.
+		// The actions: Play, and the favourite's star.
+		ImGui::SetCursorScreenPos(at);
+		const float fav = ACTION_HEIGHT * k;
+		ImGuiWindow* panel = ImGui::GetCurrentWindow();
+		if(boxButton("play", ICON_PLAY "  Play", ImVec2(w - fav - ACTION_GAP * k, ACTION_HEIGHT * k), theme::ACCENT, theme::ON_ACCENT, app.fonts.uiBold, SIZE_VALUE, k))
+			actions.start = d->path;
+		const ImGuiID play = ImGui::GetItemID();
+		const bool onPlay = ImGui::IsItemFocused();
+		ImGui::SameLine(0.0f, ACTION_GAP * k);
+		if(boxButton("favourite", ICON_STAR, ImVec2(fav, fav), theme::RAISED, st.favourite ? theme::ACCENT : theme::DIM, app.fonts.ui, SIZE_VALUE, k))
+			actions.favourite = d->key();
+		const ImGuiID star = ImGui::GetItemID();
+		const bool onStar = ImGui::IsItemFocused();
+		state.inDetails = onPlay || onStar;
+		// The pad in the details, moved by hand as the grid is: X brings it to Play, right and left go between Play
+		// and the star, left from Play or B goes back to the card.
+		auto pressed = [](ImGuiKey pad, ImGuiKey arrow) { return ImGui::IsKeyPressed(pad, false) || ImGui::IsKeyPressed(arrow, false); };
+		ImGuiID target = 0;
+		if(state.focusDetails) { target = play; state.focusDetails = false; }
+		else if(onPlay && pressed(ImGuiKey_GamepadDpadRight, ImGuiKey_RightArrow)) target = star;
+		else if(onStar && pressed(ImGuiKey_GamepadDpadLeft, ImGuiKey_LeftArrow)) target = play;
+		else if((onPlay && pressed(ImGuiKey_GamepadDpadLeft, ImGuiKey_LeftArrow)) || ((onPlay || onStar) && ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false)))
+			state.focusGrid = true;
+		if(target)
+		{
+			ImGui::FocusWindow(panel);
+			ImGui::SetFocusID(target, panel);
+			ImGui::SetNavCursorVisible(true);
+		}
+	}
+
+	static void glyph(ImDrawList* dl, App& app, ImVec2 centre, float k, const char* letter, ImU32 colour)
+	{
+		dl->AddCircle(centre, GLYPH * k, colour, 0, 1.5f * k);
+		const ImVec2 ts = app.fonts.uiBold->CalcTextSizeA(SIZE_META * k, FLT_MAX, 0.0f, letter);
+		dl->AddText(app.fonts.uiBold, SIZE_META * k, ImVec2(centre.x - ts.x * 0.5f, centre.y - ts.y * 0.5f), colour, letter);
+	}
+
+	static void drawHints(App& app, const GalleryModel& model, int count, ImVec2 a, ImVec2 b, float k)
+	{
+		ImDrawList* dl = ImGui::GetWindowDrawList();
+		dl->AddRectFilled(a, b, theme::HEADER);
+		dl->AddLine(a, ImVec2(b.x, a.y), theme::LINE);
+		const struct { const char* letter; ImU32 colour; const char* what; } hints[] = {
+			{ "A", theme::OK, "Play" }, { "X", theme::ACCENT, "Details" }, { "Y", theme::ACCENT, "Favourite" },
+			{ "B", theme::BAD, "Back" }, { ICON_BARS, theme::MUTED, "Settings" }, { ICON_WINDOW_RESTORE, theme::MUTED, "Search" },
+			{ "LB RB", theme::MUTED, "Tabs" } };
+		float x = a.x + EDGE * k;
+		const float cy = (a.y + b.y) * 0.5f;
+		for(const auto& h : hints)
+		{
+			const bool wide = std::strlen(h.letter) > 3;
+			if(wide)
+			{
+				const ImVec2 ts = app.fonts.uiBold->CalcTextSizeA(SIZE_META * k, FLT_MAX, 0.0f, h.letter);
+				dl->AddText(app.fonts.uiBold, SIZE_META * k, ImVec2(x, cy - ts.y * 0.5f), h.colour, h.letter);
+				x += ts.x + 8 * k;
+			}
+			else
+			{
+				glyph(dl, app, ImVec2(x + GLYPH * k, cy), k, h.letter, h.colour);
+				x += 2 * GLYPH * k + 8 * k;
+			}
+			const ImVec2 ts = app.fonts.ui->CalcTextSizeA(SIZE_CARD * k, FLT_MAX, 0.0f, h.what);
+			dl->AddText(app.fonts.ui, SIZE_CARD * k, ImVec2(x, cy - ts.y * 0.5f), theme::MUTED, h.what);
+			x += ts.x + HINT_GAP * k;
+		}
+		char right[512];
+		const std::string folder = model.library && !model.library->folders.empty() ? model.library->folders[0] : std::string();
+		std::snprintf(right, sizeof right, "%s%d discs \xC2\xB7 %s", model.scanning ? "Scanning... " : "", count, folder.c_str());
+		const ImVec2 rs = app.fonts.ui->CalcTextSizeA(SIZE_SMALL * k, FLT_MAX, 0.0f, right);
+		dl->AddText(app.fonts.ui, SIZE_SMALL * k, ImVec2(b.x - EDGE * k - rs.x, cy - rs.y * 0.5f), theme::DIM, right);
+	}
+
+	// The top bar: the brand, the tabs with their counts, the search box, the folder and settings buttons, the pad.
+	static void drawTopBar(App& app, GalleryState& state, const GalleryModel& model, float k, GalleryActions& actions)
+	{
+		ImDrawList* dl = ImGui::GetWindowDrawList();
+		const ImVec2 o = ImGui::GetWindowPos();
+		const float width = ImGui::GetWindowWidth();
+		const float cy = o.y + TOP_BAR_HEIGHT * k * 0.5f;
+		dl->AddLine(ImVec2(o.x, o.y + TOP_BAR_HEIGHT * k - 1), ImVec2(o.x + width, o.y + TOP_BAR_HEIGHT * k - 1), theme::LINE);
+		dl->AddCircleFilled(ImVec2(o.x + EDGE * k + BRAND_MARK * k, cy), BRAND_MARK * k, theme::ACCENT);
+		const ImVec2 bs = app.fonts.uiBold->CalcTextSizeA(SIZE_BRAND * k, FLT_MAX, 0.0f, "saturn");
+		dl->AddText(app.fonts.uiBold, SIZE_BRAND * k, ImVec2(o.x + EDGE * k + 2 * BRAND_MARK * k + 10 * k, cy - bs.y * 0.5f), theme::TEXT, "saturn");
+
+		// The tabs: pills, the chosen one raised. LB and RB on the pad go through them.
+		float x = EDGE * k + 2 * BRAND_MARK * k + 10 * k + bs.x + BAR_GAP * k;
+		for(int t = 0; t < GALLERY_TABS; t++)
+		{
+			char count[16];
+			std::snprintf(count, sizeof count, "%d", (int)galleryView(model, t, std::string()).size());
+			const ImVec2 ls = app.fonts.ui->CalcTextSizeA(theme::FONT_SIZE * k, FLT_MAX, 0.0f, TAB_NAMES[t]);
+			const ImVec2 cs = app.fonts.ui->CalcTextSizeA(SIZE_SMALL * k, FLT_MAX, 0.0f, count);
+			const float tw = TAB_PAD * k * 2 + ls.x + 8 * k + cs.x;
+			ImGui::SetCursorPos(ImVec2(x, (TOP_BAR_HEIGHT - TAB_HEIGHT) * 0.5f * k));
+			ImGui::PushID(t);
+			const ImVec2 ta = ImGui::GetCursorScreenPos();
+			if(ImGui::InvisibleButton("tab", ImVec2(tw, TAB_HEIGHT * k))) { state.tab = t; state.focusGrid = true; }
+			const bool hot = ImGui::IsItemHovered() || ImGui::IsItemFocused();
+			ImGui::PopID();
+			const ImVec2 tb(ta.x + tw, ta.y + TAB_HEIGHT * k);
+			if(state.tab == t) dl->AddRectFilled(ta, tb, theme::RAISED, TAB_HEIGHT * k * 0.5f);
+			if(hot) dl->AddRect(ta, tb, theme::ACCENT, TAB_HEIGHT * k * 0.5f, 0, FOCUS_RING * k);
+			const float ty = ta.y + (TAB_HEIGHT * k - ls.y) * 0.5f;
+			dl->AddText(app.fonts.ui, theme::FONT_SIZE * k, ImVec2(ta.x + TAB_PAD * k, ty), state.tab == t ? theme::TEXT : theme::MUTED, TAB_NAMES[t]);
+			dl->AddText(app.fonts.ui, SIZE_SMALL * k, ImVec2(ta.x + TAB_PAD * k + ls.x + 8 * k, ty + (ls.y - cs.y) * 0.5f + 1), theme::DIM, count);
+			x += tw + TAB_GAP * k;
+		}
+
+		// From the right: the pad, the settings, the folder, the search.
+		float right = width - EDGE * k;
+		const char* pad = model.padConnected ? ICON_GAMEPAD "  Port 1" : ICON_GAMEPAD "  No pad";
+		const ImVec2 ps = app.fonts.ui->CalcTextSizeA(SIZE_SMALL * k, FLT_MAX, 0.0f, pad);
+		right -= ps.x;
+		dl->AddText(app.fonts.ui, SIZE_SMALL * k, ImVec2(o.x + right, cy - ps.y * 0.5f), model.padConnected ? theme::MUTED : theme::DIM, pad);
+		right -= BAR_GAP * k + SEARCH_HEIGHT * k;
+		ImGui::SetCursorPos(ImVec2(right, (TOP_BAR_HEIGHT - SEARCH_HEIGHT) * 0.5f * k));
+		if(boxButton("settings", ICON_GEAR, ImVec2(SEARCH_HEIGHT * k, SEARCH_HEIGHT * k), theme::SURFACE, theme::MUTED, app.fonts.ui, SIZE_VALUE, k))
+			state.settingsOpen = true;
+		ImGui::SetItemTooltip("Settings (Start)");
+		right -= BAR_GAP * k + SEARCH_HEIGHT * k;
+		ImGui::SetCursorPos(ImVec2(right, (TOP_BAR_HEIGHT - SEARCH_HEIGHT) * 0.5f * k));
+		if(boxButton("folder", ICON_FOLDER_OPEN, ImVec2(SEARCH_HEIGHT * k, SEARCH_HEIGHT * k), theme::SURFACE, theme::MUTED, app.fonts.ui, SIZE_VALUE, k))
+			actions.chooseFolder = true;
+		ImGui::SetItemTooltip("Add a library folder");
+		// The search takes the room between the tabs and the buttons, up to the design's width.
+		const float searchW = std::max(SEARCH_MIN_WIDTH * k, std::min(SEARCH_WIDTH * k, right - BAR_GAP * k - x));
+		right -= BAR_GAP * k + searchW;
+		ImGui::SetCursorPos(ImVec2(right, (TOP_BAR_HEIGHT - SEARCH_HEIGHT) * 0.5f * k));
+		const ImVec2 sa = ImGui::GetCursorScreenPos();
+		if(ImGui::InvisibleButton("search", ImVec2(searchW, SEARCH_HEIGHT * k))) state.keyboardOpen = true;
+		const bool hot = ImGui::IsItemHovered() || ImGui::IsItemFocused();
+		const ImVec2 sb(sa.x + searchW, sa.y + SEARCH_HEIGHT * k);
+		dl->AddRectFilled(sa, sb, theme::SURFACE, theme::ROUNDING * k);
+		dl->AddRect(sa, sb, hot ? theme::ACCENT : theme::LINE, theme::ROUNDING * k, 0, hot ? FOCUS_RING * k : 1.0f);
+		const std::string shown = state.search.empty() ? "Search title, product number..." : state.search;
+		const ImVec2 qs = app.fonts.ui->CalcTextSizeA(SIZE_CARD * k, FLT_MAX, 0.0f, ICON_MAGNIFYING_GLASS);
+		dl->AddText(app.fonts.ui, SIZE_CARD * k, ImVec2(sa.x + 14 * k, sa.y + (SEARCH_HEIGHT * k - qs.y) * 0.5f), theme::DIM, ICON_MAGNIFYING_GLASS);
+		textAt(dl, app.fonts.ui, SIZE_CARD, k, ImVec2(sa.x + 39 * k, sa.y + (SEARCH_HEIGHT * k - qs.y) * 0.5f),
+			state.search.empty() ? theme::DIM : theme::TEXT, shown.c_str(), searchW - 50 * k);
+	}
+
+	// The on-screen keyboard for the search: the pad's way to type (Sebas, 28-11-2026: driven by the pad alone).
+	// The keyboard's own text box takes a physical keyboard's typing at the same time.
+	// The theme's window padding and item spacing, as drawGallery found them before setting both to 0 for its own
+	// layout: the search's keyboard and the settings are popups begun inside the gallery and take them back.
+	static ImVec2 panelPadding, panelSpacing;
+
+	static void pushPanelStyle(float k)
+	{
+		ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(std::max(panelPadding.x, PANEL_PAD * k), std::max(panelPadding.y, PANEL_PAD * k)));
+		ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(std::max(panelSpacing.x, KEY_GAP * k), std::max(panelSpacing.y, KEY_GAP * k)));
+	}
+
+	static void drawKeyboard(App& app, GalleryState& state, float k)
+	{
+		if(state.keyboardOpen && !ImGui::IsPopupOpen("search"))
+		{
+			ImGui::OpenPopup("search");
+		}
+		const ImGuiViewport* view = ImGui::GetMainViewport();
+		ImGui::SetNextWindowPos(ImVec2(view->WorkPos.x + view->WorkSize.x * 0.5f, view->WorkPos.y + (TOP_BAR_HEIGHT + 16) * k), ImGuiCond_Always, ImVec2(0.5f, 0.0f));
+		ImGui::PushStyleColor(ImGuiCol_PopupBg, theme::SURFACE);
+		pushPanelStyle(k);
+		if(!ImGui::BeginPopupModal("search", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings))
+		{
+			ImGui::PopStyleVar(2);
+			ImGui::PopStyleColor();
+			state.keyboardOpen = false;
+			return;
+		}
+		static bool byPad = false;
+		if(ImGui::IsWindowAppearing()) byPad = ImGui::GetCurrentContext()->NavInputSource == ImGuiInputSource_Gamepad;
+		char text[SEARCH_TEXT_SIZE];
+		std::snprintf(text, sizeof text, "%s", state.search.c_str());
+		const float rowWidth = (KEYS_PER_ROW * KEY_WIDTH + (KEYS_PER_ROW - 1) * KEY_GAP) * k;
+		ImGui::SetNextItemWidth(rowWidth);
+		if(ImGui::IsWindowAppearing() && !byPad) ImGui::SetKeyboardFocusHere();
+		bool done = false;
+		if(ImGui::InputTextWithHint("##query", ICON_MAGNIFYING_GLASS "  Search title, product number...", text, sizeof text, ImGuiInputTextFlags_EnterReturnsTrue))
+			done = true;
+		state.search = text;
+		ImGui::Spacing();
+		ImGui::PushFont(app.fonts.uiBold, SIZE_VALUE * k);
+		bool first = true;
+		for(const char* row : KEY_ROWS)
+		{
+			for(const char* c = row; *c; c++)
+			{
+				if(c != row) ImGui::SameLine(0.0f, KEY_GAP * k);
+				const char label[2] = { *c, 0 };
+				if(first && ImGui::IsWindowAppearing() && byPad) ImGui::SetKeyboardFocusHere();
+				first = false;
+				if(ImGui::Button(label, ImVec2(KEY_WIDTH * k, KEY_HEIGHT * k)) && state.search.size() + 1 < SEARCH_TEXT_SIZE)
+					state.search += *c;
+			}
+		}
+		ImGui::PopFont();
+		const float wide = (rowWidth - 3 * KEY_GAP * k) / 4;
+		if(ImGui::Button("Space", ImVec2(wide, KEY_HEIGHT * k))) state.search += ' ';
+		ImGui::SameLine(0.0f, KEY_GAP * k);
+		if(ImGui::Button(ICON_ARROW_ROTATE_LEFT "  Delete", ImVec2(wide, KEY_HEIGHT * k)) && !state.search.empty()) state.search.pop_back();
+		ImGui::SameLine(0.0f, KEY_GAP * k);
+		if(ImGui::Button(ICON_XMARK "  Clear", ImVec2(wide, KEY_HEIGHT * k))) state.search.clear();
+		ImGui::SameLine(0.0f, KEY_GAP * k);
+		ImGui::PushStyleColor(ImGuiCol_Button, theme::ACCENT);
+		ImGui::PushStyleColor(ImGuiCol_ButtonHovered, theme::ACCENT);
+		ImGui::PushStyleColor(ImGuiCol_Text, theme::ON_ACCENT);
+		if(ImGui::Button(ICON_CHECK "  Done", ImVec2(wide, KEY_HEIGHT * k))) done = true;
+		ImGui::PopStyleColor(3);
+		// Start ends the search as Done does; B or Esc too, keeping what was typed.
+		if(!ImGui::IsWindowAppearing() && (ImGui::IsKeyPressed(ImGuiKey_GamepadStart, false) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false)
+			|| ImGui::IsKeyPressed(ImGuiKey_Escape, false))) done = true;
+		if(done)
+		{
+			state.keyboardOpen = false;
+			state.focusGrid = true;
+			ImGui::CloseCurrentPopup();
+		}
+		ImGui::EndPopup();
+		ImGui::PopStyleVar(2);
+		ImGui::PopStyleColor();
+	}
+
+	static void drawSettings(App& app, GalleryState& state, const GalleryModel& model, float k, GalleryActions& actions)
+	{
+		if(state.settingsOpen && !ImGui::IsPopupOpen("Settings")) ImGui::OpenPopup("Settings");
+		const ImGuiViewport* view = ImGui::GetMainViewport();
+		ImGui::SetNextWindowPos(ImVec2(view->WorkPos.x + view->WorkSize.x * 0.5f, view->WorkPos.y + view->WorkSize.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+		ImGui::SetNextWindowSize(ImVec2(SETTINGS_WIDTH * k, 0.0f));
+		ImGui::PushStyleColor(ImGuiCol_PopupBg, theme::SURFACE);
+		pushPanelStyle(k);
+		if(!ImGui::BeginPopupModal("Settings", nullptr, ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize))
+		{
+			ImGui::PopStyleVar(2);
+			ImGui::PopStyleColor();
+			state.settingsOpen = false;
+			return;
+		}
+		Library* library = model.library;
+		auto heading = [&](const char* text)
+		{
+			ImGui::Spacing();
+			ImGui::PushFont(app.fonts.uiBold, 0.0f);
+			ImGui::TextUnformatted(text);
+			ImGui::PopFont();
+		};
+		auto dim = [](const char* text)
+		{
+			ImGui::PushStyleColor(ImGuiCol_Text, theme::DIM);
+			ImGui::TextWrapped("%s", text);
+			ImGui::PopStyleColor();
+		};
+		if(library)
+		{
+			heading(ICON_FOLDER_OPEN "  Library folders");
+			int remove = -1;
+			for(size_t i = 0; i < library->folders.size(); i++)
+			{
+				ImGui::PushID((int)i);
+				if(ImGui::SmallButton(ICON_XMARK)) remove = (int)i;
+				ImGui::SetItemTooltip("Take this folder out of the library (its files stay)");
+				ImGui::SameLine();
+				ImGui::PushFont(app.fonts.mono, 0.0f);
+				ImGui::TextUnformatted(library->folders[i].c_str());
+				ImGui::PopFont();
+				ImGui::PopID();
+			}
+			if(remove >= 0)
+			{
+				library->folders.erase(library->folders.begin() + remove);
+				actions.settingsChanged = actions.rescan = true;
+			}
+			if(ImGui::Button(ICON_FOLDER_OPEN "  Add a folder...")) actions.chooseFolder = true;
+			ImGui::SameLine();
+			if(ImGui::Button(ICON_ROTATE "  Look again")) actions.rescan = true;
+
+			heading(ICON_MICROCHIP "  BIOS");
+			ImGui::PushFont(app.fonts.mono, 0.0f);
+			ImGui::TextUnformatted(app.biosPath.empty() ? "not chosen" : app.biosPath.c_str());
+			ImGui::PopFont();
+			if(ImGui::Button("Choose...")) actions.chooseBios = true;
+
+			heading(ICON_IMAGE "  Covers");
+			dim("A game's picture is yours (an image named as the disc, beside it or in a covers folder), else the "
+				"game's last screen. Covers are downloaded only when you ask, from libretro-thumbnails by the disc's "
+				"Redump name; the request carries only that name.");
+			if(ImGui::Checkbox("Download covers when I ask", &library->downloads)) actions.settingsChanged = true;
+			ImGui::BeginDisabled(!library->downloads || model.coversRunning);
+			if(ImGui::Button(ICON_CLOUD_ARROW_DOWN "  Find covers")) actions.findCovers = true;
+			ImGui::EndDisabled();
+			if(!model.coversStatus.empty()) { ImGui::SameLine(); dim(model.coversStatus.c_str()); }
+		}
+		heading(ICON_SLIDERS "  View");
+		// The window changes in the main loop (SDL_SetWindowFullscreen), which then sets present.fullscreen.
+		bool fullscreen = app.present.fullscreen;
+		if(ImGui::Checkbox("Full screen", &fullscreen)) app.requests.toggleFullscreen = true;
+		ImGui::Checkbox("Integer scaling", &app.present.integerScale);
+		ImGui::Checkbox("Smooth filter", &app.present.linearFilter);
+		ImGui::Checkbox("Vsync", &app.present.vsync);
+		ImGui::Spacing();
+		ImGui::Separator();
+		const bool close = ImGui::Button(ICON_CHECK "  Close", ImVec2(-FLT_MIN, 0.0f));
+		// Not on the frame it opens: Start opened it, and the same press would close it again (measured).
+		const bool appearing = ImGui::IsWindowAppearing();
+		if(close || (!appearing && (ImGui::IsKeyPressed(ImGuiKey_GamepadStart, false) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false)
+			|| ImGui::IsKeyPressed(ImGuiKey_Escape, false))))
+		{
+			state.settingsOpen = false;
+			state.focusGrid = true;
+			ImGui::CloseCurrentPopup();
+		}
+		ImGui::EndPopup();
+		ImGui::PopStyleVar(2);
+		ImGui::PopStyleColor();
+	}
+
+	GalleryActions drawGallery(App& app, GalleryState& state, const GalleryModel& model, float k)
+	{
+		GalleryActions actions;
+		const ImGuiViewport* view = ImGui::GetMainViewport();
+		ImGui::SetNextWindowPos(view->WorkPos);
+		ImGui::SetNextWindowSize(view->WorkSize);
+		panelPadding = ImGui::GetStyle().WindowPadding;
+		panelSpacing = ImGui::GetStyle().ItemSpacing;
+		ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+		ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.0f, 0.0f));
+		ImGui::PushStyleColor(ImGuiCol_WindowBg, theme::BG);
+		ImGui::Begin("gallery", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings
+			| ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+		const bool modal = state.keyboardOpen || state.settingsOpen;
+
+		// The pad's own buttons, while no panel is over the gallery: LB and RB change tab, Start opens the settings,
+		// Back (View) the search's keyboard, B clears the search or comes back from the details, X the details.
+		if(!modal && ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows))
+		{
+			if(ImGui::IsKeyPressed(ImGuiKey_GamepadL1, false)) { state.tab = (state.tab + GALLERY_TABS - 1) % GALLERY_TABS; state.focusGrid = true; }
+			if(ImGui::IsKeyPressed(ImGuiKey_GamepadR1, false)) { state.tab = (state.tab + 1) % GALLERY_TABS; state.focusGrid = true; }
+			if(ImGui::IsKeyPressed(ImGuiKey_GamepadStart, false)) state.settingsOpen = true;
+			if(ImGui::IsKeyPressed(ImGuiKey_GamepadBack, false)) state.keyboardOpen = true;
+			if(ImGui::IsKeyPressed(ImGuiKey_GamepadFaceLeft, false)) state.focusDetails = true;
+			// B from the details goes back to the card (drawDetails); from the grid it clears the search.
+			if(ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) && !state.inDetails)
+			{
+				if(!state.search.empty()) state.search.clear();
+				state.focusGrid = true;
+			}
+		}
+
+		ImGui::BeginChild("top", ImVec2(0.0f, TOP_BAR_HEIGHT * k), ImGuiChildFlags_NavFlattened, ImGuiWindowFlags_NoScrollbar);
+		drawTopBar(app, state, model, k, actions);
+		ImGui::EndChild();
+
+		const std::vector<const Disc*> shown = galleryView(model, state.tab, state.search);
+		state.shown = (int)shown.size();
+		const float bodyH = view->WorkSize.y - (TOP_BAR_HEIGHT + HINT_BAR_HEIGHT) * k;
+		const float gridW = view->WorkSize.x - DETAILS_WIDTH * k;
+
+		// The grid: as many columns as the width holds, scrolling down.
+		// The grid moves its pad focus itself (below), so ImGui's own directional navigation is off in it: measured
+		// on ImGui v1.93.1, a dpad move in this grid is submitted and scores no card, so the focus never moved.
+		ImGui::BeginChild("grid", ImVec2(gridW, bodyH), ImGuiChildFlags_None, ImGuiWindowFlags_NoNavInputs);
+		ImGuiWindow* grid = ImGui::GetCurrentWindow();
+		ImGui::SetCursorPos(ImVec2(EDGE * k, SECTION_TOP * k));
+		ImGui::PushStyleColor(ImGuiCol_Text, theme::MUTED);
+		ImGui::PushFont(app.fonts.ui, SIZE_CARD * k);
+		if(state.search.empty()) ImGui::TextUnformatted(SECTION_NAMES[state.tab]);
+		else ImGui::Text("%s \xE2\x80\x9C%s\xE2\x80\x9D", SECTION_NAMES[state.tab], state.search.c_str());
+		ImGui::PopFont();
+		ImGui::PopStyleColor();
+		const int columns = std::max(1, (int)((gridW - 2 * EDGE * k + CARD_GAP_X * k) / ((CARD_WIDTH + CARD_GAP_X) * k)));
+		state.focusedTitle.clear();
+		bool anySelected = false;
+		std::vector<ImGuiID> cardIds(shown.size());
+		std::vector<ImRect> cardRects(shown.size());
+		int focusedCard = -1, selectedCard = -1;
+		for(size_t i = 0; i < shown.size(); i++)
+		{
+			const int col = (int)(i % columns), row = (int)(i / columns);
+			ImGui::SetCursorPos(ImVec2((EDGE + col * (CARD_WIDTH + CARD_GAP_X)) * k,
+				(SECTION_TOP + SIZE_CARD + SECTION_GAP + row * (CARD_HEIGHT + CARD_GAP_Y)) * k));
+			if(drawCard(app, state, model, *shown[i], k, actions)) actions.start = shown[i]->path;
+			cardIds[i] = ImGui::GetItemID();
+			cardRects[i] = ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+			if(ImGui::IsItemFocused()) focusedCard = (int)i;
+			if(shown[i]->key() == state.selectedKey) { anySelected = true; selectedCard = (int)i; }
+		}
+		// The pad's focus: on the selected card when the grid takes it back (from the details, a tab, the search), on
+		// the first one when that card isn't shown; then the dpad (or the arrows) moves it a card or a row at a time.
+		// The id is made the nav focus directly: SetKeyboardFocusHere landed on no card (measured).
+		int target = -1;
+		if(state.focusGrid && !modal && !shown.empty())
+		{
+			target = selectedCard >= 0 ? selectedCard : 0;
+			state.focusGrid = false;
+		}
+		else if(focusedCard >= 0 && !modal)
+		{
+			const int n = (int)shown.size();
+			auto pressed = [](ImGuiKey pad, ImGuiKey arrow) { return ImGui::IsKeyPressed(pad, true) || ImGui::IsKeyPressed(arrow, true); };
+			if(pressed(ImGuiKey_GamepadDpadRight, ImGuiKey_RightArrow) && focusedCard + 1 < n && (focusedCard + 1) % columns != 0) target = focusedCard + 1;
+			if(pressed(ImGuiKey_GamepadDpadLeft, ImGuiKey_LeftArrow) && focusedCard % columns != 0) target = focusedCard - 1;
+			if(pressed(ImGuiKey_GamepadDpadUp, ImGuiKey_UpArrow) && focusedCard >= columns) target = focusedCard - columns;
+			if(pressed(ImGuiKey_GamepadDpadDown, ImGuiKey_DownArrow) && focusedCard / columns < (n - 1) / columns)
+				target = std::min(focusedCard + columns, n - 1);   // a short last row takes its last card
+		}
+		if(target >= 0)
+		{
+			ImGui::FocusWindow(grid);
+			ImGui::SetFocusID(cardIds[target], grid);
+			ImGui::SetNavCursorVisible(ImGui::GetCurrentContext()->NavInputSource == ImGuiInputSource_Gamepad);
+			ImGui::ScrollToRect(grid, cardRects[target]);
+			state.selectedKey = shown[target]->key();
+			anySelected = true;
+		}
+		if(shown.empty())
+		{
+			// focusGrid stays asked for: the first card takes the focus once the scan or the search gives one.
+			ImGui::SetCursorPos(ImVec2(EDGE * k, (SECTION_TOP + SIZE_CARD + SECTION_GAP) * k));
+			ImGui::PushStyleColor(ImGuiCol_Text, theme::DIM);
+			ImGui::TextUnformatted(model.scanning ? "Looking for discs..." : state.search.empty() ? "Nothing here yet." : "No disc matches the search.");
+			ImGui::PopStyleColor();
+		}
+		// Room under the last row, so the scroll reaches it.
+		const int rows = ((int)shown.size() + columns - 1) / columns;
+		ImGui::SetCursorPos(ImVec2(0.0f, (SECTION_TOP + SIZE_CARD + SECTION_GAP + rows * (CARD_HEIGHT + CARD_GAP_Y)) * k));
+		ImGui::Dummy(ImVec2(1.0f, EDGE * k));
+		ImGui::EndChild();
+		if(!anySelected) state.selectedKey = shown.empty() ? std::string() : shown[0]->key();
+
+		// The details of the selected card.
+		ImGui::SameLine(0.0f, 0.0f);
+		ImGui::PushStyleColor(ImGuiCol_ChildBg, theme::SURFACE);
+		ImGui::BeginChild("details", ImVec2(DETAILS_WIDTH * k, bodyH), ImGuiChildFlags_None, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoNavInputs);
+		ImGui::GetWindowDrawList()->AddLine(ImGui::GetWindowPos(), ImVec2(ImGui::GetWindowPos().x, ImGui::GetWindowPos().y + bodyH), theme::LINE);
+		const Disc* selected = nullptr;
+		for(const Disc* d : shown) if(d->key() == state.selectedKey) { selected = d; break; }
+		drawDetails(app, state, model, selected, k, actions);
+		ImGui::EndChild();
+		ImGui::PopStyleColor();
+
+		const ImVec2 ha(view->WorkPos.x, view->WorkPos.y + view->WorkSize.y - HINT_BAR_HEIGHT * k);
+		drawHints(app, model, (int)model.discs.size(), ha, ImVec2(ha.x + view->WorkSize.x, ha.y + HINT_BAR_HEIGHT * k), k);
+
+		drawKeyboard(app, state, k);
+		drawSettings(app, state, model, k, actions);
+		ImGui::End();
+		ImGui::PopStyleColor();
+		ImGui::PopStyleVar(2);
+		return actions;
+	}
+}
+}

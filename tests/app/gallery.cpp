@@ -1,0 +1,296 @@
+/**
+ *    Name:         gallery.cpp
+ *    Description:  Drives the gallery (ui_gallery.h) with gamepad keys alone, headless, and checks what it shows.
+ *    Version:      0.1.0
+ *    Created:      29-11-2026
+ *    Modified:     29-11-2026
+ *    Author:       Sebastian Toyos
+ */
+#include "app/ui_gallery.h"
+#include "app/ui_theme.h"
+#include "app/library.h"
+
+#include <imgui.h>
+#include "imgui_impl_null.h"
+
+#include <cfloat>
+#include <cstdio>
+#include <map>
+#include <string>
+#include <vector>
+
+// The window size: the grid gets 1280 - 360 = 920 points, 5 columns of 160-point cards.
+static const int WIN_W = 1280;
+static const int WIN_H = 720;
+
+// How many frames a key press lasts: 2 down, 6 up, 8 total.
+static const int FRAMES_DOWN = 2;
+static const int FRAMES_UP   = 6;
+static const int FRAMES_TOTAL = FRAMES_DOWN + FRAMES_UP;
+
+namespace
+{
+	bool g_failed = false;
+
+	void fail(const char* what, const std::string& got)
+	{
+		std::printf("FAIL %s (got %s)\n", what, got.c_str());
+		g_failed = true;
+	}
+
+	void checkStr(const char* what, const std::string& expected, const std::string& got)
+	{
+		if (expected != got)
+			fail(what, got);
+	}
+
+	void checkInt(const char* what, int expected, int got)
+	{
+		if (expected != got)
+			fail(what, std::to_string(got));
+	}
+
+	void checkBool(const char* what, bool expected, bool got)
+	{
+		if (expected != got)
+			fail(what, got ? "true" : "false");
+	}
+
+	saturn::app::GalleryActions merge(std::vector<saturn::app::GalleryActions>& v)
+	{
+		saturn::app::GalleryActions a;
+		for (auto& f : v)
+		{
+			if (!f.start.empty())
+				a.start = f.start;
+			if (!f.favourite.empty())
+				a.favourite = f.favourite;
+			a.chooseFolder    |= f.chooseFolder;
+			a.chooseBios      |= f.chooseBios;
+			a.rescan          |= f.rescan;
+			a.findCovers      |= f.findCovers;
+			a.settingsChanged |= f.settingsChanged;
+		}
+		return a;
+	}
+}
+
+int main()
+{
+	ImGui::CreateContext();
+	ImGuiIO& io = ImGui::GetIO();
+	io.IniFilename = nullptr;
+	io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad | ImGuiConfigFlags_DockingEnable;   // as main.cpp
+	ImGui_ImplNullPlatform_Init();
+	ImGui_ImplNullRender_Init();
+	io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
+
+	saturn::app::theme::apply(1.0f);
+	saturn::app::App app;
+	app.fonts = saturn::app::theme::loadFonts(1.0f);
+
+	// Seven discs, already sorted by title as the Library gives them.
+	std::vector<saturn::app::Disc> discs;
+	{
+		struct Def { const char* title; const char* product; const char* path; };
+		Def defs[] = {
+			{ "ALPHA RACING",   "T-1001G",  "/games/alpha.cue"  },
+			{ "BRAVO FIGHTER",  "T-1002G",  "/games/bravo.cue"  },
+			{ "CHARLIE GOLF",   "T-1003G",  "/games/charlie.cue" },
+			{ "DELTA FORCE",    "T-1004G",  "/games/delta.cue"  },
+			{ "ECHO NIGHTS",    "T-1005G",  "/games/echo.cue"   },
+			{ "JANUS HELLO",    "JANUS",    "/games/janus_hello.cue"  },
+			{ "SONIC 3D BLAST", "MK-81062", "/games/sonic.cue"  },
+		};
+		for (auto& d : defs)
+		{
+			saturn::app::Disc disc;
+			disc.path     = d.path;
+			disc.title    = d.title;
+			disc.product  = d.product;
+			disc.version  = "V1.000";
+			disc.device   = "CD-1/1";
+			disc.region   = "JUE";
+			discs.push_back(disc);
+		}
+	}
+
+	std::map<std::string, saturn::app::DiscState> states;
+	{
+		saturn::app::DiscState ds;
+		ds.lastPlayed    = 1764400000;
+		ds.playedSeconds = 600;
+		states[discs[3].key()] = ds;
+	}
+
+	saturn::app::GalleryModel model;
+	model.discs = discs;
+	model.state = [&states](const std::string& key) -> saturn::app::DiscState {
+		auto it = states.find(key);
+		return it != states.end() ? it->second : saturn::app::DiscState{};
+	};
+	model.picture = [](const std::string&, ImVec2&) -> ImTextureID { return ImTextureID_Invalid; };
+	model.now = 1764500000;
+	model.library = nullptr;
+	model.padConnected = true;
+
+	saturn::app::GalleryState state;
+
+	// Keep the mouse away for the whole run.
+	io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
+
+	auto frame = [&]() -> saturn::app::GalleryActions {
+		ImGui_ImplNullPlatform_NewFrame();
+		ImGui_ImplNullRender_NewFrame();
+		io.DisplaySize = ImVec2(WIN_W, WIN_H);
+		ImGui::NewFrame();
+		saturn::app::GalleryActions a =
+			saturn::app::drawGallery(app, state, model,
+				ImGui::GetFontSize() / saturn::app::theme::FONT_SIZE);
+		ImGui::Render();
+		return a;
+	};
+
+	auto press = [&](ImGuiKey key) -> saturn::app::GalleryActions {
+		io.AddKeyEvent(key, true);
+		std::vector<saturn::app::GalleryActions> acts;
+		for (int i = 0; i < FRAMES_TOTAL; i++)
+		{
+			if (i == FRAMES_DOWN)
+				io.AddKeyEvent(key, false);
+			acts.push_back(frame());
+		}
+		saturn::app::GalleryActions a = merge(acts);
+		// Apply the favourite to states, as the main loop does.
+		if (!a.favourite.empty())
+			states[a.favourite].favourite = !states[a.favourite].favourite;
+		return a;
+	};
+
+	// 1. Three idle frames.
+	for (int i = 0; i < 3; i++)
+		frame();
+	checkStr("1. focusedTitle", "ALPHA RACING", state.focusedTitle);
+	checkInt("1. shown", 7, state.shown);
+
+	// 2. DpadRight.
+	press(ImGuiKey_GamepadDpadRight);
+	checkStr("2. focusedTitle", "BRAVO FIGHTER", state.focusedTitle);
+
+	// 3. DpadDown (row 0 col 1 → row 1 col 1 = SONIC 3D BLAST).
+	press(ImGuiKey_GamepadDpadDown);
+	checkStr("3. focusedTitle", "SONIC 3D BLAST", state.focusedTitle);
+
+	// 4. FaceUp (Y): toggle favourite on SONIC.
+	{
+		auto a = press(ImGuiKey_GamepadFaceUp);
+		checkStr("4. favourite", discs[6].key(), a.favourite);
+		checkBool("4. states[SONIC].favourite", true, states[discs[6].key()].favourite);
+	}
+
+	// 5. R1 → TAB_FAVOURITES.
+	press(ImGuiKey_GamepadR1);
+	checkInt("5. tab", saturn::app::TAB_FAVOURITES, state.tab);
+	checkInt("5. shown", 1, state.shown);
+	checkStr("5. focusedTitle", "SONIC 3D BLAST", state.focusedTitle);
+
+	// 6. R1 → TAB_RECENT.
+	press(ImGuiKey_GamepadR1);
+	checkInt("6. tab", saturn::app::TAB_RECENT, state.tab);
+	checkInt("6. shown", 1, state.shown);
+	checkStr("6. focusedTitle", "DELTA FORCE", state.focusedTitle);
+
+	// 7. R1 → TAB_TEST.
+	press(ImGuiKey_GamepadR1);
+	checkInt("7. tab", saturn::app::TAB_TEST, state.tab);
+	checkInt("7. shown", 1, state.shown);
+	checkStr("7. focusedTitle", "JANUS HELLO", state.focusedTitle);
+
+	// 8. R1 → TAB_ALL (wraps).
+	press(ImGuiKey_GamepadR1);
+	checkInt("8. tab", saturn::app::TAB_ALL, state.tab);
+	checkInt("8. shown", 7, state.shown);
+
+	// 9. Back → on-screen keyboard opens.
+	press(ImGuiKey_GamepadBack);
+	checkBool("9. keyboardOpen", true, state.keyboardOpen);
+
+	// 10. Type "SO": rows "ABCDEFGHIJKLM" / "NOPQRSTUVWXYZ" / "0123456789-.'"
+	//     A → Down (N) → Right×5 (S) → A (type S) → Left×4 (O) → A (type O).
+	press(ImGuiKey_GamepadDpadDown);
+	press(ImGuiKey_GamepadDpadRight);
+	press(ImGuiKey_GamepadDpadRight);
+	press(ImGuiKey_GamepadDpadRight);
+	press(ImGuiKey_GamepadDpadRight);
+	press(ImGuiKey_GamepadDpadRight);
+	press(ImGuiKey_GamepadFaceDown);
+	press(ImGuiKey_GamepadDpadLeft);
+	press(ImGuiKey_GamepadDpadLeft);
+	press(ImGuiKey_GamepadDpadLeft);
+	press(ImGuiKey_GamepadDpadLeft);
+	press(ImGuiKey_GamepadFaceDown);
+	checkStr("10. search", "SO", state.search);
+
+	// 11. Start → keyboard closes, grid filters to 1, focus lands on SONIC.
+	press(ImGuiKey_GamepadStart);
+	checkBool("11. keyboardOpen", false, state.keyboardOpen);
+	checkInt("11. shown", 1, state.shown);
+	frame();
+	frame();
+	checkStr("11. focusedTitle", "SONIC 3D BLAST", state.focusedTitle);
+
+	// 12. FaceDown (A) → start the game.
+	{
+		auto a = press(ImGuiKey_GamepadFaceDown);
+		checkStr("12. start", "/games/sonic.cue", a.start);
+	}
+
+	// 13. FaceRight (B) → clear search, back to all.
+	press(ImGuiKey_GamepadFaceRight);
+	checkStr("13. search", "", state.search);
+	checkInt("13. shown", 7, state.shown);
+
+	// 14. Helper text functions.
+	checkStr("14. playedText(600)", "10 min", saturn::app::playedText(600));
+	checkStr("14. playedText(50700)", "14 h 05", saturn::app::playedText(50700));
+	checkStr("14. lastPlayedText(0, now)", "Never", saturn::app::lastPlayedText(0, 1764500000));
+
+	// 15. The mouse alone (#263 asks for the pad and the mouse; Sebas, 29-11-2026: "no puedo hacer opciones con el
+	// mouse"). Points from the design's sizes at 1280x720: the grid starts under the 64-point top bar, its first row's
+	// cards at x = 24 + column * 178, y = 64 + 20 + 13 + 16; a card is 160 by 245. Play is the details' first action,
+	// at x 940 and y 64 + 440, 44 high.
+	auto click = [&](float x, float y, bool twice) -> saturn::app::GalleryActions {
+		std::vector<saturn::app::GalleryActions> acts;
+		io.AddMousePosEvent(x, y);
+		acts.push_back(frame());
+		for(int n = 0; n < (twice ? 2 : 1); n++)
+		{
+			io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+			acts.push_back(frame());
+			io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+			acts.push_back(frame());
+		}
+		acts.push_back(frame());
+		return merge(acts);
+	};
+	const float cardY = 64 + 20 + 13 + 16 + 100;
+	saturn::app::GalleryActions m = click(24 + 2 * 178 + 80, cardY, false);
+	checkStr("15. a click selects CHARLIE GOLF", discs[2].key(), state.selectedKey);
+	checkStr("15. a click doesn't start", "", m.start);
+	m = click(24 + 3 * 178 + 80, cardY, true);
+	checkStr("15. a double click starts DELTA FORCE", "/games/delta.cue", m.start);
+	m = click(24 + 1 * 178 + 80, cardY, false);
+	m = click(1000, 64 + 440 + 22, false);
+	checkStr("15. Play starts the selected BRAVO FIGHTER", "/games/bravo.cue", m.start);
+	m = click(1280 - 24 - 60 - 24 - 38 - 24 - 38 - 140, 32, false);
+	checkInt("15. a click on the search opens the keyboard", 1, state.keyboardOpen ? 1 : 0);
+
+	ImGui_ImplNullRender_Shutdown();
+	ImGui_ImplNullPlatform_Shutdown();
+	ImGui::DestroyContext();
+
+	if (g_failed)
+		return 1;
+	std::printf("gallery: all passed\n");
+	return 0;
+}

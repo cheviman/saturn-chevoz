@@ -56,7 +56,7 @@ endif()
 # side of the frame-by-frame comparison against the JS.
 # The machine (#261): the chips wired as a console, the frame loop, the BIOS and the disc loader, moved out of the
 # headless so the window runs the same one. One loader, not two.
-add_library(saturn_machine STATIC src/machine/machine.cpp src/headless/disc_folder.cpp src/headless/audio_out.cpp)
+add_library(saturn_machine STATIC src/machine/machine.cpp src/machine/png.cpp src/headless/disc_folder.cpp src/headless/audio_out.cpp)
 target_link_libraries(saturn_machine PUBLIC saturn_core satdisc_iso)
 
 add_executable(saturn_headless src/headless/headless.cpp src/headless/frame_io.cpp src/headless/smem_io.cpp src/headless/sci_out.cpp src/headless/mednafen_debug.cpp src/headless/vdp2_reads.cpp src/headless/scsp_keys.cpp)
@@ -198,6 +198,12 @@ add_test(NAME vdp2_sprite_layer COMMAND test_vdp2_sprite_layer)
 add_executable(test_vdp2_line_tables tests/vdp2/line_tables.cpp)
 target_link_libraries(test_vdp2_line_tables PRIVATE saturn_core)
 add_test(NAME vdp2_line_tables COMMAND test_vdp2_line_tables)
+
+# saturn's game library (#263): discs made by the test, their IP.BIN read through machine::peekDisc, the cache that
+# keeps a second start from opening any disc, and the state kept per game. No window: library.cpp needs no SDL.
+add_executable(test_app_library tests/app/library.cpp src/app/library.cpp)
+target_link_libraries(test_app_library PRIVATE saturn_machine)
+add_test(NAME app_library COMMAND test_app_library ${CMAKE_CURRENT_BINARY_DIR}/library-test)
 
 # The VDP2's composition against frames worked out by hand from ST-058-R2 (#274): bitmaps of NBG0 and NBG1, NBG2
 # and NBG3, priority numbers and special priority, color calculation between the top and second images only, its
@@ -381,11 +387,35 @@ if(SATURN_WINDOW)
 		COMMENT "Embedding saturn's fonts"
 		VERBATIM)
 
+	# stb_image decodes the gallery's pictures (#263): the SDK's copy of the header (tools/third_party/stb, public
+	# domain or MIT), built as third-party code with no warnings of ours, PNG and JPEG only.
+	add_library(saturn_stb_image OBJECT src/app/stb_image.c)
+	target_include_directories(saturn_stb_image PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/../tools/third_party/stb)
+	if(MSVC)
+		target_compile_options(saturn_stb_image PRIVATE /W0)
+	else()
+		target_compile_options(saturn_stb_image PRIVATE -w)
+	endif()
+
 	add_executable(saturn WIN32 src/app/main.cpp src/app/core_thread.cpp src/app/present.cpp src/app/pad_input.cpp
-	src/app/ui_theme.cpp src/app/ui_user.cpp ${FONTS_CPP})
+	src/app/ui_theme.cpp src/app/ui_user.cpp src/app/library.cpp src/app/covers.cpp src/app/pictures.cpp
+	src/app/ui_gallery.cpp $<TARGET_OBJECTS:saturn_stb_image> ${FONTS_CPP})
+	target_include_directories(saturn PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../tools/third_party/stb)
 	target_link_libraries(saturn PRIVATE saturn_machine saturn_imgui)
 	if(SATURN_DEV_LAYER)
 		target_sources(saturn PRIVATE src/app/ui_dev.cpp)
 		target_compile_definitions(saturn PRIVATE SATURN_DEV_LAYER=1)
 	endif()
+
+	# The gallery's downloaded covers (#263) against a DAT and art served by file:// URLs: curl runs, no network.
+	add_executable(test_app_covers tests/app/covers.cpp src/app/covers.cpp src/app/library.cpp)
+	target_link_libraries(test_app_covers PRIVATE saturn_machine SDL3::SDL3-static)
+	add_test(NAME app_covers COMMAND test_app_covers ${CMAKE_CURRENT_BINARY_DIR}/covers-test)
+
+	# The gallery driven by gamepad keys alone, headless: Dear ImGui's null backends (no window, no GPU), the
+	# interface's real fonts, the grid's columns from the design's sizes (#263).
+	add_executable(test_app_gallery tests/app/gallery.cpp src/app/ui_gallery.cpp src/app/library.cpp src/app/ui_theme.cpp
+		${IMGUI_DIR}/backends/imgui_impl_null.cpp ${FONTS_CPP})
+	target_link_libraries(test_app_gallery PRIVATE saturn_machine saturn_imgui)
+	add_test(NAME app_gallery COMMAND test_app_gallery)
 endif()

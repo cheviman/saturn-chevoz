@@ -1,8 +1,9 @@
 /**
  *    Name:         main.cpp
  *    Description:  saturn, the native emulator with a window (#261): SDL3 for the window, audio, gamepads and file
- *                  dialogs, SDL_GPU to present, Dear ImGui for the menus; the machine runs on its own thread.
- *    Version:      0.1.0
+ *                  dialogs, SDL_GPU to present, Dear ImGui for the menus; the machine runs on its own thread. The
+ *                  gallery (#263) is the first screen once a library folder is chosen.
+ *    Version:      0.2.0
  *    Created:      29-11-2026
  *    Modified:     29-11-2026
  *    Author:       Sebastian Toyos
@@ -10,11 +11,16 @@
 
 #include "app/app.h"
 #include "app/core_thread.h"
+#include "app/covers.h"
 #include "app/icons.h"
+#include "app/library.h"
 #include "app/pad_input.h"
+#include "app/pictures.h"
 #include "app/present.h"
+#include "app/ui_gallery.h"
 #include "app/ui_theme.h"
 #include "app/ui_user.h"
+#include "machine/png.h"
 #if SATURN_DEV_LAYER
 #include "app/ui_dev.h"
 #endif
@@ -22,14 +28,21 @@
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
 #include <imgui.h>
+#include <imgui_internal.h>   // the pad script's log: the window under the mouse
 #include <imgui_impl_sdl3.h>
 #include <imgui_impl_sdlgpu3.h>
 
+#include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
+#include <ctime>
+#include <filesystem>
 #include <fstream>
 #include <mutex>
+#include <sstream>
 #include <string>
+#include <vector>
 
 // The window at a content scale of 1: 4:3, so the picture fills it edge to edge (960x720 is 320x240 three times).
 #define WINDOW_WIDTH       960
@@ -42,6 +55,14 @@
 // The hash run waits for the core in steps this long: it only polls finished(), nothing is timed by it.
 #define HASH_POLL_MS       10
 #define MINIMISED_WAIT_MS  10
+// The folder of saturn's own files (the library's settings, cache and state, the games' frames and covers) in the
+// user's data folder, as SDL_GetPrefPath names it: %APPDATA%\saturn-fullset\saturn on Windows,
+// ~/.local/share/saturn-fullset/saturn on Linux, ~/Library/Application Support/saturn-fullset/saturn on macOS.
+#define PREF_ORG           "saturn-fullset"
+#define PREF_APP           "saturn"
+// The pad's second byte with no button down: R X Y Z L at 1 in bits 7-3 (ST-169-R1 table 3.10, core_thread.h).
+#define PAD_SECOND_BUTTONS 0xF8
+#define MS_PER_SECOND      1000.0
 
 namespace saturn
 {
@@ -78,12 +99,33 @@ namespace app
 	static void usage(const char* program)
 	{
 		std::fprintf(stderr,
-			"Usage: %s [--bios <file>] [--disc <file>] [--dev]\n"
+			"Usage: %s [--bios <file>] [--disc <file>] [--library <folder>]... [--data <folder>] [--dev]\n"
 			"       %s --bios <file> --disc <file> --frames <n> --frame-hashes <file>\n"
+			"  --library: the gallery's folders, for this run and the next (#263); --data: where saturn keeps its\n"
+			"    settings, the library's cache and the games' frames and covers (default: the user's data folder)\n"
 			"  --dev: the development layer's panels from the start\n"
 			"  --frames, --frame-hashes: no window; run n frames as fast as the machine goes and write each frame as\n"
-			"    \"<frame> <FNV-1a 32 of the RGBA, 8 hex digits> <width>x<height>\", saturn_headless --frame-hashes's line\n",
-			program, program);
+			"    \"<frame> <FNV-1a 32 of the RGBA, 8 hex digits> <width>x<height>\", saturn_headless --frame-hashes's line.\n"
+			"    Without --disc the window opens, and the game started from the gallery is the one hashed.\n"
+#if SATURN_DEV_LAYER
+			"  --pad-script <file>: a virtual pad plays the file's lines (main.cpp, PadScript); <file>.log says what\n"
+			"    the gallery showed\n"
+#endif
+			, program, program);
+	}
+
+	// The frame hashes of a capped run, one line a frame, as saturn_headless --frame-hashes writes them.
+	static bool writeHashes(const CoreThread& core, const std::string& out)
+	{
+		std::ofstream file(out, std::ios::binary);
+		if(!file.is_open()) { std::fprintf(stderr, "saturn: --frame-hashes: can't write %s\n", out.c_str()); return false; }
+		char line[64];
+		for(const FrameHash& h : core.frameHashes())
+		{
+			std::snprintf(line, sizeof line, "%lld %08x %dx%d\n", (long long)h.number, (unsigned)h.hash, h.width, h.height);
+			file << line;
+		}
+		return true;
 	}
 
 	// The hash check of #261: the same machine and the same composition as the window, without a window, so its
@@ -96,18 +138,260 @@ namespace app
 		if(!core.start(bios, disc, frames, true, error)) { std::fprintf(stderr, "saturn: %s\n", error.c_str()); SDL_Quit(); return 1; }
 		while(!core.finished()) SDL_Delay(HASH_POLL_MS);
 		core.stop();
-		std::ofstream file(out, std::ios::binary);
-		if(!file.is_open()) { std::fprintf(stderr, "saturn: --frame-hashes: can't write %s\n", out.c_str()); SDL_Quit(); return 1; }
-		char line[64];
-		for(const FrameHash& h : core.frameHashes())
-		{
-			std::snprintf(line, sizeof line, "%lld %08x %dx%d\n", (long long)h.number, (unsigned)h.hash, h.width, h.height);
-			file << line;
-		}
+		if(!writeHashes(core, out)) { SDL_Quit(); return 1; }
 		SDL_Quit();
 		if(!core.failure().empty()) { std::fprintf(stderr, "saturn: %s\n", core.failure().c_str()); return 1; }
 		return 0;
 	}
+
+	// What main() read from the command line beyond the App's fields.
+	struct Options
+	{
+		std::vector<std::string> libraries;
+		std::string data;
+		std::string hashes;
+		long long frames = 0;
+		std::string padScript;
+	};
+
+	// The game being played from the gallery: its key, for the time played and its last frame (#263).
+	struct Playing
+	{
+		std::string key;
+		std::string framePicture;
+		double seconds = 0.0;
+		bool active = false;
+	};
+
+	static int64_t nowSeconds()
+	{
+		return (int64_t)std::time(nullptr);
+	}
+
+	static std::string lowerText(std::string s)
+	{
+		for(char& c : s) c = (char)std::tolower((unsigned char)c);
+		return s;
+	}
+
+#if SATURN_DEV_LAYER
+	// A virtual pad for #263's measurements: SDL's virtual joystick, typed as a gamepad so SDL maps it, plays a
+	// script's lines. The gallery is then driven as a pad drives it (ImGui reads it through SDL), with no mouse
+	// and no keyboard. One line each, # starts a comment:
+	//   wait <frames>         wait-scan            press <a|b|x|y|start|back|up|down|left|right|lb|rb>
+	//   expect focus <text>   expect shown <n>     expect search <text>    expect favourite <text>
+	//   expect opened <n>     expect cached <n>    log <text>              quit
+	//   downloads <on|off>    find-covers          (the network checks' control: the settings' checkbox and button)
+	//   mouse <x> <y>         click                dclick                  (design points, times the display scale)
+	//   expect selected <text>   expect running|settings|keyboard <0|1>   expect tab <n>
+	// "focus" matches the focused card's title, any case; "favourite" a disc's title marked favourite; "opened" and
+	// "cached" the library's discFilesOpened() and discsFromCache(). <file>.log gets each line with what the gallery
+	// showed; a failed expect writes FAIL and makes saturn's exit code 3.
+	class PadScript
+	{
+	public:
+		bool open(const std::string& path)
+		{
+			std::ifstream in(path);
+			if(!in.is_open()) return false;
+			std::string line;
+			while(std::getline(in, line))
+			{
+				if(!line.empty() && line.back() == '\r') line.pop_back();
+				const size_t start = line.find_first_not_of(" \t");
+				if(start == std::string::npos || line[start] == '#') continue;
+				lines.push_back(line.substr(start));
+			}
+			log.open(path + ".log", std::ios::binary);
+			// SDL drops a pad's events while the window isn't focused (its default): a scripted run on a machine in use
+			// lost a press that way (measured), so the script's pad works in the background. Only here: a real pad
+			// stays tied to the focused window.
+			SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+			SDL_VirtualJoystickDesc desc;
+			SDL_INIT_INTERFACE(&desc);
+			desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+			desc.naxes = SDL_GAMEPAD_AXIS_COUNT;
+			desc.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
+			desc.name = "saturn pad script";
+			const SDL_JoystickID id = SDL_AttachVirtualJoystick(&desc);
+			if(id) joystick = SDL_OpenJoystick(id);
+			if(!joystick) { say(std::string("FAIL no virtual pad: ") + SDL_GetError()); return false; }
+			return true;
+		}
+
+		~PadScript()
+		{
+			if(!joystick) return;
+			const SDL_JoystickID id = SDL_GetJoystickID(joystick);
+			SDL_CloseJoystick(joystick);
+			SDL_DetachVirtualJoystick(id);
+		}
+
+		// One step a frame of the interface, before ImGui's frame reads the pad.
+		void step(App& app, Library& library, Covers* covers, const GalleryState& gallery, CoreThread& core, uint64_t frame)
+		{
+			window = app.window;
+			if(release > 0 && --release == 0)
+			{
+				if(clicks > 0)
+				{
+					// A double click is a second press with clicks = 2, PRESS_FRAMES after the first is let go.
+					button(false, clickNumber);
+					if(clickNumber < clicks) { clickNumber++; button(true, clickNumber); release = PRESS_FRAMES; }
+					else clicks = 0;
+				}
+				else SDL_SetJoystickVirtualButton(joystick, held, false);
+			}
+			if(release > 0) return;
+			if(wait > 0) { wait--; return; }
+			if(waitScan) { if(library.scanning()) return; waitScan = false; }
+			if(at >= lines.size()) return;
+			const std::string line = lines[at++];
+			std::istringstream words(line);
+			std::string verb, what;
+			words >> verb;
+			std::getline(words, what);
+			if(!what.empty() && what[0] == ' ') what.erase(0, 1);
+			const std::string head = "frame " + std::to_string(frame) + ": ";
+			const std::string state = " | focus=\"" + gallery.focusedTitle + "\" shown=" + std::to_string(gallery.shown) +
+				" tab=" + std::to_string(gallery.tab) + " search=\"" + gallery.search + "\" keyboard=" +
+				(gallery.keyboardOpen ? "1" : "0") + " settings=" + (gallery.settingsOpen ? "1" : "0") + " selected=\"" + gallery.selectedKey + "\"" + " running=" +
+				(core.started() ? "1" : "0") + " disc=\"" + app.discPath + "\" mouse=" +
+				std::to_string((int)ImGui::GetIO().MousePos.x) + "," + std::to_string((int)ImGui::GetIO().MousePos.y) + " over=\"" +
+				(ImGui::GetCurrentContext()->HoveredWindow ? ImGui::GetCurrentContext()->HoveredWindow->Name : "") + "\" active=" +
+				std::to_string(ImGui::GetCurrentContext()->ActiveId) + " hovered=" + std::to_string(ImGui::GetCurrentContext()->HoveredId) +
+				" navwin=\"" + (ImGui::GetCurrentContext()->NavWindow ? ImGui::GetCurrentContext()->NavWindow->Name : "") + "\" navhl=" +
+				std::to_string((int)ImGui::GetCurrentContext()->NavHighlightItemUnderNav) + " navvis=" + std::to_string((int)ImGui::GetCurrentContext()->NavCursorVisible) +
+				" down=" + std::to_string((int)ImGui::GetIO().MouseDown[0]) + " display=" +
+				std::to_string((int)ImGui::GetIO().DisplaySize.x) + "x" + std::to_string((int)ImGui::GetIO().DisplaySize.y) + " font=" + std::to_string(ImGui::GetFontSize());
+			if(verb == "wait") wait = std::max(0, std::atoi(what.c_str()));
+			else if(verb == "wait-scan") waitScan = true;
+			else if(verb == "press")
+			{
+				const int button = buttonOf(what);
+				if(button < 0) { say(head + line + " FAIL unknown button"); failed = true; return; }
+				held = button;
+				SDL_SetJoystickVirtualButton(joystick, held, true);
+				release = PRESS_FRAMES;
+				wait = PRESS_GAP;
+			}
+			else if(verb == "expect")
+			{
+				std::istringstream rest(what);
+				std::string kind, value;
+				rest >> kind;
+				std::getline(rest, value);
+				if(!value.empty() && value[0] == ' ') value.erase(0, 1);
+				bool ok = false;
+				if(kind == "focus") ok = !value.empty() && lowerText(gallery.focusedTitle).find(lowerText(value)) != std::string::npos;
+				else if(kind == "shown") ok = gallery.shown == std::atoi(value.c_str());
+				else if(kind == "search") ok = gallery.search == value;
+				else if(kind == "opened") ok = library.discFilesOpened() == std::atoi(value.c_str());
+				else if(kind == "cached") ok = library.discsFromCache() == std::atoi(value.c_str());
+				else if(kind == "selected")
+				{
+					for(const Disc& disc : library.discs())
+						if(disc.key() == gallery.selectedKey && !value.empty()) ok = lowerText(disc.title).find(lowerText(value)) != std::string::npos;
+				}
+				else if(kind == "running") ok = core.started() == (value == "1");
+				else if(kind == "settings") ok = gallery.settingsOpen == (value == "1");
+				else if(kind == "keyboard") ok = gallery.keyboardOpen == (value == "1");
+				else if(kind == "tab") ok = gallery.tab == std::atoi(value.c_str());
+				else if(kind == "favourite")
+				{
+					for(const Disc& d : library.discs())
+						if(lowerText(d.title).find(lowerText(value)) != std::string::npos && library.state(d.key()).favourite) ok = true;
+				}
+				say(head + line + (ok ? " ok" : " FAIL") + state + " opened=" + std::to_string(library.discFilesOpened()) +
+					" cached=" + std::to_string(library.discsFromCache()));
+				if(!ok) failed = true;
+				return;
+			}
+			else if(verb == "log") { say(head + what + state); return; }
+			// The mouse, into ImGui's input queue after the SDL3 backend's frame (inject()): SDL events pushed into
+			// the window lost to the backend, which takes the real cursor's place whenever that cursor isn't over the
+			// window (measured: ImGui's mouse stayed at the real cursor, -716,146). At the design's points times the
+			// interface's scale, the display's content scale the fonts are loaded at.
+			else if(verb == "mouse")
+			{
+				std::istringstream xy(what);
+				float x = 0.0f, y = 0.0f;
+				xy >> x >> y;
+				const float scale = SDL_GetDisplayContentScale(SDL_GetPrimaryDisplay());
+				mouseX = x * (scale > 0.0f ? scale : 1.0f);
+				mouseY = y * (scale > 0.0f ? scale : 1.0f);
+				mouseOwned = true;
+				wait = PRESS_GAP;
+			}
+			else if(verb == "click" || verb == "dclick")
+			{
+				clicks = verb == "click" ? 1 : 2;
+				clickNumber = 1;
+				button(true, 1);
+				release = PRESS_FRAMES;
+				wait = PRESS_GAP;
+			}
+			// The control of the network checks: what the settings' checkbox and "Find covers" button do.
+			else if(verb == "downloads") { library.downloads = what == "on"; }
+			else if(verb == "find-covers") { if(covers) covers->find(library.discs()); }
+			else if(verb == "quit") app.requests.quit = true;
+			else { say(head + line + " FAIL unknown line"); failed = true; return; }
+			say(head + line + state);
+		}
+
+		bool ok() const { return !failed; }
+
+		// After the SDL3 backend's NewFrame, before ImGui's: the script's mouse wins over the real cursor.
+		void inject(ImGuiIO& io)
+		{
+			if(!mouseOwned) return;
+			io.AddMousePosEvent(mouseX, mouseY);
+			if(buttonPending) io.AddMouseButtonEvent(ImGuiMouseButton_Left, buttonDown);
+			buttonPending = false;
+		}
+
+		void say(const std::string& text)
+		{
+			if(log.is_open()) { log << text << "\n"; log.flush(); }
+		}
+
+	private:
+		// A press is down for PRESS_FRAMES frames of the interface, then PRESS_GAP frames up before the next line:
+		// ImGui takes a press on the frame its key goes down, and repeats it only after its repeat delay.
+		static constexpr int PRESS_FRAMES = 2;
+		static constexpr int PRESS_GAP = 6;
+
+		static int buttonOf(const std::string& name)
+		{
+			static const struct { const char* name; SDL_GamepadButton button; } BUTTONS[] = {
+				{ "a", SDL_GAMEPAD_BUTTON_SOUTH }, { "b", SDL_GAMEPAD_BUTTON_EAST }, { "x", SDL_GAMEPAD_BUTTON_WEST },
+				{ "y", SDL_GAMEPAD_BUTTON_NORTH }, { "start", SDL_GAMEPAD_BUTTON_START }, { "back", SDL_GAMEPAD_BUTTON_BACK },
+				{ "up", SDL_GAMEPAD_BUTTON_DPAD_UP }, { "down", SDL_GAMEPAD_BUTTON_DPAD_DOWN },
+				{ "left", SDL_GAMEPAD_BUTTON_DPAD_LEFT }, { "right", SDL_GAMEPAD_BUTTON_DPAD_RIGHT },
+				{ "lb", SDL_GAMEPAD_BUTTON_LEFT_SHOULDER }, { "rb", SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER } };
+			for(const auto& b : BUTTONS) if(name == b.name) return b.button;
+			return -1;
+		}
+
+		std::vector<std::string> lines;
+		size_t at = 0;
+		// The left button down or up, given to ImGui by the next inject().
+		void button(bool down, int count)
+		{
+			(void)count;   // ImGui tells a double click by the time between the presses
+			buttonPending = true;
+			buttonDown = down;
+		}
+
+		int wait = 0, release = 0, held = 0, clicks = 0, clickNumber = 0;
+		float mouseX = 0.0f, mouseY = 0.0f;
+		bool mouseOwned = false, buttonPending = false, buttonDown = false;
+		SDL_Window* window = nullptr;
+		bool waitScan = false, failed = false;
+		SDL_Joystick* joystick = nullptr;
+		std::ofstream log;
+	};
+#endif
 
 	static SDL_FColor fcolor(ImU32 c)
 	{
@@ -124,14 +408,29 @@ namespace app
 		return SDL_GPU_PRESENTMODE_VSYNC;
 	}
 
-	static void startIfReady(App& app)
+	// `frames` > 0 caps the run and keeps its frame hashes (a gallery-started run hashed as the command line's).
+	static void startIfReady(App& app, long long frames)
 	{
 		if(app.core->started() || app.core->ran() || app.biosPath.empty() || app.discPath.empty()) return;
 		std::string error;
-		if(!app.core->start(app.biosPath, app.discPath, 0, false, error)) app.notice = error;
+		if(!app.core->start(app.biosPath, app.discPath, frames, false, error)) app.notice = error;
 	}
 
-	static int runWindow(App& app)
+	// The play that ends: its time and its day go to the library, and its last frame becomes the game's picture
+	// until the user gives one (#263: "the last screen played").
+	static void endPlay(Playing& playing, Library& library, Pictures* pictures, const Frame& frame)
+	{
+		if(!playing.active) return;
+		playing.active = false;
+		library.addPlayed(playing.key, (int64_t)playing.seconds, nowSeconds());
+		if(frame.number >= 0 && frame.width > 0 && machine::writePng(playing.framePicture, frame.width, frame.height, frame.rgba))
+		{
+			library.frameWritten(playing.key);
+			if(pictures) pictures->forget(playing.framePicture);
+		}
+	}
+
+	static int runWindow(App& app, const Options& options)
 	{
 		if(!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD)) { std::fprintf(stderr, "saturn: SDL_Init: %s\n", SDL_GetError()); return 1; }
 		float scale = SDL_GetDisplayContentScale(SDL_GetPrimaryDisplay());
@@ -175,15 +474,58 @@ namespace app
 		init.MSAASamples = SDL_GPU_SAMPLECOUNT_1;
 		ImGui_ImplSDLGPU3_Init(&init);
 
+		int exitCode = 0;
 		{
 			CoreThread core(sound);
 			app.core = &core;
 			Presenter presenter(device);
 			Frame frame;
-			Pending pendingDisc, pendingBios;
+			Pending pendingDisc, pendingBios, pendingFolder;
 			SDL_Gamepad* gamepad = nullptr;
 			bool aspectLocked = false;
-			startIfReady(app);
+
+			// The library (#263): its folders from the settings, or the command line's for this run and the next.
+			std::string dataDir = options.data;
+			if(dataDir.empty())
+			{
+				char* pref = SDL_GetPrefPath(PREF_ORG, PREF_APP);
+				if(pref) { dataDir = pref; SDL_free(pref); }
+			}
+			else
+			{
+				std::error_code made;
+				std::filesystem::create_directories(dataDir, made);
+				if(dataDir.back() != '/' && dataDir.back() != '\\') dataDir += '/';
+			}
+			Library library(dataDir);
+			library.loadSettings();
+			if(!options.libraries.empty())
+			{
+				library.folders = options.libraries;
+				library.saveSettings();
+			}
+			if(app.biosPath.empty()) app.biosPath = library.bios;
+			if(!library.folders.empty()) library.scan();
+			Covers covers(library);
+			Pictures pictures(device);
+			GalleryState gallery;
+			Playing playing;
+			std::string pendingStart;    // a game asked for before a BIOS was chosen
+			bool padHeld = false;        // the press that started a game stays off the game until let go
+			const long long hashFrames = options.hashes.empty() ? 0 : options.frames;
+			uint64_t uiFrame = 0;
+			Uint64 lastTicks = SDL_GetTicks();
+#if SATURN_DEV_LAYER
+			PadScript script;
+			const bool scripted = !options.padScript.empty();
+			if(scripted && !script.open(options.padScript))
+			{
+				std::fprintf(stderr, "saturn: --pad-script: can't run %s\n", options.padScript.c_str());
+				exitCode = 2;
+				app.requests.quit = true;
+			}
+#endif
+			startIfReady(app, hashFrames);
 
 			bool done = false;
 			while(!done)
@@ -206,7 +548,8 @@ namespace app
 					{
 						const SDL_Keycode key = event.key.key;
 						const bool alt = (event.key.mod & SDL_KMOD_ALT) != 0, ctrl = (event.key.mod & SDL_KMOD_CTRL) != 0;
-						if(key == SDLK_ESCAPE) toggleGuide(app);
+						// In the gallery Esc belongs to its panels (the search, the settings); the guide is for a game.
+						if(key == SDLK_ESCAPE && !app.galleryShown) toggleGuide(app);
 						else if(key == SDLK_RETURN && alt) app.requests.toggleFullscreen = true;
 						else if(!io.WantCaptureKeyboard && !app.guideOpen)
 						{
@@ -221,20 +564,56 @@ namespace app
 				}
 				if(done || app.requests.quit) break;
 				if(SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED) { SDL_Delay(MINIMISED_WAIT_MS); continue; }
+				const Uint64 ticks = SDL_GetTicks();
+				const double elapsed = (double)(ticks - lastTicks) / MS_PER_SECOND;
+				lastTicks = ticks;
+				uiFrame++;
 
-				// The pad goes to the game only while nothing of the interface takes it.
-				if(!app.guideOpen && !io.WantCaptureKeyboard) core.setPad(0, readPad(gamepad));
+				// The pad goes to the game only while nothing of the interface takes it, and not the press that
+				// started the game from the gallery: it is held off until every button is let go.
+				const PadBytes pad = readPad(gamepad);
+				if(padHeld && pad.first == 0xFF && (pad.second & PAD_SECOND_BUTTONS) == PAD_SECOND_BUTTONS) padHeld = false;
+				if(!padHeld && !app.guideOpen && !io.WantCaptureKeyboard) core.setPad(0, pad);
 				else core.setPad(0, PadBytes{});
 
 				std::string path;
-				if(takePending(pendingBios, path)) app.biosPath = path;
+				if(takePending(pendingBios, path))
+				{
+					app.biosPath = library.bios = path;
+					library.saveSettings();
+				}
 				if(takePending(pendingDisc, path))
 				{
 					if(core.started() || core.ran()) app.notice = "Restart saturn to change the disc: the machine powers on once per run for now (#332).";
 					else app.discPath = path;
 				}
-				startIfReady(app);
+				if(takePending(pendingFolder, path))
+				{
+					if(std::find(library.folders.begin(), library.folders.end(), path) == library.folders.end()) library.folders.push_back(path);
+					library.saveSettings();
+					library.scan();
+				}
+				if(!pendingStart.empty() && !app.biosPath.empty()) { app.discPath = pendingStart; pendingStart.clear(); }
+				const bool wasRunning = core.started();
+				startIfReady(app, hashFrames);
+				if(!wasRunning && core.started())
+				{
+					padHeld = true;
+					playing = Playing{};
+					for(const Disc& d : library.discs())
+						if(d.path == app.discPath) { playing.key = d.key(); playing.framePicture = d.framePicture; playing.active = true; }
+				}
+				if(playing.active && core.started() && !core.paused() && !core.finished()) playing.seconds += elapsed;
 				if(!core.failure().empty() && app.notice.empty()) app.notice = core.failure();
+				if(hashFrames > 0 && core.started() && core.finished())
+				{
+					// The gallery-started run, hashed as the command line's: written once it has run its frames.
+					core.takeFrame(frame);
+					core.stop();
+					endPlay(playing, library, &pictures, frame);
+					if(!writeHashes(core, options.hashes)) exitCode = 1;
+					app.requests.quit = true;
+				}
 
 				// While a game runs in a window, the window keeps the picture's 4:3, so the picture touches every edge;
 				// the start screen and full screen are free.
@@ -244,13 +623,51 @@ namespace app
 					SDL_SetWindowAspectRatio(window, lockAspect ? PICTURE_ASPECT : 0.0f, lockAspect ? PICTURE_ASPECT : 0.0f);
 					aspectLocked = lockAspect;
 				}
+				app.galleryShown = !core.started() && !library.folders.empty();
+#if SATURN_DEV_LAYER
+				if(scripted) script.step(app, library, &covers, gallery, core, uiFrame);
+#endif
 
 				ImGui_ImplSDLGPU3_NewFrame();
 				ImGui_ImplSDL3_NewFrame();
+#if SATURN_DEV_LAYER
+				if(scripted) script.inject(io);
+#endif
 				ImGui::NewFrame();
 #if SATURN_DEV_LAYER
 				if(app.devVisible) ImGui::DockSpaceOverViewport(0, nullptr, ImGuiDockNodeFlags_PassthruCentralNode);
 #endif
+				if(app.galleryShown && !app.guideOpen)
+				{
+					GalleryModel model;
+					model.discs = library.discs();
+					model.state = [&library](const std::string& key) { return library.state(key); };
+					model.picture = [&pictures](const std::string& file, ImVec2& size) { return pictures.get(file, size); };
+					model.scanning = library.scanning();
+					model.padConnected = gamepad != nullptr;
+					model.now = nowSeconds();
+					model.library = &library;
+					model.coversRunning = covers.running();
+					model.coversStatus = covers.status();
+					const GalleryActions actions = drawGallery(app, gallery, model, ImGui::GetFontSize() / theme::FONT_SIZE);
+					if(!actions.favourite.empty()) library.setFavourite(actions.favourite, !library.state(actions.favourite).favourite);
+					if(actions.settingsChanged) library.saveSettings();
+					if(actions.rescan) library.scan();
+					if(actions.findCovers) covers.find(library.discs());
+					if(actions.chooseFolder) app.requests.chooseLibrary = true;
+					if(actions.chooseBios) app.requests.openBios = true;
+					if(!actions.start.empty())
+					{
+						if(core.ran()) app.notice = "Restart saturn to play another game: the machine powers on once per run for now (#332).";
+						else if(app.biosPath.empty())
+						{
+							pendingStart = actions.start;
+							app.requests.openBios = true;
+							app.notice = "Choose a BIOS to play: saturn carries none.";
+						}
+						else app.discPath = actions.start;
+					}
+				}
 				drawUserLayer(app);
 #if SATURN_DEV_LAYER
 				drawDevLayer(app);
@@ -269,9 +686,15 @@ namespace app
 					SDL_ShowOpenFileDialog(onFileChosen, &pendingBios, window, bioses, 1, nullptr, false);
 					app.requests.openBios = false;
 				}
+				if(app.requests.chooseLibrary)
+				{
+					SDL_ShowOpenFolderDialog(onFileChosen, &pendingFolder, window, nullptr, false);
+					app.requests.chooseLibrary = false;
+				}
 				if(app.requests.stop)
 				{
 					core.stop();
+					endPlay(playing, library, &pictures, frame);
 					presenter.forget();
 					frame = Frame{};
 					if(app.guideOpen) toggleGuide(app);
@@ -292,6 +715,7 @@ namespace app
 				SDL_GPUCommandBuffer* cmd = SDL_AcquireGPUCommandBuffer(device);
 				if(!cmd) continue;
 				if(core.started() && core.takeFrame(frame)) presenter.upload(cmd, frame);   // a stopped run keeps its last frame
+				pictures.upload(cmd);
 				SDL_GPUTexture* swapchain = nullptr;
 				Uint32 width = 0, height = 0;
 				SDL_WaitAndAcquireGPUSwapchainTexture(cmd, window, &swapchain, &width, &height);
@@ -300,7 +724,7 @@ namespace app
 					// The frame first, under the interface. The GPU only scales the frame the machine composed: the
 					// frame hash is taken before it (docs/decisions.md, #261). In a game the bar floats over the
 					// picture, so nothing is kept for it at the top.
-					const int top = (app.menuBarVisible && !core.started()) ? (int)(ImGui::GetFrameHeight() * draw->FramebufferScale.y) : 0;
+					const int top = (app.menuBarVisible && !core.started() && !app.galleryShown) ? (int)(ImGui::GetFrameHeight() * draw->FramebufferScale.y) : 0;
 					presenter.draw(cmd, swapchain, (int)width, (int)height, top, app.present, fcolor(theme::BG));
 					ImGui_ImplSDLGPU3_PrepareDrawData(draw, cmd);
 					SDL_GPUColorTargetInfo target = {};
@@ -315,9 +739,18 @@ namespace app
 			}
 
 			core.stop();
+			endPlay(playing, library, &pictures, frame);
 			SDL_WaitForGPUIdle(device);
 			if(gamepad) SDL_CloseGamepad(gamepad);
 			app.core = nullptr;
+#if SATURN_DEV_LAYER
+			if(scripted)
+			{
+				script.say("end: discs=" + std::to_string(library.discs().size()) + " opened=" + std::to_string(library.discFilesOpened()) +
+					" cached=" + std::to_string(library.discsFromCache()) + (script.ok() ? " ok" : " FAIL"));
+				if(!script.ok() && exitCode == 0) exitCode = 3;
+			}
+#endif
 		}
 
 		ImGui_ImplSDL3_Shutdown();
@@ -328,7 +761,7 @@ namespace app
 		SDL_DestroyGPUDevice(device);
 		SDL_DestroyWindow(window);
 		SDL_Quit();
-		return 0;
+		return exitCode;
 	}
 }
 }
@@ -337,16 +770,20 @@ int main(int argc, char** argv)
 {
 	using namespace saturn::app;
 	App app;
-	std::string hashes;
-	long long frames = 0;
+	Options options;
 	for(int i = 1; i < argc; i++)
 	{
 		const std::string arg = argv[i];
 		const bool hasValue = i + 1 < argc;
 		if(arg == "--bios" && hasValue) app.biosPath = argv[++i];
 		else if(arg == "--disc" && hasValue) app.discPath = argv[++i];
-		else if(arg == "--frames" && hasValue) frames = std::atoll(argv[++i]);
-		else if(arg == "--frame-hashes" && hasValue) hashes = argv[++i];
+		else if(arg == "--frames" && hasValue) options.frames = std::atoll(argv[++i]);
+		else if(arg == "--frame-hashes" && hasValue) options.hashes = argv[++i];
+		else if(arg == "--library" && hasValue) options.libraries.push_back(argv[++i]);
+		else if(arg == "--data" && hasValue) options.data = argv[++i];
+#if SATURN_DEV_LAYER
+		else if(arg == "--pad-script" && hasValue) options.padScript = argv[++i];
+#endif
 		else if(arg == "--dev")
 		{
 #if SATURN_DEV_LAYER
@@ -358,10 +795,15 @@ int main(int argc, char** argv)
 		}
 		else { usage(argv[0]); return 2; }
 	}
-	if(!hashes.empty() || frames > 0)
+	if(!options.hashes.empty() || options.frames > 0)
 	{
-		if(hashes.empty() || frames <= 0 || app.biosPath.empty() || app.discPath.empty()) { usage(argv[0]); return 2; }
-		return runHashes(app.biosPath, app.discPath, frames, hashes);
+		if(options.hashes.empty() || options.frames <= 0) { usage(argv[0]); return 2; }
+		// With a disc, no window; without one, the game the gallery starts is the one hashed (#263).
+		if(!app.discPath.empty())
+		{
+			if(app.biosPath.empty()) { usage(argv[0]); return 2; }
+			return runHashes(app.biosPath, app.discPath, options.frames, options.hashes);
+		}
 	}
-	return runWindow(app);
+	return runWindow(app, options);
 }
