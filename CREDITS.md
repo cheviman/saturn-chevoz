@@ -89,6 +89,19 @@ Not GPL: each keeps its own licence, all of them compatible with distribution in
 - **JetBrains Mono 2.304** (`third_party/fonts/jetbrains-mono`, Regular): numbers and addresses.
   https://github.com/JetBrains/JetBrainsMono, SIL OFL 1.1 (`OFL.txt`).
 
+## libchdr — CHD disc images (#262)
+
+Not GPL: BSD-3, compatible with distribution inside a GPL program, as are the codecs it carries.
+
+- **libchdr** (submodule `third_party/libchdr`, tag `v0.3.0`, commit `93d8c23`): reads MAME's CHD images, every
+  hunk's CRC checked, for `saturn_headless` and `saturn` through the one disc loader (`src/machine/chd_disc.cpp`).
+  https://github.com/rtissera/libchdr, BSD-3-Clause (Romain Tisserand; its CHD code from MAME, Aaron Giles).
+- Its codecs, built from the submodule's `deps/` and `include/`, not from the system:
+  - **LZMA SDK 25.01** (Igor Pavlov): public domain.
+  - **miniz 3.1.1** (deflate, in place of zlib): MIT.
+  - **dr_flac** (David Reid, in `include/dr_libs`): public domain or MIT-0.
+  - **zstd 1.5.7** (Meta): BSD (dual BSD / GPLv2).
+
 ## What is NOT distributed
 
 The Sega Saturn **BIOS** and the **games' disc images** are the property of their respective owners

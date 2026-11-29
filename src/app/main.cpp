@@ -2,7 +2,7 @@
  *    Name:         main.cpp
  *    Description:  saturn, the native emulator with a window (#261): SDL3 for the window, audio, gamepads and file
  *                  dialogs, SDL_GPU to present, Dear ImGui for the menus; the machine runs on its own thread.
- *    Version:      0.1.0
+ *    Version:      0.1.1
  *    Created:      29-11-2026
  *    Modified:     29-11-2026
  *    Author:       Sebastian Toyos
@@ -250,7 +250,7 @@ namespace app
 
 				if(app.requests.openDisc)
 				{
-					static const SDL_DialogFileFilter discs[] = {{"Saturn discs", "cue;iso;bin;img"}};
+					static const SDL_DialogFileFilter discs[] = {{"Saturn discs", "cue;chd;iso;bin;img"}};
 					SDL_ShowOpenFileDialog(onFileChosen, &pendingDisc, window, discs, 1, nullptr, false);
 					app.requests.openDisc = false;
 				}

@@ -1,6 +1,6 @@
 # Name:         CMakeLists.txt
 # Description:  The native debugging emulator: the core as a library, its tests.
-# Version:      0.4.0
+# Version:      0.5.0
 # Created:      16-11-2026
 # Modified:     29-11-2026
 # Author:       Sebastian Toyos
@@ -56,8 +56,24 @@ endif()
 # side of the frame-by-frame comparison against the JS.
 # The machine (#261): the chips wired as a console, the frame loop, the BIOS and the disc loader, moved out of the
 # headless so the window runs the same one. One loader, not two.
-add_library(saturn_machine STATIC src/machine/machine.cpp src/headless/disc_folder.cpp src/headless/audio_out.cpp)
+add_library(saturn_machine STATIC src/machine/machine.cpp src/machine/chd_disc.cpp src/headless/disc_folder.cpp
+	src/headless/audio_out.cpp)
 target_link_libraries(saturn_machine PUBLIC saturn_core satdisc_iso)
+
+# CHD disc images (#262) through libchdr, a pinned submodule (BSD-3, CREDITS.md) with its own codecs: LZMA, miniz for
+# deflate, its FLAC (dr_flac) and zstd, all built from the submodule, so the three platforms decode with the same code.
+# Every hunk's CRC is checked (VERIFY_BLOCK_CRC): a damaged hunk is an error, never a sector of zeros. LZMA's assembly
+# decoder is left out: it exists only for x64 Windows and arm64 Linux, and the C decoder gives the same bytes.
+set(CHDR_VERIFY_BLOCK_CRC ON CACHE BOOL "" FORCE)
+set(CHDR_WANT_RAW_DATA_SECTOR ON CACHE BOOL "" FORCE)
+set(WITH_SYSTEM_ZLIB OFF CACHE BOOL "" FORCE)
+set(WITH_SYSTEM_ZSTD OFF CACHE BOOL "" FORCE)
+set(WITH_LZMA_ASM OFF CACHE BOOL "" FORCE)
+add_subdirectory(third_party/libchdr EXCLUDE_FROM_ALL)
+if(MSVC)
+	target_compile_options(chdr-static PRIVATE /W3)   # third-party code: not held to the emulator's /W4
+endif()
+target_link_libraries(saturn_machine PRIVATE chdr-static)
 
 add_executable(saturn_headless src/headless/headless.cpp src/headless/frame_io.cpp src/headless/smem_io.cpp src/headless/sci_out.cpp src/headless/mednafen_debug.cpp src/headless/vdp2_reads.cpp src/headless/scsp_keys.cpp)
 target_link_libraries(saturn_headless PRIVATE saturn_machine)
@@ -261,6 +277,13 @@ if(Python3_Interpreter_FOUND)
 	add_test(NAME cd_disc_folder COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/cd/disc_folder.py
 		$<TARGET_FILE:satdisc> $<TARGET_FILE:test_cd_disc_folder>)
 endif()
+
+# A CD CHD against the .cue/.bin it was made from (#262): chd_fixture.chd (chdman 0.205 from what chd_fixture.py
+# writes) gives the bins the test works out again, and through loadCue the same tracks and every sector the
+# .cue/.bin gives; a copy with a byte of its hunks broken stops with DiscError, the undamaged copy is the control.
+add_executable(test_cd_chd tests/cd/chd.cpp)
+target_link_libraries(test_cd_chd PRIVATE saturn_machine)
+add_test(NAME cd_chd COMMAND test_cd_chd ${CMAKE_CURRENT_SOURCE_DIR}/tests/cd/chd_fixture.chd)
 
 # The CD block's CR1-CR4 are two sets of latches (#232): what the host writes is not what it reads back, and a
 # periodic report the block writes between the host's CR3 and CR4 does not change the command the block takes. And
