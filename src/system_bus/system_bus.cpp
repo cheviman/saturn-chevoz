@@ -3,7 +3,7 @@
  *    Description:  Ported from htmlsaturn (comments kept).
  *    Version:      0.1.8
  *    Created:      17-11-2026
- *    Modified:     28-11-2026
+ *    Modified:     29-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -39,6 +39,42 @@
 
 namespace saturn
 {
+
+// ---------- The CPU's access to VDP2 VRAM with the display on (#228): the block by SystemBus::slotWait ----------
+#define VDP2_VRAM_SINCE		0x05E00000	// VDP2 VRAM in the SCU's map (SCU User's Manual, Figure 1.5)
+#define VDP2_VRAM_UNTIL		0x05E80000
+#define VDP2_VRAM_OFFSET_MASK	0x7FFFF		// 4 Mbits (ST-058-R2 p. 27, Figure 3.1)
+#define VDP2_VRAM_BANK_SHIFT	17		// four banks of 128 KB, A0, A1, B0, B1 (p. 27, Figure 3.1)
+#define VDP2_BANK_A0		0		// the bank order of Vdp2::PatternsCycle::cmd
+#define VDP2_BANK_A1		1
+#define VDP2_BANK_B0		2
+#define VDP2_BANK_B1		3
+#define VDP2_BANKS		4
+#define VDP2_CPU_REG_TVMD	0x00		// TVMD (p. 16)
+#define VDP2_CPU_TVMD_DISP	0x8000		// DISP, bit 15: the display on (p. 16)
+#define VDP2_CPU_REG_RAMCTL	0x0E		// RAMCTL (p. 29)
+#define VDP2_CPU_RAMCTL_VRAMD	0x100		// bit 8: VRAM-A split in A0 and A1 (p. 29)
+#define VDP2_CPU_RAMCTL_VRBMD	0x200		// bit 9: VRAM-B split in B0 and B1 (p. 29)
+#define VDP2_CPU_REGS_END	0x22		// TVMD (0x00) to BGON (0x20): what Vdp2::_readPatternsCycle reads
+#define VDP2_CPU_ACCESS_CMD	0xE		// access command 1110, CPU read/write (p. 40, Table 3.5)
+//? How long a timing lasts is not in the manual: here a dot of the 320 family, four cycles (#197's clock), so that
+//? the normal mode's eight timings take eight dots and hi-res's four the same time. The console's runs don't tell it:
+//? no bank had a CPU timing. Where in the line the first timing starts is not known either: here at the line's start.
+#define VDP2_TIMING_CYCLES	4
+//? The buffer's depth: p. 36 says a write doesn't wait when the two-word write access is done at least two times, which
+//? reads as two words; the console's runs don't tell it (every write case is a long run, its figure set by the
+//? blankings). A longword is two words: the VDP2 bus is 16 bits a bank.
+#define VDP2_WRITE_BUFFER_WORDS	2
+#define VDP2_LONG_WORDS		2
+// Fitted (#228): the cycles at the end of each displayed line in which a bank with no CPU timing lets the CPU in, the
+// part of the horizontal blanking the VDP2 doesn't read in. Not in the manual. Fitted to the console's four display-on
+// figures (sdk/tests/bus_timing 0.1.0, US Model 2, 27-11-2026: 238.75, -8.07, 105.87, 5.62) by running that disc on the
+// native with the window from 250 to 340 cycles and 0 to 2 V blank lines closed at either end: 260 to 271 with the
+// whole V blank open give 238.9, -8.2, 106.0 and 5.60 (every other setting misses a read by 1% or more); 265 is the
+// middle. The native's HBLANK (FRAC_ACTIVE_LINE) is 342 cycles: the VDP2 reads in its first 77, the next line's data.
+//? A fit of where the native's line starts against the VDP2's: the window's place and length are not read anywhere.
+#define VDP2_CPU_HBLANK_WINDOW	265
+
 
 // ==== chunk system_bus_00 ====
 saturn::SystemBus::SystemBus() {
@@ -4433,7 +4469,9 @@ void SystemBus::_buildPages()
 //	read	the console's cycles a read, its state included, the master alone
 //	write	what the CPU pays for a write with the bus free: the console's write followed by 15 NOPs, calibrated so
 //		that the native, measuring as the console did, gives the console's figure (the kernel's N run pays its
-//		first cache misses, which move a one-access kernel's figure by up to 0.13; docs/decisions.md)
+//		first cache misses, which move a one-access kernel's figure by up to 0.13; docs/decisions.md). Low work
+//		RAM's was the console's 1.93 until the data cache (#116) moved its kernel's first misses: the native
+//		measured 1.81 with it; 2.05 gives 1.91 and 2.07 gives 1.94 (a tick is 0.03 here)
 //	hold	how long the bus stays busy from a write's start, fitted so that 8 writes in a row cost the console's
 //		figure (the two kernels simulated, docs/decisions.md)
 //	fetch	an instruction fetch with the cache off, its state included: the NOPs kernel's 55.12 cycles an
@@ -4442,7 +4480,8 @@ void SystemBus::_buildPages()
 //? Byte and word writes take the longword's spaced figure: only the longword was spaced. Colour RAM's byte takes
 //? the word's. A register's other sizes take the one measured, and its writes nothing. Not measured, so charged
 //? nothing: backup RAM, the A-bus, the SCSP's registers, fetches outside high work RAM, the SCU's DMA.
-//? VDP2 VRAM is charged its display-off figures with the display on too, a lower bound (#228).
+// VDP2 VRAM's row is the display-off figure: with the display on, the VDP2 adds what it holds the access for (#228,
+// SystemBus::slotWait).
 struct WaitArea
 {
 	uint32_t since, until;
@@ -4453,7 +4492,7 @@ struct WaitArea
 static const WaitArea WAIT_AREAS[] = {
 	//	since		until		read b, w, l		write b, w, l		hold b, w, l		fetch	fill
 	{ 0x06000000, 0x08000000, { 829, 833, 830 },	{ 209, 209, 209 },	{ 382, 383, 382 },	492,	767 },	// high work RAM
-	{ 0x00200000, 0x00300000, { 836, 838, 1550 },	{ 193, 193, 193 },	{ 730, 734, 1461 },	0,	0 },	// low work RAM
+	{ 0x00200000, 0x00300000, { 836, 838, 1550 },	{ 207, 207, 207 },	{ 730, 734, 1461 },	0,	0 },	// low work RAM
 	{ 0x05C00000, 0x05C80000, { 4621, 4627, 4621 },	{ 206, 206, 206 },	{ 1112, 1112, 1220 },	0,	0 },	// VDP1 VRAM
 	{ 0x05C80000, 0x05D00000, { 4622, 4619, 4619 },	{ 206, 206, 206 },	{ 1113, 1112, 1212 },	0,	0 },	// VDP1 frame buffer
 	{ 0x05E00000, 0x05E80000, { 4093, 4090, 4097 },	{ 209, 209, 209 },	{ 537, 537, 607 },	0,	0 },	// VDP2 VRAM, display off
@@ -4486,7 +4525,126 @@ void SystemBus::_buildWaits()
 		for(uint32_t p = (a.since >> 16); p <= ((a.until - 1) >> 16); p++)
 			this->waitTable[p] = w;
 	}
+	for(uint32_t p = (VDP2_VRAM_SINCE >> 16); p <= ((VDP2_VRAM_UNTIL - 1) >> 16); p++)
+		this->waitTable[p].slots = true;
 	this->Bus::waits = this->waitTable.data();
+}
+
+// ---------- The CPU's access to VDP2 VRAM with the display on (#228) ----------
+// ST-058-R2 section 3.3 (p. 31): while the screen is displayed the VDP2 reads VRAM in a cycle of eight timings (four
+// in hi-res and exclusive monitor), and the cycle pattern registers give each timing of each bank its access; "Read/
+// Write Access by the CPU" (pp. 35-36): during the display interval the VDP2 only permits a CPU read/write access
+// at the chosen timing, so the CPU stalls on a read; a write is not held while it fits in the VDP2's buffer. Outside
+// the display interval (the blankings, the display off) the access goes at once. The timings the VDP2 obeys are
+// Vdp2::_readPatternsCycle's (#130): a bank not split takes its first register, a bank a rotation screen takes gives
+// the CPU nothing. The macros are at the top of this file.
+//
+// The console (sdk/tests/bus_timing, US Model 2, 27-11-2026): Janus's text screen leaves no bank a CPU timing (the
+// disc's registers: CYCA0-CYCB0 all 0xF, CYCB1 0xFFF7 0xFFF3, NBG3's reads in T3 and T7), and a read with the display
+// on costs 238.75 cycles in B0 and 105.87 in B1 against 40.97 off: the access waits for a blanking. The two figures
+// differ by where the beam is as each of the kernel's N and 2N runs starts and ends (the figure is the difference of
+// the two runs, each under two fields long), not by the bank: both have no CPU timing. The writes measured -8.07 and
+// 5.62: the first a run whose N part waited for the V blank with the buffer full and whose 2N part ran inside it, the
+// second both parts inside a V blank. This model, with its one fitted window, gives the four (238.9, -8.2, 106.0, 5.60
+// on the native); the display-off figure it charged before gave 41.0 for both reads.
+
+void SystemBus::connectVdp2(Vdp2* v)
+{
+	this->vdp2 = v;
+	this->vdp2CpuSeen = UINT32_MAX;
+}
+
+// How long the bank keeps the CPU out from `when` (hundredths of a cycle, on the system clock): nothing in the V blank
+// (the lines before VBlank-OUT) or with the display off; in a displayed line, until the next of its CPU timings, or
+// until the CPU's window at the line's end (VDP2_CPU_HBLANK_WINDOW) when it has none.
+uint32_t SystemBus::_vdp2VramOpen(uint32_t bank, int64_t when)
+{
+	if(!(this->_readRegBE(this->vdp2Regs.data(), VDP2_CPU_REG_TVMD, 2) & VDP2_CPU_TVMD_DISP)) return 0;
+	const int64_t frame = this->plan->cyclesPerFrame * 100;
+	const int64_t lines = this->plan->lines;
+	if(frame <= 0 || lines <= 0) return 0;
+	const int64_t perLine = frame / lines;
+	int64_t pos = (when - this->plan->frameStart * 100) % frame;
+	if(pos < 0) pos += frame;
+	const int64_t line = pos / perLine;
+	const int64_t within = pos - line * perLine;
+	if(line < lines - static_cast<int64_t>(this->linesVisibleTv())) return 0;
+	const int64_t activeEnd = perLine - VDP2_CPU_HBLANK_WINDOW * 100;
+	if(within >= activeEnd) return 0;
+
+	if(this->vdp2CpuSeen != this->vdp2CpuGen)
+	{
+		const Vdp2::PatternsCycle pc = this->vdp2->_readPatternsCycle();
+		for(int b = 0; b < VDP2_BANKS; b++)
+		{
+			uint8_t mask = 0;
+			for(int k = 0; k < pc.timings; k++)
+				if(pc.cmd[b][k] == VDP2_CPU_ACCESS_CMD) mask |= static_cast<uint8_t>(1u << k);
+			this->vdp2CpuTimings[b] = mask;
+		}
+		this->vdp2TimingsPerCycle = static_cast<uint32_t>(pc.timings);
+		this->vdp2CpuSeen = this->vdp2CpuGen;
+	}
+	const uint8_t cpu = this->vdp2CpuTimings[bank];
+	if(cpu && this->vdp2TimingsPerCycle)
+	{
+		const int64_t len = VDP2_TIMING_CYCLES * 100;
+		// The timing the request arrives in, if it is the CPU's, takes it at once ("approves access only in that
+		// timing", p. 35): a bank with every timing the CPU's adds nothing. Otherwise the next of its timings.
+		//? Whether a request late in a CPU timing still gets it is not known.
+		int64_t k = within / len;
+		if(cpu & (1u << (k % this->vdp2TimingsPerCycle))) return 0;
+		for(uint32_t n = 1; n < this->vdp2TimingsPerCycle; n++)
+		{
+			k++;
+			if(cpu & (1u << (k % this->vdp2TimingsPerCycle)))
+				return static_cast<uint32_t>(std::min(k * len, activeEnd) - within);
+		}
+	}
+	return static_cast<uint32_t>(activeEnd - within);
+}
+
+// Bus::slotWait for VDP2 VRAM: what the VDP2 holds the access for past its display-off figure. A read comes after the
+// writes still in the buffer and then waits for the bank (_vdp2VramOpen); a write goes into the buffer, holding the
+// CPU only while the buffer is full, and each of its words reaches VRAM when the bank lets it, one hold after the
+// word before (the row's hold, a word's share of a longword's).
+//? Not modelled: the SCU's DMA and the VDP1 meeting these accesses; a byte write as a word's.
+uint32_t SystemBus::slotWait(uint32_t addr, uint32_t size, bool write, int64_t when)
+{
+	if(!this->plan || !this->vdp2 || this->vdp2Regs.empty()) return 0;
+	const uint32_t ramctl = this->_readRegBE(this->vdp2Regs.data(), VDP2_CPU_REG_RAMCTL, 2);
+	uint32_t bank = (addr & VDP2_VRAM_OFFSET_MASK) >> VDP2_VRAM_BANK_SHIFT;
+	if(bank == VDP2_BANK_A1 && !(ramctl & VDP2_CPU_RAMCTL_VRAMD)) bank = VDP2_BANK_A0;
+	if(bank == VDP2_BANK_B1 && !(ramctl & VDP2_CPU_RAMCTL_VRBMD)) bank = VDP2_BANK_B0;
+
+	// The words written to VRAM by now leave the buffer.
+	auto& done = this->vdp2WriteDone;
+	size_t gone = 0;
+	while(gone < done.size() && done[gone] <= when) gone++;
+	done.erase(done.begin(), done.begin() + static_cast<std::ptrdiff_t>(gone));
+
+	if(!write)
+	{
+		const int64_t start = std::max(when, this->vdp2WriteLast);
+		return static_cast<uint32_t>(start - when) + this->_vdp2VramOpen(bank, start);
+	}
+	const uint32_t words = (size == 4) ? VDP2_LONG_WORDS : 1;
+	int64_t start = when;
+	while(!done.empty() && done.size() + words > VDP2_WRITE_BUFFER_WORDS)
+	{
+		start = std::max(start, done.front());
+		done.erase(done.begin());
+	}
+	const BusWaits& e = this->waitTable[(addr & 0x07FFFFFF) >> 16];
+	const int64_t perWord = e.hold[size >> 1] / words;
+	int64_t t = std::max(start, this->vdp2WriteLast);
+	for(uint32_t n = 0; n < words; n++)
+	{
+		t += this->_vdp2VramOpen(bank, t) + perWord;
+		done.push_back(t);
+	}
+	this->vdp2WriteLast = t;
+	return static_cast<uint32_t>(start - when);
 }
 
 // Puts a cartridge in the A-bus slot (a Cartridge instance, or null to
@@ -5124,6 +5282,8 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 		if(a >= 0x05F80000 && a < 0x05FC0000)
 		{
 			this->_writeRegBE(this->vdp2Regs.data(), a & 0x1FF, value, size);
+			// The CPU's VRAM timings are decoded again from these (#228).
+			if((a & 0x1FF) < VDP2_CPU_REGS_END) this->vdp2CpuGen++;
 			// CRMD (RAMCTL 0x0E, bits 13-12): mode 0 (RGB555 1024) mirrors the Color RAM.
 			this->cramMirror = ((((static_cast<uint32_t>(this->vdp2Regs[0x0E]) << 8) | this->vdp2Regs[0x0F]) >> 12) & 0x3) == 0;
 			return;

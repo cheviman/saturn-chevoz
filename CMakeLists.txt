@@ -2,11 +2,11 @@
 # Description:  The native debugging emulator: the core as a library, its tests.
 # Version:      0.3.9
 # Created:      16-11-2026
-# Modified:     28-11-2026
+# Modified:     29-11-2026
 # Author:       Sebastian Toyos
 
 cmake_minimum_required(VERSION 3.20)
-project(saturn_emu LANGUAGES CXX)
+project(saturn_emu LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -42,10 +42,20 @@ if(NOT SATURN_EMU_PROGRAMS)
 	return()
 endif()
 
+# satdisc's image builder (#70), from tools/ as it is: the headless boots a disc folder as the image satdisc writes
+# from it, built in memory. It is MIT (the repository's LICENSE), which GPL v2 or later code can carry.
+set(SATDISC_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../tools/disc)
+add_library(satdisc_iso STATIC ${SATDISC_DIR}/satdisc_iso.c)
+set_target_properties(satdisc_iso PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+target_include_directories(satdisc_iso PUBLIC ${SATDISC_DIR})
+if(MSVC)
+	target_compile_definitions(satdisc_iso PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()
+
 # Runs the emulator without a window, frame by frame (port of htmlsaturn's headless.mjs): the native
 # side of the frame-by-frame comparison against the JS.
-add_executable(saturn_headless src/headless/headless.cpp src/headless/frame_io.cpp src/headless/audio_out.cpp src/headless/smem_io.cpp src/headless/sci_out.cpp src/headless/mednafen_debug.cpp src/headless/vdp2_reads.cpp src/headless/scsp_keys.cpp)
-target_link_libraries(saturn_headless PRIVATE saturn_core)
+add_executable(saturn_headless src/headless/headless.cpp src/headless/frame_io.cpp src/headless/audio_out.cpp src/headless/smem_io.cpp src/headless/sci_out.cpp src/headless/mednafen_debug.cpp src/headless/vdp2_reads.cpp src/headless/scsp_keys.cpp src/headless/disc_folder.cpp)
+target_link_libraries(saturn_headless PRIVATE saturn_core satdisc_iso)
 
 enable_testing()
 
@@ -88,6 +98,11 @@ add_test(NAME sh2_exceptions COMMAND test_sh2_exceptions)
 add_executable(test_sh2_ubc tests/sh2/ubc.cpp)
 target_link_libraries(test_sh2_ubc PRIVATE saturn_core)
 add_test(NAME sh2_ubc COMMAND test_sh2_ubc)
+
+# The SH-2's cache holds data (#116): the stale read across two CPUs, OD, TW, the LRU, TAS.B and CCR's landing.
+add_executable(test_sh2_cache tests/sh2/cache.cpp)
+target_link_libraries(test_sh2_cache PRIVATE saturn_core)
+add_test(NAME sh2_cache COMMAND test_sh2_cache)
 
 # The SH-2's fetch page shortcut on the system bus (#231): SystemBus sets Bus::pages each time it builds its page
 # table, so a fetch of code in work RAM with the cache off skips the bus's readWord, and it costs the same cycles as
@@ -186,6 +201,11 @@ add_test(NAME vdp2_line_tables COMMAND test_vdp2_line_tables)
 add_executable(test_vdp2_compose tests/vdp2/compose.cpp)
 target_link_libraries(test_vdp2_compose PRIVATE saturn_core)
 add_test(NAME vdp2_compose COMMAND test_vdp2_compose)
+# The frame with the display off (#249): TVMD DISP 0 gives the frame TVMD's other bits size, all of it the blanking's
+# colour with no screen or sprite, under BDCLMD 0 and 1; the control is the same scene with DISP 1.
+add_executable(test_vdp2_display_off tests/vdp2/display_off.cpp)
+target_link_libraries(test_vdp2_display_off PRIVATE saturn_core)
+add_test(NAME vdp2_display_off COMMAND test_vdp2_display_off)
 
 # The VDP1's high-speed shrink against ST-013-R3 (#133) and the dots a scaled sprite shows without it (#165):
 # scaled and distorted sprites, reduced and enlarged, HSS on and off, show the columns hss.py works out from the
@@ -220,11 +240,55 @@ if(EXISTS ${CMAKE_CURRENT_BINARY_DIR}/cd-listing.txt)
 	add_test(NAME cd_listing COMMAND test_cd_listing ${CMAKE_CURRENT_BINARY_DIR}/cd-listing.txt)
 endif()
 
+# A disc folder's virtual disc against satdisc's image of it (#70): the image built in memory and every sector the
+# CD reader serves from it are the .iso satdisc writes with the same SOURCE_DATE_EPOCH. disc_folder.py makes the
+# folders and runs satdisc, built here from tools/ as it is so the test needs no other build.
+add_executable(test_cd_disc_folder tests/cd/disc_folder.cpp src/headless/disc_folder.cpp)
+target_link_libraries(test_cd_disc_folder PRIVATE saturn_core satdisc_iso)
+add_executable(satdisc ${SATDISC_DIR}/satdisc.c)
+target_link_libraries(satdisc PRIVATE satdisc_iso)
+set_target_properties(satdisc PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+if(MSVC)
+	target_compile_definitions(satdisc PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()
+find_package(Python3 COMPONENTS Interpreter)
+if(Python3_Interpreter_FOUND)
+	add_test(NAME cd_disc_folder COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/cd/disc_folder.py
+		$<TARGET_FILE:satdisc> $<TARGET_FILE:test_cd_disc_folder>)
+endif()
+
 # The CD block's CR1-CR4 are two sets of latches (#232): what the host writes is not what it reads back, and a
-# periodic report the block writes between the host's CR3 and CR4 does not change the command the block takes.
+# periodic report the block writes between the host's CR3 and CR4 does not change the command the block takes. And
+# the rows of sdk/tests/cr_latches against the console's answers (#234), open until the console has answered.
 add_executable(test_cd_cr_latches tests/cd/cr_latches.cpp)
 target_link_libraries(test_cd_cr_latches PRIVATE saturn_core)
 add_test(NAME cd_cr_latches COMMAND test_cd_cr_latches)
+
+# Its control (#234): the same test built against the core before 1fd8da5, one set of latches, which must fail where
+# one set differs from two and give what that core gave the disc. The core is an emu/ folder of that commit, outside
+# this tree: git worktree add --detach <dir> 1fd8da5^, then -DSATURN_EMU_CORE_BEFORE_1FD8DA5=<dir>/emu.
+set(SATURN_EMU_CORE_BEFORE_1FD8DA5 "" CACHE PATH "emu/ of the commit before 1fd8da5, for cd_cr_latches' control")
+if(SATURN_EMU_CORE_BEFORE_1FD8DA5)
+	set(_before "${SATURN_EMU_CORE_BEFORE_1FD8DA5}/src")
+	add_library(saturn_core_before_1fd8da5 STATIC
+		${_before}/sh2/sh2.cpp
+		${_before}/scheduler/scheduler.cpp
+		${_before}/scu/scu.cpp
+		${_before}/vdp1/vdp1.cpp
+		${_before}/vdp2/vdp2.cpp
+		${_before}/scsp/scsp.cpp
+		${_before}/cd/cd.cpp
+		${_before}/cart/cart.cpp
+		${_before}/m68k/m68k.cpp
+		${_before}/m68k_core/m68k_core.cpp
+		${_before}/system_bus/system_bus.cpp
+	)
+	target_include_directories(saturn_core_before_1fd8da5 PUBLIC ${_before})
+	add_executable(test_cd_cr_latches_control tests/cd/cr_latches.cpp)
+	target_compile_definitions(test_cd_cr_latches_control PRIVATE CR_LATCHES_CONTROL=1)
+	target_link_libraries(test_cd_cr_latches_control PRIVATE saturn_core_before_1fd8da5)
+	add_test(NAME cd_cr_latches_control COMMAND test_cd_cr_latches_control)
+endif()
 
 # The SCU DSP's DMAs: the hold ones (DMA05-08), with DMA01-04 and no DMA as the control, against htmlsaturn's
 # bus accesses, Data RAM and registers (#63). The case file is generated (not in the repo):

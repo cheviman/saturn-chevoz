@@ -3,9 +3,9 @@
  *    Description:  The VDP2's composition against frames worked out by hand from the VDP2 manual (ST-058-R2),
  *                  #274: cell screens NBG0-NBG3, bitmaps, priorities, colour calculation, transparency, shadow
  *                  and the back screen.
- *    Version:      0.1.0
+ *    Version:      0.1.1
  *    Created:      28-11-2026
- *    Modified:     28-11-2026
+ *    Modified:     29-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "system_bus/system_bus.h"
@@ -189,7 +189,7 @@ namespace
 			{
 				vdp2->fieldForced = f;
 				std::unique_ptr<saturn::Vdp2::Vdp2Config> cfg(vdp2->configFromRegisters());
-				if(!cfg) return false;
+				if(cfg->displayOff) return false;
 				vdp2->render(cfg.get());
 			}
 			if(vdp1)

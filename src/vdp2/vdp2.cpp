@@ -3,7 +3,7 @@
  *    Description:  Ported from htmlsaturn (comments kept).
  *    Version:      0.1.7
  *    Created:      17-11-2026
- *    Modified:     28-11-2026
+ *    Modified:     29-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -70,6 +70,24 @@ constexpr int VDP2_TVMD_LSMD_SHIFT = 6;
 constexpr int VDP2_TVMD_LSMD_MASK = 0x3;
 constexpr int VDP2_TVMD_LSMD_DOUBLE_DENSITY = 0x3;
 constexpr int VDP2_TVMD_HRESO_EXCLUSIVE = 0x4;
+// TVMD DISP (bit 15): 0 means the picture is not shown on TV screen, 1 means it is (ST-058-R2 p.16;
+// the bit configuration map, section 15.3, p.267).
+constexpr uint16_t VDP2_REG_TVMD = 0x00;
+constexpr uint16_t VDP2_TVMD_DISP = 0x8000;
+// THE FRAME WITH THE DISPLAY OFF (#249): the colour the VDP2 outputs over the whole frame while DISP is 0.
+// What the manual says, and why black was chosen over the border colour:
+//  - With DISP at 0, no picture appears on the TV screen (p.267). It does not say what is output instead.
+//  - The border area, the standard display area minus the set display area, shows black or the
+//    back screen depending on BDCLMD (TVMD bit 8): 0 black, 1 the back screen
+//    (section 2.3, Figure 2.2, p.15, p.267). That area lies inside the vertical display period.
+//  - With DISP at 0 the VBLANK bit of TVSTAT always reads 1 (TVSTAT, p.21; system_bus.cpp): the chip has no
+//    vertical display period at all, and the video signal in the blanking interval is at blanking level, black.
+// So with no display period there is no border for BDCLMD to colour, and the frame is the blanking's black
+// whatever BDCLMD and the back screen hold. The other reading, that DISP 0 only blanks the picture and the
+// whole screen becomes border (black or the back screen by BDCLMD), is what the console decides.
+//? Black is the reading of the manual, not a measurement: sdk/tests/dispoff's disc turns the display off
+//? with a red back screen under BDCLMD 1 and then 0, and the console's photo settles it (#249).
+constexpr std::array<int, 3> VDP2_BLANKING_RGB = { 0, 0, 0 };
 // In double-density interlace the window's vertical coordinates drop bit 0 (Table 8.2, ST-058-R2 p.183): the
 // register's value shifted right by one is the field's line, as a frame line shifted right by one is.
 constexpr int VDP2_WINDOW_Y_DOUBLE_DENSITY_SHIFT = 1;
@@ -1042,6 +1060,9 @@ void Vdp2::render(Vdp2Config* cfg)
 
 	// The sprite layer's window, for the VDP1 compositor (#159).
 	this->_windowSpriteLayer();
+	// #249: with the display off no picture goes out, the sprite layer's included: the VDP1 compositor reads a 0
+	// in spriteShown as a sprite the VDP2 does not show, so the frame stays the blanking's colour.
+	if(cfg->displayOff) this->_fillField(this->spriteShown, 0);
 	// The line color under the sprite layer, for the VDP1 compositor (#168).
 	this->_lineColorSpriteLayer();
 
@@ -1092,12 +1113,12 @@ void Vdp2::render(Vdp2Config* cfg)
 
 // ---------------------------------------------------------------------------
 // configFromRegisters(): decodes the real registers and builds the cfg.
-// Returns null if the display is off (TVMD DISP=0). Public signature.
+// With the display off (TVMD DISP=0) it is the blanking frame (#249): displayOff set, the back screen the
+// blanking's colour and no screens. Never null. Public signature.
 // ---------------------------------------------------------------------------
 Vdp2::Vdp2Config* Vdp2::configFromRegisters()
 {
-	const uint16_t tvmd = this->_r(0x00);
-	if(!(tvmd & 0x8000)) return nullptr;          // DISP off -> no signal
+	const uint16_t tvmd = this->_r(VDP2_REG_TVMD);
 
 	// #170: the back screen and line color screen tables hold one entry per line of the frame (Figures 7.2 and
 	// 7.4, ST-058-R2 pp.173-175; in double-density interlace both fields' lines, stored together), and they are
@@ -1105,6 +1126,20 @@ Vdp2::Vdp2Config* Vdp2::configFromRegisters()
 	// before it draws: read with the previous frame's height, the frame where VRESO or LSMD grows it read the
 	// lines past the old height out of the tables' end.
 	this->_configureResolution();
+
+	// #249: with DISP at 0 the VDP2 still sends a frame of the size TVMD's other bits give (the TV keeps its sync;
+	// only the picture goes) and the blanking colour over all of it (VDP2_BLANKING_RGB says why black), opaque and
+	// with no offset; no screen is read, so there are no cycle faults either. render() draws it as any other frame.
+	//? That the size follows HRESO, VRESO and LSMD with DISP at 0 is not in the manual: a frame with no picture
+	//? has no visible size, so the frame image keeps the one the program set, which is what the TV's sync shows.
+	if(!(tvmd & VDP2_TVMD_DISP))
+	{
+		auto off = new Vdp2Config();
+		off->displayOff = true;
+		off->bs.color = VDP2_BLANKING_RGB;
+		off->bs.alpha = VDP2_ALPHA_OPAQUE;
+		return off;
+	}
 
 	const uint16_t ramctl = this->_r(VDP2_REG_RAMCTL);
 	const int colorMode = (ramctl >> VDP2_RAMCTL_CRMD_SHIFT) & VDP2_RAMCTL_CRMD_MASK;    // CRMD: Color RAM mode
@@ -1396,6 +1431,10 @@ void Vdp2::_readVerticalCellScroll(LayerConfig& layer, bool isNbg0)
 #define CYC_COLOURS		5
 #define CYC_COLOURS_16		0
 #define CYC_COLOURS_256		1
+#define CYC_COLOURS_2048	2
+#define CYC_COLOURS_32768	3
+#define CYC_COLOURS_16M		4	// only NBG0's N0CHCN reaches it: NBG1's N1CHCN has two bits (p. 60)
+#define CYC_NBG0		0	// the screen whose 16,770,000 colours take NBG1 to NBG3 off (p. 61)
 // NBG0 and NBG1 are the screens with zoom (ZMCTL, p. 129) and vertical cell scroll (p. 35)
 #define CYC_NBGS_ZOOM		2
 
@@ -1518,8 +1557,15 @@ static const uint8_t CYC_VCS_RANGE[CYC_NBGS_ZOOM] = { 0x03, 0x07 };
 //    //? Whether a read reserved in a bank that does not hold the screen's data is of any use is not said;
 //    //? the count does not look at where the data is.
 //  - SCREENS THAT CANNOT DISPLAY (Table 5.2, p. 130): NBG0 at 16 colours up to 1/4, or 256 colours up to
-//    1/2, takes NBG2 off the screen; NBG1 the same with NBG3. Left out of the frame (drawn = false).
-//    //? Taken only while NBG0 (NBG1) is displayed: the table names the setting, not the screen being on.
+//    1/2, takes NBG2 off the screen; NBG1 the same with NBG3. And the colour counts (p. 61, under the
+//    CHCTLA/CHCTLB tables, #176): NBG0 at 2048 or 32,768 colours takes NBG2 off, at 16,770,000 colours
+//    NBG1 to NBG3; NBG1 at 2048 or 32,768 colours takes NBG3 off. p. 61 names no reduction and no cell or
+//    bitmap format, so the colour count alone takes the screen off. Left out of the frame (drawn = false).
+//    One cause a screen is reported, NBG0's before NBG1's: with NBG0 at 16,770,000 colours NBG1 is off too,
+//    and whatever NBG1's own setting would take is already taken.
+//    //? Taken only while NBG0 (NBG1) is displayed: the table and p. 61 name the setting, not the screen
+//    //? being on. What the console shows instead (nothing, garbage) is not in the manual and has not been
+//    //? measured, as for the short counts above.
 //  - REPORTED, DRAWN AS BEFORE (what the console does is not in the manual):
 //    - a reduction ZMCTL does not allow with those colours (p. 129: up to 1/2 only at 16 or 256 colours,
 //      up to 1/4 only at 16), where Table 3.3 has no count;
@@ -1535,7 +1581,7 @@ static const uint8_t CYC_VCS_RANGE[CYC_NBGS_ZOOM] = { 0x03, 0x07 };
 //      //? Yabause (vidsoft.c) shifts such a screen by a cell; that is an emulator, not the console.
 //    - a vertical cell scroll read outside Figure 3.5's timings (p. 35).
 // RBG0 and RBG1 are not checked here: their reads are the RDBSxx banks (p. 31), not the cycle patterns.
-//ok, 22-11-2026
+//ok, 29-11-2026
 void Vdp2::_checkCycles(Vdp2Config& cfg)
 {
 	const PatternsCycle& pc = cfg.patternsCycle;
@@ -1564,7 +1610,7 @@ void Vdp2::_checkCycles(Vdp2Config& cfg)
 		return "needed " + std::to_string(needed) + " reserved " + std::to_string(reserved);
 	};
 
-	// the reduction step and colours of each displayed NBG, for Table 5.2
+	// the reduction step and colours of each displayed NBG, for Table 5.2 and p. 61
 	int stepOf[CYC_NBGS] = {}, coloursOf[CYC_NBGS] = {};
 	bool shown[CYC_NBGS] = {};
 
@@ -1638,16 +1684,29 @@ void Vdp2::_checkCycles(Vdp2Config& cfg)
 		}
 	}
 
-	// Table 5.2: NBG0 (NBG1) reduced at 16 colours up to 1/4 or at 256 colours up to 1/2 takes NBG2 (NBG3)
+	// The screens NBG0's and NBG1's settings take off, NBG0's first, one cause a screen
+	const auto takeOff = [&](int screen, const std::string& cause) {
+		const std::string name = "nbg" + std::to_string(screen);
+		if(!shown[screen]) return;
+		for(const CycleFault& f : cfg.cycleFaults)
+			if(f.screen == name && f.read == "cannot-display") return;
+		fault(name, "cannot-display", cause, false);
+	};
 	for(int n = 0; n < CYC_NBGS_ZOOM; n++)
 	{
+		if(!shown[n]) continue;
 		const int other = n + CYC_NBGS_ZOOM;   // NBG0 takes NBG2, NBG1 takes NBG3
-		const bool takes = shown[n]
-			&& ((coloursOf[n] == CYC_COLOURS_16 && stepOf[n] == CYC_STEP_QUARTER)
-				|| (coloursOf[n] == CYC_COLOURS_256 && stepOf[n] >= CYC_STEP_HALF));
-		if(takes && shown[other])
-			fault("nbg" + std::to_string(other), "cannot-display", "nbg" + std::to_string(n) + " at "
-				+ CYC_COLOURS_NAME[coloursOf[n]] + " colours up to " + CYC_STEP_NAME[stepOf[n]], false);
+		const std::string by = "nbg" + std::to_string(n) + " at " + CYC_COLOURS_NAME[coloursOf[n]] + " colours";
+		// Table 5.2: reduced at 16 colours up to 1/4 or at 256 colours up to 1/2
+		if((coloursOf[n] == CYC_COLOURS_16 && stepOf[n] == CYC_STEP_QUARTER)
+			|| (coloursOf[n] == CYC_COLOURS_256 && stepOf[n] >= CYC_STEP_HALF))
+			takeOff(other, by + " up to " + CYC_STEP_NAME[stepOf[n]]);
+		// p. 61: 2048 or 32,768 colours
+		else if(coloursOf[n] == CYC_COLOURS_2048 || coloursOf[n] == CYC_COLOURS_32768)
+			takeOff(other, by);
+		// p. 61: NBG0 at 16,770,000 colours takes NBG1 to NBG3
+		else if(n == CYC_NBG0 && coloursOf[n] == CYC_COLOURS_16M)
+			for(int s = CYC_NBG0 + 1; s < CYC_NBGS; s++) takeOff(s, by);
 	}
 
 	// the screens left out of the frame

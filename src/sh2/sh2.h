@@ -1,13 +1,13 @@
 /**
  *    Name:         sh2.h
  *    Description:  The Hitachi SH-2 (SH7604), master or slave: the interpreter, the on-chip
- *                  modules (DIVU, DMAC, FRT, WDT, SCI, BSC, INTC, UBC) and the instruction cache.
+ *                  modules (DIVU, DMAC, FRT, WDT, SCI, BSC, INTC, UBC) and the cache, instructions and data (#116).
  *                  A line-for-line port of htmlsaturn's sh2.js: the comments there carry the
  *                  hardware facts and are kept in sh2.cpp. The user break controller is not in
  *                  sh2.js: it is written from section 6 of the SH7604 hardware manual (#213).
  *    Version:      0.1.7
  *    Created:      16-11-2026
- *    Modified:     28-11-2026
+ *    Modified:     29-11-2026
  *    Author:       Sebastian Toyos
  */
 #pragma once
@@ -120,7 +120,12 @@ public:
 	uint32_t busCountLast = 0;
 	uint32_t busContention = 0;
 	uint32_t busArbitration = 0;
-	void busSegmentBegin(const Sh2* other);
+	// The system clock less this CPU's cycles (#228), set as each segment starts: an access's time on the clock
+	// the beam runs on is cycles + busClock, which a chip that grants its accesses by slots needs (Bus::slotWait).
+	int64_t busClock = 0;
+	// clock: the system cycle this CPU stands at as its segment starts (the segment's start plus what it already
+	// ran of it).
+	void busSegmentBegin(const Sh2* other, int64_t clock);
 	void busSegmentEnd();
 	bool halted;
 	bool sleeping;
@@ -169,14 +174,18 @@ public:
 	std::vector<Irq> irqPending;
 	int32_t irqLevelMax;
 
-	// --- Cache ---
-	std::array<uint8_t, 0x1000> cacheData;
-	std::array<uint8_t, 4096> icData;
-	std::array<int32_t, 256> icTags;
-	std::array<uint8_t, 64> icWay;
-	bool cacheOn;
-	int32_t icLastLine;
-	int32_t icLastIdx;
+	// --- Cache (SH7604 hardware manual, section 8, pp. 213-229): instructions and data in one, its own per CPU ---
+	std::array<uint8_t, 0x1000> cacheData;   // the data array as 8.4.8 maps it (p. 224): way << 10 | entry << 4 | byte
+	std::array<uint32_t, 256> cacheTags;     // by entry << 2 | way: the line's A28-A10, and CACHE_TAG_VALID
+	std::array<uint8_t, 64> cacheLru;        // each entry's six bits of LRU information (8.4.5, p. 222)
+	bool cacheOn;                            // CCR's CE as the last write to CCR landed
+	uint8_t cacheCcr;                        // CCR as it landed: W1-W0, TW, OD, ID, CE
+	uint32_t ccrDelay = 0;                   // instructions left before a CCR write lands (#242); 0: none pending
+	bool cacheThroughRead = false;           // TAS.B's read: cache-through whatever its partition (8.4.4, p. 221)
+	int32_t icLastLine;                      // the fetch shortcut: the last line a fetch hit (addr >> 4), -1 for none
+	uint32_t icLastOff;                      // and where it is in cacheData, its entry and its way
+	uint32_t icLastEntry;
+	uint32_t icLastWay;
 
 	// --- Fetch shortcut through the bus's page table ---
 	int32_t _fetchPage;
@@ -263,7 +272,25 @@ private:
 	};
 	std::vector<WarnFolded> warnFolded;                   // in the order they were first written
 	std::unordered_map<std::string, size_t> warnIndex;    // head and PC -> warnFolded
-	void _warn(const std::string& head, const std::string& note = std::string());
+	// _warn's answer: the warning's entry in warnFolded, or WARN_NOT_KEPT when the fold was full and it wasn't kept.
+	static constexpr size_t WARN_NOT_KEPT = static_cast<size_t>(-1);
+	size_t _warn(const std::string& head, const std::string& note = std::string());
+
+	// The last alert counted (#219). A program in an exception loop raises the same alert at the same PC tens of
+	// millions of times (cJSON's misc_tests on the default stack: 121 million instruction fetch address errors in
+	// 3,000 frames), and formatting its head and its key each time to find it folded was most of the run's time
+	// (the profile is in docs/decisions.md). An alert whose fields and PC are the last one's is counted at once in
+	// the entry _warn gave it, which is what _warn would do after formatting: the output and the CPU are the same.
+	struct WarnLast
+	{
+		const char* kind;   // the format or the access its head is written from (a literal of the caller)
+		uint32_t a, b, c;   // the values its head is formatted from
+		uint32_t pc;        // the PC it was met at (the key's PC in _warn)
+		size_t index;       // its entry in warnFolded, WARN_NOT_KEPT when there is none to count in
+	};
+	WarnLast warnLast{ nullptr, 0, 0, 0, 0, WARN_NOT_KEPT };
+	bool _warnAgain(const char* kind, uint32_t a, uint32_t b, uint32_t c);
+	void _warnKeep(const char* kind, uint32_t a, uint32_t b, uint32_t c, size_t index);
 
 #include "sh2-private.inc"
 };

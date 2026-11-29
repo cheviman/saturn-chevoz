@@ -2,9 +2,9 @@
  *    Name:         vdp2_reads.cpp
  *    Description:  saturn_headless --vdp2-reads <file> (#130): every frame, each screen the VDP2's cycle patterns
  *                  or ZMCTL leave without the VRAM reads it needs, one text line each.
- *    Version:      0.1.0
+ *    Version:      0.1.1
  *    Created:      22-11-2026
- *    Modified:     22-11-2026
+ *    Modified:     29-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "headless/vdp2_reads.h"
@@ -23,7 +23,7 @@ bool Vdp2ReadsWriter::open(const std::string& path)
 void Vdp2ReadsWriter::endFrame(int frame, Vdp2& vdp2)
 {
 	std::unique_ptr<Vdp2::Vdp2Config> cfg(vdp2.configFromRegisters());
-	if(!cfg) return;   // display off: the VDP2 reads nothing
+	if(cfg->displayOff) return;   // display off: the VDP2 reads nothing (#249)
 	for(const Vdp2::CycleFault& f : cfg->cycleFaults)
 		_file << frame << ' ' << f.screen << ' ' << f.read << ' ' << (f.drawn ? "drawn" : "left-out") << ' ' << f.detail << '\n';
 }
