@@ -440,11 +440,12 @@ void Sh2::requestInterrupt(int32_t level, int32_t vector)
 		if(this->aeMuted || this->aeCpu) return;   // 4.8.3; one error at a time is enough to take it
 		this->aeCpu = true;
 		this->aeLate = late;
-		if(this->alertAddressError != Alert::Off)
+		// The same error at the same PC as the last one is counted without its head (#219).
+		if(this->alertAddressError != Alert::Off && !this->_warnAgain(what, size, addr, 0))
 		{
 			char head[128];
 			std::snprintf(head, sizeof head, "address error: %s of %u byte(s) at 0x%08X", what, size, addr);
-			this->_warn(head);
+			this->_warnKeep(what, size, addr, 0, this->_warn(head));
 		}
 	}
 
@@ -3110,13 +3111,16 @@ void Sh2::illegal(uint32_t op)
 // Takes a general (4) or slot (6) illegal instruction exception, after the illegal-opcode alert.
 void Sh2::_illegal(uint16_t op, uint32_t addr, uint32_t vector, uint32_t savedPc)
 {
-	if(this->alertIllegal != Alert::Off)
+	// The same code at the same address and PC as the last alert is counted without its head (#219).
+	static constexpr char ILLEGAL_HEAD[] = "%s: 0x%04X at 0x%08X (vector %u)";
+	if(this->alertIllegal != Alert::Off && !this->_warnAgain(ILLEGAL_HEAD, op, addr, vector))
 	{
 		char head[128];
-		std::snprintf(head, sizeof head, "%s: 0x%04X at 0x%08X (vector %u)",
+		std::snprintf(head, sizeof head, ILLEGAL_HEAD,
 			vector == VEC_SLOT_ILLEGAL ? "illegal slot instruction" : "undefined code", op, addr, vector);
 		// 0x0000 does not exist as an instruction: the core is not missing it, the core got lost.
-		this->_warn(head, op == 0x0000 ? "\n  (0x0000 is not an opcode: it is executing empty memory)" : "");
+		this->_warnKeep(ILLEGAL_HEAD, op, addr, vector,
+			this->_warn(head, op == 0x0000 ? "\n  (0x0000 is not an opcode: it is executing empty memory)" : ""));
 	}
 	if(this->alertIllegal == Alert::Stop)
 	{
@@ -3145,7 +3149,7 @@ static constexpr size_t WARN_FOLD_MAX = 4096;
 // An alert's warning, folded (#196, sh2.h): the first time a head is met at a PC it is written with its dump
 // and note; after that it is counted. A warning written for the first time writes the pending counts first,
 // so what came before it stays before it.
-void Sh2::_warn(const std::string& head, const std::string& note)
+size_t Sh2::_warn(const std::string& head, const std::string& note)
 {
 	char pcText[12];
 	std::snprintf(pcText, sizeof pcText, "@%08X", static_cast<uint32_t>(this->pc));
@@ -3154,15 +3158,36 @@ void Sh2::_warn(const std::string& head, const std::string& note)
 	if(it != this->warnIndex.end())
 	{
 		this->warnFolded[it->second].count++;
-		return;
+		return it->second;
 	}
 	this->warnFlush();
+	size_t index = WARN_NOT_KEPT;
 	if(this->warnFolded.size() < WARN_FOLD_MAX)
 	{
-		this->warnIndex.emplace(key, this->warnFolded.size());
+		index = this->warnFolded.size();
+		this->warnIndex.emplace(key, index);
 		this->warnFolded.push_back({ head, static_cast<uint32_t>(this->pc), 0 });
 	}
 	this->log(LogLevel::Warn, this->_dump(head) + note);
+	return index;
+}
+
+// The last alert again (#219, sh2.h's WarnLast): the same fields at the same PC give the same head and key, which
+// _warn finds folded and counts. warnFolded only grows, so the entry it gave stays that warning's.
+bool Sh2::_warnAgain(const char* kind, uint32_t a, uint32_t b, uint32_t c)
+{
+	const WarnLast& w = this->warnLast;
+	if(w.index == WARN_NOT_KEPT || w.kind != kind || w.a != a || w.b != b || w.c != c || w.pc != static_cast<uint32_t>(this->pc))
+		return false;
+	this->warnFolded[w.index].count++;
+	return true;
+}
+
+// Remembers the alert _warn just took and the entry it folded it in. One _warn left out of the fold (WARN_NOT_KEPT)
+// leaves nothing to count in: the next one goes through _warn and is written whole, as before.
+void Sh2::_warnKeep(const char* kind, uint32_t a, uint32_t b, uint32_t c, size_t index)
+{
+	this->warnLast = { kind, a, b, c, static_cast<uint32_t>(this->pc), index };
 }
 
 // Writes the counts of the warnings that came again since they, or their last count, were written.
