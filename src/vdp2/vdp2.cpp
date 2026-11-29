@@ -1,7 +1,7 @@
 /**
  *    Name:         vdp2.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.6
+ *    Version:      0.1.7
  *    Created:      17-11-2026
  *    Modified:     28-11-2026
  *    Author:       Sebastian Toyos
@@ -128,6 +128,8 @@ Vdp2::Vdp2(SystemBus* bus)
     this->_offsetTop = std::vector<int16_t>(this->width * this->height * VDP2_OFFSET_CHANNELS);
     // The same image before that offset: what a sprite that ends up in front blends with (#157).
     this->fbBeforeOffset = std::vector<uint8_t>(this->width * this->height * VDP2_FB_BYTES_PER_PIXEL);
+    this->_images = std::vector<ComposeEntry>(static_cast<size_t>(this->width) * this->height * VDP2_COMPOSE_DEPTH);
+    this->_lncOfPixel = std::vector<uint8_t>(static_cast<size_t>(this->width) * this->height * VDP2_OFFSET_CHANNELS);
     // Where the sprite layer's window lets it show (#159); with no window, everywhere.
     this->spriteShown = std::vector<uint8_t>(this->width * this->height, 1);
     // The line color under the sprite layer, per line (#168); none inserted until SPLCEN asks.
@@ -248,90 +250,238 @@ void Vdp2::_putPixel(int i, int j, const std::array<int, 3>& rgb)
 }
 
 // ---------------------------------------------------------------------------
-// Writes a layer's pixel applying color calculation; its color offset is recorded, not applied.
-// Composition goes back to front, so "the layer below" is what
-// is already in the framebuffer. 'ccMode': 0 = ratio of the top layer,
-// 1 = add (CCCTL CCMD), 2 = ratio of the layer below (CCCTL CCRTMD).
-// 'makeCC' comes from the color calculation window test.
+// A screen's pixel joins the images at (i, j) (#274). Composition is no longer a painting back to front where each
+// screen blended with whatever was already in the frame: the VDP2 does color calculation "between the top image and
+// the second image" (12.1, p.234), so with three screens a translucent top blended with the second's result and not
+// with the second, and the extended color calculation (p.236), which adds the third and fourth images, could not be
+// done at all. Each pixel keeps its VDP2_COMPOSE_DEPTH images from the top down (_images), and _resolveImages()
+// makes the frame once every screen is in.
 //
-// //? The hardware does color calculation only between the top layer and the
-// //  second one; here, painting back to front, every layer with CC
-// //  blends with everything underneath it. It matches in the usual case (one
-// //  translucent layer over an opaque background) and differs with three or more
-// //  overlapping translucent layers. The extended mode (CCCTL EXCCEN, bit 10, which
-// //  blends three layers) is not implemented either.
+// The pixel's priority number: the register's, or with the special priority function (11.2, p.227) its LSB from the
+// character's special priority bit (mode 1) or, per dot, 1 where that bit is 1 and the dot's color code is in the
+// special function code (mode 2), the high two bits the register's. A priority of 0 is transparent (p.224, p.229).
+// Its place among equal priorities is Table 11.1's (p.224, LayerConfig::order), so the order the screens are drawn
+// in does not decide which is on top: a dot's special priority can put it under a screen drawn before it.
 //
-// //? With LINE COLOR inserted (layer.lncEnable) the blend is against the LNCL and not
-// //  against the framebuffer, which is what the hardware does for the layer that ended up
-// //  TOP IMAGE. Where it does not match is with sprites: vdp1.js composes afterwards, so
-// //  if the sprite ends up on top and does color calculation it blends against the
-// //  result already blended with LNCL instead of against the layer's raw color.
-// //  It is the same case as the //? above, not a new one.
-//
-// COLOR OFFSET (#132): the hardware applies it AFTER color calculation: since the color offset
-// function is processed after the color calculation function, the color offset value is added to
-// the color data resulting from the color calculation; and since the color operation result screen
-// is considered the top image screen, the color offset enable register is specified using the top
-// image screen bits (CLOFEN's note, ST-058-R2 p.251: with color calculation, the color offset enable
-// bit that counts is the top image screen's). Adding it here, per layer and before the blend, put the
-// second image's offset into the result too, and the blend rounded the offset along with the colors.
-// So this function only records, per pixel, the offset of the layer it writes (_offsetTop): painting
-// back to front, the last one written is the top image's, and render() adds it to the finished image
-// (_applyColorOffset). The back screen's, BKCOEN, is in _offsetTop wherever no layer covers it.
-//
-// The sprite layer joins the same rule (#157): it is composed afterwards by vdp1.cpp, so _applyColorOffset
-// keeps the image as it was before the offset (fbBeforeOffset); a sprite that ends up as the top image blends
-// with that one and adds its own offset after the blend, and where a layer stays on top this image's offset
-// stands.
+// Whether it does its color calculation if it ends up the top image: its CCCTL bit, the color calculation window
+// (WCTLD) and the special color calculation (12.3, p.245): mode 1 the character's special color calculation bit,
+// mode 2 that bit and the dot's color code in the special function code, mode 3 the color RAM data's MSB (always,
+// in an RGB format). Special color calculation only applies when each screen is the top image (p.247): the
+// flag is read only for the top image, in _resolveImages().
 // ---------------------------------------------------------------------------
-void Vdp2::_putPixelLayer(int i, int j, const std::array<int, 3>& rgb, const LayerConfig& layer, int ccMode, bool makeCC)
+//ok, 28-11-2026
+void Vdp2::_putPixelLayer(int i, int j, const std::array<int, 3>& rgb, const LayerConfig& layer, bool makeCC)
 {
-    int p = j * this->width + i;
-    int o = p * 4;
-    auto& fb = this->fb;
-    int r = rgb[0], g = rgb[1], b = rgb[2];
+	const size_t p = static_cast<size_t>(j) * this->width + i;
 
-    int alphaLayer = layer.alpha;
+	int prio = layer.priority;
+	if(layer.sprMode == VDP2_SPRM_CHARACTER)
+		prio = (prio & VDP2_PRIORITY_HIGH_BITS) | (this->_pix.specPr ? 1 : 0);
+	else if(layer.sprMode == VDP2_SPRM_DOT)
+		prio = (prio & VDP2_PRIORITY_HIGH_BITS) | ((this->_pix.specPr && !this->_pix.rgb && this->_specialCode(layer, this->_pix.dot)) ? 1 : 0);
+	//? Mode 3 is "selection not allowed" (p.229) and what the chip does with it is not in the manual: the register's
+	//? number is kept, as mode 0. Mode 2 on an RGB screen is not allowed either (p.229): its LSB is read as 0.
+	if(prio == 0 && !this->ignorePriority) return;
 
-    if(makeCC && layer.ccEnable)
-    {
-        // LINE COLOR (LNCL): if this layer has its bit in LNCLEN, the second image is
-        // NOT what is underneath but the line color of THIS line. The line color
-        // screen is a screen that has no priority number register, and it is
-        // forcibly inserted as a second image in the area where the specified
-        // screen is the top image, where it takes part in the color
-        // calculation.
-        // That the insertion happens only where the layer is the TOP IMAGE comes for free with this
-        // compositor: it paints back to front, so if another layer overwrites the
-        // pixel this result is discarded and only the one from the layer that ended up
-        // on top survives. See the //? below for the only case where it does not match (sprites).
-        const std::array<int, 3>* lnc = nullptr;
-        if(layer.lncEnable && this->_lnc)
-        {
-            if(this->_lncPixel)                     // a rotation pixel's own, from its coefficient (#131)
-                lnc = this->_lncPixel;
-            else if(!this->_lnc->lncl.lines.empty())
-                lnc = &this->_lnc->lncl.lines[j];
-            else
-                lnc = &this->_lnc->lncl.color;
-        }
-        const std::array<int, 3> second = lnc ? *lnc : std::array<int, 3>{ fb[o], fb[o + 1], fb[o + 2] };
-        // With line color inserted the second image is the LNCL, so its ratio, under CCRTMD, is the LNCL's own
-        // (CCRLB LCCCRT) and not the one of the layer that was covered.
-        Vdp2::colorCalc(ccMode, alphaLayer, lnc ? this->_lnc->lncl.alpha : this->_alpha[p], second, r, g, b);
-    }
+	bool cc = makeCC && layer.ccEnable;
+	if(cc)
+	{
+		switch(layer.sccMode)
+		{
+			case VDP2_SCCM_CHARACTER: cc = this->_pix.specCc; break;
+			case VDP2_SCCM_DOT: cc = this->_pix.specCc && !this->_pix.rgb && this->_specialCode(layer, this->_pix.dot); break;
+			case VDP2_SCCM_MSB: cc = this->_pix.rgb || this->_pix.cramMsb; break;
+			default: break;
+		}
+		//? Mode 2 on an RGB screen is not allowed (p.247): its dots are read as not in the code, so no color
+		//? calculation.
+	}
 
-    fb[o] = static_cast<uint8_t>(r); fb[o + 1] = static_cast<uint8_t>(g); fb[o + 2] = static_cast<uint8_t>(b); fb[o + 3] = 255;
-    this->_alpha[p] = makeCC ? static_cast<uint8_t>(alphaLayer) : 0x3F;
-    // It paints back to front, so the last one to write is the one that
-    // ended up furthest in front: its priority is the one the sprite layer has to see.
-    this->priorities[p] = static_cast<uint8_t>(layer.priority);
-    this->shadowOk[p] = layer.sdEnable ? 1 : 0;
-    // The offset this pixel gets if this layer stays in front: CLOFEN/CLOFSL + COxR..COxB, {0, 0, 0} when off.
-    int16_t* to = &this->_offsetTop[static_cast<size_t>(p) * VDP2_OFFSET_CHANNELS];
-    to[0] = static_cast<int16_t>(layer.offsetColor[0]);
-    to[1] = static_cast<int16_t>(layer.offsetColor[1]);
-    to[2] = static_cast<int16_t>(layer.offsetColor[2]);
+	ComposeEntry e;
+	e.r = static_cast<uint8_t>(rgb[0]); e.g = static_cast<uint8_t>(rgb[1]); e.b = static_cast<uint8_t>(rgb[2]);
+	e.layer = layer.id;
+	e.rank = static_cast<uint8_t>(prio * VDP2_COMPOSE_RANK_STEP + layer.order + 1);
+	e.flags = static_cast<uint8_t>((cc ? VDP2_COMPOSE_CC : 0) | (makeCC ? VDP2_COMPOSE_WINCC : 0));
+
+	ComposeEntry* s = &this->_images[p * VDP2_COMPOSE_DEPTH];
+	int k = 0;
+	while(k < VDP2_COMPOSE_DEPTH && s[k].layer != VDP2_COMPOSE_BACK && s[k].layer != VDP2_COMPOSE_EMPTY && s[k].rank > e.rank) k++;
+	if(k == VDP2_COMPOSE_DEPTH) return;          // under the fourth image: it shows in nothing
+	// A rotation pixel's own line color (#131), kept for the pixel in case this screen is the top image
+	if(this->_lncPixel)
+	{
+		e.flags |= VDP2_COMPOSE_LNC_PIXEL;
+		uint8_t* l = &this->_lncOfPixel[p * VDP2_OFFSET_CHANNELS];
+		l[0] = static_cast<uint8_t>((*this->_lncPixel)[0]);
+		l[1] = static_cast<uint8_t>((*this->_lncPixel)[1]);
+		l[2] = static_cast<uint8_t>((*this->_lncPixel)[2]);
+	}
+	//? With RBG0 and RBG1 both displayed and both carrying a coefficient's line color at a pixel, the second one
+	//? drawn overwrites the first's in _lncOfPixel: not modelled (#131 notes RBG1's case too).
+	for(int m = VDP2_COMPOSE_DEPTH - 1; m > k; m--) s[m] = s[m - 1];
+	s[k] = e;
+}
+
+// The special function code test (10.3, pp.220-222): SFSEL picks code A or B for the screen, and SFCODE's bit k
+// stands for the dots whose color code's low 4 bits are 2k or 2k+1 (p.222).
+//ok, 28-11-2026
+bool Vdp2::_specialCode(const LayerConfig& layer, int dot)
+{
+	const int codes = (this->_r(VDP2_REG_SFCODE) >> (layer.sfCodeB ? VDP2_SFCODE_B_SHIFT : 0)) & VDP2_SFCODE_MASK;
+	return ((codes >> ((dot & VDP2_SFCODE_DOT_MASK) >> 1)) & 1) != 0;
+}
+
+// The MSB of a color's data in color RAM, which special color calculation mode 3 reads (p.245): bit 15 of the word
+// in modes 0 and 1, bit 31 of the long in mode 2 (both in the first byte, color RAM being big-endian), with the
+// index wrapped as colorFromCram() wraps it.
+//ok, 28-11-2026
+bool Vdp2::_cramMsb(int index, int mode)
+{
+	const int o = (mode == 2) ? ((index * 4) & 0xFFF) : ((index * 2) & 0xFFF);
+	return (this->bus->cram[o] & VDP2_CRAM_WORD_MSB) != 0;
+}
+
+// The frame from the images at each pixel (#274), on the current field's lines. At each pixel the top image is
+// what shows, and it does its color calculation, if its entry says so, with its second image (12.1, pp.234-235):
+// the line color screen where the top image's screen has its LNCLEN bit, which is inserted only in the designated
+// second image section of the screen (p.231), otherwise the image under it as it is, not blended with what is
+// under that one in turn. With EXCCEN, the second image is first Table 12.2's mix (p.238) with the third and
+// fourth. The top image also gives the pixel its priority number, its shadow bit (SDCTL), the color offset added
+// afterwards (CLOFEN's note, p.251, #132) and the ratio a sprite on top of it reads under CCRTMD (#168); and
+// fbBeforeOffset gets it as it is, the second image of a sprite that is the top image (#157).
+//? The sprite is not one of these images: the VDP1 compositor puts it over this frame afterwards, so a screen in
+//? front of a sprite blends with the image under it here, not with the sprite, and the extended color calculation
+//? never takes the sprite in (#294).
+//ok, 28-11-2026
+void Vdp2::_resolveImages(const Vdp2Config& cfg)
+{
+	const uint16_t ccctl = this->_r(VDP2_REG_CCCTL);
+	const int ccMode = cfg.ccMode;
+	const int hreso = this->_r(0x00) & VDP2_TVMD_HRESO_MASK;
+	// BOKEN set to 1 causes this bit to be disregarded; applies only in normal modes (p.241)
+	//? The gradation calculation BOKEN turns on (12.2, pp.238-239) is not done: #293.
+	const bool extended = (ccctl & VDP2_CCCTL_EXCCEN) && !(ccctl & VDP2_CCCTL_BOKEN) && hreso <= VDP2_TVMD_HRESO_NORMAL_LAST;
+	const int cramMode = (this->_r(VDP2_REG_RAMCTL) >> VDP2_RAMCTL_CRMD_SHIFT) & VDP2_RAMCTL_CRMD_MASK;
+	const bool lnclCc = (ccctl & VDP2_CCCTL_LCCCEN) != 0;
+	const bool backShadow = (this->_r(0xE2) & 0x20) != 0;   // SDCTL BKSDEN, bit 5 (p.259)
+
+	struct Image { std::array<int, 3> rgb; bool cc; bool rgbFormat; bool present; };
+	// An image's screen color calculation enable bit and its format, as Table 12.2 reads them. The back screen has
+	// no enable bit.
+	//? Whether Table 12.2 counts the back screen as an RGB format image is not said; it is taken as one, its table
+	//? holding 5-bit RGB data (Figure 7.5, p.176) as an RGB format screen's dots do.
+	const auto imageOf = [&](const ComposeEntry& e) -> Image {
+		if(e.layer == VDP2_COMPOSE_EMPTY) return { { 0, 0, 0 }, false, false, false };
+		if(e.layer == VDP2_COMPOSE_BACK) return { { e.r, e.g, e.b }, false, true, true };
+		const LayerConfig& l = *this->_layerTab[e.layer];
+		return { { e.r, e.g, e.b }, l.ccEnable, l.colornumber >= VDP2_COLORNUMBER_RGB_FIRST, true };
+	};
+	// The ratio of an image as the second image (CCRTMD): a screen's where its color calculation window lets it,
+	// opaque elsewhere, as _alpha held it before #274; the back screen's is CCRLB BKCCRT
+	const auto ratioOf = [&](const ComposeEntry& e) -> int {
+		if(e.layer == VDP2_COMPOSE_BACK || e.layer == VDP2_COMPOSE_EMPTY) return cfg.bs.alpha;
+		return (e.flags & VDP2_COMPOSE_WINCC) ? this->_layerTab[e.layer]->alpha : VDP2_ALPHA_OPAQUE;
+	};
+
+	for(int j = this->_fieldStart; j < this->height; j += this->_fieldStep)
+	{
+		for(int i = 0; i < this->width; i++)
+		{
+			const size_t p = static_cast<size_t>(j) * this->width + i;
+			const ComposeEntry* s = &this->_images[p * VDP2_COMPOSE_DEPTH];
+			const ComposeEntry& top = s[0];
+			uint8_t* out = &this->fb[p * VDP2_FB_BYTES_PER_PIXEL];
+			uint8_t* raw = &this->fbBeforeOffset[p * VDP2_FB_BYTES_PER_PIXEL];
+			int16_t* to = &this->_offsetTop[p * VDP2_OFFSET_CHANNELS];
+			int r = top.r, g = top.g, b = top.b;
+			raw[0] = top.r; raw[1] = top.g; raw[2] = top.b; raw[3] = VDP2_CHANNEL_MAX;
+
+			if(top.layer == VDP2_COMPOSE_BACK || top.layer == VDP2_COMPOSE_EMPTY)
+			{
+				// The back screen is the top image: it has no color calculation of its own
+				this->_alpha[p] = cfg.bs.alpha;
+				this->priorities[p] = 0;
+				this->shadowOk[p] = backShadow ? 1 : 0;
+				to[0] = static_cast<int16_t>(cfg.bs.offset[0]); to[1] = static_cast<int16_t>(cfg.bs.offset[1]); to[2] = static_cast<int16_t>(cfg.bs.offset[2]);
+			}
+			else
+			{
+				const LayerConfig& l = *this->_layerTab[top.layer];
+				this->_alpha[p] = (top.flags & VDP2_COMPOSE_WINCC) ? l.alpha : VDP2_ALPHA_OPAQUE;
+				this->priorities[p] = static_cast<uint8_t>((top.rank - 1) / VDP2_COMPOSE_RANK_STEP);
+				this->shadowOk[p] = l.sdEnable ? 1 : 0;
+				to[0] = static_cast<int16_t>(l.offsetColor[0]); to[1] = static_cast<int16_t>(l.offsetColor[1]); to[2] = static_cast<int16_t>(l.offsetColor[2]);
+
+				if(top.flags & VDP2_COMPOSE_CC)
+				{
+					// The second image, and under it the third and the fourth: with the line color screen inserted
+					// the line color is the second image and the image under the top the third (Figure 12.3, p.237)
+					const bool lnc = l.lncEnable;
+					Image im[3];
+					int secondRatio;
+					if(lnc)
+					{
+						std::array<int, 3> lc;
+						if(top.flags & VDP2_COMPOSE_LNC_PIXEL)
+						{
+							const uint8_t* lp = &this->_lncOfPixel[p * VDP2_OFFSET_CHANNELS];
+							lc = { lp[0], lp[1], lp[2] };
+						}
+						else lc = cfg.lncl.lines.empty() ? cfg.lncl.color : cfg.lncl.lines[j];
+						// "When inserting the line color screen, the color format of the second image becomes the
+						// palette format" (the note under Table 12.2, p.238)
+						im[0] = { lc, lnclCc, false, true };
+						im[1] = imageOf(s[1]);
+						im[2] = imageOf(s[2]);
+						secondRatio = cfg.lncl.alpha;
+					}
+					else
+					{
+						im[0] = imageOf(s[1]);
+						im[1] = imageOf(s[2]);
+						im[2] = imageOf(s[3]);
+						secondRatio = ratioOf(s[1]);
+					}
+
+					std::array<int, 3> second = im[0].rgb;
+					if(extended)
+					{
+						// Table 12.2 (p.238): the weights of the second, third and fourth images, in quarters. The
+						// enable bits are the second's and the third's screens' (LCCCEN for the line color screen),
+						// the formats the third's and the fourth's.
+						//? An image that is not there (only the top and the back screen under it) is read as a
+						//? palette format one with its enable bit at 0: the table has no row for it.
+						int w0 = 4, w1 = 0, w2 = 0;
+						if(cramMode == 0)
+						{
+							if(im[0].cc && im[1].present)
+							{
+								w0 = 2; w1 = 2;
+								//? Table 12.2's color RAM mode 0 row with the line color screen and the third image both
+								//? enabled reads 2:1:0 in our copy (the fourth image left out, the weights summing to
+								//? 3/4), where the same row of modes 1 and 2 reads 2:1:1; it is taken as written.
+								if(lnc && im[1].cc) { w1 = 1; w2 = 0; }
+							}
+						}
+						else if(im[0].cc && im[1].present && im[1].rgbFormat)
+						{
+							w0 = 2; w1 = 2;
+							if(lnc && im[1].cc && im[2].present && im[2].rgbFormat) { w1 = 1; w2 = 1; }
+						}
+						if(w0 != 4)
+						{
+							for(int c = 0; c < 3; c++)
+								second[c] = (im[0].rgb[c] >> VDP2_EXTENDED_QUARTER_SHIFT) * w0 +
+									(im[1].rgb[c] >> VDP2_EXTENDED_QUARTER_SHIFT) * w1 +
+									(im[2].rgb[c] >> VDP2_EXTENDED_QUARTER_SHIFT) * w2;
+						}
+					}
+					Vdp2::colorCalc(ccMode, l.alpha, secondRatio, second, r, g, b);
+				}
+			}
+			out[0] = static_cast<uint8_t>(r); out[1] = static_cast<uint8_t>(g); out[2] = static_cast<uint8_t>(b); out[3] = VDP2_CHANNEL_MAX;
+		}
+	}
 }
 
 // The color calculation mode CCCTL picks (p.240): CCMD adds, and with it the ratio mode does not count (the add
@@ -370,36 +520,17 @@ void Vdp2::colorCalc(int ccMode, int alphaTop, int alphaSecond, const std::array
 	b = (b * a) / VDP2_CC_CHANNEL_MAX + (second[2] * ra) / VDP2_CC_CHANNEL_MAX;
 }
 
-// Puts the back screen's color offset in _offsetTop on the lines of the current field, as _fillField does
-// with the one-byte buffers: the back screen is the top image wherever no layer paints (#132).
-//ok, 22-11-2026
-void Vdp2::_fillOffsetField(const std::array<int, 3>& off)
-{
-	for(int j = this->_fieldStart; j < this->height; j += this->_fieldStep)
-	{
-		int16_t* to = &this->_offsetTop[static_cast<size_t>(j) * this->width * VDP2_OFFSET_CHANNELS];
-		for(int i = 0; i < this->width; i++, to += VDP2_OFFSET_CHANNELS)
-		{
-			to[0] = static_cast<int16_t>(off[0]);
-			to[1] = static_cast<int16_t>(off[1]);
-			to[2] = static_cast<int16_t>(off[2]);
-		}
-	}
-}
-
 // Adds to the finished image the color offset of the top image at each pixel, after every layer's color
 // calculation (#132, the comment over _putPixelLayer): signed add per channel and saturation to 0-255
 // (COLOR_ADD from vidsoft.c, as the per-layer add did). Only the current field's lines: the other field's
-// are the previous frame's, which already have theirs. Each line is first copied to fbBeforeOffset: where a
-// sprite ends up as the top image, the VDP1 compositor blends with the image before this offset (#157).
-//ok, 23-11-2026
+// are the previous frame's, which already have theirs. The top image before its color calculation and this
+// offset is already in fbBeforeOffset (_resolveImages, #157, #274).
+//ok, 28-11-2026
 void Vdp2::_applyColorOffset()
 {
-	const size_t lineBytes = static_cast<size_t>(this->width) * VDP2_FB_BYTES_PER_PIXEL;
 	for(int j = this->_fieldStart; j < this->height; j += this->_fieldStep)
 	{
 		const size_t p0 = static_cast<size_t>(j) * this->width;
-		std::memcpy(this->fbBeforeOffset.data() + p0 * VDP2_FB_BYTES_PER_PIXEL, this->fb.data() + p0 * VDP2_FB_BYTES_PER_PIXEL, lineBytes);
 		for(int i = 0; i < this->width; i++)
 		{
 			const size_t p = p0 + i;
@@ -790,6 +921,8 @@ int Vdp2::_testBothWindows(const WindowState& v, int x, int y)
 		this->shadowOk.resize(width * height);
 		this->_offsetTop.resize(static_cast<size_t>(width) * height * VDP2_OFFSET_CHANNELS);
 		this->fbBeforeOffset.resize(static_cast<size_t>(width) * height * VDP2_FB_BYTES_PER_PIXEL);
+	this->_images.assign(static_cast<size_t>(width) * height * VDP2_COMPOSE_DEPTH, ComposeEntry());
+	this->_lncOfPixel.resize(static_cast<size_t>(width) * height * VDP2_OFFSET_CHANNELS);
 		this->spriteShown.resize(static_cast<size_t>(width) * height);
 		this->spriteLineColor.resize(static_cast<size_t>(height) * VDP2_SPRITE_LNC_BYTES);
 		this->_fb32.clear();   // the 32-bit view was hanging off the old buffer
@@ -834,8 +967,6 @@ void Vdp2::render(Vdp2Config* cfg)
 	// A cfg read before TVMD changed the height has its per-line tables for the other height (#170).
 	this->_fitLineTables(cfg);
 	const std::array<int, 3> bd = cfg->bs.color;
-	const std::vector<std::array<int, 3>>* lines = &cfg->bs.lines;
-	const auto& fb = this->fb;
 
 	// --- DOUBLE-DENSITY: ONE FIELD PER FRAME (what the hardware does) ---
 	//
@@ -890,100 +1021,71 @@ void Vdp2::render(Vdp2Config* cfg)
 	this->_fieldStart = fieldStart + this->bandStart * fieldStep;
 	this->_fieldStep = fieldStep * this->bandStep;
 
-	// Back screen: uniform color or one per line (BKTAU bit15). It is filled with
-	// a 32-bit view (one fill per line, or a single one if the color is
-	// uniform) instead of writing the 4 bytes of each pixel by hand.
-	uint32_t* fb32 = reinterpret_cast<uint32_t*>(this->fb.data());
-	// The fill also goes per field: a whole fill would erase the lines of the previous
-	// field, which are exactly the ones being preserved.
-	if(cfg->bs.lines.empty() && this->_fieldStep == 1)
+	// The back screen is the lowest image at every pixel of the field's lines (#274): one color, or one per line
+	// (BKTAU bit 15, p.176). The other field's lines keep the previous frame's, as the CRT does.
+	for(int j = this->_fieldStart; j < this->height; j += this->_fieldStep)
 	{
-		uint32_t packed = this->_packRgb(bd);
-		for(size_t i = 0; i < this->width * this->height; ++i) {
-			fb32[i] = packed;
-		}
-	}
-	else
-	{
-		uint32_t pk = cfg->bs.lines.empty() ? this->_packRgb(bd) : 0;
-		for(int j = this->_fieldStart; j < this->height; j += this->_fieldStep)
+		const std::array<int, 3>& c = cfg->bs.lines.empty() ? bd : cfg->bs.lines[j];
+		ComposeEntry back;
+		back.r = static_cast<uint8_t>(c[0]); back.g = static_cast<uint8_t>(c[1]); back.b = static_cast<uint8_t>(c[2]);
+		back.layer = VDP2_COMPOSE_BACK;
+		ComposeEntry* s = &this->_images[static_cast<size_t>(j) * this->width * VDP2_COMPOSE_DEPTH];
+		for(int i = 0; i < this->width; i++, s += VDP2_COMPOSE_DEPTH)
 		{
-			int o = j * this->width;
-			uint32_t color;
-			if(!cfg->bs.lines.empty()) {
-				color = this->_packRgb(cfg->bs.lines[j]);
-			} else {
-				color = pk;
-			}
-			for(int i = 0; i < this->width; ++i) {
-				fb32[o + i] = color;
-			}
+			s[0] = back;
+			for(int k = 1; k < VDP2_COMPOSE_DEPTH; k++) s[k] = ComposeEntry();
 		}
 	}
-	// Line screen: color per line (or a single one) + its ratio. _putPixelLayer() reads it
-	// as the SECOND IMAGE in the layers that have their bit in LNCLEN. With no layers asking
-	// for it, it stays null and the compositor behaves the same as before.
+	// Line screen: color per line (or a single one) + its ratio, the second image of the top image whose screen has
+	// its bit in LNCLEN (_resolveImages).
 	this->_lnc = cfg;
 
-	// Ratio of the back screen as second image (CCRLB BKCCRT); see _readBackScreen().
-	// Without cfg.alphaBack (render({}) in the tests) it stays 0x3F = opaque, as always.
-	this->_fillField(this->_alpha, cfg->bs.alpha);
-	// Priority 0 = "considered transparent and not displayed".
-	// It is the right value for the backdrop, which is always behind everything: it lets
-	// any sprite with priority >= 1 beat it without any special case.
-	this->_fillField(this->priorities, 0);
-	// The backdrop has its own shadow bit: BKSDEN (SDCTL bit 5,
-	// 1800E2H, "for BACK"). It is filled with it because the backdrop is
-	// what is left if no layer paints the pixel.
-	this->_fillField(this->shadowOk, (this->_r(0xE2) & 0x20) ? 1 : 0);
-	// The back screen's color offset (BKCOEN): the top image's wherever no layer paints (#132).
-	this->_fillOffsetField(cfg->bs.offset);
 	// The sprite layer's window, for the VDP1 compositor (#159).
 	this->_windowSpriteLayer();
 	// The line color under the sprite layer, for the VDP1 compositor (#168).
 	this->_lineColorSpriteLayer();
 
-	if(cfg->layers.empty()) { this->_applyColorOffset(); return; }
 
-	const int ccMode = cfg->ccMode;
-
-	// Composition by priority: layers with priority 0 are discarded (on
-	// the Saturn they are not displayed) and drawing goes back to front. At equal
-	// priority 'order' is used as the tiebreaker (higher order = further in front).
-	// The tiebreak is fixed in hardware: when priorities are equal, the
-	// priority is decided by a fixed order. From front to
-	// back: sprite -> RBG0 -> NBG0 -> NBG1 -> NBG2 -> NBG3. Hence RBG0=4, NBG0=3,
-	// NBG1=2, NBG2=1, NBG3=0. The sprite does not enter this sort: its priority is PER
-	// PIXEL and vdp1.js resolves it against this.priorities.
-	// The other three configurations of that order do NOT reorder anything: they REPLACE who
-	// occupies each rank (RBG1 replaces NBG0, EXBG replaces NBG1), so a fixed 'order'
-	// is enough and there is no need to recompute it per configuration.
-	// 17-07-2026: NBG0 and RBG0 were SWAPPED. 'order' is a transcription of the
-	// TITAN_* constants of Yabause (titan.h: SPRITE=5, RBG0=4, NBG0=3, NBG1=2,
-	// NBG2=1, NBG3=0), which THIS TIME match the hardware; when copying them
-	// those two got inverted. That NBG1/NBG2/NBG3 land exactly on 2/1/0 is the proof
-	// that this scheme was being copied.
+	// The screens, each pixel put among the images at its place by its priority number and, at equal numbers, by
+	// 'order', Table 11.1's fixed order (p.224): from front to back sprite -> RBG0 -> NBG0 -> NBG1 -> NBG2 -> NBG3,
+	// hence RBG0=4, NBG0=3, NBG1=2, NBG2=1, NBG3=0. The sprite does not enter here: its priority is per pixel and
+	// the VDP1 compositor resolves it against this.priorities. The other three configurations of that order do not
+	// reorder anything: they replace who occupies each rank (RBG1 replaces NBG0, EXBG replaces NBG1).
+	// 17-07-2026: NBG0 and RBG0 were swapped. 'order' is a transcription of the TITAN_* constants of Yabause
+	// (titan.h: SPRITE=5, RBG0=4, NBG0=3, NBG1=2, NBG2=1, NBG3=0), which this time match the hardware.
+	// A screen whose priority register is 0 is not displayed (p.224), unless the special priority function can give
+	// its pixels an LSB of 1 (p.227, #274): _putPixelLayer() leaves out each pixel whose number is 0.
+	// The screens are still drawn sorted, so most pixels go on top of what is there; the order no longer decides it.
 	std::vector<LayerConfig> layers;
 	for(const auto& l : cfg->layers) {
-		if(this->ignorePriority || l.priority > 0) {
+		if(this->ignorePriority || l.priority > 0 || l.sprMode == VDP2_SPRM_CHARACTER || l.sprMode == VDP2_SPRM_DOT) {
 			if(this->layersOff.find(l.name) == this->layersOff.end()) {
 				layers.push_back(l);
 			}
 		}
 	}
-	
+
 	std::sort(layers.begin(), layers.end(), [](const LayerConfig& a, const LayerConfig& b) {
 		if(a.priority != b.priority) return a.priority < b.priority;
 		return a.order < b.order;
 	});
+	this->_layerTab.clear();
+	for(size_t k = 0; k < layers.size(); k++)
+	{
+		layers[k].id = static_cast<uint8_t>(k);
+		this->_layerTab.push_back(&layers[k]);
+	}
 
 	for(const auto& layer : layers)
 	{
 		if(layer.type == "rbg")
-			this->_renderRBG(layer, ccMode);
+			this->_renderRBG(layer);
 		else
-			this->_renderNBG(layer, ccMode);
+			this->_renderNBG(layer);
 	}
+	// The frame from the images: the top image's color calculation with the images under it (#274)
+	this->_resolveImages(*cfg);
+	this->_layerTab.clear();
 	// After every layer's color calculation, the top image's color offset (#132).
 	this->_applyColorOffset();
 }
@@ -1158,6 +1260,14 @@ void Vdp2::_configCommon(LayerConfig& layer, int bit, int ratio, int wctl)
 	// so 'bit' works as is. RBG1 goes in through bit0
 	// because N0LCEN (1800E8H bit 0) is for NBG0 (or for RBG1).
 	layer.lncEnable = (this->_r(0xE8) & bit) != 0; // LNCLEN xxLCEN
+	// #274: the special priority and special color calculation modes, two bits a screen (SFPRMD p.229, SFCCMD
+	// p.247: NBG0 bits 1-0 ... NBG3 bits 7-6, RBG0 bits 9-8), and SFSEL's bit, in CCCTL's order (p.221)
+	int idx = 0;
+	while(idx < 5 && !(bit & (1 << idx))) idx++;
+	const int shift = (idx == 4) ? VDP2_SPECIAL_RBG0_SHIFT : idx * VDP2_SPECIAL_MODE_BITS;
+	layer.sprMode = (this->_r(VDP2_REG_SFPRMD) >> shift) & VDP2_SPECIAL_MODE_MASK;
+	layer.sccMode = (this->_r(VDP2_REG_SFCCMD) >> shift) & VDP2_SPECIAL_MODE_MASK;
+	layer.sfCodeB = (this->_r(VDP2_REG_SFSEL) & bit) != 0;
 	layer.wctl = wctl & 0xFF;
 	this->_readMosaic(layer, bit);
 }
@@ -1799,6 +1909,8 @@ Vdp2::LayerConfig Vdp2::_configNBG0(int colorMode, bool vramBig)
 		this->_readSizeBitmap(layer, chctla >> 2, 0x3);        // N0BMSZ
 		layer.charBase = (this->_r(0x3C) & 0x7) * 0x20000;    // MPOFN
 		layer.paladdr = (this->_r(0x2C) & 0x7) << 8;          // BMPNA
+		layer.bmSpecPr = (this->_r(VDP2_REG_BMPNA) & VDP2_BMP_SPR) != 0;   // N0BMPR, N0BMCC (p.111, #274)
+		layer.bmSpecCc = (this->_r(VDP2_REG_BMPNA) & VDP2_BMP_SCC) != 0;
 	}
 	else
 	{
@@ -1839,6 +1951,8 @@ Vdp2::LayerConfig Vdp2::_configNBG1(int colorMode, bool vramBig)
 		this->_readSizeBitmap(layer, chctla >> 10, 0x3);       // N1BMSZ
 		layer.charBase = ((this->_r(0x3C) & 0x70) >> 4) * 0x20000;
 		layer.paladdr = this->_r(0x2C) & 0x700;               // BMPNA
+		layer.bmSpecPr = ((this->_r(VDP2_REG_BMPNA) >> VDP2_BMP_NBG1_SHIFT) & VDP2_BMP_SPR) != 0;   // N1BMPR, N1BMCC (p.111, #274)
+		layer.bmSpecCc = ((this->_r(VDP2_REG_BMPNA) >> VDP2_BMP_NBG1_SHIFT) & VDP2_BMP_SCC) != 0;
 	}
 	else
 	{
@@ -1948,6 +2062,8 @@ Vdp2::LayerConfig Vdp2::_configRBG0(int colorMode, bool vramBig)
 			? (this->_r(0x3E) & 0x7) * 0x20000
 			: (this->_r(0x3E) & 0x70) * 0x2000;
 		layer.paladdr = (this->_r(0x2E) & 0x7) << 8;          // BMPNB
+		layer.bmSpecPr = (this->_r(VDP2_REG_BMPNB) & VDP2_BMP_SPR) != 0;   // R0BMPR, R0BMCC (p.111, #274)
+		layer.bmSpecCc = (this->_r(VDP2_REG_BMPNB) & VDP2_BMP_SCC) != 0;
 	}
 	else
 	{
@@ -1986,6 +2102,8 @@ Vdp2::LayerConfig Vdp2::_configRBG1(int colorMode, bool vramBig)
 		this->_readSizeBitmap(layer, chctla >> 2, 0x3);        // N0BMSZ
 		layer.charBase = (this->_r(0x3E) & 0x70) * 0x2000;    // MPOFR parameter B
 		layer.paladdr = (this->_r(0x2C) & 0x7) << 8;          // BMPNA
+		layer.bmSpecPr = (this->_r(VDP2_REG_BMPNA) & VDP2_BMP_SPR) != 0;   // N0BMPR, N0BMCC (p.111, #274)
+		layer.bmSpecCc = (this->_r(VDP2_REG_BMPNA) & VDP2_BMP_SCC) != 0;
 	}
 	else
 	{
@@ -2195,7 +2313,7 @@ bool Vdp2::_rotationRows(std::vector<LayerConfig::RotationParams> rows[2])
 	return true;
 }
 
-void Vdp2::_renderNBG(const LayerConfig& layer, int ccMode)
+void Vdp2::_renderNBG(const LayerConfig& layer)
 {
 	WindowState win = this->_prepareWindows(layer.wctl);
 	WindowState winCC = this->_prepareWindows(this->_r(0xD6) >> 8);   // WCTLD: color calc window
@@ -2246,7 +2364,10 @@ void Vdp2::_renderNBG(const LayerConfig& layer, int ccMode)
 
 			std::array<int, 3> color;
 			if(layer.bitmap)
+			{
+				this->_pix.specPr = layer.bmSpecPr; this->_pix.specCc = layer.bmSpecCc;   // BMPNA (p.111, #274)
 				color = this->_fetchPixelCell(layer, layer.charBase, x, yy, layer.paladdr, layer.cellw);
+			}
 			else
 				color = this->_pixelTile(layer, x, yy, layer.planetbl);   // vdp2.js:1577
 			if(color[0] < 0) continue;
@@ -2255,7 +2376,7 @@ void Vdp2::_renderNBG(const LayerConfig& layer, int ccMode)
 			// blended, where it clips the pixel stays opaque. The "inside/outside" bit
 			// of WCTLD is what picks which side gets blended (vidsoft.c).
 			const bool makeCC = this->_noWindows(winCC) ? ccFixed : (this->_testBothWindows(winCC, i, j) != 0);
-			this->_putPixelLayer(i, j, color, layer, ccMode, makeCC);
+			this->_putPixelLayer(i, j, color, layer, makeCC);
 		}
 	}
 }
@@ -2316,7 +2437,7 @@ std::vector<int> Vdp2::_tableVerticalCellScroll(const LayerConfig& layer)
 // via the coefficient table) and looks up the resulting tile/bitmap.
 // With RPMD 2/3 it switches between parameter A and B per pixel.
 // ---------------------------------------------------------------------------
-void Vdp2::_renderRBG(const LayerConfig& layer, int ccMode)
+void Vdp2::_renderRBG(const LayerConfig& layer)
 {
 	LayerConfig::RotationParams p = layer.rot;
 	LayerConfig::RotationParams p2 = layer.rot2;
@@ -2432,6 +2553,7 @@ void Vdp2::_renderRBG(const LayerConfig& layer, int ccMode)
 			std::array<int, 3> color;
 			if(layer.bitmap)
 			{
+				this->_pix.specPr = layer.bmSpecPr; this->_pix.specCc = layer.bmSpecCc;   // BMPNB (p.111, #274)
 				color = this->_fetchPixelCell(layer, layer.charBase, x, y, layer.paladdr, layer.cellw);
 			}
 			else if(over)
@@ -2463,7 +2585,7 @@ void Vdp2::_renderRBG(const LayerConfig& layer, int ccMode)
 			}
 
 			bool makeCC = ccFixedValid ? ccFixed : (this->_testBothWindows(winCC, i, j) != 0);
-			this->_putPixelLayer(i, j, color, layer, ccMode, makeCC);
+			this->_putPixelLayer(i, j, color, layer, makeCC);
 			this->_lncPixel = nullptr;
 		}
 	}
@@ -2613,12 +2735,18 @@ std::array<int, 3> Vdp2::_pixelOfName(const LayerConfig& layer, bool twoWords, i
 	{
 		charaddr = t2 & 0x7FFF;
 		flip = (t1 >> 14) & 0x3;
+		// the special function bits, PR and CC (Figure 4.7, p.69; #274)
+		this->_pix.specPr = (t1 & VDP2_PN2_SPR) != 0;
+		this->_pix.specCc = (t1 & VDP2_PN2_SCC) != 0;
 		paladdr = (layer.colornumber == 0) ? ((t1 & 0x7F) << 4) : ((t1 & 0x70) << 4);
 	}
 	else
 	{
 		const int t = t1;
 		const int sup = layer.supplementdata;
+		// a 1-word name's special function bits are PNCN's supplement, N0SPR and N0SCC (p.77; #274)
+		this->_pix.specPr = (sup & VDP2_PNCN_SPR) != 0;
+		this->_pix.specCc = (sup & VDP2_PNCN_SCC) != 0;
 		if(layer.colornumber == 0)
 			paladdr = ((t & 0xF000) >> 8) | ((sup & 0xE0) << 3);
 		else
@@ -2698,30 +2826,38 @@ std::array<int, 3> Vdp2::_fetchPixelCell(const LayerConfig& layer, uint32_t char
 			if(!(x & 1)) dot >>= 4;
 			dot &= 0xF;
 			if(dot == 0 && layer.transparency) return { -1, -1, -1 };
+			this->_pix.dot = dot; this->_pix.rgb = false;
+			this->_pix.cramMsb = this->_cramMsb(layer.offsetCram + (paladdr | dot), layer.colorMode);
 			return this->colorFromCram(layer.offsetCram + (paladdr | dot), layer.colorMode);
 		}
 		case 1:                                             // 256 colors (8 bpp)
 		{
 			const uint8_t dot = vram[(charaddr + (y * cellw) + x) & 0x7FFFF];
 			if(dot == 0 && layer.transparency) return { -1, -1, -1 };
+			this->_pix.dot = dot; this->_pix.rgb = false;
+			this->_pix.cramMsb = this->_cramMsb(layer.offsetCram + (paladdr | dot), layer.colorMode);
 			return this->colorFromCram(layer.offsetCram + (paladdr | dot), layer.colorMode);
 		}
 		case 2:                                             // 2048 colors (16 bpp palette)
 		{
 			const uint16_t dot = this->_vw(charaddr + ((y * cellw) + x) * 2);
 			if(dot == 0 && layer.transparency) return { -1, -1, -1 };
+			this->_pix.dot = dot; this->_pix.rgb = false;
+			this->_pix.cramMsb = this->_cramMsb(layer.offsetCram + dot, layer.colorMode);
 			return this->colorFromCram(layer.offsetCram + dot, layer.colorMode);
 		}
 		case 3:                                             // RGB555 (16 bpp direct)
 		{
 			const uint16_t dot = this->_vw(charaddr + ((y * cellw) + x) * 2);
 			if(!(dot & 0x8000) && layer.transparency) return { -1, -1, -1 };
+			this->_pix.dot = dot; this->_pix.rgb = true; this->_pix.cramMsb = false;
 			return this->_rgb555(dot);
 		}
 		case 4:                                             // RGB888 (32 bpp direct)
 		{
 			const uint32_t dot = this->_vl(charaddr + ((y * cellw) + x) * 4);
 			if(!(dot & 0x80000000) && layer.transparency) return { -1, -1, -1 };
+			this->_pix.dot = static_cast<int>(dot & 0xFFFF); this->_pix.rgb = true; this->_pix.cramMsb = false;
 			// 0x00BBGGRR: red in the low bits, as in RGB555. Read the other way round,
 			// the Sonic FMV showed Sonic red with a blue face. dot is uint32_t: narrowing it to int inside
 			// braces is an error in clang (gcc only warns), so each channel (0-255) is cast.

@@ -1,9 +1,9 @@
 /**
  *    Name:         vdp1.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.4
+ *    Version:      0.1.5
  *    Created:      17-11-2026
- *    Modified:     23-11-2026
+ *    Modified:     28-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -1933,7 +1933,7 @@ std::vector<uint8_t>& Vdp1::_composeOutput(const std::vector<uint8_t>* prioVdp2,
 				else out[o + 3] = 0;
 				continue;
 			}
-			//? MSB SHADOW: still not applied, and there is an unresolved hardware
+			//? MSB SHADOW: still not applied (#292), and there is an unresolved hardware
 			//? question. It applies to types 2-7, where bit 15 is
 			//? SD. But with SPCLMD=1 bit 15 means "direct RGB", and the RGB path
 			//? above eats it BEFORE it gets here: so today, with SPCLMD=1, the

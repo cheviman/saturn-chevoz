@@ -1,6 +1,6 @@
 # Name:         CMakeLists.txt
 # Description:  The native debugging emulator: the core as a library, its tests.
-# Version:      0.3.8
+# Version:      0.3.9
 # Created:      16-11-2026
 # Modified:     28-11-2026
 # Author:       Sebastian Toyos
@@ -166,6 +166,14 @@ add_test(NAME vdp2_sprite_layer COMMAND test_vdp2_sprite_layer)
 add_executable(test_vdp2_line_tables tests/vdp2/line_tables.cpp)
 target_link_libraries(test_vdp2_line_tables PRIVATE saturn_core)
 add_test(NAME vdp2_line_tables COMMAND test_vdp2_line_tables)
+
+# The VDP2's composition against frames worked out by hand from ST-058-R2 (#274): bitmaps of NBG0 and NBG1, NBG2
+# and NBG3, priority numbers and special priority, color calculation between the top and second images only, its
+# add and ratio modes, line color insertion, the extended and the special color calculation, the transparent code
+# and its disable bit, normal shadow and the back screen; each case names its page.
+add_executable(test_vdp2_compose tests/vdp2/compose.cpp)
+target_link_libraries(test_vdp2_compose PRIVATE saturn_core)
+add_test(NAME vdp2_compose COMMAND test_vdp2_compose)
 
 # The VDP1's high-speed shrink against ST-013-R3 (#133) and the dots a scaled sprite shows without it (#165):
 # scaled and distorted sprites, reduced and enlarged, HSS on and off, show the columns hss.py works out from the
