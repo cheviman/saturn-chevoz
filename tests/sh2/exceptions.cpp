@@ -8,18 +8,23 @@
  *                  values are written from the SH7604 hardware manual, section 4, not read from the emulator.
  *                  It builds against the core before #72 too, and fails there: that is the control. Since #162 and
  *                  #164 the address errors expect what the console measured (#161's disc, docs/decisions.md).
- *    Version:      0.2.0
+ *                  Since #233, what a misaligned access reads and writes on the system bus, disc 0.4.0's rows
+ *                  53-82: each row's bytes from the console's photo (today //? placeholders, pending) and the
+ *                  native's current rule beside them as the control, which must fail where the console differs.
+ *    Version:      0.3.0
  *    Created:      22-11-2026
- *    Modified:     23-11-2026
+ *    Modified:     29-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "bus.h"
 #include "sh2/sh2.h"
 #include "sh7604_codes.h"
+#include "system_bus/system_bus.h"
 
 #include <array>
 #include <cstdio>
 #include <cstdint>
+#include <memory>
 #include <string>
 
 namespace
@@ -299,6 +304,302 @@ void runBranch(FlatBus& bus, saturn::Sh2& cpu, uint16_t branch, uint16_t slot, i
 	put16(bus, CODE, branch);
 	put16(bus, CODE + 2, slot);
 	steps(cpu, n);
+}
+
+// ---- #233: what a misaligned access reads and writes on the system bus ----
+// sdk/tests/sh2_exceptions 0.4.0's rows 53-82, on the native's SystemBus (high work RAM, low work RAM), each as
+// the disc makes it: a cache line of MIS_PATTERN_FIRST, +1, ..., one access at MIS_TARGET + the row's offset
+// followed by three ADD #1,R6, the bytes read back through the cache-through partition after the handler. The
+// SH7604 manual leaves the bytes open ("the data accessed cannot be guaranteed", 2.2.2, p. 18); the console's
+// photo of disc 0.4.0 (pages 4 and 5) answers, and its values go into kMisConsole.
+constexpr uint32_t MIS_SPAN = 16;                  // a cache line: the disc's CPU_CACHE_LINE_SIZE
+constexpr uint32_t MIS_TARGET = 4;                 // the longword the accesses aim at, in the line's middle
+constexpr uint32_t MIS_SHOWN = 8;                  // the bytes the disc shows, from MIS_TARGET
+constexpr uint8_t MIS_PATTERN_FIRST = 0x80;
+constexpr uint32_t MIS_LONG_VALUE = 0xC1C2C3C4;    // the disc's MIS_LONG_VALUE and MIS_WORD_VALUE
+constexpr uint32_t MIS_WORD_VALUE = 0x0000D1D2;
+constexpr uint32_t MIS_RD_UNSET = 0x5A5A5A5A;      // R3 before a read: cases.sx's MIS_RD_UNSET
+constexpr uint32_t MIS_FIRST_ID = 53;
+constexpr uint32_t MIS_ADDS = 3;                   // cases.sx's NONE_ADDS
+constexpr int MIS_STEPS_MAX = 8;                   // the access, the ADDs, the exception: room to spare
+constexpr uint32_t MIS_LATE = 1;                   // the console's late address error after a MOV (#162): one ADD
+
+// The system bus: high work RAM at H'06000000, low work RAM at H'00200000, through the cache-through partition
+// by A31-A29 = 001 (table 8.2, p. 216). The disc's lines: its _mis_high is somewhere in high work RAM; here a
+// fixed one. Low work RAM's is the disc's (LWRAM(MIS_LOW_OFFSET)).
+constexpr uint32_t WRAM_HIGH = 0x06000000;
+constexpr uint32_t WRAM_LOW = 0x00200000;
+constexpr uint32_t WRAM_MASK = 0x000FFFFF;         // 1 MB each (SystemBus::wramHigh, wramLow)
+constexpr uint32_t CACHE_THROUGH = 0x20000000;
+constexpr uint32_t MIS_LINE_HIGH = WRAM_HIGH + 0x10000;
+constexpr uint32_t MIS_LINE_LOW = WRAM_LOW + 0x80000;
+constexpr uint32_t MIS_CODE = WRAM_HIGH + 0x4000;
+constexpr uint32_t MIS_VBR = WRAM_HIGH + 0x8000;
+constexpr uint32_t MIS_HANDLER = WRAM_HIGH + 0x8400;
+constexpr uint32_t MIS_STACK = WRAM_HIGH + 0xF000;
+constexpr uint32_t MIS_HANDLER_NOPS = 4;
+// CCR, the on-chip register at H'FFFFFE92 (Sh2's internalRegs[0x92]); CE is its bit 0 (Janus's CPU_CACHE_CCR_CE,
+// which cites 8.2, p. 215).
+constexpr uint32_t CCR = 0xFFFFFE92;
+constexpr uint32_t CCR_CE = 0x01;
+
+constexpr uint16_t OP_MOVL_STORE_R2 = 0x2122;      // MOV.L R2,@R1
+constexpr uint16_t OP_MOVW_STORE_R2 = 0x2121;      // MOV.W R2,@R1
+constexpr uint16_t OP_MOVL_LOAD_R3 = 0x6312;       // MOV.L @R1,R3
+constexpr uint16_t OP_MOVW_LOAD_R3 = 0x6311;       // MOV.W @R1,R3
+constexpr uint16_t OP_ADD1_R6 = 0x7601;            // ADD #1,R6
+
+enum class MisRegion { HighThrough, HighCached, LowThrough };
+enum class MisKind { LongWrite, WordWrite, LongRead, WordRead };
+
+struct MisOp
+{
+	MisKind kind;
+	uint32_t offset;   // from the longword at MIS_TARGET
+	const char* name;  // the disc's label
+};
+
+// The disc's _mis_ops, in its order.
+constexpr MisOp MIS_OPS[] = {
+	{MisKind::LongWrite, 1, "LW1"}, {MisKind::LongWrite, 2, "LW2"}, {MisKind::LongWrite, 3, "LW3"},
+	{MisKind::WordWrite, 1, "WW1"}, {MisKind::WordWrite, 3, "WW3"},
+	{MisKind::LongRead, 1, "LR1"}, {MisKind::LongRead, 2, "LR2"}, {MisKind::LongRead, 3, "LR3"},
+	{MisKind::WordRead, 1, "WR1"}, {MisKind::WordRead, 3, "WR3"},
+};
+constexpr uint32_t MIS_OP_COUNT = sizeof(MIS_OPS) / sizeof(MIS_OPS[0]);
+constexpr MisRegion MIS_REGIONS[] = {MisRegion::HighThrough, MisRegion::HighCached, MisRegion::LowThrough};
+constexpr const char* MIS_REGION_NAMES[] = {"HT", "HC", "LT"};
+constexpr uint32_t MIS_ROWS = (sizeof(MIS_REGIONS) / sizeof(MIS_REGIONS[0])) * MIS_OP_COUNT;
+
+// What a row shows on the disc: the vector ('--' none), the 8 bytes from MIS_TARGET, the flag (' ', 'G' a guard
+// byte changed, 'C' the cacheable read differs from memory, 'B' both), R3 for a read and R6.
+constexpr uint32_t VEC_NONE_SHOWN = 0xFFFFFFFF;    // the disc's VEC_NONE, '--'
+
+struct MisRow
+{
+	uint32_t vector;
+	std::array<uint8_t, MIS_SHOWN> bytes;
+	char flag;
+	uint32_t rd;       // reads only; MIS_RD_UNSET for a write
+	uint32_t r6;
+};
+
+struct MisExpect
+{
+	bool known;        // false until the console's photo is read
+	MisRow row;
+};
+
+
+//? The console's answer for each row, from the photo of disc 0.4.0's pages 4 (53-72) and 5 (73-82). Not measured
+//? yet: every row is pending, and the test checks the native's current rule as the control alone. When the
+//? photo is read, each row gets known = true and its values: {true, {vector, {8 bytes}, flag, R3 or
+//? MIS_RD_UNSET, R6}}. Placeholders are all zero, which no row of either rule can show (the vector is 9).
+const MisExpect kMisConsole[MIS_ROWS] = {
+	{false, {}},   //? 53 HT LW1
+	{false, {}},   //? 54 HT LW2
+	{false, {}},   //? 55 HT LW3
+	{false, {}},   //? 56 HT WW1
+	{false, {}},   //? 57 HT WW3
+	{false, {}},   //? 58 HT LR1
+	{false, {}},   //? 59 HT LR2
+	{false, {}},   //? 60 HT LR3
+	{false, {}},   //? 61 HT WR1
+	{false, {}},   //? 62 HT WR3
+	{false, {}},   //? 63 HC LW1
+	{false, {}},   //? 64 HC LW2
+	{false, {}},   //? 65 HC LW3
+	{false, {}},   //? 66 HC WW1
+	{false, {}},   //? 67 HC WW3
+	{false, {}},   //? 68 HC LR1
+	{false, {}},   //? 69 HC LR2
+	{false, {}},   //? 70 HC LR3
+	{false, {}},   //? 71 HC WR1
+	{false, {}},   //? 72 HC WR3
+	{false, {}},   //? 73 LT LW1
+	{false, {}},   //? 74 LT LW2
+	{false, {}},   //? 75 LT LW3
+	{false, {}},   //? 76 LT WW1
+	{false, {}},   //? 77 LT WW3
+	{false, {}},   //? 78 LT LR1
+	{false, {}},   //? 79 LT LR2
+	{false, {}},   //? 80 LT LR3
+	{false, {}},   //? 81 LT WR1
+	{false, {}},   //? 82 LT WR3
+};
+
+uint8_t misPattern(uint32_t i)
+{
+	return static_cast<uint8_t>(MIS_PATTERN_FIRST + i);
+}
+
+bool misIsRead(MisKind k)
+{
+	return k == MisKind::LongRead || k == MisKind::WordRead;
+}
+
+// The native's current rule, the control (Sh2::_addressError's //?, since #72): the access is made with the bytes
+// at the address as given, on every bus; the address error is taken one instruction late (#162), so one ADD runs.
+MisRow misNativeRule(const MisOp& op)
+{
+	std::array<uint8_t, MIS_SPAN> line{};
+	for(uint32_t i = 0; i < MIS_SPAN; i++)
+		line[i] = misPattern(i);
+	const uint32_t at = MIS_TARGET + op.offset;
+	MisRow row{VEC_CPU_ADDRESS_ERROR, {}, ' ', MIS_RD_UNSET, MIS_LATE};
+	switch(op.kind)
+	{
+	case MisKind::LongWrite:
+		for(uint32_t i = 0; i < 4; i++)
+			line[at + i] = static_cast<uint8_t>(MIS_LONG_VALUE >> (24 - 8 * i));
+		break;
+	case MisKind::WordWrite:
+		line[at] = static_cast<uint8_t>(MIS_WORD_VALUE >> 8);
+		line[at + 1] = static_cast<uint8_t>(MIS_WORD_VALUE);
+		break;
+	case MisKind::LongRead:
+		row.rd = (static_cast<uint32_t>(line[at]) << 24) | (line[at + 1] << 16) | (line[at + 2] << 8) | line[at + 3];
+		break;
+	case MisKind::WordRead:   // MOV.W sign-extends
+		row.rd = static_cast<uint32_t>(static_cast<int32_t>(static_cast<int16_t>((line[at] << 8) | line[at + 1])));
+		break;
+	}
+	for(uint32_t i = 0; i < MIS_SHOWN; i++)
+		row.bytes[i] = line[MIS_TARGET + i];
+	return row;
+}
+
+// One row on the core, as the disc runs it (main.c's _mis_run).
+MisRow misRunCore(MisRegion region, const MisOp& op)
+{
+	auto bus = std::make_unique<saturn::SystemBus>();
+	saturn::Sh2 cpu(*bus, "master");
+	cpu.reset();
+	quiet(cpu);
+
+	const uint32_t line = (region == MisRegion::LowThrough) ? MIS_LINE_LOW : MIS_LINE_HIGH;
+	const uint32_t through = line | CACHE_THROUGH;
+	const uint32_t base = (region == MisRegion::HighCached) ? line : through;
+
+	for(uint32_t i = 0; i < MIS_SPAN; i++)
+		bus->writeByte(through + i, misPattern(i));
+
+	// Vector 9's handler, NOPs; everything else never runs.
+	bus->writeLong(MIS_VBR + VEC_CPU_ADDRESS_ERROR * 4, MIS_HANDLER);
+	for(uint32_t i = 0; i < MIS_HANDLER_NOPS; i++)
+		bus->writeWord(MIS_HANDLER + 2 * i, OP_NOP);
+
+	uint16_t access = OP_MOVL_STORE_R2;
+	switch(op.kind)
+	{
+	case MisKind::LongWrite: access = OP_MOVL_STORE_R2; break;
+	case MisKind::WordWrite: access = OP_MOVW_STORE_R2; break;
+	case MisKind::LongRead: access = OP_MOVL_LOAD_R3; break;
+	case MisKind::WordRead: access = OP_MOVW_LOAD_R3; break;
+	}
+	bus->writeWord(MIS_CODE, access);
+	for(uint32_t i = 1; i <= MIS_ADDS; i++)
+		bus->writeWord(MIS_CODE + 2 * i, OP_ADD1_R6);
+	for(uint32_t i = MIS_ADDS + 1; i <= MIS_ADDS + MIS_HANDLER_NOPS; i++)
+		bus->writeWord(MIS_CODE + 2 * i, OP_NOP);
+
+	if(region == MisRegion::HighCached)
+	{
+		// The cache on and the line loaded, so the access hits it (the disc's cpu_cache_enable and its reads).
+		cpu.writeByte(CCR, CCR_CE);
+		for(uint32_t i = 0; i < MIS_SPAN; i += 4)
+			(void)cpu.readLong(base + i);
+	}
+
+	cpu.pc = MIS_CODE;
+	cpu.vbr = MIS_VBR;
+	cpu.sr = SR0;
+	cpu.r[15] = static_cast<int32_t>(MIS_STACK);
+	cpu.r[1] = static_cast<int32_t>(base + MIS_TARGET + op.offset);
+	cpu.r[2] = static_cast<int32_t>(op.kind == MisKind::WordWrite ? MIS_WORD_VALUE : MIS_LONG_VALUE);
+	cpu.r[3] = static_cast<int32_t>(MIS_RD_UNSET);
+	cpu.r[6] = 0;
+
+	MisRow row{VEC_NONE_SHOWN, {}, ' ', MIS_RD_UNSET, 0};
+	for(int i = 0; i < MIS_STEPS_MAX && row.vector == VEC_NONE_SHOWN; i++)
+	{
+		cpu.step();
+		if(cpu.pc - MIS_HANDLER <= 2 * MIS_HANDLER_NOPS)
+			row.vector = VEC_CPU_ADDRESS_ERROR;
+	}
+
+	bool guard = false;
+	bool cache = false;
+	for(uint32_t i = 0; i < MIS_SPAN; i++)
+	{
+		const uint8_t mem = bus->readByte(through + i);
+		if(i >= MIS_TARGET && i < MIS_TARGET + MIS_SHOWN)
+			row.bytes[i - MIS_TARGET] = mem;
+		else if(mem != misPattern(i))
+			guard = true;
+		if(region == MisRegion::HighCached && cpu.readByte(base + i) != mem)
+			cache = true;
+	}
+	row.flag = guard ? (cache ? 'B' : 'G') : (cache ? 'C' : ' ');
+	row.rd = misIsRead(op.kind) ? static_cast<uint32_t>(cpu.r[3]) : MIS_RD_UNSET;
+	row.r6 = static_cast<uint32_t>(cpu.r[6]);
+	return row;
+}
+
+bool misSame(const MisRow& a, const MisRow& b)
+{
+	return a.vector == b.vector && a.bytes == b.bytes && a.flag == b.flag && a.rd == b.rd && a.r6 == b.r6;
+}
+
+std::string misShow(const MisRow& r)
+{
+	char buf[80];
+	int n = std::snprintf(buf, sizeof buf, "%02X ", r.vector & 0xFF);
+	for(uint8_t b : r.bytes)
+		n += std::snprintf(buf + n, sizeof buf - n, "%02X", b);
+	std::snprintf(buf + n, sizeof buf - n, " %c %08X %02X", r.flag, r.rd, r.r6 & 0xFF);
+	return buf;
+}
+
+// Every row: the core against the console where its photo is in, and the control, the native's current rule,
+// which must pass where the console agrees (or hasn't answered) and fail where it differs, so the core can't
+// pass a row on the native's rule by accident once the console's values are in.
+void misaligned()
+{
+	int pending = 0;
+	int differs = 0;
+	for(uint32_t m = 0; m < MIS_ROWS; m++)
+	{
+		const MisRegion region = MIS_REGIONS[m / MIS_OP_COUNT];
+		const MisOp& op = MIS_OPS[m % MIS_OP_COUNT];
+		const MisRow core = misRunCore(region, op);
+		const MisRow rule = misNativeRule(op);
+		const MisExpect& console = kMisConsole[m];
+		char name[96];
+
+		std::snprintf(name, sizeof name, "misaligned %u %s %s", MIS_FIRST_ID + m,
+			MIS_REGION_NAMES[m / MIS_OP_COUNT], op.name);
+		std::printf("  %u %s %s: core %s\n", MIS_FIRST_ID + m, MIS_REGION_NAMES[m / MIS_OP_COUNT], op.name,
+			misShow(core).c_str());
+
+		if(!console.known)
+		{
+			pending++;
+			check(misSame(core, rule), (std::string(name) + ": the native's rule (control; the console pending)").c_str(),
+				"core " + misShow(core) + ", rule " + misShow(rule));
+			continue;
+		}
+
+		check(misSame(core, console.row), (std::string(name) + ": the console's bytes").c_str(),
+			"core " + misShow(core) + ", console " + misShow(console.row));
+		if(misSame(rule, console.row))
+			continue;
+		differs++;
+		check(!misSame(core, rule), (std::string(name) + ": the native's rule fails where the console differs").c_str(),
+			"core still " + misShow(core) + ", the rule's");
+	}
+	std::printf("misaligned: %u rows, %d pending the console's photo (#233), %d where the console differs from the rule\n",
+		MIS_ROWS, pending, differs);
 }
 
 }
@@ -628,6 +929,8 @@ int main()
 		check(bad == 0, "every code in a delay slot: undefined code and PC-rewriting codes take vector 6 (65536 codes)",
 			std::to_string(bad) + " codes differ");
 	}
+
+	misaligned();
 
 	if(g_fail)
 		std::printf("%d failed\n", g_fail);
