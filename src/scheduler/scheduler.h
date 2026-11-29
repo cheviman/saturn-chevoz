@@ -1,9 +1,9 @@
 /**
  *    Name:         scheduler.h
  *    Description:  MASTER CLOCK of the system and event queue; a line-for-line port of htmlsaturn's scheduler.js.
- *    Version:      0.1.1
+ *    Version:      0.1.2
  *    Created:      16-11-2026
- *    Modified:     27-11-2026
+ *    Modified:     29-11-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -38,9 +38,11 @@ static constexpr int EV_HBLANK_IN  = 0;   // a new video line starts
 static constexpr int EV_VBLANK_IN  = 1;   // active display ended
 static constexpr int EV_VBLANK_OUT = 2;   // the next frame starts
 static constexpr int EV_CD_SECTOR  = 3;   // the reader delivers a sector
+static constexpr int EV_SCU_DMA    = 4;   // an SCU DMA transfer ends (#326)
+static constexpr int EV_TYPES      = 5;
 
 // Names for the events, indexed by type.
-extern const std::array<std::string, 4> EV_NAMES;
+extern const std::array<std::string, EV_TYPES> EV_NAMES;
 
 class Scheduler
 {
@@ -57,7 +59,7 @@ public:
 	std::vector<std::pair<int, int64_t>> queue; // type, cycle
 
 	// Statistics for the probes: how many events of each type were dispatched.
-	std::array<uint32_t, 4> dispatched;
+	std::array<uint32_t, EV_TYPES> dispatched;
 
 	// Video timing (see bootFrame). Startup values = NTSC 320x224.
 	int64_t frameStart;

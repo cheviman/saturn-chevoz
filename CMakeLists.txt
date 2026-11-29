@@ -1,6 +1,6 @@
 # Name:         CMakeLists.txt
 # Description:  The native debugging emulator: the core as a library, its tests.
-# Version:      0.4.0
+# Version:      0.4.1
 # Created:      16-11-2026
 # Modified:     29-11-2026
 # Author:       Sebastian Toyos
@@ -322,6 +322,10 @@ add_test(NAME scu_interrupts COMMAND test_scu_interrupts)
 add_executable(test_scu_timers tests/scu/timers.cpp)
 target_link_libraries(test_scu_timers PRIVATE saturn_core)
 add_test(NAME scu_timers COMMAND test_scu_timers)
+# The SCU DMA's time (#326): a transfer ends when its destination has taken its writes, one level at a time.
+add_executable(test_scu_dma_timing tests/scu/dma_timing.cpp)
+target_link_libraries(test_scu_dma_timing PRIVATE saturn_core)
+add_test(NAME scu_dma_timing COMMAND test_scu_dma_timing)
 
 # The SMPC's peripheral ports as ST-169-R1 section 3.3 and Sega's peripheral bulletins describe them (#74): each
 # controller's INTBACK bytes on port 1, on port 2 and through a 6P multitap, the batches of 32 OREGs with PDL and
