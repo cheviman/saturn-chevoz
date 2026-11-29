@@ -1,9 +1,9 @@
 /**
  *    Name:         vdp2.h
  *    Description:  Sega Saturn VDP2 background/layer processor and final video composition; a line-for-line port of htmlsaturn's vdp2.js.
- *    Version:      0.1.7
+ *    Version:      0.1.8
  *    Created:      16-11-2026
- *    Modified:     28-11-2026
+ *    Modified:     29-11-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -64,6 +64,79 @@ constexpr int VDP2_RAMCTL_CRMD_MASK = 0x3;
 constexpr uint32_t VDP2_REG_VRSIZE = 0x06;
 constexpr uint16_t VDP2_VRSIZE_VRAMSZ = 0x8000;
 
+// --- The composition (#274) ---
+// The images the composition keeps at each pixel, from the top down: the top image, the second, the third and the
+// fourth, the most the extended color calculation adds (Figure 12.3, p.237). The back screen is always the lowest.
+constexpr int VDP2_COMPOSE_DEPTH = 4;
+// What an entry's `layer` holds when it is the back screen, or no image at all (below the back screen)
+constexpr uint8_t VDP2_COMPOSE_BACK = 0xFF;
+constexpr uint8_t VDP2_COMPOSE_EMPTY = 0xFE;
+// An entry's rank: its priority number times VDP2_COMPOSE_RANK_STEP plus its screen's place in Table 11.1 (p.224,
+// LayerConfig::order) plus 1, so the back screen and an empty slot, rank 0, are under every screen.
+constexpr int VDP2_COMPOSE_RANK_STEP = 8;
+// An entry's flags: the screen does its color calculation here if it is the top image (its CCCTL bit, the color
+// calculation window and the special color calculation, p.245); the color calculation window alone lets it (the
+// ratio the sprite takes from it, as before #274); the pixel carries its own line color (RBG's coefficient, #131)
+constexpr uint8_t VDP2_COMPOSE_CC = 0x1;
+constexpr uint8_t VDP2_COMPOSE_WINCC = 0x2;
+constexpr uint8_t VDP2_COMPOSE_LNC_PIXEL = 0x4;
+// CCCTL (p.240): LCCCEN, bit 5, the line color screen's color calculation enable (it decides whether the line color
+// screen and the third image are mixed in the extended color calculation, Figure 12.3, p.237); EXCCEN, bit 10, the
+// extended color calculation (p.241); BOKEN, bit 15, the gradation calculation, which makes EXCCEN ignored (p.241)
+constexpr uint32_t VDP2_REG_CCCTL = 0xEC;
+constexpr uint16_t VDP2_CCCTL_LCCCEN = 0x20;
+constexpr uint16_t VDP2_CCCTL_EXCCEN = 0x400;
+constexpr uint16_t VDP2_CCCTL_BOKEN = 0x8000;
+// TVMD (p.16): HRESO, bits 2-0. The extended color calculation works only in the normal modes, 320 and 352 dots
+// (HRESO 0 and 1): not in hi-res nor exclusive monitor (p.241, and the note under Table 12.2, p.238)
+constexpr uint16_t VDP2_TVMD_HRESO_MASK = 0x7;
+constexpr uint16_t VDP2_TVMD_HRESO_NORMAL_LAST = 1;
+// The extended color calculation's weights are quarters: "a value that is 1/4 times the individual RGB data"
+// (the note under Table 12.2, p.238), so each image's channel is shifted right by 2 and multiplied by its weight
+constexpr int VDP2_EXTENDED_QUARTER_SHIFT = 2;
+// SFSEL (180024H, p.221): one bit a screen in CCCTL's order, 0 special function code A, 1 code B. SFCODE (180026H,
+// p.222): code A in bits 7-0, B in bits 15-8; bit k is on for the dots whose color code's low 4 bits are 2k or 2k+1
+constexpr uint32_t VDP2_REG_SFSEL = 0x24;
+constexpr uint32_t VDP2_REG_SFCODE = 0x26;
+constexpr int VDP2_SFCODE_B_SHIFT = 8;
+constexpr int VDP2_SFCODE_MASK = 0xFF;
+constexpr int VDP2_SFCODE_DOT_MASK = 0xF;
+// SFPRMD (1800EAH, p.229) and SFCCMD (1800EEH, p.247): two bits a screen, NBG0 in bits 1-0 to NBG3 in 7-6, RBG0 in 9-8
+constexpr uint32_t VDP2_REG_SFPRMD = 0xEA;
+constexpr uint32_t VDP2_REG_SFCCMD = 0xEE;
+constexpr int VDP2_SPECIAL_MODE_BITS = 2;
+constexpr int VDP2_SPECIAL_MODE_MASK = 0x3;
+constexpr int VDP2_SPECIAL_RBG0_SHIFT = 8;
+// The special priority modes (p.229): the priority number's LSB per screen, per character, per dot
+constexpr int VDP2_SPRM_SCREEN = 0;
+constexpr int VDP2_SPRM_CHARACTER = 1;
+constexpr int VDP2_SPRM_DOT = 2;
+// The priority number's bits the special priority leaves to the register: the high two (p.227)
+constexpr int VDP2_PRIORITY_HIGH_BITS = 0x6;
+// The special color calculation modes (p.247): per screen, per character, per dot, by the color data's MSB
+constexpr int VDP2_SCCM_SCREEN = 0;
+constexpr int VDP2_SCCM_CHARACTER = 1;
+constexpr int VDP2_SCCM_DOT = 2;
+constexpr int VDP2_SCCM_MSB = 3;
+// The special function bits of a pattern name: in a 2-word one, PR bit 29 and CC bit 28 (bits 13 and 12 of its first
+// word, Figure 4.7, p.69); in a 1-word one, PNCN's supplement N0SPR bit 9 and N0SCC bit 8 (p.77)
+constexpr int VDP2_PN2_SPR = 0x2000;
+constexpr int VDP2_PN2_SCC = 0x1000;
+constexpr int VDP2_PNCN_SPR = 0x200;
+constexpr int VDP2_PNCN_SCC = 0x100;
+// The bitmap's special function bits (p.111): BMPNA (18002CH) N0BMPR bit 5 and N0BMCC bit 4, NBG1's eight bits up;
+// BMPNB (18002EH) R0BMPR bit 5 and R0BMCC bit 4
+constexpr uint32_t VDP2_REG_BMPNA = 0x2C;
+constexpr uint32_t VDP2_REG_BMPNB = 0x2E;
+constexpr int VDP2_BMP_SPR = 0x20;
+constexpr int VDP2_BMP_SCC = 0x10;
+constexpr int VDP2_BMP_NBG1_SHIFT = 8;
+// The color data's MSB that special color calculation mode 3 reads (p.245): bit 15 of a color RAM word (modes 0
+// and 1), bit 31 of a long (mode 2)
+constexpr int VDP2_CRAM_WORD_MSB = 0x80;
+// The character color counts from which the format is RGB, not palette: 32,768 and 16,770,000 (CHCTLA, p.60)
+constexpr int VDP2_COLORNUMBER_RGB_FIRST = 3;
+
 class Vdp2
 {
 public:
@@ -90,6 +163,15 @@ public:
         uint8_t alpha{};
         std::array<int, 3> offsetColor{}; // [r, g, b]; {0, 0, 0} is the JS null (CLOFEN off)
         bool lncEnable{};
+        // #274: the special priority and special color calculation modes (SFPRMD, SFCCMD), the special function
+        // code the screen uses (SFSEL: false A, true B), a bitmap's special function bits (BMPNA/BMPNB), and its
+        // index in the frame's sorted layers (render())
+        int sprMode{};
+        int sccMode{};
+        bool sfCodeB{};
+        bool bmSpecPr{};
+        bool bmSpecCc{};
+        uint8_t id{};
         int wctl{};
         int mosaicX{};
         int mosaicY{};
@@ -241,6 +323,7 @@ public:
         std::vector<LayerConfig> layers;
         PatternsCycle patternsCycle;
         std::vector<CycleFault> cycleFaults;   // #130: empty when every screen has its reads
+        bool displayOff{};                     // #249: TVMD DISP at 0, the frame is the blanking's colour
     };
 
     // --- State ---
@@ -254,9 +337,34 @@ public:
     // The color offset of the layer that ended up IN FRONT at each pixel (r, g, b per pixel), added
     // to the finished image at the end of render() (#132).
     std::vector<int16_t> _offsetTop;
-    // The finished image before that offset (RGBA): the second image a sprite that is the top image blends
-    // with, since the offset is the top image's and comes after the color calculation (#157).
+    // The VDP2's top image as it is before its color calculation and its offset (RGBA): the second image a sprite
+    // that is the top image blends with (#157), since the offset is the top image's and comes after the color
+    // calculation, and the color calculation is done between the top image and the second only (p.234, #274).
     std::vector<uint8_t> fbBeforeOffset;
+
+    // #274: the images at each pixel, VDP2_COMPOSE_DEPTH entries a pixel from the top down, as the screens are
+    // drawn; render() resolves them into fb once every screen is in.
+    struct ComposeEntry {
+        uint8_t r{}, g{}, b{};
+        uint8_t layer{VDP2_COMPOSE_EMPTY};   // the index in _layerTab, VDP2_COMPOSE_BACK or VDP2_COMPOSE_EMPTY
+        uint8_t rank{};                      // priority * VDP2_COMPOSE_RANK_STEP + order + 1; 0 the back screen
+        uint8_t flags{};                     // VDP2_COMPOSE_CC, VDP2_COMPOSE_WINCC, VDP2_COMPOSE_LNC_PIXEL
+    };
+    std::vector<ComposeEntry> _images;
+    // the line color a rotation pixel took from its coefficient (#131), RGB a pixel, where its entry has LNC_PIXEL
+    std::vector<uint8_t> _lncOfPixel;
+    // the frame's screens, sorted, as render() draws them: what an entry's layer indexes
+    std::vector<const LayerConfig*> _layerTab;
+    // What the last pixel fetch saw, for the special functions (#274): the dot's color code (palette formats),
+    // whether the format is RGB, the color RAM data's MSB, and the special priority and color calculation bits of
+    // its pattern name (or of the bitmap)
+    struct PixelInfo {
+        int dot{};
+        bool rgb{};
+        bool cramMsb{};
+        bool specPr{};
+        bool specCc{};
+    } _pix;
     // 1 where the sprite layer's transparent process window (WCTLC bits 15-8) lets the sprite show, 0 where it
     // makes it transparent: the VDP1 compositor reads it, so the window is evaluated here only (#159).
     std::vector<uint8_t> spriteShown;
@@ -306,8 +414,11 @@ public:
     std::array<int, 3> colorFromCram(int index, int mode);
     void _fillField(std::vector<uint8_t>& buf, uint8_t value);
     void _putPixel(int i, int j, const std::array<int, 3>& rgb);
-    void _putPixelLayer(int i, int j, const std::array<int, 3>& rgb, const LayerConfig& layer, int ccMode, bool makeCC);
-    void _fillOffsetField(const std::array<int, 3>& off);
+    void _putPixelLayer(int i, int j, const std::array<int, 3>& rgb, const LayerConfig& layer, bool makeCC);
+    // #274: the special function code test (SFSEL/SFCODE, p.222), the screens' images resolved into the frame
+    bool _specialCode(const LayerConfig& layer, int dot);
+    bool _cramMsb(int index, int mode);
+    void _resolveImages(const Vdp2Config& cfg);
     void _applyColorOffset();
     void _windowSpriteLayer();
     void _lineColorSpriteLayer();
@@ -369,7 +480,7 @@ public:
     LayerConfig::RotationParams _readTableRotation(int which);
     
     // --- Rendering Internals ---
-    void _renderNBG(const LayerConfig& layer, int ccMode);
+    void _renderNBG(const LayerConfig& layer);
     struct LineScrollTables {
         // #209: the scrolls with their 8 fraction bits (ST-058-R2 Figure 5.4, p. 132)
         std::vector<double> x;
@@ -378,7 +489,7 @@ public:
     };
     LineScrollTables _tablesLineScroll(const LayerConfig& layer);
     std::vector<int> _tableVerticalCellScroll(const LayerConfig& layer);
-    void _renderRBG(const LayerConfig& layer, int ccMode);
+    void _renderRBG(const LayerConfig& layer);
     // What the JS returns as {dX, dY} and {Xsp, Ysp}.
     struct RotationPre { double dX; double dY; };
     struct RotationLine { double Xsp; double Ysp; };

@@ -1,9 +1,9 @@
 /**
  *    Name:         system_bus.h
  *    Description:  Sega Saturn System Bus (memory map, MMIO, SCU, SMPC, CD Block, SCSP, VDP); a line-for-line port of htmlsaturn's bus.js.
- *    Version:      0.1.6
+ *    Version:      0.1.7
  *    Created:      16-11-2026
- *    Modified:     28-11-2026
+ *    Modified:     29-11-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -97,9 +97,39 @@ public:
     static constexpr int SMPC_SMEM_BYTES = 4;
     static constexpr int SMPC_OREG_SMEM1 = 0xC;   // OREG12 = SMEM1, up to OREG15 = SMEM4 (ST-169-R1 p.41)
     // SMPC_RE_BIOS_PAL is a regex in JS, handled in .cpp or via string matching.
+    // The SMPC's command codes (ST-169-R1 Tables 2.1-2.3, p.12).
+    static constexpr uint8_t SMPC_CMD_MSHON = 0x00;
+    static constexpr uint8_t SMPC_CMD_SSHON = 0x02;
+    static constexpr uint8_t SMPC_CMD_SSHOFF = 0x03;
+    static constexpr uint8_t SMPC_CMD_SNDON = 0x06;
+    static constexpr uint8_t SMPC_CMD_SNDOFF = 0x07;
+    static constexpr uint8_t SMPC_CMD_CDON = 0x08;
+    static constexpr uint8_t SMPC_CMD_CDOFF = 0x09;
+    static constexpr uint8_t SMPC_CMD_SYSRES = 0x0D;
+    static constexpr uint8_t SMPC_CMD_CKCHG352 = 0x0E;
+    static constexpr uint8_t SMPC_CMD_CKCHG320 = 0x0F;
+    static constexpr uint8_t SMPC_CMD_INTBACK = 0x10;
+    static constexpr uint8_t SMPC_CMD_SETTIME = 0x16;
+    static constexpr uint8_t SMPC_CMD_SETSMEM = 0x17;
+    static constexpr uint8_t SMPC_CMD_NMIREQ = 0x18;
+    static constexpr uint8_t SMPC_CMD_RESENAB = 0x19;
+    static constexpr uint8_t SMPC_CMD_RESDISA = 0x1A;
+    // The commands' execution times in microseconds: the minimum each command's page gives, its maximum being XXX
+    // (ST-169-R1 p.22-46; Tables 2.1-2.3, p.12). They are the SMPC's firmware steps, so they are kept in time and
+    // turned into SH-2 cycles at the clock in force when the command is issued (clockHz()).
+    static constexpr double SMPC_TIME_30_US = 30.0;     // MSHON SSHON SSHOFF SNDON SNDOFF NMIREQ RESENAB RESDISA (p.22-26, 32-34)
+    static constexpr double SMPC_TIME_40_US = 40.0;     // CDON CDOFF (p.27-28), SETSMEM (p.44)
+    static constexpr double SMPC_TIME_SETTIME_US = 70.0;   // p.46
+    static constexpr double SMPC_TIME_100MS_US = 100000.0;   // SYSRES CKCHG352 CKCHG320: "100 msec +" (p.29-31)
+    // INTBACK's status: the SMPC finishes reading the status some 300 us after the INTBACK command is issued, and an
+    // SMPC interrupt request follows (p.17). The 320 ms of p.12 and p.36 is the INTBACK's maximum, with its peripheral
+    // data (which ends by V-BLANK-IN at the latest, p.50).
+    static constexpr double SMPC_TIME_INTBACK_STATUS_US = 300.0;
+    //? A batch of peripheral data (an INTBACK without the status, or a continue) is given 2000 SH-2 cycles (~75 us,
+    //? htmlsaturn's figure for the whole INTBACK): on the console the collection begins at V-BLANK-OUT (p.17, p.56),
+    //? which the native doesn't wait for (#281). Also the time of a command that isn't in Tables 2.1-2.3.
     static constexpr int SMPC_LATENCY_CMD = 2000;
-    static constexpr double SMPC_US = 26.8741;
-    
+
     static constexpr uint8_t CD_ST_BUSY = 0x00; // busy (seeking, spinning up the motor...)
     static constexpr uint8_t CD_ST_PAUSE = 0x01; // paused on a sector
     static constexpr uint8_t CD_ST_STANDBY = 0x02; // motor stopped
@@ -304,6 +334,8 @@ public:
         uint32_t sample;
         std::array<int32_t, 3> tCount;
         std::array<int32_t, 3> tReload;
+        int32_t midiOutCount;   // bytes in the MIDI-OUT FIFO, the one being sent included (#277)
+        double midiOutLeft;     // samples until the byte being sent is out
         bool dmaInProgress;
         int64_t dmaRemaining;   // samples left; -= samples can pass 0 (a JS number)
         double dmaFrac;
@@ -339,9 +371,14 @@ public:
     bool vdp1PlotRequest = false;
     bool _doorbellInBurst = false;
     
-    std::array<uint8_t, 0x100> scuRegs;
-    std::array<uint8_t, 0x80> smpc;
-    std::array<uint8_t, 0x40> cdRegs;
+    // Zero at power-on, as bus.js's new Uint8Array leaves them; the port left them uninitialized, so a register nothing
+    // had written (the CD block's holes between CR1-CR4, 0x1A or 0x26) read whatever the heap held: on Linux the core
+    // before 1fd8da5 read something other than 0 at 0x26 (#234's control). What the console's block reads there is
+    // #234's question; 0 is the port's value, not an answer. The SMPC's registers too: a bus built on the heap (the
+    // tests) left them undefined, the headless's static one at 0 (#276).
+    std::array<uint8_t, 0x100> scuRegs = {};
+    std::array<uint8_t, 0x80> smpc = {};
+    std::array<uint8_t, 0x40> cdRegs = {};
     // What the host writes at CR1-CR4 (0x18-0x27), kept apart from the responses it reads there, which stay in
     // cdRegs (#232): the two directions are two sets of latches (Mednafen's cdb.c CData[] and Results[]; SAROO's
     // FPGA, which takes the CD block's place on the console, a CRn and a RESPn register at each address).
@@ -366,9 +403,10 @@ public:
     };
     std::vector<ScuDspInt> scuInts;
     
-    std::array<bool, 3> scuDmaBuilt = {false, false, false};
     uint32_t scuTimer0 = 0;
-    uint32_t scuTimer1Count = 0;
+    // Signed: the count goes below 0 in the line it ends (#275). It was uint32_t, the port of a JS number, and wrapped
+    // instead, so timer 1 never fired.
+    int32_t scuTimer1Count = 0;
     bool scuTimer1Stopped = true;
     uint32_t scuPending = 0;
     uint16_t cdHirqMask = 0x0000;
@@ -394,7 +432,7 @@ public:
     int32_t intbackBit7 = -1;
     bool smpcSlaveOn = false;
     uint8_t smpcDotsel = 0;
-    bool smpcResetHab = true;
+    bool smpcResetHab = false;   // RESD 1 at power on (ST-169-R1 p.33, p.39)
     bool smpcSoundOn = false;
     bool smpcCdOn = false;
     std::array<uint8_t, SMPC_SMEM_BYTES> smpcSmem = {0, 0, 0, 0};   // the headless seeds it (--smem, --smem-file, #151)
@@ -439,6 +477,22 @@ public:
     // What an SH-2 waits on each page (#117), the table Bus::waits points at: built with the pages (_buildWaits).
     std::vector<BusWaits> waitTable;
 
+    // The CPU's access to VDP2 VRAM by the cycle patterns and the beam (#228, system_bus.cpp's block).
+    Vdp2* vdp2 = nullptr;
+    // Bumped by every write to the VDP2 registers the timings depend on (TVMD to BGON); the CPU's timings by bank
+    // are decoded again when it moved (vdp2CpuSeen).
+    uint32_t vdp2CpuGen = 0;
+    uint32_t vdp2CpuSeen = UINT32_MAX;
+    std::array<uint8_t, 4> vdp2CpuTimings{};   // by bank A0, A1, B0, B1: bit k set where timing Tk is the CPU's
+    uint32_t vdp2TimingsPerCycle = 8;
+    // The VDP2's write buffer: when each word in it is written to VRAM, on the system clock in hundredths, oldest
+    // first (#228).
+    std::vector<int64_t> vdp2WriteDone;
+    int64_t vdp2WriteLast = 0;
+    void connectVdp2(Vdp2* v);
+    uint32_t slotWait(uint32_t addr, uint32_t size, bool write, int64_t when) override;
+    uint32_t _vdp2VramOpen(uint32_t bank, int64_t when);
+
     // --- Methods ---
     SystemBus();
     ~SystemBus();
@@ -459,10 +513,16 @@ public:
     void connectCpu(Sh2* cpu);
     void connectCpuSlave(Sh2* cpu);
     void _scuIrq(int bit, uint8_t level, uint8_t vector);
+    // IST's first A-bus (external) bit, and the IMS bit that masks all sixteen (SCU User's Manual p. 57-59).
+    static constexpr int SCU_IST_EXTERNAL_FIRST = 16;
+    static constexpr int SCU_IMS_ABUS_BIT = 15;
+    static uint32_t _scuMaskBit(int bit);
+    uint32_t _scuWithdraw(uint32_t bits);
     void vdp1EndDraw();
     void _cdUpdateIrq();
-    uint32_t _scuDmaCount(int channel, uint32_t raw);
-    void _scuDmaCopy(uint32_t src, uint32_t incRead, uint32_t dst, uint32_t incWrite, uint32_t cnt);
+    uint32_t _scuDmaCount(int channel, uint32_t raw, bool indirect);
+    void _scuDmaCopy(uint32_t src, uint32_t readAdd, uint32_t dst, uint32_t writeAdd, uint32_t cnt,
+        uint32_t& srcEnd, uint32_t& dstEnd);
     void _scuDma(int channel);
     void _scuDmaPerEvent(int factor);
     void _intbackStatus();
@@ -543,6 +603,7 @@ public:
     void scspWrite(uint32_t off, uint32_t val, int size);
     void scspTick(uint32_t samples);
     void _scspSetPending(uint32_t bits);
+    void _scspClearPending(uint32_t bits);
     void _scspEvalInt();
     uint8_t scspLevel68k();
     void vblankIn();

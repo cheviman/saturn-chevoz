@@ -1,9 +1,9 @@
 /**
  *    Name:         scsp.h
  *    Description:  Sega Saturn SCSP (Sound Control and Synthesis Processor); a line-for-line port of htmlsaturn's scsp.js.
- *    Version:      0.3.0
+ *    Version:      0.4.1
  *    Created:      16-11-2026
- *    Modified:     27-11-2026
+ *    Modified:     29-11-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -44,9 +44,32 @@ static constexpr int SCSP_EG_ATTACK_SHIFT = 4;
 static constexpr int SCSP_RAM_MASK = 0x7FFFF;
 
 static constexpr int SCSP_LFO_HB   = 10;
-static constexpr int SCSP_LFO_LB   = 10;
 static constexpr int SCSP_LFO_LEN  = 1 << SCSP_LFO_HB;         // 1024
 static constexpr int SCSP_LFO_MASK = SCSP_LFO_LEN - 1;         // 0x3FF
+// The LFO's output is 8 bits wide, ALFO[7:0] and PLFO[7:0] (ST-077-R2 p. 78): the 10-bit waves are cut to it.
+static constexpr int SCSP_LFO_OUT_SHIFT = SCSP_LFO_HB - 8;
+// The LFO steps through its 256 positions one every TABLE_LFO_DIV[LFOF] samples (Table 4.21, p. 77).
+static constexpr int SCSP_LFO_STEPS = 256;
+// ALFOWS and PLFOWS 0-2 are a sawtooth, a square and a triangle; 3 is noise (p. 78, Tables 4.22 and 4.23).
+static constexpr int SCSP_LFO_TABLE_WAVES = 3;
+static constexpr int SCSP_LFO_NOISE = 3;
+// MDXSL and MDYSL from 1CH to 3BH read the modulator's latest output, the rest one sample before (p. 46 and p. 65,
+// Table 4.16): adding 4 puts the latest ones at 20H-3FH, so bit 5 of the sum picks the stack's generation.
+static constexpr int SCSP_MDSL_LATEST_BIAS = 0x20 - 0x1C;
+static constexpr int SCSP_MDSL_GENERATION = 0x20;
+// The FM shift has 10 valid address bits: past 1K words it goes back to 0 (p. 68, "Concerning Clipping Process").
+static constexpr int SCSP_FM_SHIFT_WRAP = 1 << 10;
+// The interpolator: the sound source block is "44.1KHz fixed, primary interpolation" (ST-077-R2 p. 11), the block
+// diagram's Interpolator "interpolates the wave form data" (p. 15) and it runs in OP4, after the read (p. 56, Figure
+// 4.30). A slot's sample is the line between the two samples around the phase, weighted by the phase's fraction.
+//? Which bits of the fraction the chip's interpolator keeps is not in the manual: all of the phase counter's
+//? SCSP_FREQ_LB, the resolution FNS has at OCT 0 (p. 73), so a step the registers can name lands on its own weight.
+static constexpr int SCSP_INTERP_FRAC_BITS = SCSP_FREQ_LB;
+static constexpr int SCSP_INTERP_FRAC_MASK = (1 << SCSP_INTERP_FRAC_BITS) - 1;
+// An 8-bit sample goes into the interpolator as the high byte of a 16-bit one, so both formats are interpolated and
+// leveled at the same scale. //? The manual gives only "8Bit PCM data 2'S complement" (p. 37, Table 4.13): the scale
+// is the engine's since htmlsaturn (the shift by SCSP_ENV_HB - 8 it replaces gave the same level).
+static constexpr int SCSP_PCM8_TO_16 = 8;
 
 static constexpr int PHASE_ATTACK  = 0;
 static constexpr int PHASE_DECAY   = 1;
@@ -94,16 +117,14 @@ extern int TL_TABLE[256];
 extern int TABLE_LFO_SAWT_E[SCSP_LFO_LEN];
 extern int TABLE_LFO_SQUA_E[SCSP_LFO_LEN];
 extern int TABLE_LFO_TRI_E[SCSP_LFO_LEN];
-extern int TABLE_LFO_NOI_E[SCSP_LFO_LEN];
 extern int TABLE_LFO_SAWT_F[SCSP_LFO_LEN];
 extern int TABLE_LFO_SQUA_F[SCSP_LFO_LEN];
 extern int TABLE_LFO_TRI_F[SCSP_LFO_LEN];
-extern int TABLE_LFO_NOI_F[SCSP_LFO_LEN];
 
-extern int TABLE_LFO_STEP[32];
+extern int TABLE_LFO_DIV[32];
 
-extern const int* LFO_WAVES_F[4];
-extern const int* LFO_WAVES_E[4];
+extern const int* LFO_WAVES_F[SCSP_LFO_TABLE_WAVES];
+extern const int* LFO_WAVES_E[SCSP_LFO_TABLE_WAVES];
 
 extern int DIRECT_GAIN[2];
 
@@ -133,14 +154,15 @@ struct ScspSlot {
 	int32_t isel, imxl;                 // destination and send level to the DSP (MIXS)
 	int32_t mdl, mdx, mdy;              // FM modulation: level and source slots X/Y
 	// --- LFO ---
-	int32_t lfocnt, lfoinc;             // LFO counter and step
+	int32_t lfopos, lfodiv, lfotick;    // LFO position (0-255), samples a step (LFOF), samples into the step
+	int32_t lfore;                      // LFORE ($12 b15): the LFO held at its start (p. 77)
 	int32_t lfofmw, lfoemw;             // frequency / envelope waveform
 	int32_t lfofms;                     // frequency modulation sensitivity
 	int32_t lfoems;                     // envelope modulation sensitivity
 	// --- internal synthesis state ---
 	int32_t fcnt;                       // phase counter
 	int32_t dirRev;                     // read direction: 0 = forward, 1 = in reverse
-	int32_t noise;                      // noise oscillator state (SSCTL=01B)
+	int32_t noise;                      // noise oscillator state: the SSCTL=01B source and the LFO's noise (p. 36-37)
 	int32_t att;                        // the EG's attenuation, 0 (the loudest) to 3FFH
 	int32_t egOff;                      // 1: the slot is off (released to 3FFH)
 	int32_t attackDone;                 // 1: the attack reached 0 at this sample; decay 1 starts at the next
