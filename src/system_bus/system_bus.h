@@ -1,7 +1,7 @@
 /**
  *    Name:         system_bus.h
  *    Description:  Sega Saturn System Bus (memory map, MMIO, SCU, SMPC, CD Block, SCSP, VDP); a line-for-line port of htmlsaturn's bus.js.
- *    Version:      0.1.7
+ *    Version:      0.1.8
  *    Created:      16-11-2026
  *    Modified:     29-11-2026
  *    Author:       Sebastian Toyos
@@ -184,6 +184,20 @@ public:
     static constexpr double CD_CMD_LATENCY = 0.05;
     // CR1's offset in the CD block's registers (0x25890018): CR1-CR4 are 16-bit, 4 bytes apart, to 0x27 (#232).
     static constexpr uint32_t CD_CR_FIRST = 0x18;
+    // The block picks its 16-bit register by A5-A2 and ignores A1 (SAROO's tech.txt; the console, #234: a word read at
+    // 0x2589001A gives CR1, at 0x25890026 CR4, a word write at 0x25890025 sends a command): register n sits at n * 4.
+    static constexpr uint32_t CD_REG_SELECT_SHIFT = 2;
+    static constexpr uint32_t CD_REG_SELECT_MASK = 0xF;
+    // A0 picks a byte access's lane: 0 the register's upper byte, as the bus is big-endian.
+    static constexpr uint32_t CD_REG_BYTE_LANE = 1;
+    static constexpr uint32_t CD_REG_DTR = 0x00;
+    static constexpr uint32_t CD_REG_HIRQ = 0x08;
+    static constexpr uint32_t CD_REG_HIRQ_MASK = 0x0C;
+    static constexpr uint32_t CD_REG_CR4 = 0x24;
+    static constexpr uint32_t CD_REG_WORD_MASK = 0xFFFF;
+    static constexpr uint32_t CD_REG_BYTE_MASK = 0xFF;
+    static constexpr int CD_REG_HALF_SHIFT = 16;
+    static constexpr int CD_REG_BYTE_SHIFT = 8;
 
     static constexpr uint32_t CD_FI_SIZE = 12;
     // From bus.js, missing until now:
@@ -538,6 +552,10 @@ public:
     void _gunLine(uint32_t line);
     void _cdCommand();
     static bool _cdDecodes(uint32_t a);
+    // The CD block's register an access at `a` reaches, by A5-A2 (#234), and one 16-bit bus cycle to it.
+    static uint32_t _cdRegister(uint32_t a);
+    uint16_t _cdReadReg(uint32_t reg);
+    void _cdWriteReg(uint32_t reg, uint16_t value, bool strobe);
     void formatBackup();
     // Leaves the internal backup memory as nothing has formatted it yet (saturn_headless --unformatted, #150).
     void blankBackup();
