@@ -1,9 +1,9 @@
 /**
  *    Name:         headless.cpp
  *    Description:  Runs the native emulator without a window, frame by frame; a line-for-line port of htmlsaturn's headless.mjs.
- *    Version:      0.8.11
+ *    Version:      0.8.12
  *    Created:      17-11-2026
- *    Modified:     28-11-2026
+ *    Modified:     29-11-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -23,6 +23,7 @@
 #include "headless/sci_out.h"
 #include "headless/mednafen_debug.h"
 #include "headless/vdp2_reads.h"
+#include "headless/disc_folder.h"
 
 #include <iostream>
 #include <fstream>
@@ -436,7 +437,7 @@ namespace
 
 	static std::unique_ptr<CdReader> loadDiscFromCue(const std::string& path)
 	{
-		// ACCEPTS A FOLDER OR A LOOSE FILE (.cue/.iso/.bin/.img). It used to be folders only:
+		// ACCEPTS A FOLDER, A DISC FOLDER (#70) OR A LOOSE FILE (.cue/.iso/.bin/.img). It used to be folders only:
 		// a game saved as "X-Men vs. Street Fighter (Japan).cue" + its .bin next to it
 		// threw "ENOTDIR: not a directory" and NO probe could mount it (26-07-2026,
 		// Sebas asked for all the Japanese games to boot). With a file we work
@@ -477,7 +478,22 @@ namespace
 		auto reader = std::make_unique<CdReader>();
 		bool ok = false;
 
-		if(!cueName.empty())
+		// A DISC FOLDER (#70): a folder holding an IP.BIN is the SDK's <name>.cd before mastering. It is checked first:
+		// its A.BIN is a .bin, which the loose-image search below would take as an image. The folder becomes the image
+		// satdisc would write from it, in memory, and the CD block reads it sector by sector as any image: no file is
+		// served above the sector.
+		if(fs::is_directory(path, listError) && isDiscFolder(files))
+		{
+			std::string error;
+			CdBin image = buildDiscFolderImage(folder, error);
+			if(!image)
+			{
+				std::cerr << "HEADLESS: the disc folder " << folder.string() << " can't be a disc: " << error << std::endl;
+				exit(1);
+			}
+			ok = reader->loadImage(image, folder.filename().string());
+		}
+		else if(!cueName.empty())
 		{
 			std::ifstream cueFile(folder / cueName);
 			if(!cueFile.is_open())

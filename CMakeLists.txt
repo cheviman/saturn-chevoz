@@ -2,11 +2,11 @@
 # Description:  The native debugging emulator: the core as a library, its tests.
 # Version:      0.3.9
 # Created:      16-11-2026
-# Modified:     28-11-2026
+# Modified:     29-11-2026
 # Author:       Sebastian Toyos
 
 cmake_minimum_required(VERSION 3.20)
-project(saturn_emu LANGUAGES CXX)
+project(saturn_emu LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -42,10 +42,20 @@ if(NOT SATURN_EMU_PROGRAMS)
 	return()
 endif()
 
+# satdisc's image builder (#70), from tools/ as it is: the headless boots a disc folder as the image satdisc writes
+# from it, built in memory. It is MIT (the repository's LICENSE), which GPL v2 or later code can carry.
+set(SATDISC_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../tools/disc)
+add_library(satdisc_iso STATIC ${SATDISC_DIR}/satdisc_iso.c)
+set_target_properties(satdisc_iso PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+target_include_directories(satdisc_iso PUBLIC ${SATDISC_DIR})
+if(MSVC)
+	target_compile_definitions(satdisc_iso PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()
+
 # Runs the emulator without a window, frame by frame (port of htmlsaturn's headless.mjs): the native
 # side of the frame-by-frame comparison against the JS.
-add_executable(saturn_headless src/headless/headless.cpp src/headless/frame_io.cpp src/headless/audio_out.cpp src/headless/smem_io.cpp src/headless/sci_out.cpp src/headless/mednafen_debug.cpp src/headless/vdp2_reads.cpp src/headless/scsp_keys.cpp)
-target_link_libraries(saturn_headless PRIVATE saturn_core)
+add_executable(saturn_headless src/headless/headless.cpp src/headless/frame_io.cpp src/headless/audio_out.cpp src/headless/smem_io.cpp src/headless/sci_out.cpp src/headless/mednafen_debug.cpp src/headless/vdp2_reads.cpp src/headless/scsp_keys.cpp src/headless/disc_folder.cpp)
+target_link_libraries(saturn_headless PRIVATE saturn_core satdisc_iso)
 
 enable_testing()
 
@@ -218,6 +228,23 @@ add_executable(test_cd_listing tests/cd/listing.cpp)
 target_link_libraries(test_cd_listing PRIVATE saturn_core)
 if(EXISTS ${CMAKE_CURRENT_BINARY_DIR}/cd-listing.txt)
 	add_test(NAME cd_listing COMMAND test_cd_listing ${CMAKE_CURRENT_BINARY_DIR}/cd-listing.txt)
+endif()
+
+# A disc folder's virtual disc against satdisc's image of it (#70): the image built in memory and every sector the
+# CD reader serves from it are the .iso satdisc writes with the same SOURCE_DATE_EPOCH. disc_folder.py makes the
+# folders and runs satdisc, built here from tools/ as it is so the test needs no other build.
+add_executable(test_cd_disc_folder tests/cd/disc_folder.cpp src/headless/disc_folder.cpp)
+target_link_libraries(test_cd_disc_folder PRIVATE saturn_core satdisc_iso)
+add_executable(satdisc ${SATDISC_DIR}/satdisc.c)
+target_link_libraries(satdisc PRIVATE satdisc_iso)
+set_target_properties(satdisc PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+if(MSVC)
+	target_compile_definitions(satdisc PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()
+find_package(Python3 COMPONENTS Interpreter)
+if(Python3_Interpreter_FOUND)
+	add_test(NAME cd_disc_folder COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/cd/disc_folder.py
+		$<TARGET_FILE:satdisc> $<TARGET_FILE:test_cd_disc_folder>)
 endif()
 
 # The CD block's CR1-CR4 are two sets of latches (#232): what the host writes is not what it reads back, and a
