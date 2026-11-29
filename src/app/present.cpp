@@ -19,12 +19,13 @@ namespace app
 	#define ASPECT_W 4
 	#define ASPECT_H 3
 
-	SDL_Rect frameRect(int frameW, int frameH, int targetW, int targetH, int top, bool integerScale)
+	SDL_Rect frameRect(int frameW, int frameH, int targetW, int targetH, int top, bool integerScale, bool stretch)
 	{
 		if(frameW <= 0 || frameH <= 0)
 		{
 			return {0, top, 0, 0};
 		}
+		if(stretch) return {0, top, targetW, targetH - top};
 
 		int availH = targetH - top;
 		int w, h;
@@ -173,7 +174,7 @@ namespace app
 			return;
 		}
 
-		SDL_Rect r = frameRect(width, height, targetW, targetH, top, present.integerScale);
+		SDL_Rect r = frameRect(width, height, targetW, targetH, top, present.integerScale, present.stretch);
 		if(r.w <= 0)
 		{
 			return;
