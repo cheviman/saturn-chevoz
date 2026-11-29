@@ -1,7 +1,7 @@
 /**
  *    Name:         machine.cpp
  *    Description:  The emulated console as one machine (machine.h), moved out of headless.cpp as it was (#261).
- *    Version:      0.1.1
+ *    Version:      0.2.0
  *    Created:      29-11-2026
  *    Modified:     29-11-2026
  *    Author:       Sebastian Toyos
@@ -20,6 +20,8 @@
 #include <cstdio>
 #include <algorithm>
 #include <cctype>
+#include <cstring>
+#include <new>
 
 namespace fs = std::filesystem;
 
@@ -29,6 +31,8 @@ namespace machine
 {
 	// ============================================================================
 	//   GLOBAL STATE AND TIMING CONSTANTS (ported from index.html as is).
+	//   Every variable of the machine's state here goes back to its start in powerOff() (#332): one added here is
+	//   added there.
 	// ============================================================================
 	SystemBus bus;
 	Scheduler plan;
@@ -602,10 +606,61 @@ namespace machine
 		}
 		return true;
 	}
+	// Builds `object` anew where it is, as the program's start builds a static object: its storage zeroed first (the
+	// static initialisation, C++17 [basic.start.static]), then its constructor (the dynamic one). A member a
+	// constructor leaves alone is then 0 at every power-on, as in a fresh process, not what the last disc left. The
+	// names keep naming it ([basic.life]/8: the same storage and type; SystemBus and Scheduler have no const or
+	// reference members).
+	//? The 0 is a fresh process's, not the console's: what its RAMs hold when it powers on is not measured.
+	template<typename T> static void buildAnew(T& object)
+	{
+		object.~T();
+		std::memset(static_cast<void*>(&object), 0, sizeof(T));
+		new(&object) T();
+	}
+
+	// build() has run in this process: the next one powers the machine off first (#332).
+	static bool built = false;
+
+	void powerOff()
+	{
+		// What holds the bus goes first: the CPUs and the VDPs keep a pointer to it and the bus to them. The bus frees
+		// only what it built itself (its SCU DSP and SCSP engine, ~SystemBus); the disc and the cartridge it points at
+		// go after it, so a live bus never points at a freed one.
+		m68k.reset();
+		cpuSlave.reset();
+		cpu.reset();
+		delete vdp1;
+		vdp1 = nullptr;
+		delete vdp2;
+		vdp2 = nullptr;
+		buildAnew(bus);
+		buildAnew(plan);
+		cart.reset();
+		reader.reset();
+		biosLoaded = false;
+		framesEmulated = 0;
+		pcHistory.assign(HISTORY_PC_SIZE, 0);
+		historyPcWritten = 0;
+		fieldLines = 0;
+		fieldCycles = 0;
+		masterAhead = 0;
+		slaveAhead = 0;
+		REGIONS_ntsc = RegionInfo();
+		REGIONS_pal = RegionInfo();
+		remainderSamples = 0;
+		remainder68k = 0;
+		m68kDied = false;
+		built = false;
+	}
+
 	// The regions and the chips wired as a console, before the BIOS: headless.mjs's state block, moved from the
-	// headless's main (#261) so the window wires the same machine.
+	// headless's main (#261) so the window wires the same machine. A second power-on in the process takes the first
+	// machine apart before (#332): the first one is the process's own start, so the headless runs as it did.
 	void build()
 	{
+		if(built) powerOff();
+		built = true;
 		// Initialize regions
 		// The field's timing is the bus's (latchFieldTiming, #197).
 		REGIONS_ntsc.name = "NTSC";

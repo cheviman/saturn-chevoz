@@ -2,7 +2,7 @@
  *    Name:         core_thread.h
  *    Description:  The machine on its own thread for saturn's window (#261): it runs frames paced by the audio,
  *                  composes each one and hands the newest to the interface, which draws it on the GPU.
- *    Version:      0.1.0
+ *    Version:      0.2.0
  *    Created:      29-11-2026
  *    Modified:     29-11-2026
  *    Author:       Sebastian Toyos
@@ -50,8 +50,8 @@ namespace app
 		int width, height;
 	};
 
-	// The machine is one per process (machine.h), so there is one CoreThread, started once: a second disc in
-	// the same run needs a machine that powers on again, which the machine doesn't do yet. //? #332
+	// The machine is one per process (machine.h), so there is one CoreThread. Each start() powers the machine on
+	// anew (machine::build, #332): a second disc in the same run starts from the state a fresh process starts from.
 	class CoreThread
 	{
 	public:
@@ -60,16 +60,16 @@ namespace app
 		explicit CoreThread(SDL_AudioStream* audio);
 		~CoreThread();
 
-		// Loads the BIOS and the disc, then starts the thread. False with the reason in `error`, and nothing runs.
-		// `maxFrames` > 0 stops the run after that many frames (the hash check); unpaced runs ignore the audio.
+		// Powers the machine on with the BIOS and the disc, then starts the thread. False with the reason in `error`,
+		// and nothing runs. `maxFrames` > 0 stops the run after that many frames (the hash check); unpaced runs ignore
+		// the audio. A run going is refused: stop() it first.
 		bool start(const std::string& biosPath, const std::string& discPath, int64_t maxFrames, bool unpaced,
 			std::string& error);
 		void stop();
 
 		// A run is going (stop() ends it: started() is false again, and the machine has run, see ran()).
 		bool started() const { return thread.joinable(); }
-		// The machine has powered on in this process: a second start() is refused until it can power on again
-		// (//? #332).
+		// The machine has powered on in this process at least once.
 		bool ran() const { return hasRun; }
 		bool finished() const { return done.load(); }
 		void setPaused(bool on);
@@ -90,6 +90,10 @@ namespace app
 		std::string discProduct() const { return product; }
 		// Every frame's hash of a run with a frame cap, in order; read it once finished() is true.
 		const std::vector<FrameHash>& frameHashes() const { return hashes; }
+		// The machine's fields of saturn_headless --trace's line for a capped run's last frame, from "f=" to "rt=" (its
+		// line less the frame's audio, " an=" on): what #332 compares to say a power-on reached a fresh process's
+		// state, memories and CPUs included, not only the picture. Empty for a run without a cap.
+		const std::string& endState() const { return endStateText; }
 
 	private:
 		void run();
@@ -107,6 +111,7 @@ namespace app
 		bool hasRun = false;
 		std::string title, product;
 		std::vector<FrameHash> hashes;
+		std::string endStateText;
 
 		mutable std::mutex lock;          // guards newest, pads, failureText
 		std::condition_variable wake;     // a pause lifted, a step asked for, or stop

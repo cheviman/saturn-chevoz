@@ -2,7 +2,7 @@
  *    Name:         main.cpp
  *    Description:  saturn, the native emulator with a window (#261): SDL3 for the window, audio, gamepads and file
  *                  dialogs, SDL_GPU to present, Dear ImGui for the menus; the machine runs on its own thread.
- *    Version:      0.1.0
+ *    Version:      0.2.0
  *    Created:      29-11-2026
  *    Modified:     29-11-2026
  *    Author:       Sebastian Toyos
@@ -30,6 +30,7 @@
 #include <fstream>
 #include <mutex>
 #include <string>
+#include <vector>
 
 // The window at a content scale of 1: 4:3, so the picture fills it edge to edge (960x720 is 320x240 three times).
 #define WINDOW_WIDTH       960
@@ -79,33 +80,49 @@ namespace app
 	{
 		std::fprintf(stderr,
 			"Usage: %s [--bios <file>] [--disc <file>] [--dev]\n"
-			"       %s --bios <file> --disc <file> --frames <n> --frame-hashes <file>\n"
+			"       %s --bios <file> --frames <n> --disc <file> --frame-hashes <file> [--disc <file> --frame-hashes <file>...]\n"
+			"          [--end-state <file>]\n"
 			"  --dev: the development layer's panels from the start\n"
 			"  --frames, --frame-hashes: no window; run n frames as fast as the machine goes and write each frame as\n"
-			"    \"<frame> <FNV-1a 32 of the RGBA, 8 hex digits> <width>x<height>\", saturn_headless --frame-hashes's line\n",
+			"    \"<frame> <FNV-1a 32 of the RGBA, 8 hex digits> <width>x<height>\", saturn_headless --frame-hashes's line.\n"
+			"    Several discs power the machine on one after another in this process, each into the --frame-hashes after it\n"
+			"  --end-state: a line a disc, in order: the machine's fields of saturn_headless --trace's line for its last frame\n",
 			program, program);
 	}
 
 	// The hash check of #261: the same machine and the same composition as the window, without a window, so its
-	// lines compare with saturn_headless --frame-hashes's.
-	static int runHashes(const std::string& bios, const std::string& disc, long long frames, const std::string& out)
+	// lines compare with saturn_headless --frame-hashes's. The discs power the machine on in turn on one CoreThread,
+	// as the window starts one game after another (#332), so a disc's lines here compare with its own in a fresh
+	// process.
+	static int runHashes(const std::string& bios, const std::vector<std::string>& discs, long long frames,
+		const std::vector<std::string>& outs, const std::string& endStatePath)
 	{
 		if(!SDL_Init(0)) { std::fprintf(stderr, "saturn: SDL_Init: %s\n", SDL_GetError()); return 1; }
-		CoreThread core(nullptr);
-		std::string error;
-		if(!core.start(bios, disc, frames, true, error)) { std::fprintf(stderr, "saturn: %s\n", error.c_str()); SDL_Quit(); return 1; }
-		while(!core.finished()) SDL_Delay(HASH_POLL_MS);
-		core.stop();
-		std::ofstream file(out, std::ios::binary);
-		if(!file.is_open()) { std::fprintf(stderr, "saturn: --frame-hashes: can't write %s\n", out.c_str()); SDL_Quit(); return 1; }
-		char line[64];
-		for(const FrameHash& h : core.frameHashes())
+		std::ofstream endStates;
+		if(!endStatePath.empty())
 		{
-			std::snprintf(line, sizeof line, "%lld %08x %dx%d\n", (long long)h.number, (unsigned)h.hash, h.width, h.height);
-			file << line;
+			endStates.open(endStatePath, std::ios::binary);
+			if(!endStates.is_open()) { std::fprintf(stderr, "saturn: --end-state: can't write %s\n", endStatePath.c_str()); SDL_Quit(); return 1; }
+		}
+		CoreThread core(nullptr);
+		for(size_t i = 0; i < discs.size(); i++)
+		{
+			std::string error;
+			if(!core.start(bios, discs[i], frames, true, error)) { std::fprintf(stderr, "saturn: %s\n", error.c_str()); SDL_Quit(); return 1; }
+			while(!core.finished()) SDL_Delay(HASH_POLL_MS);
+			core.stop();
+			std::ofstream file(outs[i], std::ios::binary);
+			if(!file.is_open()) { std::fprintf(stderr, "saturn: --frame-hashes: can't write %s\n", outs[i].c_str()); SDL_Quit(); return 1; }
+			char line[64];
+			for(const FrameHash& h : core.frameHashes())
+			{
+				std::snprintf(line, sizeof line, "%lld %08x %dx%d\n", (long long)h.number, (unsigned)h.hash, h.width, h.height);
+				file << line;
+			}
+			if(endStates.is_open()) endStates << core.endState() << '\n';
+			if(!core.failure().empty()) { std::fprintf(stderr, "saturn: %s: %s\n", discs[i].c_str(), core.failure().c_str()); SDL_Quit(); return 1; }
 		}
 		SDL_Quit();
-		if(!core.failure().empty()) { std::fprintf(stderr, "saturn: %s\n", core.failure().c_str()); return 1; }
 		return 0;
 	}
 
@@ -124,9 +141,23 @@ namespace app
 		return SDL_GPU_PRESENTMODE_VSYNC;
 	}
 
+	// The disc and the BIOS given at the start power the machine on by themselves, once; after that a disc powers it
+	// on when it is chosen (powerOnWith).
 	static void startIfReady(App& app)
 	{
 		if(app.core->started() || app.core->ran() || app.biosPath.empty() || app.discPath.empty()) return;
+		std::string error;
+		if(!app.core->start(app.biosPath, app.discPath, 0, false, error)) app.notice = error;
+	}
+
+	// A disc chosen once the machine has run: the game going, if any, is powered off and the machine powers on again
+	// with the new disc (#332), from the state a fresh process starts from (machine::build).
+	static void powerOnWith(App& app, Presenter& presenter, Frame& frame, const std::string& disc)
+	{
+		app.discPath = disc;
+		app.core->stop();
+		presenter.forget();
+		frame = Frame{};
 		std::string error;
 		if(!app.core->start(app.biosPath, app.discPath, 0, false, error)) app.notice = error;
 	}
@@ -230,7 +261,7 @@ namespace app
 				if(takePending(pendingBios, path)) app.biosPath = path;
 				if(takePending(pendingDisc, path))
 				{
-					if(core.started() || core.ran()) app.notice = "Restart saturn to change the disc: the machine powers on once per run for now (#332).";
+					if(core.ran()) powerOnWith(app, presenter, frame, path);
 					else app.discPath = path;
 				}
 				startIfReady(app);
@@ -337,16 +368,18 @@ int main(int argc, char** argv)
 {
 	using namespace saturn::app;
 	App app;
-	std::string hashes;
+	std::vector<std::string> discs, hashes;
+	std::string endState;
 	long long frames = 0;
 	for(int i = 1; i < argc; i++)
 	{
 		const std::string arg = argv[i];
 		const bool hasValue = i + 1 < argc;
 		if(arg == "--bios" && hasValue) app.biosPath = argv[++i];
-		else if(arg == "--disc" && hasValue) app.discPath = argv[++i];
+		else if(arg == "--disc" && hasValue) discs.push_back(argv[++i]);
 		else if(arg == "--frames" && hasValue) frames = std::atoll(argv[++i]);
-		else if(arg == "--frame-hashes" && hasValue) hashes = argv[++i];
+		else if(arg == "--frame-hashes" && hasValue) hashes.push_back(argv[++i]);
+		else if(arg == "--end-state" && hasValue) endState = argv[++i];
 		else if(arg == "--dev")
 		{
 #if SATURN_DEV_LAYER
@@ -358,10 +391,12 @@ int main(int argc, char** argv)
 		}
 		else { usage(argv[0]); return 2; }
 	}
-	if(!hashes.empty() || frames > 0)
+	if(!hashes.empty() || frames > 0 || !endState.empty())
 	{
-		if(hashes.empty() || frames <= 0 || app.biosPath.empty() || app.discPath.empty()) { usage(argv[0]); return 2; }
-		return runHashes(app.biosPath, app.discPath, frames, hashes);
+		if(hashes.empty() || hashes.size() != discs.size() || frames <= 0 || app.biosPath.empty()) { usage(argv[0]); return 2; }
+		return runHashes(app.biosPath, discs, frames, hashes, endState);
 	}
+	if(discs.size() > 1) { usage(argv[0]); return 2; }
+	if(!discs.empty()) app.discPath = discs[0];
 	return runWindow(app);
 }

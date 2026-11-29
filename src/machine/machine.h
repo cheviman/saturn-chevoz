@@ -2,7 +2,7 @@
  *    Name:         machine.h
  *    Description:  The emulated console as one machine: its chips, the frame loop, the BIOS and the disc loader, shared
  *                  by saturn_headless and saturn's window (#261: one loader, not two).
- *    Version:      0.1.0
+ *    Version:      0.2.0
  *    Created:      29-11-2026
  *    Modified:     29-11-2026
  *    Author:       Sebastian Toyos
@@ -25,8 +25,9 @@
 #include <vector>
 
 // One machine per process: the state headless.cpp kept in file statics (htmlsaturn's index.html globals), moved here
-// as it was, so the headless's runs stay byte for byte what they were. A second machine in one process (a libretro
-// frontend reloading the core, #267) is that issue's to need.
+// as it was, so the headless's runs stay byte for byte what they were. It powers on again in the same process (#332):
+// build() takes apart the machine an earlier power-on left and builds it anew, so saturn's window changes the disc
+// and a libretro frontend reloads its content (#267) without a new process. Two machines at once remain out of reach.
 namespace saturn
 {
 namespace machine
@@ -83,8 +84,16 @@ namespace machine
 	extern bool fullNamesDisc;
 
 	const RegionInfo& currentRegion();
-	// Wires the chips as a console; once per process, before applyBios.
+	// Wires the chips as a console, before applyBios. A machine built before in this process is powered off first
+	// (powerOff), so every power-on starts from the state a fresh process starts from (#332).
 	void build();
+	// Takes the machine apart: the chips, the disc and the cartridge freed, the bus and the scheduler built anew where
+	// they are, and every piece of the machine's state above back to what the process starts with. What the caller
+	// chose for the slot and the backup memories (cartOverride, unformattedBackup, fullNamesDisc) stays: it is the
+	// caller's setting, not the machine's state. What the console's battery keeps across a power cycle (the backup
+	// memory, SMEM, the clock) is not kept here: a fresh process gets the memories from their files (--backup,
+	// --smem-file) and the clock from the bus's constructor, and so does the next power-on.
+	void powerOff();
 	void runFrame();
 	void reset();
 	void applyBios(const std::string& name, const uint8_t* data, size_t size);
