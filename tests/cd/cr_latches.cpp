@@ -8,7 +8,7 @@
  *                  console's answer once it is known. Built with -DCR_LATCHES_CONTROL=1 against the core before
  *                  1fd8da5 (CMakeLists.txt, SATURN_EMU_CORE_BEFORE_1FD8DA5) it is the control: it must fail where
  *                  one set of latches differs from two, and give what that core gave the disc.
- *    Version:      0.2.0
+ *    Version:      0.2.1
  *    Created:      27-11-2026
  *    Modified:     29-11-2026
  *    Author:       Sebastian Toyos
@@ -37,6 +37,12 @@ namespace
 
 	// HIRQ (handshake interrupt request) register, word at 0x25890008
 	constexpr uint32_t HIRQ = 0x25890008;
+
+	// CR1-CR4 in the core's cdRegs: 16-bit registers 4 bytes apart from offset 0x18 to 0x25 (SystemBus::CD_CR_FIRST)
+	constexpr uint32_t CR_REG_FIRST = 0x18;
+	constexpr uint32_t CR_REG_LAST = 0x24;
+	constexpr uint32_t CR_REG_STRIDE = 4;
+	constexpr uint32_t CR_REG_BYTES = 2;
 
 	// HIRQ's CMOK: the block takes a command (Janus's cd-block-internal.h; SAROO's Firm_Saturn/main.h:90). A write to
 	// HIRQ clears the bits written 0 and keeps the rest (Janus's cd_block_cmd_execute).
@@ -133,6 +139,17 @@ namespace
 		std::vector<uint8_t> image(BLANK_SECTORS * SECTOR_BYTES, 0);
 		if(!b.reader.loadImage(image.data(), image.size(), "blank.iso")) return false;
 		b.bus = std::make_unique<saturn::SystemBus>();
+#if CR_LATCHES_CONTROL
+		// The core before 1fd8da5 leaves cdRegs uninitialized (as every core before #234's fix of system_bus.h), so its
+		// holes between CR1-CR4 read what the heap held: on Linux 0x26 read other than 0. The control gets them as the
+		// fixed core has them, zero, so it differs from the current core only by the latches. The four registers
+		// themselves the constructor writes (the signature) and are kept.
+		for(uint32_t off = 0; off < b.bus->cdRegs.size(); off++)
+		{
+			const bool reg = off >= CR_REG_FIRST && off <= CR_REG_LAST + 1 && ((off - CR_REG_FIRST) % CR_REG_STRIDE) < CR_REG_BYTES;
+			if(!reg) b.bus->cdRegs[off] = 0;
+		}
+#endif
 		return b.bus->mountDisc(&b.reader);
 	}
 
