@@ -70,6 +70,24 @@ constexpr int VDP2_TVMD_LSMD_SHIFT = 6;
 constexpr int VDP2_TVMD_LSMD_MASK = 0x3;
 constexpr int VDP2_TVMD_LSMD_DOUBLE_DENSITY = 0x3;
 constexpr int VDP2_TVMD_HRESO_EXCLUSIVE = 0x4;
+// TVMD DISP (bit 15): 0 means the picture is not shown on TV screen, 1 means it is (ST-058-R2 p.16;
+// the bit configuration map, section 15.3, p.267).
+constexpr uint16_t VDP2_REG_TVMD = 0x00;
+constexpr uint16_t VDP2_TVMD_DISP = 0x8000;
+// THE FRAME WITH THE DISPLAY OFF (#249): the colour the VDP2 outputs over the whole frame while DISP is 0.
+// What the manual says, and why black was chosen over the border colour:
+//  - With DISP at 0, no picture appears on the TV screen (p.267). It does not say what is output instead.
+//  - The border area, the standard display area minus the set display area, shows black or the
+//    back screen depending on BDCLMD (TVMD bit 8): 0 black, 1 the back screen
+//    (section 2.3, Figure 2.2, p.15, p.267). That area lies inside the vertical display period.
+//  - With DISP at 0 the VBLANK bit of TVSTAT always reads 1 (TVSTAT, p.21; system_bus.cpp): the chip has no
+//    vertical display period at all, and the video signal in the blanking interval is at blanking level, black.
+// So with no display period there is no border for BDCLMD to colour, and the frame is the blanking's black
+// whatever BDCLMD and the back screen hold. The other reading, that DISP 0 only blanks the picture and the
+// whole screen becomes border (black or the back screen by BDCLMD), is what the console decides.
+//? Black is the reading of the manual, not a measurement: sdk/tests/dispoff's disc turns the display off
+//? with a red back screen under BDCLMD 1 and then 0, and the console's photo settles it (#249).
+constexpr std::array<int, 3> VDP2_BLANKING_RGB = { 0, 0, 0 };
 // In double-density interlace the window's vertical coordinates drop bit 0 (Table 8.2, ST-058-R2 p.183): the
 // register's value shifted right by one is the field's line, as a frame line shifted right by one is.
 constexpr int VDP2_WINDOW_Y_DOUBLE_DENSITY_SHIFT = 1;
@@ -1042,6 +1060,9 @@ void Vdp2::render(Vdp2Config* cfg)
 
 	// The sprite layer's window, for the VDP1 compositor (#159).
 	this->_windowSpriteLayer();
+	// #249: with the display off no picture goes out, the sprite layer's included: the VDP1 compositor reads a 0
+	// in spriteShown as a sprite the VDP2 does not show, so the frame stays the blanking's colour.
+	if(cfg->displayOff) this->_fillField(this->spriteShown, 0);
 	// The line color under the sprite layer, for the VDP1 compositor (#168).
 	this->_lineColorSpriteLayer();
 
@@ -1092,12 +1113,12 @@ void Vdp2::render(Vdp2Config* cfg)
 
 // ---------------------------------------------------------------------------
 // configFromRegisters(): decodes the real registers and builds the cfg.
-// Returns null if the display is off (TVMD DISP=0). Public signature.
+// With the display off (TVMD DISP=0) it is the blanking frame (#249): displayOff set, the back screen the
+// blanking's colour and no screens. Never null. Public signature.
 // ---------------------------------------------------------------------------
 Vdp2::Vdp2Config* Vdp2::configFromRegisters()
 {
-	const uint16_t tvmd = this->_r(0x00);
-	if(!(tvmd & 0x8000)) return nullptr;          // DISP off -> no signal
+	const uint16_t tvmd = this->_r(VDP2_REG_TVMD);
 
 	// #170: the back screen and line color screen tables hold one entry per line of the frame (Figures 7.2 and
 	// 7.4, ST-058-R2 pp.173-175; in double-density interlace both fields' lines, stored together), and they are
@@ -1105,6 +1126,20 @@ Vdp2::Vdp2Config* Vdp2::configFromRegisters()
 	// before it draws: read with the previous frame's height, the frame where VRESO or LSMD grows it read the
 	// lines past the old height out of the tables' end.
 	this->_configureResolution();
+
+	// #249: with DISP at 0 the VDP2 still sends a frame of the size TVMD's other bits give (the TV keeps its sync;
+	// only the picture goes) and the blanking colour over all of it (VDP2_BLANKING_RGB says why black), opaque and
+	// with no offset; no screen is read, so there are no cycle faults either. render() draws it as any other frame.
+	//? That the size follows HRESO, VRESO and LSMD with DISP at 0 is not in the manual: a frame with no picture
+	//? has no visible size, so the frame image keeps the one the program set, which is what the TV's sync shows.
+	if(!(tvmd & VDP2_TVMD_DISP))
+	{
+		auto off = new Vdp2Config();
+		off->displayOff = true;
+		off->bs.color = VDP2_BLANKING_RGB;
+		off->bs.alpha = VDP2_ALPHA_OPAQUE;
+		return off;
+	}
 
 	const uint16_t ramctl = this->_r(VDP2_REG_RAMCTL);
 	const int colorMode = (ramctl >> VDP2_RAMCTL_CRMD_SHIFT) & VDP2_RAMCTL_CRMD_MASK;    // CRMD: Color RAM mode

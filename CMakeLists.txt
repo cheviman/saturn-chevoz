@@ -196,6 +196,11 @@ add_test(NAME vdp2_line_tables COMMAND test_vdp2_line_tables)
 add_executable(test_vdp2_compose tests/vdp2/compose.cpp)
 target_link_libraries(test_vdp2_compose PRIVATE saturn_core)
 add_test(NAME vdp2_compose COMMAND test_vdp2_compose)
+# The frame with the display off (#249): TVMD DISP 0 gives the frame TVMD's other bits size, all of it the blanking's
+# colour with no screen or sprite, under BDCLMD 0 and 1; the control is the same scene with DISP 1.
+add_executable(test_vdp2_display_off tests/vdp2/display_off.cpp)
+target_link_libraries(test_vdp2_display_off PRIVATE saturn_core)
+add_test(NAME vdp2_display_off COMMAND test_vdp2_display_off)
 
 # The VDP1's high-speed shrink against ST-013-R3 (#133) and the dots a scaled sprite shows without it (#165):
 # scaled and distorted sprites, reduced and enlarged, HSS on and off, show the columns hss.py works out from the

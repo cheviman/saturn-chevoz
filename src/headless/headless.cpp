@@ -704,13 +704,13 @@ namespace
 
 	// The frame as frame.mjs composes it (htmlsaturn's index.html, drawTv): VDP2's layers, then VDP1's
 	// framebuffer composed by priority, and every sprite pixel compose() leaves opaque (alpha not 0) put
-	// over the VDP2 frame, byte by byte; the VDP2 frame keeps its own alpha. Returns 0 written, 1 no video
-	// or a compose error, with frame.mjs's FAIL line on stdout (sdk/tests/framecheck.py reads it, #154), 2 the
-	// file could not be written.
-	static int writeFramePng(const std::string& path, int frames)
+	// over the VDP2 frame, byte by byte; the VDP2 frame keeps its own alpha. Returns 0 written, 1 a compose
+	// error, with frame.mjs's FAIL line on stdout (sdk/tests/framecheck.py reads it, #154), 2 the file could not
+	// be written. With the display off (TVMD DISP 0) the frame is the one the VDP2 outputs then, the blanking's
+	// colour at the resolution TVMD gives, and is written like any other (#249; frame.mjs still says "no video").
+	static int writeFramePng(const std::string& path)
 	{
 		std::unique_ptr<Vdp2::Vdp2Config> cfg(vdp2->configFromRegisters());
-		if(!cfg) { std::cout << "FAIL no video configured after " << frames << " frames" << std::endl; return 1; }
 		vdp1->publishSpriteWindow();   // the VDP2 reads the sprite window from the VDP1's display bank (#132)
 		// Double-density interlace: render() draws one field a call (vdp2.cpp), so the picture gets both fields of
 		// these registers and memory, as the TV weaves them (#211); otherwise one call, as before.
@@ -738,7 +738,7 @@ namespace
 			fb[i] = (*sprites)[i]; fb[i + 1] = (*sprites)[i + 1]; fb[i + 2] = (*sprites)[i + 2];
 		}
 		if(!writePng(path, vdp2->width, vdp2->height, fb)) { std::cerr << "HEADLESS: --png: can't write " << path << std::endl; return 2; }
-		std::clog << "HEADLESS: frame " << vdp2->width << "x" << vdp2->height << " -> " << path << std::endl;
+		std::clog << "HEADLESS: frame " << vdp2->width << "x" << vdp2->height << (cfg->displayOff ? " (display off)" : "") << " -> " << path << std::endl;
 		return 0;
 	}
 }
@@ -1171,7 +1171,7 @@ int main(int argc, char** argv)
 			{ std::cerr << "HEADLESS: --backup: can't write " << backupPath << std::endl; delete vdp2; delete vdp1; return 2; }
 		if(!cartBackupPath.empty() && !writeBackupImage(cartBackupPath, cart->bufferRaw(), cart->buf.size()))
 			{ std::cerr << "HEADLESS: --cart-backup: can't write " << cartBackupPath << std::endl; delete vdp2; delete vdp1; return 2; }
-		const int pngResult = pngPath.empty() ? 0 : writeFramePng(pngPath, maxFrames);
+		const int pngResult = pngPath.empty() ? 0 : writeFramePng(pngPath);
 		if(traceMode || frameMode) { delete vdp2; delete vdp1; return pngResult; }
 
 		std::string reason = hangDetected ? "hang-detected" : (tvmdSawDisp ? "frame-cap" : "video-never-started");
