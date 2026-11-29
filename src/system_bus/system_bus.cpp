@@ -1,9 +1,9 @@
 /**
  *    Name:         system_bus.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.7
+ *    Version:      0.1.8
  *    Created:      17-11-2026
- *    Modified:     28-11-2026
+ *    Modified:     29-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -1157,6 +1157,57 @@ void SystemBus::_cdCommand()
 bool SystemBus::_cdDecodes(uint32_t a)
 {
     return (a & 0x7000) == 0;
+}
+
+// The block's register an access reaches: A5-A2 pick one of sixteen 16-bit registers and A1 is not looked at, so
+// 0x2589001A is CR1 and 0x25890027 CR4 (SAROO's tech.txt; the console answered cr_latches 0.1.0 so, #234). A longword is
+// two 16-bit cycles of the A-bus (CS2 with A19 = 1 is a 16-bit space) to the same register: at 0x25890018 the console
+// read 07000700, CR1 twice.
+//ok, 29-11-2026
+uint32_t SystemBus::_cdRegister(uint32_t a)
+{
+	return ((a >> CD_REG_SELECT_SHIFT) & CD_REG_SELECT_MASK) << CD_REG_SELECT_SHIFT;
+}
+
+// One 16-bit read cycle of register `reg`. With a disc, the data register gives the transfer's next word and reading
+// CR4 marks the response as read (it lets the periodic report in, #232).
+uint16_t SystemBus::_cdReadReg(uint32_t reg)
+{
+	if(reg == CD_REG_HIRQ) return this->cdHirq;
+	if(reg == CD_REG_HIRQ_MASK) return this->cdHirqMask;
+	if(this->cd)
+	{
+		if(reg == CD_REG_DTR) return static_cast<uint16_t>(this->_cdReadDtr(2));
+		if(reg == CD_REG_CR4) this->cd->resultsRead = true;
+	}
+	return static_cast<uint16_t>(this->_readRegBE(this->cdRegs.data(), reg, 2));
+}
+
+// One 16-bit write cycle to register `reg`. `strobe` false holds back the command a write to CR4 requests: see the
+// longword in _mmioWrite.
+void SystemBus::_cdWriteReg(uint32_t reg, uint16_t value, bool strobe)
+{
+	// HIRQ: the hardware clears with ZEROS (HIRQ &= val in Yabause cs2.c and in Mednafen cdb.cpp). The value written
+	// is the mask of bits to KEEP, not the bits to clear: the BIOS writes 0xFFBE to lower CMOK (bit0) and ESEL (bit6)
+	// before sending a command and leave the rest intact.
+	if(reg == CD_REG_HIRQ) { this->cdHirq &= value; this->_cdUpdateIrq(); return; }
+	if(reg == CD_REG_HIRQ_MASK) { this->cdHirqMask = value; this->_cdUpdateIrq(); return; }
+	// With a Put Sector Data in progress the data register takes the words to the buffer, not to cdRegs. Mirror of
+	// the read in _cdReadReg.
+	if(reg == CD_REG_DTR && this->cd && this->cd->dt.active && this->cd->dt.writing)
+	{
+		this->_cdWriteDtr(value, 2);
+		return;
+	}
+	// CR1-CR4: what the host writes goes to the command latches, not to the responses it reads at the same addresses
+	// (#232; the console: a host write to CR1 is not read back, #234). With one set, a periodic report the block wrote
+	// between the host's CR3 and its CR4 was taken as the command: Sonic 3D Blast's Get Status ran as 0x23 and was
+	// rejected, and its next file never loaded (docs/decisions.md).
+	if(reg >= CD_CR_FIRST && reg <= CD_REG_CR4) this->_writeRegBE(this->cdHostCr.data(), reg - CD_CR_FIRST, value, 2);
+	else this->_writeRegBE(this->cdRegs.data(), reg, value, 2);
+	// Writing CR4 REQUESTS the command; the response arrives when the CD block finishes processing it (see
+	// _cdCommandRequest and the timing model above).
+	if(reg == CD_REG_CR4 && strobe) this->_cdCommandRequest();
 }
 
 void SystemBus::formatBackup()
@@ -4529,20 +4580,21 @@ uint32_t SystemBus::_mmioReadDevice(uint32_t a, int size)
 		// The block does NOT answer across the whole 64 KB: see _cdDecodes. What falls
 		// outside is the A-Bus CARTRIDGE area, and without a cartridge nobody answers.
 		if(!SystemBus::_cdDecodes(a)) return 0;
-		uint32_t off = a & 0x3F;
-		if(off == 0x08) return this->cdHirq;              // HIRQ status
-		if(off == 0x0C) return this->cdHirqMask;          // HIRQ mask
-		// With a disc: the first 4 bytes are the data register (DTR), and reading
-		// CR4 (0x24) marks the response as read (enables the periodic report).
-		if(this->cd)
+		// The register A5-A2 pick, whatever A1-A0 hold, a misaligned access too (the SH-2's address error lets its
+		// cycle go on: Sh2::_addressError): see _cdRegister.
+		const uint32_t reg = SystemBus::_cdRegister(a);
+		// A longword is two cycles to the same register, the upper half first: the data register gives two words.
+		if(size == 4)
 		{
-			if(off < 0x04 && size >= 2) return this->_cdReadDtr(size);
-			if(off == 0x24) this->cd->resultsRead = true;
+			const uint32_t high = this->_cdReadReg(reg);
+			const uint32_t low = this->_cdReadReg(reg);
+			return (high << CD_REG_HALF_SHIFT) | low;
 		}
-		//? A misaligned read past the last register (see the write path) is not known either: it reads 0, not past
-		//? the registers (#232, #233).
-		if(off + static_cast<uint32_t>(size) > this->cdRegs.size()) return 0;
-		return this->_readRegBE(this->cdRegs.data(), off, size);
+		if(size == 2) return this->_cdReadReg(reg);
+		//? A byte read: its lane of the register, by A0. Not measured on the console; the data register's byte gives
+		//? the cdRegs byte and takes no word of the transfer, as before #234.
+		const uint32_t word = reg == CD_REG_DTR ? this->_readRegBE(this->cdRegs.data(), reg, 2) : this->_cdReadReg(reg);
+		return (a & CD_REG_BYTE_LANE) ? (word & CD_REG_BYTE_MASK) : (word >> CD_REG_BYTE_SHIFT);
 	}
 
 	// SCSP (0x05B00000 - 0x05BFFFFF): sound registers (shared with the 68k).
@@ -5076,36 +5128,37 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 			// CR1-CR4 and, at reg 9 (0x25895025 -> off 0x24), would have fired a
 			// CD block command nobody asked for.
 			if(!SystemBus::_cdDecodes(a)) return;
-			uint32_t off = a & 0x3F;
-			// HIRQ: the hardware clears with ZEROS (HIRQ &= val in Yabause cs2.c and in
-			// Mednafen cdb.cpp). The value written is the mask of bits to KEEP,
-			// not the bits to clear: the BIOS writes 0xFFBE to lower CMOK (bit0) and
-			// ESEL (bit6) before sending a command and leave the rest intact.
-			if(off == 0x08) { this->cdHirq &= (value & 0xFFFF); this->_cdUpdateIrq(); return; }
-			if(off == 0x0C) { this->cdHirqMask = value & 0xFFFF; this->_cdUpdateIrq(); return; }
-			// With a Put Sector Data in progress, the first 4 bytes are the data
-			// register (DTR) and what the host writes goes to the buffer, not to cdRegs. Mirror of
-			// the DTR read in _mmioRead.
-			if(off < 0x04 && size >= 2 && this->cd && this->cd->dt.active && this->cd->dt.writing)
+			// The register A5-A2 pick, a misaligned access too: the console's block took a command from a word write
+			// at 0x25890025 and a longword at 0x25890027, each an SH-2 address error (cr_latches 0.1.0, #234).
+			const uint32_t reg = SystemBus::_cdRegister(a);
+			// A longword is two cycles to the same register, the upper half first: the data register takes two words.
+			//? Which half CR1-CR4 keep and whether the block takes two commands from a longword at CR4 are not
+			//? measured: the console's longword at 0x25890027 brought one answer back. The SH-1 can't have taken the
+			//? first cycle's command before the second, so one command is requested, after the second.
+			if(size == 4)
 			{
-				this->_cdWriteDtr(value, size);
+				this->_cdWriteReg(reg, static_cast<uint16_t>(value >> CD_REG_HALF_SHIFT), false);
+				this->_cdWriteReg(reg, static_cast<uint16_t>(value & CD_REG_WORD_MASK), true);
 				return;
 			}
-			// CR1-CR4: what the host writes goes to the command latches, not to the responses it reads at the same
-			// addresses (#232). With one set, a periodic report the block wrote between the host's CR3 and its CR4 was
-			// taken as the command: Sonic 3D Blast's Get Status ran as 0x23 and was rejected, and its next file never
-			// loaded (docs/decisions.md).
-			// An access goes to a set of latches only when it fits in it whole: a misaligned word or longword (an SH-2
-			// address error, whose access still reaches the bus: Sh2::_addressError) would otherwise write past it.
-			//? What the block does with a misaligned access past its last register is not known: it is dropped (#233).
-			const uint32_t end = off + static_cast<uint32_t>(size);
-			if(off >= CD_CR_FIRST && end <= CD_CR_FIRST + this->cdHostCr.size())
-				this->_writeRegBE(this->cdHostCr.data(), off - CD_CR_FIRST, value, size);
-			else if(end <= this->cdRegs.size())
-				this->_writeRegBE(this->cdRegs.data(), off, value, size);
-			// Writing CR4 REQUESTS the command; the response arrives when the CD block finishes
-			// processing it (see _cdCommandRequest and the timing model above).
-			if(off == 0x24) this->_cdCommandRequest();
+			if(size == 2) { this->_cdWriteReg(reg, static_cast<uint16_t>(value & CD_REG_WORD_MASK), true); return; }
+			//? A byte write: its lane of the register, by A0, the other lane kept (HIRQ: its bits kept, not cleared),
+			//? and at CR4 a command, as a word write is. Not measured on the console. The data register's byte goes
+			//? to cdRegs, as before #234.
+			const bool low = (a & CD_REG_BYTE_LANE) != 0;
+			const uint32_t byte = value & CD_REG_BYTE_MASK;
+			if(reg == CD_REG_HIRQ)
+			{
+				const uint32_t keep = low ? ((CD_REG_BYTE_MASK << CD_REG_BYTE_SHIFT) | byte) : ((byte << CD_REG_BYTE_SHIFT) | CD_REG_BYTE_MASK);
+				this->_cdWriteReg(reg, static_cast<uint16_t>(keep), true);
+				return;
+			}
+			if(reg == CD_REG_DTR) { this->_writeRegBE(this->cdRegs.data(), reg + (low ? 1 : 0), byte, 1); return; }
+			const uint32_t old = reg == CD_REG_HIRQ_MASK ? this->cdHirqMask
+				: (reg >= CD_CR_FIRST && reg <= CD_REG_CR4) ? this->_readRegBE(this->cdHostCr.data(), reg - CD_CR_FIRST, 2)
+				: this->_readRegBE(this->cdRegs.data(), reg, 2);
+			const uint32_t merged = low ? ((old & (CD_REG_BYTE_MASK << CD_REG_BYTE_SHIFT)) | byte) : ((byte << CD_REG_BYTE_SHIFT) | (old & CD_REG_BYTE_MASK));
+			this->_cdWriteReg(reg, static_cast<uint16_t>(merged), true);
 			return;
 		}
 		// SCSP (0x05B00000 - 0x05BFFFFF): sound registers.
