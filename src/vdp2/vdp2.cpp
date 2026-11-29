@@ -1,7 +1,7 @@
 /**
  *    Name:         vdp2.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.7
+ *    Version:      0.1.8
  *    Created:      17-11-2026
  *    Modified:     29-11-2026
  *    Author:       Sebastian Toyos
@@ -20,6 +20,7 @@
 #include "vdp2/vdp2.h"
 #include "vdp2_worker/vdp2_worker.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -148,6 +149,8 @@ Vdp2::Vdp2(SystemBus* bus)
     this->fbBeforeOffset = std::vector<uint8_t>(this->width * this->height * VDP2_FB_BYTES_PER_PIXEL);
     this->_images = std::vector<ComposeEntry>(static_cast<size_t>(this->width) * this->height * VDP2_COMPOSE_DEPTH);
     this->_lncOfPixel = std::vector<uint8_t>(static_cast<size_t>(this->width) * this->height * VDP2_OFFSET_CHANNELS);
+    this->_gradDots = std::vector<uint8_t>(static_cast<size_t>(this->width) * this->height * VDP2_OFFSET_CHANNELS);
+    this->_gradOn = std::vector<uint8_t>(static_cast<size_t>(this->width) * this->height);
     // Where the sprite layer's window lets it show (#159); with no window, everywhere.
     this->spriteShown = std::vector<uint8_t>(this->width * this->height, 1);
     // The line color under the sprite layer, per line (#168); none inserted until SPLCEN asks.
@@ -321,6 +324,15 @@ void Vdp2::_putPixelLayer(int i, int j, const std::array<int, 3>& rgb, const Lay
 	e.rank = static_cast<uint8_t>(prio * VDP2_COMPOSE_RANK_STEP + layer.order + 1);
 	e.flags = static_cast<uint8_t>((cc ? VDP2_COMPOSE_CC : 0) | (makeCC ? VDP2_COMPOSE_WINCC : 0));
 
+	// The gradation's screen keeps its dot whether or not it ends up among the images here: the dots to the right
+	// of this one read it (#293)
+	if(layer.gradation)
+	{
+		uint8_t* d = &this->_gradDots[p * VDP2_OFFSET_CHANNELS];
+		d[0] = e.r; d[1] = e.g; d[2] = e.b;
+		this->_gradOn[p] = 1;
+	}
+
 	ComposeEntry* s = &this->_images[p * VDP2_COMPOSE_DEPTH];
 	int k = 0;
 	while(k < VDP2_COMPOSE_DEPTH && s[k].layer != VDP2_COMPOSE_BACK && s[k].layer != VDP2_COMPOSE_EMPTY && s[k].rank > e.rank) k++;
@@ -367,6 +379,21 @@ bool Vdp2::_cramMsb(int index, int mode)
 // fourth. The top image also gives the pixel its priority number, its shadow bit (SDCTL), the color offset added
 // afterwards (CLOFEN's note, p.251, #132) and the ratio a sprite on top of it reads under CCRTMD (#168); and
 // fbBeforeOffset gets it as it is, the second image of a sprite that is the top image (#157).
+//
+// The gradation calculation (12.2, pp.238-239, #293): with CCCTL's BOKEN, BOKN's screen is shaded, its dot at x
+// blended with its dots at x-1 and x-2, 1:1:2 in quarters of each channel, and "the added results of the area in
+// which the designated screen becomes the top or second image is forced to be the second image": where that screen
+// is the top image, the second image is its own shaded dot (Figure 12.4, p.239, screen C over the back screen); where
+// it is the second, its shaded dot replaces it; elsewhere nothing changes. Only the normal TV modes and color RAM
+// mode 0 take it (p.238).
+//? What the chip does with BOKEN in hi-res, on the exclusive monitor or in color RAM mode 1 or 2 is not in the
+//? manual: no gradation is done there, and EXCCEN stays ignored as BOKEN at 1 makes it (p.241).
+//? "It is not possible to insert the line color screen" with it (p.239): where the shaded dot is the second image
+//? it wins over the line color screen; elsewhere LNCLEN is still obeyed, which the manual does not settle.
+//? Which dots the chip blends at the line's first two dots, and at a transparent dot of the screen to the left
+//? ("correct calculation cannot be done by that boundary", p.239), is not in the manual: the nearest dot of the
+//? screen on the right of the missing one is taken (at the line's dot 0, the dot itself three times).
+//? The sprite (BOKN 000) is not shaded: it is not one of these images (#294).
 //? The sprite is not one of these images: the VDP1 compositor puts it over this frame afterwards, so a screen in
 //? front of a sprite blends with the image under it here, not with the sprite, and the extended color calculation
 //? never takes the sprite in (#294).
@@ -377,9 +404,10 @@ void Vdp2::_resolveImages(const Vdp2Config& cfg)
 	const int ccMode = cfg.ccMode;
 	const int hreso = this->_r(0x00) & VDP2_TVMD_HRESO_MASK;
 	// BOKEN set to 1 causes this bit to be disregarded; applies only in normal modes (p.241)
-	//? The gradation calculation BOKEN turns on (12.2, pp.238-239) is not done: #293.
 	const bool extended = (ccctl & VDP2_CCCTL_EXCCEN) && !(ccctl & VDP2_CCCTL_BOKEN) && hreso <= VDP2_TVMD_HRESO_NORMAL_LAST;
 	const int cramMode = (this->_r(VDP2_REG_RAMCTL) >> VDP2_RAMCTL_CRMD_SHIFT) & VDP2_RAMCTL_CRMD_MASK;
+	// The gradation calculation, in the normal modes with color RAM mode 0 only (p.238)
+	const bool gradation = (ccctl & VDP2_CCCTL_BOKEN) && hreso <= VDP2_TVMD_HRESO_NORMAL_LAST && cramMode == 0;
 	const bool lnclCc = (ccctl & VDP2_CCCTL_LCCCEN) != 0;
 	const bool backShadow = (this->_r(0xE2) & 0x20) != 0;   // SDCTL BKSDEN, bit 5 (p.259)
 
@@ -399,6 +427,23 @@ void Vdp2::_resolveImages(const Vdp2Config& cfg)
 	const auto ratioOf = [&](const ComposeEntry& e) -> int {
 		if(e.layer == VDP2_COMPOSE_BACK || e.layer == VDP2_COMPOSE_EMPTY) return cfg.bs.alpha;
 		return (e.flags & VDP2_COMPOSE_WINCC) ? this->_layerTab[e.layer]->alpha : VDP2_ALPHA_OPAQUE;
+	};
+	// Whether an image is the gradation's screen
+	const auto isGradation = [&](const ComposeEntry& e) -> bool {
+		return e.layer != VDP2_COMPOSE_BACK && e.layer != VDP2_COMPOSE_EMPTY && this->_layerTab[e.layer]->gradation;
+	};
+	// The shaded dot at pixel p, column i, where the gradation's screen has a dot (p.238): a missing dot to the left
+	// is the nearest one on its right, as the //? above says
+	const auto shadedAt = [&](size_t p, int i) -> std::array<int, 3> {
+		const uint8_t* d0 = &this->_gradDots[p * VDP2_OFFSET_CHANNELS];
+		const uint8_t* d1 = (i >= 1 && this->_gradOn[p - 1]) ? &this->_gradDots[(p - 1) * VDP2_OFFSET_CHANNELS] : d0;
+		const uint8_t* d2 = (i >= 2 && this->_gradOn[p - 2]) ? &this->_gradDots[(p - 2) * VDP2_OFFSET_CHANNELS] : d1;
+		std::array<int, 3> c;
+		for(int k = 0; k < VDP2_OFFSET_CHANNELS; k++)
+			c[k] = (d2[k] >> VDP2_EXTENDED_QUARTER_SHIFT) * VDP2_GRADATION_LEFT2 +
+				(d1[k] >> VDP2_EXTENDED_QUARTER_SHIFT) * VDP2_GRADATION_LEFT1 +
+				(d0[k] >> VDP2_EXTENDED_QUARTER_SHIFT) * VDP2_GRADATION_SELF;
+		return c;
 	};
 
 	for(int j = this->_fieldStart; j < this->height; j += this->_fieldStep)
@@ -430,7 +475,23 @@ void Vdp2::_resolveImages(const Vdp2Config& cfg)
 				this->shadowOk[p] = l.sdEnable ? 1 : 0;
 				to[0] = static_cast<int16_t>(l.offsetColor[0]); to[1] = static_cast<int16_t>(l.offsetColor[1]); to[2] = static_cast<int16_t>(l.offsetColor[2]);
 
-				if(top.flags & VDP2_COMPOSE_CC)
+				// The gradation's screen as the top or the second image: its shaded dot is the second image (#293)
+				const bool gradTop = gradation && isGradation(top);
+				const ComposeEntry* gradImage = gradTop ? &top : ((gradation && isGradation(s[1])) ? &s[1] : nullptr);
+				std::array<int, 3> shaded{};
+				if(gradImage)
+				{
+					shaded = shadedAt(p, i);
+					// A sprite over this pixel has the gradation's screen as its second image, shaded too
+					if(gradTop) { raw[0] = static_cast<uint8_t>(shaded[0]); raw[1] = static_cast<uint8_t>(shaded[1]); raw[2] = static_cast<uint8_t>(shaded[2]); }
+				}
+
+				if((top.flags & VDP2_COMPOSE_CC) && gradImage)
+				{
+					// Under CCRTMD the ratio is the second image's screen's, the gradation's screen (p.241)
+					Vdp2::colorCalc(ccMode, l.alpha, ratioOf(*gradImage), shaded, r, g, b);
+				}
+				else if(top.flags & VDP2_COMPOSE_CC)
 				{
 					// The second image, and under it the third and the fourth: with the line color screen inserted
 					// the line color is the second image and the image under the top the third (Figure 12.3, p.237)
@@ -941,6 +1002,8 @@ int Vdp2::_testBothWindows(const WindowState& v, int x, int y)
 		this->fbBeforeOffset.resize(static_cast<size_t>(width) * height * VDP2_FB_BYTES_PER_PIXEL);
 	this->_images.assign(static_cast<size_t>(width) * height * VDP2_COMPOSE_DEPTH, ComposeEntry());
 	this->_lncOfPixel.resize(static_cast<size_t>(width) * height * VDP2_OFFSET_CHANNELS);
+	this->_gradDots.resize(static_cast<size_t>(width) * height * VDP2_OFFSET_CHANNELS);
+	this->_gradOn.resize(static_cast<size_t>(width) * height);
 		this->spriteShown.resize(static_cast<size_t>(width) * height);
 		this->spriteLineColor.resize(static_cast<size_t>(height) * VDP2_SPRITE_LNC_BYTES);
 		this->_fb32.clear();   // the 32-bit view was hanging off the old buffer
@@ -1053,6 +1116,8 @@ void Vdp2::render(Vdp2Config* cfg)
 			s[0] = back;
 			for(int k = 1; k < VDP2_COMPOSE_DEPTH; k++) s[k] = ComposeEntry();
 		}
+		// the gradation's screen has no dot on the line until it is drawn (#293)
+		std::fill_n(this->_gradOn.begin() + static_cast<std::ptrdiff_t>(j) * this->width, this->width, uint8_t(0));
 	}
 	// Line screen: color per line (or a single one) + its ratio, the second image of the top image whose screen has
 	// its bit in LNCLEN (_resolveImages).
@@ -1303,6 +1368,10 @@ void Vdp2::_configCommon(LayerConfig& layer, int bit, int ratio, int wctl)
 	layer.sprMode = (this->_r(VDP2_REG_SFPRMD) >> shift) & VDP2_SPECIAL_MODE_MASK;
 	layer.sccMode = (this->_r(VDP2_REG_SFCCMD) >> shift) & VDP2_SPECIAL_MODE_MASK;
 	layer.sfCodeB = (this->_r(VDP2_REG_SFSEL) & bit) != 0;
+	// #293: BOKN names the screen by a code of its own (p.240), RBG1 by NBG0's as its CCCTL bit is NBG0's
+	const uint16_t ccctl = this->_r(VDP2_REG_CCCTL);
+	layer.gradation = (ccctl & VDP2_CCCTL_BOKEN) &&
+		VDP2_BOKN_LAYER_BIT[(ccctl >> VDP2_CCCTL_BOKN_SHIFT) & VDP2_CCCTL_BOKN_MASK] == bit;
 	layer.wctl = wctl & 0xFF;
 	this->_readMosaic(layer, bit);
 }
