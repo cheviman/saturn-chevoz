@@ -334,6 +334,8 @@ public:
         uint32_t sample;
         std::array<int32_t, 3> tCount;
         std::array<int32_t, 3> tReload;
+        int32_t midiOutCount;   // bytes in the MIDI-OUT FIFO, the one being sent included (#277)
+        double midiOutLeft;     // samples until the byte being sent is out
         bool dmaInProgress;
         int64_t dmaRemaining;   // samples left; -= samples can pass 0 (a JS number)
         double dmaFrac;
@@ -582,6 +584,7 @@ public:
     void scspWrite(uint32_t off, uint32_t val, int size);
     void scspTick(uint32_t samples);
     void _scspSetPending(uint32_t bits);
+    void _scspClearPending(uint32_t bits);
     void _scspEvalInt();
     uint8_t scspLevel68k();
     void vblankIn();

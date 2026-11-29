@@ -1,9 +1,9 @@
 /**
  *    Name:         scsp.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.3.0
+ *    Version:      0.4.0
  *    Created:      17-11-2026
- *    Modified:     27-11-2026
+ *    Modified:     28-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -68,16 +68,14 @@ int TL_TABLE[256];
 int TABLE_LFO_SAWT_E[SCSP_LFO_LEN];
 int TABLE_LFO_SQUA_E[SCSP_LFO_LEN];
 int TABLE_LFO_TRI_E[SCSP_LFO_LEN];
-int TABLE_LFO_NOI_E[SCSP_LFO_LEN];
 int TABLE_LFO_SAWT_F[SCSP_LFO_LEN];
 int TABLE_LFO_SQUA_F[SCSP_LFO_LEN];
 int TABLE_LFO_TRI_F[SCSP_LFO_LEN];
-int TABLE_LFO_NOI_F[SCSP_LFO_LEN];
-// LFO counter step for each LFOF value (0-31).
-int TABLE_LFO_STEP[32];
-// Wave selection by PLFOWS/ALFOWS: 0=sawtooth 1=square 2=triangle 3=noise.
-const int* LFO_WAVES_F[4];
-const int* LFO_WAVES_E[4];
+// Samples each of the LFO's 256 steps takes, for each LFOF value (0-31).
+int TABLE_LFO_DIV[32];
+// Wave selection by PLFOWS/ALFOWS: 0=sawtooth 1=square 2=triangle (3, noise, has no table).
+const int* LFO_WAVES_F[SCSP_LFO_TABLE_WAVES];
+const int* LFO_WAVES_E[SCSP_LFO_TABLE_WAVES];
 
 int DIRECT_GAIN[2];
 
@@ -94,54 +92,46 @@ static void buildTables()
 	for(int i = 0; i < 256; i++)
 		TL_TABLE[i] = static_cast<int>(std::round(std::pow(10.0, (i * -0.3762) / 20.0) * 1024.0));
 
-	// LFO counter step: LFOF picks one of 32 frequencies. The table is
-	// filled backwards (31-i) because LFOF=0 is the slowest.
+	// LFOF picks one of 32 frequencies (Table 4.21, p. 77). Every one of the table's is 44,100 / 256 / j Hz, a
+	// whole number j of samples a step of the 256, with j going 1, 2, 3, 4, then by 2, by 4... by 128 every four
+	// LFOFs, from 1FH (172.3 Hz, j 1) down to 00H (0.17 Hz, j 1020). //? That the chip counts j samples a step is
+	// read from the table; the circuit isn't described. (Before #277 a rounded 10.10 step stood for j, and the
+	// slowest rates drifted up to 7 % off the table: 0.210 Hz for LFOF 02H's 0.23.)
 	for(int i = 0, j = 0; i < 32; i++)
 	{
 		j += 1 << (i >> 2);
-		double freq = (SCSP_FREQ / 256.0) / j;                   // LFO frequency in Hz
-		TABLE_LFO_STEP[31 - i] = static_cast<int>(std::round(freq * (SCSP_LFO_LEN / SCSP_FREQ) * (1 << SCSP_LFO_LB)));
+		TABLE_LFO_DIV[31 - i] = j;
 	}
 
-	// Deterministic PRNG (xorshift32) for the LFO noise tables. Yabause
-	// uses rand(), which depends on the libc and is not reproducible; with a fixed seed
-	// the engine always gives the same output and the tests are stable.
-	uint32_t seed = 0x12345678;
-	auto random = [&]() -> uint32_t
-	{
-		seed ^= seed << 13;
-		seed ^= seed >> 17;
-		seed ^= seed << 5;
-		return seed;
-	};
-
+	// The three periodic waves over one LFO period, as ST-077-R2 p. 78 draws them (#277). The noise (ALFOWS or
+	// PLFOWS 3) is not a table: it is the slot's noise oscillator, which LFORE and LFOF don't reach (p. 37).
 	const int HALF = SCSP_LFO_LEN / 2;
 	for(int i = 0; i < SCSP_LFO_LEN; i++)
 	{
-		// --- Envelope modulation (tremolo): values 0..0x3FF, subtracted ---
-		TABLE_LFO_SAWT_E[i] = SCSP_LFO_MASK - i;
-		TABLE_LFO_SQUA_E[i] = (i < HALF) ? SCSP_LFO_MASK : 0;
-		TABLE_LFO_TRI_E[i]  = (i < HALF) ? (SCSP_LFO_MASK - (i * 2)) : ((i - HALF) * 2);
-		TABLE_LFO_NOI_E[i]  = static_cast<int>(random() & SCSP_LFO_MASK);
+		// --- ALFO, Table 4.22: an attenuation, 0 (-0 dB) to FFH, ADDED to the EG. Each wave starts at 0: the
+		// sawtooth climbs to FFH and drops back, the square is 0 for the first half and FFH for the second, the
+		// triangle reaches FFH at the half and comes back. (Before #277 the three started at FFH, upside down.)
+		TABLE_LFO_SAWT_E[i] = i;
+		TABLE_LFO_SQUA_E[i] = (i < HALF) ? 0 : SCSP_LFO_MASK;
+		TABLE_LFO_TRI_E[i]  = (i < HALF) ? (i * 2) : (SCSP_LFO_MASK - ((i - HALF) * 2));
 
-		// --- Frequency modulation (vibrato): signed values ---
-		TABLE_LFO_SAWT_F[(i + 512) & SCSP_LFO_MASK] = i - HALF;
-		TABLE_LFO_SQUA_F[i] = (i < HALF) ? (SCSP_LFO_MASK - HALF - 128) : (0 - HALF + 128);
+		// --- PLFO, Table 4.23: signed, 7FH to 80H. The sawtooth starts at 00H and climbs, the square is 7FH for
+		// the first half and 80H for the second, the triangle starts at 00H climbing. The square spans the whole
+		// range like the other two (before #277 it stopped a quarter short, at +-180H of +-200H, from Yabause).
+		TABLE_LFO_SAWT_F[(i + HALF) & SCSP_LFO_MASK] = i - HALF;
+		TABLE_LFO_SQUA_F[i] = (i < HALF) ? (HALF - 1) : -HALF;
 		if(i < HALF)
 			TABLE_LFO_TRI_F[(i + 768) & SCSP_LFO_MASK] = (i * 2) - HALF;
 		else
-			TABLE_LFO_TRI_F[(i + 768) & SCSP_LFO_MASK] = (SCSP_LFO_MASK - ((i - HALF) * 2)) - HALF + 1;
-		TABLE_LFO_NOI_F[i] = TABLE_LFO_NOI_E[i] - HALF;
+			TABLE_LFO_TRI_F[(i + 768) & SCSP_LFO_MASK] = (SCSP_LFO_MASK - ((i - HALF) * 2)) - HALF;   // 1FFH down (its top was 200H, past 7FH, before #277)
 	}
 
 	LFO_WAVES_F[0] = TABLE_LFO_SAWT_F;
 	LFO_WAVES_F[1] = TABLE_LFO_SQUA_F;
 	LFO_WAVES_F[2] = TABLE_LFO_TRI_F;
-	LFO_WAVES_F[3] = TABLE_LFO_NOI_F;
 	LFO_WAVES_E[0] = TABLE_LFO_SAWT_E;
 	LFO_WAVES_E[1] = TABLE_LFO_SQUA_E;
 	LFO_WAVES_E[2] = TABLE_LFO_TRI_E;
-	LFO_WAVES_E[3] = TABLE_LFO_NOI_E;
 }
 
 static const bool tablesBuilt = (buildTables(), true);
@@ -276,7 +266,8 @@ saturn::ScspSlot* saturn::ScspEngine::_newSlot(int num)
 	s->isel = 0; s->imxl = MUTE_LEVEL;        // destination and send level to the DSP (MIXS)
 	s->mdl = 0; s->mdx = 0; s->mdy = 0;           // FM modulation: level and source slots X/Y
 	// --- LFO ---
-	s->lfocnt = 0; s->lfoinc = 0;             // LFO counter and step
+	s->lfopos = 0; s->lfodiv = TABLE_LFO_DIV[0]; s->lfotick = 0;   // LFO position, samples a step, samples into it
+	s->lfore = 0;                         // LFORE: running
 	s->lfofmw = 0; s->lfoemw = 0;             // frequency / envelope waveform
 	s->lfofms = MUTE_LEVEL;               // frequency modulation sensitivity
 	s->lfoems = MUTE_LEVEL;               // envelope modulation sensitivity
@@ -310,7 +301,7 @@ void saturn::ScspEngine::reset()
 		s.gainEfLeft = 0; s.gainEfRight = 0;
 		s.isel = 0; s.imxl = MUTE_LEVEL;
 		s.mdl = 0; s.mdx = 0; s.mdy = 0;
-		s.lfocnt = 0; s.lfoinc = 0; s.lfofmw = 0; s.lfoemw = 0;
+		s.lfopos = 0; s.lfodiv = TABLE_LFO_DIV[0]; s.lfotick = 0; s.lfore = 0; s.lfofmw = 0; s.lfoemw = 0;
 		//? Yabause does memset(slot,0) and leaves lfofms/lfoems at 0, which makes
 		//? the dispatcher pick the LFO path and then shift by
 		//? (lfofms-7) = -7 (undefined behavior in C). We start at
@@ -406,24 +397,9 @@ void saturn::ScspEngine::_decodeSlot(int num)
 	s->mdl = (w7 >> 12) & 0xF;
 	s->mdx = (w7 >> 6) & 0x3F;
 	s->mdy = w7 & 0x3F;
-	//? THE STACK GENERATION IS STILL UNRESOLVED, and the attempt of 28-07-2026 was
-	//? reverted. For MDXSL and MDYSL, if the value falls in the 1CH to 3BH band
-	//? it picks the newest generation; outside that band it picks the sample one past
-	//? the newest generation. The reason is the time lag until a slot is written to
-	//? the sound stack.
-	//? It was implemented as a fixed offset per slot (0 or 32 depending on the band) and tested in the
-	//? browser together with the rest of the batch: Sega Rally lost sound effects in
-	//? the menus. Reverted.
-	//? And NOW WE KNOW WHY IT WAS NOT ENOUGH, which is what has to be respected if it is picked up again:
-	//? MAME (src/devices/sound/scsp.cpp) does not separate generations, it uses ONE RING OF 64 and
-	//? indexes it with the live ring position:
-	//?     smp = (RINGBUF[(BUFPTR + MDXSL) & 63] + RINGBUF[(BUFPTR + MDYSL) & 63]) / 2
-	//? That "& 63" walks BOTH generations continuously -BUFPTR advances with each
-	//? processed slot-, so the 1CH-3BH window falls out of the arithmetic on its own instead of
-	//? being a special case. A fixed offset of 0 or 32 plus "(mdx + i) & 0x1F" is NOT the
-	//? same: it changes which sample each source comes from.
-	//? To pick it up again, soundStack has to become a ring of 64 with a live pointer, not
-	//? patch the index.
+	// Which stack generation each one reads is Table 4.16's (p. 65): see advance(). //? Which SAMPLE "latest" is on
+	// the console for a modulator just before or after the carrier (the 1CH-3BH window comes from the chip's write
+	// lag into a 64-word ring) isn't measured: #290.
 
 	// $10: OCT/FNS -> frequency shift and phase step (finc).
 	const int w8 = this->_word(base + 0x10);
@@ -444,18 +420,10 @@ void saturn::ScspEngine::_decodeSlot(int num)
 	// The send level is a shift: 0 = mute, 7 = unattenuated.
 	s->imxl = (wA & 7) ? ((wA & 7) ^ 7) : MUTE_LEVEL;
 
-	// $16: DISDL/DIPAN/EFSDL/EFPAN -> levels and pan (as shifts).
-	// DISDL/EFSDL fit exactly: the level goes from 0 dB to -36 dB in steps of 6, which is
-	// exactly one shift per step, and 0 is "-inf (not sent)".
-	//? NOT THE PAN: DIPAN/EFPAN go in 3 dB steps with 4 bits (01H = -3,
-	//? 02H = -6 ... 0EH = -42, 0FH = -inf), and here it is resolved with `(d >> 9) & 7`, that is
-	//? taking 3 bits and applying them as a 6 dB shift. The EVEN values land exactly
-	//? (02H -> -6, 04H -> -12, 06H -> -18...) and the ODD ones end up 3 dB too loud: 01H sounds
-	//? unattenuated instead of -3 dB, 03H gives -6 instead of -9. It is Yabause's approximation.
-	//? Fixing it means taking the whole volume chain out of the shift domain
-	//? (`v >> nl`) and moving it to multiplication, which is the hot path -per sample and
-	//? per slot- and on top of that it CHANGES the output, so it goes with a cost measurement and a
-	//? listening test of its own, not dragged along with other changes.
+	// $16: DISDL/DIPAN/EFSDL/EFPAN -> the slot's send levels and pans as linear gains (_gainPan): 6 dB a DISDL or
+	// EFSDL step, 0 not sent (p. 86-87, Tables 4.27 and 4.29); 3 dB a pan step on one side, 0FH/1FH silencing it
+	// (Tables 4.28 and 4.30). (The note here said the pan went by 6 dB shifts; it hasn't since the gains moved to
+	// _gainPan.)
 	const int d = this->_word(base + 0x16);
 	// Direct output: DISDL[2:0] in 15:13, DIPAN[4:0] in 12:8.
 	_gainPan(DIRECT_GAIN, (d >> 13) & 7, (d >> 8) & 0x1F);
@@ -470,17 +438,14 @@ void saturn::ScspEngine::_decodeSlot(int num)
 // ==== chunk scsp_02 ====
 void ScspEngine::_decodeLfo(ScspSlot* s, int d)
 {
-	if(d & 0x8000)          // LFORE: LFO held in reset
-	{
-		s->lfoinc = -1; //? PORT: lfoinc
-		return;
-	}
-	else if(s->lfoinc == -1) //? PORT: lfoinc
-	{
-		s->lfocnt = 0;       // on leaving reset it starts from zero
-	}
+	// LFORE: "1" resets the LFO, "0" starts it (p. 77). Held at its start while it is 1, so it runs from the start
+	// of its waves when it is let go. The rest of $12 is taken either way: the depths and the waves apply to the
+	// held output too. (Before #277 a reset left the counter where it was, stepped it back by 1/1024 a sample
+	// through a -1 step, and skipped the rest of the word.)
+	s->lfore = (d >> 15) & 1;
+	if(s->lfore) { s->lfopos = 0; s->lfotick = 0; }
 
-	s->lfoinc = TABLE_LFO_STEP[(d >> 10) & 0x1F];       // LFOF: frequency //? PORT: lfoinc
+	s->lfodiv = TABLE_LFO_DIV[(d >> 10) & 0x1F];       // LFOF: frequency (p. 77, Table 4.21)
 
 	// PLFOS: vibrato sensitivity. 0 = no frequency modulation.
 	s->lfofms = ((d >> 5) & 7) ? (((d >> 5) & 7) + 7) : MUTE_LEVEL;
@@ -490,8 +455,8 @@ void ScspEngine::_decodeLfo(ScspSlot* s, int d)
 	// attenuation; see the tremolo note in advance().
 	s->lfoems = (d & 7) ? (7 - (d & 7)) : MUTE_LEVEL;
 
-	s->lfofmw = (d >> 8) & 3;   // PLFOWS: vibrato waveform //? PORT: lfofmw
-	s->lfoemw = (d >> 3) & 3;   // ALFOWS: tremolo waveform //? PORT: lfoemw
+	s->lfofmw = (d >> 8) & 3;   // PLFOWS: vibrato waveform (p. 78, Table 4.23)
+	s->lfoemw = (d >> 3) & 3;   // ALFOWS: tremolo waveform (p. 78, Table 4.22)
 }
 
 // The key rate scale added to a rate's effective value (2R + scale), as the console's KRS run showed it (26-11-2026,
@@ -610,7 +575,11 @@ void ScspEngine::_egAdvance(ScspSlot* s)
 			return;
 		}
 		case PHASE_DECAY:
-			if((s->att >> 5) >= s->dl)
+			// Decay 2 starts when the level's top 5 bits MATCH DL (p. 43). A decay 1 that starts already past DL, as
+			// LPSLNK can leave it at the loop start, never matches: it goes on at D1R to 3FFH and stays in decay 1
+			// (p. 45, Figure 4.17). (Before #277 it went to decay 2 at once.)
+			//? Figure 4.17's title also names SCL = DL; at the match the text's rule moves to decay 2, as here.
+			if((s->att >> 5) == s->dl)
 			{
 				s->ecurp = PHASE_SUSTAIN;
 				return;
@@ -1224,23 +1193,37 @@ void ScspEngine::_mirrorEfreg()
 			{
 				ScspSlot* s = &slots[i];
 
-				if(s->egOff) continue;   // slot off (released to 3FFH)
-
-				// SSCTL = 10B: internally generated data, all 0s, that is
-				// silence. Only the phase advances. (11B = not available.)
-				if(s->ssctl >= 2)
+				// --- the slot's LFO and noise oscillator: this sample's outputs, then a step ---
+				// Each slot's LFO runs on its own: LFORE resets it and LFOF sets its rate (p. 76-77); nothing in the
+				// manual stops it while the slot is off or while ALFOS and PLFOS are 0, so it runs then too (before
+				// #277 it stood still with the depths at 0 and with the slot off). The noise oscillator steps every
+				// sample: it is the SSCTL=01B source and the LFO's noise wave, which LFORE and LFOF don't reach
+				// (p. 36-37, Figure 4.9).
+				//? Whether a key on restarts the LFO isn't in the manual: here it doesn't.
+				//? Neither the width nor the polynomial of the noise oscillator is published: the generator is our
+				//? own (a 32-bit xorshift seeded per slot), white noise with no audible period, not the chip's
+				//? sequence. ALFO's noise is its low byte, PLFO's the same byte signed.
+				const int posLfo = s->lfopos << SCSP_LFO_OUT_SHIFT;
+				const uint32_t noiseNow = static_cast<uint32_t>(s->noise);
 				{
-					if(s->dirRev) s->fcnt = s->fcnt - s->finc;
-					else         s->fcnt = (static_cast<uint32_t>(s->fcnt) + s->finc);
-					this->_limitPhase(s);
-					continue;
+					uint32_t x = noiseNow;
+					x ^= x << 13;
+					x ^= x >> 17;
+					x ^= x << 5;
+					s->noise = static_cast<int32_t>(x);
 				}
+				if(!s->lfore && ++s->lfotick >= s->lfodiv)
+				{
+					s->lfotick = 0;
+					s->lfopos = (s->lfopos + 1) & (SCSP_LFO_STEPS - 1);
+				}
+
+				if(s->egOff) continue;   // slot off (released to 3FFH)
 
 				// LFO paths: vibrato (FMS) and/or tremolo (EMS). With both
 				// sensitivities at 0 the LFO touches nothing and is not evaluated.
 				const bool withFm = s->lfofms != MUTE_LEVEL;
 				const bool withEm = s->lfoems != MUTE_LEVEL;
-				const int posLfo = (static_cast<uint32_t>(s->lfocnt) >> SCSP_LFO_LB) & SCSP_LFO_MASK;
 
 				// --- FM modulation between slots (MDL/MDXSL/MDYSL) ---
 				// Averages the output of two slots from the previous generation and adds it to the
@@ -1257,13 +1240,23 @@ void ScspEngine::_mirrorEfreg()
 				// ZERO. The shift >> (0xF - mdl) reproduces the progression above exactly
 				// -each step doubles-, but the cutoff was at `if(s.mdl)`, so
 				// MDL = 1, 2, 3 and 4 modulated a tiny bit instead of nothing.
+				//
+				// The source is the slot MDXSL/MDYSL's low 5 bits name relative to this one, from the generation
+				// Table 4.16 gives the value (p. 65): 1CH-3BH its latest output (stack[32 + m]), the rest the one
+				// before (stack[m]). (Before #277 the generation bit was dropped and every read took the older
+				// one.) The shift is cut to its 10 valid address bits: past 1K words it goes back to 0 (p. 68).
+				//? "Latest" is the previous sample's output for every modulator here; on the chip it may be this
+				//? sample's for one processed just before the carrier: #290.
 				int offsetFm = 0;
 				if(s->mdl > 4)
 				{
-					const int xd = stack[(s->mdx + i) & 0x1F];
-					const int yd = stack[(s->mdy + i) & 0x1F];
+					const int xd = stack[((s->mdx + SCSP_MDSL_LATEST_BIAS) & SCSP_MDSL_GENERATION) + ((s->mdx + i) & 0x1F)];
+					const int yd = stack[((s->mdy + SCSP_MDSL_LATEST_BIAS) & SCSP_MDSL_GENERATION) + ((s->mdy + i) & 0x1F)];
 					offsetFm = ((xd + yd) / 2) | 0;
 					offsetFm >>= (0xF - s->mdl);
+					offsetFm %= SCSP_FM_SHIFT_WRAP;
+					//? The remainder keeps the shift's sign: a sign and 10 bits. The manual says only that past 1K
+					//? words the shift goes back to 0 (p. 68); for 8-bit data "words" is taken as samples.
 				}
 				
 				// --- sample read: PCM from sound RAM or internal noise ---
@@ -1271,45 +1264,39 @@ void ScspEngine::_mirrorEfreg()
 				// signed if PCM8B, 16 bits signed otherwise (the shifts
 				// below compensate with SCSP_ENV_HB - 8).
 				const int idx = (static_cast<uint32_t>(s->fcnt) >> SCSP_FREQ_LB) + offsetFm;
-				int raw, maskSign;
+				int raw;
+				const int maskSign = s->pcm8b ? 0x80 : 0x8000;
 				if(s->ssctl == 1)
 				{
-					// SSCTL = 01B: internally generated data (noise). The
-					// source is the slot's LFO noise oscillator.
-					// The LFO parameters (LFORE, LFOF,
-					// ALFOWS, ALFOS, PLFOWS, PLFOS) have no effect on the noise as
-					// audio data, LFORE's reset does not apply to the noise, and its
-					// frequency cannot be changed: it runs free and
-					// at a fixed frequency, that is one new sample per Fs.
-					//? Neither the width nor the polynomial of the
-					//? oscillator is published, so the generator is our own (a 32-bit
-					//? xorshift seeded per slot). The character is right (white
-					//? noise with no audible period), but the exact sequence is not
-					//? the hardware's.
-					s->noise ^= (s->noise << 13);  s->noise = static_cast<uint32_t>(s->noise);
-					s->noise ^= (static_cast<uint32_t>(s->noise) >> 17);
-					s->noise ^= (s->noise << 5);   s->noise = static_cast<uint32_t>(s->noise);
-					raw = s->pcm8b ? (s->noise & 0xFF) : (s->noise & 0xFFFF);
-					maskSign = s->pcm8b ? 0x80 : 0x8000;
+					// SSCTL = 01B: internally generated data (noise), the slot's LFO noise oscillator (p. 36-37):
+					// the LFO's parameters have no effect on it, it runs free at one new value a sample.
+					raw = s->pcm8b ? (noiseNow & 0xFF) : (noiseNow & 0xFFFF);
+				}
+				else if(s->ssctl >= 2)
+				{
+					// SSCTL = 10B: internally generated data, all 0 (p. 37, Table 4.12). The slot runs as any
+					// other, its envelope included; only its data is 0. (Before #277 it skipped the slot, so its
+					// envelope stood still and it never ended.) //? 11B "cannot be used": taken as 10B.
+					raw = 0;
 				}
 				else if(s->pcm8b)
 				{
 					// 8 bits signed, byte addressing.
 					raw = ram[(s->sa + idx) & SCSP_RAM_MASK];
-					maskSign = 0x80;
 				}
 				else
 				{
 					// 16 bits signed, big-endian (high byte first).
 					const int a = ((s->sa & ~1) + idx * 2) & SCSP_RAM_MASK;
 					raw = (ram[a] << 8) | ram[a + 1];
-					maskSign = 0x8000;
 				}
 
 				// SBCTL: source bit inversion. SBCTL0 inverts all but the sign bit of the
 				// source waveform data. SBCTL1 inverts the sign bit of the source
-				// waveform data.
-				if(s->sbctl)
+				// waveform data (p. 36, Table 4.11).
+				//? The manual names the "source wave form data", the memory's: here only that is inverted, not the
+				//? noise nor the zeros of SSCTL 01B and 10B (before #277 the noise was inverted too).
+				if(s->sbctl && s->ssctl == 0)
 				{
 					if(s->sbctl & 1) raw ^= maskSign - 1;   // everything but the sign
 					if(s->sbctl & 2) raw ^= maskSign;       // the sign bit
@@ -1336,7 +1323,12 @@ void ScspEngine::_mirrorEfreg()
 				// (FFH) reach the exact table value instead of falling 1 LSB
 				// short. The LFO waves are 10 bits, so they are trimmed to the
 				// 8 of ALFO.
-				if(withEm) att += ((LFO_WAVES_E[s->lfoemw][posLfo] >> 2) + 1) >> s->lfoems;
+				if(withEm)
+				{
+					const int alfo = (s->lfoemw == SCSP_LFO_NOISE) ? static_cast<int>(noiseNow & 0xFF)
+						: (LFO_WAVES_E[s->lfoemw][posLfo] >> SCSP_LFO_OUT_SHIFT);
+					att += (alfo + 1) >> s->lfoems;
+				}
 				// The EG alone already reaches 3FFH and the ALFO adds up to 256 more LSB, so
 				// the sum is clamped to the hardware maximum (3FFH).
 				//? Mutation testing does not catch it, and that is on purpose: today removing this
@@ -1431,7 +1423,11 @@ void ScspEngine::_mirrorEfreg()
 			{
 				// The vibrato shifts the phase before the normal step is added. The
 				// shift by fsft scales the modulation according to the octave.
-				const int mod = (LFO_WAVES_F[s->lfofmw][posLfo] << (s->lfofms - 7)) >> (s->fsft + 1);
+				// PLFO is 8 bits (p. 78): the wave is cut to them and the scale kept (<< SCSP_LFO_OUT_SHIFT), so
+				// its depth is Table 4.24's (p. 79). (Before #277 the 10-bit wave went in whole.)
+				const int plfo = (s->lfofmw == SCSP_LFO_NOISE) ? static_cast<int>(static_cast<int8_t>(noiseNow & 0xFF))
+					: (LFO_WAVES_F[s->lfofmw][posLfo] >> SCSP_LFO_OUT_SHIFT);
+				const int mod = (plfo * (1 << SCSP_LFO_OUT_SHIFT) * (1 << (s->lfofms - 7))) >> (s->fsft + 1);
 				s->fcnt = static_cast<int32_t>(static_cast<uint32_t>(s->fcnt) + static_cast<uint32_t>(mod));
 			}
 			// In reverse (LPCTL 2/3) the phase goes down; see _limitPhase.
@@ -1441,10 +1437,6 @@ void ScspEngine::_mirrorEfreg()
 
 			// --- envelope advance ---
 			this->_egAdvance(s);
-			if(s->egOff) continue;
-
-			// --- LFO advance ---
-			if(withFm || withEm) s->lfocnt = static_cast<int32_t>(static_cast<uint32_t>(s->lfocnt) + static_cast<uint32_t>(s->lfoinc));
 		}
 
 		// The envelope's ticks count samples (_egSteps).

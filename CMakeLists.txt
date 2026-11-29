@@ -126,6 +126,18 @@ add_executable(test_scsp_envelope tests/scsp/envelope.cpp)
 target_link_libraries(test_scsp_envelope PRIVATE saturn_core)
 add_test(NAME scsp_envelope COMMAND test_scsp_envelope)
 
+# The SCSP's slots against ST-077-R2 (#277), each case naming its page: EGHOLD, LPSLNK and the key rate scale on
+# every rate; the LFO's waves, depths, rates, reset and noise; FM's sources and shift; the data sources; TL and the
+# mixer's levels and pans.
+add_executable(test_scsp_slots tests/scsp/slots.cpp)
+target_link_libraries(test_scsp_slots PRIVATE saturn_core)
+add_test(NAME scsp_slots COMMAND test_scsp_slots)
+
+# The SCSP's timers, interrupts and MIDI flags against ST-077-R2 (#277), through the bus.
+add_executable(test_scsp_timers tests/scsp/timers.cpp)
+target_link_libraries(test_scsp_timers PRIVATE saturn_core)
+add_test(NAME scsp_timers COMMAND test_scsp_timers)
+
 # VDP2 8x8 and 16x16 cells, flipped and not, on NBG0 and RBG0, against htmlsaturn's frame (#64). The case
 # file is generated (not in the repo): node tests/vdp2/export-cells.mjs <htmlsaturn> build/vdp2-cells.txt
 # The VDP2's cycle patterns and ZMCTL (#130): scenes whose answers come from ST-058-R2's tables, no case file.
