@@ -2,11 +2,12 @@
  *    Name:         slots.cpp
  *    Description:  The SCSP's slots against ST-077-R2, the SCSP manual (#277): each case names the page and table it
  *                  checks. The envelope's EGHOLD, LPSLNK and key rate scaling beyond tests/scsp/envelope.cpp; the LFO;
- *                  FM; the data sources; TL and the mixer's send levels and pans. A case's first draft came from the
- *                  local worker against an exact spec and a check that built and ran it; each was read and fixed here.
- *    Version:      0.1.0
+ *                  FM; the data sources; TL and the mixer's send levels and pans; the interpolator (#174). The #277
+ *                  cases' first drafts came from the local worker against an exact spec and a check that built and ran
+ *                  them; each was read and fixed here. The interpolator's were written without it.
+ *    Version:      0.2.0
  *    Created:      28-11-2026
- *    Modified:     28-11-2026
+ *    Modified:     29-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "scsp_harness.h"
@@ -2219,6 +2220,183 @@ static void run_level()
 
 } // namespace level_cases
 
+// ===== the interpolator: "primary interpolation" (p. 11, #174) =====
+namespace interp_cases {
+
+// A slot's output is the line between the two samples around its phase, weighted by the phase's fraction (ST-077-R2
+// p. 11, "44.1KHz fixed, primary interpolation"; p. 56, OP4). Each case plays a known sample at a known rate with
+// SDIR 1 (the output is the data with no level, p. 72) and checks every output against the manual's linear rule,
+// computed here in floating point from the sample's own values: within one LSB, since the interpolator's rounding
+// is not published. The floor rule (the sample at the phase's integer part, the native before #174) is the control:
+// the same outputs checked against it must miss by more than that, or the case could not tell the two apart.
+
+// The sample's length in samples, and LEA (the test's own choice: 64, the harness's default loop).
+static constexpr int IP_LEN = 0x40;
+// The sample: an integer formula with uneven steps between neighbours, so the line between two samples is never one
+// of them (the test's own choice: 7919 is prime, so k * 7919 mod 20001 walks without a short period).
+static constexpr int IP_MUL = 7919;
+static constexpr int IP_MOD = 20001;
+static constexpr int IP_BIAS = 10000;
+// The 8-bit sample: the 16-bit one's high byte.
+static constexpr int IP_8BIT_SHIFT = 8;
+// The rates (p. 73: 2^OCT x (1024 + FNS) / 1024): OCT -1 (FH) with FNS 512 is 0.75, with FNS 256 0.625: #106's
+// two plays (sdk/tests/sound_analysis.py's STEP16 and STEP8). Their fractions are multiples of 1/4 and 1/8, which
+// the phase counter's 10-bit fraction holds exactly.
+static constexpr int IP_OCT_DOWN = 0xF;
+static constexpr int IP_FNS_075 = 512;
+static constexpr int IP_FNS_0625 = 256;
+static constexpr int IP_FNS_ONE = 1024;
+// The outputs a case checks: several laps of the loop at either rate (the test's own choice).
+static constexpr int IP_OUTPUTS = 400;
+// The phase counter's fraction (scsp.h's SCSP_FREQ_LB): the reverse and alternating cases read the slot's phase.
+static constexpr double IP_PHASE_ONE = static_cast<double>(1 << SCSP_FREQ_LB);
+// The linear rule's tolerance: one LSB, for the interpolator's unpublished rounding.
+static constexpr double IP_TOL_LSB = 1.0;
+
+// The 16-bit sample, with the loop's seam as the manual asks the program to leave it: "set the data corresponding to
+// SA+LSA and SA+LEA to the same value" (p. 38), so the value at LEA (index IP_LEN) is a copy of LSA's (index 0).
+static std::vector<int> sample16()
+{
+	std::vector<int> v(IP_LEN + 1);
+	for(int k = 0; k < IP_LEN; k++)
+		v[k] = (k * IP_MUL) % IP_MOD - IP_BIAS;
+	v[IP_LEN] = v[0];
+	return v;
+}
+
+// The two rules at a position in samples: the line (linear) and the sample at the integer part (floor).
+static double linearAt(const std::vector<int>& data, double pos)
+{
+	const int i = static_cast<int>(std::floor(pos));
+	const double f = pos - i;
+	// At a whole position the next sample weighs nothing (and at LEA there is none in the table).
+	if(f == 0.0)
+		return data[i];
+	return data[i] + (data[i + 1] - data[i]) * f;
+}
+
+static double floorAt(const std::vector<int>& data, double pos)
+{
+	return data[static_cast<int>(std::floor(pos))];
+}
+
+// What a case measured: the largest distance from each rule over its outputs, and where the linear rule missed most.
+struct Fit {
+	double linear = 0.0, floor = 0.0;
+	int worst = -1, worstGot = 0;
+	double worstExpected = 0.0;
+};
+
+static void add(Fit& fit, int n, int got, double lin, double flo)
+{
+	const double dl = std::fabs(got - lin);
+	if(dl > fit.linear)
+	{
+		fit.linear = dl;
+		fit.worst = n;
+		fit.worstGot = got;
+		fit.worstExpected = lin;
+	}
+	fit.floor = std::max(fit.floor, std::fabs(got - flo));
+}
+
+// The case passes when its outputs are the linear rule's within IP_TOL_LSB, and its control when the floor rule
+// misses them by more.
+static void reportFit(const char* name, const Fit& fit)
+{
+	char g[96], x[96];
+	std::snprintf(g, sizeof(g), "%d at output %d (largest miss %.3g LSB)", fit.worstGot, fit.worst, fit.linear);
+	std::snprintf(x, sizeof(x), "%.3f (the line, within %.0f LSB)", fit.worstExpected, IP_TOL_LSB);
+	report(name, fit.linear <= IP_TOL_LSB, g, x);
+	char cname[96], cg[64], cx[64];
+	std::snprintf(cname, sizeof(cname), "%s_floor_control", name);
+	std::snprintf(cg, sizeof(cg), "floor rule misses by %.3g LSB", fit.floor);
+	std::snprintf(cx, sizeof(cx), "more than %.0f LSB", IP_TOL_LSB);
+	report(cname, fit.floor > IP_TOL_LSB, cg, cx);
+}
+
+// A normal loop over the whole sample at OCT -1 and `fns`: output n is at phase n x step, folded into the loop
+// (p. 38: LSA 0, LEA IP_LEN, a lap of IP_LEN samples). `pcm8b` plays the 8-bit sample (each 16-bit value's high
+// byte), whose outputs are at 16-bit scale like the 16-bit ones.
+static void forwardCase(const char* name, int pcm8b, int fns)
+{
+	Rig r;
+	ScspEngine* e = r.e;
+	std::vector<int> data = sample16();
+	if(pcm8b)
+	{
+		// The byte (an arithmetic shift keeps the sign), and the value the slot plays from it: the byte times 256.
+		for(int k = 0; k <= IP_LEN; k++)
+		{
+			const int byte = data[k] >> IP_8BIT_SHIFT;
+			e->ram[WAVE_BASE + k] = static_cast<uint8_t>(byte & 0xFF);
+			data[k] = byte * (1 << IP_8BIT_SHIFT);
+		}
+	}
+	else
+		ram16(e, WAVE_BASE, data);
+	SlotSetup c;
+	c.pcm8b = pcm8b;
+	c.sdir = 1;
+	c.oct = IP_OCT_DOWN;
+	c.fns = fns;
+	c.lpctl = 1;
+	c.lsa = 0;
+	c.lea = IP_LEN;
+	setupSlot(e, 0, c);
+	keyOn(e, 0);
+
+	// p. 73: 2^OCT x (1024 + FNS) / 1024, with OCT -1.
+	const double step = 0.5 * (IP_FNS_ONE + fns) / IP_FNS_ONE;
+	Fit fit;
+	for(int n = 0; n < IP_OUTPUTS; n++)
+	{
+		e->advance(1);
+		const double pos = std::fmod(n * step, static_cast<double>(IP_LEN));
+		add(fit, n, stackOut(e, 0), linearAt(data, pos), floorAt(data, pos));
+	}
+	reportFit(name, fit);
+}
+
+// The reverse and alternating loops (p. 38, Figure 4.10): which way the phase walks and where it turns is the loop
+// logic's (_limitPhase), not the interpolator's, so these cases take the phase from the slot before each output and
+// check the line between the two samples around it, whichever way it is walked.
+static void loopCase(const char* name, int lpctl)
+{
+	Rig r;
+	ScspEngine* e = r.e;
+	const std::vector<int> data = sample16();
+	ram16(e, WAVE_BASE, data);
+	SlotSetup c;
+	c.sdir = 1;
+	c.oct = IP_OCT_DOWN;
+	c.fns = IP_FNS_075;
+	c.lpctl = lpctl;
+	c.lsa = 0;
+	c.lea = IP_LEN;
+	setupSlot(e, 0, c);
+	keyOn(e, 0);
+
+	Fit fit;
+	for(int n = 0; n < IP_OUTPUTS; n++)
+	{
+		const double pos = static_cast<uint32_t>(e->slots[0].fcnt) / IP_PHASE_ONE;
+		e->advance(1);
+		add(fit, n, stackOut(e, 0), linearAt(data, pos), floorAt(data, pos));
+	}
+	reportFit(name, fit);
+}
+
+static void run_interp()
+{
+	forwardCase("interp_16bit_075_p11", 0, IP_FNS_075);
+	forwardCase("interp_8bit_0625_p11", 1, IP_FNS_0625);
+	loopCase("interp_reverse_p38", 2);
+	loopCase("interp_alternating_p38", 3);
+}
+
+} // namespace interp_cases
+
 int main()
 {
 	eg_cases::run_eg();
@@ -2226,5 +2404,6 @@ int main()
 	fm_cases::run_fm();
 	source_cases::run_source();
 	level_cases::run_level();
+	interp_cases::run_interp();
 	return finish();
 }

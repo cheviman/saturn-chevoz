@@ -1,9 +1,9 @@
 /**
  *    Name:         scsp.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.4.0
+ *    Version:      0.4.1
  *    Created:      17-11-2026
- *    Modified:     28-11-2026
+ *    Modified:     29-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -1259,50 +1259,75 @@ void ScspEngine::_mirrorEfreg()
 					//? words the shift goes back to 0 (p. 68); for 8-bit data "words" is taken as samples.
 				}
 				
-				// --- sample read: PCM from sound RAM or internal noise ---
-				// The sample width stays at its format's scale: 8 bits
-				// signed if PCM8B, 16 bits signed otherwise (the shifts
-				// below compensate with SCSP_ENV_HB - 8).
-				const int idx = (static_cast<uint32_t>(s->fcnt) >> SCSP_FREQ_LB) + offsetFm;
-				int raw;
+				// --- sample read: PCM from sound RAM, interpolated, or internal data ---
+				// Both formats come out at 16-bit scale (SCSP_PCM8_TO_16, scsp.h). The phase counter's integer part
+				// (plus the FM shift) is the sample's address and its fraction the interpolator's weight
+				// (SCSP_INTERP_FRAC_BITS, scsp.h): the slot reads the sample there and the next one, and its output
+				// is the line between them at the fraction (p. 11, p. 56: OP3 reads, OP4 interpolates). Before #174
+				// only the first was read and the fraction dropped, so a sample played off its rate stepped.
+				//? The next sample is the one at the next address, read as memory holds it: past the last sample
+				//? of a loop it is LEA's own data, not LSA's. The manual leaves that seam to the program: for normal
+				//? and reverse loops, place the same value at SA+LSA and SA+LEA (p. 38), and for the alternating
+				//? loop, which turns at both ends, that copy is not required (p. 52), which says to build the loop
+				//? data by copying LSA data into LEA. Read across LEA that copy is what makes the line between the
+				//? last loop sample and the first one; with no copy the chip would have no reason to ask for it.
+				//? In reverse (LPCTL 2, 3) the pair is the same two samples around the phase: the line between
+				//? them doesn't depend on the direction it is walked; the chip's order isn't published.
+				const uint32_t phase = static_cast<uint32_t>(s->fcnt);
+				const int idx = static_cast<int>(phase >> SCSP_FREQ_LB) + offsetFm;
+				const int frac = static_cast<int>((phase & ((1u << SCSP_FREQ_LB) - 1)) >> (SCSP_FREQ_LB - SCSP_INTERP_FRAC_BITS));
 				const int maskSign = s->pcm8b ? 0x80 : 0x8000;
+				// One sample of the slot's memory data at `at` samples from SA, SBCTL applied, at 16-bit scale.
+				const auto readMemory = [&](int at) -> int
+				{
+					int raw;
+					if(s->pcm8b)
+					{
+						// 8 bits signed, byte addressing.
+						raw = ram[(s->sa + at) & SCSP_RAM_MASK];
+					}
+					else
+					{
+						// 16 bits signed, big-endian (high byte first).
+						const int a = ((s->sa & ~1) + at * 2) & SCSP_RAM_MASK;
+						raw = (ram[a] << 8) | ram[a + 1];
+					}
+					// SBCTL: source bit inversion. SBCTL0 inverts all but the sign bit of the
+					// source waveform data. SBCTL1 inverts the sign bit of the source
+					// waveform data (p. 36, Table 4.11).
+					//? The manual names the "source wave form data", the memory's: here only that is inverted, not the
+					//? noise nor the zeros of SSCTL 01B and 10B (before #277 the noise was inverted too).
+					if(s->sbctl & 1) raw ^= maskSign - 1;   // everything but the sign
+					if(s->sbctl & 2) raw ^= maskSign;       // the sign bit
+					// Sign extension according to the format.
+					return s->pcm8b ? static_cast<int32_t>(static_cast<int8_t>(raw)) * (1 << SCSP_PCM8_TO_16)
+						: static_cast<int32_t>(static_cast<int16_t>(raw));
+				};
+				int out;
 				if(s->ssctl == 1)
 				{
 					// SSCTL = 01B: internally generated data (noise), the slot's LFO noise oscillator (p. 36-37):
 					// the LFO's parameters have no effect on it, it runs free at one new value a sample.
-					raw = s->pcm8b ? (noiseNow & 0xFF) : (noiseNow & 0xFFFF);
+					//? Whether the noise goes through the interpolator isn't in the manual: it is a new value every
+					//? sample, with no second sample at the phase to weigh, so it is taken as it is.
+					out = s->pcm8b ? static_cast<int32_t>(static_cast<int8_t>(noiseNow & 0xFF)) * (1 << SCSP_PCM8_TO_16)
+						: static_cast<int32_t>(static_cast<int16_t>(noiseNow & 0xFFFF));
 				}
 				else if(s->ssctl >= 2)
 				{
 					// SSCTL = 10B: internally generated data, all 0 (p. 37, Table 4.12). The slot runs as any
 					// other, its envelope included; only its data is 0. (Before #277 it skipped the slot, so its
 					// envelope stood still and it never ended.) //? 11B "cannot be used": taken as 10B.
-					raw = 0;
-				}
-				else if(s->pcm8b)
-				{
-					// 8 bits signed, byte addressing.
-					raw = ram[(s->sa + idx) & SCSP_RAM_MASK];
+					out = 0;
 				}
 				else
 				{
-					// 16 bits signed, big-endian (high byte first).
-					const int a = ((s->sa & ~1) + idx * 2) & SCSP_RAM_MASK;
-					raw = (ram[a] << 8) | ram[a + 1];
+					// The line from this sample to the next at the fraction, rounded down as an arithmetic shift drops
+					// the low bits. At a fraction of 0 the next sample weighs nothing and is not read.
+					//? The interpolator's rounding isn't published: rounded down.
+					const int here = readMemory(idx);
+					out = frac ? here + (((readMemory(idx + 1) - here) * frac) >> SCSP_INTERP_FRAC_BITS) : here;
 				}
-
-				// SBCTL: source bit inversion. SBCTL0 inverts all but the sign bit of the
-				// source waveform data. SBCTL1 inverts the sign bit of the source
-				// waveform data (p. 36, Table 4.11).
-				//? The manual names the "source wave form data", the memory's: here only that is inverted, not the
-				//? noise nor the zeros of SSCTL 01B and 10B (before #277 the noise was inverted too).
-				if(s->sbctl && s->ssctl == 0)
-				{
-					if(s->sbctl & 1) raw ^= maskSign - 1;   // everything but the sign
-					if(s->sbctl & 2) raw ^= maskSign;       // the sign bit
-				}
-				// Sign extension according to the format.
-				const int out = s->pcm8b ? (static_cast<int32_t>(static_cast<int8_t>(raw))) : (static_cast<int32_t>(static_cast<int16_t>(raw)));
 
 				// --- envelope ---
 				// The EG attenuation, the TL and the ALFO all live in the same
@@ -1350,8 +1375,8 @@ void ScspEngine::_mirrorEfreg()
 				if(out != 0 && env > 0)
 				{
 					const int v = out * env;
-					// Slot sample at 16-bit scale (post envelope, pre pan).
-					output16 = s->pcm8b ? (v >> (SCSP_ENV_HB - 8)) : (v >> SCSP_ENV_HB);
+					// Slot sample at 16-bit scale (post envelope, pre pan): `out` is at 16-bit scale for both formats.
+					output16 = v >> SCSP_ENV_HB;
 
 					// Send to the DSP (MIXS) according to ISEL/OMXL.
 					if(activeDsp && s->imxl != MUTE_LEVEL)
@@ -1403,10 +1428,10 @@ void ScspEngine::_mirrorEfreg()
 					// input. The "5 of 32" that had been reported came from a probe that looked at
 					// fields deleted by the gains refactor.
 					// `v` is (sample x envelope), so it carries SCSP_ENV_HB extra fractional
-					// bits; 8-bit PCM also comes in 8 bits smaller.
+					// bits (8-bit PCM comes in already at 16-bit scale, SCSP_PCM8_TO_16).
 					// It is normalized to a signed 16-bit sample and then the
 					// 15-bit gain is applied: Math.imul(+-32768, 32768) = +-2^30, comfortably within range.
-					const int v16 = s->pcm8b ? (v >> (SCSP_ENV_HB - 8)) : (v >> SCSP_ENV_HB);
+					const int v16 = v >> SCSP_ENV_HB;
 					if(s->directGainLeft) mixLeft += (static_cast<int32_t>(static_cast<uint32_t>(v16) * static_cast<uint32_t>(s->directGainLeft)) >> 15);
 					if(s->directGainRight) mixRight += (static_cast<int32_t>(static_cast<uint32_t>(v16) * static_cast<uint32_t>(s->directGainRight)) >> 15);
 				}
