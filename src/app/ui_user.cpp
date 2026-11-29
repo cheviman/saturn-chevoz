@@ -47,7 +47,7 @@ namespace app
 	constexpr float GUIDE_ROUNDING = 18.0f;
 	constexpr float GUIDE_PAD_X = 24.0f;
 	constexpr float GUIDE_PAD_Y = 18.0f;
-	constexpr float GUIDE_BODY_HEIGHT = 180.0f;     // the tallest tab's rows, so switching tabs doesn't jump
+	constexpr float GUIDE_BODY_HEIGHT = 230.0f;     // the tallest tab's rows (Settings: four toggles), so switching tabs doesn't jump
 	constexpr ImU32 GUIDE_SCRIM = IM_COL32(0x14, 0x14, 0x13, 0xB3);   // the design's scrim: 70% of the dark BG
 	constexpr float GUIDE_TITLE_SIZE = 18.0f;
 	constexpr float RING_RADIUS = 15.0f;
@@ -240,7 +240,9 @@ namespace app
 		}
 		else if(app.guideTab == GUIDE_SETTINGS)
 		{
-			guideToggle("int", "Integer scaling", "Whole multiples of the console's lines only", &app.present.integerScale, inner);
+			guideToggle("int", "Integer scaling", "Whole multiples of the console's lines only (leaves a border)", &app.present.integerScale, inner);
+			ImGui::Separator();
+			guideToggle("str", "Stretch to fill", "The whole screen, 4:3 or not: no bars on a wide screen", &app.present.stretch, inner);
 			ImGui::Separator();
 			guideToggle("lin", "Smooth filter", "Linear instead of nearest when the picture is scaled", &app.present.linearFilter, inner);
 			ImGui::Separator();
@@ -288,11 +290,23 @@ namespace app
 		return pressed;
 	}
 
+	// How long the in-game bar stays after the pointer last moved: long enough to reach it, short enough that the
+	// picture is whole again while playing.
+	constexpr double GAME_BAR_IDLE_SECONDS = 2.0;
+
 	// The bar while a game runs: only play or pause and stop on the left, the development layer and full screen
 	// on the right, as icons (Sebas, 29-11-2026: "cuando esta en juego, minimo, solo full screen, stop, play, dev").
-	// Everything else is in the pause guide (Home or Esc).
+	// It floats over the picture and shows while the pointer moves, rests on it or the game is paused, in a window
+	// and in full screen alike. Everything else is in the pause guide (Home or Esc).
 	static void drawGameBar(App& app)
 	{
+		static double lastMoved = 0.0;
+		const ImGuiIO& io = ImGui::GetIO();
+		const double now = ImGui::GetTime();
+		const bool pointerMoved = io.MouseDelta.x != 0.0f || io.MouseDelta.y != 0.0f;
+		const bool pointerOnBar = io.MousePos.y >= 0.0f && io.MousePos.y < ImGui::GetFrameHeight() * 2.0f;
+		if(pointerMoved || pointerOnBar || app.core->paused()) lastMoved = now;
+		if(now - lastMoved > GAME_BAR_IDLE_SECONDS) return;
 		if(!ImGui::BeginMainMenuBar()) return;
 		const bool paused = app.core->paused();
 		if(barButton(paused ? ICON_PLAY : ICON_PAUSE, paused ? "Play (Space)" : "Pause (Space)")) app.core->setPaused(!paused);
@@ -326,7 +340,7 @@ namespace app
 	{
 		float k = ImGui::GetFontSize() / theme::FONT_SIZE;
 		const bool inGame = app.core && app.core->started();
-		if(inGame && app.menuBarVisible) drawGameBar(app);
+		if(inGame) drawGameBar(app);
 
 		// 1. The menu bar, on the start screen; in a game, drawGameBar's.
 		if(!inGame && app.menuBarVisible && ImGui::BeginMainMenuBar())
@@ -377,6 +391,7 @@ namespace app
 				if(ImGui::MenuItem(ICON_DISPLAY "  Full screen", "Alt+Enter", app.present.fullscreen))
 					app.requests.toggleFullscreen = true;
 				ImGui::MenuItem("Integer scaling", "", &app.present.integerScale);
+				ImGui::MenuItem("Stretch to fill", "", &app.present.stretch);
 				ImGui::MenuItem("Smooth filter", "", &app.present.linearFilter);
 				ImGui::MenuItem("Vsync", "", &app.present.vsync);
 				ImGui::EndMenu();

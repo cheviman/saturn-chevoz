@@ -23,6 +23,7 @@ talks to the emulator through the MCP or gdb stay MIT.
 | VDP2 rotation planes: the parameter table read on every line with RPRCTL, screen-over 1, the line colour from the coefficient | the VDP2 manual where htmlsaturn freezes the table at the frame's end, draws screen-over 1 as 0 and has no coefficient line colour (#131; `docs/decisions.md`) | the manual's rules: `tests/vdp2/rotation.cpp`, **7 / 7** scenes, three of them fail on the build before |
 | VDP2 sprite window, color offset, normal window end (#132) | follows ST-058-R2 where `vdp2.js` doesn't: the sprite window from the VDP1 bank's MSB, the color offset after color calculation with the top image's bits, a WPEYx of 1FCH-1FFH in interlaced hi-res invalid | frames worked out by hand from the manual: `tests/vdp2/window_offset.cpp`, **20 / 20** (11 fail before #132) |
 | SCU DSP DMAs (DMA01-08; A-Bus and WRAM-H; address steps 1 and 2) | ported from htmlsaturn | the bus accesses, Data RAM and registers against htmlsaturn's: **33 / 33** programs (#63) |
+| SCU DMA levels 0-2: their time | a transfer ends, and raises its end interrupt, when it has made its writes, one a cycle (the best case; the SCU manual p. 43, Figure 2.1 p. 16), and a level started while another runs waits on standby (p. 47; the SCU bulletin, item 22) (#329) | `tests/scu/dma_timing.cpp` against those pages |
 
 ## Building and testing
 

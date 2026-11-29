@@ -21,8 +21,8 @@ namespace app
 	// Where the frame lands inside a target of `targetW` x `targetH` pixels, below `top` pixels kept for the menu
 	// bar: a 4:3 picture (every Saturn width, 320, 352, 640 or 704, shows 4:3 on a TV), centred; with integerScale
 	// its height is the largest whole multiple of the frame's height that fits (at least one), otherwise the largest
-	// 4:3 that fits. Pure arithmetic, so it is tested without a GPU.
-	SDL_Rect frameRect(int frameW, int frameH, int targetW, int targetH, int top, bool integerScale);
+	// 4:3 that fits; with stretch the whole area, whatever its shape. Pure arithmetic, so it is tested without a GPU.
+	SDL_Rect frameRect(int frameW, int frameH, int targetW, int targetH, int top, bool integerScale, bool stretch);
 
 	class Presenter
 	{
