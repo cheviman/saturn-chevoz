@@ -10,10 +10,15 @@
 #pragma once
 
 #include "app/core_thread.h"
+#include "app/log_file.h"
+#include "app/pad_input.h"
+#include "app/settings.h"
+#include "app/state_slots.h"
 
 #include <SDL3/SDL.h>
 
 #include <string>
+#include <vector>
 
 struct ImFont;
 
@@ -31,16 +36,21 @@ namespace app
 
 	// How the frame reaches the screen. None of it touches the frame hash: the core's frame is composed on the
 	// CPU before the GPU takes it (#261).
+	// The picture's shape (Settings, Video: "Aspect"): a TV's 4:3, the frame's pixels square, or the whole window.
+	enum Aspect { ASPECT_TV = 0, ASPECT_SQUARE = 1, ASPECT_STRETCH = 2 };
+
 	struct Presentation
 	{
 		// The picture reaches the window's edges (Sebas, 29-11-2026: "no dejes margen de la pantalla con el output"):
 		// the window keeps 4:3 while a game runs, the in-game bar floats over the picture, and whole multiples are
 		// an option, not the default, since they leave a border.
 		bool integerScale = false;   // whole multiples of the frame's size only
-		bool stretch = false;        // fill the whole target, 4:3 or not (a 16:9 screen in full screen)
 		bool linearFilter = false;   // false: nearest
 		bool fullscreen = false;
 		bool vsync = true;
+		int aspect = ASPECT_TV;
+		int windowScale = 0;         // the window's size as a multiple of 320x240 points; 0 keeps the user's
+		std::string gpuBackend;      // SDL_GPU's driver name ("direct3d12", "vulkan", "metal"); empty: SDL's choice
 	};
 
 	// What a menu asks of the main loop, done there after the interface is drawn: the file dialogs and the
@@ -52,6 +62,19 @@ namespace app
 		bool quit = false;
 		bool toggleFullscreen = false;
 		bool stop = false;           // end the run and go back to the start screen
+		bool openLogFolder = false;  // the system's file browser on the log's folder (#264)
+		bool applyWindowSize = false;
+		bool reopenAudio = false;    // the audio device or its latency changed
+		bool saveSettings = false;   // a menu changed a setting: written at the end of the frame
+	};
+
+	// The sound as the player set it (Settings, Audio). The SCSP's samples are never touched: the volume is the
+	// audio stream's gain, after the machine (the frame and the sound hash are the machine's, #261).
+	struct AudioSettings
+	{
+		std::string device;          // the playback device's name; empty: the system's default
+		int volume = 100;            // percent
+		int latencyFrames = 3;       // frames of sound queued ahead (core_thread.cpp's CORE_AUDIO_FRAMES_AHEAD)
 	};
 
 	struct App
@@ -71,6 +94,24 @@ namespace app
 		bool guideResumes = false;   // the game ran when the guide opened, so closing it resumes
 		int guideTab = 0;
 		bool menuBarVisible = true;  // the start screen's menu bar; in a game the bar floats and hides (ui_user.cpp)
+
+		// #264: the settings file, the log and the save states.
+		Settings settings;
+		LogFile log;
+		AudioSettings audio;
+		bool settingsForGame = false;   // the Settings tab writes the running game's own values, not the global ones
+		int settingsSection = 0;
+		std::string biosName;           // what checkBios called the BIOS file, for the BIOS section
+		std::vector<StateSlot> slots;   // the States tab's slots, read again when slotsStale
+		bool slotsStale = true;
+		int slotSelected = 0;
+		class TextureCache* thumbs = nullptr;
+		std::string stateNotice;        // the last save or load's result, shown under the slots
+		// Controllers (#264): the first two gamepads connected are ports 1 and 2, each read through its device's map.
+		SDL_Gamepad* pads[2] = {nullptr, nullptr};
+		PadMap padMaps[2];
+		int controllersPort = 0;        // the port the Controllers tab shows
+		int padCapture = -1;            // the SaturnButton waiting for a press on that port's pad, -1 for none
 	};
 }
 }

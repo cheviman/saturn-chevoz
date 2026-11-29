@@ -33,6 +33,17 @@ add_library(saturn_core
 	src/m68k/m68k.cpp
 	src/m68k_core/m68k_core.cpp
 	src/system_bus/system_bus.cpp
+	# Each chip's part of the save state (#264, machine/state_io.h).
+	src/sh2/sh2_state.cpp
+	src/scheduler/scheduler_state.cpp
+	src/scu/scu_state.cpp
+	src/vdp1/vdp1_state.cpp
+	src/vdp2/vdp2_state.cpp
+	src/scsp/scsp_state.cpp
+	src/cart/cart_state.cpp
+	src/m68k/m68k_state.cpp
+	src/m68k_core/m68k_core_state.cpp
+	src/system_bus/system_bus_state.cpp
 )
 target_include_directories(saturn_core PUBLIC src)
 
@@ -336,6 +347,21 @@ add_executable(test_smpc_commands tests/smpc/commands.cpp)
 target_link_libraries(test_smpc_commands PRIVATE saturn_core)
 add_test(NAME smpc_commands COMMAND test_smpc_commands)
 
+# The player's settings file (#264): written, read back after a restart, a game's value over the global one.
+add_executable(test_app_settings tests/app/settings.cpp src/app/settings.cpp)
+target_include_directories(test_app_settings PRIVATE src)
+add_test(NAME app_settings COMMAND test_app_settings ${CMAKE_CURRENT_BINARY_DIR})
+# The save state's slot files: date, frame, thumbnail and state read back, a foreign or cut file an empty slot.
+add_executable(test_app_state_slots tests/app/state_slots.cpp src/app/state_slots.cpp)
+target_include_directories(test_app_state_slots PRIVATE src)
+add_test(NAME app_state_slots COMMAND test_app_state_slots ${CMAKE_CURRENT_BINARY_DIR})
+# The log file: std::cerr and std::clog line by line with the time, two threads' lines whole, the run before's kept.
+add_executable(test_app_log_file tests/app/log_file.cpp src/app/log_file.cpp)
+target_include_directories(test_app_log_file PRIVATE src)
+find_package(Threads REQUIRED)
+target_link_libraries(test_app_log_file PRIVATE Threads::Threads)
+add_test(NAME app_log_file COMMAND test_app_log_file ${CMAKE_CURRENT_BINARY_DIR})
+
 # ============================================================================
 #   saturn: the emulator with a window (#261), in layers. The user layer (window, video, audio, input, disc and BIOS)
 #   always; the development layer (#266) on top only with SATURN_DEV_LAYER, so a build without it proves the user
@@ -382,10 +408,16 @@ if(SATURN_WINDOW)
 		VERBATIM)
 
 	add_executable(saturn WIN32 src/app/main.cpp src/app/core_thread.cpp src/app/present.cpp src/app/pad_input.cpp
-	src/app/ui_theme.cpp src/app/ui_user.cpp ${FONTS_CPP})
+	src/app/ui_theme.cpp src/app/ui_user.cpp src/app/settings.cpp src/app/player_settings.cpp src/app/state_slots.cpp src/app/log_file.cpp
+	src/app/texture_cache.cpp ${FONTS_CPP})
 	target_link_libraries(saturn PRIVATE saturn_machine saturn_imgui)
 	if(SATURN_DEV_LAYER)
 		target_sources(saturn PRIVATE src/app/ui_dev.cpp)
 		target_compile_definitions(saturn PRIVATE SATURN_DEV_LAYER=1)
 	endif()
+	# The pad's mapping per device (#264): SDL's names both ways, a device's choices through settings.ini.
+	add_executable(test_app_pad_map tests/app/pad_map.cpp src/app/pad_input.cpp src/app/settings.cpp)
+	target_include_directories(test_app_pad_map PRIVATE src)
+	target_link_libraries(test_app_pad_map PRIVATE SDL3::SDL3-static)
+	add_test(NAME app_pad_map COMMAND test_app_pad_map ${CMAKE_CURRENT_BINARY_DIR})
 endif()

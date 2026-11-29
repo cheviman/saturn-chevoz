@@ -9,6 +9,9 @@
 #include "app/ui_user.h"
 #include "app/ui_theme.h"
 #include "app/icons.h"
+#include "app/player_settings.h"
+#include "app/state_slots.h"
+#include "app/texture_cache.h"
 
 #include <imgui.h>
 
@@ -20,7 +23,9 @@
 
 #include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <string>
+#include <vector>
 
 namespace saturn
 {
@@ -61,11 +66,11 @@ namespace app
 	constexpr int CLOCK_TEXT_SIZE = 8;              // "HH:MM" and its terminator
 	constexpr int GUIDE_TEXT_SIZE = 128;
 
-	enum GuideTab { GUIDE_GAME, GUIDE_SETTINGS, GUIDE_SYSTEM, GUIDE_TABS };
-	// The tabs with something real behind them in #261; States and Controllers come with #264's save states and
-	// mapping.
+	enum GuideTab { GUIDE_GAME, GUIDE_STATES, GUIDE_SETTINGS, GUIDE_CONTROLLERS, GUIDE_SYSTEM, GUIDE_TABS };
+	// The design's five tabs (local/ui.pen): States and Controllers came with #264's save states and mapping.
 	static const char* const GUIDE_TAB_LABELS[GUIDE_TABS] = {
-		ICON_PLAY "  Game", ICON_SLIDERS "  Settings", ICON_POWER_OFF "  System" };
+		ICON_PLAY "  Game", ICON_FLOPPY_DISK "  States", ICON_SLIDERS "  Settings", ICON_GAMEPAD "  Controllers",
+		ICON_POWER_OFF "  System" };
 
 	void toggleGuide(App& app)
 	{
@@ -98,20 +103,12 @@ namespace app
 		return pressed;
 	}
 
-	// One setting of the Settings tab: its name and what it does on the left, its checkbox on the right.
-	static void guideToggle(const char* id, const char* label, const char* help, bool* value, float width)
+	// A View menu item's change, written as the guide's Settings tab writes it: global, saved, applied.
+	static void viewSetting(App& app, const char* key, const char* value)
 	{
-		ImGui::PushID(id);
-		const float x = ImGui::GetCursorPosX();
-		ImGui::BeginGroup();
-		ImGui::TextUnformatted(label);
-		ImGui::PushStyleColor(ImGuiCol_Text, theme::DIM);
-		ImGui::TextUnformatted(help);
-		ImGui::PopStyleColor();
-		ImGui::EndGroup();
-		ImGui::SameLine(x + width - ImGui::GetFrameHeight());
-		ImGui::Checkbox("##on", value);
-		ImGui::PopID();
+		app.settings.set(key, value, false);
+		applySettings(app);
+		app.requests.saveSettings = true;
 	}
 
 	// A gamepad glyph and what it does, for the guide's hint strip.
@@ -125,6 +122,473 @@ namespace app
 		ImGui::TextUnformatted(what);
 		ImGui::PopStyleColor();
 		ImGui::SameLine(0.0f, ImGui::GetFontSize() * HINT_GAP);
+	}
+
+	// The States tab's slot card (local/ui.pen, "Pause guide (full screen)"): its size, corners and inset, and how
+	// much of its height the thumbnail takes; the selected card's border is drawn thicker.
+	constexpr float STATE_CARD_WIDTH = 160.0f;
+	constexpr float STATE_CARD_HEIGHT = 150.0f;
+	constexpr float STATE_CARD_ROUNDING = 6.0f;
+	constexpr float STATE_CARD_BORDER_SELECTED = 2.0f;
+	constexpr float STATE_CARD_PAD = 8.0f;
+	constexpr float STATE_THUMB_SHARE = 0.66f;
+
+	static void refreshSlots(App& app)
+	{
+		if(!app.slotsStale) return;
+		if(!app.core || !app.core->started() || app.settings.folder().empty())
+		{
+			app.slots.clear();
+			if(app.thumbs) app.thumbs->clear();
+			app.slotsStale = false;
+			return;
+		}
+		std::vector<StateSlot> slots;
+		for(int slot = 0; slot < STATE_SLOTS; slot++)
+		{
+			const std::string path = stateSlotPath(app.settings.folder(), app.core->discProduct(), slot);
+			StateSlot info = readStateSlotInfo(path, slot);
+			if(app.thumbs)
+			{
+				if(info.exists)
+					app.thumbs->set(slot, info.thumbRgba, info.thumbWidth, info.thumbHeight);
+				else
+					app.thumbs->erase(slot);
+			}
+			info.thumbRgba.clear();
+			slots.push_back(std::move(info));
+		}
+		app.slots = std::move(slots);
+		app.slotsStale = false;
+		if(app.slotSelected < 0) app.slotSelected = 0;
+		if(app.slotSelected >= STATE_SLOTS) app.slotSelected = STATE_SLOTS - 1;
+	}
+
+	static void drawStatesTab(App& app, float k, float inner)
+	{
+		const bool running = app.core && app.core->started();
+		if(!running)
+		{
+			ImGui::TextDisabled("Save states need a game running.");
+			return;
+		}
+		refreshSlots(app);
+
+		ImGui::BeginChild("##slots", ImVec2(inner, STATE_CARD_HEIGHT * k + ImGui::GetStyle().ScrollbarSize),
+			0, ImGuiWindowFlags_HorizontalScrollbar | ImGuiWindowFlags_NoBackground);
+		for(int slot = 0; slot < STATE_SLOTS; slot++)
+		{
+			ImGui::PushID(slot);
+			if(slot) ImGui::SameLine();
+			const float w = STATE_CARD_WIDTH * k;
+			const float h = STATE_CARD_HEIGHT * k;
+			const ImVec2 at = ImGui::GetCursorScreenPos();
+			const bool selected = app.slotSelected == slot;
+			const bool clicked = ImGui::Selectable("##card", selected, 0, ImVec2(w, h));
+			if(clicked || ImGui::IsItemFocused()) app.slotSelected = slot;
+			ImDrawList* draw = ImGui::GetWindowDrawList();
+			draw->AddRectFilled(at, ImVec2(at.x + w, at.y + h), theme::RAISED, STATE_CARD_ROUNDING * k);
+			if(selected)
+				draw->AddRect(at, ImVec2(at.x + w, at.y + h), theme::ACCENT, STATE_CARD_ROUNDING * k,
+					ImDrawFlags_None, STATE_CARD_BORDER_SELECTED * k);
+			else
+				draw->AddRect(at, ImVec2(at.x + w, at.y + h), theme::LINE, STATE_CARD_ROUNDING * k, ImDrawFlags_None, 1.0f);
+			const float pad = STATE_CARD_PAD * k;
+			const float picW = w - 2.0f * pad;
+			const float picH = (h - 2.0f * pad) * STATE_THUMB_SHARE;
+			const ImVec2 picMin(at.x + pad, at.y + pad);
+			const ImVec2 picMax(at.x + pad + picW, at.y + pad + picH);
+			if(app.thumbs)
+			{
+				SDL_GPUTexture* tex = app.thumbs->get(slot);
+				if(tex)
+					draw->AddImage((ImTextureID)(intptr_t)tex, picMin, picMax);
+				else
+				{
+					draw->AddRectFilled(picMin, picMax, theme::ZEBRA, STATE_CARD_ROUNDING * k);
+					const float iconSize = theme::FONT_SIZE_SMALL * k;
+					const ImVec2 iconCenter(at.x + w * 0.5f, at.y + pad + picH * 0.5f);
+					draw->AddText(ImGui::GetFont(), theme::FONT_SIZE_SMALL * k, ImVec2(iconCenter.x - iconSize * 0.5f, iconCenter.y - iconSize * 0.5f), theme::DIM, ICON_FLOPPY_DISK);
+				}
+			}
+			else
+			{
+				draw->AddRectFilled(picMin, picMax, theme::ZEBRA, STATE_CARD_ROUNDING * k);
+			}
+			const StateSlot& info = (slot < (int)app.slots.size()) ? app.slots[slot] : StateSlot();
+			const float textY = at.y + pad + picH + pad * 0.5f;
+			char nameBuf[16];
+			const char* name;
+			if(slot == STATE_SLOT_QUICK)
+				name = "Quick";
+			else
+			{
+				snprintf(nameBuf, sizeof(nameBuf), "Slot %d", slot);
+				name = nameBuf;
+			}
+			draw->AddText(ImGui::GetFont(), theme::FONT_SIZE * k, ImVec2(at.x + pad, textY), theme::TEXT, name);
+			char dateBuf[32];
+			if(info.exists)
+			{
+				std::time_t t = (std::time_t)info.savedAt;
+				std::tm tm{};
+#ifdef _WIN32
+				localtime_s(&tm, &t);
+#else
+				localtime_r(&t, &tm);
+#endif
+				strftime(dateBuf, sizeof(dateBuf), "%Y-%m-%d %H:%M", &tm);
+			}
+			else
+				snprintf(dateBuf, sizeof(dateBuf), "Empty");
+			draw->AddText(ImGui::GetFont(), theme::FONT_SIZE_SMALL * k, ImVec2(at.x + pad, textY + theme::FONT_SIZE * k), theme::DIM, dateBuf);
+			ImGui::PopID();
+		}
+		ImGui::EndChild();
+
+		const bool busy = app.core->stateBusy();
+		const int sel = app.slotSelected;
+		const bool selExists = (sel < (int)app.slots.size()) && app.slots[sel].exists;
+		const std::string path = stateSlotPath(app.settings.folder(), app.core->discProduct(), sel);
+
+		ImGui::BeginDisabled(busy || !selExists);
+		if(guideButton(ICON_ARROW_ROTATE_LEFT "  Load", true, k)) app.core->loadState(path);
+		ImGui::EndDisabled();
+		ImGui::SameLine();
+		ImGui::BeginDisabled(busy);
+		if(guideButton(ICON_FLOPPY_DISK "  Save here", false, k)) app.core->saveState(path, sel);
+		ImGui::EndDisabled();
+		ImGui::SameLine();
+		ImGui::BeginDisabled(busy || !selExists);
+		if(guideButton(ICON_XMARK "  Delete", false, k))
+		{
+			deleteStateSlot(path);
+			app.slotsStale = true;
+		}
+		ImGui::EndDisabled();
+		if(!app.stateNotice.empty())
+		{
+			ImGui::SameLine();
+			ImGui::PushStyleColor(ImGuiCol_Text, theme::MUTED);
+			ImGui::TextUnformatted(app.stateNotice.c_str());
+			ImGui::PopStyleColor();
+		}
+	}
+
+	constexpr float SETTINGS_SIDE_SHARE = 0.28f;     // the sections' share of the tab's width
+
+	static void drawSettingsTab(App& app, float k, float inner)
+	{
+		const bool running = app.core && app.core->started();
+		if(!running) app.settingsForGame = false;
+
+		// Global / This game.
+		{
+			const bool selectedGlobal = !app.settingsForGame;
+			if(selectedGlobal)
+			{
+				ImGui::PushStyleColor(ImGuiCol_Button, theme::ACCENT);
+				ImGui::PushStyleColor(ImGuiCol_ButtonHovered, theme::ACCENT);
+				ImGui::PushStyleColor(ImGuiCol_ButtonActive, theme::ACCENT);
+				ImGui::PushStyleColor(ImGuiCol_Text, theme::ON_ACCENT);
+			}
+			if(ImGui::Button("Global"))
+				app.settingsForGame = false;
+			if(selectedGlobal) ImGui::PopStyleColor(4);
+
+			ImGui::SameLine();
+			ImGui::BeginDisabled(!running);
+			const bool selectedGame = app.settingsForGame;
+			if(selectedGame)
+			{
+				ImGui::PushStyleColor(ImGuiCol_Button, theme::ACCENT);
+				ImGui::PushStyleColor(ImGuiCol_ButtonHovered, theme::ACCENT);
+				ImGui::PushStyleColor(ImGuiCol_ButtonActive, theme::ACCENT);
+				ImGui::PushStyleColor(ImGuiCol_Text, theme::ON_ACCENT);
+			}
+			if(ImGui::Button("This game"))
+				app.settingsForGame = true;
+			if(selectedGame) ImGui::PopStyleColor(4);
+			ImGui::EndDisabled();
+
+			if(running)
+			{
+				ImGui::SameLine();
+				ImGui::PushStyleColor(ImGuiCol_Text, theme::DIM);
+				ImGui::TextUnformatted(app.core->discProduct().c_str());
+				ImGui::PopStyleColor();
+			}
+		}
+		ImGui::Spacing();
+
+		const float side = inner * SETTINGS_SIDE_SHARE;
+		ImGui::BeginChild("##sections", ImVec2(side, 0.0f), ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground);
+		static const char* const SECTION_LABELS[] = {
+			ICON_DISPLAY "  Video", ICON_VOLUME_HIGH "  Audio", ICON_SD_CARD "  Backup RAM",
+			ICON_MICROCHIP "  BIOS and region", ICON_FILE_LINES "  Log" };
+		const int SECTION_COUNT = 5;
+		for(int i = 0; i < SECTION_COUNT; ++i)
+		{
+			ImGui::PushID(i);
+			if(ImGui::Selectable(SECTION_LABELS[i], app.settingsSection == i))
+				app.settingsSection = i;
+			if(ImGui::IsItemFocused())
+				app.settingsSection = i;
+			ImGui::PopID();
+		}
+		ImGui::EndChild();
+		ImGui::SameLine();
+
+		const float w = inner - side - ImGui::GetStyle().ItemSpacing.x;
+		ImGui::BeginChild("##rows", ImVec2(w, 0.0f), ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground);
+		const float rw = w - ImGui::GetStyle().ScrollbarSize;
+		const int section = app.settingsSection;
+
+		if(section == 0)
+		{
+			static const char* const ASPECT_VALUES[] = { "tv", "square", "stretch" };
+			static const char* const ASPECT_NAMES[] = { "4:3", "Square pixels", "Stretch" };
+			static const char* const FILTER_VALUES[] = { "nearest", "linear" };
+			static const char* const FILTER_NAMES[] = { "Nearest", "Smooth" };
+			static const char* const GPU_VALUES[] = { "auto", "direct3d12", "vulkan", "metal" };
+			static const char* const GPU_NAMES[] = { "Auto", "Direct3D 12", "Vulkan", "Metal" };
+			settingBool(app, KEY_FULLSCREEN, false, "Full screen", "The whole screen; the bar hides", rw);
+			ImGui::Separator();
+			settingInt(app, KEY_WINDOW_SCALE, 0, 0, WINDOW_SCALE_MAX, 1, "Window size",
+				"Times 320x240; 0 keeps the size you gave it", rw);
+			ImGui::Separator();
+			settingBool(app, KEY_INTEGER_SCALE, false, "Integer scaling",
+				"Whole multiples of the console's lines only", rw);
+			ImGui::Separator();
+			settingChoice(app, KEY_ASPECT, "tv", ASPECT_VALUES, ASPECT_NAMES, 3, "Aspect",
+				"The picture's shape", rw);
+			ImGui::Separator();
+			settingChoice(app, KEY_FILTER, "nearest", FILTER_VALUES, FILTER_NAMES, 2, "Filter",
+				"How the picture is scaled", rw);
+			ImGui::Separator();
+			settingBool(app, KEY_VSYNC, true, "Vsync",
+				"The picture waits for the screen; the sound sets the speed either way", rw);
+			ImGui::Separator();
+			settingChoice(app, KEY_GPU_BACKEND, "auto", GPU_VALUES, GPU_NAMES, 4, "GPU backend",
+				"At the next start of saturn", rw);
+		}
+		else if(section == 1)
+		{
+			int count = 0;
+			SDL_AudioDeviceID* ids = SDL_GetAudioPlaybackDevices(&count);
+			std::vector<std::string> values { "" };
+			std::vector<std::string> names { "System default" };
+			if(ids)
+			{
+				for(int i = 0; i < count; ++i)
+				{
+					const char* name = SDL_GetAudioDeviceName(ids[i]);
+					if(name && name[0])
+					{
+						values.emplace_back(name);
+						names.emplace_back(name);
+					}
+				}
+				SDL_free(ids);
+			}
+			std::vector<const char*> valuePtrs, namePtrs;
+			valuePtrs.reserve(values.size());
+			namePtrs.reserve(names.size());
+			for(const auto& v : values) valuePtrs.push_back(v.c_str());
+			for(const auto& n : names) namePtrs.push_back(n.c_str());
+			settingChoice(app, KEY_AUDIO_DEVICE, "", valuePtrs.data(), namePtrs.data(),
+				(int)valuePtrs.size(), "Device", "Where the sound goes", rw);
+			ImGui::Separator();
+			settingInt(app, KEY_VOLUME, VOLUME_MAX, 0, VOLUME_MAX, 5, "Volume",
+				"Percent; the machine's sound is not touched, only the speakers'", rw);
+			ImGui::Separator();
+			settingInt(app, KEY_LATENCY, 3, LATENCY_MIN, LATENCY_MAX, 1, "Latency",
+				"Frames of sound queued ahead: fewer answer sooner, more never crackle", rw);
+		}
+		else if(section == 2)
+		{
+			static const char* const BACKUP_VALUES[] = { "per-game", "shared" };
+			static const char* const BACKUP_NAMES[] = { "Per game", "Shared" };
+			settingChoice(app, KEY_BACKUP_MODE, "per-game", BACKUP_VALUES, BACKUP_NAMES, 2,
+				"Backup memory", "One memory per game, or one for all as a console has; at the next start", rw);
+			if(running)
+			{
+				ImGui::PushStyleColor(ImGuiCol_Text, theme::DIM);
+				ImGui::TextWrapped("Internal: %s", app.core->internalBackupFile().c_str());
+				ImGui::TextWrapped("Cartridge: %s", app.core->cartBackupFile().c_str());
+				ImGui::TextWrapped("%s", app.core->backupStatus().c_str());
+				ImGui::PopStyleColor();
+			}
+			if(guideButton(ICON_FOLDER_OPEN "  Open the folder", false, k))
+			{
+				std::string url = "file:///" + app.settings.folder() + "/" + BACKUP_FOLDER;
+				for(auto& c : url) if(c == '\\') c = '/';
+				SDL_OpenURL(url.c_str());
+			}
+		}
+		else if(section == 3)
+		{
+			ImGui::TextWrapped("BIOS: %s", app.biosPath.empty() ? "none chosen" : app.biosPath.c_str());
+			if(!app.biosName.empty())
+			{
+				ImGui::PushStyleColor(ImGuiCol_Text, theme::DIM);
+				ImGui::TextWrapped("%s", app.biosName.c_str());
+				ImGui::PopStyleColor();
+			}
+			if(guideButton(ICON_MICROCHIP "  Choose the BIOS...", false, k))
+				app.requests.openBios = true;
+			ImGui::Separator();
+			static const char* const REGION_VALUES[] = { "bios", "disc", "japan", "north-america", "europe" };
+			static const char* const REGION_NAMES[] = { "BIOS", "Disc", "Japan", "N. America", "Europe" };
+			settingChoice(app, KEY_REGION, "bios", REGION_VALUES, REGION_NAMES, 5, "Region",
+				"The console's area code; at the next start of a disc", rw);
+			if(running)
+				ImGui::TextDisabled("Now: %s", app.core->regionName().c_str());
+		}
+		else if(section == 4)
+		{
+			ImGui::TextWrapped("%s", app.log.isOpen() ? app.log.path().c_str() :
+				"No log file: the data folder can't be written");
+			if(guideButton(ICON_FOLDER_OPEN "  Open the log folder", true, k))
+				app.requests.openLogFolder = true;
+			ImGui::PushStyleColor(ImGuiCol_Text, theme::DIM);
+			ImGui::TextWrapped("A bug report needs this folder's saturn.log, and saturn.previous.log after a crash.");
+			ImGui::PopStyleColor();
+		}
+		ImGui::EndChild();
+	}
+
+	// 32 hex digits and the terminator.
+	constexpr int PAD_GUID_TEXT = 33;
+
+	static std::string padGuid(SDL_Gamepad* pad)
+	{
+		if(!pad) return "";
+		char buffer[PAD_GUID_TEXT];
+		SDL_GUIDToString(SDL_GetGamepadGUIDForID(SDL_GetGamepadID(pad)), buffer, sizeof buffer);
+		return buffer;
+	}
+
+	// The width of the binding's button as a share of the cell's content width.
+	constexpr float BIND_BUTTON_SHARE = 0.55f;
+
+	static void drawControllersTab(App& app, float k, float inner)
+	{
+		// The port switch: two buttons, the selected one in the accent.
+		for(int i = 0; i < 2; i++)
+		{
+			ImGui::PushID("port");
+			ImGui::PushID(i);
+			const bool selected = app.controllersPort == i;
+			if(selected)
+			{
+				ImGui::PushStyleColor(ImGuiCol_Button, theme::ACCENT);
+				ImGui::PushStyleColor(ImGuiCol_ButtonHovered, theme::ACCENT);
+				ImGui::PushStyleColor(ImGuiCol_ButtonActive, theme::ACCENT);
+				ImGui::PushStyleColor(ImGuiCol_Text, theme::ON_ACCENT);
+			}
+			const char* label = i == 0 ? "Port 1" : "Port 2";
+			if(ImGui::Button(label, ImVec2(0.0f, GUIDE_BUTTON_HEIGHT * k)))
+			{
+				app.controllersPort = i;
+				app.padCapture = -1;
+			}
+			if(selected) ImGui::PopStyleColor(4);
+			ImGui::PopID();
+			ImGui::PopID();
+			if(i == 0) ImGui::SameLine();
+		}
+		ImGui::Spacing();
+
+		SDL_Gamepad* pad = app.pads[app.controllersPort];
+		if(!pad)
+		{
+			ImGui::PushStyleColor(ImGuiCol_Text, theme::DIM);
+			ImGui::TextUnformatted("No gamepad on this port: it reads the keyboard (arrows, Enter, Z X C, A S D, Q W)");
+			ImGui::PopStyleColor();
+			return;
+		}
+
+		// The device line: its name and GUID.
+		ImGui::PushStyleColor(ImGuiCol_Text, theme::TEXT);
+		ImGui::TextUnformatted(ICON_GAMEPAD);
+		ImGui::SameLine();
+		const char* name = SDL_GetGamepadName(pad);
+		ImGui::TextUnformatted(name ? name : "Gamepad");
+		ImGui::PopStyleColor();
+		ImGui::PushStyleColor(ImGuiCol_Text, theme::DIM);
+		ImGui::Text("GUID %s", padGuid(pad).c_str());
+		ImGui::PopStyleColor();
+		ImGui::Spacing();
+
+		// The bindings in three columns as the design groups them.
+		static const int DIRS[] = {SB_UP, SB_DOWN, SB_LEFT, SB_RIGHT, SB_START};
+		static const int FACES[] = {SB_A, SB_B, SB_C, SB_X, SB_Y, SB_Z};
+		static const int SHOULDERS[] = {SB_L, SB_R};
+		static const int COL_COUNTS[] = {5, 6, 2};
+
+		if(ImGui::BeginTable("##map", 3, ImGuiTableFlags_SizingStretchSame, ImVec2(inner, 0)))
+		{
+			ImGui::TableSetupColumn("Directions and Start");
+			ImGui::TableSetupColumn("Face buttons");
+			ImGui::TableSetupColumn("Shoulders");
+			ImGui::TableHeadersRow();
+
+			for(int r = 0; r < 6; r++)
+			{
+				ImGui::TableNextRow();
+				for(int c = 0; c < 3; c++)
+				{
+					ImGui::TableSetColumnIndex(c);
+					if(r >= COL_COUNTS[c]) continue;
+
+					int button;
+					if(c == 0) button = DIRS[r];
+					else if(c == 1) button = FACES[r];
+					else button = SHOULDERS[r];
+
+					ImGui::PushID(button);
+					const float cellWidth = ImGui::GetContentRegionAvail().x;
+					ImGui::TextUnformatted(SATURN_BUTTON_LABELS[button]);
+					ImGui::SameLine(cellWidth * (1.0f - BIND_BUTTON_SHARE));
+					const float bindWidth = cellWidth * BIND_BUTTON_SHARE;
+					const char* btnText = app.padCapture == button ? "Press a button..." : bindingName(app.padMaps[app.controllersPort].bind[button]).c_str();
+					if(ImGui::Button(btnText, ImVec2(bindWidth, 0.0f)))
+					{
+						app.padCapture = button;
+					}
+					ImGui::PopID();
+				}
+			}
+			ImGui::EndTable();
+		}
+
+		ImGui::Spacing();
+
+		if(app.padCapture >= 0)
+		{
+			ImGui::PushStyleColor(ImGuiCol_Text, theme::ACCENT);
+			ImGui::TextWrapped("Press the pad's button or move the stick or trigger for %s; Back cancels.",
+				SATURN_BUTTON_LABELS[app.padCapture]);
+			ImGui::PopStyleColor();
+		}
+		else
+		{
+			ImGui::PushStyleColor(ImGuiCol_Text, theme::DIM);
+			ImGui::TextWrapped("Choose a button with A, then press the pad's button for it. The left stick always moves the directions too.");
+			ImGui::PopStyleColor();
+		}
+
+		ImGui::Spacing();
+
+		if(guideButton(ICON_ARROW_ROTATE_LEFT "  Default mapping", false, k))
+		{
+			const std::string guid = padGuid(pad);
+			resetPadMap(app.settings, guid);
+			app.padMaps[app.controllersPort] = loadPadMap(app.settings, guid);
+			app.padCapture = -1;
+			app.requests.saveSettings = true;
+		}
 	}
 
 	// The pause guide: a panel over the paused game with its tabs, driven by the pad (A selects, B closes, the
@@ -238,16 +702,9 @@ namespace app
 			if(guideButton(app.present.fullscreen ? ICON_EXPAND "  Leave full screen" : ICON_EXPAND "  Full screen", false, k))
 				app.requests.toggleFullscreen = true;
 		}
-		else if(app.guideTab == GUIDE_SETTINGS)
-		{
-			guideToggle("int", "Integer scaling", "Whole multiples of the console's lines only (leaves a border)", &app.present.integerScale, inner);
-			ImGui::Separator();
-			guideToggle("str", "Stretch to fill", "The whole screen, 4:3 or not: no bars on a wide screen", &app.present.stretch, inner);
-			ImGui::Separator();
-			guideToggle("lin", "Smooth filter", "Linear instead of nearest when the picture is scaled", &app.present.linearFilter, inner);
-			ImGui::Separator();
-			guideToggle("vsync", "Vsync", "The picture waits for the screen; the sound sets the game's speed either way", &app.present.vsync, inner);
-		}
+		else if(app.guideTab == GUIDE_STATES) drawStatesTab(app, k, inner);
+		else if(app.guideTab == GUIDE_SETTINGS) drawSettingsTab(app, k, inner);
+		else if(app.guideTab == GUIDE_CONTROLLERS) drawControllersTab(app, k, inner);
 		else
 		{
 			const int sdl = SDL_GetVersion();
@@ -390,10 +847,13 @@ namespace app
 			{
 				if(ImGui::MenuItem(ICON_DISPLAY "  Full screen", "Alt+Enter", app.present.fullscreen))
 					app.requests.toggleFullscreen = true;
-				ImGui::MenuItem("Integer scaling", "", &app.present.integerScale);
-				ImGui::MenuItem("Stretch to fill", "", &app.present.stretch);
-				ImGui::MenuItem("Smooth filter", "", &app.present.linearFilter);
-				ImGui::MenuItem("Vsync", "", &app.present.vsync);
+				// The same settings as the guide's Video section, so the file keeps them (#264).
+				bool integer = app.present.integerScale, stretch = app.present.aspect == ASPECT_STRETCH;
+				bool smooth = app.present.linearFilter, vsync = app.present.vsync;
+				if(ImGui::MenuItem("Integer scaling", "", &integer)) viewSetting(app, KEY_INTEGER_SCALE, integer ? "true" : "false");
+				if(ImGui::MenuItem("Stretch to fill", "", &stretch)) viewSetting(app, KEY_ASPECT, stretch ? "stretch" : "tv");
+				if(ImGui::MenuItem("Smooth filter", "", &smooth)) viewSetting(app, KEY_FILTER, smooth ? "linear" : "nearest");
+				if(ImGui::MenuItem("Vsync", "", &vsync)) viewSetting(app, KEY_VSYNC, vsync ? "true" : "false");
 				ImGui::EndMenu();
 			}
 

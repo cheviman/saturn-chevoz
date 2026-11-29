@@ -1,0 +1,124 @@
+/**
+ *    Name:         sh2_state.cpp
+ *    Description:  The SH-2's part of the save state (#264): the registers, the bus timing, the interrupts, the cache
+ *                  and the on-chip modules, walked in one order for saving and loading (machine/state_io.h).
+ *    Version:      0.1.0
+ *    Created:      29-11-2026
+ *    Modified:     29-11-2026
+ *    Author:       Sebastian Toyos
+ */
+
+#include "sh2/sh2.h"
+#include "machine/state_io.h"
+
+namespace saturn
+{
+	void Sh2::serialize(StateIo& s)
+	{
+		s.tag("sh2");
+		s.io(bcr1);
+		s.io(r);
+		s.io(pc);
+		s.io(pr);
+		s.io(gbr);
+		s.io(vbr);
+		s.io(sr);
+		s.io(mach);
+		s.io(macl);
+		s.io(cycles);
+		s.io(busWait);
+		s.io(busCarry);
+		s.io(busFree);
+		s.io(busHeld);
+		s.io(busCount);
+		s.io(busHeldLast);
+		s.io(busCountLast);
+		s.io(busContention);
+		s.io(busArbitration);
+		s.io(busClock);
+		s.io(halted);
+		s.io(sleeping);
+		s.io(nmiPending);
+		s.io(idle);
+		s.io(idleBackPC);
+		s.io(writeOnWrap);
+		s.io(readInternalReg);
+		s.io(idleSnap);
+		s.io(histPc);
+		s.io(histIdx);
+		s.io(aeCpu);
+		s.io(aeLate);
+		s.io(executing);
+		s.io(aeDma);
+		s.io(aeMuted);
+		s.io(inSlot);
+		s.io(slotIllegal);
+		s.io(irqPending);
+		s.io(irqLevelMax);
+		s.io(cacheData);
+		s.io(cacheTags);
+		s.io(cacheLru);
+		s.io(cacheOn);
+		s.io(cacheCcr);
+		s.io(ccrDelay);
+		s.io(cacheThroughRead);
+		s.io(icLastLine);
+		s.io(cacheOwedHistory);
+		s.io(cacheOwedThis);
+		s.io(lastFetchAddr);
+		s.io(icLastOff);
+		s.io(icLastEntry);
+		s.io(icLastWay);
+		// The on-chip modules' registers: walked by their fields, so a field added to one fails the walk's review instead of riding along unseen.
+		s.io(divu.dvsr);
+		s.io(divu.dvdnth);
+		s.io(divu.dvdntl);
+		s.io(divu.dvdntuh);
+		s.io(divu.dvdntul);
+		s.io(divu.dvcr);
+		s.io(divu.vcrdiv);
+		s.io(dmac.sar);
+		s.io(dmac.dar);
+		s.io(dmac.tcr);
+		s.io(dmac.chcr);
+		s.io(dmac.vcrdma);
+		s.io(dmac.drcr);
+		s.io(dmac.dmaor);
+		s.io(frt.ocra);
+		s.io(frt.ocrb);
+		s.io(frt.remainder);
+		s.io(frt.shift);
+		s.io(frt.period);
+		s.io(frt.active);
+		s.io(wdt.remainder);
+		s.io(wdt.shift);
+		s.io(wdt.period);
+		s.io(wdt.active);
+		s.io(rtc.remainder);
+		s.io(rtc.shift);
+		s.io(rtc.period);
+		s.io(rtc.active);
+		s.io(rtc.cmfRead);
+		s.io(sci.tsrUntil);
+		s.io(sci.cyclesChar);
+		s.io(sci.tsr);
+		s.io(internalRegs);
+		s.io(ubc.bara);
+		s.io(ubc.bamra);
+		s.io(ubc.barb);
+		s.io(ubc.bamrb);
+		s.io(ubc.bdrb);
+		s.io(ubc.bdmrb);
+		s.io(ubc.bbra);
+		s.io(ubc.bbrb);
+		s.io(ubc.brcr);
+		s.io(ubc.data);
+		s.io(ubc.fetch);
+		s.io(ubc.dma);
+		s.io(ubc.seqA);
+		// bus, name, slave, traceEvents, tracing, alertIllegal, alertAddressError: config and wiring
+		// _fetchPage, _fetchBuf, _fetchMask: cache, rebuilt from the bus's page table
+		// sciOut: wiring, the front end's callback
+		// warnFolded, warnIndex, warnLast: diagnostic, the folded warnings' counts
+	}
+}

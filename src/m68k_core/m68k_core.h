@@ -20,6 +20,8 @@
 
 namespace saturn {
 
+class StateIo;   // machine/state_io.h: the save state's walk (#264)
+
 // Forward declarations
 class Sh2;
 class SystemBus;
@@ -34,6 +36,8 @@ class M68k;
 
 class M68kCore {
 public:
+	// The save state's walk (#264): every member that changes while the machine runs, saved and loaded in one order.
+	void serialize(StateIo& s);
     // Nested structs for records
     struct EffAddr {
         int m; // Mode M_
