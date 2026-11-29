@@ -1,7 +1,7 @@
 /**
  *    Name:         system_bus.h
  *    Description:  Sega Saturn System Bus (memory map, MMIO, SCU, SMPC, CD Block, SCSP, VDP); a line-for-line port of htmlsaturn's bus.js.
- *    Version:      0.1.6
+ *    Version:      0.1.7
  *    Created:      16-11-2026
  *    Modified:     28-11-2026
  *    Author:       Sebastian Toyos
@@ -366,9 +366,10 @@ public:
     };
     std::vector<ScuDspInt> scuInts;
     
-    std::array<bool, 3> scuDmaBuilt = {false, false, false};
     uint32_t scuTimer0 = 0;
-    uint32_t scuTimer1Count = 0;
+    // Signed: the count goes below 0 in the line it ends (#275). It was uint32_t, the port of a JS number, and wrapped
+    // instead, so timer 1 never fired.
+    int32_t scuTimer1Count = 0;
     bool scuTimer1Stopped = true;
     uint32_t scuPending = 0;
     uint16_t cdHirqMask = 0x0000;
@@ -459,10 +460,16 @@ public:
     void connectCpu(Sh2* cpu);
     void connectCpuSlave(Sh2* cpu);
     void _scuIrq(int bit, uint8_t level, uint8_t vector);
+    // IST's first A-bus (external) bit, and the IMS bit that masks all sixteen (SCU User's Manual p. 57-59).
+    static constexpr int SCU_IST_EXTERNAL_FIRST = 16;
+    static constexpr int SCU_IMS_ABUS_BIT = 15;
+    static uint32_t _scuMaskBit(int bit);
+    uint32_t _scuWithdraw(uint32_t bits);
     void vdp1EndDraw();
     void _cdUpdateIrq();
-    uint32_t _scuDmaCount(int channel, uint32_t raw);
-    void _scuDmaCopy(uint32_t src, uint32_t incRead, uint32_t dst, uint32_t incWrite, uint32_t cnt);
+    uint32_t _scuDmaCount(int channel, uint32_t raw, bool indirect);
+    void _scuDmaCopy(uint32_t src, uint32_t readAdd, uint32_t dst, uint32_t writeAdd, uint32_t cnt,
+        uint32_t& srcEnd, uint32_t& dstEnd);
     void _scuDma(int channel);
     void _scuDmaPerEvent(int factor);
     void _intbackStatus();

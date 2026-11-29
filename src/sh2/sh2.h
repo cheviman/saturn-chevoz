@@ -5,7 +5,7 @@
  *                  A line-for-line port of htmlsaturn's sh2.js: the comments there carry the
  *                  hardware facts and are kept in sh2.cpp. The user break controller is not in
  *                  sh2.js: it is written from section 6 of the SH7604 hardware manual (#213).
- *    Version:      0.1.6
+ *    Version:      0.1.7
  *    Created:      16-11-2026
  *    Modified:     28-11-2026
  *    Author:       Sebastian Toyos
@@ -57,6 +57,7 @@ public:
 	void reset();
 	void turnOn();
 	void requestInterrupt(int32_t level, int32_t vector);
+	bool withdrawInterrupt(int32_t vector);
 	void requestNmi();
 	void inputCapture();
 
