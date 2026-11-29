@@ -1,7 +1,7 @@
 /**
  *    Name:         system_bus.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.7
+ *    Version:      0.1.8
  *    Created:      17-11-2026
  *    Modified:     28-11-2026
  *    Author:       Sebastian Toyos
@@ -167,8 +167,6 @@ saturn::SystemBus::SystemBus() {
         { 13, 0x2, 0x4D },   // Sprite Draw End (VDP1)
         { 16, 0x7, 0x50 }    // CD block (A-bus external 0)
     };
-    // The ones started by register (start factor 7) run right away.
-    scuDmaBuilt = {false, false, false};
     // Line counter for SCU Timer 0: reset at VBlank-OUT and incremented on
     // every HBlank-IN (ScuSendVBlankOUT/ScuSendHBlankIN in Yabause, scu.c).
     scuTimer0 = 0;
@@ -509,6 +507,66 @@ void saturn::SystemBus::connectCpuSlave(saturn::Sh2* cpu)
 	this->cpuSlave = cpu;
 }
 
+// The SCU's registers and fields this part of the bus decodes (SCU User's Manual, third version, 1994; "the bulletin"
+// is Sega's list of the latest SCU specifications, items 01-36, htmlsaturn's docs/Sattechs.md). Offsets from 25FE0000H.
+namespace
+{
+	// The level's set registers, 20H apart (Table 3.1, p. 40)
+	constexpr uint32_t SCU_DMA_LEVEL_STRIDE = 0x20;
+	constexpr uint32_t SCU_DXR = 0x00;    // read address, bits 26-0 (Figure 3.1, p. 41)
+	constexpr uint32_t SCU_DXW = 0x04;    // write address, bits 26-0 (Figure 3.2, p. 41)
+	constexpr uint32_t SCU_DXC = 0x08;    // transfer byte number (Figures 3.3 and 3.4, p. 42)
+	constexpr uint32_t SCU_DXAD = 0x0C;   // address add value (Figure 3.5, p. 42)
+	constexpr uint32_t SCU_DXEN = 0x10;   // enable and start bits (Figure 3.9, p. 45)
+	constexpr uint32_t SCU_DXMD = 0x14;   // mode, address update and start factor (Figure 3.10, p. 46)
+	constexpr uint32_t SCU_ADDR_MASK = 0x07FFFFFF;   // DxR/DxW bits 26-0
+	constexpr uint32_t SCU_D0C_MASK = 0xFFFFF;       // D0C bits 19-0, up to 1 Mbyte
+	constexpr uint32_t SCU_D12C_MASK = 0xFFF;        // D1C/D2C bits 11-0, up to 4 Kbytes
+	constexpr uint32_t SCU_D0C_MAX = 0x100000;
+	constexpr uint32_t SCU_D12C_MAX = 0x1000;
+	constexpr uint32_t SCU_DXRA = 0x100;         // DxRA, bit 8: 0 nothing added, 1 adds 4 bytes (Table 3.2, p. 43)
+	constexpr uint32_t SCU_DXRA_BYTES = 4;
+	constexpr uint32_t SCU_DXWA_MASK = 0x7;      // DxWA, bits 2-0 (Table 3.3, p. 43)
+	constexpr uint32_t SCU_DXWA_NONE = 0x0;      // 000B nothing added
+	constexpr uint32_t SCU_DXWA_4 = 0x2;         // 010B 4 bytes
+	constexpr uint32_t SCU_DXEN_EN = 0x100;      // DxEN, bit 8 (p. 45)
+	constexpr uint32_t SCU_DXEN_GO = 0x1;        // DxGO, bit 0 (p. 45)
+	constexpr uint32_t SCU_DXMD_MOD = 0x01000000;   // DxMOD, bit 24: 0 direct, 1 indirect (p. 163)
+	constexpr uint32_t SCU_DXMD_RUP = 0x00010000;   // DxRUP, bit 16: read address update (p. 163)
+	constexpr uint32_t SCU_DXMD_WUP = 0x00000100;   // DxWUP, bit 8: write address update (p. 163)
+	constexpr uint32_t SCU_DXMD_FT_MASK = 0x7;      // DxFT2-0, the start factor (p. 163)
+	constexpr int SCU_FACTOR_GO = 7;                // 111B: the start bit (DxGO) and the enable bit
+	constexpr int SCU_DMA_LEVELS = 3;
+	// The indirect table: three long words a transfer, the byte number, the write address and the read address,
+	// with bit 31 of the last read address set (the bulletin, item 25; the manual's Figure 2.8, p. 23, is the
+	// earlier four-word table "with the read and write addresses reversed", which item 25 replaces)
+	constexpr uint32_t SCU_IND_ENTRY_BYTES = 12;
+	constexpr uint32_t SCU_IND_COUNT = 0, SCU_IND_WRITE = 4, SCU_IND_READ = 8;
+	constexpr uint32_t SCU_IND_END = 0x80000000;
+	// The B-bus (Figure 1.3, p. 4): the sound region from 05A00000H, VDP1 from 05C00000H and VDP2 up to 05FC0000H.
+	// Its transfer unit is 16 bits: the manual's own example (Figure 2.10, p. 26) writes 40H bytes with the add value
+	// 105H to 32 command tables 20H apart, two bytes to each.
+	constexpr uint32_t SCU_BBUS_FIRST = 0x05A00000;
+	constexpr uint32_t SCU_BBUS_END = 0x05FC0000;
+	constexpr uint32_t SCU_BBUS_UNIT = 2;
+	// The A-bus's CS2 space (Figure 1.3, p. 4), where DxWA 000B or 010B is effective (p. 43)
+	constexpr uint32_t SCU_CS2_FIRST = 0x05800000;
+	constexpr uint32_t SCU_CS2_END = 0x05900000;
+	// The C-bus's unit, a long word (Figure 2.1, p. 16)
+	constexpr uint32_t SCU_LONG = 4;
+
+	constexpr uint32_t SCU_T0C = 0x90;          // timer 0 compare (Figure 3.18, p. 55)
+	constexpr uint32_t SCU_T0C_MASK = 0x3FF;    // T0C9-0
+	constexpr uint32_t SCU_T1S = 0x94;          // timer 1 set data (Figure 3.19, p. 55)
+	constexpr uint32_t SCU_T1S_MASK = 0x1FF;    // T1S8-0
+	constexpr uint32_t SCU_T1S_ZERO = 512;      // a count of 0 is treated as 512 (the bulletin, item 31)
+	constexpr uint32_t SCU_T1MD = 0x98;         // timer 1 mode (Figure 1.16, p. 11)
+	constexpr uint32_t SCU_T1MD_ENB = 0x1;      // bit 0, the timer operation enable bit
+	constexpr uint32_t SCU_T1MD_MD = 0x100;     // bit 8, 1: only on the lines timer 0 designates
+	constexpr uint32_t SCU_IMS = 0xA0;   // Interrupt Mask Register (Figure 3.21, p. 57)
+	constexpr uint32_t SCU_IST = 0xA4;   // Interrupt Status Register (Figure 3.22, p. 58)
+}
+
 // Fires an SCU interrupt: marks the status and, if it is not masked
 // in the SCU's IMR, requests it from the SH-2 with its fixed level and vector.
 void saturn::SystemBus::_scuIrq(int bit, uint8_t level, uint8_t vector)
@@ -518,8 +576,8 @@ void saturn::SystemBus::_scuIrq(int bit, uint8_t level, uint8_t vector)
 	// whether the event is recorded. The BIOS polls it directly (clears the IST,
 	// waits, and looks at the bit) to sync with the VBlank without using interrupts,
 	// so without this it keeps spinning forever.
-	uint32_t ist = this->_readRegBE(this->scuRegs.data(), 0xA4, 4);
-	this->_writeRegBE(this->scuRegs.data(), 0xA4, (ist | (static_cast<uint32_t>(1) << bit)), 4);
+	uint32_t ist = this->_readRegBE(this->scuRegs.data(), SCU_IST, 4);
+	this->_writeRegBE(this->scuRegs.data(), SCU_IST, (ist | (static_cast<uint32_t>(1) << bit)), 4);
 
 	// The MASK of an A-Bus interrupt (IST bits 16+; the CD block is
 	// external 0) is BIT 15 of the IMS: the IMS ends there, it has no bits 16-31.
@@ -528,9 +586,14 @@ void saturn::SystemBus::_scuIrq(int bit, uint8_t level, uint8_t vector)
 	// register that does not reach that bit: the CD IRQ was ALWAYS delivered, even when
 	// the game had it masked (the typical IMS 0xBFFF blocks it precisely through
 	// bit 15) — CD IRQs landing in the middle of critical sections of the streaming.
-	int bitMask = (bit >= 16) ? 15 : bit;
-	uint32_t imr = this->_readRegBE(this->scuRegs.data(), 0xA0, 4);
-	if (!(imr & (static_cast<uint32_t>(1) << bitMask)))
+	//? The IST bit stays 1 once the SH-2 takes the interrupt, until the program writes 0 to it. Whether the SCU's
+	//? acknowledge clears it is not in the manual; the bulletin (item 07) forbids writing IST at all, which would
+	//? leave a handler no way to clear it. Open in #284.
+	//? The A-bus interrupt acknowledge (AIACK, 25FE00A8H, p. 61) is not modelled: after an A-bus interrupt is
+	//? accepted the manual has A-bus interrupts ineffective until the program sets AIACK to 1, and its initial value
+	//? is 0. Here every A-bus interrupt IMS bit 15 lets through is delivered (#288).
+	uint32_t imr = this->_readRegBE(this->scuRegs.data(), SCU_IMS, 4);
+	if (!(imr & SystemBus::_scuMaskBit(bit)))
 	{
 		// Unmasked: deliver to the SH-2 right away.
 		if (this->cpuMaster) this->cpuMaster->requestInterrupt(level, vector);
@@ -541,6 +604,31 @@ void saturn::SystemBus::_scuIrq(int bit, uint8_t level, uint8_t vector)
 		// REAL IST bit (16), not by the mask one: it identifies the interrupt.
 		this->scuPending |= (static_cast<uint32_t>(1) << bit);
 	}
+}
+
+// The IMS bit that masks an IST bit: its own, and bit 15 for the sixteen A-bus ones (IMS15 "A-Bus Interrupt Mask
+// Bit", Figure 3.21, p. 57; IST31-16 the external interrupts, p. 59).
+uint32_t SystemBus::_scuMaskBit(int bit)
+{
+	return static_cast<uint32_t>(1) << ((bit >= SCU_IST_EXTERNAL_FIRST) ? SCU_IMS_ABUS_BIT : bit);
+}
+
+// Takes back the requests of `bits` (IST bits) the SH-2 has not served yet (#275). The SCU's request to the CPU is
+// its status gated by its mask (IMS: "masks interrupt when it is 1", p. 57; IST write 0 "resets interrupt", Table
+// 3.8, p. 59), so a source the program masks or resets before the CPU takes it no longer asks. Returns the bits
+// whose request was still waiting in the SH-2.
+//? The SH-2's queue is keyed by vector: an on-chip module given one of the SCU's vectors (40H-5FH) by its VCR would
+//? be taken back with it. No program is known to do that.
+uint32_t SystemBus::_scuWithdraw(uint32_t bits)
+{
+	uint32_t waiting = 0;
+	if(!this->cpuMaster) return waiting;
+	for(const auto& it : this->scuInts)
+	{
+		const uint32_t b = static_cast<uint32_t>(1) << it.bit;
+		if((bits & b) && this->cpuMaster->withdrawInterrupt(it.vec)) waiting |= b;
+	}
+	return waiting;
 }
 
 // "Sprite Draw End" (bit 13): the VDP1 finished processing its command list.
@@ -582,134 +670,156 @@ void saturn::SystemBus::_cdUpdateIrq()
 		this->_scuIrq(16, 0x7, 0x50);
 }
 
-// ---------------- SCU DMA (3 channels) ----------------
-// Per-channel registers (offsets in scuRegs, base = channel*0x20):
-//   DxR  0x00 read address (source)             DxW  0x04 write address (destination)
-//   DxC  0x08 byte count                        DxAD 0x0C increment (bit8=read +4; bits0-2=write)
-//   DxEN 0x10 enable (bit8) + go (bit0)         DxMD 0x14 mode (bit24=indirect) + start factor (bits0-2)
-// HLE: the transfer is immediate on the trigger (not cycle by cycle).
+// ---------------- SCU DMA (levels 0-2) ----------------
+// Each level's set registers are SCU_DXR to SCU_DXMD, SCU_DMA_LEVEL_STRIDE apart (Table 3.1, p. 40).
+//? The transfer is made whole at its start, not cycle by cycle: no level is ever in operation when another starts,
+//? so the priorities between levels (Figure 3.12, p. 48), the start factor held while a level runs (the bulletin,
+//? item 22), item 35's level 2 started during level 1 and the DMA status register (p. 48; item 13 deletes it) are
+//? not modelled.
 
-// Masks the count according to the channel width (level 0: 20 bits; levels 1/2: 12 bits).
-// A count of ZERO is not "transfer nothing": on the SCU it means the channel's MAXIMUM
-// (0x100000 for level 0, 0x1000 for levels 1 and 2). The two rules are needed
-// together, because masking turns a request for the exact maximum into 0: asking for 0x1000
-// bytes through channel 1 gives 0x1000 & 0xFFF = 0, and taking it literally leaves the transfer as
-// nothing. That is how Sega Rally's GRAY SKY was taken down (24-07-2026): the game switches to CRMD=1
-// (2048 colors) and sends DMAs to Color RAM with cnt=0 (the whole CRAM, 4096 bytes = 2048
-// colors); they ran moving 0 bytes, the new palette never arrived and the old one
-// from CRMD=0 stayed, with the upper half as a pure mirror of the lower one. The sky comes in through index
-// 1413 and found the gray of 389. Secondary reference: Yabause's scu.c and Mednafen
-// do the same.
-// ==== chunk system_bus_03 ====
-uint32_t SystemBus::_scuDmaCount(int channel, uint32_t raw)
+// The transfer byte number. 0 is not "transfer nothing": it is the maximum (Technical Bulletin #39, 06-05-1996):
+// in direct mode 100000H bytes for level 0 and 1000H for levels 1 and 2, whose D1C/D2C have 12 bits (p. 42), and in
+// an indirect table's entry 100000H for every level, whose byte number has 20 bits there (#275).
+// The two rules are needed together, because masking turns a request for the exact maximum into 0: asking for 0x1000
+// bytes through level 1 gives 0x1000 & 0xFFF = 0, and taking it literally leaves the transfer as nothing. That is how
+// Sega Rally's GRAY SKY was taken down (24-07-2026): the game switches to CRMD=1 (2048 colors) and sends DMAs to Color
+// RAM with cnt=0 (the whole CRAM, 4096 bytes = 2048 colors); they ran moving 0 bytes, the new palette never arrived
+// and the old one from CRMD=0 stayed, with the upper half as a pure mirror of the lower one.
+uint32_t SystemBus::_scuDmaCount(int channel, uint32_t raw, bool indirect)
 {
-	const uint32_t max = channel == 0 ? 0x100000 : 0x1000;
-	const uint32_t n = (channel == 0 ? (raw & 0xFFFFF) : (raw & 0xFFF));
-	return n == 0 ? max : n;
+	const bool wide = indirect || channel == 0;
+	const uint32_t n = raw & (wide ? SCU_D0C_MASK : SCU_D12C_MASK);
+	if(n != 0) return n;
+	return wide ? SCU_D0C_MAX : SCU_D12C_MAX;
 }
 
-// Copies a block honoring the source/destination increments.
-// incRead: 0 (fixed source = fill) or 4. incEsc: 0, 2, 4, 8, 16, 32, 64 or 128.
+// Copies one transfer and gives back the addresses it ended at, for the update bits.
+// readAdd: DxRA's 0 or 4 bytes a long word read. writeAdd: DxWA's bytes (Table 3.3, p. 43).
 //
-// The final stretch is done byte by byte when the count is not a multiple of 4. The SCU DMA
-// moves long words via the DMA controller's buffer, but when the
-// start and end addresses do not fall on long-word boundaries, the accesses
-// happen one byte at a time and the DMA transfer still completes:
-// the loose edges in bytes and the middle in long words.
+// The unit of the write is the bus's (#275):
+//   - the B-bus (VDP1, VDP2, SCSP): 16 bits, and DxWA is added after each one, "always effective when writing data to
+//     the B-Bus" (p. 43). It is how the manual's example rewrites one word of each of 32 VDP1 command tables 20H apart
+//     with the add value 105H (Figure 2.10, p. 26), and why the bulletin asks 001B (2 bytes) of a B-bus transfer that
+//     updates its write address (item 19).
+//   - everywhere else a long word (Figure 2.1, p. 16), 4 bytes on: DxWA's value is 010B for writes to any target other
+//     than the A-Bus or B-Bus, and the manual's own direct example writes work RAM-H with 101H (p. 21). In the A-bus's
+//     CS2 space 000B, nothing added, is effective too (p. 43).
+//? DxWA in CS2 other than 000B and 010B: "effective only for 000B or 010B" (p. 43) does not say what the rest do;
+//? here they add 4.
 //
-// Before, the loop advanced 4 at a time until it PASSED cnt, so with a count of 6 it wrote 8
-// bytes: **it clobbered up to 3 bytes beyond the requested block**. It is not theoretical — measured with
-// diag/scu-dma-alignment.mjs over 2,000 frames: Virtua Fighter 2 sends **875
-// transfers with an unaligned count (34.11 % of its own)**, SF Alpha 74
-// unaligned destinations and Sonic 3D 5 sources and 6 counts.
-//? What is still not modeled is the STARTING edge: if `src` or `dst` are not aligned,
-//? the hardware would do the first bytes loose and here an unaligned long is read/written.
-//? It is left like that because the result matches unless the access crosses a region boundary
-//? of the memory map, and that cannot be resolved without modeling the DMA's internal buffer.
-void SystemBus::_scuDmaCopy(uint32_t src, uint32_t incRead, uint32_t dst, uint32_t incWrite, uint32_t cnt)
+// THE LAST STRETCH GOES BYTE BY BYTE when the count is not a multiple of 4: if the start and end addresses are
+// not on long-word boundaries, the hardware falls back to byte-level access (Figure 2.1, p. 16).
+// Before, the loop advanced 4 at a time until it PASSED cnt, so with a count of 6 it wrote 8 bytes: it clobbered up to
+// 3 bytes beyond the requested block. Measured with diag/scu-dma-alignment.mjs over 2,000 frames: Virtua Fighter 2 sends
+// 875 transfers with an unaligned count (34.11 % of its own), SF Alpha 74 unaligned destinations and Sonic 3D 5
+// sources and 6 counts.
+//? What is still not modeled is the STARTING edge: if `src` or `dst` are not aligned, the hardware would do the first
+//? bytes loose and here an unaligned long is read/written. It is left like that because the result matches unless the
+//? access crosses a region boundary of the memory map, and that cannot be resolved without modeling the DMA's buffer.
+//? Where an update register is left after a count that is not a multiple of 4 is not stated: here the read address
+//? moves by the count, and the write address by what was written (a lone last byte on the B-bus does not move it).
+void SystemBus::_scuDmaCopy(uint32_t src, uint32_t readAdd, uint32_t dst, uint32_t writeAdd, uint32_t cnt,
+	uint32_t& srcEnd, uint32_t& dstEnd)
 {
-	if(cnt <= 0) return;
 	uint32_t s = src, d = dst, i = 0;
-	if(incWrite == 2)
+	const bool bBus = dst >= SCU_BBUS_FIRST && dst < SCU_BBUS_END;
+	if(bBus)
 	{
-		// Write in 16-bit units (typical towards the VDP VRAM).
 		while(i < cnt)
 		{
 			const uint32_t val = this->readLong(s);
-			const uint32_t remaining = cnt - i;
-			if(remaining >= 4)
+			const uint32_t inLong = std::min(cnt - i, SCU_LONG);
+			uint32_t done = 0;
+			// The long word goes out from its most significant byte (the bus is big-endian).
+			for(; inLong - done >= SCU_BBUS_UNIT; done += SCU_BBUS_UNIT)
 			{
-				this->writeWord(d, (val >> 16) & 0xFFFF); d = (d + 2);
-				this->writeWord(d, val & 0xFFFF);          d = (d + 2);
+				this->writeWord(d, (val >> (16 - done * 8)) & 0xFFFF);
+				d += writeAdd;
 			}
-			else
-			{
-				// Tail: only the missing bytes are delivered, from the most significant to the
-				// least (the bus is big-endian).
-				if(remaining >= 2){ this->writeWord(d, (val >> 16) & 0xFFFF); d = (d + 2); }
-				if(remaining == 1) this->writeByte(d, (val >> 24) & 0xFF);
-				if(remaining == 3) this->writeByte(d, (val >> 8) & 0xFF);
-			}
-			s = (s + incRead);
-			i += 4;
+			if(inLong - done == 1) this->writeByte(d, (val >> (24 - done * 8)) & 0xFF);
+			s += readAdd;
+			i += SCU_LONG;
 		}
-		return;
 	}
-	while(i < cnt)
+	else
 	{
-		const uint32_t remaining = cnt - i;
-		const uint32_t val = this->readLong(s);
-		if(remaining >= 4) this->writeLong(d, val);
-		else for(uint32_t k = 0; k < remaining; k++)
-			this->writeByte((d + k), (val >> (24 - k * 8)) & 0xFF);
-		s = (s + incRead);
-		d = (d + incWrite);
-		i += 4;
+		const bool cs2 = dst >= SCU_CS2_FIRST && dst < SCU_CS2_END;
+		const uint32_t step = (cs2 && writeAdd == 0) ? 0 : SCU_LONG;
+		while(i < cnt)
+		{
+			const uint32_t inLong = std::min(cnt - i, SCU_LONG);
+			const uint32_t val = this->readLong(s);
+			if(inLong == SCU_LONG) this->writeLong(d, val);
+			else for(uint32_t k = 0; k < inLong; k++)
+				this->writeByte((d + k), (val >> (24 - k * 8)) & 0xFF);
+			d += step ? inLong : 0;
+			s += readAdd;
+			i += SCU_LONG;
+		}
 	}
+	srcEnd = readAdd ? src + cnt : src;
+	dstEnd = d;
 }
 
-// Runs the DMA of the channel (0, 1 or 2): reads its config from scuRegs, transfers in
-// direct or indirect mode, and when done fires the DMA-End interrupt.
+// Runs a level's DMA (0, 1 or 2): reads its set registers, transfers in direct or indirect mode, updates the
+// addresses its update bits ask for, and fires its DMA-end interrupt.
 void SystemBus::_scuDma(int channel)
 {
-	const uint32_t base = channel * 0x20;                                          // 0x00, 0x20, 0x40
-	const uint32_t dst  = this->_readRegBE(this->scuRegs.data(), base + 0x04, 4);   // DxW
-	const uint32_t cnt  = this->_readRegBE(this->scuRegs.data(), base + 0x08, 4);   // DxC
-	const uint32_t add  = this->_readRegBE(this->scuRegs.data(), base + 0x0C, 4);   // DxAD
-	const uint32_t mode = this->_readRegBE(this->scuRegs.data(), base + 0x14, 4);   // DxMD
-	const uint32_t src  = this->_readRegBE(this->scuRegs.data(), base + 0x00, 4);   // DxR
+	const uint32_t base = static_cast<uint32_t>(channel) * SCU_DMA_LEVEL_STRIDE;
+	const uint32_t dst  = this->_readRegBE(this->scuRegs.data(), base + SCU_DXW, 4);
+	const uint32_t cnt  = this->_readRegBE(this->scuRegs.data(), base + SCU_DXC, 4);
+	const uint32_t add  = this->_readRegBE(this->scuRegs.data(), base + SCU_DXAD, 4);
+	const uint32_t mode = this->_readRegBE(this->scuRegs.data(), base + SCU_DXMD, 4);
+	const uint32_t src  = this->_readRegBE(this->scuRegs.data(), base + SCU_DXR, 4);
 
-	// The hardware clears the go bit (bit0) of the enable when the transfer starts.
-	const uint32_t en = this->_readRegBE(this->scuRegs.data(), base + 0x10, 4);
-	this->_writeRegBE(this->scuRegs.data(), base + 0x10, en & ~0x1, 4);
-	this->scuDmaBuilt[channel] = false;
+	// The go bit (DxGO) is cleared when the transfer starts.
+	//? DxEN is write-only (p. 45): what a read of it gives is not stated.
+	const uint32_t en = this->_readRegBE(this->scuRegs.data(), base + SCU_DXEN, 4);
+	this->_writeRegBE(this->scuRegs.data(), base + SCU_DXEN, en & ~SCU_DXEN_GO, 4);
 
-	// Read increment: 0 (fill) or +4. Write increment: 3-bit table.
-	const uint32_t incRead = (add & 0x100) ? 4 : 0;
-	const uint32_t incWriteVals[8] = {0, 2, 4, 8, 16, 32, 64, 128};
-	const uint32_t incWrite  = incWriteVals[add & 0x7];
+	static constexpr uint32_t WRITE_ADD_BYTES[SCU_DXWA_MASK + 1] = {0, 2, 4, 8, 16, 32, 64, 128};   // Table 3.3, p. 43
+	const uint32_t readAdd = (add & SCU_DXRA) ? SCU_DXRA_BYTES : 0;
+	const uint32_t writeAdd = WRITE_ADD_BYTES[add & SCU_DXWA_MASK];
+	//? DxRA 0 is allowed only in the A-bus I/O area (the bulletin, item 16); anywhere else it reads the same address
+	//? here. A transfer to an area a level can't reach (the bulletin: item 01, A-bus writes; item 02, VDP2 reads; item
+	//? 04, work RAM-L) is made as asked, and the DMA-illegal interrupt (IST bit 12, p. 33) is never raised: which
+	//? parameters raise it is not stated. Both are #286.
 
-	if(mode & 0x01000000)   // DxMD bit24 = indirect mode (descriptor list)
+	uint32_t srcEnd = src, dstEnd = dst;
+	if(mode & SCU_DXMD_MOD)
 	{
-		// Table pointed to by DxW; each entry is 3 longwords: [count, dst, src].
-		// Bit31 of the read address (src) marks the last descriptor.
-		uint32_t table = dst;
+		// Indirect: DxW holds the table's address (p. 41), and its entries are read until the one whose read address
+		// has bit 31 set (the bulletin, item 25).
+		//? Item 25 asks the table to start on a boundary of its size's power of two; what a table that does not does
+		//? is not stated: it is read where it is.
+		uint32_t table = dst & SCU_ADDR_MASK;
 		for(uint32_t guard = 0; guard < 0x10000; guard++)   // guard against an infinite loop
 		{
-			const uint32_t eCnt = this->readLong(table);
-			const uint32_t eDst = this->readLong(table + 4);
-			const uint32_t eSrc = this->readLong(table + 8);
-			this->_scuDmaCopy(eSrc & 0x07FFFFFF, incRead, eDst & 0x07FFFFFF, incWrite,
-				this->_scuDmaCount(channel, eCnt));
-			if(eSrc & 0x80000000) break;   // last descriptor of the list
-			table = (table + 0x0C);
+			const uint32_t eCnt = this->readLong(table + SCU_IND_COUNT);
+			const uint32_t eDst = this->readLong(table + SCU_IND_WRITE);
+			const uint32_t eSrc = this->readLong(table + SCU_IND_READ);
+			uint32_t s = 0, d = 0;
+			this->_scuDmaCopy(eSrc & SCU_ADDR_MASK, readAdd, eDst & SCU_ADDR_MASK, writeAdd,
+				this->_scuDmaCount(channel, eCnt, true), s, d);
+			table += SCU_IND_ENTRY_BYTES;
+			if(eSrc & SCU_IND_END) break;   // last entry of the table
 		}
+		// The write address update bit chooses where the next start reads its table: saved, the same table again;
+		// updated, the address after this one's last entry (p. 23, "updated at 6000024H" after three entries).
+		dstEnd = table;
+		//? DxR "has no meaning" in indirect mode (p. 41): its update bit is left alone.
+		srcEnd = src;
 	}
-	else                    // direct mode: one contiguous block of DxC bytes
+	else
 	{
-		this->_scuDmaCopy(src & 0x07FFFFFF, incRead, dst & 0x07FFFFFF, incWrite,
-			this->_scuDmaCount(channel, cnt));
+		// Direct: one transfer of DxC bytes from DxR to DxW (p. 18).
+		this->_scuDmaCopy(src & SCU_ADDR_MASK, readAdd, dst & SCU_ADDR_MASK, writeAdd,
+			this->_scuDmaCount(channel, cnt, false), srcEnd, dstEnd);
 	}
+	// The update bits (p. 21, step 7; Figure 2.7): with the bit at 1 the register keeps the address the transfer
+	// ended at, so the next start goes on from there; at 0 it keeps the one the program wrote (#275).
+	if(mode & SCU_DXMD_RUP) this->_writeRegBE(this->scuRegs.data(), base + SCU_DXR, srcEnd & SCU_ADDR_MASK, 4);
+	if(mode & SCU_DXMD_WUP) this->_writeRegBE(this->scuRegs.data(), base + SCU_DXW, dstEnd & SCU_ADDR_MASK, 4);
 
 	// End of DMA: interrupt of the matching level (level 0 = bit11, etc.).
 	if(channel == 0)      this->_scuIrq(11, 0x5, 0x4B);   // Level 0 DMA End
@@ -717,36 +827,26 @@ void SystemBus::_scuDma(int channel)
 	else                 this->_scuIrq(9,  0x6, 0x49);   // Level 2 DMA End
 }
 
-// Runs the armed DMA channels FOR THIS activation FACTOR.
+// Runs the levels whose start factor is this one.
 //
-// This used to fire ALL the armed channels at VBlank-IN, whatever their
-// factor —the comment said so: "we fire them at VBlank-IN as a safe approximation
-// of the real timing"—. It is not safe: a channel armed for H-Blank-IN has to fire
-// up to 262 times per frame and we gave it ONE, at a different moment.
-//
-// The activation factors on hardware (where, in addition, ALL of them
-// require the enable bit):
+// The start factors (DxFT, p. 163; the bulletin, item 21), each with the enable bit DxEN at 1:
 //     000 VBlank-IN   001 VBlank-OUT   010 HBlank-IN   011 timer 0
 //     100 timer 1     101 SCSP request                110 VDP1 end of draw
-//     111 the register's activation bit (immediate, resolved by the DxEN write)
+//     111 the start bit DxGO (immediate, resolved by the DxEN write)
+// A level with factors 000-110 starts EVERY time its factor occurs while its enable bit is 1: once a DMA cycle
+// finishes, the level re-triggers whenever the start factor chosen in step 5) recurs (p. 21, step 7). The start bit
+// is significant only with 111B (p. 45). Before #275 a level was armed only by a DxEN write with the start bit as well,
+// and ran once: a level set for H-Blank-IN gave one transfer, not one a line.
 //
-// On hardware, a trigger arriving while the channel is busy
-// waits for the current DMA to finish, and it is held for only ONE
-// execution. We meet that by construction: scuDmaBuilt is one boolean per channel,
-// so two triggers in a row do not queue two transfers.
-//
-// MEASURED IMPACT: NONE in the 10 games. diag/scu-dma-factors.mjs says that all ten
-// use ONLY factor 7 (immediate) — rally 3,151, xmen 7,462, daytona 240... and zero of
-// all the others. It is done for accuracy and for the other discs, not to fix a
-// symptom, same as the SH-2's DRCR.
-//ok, 29-07-2026
+// MEASURED IMPACT (29-07-2026, htmlsaturn): NONE in the 10 games. diag/scu-dma-factors.mjs says that all ten use ONLY
+// factor 7 (immediate) — rally 3,151, xmen 7,462, daytona 240... and zero of all the others.
 void SystemBus::_scuDmaPerEvent(int factor)
 {
-	for(int c = 0; c < 3; c++)
+	for(int c = 0; c < SCU_DMA_LEVELS; c++)
 	{
-		if(!this->scuDmaBuilt[c]) continue;
-		// The factor lives in bits 2-0 of the channel's DxMD (0x14 + channel*0x20).
-		if((this->_readRegBE(this->scuRegs.data(), c * 0x20 + 0x14, 4) & 0x7) != factor) continue;
+		const uint32_t base = static_cast<uint32_t>(c) * SCU_DMA_LEVEL_STRIDE;
+		if(!(this->_readRegBE(this->scuRegs.data(), base + SCU_DXEN, 4) & SCU_DXEN_EN)) continue;
+		if(static_cast<int>(this->_readRegBE(this->scuRegs.data(), base + SCU_DXMD, 4) & SCU_DXMD_FT_MASK) != factor) continue;
 		this->_scuDma(c);
 	}
 }
@@ -3833,11 +3933,11 @@ bool SystemBus::_scuTimer0Check()
 {
 	// T1MD bit 0 (TENB): enables BOTH timers, not just 0 (this bit turns
 	// the timer operation ON/OFF).
-	if(!(_readRegBE(scuRegs.data(), 0x98, 4) & 0x1)) return false;
+	if(!(_readRegBE(scuRegs.data(), SCU_T1MD, 4) & SCU_T1MD_ENB)) return false;
 	// T0C is 10 BITS (T0C9-0: bits 31-10 do not exist in
 	// the register). Without the mask, a game that
 	// leaves garbage above bit 9 never matched. Yabause compares the raw u32.
-	if(scuTimer0 != (_readRegBE(scuRegs.data(), 0x90, 4) & 0x3FF)) return false;
+	if(scuTimer0 != (_readRegBE(scuRegs.data(), SCU_T0C, 4) & SCU_T0C_MASK)) return false;
 	_scuDmaPerEvent(3);   // DMA channels armed on timer 0
 	_scuIrq(3, 0xC, 0x43);
 	return true;
@@ -3856,11 +3956,8 @@ bool SystemBus::_scuTimer0Check()
 //     1 = only on the line timer 0 matched
 // Bit 0 (TENB) enables both timers.
 //
-// HLE of the delay: there is no sub-line scheduler -the whole line is DERIVED from the
-// SH-2 cycles, see hblankTick-, so the T1S dots of delay within the
-// line cannot be represented and the interrupt comes out together with that line's H-Blank-IN.
-// The error is LESS THAN ONE LINE; never firing it is what
-// hangs the games that wait for it (same story as HBlank-IN).
+//? The T1S dots of delay within the line are not represented: the interrupt comes out together with that line's
+//? H-Blank-IN, less than a line early. The scheduler (#197) could place it on its dot; that is #287.
 //
 // Yabause does NOT emulate it: ScuSendTimer1() exists but nobody calls it and in
 // ScuSendHBlankIN there is a "FIX ME - Should handle timer 1 as well" (scu.c:3950).
@@ -3868,10 +3965,10 @@ bool SystemBus::_scuTimer0Check()
 // ==== chunk system_bus_14 ====
 void SystemBus::_scuTimer1Check(bool matchT0)
 {
-	const uint32_t t1md = this->_readRegBE(this->scuRegs.data(), 0x98, 4);
+	const uint32_t t1md = this->_readRegBE(this->scuRegs.data(), SCU_T1MD, 4);
 	// TENB off: the timer does not run, and it stays STOPPED so that when it is turned back on it
 	// loads T1S again on the next H-Blank-IN.
-	if(!(t1md & 0x1)){ this->scuTimer1Stopped = true; return; }
+	if(!(t1md & SCU_T1MD_ENB)){ this->scuTimer1Stopped = true; return; }
 
 	// TIMER 1 IS A COUNTDOWN IN DOTS, not a "fires on every line". This
 	// came as a later change to the SCU's specified behavior,
@@ -3894,8 +3991,8 @@ void SystemBus::_scuTimer1Check(bool matchT0)
 	// (T1S=0, which is worth 512 and does NOT fit in a 320 line) we gave the game a
 	// level 0xB interrupt per line that the hardware sends at half that
 	// rate: up to 131 extra IRQs per frame.
-	uint32_t t1s = this->_readRegBE(this->scuRegs.data(), 0x94, 4) & 0x1FF;   // T1S is 9 bits
-	if(t1s == 0) t1s = 512;                                    // 0 is worth 512
+	uint32_t t1s = this->_readRegBE(this->scuRegs.data(), SCU_T1S, 4) & SCU_T1S_MASK;   // T1S is 9 bits
+	if(t1s == 0) t1s = SCU_T1S_ZERO;
 	if(this->scuTimer1Stopped){ this->scuTimer1Count = static_cast<int32_t>(t1s); this->scuTimer1Stopped = false; }
 
 	// Dots of a COMPLETE line (with the retrace). HRESO (TVMD bits 2-0): the even ones
@@ -3903,15 +4000,20 @@ void SystemBus::_scuTimer1Check(bool matchT0)
 	// line time with the dot at half, so the count does not change.
 	//? The EXCLUSIVE monitor modes are missing (424 dots: 1 to D3H · 426: 1 to D4H) because
 	//? we do not model them: BUS_HRESO_WIDTH maps indices 6 and 7 to 640/704.
-	uint32_t dotsPerLine = (this->_readRegBE(this->vdp2Regs.data(), 0x00, 2) & 0x1) ? 0x1C7 : POINTS_PER_LINE;
+	uint32_t dotsPerLine = (this->_readRegBE(this->vdp2Regs.data(), 0x00, 2) & 0x1) ? POINTS_PER_LINE_352 : POINTS_PER_LINE;
 	this->scuTimer1Count -= static_cast<int32_t>(dotsPerLine);
-	if(this->scuTimer1Count > 0) return;   // does not reach 0 within this line
+	// A count that reaches 0 exactly a line after its load does so AT the next H-Blank-IN, where the timer is not
+	// stopped yet and is not loaded: so it fires every line only up to a line's dots less one, 1AAH in a 427-dot line
+	// and 1C6H in a 455-dot one (the bulletin, item 31).
+	// Before #275 the count was unsigned and wrapped below 0, so timer 1 fired only on an exact 0, never in the ten
+	// test games.
+	if(this->scuTimer1Count >= 0) return;   // does not reach 0 within this line
 
 	// Reached 0: it stops until the next H-Blank-IN reloads it. It stops ANYWAY even if
 	// the mode below blocks the interrupt, because the one that counts is the timer and bit
 	// 8 only decides whether that count becomes an IRQ.
 	this->scuTimer1Stopped = true;
-	if((t1md & 0x100) && !matchT0) return;   // bit8=1: only on the timer 0 line
+	if((t1md & SCU_T1MD_MD) && !matchT0) return;   // bit8=1: only on the timer 0 line
 	this->_scuDmaPerEvent(4);   // DMA channels armed on timer 1
 	this->_scuIrq(4, 0xB, 0x44);
 }
@@ -5002,32 +5104,44 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 			// IMR (0xA0): on writing it, deliver the LATCHED IRQs that are left
 			// unmasked. Key: the BIOS masks, fires the command, and
 			// unmasks to receive the completion interrupt (pad INTBACK).
-			if(off >= 0xA0 && off < 0xA4 && size == 4)
+			// And a source the write masks while its request still waits in the SH-2 is taken back and latched
+			// again (#275): the SCU asks the CPU for what IMS leaves unmasked ("masks interrupt when it is 1", p. 57).
+			if(off >= SCU_IMS && off < SCU_IMS + 4 && size == 4)
 			{
-				this->_writeRegBE(this->scuRegs.data(), 0xA0, value, 4);
-				uint32_t newImr = static_cast<uint32_t>(value);
-				if(this->cpuMaster && this->scuPending)
-					for(const auto& it : this->scuInts)
+				const uint32_t oldImr = this->_readRegBE(this->scuRegs.data(), SCU_IMS, 4);
+				this->_writeRegBE(this->scuRegs.data(), SCU_IMS, value, 4);
+				const uint32_t newImr = static_cast<uint32_t>(value);
+				uint32_t masked = 0;
+				for(const auto& it : this->scuInts)
+				{
+					const uint32_t b = static_cast<uint32_t>(1) << it.bit;
+					const uint32_t bMask = SystemBus::_scuMaskBit(it.bit);
+					if(!(newImr & bMask) && (this->scuPending & b))
 					{
-						uint32_t b = 1 << it.bit;
-						// The A-Bus ones (bit 16+) are unmasked by bit 15 of IMS (see _scuIrq).
-						uint32_t bMask = 1 << ((it.bit >= 16) ? 15 : it.bit);
-						if(!(newImr & bMask) && (this->scuPending & b))
-						{
-							this->cpuMaster->requestInterrupt(it.level, it.vec);
-							this->scuPending &= ~b;   // delivered, no longer pending
-						}
+						if(this->cpuMaster) this->cpuMaster->requestInterrupt(it.level, it.vec);
+						this->scuPending &= ~b;   // delivered, no longer pending
 					}
+					else if((newImr & bMask) && !(oldImr & bMask)) masked |= b;
+				}
+				this->scuPending |= this->_scuWithdraw(masked);
 				return;
 			}
 			// IST (0xA4): interrupt status register. The hardware clears it
 			// with ZEROS (IST &= value, same as the CD block HIRQ): the value written
 			// is the mask of bits to KEEP. The BIOS writes 0 to clear it entirely
 			// before waiting for the next VBlank.
-			if(off >= 0xA4 && off < 0xA8 && size == 4)
+			// A 0 "resets interrupt" (Table 3.8, p. 59): the request goes with it, the one latched while masked and
+			// the one still waiting in the SH-2 (#275). Before, a masked source cleared here was still delivered when
+			// IMS unmasked it.
+			//? The bulletin (item 07) forbids writing IST: written, a bit that should rise "is sometimes not raised".
+			//? Which, and when, is not stated: the write here always works.
+			if(off >= SCU_IST && off < SCU_IST + 4 && size == 4)
 			{
-				uint32_t ist = static_cast<uint32_t>(this->_readRegBE(this->scuRegs.data(), 0xA4, 4));
-				this->_writeRegBE(this->scuRegs.data(), 0xA4, static_cast<uint32_t>(ist & value), 4);
+				const uint32_t ist = static_cast<uint32_t>(this->_readRegBE(this->scuRegs.data(), SCU_IST, 4));
+				const uint32_t reset = ist & ~static_cast<uint32_t>(value);
+				this->_writeRegBE(this->scuRegs.data(), SCU_IST, ist & static_cast<uint32_t>(value), 4);
+				this->scuPending &= ~reset;
+				this->_scuWithdraw(reset);
 				return;
 			}
 			// SCU DSP (0x80-0x8C): control, microprogram load and data RAM.
@@ -5048,23 +5162,17 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 				return;
 			}
 			this->_writeRegBE(this->scuRegs.data(), off, value, size);
-			// DMA: if the write touched a channel enable register (DxEN: 0x10,
-			// 0x30, 0x50) and enable (bit8) + go (bit0) are left set, fire.
-			int channelDma = -1;
-			if(off >= 0x10 && off <= 0x13)      channelDma = 0;
-			else if(off >= 0x30 && off <= 0x33) channelDma = 1;
-			else if(off >= 0x50 && off <= 0x53) channelDma = 2;
-			if(channelDma >= 0)
+			// DMA: a write to a level's DxEN with the enable bit and the start bit set starts it at once when its
+			// start factor is 111B (p. 45: "DMA starts one time per set"). The other factors start the level from
+			// their event while the enable bit is 1 (_scuDmaPerEvent).
+			for(int c = 0; c < SCU_DMA_LEVELS; c++)
 			{
-				uint32_t inBase = 0x10 + channelDma * 0x20;
-				uint32_t en = static_cast<uint32_t>(this->_readRegBE(this->scuRegs.data(), inBase, 4));
-				if((en & 0x100) && (en & 0x1))          // enable + go active
-				{
-					uint32_t md = static_cast<uint32_t>(this->_readRegBE(this->scuRegs.data(), inBase + 4, 4));
-					// start factor 7 = trigger by register (immediate); the rest = by event.
-					if((md & 0x7) == 0x7) this->_scuDma(channelDma);
-					else                   this->scuDmaBuilt[channelDma] = true;
-				}
+				const uint32_t enOff = static_cast<uint32_t>(c) * SCU_DMA_LEVEL_STRIDE + SCU_DXEN;
+				if(off < enOff || off >= enOff + 4) continue;
+				const uint32_t en = static_cast<uint32_t>(this->_readRegBE(this->scuRegs.data(), enOff, 4));
+				const uint32_t md = static_cast<uint32_t>(this->_readRegBE(this->scuRegs.data(), enOff - SCU_DXEN + SCU_DXMD, 4));
+				if((en & SCU_DXEN_EN) && (en & SCU_DXEN_GO) && static_cast<int>(md & SCU_DXMD_FT_MASK) == SCU_FACTOR_GO)
+					this->_scuDma(c);
 			}
 			return;
 		}

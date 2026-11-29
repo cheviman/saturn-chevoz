@@ -230,6 +230,18 @@ add_executable(test_scu_dsp_alu tests/scu/alu.cpp)
 target_link_libraries(test_scu_dsp_alu PRIVATE saturn_core)
 add_test(NAME scu_dsp_alu COMMAND test_scu_dsp_alu)
 
+# The SCU's DMA levels 0-2, its interrupt controller and its timers 0 and 1, against the SCU User's Manual (third
+# version) and Sega's SCU bulletin (items 01-36) and Technical Bulletin #39 (#275): each case names its page or item.
+add_executable(test_scu_dma_levels tests/scu/dma_levels.cpp)
+target_link_libraries(test_scu_dma_levels PRIVATE saturn_core)
+add_test(NAME scu_dma_levels COMMAND test_scu_dma_levels)
+add_executable(test_scu_interrupts tests/scu/interrupts.cpp)
+target_link_libraries(test_scu_interrupts PRIVATE saturn_core)
+add_test(NAME scu_interrupts COMMAND test_scu_interrupts)
+add_executable(test_scu_timers tests/scu/timers.cpp)
+target_link_libraries(test_scu_timers PRIVATE saturn_core)
+add_test(NAME scu_timers COMMAND test_scu_timers)
+
 # The SMPC's peripheral ports as ST-169-R1 section 3.3 and Sega's peripheral bulletins describe them (#74): each
 # controller's INTBACK bytes on port 1, on port 2 and through a 6P multitap, the batches of 32 OREGs with PDL and
 # NPE, the 0-byte port mode, and the Stunner's lines in SH-2 direct mode and its H/V latch; the expected bytes are

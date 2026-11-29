@@ -2,7 +2,7 @@
  *    Name:         sh2.cpp
  *    Description:  The SH-2, ported line for line from htmlsaturn's sh2.js (comments kept). Its instructions'
  *                  code is in sh2-ops.h, one handler each, which execute() dispatches to (#56).
- *    Version:      0.2.4
+ *    Version:      0.2.5
  *    Created:      16-11-2026
  *    Modified:     28-11-2026
  *    Author:       Sebastian Toyos
@@ -970,6 +970,14 @@ static const uint32_t WDT_SHIFT[8] = { 1, 6, 7, 8, 9, 10, 12, 13 };
 		}
 		//? With BCMV equal to WITV the queue can't tell the two apart: the request is left, it may be the WDT's.
 		if(vector == (b[INTC_VCRWDT_WITV] & 0x7F)) return;
+		this->withdrawInterrupt(vector);
+	}
+
+	// Takes back a request not served yet: a source whose line drops before the CPU accepts it no longer asks (the
+	// on-chip modules' lines here, the SCU's for its status and mask, #275). Returns whether it was waiting.
+	bool Sh2::withdrawInterrupt(int32_t vector)
+	{
+		vector &= 0xFF;
 		for(size_t i = 0; i < this->irqPending.size(); i++)
 		{
 			if(this->irqPending[i].vector != vector) continue;
@@ -977,8 +985,9 @@ static const uint32_t WDT_SHIFT[8] = { 1, 6, 7, 8, 9, 10, 12, 13 };
 			int32_t mx = -1;
 			for(const auto& q : this->irqPending) if(q.level > mx) mx = q.level;
 			this->irqLevelMax = mx;
-			return;
+			return true;
 		}
+		return false;
 	}
 
 	// Writing the BSC's registers from BCR2 to RTCOR (BCR1 is apart, for its MASTER bit). A write is a
