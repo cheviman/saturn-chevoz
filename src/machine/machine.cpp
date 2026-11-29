@@ -1,0 +1,609 @@
+/**
+ *    Name:         machine.cpp
+ *    Description:  The emulated console as one machine (machine.h), moved out of headless.cpp as it was (#261).
+ *    Version:      0.1.0
+ *    Created:      29-11-2026
+ *    Modified:     29-11-2026
+ *    Author:       Sebastian Toyos
+ */
+
+#include "machine/machine.h"
+#include "scsp/scsp.h"
+#include "headless/disc_folder.h"
+
+#include <iostream>
+#include <fstream>
+#include <sstream>
+#include <map>
+#include <filesystem>
+#include <cmath>
+#include <cstdio>
+#include <algorithm>
+#include <cctype>
+
+namespace fs = std::filesystem;
+
+namespace saturn
+{
+namespace machine
+{
+	// ============================================================================
+	//   GLOBAL STATE AND TIMING CONSTANTS (ported from index.html as is).
+	// ============================================================================
+	SystemBus bus;
+	Scheduler plan;
+	std::unique_ptr<Sh2> cpu;
+	std::unique_ptr<Sh2> cpuSlave;
+	Vdp2* vdp2 = nullptr;
+	Vdp1* vdp1 = nullptr;
+	bool biosLoaded = false;
+	std::unique_ptr<M68k> m68k;
+	std::unique_ptr<CdReader> reader;     // the disc must outlive the run
+	std::unique_ptr<Cartridge> cart;      // same for the cartridge (bus.putCartridge keeps a pointer)
+	int64_t framesEmulated = 0;
+
+	static const int32_t HISTORY_PC_SIZE = 64;
+	static std::vector<int32_t> pcHistory(HISTORY_PC_SIZE, 0);
+	static int32_t historyPcWritten = 0;
+
+	static const int32_t HZ_AUDIO = 44100;
+	static const int32_t HZ_M68K = HZ_AUDIO * 256;
+
+
+	// The field in progress (#197): its lines and its SH-2 cycles, from the bus (latchFieldTiming) as the frame
+	// starts, by region and HRESO. They used to be a constant per region (447,443 and 537,482 cycles), agreeing
+	// with neither the bus's lines nor the console.
+	static int32_t fieldLines = 0;
+	static int64_t fieldCycles = 0;
+	// What each SH-2 ran past the last segment's end, charged to the next segment (#197). An instruction, or a dry
+	// jump, can end past the segment; that overshoot was never charged, so the CPU ran more cycles a field than
+	// the field has: 447,522.99 against the 447,443 it was given, measured with sdk/tests/field_length.
+	static int64_t masterAhead = 0;
+	static int64_t slaveAhead = 0;
+
+	RegionInfo REGIONS_ntsc;
+	RegionInfo REGIONS_pal;
+
+	const RegionInfo& currentRegion()
+	{
+		return bus.isPal() ? REGIONS_pal : REGIONS_ntsc;
+	}
+
+	static const int32_t CD_SECTORS_PER_SEC = 150;
+	static double remainderSamples = 0;
+	static double remainder68k = 0;
+	bool m68kDied = false;
+
+	// ============================================================================
+	//   ORCHESTRATION PORTED FROM index.html (without the UI). Faithful copies of:
+	//   stepsBlock / correrInterleaved / runFrame / reset.
+	// ============================================================================
+	static void stepsBlock(int32_t n)
+	{
+		cpu->idle = false; if(cpuSlave) cpuSlave->idle = false;   // re-evaluate idle every chunk: the other CPU/DMA may have touched the polled memory
+		// By CYCLES, not by steps (faithful copy of index.html: see the long comment there).
+		// It is counted RELATIVE: the cycle counter goes back to zero on cpu.reset(), and against an
+		// absolute target that reset left the while spinning. The `d <= 0` covers the CPU
+		// asleep (SLEEP, it consumes no cycles) and the reset.
+		// Each CPU runs the segment less what it already ran of it (#197): its cycles and the clock's stay one count.
+		const int64_t targetM = n - masterAhead;
+		int64_t spentM = 0;
+		// The bus the two SH-2 share (#117): each one's accesses wait for the other's bus time, the master's for the
+		// slave's last segment, the slave's for the master's segment just run.
+		//? A dry jump (runDry) charges no bus time: a CPU spinning on a cache-through flag takes the bus from the
+		//? other on the console, and not here.
+		const bool slaveRuns = bus.smpcSlaveOn && cpuSlave;
+		// The beam's clock (#228): the segment starts at plan.cycle, and each CPU stands past it by what it already ran.
+		cpu->busSegmentBegin(slaveRuns ? cpuSlave.get() : nullptr, plan.cycle + masterAhead);
+		while(spentM < targetM && !cpu->halted)
+		{
+			// Dry jump (see SH2.runDry): 58-74% of the steps are idle-skip, i.e.
+			// iterations that only make time pass. They are charged in one go up to the cycle before
+			// the next timer event, without changing anything of what happens.
+			if(cpu->idle || cpu->sleeping)
+			{
+				const int32_t jump = cpu->runDry(static_cast<int32_t>(targetM - spentM));
+				if(jump > 0){ spentM += jump; continue; }
+			}
+			pcHistory[historyPcWritten++ & (HISTORY_PC_SIZE - 1)] = static_cast<int32_t>(cpu->pc);
+			int64_t before = cpu->cycles;
+			cpu->step();
+			int64_t d = cpu->cycles - before;
+			spentM += d > 0 ? d : 1;
+		}
+		// A halted CPU owes nothing: time goes on without it.
+		masterAhead = std::max<int64_t>(0, spentM - targetM);
+		cpu->busSegmentEnd();
+		if(slaveRuns)
+		{
+			cpuSlave->busSegmentBegin(cpu.get(), plan.cycle + slaveAhead);
+			const int64_t targetS = n - slaveAhead;
+			int64_t spentS = 0;
+			while(spentS < targetS && !cpuSlave->halted)
+			{
+				if(cpuSlave->idle || cpuSlave->sleeping)
+				{
+					const int32_t jump = cpuSlave->runDry(static_cast<int32_t>(targetS - spentS));
+					if(jump > 0){ spentS += jump; continue; }
+				}
+				int64_t before = cpuSlave->cycles;
+				cpuSlave->step();
+				int64_t d = cpuSlave->cycles - before;
+				spentS += d > 0 ? d : 1;
+			}
+			slaveAhead = std::max<int64_t>(0, spentS - targetS);
+			cpuSlave->busSegmentEnd();
+		}
+		else
+		{
+			slaveAhead = 0;
+			// A slave that doesn't run takes nothing from the master's bus.
+			if(cpuSlave) { cpuSlave->busHeldLast = 0; cpuSlave->busCountLast = 0; }
+		}
+	}
+
+	// Advances the chips that do NOT need cycle precision -the sound 68k, the SCSP and the
+	// CD reader- by their share of the SH-2's `cycles`. It is "catch-up": they are brought up to
+	// date every time the CPU stops at an event, instead of running them on their own
+	// event. One event per audio sample would be 735 per frame, more cuts than the 281
+	// chunks we came here precisely to remove; and audio does not depend on the exact cycle.
+	//
+	// The fractional accumulators (remainderSamples, remainder68k, and the internal cd.accum) make sure
+	// nothing is lost between segments: it is the same reason they existed before.
+	// SNDON's reset of the sound CPU (#173). The SMPC's manual: the 68000 is held in reset at power on and
+	// begins execution via a power-on vector from the SNDON command (ST-169-R1 p. 3, Table 1.1), when the command ends
+	// (30 us at least, p. 25). It used to be applied only at the start of the next frame, and until then the
+	// 68000 ran on from the PC and registers it was stopped with, over the memory the SH-2 had just loaded:
+	// with Janus's sound driver (#106) the BIOS driver's stale context wrote 0x501-0x551, 0x700 and 0x770 of
+	// the new image between SNDON and the frame's end, and the driver refused or never took its commands.
+	static void reset68kIfPending()
+	{
+		if(!bus.reset68k) return;
+		bus.reset68k = false;
+		try{ if(!m68k) m68k = std::make_unique<M68k>(&bus); m68k->reset(); }
+		catch(const M68kCore::FatalError& e){ std::cerr << "HEADLESS: the sound 68k failed to start: " << e.message << std::endl; m68k.reset(); m68kDied = true; }
+		catch(const std::exception& e){ std::cerr << "HEADLESS: the sound 68k failed to start: " << e.what() << std::endl; m68k.reset(); m68kDied = true; }
+		catch(...){ std::cerr << "HEADLESS: the sound 68k failed to start" << std::endl; m68k.reset(); m68kDied = true; }
+	}
+
+	static void advancePeripherals(int64_t cycles)
+	{
+		if(cycles <= 0) return;
+		// The SCSP, the sound CPU and the CD run on their own clocks: an SH-2 cycle is 1 / clockHz() of a second,
+		// the clock CKCHG320/CKCHG352 set for the region (#197; before, a field's share at 60000/1001 or 50 Hz).
+		const double hz = static_cast<double>(bus.clockHz());
+
+		remainderSamples += (double)cycles * HZ_AUDIO / hz;
+		int32_t samples = (int32_t)std::floor(remainderSamples);
+		remainderSamples -= samples;
+
+		remainder68k += (double)cycles * HZ_M68K / hz;
+		int32_t cycles68k = (int32_t)std::floor(remainder68k);
+		remainder68k -= cycles68k;
+
+		// The CD delivers SPREAD OUT over time (one sector every ~6.67 ms on the real HW), not in a
+		// burst: in a burst, 2-3 sectors arrived TOGETHER at the frame edge and the games'
+		// sequencer saw impossible states at the end of a stream.
+		bus.cdTick((double)cycles * CD_SECTORS_PER_SEC / hz);
+		bus.smpcTick(cycles);   // the SMPC command takes time: see bus.smpcTick
+		// A SNDON that ended in this segment resets the 68000 now, before it runs its cycles of the segment.
+		reset68kIfPending();
+
+		// THE SCSP ALWAYS RUNS, whether or not the sound 68000 is on. On power-up
+		// the SMPC first releases the reset of the SCSP -the sound system
+		// operates once the SMPC has released the SCSP reset- and only afterwards, with
+		// the driver already downloaded, it resets the 68000 so that it starts (once the download has finished,
+		// the SMPC resets the sound CPU, which enables it to operate). That is, SNDON/
+		// SNDOFF gate the CPU, not the chip.
+		// Hanging it off the 68k left MUTE everything the SCSP does on its own: the envelopes in progress
+		// froze and CD audio -which comes in through EXTS and does not go through the 68000- did not play.
+		// The SCSP's internal DMA steals memory cycles from the 68000, which executes from the sound
+		// RAM: while it runs, the sound CPU advances less.
+		bool withSound = (m68k != nullptr) && bus.smpcSoundOn;
+		if(withSound && bus.scsp.dmaRemaining > 0)
+			cycles68k = (int32_t)std::floor((double)cycles68k * (1.0 - bus.scsp.dmaFrac));
+
+		auto run68k = [&](int32_t c) {
+			if(!withSound || !m68k) return;
+			try{ m68k->run(c); }
+			catch(const M68kCore::FatalError& e){ std::cerr << "HEADLESS: the sound 68k failed, it is disabled: " << e.message << std::endl; m68k.reset(); m68kDied = true; }
+			catch(const std::exception& e){ std::cerr << "HEADLESS: the sound 68k failed, it is disabled: " << e.what() << std::endl; m68k.reset(); m68kDied = true; }
+			catch(...){ std::cerr << "HEADLESS: the sound 68k failed, it is disabled" << std::endl; m68k.reset(); m68kDied = true; }   // the JS catch(e) takes anything
+		};
+
+		// ✖ DEAD HYPOTHESIS (27-07-2026): interleaving the SCSP and the 68000 PER SAMPLE.
+		// The idea was to give the sound CPU the resolution the chip asks for -the timers and bit 10
+		// of SCIPD, one interrupt per sample (1 sample = 22.68 us), change at
+		// 44,100 Hz, and advancing the whole segment in one go the 68000 only sees the state every 2-3
+		// samples-. The cost was measured and it was cheap: diag/bench-audio.mjs gave 18.21 -> 19.95
+		// ms per second of audio with grain 1, i.e. +0.03 ms per 16.68 ms frame.
+		// BUT IT BROKE SEGA RALLY: `health.mjs` dropped it from 80% image and 230 colors to 28% and
+		// 144, which is exactly where it was before the SCSP always ran. The rest
+		// of the 10 games did not move. It was not investigated further: the repo's rule is to first remove the
+		// change that breaks something that worked. It is noted that Rally is sensitive to the ORDER in which
+		// the cycles are handed to the 68000, not only to how many.
+		bus.scspTick(static_cast<uint32_t>(samples));
+		run68k(cycles68k);
+	}
+
+	// Dispatches a scheduler event. It is the only place where WHAT happens at each
+	// moment of the frame is decided; the WHEN belongs to the scheduler.
+	static void dispatchEvent(int ev)
+	{
+		switch(ev)
+		{
+			case EV_HBLANK_IN:
+			{
+				const int32_t line = plan.nextLine();
+				// #131: the VDP2 reads the rotation parameter tables on every display line; the
+				// frame is drawn at its end, so each line's read is kept now. The frame starts at
+				// VBlank-IN, so the display lines are the last linesVisibleTv() ones. It goes before
+				// hblankIn(): what an HBlank-IN interrupt or DMA writes lands on the next line.
+				vdp2->latchRotationLine(line - (fieldLines - static_cast<int32_t>(bus.linesVisibleTv())));
+				bus.hblankIn(line);
+				break;
+			}
+			case EV_VBLANK_OUT:
+				// The vertical retrace ended: the active display comes back.
+				bus.vblankOut();
+				break;
+		}
+	}
+
+	// ONE FRAME, BY EVENTS.
+	//
+	// Replaces correrInterleaved and the two "phases" with their magic fractions
+	// (FRAC_CICLOS_FASE_LARGA = 400000/446880). Now the CPU runs from event to event and each
+	// event lands on ITS cycle, taken from the real geometry of the frame.
+	//
+	// Along the way it fixes something that was gross: with the phases, VBlank lasted 89.5% of the
+	// frame (vblankIn started the frame and vblankOut only arrived after the long phase).
+	// On the hardware it is 39 lines out of 263 = 14.8% (#197), and now it comes from there: the frame starts in
+	// active display (VBlank-OUT) and enters VBlank on reaching line 224.
+	void runFrame()
+	{
+		reset68kIfPending();
+		// The field's lines and cycles, by region and HRESO (#197): a TVMD written in the frame takes effect at the
+		// next one.
+		bus.latchFieldTiming();
+		fieldLines = static_cast<int32_t>(bus.linesPerFrame);
+		fieldCycles = static_cast<int64_t>(bus.linesPerFrame) * bus.cyclesPerLine;
+
+		// Starts the frame: leaves VBlank and the video events of this frame are scheduled.
+		// The frame STARTS at VBlank-IN (see Scheduler.bootFrame): it is the tick the games
+		// sync to, and it leaves the whole frame ahead for their work.
+		bus.vblankIn();
+		vdp2->rotationFrameStart();   // #131: none of this frame's lines has read the rotation tables yet
+		// The VISIBLE lines come from the TVMD's VRESO, not from a per-region constant: with 240
+		// or 256 the V blank lasts less and VBlank-OUT lands earlier. See bus.linesVisibleTv().
+		plan.bootFrame(fieldCycles, fieldLines, bus.linesVisibleTv());
+		int64_t frameEnd = plan.cycle + fieldCycles;
+
+		while(plan.cycle < frameEnd && !cpu->halted)
+		{
+			// The CPU runs in one go up to the next event. That segment is what used to be
+			// a fixed chunk of 1700 cycles, but now its length is decided by the HARDWARE (when
+			// the next line is due, the next VBlank...), not by a constant.
+			int64_t until = std::min(plan.nextCycle(), frameEnd);
+			int64_t segment = until - plan.cycle;
+			if(segment > 0)
+			{
+				// markSegment: while the CPU runs, beam position queries
+				// interpolate with its progress (see Scheduler.cycleAlive). Without this the clock
+				// stays frozen at the edge during the whole line.
+				plan.markSegment(masterAhead);
+				stepsBlock((int32_t)segment);
+				advancePeripherals(segment);
+				plan.cycle = until;
+			}
+			int ev;
+			while((ev = plan.takeExpired()) != -1) dispatchEvent(ev);
+		}
+		// If the CPU ended up halted, the system clock carries on the same: time does not stop
+		// because a chip hangs. That is exactly what did not happen when the clock was
+		// cpuMaster.cycles.
+		if(plan.cycle < frameEnd){ advancePeripherals(frameEnd - plan.cycle); plan.cycle = frameEnd; }
+
+		// THE VDP1 PLOT GOES AT THE END OF THE FRAME, not at the VBlank-IN event.
+		//
+		// It looks more faithful to put it at VBlank-IN -that is when the real chip starts drawing
+		// with PTMR=2- but it breaks: the VBlank-IN IRQ gets QUEUED, the game's handler runs
+		// afterwards, and the game requests the plot (writes PTMR) INSIDE that handler. Plotting at
+		// the same instant as VBlank-IN, the plot runs BEFORE the request and lags a whole
+		// frame. Measured on 25-07-2026: with the plot at VBlank-IN SF Alpha falls into the
+		// BootROM (PC 0x2000056c) at ~750 frames; at the end of the frame, it keeps running.
+		// Here the game has already had the whole VBlank to request it, which is the window it uses.
+		if(biosLoaded){ vdp2->configureResolution(); vdp1->plot(); }   // cfgVideo is always null in the headless
+
+		bus.cdPeriodic();
+		bus.rtcTick();
+		framesEmulated++;
+	}
+
+	// reset() from index.html, without setRunUI/refresh.
+	void reset()
+	{
+		cpu = std::make_unique<Sh2>(bus, "master");
+		bus.connectCpu(cpu.get());
+		// The scheduler interpolates its clock with the progress of THIS CPU: if it is not reconnected,
+		// it keeps the old object -which no longer runs- and the clock stops advancing within the
+		// segment. It is the same trap the probes have documented ("do not destructure
+		// cpu/cpuSlave: reset() reassigns them").
+		plan.connectCpu(cpu.get());
+		cpuSlave = std::make_unique<Sh2>(bus, "slave");
+		bus.connectCpuSlave(cpuSlave.get());
+		bus.smpcSlaveOn = false;
+		bus.resetCdBlock();
+		if(biosLoaded){ cpu->reset(); cpuSlave->reset(); }
+		historyPcWritten = 0;
+		if(bus.scspEngine) bus.scspEngine->reset();
+	}
+
+	// applyBios() from index.html, without the UI.
+	void applyBios(const std::string& name, const uint8_t* data, size_t size)
+	{
+		bus.loadBios(data, size, name);
+		biosLoaded = true;
+		reset();
+	}
+
+	// loadDisc() from index.html, adapted to files from the Node filesystem.
+	// folder = the game's directory; the .cue lists the .bin files that are read from there.
+	// the extension in lower case: the JS tests it with /\.cue$/i
+	static std::string lowerExt(const fs::path& p)
+	{
+		std::string e = p.extension().string();
+		for(auto& c : e) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+		return e;
+	}
+
+	// The cartridge --cart puts in the slot instead of the one the disc's serial asks for (headless.mjs's choice).
+	int cartOverride = CART_BY_SERIAL;
+	// --unformatted (#150): the backup memories start as nothing has formatted them, so the format is the BIOS's own
+	// work, instead of formatted as bus.js and cart.js leave them (an image loaded with --backup or --cart-backup wins).
+	bool unformattedBackup = false;
+	// --full-names (#248): a disc folder's image takes full ISO 9660 names in its primary volume, as satdisc iso
+	// --full-names masters it (saturn_add_disc's ISO9660_FULL_NAMES); without it, Level 1. An image is read as it is.
+	bool fullNamesDisc = false;
+
+	// Reads a backup image (--backup, --cart-backup, #150) over `size` bytes at `dest`. A missing file is not an
+	// error: the run starts with the memory as the console leaves it and the file is written at the end. A file of
+	// another size is: half an image loaded would be a memory no run wrote. Returns false with the reason in `error`.
+	bool readBackupImage(const std::string& path, uint8_t* dest, size_t size, bool& loaded, std::string& error)
+	{
+		loaded = false;
+		std::error_code ec;
+		if(!fs::exists(path, ec)) return true;
+		std::ifstream file(path, std::ios::binary);
+		if(!file.is_open()) { error = "can't read " + path; return false; }
+		std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+		if(bytes.size() != size)
+		{
+			error = path + " has " + std::to_string(bytes.size()) + " bytes, the memory " + std::to_string(size);
+			return false;
+		}
+		std::copy(bytes.begin(), bytes.end(), dest);
+		loaded = true;
+		return true;
+	}
+
+	// Writes a backup memory back to its image at the end of the run (#150), the bytes as the bus holds them.
+	bool writeBackupImage(const std::string& path, const uint8_t* data, size_t size)
+	{
+		std::ofstream file(path, std::ios::binary);
+		if(!file.is_open()) return false;
+		file.write(reinterpret_cast<const char*>(data), static_cast<std::streamsize>(size));
+		return static_cast<bool>(file);
+	}
+
+	std::unique_ptr<CdReader> loadDiscFromCue(const std::string& path)
+	{
+		// ACCEPTS A FOLDER, A DISC FOLDER (#70) OR A LOOSE FILE (.cue/.iso/.bin/.img). It used to be folders only:
+		// a game saved as "X-Men vs. Street Fighter (Japan).cue" + its .bin next to it
+		// threw "ENOTDIR: not a directory" and NO probe could mount it (26-07-2026,
+		// Sebas asked for all the Japanese games to boot). With a file we work
+		// on its containing folder, which is where the .bin files the cue references live.
+		fs::path folder = path;
+		std::error_code listError;
+		// An error here (the path doesn't exist, no permission) reads as "not a folder": the listing below says it.
+		if(!fs::is_directory(path, listError)) folder = fs::path(path).parent_path();
+		// A bare name ("X.cue", run from its folder) has an empty parent, and listing "" throws a filesystem_error
+		// nothing caught: the run ended in a fail-fast (0xC0000409 on Windows) with no message (#246). Its folder is
+		// the current one, as "./X.cue" gives and as headless.mjs's dirname() returns.
+		if(folder.empty()) folder = ".";
+
+		// Listed with error codes: a folder the emulator can't list is a message and exit 1, not an exception.
+		std::vector<std::string> files;
+		for(fs::directory_iterator it(folder, listError), end; !listError && it != end; it.increment(listError))
+			files.push_back(it->path().filename().string());
+		if(listError)
+		{
+			{ std::ostringstream message; message << "can't list the disc's folder " << folder.string() << ": " << listError.message(); throw DiscError(message.str()); }
+		}
+
+		// If we were given a specific .cue, IT IS THAT ONE. If we were given a folder, the first one there is.
+		std::string cueName;
+		if(path != folder.string() && lowerExt(fs::path(path)) == ".cue")
+			cueName = fs::path(path).filename().string();
+		else
+		{
+			for(const auto& f : files)
+				if(lowerExt(fs::path(f)) == ".cue")
+				{
+					cueName = f;
+					break;
+				}
+		}
+
+		auto reader = std::make_unique<CdReader>();
+		bool ok = false;
+
+		// A DISC FOLDER (#70): a folder holding an IP.BIN is the SDK's <name>.cd before mastering. It is checked first:
+		// its A.BIN is a .bin, which the loose-image search below would take as an image. The folder becomes the image
+		// satdisc would write from it, in memory, and the CD block reads it sector by sector as any image: no file is
+		// served above the sector.
+		if(fs::is_directory(path, listError) && isDiscFolder(files))
+		{
+			std::string error;
+			CdBin image = buildDiscFolderImage(folder, fullNamesDisc, error);
+			if(!image)
+			{
+				{ std::ostringstream message; message << "the disc folder " << folder.string() << " can't be a disc: " << error; throw DiscError(message.str()); }
+			}
+			ok = reader->loadImage(image, folder.filename().string());
+		}
+		else if(!cueName.empty())
+		{
+			std::ifstream cueFile(folder / cueName);
+			if(!cueFile.is_open())
+			{
+				{ std::ostringstream message; message << "failed to open cue file: " << cueName; throw DiscError(message.str()); }
+			}
+			std::stringstream buffer;
+			buffer << cueFile.rdbuf();
+			std::string text = buffer.str();
+
+			auto requests = CdReader::filesOfCue(text);
+			// Map name->bytes, resolving each .bin relative to the game's folder.
+			std::map<std::string, std::string> available;
+			for(const auto& n : files) available[n] = n; // case sensitive map for now, JS uses lower
+
+			CdBinMap mapOfBins;
+			for(const auto& n : requests)
+			{
+				// The path the cue writes, relative to its folder, folders included: libyaul's make-cue and
+				// Janus's satdisc cue put the audio tracks in a folder beside the cue (#178).
+				fs::path real;
+				std::error_code ec;
+				if(fs::is_regular_file(folder / fs::path(n), ec)) real = folder / fs::path(n);
+				else
+				{
+					// Otherwise its base name in the cue's folder, in any case, as htmlsaturn finds it.
+					std::string lowerN = fs::path(n).filename().string();
+					for(auto& c : lowerN) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+					for(const auto& [k, v] : available)
+					{
+						std::string lowerK = k;
+						for(auto& c : lowerK) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+						if(lowerK == lowerN) { real = folder / v; break; }
+					}
+				}
+				if(real.empty())
+				{
+					{ std::ostringstream message; message << "The .bin the cue asks for is missing: " << n; throw DiscError(message.str()); }
+				}
+				std::ifstream binFile(real, std::ios::binary);
+				if(!binFile.is_open())
+				{
+					{ std::ostringstream message; message << "failed to open bin file: " << real.string(); throw DiscError(message.str()); }
+				}
+				std::vector<uint8_t> data((std::istreambuf_iterator<char>(binFile)), std::istreambuf_iterator<char>());
+				mapOfBins[n] = std::make_shared<const std::vector<uint8_t>>(std::move(data)); // held once, the tracks share it (#160)
+			}
+			ok = reader->loadCue(text, mapOfBins);
+		}
+		else
+		{
+			// No cue: first loose .iso/.bin/.img.
+			std::string loose;
+			for(const auto& f : files)
+			{
+				const auto ext = lowerExt(fs::path(f));
+				if(ext == ".iso" || ext == ".bin" || ext == ".img")
+				{
+					loose = f;
+					break;
+				}
+			}
+			if(loose.empty())
+			{
+				{ std::ostringstream message; message << "The folder has no .cue or .iso/.bin/.img: " << folder.string(); throw DiscError(message.str()); }
+			}
+			std::ifstream imgFile(folder / loose, std::ios::binary);
+			if(!imgFile.is_open())
+			{
+				{ std::ostringstream message; message << "failed to open image file: " << loose; throw DiscError(message.str()); }
+			}
+			std::vector<uint8_t> data((std::istreambuf_iterator<char>(imgFile)), std::istreambuf_iterator<char>());
+			ok = reader->loadImage(std::make_shared<const std::vector<uint8_t>>(std::move(data)), loose); // no copy (#160)
+		}
+
+		if(!ok || !bus.mountDisc(reader.get()))
+		{
+			{ std::ostringstream message; message << "Could not mount the disc (image without readable tracks)"; throw DiscError(message.str()); }
+		}
+
+		auto* info = reader->info();
+		int cartType = Cartridge::NONE;
+		if(cartOverride != CART_BY_SERIAL)
+			cartType = cartOverride;   // --cart (#150)
+		else if(info)
+			cartType = Cartridge::typeForSerial(info->productNumber);
+		cart = (cartType == Cartridge::NONE) ? nullptr : std::make_unique<Cartridge>(cartType);
+		if(cart && unformattedBackup) cart->blankBackup();   // --unformatted (#150): only a backup cart has one
+		bus.putCartridge(cart.get());
+
+		return reader;
+	}
+
+	// The frame as frame.mjs composes it (htmlsaturn's index.html, drawTv): VDP2's layers, then VDP1's
+	// framebuffer composed by priority, and every sprite pixel compose() leaves opaque (alpha not 0) put
+	// over the VDP2 frame, byte by byte; the VDP2 frame keeps its own alpha. Moved from the headless's
+	// writeFramePng (#261) so the window shows the frame --png writes.
+	bool composeFrame(bool& displayOff, std::string& error)
+	{
+		std::unique_ptr<Vdp2::Vdp2Config> cfg(vdp2->configFromRegisters());
+		vdp1->publishSpriteWindow();   // the VDP2 reads the sprite window from the VDP1's display bank (#132)
+		// Double-density interlace: render() draws one field a call (vdp2.cpp), so the picture gets both fields of
+		// these registers and memory, as the TV weaves them (#211); otherwise one call, as before.
+		if(((vdp2->_r(HEADLESS_TVMD) >> HEADLESS_LSMD_SHIFT) & HEADLESS_LSMD_MASK) == HEADLESS_LSMD_DOUBLE)
+		{
+			const int forced = vdp2->fieldForced;
+			vdp2->fieldForced = 0;
+			vdp2->render(cfg.get());
+			vdp2->fieldForced = 1;
+			vdp2->render(cfg.get());
+			vdp2->fieldForced = forced;
+		}
+		else
+			vdp2->render(cfg.get());
+		const std::vector<uint8_t>* sprites = nullptr;
+		// #215: in double-density interlace each field takes the VDP1 bank drawn for it
+		vdp1->weaveFields = (((vdp2->_r(HEADLESS_TVMD) >> HEADLESS_LSMD_SHIFT) & HEADLESS_LSMD_MASK) == HEADLESS_LSMD_DOUBLE);
+		try { sprites = &vdp1->compose(&vdp2->priorities, &vdp2->fb, &vdp2->shadowOk, &vdp2->fbBeforeOffset, &vdp2->spriteShown, &vdp2->_alpha, &vdp2->spriteLineColor); }
+		catch(const std::exception& e) { vdp1->weaveFields = false; error = e.what(); return false; }
+		vdp1->weaveFields = false;
+		displayOff = cfg->displayOff;
+		std::vector<uint8_t>& fb = vdp2->fb;
+		for(size_t i = 0, n = std::min(sprites->size(), fb.size()); i + 3 < n; i += 4)
+		{
+			if((*sprites)[i + 3] == 0) continue;
+			fb[i] = (*sprites)[i]; fb[i + 1] = (*sprites)[i + 1]; fb[i + 2] = (*sprites)[i + 2];
+		}
+		return true;
+	}
+	// The regions and the chips wired as a console, before the BIOS: headless.mjs's state block, moved from the
+	// headless's main (#261) so the window wires the same machine.
+	void build()
+	{
+		// Initialize regions
+		// The field's timing is the bus's (latchFieldTiming, #197).
+		REGIONS_ntsc.name = "NTSC";
+		REGIONS_ntsc.vertical = 224;
+
+		REGIONS_pal.name = "PAL";
+		REGIONS_pal.vertical = 240;
+
+		// The state block of headless.mjs: the system clock on the bus, both SH-2 connected, the VDPs.
+		bus.connectScheduler(&plan);
+		cpu = std::make_unique<Sh2>(bus, "master");
+		bus.connectCpu(cpu.get());
+		plan.connectCpu(cpu.get());   // its progress interpolates the clock within each segment
+		cpuSlave = std::make_unique<Sh2>(bus, "slave");
+		bus.connectCpuSlave(cpuSlave.get());
+		vdp2 = new Vdp2(&bus);
+		bus.connectVdp2(vdp2);   // its cycle patterns grant the CPU's VRAM accesses (#228)
+		vdp1 = new Vdp1(&bus);
+	}
+}
+}

@@ -1,6 +1,6 @@
 # Name:         CMakeLists.txt
 # Description:  The native debugging emulator: the core as a library, its tests.
-# Version:      0.3.9
+# Version:      0.4.0
 # Created:      16-11-2026
 # Modified:     29-11-2026
 # Author:       Sebastian Toyos
@@ -54,8 +54,13 @@ endif()
 
 # Runs the emulator without a window, frame by frame (port of htmlsaturn's headless.mjs): the native
 # side of the frame-by-frame comparison against the JS.
-add_executable(saturn_headless src/headless/headless.cpp src/headless/frame_io.cpp src/headless/audio_out.cpp src/headless/smem_io.cpp src/headless/sci_out.cpp src/headless/mednafen_debug.cpp src/headless/vdp2_reads.cpp src/headless/scsp_keys.cpp src/headless/disc_folder.cpp)
-target_link_libraries(saturn_headless PRIVATE saturn_core satdisc_iso)
+# The machine (#261): the chips wired as a console, the frame loop, the BIOS and the disc loader, moved out of the
+# headless so the window runs the same one. One loader, not two.
+add_library(saturn_machine STATIC src/machine/machine.cpp src/headless/disc_folder.cpp src/headless/audio_out.cpp)
+target_link_libraries(saturn_machine PUBLIC saturn_core satdisc_iso)
+
+add_executable(saturn_headless src/headless/headless.cpp src/headless/frame_io.cpp src/headless/smem_io.cpp src/headless/sci_out.cpp src/headless/mednafen_debug.cpp src/headless/vdp2_reads.cpp src/headless/scsp_keys.cpp)
+target_link_libraries(saturn_headless PRIVATE saturn_machine)
 
 enable_testing()
 
@@ -330,3 +335,57 @@ add_test(NAME smpc_peripherals COMMAND test_smpc_peripherals)
 add_executable(test_smpc_commands tests/smpc/commands.cpp)
 target_link_libraries(test_smpc_commands PRIVATE saturn_core)
 add_test(NAME smpc_commands COMMAND test_smpc_commands)
+
+# ============================================================================
+#   saturn: the emulator with a window (#261), in layers. The user layer (window, video, audio, input, disc and BIOS)
+#   always; the development layer (#266) on top only with SATURN_DEV_LAYER, so a build without it proves the user
+#   layer stands alone. SDL3 for the window, audio, gamepads and file dialogs, SDL_GPU to present, Dear ImGui (its
+#   SDL_GPU backend) for every menu. Both pinned submodules: SDL3 is zlib, ImGui MIT.
+# ============================================================================
+option(SATURN_WINDOW "Build saturn, the emulator with a window" ON)
+option(SATURN_DEV_LAYER "Build saturn's development layer (#266) into the window" ON)
+if(SATURN_WINDOW)
+	set(SDL_SHARED OFF CACHE BOOL "" FORCE)
+	set(SDL_STATIC ON CACHE BOOL "" FORCE)
+	set(SDL_TEST_LIBRARY OFF CACHE BOOL "" FORCE)
+	set(SDL_TESTS OFF CACHE BOOL "" FORCE)
+	set(SDL_EXAMPLES OFF CACHE BOOL "" FORCE)
+	set(SDL_INSTALL OFF CACHE BOOL "" FORCE)
+	# XTEST only synthesises X11 input for other programs; saturn reads input, so a Linux machine builds without
+	# libxtst-dev (SDL3 stops at configure otherwise, measured on Ubuntu 24.04 in WSL).
+	set(SDL_X11_XTEST OFF CACHE BOOL "" FORCE)
+	add_subdirectory(third_party/SDL EXCLUDE_FROM_ALL)
+
+	set(IMGUI_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/imgui)
+	add_library(saturn_imgui STATIC
+		${IMGUI_DIR}/imgui.cpp ${IMGUI_DIR}/imgui_draw.cpp ${IMGUI_DIR}/imgui_tables.cpp ${IMGUI_DIR}/imgui_widgets.cpp
+		${IMGUI_DIR}/backends/imgui_impl_sdl3.cpp ${IMGUI_DIR}/backends/imgui_impl_sdlgpu3.cpp)
+	target_include_directories(saturn_imgui PUBLIC ${IMGUI_DIR} ${IMGUI_DIR}/backends)
+	target_link_libraries(saturn_imgui PUBLIC SDL3::SDL3-static)
+	if(MSVC)
+		target_compile_options(saturn_imgui PRIVATE /W3)   # third-party code: not held to the emulator's /W4
+	endif()
+
+	# The fonts go inside the executable (OFL, each folder with its licence): Inter for the interface, JetBrains Mono
+	# for numbers and addresses, Font Awesome 7 Free's solid and regular sets for the icons (CREDITS.md).
+	set(FONT_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/fonts)
+	set(FONT_NAMES font_inter_regular font_inter_semibold font_mono_regular font_fa_solid font_fa_regular)
+	set(FONT_FILES ${FONT_DIR}/inter/Inter-Regular.ttf ${FONT_DIR}/inter/Inter-SemiBold.ttf
+		${FONT_DIR}/jetbrains-mono/JetBrainsMono-Regular.ttf ${FONT_DIR}/fontawesome/fa-solid-900.otf
+		${FONT_DIR}/fontawesome/fa-regular-400.otf)
+	set(FONTS_CPP ${CMAKE_CURRENT_BINARY_DIR}/generated/fonts.cpp)
+	add_custom_command(OUTPUT ${FONTS_CPP}
+		COMMAND ${CMAKE_COMMAND} "-DOUT=${FONTS_CPP}" "-DNAMES=${FONT_NAMES}" "-DFILES=${FONT_FILES}"
+			-P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed.cmake
+		DEPENDS ${FONT_FILES} ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed.cmake
+		COMMENT "Embedding saturn's fonts"
+		VERBATIM)
+
+	add_executable(saturn WIN32 src/app/main.cpp src/app/core_thread.cpp src/app/present.cpp src/app/pad_input.cpp
+	src/app/ui_theme.cpp src/app/ui_user.cpp ${FONTS_CPP})
+	target_link_libraries(saturn PRIVATE saturn_machine saturn_imgui)
+	if(SATURN_DEV_LAYER)
+		target_sources(saturn PRIVATE src/app/ui_dev.cpp)
+		target_compile_definitions(saturn PRIVATE SATURN_DEV_LAYER=1)
+	endif()
+endif()
