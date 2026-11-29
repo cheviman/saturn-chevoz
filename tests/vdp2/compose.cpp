@@ -3,9 +3,9 @@
  *    Description:  The VDP2's composition against frames worked out by hand from the VDP2 manual (ST-058-R2),
  *                  #274: cell screens NBG0-NBG3, bitmaps, priorities, colour calculation, transparency, shadow
  *                  and the back screen.
- *    Version:      0.1.1
+ *    Version:      0.1.2
  *    Created:      28-11-2026
- *    Modified:     29-11-2026
+ *    Modified:     29-11-2026 (#293: the gradation calculation)
  *    Author:       Sebastian Toyos
  */
 #include "system_bus/system_bus.h"
@@ -105,6 +105,8 @@ namespace
 
 	using Rgb = std::array<int, 3>;
 	using Expect = std::function<Rgb(int x, int y)>;
+	// what an Expect returns for a pixel the manual leaves open (a //? in vdp2.cpp): check() does not compare it
+	constexpr Rgb UNSPECIFIED = { -1, -1, -1 };
 
 	Rgb add(const Rgb& a, const Rgb& b) { return { a[0] + b[0], a[1] + b[1], a[2] + b[2] }; }
 
@@ -229,6 +231,7 @@ namespace
 				const size_t o = (static_cast<size_t>(y) * v.width + x) * RGBA;
 				const Rgb got = { v.fb[o], v.fb[o + 1], v.fb[o + 2] };
 				const Rgb e = expect(x, y);
+				if(e == UNSPECIFIED) continue;
 				if(got != e)
 				{
 					if(diff == 0) { fx = x; fy = y; fe = e; fg = got; }
@@ -788,6 +791,112 @@ namespace
 		{ Rig r; shadowScene(r, 0, true); check("shadow_refused_by_sdctl", r, 320, 224, everywhere(C_D.rgb)); }
 		{ Rig r; shadowScene(r, SDCTL_BK, false); check("shadow_normal_back", r, 320, 224, leftRight(half(BACK_RGB), BACK_RGB)); }
 	}
+	// --- The gradation calculation (12.2, pp.238-239; CCCTL BOKEN and BOKN, p.240) ---
+	// "(2 dots left display coordinates color data) : (1 dot left display coordinates color data) : (display
+	// coordinates color data) = 1:1:2", each in quarters of its RGB data (p.238): the designated screen's own dots,
+	// and the result is the second image wherever that screen is the top or the second image (Figure 12.4, p.239).
+	// The colours are 5-bit values of multiples of 4, so the quarters are exact whichever width the chip divides at.
+	constexpr uint16_t CCCTL_N2 = 0x0004;            // N2CCEN, p.240
+	constexpr uint16_t CCCTL_BOKEN = 0x8000;         // BOKEN, bit 15, p.240
+	constexpr uint16_t CCCTL_BOKN_NBG0 = 0x2000;     // BOKN 010: NBG0 or RBG1, bits 14-12, p.240
+	constexpr uint16_t CCCTL_BOKN_NBG1 = 0x4000;     // BOKN 100: NBG1 or EXBG
+	constexpr uint16_t CCCTL_BOKN_NBG2 = 0x5000;     // BOKN 101: NBG2
+	constexpr uint16_t PRINA_N0_6_N1_4 = 0x0406;     // PRINA, p.225
+	constexpr uint16_t PRINB_N2_2 = 0x0002;          // PRINB, p.225
+	constexpr Col C_GP = rgb5(8, 0, 4);              // (64, 0, 32), a quarter (16, 0, 8)
+	constexpr Col C_GQ = rgb5(0, 8, 12);             // (0, 64, 96), a quarter (0, 16, 24)
+	constexpr int GRAD_A_CELLS = 10;                 // NBG0 (screen A of Figure 12.4) over x 0-79
+	constexpr int GRAD_A_X = GRAD_A_CELLS * CELL_PX;
+	constexpr int GRAD_B_X = HALF_X;                 // NBG1 (screen B) over x 0-159
+	constexpr int GRAD_STRIPE = CELL_PX;             // the designated screen alternates its two colours every 8 dots
+	constexpr int GRAD_LEFT_DOTS = 2;                // the line's first two dots have no two dots to their left
+
+	Rgb quarter(const Rgb& c) { return { c[0] >> 2, c[1] >> 2, c[2] >> 2 }; }
+	// the designated screen's dot at x, its stripes
+	Rgb stripe(int x) { return ((x / GRAD_STRIPE) & 1) ? C_GQ.rgb : C_GP.rgb; }
+	// the gradation's result at x (p.238), for x >= 2
+	Rgb shaded(int x)
+	{
+		const Rgb a = quarter(stripe(x - 2)), b = quarter(stripe(x - 1)), c = quarter(stripe(x));
+		return { a[0] + b[0] + 2 * c[0], a[1] + b[1] + 2 * c[1], a[2] + b[2] + 2 * c[2] };
+	}
+	// Figure 12.4's scene: screen A (NBG0, priority 6) over x 0-79, B (NBG1, 4) over x 0-159, C (NBG2, 2) over the
+	// whole line in stripes; every screen's color calculation on, in add mode (exact values, p.235)
+	void gradationScene(Rig& r, uint16_t ccctl)
+	{
+		r.cellScene();
+		r.reg(BGON, BGON_N0 | BGON_N1 | BGON_N2); r.reg(PRINA, PRINA_N0_6_N1_4); r.reg(PRINB, PRINB_N2_2);
+		screen(r, 0, 0, GRAD_A_CELLS - 1, 1, C_A); screen(r, 1, 0, HALF_CELLS - 1, 2, C_B);
+		r.solidChar(3, 3); r.cramWord(3, C_GP.w); r.solidChar(4, 4); r.cramWord(4, C_GQ.w);
+		for(int cx = 0; cx <= LAST_CELL_X; cx++) r.cellFill(2, cx, cx, 0, LAST_CELL_Y, r.pn((cx & 1) ? 4 : 3, 0));
+		r.reg(CCCTL, static_cast<uint16_t>(CCCTL_N0 | CCCTL_N1 | CCCTL_N2 | CCCTL_CCMD | ccctl));
+	}
+	// NBG0 alone, a 32,768-colour bitmap in the same stripes, its color calculation on in add mode over the back
+	// screen
+	void gradationBitmap(Rig& r, uint16_t tvmd, uint16_t ccctl)
+	{
+		bitmapScene(r, tvmd, CHCTLA_N0_BITMAP | CHCTLA_N0_32K, CYC_N0CG_X4);
+		r.reg(BGON, BGON_N0); r.reg(PRINA, PRINA_N0_1);
+		for(int y = 0; y < BMP_H; y++)
+			for(int x = 0; x < BMP_W; x++)
+				r.vramWord(static_cast<uint32_t>((y * BMP_W + x) * 2), static_cast<uint16_t>(CRAM_MSB | (((x / GRAD_STRIPE) & 1) ? C_GQ.w : C_GP.w)));
+		r.reg(CCCTL, static_cast<uint16_t>(CCCTL_N0 | CCCTL_CCMD | ccctl));
+	}
+
+	void casesGradation()
+	{
+		{
+			// Figure 12.4 with NBG2 designated: where A is the top image its second is B, untouched; where B is the
+			// top its second is C shaded; where C is the top its second (the back screen) is C shaded too
+			Rig r; gradationScene(r, CCCTL_BOKEN | CCCTL_BOKN_NBG2);
+			check("gradation_figure_12_4", r, 320, 224, [](int x, int) -> Rgb {
+				if(x < GRAD_A_X) return sat(C_A.rgb, C_B.rgb);
+				if(x < GRAD_B_X) return sat(C_B.rgb, shaded(x));
+				return sat(stripe(x), shaded(x));
+			});
+		}
+		{
+			// control, BOKEN 0 with BOKN still NBG2: the plain top and second images
+			Rig r; gradationScene(r, CCCTL_BOKN_NBG2);
+			check("gradation_boken_off_control", r, 320, 224, [](int x, int) -> Rgb {
+				if(x < GRAD_A_X) return sat(C_A.rgb, C_B.rgb);
+				if(x < GRAD_B_X) return sat(C_B.rgb, stripe(x));
+				return sat(stripe(x), BACK_RGB);
+			});
+		}
+		{
+			// control, BOKN NBG1: B (one colour) is shaded to itself where it is the top or the second image, and C is
+			// not shaded. The line's first two dots, where B is the second image, are the manual's open point.
+			Rig r; gradationScene(r, CCCTL_BOKEN | CCCTL_BOKN_NBG1);
+			check("gradation_other_screen_control", r, 320, 224, [](int x, int) -> Rgb {
+				if(x < GRAD_LEFT_DOTS) return UNSPECIFIED;
+				if(x < GRAD_A_X) return sat(C_A.rgb, C_B.rgb);
+				if(x < GRAD_B_X) return sat(C_B.rgb, C_B.rgb);
+				return sat(stripe(x), BACK_RGB);
+			});
+		}
+		{
+			// an RGB format bitmap is shaded as a palette screen is: the top image NBG0 adds its own shaded dots
+			Rig r; gradationBitmap(r, TV_320, CCCTL_BOKEN | CCCTL_BOKN_NBG0);
+			check("gradation_bitmap_normal_mode", r, 320, 224, [](int x, int) -> Rgb {
+				return x < GRAD_LEFT_DOTS ? UNSPECIFIED : sat(stripe(x), shaded(x));
+			});
+		}
+		{
+			// The gradation is for the Normal TV screen mode only (p.238): in hi-res the frame is the one
+			// with BOKEN 0. What the chip does there is not in the manual; this pins vdp2.cpp's choice (its //?).
+			Rig a; gradationBitmap(a, TV_640, CCCTL_BOKEN | CCCTL_BOKN_NBG0);
+			Rig b; gradationBitmap(b, TV_640, CCCTL_BOKN_NBG0);
+			checkSame("gradation_refused_hires", a, b);
+		}
+		{
+			// "... and the color RAM mode is mode 0" (p.238): in color RAM mode 1 the frame is the one with BOKEN 0,
+			// the same choice as hi-res
+			Rig a; gradationScene(a, CCCTL_BOKEN | CCCTL_BOKN_NBG2); a.reg(RAMCTL, RAMCTL_CRMD1);
+			Rig b; gradationScene(b, CCCTL_BOKN_NBG2); b.reg(RAMCTL, RAMCTL_CRMD1);
+			checkSame("gradation_refused_cram_mode1", a, b);
+		}
+	}
 }
 
 int main()
@@ -800,6 +909,7 @@ int main()
 	casesExtended();
 	casesSpecialCc();
 	casesBackShadow();
+	casesGradation();
 	std::printf("VDP2 composition: %d cases, %d differ\n", cases, failed);
 	return failed == 0 ? 0 : 1;
 }

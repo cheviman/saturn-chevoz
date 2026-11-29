@@ -1,7 +1,7 @@
 /**
  *    Name:         vdp2.h
  *    Description:  Sega Saturn VDP2 background/layer processor and final video composition; a line-for-line port of htmlsaturn's vdp2.js.
- *    Version:      0.1.8
+ *    Version:      0.1.9
  *    Created:      16-11-2026
  *    Modified:     29-11-2026
  *    Author:       Sebastian Toyos
@@ -87,6 +87,17 @@ constexpr uint32_t VDP2_REG_CCCTL = 0xEC;
 constexpr uint16_t VDP2_CCCTL_LCCCEN = 0x20;
 constexpr uint16_t VDP2_CCCTL_EXCCEN = 0x400;
 constexpr uint16_t VDP2_CCCTL_BOKEN = 0x8000;
+// CCCTL BOKN, bits 14-12 (p.240): the screen the gradation calculation shades, 000 the sprite, 001 RBG0, 010 NBG0 or
+// RBG1, 100 NBG1 or EXBG, 101 NBG2, 110 NBG3, 011 and 111 invalid; VDP2_BOKN_LAYER_BIT gives each value the screen's
+// bit in CCCTL's order (_configCommon's 'bit'), 0 for the sprite and the invalid values (#293)
+constexpr int VDP2_CCCTL_BOKN_SHIFT = 12;
+constexpr int VDP2_CCCTL_BOKN_MASK = 0x7;
+constexpr std::array<int, 8> VDP2_BOKN_LAYER_BIT = { 0, 0x10, 0x01, 0, 0x02, 0x04, 0x08, 0 };
+// The gradation calculation's weights in quarters (12.2, p.238): "(2 dots left display coordinates color data) :
+// (1 dot left display coordinates color data) : (display coordinates color data) = 1:1:2"
+constexpr int VDP2_GRADATION_LEFT2 = 1;
+constexpr int VDP2_GRADATION_LEFT1 = 1;
+constexpr int VDP2_GRADATION_SELF = 2;
 // TVMD (p.16): HRESO, bits 2-0. The extended color calculation works only in the normal modes, 320 and 352 dots
 // (HRESO 0 and 1): not in hi-res nor exclusive monitor (p.241, and the note under Table 12.2, p.238)
 constexpr uint16_t VDP2_TVMD_HRESO_MASK = 0x7;
@@ -172,6 +183,8 @@ public:
         bool bmSpecPr{};
         bool bmSpecCc{};
         uint8_t id{};
+        // #293: the screen CCCTL's BOKEN and BOKN name for the gradation calculation (p.240)
+        bool gradation{};
         int wctl{};
         int mosaicX{};
         int mosaicY{};
@@ -353,6 +366,10 @@ public:
     std::vector<ComposeEntry> _images;
     // the line color a rotation pixel took from its coefficient (#131), RGB a pixel, where its entry has LNC_PIXEL
     std::vector<uint8_t> _lncOfPixel;
+    // the gradation's screen's own dot at each pixel, RGB, and 1 where it has one (not transparent) on the field's
+    // lines: what the gradation calculation reads at a dot and the two to its left (#293)
+    std::vector<uint8_t> _gradDots;
+    std::vector<uint8_t> _gradOn;
     // the frame's screens, sorted, as render() draws them: what an entry's layer indexes
     std::vector<const LayerConfig*> _layerTab;
     // What the last pixel fetch saw, for the special functions (#274): the dot's color code (palette formats),
