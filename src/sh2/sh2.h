@@ -5,9 +5,9 @@
  *                  A line-for-line port of htmlsaturn's sh2.js: the comments there carry the
  *                  hardware facts and are kept in sh2.cpp. The user break controller is not in
  *                  sh2.js: it is written from section 6 of the SH7604 hardware manual (#213).
- *    Version:      0.1.6
+ *    Version:      0.1.7
  *    Created:      16-11-2026
- *    Modified:     28-11-2026
+ *    Modified:     29-11-2026
  *    Author:       Sebastian Toyos
  */
 #pragma once
@@ -262,7 +262,25 @@ private:
 	};
 	std::vector<WarnFolded> warnFolded;                   // in the order they were first written
 	std::unordered_map<std::string, size_t> warnIndex;    // head and PC -> warnFolded
-	void _warn(const std::string& head, const std::string& note = std::string());
+	// _warn's answer: the warning's entry in warnFolded, or WARN_NOT_KEPT when the fold was full and it wasn't kept.
+	static constexpr size_t WARN_NOT_KEPT = static_cast<size_t>(-1);
+	size_t _warn(const std::string& head, const std::string& note = std::string());
+
+	// The last alert counted (#219). A program in an exception loop raises the same alert at the same PC tens of
+	// millions of times (cJSON's misc_tests on the default stack: 121 million instruction fetch address errors in
+	// 3,000 frames), and formatting its head and its key each time to find it folded was most of the run's time
+	// (the profile is in docs/decisions.md). An alert whose fields and PC are the last one's is counted at once in
+	// the entry _warn gave it, which is what _warn would do after formatting: the output and the CPU are the same.
+	struct WarnLast
+	{
+		const char* kind;   // the format or the access its head is written from (a literal of the caller)
+		uint32_t a, b, c;   // the values its head is formatted from
+		uint32_t pc;        // the PC it was met at (the key's PC in _warn)
+		size_t index;       // its entry in warnFolded, WARN_NOT_KEPT when there is none to count in
+	};
+	WarnLast warnLast{ nullptr, 0, 0, 0, 0, WARN_NOT_KEPT };
+	bool _warnAgain(const char* kind, uint32_t a, uint32_t b, uint32_t c);
+	void _warnKeep(const char* kind, uint32_t a, uint32_t b, uint32_t c, size_t index);
 
 #include "sh2-private.inc"
 };
