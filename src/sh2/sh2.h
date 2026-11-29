@@ -113,13 +113,15 @@ public:
 	// The other SH-2 on the same bus (#117): what this CPU held the bus for in the segment running (busHeld, its
 	// accesses busCount) and in the last one (the *Last pair), and the wait each of its own accesses takes for the
 	// other's (busContention), set by busSegmentBegin from the other's last segment. A slave's read also pays the
-	// bus request (busArbitration), part of which it makes while the master holds the bus.
+	// bus request (busArbitration), part of which it makes while the master holds the bus, and so does a fetch of its
+	// that reaches the bus (busFetchArbitration, #323).
 	uint64_t busHeld = 0;
 	uint32_t busCount = 0;
 	uint64_t busHeldLast = 0;
 	uint32_t busCountLast = 0;
 	uint32_t busContention = 0;
 	uint32_t busArbitration = 0;
+	uint32_t busFetchArbitration = 0;
 	void busSegmentBegin(const Sh2* other);
 	void busSegmentEnd();
 	bool halted;

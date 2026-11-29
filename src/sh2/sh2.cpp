@@ -2,9 +2,9 @@
  *    Name:         sh2.cpp
  *    Description:  The SH-2, ported line for line from htmlsaturn's sh2.js (comments kept). Its instructions'
  *                  code is in sh2-ops.h, one handler each, which execute() dispatches to (#56).
- *    Version:      0.2.5
+ *    Version:      0.2.6
  *    Created:      16-11-2026
- *    Modified:     28-11-2026
+ *    Modified:     29-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2-ops.h"
@@ -63,6 +63,15 @@ static const std::array<uint8_t, 65536> SH2_CYCLES = []()
 // What the slave's bus request adds to each of its reads, in hundredths of a cycle (#117): 11.51 less the master's
 // 8.30 for a read of high work RAM, on the console (sdk/tests/bus_timing, docs/decisions.md).
 #define SH2_SLAVE_BUS_REQUEST	321
+// And to each of its instruction fetches that reach the bus (#323): the slave's NOPs from the cache-through partition
+// cost 11.05 cycles a NOP on the console against the master's 6.38 (sdk/tests/bus_timing 0.2.0, S_NOPS_CT and
+// NOPS_CT): (11.05 - 6.38) * 8 cycles over the 11 fetches of the kernel's iteration, 3.40 a fetch.
+#define SH2_SLAVE_FETCH_REQUEST	340
+// What a longword write to the associative purge partition costs past its instruction's state, in hundredths of a
+// cycle (#323): 1.50 a write on the console from the cache, 6.89 from the cache-through partition against its NOPs'
+// 6.38 (bus_timing 0.2.0, PURGE_WL and PURGE_WL_CT): the purge itself, not its fetch.
+//? Charged on writeLong only: a byte or word write to the partition is not measured.
+#define SH2_PURGE_WRITE		50
 
 // ---------- User break controller (#213) ----------
 // SH7604 hardware manual, section 6 (pp. 107-127). It is not in htmlsaturn's sh2.js: every line is the manual's.
@@ -193,6 +202,7 @@ Sh2::Sh2(Bus& bus, const char* name)
 	// high work RAM costs 11.51 cycles alone, the master's 8.30 (sdk/tests/bus_timing, #117).
 	//? Measured on reads only: its writes and fetches are charged as the master's.
 	this->busArbitration = this->slave ? SH2_SLAVE_BUS_REQUEST : 0;
+	this->busFetchArbitration = this->slave ? SH2_SLAVE_FETCH_REQUEST : 0;
 
 	// BCR1 (0xFFFFFFE0): bit 15 = MASTER, the bit that tells the TWO SH-2s apart. On the
 	// real chip it is set by a pin, so it is READ-ONLY: it survives reset and
@@ -1271,9 +1281,11 @@ void Sh2::_busFetchAdd(uint32_t addr, bool fill)
 	const BusWaits& e = w[(addr & 0x07FFFFFF) >> 16];
 	const uint32_t cost = fill ? e.fill : e.fetch;
 	if(cost == 0) return;
+	// The slave's bus request on a fetch (#323). //? A line fill on the slave is not measured: charged as the master's.
+	const uint32_t request = fill ? 0 : this->busFetchArbitration;
 	const int64_t now = this->cycles * 100 + this->busWait;
 	const uint32_t stall = (this->busFree > now) ? static_cast<uint32_t>(this->busFree - now) : 0;
-	this->busWait += stall + this->busContention + cost;
+	this->busWait += stall + this->busContention + cost + request;
 	this->busHeld += cost + 100;
 	this->busCount++;
 }
@@ -1315,7 +1327,7 @@ uint32_t Sh2::readLong(uint32_t addr)  { if(this->ubc.data) return this->_ubcRea
 // invalidate anything: that non-coherence is what saves the slave (see readInstr).
 void Sh2::writeByte(uint32_t addr, uint32_t value) { if(this->ubc.data) this->_ubcCycle(addr, 1, true, false, false, value & 0xFF); if(accessErrs(addr, 1) && !isSdramMode(addr)) this->_addressError(addr, 1, "byte write", this->_aeLate(addr, true)); this->writeOnWrap = true; if(this->isInternalReg(addr)) this->writeInternal(addr, value, 1); else if(this->isDataArray(addr)) this->cacheData[addr & 0xFFF] = value & 0xFF; else if(this->isPurge(addr)){ if(this->cacheOn) this->_icInvalidate((addr & 0x1FFFFFFF)); } else { this->_busWaitAdd(addr, 1, true); this->bus.writeByte(addr, value); if(this->cacheOn) this->_icInvalidate(addr); } }
 void Sh2::writeWord(uint32_t addr, uint32_t value) { if(this->ubc.data) this->_ubcCycle(addr, 2, true, false, false, value & 0xFFFF); if(accessErrs(addr, 2) && !isSdramMode(addr)) this->_addressError(addr, 2, "word write", this->_aeLate(addr, true)); this->writeOnWrap = true; if(this->isInternalReg(addr)) this->writeInternal(addr, value, 2); else if(this->isDataArray(addr)){ uint8_t* c = this->cacheData.data(); uint32_t o = addr & 0xFFF; c[o] = (value >> 8) & 0xFF; c[(o + 1) & 0xFFF] = value & 0xFF; } else if(this->isPurge(addr)){ if(this->cacheOn) this->_icInvalidate((addr & 0x1FFFFFFF)); } else { this->_busWaitAdd(addr, 2, true); this->bus.writeWord(addr, value); if(this->cacheOn) this->_icInvalidate(addr); } }
-void Sh2::writeLong(uint32_t addr, uint32_t value) { if(this->ubc.data) this->_ubcCycle(addr, 4, true, false, false, value); if(accessErrs(addr, 4) && !isSdramMode(addr)) this->_addressError(addr, 4, "longword write", this->_aeLate(addr, true)); this->writeOnWrap = true; if(this->isInternalReg(addr)) this->writeInternal(addr, value, 4); else if(this->isDataArray(addr)){ uint8_t* c = this->cacheData.data(); uint32_t o = addr & 0xFFF; c[o] = (value >> 24) & 0xFF; c[(o + 1) & 0xFFF] = (value >> 16) & 0xFF; c[(o + 2) & 0xFFF] = (value >> 8) & 0xFF; c[(o + 3) & 0xFFF] = value & 0xFF; } else if(this->isPurge(addr)){ if(this->cacheOn) this->_icInvalidate((addr & 0x1FFFFFFF)); } else { this->_busWaitAdd(addr, 4, true); this->bus.writeLong(addr, value); if(this->cacheOn) this->_icInvalidate(addr); } }
+void Sh2::writeLong(uint32_t addr, uint32_t value) { if(this->ubc.data) this->_ubcCycle(addr, 4, true, false, false, value); if(accessErrs(addr, 4) && !isSdramMode(addr)) this->_addressError(addr, 4, "longword write", this->_aeLate(addr, true)); this->writeOnWrap = true; if(this->isInternalReg(addr)) this->writeInternal(addr, value, 4); else if(this->isDataArray(addr)){ uint8_t* c = this->cacheData.data(); uint32_t o = addr & 0xFFF; c[o] = (value >> 24) & 0xFF; c[(o + 1) & 0xFFF] = (value >> 16) & 0xFF; c[(o + 2) & 0xFFF] = (value >> 8) & 0xFF; c[(o + 3) & 0xFFF] = value & 0xFF; } else if(this->isPurge(addr)){ this->busWait += SH2_PURGE_WRITE; if(this->cacheOn) this->_icInvalidate((addr & 0x1FFFFFFF)); } else { this->_busWaitAdd(addr, 4, true); this->bus.writeLong(addr, value); if(this->cacheOn) this->_icInvalidate(addr); } }
 
 // The SCI's registers (offsets from H'FFFFFE00) and the bits the transmitter uses: SH7604 hardware
 // manual, section 13.2, table 13.2 (p. 335) for the addresses, 13.2.5 SMR (p. 336), 13.2.6 SCR
