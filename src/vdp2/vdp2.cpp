@@ -3,7 +3,7 @@
  *    Description:  Ported from htmlsaturn (comments kept).
  *    Version:      0.1.7
  *    Created:      17-11-2026
- *    Modified:     28-11-2026
+ *    Modified:     29-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -1396,6 +1396,10 @@ void Vdp2::_readVerticalCellScroll(LayerConfig& layer, bool isNbg0)
 #define CYC_COLOURS		5
 #define CYC_COLOURS_16		0
 #define CYC_COLOURS_256		1
+#define CYC_COLOURS_2048	2
+#define CYC_COLOURS_32768	3
+#define CYC_COLOURS_16M		4	// only NBG0's N0CHCN reaches it: NBG1's N1CHCN has two bits (p. 60)
+#define CYC_NBG0		0	// the screen whose 16,770,000 colours take NBG1 to NBG3 off (p. 61)
 // NBG0 and NBG1 are the screens with zoom (ZMCTL, p. 129) and vertical cell scroll (p. 35)
 #define CYC_NBGS_ZOOM		2
 
@@ -1518,8 +1522,15 @@ static const uint8_t CYC_VCS_RANGE[CYC_NBGS_ZOOM] = { 0x03, 0x07 };
 //    //? Whether a read reserved in a bank that does not hold the screen's data is of any use is not said;
 //    //? the count does not look at where the data is.
 //  - SCREENS THAT CANNOT DISPLAY (Table 5.2, p. 130): NBG0 at 16 colours up to 1/4, or 256 colours up to
-//    1/2, takes NBG2 off the screen; NBG1 the same with NBG3. Left out of the frame (drawn = false).
-//    //? Taken only while NBG0 (NBG1) is displayed: the table names the setting, not the screen being on.
+//    1/2, takes NBG2 off the screen; NBG1 the same with NBG3. And the colour counts (p. 61, under the
+//    CHCTLA/CHCTLB tables, #176): NBG0 at 2048 or 32,768 colours takes NBG2 off, at 16,770,000 colours
+//    NBG1 to NBG3; NBG1 at 2048 or 32,768 colours takes NBG3 off. p. 61 names no reduction and no cell or
+//    bitmap format, so the colour count alone takes the screen off. Left out of the frame (drawn = false).
+//    One cause a screen is reported, NBG0's before NBG1's: with NBG0 at 16,770,000 colours NBG1 is off too,
+//    and whatever NBG1's own setting would take is already taken.
+//    //? Taken only while NBG0 (NBG1) is displayed: the table and p. 61 name the setting, not the screen
+//    //? being on. What the console shows instead (nothing, garbage) is not in the manual and has not been
+//    //? measured, as for the short counts above.
 //  - REPORTED, DRAWN AS BEFORE (what the console does is not in the manual):
 //    - a reduction ZMCTL does not allow with those colours (p. 129: up to 1/2 only at 16 or 256 colours,
 //      up to 1/4 only at 16), where Table 3.3 has no count;
@@ -1535,7 +1546,7 @@ static const uint8_t CYC_VCS_RANGE[CYC_NBGS_ZOOM] = { 0x03, 0x07 };
 //      //? Yabause (vidsoft.c) shifts such a screen by a cell; that is an emulator, not the console.
 //    - a vertical cell scroll read outside Figure 3.5's timings (p. 35).
 // RBG0 and RBG1 are not checked here: their reads are the RDBSxx banks (p. 31), not the cycle patterns.
-//ok, 22-11-2026
+//ok, 29-11-2026
 void Vdp2::_checkCycles(Vdp2Config& cfg)
 {
 	const PatternsCycle& pc = cfg.patternsCycle;
@@ -1564,7 +1575,7 @@ void Vdp2::_checkCycles(Vdp2Config& cfg)
 		return "needed " + std::to_string(needed) + " reserved " + std::to_string(reserved);
 	};
 
-	// the reduction step and colours of each displayed NBG, for Table 5.2
+	// the reduction step and colours of each displayed NBG, for Table 5.2 and p. 61
 	int stepOf[CYC_NBGS] = {}, coloursOf[CYC_NBGS] = {};
 	bool shown[CYC_NBGS] = {};
 
@@ -1638,16 +1649,29 @@ void Vdp2::_checkCycles(Vdp2Config& cfg)
 		}
 	}
 
-	// Table 5.2: NBG0 (NBG1) reduced at 16 colours up to 1/4 or at 256 colours up to 1/2 takes NBG2 (NBG3)
+	// The screens NBG0's and NBG1's settings take off, NBG0's first, one cause a screen
+	const auto takeOff = [&](int screen, const std::string& cause) {
+		const std::string name = "nbg" + std::to_string(screen);
+		if(!shown[screen]) return;
+		for(const CycleFault& f : cfg.cycleFaults)
+			if(f.screen == name && f.read == "cannot-display") return;
+		fault(name, "cannot-display", cause, false);
+	};
 	for(int n = 0; n < CYC_NBGS_ZOOM; n++)
 	{
+		if(!shown[n]) continue;
 		const int other = n + CYC_NBGS_ZOOM;   // NBG0 takes NBG2, NBG1 takes NBG3
-		const bool takes = shown[n]
-			&& ((coloursOf[n] == CYC_COLOURS_16 && stepOf[n] == CYC_STEP_QUARTER)
-				|| (coloursOf[n] == CYC_COLOURS_256 && stepOf[n] >= CYC_STEP_HALF));
-		if(takes && shown[other])
-			fault("nbg" + std::to_string(other), "cannot-display", "nbg" + std::to_string(n) + " at "
-				+ CYC_COLOURS_NAME[coloursOf[n]] + " colours up to " + CYC_STEP_NAME[stepOf[n]], false);
+		const std::string by = "nbg" + std::to_string(n) + " at " + CYC_COLOURS_NAME[coloursOf[n]] + " colours";
+		// Table 5.2: reduced at 16 colours up to 1/4 or at 256 colours up to 1/2
+		if((coloursOf[n] == CYC_COLOURS_16 && stepOf[n] == CYC_STEP_QUARTER)
+			|| (coloursOf[n] == CYC_COLOURS_256 && stepOf[n] >= CYC_STEP_HALF))
+			takeOff(other, by + " up to " + CYC_STEP_NAME[stepOf[n]]);
+		// p. 61: 2048 or 32,768 colours
+		else if(coloursOf[n] == CYC_COLOURS_2048 || coloursOf[n] == CYC_COLOURS_32768)
+			takeOff(other, by);
+		// p. 61: NBG0 at 16,770,000 colours takes NBG1 to NBG3
+		else if(n == CYC_NBG0 && coloursOf[n] == CYC_COLOURS_16M)
+			for(int s = CYC_NBG0 + 1; s < CYC_NBGS; s++) takeOff(s, by);
 	}
 
 	// the screens left out of the frame
