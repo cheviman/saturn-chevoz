@@ -117,6 +117,14 @@ without the VRAM reads it needs, one line `<frame> <screen> <read> <drawn|left-o
 short of reads is left out of the frame (`docs/decisions.md` says why); `tests/vdp2/cycles.cpp` checks the rules
 against ST-058-R2's tables. The native emulator only.
 
+The SCU DSP (#49): `--dump <dir>` also writes its state after the last frame, `scu-dsp.json` (the registers and
+flags), `scu-dsp-program.bin`, `scu-dsp-data.bin` and `scu-dsp.txt`, its program as `satdsp` disassembles it.
+`--scu-dsp-trace <file>` writes a line for each command it executes (`--scu-dsp-trace-max <lines>` of them, 100,000
+unless it says otherwise), and `--scu-dsp-break <pc>[:<word>]` the same four files each time it reaches an address,
+for the first 16, into `--dump`'s folder; `--scu-dsp-from <frame>` starts both at a frame. The BIOS runs a DSP program
+of its own while it boots, so a breakpoint usually names the command's word too. Watching it changes nothing
+(`tests/scu/step_hook.cpp`); `scu_dsp_out.h` has the formats. The native emulator only.
+
 ## How a chip is accepted
 
 1. **Against its specification**, where there is an oracle (the SH-2's, exported from htmlsaturn's

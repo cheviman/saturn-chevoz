@@ -4,10 +4,12 @@
  *                  its writes, one a cycle, a 16-bit word on the B-bus and a long word elsewhere (SCU User's
  *                  Manual p. 43, Figure 2.1 p. 16; the best case, system_bus.cpp says why); a level started
  *                  while another runs waits on standby and runs after it (p. 47; Sega's SCU bulletin, item 22);
- *                  a bus without the system clock ends it at once; a save state keeps the transfers in flight (#264).
- *    Version:      0.2.0
+ *                  a bus without the system clock ends it at once. And the DMA status register (#346): while a
+ *                  level's transfer runs DSTA shows it in operation, and a level started behind it on standby
+ *                  (Figure 3.13, pp. 48-49). A save state keeps the transfers in flight (#264), and DSTA with them.
+ *    Version:      0.3.0
  *    Created:      29-11-2026
- *    Modified:     29-11-2026
+ *    Modified:     30-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "system_bus/system_bus.h"
@@ -28,6 +30,9 @@ namespace
 	constexpr uint32_t LEVEL_STRIDE = 0x20;
 	constexpr uint32_t OFF_R = 0x00, OFF_W = 0x04, OFF_C = 0x08, OFF_AD = 0x0C, OFF_EN = 0x10, OFF_MD = 0x14;
 	constexpr uint32_t OFF_IMS = 0xA0, OFF_IST = 0xA4;
+	// The DMA status register (Figure 3.13, pp. 48-49): a level's operation and standby flags
+	constexpr uint32_t OFF_DSTA = 0x7C;
+	constexpr uint32_t DSTA_D0MV = 1u << 4, DSTA_D1MV = 1u << 8, DSTA_D1WT = 1u << 9;
 	constexpr uint32_t AD_NORMAL = 0x101;    // read add 4, write add 2: "the address add value indicated in normal DMA" (p. 21)
 	constexpr uint32_t MD_START = 0x7;       // direct mode, start factor 111B (p. 163)
 	constexpr uint32_t EN_GO = 0x101;        // enable and start (Figure 3.9, p. 45)
@@ -86,6 +91,11 @@ namespace
 		bool ist(uint32_t bit) const
 		{
 			return (bus->readLong(SCU_BASE + OFF_IST) >> bit) & 1;
+		}
+
+		uint32_t dsta() const
+		{
+			return bus->readLong(SCU_BASE + OFF_DSTA);
 		}
 	};
 
@@ -150,6 +160,11 @@ int main()
 		saturn::StateIo out;
 		saved.plan.serialize(out);
 		saved.bus->serialize(out);
+		const uint32_t savedDsta = saved.dsta();
+		saturn::StateIo again;
+		saved.plan.serialize(again);
+		saved.bus->serialize(again);
+		report("dsta_read_changes_no_state", out.data == again.data, "the state after reading DSTA differs from the one before");
 
 		Rig loaded;
 		saturn::StateIo in(out.data);
@@ -157,6 +172,10 @@ int main()
 		loaded.bus->serialize(in);
 		report("state_read_to_its_end", in.pos == in.data.size(), "read " + std::to_string(in.pos) + " of "
 			+ std::to_string(in.data.size()) + " bytes");
+		// DSTA is read from the same transfers (#346): the loaded machine shows what the saved one did
+		const uint32_t loadedDsta = loaded.dsta();
+		report("state_dsta", savedDsta == (DSTA_D0MV | DSTA_D1WT) && loadedDsta == savedDsta, "DSTA saved and loaded expected 528 and 528, got "
+			+ std::to_string(savedDsta) + " and " + std::to_string(loadedDsta));
 		loaded.start(2, DST_VRAM, BYTES_SHORT);
 		endsAt("state_running_ends", loaded, IST_BIT_L0, first);
 		endsAt("state_standby_ends", loaded, IST_BIT_L1, second);
@@ -167,6 +186,39 @@ int main()
 		Rig r(false);
 		r.start(0, DST_VRAM, BYTES);
 		report("no_clock_ends_at_once", r.ist(IST_BIT_L0), "IST bit 11 expected 1 at once, got 0");
+		report("no_clock_dsta_stopped", r.dsta() == 0, "DSTA expected 0, got " + std::to_string(r.dsta()));
+	}
+	// DSTA (#346): a level's transfer is in operation from its start to the cycle before its end, and stopped at
+	// its end (Figure 3.13, pp. 48-49: a 0 bit while interrupting or operating confirms that the DMA
+	// operation has stopped)
+	{
+		Rig r;
+		const uint32_t idle = r.dsta();
+		r.start(0, DST_VRAM, BYTES);
+		const int64_t end = cyclesOf(BYTES / WORD);
+		const uint32_t started = r.dsta();
+		r.runTo(end - 1);
+		const uint32_t before = r.dsta();
+		r.runTo(end);
+		const uint32_t at = r.dsta();
+		report("dsta_in_operation", idle == 0 && started == DSTA_D0MV && before == DSTA_D0MV && at == 0,
+			"DSTA idle, started, the cycle before the end, at the end expected 0, 16, 16, 0; got " + std::to_string(idle) + ", "
+			+ std::to_string(started) + ", " + std::to_string(before) + ", " + std::to_string(at));
+	}
+	// A level started while another runs is on standby until the engine takes it, then in operation (p. 47)
+	{
+		Rig r;
+		r.start(0, DST_VRAM, BYTES);
+		r.start(1, DST_VRAM, BYTES_SHORT);
+		const int64_t first = cyclesOf(BYTES / WORD);
+		const uint32_t both = r.dsta();
+		r.runTo(first);
+		const uint32_t second = r.dsta();
+		r.runTo(first + cyclesOf(BYTES_SHORT / WORD));
+		const uint32_t none = r.dsta();
+		report("dsta_standby", both == (DSTA_D0MV | DSTA_D1WT) && second == DSTA_D1MV && none == 0,
+			"DSTA with both started, at the first's end, at the second's expected 528, 256, 0; got " + std::to_string(both) + ", "
+			+ std::to_string(second) + ", " + std::to_string(none));
 	}
 	return g_fail ? 1 : 0;
 }

@@ -33,6 +33,7 @@ uint16_t _fetchSlow(uint32_t addr);
 void _frtIncrement();
 void _frtRecalc();
 void _frtRun(uint32_t cycles);
+void _ftcsrSet(uint8_t flag);
 bool _isInternalCounter(uint32_t addr);
 bool _ocrIsB();
 uint32_t _readDmac(uint32_t off, uint32_t size);

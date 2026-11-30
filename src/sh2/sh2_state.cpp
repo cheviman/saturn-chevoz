@@ -90,6 +90,7 @@ namespace saturn
 		s.io(frt.shift);
 		s.io(frt.period);
 		s.io(frt.active);
+		s.io(frt.flagsRead);
 		s.io(wdt.remainder);
 		s.io(wdt.shift);
 		s.io(wdt.period);

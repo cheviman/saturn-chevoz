@@ -86,8 +86,18 @@ if(MSVC)
 endif()
 target_link_libraries(saturn_machine PRIVATE chdr-static)
 
-add_executable(saturn_headless src/headless/headless.cpp src/headless/frame_io.cpp src/headless/smem_io.cpp src/headless/sci_out.cpp src/headless/mednafen_debug.cpp src/headless/vdp2_reads.cpp src/headless/scsp_keys.cpp)
-target_link_libraries(saturn_headless PRIVATE saturn_machine)
+# satdsp's disassembler (#49), from tools/ as it is, as satdisc's image builder: the headless shows the SCU DSP's
+# program in its dumps and its trace in the words its author wrote it in. MIT, which GPL v2 or later code can carry.
+set(SATDSP_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../tools/dsp)
+add_library(satdsp_dis STATIC ${SATDSP_DIR}/dsp_dis.c)
+set_target_properties(satdsp_dis PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+target_include_directories(satdsp_dis PUBLIC ${SATDSP_DIR})
+if(MSVC)
+	target_compile_definitions(satdsp_dis PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()
+
+add_executable(saturn_headless src/headless/headless.cpp src/headless/frame_io.cpp src/headless/smem_io.cpp src/headless/sci_out.cpp src/headless/mednafen_debug.cpp src/headless/vdp2_reads.cpp src/headless/scsp_keys.cpp src/headless/scu_dsp_out.cpp)
+target_link_libraries(saturn_headless PRIVATE saturn_machine satdsp_dis)
 
 enable_testing()
 
@@ -114,6 +124,12 @@ add_test(NAME sh2_rundry_timers COMMAND test_sh2_rundry_timers)
 add_executable(test_sh2_refresh tests/sh2/refresh.cpp)
 target_link_libraries(test_sh2_refresh PRIVATE saturn_core)
 add_test(NAME sh2_refresh COMMAND test_sh2_refresh)
+
+# The SH-2 FRT's status flags (#327): each is cleared by a 0 only after it was read as 1, so one raised between a
+# program's read and its write of FTCSR stays, from the SH7604 hardware manual's 11.2.5. Needs no exported file.
+add_executable(test_sh2_ftcsr tests/sh2/ftcsr.cpp)
+target_link_libraries(test_sh2_ftcsr PRIVATE saturn_core)
+add_test(NAME sh2_ftcsr COMMAND test_sh2_ftcsr)
 
 # The SH-2's exceptions of a program's error (#72): address errors (vectors 9 and 10) and undefined code
 # (vectors 4 and 6), with the vector, the stacked SR and PC and R15 written from the SH7604 hardware
@@ -350,6 +366,10 @@ endif()
 add_executable(test_scu_dsp_alu tests/scu/alu.cpp)
 target_link_libraries(test_scu_dsp_alu PRIVATE saturn_core)
 add_test(NAME scu_dsp_alu COMMAND test_scu_dsp_alu)
+# The SCU DSP's step hook (#49): it sees every command executed, in order, and changes nothing of the run.
+add_executable(test_scu_dsp_step_hook tests/scu/step_hook.cpp)
+target_link_libraries(test_scu_dsp_step_hook PRIVATE saturn_core)
+add_test(NAME scu_dsp_step_hook COMMAND test_scu_dsp_step_hook)
 
 # The SCU's DMA levels 0-2, its interrupt controller and its timers 0 and 1, against the SCU User's Manual (third
 # version) and Sega's SCU bulletin (items 01-36) and Technical Bulletin #39 (#275): each case names its page or item.

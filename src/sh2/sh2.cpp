@@ -171,6 +171,10 @@ static const std::array<uint8_t, 65536> SH2_CYCLES = []()
 #define RTCSR_BYTE		(BSC_RTCSR + 3)
 #define RTCNT_BYTE		(BSC_RTCNT + 3)
 #define RTCOR_BYTE		(BSC_RTCOR + 3)
+// FTCSR, the FRT's status flags (11.2.5, pp. 300-301), in internalRegs: ICF, OCFA, OCFB and OVF, and CCLRA.
+#define FTCSR_OFF		0x11
+#define FTCSR_FLAGS		0x8E
+#define FTCSR_CCLRA		0x01
 // RTCSR (7.2.5, pp. 146-147).
 #define RTCSR_CMF		0x80	// compare match flag: RTCNT = RTCOR
 #define RTCSR_CMIE		0x40	// the compare match interrupt (CMI) is requested while CMF is 1
@@ -336,6 +340,7 @@ Sh2::Sh2(Bus& bus, const char* name)
 	this->frt.ocra = 0xFFFF;   // OCRA (0xFFFFFE14/15 with OCRS=0). Reset H'FFFF
 	this->frt.ocrb = 0xFFFF;   // OCRB (0xFFFFFE14/15 with OCRS=1). Reset H'FFFF
 	this->frt.remainder = 0;   // CPU cycles that have not yet completed a prescaler tick
+	this->frt.flagsRead = 0;   // no FTCSR flag read yet (#327)
 	// CACHED prescaler: it is recalculated only when the game writes TCR (via
 	// _frtRecalc), not on every instruction. Before, _frtRun read TCR and recalculated
 	// the shift 642k times per frame (4.4 ms/frame measured) — it was the SH-2's bottleneck.
@@ -590,6 +595,7 @@ void Sh2::requestInterrupt(int32_t level, int32_t vector)
 		this->frt.ocra = 0xFFFF;   // OCRA (0xFFFFFE14/15, OCRS=0)
 		this->frt.ocrb = 0xFFFF;   // OCRB (0xFFFFFE14/15, OCRS=1)
 		this->frt.remainder = 0;
+		this->frt.flagsRead = 0;
 		// --- WDT ---
 		// The READ addresses are FE80/FE81/FE83 (writes go to FE80/FE82 with the
 		// magic byte, see _writeWdt).
@@ -651,7 +657,7 @@ void Sh2::requestInterrupt(int32_t level, int32_t vector)
 void Sh2::inputCapture()
 	{
 		auto& b = this->internalRegs;
-		b[0x11] |= 0x80;                       // FTCSR: ICF (Input Capture Flag)
+		this->_ftcsrSet(0x80);                 // ICF (Input Capture Flag)
 		b[0x18] = b[0x12]; b[0x19] = b[0x13];  // FICR = copy of the current FRC
 		// It also interrupts if TIER has ICIE (bit 7) enabled. The slave's dispatcher
 		// leaves it OFF (TIER=0x01) and polls the flag, so in practice
@@ -700,6 +706,16 @@ void Sh2::inputCapture()
 		while(steps-- > 0) this->_frtIncrement();
 	}
 
+	// The hardware raises one of FTCSR's flags. One that was 0 has not been read as 1 yet, whatever was read before.
+	//? A flag raised again while it is still 1 changes nothing here, so one that had been read can still be cleared by
+	//? the next 0 and that second event is lost with it. The manual says nothing of it.
+	void Sh2::_ftcsrSet(uint8_t flag)
+	{
+		auto& b = this->internalRegs;
+		if(!(b[FTCSR_OFF] & flag)) this->frt.flagsRead &= static_cast<uint8_t>(~flag);
+		b[FTCSR_OFF] |= flag;
+	}
+
 	// One FRC tick: increments and evaluates overflow and both output compares.
 	// The flags are raised on EXACT EQUALITY, not on crossing: the set condition
 	// is that the FRC value becomes equal to OCRA. The difference
@@ -716,7 +732,7 @@ void Sh2::inputCapture()
 		// Interrupts if OVIE (TIER bit 1). Vector FOVV = VCRD bits 14-8 (0xFFFFFE68).
 		if(frc == 0)
 		{
-			b[0x11] |= 0x02;
+			this->_ftcsrSet(0x02);
 			if(b[0x10] & 0x02) this->requestInterrupt(b[0x60] & 0xF, b[0x68] & 0x7F);
 		}
 
@@ -727,7 +743,7 @@ void Sh2::inputCapture()
 		bool clear = false;
 		if(frc == this->frt.ocra)
 		{
-			b[0x11] |= 0x08;
+			this->_ftcsrSet(0x08);
 			if(b[0x10] & 0x08) this->requestInterrupt(b[0x60] & 0xF, b[0x67] & 0x7F);
 			clear = (b[0x11] & 0x01) != 0;   // CCLRA (FTCSR bit 0): the FRC goes back to 0
 		}
@@ -735,7 +751,7 @@ void Sh2::inputCapture()
 		// the FOCV vector with A (VCRC bits 6-0, 0xFFFFFE67): it is the same OCI line.
 		if(frc == this->frt.ocrb)
 		{
-			b[0x11] |= 0x04;
+			this->_ftcsrSet(0x04);
 			if(b[0x10] & 0x04) this->requestInterrupt(b[0x60] & 0xF, b[0x67] & 0x7F);
 		}
 		if(clear) frc = 0;
@@ -1783,6 +1799,9 @@ uint32_t Sh2::readInternal(uint32_t addr, uint32_t size)
 		// slave: see the constructor's comment.
 		if(off == 0x1E0 && size == 4) return this->bcr1;
 		if(off == 0x1E2 && size == 2) return this->bcr1 & 0xFFFF;
+		// FTCSR read: the flags it shows at 1 are the ones a 0 can clear (11.2.5, pp. 300-301).
+		if(off <= FTCSR_OFF && off + size > FTCSR_OFF)
+			this->frt.flagsRead |= this->internalRegs[FTCSR_OFF] & FTCSR_FLAGS;
 		// RTCSR read with CMF at 1: the read CMF's clear asks for (7.2.5, p. 146). Only an access that
 		// carries the register's low byte, the longword at 0x1F0 or the word at 0x1F2 (table 7.2, p. 134).
 		if(off <= RTCSR_BYTE && off + size > RTCSR_BYTE && (this->internalRegs[RTCSR_BYTE] & RTCSR_CMF))
@@ -1843,15 +1862,20 @@ uint32_t Sh2::readInternal(uint32_t addr, uint32_t size)
 		// WDT (0x80-0x83): the write carries a magic byte and cannot be resolved with the
 		// generic path.
 		if(off >= 0x80 && off <= 0x83) { this->_writeWdt(off, value, size); return; }
-		// FTCSR (0xFFFFFE11): it is R/(W). The flags (bits 7 and 3-1) can ONLY be CLEARED
-		// by writing a 0; writing a 1 does NOT raise them, it leaves them as they were (only
-		// a 0 can be written, and it clears flags).
-		// Bit 0 (CCLRA) is normal R/W. Without this a game that writes FTCSR to
+		// FTCSR (0xFFFFFE11): it is R/(W). The flags (bits 7 and 3-1) can ONLY be CLEARED, and only by
+		// writing a 0 to one that was READ while it was 1 (11.2.5, pp. 300-301: reading ICF while it is
+		// 1 and then writing 0 to it clears it, and the same applies to the other three). Writing a 1
+		// leaves a flag as it was. Until #327 any 0 cleared one, so a flag raised between a program's
+		// read of FTCSR and its write was lost: Janus's FRT overflow handler clears OVF with
+		// FTCSR &= ~OVF, and the other SH-2's notification (ICF) landed there, after which each CPU
+		// waited for the other. Bit 0 (CCLRA) is normal R/W. Without this a game that writes FTCSR to
 		// turn on CCLRA could raise flags by hand and fire interrupts on its own.
 		if(off == 0x11 && size == 1)
 		{
 			auto& f = this->internalRegs;
-			f[0x11] = (f[0x11] & (value & 0xFE)) | (value & 0x01);
+			const uint8_t clears = static_cast<uint8_t>(~value & FTCSR_FLAGS & this->frt.flagsRead);
+			f[0x11] = static_cast<uint8_t>((f[0x11] & FTCSR_FLAGS & ~clears) | (value & FTCSR_CCLRA));
+			this->frt.flagsRead &= static_cast<uint8_t>(~clears);
 			return;
 		}
 		// The SCI's SSR (0xFFFFFE04): SAME CLASS AS FTCSR, and we stored it raw.
