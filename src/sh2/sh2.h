@@ -5,9 +5,9 @@
  *                  A line-for-line port of htmlsaturn's sh2.js: the comments there carry the
  *                  hardware facts and are kept in sh2.cpp. The user break controller is not in
  *                  sh2.js: it is written from section 6 of the SH7604 hardware manual (#213).
- *    Version:      0.1.8
+ *    Version:      0.1.9
  *    Created:      16-11-2026
- *    Modified:     29-11-2026
+ *    Modified:     30-11-2026
  *    Author:       Sebastian Toyos
  */
 #pragma once
@@ -24,6 +24,8 @@
 namespace saturn
 {
 
+class StateIo;   // machine/state_io.h: the save state's walk (#264)
+
 enum class LogLevel
 {
 	Info,
@@ -34,6 +36,8 @@ enum class LogLevel
 class Sh2
 {
 public:
+	// The save state's walk (#264): every member that changes while the machine runs, saved and loaded in one order.
+	void serialize(StateIo& s);
 	Sh2(Bus& bus, const char* name);
 	~Sh2();   // writes the counts of the folded warnings still pending (warnFlush)
 
@@ -113,13 +117,15 @@ public:
 	// The other SH-2 on the same bus (#117): what this CPU held the bus for in the segment running (busHeld, its
 	// accesses busCount) and in the last one (the *Last pair), and the wait each of its own accesses takes for the
 	// other's (busContention), set by busSegmentBegin from the other's last segment. A slave's read also pays the
-	// bus request (busArbitration), part of which it makes while the master holds the bus.
+	// bus request (busArbitration), part of which it makes while the master holds the bus, and so does a fetch of its
+	// that reaches the bus (busFetchArbitration, #323).
 	uint64_t busHeld = 0;
 	uint32_t busCount = 0;
 	uint64_t busHeldLast = 0;
 	uint32_t busCountLast = 0;
 	uint32_t busContention = 0;
 	uint32_t busArbitration = 0;
+	uint32_t busFetchArbitration = 0;
 	// The system clock less this CPU's cycles (#228), set as each segment starts: an access's time on the clock
 	// the beam runs on is cycles + busClock, which a chip that grants its accesses by slots needs (Bus::slotWait).
 	int64_t busClock = 0;

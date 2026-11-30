@@ -31,6 +31,7 @@ class CdReader;
 class Cartridge;
 class M68k;
 class M68kCore;
+class StateIo;   // machine/state_io.h: the save state's walk (#264)
 
 // Event types. They are integers and not strings because the dispatch is a hot path
 // (~265 events per frame) and a switch over integers is a jump table.
@@ -140,6 +141,10 @@ public:
 		std::string summary;
 	};
 	StateInfo state();
+
+	// The save state's walk (#264, machine/state_io.h): every member that changes while the machine runs; `cpu` is
+	// wiring, set again by machine::reset().
+	void serialize(StateIo& s);
 };
 
 } // namespace saturn

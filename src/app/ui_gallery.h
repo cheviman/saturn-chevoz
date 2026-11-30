@@ -33,7 +33,6 @@ namespace app
 		int tab = TAB_ALL;
 		std::string search;
 		bool keyboardOpen = false;       // the on-screen keyboard, over the grid
-		bool settingsOpen = false;
 		bool focusGrid = true;           // put the pad's focus on the grid's first card on the next frame
 		bool focusDetails = false;       // put it on the details' Play button
 		bool inDetails = false;          // the pad's focus was on the details' buttons last frame (B goes back, not clear)
@@ -53,10 +52,6 @@ namespace app
 		bool scanning = false;
 		bool padConnected = false;
 		int64_t now = 0;                 // seconds since 1970-01-01 UTC, for "last played"
-		// The settings panel's: the library's settings (changed in place, saved by the main loop) and the covers'.
-		Library* library = nullptr;
-		bool coversRunning = false;
-		std::string coversStatus;
 	};
 
 	// What the user asked of the gallery this frame; the main loop does it.
@@ -65,14 +60,10 @@ namespace app
 		std::string start;               // a disc's path to start
 		std::string favourite;           // a disc's key whose favourite mark flips
 		bool chooseFolder = false;       // add a library folder (the folder dialog)
-		bool chooseBios = false;
-		bool rescan = false;             // the folders changed, or the user asked
-		bool findCovers = false;
-		bool settingsChanged = false;    // save the library's settings
+		bool settings = false;           // open the Settings page (ui_settings.h) on its Library section
 	};
 
-	// Draws the gallery over the main viewport's work area, and the settings panel over it while
-	// state.settingsOpen. `k` scales the design's points (ImGui's font size over theme::FONT_SIZE).
+	// Draws the gallery over the main viewport's work area; not called while the Settings page covers it. `k` scales the design's points (ImGui's font size over theme::FONT_SIZE).
 	GalleryActions drawGallery(App& app, GalleryState& state, const GalleryModel& model, float k);
 
 	// The discs a tab shows for a search, in the order the grid shows them: by title, Recent by last played (the

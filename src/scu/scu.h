@@ -16,6 +16,8 @@
 
 namespace saturn {
 
+class StateIo;   // machine/state_io.h: the save state's walk (#264)
+
 // File-level JS constants (BigInt masks for 48-bit registers)
 static constexpr std::uint64_t SCU_MASK32 = 0xFFFFFFFFULL;
 static constexpr std::uint64_t SCU_UPPER16 = 0xffff00000000ULL;       // bits 32..47 (high part of 48)
@@ -39,6 +41,8 @@ static constexpr int PCP_PR = 26; // Pause cancel
 
 class ScuDspEngine {
 public:
+	// The save state's walk (#264): every member that changes while the machine runs, saved and loaded in one order.
+	void serialize(StateIo& s);
     // Program RAM: 256 32-bit words (the game's microprogram).
     std::array<std::uint32_t, 256> programRam;
 

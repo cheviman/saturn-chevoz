@@ -2,20 +2,26 @@
  *    Name:         core_thread.cpp
  *    Description:  The machine on its own thread for saturn's window (#261): audio-led pacing, the frame handed over
  *                  composed, the pad applied before each frame.
- *    Version:      0.1.0
+ *    Version:      0.2.0
  *    Created:      29-11-2026
  *    Modified:     29-11-2026
  *    Author:       Sebastian Toyos
  */
 
 #include "app/core_thread.h"
+#include "app/state_slots.h"
 #include "machine/machine.h"
 #include "headless/audio_out.h"
 
+#include <cctype>
 #include <chrono>
+#include <cstdio>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <iterator>
+#include <sstream>
 
 namespace fs = std::filesystem;
 
@@ -28,11 +34,16 @@ namespace fs = std::filesystem;
 #define CORE_AUDIO_RATE          44100   // WavFloatWriter::SAMPLE_RATE: the rate runFrame makes samples at
 #define CORE_AUDIO_CHANNELS      2
 #define CORE_FIELD_RATE_NTSC     60      // a frame's worth of samples, rounded up: NTSC's 59.83 Hz field
-#define CORE_AUDIO_LEAD_BYTES    (CORE_AUDIO_FRAMES_AHEAD * (CORE_AUDIO_RATE / CORE_FIELD_RATE_NTSC + 1) * CORE_AUDIO_CHANNELS * (int)sizeof(float))
+// One frame's sound in bytes; the lead is a number of these, CORE_AUDIO_FRAMES_AHEAD unless Settings, Audio changes it.
+#define CORE_AUDIO_FRAME_BYTES   ((CORE_AUDIO_RATE / CORE_FIELD_RATE_NTSC + 1) * CORE_AUDIO_CHANNELS * (int)sizeof(float))
 // How long the core sleeps while the queue is full or it is paused: well under a frame, so a frame is never late.
 #define CORE_WAIT_MS             1
 #define FNV1A_BASIS              0x811C9DC5u   // FNV-1a 32 (headless.cpp's fnv1a, emu/tests/compare/trace.mjs)
 #define FNV1A_PRIME              0x01000193u
+// A game writes its save in a burst of frames (the BIOS's backup library copies a file block by block): written a
+// second after the last write was seen started, a save is on disk before the player can quit, and the file isn't
+// rewritten for every block. //? Measured on no game yet: Daytona USA's save took one frame's burst in #150's runs.
+#define BACKUP_WRITE_FRAMES      60
 
 namespace saturn
 {
@@ -51,6 +62,33 @@ namespace app
 		return h;
 	}
 
+	// headless.cpp's hexStr(v, 8): "0x" and eight lowercase digits.
+	static std::string hex8(uint32_t v)
+	{
+		char text[16];
+		std::snprintf(text, sizeof text, "0x%08x", (unsigned)v);
+		return text;
+	}
+
+	// The machine's fields of headless.cpp's --trace line, in its order and format, for the frame just run.
+	static std::string traceFields()
+	{
+		std::ostringstream line;
+		line << "f=" << (framesEmulated - 1)
+			<< " m=" << hex8(cpu->pc)
+			<< " mc=" << cpu->cycles
+			<< " s=" << hex8(cpuSlave->pc)
+			<< " sc=" << cpuSlave->cycles
+			<< " sh=" << (bus.smpcSlaveOn ? 1 : 0)
+			<< " wl=" << hex8(fnv1a(bus.wramLow.data(), bus.wramLow.size()))
+			<< " wh=" << hex8(fnv1a(bus.wramHigh.data(), bus.wramHigh.size()))
+			<< " vr=" << hex8(fnv1a(bus.vdp2Vram.data(), bus.vdp2Vram.size()))
+			<< " v1=" << hex8(fnv1a(bus.vdp1Vram.data(), bus.vdp1Vram.size()))
+			<< " sr=" << hex8(fnv1a(bus.soundRam.data(), bus.soundRam.size()))
+			<< " rt=" << bus.rtcMs;
+		return line.str();
+	}
+
 	CoreThread::CoreThread(SDL_AudioStream* audio) : audio(audio) {}
 
 	CoreThread::~CoreThread()
@@ -62,12 +100,35 @@ namespace app
 		std::string& error)
 	{
 		if(started()) { error = "the machine is already running a disc"; return false; }
-		if(hasRun) { error = "Restart saturn to play again: the machine powers on once per run for now (#332)."; return false; }
 		std::ifstream biosFile(biosPath, std::ios::binary);
 		if(!biosFile.is_open()) { error = "can't read the BIOS file " + biosPath; return false; }
 		std::vector<uint8_t> biosBytes((std::istreambuf_iterator<char>(biosFile)), std::istreambuf_iterator<char>());
 
-		// The headless's order (main): the machine wired, the BIOS applied, the disc mounted, tracing on.
+		// What a run hands over starts as it does in a fresh process: an earlier run's hashes, failure and last frame
+		// are not this one's, a pause doesn't carry into the next disc, and its sound still queued is not played.
+		hashes.clear();
+		endStateText.clear();
+		title.clear();
+		product.clear();
+		frames = 0;
+		fps = 0.0;
+		steps = 0;
+		pausedFlag = false;
+		{
+			std::lock_guard<std::mutex> guard(lock);
+			newest = Frame{};
+			failureText.clear();
+			// A save or a load asked for just before the disc changed is not the new game's: served now it would
+			// write this game's state into the other's slot.
+			stateRequest = STATE_NONE;
+			stateServing = false;
+			statePath.clear();
+			stateResultReady = false;
+		}
+		if(audio) SDL_ClearAudioStream(audio);
+
+		// The headless's order (main): the machine wired (built anew when it ran before, #332), the BIOS applied, the
+		// disc mounted, tracing on.
 		hasRun = true;
 		build();
 		applyBios(fs::path(biosPath).filename().string(), biosBytes.data(), biosBytes.size());
@@ -80,6 +141,52 @@ namespace app
 		}
 		cpuSlave->tracing = true;
 		cpu->tracing = true;
+		static_assert(CORE_CART_BY_SERIAL == machine::CART_BY_SERIAL, "core_thread.h's copy of CART_BY_SERIAL");
+		if(discMounted) discMounted(product);
+		// The callback chose the cartridge from the settings: the slot takes it before the first frame (#264).
+		if(cartType != machine::cartOverride)
+		{
+			machine::cartOverride = cartType;
+			machine::chooseCartridge(reader.get());
+		}
+		regionText = applyRegion(regionMode);
+		// The backup memories' files (#264), over the memories the console powers on with.
+		backupText.clear();
+		backupPath.clear();
+		cartBackupPath.clear();
+		if(!backupFolder.empty())
+		{
+			std::string name = backupShared ? std::string("shared") : product;
+			for(char& c : name) if(!std::isalnum(static_cast<unsigned char>(c)) && c != '-' && c != '_' && c != '.') c = '_';
+			if(name.empty()) name = "_";
+			std::error_code made;
+			fs::create_directories(backupFolder, made);
+			backupPath = (fs::path(backupFolder) / (name + ".internal.bkr")).string();
+			cartBackupPath = (fs::path(backupFolder) / (name + ".cart.bkr")).string();
+		}
+		if(!backupPath.empty())
+		{
+			bool loaded = false;
+			std::string why;
+			if(!readBackupImage(backupPath, bus.backupRam.data(), bus.backupRam.size(), loaded, why)) { error = why; return false; }
+			backupText = loaded ? "internal: loaded" : "internal: new";
+		}
+		if(!cartBackupPath.empty() && cart && cart->bupram)
+		{
+			bool loaded = false;
+			std::string why;
+			if(!readBackupImage(cartBackupPath, cart->buf.data(), cart->buf.size(), loaded, why)) { error = why; return false; }
+			backupText += std::string(backupText.empty() ? "" : ", ") + (loaded ? "cartridge: loaded" : "cartridge: new");
+		}
+		bus.backupDirty = false;
+		if(cart) cart->clearDirty();
+		backupDirtySince = -1;
+		// --load-state (#264): the run starts from the state, before the thread's first frame.
+		if(!loadFirstPath.empty())
+		{
+			std::string message;
+			if(!loadStateFile(loadFirstPath, message)) { error = message; return false; }
+		}
 
 		maxFrames = frameCap;
 		unpaced = noPacing || audio == nullptr;
@@ -118,9 +225,144 @@ namespace app
 	bool CoreThread::takeFrame(Frame& out)
 	{
 		std::lock_guard<std::mutex> guard(lock);
-		if(newest.number <= out.number) return false;
+		if(newest.order <= out.order) return false;
 		out = newest;
 		return true;
+	}
+
+	void CoreThread::saveState(const std::string& path, int slot)
+	{
+		{
+			std::lock_guard<std::mutex> guard(lock);
+			statePath = path;
+			stateSlot = slot;
+			stateRequest = STATE_SAVE;
+		}
+		wake.notify_all();
+	}
+
+	void CoreThread::loadState(const std::string& path)
+	{
+		{
+			std::lock_guard<std::mutex> guard(lock);
+			statePath = path;
+			stateRequest = STATE_LOAD;
+		}
+		wake.notify_all();
+	}
+
+	bool CoreThread::takeStateResult(bool& ok, std::string& message)
+	{
+		std::lock_guard<std::mutex> guard(lock);
+		if(!stateResultReady) return false;
+		stateResultReady = false;
+		ok = stateOk;
+		message = stateMessage;
+		return true;
+	}
+
+	// The machine's state into a slot's file, with the frame on the screen as its thumbnail. On the core thread.
+	static bool saveStateFile(const std::string& path, int slot, const Frame& shown, std::string& message)
+	{
+		StateSlot info;
+		info.slot = slot;
+		info.savedAt = static_cast<int64_t>(std::time(nullptr));
+		info.frame = framesEmulated;
+		if(!shown.rgba.empty()) makeThumbnail(shown.rgba, shown.width, shown.height, info.thumbRgba, info.thumbWidth, info.thumbHeight);
+		if(!writeStateSlot(path, info, saveState(), message)) return false;
+		message = "saved at frame " + std::to_string(framesEmulated);
+		return true;
+	}
+
+	// A slot's state into the machine. On the core thread, or in start() before it runs.
+	bool CoreThread::loadStateFile(const std::string& path, std::string& message)
+	{
+		std::vector<uint8_t> bytes;
+		if(!readStateSlotState(path, bytes, message)) return false;
+		try { machine::loadState(bytes); }
+		catch(const StateError& e) { message = e.what(); return false; }
+		frames = framesEmulated;
+		message = "loaded at frame " + std::to_string(framesEmulated);
+		return true;
+	}
+
+	void CoreThread::serveStateRequest(const Frame& shown)
+	{
+		int request = STATE_NONE;
+		std::string path;
+		int slot = 0;
+		{
+			std::lock_guard<std::mutex> guard(lock);
+			request = stateRequest.load();
+			path = statePath;
+			slot = stateSlot;
+			stateServing = true;
+			stateRequest = STATE_NONE;
+		}
+		std::string message;
+		bool ok = false;
+		// A failure of the host (no memory, a file system error) is the request's result, not the end of the run.
+		try
+		{
+			if(request == STATE_SAVE) ok = saveStateFile(path, slot, shown, message);
+			else if(request == STATE_LOAD)
+			{
+				ok = loadStateFile(path, message);
+				if(ok)
+				{
+					// The audio queued ahead is the abandoned run's; the picture is the state's own frame, composed now
+					// as the frame loop composes it (composing doesn't touch the machine, #261's control).
+					if(audio) SDL_ClearAudioStream(audio);
+					Frame made;
+					std::string error;
+					if(composeFrame(made.displayOff, error)) publishFrame(made);
+				}
+			}
+		}
+		catch(const std::exception& e) { ok = false; message = e.what(); }
+		{
+			std::lock_guard<std::mutex> guard(lock);
+			stateOk = ok;
+			stateMessage = message;
+			stateResultReady = true;
+		}
+		stateServing = false;
+	}
+
+	// The composed frame (vdp2->fb) handed to the interface as the newest.
+	void CoreThread::publishFrame(Frame& made)
+	{
+		made.rgba = vdp2->fb;
+		made.width = vdp2->width;
+		made.height = vdp2->height;
+		made.number = framesEmulated;
+		made.hash = fnv1a(made.rgba.data(), made.rgba.size());
+		std::lock_guard<std::mutex> guard(lock);
+		made.order = ++published;
+		std::swap(newest, made);
+	}
+
+	std::string CoreThread::backupStatus() const
+	{
+		std::lock_guard<std::mutex> guard(lock);
+		return backupText;
+	}
+
+	// The memories a game wrote, to their files. On the core thread (or after it ended).
+	void CoreThread::writeBackups()
+	{
+		std::string text;
+		if(!backupPath.empty() && bus.backupDirty)
+		{
+			if(writeBackupImage(backupPath, bus.backupRam.data(), bus.backupRam.size())) bus.backupDirty = false;
+			else std::cerr << "saturn: can't write the backup memory to " << backupPath << std::endl;
+		}
+		if(!cartBackupPath.empty() && cart && cart->bupram && cart->dirty)
+		{
+			if(writeBackupImage(cartBackupPath, cart->bufferRaw(), cart->buf.size())) cart->clearDirty();
+			else std::cerr << "saturn: can't write the cartridge's backup memory to " << cartBackupPath << std::endl;
+		}
+		backupDirtySince = -1;
 	}
 
 	std::string CoreThread::failure() const
@@ -139,13 +381,24 @@ namespace app
 
 		while(!quit && (maxFrames <= 0 || framesEmulated < maxFrames))
 		{
+			// A save or a load goes between two frames, paused or not (#264).
+			if(stateRequest.load() != STATE_NONE)
+			{
+				Frame shown;
+				{
+					std::lock_guard<std::mutex> guard(lock);
+					shown = newest;
+				}
+				serveStateRequest(shown);
+				continue;
+			}
 			if(pausedFlag && steps.load() == 0)
 			{
 				std::unique_lock<std::mutex> guard(lock);
-				wake.wait_for(guard, std::chrono::milliseconds(CORE_WAIT_MS), [this] { return quit || !pausedFlag || steps.load() > 0; });
+				wake.wait_for(guard, std::chrono::milliseconds(CORE_WAIT_MS), [this] { return quit || !pausedFlag || steps.load() > 0 || stateRequest.load() != STATE_NONE; });
 				continue;
 			}
-			if(!unpaced && !pausedFlag && SDL_GetAudioStreamQueued(audio) > CORE_AUDIO_LEAD_BYTES)
+			if(!unpaced && !pausedFlag && SDL_GetAudioStreamQueued(audio) > audioLeadFrames.load() * CORE_AUDIO_FRAME_BYTES)
 			{
 				SDL_Delay(CORE_WAIT_MS);
 				continue;
@@ -182,17 +435,34 @@ namespace app
 				failureText = "VDP1 compose: " + error;
 				break;
 			}
-			made.rgba = vdp2->fb;
-			made.width = vdp2->width;
-			made.height = vdp2->height;
-			made.number = framesEmulated;
-			made.hash = fnv1a(made.rgba.data(), made.rgba.size());
-			if(maxFrames > 0) hashes.push_back({made.number, made.hash, made.width, made.height});
+			publishFrame(made);
 			{
 				std::lock_guard<std::mutex> guard(lock);
-				std::swap(newest, made);
+				if(maxFrames > 0) hashes.push_back({newest.number, newest.hash, newest.width, newest.height});
 			}
 			frames = framesEmulated;
+			// The backup memories, once a game wrote them and BACKUP_WRITE_FRAMES passed (#264).
+			if(bus.backupDirty || (cart && cart->dirty))
+			{
+				if(backupDirtySince < 0) backupDirtySince = framesEmulated;
+				else if(framesEmulated - backupDirtySince >= BACKUP_WRITE_FRAMES) writeBackups();
+			}
+			// --save-state (#264): the state after frame N and its composition, where saturn_headless saves it.
+			if(framesEmulated == saveFrame)
+			{
+				std::string message;
+				Frame shown;
+				{
+					std::lock_guard<std::mutex> guard(lock);
+					shown = newest;
+				}
+				if(!saveStateFile(saveFramePath, STATE_SLOT_QUICK, shown, message))
+				{
+					std::lock_guard<std::mutex> guard(lock);
+					failureText = "--save-state: " + message;
+					break;
+				}
+			}
 
 			rateFrames++;
 			const auto now = std::chrono::steady_clock::now();
@@ -204,6 +474,8 @@ namespace app
 				rateStart = now;
 			}
 		}
+		if(maxFrames > 0 && framesEmulated > 0) endStateText = traceFields();
+		writeBackups();
 		done = true;
 	}
 }

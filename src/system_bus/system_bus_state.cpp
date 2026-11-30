@@ -1,0 +1,295 @@
+/**
+ *    Name:         system_bus_state.cpp
+ *    Description:  The System Bus's part of the save state (#264): the memory, the MMIO registers, the CD block,
+ *                  the SMPC, the SCSP, the input ports and the video timing, walked in one order for saving and
+ *                  loading (machine/state_io.h).
+ *    Version:      0.2.0
+ *    Created:      29-11-2026
+ *    Modified:     29-11-2026
+ *    Author:       Sebastian Toyos
+ */
+
+#include "system_bus/system_bus.h"
+#include "machine/state_io.h"
+
+#include <optional>
+
+namespace saturn
+{
+	static void walkCdPos(StateIo& s, SystemBus::CdPos& v)
+	{
+		s.io(v.status);
+		s.io(v.fad);
+		s.io(v.relFad);
+		s.io(v.tno);
+		s.io(v.idx);
+		s.io(v.ctrlAdr);
+		s.io(v.isCdrom);
+		s.io(v.repcount);
+	}
+
+	static void walkCdTrack(StateIo& s, SystemBus::CdTrack& v)
+	{
+		s.io(v.valid);
+		s.io(v.lba);
+		s.io(v.control);
+		s.io(v.adr);
+	}
+
+	static void walkCdFilter(StateIo& s, SystemBus::CdFilter& v)
+	{
+		s.io(v.mode);
+		s.io(v.fad);
+		s.io(v.range);
+		s.io(v.file);
+		s.io(v.channel);
+		s.io(v.submode);
+		s.io(v.submodeMask);
+		s.io(v.cinfo);
+		s.io(v.cinfoMask);
+		s.io(v.connTrue);
+		s.io(v.connFalse);
+	}
+
+	static void walkScuDspInt(StateIo& s, SystemBus::ScuDspInt& v)
+	{
+		s.io(v.bit);
+		s.io(v.level);
+		s.io(v.vec);
+	}
+
+	static void walkScuDmaRun(StateIo& s, SystemBus::ScuDmaRun& v)
+	{
+		s.io(v.end);
+		s.io(v.level);
+	}
+
+	static void walkCdToc(StateIo& s, SystemBus::CdToc& v)
+	{
+		s.ioEach(v.tracks, walkCdTrack);
+		s.io(v.last);
+		s.io(v.first);
+		s.io(v.discType);
+	}
+
+	static void walkCdDt(StateIo& s, SystemBus::CdDt& v)
+	{
+		s.io(v.active);
+		s.io(v.writing);
+		s.io(v.list);
+		s.io(v.currentIdx);
+		s.io(v.total);
+		s.io(v.freeAtEnd);
+		s.io(v.fnum);
+		s.io(v.offWord);
+		s.io(v.remaining);
+	}
+
+	static void walkCdFls(StateIo& s, SystemBus::CdFls& v)
+	{
+		s.io(v.active);
+		s.io(v.doAuth);
+		s.io(v.abort);
+		s.io(v.pnum);
+		s.io(v.pbuf);
+		s.io(v.pbufOffs);
+		s.io(v.totalCount);
+		s.io(v.totalMax);
+		s.io(v.record);
+		s.io(v.recordCount);
+		s.io(v.fioffs);
+		s.io(v.fiaoffs);
+		s.io(v.genStep);
+		s.io(v.readI);
+		s.io(v.gen);
+	}
+
+	static void walkCdState(StateIo& s, SystemBus::CdState& v)
+	{
+		s.io(v.repetitionsDone);
+		s.io(v.data);
+		s.io(v.free);
+		s.io(v.part);
+		s.ioEach(v.filters, walkCdFilter);
+		s.io(v.driveConn);
+		s.io(v.lastDest);
+		walkCdPos(s, v.pos);
+		s.io(v.phase);
+		s.io(v.currentSector);
+		s.io(v.accum);
+		s.io(v.playStart);
+		s.io(v.playEnd);
+		s.io(v.playRepeat);
+		s.io(v.playEndIrq);
+		s.io(v.seekRemaining);
+		s.io(v.sectorsAfterSeek);
+		s.io(v.playCmdStart);
+		s.io(v.playCmdEnd);
+		s.io(v.playCmdRep);
+		s.io(v.scanMode);
+		s.io(v.scanCount);
+		s.io(v.scanBuf);
+		s.io(v.fadSearch.fad);
+		s.io(v.fadSearch.pnum);
+		s.io(v.fadSearch.spos);
+		s.io(v.authType);
+		walkCdDt(s, v.dt);
+		s.io(v.getSecLen);
+		s.io(v.putSecLen);
+		s.io(v.computedSize);
+		s.io(v.resultsRead);
+		walkCdToc(s, v.toc);
+		s.io(v.tocBuf);
+		s.io(v.subQ);
+		s.io(v.subRW);
+		s.io(v.fileInfo);
+		s.io(v.fileInfoValid);
+		s.io(v.fileInfoCount);
+		s.io(v.fileInfoOffs);
+		s.io(v.fileInfoMore);
+		s.io(v.rootDir);
+		s.io(v.rootDirValid);
+		walkCdFls(s, v.fls);
+	}
+
+	static void walkScspState(StateIo& s, SystemBus::ScspState& v)
+	{
+		s.io(v.sample);
+		s.io(v.tCount);
+		s.io(v.tReload);
+		s.io(v.midiOutCount);
+		s.io(v.midiOutLeft);
+		s.io(v.dmaInProgress);
+		s.io(v.dmaRemaining);
+		s.io(v.dmaFrac);
+	}
+
+	static void walkController(StateIo& s, Controller& v)
+	{
+		s.io(v.kind);
+		s.io(v.a);
+		s.io(v.b);
+		s.io(v.ax);
+		s.io(v.ay);
+		s.io(v.az);
+		s.io(v.ar);
+		s.io(v.al);
+		s.io(v.bx);
+		s.io(v.by);
+		s.io(v.bz);
+		s.io(v.wheel);
+		s.io(v.mouseButtons);
+		s.io(v.mouseDx);
+		s.io(v.mouseDy);
+		s.io(v.key);
+		s.io(v.keyMake);
+		s.io(v.keyBreak);
+		s.io(v.capsLock);
+		s.io(v.numLock);
+		s.io(v.scrollLock);
+		s.io(v.gunX);
+		s.io(v.gunY);
+		s.io(v.gunTrigger);
+		s.io(v.gunStart);
+		s.io(v.gunLight);
+	}
+
+	static void walkSmpcPending(StateIo& s, SystemBus::SmpcPending& v)
+	{
+		s.io(v.remaining);
+		s.io(v.irq);
+	}
+
+	void SystemBus::serialize(StateIo& s)
+	{
+		s.tag("system_bus");
+		s.io(wramLow);
+		s.io(wramHigh);
+		s.io(backupRam);
+		s.io(backupDirty);
+		s.io(cdBootRest);
+		s.io(soundRam);
+		s.io(vdp1Vram);
+		s.io(vdp1Fb);
+		s.io(vdp2Vram);
+		s.io(cram);
+		s.io(vdp2Regs);
+		s.io(vdp2SpriteWin);
+		s.io(cramMirror);
+		s.io(vdp1Regs);
+		s.io(vdp1ChangeManual);
+		s.io(vdp1EraseManual);
+		s.io(vdp1PlotRequest);
+		s.io(_doorbellInBurst);
+		s.io(scuRegs);
+		s.io(smpc);
+		s.io(cdRegs);
+		s.io(cdHostCr);
+		s.io(cdHirq);
+		s.io(cdSignaturePresent);
+		bool hasCd = cd != nullptr;
+		s.io(hasCd);
+		if(s.loading && hasCd && !cd) cd = std::make_unique<CdState>();
+		if(s.loading && !hasCd) cd.reset();
+		if(hasCd) walkCdState(s, *cd);
+		s.ioEach(scuInts, walkScuDspInt);
+		s.io(scuTimer0);
+		s.io(scuTimer1Count);
+		s.io(scuTimer1Stopped);
+		s.io(scuPending);
+		// A transfer in flight between two frames (#326): without it its end interrupt never comes in the loaded run,
+		// and the engine would be free before it is.
+		s.ioEach(scuDmaRuns, walkScuDmaRun);
+		s.io(scuDmaFree);
+		s.io(cdHirqMask);
+		s.io(cdCmdPending);
+		s.io(cdCmdCr);
+		for(auto& p : ports) walkController(s, p);
+		for(auto& tap : tapConnectors)
+			for(auto& connector : tap) walkController(s, connector);
+		s.io(intbackPeriphPending);
+		s.io(intbackStream);
+		s.io(intbackStreamSent);
+		bool hasSmpcPending = smpcPending.has_value();
+		s.io(hasSmpcPending);
+		if(s.loading && !hasSmpcPending) smpcPending.reset();
+		if(hasSmpcPending)
+		{
+			if(s.loading) smpcPending.emplace();
+			walkSmpcPending(s, *smpcPending);
+		}
+		s.io(intbackBit7);
+		s.io(smpcSlaveOn);
+		s.io(smpcDotsel);
+		s.io(smpcResetHab);
+		s.io(smpcSoundOn);
+		s.io(smpcCdOn);
+		s.io(smpcSmem);
+		s.io(areaCode);
+		s.io(rtcMs);
+		s.io(rtcRemainderMs);
+		s.io(scspRam);
+		walkScspState(s, scsp);
+		s.io(reset68k);
+		s.io(tvstat);
+		s.io(cyclesPerLine);
+		s.io(cyclesHblank);
+		s.io(linesPerFrame);
+		s.io(hblankLastLine);
+		s.io(hcntLatch);
+		s.io(vcntLatch);
+		s.io(vdp2CpuGen);
+		s.io(vdp2CpuSeen);
+		s.io(vdp2CpuTimings);
+		s.io(vdp2TimingsPerCycle);
+		s.io(vdp2WriteDone);
+		s.io(vdp2WriteLast);
+		// bootRom, logging, traceEvents: config (set at startup, not by the machine running).
+		// cdReader, cpuMaster, cpuSlave, scuDsp, scspEngine, cart, mednafenDebugOut, plan, vdp2: wiring (connected by the machine's build).
+		// _mmioUnknown, _descAddr, _descType, _descN: diagnostics (--desc), not part of the run.
+		// scuDmaTime, segmentCut: scratch. The first is zeroed as each transfer is made, the second cleared as each
+		// segment starts and ends (stepsBlock), so neither holds anything between two frames.
+		// pages, waitTable: cache, rebuilt by _buildPages and _buildWaits from the state above.
+		if(s.loading) _buildPages();
+	}
+}

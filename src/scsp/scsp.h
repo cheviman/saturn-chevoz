@@ -18,6 +18,8 @@
 
 namespace saturn {
 
+class StateIo;   // machine/state_io.h: the save state's walk (#264)
+
 // Forward declarations
 class SystemBus;
 class Sh2;
@@ -173,6 +175,8 @@ struct ScspSlot {
 
 class ScspEngine {
 public:
+	// The save state's walk (#264): every member that changes while the machine runs, saved and loaded in one order.
+	void serialize(StateIo& s);
     SystemBus* bus;
     
     // Registers and RAM
