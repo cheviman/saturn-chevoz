@@ -1,7 +1,7 @@
 /**
  *    Name:         machine.cpp
  *    Description:  The emulated console as one machine (machine.h), moved out of headless.cpp as it was (#261).
- *    Version:      0.2.0
+ *    Version:      0.3.0
  *    Created:      29-11-2026
  *    Modified:     29-11-2026
  *    Author:       Sebastian Toyos
@@ -546,16 +546,42 @@ namespace machine
 			{ std::ostringstream message; message << "can't list the disc's folder " << folder.string() << ": " << listError.message(); throw DiscError(message.str()); }
 		}
 
-		// If we were given a specific .cue or .chd, IT IS THAT ONE. If we were given a folder, its first .cue is, and
-		// without one its first .chd (#262): a folder holding both a game's .cue/.bin and its CHD mounts the .cue/.bin,
-		// the image the CHD was made from.
+		// Map name->name for resolveCueFile, resolving each .bin relative to the game's folder.
+		std::map<std::string, std::string> available;
+		for(const auto& n : files) available[n] = n; // case sensitive map for now, JS uses lower
+
+		// If we were given a specific .cue, .chd or loose image, IT IS THAT ONE. If we were given a folder, its first
+		// .cue is, and without one its first .chd (#262): a folder holding both a game's .cue/.bin and its CHD mounts
+		// the .cue/.bin, the image the CHD was made from.
 		std::string cueName;
 		std::string chdName;
+		std::string looseName;
 		const bool givenFile = path != folder.string();
-		if(givenFile && lowerExt(fs::path(path)) == ".cue")
+		const std::string givenExt = givenFile ? lowerExt(fs::path(path)) : std::string();
+		if(givenExt == ".cue")
 			cueName = fs::path(path).filename().string();
-		else if(givenFile && lowerExt(fs::path(path)) == ".chd")
+		else if(givenExt == ".chd")
 			chdName = fs::path(path).filename().string();
+		else if(givenExt == ".iso" || givenExt == ".bin" || givenExt == ".img")
+		{
+			// The image given, not the folder's first cue or image, which ran another game than the one the gallery
+			// was asked for (#263; tests/app/library.cpp). A track of a cue is that cue's disc, its audio included.
+			looseName = fs::path(path).filename().string();
+			for(const auto& f : files)
+			{
+				if(lowerExt(fs::path(f)) != ".cue") continue;
+				std::ifstream cueFile(folder / f, std::ios::binary);
+				std::stringstream buffer;
+				buffer << cueFile.rdbuf();
+				for(const auto& n : CdReader::filesOfCue(buffer.str()))
+				{
+					std::error_code same;
+					const fs::path real = resolveCueFile(folder, available, n);
+					if(!real.empty() && fs::equivalent(real, path, same)) cueName = f;
+				}
+				if(!cueName.empty()) break;
+			}
+		}
 		else
 		{
 			for(const auto& f : files)
@@ -602,10 +628,6 @@ namespace machine
 			std::string text = buffer.str();
 
 			auto requests = CdReader::filesOfCue(text);
-			// Map name->bytes, resolving each .bin relative to the game's folder.
-			std::map<std::string, std::string> available;
-			for(const auto& n : files) available[n] = n; // case sensitive map for now, JS uses lower
-
 			CdBinMap mapOfBins;
 			for(const auto& n : requests)
 			{
@@ -634,9 +656,9 @@ namespace machine
 		}
 		else
 		{
-			// No cue or CHD: first loose .iso/.bin/.img.
-			std::string loose;
-			for(const auto& f : files)
+			// No cue or CHD: the loose image given, or the folder's first .iso/.bin/.img.
+			std::string loose = looseName;
+			if(loose.empty()) for(const auto& f : files)
 			{
 				const auto ext = lowerExt(fs::path(f));
 				if(ext == ".iso" || ext == ".bin" || ext == ".img")
