@@ -1,6 +1,6 @@
 // Generated from the drafts' definitions: the private members of Sh2.
 void _addressError(uint32_t addr, uint32_t size, const char* what, uint32_t late);
-uint32_t _aeLate(uint32_t addr, bool write) const;
+uint32_t _aeLate(uint32_t addr, uint32_t size, bool write) const;
 bool _aeWaits() const;
 void _aeCount(bool pendingBefore);
 void _ccrChange();
@@ -17,6 +17,7 @@ void _arrayWrite(uint32_t off, uint32_t value, uint32_t size);
 uint32_t _addressArrayRead(uint32_t addr, uint32_t size) const;
 void _addressArrayWrite(uint32_t addr, uint32_t value, uint32_t size);
 uint32_t _busRead(uint32_t addr, uint32_t size);
+void _busWrite(uint32_t addr, uint32_t value, uint32_t size);
 uint32_t _memRead(uint32_t addr, uint32_t size);
 void _memWrite(uint32_t addr, uint32_t value, uint32_t size);
 void _busWaitAdd(uint32_t addr, uint32_t size, bool write);

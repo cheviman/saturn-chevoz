@@ -7,9 +7,9 @@
  *                  each against the console's answer. Built with -DCR_LATCHES_CONTROL=1 against the core before
  *                  1fd8da5 (CMakeLists.txt, SATURN_EMU_CORE_BEFORE_1FD8DA5) it is the control: it must fail where
  *                  the console differs from that core, and give what that core gave the disc.
- *    Version:      0.3.0
+ *    Version:      0.3.1
  *    Created:      27-11-2026
- *    Modified:     29-11-2026
+ *    Modified:     30-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "system_bus/system_bus.h"
@@ -152,8 +152,9 @@ namespace
 	//	row 2	"answer", "report" (a periodic report in CR1) or "reject" (0xFF)
 	//	reads	"=" the register A5-A2 name, "0" zero, "?" other; the longword's two halves, upper first
 	//	writes	"cmd" (CMOK came back: the write reached CR4 and the block took a command) or "none"
-	// The bus takes a misaligned access with its address as given, as the native's SH-2 hands it on (Sh2::_addressError,
-	// //? #233).
+	// The bus takes a misaligned access with its address as given, as this test hands it on; the native's SH-2 drops
+	// A0 of a word and A1-A0 of a longword since #233 (Sh2::_busWrite), which the block's A5-A2 decode makes no
+	// difference of: 0x25890027 and 0x25890024 are CR4 either way.
 	struct Row
 	{
 		const char* name;

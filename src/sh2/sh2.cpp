@@ -2,7 +2,7 @@
  *    Name:         sh2.cpp
  *    Description:  The SH-2, ported line for line from htmlsaturn's sh2.js (comments kept). Its instructions'
  *                  code is in sh2-ops.h, one handler each, which execute() dispatches to (#56).
- *    Version:      0.2.7
+ *    Version:      0.2.8
  *    Created:      16-11-2026
  *    Modified:     30-11-2026
  *    Author:       Sebastian Toyos
@@ -129,6 +129,18 @@ static const std::array<uint8_t, 65536> SH2_CYCLES = []()
 #define AE_LATE_SLOT		1	// row 17: MOV.W read at an odd address in BRA's slot, R6 = 2: one more
 #define AE_LATE_TAS		0	// rows 39, 41, 42 and 44: TAS.B is on time, R6 = 0
 #define AE_LATE_NOW		0	// exception handling's own accesses and the fetch: taken at once (4.8.3, p. 77)
+// A word write at an odd address lets two instructions complete where the other MOVs let one: #233's rows 56, 57,
+// 66, 67, 76 and 77 of disc 0.4.2 (MOV.W R2,@R1 at +5 and +7 of a line; high work RAM cache-through and cached, low
+// work RAM; 30-11-2026), R6 = 2, where row 09 (MOV.W R0,@R1 at an odd address) had R6 = 1, and the longword writes
+// beside them (rows 53-55, 63-65, 73-75) 1.
+//? The rule between row 09 and these is chosen, not measured. What differs: row 09's MOV.W is the second half of its
+//? fetch longword (H'060042D2) and the rows' the first (H'06004840), with the ADD after it fetched with it; and the
+//? rows load R2 and R1 from memory with the two MOVs before, row 09 R1 PC-relative. Taken: a word write's error is
+//? seen one cycle after a longword's, and that cycle lets the next instruction complete when it came with the
+//? write's fetch and not when its own fetch waited on the write's bus cycle (the fetch and the access contend,
+//? figure 5.7, p. 100); so a word write whose PC has A1 clear is two late, one with A1 set. A disc with MOV.W at
+//? both halves and the same loads before it would settle it.
+#define AE_LATE_WORD_WRITE	2
 //? The rule behind one and two is not measured. One fits the pipeline (F D E M, figure 5.7, p. 100): the error
 //? is seen at the faulting instruction's memory access, when the next instruction is already executing, and
 //? that is the "executing instruction" 4.3.2 lets complete. Why a write to the modules adds one more and why
@@ -434,12 +446,13 @@ void Sh2::requestInterrupt(int32_t level, int32_t vector)
 	}
 
 	// An access of table 4.6 (p. 71) by the CPU: the error is held until the instruction ends (4.3.2, p. 72:
-	// it fires once the bus cycle that hit the error is over and the instruction itself has finished) and
-	// `late` more instructions complete (_aeLate, #162); then an instruction boundary takes
-	// it (_takeAddressErrors). The bus cycle itself is not stopped: the accessors still make it.
-	//? What a misaligned access reads or writes: "the data accessed cannot be guaranteed" (2.2.2, p. 18)
-	//? and, for the stacking, the data pushed onto the stack is left unspecified (4.8.3, p. 77). The bytes at
-	//? the address as given are read and written, as before #72; the console's answer is #233.
+	// the bus cycle carrying the error finishes and the running instruction completes) and `late` more
+	// instructions complete (_aeLate, #162); then an instruction boundary takes it (_takeAddressErrors). The
+	// bus cycle itself is not stopped: the accessors still make it.
+	// What a misaligned access reads or writes, "the data accessed cannot be guaranteed" (2.2.2, p. 18), is the
+	// console's since #233: the address bits the size doesn't use are dropped (_busRead, _busWrite, _cacheRead,
+	// _cacheWriteHit). //? The stacking with R15 off a multiple of four, the stacked write data being
+	//? undefined (4.8.3, p. 77), takes the same rule; not measured.
 	//? An error while another waits (the instructions after the faulting one that err themselves) is not
 	//? accepted: one exception, at the first one's time. Not measured: disc 0.3.0's row 48 asks.
 	void Sh2::_addressError(uint32_t addr, uint32_t size, const char* what, uint32_t late)
@@ -479,12 +492,16 @@ void Sh2::requestInterrupt(int32_t level, int32_t vector)
 	}
 
 	// How many instructions complete after the one whose access errs before the CPU takes the error (#162,
-	// the AE_LATE_ macros): the accesses of an instruction come late, exception handling's own come at once.
-	//ok, 23-11-2026 (#162)
-	uint32_t Sh2::_aeLate(uint32_t addr, bool write) const
+	// the AE_LATE_ macros): the accesses of an instruction come late, exception handling's own come at once; a
+	// word write's one more by its place in its fetch longword (#233, AE_LATE_WORD_WRITE). this->pc is past the
+	// instruction when its access is made, in a delay slot too (jumpDelayed), so the instruction is at pc - 2.
+	//ok, 30-11-2026 (#162, #233)
+	uint32_t Sh2::_aeLate(uint32_t addr, uint32_t size, bool write) const
 	{
 		if(!this->executing) return AE_LATE_NOW;
-		uint32_t late = (write && addr >= ONCHIP_PERIPHERAL_BASE) ? AE_LATE_ONCHIP_WRITE : AE_LATE_ACCESS;
+		uint32_t late = AE_LATE_ACCESS;
+		if(write && addr >= ONCHIP_PERIPHERAL_BASE) late = AE_LATE_ONCHIP_WRITE;
+		else if(write && size == 2 && ((this->pc - 2) & 2) == 0) late = AE_LATE_WORD_WRITE;
 		if(this->inSlot) late += AE_LATE_SLOT;
 		return late;
 	}
@@ -1327,8 +1344,8 @@ uint32_t Sh2::_cacheFill(uint32_t addr, uint32_t entry)
 
 // A data read of the cache area with the cache on (8.4.1, p. 216): a hit is read from the line; a miss replaces a
 // line and is read from it, or with OD set, is read from memory and replaces nothing (CCR, p. 215; 8.4.5, p. 222).
-//? A read misaligned for its size (an address error, table 4.6) is read within its line here: what the console
-//? reads then is #233's.
+// A read misaligned for its size (an address error, table 4.6) reads the line's word or longword at the address
+// with A0, or A1-A0, dropped: the console's cached rows gave the cache-through rows' bytes (#233, _busRead).
 uint32_t Sh2::_cacheRead(uint32_t addr, uint32_t size)
 {
 	const uint32_t entry = (addr >> CACHE_LINE_SHIFT) & CACHE_ENTRY_MASK;
@@ -1346,7 +1363,7 @@ uint32_t Sh2::_cacheRead(uint32_t addr, uint32_t size)
 	}
 	this->_cacheTouch(entry, static_cast<uint32_t>(way));
 	const uint8_t* d = this->cacheData.data() + CACHE_LINE_OFFSET(entry, static_cast<uint32_t>(way));
-	const uint32_t o = addr & CACHE_BYTE_MASK;
+	const uint32_t o = addr & CACHE_BYTE_MASK & ~(size - 1);
 	uint32_t v = 0;
 	for(uint32_t k = 0; k < size; k++) v = (v << 8) | d[(o + k) & CACHE_BYTE_MASK];
 	return v;
@@ -1354,6 +1371,8 @@ uint32_t Sh2::_cacheRead(uint32_t addr, uint32_t size)
 
 // A write to the cache area with the cache on (8.4.2, p. 219): the cache is write-through, so the caller has
 // written memory; a hit writes the line as well and updates the LRU information, a miss writes nothing to the cache.
+// A misaligned write lands where its bus cycle did, at the address with A0, or A1-A0, dropped (#233: the console's
+// cached rows left the line as memory, F blank).
 void Sh2::_cacheWriteHit(uint32_t addr, uint32_t value, uint32_t size)
 {
 	const int32_t way = this->_cacheFind(addr);
@@ -1361,7 +1380,7 @@ void Sh2::_cacheWriteHit(uint32_t addr, uint32_t value, uint32_t size)
 	const uint32_t entry = (addr >> CACHE_LINE_SHIFT) & CACHE_ENTRY_MASK;
 	this->_cacheTouch(entry, static_cast<uint32_t>(way));
 	uint8_t* d = this->cacheData.data() + CACHE_LINE_OFFSET(entry, static_cast<uint32_t>(way));
-	const uint32_t o = addr & CACHE_BYTE_MASK;
+	const uint32_t o = addr & CACHE_BYTE_MASK & ~(size - 1);
 	for(uint32_t k = 0; k < size; k++) d[(o + k) & CACHE_BYTE_MASK] = static_cast<uint8_t>(value >> (8 * (size - 1 - k)));
 }
 
@@ -1446,12 +1465,51 @@ void Sh2::_ccrChange()
 	}
 }
 
+// ---------- What a bus cycle reaches (#233) ----------
+// The console (docs/decisions.md, #233: sdk/tests/sh2_exceptions 0.4.2 on a US Model 2, 30-11-2026) drops the
+// address bits an access's size doesn't use: A0 for a word, A1-A0 for a longword on high work RAM's 32-bit bus,
+// cache-through and cached alike. On low work RAM, in area 0 (A26-A25 = 00: CS0, the BIOS ROM, the SMPC, backup RAM
+// and low work RAM, a 16-bit bus), a longword is two word cycles, the upper half at the address with A0 dropped and
+// the lower at that address with A1 SET, not + 2: with A1 already set both reach the same word, so a write leaves
+// the lower half (8485C3C4 of C1C2C3C4 at +6) and a read gives the word twice (86878687). An aligned longword is the
+// same either way. The manual shows the aligned cycles alone (7.3, figures 7.2-7.4, p. 148) and leaves a misaligned
+// one's data open (2.2.2, p. 18). Mednafen aligns both buses down, which low work RAM's +6 and +7 rows refute.
+//? Only low work RAM was measured of area 0; the split is the bus state controller's per area, so the area takes
+//? it. Not measured: the A-bus and B-bus (one 32-bit cycle here, which the SCU splits: a longword at the CD block's
+//? CR4 reached the register A5-A2 pick, #234, which both rules give), the on-chip modules and the cache's arrays
+//? (the address as given, as before #233), the DMAC's transfers (bus.readLong as given).
+#define BSC_AREA_SHIFT		25	// A26-A25 pick the external space's area, CS0 to CS3
+#define BSC_AREA_MASK		3u
+#define BSC_AREA_16BIT		0u	// area 0, the 16-bit one on the Saturn
+
+static inline bool busIs16(uint32_t addr) { return ((addr >> BSC_AREA_SHIFT) & BSC_AREA_MASK) == BSC_AREA_16BIT; }
+
 // What the bus answers to a read of the size, with no cache in the way.
 uint32_t Sh2::_busRead(uint32_t addr, uint32_t size)
 {
 	if(size == 1) return this->bus.readByte(addr);
-	if(size == 2) return this->bus.readWord(addr);
-	return this->bus.readLong(addr);
+	if(size == 2) return this->bus.readWord(addr & ~1u);
+	if((addr & 2) && busIs16(addr))
+	{
+		const uint32_t word = addr & ~1u;
+		return (static_cast<uint32_t>(this->bus.readWord(word)) << 16) | this->bus.readWord(word);
+	}
+	return this->bus.readLong(addr & ~3u);
+}
+
+// What a write of the size puts on the bus, _busRead's mirror: a misaligned longword in a 16-bit area writes its two
+// halves to the same word, the upper first, so the lower stays.
+void Sh2::_busWrite(uint32_t addr, uint32_t value, uint32_t size)
+{
+	if(size == 1) this->bus.writeByte(addr, static_cast<uint8_t>(value));
+	else if(size == 2) this->bus.writeWord(addr & ~1u, static_cast<uint16_t>(value));
+	else if((addr & 2) && busIs16(addr))
+	{
+		const uint32_t word = addr & ~1u;
+		this->bus.writeWord(word, static_cast<uint16_t>(value >> 16));
+		this->bus.writeWord(word, static_cast<uint16_t>(value));
+	}
+	else this->bus.writeLong(addr & ~3u, value);
 }
 
 // A data read after the on-chip modules: the partition decides (table 8.2, p. 216). The data array and the address
@@ -1484,9 +1542,7 @@ void Sh2::_memWrite(uint32_t addr, uint32_t value, uint32_t size)
 	// _busWaitAdd, whose write figure has that cycle taken out.
 	if(this->cacheOn && part <= PART_CACHE_THROUGH) this->cacheOwedThis = CACHE_CONTENTION_HUNDREDTHS;
 	this->_busWaitAdd(addr, size, true);
-	if(size == 1) this->bus.writeByte(addr, static_cast<uint8_t>(value));
-	else if(size == 2) this->bus.writeWord(addr, static_cast<uint16_t>(value));
-	else this->bus.writeLong(addr, value);
+	this->_busWrite(addr, value, size);
 	if(part == PART_CACHE && this->cacheOn) this->_cacheWriteHit(addr, value, size);
 }
 
@@ -1588,18 +1644,18 @@ void Sh2::busSegmentEnd()
 // Each access first checks table 4.6 (p. 71, accessErrs): the error waits for the instruction's end
 // (_addressError) and the access goes on. Writes to the synchronous DRAM mode space never err (note 1).
 //ok, 22-11-2026 (#72)
-uint8_t Sh2::readByte(uint32_t addr)  { if(this->ubc.data) return static_cast<uint8_t>(this->_ubcRead(addr, 1)); if(accessErrs(addr, 1)) this->_addressError(addr, 1, "byte read", this->_aeLate(addr, false)); if(this->isInternalReg(addr)){ if(this->_isInternalCounter(addr)) this->readInternalReg = true; return this->readInternal(addr, 1) & 0xFF; }   return static_cast<uint8_t>(this->_memRead(addr, 1)); }
-uint16_t Sh2::readWord(uint32_t addr)  { if(this->ubc.data) return static_cast<uint16_t>(this->_ubcRead(addr, 2)); if(accessErrs(addr, 2)) this->_addressError(addr, 2, "word read", this->_aeLate(addr, false)); if(this->isInternalReg(addr)){ if(this->_isInternalCounter(addr)) this->readInternalReg = true; return this->readInternal(addr, 2) & 0xFFFF; } return static_cast<uint16_t>(this->_memRead(addr, 2)); }
-uint32_t Sh2::readLong(uint32_t addr)  { if(this->ubc.data) return this->_ubcRead(addr, 4); if(accessErrs(addr, 4)) this->_addressError(addr, 4, "longword read", this->_aeLate(addr, false)); if(this->isInternalReg(addr)){ if(this->_isInternalCounter(addr)) this->readInternalReg = true; return this->readInternal(addr, 4); }    return this->_memRead(addr, 4); }
+uint8_t Sh2::readByte(uint32_t addr)  { if(this->ubc.data) return static_cast<uint8_t>(this->_ubcRead(addr, 1)); if(accessErrs(addr, 1)) this->_addressError(addr, 1, "byte read", this->_aeLate(addr, 1, false)); if(this->isInternalReg(addr)){ if(this->_isInternalCounter(addr)) this->readInternalReg = true; return this->readInternal(addr, 1) & 0xFF; }   return static_cast<uint8_t>(this->_memRead(addr, 1)); }
+uint16_t Sh2::readWord(uint32_t addr)  { if(this->ubc.data) return static_cast<uint16_t>(this->_ubcRead(addr, 2)); if(accessErrs(addr, 2)) this->_addressError(addr, 2, "word read", this->_aeLate(addr, 2, false)); if(this->isInternalReg(addr)){ if(this->_isInternalCounter(addr)) this->readInternalReg = true; return this->readInternal(addr, 2) & 0xFFFF; } return static_cast<uint16_t>(this->_memRead(addr, 2)); }
+uint32_t Sh2::readLong(uint32_t addr)  { if(this->ubc.data) return this->_ubcRead(addr, 4); if(accessErrs(addr, 4)) this->_addressError(addr, 4, "longword read", this->_aeLate(addr, 4, false)); if(this->isInternalReg(addr)){ if(this->_isInternalCounter(addr)) this->readInternalReg = true; return this->readInternal(addr, 4); }    return this->_memRead(addr, 4); }
 
 // this.writeOnWrap marks that the loop pass touched memory: if it wrote, it is NOT
 // an idle loop (it moves state forward outside the registers), so it is not skipped.
 // Writes from THIS CPU write a line of its cache that holds the address (_memWrite), and those to the purge area
 // clear the mirrored line. Those from the OTHER CPU and from the DMA reach no line: that non-coherence is what
 // saves the SF Alpha's slave (see the constructor).
-void Sh2::writeByte(uint32_t addr, uint32_t value) { if(this->ubc.data) this->_ubcCycle(addr, 1, true, false, false, value & 0xFF); if(accessErrs(addr, 1) && !isSdramMode(addr)) this->_addressError(addr, 1, "byte write", this->_aeLate(addr, true)); this->writeOnWrap = true; if(this->isInternalReg(addr)) this->writeInternal(addr, value, 1); else this->_memWrite(addr, value & 0xFF, 1); }
-void Sh2::writeWord(uint32_t addr, uint32_t value) { if(this->ubc.data) this->_ubcCycle(addr, 2, true, false, false, value & 0xFFFF); if(accessErrs(addr, 2) && !isSdramMode(addr)) this->_addressError(addr, 2, "word write", this->_aeLate(addr, true)); this->writeOnWrap = true; if(this->isInternalReg(addr)) this->writeInternal(addr, value, 2); else this->_memWrite(addr, value & 0xFFFF, 2); }
-void Sh2::writeLong(uint32_t addr, uint32_t value) { if(this->ubc.data) this->_ubcCycle(addr, 4, true, false, false, value); if(accessErrs(addr, 4) && !isSdramMode(addr)) this->_addressError(addr, 4, "longword write", this->_aeLate(addr, true)); this->writeOnWrap = true; if(this->isInternalReg(addr)) this->writeInternal(addr, value, 4); else this->_memWrite(addr, value, 4); }
+void Sh2::writeByte(uint32_t addr, uint32_t value) { if(this->ubc.data) this->_ubcCycle(addr, 1, true, false, false, value & 0xFF); if(accessErrs(addr, 1) && !isSdramMode(addr)) this->_addressError(addr, 1, "byte write", this->_aeLate(addr, 1, true)); this->writeOnWrap = true; if(this->isInternalReg(addr)) this->writeInternal(addr, value, 1); else this->_memWrite(addr, value & 0xFF, 1); }
+void Sh2::writeWord(uint32_t addr, uint32_t value) { if(this->ubc.data) this->_ubcCycle(addr, 2, true, false, false, value & 0xFFFF); if(accessErrs(addr, 2) && !isSdramMode(addr)) this->_addressError(addr, 2, "word write", this->_aeLate(addr, 2, true)); this->writeOnWrap = true; if(this->isInternalReg(addr)) this->writeInternal(addr, value, 2); else this->_memWrite(addr, value & 0xFFFF, 2); }
+void Sh2::writeLong(uint32_t addr, uint32_t value) { if(this->ubc.data) this->_ubcCycle(addr, 4, true, false, false, value); if(accessErrs(addr, 4) && !isSdramMode(addr)) this->_addressError(addr, 4, "longword write", this->_aeLate(addr, 4, true)); this->writeOnWrap = true; if(this->isInternalReg(addr)) this->writeInternal(addr, value, 4); else this->_memWrite(addr, value, 4); }
 
 // The SCI's registers (offsets from H'FFFFFE00) and the bits the transmitter uses: SH7604 hardware
 // manual, section 13.2, table 13.2 (p. 335) for the addresses, 13.2.5 SMR (p. 336), 13.2.6 SCR
