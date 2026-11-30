@@ -43,6 +43,8 @@ void _rtcRecalc();
 void _rtcRun(uint32_t elapsed);
 void _writeBsc(uint32_t off, uint32_t value, uint32_t size);
 void _saveSnap();
+uint32_t _sciAsks() const;
+void _sciLines(uint32_t before);
 void _sciLoadTsr(int64_t start);
 void _sciPutToDay();
 void _sciRecalc();

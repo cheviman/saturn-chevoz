@@ -2,7 +2,7 @@
  *    Name:         sh2.cpp
  *    Description:  The SH-2, ported line for line from htmlsaturn's sh2.js (comments kept). Its instructions'
  *                  code is in sh2-ops.h, one handler each, which execute() dispatches to (#56).
- *    Version:      0.2.7
+ *    Version:      0.2.8
  *    Created:      16-11-2026
  *    Modified:     30-11-2026
  *    Author:       Sebastian Toyos
@@ -1610,9 +1610,19 @@ void Sh2::writeLong(uint32_t addr, uint32_t value) { if(this->ubc.data) this->_u
 #define SCI_SSR		0x04	// serial status register
 #define SMR_CA		0x80	// C/A: 1 = clocked synchronous mode
 #define SMR_CHR		0x40	// CHR: 1 = 7-bit data in asynchronous mode
+#define SCR_TIE		0x80	// TIE: the transmit-data-empty interrupt (TXI) enabled
 #define SCR_TE		0x20	// TE: transmitter enabled
+#define SCR_TEIE	0x04	// TEIE: the transmit-end interrupt (TEI) enabled
 #define SSR_TDRE	0x80	// TDRE: TDR holds no valid data
 #define SSR_TEND	0x04	// TEND: the transmission ended
+// The transmitter's interrupts (#351): their level is IPRB's bits 15-12 (5.3.2, p. 90; table 5.4, p. 88) and
+// their vectors VCRB's (5.3.5, pp. 92-93): TXI's in bits 14-8 (STXV), TEI's in bits 6-0 (STEV). Each define
+// is the offset of the byte that holds it.
+#define INTC_IPRB_HIGH	0x60
+#define INTC_VCRB_STXV	0x64
+#define INTC_VCRB_STEV	0x65
+#define SCI_ASKS_TXI	0x01	// _sciAsks's bits
+#define SCI_ASKS_TEI	0x02
 
 // ---------- On-chip peripherals: read ----------
 // The DIVU registers are mirrored at 0x100-0x11C and 0x120-0x13C, hence
@@ -1658,8 +1668,45 @@ void Sh2::_sciPutToDay()
 		// With TDRE at 0 there is valid data waiting in TDR: it is loaded and the next one starts.
 		// With TDRE at 1 there is nothing to send, and only then is TEND raised.
 		if(!(b[SCI_SSR] & SSR_TDRE) && (b[SCI_SCR] & SCR_TE)) this->_sciLoadTsr(end);
-		else b[SCI_SSR] |= SSR_TEND;              // TEND: the transmission finished
+		else
+		{
+			const uint32_t before = this->_sciAsks();
+			b[SCI_SSR] |= SSR_TEND;               // TEND: the transmission finished
+			this->_sciLines(before);
+		}
 	}
+}
+
+// Which of the transmitter's interrupts are asked for now (#351): TXI fires when SSR's TDRE bit becomes 1
+// with TIE at 1, TEI when TEND is, with TEIE at 1 (SH7604 manual, 13.4, p. 380).
+uint32_t Sh2::_sciAsks() const
+{
+	const uint8_t* b = this->internalRegs.data();
+	return ((b[SCI_SSR] & SSR_TDRE) && (b[SCI_SCR] & SCR_TIE) ? SCI_ASKS_TXI : 0)
+		| ((b[SCI_SSR] & SSR_TEND) && (b[SCI_SCR] & SCR_TEIE) ? SCI_ASKS_TEI : 0);
+}
+
+// Called after each change of TDRE, TEND, TIE or TEIE, with what _sciAsks gave before it: an interrupt newly
+// asked for is requested, and one no longer asked for is withdrawn if the CPU hasn't taken it (the request can
+// be cleared by zeroing TDRE, or by zeroing TIE, 13.2.6, p. 339; TEI's note, p. 341). A program with
+// TIE and TEIE at 0 never gets past the comparison.
+//? TIE set to 1 with TDRE already 1 asks at once. 13.3.2 (step 2, p. 359) only speaks of the load that sets
+//? TDRE, but the rules above clear the request by its flag or its enable bit, as a level's. Not measured.
+//? A request taken by the CPU with its flag still 1 is not asked again at the RTE, as the level would (#268).
+//? TEI's note also clears its request when TDRE is cleared: with TSR free the load that follows clears TEND,
+//? so it is the same here.
+void Sh2::_sciLines(uint32_t before)
+{
+	const uint32_t now = this->_sciAsks();
+	if(now == before) return;
+	const uint8_t* b = this->internalRegs.data();
+	const int32_t level = (b[INTC_IPRB_HIGH] >> 4) & 0xF;
+	const int32_t txi = b[INTC_VCRB_STXV] & 0x7F, tei = b[INTC_VCRB_STEV] & 0x7F;
+	// The withdrawals first, so one vector for both keeps the request of the one that is still asked for.
+	if((before & ~now) & SCI_ASKS_TXI) this->withdrawInterrupt(txi);
+	if((before & ~now) & SCI_ASKS_TEI) this->withdrawInterrupt(tei);
+	if((now & ~before) & SCI_ASKS_TXI) this->requestInterrupt(level, txi);
+	if((now & ~before) & SCI_ASKS_TEI) this->requestInterrupt(level, tei);
 }
 
 void Sh2::sciFlush()
@@ -1673,8 +1720,10 @@ void Sh2::sciFlush()
 void Sh2::_sciLoadTsr(int64_t start)
 {
 	uint8_t* b = this->internalRegs.data();
+	const uint32_t before = this->_sciAsks();
 	b[SCI_SSR] |= SSR_TDRE;                   // TDRE = 1 (TDR became free)
 	b[SCI_SSR] &= ~SSR_TEND;                  // TEND = 0 (a transmission is in progress)
+	this->_sciLines(before);                  // TXI, "at this time" (13.3.2, step 2, p. 359)
 	// With 7-bit data the MSB of TDR is not transmitted (SMR CHR, 13.2.5, p. 337); in clocked
 	// synchronous mode the data are always eight bits, whatever CHR says.
 	const bool sevenBits = !(b[SCI_SMR] & SMR_CA) && (b[SCI_SMR] & SMR_CHR);
@@ -1827,6 +1876,7 @@ uint32_t Sh2::readInternal(uint32_t addr, uint32_t size)
 		if(off == 0x04 && size == 1)
 		{
 			auto& b = this->internalRegs;
+			const uint32_t before = this->_sciAsks();
 			const uint32_t CLR = 0xF8, RO = 0x06, RW = 0x01;   // "write 0 to clear" / read only / R/W
 			// The clear-with-zero ones: writing 1 leaves them as they were, writing 0 clears them.
 			uint32_t n = (b[0x04] & ~CLR) | (b[0x04] & CLR & value);
@@ -1850,6 +1900,8 @@ uint32_t Sh2::readInternal(uint32_t addr, uint32_t size)
 			// already on, and the flow continues the way the hardware does it.
 			//ok, 29-07-2026
 			if(!(b[0x02] & 0x20)) b[0x04] |= 0x80;
+			// Before the load below, which sets TDRE again: its edge is another request.
+			this->_sciLines(before);
 			// TDR -> TSR: clearing TDRE is the signal that TDR holds valid data. The SCI moves it
 			// to TSR *when TSR is free*, and only then does TDRE go back to 1.
 			// If TSR is still busy with the previous character, TDRE stays at 0 and it is raised by
@@ -1877,12 +1929,14 @@ uint32_t Sh2::readInternal(uint32_t addr, uint32_t size)
 		{
 			auto& b = this->internalRegs;
 			const bool teBefore = (b[0x02] & 0x20) != 0;
+			const uint32_t before = this->_sciAsks();
 			if(size == 1) b[off] = value & 0xFF;
 			else { b[off] = (value >> 8) & 0xFF; b[(off + 1) & 0x1FF] = value & 0xFF; }
 			if(off <= 0x01) this->_sciRecalc();
 			// TDRE is set to 1 when the TE bit in SCR is cleared to 0: turning off
 			// the transmitter leaves it empty and stops TSR.
 			if(teBefore && !(b[0x02] & 0x20)){ b[0x04] |= 0x84; this->sci.tsrUntil = 0; }
+			this->_sciLines(before);
 			return;
 		}
 		auto& b = this->internalRegs;
@@ -2420,6 +2474,9 @@ SH2_STEP_INLINE int32_t Sh2::_stepBegin(StepFrame& frame)
 	this->_wdtRun(1);
 	// The BSC's refresh timer (#229) is one more on-chip module, and its CMI can wake the CPU as well.
 	this->_rtcRun(1);
+	// The SCI's character that ended by now, so its interrupt is asked at its own cycle (#351) and not when the
+	// program next reads SSR. With nothing going out it is one comparison with 0.
+	if(this->sci.tsrUntil != 0 && this->cycles >= this->sci.tsrUntil) this->_sciPutToDay();
 	// The exceptions taken from here on count with the instruction for the timers (below, `cost`).
 	frame.cyclesStart = this->cycles;
 
@@ -2699,6 +2756,8 @@ int32_t Sh2::runDry(int32_t cyclesMax)
 	// to date first: the state depends only on the cycle (_sciPutToDay), and a character that ended
 	// with nobody polling would otherwise stop every jump until somebody read SSR.
 	this->_sciPutToDay();
+	// An end it just found may have asked for an interrupt (#351), and that is step()'s.
+	if(this->irqLevelMax > ((int32_t)((this->sr >> 4) & 0xF))) return 0;
 	if(this->sci.tsrUntil != 0)
 	{
 		const int64_t until = this->sci.tsrUntil - this->cycles - 1;   // > 0 after _sciPutToDay, or 0
