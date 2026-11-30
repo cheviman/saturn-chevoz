@@ -551,6 +551,8 @@ public:
         uint32_t& srcEnd, uint32_t& dstEnd);
     void _scuDma(int channel);
     void _scuDmaEnd(int level);
+    // DSTA as a read gives it (#346): the levels in operation and on standby, from scuDmaRuns.
+    uint32_t _scuDsta();
     // EV_SCU_DMA: the transfers whose time is up raise their end interrupt (#326).
     void scuDmaEvent();
     void _scuDmaPerEvent(int factor);

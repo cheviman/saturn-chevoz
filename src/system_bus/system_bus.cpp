@@ -578,6 +578,14 @@ namespace
 	constexpr uint32_t SCU_DXMD_FT_MASK = 0x7;      // DxFT2-0, the start factor (p. 163)
 	constexpr int SCU_FACTOR_GO = 7;                // 111B: the start bit (DxGO) and the enable bit
 	constexpr int SCU_DMA_LEVELS = 3;
+	// The DMA status register (25FE007CH, Figure 3.13, pp. 48-49), read only. A level's operation flag (D0MV bit 4,
+	// D1MV bit 8, D2MV bit 12) and its standby flag (D0WT bit 5, D1WT bit 9, D2WT bit 13) are 4 bits apart from
+	// one level to the next.
+	constexpr uint32_t SCU_DSTA = 0x7C;
+	constexpr uint32_t SCU_DSTA_BYTES = 4;
+	constexpr uint32_t SCU_DSTA_D0MV = 1u << 4;
+	constexpr uint32_t SCU_DSTA_D0WT = 1u << 5;
+	constexpr int SCU_DSTA_LEVEL_SHIFT = 4;
 	// The indirect table: three long words a transfer, the byte number, the write address and the read address,
 	// with bit 31 of the last read address set (the bulletin, item 25; the manual's Figure 2.8, p. 23, is the
 	// earlier four-word table "with the read and write addresses reversed", which item 25 replaces)
@@ -908,6 +916,31 @@ void SystemBus::_scuDma(int channel)
 	this->plan->scheduleIn(EV_SCU_DMA, this->scuDmaRuns.front().end);
 	// The master is running a segment that may end past this: it is cut where the event is (stepsBlock).
 	this->segmentCut = true;
+}
+
+// DSTA (#346): the level whose transfer the engine is making is in operation, and each level started behind it is
+// on standby (p. 47; pp. 48-49: D2WT and D2MV both reading 0 means the level 2 DMA has stopped). Since a
+// transfer takes its time (#326) a program sees them: Janus asks DSTA whether a level is free before it sets the
+// level up again (scu_dma_level_wait), and with DSTA at 0 it started a level's next transfer over the one still
+// running, whose end was then taken for the new one's: libmic3d's mic3d_dual waited for its list's end for ever.
+// A transfer whose time is up has stopped, though its end interrupt is raised by this cycle's event.
+//? Not modelled: D0BK and D1BK (bits 16, 17: a level interrupted by a higher one; the engine runs the levels in the
+//? order they started, the priorities are #326's //?), DACSA, DACSB and DACSD (bits 20 to 22: the bus being
+//? accessed) and the DSP's DDMV and DDWT (bits 0, 1: the DSP's DMA is made whole in its command, scu.cpp).
+uint32_t SystemBus::_scuDsta()
+{
+	// A bus without the system clock ends a transfer at once (_scuDma): nothing is ever in operation.
+	if(!this->plan) return 0;
+	const int64_t now = this->plan->cycleAlive();
+	uint32_t dsta = 0;
+	bool running = false;
+	for(const ScuDmaRun& run : this->scuDmaRuns)
+	{
+		if(run.end <= now) continue;
+		dsta |= (running ? SCU_DSTA_D0WT : SCU_DSTA_D0MV) << (SCU_DSTA_LEVEL_SHIFT * run.level);
+		running = true;
+	}
+	return dsta;
 }
 
 // End of DMA: the interrupt of its level (level 0 = bit 11, etc.).
@@ -4963,6 +4996,9 @@ uint32_t SystemBus::_mmioReadDevice(uint32_t a, int size)
 		// waiting for the EX bit to go off when the microprogram ends.
 		if(this->scuDsp && size == 4 && (offScu == 0x80 || offScu == 0x8C))
 			return this->scuDsp->readRegister(offScu);
+		// DSTA is the DMA engine's state, not what was written there (#346): any read of its bytes takes it.
+		if(offScu >= SCU_DSTA && offScu < SCU_DSTA + SCU_DSTA_BYTES)
+			this->_writeRegBE(this->scuRegs.data(), SCU_DSTA, this->_scuDsta(), SCU_DSTA_BYTES);
 		return this->_readRegBE(this->scuRegs.data(), offScu, size);
 	}
 
