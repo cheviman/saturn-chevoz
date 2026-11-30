@@ -225,7 +225,7 @@ namespace app
 	bool CoreThread::takeFrame(Frame& out)
 	{
 		std::lock_guard<std::mutex> guard(lock);
-		if(newest.number <= out.number) return false;
+		if(newest.order <= out.order) return false;
 		out = newest;
 		return true;
 	}
@@ -338,6 +338,7 @@ namespace app
 		made.number = framesEmulated;
 		made.hash = fnv1a(made.rgba.data(), made.rgba.size());
 		std::lock_guard<std::mutex> guard(lock);
+		made.order = ++published;
 		std::swap(newest, made);
 	}
 

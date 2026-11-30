@@ -39,6 +39,8 @@ namespace app
 		int width = 0;
 		int height = 0;
 		int64_t number = -1;      // the machine's frame count after it ran (machine::framesEmulated)
+		uint64_t order = 0;       // how many frames the core had handed over with it, 0 for none: it only grows, while
+		                          // `number` goes back when a state of an earlier frame is loaded
 		bool displayOff = false;
 		uint32_t hash = 0;        // FNV-1a 32 of rgba: the frame hash #261 compares with saturn_headless's
 	};
@@ -82,7 +84,7 @@ namespace app
 		void stepFrame();
 		void setPad(int port, PadBytes pad);
 
-		// Copies the newest frame into `out` when it is newer than out.number. False when there is none newer.
+		// Copies the newest frame into `out` when it was handed over after it (Frame::order). False when there is none.
 		bool takeFrame(Frame& out);
 		// Why the run stopped by itself (a compose error), empty while it runs.
 		std::string failure() const;
@@ -143,6 +145,7 @@ namespace app
 		void serveStateRequest(const Frame& shown);
 		bool loadStateFile(const std::string& path, std::string& message);
 		void publishFrame(Frame& made);
+		uint64_t published = 0;           // guarded by lock: Frame::order's count, one for every run
 		void writeBackups();
 		std::string backupFolder, backupPath, cartBackupPath, backupText, regionMode = "bios", regionText;
 		int cartType = CORE_CART_BY_SERIAL;

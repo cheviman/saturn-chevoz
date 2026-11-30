@@ -968,7 +968,17 @@ namespace app
 				}
 				if(app.requests.toggleFullscreen)
 				{
-					if(SDL_SetWindowFullscreen(window, !app.present.fullscreen)) app.present.fullscreen = !app.present.fullscreen;
+					if(SDL_SetWindowFullscreen(window, !app.present.fullscreen))
+					{
+						app.present.fullscreen = !app.present.fullscreen;
+						// Alt+Enter and the menu change the setting as well: applySettings runs again when a game starts
+						// or closes, and it would take the window out of full screen.
+						if(app.settings.getBool(KEY_FULLSCREEN, false) != app.present.fullscreen)
+						{
+							app.settings.setBool(KEY_FULLSCREEN, app.present.fullscreen, app.settings.gameOverrides(KEY_FULLSCREEN));
+							app.requests.saveSettings = true;
+						}
+					}
 					app.requests.toggleFullscreen = false;
 				}
 				if(app.present.vsync != vsync)

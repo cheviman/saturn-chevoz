@@ -29,7 +29,8 @@ namespace app
 
 	// A stream buffer that writes each line to the file, prefixed with the wall time "HH:MM:SS.mmm ", and passes
 	// every character on to the stream's own buffer unchanged. Lines from several threads don't mix: a line is
-	// written to the file whole, under a lock shared by every tee of one LogFile.
+	// written to the file whole, under a lock shared by every tee of one LogFile. The stream's own buffer is written
+	// under it as well, since it needn't take two threads at once.
 	class TeeBuf : public std::streambuf
 	{
 	public:

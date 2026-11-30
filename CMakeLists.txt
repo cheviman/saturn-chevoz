@@ -485,6 +485,11 @@ if(SATURN_WINDOW)
 	target_include_directories(test_app_pad_map PRIVATE src)
 	target_link_libraries(test_app_pad_map PRIVATE SDL3::SDL3-static)
 	add_test(NAME app_pad_map COMMAND test_app_pad_map ${CMAKE_CURRENT_BINARY_DIR})
+	# The core thread without a window (#264, #332): a state of an earlier frame is shown once loaded, and a save asked
+	# for when a game closes isn't made by the next one.
+	add_executable(test_app_core_thread tests/app/core_thread.cpp src/app/core_thread.cpp src/app/state_slots.cpp)
+	target_link_libraries(test_app_core_thread PRIVATE saturn_machine SDL3::SDL3-static)
+	add_test(NAME app_core_thread COMMAND test_app_core_thread ${CMAKE_CURRENT_BINARY_DIR})
 	# The Settings page driven by the pad alone (#264): the user layer on ImGui's null backends, with ImGui built
 	# again with assertions that fail in every build type (tests/app/imgui_test_config.h).
 	set(PAGE_TEST_SOURCES src/app/core_thread.cpp src/app/pad_input.cpp src/app/ui_theme.cpp src/app/ui_user.cpp

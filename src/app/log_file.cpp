@@ -2,7 +2,7 @@
  *    Name:         log_file.cpp
  *    Description:  saturn's log file (#264): what std::cerr and std::clog say is written to a file with a time
  *                  prefix, line by line, without mixing lines from several threads.
- *    Version:      0.1.0
+ *    Version:      0.1.1
  *    Created:      29-11-2026
  *    Modified:     29-11-2026
  *    Author:       Sebastian Toyos
@@ -44,27 +44,25 @@ std::string logTimestamp()
 int TeeBuf::overflow(int c)
 {
 	if(c == traits_type::eof()) return traits_type::not_eof(c);
+	// The stream's own buffer too: it may be one that two threads can't write at once (a string's). Outside the
+	// lock, app_log_file's two writers corrupted the heap in 15 of 60 runs.
+	std::lock_guard<std::mutex> g(lock);
 	original->sputc(traits_type::to_char_type(c));
-	{
-		std::lock_guard<std::mutex> g(lock);
-		auto& line = lines[std::this_thread::get_id()];
-		line += static_cast<char>(c);
-		if(c == '\n') putLine(line);
-	}
+	auto& line = lines[std::this_thread::get_id()];
+	line += static_cast<char>(c);
+	if(c == '\n') putLine(line);
 	return c;
 }
 
 std::streamsize TeeBuf::xsputn(const char* s, std::streamsize n)
 {
+	std::lock_guard<std::mutex> g(lock);
 	original->sputn(s, n);
+	auto& line = lines[std::this_thread::get_id()];
+	for(std::streamsize i = 0; i < n; i++)
 	{
-		std::lock_guard<std::mutex> g(lock);
-		auto& line = lines[std::this_thread::get_id()];
-		for(std::streamsize i = 0; i < n; i++)
-		{
-			line += s[i];
-			if(s[i] == '\n') putLine(line);
-		}
+		line += s[i];
+		if(s[i] == '\n') putLine(line);
 	}
 	return n;
 }
@@ -73,6 +71,7 @@ std::streamsize TeeBuf::xsputn(const char* s, std::streamsize n)
 // line are written when its newline comes, or by flushPending when the log closes.
 int TeeBuf::sync()
 {
+	std::lock_guard<std::mutex> g(lock);
 	original->pubsync();
 	return 0;
 }
