@@ -3,7 +3,7 @@
  *    Description:  saturn, the native emulator with a window (#261): SDL3 for the window, audio, gamepads and file
  *                  dialogs, SDL_GPU to present, Dear ImGui for the menus; the machine runs on its own thread. The
  *                  gallery (#263) is the first screen once a library folder is chosen.
- *    Version:      0.2.1
+ *    Version:      0.3.0
  *    Created:      29-11-2026
  *    Modified:     29-11-2026
  *    Author:       Sebastian Toyos
@@ -102,13 +102,16 @@ namespace app
 	{
 		std::fprintf(stderr,
 			"Usage: %s [--bios <file>] [--disc <file>] [--library <folder>]... [--data <folder>] [--dev]\n"
-			"       %s --bios <file> --disc <file> --frames <n> --frame-hashes <file>\n"
+			"       %s --bios <file> --frames <n> --disc <file> --frame-hashes <file> [--disc <file> --frame-hashes <file>...]\n"
+			"          [--end-state <file>]\n"
 			"  --library: the gallery's folders, for this run and the next (#263); --data: where saturn keeps its\n"
 			"    settings, the library's cache and the games' frames and covers (default: the user's data folder)\n"
 			"  --dev: the development layer's panels from the start\n"
 			"  --frames, --frame-hashes: no window; run n frames as fast as the machine goes and write each frame as\n"
 			"    \"<frame> <FNV-1a 32 of the RGBA, 8 hex digits> <width>x<height>\", saturn_headless --frame-hashes's line.\n"
+			"    Several discs power the machine on one after another in this process, each into the --frame-hashes after it.\n"
 			"    Without --disc the window opens, and the game started from the gallery is the one hashed.\n"
+			"  --end-state: a line a disc, in order: the machine's fields of saturn_headless --trace's line for its last frame\n"
 #if SATURN_DEV_LAYER
 			"  --pad-script <file>: a virtual pad plays the file's lines (main.cpp, PadScript); <file>.log says what\n"
 			"    the gallery showed\n"
@@ -131,18 +134,31 @@ namespace app
 	}
 
 	// The hash check of #261: the same machine and the same composition as the window, without a window, so its
-	// lines compare with saturn_headless --frame-hashes's.
-	static int runHashes(const std::string& bios, const std::string& disc, long long frames, const std::string& out)
+	// lines compare with saturn_headless --frame-hashes's. The discs power the machine on in turn on one CoreThread,
+	// as the window starts one game after another (#332), so a disc's lines here compare with its own in a fresh
+	// process.
+	static int runHashes(const std::string& bios, const std::vector<std::string>& discs, long long frames,
+		const std::vector<std::string>& outs, const std::string& endStatePath)
 	{
 		if(!SDL_Init(0)) { std::fprintf(stderr, "saturn: SDL_Init: %s\n", SDL_GetError()); return 1; }
+		std::ofstream endStates;
+		if(!endStatePath.empty())
+		{
+			endStates.open(endStatePath, std::ios::binary);
+			if(!endStates.is_open()) { std::fprintf(stderr, "saturn: --end-state: can't write %s\n", endStatePath.c_str()); SDL_Quit(); return 1; }
+		}
 		CoreThread core(nullptr);
-		std::string error;
-		if(!core.start(bios, disc, frames, true, error)) { std::fprintf(stderr, "saturn: %s\n", error.c_str()); SDL_Quit(); return 1; }
-		while(!core.finished()) SDL_Delay(HASH_POLL_MS);
-		core.stop();
-		if(!writeHashes(core, out)) { SDL_Quit(); return 1; }
+		for(size_t i = 0; i < discs.size(); i++)
+		{
+			std::string error;
+			if(!core.start(bios, discs[i], frames, true, error)) { std::fprintf(stderr, "saturn: %s\n", error.c_str()); SDL_Quit(); return 1; }
+			while(!core.finished()) SDL_Delay(HASH_POLL_MS);
+			core.stop();
+			if(!writeHashes(core, outs[i])) { SDL_Quit(); return 1; }
+			if(endStates.is_open()) endStates << core.endState() << '\n';
+			if(!core.failure().empty()) { std::fprintf(stderr, "saturn: %s: %s\n", discs[i].c_str(), core.failure().c_str()); SDL_Quit(); return 1; }
+		}
 		SDL_Quit();
-		if(!core.failure().empty()) { std::fprintf(stderr, "saturn: %s\n", core.failure().c_str()); return 1; }
 		return 0;
 	}
 
@@ -412,14 +428,6 @@ namespace app
 		return SDL_GPU_PRESENTMODE_VSYNC;
 	}
 
-	// `frames` > 0 caps the run and keeps its frame hashes (a gallery-started run hashed as the command line's).
-	static void startIfReady(App& app, long long frames)
-	{
-		if(app.core->started() || app.core->ran() || app.biosPath.empty() || app.discPath.empty()) return;
-		std::string error;
-		if(!app.core->start(app.biosPath, app.discPath, frames, false, error)) app.notice = error;
-	}
-
 	// The play that ends: its time and its day go to the library, and its last frame becomes the game's picture
 	// until the user gives one (#263: "the last screen played").
 	static void endPlay(Playing& playing, Library& library, Pictures* pictures, const Frame& frame)
@@ -441,6 +449,27 @@ namespace app
 			library.frameWritten(playing.key);
 			if(pictures) pictures->forget(playing.framePicture);
 		}
+	}
+
+	// Powers the machine on with `disc`, from the state a fresh process starts from (machine::build, #332): the one
+	// way the window starts a game. The game going, if any, is closed first as Stop closes it, so its time and its
+	// last frame go to the library before the new game takes its place. `frames` > 0 caps the run and keeps its
+	// frame hashes (a gallery-started run hashed as the command line's).
+	static bool powerOnWith(App& app, Library& library, Pictures& pictures, Presenter& presenter, Frame& frame,
+		Playing& playing, const std::string& disc, long long frames)
+	{
+		app.core->stop();
+		endPlay(playing, library, &pictures, frame);
+		presenter.forget();
+		frame = Frame{};
+		if(app.guideOpen) toggleGuide(app);   // it was over the game just closed
+		app.discPath = disc;
+		std::string error;
+		if(!app.core->start(app.biosPath, disc, frames, false, error)) { app.notice = error; return false; }
+		playing = Playing{};
+		for(const Disc& d : library.discs())
+			if(d.path == disc) { playing.key = d.key(); playing.framePicture = d.framePicture; playing.active = true; }
+		return true;
 	}
 
 	static int runWindow(App& app, const Options& options)
@@ -523,7 +552,8 @@ namespace app
 			Pictures pictures(device);
 			GalleryState gallery;
 			Playing playing;
-			std::string pendingStart;    // a game asked for before a BIOS was chosen
+			// A disc asked for (the command line, the open dialog or the gallery): it waits here until there is a BIOS.
+			std::string wanted = app.discPath;
 			bool padHeld = false;        // the press that started a game stays off the game until let go
 			const long long hashFrames = options.hashes.empty() ? 0 : options.frames;
 			uint64_t uiFrame = 0;
@@ -538,7 +568,6 @@ namespace app
 				app.requests.quit = true;
 			}
 #endif
-			startIfReady(app, hashFrames);
 
 			bool done = false;
 			const char* endedBy = "a quit asked for (the menu, the script or the hash run's end)";
@@ -597,26 +626,18 @@ namespace app
 					app.biosPath = library.bios = path;
 					library.saveSettings();
 				}
-				if(takePending(pendingDisc, path))
-				{
-					if(core.started() || core.ran()) app.notice = "Restart saturn to change the disc: the machine powers on once per run for now (#332).";
-					else app.discPath = path;
-				}
+				if(takePending(pendingDisc, path)) wanted = path;
 				if(takePending(pendingFolder, path))
 				{
 					if(std::find(library.folders.begin(), library.folders.end(), path) == library.folders.end()) library.folders.push_back(path);
 					library.saveSettings();
 					library.scan();
 				}
-				if(!pendingStart.empty() && !app.biosPath.empty()) { app.discPath = pendingStart; pendingStart.clear(); }
-				const bool wasRunning = core.started();
-				startIfReady(app, hashFrames);
-				if(!wasRunning && core.started())
+				if(!wanted.empty() && app.biosPath.empty()) app.discPath = wanted;   // the start screen names it
+				else if(!wanted.empty())
 				{
-					padHeld = true;
-					playing = Playing{};
-					for(const Disc& d : library.discs())
-						if(d.path == app.discPath) { playing.key = d.key(); playing.framePicture = d.framePicture; playing.active = true; }
+					if(powerOnWith(app, library, pictures, presenter, frame, playing, wanted, hashFrames)) padHeld = true;
+					wanted.clear();
 				}
 				if(playing.active && core.started() && !core.paused() && !core.finished()) playing.seconds += elapsed;
 				if(!core.failure().empty() && app.notice.empty()) app.notice = core.failure();
@@ -673,14 +694,12 @@ namespace app
 					if(actions.chooseBios) app.requests.openBios = true;
 					if(!actions.start.empty())
 					{
-						if(core.ran()) app.notice = "Restart saturn to play another game: the machine powers on once per run for now (#332).";
-						else if(app.biosPath.empty())
+						wanted = actions.start;
+						if(app.biosPath.empty())
 						{
-							pendingStart = actions.start;
 							app.requests.openBios = true;
 							app.notice = "Choose a BIOS to play: saturn carries none.";
 						}
-						else app.discPath = actions.start;
 					}
 				}
 				drawUserLayer(app);
@@ -788,14 +807,17 @@ int main(int argc, char** argv)
 	using namespace saturn::app;
 	App app;
 	Options options;
+	std::vector<std::string> discs, hashes;
+	std::string endState;
 	for(int i = 1; i < argc; i++)
 	{
 		const std::string arg = argv[i];
 		const bool hasValue = i + 1 < argc;
 		if(arg == "--bios" && hasValue) app.biosPath = argv[++i];
-		else if(arg == "--disc" && hasValue) app.discPath = argv[++i];
+		else if(arg == "--disc" && hasValue) discs.push_back(argv[++i]);
 		else if(arg == "--frames" && hasValue) options.frames = std::atoll(argv[++i]);
-		else if(arg == "--frame-hashes" && hasValue) options.hashes = argv[++i];
+		else if(arg == "--frame-hashes" && hasValue) hashes.push_back(argv[++i]);
+		else if(arg == "--end-state" && hasValue) endState = argv[++i];
 		else if(arg == "--library" && hasValue) options.libraries.push_back(argv[++i]);
 		else if(arg == "--data" && hasValue) options.data = argv[++i];
 #if SATURN_DEV_LAYER
@@ -812,15 +834,20 @@ int main(int argc, char** argv)
 		}
 		else { usage(argv[0]); return 2; }
 	}
-	if(!options.hashes.empty() || options.frames > 0)
+	if(!hashes.empty() || options.frames > 0 || !endState.empty())
 	{
-		if(options.hashes.empty() || options.frames <= 0) { usage(argv[0]); return 2; }
-		// With a disc, no window; without one, the game the gallery starts is the one hashed (#263).
-		if(!app.discPath.empty())
+		if(hashes.empty() || options.frames <= 0) { usage(argv[0]); return 2; }
+		// With discs, no window, a --frame-hashes each. Without one, the game the gallery starts is the one hashed
+		// (#263): one --frame-hashes and no --end-state.
+		if(!discs.empty())
 		{
-			if(app.biosPath.empty()) { usage(argv[0]); return 2; }
-			return runHashes(app.biosPath, app.discPath, options.frames, options.hashes);
+			if(hashes.size() != discs.size() || app.biosPath.empty()) { usage(argv[0]); return 2; }
+			return runHashes(app.biosPath, discs, options.frames, hashes, endState);
 		}
+		if(hashes.size() > 1 || !endState.empty()) { usage(argv[0]); return 2; }
+		options.hashes = hashes[0];
 	}
+	if(discs.size() > 1) { usage(argv[0]); return 2; }
+	if(!discs.empty()) app.discPath = discs[0];
 	return runWindow(app, options);
 }

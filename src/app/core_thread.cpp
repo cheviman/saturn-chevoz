@@ -2,7 +2,7 @@
  *    Name:         core_thread.cpp
  *    Description:  The machine on its own thread for saturn's window (#261): audio-led pacing, the frame handed over
  *                  composed, the pad applied before each frame.
- *    Version:      0.1.0
+ *    Version:      0.2.0
  *    Created:      29-11-2026
  *    Modified:     29-11-2026
  *    Author:       Sebastian Toyos
@@ -13,9 +13,11 @@
 #include "headless/audio_out.h"
 
 #include <chrono>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <sstream>
 
 namespace fs = std::filesystem;
 
@@ -51,6 +53,33 @@ namespace app
 		return h;
 	}
 
+	// headless.cpp's hexStr(v, 8): "0x" and eight lowercase digits.
+	static std::string hex8(uint32_t v)
+	{
+		char text[16];
+		std::snprintf(text, sizeof text, "0x%08x", (unsigned)v);
+		return text;
+	}
+
+	// The machine's fields of headless.cpp's --trace line, in its order and format, for the frame just run.
+	static std::string traceFields()
+	{
+		std::ostringstream line;
+		line << "f=" << (framesEmulated - 1)
+			<< " m=" << hex8(cpu->pc)
+			<< " mc=" << cpu->cycles
+			<< " s=" << hex8(cpuSlave->pc)
+			<< " sc=" << cpuSlave->cycles
+			<< " sh=" << (bus.smpcSlaveOn ? 1 : 0)
+			<< " wl=" << hex8(fnv1a(bus.wramLow.data(), bus.wramLow.size()))
+			<< " wh=" << hex8(fnv1a(bus.wramHigh.data(), bus.wramHigh.size()))
+			<< " vr=" << hex8(fnv1a(bus.vdp2Vram.data(), bus.vdp2Vram.size()))
+			<< " v1=" << hex8(fnv1a(bus.vdp1Vram.data(), bus.vdp1Vram.size()))
+			<< " sr=" << hex8(fnv1a(bus.soundRam.data(), bus.soundRam.size()))
+			<< " rt=" << bus.rtcMs;
+		return line.str();
+	}
+
 	CoreThread::CoreThread(SDL_AudioStream* audio) : audio(audio) {}
 
 	CoreThread::~CoreThread()
@@ -62,12 +91,29 @@ namespace app
 		std::string& error)
 	{
 		if(started()) { error = "the machine is already running a disc"; return false; }
-		if(hasRun) { error = "Restart saturn to play again: the machine powers on once per run for now (#332)."; return false; }
 		std::ifstream biosFile(biosPath, std::ios::binary);
 		if(!biosFile.is_open()) { error = "can't read the BIOS file " + biosPath; return false; }
 		std::vector<uint8_t> biosBytes((std::istreambuf_iterator<char>(biosFile)), std::istreambuf_iterator<char>());
 
-		// The headless's order (main): the machine wired, the BIOS applied, the disc mounted, tracing on.
+		// What a run hands over starts as it does in a fresh process: an earlier run's hashes, failure and last frame
+		// are not this one's, a pause doesn't carry into the next disc, and its sound still queued is not played.
+		hashes.clear();
+		endStateText.clear();
+		title.clear();
+		product.clear();
+		frames = 0;
+		fps = 0.0;
+		steps = 0;
+		pausedFlag = false;
+		{
+			std::lock_guard<std::mutex> guard(lock);
+			newest = Frame{};
+			failureText.clear();
+		}
+		if(audio) SDL_ClearAudioStream(audio);
+
+		// The headless's order (main): the machine wired (built anew when it ran before, #332), the BIOS applied, the
+		// disc mounted, tracing on.
 		hasRun = true;
 		build();
 		applyBios(fs::path(biosPath).filename().string(), biosBytes.data(), biosBytes.size());
@@ -204,6 +250,7 @@ namespace app
 				rateStart = now;
 			}
 		}
+		if(maxFrames > 0 && framesEmulated > 0) endStateText = traceFields();
 		done = true;
 	}
 }

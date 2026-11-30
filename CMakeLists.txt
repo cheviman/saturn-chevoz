@@ -1,6 +1,6 @@
 # Name:         CMakeLists.txt
 # Description:  The native debugging emulator: the core as a library, its tests.
-# Version:      0.5.1
+# Version:      0.5.2
 # Created:      16-11-2026
 # Modified:     29-11-2026
 # Author:       Sebastian Toyos
@@ -368,6 +368,14 @@ add_test(NAME smpc_peripherals COMMAND test_smpc_peripherals)
 add_executable(test_smpc_commands tests/smpc/commands.cpp)
 target_link_libraries(test_smpc_commands PRIVATE saturn_core)
 add_test(NAME smpc_commands COMMAND test_smpc_commands)
+
+# The machine powers on again in one process (#332): two SH-2 programs written here stand for the BIOS; the first
+# one powered on again after the other ends every field as at its first power-on, the process's own start. Each
+# order once, so each program is the reference of a process.
+add_executable(test_machine_power_on_again tests/machine/power_on_again.cpp)
+target_link_libraries(test_machine_power_on_again PRIVATE saturn_machine)
+add_test(NAME machine_power_on_again_ab COMMAND test_machine_power_on_again ab)
+add_test(NAME machine_power_on_again_ba COMMAND test_machine_power_on_again ba)
 
 # ============================================================================
 #   saturn: the emulator with a window (#261), in layers. The user layer (window, video, audio, input, disc and BIOS)

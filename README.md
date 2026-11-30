@@ -91,6 +91,17 @@ loads what run 1 wrote in run 2, and checks the controls against images it compu
 py tests/compare/backup_images.py build/saturn_headless <bios> <roms dir> <work dir>
 ```
 
+`saturn` powers the machine on again in the same process for each disc (#332). Run without a window it takes several
+discs, each `--disc` with its own `--frame-hashes`, and `--end-state <file>` writes one line a disc: its last frame's
+`--trace` fields from `f=` to `rt=` (both CPUs, the memories' hashes, the clock). `tests/compare/power_on_again.py`
+runs the discs in turn and the first one again, all in one process, and compares each one's hashes and end state
+with its run in a fresh `saturn_headless`, itself run twice as the control. `ctest`'s `machine_power_on_again_ab`
+and `_ba` check the same without a disc or a BIOS, on two SH-2 programs written in the test:
+
+```
+py tests/compare/power_on_again.py --saturn build/saturn --headless build/saturn_headless --bios <bios> --frames 1200 --out <work dir> <disc> <disc> <disc>
+```
+
 `--sci-out <file>` writes each character the SH-2s' SCI shifts out, one line `<frame> <master|slave> <cycle>
 <byte>`: the cycle on that CPU's counter (`mc=`/`sc=` above) at which its last stop bit ended, the byte in hex
 (#149). `sdk/tests/sci_out.py` checks it with a disc that sends a known text at two bit rates. The native
