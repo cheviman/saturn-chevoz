@@ -852,6 +852,12 @@ if(CHEVOZ_WINDOW)
 	add_executable(test_app_core_thread tests/app/core_thread.cpp src/app/core_thread.cpp src/app/state_slots.cpp)
 	target_link_libraries(test_app_core_thread PRIVATE chevoz_machine SDL3::SDL3-static)
 	add_test(NAME app_core_thread COMMAND test_app_core_thread ${CMAKE_CURRENT_BINARY_DIR})
+	# What the window says before a disc boots (#332): the BIOS's area, the region notice, the one-colour frame
+	# and the no-picture notice, pure functions over synthetic headers and frames.
+	add_executable(test_app_bios_region tests/app/bios_region.cpp)
+	target_include_directories(test_app_bios_region PRIVATE src)
+	target_link_libraries(test_app_bios_region PRIVATE SDL3::SDL3-static)
+	add_test(NAME app_bios_region COMMAND test_app_bios_region)
 	# The Settings page driven by the pad alone (#264): the user layer on ImGui's null backends, with ImGui built
 	# again with assertions that fail in every build type (tests/app/imgui_test_config.h).
 	set(PAGE_TEST_SOURCES src/app/core_thread.cpp src/app/pad_input.cpp src/app/ui_theme.cpp src/app/ui_user.cpp

@@ -5,8 +5,9 @@
  *                  disc written here. The dpad goes from the guide's tabs down into its body, reaches the Game
  *                  tab's Stop, and A ends the run: the way back to the gallery without a pointer, since the in-game
  *                  bar's Stop is the pointer's. B closes the guide with the game going again. On the build before,
- *                  the pad stayed on the tabs (the body wasn't NavFlattened) and the guide had no Stop.
- *    Version:      0.1.0
+ *                  the pad stayed on the tabs (the body wasn't NavFlattened) and the guide had no Stop. The
+ *                  pointer switches the tabs too: a click on a tab's label selects it.
+ *    Version:      0.1.1
  *    Created:      30-11-2026
  *    Modified:     30-11-2026
  *    Author:       Sebastian Toyos
@@ -44,6 +45,10 @@ constexpr int SETTLE_FRAMES = 3;
 // Moves right along the Game tab's row before Stop is given up on: it has four buttons.
 constexpr int RIGHTS = 6;
 constexpr auto DEADLINE = std::chrono::seconds(60);
+// A point of the scrim: the window's lower left corner, far from the 880-point panel centred in it and under the
+// in-game bar, which is a window of its own along the top.
+constexpr float SCRIM_X = 20.0f;
+constexpr float SCRIM_Y = 700.0f;
 
 // A BIOS that loops at its reset vector, as app_core_thread's: the SH-2 takes its PC from vector 0 and its SP
 // from vector 1 at power-on (SH7604 manual, table 4.4).
@@ -107,6 +112,21 @@ static void press(App& app, ImGuiKey key)
 	for(int i = 0; i < SETTLE_FRAMES; i++) frame(app);
 }
 
+// A click of the pointer at a point: the pointer moves there (ImGui lets the pointer hover again only after it
+// moves, once the pad has driven), a frame, the button down for a frame, up, and the frames the result takes.
+static void click(App& app, const ImVec2& at)
+{
+	ImGuiIO& io = ImGui::GetIO();
+	io.AddMousePosEvent(at.x - 1.0f, at.y);
+	frame(app);
+	io.AddMousePosEvent(at.x, at.y);
+	frame(app);
+	io.AddMouseButtonEvent(0, true);
+	frame(app);
+	io.AddMouseButtonEvent(0, false);
+	for(int i = 0; i < SETTLE_FRAMES; i++) frame(app);
+}
+
 // Where the pad's focus is on the screen.
 static ImRect focused()
 {
@@ -162,6 +182,24 @@ int main(int argc, char** argv)
 	expect(app.guideOpen && core.paused(), "the guide opens and the game pauses");
 	const ImRect tab = focused();
 	expect(tab.GetWidth() > 0.0f, "the pad's focus is in the guide (" + where(tab) + ")");
+
+	// The pointer switches the tab too (Sebas, 30-11-2026: "en el menú de pausa no podés alternar las opciones con
+	// el mouse"): RB puts the guide on its second tab, and a click on the first tab's label brings it back.
+	press(app, ImGuiKey_GamepadR1);
+	expect(app.guideTab == 1, "RB: the second tab");
+	click(app, tab.GetCenter());
+	expect(app.guideTab == 0, "a click on the first tab's label: the first tab again (" + where(tab) + ")");
+
+	// The pointer's way back, from any tab: a click on the scrim outside the panel closes the guide and the game
+	// goes on (Sebas, 30-11-2026: "no tenés forma de volver"). Then Home opens it again for the pad's part.
+	press(app, ImGuiKey_GamepadR1);
+	click(app, ImVec2(SCRIM_X, SCRIM_Y));
+	expect(!app.guideOpen && !core.paused(), "a click on the scrim: the guide closes and the game goes on");
+	toggleGuide(app);
+	for(int i = 0; i < SETTLE_FRAMES; i++) frame(app);
+	app.guideTab = 0;
+	for(int i = 0; i < SETTLE_FRAMES; i++) frame(app);
+	expect(app.guideOpen && core.paused(), "Home opens the guide again");
 
 	// Down: into the body, under the tabs. Right along the Game tab's row reaches Stop.
 	press(app, ImGuiKey_GamepadDpadDown);

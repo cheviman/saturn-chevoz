@@ -3,7 +3,7 @@
  *    Description:  chevoz, the native emulator with a window (#261): SDL3 for the window, audio, gamepads and file
  *                  dialogs, SDL_GPU to present, Dear ImGui for the menus; the machine runs on its own thread. The
  *                  gallery (#263) is the first screen once a library folder is chosen.
- *    Version:      0.4.1
+ *    Version:      0.4.2
  *    Created:      29-11-2026
  *    Modified:     14-12-2026
  *    Author:       Sebastian Toyos
@@ -19,6 +19,7 @@
 #include "app/pictures.h"
 #include "app/player_settings.h"
 #include "app/present.h"
+#include "app/region_check.h"
 #include "app/texture_cache.h"
 #include "app/ui_gallery.h"
 #include "app/ui_theme.h"
@@ -221,7 +222,19 @@ namespace app
 		std::string framePicture;
 		double seconds = 0.0;
 		bool active = false;
+		// The no-picture notice (#332): the frames seen since power-on and whether one of them had a picture.
+		uint64_t lastOrder = 0;      // Frame::order of the last frame counted
+		int64_t framesSeen = 0;
+		bool pictureSeen = false;
+		bool noPictureSaid = false;
 	};
+
+	// Ten seconds of one-colour frames since power-on say the BIOS drew nothing (#332): every dump the emulator
+	// was measured with shows its logo within 300 frames (1.01 (J) with Virtua Fighter 2 (J): the logo at frame
+	// 300, 30-11-2026), and a game's own black (a fade) comes after a picture. Sebas's 1.003 (J) run showed black
+	// for 20 s with no word from the window (30-11-2026).
+	constexpr int NO_PICTURE_SECONDS = 10;
+	constexpr int64_t NO_PICTURE_FRAMES = NO_PICTURE_SECONDS * 60;
 
 	static int64_t nowSeconds()
 	{
@@ -240,14 +253,14 @@ namespace app
 	// and no keyboard. One line each, # starts a comment:
 	//   wait <frames>         wait-scan            press <a|b|x|y|start|back|up|down|left|right|lb|rb|guide>
 	//   expect focus <text>   expect shown <n>     expect search <text>    expect favourite <text>
-	//   expect opened <n>     expect cached <n>    log <text>              quit
+	//   expect opened <n>     expect cached <n>    log <text>              quit            dismiss
 	//   downloads <on|off>    find-covers          (the network checks' control: the settings' checkbox and button)
 	//   mouse <x> <y>         click                dclick                  (design points, times the display scale)
 	//   minimise              (the window; nothing after it runs: a minimised window's script waits)
 	//   open <disc>           (the open dialog's answer, as File > Open disc gives it: the disc powers the machine on,
 	//                         the game going closed first, #332)
 	//   wait-game <frames>    (until the game going has run that many frames of its own)
-	//   expect selected <text>   expect running|settings|keyboard <0|1>   expect tab <n>
+	//   expect selected <text>   expect running|settings|keyboard <0|1>   expect tab <n>   expect notice <text>
 	// "focus" matches the focused card's title, any case; "favourite" a disc's title marked favourite; "opened" and
 	// "cached" the library's discFilesOpened() and discsFromCache(). <file>.log gets each line with what the gallery
 	// showed; a failed expect writes FAIL and makes chevoz's exit code 3.
@@ -332,6 +345,7 @@ namespace app
 				std::to_string((int)ImGui::GetIO().DisplaySize.x) + "x" + std::to_string((int)ImGui::GetIO().DisplaySize.y) + " font=" + std::to_string(ImGui::GetFontSize());
 			if(verb == "wait") wait = std::max(0, std::atoi(what.c_str()));
 			else if(verb == "wait-scan") waitScan = true;
+			else if(verb == "dismiss") app.notice.clear();   // the notice's X, so the next notice is the one expected (#332)
 			else if(verb == "press")
 			{
 				const int button = buttonOf(what);
@@ -360,6 +374,7 @@ namespace app
 						if(disc.key() == gallery.selectedKey && !value.empty()) ok = lowerText(disc.title).find(lowerText(value)) != std::string::npos;
 				}
 				else if(kind == "running") ok = core.started() == (value == "1");
+				else if(kind == "notice") ok = value.empty() ? app.notice.empty() : lowerText(app.notice).find(lowerText(value)) != std::string::npos;
 				else if(kind == "settings") ok = app.settingsPageOpen == (value == "1");
 				else if(kind == "keyboard") ok = gallery.keyboardOpen == (value == "1");
 				else if(kind == "tab") ok = gallery.tab == std::atoi(value.c_str());
@@ -501,14 +516,7 @@ namespace app
 		library.addPlayed(playing.key, (int64_t)playing.seconds, nowSeconds());
 		// A frame of one colour (the display off, the BIOS's black before the game draws) is no picture of the game:
 		// a play stopped during the boot left a black card (seen 29-11-2026), so the picture before it stays.
-		bool oneColour = frame.displayOff || frame.rgba.size() < 4;
-		if(!oneColour)
-		{
-			oneColour = true;
-			for(size_t i = 4; i + 3 < frame.rgba.size() && oneColour; i += 4)
-				oneColour = std::equal(frame.rgba.begin() + i, frame.rgba.begin() + i + 3, frame.rgba.begin());
-		}
-		if(!oneColour && frame.number >= 0 && frame.width > 0 && machine::writePng(playing.framePicture, frame.width, frame.height, frame.rgba))
+		if(!oneColour(frame) && frame.number >= 0 && frame.width > 0 && machine::writePng(playing.framePicture, frame.width, frame.height, frame.rgba))
 		{
 			library.frameWritten(playing.key);
 			if(pictures) pictures->forget(playing.framePicture);
@@ -552,8 +560,18 @@ namespace app
 		app.slotsStale = true;
 		if(!started) return false;
 		playing = Playing{};
+		playing.lastOrder = frame.order;   // the frame kept from the last run isn't this one's
 		for(const Disc& d : library.discs())
 			if(d.path == disc) { playing.key = d.key(); playing.framePicture = d.framePicture; playing.active = true; }
+		// The region notice (#332): when the disc isn't for the console's area, said now, before the BIOS's black.
+		// The game's own Region value applies, as configureCore gave it to the core.
+		if(app.notice.empty())
+			for(const Disc& d : library.discs())
+				if(d.path == disc)
+				{
+					const std::string mode = app.settings.get(KEY_REGION, "bios");
+					app.notice = regionNotice(d.title, d.region, consoleArea(mode, app.biosArea), mode == "bios");
+				}
 		return true;
 	}
 
@@ -563,15 +581,20 @@ namespace app
 	{
 		std::ifstream file(path, std::ios::binary);
 		std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
-		const BiosCheck check = checkBios(bytes.data(), bytes.size());
+		const BiosCheck check = checkBios(bytes.data(), bytes.size(), path);
 		if(!file.is_open() || check.verdict == BiosVerdict::NOT_A_BIOS)
 		{
 			app.notice = "Not a Saturn BIOS: " + path + (file.is_open() ? " (" + check.name + ")" : " (can't read it)");
 			return;
 		}
 		app.biosPath = path;
+		app.biosArea = check.area;
+		app.biosNote = check.note;
 		app.biosName = check.verdict == BiosVerdict::KNOWN ? check.name + " (a dump the emulator was measured with)"
 			: check.name + " (a Saturn BIOS, not one the emulator was measured with)";
+		// A dump games don't boot on says so the moment it is chosen (#332: Sebas chose 1.003 (J) by its file name,
+		// "Sega Saturn BIOS (Oct 12, 1994)", and every game stayed black with no word from the window, 30-11-2026).
+		if(!check.note.empty()) app.notice = check.name + ": " + check.note;
 		if(!remember) return;
 		app.settings.set(KEY_BIOS, path, false);
 		app.requests.saveSettings = true;
@@ -881,6 +904,20 @@ namespace app
 					wanted.clear();
 				}
 				if(playing.active && core.started() && !core.paused() && !core.finished()) playing.seconds += elapsed;
+				// The no-picture notice (#332): NO_PICTURE_FRAMES frames since power-on, every one of one colour. The
+				// check ends at the first frame with a picture, so the frame is scanned only while the screen is
+				// black. The region notice, when it is up, already says why the screen is black.
+				if(playing.active && !playing.pictureSeen && frame.order != playing.lastOrder)
+				{
+					playing.lastOrder = frame.order;
+					playing.framesSeen++;
+					if(!oneColour(frame)) playing.pictureSeen = true;
+					else if(playing.framesSeen >= NO_PICTURE_FRAMES && !playing.noPictureSaid)
+					{
+						playing.noPictureSaid = true;
+						if(app.notice.empty()) app.notice = noPictureNotice(app.biosName, NO_PICTURE_SECONDS, app.biosNote);
+					}
+				}
 				if(!core.failure().empty() && app.notice.empty()) app.notice = core.failure();
 
 				// While a game runs in a window, the window keeps the picture's 4:3, so the picture touches every edge;

@@ -2,7 +2,7 @@
  *    Name:         ui_user.cpp
  *    Description:  chevoz's user layer (#261): the menu bar, the start screen while no disc runs, the in-game bar, the
  *                  pause guide and the notice.
- *    Version:      0.2.2
+ *    Version:      0.2.3
  *    Created:      29-11-2026
  *    Modified:     14-12-2026
  *    Author:       Sebastian Toyos
@@ -113,9 +113,12 @@ namespace app
 		app.requests.saveSettings = true;
 	}
 
-	// A gamepad glyph and what it does, for the guide's hint strip.
-	static void guideHint(const char* glyph, ImU32 colour, const char* what)
+	// A gamepad glyph and what it does, for the guide's hint strip. True when the pointer clicked it: the strip names
+	// the pad's buttons, and a player with a mouse does what a hint says by clicking it (Sebas, 30-11-2026: "lo hiciste
+	// pensado en control nada más", "no tenés forma de volver"). The pad's focus never stops on a hint.
+	static bool guideHint(const char* glyph, ImU32 colour, const char* what)
 	{
+		ImGui::BeginGroup();
 		ImGui::PushStyleColor(ImGuiCol_Text, colour);
 		ImGui::TextUnformatted(glyph);
 		ImGui::PopStyleColor();
@@ -123,7 +126,17 @@ namespace app
 		ImGui::PushStyleColor(ImGuiCol_Text, theme::MUTED);
 		ImGui::TextUnformatted(what);
 		ImGui::PopStyleColor();
+		ImGui::EndGroup();
+		const bool hovered = ImGui::IsItemHovered();
+		if(hovered)
+		{
+			ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+			const ImVec2 lo = ImGui::GetItemRectMin(), hi = ImGui::GetItemRectMax();
+			ImGui::GetWindowDrawList()->AddLine(ImVec2(lo.x, hi.y), ImVec2(hi.x, hi.y), theme::MUTED);
+		}
+		const bool clicked = hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
 		ImGui::SameLine(0.0f, ImGui::GetFontSize() * HINT_GAP);
+		return clicked;
 	}
 
 	// The States tab's slot card (local/ui.pen, "Pause guide (full screen)"): its size, corners and inset, and how
@@ -336,6 +349,8 @@ namespace app
 		if(ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false)) { toggleGuide(app); return; }
 
 		ImGui::GetBackgroundDrawList()->AddRectFilled(view->Pos, ImVec2(view->Pos.x + view->Size.x, view->Pos.y + view->Size.y), GUIDE_SCRIM);
+		// A click on the scrim, outside the panel, closes the guide as B does: the pointer's way back from any tab.
+		bool closeAsked = ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !ImGui::IsWindowHovered(ImGuiHoveredFlags_AnyWindow) && !ImGui::IsAnyItemActive();
 
 		const float width = GUIDE_WIDTH * k;
 		const float padX = GUIDE_PAD_X * k, padY = GUIDE_PAD_Y * k;
@@ -467,14 +482,15 @@ namespace app
 		draw->AddLine(ImVec2(origin.x, footY), ImVec2(origin.x + width, footY), theme::LINE);
 		ImGui::SetCursorPos(ImVec2(padX, ImGui::GetCursorPosY() + padY * 0.5f));
 		guideHint("A", theme::OK, "Select");
-		guideHint("B", theme::BAD, "Back");
-		guideHint("LB RB", theme::DIM, "Tabs");
-		guideHint("Home / Esc", theme::MUTED, "Resume");
+		if(guideHint("B", theme::BAD, "Back")) closeAsked = true;
+		if(guideHint("LB RB", theme::DIM, "Tabs")) app.guideTab = (app.guideTab + 1) % GUIDE_TABS;
+		if(guideHint("Home / Esc", theme::MUTED, "Resume")) closeAsked = true;
 		ImGui::NewLine();
 		ImGui::Dummy(ImVec2(0.0f, padY * 0.5f));
 		ImGui::End();
 		ImGui::PopStyleVar(2);
 		ImGui::PopStyleColor();
+		if(closeAsked && app.guideOpen) toggleGuide(app);
 	}
 
 	// One icon button of the in-game bar: no frame until the pointer is on it, its name as a tooltip.
