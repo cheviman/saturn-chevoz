@@ -1,9 +1,9 @@
 /**
  *    Name:         disc_folder.cpp
  *    Description:  A disc folder as a disc (#70): its image in memory, from satdisc's builder through a sink.
- *    Version:      0.2.0
+ *    Version:      0.2.1
  *    Created:      29-11-2026
- *    Modified:     29-11-2026
+ *    Modified:     30-11-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -38,7 +38,14 @@ namespace saturn
 		auto image = std::make_shared<std::vector<uint8_t>>();
 		SatdiscSink sink = { appendToImage, image.get() };
 		char message[SATDISC_ERROR_MAX] = {};
-		if(satdisc_iso_write(folderUtf8.c_str(), ipUtf8.c_str(), satdisc_iso_date(DISC_FOLDER_DATE),
+		// A SOURCE_DATE_EPOCH that isn't a whole number refuses the folder, as it stops satdisc iso (#336).
+		std::time_t date = 0;
+		if(satdisc_iso_date(DISC_FOLDER_DATE, &date, message, sizeof message) != 0)
+		{
+			error = message;
+			return nullptr;
+		}
+		if(satdisc_iso_write(folderUtf8.c_str(), ipUtf8.c_str(), date,
 			fullNames ? SATDISC_NAMES_FULL : SATDISC_NAMES_LEVEL1, &sink, message, sizeof message) != 0)
 		{
 			error = message;
