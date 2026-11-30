@@ -18,6 +18,8 @@
 
 namespace saturn {
 
+class StateIo;   // machine/state_io.h: the save state's walk (#264)
+
 // ===================== A-bus map =====================
 // The cartridge slot hangs off two A-bus chip-selects. The ranges come
 // from Yabause memory.c (MappedMemoryInit), which fills the handler table like this:
@@ -88,6 +90,8 @@ extern const CartSpec CART_SPECS[10];
 class Cartridge
 {
 public:
+	// The save state's walk (#264): every member that changes while the machine runs, saved and loaded in one order.
+	void serialize(StateIo& s);
     // ---- Types. The values are Yabause's (cs0.h) on purpose, so that
     //      a save state or a log can be compared against that source. ----
     static constexpr int NONE     = 0;   // CART_NONE

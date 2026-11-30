@@ -24,6 +24,8 @@
 namespace saturn
 {
 
+class StateIo;   // machine/state_io.h: the save state's walk (#264)
+
 enum class LogLevel
 {
 	Info,
@@ -34,6 +36,8 @@ enum class LogLevel
 class Sh2
 {
 public:
+	// The save state's walk (#264): every member that changes while the machine runs, saved and loaded in one order.
+	void serialize(StateIo& s);
 	Sh2(Bus& bus, const char* name);
 	~Sh2();   // writes the counts of the folded warnings still pending (warnFlush)
 
