@@ -1,9 +1,9 @@
 /**
  *    Name:         scu.h
  *    Description:  Sega Saturn SCU DSP (32-bit VLIW processor); a line-for-line port of htmlsaturn's scu.js.
- *    Version:      0.1.0
+ *    Version:      0.2.0
  *    Created:      16-11-2026
- *    Modified:     16-11-2026
+ *    Modified:     29-11-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -51,6 +51,11 @@ public:
 
     // Optional callback for the end-of-program IRQ (ENDI).
     std::function<void()> onFinish;
+
+    // Optional: called before each command is executed, with its address and its word (#49: the debugging
+    // contract's trace and breakpoints, headless/scu_dsp_out.h). It observes: with or without it the DSP does the
+    // same (tests/scu/step_hook.cpp).
+    std::function<void(std::uint32_t pc, std::uint32_t word)> stepHook;
 
     // Program Control Port state (flags and control bits).
     std::uint32_t pcp;

@@ -21,6 +21,8 @@
 #include "headless/frame_io.h"
 #include "headless/audio_out.h"
 #include "headless/scsp_keys.h"
+#include "headless/scu_dsp_out.h"
+#include "scu/scu.h"
 #include "headless/smem_io.h"
 #include "headless/sci_out.h"
 #include "headless/mednafen_debug.h"
@@ -96,7 +98,7 @@ int main(int argc, char** argv)
 	{
 		if(argc < 4)
 		{
-			std::cerr << "Usage: " << argv[0] << " <game folder, .cue or .chd> <frames> <bios file> [--trace [dumpFrame]] [--events=F0-F1] [--png <file>] [--input <file.json>] [--dump <dir>] [--audio <file.wav>] [--smem <8 hex digits>] [--smem-file <file>] [--cart none|backup-4m|backup-8m|backup-16m|backup-32m] [--backup <file>] [--cart-backup <file>] [--unformatted] [--full-names] [--sci-out <file>] [--mednafen-debug <file>] [--vdp2-reads <file>] [--scsp-keys <file>] [--frame-hashes <file>]" << std::endl;
+			std::cerr << "Usage: " << argv[0] << " <game folder, .cue or .chd> <frames> <bios file> [--trace [dumpFrame]] [--events=F0-F1] [--png <file>] [--input <file.json>] [--dump <dir>] [--audio <file.wav>] [--smem <8 hex digits>] [--smem-file <file>] [--cart none|backup-4m|backup-8m|backup-16m|backup-32m] [--backup <file>] [--cart-backup <file>] [--unformatted] [--full-names] [--sci-out <file>] [--mednafen-debug <file>] [--vdp2-reads <file>] [--scsp-keys <file>] [--frame-hashes <file>] [--scu-dsp-trace <file>] [--scu-dsp-trace-max <lines>] [--scu-dsp-break <pc, hex>[:<word, hex>]] [--scu-dsp-from <frame>]" << std::endl;
 			std::cerr << "  --audio: the SCSP's output as a 32-bit float stereo WAV at 44,100 Hz, float so the samples keep the engine's bits (diag/audio-hash.mjs's hash, #105)" << std::endl;
 			std::cerr << "  --smem: the SMPC's 4 bytes of battery-backed memory at power-on, SMEM1 first as INTBACK returns them in OREG12-15 (ST-169-R1 p.41); without it they are 0, a console with no battery (p.44) (#151)" << std::endl;
 			std::cerr << "  --smem-file: the battery: SMEM at power-on comes from the file (4 bytes; a missing file is 0, a battery just put in), and after the last frame the file gets SMEM as the run left it, so what the BIOS or the program wrote with SETSMEM is there for the next run; --smem, if given too, replaces the file's bytes at power-on (#151)" << std::endl;
@@ -144,7 +146,12 @@ int main(int argc, char** argv)
 		// --mednafen-debug <file> (#207): the bytes written to the Mednafen debug port, 0x02100001 (mednafen_debug.h).
 		// --vdp2-reads <file> (#130): the screens the cycle patterns or ZMCTL leave without their reads, every frame
 		// (vdp2_reads.h has the format). Native only: htmlsaturn stays fixed since 22-11-2026.
+		// --scu-dsp-trace <file>, --scu-dsp-trace-max <lines>, --scu-dsp-break <pc> and --scu-dsp-from <frame> (#49):
+		// the SCU DSP's commands as it executes them, and its state each time it reaches an address, into --dump's
+		// folder, both from a frame on (scu_dsp_out.h has the formats). --dump itself has the DSP's state after the
+		// last frame.
 		std::string inputPath, dumpDir, audioPath, smemArg, smemPath, cartName, backupPath, cartBackupPath, sciOutPath, mednafenDebugPath, vdp2ReadsPath, scspKeysPath, frameHashesPath;
+		std::string scuDspTracePath, scuDspTraceMaxArg, scuDspBreakArg, scuDspFromArg;
 		for(int i = 4; i + 1 < argc; i++)
 		{
 			if(std::string(argv[i]) == "--input") inputPath = argv[i + 1];
@@ -160,6 +167,49 @@ int main(int argc, char** argv)
 			else if(std::string(argv[i]) == "--vdp2-reads") vdp2ReadsPath = argv[i + 1];
 			else if(std::string(argv[i]) == "--scsp-keys") scspKeysPath = argv[i + 1];
 			else if(std::string(argv[i]) == "--frame-hashes") frameHashesPath = argv[i + 1];
+			else if(std::string(argv[i]) == "--scu-dsp-trace") scuDspTracePath = argv[i + 1];
+			else if(std::string(argv[i]) == "--scu-dsp-trace-max") scuDspTraceMaxArg = argv[i + 1];
+			else if(std::string(argv[i]) == "--scu-dsp-break") scuDspBreakArg = argv[i + 1];
+			else if(std::string(argv[i]) == "--scu-dsp-from") scuDspFromArg = argv[i + 1];
+		}
+		long scuDspFrom = 0;
+		if(!scuDspFromArg.empty())
+		{
+			try { scuDspFrom = std::stol(scuDspFromArg); } catch(const std::exception&) { scuDspFrom = -1; }
+			if(scuDspFrom < 0) { std::cerr << "HEADLESS: --scu-dsp-from: " << scuDspFromArg << " is not a frame" << std::endl; return 2; }
+		}
+		long scuDspTraceMax = SCU_DSP_TRACE_LINES;
+		if(!scuDspTraceMaxArg.empty())
+		{
+			try { scuDspTraceMax = std::stol(scuDspTraceMaxArg); } catch(const std::exception&) { scuDspTraceMax = -1; }
+			if(scuDspTraceMax < 0) { std::cerr << "HEADLESS: --scu-dsp-trace-max: " << scuDspTraceMaxArg << " is not a count of lines" << std::endl; return 2; }
+		}
+		// The DSP's program counter is 8 bits (SCU User's Manual 4.1, p. 76).
+		long scuDspBreakPc = -1;
+		long long scuDspBreakWord = -1;
+		if(!scuDspBreakArg.empty())
+		{
+			// <pc>, or <pc>:<word>: the command the address must hold (scu_dsp_out.h).
+			const size_t colon = scuDspBreakArg.find(':');
+			const std::string pcText = scuDspBreakArg.substr(0, colon);
+			size_t used = 0;
+			try { scuDspBreakPc = std::stol(pcText, &used, 16); } catch(const std::exception&) { scuDspBreakPc = -1; }
+			if(scuDspBreakPc < 0 || scuDspBreakPc > 0xFF || used != pcText.size())
+			{
+				std::cerr << "HEADLESS: --scu-dsp-break: " << pcText << " is not an address, 0 to FF" << std::endl;
+				return 2;
+			}
+			if(colon != std::string::npos)
+			{
+				const std::string wordText = scuDspBreakArg.substr(colon + 1);
+				try { scuDspBreakWord = std::stoll(wordText, &used, 16); } catch(const std::exception&) { scuDspBreakWord = -1; }
+				if(scuDspBreakWord < 0 || scuDspBreakWord > 0xFFFFFFFFLL || used != wordText.size())
+				{
+					std::cerr << "HEADLESS: --scu-dsp-break: " << wordText << " is not a command's word, 8 hex digits" << std::endl;
+					return 2;
+				}
+			}
+			if(dumpDir.empty()) { std::cerr << "HEADLESS: --scu-dsp-break writes into --dump's folder: give --dump too" << std::endl; return 2; }
 		}
 		// An option with no value after it is a usage error, not an option left out: a run that silently started
 		// with a cold SMEM would be taken for one that started with the bytes asked for.
@@ -196,7 +246,7 @@ int main(int argc, char** argv)
 		// A run that writes the frame, the dump, a backup image, the SCI's output, the VDP2's reads or the SCSP's keys wants the state at exactly frame N, as frame.mjs
 		// runs it: no hang detection, no wall clock, and stdout keeps only frame.mjs's lines (input, dump, FAIL).
 		const bool frameMode = !pngPath.empty() || !inputPath.empty() || !dumpDir.empty() || !audioPath.empty()
-			|| !backupPath.empty() || !cartBackupPath.empty() || !sciOutPath.empty() || !vdp2ReadsPath.empty() || !scspKeysPath.empty() || !frameHashesPath.empty();
+			|| !backupPath.empty() || !cartBackupPath.empty() || !sciOutPath.empty() || !vdp2ReadsPath.empty() || !scspKeysPath.empty() || !frameHashesPath.empty() || !scuDspTracePath.empty();
 		if(frameMode && maxFrames < 1) { std::cerr << "HEADLESS: <frames> must be a positive integer" << std::endl; return 2; }
 		std::vector<InputStep> inputSteps;
 		if(!inputPath.empty())
@@ -334,6 +384,22 @@ int main(int argc, char** argv)
 			}
 			scspKeys.attach(*bus.scspEngine);
 		}
+		// The SCU DSP's trace and breakpoint (#49). The engine is the bus's own, built once, as the SCSP's.
+		ScuDspDebug scuDspDebug;
+		const bool scuDspDebugOn = !scuDspTracePath.empty() || scuDspBreakPc >= 0;
+		if(scuDspDebugOn)
+		{
+			if(!bus.scuDsp || (!scuDspTracePath.empty() && !scuDspDebug.openTrace(scuDspTracePath, scuDspTraceMax)))
+			{
+				std::cerr << "HEADLESS: --scu-dsp-trace: can't write " << scuDspTracePath << std::endl;
+				delete vdp2; delete vdp1;
+				return 2;
+			}
+			if(scuDspBreakPc >= 0) scuDspDebug.setBreak(static_cast<uint32_t>(scuDspBreakPc), dumpDir);
+			if(scuDspBreakWord >= 0) scuDspDebug.setBreakWord(static_cast<uint32_t>(scuDspBreakWord));
+			scuDspDebug.setFrom(static_cast<int>(scuDspFrom));
+			scuDspDebug.attach(*bus.scuDsp);
+		}
 
 		std::ofstream frameHashes;
 		if(!frameHashesPath.empty())
@@ -378,6 +444,7 @@ int main(int argc, char** argv)
 				}
 			sciOut.setFrame(f);
 			scspKeys.setFrame(f);
+			scuDspDebug.setFrame(f);
 			try { runFrame(); }
 			catch(const M68kCore::FatalError& e) { std::cerr << "DIAG frame " << f << ": FatalError " << e.error << " " << e.message << std::endl; throw; }
 			catch(const M68kCore::Exception23& e) { std::cerr << "DIAG frame " << f << ": Exception23 " << e.num << std::endl; throw; }
@@ -506,8 +573,21 @@ int main(int argc, char** argv)
 		// exactly when a test wants the chips' state.
 		if(!dumpDir.empty())
 		{
-			try { std::cout << writeDump(bus, dumpDir) << std::endl; }
+			// The SCU DSP's state after the last frame goes at the line's end (#49), past frame.mjs's files.
+			try { std::cout << writeDump(bus, dumpDir) << (bus.scuDsp ? writeScuDspState(*bus.scuDsp, dumpDir, "scu-dsp", maxFrames) : "") << std::endl; }
 			catch(const std::exception& e) { std::cerr << "HEADLESS: --dump: " << e.what() << std::endl; delete vdp2; delete vdp1; return 2; }
+		}
+		if(scuDspDebugOn)
+		{
+			bus.scuDsp->stepHook = nullptr;   // the writer goes out of scope with this block
+			if(!scuDspDebug.close()) { std::cerr << "HEADLESS: --scu-dsp-trace: can't write " << scuDspTracePath << std::endl; delete vdp2; delete vdp1; return 2; }
+			if(scuDspDebug.hasBreak())
+			{
+				char pcText[8];
+				std::snprintf(pcText, sizeof(pcText), "%02lX", static_cast<unsigned long>(scuDspDebug.breakPc()));
+				std::cout << "scu-dsp-break " << pcText << ": " << scuDspDebug.breakHits() << " hits, the first "
+					<< std::min<long>(scuDspDebug.breakHits(), SCU_DSP_BREAK_FILES) << " written" << std::endl;
+			}
 		}
 		if(!vdp2ReadsPath.empty() && !vdp2Reads.close()) { std::cerr << "HEADLESS: --vdp2-reads: can't write " << vdp2ReadsPath << std::endl; delete vdp2; delete vdp1; return 2; }
 		if(!scspKeysPath.empty())

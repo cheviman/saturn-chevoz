@@ -55,6 +55,9 @@ ScuDspEngine::ScuDspEngine()
 	// Optional callback for the end-of-program IRQ (ENDI).
 	this->onFinish = nullptr;
 
+	// Optional observer of every command executed (#49).
+	this->stepHook = nullptr;
+
 	this->reset();
 }
 
@@ -95,6 +98,12 @@ void ScuDspEngine::reset()
 
 	// CT auto-increment flags used by the MC0..MC3 sources.
 	this->incFlg = {false, false, false, false};
+
+	// The DMA's external addresses. reset() left them out, so each engine started with whatever its memory held and
+	// two runs of a program that reads one before writing it could differ (tests/scu/step_hook.cpp found it, #49).
+	//? What they hold after a reset on the console is not known: 0 here, so the emulator is deterministic.
+	this->ra0 = 0;
+	this->wa0 = 0;
 }
 
 bool ScuDspEngine::_bit(int b)
@@ -365,6 +374,10 @@ void ScuDspEngine::step()
 		return;
 
 	const std::uint32_t instruction = static_cast<std::uint32_t>(this->programRam[this->pc]);
+
+	// The observer sees the DSP as the command finds it (#49).
+	if (this->stepHook != nullptr)
+		this->stepHook(this->pc, instruction);
 
 	this->incFlg[0] = false;
 	this->incFlg[1] = false;
