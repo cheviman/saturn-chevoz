@@ -6,8 +6,8 @@
  *                  while another runs waits on standby and runs after it (p. 47; Sega's SCU bulletin, item 22);
  *                  a bus without the system clock ends it at once. And the DMA status register (#346): while a
  *                  level's transfer runs DSTA shows it in operation, and a level started behind it on standby
- *                  (Figure 3.13, pp. 48-49); a save state keeps the transfers in flight (#264).
- *    Version:      0.2.0
+ *                  (Figure 3.13, pp. 48-49). A save state keeps the transfers in flight (#264), and DSTA with them.
+ *    Version:      0.3.0
  *    Created:      29-11-2026
  *    Modified:     30-11-2026
  *    Author:       Sebastian Toyos
@@ -160,6 +160,11 @@ int main()
 		saturn::StateIo out;
 		saved.plan.serialize(out);
 		saved.bus->serialize(out);
+		const uint32_t savedDsta = saved.dsta();
+		saturn::StateIo again;
+		saved.plan.serialize(again);
+		saved.bus->serialize(again);
+		report("dsta_read_changes_no_state", out.data == again.data, "the state after reading DSTA differs from the one before");
 
 		Rig loaded;
 		saturn::StateIo in(out.data);
@@ -167,6 +172,10 @@ int main()
 		loaded.bus->serialize(in);
 		report("state_read_to_its_end", in.pos == in.data.size(), "read " + std::to_string(in.pos) + " of "
 			+ std::to_string(in.data.size()) + " bytes");
+		// DSTA is read from the same transfers (#346): the loaded machine shows what the saved one did
+		const uint32_t loadedDsta = loaded.dsta();
+		report("state_dsta", savedDsta == (DSTA_D0MV | DSTA_D1WT) && loadedDsta == savedDsta, "DSTA saved and loaded expected 528 and 528, got "
+			+ std::to_string(savedDsta) + " and " + std::to_string(loadedDsta));
 		loaded.start(2, DST_VRAM, BYTES_SHORT);
 		endsAt("state_running_ends", loaded, IST_BIT_L0, first);
 		endsAt("state_standby_ends", loaded, IST_BIT_L1, second);

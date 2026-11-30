@@ -4996,9 +4996,14 @@ uint32_t SystemBus::_mmioReadDevice(uint32_t a, int size)
 		// waiting for the EX bit to go off when the microprogram ends.
 		if(this->scuDsp && size == 4 && (offScu == 0x80 || offScu == 0x8C))
 			return this->scuDsp->readRegister(offScu);
-		// DSTA is the DMA engine's state, not what was written there (#346): any read of its bytes takes it.
-		if(offScu >= SCU_DSTA && offScu < SCU_DSTA + SCU_DSTA_BYTES)
-			this->_writeRegBE(this->scuRegs.data(), SCU_DSTA, this->_scuDsta(), SCU_DSTA_BYTES);
+		// DSTA is the DMA engine's state, not what was written there (#346): a read of any of its bytes takes it,
+		// and changes nothing of the machine's state (scuDmaRuns is what a save state keeps, #264).
+		if(offScu >= SCU_DSTA && offScu + size <= SCU_DSTA + SCU_DSTA_BYTES)
+		{
+			uint8_t dsta[SCU_DSTA_BYTES];
+			this->_writeRegBE(dsta, 0, this->_scuDsta(), SCU_DSTA_BYTES);
+			return this->_readRegBE(dsta, offScu - SCU_DSTA, size);
+		}
 		return this->_readRegBE(this->scuRegs.data(), offScu, size);
 	}
 
