@@ -13,6 +13,7 @@
 
 #include <atomic>
 #include <condition_variable>
+#include <functional>
 #include <cstdint>
 #include <mutex>
 #include <string>
@@ -49,6 +50,9 @@ namespace app
 		uint32_t hash;
 		int width, height;
 	};
+
+	// machine::CART_BY_SERIAL, which this header doesn't include (core_thread.cpp checks the two agree).
+	const int CORE_CART_BY_SERIAL = -1;
 
 	// The machine is one per process (machine.h), so there is one CoreThread. Each start() powers the machine on
 	// anew (machine::build, #332): a second disc in the same run starts from the state a fresh process starts from.
@@ -95,8 +99,70 @@ namespace app
 		// state, memories and CPUs included, not only the picture. Empty for a run without a cap.
 		const std::string& endState() const { return endStateText; }
 
+		// Save states (#264). The machine is the core thread's alone, so a save or a load is a request it takes
+		// between two frames (paused or not); the interface asks and later reads the answer.
+		//  - saveState: the state and a thumbnail of the newest frame to `path` (state_slots.h's file).
+		//  - loadState: the state from `path`; on success the frame it holds is composed and handed over at once,
+		//    and the audio queued ahead is dropped (it belongs to the run that was left).
+		void saveState(const std::string& path, int slot);
+		void loadState(const std::string& path);
+		// True while a request waits or runs.
+		bool stateBusy() const { return stateRequest.load() != STATE_NONE || stateServing.load(); }
+		// The last request's result: true with what was done, false with why not; read once (it is then cleared).
+		bool takeStateResult(bool& ok, std::string& message);
+		// The --frame-hashes run's control points (#264): save at frame N into `path`, or load `path` before the
+		// first frame, from the command line.
+		void saveAtFrame(int64_t frame, const std::string& path) { saveFrame = frame; saveFramePath = path; }
+		void loadBeforeStart(const std::string& path) { loadFirstPath = path; }
+
+		// Backup RAM files (#264): the internal memory's and the cartridge's, read when the disc is mounted (a file
+		// that isn't there yet is not an error: the console's memory runs and the file is written later) and written
+		// back once a game has written to the memory and BACKUP_WRITE_FRAMES frames have passed, and when the run
+		// ends. Empty paths: nothing is read or written. Set before start().
+		// The files are <folder>/<product>.internal.bkr and <product>.cart.bkr, or shared.internal.bkr and
+		// shared.cart.bkr when `shared` (one memory for every game, as one console's).
+		void setBackupFolder(const std::string& folder, bool shared) { backupFolder = folder; backupShared = shared; }
+		const std::string& internalBackupFile() const { return backupPath; }
+		const std::string& cartBackupFile() const { return cartBackupPath; }
+		// The region (machine::applyRegion's mode), applied once the disc is mounted; regionName() is the result.
+		// Called on start()'s thread once the disc is mounted, with its product number, before the region and the
+		// backup memories are applied: the per-game settings set them there (#264).
+		void onDiscMounted(std::function<void(const std::string&)> callback) { discMounted = std::move(callback); }
+		void setRegion(const std::string& mode) { regionMode = mode; }
+		// The cartridge for the next start (machine::CART_OPTIONS's type, or machine::CART_BY_SERIAL): set by the
+		// disc-mounted callback, so a game's own Expansion setting picks it (#264).
+		void setCart(int type) { cartType = type; }
+		std::string regionName() const { return regionText; }
+		// Frames of sound queued ahead of the speakers (Settings, Audio: latency), 1 to 8.
+		void setAudioLead(int lead) { audioLeadFrames = lead < 1 ? 1 : (lead > 8 ? 8 : lead); }
+		// What the files said when the disc was mounted, for the menu ("loaded", "new", or why not).
+		std::string backupStatus() const;
+
 	private:
 		void run();
+		void serveStateRequest(const Frame& shown);
+		bool loadStateFile(const std::string& path, std::string& message);
+		void publishFrame(Frame& made);
+		void writeBackups();
+		std::string backupFolder, backupPath, cartBackupPath, backupText, regionMode = "bios", regionText;
+		int cartType = CORE_CART_BY_SERIAL;
+		bool backupShared = false;
+		std::function<void(const std::string&)> discMounted;
+		std::atomic<int> audioLeadFrames{3};
+		int64_t backupDirtySince = -1;    // the frame the memory was first seen written since the last write, -1 none
+
+		static const int STATE_NONE = 0, STATE_SAVE = 1, STATE_LOAD = 2;
+		// The kind, the path and the slot change together under `lock`; the core takes all three at once and clears
+		// the kind, so a request made while another is served waits its turn instead of being cleared with it.
+		std::atomic<int> stateRequest{STATE_NONE};
+		std::atomic<bool> stateServing{false};
+		std::string statePath;            // guarded by lock, with stateSlot
+		int stateSlot = 0;
+		bool stateResultReady = false;    // guarded by lock, with stateOk and stateMessage
+		bool stateOk = false;
+		std::string stateMessage;
+		int64_t saveFrame = -1;
+		std::string saveFramePath, loadFirstPath;
 
 		SDL_AudioStream* audio;
 		std::thread thread;

@@ -84,9 +84,6 @@ int main(int argc, char** argv)
 	{
 		Library library(dataDir);
 		library.folders = { games.string() };
-		library.downloads = true;
-		library.bios = "bios.bin";
-		check(library.saveSettings(), "settings saved");
 		const std::vector<Disc> discs = scanned(library);
 		check(discs.size() == 3, "three discs found");
 		if(discs.size() != 3)
@@ -127,8 +124,7 @@ int main(int argc, char** argv)
 	}
 	{
 		Library library(dataDir);
-		library.loadSettings();
-		check(library.folders.size() == 1 && library.folders[0] == games.string() && library.downloads && library.bios == "bios.bin", "settings read back");
+		library.folders = { games.string() };
 		const std::vector<Disc> discs = scanned(library);
 		check(discs.size() == 3, "the second start finds the three");
 		check(library.discFilesOpened() == 0, "the second start opens no disc file");
@@ -150,7 +146,7 @@ int main(int argc, char** argv)
 		write(games / "beta.iso", more);
 		fs::remove(games / "sdk" / "hello.iso");
 		Library library(dataDir);
-		library.loadSettings();
+		library.folders = { games.string() };
 		const std::vector<Disc> discs = scanned(library);
 		check(discs.size() == 2 && find(discs, "BETA RACING 2") && !find(discs, "HELLO"), "a changed disc read again, a removed one gone");
 		check(library.discFilesOpened() == 1, "only the changed disc opened");

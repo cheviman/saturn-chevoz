@@ -3,23 +3,28 @@
  *    Description:  saturn, the native emulator with a window (#261): SDL3 for the window, audio, gamepads and file
  *                  dialogs, SDL_GPU to present, Dear ImGui for the menus; the machine runs on its own thread. The
  *                  gallery (#263) is the first screen once a library folder is chosen.
- *    Version:      0.3.0
+ *    Version:      0.4.0
  *    Created:      29-11-2026
  *    Modified:     29-11-2026
  *    Author:       Sebastian Toyos
  */
 
 #include "app/app.h"
+#include "app/bios_check.h"
 #include "app/core_thread.h"
 #include "app/covers.h"
 #include "app/icons.h"
 #include "app/library.h"
 #include "app/pad_input.h"
 #include "app/pictures.h"
+#include "app/player_settings.h"
 #include "app/present.h"
+#include "app/texture_cache.h"
 #include "app/ui_gallery.h"
 #include "app/ui_theme.h"
+#include "app/ui_settings.h"
 #include "app/ui_user.h"
+#include "machine/machine.h"
 #include "machine/png.h"
 #if SATURN_DEV_LAYER
 #include "app/ui_dev.h"
@@ -41,6 +46,8 @@
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
+#include <iterator>
 #include <mutex>
 #include <sstream>
 #include <string>
@@ -57,14 +64,16 @@
 // The hash run waits for the core in steps this long: it only polls finished(), nothing is timed by it.
 #define HASH_POLL_MS       10
 #define MINIMISED_WAIT_MS  10
-// The folder of saturn's own files (the library's settings, cache and state, the games' frames and covers) in the
-// user's data folder, as SDL_GetPrefPath names it: %APPDATA%\saturn-fullset\saturn on Windows,
-// ~/.local/share/saturn-fullset/saturn on Linux, ~/Library/Application Support/saturn-fullset/saturn on macOS.
-#define PREF_ORG           "saturn-fullset"
-#define PREF_APP           "saturn"
 // The pad's second byte with no button down: R X Y Z L at 1 in bits 7-3 (ST-169-R1 table 3.10, core_thread.h).
 #define PAD_SECOND_BUTTONS 0xF8
 #define MS_PER_SECOND      1000.0
+// Settings, Video, "Window size": multiples of the console's usual picture, 320x240 points.
+#define WINDOW_BASE_WIDTH  320
+#define WINDOW_BASE_HEIGHT 240
+// How far a stick or trigger must move to be taken as a binding: half its throw.
+#define PAD_AXIS_THRESHOLD 16384
+// The Saturn's two control ports.
+#define PAD_PORTS          2
 
 namespace saturn
 {
@@ -103,15 +112,19 @@ namespace app
 		std::fprintf(stderr,
 			"Usage: %s [--bios <file>] [--disc <file>] [--library <folder>]... [--data <folder>] [--dev]\n"
 			"       %s --bios <file> --frames <n> --disc <file> --frame-hashes <file> [--disc <file> --frame-hashes <file>...]\n"
-			"          [--end-state <file>]\n"
-			"  --library: the gallery's folders, for this run and the next (#263); --data: where saturn keeps its\n"
-			"    settings, the library's cache and the games' frames and covers (default: the user's data folder)\n"
+			"          [--end-state <file>] [--save-state <frame>:<file>] [--load-state <file>]\n"
+			"  --library: the gallery's folders, for this run and the next (#263)\n"
+			"  --data: saturn's data folder: settings.ini, the log, the save states, the backup memories and the library's\n"
+			"    cache, frames and covers (default: the user's data folder). Without a window, only its settings and\n"
+			"    backup memories, and neither without --data\n"
 			"  --dev: the development layer's panels from the start\n"
 			"  --frames, --frame-hashes: no window; run n frames as fast as the machine goes and write each frame as\n"
 			"    \"<frame> <FNV-1a 32 of the RGBA, 8 hex digits> <width>x<height>\", saturn_headless --frame-hashes's line.\n"
 			"    Several discs power the machine on one after another in this process, each into the --frame-hashes after it.\n"
 			"    Without --disc the window opens, and the game started from the gallery is the one hashed.\n"
 			"  --end-state: a line a disc, in order: the machine's fields of saturn_headless --trace's line for its last frame\n"
+			"  --save-state, --load-state: one disc's state saved once <frame> frames ran, or the run started from one\n"
+			"    (#264); with --load-state, --frames is the frame the run stops at\n"
 #if SATURN_DEV_LAYER
 			"  --pad-script <file>: a virtual pad plays the file's lines (main.cpp, PadScript); <file>.log says what\n"
 			"    the gallery showed\n"
@@ -133,12 +146,32 @@ namespace app
 		return true;
 	}
 
+	// The game's own settings apply from the moment its disc is known: the region and the backup memory are set
+	// between the disc's mount and the first frame (CoreThread::start calls this back).
+	static void configureCore(App& app, CoreThread& core)
+	{
+		core.onDiscMounted([&app, &core](const std::string& product) {
+			app.settings.setGame(product);
+			core.setRegion(app.settings.get(KEY_REGION, "bios"));
+			const std::string folder = app.settings.folder();
+			core.setBackupFolder(folder.empty() ? std::string() : folder + "/" + BACKUP_FOLDER,
+				app.settings.get(KEY_BACKUP_MODE, "per-game") == "shared");
+			// Expansion: a cartridge by its CART_OPTIONS name, or the one the disc's serial asks for.
+			const std::string cartName = app.settings.get(KEY_CART, CART_BY_DISC);
+			int cart = machine::CART_BY_SERIAL;
+			for(const machine::CartOption& option : machine::CART_OPTIONS)
+				if(cartName == option.name) cart = option.type;
+			core.setCart(cart);
+		});
+	}
+
 	// The hash check of #261: the same machine and the same composition as the window, without a window, so its
 	// lines compare with saturn_headless --frame-hashes's. The discs power the machine on in turn on one CoreThread,
 	// as the window starts one game after another (#332), so a disc's lines here compare with its own in a fresh
 	// process.
-	static int runHashes(const std::string& bios, const std::vector<std::string>& discs, long long frames,
-		const std::vector<std::string>& outs, const std::string& endStatePath)
+	static int runHashes(App& app, const std::vector<std::string>& discs, long long frames,
+		const std::vector<std::string>& outs, const std::string& endStatePath, long long saveFrame,
+		const std::string& savePath, const std::string& loadPath)
 	{
 		if(!SDL_Init(0)) { std::fprintf(stderr, "saturn: SDL_Init: %s\n", SDL_GetError()); return 1; }
 		std::ofstream endStates;
@@ -148,10 +181,15 @@ namespace app
 			if(!endStates.is_open()) { std::fprintf(stderr, "saturn: --end-state: can't write %s\n", endStatePath.c_str()); SDL_Quit(); return 1; }
 		}
 		CoreThread core(nullptr);
+		// --data (#264): that folder's settings.ini and backup memories, as the window uses its own.
+		if(!app.settings.folder().empty()) configureCore(app, core);
+		if(saveFrame > 0) core.saveAtFrame(saveFrame, savePath);
+		if(!loadPath.empty()) core.loadBeforeStart(loadPath);
 		for(size_t i = 0; i < discs.size(); i++)
 		{
+			app.settings.setGame("");   // the disc before's own settings aren't this one's
 			std::string error;
-			if(!core.start(bios, discs[i], frames, true, error)) { std::fprintf(stderr, "saturn: %s\n", error.c_str()); SDL_Quit(); return 1; }
+			if(!core.start(app.biosPath, discs[i], frames, true, error)) { std::fprintf(stderr, "saturn: %s\n", error.c_str()); SDL_Quit(); return 1; }
 			while(!core.finished()) SDL_Delay(HASH_POLL_MS);
 			core.stop();
 			if(!writeHashes(core, outs[i])) { SDL_Quit(); return 1; }
@@ -273,7 +311,7 @@ namespace app
 			const std::string head = "frame " + std::to_string(frame) + ": ";
 			const std::string state = " | focus=\"" + gallery.focusedTitle + "\" shown=" + std::to_string(gallery.shown) +
 				" tab=" + std::to_string(gallery.tab) + " search=\"" + gallery.search + "\" keyboard=" +
-				(gallery.keyboardOpen ? "1" : "0") + " settings=" + (gallery.settingsOpen ? "1" : "0") + " selected=\"" + gallery.selectedKey + "\"" + " running=" +
+				(gallery.keyboardOpen ? "1" : "0") + " settings=" + (app.settingsPageOpen ? std::to_string(app.settingsSection + 1) : std::string("0")) + " selected=\"" + gallery.selectedKey + "\"" + " running=" +
 				(core.started() ? "1" : "0") + " disc=\"" + app.discPath + "\" mouse=" +
 				std::to_string((int)ImGui::GetIO().MousePos.x) + "," + std::to_string((int)ImGui::GetIO().MousePos.y) + " over=\"" +
 				(ImGui::GetCurrentContext()->HoveredWindow ? ImGui::GetCurrentContext()->HoveredWindow->Name : "") + "\" active=" +
@@ -312,7 +350,7 @@ namespace app
 						if(disc.key() == gallery.selectedKey && !value.empty()) ok = lowerText(disc.title).find(lowerText(value)) != std::string::npos;
 				}
 				else if(kind == "running") ok = core.started() == (value == "1");
-				else if(kind == "settings") ok = gallery.settingsOpen == (value == "1");
+				else if(kind == "settings") ok = app.settingsPageOpen == (value == "1");
 				else if(kind == "keyboard") ok = gallery.keyboardOpen == (value == "1");
 				else if(kind == "tab") ok = gallery.tab == std::atoi(value.c_str());
 				else if(kind == "favourite")
@@ -350,7 +388,12 @@ namespace app
 				wait = PRESS_GAP;
 			}
 			// The control of the network checks: what the settings' checkbox and "Find covers" button do.
-			else if(verb == "downloads") { library.downloads = what == "on"; }
+			else if(verb == "downloads")
+			{
+				app.settings.setBool(KEY_DOWNLOADS, what == "on", false);
+				applySettings(app);
+				app.requests.saveSettings = true;
+			}
 			else if(verb == "find-covers") { if(covers) covers->find(library.discs()); }
 			else if(verb == "quit") app.requests.quit = true;
 			else { say(head + line + " FAIL unknown line"); failed = true; return; }
@@ -451,30 +494,128 @@ namespace app
 		}
 	}
 
-	// Powers the machine on with `disc`, from the state a fresh process starts from (machine::build, #332): the one
-	// way the window starts a game. The game going, if any, is closed first as Stop closes it, so its time and its
-	// last frame go to the library before the new game takes its place. `frames` > 0 caps the run and keeps its
-	// frame hashes (a gallery-started run hashed as the command line's).
-	static bool powerOnWith(App& app, Library& library, Pictures& pictures, Presenter& presenter, Frame& frame,
-		Playing& playing, const std::string& disc, long long frames)
+	// Closes the game going, if any: its thread ends (and writes the backup memories it has to), its time and its
+	// last frame go to the library, the guide over it closes and its own settings stop applying.
+	static void closeGame(App& app, Library& library, Pictures& pictures, Presenter& presenter, Frame& frame, Playing& playing)
 	{
 		app.core->stop();
 		endPlay(playing, library, &pictures, frame);
 		presenter.forget();
 		frame = Frame{};
-		if(app.guideOpen) toggleGuide(app);   // it was over the game just closed
+		if(app.guideOpen) toggleGuide(app);
+		app.settings.setGame("");
+		applySettings(app);
+		app.slotsStale = true;
+	}
+
+	// Powers the machine on with `disc`, from the state a fresh process starts from (machine::build, #332): the one
+	// way the window starts a game, closing the one going first. The disc's own settings apply from its mount
+	// (configureCore). `frames` > 0 caps the run and keeps its frame hashes (a gallery-started run hashed as the
+	// command line's).
+	static bool powerOnWith(App& app, Library& library, Pictures& pictures, Presenter& presenter, Frame& frame,
+		Playing& playing, const std::string& disc, long long frames)
+	{
+		closeGame(app, library, pictures, presenter, frame, playing);
+		if(app.settingsPageOpen) closeSettingsPage(app);
+		app.stateNotice.clear();
 		app.discPath = disc;
+		configureCore(app, *app.core);
 		std::string error;
-		if(!app.core->start(app.biosPath, disc, frames, false, error)) { app.notice = error; return false; }
+		const bool started = app.core->start(app.biosPath, disc, frames, false, error);
+		if(!started)
+		{
+			app.notice = error;
+			app.settings.setGame("");
+		}
+		applySettings(app);
+		app.slotsStale = true;
+		if(!started) return false;
 		playing = Playing{};
 		for(const Disc& d : library.discs())
 			if(d.path == disc) { playing.key = d.key(); playing.framePicture = d.framePicture; playing.active = true; }
 		return true;
 	}
 
+	// The BIOS the player chose (#264, #57): refused unless it is a Saturn BIOS; one chosen in the menu is remembered
+	// in the settings, one given with --bios is this run's.
+	static void chooseBios(App& app, const std::string& path, bool remember)
+	{
+		std::ifstream file(path, std::ios::binary);
+		std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+		const BiosCheck check = checkBios(bytes.data(), bytes.size());
+		if(!file.is_open() || check.verdict == BiosVerdict::NOT_A_BIOS)
+		{
+			app.notice = "Not a Saturn BIOS: " + path + (file.is_open() ? " (" + check.name + ")" : " (can't read it)");
+			return;
+		}
+		app.biosPath = path;
+		app.biosName = check.verdict == BiosVerdict::KNOWN ? check.name + " (a dump the emulator was measured with)"
+			: check.name + " (a Saturn BIOS, not one the emulator was measured with)";
+		if(!remember) return;
+		app.settings.set(KEY_BIOS, path, false);
+		app.requests.saveSettings = true;
+	}
+
+	// The playback device by its name (the system's default when it is empty or gone), bound to the stream the core
+	// writes to. The stream stays: only its device changes.
+	static SDL_AudioDeviceID openPlayback(const std::string& name, const SDL_AudioSpec& spec)
+	{
+		SDL_AudioDeviceID chosen = SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK;
+		int count = 0;
+		SDL_AudioDeviceID* ids = SDL_GetAudioPlaybackDevices(&count);
+		for(int i = 0; ids && i < count && !name.empty(); i++)
+		{
+			const char* n = SDL_GetAudioDeviceName(ids[i]);
+			if(n && name == n) { chosen = ids[i]; break; }
+		}
+		SDL_free(ids);
+		return SDL_OpenAudioDevice(chosen, &spec);
+	}
+
+	// SDL's own messages go to the log file as well (#264): a GPU or audio failure is in the bug report.
+	static void SDLCALL logSdl(void* userdata, int category, SDL_LogPriority priority, const char* message)
+	{
+		(void)category;
+		(void)priority;
+		static_cast<LogFile*>(userdata)->write(std::string("SDL: ") + message);
+	}
+
+	static std::string urlOfFolder(const std::string& folder)
+	{
+		std::string url = "file:///" + folder;
+		for(char& c : url) if(c == '\\') c = '/';
+		return url;
+	}
+
 	static int runWindow(App& app, const Options& options)
 	{
 		if(!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD)) { std::fprintf(stderr, "saturn: SDL_Init: %s\n", SDL_GetError()); return 1; }
+		// The data folder (#264): the settings, the log, the save states, the backup memories and the library's files.
+		std::string dataFolder = options.data;
+		if(!dataFolder.empty())
+		{
+			std::error_code made;
+			std::filesystem::create_directories(dataFolder, made);
+		}
+		else if(char* pref = SDL_GetPrefPath(PREF_ORG, PREF_APP))
+		{
+			dataFolder = pref;
+			SDL_free(pref);
+		}
+		while(!dataFolder.empty() && (dataFolder.back() == '/' || dataFolder.back() == '\\')) dataFolder.pop_back();
+		std::string logError;
+		if(app.log.open(dataFolder, logError)) SDL_SetLogOutputFunction(logSdl, &app.log);
+		else app.notice = "No log file: " + logError;
+		std::clog << "saturn: data folder " << (dataFolder.empty() ? std::string("(none)") : dataFolder) << std::endl;
+		if(!app.settings.load(dataFolder)) app.notice = "Can't read the settings file " + app.settings.path();
+		else if(importLibraryIni(app.settings)) app.requests.saveSettings = true;
+		applySettings(app);
+		if(!app.biosPath.empty())
+		{
+			const std::string chosen = app.biosPath;
+			app.biosPath.clear();
+			chooseBios(app, chosen, false);
+		}
 		float scale = SDL_GetDisplayContentScale(SDL_GetPrimaryDisplay());
 		if(scale <= 0.0f) scale = 1.0f;
 		SDL_Window* window = SDL_CreateWindow("saturn", (int)(WINDOW_WIDTH * scale), (int)(WINDOW_HEIGHT * scale),
@@ -482,8 +623,13 @@ namespace app
 		if(!window) { std::fprintf(stderr, "saturn: SDL_CreateWindow: %s\n", SDL_GetError()); return 1; }
 		SDL_SetWindowPosition(window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
 		// SPIR-V for Vulkan, DXIL for Direct3D 12, MSL and metallib for Metal: the formats ImGui's backend carries.
-		SDL_GPUDevice* device = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV | SDL_GPU_SHADERFORMAT_DXIL
-			| SDL_GPU_SHADERFORMAT_MSL | SDL_GPU_SHADERFORMAT_METALLIB, false, nullptr);
+		// The backend the player chose (Settings, Video), or SDL's choice when it has none or it can't be made.
+		const SDL_GPUShaderFormat formats = SDL_GPU_SHADERFORMAT_SPIRV | SDL_GPU_SHADERFORMAT_DXIL
+			| SDL_GPU_SHADERFORMAT_MSL | SDL_GPU_SHADERFORMAT_METALLIB;
+		SDL_GPUDevice* device = app.present.gpuBackend.empty() ? nullptr : SDL_CreateGPUDevice(formats, false, app.present.gpuBackend.c_str());
+		if(!device && !app.present.gpuBackend.empty()) std::clog << "saturn: no " << app.present.gpuBackend << " device, SDL chooses" << std::endl;
+		if(!device) device = SDL_CreateGPUDevice(formats, false, nullptr);
+		if(device) std::clog << "saturn: GPU " << SDL_GetGPUDeviceDriver(device) << std::endl;
 		if(!device || !SDL_ClaimWindowForGPUDevice(device, window))
 		{
 			std::fprintf(stderr, "saturn: no GPU device: %s\n", SDL_GetError());
@@ -498,9 +644,17 @@ namespace app
 		spec.format = SDL_AUDIO_F32;
 		spec.channels = AUDIO_CHANNELS;
 		spec.freq = AUDIO_RATE;
-		SDL_AudioStream* sound = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, nullptr, nullptr);
-		if(sound) SDL_ResumeAudioStreamDevice(sound);
-		else app.notice = "No audio device: running without sound.";
+		// The stream the core writes to, bound to the device the player chose (#264: a device change rebinds it).
+		SDL_AudioStream* sound = SDL_CreateAudioStream(&spec, &spec);
+		AudioSettings audioNow = app.audio;
+		SDL_AudioDeviceID playback = sound ? openPlayback(app.audio.device, spec) : 0;
+		if(playback && SDL_BindAudioStream(playback, sound)) SDL_SetAudioStreamGain(sound, app.audio.volume / (float)VOLUME_MAX);
+		else
+		{
+			if(sound) SDL_DestroyAudioStream(sound);
+			sound = nullptr;
+			app.notice = "No audio device: running without sound.";
+		}
 
 		IMGUI_CHECKVERSION();
 		ImGui::CreateContext();
@@ -520,35 +674,26 @@ namespace app
 		{
 			CoreThread core(sound);
 			app.core = &core;
+			core.setAudioLead(app.audio.latencyFrames);
 			Presenter presenter(device);
+			TextureCache thumbs(device);
+			app.thumbs = &thumbs;
 			Frame frame;
 			Pending pendingDisc, pendingBios, pendingFolder;
-			SDL_Gamepad* gamepad = nullptr;
 			bool aspectLocked = false;
 
 			// The library (#263): its folders from the settings, or the command line's for this run and the next.
-			std::string dataDir = options.data;
-			if(dataDir.empty())
-			{
-				char* pref = SDL_GetPrefPath(PREF_ORG, PREF_APP);
-				if(pref) { dataDir = pref; SDL_free(pref); }
-			}
+			Library library(dataFolder.empty() ? std::string() : dataFolder + "/");
+			Covers covers(library);
+			app.library = &library;
+			app.covers = &covers;
+			applySettings(app);   // the library's own: whether covers are downloaded
+			if(!options.libraries.empty()) setLibraryFolders(app, options.libraries);
 			else
 			{
-				std::error_code made;
-				std::filesystem::create_directories(dataDir, made);
-				if(dataDir.back() != '/' && dataDir.back() != '\\') dataDir += '/';
+				library.folders = libraryFolders(app.settings);
+				if(!library.folders.empty()) library.scan();
 			}
-			Library library(dataDir);
-			library.loadSettings();
-			if(!options.libraries.empty())
-			{
-				library.folders = options.libraries;
-				library.saveSettings();
-			}
-			if(app.biosPath.empty()) app.biosPath = library.bios;
-			if(!library.folders.empty()) library.scan();
-			Covers covers(library);
 			Pictures pictures(device);
 			GalleryState gallery;
 			Playing playing;
@@ -580,26 +725,75 @@ namespace app
 					// SDL's quit after the window's close request is the window closing; alone, a signal (SIGINT, SIGTERM).
 					if(event.type == SDL_EVENT_QUIT) { done = true; if(std::strcmp(endedBy, "the window closed") != 0) endedBy = "SDL's quit event (a signal, or the system)"; }
 					if(event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED && event.window.windowID == SDL_GetWindowID(window)) { done = true; endedBy = "the window closed"; }
-					if(event.type == SDL_EVENT_GAMEPAD_ADDED && !gamepad) gamepad = SDL_OpenGamepad(event.gdevice.which);
-					if(event.type == SDL_EVENT_GAMEPAD_REMOVED && gamepad && SDL_GetGamepadID(gamepad) == event.gdevice.which)
+					// The first two gamepads are ports 1 and 2 (#264), each read through its own device's map.
+					if(event.type == SDL_EVENT_GAMEPAD_ADDED)
+						for(int port = 0; port < PAD_PORTS; port++)
+							if(!app.pads[port])
+							{
+								app.pads[port] = SDL_OpenGamepad(event.gdevice.which);
+								app.padMaps[port] = loadPadMap(app.settings, padGuid(app.pads[port]));
+								std::clog << "saturn: port " << port + 1 << ": " << (SDL_GetGamepadName(app.pads[port]) ? SDL_GetGamepadName(app.pads[port]) : "gamepad")
+									<< " (" << padGuid(app.pads[port]) << ")" << std::endl;
+								break;
+							}
+					if(event.type == SDL_EVENT_GAMEPAD_REMOVED)
+						for(int port = 0; port < PAD_PORTS; port++)
+							if(app.pads[port] && SDL_GetGamepadID(app.pads[port]) == event.gdevice.which)
+							{
+								SDL_CloseGamepad(app.pads[port]);
+								app.pads[port] = nullptr;
+								app.padMaps[port] = defaultPadMap();
+								if(app.controllersPort == port) app.padCapture = -1;
+							}
+					// The Controllers section waits for a press (#264): the next button, or an axis pushed past its threshold,
+					// of the port's pad is the Saturn button's new binding; Back cancels.
+					SDL_Gamepad* capturing = app.padCapture >= 0 ? app.pads[app.controllersPort] : nullptr;
+					if(capturing && (event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || event.type == SDL_EVENT_GAMEPAD_AXIS_MOTION)
+						&& event.gdevice.which == SDL_GetGamepadID(capturing))
 					{
-						SDL_CloseGamepad(gamepad);
-						gamepad = nullptr;
+						PadBinding bound;
+						if(event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && event.gbutton.button != SDL_GAMEPAD_BUTTON_GUIDE)
+							bound.button = event.gbutton.button;
+						else if(event.type == SDL_EVENT_GAMEPAD_AXIS_MOTION && (event.gaxis.value > PAD_AXIS_THRESHOLD || event.gaxis.value < -PAD_AXIS_THRESHOLD))
+						{
+							bound.axis = event.gaxis.axis;
+							bound.sign = event.gaxis.value > 0 ? 1 : -1;
+						}
+						if(bound.button == SDL_GAMEPAD_BUTTON_BACK) app.padCapture = -1;
+						else if(bound.button >= 0 || bound.axis >= 0)
+						{
+							savePadBinding(app.settings, padGuid(capturing), app.padCapture, bound);
+							app.padMaps[app.controllersPort] = loadPadMap(app.settings, padGuid(capturing));
+							app.requests.saveSettings = true;
+							app.padCapture = -1;
+						}
+						continue;   // the press was the binding's, not the interface's
 					}
 					// Home on the pad opens and closes the guide whatever has the focus, as a console's guide button.
-					if(event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && event.gbutton.button == SDL_GAMEPAD_BUTTON_GUIDE) toggleGuide(app);
+					// With the Settings page open, Home and Esc close the page first (back to the guide, if it was under it).
+					if(event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && event.gbutton.button == SDL_GAMEPAD_BUTTON_GUIDE)
+					{
+						if(app.settingsPageOpen) closeSettingsPage(app);
+						else toggleGuide(app);
+					}
 					if(event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat)
 					{
 						const SDL_Keycode key = event.key.key;
 						const bool alt = (event.key.mod & SDL_KMOD_ALT) != 0, ctrl = (event.key.mod & SDL_KMOD_CTRL) != 0;
-						// In the gallery Esc belongs to its panels (the search, the settings); the guide is for a game.
-						if(key == SDLK_ESCAPE && !app.galleryShown) toggleGuide(app);
+						if(key == SDLK_ESCAPE && app.settingsPageOpen) closeSettingsPage(app);
+						// In the gallery Esc belongs to its search; the guide is for a game.
+						else if(key == SDLK_ESCAPE && !app.galleryShown) toggleGuide(app);
 						else if(key == SDLK_RETURN && alt) app.requests.toggleFullscreen = true;
-						else if(!io.WantCaptureKeyboard && !app.guideOpen)
+						else if(!io.WantCaptureKeyboard && !app.guideOpen && !app.settingsPageOpen)
 						{
 							if(key == SDLK_SPACE && core.started()) core.setPaused(!core.paused());
 							else if(key == SDLK_F10 && core.started() && core.paused()) core.stepFrame();
 							else if(key == SDLK_O && ctrl) app.requests.openDisc = true;
+							// Quick save and quick load (#264), as other emulators put them on F2 and F4.
+							else if(key == SDLK_F2 && core.started() && !core.stateBusy())
+								core.saveState(stateSlotPath(app.settings.folder(), core.discProduct(), STATE_SLOT_QUICK), STATE_SLOT_QUICK);
+							else if(key == SDLK_F4 && core.started() && !core.stateBusy())
+								core.loadState(stateSlotPath(app.settings.folder(), core.discProduct(), STATE_SLOT_QUICK));
 #if SATURN_DEV_LAYER
 							else if(key == SDLK_F12) app.devVisible = !app.devVisible;
 #endif
@@ -613,25 +807,39 @@ namespace app
 				lastTicks = ticks;
 				uiFrame++;
 
-				// The pad goes to the game only while nothing of the interface takes it, and not the press that
-				// started the game from the gallery: it is held off until every button is let go.
-				const PadBytes pad = readPad(gamepad);
-				if(padHeld && pad.first == 0xFF && (pad.second & PAD_SECOND_BUTTONS) == PAD_SECOND_BUTTONS) padHeld = false;
-				if(!padHeld && !app.guideOpen && !io.WantCaptureKeyboard) core.setPad(0, pad);
-				else core.setPad(0, PadBytes{});
+				// The pads go to the game only while nothing of the interface takes them, and not the press that started
+				// the game: it is held off until every button is let go. Port 1 reads the keyboard when it has no pad;
+				// port 2 only a pad.
+				PadBytes pads[PAD_PORTS];
+				bool released = true;
+				for(int port = 0; port < PAD_PORTS; port++)
+				{
+					if(port == 0 || app.pads[port]) pads[port] = readPad(app.pads[port], app.padMaps[port]);
+					if(pads[port].first != 0xFF || (pads[port].second & PAD_SECOND_BUTTONS) != PAD_SECOND_BUTTONS) released = false;
+				}
+				if(released) padHeld = false;
+				const bool toGame = !padHeld && !app.guideOpen && !app.settingsPageOpen && !io.WantCaptureKeyboard;
+				for(int port = 0; port < PAD_PORTS; port++) core.setPad(port, toGame ? pads[port] : PadBytes{});
+				// While a binding waits for its press the pad mustn't also move the interface.
+				if(app.padCapture >= 0) io.ConfigFlags &= ~ImGuiConfigFlags_NavEnableGamepad;
+				else io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;
 
 				std::string path;
-				if(takePending(pendingBios, path))
+				bool stateOk = false;
+				std::string stateMessage;
+				if(core.takeStateResult(stateOk, stateMessage))
 				{
-					app.biosPath = library.bios = path;
-					library.saveSettings();
+					app.stateNotice = (stateOk ? "" : "Failed: ") + stateMessage;
+					app.slotsStale = true;
+					std::clog << "saturn: state " << stateMessage << std::endl;
 				}
+				if(takePending(pendingBios, path)) chooseBios(app, path, true);
 				if(takePending(pendingDisc, path)) wanted = path;
 				if(takePending(pendingFolder, path))
 				{
-					if(std::find(library.folders.begin(), library.folders.end(), path) == library.folders.end()) library.folders.push_back(path);
-					library.saveSettings();
-					library.scan();
+					std::vector<std::string> folders = library.folders;
+					if(std::find(folders.begin(), folders.end(), path) == folders.end()) folders.push_back(path);
+					setLibraryFolders(app, folders);
 				}
 				if(!wanted.empty() && app.biosPath.empty()) app.discPath = wanted;   // the start screen names it
 				else if(!wanted.empty())
@@ -673,25 +881,22 @@ namespace app
 #if SATURN_DEV_LAYER
 				if(app.devVisible) ImGui::DockSpaceOverViewport(0, nullptr, ImGuiDockNodeFlags_PassthruCentralNode);
 #endif
-				if(app.galleryShown && !app.guideOpen)
+				// The Settings page covers the window, so the gallery under it is neither drawn nor driven; its focus
+				// comes back to the grid when the page closes.
+				if(app.settingsPageOpen) gallery.focusGrid = true;
+				if(app.galleryShown && !app.guideOpen && !app.settingsPageOpen)
 				{
 					GalleryModel model;
 					model.discs = library.discs();
 					model.state = [&library](const std::string& key) { return library.state(key); };
 					model.picture = [&pictures](const std::string& file, ImVec2& size) { return pictures.get(file, size); };
 					model.scanning = library.scanning();
-					model.padConnected = gamepad != nullptr;
+					model.padConnected = app.pads[0] || app.pads[1];
 					model.now = nowSeconds();
-					model.library = &library;
-					model.coversRunning = covers.running();
-					model.coversStatus = covers.status();
 					const GalleryActions actions = drawGallery(app, gallery, model, ImGui::GetFontSize() / theme::FONT_SIZE);
 					if(!actions.favourite.empty()) library.setFavourite(actions.favourite, !library.state(actions.favourite).favourite);
-					if(actions.settingsChanged) library.saveSettings();
-					if(actions.rescan) library.scan();
-					if(actions.findCovers) covers.find(library.discs());
+					if(actions.settings) openSettingsPage(app, SECTION_LIBRARY);
 					if(actions.chooseFolder) app.requests.chooseLibrary = true;
-					if(actions.chooseBios) app.requests.openBios = true;
 					if(!actions.start.empty())
 					{
 						wanted = actions.start;
@@ -727,12 +932,39 @@ namespace app
 				}
 				if(app.requests.stop)
 				{
-					core.stop();
-					endPlay(playing, library, &pictures, frame);
-					presenter.forget();
-					frame = Frame{};
-					if(app.guideOpen) toggleGuide(app);
+					closeGame(app, library, pictures, presenter, frame, playing);
 					app.requests.stop = false;
+				}
+				if(app.requests.openLogFolder)
+				{
+					if(app.log.isOpen()) SDL_OpenURL(urlOfFolder(app.log.folder()).c_str());
+					app.requests.openLogFolder = false;
+				}
+				if(app.requests.applyWindowSize)
+				{
+					// The window's inside: the console's 320x240 times the setting, with the menu bar above it.
+					if(app.present.windowScale > 0 && !app.present.fullscreen)
+						SDL_SetWindowSize(window, (int)(WINDOW_BASE_WIDTH * app.present.windowScale * scale),
+							(int)((WINDOW_BASE_HEIGHT * app.present.windowScale + ImGui::GetFrameHeight() / scale) * scale));
+					app.requests.applyWindowSize = false;
+				}
+				if(app.requests.reopenAudio)
+				{
+					if(sound && app.audio.device != audioNow.device)
+					{
+						SDL_CloseAudioDevice(playback);
+						playback = openPlayback(app.audio.device, spec);
+						if(!playback || !SDL_BindAudioStream(playback, sound)) app.notice = "Can't open the audio device " + app.audio.device;
+					}
+					if(sound) SDL_SetAudioStreamGain(sound, app.audio.volume / (float)VOLUME_MAX);
+					core.setAudioLead(app.audio.latencyFrames);
+					audioNow = app.audio;
+					app.requests.reopenAudio = false;
+				}
+				if(app.requests.saveSettings)
+				{
+					if(!app.settings.save() && !app.settings.path().empty()) app.notice = "Can't write the settings file " + app.settings.path();
+					app.requests.saveSettings = false;
 				}
 				if(app.requests.toggleFullscreen)
 				{
@@ -750,6 +982,7 @@ namespace app
 				if(!cmd) continue;
 				if(core.started() && core.takeFrame(frame)) presenter.upload(cmd, frame);   // a stopped run keeps its last frame
 				pictures.upload(cmd);
+				thumbs.flush(cmd);   // the States tab's thumbnails, before any render pass as the frame's
 				SDL_GPUTexture* swapchain = nullptr;
 				Uint32 width = 0, height = 0;
 				SDL_WaitAndAcquireGPUSwapchainTexture(cmd, window, &swapchain, &width, &height);
@@ -775,8 +1008,12 @@ namespace app
 			core.stop();
 			endPlay(playing, library, &pictures, frame);
 			SDL_WaitForGPUIdle(device);
-			if(gamepad) SDL_CloseGamepad(gamepad);
+			thumbs.clear();
+			app.thumbs = nullptr;
+			for(SDL_Gamepad*& pad : app.pads) if(pad) { SDL_CloseGamepad(pad); pad = nullptr; }
 			app.core = nullptr;
+			app.library = nullptr;
+			app.covers = nullptr;
 #if SATURN_DEV_LAYER
 			if(scripted)
 			{
@@ -788,6 +1025,8 @@ namespace app
 			}
 #endif
 		}
+		if(!app.settings.path().empty()) app.settings.save();
+		if(playback) SDL_CloseAudioDevice(playback);
 
 		ImGui_ImplSDL3_Shutdown();
 		ImGui_ImplSDLGPU3_Shutdown();
@@ -796,6 +1035,8 @@ namespace app
 		SDL_ReleaseWindowFromGPUDevice(device, window);
 		SDL_DestroyGPUDevice(device);
 		SDL_DestroyWindow(window);
+		SDL_SetLogOutputFunction(SDL_GetDefaultLogOutputFunction(), nullptr);
+		app.log.close();
 		SDL_Quit();
 		return exitCode;
 	}
@@ -808,7 +1049,7 @@ int main(int argc, char** argv)
 	App app;
 	Options options;
 	std::vector<std::string> discs, hashes;
-	std::string endState;
+	std::string endState, saveState, loadState;
 	for(int i = 1; i < argc; i++)
 	{
 		const std::string arg = argv[i];
@@ -818,6 +1059,8 @@ int main(int argc, char** argv)
 		else if(arg == "--frames" && hasValue) options.frames = std::atoll(argv[++i]);
 		else if(arg == "--frame-hashes" && hasValue) hashes.push_back(argv[++i]);
 		else if(arg == "--end-state" && hasValue) endState = argv[++i];
+		else if(arg == "--save-state" && hasValue) saveState = argv[++i];
+		else if(arg == "--load-state" && hasValue) loadState = argv[++i];
 		else if(arg == "--library" && hasValue) options.libraries.push_back(argv[++i]);
 		else if(arg == "--data" && hasValue) options.data = argv[++i];
 #if SATURN_DEV_LAYER
@@ -838,13 +1081,29 @@ int main(int argc, char** argv)
 	{
 		if(hashes.empty() || options.frames <= 0) { usage(argv[0]); return 2; }
 		// With discs, no window, a --frame-hashes each. Without one, the game the gallery starts is the one hashed
-		// (#263): one --frame-hashes and no --end-state.
+		// (#263): one --frame-hashes and no --end-state or state.
 		if(!discs.empty())
 		{
 			if(hashes.size() != discs.size() || app.biosPath.empty()) { usage(argv[0]); return 2; }
-			return runHashes(app.biosPath, discs, options.frames, hashes, endState);
+			// A state is one disc's: with several, which one it would be isn't said.
+			if(discs.size() > 1 && (!saveState.empty() || !loadState.empty())) { usage(argv[0]); return 2; }
+			long long saveFrame = 0;
+			std::string savePath;
+			if(!saveState.empty())
+			{
+				const size_t colon = saveState.find(':');   // the first: the path after it may have a drive letter's
+				saveFrame = colon == std::string::npos ? 0 : std::atoll(saveState.substr(0, colon).c_str());
+				savePath = colon == std::string::npos ? std::string() : saveState.substr(colon + 1);
+				if(saveFrame <= 0 || savePath.empty()) { usage(argv[0]); return 2; }
+			}
+			if(!options.data.empty() && !app.settings.load(options.data))
+			{
+				std::fprintf(stderr, "saturn: --data: can't read %s\n", app.settings.path().c_str());
+				return 2;
+			}
+			return runHashes(app, discs, options.frames, hashes, endState, saveFrame, savePath, loadState);
 		}
-		if(hashes.size() > 1 || !endState.empty()) { usage(argv[0]); return 2; }
+		if(hashes.size() > 1 || !endState.empty() || !saveState.empty() || !loadState.empty()) { usage(argv[0]); return 2; }
 		options.hashes = hashes[0];
 	}
 	if(discs.size() > 1) { usage(argv[0]); return 2; }

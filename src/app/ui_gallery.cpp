@@ -92,7 +92,6 @@ namespace app
 	constexpr int KEYS_PER_ROW = 13;
 	static const char* const KEY_ROWS[] = { "ABCDEFGHIJKLM", "NOPQRSTUVWXYZ", "0123456789-.'" };
 	constexpr int SEARCH_TEXT_SIZE = 128;
-	constexpr float SETTINGS_WIDTH = 620.0f;
 	constexpr float PANEL_PAD = 20.0f;           // the panels' padding, the details panel's
 	constexpr int64_t SECONDS_PER_MINUTE = 60;
 	constexpr int64_t SECONDS_PER_HOUR = 3600;
@@ -465,7 +464,7 @@ namespace app
 			x += ts.x + HINT_GAP * k;
 		}
 		char right[512];
-		const std::string folder = model.library && !model.library->folders.empty() ? model.library->folders[0] : std::string();
+		const std::string folder = app.library && !app.library->folders.empty() ? app.library->folders[0] : std::string();
 		std::snprintf(right, sizeof right, "%s%d discs \xC2\xB7 %s", model.scanning ? "Scanning... " : "", count, folder.c_str());
 		const ImVec2 rs = app.fonts.ui->CalcTextSizeA(SIZE_SMALL * k, FLT_MAX, 0.0f, right);
 		dl->AddText(app.fonts.ui, SIZE_SMALL * k, ImVec2(b.x - EDGE * k - rs.x, cy - rs.y * 0.5f), theme::DIM, right);
@@ -516,7 +515,7 @@ namespace app
 		right -= BAR_GAP * k + SEARCH_HEIGHT * k;
 		ImGui::SetCursorPos(ImVec2(right, (TOP_BAR_HEIGHT - SEARCH_HEIGHT) * 0.5f * k));
 		if(boxButton("settings", ICON_GEAR, ImVec2(SEARCH_HEIGHT * k, SEARCH_HEIGHT * k), theme::SURFACE, theme::MUTED, app.fonts.ui, SIZE_VALUE, k))
-			state.settingsOpen = true;
+			actions.settings = true;
 		tooltip(app, "Settings (Menu)", k);
 		right -= BAR_GAP * k + SEARCH_HEIGHT * k;
 		ImGui::SetCursorPos(ImVec2(right, (TOP_BAR_HEIGHT - SEARCH_HEIGHT) * 0.5f * k));
@@ -622,99 +621,6 @@ namespace app
 		ImGui::PopStyleColor();
 	}
 
-	static void drawSettings(App& app, GalleryState& state, const GalleryModel& model, float k, GalleryActions& actions)
-	{
-		if(state.settingsOpen && !ImGui::IsPopupOpen("Settings")) ImGui::OpenPopup("Settings");
-		const ImGuiViewport* view = ImGui::GetMainViewport();
-		ImGui::SetNextWindowPos(ImVec2(view->WorkPos.x + view->WorkSize.x * 0.5f, view->WorkPos.y + view->WorkSize.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-		ImGui::SetNextWindowSize(ImVec2(SETTINGS_WIDTH * k, 0.0f));
-		ImGui::PushStyleColor(ImGuiCol_PopupBg, theme::SURFACE);
-		pushPanelStyle(k);
-		if(!ImGui::BeginPopupModal("Settings", nullptr, ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize))
-		{
-			ImGui::PopStyleVar(2);
-			ImGui::PopStyleColor();
-			state.settingsOpen = false;
-			return;
-		}
-		Library* library = model.library;
-		auto heading = [&](const char* text)
-		{
-			ImGui::Spacing();
-			ImGui::PushFont(app.fonts.uiBold, 0.0f);
-			ImGui::TextUnformatted(text);
-			ImGui::PopFont();
-		};
-		auto dim = [](const char* text)
-		{
-			ImGui::PushStyleColor(ImGuiCol_Text, theme::DIM);
-			ImGui::TextWrapped("%s", text);
-			ImGui::PopStyleColor();
-		};
-		if(library)
-		{
-			heading(ICON_FOLDER_OPEN "  Library folders");
-			int remove = -1;
-			for(size_t i = 0; i < library->folders.size(); i++)
-			{
-				ImGui::PushID((int)i);
-				if(ImGui::SmallButton(ICON_XMARK)) remove = (int)i;
-				tooltip(app, "Take this folder out of the library (its files stay)", k);
-				ImGui::SameLine();
-				ImGui::PushFont(app.fonts.mono, 0.0f);
-				ImGui::TextUnformatted(library->folders[i].c_str());
-				ImGui::PopFont();
-				ImGui::PopID();
-			}
-			if(remove >= 0)
-			{
-				library->folders.erase(library->folders.begin() + remove);
-				actions.settingsChanged = actions.rescan = true;
-			}
-			if(ImGui::Button(ICON_FOLDER_OPEN "  Add a folder...")) actions.chooseFolder = true;
-			ImGui::SameLine();
-			if(ImGui::Button(ICON_ROTATE "  Look again")) actions.rescan = true;
-
-			heading(ICON_MICROCHIP "  BIOS");
-			ImGui::PushFont(app.fonts.mono, 0.0f);
-			ImGui::TextUnformatted(app.biosPath.empty() ? "not chosen" : app.biosPath.c_str());
-			ImGui::PopFont();
-			if(ImGui::Button("Choose...")) actions.chooseBios = true;
-
-			heading(ICON_IMAGE "  Covers");
-			dim("A game's picture is yours (an image named as the disc, beside it or in a covers folder), else the "
-				"game's last screen. Covers are downloaded only when you ask, from libretro-thumbnails by the disc's "
-				"Redump name; the request carries only that name.");
-			if(ImGui::Checkbox("Download covers when I ask", &library->downloads)) actions.settingsChanged = true;
-			ImGui::BeginDisabled(!library->downloads || model.coversRunning);
-			if(ImGui::Button(ICON_CLOUD_ARROW_DOWN "  Find covers")) actions.findCovers = true;
-			ImGui::EndDisabled();
-			if(!model.coversStatus.empty()) { ImGui::SameLine(); dim(model.coversStatus.c_str()); }
-		}
-		heading(ICON_SLIDERS "  View");
-		// The window changes in the main loop (SDL_SetWindowFullscreen), which then sets present.fullscreen.
-		bool fullscreen = app.present.fullscreen;
-		if(ImGui::Checkbox("Full screen", &fullscreen)) app.requests.toggleFullscreen = true;
-		ImGui::Checkbox("Integer scaling", &app.present.integerScale);
-		ImGui::Checkbox("Smooth filter", &app.present.linearFilter);
-		ImGui::Checkbox("Vsync", &app.present.vsync);
-		ImGui::Spacing();
-		ImGui::Separator();
-		const bool close = ImGui::Button(ICON_CHECK "  Close", ImVec2(-FLT_MIN, 0.0f));
-		// Not on the frame it opens: Start opened it, and the same press would close it again (measured).
-		const bool appearing = ImGui::IsWindowAppearing();
-		if(close || (!appearing && (ImGui::IsKeyPressed(ImGuiKey_GamepadStart, false) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false)
-			|| ImGui::IsKeyPressed(ImGuiKey_Escape, false))))
-		{
-			state.settingsOpen = false;
-			state.focusGrid = true;
-			ImGui::CloseCurrentPopup();
-		}
-		ImGui::EndPopup();
-		ImGui::PopStyleVar(2);
-		ImGui::PopStyleColor();
-	}
-
 	GalleryActions drawGallery(App& app, GalleryState& state, const GalleryModel& model, float k)
 	{
 		GalleryActions actions;
@@ -728,7 +634,7 @@ namespace app
 		ImGui::PushStyleColor(ImGuiCol_WindowBg, theme::BG);
 		ImGui::Begin("gallery", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings
 			| ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-		const bool modal = state.keyboardOpen || state.settingsOpen;
+		const bool modal = state.keyboardOpen;
 
 		// The pad's own buttons, while no panel is over the gallery: LB and RB change tab, Start opens the settings,
 		// Back (View) the search's keyboard, B clears the search or comes back from the details, X the details.
@@ -736,7 +642,7 @@ namespace app
 		{
 			if(ImGui::IsKeyPressed(ImGuiKey_GamepadL1, false)) { state.tab = (state.tab + GALLERY_TABS - 1) % GALLERY_TABS; state.focusGrid = true; }
 			if(ImGui::IsKeyPressed(ImGuiKey_GamepadR1, false)) { state.tab = (state.tab + 1) % GALLERY_TABS; state.focusGrid = true; }
-			if(ImGui::IsKeyPressed(ImGuiKey_GamepadStart, false)) state.settingsOpen = true;
+			if(ImGui::IsKeyPressed(ImGuiKey_GamepadStart, false)) actions.settings = true;
 			if(ImGui::IsKeyPressed(ImGuiKey_GamepadBack, false)) state.keyboardOpen = true;
 			if(ImGui::IsKeyPressed(ImGuiKey_GamepadFaceLeft, false)) state.focusDetails = true;
 			// B from the details goes back to the card (drawDetails); from the grid it clears the search.
@@ -845,7 +751,6 @@ namespace app
 		drawHints(app, model, (int)model.discs.size(), ha, ImVec2(ha.x + view->WorkSize.x, ha.y + HINT_BAR_HEIGHT * k), k);
 
 		drawKeyboard(app, state, k);
-		drawSettings(app, state, model, k, actions);
 		ImGui::End();
 		ImGui::PopStyleColor();
 		ImGui::PopStyleVar(2);

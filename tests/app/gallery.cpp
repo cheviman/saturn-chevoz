@@ -66,10 +66,7 @@ namespace
 			if (!f.favourite.empty())
 				a.favourite = f.favourite;
 			a.chooseFolder    |= f.chooseFolder;
-			a.chooseBios      |= f.chooseBios;
-			a.rescan          |= f.rescan;
-			a.findCovers      |= f.findCovers;
-			a.settingsChanged |= f.settingsChanged;
+			a.settings        |= f.settings;
 		}
 		return a;
 	}
@@ -131,7 +128,6 @@ int main()
 	};
 	model.picture = [](const std::string&, ImVec2&) -> ImTextureID { return ImTextureID_Invalid; };
 	model.now = 1764500000;
-	model.library = nullptr;
 	model.padConnected = true;
 
 	saturn::app::GalleryState state;
@@ -293,6 +289,12 @@ int main()
 	frame();
 	for(int i = 0; i < 10; i++) frame();                 // standing still
 	checkStr("16. the hovered card stays selected", discs[2].key(), state.selectedKey);
+
+	// 17. The gallery asks for the Settings page (#264; main.cpp opens it): with Start, and with a click on the gear,
+	// the button left of the pad's text (about 60 points wide).
+	checkInt("17. Start asks for the settings", 1, press(ImGuiKey_GamepadStart).settings ? 1 : 0);
+	m = click(1280 - 24 - 60 - 24 - 19, 32, false);
+	checkInt("17. a click on the gear asks for the settings", 1, m.settings ? 1 : 0);
 
 	ImGui_ImplNullRender_Shutdown();
 	ImGui_ImplNullPlatform_Shutdown();

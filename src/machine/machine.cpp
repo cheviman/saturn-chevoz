@@ -8,7 +8,9 @@
  */
 
 #include "machine/machine.h"
+#include "machine/state_io.h"
 #include "scsp/scsp.h"
+#include "scu/scu.h"
 #include "headless/disc_folder.h"
 #include "machine/chd_disc.h"
 
@@ -506,6 +508,19 @@ namespace machine
 		return peek;
 	}
 
+	void chooseCartridge(CdReader* disc)
+	{
+		const auto* info = disc ? disc->info() : nullptr;
+		int cartType = Cartridge::NONE;
+		if(cartOverride != CART_BY_SERIAL)
+			cartType = cartOverride;   // --cart (#150), or the window's Expansion setting (#264)
+		else if(info)
+			cartType = Cartridge::typeForSerial(info->productNumber);
+		cart = (cartType == Cartridge::NONE) ? nullptr : std::make_unique<Cartridge>(cartType);
+		if(cart && unformattedBackup) cart->blankBackup();   // --unformatted (#150): only a backup cart has one
+		bus.putCartridge(cart.get());
+	}
+
 	std::unique_ptr<CdReader> loadDiscFromCue(const std::string& path)
 	{
 		// ACCEPTS A FOLDER, A DISC FOLDER (#70) OR A LOOSE FILE (.cue/.chd/.iso/.bin/.img, CHD since #262). It used to be folders only:
@@ -648,16 +663,7 @@ namespace machine
 			{ std::ostringstream message; message << "Could not mount the disc (image without readable tracks)"; throw DiscError(message.str()); }
 		}
 
-		auto* info = reader->info();
-		int cartType = Cartridge::NONE;
-		if(cartOverride != CART_BY_SERIAL)
-			cartType = cartOverride;   // --cart (#150)
-		else if(info)
-			cartType = Cartridge::typeForSerial(info->productNumber);
-		cart = (cartType == Cartridge::NONE) ? nullptr : std::make_unique<Cartridge>(cartType);
-		if(cart && unformattedBackup) cart->blankBackup();   // --unformatted (#150): only a backup cart has one
-		bus.putCartridge(cart.get());
-
+		chooseCartridge(reader.get());
 		return reader;
 	}
 
@@ -743,6 +749,166 @@ namespace machine
 		remainder68k = 0;
 		m68kDied = false;
 		built = false;
+	}
+
+	// ============================================================================
+	//   SAVE STATE (#264)
+	// ============================================================================
+	static const char* const STATE_MAGIC = "saturn-fullset state";
+	static const uint32_t FNV_OFFSET = 0x811C9DC5u;   // FNV-1a 32's offset basis and prime, as --frame-hashes
+	static const uint32_t FNV_PRIME = 0x01000193u;
+
+	static uint32_t biosHash()
+	{
+		uint32_t h = FNV_OFFSET;
+		for(uint8_t b : bus.bootRom) { h ^= b; h *= FNV_PRIME; }
+		return h;
+	}
+
+	static std::string discProduct()
+	{
+		const auto* info = reader ? reader->info() : nullptr;
+		return info ? info->productNumber : std::string();
+	}
+
+	// The header: what the state needs mounted to mean anything. Saving writes this machine's; loading compares.
+	static void walkHeader(StateIo& s)
+	{
+		s.tag(STATE_MAGIC);
+		uint32_t version = STATE_VERSION;
+		std::string product = discProduct();
+		uint32_t bios = biosHash();
+		s.io(version);
+		s.io(product);
+		s.io(bios);
+		if(!s.loading) return;
+		if(version != STATE_VERSION)
+			throw StateError("the state is version " + std::to_string(version) + ", this build reads " + std::to_string(STATE_VERSION));
+		if(product != discProduct())
+			throw StateError("the state is of the disc " + product + ", the disc mounted is " + discProduct());
+		if(bios != biosHash())
+			throw StateError("the state was saved with another BIOS");
+	}
+
+	// This file's statics, then every chip. The order is the file's: a change to it is a new STATE_VERSION.
+	static void walkMachine(StateIo& s)
+	{
+		s.tag("machine");
+		s.io(framesEmulated);
+		s.io(fieldLines);
+		s.io(fieldCycles);
+		s.io(masterAhead);
+		s.io(slaveAhead);
+		s.io(remainderSamples);
+		s.io(remainder68k);
+		s.io(m68kDied);
+		s.io(pcHistory);
+		s.io(historyPcWritten);
+		plan.serialize(s);
+		bus.serialize(s);
+		cpu->serialize(s);
+		cpuSlave->serialize(s);
+		bus.scuDsp->serialize(s);
+		bus.scspEngine->serialize(s);
+		vdp1->serialize(s);
+		vdp2->serialize(s);
+		// The sound CPU exists from the first SNDON on (reset68kIfPending), and is gone after a fatal error.
+		bool sound = m68k != nullptr;
+		s.io(sound);
+		if(s.loading)
+		{
+			if(sound && !m68k) m68k = std::make_unique<M68k>(&bus);
+			if(!sound) m68k.reset();
+		}
+		if(m68k) m68k->serialize(s);
+		// The cartridge comes with the disc (its serial, or --cart): the state's must be the one in the slot.
+		int cartType = cart ? cart->type : static_cast<int>(Cartridge::NONE);
+		const int slotType = cartType;
+		s.io(cartType);
+		if(s.loading && cartType != slotType)
+			throw StateError("the state has another cartridge in the slot (type " + std::to_string(cartType) + ", the slot holds " + std::to_string(slotType) + ")");
+		if(cart) cart->serialize(s);
+		s.tag("end");
+	}
+
+	std::vector<uint8_t> saveState()
+	{
+		StateIo s;
+		walkHeader(s);
+		walkMachine(s);
+		return std::move(s.data);
+	}
+
+	void loadState(const std::vector<uint8_t>& bytes)
+	{
+		{
+			StateIo header(bytes);
+			walkHeader(header);   // throws before anything is touched
+		}
+		const std::vector<uint8_t> before = saveState();
+		try
+		{
+			StateIo s(bytes);
+			walkHeader(s);
+			walkMachine(s);
+			if(s.pos != s.data.size()) throw StateError("the state has bytes past its end");
+		}
+		catch(...)
+		{
+			// Half a load is a machine no run made: the one before it comes back whole.
+			StateIo back(before);
+			walkHeader(back);
+			walkMachine(back);
+			throw;
+		}
+		// The caches the walks leave out are built again from what they cache (the chips' own serialize does its
+		// part: the bus's page table, the CPUs' fetch shortcut).
+		cpu->invalidateFetch();
+		cpuSlave->invalidateFetch();
+	}
+
+	std::string stateProduct(const std::vector<uint8_t>& bytes)
+	{
+		try
+		{
+			StateIo s(bytes);
+			s.tag(STATE_MAGIC);
+			uint32_t version = 0;
+			std::string product;
+			s.io(version);
+			s.io(product);
+			return product;
+		}
+		catch(const StateError&) { return std::string(); }
+	}
+
+	std::string applyRegion(const std::string& mode)
+	{
+		uint8_t area = bus.areaCode;
+		if(mode == "japan") area = SystemBus::SMPC_AREA_JAPAN;
+		else if(mode == "north-america") area = SystemBus::SMPC_AREA_NA;
+		else if(mode == "europe") area = SystemBus::SMPC_AREA_EU_PAL;
+		else if(mode == "disc")
+		{
+			// Only the three symbols whose area code is not in doubt: mapRegions names 'A' "Asia (NTSC)" where the
+			// SMPC's table has Asia's PAL code 0x0A, so the others keep the BIOS's area. //? 'T', 'B', 'K', 'A', 'L'
+			const auto* info = reader ? reader->info() : nullptr;
+			for(const std::string& r : info ? info->regions : std::vector<std::string>())
+			{
+				if(r == "Japan") { area = SystemBus::SMPC_AREA_JAPAN; break; }
+				if(r == "USA") { area = SystemBus::SMPC_AREA_NA; break; }
+				if(r == "Europe") { area = SystemBus::SMPC_AREA_EU_PAL; break; }
+			}
+		}
+		if(area != bus.areaCode)
+		{
+			bus.areaCode = area;
+			bus._applyRegionTvstat();   // PAL or NTSC follows the area code's bit 3 (ST-169-R1's area code table)
+		}
+		if(bus.areaCode == SystemBus::SMPC_AREA_JAPAN) return "Japan";
+		if(bus.areaCode == SystemBus::SMPC_AREA_NA) return "North America";
+		if(bus.areaCode == SystemBus::SMPC_AREA_EU_PAL) return "Europe";
+		return bus.isPal() ? "PAL" : "NTSC";
 	}
 
 	// The regions and the chips wired as a console, before the BIOS: headless.mjs's state block, moved from the

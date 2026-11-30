@@ -1,6 +1,6 @@
 # Name:         CMakeLists.txt
 # Description:  The native debugging emulator: the core as a library, its tests.
-# Version:      0.5.2
+# Version:      0.6.0
 # Created:      16-11-2026
 # Modified:     29-11-2026
 # Author:       Sebastian Toyos
@@ -33,6 +33,17 @@ add_library(saturn_core
 	src/m68k/m68k.cpp
 	src/m68k_core/m68k_core.cpp
 	src/system_bus/system_bus.cpp
+	# Each chip's part of the save state (#264, machine/state_io.h).
+	src/sh2/sh2_state.cpp
+	src/scheduler/scheduler_state.cpp
+	src/scu/scu_state.cpp
+	src/vdp1/vdp1_state.cpp
+	src/vdp2/vdp2_state.cpp
+	src/scsp/scsp_state.cpp
+	src/cart/cart_state.cpp
+	src/m68k/m68k_state.cpp
+	src/m68k_core/m68k_core_state.cpp
+	src/system_bus/system_bus_state.cpp
 )
 target_include_directories(saturn_core PUBLIC src)
 
@@ -376,6 +387,20 @@ add_executable(test_machine_power_on_again tests/machine/power_on_again.cpp)
 target_link_libraries(test_machine_power_on_again PRIVATE saturn_machine)
 add_test(NAME machine_power_on_again_ab COMMAND test_machine_power_on_again ab)
 add_test(NAME machine_power_on_again_ba COMMAND test_machine_power_on_again ba)
+# The player's settings file (#264): written, read back after a restart, a game's value over the global one.
+add_executable(test_app_settings tests/app/settings.cpp src/app/settings.cpp)
+target_include_directories(test_app_settings PRIVATE src)
+add_test(NAME app_settings COMMAND test_app_settings ${CMAKE_CURRENT_BINARY_DIR})
+# The save state's slot files: date, frame, thumbnail and state read back, a foreign or cut file an empty slot.
+add_executable(test_app_state_slots tests/app/state_slots.cpp src/app/state_slots.cpp)
+target_include_directories(test_app_state_slots PRIVATE src)
+add_test(NAME app_state_slots COMMAND test_app_state_slots ${CMAKE_CURRENT_BINARY_DIR})
+# The log file: std::cerr and std::clog line by line with the time, two threads' lines whole, the run before's kept.
+add_executable(test_app_log_file tests/app/log_file.cpp src/app/log_file.cpp)
+target_include_directories(test_app_log_file PRIVATE src)
+find_package(Threads REQUIRED)
+target_link_libraries(test_app_log_file PRIVATE Threads::Threads)
+add_test(NAME app_log_file COMMAND test_app_log_file ${CMAKE_CURRENT_BINARY_DIR})
 
 # ============================================================================
 #   saturn: the emulator with a window (#261), in layers. The user layer (window, video, audio, input, disc and BIOS)
@@ -433,8 +458,9 @@ if(SATURN_WINDOW)
 	endif()
 
 	add_executable(saturn WIN32 src/app/main.cpp src/app/core_thread.cpp src/app/present.cpp src/app/pad_input.cpp
-	src/app/ui_theme.cpp src/app/ui_user.cpp src/app/library.cpp src/app/covers.cpp src/app/pictures.cpp
-	src/app/ui_gallery.cpp $<TARGET_OBJECTS:saturn_stb_image> ${FONTS_CPP})
+	src/app/ui_theme.cpp src/app/ui_user.cpp src/app/ui_settings.cpp src/app/settings.cpp src/app/player_settings.cpp
+	src/app/state_slots.cpp src/app/log_file.cpp src/app/texture_cache.cpp src/app/library.cpp src/app/covers.cpp
+	src/app/pictures.cpp src/app/ui_gallery.cpp $<TARGET_OBJECTS:saturn_stb_image> ${FONTS_CPP})
 	target_include_directories(saturn PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../tools/third_party/stb)
 	target_link_libraries(saturn PRIVATE saturn_machine saturn_imgui)
 	if(SATURN_DEV_LAYER)
@@ -450,7 +476,25 @@ if(SATURN_WINDOW)
 	# The gallery driven by gamepad keys alone, headless: Dear ImGui's null backends (no window, no GPU), the
 	# interface's real fonts, the grid's columns from the design's sizes (#263).
 	add_executable(test_app_gallery tests/app/gallery.cpp src/app/ui_gallery.cpp src/app/library.cpp src/app/ui_theme.cpp
+		src/app/settings.cpp src/app/log_file.cpp
 		${IMGUI_DIR}/backends/imgui_impl_null.cpp ${FONTS_CPP})
 	target_link_libraries(test_app_gallery PRIVATE saturn_machine saturn_imgui)
 	add_test(NAME app_gallery COMMAND test_app_gallery)
+	# The pad's mapping per device (#264): SDL's names both ways, a device's choices through settings.ini.
+	add_executable(test_app_pad_map tests/app/pad_map.cpp src/app/pad_input.cpp src/app/settings.cpp)
+	target_include_directories(test_app_pad_map PRIVATE src)
+	target_link_libraries(test_app_pad_map PRIVATE SDL3::SDL3-static)
+	add_test(NAME app_pad_map COMMAND test_app_pad_map ${CMAKE_CURRENT_BINARY_DIR})
+	# The Settings page driven by the pad alone (#264): the user layer on ImGui's null backends, with ImGui built
+	# again with assertions that fail in every build type (tests/app/imgui_test_config.h).
+	set(PAGE_TEST_SOURCES src/app/core_thread.cpp src/app/pad_input.cpp src/app/ui_theme.cpp src/app/ui_user.cpp
+		src/app/ui_settings.cpp src/app/settings.cpp src/app/player_settings.cpp src/app/state_slots.cpp src/app/log_file.cpp
+		src/app/texture_cache.cpp src/app/library.cpp src/app/covers.cpp ${FONTS_CPP})
+	add_executable(test_app_settings_page tests/app/settings_page.cpp ${PAGE_TEST_SOURCES}
+		${IMGUI_DIR}/imgui.cpp ${IMGUI_DIR}/imgui_draw.cpp ${IMGUI_DIR}/imgui_tables.cpp ${IMGUI_DIR}/imgui_widgets.cpp
+		${IMGUI_DIR}/backends/imgui_impl_null.cpp)
+	target_include_directories(test_app_settings_page PRIVATE src tests ${IMGUI_DIR} ${IMGUI_DIR}/backends)
+	target_compile_definitions(test_app_settings_page PRIVATE "IMGUI_USER_CONFIG=\"app/imgui_test_config.h\"")
+	target_link_libraries(test_app_settings_page PRIVATE saturn_machine SDL3::SDL3-static)
+	add_test(NAME app_settings_page COMMAND test_app_settings_page ${CMAKE_CURRENT_BINARY_DIR})
 endif()
