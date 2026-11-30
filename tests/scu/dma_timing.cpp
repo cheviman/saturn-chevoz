@@ -6,7 +6,7 @@
  *                  while another runs waits on standby and runs after it (p. 47; Sega's SCU bulletin, item 22);
  *                  a bus without the system clock ends it at once. And the DMA status register (#346): while a
  *                  level's transfer runs DSTA shows it in operation, and a level started behind it on standby
- *                  (Figure 3.13, pp. 48-49).
+ *                  (Figure 3.13, pp. 48-49); a save state keeps the transfers in flight (#264).
  *    Version:      0.2.0
  *    Created:      29-11-2026
  *    Modified:     30-11-2026
@@ -14,6 +14,7 @@
  */
 #include "system_bus/system_bus.h"
 #include "scheduler/scheduler.h"
+#include "machine/state_io.h"
 
 #include <cstdint>
 #include <cstdio>
@@ -35,7 +36,7 @@ namespace
 	constexpr uint32_t AD_NORMAL = 0x101;    // read add 4, write add 2: "the address add value indicated in normal DMA" (p. 21)
 	constexpr uint32_t MD_START = 0x7;       // direct mode, start factor 111B (p. 163)
 	constexpr uint32_t EN_GO = 0x101;        // enable and start (Figure 3.9, p. 45)
-	constexpr uint32_t IST_BIT_L0 = 11, IST_BIT_L1 = 10;   // Table 2.1, p. 27
+	constexpr uint32_t IST_BIT_L0 = 11, IST_BIT_L1 = 10, IST_BIT_L2 = 9;   // Table 2.1, p. 27
 
 	// Where the transfers go (Figure 1.3, p. 4)
 	constexpr uint32_t SRC = 0x06001000;     // work RAM-H
@@ -146,6 +147,30 @@ int main()
 		report("standby_runs_after", firstDone && !secondEarly, "at the first's end level 0 expected 1, got "
 			+ std::to_string(firstDone) + "; level 1 expected 0, got " + std::to_string(secondEarly));
 		endsAt("standby_ends_after_its_time", r, IST_BIT_L1, first + cyclesOf(BYTES_SHORT / WORD));
+	}
+	// A state saved with one transfer running and one on standby (#264), loaded into a machine just powered on: both
+	// end at their cycles there, and one started after the load waits for the engine as it would have
+	{
+		Rig saved;
+		saved.start(0, DST_VRAM, BYTES);
+		saved.start(1, DST_VRAM, BYTES_SHORT);
+		const int64_t first = cyclesOf(BYTES / WORD);
+		const int64_t second = first + cyclesOf(BYTES_SHORT / WORD);
+		saved.runTo(first / 2);
+		saturn::StateIo out;
+		saved.plan.serialize(out);
+		saved.bus->serialize(out);
+
+		Rig loaded;
+		saturn::StateIo in(out.data);
+		loaded.plan.serialize(in);
+		loaded.bus->serialize(in);
+		report("state_read_to_its_end", in.pos == in.data.size(), "read " + std::to_string(in.pos) + " of "
+			+ std::to_string(in.data.size()) + " bytes");
+		loaded.start(2, DST_VRAM, BYTES_SHORT);
+		endsAt("state_running_ends", loaded, IST_BIT_L0, first);
+		endsAt("state_standby_ends", loaded, IST_BIT_L1, second);
+		endsAt("state_started_after_waits", loaded, IST_BIT_L2, second + cyclesOf(BYTES_SHORT / WORD));
 	}
 	// A bus without the system clock (a rig without the scheduler) ends the transfer at once, as before
 	{

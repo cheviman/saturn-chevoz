@@ -98,7 +98,7 @@ int main(int argc, char** argv)
 	{
 		if(argc < 4)
 		{
-			std::cerr << "Usage: " << argv[0] << " <game folder, .cue or .chd> <frames> <bios file> [--trace [dumpFrame]] [--events=F0-F1] [--png <file>] [--input <file.json>] [--dump <dir>] [--audio <file.wav>] [--smem <8 hex digits>] [--smem-file <file>] [--cart none|backup-4m|backup-8m|backup-16m|backup-32m] [--backup <file>] [--cart-backup <file>] [--unformatted] [--full-names] [--sci-out <file>] [--mednafen-debug <file>] [--vdp2-reads <file>] [--scsp-keys <file>] [--frame-hashes <file>] [--scu-dsp-trace <file>] [--scu-dsp-trace-max <lines>] [--scu-dsp-break <pc, hex>[:<word, hex>]] [--scu-dsp-from <frame>]" << std::endl;
+			std::cerr << "Usage: " << argv[0] << " <game folder, .cue or .chd> <frames> <bios file> [--trace [dumpFrame]] [--events=F0-F1] [--png <file>] [--input <file.json>] [--dump <dir>] [--audio <file.wav>] [--smem <8 hex digits>] [--smem-file <file>] [--cart none|backup-4m|backup-8m|backup-16m|backup-32m] [--backup <file>] [--cart-backup <file>] [--unformatted] [--full-names] [--sci-out <file>] [--mednafen-debug <file>] [--vdp2-reads <file>] [--scsp-keys <file>] [--frame-hashes <file>] [--scu-dsp-trace <file>] [--scu-dsp-trace-max <lines>] [--scu-dsp-break <pc, hex>[:<word, hex>]] [--scu-dsp-from <frame>] [--save-state <frame>:<file>] [--load-state <file>]" << std::endl;
 			std::cerr << "  --audio: the SCSP's output as a 32-bit float stereo WAV at 44,100 Hz, float so the samples keep the engine's bits (diag/audio-hash.mjs's hash, #105)" << std::endl;
 			std::cerr << "  --smem: the SMPC's 4 bytes of battery-backed memory at power-on, SMEM1 first as INTBACK returns them in OREG12-15 (ST-169-R1 p.41); without it they are 0, a console with no battery (p.44) (#151)" << std::endl;
 			std::cerr << "  --smem-file: the battery: SMEM at power-on comes from the file (4 bytes; a missing file is 0, a battery just put in), and after the last frame the file gets SMEM as the run left it, so what the BIOS or the program wrote with SETSMEM is there for the next run; --smem, if given too, replaces the file's bytes at power-on (#151)" << std::endl;
@@ -110,6 +110,8 @@ int main(int argc, char** argv)
 			std::cerr << "  --mednafen-debug: every byte the SH-2s write to CS0's 0x02100001 (0x22100001), where libjanus's DBGIO_DEV_MEDNAFEN_DEBUG device puts its text, raw and in order; the program sees the same bus with or without it (#207)" << std::endl;
 			std::cerr << "  --vdp2-reads: after every frame, each screen the VDP2's cycle patterns or ZMCTL leave without the VRAM reads it needs, one text line \"<frame> <screen> <read> <drawn|left-out> <detail>\" (ST-058-R2 Tables 3.2-3.4, 5.2 and p. 61; vdp2_reads.h has the format) (#130, #176)" << std::endl;
 			std::cerr << "  --frame-hashes: every frame composed as --png composes it, one text line \"<frame> <FNV-1a 32 of the RGBA, 8 hex digits> <width>x<height>\", the line saturn --frame-hashes writes from its window (#261)" << std::endl;
+			std::cerr << "  --save-state <frame>:<file>: the whole machine written to <file> once <frame> frames have run (#264)" << std::endl;
+			std::cerr << "  --load-state <file>: the run goes on from a state --save-state or saturn wrote, with the same BIOS and disc; <frames> is then the frame it stops at" << std::endl;
 			std::cerr << "  --scsp-keys: every key on and off a slot takes, and every write of a sounding slot's pitch, level or place (#203), keyed on or in its release, and every release's end (#208), one text line \"<frame> <sample> <on|off|set|end> <slot> <the slot's 16 register words>\", sample being the index in --audio's WAV of the first sample after it (scsp_keys.h has the format) (#200)" << std::endl;
 			return 2;
 		}
@@ -150,7 +152,7 @@ int main(int argc, char** argv)
 		// the SCU DSP's commands as it executes them, and its state each time it reaches an address, into --dump's
 		// folder, both from a frame on (scu_dsp_out.h has the formats). --dump itself has the DSP's state after the
 		// last frame.
-		std::string inputPath, dumpDir, audioPath, smemArg, smemPath, cartName, backupPath, cartBackupPath, sciOutPath, mednafenDebugPath, vdp2ReadsPath, scspKeysPath, frameHashesPath;
+		std::string inputPath, dumpDir, audioPath, smemArg, smemPath, cartName, backupPath, cartBackupPath, sciOutPath, mednafenDebugPath, vdp2ReadsPath, scspKeysPath, frameHashesPath, saveStateArg, loadStatePath;
 		std::string scuDspTracePath, scuDspTraceMaxArg, scuDspBreakArg, scuDspFromArg;
 		for(int i = 4; i + 1 < argc; i++)
 		{
@@ -171,6 +173,8 @@ int main(int argc, char** argv)
 			else if(std::string(argv[i]) == "--scu-dsp-trace-max") scuDspTraceMaxArg = argv[i + 1];
 			else if(std::string(argv[i]) == "--scu-dsp-break") scuDspBreakArg = argv[i + 1];
 			else if(std::string(argv[i]) == "--scu-dsp-from") scuDspFromArg = argv[i + 1];
+			else if(std::string(argv[i]) == "--save-state") saveStateArg = argv[i + 1];
+			else if(std::string(argv[i]) == "--load-state") loadStatePath = argv[i + 1];
 		}
 		long scuDspFrom = 0;
 		if(!scuDspFromArg.empty())
@@ -246,7 +250,8 @@ int main(int argc, char** argv)
 		// A run that writes the frame, the dump, a backup image, the SCI's output, the VDP2's reads or the SCSP's keys wants the state at exactly frame N, as frame.mjs
 		// runs it: no hang detection, no wall clock, and stdout keeps only frame.mjs's lines (input, dump, FAIL).
 		const bool frameMode = !pngPath.empty() || !inputPath.empty() || !dumpDir.empty() || !audioPath.empty()
-			|| !backupPath.empty() || !cartBackupPath.empty() || !sciOutPath.empty() || !vdp2ReadsPath.empty() || !scspKeysPath.empty() || !frameHashesPath.empty() || !scuDspTracePath.empty();
+			|| !backupPath.empty() || !cartBackupPath.empty() || !sciOutPath.empty() || !vdp2ReadsPath.empty() || !scspKeysPath.empty() || !frameHashesPath.empty() || !scuDspTracePath.empty()
+			|| !saveStateArg.empty() || !loadStatePath.empty();
 		if(frameMode && maxFrames < 1) { std::cerr << "HEADLESS: <frames> must be a positive integer" << std::endl; return 2; }
 		std::vector<InputStep> inputSteps;
 		if(!inputPath.empty())
@@ -413,6 +418,42 @@ int main(int argc, char** argv)
 			}
 		}
 
+		// --save-state / --load-state (#264): the run that stops at frame N and the run that goes on from its state must
+		// give the same frames from N on (the issue's measure, with --frame-hashes on both).
+		int64_t saveStateFrame = -1;
+		std::string saveStatePath;
+		if(!saveStateArg.empty())
+		{
+			const size_t colon = saveStateArg.find(':');
+			char* end = nullptr;
+			const long long n = colon == std::string::npos ? -1 : std::strtoll(saveStateArg.c_str(), &end, 10);
+			if(colon == std::string::npos || end != saveStateArg.c_str() + colon || n < 1 || colon + 1 >= saveStateArg.size())
+			{
+				std::cerr << "HEADLESS: --save-state " << saveStateArg << ": not <frame>:<file>" << std::endl;
+				delete vdp2; delete vdp1;
+				return 2;
+			}
+			saveStateFrame = n;
+			saveStatePath = saveStateArg.substr(colon + 1);
+		}
+		if(!loadStatePath.empty())
+		{
+			std::ifstream stateFile(loadStatePath, std::ios::binary);
+			std::vector<uint8_t> stateBytes((std::istreambuf_iterator<char>(stateFile)), std::istreambuf_iterator<char>());
+			try
+			{
+				if(!stateFile.is_open()) throw StateError("can't read the file");
+				loadState(stateBytes);
+			}
+			catch(const StateError& e)
+			{
+				std::cerr << "HEADLESS: --load-state " << loadStatePath << ": " << e.what() << std::endl;
+				delete vdp2; delete vdp1;
+				return 2;
+			}
+			out << "HEADLESS: state loaded at frame " << framesEmulated << std::endl;
+		}
+
 		// --- Run frames, instrumenting the boot and detecting the hang ---
 		bool tvmdSawDisp = false;
 		int64_t cyclesPeak = 0;
@@ -433,7 +474,7 @@ int main(int argc, char** argv)
 		auto startTime = std::chrono::steady_clock::now();
 		const auto CAP_MS = std::chrono::milliseconds(8 * 60 * 1000);
 
-		for(int f = 0; f < maxFrames; f++)
+		for(int f = static_cast<int>(framesEmulated); f < maxFrames; f++)   // a loaded state starts at its frame (#264)
 		{
 			bus.traceEvents = cpu->traceEvents = f >= eventFrom && f <= eventTo;
 			for(const InputStep& step : inputSteps)
@@ -466,6 +507,14 @@ int main(int argc, char** argv)
 				if(!composeFrame(displayOff, error)) { std::cout << "FAIL VDP1 compose: " << error << std::endl; return 1; }
 				frameHashes << framesEmulated << ' ' << hexStr(fnv1a(vdp2->fb.data(), vdp2->fb.size()), 8).substr(2) << ' '
 					<< vdp2->width << 'x' << vdp2->height << '\n';
+			}
+
+			if(framesEmulated == saveStateFrame)
+			{
+				const std::vector<uint8_t> state = saveState();
+				std::ofstream stateFile(saveStatePath, std::ios::binary);
+				stateFile.write(reinterpret_cast<const char*>(state.data()), static_cast<std::streamsize>(state.size()));
+				if(!stateFile) { std::cerr << "HEADLESS: --save-state: can't write " << saveStatePath << std::endl; return 2; }
 			}
 
 			if(traceMode)

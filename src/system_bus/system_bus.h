@@ -22,6 +22,8 @@
 
 namespace saturn {
 
+class StateIo;   // machine/state_io.h: the save state's walk (#264)
+
 // Forward declarations
 class Sh2;
 class Scheduler;
@@ -82,6 +84,8 @@ struct Controller
 
 class SystemBus : public Bus {
 public:
+	// The save state's walk (#264): every member that changes while the machine runs, saved and loaded in one order.
+	void serialize(StateIo& s);
     // --- Constants ---
     static constexpr uint8_t SMPC_AREA_JAPAN     = 0x01;   // Japan                    -> NTSC
     static constexpr uint8_t SMPC_AREA_ASIA_NTSC = 0x02;   // Asia NTSC                -> NTSC

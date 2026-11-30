@@ -68,18 +68,15 @@ namespace app
 	class Library
 	{
 	public:
-		// `dataDir` ends with a separator: where library.ini (the settings), library-cache.tsv (what each disc's
-		// IP.BIN said), library-state.tsv (DiscState) and the frames/ and covers/ folders go.
+		// `dataDir` ends with a separator: where library-cache.tsv (what each disc's IP.BIN said), library-state.tsv
+		// (DiscState) and the frames/ and covers/ folders go.
 		explicit Library(const std::string& dataDir);
 		~Library();   // stops a running scan
 
-		// The settings, in library.ini: one "folder=<path>" line per library folder, "downloads=0|1",
-		// "bios=<path>". //? #264: they move to the player's settings file when it exists.
+		// The folders scan() looks in and whether covers are downloaded, only when asked and off by default (#263).
+		// settings.ini keeps both (player_settings.h).
 		std::vector<std::string> folders;
-		bool downloads = false;      // covers fetched on request only; off by default (#263)
-		std::string bios;
-		void loadSettings();
-		bool saveSettings() const;
+		bool downloads = false;
 
 		// Scans the folders on a thread of its own, stopping a scan that runs; discs() fills in as discs are found.
 		void scan();

@@ -9,6 +9,10 @@
 #include "app/ui_user.h"
 #include "app/ui_theme.h"
 #include "app/icons.h"
+#include "app/player_settings.h"
+#include "app/ui_settings.h"
+#include "app/state_slots.h"
+#include "app/texture_cache.h"
 
 #include <imgui.h>
 
@@ -20,7 +24,9 @@
 
 #include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <string>
+#include <vector>
 
 namespace saturn
 {
@@ -61,11 +67,11 @@ namespace app
 	constexpr int CLOCK_TEXT_SIZE = 8;              // "HH:MM" and its terminator
 	constexpr int GUIDE_TEXT_SIZE = 128;
 
-	enum GuideTab { GUIDE_GAME, GUIDE_SETTINGS, GUIDE_SYSTEM, GUIDE_TABS };
-	// The tabs with something real behind them in #261; States and Controllers come with #264's save states and
-	// mapping.
+	enum GuideTab { GUIDE_GAME, GUIDE_STATES, GUIDE_SETTINGS, GUIDE_CONTROLLERS, GUIDE_SYSTEM, GUIDE_TABS };
+	// The design's five tabs (local/ui.pen): States and Controllers came with #264's save states and mapping.
 	static const char* const GUIDE_TAB_LABELS[GUIDE_TABS] = {
-		ICON_PLAY "  Game", ICON_SLIDERS "  Settings", ICON_POWER_OFF "  System" };
+		ICON_PLAY "  Game", ICON_FLOPPY_DISK "  States", ICON_SLIDERS "  Settings", ICON_GAMEPAD "  Controllers",
+		ICON_POWER_OFF "  System" };
 
 	void toggleGuide(App& app)
 	{
@@ -98,20 +104,12 @@ namespace app
 		return pressed;
 	}
 
-	// One setting of the Settings tab: its name and what it does on the left, its checkbox on the right.
-	static void guideToggle(const char* id, const char* label, const char* help, bool* value, float width)
+	// A View menu item's change, written as the Settings page writes it: global, saved, applied.
+	static void viewSetting(App& app, const char* key, const char* value)
 	{
-		ImGui::PushID(id);
-		const float x = ImGui::GetCursorPosX();
-		ImGui::BeginGroup();
-		ImGui::TextUnformatted(label);
-		ImGui::PushStyleColor(ImGuiCol_Text, theme::DIM);
-		ImGui::TextUnformatted(help);
-		ImGui::PopStyleColor();
-		ImGui::EndGroup();
-		ImGui::SameLine(x + width - ImGui::GetFrameHeight());
-		ImGui::Checkbox("##on", value);
-		ImGui::PopID();
+		app.settings.set(key, value, false);
+		applySettings(app);
+		app.requests.saveSettings = true;
 	}
 
 	// A gamepad glyph and what it does, for the guide's hint strip.
@@ -127,11 +125,209 @@ namespace app
 		ImGui::SameLine(0.0f, ImGui::GetFontSize() * HINT_GAP);
 	}
 
+	// The States tab's slot card (local/ui.pen, "Pause guide (full screen)"): its size, corners and inset, and how
+	// much of its height the thumbnail takes; the selected card's border is drawn thicker.
+	constexpr float STATE_CARD_WIDTH = 160.0f;
+	constexpr float STATE_CARD_HEIGHT = 150.0f;
+	constexpr float STATE_CARD_ROUNDING = 6.0f;
+	constexpr float STATE_CARD_BORDER_SELECTED = 2.0f;
+	constexpr float STATE_CARD_PAD = 8.0f;
+	constexpr float STATE_THUMB_SHARE = 0.66f;
+
+	static void refreshSlots(App& app)
+	{
+		if(!app.slotsStale) return;
+		if(!app.core || !app.core->started() || app.settings.folder().empty())
+		{
+			app.slots.clear();
+			if(app.thumbs) app.thumbs->clear();
+			app.slotsStale = false;
+			return;
+		}
+		std::vector<StateSlot> slots;
+		for(int slot = 0; slot < STATE_SLOTS; slot++)
+		{
+			const std::string path = stateSlotPath(app.settings.folder(), app.core->discProduct(), slot);
+			StateSlot info = readStateSlotInfo(path, slot);
+			if(app.thumbs)
+			{
+				if(info.exists)
+					app.thumbs->set(slot, info.thumbRgba, info.thumbWidth, info.thumbHeight);
+				else
+					app.thumbs->erase(slot);
+			}
+			info.thumbRgba.clear();
+			slots.push_back(std::move(info));
+		}
+		app.slots = std::move(slots);
+		app.slotsStale = false;
+		if(app.slotSelected < 0) app.slotSelected = 0;
+		if(app.slotSelected >= STATE_SLOTS) app.slotSelected = STATE_SLOTS - 1;
+	}
+
+	static void drawStatesTab(App& app, float k, float inner)
+	{
+		const bool running = app.core && app.core->started();
+		if(!running)
+		{
+			ImGui::TextDisabled("Save states need a game running.");
+			return;
+		}
+		refreshSlots(app);
+
+		ImGui::BeginChild("##slots", ImVec2(inner, STATE_CARD_HEIGHT * k + ImGui::GetStyle().ScrollbarSize),
+			0, ImGuiWindowFlags_HorizontalScrollbar | ImGuiWindowFlags_NoBackground);
+		for(int slot = 0; slot < STATE_SLOTS; slot++)
+		{
+			ImGui::PushID(slot);
+			if(slot) ImGui::SameLine();
+			const float w = STATE_CARD_WIDTH * k;
+			const float h = STATE_CARD_HEIGHT * k;
+			const ImVec2 at = ImGui::GetCursorScreenPos();
+			const bool selected = app.slotSelected == slot;
+			const bool clicked = ImGui::Selectable("##card", selected, 0, ImVec2(w, h));
+			if(clicked || ImGui::IsItemFocused()) app.slotSelected = slot;
+			ImDrawList* draw = ImGui::GetWindowDrawList();
+			draw->AddRectFilled(at, ImVec2(at.x + w, at.y + h), theme::RAISED, STATE_CARD_ROUNDING * k);
+			if(selected)
+				draw->AddRect(at, ImVec2(at.x + w, at.y + h), theme::ACCENT, STATE_CARD_ROUNDING * k,
+					ImDrawFlags_None, STATE_CARD_BORDER_SELECTED * k);
+			else
+				draw->AddRect(at, ImVec2(at.x + w, at.y + h), theme::LINE, STATE_CARD_ROUNDING * k, ImDrawFlags_None, 1.0f);
+			const float pad = STATE_CARD_PAD * k;
+			const float picW = w - 2.0f * pad;
+			const float picH = (h - 2.0f * pad) * STATE_THUMB_SHARE;
+			const ImVec2 picMin(at.x + pad, at.y + pad);
+			const ImVec2 picMax(at.x + pad + picW, at.y + pad + picH);
+			if(app.thumbs)
+			{
+				SDL_GPUTexture* tex = app.thumbs->get(slot);
+				if(tex)
+					draw->AddImage((ImTextureID)(intptr_t)tex, picMin, picMax);
+				else
+				{
+					draw->AddRectFilled(picMin, picMax, theme::ZEBRA, STATE_CARD_ROUNDING * k);
+					const float iconSize = theme::FONT_SIZE_SMALL * k;
+					const ImVec2 iconCenter(at.x + w * 0.5f, at.y + pad + picH * 0.5f);
+					draw->AddText(ImGui::GetFont(), theme::FONT_SIZE_SMALL * k, ImVec2(iconCenter.x - iconSize * 0.5f, iconCenter.y - iconSize * 0.5f), theme::DIM, ICON_FLOPPY_DISK);
+				}
+			}
+			else
+			{
+				draw->AddRectFilled(picMin, picMax, theme::ZEBRA, STATE_CARD_ROUNDING * k);
+			}
+			const StateSlot& info = (slot < (int)app.slots.size()) ? app.slots[slot] : StateSlot();
+			const float textY = at.y + pad + picH + pad * 0.5f;
+			char nameBuf[16];
+			const char* name;
+			if(slot == STATE_SLOT_QUICK)
+				name = "Quick";
+			else
+			{
+				snprintf(nameBuf, sizeof(nameBuf), "Slot %d", slot);
+				name = nameBuf;
+			}
+			draw->AddText(ImGui::GetFont(), theme::FONT_SIZE * k, ImVec2(at.x + pad, textY), theme::TEXT, name);
+			char dateBuf[32];
+			if(info.exists)
+			{
+				std::time_t t = (std::time_t)info.savedAt;
+				std::tm tm{};
+#ifdef _WIN32
+				localtime_s(&tm, &t);
+#else
+				localtime_r(&t, &tm);
+#endif
+				strftime(dateBuf, sizeof(dateBuf), "%Y-%m-%d %H:%M", &tm);
+			}
+			else
+				snprintf(dateBuf, sizeof(dateBuf), "Empty");
+			draw->AddText(ImGui::GetFont(), theme::FONT_SIZE_SMALL * k, ImVec2(at.x + pad, textY + theme::FONT_SIZE * k), theme::DIM, dateBuf);
+			ImGui::PopID();
+		}
+		ImGui::EndChild();
+
+		const bool busy = app.core->stateBusy();
+		const int sel = app.slotSelected;
+		const bool selExists = (sel < (int)app.slots.size()) && app.slots[sel].exists;
+		const std::string path = stateSlotPath(app.settings.folder(), app.core->discProduct(), sel);
+
+		ImGui::BeginDisabled(busy || !selExists);
+		if(guideButton(ICON_ARROW_ROTATE_LEFT "  Load", true, k)) app.core->loadState(path);
+		ImGui::EndDisabled();
+		ImGui::SameLine();
+		ImGui::BeginDisabled(busy);
+		if(guideButton(ICON_FLOPPY_DISK "  Save here", false, k)) app.core->saveState(path, sel);
+		ImGui::EndDisabled();
+		ImGui::SameLine();
+		ImGui::BeginDisabled(busy || !selExists);
+		if(guideButton(ICON_XMARK "  Delete", false, k))
+		{
+			deleteStateSlot(path);
+			app.slotsStale = true;
+		}
+		ImGui::EndDisabled();
+		if(!app.stateNotice.empty())
+		{
+			ImGui::SameLine();
+			ImGui::PushStyleColor(ImGuiCol_Text, theme::MUTED);
+			ImGui::TextUnformatted(app.stateNotice.c_str());
+			ImGui::PopStyleColor();
+		}
+	}
+
+	// The guide's Settings tab: the Settings page's sections as buttons, five to a row; each opens the page on it.
+	constexpr int GUIDE_SECTIONS_PER_ROW = 5;
+
+	static void drawSettingsTab(App& app, float k, float inner)
+	{
+		static const int SECTIONS[] = { SECTION_VIDEO, SECTION_AUDIO, SECTION_CONTROLLERS, SECTION_STATES, SECTION_BACKUP,
+			SECTION_BIOS, SECTION_EXPANSION, SECTION_SAROO, SECTION_LIBRARY, SECTION_LOG };
+		static const char* const LABELS[] = { ICON_DISPLAY "  Video", ICON_VOLUME_HIGH "  Audio", ICON_GAMEPAD "  Controllers",
+			ICON_FLOPPY_DISK "  Save states", ICON_HARD_DRIVE "  Backup RAM", ICON_MICROCHIP "  BIOS and region",
+			ICON_PLUG "  Expansion", ICON_SD_CARD "  SAROO", ICON_FOLDER_OPEN "  Library", ICON_FILE_LINES "  Log" };
+		const int count = static_cast<int>(sizeof SECTIONS / sizeof SECTIONS[0]);
+		const float spacing = ImGui::GetStyle().ItemSpacing.x;
+		const float w = (inner - (GUIDE_SECTIONS_PER_ROW - 1) * spacing) / GUIDE_SECTIONS_PER_ROW;
+		for(int i = 0; i < count; i++)
+		{
+			if(i % GUIDE_SECTIONS_PER_ROW) ImGui::SameLine();
+			ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
+			if(ImGui::Button(LABELS[i], ImVec2(w, GUIDE_BUTTON_HEIGHT * k))) openSettingsPage(app, SECTIONS[i]);
+			ImGui::PopStyleVar();
+		}
+		ImGui::Spacing();
+		ImGui::PushStyleColor(ImGuiCol_Text, theme::DIM);
+		ImGui::TextWrapped("Global values, or this game's own: the page's switch at the top of its side bar.");
+		ImGui::PopStyleColor();
+	}
+
+	// The guide's Controllers tab: what each port reads, and the way to the Settings page's mapping.
+	static void drawControllersTab(App& app, float k, float inner)
+	{
+		(void)inner;
+		for(int port = 0; port < 2; port++)
+		{
+			ImGui::PushStyleColor(ImGuiCol_Text, theme::TEXT);
+			ImGui::Text(ICON_GAMEPAD "  Port %d", port + 1);
+			ImGui::PopStyleColor();
+			ImGui::SameLine();
+			ImGui::PushStyleColor(ImGuiCol_Text, theme::DIM);
+			const char* name = app.pads[port] ? SDL_GetGamepadName(app.pads[port]) : nullptr;
+			if(app.pads[port]) ImGui::TextUnformatted(name ? name : "Gamepad");
+			else ImGui::TextUnformatted(port == 0 ? "the keyboard" : "nothing");
+			ImGui::PopStyleColor();
+		}
+		ImGui::Spacing();
+		if(guideButton(ICON_SLIDERS "  Map the buttons", true, k)) openSettingsPage(app, SECTION_CONTROLLERS);
+	}
+
 	// The pause guide: a panel over the paused game with its tabs, driven by the pad (A selects, B closes, the
 	// shoulders change tab) or by the mouse, as the design's "Pause guide (full screen)".
 	static void drawPauseGuide(App& app, float k)
 	{
-		if(!app.guideOpen) return;
+		// The Settings page covers the guide and takes the pad while it is open.
+		if(!app.guideOpen || app.settingsPageOpen) return;
 		const ImGuiViewport* view = ImGui::GetMainViewport();
 
 		if(ImGui::IsKeyPressed(ImGuiKey_GamepadL1, false)) app.guideTab = (app.guideTab + GUIDE_TABS - 1) % GUIDE_TABS;
@@ -238,16 +434,9 @@ namespace app
 			if(guideButton(app.present.fullscreen ? ICON_EXPAND "  Leave full screen" : ICON_EXPAND "  Full screen", false, k))
 				app.requests.toggleFullscreen = true;
 		}
-		else if(app.guideTab == GUIDE_SETTINGS)
-		{
-			guideToggle("int", "Integer scaling", "Whole multiples of the console's lines only (leaves a border)", &app.present.integerScale, inner);
-			ImGui::Separator();
-			guideToggle("str", "Stretch to fill", "The whole screen, 4:3 or not: no bars on a wide screen", &app.present.stretch, inner);
-			ImGui::Separator();
-			guideToggle("lin", "Smooth filter", "Linear instead of nearest when the picture is scaled", &app.present.linearFilter, inner);
-			ImGui::Separator();
-			guideToggle("vsync", "Vsync", "The picture waits for the screen; the sound sets the game's speed either way", &app.present.vsync, inner);
-		}
+		else if(app.guideTab == GUIDE_STATES) drawStatesTab(app, k, inner);
+		else if(app.guideTab == GUIDE_SETTINGS) drawSettingsTab(app, k, inner);
+		else if(app.guideTab == GUIDE_CONTROLLERS) drawControllersTab(app, k, inner);
 		else
 		{
 			const int sdl = SDL_GetVersion();
@@ -314,14 +503,15 @@ namespace app
 		const ImGuiStyle& style = ImGui::GetStyle();
 		const float button = ImGui::CalcTextSize(ICON_EXPAND).x + 2.0f * style.FramePadding.x;
 #if SATURN_DEV_LAYER
-		const int rightButtons = 2;
+		const int rightButtons = 3;
 #else
-		const int rightButtons = 1;
+		const int rightButtons = 2;
 #endif
 		ImGui::SameLine(ImGui::GetWindowWidth() - rightButtons * (button + style.ItemSpacing.x) - style.WindowPadding.x);
 #if SATURN_DEV_LAYER
 		if(barButton(ICON_BUG, "Development panels (F12)", app.devVisible)) app.devVisible = !app.devVisible;
 #endif
+		if(barButton(ICON_GEAR, "Settings")) openSettingsPage(app, SECTION_VIDEO);
 		if(barButton(ICON_EXPAND, "Full screen (Alt+Enter)")) app.requests.toggleFullscreen = true;
 		ImGui::EndMainMenuBar();
 	}
@@ -365,6 +555,8 @@ namespace app
 					app.requests.openDisc = true;
 				if(ImGui::MenuItem(ICON_MICROCHIP "  Choose BIOS..."))
 					app.requests.openBios = true;
+				if(ImGui::MenuItem(ICON_GEAR "  Settings..."))
+					openSettingsPage(app, SECTION_VIDEO);
 				ImGui::Separator();
 				if(ImGui::MenuItem(ICON_POWER_OFF "  Quit", "Alt+F4"))
 					app.requests.quit = true;
@@ -390,10 +582,13 @@ namespace app
 			{
 				if(ImGui::MenuItem(ICON_DISPLAY "  Full screen", "Alt+Enter", app.present.fullscreen))
 					app.requests.toggleFullscreen = true;
-				ImGui::MenuItem("Integer scaling", "", &app.present.integerScale);
-				ImGui::MenuItem("Stretch to fill", "", &app.present.stretch);
-				ImGui::MenuItem("Smooth filter", "", &app.present.linearFilter);
-				ImGui::MenuItem("Vsync", "", &app.present.vsync);
+				// The same settings as the Settings page's Video section, so the file keeps them (#264).
+				bool integer = app.present.integerScale, stretch = app.present.aspect == ASPECT_STRETCH;
+				bool smooth = app.present.linearFilter, vsync = app.present.vsync;
+				if(ImGui::MenuItem("Integer scaling", "", &integer)) viewSetting(app, KEY_INTEGER_SCALE, integer ? "true" : "false");
+				if(ImGui::MenuItem("Stretch to fill", "", &stretch)) viewSetting(app, KEY_ASPECT, stretch ? "stretch" : "tv");
+				if(ImGui::MenuItem("Smooth filter", "", &smooth)) viewSetting(app, KEY_FILTER, smooth ? "linear" : "nearest");
+				if(ImGui::MenuItem("Vsync", "", &vsync)) viewSetting(app, KEY_VSYNC, vsync ? "true" : "false");
 				ImGui::EndMenu();
 			}
 
@@ -548,8 +743,10 @@ namespace app
 			ImGui::PopStyleColor();
 		}
 
-		// 4. The pause guide, over everything else.
+		// 4. The pause guide, over everything else but the Settings page.
 		drawPauseGuide(app, k);
+		// 5. The Settings page: the whole window while it is open.
+		drawSettingsPage(app);
 	}
 }
 }

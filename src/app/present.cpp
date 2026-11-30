@@ -19,15 +19,23 @@ namespace app
 	#define ASPECT_W 4
 	#define ASPECT_H 3
 
-	SDL_Rect frameRect(int frameW, int frameH, int targetW, int targetH, int top, bool integerScale, bool stretch)
+	SDL_Rect frameRect(int frameW, int frameH, int targetW, int targetH, int top, bool integerScale, int aspect)
 	{
 		if(frameW <= 0 || frameH <= 0)
 		{
 			return {0, top, 0, 0};
 		}
-		if(stretch) return {0, top, targetW, targetH - top};
 
 		int availH = targetH - top;
+		// Stretch: the whole area, whatever the frame's shape (#264's Video setting).
+		if(aspect == ASPECT_STRETCH)
+		{
+			return {0, top, targetW, availH};
+		}
+		// The picture's shape: a TV's 4:3 whatever the resolution (the console's output, every mode fills the same
+		// screen), or the frame's own pixels square.
+		const int aspectW = aspect == ASPECT_SQUARE ? frameW : ASPECT_W;
+		const int aspectH = aspect == ASPECT_SQUARE ? frameH : ASPECT_H;
 		int w, h;
 
 		if(integerScale)
@@ -38,22 +46,22 @@ namespace app
 				scale = 1;
 			}
 			h = frameH * scale;
-			w = h * ASPECT_W / ASPECT_H;
+			w = h * aspectW / aspectH;
 			while(scale > 1 && w > targetW)
 			{
 				--scale;
 				h = frameH * scale;
-				w = h * ASPECT_W / ASPECT_H;
+				w = h * aspectW / aspectH;
 			}
 		}
 		else
 		{
 			h = availH;
-			w = h * ASPECT_W / ASPECT_H;
+			w = h * aspectW / aspectH;
 			if(w > targetW)
 			{
 				w = targetW;
-				h = w * ASPECT_H / ASPECT_W;
+				h = w * aspectH / aspectW;
 			}
 		}
 
@@ -174,7 +182,7 @@ namespace app
 			return;
 		}
 
-		SDL_Rect r = frameRect(width, height, targetW, targetH, top, present.integerScale, present.stretch);
+		SDL_Rect r = frameRect(width, height, targetW, targetH, top, present.integerScale, present.aspect);
 		if(r.w <= 0)
 		{
 			return;
