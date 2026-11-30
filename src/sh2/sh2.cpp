@@ -2,9 +2,9 @@
  *    Name:         sh2.cpp
  *    Description:  The SH-2, ported line for line from htmlsaturn's sh2.js (comments kept). Its instructions'
  *                  code is in sh2-ops.h, one handler each, which execute() dispatches to (#56).
- *    Version:      0.2.6
+ *    Version:      0.2.7
  *    Created:      16-11-2026
- *    Modified:     29-11-2026
+ *    Modified:     30-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2-ops.h"
@@ -63,6 +63,14 @@ static const std::array<uint8_t, 65536> SH2_CYCLES = []()
 // What the slave's bus request adds to each of its reads, in hundredths of a cycle (#117): 11.51 less the master's
 // 8.30 for a read of high work RAM, on the console (sdk/tests/bus_timing, docs/decisions.md).
 #define SH2_SLAVE_BUS_REQUEST	321
+// And to each of its instruction fetches that reach the bus (#323): the slave's NOPs from the cache-through partition
+// cost 11.05 cycles a NOP on the console against the master's 6.38 (sdk/tests/bus_timing 0.2.0, S_NOPS_CT and
+// NOPS_CT): (11.05 - 6.38) * 8 cycles over the 11 fetches of the kernel's iteration, 3.40 a fetch.
+#define SH2_SLAVE_FETCH_REQUEST	340
+// A longword write to the associative purge partition costs 1.50 a write on the console from the cache and 6.89 from
+// the cache-through partition against its NOPs' 6.38 (#323, bus_timing's PURGE_WL and PURGE_WL_CT): the half cycle is
+// #227's, the fetch three instructions after meeting the purge in the cache, which readInstr charges a fetch from the
+// bus too. No charge of the purge's own (#323's SH2_PURGE_WRITE joined #227's rule in the merge of 30-11-2026).
 
 // ---------- User break controller (#213) ----------
 // SH7604 hardware manual, section 6 (pp. 107-127). It is not in htmlsaturn's sh2.js: every line is the manual's.
@@ -193,6 +201,7 @@ Sh2::Sh2(Bus& bus, const char* name)
 	// high work RAM costs 11.51 cycles alone, the master's 8.30 (sdk/tests/bus_timing, #117).
 	//? Measured on reads only: its writes and fetches are charged as the master's.
 	this->busArbitration = this->slave ? SH2_SLAVE_BUS_REQUEST : 0;
+	this->busFetchArbitration = this->slave ? SH2_SLAVE_FETCH_REQUEST : 0;
 
 	// BCR1 (0xFFFFFFE0): bit 15 = MASTER, the bit that tells the TWO SH-2s apart. On the
 	// real chip it is set by a pin, so it is READ-ONLY: it survives reset and
@@ -1157,11 +1166,20 @@ uint16_t Sh2::readInstr(uint32_t addr)
 	this->cacheOwedThis = 0;
 	const bool sequential = addr == this->lastFetchAddr + CACHE_FETCH_STEP;
 	this->lastFetchAddr = addr;
+	// A fetch that starts a longword in sequence meets the memory access of three instructions before (#227).
+	const uint32_t contention = (sequential && (addr & CACHE_LONGWORD_MASK) == 0)
+		? (this->cacheOwedHistory >> (CACHE_OWED_BITS * (CACHE_CONTENTION_DISTANCE - 1))) & CACHE_OWED_MASK : 0;
 	if(!this->cacheOn || (addr >> 29) != 0)
 	{
 		// A fetch that reaches the bus costs this CPU the bus's time (#117): the cacheable partition with the cache
 		// off, or the cache-through one.
 		if((addr >> 29) <= 1) this->_busFetchAdd(addr, false);
+		// With the cache on it meets the memory access of three instructions before as a hit does: a purge write from
+		// the cache-through partition costs 6.89 a write on the console against its NOPs' 6.38 (bus_timing's
+		// PURGE_WL_CT and NOPS_CT, #323), the half cycle the cached kernel's purge costs (PURGE_WL 1.50, #227's rule).
+		//? Measured for the purge only: a load or store through the cache from code that fetches past it is charged
+		//? the same.
+		if(this->cacheOn) this->busWait += contention;
 		// PAGE SHORTCUT. Fetch is 13% of the frame (V8 profile, 25-07-2026) and almost
 		// all of that cost is PATH, not work: readInstr -> SH2.readWord (two
 		// range checks) -> Bus.readWord (the page table). Three calls and four
@@ -1183,9 +1201,7 @@ uint16_t Sh2::readInstr(uint32_t addr)
 	// consecutive fetches fall in the same 16-byte line. Remembering it avoids redoing the
 	// search through the 4 ways in the common case (without this the cache cost ~4% of the frame).
 	// The hit still updates the LRU information, as every hit does (8.4.5, p. 222).
-	// A hit that starts a longword in sequence meets the memory access of three instructions before (#227).
-	const uint32_t contention = (sequential && (addr & CACHE_LONGWORD_MASK) == 0)
-		? (this->cacheOwedHistory >> (CACHE_OWED_BITS * (CACHE_CONTENTION_DISTANCE - 1))) & CACHE_OWED_MASK : 0;
+	// A hit that starts a longword in sequence pays the contention above (#227).
 	if(static_cast<int32_t>(addr >> CACHE_LINE_SHIFT) == this->icLastLine)
 	{
 		this->busWait += contention;
@@ -1536,9 +1552,11 @@ void Sh2::_busFetchAdd(uint32_t addr, bool fill)
 	const BusWaits& e = w[(addr & 0x07FFFFFF) >> 16];
 	const uint32_t cost = fill ? e.fill : e.fetch;
 	if(cost == 0) return;
+	// The slave's bus request on a fetch (#323). //? A line fill on the slave is not measured: charged as the master's.
+	const uint32_t request = fill ? 0 : this->busFetchArbitration;
 	const int64_t now = this->cycles * 100 + this->busWait;
 	const uint32_t stall = (this->busFree > now) ? static_cast<uint32_t>(this->busFree - now) : 0;
-	this->busWait += stall + this->busContention + cost;
+	this->busWait += stall + this->busContention + cost + request;
 	this->busHeld += cost + 100;
 	this->busCount++;
 }

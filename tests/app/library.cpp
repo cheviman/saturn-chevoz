@@ -4,14 +4,16 @@
  *                  them: a cue of raw 2352-byte sectors with an audio track, a 2048-byte .iso, a program .bin and a
  *                  lone IP.BIN that are not discs (no ISO 9660 volume after the header), the user's pictures beside a
  *                  disc and in a covers folder. A second Library on the same data folder must open no disc file, and
- *                  a changed disc is read again. The IP.BIN layout is Sega's (ST-040-R4 is not among the manuals the
- *                  repo allows: the offsets are CdReader::parseHeader's, the reader the run uses).
- *    Version:      0.1.1
+ *                  a changed disc is read again. Every disc it lists is the one a run mounts. The IP.BIN layout is
+ *                  Sega's (ST-040-R4 is not among the manuals the repo allows: the offsets are
+ *                  CdReader::parseHeader's, the reader the run uses).
+ *    Version:      0.2.0
  *    Created:      29-11-2026
  *    Modified:     29-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "app/library.h"
+#include "machine/machine.h"
 #include "test_discs.h"
 
 #include <chrono>
@@ -84,9 +86,6 @@ int main(int argc, char** argv)
 	{
 		Library library(dataDir);
 		library.folders = { games.string() };
-		library.downloads = true;
-		library.bios = "bios.bin";
-		check(library.saveSettings(), "settings saved");
 		const std::vector<Disc> discs = scanned(library);
 		check(discs.size() == 3, "three discs found");
 		if(discs.size() != 3)
@@ -127,8 +126,7 @@ int main(int argc, char** argv)
 	}
 	{
 		Library library(dataDir);
-		library.loadSettings();
-		check(library.folders.size() == 1 && library.folders[0] == games.string() && library.downloads && library.bios == "bios.bin", "settings read back");
+		library.folders = { games.string() };
 		const std::vector<Disc> discs = scanned(library);
 		check(discs.size() == 3, "the second start finds the three");
 		check(library.discFilesOpened() == 0, "the second start opens no disc file");
@@ -150,7 +148,7 @@ int main(int argc, char** argv)
 		write(games / "beta.iso", more);
 		fs::remove(games / "sdk" / "hello.iso");
 		Library library(dataDir);
-		library.loadSettings();
+		library.folders = { games.string() };
 		const std::vector<Disc> discs = scanned(library);
 		check(discs.size() == 2 && find(discs, "BETA RACING 2") && !find(discs, "HELLO"), "a changed disc read again, a removed one gone");
 		check(library.discFilesOpened() == 1, "only the changed disc opened");
@@ -165,6 +163,44 @@ int main(int argc, char** argv)
 		library.folders = { (work / "games2").string() };
 		const std::vector<Disc> discs = scanned(library);
 		check(discs.empty(), "a cue's FILE outside its folder is not followed");
+	}
+	{
+		// What the gallery lists is what a run mounts (#263): several loose images in one folder beside a cue's tracks.
+		// The loader took the folder's first cue or image whatever image it was given, so a game started another one.
+		const fs::path mixed = work / "games3";
+		write(mixed / "Alpha (Track 01).bin", image(header("T-0001G", "ALPHA"), SECTOR_RAW, true));
+		write(mixed / "Alpha (Track 02).bin", std::vector<uint8_t>(AUDIO_BYTES, 0));
+		writeText(mixed / "Alpha.cue",
+			"FILE \"Alpha (Track 01).bin\" BINARY\r\n  TRACK 01 MODE1/2352\r\n    INDEX 01 00:00:00\r\n"
+			"FILE \"Alpha (Track 02).bin\" BINARY\r\n  TRACK 02 AUDIO\r\n    INDEX 00 00:00:00\r\n    INDEX 01 00:02:00\r\n");
+		write(mixed / "beta.iso", image(header("T-0002G", "BETA"), SECTOR_USER, true));
+		write(mixed / "gamma.iso", image(header("T-0003G", "GAMMA"), SECTOR_USER, true));
+		write(mixed / "delta.img", image(header("T-0004G", "DELTA"), SECTOR_USER, true));
+		Library library((work / "data3").string() + "/");
+		library.folders = { mixed.string() };
+		const std::vector<Disc> discs = scanned(library);
+		check(discs.size() == 4, "the cue's disc and the three loose images are listed");
+		saturn::machine::build();
+		auto mounted = [](const std::string& path) -> std::string
+		{
+			try { saturn::machine::reader = saturn::machine::loadDiscFromCue(path); }
+			catch(const saturn::machine::DiscError& e) { return std::string("error: ") + e.what(); }
+			const auto* info = saturn::machine::reader->info();
+			return (info ? info->productNumber : std::string("no header")) + ", " +
+				std::to_string(saturn::machine::reader->tracks.size()) + " tracks";
+		};
+		for(const Disc& d : discs)
+		{
+			const std::string expected = d.product + (d.title == "ALPHA" ? ", 2 tracks" : ", 1 tracks");
+			const std::string got = mounted(d.path);
+			if(got != expected) std::printf("  %s: expected %s, mounted %s\n", d.title.c_str(), expected.c_str(), got.c_str());
+			check(got == expected, "the disc listed is the disc mounted");
+		}
+		// A track of a cue is that cue's disc, with its audio; a folder is its cue, as before.
+		check(mounted((mixed / "Alpha (Track 01).bin").string()) == "T-0001G, 2 tracks", "a cue's track mounts the cue");
+		check(mounted((mixed / "Alpha (Track 02).bin").string()) == "T-0001G, 2 tracks", "its audio track too");
+		check(mounted(mixed.string()) == "T-0001G, 2 tracks", "the folder mounts its cue");
+		check(mounted((mixed / "gone.iso").string()).rfind("error: ", 0) == 0, "an image that isn't there is an error, not another disc");
 	}
 	fs::remove_all(work, ec);
 	if(failures) { std::printf("%d failed\n", failures); return 1; }

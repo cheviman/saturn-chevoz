@@ -30,7 +30,6 @@ namespace app
 	// The library's files in the data folder (library.h), the cache's first line (a cache of another layout is read
 	// as none, so the discs are read again rather than misread), the separators of the key and of a cue's FILEs
 	// (, the unit separator, is in no path), the extensions the scan takes.
-	static const char* INI_NAME = "library.ini";
 	static const char* CACHE_NAME = "library-cache.tsv";
 	static const char* STATE_NAME = "library-state.tsv";
 	static const char* FRAMES_DIR = "frames";
@@ -92,37 +91,6 @@ namespace app
 	{
 		quit = true;
 		if(worker.joinable()) worker.join();
-	}
-
-	void Library::loadSettings()
-	{
-		folders.clear();
-		downloads = false;
-		bios.clear();
-		std::ifstream f(fs::path(dataDir) / INI_NAME);
-		if(!f) return;
-		std::string line;
-		while(std::getline(f, line))
-		{
-			if(!line.empty() && line.back() == '\r') line.pop_back();
-			size_t eq = line.find('=');
-			if(eq == std::string::npos) continue;
-			std::string k = line.substr(0, eq);
-			std::string v = line.substr(eq + 1);
-			if(k == "folder") folders.push_back(v);
-			else if(k == "downloads") downloads = (v == "1");
-			else if(k == "bios") bios = v;
-		}
-	}
-
-	bool Library::saveSettings() const
-	{
-		std::ofstream f(fs::path(dataDir) / INI_NAME, std::ios::trunc);
-		if(!f) return false;
-		for(const std::string& folder : folders) f << "folder=" << folder << "\n";
-		f << "downloads=" << (downloads ? "1" : "0") << "\n";
-		f << "bios=" << bios << "\n";
-		return (bool)f;
 	}
 
 	void Library::loadState()

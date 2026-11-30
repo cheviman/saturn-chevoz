@@ -2,7 +2,7 @@
  *    Name:         machine.h
  *    Description:  The emulated console as one machine: its chips, the frame loop, the BIOS and the disc loader, shared
  *                  by saturn_headless and saturn's window (#261: one loader, not two).
- *    Version:      0.1.1
+ *    Version:      0.3.0
  *    Created:      29-11-2026
  *    Modified:     29-11-2026
  *    Author:       Sebastian Toyos
@@ -15,6 +15,7 @@
 #include "vdp1/vdp1.h"
 #include "vdp2/vdp2.h"
 #include "m68k/m68k.h"
+#include "machine/state_io.h"
 #include "cd/cd.h"
 #include "cart/cart.h"
 
@@ -25,8 +26,9 @@
 #include <vector>
 
 // One machine per process: the state headless.cpp kept in file statics (htmlsaturn's index.html globals), moved here
-// as it was, so the headless's runs stay byte for byte what they were. A second machine in one process (a libretro
-// frontend reloading the core, #267) is that issue's to need.
+// as it was, so the headless's runs stay byte for byte what they were. It powers on again in the same process (#332):
+// build() takes apart the machine an earlier power-on left and builds it anew, so saturn's window changes the disc
+// and a libretro frontend reloads its content (#267) without a new process. Two machines at once remain out of reach.
 namespace saturn
 {
 namespace machine
@@ -83,8 +85,16 @@ namespace machine
 	extern bool fullNamesDisc;
 
 	const RegionInfo& currentRegion();
-	// Wires the chips as a console; once per process, before applyBios.
+	// Wires the chips as a console, before applyBios. A machine built before in this process is powered off first
+	// (powerOff), so every power-on starts from the state a fresh process starts from (#332).
 	void build();
+	// Takes the machine apart: the chips, the disc and the cartridge freed, the bus and the scheduler built anew where
+	// they are, and every piece of the machine's state above back to what the process starts with. What the caller
+	// chose for the slot and the backup memories (cartOverride, unformattedBackup, fullNamesDisc) stays: it is the
+	// caller's setting, not the machine's state. What the console's battery keeps across a power cycle (the backup
+	// memory, SMEM, the clock) is not kept here: a fresh process gets the memories from their files (--backup,
+	// --smem-file) and the clock from the bus's constructor, and so does the next power-on.
+	void powerOff();
 	void runFrame();
 	void reset();
 	void applyBios(const std::string& name, const uint8_t* data, size_t size);
@@ -106,6 +116,31 @@ namespace machine
 	};
 	// A .cue or a loose .iso/.bin/.img. Throws DiscError when a file is missing or can't be opened.
 	DiscPeek peekDisc(const std::string& path);
+	// Puts a cartridge in the slot: cartOverride's, or the one `disc`'s serial asks for. loadDiscFromCue calls it; the
+	// window calls it again once the game's own settings are known, before the first frame (#264).
+	void chooseCartridge(CdReader* disc);
+	// The save state (#264): the whole machine between two frames, every chip's members walked by its serialize()
+	// (machine/state_io.h) after this file's own. Taken and loaded only between runFrame() calls.
+	//  - saveState: the bytes, with a header naming this build's state version, the disc's product number and the
+	//    BIOS's hash, so a load into another disc or BIOS is refused instead of running garbage.
+	//  - loadState: throws StateError with the reason and leaves the machine as it was (it takes a state of its own
+	//    first and puts it back).
+	// The disc and the BIOS are not in the state: they are files the load needs mounted as they were.
+	// 2: the padded structs walk their members (StateIo's wholeBytes). 3: the SCU DMA's transfers still to end and the
+	// cycle its engine is free from (#326), with the scheduler's fifth event.
+	const uint32_t STATE_VERSION = 3;
+	std::vector<uint8_t> saveState();
+	void loadState(const std::vector<uint8_t>& bytes);
+	// The product number a state was saved with, without loading it ("" when the bytes aren't a state).
+	std::string stateProduct(const std::vector<uint8_t>& bytes);
+
+	// The console's region (#264): the SMPC's area code, which the BIOS compares with the disc's before it boots it.
+	//  "bios": as the BIOS's header gives it (SystemBus::_detectAreaBios, what every run did before #264);
+	//  "disc": the disc's first area symbol among J, U and E (IP.BIN's area field as cd.cpp's mapRegions reads it);
+	//  "japan", "north-america", "europe": forced. Call after the disc is mounted, before the first frame.
+	// Returns the region now in force, by name.
+	std::string applyRegion(const std::string& mode);
+
 	// Composes the frame into vdp2->fb (RGBA, vdp2->width x vdp2->height). False with the reason when the VDP1's
 	// compose throws; displayOff says whether TVMD's DISP was 0 (the frame is then the blanking's colour, #249).
 	bool composeFrame(bool& displayOff, std::string& error);

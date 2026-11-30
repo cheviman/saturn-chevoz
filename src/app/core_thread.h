@@ -2,7 +2,7 @@
  *    Name:         core_thread.h
  *    Description:  The machine on its own thread for saturn's window (#261): it runs frames paced by the audio,
  *                  composes each one and hands the newest to the interface, which draws it on the GPU.
- *    Version:      0.1.0
+ *    Version:      0.2.0
  *    Created:      29-11-2026
  *    Modified:     29-11-2026
  *    Author:       Sebastian Toyos
@@ -13,6 +13,7 @@
 
 #include <atomic>
 #include <condition_variable>
+#include <functional>
 #include <cstdint>
 #include <mutex>
 #include <string>
@@ -38,6 +39,8 @@ namespace app
 		int width = 0;
 		int height = 0;
 		int64_t number = -1;      // the machine's frame count after it ran (machine::framesEmulated)
+		uint64_t order = 0;       // how many frames the core had handed over with it, 0 for none: it only grows, while
+		                          // `number` goes back when a state of an earlier frame is loaded
 		bool displayOff = false;
 		uint32_t hash = 0;        // FNV-1a 32 of rgba: the frame hash #261 compares with saturn_headless's
 	};
@@ -50,8 +53,11 @@ namespace app
 		int width, height;
 	};
 
-	// The machine is one per process (machine.h), so there is one CoreThread, started once: a second disc in
-	// the same run needs a machine that powers on again, which the machine doesn't do yet. //? #332
+	// machine::CART_BY_SERIAL, which this header doesn't include (core_thread.cpp checks the two agree).
+	const int CORE_CART_BY_SERIAL = -1;
+
+	// The machine is one per process (machine.h), so there is one CoreThread. Each start() powers the machine on
+	// anew (machine::build, #332): a second disc in the same run starts from the state a fresh process starts from.
 	class CoreThread
 	{
 	public:
@@ -60,16 +66,16 @@ namespace app
 		explicit CoreThread(SDL_AudioStream* audio);
 		~CoreThread();
 
-		// Loads the BIOS and the disc, then starts the thread. False with the reason in `error`, and nothing runs.
-		// `maxFrames` > 0 stops the run after that many frames (the hash check); unpaced runs ignore the audio.
+		// Powers the machine on with the BIOS and the disc, then starts the thread. False with the reason in `error`,
+		// and nothing runs. `maxFrames` > 0 stops the run after that many frames (the hash check); unpaced runs ignore
+		// the audio. A run going is refused: stop() it first.
 		bool start(const std::string& biosPath, const std::string& discPath, int64_t maxFrames, bool unpaced,
 			std::string& error);
 		void stop();
 
 		// A run is going (stop() ends it: started() is false again, and the machine has run, see ran()).
 		bool started() const { return thread.joinable(); }
-		// The machine has powered on in this process: a second start() is refused until it can power on again
-		// (//? #332).
+		// The machine has powered on in this process at least once.
 		bool ran() const { return hasRun; }
 		bool finished() const { return done.load(); }
 		void setPaused(bool on);
@@ -78,7 +84,7 @@ namespace app
 		void stepFrame();
 		void setPad(int port, PadBytes pad);
 
-		// Copies the newest frame into `out` when it is newer than out.number. False when there is none newer.
+		// Copies the newest frame into `out` when it was handed over after it (Frame::order). False when there is none.
 		bool takeFrame(Frame& out);
 		// Why the run stopped by itself (a compose error), empty while it runs.
 		std::string failure() const;
@@ -90,9 +96,76 @@ namespace app
 		std::string discProduct() const { return product; }
 		// Every frame's hash of a run with a frame cap, in order; read it once finished() is true.
 		const std::vector<FrameHash>& frameHashes() const { return hashes; }
+		// The machine's fields of saturn_headless --trace's line for a capped run's last frame, from "f=" to "rt=" (its
+		// line less the frame's audio, " an=" on): what #332 compares to say a power-on reached a fresh process's
+		// state, memories and CPUs included, not only the picture. Empty for a run without a cap.
+		const std::string& endState() const { return endStateText; }
+
+		// Save states (#264). The machine is the core thread's alone, so a save or a load is a request it takes
+		// between two frames (paused or not); the interface asks and later reads the answer.
+		//  - saveState: the state and a thumbnail of the newest frame to `path` (state_slots.h's file).
+		//  - loadState: the state from `path`; on success the frame it holds is composed and handed over at once,
+		//    and the audio queued ahead is dropped (it belongs to the run that was left).
+		void saveState(const std::string& path, int slot);
+		void loadState(const std::string& path);
+		// True while a request waits or runs.
+		bool stateBusy() const { return stateRequest.load() != STATE_NONE || stateServing.load(); }
+		// The last request's result: true with what was done, false with why not; read once (it is then cleared).
+		bool takeStateResult(bool& ok, std::string& message);
+		// The --frame-hashes run's control points (#264): save at frame N into `path`, or load `path` before the
+		// first frame, from the command line.
+		void saveAtFrame(int64_t frame, const std::string& path) { saveFrame = frame; saveFramePath = path; }
+		void loadBeforeStart(const std::string& path) { loadFirstPath = path; }
+
+		// Backup RAM files (#264): the internal memory's and the cartridge's, read when the disc is mounted (a file
+		// that isn't there yet is not an error: the console's memory runs and the file is written later) and written
+		// back once a game has written to the memory and BACKUP_WRITE_FRAMES frames have passed, and when the run
+		// ends. Empty paths: nothing is read or written. Set before start().
+		// The files are <folder>/<product>.internal.bkr and <product>.cart.bkr, or shared.internal.bkr and
+		// shared.cart.bkr when `shared` (one memory for every game, as one console's).
+		void setBackupFolder(const std::string& folder, bool shared) { backupFolder = folder; backupShared = shared; }
+		const std::string& internalBackupFile() const { return backupPath; }
+		const std::string& cartBackupFile() const { return cartBackupPath; }
+		// The region (machine::applyRegion's mode), applied once the disc is mounted; regionName() is the result.
+		// Called on start()'s thread once the disc is mounted, with its product number, before the region and the
+		// backup memories are applied: the per-game settings set them there (#264).
+		void onDiscMounted(std::function<void(const std::string&)> callback) { discMounted = std::move(callback); }
+		void setRegion(const std::string& mode) { regionMode = mode; }
+		// The cartridge for the next start (machine::CART_OPTIONS's type, or machine::CART_BY_SERIAL): set by the
+		// disc-mounted callback, so a game's own Expansion setting picks it (#264).
+		void setCart(int type) { cartType = type; }
+		std::string regionName() const { return regionText; }
+		// Frames of sound queued ahead of the speakers (Settings, Audio: latency), 1 to 8.
+		void setAudioLead(int lead) { audioLeadFrames = lead < 1 ? 1 : (lead > 8 ? 8 : lead); }
+		// What the files said when the disc was mounted, for the menu ("loaded", "new", or why not).
+		std::string backupStatus() const;
 
 	private:
 		void run();
+		void serveStateRequest(const Frame& shown);
+		bool loadStateFile(const std::string& path, std::string& message);
+		void publishFrame(Frame& made);
+		uint64_t published = 0;           // guarded by lock: Frame::order's count, one for every run
+		void writeBackups();
+		std::string backupFolder, backupPath, cartBackupPath, backupText, regionMode = "bios", regionText;
+		int cartType = CORE_CART_BY_SERIAL;
+		bool backupShared = false;
+		std::function<void(const std::string&)> discMounted;
+		std::atomic<int> audioLeadFrames{3};
+		int64_t backupDirtySince = -1;    // the frame the memory was first seen written since the last write, -1 none
+
+		static const int STATE_NONE = 0, STATE_SAVE = 1, STATE_LOAD = 2;
+		// The kind, the path and the slot change together under `lock`; the core takes all three at once and clears
+		// the kind, so a request made while another is served waits its turn instead of being cleared with it.
+		std::atomic<int> stateRequest{STATE_NONE};
+		std::atomic<bool> stateServing{false};
+		std::string statePath;            // guarded by lock, with stateSlot
+		int stateSlot = 0;
+		bool stateResultReady = false;    // guarded by lock, with stateOk and stateMessage
+		bool stateOk = false;
+		std::string stateMessage;
+		int64_t saveFrame = -1;
+		std::string saveFramePath, loadFirstPath;
 
 		SDL_AudioStream* audio;
 		std::thread thread;
@@ -107,6 +180,7 @@ namespace app
 		bool hasRun = false;
 		std::string title, product;
 		std::vector<FrameHash> hashes;
+		std::string endStateText;
 
 		mutable std::mutex lock;          // guards newest, pads, failureText
 		std::condition_variable wake;     // a pause lifted, a step asked for, or stop
