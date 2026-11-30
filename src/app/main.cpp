@@ -239,6 +239,7 @@ namespace app
 	//   expect opened <n>     expect cached <n>    log <text>              quit
 	//   downloads <on|off>    find-covers          (the network checks' control: the settings' checkbox and button)
 	//   mouse <x> <y>         click                dclick                  (design points, times the display scale)
+	//   minimise              (the window; nothing after it runs: a minimised window's script waits)
 	//   expect selected <text>   expect running|settings|keyboard <0|1>   expect tab <n>
 	// "focus" matches the focused card's title, any case; "favourite" a disc's title marked favourite; "opened" and
 	// "cached" the library's discFilesOpened() and discsFromCache(). <file>.log gets each line with what the gallery
@@ -312,7 +313,8 @@ namespace app
 			const std::string state = " | focus=\"" + gallery.focusedTitle + "\" shown=" + std::to_string(gallery.shown) +
 				" tab=" + std::to_string(gallery.tab) + " search=\"" + gallery.search + "\" keyboard=" +
 				(gallery.keyboardOpen ? "1" : "0") + " settings=" + (app.settingsPageOpen ? std::to_string(app.settingsSection + 1) : std::string("0")) + " selected=\"" + gallery.selectedKey + "\"" + " running=" +
-				(core.started() ? "1" : "0") + " disc=\"" + app.discPath + "\" mouse=" +
+				(core.started() ? "1" : "0") + " frames=" + std::to_string(core.frameCount()) + " paused=" + (core.paused() ? "1" : "0") +
+				" disc=\"" + app.discPath + "\" mouse=" +
 				std::to_string((int)ImGui::GetIO().MousePos.x) + "," + std::to_string((int)ImGui::GetIO().MousePos.y) + " over=\"" +
 				(ImGui::GetCurrentContext()->HoveredWindow ? ImGui::GetCurrentContext()->HoveredWindow->Name : "") + "\" active=" +
 				std::to_string(ImGui::GetCurrentContext()->ActiveId) + " hovered=" + std::to_string(ImGui::GetCurrentContext()->HoveredId) +
@@ -395,6 +397,7 @@ namespace app
 				app.requests.saveSettings = true;
 			}
 			else if(verb == "find-covers") { if(covers) covers->find(library.discs()); }
+			else if(verb == "minimise") SDL_MinimizeWindow(window);
 			else if(verb == "quit") app.requests.quit = true;
 			else { say(head + line + " FAIL unknown line"); failed = true; return; }
 			say(head + line + state);
@@ -800,6 +803,16 @@ namespace app
 						}
 					}
 				}
+				if(hashFrames > 0 && core.started() && core.finished())
+				{
+					// The gallery-started run, hashed as the command line's: written once it has run its frames, before
+					// the wait of a minimised window, where the game runs on and this wasn't looked at.
+					core.takeFrame(frame);
+					core.stop();
+					endPlay(playing, library, &pictures, frame);
+					if(!writeHashes(core, options.hashes)) exitCode = 1;
+					app.requests.quit = true;
+				}
 				if(done || app.requests.quit) break;
 				if(SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED) { SDL_Delay(MINIMISED_WAIT_MS); continue; }
 				const Uint64 ticks = SDL_GetTicks();
@@ -849,15 +862,6 @@ namespace app
 				}
 				if(playing.active && core.started() && !core.paused() && !core.finished()) playing.seconds += elapsed;
 				if(!core.failure().empty() && app.notice.empty()) app.notice = core.failure();
-				if(hashFrames > 0 && core.started() && core.finished())
-				{
-					// The gallery-started run, hashed as the command line's: written once it has run its frames.
-					core.takeFrame(frame);
-					core.stop();
-					endPlay(playing, library, &pictures, frame);
-					if(!writeHashes(core, options.hashes)) exitCode = 1;
-					app.requests.quit = true;
-				}
 
 				// While a game runs in a window, the window keeps the picture's 4:3, so the picture touches every edge;
 				// the start screen and full screen are free.
@@ -881,9 +885,7 @@ namespace app
 #if SATURN_DEV_LAYER
 				if(app.devVisible) ImGui::DockSpaceOverViewport(0, nullptr, ImGuiDockNodeFlags_PassthruCentralNode);
 #endif
-				// The Settings page covers the window, so the gallery under it is neither drawn nor driven; its focus
-				// comes back to the grid when the page closes.
-				if(app.settingsPageOpen) gallery.focusGrid = true;
+				// The Settings page covers the window, so the gallery under it is neither drawn nor driven.
 				if(app.galleryShown && !app.guideOpen && !app.settingsPageOpen)
 				{
 					GalleryModel model;

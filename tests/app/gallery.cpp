@@ -296,6 +296,31 @@ int main()
 	m = click(1280 - 24 - 60 - 24 - 19, 32, false);
 	checkInt("17. a click on the gear asks for the settings", 1, m.settings ? 1 : 0);
 
+	// 18. The gallery isn't drawn while the Settings page or a game covers it; when it comes back, ImGui gives its
+	// window a first focus of its own on the first card, and the card left must keep the selection and the focus.
+	io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
+	press(ImGuiKey_GamepadFaceRight);
+	press(ImGuiKey_GamepadDpadRight);
+	const std::string left = state.focusedTitle;
+	checkStr("18. the card left", "DELTA FORCE", left);
+	for(int round = 0; round < 2; round++)
+	{
+		for(int i = 0; i < 5; i++)
+		{
+			ImGui_ImplNullPlatform_NewFrame();
+			ImGui_ImplNullRender_NewFrame();
+			io.DisplaySize = ImVec2(WIN_W, WIN_H);
+			ImGui::NewFrame();
+			ImGui::Begin("over");
+			ImGui::Button("a button");
+			ImGui::End();
+			ImGui::Render();
+		}
+		for(int i = 0; i < 5; i++) frame();
+		checkStr("18. back on the card left", left, state.focusedTitle);
+		checkStr("18. the card left is the one selected", discs[3].key(), state.selectedKey);
+	}
+
 	ImGui_ImplNullRender_Shutdown();
 	ImGui_ImplNullPlatform_Shutdown();
 	ImGui::DestroyContext();

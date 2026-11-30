@@ -244,7 +244,11 @@ namespace app
 			ImGui::SetFocusID(ImGui::GetItemID(), ImGui::GetCurrentWindow());
 			ImGui::SetNavCursorVisible(false);
 		}
-		if(pressed || focused || (hovered && (delta.x != 0.0f || delta.y != 0.0f))) state.selectedKey = d.key();
+		// While the grid asks for the focus back, the one on a card is ImGui's, not the user's choice: when the gallery
+		// comes back (from the Settings page or a game) ImGui gives its window a first focus on the next frame, the
+		// first card, and that took the selection from the card left (seen in the window, 29-11-2026).
+		const bool chosen = focused && !state.focusGrid;
+		if(pressed || chosen || (hovered && (delta.x != 0.0f || delta.y != 0.0f))) state.selectedKey = d.key();
 		if(focused)
 		{
 			state.focusedTitle = d.title;
@@ -634,6 +638,8 @@ namespace app
 		ImGui::PushStyleColor(ImGuiCol_WindowBg, theme::BG);
 		ImGui::Begin("gallery", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings
 			| ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+		// Back from the Settings page, the guide or a game: the focus goes to the selected card.
+		if(ImGui::IsWindowAppearing()) state.focusGrid = true;
 		const bool modal = state.keyboardOpen;
 
 		// The pad's own buttons, while no panel is over the gallery: LB and RB change tab, Start opens the settings,
