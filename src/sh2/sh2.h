@@ -218,6 +218,7 @@ public:
 	{
 		uint32_t ocra, ocrb, remainder, shift, period;
 		bool active;
+		uint8_t flagsRead;   // FTCSR's flags read while they were 1: a 0 written to one of these clears it (#327)
 	} frt;
 	struct Wdt
 	{
