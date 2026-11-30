@@ -1,9 +1,9 @@
 /**
  *    Name:         cart.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.2.1
+ *    Version:      0.2.2
  *    Created:      17-11-2026
- *    Modified:     23-11-2026
+ *    Modified:     29-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -314,11 +314,15 @@ uint32_t Cartridge::_busOpen(int size) const
 //   BACKUP: format and persistence
 // ==================================================================
 
-// Leaves the backup cart like one freshly formatted by the BIOS.
-// Ported from FormatBackupRam (Yabause memory.c): the signature "BackUpRam Format"
-// repeated 4 times in the ODD bytes, with the EVEN ones at 0xFF, and the rest
-// of the area at even=0xFF / odd=0x00.
-//ok, 16-07-2026
+// Leaves the backup cart like one freshly formatted by the BIOS: the signature "BackUpRam Format"
+// repeated over the whole first block (cart.h has its size for each cartridge) in the ODD bytes, with
+// the EVEN ones at 0xFF, and the rest of the area at even=0xFF / odd=0x00. It was ported from
+// FormatBackupRam (Yabause memory.c), which repeats it 4 times whatever the cartridge: 64 bytes, the
+// internal memory's block and not a cartridge's (#340). sdk/tests/save.py checks it byte for byte
+// against the BIOS's own format.
+//? That format ran on blankBackup()'s zeros: whether it clears what an already used cartridge holds
+//? past the first block is not measured.
+//ok, 29-11-2026
 void Cartridge::formatBackup()
 {
 	if(!this->bupram) return;
@@ -326,17 +330,13 @@ void Cartridge::formatBackup()
 	const size_t n = b.size();
 	const char* f = CART_SIGNATURE_BACKUP;
 	const size_t f_len = strlen(f);
+	const size_t signature = this->type == BACKUP_4M ? CART_BACKUP_SIGNATURE_BYTES_32MBIT : CART_BACKUP_SIGNATURE_BYTES;
 
-	// Header: 4 repetitions x 16 characters x 2 bytes = 0x80 bytes.
-	for(int rep = 0; rep < 4; rep++)
-		for(size_t c = 0; c < f_len; c++)
-		{
-			b[(rep * 32) + c * 2]     = 0xFF;                  // even: open bus
-			b[(rep * 32) + c * 2 + 1] = static_cast<uint8_t>(f[c]);       // odd: the signature
-		}
-
-	// Rest of the area: empty.
-	for(size_t i = 0x80; i < n; i += 2) { b[i] = 0xFF; b[i + 1] = 0x00; }
+	for(size_t c = 0; c < n / 2; c++)
+	{
+		b[c * 2]     = 0xFF;                                                             // even: open bus
+		b[c * 2 + 1] = c < signature ? static_cast<uint8_t>(f[c % f_len]) : 0x00;        // odd: the signature, then empty
+	}
 
 	this->dirty = true;
 }

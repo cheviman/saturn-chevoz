@@ -3,12 +3,13 @@
 # Description:  (#150) Checks that saturn_headless keeps both backup memories between runs: run 1 of a disc that
 #               saves by itself writes the image, run 2 loads it and sees the same bytes, and the controls (no
 #               image, --unformatted, the four cartridge sizes, the usage errors) give what is computed here.
-#               The expected images are computed, never read from a run: the emulator's own format (bus.js and
-#               cart.js formatBackup, ported from Yabause), which is a model, not what a console leaves.
+#               The expected images are computed, never read from a run: the formats are the ones the US BIOS
+#               1.01a's own format leaves in each memory, which sdk/tests/save.py compares with the emulator's byte
+#               for byte (#340). //? Not compared with what a console leaves.
 #               Prints "ok <name>" or "FAIL <name>: <detail>" per check.
-# Version:      0.1.0
+# Version:      0.1.1
 # Created:      22-11-2026
-# Modified:     22-11-2026
+# Modified:     29-11-2026
 # Author:       Sebastian Toyos
 #
 #     py emu/tests/compare/backup_images.py <saturn_headless> <bios file> <roms dir> <work dir> [--frames N]
@@ -38,8 +39,12 @@ CART_SIZES = {
 # Internal backup image size: the 64 Kbyte region at 0x00180000 (SCU User's Manual, third version, Figure 1.3, p. 4).
 INTERNAL_SIZE = 0x10000
 
-# The format signature the emulator writes (bus.js and cart.js formatBackup).
+# The format signature, repeated over a memory's first block.
 SIGNATURE = b"BackUpRam Format"
+
+# That block's bytes of memory in each cartridge, as the BIOS's format fills it (measured 29-11-2026, #340); the
+# internal memory's is 64.
+CART_SIGNATURE_BYTES = {0x100000: 512, 0x200000: 512, 0x400000: 512, 0x800000: 1024}
 
 # Default frames if --frames is not given
 DEFAULT_FRAMES = 3000
@@ -60,16 +65,14 @@ def blank_internal():
 
 
 def formatted_cart(size):
-	"""The cartridge as the emulator formats it when it is created (cart.js formatBackup): even bytes 0xFF, the
-	signature four times in the odd bytes of the first 128, odd bytes 0x00 elsewhere."""
+	"""The cartridge as the BIOS formats it and the emulator gives it: even bytes 0xFF, the signature over the first
+	block in the odd bytes, odd bytes 0x00 elsewhere."""
 	buf = bytearray(size)
 	for i in range(0, size, 2):
 		buf[i] = 0xFF
 		buf[i + 1] = 0x00
-	for rep in range(4):
-		for c in range(16):
-			buf[rep * 32 + c * 2] = 0xFF
-			buf[rep * 32 + c * 2 + 1] = SIGNATURE[c]
+	for i in range(CART_SIGNATURE_BYTES[size]):
+		buf[2 * i + 1] = SIGNATURE[i % 16]
 	return bytes(buf)
 
 
