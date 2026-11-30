@@ -2,7 +2,7 @@
  *    Name:         machine.h
  *    Description:  The emulated console as one machine: its chips, the frame loop, the BIOS and the disc loader, shared
  *                  by saturn_headless and saturn's window (#261: one loader, not two).
- *    Version:      0.1.0
+ *    Version:      0.1.1
  *    Created:      29-11-2026
  *    Modified:     29-11-2026
  *    Author:       Sebastian Toyos
@@ -90,8 +90,22 @@ namespace machine
 	void applyBios(const std::string& name, const uint8_t* data, size_t size);
 	bool readBackupImage(const std::string& path, uint8_t* dest, size_t size, bool& loaded, std::string& error);
 	bool writeBackupImage(const std::string& path, const uint8_t* data, size_t size);
-	// A folder, a disc folder or a loose .cue/.iso/.bin/.img, mounted on the bus with its cartridge. Throws DiscError.
+	// A folder, a disc folder or a loose .cue/.chd/.iso/.bin/.img, mounted on the bus with its cartridge. Throws DiscError.
 	std::unique_ptr<CdReader> loadDiscFromCue(const std::string& path);
+	// What the gallery (#263) reads of a disc without mounting it: track 1's first PEEK_SECTORS sectors, enough for
+	// the IP.BIN in sector 0 (CdReader::info()) and the ISO 9660 volume descriptor in sector 16 (rootDir), at the
+	// largest sector a track has (raw, 2352 bytes).
+	const size_t PEEK_SECTORS = 32;
+	const size_t PEEK_SECTOR_MAX = 2352;
+	struct DiscPeek
+	{
+		std::unique_ptr<CdReader> reader;   // the head of track 1, loaded as a loose image
+		std::string trackFile;              // the file holding track 1: the cue's first FILE, or the image itself
+		std::vector<std::string> files;     // every FILE of a cue, resolved as the loader resolves them; empty for an image
+		int filesOpened = 0;                // the cue and the track file: what a scan that peeks opens
+	};
+	// A .cue or a loose .iso/.bin/.img. Throws DiscError when a file is missing or can't be opened.
+	DiscPeek peekDisc(const std::string& path);
 	// Composes the frame into vdp2->fb (RGBA, vdp2->width x vdp2->height). False with the reason when the VDP1's
 	// compose throws; displayOff says whether TVMD's DISP was 0 (the frame is then the blanking's colour, #249).
 	bool composeFrame(bool& displayOff, std::string& error);
