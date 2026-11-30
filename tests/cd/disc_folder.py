@@ -7,10 +7,11 @@ Description:  The emulator's disc folders against satdisc (#70): for each folder
               differ (the dates are compared), and with SOURCE_DATE_EPOCH unset the emulator's image is the one
               dated DISC_FOLDER_DATE (two runs give the same hash). Each folder in both of satdisc's names (#248):
               Level 1, and full ISO 9660 names (satdisc iso --full-names, the headless's --full-names); control: the
-              Level 1 image of the folder against its full names one, the same only where every name is 8.3.
-Version:      0.2.0
+              Level 1 image of the folder against its full names one, the same only where every name is 8.3, which
+              the script works out from each folder's names (#337).
+Version:      0.3.0
 Created:      29-11-2026
-Modified:     29-11-2026
+Modified:     30-11-2026
 Author:       Sebastian Toyos
 
 Usage: disc_folder.py <satdisc> <test_cd_disc_folder> [<disc folder>...]
@@ -46,10 +47,41 @@ FOLDERS = {
 	"long": {"A.BIN": 3000, "ABS.TXT": 6, "BIB.TXT": 6, "CPY.TXT": 6, "IP.BIN": 4352, "data/GROUND.bin": 2048,
 		"data/testgrass.aseprite": 300, "data/overworld_tileset_grass.aseprite": 700},
 }
-# The folders whose names are all 8.3 d-characters: their full names image is their Level 1 one.
-SAME_IN_BOTH = {"flat"}
+# Level 1's names (ECMA-119 10.1, docs/decisions.md #195): a file's name up to 8 d-characters and its extension up to 3,
+# a folder's name up to 8.
+LEVEL1_NAME_MAX = 8
+LEVEL1_EXTENSION_MAX = 3
+# The d-characters (ECMA-119 7.4.1): capitals, digits and the low line.
+D_CHARACTERS = frozenset(b"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")
 # satdisc's switch and test_cd_disc_folder's (the headless's) for each of the two names.
 NAMES = {"level1": [], "full": ["--full-names"]}
+
+
+def d_characters(name):
+	"""A name in d-characters as both of satdisc's names write it (docs/decisions.md, #195 and #248): lower case to
+	capitals, any other byte of its UTF-8 to '_'."""
+	return bytes(b if b in D_CHARACTERS else ord("_") for b in name.upper().encode("utf-8"))
+
+
+def all_8_3(folder):
+	"""True when every name under the folder, in d-characters, is already 8.3: the only difference between the two
+	names (docs/decisions.md, #248) is where they cut, 8 and 3 for Level 1 and 30 for full names, after the same
+	d-characters, so such a tree is the same image both ways ("A tree of 8.3 names is the same image with the switch
+	and without it"). The extension is what follows the last '.'; a folder's name has none, its '.' is a '_'.
+	The root's IP.BIN is 8.3 and is counted like the rest."""
+	#? Files satdisc leaves off the disc (it skips dotfiles and ~ backups) are counted too: docs/decisions.md doesn't
+	#  name them, so a folder holding a long one would be judged not 8.3.
+	for p in folder.rglob("*"):
+		if p.is_dir():
+			if len(d_characters(p.name)) > LEVEL1_NAME_MAX:
+				return False
+			continue
+		stem, dot, extension = p.name.rpartition(".")
+		if not dot:
+			stem, extension = p.name, ""
+		if len(d_characters(stem)) > LEVEL1_NAME_MAX or len(d_characters(extension)) > LEVEL1_EXTENSION_MAX:
+			return False
+	return True
 
 
 def run(cmd, date):
@@ -98,8 +130,9 @@ def main():
 					(names, None, images[names, DISC_FOLDER_DATE], True,
 						"SOURCE_DATE_EPOCH unset: satdisc's image of DISC_FOLDER_DATE"),
 				]
-			# The folder's other names (#248): the same image only when every name is 8.3.
-			checks.append(("level1", DATE, images["full", DATE], folder.name in SAME_IN_BOTH,
+			# The folder's other names (#248): the same image only when every name is 8.3, worked out from the folder's
+			# names, so a folder given on the command line gets its own expectation (#337).
+			checks.append(("level1", DATE, images["full", DATE], all_8_3(folder),
 				"control: satdisc's full names image against the Level 1 one"))
 			for names, date, iso, same, what in checks:
 				res = run([checker, str(folder), str(iso), *NAMES[names]], date)
