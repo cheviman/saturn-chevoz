@@ -4,9 +4,9 @@
  *                  the interpreter's execute() and the code the translator emits (#56) both call them,
  *                  so the translated code and the interpreter are one model of the CPU. sh2-ops.def
  *                  lists them with their codes.
- *    Version:      0.1.1
+ *    Version:      0.1.2
  *    Created:      26-11-2026
- *    Modified:     29-11-2026
+ *    Modified:     30-11-2026
  *    Author:       Sebastian Toyos
  */
 #pragma once
@@ -282,7 +282,7 @@ inline void Sh2::opMovWLoadPc(uint16_t op)
 {
 	const int n = (op >> 8) & 0xF;
 	const uint32_t a = ((static_cast<uint32_t>(pc) + 2) + ((op & 0xFF) << 1)) & 0xFFFFFFFF;
-	if(pcRelativeErrs(a)) _addressError(a, 2, "PC-relative read", _aeLate(a, false));
+	if(pcRelativeErrs(a)) _addressError(a, 2, "PC-relative read", _aeLate(a, 2, false));
 	r[n] = static_cast<int32_t>(sign16(readWord(a)));
 }
 
@@ -304,7 +304,7 @@ inline void Sh2::opMovLLoadPc(uint16_t op)
 {
 	const int n = (op >> 8) & 0xF;
 	const uint32_t a = ((((static_cast<uint32_t>(pc) + 2) & 0xFFFFFFFC) & 0xFFFFFFFF) + ((op & 0xFF) << 2)) & 0xFFFFFFFF;
-	if(pcRelativeErrs(a)) _addressError(a, 4, "PC-relative read", _aeLate(a, false));
+	if(pcRelativeErrs(a)) _addressError(a, 4, "PC-relative read", _aeLate(a, 4, false));
 	r[n] = static_cast<int32_t>(readLong(a));
 }
 

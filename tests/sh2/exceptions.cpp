@@ -8,12 +8,12 @@
  *                  values are written from the SH7604 hardware manual, section 4, not read from the emulator.
  *                  It builds against the core before #72 too, and fails there: that is the control. Since #162 and
  *                  #164 the address errors expect what the console measured (#161's disc, docs/decisions.md).
- *                  Since #233, what a misaligned access reads and writes on the system bus, disc 0.4.0's rows
- *                  53-82: each row's bytes from the console's photo (today //? placeholders, pending) and the
- *                  native's current rule beside them as the control, which must fail where the console differs.
- *    Version:      0.3.0
+ *                  Since #233, what a misaligned access reads and writes on the system bus, disc 0.4.2's rows
+ *                  53-82: each row's bytes from the console's photos (30-11-2026) and the native's rule before
+ *                  #233 (the bytes at the address as given) beside them as the control, which fails every row.
+ *    Version:      0.4.0
  *    Created:      22-11-2026
- *    Modified:     29-11-2026
+ *    Modified:     30-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "bus.h"
@@ -297,6 +297,16 @@ void runOne(FlatBus& bus, saturn::Sh2& cpu, uint16_t op, uint32_t r1, int n)
 	steps(cpu, n);
 }
 
+// One instruction at CODE + 2, after a NOP at CODE: the second half of a fetch longword (#233's word write).
+void runOneSecondHalf(FlatBus& bus, saturn::Sh2& cpu, uint16_t op, uint32_t r1, int n)
+{
+	setup(bus, cpu);
+	put16(bus, CODE, OP_NOP);
+	put16(bus, CODE + 2, op);
+	cpu.r[1] = static_cast<int32_t>(r1);
+	steps(cpu, n);
+}
+
 // A delayed branch at CODE with `slot` in its delay slot, run for `n` steps.
 void runBranch(FlatBus& bus, saturn::Sh2& cpu, uint16_t branch, uint16_t slot, int n)
 {
@@ -307,11 +317,11 @@ void runBranch(FlatBus& bus, saturn::Sh2& cpu, uint16_t branch, uint16_t slot, i
 }
 
 // ---- #233: what a misaligned access reads and writes on the system bus ----
-// sdk/tests/sh2_exceptions 0.4.0's rows 53-82, on the native's SystemBus (high work RAM, low work RAM), each as
+// sdk/tests/sh2_exceptions 0.4.2's rows 53-82, on the native's SystemBus (high work RAM, low work RAM), each as
 // the disc makes it: a cache line of MIS_PATTERN_FIRST, +1, ..., one access at MIS_TARGET + the row's offset
 // followed by three ADD #1,R6, the bytes read back through the cache-through partition after the handler. The
 // SH7604 manual leaves the bytes open ("the data accessed cannot be guaranteed", 2.2.2, p. 18); the console's
-// photo of disc 0.4.0 (pages 4 and 5) answers, and its values go into kMisConsole.
+// photos of disc 0.4.2's pages 4 and 5 (30-11-2026, docs/decisions.md) answer, and their values are kMisConsole.
 constexpr uint32_t MIS_SPAN = 16;                  // a cache line: the disc's CPU_CACHE_LINE_SIZE
 constexpr uint32_t MIS_TARGET = 4;                 // the longword the accesses aim at, in the line's middle
 constexpr uint32_t MIS_SHOWN = 8;                  // the bytes the disc shows, from MIS_TARGET
@@ -323,6 +333,7 @@ constexpr uint32_t MIS_FIRST_ID = 53;
 constexpr uint32_t MIS_ADDS = 3;                   // cases.sx's NONE_ADDS
 constexpr int MIS_STEPS_MAX = 8;                   // the access, the ADDs, the exception: room to spare
 constexpr uint32_t MIS_LATE = 1;                   // the console's late address error after a MOV (#162): one ADD
+constexpr uint32_t MIS_LATE_WORD_WRITE = 2;        // and after the rows' word writes (#233, AE_LATE_WORD_WRITE)
 
 // The system bus: high work RAM at H'06000000, low work RAM at H'00200000, through the cache-through partition
 // by A31-A29 = 001 (table 8.2, p. 216). The disc's lines: its _mis_high is somewhere in high work RAM; here a
@@ -391,41 +402,47 @@ struct MisExpect
 };
 
 
-//? The console's answer for each row, from the photo of disc 0.4.0's pages 4 (53-72) and 5 (73-82). Not measured
-//? yet: every row is pending, and the test checks the native's current rule as the control alone. When the
-//? photo is read, each row gets known = true and its values: {true, {vector, {8 bytes}, flag, R3 or
-//? MIS_RD_UNSET, R6}}. Placeholders are all zero, which no row of either rule can show (the vector is 9).
+// The console's answer for each row, read from the photos of disc 0.4.2's pages 4 (53-72) and 5 (73-82) on a US
+// Model 2 with SAROO 0.9, 30-11-2026 (docs/decisions.md, #233). Every row took vector 9 with the guard bytes and the
+// cache's view unchanged (flag ' '). The bytes are the 8 from MIS_TARGET: the pattern 84-8B, with the write where
+// the bus put it; R3 what a read loaded; R6 the ADDs that ran, one, and two after a word write.
+constexpr std::array<uint8_t, MIS_SHOWN> MIS_PATTERN_KEPT = {0x84, 0x85, 0x86, 0x87, 0x88, 0x89, 0x8A, 0x8B};
+constexpr std::array<uint8_t, MIS_SHOWN> MIS_LONG_AT_4 = {0xC1, 0xC2, 0xC3, 0xC4, 0x88, 0x89, 0x8A, 0x8B};
+constexpr std::array<uint8_t, MIS_SHOWN> MIS_LONG_LOW_AT_6 = {0x84, 0x85, 0xC3, 0xC4, 0x88, 0x89, 0x8A, 0x8B};
+constexpr std::array<uint8_t, MIS_SHOWN> MIS_WORD_AT_4 = {0xD1, 0xD2, 0x86, 0x87, 0x88, 0x89, 0x8A, 0x8B};
+constexpr std::array<uint8_t, MIS_SHOWN> MIS_WORD_AT_6 = {0x84, 0x85, 0xD1, 0xD2, 0x88, 0x89, 0x8A, 0x8B};
+constexpr uint32_t VEC_AE = VEC_CPU_ADDRESS_ERROR;
 const MisExpect kMisConsole[MIS_ROWS] = {
-	{false, {}},   //? 53 HT LW1
-	{false, {}},   //? 54 HT LW2
-	{false, {}},   //? 55 HT LW3
-	{false, {}},   //? 56 HT WW1
-	{false, {}},   //? 57 HT WW3
-	{false, {}},   //? 58 HT LR1
-	{false, {}},   //? 59 HT LR2
-	{false, {}},   //? 60 HT LR3
-	{false, {}},   //? 61 HT WR1
-	{false, {}},   //? 62 HT WR3
-	{false, {}},   //? 63 HC LW1
-	{false, {}},   //? 64 HC LW2
-	{false, {}},   //? 65 HC LW3
-	{false, {}},   //? 66 HC WW1
-	{false, {}},   //? 67 HC WW3
-	{false, {}},   //? 68 HC LR1
-	{false, {}},   //? 69 HC LR2
-	{false, {}},   //? 70 HC LR3
-	{false, {}},   //? 71 HC WR1
-	{false, {}},   //? 72 HC WR3
-	{false, {}},   //? 73 LT LW1
-	{false, {}},   //? 74 LT LW2
-	{false, {}},   //? 75 LT LW3
-	{false, {}},   //? 76 LT WW1
-	{false, {}},   //? 77 LT WW3
-	{false, {}},   //? 78 LT LR1
-	{false, {}},   //? 79 LT LR2
-	{false, {}},   //? 80 LT LR3
-	{false, {}},   //? 81 LT WR1
-	{false, {}},   //? 82 LT WR3
+	{true, {VEC_AE, MIS_LONG_AT_4, ' ', MIS_RD_UNSET, MIS_LATE}},              // 53 HT LW1
+	{true, {VEC_AE, MIS_LONG_AT_4, ' ', MIS_RD_UNSET, MIS_LATE}},              // 54 HT LW2
+	{true, {VEC_AE, MIS_LONG_AT_4, ' ', MIS_RD_UNSET, MIS_LATE}},              // 55 HT LW3
+	{true, {VEC_AE, MIS_WORD_AT_4, ' ', MIS_RD_UNSET, MIS_LATE_WORD_WRITE}},   // 56 HT WW1
+	{true, {VEC_AE, MIS_WORD_AT_6, ' ', MIS_RD_UNSET, MIS_LATE_WORD_WRITE}},   // 57 HT WW3
+	{true, {VEC_AE, MIS_PATTERN_KEPT, ' ', 0x84858687, MIS_LATE}},             // 58 HT LR1
+	{true, {VEC_AE, MIS_PATTERN_KEPT, ' ', 0x84858687, MIS_LATE}},             // 59 HT LR2
+	{true, {VEC_AE, MIS_PATTERN_KEPT, ' ', 0x84858687, MIS_LATE}},             // 60 HT LR3
+	{true, {VEC_AE, MIS_PATTERN_KEPT, ' ', 0xFFFF8485, MIS_LATE}},             // 61 HT WR1
+	{true, {VEC_AE, MIS_PATTERN_KEPT, ' ', 0xFFFF8687, MIS_LATE}},             // 62 HT WR3
+	{true, {VEC_AE, MIS_LONG_AT_4, ' ', MIS_RD_UNSET, MIS_LATE}},              // 63 HC LW1
+	{true, {VEC_AE, MIS_LONG_AT_4, ' ', MIS_RD_UNSET, MIS_LATE}},              // 64 HC LW2
+	{true, {VEC_AE, MIS_LONG_AT_4, ' ', MIS_RD_UNSET, MIS_LATE}},              // 65 HC LW3
+	{true, {VEC_AE, MIS_WORD_AT_4, ' ', MIS_RD_UNSET, MIS_LATE_WORD_WRITE}},   // 66 HC WW1
+	{true, {VEC_AE, MIS_WORD_AT_6, ' ', MIS_RD_UNSET, MIS_LATE_WORD_WRITE}},   // 67 HC WW3
+	{true, {VEC_AE, MIS_PATTERN_KEPT, ' ', 0x84858687, MIS_LATE}},             // 68 HC LR1
+	{true, {VEC_AE, MIS_PATTERN_KEPT, ' ', 0x84858687, MIS_LATE}},             // 69 HC LR2
+	{true, {VEC_AE, MIS_PATTERN_KEPT, ' ', 0x84858687, MIS_LATE}},             // 70 HC LR3
+	{true, {VEC_AE, MIS_PATTERN_KEPT, ' ', 0xFFFF8485, MIS_LATE}},             // 71 HC WR1
+	{true, {VEC_AE, MIS_PATTERN_KEPT, ' ', 0xFFFF8687, MIS_LATE}},             // 72 HC WR3
+	{true, {VEC_AE, MIS_LONG_AT_4, ' ', MIS_RD_UNSET, MIS_LATE}},              // 73 LT LW1
+	{true, {VEC_AE, MIS_LONG_LOW_AT_6, ' ', MIS_RD_UNSET, MIS_LATE}},          // 74 LT LW2
+	{true, {VEC_AE, MIS_LONG_LOW_AT_6, ' ', MIS_RD_UNSET, MIS_LATE}},          // 75 LT LW3
+	{true, {VEC_AE, MIS_WORD_AT_4, ' ', MIS_RD_UNSET, MIS_LATE_WORD_WRITE}},   // 76 LT WW1
+	{true, {VEC_AE, MIS_WORD_AT_6, ' ', MIS_RD_UNSET, MIS_LATE_WORD_WRITE}},   // 77 LT WW3
+	{true, {VEC_AE, MIS_PATTERN_KEPT, ' ', 0x84858687, MIS_LATE}},             // 78 LT LR1
+	{true, {VEC_AE, MIS_PATTERN_KEPT, ' ', 0x86878687, MIS_LATE}},             // 79 LT LR2
+	{true, {VEC_AE, MIS_PATTERN_KEPT, ' ', 0x86878687, MIS_LATE}},             // 80 LT LR3
+	{true, {VEC_AE, MIS_PATTERN_KEPT, ' ', 0xFFFF8485, MIS_LATE}},             // 81 LT WR1
+	{true, {VEC_AE, MIS_PATTERN_KEPT, ' ', 0xFFFF8687, MIS_LATE}},             // 82 LT WR3
 };
 
 uint8_t misPattern(uint32_t i)
@@ -438,9 +455,10 @@ bool misIsRead(MisKind k)
 	return k == MisKind::LongRead || k == MisKind::WordRead;
 }
 
-// The native's current rule, the control (Sh2::_addressError's //?, since #72): the access is made with the bytes
-// at the address as given, on every bus; the address error is taken one instruction late (#162), so one ADD runs.
-MisRow misNativeRule(const MisOp& op)
+// The native's rule before #233, the control (Sh2::_addressError's //? from #72 to #233): the access is made with
+// the bytes at the address as given, on every bus; the address error is taken one instruction late (#162), so one
+// ADD runs. The console differs on every row, so the core must fail every row on it.
+MisRow misRuleBefore(const MisOp& op)
 {
 	std::array<uint8_t, MIS_SPAN> line{};
 	for(uint32_t i = 0; i < MIS_SPAN; i++)
@@ -561,9 +579,9 @@ std::string misShow(const MisRow& r)
 	return buf;
 }
 
-// Every row: the core against the console where its photo is in, and the control, the native's current rule,
+// Every row: the core against the console where its photo is in, and the control, the native's rule before #233,
 // which must pass where the console agrees (or hasn't answered) and fail where it differs, so the core can't
-// pass a row on the native's rule by accident once the console's values are in.
+// pass a row on the old rule by accident.
 void misaligned()
 {
 	int pending = 0;
@@ -573,7 +591,7 @@ void misaligned()
 		const MisRegion region = MIS_REGIONS[m / MIS_OP_COUNT];
 		const MisOp& op = MIS_OPS[m % MIS_OP_COUNT];
 		const MisRow core = misRunCore(region, op);
-		const MisRow rule = misNativeRule(op);
+		const MisRow rule = misRuleBefore(op);
 		const MisExpect& console = kMisConsole[m];
 		char name[96];
 
@@ -585,7 +603,7 @@ void misaligned()
 		if(!console.known)
 		{
 			pending++;
-			check(misSame(core, rule), (std::string(name) + ": the native's rule (control; the console pending)").c_str(),
+			check(misSame(core, rule), (std::string(name) + ": the rule before #233 (control; the console pending)").c_str(),
 				"core " + misShow(core) + ", rule " + misShow(rule));
 			continue;
 		}
@@ -595,7 +613,7 @@ void misaligned()
 		if(misSame(rule, console.row))
 			continue;
 		differs++;
-		check(!misSame(core, rule), (std::string(name) + ": the native's rule fails where the console differs").c_str(),
+		check(!misSame(core, rule), (std::string(name) + ": the rule before #233 fails where the console differs").c_str(),
 			"core still " + misShow(core) + ", the rule's");
 	}
 	std::printf("misaligned: %u rows, %d pending the console's photo (#233), %d where the console differs from the rule\n",
@@ -621,10 +639,18 @@ int main()
 		runOne(bus, cpu, OP_MOVW_LOAD, DATA + 1, 3);
 		expectException("AE: word read at an odd address", cpu, bus, VEC_CPU_ADDRESS_ERROR, CODE + 4);
 	}
+	// A word write at an odd address: one late with the MOV.W in the second half of its fetch longword (row 09 of
+	// #161's disc, at H'060042D2), two late in the first half (#233's rows 56, 57, 66, 67, 76 and 77, at H'06004840):
+	// the //? at sh2.cpp's AE_LATE_WORD_WRITE. CODE is a multiple of four.
 	{
 		saturn::Sh2 cpu(bus, "master");
-		runOne(bus, cpu, OP_MOVW_STORE, DATA + 1, 3);
-		expectException("AE: word write at an odd address", cpu, bus, VEC_CPU_ADDRESS_ERROR, CODE + 4);
+		runOneSecondHalf(bus, cpu, OP_MOVW_STORE, DATA + 1, 4);
+		expectException("AE: word write at an odd address, the MOV.W the second half of a fetch (row 09)", cpu, bus, VEC_CPU_ADDRESS_ERROR, CODE + 6);
+	}
+	{
+		saturn::Sh2 cpu(bus, "master");
+		runOne(bus, cpu, OP_MOVW_STORE, DATA + 1, 4);
+		expectException("AE: word write at an odd address, the MOV.W the first half of a fetch, two late (#233)", cpu, bus, VEC_CPU_ADDRESS_ERROR, CODE + 6);
 	}
 	{
 		const char* names[] = {"", "AE: longword read off a 4-byte boundary (+1)", "AE: longword read off a 4-byte boundary (+2)",
