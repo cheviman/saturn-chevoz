@@ -1,0 +1,147 @@
+/**
+ *    Name:         dma_timing.cpp
+ *    Description:  The SCU DMA's time (#326): a transfer ends, and raises its end interrupt, when it has made
+ *                  its writes, one a cycle, a 16-bit word on the B-bus and a long word elsewhere (SCU User's
+ *                  Manual p. 43, Figure 2.1 p. 16; the best case, system_bus.cpp says why); a level started
+ *                  while another runs waits on standby and runs after it (p. 47; Sega's SCU bulletin, item 22);
+ *                  a bus without the system clock ends it at once.
+ *    Version:      0.1.0
+ *    Created:      29-11-2026
+ *    Modified:     29-11-2026
+ *    Author:       Sebastian Toyos
+ */
+#include "system_bus/system_bus.h"
+#include "scheduler/scheduler.h"
+
+#include <cstdint>
+#include <cstdio>
+#include <memory>
+#include <string>
+
+namespace
+{
+	bool g_fail = false;
+
+	// SCU registers (Table 3.1, p. 40; Figures 3.1-3.9, pp. 41-45; DxMD p. 163; IST Figure 3.22, p. 58)
+	constexpr uint32_t SCU_BASE = 0x25FE0000;
+	constexpr uint32_t LEVEL_STRIDE = 0x20;
+	constexpr uint32_t OFF_R = 0x00, OFF_W = 0x04, OFF_C = 0x08, OFF_AD = 0x0C, OFF_EN = 0x10, OFF_MD = 0x14;
+	constexpr uint32_t OFF_IMS = 0xA0, OFF_IST = 0xA4;
+	constexpr uint32_t AD_NORMAL = 0x101;    // read add 4, write add 2: "the address add value indicated in normal DMA" (p. 21)
+	constexpr uint32_t MD_START = 0x7;       // direct mode, start factor 111B (p. 163)
+	constexpr uint32_t EN_GO = 0x101;        // enable and start (Figure 3.9, p. 45)
+	constexpr uint32_t IST_BIT_L0 = 11, IST_BIT_L1 = 10;   // Table 2.1, p. 27
+
+	// Where the transfers go (Figure 1.3, p. 4)
+	constexpr uint32_t SRC = 0x06001000;     // work RAM-H
+	constexpr uint32_t DST_VRAM = 0x05C00000;   // VDP1 VRAM, on the B-bus: a write a 16-bit word (p. 43)
+	constexpr uint32_t DST_WRAM = 0x06008000;   // work RAM-H: a write a long word (Figure 2.1, p. 16)
+	constexpr uint32_t BYTES = 0x100;
+	constexpr uint32_t BYTES_SHORT = 0x40;
+	constexpr uint32_t WORD = 2, LONG = 4;
+
+	// A transfer's cycles: one a write (the bus's unit a cycle, the best case; system_bus.cpp's DMA section)
+	constexpr int64_t cyclesOf(uint32_t writes)
+	{
+		return static_cast<int64_t>(writes);
+	}
+
+	struct Rig
+	{
+		std::unique_ptr<saturn::SystemBus> bus = std::make_unique<saturn::SystemBus>();
+		saturn::Scheduler plan{};
+
+		explicit Rig(bool clock = true)
+		{
+			if(clock) bus->connectScheduler(&plan);
+			bus->writeLong(SCU_BASE + OFF_IMS, 0);
+			bus->writeLong(SCU_BASE + OFF_IST, 0);
+		}
+
+		void start(int level, uint32_t dst, uint32_t bytes)
+		{
+			const uint32_t base = SCU_BASE + static_cast<uint32_t>(level) * LEVEL_STRIDE;
+			bus->writeLong(base + OFF_R, SRC);
+			bus->writeLong(base + OFF_W, dst);
+			bus->writeLong(base + OFF_C, bytes);
+			bus->writeLong(base + OFF_AD, AD_NORMAL);
+			bus->writeLong(base + OFF_MD, MD_START);
+			bus->writeLong(base + OFF_EN, EN_GO);
+		}
+
+		// The clock to `cycle`, dispatching the SCU DMA's events due by then
+		void runTo(int64_t cycle)
+		{
+			while(plan.nextCycle() <= cycle)
+			{
+				plan.cycle = plan.nextCycle();
+				int ev;
+				while((ev = plan.takeExpired()) != -1)
+					if(ev == saturn::EV_SCU_DMA) bus->scuDmaEvent();
+			}
+			plan.cycle = cycle;
+		}
+
+		bool ist(uint32_t bit) const
+		{
+			return (bus->readLong(SCU_BASE + OFF_IST) >> bit) & 1;
+		}
+	};
+
+	void report(const char* name, bool ok, const std::string& msg)
+	{
+		if(ok) printf("PASS %s\n", name);
+		else
+		{
+			printf("FAIL %s: %s\n", name, msg.c_str());
+			g_fail = true;
+		}
+	}
+
+	// A transfer's end lands at `end`: not raised the cycle before, raised at it
+	void endsAt(const char* name, Rig& r, uint32_t bit, int64_t end)
+	{
+		r.runTo(end - 1);
+		const bool before = r.ist(bit);
+		r.runTo(end);
+		const bool at = r.ist(bit);
+		report(name, !before && at, "IST bit " + std::to_string(bit) + " at cycle " + std::to_string(end - 1) + " expected 0, got "
+			+ std::to_string(before) + "; at " + std::to_string(end) + " expected 1, got " + std::to_string(at));
+	}
+}
+
+int main()
+{
+	// A DMA to VDP1 VRAM ends when the B-bus has taken its words, one a cycle
+	{
+		Rig r;
+		r.start(0, DST_VRAM, BYTES);
+		endsAt("vdp1_vram_words", r, IST_BIT_L0, cyclesOf(BYTES / WORD));
+	}
+	// A DMA to work RAM-H ends when it has made its long words, one a cycle
+	{
+		Rig r;
+		r.start(0, DST_WRAM, BYTES);
+		endsAt("wram_h_longs", r, IST_BIT_L0, cyclesOf(BYTES / LONG));
+	}
+	// A level started while another runs waits on standby and runs after it (p. 47; the bulletin, item 22): its end
+	// is the first's end plus its own time
+	{
+		Rig r;
+		r.start(0, DST_VRAM, BYTES);
+		r.start(1, DST_VRAM, BYTES_SHORT);
+		const int64_t first = cyclesOf(BYTES / WORD);
+		r.runTo(first);
+		const bool firstDone = r.ist(IST_BIT_L0), secondEarly = r.ist(IST_BIT_L1);
+		report("standby_runs_after", firstDone && !secondEarly, "at the first's end level 0 expected 1, got "
+			+ std::to_string(firstDone) + "; level 1 expected 0, got " + std::to_string(secondEarly));
+		endsAt("standby_ends_after_its_time", r, IST_BIT_L1, first + cyclesOf(BYTES_SHORT / WORD));
+	}
+	// A bus without the system clock (a rig without the scheduler) ends the transfer at once, as before
+	{
+		Rig r(false);
+		r.start(0, DST_VRAM, BYTES);
+		report("no_clock_ends_at_once", r.ist(IST_BIT_L0), "IST bit 11 expected 1 at once, got 0");
+	}
+	return g_fail ? 1 : 0;
+}

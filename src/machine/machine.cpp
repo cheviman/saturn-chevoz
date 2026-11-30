@@ -79,15 +79,17 @@ namespace machine
 	//   ORCHESTRATION PORTED FROM index.html (without the UI). Faithful copies of:
 	//   stepsBlock / correrInterleaved / runFrame / reset.
 	// ============================================================================
-	static void stepsBlock(int32_t n)
+	// Returns the cycles the segment ran: n, or less when the bus put an event inside it (an SCU DMA's end, #326),
+	// which the master stops at so the event lands on its cycle and not at the end of the line.
+	static int32_t stepsBlock(int32_t n)
 	{
+		bus.segmentCut = false;   // the segment's end was read from the queue just now
 		cpu->idle = false; if(cpuSlave) cpuSlave->idle = false;   // re-evaluate idle every chunk: the other CPU/DMA may have touched the polled memory
 		// By CYCLES, not by steps (faithful copy of index.html: see the long comment there).
 		// It is counted RELATIVE: the cycle counter goes back to zero on cpu.reset(), and against an
 		// absolute target that reset left the while spinning. The `d <= 0` covers the CPU
 		// asleep (SLEEP, it consumes no cycles) and the reset.
 		// Each CPU runs the segment less what it already ran of it (#197): its cycles and the clock's stay one count.
-		const int64_t targetM = n - masterAhead;
 		int64_t spentM = 0;
 		// The bus the two SH-2 share (#117): each one's accesses wait for the other's bus time, the master's for the
 		// slave's last segment, the slave's for the master's segment just run.
@@ -96,14 +98,14 @@ namespace machine
 		const bool slaveRuns = bus.smpcSlaveOn && cpuSlave;
 		// The beam's clock (#228): the segment starts at plan.cycle, and each CPU stands past it by what it already ran.
 		cpu->busSegmentBegin(slaveRuns ? cpuSlave.get() : nullptr, plan.cycle + masterAhead);
-		while(spentM < targetM && !cpu->halted)
+		while(spentM < n - masterAhead && !cpu->halted)
 		{
 			// Dry jump (see SH2.runDry): 58-74% of the steps are idle-skip, i.e.
 			// iterations that only make time pass. They are charged in one go up to the cycle before
 			// the next timer event, without changing anything of what happens.
 			if(cpu->idle || cpu->sleeping)
 			{
-				const int32_t jump = cpu->runDry(static_cast<int32_t>(targetM - spentM));
+				const int32_t jump = cpu->runDry(static_cast<int32_t>(n - masterAhead - spentM));
 				if(jump > 0){ spentM += jump; continue; }
 			}
 			pcHistory[historyPcWritten++ & (HISTORY_PC_SIZE - 1)] = static_cast<int32_t>(cpu->pc);
@@ -111,7 +113,16 @@ namespace machine
 			cpu->step();
 			int64_t d = cpu->cycles - before;
 			spentM += d > 0 ? d : 1;
+			// An event the step put inside the segment cuts it there (#326); the slave and the chips run the same cut.
+			if(bus.segmentCut)
+			{
+				bus.segmentCut = false;
+				const int64_t next = plan.nextCycle() - plan.cycle;
+				if(next > 0 && next < n) { n = static_cast<int32_t>(next); }
+				if(spentM >= n - masterAhead) break;
+			}
 		}
+		const int64_t targetM = n - masterAhead;
 		// A halted CPU owes nothing: time goes on without it.
 		masterAhead = std::max<int64_t>(0, spentM - targetM);
 		cpu->busSegmentEnd();
@@ -141,6 +152,10 @@ namespace machine
 			// A slave that doesn't run takes nothing from the master's bus.
 			if(cpuSlave) { cpuSlave->busHeldLast = 0; cpuSlave->busCountLast = 0; }
 		}
+		// An event the slave put inside the segment lands at its end: the master has run past it.
+		//? Up to a segment late, a line at most: the slave's SCU DMA starts are not cut for.
+		bus.segmentCut = false;
+		return n;
 	}
 
 	// Advances the chips that do NOT need cycle precision -the sound 68k, the SCSP and the
@@ -248,6 +263,10 @@ namespace machine
 				// The vertical retrace ended: the active display comes back.
 				bus.vblankOut();
 				break;
+			case EV_SCU_DMA:
+				// An SCU DMA transfer's time is up: its end interrupt (#326).
+				bus.scuDmaEvent();
+				break;
 		}
 	}
 
@@ -293,9 +312,10 @@ namespace machine
 				// interpolate with its progress (see Scheduler.cycleAlive). Without this the clock
 				// stays frozen at the edge during the whole line.
 				plan.markSegment(masterAhead);
-				stepsBlock((int32_t)segment);
+				// The master may stop short of `until` for an event the segment put inside it (#326).
+				segment = stepsBlock((int32_t)segment);
 				advancePeripherals(segment);
-				plan.cycle = until;
+				plan.cycle += segment;
 			}
 			int ev;
 			while((ev = plan.takeExpired()) != -1) dispatchEvent(ev);
@@ -440,8 +460,7 @@ namespace machine
 			// track 1's first hunks would make a library's first scan of CHDs fast; readChdAsCue reads them all.
 			ChdAsCue chd = readChdAsCue(file);
 			peek.filesOpened++;
-			peek.trackFile = file.string();
-			peek.files.push_back(file.string());
+			peek.trackFile = file.string();   // an image: files stays empty, as for an .iso
 			peek.reader = std::make_unique<CdReader>();
 			if(!peek.reader->loadCue(chd.textCue, chd.bins)) throw DiscError("the CHD has no readable tracks: " + file.string());
 			return peek;

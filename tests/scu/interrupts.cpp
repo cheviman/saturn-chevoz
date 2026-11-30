@@ -5,9 +5,9 @@
  *                  masks requests and its bit 15 masks the A-bus; the Interrupt Status Register (IST,
  *                  Table 3.8, p. 59) resets on a 0 write and keeps on a 1 write; and the priorities are
  *                  the levels of Table 2.1 (p. 27).
- *    Version:      0.1.0
+ *    Version:      0.1.1
  *    Created:      28-11-2026
- *    Modified:     28-11-2026
+ *    Modified:     29-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "system_bus/system_bus.h"
@@ -125,6 +125,18 @@ namespace
 			bus->writeLong(SCU_BASE + off, v);
 		}
 
+		// An SCU DMA ends when its time is up (#326): the clock runs to each of its end events.
+		void runDmaToEnd()
+		{
+			while(plan.nextCycle() != INT64_MAX)
+			{
+				plan.cycle = plan.nextCycle();
+				int ev;
+				while((ev = plan.takeExpired()) != -1)
+					if(ev == saturn::EV_SCU_DMA) bus->scuDmaEvent();
+			}
+		}
+
 		uint32_t readIst() const
 		{
 			return bus->readLong(SCU_BASE + REG_IST);
@@ -203,6 +215,7 @@ namespace
 				reg(REG_D0AD + base, DMA_AD);
 				reg(REG_D0MD + base, DMA_MD);
 				reg(REG_D0EN + base, DMA_EN);
+				runDmaToEnd();
 				break;
 			}
 			case 11: bus->vdp1EndDraw(); break;

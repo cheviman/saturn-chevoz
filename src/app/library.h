@@ -30,7 +30,7 @@ namespace app
 	// trailing spaces trimmed.
 	struct Disc
 	{
-		std::string path;           // the .cue, .iso, .bin or .img
+		std::string path;           // the .cue, .chd, .iso, .bin or .img
 		std::string trackFile;      // the file holding track 1 (machine::DiscPeek::trackFile)
 		std::vector<std::string> files;   // every FILE of a cue; empty for an image
 		uint64_t size = 0;          // path's size and modification time as the folder's listing gives them

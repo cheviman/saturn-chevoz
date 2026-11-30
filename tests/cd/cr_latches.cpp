@@ -3,12 +3,11 @@
  *    Description:  The Saturn CD block's command registers: the host write and response read latches at CR1-CR4
  *                  are separate, and a periodic report between CR3 and CR4 does not change the command. The
  *                  expected bytes are written from Mednafen's cdb.c and SAROO's FPGA, not from what the emulator
- *                  does. A misaligned longword write past CR4 changes nothing outside the registers. And the rows of
- *                  sdk/tests/cr_latches, the disc that asks the console's own CD block (#234), each against the
- *                  console's answer once it is known. Built with -DCR_LATCHES_CONTROL=1 against the core before
+ *                  does. And the rows of sdk/tests/cr_latches, the disc that asks the console's own CD block (#234),
+ *                  each against the console's answer. Built with -DCR_LATCHES_CONTROL=1 against the core before
  *                  1fd8da5 (CMakeLists.txt, SATURN_EMU_CORE_BEFORE_1FD8DA5) it is the control: it must fail where
- *                  one set of latches differs from two, and give what that core gave the disc.
- *    Version:      0.2.1
+ *                  the console differs from that core, and give what that core gave the disc.
+ *    Version:      0.3.0
  *    Created:      27-11-2026
  *    Modified:     29-11-2026
  *    Author:       Sebastian Toyos
@@ -76,13 +75,6 @@ namespace
 	// The user data of a mode 1 sector, ISO 9660
 	constexpr int SECTOR_BYTES = 2048;
 
-	// Misaligned longword write address: CR4 + 3, an SH-2 address error whose access still reaches the bus
-	constexpr uint32_t MISALIGNED_ADDR = CR4 + 3;
-
-	// The longword value written to the misaligned address; its last three bytes fall past CR4, the CD block's last
-	// command register
-	constexpr uint32_t MISALIGNED_VALUE = 0x12345678;
-
 	// The disc's row 3 (sdk/tests/cr_latches/cr_latches_test.h, CR_ACC_*): the accesses and what the writes write.
 	constexpr uint32_t ACC_W1A = 0x2589001A;
 	constexpr uint32_t ACC_W1E = 0x2589001E;
@@ -122,10 +114,11 @@ namespace
 		return false;
 	}
 
-	// The three checks of #232, and which of them the core before 1fd8da5 (one set of latches) must fail.
+	// #232's two checks, both of which the core before 1fd8da5 (one set of latches) must fail. Its third, that a
+	// misaligned longword write at 0x25890027 changes nothing outside the registers, the console proved wrong: the
+	// write is CR4's and sends a command (#234), the row "longword write 0x25890027" below.
 	constexpr const char* CHECK_NOT_READ_BACK = "a host write is not read back";
 	constexpr const char* CHECK_REPORT = "a periodic report between CR3 and CR4 does not change the command";
-	constexpr const char* CHECK_MISALIGNED = "a misaligned longword write past CR4 changes nothing outside the registers";
 
 	// A bus with a blank disc mounted, as each check builds it.
 	struct Bench
@@ -164,24 +157,24 @@ namespace
 	struct Row
 	{
 		const char* name;
-		// The console's answer, from the disc's photo (#234); nullptr while it is not known.
+		// The console's answer, from the disc's photo (#234).
 		const char* console;
 		// What the native before 1fd8da5 (d4731ad) gave the disc, 29-11-2026 (cr_latches 0.1.0, US BIOS 1.01a): the
 		// control. The native at 94cdeaa gave "2 sets" and "answer" and the rest the same.
 		const char* control;
 	};
 
-	//? None of the console's answers is known yet: cr_latches 0.1.0 waits for the console with SAROO (#234). Each
-	// row's console field is filled from the photo, with the disc's version; until then the row is open.
+	// The console's answers: cr_latches 0.1.0 on a console with SAROO, its own CD block turned on and SAROO off (SS_CTRL
+	// B000 -> 3000, CDON), no disc in the drive, photographed 29-11-2026 (docs/decisions.md, #234).
 	const Row ROWS[] = {
-		{"row 1: CR1 after the host writes 0x1234", nullptr, "1 set"},
-		{"row 2: #232's race, Get Hardware Info with a report between CR3 and CR4", nullptr, "reject"},
-		{"row 3: word read 0x2589001A", nullptr, "0"},
-		{"row 3: word read 0x2589001E", nullptr, "0"},
-		{"row 3: word read 0x25890026", nullptr, "0"},
-		{"row 3: longword read 0x25890018", nullptr, "=0"},
-		{"row 3: longword write 0x25890027", nullptr, "none"},
-		{"row 3: word write 0x25890025", nullptr, "none"},
+		{"row 1: CR1 after the host writes 0x1234", "2 sets", "1 set"},
+		{"row 2: #232's race, Get Hardware Info with a report between CR3 and CR4", "answer", "reject"},
+		{"row 3: word read 0x2589001A", "=", "0"},
+		{"row 3: word read 0x2589001E", "=", "0"},
+		{"row 3: word read 0x25890026", "=", "0"},
+		{"row 3: longword read 0x25890018", "==", "=0"},
+		{"row 3: longword write 0x25890027", "cmd", "none"},
+		{"row 3: word write 0x25890025", "cmd", "none"},
 	};
 	constexpr size_t ROW_HOST_WRITE = 0;
 	constexpr size_t ROW_RACE = 1;
@@ -407,34 +400,7 @@ int main()
 		}
 	}
 
-	// 3. A misaligned longword write past CR4 changes nothing outside the registers
-	// The emulator must not write past its CD block registers whatever the program does (#232's review); what the
-	// block does with such an access is not known, so the test checks only that nothing outside the registers
-	// changes.
-	{
-		Bench b;
-		if(!makeBench(b))
-		{
-			check(CHECK_MISALIGNED, "loadImage or mountDisc failed");
-		}
-		else
-		{
-			saturn::SystemBus* bus = b.bus.get();
-			std::string what;
-			uint16_t hirq_before = bus->readWord(HIRQ);
-
-			bus->writeLong(MISALIGNED_ADDR, MISALIGNED_VALUE);
-
-			uint16_t hirq_after = bus->readWord(HIRQ);
-			if(hirq_after != hirq_before)
-			{
-				what = "HIRQ changed: before 0x" + hex(hirq_before) + ", after 0x" + hex(hirq_after);
-			}
-			check(CHECK_MISALIGNED, what);
-		}
-	}
-
-	// 4. The disc's rows against the console's answers (#234). A row whose console answer is not known is open: it
+	// 3. The disc's rows against the console's answers (#234). A row whose console answer is not known is open: it
 	// prints what this core gives and judges nothing, since a check written from the emulator would fossilize it.
 	const std::vector<std::string> got = runRows();
 	int open = 0;
@@ -471,16 +437,16 @@ int main()
 
 	if(!CR_LATCHES_CONTROL) return failed ? 1 : 0;
 
-	// The control (the core before 1fd8da5, one set of latches): #232's first two checks must fail and its third pass,
-	// and every judged row must fail exactly where the console's answer differs from what this core gave the disc.
+	// The control (the core before 1fd8da5, one set of latches): #232's two checks must fail, and every judged row
+	// must fail exactly where the console's answer differs from what this core gave the disc.
 	bool ok = controlMismatches == 0;
-	ok = ok && failedCheck(CHECK_NOT_READ_BACK) && failedCheck(CHECK_REPORT) && !failedCheck(CHECK_MISALIGNED);
+	ok = ok && failedCheck(CHECK_NOT_READ_BACK) && failedCheck(CHECK_REPORT);
 	for(size_t i = 0; i < ROW_COUNT; i++)
 	{
 		const Row& row = ROWS[i];
 		if(row.console && failedCheck(row.name) != (std::strcmp(row.console, row.control) != 0)) ok = false;
 	}
-	std::printf("control: %s\n", ok ? "fails where one set of latches differs, as it must"
+	std::printf("control: %s\n", ok ? "fails where the console differs from it, as it must"
 		: "does NOT fail where it must, or is not the core before 1fd8da5");
 	return ok ? 0 : 1;
 }
