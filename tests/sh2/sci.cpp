@@ -4,10 +4,11 @@
  *                  BRR, SCR, TDR, SSR) at chosen cycles, as a program would, and checks each character
  *                  that leaves TxD and its cycle against the SH7604 hardware manual's bit-rate formula,
  *                  worked out here and not read from the emulator. The first draft was the local
- *                  worker's, reviewed.
- *    Version:      0.1.0
+ *                  worker's, reviewed. The transmitter's interrupts (#351): TXI and TEI asked for and
+ *                  withdrawn as the manual says, each at its cycle, also with the CPU asleep.
+ *    Version:      0.2.0
  *    Created:      22-11-2026
- *    Modified:     22-11-2026
+ *    Modified:     30-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "bus.h"
@@ -70,8 +71,28 @@ constexpr uint32_t SSR = 0xFFFFFE04;
 constexpr uint8_t SSR_TDRE = 0x80;
 constexpr uint8_t SSR_TEND = 0x04;
 
-// SCR bits: 13.2.6 (p. 339).
+// SCR bits: 13.2.6 (pp. 339-341).
+constexpr uint8_t SCR_TIE = 0x80;
 constexpr uint8_t SCR_TE = 0x20;
+constexpr uint8_t SCR_TEIE = 0x04;
+
+// The interrupt controller (#351): IPRB's bits 15-12 are the SCI's level (5.3.2, p. 90), VCRB's bits 14-8
+// TXI's vector and its bits 6-0 TEI's (5.3.5, pp. 92-93).
+constexpr uint32_t IPRB = 0xFFFFFE60;
+constexpr uint32_t VCRB = 0xFFFFFE64;
+constexpr int SCI_LEVEL_SHIFT = 12;
+constexpr int TXI_VECTOR_SHIFT = 8;
+constexpr int32_t SCI_LEVEL = 12;
+constexpr int32_t TXI_VECTOR = 0x55;
+constexpr int32_t TEI_VECTOR = 0x56;
+constexpr int SR_IMASK_SHIFT = 4;           // SR's I3-I0 are its bits 7-4
+constexpr int32_t SR_IMASK = 0xF << SR_IMASK_SHIFT;
+constexpr uint32_t PROGRAM = 0x1000;        // NOPs, with the interrupts' vectors at HANDLER, NOPs too
+constexpr uint32_t HANDLER = 0x2000;
+constexpr uint32_t NOPS_SIZE = 0x100;
+constexpr uint32_t STACK_TOP = 0x8000;
+constexpr uint16_t OP_NOP = 0x0009;
+constexpr int32_t DRY_MAX = 1000000;        // far longer than a character, so its end stops the jump
 
 // SMR bits: 13.2.5 (p. 336); bits 1-0 are CKS, the clock source n.
 constexpr uint8_t SMR_CA = 0x80;    // Clocked synchronous
@@ -148,6 +169,39 @@ void check(bool cond, const char* name, const std::string& why)
 		ok(name);
 	else
 		fail(name, why);
+}
+
+// Is this interrupt waiting for the CPU to take it?
+bool pending(const saturn::Sh2& cpu, int32_t vector)
+{
+	for(const auto& q : cpu.irqPending)
+		if(q.level == SCI_LEVEL && q.vector == vector)
+			return true;
+	return false;
+}
+
+// A CPU about to run NOPs with every interrupt masked, the SCI's level and vectors set, and its SCI at 9600
+// 8N1 with `scr`.
+void interruptSetup(saturn::Sh2& cpu, FlatBus& bus, uint8_t scr)
+{
+	cpu.reset();
+	for(uint32_t a = 0; a < NOPS_SIZE; a += 2)
+	{
+		bus.writeWord(PROGRAM + a, OP_NOP);
+		bus.writeWord(HANDLER + a, OP_NOP);
+	}
+	bus.writeLong(static_cast<uint32_t>(TXI_VECTOR) * 4, HANDLER);
+	bus.writeLong(static_cast<uint32_t>(TEI_VECTOR) * 4, HANDLER);
+	cpu.vbr = 0;
+	cpu.pc = PROGRAM;
+	cpu.r[15] = static_cast<int32_t>(STACK_TOP);
+	cpu.sr |= SR_IMASK;
+	cpu.cycles = 0;
+	cpu.writeWord(IPRB, SCI_LEVEL << SCI_LEVEL_SHIFT);
+	cpu.writeWord(VCRB, (TXI_VECTOR << TXI_VECTOR_SHIFT) | TEI_VECTOR);
+	cpu.writeByte(SMR, 0x00);
+	cpu.writeByte(BRR, BRR_9600);
+	cpu.writeByte(SCR, scr);
 }
 
 void sendChar(saturn::Sh2& cpu, uint8_t byte)
@@ -538,6 +592,103 @@ int main()
 			fail("slave_name", "name=" + (sent.empty() ? "none" : sent[0].name) + " expected slave");
 		else
 			ok("slave_name");
+	}
+
+	// 11. The transmitter's interrupts (#351).
+	{
+		constexpr int64_t T = 1000;
+		const int64_t C = cyclesPerChar(0x00, BRR_9600);
+
+		// TIE and TEIE at 0: the flags two characters raise ask for nothing.
+		{
+			saturn::Sh2 cpu(bus, "master");
+			interruptSetup(cpu, bus, SCR_TE);
+			cpu.cycles = T;
+			sendChar(cpu, 'a');
+			sendChar(cpu, 'b');
+			cpu.cycles = T + 3 * C;
+			cpu.step();
+			const uint8_t ssr = cpu.readByte(SSR);
+			check((ssr & SSR_TDRE) && (ssr & SSR_TEND) && cpu.irqPending.empty(), "irq_disabled",
+				"pending=" + std::to_string(cpu.irqPending.size()) + " SSR=" + std::to_string(ssr));
+		}
+
+		// TXI: asked for with TDRE and TIE at 1, withdrawn when TDRE is cleared with TSR busy, asked for again
+		// at the cycle TDR is loaded, with no access to the SCI, and withdrawn when TIE is cleared.
+		{
+			saturn::Sh2 cpu(bus, "master");
+			interruptSetup(cpu, bus, SCR_TE);
+			cpu.cycles = T;
+			sendChar(cpu, 'a');
+			cpu.writeByte(SCR, SCR_TE | SCR_TIE);
+			check(pending(cpu, TXI_VECTOR) && !pending(cpu, TEI_VECTOR), "txi_tie_set", "not asked for with TDRE and TIE at 1");
+			sendChar(cpu, 'b');
+			check(!pending(cpu, TXI_VECTOR), "txi_tdre_cleared", "still asked for with TDRE at 0");
+			cpu.cycles = T + C - 1;
+			cpu.step();
+			check(!pending(cpu, TXI_VECTOR), "txi_before_load", "asked for before the load");
+			cpu.cycles = T + C;
+			cpu.step();
+			check(pending(cpu, TXI_VECTOR), "txi_at_load", "not asked for at the load");
+			cpu.writeByte(SCR, SCR_TE);
+			check(!pending(cpu, TXI_VECTOR), "txi_tie_cleared", "still asked for with TIE at 0");
+		}
+
+		// With TSR free, TDRE's clear loads TDR at once and sets TDRE again: another request, though TDRE is 1
+		// both before and after the program's write. The first one, TIE's, is taken by the CPU.
+		{
+			saturn::Sh2 cpu(bus, "master");
+			interruptSetup(cpu, bus, SCR_TE | SCR_TIE);
+			cpu.cycles = T;
+			cpu.sr &= ~SR_IMASK;
+			cpu.step();
+			check(cpu.pc >= HANDLER && cpu.pc < HANDLER + NOPS_SIZE && !pending(cpu, TXI_VECTOR), "txi_taken",
+				"PC=" + std::to_string(cpu.pc));
+			check(((cpu.sr & SR_IMASK) >> SR_IMASK_SHIFT) == SCI_LEVEL, "txi_level", "SR=" + std::to_string(cpu.sr));
+			sendChar(cpu, 'a');
+			check(pending(cpu, TXI_VECTOR), "txi_load_at_once", "the load with TSR free asked for nothing");
+		}
+
+		// TEI: at the end of the last character, not of the one before it, and withdrawn when TEIE is cleared.
+		{
+			saturn::Sh2 cpu(bus, "master");
+			interruptSetup(cpu, bus, SCR_TE);
+			cpu.cycles = T;
+			sendChar(cpu, 'a');
+			sendChar(cpu, 'b');
+			cpu.writeByte(SCR, SCR_TE | SCR_TEIE);
+			cpu.cycles = T + C;
+			cpu.step();
+			check(!pending(cpu, TEI_VECTOR), "tei_next_waits", "asked for with a character still to send");
+			cpu.cycles = T + 2 * C - 1;
+			cpu.step();
+			check(!pending(cpu, TEI_VECTOR), "tei_before_end", "asked for before the end");
+			cpu.cycles = T + 2 * C;
+			cpu.step();
+			check(pending(cpu, TEI_VECTOR) && !pending(cpu, TXI_VECTOR), "tei_at_end", "not asked for at the end, or TXI is");
+			cpu.writeByte(SCR, SCR_TE);
+			check(!pending(cpu, TEI_VECTOR), "tei_teie_cleared", "still asked for with TEIE at 0");
+		}
+
+		// A sleeping CPU is woken by the step at the end's cycle: the dry jump stops one cycle before, and with
+		// the end reached and the interrupt to be taken there is no jump.
+		{
+			saturn::Sh2 cpu(bus, "master");
+			interruptSetup(cpu, bus, SCR_TE);
+			cpu.cycles = T;
+			sendChar(cpu, 'a');
+			cpu.writeByte(SCR, SCR_TE | SCR_TEIE);
+			cpu.sr &= ~SR_IMASK;
+			cpu.sleeping = true;
+			const int32_t jump = cpu.runDry(DRY_MAX);
+			check(jump == C - 1 && cpu.cycles == T + C - 1, "sleep_jump", "jumped " + std::to_string(jump));
+			cpu.step();
+			check(cpu.sleeping && cpu.cycles == T + C, "sleep_before_end", "cycles=" + std::to_string(cpu.cycles));
+			check(cpu.runDry(DRY_MAX) == 0 && cpu.cycles == T + C, "sleep_no_jump", "cycles=" + std::to_string(cpu.cycles));
+			cpu.step();
+			check(!cpu.sleeping && cpu.pc >= HANDLER && cpu.pc < HANDLER + NOPS_SIZE, "sleep_woken",
+				"PC=" + std::to_string(cpu.pc));
+		}
 	}
 
 	return g_fail ? 1 : 0;
