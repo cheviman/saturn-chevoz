@@ -40,6 +40,14 @@ static constexpr uint32_t CART_ADDR_ID = 0x04FFFFFF;
 // It goes in the ODD bytes; the even ones are open bus (0xFF).
 static constexpr const char* CART_SIGNATURE_BACKUP = "BackUpRam Format";
 
+// Bytes of memory (odd bytes of the buffer) the signature fills, over and over: the whole first block. Measured on
+// what the US BIOS 1.01a's own format leaves in each backup cartridge started with --unformatted, and equal to the
+// block size its status call gives (sdk/tests/save.py's format cases, 29-11-2026, #340): 512 in the 4, 8 and 16 Mbit
+// cartridges, 1,024 in the 32 Mbit one.
+//? Not compared with a cartridge formatted on a console.
+static constexpr size_t CART_BACKUP_SIGNATURE_BYTES = 512;
+static constexpr size_t CART_BACKUP_SIGNATURE_BYTES_32MBIT = 1024;
+
 // ===================== Type table =====================
 // One row per cartridge type:
 //   id     value returned by the ID register (0x04FFFFFF). CRITICAL.
