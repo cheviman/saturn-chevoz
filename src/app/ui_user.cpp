@@ -1,9 +1,10 @@
 /**
  *    Name:         ui_user.cpp
- *    Description:  chevoz's user layer (#261): the menu bar, the start screen while no disc runs, and the notice.
- *    Version:      0.2.1
+ *    Description:  chevoz's user layer (#261): the menu bar, the start screen while no disc runs, the in-game bar, the
+ *                  pause guide and the notice.
+ *    Version:      0.2.2
  *    Created:      29-11-2026
- *    Modified:     29-11-2026
+ *    Modified:     14-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "app/ui_user.h"
@@ -415,7 +416,10 @@ namespace app
 
 		// The selected tab's body, at a fixed height.
 		ImGui::SetCursorPos(ImVec2(padX, ImGui::GetCursorPosY() + padY));
-		ImGui::BeginChild("##tab", ImVec2(inner, GUIDE_BODY_HEIGHT * k), ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground);
+		// NavFlattened: the dpad goes from the tabs down into the body. ImGui scores a child's items for a move only
+		// when the child is flattened (imgui.cpp, ItemAdd), so the pad stayed on the tabs and reached no button
+		// (app_guide fails without it).
+		ImGui::BeginChild("##tab", ImVec2(inner, GUIDE_BODY_HEIGHT * k), ImGuiChildFlags_NavFlattened, ImGuiWindowFlags_NoBackground);
 		if(app.guideTab == GUIDE_GAME)
 		{
 			if(running)
@@ -433,6 +437,12 @@ namespace app
 			ImGui::SameLine();
 			if(guideButton(app.present.fullscreen ? ICON_EXPAND "  Leave full screen" : ICON_EXPAND "  Full screen", false, k))
 				app.requests.toggleFullscreen = true;
+			// The pad's way out of a game (#263, #332): the in-game bar's Stop is the pointer's, and the guide had
+			// none, so a player with a pad alone couldn't go back to the gallery or change the game.
+			ImGui::SameLine();
+			ImGui::BeginDisabled(!running);
+			if(guideButton(ICON_STOP "  Stop", false, k)) app.requests.stop = true;
+			ImGui::EndDisabled();
 		}
 		else if(app.guideTab == GUIDE_STATES) drawStatesTab(app, k, inner);
 		else if(app.guideTab == GUIDE_SETTINGS) drawSettingsTab(app, k, inner);

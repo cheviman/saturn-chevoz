@@ -1,8 +1,9 @@
 # Name:         CMakeLists.txt
 # Description:  The native debugging emulator: the core as a library, its tests, and the CD block's SH-1 board (#464).
-# Version:      0.8.2
+# Version:      0.8.3
 # Created:      16-11-2026
-# Modified:     13-12-2026 (0.8.2: chevoz_headless.sources, the stamp sdk/tests checks the headless with, #748),
+# Modified:     14-12-2026 (0.8.3: the window's tests from #332's branch of 30-11, test_app_guide first),
+#               13-12-2026 (0.8.2: chevoz_headless.sources, the stamp sdk/tests checks the headless with, #748),
 #               10-12-2026 (0.8.1: scu_dsp_dma_wait, #649, and machine_not_a_disc, #632; after 0.8.0's
 #               headless_sci_until, --sci-until's rule, #621, and round emu-r12's 0.7.4)
 # Author:       Sebastian Toyos
@@ -863,4 +864,13 @@ if(CHEVOZ_WINDOW)
 	target_compile_definitions(test_app_settings_page PRIVATE "IMGUI_USER_CONFIG=\"app/imgui_test_config.h\"")
 	target_link_libraries(test_app_settings_page PRIVATE chevoz_machine SDL3::SDL3-static)
 	add_test(NAME app_settings_page COMMAND test_app_settings_page ${CMAKE_CURRENT_BINARY_DIR})
+	# The pause guide driven by the pad alone over a running game (#263, #332): the dpad enters its body, reaches
+	# Stop, and A ends the run; B closes the guide with the game going again.
+	add_executable(test_app_guide tests/app/guide.cpp ${PAGE_TEST_SOURCES}
+		${IMGUI_DIR}/imgui.cpp ${IMGUI_DIR}/imgui_draw.cpp ${IMGUI_DIR}/imgui_tables.cpp ${IMGUI_DIR}/imgui_widgets.cpp
+		${IMGUI_DIR}/backends/imgui_impl_null.cpp)
+	target_include_directories(test_app_guide PRIVATE src tests ${IMGUI_DIR} ${IMGUI_DIR}/backends)
+	target_compile_definitions(test_app_guide PRIVATE "IMGUI_USER_CONFIG=\"app/imgui_test_config.h\"")
+	target_link_libraries(test_app_guide PRIVATE chevoz_machine SDL3::SDL3-static)
+	add_test(NAME app_guide COMMAND test_app_guide ${CMAKE_CURRENT_BINARY_DIR})
 endif()

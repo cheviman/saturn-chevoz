@@ -5,7 +5,7 @@
  *                  gallery (#263) is the first screen once a library folder is chosen.
  *    Version:      0.4.1
  *    Created:      29-11-2026
- *    Modified:     04-12-2026
+ *    Modified:     14-12-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -238,7 +238,7 @@ namespace app
 	// A virtual pad for #263's measurements: SDL's virtual joystick, typed as a gamepad so SDL maps it, plays a
 	// script's lines. The gallery is then driven as a pad drives it (ImGui reads it through SDL), with no mouse
 	// and no keyboard. One line each, # starts a comment:
-	//   wait <frames>         wait-scan            press <a|b|x|y|start|back|up|down|left|right|lb|rb>
+	//   wait <frames>         wait-scan            press <a|b|x|y|start|back|up|down|left|right|lb|rb|guide>
 	//   expect focus <text>   expect shown <n>     expect search <text>    expect favourite <text>
 	//   expect opened <n>     expect cached <n>    log <text>              quit
 	//   downloads <on|off>    find-covers          (the network checks' control: the settings' checkbox and button)
@@ -450,7 +450,8 @@ namespace app
 				{ "y", SDL_GAMEPAD_BUTTON_NORTH }, { "start", SDL_GAMEPAD_BUTTON_START }, { "back", SDL_GAMEPAD_BUTTON_BACK },
 				{ "up", SDL_GAMEPAD_BUTTON_DPAD_UP }, { "down", SDL_GAMEPAD_BUTTON_DPAD_DOWN },
 				{ "left", SDL_GAMEPAD_BUTTON_DPAD_LEFT }, { "right", SDL_GAMEPAD_BUTTON_DPAD_RIGHT },
-				{ "lb", SDL_GAMEPAD_BUTTON_LEFT_SHOULDER }, { "rb", SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER } };
+				{ "lb", SDL_GAMEPAD_BUTTON_LEFT_SHOULDER }, { "rb", SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER },
+				{ "guide", SDL_GAMEPAD_BUTTON_GUIDE } };   // Home: the pause guide over a game (#263, #332)
 			for(const auto& b : BUTTONS) if(name == b.name) return b.button;
 			return -1;
 		}

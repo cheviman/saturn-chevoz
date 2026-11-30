@@ -3,9 +3,9 @@
  *    Description:  chevoz's game library (#263): the folders the user picked, scanned in the background for discs
  *                  identified by their IP.BIN, cached so a second start opens no disc, and what the user did with
  *                  each game (favourite, time played, last played).
- *    Version:      0.1.0
+ *    Version:      0.1.1
  *    Created:      29-11-2026
- *    Modified:     29-11-2026
+ *    Modified:     30-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "app/library.h"
@@ -193,6 +193,21 @@ namespace app
 		std::function<void()> fn;
 		~ScopeGuard() { fn(); }
 	};
+
+	// The grid's order: by title, letter by letter whatever the case, then by the exact title, then by the path. The
+	// IP.BIN titles mix cases ("Sonic 3D Blast" among "STREET FIGHTER ALPHA"), and a plain compare put every capital
+	// before every small letter: Sonic came after Street Fighter in the gallery (seen with the pad script, 30-11-2026).
+	static bool titleBefore(const Disc& a, const Disc& b)
+	{
+		const size_t n = std::min(a.title.size(), b.title.size());
+		for(size_t i = 0; i < n; i++)
+		{
+			const int x = std::tolower(static_cast<unsigned char>(a.title[i])), y = std::tolower(static_cast<unsigned char>(b.title[i]));
+			if(x != y) return x < y;
+		}
+		if(a.title.size() != b.title.size()) return a.title.size() < b.title.size();
+		return a.title != b.title ? a.title < b.title : a.path < b.path;
+	}
 
 	void Library::run(std::vector<std::string> roots)
 	{
@@ -422,8 +437,7 @@ namespace app
 			d.frameExists = fs::exists(d.framePicture, ec);
 			d.coverExists = fs::exists(d.coverPicture, ec);
 			std::lock_guard<std::mutex> guard(lock);
-			auto pos = std::upper_bound(found.begin(), found.end(), d, [](const Disc& a, const Disc& b)
-				{ return a.title != b.title ? a.title < b.title : a.path < b.path; });
+			auto pos = std::upper_bound(found.begin(), found.end(), d, titleBefore);
 			found.insert(pos, d);
 		};
 		for(const std::string& cue : cues)
