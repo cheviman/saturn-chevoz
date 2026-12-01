@@ -5,18 +5,22 @@
  *                  that leaves TxD and its cycle against the SH7604 hardware manual's bit-rate formula,
  *                  worked out here and not read from the emulator. The first draft was the local
  *                  worker's, reviewed. The transmitter's interrupts (#351): TXI and TEI asked for and
- *                  withdrawn as the manual says, each at its cycle, also with the CPU asleep.
- *    Version:      0.2.0
+ *                  withdrawn as the manual says, each at its cycle, also with the CPU asleep. --sci-out's flush
+ *                  between frames writes the same characters and changes nothing of the CPU, and TXI and TEI with
+ *                  one vector each keep their own request (#367).
+ *    Version:      0.3.0
  *    Created:      22-11-2026
- *    Modified:     30-11-2026
+ *    Modified:     01-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "bus.h"
+#include "machine/state_io.h"
 #include "sh2/sh2.h"
 
 #include <array>
 #include <cstdio>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -93,6 +97,22 @@ constexpr uint32_t NOPS_SIZE = 0x100;
 constexpr uint32_t STACK_TOP = 0x8000;
 constexpr uint16_t OP_NOP = 0x0009;
 constexpr int32_t DRY_MAX = 1000000;        // far longer than a character, so its end stops the jump
+
+// The FRT's overflow interrupt (#367): TIER's OVIE (11.2.4), TCR's CKS at phi/8 (11.2.6) and FRC (table 11.2,
+// p. 297); its level is IPRB's bits 11-8 (5.3.2, p. 90) and its vector VCRD's bits 14-8.
+constexpr uint32_t TIER = 0xFFFFFE10;
+constexpr uint32_t FRC_H = 0xFFFFFE12;
+constexpr uint32_t FRC_L = 0xFFFFFE13;
+constexpr uint32_t TCR = 0xFFFFFE16;
+constexpr uint32_t VCRD = 0xFFFFFE68;
+constexpr uint8_t TIER_OVIE = 0x02;
+constexpr uint8_t TIER_ONE = 0x01;          // bit 0 is always 1
+constexpr uint8_t FRC_LAST = 0xFF;          // both halves: FRC at H'FFFF, whose next count overflows
+constexpr int FRT_LEVEL_SHIFT = 8;
+constexpr int OVI_VECTOR_SHIFT = 8;
+constexpr int32_t OVI_VECTOR = 0x57;
+constexpr uint32_t OVI_HANDLER = 0x3000;    // apart from HANDLER, so the PC says which interrupt was taken
+constexpr int FLUSH_STEPS = 64;             // steps compared after the frame's end, under NOPS_SIZE bytes of NOPs
 
 // SMR bits: 13.2.5 (p. 336); bits 1-0 are CKS, the clock source n.
 constexpr uint8_t SMR_CA = 0x80;    // Clocked synchronous
@@ -204,11 +224,68 @@ void interruptSetup(saturn::Sh2& cpu, FlatBus& bus, uint8_t scr)
 	cpu.writeByte(SCR, scr);
 }
 
+// The CPU's whole save state (#264).
+std::vector<uint8_t> stateOf(saturn::Sh2& cpu)
+{
+	saturn::StateIo out;
+	cpu.serialize(out);
+	return out.data;
+}
+
+// The interrupts waiting, level:vector, in the queue's order.
+std::string queueOf(const saturn::Sh2& cpu)
+{
+	std::string text = "[";
+	for(const auto& q : cpu.irqPending)
+		text += " " + std::to_string(q.level) + ":" + std::to_string(q.vector);
+	return text + " ]";
+}
+
+// What sciOut was given: cycle=byte.
+std::string linesOf(const std::vector<Sent>& sent)
+{
+	std::string text = "[";
+	for(const Sent& c : sent)
+		text += " " + std::to_string(c.cycle) + "=" + std::to_string(c.byte);
+	return text + " ]";
+}
+
 void sendChar(saturn::Sh2& cpu, uint8_t byte)
 {
 	cpu.writeByte(TDR, byte);
 	cpu.writeByte(SSR, cpu.readByte(SSR) & ~SSR_TDRE);   // clear TDRE: read SSR, write it back with TDRE at 0
 }
+
+// The end of a frame at cycle `end` (#367): a character that started at `start`, with TEIE set, and an FRT one
+// cycle before it overflows with OVIE set, both at SCI_LEVEL and masked. `out` is --sci-out.
+struct FrameEnd
+{
+	// On the heap: its 1 MB is all of a Windows program's stack.
+	std::unique_ptr<FlatBus> bus = std::make_unique<FlatBus>();
+	saturn::Sh2 cpu{ *bus, "master" };
+	std::vector<Sent> sent;
+
+	FrameEnd(int64_t start, int64_t end, bool out)
+	{
+		interruptSetup(cpu, *bus, SCR_TE);
+		for(uint32_t a = 0; a < NOPS_SIZE; a += 2)
+			bus->writeWord(OVI_HANDLER + a, OP_NOP);
+		bus->writeLong(static_cast<uint32_t>(OVI_VECTOR) * 4, OVI_HANDLER);
+		cpu.writeWord(IPRB, (SCI_LEVEL << SCI_LEVEL_SHIFT) | (SCI_LEVEL << FRT_LEVEL_SHIFT));
+		cpu.writeWord(VCRD, OVI_VECTOR << OVI_VECTOR_SHIFT);
+		if(out)
+			cpu.sciOut = [this](const saturn::Sh2& c, int64_t cycle, uint8_t byte) { sent.push_back({c.name, cycle, byte}); };
+		cpu.cycles = start;
+		sendChar(cpu, 'a');
+		cpu.writeByte(SCR, SCR_TE | SCR_TEIE);
+		cpu.writeByte(TCR, 0x00);
+		cpu.writeByte(FRC_H, FRC_LAST);
+		cpu.writeByte(FRC_L, FRC_LAST);
+		cpu.writeByte(TIER, TIER_OVIE | TIER_ONE);
+		cpu.frt.remainder = cpu.frt.period - 1;   // the next cycle counts
+		cpu.cycles = end;
+	}
+};
 
 }
 
@@ -688,6 +765,200 @@ int main()
 			cpu.step();
 			check(!cpu.sleeping && cpu.pc >= HANDLER && cpu.pc < HANDLER + NOPS_SIZE, "sleep_woken",
 				"PC=" + std::to_string(cpu.pc));
+		}
+	}
+
+	// 12. --sci-out's flush between frames (#367) gives the characters that ended and changes nothing of the CPU.
+	// The frame ends at the cycle the character does, and the next step's FRT count overflows, so TEI and OVI are
+	// asked for together at one level. A flush that asked for TEI itself put it first, and the CPU took it first.
+	{
+		constexpr int64_t T = 1000;
+		const int64_t C = cyclesPerChar(0x00, BRR_9600);
+
+		for(const bool taken : { false, true })
+		{
+			const std::string prefix = taken ? "flush_taken" : "flush_masked";
+			FrameEnd without(T, T + C, false), with(T, T + C, true);
+			with.cpu.sciFlush();
+			check(with.sent.size() == 1 && with.sent[0].cycle == T + C && with.sent[0].byte == 'a',
+				(prefix + "_line").c_str(), "wrote " + linesOf(with.sent));
+			check(stateOf(with.cpu) == stateOf(without.cpu), (prefix + "_state").c_str(),
+				"the flush changed the CPU: queue " + queueOf(with.cpu) + ", without it " + queueOf(without.cpu));
+			if(taken)
+			{
+				without.cpu.sr &= ~SR_IMASK;
+				with.cpu.sr &= ~SR_IMASK;
+			}
+			saturn::Sh2* cpus[2] = { &without.cpu, &with.cpu };
+			std::string order[2];
+			uint32_t last[2] = { PROGRAM, PROGRAM };
+			bool same = true, bothAsked = false;
+			std::string why;
+			for(int i = 0; i < FLUSH_STEPS; i++)
+			{
+				for(int k = 0; k < 2; k++)
+				{
+					cpus[k]->step();
+					const uint32_t where = static_cast<uint32_t>(cpus[k]->pc) & ~(NOPS_SIZE - 1);
+					if(where != last[k])
+						order[k] += where == HANDLER ? " TEI" : where == OVI_HANDLER ? " OVI" : " elsewhere";
+					last[k] = where;
+				}
+				// Masked, both wait; taken, the first one's level keeps the other waiting.
+				if(without.cpu.irqPending.size() == (taken ? 1u : 2u)) bothAsked = true;
+				if(same && stateOf(with.cpu) != stateOf(without.cpu))
+				{
+					same = false;
+					why = "step " + std::to_string(i + 1) + ": queue " + queueOf(with.cpu) + ", without the flush "
+						+ queueOf(without.cpu) + "; taken" + order[1] + ", without it" + order[0];
+				}
+			}
+			check(same, (prefix + "_steps").c_str(), why);
+			check(order[0] == order[1], (prefix + "_order").c_str(), "taken" + order[1] + ", without the flush" + order[0]);
+			check(bothAsked && (!taken || !order[0].empty()), (prefix + "_both_asked").c_str(),
+				"the case isn't there: queue " + queueOf(without.cpu) + ", taken" + order[0]);
+			check(with.sent.size() == 1, (prefix + "_once").c_str(), "wrote " + linesOf(with.sent));
+		}
+
+		// What the flush writes is what the steps would: TSR's character and the one that waited in TDR, with their
+		// cycles and their 7 bits, each once, and then the next one.
+		{
+			constexpr uint8_t SECOND = 0xC2, SEVEN_BITS = 0x7F;
+			const int64_t C7 = cyclesPerChar(SMR_CHR, BRR_9600);
+			std::string none;
+			for(int k = 0; k < 3; k++)   // no flush, one after both ended, one after each
+			{
+				saturn::Sh2 cpu(bus, "master");
+				interruptSetup(cpu, bus, SCR_TE);
+				std::vector<Sent> sent;
+				cpu.sciOut = [&](const saturn::Sh2& c, int64_t cycle, uint8_t byte) { sent.push_back({c.name, cycle, byte}); };
+				cpu.writeByte(SMR, SMR_CHR);
+				cpu.cycles = T;
+				sendChar(cpu, 'a');
+				sendChar(cpu, SECOND);
+				if(k == 2)
+				{
+					cpu.cycles = T + C7;
+					cpu.sciFlush();
+					check(sent.size() == 1, "flush_first_only", "wrote " + linesOf(sent));
+				}
+				cpu.cycles = T + 2 * C7;
+				if(k != 0)
+				{
+					cpu.sciFlush();
+					check(sent.size() == 2, "flush_both", "wrote " + linesOf(sent));
+					cpu.sciFlush();
+					check(sent.size() == 2, "flush_again", "wrote " + linesOf(sent));
+				}
+				cpu.step();
+				const int64_t start = cpu.cycles;
+				sendChar(cpu, 'c');
+				cpu.cycles = start + C7;
+				cpu.step();
+				if(k == 0)
+				{
+					none = linesOf(sent);
+					check(sent.size() == 3 && sent[0].cycle == T + C7 && sent[0].byte == 'a'
+						&& sent[1].cycle == T + 2 * C7 && sent[1].byte == (SECOND & SEVEN_BITS)
+						&& sent[2].cycle == start + C7 && sent[2].byte == 'c', "flush_none_lines", "wrote " + none);
+				}
+				else check(linesOf(sent) == none, k == 1 ? "flush_both_lines" : "flush_each_lines",
+					"wrote " + linesOf(sent) + ", without it " + none);
+			}
+		}
+
+		// A reset after the flush: the next character is another one, and is written.
+		{
+			FrameEnd end(T, T + C, true);
+			end.cpu.sciFlush();
+			end.cpu.reset();
+			end.cpu.writeByte(BRR, BRR_9600);
+			end.cpu.writeByte(SCR, SCR_TE);
+			const int64_t start = end.cpu.cycles;
+			sendChar(end.cpu, 'r');
+			end.cpu.cycles = start + C;
+			end.cpu.sciFlush();
+			check(end.sent.size() == 2 && end.sent[1].cycle == start + C && end.sent[1].byte == 'r', "flush_reset",
+				"wrote " + linesOf(end.sent));
+		}
+
+		// A state saved at the frame's end: the run that loads it doesn't write again the character the frame's
+		// own run wrote, and writes the next one.
+		{
+			FrameEnd saved(T, T + C, true), loaded(T, T, true);
+			saved.cpu.sciFlush();
+			saturn::StateIo in(stateOf(saved.cpu));
+			loaded.cpu.serialize(in);
+			loaded.cpu.step();
+			check(loaded.sent.empty(), "flush_loaded", "wrote " + linesOf(loaded.sent));
+			const int64_t start = loaded.cpu.cycles;
+			sendChar(loaded.cpu, 'n');
+			loaded.cpu.cycles = start + C;
+			loaded.cpu.sciFlush();
+			check(loaded.sent.size() == 1 && loaded.sent[0].cycle == start + C && loaded.sent[0].byte == 'n',
+				"flush_loaded_next", "wrote " + linesOf(loaded.sent));
+		}
+	}
+
+	// 13. TXI and TEI with one vector, STXV equal to STEV in VCRB (#367): each interrupt request goes to the
+	// interrupt controller on its own (13.4, p. 380), so clearing one's enable bit leaves the other's request. Two
+	// vectors are the control.
+	for(const bool shared : { true, false })
+	{
+		const int32_t tei = shared ? TXI_VECTOR : TEI_VECTOR;
+		const std::string prefix = shared ? "one_vector" : "two_vectors";
+		// With nothing sent TDRE and TEND are 1 (13.2.7), so TIE and TEIE ask for both.
+		const auto askBoth = [&](saturn::Sh2& cpu) {
+			interruptSetup(cpu, bus, SCR_TE);
+			cpu.writeWord(VCRB, (TXI_VECTOR << TXI_VECTOR_SHIFT) | tei);
+			cpu.writeByte(SCR, SCR_TE | SCR_TIE | SCR_TEIE);
+			check(pending(cpu, TXI_VECTOR) && pending(cpu, tei) && cpu.irqPending.size() == (shared ? 1u : 2u),
+				(prefix + "_both_asked").c_str(), "queue " + queueOf(cpu));
+		};
+
+		// TIE cleared: TEI waits still, and is taken.
+		{
+			saturn::Sh2 cpu(bus, "master");
+			askBoth(cpu);
+			cpu.writeByte(SCR, SCR_TE | SCR_TEIE);
+			check(pending(cpu, tei) && cpu.irqPending.size() == 1, (prefix + "_tie_cleared").c_str(), "queue " + queueOf(cpu));
+			cpu.sr &= ~SR_IMASK;
+			cpu.step();
+			check(cpu.pc >= HANDLER && cpu.pc < HANDLER + NOPS_SIZE && cpu.irqPending.empty(),
+				(prefix + "_tei_taken").c_str(), "PC=" + std::to_string(cpu.pc) + " queue " + queueOf(cpu));
+		}
+
+		// TEIE cleared: TXI waits still, and goes when TIE is cleared.
+		{
+			saturn::Sh2 cpu(bus, "master");
+			askBoth(cpu);
+			cpu.writeByte(SCR, SCR_TE | SCR_TIE);
+			check(pending(cpu, TXI_VECTOR) && cpu.irqPending.size() == 1, (prefix + "_teie_cleared").c_str(), "queue " + queueOf(cpu));
+			cpu.writeByte(SCR, SCR_TE);
+			check(cpu.irqPending.empty(), (prefix + "_teie_then_tie").c_str(), "queue " + queueOf(cpu));
+		}
+
+		// TIE and then TEIE cleared, and the two at once: nothing is asked for, nothing waits.
+		{
+			saturn::Sh2 cpu(bus, "master");
+			askBoth(cpu);
+			cpu.writeByte(SCR, SCR_TE | SCR_TEIE);
+			cpu.writeByte(SCR, SCR_TE);
+			check(cpu.irqPending.empty(), (prefix + "_tie_then_teie").c_str(), "queue " + queueOf(cpu));
+			askBoth(cpu);
+			cpu.writeByte(SCR, SCR_TE);
+			check(cpu.irqPending.empty(), (prefix + "_both_cleared").c_str(), "queue " + queueOf(cpu));
+		}
+
+		// Both asked for at once: TXI goes first (table 5.4, p. 88, 1 against TEI's 0 in IPRB's bits 15-12; table
+		// 13.13). With one vector the program can't tell which it got.
+		if(!shared)
+		{
+			saturn::Sh2 cpu(bus, "master");
+			askBoth(cpu);
+			cpu.sr &= ~SR_IMASK;
+			cpu.step();
+			check(!pending(cpu, TXI_VECTOR) && pending(cpu, TEI_VECTOR), "two_vectors_txi_first", "queue " + queueOf(cpu));
 		}
 	}
 
