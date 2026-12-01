@@ -4,12 +4,13 @@
  *                  and the screens the NBG0 and NBG1 colour counts take off (p. 61, #176),
  *                  each checked for the report Vdp2::configFromRegisters() leaves in cfg->cycleFaults, the screens left in
  *                  cfg->layers and, where it says, a pixel of the rendered frame. The expected values come from
- *                  the manual's rules, never from a run. Built with -DVDP2_CYCLES_FRAMES_ONLY against the VDP2
+ *                  the manual's rules, never from a run, but for the CPU timing cases (#348), whose answers are
+ *                  the console's (docs/decisions.md). Built with -DVDP2_CYCLES_FRAMES_ONLY against the VDP2
  *                  before #130, it checks only the layers and pixels, and fails: there the screens without
  *                  their reads are still drawn.
- *    Version:      0.2.1
+ *    Version:      0.3.0
  *    Created:      22-11-2026
- *    Modified:     29-11-2026
+ *    Modified:     01-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "system_bus/system_bus.h"
@@ -77,6 +78,7 @@
 #define CMD_N2CG 0x6 // NBG2 character read
 #define CMD_N3CG 0x7 // NBG3 character read
 #define CMD_N0VCS 0xC // NBG0 vertical cell scroll read
+#define CMD_CPU 0xE // CPU read/write
 #define CMD_NONE 0xF // No access
 
 // VRAM addresses
@@ -126,6 +128,9 @@
 #define BGON_NBG0_RBG0 0x0111 // NBG0 and RBG0 on
 #define BGON_NBG0_TO_NBG3 0x010F // NBG0 to NBG3 on (N0ON-N3ON, bits 0-3, p. 48)
 #define BGON_NBG1_NBG3 0x000A // NBG1 and NBG3 on (N1ON bit 1, N3ON bit 3, p. 48)
+#define BGON_NBG3 0x0008 // NBG3 alone on, as Janus's exception screen shows it (#348)
+#define BGON_NBG3_RBG0 0x0018 // NBG3 and RBG0 on
+#define RAMCTL_SPLIT_RBG_B0 0x0330 // Split, RDBSB0 = 3 (VRAM-B0 is RBG0's character patterns)
 #define ZMCTL_N0ZMHF 0x0001 // NBG0 zoom 1/2 horizontal
 #define ZMCTL_N0ZMQT 0x0002 // NBG0 zoom 1/4
 #define SCRCTL_N0VCSC 0x0001 // NBG0 vertical cell scroll enable
@@ -658,6 +663,95 @@ int main()
 		[](saturn::SystemBus& bus) { setupNbg1Nbg3(bus, CHCTLA_N1_256); },
 		{},
 		{"nbg1", "nbg3"},
+		false, 0, 0, 0
+	});
+
+	// The console's rule (#348, docs/decisions.md): NBG3 at 16 colours with its reads in VRAM-B1 at T3 (character) and
+	// T7 (pattern name), as dbgio's VDP2 device sets them for Janus's exception screen. On the US Model 2, VRAM-B0 at
+	// CPU read/write in T3 and T7 (libsgl's base state, T1 to T7) leaves NBG3 off the screen; B0 at CPU in other
+	// timings, VRAM-A0 and A1 at CPU in every timing, B0 at another screen's read, or B0 taken by RBG0 do not.
+	// A helper: NBG3 alone, its two reads in B1
+	const auto nbg3InB1 = [](saturn::SystemBus& bus) {
+		setupOtherNbgs(bus);
+		bus.writeWord(VDP2_REG_BASE + REG_BGON, BGON_NBG3);
+		bus.writeWord(VDP2_REG_BASE + CYCB1L, cyc(CMD_NONE, CMD_NONE, CMD_NONE, CMD_N3CG));
+		bus.writeWord(VDP2_REG_BASE + CYCB1U, cyc(CMD_NONE, CMD_NONE, CMD_NONE, CMD_N3PN));
+	};
+
+	// 23. cpu-timing-other-half: B0 at CPU read/write in T1 to T7 takes T3 and T7 from B1; NBG3 is left without its
+	// reads and out of the frame (the console: the probe's sgl disc, the sweep's base)
+	cases.push_back({
+		"cpu-timing-other-half",
+		[nbg3InB1](saturn::SystemBus& bus) {
+			nbg3InB1(bus);
+			bus.writeWord(VDP2_REG_BASE + CYCB0L, cyc(CMD_NONE, CMD_CPU, CMD_CPU, CMD_CPU));
+			bus.writeWord(VDP2_REG_BASE + CYCB0U, cyc(CMD_CPU, CMD_CPU, CMD_CPU, CMD_CPU));
+		},
+		{"nbg3 cpu-timing drawn t3 of vram-b1 taken by cpu read/write in vram-b0",
+		 "nbg3 cpu-timing drawn t7 of vram-b1 taken by cpu read/write in vram-b0",
+		 "nbg3 character left-out needed 1 reserved 0",
+		 "nbg3 pattern-name left-out needed 1 reserved 0"},
+		{},
+		false, 0, 0, 0
+	});
+
+	// 24. cpu-timing-other-timings: B0 at CPU read/write in T1, T2, T4, T5 and T6 only: NBG3's T3 and T7 stay its own
+	// (the console: the second sweep's "CPU all but T3 T7")
+	cases.push_back({
+		"cpu-timing-other-timings",
+		[nbg3InB1](saturn::SystemBus& bus) {
+			nbg3InB1(bus);
+			bus.writeWord(VDP2_REG_BASE + CYCB0L, cyc(CMD_NONE, CMD_CPU, CMD_CPU, CMD_NONE));
+			bus.writeWord(VDP2_REG_BASE + CYCB0U, cyc(CMD_CPU, CMD_CPU, CMD_CPU, CMD_NONE));
+		},
+		{},
+		{"nbg3"},
+		false, 0, 0, 0
+	});
+
+	// 25. cpu-timing-vram-a: A0 and A1 at CPU read/write in T1 to T7 take nothing from VRAM-B (the console: the second
+	// sweep's "B0 FFFF, A0 A1 FEEE")
+	cases.push_back({
+		"cpu-timing-vram-a",
+		[nbg3InB1](saturn::SystemBus& bus) {
+			nbg3InB1(bus);
+			bus.writeWord(VDP2_REG_BASE + CYCA0L, cyc(CMD_NONE, CMD_CPU, CMD_CPU, CMD_CPU));
+			bus.writeWord(VDP2_REG_BASE + CYCA0U, cyc(CMD_CPU, CMD_CPU, CMD_CPU, CMD_CPU));
+			bus.writeWord(VDP2_REG_BASE + CYCA1L, cyc(CMD_NONE, CMD_CPU, CMD_CPU, CMD_CPU));
+			bus.writeWord(VDP2_REG_BASE + CYCA1U, cyc(CMD_CPU, CMD_CPU, CMD_CPU, CMD_CPU));
+		},
+		{},
+		{"nbg3"},
+		false, 0, 0, 0
+	});
+
+	// 26. cpu-timing-screen-read: B0 at NBG0's pattern name read in every timing, NBG0 off, takes nothing (the console:
+	// the second sweep's "NBG0 PN (0000)")
+	cases.push_back({
+		"cpu-timing-screen-read",
+		[nbg3InB1](saturn::SystemBus& bus) {
+			nbg3InB1(bus);
+			bus.writeWord(VDP2_REG_BASE + CYCB0L, cyc(CMD_N0PN, CMD_N0PN, CMD_N0PN, CMD_N0PN));
+			bus.writeWord(VDP2_REG_BASE + CYCB0U, cyc(CMD_N0PN, CMD_N0PN, CMD_N0PN, CMD_N0PN));
+		},
+		{},
+		{"nbg3"},
+		false, 0, 0, 0
+	});
+
+	// 27. cpu-timing-rbg0-bank: B0 RBG0's while RBG0 is displayed: its cycle pattern is ignored (pp. 31, 149), CPU
+	// timings included (the console: #16's 18 discs under libsgl's state with RBG0 on)
+	cases.push_back({
+		"cpu-timing-rbg0-bank",
+		[nbg3InB1](saturn::SystemBus& bus) {
+			nbg3InB1(bus);
+			bus.writeWord(VDP2_REG_BASE + REG_BGON, BGON_NBG3_RBG0);
+			bus.writeWord(VDP2_REG_BASE + REG_RAMCTL, RAMCTL_SPLIT_RBG_B0);
+			bus.writeWord(VDP2_REG_BASE + CYCB0L, cyc(CMD_NONE, CMD_CPU, CMD_CPU, CMD_CPU));
+			bus.writeWord(VDP2_REG_BASE + CYCB0U, cyc(CMD_CPU, CMD_CPU, CMD_CPU, CMD_CPU));
+		},
+		{},
+		{"nbg3", "rbg0"},
 		false, 0, 0, 0
 	});
 
