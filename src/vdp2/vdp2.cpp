@@ -1476,6 +1476,7 @@ void Vdp2::_readVerticalCellScroll(LayerConfig& layer, bool isNbg0)
 #define CYC_BANK_A1		1
 #define CYC_BANK_B0		2
 #define CYC_BANK_B1		3
+static const char* const CYC_BANK_NAME[CYC_BANKS] = { "a0", "a1", "b0", "b1" };	// the report's names (#348)
 #define CYC_TIMINGS_NORMAL	8	// T0-T7 in the normal modes (p. 31)
 #define CYC_TIMINGS_HIRES	4	// T0-T3 in hi-res and exclusive monitor (p. 31)
 #define CYC_FIELD_BITS		4	// one access command a timing, T0 in bits 15-12 of the L register (p. 39)
@@ -1649,8 +1650,19 @@ static const uint8_t CYC_VCS_RANGE[CYC_NBGS_ZOOM] = { 0x03, 0x07 };
 //      the range of its pattern name read (T4) and four outside, and draws on the console;
 //      //? Yabause (vidsoft.c) shifts such a screen by a cell; that is an emulator, not the console.
 //    - a vertical cell scroll read outside Figure 3.5's timings (p. 35).
+//  - A TIMING THE OTHER HALF GIVES THE CPU IS NOT READ (the console, #348, docs/decisions.md): in a VRAM
+//    divided in two, a "CPU read/write" command in one half at timing T takes that timing from the other
+//    half, and a screen's read set there at T is not made; the screen left short is left out of the frame
+//    as above. Measured on the US Model 2 with NBG3's reads at T3 and T7 of VRAM-B1: VRAM-B0 at CPU in
+//    those timings leaves NBG3 off the screen, B0 at CPU in the other timings, at no access or at another
+//    screen's command does not, and VRAM-A0 and A1 at CPU in T3 and T7 take nothing from B1. That is
+//    Figure 3.7 (p. 37) read as the chip does: the CPU timing drawn in the same T of both halves of a divided
+//    bank is one timing of the bank. The report's line is "cpu-timing" (drawn), then the short count.
+//    //? B1 taking from B0, VRAM-A's halves and an undivided VRAM are not measured; the rule is applied to
+//    //? every divided VRAM both ways. Banks RBG0 takes are no access in pc.cmd (_readPatternsCycle), so
+//    //? their CPU timings take nothing, as #16's 18 discs show on the console; not measured apart.
 // RBG0 and RBG1 are not checked here: their reads are the RDBSxx banks (p. 31), not the cycle patterns.
-//ok, 29-11-2026
+//ok, 01-12-2026
 void Vdp2::_checkCycles(Vdp2Config& cfg)
 {
 	const PatternsCycle& pc = cfg.patternsCycle;
@@ -1660,10 +1672,25 @@ void Vdp2::_checkCycles(Vdp2Config& cfg)
 	int pnCount[CYC_NBGS] = {}, cgCount[CYC_NBGS] = {}, vcsCount[CYC_NBGS_ZOOM] = {};
 	uint8_t pnTimings[CYC_NBGS] = {}, vcsTimings[CYC_NBGS_ZOOM] = {};
 	int cgAt[CYC_NBGS][CYC_TIMINGS_NORMAL] = {};
+	// the reads the CPU timing of the other half takes (#348): one line a read, for the screen's report
+	std::vector<std::pair<int, std::string>> taken;
 	for(int b = 0; b < CYC_BANKS; b++)
 		for(int k = 0; k < pc.timings; k++)
 		{
 			const int v = pc.cmd[b][k];
+			// The other half of this VRAM at CPU read/write in this timing takes it (the console, #348): the
+			// read is not made. An undivided VRAM's second register and a bank RBG0 takes are no access in
+			// pc.cmd already, so they take nothing.
+			if(v != CYC_NO_ACCESS && v != CYC_CPU && pc.cmd[b ^ 1][k] == CYC_CPU)
+			{
+				const int screen = (v >= CYC_PN_NBG0 && v < CYC_PN_NBG0 + CYC_NBGS) ? v - CYC_PN_NBG0
+					: (v >= CYC_CG_NBG0 && v < CYC_CG_NBG0 + CYC_NBGS) ? v - CYC_CG_NBG0
+					: (v == CYC_VCS_NBG0 || v == CYC_VCS_NBG1) ? v - CYC_VCS_NBG0 : -1;
+				if(screen >= 0)
+					taken.push_back({ screen, "t" + std::to_string(k) + " of vram-" + CYC_BANK_NAME[b]
+						+ " taken by cpu read/write in vram-" + CYC_BANK_NAME[b ^ 1] });
+				continue;
+			}
 			if(v >= CYC_PN_NBG0 && v < CYC_PN_NBG0 + CYC_NBGS) { pnCount[v - CYC_PN_NBG0]++; pnTimings[v - CYC_PN_NBG0] |= 1 << k; }
 			else if(v >= CYC_CG_NBG0 && v < CYC_CG_NBG0 + CYC_NBGS) { cgCount[v - CYC_CG_NBG0]++; cgAt[v - CYC_CG_NBG0][k]++; }
 			else if(v == CYC_VCS_NBG0 || v == CYC_VCS_NBG1) { vcsCount[v - CYC_VCS_NBG0]++; vcsTimings[v - CYC_VCS_NBG0] |= 1 << k; }
@@ -1689,6 +1716,10 @@ void Vdp2::_checkCycles(Vdp2Config& cfg)
 		const int n = layer.name.back() - '0';
 		if(n < 0 || n >= CYC_NBGS) continue;
 		shown[n] = true;
+
+		// the reads the other half's CPU timing took from this screen (#348), before the counts they leave short
+		for(const auto& tk : taken)
+			if(tk.first == n) fault(layer.name, "cpu-timing", tk.second, true);
 
 		// ZMCTL: only NBG0 and NBG1 reduce (p. 129); QT wins over HF ("1 1: up to 1/4")
 		int step = CYC_STEP_X1;
