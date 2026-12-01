@@ -12,7 +12,9 @@
 #include "app/ui_settings.h"
 #include "app/ui_theme.h"
 #include "app/ui_user.h"
+#include "app/bios_check.h"
 #include "app/covers.h"
+#include "app/region_check.h"
 #include "app/icons.h"
 #include "app/library.h"
 #include "app/player_settings.h"
@@ -1025,6 +1027,37 @@ namespace app
 		rowChoice(p, KEY_REGION, "bios", REGION_VALUES, REGION_NAMES, 5, "Region", "At the next start of a disc");
 		if(p.app.core && p.app.core->started()) rowInfo(p, "This run", p.app.core->regionName(), nullptr);
 		groupEnd(p);
+
+		// The BIOSes beside the chosen one (Sebas, 30-11-2026: "que lea el directorio y permita elegir libre entre la
+		// que convenga"): each dump by what it is, not by its file's name ("Sega Saturn BIOS (Oct 12, 1994)" is
+		// 1.003 (J)), with the console's area it gives and what is known of it. The folder is read when the section
+		// opens on another BIOS, not every frame.
+		static std::string listedFor;
+		static std::vector<BiosFile> listed;
+		if(listedFor != p.app.biosPath)
+		{
+			listedFor = p.app.biosPath;
+			const size_t cut = p.app.biosPath.find_last_of("/\\");
+			listed = cut == std::string::npos ? std::vector<BiosFile>() : listBioses(p.app.biosPath.substr(0, cut));
+		}
+		if(listed.size() > 1)
+		{
+			note(p, "In the same folder. A game boots only on a console of its own area, unless Region says otherwise.");
+			groupBegin(p);
+			for(size_t i = 0; i < listed.size(); i++)
+			{
+				const BiosFile& f = listed[i];
+				const bool current = f.path == p.app.biosPath || f.file == p.app.biosPath.substr(p.app.biosPath.find_last_of("/\\") + 1);
+				const std::string label = f.check.name + "  -  " + areaName(f.check.area);
+				std::string value = f.file;
+				if(!f.check.note.empty()) value += "\n" + f.check.note;
+				else if(f.check.verdict != BiosVerdict::KNOWN) value += "\nA Saturn BIOS, not one the emulator was measured with";
+				ImGui::PushID(static_cast<int>(i));
+				if(rowInfo(p, label.c_str(), value, current ? nullptr : "Use")) p.app.requests.useBios = f.path;
+				ImGui::PopID();
+			}
+			groupEnd(p);
+		}
 	}
 
 	// The cartridges machine::CART_OPTIONS offers, by the names the page shows, in its order.

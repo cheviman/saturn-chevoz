@@ -2,18 +2,24 @@
  *    Name:         bios_check.h
  *    Description:  The BIOS the player supplies (#264, #57: an executable can't carry Sega's): recognised as one of
  *                  the dumps the emulator was measured with, or as a Saturn BIOS by its own header, or refused;
- *                  with the console's area its header gives and what the emulator showed with it (#332).
- *    Version:      0.2.0
+ *                  with the console's area its header gives and what the emulator showed with it (#332), and the
+ *                  BIOSes of a folder, for the Settings page to offer them (Sebas, 30-11-2026).
+ *    Version:      0.3.0
  *    Created:      29-11-2026
  *    Modified:     30-11-2026
  *    Author:       Sebastian Toyos
  */
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <regex>
 #include <string>
+#include <vector>
 
 namespace saturn
 {
@@ -105,6 +111,41 @@ namespace app
 		}
 		result.name = "no Saturn BIOS header at 800H";
 		return result;
+	}
+
+	// One BIOS of a folder: its path, its file name and what checkBios said of it.
+	struct BiosFile
+	{
+		std::string path;
+		std::string file;
+		BiosCheck check;
+	};
+
+	// The Saturn BIOSes in `folder`, by file name whatever the case (Sebas, 30-11-2026: "que lea el directorio y
+	// permita elegir libre entre la que convenga"). Only the files of 512 KB are opened, and only those checkBios
+	// takes for a BIOS are listed; subfolders aren't entered. A folder that can't be read is an empty list.
+	inline std::vector<BiosFile> listBioses(const std::string& folder)
+	{
+		std::vector<BiosFile> found;
+		std::error_code ec;
+		for(std::filesystem::directory_iterator it(std::filesystem::u8path(folder), ec), end; !ec && it != end; it.increment(ec))
+		{
+			std::error_code fe;
+			if(!it->is_regular_file(fe) || fe || it->file_size(fe) != BIOS_SIZE || fe) continue;
+			std::ifstream in(it->path(), std::ios::binary);
+			const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+			BiosFile f;
+			f.path = it->path().u8string();
+			f.file = it->path().filename().u8string();
+			f.check = checkBios(bytes.data(), bytes.size(), f.file);
+			if(f.check.verdict != BiosVerdict::NOT_A_BIOS) found.push_back(f);
+		}
+		auto lower = [](std::string s) { for(char& c : s) if(c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a'); return s; };
+		std::sort(found.begin(), found.end(), [&lower](const BiosFile& a, const BiosFile& b) {
+			const std::string x = lower(a.file), y = lower(b.file);
+			return x != y ? x < y : a.file < b.file;
+		});
+		return found;
 	}
 }
 }

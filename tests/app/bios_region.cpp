@@ -2,8 +2,9 @@
  *    Name:         bios_region.cpp
  *    Description:  What the window says before a disc boots (#332): the BIOS's area from its header and its file
  *                  name, the console's area from the Region setting, the notice when the disc isn't for it, the
- *                  one-colour frame and the no-picture notice. Pure functions over synthetic headers and frames.
- *    Version:      0.1.0
+ *                  one-colour frame and the no-picture notice, and the BIOSes of a folder. Pure functions over
+ *                  synthetic headers and frames, and a folder the test writes.
+ *    Version:      0.2.0
  *    Created:      30-11-2026
  *    Modified:     30-11-2026
  *    Author:       Sebastian Toyos
@@ -14,6 +15,8 @@
 #include "app/region_check.h"
 
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <string>
 #include <vector>
@@ -37,7 +40,7 @@ static std::vector<uint8_t> dump(const char* version)
 	return bytes;
 }
 
-int main()
+int main(int argc, char** argv)
 {
 	const std::string::size_type npos = std::string::npos;
 
@@ -109,6 +112,36 @@ int main()
 		"no note: the seconds, the BIOS and the advice to try another dump");
 	n = noPictureNotice("B", 10, "This dump drew nothing.");
 	expect(n.find("This dump drew nothing.") != npos && n.find("another dump") == npos, "a note: the note instead of the advice");
+
+	// 7. The BIOSes of a folder: the 512 KB files with a BIOS's header, by file name whatever the case; a file of
+	// another size, one with no header and a subfolder aren't listed.
+	{
+		namespace fs = std::filesystem;
+		const fs::path folder = fs::path(argc > 1 ? argv[1] : ".") / "bios-region-test";
+		std::error_code ec;
+		fs::remove_all(folder, ec);
+		fs::create_directories(folder / "sub");
+		auto write = [&folder](const char* name, const std::vector<uint8_t>& bytes) {
+			std::ofstream out(folder / name, std::ios::binary);
+			out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+		};
+		write("b japan.bin", j);
+		write("A usa.bin", u);
+		write("c (EUR).bin", u);
+		write("zeros.bin", zeros);
+		write("short.bin", std::vector<uint8_t>(100, 0));
+		write("sub/inside.bin", j);
+		const std::vector<BiosFile> list = listBioses(folder.u8string());
+		expect(list.size() == 3, "three BIOSes listed of five files and a subfolder (" + std::to_string(list.size()) + ")");
+		if(list.size() == 3)
+		{
+			expect(list[0].file == "A usa.bin" && list[1].file == "b japan.bin" && list[2].file == "c (EUR).bin", "by file name, whatever the case");
+			expect(list[0].check.area == 'U' && list[1].check.area == 'J' && list[2].check.area == 'E', "each with the area its header and name give");
+			expect(list[1].path.find("b japan.bin") != npos && list[1].path.size() > list[1].file.size(), "the path holds the folder");
+		}
+		expect(listBioses((folder / "missing").u8string()).empty(), "a folder that isn't there: an empty list");
+		fs::remove_all(folder, ec);
+	}
 
 	if(failures)
 	{

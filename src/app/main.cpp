@@ -54,8 +54,12 @@
 #include <string>
 #include <vector>
 
-// The window at a content scale of 1: 4:3, so the picture fills it edge to edge (960x720 is 320x240 three times).
-#define WINDOW_WIDTH       960
+// The window at a content scale of 1: the design's frame, 1280x720 (local/ui.pen: Gallery, Settings and the
+// guide are all drawn on it). It opened at 960x720 since 1e1ca27, the game's 4:3, and the gallery showed three
+// columns of the design's five with its top bar squeezed (Sebas, 30-11-2026: "no se ve como el pencil"; #349).
+// While a game runs in a window the window narrows to 4:3 at its height (960x720 is 320x240 three times), so the
+// picture fills it edge to edge, and it takes the gallery's size back when the game ends.
+#define WINDOW_WIDTH       1280
 #define WINDOW_HEIGHT      720
 // 4:3: every Saturn width shows 4:3 on a TV (present.h).
 #define PICTURE_ASPECT     (4.0f / 3.0f)
@@ -333,7 +337,7 @@ namespace app
 			const std::string head = "frame " + std::to_string(frame) + ": ";
 			const std::string state = " | focus=\"" + gallery.focusedTitle + "\" shown=" + std::to_string(gallery.shown) +
 				" tab=" + std::to_string(gallery.tab) + " search=\"" + gallery.search + "\" keyboard=" +
-				(gallery.keyboardOpen ? "1" : "0") + " settings=" + (app.settingsPageOpen ? std::to_string(app.settingsSection + 1) : std::string("0")) + " selected=\"" + gallery.selectedKey + "\"" + " running=" +
+				(gallery.keyboardOpen ? "1" : "0") + " settings=" + (app.settingsPageOpen ? std::to_string(app.settingsSection + 1) : std::string("0")) + " selected=\"" + gallery.selectedPath + "\"" + " running=" +
 				(core.started() ? "1" : "0") + " frames=" + std::to_string(core.frameCount()) + " paused=" + (core.paused() ? "1" : "0") +
 				" disc=\"" + app.discPath + "\" mouse=" +
 				std::to_string((int)ImGui::GetIO().MousePos.x) + "," + std::to_string((int)ImGui::GetIO().MousePos.y) + " over=\"" +
@@ -371,7 +375,7 @@ namespace app
 				else if(kind == "selected")
 				{
 					for(const Disc& disc : library.discs())
-						if(disc.key() == gallery.selectedKey && !value.empty()) ok = lowerText(disc.title).find(lowerText(value)) != std::string::npos;
+						if(disc.path == gallery.selectedPath && !value.empty()) ok = lowerText(disc.title).find(lowerText(value)) != std::string::npos;
 				}
 				else if(kind == "running") ok = core.started() == (value == "1");
 				else if(kind == "notice") ok = value.empty() ? app.notice.empty() : lowerText(app.notice).find(lowerText(value)) != std::string::npos;
@@ -662,7 +666,12 @@ namespace app
 		}
 		float scale = SDL_GetDisplayContentScale(SDL_GetPrimaryDisplay());
 		if(scale <= 0.0f) scale = 1.0f;
-		SDL_Window* window = SDL_CreateWindow("chevoz", (int)(WINDOW_WIDTH * scale), (int)(WINDOW_HEIGHT * scale),
+		// The interface's own scale: Dear ImGui draws a font at a whole number of pixels, so the design's 14 points at
+		// a content scale of 1.25 are 18 pixels, not 17.5, and every size follows the font (k = font / 14 in the
+		// ui_*.cpp files). The window is sized by that scale, or the design's 1280 points don't fit in it: the gallery
+		// showed four columns of its five (seen 30-11-2026, #349).
+		const float uiScale = (float)(int)(theme::FONT_SIZE * scale + 0.5f) / theme::FONT_SIZE;
+		SDL_Window* window = SDL_CreateWindow("chevoz", (int)(WINDOW_WIDTH * uiScale + 0.5f), (int)(WINDOW_HEIGHT * uiScale + 0.5f),
 			SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN | SDL_WINDOW_HIGH_PIXEL_DENSITY);
 		if(!window) { std::fprintf(stderr, "chevoz: SDL_CreateWindow: %s\n", SDL_GetError()); return 1; }
 		SDL_SetWindowPosition(window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
@@ -727,6 +736,7 @@ namespace app
 			Frame frame;
 			Pending pendingDisc, pendingBios, pendingFolder;
 			bool aspectLocked = false;
+			int galleryW = 0, galleryH = 0;   // the window's size before a game narrowed it to 4:3
 
 			// The library (#263): its folders from the settings, or the command line's for this run and the next.
 			Library library(dataFolder.empty() ? std::string() : dataFolder + "/");
@@ -890,6 +900,11 @@ namespace app
 					std::clog << "chevoz: state " << stateMessage << std::endl;
 				}
 				if(takePending(pendingBios, path)) chooseBios(app, path, true);
+				if(!app.requests.useBios.empty())
+				{
+					chooseBios(app, app.requests.useBios, true);
+					app.requests.useBios.clear();
+				}
 				if(takePending(pendingDisc, path)) wanted = path;
 				if(takePending(pendingFolder, path))
 				{
@@ -907,7 +922,7 @@ namespace app
 				// The no-picture notice (#332): NO_PICTURE_FRAMES frames since power-on, every one of one colour. The
 				// check ends at the first frame with a picture, so the frame is scanned only while the screen is
 				// black. The region notice, when it is up, already says why the screen is black.
-				if(playing.active && !playing.pictureSeen && frame.order != playing.lastOrder)
+				if(core.started() && !playing.pictureSeen && frame.order != playing.lastOrder)
 				{
 					playing.lastOrder = frame.order;
 					playing.framesSeen++;
@@ -919,13 +934,30 @@ namespace app
 					}
 				}
 				if(!core.failure().empty() && app.notice.empty()) app.notice = core.failure();
+				// The starting state (#332): from Play until the first frame with a picture the screen is the BIOS's
+				// black, and nothing said the game was coming (Sebas, 30-11-2026: "no sabés si se colgó o no"). The user
+				// layer draws it over the black; the pause guide and a finished run have the screen for themselves.
+				app.starting = core.started() && !core.finished() && !playing.pictureSeen;
+				if(app.starting) app.startingFrames = playing.framesSeen;
 
 				// While a game runs in a window, the window keeps the picture's 4:3, so the picture touches every edge;
 				// the start screen and full screen are free.
 				const bool lockAspect = core.started() && !app.present.fullscreen;
 				if(lockAspect != aspectLocked)
 				{
+					// The size goes with the lock: 4:3 at the window's height for the game, the size the gallery had
+					// when the game ends. A maximised window keeps its size (SDL ignores the call), and the lock alone
+					// then letterboxes nothing: the presenter fits the picture.
+					int w = 0, h = 0;
+					SDL_GetWindowSize(window, &w, &h);
+					if(lockAspect)
+					{
+						galleryW = w;
+						galleryH = h;
+						SDL_SetWindowSize(window, (int)(h * PICTURE_ASPECT + 0.5f), h);
+					}
 					SDL_SetWindowAspectRatio(window, lockAspect ? PICTURE_ASPECT : 0.0f, lockAspect ? PICTURE_ASPECT : 0.0f);
+					if(!lockAspect && galleryW > 0 && !app.present.fullscreen) SDL_SetWindowSize(window, galleryW, galleryH);
 					aspectLocked = lockAspect;
 				}
 				app.galleryShown = !core.started() && !library.folders.empty();

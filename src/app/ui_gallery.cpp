@@ -41,6 +41,7 @@ namespace app
 	constexpr float CARD_HEIGHT = 245.0f;
 	constexpr float CARD_GAP_X = 18.0f;
 	constexpr float CARD_GAP_Y = 16.0f;
+	constexpr float COLUMN_SLACK = 0.001f;        // of a column, for the float division of an exact fit
 	constexpr float CARD_TITLE_Y = 208.0f;
 	constexpr float CARD_META_Y = 232.0f;
 	constexpr float CARD_INSET = 12.0f;           // the fallback's text from the cover's edge
@@ -248,7 +249,7 @@ namespace app
 		// comes back (from the Settings page or a game) ImGui gives its window a first focus on the next frame, the
 		// first card, and that took the selection from the card left (seen in the window, 29-11-2026).
 		const bool chosen = focused && !state.focusGrid;
-		if(pressed || chosen || (hovered && (delta.x != 0.0f || delta.y != 0.0f))) state.selectedKey = d.key();
+		if(pressed || chosen || (hovered && (delta.x != 0.0f || delta.y != 0.0f))) state.selectedPath = d.path;
 		if(focused)
 		{
 			state.focusedTitle = d.title;
@@ -272,7 +273,8 @@ namespace app
 			textAt(dl, app.fonts.uiBold, SIZE_CARD, k, ImVec2(a.x + CARD_INSET * k, a.y + CARD_FALLBACK_TITLE_Y * k), theme::MUTED,
 				d.title.c_str(), (CARD_WIDTH - 2 * CARD_INSET) * k);
 		}
-		const bool lit = focused || state.selectedKey == d.key();
+		const bool lit = focused || state.selectedPath == d.path;
+		if(lit) state.litCards++;
 		dl->AddRect(a, b, lit ? theme::ACCENT : theme::LINE, r, 0, (lit ? FOCUS_RING : 1.0f) * k);
 		// The picture's source, a badge at the top left; the favourite's star at the top right.
 		const ImVec2 ba(a.x + BADGE_INSET * k, a.y + BADGE_INSET * k), bb(ba.x + BADGE * k, ba.y + BADGE * k);
@@ -628,6 +630,7 @@ namespace app
 	GalleryActions drawGallery(App& app, GalleryState& state, const GalleryModel& model, float k)
 	{
 		GalleryActions actions;
+		state.litCards = 0;
 		const ImGuiViewport* view = ImGui::GetMainViewport();
 		ImGui::SetNextWindowPos(view->WorkPos);
 		ImGui::SetNextWindowSize(view->WorkSize);
@@ -679,7 +682,10 @@ namespace app
 		else ImGui::Text("%s \xE2\x80\x9C%s\xE2\x80\x9D", SECTION_NAMES[state.tab], state.search.c_str());
 		ImGui::PopFont();
 		ImGui::PopStyleColor();
-		const int columns = std::max(1, (int)((gridW - 2 * EDGE * k + CARD_GAP_X * k) / ((CARD_WIDTH + CARD_GAP_X) * k)));
+		// The design's window holds five cards exactly (1280 - 360 - 2 x 24 = 5 x 160 + 4 x 18), and the division then
+		// lands a hair under 5 at a display scale of 1.25: the grid showed four (seen 30-11-2026, #349). COLUMN_SLACK
+		// of a card's step is far under a pixel and far over the rounding.
+		const int columns = std::max(1, (int)((gridW - 2 * EDGE * k + CARD_GAP_X * k) / ((CARD_WIDTH + CARD_GAP_X) * k) + COLUMN_SLACK));
 		state.focusedTitle.clear();
 		bool anySelected = false;
 		std::vector<ImGuiID> cardIds(shown.size());
@@ -694,7 +700,7 @@ namespace app
 			cardIds[i] = ImGui::GetItemID();
 			cardRects[i] = ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
 			if(ImGui::IsItemFocused()) focusedCard = (int)i;
-			if(shown[i]->key() == state.selectedKey) { anySelected = true; selectedCard = (int)i; }
+			if(shown[i]->path == state.selectedPath) { anySelected = true; selectedCard = (int)i; }
 			// The card ImGui's own first focus takes (a window's nav init), instead of the first tab of the top bar.
 			if(i == 0) ImGui::SetItemDefaultFocus();
 		}
@@ -724,7 +730,7 @@ namespace app
 			ImGui::SetFocusID(cardIds[target], grid);
 			ImGui::SetNavCursorVisible(ImGui::GetCurrentContext()->NavInputSource == ImGuiInputSource_Gamepad);
 			ImGui::ScrollToRect(grid, cardRects[target]);
-			state.selectedKey = shown[target]->key();
+			state.selectedPath = shown[target]->path;
 			anySelected = true;
 		}
 		if(shown.empty())
@@ -740,7 +746,7 @@ namespace app
 		ImGui::SetCursorPos(ImVec2(0.0f, (SECTION_TOP + SIZE_CARD + SECTION_GAP + rows * (CARD_HEIGHT + CARD_GAP_Y)) * k));
 		ImGui::Dummy(ImVec2(1.0f, EDGE * k));
 		ImGui::EndChild();
-		if(!anySelected) state.selectedKey = shown.empty() ? std::string() : shown[0]->key();
+		if(!anySelected) state.selectedPath = shown.empty() ? std::string() : shown[0]->path;
 
 		// The details of the selected card.
 		ImGui::SameLine(0.0f, 0.0f);
@@ -748,7 +754,7 @@ namespace app
 		ImGui::BeginChild("details", ImVec2(DETAILS_WIDTH * k, bodyH), ImGuiChildFlags_NavFlattened, ImGuiWindowFlags_NoScrollbar);
 		ImGui::GetWindowDrawList()->AddLine(ImGui::GetWindowPos(), ImVec2(ImGui::GetWindowPos().x, ImGui::GetWindowPos().y + bodyH), theme::LINE);
 		const Disc* selected = nullptr;
-		for(const Disc* d : shown) if(d->key() == state.selectedKey) { selected = d; break; }
+		for(const Disc* d : shown) if(d->path == state.selectedPath) { selected = d; break; }
 		drawDetails(app, state, model, selected, k, actions);
 		ImGui::EndChild();
 		ImGui::PopStyleColor();

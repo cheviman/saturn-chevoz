@@ -857,7 +857,7 @@ if(CHEVOZ_WINDOW)
 	add_executable(test_app_bios_region tests/app/bios_region.cpp)
 	target_include_directories(test_app_bios_region PRIVATE src)
 	target_link_libraries(test_app_bios_region PRIVATE SDL3::SDL3-static)
-	add_test(NAME app_bios_region COMMAND test_app_bios_region)
+	add_test(NAME app_bios_region COMMAND test_app_bios_region ${CMAKE_CURRENT_BINARY_DIR})
 	# The Settings page driven by the pad alone (#264): the user layer on ImGui's null backends, with ImGui built
 	# again with assertions that fail in every build type (tests/app/imgui_test_config.h).
 	set(PAGE_TEST_SOURCES src/app/core_thread.cpp src/app/pad_input.cpp src/app/ui_theme.cpp src/app/ui_user.cpp
