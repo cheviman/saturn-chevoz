@@ -5,9 +5,9 @@
  *                  A line-for-line port of htmlsaturn's sh2.js: the comments there carry the
  *                  hardware facts and are kept in sh2.cpp. The user break controller is not in
  *                  sh2.js: it is written from section 6 of the SH7604 hardware manual (#213).
- *    Version:      0.1.9
+ *    Version:      0.1.10
  *    Created:      16-11-2026
- *    Modified:     30-11-2026
+ *    Modified:     01-12-2026
  *    Author:       Sebastian Toyos
  */
 #pragma once
@@ -243,9 +243,12 @@ public:
 	// this CPU's counter at which its last stop bit ended. Empty: nothing is called. It survives reset().
 	// It only records: it is called in the middle of _sciPutToDay, so it must not touch the CPU's registers.
 	std::function<void(const Sh2& cpu, int64_t cycle, uint8_t byte)> sciOut;
-	// Brings the transmitter up to this CPU's cycle (the characters that finished go to sciOut). The state
-	// it leaves depends only on the cycle, not on when it is called (sh2.cpp, _sciPutToDay).
+	// Gives sciOut the characters that have finished by this CPU's cycle, each one once, and changes nothing the
+	// CPU or its save state has (#367): the next step takes their end, as it does without sciOut.
 	void sciFlush();
+	// How many of the characters _sciPutToDay is about to take sciOut already has, 0 to 2. Not the machine's, so
+	// not in the save state: a loaded one counts them again (sh2_state.cpp).
+	uint8_t sciFlushed = 0;
 	std::array<uint8_t, 0x200> internalRegs;
 
 	// --- User break controller (#213): SH7604 hardware manual, section 6 (pp. 107-127) ---

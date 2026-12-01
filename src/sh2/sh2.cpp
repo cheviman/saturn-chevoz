@@ -2,9 +2,9 @@
  *    Name:         sh2.cpp
  *    Description:  The SH-2, ported line for line from htmlsaturn's sh2.js (comments kept). Its instructions'
  *                  code is in sh2-ops.h, one handler each, which execute() dispatches to (#56).
- *    Version:      0.2.8
+ *    Version:      0.2.9
  *    Created:      16-11-2026
- *    Modified:     30-11-2026
+ *    Modified:     01-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2-ops.h"
@@ -582,6 +582,7 @@ void Sh2::requestInterrupt(int32_t level, int32_t vector)
 		// the previous counter would stay in the future forever — the transmitter would never
 		// start again. It is measurement trap #2, now on the emulator side.
 		this->sci.tsrUntil = 0; this->_sciRecalc();
+		this->sciFlushed = 0;   // what it counted went with TSR (#367)
 		// --- FRT ---
 		// CAREFUL with TIER: its H'01 is NOT an enabled interrupt. Bit 0 is a
 		// reserved bit that ALWAYS reads 1; ICIE/OCIAE/OCIBE/OVIE all start at 0.
@@ -1721,8 +1722,9 @@ void Sh2::writeLong(uint32_t addr, uint32_t value) { if(this->ubc.data) this->_u
 // loads it at the SSR read that notices the end, so the gap between two characters was the program's
 // polling and the idle skip's, and no byte landed on the cycle the bit-rate formula gives. Here the
 // load is dated at the old tsrUntil, so the state this leaves depends only on `cycles`: it can be
-// called at any moment after the end (an SSR read, a write to the SCI, runDry, the headless's
-// flush) and it gives the same result. A loop because by then up to two characters may have ended:
+// called at any moment after the end (an SSR read, a write to the SCI, a step, runDry) and it gives the
+// same result. Not between frames: its interrupts' place in the queue is the step's, after the timers'
+// (sciFlush, #367). A loop because by then up to two characters may have ended:
 // TSR's and the one waiting in TDR. This departs from htmlsaturn, which stays as it is (docs/decisions.md).
 //? TEND and the load are dated at the end of the last stop bit, not at its start, where the manual's
 //? step 3 and figure 13.6 put the check: a program that clears TDRE during the stop bit gets its
@@ -1736,7 +1738,9 @@ void Sh2::_sciPutToDay()
 	{
 		const int64_t end = s.tsrUntil;
 		s.tsrUntil = 0;                           // TSR became free
-		if(this->sciOut) this->sciOut(*this, end, s.tsr);   // the character left TxD whole
+		// The character left TxD whole: it goes out, unless sciFlush gave it already.
+		if(this->sciFlushed != 0) this->sciFlushed--;
+		else if(this->sciOut) this->sciOut(*this, end, s.tsr);
 		// With TDRE at 0 there is valid data waiting in TDR: it is loaded and the next one starts.
 		// With TDRE at 1 there is nothing to send, and only then is TEND raised.
 		if(!(b[SCI_SSR] & SSR_TDRE) && (b[SCI_SCR] & SCR_TE)) this->_sciLoadTsr(end);
@@ -1767,6 +1771,13 @@ uint32_t Sh2::_sciAsks() const
 //? A request taken by the CPU with its flag still 1 is not asked again at the RTE, as the level would (#268).
 //? TEI's note also clears its request when TDRE is cleared: with TSR free the load that follows clears TEND,
 //? so it is the same here.
+//
+// With one vector for both (STXV equal to STEV) the two requests are one entry of the queue, which keeps one per
+// vector. Requests reach the interrupt controller one by one (13.4, p. 380), so when one is no
+// longer asked for, the entry stays if the other still is (#367). With both asked for, TXI is served first (table
+// 5.4, p. 88: 1 against TEI's 0 within the SCI's level; table 13.13), and with one vector a program can't tell which
+// it got. Once the entry is served both requests have gone with it, where the controller would still have TEI's:
+// serving a request again while it is asked for is #268's.
 void Sh2::_sciLines(uint32_t before)
 {
 	const uint32_t now = this->_sciAsks();
@@ -1774,16 +1785,54 @@ void Sh2::_sciLines(uint32_t before)
 	const uint8_t* b = this->internalRegs.data();
 	const int32_t level = (b[INTC_IPRB_HIGH] >> 4) & 0xF;
 	const int32_t txi = b[INTC_VCRB_STXV] & 0x7F, tei = b[INTC_VCRB_STEV] & 0x7F;
-	// The withdrawals first, so one vector for both keeps the request of the one that is still asked for.
-	if((before & ~now) & SCI_ASKS_TXI) this->withdrawInterrupt(txi);
-	if((before & ~now) & SCI_ASKS_TEI) this->withdrawInterrupt(tei);
+	// The withdrawals first, so one newly asked for with the same vector is requested. An entry the two share stays
+	// while either was asked for before and still is.
+	const bool shared = txi == tei && (before & now) != 0;
+	if(((before & ~now) & SCI_ASKS_TXI) && !shared) this->withdrawInterrupt(txi);
+	if(((before & ~now) & SCI_ASKS_TEI) && !shared) this->withdrawInterrupt(tei);
 	if((now & ~before) & SCI_ASKS_TXI) this->requestInterrupt(level, txi);
 	if((now & ~before) & SCI_ASKS_TEI) this->requestInterrupt(level, tei);
 }
 
+// Between frames, so --sci-out has the characters of the frame that ended (#149) without changing the machine
+// (#367). Since #351 an end can ask for TXI or TEI, and one taken here went before what the next step's timers
+// ask for, where without the option it goes after it: at one level, the CPU took them in another order. So the
+// characters that ended are given and not taken: the step takes them, as it does without the option.
 void Sh2::sciFlush()
 {
-	this->_sciPutToDay();
+	if(!this->sciOut) return;
+	this->sciFlushed = this->_sciEnded([this](int index, int64_t end, uint8_t byte) {
+		if(index >= this->sciFlushed) this->sciOut(*this, end, byte);
+	});
+}
+
+// Goes through the characters that ended by this cycle and _sciPutToDay hasn't taken, in order, as its loop would,
+// and changes nothing: TSR's, and TDR's if it was loaded at that end. Returns how many there are, 0 to 2.
+uint8_t Sh2::_sciEnded(const std::function<void(int index, int64_t end, uint8_t byte)>& each) const
+{
+	const uint8_t* b = this->internalRegs.data();
+	bool next = !(b[SCI_SSR] & SSR_TDRE) && (b[SCI_SCR] & SCR_TE);
+	int64_t end = this->sci.tsrUntil;
+	uint8_t byte = this->sci.tsr;
+	uint8_t count = 0;
+	while(end != 0 && this->cycles >= end)
+	{
+		if(each) each(count, end, byte);
+		count++;
+		end = next ? end + this->sci.cyclesChar : 0;
+		byte = this->_sciTdr();
+		next = false;   // the load sets TDRE
+	}
+	return count;
+}
+
+// What TxD sends of TDR. With 7-bit data the MSB of TDR is not transmitted (SMR CHR, 13.2.5, p. 337); in clocked
+// synchronous mode the data are always eight bits, whatever CHR says.
+uint8_t Sh2::_sciTdr() const
+{
+	const uint8_t* b = this->internalRegs.data();
+	const bool sevenBits = !(b[SCI_SMR] & SMR_CA) && (b[SCI_SMR] & SMR_CHR);
+	return b[SCI_TDR] & (sevenBits ? 0x7F : 0xFF);
 }
 
 // Moves TDR to TSR at cycle `start`: TDRE goes back to 1 and TSR stays busy for as long as the
@@ -1796,10 +1845,7 @@ void Sh2::_sciLoadTsr(int64_t start)
 	b[SCI_SSR] |= SSR_TDRE;                   // TDRE = 1 (TDR became free)
 	b[SCI_SSR] &= ~SSR_TEND;                  // TEND = 0 (a transmission is in progress)
 	this->_sciLines(before);                  // TXI, "at this time" (13.3.2, step 2, p. 359)
-	// With 7-bit data the MSB of TDR is not transmitted (SMR CHR, 13.2.5, p. 337); in clocked
-	// synchronous mode the data are always eight bits, whatever CHR says.
-	const bool sevenBits = !(b[SCI_SMR] & SMR_CA) && (b[SCI_SMR] & SMR_CHR);
-	this->sci.tsr = b[SCI_TDR] & (sevenBits ? 0x7F : 0xFF);
+	this->sci.tsr = this->_sciTdr();
 	this->sci.tsrUntil = start + this->sci.cyclesChar;
 }
 

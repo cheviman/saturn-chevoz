@@ -2,9 +2,9 @@
  *    Name:         sh2_state.cpp
  *    Description:  The SH-2's part of the save state (#264): the registers, the bus timing, the interrupts, the cache
  *                  and the on-chip modules, walked in one order for saving and loading (machine/state_io.h).
- *    Version:      0.1.0
+ *    Version:      0.1.1
  *    Created:      29-11-2026
- *    Modified:     29-11-2026
+ *    Modified:     01-12-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -120,6 +120,10 @@ namespace saturn
 		// bus, name, slave, traceEvents, tracing, alertIllegal, alertAddressError: config and wiring
 		// _fetchPage, _fetchBuf, _fetchMask: cache, rebuilt from the bus's page table
 		// sciOut: wiring, the front end's callback
+		// sciFlushed: what sciOut has had, and not the machine's. A character that had ended when the state was
+		// saved is the saved run's, whose sciFlush gave it at that frame's end, so this run doesn't give it again
+		// (#367).
+		if(s.loading) sciFlushed = _sciEnded(nullptr);
 		// warnFolded, warnIndex, warnLast: diagnostic, the folded warnings' counts
 	}
 }
