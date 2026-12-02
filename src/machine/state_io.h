@@ -2,9 +2,9 @@
  *    Name:         state_io.h
  *    Description:  The save state's stream (#264): one function per chip walks its members in order, and the same
  *                  walk writes them or reads them back, so a member saved and a member loaded can't drift apart.
- *    Version:      0.1.0
+ *    Version:      0.2.0
  *    Created:      29-11-2026
- *    Modified:     29-11-2026
+ *    Modified:     02-12-2026
  *    Author:       Sebastian Toyos
  */
 #pragma once
@@ -59,6 +59,81 @@ namespace saturn
 			raw(&v, sizeof(T));
 		}
 
+		// A bool is read as its byte and only 0 or 1 is one: any other value in a bool is undefined behavior (#333).
+		// Saved as 0 or 1 too: a bool its owner never set would otherwise put its byte in the state.
+		void io(bool& v)
+		{
+			uint8_t b = 0;
+			if(!loading) { std::memcpy(&b, &v, sizeof(b)); b = b != 0; }
+			raw(&b, sizeof(b));
+			if(!loading) return;
+			require(b <= 1, "a bool");
+			v = b != 0;
+		}
+
+		// A state is a file players pass around (#333): what a walk reads and a chip later uses as an index, a count,
+		// a position or a length is checked against its container with these, and a value outside it refuses the
+		// load (machine::loadState puts the machine back). Saving they check nothing.
+		void require(bool ok, const char* field) const
+		{
+			if(loading && !ok) throw StateError(std::string("the state's ") + field + " is out of range");
+		}
+
+		// v indexes a container of `size` elements: 0 <= v < size.
+		template<class T>
+		void ioIndex(T& v, uint64_t size, const char* field)
+		{
+			io(v);
+			require(inside(v, 0, size), field);
+		}
+
+		// v is a position or a count in a container of `size`: 0 <= v <= size.
+		template<class T>
+		void ioCount(T& v, uint64_t size, const char* field)
+		{
+			io(v);
+			require(inside(v, 0, size + 1), field);
+		}
+
+		// A buffer the machine built with one length: the state's must be that one. Checked before anything is
+		// resized, so the rollback finds the buffer as it was.
+		template<class T>
+		void ioFixed(std::vector<T>& v, const char* field)
+		{
+			peekLength(v.size(), v.size(), field);
+			io(v);
+		}
+
+		// A buffer whose length follows from what the walk already read (the geometry): the state's must be `size`.
+		template<class T>
+		void ioSized(std::vector<T>& v, size_t size, const char* field)
+		{
+			peekLength(size, size, field);
+			io(v);
+		}
+
+		// A list whose length the run changes, up to the most the chip can hold.
+		template<class C>
+		void ioMax(C& v, size_t most, const char* field)
+		{
+			peekLength(0, most, field);
+			io(v);
+		}
+
+		template<class T, class Walk>
+		void ioEachFixed(std::vector<T>& v, Walk walk, const char* field)
+		{
+			peekLength(v.size(), v.size(), field);
+			ioEach(v, walk);
+		}
+
+		template<class T, class Walk>
+		void ioEachMax(std::vector<T>& v, Walk walk, size_t most, const char* field)
+		{
+			peekLength(0, most, field);
+			ioEach(v, walk);
+		}
+
 		template<class T, size_t N>
 		void io(T (&v)[N]) { for(size_t i = 0; i < N; i++) io(v[i]); }
 
@@ -75,7 +150,7 @@ namespace saturn
 		{
 			uint64_t n = v.size();
 			raw(&n, sizeof(n));
-			if(loading) { fits(n); v.resize(static_cast<size_t>(n)); }
+			if(loading) { fits(n, wholeBytes<T> ? sizeof(T) : 1); v.resize(static_cast<size_t>(n)); }
 			if constexpr(std::is_trivially_copyable<T>::value && wholeBytes<T>)
 				rawVector(v);
 			else
@@ -116,7 +191,7 @@ namespace saturn
 			uint64_t n = v.size();
 			raw(&n, sizeof(n));
 			if(loading) { fits(n); v.resize(static_cast<size_t>(n)); }
-			for(size_t i = 0; i < v.size(); i++) { bool b = v[i]; raw(&b, sizeof(b)); if(loading) v[i] = b; }
+			for(size_t i = 0; i < v.size(); i++) { bool b = v[i]; io(b); if(loading) v[i] = b; }
 		}
 
 		void io(std::string& s)
@@ -139,12 +214,29 @@ namespace saturn
 		}
 
 	private:
-		// A length read from the file can't promise more elements than the file has bytes left (each takes one at
-		// least): a cut or crafted state is refused before it allocates. //? #333: the walks don't yet check every
-		// index and fixed buffer they load against its container, so a crafted state can still put one out of range.
-		void fits(uint64_t n) const
+		// A length read from the file can't promise more elements than the file has bytes left, each taking
+		// `bytesEach` at least: a cut or crafted state is refused before it allocates.
+		void fits(uint64_t n, size_t bytesEach = 1) const
 		{
-			if(n > data.size() - pos) throw StateError("the state names more elements than it holds");
+			if(n > (data.size() - pos) / bytesEach) throw StateError("the state names more elements than it holds");
+		}
+
+		// The length the next walk is about to read, within [least, most], looked at without taking it.
+		void peekLength(size_t least, size_t most, const char* field) const
+		{
+			if(!loading) return;
+			uint64_t n = 0;
+			if(data.size() - pos < sizeof(n)) throw StateError("the state ends before its last section");
+			std::memcpy(&n, data.data() + pos, sizeof(n));
+			require(n >= least && n <= most, field);
+		}
+
+		// lo <= v < hi, for signed and unsigned v alike.
+		template<class T>
+		static bool inside(T v, uint64_t lo, uint64_t hi)
+		{
+			if constexpr(std::is_signed<T>::value) { if(v < 0) return false; }
+			return static_cast<uint64_t>(v) >= lo && static_cast<uint64_t>(v) < hi;
 		}
 
 		void raw(void* p, size_t n)

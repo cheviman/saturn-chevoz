@@ -1,8 +1,8 @@
 # Name:         CMakeLists.txt
 # Description:  The native debugging emulator: the core as a library, its tests.
-# Version:      0.6.0
+# Version:      0.6.1
 # Created:      16-11-2026
-# Modified:     29-11-2026
+# Modified:     02-12-2026
 # Author:       Sebastian Toyos
 
 cmake_minimum_required(VERSION 3.20)
@@ -407,6 +407,11 @@ add_executable(test_machine_power_on_again tests/machine/power_on_again.cpp)
 target_link_libraries(test_machine_power_on_again PRIVATE saturn_machine)
 add_test(NAME machine_power_on_again_ab COMMAND test_machine_power_on_again ab)
 add_test(NAME machine_power_on_again_ba COMMAND test_machine_power_on_again ba)
+# A save state as untrusted input (#333): every field a chip takes as an index, a count or a length, out of range, is
+# refused and the machine stays as it was.
+add_executable(test_machine_state_corrupt tests/machine/state_corrupt.cpp)
+target_link_libraries(test_machine_state_corrupt PRIVATE saturn_machine)
+add_test(NAME machine_state_corrupt COMMAND test_machine_state_corrupt ${CMAKE_CURRENT_BINARY_DIR})
 # The player's settings file (#264): written, read back after a restart, a game's value over the global one.
 add_executable(test_app_settings tests/app/settings.cpp src/app/settings.cpp)
 target_include_directories(test_app_settings PRIVATE src)
