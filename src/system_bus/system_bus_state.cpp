@@ -3,9 +3,9 @@
  *    Description:  The System Bus's part of the save state (#264): the memory, the MMIO registers, the CD block,
  *                  the SMPC, the SCSP, the input ports and the video timing, walked in one order for saving and
  *                  loading (machine/state_io.h).
- *    Version:      0.2.0
+ *    Version:      0.2.1
  *    Created:      29-11-2026
- *    Modified:     29-11-2026
+ *    Modified:     02-12-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -60,8 +60,21 @@ namespace saturn
 
 	static void walkScuDmaRun(StateIo& s, SystemBus::ScuDmaRun& v)
 	{
-		s.io(v.end);
+		s.io(v.at);
 		s.io(v.level);
+		s.io(v.begun);
+		s.io(v.lastEntry);
+		s.io(v.bBus);
+		s.io(v.step);
+		s.io(v.mode);
+		s.io(v.readAdd);
+		s.io(v.writeAdd);
+		s.io(v.srcStart);
+		s.io(v.table);
+		s.io(v.src);
+		s.io(v.dst);
+		s.io(v.cnt);
+		s.io(v.done);
 	}
 
 	static void walkCdToc(StateIo& s, SystemBus::CdToc& v)
@@ -237,10 +250,9 @@ namespace saturn
 		s.io(scuTimer1Count);
 		s.io(scuTimer1Stopped);
 		s.io(scuPending);
-		// A transfer in flight between two frames (#326): without it its end interrupt never comes in the loaded run,
-		// and the engine would be free before it is.
+		// A transfer in flight between two frames (#326), with where it is (#382): without it its end interrupt never
+		// comes in the loaded run, its data stops moving, and the engine would be free before it is.
 		s.ioEach(scuDmaRuns, walkScuDmaRun);
-		s.io(scuDmaFree);
 		s.io(cdHirqMask);
 		s.io(cdCmdPending);
 		s.io(cdCmdCr);
@@ -287,8 +299,8 @@ namespace saturn
 		// bootRom, logging, traceEvents: config (set at startup, not by the machine running).
 		// cdReader, cpuMaster, cpuSlave, scuDsp, scspEngine, cart, mednafenDebugOut, plan, vdp2: wiring (connected by the machine's build).
 		// _mmioUnknown, _descAddr, _descType, _descN: diagnostics (--desc), not part of the run.
-		// scuDmaTime, segmentCut: scratch. The first is zeroed as each transfer is made, the second cleared as each
-		// segment starts and ends (stepsBlock), so neither holds anything between two frames.
+		// segmentCut, scuDmaAdvancing: scratch. The first is cleared as each segment starts and ends (stepsBlock), the
+		// second is set only inside _scuDmaAdvance, so neither holds anything between two frames.
 		// pages, waitTable: cache, rebuilt by _buildPages and _buildWaits from the state above.
 		if(s.loading) _buildPages();
 	}

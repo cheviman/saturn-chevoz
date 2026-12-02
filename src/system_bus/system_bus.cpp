@@ -605,6 +605,8 @@ namespace
 	constexpr uint32_t SCU_LONG = 4;
 	// What a DMA write takes, in cycles (#326; see the DMA section's head)
 	constexpr uint64_t SCU_DMA_WRITE_CYCLES = 1;
+	// How often a transfer in flight moves its data, at most, in system cycles (#382): a host grain, not the hardware's.
+	constexpr int64_t SCU_DMA_SLICE_CYCLES = 256;
 
 	constexpr uint32_t SCU_T0C = 0x90;          // timer 0 compare (Figure 3.18, p. 55)
 	constexpr uint32_t SCU_T0C_MASK = 0x3FF;    // T0C9-0
@@ -745,8 +747,28 @@ void saturn::SystemBus::_cdUpdateIrq()
 //? lines and the game skipped from the factory scene to its demo), so the DMA does not pay the CPU's way through
 //? the SCU. The read of the source is taken as overlapped with the writes, and the SCU's clock as the SH-2's. To be
 //? measured on the console.
-//? The data is still copied whole at the start (and a held start's at its trigger), not as the transfer goes: a
-//? program that reads the destination or rewrites the source before the end sees it done.
+// THE DATA MOVES AS THE TIME PASSES (#382). A transfer is kept with its cursor (ScuDmaRun) and makes its writes as the
+// system clock reaches them: each long word is read from the source and written when the engine's time gets to it,
+// and an indirect table's entry is read when the engine gets to it. Before, the whole transfer was copied in the
+// instant it started and only its end was dated: an indirect table without its last entry was read up to a host limit
+// of 65,536 entries of up to 1 Mbyte each, 17,179,869,184 long words in one cycle of the machine, and no frame ended
+// for minutes (#377's control). The table now ends only at its last entry (the bulletin, item 25), and a table that
+// never ends keeps the engine busy while the machine goes on. Each write takes #326's time, so a transfer ends, and
+// raises its end interrupt, on the same cycle as before: an event is due at the end of every stretch (a direct
+// transfer, an indirect entry), and the data moves in between at least every SCU_DMA_SLICE_CYCLES.
+//? What a program reads in the middle: here the writes made up to the last event (the data moves at most
+//? SCU_DMA_SLICE_CYCLES apart, a host grain: the console moves it a write at a time), and the address registers keep
+//? what the program wrote until the end, when the update bits write theirs. The console's registers in the middle
+//? are not measured.
+// A LEVEL'S SET REGISTERS ARE TAKEN WHEN IT STARTS, and it waits on standby with them (p. 47; the bulletin, item 22).
+// X-Men: Children of the Atom starts level 0 every ~25 cycles with new DxR and DxW, 0x80 bytes into VDP1 VRAM each
+// (64 B-bus writes), so up to six transfers wait behind the one being made; read when the engine got to them they all
+// took the last start's registers and the title screen lost its pictures (probe of 02-12-2026, the first version of
+// #382). The console draws it, so each start keeps its own. An indirect table's entries are read when reached.
+//? Whether the console holds the CPU's register write until the level is free instead (item 08 holds the CPU off the
+//? buses a DMA uses) is not measured; the data comes out the same. With an update bit, a start made while the same
+//? level is still on standby reads the address the program wrote, not the one the earlier transfer will end at.
+//? A table entry's read takes no time here, as before: only the writes are counted.
 //? Not modelled either: the priorities between levels (Figure 3.12, p. 48: a higher level stops a lower one, here
 //? they run in the order they started), item 35's level 2 started during level 1, the CPU held off the A-bus and
 //? the B-bus while a DMA uses them (item 08), the CPUs' own work RAM-H accesses against the DMA's, and the DMA status
@@ -768,10 +790,8 @@ uint32_t SystemBus::_scuDmaCount(int channel, uint32_t raw, bool indirect)
 	return wide ? SCU_D0C_MAX : SCU_D12C_MAX;
 }
 
-// Copies one transfer and gives back the addresses it ended at, for the update bits.
-// readAdd: DxRA's 0 or 4 bytes a long word read. writeAdd: DxWA's bytes (Table 3.3, p. 43).
-//
-// The unit of the write is the bus's (#275):
+// The writes one step of a stretch makes: its long word (or the bytes left at the end) as the destination's bus takes
+// them. The unit of the write is the bus's (#275):
 //   - the B-bus (VDP1, VDP2, SCSP): 16 bits, and DxWA is added after each one, "always effective when writing data to
 //     the B-Bus" (p. 43). It is how the manual's example rewrites one word of each of 32 VDP1 command tables 20H apart
 //     with the add value 105H (Figure 2.10, p. 26), and why the bulletin asks 001B (2 bytes) of a B-bus transfer that
@@ -793,129 +813,214 @@ uint32_t SystemBus::_scuDmaCount(int channel, uint32_t raw, bool indirect)
 //? access crosses a region boundary of the memory map, and that cannot be resolved without modeling the DMA's buffer.
 //? Where an update register is left after a count that is not a multiple of 4 is not stated: here the read address
 //? moves by the count, and the write address by what was written (a lone last byte on the B-bus does not move it).
-void SystemBus::_scuDmaCopy(uint32_t src, uint32_t readAdd, uint32_t dst, uint32_t writeAdd, uint32_t cnt,
-	uint32_t& srcEnd, uint32_t& dstEnd)
+uint64_t SystemBus::_scuDmaStepWrites(const ScuDmaRun& r)
 {
-	uint32_t s = src, d = dst, i = 0;
-	const bool bBus = dst >= SCU_BBUS_FIRST && dst < SCU_BBUS_END;
-	// Each write's time (#326): a cycle (see the section's head).
-	const auto charge = [this]() { this->scuDmaTime += SCU_DMA_WRITE_CYCLES; };
-	if(bBus)
+	const uint32_t inLong = std::min(r.cnt - r.done, SCU_LONG);
+	if(r.bBus) return inLong / SCU_BBUS_UNIT + inLong % SCU_BBUS_UNIT;
+	return inLong == SCU_LONG ? 1 : inLong;
+}
+
+// The cycles the stretch still takes: its whole long words and the bytes at its end, a write a cycle (#326).
+int64_t SystemBus::_scuDmaStretchLeft(const ScuDmaRun& r)
+{
+	const uint32_t left = r.cnt - r.done;
+	const uint32_t tail = left % SCU_LONG;
+	const uint64_t perLong = r.bBus ? SCU_LONG / SCU_BBUS_UNIT : 1;
+	const uint64_t tailWrites = r.bBus ? tail / SCU_BBUS_UNIT + tail % SCU_BBUS_UNIT : tail;
+	return static_cast<int64_t>(((left / SCU_LONG) * perLong + tailWrites) * SCU_DMA_WRITE_CYCLES);
+}
+
+// Makes one step of the stretch: reads its long word from the source and writes it.
+void SystemBus::_scuDmaStep(ScuDmaRun& r)
+{
+	const uint32_t inLong = std::min(r.cnt - r.done, SCU_LONG);
+	const uint32_t val = this->readLong(r.src);
+	if(r.bBus)
 	{
-		while(i < cnt)
+		uint32_t k = 0;
+		// The long word goes out from its most significant byte (the bus is big-endian).
+		for(; inLong - k >= SCU_BBUS_UNIT; k += SCU_BBUS_UNIT)
 		{
-			const uint32_t val = this->readLong(s);
-			const uint32_t inLong = std::min(cnt - i, SCU_LONG);
-			uint32_t done = 0;
-			// The long word goes out from its most significant byte (the bus is big-endian).
-			for(; inLong - done >= SCU_BBUS_UNIT; done += SCU_BBUS_UNIT)
-			{
-				this->writeWord(d, (val >> (16 - done * 8)) & 0xFFFF);
-				charge();
-				d += writeAdd;
-			}
-			if(inLong - done == 1) { this->writeByte(d, (val >> (24 - done * 8)) & 0xFF); charge(); }
-			s += readAdd;
-			i += SCU_LONG;
+			this->writeWord(r.dst, (val >> (16 - k * 8)) & 0xFFFF);
+			r.dst += r.writeAdd;
 		}
+		if(inLong - k == 1) this->writeByte(r.dst, (val >> (24 - k * 8)) & 0xFF);
 	}
 	else
 	{
-		const bool cs2 = dst >= SCU_CS2_FIRST && dst < SCU_CS2_END;
-		const uint32_t step = (cs2 && writeAdd == 0) ? 0 : SCU_LONG;
-		while(i < cnt)
-		{
-			const uint32_t inLong = std::min(cnt - i, SCU_LONG);
-			const uint32_t val = this->readLong(s);
-			if(inLong == SCU_LONG) { this->writeLong(d, val); charge(); }
-			else for(uint32_t k = 0; k < inLong; k++)
-			{
-				this->writeByte((d + k), (val >> (24 - k * 8)) & 0xFF);
-				charge();
-			}
-			d += step ? inLong : 0;
-			s += readAdd;
-			i += SCU_LONG;
-		}
+		if(inLong == SCU_LONG) this->writeLong(r.dst, val);
+		else for(uint32_t k = 0; k < inLong; k++) this->writeByte(r.dst + k, (val >> (24 - k * 8)) & 0xFF);
+		r.dst += r.step ? inLong : 0;
 	}
-	srcEnd = readAdd ? src + cnt : src;
-	dstEnd = d;
+	r.src += r.readAdd;
+	r.done += inLong;
 }
 
-// Runs a level's DMA (0, 1 or 2): reads its set registers, transfers in direct or indirect mode, updates the
-// addresses its update bits ask for, and fires its DMA-end interrupt.
-void SystemBus::_scuDma(int channel)
+// Sets the stretch to come: the bus its writes go to and whether a long word's write moves the write address.
+void SystemBus::_scuDmaStretch(ScuDmaRun& r, uint32_t src, uint32_t dst, uint32_t cnt)
 {
-	const uint32_t base = static_cast<uint32_t>(channel) * SCU_DMA_LEVEL_STRIDE;
+	r.src = src;
+	r.dst = dst;
+	r.cnt = cnt;
+	r.done = 0;
+	r.bBus = (dst >= SCU_BBUS_FIRST && dst < SCU_BBUS_END) ? 1 : 0;
+	const bool cs2 = dst >= SCU_CS2_FIRST && dst < SCU_CS2_END;
+	r.step = (cs2 && r.writeAdd == 0) ? 0 : 1;
+}
+
+// Reads an indirect table's next entry, at the time the engine gets to it: DxW holds the table's address (p. 41), and
+// its entries are read until the one whose read address has bit 31 set (the bulletin, item 25), with no other end.
+//? Item 25 asks the table to start on a boundary of its size's power of two; what a table that does not does is not
+//? stated: it is read where it is.
+void SystemBus::_scuDmaEntry(ScuDmaRun& r)
+{
+	const uint32_t eCnt = this->readLong(r.table + SCU_IND_COUNT);
+	const uint32_t eDst = this->readLong(r.table + SCU_IND_WRITE);
+	const uint32_t eSrc = this->readLong(r.table + SCU_IND_READ);
+	r.table += SCU_IND_ENTRY_BYTES;
+	r.lastEntry = (eSrc & SCU_IND_END) ? 1 : 0;
+	this->_scuDmaStretch(r, eSrc & SCU_ADDR_MASK, eDst & SCU_ADDR_MASK, this->_scuDmaCount(r.level, eCnt, true));
+}
+
+// A level starts: its set registers are taken now, whenever the engine gets to it (see the section's header). A direct
+// transfer's stretch is set here; an indirect one keeps its table's address, whose entries are read when reached.
+void SystemBus::_scuDmaLatch(ScuDmaRun& r)
+{
+	const uint32_t base = static_cast<uint32_t>(r.level) * SCU_DMA_LEVEL_STRIDE;
 	const uint32_t dst  = this->_readRegBE(this->scuRegs.data(), base + SCU_DXW, 4);
 	const uint32_t cnt  = this->_readRegBE(this->scuRegs.data(), base + SCU_DXC, 4);
 	const uint32_t add  = this->_readRegBE(this->scuRegs.data(), base + SCU_DXAD, 4);
-	const uint32_t mode = this->_readRegBE(this->scuRegs.data(), base + SCU_DXMD, 4);
 	const uint32_t src  = this->_readRegBE(this->scuRegs.data(), base + SCU_DXR, 4);
-
-	// The go bit (DxGO) is cleared when the transfer starts.
-	//? DxEN is write-only (p. 45): what a read of it gives is not stated.
-	const uint32_t en = this->_readRegBE(this->scuRegs.data(), base + SCU_DXEN, 4);
-	this->_writeRegBE(this->scuRegs.data(), base + SCU_DXEN, en & ~SCU_DXEN_GO, 4);
-	this->scuDmaTime = 0;   // _scuDmaCopy adds each write's time (#326)
+	r.mode = this->_readRegBE(this->scuRegs.data(), base + SCU_DXMD, 4);
 
 	static constexpr uint32_t WRITE_ADD_BYTES[SCU_DXWA_MASK + 1] = {0, 2, 4, 8, 16, 32, 64, 128};   // Table 3.3, p. 43
-	const uint32_t readAdd = (add & SCU_DXRA) ? SCU_DXRA_BYTES : 0;
-	const uint32_t writeAdd = WRITE_ADD_BYTES[add & SCU_DXWA_MASK];
+	r.readAdd = (add & SCU_DXRA) ? SCU_DXRA_BYTES : 0;
+	r.writeAdd = WRITE_ADD_BYTES[add & SCU_DXWA_MASK];
 	//? DxRA 0 is allowed only in the A-bus I/O area (the bulletin, item 16); anywhere else it reads the same address
 	//? here. A transfer to an area a level can't reach (the bulletin: item 01, A-bus writes; item 02, VDP2 reads; item
 	//? 04, work RAM-L) is made as asked, and the DMA-illegal interrupt (IST bit 12, p. 33) is never raised: which
 	//? parameters raise it is not stated. Both are #286.
-
-	uint32_t srcEnd = src, dstEnd = dst;
-	if(mode & SCU_DXMD_MOD)
-	{
-		// Indirect: DxW holds the table's address (p. 41), and its entries are read until the one whose read address
-		// has bit 31 set (the bulletin, item 25).
-		//? Item 25 asks the table to start on a boundary of its size's power of two; what a table that does not does
-		//? is not stated: it is read where it is.
-		uint32_t table = dst & SCU_ADDR_MASK;
-		for(uint32_t guard = 0; guard < 0x10000; guard++)   // guard against an infinite loop
-		{
-			const uint32_t eCnt = this->readLong(table + SCU_IND_COUNT);
-			const uint32_t eDst = this->readLong(table + SCU_IND_WRITE);
-			const uint32_t eSrc = this->readLong(table + SCU_IND_READ);
-			uint32_t s = 0, d = 0;
-			this->_scuDmaCopy(eSrc & SCU_ADDR_MASK, readAdd, eDst & SCU_ADDR_MASK, writeAdd,
-				this->_scuDmaCount(channel, eCnt, true), s, d);
-			table += SCU_IND_ENTRY_BYTES;
-			if(eSrc & SCU_IND_END) break;   // last entry of the table
-		}
-		// The write address update bit chooses where the next start reads its table: saved, the same table again;
-		// updated, the address after this one's last entry (p. 23, "updated at 6000024H" after three entries).
-		dstEnd = table;
-		//? DxR "has no meaning" in indirect mode (p. 41): its update bit is left alone.
-		srcEnd = src;
-	}
+	r.srcStart = src & SCU_ADDR_MASK;
+	if(r.mode & SCU_DXMD_MOD) r.table = dst & SCU_ADDR_MASK;
 	else
 	{
 		// Direct: one transfer of DxC bytes from DxR to DxW (p. 18).
-		this->_scuDmaCopy(src & SCU_ADDR_MASK, readAdd, dst & SCU_ADDR_MASK, writeAdd,
-			this->_scuDmaCount(channel, cnt, false), srcEnd, dstEnd);
+		r.lastEntry = 1;
+		this->_scuDmaStretch(r, src & SCU_ADDR_MASK, dst & SCU_ADDR_MASK, this->_scuDmaCount(r.level, cnt, false));
 	}
-	// The update bits (p. 21, step 7; Figure 2.7): with the bit at 1 the register keeps the address the transfer
-	// ended at, so the next start goes on from there; at 0 it keeps the one the program wrote (#275).
-	if(mode & SCU_DXMD_RUP) this->_writeRegBE(this->scuRegs.data(), base + SCU_DXR, srcEnd & SCU_ADDR_MASK, 4);
-	if(mode & SCU_DXMD_WUP) this->_writeRegBE(this->scuRegs.data(), base + SCU_DXW, dstEnd & SCU_ADDR_MASK, 4);
+}
 
-	// The end comes when the transfer's time is up (#326): from now, or from the end of the transfer the engine is
-	// running (p. 47; the bulletin, item 22). A bus without the system clock (a test's rig) ends it at once, and so
-	// does a transfer that takes no time with the engine free, as before.
-	const int64_t time = static_cast<int64_t>(this->scuDmaTime);
-	if(!this->plan) { this->_scuDmaEnd(channel); return; }
-	const int64_t now = this->plan->cycleAlive();
-	const int64_t end = std::max(now, this->scuDmaFree) + time;
-	if(end <= now && this->scuDmaRuns.empty()) { this->_scuDmaEnd(channel); return; }
-	this->scuDmaFree = end;
-	this->scuDmaRuns.push_back({ end, channel });
-	this->plan->scheduleIn(EV_SCU_DMA, this->scuDmaRuns.front().end);
+// The engine gets to a level's transfer: an indirect one reads its table's first entry.
+void SystemBus::_scuDmaBegin(ScuDmaRun& r)
+{
+	r.begun = 1;
+	if(r.mode & SCU_DXMD_MOD) this->_scuDmaEntry(r);
+}
+
+// The transfer has made its last write: the update bits and the end interrupt.
+// The update bits (p. 21, step 7; Figure 2.7): with the bit at 1 the register keeps the address the transfer ended at,
+// so the next start goes on from there; at 0 it keeps the one the program wrote (#275). In indirect mode the write
+// address update bit chooses where the next start reads its table: saved, the same table again; updated, the address
+// after this one's last entry (p. 23, "updated at 6000024H" after three entries), and DxR "has no meaning" (p. 41):
+// its update bit leaves it alone.
+void SystemBus::_scuDmaFinish(const ScuDmaRun& r)
+{
+	const uint32_t base = static_cast<uint32_t>(r.level) * SCU_DMA_LEVEL_STRIDE;
+	const bool indirect = (r.mode & SCU_DXMD_MOD) != 0;
+	const uint32_t srcEnd = (!indirect && r.readAdd) ? r.srcStart + r.cnt : r.srcStart;
+	const uint32_t dstEnd = indirect ? r.table : r.dst;
+	if(r.mode & SCU_DXMD_RUP) this->_writeRegBE(this->scuRegs.data(), base + SCU_DXR, srcEnd & SCU_ADDR_MASK, 4);
+	if(r.mode & SCU_DXMD_WUP) this->_writeRegBE(this->scuRegs.data(), base + SCU_DXW, dstEnd & SCU_ADDR_MASK, 4);
+	this->_scuDmaEnd(r.level);
+}
+
+// The engine up to `now`: the front transfer makes the writes whose time has come, a stretch after another, and one
+// that has made its last ends (its end interrupt now, on its cycle: an event is due there, see _scuDmaSchedule), and the
+// next one on standby begins where it ended. With `now` at INT64_MAX (a bus without the system clock) every transfer
+// is made whole: an indirect table without its last entry never returns there, and only a test's rig runs that way.
+// A write of the transfer's may start a level (a DMA into the SCU's own registers, a VDP1 end of draw): _scuDma then
+// only puts it behind, and this loop runs it. So the front transfer is worked on as a copy, put back where it waits.
+void SystemBus::_scuDmaAdvance(int64_t now)
+{
+	if(this->scuDmaAdvancing) return;
+	this->scuDmaAdvancing = true;
+	while(!this->scuDmaRuns.empty())
+	{
+		ScuDmaRun r = this->scuDmaRuns.front();
+		if(!r.begun)
+		{
+			if(r.at > now) break;
+			this->_scuDmaBegin(r);
+		}
+		bool waits = false;
+		for(;;)
+		{
+			while(r.done < r.cnt)
+			{
+				const int64_t cost = static_cast<int64_t>(this->_scuDmaStepWrites(r) * SCU_DMA_WRITE_CYCLES);
+				if(now != INT64_MAX && r.at + cost > now) { waits = true; break; }
+				this->_scuDmaStep(r);
+				r.at += cost;
+			}
+			if(waits || r.lastEntry) break;
+			this->_scuDmaEntry(r);
+		}
+		if(waits)
+		{
+			this->scuDmaRuns.front() = r;
+			break;
+		}
+		this->scuDmaRuns.erase(this->scuDmaRuns.begin());
+		if(!this->scuDmaRuns.empty() && this->scuDmaRuns.front().at < r.at) this->scuDmaRuns.front().at = r.at;
+		this->_scuDmaFinish(r);
+	}
+	this->scuDmaAdvancing = false;
+}
+
+// The next time the engine must move: the front stretch's end, or SCU_DMA_SLICE_CYCLES on, whichever comes first, so
+// an end lands on its cycle and the data moves while a long stretch runs.
+void SystemBus::_scuDmaSchedule(int64_t now)
+{
+	if(this->scuDmaRuns.empty()) return;
+	const ScuDmaRun& r = this->scuDmaRuns.front();
+	const int64_t due = r.begun ? r.at + this->_scuDmaStretchLeft(r) : r.at;
+	this->plan->scheduleIn(EV_SCU_DMA, std::min(due, now + SCU_DMA_SLICE_CYCLES));
 	// The master is running a segment that may end past this: it is cut where the event is (stepsBlock).
 	this->segmentCut = true;
+}
+
+// Starts a level's DMA (0, 1 or 2): clears its start bit and puts its transfer on the engine, behind the ones it is
+// making (one engine, p. 47).
+void SystemBus::_scuDma(int channel)
+{
+	const uint32_t base = static_cast<uint32_t>(channel) * SCU_DMA_LEVEL_STRIDE;
+	// The go bit (DxGO) is cleared when the transfer starts.
+	//? DxEN is write-only (p. 45): what a read of it gives is not stated.
+	const uint32_t en = this->_readRegBE(this->scuRegs.data(), base + SCU_DXEN, 4);
+	this->_writeRegBE(this->scuRegs.data(), base + SCU_DXEN, en & ~SCU_DXEN_GO, 4);
+
+	ScuDmaRun run{};
+	run.level = channel;
+	const int64_t now = this->plan ? this->plan->cycleAlive() : 0;
+	run.at = now;
+	this->_scuDmaLatch(run);
+	// Started by a write of the engine's own: it goes behind, and the engine's loop gets to it (_scuDmaAdvance).
+	if(this->scuDmaAdvancing)
+	{
+		this->scuDmaRuns.push_back(run);
+		return;
+	}
+	// A bus without the system clock (a test's rig) makes the transfer whole and ends it at once, as before.
+	if(!this->plan)
+	{
+		this->scuDmaRuns.push_back(run);
+		this->_scuDmaAdvance(INT64_MAX);
+		return;
+	}
+	this->_scuDmaAdvance(now);
+	this->scuDmaRuns.push_back(run);
+	this->_scuDmaAdvance(now);
+	this->_scuDmaSchedule(now);
 }
 
 // DSTA (#346): the level whose transfer the engine is making is in operation, and each level started behind it is
@@ -923,7 +1028,9 @@ void SystemBus::_scuDma(int channel)
 // transfer takes its time (#326) a program sees them: Janus asks DSTA whether a level is free before it sets the
 // level up again (scu_dma_level_wait), and with DSTA at 0 it started a level's next transfer over the one still
 // running, whose end was then taken for the new one's: libmic3d's mic3d_dual waited for its list's end for ever.
-// A transfer whose time is up has stopped, though its end interrupt is raised by this cycle's event.
+// A transfer whose last write is made by now has stopped, though its end interrupt is raised by this cycle's event.
+// The read moves nothing: the engine is brought up to date at every stretch's end (_scuDmaSchedule), so only the
+// front transfer's last stretch can have ended since.
 //? Not modelled: D0BK and D1BK (bits 16, 17: a level interrupted by a higher one; the engine runs the levels in the
 //? order they started, the priorities are #326's //?), DACSA, DACSB and DACSD (bits 20 to 22: the bus being
 //? accessed) and the DSP's DDMV and DDWT (bits 0, 1: the DSP's DMA is made whole in its command, scu.cpp).
@@ -934,9 +1041,10 @@ uint32_t SystemBus::_scuDsta()
 	const int64_t now = this->plan->cycleAlive();
 	uint32_t dsta = 0;
 	bool running = false;
-	for(const ScuDmaRun& run : this->scuDmaRuns)
+	for(size_t i = 0; i < this->scuDmaRuns.size(); i++)
 	{
-		if(run.end <= now) continue;
+		const ScuDmaRun& run = this->scuDmaRuns[i];
+		if(i == 0 && run.begun && run.lastEntry && run.at + this->_scuDmaStretchLeft(run) <= now) continue;
 		dsta |= (running ? SCU_DSTA_D0WT : SCU_DSTA_D0MV) << (SCU_DSTA_LEVEL_SHIFT * run.level);
 		running = true;
 	}
@@ -951,16 +1059,14 @@ void SystemBus::_scuDmaEnd(int level)
 	else               this->_scuIrq(9,  0x6, 0x49);   // Level 2 DMA End
 }
 
-// EV_SCU_DMA (#326): every transfer whose time is up raises its end, in the order the engine ran them, and the
-// event goes to the next one's end.
+// EV_SCU_DMA (#326, #382): the engine moves to this cycle, every transfer that has made its last write raises its end
+// in the order the engine ran them, and the event goes to the engine's next stretch end or slice.
 void SystemBus::scuDmaEvent()
 {
 	if(!this->plan) return;
 	const int64_t now = this->plan->cycle;
-	size_t done = 0;
-	while(done < this->scuDmaRuns.size() && this->scuDmaRuns[done].end <= now) this->_scuDmaEnd(this->scuDmaRuns[done++].level);
-	this->scuDmaRuns.erase(this->scuDmaRuns.begin(), this->scuDmaRuns.begin() + static_cast<std::ptrdiff_t>(done));
-	if(!this->scuDmaRuns.empty()) this->plan->scheduleIn(EV_SCU_DMA, this->scuDmaRuns.front().end);
+	this->_scuDmaAdvance(now);
+	this->_scuDmaSchedule(now);
 }
 
 // Runs the levels whose start factor is this one.

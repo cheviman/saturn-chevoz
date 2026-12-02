@@ -427,15 +427,23 @@ public:
     int32_t scuTimer1Count = 0;
     bool scuTimer1Stopped = true;
     uint32_t scuPending = 0;
-    // The SCU DMA's time (#326): a transfer ends when it has made its writes (_scuDma), and the one
-    // engine runs one transfer at a time (SCU User's Manual p. 47; the bulletin, item 22). scuDmaRuns: the
-    // transfers made whose end interrupt is still to come, in end order (one engine, so the order they ran in);
-    // scuDmaFree: the system cycle the engine is free from; scuDmaTime: the transfer being made's time, in cycles
-    // (_scuDmaCopy adds each write's).
-    struct ScuDmaRun { int64_t end; int level; };
+    // The SCU DMA's engine (#326, #382): one transfer at a time (SCU User's Manual p. 47; the bulletin, item 22), its
+    // data moved as the system clock reaches each write (_scuDmaAdvance). scuDmaRuns: the transfers started and not
+    // ended, the front one being made and the rest on standby, in the order they started. A run's `at` is the system
+    // cycle its next write starts (on standby: the cycle it may begin from); the stretch is a direct transfer or an
+    // indirect table's entry (src, dst, cnt, done). The set registers are taken when the level starts (_scuDmaLatch).
+    struct ScuDmaRun
+    {
+        int64_t at;
+        int32_t level;
+        uint8_t begun, lastEntry, bBus, step;
+        uint32_t mode, readAdd, writeAdd;
+        uint32_t srcStart, table;
+        uint32_t src, dst, cnt, done;
+    };
     std::vector<ScuDmaRun> scuDmaRuns;
-    int64_t scuDmaFree = 0;
-    uint64_t scuDmaTime = 0;
+    // Set while _scuDmaAdvance makes writes: a level one of them starts goes behind and the loop runs it.
+    bool scuDmaAdvancing = false;
     // Set when an event lands inside the segment the master is running (an SCU DMA's end): the frame runner cuts
     // the segment there (headless.cpp's stepsBlock) and clears it.
     bool segmentCut = false;
@@ -551,8 +559,17 @@ public:
     void vdp1EndDraw();
     void _cdUpdateIrq();
     uint32_t _scuDmaCount(int channel, uint32_t raw, bool indirect);
-    void _scuDmaCopy(uint32_t src, uint32_t readAdd, uint32_t dst, uint32_t writeAdd, uint32_t cnt,
-        uint32_t& srcEnd, uint32_t& dstEnd);
+    // #382: the engine's steps (system_bus.cpp's SCU DMA section)
+    static uint64_t _scuDmaStepWrites(const ScuDmaRun& r);
+    static int64_t _scuDmaStretchLeft(const ScuDmaRun& r);
+    void _scuDmaStep(ScuDmaRun& r);
+    static void _scuDmaStretch(ScuDmaRun& r, uint32_t src, uint32_t dst, uint32_t cnt);
+    void _scuDmaEntry(ScuDmaRun& r);
+    void _scuDmaLatch(ScuDmaRun& r);
+    void _scuDmaBegin(ScuDmaRun& r);
+    void _scuDmaFinish(const ScuDmaRun& r);
+    void _scuDmaAdvance(int64_t now);
+    void _scuDmaSchedule(int64_t now);
     void _scuDma(int channel);
     void _scuDmaEnd(int level);
     // DSTA as a read gives it (#346): the levels in operation and on standby, from scuDmaRuns.
