@@ -1,9 +1,9 @@
 /**
  *    Name:         vdp1.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.6
+ *    Version:      0.1.7
  *    Created:      17-11-2026
- *    Modified:     29-11-2026
+ *    Modified:     02-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -82,7 +82,6 @@ Vdp1::Vdp1(SystemBus* bus)
 	  _gpAddrChar(0),
 	  _gpColorbank(0),
 	  _gpColorlut(0),
-	  _gpMaskVis(0),
 	  _gpMesh(false),
 	  _gpMsbon(0),
 	  _gpSubmode(0),
@@ -994,24 +993,6 @@ uint32_t Vdp1::_gouraudAdjust(uint32_t colorIn, int32_t tableValue)
 	return color;
 }
 
-// Mask of the index's significant bits according to the color mode (the global
-// currentPixelIsVisible of vidsoft.c). _putpixel uses it to know whether the pixel
-// is the transparent code (index 0) before applying the color bank.
-uint32_t Vdp1::_maskVisible(uint32_t mode)
-{
-	switch(mode)
-	{
-		case 0x0: return 0xF;      // 16 colors, bank
-		case 0x1: return 0xFFFF;   // 16 colors, LUT (the value is already a color)
-		case 0x2: return 0x3F;     // 64 colors
-		case 0x3: return 0x7F;     // 128 colors
-		case 0x4: return 0xFF;     // 256 colors
-		case 0x5:
-		case 0x6: return 0xFFFF;   // 16-bit RGB
-	}
-	return 0;   //? mode 7 forbidden and no HW data: we leave it invisible
-}
-
 // Precomputes everything that depends ONLY on the command (not on the pixel): type, color mode,
 // SPD, end codes, flip, texture address, bank and LUT, mesh, MSBON, blend
 // sub-mode. It is called ONCE per scanline from _drawLine -the only entry point to
@@ -1042,7 +1023,6 @@ void Vdp1::_precomputeCommand(const Command& cmd)
 	this->_gpAddrChar = static_cast<uint32_t>(cmd.srca << 3);
 	this->_gpColorbank = colr;
 	this->_gpColorlut = static_cast<uint32_t>(colr << 3);
-	this->_gpMaskVis = this->_maskVisible(this->_gpMode);
 	this->_gpMesh = (pmod & 0x0100) != 0;
 	this->_gpMsbon = pmod & 0x8000;
 	this->_gpSubmode = pmod & 0x7;
@@ -1112,18 +1092,19 @@ bool Vdp1::_getpixel(int32_t numLine, int32_t lineIndex)
 {
 	uint32_t mode = this->_gpMode;
 
-	// Polygon / polyline / line: the color comes flat from CMDCOLR and no
-	// texture is read. Careful: the visibility mask is still the one of the color mode
-	// of CMDPMOD, so a polygon whose low CMDCOLR bits are 0 and without
-	// SPD is skipped. It is Yabause's behavior and therefore the one
-	// expected by the games that depend on it.
-	//? The manual gives the transparent pixel and SPD to the character pattern only (p.79, p.88) and says nothing of
-	//? a non-textured colour being transparent; with MSB on, the colour is not even reflected (p.97). The console
-	//? decides (#282).
+	// Polygon / polyline / line: the colour comes flat from CMDCOLR and no texture is read, and every dot is drawn,
+	// whatever CMDCOLR holds and whatever SPD says. The transparent pixel and SPD belong to the character pattern
+	// (CMDPMOD bit 6, p.79, decides whether the character pattern's transparent pixel gets turned off;
+	// Table 8.4's SPD row, p.145-147), and the colour mode bits are "only valid for sprites", to be 000B for
+	// non-textured parts (p.89): there is no transparent code to compare CMDCOLR with. The native used to skip a
+	// part whose CMDCOLR had 0 in the colour mode's bits with SPD 0, as Yabause does, so colour mode 000 lost 8000H
+	// (RGB black) and FC00H (RGB blue); the comment kept with it said games expect it, naming none (#282).
+	//? Unmeasured on the console (#1-#3): #282's disc, a polygon in colour mode 000 with CMDCOLR 8000H, FC00H and
+	//? 0000H, SPD 0 and 1, read back from the frame buffer.
 	if(!this->_gpIsTextured)
 	{
 		this->_pixel = this->_gpColorbank;
-		this->_pixOpaque = this->_gpSPD || (this->_gpColorbank & this->_gpMaskVis) != 0;
+		this->_pixOpaque = true;
 		return false;
 	}
 
@@ -1204,12 +1185,13 @@ bool Vdp1::_getpixel(int32_t numLine, int32_t lineIndex)
 		case 0x6:  // forbidden, behaves like 0x5 (used by Beach de Reach)
 			raw = this->_r16(addrChar + static_cast<uint32_t>(ln) * this->_charWidth * 2 + static_cast<uint32_t>(li) * 2);
 			if(endsOn && raw == 0x7FFF) return true;
-			// The transparent pixel in 16bpp should be 0x0000, but some
-			// games use invalid values and expect them to be transparent:
-			// without MSB and without SPD -> 0.
-			//? The manual's transparent code for RGB is on p.88, which the repository's copy holds only as a picture;
-			//? a word without the MSB is not RGB code (Mode 5, p.91), and the console decides whether it is
-			//? transparent (#282).
+			// With SPD 0, every word without the MSB is transparent, not only 0000H: Mode 5, p.91, marks an RGB
+			// code with an MSB (value 1) as its marker, so a word without it is no colour of this mode, and
+			// Yabause keeps it transparent because games use such words and expect it.
+			// Chosen over "0000H only" for those two reasons (docs/decisions.md, #282).
+			//? The manual's transparent code for RGB is on p.88, which the repository's copy holds only as a picture,
+			//? and the console is unmeasured (#1-#3): #282's disc draws an RGB sprite with 0001H, 1234H and 7FFEH,
+			//? SPD 0 and 1.
 			if(!(raw & 0x8000) && !SPD) raw = 0;
 			this->_pixOpaque = SPD || raw != 0;
 			this->_pixel = raw;
@@ -1301,10 +1283,11 @@ void Vdp1::_putpixel(const Command& cmd, int32_t x, int32_t y)
 	// 2-7. It is the first stage of the VDP1->VDP2 shadow pipeline.
 	if(this->_gpMsbon)
 	{
-		// a textured part's dot is there unless it is transparent or an end code (p.97), its word 0000H too (#273)
-		//? A non-textured part's colour is "not reflected" (p.97), so its 0000H would set the MSB too; kept as the
-		//? colour != 0 it was until the console says (#282)
-		if(this->_gpIsTextured ? this->_pixOpaque : pix != 0) this->_fbWrite(fb, idx, this->_fbRead(fb, idx) | 0x8000);
+		// a textured part's dot is there unless it is transparent or an end code (p.97), its word 0000H too (#273);
+		// a non-textured part's every dot is there (_getpixel), since per p.97 the drawing ignores the
+		// non-textured color: its CMDCOLR, 0000H too, doesn't decide where the MSB is set (#282).
+		//? Unmeasured on the console (#1-#3): #282's disc, an MSB-on polygon of colour 0000H over a background.
+		if(this->_pixOpaque) this->_fbWrite(fb, idx, this->_fbRead(fb, idx) | 0x8000);
 		return;
 	}
 

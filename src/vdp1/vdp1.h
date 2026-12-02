@@ -131,7 +131,6 @@ public:
     uint32_t _gpAddrChar;
     uint32_t _gpColorbank;
     uint32_t _gpColorlut;
-    uint32_t _gpMaskVis;
     bool _gpMesh;
     uint32_t _gpMsbon;
     uint32_t _gpSubmode;
@@ -263,7 +262,6 @@ public:
     void _line(const Command& cmd);
     void _loadGouraud(const Command& cmd);
     uint32_t _gouraudAdjust(uint32_t color, int32_t tableValue);
-    uint32_t _maskVisible(uint32_t mode);
     void _precomputeCommand(const Command& cmd);
     bool _getpixel(int32_t numLine, int32_t lineIndex);
     int32_t _hssColumn(int32_t i);

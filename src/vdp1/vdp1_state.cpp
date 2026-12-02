@@ -70,7 +70,6 @@ namespace saturn
 		s.io(_gpAddrChar);
 		s.io(_gpColorbank);
 		s.io(_gpColorlut);
-		s.io(_gpMaskVis);
 		s.io(_gpMesh);
 		s.io(_gpMsbon);
 		s.io(_gpSubmode);

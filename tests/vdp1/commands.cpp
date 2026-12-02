@@ -5,9 +5,9 @@
  *                  compares the whole draw bank (512x256, 16 bits a dot) word for word with what the manual says.
  *                  Each list starts with the system clipping, user clipping and local coordinate commands, which
  *                  are undefined after a reset (p.111, p.113, p.117).
- *    Version:      0.1.0
+ *    Version:      0.1.1
  *    Created:      28-11-2026
- *    Modified:     28-11-2026
+ *    Modified:     02-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "system_bus/system_bus.h"
@@ -839,6 +839,24 @@ namespace
 		check("end codes, RGB", "Figure 6.10 p.87, ECD p.147", rig.run());
 	}
 
+	// 17. A non-textured part has no transparent pixel (#282): SPD and the transparent code are the character
+	// pattern's (CMDPMOD bit 6, p.79; p.145-147), and colour mode 000B, which p.89 asks for non-textured parts, is
+	// "only valid for sprites". Three polygons in colour mode 000 with CMDCOLR 8000H (RGB black), FC00H (RGB blue)
+	// and 0000H are drawn with SPD 0 and with SPD 1. The control: the native drew none of them with SPD 0.
+	void nonTexturedColours(bool spd)
+	{
+		Rig rig;
+		const uint16_t colours[3] = { 0x8000, 0xFC00, 0x0000 };
+		rig.background(40, 20, 63, 23, 0x0FFF);
+		for(int k = 0; k < 3; k++)
+		{
+			const int x0 = 40 + k * 8, x1 = x0 + 3;
+			rig.list.push_back(Rig::shape(CTRL_POLYGON, pmodMode(MODE_BANK16) | (spd ? PMOD_SPD : 0), colours[k], x0, 20, x1, 20, x1, 23, x0, 23));
+			rig.fill(x0, 20, x1, 23, colours[k]);
+		}
+		check(spd ? "non-textured colours, SPD 1" : "non-textured colours, SPD 0", "SPD p.79 and p.145-147, colour mode p.89 (#282)", rig.run());
+	}
+
 	void group_colour()
 	{
 		colourBank16();
@@ -857,6 +875,8 @@ namespace
 		endCodesAtStart();
 		endCodesBank256();
 		endCodesRgb();
+		nonTexturedColours(false);
+		nonTexturedColours(true);
 	}
 
 	// ==== cases: clipping ====
@@ -1227,6 +1247,19 @@ namespace
 		check("MSB on, polygon", "p.97: the non-textured colour is not reflected", rig.run());
 	}
 
+	// p.97: the non-textured colour is not reflected, so a polygon of colour 0000H sets bit 15 under every dot as
+	// any other colour does (#282). The control: the native set none with 0000H.
+	void calcMonPolygonColour0()
+	{
+		Rig rig;
+		rig.background(40, 20, 43, 27, 0x0123);
+		rig.background(44, 20, 47, 27, 0x0000);
+		rig.list.push_back(shapeQ(PMOD_MON, 0x0000));
+		rig.fill(40, 20, 43, 27, 0x8123);
+		rig.fill(44, 20, 47, 27, 0x8000);
+		check("MSB on, polygon of colour 0000H", "p.97: the non-textured colour is not reflected (#282)", rig.run());
+	}
+
 	// p.97: in the mesh condition, only the even (x + y) dots
 	void calcMonMesh()
 	{
@@ -1264,6 +1297,7 @@ namespace
 		calcMeshLineEven();
 		calcMonSprite();
 		calcMonPolygon();
+		calcMonPolygonColour0();
 		calcMonMesh();
 	}
 }
