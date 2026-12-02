@@ -1,9 +1,9 @@
 /**
  *    Name:         scheduler.h
  *    Description:  MASTER CLOCK of the system and event queue; a line-for-line port of htmlsaturn's scheduler.js.
- *    Version:      0.1.2
+ *    Version:      0.1.3
  *    Created:      16-11-2026
- *    Modified:     29-11-2026
+ *    Modified:     02-12-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -67,6 +67,9 @@ public:
 	int64_t cyclesPerFrame;
 	int32_t lines;
 	int32_t line;
+	// The frame's displayed lines, as bootFrame placed its VBlank-OUT: the bus counts VCNT from the display's first
+	// line with it (#357), so a TVMD written in the frame moves both at the next one, together.
+	int32_t linesVisible = 0;
 
 	// --- TIME WITHIN THE SEGMENT (see cycleAlive) ---
 	// The clock above advances IN JUMPS: it updates when the CPU reaches the next

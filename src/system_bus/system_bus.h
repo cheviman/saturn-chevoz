@@ -1,9 +1,9 @@
 /**
  *    Name:         system_bus.h
  *    Description:  Sega Saturn System Bus (memory map, MMIO, SCU, SMPC, CD Block, SCSP, VDP); a line-for-line port of htmlsaturn's bus.js.
- *    Version:      0.1.8
+ *    Version:      0.1.9
  *    Created:      16-11-2026
- *    Modified:     29-11-2026
+ *    Modified:     02-12-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -665,10 +665,12 @@ public:
     // #197: the system clock in Hz, by region and CKCHG320/CKCHG352 (smpcDotsel).
     uint32_t clockHz() const;
     void _markReadTemp();
-    // `line`: the line that starts, counted from VBlank-IN as the scheduler and _latchHv count it (-1: unknown).
+    // `line`: the line that starts, counted from VBlank-IN as the scheduler counts it (-1: unknown).
     void hblankIn(int32_t line = -1);
     void hblankTick();
     void _latchHv();
+    // #357: the V counter's line (the display's first is 0) of the scheduler's line `line` (VBlank-IN's is 0).
+    uint32_t _vCounterLine(int64_t line);
     uint16_t _vcntOfLine(uint32_t line);
     void _buildPages();
     void _buildWaits();

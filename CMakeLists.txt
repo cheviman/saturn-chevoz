@@ -260,6 +260,11 @@ add_test(NAME vdp2_compose COMMAND test_vdp2_compose)
 add_executable(test_vdp2_display_off tests/vdp2/display_off.cpp)
 target_link_libraries(test_vdp2_display_off PRIVATE saturn_core)
 add_test(NAME vdp2_display_off COMMAND test_vdp2_display_off)
+# VCNT counts from the display's first line (#357): 0 there and the display's line count on the V blank's first, in
+# each VRESO, on NTSC and PAL, and in double-density interlace. The control is the count from VBlank-IN.
+add_executable(test_vdp2_vcounter tests/vdp2/vcounter.cpp)
+target_link_libraries(test_vdp2_vcounter PRIVATE saturn_core)
+add_test(NAME vdp2_vcounter COMMAND test_vdp2_vcounter)
 
 # The VDP1's high-speed shrink against ST-013-R3 (#133) and the dots a scaled sprite shows without it (#165):
 # scaled and distorted sprites, reduced and enlarged, HSS on and off, show the columns hss.py works out from the

@@ -1,9 +1,9 @@
 /**
  *    Name:         system_bus.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.2.1
+ *    Version:      0.2.2
  *    Created:      17-11-2026
- *    Modified:     29-11-2026
+ *    Modified:     02-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -1343,7 +1343,7 @@ uint8_t SystemBus::_readPdr(int port)
     return ((pdrWritten & ddr) | (device & ~ddr)) & PORT_LINES;
 }
 
-// The beam is on `line` (the V counter's line, as _latchHv counts it): a Stunner aimed at a bright spot on it
+// The beam is on `line` (the V counter's line, the display's first being 0: _vCounterLine): a Stunner aimed at a bright spot on it
 // pulls its port's bit 6 low as the beam passes. With EXLE set for the port that bit is the VDP2's external latch
 // input and the SCU's PAD interrupt (ST-169-R1 p.8-9; SCU source "PAD"), and with EXLTEN set the VDP2 latches
 // the H/V counters and raises EXLTFG (Stunner bulletin, "Initialization" and "Reading Coordinates").
@@ -4418,7 +4418,8 @@ void SystemBus::_markReadTemp()
 // guess whether the line changed (the old path, below).
 void SystemBus::hblankIn(int32_t line)
 {
-	if(line >= 0) this->_gunLine(static_cast<uint32_t>(line));   // a Stunner's shot on this line (#74)
+	// A Stunner's shot on this line (#74): gunY is the display's line, the V counter's (#357), not the scheduler's.
+	if(line >= 0) this->_gunLine(this->_vCounterLine(line));
 	this->_scuDmaPerEvent(2);   // DMA channels armed on HBlank-IN
 	// A single IRQ even if several lines went by in one jump: the SCU does not
 	// queue them (it only raises the IST bit), so N missed lines are worth to the
@@ -4440,7 +4441,7 @@ void SystemBus::hblankTick()
 	uint32_t line = static_cast<uint32_t>(std::floor(static_cast<double>(this->cpuMaster->cycles) / static_cast<double>(this->cyclesPerLine)));
 	if(line == static_cast<uint32_t>(this->hblankLastLine)) return;
 	this->hblankLastLine = static_cast<int32_t>(line);
-	this->_gunLine(line);   // a Stunner's shot on this line (#74)
+	this->_gunLine(this->_vCounterLine(static_cast<int64_t>(line % this->linesPerFrame)));   // a Stunner's shot on this line (#74, #357)
 	// A single IRQ even if several lines went by in one jump: the SCU does not
 	// queue them (it only raises the IST bit), so N missed lines are worth to the
 	// SH-2 the same as one. It is what happens on hardware if it does not get to service them.
@@ -4462,7 +4463,7 @@ void SystemBus::hblankTick()
 //
 // As in hblankTick() and in the HBLANK bit of TVSTAT, the position is DERIVED from the
 // SH-2 cycles: there is no per-scanline scheduler.
-//   - VCNT: raw line number within the frame. Mednafen md_vdp2.c:362
+//   - VCNT: the line within the field, counted from the display's first (_vCounterLine, #357). Mednafen md_vdp2.c:362
 //     (LatchHV -> GetNLVCounter(), which returns VCounter untouched outside
 //     double-density interlace) and Yabause (VCNT = yabsys.LineCount).
 //
@@ -4489,16 +4490,38 @@ void SystemBus::_latchHv()
 	// system and not that of one chip. Without it, the old path (cpuMaster.cycles).
 	if(this->plan)
 	{
-		this->vcntLatch = this->_vcntOfLine(this->plan->currentLine());
+		this->vcntLatch = this->_vcntOfLine(this->_vCounterLine(this->plan->currentLine()));
 		this->hcntLatch = static_cast<uint16_t>((static_cast<uint32_t>(static_cast<int32_t>(std::floor(this->plan->fractionOfLine() * POINTS_PER_LINE))) << 1) & 0x3FF);
 		return;
 	}
 	if(!this->cpuMaster) return;
 	uint32_t c = static_cast<uint32_t>(this->cpuMaster->cycles);
 	uint32_t cyclesPerFrame = this->cyclesPerLine * this->linesPerFrame;
-	this->vcntLatch = this->_vcntOfLine(static_cast<uint32_t>(std::floor(static_cast<double>(c % cyclesPerFrame) / static_cast<double>(this->cyclesPerLine))));
+	this->vcntLatch = this->_vcntOfLine(this->_vCounterLine(static_cast<int64_t>(std::floor(static_cast<double>(c % cyclesPerFrame) / static_cast<double>(this->cyclesPerLine)))));
 	double fracLine = static_cast<double>(c % this->cyclesPerLine) / static_cast<double>(this->cyclesPerLine);
 	this->hcntLatch = static_cast<uint16_t>((static_cast<uint32_t>(std::floor(fracLine * POINTS_PER_LINE)) << 1) & 0x3FF);
+}
+
+// THE V COUNTER COUNTS FROM THE DISPLAY'S FIRST LINE (#357). VCNT is the line on the TV screen: a window's vertical
+// coordinate is the V counter value seen on screen (ST-058-R2 p. 369), and windows count from the display's first
+// line, so that line reads 0 and the V blank's first reads the display's line count (224, 240 or 256 by VRESO). The
+// scheduler counts the field from VBlank-IN (bootFrame: the frame starts there, VBlank-OUT comes `linesVisible`
+// lines before its end), so its line `line` is the counter's line + linesVisible, modulo the field.
+// Before, VCNT was the scheduler's line as it is: the display's first line read 39 and the blank's first 0
+// (measured with a disc on 30-11-2026, #357), and Janus's wait for line 0 at VBlank-OUT held the master for the whole
+// display. The Stunner's latch (_gunLine) already put the display's own line in VCNT.
+//? The blank's lines after its first read on from it (225 ... 262 on NTSC at 224 lines): what the console reads
+//? there is not measured (a disc reading VCNT every line of a field would say), nor whether VBlank-OUT comes on
+//? line 0 or on the line before it (libyaul's comments name #511). Here it comes with line 0.
+uint32_t SystemBus::_vCounterLine(int64_t line)
+{
+	const int64_t lines = (this->plan && this->plan->lines > 0) ? this->plan->lines : static_cast<int64_t>(this->linesPerFrame);
+	const int64_t visible = (this->plan && this->plan->linesVisible > 0) ? this->plan->linesVisible
+		: static_cast<int64_t>(this->linesVisibleTv());
+	if(lines <= 0) return 0;
+	int64_t v = (line + visible) % lines;
+	if(v < 0) v += lines;
+	return static_cast<uint32_t>(v);
 }
 
 // Builds the VCNT value from the line number, following the VCNT bit layout
