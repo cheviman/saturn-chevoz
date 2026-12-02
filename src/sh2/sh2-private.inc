@@ -52,6 +52,7 @@ void _sciPutToDay();
 uint8_t _sciEnded(const std::function<void(int index, int64_t end, uint8_t byte)>& each) const;
 uint8_t _sciTdr() const;
 void _sciRecalc();
+void _ssrSet(uint8_t flags);
 void _takeAddressErrors();
 void _ubcRecalc();
 bool _ubcChannel(int channel, uint32_t addr, uint32_t size, bool write, bool fetch, bool peripheral, uint32_t value) const;

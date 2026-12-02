@@ -137,6 +137,13 @@ add_executable(test_sh2_frt_temp tests/sh2/frt_temp.cpp)
 target_link_libraries(test_sh2_frt_temp PRIVATE saturn_core)
 add_test(NAME sh2_frt_temp COMMAND test_sh2_frt_temp)
 
+# The SH-2's other status flags (#360): SSR's, WTCSR's OVF, RSTCSR's WOVF, CHCR's TE and DMAOR's AE and NMIF are each
+# cleared by a 0 only after they were read as 1, and FTCSR's rule holds for a word written at H'FE10, from the SH7604
+# hardware manual's 9.2, 12.2 and 13.2.7. Needs no exported file.
+add_executable(test_sh2_status_flags tests/sh2/status_flags.cpp)
+target_link_libraries(test_sh2_status_flags PRIVATE saturn_core)
+add_test(NAME sh2_status_flags COMMAND test_sh2_status_flags)
+
 # The SH-2's exceptions of a program's error (#72): address errors (vectors 9 and 10) and undefined code
 # (vectors 4 and 6), with the vector, the stacked SR and PC and R15 written from the SH7604 hardware
 # manual's section 4; every one of the 65,536 codes against the manual's instruction codes. Needs no

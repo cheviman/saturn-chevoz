@@ -2,7 +2,7 @@
  *    Name:         sh2.cpp
  *    Description:  The SH-2, ported line for line from htmlsaturn's sh2.js (comments kept). Its instructions'
  *                  code is in sh2-ops.h, one handler each, which execute() dispatches to (#56).
- *    Version:      0.2.10
+ *    Version:      0.2.11
  *    Created:      16-11-2026
  *    Modified:     02-12-2026
  *    Author:       Sebastian Toyos
@@ -154,6 +154,23 @@ static const std::array<uint8_t, 65536> SH2_CYCLES = []()
 #define SH2_EXCEPTION_CYCLES	8
 // DMAOR bit 2, AE: an address error stopped the DMAC (section 9.2.7, p. 243).
 #define DMAOR_AE		0x4
+// DMAOR's flags, AE and NMIF (bit 1): bits 1 and 2 of the DMAOR can only receive a 0 after a read that returned 1,
+// which clears them (table 9.2, p. 235, note 2; #360). CHCR's TE (bit 1): clearing TE means reading a 1 and then
+// writing 0 (9.2.4, p. 240); note 1 of the same table says the same of bit 1 of CHCR0 and CHCR1.
+//? NMIF is set "when an NMI interrupt is input" (9.2.7): the native's NMI (requestNmi) doesn't set it, so only the
+//? clear rule is modelled here.
+#define DMAOR_FLAGS		0x6
+#define CHCR_TE			0x2
+// The byte of each CHCR and of DMAOR that holds those flags: the registers are longwords, big-endian.
+#define DMAC_CHCR0_LOW		0x18F
+#define DMAC_CHCR1_LOW		0x19F
+#define DMAC_DMAOR_LOW		0x1B3
+// The WDT's flags (#360): WTCSR's OVF, cleared by a read of it then a 0 written (12.2.2, p. 322), and RSTCSR's
+// WOVF, cleared the same way (12.2.3, p. 324), at their read addresses.
+#define WDT_WTCSR		0x80
+#define WDT_RSTCSR		0x83
+#define WTCSR_OVF		0x80
+#define RSTCSR_WOVF		0x80
 
 // The bus state controller (#229), SH7604 hardware manual section 7. Its registers are 16 bits, at these
 // offsets of the on-chip area for a longword access (table 7.2, p. 134; a word access adds 2). BCR1 (0x1E0)
@@ -342,6 +359,7 @@ Sh2::Sh2(Bus& bus, const char* name)
 	// channel is NOT in auto-request. Bits 1-0 = RS1/RS0. Initial H'00.
 	this->dmac.drcr[0] = 0; this->dmac.drcr[1] = 0;
 	this->dmac.dmaor = 0;      // DMAOR       (0xFFFFFFB0) bit0=DME bit1=NMIF bit2=AE bit3=PR
+	this->dmac.teRead[0] = false; this->dmac.teRead[1] = false; this->dmac.dmaorRead = 0;   // nothing read yet (#360)
 
 	// On-chip FRT (Free-Running Timer). The FRC (0xFFFFFE12/13) lives in the raw array
 	// internalRegs, which already handles the byte access the hardware requires. OCRA and
@@ -370,6 +388,7 @@ Sh2::Sh2(Bus& bus, const char* name)
 	this->wdt.shift = 1;       // WTCSR reset -> CKS 0 -> /2 -> shift 1
 	this->wdt.period = 2;      // 1 << shift
 	this->wdt.active = false;  // TME off at reset
+	this->wdt.ovfRead = false; this->wdt.wovfRead = false;   // no flag read yet (#360)
 
 	// SCI (serial port). Its registers live in internalRegs (0x00-0x05); here goes the
 	// state of the TRANSMITTER, which is what the raw bank cannot represent.
@@ -379,6 +398,7 @@ Sh2::Sh2(Bus& bus, const char* name)
 	this->sci.tsrUntil = 0;    // CPU cycle at which TSR finishes shifting out the character (0 = free)
 	this->sci.cyclesChar = 0;  // character length in cycles (see _sciRecalc)
 	this->sci.tsr = 0;         // the character in TSR (#149): only read once a load has set it
+	this->sci.flagsRead = 0;   // no SSR flag read yet (#360)
 
 	// Remaining on-chip registers (cache, BSC, INTC): stored raw
 	// (reading returns what was written). Enough for the BIOS to move forward.
@@ -569,6 +589,7 @@ void Sh2::requestInterrupt(int32_t level, int32_t vector)
 			this->dmac.drcr[ch] = 0;   // initialized to H'00 by a reset
 		}
 		this->dmac.dmaor = 0;
+		this->dmac.teRead[0] = false; this->dmac.teRead[1] = false; this->dmac.dmaorRead = 0;
 		this->_resetInternalReg();
 		// The MASTER bit (15) is NOT cleared: it is set by a pin of the chip, not by reset. The rest
 		// of BCR1 returns to its power-on value H'03F0 (Yabause, OnchipReset).
@@ -595,6 +616,7 @@ void Sh2::requestInterrupt(int32_t level, int32_t vector)
 		// start again. It is measurement trap #2, now on the emulator side.
 		this->sci.tsrUntil = 0; this->_sciRecalc();
 		this->sciFlushed = 0;   // what it counted went with TSR (#367)
+		this->sci.flagsRead = 0;
 		// --- FRT ---
 		// CAREFUL with TIER: its H'01 is NOT an enabled interrupt. Bit 0 is a
 		// reserved bit that ALWAYS reads 1; ICIE/OCIAE/OCIBE/OVIE all start at 0.
@@ -619,6 +641,8 @@ void Sh2::requestInterrupt(int32_t level, int32_t vector)
 		b[0x81] = 0x00;    // WTCNT  (0xFFFFFE81). Initialized to H'00 by a reset
 		b[0x83] = 0x1F;    // RSTCSR (0xFFFFFE83). Bits 4-0 are reserved and read 1
 		this->wdt.remainder = 0;
+		// The internal reset a watchdog overflow makes comes here too: WOVF was just raised, and nobody read it.
+		this->wdt.ovfRead = false; this->wdt.wovfRead = false;
 		// --- BSC's refresh timer (#229) ---
 		// RTCSR, RTCNT and RTCOR are H'0000 after a reset (table 7.2, p. 134), which the fill above left:
 		// count-up disabled.
@@ -864,7 +888,9 @@ static const uint32_t WDT_SHIFT[8] = { 1, 6, 7, 8, 9, 10, 12, 13 };
 	void Sh2::_wdtOverflowInterval()
 	{
 		auto& b = this->internalRegs;
-		b[0x80] |= 0x80;   // OVF (WTCSR bit 7). Does not get set when using watchdog timer mode
+		// OVF (WTCSR bit 7). Never raised in watchdog timer mode. Raised from 0, it has not been read as 1 yet (#360).
+		if(!(b[WDT_WTCSR] & WTCSR_OVF)) this->wdt.ovfRead = false;
+		b[WDT_WTCSR] |= WTCSR_OVF;
 		// Level = IPRA bits 7-4 (WDTIP, 0xFFFFFEE2) and vector = VCRWDT bits 14-8
 		// (WITV, 0xFFFFFEE4). IPRA is a big-endian word: its bits 7-4 are the
 		// HIGH nibble of the byte at 0xFEE3.
@@ -878,7 +904,9 @@ static const uint32_t WDT_SHIFT[8] = { 1, 6, 7, 8, 9, 10, 12, 13 };
 	void Sh2::_wdtOverflowWatchdog()
 	{
 		auto& b = this->internalRegs;
-		b[0x83] |= 0x80;   // WOVF (RSTCSR bit 7). This bit does not get set when using interval timer mode
+		// WOVF (RSTCSR bit 7). Not set in interval timer mode. Raised from 0, it has not been read as 1 yet (#360).
+		if(!(b[WDT_RSTCSR] & RSTCSR_WOVF)) this->wdt.wovfRead = false;
+		b[WDT_RSTCSR] |= RSTCSR_WOVF;
 		// RSTE=0 (initial value) means not reset when WTCNT overflows: the LSI is not reset
 		// internally, but WTCNT and WTCSR are reset within the WDT. The chip stays alive
 		// but the WDT itself resets.
@@ -927,10 +955,9 @@ static const uint32_t WDT_SHIFT[8] = { 1, 6, 7, 8, 9, 10, 12, 13 };
 			if(high == 0x5A) { b[0x81] = data; return; }               // WTCNT
 			if(high != 0xA5) return;                                   // invalid magic byte
 			// WTCSR, bit by bit:
-			//   7   OVF   R/(W): only 0 can be written to bit 7, to clear the flag
-			//             -> new = old AND written,
-			//             so a 0 clears it and a 1 leaves it as it was. It is the same pattern
-			//             as the FRT's FTCSR.
+			//   7   OVF   R/(W): writing 0 to bit 7 is the only way to clear the flag, and only after OVF was read
+			//             as 1 (#360, p. 322: the flag clears once OVF is read and a 0 is written to OVF). A 1, or a 0
+			//             with no such read, leaves it as it was. It is the same pattern as the FRT's FTCSR.
 			//             //? Yabause does "WTCSR = (u8)val | 0x18" (sh2core.c:1577), which
 			//             //? lets a write of 1 RAISE OVF by hand and fire an ITI on its own.
 			//             //? The hardware does not allow it.
@@ -938,7 +965,9 @@ static const uint32_t WDT_SHIFT[8] = { 1, 6, 7, 8, 9, 10, 12, 13 };
 			//   4-3 reserved: always read 1.
 			//   2-0 CKS2-CKS0: normal R/W.
 			uint32_t tmeBefore = b[0x80] & 0x20;
-			b[0x80] = ((b[0x80] & data) & 0x80) | (data & 0x67) | 0x18;
+			const bool clearOvf = !(data & WTCSR_OVF) && this->wdt.ovfRead;
+			b[0x80] = ((b[0x80] & WTCSR_OVF) && !clearOvf ? WTCSR_OVF : 0) | (data & 0x67) | 0x18;
+			if(clearOvf) this->wdt.ovfRead = false;
 			// Reset puts H'00 into WTCNT, and clearing the TME bit to 0 does the same.
 			// Yabause does not do this: it only turns off its isenable flag and WTCNT
 			// stays where it was.
@@ -949,9 +978,13 @@ static const uint32_t WDT_SHIFT[8] = { 1, 6, 7, 8, 9, 10, 12, 13 };
 		if(off == 0x82)
 		{
 			// RSTCSR. Two different protocols:
-			//   A500H  -> clears WOVF and does NOT touch RSTE/RSTS.
+			//   A500H  -> clears WOVF, if it was read as 1 (#360), and does NOT touch RSTE/RSTS.
 			//   5AxxH  -> writes RSTE (bit 6) and RSTS (bit 5) and does NOT touch WOVF.
-			if(value == 0xA500) { b[0x83] &= 0x7F; return; }
+			if(value == 0xA500)
+			{
+				if(this->wdt.wovfRead) { b[WDT_RSTCSR] &= static_cast<uint8_t>(~RSTCSR_WOVF); this->wdt.wovfRead = false; }
+				return;
+			}
 			if(high == 0x5A) b[0x83] = (b[0x83] & 0x80) | (data & 0x60) | 0x1F;
 		}
 	}
@@ -1703,6 +1736,10 @@ void Sh2::writeLong(uint32_t addr, uint32_t value) { if(this->ubc.data) this->_u
 #define SCR_TEIE	0x04	// TEIE: the transmit-end interrupt (TEI) enabled
 #define SSR_TDRE	0x80	// TDRE: TDR holds no valid data
 #define SSR_TEND	0x04	// TEND: the transmission ended
+#define SSR_MPBT	0x01	// MPBT: the multiprocessor bit to send, read/write
+// TDRE, RDRF, ORER, FER and PER: per the manual (13.2.7, p. 342; TDRE's own, p. 343; #360), each of these
+// flags can be reset to 0 only after it has been read once following its transition to 1. TEND and MPB are read only.
+#define SSR_FLAGS	0xF8
 // The transmitter's interrupts (#351): their level is IPRB's bits 15-12 (5.3.2, p. 90; table 5.4, p. 88) and
 // their vectors VCRB's (5.3.5, pp. 92-93): TXI's in bits 14-8 (STXV), TEI's in bits 6-0 (STEV). Each define
 // is the offset of the byte that holds it.
@@ -1857,11 +1894,20 @@ void Sh2::_sciLoadTsr(int64_t start)
 {
 	uint8_t* b = this->internalRegs.data();
 	const uint32_t before = this->_sciAsks();
-	b[SCI_SSR] |= SSR_TDRE;                   // TDRE = 1 (TDR became free)
+	this->_ssrSet(SSR_TDRE);                  // TDRE = 1 (TDR became free)
 	b[SCI_SSR] &= ~SSR_TEND;                  // TEND = 0 (a transmission is in progress)
 	this->_sciLines(before);                  // TXI, "at this time" (13.3.2, step 2, p. 359)
 	this->sci.tsr = this->_sciTdr();
 	this->sci.tsrUntil = start + this->sci.cyclesChar;
+}
+
+// The SCI raises SSR's flags. One that was 0 has not been read as 1 yet, whatever was read before (#360, as FTCSR's
+// _ftcsrSet).
+void Sh2::_ssrSet(uint8_t flags)
+{
+	uint8_t& ssr = this->internalRegs[SCI_SSR];
+	this->sci.flagsRead &= static_cast<uint8_t>(~(flags & ~ssr));
+	ssr |= flags;
 }
 
 // Character length IN CPU CYCLES, recalculated only when the game touches SMR or BRR
@@ -1916,8 +1962,18 @@ uint32_t Sh2::readInternal(uint32_t addr, uint32_t size)
 		if(off == FRT_FRCL || off == FRT_FICRL) return this->frt.temp;
 		// A read of CCR waits for a write to it that hasn't landed (7.11.2, pp. 210-211; CCR_LAND_STEPS).
 		if(this->ccrDelay != 0 && off <= CCR_OFF && off + size > CCR_OFF) this->_ccrChange();
-		// SSR: it is the only point through which the transmitter is observed. See _sciPutToDay.
-		if(off == 0x04) this->_sciPutToDay();
+		// SSR: it is the only point through which the transmitter is observed. See _sciPutToDay. The flags it shows at 1
+		// are the ones a 0 can clear (13.2.7, p. 342; #360).
+		if(off == SCI_SSR)
+		{
+			this->_sciPutToDay();
+			this->sci.flagsRead |= this->internalRegs[SCI_SSR] & SSR_FLAGS;
+		}
+		// WTCSR's OVF and RSTCSR's WOVF read at 1: the read their clear asks for (12.2.2, 12.2.3; #360).
+		if(off <= WDT_WTCSR && off + size > WDT_WTCSR && (this->internalRegs[WDT_WTCSR] & WTCSR_OVF))
+			this->wdt.ovfRead = true;
+		if(off <= WDT_RSTCSR && off + size > WDT_RSTCSR && (this->internalRegs[WDT_RSTCSR] & RSTCSR_WOVF))
+			this->wdt.wovfRead = true;
 		// The DMAC is resolved BEFORE the switch: its registers are NOT mirrored and the
 		// DIVU's & ~0x20 would clobber them (VCRDMA0, at 0x1A0, would fall on SAR0, at 0x180).
 		if(off >= 0x180 && off <= 0x1B3) return this->_readDmac(off, size);
@@ -2056,12 +2112,10 @@ uint32_t Sh2::readInternal(uint32_t addr, uint32_t size)
 		{
 			auto& b = this->internalRegs;
 			const uint32_t before = this->_sciAsks();
-			const uint32_t CLR = 0xF8, RO = 0x06, RW = 0x01;   // "write 0 to clear" / read only / R/W
-			// The clear-with-zero ones: writing 1 leaves them as they were, writing 0 clears them.
-			uint32_t n = (b[0x04] & ~CLR) | (b[0x04] & CLR & value);
-			n = (n & ~RW) | (value & RW);             // MPBT is normal R/W
-			n = (n & ~RO) | (b[0x04] & RO);           // TEND and MPB are not overwritten
-			b[0x04] = n & 0xFF;
+			// The clear-with-zero ones: a 0 clears one only if it was read as 1 since it was raised (#360); writing 1
+			// leaves them as they were. MPBT is normal R/W; TEND and MPB are not overwritten.
+			const uint8_t old = b[SCI_SSR];
+			uint8_t clears = static_cast<uint8_t>(~value & SSR_FLAGS & this->sci.flagsRead & old);
 			// ★ WITH THE TRANSMITTER OFF, TDRE CANNOT BE CLEARED. The TE bit of SCR
 			// works like this:
 			//   0 — Transmitter disabled. The TDRE flag (transmit data register empty) of the
@@ -2078,7 +2132,9 @@ uint32_t Sh2::readInternal(uint32_t addr, uint32_t size)
 			// With the lock, that write clears nothing, the game sees TDRE=1, sends the byte with TE
 			// already on, and the flow continues the way the hardware does it.
 			//ok, 29-07-2026
-			if(!(b[0x02] & 0x20)) b[0x04] |= 0x80;
+			if(!(b[SCI_SCR] & SCR_TE)) clears &= static_cast<uint8_t>(~SSR_TDRE);
+			b[SCI_SSR] = static_cast<uint8_t>((old & ~clears & ~SSR_MPBT) | (value & SSR_MPBT));
+			this->sci.flagsRead &= static_cast<uint8_t>(~clears);
 			// Before the load below, which sets TDRE again: its edge is another request.
 			this->_sciLines(before);
 			// TDR -> TSR: clearing TDRE is the signal that TDR holds valid data. The SCI moves it
@@ -2114,7 +2170,7 @@ uint32_t Sh2::readInternal(uint32_t addr, uint32_t size)
 			if(off <= 0x01) this->_sciRecalc();
 			// TDRE is set to 1 when the TE bit in SCR is cleared to 0: turning off
 			// the transmitter leaves it empty and stops TSR.
-			if(teBefore && !(b[0x02] & 0x20)){ b[0x04] |= 0x84; this->sci.tsrUntil = 0; }
+			if(teBefore && !(b[0x02] & 0x20)){ this->_ssrSet(SSR_TDRE | SSR_TEND); this->sci.tsrUntil = 0; }
 			this->_sciLines(before);
 			return;
 		}
@@ -2361,6 +2417,11 @@ uint32_t Sh2::_dmacValue(uint32_t off)
 	// Read of a DMAC register respecting the access width (big-endian).
 	uint32_t Sh2::_readDmac(uint32_t off, uint32_t size)
 	{
+		// A read that carries CHCR's TE or DMAOR's AE and NMIF at 1 is the read their clear asks for (#360).
+		auto carries = [off, size](uint32_t byte) { return off <= byte && off + size > byte; };
+		if(carries(DMAC_CHCR0_LOW) && (this->dmac.chcr[0] & CHCR_TE)) this->dmac.teRead[0] = true;
+		if(carries(DMAC_CHCR1_LOW) && (this->dmac.chcr[1] & CHCR_TE)) this->dmac.teRead[1] = true;
+		if(carries(DMAC_DMAOR_LOW)) this->dmac.dmaorRead |= static_cast<uint8_t>(this->dmac.dmaor & DMAOR_FLAGS);
 		const uint32_t v = this->_dmacValue(off);
 		if(size == 4) return v;
 		const uint32_t offset = (4 - size - (off & 3)) * 8;
@@ -2390,12 +2451,20 @@ uint32_t Sh2::_dmacValue(uint32_t off)
 			case 0x1A8: this->dmac.vcrdma[1] = v & 0xFFFF; return;
 			// CHCR: arming the channel (DE=1, TE=0) with the DMAC enabled starts the
 			// transfer. It is THE trigger games wait for.
+			// TE is only cleared, by a 0 written after it was read as 1 (9.2.4, p. 240; table 9.2 note 1; #360): a 1
+			// written doesn't raise it, and a 0 with no such read leaves it at 1, which keeps the channel from starting
+			// ("transfer is not enabled" while TE is 1, 9.2.4). A byte or word write that misses TE's byte carries its
+			// old value (the read-modify-write above), so it is written as it was.
 			case 0x18C:
 			case 0x19C:
 			{
 				const int channel = ((off & ~0x3) == 0x18C) ? 0 : 1;
-				this->dmac.chcr[channel] = v & 0xFFFF;
-				if((this->dmac.dmaor & 7) == 1 && (v & 0x3) == 1) this->_dmaExecute();
+				uint32_t& chcr = this->dmac.chcr[channel];
+				const bool clearTe = !(v & CHCR_TE) && this->dmac.teRead[channel];
+				const uint32_t te = (chcr & CHCR_TE) && !clearTe ? CHCR_TE : 0;
+				chcr = (v & 0xFFFF & ~static_cast<uint32_t>(CHCR_TE)) | te;
+				if(clearTe) this->dmac.teRead[channel] = false;
+				if((this->dmac.dmaor & 7) == 1 && (chcr & 0x3) == 1) this->_dmaExecute();
 				return;
 			}
 			// DRCR0/DRCR1: which source the transfer request comes from (see _dmaExecute).
@@ -2404,11 +2473,17 @@ uint32_t Sh2::_dmacValue(uint32_t off)
 			case 0x72:
 				this->dmac.drcr[off - 0x71] = value & 0x3;
 				return;
-			// DMAOR: enabling the DMAC (DME) starts the channels that were already armed.
+			// DMAOR: enabling the DMAC (DME) starts the channels that were already armed. AE and NMIF are only
+			// cleared, by a 0 written after they were read as 1 (table 9.2, p. 235, note 2; #360): no write raises them.
 			case 0x1B0:
-				this->dmac.dmaor = v & 0xF;
-				if((v & 7) == 1) this->_dmaExecute();
+			{
+				const uint32_t old = this->dmac.dmaor;
+				const uint8_t clears = static_cast<uint8_t>(~v & DMAOR_FLAGS & this->dmac.dmaorRead & old);
+				this->dmac.dmaor = (v & 0xF & ~static_cast<uint32_t>(DMAOR_FLAGS)) | (old & DMAOR_FLAGS & ~static_cast<uint32_t>(clears));
+				this->dmac.dmaorRead &= static_cast<uint8_t>(~clears);
+				if((this->dmac.dmaor & 7) == 1) this->_dmaExecute();
 				return;
+			}
 		}
 	}
 
@@ -2509,6 +2584,7 @@ uint32_t Sh2::_dmacValue(uint32_t off)
 				if(errs)
 				{
 					left = cnt - i - 1;
+					if(!(this->dmac.dmaor & DMAOR_AE)) this->dmac.dmaorRead &= static_cast<uint8_t>(~DMAOR_AE);   // raised: not read (#360)
 					this->dmac.dmaor |= DMAOR_AE;
 					this->aeDma = true;
 					if(this->alertAddressError != Alert::Off)
@@ -2537,7 +2613,9 @@ uint32_t Sh2::_dmacValue(uint32_t off)
 			this->requestInterrupt((ipra >> 8) & 0xF, this->dmac.vcrdma[channel] & 0x7F);
 		}
 
-		this->dmac.chcr[channel] |= 0x2;   // TE: transfer finished
+		// TE: transfer finished. It was 0 (the channel only runs with TE at 0): it has not been read as 1 yet (#360).
+		this->dmac.teRead[channel] = false;
+		this->dmac.chcr[channel] |= CHCR_TE;
 	}
 
 	// Division overflow: sets OVF and, if OVFIE is active, requests the interrupt.

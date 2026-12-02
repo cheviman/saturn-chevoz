@@ -5,7 +5,7 @@
  *                  A line-for-line port of htmlsaturn's sh2.js: the comments there carry the
  *                  hardware facts and are kept in sh2.cpp. The user break controller is not in
  *                  sh2.js: it is written from section 6 of the SH7604 hardware manual (#213).
- *    Version:      0.1.11
+ *    Version:      0.1.12
  *    Created:      16-11-2026
  *    Modified:     02-12-2026
  *    Author:       Sebastian Toyos
@@ -213,6 +213,8 @@ public:
 	{
 		uint32_t sar[2], dar[2], tcr[2], chcr[2], vcrdma[2], drcr[2];
 		uint32_t dmaor;
+		bool teRead[2];      // CHCR's TE read while it was 1: a 0 written to it now clears it (9.2.4, p. 240; #360)
+		uint8_t dmaorRead;   // DMAOR's AE and NMIF read while they were 1: the same rule (table 9.2, p. 235; #360)
 	} dmac;
 	struct Frt
 	{
@@ -225,6 +227,8 @@ public:
 	{
 		uint32_t remainder, shift, period;
 		bool active;
+		bool ovfRead;    // WTCSR's OVF read while it was 1: a 0 written to it now clears it (12.2.2, p. 322; #360)
+		bool wovfRead;   // RSTCSR's WOVF read while it was 1: H'A500 now clears it (12.2.3, p. 324; #360)
 	} wdt;
 	// The bus state controller's refresh timer (#229, SH7604 hardware manual 7.2.5-7.2.7, pp. 146-148): RTCSR,
 	// RTCNT and RTCOR live in internalRegs; this is the prescaler, cached from RTCSR's CKS2-CKS0 as the FRT's.
@@ -239,6 +243,7 @@ public:
 		int64_t tsrUntil;
 		int64_t cyclesChar;
 		uint8_t tsr;   // the character in TSR, taken from TDR when it was loaded (#149)
+		uint8_t flagsRead;   // SSR's TDRE, RDRF, ORER, FER and PER read while they were 1: a 0 clears them (13.2.7; #360)
 	} sci;
 	// --sci-out (#149): called with each character the SCI finished shifting out of TxD and the cycle of
 	// this CPU's counter at which its last stop bit ended. Empty: nothing is called. It survives reset().
