@@ -1,9 +1,9 @@
 /**
  *    Name:         system_bus.h
  *    Description:  Sega Saturn System Bus (memory map, MMIO, SCU, SMPC, CD Block, SCSP, VDP); a line-for-line port of htmlsaturn's bus.js.
- *    Version:      0.1.8
+ *    Version:      0.1.9
  *    Created:      16-11-2026
- *    Modified:     29-11-2026
+ *    Modified:     02-12-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -351,8 +351,7 @@ public:
 
     struct ScspState {
         uint32_t sample;
-        std::array<int32_t, 3> tCount;
-        std::array<int32_t, 3> tReload;
+        std::array<int32_t, 3> tCount;   // TIMA-TIMC's counts: a write sets one at once (#289, p. 94)
         int32_t midiOutCount;   // bytes in the MIDI-OUT FIFO, the one being sent included (#277)
         double midiOutLeft;     // samples until the byte being sent is out
         bool dmaInProgress;
@@ -428,15 +427,23 @@ public:
     int32_t scuTimer1Count = 0;
     bool scuTimer1Stopped = true;
     uint32_t scuPending = 0;
-    // The SCU DMA's time (#326): a transfer ends when it has made its writes (_scuDma), and the one
-    // engine runs one transfer at a time (SCU User's Manual p. 47; the bulletin, item 22). scuDmaRuns: the
-    // transfers made whose end interrupt is still to come, in end order (one engine, so the order they ran in);
-    // scuDmaFree: the system cycle the engine is free from; scuDmaTime: the transfer being made's time, in cycles
-    // (_scuDmaCopy adds each write's).
-    struct ScuDmaRun { int64_t end; int level; };
+    // The SCU DMA's engine (#326, #382): one transfer at a time (SCU User's Manual p. 47; the bulletin, item 22), its
+    // data moved as the system clock reaches each write (_scuDmaAdvance). scuDmaRuns: the transfers started and not
+    // ended, the front one being made and the rest on standby, in the order they started. A run's `at` is the system
+    // cycle its next write starts (on standby: the cycle it may begin from); the stretch is a direct transfer or an
+    // indirect table's entry (src, dst, cnt, done). The set registers are taken when the level starts (_scuDmaLatch).
+    struct ScuDmaRun
+    {
+        int64_t at;
+        int32_t level;
+        uint8_t begun, lastEntry, bBus, step;
+        uint32_t mode, readAdd, writeAdd;
+        uint32_t srcStart, table;
+        uint32_t src, dst, cnt, done;
+    };
     std::vector<ScuDmaRun> scuDmaRuns;
-    int64_t scuDmaFree = 0;
-    uint64_t scuDmaTime = 0;
+    // Set while _scuDmaAdvance makes writes: a level one of them starts goes behind and the loop runs it.
+    bool scuDmaAdvancing = false;
     // Set when an event lands inside the segment the master is running (an SCU DMA's end): the frame runner cuts
     // the segment there (headless.cpp's stepsBlock) and clears it.
     bool segmentCut = false;
@@ -560,8 +567,17 @@ public:
     void vdp1EndDraw();
     void _cdUpdateIrq();
     uint32_t _scuDmaCount(int channel, uint32_t raw, bool indirect);
-    void _scuDmaCopy(uint32_t src, uint32_t readAdd, uint32_t dst, uint32_t writeAdd, uint32_t cnt,
-        uint32_t& srcEnd, uint32_t& dstEnd);
+    // #382: the engine's steps (system_bus.cpp's SCU DMA section)
+    static uint64_t _scuDmaStepWrites(const ScuDmaRun& r);
+    static int64_t _scuDmaStretchLeft(const ScuDmaRun& r);
+    void _scuDmaStep(ScuDmaRun& r);
+    static void _scuDmaStretch(ScuDmaRun& r, uint32_t src, uint32_t dst, uint32_t cnt);
+    void _scuDmaEntry(ScuDmaRun& r);
+    void _scuDmaLatch(ScuDmaRun& r);
+    void _scuDmaBegin(ScuDmaRun& r);
+    void _scuDmaFinish(const ScuDmaRun& r);
+    void _scuDmaAdvance(int64_t now);
+    void _scuDmaSchedule(int64_t now);
     void _scuDma(int channel);
     void _scuDmaEnd(int level);
     // DSTA as a read gives it (#346): the levels in operation and on standby, from scuDmaRuns.
@@ -652,9 +668,14 @@ public:
     uint32_t _scspWordWritten(uint32_t base, uint32_t off, uint32_t val, int size);
     uint32_t _scspTimWritten(uint32_t base, uint32_t off, uint32_t val, int size);
     void _scspRefreshCa();
+    // #291: the bits of the SCSP register word at `word` (even) that a read gives back; write-only ones read 0.
+    static uint32_t _scspReadMask(uint32_t word);
     void _scspDma();
     void scspWrite(uint32_t off, uint32_t val, int size);
     void scspTick(uint32_t samples);
+    // #289: `samples` samples of the chip with the sound CPU's `cycles68k` cycles between them, one sample at a time,
+    // so the 68000 sees the timers and SCIPD bit 10 as they change; run68k(c) runs it for c cycles.
+    void scspRun(uint32_t samples, int32_t cycles68k, const std::function<void(int32_t)>& run68k);
     void _scspSetPending(uint32_t bits);
     void _scspClearPending(uint32_t bits);
     void _scspEvalInt();
@@ -679,13 +700,20 @@ public:
     // #197: the system clock in Hz, by region and CKCHG320/CKCHG352 (smpcDotsel).
     uint32_t clockHz() const;
     void _markReadTemp();
-    // `line`: the line that starts, counted from VBlank-IN as the scheduler and _latchHv count it (-1: unknown).
+    // `line`: the line that starts, counted from VBlank-IN as the scheduler counts it (-1: unknown).
     void hblankIn(int32_t line = -1);
     void hblankTick();
     void _latchHv();
+    // #357: the V counter's line (the display's first is 0) of the scheduler's line `line` (VBlank-IN's is 0).
+    uint32_t _vCounterLine(int64_t line);
     uint16_t _vcntOfLine(uint32_t line);
     void _buildPages();
     void _buildWaits();
+    // #363: VDP2 register reads a word at a time, the read-only registers from the bus's status, and the bank's
+    // read-only bytes held fixed after a write.
+    uint32_t _vdp2RegRead(uint32_t off, int size);
+    uint32_t _vdp2RegWord(uint32_t off);
+    void _vdp2KeepReadOnly();
     void putCartridge(Cartridge* cart);
     
     // Bus Interface Overrides

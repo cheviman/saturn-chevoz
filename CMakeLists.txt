@@ -220,6 +220,11 @@ add_test(NAME scsp_slots COMMAND test_scsp_slots)
 add_executable(test_scsp_timers tests/scsp/timers.cpp)
 target_link_libraries(test_scsp_timers PRIVATE saturn_core)
 add_test(NAME scsp_timers COMMAND test_scsp_timers)
+# The SCSP's write-only bits read 0 (#291, ST-077-R2 p. 35): each one written and read back through the 68000's and
+# the SH-2's reads; the readable bits beside them are the control.
+add_executable(test_scsp_readback tests/scsp/readback.cpp)
+target_link_libraries(test_scsp_readback PRIVATE saturn_core)
+add_test(NAME scsp_readback COMMAND test_scsp_readback)
 
 # VDP2 8x8 and 16x16 cells, flipped and not, on NBG0 and RBG0, against htmlsaturn's frame (#64). The case
 # file is generated (not in the repo): node tests/vdp2/export-cells.mjs <htmlsaturn> build/vdp2-cells.txt
@@ -280,6 +285,16 @@ add_test(NAME vdp2_compose COMMAND test_vdp2_compose)
 add_executable(test_vdp2_display_off tests/vdp2/display_off.cpp)
 target_link_libraries(test_vdp2_display_off PRIVATE saturn_core)
 add_test(NAME vdp2_display_off COMMAND test_vdp2_display_off)
+# VCNT counts from the display's first line (#357): 0 there and the display's line count on the V blank's first, in
+# each VRESO, on NTSC and PAL, and in double-density interlace. The control is the count from VBlank-IN.
+add_executable(test_vdp2_vcounter tests/vdp2/vcounter.cpp)
+target_link_libraries(test_vdp2_vcounter PRIVATE saturn_core)
+add_test(NAME vdp2_vcounter COMMAND test_vdp2_vcounter)
+# The VDP2's read-only registers keep no write (#363): different writes to TVSTAT, VER, HCNT and VCNT leave the same
+# register bank (what --dump writes), and reads of any size give the status; the control is a writable register.
+add_executable(test_vdp2_read_only_regs tests/vdp2/read_only_regs.cpp)
+target_link_libraries(test_vdp2_read_only_regs PRIVATE saturn_core)
+add_test(NAME vdp2_read_only_regs COMMAND test_vdp2_read_only_regs)
 
 # The VDP1's high-speed shrink against ST-013-R3 (#133) and the dots a scaled sprite shows without it (#165):
 # scaled and distorted sprites, reduced and enlarged, HSS on and off, show the columns hss.py works out from the
@@ -427,6 +442,11 @@ add_executable(test_machine_power_on_again tests/machine/power_on_again.cpp)
 target_link_libraries(test_machine_power_on_again PRIVATE saturn_machine)
 add_test(NAME machine_power_on_again_ab COMMAND test_machine_power_on_again ab)
 add_test(NAME machine_power_on_again_ba COMMAND test_machine_power_on_again ba)
+# The bus's RAMs start zeroed wherever it is built (#295): a bus constructed over dirty memory reads zeros in work
+# RAM-H and -L, the sound RAM and the BIOS ROM; VDP1 VRAM, zeroed before too, is the control.
+add_executable(test_machine_ram_power_on tests/machine/ram_power_on.cpp)
+target_link_libraries(test_machine_ram_power_on PRIVATE saturn_core)
+add_test(NAME machine_ram_power_on COMMAND test_machine_ram_power_on)
 # The player's settings file (#264): written, read back after a restart, a game's value over the global one.
 add_executable(test_app_settings tests/app/settings.cpp src/app/settings.cpp)
 target_include_directories(test_app_settings PRIVATE src)

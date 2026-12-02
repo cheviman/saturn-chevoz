@@ -131,8 +131,10 @@ namespace machine
 	// (#327). 5: the FRT's TEMP (#313). 6: the SCI's, the WDT's and the DMAC's status flags each SH-2 has read
 	// (#360). 7: each queued interrupt's source, the on-chip ones held as levels (#268). 8: the VDP1's drawing state
 	// without the colour mode's visibility mask (#282). 9: an inverted line's end codes found before it is drawn (#283).
-	// 10: the SMPC's INTBACK peripheral phase, its V-BLANK-OUT wait and SF kept busy between batches (#281).
-	const uint32_t STATE_VERSION = 10;
+	// 10: the SMPC's INTBACK peripheral phase, its V-BLANK-OUT wait and SF kept busy between batches (#281). 11: the
+	// frame's displayed lines in the scheduler, VCNT's origin (#357). 12: each SCU DMA transfer's cursor, its data
+	// moving as the time passes (#382). 13: the SCSP timers without their reload, a TIMx write sets the count (#289).
+	const uint32_t STATE_VERSION = 13;
 	std::vector<uint8_t> saveState();
 	void loadState(const std::vector<uint8_t>& bytes);
 	// The product number a state was saved with, without loading it ("" when the bytes aren't a state).

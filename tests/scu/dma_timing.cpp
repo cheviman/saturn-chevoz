@@ -7,17 +7,26 @@
  *                  a bus without the system clock ends it at once. And the DMA status register (#346): while a
  *                  level's transfer runs DSTA shows it in operation, and a level started behind it on standby
  *                  (Figure 3.13, pp. 48-49). A save state keeps the transfers in flight (#264), and DSTA with them.
- *    Version:      0.3.0
+ *                  The data moves as the time passes (#382): a transfer's last long word is not written at its
+ *                  start, an indirect table's entry is read when the engine gets to it, and a table with no last
+ *                  entry keeps the engine busy while the clock runs on through two fields, inside a time limit (the
+ *                  code before #382 read 65,536 entries of 1 Mbyte in the instant it started, minutes, and fails it).
+ *                  A level started three times in a row, each with its own registers, makes three transfers (X-Men's
+ *                  title screen): the registers are taken at each start, not when the engine gets to it.
+ *    Version:      0.4.0
  *    Created:      29-11-2026
- *    Modified:     30-11-2026
+ *    Modified:     02-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "system_bus/system_bus.h"
 #include "scheduler/scheduler.h"
 #include "machine/state_io.h"
 
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
+#include <future>
 #include <memory>
 #include <string>
 
@@ -35,6 +44,7 @@ namespace
 	constexpr uint32_t DSTA_D0MV = 1u << 4, DSTA_D1MV = 1u << 8, DSTA_D1WT = 1u << 9;
 	constexpr uint32_t AD_NORMAL = 0x101;    // read add 4, write add 2: "the address add value indicated in normal DMA" (p. 21)
 	constexpr uint32_t MD_START = 0x7;       // direct mode, start factor 111B (p. 163)
+	constexpr uint32_t MD_INDIRECT = 0x01000000;   // DxMOD, bit 24: indirect mode (p. 163)
 	constexpr uint32_t EN_GO = 0x101;        // enable and start (Figure 3.9, p. 45)
 	constexpr uint32_t IST_BIT_L0 = 11, IST_BIT_L1 = 10, IST_BIT_L2 = 9;   // Table 2.1, p. 27
 
@@ -45,6 +55,19 @@ namespace
 	constexpr uint32_t BYTES = 0x100;
 	constexpr uint32_t BYTES_SHORT = 0x40;
 	constexpr uint32_t WORD = 2, LONG = 4;
+
+	// #382: a transfer long enough to cross the engine's slices, an indirect table and the field the clock runs through
+	constexpr uint32_t BYTES_LONG = 0x1000;
+	constexpr uint32_t TABLE = 0x06010000;       // work RAM-H, zeros: entries of 1 Mbyte from 0 to 0, none the last
+	constexpr uint32_t TABLE_ENTRY = 12, ENTRY_COUNT = 0, ENTRY_WRITE = 4, ENTRY_READ = 8;   // the bulletin, item 25
+	constexpr uint32_t ENTRY_END = 0x80000000;   // the read address's bit 31: the table's last entry
+	constexpr uint32_t SRC_OTHER = 0x06003000;   // a second source, rewritten into the table after the start
+	constexpr uint32_t DST_OTHER = 0x06009000;
+	constexpr uint32_t PATTERN = 0xA5000000;     // source long word n holds PATTERN | n
+	constexpr uint32_t PATTERN_OTHER = 0x5A5A5A5A;
+	constexpr int64_t FIELD_CYCLES = 263 * 1708;   // a field, 263 lines of 1708 cycles (system_bus.h, measured)
+	constexpr int64_t FIELDS = 2;
+	constexpr auto ENDLESS_LIMIT = std::chrono::seconds(30);
 
 	// A transfer's cycles: one a write (the bus's unit a cycle, the best case; system_bus.cpp's DMA section)
 	constexpr int64_t cyclesOf(uint32_t writes)
@@ -64,15 +87,32 @@ namespace
 			bus->writeLong(SCU_BASE + OFF_IST, 0);
 		}
 
-		void start(int level, uint32_t dst, uint32_t bytes)
+		void start(int level, uint32_t dst, uint32_t bytes, uint32_t mode = MD_START, uint32_t src = SRC)
 		{
 			const uint32_t base = SCU_BASE + static_cast<uint32_t>(level) * LEVEL_STRIDE;
-			bus->writeLong(base + OFF_R, SRC);
+			bus->writeLong(base + OFF_R, src);
 			bus->writeLong(base + OFF_W, dst);
 			bus->writeLong(base + OFF_C, bytes);
 			bus->writeLong(base + OFF_AD, AD_NORMAL);
-			bus->writeLong(base + OFF_MD, MD_START);
+			bus->writeLong(base + OFF_MD, mode);
 			bus->writeLong(base + OFF_EN, EN_GO);
+		}
+
+		// The source's long words numbered, the destination's cleared
+		void fill(uint32_t src, uint32_t dst, uint32_t bytes)
+		{
+			for(uint32_t i = 0; i < bytes; i += LONG)
+			{
+				bus->writeLong(src + i, PATTERN | (i / LONG));
+				bus->writeLong(dst + i, 0);
+			}
+		}
+
+		void entry(uint32_t at, uint32_t bytes, uint32_t dst, uint32_t src)
+		{
+			bus->writeLong(at + ENTRY_COUNT, bytes);
+			bus->writeLong(at + ENTRY_WRITE, dst);
+			bus->writeLong(at + ENTRY_READ, src);
 		}
 
 		// The clock to `cycle`, dispatching the SCU DMA's events due by then
@@ -219,6 +259,86 @@ int main()
 		report("dsta_standby", both == (DSTA_D0MV | DSTA_D1WT) && second == DSTA_D1MV && none == 0,
 			"DSTA with both started, at the first's end, at the second's expected 528, 256, 0; got " + std::to_string(both) + ", "
 			+ std::to_string(second) + ", " + std::to_string(none));
+	}
+	// The data moves as the time passes (#382): at its start a transfer has written nothing of its end, halfway its
+	// first long word is there and its last isn't, and at its end all of it
+	{
+		Rig r;
+		r.fill(SRC, DST_WRAM, BYTES_LONG);
+		r.start(0, DST_WRAM, BYTES_LONG);
+		const uint32_t lastOff = BYTES_LONG - LONG;
+		const uint32_t lastWant = PATTERN | (lastOff / LONG);
+		const uint32_t atStart = r.bus->readLong(DST_WRAM + lastOff);
+		const int64_t end = cyclesOf(BYTES_LONG / LONG);
+		r.runTo(end / 2);
+		const uint32_t firstHalf = r.bus->readLong(DST_WRAM), lastHalf = r.bus->readLong(DST_WRAM + lastOff);
+		r.runTo(end);
+		const uint32_t lastEnd = r.bus->readLong(DST_WRAM + lastOff);
+		report("data_moves_as_time_passes", atStart == 0 && firstHalf == PATTERN && lastHalf == 0 && lastEnd == lastWant,
+			"the last long word at the start, the first and the last halfway, the last at the end expected 0, "
+			+ std::to_string(PATTERN) + ", 0, " + std::to_string(lastWant) + "; got " + std::to_string(atStart) + ", "
+			+ std::to_string(firstHalf) + ", " + std::to_string(lastHalf) + ", " + std::to_string(lastEnd));
+		report("data_moves_ends_on_its_cycle", r.ist(IST_BIT_L0), "IST bit 11 expected 1 at the end, got 0");
+	}
+	// An indirect table's entry is read when the engine gets to it: one rewritten after the start, while the engine
+	// makes the entry before it, is the one made
+	{
+		Rig r;
+		r.fill(SRC, DST_WRAM, BYTES_LONG);
+		r.bus->writeLong(SRC_OTHER, PATTERN_OTHER);
+		r.bus->writeLong(DST_OTHER, 0);
+		r.entry(TABLE, BYTES_LONG, DST_WRAM, SRC);
+		r.entry(TABLE + TABLE_ENTRY, LONG, DST_OTHER, SRC | ENTRY_END);
+		r.start(0, TABLE, 0, MD_INDIRECT | MD_START);
+		r.entry(TABLE + TABLE_ENTRY, LONG, DST_OTHER, SRC_OTHER | ENTRY_END);
+		const int64_t end = cyclesOf(BYTES_LONG / LONG) + cyclesOf(1);
+		endsAt("indirect_two_entries_end", r, IST_BIT_L0, end);
+		const uint32_t got = r.bus->readLong(DST_OTHER);
+		report("indirect_entry_read_when_reached", got == PATTERN_OTHER, "the second entry's long word expected "
+			+ std::to_string(PATTERN_OTHER) + " (the rewritten source), got " + std::to_string(got));
+	}
+	// A table with no last entry (#377's control at 0x05454545 read as zeros): the clock runs on through two fields,
+	// the level stays in operation and its end never comes. The code before #382 read 65,536 entries of 1 Mbyte at the
+	// start, for minutes: the time limit fails it.
+	{
+		auto endless = std::async(std::launch::async, []()
+		{
+			Rig r;
+			r.start(0, TABLE, 0, MD_INDIRECT | MD_START);
+			r.runTo(FIELDS * FIELD_CYCLES);
+			return std::make_pair(r.dsta(), r.ist(IST_BIT_L0));
+		});
+		if(endless.wait_for(ENDLESS_LIMIT) != std::future_status::ready)
+		{
+			report("endless_table_clock_runs_on", false, "two fields not reached in " + std::to_string(ENDLESS_LIMIT.count()) + " s");
+			std::fflush(stdout);
+			std::_Exit(1);   // the transfer can't be stopped from here
+		}
+		const auto got = endless.get();
+		report("endless_table_clock_runs_on", got.first == DSTA_D0MV && !got.second,
+			"after two fields DSTA and IST bit 11 expected 16 and 0, got " + std::to_string(got.first) + " and "
+			+ std::to_string(got.second));
+	}
+	// Level 0 started three times with no time between, each start with its own source and destination, as X-Men:
+	// Children of the Atom does on its title screen: the second and third wait on standby, and each makes its own
+	// transfer. Read when the engine gets to them, the second took the third's registers and its data never came.
+	{
+		Rig r;
+		constexpr uint32_t SRC_THIRD = 0x06005000, DST_THIRD = 0x0600A000;
+		r.fill(SRC, DST_WRAM, BYTES);
+		r.fill(SRC_OTHER, DST_OTHER, BYTES);
+		r.fill(SRC_THIRD, DST_THIRD, BYTES);
+		r.bus->writeLong(SRC_OTHER, PATTERN_OTHER);
+		r.start(0, DST_WRAM, BYTES);
+		r.start(0, DST_OTHER, BYTES, MD_START, SRC_OTHER);
+		r.start(0, DST_THIRD, BYTES, MD_START, SRC_THIRD);
+		r.runTo(3 * cyclesOf(BYTES / LONG) + 1);
+		const uint32_t first = r.bus->readLong(DST_WRAM), second = r.bus->readLong(DST_OTHER),
+			third = r.bus->readLong(DST_THIRD);
+		report("level_restarted_keeps_each_start", first == PATTERN && second == PATTERN_OTHER && third == PATTERN,
+			"the three destinations' first long words expected " + std::to_string(PATTERN) + ", "
+			+ std::to_string(PATTERN_OTHER) + ", " + std::to_string(PATTERN) + "; got " + std::to_string(first) + ", "
+			+ std::to_string(second) + ", " + std::to_string(third));
 	}
 	return g_fail ? 1 : 0;
 }

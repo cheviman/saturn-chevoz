@@ -1,9 +1,9 @@
 /**
  *    Name:         machine.cpp
  *    Description:  The emulated console as one machine (machine.h), moved out of headless.cpp as it was (#261).
- *    Version:      0.3.0
+ *    Version:      0.3.1
  *    Created:      29-11-2026
- *    Modified:     29-11-2026
+ *    Modified:     02-12-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -233,19 +233,12 @@ namespace machine
 			catch(...){ std::cerr << "HEADLESS: the sound 68k failed, it is disabled" << std::endl; m68k.reset(); m68kDied = true; }   // the JS catch(e) takes anything
 		};
 
-		// ✖ DEAD HYPOTHESIS (27-07-2026): interleaving the SCSP and the 68000 PER SAMPLE.
-		// The idea was to give the sound CPU the resolution the chip asks for -the timers and bit 10
-		// of SCIPD, one interrupt per sample (1 sample = 22.68 us), change at
-		// 44,100 Hz, and advancing the whole segment in one go the 68000 only sees the state every 2-3
-		// samples-. The cost was measured and it was cheap: diag/bench-audio.mjs gave 18.21 -> 19.95
-		// ms per second of audio with grain 1, i.e. +0.03 ms per 16.68 ms frame.
-		// BUT IT BROKE SEGA RALLY: `health.mjs` dropped it from 80% image and 230 colors to 28% and
-		// 144, which is exactly where it was before the SCSP always ran. The rest
-		// of the 10 games did not move. It was not investigated further: the repo's rule is to first remove the
-		// change that breaks something that worked. It is noted that Rally is sensitive to the ORDER in which
-		// the cycles are handed to the 68000, not only to how many.
-		bus.scspTick(static_cast<uint32_t>(samples));
-		run68k(cycles68k);
+		// The chip and the sound CPU sample by sample (#289, SystemBus::scspRun): the 68000 sees the timers and SCIPD
+		// bit 10 as they change, which the count from the TIMx write and bit 10 every sample need.
+		// htmlsaturn's try of 27-07-2026 (interleaving per sample) dropped Sega Rally's health.mjs from 80% image and
+		// 230 colours to 28% and 144 and was reverted without a cause found; the ten games' A/B of #289 says what
+		// the native's does (the commit that brings it).
+		bus.scspRun(static_cast<uint32_t>(samples), cycles68k, run68k);
 	}
 
 	// Dispatches a scheduler event. It is the only place where WHAT happens at each
