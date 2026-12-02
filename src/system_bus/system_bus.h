@@ -350,8 +350,7 @@ public:
 
     struct ScspState {
         uint32_t sample;
-        std::array<int32_t, 3> tCount;
-        std::array<int32_t, 3> tReload;
+        std::array<int32_t, 3> tCount;   // TIMA-TIMC's counts: a write sets one at once (#289, p. 94)
         int32_t midiOutCount;   // bytes in the MIDI-OUT FIFO, the one being sent included (#277)
         double midiOutLeft;     // samples until the byte being sent is out
         bool dmaInProgress;
@@ -660,6 +659,9 @@ public:
     void _scspDma();
     void scspWrite(uint32_t off, uint32_t val, int size);
     void scspTick(uint32_t samples);
+    // #289: `samples` samples of the chip with the sound CPU's `cycles68k` cycles between them, one sample at a time,
+    // so the 68000 sees the timers and SCIPD bit 10 as they change; run68k(c) runs it for c cycles.
+    void scspRun(uint32_t samples, int32_t cycles68k, const std::function<void(int32_t)>& run68k);
     void _scspSetPending(uint32_t bits);
     void _scspClearPending(uint32_t bits);
     void _scspEvalInt();

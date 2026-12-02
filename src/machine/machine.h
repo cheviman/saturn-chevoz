@@ -129,8 +129,9 @@ namespace machine
 	// 2: the padded structs walk their members (StateIo's wholeBytes). 3: the SCU DMA's transfers still to end and the
 	// cycle its engine is free from (#326), with the scheduler's fifth event. 4: the FTCSR flags each SH-2 has read
 	// (#327). 5: the frame's displayed lines in the scheduler, VCNT's origin (#357). 6: each SCU DMA transfer's cursor,
-	// its data moving as the time passes (#382).
-	const uint32_t STATE_VERSION = 6;
+	// its data moving as the time passes (#382). 7: the SCSP timers without their reload, a TIMx write sets the count
+	// (#289).
+	const uint32_t STATE_VERSION = 7;
 	std::vector<uint8_t> saveState();
 	void loadState(const std::vector<uint8_t>& bytes);
 	// The product number a state was saved with, without loading it ("" when the bytes aren't a state).

@@ -294,7 +294,6 @@ saturn::SystemBus::SystemBus() {
     // of memory cycles it takes, i.e. the share the 68000 loses (see _scspDma).
     scsp.sample = 0;
     scsp.tCount = {0, 0, 0};
-    scsp.tReload = {-1, -1, -1};
     scsp.midiOutCount = 0;
     scsp.midiOutLeft = 0.0;
     scsp.dmaInProgress = false;
@@ -4150,26 +4149,20 @@ void SystemBus::scspWrite(uint32_t off, uint32_t val, int size)
 		return;
 	}
 	_writeRegBE(scspRam.data(), off, val, size);
-	// TIMA/TIMB/TIMC: writing the low byte loads the reload, which scspTick applies
-	// on the next prescaler tick.
-	//
-	// ⚠ THE HARDWARE DOES SOMETHING ELSE AND THIS IS REVERTED ON PURPOSE. On hardware, counting
-	// begins immediately after TIMA, TIMB and TIMC are set, i.e.
-	// the counter should take the value ON THE WRITE. It was implemented that way on
-	// 27-07-2026 and Sebas tested it on 28-07 — Sebas (28-07-2026, translated): "in-game, the countdown repeats the
-	// numbers twice... 3,3 2,2 1,1 go go go go" on Sega Rally. Reverted per the repo's
-	// rule, together with bit 10 per sample (see scspTick): both of them bring forward the
-	// cadence with which the driver sees the chip, and Rally reloads TIMA/TIMB about 7 times
-	// per frame, so the error shows right away.
-	//? To try it again it has to be done ONE AT A TIME and with Rally alongside: the
-	//? symptom comes from the driver running faster, not from the mix.
-	//? #289: the count from the write, with bit 10 every sample and the 68000 at sample grain.
+	// TIMA/TIMB/TIMC: THE COUNT STARTS AT THE WRITE (#289). Per ST-077-R2 p. 94, the count starts the moment
+	// TIMA, TIMB and TIMC are programmed, and the request fires when the count reaches FFH, (255 - TIMx) counts
+	// after it (pp. 93-94, Tables 4.33-4.37). Until #289 the write only left a reload that the timer's next count took,
+	// so the first request came one count late: htmlsaturn reverted the count from the write on 28-07-2026 because
+	// Sega Rally's countdown doubled ("3,3 2,2 1,1"), and the cause was the interleave, not this rule: the 68000 saw
+	// the chip once every 2-3 samples. It sees it every sample now (scspRun), and this rule goes back in with it.
+	//? Whether the write also restarts TxCTL's prescaler isn't in the manual: here it runs on from the sample count,
+	//? so the first count after the write comes 1 to 2^t samples after it (t = TxCTL).
 	// Only a write that reaches TIMx's byte sets the count: a byte written to TxCTL alone sets no TIMx (p. 94:
-	// counting begins after TIMA, TIMB and TIMC are set). (Before #277 any write to the word reloaded it.)
+	// counting starts after TIMA, TIMB and TIMC are programmed). (Before #277 any write to the word reloaded it.)
 	for(int i = 0; i < 3; i++)
 	{
 		const uint32_t tim = 0x419 + i * 2;
-		if(off <= tim && off + size > tim) scsp.tReload[i] = scspRam[tim] & 0xFF;
+		if(off <= tim && off + size > tim) scsp.tCount[i] = scspRam[tim] & 0xFF;
 	}
 	// MOBUF ($407): a byte into the MIDI-OUT FIFO, which cancels the "became empty" interrupt (p. 98, Table 4.38).
 	//? A byte written while the FIFO is full is dropped: the manual says nothing of it.
@@ -4196,6 +4189,30 @@ void SystemBus::scspWrite(uint32_t off, uint32_t val, int size)
 	// and the DSP registers ($700-$BFF), which it used to discover by comparing 1,280 bytes per
 	// block and now learns about through the edge.
 	if(scspEngine) scspEngine->notifyWrite(off, size);
+}
+
+static constexpr uint32_t SCSP_EACH_SAMPLE = 0x400;   // SCIPD/MCIPD bit 10, one interrupt each sample (p. 98, Table 4.38)
+
+// THE 68000 SEES THE CHIP AT SAMPLE GRAIN (#289). The scheduler's segment holds 2-3 samples and the headless used
+// to run them all and then the sound CPU's cycles for the whole segment: a driver that polls SCIPD (Sega Rally reads
+// it 129,872 times in 1,200 frames, with SCIEB 0) saw one bit 10 edge where the console gives two or three, and a
+// timer's request up to a segment late. Here each sample is followed by its share of the 68000's cycles (256 of
+// them at 11.2896 MHz / 44.1 kHz, the segment's count split evenly, so none is lost or added: M68k::run carries an
+// instruction's overshoot to the next call). htmlsaturn measured the cost of grain 1 at +0.03 ms per frame
+// (diag/bench-audio.mjs, 27-07-2026). A segment with no sample runs the 68000 alone.
+//? The SH-2 still sees the chip at segment grain: its reads of MCIPD land between two segments' samples.
+void SystemBus::scspRun(uint32_t samples, int32_t cycles68k, const std::function<void(int32_t)>& run68k)
+{
+	if(samples == 0) { run68k(cycles68k); return; }
+	const int64_t total = cycles68k;
+	int64_t given = 0;
+	for(uint32_t n = 1; n <= samples; n++)
+	{
+		this->scspTick(1);
+		const int64_t upTo = total * n / samples;
+		run68k(static_cast<int32_t>(upTo - given));
+		given = upTo;
+	}
 }
 
 // Advances the SCSP timers by `samples` samples and fires the interrupts.
@@ -4240,30 +4257,16 @@ void SystemBus::scspTick(uint32_t samples)
 			uint32_t control = scspRam[0x418 + i * 2] & 0x7;
 			if(!(s.sample & ((1 << control) - 1)))
 			{
-				if(s.tReload[i] >= 0){ s.tCount[i] = s.tReload[i]; s.tReload[i] = -1; }
-				else s.tCount[i] = (s.tCount[i] + 1) & 0xFF;
+				s.tCount[i] = (s.tCount[i] + 1) & 0xFF;
 				if(s.tCount[i] == 0xFF) _scspSetPending(0x40 << i);   // Timer i
 			}
 		}
+		// Bit 10: "one interrupt each sample" (p. 98, Table 4.38; 1 sample = 22.68 us). Every sample, not once per
+		// call (#289): htmlsaturn raised it once per call on 28-07-2026, as Rally polls SCIPD and counts this bit's
+		// edges and saw ~2.81 of them for each one the 68000 could tell apart when it ran a whole segment after the
+		// chip. scspRun gives the 68000 the samples one at a time, so it sees one edge per sample, as the console's.
+		_scspSetPending(SCSP_EACH_SAMPLE);
 	}
-	// Bit 10: one interrupt each sample
-	// (1 sample = 22.68 us = 1/44.1K intervals).
-	//
-	// ⚠ IT IS RAISED ONCE PER CALL, NOT PER SAMPLE, AND THAT IS ON PURPOSE.
-	// On 27-07-2026 it was switched to per sample, which is what the circuit does. Sebas tested it
-	// on 28-07 — Sebas (28-07-2026, translated): "in-game, the countdown repeats the numbers twice... 3,3 2,2 1,1
-	// go go go go" on Sega Rally. Reverted per the repo's rule (if it breaks something that
-	// worked, it comes out first).
-	// The explanation of why it shows, so as not to fall for it again: Rally does NOT enable
-	// interrupts (SCIEB = 0) but it POLLS SCIPD -129,872 reads in 1,200 frames- and
-	// clears it with SCIRE. A driver that counts edges of this bit to keep its tempo
-	// ends up counting ~2.81 times faster, which is exactly the grain of the interleave, and
-	// fires every event several times.
-	//? So the underlying bug is NOT this flag: it is that the 68000 can only observe the
-	//? chip every 2-3 samples (see "the grain is set by the interleave"). Raising it per
-	//? sample without the 68000 running per sample gives the driver more edges than
-	//? the hardware would show it. The two things go TOGETHER or not at all. #289.
-	_scspSetPending(0x400);
 	_scspEvalInt();
 	// Generate the audio of the 32 slots for this block of samples.
 	if(scspEngine) scspEngine->advance(samples);

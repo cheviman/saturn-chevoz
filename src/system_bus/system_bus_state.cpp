@@ -169,7 +169,6 @@ namespace saturn
 	{
 		s.io(v.sample);
 		s.io(v.tCount);
-		s.io(v.tReload);
 		s.io(v.midiOutCount);
 		s.io(v.midiOutLeft);
 		s.io(v.dmaInProgress);

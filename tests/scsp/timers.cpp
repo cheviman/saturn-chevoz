@@ -4,9 +4,12 @@
  *                  reach them: the timers' rates and periods, the interrupt bits, SCIRE/MCIRE, the CPU bit, SCILV's
  *                  levels, the SCU's Sound Request, MIDI-IN empty and MIDI-OUT's FIFO. A first draft came from the
  *                  local worker against an exact spec and a check that built and ran it; it was read and fixed here.
- *    Version:      0.1.0
+ *                  #289: a TIMx write starts the count (the first request (255 - TIMx) counts after it), and the
+ *                  sound CPU, run sample by sample with the chip (scspRun), sees one SCIPD bit 10 edge per sample;
+ *                  the control runs the same CPU after the whole segment, as the native did, and sees one.
+ *    Version:      0.2.0
  *    Created:      28-11-2026
- *    Modified:     28-11-2026
+ *    Modified:     02-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "scsp_harness.h"
@@ -56,6 +59,10 @@ static constexpr int TMR_BYTE_MAX_AFTER = 30;
 
 static constexpr int INT_PENDING_CAP = 3;
 
+// #289: a segment of the scheduler's size (2-3 samples) and a sound CPU that polls SCIPD between samples
+static constexpr uint32_t GRAIN_SAMPLES = 3;
+static constexpr int32_t GRAIN_CYCLES_PER_SAMPLE = 256;   // 11.2896 MHz / 44.1 kHz
+
 static constexpr int MIDI_SETTLE = 100;
 static constexpr int MIDI_OUT_MOEMP_LO = 55;
 static constexpr int MIDI_OUT_MOEMP_HI = 58;
@@ -99,9 +106,9 @@ static void tmrClearBit(SystemBus* b, int regOff, int bit)
 
 // Tables 4.33-4.37 (p. 92-94): TxCTL t counts once every 2^t samples; the request comes when the count reaches FFH,
 // (255 - TIMx) counts after the write, and again every 256 counts after it (Table 4.37's longest time at TIMx 00H).
-//? The native's first request is one count late, and only that is let through: it starts counting at the count
-//? after the write (#289), which comes up to 2^t - 1 samples after it, so the request is at (255 - TIMx) * 2^t + 1
-//? to (256 - TIMx) * 2^t samples. When #289 is fixed this window moves to the manual's (255 - TIMx) counts.
+// The count starts at the write (p. 94, #289); its first count comes 1 to 2^t samples after it (the prescaler's
+// phase, //? in scspWrite), so the request is at (254 - TIMx) * 2^t + 1 to (255 - TIMx) * 2^t samples. The code before
+// #289 started at the count after the write and gave (255 - TIMx) * 2^t + 1 to (256 - TIMx) * 2^t: it fails.
 static void run_tmr_period_p93()
 {
 	bool ok = true;
@@ -117,8 +124,8 @@ static void run_tmr_period_p93()
 			tmrWriteWord(b, tmrTimOff(i), static_cast<uint16_t>((t << 8) | TIM_START));
 
 			const int period = 256 * (1 << t);
-			const int firstLo = (255 - TIM_START) * (1 << t) + 1;
-			const int firstHi = (256 - TIM_START) * (1 << t);
+			const int firstLo = (254 - TIM_START) * (1 << t) + 1;
+			const int firstHi = (255 - TIM_START) * (1 << t);
 
 			int reqs[3] = { -1, -1, -1 };
 			int count = 0;
@@ -433,8 +440,61 @@ static void run_midi_in_p98()
 	report("midi_in_p98", ok, got, exp);
 }
 
+// SCIPD bit 10, "one interrupt each sample" (p. 98, Table 4.38), as a sound CPU that polls SCIPD and clears the bit
+// through SCIRE sees it (Sega Rally's driver does, with SCIEB 0): run with the chip sample by sample (scspRun, #289)
+// it counts one edge per sample. The control hands it the whole segment after the chip's samples, the order the
+// native ran them in before #289: it counts one edge for the segment.
+static int edgesSeen(SystemBus* b, bool sampleGrain)
+{
+	tmrWriteWord(b, REG_SCIRE, 0x7FF);
+	int edges = 0;
+	const auto poll = [&](int32_t) {
+		if(tmrBitSet(tmrReadWord(b, REG_SCIPD), BIT_EACH))
+		{
+			edges++;
+			tmrClearBit(b, REG_SCIRE, BIT_EACH);
+		}
+	};
+	const int32_t cycles = static_cast<int32_t>(GRAIN_SAMPLES) * GRAIN_CYCLES_PER_SAMPLE;
+	if(sampleGrain) b->scspRun(GRAIN_SAMPLES, cycles, poll);
+	else { b->scspTick(GRAIN_SAMPLES); poll(cycles); }
+	return edges;
+}
+
+static void run_each_sample_edges_p98()
+{
+	Rig r;
+	const int got = edgesSeen(r.bus.get(), true);
+	char g[32], e[32];
+	std::snprintf(g, sizeof(g), "%d", got);
+	std::snprintf(e, sizeof(e), "%u", GRAIN_SAMPLES);
+	report("each_sample_edges_p98", got == static_cast<int>(GRAIN_SAMPLES), g, e);
+	Rig c;
+	const int ctl = edgesSeen(c.bus.get(), false);
+	std::snprintf(g, sizeof(g), "%d", ctl);
+	report("control_segment_after_chip_one_edge", ctl == 1, g, "1");
+}
+
+// scspRun hands the sound CPU the segment's cycles, none lost or added, split between the samples
+static void run_scsp_run_cycles()
+{
+	Rig r;
+	const int32_t total = 7 * GRAIN_CYCLES_PER_SAMPLE + 5;   // a segment's count that doesn't split evenly
+	int32_t given = 0, calls = 0;
+	r.bus->scspRun(GRAIN_SAMPLES, total, [&](int32_t c) { given += c; calls++; });
+	int32_t alone = 0;
+	Rig z;
+	z.bus->scspRun(0, total, [&](int32_t c) { alone += c; });
+	char g[64], e[64];
+	std::snprintf(g, sizeof(g), "%d cycles in %d calls, %d with no sample", given, calls, alone);
+	std::snprintf(e, sizeof(e), "%d cycles in %u calls, %d with no sample", total, GRAIN_SAMPLES, total);
+	report("scsp_run_cycles", given == total && calls == static_cast<int32_t>(GRAIN_SAMPLES) && alone == total, g, e);
+}
+
 static void run_timers()
 {
+	run_each_sample_edges_p98();
+	run_scsp_run_cycles();
 	run_tmr_period_p93();
 	run_tmr_tim_byte_p94();
 	run_int_pending_bits_p97();
