@@ -2,9 +2,9 @@
  *    Name:         sh2_state.cpp
  *    Description:  The SH-2's part of the save state (#264): the registers, the bus timing, the interrupts, the cache
  *                  and the on-chip modules, walked in one order for saving and loading (machine/state_io.h).
- *    Version:      0.1.1
+ *    Version:      0.1.3
  *    Created:      29-11-2026
- *    Modified:     01-12-2026
+ *    Modified:     02-12-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -84,6 +84,8 @@ namespace saturn
 		s.io(dmac.vcrdma);
 		s.io(dmac.drcr);
 		s.io(dmac.dmaor);
+		s.io(dmac.teRead);
+		s.io(dmac.dmaorRead);
 		s.io(frt.ocra);
 		s.io(frt.ocrb);
 		s.io(frt.remainder);
@@ -91,10 +93,13 @@ namespace saturn
 		s.io(frt.period);
 		s.io(frt.active);
 		s.io(frt.flagsRead);
+		s.io(frt.temp);
 		s.io(wdt.remainder);
 		s.io(wdt.shift);
 		s.io(wdt.period);
 		s.io(wdt.active);
+		s.io(wdt.ovfRead);
+		s.io(wdt.wovfRead);
 		s.io(rtc.remainder);
 		s.io(rtc.shift);
 		s.io(rtc.period);
@@ -103,6 +108,7 @@ namespace saturn
 		s.io(sci.tsrUntil);
 		s.io(sci.cyclesChar);
 		s.io(sci.tsr);
+		s.io(sci.flagsRead);
 		s.io(internalRegs);
 		s.io(ubc.bara);
 		s.io(ubc.bamra);

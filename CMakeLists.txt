@@ -131,6 +131,26 @@ add_executable(test_sh2_ftcsr tests/sh2/ftcsr.cpp)
 target_link_libraries(test_sh2_ftcsr PRIVATE saturn_core)
 add_test(NAME sh2_ftcsr COMMAND test_sh2_ftcsr)
 
+# The SH-2 FRT's TEMP (#313): FRC, OCRA/OCRB and FICR go through one 8-bit register, so FRC's two byte reads are one
+# count across a carry of its lower byte, from the SH7604 hardware manual's 11.3. Needs no exported file.
+add_executable(test_sh2_frt_temp tests/sh2/frt_temp.cpp)
+target_link_libraries(test_sh2_frt_temp PRIVATE saturn_core)
+add_test(NAME sh2_frt_temp COMMAND test_sh2_frt_temp)
+
+# The SH-2's other status flags (#360): SSR's, WTCSR's OVF, RSTCSR's WOVF, CHCR's TE and DMAOR's AE and NMIF are each
+# cleared by a 0 only after they were read as 1, and FTCSR's rule holds for a word written at H'FE10, from the SH7604
+# hardware manual's 9.2, 12.2 and 13.2.7. Needs no exported file.
+add_executable(test_sh2_status_flags tests/sh2/status_flags.cpp)
+target_link_libraries(test_sh2_status_flags PRIVATE saturn_core)
+add_test(NAME sh2_status_flags COMMAND test_sh2_status_flags)
+
+# The SH-2's on-chip interrupt requests (#268): each a level held while its flag and enable bit are 1, so a handler
+# that returns without clearing the flag is taken again and a flag or enable cleared before service withdraws it, and
+# within a level table 5.4's order, from the SH7604 hardware manual's 5.2.5 and table 5.4. Needs no exported file.
+add_executable(test_sh2_irq_level tests/sh2/irq_level.cpp)
+target_link_libraries(test_sh2_irq_level PRIVATE saturn_core)
+add_test(NAME sh2_irq_level COMMAND test_sh2_irq_level)
+
 # The SH-2's exceptions of a program's error (#72): address errors (vectors 9 and 10) and undefined code
 # (vectors 4 and 6), with the vector, the stacked SR and PC and R15 written from the SH7604 hardware
 # manual's section 4; every one of the 65,536 codes against the manual's instruction codes. Needs no
