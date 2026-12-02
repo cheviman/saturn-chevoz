@@ -12,9 +12,9 @@
  *                  Last, the paths #56's split opened (#226): a fetch, a delay slot and a data access made
  *                  inside a translated block (sh2-block.h, the handlers of sh2-ops.h called directly), each
  *                  beside the same break through step(), the interpreter, as its control.
- *    Version:      0.2.0
+ *    Version:      0.2.1
  *    Created:      26-11-2026
- *    Modified:     29-11-2026
+ *    Modified:     02-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "bus.h"
@@ -399,8 +399,9 @@ void casesFetch(FlatBus& bus)
 		expectNoBreak("mask 15: the fetch matches, the flag is set and the break waits", cpu, CMFCA);
 		expectValue("mask 15: the fetch matches, the flag is set and the break waits", "R0, the instructions that ran", static_cast<uint32_t>(cpu.r[0]), 3);
 		runToBreak(cpu, 4);
-		expectBreak("mask 15: the break is taken once LDC lowers the mask", cpu, bus, CODE + 8, SR0, CMFCA);
-		expectValue("mask 15: the break is taken once LDC lowers the mask", "R0, the instructions that ran", static_cast<uint32_t>(cpu.r[0]), 3);
+		// Not right after LDC: the instruction that follows it runs first (4.6.2 and table 4.10, p. 75; #413).
+		expectBreak("mask 15: the break is taken once LDC lowers the mask", cpu, bus, CODE + 10, SR0, CMFCA);
+		expectValue("mask 15: the break is taken once LDC lowers the mask", "R0, the instructions that ran", static_cast<uint32_t>(cpu.r[0]), 4);
 	}
 }
 
@@ -526,10 +527,11 @@ void casesData(FlatBus& bus)
 		expectNoBreak("mask 15: the write matches, the flag is set and the break waits", cpu, CMFCA);
 		expectValue("mask 15: the write matches, the flag is set and the break waits", "R0, the instructions that ran", static_cast<uint32_t>(cpu.r[0]), 2);
 		// Stage "mask 15: the break is taken once LDC lowers the mask": runToBreak.
-		// The stacked PC is CODE + 8, the instruction after OP_LDC_R4_SR (CODE + 6).
+		// The stacked PC is CODE + 10: OP_LDC_R4_SR is at CODE + 6, and no interrupt is accepted before the instruction
+		// after it has run (4.6.2 and table 4.10, p. 75; #413).
 		runToBreak(cpu, 4);
-		expectBreak("mask 15: the break is taken once LDC lowers the mask", cpu, bus, CODE + 8, SR0, CMFCA);
-		expectValue("mask 15: the break is taken once LDC lowers the mask", "R0, the instructions that ran", static_cast<uint32_t>(cpu.r[0]), 2);
+		expectBreak("mask 15: the break is taken once LDC lowers the mask", cpu, bus, CODE + 10, SR0, CMFCA);
+		expectValue("mask 15: the break is taken once LDC lowers the mask", "R0, the instructions that ran", static_cast<uint32_t>(cpu.r[0]), 3);
 	}
 
 	// 15. "the stacking of exception handling is a data access" (6.3.3 item 1, p. 121).

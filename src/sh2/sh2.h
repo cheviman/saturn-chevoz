@@ -179,6 +179,10 @@ public:
 	};
 	std::vector<Irq> irqPending;
 	int32_t irqLevelMax;
+	// An LDC, STC, LDS or STS just ran, in line or in a delay slot, so no interrupt is accepted at the next
+	// boundary (SH7604 hardware manual 4.6.2 and table 4.10, p. 75; #413). _stepBegin takes it.
+	bool irqHold = false;
+	void holdInterrupts() { irqHold = true; }
 
 	// --- Cache (SH7604 hardware manual, section 8, pp. 213-229): instructions and data in one, its own per CPU ---
 	std::array<uint8_t, 0x1000> cacheData;   // the data array as 8.4.8 maps it (p. 224): way << 10 | entry << 4 | byte
