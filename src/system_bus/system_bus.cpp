@@ -90,6 +90,19 @@ saturn::SystemBus::SystemBus() {
 	// Freshly created it is all zeros, which for a game is "unformatted memory". It is made
 	// usable by formatBackup(), which is what the BIOS does at boot.
 	formatBackup();
+	// THE RAMS' POWER-ON CONTENT (#295). The std::array members have no initializer, so a bus built anywhere but in
+	// static storage (a test's make_unique, a frontend's heap) got whatever the allocator handed back: dma_levels.cpp
+	// passed on Windows and failed 5 cases on Linux, where each case's bus got the previous one's memory (#275). The
+	// machine's bus never saw it (static storage, and powerOff's buildAnew clears it), so a run's frames don't move.
+	// The BIOS ROM is zero until applyBios loads it. VDP1 and VDP2 VRAM, the framebuffer and the colour RAM are
+	// created zeroed below (createCompBuffer), as htmlsaturn's typed arrays were.
+	//? Zero is htmlsaturn's and a fresh process's, not the console's: what the SDRAM (work RAM-H), the DRAM (work
+	//? RAM-L), the sound RAM and the VRAMs hold at power on is not in the manuals and not measured (a disc that dumps
+	//? them before writing them, on the console, would say; until then no pattern is made up).
+	this->wramLow.fill(0);
+	this->wramHigh.fill(0);
+	this->soundRam.fill(0);
+	this->bootRom.fill(0);
 	// this.soundRam  = new Uint8Array(0x80000);   // 512 KB - Sound RAM (SCSP, 68000)
 	// The buffers that the VDP1 worker will rasterize in parallel (VRAM/framebuffer/
 	// VDP1 registers + the CRAM and the VDP2 registers that rasterization reads for

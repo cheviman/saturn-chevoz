@@ -422,6 +422,11 @@ add_executable(test_machine_power_on_again tests/machine/power_on_again.cpp)
 target_link_libraries(test_machine_power_on_again PRIVATE saturn_machine)
 add_test(NAME machine_power_on_again_ab COMMAND test_machine_power_on_again ab)
 add_test(NAME machine_power_on_again_ba COMMAND test_machine_power_on_again ba)
+# The bus's RAMs start zeroed wherever it is built (#295): a bus constructed over dirty memory reads zeros in work
+# RAM-H and -L, the sound RAM and the BIOS ROM; VDP1 VRAM, zeroed before too, is the control.
+add_executable(test_machine_ram_power_on tests/machine/ram_power_on.cpp)
+target_link_libraries(test_machine_ram_power_on PRIVATE saturn_core)
+add_test(NAME machine_ram_power_on COMMAND test_machine_ram_power_on)
 # The player's settings file (#264): written, read back after a restart, a game's value over the global one.
 add_executable(test_app_settings tests/app/settings.cpp src/app/settings.cpp)
 target_include_directories(test_app_settings PRIVATE src)

@@ -5,9 +5,9 @@
  *                  and the start factors. Every expected value comes from the SCU User's Manual (third
  *                  version, 1994) or Sega's SCU bulletin ("the bulletin", latest SCU specifications,
  *                  items 01-36) or Technical Bulletin #39 (06-05-1996), with its page or item (#275).
- *    Version:      0.1.0
+ *    Version:      0.1.1
  *    Created:      28-11-2026
- *    Modified:     28-11-2026
+ *    Modified:     02-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "system_bus/system_bus.h"
@@ -110,12 +110,7 @@ namespace
 
 	struct Rig
 	{
-		std::unique_ptr<saturn::SystemBus> bus = std::make_unique<saturn::SystemBus>();
-		Rig()
-		{
-			bus->wramHigh.fill(0);
-			std::fill(bus->vdp1Vram.begin(), bus->vdp1Vram.end(), 0);
-		}   // the bus leaves work RAM and VRAM as the heap had them (#295): the cases start from zeros (test choice)
+		std::unique_ptr<saturn::SystemBus> bus = std::make_unique<saturn::SystemBus>();   // its RAMs start zeroed (#295)
 
 		uint32_t regAddr(int level, uint32_t off) const
 		{
