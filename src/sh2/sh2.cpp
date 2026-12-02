@@ -2,9 +2,9 @@
  *    Name:         sh2.cpp
  *    Description:  The SH-2, ported line for line from htmlsaturn's sh2.js (comments kept). Its instructions'
  *                  code is in sh2-ops.h, one handler each, which execute() dispatches to (#56).
- *    Version:      0.2.9
+ *    Version:      0.2.10
  *    Created:      16-11-2026
- *    Modified:     01-12-2026
+ *    Modified:     02-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2-ops.h"
@@ -175,6 +175,17 @@ static const std::array<uint8_t, 65536> SH2_CYCLES = []()
 #define FTCSR_OFF		0x11
 #define FTCSR_FLAGS		0x8E
 #define FTCSR_CCLRA		0x01
+// The FRT's 16-bit registers, each an upper and a lower byte (table 11.2, p. 297). The FRT reaches the CPU on a
+// data bus only 8 bits wide, so they go through the 8-bit TEMP (11.3, p. 304; #313).
+#define FRT_FRCH		0x12
+#define FRT_FRCL		0x13
+#define FRT_OCRH		0x14	// OCRA's or OCRB's, by TOCR's OCRS
+#define FRT_OCRL		0x15
+#define FRT_FICRH		0x18	// ICR, the input capture register: read only
+#define FRT_FICRL		0x19
+// The two 8-bit modules at the start of the on-chip area: the SCI (H'FFFFFE00-05, table 13.2, p. 335) and the FRT
+// (H'FFFFFE10-19). One past the FRT's last register.
+#define ONCHIP_8BIT_END		0x1A
 // RTCSR (7.2.5, pp. 146-147).
 #define RTCSR_CMF		0x80	// compare match flag: RTCNT = RTCOR
 #define RTCSR_CMIE		0x40	// the compare match interrupt (CMI) is requested while CMF is 1
@@ -341,6 +352,7 @@ Sh2::Sh2(Bus& bus, const char* name)
 	this->frt.ocrb = 0xFFFF;   // OCRB (0xFFFFFE14/15 with OCRS=1). Reset H'FFFF
 	this->frt.remainder = 0;   // CPU cycles that have not yet completed a prescaler tick
 	this->frt.flagsRead = 0;   // no FTCSR flag read yet (#327)
+	this->frt.temp = 0;        // TEMP (#313): see _resetInternalReg
 	// CACHED prescaler: it is recalculated only when the game writes TCR (via
 	// _frtRecalc), not on every instruction. Before, _frtRun read TCR and recalculated
 	// the shift 642k times per frame (4.4 ms/frame measured) — it was the SH-2's bottleneck.
@@ -597,6 +609,9 @@ void Sh2::requestInterrupt(int32_t level, int32_t vector)
 		this->frt.ocrb = 0xFFFF;   // OCRB (0xFFFFFE14/15, OCRS=1)
 		this->frt.remainder = 0;
 		this->frt.flagsRead = 0;
+		//? TEMP's value after a reset is not in the manual (11.3 names no initial value): 0 is taken. A program that
+		//? reads FRCL or writes FRCL before any access to the upper byte gets it.
+		this->frt.temp = 0;
 		// --- WDT ---
 		// The READ addresses are FE80/FE81/FE83 (writes go to FE80/FE82 with the
 		// magic byte, see _writeWdt).
@@ -765,20 +780,20 @@ void Sh2::inputCapture()
 	// comparators, only access from the CPU.
 	bool Sh2::_ocrIsB() { return (this->internalRegs[0x17] & 0x10) != 0; }
 
-	uint32_t Sh2::_readOcr(uint32_t off, uint32_t size)
+	// A byte of OCRA or OCRB. Reading these two registers moves both their high and low bytes straight
+	// to the CPU, bypassing TEMP (11.3, p. 304): TEMP is left as it is.
+	uint32_t Sh2::_readOcr(uint32_t off)
 	{
-		uint32_t v = this->_ocrIsB() ? this->frt.ocrb : this->frt.ocra;
-		if(size == 1) return (off == 0x14) ? ((v >> 8) & 0xFF) : (v & 0xFF);
-		return v & 0xFFFF;   // the hardware requires byte access, but the H:L pair reads the same
+		const uint32_t v = this->_ocrIsB() ? this->frt.ocrb : this->frt.ocra;
+		return (off == FRT_OCRH) ? ((v >> 8) & 0xFF) : (v & 0xFF);
 	}
 
-	void Sh2::_writeOcr(uint32_t off, uint32_t value, uint32_t size)
+	// A byte written to OCRA or OCRB goes through TEMP as FRC's (11.3, p. 304; #313): the upper byte is only stored
+	// in TEMP, and the lower byte's write puts the 16 bits in the register TOCR's OCRS picks at that moment.
+	void Sh2::_writeOcr(uint32_t off, uint32_t value)
 	{
-		uint32_t previous = this->_ocrIsB() ? this->frt.ocrb : this->frt.ocra;
-		uint32_t v;
-		if(size != 1)         v = value & 0xFFFF;
-		else if(off == 0x14) v = ((value & 0xFF) << 8) | (previous & 0xFF);
-		else                  v = (previous & 0xFF00) | (value & 0xFF);
+		if(off == FRT_OCRH) { this->frt.temp = static_cast<uint8_t>(value); return; }
+		const uint32_t v = (static_cast<uint32_t>(this->frt.temp) << 8) | (value & 0xFF);
 		if(this->_ocrIsB()) this->frt.ocrb = v; else this->frt.ocra = v;
 	}
 
@@ -1880,6 +1895,25 @@ void Sh2::_sciRecalc()
 uint32_t Sh2::readInternal(uint32_t addr, uint32_t size)
 	{
 		const uint32_t off = (addr & 0x1FF);
+		// The SCI and the FRT are 8-bit modules (#313): a word or a longword read of theirs is taken as its bytes read
+		// in order, the upper first, which is the order 11.3 (p. 304) asks a program for FRC's two halves.
+		//? The manual doesn't say how the chip splits a word access to an 8-bit module, only that the FRT's data bus
+		//? is 8 bits wide. A longword there is an address error (table 4.6), whose data isn't guaranteed either.
+		if(size != 1 && off < ONCHIP_8BIT_END)
+		{
+			uint32_t v = 0;
+			for(uint32_t i = 0; i < size; i++) v = (v << 8) | this->readInternal(addr + i, 1);
+			return v;
+		}
+		// FRC and FICR go through TEMP (11.3, p. 304; figure 11.3): reading the upper byte sends it to the CPU and moves
+		// the lower byte to TEMP, and reading the lower byte gives TEMP. So the two reads are one count even when the FRC
+		// counts between them; read from the live counter, one across a carry of its lower byte was 256 low (#313).
+		if(off == FRT_FRCH || off == FRT_FICRH)
+		{
+			this->frt.temp = this->internalRegs[off + 1];
+			return this->internalRegs[off];
+		}
+		if(off == FRT_FRCL || off == FRT_FICRL) return this->frt.temp;
 		// A read of CCR waits for a write to it that hasn't landed (7.11.2, pp. 210-211; CCR_LAND_STEPS).
 		if(this->ccrDelay != 0 && off <= CCR_OFF && off + size > CCR_OFF) this->_ccrChange();
 		// SSR: it is the only point through which the transmitter is observed. See _sciPutToDay.
@@ -1902,7 +1936,7 @@ uint32_t Sh2::readInternal(uint32_t addr, uint32_t size)
 		if(off <= RTCSR_BYTE && off + size > RTCSR_BYTE && (this->internalRegs[RTCSR_BYTE] & RTCSR_CMF))
 			this->rtc.cmfRead = true;
 		// OCRA/OCRB: they share an address, the OCRS bit of TOCR breaks the tie.
-		if(off == 0x14 || off == 0x15) return this->_readOcr(off, size);
+		if(off == FRT_OCRH || off == FRT_OCRL) return this->_readOcr(off);
 		// ICR (0xFFFFFEE0): the last value written is NOT returned. It is built like this:
 		//   bit 15 NMIL  (R)   level of the NMI pin — this bit cannot be modified
 		//   bits 14-9         reserved: these bits always read 0
@@ -1945,6 +1979,25 @@ uint32_t Sh2::readInternal(uint32_t addr, uint32_t size)
 	void Sh2::writeInternal(uint32_t addr, uint32_t value, uint32_t size)
 	{
 		const uint32_t off = (addr & 0x1FF);
+		// A word or a longword written to the SCI or the FRT is its bytes written in order, the upper first, as its
+		// read (readInternal, the same //?). So FRC's word goes through TEMP as its two byte writes, and FTCSR's
+		// byte of a word written at H'FE10 keeps FTCSR's rule (#313, #360).
+		if(size != 1 && off < ONCHIP_8BIT_END)
+		{
+			for(uint32_t i = 0; i < size; i++) this->writeInternal(addr + i, (value >> ((size - 1 - i) * 8)) & 0xFF, 1);
+			return;
+		}
+		// FRC goes through TEMP (11.3, p. 304; figure 11.2): the upper byte written is stored in TEMP, and the lower
+		// byte's write puts the 16 bits in FRC (#313). ICR is read only (table 11.2): a write to it changes nothing.
+		//? Whether a write to ICR's upper byte still lands in TEMP is not said: it is taken as not.
+		if(off == FRT_FRCH) { this->frt.temp = static_cast<uint8_t>(value); return; }
+		if(off == FRT_FRCL)
+		{
+			this->internalRegs[FRT_FRCH] = this->frt.temp;
+			this->internalRegs[FRT_FRCL] = static_cast<uint8_t>(value);
+			return;
+		}
+		if(off == FRT_FICRH || off == FRT_FICRL) return;
 		if(off >= 0x180 && off <= 0x1B3) { this->_writeDmac(off, value, size); return; }
 		// BCR1: only written as a LONG (Yabause has no word case). The high 16 bits
 		// of the value are the write key 0xA55A and are discarded; bit 15
@@ -1953,7 +2006,7 @@ uint32_t Sh2::readInternal(uint32_t addr, uint32_t size)
 		// The rest of the BSC, BCR2 to RTCOR (#229): the H'A55A key, and the refresh timer.
 		if(off >= BSC_BCR2 && off < BSC_END) { this->_writeBsc(off, value, size); return; }
 		// OCRA/OCRB: they share an address, the OCRS bit of TOCR breaks the tie.
-		if(off == 0x14 || off == 0x15) { this->_writeOcr(off, value, size); return; }
+		if(off == FRT_OCRH || off == FRT_OCRL) { this->_writeOcr(off, value); return; }
 		// WDT (0x80-0x83): the write carries a magic byte and cannot be resolved with the
 		// generic path.
 		if(off >= 0x80 && off <= 0x83) { this->_writeWdt(off, value, size); return; }

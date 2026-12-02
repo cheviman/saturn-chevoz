@@ -5,9 +5,9 @@
  *                  A line-for-line port of htmlsaturn's sh2.js: the comments there carry the
  *                  hardware facts and are kept in sh2.cpp. The user break controller is not in
  *                  sh2.js: it is written from section 6 of the SH7604 hardware manual (#213).
- *    Version:      0.1.10
+ *    Version:      0.1.11
  *    Created:      16-11-2026
- *    Modified:     01-12-2026
+ *    Modified:     02-12-2026
  *    Author:       Sebastian Toyos
  */
 #pragma once
@@ -219,6 +219,7 @@ public:
 		uint32_t ocra, ocrb, remainder, shift, period;
 		bool active;
 		uint8_t flagsRead;   // FTCSR's flags read while they were 1: a 0 written to one of these clears it (#327)
+		uint8_t temp;        // TEMP, the 8-bit register FRC's, OCRA's, OCRB's and FICR's bytes go through (11.3, p. 304; #313)
 	} frt;
 	struct Wdt
 	{

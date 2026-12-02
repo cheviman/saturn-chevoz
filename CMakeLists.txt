@@ -131,6 +131,12 @@ add_executable(test_sh2_ftcsr tests/sh2/ftcsr.cpp)
 target_link_libraries(test_sh2_ftcsr PRIVATE saturn_core)
 add_test(NAME sh2_ftcsr COMMAND test_sh2_ftcsr)
 
+# The SH-2 FRT's TEMP (#313): FRC, OCRA/OCRB and FICR go through one 8-bit register, so FRC's two byte reads are one
+# count across a carry of its lower byte, from the SH7604 hardware manual's 11.3. Needs no exported file.
+add_executable(test_sh2_frt_temp tests/sh2/frt_temp.cpp)
+target_link_libraries(test_sh2_frt_temp PRIVATE saturn_core)
+add_test(NAME sh2_frt_temp COMMAND test_sh2_frt_temp)
+
 # The SH-2's exceptions of a program's error (#72): address errors (vectors 9 and 10) and undefined code
 # (vectors 4 and 6), with the vector, the stacked SR and PC and R15 written from the SH7604 hardware
 # manual's section 4; every one of the 65,536 codes against the manual's instruction codes. Needs no
