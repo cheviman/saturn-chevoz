@@ -248,6 +248,8 @@ saturn::SystemBus::SystemBus() {
     // is a TOGGLE of that bit, not "any write": see the hook for
     // IREG0 (off 0x01) further down. -1 = not written yet in this session.
     intbackBit7 = -1;
+    intbackAwaitVblankOut = false;
+    intbackCollecting = false;
     // States the BIOS turns on/off by command and queries in the status.
     smpcSlaveOn = false;     // second SH-2
     smpcDotsel = 0;          // 0 = 320 pixels wide, 1 = 352 (CKCHG320/352)
@@ -422,8 +424,12 @@ void saturn::SystemBus::smpcTick(int64_t cycles)
 	this->smpcPending->remaining -= (cycles > 0 ? cycles : 0);
 	if(this->smpcPending->remaining > 0) return;
 	const bool withIrq = this->smpcPending->irq;
+	const bool busyAfter = this->smpcPending->busyAfter;
 	this->smpcPending = std::nullopt;
-	this->smpc[0x63] = 0x00;              // SF ready: this DOES apply to every command
+	// SF ready: this DOES apply to every command, but an INTBACK whose peripheral data goes on after this interrupt
+	// keeps it busy: an SMPC interrupt request makes SF busy '1' (ST-169-R1 p.43), until
+	// the INTBACK ends (_intbackEnd, #281)
+	this->smpc[0x63] = busyAfter ? 0x01 : 0x00;
 	// ★ BUT NOT EVERY COMMAND ASKS FOR THE INTERRUPT: ONLY INTBACK DOES.
 	// The SMPC's 16 commands fall into issuance classes:
 	//   class B — commands that take no command parameters and return no
@@ -1202,6 +1208,44 @@ uint8_t SystemBus::_intbackPeripheral(bool fresh)
 	this->intbackStreamSent += n;
 	const bool more = this->intbackStreamSent < this->intbackStream.size();
 	return SR_PERIPHERAL | (first ? SR_PDL : 0) | (more ? SR_NPE : 0);
+}
+
+// The next batch of the INTBACK's peripheral data, collected fresh when the phase starts (#74), with its SR and its
+// interrupt after the batch time. Per ST-169-R1 p.53, the INTBACK command terminates once no peripheral data is left
+// (SMPC): the batch with NPE 0 closes the phase, and its interrupt lowers SF; a batch with NPE 1 leaves SF busy for
+// the CONTINUE or BREAK (p.43, p.50). The native used to keep the phase open after the last batch and collect again
+// at every later toggle of IREG0 bit 7, so one INTBACK served a program for good (#281).
+void SystemBus::_intbackBatch()
+{
+	const uint8_t sr = this->_intbackPeripheral(this->intbackStreamSent >= this->intbackStream.size());
+	this->smpc[0x61] = sr;
+	this->smpc[0x63] = 0x01;
+	const bool more = (sr & SR_NPE) != 0;
+	this->smpcPending = SmpcPending{ SMPC_LATENCY_CMD, true, more };
+	if(!more)
+	{
+		// the phase is over; SF waits for the interrupt above (smpcTick)
+		this->intbackPeriphPending = false;
+		this->intbackBit7 = -1;
+		this->intbackAwaitVblankOut = false;
+		this->intbackCollecting = false;
+	}
+}
+
+// The peripheral phase ends before its data is all given, on a break or at V-BLANK-IN (time over, p.50): no batch
+// still to give is given, and SF is ready.
+//? Whether the SMPC requests an interrupt or changes the SR when time is over, the manual doesn't say: none, and the
+//? SR as the last batch left it. Unmeasured on the console (#1-#3).
+void SystemBus::_intbackEnd()
+{
+	this->intbackPeriphPending = false;
+	this->intbackBit7 = -1;
+	this->intbackAwaitVblankOut = false;
+	this->intbackCollecting = false;
+	this->intbackStream.clear();
+	this->intbackStreamSent = 0;
+	this->smpcPending = std::nullopt;
+	this->smpc[0x63] = 0x00;
 }
 
 // A port's part of the peripheral data: its status byte (figure 3.14), then its peripheral's ID and data, or a
@@ -4139,6 +4183,11 @@ uint8_t SystemBus::scspLevel68k()
 void SystemBus::vblankIn()
 {
 	tvstat |= 0x0008;
+	// An INTBACK's peripheral collection not completed by V-BLANK-IN is over (time over, ST-169-R1 p.50, #281); one
+	// whose collection hasn't begun (issued after V-BLANK-OUT) still waits for the next V-BLANK-OUT.
+	//? An INTBACK issued outside the window the manual gives it (from 300 us before V-BLANK-IN to V-BLANK-OUT,
+	//? p.17) is not described: here it collects at the next V-BLANK-OUT.
+	if(this->intbackPeriphPending && this->intbackCollecting) this->_intbackEnd();
 	_scuDmaPerEvent(0);   // DMA channels armed on VBlank-IN
 	_scuIrq(0, 0xF, 0x40);
 	hblankTick();
@@ -4156,6 +4205,17 @@ void SystemBus::vblankOut()
 		tvstat |= BUS_TVSTAT_ODD;
 	_scuDmaPerEvent(1);   // DMA channels armed on VBlank-OUT
 	_scuIrq(1, 0xE, 0x41);
+	// An INTBACK's peripheral collection begins at V-BLANK-OUT (ST-169-R1 p.17, p.56): the batch a continue (or the
+	// INTBACK itself) asked for is given now, and the continues after it are answered at once (#281)
+	if(this->intbackPeriphPending)
+	{
+		this->intbackCollecting = true;
+		if(this->intbackAwaitVblankOut)
+		{
+			this->intbackAwaitVblankOut = false;
+			this->_intbackBatch();
+		}
+	}
 	// The Timer 0 line counter starts from zero every frame and is compared
 	// right away, in case the game programmed T0C = 0 (Yabause's ScuSendVBlankOUT).
 	scuTimer0 = 0;
@@ -5142,20 +5202,22 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 			// continue we deliver PHASE 2: the pad overwrites OREG0+, with the SR
 			// sequenced (bit7 = data ready, PDL). With the faithful status this does not
 			// divert the boot, and the BIOS also reads the pad -> it navigates.
-			//? Not as ST-169-R1 gives it (#281): the INTBACK that acquires peripheral data ends when all of it was
-			//? given, at V-BLANK-IN (time over) or on a break (p.50), and here the session stays open after the last
-			//? batch and collects again on the next toggle; the collection doesn't wait for V-BLANK-OUT (p.17, p.56);
-			//? SF is lowered with each batch, where p.43 has it busy; and an IREG0 write for a new INTBACK's
-			//? parameters, while the session is open, is taken as a continue or a break.
+			// The INTBACK that acquires peripheral data ends: 1) the data is all gathered;
+			// 2) V-BLANK-IN arrives before the gathering finishes (time over); 3) the SH-2
+			// requests a break (ST-169-R1 p.50): the batch with
+			// NPE 0 (_intbackBatch), vblankIn and the break below. The collection begins at V-BLANK-OUT (p.17, p.56):
+			// a continue before it waits for it (vblankOut). SF stays busy between the batches (p.43). (#281)
+			//? While the phase is open (between two batches of one V-blank, or between the status and V-BLANK-OUT),
+			//? a write to IREG0 for a new INTBACK's parameters is still taken as a continue or a break: SF is busy
+			//? then, and the manual has the SH-2 wait for it before a command (section 2.2).
 			if(off == 0x01 && this->intbackPeriphPending)
 			{
-				// INTBACK SESSION with peripherals: each CONTINUE (toggle
-				// of IREG0 bit 7) re-delivers FRESH peripheral data — that is
-				// how games poll the pad every frame (the Virtua Cop logo lives
-				// on this). BREAK (bit 6) ends the session. It used to be one-shot: the
-				// first continue delivered and the following ones NEVER answered (no
-				// IRQ) — with the faithful SR the game entered the protocol and hung there.
-				if(value & 0x40) { this->intbackPeriphPending = false; this->intbackBit7 = -1; this->intbackStream.clear(); this->intbackStreamSent = 0; return; }
+				// CONTINUE (a toggle of IREG0 bit 7) asks for the next batch; BREAK (bit 6) ends the phase. It used to
+				// be one-shot: the first continue delivered and the following ones NEVER answered (no IRQ) — with the
+				// faithful SR the game entered the protocol and hung there. Until #281 every continue after the last
+				// batch collected afresh, which htmlsaturn kept for Virtua Cop's logo; with it ended, Virtua Cop's
+				// frames 900-3600 are the same pixel for pixel (the games A/B in #281's commit).
+				if(value & 0x40) { this->_intbackEnd(); return; }
 				// CONTINUE IS A TOGGLE OF BIT 7, not just any write to IREG0.
 				// Within a session, the host asks for the next peripheral
 				// by INVERTING bit 7 of IREG0, and the SMPC answers when it sees the CHANGE.
@@ -5168,9 +5230,8 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 				this->intbackBit7 = bit7;
 				if(change)                           // continue -> deliver peripherals
 				{
-					// The next batch of the collection in progress, or a fresh collection once it was all given
-					// (#74): a CONTINUE after NPE=0 polls the peripherals again, as above.
-					const uint8_t sr = this->_intbackPeripheral(this->intbackStreamSent >= this->intbackStream.size());
+					// The next batch of the collection in progress, or the first once V-BLANK-OUT began the
+					// collection (#281). The SR the batch gives (_intbackPeripheral):
 					// SR FAITHFUL to the hardware: bit7 FIXED at 1, bit6 PDL (first batch of peripheral
 					// data), bit5 NPE=0 (no more data left) (figure 3.13),
 					// bits 3-0 port modes (00 = 15-byte mode). The previous heuristic
@@ -5198,12 +5259,10 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 					// 0x0600A530 that can skip the OREG copy.
 					// Since #74 the SR is C0H only for a collection that fits one batch (all the games measured):
 					// PDL goes with the first batch alone and NPE stays 1 while batches remain (figure 3.13).
-					this->smpc[0x61] = sr;
-					// SF=1 (busy): the response and the IRQ are given by smpcTick().
-					// irq:true because this IS the INTBACK (its peripheral phase), which is the
-					// only class D command and the only one that asks for an interrupt. See smpcTick.
-					this->smpc[0x63] = 0x01;
-					this->smpcPending = SmpcPending{ SMPC_LATENCY_CMD, true };
+					// SF=1 (busy): the IRQ is given by smpcTick(), irq because this IS the INTBACK (its
+					// peripheral phase), the only class D command and the only one that asks for an interrupt.
+					if(this->intbackCollecting) this->_intbackBatch();
+					else this->intbackAwaitVblankOut = true;
 				}
 				return;
 			}
@@ -5363,6 +5422,10 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 						uint8_t ireg1 = this->smpc[0x03];
 						this->intbackStream.clear();   // a new INTBACK starts its own collection (#74)
 						this->intbackStreamSent = 0;
+						// The peripheral phase, when IREG1 asks for it, waits for V-BLANK-OUT (p.17, p.56) and ends
+						// with its last batch, a break or V-BLANK-IN after it (p.50, #281)
+						this->intbackAwaitVblankOut = false;
+						this->intbackCollecting = false;
 						if(this->smpc[0x01] & 0x0F)    // asks for the SMPC status (phase 1)
 						{
 							// Status faithful to Mednafen: real RTC + area code + hardware
@@ -5371,7 +5434,7 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 							this->_intbackStatus();
 							if(ireg1 & 0x08)                      // also asks for peripherals
 							{
-								// bit6 fixed at 1 + NPE (peripherals left to deliver).
+								// bit6 fixed at 1 + NPE (peripherals left to deliver): the CONTINUE asks for them.
 								this->smpc[0x61] = 0x60;
 								this->intbackPeriphPending = true;
 								this->intbackBit7 = -1;
@@ -5380,10 +5443,10 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 						}
 						else if(ireg1 & 0x08)         // peripherals only (single phase)
 						{
-							// Faithful SR: PDL + fixed bit6 + RESD (see phase 2 above), NPE while batches remain (#74).
-							this->smpc[0x61] = this->_intbackPeripheral(true);
-							// Opens the session: the CONTINUEs via IREG0 re-deliver fresh data.
+							// The first batch, with its SR and interrupt, at V-BLANK-OUT (vblankOut); SF busy till then.
 							this->intbackPeriphPending = true;
+							this->intbackBit7 = -1;
+							this->intbackAwaitVblankOut = true;
 						}
 						break;
 					}
@@ -5428,11 +5491,14 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 				// at its default because it read the "320m" of p.12 as the status's time, which the games' ~0.8
 				// INTBACK a frame rule out; p.17 and p.36 make 320 ms the maximum of the whole INTBACK (#276).
 				this->smpc[0x63] = 0x01;              // SF = busy
+				// An INTBACK for peripherals alone gives its first signal with its first batch, at V-BLANK-OUT
+				// (#281); with the status first, the status's interrupt leaves SF busy for the peripherals (p.43).
+				if(cmd == SMPC_CMD_INTBACK && !intbackStatus && this->intbackPeriphPending) return;
 				const auto itTime = SMPC_TIME_US.find(cmd);
 				double latency = SMPC_LATENCY_CMD;
 				if(intbackStatus) latency = SMPC_TIME_INTBACK_STATUS_US * cyclesPerUs;
 				else if(itTime != SMPC_TIME_US.end()) latency = itTime->second * cyclesPerUs;
-				this->smpcPending = SmpcPending{ latency, cmd == SMPC_CMD_INTBACK };
+				this->smpcPending = SmpcPending{ latency, cmd == SMPC_CMD_INTBACK, cmd == SMPC_CMD_INTBACK && this->intbackPeriphPending };
 			}
 			return;
 		}
