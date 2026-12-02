@@ -21,6 +21,13 @@
 #include "bus.h"
 
 namespace saturn {
+// A vertex coordinate ranges from -1024 to 1023 (ST-013-R3 6.7, p.105). All of a shape's vertices take the same
+// local coordinates, so two vertices inside the range are at most this far apart on an axis, and so is every
+// line drawn between a quad's edges (#146).
+constexpr int32_t VDP1_VERTEX_MIN = -1024;
+constexpr int32_t VDP1_VERTEX_MAX = 1023;
+constexpr int32_t VDP1_LINE_SPAN_MAX = VDP1_VERTEX_MAX - VDP1_VERTEX_MIN;
+constexpr int32_t VDP1_LINE_DOTS_MAX = VDP1_LINE_SPAN_MAX + 1;
 
 class StateIo;   // machine/state_io.h: the save state's walk (#264)
 
@@ -146,11 +153,11 @@ public:
     // Gouraud table of the current command (4 vertices xBGR555)
     std::array<ColorRGB, 4> _grd;
 
-    // Reusable buffers for the quad edges
-    std::array<int32_t, 1024> _xLeft;
-    std::array<int32_t, 1024> _yLeft;
-    std::array<int32_t, 1024> _xRight;
-    std::array<int32_t, 1024> _yRight;
+    // Reusable buffers for the quad edges: an edge of VDP1_LINE_SPAN_MAX has one dot more than it (#146)
+    std::array<int32_t, VDP1_LINE_DOTS_MAX> _xLeft;
+    std::array<int32_t, VDP1_LINE_DOTS_MAX> _yLeft;
+    std::array<int32_t, VDP1_LINE_DOTS_MAX> _xRight;
+    std::array<int32_t, VDP1_LINE_DOTS_MAX> _yRight;
 
     // Reusable object for sprite info
     SpriteInfo _spi;

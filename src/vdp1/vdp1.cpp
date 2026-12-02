@@ -1392,6 +1392,18 @@ void Vdp1::_putpixel8(const Command& cmd, uint32_t idx)
 	this->bus->vdp1Fb[idx] = static_cast<uint8_t>(this->_pixel & 0xFF);
 }
 
+// Whether a line is longer than any between two vertices inside their range (VDP1_LINE_SPAN_MAX): it isn't
+// drawn. A console draws a quad with a 1043-dot edge (#145's disc mic3d_ortho1, #146); the native used to cut at
+// 999, htmlsaturn's guard.
+//? What the VDP1 does with a vertex outside -1024..1023 (bits 15-11 not the copies of bit 10 that p.105 asks
+//? for) the manual doesn't say: the native takes the 16 bits and cuts the lines this long, which also keeps a
+//? garbage list from hanging the emulator (Burning Rangers). Not measured on a console.
+//ok, 02-12-2026
+static inline bool lineTooLong(int32_t dx, int32_t dy)
+{
+	return std::abs(dx) > VDP1_LINE_SPAN_MAX || std::abs(dy) > VDP1_LINE_SPAN_MAX;
+}
+
 // --- Line rasterizing (Bresenham, equivalent to iterateOverLine) ---
 // If cb is null, it only counts pixels and returns the length. greedy fills gaps.
 int32_t Vdp1::_iterateLine(int32_t x1, int32_t y1, int32_t x2, int32_t y2, bool greedy, const std::function<int32_t(int32_t, int32_t, int32_t)>& cb)
@@ -1401,8 +1413,7 @@ int32_t Vdp1::_iterateLine(int32_t x1, int32_t y1, int32_t x2, int32_t y2, bool 
 	const int32_t ax = (dx >= 0) ? 1 : -1;
 	const int32_t ay = (dy >= 0) ? 1 : -1;
 
-	// Giant shapes: cut so as not to hang (Burning Rangers).
-	if(std::abs(dx) > 999 || std::abs(dy) > 999) return 0x7FFFFFFF;
+	if(lineTooLong(dx, dy)) return 0x7FFFFFFF;
 
 	if(std::abs(dx) > std::abs(dy))
 	{
@@ -1464,7 +1475,7 @@ void Vdp1::_drawLine(const Command& cmd, int32_t x1, int32_t y1, int32_t x2, int
 	int32_t i = 0, a = 0;
 	int32_t dx = x2 - x1, dy = y2 - y1;
 	const int32_t ax = (dx >= 0) ? 1 : -1, ay = (dy >= 0) ? 1 : -1;
-	if(std::abs(dx) > 999 || std::abs(dy) > 999) return;   // giant shapes: cut
+	if(lineTooLong(dx, dy)) return;
 	if(std::abs(dx) > std::abs(dy))
 	{
 		if(ax != ay) dx = -dx;
@@ -1559,11 +1570,11 @@ void Vdp1::_drawQuad(const Command& cmd, int32_t tlx, int32_t tly, int32_t blx, 
 	int32_t ni = 0, nd = 0;
 	const int32_t totalLeft = this->_iterateLine(tlx, tly, blx, bly, false, [this, &ni](int32_t x, int32_t y, int32_t i) -> int32_t
 	{
-		if(i < 1024) { this->_xLeft[i] = x; this->_yLeft[i] = y; } ni = i; return 0;
+		if(i < VDP1_LINE_DOTS_MAX) { this->_xLeft[i] = x; this->_yLeft[i] = y; } ni = i; return 0;
 	});
 	const int32_t totalRight = this->_iterateLine(trx, try_, brx, bry, false, [this, &nd](int32_t x, int32_t y, int32_t i) -> int32_t
 	{
-		if(i < 1024) { this->_xRight[i] = x; this->_yRight[i] = y; } nd = i; return 0;
+		if(i < VDP1_LINE_DOTS_MAX) { this->_xRight[i] = x; this->_yRight[i] = y; } nd = i; return 0;
 	});
 	if(totalLeft == 0x7FFFFFFF || totalRight == 0x7FFFFFFF) return;
 
@@ -1594,8 +1605,8 @@ void Vdp1::_drawQuad(const Command& cmd, int32_t tlx, int32_t tly, int32_t blx, 
 
 	for(int32_t i = 0; i < total; i++)
 	{
-		const int32_t iLeft = std::min(1023, static_cast<int32_t>(i * stepLeftLine));
-		const int32_t iRight = std::min(1023, static_cast<int32_t>(i * stepRightLine));
+		const int32_t iLeft = std::min(VDP1_LINE_DOTS_MAX - 1, static_cast<int32_t>(i * stepLeftLine));
+		const int32_t iRight = std::min(VDP1_LINE_DOTS_MAX - 1, static_cast<int32_t>(i * stepRightLine));
 		const int32_t xL = this->_xLeft[iLeft], yL = this->_yLeft[iLeft];
 		const int32_t xR = this->_xRight[iRight], yR = this->_yRight[iRight];
 

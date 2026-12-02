@@ -285,6 +285,12 @@ add_executable(test_vdp1_commands tests/vdp1/commands.cpp)
 target_link_libraries(test_vdp1_commands PRIVATE saturn_core)
 add_test(NAME vdp1_commands COMMAND test_vdp1_commands)
 
+# Shapes whose lines run over 999 dots inside the vertex range -1024..1023 are drawn (ST-013-R3 p.105, #146), the
+# console's quad of #145 among them; the 999-dot shapes are the control.
+add_executable(test_vdp1_long_shapes tests/vdp1/long_shapes.cpp)
+target_link_libraries(test_vdp1_long_shapes PRIVATE saturn_core)
+add_test(NAME vdp1_long_shapes COMMAND test_vdp1_long_shapes)
+
 # A palette sprite keeps color RAM mode 2's 8 bits a channel, alone and through color calculation (ST-058-R2 p.42,
 # #316); the mode 0 case is the control.
 add_executable(test_vdp1_cram_mode2 tests/vdp1/cram_mode2.cpp)
