@@ -198,6 +198,7 @@ namespace saturn
 	{
 		s.io(v.remaining);
 		s.io(v.irq);
+		s.io(v.busyAfter);
 	}
 
 	void SystemBus::serialize(StateIo& s)
@@ -259,6 +260,8 @@ namespace saturn
 			walkSmpcPending(s, *smpcPending);
 		}
 		s.io(intbackBit7);
+		s.io(intbackAwaitVblankOut);
+		s.io(intbackCollecting);
 		s.io(smpcSlaveOn);
 		s.io(smpcDotsel);
 		s.io(smpcResetHab);

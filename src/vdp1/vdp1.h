@@ -121,6 +121,10 @@ public:
     double _drawStepB;
     double _drawPreviousStep;
     uint32_t _drawEnds;
+    // A line drawn with horizontal inversion has its end codes found before it is drawn, in the character's order
+    // (_drawLine, #283): _drawEndsScanned says so, and the dots up to _drawCutTo (-1 none) lie past the second one
+    bool _drawEndsScanned;
+    int32_t _drawCutTo;
 
     // Invariants of the current command
     bool _gpIsTextured;
@@ -131,7 +135,6 @@ public:
     uint32_t _gpAddrChar;
     uint32_t _gpColorbank;
     uint32_t _gpColorlut;
-    uint32_t _gpMaskVis;
     bool _gpMesh;
     uint32_t _gpMsbon;
     uint32_t _gpSubmode;
@@ -263,9 +266,10 @@ public:
     void _line(const Command& cmd);
     void _loadGouraud(const Command& cmd);
     uint32_t _gouraudAdjust(uint32_t color, int32_t tableValue);
-    uint32_t _maskVisible(uint32_t mode);
+    static int32_t _gouraudEntry(double v);
     void _precomputeCommand(const Command& cmd);
     bool _getpixel(int32_t numLine, int32_t lineIndex);
+    int32_t _lineColumn(int32_t i);
     int32_t _hssColumn(int32_t i);
     static int32_t _figureDot(int32_t k, int32_t n, int32_t m);
     uint32_t _readPattern16(uint32_t base, uint32_t offset);

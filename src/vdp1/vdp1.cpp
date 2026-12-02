@@ -1,9 +1,9 @@
 /**
  *    Name:         vdp1.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.6
+ *    Version:      0.1.7
  *    Created:      17-11-2026
- *    Modified:     29-11-2026
+ *    Modified:     02-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -74,6 +74,8 @@ Vdp1::Vdp1(SystemBus* bus)
 	  _drawStepB(0.0),
 	  _drawPreviousStep(0.0),
 	  _drawEnds(0),
+	  _drawEndsScanned(false),
+	  _drawCutTo(-1),
 	  _gpIsTextured(false),
 	  _gpSPD(false),
 	  _gpEndsOn(false),
@@ -82,7 +84,6 @@ Vdp1::Vdp1(SystemBus* bus)
 	  _gpAddrChar(0),
 	  _gpColorbank(0),
 	  _gpColorlut(0),
-	  _gpMaskVis(0),
 	  _gpMesh(false),
 	  _gpMsbon(0),
 	  _gpSubmode(0),
@@ -994,24 +995,6 @@ uint32_t Vdp1::_gouraudAdjust(uint32_t colorIn, int32_t tableValue)
 	return color;
 }
 
-// Mask of the index's significant bits according to the color mode (the global
-// currentPixelIsVisible of vidsoft.c). _putpixel uses it to know whether the pixel
-// is the transparent code (index 0) before applying the color bank.
-uint32_t Vdp1::_maskVisible(uint32_t mode)
-{
-	switch(mode)
-	{
-		case 0x0: return 0xF;      // 16 colors, bank
-		case 0x1: return 0xFFFF;   // 16 colors, LUT (the value is already a color)
-		case 0x2: return 0x3F;     // 64 colors
-		case 0x3: return 0x7F;     // 128 colors
-		case 0x4: return 0xFF;     // 256 colors
-		case 0x5:
-		case 0x6: return 0xFFFF;   // 16-bit RGB
-	}
-	return 0;   //? mode 7 forbidden and no HW data: we leave it invisible
-}
-
 // Precomputes everything that depends ONLY on the command (not on the pixel): type, color mode,
 // SPD, end codes, flip, texture address, bank and LUT, mesh, MSBON, blend
 // sub-mode. It is called ONCE per scanline from _drawLine -the only entry point to
@@ -1026,6 +1009,14 @@ namespace
 	constexpr uint32_t CMDCTRL_SCALED = 0x1;         // command selection bits, p.70
 	constexpr uint32_t CMDCTRL_DISTORTED = 0x2;
 	constexpr uint32_t CMDCTRL_DISTORTED_MIRROR = 0x3;   // undocumented, drawn as 2 (_drawCommands)
+	// The end code of the 8-bit colour modes 2-4, the whole byte (the ECD rows, p.145-147; #283)
+	constexpr uint32_t END_CODE_8BPP = 0xFF;
+	// CMDCTRL's Dir bit 4 as _gpFlip holds it (bits 5-4 shifted down): horizontal inversion (p.77, Figure 8.3 p.142)
+	constexpr uint32_t FLIP_H = 0x1;
+	// _drawPreviousStep before a line's first end code: no column
+	constexpr double NO_STEP = 123456789;
+	// The Gouraud walk's rounding error taken back before a table value is truncated (_gouraudEntry, #285)
+	constexpr double GOURAUD_SNAP = 1e-6;
 }
 
 void Vdp1::_precomputeCommand(const Command& cmd)
@@ -1042,7 +1033,6 @@ void Vdp1::_precomputeCommand(const Command& cmd)
 	this->_gpAddrChar = static_cast<uint32_t>(cmd.srca << 3);
 	this->_gpColorbank = colr;
 	this->_gpColorlut = static_cast<uint32_t>(colr << 3);
-	this->_gpMaskVis = this->_maskVisible(this->_gpMode);
 	this->_gpMesh = (pmod & 0x0100) != 0;
 	this->_gpMsbon = pmod & 0x8000;
 	this->_gpSubmode = pmod & 0x7;
@@ -1112,18 +1102,19 @@ bool Vdp1::_getpixel(int32_t numLine, int32_t lineIndex)
 {
 	uint32_t mode = this->_gpMode;
 
-	// Polygon / polyline / line: the color comes flat from CMDCOLR and no
-	// texture is read. Careful: the visibility mask is still the one of the color mode
-	// of CMDPMOD, so a polygon whose low CMDCOLR bits are 0 and without
-	// SPD is skipped. It is Yabause's behavior and therefore the one
-	// expected by the games that depend on it.
-	//? The manual gives the transparent pixel and SPD to the character pattern only (p.79, p.88) and says nothing of
-	//? a non-textured colour being transparent; with MSB on, the colour is not even reflected (p.97). The console
-	//? decides (#282).
+	// Polygon / polyline / line: the colour comes flat from CMDCOLR and no texture is read, and every dot is drawn,
+	// whatever CMDCOLR holds and whatever SPD says. The transparent pixel and SPD belong to the character pattern
+	// (CMDPMOD bit 6, p.79, decides whether the character pattern's transparent pixel gets turned off;
+	// Table 8.4's SPD row, p.145-147), and the colour mode bits are "only valid for sprites", to be 000B for
+	// non-textured parts (p.89): there is no transparent code to compare CMDCOLR with. The native used to skip a
+	// part whose CMDCOLR had 0 in the colour mode's bits with SPD 0, as Yabause does, so colour mode 000 lost 8000H
+	// (RGB black) and FC00H (RGB blue); the comment kept with it said games expect it, naming none (#282).
+	//? Unmeasured on the console (#1-#3): #282's disc, a polygon in colour mode 000 with CMDCOLR 8000H, FC00H and
+	//? 0000H, SPD 0 and 1, read back from the frame buffer.
 	if(!this->_gpIsTextured)
 	{
 		this->_pixel = this->_gpColorbank;
-		this->_pixOpaque = this->_gpSPD || (this->_gpColorbank & this->_gpMaskVis) != 0;
+		this->_pixOpaque = true;
 		return false;
 	}
 
@@ -1132,9 +1123,8 @@ bool Vdp1::_getpixel(int32_t numLine, int32_t lineIndex)
 	int32_t li = lineIndex;
 	int32_t ln = numLine;
 	uint32_t flip = this->_gpFlip;
-	//? With horizontal inversion the line reads the character from its right end, so it meets the end codes in
-	//? the reverse order; Figure 6.10 (p.87) draws an inverted line right to left, which would meet them in the
-	//? character's order. The figure is only a picture in the repository's copy (#283)
+	// Horizontal inversion: the dot at drawing column li is the character's li-th from its right end. The end codes
+	// are met in the character's order all the same (_drawLine, #283).
 	if(flip == 1) li = static_cast<int32_t>(this->_charWidth) - li - 1;
 	else if(flip == 2) ln = static_cast<int32_t>(this->_charHeight) - ln - 1;
 	else if(flip == 3) { ln = static_cast<int32_t>(this->_charHeight) - ln - 1; li = static_cast<int32_t>(this->_charWidth) - li - 1; }
@@ -1165,28 +1155,29 @@ bool Vdp1::_getpixel(int32_t numLine, int32_t lineIndex)
 			return false;
 
 		case 0x2:  // 64 colors (8 bpp), bank
-			// END CODE in 64 colors: there is a HW bug that is not fully understood.
-			// Yabause documents that with the "by the book" end code 63 (cutting the
-			// line) dropouts appear that the HW does not have, and that without end code
-			// white lines appear around Scud's sprites. The closest thing
-			// to the HW they found is NOT cutting the line and leaving
-			// index 63 as transparent (pixel 0). We keep that workaround.
-			//? Still pending a test against real HW. Careful: with SPD=1 pixel 0
-			//? is still written (it ends up black/transparent instead of being skipped),
-			//? which is exactly what Yabause does. The manual's end codes are on pp.86-87, which the
-			//? repository's copy of ST-013-R3 holds only as pictures; the console decides (#283).
-			raw = this->_r8(addrChar + static_cast<uint32_t>(ln) * this->_charWidth + static_cast<uint32_t>(li)) & 0x3F;
-			if(endsOn && raw == 63) raw = 0;
+			// The end code of the three 8-bit modes is the byte FFH, compared before the dot's upper bits are
+			// ignored: the manual says that in mode 2 and mode 3 the top 2 bits and top 1 bit, respectively, are ignored
+			// the palette code the dot gives (Mode 2-4, p.91), and the end code is a value of the character
+			// pattern. The native compared the masked dot, as Yabause does, which made 3FH, 7FH and BFH end codes
+			// too; Yabause found that cutting lines there drops dots the console draws in Scud, and that drawing no
+			// end code leaves white lines around its sprites, and turned code 63 transparent. FFH alone is what
+			// fits both: 3FH, 7FH and BFH are colour 63, FFH is the end code (#283).
+			//? pp.86-88 (Figure 6.10, the end code values) are only pictures in the repository's copy of ST-013-R3,
+			//? and the console is unmeasured (#1-#3): #283's disc, rows with 3FH, 7FH, BFH and FFH, ECD 0 and 1.
+			raw = this->_r8(addrChar + static_cast<uint32_t>(ln) * this->_charWidth + static_cast<uint32_t>(li));
+			if(endsOn && raw == END_CODE_8BPP) return true;
+			raw &= 0x3F;
 			this->_pixOpaque = SPD || raw != 0;
 			if(this->_pixOpaque) raw = (colorbank & 0xFFC0) | raw;
 			this->_pixel = raw;
 			return false;
 
 		case 0x3:  // 128 colors (8 bpp), bank
-			raw = this->_r8(addrChar + static_cast<uint32_t>(ln) * this->_charWidth + static_cast<uint32_t>(li)) & 0x7F;
-			//? unreachable with the 7-bit mask, as in Yabause: 128 colours draw no end code. Whether the console
-			//? reads FFH before the dot's upper bit is ignored (Mode 3, p.91) is #283's
-			if(endsOn && raw == 0xFF) return true;
+			// The end code is the byte FFH before the upper bit is ignored, as in 64 colours (#283): the native
+			// compared the 7-bit dot with FFH and never found one.
+			raw = this->_r8(addrChar + static_cast<uint32_t>(ln) * this->_charWidth + static_cast<uint32_t>(li));
+			if(endsOn && raw == END_CODE_8BPP) return true;
+			raw &= 0x7F;
 			this->_pixOpaque = SPD || raw != 0;
 			if(this->_pixOpaque) raw = (colorbank & 0xFF80) | raw;   // Dead or Alive needs the masking
 			this->_pixel = raw;
@@ -1194,7 +1185,7 @@ bool Vdp1::_getpixel(int32_t numLine, int32_t lineIndex)
 
 		case 0x4:  // 256 colors (8 bpp), bank
 			raw = this->_r8(addrChar + static_cast<uint32_t>(ln) * this->_charWidth + static_cast<uint32_t>(li)) & 0xFF;
-			if(endsOn && raw == 0xFF) return true;
+			if(endsOn && raw == END_CODE_8BPP) return true;
 			this->_pixOpaque = SPD || raw != 0;
 			if(this->_pixOpaque) raw = (colorbank & 0xFF00) | raw;
 			this->_pixel = raw;
@@ -1204,12 +1195,13 @@ bool Vdp1::_getpixel(int32_t numLine, int32_t lineIndex)
 		case 0x6:  // forbidden, behaves like 0x5 (used by Beach de Reach)
 			raw = this->_r16(addrChar + static_cast<uint32_t>(ln) * this->_charWidth * 2 + static_cast<uint32_t>(li) * 2);
 			if(endsOn && raw == 0x7FFF) return true;
-			// The transparent pixel in 16bpp should be 0x0000, but some
-			// games use invalid values and expect them to be transparent:
-			// without MSB and without SPD -> 0.
-			//? The manual's transparent code for RGB is on p.88, which the repository's copy holds only as a picture;
-			//? a word without the MSB is not RGB code (Mode 5, p.91), and the console decides whether it is
-			//? transparent (#282).
+			// With SPD 0, every word without the MSB is transparent, not only 0000H: Mode 5, p.91, marks an RGB
+			// code with an MSB (value 1) as its marker, so a word without it is no colour of this mode, and
+			// Yabause keeps it transparent because games use such words and expect it.
+			// Chosen over "0000H only" for those two reasons (docs/decisions.md, #282).
+			//? The manual's transparent code for RGB is on p.88, which the repository's copy holds only as a picture,
+			//? and the console is unmeasured (#1-#3): #282's disc draws an RGB sprite with 0001H, 1234H and 7FFEH,
+			//? SPD 0 and 1.
 			if(!(raw & 0x8000) && !SPD) raw = 0;
 			this->_pixOpaque = SPD || raw != 0;
 			this->_pixel = raw;
@@ -1301,10 +1293,11 @@ void Vdp1::_putpixel(const Command& cmd, int32_t x, int32_t y)
 	// 2-7. It is the first stage of the VDP1->VDP2 shadow pipeline.
 	if(this->_gpMsbon)
 	{
-		// a textured part's dot is there unless it is transparent or an end code (p.97), its word 0000H too (#273)
-		//? A non-textured part's colour is "not reflected" (p.97), so its 0000H would set the MSB too; kept as the
-		//? colour != 0 it was until the console says (#282)
-		if(this->_gpIsTextured ? this->_pixOpaque : pix != 0) this->_fbWrite(fb, idx, this->_fbRead(fb, idx) | 0x8000);
+		// a textured part's dot is there unless it is transparent or an end code (p.97), its word 0000H too (#273);
+		// a non-textured part's every dot is there (_getpixel), since per p.97 the drawing ignores the
+		// non-textured color: its CMDCOLR, 0000H too, doesn't decide where the MSB is set (#282).
+		//? Unmeasured on the console (#1-#3): #282's disc, an MSB-on polygon of colour 0000H over a background.
+		if(this->_pixOpaque) this->_fbWrite(fb, idx, this->_fbRead(fb, idx) | 0x8000);
 		return;
 	}
 
@@ -1386,14 +1379,23 @@ uint16_t Vdp1::_gouraudPixel(uint16_t pix)
 	const uint32_t colorMode = this->_gpMode;
 	if(colorMode != 5 && colorMode != 1 && (static_cast<int32_t>(this->_colLeft.g)) == 16 && (static_cast<int32_t>(this->_colLeft.b)) == 16)
 	{
-		int32_t c = (static_cast<int32_t>(this->_colLeft.r)) - 0x10;
+		int32_t c = _gouraudEntry(this->_colLeft.r) - 0x10;
 		if(c < 0) c = 0;
 		return (pix + c) & 0xFFFF;
 	}
 	return this->_color555(
-		this->_gouraudAdjust(pix & 0x001F, static_cast<int32_t>(this->_colLeft.r)),
-		this->_gouraudAdjust((pix & 0x03E0) >> 5, static_cast<int32_t>(this->_colLeft.g)),
-		this->_gouraudAdjust((pix & 0x7C00) >> 10, static_cast<int32_t>(this->_colLeft.b)));
+		this->_gouraudAdjust(pix & 0x001F, _gouraudEntry(this->_colLeft.r)),
+		this->_gouraudAdjust((pix & 0x03E0) >> 5, _gouraudEntry(this->_colLeft.g)),
+		this->_gouraudAdjust((pix & 0x7C00) >> 10, _gouraudEntry(this->_colLeft.b)));
+}
+
+// The table value the walk has reached, truncated. The walk adds a double step per dot, which misses an integer it
+// should land on by a few ulps (16/15 added fifteen times is 15.999...): GOURAUD_SNAP takes that back before the
+// truncation. A value the walk really reaches between two integers is at least 1/999 from both (the steps are
+// differences of integers over at most 999 dots, _iterateLine's cut), far above the snap (#285).
+int32_t Vdp1::_gouraudEntry(double v)
+{
+	return static_cast<int32_t>(std::floor(v + GOURAUD_SNAP));
 }
 
 // 8-bit framebuffer (TVMR TVM0=1).
@@ -1473,8 +1475,32 @@ void Vdp1::_drawLine(const Command& cmd, int32_t x1, int32_t y1, int32_t x2, int
 {
 	this->_drawCmd = const_cast<Command*>(&cmd); this->_drawNumLine = static_cast<int32_t>(numLine); this->_drawStepTex = stepTex;
 	this->_drawStepR = stepR; this->_drawStepG = stepG; this->_drawStepB = stepB;
-	this->_drawPreviousStep = 123456789; this->_drawEnds = 0;
+	this->_drawPreviousStep = NO_STEP; this->_drawEnds = 0;
 	this->_precomputeCommand(cmd);   // hoists the command's invariants out of the pixel loop
+	// Horizontal inversion draws the line from its right end, reading the character in its own order: Figure 6.10
+	// (p.87) shows a line "Drawing with no inversion (left to right)" and one "Drawing with horizontal inversion
+	// (right to left)", the character's dots 0-F laid out F to 0. So the end codes are met in the character's order:
+	// the first from the character's left is transparent and the second stops the drawing, which then leaves the
+	// dots to its right in the character, the left end of the line on the screen. The walk below goes from the
+	// line's left end, so they are found first, from its right end, and the dots past the second are not drawn. The
+	// native used to meet them from the line's left, the character's right end first (#283).
+	//? The figure's words are read from the repository's copy, whose page is a picture with broken text, and the
+	//? console is unmeasured (#1-#3): #283's disc, a 16-colour sprite with two end codes, with and without inversion.
+	this->_drawEndsScanned = false;
+	this->_drawCutTo = -1;
+	if(this->_gpIsTextured && this->_gpEndsOn && (this->_gpFlip & FLIP_H) && this->_drawTexLength > 0)
+	{
+		this->_drawEndsScanned = true;
+		double previous = NO_STEP;
+		uint32_t ends = 0;
+		for(int32_t k = this->_drawTexLength - 1; k >= 0; k--)
+		{
+			const int32_t step = this->_lineColumn(k);
+			if(!this->_getpixel(numLine, step) || step == previous) continue;
+			previous = step;
+			if(++ends == 2) { this->_drawCutTo = k; break; }
+		}
+	}
 	int32_t i = 0, a = 0;
 	int32_t dx = x2 - x1, dy = y2 - y1;
 	const int32_t ax = (dx >= 0) ? 1 : -1, ay = (dy >= 0) ? 1 : -1;
@@ -1516,34 +1542,48 @@ void Vdp1::_drawLine(const Command& cmd, int32_t x1, int32_t y1, int32_t x2, int
 // cut the line when the texture's 2 end-codes were detected.
 bool Vdp1::_pixelDraw(int32_t x, int32_t y, int32_t i)
 {
-	this->_colLeft.r += this->_drawStepR; this->_colLeft.g += this->_drawStepG; this->_colLeft.b += this->_drawStepB;
-	// A line of a quad (_drawTexLength > 0) takes its character's dots by Figure 6.5's rules (p.82), and
-	// high-speed shrink changes only the lines to be reduced, fewer dots than the character is wide (p.81).
-	// Lines and polylines (_lineGouraud) have no character and keep their step, 0.
+	// The dot's character column is _lineColumn's.
 	//? Only X: the rows a sprite drawn taller or shorter than its character shows are still floor(i * H / total)
 	//? (_drawQuad), which the figure doesn't show: the console with the link (#1-#3).
-	//? The colour steps before the first dot is drawn, so a line's or quad's first dot takes one step from its
-	//? vertex and a quad's last row and column never reach theirs; the manual interpolates "between the points"
-	//? (p.64) and says no more. The console decides (#285)
-	int32_t currentStep;
-	if(this->_drawTexLength <= 0) currentStep = static_cast<int32_t>(i * this->_drawStepTex);
-	else if(this->_gpHss && this->_drawTexLength < static_cast<int32_t>(this->_charWidth)) currentStep = this->_hssColumn(i);
-	else currentStep = _figureDot(i, this->_drawTexLength, static_cast<int32_t>(this->_charWidth));
-	if(this->_getpixel(this->_drawNumLine, currentStep))
+	const int32_t currentStep = this->_lineColumn(i);
+	if(i <= this->_drawCutTo) {}   // past the second end code an inverted line met (_drawLine, #283)
+	else if(this->_getpixel(this->_drawNumLine, currentStep))
 	{
-		if(currentStep != this->_drawPreviousStep) { this->_drawPreviousStep = currentStep; if(++this->_drawEnds == 2) return true; }
+		// an end code: the first the line meets is transparent, the second stops it; an inverted line counted
+		// them before it was drawn (_drawLine)
+		if(!this->_drawEndsScanned && currentStep != this->_drawPreviousStep) { this->_drawPreviousStep = currentStep; if(++this->_drawEnds == 2) return true; }
 	}
 	else this->_putpixel(*this->_drawCmd, x, y);
+	// Gouraud: the dot just drawn took the value the walk had reached, its vertex's at the line's first dot; the
+	// next takes one step more (#285). It used to step before the dot, so a line's first dot took a step from its
+	// vertex.
+	this->_colLeft.r += this->_drawStepR; this->_colLeft.g += this->_drawStepG; this->_colLeft.b += this->_drawStepB;
 	return false;
 }
 
-// Line with gouraud between two vertices of the table (for polyline/line).
+// The character's column the line's dot i takes, before inversion (_getpixel mirrors it): a quad's line takes its
+// character's dots by Figure 6.5's rules (p.82), high-speed shrink changes only lines to be reduced (p.81), and a
+// line or polyline (_lineGouraud) has no character and keeps its step, 0.
+int32_t Vdp1::_lineColumn(int32_t i)
+{
+	if(this->_drawTexLength <= 0) return static_cast<int32_t>(i * this->_drawStepTex);
+	if(this->_gpHss && this->_drawTexLength < static_cast<int32_t>(this->_charWidth)) return this->_hssColumn(i);
+	return _figureDot(i, this->_drawTexLength, static_cast<int32_t>(this->_charWidth));
+}
+
+// Line with gouraud between two vertices of the table (for polyline/line). The R, G, B values
+// interpolated across the four points (two for lines) are added to the colour (p.64, Table 5.3
+// p.65): the first dot takes the first vertex's value and the last the second's, so the steps are the line's dots
+// less one, counted as _drawLine walks it (not greedy). The native divided by the greedy walk's count, so the last
+// dot stopped short of its vertex (#285).
+//? How the console steps between the vertices (its precision, its rounding) the manual doesn't say: here a double
+//? per channel, truncated by _gouraudAdjust. Unmeasured on the console (#1-#3): #285's disc.
 void Vdp1::_lineGouraud(const Command& cmd, int32_t x1, int32_t y1, int32_t x2, int32_t y2, const ColorRGB& table1, const ColorRGB& table2)
 {
-	const int32_t len = this->_iterateLine(x1, y1, x2, y2, true, nullptr);
-	const double stepR = this->_interp(table1.r, table2.r, len);
-	const double stepG = this->_interp(table1.g, table2.g, len);
-	const double stepB = this->_interp(table1.b, table2.b, len);
+	const int32_t len = this->_iterateLine(x1, y1, x2, y2, false, nullptr);
+	const double stepR = this->_interp(table1.r, table2.r, len - 1);
+	const double stepG = this->_interp(table1.g, table2.g, len - 1);
+	const double stepB = this->_interp(table1.b, table2.b, len - 1);
 	this->_colLeft.r = table1.r; this->_colLeft.g = table1.g; this->_colLeft.b = table1.b;
 	this->_drawTexLength = 0;   // no character: _pixelDraw keeps the step, not the last quad's line (#165)
 	this->_drawLine(cmd, x1, y1, x2, y2, false, 0, 0, stepR, stepG, stepB);
@@ -1597,8 +1637,14 @@ void Vdp1::_drawQuad(const Command& cmd, int32_t tlx, int32_t tly, int32_t blx, 
 		// RIGHT one goes B->C. It is the "colors[0]=A; colors[1]=D; colors[2]=B; colors[3]=C"
 		// of drawQuad(). Careful with the indices: D is _grd[3] and B is _grd[1], NOT the other way around.
 		colA = this->_grd[0]; const ColorRGB colD = this->_grd[3]; colB = this->_grd[1]; const ColorRGB colC = this->_grd[2];
-		stepLeftR = this->_interp(colA.r, colD.r, total); stepLeftG = this->_interp(colA.g, colD.g, total); stepLeftB = this->_interp(colA.b, colD.b, total);
-		stepRightR = this->_interp(colB.r, colC.r, total); stepRightG = this->_interp(colB.g, colC.g, total); stepRightB = this->_interp(colB.b, colC.b, total);
+		// The first row takes A and B, the last D and C, and each row's first dot its left edge's value and its last
+		// dot its right edge's (below): rows - 1 and dots - 1 steps, so every vertex takes its own entry (p.64,
+		// Table 5.3 p.65). The native divided by the rows and the dots, so the last row and column stopped a step
+		// short of C and D (#285).
+		//? The console's stepping between them (precision, rounding) is unknown, as in _lineGouraud (#1-#3).
+		const double rowSteps = total - 1;
+		stepLeftR = this->_interp(colA.r, colD.r, rowSteps); stepLeftG = this->_interp(colA.g, colD.g, rowSteps); stepLeftB = this->_interp(colA.b, colD.b, rowSteps);
+		stepRightR = this->_interp(colB.r, colC.r, rowSteps); stepRightG = this->_interp(colB.g, colC.g, rowSteps); stepRightB = this->_interp(colB.b, colC.b, rowSteps);
 	}
 
 	// The shorter side advances less than a pixel per scanline (it stretches the texture).
@@ -1623,9 +1669,9 @@ void Vdp1::_drawQuad(const Command& cmd, int32_t tlx, int32_t tly, int32_t blx, 
 		{
 			const double leftR = colA.r + stepLeftR * i, leftG = colA.g + stepLeftG * i, leftB = colA.b + stepLeftB * i;
 			const double rightR = colB.r + stepRightR * i, rightG = colB.g + stepRightG * i, rightB = colB.b + stepRightB * i;
-			stepLRr = this->_interp(leftR, rightR, length);
-			stepLRg = this->_interp(leftG, rightG, length);
-			stepLRb = this->_interp(leftB, rightB, length);
+			stepLRr = this->_interp(leftR, rightR, length - 1);
+			stepLRg = this->_interp(leftG, rightG, length - 1);
+			stepLRb = this->_interp(leftB, rightB, length - 1);
 			this->_colLeft.r = leftR; this->_colLeft.g = leftG; this->_colLeft.b = leftB;
 		}
 

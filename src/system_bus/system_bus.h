@@ -129,9 +129,10 @@ public:
     // SMPC interrupt request follows (p.17). The 320 ms of p.12 and p.36 is the INTBACK's maximum, with its peripheral
     // data (which ends by V-BLANK-IN at the latest, p.50).
     static constexpr double SMPC_TIME_INTBACK_STATUS_US = 300.0;
-    //? A batch of peripheral data (an INTBACK without the status, or a continue) is given 2000 SH-2 cycles (~75 us,
-    //? htmlsaturn's figure for the whole INTBACK): on the console the collection begins at V-BLANK-OUT (p.17, p.56),
-    //? which the native doesn't wait for (#281). Also the time of a command that isn't in Tables 2.1-2.3.
+    //? A batch of peripheral data is given 2000 SH-2 cycles (~75 us, htmlsaturn's figure for the whole INTBACK) from
+    //? V-BLANK-OUT, where the collection begins (p.17, p.56, #281), or from the continue that asks for it after
+    //? that; how long the console's SMPC takes to read a port isn't given. Also the time of a command that isn't in
+    //? Tables 2.1-2.3.
     static constexpr int SMPC_LATENCY_CMD = 2000;
 
     static constexpr uint8_t CD_ST_BUSY = 0x00; // busy (seeking, spinning up the motor...)
@@ -457,7 +458,15 @@ public:
     struct SmpcPending {
         double remaining;   // SH-2 cycles; the table has fractions (30 * 26.8741)
         bool irq;
+        // The INTBACK goes on after this interrupt (its peripheral data still to give), so SF stays busy: the manual
+        // says a requested SMPC interrupt sets SF to busy '1' (ST-169-R1 p.43, #281)
+        bool busyAfter;
     };
+    // The INTBACK's peripheral phase (#281): a batch waits for V-BLANK-OUT, where the collection begins (ST-169-R1
+    // p.17, p.56), and whether V-BLANK-OUT came since the INTBACK was issued, so the V-BLANK-IN after it ends a
+    // collection not completed by then ("time over", p.50).
+    bool intbackAwaitVblankOut = false;
+    bool intbackCollecting = false;
     std::optional<SmpcPending> smpcPending;   // the JS {remaining, irq} or null
     int32_t intbackBit7 = -1;
     bool smpcSlaveOn = false;
@@ -564,6 +573,11 @@ public:
     // Builds the peripheral data of the INTBACK in progress (fresh) or goes on with it, puts the next batch in
     // the OREGs and returns the SR that goes with it.
     uint8_t _intbackPeripheral(bool fresh);
+    // Gives the next batch of the INTBACK's peripheral data and its interrupt; the INTBACK ends with the batch that
+    // leaves none (#281)
+    void _intbackBatch();
+    // Ends the INTBACK's peripheral phase: the last batch, a break or time over (ST-169-R1 p.50, #281)
+    void _intbackEnd();
     void _reportPort(int port, std::vector<uint8_t>& out) const;
     static void _reportController(const Controller& c, std::vector<uint8_t>& out);
     static std::array<uint8_t, 3> _reportMouse(const Controller& c);

@@ -4,9 +4,9 @@
  *                  through a SATURN 6P multitap, the batches of OREG0-31 with PDL and NPE, the 0-byte port mode,
  *                  and the Stunner's lines in SH-2 direct mode and its H/V latch. The expected bytes are written
  *                  from ST-169-R1's tables and Sega's peripheral bulletins, not from what the emulator does.
- *    Version:      0.1.0
+ *    Version:      0.1.1
  *    Created:      25-11-2026
- *    Modified:     25-11-2026
+ *    Modified:     02-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "system_bus/system_bus.h"
@@ -125,6 +125,9 @@ namespace
 		bus.writeByte(IREG1, ireg1);
 		bus.writeByte(IREG2, IREG2_INTBACK);
 		bus.writeByte(COMREG, COMREG_INTBACK);
+		// the collection begins at V-BLANK-OUT (ST-169-R1 p.17, p.56), and the continues after it are answered at
+		// once (#281)
+		bus.vblankOut();
 
 		while(true)
 		{
