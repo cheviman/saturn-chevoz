@@ -3,9 +3,9 @@
  *    Description:  The System Bus's part of the save state (#264): the memory, the MMIO registers, the CD block,
  *                  the SMPC, the SCSP, the input ports and the video timing, walked in one order for saving and
  *                  loading (machine/state_io.h).
- *    Version:      0.2.0
+ *    Version:      0.2.1
  *    Created:      29-11-2026
- *    Modified:     29-11-2026
+ *    Modified:     02-12-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -236,6 +236,7 @@ namespace saturn
 		s.io(scuTimer0);
 		s.io(scuTimer1Count);
 		s.io(scuTimer1Stopped);
+		s.io(scuTimer1MatchT0);   // #287, version 5; its pending 0 is in the scheduler's queue
 		s.io(scuPending);
 		// A transfer in flight between two frames (#326): without it its end interrupt never comes in the loaded run,
 		// and the engine would be free before it is.

@@ -1,9 +1,9 @@
 /**
  *    Name:         machine.cpp
  *    Description:  The emulated console as one machine (machine.h), moved out of headless.cpp as it was (#261).
- *    Version:      0.3.0
+ *    Version:      0.3.1
  *    Created:      29-11-2026
- *    Modified:     29-11-2026
+ *    Modified:     02-12-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -272,6 +272,14 @@ namespace machine
 			case EV_SCU_DMA:
 				// An SCU DMA transfer's time is up: its end interrupt (#326).
 				bus.scuDmaEvent();
+				break;
+			case EV_SCU_TIMER1:
+				// Timer 1's count reached 0, on its dot (#287). The segment just run is in plan.cycle already, so the
+				// beam's clock stands at the event: a DMA level started by it starts there.
+				//? The other events are dispatched without this, with cycleAlive() ahead of plan.cycle by the segment just
+				// run (measured: 1709 cycles at H-Blank-IN on Street Fighter Alpha). Left as it was: not #287's.
+				plan.markSegment();
+				bus.scuTimer1Zero();
 				break;
 		}
 	}

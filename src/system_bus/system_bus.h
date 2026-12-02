@@ -1,9 +1,9 @@
 /**
  *    Name:         system_bus.h
  *    Description:  Sega Saturn System Bus (memory map, MMIO, SCU, SMPC, CD Block, SCSP, VDP); a line-for-line port of htmlsaturn's bus.js.
- *    Version:      0.1.8
+ *    Version:      0.1.9
  *    Created:      16-11-2026
- *    Modified:     29-11-2026
+ *    Modified:     02-12-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -426,6 +426,8 @@ public:
     // instead, so timer 1 never fired.
     int32_t scuTimer1Count = 0;
     bool scuTimer1Stopped = true;
+    // Whether timer 0 matched on the line timer 1's count ends in, for T1MD bit 8, read at the 0 (#287).
+    bool scuTimer1MatchT0 = false;
     uint32_t scuPending = 0;
     // The SCU DMA's time (#326): a transfer ends when it has made its writes (_scuDma), and the one
     // engine runs one transfer at a time (SCU User's Manual p. 47; the bulletin, item 22). scuDmaRuns: the
@@ -649,6 +651,8 @@ public:
     void vblankOut();
     bool _scuTimer0Check();
     void _scuTimer1Check(bool matchT0);
+    // EV_SCU_TIMER1: timer 1's count reached 0, T1S dots after the H-Blank-IN that loaded it (#287).
+    void scuTimer1Zero();
     
     void connectScheduler(Scheduler* plan);
     struct TvGeometry {

@@ -1,9 +1,9 @@
 /**
  *    Name:         system_bus.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.2.1
+ *    Version:      0.2.2
  *    Created:      17-11-2026
- *    Modified:     29-11-2026
+ *    Modified:     02-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -4206,8 +4206,11 @@ bool SystemBus::_scuTimer0Check()
 //     1 = only on the line timer 0 matched
 // Bit 0 (TENB) enables both timers.
 //
-//? The T1S dots of delay within the line are not represented: the interrupt comes out together with that line's
-//? H-Blank-IN, less than a line early. The scheduler (#197) could place it on its dot; that is #287.
+// The scheduler places the dot (#287): the count reaches 0 CYCLES_PER_DOT cycles a dot after the H-Blank-IN that
+// started it, an event of its own (EV_SCU_TIMER1), and the interrupt and the levels of start factor 100B come there.
+// Without the system clock (a bus of a test's own) they come at that line's H-Blank-IN, as before.
+//? Not measured on the console: the cycle of the SCU's own delay between the count's 0 and the interrupt reaching
+//? the SH-2, taken as none.
 //
 // Yabause does NOT emulate it: ScuSendTimer1() exists but nobody calls it and in
 // ScuSendHBlankIN there is a "FIX ME - Should handle timer 1 as well" (scu.c:3950).
@@ -4250,7 +4253,11 @@ void SystemBus::_scuTimer1Check(bool matchT0)
 	// line time with the dot at half, so the count does not change.
 	//? The EXCLUSIVE monitor modes are missing (424 dots: 1 to D3H · 426: 1 to D4H) because
 	//? we do not model them: BUS_HRESO_WIDTH maps indices 6 and 7 to 640/704.
-	uint32_t dotsPerLine = (this->_readRegBE(this->vdp2Regs.data(), 0x00, 2) & 0x1) ? POINTS_PER_LINE_352 : POINTS_PER_LINE;
+	// With the system clock the line is the one the frame latched (latchFieldTiming), so a TVMD written in the frame
+	// can't put the count's 0 past the line the scheduler runs.
+	const uint32_t dotsPerLine = this->plan ? this->cyclesPerLine / CYCLES_PER_DOT
+		: (this->_readRegBE(this->vdp2Regs.data(), 0x00, 2) & 0x1) ? POINTS_PER_LINE_352 : POINTS_PER_LINE;
+	const int32_t dotsLeft = this->scuTimer1Count;   // at this H-Blank-IN
 	this->scuTimer1Count -= static_cast<int32_t>(dotsPerLine);
 	// A count that reaches 0 exactly a line after its load does so AT the next H-Blank-IN, where the timer is not
 	// stopped yet and is not loaded: so it fires every line only up to a line's dots less one, 1AAH in a 427-dot line
@@ -4259,11 +4266,23 @@ void SystemBus::_scuTimer1Check(bool matchT0)
 	// test games.
 	if(this->scuTimer1Count >= 0) return;   // does not reach 0 within this line
 
-	// Reached 0: it stops until the next H-Blank-IN reloads it. It stops ANYWAY even if
-	// the mode below blocks the interrupt, because the one that counts is the timer and bit
+	// It reaches 0 in this line, `dotsLeft` dots after its H-Blank-IN: it stops until the next H-Blank-IN reloads
+	// it. It stops ANYWAY even if the mode blocks the interrupt, because the one that counts is the timer and bit
 	// 8 only decides whether that count becomes an IRQ.
 	this->scuTimer1Stopped = true;
-	if((t1md & SCU_T1MD_MD) && !matchT0) return;   // bit8=1: only on the timer 0 line
+	this->scuTimer1MatchT0 = matchT0;   // the line the count ends in is this one
+	if(!this->plan) { this->scuTimer1Zero(); return; }
+	this->plan->scheduleIn(EV_SCU_TIMER1, this->plan->cycle + static_cast<int64_t>(dotsLeft) * CYCLES_PER_DOT);
+}
+
+// Timer 1's count reached 0 (EV_SCU_TIMER1, #287): its interrupt and the DMA levels armed on it.
+//? TENB and bit 8 are read here, at the 0: what the SCU does with a count whose enable or mode a program changes
+//? between the load and the 0 is not stated.
+void SystemBus::scuTimer1Zero()
+{
+	const uint32_t t1md = this->_readRegBE(this->scuRegs.data(), SCU_T1MD, 4);
+	if(!(t1md & SCU_T1MD_ENB)) return;
+	if((t1md & SCU_T1MD_MD) && !this->scuTimer1MatchT0) return;   // bit8=1: only on the timer 0 line
 	this->_scuDmaPerEvent(4);   // DMA channels armed on timer 1
 	this->_scuIrq(4, 0xB, 0x44);
 }

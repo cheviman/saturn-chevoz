@@ -1,9 +1,9 @@
 /**
  *    Name:         scheduler.h
  *    Description:  MASTER CLOCK of the system and event queue; a line-for-line port of htmlsaturn's scheduler.js.
- *    Version:      0.1.2
+ *    Version:      0.1.3
  *    Created:      16-11-2026
- *    Modified:     29-11-2026
+ *    Modified:     02-12-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -40,7 +40,8 @@ static constexpr int EV_VBLANK_IN  = 1;   // active display ended
 static constexpr int EV_VBLANK_OUT = 2;   // the next frame starts
 static constexpr int EV_CD_SECTOR  = 3;   // the reader delivers a sector
 static constexpr int EV_SCU_DMA    = 4;   // an SCU DMA transfer ends (#326)
-static constexpr int EV_TYPES      = 5;
+static constexpr int EV_SCU_TIMER1 = 5;   // the SCU's timer 1 counts down to 0 (#287)
+static constexpr int EV_TYPES      = 6;
 
 // Names for the events, indexed by type.
 extern const std::array<std::string, EV_TYPES> EV_NAMES;
