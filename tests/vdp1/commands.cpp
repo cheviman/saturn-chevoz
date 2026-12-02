@@ -839,6 +839,58 @@ namespace
 		check("end codes, RGB", "Figure 6.10 p.87, ECD p.147", rig.run());
 	}
 
+	// 16b. End codes in 64 and 128 colours (#283): the end code is the byte FFH, before the dot's upper bits are
+	// ignored (Mode 2-3 p.91 say that of the palette code); 3FH, 7FH and BFH are colour 63 (127 for 7FH in 128
+	// colours). ECD 0: the first FFH is transparent, the second stops the line; ECD 1: FFH is a colour. The control:
+	// the native turned every byte whose low 6 bits are 3FH transparent in 64 colours and found no end code in 128.
+	void endCodesBank8(uint16_t mode, bool ecd)
+	{
+		Rig rig;
+		const std::vector<uint8_t> dots = { 0x01, 0x3F, 0x7F, 0xBF, 0x02, 0xFF, 0x03, 0xFF, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B };
+		const uint8_t mask = mode == MODE_BANK64 ? 0x3F : 0x7F;
+		const uint16_t bank = mode == MODE_BANK64 ? 0x1240 : 0x1280;
+		rig.char8(dots);
+		rig.background(16, 8, 31, 8, 0x0FFF);
+		Cmd c = Rig::sprite(CTRL_NORMAL, pmodMode(mode) | (ecd ? PMOD_ECD : 0), 16, 1);
+		c.colr = bank;
+		c.xa = 16; c.ya = 8;
+		rig.list.push_back(c);
+		int ends = 0;
+		for(int i = 0; i < 16; i++)
+		{
+			if(!ecd && dots[i] == 0xFF)
+			{
+				if(++ends == 2) break;   // the rest stays background
+				continue;                // the first: transparent
+			}
+			rig.put(16 + i, 8, static_cast<uint16_t>(bank | (dots[i] & mask)));
+		}
+		const std::string name = std::string("end codes, ") + (mode == MODE_BANK64 ? "64" : "128") + " colours, ECD " + (ecd ? "1" : "0");
+		check(name.c_str(), "Figure 6.10 p.87, ECD p.145-147, Mode 2-3 p.91 (#283)", rig.run());
+	}
+
+	// 16c. End codes with horizontal inversion (#283): the inverted line is drawn from its right end, reading the
+	// character in its own order (Figure 6.10, p.87: "drawing with horizontal inversion (right to left)"), so the
+	// first end code from the character's left is transparent and the second stops the drawing; the dots past it in
+	// the character, at the line's left end, are not drawn. The control: the native met them from the line's left.
+	void endCodesInverted()
+	{
+		Rig rig;
+		const std::vector<uint8_t> codes = { 1, 2, 15, 3, 4, 15, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14 };
+		rig.char4(codes);
+		rig.background(16, 8, 31, 8, 0x0FFF);
+		Cmd c = Rig::sprite(CTRL_NORMAL | CTRL_DIR_H, pmodMode(MODE_BANK16), 16, 1);
+		c.colr = 0x1230;
+		c.xa = 16; c.ya = 8;
+		rig.list.push_back(c);
+		// the character's dot k lands at x = 31 - k; dots 0, 1, 3 and 4 are drawn, 2 is the first end code, 5 stops
+		rig.put(31, 8, 0x1231);
+		rig.put(30, 8, 0x1232);
+		rig.put(28, 8, 0x1233);
+		rig.put(27, 8, 0x1234);
+		check("end codes, horizontal inversion", "Figure 6.10 p.87, Dir bit 4 p.77 (#283)", rig.run());
+	}
+
 	// 17. A non-textured part has no transparent pixel (#282): SPD and the transparent code are the character
 	// pattern's (CMDPMOD bit 6, p.79; p.145-147), and colour mode 000B, which p.89 asks for non-textured parts, is
 	// "only valid for sprites". Three polygons in colour mode 000 with CMDCOLR 8000H (RGB black), FC00H (RGB blue)
@@ -875,6 +927,11 @@ namespace
 		endCodesAtStart();
 		endCodesBank256();
 		endCodesRgb();
+		endCodesBank8(MODE_BANK64, false);
+		endCodesBank8(MODE_BANK64, true);
+		endCodesBank8(MODE_BANK128, false);
+		endCodesBank8(MODE_BANK128, true);
+		endCodesInverted();
 		nonTexturedColours(false);
 		nonTexturedColours(true);
 	}
