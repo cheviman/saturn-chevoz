@@ -1,9 +1,9 @@
 /**
  *    Name:         vdp1.h
  *    Description:  The Saturn's VDP1: sprite and polygon processor. A line-for-line port of htmlsaturn's vdp1.js.
- *    Version:      0.1.5
+ *    Version:      0.1.6
  *    Created:      16-11-2026
- *    Modified:     28-11-2026
+ *    Modified:     02-12-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -206,8 +206,7 @@ public:
     void _fbWrite(std::vector<uint8_t>& buf, uint32_t idx, uint16_t v);
 
     // Color Helpers
-    ColorRGB _cram5(uint32_t idx);
-    ColorRGB _word5(uint16_t w);
+    ColorRGB _cramColor(uint32_t idx);
     ColorRGB colorCram(uint32_t idx);
     ColorRGB colorOf(uint16_t w);
     uint16_t _color555(uint32_t r, uint32_t g, uint32_t b);

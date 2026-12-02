@@ -285,6 +285,12 @@ add_executable(test_vdp1_commands tests/vdp1/commands.cpp)
 target_link_libraries(test_vdp1_commands PRIVATE saturn_core)
 add_test(NAME vdp1_commands COMMAND test_vdp1_commands)
 
+# A palette sprite keeps color RAM mode 2's 8 bits a channel, alone and through color calculation (ST-058-R2 p.42,
+# #316); the mode 0 case is the control.
+add_executable(test_vdp1_cram_mode2 tests/vdp1/cram_mode2.cpp)
+target_link_libraries(test_vdp1_cram_mode2 PRIVATE saturn_core)
+add_test(NAME vdp1_cram_mode2 COMMAND test_vdp1_cram_mode2)
+
 # The CD reader's directory listing against htmlsaturn's (#67): files of size 0 in the root and in a
 # subdirectory stay listed. The image and its listing are generated (not in the repo):
 # node tests/cd/export-listing.mjs <htmlsaturn> build/cd-listing.txt

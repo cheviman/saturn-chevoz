@@ -1,9 +1,9 @@
 /**
  *    Name:         vdp1.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.6
+ *    Version:      0.1.7
  *    Created:      17-11-2026
- *    Modified:     29-11-2026
+ *    Modified:     02-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -190,40 +190,26 @@ void Vdp1::_fbWrite(std::vector<uint8_t>& buf, uint32_t i, uint16_t v)
 	buf[o + 1] = v & 0xFF;
 }
 
-saturn::Vdp1::ColorRGB Vdp1::_cram5(uint32_t idx)
+// A color RAM entry as 8 bits a channel (0-255). The VDP2 reads palette sprites from the same color RAM as the
+// scroll screens (ST-058-R2 3.4, p.42), so there is one read, Vdp2::colorOfCram: modes 0 and 1 give 5 bits with
+// three 0 bits below, mode 2 the long's 8 bits whole. The native used to cut mode 2 to 5 bits, so a palette
+// sprite's 255 came out 248 beside a scroll screen's 255 (#316).
+//ok, 02-12-2026
+saturn::Vdp1::ColorRGB Vdp1::_cramColor(uint32_t idx)
 {
-	const auto& c = bus->cram;
-	if(_cramMode == 2)
-	{
-		// RGB888 mode (1024 colors): the long is 0x00BBGGRR — RED in the low
-		// bits, as in RGB555 (BLUE in 23-16, RED in 7-0). In
-		// big-endian bytes: o+1=B, o+2=G, o+3=R. It used to be read backwards (assumed
-		// 00RRGGBB "unverified"): vdp2.js had already been fixed on 18-07 and this half
-		// had been left with the old order — palettized sprites with R and B swapped.
-		const uint32_t o = (idx * 4) & 0xFFF;
-		return {static_cast<double>(c[o + 3] >> 3), static_cast<double>(c[o + 2] >> 3), static_cast<double>(c[o + 1] >> 3)};
-	}
-	const uint32_t o = (idx * 2) & 0xFFF;
-	const uint16_t w = static_cast<uint16_t>((c[o] << 8) | c[o + 1]);
-	return {static_cast<double>(w & 0x1F), static_cast<double>((w >> 5) & 0x1F), static_cast<double>((w >> 10) & 0x1F)};
-}
-
-saturn::Vdp1::ColorRGB Vdp1::_word5(uint16_t w)
-{
-	if(w & 0x8000) return {static_cast<double>(w & 0x1F), static_cast<double>((w >> 5) & 0x1F), static_cast<double>((w >> 10) & 0x1F)};
-	return _cram5(w & 0x7FF);
+	const std::array<int, 3> c = Vdp2::colorOfCram(bus->cram, static_cast<int>(idx), static_cast<int>(_cramMode));
+	return {static_cast<double>(c[0]), static_cast<double>(c[1]), static_cast<double>(c[2])};
 }
 
 saturn::Vdp1::ColorRGB Vdp1::colorCram(uint32_t idx)
 {
-	const saturn::Vdp1::ColorRGB rgb = _cram5(idx);
-	return {rgb.r * 8, rgb.g * 8, rgb.b * 8};
+	return _cramColor(idx);
 }
 
 saturn::Vdp1::ColorRGB Vdp1::colorOf(uint16_t w)
 {
-	const saturn::Vdp1::ColorRGB rgb = _word5(w);
-	return {rgb.r * 8, rgb.g * 8, rgb.b * 8};
+	if(w & 0x8000) return {static_cast<double>((w & 0x1F) * 8), static_cast<double>(((w >> 5) & 0x1F) * 8), static_cast<double>(((w >> 10) & 0x1F) * 8)};
+	return _cramColor(w & 0x7FF);
 }
 
 uint16_t Vdp1::_color555(uint32_t r, uint32_t g, uint32_t b)
@@ -1954,13 +1940,10 @@ std::vector<uint8_t>& Vdp1::_composeOutput(const std::vector<uint8_t>* prioVdp2,
 			uint32_t prio = pris[spi.priority];
 			if(resolvePrio && (prio == 0 || prio < (*prioVdp2)[k])) { out[o + 3] = 0; continue; }
 
-			auto cram = this->_cram5(offColor + spi.index);
-			uint32_t r5 = static_cast<uint32_t>(cram.r);
-			uint32_t g5 = static_cast<uint32_t>(cram.g);
-			uint32_t b5 = static_cast<uint32_t>(cram.b);
-			int32_t rC = static_cast<int32_t>(r5 * 8);
-			int32_t gC = static_cast<int32_t>(g5 * 8);
-			int32_t bC = static_cast<int32_t>(b5 * 8);
+			const ColorRGB cram = this->_cramColor(offColor + spi.index);
+			const int32_t rC = static_cast<int32_t>(cram.r);
+			const int32_t gC = static_cast<int32_t>(cram.g);
+			const int32_t bC = static_cast<int32_t>(cram.b);
 			// Color calculation: spi.calcColor holds the CC bits, which are an INDEX into
 			// CCRSA-D just as the PR bits are into PRISA-D. It only applies if SPCCEN is
 			// set AND the condition chosen by SPCCCS holds. The mode decides whether its ratio counts (#168).

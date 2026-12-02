@@ -1,0 +1,138 @@
+/**
+ *    Name:         cram_mode2.cpp
+ *    Description:  A palette sprite takes color RAM's colors as the VDP2 gives them (#316): in color RAM mode 2 the 8
+ *                  bits of each channel (ST-058-R2 3.4, p.42), in modes 0 and 1 the 5 bits with three 0 bits below
+ *                  (the same page), alone and through the sprite's color calculation (p.234-235). The mode 0 case is
+ *                  the control: it passes with the old 5-bit read too, the mode 2 ones don't.
+ *    Version:      0.1.0
+ *    Created:      02-12-2026
+ *    Modified:     02-12-2026
+ *    Author:       Sebastian Toyos
+ */
+#include "system_bus/system_bus.h"
+#include "vdp1/vdp1.h"
+
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <cstdio>
+#include <memory>
+#include <vector>
+
+namespace
+{
+	// VDP2 registers (offsets from 25F80000H), ST-058-R2; SPCTL stays 0: sprite type 0, palette data alone
+	constexpr uint32_t RAMCTL = 0x0E;   // CRMD, the color RAM mode, in bits 13-12 (p.42)
+	constexpr uint32_t CCCTL = 0xEC;    // color calculation control (p.240)
+	constexpr uint32_t CCRSA = 0x100;   // sprite color calculation ratio, registers 0 and 1 (12.2, p.243)
+	constexpr uint16_t CRMD_SHIFT = 12;
+	constexpr uint16_t CCCTL_SPCCEN = 0x40;   // sprite color calculation enable
+	constexpr uint16_t CCCTL_CCMD = 0x100;    // add as it is, saturating at FFH (p.235)
+
+	constexpr int BANK_W = 512;     // the VDP1's bank with TVMR 0, 16 bits a dot (ST-013-R3 p.36)
+	constexpr int SCREEN_W = 320;   // the screen with TVMD 0
+	constexpr int SCREEN_H = 224;
+	constexpr int DOT_X = 5, DOT_Y = 3;
+	constexpr uint16_t INDEX = 0x105;   // a type 0 word: priority and ratio bits 0, color 105H (Figure 9.1, p.201)
+
+	using Rgb = std::array<int, 3>;
+
+	struct Rig
+	{
+		std::unique_ptr<saturn::SystemBus> bus = std::make_unique<saturn::SystemBus>();
+		std::unique_ptr<saturn::Vdp1> vdp1 = std::make_unique<saturn::Vdp1>(bus.get());
+
+		void vdp2Reg(uint32_t off, uint16_t v)
+		{
+			bus->vdp2Regs[off] = static_cast<uint8_t>(v >> 8);
+			bus->vdp2Regs[off + 1] = static_cast<uint8_t>(v & 0xFF);
+		}
+		// mode 2: a long a color, 00BBGGRR (Figure 3.10); modes 0 and 1: a word, 0 B5 G5 R5
+		void colorLong(uint16_t index, const Rgb& c)
+		{
+			const size_t o = static_cast<size_t>(index) * 4;
+			bus->cram[o] = 0; bus->cram[o + 1] = static_cast<uint8_t>(c[2]);
+			bus->cram[o + 2] = static_cast<uint8_t>(c[1]); bus->cram[o + 3] = static_cast<uint8_t>(c[0]);
+		}
+		void colorWord(uint16_t index, int r5, int g5, int b5)
+		{
+			const uint16_t w = static_cast<uint16_t>((b5 << 10) | (g5 << 5) | r5);
+			bus->cram[index * 2] = static_cast<uint8_t>(w >> 8);
+			bus->cram[index * 2 + 1] = static_cast<uint8_t>(w & 0xFF);
+		}
+		// One palette dot in the bank, switched to the display bank, composed over a plain background
+		Rgb compose(const Rgb& background)
+		{
+			const size_t o = static_cast<size_t>(DOT_Y * BANK_W + DOT_X) * 2;
+			bus->vdp1Fb[o] = static_cast<uint8_t>(INDEX >> 8);
+			bus->vdp1Fb[o + 1] = static_cast<uint8_t>(INDEX & 0xFF);
+			vdp1->_swapBanks();
+			std::vector<uint8_t> under(static_cast<size_t>(SCREEN_W * SCREEN_H * 4), 0);
+			for(size_t p = 0; p < under.size(); p += 4)
+			{
+				under[p] = static_cast<uint8_t>(background[0]);
+				under[p + 1] = static_cast<uint8_t>(background[1]);
+				under[p + 2] = static_cast<uint8_t>(background[2]);
+				under[p + 3] = 255;
+			}
+			const std::vector<uint8_t>& out = vdp1->compose(nullptr, &under, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
+			const size_t q = static_cast<size_t>(DOT_Y * SCREEN_W + DOT_X) * 4;
+			if(out[q + 3] != 255) return {-1, -1, -1};
+			return {out[q], out[q + 1], out[q + 2]};
+		}
+	};
+
+	int checks = 0;
+	int failed = 0;
+
+	void check(const char* name, const Rgb& got, const Rgb& want)
+	{
+		checks++;
+		if(got == want) { std::printf("ok   %s\n", name); return; }
+		failed++;
+		std::printf("FAIL %s: %d,%d,%d, expected %d,%d,%d\n", name, got[0], got[1], got[2], want[0], want[1], want[2]);
+	}
+
+	// Color RAM mode 2: the 8 bits of each channel come out as they are
+	void mode2(const char* name, const Rgb& c)
+	{
+		Rig rig;
+		rig.vdp2Reg(RAMCTL, 2 << CRMD_SHIFT);
+		rig.colorLong(INDEX, c);
+		check(name, rig.compose({0, 0, 0}), c);
+	}
+}
+
+int main()
+{
+	// control: mode 0, 5 bits a channel with three 0 bits below (p.42)
+	{
+		Rig rig;
+		rig.colorWord(INDEX, 31, 16, 1);
+		check("control: mode 0, 5 bits a channel", rig.compose({0, 0, 0}), {248, 128, 8});
+	}
+	mode2("mode 2, a full channel stays 255", {255, 129, 7});
+	mode2("mode 2, the low three bits", {1, 2, 4});
+
+	// color calculation by adding (CCMD): top and second image added, saturating at FFH (p.235)
+	{
+		Rig rig;
+		rig.vdp2Reg(RAMCTL, 2 << CRMD_SHIFT);
+		rig.vdp2Reg(CCCTL, CCCTL_SPCCEN | CCCTL_CCMD);
+		rig.colorLong(INDEX, {255, 129, 7});
+		check("mode 2, added to the background", rig.compose({3, 3, 100}), {255, 132, 107});
+	}
+	// color calculation by ratio, two equal images: any weighting of 255 with 255 is 255, whatever the arithmetic of
+	// the 32nds is (#169)
+	{
+		Rig rig;
+		rig.vdp2Reg(RAMCTL, 2 << CRMD_SHIFT);
+		rig.vdp2Reg(CCCTL, CCCTL_SPCCEN);
+		rig.vdp2Reg(CCRSA, 15);
+		rig.colorLong(INDEX, {255, 255, 255});
+		check("mode 2, half and half with an equal background", rig.compose({255, 255, 255}), {255, 255, 255});
+	}
+
+	std::printf("%d checks, %d failed\n", checks, failed);
+	return failed ? 1 : 0;
+}
