@@ -638,6 +638,8 @@ public:
     uint32_t _scspWordWritten(uint32_t base, uint32_t off, uint32_t val, int size);
     uint32_t _scspTimWritten(uint32_t base, uint32_t off, uint32_t val, int size);
     void _scspRefreshCa();
+    // #291: the bits of the SCSP register word at `word` (even) that a read gives back; write-only ones read 0.
+    static uint32_t _scspReadMask(uint32_t word);
     void _scspDma();
     void scspWrite(uint32_t off, uint32_t val, int size);
     void scspTick(uint32_t samples);

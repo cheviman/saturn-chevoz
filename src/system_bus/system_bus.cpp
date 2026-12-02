@@ -3662,6 +3662,39 @@ static constexpr uint8_t BUS_MIDI_MOEMP = 0x08;    // bit 11
 static constexpr uint8_t BUS_MIDI_MIEMP = 0x01;    // bit 8
 static constexpr uint32_t BUS_SCI_MIDI_OUT = 0x200;   // SCIPD/MCIPD bit 9 (p. 97, Figure 4.63)
 
+// The bits a read gives back, a word at a time (#291; _scspReadMask says each one's page). Slots: 32 bytes each
+// from $000 (Figure 4.2), KYONEX bit 12 of the first word. The common control registers: $400-$42F (Figure 4.3).
+static constexpr uint32_t SCSP_SLOT_BYTES = 0x20;
+static constexpr uint32_t SCSP_KYONEX = 0x1000;
+static constexpr uint32_t SCSP_COMMON_FIRST = 0x400;
+static constexpr uint32_t SCSP_COMMON_END = 0x430;
+static constexpr uint16_t SCSP_COMMON_READ_MASK[(SCSP_COMMON_END - SCSP_COMMON_FIRST) / 2] = {
+	0xFEF0,   // $400: DAC18B (bit 8) and MVOL (3-0) write-only
+	0xFE00,   // $402: RBL (8-7) and RBP (6-0) write-only
+	0xFFFF,   // $404: the MIDI flags and MIBUF, read-only
+	0xFF00,   // $406: MOBUF (7-0) write-only
+	0x07FF,   // $408: MSLC (15-11) write-only; CA and the envelope read
+	0xFFFF,   // $40A
+	0xFFFF,   // $40C
+	0xFFFF,   // $40E
+	0xFFFF,   // $410
+	0x0001,   // $412: DMEA (15-1) write-only
+	0x0001,   // $414: DMEA (15-12) and DRGA (11-1) write-only
+	0xF001,   // $416: DTLG (11-1) write-only; DGATE, DDIR, DEXE read
+	0xF800,   // $418: TACTL (10-8) and TIMA (7-0) write-only
+	0xF800,   // $41A: TBCTL and TIMB
+	0xF800,   // $41C: TCCTL and TIMC
+	0xFFFF,   // $41E: SCIEB
+	0xFFFF,   // $420: SCIPD
+	0xF800,   // $422: SCIRE (10-0) write-only
+	0xFF00,   // $424: SCILV0 (7-0) write-only
+	0xFF00,   // $426: SCILV1
+	0xFF00,   // $428: SCILV2
+	0xFFFF,   // $42A: MCIEB, taken as readable (see _scspReadMask)
+	0xFFFF,   // $42C: MCIPD
+	0xF800,   // $42E: MCIRE (10-0) write-only
+};
+
 // ==== chunk system_bus_12 ====
 uint32_t SystemBus::scspRead(uint32_t off, int size)
 {
@@ -3672,9 +3705,45 @@ uint32_t SystemBus::scspRead(uint32_t off, int size)
 	if(off < 0x406 && off + size > 0x404) this->_scspRefreshMidi();
 	// DSP internal buffers ($C00-$EBF): TEMP, MEMS and MIXS.
 	if(off >= 0xC00 && off < 0xEC0) this->_scspRefreshDsp(off);
-	//? Write-only bits read 0 (ST-077-R2 p. 35); here every other bit reads what was written, and the manual's own
-	//? tables disagree on MCIEB and MCIRE: #291, for the console to decide.
-	return this->_readRegBE(this->scspRam.data(), off, size);
+	// Write-only bits read 0 (#291): the register keeps what was written, for the chip's own use, and only the read
+	// drops it (_scspReadMask).
+	const uint32_t v = this->_readRegBE(this->scspRam.data(), off, size);
+	uint32_t mask = 0;
+	for(int i = 0; i < size; i++)
+	{
+		const uint32_t b = off + static_cast<uint32_t>(i);
+		const uint32_t m16 = _scspReadMask(b & ~1u);
+		mask = (mask << 8) | ((b & 1) ? (m16 & 0xFF) : (m16 >> 8));
+	}
+	return v & mask;
+}
+
+// THE BITS A READ GIVES (#291). Reading a write-only register (bit) returns 0B
+// (ST-077-R2 p. 35), and each register's text marks it (R), (W) or (R/W). The write-only ones, read as 0:
+//   - KYONEX, bit 12 of each slot's first word (p. 35): the slots' other bits are (R/W) (pp. 35-84).
+//   - DAC18B, bit 8 of $400 (p. 88), and MVOL, bits 3-0 (p. 88). MEM4MB (bit 9) has no mark (Table 4.4, p. 29):
+//     it reads back. VER (bits 7-4) is the version, read-only, and keeps what it keeps now.
+//   - RBL and RBP, bits 8-0 of $402 (p. 103).
+//   - MOBUF, bits 7-0 of $406 (p. 92). MIBUF and the MIDI flags are (R) and come from the FIFOs (_scspRefreshMidi).
+//   - MSLC, bits 15-11 of $408 (p. 89). CA (R) and the envelope under it come from the slot (_scspRefreshCa).
+//   - DMEA, DRGA and DTLG (p. 102): $412 bits 15-1, $414 bits 15-1, $416 bits 11-1. DGATE, DDIR and DEXE (bits 14-12
+//     of $416) are (R/W) (pp. 101-102).
+//   - TACTL/TIMA, TBCTL/TIMB, TCCTL/TIMC, bits 10-0 of $418, $41A and $41C (pp. 92-94).
+//   - SCIRE, bits 10-0 of $422 (p. 96), and SCILV0-2, bits 7-0 of $424-$428 (p. 99, Figure 4.65 marks each W).
+//   - MCIRE, bits 10-0 of $42E: its text says (R) (p. 97) and Figure 4.63 (p. 97) W. Taken as write-only, as its
+//     twin SCIRE is in both: a reset flag has nothing to give back.
+//   MCIEB ($42A) is (R) in its text and W in Figure 4.63, and it must be written to enable anything: taken as
+//   readable, as its twin SCIEB is (R/W) in both. SCIPD and MCIPD are (R) but bit 5 (R/W) (p. 96, Figure 4.63), and
+//   their writes are handled in scspWrite.
+//? The console isn't measured (#291 asks a disc that writes $400-$42F and reads them back from both CPUs): a
+//? driver that reads one of these to change one bit and writes it back now writes 0 to the others. The SCSP's DMA
+//? from the registers (DDIR 1, _scspDma) reads through here too, so it moves 0 for these bits: the manual's rule
+//? names no reader. Bits a register's figure leaves blank read what was written, as before.
+uint32_t SystemBus::_scspReadMask(uint32_t word)
+{
+	if(word < SCSP_COMMON_FIRST) return ((word & (SCSP_SLOT_BYTES - 1)) == 0) ? (0xFFFFu & ~SCSP_KYONEX) : 0xFFFFu;
+	if(word >= SCSP_COMMON_END) return 0xFFFFu;
+	return SCSP_COMMON_READ_MASK[(word - SCSP_COMMON_FIRST) >> 1];
 }
 
 // TEMP ($C00), MEMS ($E00) and MIXS ($E80) are part of the map: the DSP internal

@@ -200,6 +200,11 @@ add_test(NAME scsp_slots COMMAND test_scsp_slots)
 add_executable(test_scsp_timers tests/scsp/timers.cpp)
 target_link_libraries(test_scsp_timers PRIVATE saturn_core)
 add_test(NAME scsp_timers COMMAND test_scsp_timers)
+# The SCSP's write-only bits read 0 (#291, ST-077-R2 p. 35): each one written and read back through the 68000's and
+# the SH-2's reads; the readable bits beside them are the control.
+add_executable(test_scsp_readback tests/scsp/readback.cpp)
+target_link_libraries(test_scsp_readback PRIVATE saturn_core)
+add_test(NAME scsp_readback COMMAND test_scsp_readback)
 
 # VDP2 8x8 and 16x16 cells, flipped and not, on NBG0 and RBG0, against htmlsaturn's frame (#64). The case
 # file is generated (not in the repo): node tests/vdp2/export-cells.mjs <htmlsaturn> build/vdp2-cells.txt
