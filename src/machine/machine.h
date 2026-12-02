@@ -2,7 +2,7 @@
  *    Name:         machine.h
  *    Description:  The emulated console as one machine: its chips, the frame loop, the BIOS and the disc loader, shared
  *                  by saturn_headless and saturn's window (#261: one loader, not two).
- *    Version:      0.3.2
+ *    Version:      0.3.3
  *    Created:      29-11-2026
  *    Modified:     02-12-2026
  *    Author:       Sebastian Toyos
@@ -129,8 +129,8 @@ namespace machine
 	// 2: the padded structs walk their members (StateIo's wholeBytes). 3: the SCU DMA's transfers still to end and the
 	// cycle its engine is free from (#326), with the scheduler's fifth event. 4: the FTCSR flags each SH-2 has read
 	// (#327). 5: the FRT's TEMP (#313). 6: the SCI's, the WDT's and the DMAC's status
-	// flags each SH-2 has read (#360).
-	const uint32_t STATE_VERSION = 6;
+	// flags each SH-2 has read (#360). 7: each queued interrupt's source, the on-chip ones held as levels (#268).
+	const uint32_t STATE_VERSION = 7;
 	std::vector<uint8_t> saveState();
 	void loadState(const std::vector<uint8_t>& bytes);
 	// The product number a state was saved with, without loading it ("" when the bytes aren't a state).

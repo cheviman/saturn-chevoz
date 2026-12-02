@@ -144,6 +144,13 @@ add_executable(test_sh2_status_flags tests/sh2/status_flags.cpp)
 target_link_libraries(test_sh2_status_flags PRIVATE saturn_core)
 add_test(NAME sh2_status_flags COMMAND test_sh2_status_flags)
 
+# The SH-2's on-chip interrupt requests (#268): each a level held while its flag and enable bit are 1, so a handler
+# that returns without clearing the flag is taken again and a flag or enable cleared before service withdraws it, and
+# within a level table 5.4's order, from the SH7604 hardware manual's 5.2.5 and table 5.4. Needs no exported file.
+add_executable(test_sh2_irq_level tests/sh2/irq_level.cpp)
+target_link_libraries(test_sh2_irq_level PRIVATE saturn_core)
+add_test(NAME sh2_irq_level COMMAND test_sh2_irq_level)
+
 # The SH-2's exceptions of a program's error (#72): address errors (vectors 9 and 10) and undefined code
 # (vectors 4 and 6), with the vector, the stacked SR and PC and R15 written from the SH7604 hardware
 # manual's section 4; every one of the 65,536 codes against the manual's instruction codes. Needs no

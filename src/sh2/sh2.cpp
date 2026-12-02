@@ -2,7 +2,7 @@
  *    Name:         sh2.cpp
  *    Description:  The SH-2, ported line for line from htmlsaturn's sh2.js (comments kept). Its instructions'
  *                  code is in sh2-ops.h, one handler each, which execute() dispatches to (#56).
- *    Version:      0.2.11
+ *    Version:      0.2.12
  *    Created:      16-11-2026
  *    Modified:     02-12-2026
  *    Author:       Sebastian Toyos
@@ -218,6 +218,33 @@ static const std::array<uint8_t, 65536> SH2_CYCLES = []()
 #define INTC_IPRA_LOW		0xE3
 #define INTC_VCRWDT_WITV	0xE4
 #define INTC_VCRWDT_BCMV	0xE5
+// The rest of the interrupt controller's registers the on-chip lines take their level and vector from (#268), each
+// the offset of the byte that holds it: IPRA's bits 15-12 (DIVU) and 11-8 (DMAC) are the byte at 0xFEE2 (5.3.1,
+// p. 89); IPRB's bits 15-12 (SCI) and 11-8 (FRT) the byte at 0xFE60 (5.3.2, p. 90); VCRA's SERV (ERI) and SRXV (RXI)
+// (5.3.4, p. 91), VCRB's STXV and STEV (5.3.5, p. 92), VCRC's FICV and FOCV (5.3.6, p. 93), VCRD's FOVV (5.3.7,
+// p. 94): bits 14-8 the upper byte, bits 6-0 the lower.
+#define INTC_IPRA_HIGH		0xE2
+#define INTC_IPRB		0x60
+#define INTC_VCRA_SERV		0x62
+#define INTC_VCRA_SRXV		0x63
+#define INTC_VCRB_TXI		0x64
+#define INTC_VCRB_TEI		0x65
+#define INTC_VCRC_FICV		0x66
+#define INTC_VCRC_FOCV		0x67
+#define INTC_VCRD_FOVV		0x68
+#define INTC_VCRD_END		0x6A	// one past VCRD
+#define INTC_IPRA_END		0xE6	// one past VCRWDT, after IPRA
+#define VECTOR_MASK		0x7F	// a vector number register's seven bits
+#define LEVEL_MASK		0xF
+// The flags and enable bits of each line. TIER's enable bits are FTCSR's flags' own bits (11.2.4, 11.2.5): ICIE and
+// ICF bit 7, OCIAE and OCFA bit 3, OCIBE and OCFB bit 2, OVIE and OVF bit 1.
+#define FRT_TIER		0x10
+#define FRT_ICF			0x80
+#define FRT_OCF			0x0C	// OCFA and OCFB: one OCI line (table 5.4)
+#define FRT_OVF			0x02
+#define CHCR_IE			0x4	// CHCR bit 2: the transfer end interrupt (9.2.4, p. 240)
+#define DVCR_OVF		0x1	// DVCR bit 0 (10.2.3, p. 290)
+#define DVCR_OVFIE		0x2	// DVCR bit 1
 // RTCSR's CKS2-CKS0 (7.2.5, p. 147): 000 count-up disabled, then CLK/4, /16, /64, /256, /1024, /2048 and
 // /4096, as the shift of the CPU clock (the SH7604's CLK is the clock the CPU's cycles count).
 static const uint32_t RTC_SHIFT[8] = { 0, 2, 4, 6, 8, 10, 11, 12 };
@@ -406,12 +433,14 @@ Sh2::Sh2(Bus& bus, const char* name)
 	this->_resetInternalReg();
 }
 // ---- from fix_b.cpp.txt ----
+// An external request (the SCU's, on the IRL lines): one entry per vector, which leaves the queue when the CPU takes
+// it or when withdrawInterrupt takes it back. The on-chip modules' are _onchipLines's (#268).
 void Sh2::requestInterrupt(int32_t level, int32_t vector)
 	{
 		level &= 0xF; vector &= 0xFF;
 		for(auto& q : this->irqPending)
-			if(q.vector == vector) { q.level = level; if(level > this->irqLevelMax) this->irqLevelMax = level; return; }
-		this->irqPending.push_back({ level, vector });
+			if(q.source == IRQ_EXTERNAL && q.vector == vector) { q.level = level; if(level > this->irqLevelMax) this->irqLevelMax = level; return; }
+		this->irqPending.push_back({ level, vector, IRQ_EXTERNAL });
 		// Highest level in the queue, so runDry can decide in O(1) whether there is something
 		// SERVABLE without walking it (see the comment on its guard).
 		if(level > this->irqLevelMax) this->irqLevelMax = level;
@@ -699,12 +728,8 @@ void Sh2::inputCapture()
 		auto& b = this->internalRegs;
 		this->_ftcsrSet(0x80);                 // ICF (Input Capture Flag)
 		b[0x18] = b[0x12]; b[0x19] = b[0x13];  // FICR = copy of the current FRC
-		// It also interrupts if TIER has ICIE (bit 7) enabled. The slave's dispatcher
-		// leaves it OFF (TIER=0x01) and polls the flag, so in practice
-		// this branch is not used; it stays anyway because Yabause has it and other games may
-		// need it. Level = IPRB>>8 (0x60), vector = VCRC>>8 (0x66).
-		if(b[0x10] & 0x80)
-			this->requestInterrupt(b[0x60] & 0xF, b[0x66] & 0x7F);
+		// It also interrupts if TIER has ICIE (bit 7) enabled: _ftcsrSet's line (#268). The slave's dispatcher
+		// leaves it OFF (TIER=0x01) and polls the flag. Level = IPRB>>8 (0x60), vector = VCRC>>8 (0x66).
 	}
 
 	// ---------- SH7604 on-chip FRT (Free-Running Timer) ----------
@@ -754,6 +779,7 @@ void Sh2::inputCapture()
 		auto& b = this->internalRegs;
 		if(!(b[FTCSR_OFF] & flag)) this->frt.flagsRead &= static_cast<uint8_t>(~flag);
 		b[FTCSR_OFF] |= flag;
+		this->_onchipLines();
 	}
 
 	// One FRC tick: increments and evaluates overflow and both output compares.
@@ -769,14 +795,10 @@ void Sh2::inputCapture()
 		uint32_t frc = (((b[0x12] << 8) | b[0x13]) + 1) & 0xFFFF;
 
 		// Overflow: OVF (FTCSR bit 1) is raised when going from H'FFFF to H'0000.
-		// Interrupts if OVIE (TIER bit 1). Vector FOVV = VCRD bits 14-8 (0xFFFFFE68).
-		if(frc == 0)
-		{
-			this->_ftcsrSet(0x02);
-			if(b[0x10] & 0x02) this->requestInterrupt(b[0x60] & 0xF, b[0x68] & 0x7F);
-		}
+		// Interrupts if OVIE (TIER bit 1): _ftcsrSet's line. Vector FOVV = VCRD bits 14-8 (0xFFFFFE68).
+		if(frc == 0) this->_ftcsrSet(0x02);
 
-		// Output compare A: OCFA (FTCSR bit 3), interrupts if OCIAE (TIER bit 3).
+		// Output compare A: OCFA (FTCSR bit 3), interrupts if OCIAE (TIER bit 3), through _ftcsrSet's line.
 		// The clear by CCLRA is applied AFTER evaluating comparator B: on the chip both
 		// look at the SAME FRC value on the same edge, so clearing first would
 		// force a match on an OCRB=0.
@@ -784,7 +806,6 @@ void Sh2::inputCapture()
 		if(frc == this->frt.ocra)
 		{
 			this->_ftcsrSet(0x08);
-			if(b[0x10] & 0x08) this->requestInterrupt(b[0x60] & 0xF, b[0x67] & 0x7F);
 			clear = (b[0x11] & 0x01) != 0;   // CCLRA (FTCSR bit 0): the FRC goes back to 0
 		}
 		// Output compare B: OCFB (FTCSR bit 2), interrupts if OCIBE (TIER bit 2). It shares
@@ -792,7 +813,6 @@ void Sh2::inputCapture()
 		if(frc == this->frt.ocrb)
 		{
 			this->_ftcsrSet(0x04);
-			if(b[0x10] & 0x04) this->requestInterrupt(b[0x60] & 0xF, b[0x67] & 0x7F);
 		}
 		if(clear) frc = 0;
 
@@ -891,10 +911,10 @@ static const uint32_t WDT_SHIFT[8] = { 1, 6, 7, 8, 9, 10, 12, 13 };
 		// OVF (WTCSR bit 7). Never raised in watchdog timer mode. Raised from 0, it has not been read as 1 yet (#360).
 		if(!(b[WDT_WTCSR] & WTCSR_OVF)) this->wdt.ovfRead = false;
 		b[WDT_WTCSR] |= WTCSR_OVF;
-		// Level = IPRA bits 7-4 (WDTIP, 0xFFFFFEE2) and vector = VCRWDT bits 14-8
+		// ITI, held while OVF is 1 (#268). Level = IPRA bits 7-4 (WDTIP, 0xFFFFFEE2) and vector = VCRWDT bits 14-8
 		// (WITV, 0xFFFFFEE4). IPRA is a big-endian word: its bits 7-4 are the
 		// HIGH nibble of the byte at 0xFEE3.
-		this->requestInterrupt((b[0xE3] >> 4) & 0xF, b[0xE4] & 0x7F);
+		this->_onchipLines();
 	}
 
 	// Overflow in WATCHDOG mode (WT/IT=1): WOVF and, with RSTE, internal reset of the chip.
@@ -968,6 +988,7 @@ static const uint32_t WDT_SHIFT[8] = { 1, 6, 7, 8, 9, 10, 12, 13 };
 			const bool clearOvf = !(data & WTCSR_OVF) && this->wdt.ovfRead;
 			b[0x80] = ((b[0x80] & WTCSR_OVF) && !clearOvf ? WTCSR_OVF : 0) | (data & 0x67) | 0x18;
 			if(clearOvf) this->wdt.ovfRead = false;
+			this->_onchipLines();   // a cleared OVF drops ITI (#268)
 			// Reset puts H'00 into WTCNT, and clearing the TME bit to 0 does the same.
 			// Yabause does not do this: it only turns off its isenable flag and WTCNT
 			// stays where it was.
@@ -1038,47 +1059,32 @@ static const uint32_t WDT_SHIFT[8] = { 1, 6, 7, 8, 9, 10, 12, 13 };
 		const uint32_t turn = (cor == 0) ? RTC_TURN : cor;
 		b[RTCNT_BYTE] = ((ticks - dist) % turn) & (RTC_TURN - 1);
 		b[RTCSR_BYTE] |= RTCSR_CMF;
-		this->_rtcLine();
+		// The CMI line: per section 7.2.7 (p. 148) the interrupt request stays asserted until CMF in RTSCR is cleared,
+		// and only while CMIE enables it (7.2.5): _onchipLines (#268).
+		this->_onchipLines();
 	}
 
-	// The CMI line: the request is held asserted for as long as CMF in RTSCR remains set
-	// (7.2.7, p. 148), and only while CMIE enables it (7.2.5). Called when CMF or CMIE change: with both at 1
-	// the interrupt is requested (requestInterrupt keeps one entry per vector), otherwise a request not yet
-	// served is withdrawn.
-	//? A served request is taken out of the queue, and it is asked again only when CMF or CMIE are written
-	//? or the next match comes: a handler that returns with CMF still 1 is not interrupted again at once, as
-	//? the level would do. The FRT's and the WDT's interrupts are modelled the same way (#268).
-	//? When WDT and BSC interrupts happen at the same time the WDT's has priority (5.3.1, p. 89): the queue
-	//? takes the first of the same level, not that order (#268).
-	void Sh2::_rtcLine()
-	{
-		auto& b = this->internalRegs;
-		const int32_t vector = b[INTC_VCRWDT_BCMV] & 0x7F;
-		if((b[RTCSR_BYTE] & RTCSR_CMF) && (b[RTCSR_BYTE] & RTCSR_CMIE))
-		{
-			this->requestInterrupt((b[INTC_IPRA_LOW] >> 4) & 0xF, vector);
-			return;
-		}
-		//? With BCMV equal to WITV the queue can't tell the two apart: the request is left, it may be the WDT's.
-		if(vector == (b[INTC_VCRWDT_WITV] & 0x7F)) return;
-		this->withdrawInterrupt(vector);
-	}
-
-	// Takes back a request not served yet: a source whose line drops before the CPU accepts it no longer asks (the
-	// on-chip modules' lines here, the SCU's for its status and mask, #275). Returns whether it was waiting.
+	// Takes back an external request not served yet: the SCU's line drops for its status and mask before the CPU
+	// accepts it (#275). Returns whether it was waiting. The on-chip modules' lines are withdrawn by _onchipLines.
 	bool Sh2::withdrawInterrupt(int32_t vector)
 	{
 		vector &= 0xFF;
 		for(size_t i = 0; i < this->irqPending.size(); i++)
 		{
-			if(this->irqPending[i].vector != vector) continue;
+			if(this->irqPending[i].source != IRQ_EXTERNAL || this->irqPending[i].vector != vector) continue;
 			this->irqPending.erase(this->irqPending.begin() + i);
-			int32_t mx = -1;
-			for(const auto& q : this->irqPending) if(q.level > mx) mx = q.level;
-			this->irqLevelMax = mx;
+			this->_irqMaxRecalc();
 			return true;
 		}
 		return false;
+	}
+
+	// The highest level in the queue, cached for runDry and step() (irqLevelMax).
+	void Sh2::_irqMaxRecalc()
+	{
+		int32_t mx = -1;
+		for(const auto& q : this->irqPending) if(q.level > mx) mx = q.level;
+		this->irqLevelMax = mx;
 	}
 
 	// Writing the BSC's registers from BCR2 to RTCOR (BCR1 is apart, for its MASTER bit). A write is a
@@ -1115,7 +1121,7 @@ static const uint32_t WDT_SHIFT[8] = { 1, 6, 7, 8, 9, 10, 12, 13 };
 		// Selecting a clock through the CKS2-CKS0 bits makes RTCNT count up from whatever value it holds
 		// at that point (7.5.7, p. 174): the counter is left as it is; the prescaler starts again.
 		if((b[RTCSR_BYTE] & static_cast<uint32_t>(RTCSR_CKS)) != cksBefore){ this->rtc.remainder = 0; this->_rtcRecalc(); }
-		this->_rtcLine();
+		this->_onchipLines();
 	}
 
 	// CPU power-on (Yabause's SH2PowerOn): loads the PC and the stack pointer from the
@@ -1737,15 +1743,12 @@ void Sh2::writeLong(uint32_t addr, uint32_t value) { if(this->ubc.data) this->_u
 #define SSR_TDRE	0x80	// TDRE: TDR holds no valid data
 #define SSR_TEND	0x04	// TEND: the transmission ended
 #define SSR_MPBT	0x01	// MPBT: the multiprocessor bit to send, read/write
+#define SSR_RDRF	0x40	// RDRF: RDR holds received data
+#define SSR_ERRORS	0x38	// ORER, FER and PER: the receive errors, whose interrupt is ERI (13.4, p. 380)
+#define SCR_RIE		0x40	// RIE: the receive interrupts (RXI and ERI) enabled (13.2.6, p. 339)
 // TDRE, RDRF, ORER, FER and PER: per the manual (13.2.7, p. 342; TDRE's own, p. 343; #360), each of these
 // flags can be reset to 0 only after it has been read once following its transition to 1. TEND and MPB are read only.
 #define SSR_FLAGS	0xF8
-// The transmitter's interrupts (#351): their level is IPRB's bits 15-12 (5.3.2, p. 90; table 5.4, p. 88) and
-// their vectors VCRB's (5.3.5, pp. 92-93): TXI's in bits 14-8 (STXV), TEI's in bits 6-0 (STEV). Each define
-// is the offset of the byte that holds it.
-#define INTC_IPRB_HIGH	0x60
-#define INTC_VCRB_STXV	0x64
-#define INTC_VCRB_STEV	0x65
 #define SCI_ASKS_TXI	0x01	// _sciAsks's bits
 #define SCI_ASKS_TEI	0x02
 
@@ -1782,6 +1785,58 @@ void Sh2::writeLong(uint32_t addr, uint32_t value) { if(this->ubc.data) this->_u
 //? step 3 and figure 13.6 put the check: a program that clears TDRE during the stop bit gets its
 //? character one character later than the chip would send it. No measurement decides it yet.
 //ok, 22-11-2026
+// The on-chip modules' interrupt requests (#268). Per 7.2.7, p. 148, the CMF bit in RTSCR staying set
+// keeps the request asserted; the other modules' flags behave the same way: each request is a line,
+// held while its flag and its enable bit are both 1, dropped when either is cleared, by the program or by the
+// module. So a handler that returns (RTE lowers the mask) with the flag still 1 is interrupted again, and a flag
+// cleared before the CPU takes the request withdraws it. The queue keeps one entry per line that holds, with the
+// level and vector the interrupt controller gives it now; step() takes the highest level above the mask, and
+// within a level the default priority of table 5.4 (pp. 87-88), IrqSource's order: within IPRA's DMAC unit
+// channel 0 before 1 and in its WDT unit the WDT's ITI before the BSC's CMI (5.3.1, p. 89); the SCI's ERI, RXI,
+// TXI, TEI; the FRT's ICI, OCI, OVI. An entry the CPU takes stays while its line holds.
+// Called after every change of a flag, an enable bit, a level or a vector: the modules raising their flags, the
+// program's writes to their registers and to the interrupt controller's.
+//? A line at level 0 is never accepted ("a reset assigns priority level 0", 5.2.5, p. 86, and IMASK is never
+//? below 0), so it is not queued.
+//? The ITI line is OVF alone: the WDT has no enable bit, OVF "is not set in watchdog timer mode" (12.2.2, p. 322),
+//? and whether WT/IT set to 1 with OVF still 1 withdraws ITI is not said.
+void Sh2::_onchipLines()
+{
+	const auto& b = this->internalRegs;
+	const uint8_t tier = b[FRT_TIER], ftcsr = b[FTCSR_OFF], scr = b[SCI_SCR], ssr = b[SCI_SSR];
+	const uint8_t rtcsr = b[RTCSR_BYTE];
+	const int32_t divuLevel = (b[INTC_IPRA_HIGH] >> 4) & LEVEL_MASK, dmacLevel = b[INTC_IPRA_HIGH] & LEVEL_MASK;
+	const int32_t wdtLevel = (b[INTC_IPRA_LOW] >> 4) & LEVEL_MASK;
+	const int32_t sciLevel = (b[INTC_IPRB] >> 4) & LEVEL_MASK, frtLevel = b[INTC_IPRB] & LEVEL_MASK;
+	const uint32_t chcrEnd = CHCR_TE | CHCR_IE;
+	struct Line
+	{
+		bool on;
+		int32_t level;
+		int32_t vector;
+	};
+	// By IrqSource, from IRQ_DIVU on.
+	const Line lines[IRQ_SOURCES - IRQ_DIVU] = {
+		{ (this->divu.dvcr & DVCR_OVF) && (this->divu.dvcr & DVCR_OVFIE), divuLevel, static_cast<int32_t>(this->divu.vcrdiv & VECTOR_MASK) },
+		{ (this->dmac.chcr[0] & chcrEnd) == chcrEnd, dmacLevel, static_cast<int32_t>(this->dmac.vcrdma[0] & VECTOR_MASK) },
+		{ (this->dmac.chcr[1] & chcrEnd) == chcrEnd, dmacLevel, static_cast<int32_t>(this->dmac.vcrdma[1] & VECTOR_MASK) },
+		{ (b[WDT_WTCSR] & WTCSR_OVF) != 0, wdtLevel, b[INTC_VCRWDT_WITV] & VECTOR_MASK },
+		{ (rtcsr & RTCSR_CMF) && (rtcsr & RTCSR_CMIE), wdtLevel, b[INTC_VCRWDT_BCMV] & VECTOR_MASK },
+		{ (scr & SCR_RIE) && (ssr & SSR_ERRORS), sciLevel, b[INTC_VCRA_SERV] & VECTOR_MASK },
+		{ (scr & SCR_RIE) && (ssr & SSR_RDRF), sciLevel, b[INTC_VCRA_SRXV] & VECTOR_MASK },
+		{ (scr & SCR_TIE) && (ssr & SSR_TDRE), sciLevel, b[INTC_VCRB_TXI] & VECTOR_MASK },
+		{ (scr & SCR_TEIE) && (ssr & SSR_TEND), sciLevel, b[INTC_VCRB_TEI] & VECTOR_MASK },
+		{ (tier & ftcsr & FRT_ICF) != 0, frtLevel, b[INTC_VCRC_FICV] & VECTOR_MASK },
+		{ (tier & ftcsr & FRT_OCF) != 0, frtLevel, b[INTC_VCRC_FOCV] & VECTOR_MASK },
+		{ (tier & ftcsr & FRT_OVF) != 0, frtLevel, b[INTC_VCRD_FOVV] & VECTOR_MASK },
+	};
+	auto& q = this->irqPending;
+	q.erase(std::remove_if(q.begin(), q.end(), [](const Irq& e) { return e.source >= IRQ_DIVU; }), q.end());
+	for(int32_t i = 0; i < IRQ_SOURCES - IRQ_DIVU; i++)
+		if(lines[i].on && lines[i].level > 0) q.push_back({ lines[i].level, lines[i].vector, IRQ_DIVU + i });
+	this->_irqMaxRecalc();
+}
+
 void Sh2::_sciPutToDay()
 {
 	Sci& s = this->sci;
@@ -1814,36 +1869,20 @@ uint32_t Sh2::_sciAsks() const
 		| ((b[SCI_SSR] & SSR_TEND) && (b[SCI_SCR] & SCR_TEIE) ? SCI_ASKS_TEI : 0);
 }
 
-// Called after each change of TDRE, TEND, TIE or TEIE, with what _sciAsks gave before it: an interrupt newly
-// asked for is requested, and one no longer asked for is withdrawn if the CPU hasn't taken it (the request can
-// be cleared by zeroing TDRE, or by zeroing TIE, 13.2.6, p. 339; TEI's note, p. 341). A program with
-// TIE and TEIE at 0 never gets past the comparison.
+// Called after each change of TDRE, TEND, TIE or TEIE, with what _sciAsks gave before it: TXI and TEI are lines of
+// their flag and enable bit (per 13.2.6, p. 339 the request drops when you reset TDRE to 0 or disable TIE; see the
+// TEI note, p. 341), so when either changes _onchipLines puts the queue in step (#268). A program with TIE and TEIE
+// at 0 never gets past the comparison.
 //? TIE set to 1 with TDRE already 1 asks at once. 13.3.2 (step 2, p. 359) only speaks of the load that sets
 //? TDRE, but the rules above clear the request by its flag or its enable bit, as a level's. Not measured.
-//? A request taken by the CPU with its flag still 1 is not asked again at the RTE, as the level would (#268).
 //? TEI's note also clears its request when TDRE is cleared: with TSR free the load that follows clears TEND,
 //? so it is the same here.
-//
-// With one vector for both (STXV equal to STEV) the two requests are one entry of the queue, which keeps one per
-// vector. Requests reach the interrupt controller one by one (13.4, p. 380), so when one is no
-// longer asked for, the entry stays if the other still is (#367). With both asked for, TXI is served first (table
-// 5.4, p. 88: 1 against TEI's 0 within the SCI's level; table 13.13), and with one vector a program can't tell which
-// it got. Once the entry is served both requests have gone with it, where the controller would still have TEI's:
-// serving a request again while it is asked for is #268's.
+// Per 13.4, p. 380, each request goes to the interrupt controller on its own: with one vector for both
+// (STXV equal to STEV) each is still its own entry, TXI's first (table 5.4, p. 88; table 13.13), and with one vector a
+// program can't tell which it got (#367).
 void Sh2::_sciLines(uint32_t before)
 {
-	const uint32_t now = this->_sciAsks();
-	if(now == before) return;
-	const uint8_t* b = this->internalRegs.data();
-	const int32_t level = (b[INTC_IPRB_HIGH] >> 4) & 0xF;
-	const int32_t txi = b[INTC_VCRB_STXV] & 0x7F, tei = b[INTC_VCRB_STEV] & 0x7F;
-	// The withdrawals first, so one newly asked for with the same vector is requested. An entry the two share stays
-	// while either was asked for before and still is.
-	const bool shared = txi == tei && (before & now) != 0;
-	if(((before & ~now) & SCI_ASKS_TXI) && !shared) this->withdrawInterrupt(txi);
-	if(((before & ~now) & SCI_ASKS_TEI) && !shared) this->withdrawInterrupt(tei);
-	if((now & ~before) & SCI_ASKS_TXI) this->requestInterrupt(level, txi);
-	if((now & ~before) & SCI_ASKS_TEI) this->requestInterrupt(level, tei);
+	if(this->_sciAsks() != before) this->_onchipLines();
 }
 
 // Between frames, so --sci-out has the characters of the frame that ended (#149) without changing the machine
@@ -2080,6 +2119,7 @@ uint32_t Sh2::readInternal(uint32_t addr, uint32_t size)
 			const uint8_t clears = static_cast<uint8_t>(~value & FTCSR_FLAGS & this->frt.flagsRead);
 			f[0x11] = static_cast<uint8_t>((f[0x11] & FTCSR_FLAGS & ~clears) | (value & FTCSR_CCLRA));
 			this->frt.flagsRead &= static_cast<uint8_t>(~clears);
+			this->_onchipLines();   // a cleared flag drops its line (#268)
 			return;
 		}
 		// The SCI's SSR (0xFFFFFE04): SAME CLASS AS FTCSR, and we stored it raw.
@@ -2111,7 +2151,6 @@ uint32_t Sh2::readInternal(uint32_t addr, uint32_t size)
 		if(off == 0x04 && size == 1)
 		{
 			auto& b = this->internalRegs;
-			const uint32_t before = this->_sciAsks();
 			// The clear-with-zero ones: a 0 clears one only if it was read as 1 since it was raised (#360); writing 1
 			// leaves them as they were. MPBT is normal R/W; TEND and MPB are not overwritten.
 			const uint8_t old = b[SCI_SSR];
@@ -2135,8 +2174,9 @@ uint32_t Sh2::readInternal(uint32_t addr, uint32_t size)
 			if(!(b[SCI_SCR] & SCR_TE)) clears &= static_cast<uint8_t>(~SSR_TDRE);
 			b[SCI_SSR] = static_cast<uint8_t>((old & ~clears & ~SSR_MPBT) | (value & SSR_MPBT));
 			this->sci.flagsRead &= static_cast<uint8_t>(~clears);
-			// Before the load below, which sets TDRE again: its edge is another request.
-			this->_sciLines(before);
+			// Before the load below, which sets TDRE again. RDRF's and the errors' lines (RXI, ERI) too: no transmitter
+			// state shows them.
+			this->_onchipLines();
 			// TDR -> TSR: clearing TDRE is the signal that TDR holds valid data. The SCI moves it
 			// to TSR *when TSR is free*, and only then does TDRE go back to 1.
 			// If TSR is still busy with the previous character, TDRE stays at 0 and it is raised by
@@ -2151,8 +2191,9 @@ uint32_t Sh2::readInternal(uint32_t addr, uint32_t size)
 		{
 			case 0x100: this->divu.dvsr = static_cast<uint32_t>(v); return;                       // DVSR
 			case 0x104: this->divide32(v); return;                        // DVDNT: starts 32/32
-			case 0x108: this->divu.dvcr = value & 0x3; return;             // DVCR
-			case 0x10C: this->divu.vcrdiv = value & 0xFFFF; return;        // VCRDIV
+			// DVCR's OVF and OVFIE, and VCRDIV, are OVFI's line (#268).
+			case 0x108: this->divu.dvcr = value & 0x3; this->_onchipLines(); return;         // DVCR
+			case 0x10C: this->divu.vcrdiv = value & 0xFFFF; this->_onchipLines(); return;    // VCRDIV
 			case 0x110: this->divu.dvdnth = static_cast<uint32_t>(v); return;                     // DVDNTH
 			case 0x114: this->divide64(v); return;                        // DVDNTL: starts 64/32
 			case 0x118: this->divu.dvdntuh = static_cast<uint32_t>(v); return;                    // DVDNTUH
@@ -2164,14 +2205,14 @@ uint32_t Sh2::readInternal(uint32_t addr, uint32_t size)
 		{
 			auto& b = this->internalRegs;
 			const bool teBefore = (b[0x02] & 0x20) != 0;
-			const uint32_t before = this->_sciAsks();
 			if(size == 1) b[off] = value & 0xFF;
 			else { b[off] = (value >> 8) & 0xFF; b[(off + 1) & 0x1FF] = value & 0xFF; }
 			if(off <= 0x01) this->_sciRecalc();
 			// TDRE is set to 1 when the TE bit in SCR is cleared to 0: turning off
 			// the transmitter leaves it empty and stops TSR.
 			if(teBefore && !(b[0x02] & 0x20)){ this->_ssrSet(SSR_TDRE | SSR_TEND); this->sci.tsrUntil = 0; }
-			this->_sciLines(before);
+			// RIE's lines (RXI, ERI) as well as the transmitter's (#268).
+			this->_onchipLines();
 			return;
 		}
 		auto& b = this->internalRegs;
@@ -2183,6 +2224,11 @@ uint32_t Sh2::readInternal(uint32_t addr, uint32_t size)
 		}
 		// TCR (0x16) sets the FRT's cached prescaler: if the write touches it, recalculate.
 		if(off <= 0x16 && off + size > 0x16) this->_frtRecalc();
+		// TIER's enable bits and the interrupt controller's levels and vectors (IPRB, VCRA-VCRD; IPRA, VCRWDT) change
+		// the on-chip lines' requests (#268).
+		auto touches = [off, size](uint32_t first, uint32_t end) { return off < end && off + size > first; };
+		if(touches(FRT_TIER, FRT_TIER + 1) || touches(INTC_IPRB, INTC_VCRD_END) || touches(INTC_IPRA_HIGH, INTC_IPRA_END))
+			this->_onchipLines();
 		// CCR (0x92) turns the cache on/off (CE) and purges it (CP), once the write lands (_ccrWrite).
 		if(off <= CCR_OFF && off + size > CCR_OFF) this->_ccrWrite();
 		// The UBC's registers (#213): what the bus cycles are compared against is put together again.
@@ -2329,8 +2375,8 @@ uint32_t Sh2::readInternal(uint32_t addr, uint32_t size)
 		}
 		if(!asks) return false;
 		for(const auto& q : this->irqPending)
-			if(q.vector == VEC_USER_BREAK) return true;
-		this->irqPending.insert(this->irqPending.begin(), { UBC_LEVEL, VEC_USER_BREAK });
+			if(q.source == IRQ_BREAK) return true;
+		this->irqPending.insert(this->irqPending.begin(), { UBC_LEVEL, VEC_USER_BREAK, IRQ_BREAK });
 		if(UBC_LEVEL > this->irqLevelMax) this->irqLevelMax = UBC_LEVEL;
 		return true;
 	}
@@ -2367,11 +2413,8 @@ uint32_t Sh2::readInternal(uint32_t addr, uint32_t size)
 			if(!this->_ubcCycle(pc, 2, false, true, false, 0)) return;
 			if(!before || aeWaits || ((this->sr >> 4) & 0xF) >= UBC_LEVEL) return;
 			for(size_t i = 0; i < this->irqPending.size(); i++)
-				if(this->irqPending[i].vector == VEC_USER_BREAK) { this->irqPending.erase(this->irqPending.begin() + i); break; }
-			int32_t mx = -1;
-			for(const auto& q : this->irqPending)
-				if(q.level > mx) mx = q.level;
-			this->irqLevelMax = mx;
+				if(this->irqPending[i].source == IRQ_BREAK) { this->irqPending.erase(this->irqPending.begin() + i); break; }
+			this->_irqMaxRecalc();
 			this->_serveInterrupt(UBC_LEVEL, VEC_USER_BREAK);
 		}
 	}
@@ -2447,8 +2490,8 @@ uint32_t Sh2::_dmacValue(uint32_t off)
 			case 0x190: this->dmac.sar[1] = v; return;
 			case 0x194: this->dmac.dar[1] = v; return;
 			case 0x198: this->dmac.tcr[1] = v & 0xFFFFFF; return;
-			case 0x1A0: this->dmac.vcrdma[0] = v & 0xFFFF; return;
-			case 0x1A8: this->dmac.vcrdma[1] = v & 0xFFFF; return;
+			case 0x1A0: this->dmac.vcrdma[0] = v & 0xFFFF; this->_onchipLines(); return;   // the lines' vectors (#268)
+			case 0x1A8: this->dmac.vcrdma[1] = v & 0xFFFF; this->_onchipLines(); return;
 			// CHCR: arming the channel (DE=1, TE=0) with the DMAC enabled starts the
 			// transfer. It is THE trigger games wait for.
 			// TE is only cleared, by a 0 written after it was read as 1 (9.2.4, p. 240; table 9.2 note 1; #360): a 1
@@ -2464,6 +2507,7 @@ uint32_t Sh2::_dmacValue(uint32_t off)
 				const uint32_t te = (chcr & CHCR_TE) && !clearTe ? CHCR_TE : 0;
 				chcr = (v & 0xFFFF & ~static_cast<uint32_t>(CHCR_TE)) | te;
 				if(clearTe) this->dmac.teRead[channel] = false;
+				this->_onchipLines();   // TE and IE are the channel's line (#268)
 				if((this->dmac.dmaor & 7) == 1 && (chcr & 0x3) == 1) this->_dmaExecute();
 				return;
 			}
@@ -2605,29 +2649,20 @@ uint32_t Sh2::_dmacValue(uint32_t off)
 			if(left != 0) return;
 		}
 
-		// IE (bit 2): transfer end interrupt. The level comes from IPRA
-		// (bits 11-8) and the vector from the channel's VCRDMA.
-		if(chcr & 0x4)
-		{
-			const uint32_t ipra = this->readInternal(0xFFFFFEE2, 2) & 0xFFFF;
-			this->requestInterrupt((ipra >> 8) & 0xF, this->dmac.vcrdma[channel] & 0x7F);
-		}
-
 		// TE: transfer finished. It was 0 (the channel only runs with TE at 0): it has not been read as 1 yet (#360).
 		this->dmac.teRead[channel] = false;
 		this->dmac.chcr[channel] |= CHCR_TE;
+		// IE (bit 2): the transfer end interrupt, a line held while TE and IE are 1 (#268). The level comes from IPRA
+		// (bits 11-8) and the vector from the channel's VCRDMA.
+		this->_onchipLines();
 	}
 
-	// Division overflow: sets OVF and, if OVFIE is active, requests the interrupt.
-	// The level comes from IPRA (bits 15-12), which lives in the on-chip area (0xFFFFFEE2).
+	// Division overflow: sets OVF, and with OVFIE the OVFI line holds (#268). The level comes from IPRA (bits 15-12),
+	// which lives in the on-chip area (0xFFFFFEE2).
 	void Sh2::_divOverflow()
 	{
-		this->divu.dvcr |= 1;
-		if(this->divu.dvcr & 0x2)
-		{
-			const uint32_t ipra = this->readInternal(0xFFFFFEE2, 2) & 0xFFFF;
-			this->requestInterrupt((ipra >> 12) & 0xF, this->divu.vcrdiv & 0x7F);
-		}
+		this->divu.dvcr |= DVCR_OVF;
+		this->_onchipLines();
 	}
 
 	// DIVU: 32/32 division (triggered by writing DVDNT). Quotient -> DVDNTL/DVDNT,
@@ -2749,23 +2784,32 @@ SH2_STEP_INLINE int32_t Sh2::_stepBegin(StepFrame& frame)
 		// CPU out of a SLEEP done with IMASK at 15 (see requestNmi).
 		if(this->nmiPending)
 			this->_serveNmi();
-		// Serve the pending interrupt with the HIGHEST level above IMASK.
+		// Serve the pending interrupt with the HIGHEST level above IMASK, and within a level the first in table 5.4's
+		// default priority (IrqSource's order; 5.2.5, p. 86: equal levels keep that default order).
 		else if(this->irqPending.size() > 0)
 		{
 			const uint32_t imask = (this->sr >> 4) & 0xF;
 			int best = -1; uint32_t bestLevel = imask;
 			for(size_t i = 0; i < this->irqPending.size(); i++)
-				if(this->irqPending[i].level > bestLevel) { bestLevel = this->irqPending[i].level; best = (int)i; }
+			{
+				const auto& q = this->irqPending[i];
+				if(static_cast<uint32_t>(q.level) > bestLevel || (best >= 0 && static_cast<uint32_t>(q.level) == bestLevel && q.source < this->irqPending[best].source))
+				{
+					bestLevel = q.level; best = (int)i;
+				}
+			}
 			if(best >= 0)
 			{
 				const auto irq = this->irqPending[best];
-				this->irqPending.erase(this->irqPending.begin() + best);
-				// Recalculate the maximum: the highest one was just removed. It is O(n) but
-				// happens once per interrupt served, not per step.
-				int32_t mx = -1;
-				for(size_t i = 0; i < this->irqPending.size(); i++)
-					if(this->irqPending[i].level > mx) mx = (int32_t)this->irqPending[i].level;
-				this->irqLevelMax = mx;
+				// An on-chip module's request is its line: it stays while the flag and the enable bit hold, and is
+				// taken again once the mask is below its level (#268). The others leave when they are taken.
+				if(irq.source < IRQ_DIVU)
+				{
+					this->irqPending.erase(this->irqPending.begin() + best);
+					// Recalculate the maximum: the highest one was just removed. It is O(n) but
+					// happens once per interrupt served, not per step.
+					this->_irqMaxRecalc();
+				}
 				this->_serveInterrupt(irq.level, irq.vector);
 			}
 		}

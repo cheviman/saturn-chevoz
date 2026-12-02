@@ -5,7 +5,7 @@
  *                  A line-for-line port of htmlsaturn's sh2.js: the comments there carry the
  *                  hardware facts and are kept in sh2.cpp. The user break controller is not in
  *                  sh2.js: it is written from section 6 of the SH7604 hardware manual (#213).
- *    Version:      0.1.12
+ *    Version:      0.1.13
  *    Created:      16-11-2026
  *    Modified:     02-12-2026
  *    Author:       Sebastian Toyos
@@ -172,10 +172,33 @@ public:
 	bool slotIllegal; // the slot was undefined code: jumpDelayed takes vector 6 once the branch is done
 
 	// --- Interrupts ---
+	// Who asks for an interrupt, in the default priority of table 5.4 (SH7604 hardware manual, pp. 87-88), which
+	// orders the requests of one level: the user break, an external (IRL) request, then the on-chip modules' (#268).
+	enum IrqSource : int32_t
+	{
+		IRQ_BREAK = 0,
+		IRQ_EXTERNAL,
+		IRQ_DIVU,
+		IRQ_DMAC0,
+		IRQ_DMAC1,
+		IRQ_WDT_ITI,
+		IRQ_BSC_CMI,
+		IRQ_SCI_ERI,
+		IRQ_SCI_RXI,
+		IRQ_SCI_TXI,
+		IRQ_SCI_TEI,
+		IRQ_FRT_ICI,
+		IRQ_FRT_OCI,
+		IRQ_FRT_OVI,
+		IRQ_SOURCES
+	};
+	// An entry of the queue. An external request leaves it when the CPU takes it; an on-chip module's is its line,
+	// held while the module's flag and enable bit are 1 and taken again after RTE while it holds (#268).
 	struct Irq
 	{
 		int32_t level;
 		int32_t vector;
+		int32_t source;   // an IrqSource
 	};
 	std::vector<Irq> irqPending;
 	int32_t irqLevelMax;
