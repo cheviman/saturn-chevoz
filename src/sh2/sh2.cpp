@@ -1434,8 +1434,16 @@ void Sh2::_arrayWrite(uint32_t off, uint32_t value, uint32_t size)
 }
 
 // The address array (8.4.9, pp. 225-226): the entry comes from A9-A4 and the way from CCR's W1-W0.
+// A write goes to the way W1-W0 select, whatever any other way's tag: figure 8.11 takes the tag and V from the
+// address and compares nothing (#311's text speaks of "the way that matches"; the manual's selection is taken).
 //? It is accessed in longwords only (p. 225); a byte or word read gives those bytes of the longword here, a byte or
 //? word write is taken as the longword's: what the console does with them is not measured.
+//? W1-W0 written and the array read on the next instruction, with no read-back: the console gave the way selected
+//? before in sh2_cache's control disc (the write and the read in one longword, H'2601B794 and H'2601B796, running
+//? uncached) and the way just selected in sh2_cache (the write at 4n+2, the read in the next longword) (SAROO,
+//? 29-11-2026, sh2_cache 0.4.0, #243). Here the write lands CCR_LAND_STEPS later, so both give the way before, as the
+//? control did. That the fetch between the two is what lets the write land is read from the two discs' layouts, not
+//? measured on its own, so it is not modelled (#311). Janus reads CCR back, which gives the new way on both.
 uint32_t Sh2::_addressArrayRead(uint32_t addr, uint32_t size) const
 {
 	const uint32_t entry = (addr >> CACHE_LINE_SHIFT) & CACHE_ENTRY_MASK;
