@@ -217,6 +217,25 @@ namespace
 		// against what is expected, word for word. Returns what went wrong, or nothing
 		std::string run()
 		{
+			if(!draw()) return "the drawing did not finish";
+			int bad = 0;
+			char first[160] = {0};
+			for(int y = 0; y < BANK_H; y++)
+				for(int x = 0; x < BANK_W; x++)
+				{
+					const uint16_t got = dot(x, y), want = expected(x, y);
+					if(got == want) continue;
+					if(!bad++) std::snprintf(first, sizeof first, "first at (%d,%d): %04X, expected %04X", x, y, got, want);
+				}
+			if(!bad) return {};
+			char m[224];
+			std::snprintf(m, sizeof m, "%d words differ, %s", bad, first);
+			return m;
+		}
+
+		// the list drawn into the bank, for a case that checks only some dots (dot())
+		bool draw()
+		{
 			Cmd s;
 			s.ctrl = CTRL_SYS_CLIP; s.xc = sysXC; s.yc = sysYC;
 			write(SLOT_SYS_CLIP, s);
@@ -231,20 +250,7 @@ namespace
 			vram16(slot * CMD_BYTES, CMD_END);
 			for(const Cmd& c : afterEnd) write(++slot, c);
 			vdp1->_configureGeometry();
-			if(!vdp1->_drawCommands()) return "the drawing did not finish";
-			int bad = 0;
-			char first[160] = {0};
-			for(int y = 0; y < BANK_H; y++)
-				for(int x = 0; x < BANK_W; x++)
-				{
-					const uint16_t got = dot(x, y), want = expected(x, y);
-					if(got == want) continue;
-					if(!bad++) std::snprintf(first, sizeof first, "first at (%d,%d): %04X, expected %04X", x, y, got, want);
-				}
-			if(!bad) return {};
-			char m[224];
-			std::snprintf(m, sizeof m, "%d words differ, %s", bad, first);
-			return m;
+			return vdp1->_drawCommands();
 		}
 	};
 
@@ -1227,6 +1233,109 @@ namespace
 		check("Gouraud and half-transparency", "p.95", rig.run());
 	}
 
+	// Gouraud with a different entry at each vertex (#285): the values for R, G, and B interpolated across
+	// the four points (or two for lines) are added to the colour (p.64, Table 5.3 p.65), so the dot at
+	// a vertex takes that vertex's entry. The colour is 10H in every channel, which an entry e turns into e, so a
+	// vertex's dot is its entry as RGB code. Between the vertices only what the manual gives is checked: each channel
+	// within its two vertices' entries and never turning back. The control: the native stepped before each dot (and
+	// a line by its greedy length), so the first dot took a step from its vertex and the last stopped short.
+	constexpr uint16_t GRD_NEUTRAL = 0x10;
+	constexpr uint16_t GRD_VERTEX_A = grd(0x00, 0x1F, 0x10);
+	constexpr uint16_t GRD_VERTEX_B = grd(0x1F, 0x10, 0x00);
+	constexpr uint16_t GRD_VERTEX_C = grd(0x10, 0x00, 0x1F);
+	constexpr uint16_t GRD_VERTEX_D = grd(0x1F, 0x1F, 0x00);
+	constexpr uint16_t COLOUR_NEUTRAL = rgb(GRD_NEUTRAL, GRD_NEUTRAL, GRD_NEUTRAL);
+
+	// the dot at (x, y) against a vertex's entry; "" when it is the entry's RGB code
+	std::string vertexDot(const Rig& rig, const char* vertex, int x, int y, uint16_t entry)
+	{
+		const uint16_t got = rig.dot(x, y), want = static_cast<uint16_t>(RGB_MSB | entry);
+		if(got == want) return {};
+		char m[96];
+		std::snprintf(m, sizeof m, "vertex %s (%d,%d): %04X, expected %04X", vertex, x, y, got, want);
+		return m;
+	}
+
+	// a run of dots from one vertex's entry to another's: each channel within the two and monotonic
+	std::string betweenDots(const Rig& rig, int x0, int y0, int dx, int dy, int n, uint16_t from, uint16_t to)
+	{
+		for(int ch = 0; ch < 3; ch++)
+		{
+			const int a = (from >> (5 * ch)) & 0x1F, b = (to >> (5 * ch)) & 0x1F;
+			int prev = a;
+			for(int k = 0; k < n; k++)
+			{
+				const int v = (rig.dot(x0 + k * dx, y0 + k * dy) >> (5 * ch)) & 0x1F;
+				const bool inside = v >= std::min(a, b) && v <= std::max(a, b);
+				const bool onward = (b >= a) ? v >= prev : v <= prev;
+				if(!inside || !onward)
+				{
+					char m[128];
+					std::snprintf(m, sizeof m, "(%d,%d) channel %d is %02X between %02X and %02X after %02X", x0 + k * dx, y0 + k * dy, ch, v, a, b, prev);
+					return m;
+				}
+				prev = v;
+			}
+		}
+		return {};
+	}
+
+	// a line's two dots at its vertices take A's and B's entries (two points, p.64); the issue's example, 1FH to 00H
+	// over 16 dots, is its red channel
+	void calcGouraudLineVertices()
+	{
+		Rig rig;
+		rig.table16(GRD_ADDR, { GRD_VERTEX_B, GRD_VERTEX_A, GRD_NEUTRAL, GRD_NEUTRAL });
+		Cmd c = Rig::shape(CTRL_LINE, CC_GOURAUD, COLOUR_NEUTRAL, 40, 40, 55, 40);
+		c.grda = static_cast<uint16_t>(GRD_ADDR / ADDR_UNIT);
+		rig.list.push_back(c);
+		std::string what = rig.draw() ? std::string() : "the drawing did not finish";
+		if(what.empty()) what = vertexDot(rig, "A", 40, 40, GRD_VERTEX_B);
+		if(what.empty()) what = vertexDot(rig, "B", 55, 40, GRD_VERTEX_A);
+		if(what.empty()) what = betweenDots(rig, 40, 40, 1, 0, 16, GRD_VERTEX_B, GRD_VERTEX_A);
+		check("Gouraud on a line, each vertex its entry", "p.64, Table 5.3 p.65 (#285)", what);
+	}
+
+	// a polygon or a distorted sprite (CTRL_POLYGON or CTRL_DISTORTED) over (x0,y0)-(x0+15,y0+15), A to D clockwise
+	// from the upper left (Figure 8.3 p.142): each corner takes its vertex's entry, and the four edges run between
+	std::string gouraudQuad(uint16_t ctrl, int x0, int y0)
+	{
+		Rig rig;
+		rig.table16(GRD_ADDR, { GRD_VERTEX_A, GRD_VERTEX_B, GRD_VERTEX_C, GRD_VERTEX_D });
+		const int x1 = x0 + 15, y1 = y0 + 15;
+		Cmd c;
+		if(ctrl == CTRL_DISTORTED)
+		{
+			for(int r = 0; r < 16; r++)
+				for(int col = 0; col < 16; col++) rig.vram16(CHAR_ADDR + 2 * (r * 16 + col), COLOUR_NEUTRAL);
+			c = Rig::sprite(CTRL_DISTORTED, pmodMode(MODE_RGB) | CC_GOURAUD, 16, 16);
+			c.xa = x0; c.ya = y0; c.xb = x1; c.yb = y0; c.xc = x1; c.yc = y1; c.xd = x0; c.yd = y1;
+		}
+		else c = Rig::shape(CTRL_POLYGON, CC_GOURAUD, COLOUR_NEUTRAL, x0, y0, x1, y0, x1, y1, x0, y1);
+		c.grda = static_cast<uint16_t>(GRD_ADDR / ADDR_UNIT);
+		rig.list.push_back(c);
+		std::string what = rig.draw() ? std::string() : "the drawing did not finish";
+		if(what.empty()) what = vertexDot(rig, "A", x0, y0, GRD_VERTEX_A);
+		if(what.empty()) what = vertexDot(rig, "B", x1, y0, GRD_VERTEX_B);
+		if(what.empty()) what = vertexDot(rig, "C", x1, y1, GRD_VERTEX_C);
+		if(what.empty()) what = vertexDot(rig, "D", x0, y1, GRD_VERTEX_D);
+		if(what.empty()) what = betweenDots(rig, x0, y0, 1, 0, 16, GRD_VERTEX_A, GRD_VERTEX_B);
+		if(what.empty()) what = betweenDots(rig, x1, y0, 0, 1, 16, GRD_VERTEX_B, GRD_VERTEX_C);
+		if(what.empty()) what = betweenDots(rig, x0, y1, 1, 0, 16, GRD_VERTEX_D, GRD_VERTEX_C);
+		if(what.empty()) what = betweenDots(rig, x0, y0, 0, 1, 16, GRD_VERTEX_A, GRD_VERTEX_D);
+		return what;
+	}
+
+	void calcGouraudPolygonVertices()
+	{
+		check("Gouraud on a polygon, each vertex its entry", "p.64, Table 5.3 p.65 (#285)", gouraudQuad(CTRL_POLYGON, 40, 60));
+	}
+
+	void calcGouraudDistortedVertices()
+	{
+		check("Gouraud on a distorted sprite, each vertex its entry", "p.64-65, Table 5.3 p.65 (#285)", gouraudQuad(CTRL_DISTORTED, 80, 60));
+	}
+
 	// Figure 6.8 p.85: the mesh draws only where (x + y) is even
 	void calcMeshPolygon()
 	{
@@ -1348,6 +1457,9 @@ namespace
 		calcGouraudLine();
 		calcGouraudHalfLuminance();
 		calcGouraudHalfTransparency();
+		calcGouraudLineVertices();
+		calcGouraudPolygonVertices();
+		calcGouraudDistortedVertices();
 		calcMeshPolygon();
 		calcMeshSprite();
 		calcMeshLineOdd();

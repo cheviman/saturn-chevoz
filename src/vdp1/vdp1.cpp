@@ -1015,6 +1015,8 @@ namespace
 	constexpr uint32_t FLIP_H = 0x1;
 	// _drawPreviousStep before a line's first end code: no column
 	constexpr double NO_STEP = 123456789;
+	// The Gouraud walk's rounding error taken back before a table value is truncated (_gouraudEntry, #285)
+	constexpr double GOURAUD_SNAP = 1e-6;
 }
 
 void Vdp1::_precomputeCommand(const Command& cmd)
@@ -1377,14 +1379,23 @@ uint16_t Vdp1::_gouraudPixel(uint16_t pix)
 	const uint32_t colorMode = this->_gpMode;
 	if(colorMode != 5 && colorMode != 1 && (static_cast<int32_t>(this->_colLeft.g)) == 16 && (static_cast<int32_t>(this->_colLeft.b)) == 16)
 	{
-		int32_t c = (static_cast<int32_t>(this->_colLeft.r)) - 0x10;
+		int32_t c = _gouraudEntry(this->_colLeft.r) - 0x10;
 		if(c < 0) c = 0;
 		return (pix + c) & 0xFFFF;
 	}
 	return this->_color555(
-		this->_gouraudAdjust(pix & 0x001F, static_cast<int32_t>(this->_colLeft.r)),
-		this->_gouraudAdjust((pix & 0x03E0) >> 5, static_cast<int32_t>(this->_colLeft.g)),
-		this->_gouraudAdjust((pix & 0x7C00) >> 10, static_cast<int32_t>(this->_colLeft.b)));
+		this->_gouraudAdjust(pix & 0x001F, _gouraudEntry(this->_colLeft.r)),
+		this->_gouraudAdjust((pix & 0x03E0) >> 5, _gouraudEntry(this->_colLeft.g)),
+		this->_gouraudAdjust((pix & 0x7C00) >> 10, _gouraudEntry(this->_colLeft.b)));
+}
+
+// The table value the walk has reached, truncated. The walk adds a double step per dot, which misses an integer it
+// should land on by a few ulps (16/15 added fifteen times is 15.999...): GOURAUD_SNAP takes that back before the
+// truncation. A value the walk really reaches between two integers is at least 1/999 from both (the steps are
+// differences of integers over at most 999 dots, _iterateLine's cut), far above the snap (#285).
+int32_t Vdp1::_gouraudEntry(double v)
+{
+	return static_cast<int32_t>(std::floor(v + GOURAUD_SNAP));
 }
 
 // 8-bit framebuffer (TVMR TVM0=1).
@@ -1531,13 +1542,9 @@ void Vdp1::_drawLine(const Command& cmd, int32_t x1, int32_t y1, int32_t x2, int
 // cut the line when the texture's 2 end-codes were detected.
 bool Vdp1::_pixelDraw(int32_t x, int32_t y, int32_t i)
 {
-	this->_colLeft.r += this->_drawStepR; this->_colLeft.g += this->_drawStepG; this->_colLeft.b += this->_drawStepB;
 	// The dot's character column is _lineColumn's.
 	//? Only X: the rows a sprite drawn taller or shorter than its character shows are still floor(i * H / total)
 	//? (_drawQuad), which the figure doesn't show: the console with the link (#1-#3).
-	//? The colour steps before the first dot is drawn, so a line's or quad's first dot takes one step from its
-	//? vertex and a quad's last row and column never reach theirs; the manual interpolates "between the points"
-	//? (p.64) and says no more. The console decides (#285)
 	const int32_t currentStep = this->_lineColumn(i);
 	if(i <= this->_drawCutTo) {}   // past the second end code an inverted line met (_drawLine, #283)
 	else if(this->_getpixel(this->_drawNumLine, currentStep))
@@ -1547,6 +1554,10 @@ bool Vdp1::_pixelDraw(int32_t x, int32_t y, int32_t i)
 		if(!this->_drawEndsScanned && currentStep != this->_drawPreviousStep) { this->_drawPreviousStep = currentStep; if(++this->_drawEnds == 2) return true; }
 	}
 	else this->_putpixel(*this->_drawCmd, x, y);
+	// Gouraud: the dot just drawn took the value the walk had reached, its vertex's at the line's first dot; the
+	// next takes one step more (#285). It used to step before the dot, so a line's first dot took a step from its
+	// vertex.
+	this->_colLeft.r += this->_drawStepR; this->_colLeft.g += this->_drawStepG; this->_colLeft.b += this->_drawStepB;
 	return false;
 }
 
@@ -1560,13 +1571,19 @@ int32_t Vdp1::_lineColumn(int32_t i)
 	return _figureDot(i, this->_drawTexLength, static_cast<int32_t>(this->_charWidth));
 }
 
-// Line with gouraud between two vertices of the table (for polyline/line).
+// Line with gouraud between two vertices of the table (for polyline/line). The R, G, B values
+// interpolated across the four points (two for lines) are added to the colour (p.64, Table 5.3
+// p.65): the first dot takes the first vertex's value and the last the second's, so the steps are the line's dots
+// less one, counted as _drawLine walks it (not greedy). The native divided by the greedy walk's count, so the last
+// dot stopped short of its vertex (#285).
+//? How the console steps between the vertices (its precision, its rounding) the manual doesn't say: here a double
+//? per channel, truncated by _gouraudAdjust. Unmeasured on the console (#1-#3): #285's disc.
 void Vdp1::_lineGouraud(const Command& cmd, int32_t x1, int32_t y1, int32_t x2, int32_t y2, const ColorRGB& table1, const ColorRGB& table2)
 {
-	const int32_t len = this->_iterateLine(x1, y1, x2, y2, true, nullptr);
-	const double stepR = this->_interp(table1.r, table2.r, len);
-	const double stepG = this->_interp(table1.g, table2.g, len);
-	const double stepB = this->_interp(table1.b, table2.b, len);
+	const int32_t len = this->_iterateLine(x1, y1, x2, y2, false, nullptr);
+	const double stepR = this->_interp(table1.r, table2.r, len - 1);
+	const double stepG = this->_interp(table1.g, table2.g, len - 1);
+	const double stepB = this->_interp(table1.b, table2.b, len - 1);
 	this->_colLeft.r = table1.r; this->_colLeft.g = table1.g; this->_colLeft.b = table1.b;
 	this->_drawTexLength = 0;   // no character: _pixelDraw keeps the step, not the last quad's line (#165)
 	this->_drawLine(cmd, x1, y1, x2, y2, false, 0, 0, stepR, stepG, stepB);
@@ -1620,8 +1637,14 @@ void Vdp1::_drawQuad(const Command& cmd, int32_t tlx, int32_t tly, int32_t blx, 
 		// RIGHT one goes B->C. It is the "colors[0]=A; colors[1]=D; colors[2]=B; colors[3]=C"
 		// of drawQuad(). Careful with the indices: D is _grd[3] and B is _grd[1], NOT the other way around.
 		colA = this->_grd[0]; const ColorRGB colD = this->_grd[3]; colB = this->_grd[1]; const ColorRGB colC = this->_grd[2];
-		stepLeftR = this->_interp(colA.r, colD.r, total); stepLeftG = this->_interp(colA.g, colD.g, total); stepLeftB = this->_interp(colA.b, colD.b, total);
-		stepRightR = this->_interp(colB.r, colC.r, total); stepRightG = this->_interp(colB.g, colC.g, total); stepRightB = this->_interp(colB.b, colC.b, total);
+		// The first row takes A and B, the last D and C, and each row's first dot its left edge's value and its last
+		// dot its right edge's (below): rows - 1 and dots - 1 steps, so every vertex takes its own entry (p.64,
+		// Table 5.3 p.65). The native divided by the rows and the dots, so the last row and column stopped a step
+		// short of C and D (#285).
+		//? The console's stepping between them (precision, rounding) is unknown, as in _lineGouraud (#1-#3).
+		const double rowSteps = total - 1;
+		stepLeftR = this->_interp(colA.r, colD.r, rowSteps); stepLeftG = this->_interp(colA.g, colD.g, rowSteps); stepLeftB = this->_interp(colA.b, colD.b, rowSteps);
+		stepRightR = this->_interp(colB.r, colC.r, rowSteps); stepRightG = this->_interp(colB.g, colC.g, rowSteps); stepRightB = this->_interp(colB.b, colC.b, rowSteps);
 	}
 
 	// The shorter side advances less than a pixel per scanline (it stretches the texture).
@@ -1646,9 +1669,9 @@ void Vdp1::_drawQuad(const Command& cmd, int32_t tlx, int32_t tly, int32_t blx, 
 		{
 			const double leftR = colA.r + stepLeftR * i, leftG = colA.g + stepLeftG * i, leftB = colA.b + stepLeftB * i;
 			const double rightR = colB.r + stepRightR * i, rightG = colB.g + stepRightG * i, rightB = colB.b + stepRightB * i;
-			stepLRr = this->_interp(leftR, rightR, length);
-			stepLRg = this->_interp(leftG, rightG, length);
-			stepLRb = this->_interp(leftB, rightB, length);
+			stepLRr = this->_interp(leftR, rightR, length - 1);
+			stepLRg = this->_interp(leftG, rightG, length - 1);
+			stepLRb = this->_interp(leftB, rightB, length - 1);
 			this->_colLeft.r = leftR; this->_colLeft.g = leftG; this->_colLeft.b = leftB;
 		}
 
