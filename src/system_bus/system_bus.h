@@ -674,6 +674,11 @@ public:
     uint16_t _vcntOfLine(uint32_t line);
     void _buildPages();
     void _buildWaits();
+    // #363: VDP2 register reads a word at a time, the read-only registers from the bus's status, and the bank's
+    // read-only bytes held fixed after a write.
+    uint32_t _vdp2RegRead(uint32_t off, int size);
+    uint32_t _vdp2RegWord(uint32_t off);
+    void _vdp2KeepReadOnly();
     void putCartridge(Cartridge* cart);
     
     // Bus Interface Overrides

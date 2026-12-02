@@ -1145,6 +1145,12 @@ namespace
 	constexpr uint16_t EXTEN_EXLTEN = 0x0200;
 	constexpr uint16_t TVSTAT_EXLTFG = 0x0200;
 	constexpr uint16_t HV_COUNTER_MASK = 0x3FF;
+	// The VDP2's read-only registers (ST-058-R2): TVSTAT p. 21, VRSIZE's version number VER (bits 3-0, read only,
+	// p. 28 and the register list), HCNT p. 23 and VCNT p. 24. Their bytes in the register bank hold
+	// VDP2_READ_ONLY_HELD, not what a program wrote (#363).
+	constexpr uint32_t VDP2_TVSTAT = 0x04, VDP2_VRSIZE = 0x06, VDP2_HCNT = 0x08, VDP2_VCNT = 0x0A;
+	constexpr uint16_t VRSIZE_VER = 0x000F;
+	constexpr uint8_t VDP2_READ_ONLY_HELD = 0x00;
 
 	// The SCU's PAD interrupt: bit 8 of IST, level 8, vector 48H (the source table above)
 	constexpr int SCU_IRQ_PAD_BIT = 8;
@@ -4916,6 +4922,112 @@ void SystemBus::_traceMmio(char kind, uint32_t a, int size, uint32_t value)
 	std::cout << line << '\n';
 }
 
+// A read of the VDP2's registers, a word at a time (#363): a long word is the two words it covers and a byte is its
+// word's half, so a read-only register answers with the bus's status whatever the access's size. Before, only a word
+// read of TVSTAT, HCNT or VCNT did: a byte or a long word read the bank, where a program's write to them stayed.
+//? The B-bus is 16 bits (SCU manual, Figure 1.3, p. 4) and the VDP2's registers are 16-bit registers, so the SCU is
+//? taken to make a long word as two word reads and a byte as its word's read: a byte read of TVSTAT clears EXLTFG and
+//? EXSYFG and a long word read of TVMD latches the counters as EXTEN's read does. Not measured on the console.
+uint32_t SystemBus::_vdp2RegRead(uint32_t off, int size)
+{
+	if(size == 4) return (this->_vdp2RegWord(off) << 16) | this->_vdp2RegWord((off + 2) & 0x1FF);
+	const uint32_t w = this->_vdp2RegWord(off & ~1u);
+	if(size == 1) return (off & 1) ? (w & 0xFF) : (w >> 8);
+	return w;
+}
+
+uint32_t SystemBus::_vdp2RegWord(uint32_t off)
+{
+	// EXTEN (180002H): with EXLTEN=0 the HV counter latch is triggered by
+	// READING this same register. The EXLTEN bit:
+	// 0 = latches when the external signal enable register is read / 1 =
+	// latches through the external signal. We do not emulate the external signal
+	// (light gun), so with EXLTEN=1 nothing is latched, which is correct.
+	// Yabause vdp2.c case 0x002 and Mednafen md_vdp2.c:725-730 do the same.
+	if(off == VDP2_EXTEN)
+	{
+		uint32_t exten = this->_readRegBE(this->vdp2Regs.data(), VDP2_EXTEN, 2);
+		if(!(exten & 0x0200))
+		{
+			this->_latchHv();
+			//? EXLTFG (TVSTAT bit 9) on this path: Yabause sets it (case
+			//? 0x002: TVSTAT |= 0x200) and Mednafen does NOT (it only sets it on the latch
+			//? by external signal, md_vdp2.c:617). On hardware the bit shows
+			//? whether the HV counter value was latched through external signals,
+			//? which proves Mednafen right, but since we do not
+			//? emulate external signals that bit would NEVER be set and a game
+			//? that waits for it would hang. We follow Yabause: setting it cannot
+			//? hang anyone, not setting it can.
+			this->tvstat |= 0x0200;
+		}
+		return exten;
+	}
+	// TVSTAT: bit0 = PAL, bit1 = ODD, bit3 = VBLANK (set by vblankIn/vblankOut),
+	// bit2 = HBLANK. We do not emulate scanline by scanline, so HBLANK is
+	// DERIVED from the position within the line, based on the SH-2 cycles.
+	// It is really needed: after CKCHG320 the BIOS syncs with
+	// HBLANK by polling this bit ("MOV.W @(0x4,R3),R0 / TST #0x4 / BT") and if it
+	// is never asserted it stays spinning forever.
+	if(off == VDP2_TVSTAT)
+	{
+		// TVSTAT changes ONLY with time (HBLANK/VBLANK/ODD): whoever polls it
+		// is not in an idle loop even if it looks like it. See _markReadTemp.
+		this->_markReadTemp();
+		uint32_t v = this->tvstat & ~0x0004;
+		// The fraction of the line comes from the SYSTEM clock if it is connected (see
+		// connectScheduler); if not, from the CPU counter, as before.
+		double fr = this->plan ? this->plan->fractionOfLine()
+			: (this->cpuMaster ? (static_cast<double>(this->cpuMaster->cycles % this->cyclesPerLine)) / static_cast<double>(this->cyclesPerLine) : -1.0);
+		if(fr >= 0.0 && fr >= (static_cast<double>(this->cyclesHblank) / static_cast<double>(this->cyclesPerLine)))
+			v |= 0x0004;
+		// VBLANK IS ONLY VALID WITH THE DISPLAY ON, and with DISP=0 it ALWAYS reads 1.
+		// The VBLANK flag that the status register
+		// for the screen, TVSTAT:180004H, reports counts
+		// only while DISP in the TV mode register
+		// for the screen, TVMD:180000H, is set to 1; with
+		// DISP cleared to 0, VBLANK stays pinned at
+		// 1.
+		// It makes sense on the real hardware: with the display off there is no active scan,
+		// so the chip is permanently in vertical retrace.
+		// We derived VBLANK from the clock ALWAYS, meaning that with the
+		// display off -which is what every game does while it
+		// reconfigures the screen or loads- we made it blink when the
+		// hardware holds it fixed at 1. A game that waits for "VBLANK==1" to touch
+		// the VRAM with the screen off waited up to one extra frame per iteration.
+		if(!(this->_readRegBE(this->vdp2Regs.data(), 0x00, 2) & 0x8000)) v |= 0x0008;
+		// EXLTFG (bit 9) and EXSYFG (bit 8) are cleared ON READING the status
+		// register: both clear to 0 when the screen status register
+		// is read out. Yabause vdp2.c case 0x004 does
+		// TVSTAT &= 0xFCFF; Mednafen md_vdp2.c:737 lowers HVIsExLatched on read.
+		// The value returned is the one from BEFORE clearing.
+		this->tvstat &= ~0x0300;
+		return v;
+	}
+	// HCNT (180008H) and VCNT (18000AH): latched H/V counters, read-only
+	// (16-bit read-exclusive registers). They are refreshed by
+	// _latchHv() from the EXTEN read. They used to fall into the _readRegBE
+	// below and ALWAYS returned 0: any "while(VCNT != N)" -raster
+	// sync, per-scanline effects, RNG seed- hung forever.
+	if(off == VDP2_HCNT) return this->hcntLatch;
+	if(off == VDP2_VCNT) return this->vcntLatch;
+	return this->_readRegBE(this->vdp2Regs.data(), off, 2);
+}
+
+// The read-only registers' bytes in the bank hold VDP2_READ_ONLY_HELD after any write (#363): TVSTAT is status, HCNT
+// and VCNT the latched counters, VER the chip's version, all answered by _vdp2RegWord from the bus's own state, so what
+// a program wrote there is lost, as on the chip, and the register dump (--dump, vdp2-regs.bin) never shows it. The
+// bank holds a fixed value and not the status of the moment: status changes with time, so two equal discs that dump
+// at different points of a frame would differ there (#363's //?), and a hash of the registers (#272) takes the same rule.
+//? VER: the console's version number is not measured; a read gives 0 (it gave what a program wrote).
+void SystemBus::_vdp2KeepReadOnly()
+{
+	auto& r = this->vdp2Regs;
+	r[VDP2_TVSTAT] = r[VDP2_TVSTAT + 1] = VDP2_READ_ONLY_HELD;
+	r[VDP2_HCNT] = r[VDP2_HCNT + 1] = VDP2_READ_ONLY_HELD;
+	r[VDP2_VCNT] = r[VDP2_VCNT + 1] = VDP2_READ_ONLY_HELD;
+	r[VDP2_VRSIZE + 1] = static_cast<uint8_t>((r[VDP2_VRSIZE + 1] & ~VRSIZE_VER) | (VDP2_READ_ONLY_HELD & VRSIZE_VER));
+}
+
 uint32_t SystemBus::_mmioReadDevice(uint32_t a, int size)
 {
 	// SMPC (0x00100000 - 0x0017FFFF): byte-wide registers at odd addresses.
@@ -4927,84 +5039,9 @@ uint32_t SystemBus::_mmioReadDevice(uint32_t a, int size)
 		return this->smpc[off];
 	}
 
-	// VDP2 registers (0x05F80000 - 0x05FBFFFF).
+	// VDP2 registers (0x05F80000 - 0x05FBFFFF): a word at a time (_vdp2RegRead).
 	if(a >= 0x05F80000 && a < 0x05FC0000)
-	{
-		uint32_t off = a & 0x1FF;
-		// EXTEN (180002H): with EXLTEN=0 the HV counter latch is triggered by
-		// READING this same register. The EXLTEN bit:
-		// 0 = latches when the external signal enable register is read / 1 =
-		// latches through the external signal. We do not emulate the external signal
-		// (light gun), so with EXLTEN=1 nothing is latched, which is correct.
-		// Yabause vdp2.c case 0x002 and Mednafen md_vdp2.c:725-730 do the same.
-		if(off == 0x02)
-		{
-			uint32_t exten = this->_readRegBE(this->vdp2Regs.data(), 0x02, 2);
-			if(!(exten & 0x0200))
-			{
-				this->_latchHv();
-				//? EXLTFG (TVSTAT bit 9) on this path: Yabause sets it (case
-				//? 0x002: TVSTAT |= 0x200) and Mednafen does NOT (it only sets it on the latch
-				//? by external signal, md_vdp2.c:617). On hardware the bit shows
-				//? whether the HV counter value was latched through external signals,
-				//? which proves Mednafen right, but since we do not
-				//? emulate external signals that bit would NEVER be set and a game
-				//? that waits for it would hang. We follow Yabause: setting it cannot
-				//? hang anyone, not setting it can.
-				this->tvstat |= 0x0200;
-			}
-			return exten;
-		}
-		// TVSTAT: bit0 = PAL, bit1 = ODD, bit3 = VBLANK (set by vblankIn/vblankOut),
-		// bit2 = HBLANK. We do not emulate scanline by scanline, so HBLANK is
-		// DERIVED from the position within the line, based on the SH-2 cycles.
-		// It is really needed: after CKCHG320 the BIOS syncs with
-		// HBLANK by polling this bit ("MOV.W @(0x4,R3),R0 / TST #0x4 / BT") and if it
-		// is never asserted it stays spinning forever.
-		if(off == 0x04)
-		{
-			// TVSTAT changes ONLY with time (HBLANK/VBLANK/ODD): whoever polls it
-			// is not in an idle loop even if it looks like it. See _markReadTemp.
-			this->_markReadTemp();
-			uint32_t v = this->tvstat & ~0x0004;
-			// The fraction of the line comes from the SYSTEM clock if it is connected (see
-			// connectScheduler); if not, from the CPU counter, as before.
-			double fr = this->plan ? this->plan->fractionOfLine()
-				: (this->cpuMaster ? (static_cast<double>(this->cpuMaster->cycles % this->cyclesPerLine)) / static_cast<double>(this->cyclesPerLine) : -1.0);
-			if(fr >= 0.0 && fr >= (static_cast<double>(this->cyclesHblank) / static_cast<double>(this->cyclesPerLine)))
-				v |= 0x0004;
-			// VBLANK IS ONLY VALID WITH THE DISPLAY ON, and with DISP=0 it ALWAYS reads 1.
-			// The VBLANK flag that the status register
-			// for the screen, TVSTAT:180004H, reports counts
-			// only while DISP in the TV mode register
-			// for the screen, TVMD:180000H, is set to 1; with
-			// DISP cleared to 0, VBLANK stays pinned at
-			// 1.
-			// It makes sense on the real hardware: with the display off there is no active scan,
-			// so the chip is permanently in vertical retrace.
-			// We derived VBLANK from the clock ALWAYS, meaning that with the
-			// display off -which is what every game does while it
-			// reconfigures the screen or loads- we made it blink when the
-			// hardware holds it fixed at 1. A game that waits for "VBLANK==1" to touch
-			// the VRAM with the screen off waited up to one extra frame per iteration.
-			if(!(this->_readRegBE(this->vdp2Regs.data(), 0x00, 2) & 0x8000)) v |= 0x0008;
-			// EXLTFG (bit 9) and EXSYFG (bit 8) are cleared ON READING the status
-			// register: both clear to 0 when the screen status register
-			// is read out. Yabause vdp2.c case 0x004 does
-			// TVSTAT &= 0xFCFF; Mednafen md_vdp2.c:737 lowers HVIsExLatched on read.
-			// The value returned is the one from BEFORE clearing.
-			this->tvstat &= ~0x0300;
-			return v;
-		}
-		// HCNT (180008H) and VCNT (18000AH): latched H/V counters, read-only
-		// (16-bit read-exclusive registers). They are refreshed by
-		// _latchHv() from the EXTEN read. They used to fall into the _readRegBE
-		// below and ALWAYS returned 0: any "while(VCNT != N)" -raster
-		// sync, per-scanline effects, RNG seed- hung forever.
-		if(off == 0x08) return this->hcntLatch;
-		if(off == 0x0A) return this->vcntLatch;
-		return this->_readRegBE(this->vdp2Regs.data(), off, size);
-	}
+		return this->_vdp2RegRead(a & 0x1FF, size);
 
 	// VDP1 registers (0x05D00000 - 0x05D7FFFF).
 	if(a >= 0x05D00000 && a < 0x05D80000)
@@ -5462,6 +5499,7 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 		if(a >= 0x05F80000 && a < 0x05FC0000)
 		{
 			this->_writeRegBE(this->vdp2Regs.data(), a & 0x1FF, value, size);
+			this->_vdp2KeepReadOnly();   // #363
 			// The CPU's VRAM timings are decoded again from these (#228).
 			if((a & 0x1FF) < VDP2_CPU_REGS_END) this->vdp2CpuGen++;
 			// CRMD (RAMCTL 0x0E, bits 13-12): mode 0 (RGB555 1024) mirrors the Color RAM.

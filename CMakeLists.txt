@@ -265,6 +265,11 @@ add_test(NAME vdp2_display_off COMMAND test_vdp2_display_off)
 add_executable(test_vdp2_vcounter tests/vdp2/vcounter.cpp)
 target_link_libraries(test_vdp2_vcounter PRIVATE saturn_core)
 add_test(NAME vdp2_vcounter COMMAND test_vdp2_vcounter)
+# The VDP2's read-only registers keep no write (#363): different writes to TVSTAT, VER, HCNT and VCNT leave the same
+# register bank (what --dump writes), and reads of any size give the status; the control is a writable register.
+add_executable(test_vdp2_read_only_regs tests/vdp2/read_only_regs.cpp)
+target_link_libraries(test_vdp2_read_only_regs PRIVATE saturn_core)
+add_test(NAME vdp2_read_only_regs COMMAND test_vdp2_read_only_regs)
 
 # The VDP1's high-speed shrink against ST-013-R3 (#133) and the dots a scaled sprite shows without it (#165):
 # scaled and distorted sprites, reduced and enlarged, HSS on and off, show the columns hss.py works out from the
