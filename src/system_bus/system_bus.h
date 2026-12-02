@@ -1,9 +1,9 @@
 /**
  *    Name:         system_bus.h
  *    Description:  Sega Saturn System Bus (memory map, MMIO, SCU, SMPC, CD Block, SCSP, VDP); a line-for-line port of htmlsaturn's bus.js.
- *    Version:      0.1.8
+ *    Version:      0.1.9
  *    Created:      16-11-2026
- *    Modified:     29-11-2026
+ *    Modified:     02-12-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -465,6 +465,18 @@ public:
     bool smpcResetHab = false;   // RESD 1 at power on (ST-169-R1 p.33, p.39)
     bool smpcSoundOn = false;
     bool smpcCdOn = false;
+    // CDOFF holds the CD block in reset until CDON (#280). Not !smpcCdOn: the block is on at power on (ST-169-R1
+    // p.2, Table 1.1, "CD Block ON Status") while CDRES reads 0 there.
+    bool smpcCdHeld = false;
+    // The command whose effect is applied when its time ends and not at the COMREG write: SYSRES, CKCHG352 or
+    // CKCHG320 (#278, #279). SMPC_CMD_NONE for every other.
+    static constexpr uint8_t SMPC_CMD_NONE = 0xFF;
+    uint8_t smpcAtEnd = SMPC_CMD_NONE;
+    // What smpcTick leaves for the machine, which holds the chips the bus doesn't: a SYSRES whose time ended (the
+    // whole console is to be powered on again, #278) and a clock change's (the VDP1 and the VDP2, #279). Taken by
+    // the machine as soon as smpcTick returns, so never set between two frames.
+    bool smpcSystemResetDue = false;
+    bool smpcVdpResetDue = false;
     std::array<uint8_t, SMPC_SMEM_BYTES> smpcSmem = {0, 0, 0, 0};   // the headless seeds it (--smem, --smem-file, #151)
     uint8_t areaCode = SMPC_AREA_NA;   // the constructor sets it; _detectAreaBios replaces it
     int64_t rtcMs = 0;
@@ -593,6 +605,12 @@ public:
     void _cdWriteCr(uint16_t r0, uint16_t r1, uint16_t r2, uint16_t r3);
     void _cdPresentSignature();
     void resetCdBlock();
+    // The clock change's power-on values (ST-169-R1 p.30-31): the bus's share of VDP1, VDP2, SCU and SCSP (#279).
+    void _clockChangeReset();
+    // The CD block's registers and latches as at power on; CDOFF holds it in reset, CDON releases it (#280).
+    void _cdRegistersPowerOn(const SystemBus& fresh);
+    void _cdHold();
+    void _cdRelease();
     void _cdRespStatus(bool rejected, uint8_t mod);
     void _cdResp(uint16_t r0, uint16_t r1, uint16_t r2, uint16_t r3);
     int32_t _cdBufAlloc();

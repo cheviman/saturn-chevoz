@@ -1,9 +1,9 @@
 /**
  *    Name:         system_bus.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.2.1
+ *    Version:      0.3.0
  *    Created:      17-11-2026
- *    Modified:     29-11-2026
+ *    Modified:     02-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -423,7 +423,27 @@ void saturn::SystemBus::smpcTick(int64_t cycles)
 	if(this->smpcPending->remaining > 0) return;
 	const bool withIrq = this->smpcPending->irq;
 	this->smpcPending = std::nullopt;
+	const uint8_t atEnd = this->smpcAtEnd;
+	this->smpcAtEnd = SMPC_CMD_NONE;
+	// SYSRES powers the whole console on again once its time has passed (#278): the machine does it, with every
+	// chip, the SMPC's registers included, so nothing else of the command is left to do here.
+	if(atEnd == SMPC_CMD_SYSRES)
+	{
+		this->smpcSystemResetDue = true;
+		return;
+	}
 	this->smpc[0x63] = 0x00;              // SF ready: this DOES apply to every command
+	// CKCHG352/320: the chips go to their power-on values and the master gets its NMI when the command ends, not at
+	// the COMREG write (#279): it is a type A command, the master waiting in an endless loop (ST-169-R1 p.13, figure
+	// 2.1) through the 100 ms or more of p.30-31.
+	//? Where within those 100 ms the clock change routine resets the chips is not stated: here at the end, with
+	//? the NMI, so nothing written in between survives it.
+	if(atEnd == SMPC_CMD_CKCHG352 || atEnd == SMPC_CMD_CKCHG320)
+	{
+		this->_clockChangeReset();
+		this->smpcVdpResetDue = true;
+		if(this->cpuMaster) this->cpuMaster->requestNmi();
+	}
 	// ★ BUT NOT EVERY COMMAND ASKS FOR THE INTERRUPT: ONLY INTBACK DOES.
 	// The SMPC's 16 commands fall into issuance classes:
 	//   class B — commands that take no command parameters and return no
@@ -1424,6 +1444,7 @@ uint32_t SystemBus::_cdRegister(uint32_t a)
 // CR4 marks the response as read (it lets the periodic report in, #232).
 uint16_t SystemBus::_cdReadReg(uint32_t reg)
 {
+	if(this->smpcCdHeld) return 0;   //? what a block held in reset gives: see _cdHold (#280)
 	if(reg == CD_REG_HIRQ) return this->cdHirq;
 	if(reg == CD_REG_HIRQ_MASK) return this->cdHirqMask;
 	if(this->cd)
@@ -1438,6 +1459,7 @@ uint16_t SystemBus::_cdReadReg(uint32_t reg)
 // longword in _mmioWrite.
 void SystemBus::_cdWriteReg(uint32_t reg, uint16_t value, bool strobe)
 {
+	if(this->smpcCdHeld) return;   // held in reset: the write is lost (_cdHold, #280)
 	// HIRQ: the hardware clears with ZEROS (HIRQ &= val in Yabause cs2.c and in Mednafen cdb.cpp). The value written
 	// is the mask of bits to KEEP, not the bits to clear: the BIOS writes 0xFFBE to lower CMOK (bit0) and ESEL (bit6)
 	// before sending a command and leave the rest intact.
@@ -1488,6 +1510,8 @@ bool SystemBus::mountDisc(CdReader* reader)
 {
     if(!reader || reader->tracks.empty()) return false;
     this->cdReader = reader;
+    // A block CDOFF holds in reset sees the disc when CDON releases it (_cdRelease, #280).
+    if(this->smpcCdHeld) return true;
     this->cd = std::make_unique<CdState>();
     this->_cdStateInitial();
     this->_cdBuildToc();
@@ -1528,6 +1552,7 @@ void SystemBus::ejectDisc()
 {
 	cdReader = nullptr;
 	cd = nullptr;
+	if(smpcCdHeld) return;   // held in reset: nothing to report (#280)
 	_writeRegBE(cdRegs.data(), 0x18, 0x0700, 2);   // CR1 = NODISC
 	_cdIrq(CD_HIRQ_DCHG | CD_HIRQ_EFLS);
 }
@@ -1912,7 +1937,129 @@ void SystemBus::_cdPresentSignature()
 //ok, 16-07-2026
 void SystemBus::resetCdBlock()
 {
+	if(this->smpcCdHeld) { this->_cdRelease(); return; }
 	this->_cdPresentSignature();
+}
+
+// The VDP1 system registers a reset leaves undefined: apart from the plot trigger register (PTMR), every write-only
+// register holds an undefined value after power-on and after a reset (ST-013-R3, section 4; TVMR 4.1, FBCR
+// 4.2, EWDR, EWLR and EWRR 4.4). PTMR is cleared to 00B on power-on or reset (4.3).
+static constexpr uint32_t VDP1_TVMR_AT = 0x00;
+static constexpr uint32_t VDP1_FBCR_AT = 0x02;
+static constexpr uint32_t VDP1_EWDR_AT = 0x06;
+static constexpr uint32_t VDP1_EWLR_AT = 0x08;
+static constexpr uint32_t VDP1_EWRR_AT = 0x0A;
+static constexpr uint32_t VDP1_UNDEFINED_AT_RESET[] = { VDP1_TVMR_AT, VDP1_FBCR_AT, VDP1_EWDR_AT, VDP1_EWLR_AT, VDP1_EWRR_AT };
+
+// The clock change's reset of the LSIs the bus holds: ST-169-R1 (p.30, p.31; #279) says VDP1, VDP2, SCU and SCSP
+// get their power-on defaults, while the CD block and Work RAM keep their contents and VRAM does not. The power-on
+// values are the constructor's, copied from a bus built now, so there is one description of them. The VDP1 and VDP2
+// objects are the machine's (smpcVdpResetDue).
+//? What "not retained" VRAM reads as on the console is not measured (no console run yet): zeros, the native's power
+//? on, and so for the VDP1's framebuffer and the colour RAM, which the VDP2 holds too.
+//? The sound RAM and the 68000 are in neither list: both are left as they are (Mednafen's smpc.c turns the 68000
+//? off too). The SMPC keeps its own state.
+void SystemBus::_clockChangeReset()
+{
+	const auto fresh = std::make_unique<SystemBus>();
+	// SCU: what it had raised goes with it.
+	this->_scuWithdraw(0xFFFFFFFFu);
+	this->scuRegs = fresh->scuRegs;
+	this->scuTimer0 = fresh->scuTimer0;
+	this->scuTimer1Count = fresh->scuTimer1Count;
+	this->scuTimer1Stopped = fresh->scuTimer1Stopped;
+	this->scuPending = fresh->scuPending;
+	this->scuDmaRuns.clear();
+	this->scuDmaFree = fresh->scuDmaFree;
+	this->scuDsp->reset();
+	// VDP1. Assigned, not moved: the buffers stay where the page table and the chips point.
+	this->vdp1Vram = fresh->vdp1Vram;
+	this->vdp1Fb = fresh->vdp1Fb;
+	//? What the undefined write-only registers hold after this reset is not measured on a console: they keep what they
+	//? held. Zeros were tried first: Street Fighter Alpha's frames 3480 to 3750 then show a band of stale sprites that
+	//? goes away when these registers are left alone (A/B of 02-12-2026, #279). The status registers and PTMR are the
+	//? power on's, and a bank change, erase or draw asked for before the reset is dropped with it.
+	const std::vector<uint8_t> held = this->vdp1Regs;
+	this->vdp1Regs = fresh->vdp1Regs;
+	for(const uint32_t at : VDP1_UNDEFINED_AT_RESET)
+	{
+		this->vdp1Regs[at] = held[at];
+		this->vdp1Regs[at + 1] = held[at + 1];
+	}
+	this->vdp1ChangeManual = fresh->vdp1ChangeManual;
+	this->vdp1EraseManual = fresh->vdp1EraseManual;
+	this->vdp1PlotRequest = fresh->vdp1PlotRequest;
+	// VDP2
+	this->vdp2Vram = fresh->vdp2Vram;
+	this->vdp2Regs = fresh->vdp2Regs;
+	this->cram = fresh->cram;
+	this->cramMirror = fresh->cramMirror;
+	this->vdp2SpriteWin = fresh->vdp2SpriteWin;
+	this->vdp2WriteDone.clear();
+	this->vdp2WriteLast = fresh->vdp2WriteLast;
+	this->vdp2CpuTimings = fresh->vdp2CpuTimings;
+	this->vdp2TimingsPerCycle = fresh->vdp2TimingsPerCycle;
+	this->vdp2CpuGen++;
+	this->tvstat = fresh->tvstat;
+	this->_applyRegionTvstat();
+	this->hcntLatch = fresh->hcntLatch;
+	this->vcntLatch = fresh->vcntLatch;
+	// SCSP: its registers and its engine; the harness's hooks on the engine stay with it.
+	this->scspRam = fresh->scspRam;
+	this->scsp = fresh->scsp;
+	auto keyHook = this->scspEngine->keyHook;
+	auto setHook = this->scspEngine->setHook;
+	auto endHook = this->scspEngine->endHook;
+	delete this->scspEngine;
+	this->scspEngine = new ScspEngine(this);
+	this->scspEngine->keyHook = keyHook;
+	this->scspEngine->setHook = setHook;
+	this->scspEngine->endHook = endHook;
+	this->_buildPages();
+	// The CD block is retained, and its interrupt line with it: the SCU at power on sees it again.
+	this->_cdUpdateIrq();
+}
+
+// The CD block's registers, its latches and its command in flight as the constructor leaves them.
+void SystemBus::_cdRegistersPowerOn(const SystemBus& fresh)
+{
+	this->cdRegs = fresh.cdRegs;
+	this->cdHostCr = fresh.cdHostCr;
+	this->cdHirq = fresh.cdHirq;
+	this->cdHirqMask = fresh.cdHirqMask;
+	this->cdCmdPending = fresh.cdCmdPending;
+	this->cdCmdCr = fresh.cdCmdCr;
+	this->cdSignaturePresent = fresh.cdSignaturePresent;
+	this->cdBootRest = fresh.cdBootRest;
+}
+
+// CDOFF: "Turns off CD"; issuing it makes the CD buffer (DRAM) contents get discarded
+// (ST-169-R1 p.28, #280). The block's state goes, buffers, partitions and filters with it; the disc stays in the
+// drive.
+//? The SMPC manual says nothing of what the block does while it is held: here it runs nothing, raises nothing, its
+//? registers read 0 and a write to them is lost. Unmeasured on the console (SAROO's switch to the console's own CD
+//? block, #234).
+void SystemBus::_cdHold()
+{
+	const auto fresh = std::make_unique<SystemBus>();
+	this->_cdRegistersPowerOn(*fresh);
+	this->cdRegs.fill(0);
+	this->cdHirq = 0;
+	this->cdSignaturePresent = false;
+	this->cd.reset();
+	this->smpcCdHeld = true;
+}
+
+// CDON: "Turns on CD" (ST-169-R1 p.27, #280). A block held in reset starts from its reset state: the power on's,
+// with the disc in the drive found as mountDisc finds it.
+//? The manual doesn't give the state CDON leaves, nor how long the block takes to be ready: the power on's here.
+//? Unmeasured on the console.
+void SystemBus::_cdRelease()
+{
+	const auto fresh = std::make_unique<SystemBus>();
+	this->_cdRegistersPowerOn(*fresh);
+	this->smpcCdHeld = false;
+	if(this->cdReader) this->mountDisc(this->cdReader);
 }
 
 // "Status" response to a command (Mednafen's CDStatusResults).
@@ -5230,6 +5377,8 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 				// code in OREG31 may be overwritten by peripheral
 				// data); with a single pad we do not come anywhere close, so it stays.
 				if(cmd < 0x20) this->smpc[0x5F] = cmd;
+				// A new command takes the pending one's place, its effect at the end with it.
+				this->smpcAtEnd = SMPC_CMD_NONE;
 				// The clock the command's time is counted at: the one in force when it is issued, before a CKCHG
 				// changes it.
 				//? Whether the SMPC's own clock follows CKCHG is not stated: its times are given in microseconds.
@@ -5241,8 +5390,11 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 				switch(cmd)
 				{
 					// MSHON (master SH-2 on): the master is always running here.
-					//? It is a type A command, which per ST-169-R1 p.13 restarts the master SH-2 after the command
-					//? or switches it to exception processing such as NMI; what its issuer sees is not stated (#279).
+					//? It is a type A command: after it is issued the master SH-2 is reset, or goes to exception
+					//? processing such as an NMI (ST-169-R1 p.13), the master
+					//? then waits in an endless loop (figure 2.1); its own page (p.22) says only that it
+					//? turns on master SH-2, so which of the two a master issuing it sees, and when, is unstated. Nothing
+					//? is done: OREG31, SF for its 30 us, and a master waiting for an exception waits for good (#279).
 					case SMPC_CMD_MSHON: break;
 					// SSHON: the SMPC turns on the second SH-2. With a real BIOS, Yabause
 					// (yabause.c: YabauseStartSlave) only does SH2PowerOn(SSH2): it loads PC and
@@ -5285,20 +5437,23 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 						// again after the clock change has no slave, here as on the console (#239).
 						this->smpcSlaveOn = false;
 						if(this->cpuSlave) this->cpuSlave->reset();
-						//? The same remarks give VDP1, VDP2, SCU and SCSP their power-on values and VRAM
-						//? not retained (Mednafen smpc.c:1291-1325 also turns the 68k off and resets
-						//? SCSP/VDP1/VDP2/SCU before the NMI, and waits a few vblanks; Yabause does the
-						//? same). Not implemented: the CKCHG320 is on the boot path that works today, and
-						//? resetting VDP1/VDP2/SCSP there is a change of its own to measure (#279). The NMI is given at the
-						//? write; on the console the master waits for it through the command's 100 ms or more (p.13, p.30-31).
-						//!wip, 16-07-2026
-						if(this->cpuMaster) this->cpuMaster->requestNmi();
+						// The other LSIs' power-on values and the master's NMI come when the command's time ends (smpcTick,
+						// #279). Dotsel and the slave change at the write.
+						//? Neither moment within the command is stated (p.30-31).
+						this->smpcAtEnd = cmd;
+						// An INTBACK's peripheral phase still open doesn't outlive the clock change's SCU reset.
+						this->intbackPeriphPending = false;
+						this->intbackBit7 = -1;
 						break;
-					//? SYSRES (0x0D) is a reset of the WHOLE system: it initializes all functions, makes the SH-2
-					//? execute the power on vector, and boots from the boot ROM, the 256 Kbit backup RAM kept (ST-169-R1
-					//? p.29). The native has no system reset the bus can ask for; no tested game sends it, so it falls to
-					//? the default below (OREG31, SF for its 100 ms, the radar) rather than being implemented wrong (#278).
-					//!wip, 16-07-2026
+					// SYSRES: Issuing this command reinitializes every function, makes the SH-2 fetch its
+					// power on vecter, and boots the ROM; all memory besides the 256 Kbit battery backup
+					// RAM loses its contents (ST-169-R1 p.29), once its 100 ms or more have passed (smpcTick, then the
+					// machine's systemReset, #278).
+					case SMPC_CMD_SYSRES:
+						this->smpcAtEnd = cmd;
+						this->intbackPeriphPending = false;
+						this->intbackBit7 = -1;
+						break;
 					case SMPC_CMD_SETSMEM:                        // SETSMEM: write the SMEM
 						// The SMPC's 4 bytes of battery-backed memory come from IREG0-3.
 						// SETSMEM = 17H, input IREG 0-3, output OREG 31 (ST-169-R1
@@ -5323,10 +5478,17 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 					case SMPC_CMD_RESDISA: this->smpcResetHab = false; break;  // RESDISA: disables it
 					case SMPC_CMD_SNDON: this->smpcSoundOn = true; this->reset68k = true; break;   // SNDON: starts the 68k
 					case SMPC_CMD_SNDOFF: this->smpcSoundOn = false; break;   // SNDOFF: sound RAM kept (p.26)
-					//? CDON and CDOFF only move CDRES (OREG11 bit 6): the CD block isn't held or released, and CDOFF keeps
-					//? its buffer, which the console doesn't: the CD buffer's DRAM contents are not retained (p.28) (#280).
-					case SMPC_CMD_CDON: this->smpcCdOn = true;     break;
-					case SMPC_CMD_CDOFF: this->smpcCdOn = false;    break;
+					// CDON and CDOFF move CDRES (OREG11 bit 6) and reach the CD block (#280): CDOFF holds it in reset, its
+					// buffer not retained (ST-169-R1 p.28); CDON releases it from its reset state (p.27). A CDON with the
+					// block already on changes nothing.
+					case SMPC_CMD_CDON:
+						this->smpcCdOn = true;
+						if(this->smpcCdHeld) this->_cdRelease();
+						break;
+					case SMPC_CMD_CDOFF:
+						this->smpcCdOn = false;
+						this->_cdHold();
+						break;
 					case SMPC_CMD_SETTIME:                        // SETTIME: set the RTC
 					{
 						// The BIOS writes the date/time in BCD into IREG0-6 (same layout
@@ -5391,10 +5553,7 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 					// The switch had no default, so any command outside the list
 					// was accepted, answered SF=0 and did nothing — no error and no log, which
 					// is the blind spot the MMIO radar exists to eliminate.
-					// Checked against the complete SMPC command list (16
-					// commands): we have 15. The only one missing is SYSRES (0x0D), and it is
-					// documented further up with its //?. The 10 games do not ask for it, but if
-					// one asked for it today we would not find out.
+					// Checked against the complete SMPC command list (Tables 2.1-2.3, p.12): every one has its case.
 					//? ★ TWO COMMANDS THAT NO SOURCE WE HAVE DOCUMENTS: 0x0A and 0x0B.
 					//? Measured with diag/smpc-commands.mjs over the 10 games, 2,000 frames:
 					//? they are issued by **Sega Rally and Daytona CCE** (which are the same engine),

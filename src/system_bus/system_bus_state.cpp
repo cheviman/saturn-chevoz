@@ -3,9 +3,9 @@
  *    Description:  The System Bus's part of the save state (#264): the memory, the MMIO registers, the CD block,
  *                  the SMPC, the SCSP, the input ports and the video timing, walked in one order for saving and
  *                  loading (machine/state_io.h).
- *    Version:      0.2.0
+ *    Version:      0.2.1
  *    Created:      29-11-2026
- *    Modified:     29-11-2026
+ *    Modified:     02-12-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -264,6 +264,8 @@ namespace saturn
 		s.io(smpcResetHab);
 		s.io(smpcSoundOn);
 		s.io(smpcCdOn);
+		s.io(smpcCdHeld);
+		s.io(smpcAtEnd);
 		s.io(smpcSmem);
 		s.io(areaCode);
 		s.io(rtcMs);
@@ -284,6 +286,7 @@ namespace saturn
 		s.io(vdp2TimingsPerCycle);
 		s.io(vdp2WriteDone);
 		s.io(vdp2WriteLast);
+		// smpcSystemResetDue, smpcVdpResetDue: taken by the machine as smpcTick returns, false between two frames.
 		// bootRom, logging, traceEvents: config (set at startup, not by the machine running).
 		// cdReader, cpuMaster, cpuSlave, scuDsp, scspEngine, cart, mednafenDebugOut, plan, vdp2: wiring (connected by the machine's build).
 		// _mmioUnknown, _descAddr, _descType, _descN: diagnostics (--desc), not part of the run.

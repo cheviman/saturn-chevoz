@@ -2,16 +2,19 @@
  *    Name:         commands.cpp
  *    Description:  The SMPC's command set (ST-169-R1): each command's code in OREG31, its minimum time, its
  *                  state effects (slave, sound, CD, clock, NMI, reset), and the INTBACK status and peripheral
- *                  batches (#276). The expected bytes and times are written from ST-169-R1's tables and pages,
+ *                  batches (#276), and what SYSRES (#278), the clock change (#279) and CDON/CDOFF (#280) do
+ *                  to the console. The expected bytes and times are written from ST-169-R1's tables and pages,
  *                  not from what the emulator does. What the manual gives and the native doesn't do yet is
- *                  printed OPEN with its issue (#278-#281) and is not a failure.
- *    Version:      0.1.0
+ *                  printed OPEN with its issue (#281) and is not a failure.
+ *    Version:      0.2.0
  *    Created:      28-11-2026
- *    Modified:     28-11-2026
+ *    Modified:     02-12-2026
  *    Author:       Sebastian Toyos
  */
+#include "machine/machine.h"
 #include "system_bus/system_bus.h"
 #include "sh2/sh2.h"
+#include "cd/cd.h"
 
 #include <cmath>
 #include <cstdint>
@@ -193,6 +196,128 @@ namespace
 		open++;
 		std::printf("OPEN %s: %s\n", name, what);
 	}
+
+	// --- The clock change's and SYSRES's marks (#278, #279) ---
+	// Where a program writes each memory and register, cache-through (ST-169-R1 p.7 for the SMPC; ST-013-R3 and
+	// ST-058-R2 for the VDP1's and VDP2's areas; SCU User's Manual p.3-4 for the map and p.55 for IMS).
+	constexpr uint32_t BACKUP_AT = 0x20180001;       // the backup RAM's first byte (odd addresses)
+	constexpr uint32_t WRAM_L_AT = 0x20200000;
+	constexpr uint32_t WRAM_H_AT = 0x26000000;
+	constexpr uint32_t SOUND_RAM_AT = 0x25A00000;
+	constexpr uint32_t SCSP_MCIEB_AT = 0x25B0042A;   // SCSP common control, main CPU interrupt enable (ST-077-R2)
+	constexpr uint32_t VDP1_VRAM_AT = 0x25C00000;
+	constexpr uint32_t VDP2_VRAM_AT = 0x25E00000;
+	constexpr uint32_t VDP2_CRAM_AT = 0x25F00000;
+	constexpr uint32_t VDP2_TVMD_AT = 0x25F80000;
+	constexpr uint32_t SCU_T0C_AT = 0x25FE0090;      // timer 0 compare
+	constexpr uint32_t SCU_IMS_AT = 0x25FE00A0;
+	constexpr uint32_t SCU_IMS_POWER_ON = 0x0000BFFF;   // IMS's initial value (SCU User's Manual p.55)
+	constexpr uint32_t SCU_IMS_MARK = 0x00000000;
+	constexpr uint16_t MARK = 0x5A5A;
+	constexpr uint16_t TVMD_MARK = 0x8000;           // DISP (ST-058-R2 p.16)
+	constexpr uint16_t SCSP_MARK = 0x0040;
+	constexpr uint16_t T0C_MARK = 0x0123;
+	constexpr uint32_t VDP1_PTMR_AT = 0x05D00004;    // ST-013-R3, 4.3
+	constexpr uint16_t VDP1_PTMR_AUTO = 0x0002;      // PTM 10B: draws at every frame change (4.3)
+
+	void leaveMarks(saturn::SystemBus& bus)
+	{
+		bus.writeByte(BACKUP_AT, static_cast<uint8_t>(MARK));
+		bus.writeWord(WRAM_L_AT, MARK);
+		bus.writeWord(WRAM_H_AT, MARK);
+		bus.writeWord(SOUND_RAM_AT, MARK);
+		bus.writeWord(SCSP_MCIEB_AT, SCSP_MARK);
+		bus.writeWord(VDP1_VRAM_AT, MARK);
+		bus.writeWord(VDP2_VRAM_AT, MARK);
+		bus.writeWord(VDP2_CRAM_AT, MARK);
+		bus.writeWord(VDP2_TVMD_AT, TVMD_MARK);
+		bus.writeWord(SCU_T0C_AT, T0C_MARK);
+		bus.writeLong(SCU_IMS_AT, SCU_IMS_MARK);
+	}
+
+	uint32_t scuReg(const saturn::SystemBus& bus, uint32_t at)
+	{
+		const uint32_t o = at & 0xFF;
+		return (uint32_t(bus.scuRegs[o]) << 24) | (uint32_t(bus.scuRegs[o + 1]) << 16) | (uint32_t(bus.scuRegs[o + 2]) << 8) | bus.scuRegs[o + 3];
+	}
+
+	uint16_t word(const uint8_t* p) { return static_cast<uint16_t>((p[0] << 8) | p[1]); }
+
+	// The LSIs the clock change puts at their power-on values and the VRAMs it doesn't retain (p.30-31), and the same
+	// after a SYSRES: "" when all of it is as at power on.
+	std::string lsiAtPowerOn(const saturn::SystemBus& bus)
+	{
+		if(word(&bus.vdp1Vram[0]) != 0) return "VDP1 VRAM kept";
+		if(word(&bus.vdp2Vram[0]) != 0) return "VDP2 VRAM kept";
+		if(word(&bus.cram[0]) != 0) return "colour RAM kept";
+		if(word(&bus.vdp2Regs[VDP2_TVMD_AT & 0x1FF]) != 0) return "TVMD kept";
+		if(scuReg(bus, SCU_IMS_AT) != SCU_IMS_POWER_ON) return "SCU IMS not 0000BFFFH";
+		if(scuReg(bus, SCU_T0C_AT) != 0) return "SCU T0C kept";
+		if(word(&bus.scspRam[SCSP_MCIEB_AT & 0xFFF]) != 0) return "SCSP MCIEB kept";
+		return "";
+	}
+
+	std::string lsiMarked(const saturn::SystemBus& bus)
+	{
+		if(word(&bus.vdp1Vram[0]) != MARK) return "VDP1 VRAM mark lost";
+		if(word(&bus.vdp2Vram[0]) != MARK) return "VDP2 VRAM mark lost";
+		if(scuReg(bus, SCU_IMS_AT) != SCU_IMS_MARK) return "SCU IMS mark lost";
+		if(word(&bus.scspRam[SCSP_MCIEB_AT & 0xFFF]) != SCSP_MARK) return "SCSP MCIEB mark lost";
+		return "";
+	}
+
+	int64_t cyclesOf(int64_t us, uint32_t hz) { return static_cast<int64_t>(std::ceil(us * hz / 1e6)); }
+
+	// --- A boot ROM for the machine (#278): the power-on vectors (SH7604 manual, table 4.4) and "BRA self; NOP"
+	// (tables 2.12-2.16), written here, no Sega code.
+	constexpr size_t ROM_BYTES = 0x80000;
+	constexpr uint32_t ROM_CODE_AT = 0x100;
+	constexpr uint32_t ROM_SP = 0x06100000;
+	constexpr int NMI_VECTOR = 11;                   // the NMI's (SH7604 manual, table 4.4)
+	constexpr uint16_t BRA_SELF = 0xAFFE;
+	constexpr uint16_t SH_NOP = 0x0009;
+	// 100 ms are 6.0 NTSC fields (p.29): the command can't be over after 5 frames and is by the 8th.
+	constexpr int FRAMES_BEFORE_SYSRES = 5;
+	constexpr int FRAMES_AFTER_SYSRES = 3;
+	constexpr int SETTIME_YEAR = 2026;
+	constexpr int VDP1_LOCAL_MARK = 17;
+
+	std::vector<uint8_t> idleRom()
+	{
+		std::vector<uint8_t> rom(ROM_BYTES, 0);
+		const uint32_t vectors[] = { ROM_CODE_AT, ROM_SP };
+		for(int v = 0; v < 2; v++)
+			for(int b = 0; b < 4; b++) rom[v * 4 + b] = static_cast<uint8_t>(vectors[v] >> (24 - 8 * b));
+		rom[ROM_CODE_AT] = BRA_SELF >> 8;
+		rom[ROM_CODE_AT + 1] = BRA_SELF & 0xFF;
+		rom[ROM_CODE_AT + 2] = SH_NOP >> 8;
+		rom[ROM_CODE_AT + 3] = SH_NOP & 0xFF;
+		// The clock change's NMI idles in the same loop.
+		for(int b = 0; b < 4; b++) rom[NMI_VECTOR * 4 + b] = static_cast<uint8_t>(ROM_CODE_AT >> (24 - 8 * b));
+		return rom;
+	}
+
+	// --- The CD block (#280) ---
+	// Its registers on the A-bus: HIRQ and CR1-CR4, four bytes apart; at power on CR1-CR4 read "\0CDBLOCK".
+	constexpr uint32_t CD_HIRQ_AT = 0x25890008;
+	constexpr uint32_t CD_CR1_AT = 0x25890018;
+	constexpr uint32_t CD_CR_STEP = 4;
+	constexpr uint16_t CD_SIGNATURE[] = { 0x0043, 0x4442, 0x4C4F, 0x434B };
+	constexpr uint16_t CD_GET_STATUS = 0x0000;
+	constexpr size_t DISC_SECTORS = 64;
+	constexpr size_t DISC_SECTOR_BYTES = 2048;
+	constexpr uint8_t BUFFER_MARK = 0xA5;
+	constexpr double SECOND_OF_SECTORS = 150;        // the drive's data sectors a second (2x)
+
+	std::string signature(saturn::SystemBus& bus)
+	{
+		for(int i = 0; i < 4; i++)
+		{
+			const uint16_t v = bus.readWord(CD_CR1_AT + CD_CR_STEP * i);
+			if(v != CD_SIGNATURE[i]) return "CR" + std::to_string(i + 1) + " " + hex(v >> 8) + hex(v & 0xFF);
+		}
+		return "";
+	}
 }
 
 int main()
@@ -348,7 +473,7 @@ int main()
 		if(bus->smpcDotsel != 1) what = "smpcDotsel " + std::to_string(bus->smpcDotsel);
 		else if(bus->clockHz() != CLOCK_NTSC_352_HZ) what = "clockHz " + std::to_string(bus->clockHz());
 		else if(bus->smpcSlaveOn) what = "smpcSlaveOn true";
-		else if(!master.nmiPending) what = "nmiPending false";
+		else if(master.nmiPending) what = "NMI at the COMREG write";
 		check("CKCHG352 (p.30)", what);
 
 		bus->smpcTick(SETTLE_CYCLES);
@@ -714,13 +839,182 @@ int main()
 		if(oreg31 != CMD_SYSRES) what = "OREG31 0x" + hex(oreg31) + ", expected 0x" + hex(CMD_SYSRES);
 		check("SYSRES OREG31 (p.21)", what);
 
-		what = timing(*bus, TIME_100MS, CLOCK_NTSC_320_HZ);
+		bus->smpcTick(cyclesOf(TIME_100MS, CLOCK_NTSC_320_HZ) - 1);
+		what.clear();
+		if(bus->smpcSystemResetDue || (bus->readByte(SF) & 1) != 1) what = "over before 100 ms";
+		check("SYSRES takes its time (p.29)", what);
+		bus->smpcTick(1);
+		what.clear();
+		if(!bus->smpcSystemResetDue) what = "no reset after 100 ms";
 		check("SYSRES time (p.29)", what);
 
-		openMsg("SYSRES resets the system (p.29, #278)", "all functions initialized, the SH-2 at the power-on vector, the boot ROM started, only the backup RAM kept");
-		openMsg("CKCHG puts VDP1, VDP2, SCU and SCSP at power-on values (p.30, #279)", "and VRAM not retained; the NMI when the command ends");
-		openMsg("CDOFF holds the CD block and drops its buffer (p.28, #280)", "the CD buffer (DRAM) value not retained");
 		openMsg("INTBACK ends after its last peripheral batch (p.50, #281)", "also at V-BLANK-IN (time over) or on a break; collection begins at V-BLANK-OUT (p.17)");
+	}
+
+	// 14. SYSRES on the whole console (p.29, #278): the machine, on a boot ROM that only idles
+	{
+		using namespace saturn::machine;
+		build();
+		const std::vector<uint8_t> rom = idleRom();
+		applyBios("smpc commands test", rom.data(), rom.size());
+
+		for(int i = 0; i < SETTIME_BYTES; ++i) bus.writeByte(IREG0 + 2 * i, SETTIME_DATA[i]);
+		issue(bus, CMD_SETTIME);
+		bus.smpcTick(SETTLE_CYCLES);
+		for(int i = 0; i < SMEM_BYTES; ++i) bus.writeByte(IREG0 + 2 * i, SMEM_DATA[i]);
+		issue(bus, CMD_SETSMEM);
+		bus.smpcTick(SETTLE_CYCLES);
+		for(uint8_t code : { CMD_SSHON, CMD_SNDON, CMD_RESENAB })
+		{
+			issue(bus, code);
+			bus.smpcTick(SETTLE_CYCLES);
+		}
+		runFrame();
+		leaveMarks(bus);
+		bus.smpcDotsel = 1;   // as a CKCHG352 left it
+		cpu->r[1] = MARK;
+
+		issue(bus, CMD_SYSRES);
+		for(int f = 0; f < FRAMES_BEFORE_SYSRES; f++) runFrame();
+		std::string what;
+		if(bus.wramHigh[0] != (MARK >> 8) || !bus.smpcSlaveOn) what = "the console was reset before 100 ms";
+		check("SYSRES leaves the console running through its time (p.29)", what);
+
+		int frames = 0;
+		while(frames < FRAMES_AFTER_SYSRES && bus.wramHigh[0] != 0) { runFrame(); frames++; }
+		what.clear();
+		if(word(&bus.wramHigh[0]) != 0) what = "work RAM H kept";
+		else if(word(&bus.wramLow[0]) != 0) what = "work RAM L kept";
+		else if(word(&bus.soundRam[0]) != 0) what = "sound RAM kept";
+		else what = lsiAtPowerOn(bus);
+		check("SYSRES retains no memory and initializes the LSIs (p.29)", what);
+
+		what.clear();
+		if(bus.smpcSlaveOn) what = "slave on";
+		else if(bus.smpcSoundOn) what = "sound CPU on";
+		else if(bus.smpcDotsel != 0) what = "352 mode";
+		else if(bus.smpcResetHab) what = "reset enabled";
+		else if((bus.readByte(SF) & 1) != 0) what = "SF 1";
+		else if(bus.smpcPending) what = "a command pending";
+		check("SYSRES leaves the SMPC's signals as at power on (p.2, Table 1.1)", what);
+
+		what.clear();
+		if(cpu->pc != ROM_CODE_AT) what = "master PC " + std::to_string(cpu->pc);
+		else if(static_cast<uint32_t>(cpu->r[15]) != ROM_SP) what = "master SP not the vector's";
+		else if(cpu->r[1] != 0) what = "master R1 kept";
+		else if(cpuSlave->pc != ROM_CODE_AT) what = "slave PC " + std::to_string(cpuSlave->pc);
+		else if(bus.cpuMaster != cpu.get() || bus.cpuSlave != cpuSlave.get()) what = "the bus holds other CPUs";
+		check("SYSRES runs the power-on vector (p.29)", what);
+
+		what.clear();
+		if(bus.backupRam[1] != static_cast<uint8_t>(MARK)) what = "backup RAM lost";
+		else if(bus.bootRom[ROM_CODE_AT] != (BRA_SELF >> 8)) what = "boot ROM lost";
+		check("SYSRES keeps the backup RAM (p.29)", what);
+
+		what.clear();
+		for(int i = 0; i < SMEM_BYTES && what.empty(); ++i)
+			if(bus.smpcSmem[i] != SMEM_DATA[i]) what = "SMEM lost";
+		if(what.empty() && bus.rtcDate().year != SETTIME_YEAR) what = "clock back at " + std::to_string(bus.rtcDate().year);
+		check("SYSRES keeps SMEM and the clock: no cold reset (p.44)", what);
+
+		runFrame();
+		what.clear();
+		if(cpu->halted || cpu->pc < ROM_CODE_AT || cpu->pc > ROM_CODE_AT + 4) what = "master not in the boot ROM";
+		check("SYSRES: the console runs its boot ROM after it (p.29)", what);
+
+		// The clock change on the machine: the VDP1's own state goes too (p.30, #279)
+		vdp1->localX = VDP1_LOCAL_MARK;
+		issue(bus, CMD_CKCHG352);
+		for(int f = 0; f < FRAMES_BEFORE_SYSRES + FRAMES_AFTER_SYSRES; f++) runFrame();
+		what.clear();
+		if(vdp1->localX != 0) what = "VDP1 local coordinate kept";
+		else if(bus.vdp2 != vdp2) what = "the bus holds another VDP2";
+		check("CKCHG352 puts the VDP1 and VDP2 at power on (p.30)", what);
+		powerOff();
+	}
+
+	// 15. The clock change's reset (p.30-31, #279), 352 and 320
+	for(uint8_t code : { CMD_CKCHG352, CMD_CKCHG320 })
+	{
+		auto bus = std::make_unique<saturn::SystemBus>();
+		saturn::Sh2 master(*bus, "master");
+		bus->cpuMaster = &master;
+		bus->smpcDotsel = (code == CMD_CKCHG352) ? 0 : 1;
+		const std::string name = (code == CMD_CKCHG352) ? "CKCHG352 (p.30): " : "CKCHG320 (p.31): ";
+
+		leaveMarks(*bus);
+		bus->writeWord(VDP1_PTMR_AT, VDP1_PTMR_AUTO);
+		const uint32_t hz = bus->clockHz();
+		issue(*bus, code);
+		bus->smpcTick(cyclesOf(TIME_100MS, hz) - 1);
+		std::string what = lsiMarked(*bus);
+		if(what.empty() && master.nmiPending) what = "NMI before the command's end";
+		check((name + "nothing reset and no NMI before its time").c_str(), what);
+
+		bus->smpcTick(1);
+		what.clear();
+		if(!master.nmiPending) what = "nmiPending false";
+		else if((bus->readByte(SF) & 1) != 0) what = "SF 1";
+		check((name + "the master's NMI when it ends").c_str(), what);
+		check((name + "VDP1, VDP2, SCU and SCSP at power on, VRAM not retained").c_str(), lsiAtPowerOn(*bus));
+		// The one write-only register of the VDP1 with a value after a reset (ST-013-R3, 4.3); the others are
+		// undefined (section 4), so nothing is asked of them.
+		check((name + "VDP1 PTMR back to 00B").c_str(), word(&bus->vdp1Regs[VDP1_PTMR_AT & 0x1F]) == 0 ? "" : "PTMR kept");
+
+		what.clear();
+		if(word(&bus->wramHigh[0]) != MARK || word(&bus->wramLow[0]) != MARK) what = "work RAM lost";
+		else if(bus->backupRam[1] != static_cast<uint8_t>(MARK)) what = "backup RAM lost";
+		check((name + "work RAM retained").c_str(), what);
+	}
+
+	// 16. CDOFF holds the CD block and drops its buffer; CDON releases it from reset (p.27-28, #280)
+	{
+		auto bus = std::make_unique<saturn::SystemBus>();
+		saturn::Sh2 master(*bus, "master");
+		bus->cpuMaster = &master;
+		saturn::CdReader reader;
+		const std::vector<uint8_t> image(DISC_SECTORS * DISC_SECTOR_BYTES, 0);
+		std::string what;
+		if(!reader.loadImage(image.data(), image.size(), "blank.iso") || !bus->mountDisc(&reader)) what = "no disc mounted";
+		check("a blank disc for the CD block", what);
+
+		if(what.empty())
+		{
+			bus->cd->data[0] = BUFFER_MARK;
+			bus->cd->part[0].push_back(0);
+			issue(*bus, CMD_CDOFF);
+			bus->smpcTick(SETTLE_CYCLES);
+			what.clear();
+			if(bus->cd) what = "the block's buffer is still there";
+			check("CDOFF doesn't retain the CD buffer (p.28)", what);
+
+			// Held: a command written is lost, nothing runs and nothing is raised
+			for(int i = 0; i < 4; i++) bus->writeWord(CD_CR1_AT + CD_CR_STEP * i, CD_GET_STATUS);
+			bus->cdTick(SECOND_OF_SECTORS);
+			bus->cdPeriodic();
+			what.clear();
+			if(bus->readWord(CD_HIRQ_AT) != 0) what = "HIRQ raised";
+			else if(bus->cdCmdPending >= 0) what = "a command pending";
+			for(int i = 0; i < 4 && what.empty(); i++)
+				if(bus->readWord(CD_CR1_AT + CD_CR_STEP * i) != 0) what = "CR" + std::to_string(i + 1) + " answers";
+			check("CDOFF holds the CD block (p.28)", what);
+
+			issue(*bus, CMD_CDON);
+			bus->smpcTick(SETTLE_CYCLES);
+			what = signature(*bus);
+			if(what.empty() && !bus->cd) what = "no block state";
+			if(what.empty() && (bus->cd->data[0] != 0 || !bus->cd->part[0].empty())) what = "buffer kept";
+			if(what.empty() && bus->cd->pos.status != saturn::SystemBus::CD_ST_BUSY) what = "drive ready at once";
+			check("CDON releases the block from its reset state (p.27)", what);
+
+			// A CDON with the block on changes nothing
+			bus->cd->data[0] = BUFFER_MARK;
+			issue(*bus, CMD_CDON);
+			bus->smpcTick(SETTLE_CYCLES);
+			what.clear();
+			if(!bus->cd || bus->cd->data[0] != BUFFER_MARK) what = "the block was reset";
+			check("CDON with the CD on (p.27)", what);
+		}
 	}
 
 	std::printf("%d checks, %d failed, %d open\n", checks, failed, open);
