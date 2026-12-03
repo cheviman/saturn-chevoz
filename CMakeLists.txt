@@ -334,6 +334,11 @@ add_test(NAME vdp1_long_shapes COMMAND test_vdp1_long_shapes)
 
 # A palette sprite keeps color RAM mode 2's 8 bits a channel, alone and through color calculation (ST-058-R2 p.42,
 # #316); the mode 0 case is the control.
+# The VDP1's drawing takes its list's time (#387): an SH-2 program starts it with PTMR and counts to its draw end;
+# longer lists end later, one longer than a field is cut by the change or, with none, ends in the next field.
+add_executable(test_vdp1_draw_time tests/vdp1/draw_time.cpp)
+target_link_libraries(test_vdp1_draw_time PRIVATE saturn_machine)
+add_test(NAME vdp1_draw_time COMMAND test_vdp1_draw_time)
 add_executable(test_vdp1_cram_mode2 tests/vdp1/cram_mode2.cpp)
 target_link_libraries(test_vdp1_cram_mode2 PRIVATE saturn_core)
 add_test(NAME vdp1_cram_mode2 COMMAND test_vdp1_cram_mode2)
@@ -471,6 +476,11 @@ add_test(NAME machine_ram_power_on COMMAND test_machine_ram_power_on)
 add_executable(test_machine_state_corrupt tests/machine/state_corrupt.cpp)
 target_link_libraries(test_machine_state_corrupt PRIVATE saturn_machine)
 add_test(NAME machine_state_corrupt COMMAND test_machine_state_corrupt ${CMAKE_CURRENT_BINARY_DIR})
+# The scheduler's events at their own cycle (#418): an SH-2 program stands for the BIOS and sets an SCU DMA level on
+# V-Blank-IN, V-Blank-OUT and timer 0; each transfer's first write starts on its event's cycle.
+add_executable(test_machine_event_cycle tests/machine/event_cycle.cpp)
+target_link_libraries(test_machine_event_cycle PRIVATE saturn_machine)
+add_test(NAME machine_event_cycle COMMAND test_machine_event_cycle)
 # The player's settings file (#264): written, read back after a restart, a game's value over the global one.
 add_executable(test_app_settings tests/app/settings.cpp src/app/settings.cpp)
 target_include_directories(test_app_settings PRIVATE src)

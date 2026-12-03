@@ -1,9 +1,9 @@
 /**
  *    Name:         machine.cpp
  *    Description:  The emulated console as one machine (machine.h), moved out of headless.cpp as it was (#261).
- *    Version:      0.4.2
+ *    Version:      0.4.4
  *    Created:      29-11-2026
- *    Modified:     02-12-2026
+ *    Modified:     03-12-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -201,6 +201,7 @@ namespace machine
 		vdp2 = new Vdp2(&bus);
 		bus.connectVdp2(vdp2);   // its cycle patterns grant the CPU's VRAM accesses (#228)
 		vdp1 = new Vdp1(&bus);
+		bus.connectVdp1(vdp1);   // a PTMR write starts its drawing on the system clock (#387)
 	}
 
 	// The clock change's VDP1 and VDP2 (ST-169-R1 p.30-31, #279): built anew, as at power on. The VDP2's debug and
@@ -210,11 +211,14 @@ namespace machine
 		const auto layersOff = vdp2->layersOff;
 		const bool ignorePriority = vdp2->ignorePriority;
 		const int bandStart = vdp2->bandStart, bandStep = vdp2->bandStep, fieldForced = vdp2->fieldForced;
+		// A drawing in progress goes with the old VDP1, and its draw end with it (#387).
+		plan.cancel(EV_VDP1_END);
 		delete vdp1;
 		delete vdp2;
 		vdp2 = new Vdp2(&bus);
 		bus.connectVdp2(vdp2);
 		vdp1 = new Vdp1(&bus);
+		bus.connectVdp1(vdp1);
 		vdp2->layersOff = layersOff;
 		vdp2->ignorePriority = ignorePriority;
 		vdp2->bandStart = bandStart;
@@ -366,6 +370,9 @@ namespace machine
 			case EV_HBLANK_IN:
 			{
 				const int32_t line = plan.nextLine();
+				// The VDP1 changes its frame buffers one line into the vertical blanking (Vdp1::plot, #387), before
+				// what this H-Blank-IN raises can read EDSR.
+				if(line == VDP1_CHANGE_LINE && biosLoaded) vdp1->plot();
 				// #131: the VDP2 reads the rotation parameter tables on every display line; the
 				// frame is drawn at its end, so each line's read is kept now. The frame starts at
 				// VBlank-IN, so the display lines are the last linesVisibleTv() ones. It goes before
@@ -383,12 +390,12 @@ namespace machine
 				bus.scuDmaEvent();
 				break;
 			case EV_SCU_TIMER1:
-				// Timer 1's count reached 0, on its dot (#287). The segment just run is in plan.cycle already, so the
-				// beam's clock stands at the event: a DMA level started by it starts there.
-				//? The other events are dispatched without this, with cycleAlive() ahead of plan.cycle by the segment just
-				// run (measured: 1709 cycles at H-Blank-IN on Street Fighter Alpha). Left as it was: not #287's.
-				plan.markSegment();
+				// Timer 1's count reached 0, on its dot (#287); the clock stands at it (runFrame, #418).
 				bus.scuTimer1Zero();
+				break;
+			case EV_VDP1_END:
+				// The VDP1 fetched its list's draw end command, at the cycle the list's time gives (#387).
+				vdp1->drawEndEvent();
 				break;
 		}
 	}
@@ -441,6 +448,14 @@ namespace machine
 				// scheduler's first.
 				if(!advancePeripherals(segment)) { framesEmulated++; return; }
 				plan.cycle += segment;
+				// The events due now are dispatched at their own cycle (#418): the segment just run is in plan.cycle,
+				// so the clock's progress inside it starts again from here. Without this, cycleAlive() counted the
+				// segment twice and every handler stood a segment past its event (measured: 1709 cycles at H-Blank-IN
+				// on Street Fighter Alpha, one line), so a DMA level an event starts (SCU User's Manual, the start
+				// factors, p. 163) started that late. #287 did it for timer 1 alone.
+				//? The master itself stands masterAhead cycles past the event, its last instruction's overshoot: what
+				// it reads of the event (an interrupt, a flag) it reads after that instruction, as on the console.
+				plan.markSegment();
 			}
 			int ev;
 			while((ev = plan.takeExpired()) != -1) dispatchEvent(ev);
@@ -453,17 +468,16 @@ namespace machine
 			if(!advancePeripherals(frameEnd - plan.cycle)) { framesEmulated++; return; }
 			plan.cycle = frameEnd;
 		}
+		// The frame's end is the next frame's V-Blank-IN (#418): the plot below and the next runFrame's vblankIn()
+		// stand at it, not a segment past it.
+		plan.markSegment();
 
-		// THE VDP1 PLOT GOES AT THE END OF THE FRAME, not at the VBlank-IN event.
-		//
-		// It looks more faithful to put it at VBlank-IN -that is when the real chip starts drawing
-		// with PTMR=2- but it breaks: the VBlank-IN IRQ gets QUEUED, the game's handler runs
-		// afterwards, and the game requests the plot (writes PTMR) INSIDE that handler. Plotting at
-		// the same instant as VBlank-IN, the plot runs BEFORE the request and lags a whole
-		// frame. Measured on 25-07-2026: with the plot at VBlank-IN SF Alpha falls into the
-		// BootROM (PC 0x2000056c) at ~750 frames; at the end of the frame, it keeps running.
-		// Here the game has already had the whole VBlank to request it, which is the window it uses.
-		if(biosLoaded){ vdp2->configureResolution(); vdp1->plot(); }   // cfgVideo is always null in the headless
+		// THE VDP1'S FRAME CHANGE IS ONE LINE INTO THE BLANKING (dispatchEvent's H-Blank-IN, #387), with its drawing
+		// from the PTMR write.
+		// Until #387 the whole plot ran here, at the frame's end: a PTMR write was only a request then, and a plot at
+		// the V-Blank-IN event ran before the game's handler could make it (25-07-2026: Street Fighter Alpha fell into
+		// the BootROM at ~750 frames). Since the write starts the drawing itself, that reason is gone.
+		if(biosLoaded) vdp2->configureResolution();   // cfgVideo is always null in the headless
 
 		bus.cdPeriodic();
 		bus.rtcTick();

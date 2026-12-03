@@ -2,15 +2,16 @@
  *    Name:         vdp1_state.cpp
  *    Description:  The VDP1's part of the save state (#264): the frame buffer, the drawing's invariants and the
  *                  per-pixel state, walked in one order for saving and loading (machine/state_io.h).
- *    Version:      0.2.0
+ *    Version:      0.2.1
  *    Created:      29-11-2026
- *    Modified:     02-12-2026
+ *    Modified:     03-12-2026
  *    Author:       Sebastian Toyos
  */
 
 #include "vdp1/vdp1.h"
 #include "machine/state_io.h"
 #include "vdp2/vdp2.h"
+#include "system_bus/system_bus.h"
 
 // A frame buffer bank's 256 Kbytes, and the output's bytes a dot (RGBA).
 #define STATE_VDP1_BANK_BYTES	0x40000
@@ -116,6 +117,13 @@ namespace saturn
 		s.io(_drawReturn);
 		s.io(pxFrame);
 		s.io(_pxSegment);
+		// The drawing on the system clock (#387).
+		s.io(drawStarted);
+		s.io(drawEnded);
+		s.io(_drawAt);
+		s.io(_drawEndAt);
+		s.io(_drawUntil);
+		s.io(_drawEndCopr);
 		// bus: wiring (machine::reset connects the bus again).
 		// workerMode: configuration (set once at reset, not part of the run's state).
 		// _drawCmd: scratch (a pointer into the command list, rebuilt from the queue on load).
