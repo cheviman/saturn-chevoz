@@ -5,7 +5,7 @@
  *                  loading (machine/state_io.h).
  *    Version:      0.3.1
  *    Created:      29-11-2026
- *    Modified:     02-12-2026
+ *    Modified:     03-12-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -35,12 +35,11 @@
 #define STATE_CD_VIRT_SUBRW	0xFD
 // The file table's entries past "." and "..": _cdFlsReadDir stops there, and Get File Info gives 6 words of each.
 #define STATE_CD_FILE_ENTRIES	0xFE
-// SCU DMA's levels (SCU User's Manual), the interrupt status register's bits, the MIDI-OUT FIFO's bytes (ST-077-R2
-// p. 98) and the VDP2 write buffer's words (_vdp2WriteCost).
+// SCU DMA's levels (SCU User's Manual), the interrupt status register's bits and the MIDI-OUT FIFO's bytes (ST-077-R2
+// p. 98); the VDP2 write buffer's bound is VDP2_WRITE_BUFFER_WORDS (system_bus.h).
 #define STATE_SCU_DMA_LEVELS	3
 #define STATE_SCU_IST_BITS	32
 #define STATE_MIDI_FIFO_BYTES	4
-#define STATE_VDP2_WRITE_WORDS	2
 
 namespace saturn
 {
@@ -375,7 +374,7 @@ namespace saturn
 		s.io(vdp2CpuTimings);
 		s.io(vdp2TimingsPerCycle);
 		s.require(vdp2TimingsPerCycle == 4 || vdp2TimingsPerCycle == 8, "VDP2 access timings a cycle");
-		s.ioMax(vdp2WriteDone, STATE_VDP2_WRITE_WORDS, "VDP2 write buffer");
+		s.ioMax(vdp2WriteDone, VDP2_WRITE_BUFFER_WORDS, "VDP2 write buffer");
 		s.io(vdp2WriteLast);
 		// smpcSystemResetDue, smpcVdpResetDue: taken by the machine as smpcTick returns, false between two frames.
 		// bootRom, logging, traceEvents: config (set at startup, not by the machine running).

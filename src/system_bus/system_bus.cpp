@@ -3,7 +3,7 @@
  *    Description:  Ported from htmlsaturn (comments kept).
  *    Version:      0.3.1
  *    Created:      17-11-2026
- *    Modified:     02-12-2026
+ *    Modified:     03-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -61,19 +61,16 @@ namespace saturn
 //? the normal mode's eight timings take eight dots and hi-res's four the same time. The console's runs don't tell it:
 //? no bank had a CPU timing. Where in the line the first timing starts is not known either: here at the line's start.
 #define VDP2_TIMING_CYCLES	4
-//? The buffer's depth: p. 36 says a write doesn't wait when the two-word write access is done at least two times, which
-//? reads as two words; the console's runs don't tell it (every write case is a long run, its figure set by the
-//? blankings). A longword is two words: the VDP2 bus is 16 bits a bank.
-#define VDP2_WRITE_BUFFER_WORDS	2
+// The write buffer's depth is VDP2_WRITE_BUFFER_WORDS, in system_bus.h (the save state's bound reads it too).
 #define VDP2_LONG_WORDS		2
 // Fitted (#228): the cycles at the end of each displayed line in which a bank with no CPU timing lets the CPU in, the
-// part of the horizontal blanking the VDP2 doesn't read in. Not in the manual. Fitted to the console's four display-on
-// figures (sdk/tests/bus_timing 0.1.0, US Model 2, 27-11-2026: 238.75, -8.07, 105.87, 5.62) by running that disc on the
-// native with the window from 250 to 340 cycles and 0 to 2 V blank lines closed at either end: 260 to 271 with the
-// whole V blank open give 238.9, -8.2, 106.0 and 5.60 (every other setting misses a read by 1% or more); 265 is the
-// middle. The native's HBLANK (FRAC_ACTIVE_LINE) is 342 cycles: the VDP2 reads in its first 77, the next line's data.
+// part of the horizontal blanking the VDP2 doesn't read in. Not in the manual. Fitted to the console (US Model 2) with
+// the buffer above: sdk/tests/bus_timing's four display-on figures (27-11-2026: 238.75, -8.07, 105.87, 5.62) pass from
+// 255 to 272 cycles (250 fails all four) and the compress trace disc's memcpy into VDP2 VRAM (29-11-2026, 28.16 cycles
+// a longword) gives 29.56 at 255, 28.46 at 258, 27.75 at 259 to 261, 25.82 at 270: 258 is the closest to it. The
+// native's HBLANK (FRAC_ACTIVE_LINE) is 342 cycles: the VDP2 reads in its first 84, the next line's data.
 //? A fit of where the native's line starts against the VDP2's: the window's place and length are not read anywhere.
-#define VDP2_CPU_HBLANK_WINDOW	265
+#define VDP2_CPU_HBLANK_WINDOW	258
 
 
 // ==== chunk system_bus_00 ====
@@ -5139,8 +5136,9 @@ void SystemBus::_buildWaits()
 // differ by where the beam is as each of the kernel's N and 2N runs starts and ends (the figure is the difference of
 // the two runs, each under two fields long), not by the bank: both have no CPU timing. The writes measured -8.07 and
 // 5.62: the first a run whose N part waited for the V blank with the buffer full and whose 2N part ran inside it, the
-// second both parts inside a V blank. This model, with its one fitted window, gives the four (238.9, -8.2, 106.0, 5.60
-// on the native); the display-off figure it charged before gave 41.0 for both reads.
+// second both parts inside a V blank. This model, with its fitted window and write buffer (the macros at the top), gives
+// the four (237.5, -8.3, 106.0, 5.61 on the native); the display-off figure charged before #228 gave 41.0 for both
+// reads.
 
 void SystemBus::connectVdp2(Vdp2* v)
 {

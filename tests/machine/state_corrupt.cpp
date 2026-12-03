@@ -12,7 +12,7 @@
  *    Usage:        test_machine_state_corrupt DIR [--use NAME]
  *    Version:      0.1.0
  *    Created:      02-12-2026
- *    Modified:     02-12-2026
+ *    Modified:     03-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "machine/machine.h"
@@ -162,7 +162,7 @@ namespace
 		BAD("line cycles", bus.cyclesPerLine, 1);
 		BAD("field lines", bus.linesPerFrame, 0);
 		BAD("vdp2 timings", bus.vdp2TimingsPerCycle, 64);
-		LONG("vdp2 write buffer", bus.vdp2WriteDone, 3);
+		LONG("vdp2 write buffer", bus.vdp2WriteDone, VDP2_WRITE_BUFFER_WORDS + 1);
 		BAD("midi fifo", bus.scsp.midiOutCount, 5);
 	}
 
