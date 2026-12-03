@@ -40,7 +40,7 @@ namespace saturn
 {
 
 // ==== chunk scheduler_00 ====
-const std::array<std::string, EV_TYPES> EV_NAMES = { "HBlank-IN", "VBlank-IN", "VBlank-OUT", "CD-sector", "SCU-DMA" };
+const std::array<std::string, EV_TYPES> EV_NAMES = { "HBlank-IN", "VBlank-IN", "VBlank-OUT", "CD-sector", "SCU-DMA", "SCU-T1" };
 
 void Scheduler::connectCpu(Sh2* cpu)
 {

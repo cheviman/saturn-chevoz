@@ -1,9 +1,9 @@
 /**
  *    Name:         headless.cpp
  *    Description:  Runs the native emulator without a window, frame by frame; a line-for-line port of htmlsaturn's headless.mjs.
- *    Version:      0.9.1
+ *    Version:      0.10.0
  *    Created:      17-11-2026
- *    Modified:     29-11-2026
+ *    Modified:     02-12-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -532,8 +532,12 @@ int main(int argc, char** argv)
 					<< " sr=" << hexStr(fnv1a(bus.soundRam.data(), bus.soundRam.size()), 8)
 					<< " rt=" << bus.rtcMs // clock for frame-by-frame comparison (#66)
 					<< " an=" << audio.left.size() << " au=" << hexStr(audioHash(audio), 8)   // the frame's samples and their hash, diag/audio-hash.mjs's mix (#105)
+					// Color RAM and VDP2's register bank, the bytes --dump writes (#272). They go last so the fields
+					// before keep their places; trace.mjs's line ends at au=.
+					<< " cr=" << hexStr(fnv1a(bus.cram.data(), bus.cram.size()), 8)
+					<< " r2=" << hexStr(fnv1a(bus.vdp2Regs.data(), bus.vdp2Regs.size()), 8)
 					<< "\n";
-				if(f == dumpFrame)   // optional: write the five hashed blocks at that frame (trace.mjs does the same)
+				if(f == dumpFrame)   // optional: write the seven hashed blocks at that frame (trace.mjs writes the first five)
 				{
 					const auto dumpBlock = [f](const char* n, const uint8_t* d, size_t len) {
 						std::ofstream out(std::string(n) + "_cpp_" + std::to_string(f) + ".bin", std::ios::binary);
@@ -544,6 +548,8 @@ int main(int argc, char** argv)
 					dumpBlock("vr", bus.vdp2Vram.data(), bus.vdp2Vram.size());
 					dumpBlock("v1", bus.vdp1Vram.data(), bus.vdp1Vram.size());
 					dumpBlock("sr", bus.soundRam.data(), bus.soundRam.size());
+					dumpBlock("cr", bus.cram.data(), bus.cram.size());
+					dumpBlock("r2", bus.vdp2Regs.data(), bus.vdp2Regs.size());
 				}
 				continue;   // trace.mjs runs plain frames: no progress lines, no hang detection
 			}

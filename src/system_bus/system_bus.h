@@ -426,6 +426,8 @@ public:
     // instead, so timer 1 never fired.
     int32_t scuTimer1Count = 0;
     bool scuTimer1Stopped = true;
+    // Whether timer 0 matched on the line timer 1's count ends in, for T1MD bit 8, read at the 0 (#287).
+    bool scuTimer1MatchT0 = false;
     uint32_t scuPending = 0;
     // The SCU DMA's engine (#326, #382): one transfer at a time (SCU User's Manual p. 47; the bulletin, item 22), its
     // data moved as the system clock reaches each write (_scuDmaAdvance). scuDmaRuns: the transfers started and not
@@ -684,6 +686,8 @@ public:
     void vblankOut();
     bool _scuTimer0Check();
     void _scuTimer1Check(bool matchT0);
+    // EV_SCU_TIMER1: timer 1's count reached 0, T1S dots after the H-Blank-IN that loaded it (#287).
+    void scuTimer1Zero();
     
     void connectScheduler(Scheduler* plan);
     struct TvGeometry {

@@ -249,6 +249,7 @@ namespace saturn
 		s.io(scuTimer0);
 		s.io(scuTimer1Count);
 		s.io(scuTimer1Stopped);
+		s.io(scuTimer1MatchT0);   // #287, version 5; its pending 0 is in the scheduler's queue
 		s.io(scuPending);
 		// A transfer in flight between two frames (#326), with where it is (#382): without it its end interrupt never
 		// comes in the loaded run, its data stops moving, and the engine would be free before it is.
