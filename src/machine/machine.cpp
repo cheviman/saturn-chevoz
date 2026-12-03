@@ -1,7 +1,7 @@
 /**
  *    Name:         machine.cpp
  *    Description:  The emulated console as one machine (machine.h), moved out of headless.cpp as it was (#261).
- *    Version:      0.4.4
+ *    Version:      0.4.5
  *    Created:      29-11-2026
  *    Modified:     03-12-2026
  *    Author:       Sebastian Toyos
@@ -51,7 +51,9 @@ namespace machine
 
 	static const int32_t HISTORY_PC_SIZE = 64;
 	static std::vector<int32_t> pcHistory(HISTORY_PC_SIZE, 0);
-	static int32_t historyPcWritten = 0;
+	// Counts every master step and wraps: a multiple of the ring's size, so the next slot stays right. Signed, it
+	// passed 2^31 before Daytona USA's frame 7800 and the state's own load refused it (#431).
+	static uint32_t historyPcWritten = 0;
 
 	static const int32_t HZ_AUDIO = 44100;
 	static const int32_t HZ_M68K = HZ_AUDIO * 256;
@@ -965,8 +967,7 @@ namespace machine
 		s.io(remainder68k);
 		s.io(m68kDied);
 		s.ioFixed(pcHistory, "master PC history");
-		s.io(historyPcWritten);
-		s.require(historyPcWritten >= 0, "master PC history count");
+		s.io(historyPcWritten);   // any value: masked to the ring where it is used
 		plan.serialize(s);
 		bus.serialize(s);
 		cpu->serialize(s);
