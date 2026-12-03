@@ -2,7 +2,7 @@
  *    Name:         machine.h
  *    Description:  The emulated console as one machine: its chips, the frame loop, the BIOS and the disc loader, shared
  *                  by saturn_headless and saturn's window (#261: one loader, not two).
- *    Version:      0.3.4
+ *    Version:      0.4.1
  *    Created:      29-11-2026
  *    Modified:     02-12-2026
  *    Author:       Sebastian Toyos
@@ -135,8 +135,9 @@ namespace machine
 	// frame's displayed lines in the scheduler, VCNT's origin (#357). 12: each SCU DMA transfer's cursor, its data
 	// moving as the time passes (#382). 13: the SCSP timers without their reload, a TIMx write sets the count (#289).
 	// 14: the line timer 1's count ends in against timer 0, and the scheduler's sixth event (#287). 15: each SH-2's
-	// hold on interrupts after LDC, STC, LDS and STS (#413).
-	const uint32_t STATE_VERSION = 15;
+	// hold on interrupts after LDC, STC, LDS and STS (#413). 16: the SMPC's CD block held in reset (#280) and the
+	// command whose effect waits for its time's end (#278, #279).
+	const uint32_t STATE_VERSION = 16;
 	std::vector<uint8_t> saveState();
 	void loadState(const std::vector<uint8_t>& bytes);
 	// The product number a state was saved with, without loading it ("" when the bytes aren't a state).

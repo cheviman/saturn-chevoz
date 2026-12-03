@@ -1,8 +1,8 @@
 # Name:         CMakeLists.txt
 # Description:  The native debugging emulator: the core as a library, its tests.
-# Version:      0.6.0
+# Version:      0.6.1
 # Created:      16-11-2026
-# Modified:     29-11-2026
+# Modified:     02-12-2026
 # Author:       Sebastian Toyos
 
 cmake_minimum_required(VERSION 3.20)
@@ -450,7 +450,7 @@ add_test(NAME smpc_peripherals COMMAND test_smpc_peripherals)
 
 # The SMPC's commands checked against ST-169-R1 (#276): OREG31, SF, the effect and the time of each one.
 add_executable(test_smpc_commands tests/smpc/commands.cpp)
-target_link_libraries(test_smpc_commands PRIVATE saturn_core)
+target_link_libraries(test_smpc_commands PRIVATE saturn_machine)   # SYSRES and the clock change need every chip (#278, #279)
 add_test(NAME smpc_commands COMMAND test_smpc_commands)
 
 # The machine powers on again in one process (#332): two SH-2 programs written here stand for the BIOS; the first
