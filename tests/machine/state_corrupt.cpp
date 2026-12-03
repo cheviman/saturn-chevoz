@@ -10,7 +10,7 @@
  *                  (the bad value is in the machine), and `--use NAME` runs a field on what it loaded, where an
  *                  AddressSanitizer build reports the access.
  *    Usage:        test_machine_state_corrupt DIR [--use NAME]
- *    Version:      0.1.0
+ *    Version:      0.1.1
  *    Created:      02-12-2026
  *    Modified:     03-12-2026
  *    Author:       Sebastian Toyos
@@ -46,6 +46,8 @@ namespace
 	// The disc: a loose image of this many 2048-byte sectors of zeros.
 	constexpr size_t DISC_SECTORS = 300;
 	constexpr int FRAMES = 3;
+	// The master's PC history, as machine.cpp sizes it.
+	constexpr size_t HISTORY_ENTRIES = 64;
 	// A length no file holds.
 	constexpr uint64_t MADE_UP_LENGTH = 0x4000000000000000ull;
 
@@ -299,8 +301,8 @@ namespace
 			const std::string machineTag = "machine";
 			const auto at = std::search(state.begin(), state.end(), machineTag.begin(), machineTag.end());
 			uint64_t length = 0; size_t i = static_cast<size_t>(at - state.begin());
-			for(; i + sizeof length < state.size(); i++) { std::memcpy(&length, &state[i], sizeof length); if(length == 64) break; }
-			length = 63; std::memcpy(&state[i], &length, sizeof length); return state;);
+			for(; i + sizeof length < state.size(); i++) { std::memcpy(&length, &state[i], sizeof length); if(length == HISTORY_ENTRIES) break; }
+			length = HISTORY_ENTRIES - 1; std::memcpy(&state[i], &length, sizeof length); return state;);
 		// A bool's byte: where two states part when only it changes.
 		BOTH("bool as 2", const bool old = bus.backupDirty; bus.backupDirty = false; const auto off = saveState();
 			bus.backupDirty = true; auto state = saveState(); bus.backupDirty = old; state[firstDifference(off, state)] = 2; return state;);
@@ -309,6 +311,19 @@ namespace
 			bus.vdp2SpriteWin.assign(1, 0); auto state = saveState(); bus.vdp2SpriteWin = old;
 			const uint64_t n = MADE_UP_LENGTH; std::memcpy(&state[firstDifference(none, state)], &n, sizeof n); return state;);
 		BOTH("cut state", auto state = saveState(); state.resize(state.size() / 2); return state;);
+	}
+
+	// The opposite case (#431): the master's PC history count wraps, so a state with any value of it loads. It lies
+	// after the history's length (64) and its entries.
+	std::vector<uint8_t> savedWithHistoryCount(uint32_t count)
+	{
+		std::vector<uint8_t> state = saveState();
+		const std::string tag = "machine";
+		size_t i = static_cast<size_t>(std::search(state.begin(), state.end(), tag.begin(), tag.end()) - state.begin());
+		uint64_t length = 0;
+		for(; i + sizeof length < state.size(); i++) { std::memcpy(&length, &state[i], sizeof length); if(length == HISTORY_ENTRIES) break; }
+		std::memcpy(&state[i + sizeof length + HISTORY_ENTRIES * sizeof(int32_t)], &count, sizeof count);
+		return state;
 	}
 
 	int failures = 0;
@@ -393,6 +408,23 @@ int main(int argc, char** argv)
 	for(const Case& c : cases) run(c);
 	loadState(good);
 	check(saveState() == good, "and loads after every refusal");
+	// A count past 2^31 and one about to wrap: loaded, saved back the same, and still so after a frame.
+	for(const uint32_t count : { 0x80000005u, 0xFFFFFFF0u })
+	{
+		const std::string what = "a master PC history count of " + std::to_string(count);
+		const std::vector<uint8_t> far = savedWithHistoryCount(count);
+		try
+		{
+			loadState(far);
+			check(far != good && saveState() == far, what + " loads");
+			runFrame();
+			const std::vector<uint8_t> on = saveState();
+			loadState(on);
+			check(saveState() == on, what + ", a frame later, loads too");
+		}
+		catch(const StateError& e) { check(false, what + ": refused (" + e.what() + ")"); }
+		loadState(good);
+	}
 	runFrame();
 	const std::vector<uint8_t> later = saveState();
 	loadState(good);

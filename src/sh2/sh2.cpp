@@ -4,7 +4,7 @@
  *                  code is in sh2-ops.h, one handler each, which execute() dispatches to (#56).
  *    Version:      0.2.14
  *    Created:      16-11-2026
- *    Modified:     02-12-2026
+ *    Modified:     03-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2-ops.h"
@@ -541,11 +541,13 @@ void Sh2::requestInterrupt(int32_t level, int32_t vector)
 		this->aeCpu = true;
 		this->aeLate = late;
 		// The same error at the same PC as the last one is counted without its head (#219).
-		if(this->alertAddressError != Alert::Off && !this->_warnAgain(what, size, addr, 0))
+		if(this->alertAddressError != Alert::Off && !this->_warnAgain(what, size, addr, 0) && !this->_warnCapped(what))
 		{
 			char head[128];
 			std::snprintf(head, sizeof head, "address error: %s of %u byte(s) at 0x%08X", what, size, addr);
+			const size_t keptBefore = this->warnFolded.size();
 			this->_warnKeep(what, size, addr, 0, this->_warn(head));
+			this->_warnInFamily(what, head, keptBefore);
 		}
 	}
 
@@ -3840,14 +3842,16 @@ void Sh2::_illegal(uint16_t op, uint32_t addr, uint32_t vector, uint32_t savedPc
 {
 	// The same code at the same address and PC as the last alert is counted without its head (#219).
 	static constexpr char ILLEGAL_HEAD[] = "%s: 0x%04X at 0x%08X (vector %u)";
-	if(this->alertIllegal != Alert::Off && !this->_warnAgain(ILLEGAL_HEAD, op, addr, vector))
+	if(this->alertIllegal != Alert::Off && !this->_warnAgain(ILLEGAL_HEAD, op, addr, vector) && !this->_warnCapped(ILLEGAL_HEAD))
 	{
 		char head[128];
 		std::snprintf(head, sizeof head, ILLEGAL_HEAD,
 			vector == VEC_SLOT_ILLEGAL ? "illegal slot instruction" : "undefined code", op, addr, vector);
 		// 0x0000 does not exist as an instruction: the core is not missing it, the core got lost.
+		const size_t keptBefore = this->warnFolded.size();
 		this->_warnKeep(ILLEGAL_HEAD, op, addr, vector,
 			this->_warn(head, op == 0x0000 ? "\n  (0x0000 is not an opcode: it is executing empty memory)" : ""));
+		this->_warnInFamily(ILLEGAL_HEAD, head, keptBefore);
 	}
 	if(this->alertIllegal == Alert::Stop)
 	{
@@ -3868,10 +3872,12 @@ void Sh2::log(LogLevel level, const std::string& msg)
 	std::fprintf(stderr, "[sh2 %s] %s%s\n", name.c_str(), level == LogLevel::Error ? "ERROR " : (level == LogLevel::Warn ? "warn " : ""), msg.c_str());
 }
 
-// The most warnings kept to fold (#196). Past it a new one is written whole and not kept, as before the
-// fold: a program that walks through memory meets a new PC every time, and keeping each would only grow.
+// The most warnings kept to fold (#196), and so the most heads written: past it a new one is only counted
+// (#318). A program that walks through memory meets a new PC every time, and writing each would only grow.
 // 4,096 is far above the different alerts a run has met so far (one to a few dozen).
 static constexpr size_t WARN_FOLD_MAX = 4096;
+// The most heads written for one kind of alert at one PC (#318): enough to see which way its values go.
+static constexpr uint32_t WARN_FAMILY_MAX = 16;
 
 // An alert's warning, folded (#196, sh2.h): the first time a head is met at a PC it is written with its dump
 // and note; after that it is counted. A warning written for the first time writes the pending counts first,
@@ -3884,19 +3890,50 @@ size_t Sh2::_warn(const std::string& head, const std::string& note)
 	const auto it = this->warnIndex.find(key);
 	if(it != this->warnIndex.end())
 	{
-		this->warnFolded[it->second].count++;
+		this->_warnCount(it->second);
 		return it->second;
 	}
-	this->warnFlush();
-	size_t index = WARN_NOT_KEPT;
-	if(this->warnFolded.size() < WARN_FOLD_MAX)
+	if(this->warnFolded.size() >= WARN_FOLD_MAX)
 	{
-		index = this->warnFolded.size();
-		this->warnIndex.emplace(key, index);
-		this->warnFolded.push_back({ head, static_cast<uint32_t>(this->pc), 0 });
+		if(!this->warnFullSaid)
+		{
+			this->warnFlush();
+			this->warnFullSaid = true;
+			this->log(LogLevel::Warn, "[" + this->name + "] " + std::to_string(WARN_FOLD_MAX) +
+				" different warnings met: new ones are counted from here on, not written");
+		}
+		this->warnUnkept++;
+		return WARN_NOT_KEPT;
 	}
+	this->warnFlush();
+	const size_t index = this->warnFolded.size();
+	this->warnIndex.emplace(key, index);
+	this->warnFolded.push_back({ head, static_cast<uint32_t>(this->pc), 0 });
 	this->log(LogLevel::Warn, this->_dump(head) + note);
 	return index;
+}
+
+void Sh2::_warnCount(size_t index)
+{
+	if(this->warnFolded[index].count++ == 0) this->warnPending.push_back(index);
+}
+
+bool Sh2::_warnCapped(const char* kind)
+{
+	if(this->warnFamilies.empty()) return false;
+	const auto it = this->warnFamilies.find({ kind, static_cast<uint32_t>(this->pc) });
+	if(it == this->warnFamilies.end() || it->second.written < WARN_FAMILY_MAX) return false;
+	if(it->second.more++ == 0) this->warnFamiliesPending.push_back(&it->second);
+	return true;
+}
+
+// Counts the head _warn just took into its family, if it was a new one (warnFolded grew): so the families
+// are no more than the heads kept.
+void Sh2::_warnInFamily(const char* kind, const std::string& head, size_t keptBefore)
+{
+	if(this->warnFolded.size() == keptBefore) return;
+	WarnFamily& f = this->warnFamilies[{ kind, static_cast<uint32_t>(this->pc) }];
+	if(f.written++ == 0) f.head = head;
 }
 
 // The last alert again (#219, sh2.h's WarnLast): the same fields at the same PC give the same head and key, which
@@ -3906,28 +3943,43 @@ bool Sh2::_warnAgain(const char* kind, uint32_t a, uint32_t b, uint32_t c)
 	const WarnLast& w = this->warnLast;
 	if(w.index == WARN_NOT_KEPT || w.kind != kind || w.a != a || w.b != b || w.c != c || w.pc != static_cast<uint32_t>(this->pc))
 		return false;
-	this->warnFolded[w.index].count++;
+	this->_warnCount(w.index);
 	return true;
 }
 
 // Remembers the alert _warn just took and the entry it folded it in. One _warn left out of the fold (WARN_NOT_KEPT)
-// leaves nothing to count in: the next one goes through _warn and is written whole, as before.
+// leaves nothing to count in: the next one goes through _warn.
 void Sh2::_warnKeep(const char* kind, uint32_t a, uint32_t b, uint32_t c, size_t index)
 {
 	this->warnLast = { kind, a, b, c, static_cast<uint32_t>(this->pc), index };
 }
 
-// Writes the counts of the warnings that came again since they, or their last count, were written.
+// Writes the counts of the warnings that came again since they, or their last count, were written, in the
+// order they were first written, then the families' and the unkept ones' counts.
 void Sh2::warnFlush()
 {
-	for(WarnFolded& w : this->warnFolded)
+	std::sort(this->warnPending.begin(), this->warnPending.end());
+	for(size_t i : this->warnPending)
 	{
-		if(w.count == 0) continue;
+		WarnFolded& w = this->warnFolded[i];
 		char buf[80];
 		std::snprintf(buf, sizeof buf, " (PC=0x%08X): %llu more time%s, not written again", w.pc,
 			static_cast<unsigned long long>(w.count), w.count == 1 ? "" : "s");
 		this->log(LogLevel::Warn, "[" + this->name + "] " + w.head + buf);
 		w.count = 0;
+	}
+	this->warnPending.clear();
+	for(WarnFamily* f : this->warnFamiliesPending)
+	{
+		this->log(LogLevel::Warn, "[" + this->name + "] " + f->head + ": " + std::to_string(f->more) +
+			" more of its kind at that PC with other values, not written");
+		f->more = 0;
+	}
+	this->warnFamiliesPending.clear();
+	if(this->warnUnkept != 0)
+	{
+		this->log(LogLevel::Warn, "[" + this->name + "] " + std::to_string(this->warnUnkept) + " more warnings, new ones, not written");
+		this->warnUnkept = 0;
 	}
 }
 

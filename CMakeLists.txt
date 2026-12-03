@@ -2,7 +2,7 @@
 # Description:  The native debugging emulator: the core as a library, its tests.
 # Version:      0.6.1
 # Created:      16-11-2026
-# Modified:     02-12-2026
+# Modified:     03-12-2026
 # Author:       Sebastian Toyos
 
 cmake_minimum_required(VERSION 3.20)
@@ -16,6 +16,31 @@ if(MSVC)
 	add_compile_options(/W4 /permissive- /utf-8)
 else()
 	add_compile_options(-Wall -Wextra)
+endif()
+
+# Profile-guided optimisation (#366), off by default: GENERATE builds programs that write a profile as they run, USE
+# builds them with it. The runs in between are the builder's own discs, composing every frame (--frame-hashes), as the
+# window does: code the training never ran is optimised for size (docs/decisions.md has the steps and the numbers).
+# Both turn link-time optimisation on, which the profile needs. //? GCC and Clang flags not run here, only MSVC.
+set(SATURN_EMU_PGO "OFF" CACHE STRING "Profile-guided optimisation of the emulator: OFF, GENERATE or USE")
+set_property(CACHE SATURN_EMU_PGO PROPERTY STRINGS OFF GENERATE USE)
+if(NOT SATURN_EMU_PGO STREQUAL "OFF")
+	if(NOT SATURN_EMU_PGO MATCHES "^(GENERATE|USE)$")
+		message(FATAL_ERROR "SATURN_EMU_PGO is OFF, GENERATE or USE, not '${SATURN_EMU_PGO}'")
+	endif()
+	set(CMAKE_INTERPROCEDURAL_OPTIMIZATION ON)
+	if(MSVC)
+		# /GENPROFILE writes the profile beside the program, /USEPROFILE reads it from there.
+		if(SATURN_EMU_PGO STREQUAL "GENERATE")
+			add_link_options(/GENPROFILE)
+		else()
+			add_link_options(/USEPROFILE)
+		endif()
+	else()
+		string(TOLOWER ${SATURN_EMU_PGO} PGO_STEP)
+		add_compile_options(-fprofile-${PGO_STEP})
+		add_link_options(-fprofile-${PGO_STEP})
+	endif()
 endif()
 
 # The core: no platform dependencies, so the headless runs and the tests build anywhere.
@@ -481,6 +506,11 @@ add_test(NAME machine_state_corrupt COMMAND test_machine_state_corrupt ${CMAKE_C
 add_executable(test_machine_event_cycle tests/machine/event_cycle.cpp)
 target_link_libraries(test_machine_event_cycle PRIVATE saturn_machine)
 add_test(NAME machine_event_cycle COMMAND test_machine_event_cycle)
+
+# The time per frame of a crashed program (#318): both SH-2s in an exception loop, R15 walking down.
+add_executable(test_machine_exception_storm tests/machine/exception_storm.cpp)
+target_link_libraries(test_machine_exception_storm PRIVATE saturn_machine)
+add_test(NAME machine_exception_storm COMMAND test_machine_exception_storm ${CMAKE_CURRENT_BINARY_DIR}/exception_storm.log)
 # The player's settings file (#264): written, read back after a restart, a game's value over the global one.
 add_executable(test_app_settings tests/app/settings.cpp src/app/settings.cpp)
 target_include_directories(test_app_settings PRIVATE src)
