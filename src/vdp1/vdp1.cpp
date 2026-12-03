@@ -1,9 +1,9 @@
 /**
  *    Name:         vdp1.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.7
+ *    Version:      0.1.8
  *    Created:      17-11-2026
- *    Modified:     02-12-2026
+ *    Modified:     03-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -106,6 +106,12 @@ Vdp1::Vdp1(SystemBus* bus)
 	  lastErase(false),
 	  lastSwap(false),
 	  commandsDrawn(0),
+	  drawStarted(-1),
+	  drawEnded(-1),
+	  _drawAt(0),
+	  _drawEndAt(-1),
+	  _drawUntil(0),
+	  _drawEndCopr(0),
 	  _activeDraw(false),
 	  _drawAddr(0),
 	  _drawGuard(0),
@@ -260,10 +266,86 @@ Vdp1::Command Vdp1::_readCommand(uint32_t addr)
 // monitor rate (144 Hz against the Saturn's 59.94) and with the tab in the background
 // it never plotted, because requestAnimationFrame freezes. Games wait for
 // the Draw End to continue, so without plot they spin forever.
-void Vdp1::plot()   //!wip, 16-07-2026
+void Vdp1::plot()   //!wip, 03-12-2026
 {
     this->_configureGeometry();
     this->_cramMode = this->_readModeCram();
+    if(!this->bus->plan) { this->_plotWhole(); return; }
+
+    // THE FRAME CHANGE, WITH THE DRAWING ON THE SYSTEM CLOCK (#387). plot() runs at the H-Blank-IN one line after
+    // V-Blank-IN (machine.cpp's dispatchEvent, VDP1_CHANGE_LINE), where the console changes the frame buffers (1-cycle
+    // mode, or the change FCT asked for). ST-013-R3 gives the blanking's switch as happening after display of a line
+    // ends, which is the line following the V-blank IN interrupt (System Register Settings Switch Timing, p. 35, said
+    // of VBE), and FCM and FCT as taking effect "at the time of a field change" (4.2, p. 38).
+    //? The manual names that line for VBE, not in so many words for the change; it is taken for both because the
+    //? programs bound it from both sides: Janus's sync reads CEF in its V-Blank-IN handler, about 500 cycles after the
+    //? interrupt, and needs the change not done yet (with it at V-Blank-IN its variable mode stops: perf_meter's disc
+    //? never writes its record); X-Men: Children of the Atom reads CEF in its V-Blank-OUT handler and needs the change
+    //? done and the next list drawn by then (with it at V-Blank-OUT it reads BEF alone and stops on a black screen).
+    // A drawing started by PTMR's write (trigger) or by the change before (PTM 10B) has walked its list up to here, each
+    // table at its fetch's cycle (walkTo), and its draw end comes as EV_VDP1_END on its cycle.
+    const int64_t now = this->bus->plan->cycleAlive();
+    //? The next field is taken as long as this one: a TVMD written in it that changes the field's lines or dots
+    //? (machine.cpp latches them at the next frame's start) moves where its walk stops by the difference.
+    const int64_t nextChange = now + this->bus->plan->cyclesPerFrame;
+    const bool change = (this->_fbcr() & 0x2) == 0 || this->bus->vdp1ChangeManual;
+    if(change)
+    {
+        // A drawing that hasn't fetched its draw end command by the change is cut there: the drawing can't always
+        // finish within a single frame, which the manual calls transfer-over, and BEF, CEF's value at the change,
+        // says so (4.6, p. 52-53); no draw end interrupt. With the change, drawing starts again from the list's top
+        // (Step 9, 3.1, p. 29: framing restarts the drawing).
+        //? Whether the console stops the drawing at the change or lets it run on into the bank now displayed is not
+        //? in the manual in so many words and not measured: the BEF text is read as the drawing ending there.
+        this->_cutDrawing(now);
+        // BEF <- CEF and CEF <- 0 "when the frame buffer is changed", LOPR <- COPR with them (4.6, 4.7, p. 52-54).
+        this->_setReg(VDP1_EDSR, this->_reg(VDP1_EDSR) >> 1);
+        this->_setReg(VDP1_LOPR, this->_reg(VDP1_COPR));
+    }
+    // PTM 10B "starts drawing automatically with frame change" (4.3, p. 45, the table), from the top of the list: only
+    // when the frame changes. In manual mode with no change asked for, the drawing started at the last change goes on or
+    // stays ended, its CEF kept. Before #387 the native started it again at every field, with or without a change;
+    // X-Men: Children of the Atom (PTM 10B, FCM and FCT written in its V-Blank-OUT handler once it reads CEF) then read
+    // CEF at 0 at every V-Blank-OUT and stopped on a black screen.
+    // The request a rig's PTMR write leaves is consumed too, so it can't leak into a later frame (_mustPlot).
+    const bool request = this->_mustPlot();
+    const bool start = request && (change || (this->_ptmr() & 0x2) == 0);
+    this->lastPlot = start;
+    // The bank drawn is displayed from this change on, through the field's display lines: the picture machine.cpp's
+    // composeFrame makes at the frame's end is the one the console shows in it (before #387 the change came at the
+    // frame's end, before the compose, and the native showed each list one frame ahead of the console). The change
+    // goes before a drawing it starts: "Erase by V-blank and change in next field" (FBCR, 4.2, p. 39), and the new
+    // list is drawn into the bank the change has just handed to drawing. Started before the change (the first #387
+    // try), a PTM 10B list was drawn into the bank then displayed and showed one frame ahead of the console.
+    this->_swapBanks();
+    if(start)
+    {
+        this->_cutDrawing(now);
+        this->_erase();
+        this->_beginDrawing(now);
+        this->_drawUntil = nextChange;
+        this->walkTo(now);
+    }
+    else
+    {
+        this->lastErase = false;
+        // No change: the drawing goes on in the next field (manual mode; until a change is asked for, the
+        // characters go into the back screen, 4.2, p. 39).
+        if(this->_activeDraw && this->_drawEndAt < 0)
+        {
+            this->_drawUntil = nextChange;
+            this->walkTo(now);
+        }
+    }
+    // VBE arms the next field's erase after this field's (as before #387: _erase consumes the request first).
+    this->_buildEraseVBlank();
+    this->_refreshState();
+}
+
+// The VDP1's frame without the system clock (a test's rig): the whole list drawn in one go at the frame's end, its
+// draw end then, and the bank change after it.
+void Vdp1::_plotWhole()
+{
 
     // EDSR: BEF <- CEF (with the CEF <- 0 that goes with it) is triggered by the BANK
     // CHANGE, not by drawing. On hardware BEF receives the CEF value on a frame
@@ -316,6 +398,96 @@ void Vdp1::plot()   //!wip, 16-07-2026
     this->_buildEraseVBlank();     // Vdp2VBlankOUT: VBE arms the erase of the next frame
     this->_swapBanks();     // VIDSoftVdp1SwapFrameBuffer
     this->_refreshState();
+}
+
+// PTM 01B written: "drawing begins when the register is written", and written again during a drawing, drawing
+// starts over from the head of the command table (ST-013-R3 4.3, p. 45). The drawing walks its list up to the next frame
+// change, one line into the next blanking (VDP1_CHANGE_LINE), where the change may cut it (plot). The erase goes before it, as plot() did before #387.
+//? The console erases the bank at the change (4.4); the native erases the bank it is about to draw into when the
+//? drawing starts, as it always did, so a second start in one field erases again.
+void Vdp1::trigger(int64_t now)   //!wip, 03-12-2026
+{
+	this->_cutDrawing(now);
+	this->_configureGeometry();
+	this->_cramMode = this->_readModeCram();
+	this->lastPlot = true;
+	this->_erase();
+	this->_beginDrawing(now);
+	Scheduler* plan = this->bus->plan;
+	// This frame's change, or the next frame's once it has passed (the frame starts at V-Blank-IN).
+	//? The next field is taken as long as this one, as in plot().
+	int64_t nextChange = plan->cycleOfLine(VDP1_CHANGE_LINE);
+	if(nextChange <= now) nextChange += plan->cyclesPerFrame;
+	this->_drawUntil = nextChange;
+	this->walkTo(now);
+}
+
+// A drawing starts at `now`: its list's top, COPR 0 and CEF 0 (_drawCommands' start), and its time from here.
+void Vdp1::_beginDrawing(int64_t now)
+{
+	this->_activeDraw = false;
+	this->_drawAt = now;
+	this->_drawEndAt = -1;
+	this->drawStarted = now;
+	this->drawEnded = -1;
+	// The start's own state (CEF 0, COPR 0, the list's top) with no table read yet: walkTo reads each at its fetch.
+	this->_drawCommands(std::numeric_limits<double>::infinity(), now);
+}
+
+// The drawing in progress ends at `now` without its draw end: a frame change or a new start. COPR keeps the table
+// it was at (4.8, p. 55); CEF stays 0 and no interrupt comes.
+void Vdp1::_cutDrawing(int64_t now)
+{
+	if(!this->_activeDraw) return;
+	this->walkTo(now);   // the tables fetched before the cut are drawn
+	this->bus->plan->cancel(EV_VDP1_END);
+	this->_drawEndAt = -1;
+	this->_activeDraw = false;
+	this->drawEnded = -1;
+}
+
+// EV_VDP1_END: either the next table's fetch is due (walkTo's wake) or the draw end command's fetch has ended. "When
+// the draw end command is fetched, the VDP1 sets CEF to 1 and generates an interrupt signal" (4.6, p. 52), and COPR
+// holds the draw end table's address (4.8, p. 55).
+void Vdp1::drawEndEvent()
+{
+	if(!this->_activeDraw) return;
+	if(this->_drawEndAt < 0) { this->walkTo(this->bus->plan->cycle); return; }
+	this->_setReg(VDP1_EDSR, this->_reg(VDP1_EDSR) | VDP1_EDSR_CEF);
+	this->_setReg(VDP1_COPR, this->_drawEndCopr);
+	this->drawEnded = this->_drawEndAt;
+	this->_drawEndAt = -1;
+	this->_activeDraw = false;
+	this->bus->vdp1EndDraw();
+}
+
+// THE WALK KEEPS THE CLOCK (#387). The VDP1 reads each table when its fetch starts, so it sees what the CPU and the
+// SCU DMA have written by then and nothing later: Sega Rally starts an SCU DMA that writes its list at V-Blank-IN and
+// its drawing (PTM 10B) at the change a line later, and a walk of the whole list at the start read the tables before
+// the DMA's writes had landed (the car missing at frames 1800 and 2700 of the ten-game A/B). Every table whose fetch
+// starts by `now` is read and drawn; the SCU DMA is first brought to `now` (its writes are lazy, #326); the next
+// table's fetch is EV_VDP1_END's wake, and COPR stands at the last table fetched ("continually updated during command
+// processing", 4.8, p. 55). The walk stops at _drawUntil, the next frame change.
+//? A table's dots are put when its fetch starts, not one at a time over its time: a write to VRAM inside one table's
+//? drawing reaches it whole or not at all (a host grain, as before #387 for the whole list).
+void Vdp1::walkTo(int64_t now)
+{
+	if(!this->_activeDraw || this->_drawEndAt >= 0) return;
+	if(this->_drawAt <= now && this->_drawAt < this->_drawUntil)
+	{
+		// The SCU DMA's writes up to now. A write of its own that starts a drawing (PTMR) runs that one's walk here,
+		// and this walk then goes on from its state.
+		this->bus->scuDmaCatchUp(now);
+		if(!this->_activeDraw || this->_drawEndAt >= 0) return;
+		const int64_t until = std::min(now + 1, this->_drawUntil);
+		if(this->_drawAt < until) this->_drawCommands(std::numeric_limits<double>::infinity(), until);
+	}
+	if(this->_activeDraw && this->_drawEndAt < 0 && this->_drawAt < this->_drawUntil)
+	{
+		this->bus->plan->scheduleIn(EV_VDP1_END, this->_drawAt);
+		// The master may be running a segment past it (a PTMR write's walk): it is cut there (stepsBlock).
+		this->bus->segmentCut = true;
+	}
 }
 
 // SCREEN side: converts the display bank to RGBA. It does not touch the hardware, so it
@@ -613,15 +785,19 @@ void Vdp1::_refreshState()
 //      NEVER a drawing in progress: the frame's has already finished and the next one's has not started.
 //   3. The pseudo draw continuation: splitting a large drawing over two frames.
 //
-// ⚠ AND WHAT THIS STEP DOES NOT DO, said plainly: drawing still starts and ends inside
-// the same call to plot(), which runs WHEN THE FRAME CLOSES. Spreading it over the console's
-// TIME requires moving the start to the trigger, and that touches the whole frame model of this
-// file -the swap runs one frame early and BEF/LOPR/CEF are calibrated around
-// that- plus the worker path. It is the next step; this one leaves the machinery ready and
-// verifiable without changing a pixel.
-//ok, 29-07-2026
-bool Vdp1::_drawCommands(double budget)
+// What 29-07-2026 left for later, the start at the trigger and the time over the console's clock, is #387 below;
+// ENDR and the pseudo draw continuation still wait (the paragraph below).
+//
+// SINCE #387 the walk runs on the system clock: each table's fetch starts at _drawAt, the cycle the tables before it
+// took (VDP1_FETCH_CYCLES a table, VDP1_DOT_CYCLES a dot walked), and the walk stops at `until`, the next frame change,
+// so what a change cuts is never drawn, and walkTo calls it with `until` just past the clock: a table is read when its
+// fetch starts. The dots of a table are put then, ahead of the clock by its own time at most (a host grain: the
+// console puts them one at a time); COPR moves with each fetch, and CEF and the draw end interrupt come on the end's
+// cycle (EV_VDP1_END). ENDR still does nothing (an issue of its own).
+//!wip, 03-12-2026
+bool Vdp1::_drawCommands(double budget, int64_t until)
 {
+	const bool timed = until != INT64_MAX;
 	// If there is a drawing IN PROGRESS, it is resumed where it left off instead of restarting.
 	if(!this->_activeDraw)
 	{
@@ -647,8 +823,17 @@ bool Vdp1::_drawCommands(double budget)
 	this->_pxSegment = 0;   // pixels put in THIS segment (charged by _putpixel)
 	//? Yabause cuts at 2000 commands and marks it as "fix me"; we keep the
 	//? 4000 limit this file already had so as not to truncate long lists.
-	while(guard++ < 4000)
+	// On the system clock there is no such limit: a list that links to itself is walked until a change cuts it, its
+	// end never fetched and CEF left at 0 (4.6, p. 53), each table taking its fetch's time.
+	while(timed || guard++ < 4000)
 	{
+		if(timed && this->_drawAt >= until)
+		{
+			this->_drawAddr = addr; this->_drawGuard = 0; this->_drawReturn = addrReturn;
+			return false;
+		}
+		if(timed) this->_setReg(VDP1_COPR, static_cast<uint16_t>((addr >> 3) & 0xFFFF));   // its fetch starts now
+		const uint32_t dotsBefore = this->_pxSegment;
 		// Budget exhausted and the list did NOT finish: the state is saved and we exit WITHOUT
 		// raising CEF and WITHOUT Draw End, which is correct — CEF is set when
 		// the draw-end command has been FETCHED, and it has not been fetched yet.
@@ -721,6 +906,7 @@ bool Vdp1::_drawCommands(double budget)
 					// that ended abnormally, divided by 8H.
 					// The drawing FINISHED (badly): without CEF and without Draw End, but finished — if
 					// it stayed active, the next segment would resume it and walk it again.
+					// On the clock its COPR was set at its fetch, and drawEnded stays -1.
 					this->_activeDraw = false;
 					return true;
 			}
@@ -741,23 +927,31 @@ bool Vdp1::_drawCommands(double budget)
 				else addr = (addr + 0x20);
 				break;
 		}
+		if(timed) this->_drawAt += VDP1_FETCH_CYCLES + static_cast<int64_t>(this->_pxSegment - dotsBefore) * VDP1_DOT_CYCLES;
 	}
 
-	// End of drawing: CEF <- 1 and COPR stays at the last processed command.
-	//? COPR is set in one go on the last command. On the chip it ADVANCES during
-	//? drawing (the address value keeps being updated as each command
-	//? is processed), which is what is needed for the "pseudo draw continuation" and
-	//? for ENDR to be able to abort mid-list. That requires consuming the list
-	//? spread over the frame, which is the same debt as the Draw End by cost
-	//? (see bus.vdp1EndDraw, where the measurement of the attempt that failed is).
+	// On the system clock the draw end command is fetched at _drawAt, and CEF, COPR and the interrupt come at the end
+	// of its fetch, by EV_VDP1_END (drawEndEvent). The drawing stays in progress until then: a change before it cuts it.
+	if(timed)
+	{
+		this->_drawAddr = addr; this->_drawReturn = addrReturn;
+		this->_drawEndAt = this->_drawAt + VDP1_FETCH_CYCLES;
+		this->_drawEndCopr = static_cast<uint16_t>((addr >> 3) & 0xFFFF);
+		this->bus->plan->scheduleIn(EV_VDP1_END, this->_drawEndAt);
+		// The master may be running a segment past it (a PTMR write's walk): it is cut there (stepsBlock).
+		this->bus->segmentCut = true;
+		return true;
+	}
+
+	// End of drawing without the system clock (a rig): CEF <- 1 and COPR at the draw end table, in one go. On the
+	// clock (above) COPR advances with each fetch and the end comes on its cycle (#387).
 	this->_setReg(0x10, this->_reg(0x10) | 2);
 	this->_setReg(0x14, (addr >> 3) & 0xFFFF);
 	// Sprite Draw End: the hardware signals through the SCU that it finished the list. The
 	// games' engines write a flag, start the plot and wait for the
 	// handler to clear it; without this interrupt they spin forever.
 	// Yabause sends it at the same point (vdp1.c, Vdp1Draw: EDSR |= 2 -> ScuSendDrawEnd).
-	//? And at the same instant as the drawing, which is what the chip does NOT do. We tried
-	//? delaying it by the list's cost and it broke: see bus.vdp1EndDraw.
+	// Here at the same instant as the drawing: only a rig without the clock comes here (see bus.vdp1EndDraw).
 	this->bus->vdp1EndDraw();
 	this->_activeDraw = false;
 	return true;

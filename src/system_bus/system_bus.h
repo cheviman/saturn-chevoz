@@ -1,9 +1,9 @@
 /**
  *    Name:         system_bus.h
  *    Description:  Sega Saturn System Bus (memory map, MMIO, SCU, SMPC, CD Block, SCSP, VDP); a line-for-line port of htmlsaturn's bus.js.
- *    Version:      0.1.9
+ *    Version:      0.1.10
  *    Created:      16-11-2026
- *    Modified:     02-12-2026
+ *    Modified:     03-12-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -387,6 +387,10 @@ public:
     bool vdp1ChangeManual = false;
     bool vdp1EraseManual = false;
     bool vdp1PlotRequest = false;
+    // The VDP1 draws its list over the system clock (#387): the PTMR write starts it at the write's cycle, and a read
+    // of COPR gives where it stands. Without the VDP1 or the system clock (a test's rig) the request waits for plot().
+    Vdp1* vdp1 = nullptr;
+    void connectVdp1(Vdp1* v) { this->vdp1 = v; }
     bool _doorbellInBurst = false;
     
     // Zero at power-on, as bus.js's new Uint8Array leaves them; the port left them uninitialized, so a register nothing
@@ -591,6 +595,8 @@ public:
     void _scuDmaBegin(ScuDmaRun& r);
     void _scuDmaFinish(const ScuDmaRun& r);
     void _scuDmaAdvance(int64_t now);
+    // The engine's writes up to `now` made, for a chip that reads what it writes (the VDP1's walk, #387).
+    void scuDmaCatchUp(int64_t now);
     void _scuDmaSchedule(int64_t now);
     void _scuDma(int channel);
     void _scuDmaEnd(int level);

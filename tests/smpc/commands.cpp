@@ -7,9 +7,9 @@
  *                  and times are written from ST-169-R1's tables and pages, not from what the emulator does. What
  *                  the manual gives and the native doesn't do yet is printed OPEN with its issue and is not a
  *                  failure.
- *    Version:      0.2.1
+ *    Version:      0.2.2
  *    Created:      28-11-2026
- *    Modified:     02-12-2026
+ *    Modified:     03-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "machine/machine.h"
@@ -245,10 +245,13 @@ namespace
 	uint16_t word(const uint8_t* p) { return static_cast<uint16_t>((p[0] << 8) | p[1]); }
 
 	// The LSIs the clock change puts at their power-on values and the VRAMs it doesn't retain (p.30-31), and the same
-	// after a SYSRES: "" when all of it is as at power on.
-	std::string lsiAtPowerOn(const saturn::SystemBus& bus)
+	// after a SYSRES: "" when all of it is as at power on. The clock change keeps the VDP1's VRAM (clockChange): Street
+	// Fighter Alpha, which runs on the console, needs a draw end in it right after its CKCHG352 (system_bus.cpp's
+	// _clockChangeReset, #387).
+	std::string lsiAtPowerOn(const saturn::SystemBus& bus, bool clockChange = false)
 	{
-		if(word(&bus.vdp1Vram[0]) != 0) return "VDP1 VRAM kept";
+		if(clockChange ? word(&bus.vdp1Vram[0]) != MARK : word(&bus.vdp1Vram[0]) != 0)
+			return clockChange ? "VDP1 VRAM mark lost" : "VDP1 VRAM kept";
 		if(word(&bus.vdp2Vram[0]) != 0) return "VDP2 VRAM kept";
 		if(word(&bus.cram[0]) != 0) return "colour RAM kept";
 		if(word(&bus.vdp2Regs[VDP2_TVMD_AT & 0x1FF]) != 0) return "TVMD kept";
@@ -1085,7 +1088,7 @@ int main()
 		if(!master.nmiPending) what = "nmiPending false";
 		else if((bus->readByte(SF) & 1) != 0) what = "SF 1";
 		check((name + "the master's NMI when it ends").c_str(), what);
-		check((name + "VDP1, VDP2, SCU and SCSP at power on, VRAM not retained").c_str(), lsiAtPowerOn(*bus));
+		check((name + "VDP1, VDP2, SCU and SCSP at power on, VRAM not retained but the VDP1's").c_str(), lsiAtPowerOn(*bus, true));
 		// The one write-only register of the VDP1 with a value after a reset (ST-013-R3, 4.3); the others are
 		// undefined (section 4), so nothing is asked of them.
 		check((name + "VDP1 PTMR back to 00B").c_str(), word(&bus->vdp1Regs[VDP1_PTMR_AT & 0x1F]) == 0 ? "" : "PTMR kept");

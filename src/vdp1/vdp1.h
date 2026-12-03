@@ -1,9 +1,9 @@
 /**
  *    Name:         vdp1.h
  *    Description:  The Saturn's VDP1: sprite and polygon processor. A line-for-line port of htmlsaturn's vdp1.js.
- *    Version:      0.1.6
+ *    Version:      0.1.8
  *    Created:      16-11-2026
- *    Modified:     02-12-2026
+ *    Modified:     03-12-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -28,6 +28,31 @@ constexpr int32_t VDP1_VERTEX_MIN = -1024;
 constexpr int32_t VDP1_VERTEX_MAX = 1023;
 constexpr int32_t VDP1_LINE_SPAN_MAX = VDP1_VERTEX_MAX - VDP1_VERTEX_MIN;
 constexpr int32_t VDP1_LINE_DOTS_MAX = VDP1_LINE_SPAN_MAX + 1;
+
+// The registers the drawing writes (ST-013-R3 Table 4.1, p. 34): the transfer end status, the last and the current
+// operation command addresses.
+constexpr uint32_t VDP1_EDSR = 0x10;
+constexpr uint32_t VDP1_LOPR = 0x12;
+constexpr uint32_t VDP1_COPR = 0x14;
+constexpr uint16_t VDP1_EDSR_CEF = 0x2;   // bit 1: the current frame's end bit fetch status (4.6, p. 53)
+
+// THE TIME A DRAWING TAKES (#387). ST-013-R3 1.1, p. 1 has the VDP1 taking its draw commands out of VRAM, and
+// painting the parts into the frame buffer one pixel per step, on the VDP clock, which is the system's own
+// (Table 4.2, p. 37: 26.8426 or 28.6364 MHz in NTSC, as CKCHG320/352 set the SH-2's): one VDP1 clock per cycle
+//? One clock a dot is the manual's "1 pixel at a time" taken as the best case: what a textured dot's character read,
+//? a Gouraud dot or a half-transparent dot's read of the frame buffer add is not in the manual and not measured on
+//? the console (#387 names the disc that can: perf_meter_times_console). The dots are the ones the rasterizer walks
+//? (Vdp1::_putpixel), clipped ones and the overdraw of a quad's lines among them.
+constexpr int64_t VDP1_DOT_CYCLES = 1;
+//? A command table is 1EH (30) bytes on a 20H boundary (p. 25): its fetch is taken as its 15 words over VRAM's 16-bit
+//? port, one a clock.
+//? The manual gives no time for it, the console hasn't measured one, and it is charged to every table fetched:
+//? drawn, skipped, a system command and the draw end command alike.
+constexpr int64_t VDP1_FETCH_CYCLES = 15;
+// The line of the field, counted from V-Blank-IN's, at whose H-Blank-IN the VDP1 changes its frame buffers: after
+// the completion of one line's display that comes after the V-blank IN interrupt (ST-013-R3, System Register Settings
+// Switch Timing, p. 35). Vdp1::plot has why it is taken for the change.
+constexpr int32_t VDP1_CHANGE_LINE = 1;
 
 class StateIo;   // machine/state_io.h: the save state's walk (#264)
 
@@ -186,6 +211,26 @@ public:
     bool lastSwap;
     uint32_t commandsDrawn;
 
+    // The drawing over the system clock (#387), with the scheduler (machine.cpp); a rig without one draws in plot().
+    // drawStarted, drawEnded: the last drawing's start and its draw end, in system cycles; drawEnded is -1 while it
+    // runs and when it was cut. _drawAt: the cycle the next table's fetch starts. _drawEndAt: the draw end's cycle,
+    // EV_VDP1_END's, -1 when none is due. _drawUntil: the next frame change, where the walk stops.
+    int64_t drawStarted;
+    int64_t drawEnded;
+    int64_t _drawAt;
+    int64_t _drawEndAt;
+    int64_t _drawUntil;
+    uint16_t _drawEndCopr;
+    // The PTMR write with PTM 01B starts a drawing at `now` (bus, #387).
+    void trigger(int64_t now);
+    // EV_VDP1_END: the next table's fetch is due, or the draw end command's has ended: CEF, COPR and the interrupt.
+    void drawEndEvent();
+    // The drawing catches up with `now`: every table whose fetch starts by then is read and drawn, COPR at the last.
+    void walkTo(int64_t now);
+    void _beginDrawing(int64_t now);
+    void _cutDrawing(int64_t now);
+    void _plotWhole();
+
     // State of the drawing IN PROGRESS
     bool _activeDraw;
     uint32_t _drawAddr;
@@ -258,7 +303,9 @@ public:
     void _refreshState();
 
     // Drawing
-    bool _drawCommands(double budget = std::numeric_limits<double>::infinity());
+    // `until`: the cycle the walk stops at, a table whose fetch would start there or later waiting for the next walk
+    // (#387); INT64_MAX walks to the end and ends there, as a rig without the system clock does.
+    bool _drawCommands(double budget = std::numeric_limits<double>::infinity(), int64_t until = INT64_MAX);
     uint32_t _commandCost(uint32_t type, const Command& cmd);
 
     // Command Handlers

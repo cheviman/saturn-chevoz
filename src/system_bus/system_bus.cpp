@@ -1,9 +1,9 @@
 /**
  *    Name:         system_bus.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.3.1
+ *    Version:      0.3.2
  *    Created:      17-11-2026
- *    Modified:     02-12-2026
+ *    Modified:     03-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -727,6 +727,9 @@ uint32_t SystemBus::_scuWithdraw(uint32_t bits)
 // engines raise a flag in WRAM, start the plot and wait for the handler
 // of this interrupt to clear it, so without it they keep spinning forever
 // after the license screen.
+// Since #387 it comes when the VDP1 fetches the list's draw end command, at the cycle the list's cost gives from the
+// drawing's start (the PTMR write, or the frame change with PTM 10B): Vdp1::_drawCommands and EV_VDP1_END. What
+// follows is the attempt before it, kept for its measurement.
 // ✖ DELAYING THIS NOTICE BY THE COST OF THE LIST WAS TRIED, AND IT BROKE THINGS (29-07-2026).
 // Do not try again along this path; the measurement and the reason are below.
 //
@@ -1095,6 +1098,15 @@ void SystemBus::_scuDmaEnd(int level)
 	if(level == 0)      this->_scuIrq(11, 0x5, 0x4B);   // Level 0 DMA End
 	else if(level == 1) this->_scuIrq(10, 0x6, 0x4A);   // Level 1 DMA End
 	else               this->_scuIrq(9,  0x6, 0x49);   // Level 2 DMA End
+}
+
+// The VDP1 reads its list from VRAM a table at a time on the clock (#387): the writes the engine owes up to `now` land
+// first, and its next event is set again from where it stands (a transfer may have ended).
+void SystemBus::scuDmaCatchUp(int64_t now)
+{
+	if(!this->plan || this->scuDmaAdvancing || this->scuDmaRuns.empty()) return;
+	this->_scuDmaAdvance(now);
+	this->_scuDmaSchedule(now);
 }
 
 // EV_SCU_DMA (#326, #382): the engine moves to this cycle, every transfer that has made its last write raises its end
@@ -2124,7 +2136,11 @@ static constexpr uint32_t VDP1_UNDEFINED_AT_RESET[] = { VDP1_TVMR_AT, VDP1_FBCR_
 // values are the constructor's, copied from a bus built now, so there is one description of them. The VDP1 and VDP2
 // objects are the machine's (smpcVdpResetDue).
 //? What "not retained" VRAM reads as on the console is not measured (no console run yet): zeros, the native's power
-//? on, and so for the VDP1's framebuffer and the colour RAM, which the VDP2 holds too.
+//? on, for the VDP1's framebuffer, the VDP2's VRAM and the colour RAM. The VDP1's VRAM is left as it is (#387):
+//? Street Fighter Alpha, which runs on the console, writes 01B to PTMR right after its CKCHG352 without writing a list
+//? and counts lines until CEF, and a VRAM of zeros has no draw end to fetch (every table a sprite linked to the
+//? next, the walk round the VRAM forever: ST-013-R3 4.6, p. 53), so on the console that VRAM is not zeros. Kept is
+//? the least the clock change can do to it; what it really holds then is still to be measured.
 //? The sound RAM and the 68000 are in neither list: both are left as they are (Mednafen's smpc.c turns the 68000
 //? off too). The SMPC keeps its own state.
 void SystemBus::_clockChangeReset()
@@ -2140,8 +2156,7 @@ void SystemBus::_clockChangeReset()
 	this->scuPending = fresh->scuPending;
 	this->scuDmaRuns.clear();   // the engine is free again: since #382 it is free when no run is left
 	this->scuDsp->reset();
-	// VDP1. Assigned, not moved: the buffers stay where the page table and the chips point.
-	this->vdp1Vram = fresh->vdp1Vram;
+	// VDP1. Assigned, not moved: the buffers stay where the page table and the chips point. Its VRAM is kept (above).
 	this->vdp1Fb = fresh->vdp1Fb;
 	//? What the undefined write-only registers hold after this reset is not measured on a console: they keep what they
 	//? held. Zeros were tried first: Street Fighter Alpha's frames 3480 to 3750 then show a band of stale sprites that
@@ -5460,9 +5475,12 @@ uint32_t SystemBus::_mmioReadDevice(uint32_t a, int size)
 	if(a >= 0x05F80000 && a < 0x05FC0000)
 		return this->_vdp2RegRead(a & 0x1FF, size);
 
-	// VDP1 registers (0x05D00000 - 0x05D7FFFF).
+	// VDP1 registers (0x05D00000 - 0x05D7FFFF). COPR is where the drawing in progress stands at this cycle (#387).
 	if(a >= 0x05D00000 && a < 0x05D80000)
+	{
+		if(this->vdp1 && this->plan && (a & 0x1F) < VDP1_COPR + 2 && (a & 0x1F) + size > VDP1_COPR) this->vdp1->walkTo(this->plan->cycleAlive());
 		return this->_readRegBE(this->vdp1Regs.data(), a & 0x1F, size);
+	}
 
 	// SCU registers (0x05FE0000 - 0x05FEFFFF).
 	if(a >= 0x05FE0000 && a < 0x05FF0000)
@@ -6001,8 +6019,10 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 			{
 				if(((static_cast<uint32_t>(this->vdp1Regs[0x04]) << 8) | this->vdp1Regs[0x05]) & 0x1)
 				{
-					this->vdp1PlotRequest = true;
 					this->_writeRegBE(this->vdp1Regs.data(), 0x14, 0, 2);   // COPR <- 0
+					// The drawing starts at the write (#387), and its end comes when its list's time is up.
+					if(this->vdp1 && this->plan) this->vdp1->trigger(this->plan->cycleAlive());
+					else this->vdp1PlotRequest = true;
 				}
 			}
 			return;
