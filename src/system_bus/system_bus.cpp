@@ -3,7 +3,7 @@
  *    Description:  Ported from htmlsaturn (comments kept).
  *    Version:      0.3.1
  *    Created:      17-11-2026
- *    Modified:     02-12-2026
+ *    Modified:     03-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -4529,8 +4529,9 @@ void SystemBus::vblankIn()
 	tvstat |= 0x0008;
 	// An INTBACK's peripheral collection not completed by V-BLANK-IN is over (time over, ST-169-R1 p.50, #281); one
 	// whose collection hasn't begun (issued after V-BLANK-OUT) still waits for the next V-BLANK-OUT.
-	//? An INTBACK issued outside the window the manual gives it (from 300 us before V-BLANK-IN to V-BLANK-OUT,
-	//? p.17) is not described: here it collects at the next V-BLANK-OUT.
+	//? An INTBACK issued outside the window the manual gives it (V-BLANK, from 300 us after V-BLANK-IN to V-BLANK-OUT,
+	//? p.17) is not described: one for the peripherals alone issued with the display active collects at once (the
+	//? INTBACK case of _mmioWriteDevice); the continue of one with the status waits for the next V-BLANK-OUT.
 	if(this->intbackPeriphPending && this->intbackCollecting) this->_intbackEnd();
 	_scuDmaPerEvent(0);   // DMA channels armed on VBlank-IN
 	_scuIrq(0, 0xF, 0x40);
@@ -5875,10 +5876,30 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 						}
 						else if(ireg1 & 0x08)         // peripherals only (single phase)
 						{
-							// The first batch, with its SR and interrupt, at V-BLANK-OUT (vblankOut); SF busy till then.
 							this->intbackPeriphPending = true;
 							this->intbackBit7 = -1;
-							this->intbackAwaitVblankOut = true;
+							// Issued in the window of p.17 (V-BLANK, after V-BLANK-IN + 300 us): the first batch,
+							// with its SR and interrupt, at V-BLANK-OUT (vblankOut); SF busy till then. The window is
+							// p.17's, figure 2.5's ("During V-BLANK") and p.56's for the optimized collection; p.56's
+							// paragraph for the collection not optimized says "after 300 us prior to V-BLANK-IN",
+							// the one place that reaches into the display: three against one.
+							// Issued with the display active (TVSTAT VBLANK 0, ST-058-R2 p.22), outside that window,
+							// the collection starts now and the batch comes at the command's latency (#322's report).
+							// The manual doesn't describe this case (p.17, pp.55-56 give only the window). A game
+							// is the evidence: X-Men vs. Street Fighter issues it in its V-BLANK-OUT handler, and
+							// its main loop then waits on SF for about 262,000 cycles at 28.6 MHz before it gives
+							// up and calls the BIOS. It runs on the console, so the console answers well before
+							// the next V-BLANK-OUT (478,700 cycles). Waiting for that V-BLANK-OUT sent the game
+							// back to the BIOS at frame ~1340 once #279 moved its phase.
+							//? The exact time is not measured: the batch takes SMPC_LATENCY_CMD as every batch
+							//? does, and the game's wait is its upper bound. A console probe is proposed (#322's
+							//? report).
+							if(this->tvstat & BUS_TVSTAT_VBLANK) this->intbackAwaitVblankOut = true;
+							else
+							{
+								this->intbackCollecting = true;
+								this->_intbackBatch();
+							}
 						}
 						break;
 					}
@@ -6480,6 +6501,8 @@ const int SystemBus::BUS_LSMD_SHIFT = 6;
 const int SystemBus::BUS_LSMD_MASK = 0x3;
 const int SystemBus::BUS_LSMD_SINGLE = 2;
 const uint16_t SystemBus::BUS_TVSTAT_ODD = 0x0002;
+// TVSTAT's VBLANK flag, bit 3: 1 during the vertical retrace, 0 during the vertical scan (ST-058-R2 p.22)
+const uint16_t SystemBus::BUS_TVSTAT_VBLANK = 0x0008;
 // TVMD HRESO's mask, the first exclusive monitor value and its lines (ST-058-R2 pp. 16-17; #216)
 const uint32_t SystemBus::BUS_HRESO_MASK = 0x7;
 const uint32_t SystemBus::BUS_HRESO_EXCLUSIVE = 4;

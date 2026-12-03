@@ -2,14 +2,14 @@
  *    Name:         commands.cpp
  *    Description:  The SMPC's command set (ST-169-R1): each command's code in OREG31, its minimum time, its
  *                  state effects (slave, sound, CD, clock, NMI, reset), and the INTBACK status and peripheral
- *                  batches (#276), when the INTBACK's peripheral phase begins and ends (#281), and what SYSRES
+ *                  batches (#276), when the INTBACK's peripheral phase begins and ends (#281, #322), and what SYSRES
  *                  (#278), the clock change (#279) and CDON/CDOFF (#280) do to the console. The expected bytes
  *                  and times are written from ST-169-R1's tables and pages, not from what the emulator does. What
  *                  the manual gives and the native doesn't do yet is printed OPEN with its issue and is not a
  *                  failure.
- *    Version:      0.2.1
+ *    Version:      0.2.2
  *    Created:      28-11-2026
- *    Modified:     02-12-2026
+ *    Modified:     03-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "machine/machine.h"
@@ -932,12 +932,15 @@ int main()
 			check("INTBACK collects the peripherals from V-BLANK-OUT (p.17, p.56)", what);
 		}
 
-		// an INTBACK for the peripherals alone: no interrupt and SF busy until V-BLANK-OUT, then the batch
+		// an INTBACK for the peripherals alone issued in V-BLANK, p.17's window: no interrupt and SF busy until
+		// V-BLANK-OUT, then the batch
 		{
 			auto bus = std::make_unique<saturn::SystemBus>();
 			saturn::Sh2 master(*bus, "master");
 			bus->cpuMaster = &master;
 			padBus(bus);
+			bus->vblankIn();
+			bus->scuRegs[SCU_IST_OFFSET] = 0;
 			bus->writeByte(IREG0, 0x00);
 			bus->writeByte(IREG1, IREG1_PEN);
 			bus->writeByte(IREG2, IREG2_INTBACK);
@@ -955,6 +958,31 @@ int main()
 				else if((bus->readByte(SF) & 1) != 0) what = "SF 1 after the only batch";
 			}
 			check("INTBACK for peripherals alone waits for V-BLANK-OUT (p.17, p.56)", what);
+		}
+
+		// an INTBACK for the peripherals alone issued with the display active, outside p.17's window, which the
+		// manual doesn't describe: the collection starts at once and the batch comes at the command's latency, with
+		// no V-BLANK-OUT in between. X-Men vs. Street Fighter issues it in its V-BLANK-OUT handler and waits on SF
+		// for about 262,000 cycles, well short of the next V-BLANK-OUT, and runs on the console (#322's report).
+		// The control: the native of #281, which waits for the next V-BLANK-OUT, fails it.
+		{
+			auto bus = std::make_unique<saturn::SystemBus>();
+			saturn::Sh2 master(*bus, "master");
+			bus->cpuMaster = &master;
+			padBus(bus);
+			bus->vblankIn();
+			bus->vblankOut();
+			bus->scuRegs[SCU_IST_OFFSET] = 0;
+			bus->writeByte(IREG0, 0x00);
+			bus->writeByte(IREG1, IREG1_PEN);
+			bus->writeByte(IREG2, IREG2_INTBACK);
+			issue(*bus, CMD_INTBACK);
+			bus->smpcTick(SETTLE_CYCLES);
+			std::string what;
+			if(!smpcIrq(*bus)) what = "no interrupt without a V-BLANK-OUT";
+			else if(bus->readByte(SR) != SR_PERIPHERAL_LAST) what = "SR 0x" + hex(bus->readByte(SR)) + ", expected 0x" + hex(SR_PERIPHERAL_LAST);
+			else if((bus->readByte(SF) & 1) != 0) what = "SF 1 after the only batch";
+			check("INTBACK for peripherals alone issued in the display collects at once (outside p.17's window)", what);
 		}
 
 		// time over: the collection began at V-BLANK-OUT and V-BLANK-IN came with no continue

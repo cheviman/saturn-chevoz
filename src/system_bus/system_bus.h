@@ -3,7 +3,7 @@
  *    Description:  Sega Saturn System Bus (memory map, MMIO, SCU, SMPC, CD Block, SCSP, VDP); a line-for-line port of htmlsaturn's bus.js.
  *    Version:      0.1.9
  *    Created:      16-11-2026
- *    Modified:     02-12-2026
+ *    Modified:     03-12-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -227,6 +227,7 @@ public:
     static const int BUS_LSMD_MASK;
     static const int BUS_LSMD_SINGLE;
     static const uint16_t BUS_TVSTAT_ODD;
+    static const uint16_t BUS_TVSTAT_VBLANK;
     
     // --- Nested Structs for CD State ---
     struct CdPos {
