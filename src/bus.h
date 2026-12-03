@@ -3,9 +3,9 @@
  *    Description:  What a CPU sees of the rest of the machine: byte, word and long accesses, and
  *                  an optional page table for the fast paths (a null page means MMIO), and what an SH-2 waits on each
  *                  page (#117), and what a chip that grants its accesses by slots adds to that (#228).
- *    Version:      0.1.2
+ *    Version:      0.1.3
  *    Created:      16-11-2026
- *    Modified:     29-11-2026
+ *    Modified:     02-12-2026
  *    Author:       Sebastian Toyos
  */
 #pragma once
@@ -59,6 +59,12 @@ public:
 	// What an SH-2's access to each 64 KB page costs past its instruction's state (#117), by page as `pages` is;
 	// nullptr when the bus charges nothing (the tests' flat RAM).
 	const BusWaits* waits = nullptr;
+
+	// The refresh the master SH-2's bus state controller runs (#325): one every refreshEvery on the system clock, which
+	// takes the external bus for refreshTakes, both in hundredths of a cycle. 0: none (MCR's RFSH off, no refresh timer
+	// clock, or a bus no master has set).
+	int64_t refreshEvery = 0;
+	int64_t refreshTakes = 0;
 
 	// What an access to a page whose BusWaits::slots is set waits past its figure for the chip to grant it (#228),
 	// in hundredths of a cycle. when: the access's start on the system clock, in hundredths of a cycle. A bus with

@@ -2,7 +2,7 @@
  *    Name:         sh2.cpp
  *    Description:  The SH-2, ported line for line from htmlsaturn's sh2.js (comments kept). Its instructions'
  *                  code is in sh2-ops.h, one handler each, which execute() dispatches to (#56).
- *    Version:      0.2.13
+ *    Version:      0.2.14
  *    Created:      16-11-2026
  *    Modified:     02-12-2026
  *    Author:       Sebastian Toyos
@@ -176,6 +176,7 @@ static const std::array<uint8_t, 65536> SH2_CYCLES = []()
 // offsets of the on-chip area for a longword access (table 7.2, p. 134; a word access adds 2). BCR1 (0x1E0)
 // is apart, in bcr1, for its MASTER bit.
 #define BSC_BCR2		0x1E4
+#define BSC_MCR			0x1EC	// the memory control register (table 7.2, p. 134)
 #define BSC_RTCSR		0x1F0
 #define BSC_RTCNT		0x1F4
 #define BSC_RTCOR		0x1F8
@@ -209,6 +210,19 @@ static const std::array<uint8_t, 65536> SH2_CYCLES = []()
 #define RTCSR_CKS		0x38	// CKS2-CKS0, the clock RTCNT counts
 #define RTCSR_CKS_SHIFT		3
 #define RTCSR_RW		(RTCSR_CMIE | RTCSR_CKS)	// bits 2-0 "always read 0"; CMF is only cleared
+// MCR's refresh bits (7.2.4, pp. 141-144).
+#define MCR_TRP			0x8000	// RAS precharge: 2 cycles with it set, 1 without
+#define MCR_TRAS_SHIFT		11	// TRAS1-TRAS0: 2, 3 or 4 cycles (11 is reserved)
+#define MCR_TRAS_MASK		3
+#define MCR_TRAS_CYCLES_FIRST	2	// TRAS 00's cycles
+#define MCR_RFSH		0x0008	// refresh on
+#define MCR_RMODE		0x0004	// self-refresh in place of auto-refresh
+// The auto-refresh's bus cycles (7.5.7 and figure 7.25, p. 174): PALL in Tp, a NOP after it with TRP set, REF in Trr,
+// and no command for TRAS + 2 cycles more. The BIOS's MCR (H'0078) gives the figure's six.
+#define REFRESH_PRECHARGE_ALL_CYCLES	1
+#define REFRESH_TRP_NOP_CYCLES		1
+#define REFRESH_COMMAND_CYCLES		1
+#define REFRESH_PAST_TRAS_CYCLES	2
 // The counter is 8 bits: it wraps to 0 after 255 (7.2.6, p. 147).
 #define RTC_TURN		0x100
 // The interrupt controller's registers the CMI uses: its level is IPRA bits 7-4, which set the priority
@@ -682,7 +696,7 @@ void Sh2::requestInterrupt(int32_t level, int32_t vector)
 		// The cache: CCR is H'00 after a reset (table 8.1, p. 214), the cache off and no CCR write pending. The
 		// arrays are not initialized by a reset (8.5.1, p. 226): the lines stay as they were.
 		this->cacheCcr = 0; this->cacheOn = false; this->ccrDelay = 0; this->icLastLine = -1;
-		this->busWait = 0; this->busCarry = 0; this->busFree = 0;   // the cycle counter starts again (#117)
+		this->busWait = 0; this->busCarry = 0; this->busFree = 0; this->writeBufFree = 0;   // the cycle counter starts again (#117)
 		// And the fetch page shortcut: between the reset and now the memory map could have
 		// changed (a new BIOS, a cartridge), and its buffer would be left hanging from the old one.
 		this->invalidateFetch();
@@ -1018,8 +1032,7 @@ static const uint32_t WDT_SHIFT[8] = { 1, 6, 7, 8, 9, 10, 12, 13 };
 	// memory's business; what a program sees is the counter, CMF and, with CMIE, the CMI interrupt. The
 	// Saturn's BIOS leaves the master's at CLK/4 with RTCOR H'36 and CMIE off (the console's sdk/tests/
 	// bus_timing, 27-11-2026: RTCSR H'0088), so its CMF is set 216 cycles after that and stays set.
-	//? The refresh cycles themselves, which hold the bus while the DRAM is refreshed (7.5.7, figure 7.25,
-	//? p. 174), are not modelled: the native's bus costs (#117) don't take them.
+	// The refresh cycles themselves hold the external bus (_refreshRecalc, _refreshed; #325).
 
 	// Recalculates the cached prescaler from RTCSR's CKS2-CKS0: at reset and when RTCSR is written.
 	void Sh2::_rtcRecalc()
@@ -1028,6 +1041,41 @@ static const uint32_t WDT_SHIFT[8] = { 1, 6, 7, 8, 9, 10, 12, 13 };
 		this->rtc.active = (cks != 0);
 		this->rtc.shift  = RTC_SHIFT[cks];
 		this->rtc.period = 1u << this->rtc.shift;
+		this->_refreshRecalc();
+	}
+
+	// What the refresh takes of the external bus, from MCR, RTCSR and RTCOR, left on the bus for both CPUs' writes: at
+	// reset, when one of the three is written and when a state is loaded. Only the master's controller refreshes: MCR's
+	// RFSH has no meaning in slave mode and always reads back as 0 (7.2.4, p. 144).
+	//? Self-refresh (RMODE 1) takes nothing here: the Saturn's software runs auto-refresh.
+	void Sh2::_refreshRecalc()
+	{
+		if(this->slave) return;
+		const auto& b = this->internalRegs;
+		const uint32_t mcr = (static_cast<uint32_t>(b[BSC_MCR + 2]) << 8) | b[BSC_MCR + 3];
+		const uint32_t cor = b[RTCOR_BYTE] ? b[RTCOR_BYTE] : RTC_TURN;
+		const bool on = this->rtc.active && (mcr & MCR_RFSH) && !(mcr & MCR_RMODE);
+		const uint32_t tras = MCR_TRAS_CYCLES_FIRST + ((mcr >> MCR_TRAS_SHIFT) & MCR_TRAS_MASK);
+		const uint32_t takes = REFRESH_PRECHARGE_ALL_CYCLES + ((mcr & MCR_TRP) ? REFRESH_TRP_NOP_CYCLES : 0)
+			+ REFRESH_COMMAND_CYCLES + tras + REFRESH_PAST_TRAS_CYCLES;
+		this->bus.refreshEvery = on ? static_cast<int64_t>(cor) * this->rtc.period * 100 : 0;
+		this->bus.refreshTakes = on ? takes * 100 : 0;
+	}
+
+	// A write's start on the external bus once the refresh due by then has had it (#325): if a refresh request arrives
+	// while an external area access is in progress, the refresh waits until that access cycle finishes (7.2.4, p. 144),
+	// so it runs from the request or from the end of the write under way, the later of the two. One request before the
+	// write before this one started has run already. Reads take none: their figures (bus_timing) were measured with the
+	// refresh running and keep it inside.
+	//? The requests' phase is the system clock's multiples, not RTCNT's: not measured.
+	int64_t Sh2::_refreshed(int64_t start) const
+	{
+		const int64_t every = this->bus.refreshEvery;
+		if(every == 0) return start;
+		const int64_t base = this->busClock * 100;
+		const int64_t due = (start + base) / every * every - base;
+		if(due <= this->writeBufFree) return start;
+		return std::max(start, std::max(due, this->busFree) + this->bus.refreshTakes);
 	}
 
 	// Runs the refresh timer for the given CPU cycles, with the cached prescaler (the FRT's scheme).
@@ -1105,11 +1153,13 @@ static const uint32_t WDT_SHIFT[8] = { 1, 6, 7, 8, 9, 10, 12, 13 };
 		{
 			// "Bits 15 to 8 always read 0" (7.2.6, 7.2.7): an 8-bit register.
 			b[reg + 2] = 0; b[reg + 3] = data & 0xFF;
+			this->_refreshRecalc();
 			return;
 		}
 		if(reg != BSC_RTCSR)
 		{
 			b[reg + 2] = (data >> 8) & 0xFF; b[reg + 3] = data & 0xFF;
+			this->_refreshRecalc();
 			return;
 		}
 		// RTCSR (7.2.5, pp. 146-147): CMIE and CKS2-CKS0 are R/W, bits 15-8 and 2-0 read 0. CMF is only
@@ -1232,9 +1282,9 @@ static const uint8_t CACHE_VICTIM_BITS[CACHE_WAYS] = {0x38, 0x06, 0x01, 0x00};
 // 2.00, 1.50, 2.00, which is the rule (half the loads meet a fetch at 0 and 2 NOPs, all at 1 and 3); the native
 // measures the same to a tick. A store with three NOPs after each 2.10, the native 2.07.
 //? The manual gives no more: which of the two waits, and what a miss or a multi-state instruction between does.
-//? Stores with one or two NOPs after each keep the bus's pace on the console (2.61 and 1.68, a loop of 33 cycles as
-//? with none) and the native's write model doesn't (2.86 and 1.87): that is the write's, not this rule's
-//? (cache_timing.py's known list, #325). With the rule X-Men vs. Street Fighter's title loses sprites (#326).
+// Stores with one or two NOPs after each keep the bus's pace on the console (2.61 and 1.68, a loop of 33 cycles as
+// with none): that is the write's, the buffer's and the refresh's (_busWaitAdd, #325), not this rule's.
+//? With the rule X-Men vs. Street Fighter's title loses sprites (#326).
 #define CACHE_CONTENTION_HUNDREDTHS	100	// one cycle, in the bus wait's hundredths
 #define CACHE_CONTENTION_DISTANCE	3	// the fetch three instructions after the memory access
 #define CACHE_LONGWORD_MASK		3u	// a fetch starts a longword at a multiple of 4
@@ -1637,11 +1687,15 @@ void Sh2::_memWrite(uint32_t addr, uint32_t value, uint32_t size)
 // A hit costs more than its state when its access meets a fetch in the cache, and a write too: readInstr charges it
 // (#227).
 //
-// It first waits for the bus: until this CPU's last write has let it go (busFree), and for the other SH-2's share
-// of the last segment (busContention). A read then holds the CPU its figure; a write holds it less (the bus finishes
-// it while the CPU goes on) and keeps the bus for its hold. A chip that grants its accesses by slots (VDP2 VRAM, #228)
-// adds what it holds the access for, by the beam (Bus::slotWait): a read waits for it, a write only when the chip's
-// buffer is full.
+// It first waits for the bus, and for the other SH-2's share of the last segment (busContention). The write buffer of
+// the bus state controller has a single level (SH7604 manual 7.11.2, pp. 210-211): a write is done for the CPU once the
+// buffer takes it, so it waits only for the buffer (writeBufFree, free again when the external bus starts the write in
+// it), while on reads the CPU must wait until the operation finishes, including every write before it (busFree). A
+// read then holds the CPU its figure; a write holds it less and keeps the external bus for its hold, from the later of
+// its request and the end of the write before, a refresh due by then first (_refreshed). On the console that is what
+// keeps stores with a NOP or two after each at the bus's pace across a loop's branch (cache_timing's CACHED_S1 and S2,
+// #325). A chip that grants its accesses by slots (VDP2 VRAM, #228) adds what it holds the access for, by the beam
+// (Bus::slotWait): a read waits for it, a write only when the chip's buffer is full.
 //? The other SH-2 is not made to wait for that time (busHeld): the pair against a VDP2 VRAM access with the display
 //? on is not measured, and against one with the display off the model already holds the bus too long (#230).
 void Sh2::_busWaitAdd(uint32_t addr, uint32_t size, bool write)
@@ -1652,9 +1706,11 @@ void Sh2::_busWaitAdd(uint32_t addr, uint32_t size, bool write)
 	const BusWaits& e = w[(addr & 0x07FFFFFF) >> 16];
 	const uint32_t i = size >> 1;
 	const int64_t now = this->cycles * 100 + this->busWait;
-	const uint32_t stall = (this->busFree > now) ? static_cast<uint32_t>(this->busFree - now) : 0;
+	// A read waits until every write has ended on the external bus (the CPU stalls until the
+	// operation ends, 7.11.2, p. 211); a write only until the write buffer is free.
+	const int64_t ready = write ? this->writeBufFree : this->busFree;
+	const uint32_t stall = (ready > now) ? static_cast<uint32_t>(ready - now) : 0;
 	uint32_t wait = stall + this->busContention;
-	if(e.slots) wait += this->bus.slotWait(addr, size, write, now + this->busClock * 100 + wait);
 	if(write)
 	{
 		// The write figure is the spaced write's (bus_timing), whose store meets the fetch three instructions on:
@@ -1665,11 +1721,18 @@ void Sh2::_busWaitAdd(uint32_t addr, uint32_t size, bool write)
 		const uint32_t own = (this->cacheOn && e.write[i] > CACHE_CONTENTION_HUNDREDTHS)
 			? e.write[i] - CACHE_CONTENTION_HUNDREDTHS : e.write[i];
 		this->busWait += wait + own;
-		this->busFree = now + wait + e.hold[i];
+		// The write is in the buffer. The external bus takes it as the write before it ends, which is when the
+		// buffer is free again, and keeps it its hold. A chip that grants its accesses by slots holds the external
+		// cycle, so the buffer with it.
+		int64_t start = this->_refreshed(std::max(now + wait, this->busFree));
+		if(e.slots) start += this->bus.slotWait(addr, size, true, start + this->busClock * 100);
+		this->writeBufFree = start;
+		this->busFree = start + e.hold[i];
 		this->busHeld += e.hold[i];
 	}
 	else
 	{
+		if(e.slots) wait += this->bus.slotWait(addr, size, false, now + this->busClock * 100 + wait);
 		const uint32_t cost = e.read[i] + this->busArbitration;
 		this->busWait += wait + cost;
 		this->busHeld += e.read[i] + 100;
