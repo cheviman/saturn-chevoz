@@ -62,6 +62,8 @@ namespace saturn
 		s.io(_drawStepB);
 		s.io(_drawPreviousStep);
 		s.io(_drawEnds);
+		s.io(_drawEndsScanned);
+		s.io(_drawCutTo);
 		s.io(_gpIsTextured);
 		s.io(_gpSPD);
 		s.io(_gpEndsOn);
@@ -70,7 +72,6 @@ namespace saturn
 		s.io(_gpAddrChar);
 		s.io(_gpColorbank);
 		s.io(_gpColorlut);
-		s.io(_gpMaskVis);
 		s.io(_gpMesh);
 		s.io(_gpMsbon);
 		s.io(_gpSubmode);

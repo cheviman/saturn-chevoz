@@ -2,12 +2,12 @@
  *    Name:         commands.cpp
  *    Description:  The SMPC's command set (ST-169-R1): each command's code in OREG31, its minimum time, its
  *                  state effects (slave, sound, CD, clock, NMI, reset), and the INTBACK status and peripheral
- *                  batches (#276). The expected bytes and times are written from ST-169-R1's tables and pages,
+ *                  batches (#276), and when the INTBACK's peripheral phase begins and ends (#281). The expected bytes and times are written from ST-169-R1's tables and pages,
  *                  not from what the emulator does. What the manual gives and the native doesn't do yet is
- *                  printed OPEN with its issue (#278-#281) and is not a failure.
- *    Version:      0.1.0
+ *                  printed OPEN with its issue (#278-#280) and is not a failure.
+ *    Version:      0.1.1
  *    Created:      28-11-2026
- *    Modified:     28-11-2026
+ *    Modified:     02-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "system_bus/system_bus.h"
@@ -654,8 +654,9 @@ int main()
 
 		bus->scuRegs[SCU_IST_OFFSET] = 0;
 
-		// CONTINUE: IREG0 bit 7 changed
+		// CONTINUE: IREG0 bit 7 changed; the collection begins at V-BLANK-OUT (p.17, p.56, #281)
 		bus->writeByte(IREG0, IREG0_STATUS ^ IREG0_CONTINUE);
+		bus->vblankOut();
 		bus->smpcTick(SETTLE_CYCLES);
 
 		what.clear();
@@ -720,7 +721,134 @@ int main()
 		openMsg("SYSRES resets the system (p.29, #278)", "all functions initialized, the SH-2 at the power-on vector, the boot ROM started, only the backup RAM kept");
 		openMsg("CKCHG puts VDP1, VDP2, SCU and SCSP at power-on values (p.30, #279)", "and VRAM not retained; the NMI when the command ends");
 		openMsg("CDOFF holds the CD block and drops its buffer (p.28, #280)", "the CD buffer (DRAM) value not retained");
-		openMsg("INTBACK ends after its last peripheral batch (p.50, #281)", "also at V-BLANK-IN (time over) or on a break; collection begins at V-BLANK-OUT (p.17)");
+	}
+
+	// 14. The INTBACK's peripheral phase (#281): it ends once (1) every peripheral read has been finished, (2)
+	// V-BLANK-IN arrives while data is still outstanding (time over), or (3) the SH-2 asks for a break (p.50;
+	// the break is case 12); it also stops when nothing is left to collect (p.53); the collection starts at
+	// V-BLANK-OUT (p.17, p.56); and SF stays busy while the INTBACK goes on (p.43). The control: the native
+	// before #281 fails the five.
+	{
+		// a pad on port 1, released, and an INTBACK with the status and the peripherals
+		const auto padBus = [](std::unique_ptr<saturn::SystemBus>& bus)
+		{
+			bus->ports[0].kind = saturn::CONTROLLER_PAD;
+			bus->ports[0].a = PAD_RELEASED;
+			bus->ports[0].b = PAD_RELEASED;
+		};
+		const auto statusAndPeripherals = [](saturn::SystemBus& bus)
+		{
+			bus.writeByte(IREG0, IREG0_STATUS);
+			bus.writeByte(IREG1, IREG1_PEN);
+			bus.writeByte(IREG2, IREG2_INTBACK);
+			issue(bus, CMD_INTBACK);
+			bus.smpcTick(SETTLE_CYCLES);
+		};
+		const auto smpcIrq = [](saturn::SystemBus& bus) { return (bus.scuRegs[SCU_IST_OFFSET] & SCU_IST_SMPC) != 0; };
+
+		// SF stays busy after the status when the peripherals follow
+		{
+			auto bus = std::make_unique<saturn::SystemBus>();
+			saturn::Sh2 master(*bus, "master");
+			bus->cpuMaster = &master;
+			padBus(bus);
+			statusAndPeripherals(*bus);
+			std::string what;
+			if((bus->readByte(SF) & 1) == 0) what = "SF 0 after the status, with the peripherals to come";
+			check("INTBACK SF busy after the status when PEN asks for peripherals (p.43)", what);
+		}
+
+		// the last batch ends the INTBACK: SF 0, and a later continue collects nothing
+		{
+			auto bus = std::make_unique<saturn::SystemBus>();
+			saturn::Sh2 master(*bus, "master");
+			bus->cpuMaster = &master;
+			padBus(bus);
+			statusAndPeripherals(*bus);
+			bus->writeByte(IREG0, IREG0_STATUS ^ IREG0_CONTINUE);
+			bus->vblankOut();
+			bus->smpcTick(SETTLE_CYCLES);
+			std::string what;
+			if(bus->readByte(SR) != SR_PERIPHERAL_LAST) what = "SR 0x" + hex(bus->readByte(SR)) + ", expected 0x" + hex(SR_PERIPHERAL_LAST);
+			else if((bus->readByte(SF) & 1) != 0) what = "SF 1 after the last batch";
+			if(what.empty())
+			{
+				bus->scuRegs[SCU_IST_OFFSET] = 0;
+				bus->writeByte(IREG0, IREG0_STATUS);   // bit 7 toggled back: a continue, if the INTBACK were open
+				bus->smpcTick(SETTLE_CYCLES);
+				if(smpcIrq(*bus)) what = "a continue after the last batch gave an interrupt";
+				else if((bus->readByte(SF) & 1) != 0) what = "SF 1 after a continue past the end";
+			}
+			check("INTBACK ends with its last peripheral batch (p.50, p.53)", what);
+		}
+
+		// a continue before V-BLANK-OUT waits for it
+		{
+			auto bus = std::make_unique<saturn::SystemBus>();
+			saturn::Sh2 master(*bus, "master");
+			bus->cpuMaster = &master;
+			padBus(bus);
+			statusAndPeripherals(*bus);
+			bus->scuRegs[SCU_IST_OFFSET] = 0;
+			bus->writeByte(IREG0, IREG0_STATUS ^ IREG0_CONTINUE);
+			bus->smpcTick(SETTLE_CYCLES);
+			std::string what;
+			if(smpcIrq(*bus)) what = "the batch's interrupt before V-BLANK-OUT";
+			else
+			{
+				bus->vblankOut();
+				bus->smpcTick(SETTLE_CYCLES);
+				if(!smpcIrq(*bus)) what = "no interrupt after V-BLANK-OUT";
+			}
+			check("INTBACK collects the peripherals from V-BLANK-OUT (p.17, p.56)", what);
+		}
+
+		// an INTBACK for the peripherals alone: no interrupt and SF busy until V-BLANK-OUT, then the batch
+		{
+			auto bus = std::make_unique<saturn::SystemBus>();
+			saturn::Sh2 master(*bus, "master");
+			bus->cpuMaster = &master;
+			padBus(bus);
+			bus->writeByte(IREG0, 0x00);
+			bus->writeByte(IREG1, IREG1_PEN);
+			bus->writeByte(IREG2, IREG2_INTBACK);
+			issue(*bus, CMD_INTBACK);
+			bus->smpcTick(SETTLE_CYCLES);
+			std::string what;
+			if(smpcIrq(*bus)) what = "an interrupt before V-BLANK-OUT";
+			else if((bus->readByte(SF) & 1) == 0) what = "SF 0 before V-BLANK-OUT";
+			else
+			{
+				bus->vblankOut();
+				bus->smpcTick(SETTLE_CYCLES);
+				if(!smpcIrq(*bus)) what = "no interrupt after V-BLANK-OUT";
+				else if(bus->readByte(SR) != SR_PERIPHERAL_LAST) what = "SR 0x" + hex(bus->readByte(SR)) + ", expected 0x" + hex(SR_PERIPHERAL_LAST);
+				else if((bus->readByte(SF) & 1) != 0) what = "SF 1 after the only batch";
+			}
+			check("INTBACK for peripherals alone waits for V-BLANK-OUT (p.17, p.56)", what);
+		}
+
+		// time over: the collection began at V-BLANK-OUT and V-BLANK-IN came with no continue
+		{
+			auto bus = std::make_unique<saturn::SystemBus>();
+			saturn::Sh2 master(*bus, "master");
+			bus->cpuMaster = &master;
+			padBus(bus);
+			statusAndPeripherals(*bus);
+			bus->vblankOut();
+			bus->smpcTick(SETTLE_CYCLES);
+			bus->vblankIn();
+			std::string what;
+			if((bus->readByte(SF) & 1) != 0) what = "SF 1 after V-BLANK-IN";
+			else
+			{
+				bus->scuRegs[SCU_IST_OFFSET] = 0;
+				bus->writeByte(IREG0, IREG0_STATUS ^ IREG0_CONTINUE);
+				bus->smpcTick(SETTLE_CYCLES);
+				if(smpcIrq(*bus)) what = "a continue after the time over gave an interrupt";
+			}
+			check("INTBACK ends at V-BLANK-IN, time over (p.50)", what);
+		}
 	}
 
 	std::printf("%d checks, %d failed, %d open\n", checks, failed, open);

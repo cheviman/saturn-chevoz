@@ -5,9 +5,9 @@
  *                  A line-for-line port of htmlsaturn's sh2.js: the comments there carry the
  *                  hardware facts and are kept in sh2.cpp. The user break controller is not in
  *                  sh2.js: it is written from section 6 of the SH7604 hardware manual (#213).
- *    Version:      0.1.10
+ *    Version:      0.1.13
  *    Created:      16-11-2026
- *    Modified:     01-12-2026
+ *    Modified:     02-12-2026
  *    Author:       Sebastian Toyos
  */
 #pragma once
@@ -172,10 +172,33 @@ public:
 	bool slotIllegal; // the slot was undefined code: jumpDelayed takes vector 6 once the branch is done
 
 	// --- Interrupts ---
+	// Who asks for an interrupt, in the default priority of table 5.4 (SH7604 hardware manual, pp. 87-88), which
+	// orders the requests of one level: the user break, an external (IRL) request, then the on-chip modules' (#268).
+	enum IrqSource : int32_t
+	{
+		IRQ_BREAK = 0,
+		IRQ_EXTERNAL,
+		IRQ_DIVU,
+		IRQ_DMAC0,
+		IRQ_DMAC1,
+		IRQ_WDT_ITI,
+		IRQ_BSC_CMI,
+		IRQ_SCI_ERI,
+		IRQ_SCI_RXI,
+		IRQ_SCI_TXI,
+		IRQ_SCI_TEI,
+		IRQ_FRT_ICI,
+		IRQ_FRT_OCI,
+		IRQ_FRT_OVI,
+		IRQ_SOURCES
+	};
+	// An entry of the queue. An external request leaves it when the CPU takes it; an on-chip module's is its line,
+	// held while the module's flag and enable bit are 1 and taken again after RTE while it holds (#268).
 	struct Irq
 	{
 		int32_t level;
 		int32_t vector;
+		int32_t source;   // an IrqSource
 	};
 	std::vector<Irq> irqPending;
 	int32_t irqLevelMax;
@@ -213,17 +236,22 @@ public:
 	{
 		uint32_t sar[2], dar[2], tcr[2], chcr[2], vcrdma[2], drcr[2];
 		uint32_t dmaor;
+		bool teRead[2];      // CHCR's TE read while it was 1: a 0 written to it now clears it (9.2.4, p. 240; #360)
+		uint8_t dmaorRead;   // DMAOR's AE and NMIF read while they were 1: the same rule (table 9.2, p. 235; #360)
 	} dmac;
 	struct Frt
 	{
 		uint32_t ocra, ocrb, remainder, shift, period;
 		bool active;
 		uint8_t flagsRead;   // FTCSR's flags read while they were 1: a 0 written to one of these clears it (#327)
+		uint8_t temp;        // TEMP, the 8-bit register FRC's, OCRA's, OCRB's and FICR's bytes go through (11.3, p. 304; #313)
 	} frt;
 	struct Wdt
 	{
 		uint32_t remainder, shift, period;
 		bool active;
+		bool ovfRead;    // WTCSR's OVF read while it was 1: a 0 written to it now clears it (12.2.2, p. 322; #360)
+		bool wovfRead;   // RSTCSR's WOVF read while it was 1: H'A500 now clears it (12.2.3, p. 324; #360)
 	} wdt;
 	// The bus state controller's refresh timer (#229, SH7604 hardware manual 7.2.5-7.2.7, pp. 146-148): RTCSR,
 	// RTCNT and RTCOR live in internalRegs; this is the prescaler, cached from RTCSR's CKS2-CKS0 as the FRT's.
@@ -238,6 +266,7 @@ public:
 		int64_t tsrUntil;
 		int64_t cyclesChar;
 		uint8_t tsr;   // the character in TSR, taken from TDR when it was loaded (#149)
+		uint8_t flagsRead;   // SSR's TDRE, RDRF, ORER, FER and PER read while they were 1: a 0 clears them (13.2.7; #360)
 	} sci;
 	// --sci-out (#149): called with each character the SCI finished shifting out of TxD and the cycle of
 	// this CPU's counter at which its last stop bit ended. Empty: nothing is called. It survives reset().

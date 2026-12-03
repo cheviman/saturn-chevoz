@@ -5,9 +5,9 @@
  *                  compares the whole draw bank (512x256, 16 bits a dot) word for word with what the manual says.
  *                  Each list starts with the system clipping, user clipping and local coordinate commands, which
  *                  are undefined after a reset (p.111, p.113, p.117).
- *    Version:      0.1.0
+ *    Version:      0.1.1
  *    Created:      28-11-2026
- *    Modified:     28-11-2026
+ *    Modified:     02-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "system_bus/system_bus.h"
@@ -217,6 +217,25 @@ namespace
 		// against what is expected, word for word. Returns what went wrong, or nothing
 		std::string run()
 		{
+			if(!draw()) return "the drawing did not finish";
+			int bad = 0;
+			char first[160] = {0};
+			for(int y = 0; y < BANK_H; y++)
+				for(int x = 0; x < BANK_W; x++)
+				{
+					const uint16_t got = dot(x, y), want = expected(x, y);
+					if(got == want) continue;
+					if(!bad++) std::snprintf(first, sizeof first, "first at (%d,%d): %04X, expected %04X", x, y, got, want);
+				}
+			if(!bad) return {};
+			char m[224];
+			std::snprintf(m, sizeof m, "%d words differ, %s", bad, first);
+			return m;
+		}
+
+		// the list drawn into the bank, for a case that checks only some dots (dot())
+		bool draw()
+		{
 			Cmd s;
 			s.ctrl = CTRL_SYS_CLIP; s.xc = sysXC; s.yc = sysYC;
 			write(SLOT_SYS_CLIP, s);
@@ -231,20 +250,7 @@ namespace
 			vram16(slot * CMD_BYTES, CMD_END);
 			for(const Cmd& c : afterEnd) write(++slot, c);
 			vdp1->_configureGeometry();
-			if(!vdp1->_drawCommands()) return "the drawing did not finish";
-			int bad = 0;
-			char first[160] = {0};
-			for(int y = 0; y < BANK_H; y++)
-				for(int x = 0; x < BANK_W; x++)
-				{
-					const uint16_t got = dot(x, y), want = expected(x, y);
-					if(got == want) continue;
-					if(!bad++) std::snprintf(first, sizeof first, "first at (%d,%d): %04X, expected %04X", x, y, got, want);
-				}
-			if(!bad) return {};
-			char m[224];
-			std::snprintf(m, sizeof m, "%d words differ, %s", bad, first);
-			return m;
+			return vdp1->_drawCommands();
 		}
 	};
 
@@ -839,6 +845,76 @@ namespace
 		check("end codes, RGB", "Figure 6.10 p.87, ECD p.147", rig.run());
 	}
 
+	// 16b. End codes in 64 and 128 colours (#283): the end code is the byte FFH, before the dot's upper bits are
+	// ignored (Mode 2-3 p.91 say that of the palette code); 3FH, 7FH and BFH are colour 63 (127 for 7FH in 128
+	// colours). ECD 0: the first FFH is transparent, the second stops the line; ECD 1: FFH is a colour. The control:
+	// the native turned every byte whose low 6 bits are 3FH transparent in 64 colours and found no end code in 128.
+	void endCodesBank8(uint16_t mode, bool ecd)
+	{
+		Rig rig;
+		const std::vector<uint8_t> dots = { 0x01, 0x3F, 0x7F, 0xBF, 0x02, 0xFF, 0x03, 0xFF, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B };
+		const uint8_t mask = mode == MODE_BANK64 ? 0x3F : 0x7F;
+		const uint16_t bank = mode == MODE_BANK64 ? 0x1240 : 0x1280;
+		rig.char8(dots);
+		rig.background(16, 8, 31, 8, 0x0FFF);
+		Cmd c = Rig::sprite(CTRL_NORMAL, pmodMode(mode) | (ecd ? PMOD_ECD : 0), 16, 1);
+		c.colr = bank;
+		c.xa = 16; c.ya = 8;
+		rig.list.push_back(c);
+		int ends = 0;
+		for(int i = 0; i < 16; i++)
+		{
+			if(!ecd && dots[i] == 0xFF)
+			{
+				if(++ends == 2) break;   // the rest stays background
+				continue;                // the first: transparent
+			}
+			rig.put(16 + i, 8, static_cast<uint16_t>(bank | (dots[i] & mask)));
+		}
+		const std::string name = std::string("end codes, ") + (mode == MODE_BANK64 ? "64" : "128") + " colours, ECD " + (ecd ? "1" : "0");
+		check(name.c_str(), "Figure 6.10 p.87, ECD p.145-147, Mode 2-3 p.91 (#283)", rig.run());
+	}
+
+	// 16c. End codes with horizontal inversion (#283): the inverted line is drawn from its right end, reading the
+	// character in its own order (Figure 6.10, p.87: "drawing with horizontal inversion (right to left)"), so the
+	// first end code from the character's left is transparent and the second stops the drawing; the dots past it in
+	// the character, at the line's left end, are not drawn. The control: the native met them from the line's left.
+	void endCodesInverted()
+	{
+		Rig rig;
+		const std::vector<uint8_t> codes = { 1, 2, 15, 3, 4, 15, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14 };
+		rig.char4(codes);
+		rig.background(16, 8, 31, 8, 0x0FFF);
+		Cmd c = Rig::sprite(CTRL_NORMAL | CTRL_DIR_H, pmodMode(MODE_BANK16), 16, 1);
+		c.colr = 0x1230;
+		c.xa = 16; c.ya = 8;
+		rig.list.push_back(c);
+		// the character's dot k lands at x = 31 - k; dots 0, 1, 3 and 4 are drawn, 2 is the first end code, 5 stops
+		rig.put(31, 8, 0x1231);
+		rig.put(30, 8, 0x1232);
+		rig.put(28, 8, 0x1233);
+		rig.put(27, 8, 0x1234);
+		check("end codes, horizontal inversion", "Figure 6.10 p.87, Dir bit 4 p.77 (#283)", rig.run());
+	}
+
+	// 17. A non-textured part has no transparent pixel (#282): SPD and the transparent code are the character
+	// pattern's (CMDPMOD bit 6, p.79; p.145-147), and colour mode 000B, which p.89 asks for non-textured parts, is
+	// "only valid for sprites". Three polygons in colour mode 000 with CMDCOLR 8000H (RGB black), FC00H (RGB blue)
+	// and 0000H are drawn with SPD 0 and with SPD 1. The control: the native drew none of them with SPD 0.
+	void nonTexturedColours(bool spd)
+	{
+		Rig rig;
+		const uint16_t colours[3] = { 0x8000, 0xFC00, 0x0000 };
+		rig.background(40, 20, 63, 23, 0x0FFF);
+		for(int k = 0; k < 3; k++)
+		{
+			const int x0 = 40 + k * 8, x1 = x0 + 3;
+			rig.list.push_back(Rig::shape(CTRL_POLYGON, pmodMode(MODE_BANK16) | (spd ? PMOD_SPD : 0), colours[k], x0, 20, x1, 20, x1, 23, x0, 23));
+			rig.fill(x0, 20, x1, 23, colours[k]);
+		}
+		check(spd ? "non-textured colours, SPD 1" : "non-textured colours, SPD 0", "SPD p.79 and p.145-147, colour mode p.89 (#282)", rig.run());
+	}
+
 	void group_colour()
 	{
 		colourBank16();
@@ -857,6 +933,13 @@ namespace
 		endCodesAtStart();
 		endCodesBank256();
 		endCodesRgb();
+		endCodesBank8(MODE_BANK64, false);
+		endCodesBank8(MODE_BANK64, true);
+		endCodesBank8(MODE_BANK128, false);
+		endCodesBank8(MODE_BANK128, true);
+		endCodesInverted();
+		nonTexturedColours(false);
+		nonTexturedColours(true);
 	}
 
 	// ==== cases: clipping ====
@@ -1150,6 +1233,109 @@ namespace
 		check("Gouraud and half-transparency", "p.95", rig.run());
 	}
 
+	// Gouraud with a different entry at each vertex (#285): the values for R, G, and B interpolated across
+	// the four points (or two for lines) are added to the colour (p.64, Table 5.3 p.65), so the dot at
+	// a vertex takes that vertex's entry. The colour is 10H in every channel, which an entry e turns into e, so a
+	// vertex's dot is its entry as RGB code. Between the vertices only what the manual gives is checked: each channel
+	// within its two vertices' entries and never turning back. The control: the native stepped before each dot (and
+	// a line by its greedy length), so the first dot took a step from its vertex and the last stopped short.
+	constexpr uint16_t GRD_NEUTRAL = 0x10;
+	constexpr uint16_t GRD_VERTEX_A = grd(0x00, 0x1F, 0x10);
+	constexpr uint16_t GRD_VERTEX_B = grd(0x1F, 0x10, 0x00);
+	constexpr uint16_t GRD_VERTEX_C = grd(0x10, 0x00, 0x1F);
+	constexpr uint16_t GRD_VERTEX_D = grd(0x1F, 0x1F, 0x00);
+	constexpr uint16_t COLOUR_NEUTRAL = rgb(GRD_NEUTRAL, GRD_NEUTRAL, GRD_NEUTRAL);
+
+	// the dot at (x, y) against a vertex's entry; "" when it is the entry's RGB code
+	std::string vertexDot(const Rig& rig, const char* vertex, int x, int y, uint16_t entry)
+	{
+		const uint16_t got = rig.dot(x, y), want = static_cast<uint16_t>(RGB_MSB | entry);
+		if(got == want) return {};
+		char m[96];
+		std::snprintf(m, sizeof m, "vertex %s (%d,%d): %04X, expected %04X", vertex, x, y, got, want);
+		return m;
+	}
+
+	// a run of dots from one vertex's entry to another's: each channel within the two and monotonic
+	std::string betweenDots(const Rig& rig, int x0, int y0, int dx, int dy, int n, uint16_t from, uint16_t to)
+	{
+		for(int ch = 0; ch < 3; ch++)
+		{
+			const int a = (from >> (5 * ch)) & 0x1F, b = (to >> (5 * ch)) & 0x1F;
+			int prev = a;
+			for(int k = 0; k < n; k++)
+			{
+				const int v = (rig.dot(x0 + k * dx, y0 + k * dy) >> (5 * ch)) & 0x1F;
+				const bool inside = v >= std::min(a, b) && v <= std::max(a, b);
+				const bool onward = (b >= a) ? v >= prev : v <= prev;
+				if(!inside || !onward)
+				{
+					char m[128];
+					std::snprintf(m, sizeof m, "(%d,%d) channel %d is %02X between %02X and %02X after %02X", x0 + k * dx, y0 + k * dy, ch, v, a, b, prev);
+					return m;
+				}
+				prev = v;
+			}
+		}
+		return {};
+	}
+
+	// a line's two dots at its vertices take A's and B's entries (two points, p.64); the issue's example, 1FH to 00H
+	// over 16 dots, is its red channel
+	void calcGouraudLineVertices()
+	{
+		Rig rig;
+		rig.table16(GRD_ADDR, { GRD_VERTEX_B, GRD_VERTEX_A, GRD_NEUTRAL, GRD_NEUTRAL });
+		Cmd c = Rig::shape(CTRL_LINE, CC_GOURAUD, COLOUR_NEUTRAL, 40, 40, 55, 40);
+		c.grda = static_cast<uint16_t>(GRD_ADDR / ADDR_UNIT);
+		rig.list.push_back(c);
+		std::string what = rig.draw() ? std::string() : "the drawing did not finish";
+		if(what.empty()) what = vertexDot(rig, "A", 40, 40, GRD_VERTEX_B);
+		if(what.empty()) what = vertexDot(rig, "B", 55, 40, GRD_VERTEX_A);
+		if(what.empty()) what = betweenDots(rig, 40, 40, 1, 0, 16, GRD_VERTEX_B, GRD_VERTEX_A);
+		check("Gouraud on a line, each vertex its entry", "p.64, Table 5.3 p.65 (#285)", what);
+	}
+
+	// a polygon or a distorted sprite (CTRL_POLYGON or CTRL_DISTORTED) over (x0,y0)-(x0+15,y0+15), A to D clockwise
+	// from the upper left (Figure 8.3 p.142): each corner takes its vertex's entry, and the four edges run between
+	std::string gouraudQuad(uint16_t ctrl, int x0, int y0)
+	{
+		Rig rig;
+		rig.table16(GRD_ADDR, { GRD_VERTEX_A, GRD_VERTEX_B, GRD_VERTEX_C, GRD_VERTEX_D });
+		const int x1 = x0 + 15, y1 = y0 + 15;
+		Cmd c;
+		if(ctrl == CTRL_DISTORTED)
+		{
+			for(int r = 0; r < 16; r++)
+				for(int col = 0; col < 16; col++) rig.vram16(CHAR_ADDR + 2 * (r * 16 + col), COLOUR_NEUTRAL);
+			c = Rig::sprite(CTRL_DISTORTED, pmodMode(MODE_RGB) | CC_GOURAUD, 16, 16);
+			c.xa = x0; c.ya = y0; c.xb = x1; c.yb = y0; c.xc = x1; c.yc = y1; c.xd = x0; c.yd = y1;
+		}
+		else c = Rig::shape(CTRL_POLYGON, CC_GOURAUD, COLOUR_NEUTRAL, x0, y0, x1, y0, x1, y1, x0, y1);
+		c.grda = static_cast<uint16_t>(GRD_ADDR / ADDR_UNIT);
+		rig.list.push_back(c);
+		std::string what = rig.draw() ? std::string() : "the drawing did not finish";
+		if(what.empty()) what = vertexDot(rig, "A", x0, y0, GRD_VERTEX_A);
+		if(what.empty()) what = vertexDot(rig, "B", x1, y0, GRD_VERTEX_B);
+		if(what.empty()) what = vertexDot(rig, "C", x1, y1, GRD_VERTEX_C);
+		if(what.empty()) what = vertexDot(rig, "D", x0, y1, GRD_VERTEX_D);
+		if(what.empty()) what = betweenDots(rig, x0, y0, 1, 0, 16, GRD_VERTEX_A, GRD_VERTEX_B);
+		if(what.empty()) what = betweenDots(rig, x1, y0, 0, 1, 16, GRD_VERTEX_B, GRD_VERTEX_C);
+		if(what.empty()) what = betweenDots(rig, x0, y1, 1, 0, 16, GRD_VERTEX_D, GRD_VERTEX_C);
+		if(what.empty()) what = betweenDots(rig, x0, y0, 0, 1, 16, GRD_VERTEX_A, GRD_VERTEX_D);
+		return what;
+	}
+
+	void calcGouraudPolygonVertices()
+	{
+		check("Gouraud on a polygon, each vertex its entry", "p.64, Table 5.3 p.65 (#285)", gouraudQuad(CTRL_POLYGON, 40, 60));
+	}
+
+	void calcGouraudDistortedVertices()
+	{
+		check("Gouraud on a distorted sprite, each vertex its entry", "p.64-65, Table 5.3 p.65 (#285)", gouraudQuad(CTRL_DISTORTED, 80, 60));
+	}
+
 	// Figure 6.8 p.85: the mesh draws only where (x + y) is even
 	void calcMeshPolygon()
 	{
@@ -1227,6 +1413,19 @@ namespace
 		check("MSB on, polygon", "p.97: the non-textured colour is not reflected", rig.run());
 	}
 
+	// p.97: the non-textured colour is not reflected, so a polygon of colour 0000H sets bit 15 under every dot as
+	// any other colour does (#282). The control: the native set none with 0000H.
+	void calcMonPolygonColour0()
+	{
+		Rig rig;
+		rig.background(40, 20, 43, 27, 0x0123);
+		rig.background(44, 20, 47, 27, 0x0000);
+		rig.list.push_back(shapeQ(PMOD_MON, 0x0000));
+		rig.fill(40, 20, 43, 27, 0x8123);
+		rig.fill(44, 20, 47, 27, 0x8000);
+		check("MSB on, polygon of colour 0000H", "p.97: the non-textured colour is not reflected (#282)", rig.run());
+	}
+
 	// p.97: in the mesh condition, only the even (x + y) dots
 	void calcMonMesh()
 	{
@@ -1258,12 +1457,16 @@ namespace
 		calcGouraudLine();
 		calcGouraudHalfLuminance();
 		calcGouraudHalfTransparency();
+		calcGouraudLineVertices();
+		calcGouraudPolygonVertices();
+		calcGouraudDistortedVertices();
 		calcMeshPolygon();
 		calcMeshSprite();
 		calcMeshLineOdd();
 		calcMeshLineEven();
 		calcMonSprite();
 		calcMonPolygon();
+		calcMonPolygonColour0();
 		calcMonMesh();
 	}
 }

@@ -1,9 +1,9 @@
 /**
  *    Name:         scheduler.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.2
+ *    Version:      0.1.3
  *    Created:      17-11-2026
- *    Modified:     29-11-2026
+ *    Modified:     02-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -109,6 +109,7 @@ void Scheduler::bootFrame(int64_t cyclesPerFrame, int32_t lines, int32_t linesVi
 	this->frameStart   = this->cycle;
 	this->cyclesPerFrame = cyclesPerFrame;
 	this->lines        = lines;
+	this->linesVisible = linesVisible;
 	this->line         = 0;
 	// Line 0 starts NOW: its HBlank-IN is immediate. The following ones are scheduled
 	// from the dispatch of the previous one (see nextLine()).

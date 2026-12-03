@@ -1,9 +1,9 @@
 /**
  *    Name:         system_bus.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.2.1
+ *    Version:      0.2.2
  *    Created:      17-11-2026
- *    Modified:     29-11-2026
+ *    Modified:     02-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -90,6 +90,19 @@ saturn::SystemBus::SystemBus() {
 	// Freshly created it is all zeros, which for a game is "unformatted memory". It is made
 	// usable by formatBackup(), which is what the BIOS does at boot.
 	formatBackup();
+	// THE RAMS' POWER-ON CONTENT (#295). The std::array members have no initializer, so a bus built anywhere but in
+	// static storage (a test's make_unique, a frontend's heap) got whatever the allocator handed back: dma_levels.cpp
+	// passed on Windows and failed 5 cases on Linux, where each case's bus got the previous one's memory (#275). The
+	// machine's bus never saw it (static storage, and powerOff's buildAnew clears it), so a run's frames don't move.
+	// The BIOS ROM is zero until applyBios loads it. VDP1 and VDP2 VRAM, the framebuffer and the colour RAM are
+	// created zeroed below (createCompBuffer), as htmlsaturn's typed arrays were.
+	//? Zero is htmlsaturn's and a fresh process's, not the console's: what the SDRAM (work RAM-H), the DRAM (work
+	//? RAM-L), the sound RAM and the VRAMs hold at power on is not in the manuals and not measured (a disc that dumps
+	//? them before writing them, on the console, would say; until then no pattern is made up).
+	this->wramLow.fill(0);
+	this->wramHigh.fill(0);
+	this->soundRam.fill(0);
+	this->bootRom.fill(0);
 	// this.soundRam  = new Uint8Array(0x80000);   // 512 KB - Sound RAM (SCSP, 68000)
 	// The buffers that the VDP1 worker will rasterize in parallel (VRAM/framebuffer/
 	// VDP1 registers + the CRAM and the VDP2 registers that rasterization reads for
@@ -248,6 +261,8 @@ saturn::SystemBus::SystemBus() {
     // is a TOGGLE of that bit, not "any write": see the hook for
     // IREG0 (off 0x01) further down. -1 = not written yet in this session.
     intbackBit7 = -1;
+    intbackAwaitVblankOut = false;
+    intbackCollecting = false;
     // States the BIOS turns on/off by command and queries in the status.
     smpcSlaveOn = false;     // second SH-2
     smpcDotsel = 0;          // 0 = 320 pixels wide, 1 = 352 (CKCHG320/352)
@@ -294,7 +309,6 @@ saturn::SystemBus::SystemBus() {
     // of memory cycles it takes, i.e. the share the 68000 loses (see _scspDma).
     scsp.sample = 0;
     scsp.tCount = {0, 0, 0};
-    scsp.tReload = {-1, -1, -1};
     scsp.midiOutCount = 0;
     scsp.midiOutLeft = 0.0;
     scsp.dmaInProgress = false;
@@ -422,8 +436,12 @@ void saturn::SystemBus::smpcTick(int64_t cycles)
 	this->smpcPending->remaining -= (cycles > 0 ? cycles : 0);
 	if(this->smpcPending->remaining > 0) return;
 	const bool withIrq = this->smpcPending->irq;
+	const bool busyAfter = this->smpcPending->busyAfter;
 	this->smpcPending = std::nullopt;
-	this->smpc[0x63] = 0x00;              // SF ready: this DOES apply to every command
+	// SF ready: this DOES apply to every command, but an INTBACK whose peripheral data goes on after this interrupt
+	// keeps it busy: an SMPC interrupt request makes SF busy '1' (ST-169-R1 p.43), until
+	// the INTBACK ends (_intbackEnd, #281)
+	this->smpc[0x63] = busyAfter ? 0x01 : 0x00;
 	// ★ BUT NOT EVERY COMMAND ASKS FOR THE INTERRUPT: ONLY INTBACK DOES.
 	// The SMPC's 16 commands fall into issuance classes:
 	//   class B — commands that take no command parameters and return no
@@ -605,6 +623,8 @@ namespace
 	constexpr uint32_t SCU_LONG = 4;
 	// What a DMA write takes, in cycles (#326; see the DMA section's head)
 	constexpr uint64_t SCU_DMA_WRITE_CYCLES = 1;
+	// How often a transfer in flight moves its data, at most, in system cycles (#382): a host grain, not the hardware's.
+	constexpr int64_t SCU_DMA_SLICE_CYCLES = 256;
 
 	constexpr uint32_t SCU_T0C = 0x90;          // timer 0 compare (Figure 3.18, p. 55)
 	constexpr uint32_t SCU_T0C_MASK = 0x3FF;    // T0C9-0
@@ -745,8 +765,28 @@ void saturn::SystemBus::_cdUpdateIrq()
 //? lines and the game skipped from the factory scene to its demo), so the DMA does not pay the CPU's way through
 //? the SCU. The read of the source is taken as overlapped with the writes, and the SCU's clock as the SH-2's. To be
 //? measured on the console.
-//? The data is still copied whole at the start (and a held start's at its trigger), not as the transfer goes: a
-//? program that reads the destination or rewrites the source before the end sees it done.
+// THE DATA MOVES AS THE TIME PASSES (#382). A transfer is kept with its cursor (ScuDmaRun) and makes its writes as the
+// system clock reaches them: each long word is read from the source and written when the engine's time gets to it,
+// and an indirect table's entry is read when the engine gets to it. Before, the whole transfer was copied in the
+// instant it started and only its end was dated: an indirect table without its last entry was read up to a host limit
+// of 65,536 entries of up to 1 Mbyte each, 17,179,869,184 long words in one cycle of the machine, and no frame ended
+// for minutes (#377's control). The table now ends only at its last entry (the bulletin, item 25), and a table that
+// never ends keeps the engine busy while the machine goes on. Each write takes #326's time, so a transfer ends, and
+// raises its end interrupt, on the same cycle as before: an event is due at the end of every stretch (a direct
+// transfer, an indirect entry), and the data moves in between at least every SCU_DMA_SLICE_CYCLES.
+//? What a program reads in the middle: here the writes made up to the last event (the data moves at most
+//? SCU_DMA_SLICE_CYCLES apart, a host grain: the console moves it a write at a time), and the address registers keep
+//? what the program wrote until the end, when the update bits write theirs. The console's registers in the middle
+//? are not measured.
+// A LEVEL'S SET REGISTERS ARE TAKEN WHEN IT STARTS, and it waits on standby with them (p. 47; the bulletin, item 22).
+// X-Men: Children of the Atom starts level 0 every ~25 cycles with new DxR and DxW, 0x80 bytes into VDP1 VRAM each
+// (64 B-bus writes), so up to six transfers wait behind the one being made; read when the engine got to them they all
+// took the last start's registers and the title screen lost its pictures (probe of 02-12-2026, the first version of
+// #382). The console draws it, so each start keeps its own. An indirect table's entries are read when reached.
+//? Whether the console holds the CPU's register write until the level is free instead (item 08 holds the CPU off the
+//? buses a DMA uses) is not measured; the data comes out the same. With an update bit, a start made while the same
+//? level is still on standby reads the address the program wrote, not the one the earlier transfer will end at.
+//? A table entry's read takes no time here, as before: only the writes are counted.
 //? Not modelled either: the priorities between levels (Figure 3.12, p. 48: a higher level stops a lower one, here
 //? they run in the order they started), item 35's level 2 started during level 1, the CPU held off the A-bus and
 //? the B-bus while a DMA uses them (item 08), the CPUs' own work RAM-H accesses against the DMA's, and the DMA status
@@ -768,10 +808,8 @@ uint32_t SystemBus::_scuDmaCount(int channel, uint32_t raw, bool indirect)
 	return wide ? SCU_D0C_MAX : SCU_D12C_MAX;
 }
 
-// Copies one transfer and gives back the addresses it ended at, for the update bits.
-// readAdd: DxRA's 0 or 4 bytes a long word read. writeAdd: DxWA's bytes (Table 3.3, p. 43).
-//
-// The unit of the write is the bus's (#275):
+// The writes one step of a stretch makes: its long word (or the bytes left at the end) as the destination's bus takes
+// them. The unit of the write is the bus's (#275):
 //   - the B-bus (VDP1, VDP2, SCSP): 16 bits, and DxWA is added after each one, "always effective when writing data to
 //     the B-Bus" (p. 43). It is how the manual's example rewrites one word of each of 32 VDP1 command tables 20H apart
 //     with the add value 105H (Figure 2.10, p. 26), and why the bulletin asks 001B (2 bytes) of a B-bus transfer that
@@ -793,129 +831,214 @@ uint32_t SystemBus::_scuDmaCount(int channel, uint32_t raw, bool indirect)
 //? access crosses a region boundary of the memory map, and that cannot be resolved without modeling the DMA's buffer.
 //? Where an update register is left after a count that is not a multiple of 4 is not stated: here the read address
 //? moves by the count, and the write address by what was written (a lone last byte on the B-bus does not move it).
-void SystemBus::_scuDmaCopy(uint32_t src, uint32_t readAdd, uint32_t dst, uint32_t writeAdd, uint32_t cnt,
-	uint32_t& srcEnd, uint32_t& dstEnd)
+uint64_t SystemBus::_scuDmaStepWrites(const ScuDmaRun& r)
 {
-	uint32_t s = src, d = dst, i = 0;
-	const bool bBus = dst >= SCU_BBUS_FIRST && dst < SCU_BBUS_END;
-	// Each write's time (#326): a cycle (see the section's head).
-	const auto charge = [this]() { this->scuDmaTime += SCU_DMA_WRITE_CYCLES; };
-	if(bBus)
+	const uint32_t inLong = std::min(r.cnt - r.done, SCU_LONG);
+	if(r.bBus) return inLong / SCU_BBUS_UNIT + inLong % SCU_BBUS_UNIT;
+	return inLong == SCU_LONG ? 1 : inLong;
+}
+
+// The cycles the stretch still takes: its whole long words and the bytes at its end, a write a cycle (#326).
+int64_t SystemBus::_scuDmaStretchLeft(const ScuDmaRun& r)
+{
+	const uint32_t left = r.cnt - r.done;
+	const uint32_t tail = left % SCU_LONG;
+	const uint64_t perLong = r.bBus ? SCU_LONG / SCU_BBUS_UNIT : 1;
+	const uint64_t tailWrites = r.bBus ? tail / SCU_BBUS_UNIT + tail % SCU_BBUS_UNIT : tail;
+	return static_cast<int64_t>(((left / SCU_LONG) * perLong + tailWrites) * SCU_DMA_WRITE_CYCLES);
+}
+
+// Makes one step of the stretch: reads its long word from the source and writes it.
+void SystemBus::_scuDmaStep(ScuDmaRun& r)
+{
+	const uint32_t inLong = std::min(r.cnt - r.done, SCU_LONG);
+	const uint32_t val = this->readLong(r.src);
+	if(r.bBus)
 	{
-		while(i < cnt)
+		uint32_t k = 0;
+		// The long word goes out from its most significant byte (the bus is big-endian).
+		for(; inLong - k >= SCU_BBUS_UNIT; k += SCU_BBUS_UNIT)
 		{
-			const uint32_t val = this->readLong(s);
-			const uint32_t inLong = std::min(cnt - i, SCU_LONG);
-			uint32_t done = 0;
-			// The long word goes out from its most significant byte (the bus is big-endian).
-			for(; inLong - done >= SCU_BBUS_UNIT; done += SCU_BBUS_UNIT)
-			{
-				this->writeWord(d, (val >> (16 - done * 8)) & 0xFFFF);
-				charge();
-				d += writeAdd;
-			}
-			if(inLong - done == 1) { this->writeByte(d, (val >> (24 - done * 8)) & 0xFF); charge(); }
-			s += readAdd;
-			i += SCU_LONG;
+			this->writeWord(r.dst, (val >> (16 - k * 8)) & 0xFFFF);
+			r.dst += r.writeAdd;
 		}
+		if(inLong - k == 1) this->writeByte(r.dst, (val >> (24 - k * 8)) & 0xFF);
 	}
 	else
 	{
-		const bool cs2 = dst >= SCU_CS2_FIRST && dst < SCU_CS2_END;
-		const uint32_t step = (cs2 && writeAdd == 0) ? 0 : SCU_LONG;
-		while(i < cnt)
-		{
-			const uint32_t inLong = std::min(cnt - i, SCU_LONG);
-			const uint32_t val = this->readLong(s);
-			if(inLong == SCU_LONG) { this->writeLong(d, val); charge(); }
-			else for(uint32_t k = 0; k < inLong; k++)
-			{
-				this->writeByte((d + k), (val >> (24 - k * 8)) & 0xFF);
-				charge();
-			}
-			d += step ? inLong : 0;
-			s += readAdd;
-			i += SCU_LONG;
-		}
+		if(inLong == SCU_LONG) this->writeLong(r.dst, val);
+		else for(uint32_t k = 0; k < inLong; k++) this->writeByte(r.dst + k, (val >> (24 - k * 8)) & 0xFF);
+		r.dst += r.step ? inLong : 0;
 	}
-	srcEnd = readAdd ? src + cnt : src;
-	dstEnd = d;
+	r.src += r.readAdd;
+	r.done += inLong;
 }
 
-// Runs a level's DMA (0, 1 or 2): reads its set registers, transfers in direct or indirect mode, updates the
-// addresses its update bits ask for, and fires its DMA-end interrupt.
-void SystemBus::_scuDma(int channel)
+// Sets the stretch to come: the bus its writes go to and whether a long word's write moves the write address.
+void SystemBus::_scuDmaStretch(ScuDmaRun& r, uint32_t src, uint32_t dst, uint32_t cnt)
 {
-	const uint32_t base = static_cast<uint32_t>(channel) * SCU_DMA_LEVEL_STRIDE;
+	r.src = src;
+	r.dst = dst;
+	r.cnt = cnt;
+	r.done = 0;
+	r.bBus = (dst >= SCU_BBUS_FIRST && dst < SCU_BBUS_END) ? 1 : 0;
+	const bool cs2 = dst >= SCU_CS2_FIRST && dst < SCU_CS2_END;
+	r.step = (cs2 && r.writeAdd == 0) ? 0 : 1;
+}
+
+// Reads an indirect table's next entry, at the time the engine gets to it: DxW holds the table's address (p. 41), and
+// its entries are read until the one whose read address has bit 31 set (the bulletin, item 25), with no other end.
+//? Item 25 asks the table to start on a boundary of its size's power of two; what a table that does not does is not
+//? stated: it is read where it is.
+void SystemBus::_scuDmaEntry(ScuDmaRun& r)
+{
+	const uint32_t eCnt = this->readLong(r.table + SCU_IND_COUNT);
+	const uint32_t eDst = this->readLong(r.table + SCU_IND_WRITE);
+	const uint32_t eSrc = this->readLong(r.table + SCU_IND_READ);
+	r.table += SCU_IND_ENTRY_BYTES;
+	r.lastEntry = (eSrc & SCU_IND_END) ? 1 : 0;
+	this->_scuDmaStretch(r, eSrc & SCU_ADDR_MASK, eDst & SCU_ADDR_MASK, this->_scuDmaCount(r.level, eCnt, true));
+}
+
+// A level starts: its set registers are taken now, whenever the engine gets to it (see the section's header). A direct
+// transfer's stretch is set here; an indirect one keeps its table's address, whose entries are read when reached.
+void SystemBus::_scuDmaLatch(ScuDmaRun& r)
+{
+	const uint32_t base = static_cast<uint32_t>(r.level) * SCU_DMA_LEVEL_STRIDE;
 	const uint32_t dst  = this->_readRegBE(this->scuRegs.data(), base + SCU_DXW, 4);
 	const uint32_t cnt  = this->_readRegBE(this->scuRegs.data(), base + SCU_DXC, 4);
 	const uint32_t add  = this->_readRegBE(this->scuRegs.data(), base + SCU_DXAD, 4);
-	const uint32_t mode = this->_readRegBE(this->scuRegs.data(), base + SCU_DXMD, 4);
 	const uint32_t src  = this->_readRegBE(this->scuRegs.data(), base + SCU_DXR, 4);
-
-	// The go bit (DxGO) is cleared when the transfer starts.
-	//? DxEN is write-only (p. 45): what a read of it gives is not stated.
-	const uint32_t en = this->_readRegBE(this->scuRegs.data(), base + SCU_DXEN, 4);
-	this->_writeRegBE(this->scuRegs.data(), base + SCU_DXEN, en & ~SCU_DXEN_GO, 4);
-	this->scuDmaTime = 0;   // _scuDmaCopy adds each write's time (#326)
+	r.mode = this->_readRegBE(this->scuRegs.data(), base + SCU_DXMD, 4);
 
 	static constexpr uint32_t WRITE_ADD_BYTES[SCU_DXWA_MASK + 1] = {0, 2, 4, 8, 16, 32, 64, 128};   // Table 3.3, p. 43
-	const uint32_t readAdd = (add & SCU_DXRA) ? SCU_DXRA_BYTES : 0;
-	const uint32_t writeAdd = WRITE_ADD_BYTES[add & SCU_DXWA_MASK];
+	r.readAdd = (add & SCU_DXRA) ? SCU_DXRA_BYTES : 0;
+	r.writeAdd = WRITE_ADD_BYTES[add & SCU_DXWA_MASK];
 	//? DxRA 0 is allowed only in the A-bus I/O area (the bulletin, item 16); anywhere else it reads the same address
 	//? here. A transfer to an area a level can't reach (the bulletin: item 01, A-bus writes; item 02, VDP2 reads; item
 	//? 04, work RAM-L) is made as asked, and the DMA-illegal interrupt (IST bit 12, p. 33) is never raised: which
 	//? parameters raise it is not stated. Both are #286.
-
-	uint32_t srcEnd = src, dstEnd = dst;
-	if(mode & SCU_DXMD_MOD)
-	{
-		// Indirect: DxW holds the table's address (p. 41), and its entries are read until the one whose read address
-		// has bit 31 set (the bulletin, item 25).
-		//? Item 25 asks the table to start on a boundary of its size's power of two; what a table that does not does
-		//? is not stated: it is read where it is.
-		uint32_t table = dst & SCU_ADDR_MASK;
-		for(uint32_t guard = 0; guard < 0x10000; guard++)   // guard against an infinite loop
-		{
-			const uint32_t eCnt = this->readLong(table + SCU_IND_COUNT);
-			const uint32_t eDst = this->readLong(table + SCU_IND_WRITE);
-			const uint32_t eSrc = this->readLong(table + SCU_IND_READ);
-			uint32_t s = 0, d = 0;
-			this->_scuDmaCopy(eSrc & SCU_ADDR_MASK, readAdd, eDst & SCU_ADDR_MASK, writeAdd,
-				this->_scuDmaCount(channel, eCnt, true), s, d);
-			table += SCU_IND_ENTRY_BYTES;
-			if(eSrc & SCU_IND_END) break;   // last entry of the table
-		}
-		// The write address update bit chooses where the next start reads its table: saved, the same table again;
-		// updated, the address after this one's last entry (p. 23, "updated at 6000024H" after three entries).
-		dstEnd = table;
-		//? DxR "has no meaning" in indirect mode (p. 41): its update bit is left alone.
-		srcEnd = src;
-	}
+	r.srcStart = src & SCU_ADDR_MASK;
+	if(r.mode & SCU_DXMD_MOD) r.table = dst & SCU_ADDR_MASK;
 	else
 	{
 		// Direct: one transfer of DxC bytes from DxR to DxW (p. 18).
-		this->_scuDmaCopy(src & SCU_ADDR_MASK, readAdd, dst & SCU_ADDR_MASK, writeAdd,
-			this->_scuDmaCount(channel, cnt, false), srcEnd, dstEnd);
+		r.lastEntry = 1;
+		this->_scuDmaStretch(r, src & SCU_ADDR_MASK, dst & SCU_ADDR_MASK, this->_scuDmaCount(r.level, cnt, false));
 	}
-	// The update bits (p. 21, step 7; Figure 2.7): with the bit at 1 the register keeps the address the transfer
-	// ended at, so the next start goes on from there; at 0 it keeps the one the program wrote (#275).
-	if(mode & SCU_DXMD_RUP) this->_writeRegBE(this->scuRegs.data(), base + SCU_DXR, srcEnd & SCU_ADDR_MASK, 4);
-	if(mode & SCU_DXMD_WUP) this->_writeRegBE(this->scuRegs.data(), base + SCU_DXW, dstEnd & SCU_ADDR_MASK, 4);
+}
 
-	// The end comes when the transfer's time is up (#326): from now, or from the end of the transfer the engine is
-	// running (p. 47; the bulletin, item 22). A bus without the system clock (a test's rig) ends it at once, and so
-	// does a transfer that takes no time with the engine free, as before.
-	const int64_t time = static_cast<int64_t>(this->scuDmaTime);
-	if(!this->plan) { this->_scuDmaEnd(channel); return; }
-	const int64_t now = this->plan->cycleAlive();
-	const int64_t end = std::max(now, this->scuDmaFree) + time;
-	if(end <= now && this->scuDmaRuns.empty()) { this->_scuDmaEnd(channel); return; }
-	this->scuDmaFree = end;
-	this->scuDmaRuns.push_back({ end, channel });
-	this->plan->scheduleIn(EV_SCU_DMA, this->scuDmaRuns.front().end);
+// The engine gets to a level's transfer: an indirect one reads its table's first entry.
+void SystemBus::_scuDmaBegin(ScuDmaRun& r)
+{
+	r.begun = 1;
+	if(r.mode & SCU_DXMD_MOD) this->_scuDmaEntry(r);
+}
+
+// The transfer has made its last write: the update bits and the end interrupt.
+// The update bits (p. 21, step 7; Figure 2.7): with the bit at 1 the register keeps the address the transfer ended at,
+// so the next start goes on from there; at 0 it keeps the one the program wrote (#275). In indirect mode the write
+// address update bit chooses where the next start reads its table: saved, the same table again; updated, the address
+// after this one's last entry (p. 23, "updated at 6000024H" after three entries), and DxR "has no meaning" (p. 41):
+// its update bit leaves it alone.
+void SystemBus::_scuDmaFinish(const ScuDmaRun& r)
+{
+	const uint32_t base = static_cast<uint32_t>(r.level) * SCU_DMA_LEVEL_STRIDE;
+	const bool indirect = (r.mode & SCU_DXMD_MOD) != 0;
+	const uint32_t srcEnd = (!indirect && r.readAdd) ? r.srcStart + r.cnt : r.srcStart;
+	const uint32_t dstEnd = indirect ? r.table : r.dst;
+	if(r.mode & SCU_DXMD_RUP) this->_writeRegBE(this->scuRegs.data(), base + SCU_DXR, srcEnd & SCU_ADDR_MASK, 4);
+	if(r.mode & SCU_DXMD_WUP) this->_writeRegBE(this->scuRegs.data(), base + SCU_DXW, dstEnd & SCU_ADDR_MASK, 4);
+	this->_scuDmaEnd(r.level);
+}
+
+// The engine up to `now`: the front transfer makes the writes whose time has come, a stretch after another, and one
+// that has made its last ends (its end interrupt now, on its cycle: an event is due there, see _scuDmaSchedule), and the
+// next one on standby begins where it ended. With `now` at INT64_MAX (a bus without the system clock) every transfer
+// is made whole: an indirect table without its last entry never returns there, and only a test's rig runs that way.
+// A write of the transfer's may start a level (a DMA into the SCU's own registers, a VDP1 end of draw): _scuDma then
+// only puts it behind, and this loop runs it. So the front transfer is worked on as a copy, put back where it waits.
+void SystemBus::_scuDmaAdvance(int64_t now)
+{
+	if(this->scuDmaAdvancing) return;
+	this->scuDmaAdvancing = true;
+	while(!this->scuDmaRuns.empty())
+	{
+		ScuDmaRun r = this->scuDmaRuns.front();
+		if(!r.begun)
+		{
+			if(r.at > now) break;
+			this->_scuDmaBegin(r);
+		}
+		bool waits = false;
+		for(;;)
+		{
+			while(r.done < r.cnt)
+			{
+				const int64_t cost = static_cast<int64_t>(this->_scuDmaStepWrites(r) * SCU_DMA_WRITE_CYCLES);
+				if(now != INT64_MAX && r.at + cost > now) { waits = true; break; }
+				this->_scuDmaStep(r);
+				r.at += cost;
+			}
+			if(waits || r.lastEntry) break;
+			this->_scuDmaEntry(r);
+		}
+		if(waits)
+		{
+			this->scuDmaRuns.front() = r;
+			break;
+		}
+		this->scuDmaRuns.erase(this->scuDmaRuns.begin());
+		if(!this->scuDmaRuns.empty() && this->scuDmaRuns.front().at < r.at) this->scuDmaRuns.front().at = r.at;
+		this->_scuDmaFinish(r);
+	}
+	this->scuDmaAdvancing = false;
+}
+
+// The next time the engine must move: the front stretch's end, or SCU_DMA_SLICE_CYCLES on, whichever comes first, so
+// an end lands on its cycle and the data moves while a long stretch runs.
+void SystemBus::_scuDmaSchedule(int64_t now)
+{
+	if(this->scuDmaRuns.empty()) return;
+	const ScuDmaRun& r = this->scuDmaRuns.front();
+	const int64_t due = r.begun ? r.at + this->_scuDmaStretchLeft(r) : r.at;
+	this->plan->scheduleIn(EV_SCU_DMA, std::min(due, now + SCU_DMA_SLICE_CYCLES));
 	// The master is running a segment that may end past this: it is cut where the event is (stepsBlock).
 	this->segmentCut = true;
+}
+
+// Starts a level's DMA (0, 1 or 2): clears its start bit and puts its transfer on the engine, behind the ones it is
+// making (one engine, p. 47).
+void SystemBus::_scuDma(int channel)
+{
+	const uint32_t base = static_cast<uint32_t>(channel) * SCU_DMA_LEVEL_STRIDE;
+	// The go bit (DxGO) is cleared when the transfer starts.
+	//? DxEN is write-only (p. 45): what a read of it gives is not stated.
+	const uint32_t en = this->_readRegBE(this->scuRegs.data(), base + SCU_DXEN, 4);
+	this->_writeRegBE(this->scuRegs.data(), base + SCU_DXEN, en & ~SCU_DXEN_GO, 4);
+
+	ScuDmaRun run{};
+	run.level = channel;
+	const int64_t now = this->plan ? this->plan->cycleAlive() : 0;
+	run.at = now;
+	this->_scuDmaLatch(run);
+	// Started by a write of the engine's own: it goes behind, and the engine's loop gets to it (_scuDmaAdvance).
+	if(this->scuDmaAdvancing)
+	{
+		this->scuDmaRuns.push_back(run);
+		return;
+	}
+	// A bus without the system clock (a test's rig) makes the transfer whole and ends it at once, as before.
+	if(!this->plan)
+	{
+		this->scuDmaRuns.push_back(run);
+		this->_scuDmaAdvance(INT64_MAX);
+		return;
+	}
+	this->_scuDmaAdvance(now);
+	this->scuDmaRuns.push_back(run);
+	this->_scuDmaAdvance(now);
+	this->_scuDmaSchedule(now);
 }
 
 // DSTA (#346): the level whose transfer the engine is making is in operation, and each level started behind it is
@@ -923,7 +1046,9 @@ void SystemBus::_scuDma(int channel)
 // transfer takes its time (#326) a program sees them: Janus asks DSTA whether a level is free before it sets the
 // level up again (scu_dma_level_wait), and with DSTA at 0 it started a level's next transfer over the one still
 // running, whose end was then taken for the new one's: libmic3d's mic3d_dual waited for its list's end for ever.
-// A transfer whose time is up has stopped, though its end interrupt is raised by this cycle's event.
+// A transfer whose last write is made by now has stopped, though its end interrupt is raised by this cycle's event.
+// The read moves nothing: the engine is brought up to date at every stretch's end (_scuDmaSchedule), so only the
+// front transfer's last stretch can have ended since.
 //? Not modelled: D0BK and D1BK (bits 16, 17: a level interrupted by a higher one; the engine runs the levels in the
 //? order they started, the priorities are #326's //?), DACSA, DACSB and DACSD (bits 20 to 22: the bus being
 //? accessed) and the DSP's DDMV and DDWT (bits 0, 1: the DSP's DMA is made whole in its command, scu.cpp).
@@ -934,9 +1059,10 @@ uint32_t SystemBus::_scuDsta()
 	const int64_t now = this->plan->cycleAlive();
 	uint32_t dsta = 0;
 	bool running = false;
-	for(const ScuDmaRun& run : this->scuDmaRuns)
+	for(size_t i = 0; i < this->scuDmaRuns.size(); i++)
 	{
-		if(run.end <= now) continue;
+		const ScuDmaRun& run = this->scuDmaRuns[i];
+		if(i == 0 && run.begun && run.lastEntry && run.at + this->_scuDmaStretchLeft(run) <= now) continue;
 		dsta |= (running ? SCU_DSTA_D0WT : SCU_DSTA_D0MV) << (SCU_DSTA_LEVEL_SHIFT * run.level);
 		running = true;
 	}
@@ -951,16 +1077,14 @@ void SystemBus::_scuDmaEnd(int level)
 	else               this->_scuIrq(9,  0x6, 0x49);   // Level 2 DMA End
 }
 
-// EV_SCU_DMA (#326): every transfer whose time is up raises its end, in the order the engine ran them, and the
-// event goes to the next one's end.
+// EV_SCU_DMA (#326, #382): the engine moves to this cycle, every transfer that has made its last write raises its end
+// in the order the engine ran them, and the event goes to the engine's next stretch end or slice.
 void SystemBus::scuDmaEvent()
 {
 	if(!this->plan) return;
 	const int64_t now = this->plan->cycle;
-	size_t done = 0;
-	while(done < this->scuDmaRuns.size() && this->scuDmaRuns[done].end <= now) this->_scuDmaEnd(this->scuDmaRuns[done++].level);
-	this->scuDmaRuns.erase(this->scuDmaRuns.begin(), this->scuDmaRuns.begin() + static_cast<std::ptrdiff_t>(done));
-	if(!this->scuDmaRuns.empty()) this->plan->scheduleIn(EV_SCU_DMA, this->scuDmaRuns.front().end);
+	this->_scuDmaAdvance(now);
+	this->_scuDmaSchedule(now);
 }
 
 // Runs the levels whose start factor is this one.
@@ -1145,6 +1269,12 @@ namespace
 	constexpr uint16_t EXTEN_EXLTEN = 0x0200;
 	constexpr uint16_t TVSTAT_EXLTFG = 0x0200;
 	constexpr uint16_t HV_COUNTER_MASK = 0x3FF;
+	// The VDP2's read-only registers (ST-058-R2): TVSTAT p. 21, VRSIZE's version number VER (bits 3-0, read only,
+	// p. 28 and the register list), HCNT p. 23 and VCNT p. 24. Their bytes in the register bank hold
+	// VDP2_READ_ONLY_HELD, not what a program wrote (#363).
+	constexpr uint32_t VDP2_TVSTAT = 0x04, VDP2_VRSIZE = 0x06, VDP2_HCNT = 0x08, VDP2_VCNT = 0x0A;
+	constexpr uint16_t VRSIZE_VER = 0x000F;
+	constexpr uint8_t VDP2_READ_ONLY_HELD = 0x00;
 
 	// The SCU's PAD interrupt: bit 8 of IST, level 8, vector 48H (the source table above)
 	constexpr int SCU_IRQ_PAD_BIT = 8;
@@ -1202,6 +1332,44 @@ uint8_t SystemBus::_intbackPeripheral(bool fresh)
 	this->intbackStreamSent += n;
 	const bool more = this->intbackStreamSent < this->intbackStream.size();
 	return SR_PERIPHERAL | (first ? SR_PDL : 0) | (more ? SR_NPE : 0);
+}
+
+// The next batch of the INTBACK's peripheral data, collected fresh when the phase starts (#74), with its SR and its
+// interrupt after the batch time. Per ST-169-R1 p.53, the INTBACK command terminates once no peripheral data is left
+// (SMPC): the batch with NPE 0 closes the phase, and its interrupt lowers SF; a batch with NPE 1 leaves SF busy for
+// the CONTINUE or BREAK (p.43, p.50). The native used to keep the phase open after the last batch and collect again
+// at every later toggle of IREG0 bit 7, so one INTBACK served a program for good (#281).
+void SystemBus::_intbackBatch()
+{
+	const uint8_t sr = this->_intbackPeripheral(this->intbackStreamSent >= this->intbackStream.size());
+	this->smpc[0x61] = sr;
+	this->smpc[0x63] = 0x01;
+	const bool more = (sr & SR_NPE) != 0;
+	this->smpcPending = SmpcPending{ SMPC_LATENCY_CMD, true, more };
+	if(!more)
+	{
+		// the phase is over; SF waits for the interrupt above (smpcTick)
+		this->intbackPeriphPending = false;
+		this->intbackBit7 = -1;
+		this->intbackAwaitVblankOut = false;
+		this->intbackCollecting = false;
+	}
+}
+
+// The peripheral phase ends before its data is all given, on a break or at V-BLANK-IN (time over, p.50): no batch
+// still to give is given, and SF is ready.
+//? Whether the SMPC requests an interrupt or changes the SR when time is over, the manual doesn't say: none, and the
+//? SR as the last batch left it. Unmeasured on the console (#1-#3).
+void SystemBus::_intbackEnd()
+{
+	this->intbackPeriphPending = false;
+	this->intbackBit7 = -1;
+	this->intbackAwaitVblankOut = false;
+	this->intbackCollecting = false;
+	this->intbackStream.clear();
+	this->intbackStreamSent = 0;
+	this->smpcPending = std::nullopt;
+	this->smpc[0x63] = 0x00;
 }
 
 // A port's part of the peripheral data: its status byte (figure 3.14), then its peripheral's ID and data, or a
@@ -1343,7 +1511,7 @@ uint8_t SystemBus::_readPdr(int port)
     return ((pdrWritten & ddr) | (device & ~ddr)) & PORT_LINES;
 }
 
-// The beam is on `line` (the V counter's line, as _latchHv counts it): a Stunner aimed at a bright spot on it
+// The beam is on `line` (the V counter's line, the display's first being 0: _vCounterLine): a Stunner aimed at a bright spot on it
 // pulls its port's bit 6 low as the beam passes. With EXLE set for the port that bit is the VDP2's external latch
 // input and the SCU's PAD interrupt (ST-169-R1 p.8-9; SCU source "PAD"), and with EXLTEN set the VDP2 latches
 // the H/V counters and raises EXLTFG (Stunner bulletin, "Initialization" and "Reading Coordinates").
@@ -3656,6 +3824,39 @@ static constexpr uint8_t BUS_MIDI_MOEMP = 0x08;    // bit 11
 static constexpr uint8_t BUS_MIDI_MIEMP = 0x01;    // bit 8
 static constexpr uint32_t BUS_SCI_MIDI_OUT = 0x200;   // SCIPD/MCIPD bit 9 (p. 97, Figure 4.63)
 
+// The bits a read gives back, a word at a time (#291; _scspReadMask says each one's page). Slots: 32 bytes each
+// from $000 (Figure 4.2), KYONEX bit 12 of the first word. The common control registers: $400-$42F (Figure 4.3).
+static constexpr uint32_t SCSP_SLOT_BYTES = 0x20;
+static constexpr uint32_t SCSP_KYONEX = 0x1000;
+static constexpr uint32_t SCSP_COMMON_FIRST = 0x400;
+static constexpr uint32_t SCSP_COMMON_END = 0x430;
+static constexpr uint16_t SCSP_COMMON_READ_MASK[(SCSP_COMMON_END - SCSP_COMMON_FIRST) / 2] = {
+	0xFEF0,   // $400: DAC18B (bit 8) and MVOL (3-0) write-only
+	0xFE00,   // $402: RBL (8-7) and RBP (6-0) write-only
+	0xFFFF,   // $404: the MIDI flags and MIBUF, read-only
+	0xFF00,   // $406: MOBUF (7-0) write-only
+	0x07FF,   // $408: MSLC (15-11) write-only; CA and the envelope read
+	0xFFFF,   // $40A
+	0xFFFF,   // $40C
+	0xFFFF,   // $40E
+	0xFFFF,   // $410
+	0x0001,   // $412: DMEA (15-1) write-only
+	0x0001,   // $414: DMEA (15-12) and DRGA (11-1) write-only
+	0xF001,   // $416: DTLG (11-1) write-only; DGATE, DDIR, DEXE read
+	0xF800,   // $418: TACTL (10-8) and TIMA (7-0) write-only
+	0xF800,   // $41A: TBCTL and TIMB
+	0xF800,   // $41C: TCCTL and TIMC
+	0xFFFF,   // $41E: SCIEB
+	0xFFFF,   // $420: SCIPD
+	0xF800,   // $422: SCIRE (10-0) write-only
+	0xFF00,   // $424: SCILV0 (7-0) write-only
+	0xFF00,   // $426: SCILV1
+	0xFF00,   // $428: SCILV2
+	0xFFFF,   // $42A: MCIEB, taken as readable (see _scspReadMask)
+	0xFFFF,   // $42C: MCIPD
+	0xF800,   // $42E: MCIRE (10-0) write-only
+};
+
 // ==== chunk system_bus_12 ====
 uint32_t SystemBus::scspRead(uint32_t off, int size)
 {
@@ -3666,9 +3867,45 @@ uint32_t SystemBus::scspRead(uint32_t off, int size)
 	if(off < 0x406 && off + size > 0x404) this->_scspRefreshMidi();
 	// DSP internal buffers ($C00-$EBF): TEMP, MEMS and MIXS.
 	if(off >= 0xC00 && off < 0xEC0) this->_scspRefreshDsp(off);
-	//? Write-only bits read 0 (ST-077-R2 p. 35); here every other bit reads what was written, and the manual's own
-	//? tables disagree on MCIEB and MCIRE: #291, for the console to decide.
-	return this->_readRegBE(this->scspRam.data(), off, size);
+	// Write-only bits read 0 (#291): the register keeps what was written, for the chip's own use, and only the read
+	// drops it (_scspReadMask).
+	const uint32_t v = this->_readRegBE(this->scspRam.data(), off, size);
+	uint32_t mask = 0;
+	for(int i = 0; i < size; i++)
+	{
+		const uint32_t b = off + static_cast<uint32_t>(i);
+		const uint32_t m16 = _scspReadMask(b & ~1u);
+		mask = (mask << 8) | ((b & 1) ? (m16 & 0xFF) : (m16 >> 8));
+	}
+	return v & mask;
+}
+
+// THE BITS A READ GIVES (#291). Reading a write-only register (bit) returns 0B
+// (ST-077-R2 p. 35), and each register's text marks it (R), (W) or (R/W). The write-only ones, read as 0:
+//   - KYONEX, bit 12 of each slot's first word (p. 35): the slots' other bits are (R/W) (pp. 35-84).
+//   - DAC18B, bit 8 of $400 (p. 88), and MVOL, bits 3-0 (p. 88). MEM4MB (bit 9) has no mark (Table 4.4, p. 29):
+//     it reads back. VER (bits 7-4) is the version, read-only, and keeps what it keeps now.
+//   - RBL and RBP, bits 8-0 of $402 (p. 103).
+//   - MOBUF, bits 7-0 of $406 (p. 92). MIBUF and the MIDI flags are (R) and come from the FIFOs (_scspRefreshMidi).
+//   - MSLC, bits 15-11 of $408 (p. 89). CA (R) and the envelope under it come from the slot (_scspRefreshCa).
+//   - DMEA, DRGA and DTLG (p. 102): $412 bits 15-1, $414 bits 15-1, $416 bits 11-1. DGATE, DDIR and DEXE (bits 14-12
+//     of $416) are (R/W) (pp. 101-102).
+//   - TACTL/TIMA, TBCTL/TIMB, TCCTL/TIMC, bits 10-0 of $418, $41A and $41C (pp. 92-94).
+//   - SCIRE, bits 10-0 of $422 (p. 96), and SCILV0-2, bits 7-0 of $424-$428 (p. 99, Figure 4.65 marks each W).
+//   - MCIRE, bits 10-0 of $42E: its text says (R) (p. 97) and Figure 4.63 (p. 97) W. Taken as write-only, as its
+//     twin SCIRE is in both: a reset flag has nothing to give back.
+//   MCIEB ($42A) is (R) in its text and W in Figure 4.63, and it must be written to enable anything: taken as
+//   readable, as its twin SCIEB is (R/W) in both. SCIPD and MCIPD are (R) but bit 5 (R/W) (p. 96, Figure 4.63), and
+//   their writes are handled in scspWrite.
+//? The console isn't measured (#291 asks a disc that writes $400-$42F and reads them back from both CPUs): a
+//? driver that reads one of these to change one bit and writes it back now writes 0 to the others. The SCSP's DMA
+//? from the registers (DDIR 1, _scspDma) reads through here too, so it moves 0 for these bits: the manual's rule
+//? names no reader. Bits a register's figure leaves blank read what was written, as before.
+uint32_t SystemBus::_scspReadMask(uint32_t word)
+{
+	if(word < SCSP_COMMON_FIRST) return ((word & (SCSP_SLOT_BYTES - 1)) == 0) ? (0xFFFFu & ~SCSP_KYONEX) : 0xFFFFu;
+	if(word >= SCSP_COMMON_END) return 0xFFFFu;
+	return SCSP_COMMON_READ_MASK[(word - SCSP_COMMON_FIRST) >> 1];
 }
 
 // TEMP ($C00), MEMS ($E00) and MIXS ($E80) are part of the map: the DSP internal
@@ -3969,26 +4206,20 @@ void SystemBus::scspWrite(uint32_t off, uint32_t val, int size)
 		return;
 	}
 	_writeRegBE(scspRam.data(), off, val, size);
-	// TIMA/TIMB/TIMC: writing the low byte loads the reload, which scspTick applies
-	// on the next prescaler tick.
-	//
-	// ⚠ THE HARDWARE DOES SOMETHING ELSE AND THIS IS REVERTED ON PURPOSE. On hardware, counting
-	// begins immediately after TIMA, TIMB and TIMC are set, i.e.
-	// the counter should take the value ON THE WRITE. It was implemented that way on
-	// 27-07-2026 and Sebas tested it on 28-07 — Sebas (28-07-2026, translated): "in-game, the countdown repeats the
-	// numbers twice... 3,3 2,2 1,1 go go go go" on Sega Rally. Reverted per the repo's
-	// rule, together with bit 10 per sample (see scspTick): both of them bring forward the
-	// cadence with which the driver sees the chip, and Rally reloads TIMA/TIMB about 7 times
-	// per frame, so the error shows right away.
-	//? To try it again it has to be done ONE AT A TIME and with Rally alongside: the
-	//? symptom comes from the driver running faster, not from the mix.
-	//? #289: the count from the write, with bit 10 every sample and the 68000 at sample grain.
+	// TIMA/TIMB/TIMC: THE COUNT STARTS AT THE WRITE (#289). Per ST-077-R2 p. 94, the count starts the moment
+	// TIMA, TIMB and TIMC are programmed, and the request fires when the count reaches FFH, (255 - TIMx) counts
+	// after it (pp. 93-94, Tables 4.33-4.37). Until #289 the write only left a reload that the timer's next count took,
+	// so the first request came one count late: htmlsaturn reverted the count from the write on 28-07-2026 because
+	// Sega Rally's countdown doubled ("3,3 2,2 1,1"), and the cause was the interleave, not this rule: the 68000 saw
+	// the chip once every 2-3 samples. It sees it every sample now (scspRun), and this rule goes back in with it.
+	//? Whether the write also restarts TxCTL's prescaler isn't in the manual: here it runs on from the sample count,
+	//? so the first count after the write comes 1 to 2^t samples after it (t = TxCTL).
 	// Only a write that reaches TIMx's byte sets the count: a byte written to TxCTL alone sets no TIMx (p. 94:
-	// counting begins after TIMA, TIMB and TIMC are set). (Before #277 any write to the word reloaded it.)
+	// counting starts after TIMA, TIMB and TIMC are programmed). (Before #277 any write to the word reloaded it.)
 	for(int i = 0; i < 3; i++)
 	{
 		const uint32_t tim = 0x419 + i * 2;
-		if(off <= tim && off + size > tim) scsp.tReload[i] = scspRam[tim] & 0xFF;
+		if(off <= tim && off + size > tim) scsp.tCount[i] = scspRam[tim] & 0xFF;
 	}
 	// MOBUF ($407): a byte into the MIDI-OUT FIFO, which cancels the "became empty" interrupt (p. 98, Table 4.38).
 	//? A byte written while the FIFO is full is dropped: the manual says nothing of it.
@@ -4015,6 +4246,30 @@ void SystemBus::scspWrite(uint32_t off, uint32_t val, int size)
 	// and the DSP registers ($700-$BFF), which it used to discover by comparing 1,280 bytes per
 	// block and now learns about through the edge.
 	if(scspEngine) scspEngine->notifyWrite(off, size);
+}
+
+static constexpr uint32_t SCSP_EACH_SAMPLE = 0x400;   // SCIPD/MCIPD bit 10, one interrupt each sample (p. 98, Table 4.38)
+
+// THE 68000 SEES THE CHIP AT SAMPLE GRAIN (#289). The scheduler's segment holds 2-3 samples and the headless used
+// to run them all and then the sound CPU's cycles for the whole segment: a driver that polls SCIPD (Sega Rally reads
+// it 129,872 times in 1,200 frames, with SCIEB 0) saw one bit 10 edge where the console gives two or three, and a
+// timer's request up to a segment late. Here each sample is followed by its share of the 68000's cycles (256 of
+// them at 11.2896 MHz / 44.1 kHz, the segment's count split evenly, so none is lost or added: M68k::run carries an
+// instruction's overshoot to the next call). htmlsaturn measured the cost of grain 1 at +0.03 ms per frame
+// (diag/bench-audio.mjs, 27-07-2026). A segment with no sample runs the 68000 alone.
+//? The SH-2 still sees the chip at segment grain: its reads of MCIPD land between two segments' samples.
+void SystemBus::scspRun(uint32_t samples, int32_t cycles68k, const std::function<void(int32_t)>& run68k)
+{
+	if(samples == 0) { run68k(cycles68k); return; }
+	const int64_t total = cycles68k;
+	int64_t given = 0;
+	for(uint32_t n = 1; n <= samples; n++)
+	{
+		this->scspTick(1);
+		const int64_t upTo = total * n / samples;
+		run68k(static_cast<int32_t>(upTo - given));
+		given = upTo;
+	}
 }
 
 // Advances the SCSP timers by `samples` samples and fires the interrupts.
@@ -4059,30 +4314,16 @@ void SystemBus::scspTick(uint32_t samples)
 			uint32_t control = scspRam[0x418 + i * 2] & 0x7;
 			if(!(s.sample & ((1 << control) - 1)))
 			{
-				if(s.tReload[i] >= 0){ s.tCount[i] = s.tReload[i]; s.tReload[i] = -1; }
-				else s.tCount[i] = (s.tCount[i] + 1) & 0xFF;
+				s.tCount[i] = (s.tCount[i] + 1) & 0xFF;
 				if(s.tCount[i] == 0xFF) _scspSetPending(0x40 << i);   // Timer i
 			}
 		}
+		// Bit 10: "one interrupt each sample" (p. 98, Table 4.38; 1 sample = 22.68 us). Every sample, not once per
+		// call (#289): htmlsaturn raised it once per call on 28-07-2026, as Rally polls SCIPD and counts this bit's
+		// edges and saw ~2.81 of them for each one the 68000 could tell apart when it ran a whole segment after the
+		// chip. scspRun gives the 68000 the samples one at a time, so it sees one edge per sample, as the console's.
+		_scspSetPending(SCSP_EACH_SAMPLE);
 	}
-	// Bit 10: one interrupt each sample
-	// (1 sample = 22.68 us = 1/44.1K intervals).
-	//
-	// ⚠ IT IS RAISED ONCE PER CALL, NOT PER SAMPLE, AND THAT IS ON PURPOSE.
-	// On 27-07-2026 it was switched to per sample, which is what the circuit does. Sebas tested it
-	// on 28-07 — Sebas (28-07-2026, translated): "in-game, the countdown repeats the numbers twice... 3,3 2,2 1,1
-	// go go go go" on Sega Rally. Reverted per the repo's rule (if it breaks something that
-	// worked, it comes out first).
-	// The explanation of why it shows, so as not to fall for it again: Rally does NOT enable
-	// interrupts (SCIEB = 0) but it POLLS SCIPD -129,872 reads in 1,200 frames- and
-	// clears it with SCIRE. A driver that counts edges of this bit to keep its tempo
-	// ends up counting ~2.81 times faster, which is exactly the grain of the interleave, and
-	// fires every event several times.
-	//? So the underlying bug is NOT this flag: it is that the 68000 can only observe the
-	//? chip every 2-3 samples (see "the grain is set by the interleave"). Raising it per
-	//? sample without the 68000 running per sample gives the driver more edges than
-	//? the hardware would show it. The two things go TOGETHER or not at all. #289.
-	_scspSetPending(0x400);
 	_scspEvalInt();
 	// Generate the audio of the 32 slots for this block of samples.
 	if(scspEngine) scspEngine->advance(samples);
@@ -4139,6 +4380,11 @@ uint8_t SystemBus::scspLevel68k()
 void SystemBus::vblankIn()
 {
 	tvstat |= 0x0008;
+	// An INTBACK's peripheral collection not completed by V-BLANK-IN is over (time over, ST-169-R1 p.50, #281); one
+	// whose collection hasn't begun (issued after V-BLANK-OUT) still waits for the next V-BLANK-OUT.
+	//? An INTBACK issued outside the window the manual gives it (from 300 us before V-BLANK-IN to V-BLANK-OUT,
+	//? p.17) is not described: here it collects at the next V-BLANK-OUT.
+	if(this->intbackPeriphPending && this->intbackCollecting) this->_intbackEnd();
 	_scuDmaPerEvent(0);   // DMA channels armed on VBlank-IN
 	_scuIrq(0, 0xF, 0x40);
 	hblankTick();
@@ -4156,6 +4402,17 @@ void SystemBus::vblankOut()
 		tvstat |= BUS_TVSTAT_ODD;
 	_scuDmaPerEvent(1);   // DMA channels armed on VBlank-OUT
 	_scuIrq(1, 0xE, 0x41);
+	// An INTBACK's peripheral collection begins at V-BLANK-OUT (ST-169-R1 p.17, p.56): the batch a continue (or the
+	// INTBACK itself) asked for is given now, and the continues after it are answered at once (#281)
+	if(this->intbackPeriphPending)
+	{
+		this->intbackCollecting = true;
+		if(this->intbackAwaitVblankOut)
+		{
+			this->intbackAwaitVblankOut = false;
+			this->_intbackBatch();
+		}
+	}
 	// The Timer 0 line counter starts from zero every frame and is compared
 	// right away, in case the game programmed T0C = 0 (Yabause's ScuSendVBlankOUT).
 	scuTimer0 = 0;
@@ -4418,7 +4675,8 @@ void SystemBus::_markReadTemp()
 // guess whether the line changed (the old path, below).
 void SystemBus::hblankIn(int32_t line)
 {
-	if(line >= 0) this->_gunLine(static_cast<uint32_t>(line));   // a Stunner's shot on this line (#74)
+	// A Stunner's shot on this line (#74): gunY is the display's line, the V counter's (#357), not the scheduler's.
+	if(line >= 0) this->_gunLine(this->_vCounterLine(line));
 	this->_scuDmaPerEvent(2);   // DMA channels armed on HBlank-IN
 	// A single IRQ even if several lines went by in one jump: the SCU does not
 	// queue them (it only raises the IST bit), so N missed lines are worth to the
@@ -4440,7 +4698,7 @@ void SystemBus::hblankTick()
 	uint32_t line = static_cast<uint32_t>(std::floor(static_cast<double>(this->cpuMaster->cycles) / static_cast<double>(this->cyclesPerLine)));
 	if(line == static_cast<uint32_t>(this->hblankLastLine)) return;
 	this->hblankLastLine = static_cast<int32_t>(line);
-	this->_gunLine(line);   // a Stunner's shot on this line (#74)
+	this->_gunLine(this->_vCounterLine(static_cast<int64_t>(line % this->linesPerFrame)));   // a Stunner's shot on this line (#74, #357)
 	// A single IRQ even if several lines went by in one jump: the SCU does not
 	// queue them (it only raises the IST bit), so N missed lines are worth to the
 	// SH-2 the same as one. It is what happens on hardware if it does not get to service them.
@@ -4462,7 +4720,7 @@ void SystemBus::hblankTick()
 //
 // As in hblankTick() and in the HBLANK bit of TVSTAT, the position is DERIVED from the
 // SH-2 cycles: there is no per-scanline scheduler.
-//   - VCNT: raw line number within the frame. Mednafen md_vdp2.c:362
+//   - VCNT: the line within the field, counted from the display's first (_vCounterLine, #357). Mednafen md_vdp2.c:362
 //     (LatchHV -> GetNLVCounter(), which returns VCounter untouched outside
 //     double-density interlace) and Yabause (VCNT = yabsys.LineCount).
 //
@@ -4489,16 +4747,38 @@ void SystemBus::_latchHv()
 	// system and not that of one chip. Without it, the old path (cpuMaster.cycles).
 	if(this->plan)
 	{
-		this->vcntLatch = this->_vcntOfLine(this->plan->currentLine());
+		this->vcntLatch = this->_vcntOfLine(this->_vCounterLine(this->plan->currentLine()));
 		this->hcntLatch = static_cast<uint16_t>((static_cast<uint32_t>(static_cast<int32_t>(std::floor(this->plan->fractionOfLine() * POINTS_PER_LINE))) << 1) & 0x3FF);
 		return;
 	}
 	if(!this->cpuMaster) return;
 	uint32_t c = static_cast<uint32_t>(this->cpuMaster->cycles);
 	uint32_t cyclesPerFrame = this->cyclesPerLine * this->linesPerFrame;
-	this->vcntLatch = this->_vcntOfLine(static_cast<uint32_t>(std::floor(static_cast<double>(c % cyclesPerFrame) / static_cast<double>(this->cyclesPerLine))));
+	this->vcntLatch = this->_vcntOfLine(this->_vCounterLine(static_cast<int64_t>(std::floor(static_cast<double>(c % cyclesPerFrame) / static_cast<double>(this->cyclesPerLine)))));
 	double fracLine = static_cast<double>(c % this->cyclesPerLine) / static_cast<double>(this->cyclesPerLine);
 	this->hcntLatch = static_cast<uint16_t>((static_cast<uint32_t>(std::floor(fracLine * POINTS_PER_LINE)) << 1) & 0x3FF);
+}
+
+// THE V COUNTER COUNTS FROM THE DISPLAY'S FIRST LINE (#357). VCNT is the line on the TV screen: a window's vertical
+// coordinate is the V counter value seen on screen (ST-058-R2 p. 369), and windows count from the display's first
+// line, so that line reads 0 and the V blank's first reads the display's line count (224, 240 or 256 by VRESO). The
+// scheduler counts the field from VBlank-IN (bootFrame: the frame starts there, VBlank-OUT comes `linesVisible`
+// lines before its end), so its line `line` is the counter's line + linesVisible, modulo the field.
+// Before, VCNT was the scheduler's line as it is: the display's first line read 39 and the blank's first 0
+// (measured with a disc on 30-11-2026, #357), and Janus's wait for line 0 at VBlank-OUT held the master for the whole
+// display. The Stunner's latch (_gunLine) already put the display's own line in VCNT.
+//? The blank's lines after its first read on from it (225 ... 262 on NTSC at 224 lines): what the console reads
+//? there is not measured (a disc reading VCNT every line of a field would say), nor whether VBlank-OUT comes on
+//? line 0 or on the line before it (libyaul's comments name #511). Here it comes with line 0.
+uint32_t SystemBus::_vCounterLine(int64_t line)
+{
+	const int64_t lines = (this->plan && this->plan->lines > 0) ? this->plan->lines : static_cast<int64_t>(this->linesPerFrame);
+	const int64_t visible = (this->plan && this->plan->linesVisible > 0) ? this->plan->linesVisible
+		: static_cast<int64_t>(this->linesVisibleTv());
+	if(lines <= 0) return 0;
+	int64_t v = (line + visible) % lines;
+	if(v < 0) v += lines;
+	return static_cast<uint32_t>(v);
 }
 
 // Builds the VCNT value from the line number, following the VCNT bit layout
@@ -4893,6 +5173,112 @@ void SystemBus::_traceMmio(char kind, uint32_t a, int size, uint32_t value)
 	std::cout << line << '\n';
 }
 
+// A read of the VDP2's registers, a word at a time (#363): a long word is the two words it covers and a byte is its
+// word's half, so a read-only register answers with the bus's status whatever the access's size. Before, only a word
+// read of TVSTAT, HCNT or VCNT did: a byte or a long word read the bank, where a program's write to them stayed.
+//? The B-bus is 16 bits (SCU manual, Figure 1.3, p. 4) and the VDP2's registers are 16-bit registers, so the SCU is
+//? taken to make a long word as two word reads and a byte as its word's read: a byte read of TVSTAT clears EXLTFG and
+//? EXSYFG and a long word read of TVMD latches the counters as EXTEN's read does. Not measured on the console.
+uint32_t SystemBus::_vdp2RegRead(uint32_t off, int size)
+{
+	if(size == 4) return (this->_vdp2RegWord(off) << 16) | this->_vdp2RegWord((off + 2) & 0x1FF);
+	const uint32_t w = this->_vdp2RegWord(off & ~1u);
+	if(size == 1) return (off & 1) ? (w & 0xFF) : (w >> 8);
+	return w;
+}
+
+uint32_t SystemBus::_vdp2RegWord(uint32_t off)
+{
+	// EXTEN (180002H): with EXLTEN=0 the HV counter latch is triggered by
+	// READING this same register. The EXLTEN bit:
+	// 0 = latches when the external signal enable register is read / 1 =
+	// latches through the external signal. We do not emulate the external signal
+	// (light gun), so with EXLTEN=1 nothing is latched, which is correct.
+	// Yabause vdp2.c case 0x002 and Mednafen md_vdp2.c:725-730 do the same.
+	if(off == VDP2_EXTEN)
+	{
+		uint32_t exten = this->_readRegBE(this->vdp2Regs.data(), VDP2_EXTEN, 2);
+		if(!(exten & 0x0200))
+		{
+			this->_latchHv();
+			//? EXLTFG (TVSTAT bit 9) on this path: Yabause sets it (case
+			//? 0x002: TVSTAT |= 0x200) and Mednafen does NOT (it only sets it on the latch
+			//? by external signal, md_vdp2.c:617). On hardware the bit shows
+			//? whether the HV counter value was latched through external signals,
+			//? which proves Mednafen right, but since we do not
+			//? emulate external signals that bit would NEVER be set and a game
+			//? that waits for it would hang. We follow Yabause: setting it cannot
+			//? hang anyone, not setting it can.
+			this->tvstat |= 0x0200;
+		}
+		return exten;
+	}
+	// TVSTAT: bit0 = PAL, bit1 = ODD, bit3 = VBLANK (set by vblankIn/vblankOut),
+	// bit2 = HBLANK. We do not emulate scanline by scanline, so HBLANK is
+	// DERIVED from the position within the line, based on the SH-2 cycles.
+	// It is really needed: after CKCHG320 the BIOS syncs with
+	// HBLANK by polling this bit ("MOV.W @(0x4,R3),R0 / TST #0x4 / BT") and if it
+	// is never asserted it stays spinning forever.
+	if(off == VDP2_TVSTAT)
+	{
+		// TVSTAT changes ONLY with time (HBLANK/VBLANK/ODD): whoever polls it
+		// is not in an idle loop even if it looks like it. See _markReadTemp.
+		this->_markReadTemp();
+		uint32_t v = this->tvstat & ~0x0004;
+		// The fraction of the line comes from the SYSTEM clock if it is connected (see
+		// connectScheduler); if not, from the CPU counter, as before.
+		double fr = this->plan ? this->plan->fractionOfLine()
+			: (this->cpuMaster ? (static_cast<double>(this->cpuMaster->cycles % this->cyclesPerLine)) / static_cast<double>(this->cyclesPerLine) : -1.0);
+		if(fr >= 0.0 && fr >= (static_cast<double>(this->cyclesHblank) / static_cast<double>(this->cyclesPerLine)))
+			v |= 0x0004;
+		// VBLANK IS ONLY VALID WITH THE DISPLAY ON, and with DISP=0 it ALWAYS reads 1.
+		// The VBLANK flag that the status register
+		// for the screen, TVSTAT:180004H, reports counts
+		// only while DISP in the TV mode register
+		// for the screen, TVMD:180000H, is set to 1; with
+		// DISP cleared to 0, VBLANK stays pinned at
+		// 1.
+		// It makes sense on the real hardware: with the display off there is no active scan,
+		// so the chip is permanently in vertical retrace.
+		// We derived VBLANK from the clock ALWAYS, meaning that with the
+		// display off -which is what every game does while it
+		// reconfigures the screen or loads- we made it blink when the
+		// hardware holds it fixed at 1. A game that waits for "VBLANK==1" to touch
+		// the VRAM with the screen off waited up to one extra frame per iteration.
+		if(!(this->_readRegBE(this->vdp2Regs.data(), 0x00, 2) & 0x8000)) v |= 0x0008;
+		// EXLTFG (bit 9) and EXSYFG (bit 8) are cleared ON READING the status
+		// register: both clear to 0 when the screen status register
+		// is read out. Yabause vdp2.c case 0x004 does
+		// TVSTAT &= 0xFCFF; Mednafen md_vdp2.c:737 lowers HVIsExLatched on read.
+		// The value returned is the one from BEFORE clearing.
+		this->tvstat &= ~0x0300;
+		return v;
+	}
+	// HCNT (180008H) and VCNT (18000AH): latched H/V counters, read-only
+	// (16-bit read-exclusive registers). They are refreshed by
+	// _latchHv() from the EXTEN read. They used to fall into the _readRegBE
+	// below and ALWAYS returned 0: any "while(VCNT != N)" -raster
+	// sync, per-scanline effects, RNG seed- hung forever.
+	if(off == VDP2_HCNT) return this->hcntLatch;
+	if(off == VDP2_VCNT) return this->vcntLatch;
+	return this->_readRegBE(this->vdp2Regs.data(), off, 2);
+}
+
+// The read-only registers' bytes in the bank hold VDP2_READ_ONLY_HELD after any write (#363): TVSTAT is status, HCNT
+// and VCNT the latched counters, VER the chip's version, all answered by _vdp2RegWord from the bus's own state, so what
+// a program wrote there is lost, as on the chip, and the register dump (--dump, vdp2-regs.bin) never shows it. The
+// bank holds a fixed value and not the status of the moment: status changes with time, so two equal discs that dump
+// at different points of a frame would differ there (#363's //?), and a hash of the registers (#272) takes the same rule.
+//? VER: the console's version number is not measured; a read gives 0 (it gave what a program wrote).
+void SystemBus::_vdp2KeepReadOnly()
+{
+	auto& r = this->vdp2Regs;
+	r[VDP2_TVSTAT] = r[VDP2_TVSTAT + 1] = VDP2_READ_ONLY_HELD;
+	r[VDP2_HCNT] = r[VDP2_HCNT + 1] = VDP2_READ_ONLY_HELD;
+	r[VDP2_VCNT] = r[VDP2_VCNT + 1] = VDP2_READ_ONLY_HELD;
+	r[VDP2_VRSIZE + 1] = static_cast<uint8_t>((r[VDP2_VRSIZE + 1] & ~VRSIZE_VER) | (VDP2_READ_ONLY_HELD & VRSIZE_VER));
+}
+
 uint32_t SystemBus::_mmioReadDevice(uint32_t a, int size)
 {
 	// SMPC (0x00100000 - 0x0017FFFF): byte-wide registers at odd addresses.
@@ -4904,84 +5290,9 @@ uint32_t SystemBus::_mmioReadDevice(uint32_t a, int size)
 		return this->smpc[off];
 	}
 
-	// VDP2 registers (0x05F80000 - 0x05FBFFFF).
+	// VDP2 registers (0x05F80000 - 0x05FBFFFF): a word at a time (_vdp2RegRead).
 	if(a >= 0x05F80000 && a < 0x05FC0000)
-	{
-		uint32_t off = a & 0x1FF;
-		// EXTEN (180002H): with EXLTEN=0 the HV counter latch is triggered by
-		// READING this same register. The EXLTEN bit:
-		// 0 = latches when the external signal enable register is read / 1 =
-		// latches through the external signal. We do not emulate the external signal
-		// (light gun), so with EXLTEN=1 nothing is latched, which is correct.
-		// Yabause vdp2.c case 0x002 and Mednafen md_vdp2.c:725-730 do the same.
-		if(off == 0x02)
-		{
-			uint32_t exten = this->_readRegBE(this->vdp2Regs.data(), 0x02, 2);
-			if(!(exten & 0x0200))
-			{
-				this->_latchHv();
-				//? EXLTFG (TVSTAT bit 9) on this path: Yabause sets it (case
-				//? 0x002: TVSTAT |= 0x200) and Mednafen does NOT (it only sets it on the latch
-				//? by external signal, md_vdp2.c:617). On hardware the bit shows
-				//? whether the HV counter value was latched through external signals,
-				//? which proves Mednafen right, but since we do not
-				//? emulate external signals that bit would NEVER be set and a game
-				//? that waits for it would hang. We follow Yabause: setting it cannot
-				//? hang anyone, not setting it can.
-				this->tvstat |= 0x0200;
-			}
-			return exten;
-		}
-		// TVSTAT: bit0 = PAL, bit1 = ODD, bit3 = VBLANK (set by vblankIn/vblankOut),
-		// bit2 = HBLANK. We do not emulate scanline by scanline, so HBLANK is
-		// DERIVED from the position within the line, based on the SH-2 cycles.
-		// It is really needed: after CKCHG320 the BIOS syncs with
-		// HBLANK by polling this bit ("MOV.W @(0x4,R3),R0 / TST #0x4 / BT") and if it
-		// is never asserted it stays spinning forever.
-		if(off == 0x04)
-		{
-			// TVSTAT changes ONLY with time (HBLANK/VBLANK/ODD): whoever polls it
-			// is not in an idle loop even if it looks like it. See _markReadTemp.
-			this->_markReadTemp();
-			uint32_t v = this->tvstat & ~0x0004;
-			// The fraction of the line comes from the SYSTEM clock if it is connected (see
-			// connectScheduler); if not, from the CPU counter, as before.
-			double fr = this->plan ? this->plan->fractionOfLine()
-				: (this->cpuMaster ? (static_cast<double>(this->cpuMaster->cycles % this->cyclesPerLine)) / static_cast<double>(this->cyclesPerLine) : -1.0);
-			if(fr >= 0.0 && fr >= (static_cast<double>(this->cyclesHblank) / static_cast<double>(this->cyclesPerLine)))
-				v |= 0x0004;
-			// VBLANK IS ONLY VALID WITH THE DISPLAY ON, and with DISP=0 it ALWAYS reads 1.
-			// The VBLANK flag that the status register
-			// for the screen, TVSTAT:180004H, reports counts
-			// only while DISP in the TV mode register
-			// for the screen, TVMD:180000H, is set to 1; with
-			// DISP cleared to 0, VBLANK stays pinned at
-			// 1.
-			// It makes sense on the real hardware: with the display off there is no active scan,
-			// so the chip is permanently in vertical retrace.
-			// We derived VBLANK from the clock ALWAYS, meaning that with the
-			// display off -which is what every game does while it
-			// reconfigures the screen or loads- we made it blink when the
-			// hardware holds it fixed at 1. A game that waits for "VBLANK==1" to touch
-			// the VRAM with the screen off waited up to one extra frame per iteration.
-			if(!(this->_readRegBE(this->vdp2Regs.data(), 0x00, 2) & 0x8000)) v |= 0x0008;
-			// EXLTFG (bit 9) and EXSYFG (bit 8) are cleared ON READING the status
-			// register: both clear to 0 when the screen status register
-			// is read out. Yabause vdp2.c case 0x004 does
-			// TVSTAT &= 0xFCFF; Mednafen md_vdp2.c:737 lowers HVIsExLatched on read.
-			// The value returned is the one from BEFORE clearing.
-			this->tvstat &= ~0x0300;
-			return v;
-		}
-		// HCNT (180008H) and VCNT (18000AH): latched H/V counters, read-only
-		// (16-bit read-exclusive registers). They are refreshed by
-		// _latchHv() from the EXTEN read. They used to fall into the _readRegBE
-		// below and ALWAYS returned 0: any "while(VCNT != N)" -raster
-		// sync, per-scanline effects, RNG seed- hung forever.
-		if(off == 0x08) return this->hcntLatch;
-		if(off == 0x0A) return this->vcntLatch;
-		return this->_readRegBE(this->vdp2Regs.data(), off, size);
-	}
+		return this->_vdp2RegRead(a & 0x1FF, size);
 
 	// VDP1 registers (0x05D00000 - 0x05D7FFFF).
 	if(a >= 0x05D00000 && a < 0x05D80000)
@@ -5142,20 +5453,22 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 			// continue we deliver PHASE 2: the pad overwrites OREG0+, with the SR
 			// sequenced (bit7 = data ready, PDL). With the faithful status this does not
 			// divert the boot, and the BIOS also reads the pad -> it navigates.
-			//? Not as ST-169-R1 gives it (#281): the INTBACK that acquires peripheral data ends when all of it was
-			//? given, at V-BLANK-IN (time over) or on a break (p.50), and here the session stays open after the last
-			//? batch and collects again on the next toggle; the collection doesn't wait for V-BLANK-OUT (p.17, p.56);
-			//? SF is lowered with each batch, where p.43 has it busy; and an IREG0 write for a new INTBACK's
-			//? parameters, while the session is open, is taken as a continue or a break.
+			// The INTBACK that acquires peripheral data ends: 1) the data is all gathered;
+			// 2) V-BLANK-IN arrives before the gathering finishes (time over); 3) the SH-2
+			// requests a break (ST-169-R1 p.50): the batch with
+			// NPE 0 (_intbackBatch), vblankIn and the break below. The collection begins at V-BLANK-OUT (p.17, p.56):
+			// a continue before it waits for it (vblankOut). SF stays busy between the batches (p.43). (#281)
+			//? While the phase is open (between two batches of one V-blank, or between the status and V-BLANK-OUT),
+			//? a write to IREG0 for a new INTBACK's parameters is still taken as a continue or a break: SF is busy
+			//? then, and the manual has the SH-2 wait for it before a command (section 2.2).
 			if(off == 0x01 && this->intbackPeriphPending)
 			{
-				// INTBACK SESSION with peripherals: each CONTINUE (toggle
-				// of IREG0 bit 7) re-delivers FRESH peripheral data — that is
-				// how games poll the pad every frame (the Virtua Cop logo lives
-				// on this). BREAK (bit 6) ends the session. It used to be one-shot: the
-				// first continue delivered and the following ones NEVER answered (no
-				// IRQ) — with the faithful SR the game entered the protocol and hung there.
-				if(value & 0x40) { this->intbackPeriphPending = false; this->intbackBit7 = -1; this->intbackStream.clear(); this->intbackStreamSent = 0; return; }
+				// CONTINUE (a toggle of IREG0 bit 7) asks for the next batch; BREAK (bit 6) ends the phase. It used to
+				// be one-shot: the first continue delivered and the following ones NEVER answered (no IRQ) — with the
+				// faithful SR the game entered the protocol and hung there. Until #281 every continue after the last
+				// batch collected afresh, which htmlsaturn kept for Virtua Cop's logo; with it ended, Virtua Cop's
+				// frames 900-3600 are the same pixel for pixel (the games A/B in #281's commit).
+				if(value & 0x40) { this->_intbackEnd(); return; }
 				// CONTINUE IS A TOGGLE OF BIT 7, not just any write to IREG0.
 				// Within a session, the host asks for the next peripheral
 				// by INVERTING bit 7 of IREG0, and the SMPC answers when it sees the CHANGE.
@@ -5168,9 +5481,8 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 				this->intbackBit7 = bit7;
 				if(change)                           // continue -> deliver peripherals
 				{
-					// The next batch of the collection in progress, or a fresh collection once it was all given
-					// (#74): a CONTINUE after NPE=0 polls the peripherals again, as above.
-					const uint8_t sr = this->_intbackPeripheral(this->intbackStreamSent >= this->intbackStream.size());
+					// The next batch of the collection in progress, or the first once V-BLANK-OUT began the
+					// collection (#281). The SR the batch gives (_intbackPeripheral):
 					// SR FAITHFUL to the hardware: bit7 FIXED at 1, bit6 PDL (first batch of peripheral
 					// data), bit5 NPE=0 (no more data left) (figure 3.13),
 					// bits 3-0 port modes (00 = 15-byte mode). The previous heuristic
@@ -5198,12 +5510,10 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 					// 0x0600A530 that can skip the OREG copy.
 					// Since #74 the SR is C0H only for a collection that fits one batch (all the games measured):
 					// PDL goes with the first batch alone and NPE stays 1 while batches remain (figure 3.13).
-					this->smpc[0x61] = sr;
-					// SF=1 (busy): the response and the IRQ are given by smpcTick().
-					// irq:true because this IS the INTBACK (its peripheral phase), which is the
-					// only class D command and the only one that asks for an interrupt. See smpcTick.
-					this->smpc[0x63] = 0x01;
-					this->smpcPending = SmpcPending{ SMPC_LATENCY_CMD, true };
+					// SF=1 (busy): the IRQ is given by smpcTick(), irq because this IS the INTBACK (its
+					// peripheral phase), the only class D command and the only one that asks for an interrupt.
+					if(this->intbackCollecting) this->_intbackBatch();
+					else this->intbackAwaitVblankOut = true;
 				}
 				return;
 			}
@@ -5363,6 +5673,10 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 						uint8_t ireg1 = this->smpc[0x03];
 						this->intbackStream.clear();   // a new INTBACK starts its own collection (#74)
 						this->intbackStreamSent = 0;
+						// The peripheral phase, when IREG1 asks for it, waits for V-BLANK-OUT (p.17, p.56) and ends
+						// with its last batch, a break or V-BLANK-IN after it (p.50, #281)
+						this->intbackAwaitVblankOut = false;
+						this->intbackCollecting = false;
 						if(this->smpc[0x01] & 0x0F)    // asks for the SMPC status (phase 1)
 						{
 							// Status faithful to Mednafen: real RTC + area code + hardware
@@ -5371,7 +5685,7 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 							this->_intbackStatus();
 							if(ireg1 & 0x08)                      // also asks for peripherals
 							{
-								// bit6 fixed at 1 + NPE (peripherals left to deliver).
+								// bit6 fixed at 1 + NPE (peripherals left to deliver): the CONTINUE asks for them.
 								this->smpc[0x61] = 0x60;
 								this->intbackPeriphPending = true;
 								this->intbackBit7 = -1;
@@ -5380,10 +5694,10 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 						}
 						else if(ireg1 & 0x08)         // peripherals only (single phase)
 						{
-							// Faithful SR: PDL + fixed bit6 + RESD (see phase 2 above), NPE while batches remain (#74).
-							this->smpc[0x61] = this->_intbackPeripheral(true);
-							// Opens the session: the CONTINUEs via IREG0 re-deliver fresh data.
+							// The first batch, with its SR and interrupt, at V-BLANK-OUT (vblankOut); SF busy till then.
 							this->intbackPeriphPending = true;
+							this->intbackBit7 = -1;
+							this->intbackAwaitVblankOut = true;
 						}
 						break;
 					}
@@ -5428,17 +5742,21 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 				// at its default because it read the "320m" of p.12 as the status's time, which the games' ~0.8
 				// INTBACK a frame rule out; p.17 and p.36 make 320 ms the maximum of the whole INTBACK (#276).
 				this->smpc[0x63] = 0x01;              // SF = busy
+				// An INTBACK for peripherals alone gives its first signal with its first batch, at V-BLANK-OUT
+				// (#281); with the status first, the status's interrupt leaves SF busy for the peripherals (p.43).
+				if(cmd == SMPC_CMD_INTBACK && !intbackStatus && this->intbackPeriphPending) return;
 				const auto itTime = SMPC_TIME_US.find(cmd);
 				double latency = SMPC_LATENCY_CMD;
 				if(intbackStatus) latency = SMPC_TIME_INTBACK_STATUS_US * cyclesPerUs;
 				else if(itTime != SMPC_TIME_US.end()) latency = itTime->second * cyclesPerUs;
-				this->smpcPending = SmpcPending{ latency, cmd == SMPC_CMD_INTBACK };
+				this->smpcPending = SmpcPending{ latency, cmd == SMPC_CMD_INTBACK, cmd == SMPC_CMD_INTBACK && this->intbackPeriphPending };
 			}
 			return;
 		}
 		if(a >= 0x05F80000 && a < 0x05FC0000)
 		{
 			this->_writeRegBE(this->vdp2Regs.data(), a & 0x1FF, value, size);
+			this->_vdp2KeepReadOnly();   // #363
 			// The CPU's VRAM timings are decoded again from these (#228).
 			if((a & 0x1FF) < VDP2_CPU_REGS_END) this->vdp2CpuGen++;
 			// CRMD (RAMCTL 0x0E, bits 13-12): mode 0 (RGB555 1024) mirrors the Color RAM.

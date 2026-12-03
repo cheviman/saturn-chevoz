@@ -7,10 +7,11 @@
  *                  worker's, reviewed. The transmitter's interrupts (#351): TXI and TEI asked for and
  *                  withdrawn as the manual says, each at its cycle, also with the CPU asleep. --sci-out's flush
  *                  between frames writes the same characters and changes nothing of the CPU, and TXI and TEI with
- *                  one vector each keep their own request (#367).
- *    Version:      0.3.0
+ *                  one vector each keep their own request (#367). A request is a level held while
+ *                  its flag and enable bit are 1 (#268, 5.2.5): the one the CPU takes stays asked for.
+ *    Version:      0.3.1
  *    Created:      22-11-2026
- *    Modified:     01-12-2026
+ *    Modified:     02-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "bus.h"
@@ -712,14 +713,15 @@ int main()
 		}
 
 		// With TSR free, TDRE's clear loads TDR at once and sets TDRE again: another request, though TDRE is 1
-		// both before and after the program's write. The first one, TIE's, is taken by the CPU.
+		// both before and after the program's write. The first one, TIE's, is taken by the CPU, and stays asked for:
+		// the request is a level held while TDRE and TIE are 1 (5.2.5, p. 86; #268).
 		{
 			saturn::Sh2 cpu(bus, "master");
 			interruptSetup(cpu, bus, SCR_TE | SCR_TIE);
 			cpu.cycles = T;
 			cpu.sr &= ~SR_IMASK;
 			cpu.step();
-			check(cpu.pc >= HANDLER && cpu.pc < HANDLER + NOPS_SIZE && !pending(cpu, TXI_VECTOR), "txi_taken",
+			check(cpu.pc >= HANDLER && cpu.pc < HANDLER + NOPS_SIZE && pending(cpu, TXI_VECTOR), "txi_taken",
 				"PC=" + std::to_string(cpu.pc));
 			check(((cpu.sr & SR_IMASK) >> SR_IMASK_SHIFT) == SCI_LEVEL, "txi_level", "SR=" + std::to_string(cpu.sr));
 			sendChar(cpu, 'a');
@@ -804,8 +806,9 @@ int main()
 						order[k] += where == HANDLER ? " TEI" : where == OVI_HANDLER ? " OVI" : " elsewhere";
 					last[k] = where;
 				}
-				// Masked, both wait; taken, the first one's level keeps the other waiting.
-				if(without.cpu.irqPending.size() == (taken ? 1u : 2u)) bothAsked = true;
+				// Masked, both wait; taken, the first one's level keeps the other waiting, and the one taken stays
+				// asked for while its flag and enable bit are 1 (#268).
+				if(without.cpu.irqPending.size() == 2u) bothAsked = true;
 				if(same && stateOf(with.cpu) != stateOf(without.cpu))
 				{
 					same = false;
@@ -900,9 +903,9 @@ int main()
 		}
 	}
 
-	// 13. TXI and TEI with one vector, STXV equal to STEV in VCRB (#367): each interrupt request goes to the
-	// interrupt controller on its own (13.4, p. 380), so clearing one's enable bit leaves the other's request. Two
-	// vectors are the control.
+	// 13. TXI and TEI with one vector, STXV equal to STEV in VCRB (#367): the interrupt controller receives each request
+	// individually (13.4, p. 380), so clearing one's enable bit leaves the other's request, and the
+	// queue holds two requests with one vector or two (#268). Two vectors are the control.
 	for(const bool shared : { true, false })
 	{
 		const int32_t tei = shared ? TXI_VECTOR : TEI_VECTOR;
@@ -912,11 +915,11 @@ int main()
 			interruptSetup(cpu, bus, SCR_TE);
 			cpu.writeWord(VCRB, (TXI_VECTOR << TXI_VECTOR_SHIFT) | tei);
 			cpu.writeByte(SCR, SCR_TE | SCR_TIE | SCR_TEIE);
-			check(pending(cpu, TXI_VECTOR) && pending(cpu, tei) && cpu.irqPending.size() == (shared ? 1u : 2u),
+			check(pending(cpu, TXI_VECTOR) && pending(cpu, tei) && cpu.irqPending.size() == 2u,
 				(prefix + "_both_asked").c_str(), "queue " + queueOf(cpu));
 		};
 
-		// TIE cleared: TEI waits still, and is taken.
+		// TIE cleared: TEI waits still, and is taken, and stays asked for while TEND and TEIE are 1 (#268).
 		{
 			saturn::Sh2 cpu(bus, "master");
 			askBoth(cpu);
@@ -924,7 +927,7 @@ int main()
 			check(pending(cpu, tei) && cpu.irqPending.size() == 1, (prefix + "_tie_cleared").c_str(), "queue " + queueOf(cpu));
 			cpu.sr &= ~SR_IMASK;
 			cpu.step();
-			check(cpu.pc >= HANDLER && cpu.pc < HANDLER + NOPS_SIZE && cpu.irqPending.empty(),
+			check(cpu.pc >= HANDLER && cpu.pc < HANDLER + NOPS_SIZE && pending(cpu, tei) && cpu.irqPending.size() == 1,
 				(prefix + "_tei_taken").c_str(), "PC=" + std::to_string(cpu.pc) + " queue " + queueOf(cpu));
 		}
 
@@ -951,14 +954,20 @@ int main()
 		}
 
 		// Both asked for at once: TXI goes first (table 5.4, p. 88, 1 against TEI's 0 in IPRB's bits 15-12; table
-		// 13.13). With one vector the program can't tell which it got.
+		// 13.13). With one vector the program can't tell which it got. TEI's handler is apart, so the PC says which
+		// was taken: both stay asked for (#268).
 		if(!shared)
 		{
 			saturn::Sh2 cpu(bus, "master");
 			askBoth(cpu);
+			for(uint32_t a = 0; a < NOPS_SIZE; a += 2)
+				bus.writeWord(OVI_HANDLER + a, OP_NOP);
+			bus.writeLong(static_cast<uint32_t>(TEI_VECTOR) * 4, OVI_HANDLER);
 			cpu.sr &= ~SR_IMASK;
 			cpu.step();
-			check(!pending(cpu, TXI_VECTOR) && pending(cpu, TEI_VECTOR), "two_vectors_txi_first", "queue " + queueOf(cpu));
+			check(cpu.pc >= HANDLER && cpu.pc < HANDLER + NOPS_SIZE && pending(cpu, TXI_VECTOR) && pending(cpu, TEI_VECTOR),
+				"two_vectors_txi_first", "PC=" + std::to_string(cpu.pc) + " queue " + queueOf(cpu));
+			bus.writeLong(static_cast<uint32_t>(TEI_VECTOR) * 4, HANDLER);
 		}
 	}
 
