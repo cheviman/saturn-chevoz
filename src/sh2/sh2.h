@@ -5,7 +5,7 @@
  *                  A line-for-line port of htmlsaturn's sh2.js: the comments there carry the
  *                  hardware facts and are kept in sh2.cpp. The user break controller is not in
  *                  sh2.js: it is written from section 6 of the SH7604 hardware manual (#213).
- *    Version:      0.1.14
+ *    Version:      0.1.15
  *    Created:      16-11-2026
  *    Modified:     03-12-2026
  *    Author:       Sebastian Toyos
@@ -117,7 +117,7 @@ public:
 	uint32_t busCarry = 0;
 	int64_t busFree = 0;
 	// The bus state controller's write buffer, one level (SH7604 manual 7.11.2, p. 211, #325): when it is free for
-	// the next write, on busFree's scale.
+	// the next write, on busFree's scale: as the bus starts an SDRAM write, as any other write ends (_busWaitAdd).
 	int64_t writeBufFree = 0;
 	// The other SH-2 on the same bus (#117): what this CPU held the bus for in the segment running (busHeld, its
 	// accesses busCount) and in the last one (the *Last pair), and the wait each of its own accesses takes for the
