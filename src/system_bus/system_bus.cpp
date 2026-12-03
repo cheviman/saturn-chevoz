@@ -2138,8 +2138,7 @@ void SystemBus::_clockChangeReset()
 	this->scuTimer1Stopped = fresh->scuTimer1Stopped;
 	this->scuTimer1MatchT0 = fresh->scuTimer1MatchT0;   // #287's line match, with the count it goes with
 	this->scuPending = fresh->scuPending;
-	this->scuDmaRuns.clear();
-	this->scuDmaFree = fresh->scuDmaFree;
+	this->scuDmaRuns.clear();   // the engine is free again: since #382 it is free when no run is left
 	this->scuDsp->reset();
 	// VDP1. Assigned, not moved: the buffers stay where the page table and the chips point.
 	this->vdp1Vram = fresh->vdp1Vram;
