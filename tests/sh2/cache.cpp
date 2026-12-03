@@ -8,9 +8,9 @@
  *                  order, write-through, TAS.B, the address array with CCR's way, and a CCR write's landing one
  *                  instruction late. Every expected value is worked out here from the SH7604 hardware manual
  *                  (section 8, pp. 213-229) or from the console's sh2_cache run (#242), not read from the emulator.
- *    Version:      0.1.0
+ *    Version:      0.1.1
  *    Created:      29-11-2026
- *    Modified:     29-11-2026
+ *    Modified:     02-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "bus.h"
@@ -376,6 +376,38 @@ void arrays()
 	check((addressArray(*m.slave, X + LINE, 1, CE) & AA_VALID) == 0, "CP: the valid bit cleared");
 }
 
+// The address array's LRU bits and the way a write goes to (8.4.9, p. 225; table 8.3, p. 223; #311).
+void arrayWays()
+{
+	Machine m;
+	initCache(*m.slave, CE);
+	const uint32_t a0 = X;
+	const uint32_t a1 = X + WAY_STRIDE;
+	(void)m.slave->readLong(a0);	// way 3 after a purge: table 8.3's row for way 3 sets bits 3, 1 and 0
+	checkEq((addressArray(*m.slave, X, 3, CE) >> AA_LRU_SHIFT) & AA_LRU_MASK, 0x0B, "address array: the LRU after way 3");
+	(void)m.slave->readLong(a1);	// way 2: sets bits 4 and 2, clears bit 0, keeps 5, 3 and 1
+	checkEq((addressArray(*m.slave, X, 3, CE) >> AA_LRU_SHIFT) & AA_LRU_MASK, 0x1E, "address array: the LRU after way 2");
+	// W1-W0 pick the way: each of the two filled ways gives its own tag, the other two no valid line.
+	checkEq(addressArray(*m.slave, X, 3, CE) & (AA_TAG_MASK | AA_VALID), (a0 & AA_TAG_MASK) | AA_VALID, "address array: way 3's tag");
+	checkEq(addressArray(*m.slave, X, 2, CE) & (AA_TAG_MASK | AA_VALID), (a1 & AA_TAG_MASK) | AA_VALID, "address array: way 2's tag");
+	check((addressArray(*m.slave, X, 1, CE) & AA_VALID) == 0, "address array: way 1 empty");
+	check((addressArray(*m.slave, X, 0, CE) & AA_VALID) == 0, "address array: way 0 empty");
+	// A write goes into the way W1-W0 select, although way 3 already holds the tag (figure 8.11: nothing is compared);
+	// the tag and V come from the address, the LRU bits from the data's D9-D4.
+	constexpr uint32_t LRU_WRITTEN = 0x15;
+	setCcr(*m.slave, static_cast<uint8_t>(CE | (1 << WAY_SHIFT)));
+	m.slave->writeLong(ADDRESS_ARRAY | (a0 & AA_TAG_MASK) | (a0 & 0x3F0) | AA_VALID_ADDR, LRU_WRITTEN << AA_LRU_SHIFT);
+	setCcr(*m.slave, CE);
+	checkEq(addressArray(*m.slave, X, 1, CE), (a0 & AA_TAG_MASK) | (LRU_WRITTEN << AA_LRU_SHIFT) | AA_VALID,
+		"address array: way 1 written with tag, V and LRU");
+	checkEq(addressArray(*m.slave, X, 3, CE) & (AA_TAG_MASK | AA_VALID), (a0 & AA_TAG_MASK) | AA_VALID, "address array: way 3 left as it was");
+	// A2 clear: the tag is written and the entry is invalid.
+	setCcr(*m.slave, static_cast<uint8_t>(CE | (2 << WAY_SHIFT)));
+	m.slave->writeLong(ADDRESS_ARRAY | (a0 & AA_TAG_MASK) | (a0 & 0x3F0), 0);
+	setCcr(*m.slave, CE);
+	checkEq(addressArray(*m.slave, X, 2, CE), a0 & AA_TAG_MASK, "address array: V = 0 written, LRU 0");
+}
+
 // 9. A CCR write isn't in effect for the next instruction's load, either way (the console, sh2_cache 0.2.0, #242).
 uint32_t ccrCase(uint8_t from, uint8_t to, uint32_t nops, bool readBack, bool* lineLoaded)
 {
@@ -433,6 +465,7 @@ int main()
 	writes();
 	tas();
 	arrays();
+	arrayWays();
 	ccrLanding();
 	std::printf("sh2_cache: %d checks, %d failed\n", checks, failures);
 	return failures ? 1 : 0;

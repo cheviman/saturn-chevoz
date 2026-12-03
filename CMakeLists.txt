@@ -172,6 +172,12 @@ add_executable(test_sh2_cache tests/sh2/cache.cpp)
 target_link_libraries(test_sh2_cache PRIVATE saturn_core)
 add_test(NAME sh2_cache COMMAND test_sh2_cache)
 
+# No interrupt is accepted right after LDC, STC, LDS or STS (#413): each kind of request on that boundary, beside its
+# control after an ordinary instruction. Needs no exported file.
+add_executable(test_sh2_irq_hold tests/sh2/irq_hold.cpp)
+target_link_libraries(test_sh2_irq_hold PRIVATE saturn_core)
+add_test(NAME sh2_irq_hold COMMAND test_sh2_irq_hold)
+
 # The SH-2's fetch page shortcut on the system bus (#231): SystemBus sets Bus::pages each time it builds its page
 # table, so a fetch of code in work RAM with the cache off skips the bus's readWord, and it costs the same cycles as
 # through it. Needs no exported file.

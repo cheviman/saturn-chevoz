@@ -134,8 +134,9 @@ namespace machine
 	// 10: the SMPC's INTBACK peripheral phase, its V-BLANK-OUT wait and SF kept busy between batches (#281). 11: the
 	// frame's displayed lines in the scheduler, VCNT's origin (#357). 12: each SCU DMA transfer's cursor, its data
 	// moving as the time passes (#382). 13: the SCSP timers without their reload, a TIMx write sets the count (#289).
-	// 14: the line timer 1's count ends in against timer 0, and the scheduler's sixth event (#287).
-	const uint32_t STATE_VERSION = 14;
+	// 14: the line timer 1's count ends in against timer 0, and the scheduler's sixth event (#287). 15: each SH-2's
+	// hold on interrupts after LDC, STC, LDS and STS (#413).
+	const uint32_t STATE_VERSION = 15;
 	std::vector<uint8_t> saveState();
 	void loadState(const std::vector<uint8_t>& bytes);
 	// The product number a state was saved with, without loading it ("" when the bytes aren't a state).

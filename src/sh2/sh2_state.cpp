@@ -2,7 +2,7 @@
  *    Name:         sh2_state.cpp
  *    Description:  The SH-2's part of the save state (#264): the registers, the bus timing, the interrupts, the cache
  *                  and the on-chip modules, walked in one order for saving and loading (machine/state_io.h).
- *    Version:      0.1.3
+ *    Version:      0.1.4
  *    Created:      29-11-2026
  *    Modified:     02-12-2026
  *    Author:       Sebastian Toyos
@@ -55,6 +55,7 @@ namespace saturn
 		s.io(slotIllegal);
 		s.io(irqPending);
 		s.io(irqLevelMax);
+		s.io(irqHold);
 		s.io(cacheData);
 		s.io(cacheTags);
 		s.io(cacheLru);

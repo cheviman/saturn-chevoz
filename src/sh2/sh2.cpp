@@ -2,7 +2,7 @@
  *    Name:         sh2.cpp
  *    Description:  The SH-2, ported line for line from htmlsaturn's sh2.js (comments kept). Its instructions'
  *                  code is in sh2-ops.h, one handler each, which execute() dispatches to (#56).
- *    Version:      0.2.12
+ *    Version:      0.2.13
  *    Created:      16-11-2026
  *    Modified:     02-12-2026
  *    Author:       Sebastian Toyos
@@ -603,6 +603,7 @@ void Sh2::requestInterrupt(int32_t level, int32_t vector)
 		this->halted = false;
 		this->sleeping = false;
 		this->nmiPending = false;
+		this->irqHold = false;
 		this->aeCpu = false; this->aeLate = 0; this->aeDma = false; this->aeMuted = false; this->executing = false;
 		this->inSlot = false; this->slotIllegal = false;
 		this->irqPending = {};
@@ -1488,8 +1489,16 @@ void Sh2::_arrayWrite(uint32_t off, uint32_t value, uint32_t size)
 }
 
 // The address array (8.4.9, pp. 225-226): the entry comes from A9-A4 and the way from CCR's W1-W0.
+// A write goes to the way W1-W0 select, whatever any other way's tag: figure 8.11 takes the tag and V from the
+// address and compares nothing (#311's text speaks of "the way that matches"; the manual's selection is taken).
 //? It is accessed in longwords only (p. 225); a byte or word read gives those bytes of the longword here, a byte or
 //? word write is taken as the longword's: what the console does with them is not measured.
+//? W1-W0 written and the array read on the next instruction, with no read-back: the console gave the way selected
+//? before in sh2_cache's control disc (the write and the read in one longword, H'2601B794 and H'2601B796, running
+//? uncached) and the way just selected in sh2_cache (the write at 4n+2, the read in the next longword) (SAROO,
+//? 29-11-2026, sh2_cache 0.4.0, #243). Here the write lands CCR_LAND_STEPS later, so both give the way before, as the
+//? control did. That the fetch between the two is what lets the write land is read from the two discs' layouts, not
+//? measured on its own, so it is not modelled (#311). Janus reads CCR back, which gives the new way on both.
 uint32_t Sh2::_addressArrayRead(uint32_t addr, uint32_t size) const
 {
 	const uint32_t entry = (addr >> CACHE_LINE_SHIFT) & CACHE_ENTRY_MASK;
@@ -2393,11 +2402,10 @@ uint32_t Sh2::readInternal(uint32_t addr, uint32_t size)
 	// or while switching into an interrupt handler and never executed) are excluded (6.3.2 item 3, p. 121).
 	// While an address error waits nothing is accepted (step(), _aeWaits).
 	//? With both channels matching one fetch, one before and one after, it is taken before.
-	//? The instructions after which the chip accepts no interrupt (LDC, STC and their like: "an instruction
-	//? following an interrupt-disabled instruction", 6.3.2 item 3) are not told apart by this core for any
-	//? interrupt, the user break among them: a break set on the instruction after one is taken before it, where
-	//? the chip takes it one instruction later.
-	void Sh2::_ubcFetch(bool aeWaits)
+	// On the instruction after an LDC, STC, LDS or STS a break before execution is not taken here (waits): the request
+	// stays pending, the instruction runs, and step() serves it at the next boundary, before the first instruction
+	// where the interrupt is then taken (6.3.2 item 3, p. 121; table 4.10; #413).
+	void Sh2::_ubcFetch(bool waits)
 	{
 		for(;;)
 		{
@@ -2411,7 +2419,7 @@ uint32_t Sh2::readInternal(uint32_t addr, uint32_t size)
 			// In the sequence only channel B's match can ask (6.3.7 item 3 wants channel A's set before).
 			const bool before = (!compatible && (u.brcr & BRCR_SEQ)) ? beforeB : (beforeA || beforeB);
 			if(!this->_ubcCycle(pc, 2, false, true, false, 0)) return;
-			if(!before || aeWaits || ((this->sr >> 4) & 0xF) >= UBC_LEVEL) return;
+			if(!before || waits || ((this->sr >> 4) & 0xF) >= UBC_LEVEL) return;
 			for(size_t i = 0; i < this->irqPending.size(); i++)
 				if(this->irqPending[i].source == IRQ_BREAK) { this->irqPending.erase(this->irqPending.begin() + i); break; }
 			this->_irqMaxRecalc();
@@ -2776,17 +2784,26 @@ SH2_STEP_INLINE int32_t Sh2::_stepBegin(StepFrame& frame)
 	// slot, or the exception it took) made is taken here, at a boundary (#72), once the instructions the console
 	// completes after it have run (#162). While it waits, nothing else is accepted (_aeWaits).
 	frame.aeWaits = this->_aeWaits();
+	// The instruction before this boundary was an LDC, STC, LDS or STS: no interrupt is accepted here, the NMI, the
+	// requests and the user break among them, and each waits for the next boundary; address errors are accepted
+	// (SH7604 hardware manual 4.6.2 and table 4.10, p. 75; 6.3.2 items 3 and 4, p. 121; #413). It is this boundary's
+	// alone, so it is taken down here whatever follows. A delayed branch and its slot are one step, so nothing is
+	// accepted between them already (4.6.1).
+	const bool held = this->irqHold;
+	this->irqHold = false;
+	// A CPU marked idle would spend this step without running the instruction the hold waits for.
+	if(held && (this->nmiPending || this->irqLevelMax > static_cast<int32_t>((this->sr >> 4) & 0xF))) this->idle = false;
 	if(!frame.aeWaits)
 	{
 		this->_takeAddressErrors();
 
 		// The NMI goes FIRST and IMASK does not filter it: it is the only one that can bring the
 		// CPU out of a SLEEP done with IMASK at 15 (see requestNmi).
-		if(this->nmiPending)
+		if(!held && this->nmiPending)
 			this->_serveNmi();
 		// Serve the pending interrupt with the HIGHEST level above IMASK, and within a level the first in table 5.4's
 		// default priority (IrqSource's order; 5.2.5, p. 86: equal levels keep that default order).
-		else if(this->irqPending.size() > 0)
+		else if(!held && this->irqPending.size() > 0)
 		{
 			const uint32_t imask = (this->sr >> 4) & 0xF;
 			int best = -1; uint32_t bestLevel = imask;
@@ -2836,7 +2853,7 @@ SH2_STEP_INLINE int32_t Sh2::_stepBegin(StepFrame& frame)
 	// instruction that jumped into nothing, and the last one the first opcode of zeros.
 	// The UBC's break on an instruction fetch (#213): the instruction at the PC is about to be fetched and run,
 	// so its address goes past the comparator, and a break before execution is taken here.
-	if(this->ubc.fetch) this->_ubcFetch(frame.aeWaits);
+	if(this->ubc.fetch) this->_ubcFetch(frame.aeWaits || held);
 
 	if(this->tracing){ this->histPc[this->histIdx] = (int32_t)this->pc; this->histIdx = (this->histIdx + 1) & 15; }
 
@@ -3066,6 +3083,8 @@ int32_t Sh2::runDry(int32_t cyclesMax)
 	}
 
 	if(k <= 0) return 0;
+	// The time that goes by holds instructions a spinning CPU would have run: the hold of the last one is over (#413).
+	this->irqHold = false;
 	// The timers advance anyway (they keep counting in SLEEP: the built-in peripheral
 	// modules remain active even during sleep mode). With the cap above, none of them
 	// reaches a tick with consequences inside this block.

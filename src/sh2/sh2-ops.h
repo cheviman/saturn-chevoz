@@ -4,9 +4,9 @@
  *                  the interpreter's execute() and the code the translator emits (#56) both call them,
  *                  so the translated code and the interpreter are one model of the CPU. sh2-ops.def
  *                  lists them with their codes.
- *    Version:      0.1.2
+ *    Version:      0.1.3
  *    Created:      26-11-2026
- *    Modified:     30-11-2026
+ *    Modified:     02-12-2026
  *    Author:       Sebastian Toyos
  */
 #pragma once
@@ -72,6 +72,7 @@ inline int32_t Sh2::sign16(uint32_t v) { return (v & 0x8000) ? static_cast<int32
 // STC (various control registers to Rn)
 inline void Sh2::opStcSr(uint16_t op)
 {
+	holdInterrupts();
 	const int n = (op >> 8) & 0xF;
 	r[n] = static_cast<int32_t>(sr);
 }
@@ -79,6 +80,7 @@ inline void Sh2::opStcSr(uint16_t op)
 // STC (various control registers to Rn)
 inline void Sh2::opStcGbr(uint16_t op)
 {
+	holdInterrupts();
 	const int n = (op >> 8) & 0xF;
 	r[n] = static_cast<int32_t>(gbr);
 }
@@ -86,6 +88,7 @@ inline void Sh2::opStcGbr(uint16_t op)
 // STC (various control registers to Rn)
 inline void Sh2::opStcVbr(uint16_t op)
 {
+	holdInterrupts();
 	const int n = (op >> 8) & 0xF;
 	r[n] = static_cast<int32_t>(vbr);
 }
@@ -181,6 +184,7 @@ inline void Sh2::opMovt(uint16_t op)
 // STS MACH, Rn
 inline void Sh2::opStsMach(uint16_t op)
 {
+	holdInterrupts();
 	const int n = (op >> 8) & 0xF;
 	r[n] = static_cast<int32_t>(mach);
 }
@@ -188,6 +192,7 @@ inline void Sh2::opStsMach(uint16_t op)
 // STS MACL, Rn
 inline void Sh2::opStsMacl(uint16_t op)
 {
+	holdInterrupts();
 	const int n = (op >> 8) & 0xF;
 	r[n] = static_cast<int32_t>(macl);
 }
@@ -195,6 +200,7 @@ inline void Sh2::opStsMacl(uint16_t op)
 // STS PR, Rn
 inline void Sh2::opStsPr(uint16_t op)
 {
+	holdInterrupts();
 	const int n = (op >> 8) & 0xF;
 	r[n] = static_cast<int32_t>(pr);
 }
@@ -571,6 +577,7 @@ inline void Sh2::opAddv(uint16_t op)
 // LDC Rm,SR
 inline void Sh2::opLdcSr(uint16_t op)
 {
+	holdInterrupts();
 	const int n = (op >> 8) & 0xF;
 	sr = static_cast<uint32_t>(r[n]) & 0x000003F3;
 }
@@ -578,6 +585,7 @@ inline void Sh2::opLdcSr(uint16_t op)
 // LDC Rm,GBR
 inline void Sh2::opLdcGbr(uint16_t op)
 {
+	holdInterrupts();
 	const int n = (op >> 8) & 0xF;
 	gbr = static_cast<uint32_t>(r[n]);
 }
@@ -585,6 +593,7 @@ inline void Sh2::opLdcGbr(uint16_t op)
 // LDC Rm,VBR
 inline void Sh2::opLdcVbr(uint16_t op)
 {
+	holdInterrupts();
 	const int n = (op >> 8) & 0xF;
 	vbr = static_cast<uint32_t>(r[n]);
 }
@@ -593,6 +602,7 @@ inline void Sh2::opLdcVbr(uint16_t op)
 // LDS Rm,MACH
 inline void Sh2::opLdsMach(uint16_t op)
 {
+	holdInterrupts();
 	const int n = (op >> 8) & 0xF;
 	mach = static_cast<int32_t>(r[n]);
 }
@@ -600,6 +610,7 @@ inline void Sh2::opLdsMach(uint16_t op)
 // LDS Rm,MACL
 inline void Sh2::opLdsMacl(uint16_t op)
 {
+	holdInterrupts();
 	const int n = (op >> 8) & 0xF;
 	macl = static_cast<int32_t>(r[n]);
 }
@@ -607,6 +618,7 @@ inline void Sh2::opLdsMacl(uint16_t op)
 // LDS Rm,PR
 inline void Sh2::opLdsPr(uint16_t op)
 {
+	holdInterrupts();
 	const int n = (op >> 8) & 0xF;
 	pr = static_cast<uint32_t>(r[n]);
 }
@@ -615,6 +627,7 @@ inline void Sh2::opLdsPr(uint16_t op)
 // STS.L MACH
 inline void Sh2::opStsLMach(uint16_t op)
 {
+	holdInterrupts();
 	const int n = (op >> 8) & 0xF;
 	r[n] = static_cast<int32_t>(r[n] - 4); writeLong(static_cast<uint32_t>(r[n]), static_cast<uint32_t>(mach));
 }
@@ -622,6 +635,7 @@ inline void Sh2::opStsLMach(uint16_t op)
 // STS.L MACL
 inline void Sh2::opStsLMacl(uint16_t op)
 {
+	holdInterrupts();
 	const int n = (op >> 8) & 0xF;
 	r[n] = static_cast<int32_t>(r[n] - 4); writeLong(static_cast<uint32_t>(r[n]), static_cast<uint32_t>(macl));
 }
@@ -629,6 +643,7 @@ inline void Sh2::opStsLMacl(uint16_t op)
 // STS.L PR
 inline void Sh2::opStsLPr(uint16_t op)
 {
+	holdInterrupts();
 	const int n = (op >> 8) & 0xF;
 	r[n] = static_cast<int32_t>(r[n] - 4); writeLong(static_cast<uint32_t>(r[n]), static_cast<uint32_t>(pr));
 }
@@ -637,6 +652,7 @@ inline void Sh2::opStsLPr(uint16_t op)
 // STC.L SR
 inline void Sh2::opStcLSr(uint16_t op)
 {
+	holdInterrupts();
 	const int n = (op >> 8) & 0xF;
 	r[n] = static_cast<int32_t>(r[n] - 4); writeLong(static_cast<uint32_t>(r[n]), sr);
 }
@@ -644,6 +660,7 @@ inline void Sh2::opStcLSr(uint16_t op)
 // STC.L GBR
 inline void Sh2::opStcLGbr(uint16_t op)
 {
+	holdInterrupts();
 	const int n = (op >> 8) & 0xF;
 	r[n] = static_cast<int32_t>(r[n] - 4); writeLong(static_cast<uint32_t>(r[n]), gbr);
 }
@@ -651,6 +668,7 @@ inline void Sh2::opStcLGbr(uint16_t op)
 // STC.L VBR
 inline void Sh2::opStcLVbr(uint16_t op)
 {
+	holdInterrupts();
 	const int n = (op >> 8) & 0xF;
 	r[n] = static_cast<int32_t>(r[n] - 4); writeLong(static_cast<uint32_t>(r[n]), vbr);
 }
@@ -658,6 +676,7 @@ inline void Sh2::opStcLVbr(uint16_t op)
 // LDS.L (@Rn+ -> MACH/MACL/PR)
 inline void Sh2::opLdsLMach(uint16_t op)
 {
+	holdInterrupts();
 	const int n = (op >> 8) & 0xF;
 	mach = static_cast<int32_t>(readLong(static_cast<uint32_t>(r[n]))); r[n] = static_cast<int32_t>(r[n] + 4);
 }
@@ -665,6 +684,7 @@ inline void Sh2::opLdsLMach(uint16_t op)
 // LDS.L (@Rn+ -> MACH/MACL/PR)
 inline void Sh2::opLdsLMacl(uint16_t op)
 {
+	holdInterrupts();
 	const int n = (op >> 8) & 0xF;
 	macl = static_cast<int32_t>(readLong(static_cast<uint32_t>(r[n]))); r[n] = static_cast<int32_t>(r[n] + 4);
 }
@@ -672,6 +692,7 @@ inline void Sh2::opLdsLMacl(uint16_t op)
 // LDS.L (@Rn+ -> MACH/MACL/PR)
 inline void Sh2::opLdsLPr(uint16_t op)
 {
+	holdInterrupts();
 	const int n = (op >> 8) & 0xF;
 	pr   = static_cast<uint32_t>(readLong(static_cast<uint32_t>(r[n]))); r[n] = static_cast<int32_t>(r[n] + 4);
 }
@@ -679,6 +700,7 @@ inline void Sh2::opLdsLPr(uint16_t op)
 // LDC.L (@Rn+ -> SR/GBR/VBR)
 inline void Sh2::opLdcLSr(uint16_t op)
 {
+	holdInterrupts();
 	const int n = (op >> 8) & 0xF;
 	sr  = readLong(static_cast<uint32_t>(r[n])) & 0x000003F3; r[n] = static_cast<int32_t>(r[n] + 4);
 }
@@ -686,6 +708,7 @@ inline void Sh2::opLdcLSr(uint16_t op)
 // LDC.L (@Rn+ -> SR/GBR/VBR)
 inline void Sh2::opLdcLGbr(uint16_t op)
 {
+	holdInterrupts();
 	const int n = (op >> 8) & 0xF;
 	gbr = readLong(static_cast<uint32_t>(r[n])); r[n] = static_cast<int32_t>(r[n] + 4);
 }
@@ -693,6 +716,7 @@ inline void Sh2::opLdcLGbr(uint16_t op)
 // LDC.L (@Rn+ -> SR/GBR/VBR)
 inline void Sh2::opLdcLVbr(uint16_t op)
 {
+	holdInterrupts();
 	const int n = (op >> 8) & 0xF;
 	vbr = readLong(static_cast<uint32_t>(r[n])); r[n] = static_cast<int32_t>(r[n] + 4);
 }
