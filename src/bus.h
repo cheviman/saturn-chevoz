@@ -3,9 +3,9 @@
  *    Description:  What a CPU sees of the rest of the machine: byte, word and long accesses, and
  *                  an optional page table for the fast paths (a null page means MMIO), and what an SH-2 waits on each
  *                  page (#117), and what a chip that grants its accesses by slots adds to that (#228).
- *    Version:      0.1.3
+ *    Version:      0.1.4
  *    Created:      16-11-2026
- *    Modified:     02-12-2026
+ *    Modified:     03-12-2026
  *    Author:       Sebastian Toyos
  */
 #pragma once
@@ -39,6 +39,7 @@ struct BusWaits
 	uint16_t fetch;		// an instruction fetch's cycles past its state, with the cache off
 	uint16_t fill;		// an instruction cache miss's line fill, past what a hit costs
 	bool slots = false;	// the chip grants the access by its own slots: Bus::slotWait says what it adds (#228)
+	bool sdram = false;	// a write leaves the SH-2's write buffer as the bus starts it and the refresh is apart (#325)
 };
 
 class Bus

@@ -2,7 +2,7 @@
  *    Name:         sh2.cpp
  *    Description:  The SH-2, ported line for line from htmlsaturn's sh2.js (comments kept). Its instructions'
  *                  code is in sh2-ops.h, one handler each, which execute() dispatches to (#56).
- *    Version:      0.2.14
+ *    Version:      0.2.15
  *    Created:      16-11-2026
  *    Modified:     03-12-2026
  *    Author:       Sebastian Toyos
@@ -1064,11 +1064,11 @@ static const uint32_t WDT_SHIFT[8] = { 1, 6, 7, 8, 9, 10, 12, 13 };
 		this->bus.refreshTakes = on ? takes * 100 : 0;
 	}
 
-	// A write's start on the external bus once the refresh due by then has had it (#325): if a refresh request arrives
-	// while an external area access is in progress, the refresh waits until that access cycle finishes (7.2.4, p. 144),
-	// so it runs from the request or from the end of the write under way, the later of the two. One request before the
-	// write before this one started has run already. Reads take none: their figures (bus_timing) were measured with the
-	// refresh running and keep it inside.
+	// An SDRAM write's start on the external bus once the refresh due by then has had it (#325): a refresh request arriving
+	// while an external area access is in progress waits until that access cycle finishes (7.2.4, p. 144), so it runs from
+	// the request or from the end of the write under way, the later of the two. One request before the write before this
+	// one left the buffer has run already. Reads and the other writes take none: their figures (bus_timing) were measured
+	// with the refresh running and keep it inside.
 	//? The requests' phase is the system clock's multiples, not RTCNT's: not measured.
 	int64_t Sh2::_refreshed(int64_t start) const
 	{
@@ -1689,14 +1689,23 @@ void Sh2::_memWrite(uint32_t addr, uint32_t value, uint32_t size)
 // A hit costs more than its state when its access meets a fetch in the cache, and a write too: readInstr charges it
 // (#227).
 //
-// It first waits for the bus, and for the other SH-2's share of the last segment (busContention). The write buffer of
-// the bus state controller has a single level (SH7604 manual 7.11.2, pp. 210-211): a write is done for the CPU once the
-// buffer takes it, so it waits only for the buffer (writeBufFree, free again when the external bus starts the write in
-// it), while on reads the CPU must wait until the operation finishes, including every write before it (busFree). A
-// read then holds the CPU its figure; a write holds it less and keeps the external bus for its hold, from the later of
-// its request and the end of the write before, a refresh due by then first (_refreshed). On the console that is what
-// keeps stores with a NOP or two after each at the bus's pace across a loop's branch (cache_timing's CACHED_S1 and S2,
-// #325). A chip that grants its accesses by slots (VDP2 VRAM, #228) adds what it holds the access for, by the beam
+// It first waits for the bus, and for the other SH-2's share of the last segment (busContention). The bus state
+// controller provides a single-level write buffer (SH7604 manual 7.11.2, pp. 210-211): a write is done for the CPU once
+// the buffer takes it, so it waits only for the buffer (writeBufFree), while any read operation must fully complete
+// before proceeding, including any prior writes (busFree). A read then holds the CPU its figure; a write
+// holds it less and keeps the external bus for its hold, from the later of its request and the end of the write
+// before.
+// When the buffer is free again, and where the refresh goes, is by area. SDRAM (high work RAM, BusWaits::sdram): free
+// as the external bus starts the write in it, a refresh due by then first (_refreshed), its holds without the
+// refresh's share. On the console that is what keeps stores with a NOP or two after each at the bus's pace across a
+// loop's branch (cache_timing's CACHED_S1 and S2, #325). Anywhere else: free as the write ends, the refresh inside the
+// hold as it is inside the reads' figures. With SDRAM's rule there, a memcpy into VDP2 VRAM with the display off costs
+// 6.08 cycles a longword against the console's 6.22 (sdk/tests/compress's control, 29-11-2026, #228); with this one,
+// 6.23. Freed at the write's end but with #325's holds and refresh, bus_timing's VDP2 VRAM and colour RAM stores in a
+// row and its spaced sound RAM store miss the console by 1.9 to 3.9%.
+//? Why SDRAM differs is not in the manual; what is known is that its write's last two cycles are the SDRAM's own
+//? (Trwl and Tap, figure 7.18). Spaced stores outside SDRAM have no console figure with one or two NOPs between.
+// A chip that grants its accesses by slots (VDP2 VRAM, #228) adds what it holds the access for, by the beam
 // (Bus::slotWait): a read waits for it, a write only when the chip's buffer is full.
 //? The other SH-2 is not made to wait for that time (busHeld): the pair against a VDP2 VRAM access with the display
 //? on is not measured, and against one with the display off the model already holds the bus too long (#230).
@@ -1723,13 +1732,13 @@ void Sh2::_busWaitAdd(uint32_t addr, uint32_t size, bool write)
 		const uint32_t own = (this->cacheOn && e.write[i] > CACHE_CONTENTION_HUNDREDTHS)
 			? e.write[i] - CACHE_CONTENTION_HUNDREDTHS : e.write[i];
 		this->busWait += wait + own;
-		// The write is in the buffer. The external bus takes it as the write before it ends, which is when the
-		// buffer is free again, and keeps it its hold. A chip that grants its accesses by slots holds the external
-		// cycle, so the buffer with it.
-		int64_t start = this->_refreshed(std::max(now + wait, this->busFree));
+		// The write is in the buffer. The external bus takes it as the write before it ends and keeps it its hold. A
+		// chip that grants its accesses by slots holds the external cycle, so the buffer with it.
+		int64_t start = std::max(now + wait, this->busFree);
+		if(e.sdram) start = this->_refreshed(start);
 		if(e.slots) start += this->bus.slotWait(addr, size, true, start + this->busClock * 100);
-		this->writeBufFree = start;
 		this->busFree = start + e.hold[i];
+		this->writeBufFree = e.sdram ? start : this->busFree;
 		this->busHeld += e.hold[i];
 	}
 	else
