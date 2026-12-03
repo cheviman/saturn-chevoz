@@ -227,6 +227,7 @@ public:
     static const int BUS_LSMD_MASK;
     static const int BUS_LSMD_SINGLE;
     static const uint16_t BUS_TVSTAT_ODD;
+    static const uint16_t BUS_TVSTAT_VBLANK;
     
     // --- Nested Structs for CD State ---
     struct CdPos {
