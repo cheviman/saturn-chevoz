@@ -1,7 +1,7 @@
 /**
  *    Name:         machine.cpp
  *    Description:  The emulated console as one machine (machine.h), moved out of headless.cpp as it was (#261).
- *    Version:      0.4.1
+ *    Version:      0.4.2
  *    Created:      29-11-2026
  *    Modified:     02-12-2026
  *    Author:       Sebastian Toyos
@@ -940,15 +940,18 @@ namespace machine
 	{
 		s.tag("machine");
 		s.io(framesEmulated);
-		s.io(fieldLines);
+		// 0 before the first frame, and at most PAL's lines: runFrame places each line's rotation latch by it (#333).
+		s.ioCount(fieldLines, SystemBus::FIELD_LINES_PAL, "field's line count");
 		s.io(fieldCycles);
+		s.require(fieldCycles >= 0, "field's cycles");
 		s.io(masterAhead);
 		s.io(slaveAhead);
 		s.io(remainderSamples);
 		s.io(remainder68k);
 		s.io(m68kDied);
-		s.io(pcHistory);
+		s.ioFixed(pcHistory, "master PC history");
 		s.io(historyPcWritten);
+		s.require(historyPcWritten >= 0, "master PC history count");
 		plan.serialize(s);
 		bus.serialize(s);
 		cpu->serialize(s);
@@ -957,6 +960,13 @@ namespace machine
 		bus.scspEngine->serialize(s);
 		vdp1->serialize(s);
 		vdp2->serialize(s);
+		// With VRESO at 11B (not allowed) each chip keeps the height it had, and the VDP1's composition reads the
+		// VDP2's buffers over its own (#333). With any other VRESO both take TVMD's before composing.
+		if(s.loading)
+		{
+			const auto g = bus.tvGeometry();
+			s.require(!g || g.height >= 0 || vdp1->height <= static_cast<uint32_t>(vdp2->height), "VDP1 height over the VDP2's");
+		}
 		// The sound CPU exists from the first SNDON on (reset68kIfPending), and is gone after a fatal error.
 		bool sound = m68k != nullptr;
 		s.io(sound);

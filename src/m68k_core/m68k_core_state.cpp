@@ -2,9 +2,9 @@
  *    Name:         m68k_core_state.cpp
  *    Description:  The 68000 CPU core's part of the save state (#264): the registers, the prefetch and the timing,
  *                  walked in one order for saving and loading (machine/state_io.h).
- *    Version:      0.1.0
+ *    Version:      0.2.0
  *    Created:      29-11-2026
- *    Modified:     29-11-2026
+ *    Modified:     02-12-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -27,7 +27,7 @@ namespace saturn
 		s.io(regs.a);
 		s.io(regs.t);
 		s.io(regs.s);
-		s.io(regs.intmask);
+		s.ioIndex(regs.intmask, 8, "68000 interrupt mask");	// SR bits 10-8
 		s.io(regs.x);
 		s.io(regs.n);
 		s.io(regs.z);

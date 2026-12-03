@@ -1377,8 +1377,8 @@ uint16_t Vdp1::_gouraudPixel(uint16_t pix)
 
 // The table value the walk has reached, truncated. The walk adds a double step per dot, which misses an integer it
 // should land on by a few ulps (16/15 added fifteen times is 15.999...): GOURAUD_SNAP takes that back before the
-// truncation. A value the walk really reaches between two integers is at least 1/999 from both (the steps are
-// differences of integers over at most 999 dots, _iterateLine's cut), far above the snap (#285).
+// truncation. A value the walk really reaches between two integers is at least 1/2047 from both (the steps are
+// differences of integers over at most VDP1_LINE_SPAN_MAX dots, _iterateLine's cut, #146), far above the snap (#285).
 int32_t Vdp1::_gouraudEntry(double v)
 {
 	return static_cast<int32_t>(std::floor(v + GOURAUD_SNAP));

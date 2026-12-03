@@ -37,6 +37,10 @@ class M68kCore;
 extern const bool VDP2_LITTLE_ENDIAN;
 extern const std::array<int, 8> VDP2_HRESO_WIDTH;
 extern const std::array<int, 4> VDP2_VRESO_HEIGHT;
+// The widest and tallest picture TVMD gives (ST-058-R2 p. 17): HRESO's 704, and 256 lines doubled by double-density
+// interlace. A state's frame buffers are bounded by them (#333).
+constexpr int VDP2_MAX_WIDTH = 704;
+constexpr int VDP2_MAX_HEIGHT = 512;
 
 // CCCTL (1800ECH, ST-058-R2 p.240): CCMD (bit 8) adds the top image and the second image, CCRTMD (bit 9) takes
 // the ratio from the second image's screen (p.235). Vdp2::ccModeOf reads them for the layers and the sprite.

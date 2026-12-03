@@ -3,7 +3,7 @@
  *    Description:  The System Bus's part of the save state (#264): the memory, the MMIO registers, the CD block,
  *                  the SMPC, the SCSP, the input ports and the video timing, walked in one order for saving and
  *                  loading (machine/state_io.h).
- *    Version:      0.2.1
+ *    Version:      0.3.1
  *    Created:      29-11-2026
  *    Modified:     02-12-2026
  *    Author:       Sebastian Toyos
@@ -11,8 +11,36 @@
 
 #include "system_bus/system_bus.h"
 #include "machine/state_io.h"
+#include "vdp2/vdp2.h"
 
 #include <optional>
+
+// The bus's buffers, as SystemBus's constructor sizes them: the VDP1's 512 KB of VRAM and 256 KB frame buffer, the
+// VDP2's 512 KB of VRAM, 4 KB of color RAM and 512 bytes of registers, and the VDP1's 32 bytes of registers. The
+// chips index them with their address masks, unchecked (#333).
+#define STATE_VDP1_VRAM_BYTES	0x80000
+#define STATE_VDP1_FB_BYTES	0x40000
+#define STATE_VDP2_VRAM_BYTES	0x80000
+#define STATE_CRAM_BYTES	0x1000
+#define STATE_VDP2_REG_BYTES	0x200
+#define STATE_VDP1_REG_BYTES	0x20
+// The sprite window's mask, a byte a dot of the widest and tallest picture (publishSpriteWindow).
+#define STATE_SPRITE_WINDOW_BYTES	(VDP2_MAX_WIDTH * VDP2_MAX_HEIGHT)
+// The CD block: the code of no filter or partition, the table of contents' entries (tracks 0 to 100, _cdBuildToc),
+// and the transfer's virtual buffers (_cdDtReadWord's codes), whose words are their arrays' bytes in pairs.
+#define STATE_CD_NONE		0xFF
+#define STATE_CD_TOC_ENTRIES	101
+#define STATE_CD_VIRT_TOC	0xFF
+#define STATE_CD_VIRT_SUBQ	0xFE
+#define STATE_CD_VIRT_SUBRW	0xFD
+// The file table's entries past "." and "..": _cdFlsReadDir stops there, and Get File Info gives 6 words of each.
+#define STATE_CD_FILE_ENTRIES	0xFE
+// SCU DMA's levels (SCU User's Manual), the interrupt status register's bits, the MIDI-OUT FIFO's bytes (ST-077-R2
+// p. 98) and the VDP2 write buffer's words (_vdp2WriteCost).
+#define STATE_SCU_DMA_LEVELS	3
+#define STATE_SCU_IST_BITS	32
+#define STATE_MIDI_FIFO_BYTES	4
+#define STATE_VDP2_WRITE_WORDS	2
 
 namespace saturn
 {
@@ -49,11 +77,14 @@ namespace saturn
 		s.io(v.cinfoMask);
 		s.io(v.connTrue);
 		s.io(v.connFalse);
+		// _cdFilterBuffer takes part[connTrue] and filters[connFalse].
+		for(int32_t to : { v.connTrue, v.connFalse })
+			s.require(to == STATE_CD_NONE || (to >= 0 && to < static_cast<int32_t>(SystemBus::CD_PARTITIONS)), "CD filter connection");
 	}
 
 	static void walkScuDspInt(StateIo& s, SystemBus::ScuDspInt& v)
 	{
-		s.io(v.bit);
+		s.ioIndex(v.bit, STATE_SCU_IST_BITS, "SCU interrupt's bit");	// shifted by it
 		s.io(v.level);
 		s.io(v.vec);
 	}
@@ -61,7 +92,7 @@ namespace saturn
 	static void walkScuDmaRun(StateIo& s, SystemBus::ScuDmaRun& v)
 	{
 		s.io(v.at);
-		s.io(v.level);
+		s.ioIndex(v.level, STATE_SCU_DMA_LEVELS, "SCU DMA transfer's level");
 		s.io(v.begun);
 		s.io(v.lastEntry);
 		s.io(v.bBus);
@@ -79,9 +110,10 @@ namespace saturn
 
 	static void walkCdToc(StateIo& s, SystemBus::CdToc& v)
 	{
-		s.ioEach(v.tracks, walkCdTrack);
-		s.io(v.last);
-		s.io(v.first);
+		s.ioEachMax(v.tracks, walkCdTrack, STATE_CD_TOC_ENTRIES, "CD table of contents");
+		s.require(v.tracks.size() == STATE_CD_TOC_ENTRIES, "CD table of contents");
+		s.ioIndex(v.last, STATE_CD_TOC_ENTRIES, "CD last track");
+		s.ioIndex(v.first, STATE_CD_TOC_ENTRIES, "CD first track");
 		s.io(v.discType);
 	}
 
@@ -89,7 +121,7 @@ namespace saturn
 	{
 		s.io(v.active);
 		s.io(v.writing);
-		s.io(v.list);
+		s.ioMax(v.list, SystemBus::CD_BUFFERS, "CD transfer's buffer list");
 		s.io(v.currentIdx);
 		s.io(v.total);
 		s.io(v.freeAtEnd);
@@ -98,14 +130,42 @@ namespace saturn
 		s.io(v.remaining);
 	}
 
+	// The words of a transfer's buffer `b`: a sector buffer's, or one of the virtual ones a read takes; 0 for a code
+	// that names none. A write goes into sector buffers only.
+	static uint64_t cdBufferWords(const SystemBus::CdState& cd, int32_t b, bool writing)
+	{
+		if(b >= 0 && b < static_cast<int32_t>(SystemBus::CD_BUFFERS)) return SystemBus::CD_SECTOR_SIZE / 2;
+		if(writing) return 0;
+		if(b == STATE_CD_VIRT_TOC) return cd.tocBuf.size() / 2;
+		if(b == STATE_CD_VIRT_SUBQ) return cd.subQ.size() / 2;
+		if(b == STATE_CD_VIRT_SUBRW) return cd.subRW.size() / 2;
+		if(b == static_cast<int32_t>(SystemBus::CD_FI_BUFVIRT)) return cd.fileInfo.size() / 2;
+		return 0;
+	}
+
+	// The transfer's list and position against the buffers they index (_cdDtReadWord, _cdDtWriteWord, End Data
+	// Transfer) (#333).
+	static void requireCdDt(const StateIo& s, const SystemBus::CdState& cd)
+	{
+		const auto& dt = cd.dt;
+		for(int32_t b : dt.list) s.require(cdBufferWords(cd, b, dt.writing) > 0, "CD transfer's buffer");
+		s.require(dt.currentIdx >= 0 && static_cast<size_t>(dt.currentIdx) <= dt.list.size(), "CD transfer's list position");
+		s.require(dt.fnum == STATE_CD_NONE || (dt.fnum >= 0 && dt.fnum < static_cast<int32_t>(SystemBus::CD_PARTITIONS)), "CD transfer's filter");
+		if(!dt.active || dt.remaining == 0) return;
+		s.require(static_cast<size_t>(dt.currentIdx) < dt.list.size(), "CD transfer's list position");
+		if(static_cast<size_t>(dt.currentIdx) >= dt.list.size()) return;
+		const uint64_t end = static_cast<uint64_t>(dt.offWord) + dt.remaining;
+		s.require(end <= cdBufferWords(cd, dt.list[dt.currentIdx], dt.writing), "CD transfer's words");
+	}
+
 	static void walkCdFls(StateIo& s, SystemBus::CdFls& v)
 	{
 		s.io(v.active);
 		s.io(v.doAuth);
 		s.io(v.abort);
-		s.io(v.pnum);
+		s.ioIndex(v.pnum, SystemBus::CD_PARTITIONS, "CD filesystem's partition");
 		s.io(v.pbuf);
-		s.io(v.pbufOffs);
+		s.ioIndex(v.pbufOffs, v.pbuf.size(), "CD filesystem's buffer position");
 		s.io(v.totalCount);
 		s.io(v.totalMax);
 		s.io(v.record);
@@ -120,11 +180,21 @@ namespace saturn
 	static void walkCdState(StateIo& s, SystemBus::CdState& v)
 	{
 		s.io(v.repetitionsDone);
-		s.io(v.data);
-		s.io(v.free);
-		s.io(v.part);
-		s.ioEach(v.filters, walkCdFilter);
+		// A CdState this load has just made is empty: the sizes are the block's, not the buffers' (#333).
+		s.ioSized(v.data, static_cast<size_t>(SystemBus::CD_BUFFERS) * SystemBus::CD_SECTOR_SIZE, "CD sector buffers");
+		s.ioMax(v.free, SystemBus::CD_BUFFERS, "CD free buffer list");
+		s.ioSized(v.part, SystemBus::CD_PARTITIONS, "CD partitions");
+		const auto isBuffer = [](int32_t b) { return b >= 0 && b < static_cast<int32_t>(SystemBus::CD_BUFFERS); };
+		for(int32_t b : v.free) s.require(isBuffer(b), "CD free buffer");
+		for(const auto& partition : v.part)
+		{
+			s.require(partition.size() <= SystemBus::CD_BUFFERS, "CD partition's length");
+			for(int32_t b : partition) s.require(isBuffer(b), "CD partition's buffer");
+		}
+		s.ioEachMax(v.filters, walkCdFilter, SystemBus::CD_PARTITIONS, "CD filters");
+		s.require(v.filters.size() == SystemBus::CD_PARTITIONS, "CD filters");
 		s.io(v.driveConn);
+		s.require(v.driveConn == STATE_CD_NONE || (v.driveConn >= 0 && v.driveConn < static_cast<int32_t>(SystemBus::CD_PARTITIONS)), "CD drive's filter");
 		s.io(v.lastDest);
 		walkCdPos(s, v.pos);
 		s.io(v.phase);
@@ -157,19 +227,20 @@ namespace saturn
 		s.io(v.subRW);
 		s.io(v.fileInfo);
 		s.io(v.fileInfoValid);
-		s.io(v.fileInfoCount);
+		s.ioCount(v.fileInfoCount, STATE_CD_FILE_ENTRIES, "CD file table's count");
 		s.io(v.fileInfoOffs);
 		s.io(v.fileInfoMore);
 		s.io(v.rootDir);
 		s.io(v.rootDirValid);
 		walkCdFls(s, v.fls);
+		requireCdDt(s, v);	// after the file table and the TOC: the virtual buffers it may name
 	}
 
 	static void walkScspState(StateIo& s, SystemBus::ScspState& v)
 	{
 		s.io(v.sample);
 		s.io(v.tCount);
-		s.io(v.midiOutCount);
+		s.ioCount(v.midiOutCount, STATE_MIDI_FIFO_BYTES, "MIDI-OUT FIFO's count");
 		s.io(v.midiOutLeft);
 		s.io(v.dmaInProgress);
 		s.io(v.dmaRemaining);
@@ -179,6 +250,7 @@ namespace saturn
 	static void walkController(StateIo& s, Controller& v)
 	{
 		s.io(v.kind);
+		s.require(v.kind <= CONTROLLER_6P, "controller's kind");
 		s.io(v.a);
 		s.io(v.b);
 		s.io(v.ax);
@@ -222,14 +294,14 @@ namespace saturn
 		s.io(backupDirty);
 		s.io(cdBootRest);
 		s.io(soundRam);
-		s.io(vdp1Vram);
-		s.io(vdp1Fb);
-		s.io(vdp2Vram);
-		s.io(cram);
-		s.io(vdp2Regs);
-		s.io(vdp2SpriteWin);
+		s.ioSized(vdp1Vram, STATE_VDP1_VRAM_BYTES, "VDP1 VRAM");
+		s.ioSized(vdp1Fb, STATE_VDP1_FB_BYTES, "VDP1 frame buffer");
+		s.ioSized(vdp2Vram, STATE_VDP2_VRAM_BYTES, "VDP2 VRAM");
+		s.ioSized(cram, STATE_CRAM_BYTES, "color RAM");
+		s.ioSized(vdp2Regs, STATE_VDP2_REG_BYTES, "VDP2 registers");
+		s.ioMax(vdp2SpriteWin, STATE_SPRITE_WINDOW_BYTES, "sprite window mask");
 		s.io(cramMirror);
-		s.io(vdp1Regs);
+		s.ioSized(vdp1Regs, STATE_VDP1_REG_BYTES, "VDP1 registers");
 		s.io(vdp1ChangeManual);
 		s.io(vdp1EraseManual);
 		s.io(vdp1PlotRequest);
@@ -245,7 +317,7 @@ namespace saturn
 		if(s.loading && hasCd && !cd) cd = std::make_unique<CdState>();
 		if(s.loading && !hasCd) cd.reset();
 		if(hasCd) walkCdState(s, *cd);
-		s.ioEach(scuInts, walkScuDspInt);
+		s.ioEachFixed(scuInts, walkScuDspInt, "SCU interrupt table");
 		s.io(scuTimer0);
 		s.io(scuTimer1Count);
 		s.io(scuTimer1Stopped);
@@ -262,7 +334,7 @@ namespace saturn
 			for(auto& connector : tap) walkController(s, connector);
 		s.io(intbackPeriphPending);
 		s.io(intbackStream);
-		s.io(intbackStreamSent);
+		s.ioCount(intbackStreamSent, intbackStream.size(), "INTBACK's position in its collection");
 		bool hasSmpcPending = smpcPending.has_value();
 		s.io(hasSmpcPending);
 		if(s.loading && !hasSmpcPending) smpcPending.reset();
@@ -289,9 +361,12 @@ namespace saturn
 		walkScspState(s, scsp);
 		s.io(reset68k);
 		s.io(tvstat);
+		// latchFieldTiming's only values: the line's 427 or 455 dots, NTSC's or PAL's field.
 		s.io(cyclesPerLine);
+		s.require(cyclesPerLine == CYCLES_PER_DOT * POINTS_PER_LINE || cyclesPerLine == CYCLES_PER_DOT * POINTS_PER_LINE_352, "line's cycles");
 		s.io(cyclesHblank);
 		s.io(linesPerFrame);
+		s.require(linesPerFrame == FIELD_LINES_NTSC || linesPerFrame == FIELD_LINES_PAL, "field's lines");
 		s.io(hblankLastLine);
 		s.io(hcntLatch);
 		s.io(vcntLatch);
@@ -299,7 +374,8 @@ namespace saturn
 		s.io(vdp2CpuSeen);
 		s.io(vdp2CpuTimings);
 		s.io(vdp2TimingsPerCycle);
-		s.io(vdp2WriteDone);
+		s.require(vdp2TimingsPerCycle == 4 || vdp2TimingsPerCycle == 8, "VDP2 access timings a cycle");
+		s.ioMax(vdp2WriteDone, STATE_VDP2_WRITE_WORDS, "VDP2 write buffer");
 		s.io(vdp2WriteLast);
 		// smpcSystemResetDue, smpcVdpResetDue: taken by the machine as smpcTick returns, false between two frames.
 		// bootRom, logging, traceEvents: config (set at startup, not by the machine running).

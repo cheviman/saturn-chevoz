@@ -465,6 +465,12 @@ add_test(NAME machine_power_on_again_ba COMMAND test_machine_power_on_again ba)
 add_executable(test_machine_ram_power_on tests/machine/ram_power_on.cpp)
 target_link_libraries(test_machine_ram_power_on PRIVATE saturn_core)
 add_test(NAME machine_ram_power_on COMMAND test_machine_ram_power_on)
+
+# A save state as untrusted input (#333): every field a chip takes as an index, a count or a length, out of range, is
+# refused and the machine stays as it was.
+add_executable(test_machine_state_corrupt tests/machine/state_corrupt.cpp)
+target_link_libraries(test_machine_state_corrupt PRIVATE saturn_machine)
+add_test(NAME machine_state_corrupt COMMAND test_machine_state_corrupt ${CMAKE_CURRENT_BINARY_DIR})
 # The player's settings file (#264): written, read back after a restart, a game's value over the global one.
 add_executable(test_app_settings tests/app/settings.cpp src/app/settings.cpp)
 target_include_directories(test_app_settings PRIVATE src)
