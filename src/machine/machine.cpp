@@ -3,7 +3,7 @@
  *    Description:  The emulated console as one machine (machine.h), moved out of headless.cpp as it was (#261).
  *    Version:      0.4.2
  *    Created:      29-11-2026
- *    Modified:     02-12-2026
+ *    Modified:     03-12-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -409,6 +409,7 @@ namespace machine
 		// The field's lines and cycles, by region and HRESO (#197): a TVMD written in the frame takes effect at the
 		// next one.
 		bus.latchFieldTiming();
+		bus.doorbellBurstCycles = 0;
 		fieldLines = static_cast<int32_t>(bus.linesPerFrame);
 		fieldCycles = static_cast<int64_t>(bus.linesPerFrame) * bus.cyclesPerLine;
 

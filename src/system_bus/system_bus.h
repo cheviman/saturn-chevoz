@@ -3,7 +3,7 @@
  *    Description:  Sega Saturn System Bus (memory map, MMIO, SCU, SMPC, CD Block, SCSP, VDP); a line-for-line port of htmlsaturn's bus.js.
  *    Version:      0.1.9
  *    Created:      16-11-2026
- *    Modified:     02-12-2026
+ *    Modified:     03-12-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -388,6 +388,11 @@ public:
     bool vdp1EraseManual = false;
     bool vdp1PlotRequest = false;
     bool _doorbellInBurst = false;
+    // The SH-2 cycles the doorbell's bursts have run the slave for since the frame began (#318). The burst
+    // runs it beside its own time, so a program that rings without end (a crashed CPU whose stack walks the
+    // doorbell's addresses: 16 million instructions of the slave a frame, 3.4 s a frame) got a slave with no
+    // clock: past a frame's worth of cycles the doorbell only raises the capture. A frame's own, so no state.
+    int64_t doorbellBurstCycles = 0;
     
     // Zero at power-on, as bus.js's new Uint8Array leaves them; the port left them uninitialized, so a register nothing
     // had written (the CD block's holes between CR1-CR4, 0x1A or 0x26) read whatever the heap held: on Linux the core

@@ -7,7 +7,7 @@
  *                  sh2.js: it is written from section 6 of the SH7604 hardware manual (#213).
  *    Version:      0.1.13
  *    Created:      16-11-2026
- *    Modified:     02-12-2026
+ *    Modified:     03-12-2026
  *    Author:       Sebastian Toyos
  */
 #pragma once
@@ -17,8 +17,10 @@
 #include <array>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace saturn
@@ -308,7 +310,11 @@ public:
 	// frames was stopped at 11 GB. So a warning whose head and PC were already written is counted instead of
 	// written again, and its count is written when a warning not seen before is (the program moved on), at
 	// the end of the run (the front end calls warnFlush) and when this CPU goes away (the destructor).
-	// A run whose warnings are all different writes what it wrote before.
+	// What is written is bounded (#318): a crashed program can meet a different head on every instruction
+	// (a misaligned stack pointer: an address error 16 bytes lower each time), which no fold of equal heads
+	// catches: 4.6 MB of log a frame, and a runner that captured it took longer for every frame (106 ms to
+	// 588 ms in 400 frames, 2.2 GB). So at one PC and for one kind of alert only the first WARN_FAMILY_MAX
+	// heads are written and the rest counted, and past WARN_FOLD_MAX heads in all, new ones are counted.
 	void warnFlush();
 
 private:
@@ -324,6 +330,23 @@ private:
 	// _warn's answer: the warning's entry in warnFolded, or WARN_NOT_KEPT when the fold was full and it wasn't kept.
 	static constexpr size_t WARN_NOT_KEPT = static_cast<size_t>(-1);
 	size_t _warn(const std::string& head, const std::string& note = std::string());
+	void _warnCount(size_t index);                        // one more of warnFolded[index]
+	std::vector<size_t> warnPending;                      // the entries with a count to write, so a flush reads no others
+	uint64_t warnUnkept = 0;                              // new heads past WARN_FOLD_MAX, since the last flush
+	bool warnFullSaid = false;                            // that new heads are no longer written has been said
+
+	// The heads of one kind of alert at one PC (#318): `kind` is the caller's literal, as WarnLast's.
+	struct WarnFamily
+	{
+		std::string head;     // the first one written, which names the family in its count
+		uint32_t written = 0; // heads of it written, up to WARN_FAMILY_MAX
+		uint64_t more = 0;    // alerts of it counted without a head since the last flush
+	};
+	std::map<std::pair<const char*, uint32_t>, WarnFamily> warnFamilies;
+	std::vector<WarnFamily*> warnFamiliesPending;         // the ones with `more` to write
+	// True when `kind` at this PC has had its heads: the alert is counted and its head is not formatted.
+	bool _warnCapped(const char* kind);
+	void _warnInFamily(const char* kind, const std::string& head, size_t keptBefore);
 
 	// The last alert counted (#219). A program in an exception loop raises the same alert at the same PC tens of
 	// millions of times (cJSON's misc_tests on the default stack: 121 million instruction fetch address errors in

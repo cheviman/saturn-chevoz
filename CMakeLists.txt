@@ -2,7 +2,7 @@
 # Description:  The native debugging emulator: the core as a library, its tests.
 # Version:      0.6.1
 # Created:      16-11-2026
-# Modified:     02-12-2026
+# Modified:     03-12-2026
 # Author:       Sebastian Toyos
 
 cmake_minimum_required(VERSION 3.20)
@@ -471,6 +471,10 @@ add_test(NAME machine_ram_power_on COMMAND test_machine_ram_power_on)
 add_executable(test_machine_state_corrupt tests/machine/state_corrupt.cpp)
 target_link_libraries(test_machine_state_corrupt PRIVATE saturn_machine)
 add_test(NAME machine_state_corrupt COMMAND test_machine_state_corrupt ${CMAKE_CURRENT_BINARY_DIR})
+# The time per frame of a crashed program (#318): both SH-2s in an exception loop, R15 walking down.
+add_executable(test_machine_exception_storm tests/machine/exception_storm.cpp)
+target_link_libraries(test_machine_exception_storm PRIVATE saturn_machine)
+add_test(NAME machine_exception_storm COMMAND test_machine_exception_storm ${CMAKE_CURRENT_BINARY_DIR}/exception_storm.log)
 # The player's settings file (#264): written, read back after a restart, a game's value over the global one.
 add_executable(test_app_settings tests/app/settings.cpp src/app/settings.cpp)
 target_include_directories(test_app_settings PRIVATE src)
