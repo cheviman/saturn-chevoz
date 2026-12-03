@@ -5621,12 +5621,15 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 				// together- and it can consume beyond what the master produced (measured:
 				// with cap 20000 the decoder read pointers not yet written and jumped to
 				// empty memory). The long task continues in its normal chunk, interleaved.
-				if(dest == this->cpuSlave && dest && this->smpcSlaveOn && !this->_doorbellInBurst)
+				if(dest == this->cpuSlave && dest && this->smpcSlaveOn && !this->_doorbellInBurst
+					&& this->doorbellBurstCycles < static_cast<int64_t>(this->linesPerFrame) * this->cyclesPerLine)
 				{
 					this->_doorbellInBurst = true;
 					Sh2* s = this->cpuSlave;
 					s->idle = false;
+					const int64_t before = s->cycles;
 					for(int i = 0; i < 400 && !s->halted && !s->idle; i++) s->step();
+					this->doorbellBurstCycles += s->cycles - before;
 					this->_doorbellInBurst = false;
 				}
 			}

@@ -2,9 +2,9 @@
  *    Name:         core_thread.cpp
  *    Description:  The machine on its own thread for saturn's window (#261): audio-led pacing, the frame handed over
  *                  composed, the pad applied before each frame.
- *    Version:      0.2.0
+ *    Version:      0.2.1
  *    Created:      29-11-2026
- *    Modified:     29-11-2026
+ *    Modified:     03-12-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -36,6 +36,8 @@ namespace fs = std::filesystem;
 #define CORE_FIELD_RATE_NTSC     60      // a frame's worth of samples, rounded up: NTSC's 59.83 Hz field
 // One frame's sound in bytes; the lead is a number of these, CORE_AUDIO_FRAMES_AHEAD unless Settings, Audio changes it.
 #define CORE_AUDIO_FRAME_BYTES   ((CORE_AUDIO_RATE / CORE_FIELD_RATE_NTSC + 1) * CORE_AUDIO_CHANNELS * (int)sizeof(float))
+#define CORE_MS_PER_SECOND       1000.0
+#define CORE_AUDIO_BYTES_PER_SECOND (CORE_AUDIO_RATE * CORE_AUDIO_CHANNELS * (int)sizeof(float))
 // How long the core sleeps while the queue is full or it is paused: well under a frame, so a frame is never late.
 #define CORE_WAIT_MS             1
 #define FNV1A_BASIS              0x811C9DC5u   // FNV-1a 32 (headless.cpp's fnv1a, emu/tests/compare/trace.mjs)
@@ -186,6 +188,7 @@ namespace app
 		{
 			std::string message;
 			if(!loadStateFile(loadFirstPath, message)) { error = message; return false; }
+			loadFirstPath.clear();   // one run's: the window's next game starts from its power-on
 		}
 
 		maxFrames = frameCap;
@@ -378,6 +381,10 @@ namespace app
 		Frame made;
 		auto rateStart = std::chrono::steady_clock::now();
 		int64_t rateFrames = 0;
+		int lowQueued = -1;      // the second's lowest queue, in bytes, -1 before a frame's sound
+		bool soundPut = false;
+		leadLowMs = -1.0;
+		audioDry = 0;
 
 		while(!quit && (maxFrames <= 0 || framesEmulated < maxFrames))
 		{
@@ -390,10 +397,12 @@ namespace app
 					shown = newest;
 				}
 				serveStateRequest(shown);
+				soundPut = false;   // a load drops the queued sound: the next frame's empty queue is no gap
 				continue;
 			}
 			if(pausedFlag && steps.load() == 0)
 			{
+				soundPut = false;   // the queue drains while paused: nothing is late when it goes on
 				std::unique_lock<std::mutex> guard(lock);
 				wake.wait_for(guard, std::chrono::milliseconds(CORE_WAIT_MS), [this] { return quit || !pausedFlag || steps.load() > 0 || stateRequest.load() != STATE_NONE; });
 				continue;
@@ -425,6 +434,10 @@ namespace app
 					interleaved[i * 2] = sound.left[i];
 					interleaved[i * 2 + 1] = sound.right[i];
 				}
+				const int queued = SDL_GetAudioStreamQueued(audio);
+				if(lowQueued < 0 || queued < lowQueued) lowQueued = queued;
+				if(soundPut && queued == 0) audioDry++;
+				soundPut = true;
 				SDL_PutAudioStreamData(audio, interleaved.data(), (int)(interleaved.size() * sizeof(float)));
 			}
 
@@ -470,6 +483,11 @@ namespace app
 			if(seconds >= 1.0)
 			{
 				fps = rateFrames / seconds;
+				leadLowMs = lowQueued < 0 ? -1.0 : lowQueued * CORE_MS_PER_SECOND / CORE_AUDIO_BYTES_PER_SECOND;
+				lowQueued = -1;
+				if(rateLog)
+					std::clog << "saturn: rate frame " << framesEmulated << " fps " << fps.load() << " audio lead "
+						<< leadLowMs.load() << " ms dry " << audioDry.load() << std::endl;
 				rateFrames = 0;
 				rateStart = now;
 			}
