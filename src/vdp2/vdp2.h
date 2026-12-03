@@ -1,9 +1,9 @@
 /**
  *    Name:         vdp2.h
  *    Description:  Sega Saturn VDP2 background/layer processor and final video composition; a line-for-line port of htmlsaturn's vdp2.js.
- *    Version:      0.1.9
+ *    Version:      0.1.10
  *    Created:      16-11-2026
- *    Modified:     29-11-2026
+ *    Modified:     02-12-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -436,8 +436,10 @@ public:
     uint16_t _vw(uint32_t a);
     uint32_t _vl(uint32_t a);
     uint32_t _packRgb(const std::array<int, 3>& c);
-    std::array<int, 3> _rgb555(uint16_t w);
+    static std::array<int, 3> _rgb555(uint16_t w);
     std::array<int, 3> colorFromCram(int index, int mode);
+    // The same read over a color RAM given by the caller: the VDP1's compositor takes palette sprites with it (#316)
+    static std::array<int, 3> colorOfCram(const std::vector<uint8_t>& cram, int index, int mode);
     void _fillField(std::vector<uint8_t>& buf, uint8_t value);
     void _putPixel(int i, int j, const std::array<int, 3>& rgb);
     void _putPixelLayer(int i, int j, const std::array<int, 3>& rgb, const LayerConfig& layer, bool makeCC);

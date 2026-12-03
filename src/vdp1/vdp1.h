@@ -1,9 +1,9 @@
 /**
  *    Name:         vdp1.h
  *    Description:  The Saturn's VDP1: sprite and polygon processor. A line-for-line port of htmlsaturn's vdp1.js.
- *    Version:      0.1.5
+ *    Version:      0.1.6
  *    Created:      16-11-2026
- *    Modified:     28-11-2026
+ *    Modified:     02-12-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -21,6 +21,13 @@
 #include "bus.h"
 
 namespace saturn {
+// A vertex coordinate ranges from -1024 to 1023 (ST-013-R3 6.7, p.105). All of a shape's vertices take the same
+// local coordinates, so two vertices inside the range are at most this far apart on an axis, and so is every
+// line drawn between a quad's edges (#146).
+constexpr int32_t VDP1_VERTEX_MIN = -1024;
+constexpr int32_t VDP1_VERTEX_MAX = 1023;
+constexpr int32_t VDP1_LINE_SPAN_MAX = VDP1_VERTEX_MAX - VDP1_VERTEX_MIN;
+constexpr int32_t VDP1_LINE_DOTS_MAX = VDP1_LINE_SPAN_MAX + 1;
 
 class StateIo;   // machine/state_io.h: the save state's walk (#264)
 
@@ -149,11 +156,11 @@ public:
     // Gouraud table of the current command (4 vertices xBGR555)
     std::array<ColorRGB, 4> _grd;
 
-    // Reusable buffers for the quad edges
-    std::array<int32_t, 1024> _xLeft;
-    std::array<int32_t, 1024> _yLeft;
-    std::array<int32_t, 1024> _xRight;
-    std::array<int32_t, 1024> _yRight;
+    // Reusable buffers for the quad edges: an edge of VDP1_LINE_SPAN_MAX has one dot more than it (#146)
+    std::array<int32_t, VDP1_LINE_DOTS_MAX> _xLeft;
+    std::array<int32_t, VDP1_LINE_DOTS_MAX> _yLeft;
+    std::array<int32_t, VDP1_LINE_DOTS_MAX> _xRight;
+    std::array<int32_t, VDP1_LINE_DOTS_MAX> _yRight;
 
     // Reusable object for sprite info
     SpriteInfo _spi;
@@ -209,8 +216,7 @@ public:
     void _fbWrite(std::vector<uint8_t>& buf, uint32_t idx, uint16_t v);
 
     // Color Helpers
-    ColorRGB _cram5(uint32_t idx);
-    ColorRGB _word5(uint16_t w);
+    ColorRGB _cramColor(uint32_t idx);
     ColorRGB colorCram(uint32_t idx);
     ColorRGB colorOf(uint16_t w);
     uint16_t _color555(uint32_t r, uint32_t g, uint32_t b);
