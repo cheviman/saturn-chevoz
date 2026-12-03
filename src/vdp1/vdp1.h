@@ -1,7 +1,7 @@
 /**
  *    Name:         vdp1.h
  *    Description:  The Saturn's VDP1: sprite and polygon processor. A line-for-line port of htmlsaturn's vdp1.js.
- *    Version:      0.1.8
+ *    Version:      0.1.9
  *    Created:      16-11-2026
  *    Modified:     03-12-2026
  *    Author:       Sebastian Toyos
@@ -36,19 +36,25 @@ constexpr uint32_t VDP1_LOPR = 0x12;
 constexpr uint32_t VDP1_COPR = 0x14;
 constexpr uint16_t VDP1_EDSR_CEF = 0x2;   // bit 1: the current frame's end bit fetch status (4.6, p. 53)
 
-// THE TIME A DRAWING TAKES (#387). ST-013-R3 1.1, p. 1 has the VDP1 taking its draw commands out of VRAM, and
-// painting the parts into the frame buffer one pixel per step, on the VDP clock, which is the system's own
-// (Table 4.2, p. 37: 26.8426 or 28.6364 MHz in NTSC, as CKCHG320/352 set the SH-2's): one VDP1 clock per cycle
-//? One clock a dot is the manual's "1 pixel at a time" taken as the best case: what a textured dot's character read,
-//? a Gouraud dot or a half-transparent dot's read of the frame buffer add is not in the manual and not measured on
-//? the console (#387 names the disc that can: perf_meter_times_console). The dots are the ones the rasterizer walks
-//? (Vdp1::_putpixel), clipped ones and the overdraw of a quad's lines among them.
-constexpr int64_t VDP1_DOT_CYCLES = 1;
-//? A command table is 1EH (30) bytes on a 20H boundary (p. 25): its fetch is taken as its 15 words over VRAM's 16-bit
-//? port, one a clock.
-//? The manual gives no time for it, the console hasn't measured one, and it is charged to every table fetched:
-//? drawn, skipped, a system command and the draw end command alike.
-constexpr int64_t VDP1_FETCH_CYCLES = 15;
+// THE TIME A DRAWING TAKES (#387, #428). ST-013-R3 1.1 (p. 1) has the VDP1 run its draw commands from VRAM,
+// putting parts in its frame buffer 1 pixel at a time, on the VDP clock, the system's (Table 4.2, p. 37): one scheduler
+// cycle is one VDP1 clock. The manual gives no figure for a dot or a table, so the native charges none until the
+// console gives them (#428's disc, sdk/tests/vdp1_timing): a list is drawn whole at its start, its draw end comes on
+// the start's cycle, and no frame change can find it unfinished. A figure made up here decided which of a game's or a
+// test's parts were drawn (15 a table and 1 a dot cut mic3d's 704-dot modes at the change, 03-12-2026); a list drawn
+// at its start loses none of them. docs/decisions.md has what that breaks of the manual: transfer-over, a list too
+// long for its field, never happens here.
+//? Both 0 until #428's console run: then the figures go here, the walk on the clock (Vdp1::walkTo) already spreads
+//? the tables over them.
+constexpr int64_t VDP1_DOT_CYCLES = 0;
+constexpr int64_t VDP1_FETCH_CYCLES = 0;
+// The tables VDP1 VRAM holds: they are fetched every 20H bytes and VRAM ends at 7FFFFH (ST-013-R3 5.4). A drawing that
+// has fetched more tables than that without its draw end command has gone round a loop (a table that links back): the
+// console goes on walking it until the frame change, CEF at 0 (4.6, p. 53). With no time a table, the walk on the clock
+// would never reach that change, so the native stops it here and leaves it unfinished until the change or a new start.
+//? The tables a loop's parts are drawn again are VDP1_VRAM_TABLES, not the console's count: with half-transparency or
+//? a shadow the picture may differ (the console's count is #428's figure times the field's time).
+constexpr uint32_t VDP1_VRAM_TABLES = 0x80000 / 0x20;
 // The line of the field, counted from V-Blank-IN's, at whose H-Blank-IN the VDP1 changes its frame buffers: after
 // the completion of one line's display that comes after the V-blank IN interrupt (ST-013-R3, System Register Settings
 // Switch Timing, p. 35). Vdp1::plot has why it is taken for the change.
