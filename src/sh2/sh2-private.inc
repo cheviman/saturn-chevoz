@@ -41,6 +41,8 @@ uint32_t _readOcr(uint32_t off);
 void _resetInternalReg();
 void _rtcAdvance(uint32_t ticks);
 void _rtcRecalc();
+void _refreshRecalc();
+int64_t _refreshed(int64_t start) const;
 void _irqMaxRecalc();
 void _onchipLines();
 void _rtcRun(uint32_t elapsed);

@@ -5,7 +5,7 @@
  *                  A line-for-line port of htmlsaturn's sh2.js: the comments there carry the
  *                  hardware facts and are kept in sh2.cpp. The user break controller is not in
  *                  sh2.js: it is written from section 6 of the SH7604 hardware manual (#213).
- *    Version:      0.1.13
+ *    Version:      0.1.14
  *    Created:      16-11-2026
  *    Modified:     02-12-2026
  *    Author:       Sebastian Toyos
@@ -109,11 +109,14 @@ public:
 	int64_t cycles;
 	// The bus's hold on this CPU (#117), in hundredths of a cycle. busWait: the instruction running's, from its
 	// accesses that reach the bus by the bus's table (Bus::waits); _stepEnd charges the whole cycles with the
-	// instruction's states and carries the rest (busCarry). busFree: when the bus lets go of this CPU's last write,
-	// on the scale cycles * 100; an access before then waits for it.
+	// instruction's states and carries the rest (busCarry). busFree: when the external bus lets go of this CPU's last
+	// write, on the scale cycles * 100; a read or a fetch before then waits for it.
 	uint32_t busWait = 0;
 	uint32_t busCarry = 0;
 	int64_t busFree = 0;
+	// The bus state controller's write buffer, one level (SH7604 manual 7.11.2, p. 211, #325): when it is free for
+	// the next write, on busFree's scale.
+	int64_t writeBufFree = 0;
 	// The other SH-2 on the same bus (#117): what this CPU held the bus for in the segment running (busHeld, its
 	// accesses busCount) and in the last one (the *Last pair), and the wait each of its own accesses takes for the
 	// other's (busContention), set by busSegmentBegin from the other's last segment. A slave's read also pays the
