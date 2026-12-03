@@ -1,9 +1,9 @@
 /**
  *    Name:         machine.cpp
  *    Description:  The emulated console as one machine (machine.h), moved out of headless.cpp as it was (#261).
- *    Version:      0.4.2
+ *    Version:      0.4.3
  *    Created:      29-11-2026
- *    Modified:     02-12-2026
+ *    Modified:     03-12-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -383,11 +383,7 @@ namespace machine
 				bus.scuDmaEvent();
 				break;
 			case EV_SCU_TIMER1:
-				// Timer 1's count reached 0, on its dot (#287). The segment just run is in plan.cycle already, so the
-				// beam's clock stands at the event: a DMA level started by it starts there.
-				//? The other events are dispatched without this, with cycleAlive() ahead of plan.cycle by the segment just
-				// run (measured: 1709 cycles at H-Blank-IN on Street Fighter Alpha). Left as it was: not #287's.
-				plan.markSegment();
+				// Timer 1's count reached 0, on its dot (#287); the clock stands at it (runFrame, #418).
 				bus.scuTimer1Zero();
 				break;
 		}
@@ -441,6 +437,14 @@ namespace machine
 				// scheduler's first.
 				if(!advancePeripherals(segment)) { framesEmulated++; return; }
 				plan.cycle += segment;
+				// The events due now are dispatched at their own cycle (#418): the segment just run is in plan.cycle,
+				// so the clock's progress inside it starts again from here. Without this, cycleAlive() counted the
+				// segment twice and every handler stood a segment past its event (measured: 1709 cycles at H-Blank-IN
+				// on Street Fighter Alpha, one line), so a DMA level an event starts (SCU User's Manual, the start
+				// factors, p. 163) started that late. #287 did it for timer 1 alone.
+				//? The master itself stands masterAhead cycles past the event, its last instruction's overshoot: what
+				// it reads of the event (an interrupt, a flag) it reads after that instruction, as on the console.
+				plan.markSegment();
 			}
 			int ev;
 			while((ev = plan.takeExpired()) != -1) dispatchEvent(ev);
@@ -453,6 +457,9 @@ namespace machine
 			if(!advancePeripherals(frameEnd - plan.cycle)) { framesEmulated++; return; }
 			plan.cycle = frameEnd;
 		}
+		// The frame's end is the next frame's V-Blank-IN (#418): the plot below and the next runFrame's vblankIn()
+		// stand at it, not a segment past it.
+		plan.markSegment();
 
 		// THE VDP1 PLOT GOES AT THE END OF THE FRAME, not at the VBlank-IN event.
 		//

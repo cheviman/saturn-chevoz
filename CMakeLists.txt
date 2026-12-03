@@ -471,6 +471,11 @@ add_test(NAME machine_ram_power_on COMMAND test_machine_ram_power_on)
 add_executable(test_machine_state_corrupt tests/machine/state_corrupt.cpp)
 target_link_libraries(test_machine_state_corrupt PRIVATE saturn_machine)
 add_test(NAME machine_state_corrupt COMMAND test_machine_state_corrupt ${CMAKE_CURRENT_BINARY_DIR})
+# The scheduler's events at their own cycle (#418): an SH-2 program stands for the BIOS and sets an SCU DMA level on
+# V-Blank-IN, V-Blank-OUT and timer 0; each transfer's first write starts on its event's cycle.
+add_executable(test_machine_event_cycle tests/machine/event_cycle.cpp)
+target_link_libraries(test_machine_event_cycle PRIVATE saturn_machine)
+add_test(NAME machine_event_cycle COMMAND test_machine_event_cycle)
 # The player's settings file (#264): written, read back after a restart, a game's value over the global one.
 add_executable(test_app_settings tests/app/settings.cpp src/app/settings.cpp)
 target_include_directories(test_app_settings PRIVATE src)
