@@ -20,6 +20,17 @@
 
 #include "bus.h"
 
+// The write buffer, 16-bit words (the VDP2's bus to a bank), a longword two. ST-058-R2 p. 36: no write access wait
+// cycle is entered when the two word write access happens at least twice, read as: some writes don't wait; the
+// manual gives no depth. Fitted (#228) to the console's writes with the display on and no CPU timing (sdk/tests/compress
+// 0.2.0's trace disc, US Model 2, 29-11-2026), cycles a byte into VDP2 VRAM, console against the native at depth 2 to 6
+// (window 265):
+//   Huffman's lone byte writes, MTEX 217.7: 282.5, 248.2, 221.4, 198.1, 181.8; PCM8 328.5: 479.6, 388.1, 329.2, 304.4,
+//   304.4. RLE, MTEX 53.4: 55.1, 54.7, 54.2, 53.8, 53.3; PCM8 50.3: 55.7, 53.5, 51.2, 50.6, 50.3.
+// Only 4 puts Huffman's two within 2% (3 is 14% and 18% over, 5 is 9% and 7% under). bus_timing's four display-on
+// figures pass at every depth from 2 to 16: their runs are long enough that the blankings alone set them.
+#define VDP2_WRITE_BUFFER_WORDS	4
+
 namespace saturn {
 
 class StateIo;   // machine/state_io.h: the save state's walk (#264)
