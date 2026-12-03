@@ -1,24 +1,22 @@
 /**
  *    Name:         draw_time.cpp
- *    Description:  The VDP1's drawing takes the time of its list (#387), through the whole machine. An SH-2 program,
- *                  written here from the SH7604 manual's code tables, stands for the BIOS: it writes 01B to PTMR,
- *                  which starts the drawing (ST-013-R3 4.3, p. 45), and counts its loops until the SCU's interrupt
- *                  status shows the sprite draw end (SCU User's Manual, IST bit 13, p. 58), its count in work RAM at
- *                  every loop. The lists are written into VDP1 VRAM by the test.
- *                  What the manual says, and the test checks:
- *                  - the VDP1 draws its parts "1 pixel at a time" (1.1, p. 1): a list of more polygons ends later,
- *                    so the program's count grows with the list, from the draw end command alone up;
- *                  - a list that doesn't end by the next frame change (one line into the blanking, vdp1.h's
- *                    VDP1_CHANGE_LINE) is cut by it in
- *                    1-cycle mode ("transfer-over",
- *                    4.6, p. 52-53): no draw end interrupt, CEF 0 and, after the change, BEF 0;
- *                  - with no change (manual mode, FCM 1 and FCT 0: the back screen keeps drawing characters
- *                    until a change is specified, 4.2, p. 39) the same list goes on and ends in the next field;
- *                  - a list whose table links to itself has no draw end to fetch: CEF stays 0 (4.6, p. 53).
- *                  The control: the native before #387, which drew the whole list at the frame's end and raised the
- *                  draw end there, gives every short list the same count, ends the long one in its first field, and
- *                  ended the self-linked list after 4,000 commands with CEF at 1.
- *    Version:      0.1.0
+ *    Description:  The VDP1's drawing on the system clock (#387) with no time a dot or a table until the console's run
+ *                  gives one (#428), through the whole machine. An SH-2 program, written here from the SH7604
+ *                  manual's code tables, stands for the BIOS: it writes 01B to PTMR, which starts the drawing
+ *                  (ST-013-R3 4.3, p. 45), and counts its loops until the SCU's interrupt status shows the sprite
+ *                  draw end (SCU User's Manual, IST bit 13, p. 58), its count in work RAM at every loop. The lists
+ *                  are written into VDP1 VRAM by the test. It checks:
+ *                  - no list is charged a time: lists of 0, 8, 64 and 400 polygons reach their draw end at the same
+ *                    count of the program's loops (vdp1.h: the manual gives no figure, and a made-up one cut
+ *                    mic3d's parts at the change);
+ *                  - so no change cuts a list: ten polygons the size of the screen, in 1-cycle mode, reach their
+ *                    draw end in the field PTMR was written in, and the change finds CEF at 1 (BEF 1, 4.6, p. 52);
+ *                  - a list whose table links to itself has no draw end to fetch: CEF stays 0 (4.6, p. 53), and the
+ *                    machine goes on (the walk stops at VDP1_VRAM_TABLES and waits for the change).
+ *                  The control: the native with #387's figures (15 cycles a table, 1 a dot) counts more loops for
+ *                  longer lists and cuts the ten polygons at the change. Without VDP1_VRAM_TABLES, the self-linked
+ *                  list never returns from its walk (the ten games' Sonic 3D Blast and Sega Rally stopped there).
+ *    Version:      0.1.1
  *    Created:      03-12-2026
  *    Modified:     03-12-2026
  *    Author:       Sebastian Toyos
@@ -66,13 +64,9 @@ namespace
 	constexpr uint16_t RGB_WHITE = 0xFFFF;
 	constexpr int SCREEN_W = 320, SCREEN_H = 224;
 	constexpr int SMALL_SIDE = 16;
-	// A list longer than a field: polygons the size of the screen against a field of about 449,000 cycles (263 lines
-	// of 427 dots of 4 cycles). The native draws a polygon as lines along its longer side, with the extra dots that
-	// join them (antialiasing), so one such polygon walks about 102,000 dots, not its 72,000 of area (measured here:
-	// ten took 1,024,195 cycles from the PTMR write). Ten are more than two fields; five, about 512,000 cycles, more
-	// than one and less than two.
+	// Polygons the size of the screen: with #387's figures ten took 1,024,195 cycles from the PTMR write, more than two
+	// fields of about 449,000 (263 lines of 427 dots of 4 cycles), so a change cut them.
 	constexpr int LONG_POLYGONS = 10;
-	constexpr int NEXT_FIELD_POLYGONS = 5;
 	constexpr int FRAMES_SHORT = 2;
 
 	// The SH7604's instruction codes (hardware manual, tables 2.12-2.16).
@@ -217,41 +211,32 @@ namespace
 
 int main()
 {
-	// Short lists, each ended in its field: the draw end command alone, then 8, 64 and 400 polygons of 16 x 16. The
-	// program writes PTMR at the field's start, before the frame change one line on (vdp1.h's VDP1_CHANGE_LINE), which
-	// in 1-cycle mode would cut any list longer than the 1,500 cycles or so left of that line: with no change asked
-	// for, each one has the field.
+	// Short lists: the draw end command alone, then 8, 64 and 400 polygons of 16 x 16, with no change asked for. Each
+	// reaches its draw end in its field, at the count of the list with no polygons.
 	const int counts[] = { 0, 8, 64, 400 };
-	uint32_t before = 0;
+	uint32_t first = 0;
 	for(size_t i = 0; i < sizeof counts / sizeof counts[0]; i++)
 	{
 		const std::vector<Field> f = run(listOf(counts[i], SMALL_SIDE, false), FBCR_NO_CHANGE, FRAMES_SHORT);
 		const std::string name = std::to_string(counts[i]) + " polygons";
 		check(f[0].seen, name + ": the draw end comes in the field PTMR was written in");
-		if(i > 0)
-			check(f[0].count > before, name + ": the program counts " + std::to_string(f[0].count) + " loops to the draw end, more than the " +
-				std::to_string(before) + " of the list before");
-		before = f[0].count;
+		if(i == 0) first = f[0].count;
+		else
+			check(f[0].count == first, name + ": the program counts " + std::to_string(f[0].count) + " loops to the draw end, as the " +
+				std::to_string(first) + " of the draw end alone: no time is charged");
 	}
 
-	// A list longer than a field, in 1-cycle mode: the change cuts it.
+	// The screen-sized list in 1-cycle mode: the change one line into the blanking doesn't find it unfinished.
 	{
 		const std::vector<Field> f = run(listOf(LONG_POLYGONS, SCREEN_W, false), FBCR_ONE_CYCLE, 3);
-		check(!f[0].ist && !f[1].ist && !f[2].ist, "a list longer than its field, 1-cycle mode: no draw end interrupt, in three fields");
-		check((f[0].edsr & (EDSR_CEF | EDSR_BEF)) == 0, "a list longer than its field, 1-cycle mode: CEF and BEF at 0 after the change (EDSR " +
+		check(f[0].ist && f[0].seen, "ten screen-sized polygons, 1-cycle mode: the draw end in the field PTMR was written in");
+		check((f[0].edsr & EDSR_BEF) != 0, "ten screen-sized polygons, 1-cycle mode: BEF at 1 after the change, no transfer-over (EDSR " +
 			std::to_string(f[0].edsr) + ")");
 	}
-	// The same list with no change: it ends in the next field.
-	{
-		const std::vector<Field> f = run(listOf(NEXT_FIELD_POLYGONS, SCREEN_W, false), FBCR_NO_CHANGE, 3);
-		check(!f[0].ist, "a list longer than its field, no change: no draw end in its first field");
-		check(f[1].ist && f[1].seen, "a list longer than its field, no change: its draw end in the next field");
-		check((f[1].edsr & EDSR_CEF) != 0, "a list longer than its field, no change: CEF at 1 after its draw end");
-	}
-	// A table that links to itself: no draw end to fetch.
+	// A table that links to itself: no draw end to fetch, and the machine runs its three fields.
 	{
 		const std::vector<Field> f = run(listOf(1, SMALL_SIDE, true), FBCR_NO_CHANGE, 3);
-		check(!f[2].ist && (f[2].edsr & EDSR_CEF) == 0, "a list that links to itself: no draw end and CEF at 0 after three fields (EDSR " +
+		check(f.size() == 3 && !f[2].ist && (f[2].edsr & EDSR_CEF) == 0, "a list that links to itself: no draw end and CEF at 0 after three fields (EDSR " +
 			std::to_string(f[2].edsr) + ")");
 	}
 	powerOff();

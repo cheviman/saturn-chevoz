@@ -1,7 +1,7 @@
 /**
  *    Name:         vdp1.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.8
+ *    Version:      0.1.9
  *    Created:      17-11-2026
  *    Modified:     03-12-2026
  *    Author:       Sebastian Toyos
@@ -829,7 +829,14 @@ bool Vdp1::_drawCommands(double budget, int64_t until)
 	{
 		if(timed && this->_drawAt >= until)
 		{
-			this->_drawAddr = addr; this->_drawGuard = 0; this->_drawReturn = addrReturn;
+			this->_drawAddr = addr; this->_drawGuard = guard; this->_drawReturn = addrReturn;
+			return false;
+		}
+		// A loop (vdp1.h's VDP1_VRAM_TABLES): the drawing waits, unfinished, for the change or a new start.
+		if(timed && guard++ >= VDP1_VRAM_TABLES)
+		{
+			this->_drawAddr = addr; this->_drawGuard = guard; this->_drawReturn = addrReturn;
+			this->_drawAt = this->_drawUntil;
 			return false;
 		}
 		if(timed) this->_setReg(VDP1_COPR, static_cast<uint16_t>((addr >> 3) & 0xFFFF));   // its fetch starts now
