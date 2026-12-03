@@ -4,7 +4,7 @@
  *                  panel, built only with SATURN_DEV_LAYER, drawn on top of the user layer.
  *    Version:      0.1.0
  *    Created:      29-11-2026
- *    Modified:     29-11-2026
+ *    Modified:     03-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "app/ui_dev.h"
@@ -98,6 +98,14 @@ namespace app
 		ImGui::TextColored(dim, "rate");
 		ImGui::TableNextColumn();
 		ImGui::Text("%.2f fps", app.core->rate());
+		ImGui::TableNextRow();
+		ImGui::TableNextColumn();
+		ImGui::TextColored(dim, "audio lead");
+		ImGui::TableNextColumn();
+		if(app.core->audioLeadMs() < 0.0)
+			ImGui::TextUnformatted("-");
+		else
+			ImGui::Text("%.1f ms, %lld dry", app.core->audioLeadMs(), (long long)app.core->audioDryCount());
 		ImGui::TableNextRow();
 		ImGui::TableNextColumn();
 		ImGui::TextColored(dim, "disc");

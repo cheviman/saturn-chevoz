@@ -18,6 +18,31 @@ else()
 	add_compile_options(-Wall -Wextra)
 endif()
 
+# Profile-guided optimisation (#366), off by default: GENERATE builds programs that write a profile as they run, USE
+# builds them with it. The runs in between are the builder's own discs, composing every frame (--frame-hashes), as the
+# window does: code the training never ran is optimised for size (docs/decisions.md has the steps and the numbers).
+# Both turn link-time optimisation on, which the profile needs. //? GCC and Clang flags not run here, only MSVC.
+set(SATURN_EMU_PGO "OFF" CACHE STRING "Profile-guided optimisation of the emulator: OFF, GENERATE or USE")
+set_property(CACHE SATURN_EMU_PGO PROPERTY STRINGS OFF GENERATE USE)
+if(NOT SATURN_EMU_PGO STREQUAL "OFF")
+	if(NOT SATURN_EMU_PGO MATCHES "^(GENERATE|USE)$")
+		message(FATAL_ERROR "SATURN_EMU_PGO is OFF, GENERATE or USE, not '${SATURN_EMU_PGO}'")
+	endif()
+	set(CMAKE_INTERPROCEDURAL_OPTIMIZATION ON)
+	if(MSVC)
+		# /GENPROFILE writes the profile beside the program, /USEPROFILE reads it from there.
+		if(SATURN_EMU_PGO STREQUAL "GENERATE")
+			add_link_options(/GENPROFILE)
+		else()
+			add_link_options(/USEPROFILE)
+		endif()
+	else()
+		string(TOLOWER ${SATURN_EMU_PGO} PGO_STEP)
+		add_compile_options(-fprofile-${PGO_STEP})
+		add_link_options(-fprofile-${PGO_STEP})
+	endif()
+endif()
+
 # The core: no platform dependencies, so the headless runs and the tests build anywhere.
 # vdp1_worker / vdp2_worker are out: the native core runs the VDPs in line, like htmlsaturn's
 # headless.mjs (the browser workers only move them off the page's thread)
