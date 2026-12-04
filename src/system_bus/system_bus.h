@@ -505,7 +505,7 @@ public:
     bool smpcSoundOn = false;
     bool smpcCdOn = false;
     // CDOFF holds the CD block in reset until CDON (#280). Not !smpcCdOn: the block is on at power on (ST-169-R1
-    // p.2, Table 1.1, "CD Block ON Status") while CDRES reads 0 there.
+    // p.2, Table 1.1, "CD Block ON Status") while CDRES reads 0 there, as the console's first INTBACK read it (#420).
     bool smpcCdHeld = false;
     // The command whose effect is applied when its time ends and not at the COMREG write: SYSRES, CKCHG352 or
     // CKCHG320 (#278, #279). SMPC_CMD_NONE for every other.

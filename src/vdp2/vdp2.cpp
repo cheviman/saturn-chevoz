@@ -1,9 +1,9 @@
 /**
  *    Name:         vdp2.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.9
+ *    Version:      0.1.10
  *    Created:      17-11-2026
- *    Modified:     02-12-2026
+ *    Modified:     04-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -85,9 +85,10 @@ constexpr uint16_t VDP2_TVMD_DISP = 0x8000;
 //    vertical display period at all, and the video signal in the blanking interval is at blanking level, black.
 // So with no display period there is no border for BDCLMD to colour, and the frame is the blanking's black
 // whatever BDCLMD and the back screen hold. The other reading, that DISP 0 only blanks the picture and the
-// whole screen becomes border (black or the back screen by BDCLMD), is what the console decides.
-//? Black is the reading of the manual, not a measurement: sdk/tests/dispoff's disc turns the display off
-//? with a red back screen under BDCLMD 1 and then 0, and the console's photo settles it (#249).
+// whole screen becomes border (black or the back screen by BDCLMD), was ruled out on the console.
+//ok, 04-12-2026: measured on the console (Saturn + SAROO, sdk/tests/dispoff at d3d71f5, #249): with a red back
+// screen and DISP 0 the TV shows black under BDCLMD 1 and under BDCLMD 0 alike, keeping sync; the control
+// phases (DISP 1, green and blue back screens) show their colour.
 constexpr std::array<int, 3> VDP2_BLANKING_RGB = { 0, 0, 0 };
 // In double-density interlace the window's vertical coordinates drop bit 0 (Table 8.2, ST-058-R2 p.183): the
 // register's value shifted right by one is the field's line, as a frame line shifted right by one is.

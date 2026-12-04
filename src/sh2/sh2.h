@@ -5,9 +5,9 @@
  *                  A line-for-line port of htmlsaturn's sh2.js: the comments there carry the
  *                  hardware facts and are kept in sh2.cpp. The user break controller is not in
  *                  sh2.js: it is written from section 6 of the SH7604 hardware manual (#213).
- *    Version:      0.1.15
+ *    Version:      0.1.16
  *    Created:      16-11-2026
- *    Modified:     03-12-2026
+ *    Modified:     04-12-2026
  *    Author:       Sebastian Toyos
  */
 #pragma once
@@ -218,7 +218,9 @@ public:
 	std::array<uint8_t, 64> cacheLru;        // each entry's six bits of LRU information (8.4.5, p. 222)
 	bool cacheOn;                            // CCR's CE as the last write to CCR landed
 	uint8_t cacheCcr;                        // CCR as it landed: W1-W0, TW, OD, ID, CE
-	uint32_t ccrDelay = 0;                   // instructions left before a CCR write lands (#242); 0: none pending
+	uint32_t ccrDelay = 0;                   // at most the instructions left before a CCR write lands (#242, #422); 0: none pending
+	uint32_t ccrLong = 0;                    // the longword of the last fetch since a CCR write waits (#422)
+	uint32_t ccrHits = 0;                    // the cache hits of another longword since that write (#422)
 	bool cacheThroughRead = false;           // TAS.B's read: cache-through whatever its partition (8.4.4, p. 221)
 	int32_t icLastLine;                      // the fetch shortcut: the last line a fetch hit (addr >> 4), -1 for none
 	// #227: what the last instructions' accesses owe a fetch three on (8 bits each, the last one fetched before
