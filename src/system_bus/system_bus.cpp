@@ -262,6 +262,7 @@ saturn::SystemBus::SystemBus() {
     intbackBit7 = -1;
     intbackAwaitVblankOut = false;
     intbackCollecting = false;
+    intbackVblankOutLatency = 0;
     // States the BIOS turns on/off by command and queries in the status.
     smpcSlaveOn = false;     // second SH-2
     smpcDotsel = 0;          // 0 = 320 pixels wide, 1 = 352 (CKCHG320/352)
@@ -1389,13 +1390,13 @@ uint8_t SystemBus::_intbackPeripheral(bool fresh)
 // (SMPC): the batch with NPE 0 closes the phase, and its interrupt lowers SF; a batch with NPE 1 leaves SF busy for
 // the CONTINUE or BREAK (p.43, p.50). The native used to keep the phase open after the last batch and collect again
 // at every later toggle of IREG0 bit 7, so one INTBACK served a program for good (#281).
-void SystemBus::_intbackBatch()
+void SystemBus::_intbackBatch(double latency)
 {
 	const uint8_t sr = this->_intbackPeripheral(this->intbackStreamSent >= this->intbackStream.size());
 	this->smpc[0x61] = sr;
 	this->smpc[0x63] = 0x01;
 	const bool more = (sr & SR_NPE) != 0;
-	this->smpcPending = SmpcPending{ SMPC_LATENCY_CMD, true, more };
+	this->smpcPending = SmpcPending{ latency, true, more };
 	if(!more)
 	{
 		// the phase is over; SF waits for the interrupt above (smpcTick)
@@ -1416,6 +1417,7 @@ void SystemBus::_intbackEnd()
 	this->intbackBit7 = -1;
 	this->intbackAwaitVblankOut = false;
 	this->intbackCollecting = false;
+	this->intbackVblankOutLatency = 0;
 	this->intbackStream.clear();
 	this->intbackStreamSent = 0;
 	this->smpcPending = std::nullopt;
@@ -4562,9 +4564,8 @@ void SystemBus::vblankIn()
 	tvstat |= 0x0008;
 	// An INTBACK's peripheral collection not completed by V-BLANK-IN is over (time over, ST-169-R1 p.50, #281); one
 	// whose collection hasn't begun (issued after V-BLANK-OUT) still waits for the next V-BLANK-OUT.
-	//? An INTBACK issued outside the window the manual gives it (V-BLANK, from 300 us after V-BLANK-IN to V-BLANK-OUT,
-	//? p.17) is not described: one for the peripherals alone issued with the display active collects at once (the
-	//? INTBACK case of _mmioWriteDevice); the continue of one with the status waits for the next V-BLANK-OUT.
+	// An INTBACK for the peripherals alone issued with the display active has its time from the console (#426, the
+	// INTBACK case of _mmioWriteDevice); the continue of one with the status waits for the next V-BLANK-OUT.
 	if(this->intbackPeriphPending && this->intbackCollecting) this->_intbackEnd();
 	_scuDmaPerEvent(0);   // DMA channels armed on VBlank-IN
 	_scuIrq(0, 0xF, 0x40);
@@ -4591,7 +4592,10 @@ void SystemBus::vblankOut()
 		if(this->intbackAwaitVblankOut)
 		{
 			this->intbackAwaitVblankOut = false;
-			this->_intbackBatch();
+			const double latency = (this->intbackVblankOutLatency > 0) ? this->intbackVblankOutLatency
+				: static_cast<double>(SMPC_LATENCY_CMD);
+			this->intbackVblankOutLatency = 0;
+			this->_intbackBatch(latency);
 		}
 	}
 	// The Timer 0 line counter starts from zero every frame and is compared
@@ -5929,27 +5933,59 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 						{
 							this->intbackPeriphPending = true;
 							this->intbackBit7 = -1;
-							// Issued in the window of p.17 (V-BLANK, after V-BLANK-IN + 300 us): the first batch,
-							// with its SR and interrupt, at V-BLANK-OUT (vblankOut); SF busy till then. The window is
-							// p.17's, figure 2.5's ("During V-BLANK") and p.56's for the optimized collection; p.56's
-							// paragraph for the collection not optimized says "after 300 us prior to V-BLANK-IN",
-							// the one place that reaches into the display: three against one.
-							// Issued with the display active (TVSTAT VBLANK 0, ST-058-R2 p.22), outside that window,
-							// the collection starts now and the batch comes at the command's latency (#322's report).
-							// The manual doesn't describe this case (p.17, pp.55-56 give only the window). A game
-							// is the evidence: X-Men vs. Street Fighter issues it in its V-BLANK-OUT handler, and
-							// its main loop then waits on SF for about 262,000 cycles at 28.6 MHz before it gives
-							// up and calls the BIOS. It runs on the console, so the console answers well before
-							// the next V-BLANK-OUT (478,700 cycles). Waiting for that V-BLANK-OUT sent the game
-							// back to the BIOS at frame ~1340 once #279 moved its phase.
-							//? The exact time is not measured: the batch takes SMPC_LATENCY_CMD as every batch
-							//? does, and the game's wait is its upper bound. A console probe is proposed (#322's
-							//? report).
-							if(this->tvstat & BUS_TVSTAT_VBLANK) this->intbackAwaitVblankOut = true;
+							this->intbackVblankOutLatency = 0;
+							// Its first batch, with its SR and interrupt, when the console gives it (#426, measured
+							// with intback_display through SAROO; the figures at SMPC_PERIPH_COLLECT_US):
+							// - OPE 1, not optimized, issued in V-BLANK (TVSTAT VBLANK 1, ST-058-R2 p.22): the
+							//   collection begins at V-BLANK-OUT (ST-169-R1 p.56) and ends SMPC_PERIPH_COLLECT_US
+							//   later;
+							// - OPE 1 issued with the display active: SMPC_PERIPH_AT_ONCE_US after the command,
+							//   wherever in the display. The manual gives the INTBACK only the window of p.17 and
+							//   p.56; X-Men vs. Street Fighter issues it in its V-BLANK-OUT handler (#281, #322);
+							// - OPE 0, optimized: SMPC_PERIPH_OPTIMIZED_MARGIN_US before the next V-BLANK-IN
+							//   (p.55-56: the collection placed as close to V-BLANK-IN as it can be, with a 1 ms
+							//   margin), or SMPC_PERIPH_OPTIMIZED_AT_ONCE_US after the command if that point is
+							//   nearer than that.
+							//? The manual's optimization measures the first collection and places the next ones
+							//? (p.56); the console gave every INTBACK the optimized point, the first of the disc's
+							//? included, so the native has no first unoptimized one. Issued 16 lines into V-BLANK
+							//? (the window), 7 of 8 runs were not measured one by one: the latest answered at the
+							//? optimized point (VCNT 207) and the earliest about 90 lines before it. Not modelled.
+							//? Only a pad on port 1 and nothing on port 2 measured: a port's collection time by
+							//? kind and count of peripherals is not.
+							// The SMPC's time is counted by segment (Machine::advancePeripherals ticks the whole
+							// segment the CPU ran, from its start): the part of it run before this write is added, or
+							// the batch came that much early (measured: 44 ticks of 32 cycles early at line 16).
+							//? The interrupt still comes at the end of the segment it falls in, up to a line late (#454).
+							const double inSegment = this->plan
+								? static_cast<double>(std::max<int64_t>(0, this->plan->cycleAlive() - this->plan->cycle)) : 0.0;
+							if(ireg1 & SMPC_IREG1_OPE)
+							{
+								if(this->tvstat & BUS_TVSTAT_VBLANK)
+								{
+									this->intbackAwaitVblankOut = true;
+									this->intbackVblankOutLatency = SMPC_PERIPH_COLLECT_US * cyclesPerUs;
+								}
+								else
+								{
+									this->intbackCollecting = true;
+									this->_intbackBatch(SMPC_PERIPH_AT_ONCE_US * cyclesPerUs + inSegment);
+								}
+							}
 							else
 							{
+								const double atOnce = SMPC_PERIPH_OPTIMIZED_AT_ONCE_US * cyclesPerUs;
+								double latency = atOnce;
+								// The frame runs from V-BLANK-IN to the next (Machine::runFrame), so the next
+								// V-BLANK-IN is the frame's end, after the V-BLANK-OUT of an INTBACK issued in V-BLANK.
+								if(this->plan && this->plan->cyclesPerFrame > 0)
+								{
+									const double toVblankIn = static_cast<double>(this->plan->frameStart
+										+ this->plan->cyclesPerFrame - this->plan->cycleAlive());
+									latency = std::max(atOnce, toVblankIn - SMPC_PERIPH_OPTIMIZED_MARGIN_US * cyclesPerUs);
+								}
 								this->intbackCollecting = true;
-								this->_intbackBatch();
+								this->_intbackBatch(latency + inSegment);
 							}
 						}
 						break;
@@ -5992,9 +6028,11 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 				// at its default because it read the "320m" of p.12 as the status's time, which the games' ~0.8
 				// INTBACK a frame rule out; p.17 and p.36 make 320 ms the maximum of the whole INTBACK (#276).
 				this->smpc[0x63] = 0x01;              // SF = busy
-				// An INTBACK for peripherals alone gives its first signal with its first batch, at V-BLANK-OUT
-				// (#281); with the status first, the status's interrupt leaves SF busy for the peripherals (p.43).
-				if(cmd == SMPC_CMD_INTBACK && !intbackStatus && this->intbackPeriphPending) return;
+				// An INTBACK for peripherals alone gives its first signal with its first batch, which the INTBACK case
+				// timed (#281, #426); with the status first, the status's interrupt leaves SF busy for the
+				// peripherals (p.43). Asked by IREG1's PEN, not by intbackPeriphPending: a batch with no data after
+				// it has already closed the phase, and its time was overwritten here by SMPC_LATENCY_CMD.
+				if(cmd == SMPC_CMD_INTBACK && !intbackStatus && (this->smpc[0x03] & 0x08)) return;
 				const auto itTime = SMPC_TIME_US.find(cmd);
 				double latency = SMPC_LATENCY_CMD;
 				if(intbackStatus) latency = SMPC_TIME_INTBACK_STATUS_US * cyclesPerUs;

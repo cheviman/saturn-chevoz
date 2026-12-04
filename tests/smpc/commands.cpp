@@ -2,20 +2,22 @@
  *    Name:         commands.cpp
  *    Description:  The SMPC's command set (ST-169-R1): each command's code in OREG31, its minimum time, its
  *                  state effects (slave, sound, CD, clock, NMI, reset), and the INTBACK status and peripheral
- *                  batches (#276), when the INTBACK's peripheral phase begins and ends (#281, #322), and what SYSRES
+ *                  batches (#276), when the INTBACK's peripheral phase begins and ends (#281, #322) and when an
+ *                  INTBACK for the peripherals alone answers on the console (#426), and what SYSRES
  *                  (#278), the clock change (#279) and CDON/CDOFF (#280) do to the console. The expected bytes
  *                  and times are written from ST-169-R1's tables and pages, not from what the emulator does. What
  *                  the manual gives and the native doesn't do yet is printed OPEN with its issue and is not a
  *                  failure.
- *    Version:      0.2.2
+ *    Version:      0.2.3
  *    Created:      28-11-2026
- *    Modified:     03-12-2026
+ *    Modified:     04-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "machine/machine.h"
 #include "system_bus/system_bus.h"
 #include "sh2/sh2.h"
 #include "cd/cd.h"
+#include "scheduler/scheduler.h"
 
 #include <cmath>
 #include <cstdint>
@@ -79,6 +81,8 @@ namespace
 	constexpr uint8_t IREG0_STATUS = 0x01;
 	constexpr uint8_t IREG1_NO_PERIPHERALS = 0x00;
 	constexpr uint8_t IREG1_PEN = 0x08;
+	// IREG1's OPE (bit 1, p.38): 1, the acquisition time not optimized; the collection begins at V-BLANK-OUT (p.56)
+	constexpr uint8_t IREG1_OPE = 0x02;
 	constexpr uint8_t IREG2_INTBACK = 0xF0;
 
 	// The SR (p.39 for the status, figure 3.13 on p.66 for peripheral data): status 0 1 PDE RESB; peripheral data
@@ -938,7 +942,7 @@ int main()
 			check("INTBACK collects the peripherals from V-BLANK-OUT (p.17, p.56)", what);
 		}
 
-		// an INTBACK for the peripherals alone issued in V-BLANK, p.17's window: no interrupt and SF busy until
+		// an INTBACK for the peripherals alone issued in V-BLANK, p.17's window, not optimized (p.56): no interrupt and SF busy until
 		// V-BLANK-OUT, then the batch
 		{
 			auto bus = std::make_unique<saturn::SystemBus>();
@@ -948,7 +952,7 @@ int main()
 			bus->vblankIn();
 			bus->scuRegs[SCU_IST_OFFSET] = 0;
 			bus->writeByte(IREG0, 0x00);
-			bus->writeByte(IREG1, IREG1_PEN);
+			bus->writeByte(IREG1, IREG1_PEN | IREG1_OPE);
 			bus->writeByte(IREG2, IREG2_INTBACK);
 			issue(*bus, CMD_INTBACK);
 			bus->smpcTick(SETTLE_CYCLES);
@@ -966,29 +970,88 @@ int main()
 			check("INTBACK for peripherals alone waits for V-BLANK-OUT (p.17, p.56)", what);
 		}
 
-		// an INTBACK for the peripherals alone issued with the display active, outside p.17's window, which the
-		// manual doesn't describe: the collection starts at once and the batch comes at the command's latency, with
-		// no V-BLANK-OUT in between. X-Men vs. Street Fighter issues it in its V-BLANK-OUT handler and waits on SF
-		// for about 262,000 cycles, well short of the next V-BLANK-OUT, and runs on the console (#322's report).
-		// The control: the native of #281, which waits for the next V-BLANK-OUT, fails it.
+		// An INTBACK for the peripherals alone, timed as the console times it (#426: sdk/tests/intback_display 0.2.0
+		// through SAROO, the figures and their ranges at the native's SMPC_PERIPH_* constants). The reference is the
+		// console's: OPE 1 issued in the display answers 441-442 us after the command, wherever in it; issued in
+		// V-BLANK, 298-307 us after V-BLANK-OUT; OPE 0 answers 931-1150 us before V-BLANK-IN, or 452-454 us after a
+		// command issued later than that. A case passes if its interrupt comes within the console's range (the
+		// native's line steps aside: here the bus is ticked a cycle at a time). The control: the native of #322,
+		// which answered every one 2000 cycles after the command or V-BLANK-OUT, fails the five.
 		{
-			auto bus = std::make_unique<saturn::SystemBus>();
-			saturn::Sh2 master(*bus, "master");
-			bus->cpuMaster = &master;
-			padBus(bus);
-			bus->vblankIn();
-			bus->vblankOut();
-			bus->scuRegs[SCU_IST_OFFSET] = 0;
-			bus->writeByte(IREG0, 0x00);
-			bus->writeByte(IREG1, IREG1_PEN);
-			bus->writeByte(IREG2, IREG2_INTBACK);
-			issue(*bus, CMD_INTBACK);
-			bus->smpcTick(SETTLE_CYCLES);
-			std::string what;
-			if(!smpcIrq(*bus)) what = "no interrupt without a V-BLANK-OUT";
-			else if(bus->readByte(SR) != SR_PERIPHERAL_LAST) what = "SR 0x" + hex(bus->readByte(SR)) + ", expected 0x" + hex(SR_PERIPHERAL_LAST);
-			else if((bus->readByte(SF) & 1) != 0) what = "SF 1 after the only batch";
-			check("INTBACK for peripherals alone issued in the display collects at once (outside p.17's window)", what);
+			struct Case
+			{
+				const char* name;
+				uint8_t ireg1;
+				bool inVblank;        // issued in V-BLANK (after VBLANK-IN), else in the display
+				int32_t line;         // lines after the edge
+				bool fromVblankOut;   // the range counts from V-BLANK-OUT, else from the command
+				bool beforeVblankIn;  // the range counts back from the next V-BLANK-IN
+				double lowUs, highUs;
+			};
+			const Case cases[] = {
+				{ "OPE 1 issued at display line 16 answers 441-442 us after the command", IREG1_PEN | IREG1_OPE, false, 16, false, false, 440.6, 441.8 },
+				{ "OPE 1 issued at display line 112 answers 441-442 us after the command", IREG1_PEN | IREG1_OPE, false, 112, false, false, 440.6, 441.8 },
+				{ "OPE 1 issued in V-BLANK answers 298-307 us after V-BLANK-OUT", IREG1_PEN | IREG1_OPE, true, 16, true, false, 297.7, 307.2 },
+				{ "OPE 0 issued at display line 16 answers 931-1150 us before V-BLANK-IN", IREG1_PEN, false, 16, false, true, 931.0, 1150.3 },
+				{ "OPE 0 issued at display line 112 answers 931-1150 us before V-BLANK-IN", IREG1_PEN, false, 112, false, true, 931.0, 1150.3 },
+				{ "OPE 0 issued 2 lines into V-BLANK answers 931-1150 us before the next V-BLANK-IN", IREG1_PEN, true, 2, false, true, 931.0, 1150.3 },
+				{ "OPE 0 issued at display line 222 answers 452-454 us after the command", IREG1_PEN, false, 222, false, false, 452.5, 453.7 },
+			};
+			for(const Case& c : cases)
+			{
+				auto bus = std::make_unique<saturn::SystemBus>();
+				saturn::Sh2 master(*bus, "master");
+				bus->cpuMaster = &master;
+				saturn::Scheduler plan{};
+				bus->connectScheduler(&plan);
+				padBus(bus);
+				const int64_t perLine = bus->cyclesPerLine;
+				const int64_t lines = bus->linesPerFrame;
+				const int64_t visible = bus->linesVisibleTv();
+				const int64_t blank = lines - visible;
+				const double hz = static_cast<double>(bus->clockHz());
+				// The frame from V-BLANK-IN, as Machine::runFrame has it; plan.cycle is the clock
+				plan.cycle = 0;
+				plan.bootFrame(lines * perLine, static_cast<int32_t>(lines), static_cast<int32_t>(visible));
+				bus->vblankIn();
+				int64_t at = c.line * perLine;
+				if(!c.inVblank)
+				{
+					bus->vblankOut();
+					at += blank * perLine;
+				}
+				plan.cycle = at;
+				bus->scuRegs[SCU_IST_OFFSET] = 0;
+				bus->writeByte(IREG0, 0x00);
+				bus->writeByte(IREG1, c.ireg1);
+				bus->writeByte(IREG2, IREG2_INTBACK);
+				issue(*bus, CMD_INTBACK);
+				// The cycle the interrupt comes at, ticked a cycle at a time, with V-BLANK-OUT at its own
+				const int64_t vblankOutAt = blank * perLine;
+				const int64_t vblankInAt = lines * perLine;
+				int64_t irqAt = -1;
+				for(int64_t t = at; t < at + lines * perLine && irqAt < 0; t++)
+				{
+					if(c.inVblank && t == vblankOutAt) bus->vblankOut();
+					plan.cycle = t + 1;
+					bus->smpcTick(1);
+					if(smpcIrq(*bus)) irqAt = t + 1;
+				}
+				std::string what;
+				if(irqAt < 0) what = "no interrupt in a field";
+				else
+				{
+					double us = 0;
+					if(c.beforeVblankIn) us = static_cast<double>(vblankInAt - irqAt) * 1e6 / hz;
+					else if(c.fromVblankOut) us = static_cast<double>(irqAt - vblankOutAt) * 1e6 / hz;
+					else us = static_cast<double>(irqAt - at) * 1e6 / hz;
+					if(us < c.lowUs || us > c.highUs)
+						what = std::to_string(us) + " us, the console's " + std::to_string(c.lowUs) + "-" + std::to_string(c.highUs);
+					else if(bus->readByte(SR) != SR_PERIPHERAL_LAST) what = "SR 0x" + hex(bus->readByte(SR)) + ", expected 0x" + hex(SR_PERIPHERAL_LAST);
+					else if((bus->readByte(SF) & 1) != 0) what = "SF 1 after the only batch";
+				}
+				check((std::string("INTBACK for peripherals alone, ") + c.name + " (#426)").c_str(), what);
+			}
 		}
 
 		// time over: the collection began at V-BLANK-OUT and V-BLANK-IN came with no continue
