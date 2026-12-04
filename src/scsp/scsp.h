@@ -1,9 +1,9 @@
 /**
  *    Name:         scsp.h
  *    Description:  Sega Saturn SCSP (Sound Control and Synthesis Processor); a line-for-line port of htmlsaturn's scsp.js.
- *    Version:      0.4.2
+ *    Version:      0.4.3
  *    Created:      16-11-2026
- *    Modified:     02-12-2026
+ *    Modified:     04-12-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -186,10 +186,11 @@ public:
     // Slots
     ScspSlot slots[32];
 
-    // Stereo ring buffer
+    // Stereo ring buffer. Silent from the start, as scsp.js's Float32Arrays were: the state saves it whole, entries
+    // never written included (see cddaBuf).
     static constexpr int CAP = 16384;
-    float bufLeft[CAP];
-    float bufRight[CAP];
+    float bufLeft[CAP] = {};
+    float bufRight[CAP] = {};
     int writePos;
     int posRead;
     int count;
@@ -239,8 +240,9 @@ public:
     bool activeDsp;
     bool dspOptimize;
 
-    // CDDA
-    uint8_t cddaBuf[2 * 75 * 2352];
+    // CDDA. Zeroed from the start, as scsp.js's Uint8Array was: the state saves it whole, sectors never written
+    // included, and what the heap left there made two power-ons' states differ (debug_observe on Linux, #11).
+    uint8_t cddaBuf[2 * 75 * 2352] = {};
     int cddaNextEnt;
     int cddaRemaining;
     // Samples the external input still waits before it reads a stream that starts with the ring empty (#180).
