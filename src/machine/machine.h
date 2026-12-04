@@ -14,6 +14,7 @@
 #include "system_bus/system_bus.h"
 #include "vdp1/vdp1.h"
 #include "vdp2/vdp2.h"
+#include "vdp2_worker/vdp2_worker.h"
 #include "m68k/m68k.h"
 #include "machine/state_io.h"
 #include "cd/cd.h"
@@ -39,12 +40,6 @@ namespace machine
 	{
 		explicit DiscError(const std::string& what) : std::runtime_error(what) {}
 	};
-
-	// TVMD (VDP2 180000H, ST-058-R2 p. 16): LSMD bits 7-6, 3 = double-density interlace (#211).
-	const uint32_t HEADLESS_TVMD = 0x00;
-	const int HEADLESS_LSMD_SHIFT = 6;
-	const int HEADLESS_LSMD_MASK = 0x3;
-	const int HEADLESS_LSMD_DOUBLE = 3;
 
 	struct RegionInfo
 	{
@@ -159,5 +154,13 @@ namespace machine
 	// Composes the frame into vdp2->fb (RGBA, vdp2->width x vdp2->height). False with the reason when the VDP1's
 	// compose throws; displayOff says whether TVMD's DISP was 0 (the frame is then the blanking's colour, #249).
 	bool composeFrame(bool& displayOff, std::string& error);
+	// The same composition of the machine as it is now, on the composing thread (#441): returns once the thread has
+	// copied what it reads, having waited for the frame before, and `done` gets the frame there. The core goes on
+	// meanwhile; vdp2->fb is not the frame until finishFrames(). saveState() calls that itself.
+	bool composeFrameApart(vdp2_worker::FrameDone done, std::string& error);
+	// Waits for the frames composed apart and leaves the VDPs' buffers as composing them in line would have.
+	bool finishFrames(std::string& error);
+	// Waits for the frame in hand without giving anything back: before what its `done` writes into goes away.
+	void abandonFrames();
 }
 }

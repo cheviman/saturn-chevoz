@@ -177,6 +177,50 @@ Vdp2::Vdp2(SystemBus* bus)
     this->fieldForced = -1;
 }
 
+// --- The composing thread's copies (#441) ---
+
+// The frame's buffers and the state composing leaves: what the save state walks (vdp2_state.cpp) less the inputs and
+// the caller's settings. A target of another size keeps it, with the buffers' contents carried over it, as a resize
+// after composing in line leaves them.
+void Vdp2::copyOutput(const Vdp2& from)
+{
+	const int keepWidth = this->width, keepHeight = this->height;
+	const bool resized = keepWidth != from.width || keepHeight != from.height;
+	this->width = from.width;
+	this->height = from.height;
+	this->fb = from.fb;
+	this->_alpha = from._alpha;
+	this->priorities = from.priorities;
+	this->shadowOk = from.shadowOk;
+	this->_offsetTop = from._offsetTop;
+	this->fbBeforeOffset = from.fbBeforeOffset;
+	this->_images = from._images;
+	this->_lncOfPixel = from._lncOfPixel;
+	this->_gradDots = from._gradDots;
+	this->_gradOn = from._gradOn;
+	this->_pix = from._pix;
+	this->spriteShown = from.spriteShown;
+	this->spriteLineColor = from.spriteLineColor;
+	this->_field = from._field;
+	this->_fieldStart = from._fieldStart;
+	this->_fieldStep = from._fieldStep;
+	this->_fb32 = from._fb32;
+	if(resized) this->_resize(keepWidth, keepHeight);
+}
+
+// The size configureResolution() gave (a VRESO of 11B keeps the height there was), the rotation tables as each line
+// read them (#131), and the caller's settings.
+void Vdp2::copyComposeInput(const Vdp2& from)
+{
+	this->_resize(from.width, from.height);
+	this->_rotLatch = from._rotLatch;
+	this->layersOff = from.layersOff;
+	this->ignorePriority = from.ignorePriority;
+	this->bandStart = from.bandStart;
+	this->bandStep = from.bandStep;
+	this->fieldForced = from.fieldForced;
+}
+
 // --- Low-level readers (READ ONLY on the bus) ---
 
 // Reads a 16-bit VDP2 register (big-endian). 'o' is the offset within

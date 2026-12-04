@@ -94,6 +94,10 @@ loads what run 1 wrote in run 2, and checks the controls against images it compu
 py tests/compare/backup_images.py build/saturn_headless <bios> <roms dir> <work dir>
 ```
 
+The window and `--frame-hashes` compose each frame on a thread apart from the core (#441, `src/vdp2_worker`): the
+thread gets a copy of what the composition reads at the frame's end, so the frames, the trace and the save state are
+the ones of composing in line, which `saturn_headless --compose-inline` still does, for measuring the thread.
+
 `saturn` powers the machine on again in the same process for each disc (#332). Run without a window it takes several
 discs, each `--disc` with its own `--frame-hashes`, and `--end-state <file>` writes one line a disc: its last frame's
 `--trace` fields from `f=` to `rt=` (both CPUs, the memories' hashes, the clock). `tests/compare/power_on_again.py`

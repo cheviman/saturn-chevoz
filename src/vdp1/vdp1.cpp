@@ -491,6 +491,40 @@ void Vdp1::walkTo(int64_t now)
 }
 
 
+// --- The composing thread's copies (#441) ---
+
+// What publishSpriteLayer() leaves in the VDP1: its scratch, which the state holds. The bank's geometry and the colour RAM mode are not
+// copied: configureOutput() set them on the machine's VDP1, and the core's drawing may have set them again since.
+void Vdp1::copyOutput(const Vdp1& from)
+{
+	this->_spi = from._spi;
+	this->_pris = from._pris;
+	this->_ccrs = from._ccrs;
+}
+
+// What publishSpriteLayer() and publishSpriteWindow() read of the VDP1 itself: the display bank, FBCR's bits at the switch and
+// since, and the output's size (a VRESO of 11B keeps the height there was).
+void Vdp1::copyComposeInput(const Vdp1& from)
+{
+	this->_fbDisplay = from._fbDisplay;
+	this->_fbcrSwitch = from._fbcrSwitch;
+	this->_fbcrDisplay = from._fbcrDisplay;
+	this->workerMode = from.workerMode;
+	if(this->width != from.width || this->height != from.height)
+	{
+		this->width = from.width;
+		this->height = from.height;
+		this->fb.resize(static_cast<size_t>(this->width) * this->height * 4);
+	}
+}
+
+void Vdp1::configureOutput()
+{
+	this->_configureGeometry();
+	this->_configureResolutionTv();
+	this->_cramMode = this->_readModeCram();
+}
+
 // The sprite window's source (#132): the VDP2 takes the sprite window from the most significant bit of the
 // sprite data it reads from the VDP1's framebuffer (ST-058-R2 p.187, Figure 8.5), so before the VDP2 renders,
 // bus.vdp2SpriteWin gets, per screen pixel, that bit of the display bank's word under it, read as

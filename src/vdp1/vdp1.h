@@ -290,6 +290,11 @@ public:
     // The VDP2 buffers are per pixel and may be absent (null in the JS): pointers, nullptr = absent
     // The sprite window's source for the VDP2: the MSB of the display bank's word under each screen pixel (#132).
     void publishSpriteWindow();
+    // The composing thread's copies (#441, vdp2_worker): what composing a frame writes, what the core writes that
+    // composing reads, and the part of composing that changes what the machine can read afterwards.
+    void copyOutput(const Vdp1& from);
+    void copyComposeInput(const Vdp1& from);
+    void configureOutput();
     // #294: the sprite layer's dot under each screen pixel, decoded from the display bank by SPCTL, PRISA-PRISD,
     // CCRSA-CCRSD and SDCTL, for the VDP2 to compose among its images (Vdp2::spriteDots, before Vdp2::render)
     void publishSpriteLayer(std::vector<Vdp2SpriteDot>& dots);
