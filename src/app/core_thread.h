@@ -3,7 +3,7 @@
  *    Description:  The machine on its own thread for saturn's window (#261): it runs frames paced by the audio,
  *                  has each one composed on the composing thread (#441) and the newest handed to the interface,
  *                  which draws it on the GPU.
- *    Version:      0.3.0
+ *    Version:      0.3.1
  *    Created:      29-11-2026
  *    Modified:     04-12-2026
  *    Author:       Sebastian Toyos
@@ -91,6 +91,7 @@ namespace app
 		bool takeFrame(Frame& out);
 		// Why the run stopped by itself (a compose error), empty while it runs.
 		std::string failure() const;
+		// The machine's frame count, once that frame was handed over: takeFrame() then has it or a later one.
 		int64_t frameCount() const { return frames.load(); }
 		// Frames per second the machine ran over the last second of wall time.
 		double rate() const { return fps.load(); }
