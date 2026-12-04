@@ -5,7 +5,7 @@
 #               B's whole stdout (--trace's line every frame, audio included) and its frame hashes must be byte for
 #               byte those of B in a fresh process. The control: B run twice in fresh processes must agree, or the
 #               comparison means nothing.
-# Version:      0.1.0
+# Version:      0.1.1
 # Created:      04-12-2026
 # Modified:     04-12-2026
 # Author:       Sebastian Toyos
@@ -57,6 +57,9 @@ def main(argv):
 	ap.add_argument("first")
 	ap.add_argument("second")
 	args = ap.parse_args(argv[1:])
+	# Windows' CreateProcess does not find a program given as a relative path with '/' (WinError 2), which the joint
+	# run passes: the path is made absolute here, as on Linux and macOS it already works either way.
+	args.headless = os.path.abspath(args.headless)
 	if args.frames < 1 or args.first_frames < 1:
 		sys.stderr.write("power_on_first.py: positive frame counts\n")
 		return 2

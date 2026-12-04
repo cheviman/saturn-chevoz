@@ -5,9 +5,9 @@
 #               alone in a fresh process: its frame hashes, and the machine's state at its last frame (the CPUs, the
 #               memories, the clock: saturn_headless --trace's fields). The fresh process is the reference, and its
 #               control is the same disc run twice in fresh processes, which must agree.
-# Version:      0.1.0
+# Version:      0.1.1
 # Created:      29-11-2026
-# Modified:     29-11-2026
+# Modified:     04-12-2026
 # Author:       Sebastian Toyos
 #
 #     py emu/tests/compare/power_on_again.py --saturn <exe> --headless <exe> --bios <file> --frames <n> --out <dir>
@@ -93,6 +93,9 @@ def main(argv):
 	ap.add_argument("--out", required=True)
 	ap.add_argument("discs", nargs="+")
 	args = ap.parse_args(argv[1:])
+	# Windows' CreateProcess does not find a program given as a relative path with '/' (WinError 2), which the joint
+	# run passes: the path is made absolute here, as on Linux and macOS it already works either way.
+	args.saturn, args.headless = os.path.abspath(args.saturn), os.path.abspath(args.headless)
 	if len(args.discs) < 2 or args.frames < 1:
 		sys.stderr.write("power_on_again.py: two discs at least, and a positive --frames\n")
 		return 2
