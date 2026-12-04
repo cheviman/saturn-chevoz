@@ -1,9 +1,9 @@
 /**
  *    Name:         vdp2.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.8
+ *    Version:      0.1.9
  *    Created:      17-11-2026
- *    Modified:     29-11-2026
+ *    Modified:     02-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -232,6 +232,11 @@ std::array<int, 3> Vdp2::_rgb555(uint16_t w)
 // (RAMCTL CRMD): 0/1 = RGB555 (word), 2 = RGB888 (long).
 std::array<int, 3> Vdp2::colorFromCram(int index, int mode)
 {
+    return Vdp2::colorOfCram(this->bus->cram, index, mode);
+}
+
+std::array<int, 3> Vdp2::colorOfCram(const std::vector<uint8_t>& cram, int index, int mode)
+{
     if(mode == 2)
     {
         // The CRAM long in mode 2 is 0x00BBGGRR: RED in the LOW bits,
@@ -241,12 +246,11 @@ std::array<int, 3> Vdp2::colorFromCram(int index, int mode)
         // Sonic showed up RED): it was another Yabause-ism, the hardware has the last word.
         // In big-endian bytes of the long: o+0=flag, o+1=B, o+2=G, o+3=R.
         int o = (index * 4) & 0xFFF;
-        const auto& c = this->bus->cram;
-        return { c[o + 3], c[o + 2], c[o + 1] };
+        return { cram[o + 3], cram[o + 2], cram[o + 1] };
     }
     int o = (index * 2) & 0xFFF;
-    uint16_t w = static_cast<uint16_t>((this->bus->cram[o] << 8) | this->bus->cram[o + 1]);
-    return this->_rgb555(w);
+    uint16_t w = static_cast<uint16_t>((cram[o] << 8) | cram[o + 1]);
+    return Vdp2::_rgb555(w);
 }
 
 // Fills a ONE BYTE PER PIXEL buffer only on the lines of the current field. Outside

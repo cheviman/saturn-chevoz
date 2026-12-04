@@ -2,9 +2,9 @@
  *    Name:         sh2.cpp
  *    Description:  The SH-2, ported line for line from htmlsaturn's sh2.js (comments kept). Its instructions'
  *                  code is in sh2-ops.h, one handler each, which execute() dispatches to (#56).
- *    Version:      0.2.12
+ *    Version:      0.2.15
  *    Created:      16-11-2026
- *    Modified:     02-12-2026
+ *    Modified:     03-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2-ops.h"
@@ -176,6 +176,7 @@ static const std::array<uint8_t, 65536> SH2_CYCLES = []()
 // offsets of the on-chip area for a longword access (table 7.2, p. 134; a word access adds 2). BCR1 (0x1E0)
 // is apart, in bcr1, for its MASTER bit.
 #define BSC_BCR2		0x1E4
+#define BSC_MCR			0x1EC	// the memory control register (table 7.2, p. 134)
 #define BSC_RTCSR		0x1F0
 #define BSC_RTCNT		0x1F4
 #define BSC_RTCOR		0x1F8
@@ -209,6 +210,19 @@ static const std::array<uint8_t, 65536> SH2_CYCLES = []()
 #define RTCSR_CKS		0x38	// CKS2-CKS0, the clock RTCNT counts
 #define RTCSR_CKS_SHIFT		3
 #define RTCSR_RW		(RTCSR_CMIE | RTCSR_CKS)	// bits 2-0 "always read 0"; CMF is only cleared
+// MCR's refresh bits (7.2.4, pp. 141-144).
+#define MCR_TRP			0x8000	// RAS precharge: 2 cycles with it set, 1 without
+#define MCR_TRAS_SHIFT		11	// TRAS1-TRAS0: 2, 3 or 4 cycles (11 is reserved)
+#define MCR_TRAS_MASK		3
+#define MCR_TRAS_CYCLES_FIRST	2	// TRAS 00's cycles
+#define MCR_RFSH		0x0008	// refresh on
+#define MCR_RMODE		0x0004	// self-refresh in place of auto-refresh
+// The auto-refresh's bus cycles (7.5.7 and figure 7.25, p. 174): PALL in Tp, a NOP after it with TRP set, REF in Trr,
+// and no command for TRAS + 2 cycles more. The BIOS's MCR (H'0078) gives the figure's six.
+#define REFRESH_PRECHARGE_ALL_CYCLES	1
+#define REFRESH_TRP_NOP_CYCLES		1
+#define REFRESH_COMMAND_CYCLES		1
+#define REFRESH_PAST_TRAS_CYCLES	2
 // The counter is 8 bits: it wraps to 0 after 255 (7.2.6, p. 147).
 #define RTC_TURN		0x100
 // The interrupt controller's registers the CMI uses: its level is IPRA bits 7-4, which set the priority
@@ -527,11 +541,13 @@ void Sh2::requestInterrupt(int32_t level, int32_t vector)
 		this->aeCpu = true;
 		this->aeLate = late;
 		// The same error at the same PC as the last one is counted without its head (#219).
-		if(this->alertAddressError != Alert::Off && !this->_warnAgain(what, size, addr, 0))
+		if(this->alertAddressError != Alert::Off && !this->_warnAgain(what, size, addr, 0) && !this->_warnCapped(what))
 		{
 			char head[128];
 			std::snprintf(head, sizeof head, "address error: %s of %u byte(s) at 0x%08X", what, size, addr);
+			const size_t keptBefore = this->warnFolded.size();
 			this->_warnKeep(what, size, addr, 0, this->_warn(head));
+			this->_warnInFamily(what, head, keptBefore);
 		}
 	}
 
@@ -603,6 +619,7 @@ void Sh2::requestInterrupt(int32_t level, int32_t vector)
 		this->halted = false;
 		this->sleeping = false;
 		this->nmiPending = false;
+		this->irqHold = false;
 		this->aeCpu = false; this->aeLate = 0; this->aeDma = false; this->aeMuted = false; this->executing = false;
 		this->inSlot = false; this->slotIllegal = false;
 		this->irqPending = {};
@@ -681,7 +698,7 @@ void Sh2::requestInterrupt(int32_t level, int32_t vector)
 		// The cache: CCR is H'00 after a reset (table 8.1, p. 214), the cache off and no CCR write pending. The
 		// arrays are not initialized by a reset (8.5.1, p. 226): the lines stay as they were.
 		this->cacheCcr = 0; this->cacheOn = false; this->ccrDelay = 0; this->icLastLine = -1;
-		this->busWait = 0; this->busCarry = 0; this->busFree = 0;   // the cycle counter starts again (#117)
+		this->busWait = 0; this->busCarry = 0; this->busFree = 0; this->writeBufFree = 0;   // the cycle counter starts again (#117)
 		// And the fetch page shortcut: between the reset and now the memory map could have
 		// changed (a new BIOS, a cartridge), and its buffer would be left hanging from the old one.
 		this->invalidateFetch();
@@ -1017,8 +1034,7 @@ static const uint32_t WDT_SHIFT[8] = { 1, 6, 7, 8, 9, 10, 12, 13 };
 	// memory's business; what a program sees is the counter, CMF and, with CMIE, the CMI interrupt. The
 	// Saturn's BIOS leaves the master's at CLK/4 with RTCOR H'36 and CMIE off (the console's sdk/tests/
 	// bus_timing, 27-11-2026: RTCSR H'0088), so its CMF is set 216 cycles after that and stays set.
-	//? The refresh cycles themselves, which hold the bus while the DRAM is refreshed (7.5.7, figure 7.25,
-	//? p. 174), are not modelled: the native's bus costs (#117) don't take them.
+	// The refresh cycles themselves hold the external bus (_refreshRecalc, _refreshed; #325).
 
 	// Recalculates the cached prescaler from RTCSR's CKS2-CKS0: at reset and when RTCSR is written.
 	void Sh2::_rtcRecalc()
@@ -1027,6 +1043,41 @@ static const uint32_t WDT_SHIFT[8] = { 1, 6, 7, 8, 9, 10, 12, 13 };
 		this->rtc.active = (cks != 0);
 		this->rtc.shift  = RTC_SHIFT[cks];
 		this->rtc.period = 1u << this->rtc.shift;
+		this->_refreshRecalc();
+	}
+
+	// What the refresh takes of the external bus, from MCR, RTCSR and RTCOR, left on the bus for both CPUs' writes: at
+	// reset, when one of the three is written and when a state is loaded. Only the master's controller refreshes: MCR's
+	// RFSH has no meaning in slave mode and always reads back as 0 (7.2.4, p. 144).
+	//? Self-refresh (RMODE 1) takes nothing here: the Saturn's software runs auto-refresh.
+	void Sh2::_refreshRecalc()
+	{
+		if(this->slave) return;
+		const auto& b = this->internalRegs;
+		const uint32_t mcr = (static_cast<uint32_t>(b[BSC_MCR + 2]) << 8) | b[BSC_MCR + 3];
+		const uint32_t cor = b[RTCOR_BYTE] ? b[RTCOR_BYTE] : RTC_TURN;
+		const bool on = this->rtc.active && (mcr & MCR_RFSH) && !(mcr & MCR_RMODE);
+		const uint32_t tras = MCR_TRAS_CYCLES_FIRST + ((mcr >> MCR_TRAS_SHIFT) & MCR_TRAS_MASK);
+		const uint32_t takes = REFRESH_PRECHARGE_ALL_CYCLES + ((mcr & MCR_TRP) ? REFRESH_TRP_NOP_CYCLES : 0)
+			+ REFRESH_COMMAND_CYCLES + tras + REFRESH_PAST_TRAS_CYCLES;
+		this->bus.refreshEvery = on ? static_cast<int64_t>(cor) * this->rtc.period * 100 : 0;
+		this->bus.refreshTakes = on ? takes * 100 : 0;
+	}
+
+	// An SDRAM write's start on the external bus once the refresh due by then has had it (#325): a refresh request arriving
+	// while an external area access is in progress waits until that access cycle finishes (7.2.4, p. 144), so it runs from
+	// the request or from the end of the write under way, the later of the two. One request before the write before this
+	// one left the buffer has run already. Reads and the other writes take none: their figures (bus_timing) were measured
+	// with the refresh running and keep it inside.
+	//? The requests' phase is the system clock's multiples, not RTCNT's: not measured.
+	int64_t Sh2::_refreshed(int64_t start) const
+	{
+		const int64_t every = this->bus.refreshEvery;
+		if(every == 0) return start;
+		const int64_t base = this->busClock * 100;
+		const int64_t due = (start + base) / every * every - base;
+		if(due <= this->writeBufFree) return start;
+		return std::max(start, std::max(due, this->busFree) + this->bus.refreshTakes);
 	}
 
 	// Runs the refresh timer for the given CPU cycles, with the cached prescaler (the FRT's scheme).
@@ -1104,11 +1155,13 @@ static const uint32_t WDT_SHIFT[8] = { 1, 6, 7, 8, 9, 10, 12, 13 };
 		{
 			// "Bits 15 to 8 always read 0" (7.2.6, 7.2.7): an 8-bit register.
 			b[reg + 2] = 0; b[reg + 3] = data & 0xFF;
+			this->_refreshRecalc();
 			return;
 		}
 		if(reg != BSC_RTCSR)
 		{
 			b[reg + 2] = (data >> 8) & 0xFF; b[reg + 3] = data & 0xFF;
+			this->_refreshRecalc();
 			return;
 		}
 		// RTCSR (7.2.5, pp. 146-147): CMIE and CKS2-CKS0 are R/W, bits 15-8 and 2-0 read 0. CMF is only
@@ -1231,9 +1284,9 @@ static const uint8_t CACHE_VICTIM_BITS[CACHE_WAYS] = {0x38, 0x06, 0x01, 0x00};
 // 2.00, 1.50, 2.00, which is the rule (half the loads meet a fetch at 0 and 2 NOPs, all at 1 and 3); the native
 // measures the same to a tick. A store with three NOPs after each 2.10, the native 2.07.
 //? The manual gives no more: which of the two waits, and what a miss or a multi-state instruction between does.
-//? Stores with one or two NOPs after each keep the bus's pace on the console (2.61 and 1.68, a loop of 33 cycles as
-//? with none) and the native's write model doesn't (2.86 and 1.87): that is the write's, not this rule's
-//? (cache_timing.py's known list, #325). With the rule X-Men vs. Street Fighter's title loses sprites (#326).
+// Stores with one or two NOPs after each keep the bus's pace on the console (2.61 and 1.68, a loop of 33 cycles as
+// with none): that is the write's, the buffer's and the refresh's (_busWaitAdd, #325), not this rule's.
+//? With the rule X-Men vs. Street Fighter's title loses sprites (#326).
 #define CACHE_CONTENTION_HUNDREDTHS	100	// one cycle, in the bus wait's hundredths
 #define CACHE_CONTENTION_DISTANCE	3	// the fetch three instructions after the memory access
 #define CACHE_LONGWORD_MASK		3u	// a fetch starts a longword at a multiple of 4
@@ -1488,8 +1541,16 @@ void Sh2::_arrayWrite(uint32_t off, uint32_t value, uint32_t size)
 }
 
 // The address array (8.4.9, pp. 225-226): the entry comes from A9-A4 and the way from CCR's W1-W0.
+// A write goes to the way W1-W0 select, whatever any other way's tag: figure 8.11 takes the tag and V from the
+// address and compares nothing (#311's text speaks of "the way that matches"; the manual's selection is taken).
 //? It is accessed in longwords only (p. 225); a byte or word read gives those bytes of the longword here, a byte or
 //? word write is taken as the longword's: what the console does with them is not measured.
+//? W1-W0 written and the array read on the next instruction, with no read-back: the console gave the way selected
+//? before in sh2_cache's control disc (the write and the read in one longword, H'2601B794 and H'2601B796, running
+//? uncached) and the way just selected in sh2_cache (the write at 4n+2, the read in the next longword) (SAROO,
+//? 29-11-2026, sh2_cache 0.4.0, #243). Here the write lands CCR_LAND_STEPS later, so both give the way before, as the
+//? control did. That the fetch between the two is what lets the write land is read from the two discs' layouts, not
+//? measured on its own, so it is not modelled (#311). Janus reads CCR back, which gives the new way on both.
 uint32_t Sh2::_addressArrayRead(uint32_t addr, uint32_t size) const
 {
 	const uint32_t entry = (addr >> CACHE_LINE_SHIFT) & CACHE_ENTRY_MASK;
@@ -1628,11 +1689,24 @@ void Sh2::_memWrite(uint32_t addr, uint32_t value, uint32_t size)
 // A hit costs more than its state when its access meets a fetch in the cache, and a write too: readInstr charges it
 // (#227).
 //
-// It first waits for the bus: until this CPU's last write has let it go (busFree), and for the other SH-2's share
-// of the last segment (busContention). A read then holds the CPU its figure; a write holds it less (the bus finishes
-// it while the CPU goes on) and keeps the bus for its hold. A chip that grants its accesses by slots (VDP2 VRAM, #228)
-// adds what it holds the access for, by the beam (Bus::slotWait): a read waits for it, a write only when the chip's
-// buffer is full.
+// It first waits for the bus, and for the other SH-2's share of the last segment (busContention). The bus state
+// controller provides a single-level write buffer (SH7604 manual 7.11.2, pp. 210-211): a write is done for the CPU once
+// the buffer takes it, so it waits only for the buffer (writeBufFree), while any read operation must fully complete
+// before proceeding, including any prior writes (busFree). A read then holds the CPU its figure; a write
+// holds it less and keeps the external bus for its hold, from the later of its request and the end of the write
+// before.
+// When the buffer is free again, and where the refresh goes, is by area. SDRAM (high work RAM, BusWaits::sdram): free
+// as the external bus starts the write in it, a refresh due by then first (_refreshed), its holds without the
+// refresh's share. On the console that is what keeps stores with a NOP or two after each at the bus's pace across a
+// loop's branch (cache_timing's CACHED_S1 and S2, #325). Anywhere else: free as the write ends, the refresh inside the
+// hold as it is inside the reads' figures. With SDRAM's rule there, a memcpy into VDP2 VRAM with the display off costs
+// 6.08 cycles a longword against the console's 6.22 (sdk/tests/compress's control, 29-11-2026, #228); with this one,
+// 6.23. Freed at the write's end but with #325's holds and refresh, bus_timing's VDP2 VRAM and colour RAM stores in a
+// row and its spaced sound RAM store miss the console by 1.9 to 3.9%.
+//? Why SDRAM differs is not in the manual; what is known is that its write's last two cycles are the SDRAM's own
+//? (Trwl and Tap, figure 7.18). Spaced stores outside SDRAM have no console figure with one or two NOPs between.
+// A chip that grants its accesses by slots (VDP2 VRAM, #228) adds what it holds the access for, by the beam
+// (Bus::slotWait): a read waits for it, a write only when the chip's buffer is full.
 //? The other SH-2 is not made to wait for that time (busHeld): the pair against a VDP2 VRAM access with the display
 //? on is not measured, and against one with the display off the model already holds the bus too long (#230).
 void Sh2::_busWaitAdd(uint32_t addr, uint32_t size, bool write)
@@ -1643,9 +1717,11 @@ void Sh2::_busWaitAdd(uint32_t addr, uint32_t size, bool write)
 	const BusWaits& e = w[(addr & 0x07FFFFFF) >> 16];
 	const uint32_t i = size >> 1;
 	const int64_t now = this->cycles * 100 + this->busWait;
-	const uint32_t stall = (this->busFree > now) ? static_cast<uint32_t>(this->busFree - now) : 0;
+	// A read waits until every write has ended on the external bus (the CPU stalls until the
+	// operation ends, 7.11.2, p. 211); a write only until the write buffer is free.
+	const int64_t ready = write ? this->writeBufFree : this->busFree;
+	const uint32_t stall = (ready > now) ? static_cast<uint32_t>(ready - now) : 0;
 	uint32_t wait = stall + this->busContention;
-	if(e.slots) wait += this->bus.slotWait(addr, size, write, now + this->busClock * 100 + wait);
 	if(write)
 	{
 		// The write figure is the spaced write's (bus_timing), whose store meets the fetch three instructions on:
@@ -1656,11 +1732,18 @@ void Sh2::_busWaitAdd(uint32_t addr, uint32_t size, bool write)
 		const uint32_t own = (this->cacheOn && e.write[i] > CACHE_CONTENTION_HUNDREDTHS)
 			? e.write[i] - CACHE_CONTENTION_HUNDREDTHS : e.write[i];
 		this->busWait += wait + own;
-		this->busFree = now + wait + e.hold[i];
+		// The write is in the buffer. The external bus takes it as the write before it ends and keeps it its hold. A
+		// chip that grants its accesses by slots holds the external cycle, so the buffer with it.
+		int64_t start = std::max(now + wait, this->busFree);
+		if(e.sdram) start = this->_refreshed(start);
+		if(e.slots) start += this->bus.slotWait(addr, size, true, start + this->busClock * 100);
+		this->busFree = start + e.hold[i];
+		this->writeBufFree = e.sdram ? start : this->busFree;
 		this->busHeld += e.hold[i];
 	}
 	else
 	{
+		if(e.slots) wait += this->bus.slotWait(addr, size, false, now + this->busClock * 100 + wait);
 		const uint32_t cost = e.read[i] + this->busArbitration;
 		this->busWait += wait + cost;
 		this->busHeld += e.read[i] + 100;
@@ -2393,11 +2476,10 @@ uint32_t Sh2::readInternal(uint32_t addr, uint32_t size)
 	// or while switching into an interrupt handler and never executed) are excluded (6.3.2 item 3, p. 121).
 	// While an address error waits nothing is accepted (step(), _aeWaits).
 	//? With both channels matching one fetch, one before and one after, it is taken before.
-	//? The instructions after which the chip accepts no interrupt (LDC, STC and their like: "an instruction
-	//? following an interrupt-disabled instruction", 6.3.2 item 3) are not told apart by this core for any
-	//? interrupt, the user break among them: a break set on the instruction after one is taken before it, where
-	//? the chip takes it one instruction later.
-	void Sh2::_ubcFetch(bool aeWaits)
+	// On the instruction after an LDC, STC, LDS or STS a break before execution is not taken here (waits): the request
+	// stays pending, the instruction runs, and step() serves it at the next boundary, before the first instruction
+	// where the interrupt is then taken (6.3.2 item 3, p. 121; table 4.10; #413).
+	void Sh2::_ubcFetch(bool waits)
 	{
 		for(;;)
 		{
@@ -2411,7 +2493,7 @@ uint32_t Sh2::readInternal(uint32_t addr, uint32_t size)
 			// In the sequence only channel B's match can ask (6.3.7 item 3 wants channel A's set before).
 			const bool before = (!compatible && (u.brcr & BRCR_SEQ)) ? beforeB : (beforeA || beforeB);
 			if(!this->_ubcCycle(pc, 2, false, true, false, 0)) return;
-			if(!before || aeWaits || ((this->sr >> 4) & 0xF) >= UBC_LEVEL) return;
+			if(!before || waits || ((this->sr >> 4) & 0xF) >= UBC_LEVEL) return;
 			for(size_t i = 0; i < this->irqPending.size(); i++)
 				if(this->irqPending[i].source == IRQ_BREAK) { this->irqPending.erase(this->irqPending.begin() + i); break; }
 			this->_irqMaxRecalc();
@@ -2776,17 +2858,26 @@ SH2_STEP_INLINE int32_t Sh2::_stepBegin(StepFrame& frame)
 	// slot, or the exception it took) made is taken here, at a boundary (#72), once the instructions the console
 	// completes after it have run (#162). While it waits, nothing else is accepted (_aeWaits).
 	frame.aeWaits = this->_aeWaits();
+	// The instruction before this boundary was an LDC, STC, LDS or STS: no interrupt is accepted here, the NMI, the
+	// requests and the user break among them, and each waits for the next boundary; address errors are accepted
+	// (SH7604 hardware manual 4.6.2 and table 4.10, p. 75; 6.3.2 items 3 and 4, p. 121; #413). It is this boundary's
+	// alone, so it is taken down here whatever follows. A delayed branch and its slot are one step, so nothing is
+	// accepted between them already (4.6.1).
+	const bool held = this->irqHold;
+	this->irqHold = false;
+	// A CPU marked idle would spend this step without running the instruction the hold waits for.
+	if(held && (this->nmiPending || this->irqLevelMax > static_cast<int32_t>((this->sr >> 4) & 0xF))) this->idle = false;
 	if(!frame.aeWaits)
 	{
 		this->_takeAddressErrors();
 
 		// The NMI goes FIRST and IMASK does not filter it: it is the only one that can bring the
 		// CPU out of a SLEEP done with IMASK at 15 (see requestNmi).
-		if(this->nmiPending)
+		if(!held && this->nmiPending)
 			this->_serveNmi();
 		// Serve the pending interrupt with the HIGHEST level above IMASK, and within a level the first in table 5.4's
 		// default priority (IrqSource's order; 5.2.5, p. 86: equal levels keep that default order).
-		else if(this->irqPending.size() > 0)
+		else if(!held && this->irqPending.size() > 0)
 		{
 			const uint32_t imask = (this->sr >> 4) & 0xF;
 			int best = -1; uint32_t bestLevel = imask;
@@ -2836,7 +2927,7 @@ SH2_STEP_INLINE int32_t Sh2::_stepBegin(StepFrame& frame)
 	// instruction that jumped into nothing, and the last one the first opcode of zeros.
 	// The UBC's break on an instruction fetch (#213): the instruction at the PC is about to be fetched and run,
 	// so its address goes past the comparator, and a break before execution is taken here.
-	if(this->ubc.fetch) this->_ubcFetch(frame.aeWaits);
+	if(this->ubc.fetch) this->_ubcFetch(frame.aeWaits || held);
 
 	if(this->tracing){ this->histPc[this->histIdx] = (int32_t)this->pc; this->histIdx = (this->histIdx + 1) & 15; }
 
@@ -3066,6 +3157,8 @@ int32_t Sh2::runDry(int32_t cyclesMax)
 	}
 
 	if(k <= 0) return 0;
+	// The time that goes by holds instructions a spinning CPU would have run: the hold of the last one is over (#413).
+	this->irqHold = false;
 	// The timers advance anyway (they keep counting in SLEEP: the built-in peripheral
 	// modules remain active even during sleep mode). With the cap above, none of them
 	// reaches a tick with consequences inside this block.
@@ -3758,14 +3851,16 @@ void Sh2::_illegal(uint16_t op, uint32_t addr, uint32_t vector, uint32_t savedPc
 {
 	// The same code at the same address and PC as the last alert is counted without its head (#219).
 	static constexpr char ILLEGAL_HEAD[] = "%s: 0x%04X at 0x%08X (vector %u)";
-	if(this->alertIllegal != Alert::Off && !this->_warnAgain(ILLEGAL_HEAD, op, addr, vector))
+	if(this->alertIllegal != Alert::Off && !this->_warnAgain(ILLEGAL_HEAD, op, addr, vector) && !this->_warnCapped(ILLEGAL_HEAD))
 	{
 		char head[128];
 		std::snprintf(head, sizeof head, ILLEGAL_HEAD,
 			vector == VEC_SLOT_ILLEGAL ? "illegal slot instruction" : "undefined code", op, addr, vector);
 		// 0x0000 does not exist as an instruction: the core is not missing it, the core got lost.
+		const size_t keptBefore = this->warnFolded.size();
 		this->_warnKeep(ILLEGAL_HEAD, op, addr, vector,
 			this->_warn(head, op == 0x0000 ? "\n  (0x0000 is not an opcode: it is executing empty memory)" : ""));
+		this->_warnInFamily(ILLEGAL_HEAD, head, keptBefore);
 	}
 	if(this->alertIllegal == Alert::Stop)
 	{
@@ -3786,10 +3881,12 @@ void Sh2::log(LogLevel level, const std::string& msg)
 	std::fprintf(stderr, "[sh2 %s] %s%s\n", name.c_str(), level == LogLevel::Error ? "ERROR " : (level == LogLevel::Warn ? "warn " : ""), msg.c_str());
 }
 
-// The most warnings kept to fold (#196). Past it a new one is written whole and not kept, as before the
-// fold: a program that walks through memory meets a new PC every time, and keeping each would only grow.
+// The most warnings kept to fold (#196), and so the most heads written: past it a new one is only counted
+// (#318). A program that walks through memory meets a new PC every time, and writing each would only grow.
 // 4,096 is far above the different alerts a run has met so far (one to a few dozen).
 static constexpr size_t WARN_FOLD_MAX = 4096;
+// The most heads written for one kind of alert at one PC (#318): enough to see which way its values go.
+static constexpr uint32_t WARN_FAMILY_MAX = 16;
 
 // An alert's warning, folded (#196, sh2.h): the first time a head is met at a PC it is written with its dump
 // and note; after that it is counted. A warning written for the first time writes the pending counts first,
@@ -3802,19 +3899,50 @@ size_t Sh2::_warn(const std::string& head, const std::string& note)
 	const auto it = this->warnIndex.find(key);
 	if(it != this->warnIndex.end())
 	{
-		this->warnFolded[it->second].count++;
+		this->_warnCount(it->second);
 		return it->second;
 	}
-	this->warnFlush();
-	size_t index = WARN_NOT_KEPT;
-	if(this->warnFolded.size() < WARN_FOLD_MAX)
+	if(this->warnFolded.size() >= WARN_FOLD_MAX)
 	{
-		index = this->warnFolded.size();
-		this->warnIndex.emplace(key, index);
-		this->warnFolded.push_back({ head, static_cast<uint32_t>(this->pc), 0 });
+		if(!this->warnFullSaid)
+		{
+			this->warnFlush();
+			this->warnFullSaid = true;
+			this->log(LogLevel::Warn, "[" + this->name + "] " + std::to_string(WARN_FOLD_MAX) +
+				" different warnings met: new ones are counted from here on, not written");
+		}
+		this->warnUnkept++;
+		return WARN_NOT_KEPT;
 	}
+	this->warnFlush();
+	const size_t index = this->warnFolded.size();
+	this->warnIndex.emplace(key, index);
+	this->warnFolded.push_back({ head, static_cast<uint32_t>(this->pc), 0 });
 	this->log(LogLevel::Warn, this->_dump(head) + note);
 	return index;
+}
+
+void Sh2::_warnCount(size_t index)
+{
+	if(this->warnFolded[index].count++ == 0) this->warnPending.push_back(index);
+}
+
+bool Sh2::_warnCapped(const char* kind)
+{
+	if(this->warnFamilies.empty()) return false;
+	const auto it = this->warnFamilies.find({ kind, static_cast<uint32_t>(this->pc) });
+	if(it == this->warnFamilies.end() || it->second.written < WARN_FAMILY_MAX) return false;
+	if(it->second.more++ == 0) this->warnFamiliesPending.push_back(&it->second);
+	return true;
+}
+
+// Counts the head _warn just took into its family, if it was a new one (warnFolded grew): so the families
+// are no more than the heads kept.
+void Sh2::_warnInFamily(const char* kind, const std::string& head, size_t keptBefore)
+{
+	if(this->warnFolded.size() == keptBefore) return;
+	WarnFamily& f = this->warnFamilies[{ kind, static_cast<uint32_t>(this->pc) }];
+	if(f.written++ == 0) f.head = head;
 }
 
 // The last alert again (#219, sh2.h's WarnLast): the same fields at the same PC give the same head and key, which
@@ -3824,28 +3952,43 @@ bool Sh2::_warnAgain(const char* kind, uint32_t a, uint32_t b, uint32_t c)
 	const WarnLast& w = this->warnLast;
 	if(w.index == WARN_NOT_KEPT || w.kind != kind || w.a != a || w.b != b || w.c != c || w.pc != static_cast<uint32_t>(this->pc))
 		return false;
-	this->warnFolded[w.index].count++;
+	this->_warnCount(w.index);
 	return true;
 }
 
 // Remembers the alert _warn just took and the entry it folded it in. One _warn left out of the fold (WARN_NOT_KEPT)
-// leaves nothing to count in: the next one goes through _warn and is written whole, as before.
+// leaves nothing to count in: the next one goes through _warn.
 void Sh2::_warnKeep(const char* kind, uint32_t a, uint32_t b, uint32_t c, size_t index)
 {
 	this->warnLast = { kind, a, b, c, static_cast<uint32_t>(this->pc), index };
 }
 
-// Writes the counts of the warnings that came again since they, or their last count, were written.
+// Writes the counts of the warnings that came again since they, or their last count, were written, in the
+// order they were first written, then the families' and the unkept ones' counts.
 void Sh2::warnFlush()
 {
-	for(WarnFolded& w : this->warnFolded)
+	std::sort(this->warnPending.begin(), this->warnPending.end());
+	for(size_t i : this->warnPending)
 	{
-		if(w.count == 0) continue;
+		WarnFolded& w = this->warnFolded[i];
 		char buf[80];
 		std::snprintf(buf, sizeof buf, " (PC=0x%08X): %llu more time%s, not written again", w.pc,
 			static_cast<unsigned long long>(w.count), w.count == 1 ? "" : "s");
 		this->log(LogLevel::Warn, "[" + this->name + "] " + w.head + buf);
 		w.count = 0;
+	}
+	this->warnPending.clear();
+	for(WarnFamily* f : this->warnFamiliesPending)
+	{
+		this->log(LogLevel::Warn, "[" + this->name + "] " + f->head + ": " + std::to_string(f->more) +
+			" more of its kind at that PC with other values, not written");
+		f->more = 0;
+	}
+	this->warnFamiliesPending.clear();
+	if(this->warnUnkept != 0)
+	{
+		this->log(LogLevel::Warn, "[" + this->name + "] " + std::to_string(this->warnUnkept) + " more warnings, new ones, not written");
+		this->warnUnkept = 0;
 	}
 }
 

@@ -5,9 +5,9 @@
  *                  A line-for-line port of htmlsaturn's sh2.js: the comments there carry the
  *                  hardware facts and are kept in sh2.cpp. The user break controller is not in
  *                  sh2.js: it is written from section 6 of the SH7604 hardware manual (#213).
- *    Version:      0.1.13
+ *    Version:      0.1.15
  *    Created:      16-11-2026
- *    Modified:     02-12-2026
+ *    Modified:     03-12-2026
  *    Author:       Sebastian Toyos
  */
 #pragma once
@@ -17,8 +17,10 @@
 #include <array>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace saturn
@@ -109,11 +111,14 @@ public:
 	int64_t cycles;
 	// The bus's hold on this CPU (#117), in hundredths of a cycle. busWait: the instruction running's, from its
 	// accesses that reach the bus by the bus's table (Bus::waits); _stepEnd charges the whole cycles with the
-	// instruction's states and carries the rest (busCarry). busFree: when the bus lets go of this CPU's last write,
-	// on the scale cycles * 100; an access before then waits for it.
+	// instruction's states and carries the rest (busCarry). busFree: when the external bus lets go of this CPU's last
+	// write, on the scale cycles * 100; a read or a fetch before then waits for it.
 	uint32_t busWait = 0;
 	uint32_t busCarry = 0;
 	int64_t busFree = 0;
+	// The bus state controller's write buffer, one level (SH7604 manual 7.11.2, p. 211, #325): when it is free for
+	// the next write, on busFree's scale: as the bus starts an SDRAM write, as any other write ends (_busWaitAdd).
+	int64_t writeBufFree = 0;
 	// The other SH-2 on the same bus (#117): what this CPU held the bus for in the segment running (busHeld, its
 	// accesses busCount) and in the last one (the *Last pair), and the wait each of its own accesses takes for the
 	// other's (busContention), set by busSegmentBegin from the other's last segment. A slave's read also pays the
@@ -202,6 +207,10 @@ public:
 	};
 	std::vector<Irq> irqPending;
 	int32_t irqLevelMax;
+	// An LDC, STC, LDS or STS just ran, in line or in a delay slot, so no interrupt is accepted at the next
+	// boundary (SH7604 hardware manual 4.6.2 and table 4.10, p. 75; #413). _stepBegin takes it.
+	bool irqHold = false;
+	void holdInterrupts() { irqHold = true; }
 
 	// --- Cache (SH7604 hardware manual, section 8, pp. 213-229): instructions and data in one, its own per CPU ---
 	std::array<uint8_t, 0x1000> cacheData;   // the data array as 8.4.8 maps it (p. 224): way << 10 | entry << 4 | byte
@@ -304,7 +313,11 @@ public:
 	// frames was stopped at 11 GB. So a warning whose head and PC were already written is counted instead of
 	// written again, and its count is written when a warning not seen before is (the program moved on), at
 	// the end of the run (the front end calls warnFlush) and when this CPU goes away (the destructor).
-	// A run whose warnings are all different writes what it wrote before.
+	// What is written is bounded (#318): a crashed program can meet a different head on every instruction
+	// (a misaligned stack pointer: an address error 16 bytes lower each time), which no fold of equal heads
+	// catches: 4.6 MB of log a frame, and a runner that captured it took longer for every frame (106 ms to
+	// 588 ms in 400 frames, 2.2 GB). So at one PC and for one kind of alert only the first WARN_FAMILY_MAX
+	// heads are written and the rest counted, and past WARN_FOLD_MAX heads in all, new ones are counted.
 	void warnFlush();
 
 private:
@@ -320,6 +333,23 @@ private:
 	// _warn's answer: the warning's entry in warnFolded, or WARN_NOT_KEPT when the fold was full and it wasn't kept.
 	static constexpr size_t WARN_NOT_KEPT = static_cast<size_t>(-1);
 	size_t _warn(const std::string& head, const std::string& note = std::string());
+	void _warnCount(size_t index);                        // one more of warnFolded[index]
+	std::vector<size_t> warnPending;                      // the entries with a count to write, so a flush reads no others
+	uint64_t warnUnkept = 0;                              // new heads past WARN_FOLD_MAX, since the last flush
+	bool warnFullSaid = false;                            // that new heads are no longer written has been said
+
+	// The heads of one kind of alert at one PC (#318): `kind` is the caller's literal, as WarnLast's.
+	struct WarnFamily
+	{
+		std::string head;     // the first one written, which names the family in its count
+		uint32_t written = 0; // heads of it written, up to WARN_FAMILY_MAX
+		uint64_t more = 0;    // alerts of it counted without a head since the last flush
+	};
+	std::map<std::pair<const char*, uint32_t>, WarnFamily> warnFamilies;
+	std::vector<WarnFamily*> warnFamiliesPending;         // the ones with `more` to write
+	// True when `kind` at this PC has had its heads: the alert is counted and its head is not formatted.
+	bool _warnCapped(const char* kind);
+	void _warnInFamily(const char* kind, const std::string& head, size_t keptBefore);
 
 	// The last alert counted (#219). A program in an exception loop raises the same alert at the same PC tens of
 	// millions of times (cJSON's misc_tests on the default stack: 121 million instruction fetch address errors in

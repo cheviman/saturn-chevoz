@@ -5,7 +5,7 @@
  *                  gallery (#263) is the first screen once a library folder is chosen.
  *    Version:      0.4.0
  *    Created:      29-11-2026
- *    Modified:     29-11-2026
+ *    Modified:     03-12-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -118,6 +118,8 @@ namespace app
 			"    cache, frames and covers (default: the user's data folder). Without a window, only its settings and\n"
 			"    backup memories, and neither without --data\n"
 			"  --dev: the development layer's panels from the start\n"
+			"  --rate-log: a line a second with the frame, the rate and the audio queued ahead (#366)\n"
+			"  --load-state without --frames: the window's first game starts from the state\n"
 			"  --frames, --frame-hashes: no window; run n frames as fast as the machine goes and write each frame as\n"
 			"    \"<frame> <FNV-1a 32 of the RGBA, 8 hex digits> <width>x<height>\", saturn_headless --frame-hashes's line.\n"
 			"    Several discs power the machine on one after another in this process, each into the --frame-hashes after it.\n"
@@ -208,6 +210,8 @@ namespace app
 		std::string hashes;
 		long long frames = 0;
 		std::string padScript;
+		std::string loadState;   // the window's first run starts from it (#366)
+		bool rateLog = false;    // --rate-log (#366)
 	};
 
 	// The game being played from the gallery: its key, for the time played and its last frame (#263).
@@ -678,6 +682,8 @@ namespace app
 			CoreThread core(sound);
 			app.core = &core;
 			core.setAudioLead(app.audio.latencyFrames);
+			core.setRateLog(options.rateLog);
+			if(!options.loadState.empty()) core.loadBeforeStart(options.loadState);
 			Presenter presenter(device);
 			TextureCache thumbs(device);
 			app.thumbs = &thumbs;
@@ -1075,6 +1081,7 @@ int main(int argc, char** argv)
 		else if(arg == "--load-state" && hasValue) loadState = argv[++i];
 		else if(arg == "--library" && hasValue) options.libraries.push_back(argv[++i]);
 		else if(arg == "--data" && hasValue) options.data = argv[++i];
+		else if(arg == "--rate-log") options.rateLog = true;
 #if SATURN_DEV_LAYER
 		else if(arg == "--pad-script" && hasValue) options.padScript = argv[++i];
 #endif
@@ -1120,5 +1127,7 @@ int main(int argc, char** argv)
 	}
 	if(discs.size() > 1) { usage(argv[0]); return 2; }
 	if(!discs.empty()) app.discPath = discs[0];
+	// A state to start the window's first game from; a capped run took its own above.
+	if(hashes.empty()) options.loadState = loadState;
 	return runWindow(app, options);
 }

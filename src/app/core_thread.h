@@ -4,7 +4,7 @@
  *                  composes each one and hands the newest to the interface, which draws it on the GPU.
  *    Version:      0.2.0
  *    Created:      29-11-2026
- *    Modified:     29-11-2026
+ *    Modified:     03-12-2026
  *    Author:       Sebastian Toyos
  */
 #pragma once
@@ -91,6 +91,15 @@ namespace app
 		int64_t frameCount() const { return frames.load(); }
 		// Frames per second the machine ran over the last second of wall time.
 		double rate() const { return fps.load(); }
+		// The sound still queued ahead of the speakers when a frame's was added, in milliseconds: the lowest of the
+		// last second, and -1 for a run with no sound or before its first second (#366). It is the margin a slow
+		// frame has: at 0 the queue ran dry.
+		double audioLeadMs() const { return leadLowMs.load(); }
+		// Frames of this run whose sound found the queue empty, the first one apart: each is a gap heard (#366).
+		int64_t audioDryCount() const { return audioDry.load(); }
+		// One line a second on std::clog with the frame, the rate and the two above (--rate-log, #366): the window's
+		// pacing measured without reading the screen. Set before start().
+		void setRateLog(bool on) { rateLog = on; }
 		// The disc's title and product number from its IP.BIN, as the loader read them.
 		std::string discTitle() const { return title; }
 		std::string discProduct() const { return product; }
@@ -175,6 +184,9 @@ namespace app
 		std::atomic<int> steps{0};
 		std::atomic<int64_t> frames{0};
 		std::atomic<double> fps{0.0};
+		std::atomic<double> leadLowMs{-1.0};
+		std::atomic<int64_t> audioDry{0};
+		bool rateLog = false;
 		int64_t maxFrames = 0;
 		bool unpaced = false;
 		bool hasRun = false;

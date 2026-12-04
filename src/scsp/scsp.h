@@ -1,9 +1,9 @@
 /**
  *    Name:         scsp.h
  *    Description:  Sega Saturn SCSP (Sound Control and Synthesis Processor); a line-for-line port of htmlsaturn's scsp.js.
- *    Version:      0.4.1
+ *    Version:      0.4.2
  *    Created:      16-11-2026
- *    Modified:     29-11-2026
+ *    Modified:     02-12-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -220,19 +220,20 @@ public:
     int32_t dspEfreg[0x10];
     int32_t dspExts[2];
 
-    // Decoded microprogram
-    uint8_t mpIra[128];
-    uint8_t mpIwa[128];
-    uint8_t mpEwa[128];
-    uint8_t mpMasa[128];
-    uint8_t mpCra[128];
-    uint8_t mpTwa[128];
-    uint8_t mpTra[128];
-    uint8_t mpYsel[128];
-    int32_t mpFlags[128];
-    uint8_t mpReads[128];
-    uint8_t mpWrites[128];
-    uint8_t mpAlive[128];
+    // Decoded microprogram. Zeroed until the first decode: a state saved before it carries these, and its load
+    // checks the ones that index the DSP's register files (#333).
+    uint8_t mpIra[128] = {};
+    uint8_t mpIwa[128] = {};
+    uint8_t mpEwa[128] = {};
+    uint8_t mpMasa[128] = {};
+    uint8_t mpCra[128] = {};
+    uint8_t mpTwa[128] = {};
+    uint8_t mpTra[128] = {};
+    uint8_t mpYsel[128] = {};
+    int32_t mpFlags[128] = {};
+    uint8_t mpReads[128] = {};
+    uint8_t mpWrites[128] = {};
+    uint8_t mpAlive[128] = {};
 
     bool dspDirty;
     bool activeDsp;

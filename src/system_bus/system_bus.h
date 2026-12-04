@@ -1,9 +1,9 @@
 /**
  *    Name:         system_bus.h
  *    Description:  Sega Saturn System Bus (memory map, MMIO, SCU, SMPC, CD Block, SCSP, VDP); a line-for-line port of htmlsaturn's bus.js.
- *    Version:      0.1.9
+ *    Version:      0.1.10
  *    Created:      16-11-2026
- *    Modified:     02-12-2026
+ *    Modified:     03-12-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -19,6 +19,17 @@
 #include <map>
 
 #include "bus.h"
+
+// The write buffer, 16-bit words (the VDP2's bus to a bank), a longword two. ST-058-R2 p. 36: no write access wait
+// cycle is entered when the two word write access happens at least twice, read as: some writes don't wait; the
+// manual gives no depth. Fitted (#228) to the console's writes with the display on and no CPU timing (sdk/tests/compress
+// 0.2.0's trace disc, US Model 2, 29-11-2026), cycles a byte into VDP2 VRAM, console against the native at depth 2 to 6
+// (window 265):
+//   Huffman's lone byte writes, MTEX 217.7: 282.5, 248.2, 221.4, 198.1, 181.8; PCM8 328.5: 479.6, 388.1, 329.2, 304.4,
+//   304.4. RLE, MTEX 53.4: 55.1, 54.7, 54.2, 53.8, 53.3; PCM8 50.3: 55.7, 53.5, 51.2, 50.6, 50.3.
+// Only 4 puts Huffman's two within 2% (3 is 14% and 18% over, 5 is 9% and 7% under). bus_timing's four display-on
+// figures pass at every depth from 2 to 16: their runs are long enough that the blankings alone set them.
+#define VDP2_WRITE_BUFFER_WORDS	4
 
 namespace saturn {
 
@@ -227,6 +238,7 @@ public:
     static const int BUS_LSMD_MASK;
     static const int BUS_LSMD_SINGLE;
     static const uint16_t BUS_TVSTAT_ODD;
+    static const uint16_t BUS_TVSTAT_VBLANK;
     
     // --- Nested Structs for CD State ---
     struct CdPos {
@@ -387,7 +399,16 @@ public:
     bool vdp1ChangeManual = false;
     bool vdp1EraseManual = false;
     bool vdp1PlotRequest = false;
+    // The VDP1 draws its list over the system clock (#387): the PTMR write starts it at the write's cycle, and a read
+    // of COPR gives where it stands. Without the VDP1 or the system clock (a test's rig) the request waits for plot().
+    Vdp1* vdp1 = nullptr;
+    void connectVdp1(Vdp1* v) { this->vdp1 = v; }
     bool _doorbellInBurst = false;
+    // The SH-2 cycles the doorbell's bursts have run the slave for since the frame began (#318). The burst
+    // runs it beside its own time, so a program that rings without end (a crashed CPU whose stack walks the
+    // doorbell's addresses: 16 million instructions of the slave a frame, 3.4 s a frame) got a slave with no
+    // clock: past a frame's worth of cycles the doorbell only raises the capture. A frame's own, so no state.
+    int64_t doorbellBurstCycles = 0;
     
     // Zero at power-on, as bus.js's new Uint8Array leaves them; the port left them uninitialized, so a register nothing
     // had written (the CD block's holes between CR1-CR4, 0x1A or 0x26) read whatever the heap held: on Linux the core
@@ -426,6 +447,8 @@ public:
     // instead, so timer 1 never fired.
     int32_t scuTimer1Count = 0;
     bool scuTimer1Stopped = true;
+    // Whether timer 0 matched on the line timer 1's count ends in, for T1MD bit 8, read at the 0 (#287).
+    bool scuTimer1MatchT0 = false;
     uint32_t scuPending = 0;
     // The SCU DMA's engine (#326, #382): one transfer at a time (SCU User's Manual p. 47; the bulletin, item 22), its
     // data moved as the system clock reaches each write (_scuDmaAdvance). scuDmaRuns: the transfers started and not
@@ -481,6 +504,18 @@ public:
     bool smpcResetHab = false;   // RESD 1 at power on (ST-169-R1 p.33, p.39)
     bool smpcSoundOn = false;
     bool smpcCdOn = false;
+    // CDOFF holds the CD block in reset until CDON (#280). Not !smpcCdOn: the block is on at power on (ST-169-R1
+    // p.2, Table 1.1, "CD Block ON Status") while CDRES reads 0 there.
+    bool smpcCdHeld = false;
+    // The command whose effect is applied when its time ends and not at the COMREG write: SYSRES, CKCHG352 or
+    // CKCHG320 (#278, #279). SMPC_CMD_NONE for every other.
+    static constexpr uint8_t SMPC_CMD_NONE = 0xFF;
+    uint8_t smpcAtEnd = SMPC_CMD_NONE;
+    // What smpcTick leaves for the machine, which holds the chips the bus doesn't: a SYSRES whose time ended (the
+    // whole console is to be powered on again, #278) and a clock change's (the VDP1 and the VDP2, #279). Taken by
+    // the machine as soon as smpcTick returns, so never set between two frames.
+    bool smpcSystemResetDue = false;
+    bool smpcVdpResetDue = false;
     std::array<uint8_t, SMPC_SMEM_BYTES> smpcSmem = {0, 0, 0, 0};   // the headless seeds it (--smem, --smem-file, #151)
     uint8_t areaCode = SMPC_AREA_NA;   // the constructor sets it; _detectAreaBios replaces it
     int64_t rtcMs = 0;
@@ -577,6 +612,8 @@ public:
     void _scuDmaBegin(ScuDmaRun& r);
     void _scuDmaFinish(const ScuDmaRun& r);
     void _scuDmaAdvance(int64_t now);
+    // The engine's writes up to `now` made, for a chip that reads what it writes (the VDP1's walk, #387).
+    void scuDmaCatchUp(int64_t now);
     void _scuDmaSchedule(int64_t now);
     void _scuDma(int channel);
     void _scuDmaEnd(int level);
@@ -623,6 +660,12 @@ public:
     void _cdWriteCr(uint16_t r0, uint16_t r1, uint16_t r2, uint16_t r3);
     void _cdPresentSignature();
     void resetCdBlock();
+    // The clock change's power-on values (ST-169-R1 p.30-31): the bus's share of VDP1, VDP2, SCU and SCSP (#279).
+    void _clockChangeReset();
+    // The CD block's registers and latches as at power on; CDOFF holds it in reset, CDON releases it (#280).
+    void _cdRegistersPowerOn(const SystemBus& fresh);
+    void _cdHold();
+    void _cdRelease();
     void _cdRespStatus(bool rejected, uint8_t mod);
     void _cdResp(uint16_t r0, uint16_t r1, uint16_t r2, uint16_t r3);
     int32_t _cdBufAlloc();
@@ -684,6 +727,8 @@ public:
     void vblankOut();
     bool _scuTimer0Check();
     void _scuTimer1Check(bool matchT0);
+    // EV_SCU_TIMER1: timer 1's count reached 0, T1S dots after the H-Blank-IN that loaded it (#287).
+    void scuTimer1Zero();
     
     void connectScheduler(Scheduler* plan);
     struct TvGeometry {

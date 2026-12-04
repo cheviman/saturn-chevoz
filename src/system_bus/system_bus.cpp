@@ -1,9 +1,9 @@
 /**
  *    Name:         system_bus.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.2.2
+ *    Version:      0.3.3
  *    Created:      17-11-2026
- *    Modified:     02-12-2026
+ *    Modified:     03-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -41,6 +41,8 @@ namespace saturn
 {
 
 // ---------- The CPU's access to VDP2 VRAM with the display on (#228): the block by SystemBus::slotWait ----------
+#define SDRAM_SINCE		0x06000000	// high work RAM, the console's SDRAM, and its mirrors (SCU User's Manual, Figure 1.5)
+#define SDRAM_UNTIL		0x08000000
 #define VDP2_VRAM_SINCE		0x05E00000	// VDP2 VRAM in the SCU's map (SCU User's Manual, Figure 1.5)
 #define VDP2_VRAM_UNTIL		0x05E80000
 #define VDP2_VRAM_OFFSET_MASK	0x7FFFF		// 4 Mbits (ST-058-R2 p. 27, Figure 3.1)
@@ -61,19 +63,16 @@ namespace saturn
 //? the normal mode's eight timings take eight dots and hi-res's four the same time. The console's runs don't tell it:
 //? no bank had a CPU timing. Where in the line the first timing starts is not known either: here at the line's start.
 #define VDP2_TIMING_CYCLES	4
-//? The buffer's depth: p. 36 says a write doesn't wait when the two-word write access is done at least two times, which
-//? reads as two words; the console's runs don't tell it (every write case is a long run, its figure set by the
-//? blankings). A longword is two words: the VDP2 bus is 16 bits a bank.
-#define VDP2_WRITE_BUFFER_WORDS	2
+// The write buffer's depth is VDP2_WRITE_BUFFER_WORDS, in system_bus.h (the save state's bound reads it too).
 #define VDP2_LONG_WORDS		2
 // Fitted (#228): the cycles at the end of each displayed line in which a bank with no CPU timing lets the CPU in, the
-// part of the horizontal blanking the VDP2 doesn't read in. Not in the manual. Fitted to the console's four display-on
-// figures (sdk/tests/bus_timing 0.1.0, US Model 2, 27-11-2026: 238.75, -8.07, 105.87, 5.62) by running that disc on the
-// native with the window from 250 to 340 cycles and 0 to 2 V blank lines closed at either end: 260 to 271 with the
-// whole V blank open give 238.9, -8.2, 106.0 and 5.60 (every other setting misses a read by 1% or more); 265 is the
-// middle. The native's HBLANK (FRAC_ACTIVE_LINE) is 342 cycles: the VDP2 reads in its first 77, the next line's data.
+// part of the horizontal blanking the VDP2 doesn't read in. Not in the manual. Fitted to the console (US Model 2) with
+// the buffer above: sdk/tests/bus_timing's four display-on figures (27-11-2026: 238.75, -8.07, 105.87, 5.62) pass from
+// 255 to 272 cycles (250 fails all four) and the compress trace disc's memcpy into VDP2 VRAM (29-11-2026, 28.16 cycles
+// a longword) gives 29.56 at 255, 28.46 at 258, 27.75 at 259 to 261, 25.82 at 270: 258 is the closest to it. The
+// native's HBLANK (FRAC_ACTIVE_LINE) is 342 cycles: the VDP2 reads in its first 84, the next line's data.
 //? A fit of where the native's line starts against the VDP2's: the window's place and length are not read anywhere.
-#define VDP2_CPU_HBLANK_WINDOW	265
+#define VDP2_CPU_HBLANK_WINDOW	258
 
 
 // ==== chunk system_bus_00 ====
@@ -438,10 +437,30 @@ void saturn::SystemBus::smpcTick(int64_t cycles)
 	const bool withIrq = this->smpcPending->irq;
 	const bool busyAfter = this->smpcPending->busyAfter;
 	this->smpcPending = std::nullopt;
+	const uint8_t atEnd = this->smpcAtEnd;
+	this->smpcAtEnd = SMPC_CMD_NONE;
+	// SYSRES powers the whole console on again once its time has passed (#278): the machine does it, with every
+	// chip, the SMPC's registers included, so nothing else of the command is left to do here.
+	if(atEnd == SMPC_CMD_SYSRES)
+	{
+		this->smpcSystemResetDue = true;
+		return;
+	}
 	// SF ready: this DOES apply to every command, but an INTBACK whose peripheral data goes on after this interrupt
 	// keeps it busy: an SMPC interrupt request makes SF busy '1' (ST-169-R1 p.43), until
 	// the INTBACK ends (_intbackEnd, #281)
 	this->smpc[0x63] = busyAfter ? 0x01 : 0x00;
+	// CKCHG352/320: the chips go to their power-on values and the master gets its NMI when the command ends, not at
+	// the COMREG write (#279): it is a type A command, the master waiting in an endless loop (ST-169-R1 p.13, figure
+	// 2.1) through the 100 ms or more of p.30-31.
+	//? Where within those 100 ms the clock change routine resets the chips is not stated: here at the end, with
+	//? the NMI, so nothing written in between survives it.
+	if(atEnd == SMPC_CMD_CKCHG352 || atEnd == SMPC_CMD_CKCHG320)
+	{
+		this->_clockChangeReset();
+		this->smpcVdpResetDue = true;
+		if(this->cpuMaster) this->cpuMaster->requestNmi();
+	}
 	// ★ BUT NOT EVERY COMMAND ASKS FOR THE INTERRUPT: ONLY INTBACK DOES.
 	// The SMPC's 16 commands fall into issuance classes:
 	//   class B — commands that take no command parameters and return no
@@ -707,6 +726,9 @@ uint32_t SystemBus::_scuWithdraw(uint32_t bits)
 // engines raise a flag in WRAM, start the plot and wait for the handler
 // of this interrupt to clear it, so without it they keep spinning forever
 // after the license screen.
+// Since #387 it comes when the VDP1 fetches the list's draw end command, at the cycle the list's cost gives from the
+// drawing's start (the PTMR write, or the frame change with PTM 10B): Vdp1::_drawCommands and EV_VDP1_END. What
+// follows is the attempt before it, kept for its measurement.
 // ✖ DELAYING THIS NOTICE BY THE COST OF THE LIST WAS TRIED, AND IT BROKE THINGS (29-07-2026).
 // Do not try again along this path; the measurement and the reason are below.
 //
@@ -1075,6 +1097,15 @@ void SystemBus::_scuDmaEnd(int level)
 	if(level == 0)      this->_scuIrq(11, 0x5, 0x4B);   // Level 0 DMA End
 	else if(level == 1) this->_scuIrq(10, 0x6, 0x4A);   // Level 1 DMA End
 	else               this->_scuIrq(9,  0x6, 0x49);   // Level 2 DMA End
+}
+
+// The VDP1 reads its list from VRAM a table at a time on the clock (#387): the writes the engine owes up to `now` land
+// first, and its next event is set again from where it stands (a transfer may have ended).
+void SystemBus::scuDmaCatchUp(int64_t now)
+{
+	if(!this->plan || this->scuDmaAdvancing || this->scuDmaRuns.empty()) return;
+	this->_scuDmaAdvance(now);
+	this->_scuDmaSchedule(now);
 }
 
 // EV_SCU_DMA (#326, #382): the engine moves to this cycle, every transfer that has made its last write raises its end
@@ -1592,6 +1623,7 @@ uint32_t SystemBus::_cdRegister(uint32_t a)
 // CR4 marks the response as read (it lets the periodic report in, #232).
 uint16_t SystemBus::_cdReadReg(uint32_t reg)
 {
+	if(this->smpcCdHeld) return 0;   //? what a block held in reset gives: see _cdHold (#280)
 	if(reg == CD_REG_HIRQ) return this->cdHirq;
 	if(reg == CD_REG_HIRQ_MASK) return this->cdHirqMask;
 	if(this->cd)
@@ -1606,6 +1638,7 @@ uint16_t SystemBus::_cdReadReg(uint32_t reg)
 // longword in _mmioWrite.
 void SystemBus::_cdWriteReg(uint32_t reg, uint16_t value, bool strobe)
 {
+	if(this->smpcCdHeld) return;   // held in reset: the write is lost (_cdHold, #280)
 	// HIRQ: the hardware clears with ZEROS (HIRQ &= val in Yabause cs2.c and in Mednafen cdb.cpp). The value written
 	// is the mask of bits to KEEP, not the bits to clear: the BIOS writes 0xFFBE to lower CMOK (bit0) and ESEL (bit6)
 	// before sending a command and leave the rest intact.
@@ -1656,6 +1689,8 @@ bool SystemBus::mountDisc(CdReader* reader)
 {
     if(!reader || reader->tracks.empty()) return false;
     this->cdReader = reader;
+    // A block CDOFF holds in reset sees the disc when CDON releases it (_cdRelease, #280).
+    if(this->smpcCdHeld) return true;
     this->cd = std::make_unique<CdState>();
     this->_cdStateInitial();
     this->_cdBuildToc();
@@ -1696,6 +1731,7 @@ void SystemBus::ejectDisc()
 {
 	cdReader = nullptr;
 	cd = nullptr;
+	if(smpcCdHeld) return;   // held in reset: nothing to report (#280)
 	_writeRegBE(cdRegs.data(), 0x18, 0x0700, 2);   // CR1 = NODISC
 	_cdIrq(CD_HIRQ_DCHG | CD_HIRQ_EFLS);
 }
@@ -2080,7 +2116,132 @@ void SystemBus::_cdPresentSignature()
 //ok, 16-07-2026
 void SystemBus::resetCdBlock()
 {
+	if(this->smpcCdHeld) { this->_cdRelease(); return; }
 	this->_cdPresentSignature();
+}
+
+// The VDP1 system registers a reset leaves undefined: apart from the plot trigger register (PTMR), every write-only
+// register holds an undefined value after power-on and after a reset (ST-013-R3, section 4; TVMR 4.1, FBCR
+// 4.2, EWDR, EWLR and EWRR 4.4). PTMR is cleared to 00B on power-on or reset (4.3).
+static constexpr uint32_t VDP1_TVMR_AT = 0x00;
+static constexpr uint32_t VDP1_FBCR_AT = 0x02;
+static constexpr uint32_t VDP1_EWDR_AT = 0x06;
+static constexpr uint32_t VDP1_EWLR_AT = 0x08;
+static constexpr uint32_t VDP1_EWRR_AT = 0x0A;
+static constexpr uint32_t VDP1_UNDEFINED_AT_RESET[] = { VDP1_TVMR_AT, VDP1_FBCR_AT, VDP1_EWDR_AT, VDP1_EWLR_AT, VDP1_EWRR_AT };
+
+// The clock change's reset of the LSIs the bus holds: ST-169-R1 (p.30, p.31; #279) says VDP1, VDP2, SCU and SCSP
+// get their power-on defaults, while the CD block and Work RAM keep their contents and VRAM does not. The power-on
+// values are the constructor's, copied from a bus built now, so there is one description of them. The VDP1 and VDP2
+// objects are the machine's (smpcVdpResetDue).
+//? What "not retained" VRAM reads as on the console is not measured (no console run yet): zeros, the native's power
+//? on, for the VDP1's framebuffer, the VDP2's VRAM and the colour RAM. The VDP1's VRAM is left as it is (#387):
+//? Street Fighter Alpha, which runs on the console, writes 01B to PTMR right after its CKCHG352 without writing a list
+//? and counts lines until CEF, and a VRAM of zeros has no draw end to fetch (every table a sprite linked to the
+//? next, the walk round the VRAM forever: ST-013-R3 4.6, p. 53), so on the console that VRAM is not zeros. Kept is
+//? the least the clock change can do to it; what it really holds then is still to be measured.
+//? The sound RAM and the 68000 are in neither list: both are left as they are (Mednafen's smpc.c turns the 68000
+//? off too). The SMPC keeps its own state.
+void SystemBus::_clockChangeReset()
+{
+	const auto fresh = std::make_unique<SystemBus>();
+	// SCU: what it had raised goes with it.
+	this->_scuWithdraw(0xFFFFFFFFu);
+	this->scuRegs = fresh->scuRegs;
+	this->scuTimer0 = fresh->scuTimer0;
+	this->scuTimer1Count = fresh->scuTimer1Count;
+	this->scuTimer1Stopped = fresh->scuTimer1Stopped;
+	this->scuTimer1MatchT0 = fresh->scuTimer1MatchT0;   // #287's line match, with the count it goes with
+	this->scuPending = fresh->scuPending;
+	this->scuDmaRuns.clear();   // the engine is free again: since #382 it is free when no run is left
+	this->scuDsp->reset();
+	// VDP1. Assigned, not moved: the buffers stay where the page table and the chips point. Its VRAM is kept (above).
+	this->vdp1Fb = fresh->vdp1Fb;
+	//? What the undefined write-only registers hold after this reset is not measured on a console: they keep what they
+	//? held. Zeros were tried first: Street Fighter Alpha's frames 3480 to 3750 then show a band of stale sprites that
+	//? goes away when these registers are left alone (A/B of 02-12-2026, #279). The status registers and PTMR are the
+	//? power on's, and a bank change, erase or draw asked for before the reset is dropped with it.
+	const std::vector<uint8_t> held = this->vdp1Regs;
+	this->vdp1Regs = fresh->vdp1Regs;
+	for(const uint32_t at : VDP1_UNDEFINED_AT_RESET)
+	{
+		this->vdp1Regs[at] = held[at];
+		this->vdp1Regs[at + 1] = held[at + 1];
+	}
+	this->vdp1ChangeManual = fresh->vdp1ChangeManual;
+	this->vdp1EraseManual = fresh->vdp1EraseManual;
+	this->vdp1PlotRequest = fresh->vdp1PlotRequest;
+	// VDP2
+	this->vdp2Vram = fresh->vdp2Vram;
+	this->vdp2Regs = fresh->vdp2Regs;
+	this->cram = fresh->cram;
+	this->cramMirror = fresh->cramMirror;
+	this->vdp2SpriteWin = fresh->vdp2SpriteWin;
+	this->vdp2WriteDone.clear();
+	this->vdp2WriteLast = fresh->vdp2WriteLast;
+	this->vdp2CpuTimings = fresh->vdp2CpuTimings;
+	this->vdp2TimingsPerCycle = fresh->vdp2TimingsPerCycle;
+	this->vdp2CpuGen++;
+	this->tvstat = fresh->tvstat;
+	this->_applyRegionTvstat();
+	this->hcntLatch = fresh->hcntLatch;
+	this->vcntLatch = fresh->vcntLatch;
+	// SCSP: its registers and its engine; the harness's hooks on the engine stay with it.
+	this->scspRam = fresh->scspRam;
+	this->scsp = fresh->scsp;
+	auto keyHook = this->scspEngine->keyHook;
+	auto setHook = this->scspEngine->setHook;
+	auto endHook = this->scspEngine->endHook;
+	delete this->scspEngine;
+	this->scspEngine = new ScspEngine(this);
+	this->scspEngine->keyHook = keyHook;
+	this->scspEngine->setHook = setHook;
+	this->scspEngine->endHook = endHook;
+	this->_buildPages();
+	// The CD block is retained, and its interrupt line with it: the SCU at power on sees it again.
+	this->_cdUpdateIrq();
+}
+
+// The CD block's registers, its latches and its command in flight as the constructor leaves them.
+void SystemBus::_cdRegistersPowerOn(const SystemBus& fresh)
+{
+	this->cdRegs = fresh.cdRegs;
+	this->cdHostCr = fresh.cdHostCr;
+	this->cdHirq = fresh.cdHirq;
+	this->cdHirqMask = fresh.cdHirqMask;
+	this->cdCmdPending = fresh.cdCmdPending;
+	this->cdCmdCr = fresh.cdCmdCr;
+	this->cdSignaturePresent = fresh.cdSignaturePresent;
+	this->cdBootRest = fresh.cdBootRest;
+}
+
+// CDOFF: "Turns off CD"; issuing it makes the CD buffer (DRAM) contents get discarded
+// (ST-169-R1 p.28, #280). The block's state goes, buffers, partitions and filters with it; the disc stays in the
+// drive.
+//? The SMPC manual says nothing of what the block does while it is held: here it runs nothing, raises nothing, its
+//? registers read 0 and a write to them is lost. Unmeasured on the console (SAROO's switch to the console's own CD
+//? block, #234).
+void SystemBus::_cdHold()
+{
+	const auto fresh = std::make_unique<SystemBus>();
+	this->_cdRegistersPowerOn(*fresh);
+	this->cdRegs.fill(0);
+	this->cdHirq = 0;
+	this->cdSignaturePresent = false;
+	this->cd.reset();
+	this->smpcCdHeld = true;
+}
+
+// CDON: "Turns on CD" (ST-169-R1 p.27, #280). A block held in reset starts from its reset state: the power on's,
+// with the disc in the drive found as mountDisc finds it.
+//? The manual doesn't give the state CDON leaves, nor how long the block takes to be ready: the power on's here.
+//? Unmeasured on the console.
+void SystemBus::_cdRelease()
+{
+	const auto fresh = std::make_unique<SystemBus>();
+	this->_cdRegistersPowerOn(*fresh);
+	this->smpcCdHeld = false;
+	if(this->cdReader) this->mountDisc(this->cdReader);
 }
 
 // "Status" response to a command (Mednafen's CDStatusResults).
@@ -4382,8 +4543,9 @@ void SystemBus::vblankIn()
 	tvstat |= 0x0008;
 	// An INTBACK's peripheral collection not completed by V-BLANK-IN is over (time over, ST-169-R1 p.50, #281); one
 	// whose collection hasn't begun (issued after V-BLANK-OUT) still waits for the next V-BLANK-OUT.
-	//? An INTBACK issued outside the window the manual gives it (from 300 us before V-BLANK-IN to V-BLANK-OUT,
-	//? p.17) is not described: here it collects at the next V-BLANK-OUT.
+	//? An INTBACK issued outside the window the manual gives it (V-BLANK, from 300 us after V-BLANK-IN to V-BLANK-OUT,
+	//? p.17) is not described: one for the peripherals alone issued with the display active collects at once (the
+	//? INTBACK case of _mmioWriteDevice); the continue of one with the status waits for the next V-BLANK-OUT.
 	if(this->intbackPeriphPending && this->intbackCollecting) this->_intbackEnd();
 	_scuDmaPerEvent(0);   // DMA channels armed on VBlank-IN
 	_scuIrq(0, 0xF, 0x40);
@@ -4463,8 +4625,11 @@ bool SystemBus::_scuTimer0Check()
 //     1 = only on the line timer 0 matched
 // Bit 0 (TENB) enables both timers.
 //
-//? The T1S dots of delay within the line are not represented: the interrupt comes out together with that line's
-//? H-Blank-IN, less than a line early. The scheduler (#197) could place it on its dot; that is #287.
+// The scheduler places the dot (#287): the count reaches 0 CYCLES_PER_DOT cycles a dot after the H-Blank-IN that
+// started it, an event of its own (EV_SCU_TIMER1), and the interrupt and the levels of start factor 100B come there.
+// Without the system clock (a bus of a test's own) they come at that line's H-Blank-IN, as before.
+//? Not measured on the console: the cycle of the SCU's own delay between the count's 0 and the interrupt reaching
+//? the SH-2, taken as none.
 //
 // Yabause does NOT emulate it: ScuSendTimer1() exists but nobody calls it and in
 // ScuSendHBlankIN there is a "FIX ME - Should handle timer 1 as well" (scu.c:3950).
@@ -4507,7 +4672,11 @@ void SystemBus::_scuTimer1Check(bool matchT0)
 	// line time with the dot at half, so the count does not change.
 	//? The EXCLUSIVE monitor modes are missing (424 dots: 1 to D3H · 426: 1 to D4H) because
 	//? we do not model them: BUS_HRESO_WIDTH maps indices 6 and 7 to 640/704.
-	uint32_t dotsPerLine = (this->_readRegBE(this->vdp2Regs.data(), 0x00, 2) & 0x1) ? POINTS_PER_LINE_352 : POINTS_PER_LINE;
+	// With the system clock the line is the one the frame latched (latchFieldTiming), so a TVMD written in the frame
+	// can't put the count's 0 past the line the scheduler runs.
+	const uint32_t dotsPerLine = this->plan ? this->cyclesPerLine / CYCLES_PER_DOT
+		: (this->_readRegBE(this->vdp2Regs.data(), 0x00, 2) & 0x1) ? POINTS_PER_LINE_352 : POINTS_PER_LINE;
+	const int32_t dotsLeft = this->scuTimer1Count;   // at this H-Blank-IN
 	this->scuTimer1Count -= static_cast<int32_t>(dotsPerLine);
 	// A count that reaches 0 exactly a line after its load does so AT the next H-Blank-IN, where the timer is not
 	// stopped yet and is not loaded: so it fires every line only up to a line's dots less one, 1AAH in a 427-dot line
@@ -4516,11 +4685,23 @@ void SystemBus::_scuTimer1Check(bool matchT0)
 	// test games.
 	if(this->scuTimer1Count >= 0) return;   // does not reach 0 within this line
 
-	// Reached 0: it stops until the next H-Blank-IN reloads it. It stops ANYWAY even if
-	// the mode below blocks the interrupt, because the one that counts is the timer and bit
+	// It reaches 0 in this line, `dotsLeft` dots after its H-Blank-IN: it stops until the next H-Blank-IN reloads
+	// it. It stops ANYWAY even if the mode blocks the interrupt, because the one that counts is the timer and bit
 	// 8 only decides whether that count becomes an IRQ.
 	this->scuTimer1Stopped = true;
-	if((t1md & SCU_T1MD_MD) && !matchT0) return;   // bit8=1: only on the timer 0 line
+	this->scuTimer1MatchT0 = matchT0;   // the line the count ends in is this one
+	if(!this->plan) { this->scuTimer1Zero(); return; }
+	this->plan->scheduleIn(EV_SCU_TIMER1, this->plan->cycle + static_cast<int64_t>(dotsLeft) * CYCLES_PER_DOT);
+}
+
+// Timer 1's count reached 0 (EV_SCU_TIMER1, #287): its interrupt and the DMA levels armed on it.
+//? TENB and bit 8 are read here, at the 0: what the SCU does with a count whose enable or mode a program changes
+//? between the load and the 0 is not stated.
+void SystemBus::scuTimer1Zero()
+{
+	const uint32_t t1md = this->_readRegBE(this->scuRegs.data(), SCU_T1MD, 4);
+	if(!(t1md & SCU_T1MD_ENB)) return;
+	if((t1md & SCU_T1MD_MD) && !this->scuTimer1MatchT0) return;   // bit8=1: only on the timer 0 line
 	this->_scuDmaPerEvent(4);   // DMA channels armed on timer 1
 	this->_scuIrq(4, 0xB, 0x44);
 }
@@ -4899,8 +5080,11 @@ void SystemBus::_buildPages()
 //		RAM's was the console's 1.93 until the data cache (#116) moved its kernel's first misses: the native
 //		measured 1.81 with it, and with a cached access's contention (#227) 2.05 gives 1.91 and 2.06 or 2.07
 //		1.97 (a tick is 0.03 here; 2.07 gave 1.94 before #227)
-//	hold	how long the bus stays busy from a write's start, fitted so that 8 writes in a row cost the console's
-//		figure (the two kernels simulated, docs/decisions.md)
+//	hold	how long the bus stays busy from a write's start, the SH-2's write buffer as Sh2::_busWaitAdd has it.
+//		SDRAM: the console's figure of 8 writes in a row plus the loop frame's 4 states over them (0.50), the
+//		refresh's share still in it (_buildWaits takes it out; #325). Elsewhere: fitted so that 8 writes in a
+//		row cost the console's figure with the buffer held to the write's end, the refresh inside (the two
+//		kernels simulated, docs/decisions.md)
 //	fetch	an instruction fetch with the cache off, its state included: the NOPs kernel's 55.12 cycles an
 //		iteration less its 12 states, over its 11 fetches
 //	fill	a cache miss's line fill past its state, instruction or data: the sweep's 9.15 a load less its state
@@ -4919,7 +5103,7 @@ struct WaitArea
 
 static const WaitArea WAIT_AREAS[] = {
 	//	since		until		read b, w, l		write b, w, l		hold b, w, l		fetch	fill
-	{ 0x06000000, 0x08000000, { 829, 833, 830 },	{ 209, 209, 209 },	{ 382, 383, 382 },	492,	713 },	// high work RAM
+	{ SDRAM_SINCE, SDRAM_UNTIL, { 829, 833, 830 },	{ 209, 209, 209 },	{ 410, 411, 410 },	492,	713 },	// high work RAM
 	{ 0x00200000, 0x00300000, { 836, 838, 1550 },	{ 205, 205, 205 },	{ 730, 734, 1461 },	0,	0 },	// low work RAM
 	{ 0x05C00000, 0x05C80000, { 4621, 4627, 4621 },	{ 206, 206, 206 },	{ 1112, 1112, 1220 },	0,	0 },	// VDP1 VRAM
 	{ 0x05C80000, 0x05D00000, { 4622, 4619, 4619 },	{ 206, 206, 206 },	{ 1113, 1112, 1212 },	0,	0 },	// VDP1 frame buffer
@@ -4935,6 +5119,12 @@ static const WaitArea WAIT_AREAS[] = {
 
 // The figures include the access's own state, which SH2_CYCLES already charges: a row's table entry is past it.
 #define STATE_HUNDREDTHS	100
+// SDRAM's holds above are the console's back-to-back writes, so the refresh was running in them: six cycles (7.5.7,
+// figure 7.25, p. 174, with the BIOS's MCR H'0078) of every 216 (its RTCSR H'0088, CLK/4, and RTCOR H'36). The bus
+// takes the refresh by itself on an SDRAM write (Sh2::_refreshed, #325), so each of those holds keeps the rest: 3.99
+// and 4.00, the SDRAM write's four cycles (figure 7.18: Tr, Tc, Trwl, Tap).
+#define CONSOLE_REFRESH_EVERY_CYCLES	216
+#define CONSOLE_REFRESH_TAKES_CYCLES	6
 
 void SystemBus::_buildWaits()
 {
@@ -4942,11 +5132,13 @@ void SystemBus::_buildWaits()
 	for(const WaitArea& a : WAIT_AREAS)
 	{
 		BusWaits w;
+		w.sdram = a.since == SDRAM_SINCE;
 		for(int i = 0; i < 3; i++)
 		{
 			w.read[i] = static_cast<uint16_t>(a.read[i] - STATE_HUNDREDTHS);
 			w.write[i] = static_cast<uint16_t>(a.write[i] - STATE_HUNDREDTHS);
-			w.hold[i] = a.hold[i];
+			w.hold[i] = w.sdram ? static_cast<uint16_t>((a.hold[i] * (CONSOLE_REFRESH_EVERY_CYCLES - CONSOLE_REFRESH_TAKES_CYCLES)
+				+ CONSOLE_REFRESH_EVERY_CYCLES / 2) / CONSOLE_REFRESH_EVERY_CYCLES) : a.hold[i];
 		}
 		w.fetch = a.fetch ? static_cast<uint16_t>(a.fetch - STATE_HUNDREDTHS) : 0;
 		w.fill = a.fill;
@@ -4973,8 +5165,9 @@ void SystemBus::_buildWaits()
 // differ by where the beam is as each of the kernel's N and 2N runs starts and ends (the figure is the difference of
 // the two runs, each under two fields long), not by the bank: both have no CPU timing. The writes measured -8.07 and
 // 5.62: the first a run whose N part waited for the V blank with the buffer full and whose 2N part ran inside it, the
-// second both parts inside a V blank. This model, with its one fitted window, gives the four (238.9, -8.2, 106.0, 5.60
-// on the native); the display-off figure it charged before gave 41.0 for both reads.
+// second both parts inside a V blank. This model, with its fitted window and write buffer (the macros at the top), gives
+// the four (237.5, -8.3, 106.0, 5.61 on the native); the display-off figure charged before #228 gave 41.0 for both
+// reads.
 
 void SystemBus::connectVdp2(Vdp2* v)
 {
@@ -5294,9 +5487,12 @@ uint32_t SystemBus::_mmioReadDevice(uint32_t a, int size)
 	if(a >= 0x05F80000 && a < 0x05FC0000)
 		return this->_vdp2RegRead(a & 0x1FF, size);
 
-	// VDP1 registers (0x05D00000 - 0x05D7FFFF).
+	// VDP1 registers (0x05D00000 - 0x05D7FFFF). COPR is where the drawing in progress stands at this cycle (#387).
 	if(a >= 0x05D00000 && a < 0x05D80000)
+	{
+		if(this->vdp1 && this->plan && (a & 0x1F) < VDP1_COPR + 2 && (a & 0x1F) + size > VDP1_COPR) this->vdp1->walkTo(this->plan->cycleAlive());
 		return this->_readRegBE(this->vdp1Regs.data(), a & 0x1F, size);
+	}
 
 	// SCU registers (0x05FE0000 - 0x05FEFFFF).
 	if(a >= 0x05FE0000 && a < 0x05FF0000)
@@ -5431,12 +5627,15 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 				// together- and it can consume beyond what the master produced (measured:
 				// with cap 20000 the decoder read pointers not yet written and jumped to
 				// empty memory). The long task continues in its normal chunk, interleaved.
-				if(dest == this->cpuSlave && dest && this->smpcSlaveOn && !this->_doorbellInBurst)
+				if(dest == this->cpuSlave && dest && this->smpcSlaveOn && !this->_doorbellInBurst
+					&& this->doorbellBurstCycles < static_cast<int64_t>(this->linesPerFrame) * this->cyclesPerLine)
 				{
 					this->_doorbellInBurst = true;
 					Sh2* s = this->cpuSlave;
 					s->idle = false;
+					const int64_t before = s->cycles;
 					for(int i = 0; i < 400 && !s->halted && !s->idle; i++) s->step();
+					this->doorbellBurstCycles += s->cycles - before;
 					this->_doorbellInBurst = false;
 				}
 			}
@@ -5540,6 +5739,8 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 				// code in OREG31 may be overwritten by peripheral
 				// data); with a single pad we do not come anywhere close, so it stays.
 				if(cmd < 0x20) this->smpc[0x5F] = cmd;
+				// A new command takes the pending one's place, its effect at the end with it.
+				this->smpcAtEnd = SMPC_CMD_NONE;
 				// The clock the command's time is counted at: the one in force when it is issued, before a CKCHG
 				// changes it.
 				//? Whether the SMPC's own clock follows CKCHG is not stated: its times are given in microseconds.
@@ -5551,8 +5752,11 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 				switch(cmd)
 				{
 					// MSHON (master SH-2 on): the master is always running here.
-					//? It is a type A command, which per ST-169-R1 p.13 restarts the master SH-2 after the command
-					//? or switches it to exception processing such as NMI; what its issuer sees is not stated (#279).
+					//? It is a type A command: after it is issued the master SH-2 is reset, or goes to exception
+					//? processing such as an NMI (ST-169-R1 p.13), the master
+					//? then waits in an endless loop (figure 2.1); its own page (p.22) says only that it
+					//? turns on master SH-2, so which of the two a master issuing it sees, and when, is unstated. Nothing
+					//? is done: OREG31, SF for its 30 us, and a master waiting for an exception waits for good (#279).
 					case SMPC_CMD_MSHON: break;
 					// SSHON: the SMPC turns on the second SH-2. With a real BIOS, Yabause
 					// (yabause.c: YabauseStartSlave) only does SH2PowerOn(SSH2): it loads PC and
@@ -5595,20 +5799,23 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 						// again after the clock change has no slave, here as on the console (#239).
 						this->smpcSlaveOn = false;
 						if(this->cpuSlave) this->cpuSlave->reset();
-						//? The same remarks give VDP1, VDP2, SCU and SCSP their power-on values and VRAM
-						//? not retained (Mednafen smpc.c:1291-1325 also turns the 68k off and resets
-						//? SCSP/VDP1/VDP2/SCU before the NMI, and waits a few vblanks; Yabause does the
-						//? same). Not implemented: the CKCHG320 is on the boot path that works today, and
-						//? resetting VDP1/VDP2/SCSP there is a change of its own to measure (#279). The NMI is given at the
-						//? write; on the console the master waits for it through the command's 100 ms or more (p.13, p.30-31).
-						//!wip, 16-07-2026
-						if(this->cpuMaster) this->cpuMaster->requestNmi();
+						// The other LSIs' power-on values and the master's NMI come when the command's time ends (smpcTick,
+						// #279). Dotsel and the slave change at the write.
+						//? Neither moment within the command is stated (p.30-31).
+						this->smpcAtEnd = cmd;
+						// An INTBACK's peripheral phase still open doesn't outlive the clock change's SCU reset.
+						this->intbackPeriphPending = false;
+						this->intbackBit7 = -1;
 						break;
-					//? SYSRES (0x0D) is a reset of the WHOLE system: it initializes all functions, makes the SH-2
-					//? execute the power on vector, and boots from the boot ROM, the 256 Kbit backup RAM kept (ST-169-R1
-					//? p.29). The native has no system reset the bus can ask for; no tested game sends it, so it falls to
-					//? the default below (OREG31, SF for its 100 ms, the radar) rather than being implemented wrong (#278).
-					//!wip, 16-07-2026
+					// SYSRES: Issuing this command reinitializes every function, makes the SH-2 fetch its
+					// power on vecter, and boots the ROM; all memory besides the 256 Kbit battery backup
+					// RAM loses its contents (ST-169-R1 p.29), once its 100 ms or more have passed (smpcTick, then the
+					// machine's systemReset, #278).
+					case SMPC_CMD_SYSRES:
+						this->smpcAtEnd = cmd;
+						this->intbackPeriphPending = false;
+						this->intbackBit7 = -1;
+						break;
 					case SMPC_CMD_SETSMEM:                        // SETSMEM: write the SMEM
 						// The SMPC's 4 bytes of battery-backed memory come from IREG0-3.
 						// SETSMEM = 17H, input IREG 0-3, output OREG 31 (ST-169-R1
@@ -5633,10 +5840,17 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 					case SMPC_CMD_RESDISA: this->smpcResetHab = false; break;  // RESDISA: disables it
 					case SMPC_CMD_SNDON: this->smpcSoundOn = true; this->reset68k = true; break;   // SNDON: starts the 68k
 					case SMPC_CMD_SNDOFF: this->smpcSoundOn = false; break;   // SNDOFF: sound RAM kept (p.26)
-					//? CDON and CDOFF only move CDRES (OREG11 bit 6): the CD block isn't held or released, and CDOFF keeps
-					//? its buffer, which the console doesn't: the CD buffer's DRAM contents are not retained (p.28) (#280).
-					case SMPC_CMD_CDON: this->smpcCdOn = true;     break;
-					case SMPC_CMD_CDOFF: this->smpcCdOn = false;    break;
+					// CDON and CDOFF move CDRES (OREG11 bit 6) and reach the CD block (#280): CDOFF holds it in reset, its
+					// buffer not retained (ST-169-R1 p.28); CDON releases it from its reset state (p.27). A CDON with the
+					// block already on changes nothing.
+					case SMPC_CMD_CDON:
+						this->smpcCdOn = true;
+						if(this->smpcCdHeld) this->_cdRelease();
+						break;
+					case SMPC_CMD_CDOFF:
+						this->smpcCdOn = false;
+						this->_cdHold();
+						break;
 					case SMPC_CMD_SETTIME:                        // SETTIME: set the RTC
 					{
 						// The BIOS writes the date/time in BCD into IREG0-6 (same layout
@@ -5694,10 +5908,30 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 						}
 						else if(ireg1 & 0x08)         // peripherals only (single phase)
 						{
-							// The first batch, with its SR and interrupt, at V-BLANK-OUT (vblankOut); SF busy till then.
 							this->intbackPeriphPending = true;
 							this->intbackBit7 = -1;
-							this->intbackAwaitVblankOut = true;
+							// Issued in the window of p.17 (V-BLANK, after V-BLANK-IN + 300 us): the first batch,
+							// with its SR and interrupt, at V-BLANK-OUT (vblankOut); SF busy till then. The window is
+							// p.17's, figure 2.5's ("During V-BLANK") and p.56's for the optimized collection; p.56's
+							// paragraph for the collection not optimized says "after 300 us prior to V-BLANK-IN",
+							// the one place that reaches into the display: three against one.
+							// Issued with the display active (TVSTAT VBLANK 0, ST-058-R2 p.22), outside that window,
+							// the collection starts now and the batch comes at the command's latency (#322's report).
+							// The manual doesn't describe this case (p.17, pp.55-56 give only the window). A game
+							// is the evidence: X-Men vs. Street Fighter issues it in its V-BLANK-OUT handler, and
+							// its main loop then waits on SF for about 262,000 cycles at 28.6 MHz before it gives
+							// up and calls the BIOS. It runs on the console, so the console answers well before
+							// the next V-BLANK-OUT (478,700 cycles). Waiting for that V-BLANK-OUT sent the game
+							// back to the BIOS at frame ~1340 once #279 moved its phase.
+							//? The exact time is not measured: the batch takes SMPC_LATENCY_CMD as every batch
+							//? does, and the game's wait is its upper bound. A console probe is proposed (#322's
+							//? report).
+							if(this->tvstat & BUS_TVSTAT_VBLANK) this->intbackAwaitVblankOut = true;
+							else
+							{
+								this->intbackCollecting = true;
+								this->_intbackBatch();
+							}
 						}
 						break;
 					}
@@ -5705,10 +5939,7 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 					// The switch had no default, so any command outside the list
 					// was accepted, answered SF=0 and did nothing — no error and no log, which
 					// is the blind spot the MMIO radar exists to eliminate.
-					// Checked against the complete SMPC command list (16
-					// commands): we have 15. The only one missing is SYSRES (0x0D), and it is
-					// documented further up with its //?. The 10 games do not ask for it, but if
-					// one asked for it today we would not find out.
+					// Checked against the complete SMPC command list (Tables 2.1-2.3, p.12): every one has its case.
 					//? ★ TWO COMMANDS THAT NO SOURCE WE HAVE DOCUMENTS: 0x0A and 0x0B.
 					//? Measured with diag/smpc-commands.mjs over the 10 games, 2,000 frames:
 					//? they are issued by **Sega Rally and Daytona CCE** (which are the same engine),
@@ -5823,8 +6054,10 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 			{
 				if(((static_cast<uint32_t>(this->vdp1Regs[0x04]) << 8) | this->vdp1Regs[0x05]) & 0x1)
 				{
-					this->vdp1PlotRequest = true;
 					this->_writeRegBE(this->vdp1Regs.data(), 0x14, 0, 2);   // COPR <- 0
+					// The drawing starts at the write (#387), and its end comes when its list's time is up.
+					if(this->vdp1 && this->plan) this->vdp1->trigger(this->plan->cycleAlive());
+					else this->vdp1PlotRequest = true;
 				}
 			}
 			return;
@@ -6302,6 +6535,8 @@ const int SystemBus::BUS_LSMD_SHIFT = 6;
 const int SystemBus::BUS_LSMD_MASK = 0x3;
 const int SystemBus::BUS_LSMD_SINGLE = 2;
 const uint16_t SystemBus::BUS_TVSTAT_ODD = 0x0002;
+// TVSTAT's VBLANK flag, bit 3: 1 during the vertical retrace, 0 during the vertical scan (ST-058-R2 p.22)
+const uint16_t SystemBus::BUS_TVSTAT_VBLANK = 0x0008;
 // TVMD HRESO's mask, the first exclusive monitor value and its lines (ST-058-R2 pp. 16-17; #216)
 const uint32_t SystemBus::BUS_HRESO_MASK = 0x7;
 const uint32_t SystemBus::BUS_HRESO_EXCLUSIVE = 4;

@@ -2,7 +2,7 @@
  *    Name:         sh2_state.cpp
  *    Description:  The SH-2's part of the save state (#264): the registers, the bus timing, the interrupts, the cache
  *                  and the on-chip modules, walked in one order for saving and loading (machine/state_io.h).
- *    Version:      0.1.3
+ *    Version:      0.2.2
  *    Created:      29-11-2026
  *    Modified:     02-12-2026
  *    Author:       Sebastian Toyos
@@ -11,8 +11,22 @@
 #include "sh2/sh2.h"
 #include "machine/state_io.h"
 
+// A cache line's bytes (SH7604 Hardware Manual, 8.1, p. 213): what a fetch reads from cacheData at icLastOff (#333).
+#define STATE_CACHE_LINE_BYTES	16
+
 namespace saturn
 {
+	namespace
+	{
+		// A prescaled timer's cached period: its shift fits a 32-bit count and the period is that shift's, as the
+		// _xxxRecalc functions leave the pair (#333).
+		template<class Timer>
+		void requirePrescaler(const StateIo& s, const Timer& t, const char* field)
+		{
+			s.require(static_cast<uint32_t>(t.shift) < 32 && static_cast<uint32_t>(t.period) == (1u << (t.shift & 31)), field);
+		}
+	}
+
 	void Sh2::serialize(StateIo& s)
 	{
 		s.tag("sh2");
@@ -29,6 +43,7 @@ namespace saturn
 		s.io(busWait);
 		s.io(busCarry);
 		s.io(busFree);
+		s.io(writeBufFree);
 		s.io(busHeld);
 		s.io(busCount);
 		s.io(busHeldLast);
@@ -45,7 +60,7 @@ namespace saturn
 		s.io(readInternalReg);
 		s.io(idleSnap);
 		s.io(histPc);
-		s.io(histIdx);
+		s.ioIndex(histIdx, histPc.size(), "SH-2 PC history position");
 		s.io(aeCpu);
 		s.io(aeLate);
 		s.io(executing);
@@ -55,6 +70,7 @@ namespace saturn
 		s.io(slotIllegal);
 		s.io(irqPending);
 		s.io(irqLevelMax);
+		s.io(irqHold);
 		s.io(cacheData);
 		s.io(cacheTags);
 		s.io(cacheLru);
@@ -66,9 +82,9 @@ namespace saturn
 		s.io(cacheOwedHistory);
 		s.io(cacheOwedThis);
 		s.io(lastFetchAddr);
-		s.io(icLastOff);
-		s.io(icLastEntry);
-		s.io(icLastWay);
+		s.ioCount(icLastOff, cacheData.size() - STATE_CACHE_LINE_BYTES, "SH-2 fetch shortcut offset");
+		s.ioIndex(icLastEntry, cacheLru.size(), "SH-2 fetch shortcut entry");
+		s.ioIndex(icLastWay, cacheTags.size() / cacheLru.size(), "SH-2 fetch shortcut way");
 		// The on-chip modules' registers: walked by their fields, so a field added to one fails the walk's review instead of riding along unseen.
 		s.io(divu.dvsr);
 		s.io(divu.dvdnth);
@@ -105,6 +121,9 @@ namespace saturn
 		s.io(rtc.period);
 		s.io(rtc.active);
 		s.io(rtc.cmfRead);
+		requirePrescaler(s, frt, "SH-2 FRT prescaler");
+		requirePrescaler(s, wdt, "SH-2 WDT prescaler");
+		requirePrescaler(s, rtc, "SH-2 refresh timer prescaler");
 		s.io(sci.tsrUntil);
 		s.io(sci.cyclesChar);
 		s.io(sci.tsr);
@@ -130,6 +149,8 @@ namespace saturn
 		// saved is the saved run's, whose sciFlush gave it at that frame's end, so this run doesn't give it again
 		// (#367).
 		if(s.loading) sciFlushed = _sciEnded(nullptr);
+		// bus.refreshEvery, bus.refreshTakes: worked out again from MCR, RTCSR and RTCOR (#325)
+		if(s.loading) _refreshRecalc();
 		// warnFolded, warnIndex, warnLast: diagnostic, the folded warnings' counts
 	}
 }

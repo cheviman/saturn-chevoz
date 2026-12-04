@@ -1,8 +1,8 @@
 # Name:         CMakeLists.txt
 # Description:  The native debugging emulator: the core as a library, its tests.
-# Version:      0.6.0
+# Version:      0.6.1
 # Created:      16-11-2026
-# Modified:     29-11-2026
+# Modified:     03-12-2026
 # Author:       Sebastian Toyos
 
 cmake_minimum_required(VERSION 3.20)
@@ -16,6 +16,31 @@ if(MSVC)
 	add_compile_options(/W4 /permissive- /utf-8)
 else()
 	add_compile_options(-Wall -Wextra)
+endif()
+
+# Profile-guided optimisation (#366), off by default: GENERATE builds programs that write a profile as they run, USE
+# builds them with it. The runs in between are the builder's own discs, composing every frame (--frame-hashes), as the
+# window does: code the training never ran is optimised for size (docs/decisions.md has the steps and the numbers).
+# Both turn link-time optimisation on, which the profile needs. //? GCC and Clang flags not run here, only MSVC.
+set(SATURN_EMU_PGO "OFF" CACHE STRING "Profile-guided optimisation of the emulator: OFF, GENERATE or USE")
+set_property(CACHE SATURN_EMU_PGO PROPERTY STRINGS OFF GENERATE USE)
+if(NOT SATURN_EMU_PGO STREQUAL "OFF")
+	if(NOT SATURN_EMU_PGO MATCHES "^(GENERATE|USE)$")
+		message(FATAL_ERROR "SATURN_EMU_PGO is OFF, GENERATE or USE, not '${SATURN_EMU_PGO}'")
+	endif()
+	set(CMAKE_INTERPROCEDURAL_OPTIMIZATION ON)
+	if(MSVC)
+		# /GENPROFILE writes the profile beside the program, /USEPROFILE reads it from there.
+		if(SATURN_EMU_PGO STREQUAL "GENERATE")
+			add_link_options(/GENPROFILE)
+		else()
+			add_link_options(/USEPROFILE)
+		endif()
+	else()
+		string(TOLOWER ${SATURN_EMU_PGO} PGO_STEP)
+		add_compile_options(-fprofile-${PGO_STEP})
+		add_link_options(-fprofile-${PGO_STEP})
+	endif()
 endif()
 
 # The core: no platform dependencies, so the headless runs and the tests build anywhere.
@@ -172,6 +197,12 @@ add_executable(test_sh2_cache tests/sh2/cache.cpp)
 target_link_libraries(test_sh2_cache PRIVATE saturn_core)
 add_test(NAME sh2_cache COMMAND test_sh2_cache)
 
+# No interrupt is accepted right after LDC, STC, LDS or STS (#413): each kind of request on that boundary, beside its
+# control after an ordinary instruction. Needs no exported file.
+add_executable(test_sh2_irq_hold tests/sh2/irq_hold.cpp)
+target_link_libraries(test_sh2_irq_hold PRIVATE saturn_core)
+add_test(NAME sh2_irq_hold COMMAND test_sh2_irq_hold)
+
 # The SH-2's fetch page shortcut on the system bus (#231): SystemBus sets Bus::pages each time it builds its page
 # table, so a fetch of code in work RAM with the cache off skips the bus's readWord, and it costs the same cycles as
 # through it. Needs no exported file.
@@ -320,6 +351,23 @@ add_executable(test_vdp1_commands tests/vdp1/commands.cpp)
 target_link_libraries(test_vdp1_commands PRIVATE saturn_core)
 add_test(NAME vdp1_commands COMMAND test_vdp1_commands)
 
+# Shapes whose lines run over 999 dots inside the vertex range -1024..1023 are drawn (ST-013-R3 p.105, #146), the
+# console's quad of #145 among them; the 999-dot shapes are the control.
+add_executable(test_vdp1_long_shapes tests/vdp1/long_shapes.cpp)
+target_link_libraries(test_vdp1_long_shapes PRIVATE saturn_core)
+add_test(NAME vdp1_long_shapes COMMAND test_vdp1_long_shapes)
+
+# A palette sprite keeps color RAM mode 2's 8 bits a channel, alone and through color calculation (ST-058-R2 p.42,
+# #316); the mode 0 case is the control.
+# The VDP1's drawing takes its list's time (#387): an SH-2 program starts it with PTMR and counts to its draw end;
+# longer lists end later, one longer than a field is cut by the change or, with none, ends in the next field.
+add_executable(test_vdp1_draw_time tests/vdp1/draw_time.cpp)
+target_link_libraries(test_vdp1_draw_time PRIVATE saturn_machine)
+add_test(NAME vdp1_draw_time COMMAND test_vdp1_draw_time)
+add_executable(test_vdp1_cram_mode2 tests/vdp1/cram_mode2.cpp)
+target_link_libraries(test_vdp1_cram_mode2 PRIVATE saturn_core)
+add_test(NAME vdp1_cram_mode2 COMMAND test_vdp1_cram_mode2)
+
 # The CD reader's directory listing against htmlsaturn's (#67): files of size 0 in the root and in a
 # subdirectory stay listed. The image and its listing are generated (not in the repo):
 # node tests/cd/export-listing.mjs <htmlsaturn> build/cd-listing.txt
@@ -432,7 +480,7 @@ add_test(NAME smpc_peripherals COMMAND test_smpc_peripherals)
 
 # The SMPC's commands checked against ST-169-R1 (#276): OREG31, SF, the effect and the time of each one.
 add_executable(test_smpc_commands tests/smpc/commands.cpp)
-target_link_libraries(test_smpc_commands PRIVATE saturn_core)
+target_link_libraries(test_smpc_commands PRIVATE saturn_machine)   # SYSRES and the clock change need every chip (#278, #279)
 add_test(NAME smpc_commands COMMAND test_smpc_commands)
 
 # The machine powers on again in one process (#332): two SH-2 programs written here stand for the BIOS; the first
@@ -447,6 +495,22 @@ add_test(NAME machine_power_on_again_ba COMMAND test_machine_power_on_again ba)
 add_executable(test_machine_ram_power_on tests/machine/ram_power_on.cpp)
 target_link_libraries(test_machine_ram_power_on PRIVATE saturn_core)
 add_test(NAME machine_ram_power_on COMMAND test_machine_ram_power_on)
+
+# A save state as untrusted input (#333): every field a chip takes as an index, a count or a length, out of range, is
+# refused and the machine stays as it was.
+add_executable(test_machine_state_corrupt tests/machine/state_corrupt.cpp)
+target_link_libraries(test_machine_state_corrupt PRIVATE saturn_machine)
+add_test(NAME machine_state_corrupt COMMAND test_machine_state_corrupt ${CMAKE_CURRENT_BINARY_DIR})
+# The scheduler's events at their own cycle (#418): an SH-2 program stands for the BIOS and sets an SCU DMA level on
+# V-Blank-IN, V-Blank-OUT and timer 0; each transfer's first write starts on its event's cycle.
+add_executable(test_machine_event_cycle tests/machine/event_cycle.cpp)
+target_link_libraries(test_machine_event_cycle PRIVATE saturn_machine)
+add_test(NAME machine_event_cycle COMMAND test_machine_event_cycle)
+
+# The time per frame of a crashed program (#318): both SH-2s in an exception loop, R15 walking down.
+add_executable(test_machine_exception_storm tests/machine/exception_storm.cpp)
+target_link_libraries(test_machine_exception_storm PRIVATE saturn_machine)
+add_test(NAME machine_exception_storm COMMAND test_machine_exception_storm ${CMAKE_CURRENT_BINARY_DIR}/exception_storm.log)
 # The player's settings file (#264): written, read back after a restart, a game's value over the global one.
 add_executable(test_app_settings tests/app/settings.cpp src/app/settings.cpp)
 target_include_directories(test_app_settings PRIVATE src)

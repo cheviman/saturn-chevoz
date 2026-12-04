@@ -50,9 +50,12 @@ node tests/scu/export-dma.mjs <path to htmlsaturn> build/scu-dsp-dma.txt
 Configure again after generating them, and `ctest` picks them up.
 
 The whole machine is compared with htmlsaturn frame by frame: `saturn_headless --trace` and
-`tests/compare/trace.mjs` print the same line per frame, and the two outputs must be identical. Each line
-ends with the SCSP's output of the frame: `an=` its stereo samples and `au=` their hash, the mix of
-htmlsaturn's `diag/audio-hash.mjs` (#105). `--audio <file.wav>` writes that output as a 32-bit float
+`tests/compare/trace.mjs` print the same fields per frame, which must be identical up to `au=`, where the JS
+line ends: `an=` the SCSP's stereo samples of the frame and `au=` their hash, the mix of htmlsaturn's
+`diag/audio-hash.mjs` (#105). The native line then gives `cr=`, color RAM's hash, and `r2=`, the hash of
+VDP2's 0x200 register bytes, the blocks `--dump` writes as `cram.bin` and `vdp2-regs.bin` (#272), so each of
+the image's memories has a hash every frame. `--trace <frame>` writes the hashed blocks at that frame as
+`<field>_cpp_<frame>.bin`. `--audio <file.wav>` writes that output as a 32-bit float
 stereo WAV at 44,100 Hz, and `tests/compare/audio_hash.py` reads it back as `audio-hash.mjs` hashes the
 same run (`--silence` gives its first audible sample):
 

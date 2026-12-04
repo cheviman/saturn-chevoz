@@ -5,9 +5,9 @@
  *                  compares the whole draw bank (512x256, 16 bits a dot) word for word with what the manual says.
  *                  Each list starts with the system clipping, user clipping and local coordinate commands, which
  *                  are undefined after a reset (p.111, p.113, p.117).
- *    Version:      0.1.1
+ *    Version:      0.1.2
  *    Created:      28-11-2026
- *    Modified:     02-12-2026
+ *    Modified:     03-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "system_bus/system_bus.h"
@@ -58,6 +58,7 @@ namespace
 
 	// CMDPMOD (p.79, Figure 8.3 p.142)
 	constexpr uint16_t PMOD_MON = 0x8000;    // MSB on, bit 15, p.97
+	constexpr uint16_t PMOD_HSS = 0x1000;    // high-speed shrink, bit 12, p.81
 	constexpr uint16_t PMOD_PCLP = 0x0800;   // pre-clipping disable, bit 11, p.79
 	constexpr uint16_t PMOD_CLIP = 0x0400;   // user clipping enable, bit 10, p.84
 	constexpr uint16_t PMOD_CMOD = 0x0200;   // user clipping mode, bit 9: 1 draws outside, p.84
@@ -755,6 +756,37 @@ namespace
 		check("transparent pixel, lookup table, SPD 1", "SPD p.88, Figure 6.18 p.101", rig.run());
 	}
 
+	// The command Daytona USA's race draws its cars with (#365): a distorted sprite, lookup table, PMOD 14C8H (HSS,
+	// user clipping inside, ECD 1, SPD 1) or 1488H (SPD 0). A 16x8 character drawn 8 dots wide: HSS with EOS 0 (FBCR
+	// 0) samples the even dots only (p.81, Figure 6.5 p.82), where a reduced line without it takes the odd ones;
+	// ECD 1 draws code FH as the table's entry (p.86, p.145); SPD decides code 0 (p.88); user clipping keeps the
+	// last two columns out (Figure 7.3(b), p.113).
+	void raceCarCommand(bool spd)
+	{
+		Rig rig;
+		const std::vector<uint16_t> lut = lutTable();
+		rig.table16(LUT_ADDR, lut);
+		const auto code = [](int r, int c) { return (r + c) & 0xF; };
+		std::vector<uint8_t> codes;
+		for(int r = 0; r < 8; r++)
+			for(int c = 0; c < 16; c++) codes.push_back(static_cast<uint8_t>(code(r, c)));
+		rig.char4(codes);
+		rig.background(16, 8, 23, 15, 0x0FFF);
+		rig.userXA = 16; rig.userYA = 8; rig.userXC = 21; rig.userYC = 15;
+		Cmd c = Rig::sprite(CTRL_DISTORTED, static_cast<uint16_t>(PMOD_HSS | PMOD_CLIP | PMOD_ECD | (spd ? PMOD_SPD : 0) | pmodMode(MODE_LUT)), 16, 8);
+		c.colr = static_cast<uint16_t>(LUT_ADDR / ADDR_UNIT);
+		c.xa = 16; c.ya = 8; c.xb = 23; c.yb = 8; c.xc = 23; c.yc = 15; c.xd = 16; c.yd = 15;
+		rig.list.push_back(c);
+		for(int r = 0; r < 8; r++)
+			for(int x = 0; x < 6; x++)
+			{
+				const int k = code(r, 2 * x);
+				if(k != 0 || spd) rig.put(16 + x, 8 + r, lut[k]);
+			}
+		check(spd ? "distorted sprite, lookup table, HSS, ECD 1, SPD 1" : "distorted sprite, lookup table, HSS, ECD 1, SPD 0",
+			"Figure 6.18 p.101, HSS p.81-82, ECD p.86, SPD p.88, Figure 7.3(b) p.113 (#365)", rig.run());
+	}
+
 	// 12. End codes, colour bank, ECD 0 (Figure 6.10, p.87): the first end code is transparent, the second stops
 	// the line (p.147)
 	void endCodesBank16Ecd0()
@@ -928,6 +960,8 @@ namespace
 		transparentPixelRgbSpd1();
 		transparentPixelLutSpd0();
 		transparentPixelLutSpd1();
+		raceCarCommand(false);
+		raceCarCommand(true);
 		endCodesBank16Ecd0();
 		endCodesBank16Ecd1();
 		endCodesAtStart();

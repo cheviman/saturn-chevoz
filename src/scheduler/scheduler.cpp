@@ -1,9 +1,9 @@
 /**
  *    Name:         scheduler.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.3
+ *    Version:      0.1.4
  *    Created:      17-11-2026
- *    Modified:     02-12-2026
+ *    Modified:     03-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -40,7 +40,7 @@ namespace saturn
 {
 
 // ==== chunk scheduler_00 ====
-const std::array<std::string, EV_TYPES> EV_NAMES = { "HBlank-IN", "VBlank-IN", "VBlank-OUT", "CD-sector", "SCU-DMA" };
+const std::array<std::string, EV_TYPES> EV_NAMES = { "HBlank-IN", "VBlank-IN", "VBlank-OUT", "CD-sector", "SCU-DMA", "SCU-T1", "VDP1-end" };
 
 void Scheduler::connectCpu(Sh2* cpu)
 {

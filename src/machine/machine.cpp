@@ -1,9 +1,9 @@
 /**
  *    Name:         machine.cpp
  *    Description:  The emulated console as one machine (machine.h), moved out of headless.cpp as it was (#261).
- *    Version:      0.3.1
+ *    Version:      0.4.5
  *    Created:      29-11-2026
- *    Modified:     02-12-2026
+ *    Modified:     03-12-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -51,7 +51,9 @@ namespace machine
 
 	static const int32_t HISTORY_PC_SIZE = 64;
 	static std::vector<int32_t> pcHistory(HISTORY_PC_SIZE, 0);
-	static int32_t historyPcWritten = 0;
+	// Counts every master step and wraps: a multiple of the ring's size, so the next slot stays right. Signed, it
+	// passed 2^31 before Daytona USA's frame 7800 and the state's own load refused it (#431).
+	static uint32_t historyPcWritten = 0;
 
 	static const int32_t HZ_AUDIO = 44100;
 	static const int32_t HZ_M68K = HZ_AUDIO * 256;
@@ -188,9 +190,126 @@ namespace machine
 		catch(...){ std::cerr << "HEADLESS: the sound 68k failed to start" << std::endl; m68k.reset(); m68kDied = true; }
 	}
 
-	static void advancePeripherals(int64_t cycles)
+	// The chips wired as a console on the bus and the scheduler as they are.
+	static void wireChips()
 	{
-		if(cycles <= 0) return;
+		// The state block of headless.mjs: the system clock on the bus, both SH-2 connected, the VDPs.
+		bus.connectScheduler(&plan);
+		cpu = std::make_unique<Sh2>(bus, "master");
+		bus.connectCpu(cpu.get());
+		plan.connectCpu(cpu.get());   // its progress interpolates the clock within each segment
+		cpuSlave = std::make_unique<Sh2>(bus, "slave");
+		bus.connectCpuSlave(cpuSlave.get());
+		vdp2 = new Vdp2(&bus);
+		bus.connectVdp2(vdp2);   // its cycle patterns grant the CPU's VRAM accesses (#228)
+		vdp1 = new Vdp1(&bus);
+		bus.connectVdp1(vdp1);   // a PTMR write starts its drawing on the system clock (#387)
+	}
+
+	// The clock change's VDP1 and VDP2 (ST-169-R1 p.30-31, #279): built anew, as at power on. The VDP2's debug and
+	// rasterizer settings are the caller's and stay.
+	static void vdpPowerOn()
+	{
+		const auto layersOff = vdp2->layersOff;
+		const bool ignorePriority = vdp2->ignorePriority;
+		const int bandStart = vdp2->bandStart, bandStep = vdp2->bandStep, fieldForced = vdp2->fieldForced;
+		// A drawing in progress goes with the old VDP1, and its draw end with it (#387).
+		plan.cancel(EV_VDP1_END);
+		delete vdp1;
+		delete vdp2;
+		vdp2 = new Vdp2(&bus);
+		bus.connectVdp2(vdp2);
+		vdp1 = new Vdp1(&bus);
+		bus.connectVdp1(vdp1);
+		vdp2->layersOff = layersOff;
+		vdp2->ignorePriority = ignorePriority;
+		vdp2->bandStart = bandStart;
+		vdp2->bandStep = bandStep;
+		vdp2->fieldForced = fieldForced;
+	}
+
+	template<typename T> static void buildAnew(T& object);
+
+	// SYSRES clears and initializes every function, sends the SH-2 to the power-on vector and brings the boot ROM up
+	// ROM; nothing is kept in memory apart from the 256 Kbit battery backup RAM (ST-169-R1 p.29, #278). The console
+	// is taken apart and built as power-on does it (#332's powerOff and build), and what a SYSRES doesn't
+	// reach goes over: the backup RAM; the SMPC's SMEM and clock, which its battery holds and only a cold reset
+	// clears (p.44); the boot ROM, the region, the disc, the cartridge and the controllers, which are the board and
+	// what is plugged into it; and the harness's own switches.
+	//? A RAM cartridge loses its contents ("None of the memory"); a backup cartridge keeps them, its memory being
+	//? the cartridge's own and non-volatile, which p.29 doesn't speak of.
+	//? What the console's RAMs read after it is not measured: zeros, the native's power on.
+	static void systemReset()
+	{
+		const auto bootRom = std::make_unique<decltype(bus.bootRom)>(bus.bootRom);
+		const auto backupRam = std::make_unique<decltype(bus.backupRam)>(bus.backupRam);
+		const bool backupDirty = bus.backupDirty;
+		const auto smem = bus.smpcSmem;
+		const int64_t rtcMs = bus.rtcMs;
+		const double rtcRemainderMs = bus.rtcRemainderMs;
+		const uint8_t areaCode = bus.areaCode;
+		const auto ports = bus.ports;
+		const auto tapConnectors = bus.tapConnectors;
+		const auto mednafenDebugOut = bus.mednafenDebugOut;
+		const bool logging = bus.logging, busTrace = bus.traceEvents;
+		const auto unknown = bus.mmioUnknown();
+		const bool cpuTrace = cpu->traceEvents, cpuTracing = cpu->tracing;
+		const bool slaveTrace = cpuSlave->traceEvents, slaveTracing = cpuSlave->tracing;
+		const auto sciOut = cpu->sciOut;
+		const auto slaveSciOut = cpuSlave->sciOut;
+
+		m68k.reset();
+		cpuSlave.reset();
+		cpu.reset();
+		delete vdp1;
+		vdp1 = nullptr;
+		delete vdp2;
+		vdp2 = nullptr;
+		buildAnew(bus);
+		buildAnew(plan);
+		fieldLines = 0;
+		fieldCycles = 0;
+		masterAhead = 0;
+		slaveAhead = 0;
+		remainderSamples = 0;
+		remainder68k = 0;
+		m68kDied = false;
+
+		bus.bootRom = *bootRom;
+		bus.backupRam = *backupRam;
+		bus.backupDirty = backupDirty;
+		bus.smpcSmem = smem;
+		bus.rtcMs = rtcMs;
+		bus.rtcRemainderMs = rtcRemainderMs;
+		bus.areaCode = areaCode;
+		bus._applyRegionTvstat();
+		bus.ports = ports;
+		bus.tapConnectors = tapConnectors;
+		bus.mednafenDebugOut = mednafenDebugOut;
+		bus.logging = logging;
+		bus.traceEvents = busTrace;
+		bus._mmioUnknown = unknown;
+
+		wireChips();
+		reset();
+		cpu->traceEvents = cpuTrace;
+		cpu->tracing = cpuTracing;
+		cpu->sciOut = sciOut;
+		cpuSlave->traceEvents = slaveTrace;
+		cpuSlave->tracing = slaveTracing;
+		cpuSlave->sciOut = slaveSciOut;
+		if(cart)
+		{
+			if(cart->type == Cartridge::RAM_1M || cart->type == Cartridge::RAM_4M) std::fill(cart->buf.begin(), cart->buf.end(), 0);
+			bus.putCartridge(cart.get());
+		}
+		if(reader) bus.mountDisc(reader.get());
+	}
+
+	// False when a SYSRES ended in these cycles: the console has been powered on again, and the frame is over.
+	static bool advancePeripherals(int64_t cycles)
+	{
+		if(cycles <= 0) return true;
 		// The SCSP, the sound CPU and the CD run on their own clocks: an SH-2 cycle is 1 / clockHz() of a second,
 		// the clock CKCHG320/CKCHG352 set for the region (#197; before, a field's share at 60000/1001 or 50 Hz).
 		const double hz = static_cast<double>(bus.clockHz());
@@ -208,6 +327,8 @@ namespace machine
 		// sequencer saw impossible states at the end of a stream.
 		bus.cdTick((double)cycles * CD_SECTORS_PER_SEC / hz);
 		bus.smpcTick(cycles);   // the SMPC command takes time: see bus.smpcTick
+		if(bus.smpcSystemResetDue) { systemReset(); return false; }
+		if(bus.smpcVdpResetDue) { bus.smpcVdpResetDue = false; vdpPowerOn(); }
 		// A SNDON that ended in this segment resets the 68000 now, before it runs its cycles of the segment.
 		reset68kIfPending();
 
@@ -239,6 +360,7 @@ namespace machine
 		// 230 colours to 28% and 144 and was reverted without a cause found; the ten games' A/B of #289 says what
 		// the native's does (the commit that brings it).
 		bus.scspRun(static_cast<uint32_t>(samples), cycles68k, run68k);
+		return true;
 	}
 
 	// Dispatches a scheduler event. It is the only place where WHAT happens at each
@@ -250,6 +372,9 @@ namespace machine
 			case EV_HBLANK_IN:
 			{
 				const int32_t line = plan.nextLine();
+				// The VDP1 changes its frame buffers one line into the vertical blanking (Vdp1::plot, #387), before
+				// what this H-Blank-IN raises can read EDSR.
+				if(line == VDP1_CHANGE_LINE && biosLoaded) vdp1->plot();
 				// #131: the VDP2 reads the rotation parameter tables on every display line; the
 				// frame is drawn at its end, so each line's read is kept now. The frame starts at
 				// VBlank-IN, so the display lines are the last linesVisibleTv() ones. It goes before
@@ -265,6 +390,14 @@ namespace machine
 			case EV_SCU_DMA:
 				// An SCU DMA transfer's time is up: its end interrupt (#326).
 				bus.scuDmaEvent();
+				break;
+			case EV_SCU_TIMER1:
+				// Timer 1's count reached 0, on its dot (#287); the clock stands at it (runFrame, #418).
+				bus.scuTimer1Zero();
+				break;
+			case EV_VDP1_END:
+				// The VDP1 fetched its list's draw end command, at the cycle the list's time gives (#387).
+				vdp1->drawEndEvent();
 				break;
 		}
 	}
@@ -285,6 +418,7 @@ namespace machine
 		// The field's lines and cycles, by region and HRESO (#197): a TVMD written in the frame takes effect at the
 		// next one.
 		bus.latchFieldTiming();
+		bus.doorbellBurstCycles = 0;
 		fieldLines = static_cast<int32_t>(bus.linesPerFrame);
 		fieldCycles = static_cast<int64_t>(bus.linesPerFrame) * bus.cyclesPerLine;
 
@@ -313,8 +447,18 @@ namespace machine
 				plan.markSegment(masterAhead);
 				// The master may stop short of `until` for an event the segment put inside it (#326).
 				segment = stepsBlock((int32_t)segment);
-				advancePeripherals(segment);
+				// A SYSRES powered the console on again: nothing of this frame is left, the next one is the new
+				// scheduler's first.
+				if(!advancePeripherals(segment)) { framesEmulated++; return; }
 				plan.cycle += segment;
+				// The events due now are dispatched at their own cycle (#418): the segment just run is in plan.cycle,
+				// so the clock's progress inside it starts again from here. Without this, cycleAlive() counted the
+				// segment twice and every handler stood a segment past its event (measured: 1709 cycles at H-Blank-IN
+				// on Street Fighter Alpha, one line), so a DMA level an event starts (SCU User's Manual, the start
+				// factors, p. 163) started that late. #287 did it for timer 1 alone.
+				//? The master itself stands masterAhead cycles past the event, its last instruction's overshoot: what
+				// it reads of the event (an interrupt, a flag) it reads after that instruction, as on the console.
+				plan.markSegment();
 			}
 			int ev;
 			while((ev = plan.takeExpired()) != -1) dispatchEvent(ev);
@@ -322,18 +466,21 @@ namespace machine
 		// If the CPU ended up halted, the system clock carries on the same: time does not stop
 		// because a chip hangs. That is exactly what did not happen when the clock was
 		// cpuMaster.cycles.
-		if(plan.cycle < frameEnd){ advancePeripherals(frameEnd - plan.cycle); plan.cycle = frameEnd; }
+		if(plan.cycle < frameEnd)
+		{
+			if(!advancePeripherals(frameEnd - plan.cycle)) { framesEmulated++; return; }
+			plan.cycle = frameEnd;
+		}
+		// The frame's end is the next frame's V-Blank-IN (#418): the plot below and the next runFrame's vblankIn()
+		// stand at it, not a segment past it.
+		plan.markSegment();
 
-		// THE VDP1 PLOT GOES AT THE END OF THE FRAME, not at the VBlank-IN event.
-		//
-		// It looks more faithful to put it at VBlank-IN -that is when the real chip starts drawing
-		// with PTMR=2- but it breaks: the VBlank-IN IRQ gets QUEUED, the game's handler runs
-		// afterwards, and the game requests the plot (writes PTMR) INSIDE that handler. Plotting at
-		// the same instant as VBlank-IN, the plot runs BEFORE the request and lags a whole
-		// frame. Measured on 25-07-2026: with the plot at VBlank-IN SF Alpha falls into the
-		// BootROM (PC 0x2000056c) at ~750 frames; at the end of the frame, it keeps running.
-		// Here the game has already had the whole VBlank to request it, which is the window it uses.
-		if(biosLoaded){ vdp2->configureResolution(); vdp1->plot(); }   // cfgVideo is always null in the headless
+		// THE VDP1'S FRAME CHANGE IS ONE LINE INTO THE BLANKING (dispatchEvent's H-Blank-IN, #387), with its drawing
+		// from the PTMR write.
+		// Until #387 the whole plot ran here, at the frame's end: a PTMR write was only a request then, and a plot at
+		// the V-Blank-IN event ran before the game's handler could make it (25-07-2026: Street Fighter Alpha fell into
+		// the BootROM at ~750 frames). Since the write starts the drawing itself, that reason is gone.
+		if(biosLoaded) vdp2->configureResolution();   // cfgVideo is always null in the headless
 
 		bus.cdPeriodic();
 		bus.rtcTick();
@@ -810,15 +957,17 @@ namespace machine
 	{
 		s.tag("machine");
 		s.io(framesEmulated);
-		s.io(fieldLines);
+		// 0 before the first frame, and at most PAL's lines: runFrame places each line's rotation latch by it (#333).
+		s.ioCount(fieldLines, SystemBus::FIELD_LINES_PAL, "field's line count");
 		s.io(fieldCycles);
+		s.require(fieldCycles >= 0, "field's cycles");
 		s.io(masterAhead);
 		s.io(slaveAhead);
 		s.io(remainderSamples);
 		s.io(remainder68k);
 		s.io(m68kDied);
-		s.io(pcHistory);
-		s.io(historyPcWritten);
+		s.ioFixed(pcHistory, "master PC history");
+		s.io(historyPcWritten);   // any value: masked to the ring where it is used
 		plan.serialize(s);
 		bus.serialize(s);
 		cpu->serialize(s);
@@ -827,6 +976,13 @@ namespace machine
 		bus.scspEngine->serialize(s);
 		vdp1->serialize(s);
 		vdp2->serialize(s);
+		// With VRESO at 11B (not allowed) each chip keeps the height it had, and the VDP1's composition reads the
+		// VDP2's buffers over its own (#333). With any other VRESO both take TVMD's before composing.
+		if(s.loading)
+		{
+			const auto g = bus.tvGeometry();
+			s.require(!g || g.height >= 0 || vdp1->height <= static_cast<uint32_t>(vdp2->height), "VDP1 height over the VDP2's");
+		}
 		// The sound CPU exists from the first SNDON on (reset68kIfPending), and is gone after a fatal error.
 		bool sound = m68k != nullptr;
 		s.io(sound);
@@ -941,16 +1097,7 @@ namespace machine
 		REGIONS_pal.name = "PAL";
 		REGIONS_pal.vertical = 240;
 
-		// The state block of headless.mjs: the system clock on the bus, both SH-2 connected, the VDPs.
-		bus.connectScheduler(&plan);
-		cpu = std::make_unique<Sh2>(bus, "master");
-		bus.connectCpu(cpu.get());
-		plan.connectCpu(cpu.get());   // its progress interpolates the clock within each segment
-		cpuSlave = std::make_unique<Sh2>(bus, "slave");
-		bus.connectCpuSlave(cpuSlave.get());
-		vdp2 = new Vdp2(&bus);
-		bus.connectVdp2(vdp2);   // its cycle patterns grant the CPU's VRAM accesses (#228)
-		vdp1 = new Vdp1(&bus);
+		wireChips();
 	}
 }
 }
