@@ -5,9 +5,9 @@
  *                  compares the whole draw bank (512x256, 16 bits a dot) word for word with what the manual says.
  *                  Each list starts with the system clipping, user clipping and local coordinate commands, which
  *                  are undefined after a reset (p.111, p.113, p.117).
- *    Version:      0.1.2
+ *    Version:      0.1.3
  *    Created:      28-11-2026
- *    Modified:     03-12-2026
+ *    Modified:     04-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "system_bus/system_bus.h"
@@ -947,6 +947,28 @@ namespace
 		check(spd ? "non-textured colours, SPD 1" : "non-textured colours, SPD 0", "SPD p.79 and p.145-147, colour mode p.89 (#282)", rig.run());
 	}
 
+	// 18. RGB words without the MSB (#282), as the console drew them (sdk/tests/vdp1_transp, 04-12-2026): over a
+	// background of 0123H, an RGB sprite of the disc's words leaves 0000H, 0001H and 1234H with SPD 0 (bits 15 and
+	// 14 both 0) and draws 7FFEH, 4210H, 8000H, FC00H and 801FH as they are; with SPD 1 every word is written.
+	// The control: the native left every word without the MSB with SPD 0, 7FFEH and 4210H too.
+	void rgbWordsWithoutMsb(bool spd)
+	{
+		Rig rig;
+		const uint16_t words[8] = { 0x0000, 0x0001, 0x1234, 0x7FFE, 0x4210, 0x8000, 0xFC00, 0x801F };
+		// The words the console left with SPD 0: the first three
+		const int left = 3;
+		const uint16_t back = 0x0123;
+		for(int c = 0; c < 8; c++)
+			rig.vram16(CHAR_ADDR + 2 * c, words[c]);
+		rig.background(16, 8, 23, 8, back);
+		Cmd cmd = Rig::sprite(CTRL_NORMAL, pmodMode(MODE_RGB) | (spd ? PMOD_SPD : 0), 8, 1);
+		cmd.xa = 16; cmd.ya = 8;
+		rig.list.push_back(cmd);
+		for(int c = 0; c < 8; c++)
+			rig.put(16 + c, 8, (spd || c >= left) ? words[c] : back);
+		check(spd ? "RGB words without the MSB, SPD 1" : "RGB words without the MSB, SPD 0", "the console, #282's disc", rig.run());
+	}
+
 	void group_colour()
 	{
 		colourBank16();
@@ -974,6 +996,8 @@ namespace
 		endCodesInverted();
 		nonTexturedColours(false);
 		nonTexturedColours(true);
+		rgbWordsWithoutMsb(false);
+		rgbWordsWithoutMsb(true);
 	}
 
 	// ==== cases: clipping ====
