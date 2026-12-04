@@ -316,7 +316,8 @@ add_test(NAME app_library COMMAND test_app_library ${CMAKE_CURRENT_BINARY_DIR}/l
 # The VDP2's composition against frames worked out by hand from ST-058-R2 (#274): bitmaps of NBG0 and NBG1, NBG2
 # and NBG3, priority numbers and special priority, color calculation between the top and second images only, its
 # add and ratio modes, line color insertion, the extended and the special color calculation, the transparent code
-# and its disable bit, normal shadow and the back screen; each case names its page.
+# and its disable bit, normal shadow and the back screen; the sprite as one of the images (#294); each case names
+# its page. Built with -DCOMPOSE_BEFORE_294 against the core before #294 it fails the #294 scenes.
 add_executable(test_vdp2_compose tests/vdp2/compose.cpp)
 target_link_libraries(test_vdp2_compose PRIVATE saturn_core)
 add_test(NAME vdp2_compose COMMAND test_vdp2_compose)

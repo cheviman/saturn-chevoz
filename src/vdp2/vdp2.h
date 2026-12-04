@@ -1,9 +1,9 @@
 /**
  *    Name:         vdp2.h
  *    Description:  Sega Saturn VDP2 background/layer processor and final video composition; a line-for-line port of htmlsaturn's vdp2.js.
- *    Version:      0.1.10
+ *    Version:      0.1.11
  *    Created:      16-11-2026
- *    Modified:     02-12-2026
+ *    Modified:     04-12-2026 (#294: the sprite layer as one of the images)
  *    Author:       Sebastian Toyos
  */
 
@@ -82,6 +82,12 @@ constexpr int VDP2_COMPOSE_DEPTH = 4;
 // What an entry's `layer` holds when it is the back screen, or no image at all (below the back screen)
 constexpr uint8_t VDP2_COMPOSE_BACK = 0xFF;
 constexpr uint8_t VDP2_COMPOSE_EMPTY = 0xFE;
+// ... or when it is the sprite layer (#294): its dots join the images as the scroll screens' do, its config is
+// Vdp2::_spriteLayer and each dot brings its own priority number, ratio and color calculation (chapter 9, p.204)
+constexpr uint8_t VDP2_COMPOSE_SPRITE = 0xFD;
+// The sprite's place among equal priority numbers: in front of every scroll screen, RBG0 (LayerConfig::order 4)
+// included (Table 11.1, p.224: sprite -> RBG0 -> NBG0 -> NBG1 -> NBG2 -> NBG3)
+constexpr int VDP2_ORDER_SPRITE = 5;
 // An entry's rank: its priority number times VDP2_COMPOSE_RANK_STEP plus its screen's place in Table 11.1 (p.224,
 // LayerConfig::order) plus 1, so the back screen and an empty slot, rank 0, are under every screen.
 constexpr int VDP2_COMPOSE_RANK_STEP = 8;
@@ -91,6 +97,16 @@ constexpr int VDP2_COMPOSE_RANK_STEP = 8;
 constexpr uint8_t VDP2_COMPOSE_CC = 0x1;
 constexpr uint8_t VDP2_COMPOSE_WINCC = 0x2;
 constexpr uint8_t VDP2_COMPOSE_LNC_PIXEL = 0x4;
+// #294: the image's color format is RGB (Table 12.2, p.238, reads the third and fourth images' formats); its
+// screen's color calculation enable as Table 12.2 reads it for the second and third images (a scroll screen's
+// CCCTL bit; a sprite dot's SPCCEN with its SPCCCS condition met, p.205); a sprite dot of a sprite shadow, which
+// "always uses the shadow function for itself" (p.259)
+constexpr uint8_t VDP2_COMPOSE_RGB = 0x8;
+constexpr uint8_t VDP2_COMPOSE_CC_BIT = 0x10;
+constexpr uint8_t VDP2_COMPOSE_SELF_SHADOW = 0x20;
+// CCCTL (p.240): SPCCEN, bit 6, the sprite's color calculation enable; CLOFEN and CLOFSL (pp.251-252) have the
+// sprite's bit at the same place (SPCOEN, SPCOSL)
+constexpr int VDP2_SPRITE_LAYER_BIT = 0x40;
 // CCCTL (p.240): LCCCEN, bit 5, the line color screen's color calculation enable (it decides whether the line color
 // screen and the third image are mixed in the extended color calculation, Figure 12.3, p.237); EXCCEN, bit 10, the
 // extended color calculation (p.241); BOKEN, bit 15, the gradation calculation, which makes EXCCEN ignored (p.241)
@@ -158,6 +174,46 @@ constexpr int VDP2_BMP_NBG1_SHIFT = 8;
 constexpr int VDP2_CRAM_WORD_MSB = 0x80;
 // The character color counts from which the format is RGB, not palette: 32,768 and 16,770,000 (CHCTLA, p.60)
 constexpr int VDP2_COLORNUMBER_RGB_FIRST = 3;
+
+// --- The sprite layer's dots (#294) ---
+// SPCTL (1800E0H, p.207): the sprite type in bits 3-0, SPWINEN bit 4, SPCLMD bit 5, SPCCN (the color calculation
+// condition number) in bits 10-8 and SPCCCS (the condition) in bits 13-12 (p.208). Without VDP2 registers (a test
+// bus) the VDP1 takes SPCLMD 1 and type 0 (VDP2_SPCTL_PERMISSIVE).
+constexpr uint32_t VDP2_REG_SPCTL = 0xE0;
+constexpr int VDP2_SPCTL_TYPE_MASK = 0xF;
+constexpr int VDP2_SPCTL_SPWINEN = 0x10;
+constexpr int VDP2_SPCTL_SPCLMD = 0x20;
+constexpr int VDP2_SPCTL_SPCCN_SHIFT = 8;
+constexpr int VDP2_SPCTL_SPCCN_MASK = 0x7;
+constexpr int VDP2_SPCTL_SPCCCS_SHIFT = 12;
+constexpr int VDP2_SPCTL_SPCCCS_MASK = 0x3;
+constexpr uint16_t VDP2_SPCTL_PERMISSIVE = 0x0020;
+// CRAOFB (1800E6H, p.217): SPCAOS, bits 6-4, the sprite's color RAM address offset; its value times 100H is added
+// to the dot's color code, so the field shifted left by 4 is the color index's offset
+constexpr uint32_t VDP2_REG_CRAOFB = 0xE6;
+constexpr uint32_t VDP2_CRAOFB_SPCAOS_MASK = 0x70;
+constexpr int VDP2_CRAOFB_SPCAOS_TO_INDEX = 4;
+// An RGB sprite dot's 5-bit channel as 8 bits: the 5 bits with three 0 bits below (10.2, p.218)
+constexpr int VDP2_RGB555_TO_8 = 3;
+// What the VDP2 reads at a screen pixel from the VDP1's frame buffer, through SPCTL's sprite type and color mode
+// (chapter 9, pp.200-210), decoded by Vdp1::publishSpriteLayer before the VDP2 renders: no dot (transparent, or a
+// transparent shadow with TPSDSL at 0), a dot, or a normal or transparent shadow, which is no image of its own
+// and darkens the screens under it (chapter 14, pp.256-259).
+constexpr uint8_t VDP2_SPRITE_NONE = 0;
+constexpr uint8_t VDP2_SPRITE_DOT = 1;
+constexpr uint8_t VDP2_SPRITE_SHADOW = 2;
+// A dot's flags: its color calculation condition is met with SPCCEN on (p.205), its data is RGB (10.2, p.218),
+// it is a sprite shadow's dot (MSB shadow, p.259)
+constexpr uint8_t VDP2_SPRITE_DOT_CC = 0x1;
+constexpr uint8_t VDP2_SPRITE_DOT_RGB = 0x2;
+constexpr uint8_t VDP2_SPRITE_DOT_SELF_SHADOW = 0x4;
+struct Vdp2SpriteDot {
+	uint8_t kind{VDP2_SPRITE_NONE};
+	uint8_t r{}, g{}, b{};      // its color, before its color calculation and color offset
+	uint8_t priority{};         // the number its PR bits pick in PRISA-PRISD (p.209)
+	uint8_t ratio{};            // the ratio its CC bits pick in CCRSA-CCRSD (p.210), as the 6-bit alpha of _alphaOfRatio
+	uint8_t flags{};            // VDP2_SPRITE_DOT_*
+};
 
 class Vdp2
 {
@@ -374,7 +430,8 @@ public:
         uint8_t r{}, g{}, b{};
         uint8_t layer{VDP2_COMPOSE_EMPTY};   // the index in _layerTab, VDP2_COMPOSE_BACK or VDP2_COMPOSE_EMPTY
         uint8_t rank{};                      // priority * VDP2_COMPOSE_RANK_STEP + order + 1; 0 the back screen
-        uint8_t flags{};                     // VDP2_COMPOSE_CC, VDP2_COMPOSE_WINCC, VDP2_COMPOSE_LNC_PIXEL
+        uint8_t flags{};                     // VDP2_COMPOSE_CC, _WINCC, _LNC_PIXEL, _RGB, _CC_BIT, _SELF_SHADOW
+        uint8_t ratio{};                     // its ratio as the second image or a top image (#294: a sprite's is the dot's)
     };
     std::vector<ComposeEntry> _images;
     // the line color a rotation pixel took from its coefficient (#131), RGB a pixel, where its entry has LNC_PIXEL
@@ -401,6 +458,12 @@ public:
     // The line color screen as the sprite layer's second image, VDP2_SPRITE_LNC_BYTES per display line: the
     // VDP1 compositor blends a sprite that is the top image with it where SPLCEN inserts it (#168).
     std::vector<uint8_t> spriteLineColor;
+    // #294: the sprite layer's dots at each screen pixel, width * height, as Vdp1::publishSpriteLayer left them
+    // before render(); empty (or another size) is no sprite layer. Not part of the state: composeFrame publishes
+    // them again from the VDP1's banks before each render.
+    std::vector<Vdp2SpriteDot> spriteDots;
+    // the sprite layer as a screen among the images (render() fills it from CCCTL, LNCLEN, CLOFEN and CLOFSL)
+    LayerConfig _spriteLayer;
 
     std::set<std::string> layersOff;
     bool ignorePriority;
@@ -451,6 +514,13 @@ public:
     bool _specialCode(const LayerConfig& layer, int dot);
     bool _cramMsb(int index, int mode);
     void _resolveImages(const Vdp2Config& cfg);
+    // #294: an image's screen config (the sprite layer's or a scroll screen's), the sprite's dots among the images,
+    // and the shadows the sprite layer casts on the finished frame
+    const LayerConfig& _layerOf(const ComposeEntry& e) const;
+    int _imageSlot(size_t p, uint8_t rank) const;
+    void _placeImage(size_t p, int k, const ComposeEntry& e);
+    void _spriteImages();
+    void _spriteShadows();
     void _applyColorOffset();
     void _windowSpriteLayer();
     void _lineColorSpriteLayer();

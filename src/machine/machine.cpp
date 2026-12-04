@@ -3,7 +3,7 @@
  *    Description:  The emulated console as one machine (machine.h), moved out of headless.cpp as it was (#261).
  *    Version:      0.4.5
  *    Created:      29-11-2026
- *    Modified:     03-12-2026
+ *    Modified:     04-12-2026 (#294: the sprite layer among the VDP2's images)
  *    Author:       Sebastian Toyos
  */
 
@@ -829,17 +829,24 @@ namespace machine
 		return reader;
 	}
 
-	// The frame as frame.mjs composes it (htmlsaturn's index.html, drawTv): VDP2's layers, then VDP1's
-	// framebuffer composed by priority, and every sprite pixel compose() leaves opaque (alpha not 0) put
-	// over the VDP2 frame, byte by byte; the VDP2 frame keeps its own alpha. Moved from the headless's
-	// writeFramePng (#261) so the window shows the frame --png writes.
+	// The frame: the VDP1's display bank read as the sprite layer's dots (#294), then the VDP2's frame, which composes
+	// those dots with its screens by priority and color calculation in one rule (Vdp2::_spriteImages,
+	// _resolveImages). Before #294 the VDP2 drew its screens alone and the sprite was put over its finished frame
+	// afterwards, as frame.mjs does (htmlsaturn's index.html, drawTv). Moved from the headless's writeFramePng
+	// (#261) so the window shows the frame --png writes.
 	bool composeFrame(bool& displayOff, std::string& error)
 	{
 		std::unique_ptr<Vdp2::Vdp2Config> cfg(vdp2->configFromRegisters());
 		vdp1->publishSpriteWindow();   // the VDP2 reads the sprite window from the VDP1's display bank (#132)
+		const bool doubleDensity = ((vdp2->_r(HEADLESS_TVMD) >> HEADLESS_LSMD_SHIFT) & HEADLESS_LSMD_MASK) == HEADLESS_LSMD_DOUBLE;
+		// #215: in double-density interlace each field takes the VDP1 bank drawn for it
+		vdp1->weaveFields = doubleDensity;
+		try { vdp1->publishSpriteLayer(vdp2->spriteDots); }
+		catch(const std::exception& e) { vdp1->weaveFields = false; error = e.what(); return false; }
+		vdp1->weaveFields = false;
 		// Double-density interlace: render() draws one field a call (vdp2.cpp), so the picture gets both fields of
 		// these registers and memory, as the TV weaves them (#211); otherwise one call, as before.
-		if(((vdp2->_r(HEADLESS_TVMD) >> HEADLESS_LSMD_SHIFT) & HEADLESS_LSMD_MASK) == HEADLESS_LSMD_DOUBLE)
+		if(doubleDensity)
 		{
 			const int forced = vdp2->fieldForced;
 			vdp2->fieldForced = 0;
@@ -850,19 +857,7 @@ namespace machine
 		}
 		else
 			vdp2->render(cfg.get());
-		const std::vector<uint8_t>* sprites = nullptr;
-		// #215: in double-density interlace each field takes the VDP1 bank drawn for it
-		vdp1->weaveFields = (((vdp2->_r(HEADLESS_TVMD) >> HEADLESS_LSMD_SHIFT) & HEADLESS_LSMD_MASK) == HEADLESS_LSMD_DOUBLE);
-		try { sprites = &vdp1->compose(&vdp2->priorities, &vdp2->fb, &vdp2->shadowOk, &vdp2->fbBeforeOffset, &vdp2->spriteShown, &vdp2->_alpha, &vdp2->spriteLineColor); }
-		catch(const std::exception& e) { vdp1->weaveFields = false; error = e.what(); return false; }
-		vdp1->weaveFields = false;
 		displayOff = cfg->displayOff;
-		std::vector<uint8_t>& fb = vdp2->fb;
-		for(size_t i = 0, n = std::min(sprites->size(), fb.size()); i + 3 < n; i += 4)
-		{
-			if((*sprites)[i + 3] == 0) continue;
-			fb[i] = (*sprites)[i]; fb[i + 1] = (*sprites)[i + 1]; fb[i + 2] = (*sprites)[i + 2];
-		}
 		return true;
 	}
 	// Builds `object` anew where it is, as the program's start builds a static object: its storage zeroed first (the

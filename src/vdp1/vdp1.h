@@ -1,9 +1,9 @@
 /**
  *    Name:         vdp1.h
  *    Description:  The Saturn's VDP1: sprite and polygon processor. A line-for-line port of htmlsaturn's vdp1.js.
- *    Version:      0.1.9
+ *    Version:      0.1.10
  *    Created:      16-11-2026
- *    Modified:     03-12-2026
+ *    Modified:     04-12-2026 (#294: the sprite layer's dots published for the VDP2's composition)
  *    Author:       Sebastian Toyos
  */
 
@@ -21,6 +21,7 @@
 #include "bus.h"
 
 namespace saturn {
+struct Vdp2SpriteDot;   // vdp2.h: a sprite dot as the VDP2 composes it (#294)
 // A vertex coordinate ranges from -1024 to 1023 (ST-013-R3 6.7, p.105). All of a shape's vertices take the same
 // local coordinates, so two vertices inside the range are at most this far apart on an axis, and so is every
 // line drawn between a quad's edges (#146).
@@ -289,12 +290,9 @@ public:
     // The VDP2 buffers are per pixel and may be absent (null in the JS): pointers, nullptr = absent
     // The sprite window's source for the VDP2: the MSB of the display bank's word under each screen pixel (#132).
     void publishSpriteWindow();
-    // fbBeforeOffset: the VDP2's image before its color offset (Vdp2::fbBeforeOffset), the second image of a sprite's blend (#157)
-    // spriteShown: where the sprite layer's window lets it show (Vdp2::spriteShown, #159)
-    // ratioVdp2: the color calculation ratio of the VDP2's top image at each pixel (Vdp2::_alpha), the second image's under CCRTMD (#168)
-    // lineColorSprite: the line color SPLCEN inserts under the sprite layer, per line (Vdp2::spriteLineColor, #168)
-    std::vector<uint8_t>& compose(const std::vector<uint8_t>* prioVdp2, const std::vector<uint8_t>* fbVdp2, const std::vector<uint8_t>* shadowOk, const std::vector<uint8_t>* fbBeforeOffset = nullptr, const std::vector<uint8_t>* spriteShown = nullptr, const std::vector<uint8_t>* ratioVdp2 = nullptr, const std::vector<uint8_t>* lineColorSprite = nullptr, const GeoBank* geoBank = nullptr);
-    std::vector<uint8_t>& render();
+    // #294: the sprite layer's dot under each screen pixel, decoded from the display bank by SPCTL, PRISA-PRISD,
+    // CCRSA-CCRSD and SDCTL, for the VDP2 to compose among its images (Vdp2::spriteDots, before Vdp2::render)
+    void publishSpriteLayer(std::vector<Vdp2SpriteDot>& dots);
 
     // Configuration
     void _configureGeometry();
@@ -352,14 +350,9 @@ public:
 
     // VDP2 Interaction
     // regs2: the VDP2 registers, nullptr where the JS has none (the test bus)
-    // the JS returns null (CLOFEN off, no VDP2) or [r, g, b]: ok = false is the null
-    struct ColorOffset { bool ok; std::array<int32_t, 3> c; };
-    ColorOffset _readColorOffsetSprite(const std::vector<uint8_t>* regs2);
     std::array<uint8_t, 8>& _readPrioritiesSprite(const std::vector<uint8_t>* regs2);
     bool _ccApplies(uint32_t spcccs, uint32_t spccn, uint32_t prio, uint16_t pix);
-    void _mixWithVdp2(std::vector<uint8_t>& out, uint32_t o, int ccMode, const std::array<int, 3>& second, int alphaTop, int alphaSecond, int32_t r, int32_t g, int32_t b, const std::array<int32_t, 3>& offset);
     std::array<uint8_t, 8>& _readRatiosSprite(const std::vector<uint8_t>* regs2);
-    std::vector<uint8_t>& _composeOutput(const std::vector<uint8_t>* prioVdp2 = nullptr, const std::vector<uint8_t>* fbVdp2 = nullptr, const std::vector<uint8_t>* shadowOk = nullptr, const std::vector<uint8_t>* fbBeforeOffset = nullptr, const std::vector<uint8_t>* spriteShown = nullptr, const std::vector<uint8_t>* ratioVdp2 = nullptr, const std::vector<uint8_t>* lineColorSprite = nullptr);
     void _infoPixelSprite(uint32_t type, uint16_t pix, SpriteInfo& res);
 };
 
