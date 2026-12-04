@@ -1,9 +1,9 @@
 /**
  *    Name:         vdp1.h
  *    Description:  The Saturn's VDP1: sprite and polygon processor. A line-for-line port of htmlsaturn's vdp1.js.
- *    Version:      0.1.9
+ *    Version:      0.1.10
  *    Created:      16-11-2026
- *    Modified:     03-12-2026
+ *    Modified:     04-12-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -28,6 +28,10 @@ constexpr int32_t VDP1_VERTEX_MIN = -1024;
 constexpr int32_t VDP1_VERTEX_MAX = 1023;
 constexpr int32_t VDP1_LINE_SPAN_MAX = VDP1_VERTEX_MAX - VDP1_VERTEX_MIN;
 constexpr int32_t VDP1_LINE_DOTS_MAX = VDP1_LINE_SPAN_MAX + 1;
+// The bits of a vertex word the VDP1 takes: 13, bit 12 the sign. A console drew #419's disc (vdp1_vertex, photo of
+// 04-12-2026): a corner moved by 0x2000 or 0x8000 drew the control square, one moved by 0x0400, 0x0800, -0x0800 or
+// 0x1000 didn't, so bits 15-13 are dropped and bits 12-10 count, against p.105's 11 bits with 15-11 copies of 10.
+constexpr int VDP1_VERTEX_BITS = 13;
 
 // The registers the drawing writes (ST-013-R3 Table 4.1, p. 34): the transfer end status, the last and the current
 // operation command addresses.
@@ -251,6 +255,7 @@ public:
     uint8_t _r8(uint32_t a);
     uint16_t _r16(uint32_t a);
     int16_t _s16(uint16_t v);
+    int16_t _vertex(uint16_t v);
     uint16_t _reg(uint32_t a);
     void _setReg(uint32_t a, uint16_t v);
 

@@ -137,6 +137,18 @@ int16_t Vdp1::_s16(uint16_t x)
 	return (x & 0x8000) ? static_cast<int16_t>(x - 0x10000) : static_cast<int16_t>(x);
 }
 
+// A vertex word as the VDP1 reads it: its low VDP1_VERTEX_BITS bits, sign-extended (#419's console photo).
+//? Measured on polyline vertices only; the other commands' coordinate words (sprites, lines, polygons, the clip and
+//? local coordinate commands, a scaled sprite's width and height) go through the same decode, not measured.
+//ok, 04-12-2026
+int16_t Vdp1::_vertex(uint16_t x)
+{
+	constexpr uint16_t sign = static_cast<uint16_t>(1u << (VDP1_VERTEX_BITS - 1));
+	constexpr uint16_t mask = static_cast<uint16_t>((1u << VDP1_VERTEX_BITS) - 1);
+	const uint16_t v = static_cast<uint16_t>(x & mask);
+	return static_cast<int16_t>((v & sign) ? static_cast<int32_t>(v) - (1 << VDP1_VERTEX_BITS) : static_cast<int32_t>(v));
+}
+
 uint16_t Vdp1::_reg(uint32_t off)
 {
 	const auto& r = bus->vdp1Regs;
@@ -243,10 +255,10 @@ Vdp1::Command Vdp1::_readCommand(uint32_t addr)
 	c.colr = this->_r16(addr + 0x06);
 	c.srca = this->_r16(addr + 0x08);
 	c.size = this->_r16(addr + 0x0A);
-	c.xa = this->_s16(this->_r16(addr + 0x0C)); c.already = this->_s16(this->_r16(addr + 0x0E));
-	c.xb = this->_s16(this->_r16(addr + 0x10)); c.yb = this->_s16(this->_r16(addr + 0x12));
-	c.xc = this->_s16(this->_r16(addr + 0x14)); c.yc = this->_s16(this->_r16(addr + 0x16));
-	c.xd = this->_s16(this->_r16(addr + 0x18)); c.yd = this->_s16(this->_r16(addr + 0x1A));
+	c.xa = this->_vertex(this->_r16(addr + 0x0C)); c.already = this->_vertex(this->_r16(addr + 0x0E));
+	c.xb = this->_vertex(this->_r16(addr + 0x10)); c.yb = this->_vertex(this->_r16(addr + 0x12));
+	c.xc = this->_vertex(this->_r16(addr + 0x14)); c.yc = this->_vertex(this->_r16(addr + 0x16));
+	c.xd = this->_vertex(this->_r16(addr + 0x18)); c.yd = this->_vertex(this->_r16(addr + 0x1A));
 	c.grda = this->_r16(addr + 0x1C);
 	return c;
 }
@@ -1598,10 +1610,12 @@ void Vdp1::_putpixel8(const Command& cmd, uint32_t idx)
 // Whether a line is longer than any between two vertices inside their range (VDP1_LINE_SPAN_MAX): it isn't
 // drawn. A console draws a quad with a 1043-dot edge (#145's disc mic3d_ortho1, #146); the native used to cut at
 // 999, htmlsaturn's guard.
-//? What the VDP1 does with a vertex outside -1024..1023 (bits 15-11 not the copies of bit 10 that p.105 asks
-//? for) the manual doesn't say: the native takes the 16 bits and cuts the lines this long, which also keeps a
-//? garbage list from hanging the emulator (Burning Rangers). Not measured on a console.
-//ok, 02-12-2026
+// A vertex takes 13 bits (VDP1_VERTEX_BITS, #419's console photo), so a vertex outside -1024..1023 is a real place.
+//? How the VDP1 draws a line longer than this the photo doesn't settle: it draws one (a polyline with a corner
+//? 0x0800 dots away left pieces of both its edges in the cell), and pieces show where the dot positions seem to
+//? wrap at 2048, but the pieces near the far corner and the near one don't follow one rule. The native still cuts
+//? them, which also keeps a garbage list from hanging the emulator (Burning Rangers): #451 measures it.
+//ok, 04-12-2026
 static inline bool lineTooLong(int32_t dx, int32_t dy)
 {
 	return std::abs(dx) > VDP1_LINE_SPAN_MAX || std::abs(dy) > VDP1_LINE_SPAN_MAX;
