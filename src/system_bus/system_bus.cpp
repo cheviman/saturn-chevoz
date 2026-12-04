@@ -1,9 +1,9 @@
 /**
  *    Name:         system_bus.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.3.3
+ *    Version:      0.3.4
  *    Created:      17-11-2026
- *    Modified:     03-12-2026
+ *    Modified:     04-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -1623,7 +1623,10 @@ uint32_t SystemBus::_cdRegister(uint32_t a)
 // CR4 marks the response as read (it lets the periodic report in, #232).
 uint16_t SystemBus::_cdReadReg(uint32_t reg)
 {
-	if(this->smpcCdHeld) return 0;   //? what a block held in reset gives: see _cdHold (#280)
+	// Held in reset, the console's block read FFFF (_cdHold); coming up after CDON, 0 (_cdRelease) (#280).
+	//? Measured for CR1-CR4 and HIRQ; the data register and HIRQ's mask taken as the same.
+	if(this->smpcCdHeld) return CD_HELD_READ;
+	if(this->cdBootFields > 0) return 0;
 	if(reg == CD_REG_HIRQ) return this->cdHirq;
 	if(reg == CD_REG_HIRQ_MASK) return this->cdHirqMask;
 	if(this->cd)
@@ -1638,7 +1641,7 @@ uint16_t SystemBus::_cdReadReg(uint32_t reg)
 // longword in _mmioWrite.
 void SystemBus::_cdWriteReg(uint32_t reg, uint16_t value, bool strobe)
 {
-	if(this->smpcCdHeld) return;   // held in reset: the write is lost (_cdHold, #280)
+	if(this->smpcCdHeld || this->cdBootFields > 0) return;   // held, or not up yet: the write is lost (#280)
 	// HIRQ: the hardware clears with ZEROS (HIRQ &= val in Yabause cs2.c and in Mednafen cdb.cpp). The value written
 	// is the mask of bits to KEEP, not the bits to clear: the BIOS writes 0xFFBE to lower CMOK (bit0) and ESEL (bit6)
 	// before sending a command and leave the rest intact.
@@ -1690,7 +1693,7 @@ bool SystemBus::mountDisc(CdReader* reader)
     if(!reader || reader->tracks.empty()) return false;
     this->cdReader = reader;
     // A block CDOFF holds in reset sees the disc when CDON releases it (_cdRelease, #280).
-    if(this->smpcCdHeld) return true;
+    if(this->smpcCdHeld || this->cdBootFields > 0) return true;
     this->cd = std::make_unique<CdState>();
     this->_cdStateInitial();
     this->_cdBuildToc();
@@ -1731,7 +1734,7 @@ void SystemBus::ejectDisc()
 {
 	cdReader = nullptr;
 	cd = nullptr;
-	if(smpcCdHeld) return;   // held in reset: nothing to report (#280)
+	if(smpcCdHeld || cdBootFields > 0) return;   // held, or not up yet: nothing to report (#280)
 	_writeRegBE(cdRegs.data(), 0x18, 0x0700, 2);   // CR1 = NODISC
 	_cdIrq(CD_HIRQ_DCHG | CD_HIRQ_EFLS);
 }
@@ -2117,6 +2120,7 @@ void SystemBus::_cdPresentSignature()
 void SystemBus::resetCdBlock()
 {
 	if(this->smpcCdHeld) { this->_cdRelease(); return; }
+	if(this->cdBootFields > 0) return;   // coming up: _cdBootEnd presents it (#280)
 	this->_cdPresentSignature();
 }
 
@@ -2217,10 +2221,9 @@ void SystemBus::_cdRegistersPowerOn(const SystemBus& fresh)
 
 // CDOFF: "Turns off CD"; issuing it makes the CD buffer (DRAM) contents get discarded
 // (ST-169-R1 p.28, #280). The block's state goes, buffers, partitions and filters with it; the disc stays in the
-// drive.
-//? The SMPC manual says nothing of what the block does while it is held: here it runs nothing, raises nothing, its
-//? registers read 0 and a write to them is lost. Unmeasured on the console (SAROO's switch to the console's own CD
-//? block, #234).
+// drive. Held, the console's block read FFFF in CR1-CR4 and HIRQ at once and a second later, a host write to CR1
+// was not read back, and a command got no answer (cd_onoff 0.1.0, 04-12-2026): _cdReadReg gives FFFF, _cdWriteReg
+// drops the write, and nothing runs.
 void SystemBus::_cdHold()
 {
 	const auto fresh = std::make_unique<SystemBus>();
@@ -2229,18 +2232,28 @@ void SystemBus::_cdHold()
 	this->cdHirq = 0;
 	this->cdSignaturePresent = false;
 	this->cd.reset();
+	this->cdBootFields = 0;
 	this->smpcCdHeld = true;
 }
 
-// CDON: "Turns on CD" (ST-169-R1 p.27, #280). A block held in reset starts from its reset state: the power on's,
-// with the disc in the drive found as mountDisc finds it.
-//? The manual doesn't give the state CDON leaves, nor how long the block takes to be ready: the power on's here.
-//? Unmeasured on the console.
+// CDON: "Turns on CD" (ST-169-R1 p.27, #280). A block held in reset comes up as at power on, after a while: on the
+// console (cd_onoff 0.1.0, 04-12-2026, no disc) CR1-CR4 and HIRQ read 0 right after CDON, and CD_BOOT_FIELDS later
+// the signature "CDBLOCK" with HIRQ 0BE1, the constructor's; filter 0's range read 0 and the sector the disc had put
+// was gone (free blocks 200, partition 0 empty). A CDON with the block on changed nothing (the filter kept, no
+// signature). _cdBootEnd ends the wait.
+//? Writes during the wait are dropped, as held: the disc didn't write then.
 void SystemBus::_cdRelease()
+{
+	this->smpcCdHeld = false;
+	this->cdBootFields = CD_BOOT_FIELDS;
+}
+
+// The block a CDON released is up: the power on's registers, and the disc in the drive found as mountDisc finds it.
+void SystemBus::_cdBootEnd()
 {
 	const auto fresh = std::make_unique<SystemBus>();
 	this->_cdRegistersPowerOn(*fresh);
-	this->smpcCdHeld = false;
+	this->cdBootFields = 0;
 	if(this->cdReader) this->mountDisc(this->cdReader);
 }
 
@@ -2573,6 +2586,13 @@ void SystemBus::cdTick(double sectors)
 // so the per-chunk sector split does not speed it up).
 void SystemBus::cdPeriodic()
 {
+	// A block a CDON released comes up CD_BOOT_FIELDS fields later (#280); that field it raises nothing more: the
+	// console read HIRQ 0BE1 with the signature, SCDQ came after.
+	if(this->cdBootFields > 0)
+	{
+		if(--this->cdBootFields == 0) this->_cdBootEnd();
+		return;
+	}
 	if(!this->cdReader || !this->cd) return;
 	CdState& cd = *this->cd;
 	// (it was the final block of cdTick; same content, same 60 Hz cadence)

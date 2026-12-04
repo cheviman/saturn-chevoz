@@ -7,9 +7,9 @@
  *                  and times are written from ST-169-R1's tables and pages, not from what the emulator does. What
  *                  the manual gives and the native doesn't do yet is printed OPEN with its issue and is not a
  *                  failure.
- *    Version:      0.2.2
+ *    Version:      0.2.3
  *    Created:      28-11-2026
- *    Modified:     03-12-2026
+ *    Modified:     04-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "machine/machine.h"
@@ -312,6 +312,14 @@ namespace
 	constexpr size_t DISC_SECTOR_BYTES = 2048;
 	constexpr uint8_t BUFFER_MARK = 0xA5;
 	constexpr double SECOND_OF_SECTORS = 150;        // the drive's data sectors a second (2x)
+	// What the console's own block answered to CDOFF and CDON (sdk/tests/cd_onoff 0.1.0, SAROO switched to the
+	// console's block, no disc, photographed 04-12-2026): held, every register read FFFF; after CDON, 0 until the
+	// signature, read 24 fields after the disc's first look, which follows CDON by one to three fields (its INTBACK
+	// and a screen update); HIRQ with the signature 0BE1 (CMOK DCHG ESEL EHST ECPY EFLS MPED).
+	constexpr uint16_t CD_HELD_READ = 0xFFFF;
+	constexpr int CD_BOOT_FIELDS_MIN = 24;
+	constexpr int CD_BOOT_FIELDS_MAX = 28;
+	constexpr uint16_t CD_BOOT_HIRQ = 0x0BE1;
 
 	std::string signature(saturn::SystemBus& bus)
 	{
@@ -1148,20 +1156,34 @@ int main()
 			if(bus->cd) what = "the block's buffer is still there";
 			check("CDOFF doesn't retain the CD buffer (p.28)", what);
 
-			// Held: a command written is lost, nothing runs and nothing is raised
+			// Held: a command written is lost and nothing runs; CR1-CR4 and HIRQ read FFFF (the console, cd_onoff 0.1.0)
 			for(int i = 0; i < 4; i++) bus->writeWord(CD_CR1_AT + CD_CR_STEP * i, CD_GET_STATUS);
 			bus->cdTick(SECOND_OF_SECTORS);
 			bus->cdPeriodic();
 			what.clear();
-			if(bus->readWord(CD_HIRQ_AT) != 0) what = "HIRQ raised";
+			if(bus->readWord(CD_HIRQ_AT) != CD_HELD_READ) what = "HIRQ " + hex(bus->readWord(CD_HIRQ_AT) >> 8) + hex(bus->readWord(CD_HIRQ_AT) & 0xFF);
 			else if(bus->cdCmdPending >= 0) what = "a command pending";
 			for(int i = 0; i < 4 && what.empty(); i++)
-				if(bus->readWord(CD_CR1_AT + CD_CR_STEP * i) != 0) what = "CR" + std::to_string(i + 1) + " answers";
-			check("CDOFF holds the CD block (p.28)", what);
+				if(bus->readWord(CD_CR1_AT + CD_CR_STEP * i) != CD_HELD_READ) what = "CR" + std::to_string(i + 1) + " not FFFF";
+			check("CDOFF holds the CD block (p.28; the console: FFFF)", what);
 
+			// CDON: CR1-CR4 and HIRQ read 0 until the block is up, then the signature with HIRQ 0BE1 (the console,
+			// cd_onoff 0.1.0: 24 fields after its first look, which follows CDON by a field or two)
 			issue(*bus, CMD_CDON);
 			bus->smpcTick(SETTLE_CYCLES);
+			what.clear();
+			for(int f = 0; f < CD_BOOT_FIELDS_MIN && what.empty(); f++)
+			{
+				if(bus->readWord(CD_HIRQ_AT) != 0) what = "HIRQ at field " + std::to_string(f);
+				for(int i = 0; i < 4 && what.empty(); i++)
+					if(bus->readWord(CD_CR1_AT + CD_CR_STEP * i) != 0) what = "CR" + std::to_string(i + 1) + " at field " + std::to_string(f);
+				bus->cdPeriodic();
+			}
+			check("CDON: the block reads 0 while it comes up (the console)", what);
+			int up = CD_BOOT_FIELDS_MIN;
+			while(!signature(*bus).empty() && up < CD_BOOT_FIELDS_MAX) { bus->cdPeriodic(); up++; }
 			what = signature(*bus);
+			if(what.empty() && bus->readWord(CD_HIRQ_AT) != CD_BOOT_HIRQ) what = "HIRQ " + hex(bus->readWord(CD_HIRQ_AT) >> 8) + hex(bus->readWord(CD_HIRQ_AT) & 0xFF);
 			if(what.empty() && !bus->cd) what = "no block state";
 			if(what.empty() && (bus->cd->data[0] != 0 || !bus->cd->part[0].empty())) what = "buffer kept";
 			if(what.empty() && bus->cd->pos.status != saturn::SystemBus::CD_ST_BUSY) what = "drive ready at once";
