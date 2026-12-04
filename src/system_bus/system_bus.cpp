@@ -455,6 +455,9 @@ void saturn::SystemBus::smpcTick(int64_t cycles)
 	// 2.1) through the 100 ms or more of p.30-31.
 	//? Where within those 100 ms the clock change routine resets the chips is not stated: here at the end, with
 	//? the NMI, so nothing written in between survives it.
+	//? The console's NMI comes 362,140 and 362,162 FRT ticks at phi/8 after a CKCHG352 written in the 320 mode, about
+	//? 101 ms at the 352 mode's clock; the native's 100 ms at the clock in force at the write give 335,992. When the
+	//? clock changes within the command is #452's measurement (#421).
 	if(atEnd == SMPC_CMD_CKCHG352 || atEnd == SMPC_CMD_CKCHG320)
 	{
 		this->_clockChangeReset();
@@ -5850,6 +5853,12 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 							this->smpcSmem[i] = this->smpc[0x01 + i * 2];
 						break;
 					case SMPC_CMD_NMIREQ:                         // NMIREQ: NMI on request, even after RESDISA (p.32)
+						//? Two console measurements the native doesn't follow yet (sdk/tests/clock_change, #421, #452):
+						//? with no clock change before, the NMI comes 181 FRT ticks at phi/8 after the COMREG write (about
+						//? 54 us) with SF still busy, not at the write; after CKCHG352 and CKCHG320 it doesn't come at
+						//? all. Why (the SMPC's NMI line left at its level, the command refused, or Janus's SSHOFF/SSHON
+						//? between) is #452's measurement: a guess here could stop a second clock change's NMI, which
+						//? the boot ROM's routine waits for.
 						if(this->cpuMaster) this->cpuMaster->requestNmi();
 						break;
 					case SMPC_CMD_RESENAB: this->smpcResetHab = true;  break;  // RESENAB: enables reset
