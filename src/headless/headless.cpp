@@ -98,11 +98,11 @@ int main(int argc, char** argv)
 	{
 		if(argc < 4)
 		{
-			std::cerr << "Usage: " << argv[0] << " <game folder, .cue or .chd> <frames> <bios file> [--trace [dumpFrame]] [--events=F0-F1] [--png <file>] [--input <file.json>] [--dump <dir>] [--audio <file.wav>] [--smem <8 hex digits>] [--smem-file <file>] [--cart none|backup-4m|backup-8m|backup-16m|backup-32m] [--backup <file>] [--cart-backup <file>] [--unformatted] [--full-names] [--sci-out <file>] [--mednafen-debug <file>] [--vdp2-reads <file>] [--scsp-keys <file>] [--frame-hashes <file>] [--scu-dsp-trace <file>] [--scu-dsp-trace-max <lines>] [--scu-dsp-break <pc, hex>[:<word, hex>]] [--scu-dsp-from <frame>] [--save-state <frame>:<file>] [--load-state <file>]" << std::endl;
+			std::cerr << "Usage: " << argv[0] << " <game folder, .cue or .chd> <frames> <bios file> [--trace [dumpFrame]] [--events=F0-F1] [--png <file>] [--input <file.json>] [--dump <dir>] [--audio <file.wav>] [--smem <8 hex digits>] [--smem-file <file>] [--cart none|backup-4m|backup-8m|backup-16m|backup-32m|ram-1m|ram-4m] [--backup <file>] [--cart-backup <file>] [--unformatted] [--full-names] [--sci-out <file>] [--mednafen-debug <file>] [--vdp2-reads <file>] [--scsp-keys <file>] [--frame-hashes <file>] [--scu-dsp-trace <file>] [--scu-dsp-trace-max <lines>] [--scu-dsp-break <pc, hex>[:<word, hex>]] [--scu-dsp-from <frame>] [--save-state <frame>:<file>] [--load-state <file>]" << std::endl;
 			std::cerr << "  --audio: the SCSP's output as a 32-bit float stereo WAV at 44,100 Hz, float so the samples keep the engine's bits (diag/audio-hash.mjs's hash, #105)" << std::endl;
 			std::cerr << "  --smem: the SMPC's 4 bytes of battery-backed memory at power-on, SMEM1 first as INTBACK returns them in OREG12-15 (ST-169-R1 p.41); without it they are 0, a console with no battery (p.44) (#151)" << std::endl;
 			std::cerr << "  --smem-file: the battery: SMEM at power-on comes from the file (4 bytes; a missing file is 0, a battery just put in), and after the last frame the file gets SMEM as the run left it, so what the BIOS or the program wrote with SETSMEM is there for the next run; --smem, if given too, replaces the file's bytes at power-on (#151)" << std::endl;
-			std::cerr << "  --cart: that backup cartridge in the slot instead of the one the disc's serial asks for (#150); none: the slot empty (#156)" << std::endl;
+			std::cerr << "  --cart: that backup cartridge in the slot instead of the one the disc's serial asks for (#150); none: the slot empty (#156); ram-1m, ram-4m: a RAM cartridge, its DRAM in --dump's cart-dram.bin (#388)" << std::endl;
 			std::cerr << "  --backup, --cart-backup: the internal and the cartridge's backup memory, loaded from the image at power-on when the file exists and written to it at the end (#150)" << std::endl;
 			std::cerr << "  --unformatted: both backup memories start as nothing has formatted them, so formatting them is the BIOS's own work (#150)" << std::endl;
 			std::cerr << "  --full-names: a disc folder's image takes full ISO 9660 names in its primary volume, as satdisc iso --full-names writes it (saturn_add_disc's ISO9660_FULL_NAMES); without it, Level 1 (#248)" << std::endl;
@@ -243,7 +243,7 @@ int main(int argc, char** argv)
 				if(cartName == c.name) cartOverride = c.type;
 			if(cartOverride == CART_BY_SERIAL)
 			{
-				std::cerr << "HEADLESS: --cart " << cartName << ": not a cartridge (none, backup-4m, backup-8m, backup-16m or backup-32m)" << std::endl;
+				std::cerr << "HEADLESS: --cart " << cartName << ": not a cartridge (none, backup-4m, backup-8m, backup-16m, backup-32m, ram-1m or ram-4m)" << std::endl;
 				return 2;
 			}
 		}
