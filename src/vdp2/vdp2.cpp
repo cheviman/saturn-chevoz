@@ -1,9 +1,9 @@
 /**
  *    Name:         vdp2.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.9
+ *    Version:      0.1.10
  *    Created:      17-11-2026
- *    Modified:     02-12-2026
+ *    Modified:     04-12-2026 (#294: the sprite layer as one of the images)
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -98,12 +98,8 @@ constexpr uint32_t VDP2_REG_WPEY0 = 0xC6;
 constexpr uint32_t VDP2_REG_WPEY1 = 0xCE;
 constexpr int VDP2_WINDOW_Y_MASK = 0x1FF;
 constexpr int VDP2_WPEY_INVALID_FROM = 0x1FC;
-// SPCTL (1800E0H, ST-058-R2 p.207): SPWINEN bit 4, SPCLMD bit 5, the sprite type in bits 3-0. The sprite
-// window exists for sprite types 2 to 7 with every sprite pixel in palette format (p.187).
-constexpr uint32_t VDP2_REG_SPCTL = 0xE0;
-constexpr int VDP2_SPCTL_SPWINEN = 0x10;
-constexpr int VDP2_SPCTL_SPCLMD = 0x20;
-constexpr int VDP2_SPCTL_TYPE_MASK = 0xF;
+// SPCTL's bits are in vdp2.h (#294: the VDP1 decodes the sprite dots with them). The sprite window exists for
+// sprite types 2 to 7 with every sprite pixel in palette format (p.187).
 constexpr int VDP2_SPWIN_TYPE_FIRST = 2;
 constexpr int VDP2_SPWIN_TYPE_LAST = 7;
 // WCTLC (1800D4H, ST-058-R2 p.193): the sprite's transparent process window is its upper byte, SPW0A (bit 8) to
@@ -326,7 +322,9 @@ void Vdp2::_putPixelLayer(int i, int j, const std::array<int, 3>& rgb, const Lay
 	e.r = static_cast<uint8_t>(rgb[0]); e.g = static_cast<uint8_t>(rgb[1]); e.b = static_cast<uint8_t>(rgb[2]);
 	e.layer = layer.id;
 	e.rank = static_cast<uint8_t>(prio * VDP2_COMPOSE_RANK_STEP + layer.order + 1);
-	e.flags = static_cast<uint8_t>((cc ? VDP2_COMPOSE_CC : 0) | (makeCC ? VDP2_COMPOSE_WINCC : 0));
+	e.flags = static_cast<uint8_t>((cc ? VDP2_COMPOSE_CC : 0) | (makeCC ? VDP2_COMPOSE_WINCC : 0) |
+		(layer.ccEnable ? VDP2_COMPOSE_CC_BIT : 0) | (layer.colornumber >= VDP2_COLORNUMBER_RGB_FIRST ? VDP2_COMPOSE_RGB : 0));
+	e.ratio = layer.alpha;
 
 	// The gradation's screen keeps its dot whether or not it ends up among the images here: the dots to the right
 	// of this one read it (#293)
@@ -337,10 +335,8 @@ void Vdp2::_putPixelLayer(int i, int j, const std::array<int, 3>& rgb, const Lay
 		this->_gradOn[p] = 1;
 	}
 
-	ComposeEntry* s = &this->_images[p * VDP2_COMPOSE_DEPTH];
-	int k = 0;
-	while(k < VDP2_COMPOSE_DEPTH && s[k].layer != VDP2_COMPOSE_BACK && s[k].layer != VDP2_COMPOSE_EMPTY && s[k].rank > e.rank) k++;
-	if(k == VDP2_COMPOSE_DEPTH) return;          // under the fourth image: it shows in nothing
+	const int k = this->_imageSlot(p, e.rank);
+	if(k < 0) return;                            // under the fourth image: it shows in nothing
 	// A rotation pixel's own line color (#131), kept for the pixel in case this screen is the top image
 	if(this->_lncPixel)
 	{
@@ -352,8 +348,112 @@ void Vdp2::_putPixelLayer(int i, int j, const std::array<int, 3>& rgb, const Lay
 	}
 	//? With RBG0 and RBG1 both displayed and both carrying a coefficient's line color at a pixel, the second one
 	//? drawn overwrites the first's in _lncOfPixel: not modelled (#131 notes RBG1's case too).
+	this->_placeImage(p, k, e);
+}
+
+// Where an image of rank 'rank' goes among pixel p's images, from the top down: under every image of a higher rank,
+// over the back screen and an empty slot. -1 when it would be under the fourth image (#274).
+//ok, 04-12-2026
+int Vdp2::_imageSlot(size_t p, uint8_t rank) const
+{
+	const ComposeEntry* s = &this->_images[p * VDP2_COMPOSE_DEPTH];
+	int k = 0;
+	while(k < VDP2_COMPOSE_DEPTH && s[k].layer != VDP2_COMPOSE_BACK && s[k].layer != VDP2_COMPOSE_EMPTY && s[k].rank > rank) k++;
+	return k == VDP2_COMPOSE_DEPTH ? -1 : k;
+}
+
+// Puts image e at slot k of pixel p's images, the ones under it moved one down (the fourth drops out)
+//ok, 04-12-2026
+void Vdp2::_placeImage(size_t p, int k, const ComposeEntry& e)
+{
+	ComposeEntry* s = &this->_images[p * VDP2_COMPOSE_DEPTH];
 	for(int m = VDP2_COMPOSE_DEPTH - 1; m > k; m--) s[m] = s[m - 1];
 	s[k] = e;
+}
+
+// The screen an image belongs to (#294): the sprite layer's config, or the scroll screen's in _layerTab
+//ok, 04-12-2026
+const Vdp2::LayerConfig& Vdp2::_layerOf(const ComposeEntry& e) const
+{
+	return e.layer == VDP2_COMPOSE_SPRITE ? this->_spriteLayer : *this->_layerTab[e.layer];
+}
+
+// ---------------------------------------------------------------------------
+// The sprite layer among the images (#294). The VDP2 reads the sprite data from the VDP1's frame buffer and puts
+// it with the scroll screens by priority (ST-058-R2 chapters 9 and 11): a sprite dot is one of the images at its
+// pixel, with the priority number its PR bits pick in PRISA-PRISD (p.209), in front of every scroll screen at an
+// equal number (Table 11.1, p.224), and so it is the top image, the second, the third or the fourth as any screen
+// is. Its color calculation is done "only when the conditions are met" (SPCCCS/SPCCN with SPCCEN, p.205), with
+// the ratio its CC bits pick in CCRSA-CCRSD (p.210), the one "the sprite that becomes the top image" uses and the
+// one the second image gives under CCRTMD (p.235); its color offset is SPCOEN/SPCOSL's (pp.251-252). So one rule,
+// _resolveImages, composes it with the screens: a screen in front of a sprite blends with the sprite, its second
+// image, and the extended color calculation takes it as the second, third or fourth image (Figure 12.3, p.237).
+// Before #294 the VDP1 compositor put the sprite over the VDP2's finished frame afterwards.
+// A dot the sprite window hides (spriteShown, #159) is not an image; a priority number of 0 is not displayed
+// (p.224). The normal and transparent shadows are no image: _spriteShadows darkens the frame under them.
+//? The color calculation window (WCTLD) is not applied to the sprite: the VDP1 compositor never applied it, and
+//? the ticket does not change that. Not measured.
+// ---------------------------------------------------------------------------
+//ok, 04-12-2026
+void Vdp2::_spriteImages()
+{
+	if(this->spriteDots.size() != static_cast<size_t>(this->width) * this->height) return;
+	for(int j = this->_fieldStart; j < this->height; j += this->_fieldStep)
+	{
+		for(int i = 0; i < this->width; i++)
+		{
+			const size_t p = static_cast<size_t>(j) * this->width + i;
+			const Vdp2SpriteDot& d = this->spriteDots[p];
+			if(d.kind != VDP2_SPRITE_DOT || !this->spriteShown[p]) continue;
+			if(d.priority == 0 && !this->ignorePriority) continue;
+			ComposeEntry e;
+			e.r = d.r; e.g = d.g; e.b = d.b;
+			e.layer = VDP2_COMPOSE_SPRITE;
+			e.rank = static_cast<uint8_t>(d.priority * VDP2_COMPOSE_RANK_STEP + VDP2_ORDER_SPRITE + 1);
+			// The sprite's ratio counts as the second image's wherever it is one (the color calculation window
+			// is not applied, the //? above)
+			const bool cc = (d.flags & VDP2_SPRITE_DOT_CC) != 0;
+			e.flags = static_cast<uint8_t>(VDP2_COMPOSE_WINCC | (cc ? (VDP2_COMPOSE_CC | VDP2_COMPOSE_CC_BIT) : 0) |
+				((d.flags & VDP2_SPRITE_DOT_RGB) ? VDP2_COMPOSE_RGB : 0) |
+				((d.flags & VDP2_SPRITE_DOT_SELF_SHADOW) ? VDP2_COMPOSE_SELF_SHADOW : 0));
+			//? Table 12.2 reads the second and third images' "color calculation enable bit": a sprite has SPCCEN
+			//? and a condition per dot (p.205), and a dot whose condition is not met is read as enable bit 0.
+			e.ratio = d.ratio;
+			const int k = this->_imageSlot(p, e.rank);
+			if(k >= 0) this->_placeImage(p, k, e);
+		}
+	}
+}
+
+// The shadows the sprite layer casts, on the finished frame (chapter 14, pp.256-259, #292): a normal shadow, and a
+// transparent shadow with TPSDSL, halve the frame where the screen under them accepts the shadow (its SDCTL bit, the
+// back screen's BKSDEN) and the shadow's priority number is not under the top image's ("shadowing is only used when
+// the shadowing sprite has the highest priority", p.256; a tie goes to the sprite, Table 11.1); a sprite shadow's
+// dot is darkened for itself (p.259) where it is the top image. Both after the color calculation and the color
+// offset, the order the VDP1 compositor had.
+//? Chapters 12 to 14 of ST-058-R2 do not order the shadow against the color calculation and the color offset
+//? (#157's //?); not measured on a console.
+//ok, 04-12-2026
+void Vdp2::_spriteShadows()
+{
+	if(this->spriteDots.size() != static_cast<size_t>(this->width) * this->height) return;
+	for(int j = this->_fieldStart; j < this->height; j += this->_fieldStep)
+	{
+		for(int i = 0; i < this->width; i++)
+		{
+			const size_t p = static_cast<size_t>(j) * this->width + i;
+			const Vdp2SpriteDot& d = this->spriteDots[p];
+			if(d.kind == VDP2_SPRITE_NONE || !this->spriteShown[p]) continue;
+			bool halve;
+			if(d.kind == VDP2_SPRITE_SHADOW)
+				halve = d.priority != 0 && this->shadowOk[p] && d.priority >= this->priorities[p];
+			else
+				halve = (d.flags & VDP2_SPRITE_DOT_SELF_SHADOW) && this->_images[p * VDP2_COMPOSE_DEPTH].layer == VDP2_COMPOSE_SPRITE;
+			if(!halve) continue;
+			uint8_t* c = &this->fb[p * VDP2_FB_BYTES_PER_PIXEL];
+			c[0] >>= 1; c[1] >>= 1; c[2] >>= 1;
+		}
+	}
 }
 
 // The special function code test (10.3, pp.220-222): SFSEL picks code A or B for the screen, and SFCODE's bit k
@@ -381,8 +481,8 @@ bool Vdp2::_cramMsb(int index, int mode)
 // second image section of the screen (p.231), otherwise the image under it as it is, not blended with what is
 // under that one in turn. With EXCCEN, the second image is first Table 12.2's mix (p.238) with the third and
 // fourth. The top image also gives the pixel its priority number, its shadow bit (SDCTL), the color offset added
-// afterwards (CLOFEN's note, p.251, #132) and the ratio a sprite on top of it reads under CCRTMD (#168); and
-// fbBeforeOffset gets it as it is, the second image of a sprite that is the top image (#157).
+// afterwards (CLOFEN's note, p.251, #132); and fbBeforeOffset gets it as it is. The sprite layer's dots are among
+// the images since #294 (_spriteImages), so this one rule composes the sprite with the scroll screens.
 //
 // The gradation calculation (12.2, pp.238-239, #293): with CCCTL's BOKEN, BOKN's screen is shaded, its dot at x
 // blended with its dots at x-1 and x-2, 1:1:2 in quarters of each channel, and "the added results of the area in
@@ -397,10 +497,8 @@ bool Vdp2::_cramMsb(int index, int mode)
 //? Which dots the chip blends at the line's first two dots, and at a transparent dot of the screen to the left
 //? ("correct calculation cannot be done by that boundary", p.239), is not in the manual: the nearest dot of the
 //? screen on the right of the missing one is taken (at the line's dot 0, the dot itself three times).
-//? The sprite (BOKN 000) is not shaded: it is not one of these images (#294).
-//? The sprite is not one of these images: the VDP1 compositor puts it over this frame afterwards, so a screen in
-//? front of a sprite blends with the image under it here, not with the sprite, and the extended color calculation
-//? never takes the sprite in (#294).
+//? The sprite (BOKN 000) is not shaded: since #294 it is one of these images, but the gradation of its dots is
+//? not done yet (the gradation's dots are kept by _putPixelLayer for the scroll screens only).
 //ok, 28-11-2026
 void Vdp2::_resolveImages(const Vdp2Config& cfg)
 {
@@ -420,21 +518,25 @@ void Vdp2::_resolveImages(const Vdp2Config& cfg)
 	// no enable bit.
 	//? Whether Table 12.2 counts the back screen as an RGB format image is not said; it is taken as one, its table
 	//? holding 5-bit RGB data (Figure 7.5, p.176) as an RGB format screen's dots do.
+	// A sprite shadow's dot is darkened for itself (p.259) wherever it shows, so as a second, third or fourth image
+	// it is mixed in halved (#294).
+	//? As the top image it is halved after its color calculation and offset (_spriteShadows), as the VDP1
+	//? compositor did; under another image the manual does not say when: it is halved before the mix. Not measured.
 	const auto imageOf = [&](const ComposeEntry& e) -> Image {
 		if(e.layer == VDP2_COMPOSE_EMPTY) return { { 0, 0, 0 }, false, false, false };
 		if(e.layer == VDP2_COMPOSE_BACK) return { { e.r, e.g, e.b }, false, true, true };
-		const LayerConfig& l = *this->_layerTab[e.layer];
-		return { { e.r, e.g, e.b }, l.ccEnable, l.colornumber >= VDP2_COLORNUMBER_RGB_FIRST, true };
+		const int half = (e.flags & VDP2_COMPOSE_SELF_SHADOW) ? 1 : 0;
+		return { { e.r >> half, e.g >> half, e.b >> half }, (e.flags & VDP2_COMPOSE_CC_BIT) != 0, (e.flags & VDP2_COMPOSE_RGB) != 0, true };
 	};
 	// The ratio of an image as the second image (CCRTMD): a screen's where its color calculation window lets it,
-	// opaque elsewhere, as _alpha held it before #274; the back screen's is CCRLB BKCCRT
+	// opaque elsewhere, as _alpha held it before #274; a sprite dot's own (#294); the back screen's is CCRLB BKCCRT
 	const auto ratioOf = [&](const ComposeEntry& e) -> int {
 		if(e.layer == VDP2_COMPOSE_BACK || e.layer == VDP2_COMPOSE_EMPTY) return cfg.bs.alpha;
-		return (e.flags & VDP2_COMPOSE_WINCC) ? this->_layerTab[e.layer]->alpha : VDP2_ALPHA_OPAQUE;
+		return (e.flags & VDP2_COMPOSE_WINCC) ? e.ratio : VDP2_ALPHA_OPAQUE;
 	};
 	// Whether an image is the gradation's screen
 	const auto isGradation = [&](const ComposeEntry& e) -> bool {
-		return e.layer != VDP2_COMPOSE_BACK && e.layer != VDP2_COMPOSE_EMPTY && this->_layerTab[e.layer]->gradation;
+		return e.layer != VDP2_COMPOSE_BACK && e.layer != VDP2_COMPOSE_EMPTY && this->_layerOf(e).gradation;
 	};
 	// The shaded dot at pixel p, column i, where the gradation's screen has a dot (p.238): a missing dot to the left
 	// is the nearest one on its right, as the //? above says
@@ -473,8 +575,9 @@ void Vdp2::_resolveImages(const Vdp2Config& cfg)
 			}
 			else
 			{
-				const LayerConfig& l = *this->_layerTab[top.layer];
-				this->_alpha[p] = (top.flags & VDP2_COMPOSE_WINCC) ? l.alpha : VDP2_ALPHA_OPAQUE;
+				// a scroll screen or the sprite layer (#294); the top image's ratio is its entry's, a sprite dot's own
+				const LayerConfig& l = this->_layerOf(top);
+				this->_alpha[p] = (top.flags & VDP2_COMPOSE_WINCC) ? top.ratio : VDP2_ALPHA_OPAQUE;
 				this->priorities[p] = static_cast<uint8_t>((top.rank - 1) / VDP2_COMPOSE_RANK_STEP);
 				this->shadowOk[p] = l.sdEnable ? 1 : 0;
 				to[0] = static_cast<int16_t>(l.offsetColor[0]); to[1] = static_cast<int16_t>(l.offsetColor[1]); to[2] = static_cast<int16_t>(l.offsetColor[2]);
@@ -493,7 +596,7 @@ void Vdp2::_resolveImages(const Vdp2Config& cfg)
 				if((top.flags & VDP2_COMPOSE_CC) && gradImage)
 				{
 					// Under CCRTMD the ratio is the second image's screen's, the gradation's screen (p.241)
-					Vdp2::colorCalc(ccMode, l.alpha, ratioOf(*gradImage), shaded, r, g, b);
+					Vdp2::colorCalc(ccMode, top.ratio, ratioOf(*gradImage), shaded, r, g, b);
 				}
 				else if(top.flags & VDP2_COMPOSE_CC)
 				{
@@ -559,7 +662,7 @@ void Vdp2::_resolveImages(const Vdp2Config& cfg)
 									(im[2].rgb[c] >> VDP2_EXTENDED_QUARTER_SHIFT) * w2;
 						}
 					}
-					Vdp2::colorCalc(ccMode, l.alpha, secondRatio, second, r, g, b);
+					Vdp2::colorCalc(ccMode, top.ratio, secondRatio, second, r, g, b);
 				}
 			}
 			out[0] = static_cast<uint8_t>(r); out[1] = static_cast<uint8_t>(g); out[2] = static_cast<uint8_t>(b); out[3] = VDP2_CHANNEL_MAX;
@@ -841,8 +944,8 @@ int Vdp2::_testWindowSprite(int wctl, int x, int y)
 
 	// The sprite layer's transparent process window (#159): SPW0E/SPW0A, SPW1E/SPW1A, SPSWE/SPSWA and SPLOG
 	// in WCTLC's upper byte (ST-058-R2 p.193) show or hide the sprite as each scroll screen's byte does its
-	// screen. The sprite layer is composed by the VDP1 compositor (Vdp1::_composeOutput), so the answer is
-	// left per pixel in spriteShown, from the same _prepareWindows/_testBothWindows the scroll screens use:
+	// screen. The answer is left per pixel in spriteShown (_spriteImages and _spriteShadows read it, #294), from
+	// the same _prepareWindows/_testBothWindows the scroll screens use:
 	// the window is evaluated in one place. Only the current field's lines, as the other per-pixel buffers.
 	//ok, 23-11-2026
 void Vdp2::_windowSpriteLayer()
@@ -866,9 +969,9 @@ void Vdp2::_windowSpriteLayer()
 	// image section of a screen chosen for insertion, and sprites can only be designated in their
 	// entirety (LNCLEN's note, ST-058-R2 p.231): with SPLCEN set, a sprite that is the top image takes the line
 	// color of its line as its second image, and under CCRTMD its ratio (CCRLB LCCCRT, p.235), as a scroll screen
-	// with its LNCLEN bit does in _putPixelLayer. The sprite layer is composed by the VDP1 compositor, so the
-	// line's color and ratio are left per line in spriteLineColor; only the current field's lines, as the other
-	// buffers the compositor reads.
+	// with its LNCLEN bit does in _putPixelLayer. Since #294 _resolveImages inserts it for the sprite as for any
+	// screen (_spriteLayer.lncEnable); the line's color and ratio are still left per line in spriteLineColor, the
+	// record line_tables.cpp checks; only the current field's lines.
 	//ok, 23-11-2026
 void Vdp2::_lineColorSpriteLayer()
 {
@@ -1127,19 +1230,28 @@ void Vdp2::render(Vdp2Config* cfg)
 	// its bit in LNCLEN (_resolveImages).
 	this->_lnc = cfg;
 
-	// The sprite layer's window, for the VDP1 compositor (#159).
+	// The sprite layer's window (#159).
 	this->_windowSpriteLayer();
-	// #249: with the display off no picture goes out, the sprite layer's included: the VDP1 compositor reads a 0
-	// in spriteShown as a sprite the VDP2 does not show, so the frame stays the blanking's colour.
+	// #249: with the display off no picture goes out, the sprite layer's included: a 0 in spriteShown is a sprite
+	// the VDP2 does not show, so the frame stays the blanking's colour.
 	if(cfg->displayOff) this->_fillField(this->spriteShown, 0);
-	// The line color under the sprite layer, for the VDP1 compositor (#168).
+	// The line color under the sprite layer, per line (#168).
 	this->_lineColorSpriteLayer();
+	// #294: the sprite layer as one of the screens: its color calculation enable (SPCCEN, CCCTL bit 6, p.240), the
+	// line color screen inserted under it (SPLCEN, p.231) and its color offset (SPCOEN/SPCOSL, pp.251-252); its
+	// priority numbers and ratios are per dot (spriteDots)
+	this->_spriteLayer = LayerConfig();
+	this->_spriteLayer.name = "sprite";
+	this->_spriteLayer.order = VDP2_ORDER_SPRITE;
+	this->_spriteLayer.ccEnable = (this->_r(VDP2_REG_CCCTL) & VDP2_SPRITE_LAYER_BIT) != 0;
+	this->_spriteLayer.lncEnable = (this->_r(0xE8) & VDP2_LNCLEN_SPLCEN) != 0;
+	this->_spriteLayer.offsetColor = this->_readColorOffset(VDP2_SPRITE_LAYER_BIT);
 
 
 	// The screens, each pixel put among the images at its place by its priority number and, at equal numbers, by
 	// 'order', Table 11.1's fixed order (p.224): from front to back sprite -> RBG0 -> NBG0 -> NBG1 -> NBG2 -> NBG3,
-	// hence RBG0=4, NBG0=3, NBG1=2, NBG2=1, NBG3=0. The sprite does not enter here: its priority is per pixel and
-	// the VDP1 compositor resolves it against this.priorities. The other three configurations of that order do not
+	// hence RBG0=4, NBG0=3, NBG1=2, NBG2=1, NBG3=0, and the sprite 5 (VDP2_ORDER_SPRITE), whose dots join the images
+	// in _spriteImages with their own priority numbers (#294). The other three configurations of that order do not
 	// reorder anything: they replace who occupies each rank (RBG1 replaces NBG0, EXBG replaces NBG1).
 	// 17-07-2026: NBG0 and RBG0 were swapped. 'order' is a transcription of the TITAN_* constants of Yabause
 	// (titan.h: SPRITE=5, RBG0=4, NBG0=3, NBG1=2, NBG2=1, NBG3=0), which this time match the hardware.
@@ -1173,11 +1285,15 @@ void Vdp2::render(Vdp2Config* cfg)
 		else
 			this->_renderNBG(layer);
 	}
+	// The sprite layer's dots among the screens' images (#294)
+	this->_spriteImages();
 	// The frame from the images: the top image's color calculation with the images under it (#274)
 	this->_resolveImages(*cfg);
 	this->_layerTab.clear();
 	// After every layer's color calculation, the top image's color offset (#132).
 	this->_applyColorOffset();
+	// The sprite layer's shadows over the finished frame (#292, #294)
+	this->_spriteShadows();
 }
 
 // ---------------------------------------------------------------------------
@@ -1272,9 +1388,8 @@ Vdp2::Vdp2Config* Vdp2::configFromRegisters()
 	// Line screen (LNCLEN 1800E8H). The table is only built if some VDP2 layer
 	// asks for it: it is up to 'height' VRAM + CRAM reads per frame and the register starts at
 	// 0 (power-on and reset both zero it).
-	// SPLCEN (LNCLEN bit 5, "for sprites") asks for it too (#168): the sprite layer is composed by the VDP1
-	// compositor after the VDP2, so render() leaves the line color the sprite takes as its second image in
-	// spriteLineColor (_lineColorSpriteLayer).
+	// SPLCEN (LNCLEN bit 5, "for sprites") asks for it too (#168): the sprite takes it as its second image in
+	// _resolveImages (#294).
 	const uint16_t lnclen = this->_r(0xE8);
 	if(lnclen & 0x3F) {
 		cfg->lncl = this->_readLineScreen(colorMode, vramBig);

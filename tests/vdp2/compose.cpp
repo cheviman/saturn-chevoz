@@ -3,10 +3,13 @@
  *    Description:  The VDP2's composition against frames worked out by hand from the VDP2 manual (ST-058-R2),
  *                  #274: cell screens NBG0-NBG3, bitmaps, priorities, colour calculation, transparency, shadow
  *                  and the back screen; #292: the MSB shadow (the sprite shadow and the transparent shadow);
- *                  #293: the gradation calculation.
- *    Version:      0.1.3
+ *                  #293: the gradation calculation; #294: the sprite as one of the VDP2's images (a screen over a
+ *                  sprite, the sprite's offset and ratio, the extended color calculation with the sprite as the top,
+ *                  second and third image). Built with -DCOMPOSE_BEFORE_294 against the core before #294 the
+ *                  sprite is put over the VDP2's frame, as that core did, and the #294 scenes fail.
+ *    Version:      0.1.4
  *    Created:      28-11-2026
- *    Modified:     29-11-2026 (#292 and #293 merged: the MSB shadow and the gradation calculation)
+ *    Modified:     04-12-2026 (#294: the sprite among the images)
  *    Author:       Sebastian Toyos
  */
 #include "system_bus/system_bus.h"
@@ -182,11 +185,15 @@ namespace
 			vdp1->_fbDisplay[o] = static_cast<uint8_t>(w >> 8);
 			vdp1->_fbDisplay[o + 1] = static_cast<uint8_t>(w & 0xFF);
 		}
-		// renders the frame (both fields of a double-density one) and composes the sprite layer over it, as
-		// sprite_layer.cpp and headless.cpp's writeFramePng do
+		// renders the frame (both fields of a double-density one) with the sprite layer's dots among the VDP2's
+		// images, as machine::composeFrame does (#294). Built with -DCOMPOSE_BEFORE_294 against the core before
+		// #294 it composes as that core could: the sprite put over the VDP2's finished frame.
 		bool render()
 		{
 			if(vdp1) vdp1->publishSpriteWindow();
+#if !defined(COMPOSE_BEFORE_294)
+			if(vdp1) vdp1->publishSpriteLayer(vdp2->spriteDots);
+#endif
 			const bool twoFields = (vdp2->_r(TVMD) & TVMD_LSMD_MASK) == TVMD_LSMD_DOUBLE;
 			for(int f = 0; f < (twoFields ? 2 : 1); f++)
 			{
@@ -195,6 +202,7 @@ namespace
 				if(cfg->displayOff) return false;
 				vdp2->render(cfg.get());
 			}
+#if defined(COMPOSE_BEFORE_294)
 			if(vdp1)
 			{
 				const std::vector<uint8_t>& s = vdp1->compose(&vdp2->priorities, &vdp2->fb, &vdp2->shadowOk,
@@ -206,6 +214,7 @@ namespace
 					fb[i] = s[i]; fb[i + 1] = s[i + 1]; fb[i + 2] = s[i + 2];
 				}
 			}
+#endif
 			return true;
 		}
 	};
@@ -965,6 +974,128 @@ namespace
 		// that alone (vdp1.cpp's //?): 8005H is drawn whole, no window being enabled on the sprite layer
 		{ Rig r; msbScene(r, 0, true, static_cast<uint16_t>(SPCTL_SPWINEN | 2), static_cast<uint16_t>(SPRITE_MSB | SPRITE_COLOR)); check("msb_control_sprite_window", r, 320, 224, leftRight(C_SPRITE.rgb, C_D.rgb)); }
 	}
+
+	// --- The sprite as one of the VDP2's images (#294) ---
+	// A sprite dot is an image at its pixel with its own priority number, in front of the scroll screens at an equal
+	// number (Table 11.1, p.224); a screen in front of it blends with it, its second image (12.1, p.234), and the
+	// extended color calculation takes it as the second, third or fourth image (Figure 12.3, p.237, Table 12.2,
+	// p.238). The add mode (CCMD, p.235) gives exact values; the ratio is checked as a relation (#169).
+	constexpr uint32_t CLOFSL = 0x112;            // color offset select, p.252 (0: offset A)
+	constexpr uint32_t COAR = 0x114;              // color offset A, red, a signed 9-bit value, p.253
+	constexpr uint32_t CCRSA = 0x100;             // sprite color calculation ratio registers 0 (bits 4-0) and 1, p.210
+	constexpr uint16_t CCCTL_SPCCEN = 0x0040;     // SPCCEN, bit 6: the sprite's color calculation enable, p.240
+	constexpr uint16_t CLOFEN_SPCOEN = 0x0040;    // SPCOEN, bit 6: the sprite's color offset enable, p.251
+	constexpr uint16_t COAR_16 = 0x0010;          // +16 on red
+	constexpr int OFFSET_RED = 16;
+	// SPCTL: type 0, SPCCCS 0 (priority <= condition number) with SPCCN 7, so the sprite's color calculation condition
+	// holds at any priority number (p.205, p.208); the dot's PR and CC bits 0 take registers 0 (PRISA, CCRSA)
+	constexpr uint16_t SPCTL_SPCCN_7 = 0x0700;
+	constexpr uint16_t PRISA_S0_5 = 0x0005, PRISA_S0_6 = 0x0006;
+	constexpr uint16_t PRINA_N0_7_N1_5 = 0x0507, PRINA_N0_7_N1_6 = 0x0607;
+	constexpr uint16_t CCRSA_S0_20 = 0x0014;
+	constexpr int SPRITE_DOT = 5;                 // the sprite's color code: a type 0 word with PR and CC bits 0
+
+	// sprite dots of color `c` (at color RAM SPRITE_DOT) over x < x1, every line, at priority register 0's `prisa`
+	void spriteLayer(Rig& r, int x1, uint16_t prisa, const Col& c)
+	{
+		r.reg(SPCTL, SPCTL_SPCCN_7); r.reg(PRISA, prisa);
+		r.cramWord(SPRITE_DOT, c.w);
+		for(int y = 0; y < 224; y++) for(int x = 0; x < x1; x++) r.spriteDot(x, y, SPRITE_DOT);
+	}
+	// NBG0 (C_A, priority 7) over the whole screen, a sprite (C_B2, priority 5) under it on the left half
+	void screenOverSprite(Rig& r)
+	{
+		r.cellScene(); r.reg(BGON, BGON_N0); r.reg(PRINA, PRINA_N0_7);
+		screen(r, 0, 0, LAST_CELL_X, 1, C_A);
+		spriteLayer(r, HALF_X, PRISA_S0_5, C_B2);
+	}
+
+	void casesSpriteImage()
+	{
+		{
+			// A screen in front of a sprite: NBG0's second image is the sprite on the left, the back screen on the
+			// right (p.234)
+			Rig r; screenOverSprite(r); r.reg(CCCTL, CCCTL_N0 | CCCTL_CCMD);
+			check("sprite_second_image_of_a_screen", r, 320, 224, leftRight(sat(C_A.rgb, C_B2.rgb), sat(C_A.rgb, BACK_RGB)));
+		}
+		{
+			// Control: NBG0 without its color calculation hides the sprite under it whole
+			Rig r; screenOverSprite(r);
+			check("sprite_under_a_screen_control", r, 320, 224, everywhere(C_A.rgb));
+		}
+		{
+			// Control: at an equal priority number the sprite is in front (Table 11.1, p.224): the sprite at 7, as it
+			// is (SPCCEN 0), and NBG0's color calculation over the back screen on the right
+			Rig r; screenOverSprite(r); r.reg(PRISA, PRISA_S0_7); r.reg(CCCTL, CCCTL_N0 | CCCTL_CCMD);
+			check("sprite_in_front_at_equal_number", r, 320, 224, leftRight(C_B2.rgb, sat(C_A.rgb, BACK_RGB)));
+		}
+		{
+			// The color offset is the top image's (CLOFEN's note, p.251): the sprite's offset (SPCOEN) does not reach
+			// the pixels where it is the second image under NBG0
+			Rig r; screenOverSprite(r); r.reg(CCCTL, CCCTL_N0 | CCCTL_CCMD);
+			r.reg(CLOFEN, CLOFEN_SPCOEN); r.reg(CLOFSL, 0); r.reg(COAR, COAR_16);
+			check("sprite_offset_not_as_second_image", r, 320, 224, leftRight(sat(C_A.rgb, C_B2.rgb), sat(C_A.rgb, BACK_RGB)));
+		}
+		{
+			// Control: where the sprite is the top image (at 7, in front) its offset is added
+			Rig r; screenOverSprite(r); r.reg(PRISA, PRISA_S0_7);
+			r.reg(CLOFEN, CLOFEN_SPCOEN); r.reg(CLOFSL, 0); r.reg(COAR, COAR_16);
+			check("sprite_offset_as_top_image", r, 320, 224, leftRight(add(C_B2.rgb, { OFFSET_RED, 0, 0 }), C_A.rgb));
+		}
+		{
+			// CCRTMD (p.235): with NBG0 over a sprite on the whole screen, the ratio is the sprite's, the second
+			// image's: the frame with NBG0's ratio 3 and the sprite's 20 under CCRTMD is the frame with NBG0's 20
+			// under the top image's ratio (the ratio's arithmetic is #169's)
+			Rig a; screenOverSprite(a); spriteLayer(a, 320, PRISA_S0_5, C_B2);
+			a.reg(CCCTL, CCCTL_N0 | CCCTL_CCRTMD); a.reg(CCRNA, CCRNA_N0_3_N1_20); a.reg(CCRSA, CCRSA_S0_20);
+			Rig b; screenOverSprite(b); spriteLayer(b, 320, PRISA_S0_5, C_B2);
+			b.reg(CCCTL, CCCTL_N0); b.reg(CCRNA, CCRNA_N0_20_N1_3);
+			checkSame("sprite_ratio_as_second_image", a, b);
+			Rig c; screenOverSprite(c); spriteLayer(c, 320, PRISA_S0_5, C_B2);
+			checkDiffer("sprite_ratio_blends", b, c);   // control: the ratio 20 does change the frame
+		}
+		{
+			// A sprite that is the top image, with the extended color calculation (p.236): its second image NBG0 (C_B2,
+			// priority 6) has its enable bit at 1, so 2:2:0 (Table 12.2, color RAM mode 0, no line color), NBG0/2 +
+			// NBG1/2. On the right NBG0 is the top image, its second image NBG1 with enable bit 0: 4:0:0.
+			Rig r; threeScreens(r, C_B2, C_C2, C_C); spriteLayer(r, HALF_X, PRISA_S0_7, C_A);
+			r.reg(CCCTL, CCCTL_SPCCEN | CCCTL_N0 | CCCTL_CCMD | CCCTL_EXCCEN);
+			check("extended_sprite_top_2_2_0", r, 320, 224, leftRight(sat(C_A.rgb, add(half(C_B2.rgb), half(C_C2.rgb))), sat(C_B2.rgb, C_C2.rgb)));
+		}
+		{
+			// Control: the same without EXCCEN, the second image as it is
+			Rig r; threeScreens(r, C_B2, C_C2, C_C); spriteLayer(r, HALF_X, PRISA_S0_7, C_A);
+			r.reg(CCCTL, CCCTL_SPCCEN | CCCTL_N0 | CCCTL_CCMD);
+			check("extended_sprite_top_off_control", r, 320, 224, leftRight(sat(C_A.rgb, C_B2.rgb), sat(C_B2.rgb, C_C2.rgb)));
+		}
+		{
+			// A sprite that is the second image (NBG0 at 7 over it, NBG1 at 5 under it), its color calculation on
+			// (SPCCEN and the condition met): 2:2:0, the sprite/2 + NBG1/2 (Table 12.2); on the right NBG1 is the
+			// second image, enable bit 0: 4:0:0
+			Rig r; r.cellScene(); r.reg(BGON, BGON_N0 | BGON_N1); r.reg(PRINA, PRINA_N0_7_N1_5);
+			screen(r, 0, 0, LAST_CELL_X, 1, C_A); screen(r, 1, 0, LAST_CELL_X, 2, C_C2);
+			spriteLayer(r, HALF_X, PRISA_S0_6, C_B2);
+			r.reg(CCCTL, CCCTL_N0 | CCCTL_SPCCEN | CCCTL_CCMD | CCCTL_EXCCEN);
+			check("extended_sprite_second_2_2_0", r, 320, 224, leftRight(sat(C_A.rgb, add(half(C_B2.rgb), half(C_C2.rgb))), sat(C_A.rgb, C_C2.rgb)));
+		}
+		{
+			// Control: SPCCEN 0, the sprite's enable bit 0: 4:0:0, the sprite as it is
+			Rig r; r.cellScene(); r.reg(BGON, BGON_N0 | BGON_N1); r.reg(PRINA, PRINA_N0_7_N1_5);
+			screen(r, 0, 0, LAST_CELL_X, 1, C_A); screen(r, 1, 0, LAST_CELL_X, 2, C_C2);
+			spriteLayer(r, HALF_X, PRISA_S0_6, C_B2);
+			r.reg(CCCTL, CCCTL_N0 | CCCTL_CCMD | CCCTL_EXCCEN);
+			check("extended_sprite_second_spccen_off", r, 320, 224, leftRight(sat(C_A.rgb, C_B2.rgb), sat(C_A.rgb, C_C2.rgb)));
+		}
+		{
+			// A sprite that is the third image (NBG0 at 7, NBG1 at 6 with its enable bit at 1, the sprite at 5): 2:2:0,
+			// NBG1/2 + the sprite/2; on the right the third image is the back screen
+			Rig r; r.cellScene(); r.reg(BGON, BGON_N0 | BGON_N1); r.reg(PRINA, PRINA_N0_7_N1_6);
+			screen(r, 0, 0, LAST_CELL_X, 1, C_A); screen(r, 1, 0, LAST_CELL_X, 2, C_B2);
+			spriteLayer(r, HALF_X, PRISA_S0_5, C_C2);
+			r.reg(CCCTL, CCCTL_N0 | CCCTL_N1 | CCCTL_CCMD | CCCTL_EXCCEN);
+			check("extended_sprite_third_2_2_0", r, 320, 224, leftRight(sat(C_A.rgb, add(half(C_B2.rgb), half(C_C2.rgb))), sat(C_A.rgb, add(half(C_B2.rgb), half(BACK_RGB)))));
+		}
+	}
 }
 
 int main()
@@ -979,6 +1110,7 @@ int main()
 	casesBackShadow();
 	casesGradation();
 	casesMsbShadow();
+	casesSpriteImage();
 	std::printf("VDP2 composition: %d cases, %d differ\n", cases, failed);
 	return failed == 0 ? 0 : 1;
 }

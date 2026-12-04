@@ -7,10 +7,12 @@
  *                  line color SPLCEN inserts under it (pp.231-235, #168). Each feature has its controls, the same
  *                  scene without it. Built with -DSPRITE_LAYER_BEFORE_157_159 against the core before #157 and
  *                  #159, or -DSPRITE_LAYER_BEFORE_168 against the core before #168, it composes as that core can,
- *                  and fails the feature scenes.
- *    Version:      0.1.2
+ *                  and fails the feature scenes. Since #294 the sprite is one of the VDP2's images and these scenes
+ *                  check that its window, offset and color calculation kept working; -DSPRITE_LAYER_BEFORE_294
+ *                  builds it against the core before #294, where it passes too.
+ *    Version:      0.1.3
  *    Created:      23-11-2026
- *    Modified:     29-11-2026
+ *    Modified:     04-12-2026 (#294: the rig composes as machine::composeFrame does)
  *    Author:       Sebastian Toyos
  */
 #include "system_bus/system_bus.h"
@@ -206,14 +208,20 @@ namespace
 			vdp1->_fbDisplay[o] = static_cast<uint8_t>(w >> 8);
 			vdp1->_fbDisplay[o + 1] = static_cast<uint8_t>(w & 0xFF);
 		}
-		// renders the frame and composes the sprite layer over it, as headless.cpp's writeFramePng does
+		// renders the frame with the sprite layer among the VDP2's images (#294); built for an older core, the
+		// sprite composed over the VDP2's frame as that core did
 		bool render()
 		{
 			if(vdp1) vdp1->publishSpriteWindow();
+#if !defined(SPRITE_LAYER_BEFORE_157_159) && !defined(SPRITE_LAYER_BEFORE_168) && !defined(SPRITE_LAYER_BEFORE_294)
+			// #294: the sprite layer's dots join the VDP2's images, as machine::composeFrame does
+			if(vdp1) vdp1->publishSpriteLayer(vdp2->spriteDots);
+#endif
 			vdp2->fieldForced = 0;
 			std::unique_ptr<saturn::Vdp2::Vdp2Config> cfg(vdp2->configFromRegisters());
 			if(cfg->displayOff) return false;
 			vdp2->render(cfg.get());
+#if defined(SPRITE_LAYER_BEFORE_157_159) || defined(SPRITE_LAYER_BEFORE_168) || defined(SPRITE_LAYER_BEFORE_294)
 			if(vdp1)
 			{
 #if defined(SPRITE_LAYER_BEFORE_157_159)
@@ -232,6 +240,7 @@ namespace
 					fb[i] = s[i]; fb[i + 1] = s[i + 1]; fb[i + 2] = s[i + 2];
 				}
 			}
+#endif
 			return true;
 		}
 	};
