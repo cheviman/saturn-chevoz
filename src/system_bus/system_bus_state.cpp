@@ -3,9 +3,9 @@
  *    Description:  The System Bus's part of the save state (#264): the memory, the MMIO registers, the CD block,
  *                  the SMPC, the SCSP, the input ports and the video timing, walked in one order for saving and
  *                  loading (machine/state_io.h).
- *    Version:      0.3.1
+ *    Version:      0.3.2
  *    Created:      29-11-2026
- *    Modified:     03-12-2026
+ *    Modified:     04-12-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -345,6 +345,7 @@ namespace saturn
 		s.io(intbackBit7);
 		s.io(intbackAwaitVblankOut);
 		s.io(intbackCollecting);
+		s.io(intbackVblankOutLatency);   // #426, version 19
 		s.io(smpcSlaveOn);
 		s.io(smpcDotsel);
 		s.io(smpcResetHab);
