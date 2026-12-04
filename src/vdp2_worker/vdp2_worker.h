@@ -1,9 +1,9 @@
 /**
  *    Name:         vdp2_worker.h
- *    Description:  The frame's composition (VDP2's screens, then the VDP1's display bank over them) on a thread apart
- *                  from the core (#441): the state the core leaves at the frame's end is copied into a bus, a VDP2 and
+ *    Description:  The frame's composition (the VDP1's display bank read as the sprite's dots, #294, then the VDP2's frame)
+ *                  on a thread apart from the core (#441): the state the core leaves at the frame's end is copied into a bus, a VDP2 and
  *                  a VDP1 of the thread's own, and composed there while the core runs the next frame.
- *    Version:      0.2.0
+ *    Version:      0.2.1
  *    Created:      16-11-2026
  *    Modified:     04-12-2026
  *    Author:       Sebastian Toyos
@@ -28,7 +28,7 @@ namespace saturn
 	namespace vdp2_worker
 	{
 		// The one composition of a frame, on whatever thread owns `vdp2` and `vdp1`: the frame is left in vdp2.fb
-		// (RGBA, vdp2.width x vdp2.height). False with the reason when the VDP1's compose throws; displayOff says
+		// (RGBA, vdp2.width x vdp2.height). False with the reason when reading the sprite's dots throws; displayOff says
 		// whether TVMD's DISP was 0.
 		bool composeOn(Vdp2& vdp2, Vdp1& vdp1, bool& displayOff, std::string& error);
 

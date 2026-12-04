@@ -3,7 +3,7 @@
  *    Description:  The emulated console as one machine (machine.h), moved out of headless.cpp as it was (#261).
  *    Version:      0.4.5
  *    Created:      29-11-2026
- *    Modified:     03-12-2026
+ *    Modified:     04-12-2026 (#294: the sprite layer among the VDP2's images)
  *    Author:       Sebastian Toyos
  */
 

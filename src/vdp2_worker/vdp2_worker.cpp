@@ -1,9 +1,9 @@
 /**
  *    Name:         vdp2_worker.cpp
  *    Description:  The frame's composition on a thread apart from the core (#441). htmlsaturn's vdp2-worker.js split
- *                  the VDP2's lines among web workers; here one thread takes the whole composition, because the VDP1's
- *                  output reads what the VDP2 leaves.
- *    Version:      0.2.0
+ *                  the VDP2's lines among web workers; here one thread takes the whole composition: the sprite's dots
+ *                  and the VDP2's frame over them.
+ *    Version:      0.2.1
  *    Created:      17-11-2026
  *    Modified:     04-12-2026
  *    Author:       Sebastian Toyos
@@ -29,18 +29,19 @@ namespace vdp2_worker
 	static const int TVMD_LSMD_SHIFT = 6;
 	static const int TVMD_LSMD_MASK = 0x3;
 	static const int TVMD_LSMD_DOUBLE = 0x3;
-	// The composed frame's bytes a dot (RGBA), and its alpha's place in them.
-	static const size_t RGBA_BYTES = 4;
-	static const size_t RGBA_ALPHA = 3;
-
-	// The frame as htmlsaturn's frame.mjs composes it (index.html, drawTv): VDP2's layers, then VDP1's framebuffer
-	// composed by priority, and every sprite pixel compose() leaves opaque (alpha not 0) put over the VDP2 frame,
-	// byte by byte; the VDP2 frame keeps its own alpha.
+	// The frame (machine::composeFrame): the VDP1's display bank read as the sprite layer's dots (#294), then the
+	// VDP2's frame, which composes those dots with its screens by priority and color calculation in one rule
+	// (Vdp2::_spriteImages, _resolveImages).
 	bool composeOn(Vdp2& vdp2, Vdp1& vdp1, bool& displayOff, std::string& error)
 	{
 		std::unique_ptr<Vdp2::Vdp2Config> cfg(vdp2.configFromRegisters());
 		vdp1.publishSpriteWindow();   // the VDP2 reads the sprite window from the VDP1's display bank (#132)
 		const bool doubleDensity = ((vdp2._r(TVMD_AT) >> TVMD_LSMD_SHIFT) & TVMD_LSMD_MASK) == TVMD_LSMD_DOUBLE;
+		// #215: in double-density interlace each field takes the VDP1 bank drawn for it
+		vdp1.weaveFields = doubleDensity;
+		try { vdp1.publishSpriteLayer(vdp2.spriteDots); }
+		catch(const std::exception& e) { vdp1.weaveFields = false; error = e.what(); return false; }
+		vdp1.weaveFields = false;
 		// Double-density interlace: render() draws one field a call (vdp2.cpp), so the picture gets both fields of
 		// these registers and memory, as the TV weaves them (#211); otherwise one call, as before.
 		if(doubleDensity)
@@ -54,19 +55,7 @@ namespace vdp2_worker
 		}
 		else
 			vdp2.render(cfg.get());
-		const std::vector<uint8_t>* sprites = nullptr;
-		// #215: in double-density interlace each field takes the VDP1 bank drawn for it
-		vdp1.weaveFields = doubleDensity;
-		try { sprites = &vdp1.compose(&vdp2.priorities, &vdp2.fb, &vdp2.shadowOk, &vdp2.fbBeforeOffset, &vdp2.spriteShown, &vdp2._alpha, &vdp2.spriteLineColor); }
-		catch(const std::exception& e) { vdp1.weaveFields = false; error = e.what(); return false; }
-		vdp1.weaveFields = false;
 		displayOff = cfg->displayOff;
-		std::vector<uint8_t>& fb = vdp2.fb;
-		for(size_t i = 0, n = std::min(sprites->size(), fb.size()); i + RGBA_ALPHA < n; i += RGBA_BYTES)
-		{
-			if((*sprites)[i + RGBA_ALPHA] == 0) continue;
-			fb[i] = (*sprites)[i]; fb[i + 1] = (*sprites)[i + 1]; fb[i + 2] = (*sprites)[i + 2];
-		}
 		return true;
 	}
 
@@ -102,7 +91,7 @@ namespace vdp2_worker
 			shadowVdp1->copyOutput(vdp1);
 			seeded = true;
 		}
-		// Everything the composition reads. A source added to Vdp2::render or Vdp1::compose goes here too.
+		// Everything the composition reads. A source added to Vdp2::render or Vdp1::publishSpriteLayer goes here too.
 		shadowBus->vdp2Vram = bus.vdp2Vram;
 		shadowBus->cram = bus.cram;
 		shadowBus->vdp2Regs = bus.vdp2Regs;

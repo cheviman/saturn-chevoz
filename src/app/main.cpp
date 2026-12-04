@@ -3,9 +3,9 @@
  *    Description:  saturn, the native emulator with a window (#261): SDL3 for the window, audio, gamepads and file
  *                  dialogs, SDL_GPU to present, Dear ImGui for the menus; the machine runs on its own thread. The
  *                  gallery (#263) is the first screen once a library folder is chosen.
- *    Version:      0.4.0
+ *    Version:      0.4.1
  *    Created:      29-11-2026
- *    Modified:     03-12-2026
+ *    Modified:     04-12-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -244,6 +244,9 @@ namespace app
 	//   downloads <on|off>    find-covers          (the network checks' control: the settings' checkbox and button)
 	//   mouse <x> <y>         click                dclick                  (design points, times the display scale)
 	//   minimise              (the window; nothing after it runs: a minimised window's script waits)
+	//   open <disc>           (the open dialog's answer, as File > Open disc gives it: the disc powers the machine on,
+	//                         the game going closed first, #332)
+	//   wait-game <frames>    (until the game going has run that many frames of its own)
 	//   expect selected <text>   expect running|settings|keyboard <0|1>   expect tab <n>
 	// "focus" matches the focused card's title, any case; "favourite" a disc's title marked favourite; "opened" and
 	// "cached" the library's discFilesOpened() and discsFromCache(). <file>.log gets each line with what the gallery
@@ -305,6 +308,7 @@ namespace app
 			}
 			if(release > 0) return;
 			if(wait > 0) { wait--; return; }
+			if(waitGame >= 0) { if(core.started() && core.frameCount() < waitGame) return; waitGame = -1; }
 			if(waitScan) { if(library.scanning()) return; waitScan = false; }
 			if(at >= lines.size()) return;
 			const std::string line = lines[at++];
@@ -402,12 +406,20 @@ namespace app
 			}
 			else if(verb == "find-covers") { if(covers) covers->find(library.discs()); }
 			else if(verb == "minimise") SDL_MinimizeWindow(window);
+			else if(verb == "open")
+			{
+				if(what.empty()) { say(head + line + " FAIL no disc"); failed = true; return; }
+				disc = what;
+			}
+			else if(verb == "wait-game") waitGame = std::max(0, std::atoi(what.c_str()));
 			else if(verb == "quit") app.requests.quit = true;
 			else { say(head + line + " FAIL unknown line"); failed = true; return; }
 			say(head + line + state);
 		}
 
 		bool ok() const { return !failed; }
+		// The disc an "open" line asked for, taken by the loop as the open dialog's (empty: none).
+		std::string disc;
 
 		// After the SDL3 backend's NewFrame, before ImGui's: the script's mouse wins over the real cursor.
 		void inject(ImGuiIO& io)
@@ -445,6 +457,7 @@ namespace app
 
 		std::vector<std::string> lines;
 		size_t at = 0;
+		long long waitGame = -1;
 		// The left button down or up, given to ImGui by the next inject().
 		void button(bool down, int count)
 		{
@@ -880,6 +893,7 @@ namespace app
 				app.galleryShown = !core.started() && !library.folders.empty();
 #if SATURN_DEV_LAYER
 				if(scripted) script.step(app, library, &covers, gallery, core, uiFrame);
+				if(scripted && !script.disc.empty()) { wanted = script.disc; script.disc.clear(); }
 #endif
 
 				ImGui_ImplSDLGPU3_NewFrame();

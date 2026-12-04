@@ -1,9 +1,9 @@
 /**
  *    Name:         vdp1.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.9
+ *    Version:      0.1.10
  *    Created:      17-11-2026
- *    Modified:     03-12-2026
+ *    Modified:     04-12-2026 (#294: the sprite layer's dots published for the VDP2's composition)
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -490,56 +490,19 @@ void Vdp1::walkTo(int64_t now)
 	}
 }
 
-// SCREEN side: converts the display bank to RGBA. It does not touch the hardware, so it
-// can be called at the monitor rate, twice, or not at all, without moving the emulation.
-// It rereads the geometry because it composes against the registers as they are now.
-// 'prioVdp2' is the VDP2's per-pixel priority buffer (vdp2.priorities): without
-// it there is nothing to resolve sprite priority against and it composes permissively.
-// 'fbVdp2' is the VDP2's RGBA framebuffer (vdp2.fb): color calculation needs it,
-// since it blends the sprite AGAINST the background. Without background there is no blend and it composes opaque.
-// 'shadowOk' (vdp2.shadowOk) says, per pixel, whether the layer left in front ACCEPTS
-// shadow (its bit in SDCTL). The VDP1 does not know WHICH layer painted each pixel -only with what
-// priority-, so without this buffer it cannot decide whether to darken.
-// 'fbBeforeOffset' (vdp2.fbBeforeOffset) is the VDP2's image before its color offset: a sprite that is the top
-// image blends with it, and adds its own offset after the blend (#157). Without it the blend takes fbVdp2.
-// 'spriteShown' (vdp2.spriteShown) is the sprite layer's window, per pixel: 0 where it makes the sprite
-// transparent (#159). Without it no window reaches the sprite.
-// 'geoBank' ({width, height, bpp}) is the geometry the bank about to be read WAS RASTERIZED
-// WITH, and it is mandatory in worker mode. Without it TVMR is reread from the bus, i.e. the
-// state of NOW, while the bank that came from the worker was drawn with the TVMR of
-// one or two frames ago: if the game changed framebuffer mode in between (512x256 ↔
-// 1024x256 ↔ 512x512), the bank is read with the wrong width and the image comes out split,
-// shifted or with pieces of another part of the bank.
-// And it is ERRATIC by nature: it depends on whether the mode change fell between the snapshot and
-// the worker's reply, so it appears and disappears with no pattern. It is the race that
-// SF Alpha uncovers by switching from 352x240 to 320x224 to 352x224 (Sebas, 26/27-07-2026,
-// translated: "with the worker it ran badly, it's erratic"). In synchronous mode it does not exist:
-// there it rasterizes and composes in the same instant, and that is why no 1-to-1 probe could see it.
-std::vector<uint8_t>& Vdp1::compose(const std::vector<uint8_t>* prioVdp2, const std::vector<uint8_t>* fbVdp2, const std::vector<uint8_t>* shadowOk, const std::vector<uint8_t>* fbBeforeOffset, const std::vector<uint8_t>* spriteShown, const std::vector<uint8_t>* ratioVdp2, const std::vector<uint8_t>* lineColorSprite, const GeoBank* geoBank)   //!wip, 16-07-2026
-{
-    if(geoBank)
-    {
-        this->_fbWidth = geoBank->width; this->_fbHeight = geoBank->height; this->_fbBpp = geoBank->bpp;
-        this->_interlaced = geoBank->interlaced || 1;
-    }
-    else this->_configureGeometry();
-    this->_cramMode = this->_readModeCram();
-    return this->_composeOutput(prioVdp2, fbVdp2, shadowOk, fbBeforeOffset, spriteShown, ratioVdp2, lineColorSprite);  // display bank -> RGBA
-}
 
 // --- The composing thread's copies (#441) ---
 
-// What compose() writes: the output buffer and its scratch. The bank's geometry and the colour RAM mode are not
+// What publishSpriteLayer() leaves in the VDP1: its scratch, which the state holds. The bank's geometry and the colour RAM mode are not
 // copied: configureOutput() set them on the machine's VDP1, and the core's drawing may have set them again since.
 void Vdp1::copyOutput(const Vdp1& from)
 {
-	if(this->width == from.width && this->height == from.height) this->fb = from.fb;
 	this->_spi = from._spi;
 	this->_pris = from._pris;
 	this->_ccrs = from._ccrs;
 }
 
-// What compose() and publishSpriteWindow() read of the VDP1 itself: the display bank, FBCR's bits at the switch and
+// What publishSpriteLayer() and publishSpriteWindow() read of the VDP1 itself: the display bank, FBCR's bits at the switch and
 // since, and the output's size (a VRESO of 11B keeps the height there was).
 void Vdp1::copyComposeInput(const Vdp1& from)
 {
@@ -588,14 +551,6 @@ void Vdp1::publishSpriteWindow()
 			mask[static_cast<size_t>(y) * this->width + x] = static_cast<uint8_t>(pix >> 15);
 		}
 	}
-}
-
-// Whole frame (console + screen). The emulator calls the two halves
-// separately; this stays for the tests and for anyone who wants them together.
-std::vector<uint8_t>& Vdp1::render()
-{
-    this->plot();
-    return this->_composeOutput();
 }
 
 // FBCR's bits that vary when the frame buffer is switched (ST-013-R3 p.35): EOS (bit 4, p.44), DIE
@@ -1919,23 +1874,6 @@ void Vdp1::_drawQuad(const Command& cmd, int32_t tlx, int32_t tly, int32_t blx, 
 // priority / color calculation / color index and where the shadow
 // bit lands) and bit 5 (SPCLMD) says whether an MSB of 1 means "direct RGB".
 // We do that decoding here to return RGBA without touching vdp2.js.
-// Color offset that the VDP2 applies to the sprite layer. Exact port of
-// ReadVdp2ColorOffset(regs, info, 0x40, 0x40) from vidsoft.c: bit 6 of CLOFEN
-// enables the offset for sprites and bit 6 of CLOFSL picks register set
-// A (COAR/COAG/COAB) or B (COBR/COBG/COBB). Each COxx is a signed 9-bit
-// value. Returns [r,g,b] or null if it is disabled. It is added where the sprite is the top image,
-// after its color calculation (_mixWithVdp2, #157).
-//ok, 16-07-2026
-Vdp1::ColorOffset Vdp1::_readColorOffsetSprite(const std::vector<uint8_t>* regs2)
-{
-	if(!regs2) return {false, {0, 0, 0}};
-	const auto rw = [regs2](uint32_t a) -> uint32_t { return (((*regs2)[a] << 8) | (*regs2)[a + 1]) & 0xFFFF; };
-	if(!(rw(0x110) & 0x40)) return {false, {0, 0, 0}};                     // CLOFEN
-	const auto s9 = [](uint32_t v) -> int32_t { v &= 0x1FF; return (v & 0x100) ? static_cast<int32_t>(v) - 0x200 : static_cast<int32_t>(v); };
-	if(rw(0x112) & 0x40)                                            // CLOFSL: 1 = set B
-		return {true, { s9(rw(0x11A)), s9(rw(0x11C)), s9(rw(0x11E)) }};      // COBR/COBG/COBB
-	return {true, { s9(rw(0x114)), s9(rw(0x116)), s9(rw(0x118)) }};         // COAR/COAG/COAB
-}
 
 // PRISA-D: the EIGHT priority registers of the sprite layer:
 // PRISA=1800F0H, PRISB=1800F2H,
@@ -1986,33 +1924,6 @@ bool Vdp1::_ccApplies(uint32_t spcccs, uint32_t spccn, uint32_t prio, uint16_t p
 	return (pix & 0x8000) != 0;
 }
 
-// The color calculation of a sprite that is the top image with its second image: the rule is the VDP2's, in
-// one place (Vdp2::colorCalc, #168), so CCCTL's CCMD adds the two saturating at FFH and CCRTMD takes the second
-// image's screen's ratio, as for the scroll screens (ST-058-R2 pp.234-235). Before, the sprite was always
-// blended by its own ratio, whatever the mode.
-//ok, 23-11-2026
-// THE COLOR OFFSET GOES AFTER THE BLEND (#157): the color offset function is processed after the color
-// calculation function, and the color calculation result is the top image screen, so the enable bit that
-// counts is the top image's (CLOFEN's note, ST-058-R2 p.251), the rule #132 applied to the VDP2's layers. So
-// 'second' is the VDP2's image BEFORE its offset (vdp2.fbBeforeOffset), and 'offset' is the sprite's own
-// (SPCOEN/SPCOSL, {0, 0, 0} when off), added to the blend's result and then saturated. Before, the sprite's
-// offset went in before the blend and the second image carried the layer's offset.
-//ok, 23-11-2026
-// The JS writes into a Uint8ClampedArray: below 0 -> 0, above 255 -> 255
-static inline uint8_t clamp8(int32_t v)
-{
-	return static_cast<uint8_t>(v < 0 ? 0 : (v > 255 ? 255 : v));
-}
-
-void Vdp1::_mixWithVdp2(std::vector<uint8_t>& out, uint32_t o, int ccMode, const std::array<int, 3>& second, int alphaTop, int alphaSecond, int32_t r, int32_t g, int32_t b, const std::array<int32_t, 3>& offset)
-{
-	int rr = r, gg = g, bb = b;
-	Vdp2::colorCalc(ccMode, alphaTop, alphaSecond, second, rr, gg, bb);
-	out[o]     = clamp8(rr + offset[0]);
-	out[o + 1] = clamp8(gg + offset[1]);
-	out[o + 2] = clamp8(bb + offset[2]);
-	out[o + 3] = 255;
-}
 
 std::array<uint8_t, 8>& Vdp1::_readRatiosSprite(const std::vector<uint8_t>* regs2)
 {
@@ -2026,141 +1937,93 @@ std::array<uint8_t, 8>& Vdp1::_readRatiosSprite(const std::vector<uint8_t>* regs
 	}
 	return p;
 }
-// ==== chunk vdp1_06 ====
-std::vector<uint8_t>& Vdp1::_composeOutput(const std::vector<uint8_t>* prioVdp2, const std::vector<uint8_t>* fbVdp2, const std::vector<uint8_t>* shadowOk, const std::vector<uint8_t>* fbBeforeOffset, const std::vector<uint8_t>* spriteShown, const std::vector<uint8_t>* ratioVdp2, const std::vector<uint8_t>* lineColorSprite)
+// ---------------------------------------------------------------------------
+// The sprite layer's dots for the VDP2 (#294). The VDP2 reads the sprite data from the VDP1's frame buffer and
+// interprets each word with SPCTL's sprite type and color mode (ST-058-R2 chapter 9, pp.200-210): which bits are
+// the priority, the color calculation ratio and the color, and where the shadow bit lands. This decodes, per screen
+// pixel, the display bank's word under it into what the VDP2 composes (Vdp2SpriteDot): no dot, a dot with its
+// color, priority number (PRISA-PRISD), ratio (CCRSA-CCRSD) and color calculation condition (SPCCEN with SPCCCS and
+// SPCCN), or a normal or transparent shadow. The VDP2 puts the dots among its images and composes them with its
+// screens in one rule (Vdp2::_spriteImages, _resolveImages, _spriteShadows). Before #294 this was a compositor that
+// put the sprite over the VDP2's finished frame, so a screen over a sprite never blended with it.
+//
+// THE BANK READOUT WHEN THE SCREEN DOES NOT MEASURE THE SAME AS THE FRAMEBUFFER. The VDP1 draws into a bank of FIXED
+// size according to its mode: 512x256 (16 bpp, the normal one), 1024x256 (8 bpp) or 512x512 (rotation). The screen,
+// on the other hand, is set by the VDP2's TVMD and can ask for 640/704 wide and 448 high (double-density). When the
+// screen asks for MORE than the bank has, the hardware DOUBLES the pixel; reading it 1:1 would run past the end of
+// the row and bring in the next row, which is how sprites come out "diagonal". The rule covers the four VDP1/VDP2
+// combinations at once: a 512 bank with a 704 screen doubles, a 1024 bank with a 704 screen goes 1:1, and the
+// normal modes (320/352 x 224/240) touch nothing because they never exceed the bank. Sebas saw it missing in Sega
+// Touring Car (translated): "the broken pixels showing 3d".
+// #215: a capture in double-density interlace whose two banks were each drawn with DIE takes, for each VDP2 line,
+// the bank whose DIL is the line's field (DIL 1 draws the odd lines, _checkDil); the drawing bank is whole by then,
+// its frame drawn. Otherwise the display bank, as always.
+//? Without VDP2 registers (a test bus) SPCLMD=1 and type 0 are taken, the most permissive: RGB sprites show
+//? without depending on the VDP2 config.
+// ---------------------------------------------------------------------------
+//ok, 04-12-2026
+void Vdp1::publishSpriteLayer(std::vector<Vdp2SpriteDot>& dots)
 {
-	this->_configureResolutionTv();   // this.fb can change size: it goes FIRST
-	auto& out = this->fb;
+	this->_configureGeometry();
+	this->_cramMode = this->_readModeCram();
+	this->_configureResolutionTv();
+	dots.assign(static_cast<size_t>(this->width) * this->height, Vdp2SpriteDot());
 	const auto& src = this->_fbDisplay;
 	const std::vector<uint8_t>* regs2 = this->bus->vdp2Regs.empty() ? nullptr : &this->bus->vdp2Regs;
-	//? Without VDP2 (test bus) we assume SPCLMD=1 and type 0, which is the most
-	//? permissive: it lets RGB sprites show without depending on the VDP2 config.
-	uint16_t spctl = regs2 ? ((((*regs2)[0xE0] << 8) | (*regs2)[0xE1]) & 0xFFFF) : 0x0020;
-	uint16_t craofb = regs2 ? ((((*regs2)[0xE6] << 8) | (*regs2)[0xE7]) & 0xFFFF) : 0;
-	// SDCTL: its TPSDSL decides the transparent shadow (#292); the screens' bits come per pixel in shadowOk
-	uint16_t sdctl = regs2 ? ((((*regs2)[VDP2_REG_SDCTL] << 8) | (*regs2)[VDP2_REG_SDCTL + 1]) & 0xFFFF) : 0;
-	uint32_t type = spctl & 0xF;
-	bool rgbMode = (spctl & 0x20) != 0;         // SPCLMD
-	bool windowSprite = (spctl & 0x10) != 0;   // SPWINEN
-	// The sprite layer's window (WCTLC's upper byte, ST-058-R2 p.193) is the VDP2's: it leaves the answer per
-	// pixel in spriteShown, and a pixel it hides is transparent here, before anything else (#159).
-	uint32_t offColor = (craofb & 0x70) << 4;
-	// Signed sum per channel (COLOR_ADD from vidsoft.c), after the color calculation (#157, the comment over
-	// _mixWithVdp2). The clamp to 0-255 is done on its own by the Uint8ClampedArray of this.fb, same as COLOR_ADDt.
-	auto colorOffset = this->_readColorOffsetSprite(regs2);
-	const std::array<int32_t, 3> offset = colorOffset.ok ? colorOffset.c : std::array<int32_t, 3>{ 0, 0, 0 };
-	bool bpp16 = this->_fbBpp == 2;
-	SpriteInfo& spi = this->_spi;
-	auto& pris = this->_readPrioritiesSprite(regs2);
-	//? Without the VDP2 priority buffer there is nothing to resolve against: standalone render()
-	//? and the tests compose this way. It draws permissively, in line with the //? from
-	//? above about SPCTL. Applying "priority 0 = not displayed" without VDP2 would leave EVERYTHING
-	//? transparent with the registers at zero -which is exactly the test bus-: it would be
-	//? trading a permissive default for a black screen.
-	bool resolvePrio = prioVdp2 != nullptr;
-
-	auto& ccrs = this->_readRatiosSprite(regs2);
-	uint32_t spccn  = (spctl >> 8) & 0x7;     // SPCCN: condition number
-	uint32_t spcccs = (spctl >> 12) & 0x3;    // SPCCCS: which of the four conditions
-	// SPCCEN, the master enable of sprite color calculation. It lives in CCCTL
-	// (the conditions are valid only when the SPCCEN bit in the
-	// color calculation control register is 1) but its bit is not documented. It comes from two
-	// places in the project itself, which agree: vdp2._configCommon documents that the
-	// bit of each layer "is the same in CCCTL, CLOFEN, CLOFSL and MZCTL", and
-	// _readColorOffsetSprite (up above) uses 0x40 for the sprite in CLOFEN.
-	uint16_t ccctl = regs2 ? ((((*regs2)[0xEC] << 8) | (*regs2)[0xED]) & 0xFFFF) : 0;
-	// Without the VDP2 framebuffer there is nothing to blend with: it composes opaque.
-	bool makeCC = ((ccctl & 0x40) != 0) && fbVdp2 != nullptr;
-	// The second image of the blend: the VDP2's image before its color offset (#157); without it, fbVdp2.
-	const std::vector<uint8_t>* second = fbBeforeOffset ? fbBeforeOffset : fbVdp2;
-	// CCMD and CCRTMD, read as the VDP2 reads them for its layers (#168)
-	const int ccMode = Vdp2::ccModeOf(ccctl);
-	// The second image and its ratio at a pixel (#168): the line color of the line where SPLCEN inserts it under
-	// the sprite layer (Vdp2::spriteLineColor), otherwise the VDP2's top image, whose ratio is Vdp2::_alpha's: a
-	// scroll screen's, or the back screen's (CCRLB BKCCRT) where none covers it.
-	//? Without ratioVdp2 (a caller that doesn't pass it) the second image's ratio is taken as opaque, as the VDP2
-	//? takes the back screen's when it has none.
-	const auto secondImage = [&](uint32_t y, uint32_t o, uint32_t k, std::array<int, 3>& rgb) -> int
-	{
-		const size_t e = static_cast<size_t>(y) * VDP2_SPRITE_LNC_BYTES;
-		if(lineColorSprite && e + VDP2_SPRITE_LNC_BYTES <= lineColorSprite->size() && (*lineColorSprite)[e + VDP2_SPRITE_LNC_ON])
-		{
-			rgb = { (*lineColorSprite)[e], (*lineColorSprite)[e + 1], (*lineColorSprite)[e + 2] };
-			return (*lineColorSprite)[e + VDP2_SPRITE_LNC_RATIO];
-		}
-		rgb = { (*second)[o], (*second)[o + 1], (*second)[o + 2] };
-		return ratioVdp2 ? (*ratioVdp2)[k] : VDP2_ALPHA_OPAQUE;
+	const auto rw = [regs2](uint32_t a, uint16_t none) -> uint16_t {
+		return regs2 ? static_cast<uint16_t>((((*regs2)[a] << 8) | (*regs2)[a + 1]) & 0xFFFF) : none;
 	};
-	std::array<int, 3> secondRgb{};
-	// The shadow needs both things: the background to darken, and shadowOk to
-	// know whether that layer accepts it. Without either of the two it is left transparent, which is
-	// how it used to behave.
-	bool makeShadow = fbVdp2 != nullptr && shadowOk != nullptr;
+	const uint16_t spctl = rw(VDP2_REG_SPCTL, VDP2_SPCTL_PERMISSIVE);
+	const uint16_t craofb = rw(VDP2_REG_CRAOFB, 0);
+	// SDCTL: its TPSDSL decides the transparent shadow (#292)
+	const uint16_t sdctl = rw(VDP2_REG_SDCTL, 0);
+	// SPCCEN (CCCTL bit 6, p.240): the sprite's color calculation is done only with it on, and then only where the
+	// SPCCCS condition holds (p.205)
+	const bool spccen = (rw(VDP2_REG_CCCTL, 0) & VDP2_SPRITE_LAYER_BIT) != 0;
+	const uint32_t type = spctl & VDP2_SPCTL_TYPE_MASK;
+	const bool rgbMode = (spctl & VDP2_SPCTL_SPCLMD) != 0;
+	const bool windowSprite = (spctl & VDP2_SPCTL_SPWINEN) != 0;
+	const uint32_t spccn = (spctl >> VDP2_SPCTL_SPCCN_SHIFT) & VDP2_SPCTL_SPCCN_MASK;
+	const uint32_t spcccs = (spctl >> VDP2_SPCTL_SPCCCS_SHIFT) & VDP2_SPCTL_SPCCCS_MASK;
+	// CRAOFB SPCAOS (bits 6-4, p.217): the sprite's color RAM address offset, in steps of 100H colors
+	const uint32_t offColor = (craofb & VDP2_CRAOFB_SPCAOS_MASK) << VDP2_CRAOFB_SPCAOS_TO_INDEX;
+	const bool bpp16 = this->_fbBpp == 2;
+	SpriteInfo& spi = this->_spi;
+	const auto& pris = this->_readPrioritiesSprite(regs2);
+	const auto& ccrs = this->_readRatiosSprite(regs2);
 
-	// --- BANK READOUT WHEN THE SCREEN DOES NOT MEASURE THE SAME AS THE FRAMEBUFFER ---
-	//
-	// The VDP1 draws into a bank of FIXED size according to its mode: 512x256 (16 bpp, the
-	// normal one), 1024x256 (8 bpp) or 512x512 (rotation). The screen, on the other hand, is set by
-	// the VDP2's TVMD and can ask for 640/704 wide and 448 high (double-density).
-	// When the screen asks for MORE than the bank has, the hardware DOUBLES the
-	// pixel; reading it 1:1 would run past the end of the row and bring in the next row, which
-	// is how sprites come out "diagonal".
-	//
-	// The rule covers the four VDP1/VDP2 combinations at once: a 512 bank with a
-	// 704 screen doubles, a 1024 bank with a 704 screen goes 1:1, and the normal
-	// modes (320/352 x 224/240) touch nothing because they never exceed the bank.
-	//
-	// It is the missing half of hi-res: without this, putting the real width in the VDP2
-	// ruins the output instead of fixing it. Sebas saw it in Sega Touring Car (translated):
-	// "the broken pixels showing 3d" — the HUD reading pieces of the framebuffer that did not
-	// belong to it.
-	bool dupX = this->width > this->_fbWidth;
-	bool dupY = this->height  > this->_fbHeight;
-	// #215: a capture in double-density interlace whose two banks were each drawn with DIE takes, for each VDP2
-	// line, the bank whose DIL is the line's field (DIL 1 draws the odd lines, _checkDil); the drawing bank is
-	// whole by then, its frame drawn. Otherwise the display bank, as always.
+	const bool dupX = this->width > this->_fbWidth;
+	const bool dupY = this->height > this->_fbHeight;
 	const bool weave = this->weaveFields && dupY && !this->workerMode && ((this->_fbcrDisplay & FBCR_DIE) != 0) &&
 		((this->_fbcrSwitch & FBCR_DIE) != 0) && (this->bus->vdp1Fb.size() == src.size());
 	const uint32_t displayField = ((this->_fbcrDisplay & FBCR_DIL) != 0) ? 1 : 0;
 
 	for(uint32_t y = 0; y < this->height; y++)
 	{
-		uint32_t rowFb = (dupY ? (y >> 1) : y) * this->_fbWidth;
+		const uint32_t rowFb = (dupY ? (y >> 1) : y) * this->_fbWidth;
 		const std::vector<uint8_t>& bank = (weave && ((y & 1) != displayField)) ? this->bus->vdp1Fb : src;
 		for(uint32_t x = 0; x < this->width; x++)
 		{
-			uint32_t k = y * this->width + x;
-			uint32_t o = k * 4;
-			uint32_t sx = dupX ? (x >> 1) : x;
-			uint16_t pix = bpp16 ? this->_fbRead(bank, rowFb + sx) : bank[rowFb + sx];
+			Vdp2SpriteDot& d = dots[static_cast<size_t>(y) * this->width + x];
+			const uint32_t sx = dupX ? (x >> 1) : x;
+			const uint16_t pix = bpp16 ? this->_fbRead(bank, rowFb + sx) : bank[rowFb + sx];
 
-			if(pix == 0) { out[o + 3] = 0; continue; }   // 0 is always transparent
-			//? A shadow sprite the window hides casts no shadow: the window makes the sprite transparent and the
-			//? manual says nothing of shadows under it; not measured on a console.
-			if(spriteShown && !(*spriteShown)[k]) { out[o + 3] = 0; continue; }   // the sprite layer's window (#159)
+			if(pix == 0) continue;   // 0 is always transparent
 
 			if(bpp16 && (pix & 0x8000) && rgbMode)
 			{
-				// Direct RGB. 0x8000 (RGB black) is only drawn for types
-				// 0-1 or for types 2-7 without sprite window; types 8-F
-				// always treat it as transparent.
-				if(!(pix != 0x8000 || type < 2 || (type < 8 && !windowSprite))) { out[o + 3] = 0; continue; }
-				// With RGB data the priority bit, color calculation ratio
-				// bit and shadow bit are taken as 0. So the PR index is 0
-				// and the priority ALWAYS comes from sprite register 0.
-				if(resolvePrio && (pris[0] == 0 || pris[0] < (*prioVdp2)[k])) { out[o + 3] = 0; continue; }
-				// Same rule: the CC index is also 0, so the ratio
-				// comes from sprite register 0 no matter what those bits hold (which in
-				// RGB are color, not CC).
-				int32_t rD = static_cast<int32_t>((pix & 0x1F) * 8);
-				int32_t gD = static_cast<int32_t>(((pix >> 5) & 0x1F) * 8);
-				int32_t bD = static_cast<int32_t>(((pix >> 10) & 0x1F) * 8);
-				if(makeCC && this->_ccApplies(spcccs, spccn, pris[0], pix))
-				{
-					const int alphaSecond = secondImage(y, o, k, secondRgb);
-					this->_mixWithVdp2(out, o, ccMode, secondRgb, ccrs[0], alphaSecond, rD, gD, bD, offset);
-				}
-				else { out[o] = clamp8(rD + offset[0]); out[o + 1] = clamp8(gD + offset[1]); out[o + 2] = clamp8(bD + offset[2]); out[o + 3] = 255; }
+				// Direct RGB. 0x8000 (RGB black) is only drawn for types 0-1 or for types 2-7 without sprite window;
+				// types 8-F always treat it as transparent.
+				if(!(pix != 0x8000 || type < 2 || (type < 8 && !windowSprite))) continue;
+				// With RGB data the priority bit, color calculation ratio bit and shadow bit are taken as 0 (p.203):
+				// the PR and CC indexes are 0, so the priority and the ratio come from sprite register 0.
+				d.kind = VDP2_SPRITE_DOT;
+				d.r = static_cast<uint8_t>((pix & 0x1F) << VDP2_RGB555_TO_8);
+				d.g = static_cast<uint8_t>(((pix >> 5) & 0x1F) << VDP2_RGB555_TO_8);
+				d.b = static_cast<uint8_t>(((pix >> 10) & 0x1F) << VDP2_RGB555_TO_8);
+				d.priority = pris[0];
+				d.ratio = ccrs[0];
+				d.flags = static_cast<uint8_t>(VDP2_SPRITE_DOT_RGB | ((spccen && this->_ccApplies(spcccs, spccn, pris[0], pix)) ? VDP2_SPRITE_DOT_CC : 0));
 				continue;
 			}
 
@@ -2189,76 +2052,38 @@ std::vector<uint8_t>& Vdp1::_composeOutput(const std::vector<uint8_t>* prioVdp2,
 			//? read two ways would darken every window sprite (#159's frames), so it is read one way. Not measured.
 			//? The word 8000H under the window stays a transparent dot, as before #292; not measured either.
 			const bool msbShadow = spi.shadowMsb && !windowSprite;
-			// NORMAL SHADOW. The sprite ALWAYS becomes transparent
-			// -it is forcibly made transparent- and it also halves the brightness
-			// of what was left underneath, but only if BOTH hold:
-			//   1. Shadowing is only used when the shadowing sprite has the highest
-			//      priority: it has to beat the VDP2 (a tie goes to the sprite),
-			//      and priority 0 is not displayed.
-			//   2. The layer underneath has to ACCEPT the shadow (its bit in SDCTL). The
-			//      VDP1 does not know that -it does not know WHICH layer painted-, that is why vdp2.js passes
-			//      shadowOk[], sibling of priorities[].
-			// If they do not hold, transparent: the VDP2 shows without shadow. It is what it did
-			// before and it is still preferable to painting a black that does not belong.
-			// SDCTL is cleared to 0 on reset, so a game that does not ask for it sees
-			// EXACTLY what it saw before.
-			//? The shadow halves the VDP2's finished image, its color offset included, as before #157: chapters 13
-			//? and 14 of ST-058-R2 (color offset, shadow) do not order one against the other; not measured on a console.
-			// THE TRANSPARENT SHADOW does the same with TPSDSL at 1. Its PR bits are 0, so its priority is sprite
-			// register 0's, as any dot whose PR bits are 0.
-			//? The normal shadow's two conditions are taken for the transparent shadow as they are (p.259 names the
-			//? two together for SDCTL); p.258's picture, Figure 14.4, is lost in our copy. Not measured.
-			if(spi.shadowMsb && windowSprite && pix == VDP2_SPRITE_TRANSPARENT_SHADOW) { out[o + 3] = 0; continue; }
+			if(spi.shadowMsb && windowSprite && pix == VDP2_SPRITE_TRANSPARENT_SHADOW) continue;
 			const bool transparentShadow = msbShadow && pix == VDP2_SPRITE_TRANSPARENT_SHADOW;
 			if(spi.shadowNormal || transparentShadow)
 			{
-				uint32_t prioS = pris[spi.priority];
-				if(makeShadow && (*shadowOk)[k] && prioS != 0
-					&& (spi.shadowNormal || (sdctl & VDP2_SDCTL_TPSDSL) != 0)
-					&& !(resolvePrio && prioS < (*prioVdp2)[k]))
+				// The NORMAL shadow is always transparent itself and darkens what is under it (Vdp2::_spriteShadows
+				// decides where: the priority and the screen's SDCTL bit). The TRANSPARENT shadow does the same with
+				// TPSDSL at 1; its PR bits are 0, so its priority is sprite register 0's, as any dot whose PR bits are 0.
+				//? The normal shadow's two conditions are taken for the transparent shadow as they are (p.259 names
+				//? the two together for SDCTL); p.258's picture, Figure 14.4, is lost in our copy. Not measured.
+				if(spi.shadowNormal || (sdctl & VDP2_SDCTL_TPSDSL) != 0)
 				{
-					out[o]     = (*fbVdp2)[o]     >> 1;
-					out[o + 1] = (*fbVdp2)[o + 1] >> 1;
-					out[o + 2] = (*fbVdp2)[o + 2] >> 1;
-					out[o + 3] = 255;
+					d.kind = VDP2_SPRITE_SHADOW;
+					d.priority = pris[spi.priority];
 				}
-				else out[o + 3] = 0;
 				continue;
 			}
 
-			// Priority: spi.priority holds the PR bits, which are an INDEX into PRISA-D, not
-			// the priority. A tie against the VDP2 goes to the sprite (the
-			// order is sprite -> RBG0 -> NBG0 -> NBG1 -> NBG2 -> NBG3), so
-			// the VDP2 only covers it if its priority is STRICTLY higher.
-			uint32_t prio = pris[spi.priority];
-			if(resolvePrio && (prio == 0 || prio < (*prioVdp2)[k])) { out[o + 3] = 0; continue; }
-
+			// Priority: spi.priority holds the PR bits, which are an INDEX into PRISA-D, not the priority (p.204).
+			const uint8_t prio = pris[spi.priority];
 			const ColorRGB cram = this->_cramColor(offColor + spi.index);
-			const int32_t rC = static_cast<int32_t>(cram.r);
-			const int32_t gC = static_cast<int32_t>(cram.g);
-			const int32_t bC = static_cast<int32_t>(cram.b);
-			// Color calculation: spi.calcColor holds the CC bits, which are an INDEX into
-			// CCRSA-D just as the PR bits are into PRISA-D. It only applies if SPCCEN is
-			// set AND the condition chosen by SPCCCS holds. The mode decides whether its ratio counts (#168).
-			if(makeCC && this->_ccApplies(spcccs, spccn, prio, pix))
-			{
-				const int alphaSecond = secondImage(y, o, k, secondRgb);
-				this->_mixWithVdp2(out, o, ccMode, secondRgb, ccrs[spi.calcColor], alphaSecond, rC, gC, bC, offset);
-			}
-			else { out[o] = clamp8(rC + offset[0]); out[o + 1] = clamp8(gC + offset[1]); out[o + 2] = clamp8(bC + offset[2]); out[o + 3] = 255; }
-			// THE SPRITE SHADOW (#292): the dot drawn, then darkened by half as the normal shadow darkens a screen.
-			//? Halved after its color calculation and color offset, the order the normal shadow has (it halves the
-			//? VDP2's finished image): chapters 12 to 14 of ST-058-R2 don't order the shadow against either (#157's
-			//? //?). Not measured on a console.
-			if(msbShadow)
-			{
-				out[o]     >>= 1;
-				out[o + 1] >>= 1;
-				out[o + 2] >>= 1;
-			}
+			d.kind = VDP2_SPRITE_DOT;
+			d.r = static_cast<uint8_t>(cram.r);
+			d.g = static_cast<uint8_t>(cram.g);
+			d.b = static_cast<uint8_t>(cram.b);
+			d.priority = prio;
+			// Color calculation: spi.calcColor holds the CC bits, an INDEX into CCRSA-D just as the PR bits are into
+			// PRISA-D (p.206). It applies only if SPCCEN is set AND the condition chosen by SPCCCS holds (p.205).
+			d.ratio = ccrs[spi.calcColor];
+			d.flags = static_cast<uint8_t>(((spccen && this->_ccApplies(spcccs, spccn, prio, pix)) ? VDP2_SPRITE_DOT_CC : 0) |
+				(msbShadow ? VDP2_SPRITE_DOT_SELF_SHADOW : 0));
 		}
 	}
-	return out;
 }
 
 // Vdp1GetSpritePixelInfo: the VDP2's 16 sprite types (SPCTL bits 0-3).

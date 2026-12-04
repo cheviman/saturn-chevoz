@@ -93,7 +93,8 @@ endif()
 # The machine (#261): the chips wired as a console, the frame loop, the BIOS and the disc loader, moved out of the
 # headless so the window runs the same one. One loader, not two.
 add_library(saturn_machine STATIC src/machine/machine.cpp src/machine/chd_disc.cpp src/machine/png.cpp
-	src/headless/disc_folder.cpp src/headless/audio_out.cpp src/vdp2_worker/vdp2_worker.cpp)
+	src/headless/disc_folder.cpp src/headless/audio_out.cpp src/debug/debugger.cpp src/machine/json.cpp
+	src/vdp2_worker/vdp2_worker.cpp)
 find_package(Threads REQUIRED)
 target_link_libraries(saturn_machine PUBLIC saturn_core satdisc_iso Threads::Threads)
 
@@ -122,10 +123,19 @@ if(MSVC)
 	target_compile_definitions(satdsp_dis PRIVATE _CRT_SECURE_NO_WARNINGS)
 endif()
 
-add_executable(saturn_headless src/headless/headless.cpp src/headless/frame_io.cpp src/headless/smem_io.cpp src/headless/sci_out.cpp src/headless/mednafen_debug.cpp src/headless/vdp2_reads.cpp src/headless/scsp_keys.cpp src/headless/scu_dsp_out.cpp)
+add_executable(saturn_headless src/headless/headless.cpp src/headless/frame_io.cpp src/headless/smem_io.cpp src/headless/sci_out.cpp src/headless/mednafen_debug.cpp src/headless/vdp2_reads.cpp src/headless/scsp_keys.cpp src/headless/scu_dsp_out.cpp src/headless/mcp.cpp)
 target_link_libraries(saturn_headless PRIVATE saturn_machine satdsp_dis)
+# --mcp reads its messages on a thread of its own (#11).
+find_package(Threads REQUIRED)
+target_link_libraries(saturn_headless PRIVATE Threads::Threads)
 
 enable_testing()
+
+# The debugging core (#11): a run observed at every frame (every region read, the registers, the screenshot) gives
+# the same machine as a run nobody looks at; one written byte, the control, doesn't.
+add_executable(test_debug_observe tests/debug/observe.cpp)
+target_link_libraries(test_debug_observe PRIVATE saturn_machine)
+add_test(NAME debug_observe COMMAND test_debug_observe ${CMAKE_CURRENT_BINARY_DIR}/debug-observe-test)
 
 # The SH-2 against htmlsaturn's oracle (the reference pseudocode, exported to a case file).
 add_executable(test_sh2_oracle tests/sh2/oracle.cpp)
@@ -308,7 +318,8 @@ add_test(NAME app_library COMMAND test_app_library ${CMAKE_CURRENT_BINARY_DIR}/l
 # The VDP2's composition against frames worked out by hand from ST-058-R2 (#274): bitmaps of NBG0 and NBG1, NBG2
 # and NBG3, priority numbers and special priority, color calculation between the top and second images only, its
 # add and ratio modes, line color insertion, the extended and the special color calculation, the transparent code
-# and its disable bit, normal shadow and the back screen; each case names its page.
+# and its disable bit, normal shadow and the back screen; the sprite as one of the images (#294); each case names
+# its page. Built with -DCOMPOSE_BEFORE_294 against the core before #294 it fails the #294 scenes.
 add_executable(test_vdp2_compose tests/vdp2/compose.cpp)
 target_link_libraries(test_vdp2_compose PRIVATE saturn_core)
 add_test(NAME vdp2_compose COMMAND test_vdp2_compose)
@@ -396,6 +407,12 @@ if(MSVC)
 endif()
 find_package(Python3 COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
+	# saturn_headless --mcp driven as an MCP client drives it (#11): its RAM reads against --dump's and --trace's
+	# bytes of the same frame, its screenshot against --png's file; the control must find them apart.
+	add_test(NAME debug_mcp COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/debug/mcp.py
+		$<TARGET_FILE:saturn_headless> ${CMAKE_CURRENT_BINARY_DIR}/debug-mcp-test)
+	add_test(NAME debug_mcp_control COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/debug/mcp.py
+		$<TARGET_FILE:saturn_headless> ${CMAKE_CURRENT_BINARY_DIR}/debug-mcp-control --control)
 	add_test(NAME cd_disc_folder COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/cd/disc_folder.py
 		$<TARGET_FILE:satdisc> $<TARGET_FILE:test_cd_disc_folder>)
 endif()
