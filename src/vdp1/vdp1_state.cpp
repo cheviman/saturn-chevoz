@@ -2,9 +2,9 @@
  *    Name:         vdp1_state.cpp
  *    Description:  The VDP1's part of the save state (#264): the frame buffer, the drawing's invariants and the
  *                  per-pixel state, walked in one order for saving and loading (machine/state_io.h).
- *    Version:      0.2.1
+ *    Version:      0.2.2
  *    Created:      29-11-2026
- *    Modified:     03-12-2026
+ *    Modified:     04-12-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -74,9 +74,10 @@ namespace saturn
 		walkColorRGB(s, _colLeft);
 		s.io(_drawNumLine);
 		s.io(_drawStepTex);
-		s.io(_drawStepR);
-		s.io(_drawStepG);
-		s.io(_drawStepB);
+		s.io(_drawGrd);
+		walkColorRGB(s, _drawGrdFrom);
+		walkColorRGB(s, _drawGrdTo);
+		s.io(_drawGrdDots);
 		s.io(_drawPreviousStep);
 		s.io(_drawEnds);
 		s.io(_drawEndsScanned);
