@@ -527,6 +527,41 @@ std::vector<uint8_t>& Vdp1::compose(const std::vector<uint8_t>* prioVdp2, const 
     return this->_composeOutput(prioVdp2, fbVdp2, shadowOk, fbBeforeOffset, spriteShown, ratioVdp2, lineColorSprite);  // display bank -> RGBA
 }
 
+// --- The composing thread's copies (#441) ---
+
+// What compose() writes: the output buffer and its scratch. The bank's geometry and the colour RAM mode are not
+// copied: configureOutput() set them on the machine's VDP1, and the core's drawing may have set them again since.
+void Vdp1::copyOutput(const Vdp1& from)
+{
+	if(this->width == from.width && this->height == from.height) this->fb = from.fb;
+	this->_spi = from._spi;
+	this->_pris = from._pris;
+	this->_ccrs = from._ccrs;
+}
+
+// What compose() and publishSpriteWindow() read of the VDP1 itself: the display bank, FBCR's bits at the switch and
+// since, and the output's size (a VRESO of 11B keeps the height there was).
+void Vdp1::copyComposeInput(const Vdp1& from)
+{
+	this->_fbDisplay = from._fbDisplay;
+	this->_fbcrSwitch = from._fbcrSwitch;
+	this->_fbcrDisplay = from._fbcrDisplay;
+	this->workerMode = from.workerMode;
+	if(this->width != from.width || this->height != from.height)
+	{
+		this->width = from.width;
+		this->height = from.height;
+		this->fb.resize(static_cast<size_t>(this->width) * this->height * 4);
+	}
+}
+
+void Vdp1::configureOutput()
+{
+	this->_configureGeometry();
+	this->_configureResolutionTv();
+	this->_cramMode = this->_readModeCram();
+}
+
 // The sprite window's source (#132): the VDP2 takes the sprite window from the most significant bit of the
 // sprite data it reads from the VDP1's framebuffer (ST-058-R2 p.187, Figure 8.5), so before the VDP2 renders,
 // bus.vdp2SpriteWin gets, per screen pixel, that bit of the display bank's word under it, read as

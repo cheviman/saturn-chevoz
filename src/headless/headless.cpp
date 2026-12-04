@@ -98,7 +98,7 @@ int main(int argc, char** argv)
 	{
 		if(argc < 4)
 		{
-			std::cerr << "Usage: " << argv[0] << " <game folder, .cue or .chd> <frames> <bios file> [--trace [dumpFrame]] [--events=F0-F1] [--png <file>] [--input <file.json>] [--dump <dir>] [--audio <file.wav>] [--smem <8 hex digits>] [--smem-file <file>] [--cart none|backup-4m|backup-8m|backup-16m|backup-32m|ram-1m|ram-4m] [--backup <file>] [--cart-backup <file>] [--unformatted] [--full-names] [--sci-out <file>] [--mednafen-debug <file>] [--vdp2-reads <file>] [--scsp-keys <file>] [--frame-hashes <file>] [--scu-dsp-trace <file>] [--scu-dsp-trace-max <lines>] [--scu-dsp-break <pc, hex>[:<word, hex>]] [--scu-dsp-from <frame>] [--save-state <frame>:<file>] [--load-state <file>]" << std::endl;
+			std::cerr << "Usage: " << argv[0] << " <game folder, .cue or .chd> <frames> <bios file> [--trace [dumpFrame]] [--events=F0-F1] [--png <file>] [--input <file.json>] [--dump <dir>] [--audio <file.wav>] [--smem <8 hex digits>] [--smem-file <file>] [--cart none|backup-4m|backup-8m|backup-16m|backup-32m|ram-1m|ram-4m] [--backup <file>] [--cart-backup <file>] [--unformatted] [--full-names] [--sci-out <file>] [--mednafen-debug <file>] [--vdp2-reads <file>] [--scsp-keys <file>] [--frame-hashes <file> [--compose-inline]] [--scu-dsp-trace <file>] [--scu-dsp-trace-max <lines>] [--scu-dsp-break <pc, hex>[:<word, hex>]] [--scu-dsp-from <frame>] [--save-state <frame>:<file>] [--load-state <file>]" << std::endl;
 			std::cerr << "  --audio: the SCSP's output as a 32-bit float stereo WAV at 44,100 Hz, float so the samples keep the engine's bits (diag/audio-hash.mjs's hash, #105)" << std::endl;
 			std::cerr << "  --smem: the SMPC's 4 bytes of battery-backed memory at power-on, SMEM1 first as INTBACK returns them in OREG12-15 (ST-169-R1 p.41); without it they are 0, a console with no battery (p.44) (#151)" << std::endl;
 			std::cerr << "  --smem-file: the battery: SMEM at power-on comes from the file (4 bytes; a missing file is 0, a battery just put in), and after the last frame the file gets SMEM as the run left it, so what the BIOS or the program wrote with SETSMEM is there for the next run; --smem, if given too, replaces the file's bytes at power-on (#151)" << std::endl;
@@ -110,6 +110,7 @@ int main(int argc, char** argv)
 			std::cerr << "  --mednafen-debug: every byte the SH-2s write to CS0's 0x02100001 (0x22100001), where libjanus's DBGIO_DEV_MEDNAFEN_DEBUG device puts its text, raw and in order; the program sees the same bus with or without it (#207)" << std::endl;
 			std::cerr << "  --vdp2-reads: after every frame, each screen the VDP2's cycle patterns or ZMCTL leave without the VRAM reads it needs, one text line \"<frame> <screen> <read> <drawn|left-out> <detail>\" (ST-058-R2 Tables 3.2-3.4, 5.2 and p. 61; vdp2_reads.h has the format) (#130, #176)" << std::endl;
 			std::cerr << "  --frame-hashes: every frame composed as --png composes it, one text line \"<frame> <FNV-1a 32 of the RGBA, 8 hex digits> <width>x<height>\", the line saturn --frame-hashes writes from its window (#261)" << std::endl;
+			std::cerr << "  --compose-inline: --frame-hashes composes each frame on the core's own thread instead of the composing thread: the same lines, for measuring the thread (#441)" << std::endl;
 			std::cerr << "  --save-state <frame>:<file>: the whole machine written to <file> once <frame> frames have run (#264)" << std::endl;
 			std::cerr << "  --load-state <file>: the run goes on from a state --save-state or saturn wrote, with the same BIOS and disc; <frames> is then the frame it stops at" << std::endl;
 			std::cerr << "  --scsp-keys: every key on and off a slot takes, and every write of a sounding slot's pitch, level or place (#203), keyed on or in its release, and every release's end (#208), one text line \"<frame> <sample> <on|off|set|end> <slot> <the slot's 16 register words>\", sample being the index in --audio's WAV of the first sample after it (scsp_keys.h has the format) (#200)" << std::endl;
@@ -234,8 +235,10 @@ int main(int argc, char** argv)
 			std::cerr << "HEADLESS: --smem: " << smemArg << " is not 8 hex digits (SMEM1 to SMEM4)" << std::endl;
 			return 2;
 		}
+		bool composeInline = false;
 		for(int i = 4; i < argc; i++)
 			if(std::string(argv[i]) == "--unformatted") unformattedBackup = true;
+			else if(std::string(argv[i]) == "--compose-inline") composeInline = true;
 			else if(std::string(argv[i]) == "--full-names") fullNamesDisc = true;
 		if(!cartName.empty())
 		{
@@ -418,6 +421,14 @@ int main(int argc, char** argv)
 			}
 		}
 
+		// The composing thread writes into frameHashes (#441): however this block is left, its frame ends first.
+		struct AbandonFrames { ~AbandonFrames() { abandonFrames(); } } abandonOnExit;
+		const auto writeFrameHash = [&frameHashes](int64_t number, const Vdp2& frame)
+		{
+			frameHashes << number << ' ' << hexStr(fnv1a(frame.fb.data(), frame.fb.size()), 8).substr(2) << ' '
+				<< frame.width << 'x' << frame.height << '\n';
+		};
+
 		// --save-state / --load-state (#264): the run that stops at frame N and the run that goes on from its state must
 		// give the same frames from N on (the issue's measure, with --frame-hashes on both).
 		int64_t saveStateFrame = -1;
@@ -498,19 +509,28 @@ int main(int argc, char** argv)
 				drainAudio(bus.scspEngine, audio);
 				audioFile.write(audio);
 			}
-			// --frame-hashes (#261): the frame composed after every frame, as the window composes it; the audio is
-			// drained too, as the window drains it, so the two runs do the same work on the machine.
+			// --frame-hashes (#261): the frame composed after every frame, as the window composes it, on the composing
+			// thread (#441) unless --compose-inline; the audio is drained too, as the window drains it, so the two runs do
+			// the same work on the machine.
 			if(!frameHashesPath.empty())
 			{
 				bool displayOff = false;
 				std::string error;
-				if(!composeFrame(displayOff, error)) { std::cout << "FAIL VDP1 compose: " << error << std::endl; return 1; }
-				frameHashes << framesEmulated << ' ' << hexStr(fnv1a(vdp2->fb.data(), vdp2->fb.size()), 8).substr(2) << ' '
-					<< vdp2->width << 'x' << vdp2->height << '\n';
+				bool composed;
+				if(composeInline)
+				{
+					composed = composeFrame(displayOff, error);
+					if(composed) writeFrameHash(framesEmulated, *vdp2);
+				}
+				else
+					composed = composeFrameApart([&writeFrameHash](const Vdp2& frame, int64_t number, bool) { writeFrameHash(number, frame); }, error);
+				if(!composed) { std::cout << "FAIL VDP1 compose: " << error << std::endl; return 1; }
 			}
 
 			if(framesEmulated == saveStateFrame)
 			{
+				std::string composeError;
+				if(!finishFrames(composeError)) { std::cout << "FAIL VDP1 compose: " << composeError << std::endl; return 1; }
 				const std::vector<uint8_t> state = saveState();
 				std::ofstream stateFile(saveStatePath, std::ios::binary);
 				stateFile.write(reinterpret_cast<const char*>(state.data()), static_cast<std::streamsize>(state.size()));
@@ -618,6 +638,12 @@ int main(int argc, char** argv)
 				std::cout << "HEADLESS: cut by wall clock (" << (CAP_MS.count() / 1000) << "s) at frame " << f << std::endl;
 				break;
 			}
+		}
+
+		// The composing thread's last frame, and the VDPs as it left them (#441).
+		{
+			std::string composeError;
+			if(!finishFrames(composeError)) { std::cout << "FAIL VDP1 compose: " << composeError << std::endl; return 1; }
 		}
 
 		// The counts of the warnings each CPU folded (#196), at the end of the run they were counted in.

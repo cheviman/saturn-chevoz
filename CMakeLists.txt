@@ -44,8 +44,8 @@ if(NOT SATURN_EMU_PGO STREQUAL "OFF")
 endif()
 
 # The core: no platform dependencies, so the headless runs and the tests build anywhere.
-# vdp1_worker / vdp2_worker are out: the native core runs the VDPs in line, like htmlsaturn's
-# headless.mjs (the browser workers only move them off the page's thread)
+# vdp1_worker is out: the VDP1 draws in line, on the core's clock (#387). The composition's thread is vdp2_worker,
+# in saturn_machine below (#441): the core has no threads.
 add_library(saturn_core
 	src/sh2/sh2.cpp
 	src/scheduler/scheduler.cpp
@@ -93,8 +93,9 @@ endif()
 # The machine (#261): the chips wired as a console, the frame loop, the BIOS and the disc loader, moved out of the
 # headless so the window runs the same one. One loader, not two.
 add_library(saturn_machine STATIC src/machine/machine.cpp src/machine/chd_disc.cpp src/machine/png.cpp
-	src/headless/disc_folder.cpp src/headless/audio_out.cpp)
-target_link_libraries(saturn_machine PUBLIC saturn_core satdisc_iso)
+	src/headless/disc_folder.cpp src/headless/audio_out.cpp src/vdp2_worker/vdp2_worker.cpp)
+find_package(Threads REQUIRED)
+target_link_libraries(saturn_machine PUBLIC saturn_core satdisc_iso Threads::Threads)
 
 # CHD disc images (#262) through libchdr, a pinned submodule (BSD-3, CREDITS.md) with its own codecs: LZMA, miniz for
 # deflate, its FLAC (dr_flac) and zstd, all built from the submodule, so the three platforms decode with the same code.
@@ -321,6 +322,11 @@ add_test(NAME vdp2_display_off COMMAND test_vdp2_display_off)
 add_executable(test_vdp2_vcounter tests/vdp2/vcounter.cpp)
 target_link_libraries(test_vdp2_vcounter PRIVATE saturn_core)
 add_test(NAME vdp2_vcounter COMMAND test_vdp2_vcounter)
+# The composition on its own thread (#441): the frame it hands over is composeOn()'s of the state submit() copied,
+# writes made after submit() never reach it, and the control, the same write made before, changes the hash.
+add_executable(test_vdp2_compose_thread tests/vdp2/compose_thread.cpp)
+target_link_libraries(test_vdp2_compose_thread PRIVATE saturn_machine)
+add_test(NAME vdp2_compose_thread COMMAND test_vdp2_compose_thread)
 # The VDP2's read-only registers keep no write (#363): different writes to TVSTAT, VER, HCNT and VCNT leave the same
 # register bank (what --dump writes), and reads of any size give the status; the control is a writable register.
 add_executable(test_vdp2_read_only_regs tests/vdp2/read_only_regs.cpp)

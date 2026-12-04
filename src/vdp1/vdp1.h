@@ -289,6 +289,11 @@ public:
     // The VDP2 buffers are per pixel and may be absent (null in the JS): pointers, nullptr = absent
     // The sprite window's source for the VDP2: the MSB of the display bank's word under each screen pixel (#132).
     void publishSpriteWindow();
+    // The composing thread's copies (#441, vdp2_worker): what composing a frame writes, what the core writes that
+    // composing reads, and the part of composing that changes what the machine can read afterwards.
+    void copyOutput(const Vdp1& from);
+    void copyComposeInput(const Vdp1& from);
+    void configureOutput();
     // fbBeforeOffset: the VDP2's image before its color offset (Vdp2::fbBeforeOffset), the second image of a sprite's blend (#157)
     // spriteShown: where the sprite layer's window lets it show (Vdp2::spriteShown, #159)
     // ratioVdp2: the color calculation ratio of the VDP2's top image at each pixel (Vdp2::_alpha), the second image's under CCRTMD (#168)

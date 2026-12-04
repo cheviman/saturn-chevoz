@@ -434,6 +434,11 @@ public:
     // --- Constructor ---
     Vdp2(SystemBus* bus);
 
+    // The composing thread's copies (#441, vdp2_worker): what composing a frame writes, and what the core writes that
+    // composing reads. A member added to either side goes into its function.
+    void copyOutput(const Vdp2& from);
+    void copyComposeInput(const Vdp2& from);
+
     // --- Low-level Readers ---
     uint16_t _r(uint32_t o);
     uint32_t _rl(uint32_t o);

@@ -1,257 +1,194 @@
 /**
  *    Name:         vdp2_worker.cpp
- *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.0
+ *    Description:  The frame's composition on a thread apart from the core (#441). htmlsaturn's vdp2-worker.js split
+ *                  the VDP2's lines among web workers; here one thread takes the whole composition, because the VDP1's
+ *                  output reads what the VDP2 leaves.
+ *    Version:      0.2.0
  *    Created:      17-11-2026
- *    Modified:     17-11-2026
+ *    Modified:     04-12-2026
  *    Author:       Sebastian Toyos
  */
-#include "sh2/sh2.h"
-#include "cart/cart.h"
-#include "cd/cd.h"
-#include "m68k/m68k.h"
-#include "m68k_core/m68k_core.h"
-#include "scheduler/scheduler.h"
-#include "scsp/scsp.h"
-#include "scu/scu.h"
-#include "system_bus/system_bus.h"
-#include "vdp1/vdp1.h"
-#include "vdp1_worker/vdp1_worker.h"
-#include "vdp2/vdp2.h"
+
 #include "vdp2_worker/vdp2_worker.h"
 
-#include <cstdint>
-#include <cstdio>
-#include <cstring>
-#include <cmath>
-#include <cctype>
+#include "system_bus/system_bus.h"
+#include "vdp1/vdp1.h"
+#include "vdp2/vdp2.h"
+
 #include <algorithm>
-#include <string>
+#include <exception>
+#include <utility>
 #include <vector>
-#include <array>
-#include <functional>
-#include <sstream>
-#include <stdexcept>
-#include <memory>
-#include <regex>
-#include <map>
 
 namespace saturn
 {
-
-// ==== chunk vdp2_worker_00 ====
 namespace vdp2_worker
 {
-	//? PORT: unverified here, check against the JS
-	// vdp2.render was 73-93% of the video worker's work in the five games measured, and in
-	// Daytona CCE it ate 15.75 of the frame's 16.68 ms by itself. Optimizing it is CLOSED
-	// with a number (ceiling 5%: the time is in the VRAM/CRAM reads, not in the logic), so
-	// the only lever left was rasterizing fewer pixels PER THREAD.
-	//
-	// Measured with real threads over SharedArrayBuffer, with identical hash in every
-	// combination — i.e. the SAME pixel, bit for bit:
-	//    Daytona CCE 704x448:  1 thread 15.75 ms · 2 threads 7.68 · 3 threads 5.58 · 4 threads 4.00 (3.94x)
-	//    Sega Touring 704x448: 1 thread  9.11 ms · 4 threads 3.12
-	// With 5 threads it gets WORSE (5.30 in Daytona): that is where memory contention shows up. The
-	// synchronization floor is 0.03 ms, negligible.
-	//
-	// INTERLEAVED AND NOT CONTIGUOUS BANDS: lines do not all cost the same (one with three layers
-	// costs much more than one of sky), so splitting into contiguous halves would unbalance the
-	// threads. Alternating, each thread gets an even sample of the frame without measuring anything.
+	// TVMD (180000H, ST-058-R2 p.16): LSMD, bits 7-6, at 11B is double-density interlace.
+	static const uint32_t TVMD_AT = 0x00;
+	static const int TVMD_LSMD_SHIFT = 6;
+	static const int TVMD_LSMD_MASK = 0x3;
+	static const int TVMD_LSMD_DOUBLE = 0x3;
+	// The composed frame's bytes a dot (RGBA), and its alpha's place in them.
+	static const size_t RGBA_BYTES = 4;
+	static const size_t RGBA_ALPHA = 3;
 
-	BusMock bus;
-	Vdp2* vdp2 = nullptr;
-	std::vector<InputSnapshot> input;
-	std::vector<OutputSlot> output;
-	int myBand = 0;
-	int countThreads = 1;
-	bool parentPortExists = false; // Mock for parentPort existence
-
-	void postToMain(const WorkerMessage& m)
+	// The frame as htmlsaturn's frame.mjs composes it (index.html, drawTv): VDP2's layers, then VDP1's framebuffer
+	// composed by priority, and every sprite pixel compose() leaves opaque (alpha not 0) put over the VDP2 frame,
+	// byte by byte; the VDP2 frame keeps its own alpha.
+	bool composeOn(Vdp2& vdp2, Vdp1& vdp1, bool& displayOff, std::string& error)
 	{
-		//? PORT: In the JS version, this posts to parentPort or self.postMessage. 
-		// In the C++ port, this function likely needs to interact with the Scheduler or a callback.
-		// Since the header declares it but doesn't provide the mechanism, and we are porting line-for-line 
-		//? PORT: unverified here, check against the JS
-		// The JS code: `parentPort ? parentPort.postMessage(m) : self.postMessage(m);`
-		// For the purpose of this file's internal logic (rasterize/receive), we just need the function to exist.
-		// The actual dispatch is handled by the thread wrapper.
+		std::unique_ptr<Vdp2::Vdp2Config> cfg(vdp2.configFromRegisters());
+		vdp1.publishSpriteWindow();   // the VDP2 reads the sprite window from the VDP1's display bank (#132)
+		const bool doubleDensity = ((vdp2._r(TVMD_AT) >> TVMD_LSMD_SHIFT) & TVMD_LSMD_MASK) == TVMD_LSMD_DOUBLE;
+		// Double-density interlace: render() draws one field a call (vdp2.cpp), so the picture gets both fields of
+		// these registers and memory, as the TV weaves them (#211); otherwise one call, as before.
+		if(doubleDensity)
+		{
+			const int forced = vdp2.fieldForced;
+			vdp2.fieldForced = 0;
+			vdp2.render(cfg.get());
+			vdp2.fieldForced = 1;
+			vdp2.render(cfg.get());
+			vdp2.fieldForced = forced;
+		}
+		else
+			vdp2.render(cfg.get());
+		const std::vector<uint8_t>* sprites = nullptr;
+		// #215: in double-density interlace each field takes the VDP1 bank drawn for it
+		vdp1.weaveFields = doubleDensity;
+		try { sprites = &vdp1.compose(&vdp2.priorities, &vdp2.fb, &vdp2.shadowOk, &vdp2.fbBeforeOffset, &vdp2.spriteShown, &vdp2._alpha, &vdp2.spriteLineColor); }
+		catch(const std::exception& e) { vdp1.weaveFields = false; error = e.what(); return false; }
+		vdp1.weaveFields = false;
+		displayOff = cfg->displayOff;
+		std::vector<uint8_t>& fb = vdp2.fb;
+		for(size_t i = 0, n = std::min(sprites->size(), fb.size()); i + RGBA_ALPHA < n; i += RGBA_BYTES)
+		{
+			if((*sprites)[i + RGBA_ALPHA] == 0) continue;
+			fb[i] = (*sprites)[i]; fb[i + 1] = (*sprites)[i + 1]; fb[i + 2] = (*sprites)[i + 2];
+		}
+		return true;
 	}
 
-	void rasterize(const WorkerMessage& msg)
+	FrameComposer::FrameComposer() = default;
+
+	FrameComposer::~FrameComposer()
 	{
-		const InputSnapshot& e = input[msg.slot];
-		// The three reads go by copy and not by repointing, for the reason in the bus comment.
-		// It costs ~0.27 ms and it is what keeps V8 from deoptimizing the rasterizer.
-		std::memcpy(bus.vdp2Vram.data(), e.vdp2Vram, 0x80000);
-		std::memcpy(bus.cram.data(), e.cram, 0x1000);
-		std::memcpy(bus.vdp2Regs.data(), e.vdp2Regs, 0x200);
-		bus._geo = msg.geo;
+		stop();
+	}
 
-		// THE INTERLACE FIELD COMES FROM OUTSIDE. Each thread has its own VDP2 instance, and
-		// if each one toggled its _field on its own, a single frame missed by one of
-		// them would be enough for them to rasterize OPPOSITE fields and the frame would come out mixed. It is
-		// kept by the main thread, which is the only one that knows how many frames went by.
-		//? PORT: The header declares `Vdp2* vdp2`. The JS code accesses `vdp2.fieldForced`, `vdp2.bandStart`, etc.
-		//? PORT: unverified here, check against the JS
-		//? PORT: unverified here, check against the JS
-		vdp2->fieldForced = msg.field ? 1 : 0;
-		vdp2->bandStart = myBand;
-		vdp2->bandStep = countThreads;
+	void FrameComposer::waitIdle(std::unique_lock<std::mutex>& guard)
+	{
+		finished.wait(guard, [this] { return !busy; });
+	}
 
-		//? PORT: `vdp2.configFromRegisters()` returns a config object. In JS it's an object or null.
-		// In C++, this likely returns a pointer or a reference to a struct. 
-		// The JS code: `const cfg = vdp2.configFromRegisters(); if(!cfg){ ... }`
-		//? PORT: unverified here, check against the JS
-		// Looking at the header, `Vdp2` is forward declared. We don't know the return type of `configFromRegisters`.
-		// However, `vdp2.render(cfg)` is called.
-		//? PORT: unverified here, check against the JS
-		// If `render` expects a specific type, this might fail to compile without the Vdp2 header.
-		// But we are only outputting this file.
-		//? PORT: unverified here, check against the JS
-		//? PORT: unverified here, check against the JS
-		saturn::Vdp2::Vdp2Config* cfg = vdp2->configFromRegisters();
-		if (!cfg)
+	bool FrameComposer::submit(SystemBus& bus, Vdp2& vdp2, Vdp1& vdp1, int64_t number, FrameDone done, std::string& error)
+	{
 		{
-			WorkerMessage outMsg;
-			outMsg.id = msg.id;
-			outMsg.slot = myBand; // JS: band: myBand
-			//? PORT: The JS message is `{ id: msg.id, band: myBand, empty: true }`.
-			// The C++ WorkerMessage struct in the header has: id, slot, output, geo, field.
-			// It does NOT have `band` or `empty`.
-			// The header struct is:
-			// struct WorkerMessage { uint32_t id; int slot; int output; void* geo; int field; };
-			// The JS sends `band`. The C++ header uses `slot` for the input slot.
-			// In `rasterize`, `msg.slot` is the input slot. `myBand` is the thread's band.
-			// The JS postToMain sends `{ id: msg.id, band: myBand, empty: true }`.
-			// The C++ `WorkerMessage` has `slot`. It's likely `slot` in the message corresponds to `band` in the JS context of the *response*?
-			//? PORT: unverified here, check against the JS
-			// In `rasterize`, `msg.slot` is the input slot.
-			// The response in JS is `{ id: msg.id, band: myBand, empty: true }`.
-			//? PORT: unverified here, check against the JS
-			outMsg.slot = myBand;
-			outMsg.output = 0; // Dummy
-			outMsg.geo = nullptr;
-			outMsg.field = 0;
-			//? PORT: The `empty: true` flag is not in the struct. 
-			// This is a discrepancy between the JS logic and the provided C++ header.
-			//? PORT: unverified here, check against the JS
-			postToMain(outMsg);
-			return;
+			std::unique_lock<std::mutex> guard(lock);
+			waitIdle(guard);
+			if(!failure.empty()) { error = failure; return false; }
 		}
-
-		vdp2->render(cfg);
-
-		// Dump ONLY the lines of this band. They are disjoint between threads, so two threads never
-		// write the same byte and no lock is needed.
-		const OutputSlot& s = output[msg.output];
-		const int width4 = vdp2->width * 4;
-		const int width = vdp2->width;
-		for (int j = vdp2->_fieldStart; j < vdp2->height; j += vdp2->_fieldStep)
+		// The thread waits for a job: the shadow is this thread's until busy is set.
+		if(!shadowBus)
 		{
-			const int o4 = j * width4;
-			const int o = j * width;
-			std::memcpy(s.fb + o4, vdp2->fb.data() + o4, width4);
-			std::memcpy(s.priorities + o, vdp2->priorities.data() + o, width);
-			//? PORT: `vdp2->shadowOk` is a `std::vector<uint8_t>`. The check `if (vdp2->shadowOk)` is invalid for vectors.
-			//? PORT: unverified here, check against the JS
-			if (!vdp2->shadowOk.empty())
+			shadowBus = std::make_unique<SystemBus>();
+			shadowVdp2 = std::make_unique<Vdp2>(shadowBus.get());
+			shadowVdp1 = std::make_unique<Vdp1>(shadowBus.get());
+		}
+		if(!seeded)
+		{
+			shadowVdp2->copyOutput(vdp2);
+			shadowVdp1->copyOutput(vdp1);
+			seeded = true;
+		}
+		// Everything the composition reads. A source added to Vdp2::render or Vdp1::compose goes here too.
+		shadowBus->vdp2Vram = bus.vdp2Vram;
+		shadowBus->cram = bus.cram;
+		shadowBus->vdp2Regs = bus.vdp2Regs;
+		shadowBus->vdp1Regs = bus.vdp1Regs;
+		shadowBus->vdp1Fb = bus.vdp1Fb;   // double-density interlace weaves the bank being drawn (#215)
+		shadowVdp2->copyComposeInput(vdp2);
+		shadowVdp1->copyComposeInput(vdp1);
+		// What composing in line changes of the machine and the next frame can read: the VDPs' geometry and the
+		// VDP1's colour RAM mode. The buffers wait for sync().
+		vdp2.configureResolution();
+		vdp1.configureOutput();
+		owed = true;
+
+		if(!thread.joinable()) thread = std::thread(&FrameComposer::run, this);
+		{
+			std::lock_guard<std::mutex> guard(lock);
+			jobNumber = number;
+			jobDone = std::move(done);
+			busy = true;
+		}
+		posted.notify_one();
+		return true;
+	}
+
+	bool FrameComposer::sync(SystemBus& bus, Vdp2& vdp2, Vdp1& vdp1, std::string& error)
+	{
+		std::unique_lock<std::mutex> guard(lock);
+		waitIdle(guard);
+		if(owed)
+		{
+			vdp2.copyOutput(*shadowVdp2);
+			vdp1.copyOutput(*shadowVdp1);
+			bus.vdp2SpriteWin = shadowBus->vdp2SpriteWin;
+			owed = false;
+		}
+		if(!failure.empty()) { error = failure; return false; }
+		return true;
+	}
+
+	void FrameComposer::invalidate()
+	{
+		std::unique_lock<std::mutex> guard(lock);
+		waitIdle(guard);
+		seeded = false;
+		owed = false;
+		failure.clear();
+	}
+
+	void FrameComposer::stop()
+	{
+		invalidate();
+		{
+			std::lock_guard<std::mutex> guard(lock);
+			quit = true;
+		}
+		posted.notify_one();
+		if(thread.joinable()) thread.join();
+		quit = false;
+		shadowVdp1.reset();
+		shadowVdp2.reset();
+		shadowBus.reset();
+	}
+
+	void FrameComposer::run()
+	{
+		std::unique_lock<std::mutex> guard(lock);
+		for(;;)
+		{
+			posted.wait(guard, [this] { return busy || quit; });
+			if(!busy) return;
+			const int64_t number = jobNumber;
+			const FrameDone done = std::move(jobDone);
+			guard.unlock();
+			std::string error;
+			// A failure here is the core thread's to report: nothing may escape the thread.
+			try
 			{
-				std::memcpy(s.shadowOk + o, vdp2->shadowOk.data() + o, width);
+				bool displayOff = false;
+				if(composeOn(*shadowVdp2, *shadowVdp1, displayOff, error) && done) done(*shadowVdp2, number, displayOff);
 			}
-		}
-
-		WorkerMessage outMsg;
-		outMsg.id = msg.id;
-		outMsg.slot = myBand; // JS: band: myBand
-		outMsg.output = 0;
-		outMsg.geo = nullptr;
-		outMsg.field = 0;
-		//? PORT: The JS message is `{ id: msg.id, band: myBand, width: vdp2.width, height: vdp2.height }`.
-		// The C++ WorkerMessage does not have width/height fields.
-		// This is a significant mismatch. The provided header `WorkerMessage` is:
-		// struct WorkerMessage { uint32_t id; int slot; int output; void* geo; int field; };
-		// It lacks width and height.
-		//? PORT: unverified here, check against the JS
-		postToMain(outMsg);
-	}
-
-	void receive(const WorkerMessage& msg)
-	{
-		try
-		{
-			//? PORT: The JS code checks `if(msg && msg.sab)`.
-			// The C++ `WorkerMessage` does not have a `sab` field.
-			// The provided header `WorkerMessage` is:
-			// struct WorkerMessage { uint32_t id; int slot; int output; void* geo; int field; };
-			// It does not support the SAB initialization logic directly.
-			// The JS `receive` handles two types of messages:
-			// 1. Startup with SAB: `msg.sab` is present.
-			// 2. Rasterize command: `msg.slot`, `msg.output`, etc.
-			// 
-			// Since the C++ header `WorkerMessage` does not have `sab`, `band`, `threads`, `slots`, `size`, etc.,
-			// this direct line-for-line port of the `receive` function's startup logic is impossible with the current struct.
-			// 
-			//? PORT: unverified here, check against the JS
-			// The header declares `void receive(const WorkerMessage& msg);`.
-			// 
-			//? PORT: unverified here, check against the JS
-			// 
-			// Given the strict constraint to use the provided header types, I have to make a decision.
-			// The JS code:
-			// if(msg && msg.sab) { ... startup ... return; }
-			// if(!input) return;
-			// rasterize(msg);
-			//
-			// If `WorkerMessage` doesn't have `sab`, how do I distinguish?
-			//? PORT: unverified here, check against the JS
-			// 
-			//? PORT: unverified here, check against the JS
-			// The startup message in JS has `band`, `threads`, `slots`, `size`, `offVram2`, etc. None of these are in `WorkerMessage`.
-			//
-			//? PORT: unverified here, check against the JS
-			//
-			//? PORT: unverified here, check against the JS
-			// This is a common pattern in C++ thread ports: the shared memory is set up before the thread starts or in the thread's init function, not via a message.
-			//
-			//? PORT: unverified here, check against the JS
-			// 1. Check if `input` is initialized.
-			// 2. Call `rasterize(msg)`.
-			//
-			// This matches the second half of the JS `receive`.
-			//
-			// What about the `try/catch`?
-			// JS: `try { ... } catch(e) { postToMain({ id: msg && msg.id, band: myBand, error: String(...) }); }`
-			//
-			//? PORT: unverified here, check against the JS
-			if (input.empty()) return; // not started yet: the frame is lost, there is nothing to work with
-
-			rasterize(msg);
-		}
-		catch (const std::exception& e)
-		{
-			// Report instead of dying silently, same as the VDP1 worker.
-			WorkerMessage outMsg;
-			outMsg.id = msg.id;
-			outMsg.slot = myBand;
-			outMsg.output = 0;
-			outMsg.geo = nullptr;
-			outMsg.field = 0;
-			//? PORT: The JS error message includes the stack trace. The C++ WorkerMessage does not have an error string field.
-			//? PORT: unverified here, check against the JS
-			postToMain(outMsg);
-		}
-		catch (...)
-		{
-			WorkerMessage outMsg;
-			outMsg.id = msg.id;
-			outMsg.slot = myBand;
-			outMsg.output = 0;
-			outMsg.geo = nullptr;
-			outMsg.field = 0;
-			postToMain(outMsg);
+			catch(const std::exception& e) { error = e.what(); }
+			guard.lock();
+			if(!error.empty()) failure = error;
+			busy = false;
+			finished.notify_all();
 		}
 	}
 }
-
 }

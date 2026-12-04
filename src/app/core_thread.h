@@ -1,10 +1,11 @@
 /**
  *    Name:         core_thread.h
  *    Description:  The machine on its own thread for saturn's window (#261): it runs frames paced by the audio,
- *                  composes each one and hands the newest to the interface, which draws it on the GPU.
- *    Version:      0.2.0
+ *                  has each one composed on the composing thread (#441) and the newest handed to the interface,
+ *                  which draws it on the GPU.
+ *    Version:      0.3.0
  *    Created:      29-11-2026
- *    Modified:     03-12-2026
+ *    Modified:     04-12-2026
  *    Author:       Sebastian Toyos
  */
 #pragma once
@@ -22,6 +23,8 @@
 
 namespace saturn
 {
+class Vdp2;
+
 namespace app
 {
 	// The SATURN pad's two data bytes as the cable sends them (ST-169-R1 table 3.10), 0 = pressed: the first
@@ -153,7 +156,8 @@ namespace app
 		void run();
 		void serveStateRequest(const Frame& shown);
 		bool loadStateFile(const std::string& path, std::string& message);
-		void publishFrame(Frame& made);
+		// A composed frame (frame.fb) handed to the interface as the newest, on the thread that composed it.
+		void publishFrame(const Vdp2& frame, int64_t number, bool displayOff, Frame& made);
 		uint64_t published = 0;           // guarded by lock: Frame::order's count, one for every run
 		void writeBackups();
 		std::string backupFolder, backupPath, cartBackupPath, backupText, regionMode = "bios", regionText;
