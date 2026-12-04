@@ -675,6 +675,7 @@ public:
     static void _scuDmaStretch(ScuDmaRun& r, uint32_t src, uint32_t dst, uint32_t cnt);
     void _scuDmaEntry(ScuDmaRun& r);
     void _scuDmaLatch(ScuDmaRun& r);
+    bool _scuDmaIllegal(const ScuDmaRun& r) const;
     void _scuDmaBegin(ScuDmaRun& r);
     void _scuDmaFinish(const ScuDmaRun& r);
     void _scuDmaAdvance(int64_t now);

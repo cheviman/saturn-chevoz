@@ -646,6 +646,13 @@ namespace
 	constexpr uint32_t SCU_CS2_END = 0x05900000;
 	// The C-bus's unit, a long word (Figure 2.1, p. 16)
 	constexpr uint32_t SCU_LONG = 4;
+	// Work RAM-H and its mirrors as the SCU's DMA addresses it, on the CPU's bus (Figure 1.3, p. 4)
+	constexpr uint32_t SCU_WRAMH_FIRST = 0x06000000;
+	constexpr uint32_t SCU_WRAMH_END = 0x08000000;
+	// The DMA-illegal interrupt: IST bit 12, level 3, vector 4CH (Table 2.1, p. 27)
+	constexpr int SCU_IST_DMA_ILLEGAL_BIT = 12;
+	constexpr uint8_t SCU_DMA_ILLEGAL_LEVEL = 0x3;
+	constexpr uint8_t SCU_DMA_ILLEGAL_VECTOR = 0x4C;
 	// What a DMA write takes, in cycles (#326; see the DMA section's head)
 	constexpr uint64_t SCU_DMA_WRITE_CYCLES = 1;
 	// A level-2 direct transfer from work RAM-H into sound RAM, the one the console measured (#520; see the DMA
@@ -1087,8 +1094,8 @@ void SystemBus::_scuDmaLatch(ScuDmaRun& r)
 	r.writeAdd = WRITE_ADD_BYTES[add & SCU_DXWA_MASK];
 	//? DxRA 0 is allowed only in the A-bus I/O area (the bulletin, item 16); anywhere else it reads the same address
 	//? here. A transfer to an area a level can't reach (the bulletin: item 01, A-bus writes; item 02, VDP2 reads; item
-	//? 04, work RAM-L) is made as asked, and the DMA-illegal interrupt (IST bit 12, p. 33) is never raised: which
-	//? parameters raise it is not stated. Both are #286.
+	//? 04, work RAM-L) is made as asked: what the console does is #286's disc 0.2.0, not yet run. The one
+	//? DMA-illegal case measured is work RAM-H to work RAM-H (_scuDmaIllegal).
 	r.srcStart = src & SCU_ADDR_MASK;
 	if(r.mode & SCU_DXMD_MOD) r.table = dst & SCU_ADDR_MASK;
 	else
@@ -1097,6 +1104,25 @@ void SystemBus::_scuDmaLatch(ScuDmaRun& r)
 		r.lastEntry = 1;
 		this->_scuDmaStretch(r, src & SCU_ADDR_MASK, dst & SCU_ADDR_MASK, this->_scuDmaCount(r.level, cnt, false));
 	}
+}
+
+// Whether the engine refuses the transfer it gets to with the DMA-illegal interrupt (IST bit 12, covering a DMA
+// with parameters the hardware rejects, p. 33): measured on the console (04-12-2026, #286's disc
+// sdk/tests/scu_dma_illegal 0.1.0), a direct transfer of 64 bytes from work RAM-H to work RAM-H on level 2 raised
+// the illegal interrupt and no end interrupt, and wrote nothing (the destination kept its 16 long words); the same
+// transfer to VDP2 VRAM ended and was copied.
+//? Whether it is "one bus" (a B-bus to B-bus or A-bus to A-bus transfer too) or work RAM-H alone is disc 0.2.0's
+//? i-v1v2; work RAM-L (item 04) is its lww-v1 and lwr-v2. The indirect transfer from work RAM-H to work RAM-H never
+//? ended on the console and its illegal interrupt is not known (the bulletin's item 24 says indirect mode raises
+//? none; 0.1.0's screen froze behind it): left as made, 0.2.0's i-in. When the illegal interrupt rises is not
+//? measured (25 FRT ticks of 8 cycles from DxGO to the handler, against 27 to a legal 64-byte transfer's end):
+//? here when the engine gets to the transfer. Nor whether the update bits write DxR and DxW then: here they don't.
+bool SystemBus::_scuDmaIllegal(const ScuDmaRun& r) const
+{
+	if(r.mode & SCU_DXMD_MOD) return false;
+	const bool srcWramH = r.src >= SCU_WRAMH_FIRST && r.src < SCU_WRAMH_END;
+	const bool dstWramH = r.dst >= SCU_WRAMH_FIRST && r.dst < SCU_WRAMH_END;
+	return srcWramH && dstWramH;
 }
 
 // The engine gets to a level's transfer: an indirect one reads its table's first entry.
@@ -1142,6 +1168,14 @@ void SystemBus::_scuDmaAdvance(int64_t now)
 		{
 			if(r.at > now) break;
 			this->_scuDmaBegin(r);
+			if(this->_scuDmaIllegal(r))
+			{
+				// Refused: nothing is written and no end interrupt; the next transfer on standby begins now.
+				this->scuDmaRuns.erase(this->scuDmaRuns.begin());
+				if(!this->scuDmaRuns.empty() && this->scuDmaRuns.front().at < r.at) this->scuDmaRuns.front().at = r.at;
+				this->_scuIrq(SCU_IST_DMA_ILLEGAL_BIT, SCU_DMA_ILLEGAL_LEVEL, SCU_DMA_ILLEGAL_VECTOR);
+				continue;
+			}
 		}
 		bool waits = false;
 		for(;;)

@@ -13,9 +13,9 @@
  *                  code before #382 read 65,536 entries of 1 Mbyte in the instant it started, minutes, and fails it).
  *                  A level started three times in a row, each with its own registers, makes three transfers (X-Men's
  *                  title screen): the registers are taken at each start, not when the engine gets to it.
- *    Version:      0.4.0
+ *    Version:      0.4.1
  *    Created:      29-11-2026
- *    Modified:     02-12-2026
+ *    Modified:     04-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "system_bus/system_bus.h"
@@ -52,6 +52,8 @@ namespace
 	constexpr uint32_t SRC = 0x06001000;     // work RAM-H
 	constexpr uint32_t DST_VRAM = 0x05C00000;   // VDP1 VRAM, on the B-bus: a write a 16-bit word (p. 43)
 	constexpr uint32_t DST_WRAM = 0x06008000;   // work RAM-H: a write a long word (Figure 2.1, p. 16)
+	constexpr uint32_t SRC_B = 0x05C10000;      // VDP1 VRAM: the source of a transfer into work RAM-H, which from work RAM-H
+	                                            // raises the DMA-illegal interrupt (#286, measured on the console)
 	constexpr uint32_t BYTES = 0x100;
 	constexpr uint32_t BYTES_SHORT = 0x40;
 	constexpr uint32_t WORD = 2, LONG = 4;
@@ -61,7 +63,7 @@ namespace
 	constexpr uint32_t TABLE = 0x06010000;       // work RAM-H, zeros: entries of 1 Mbyte from 0 to 0, none the last
 	constexpr uint32_t TABLE_ENTRY = 12, ENTRY_COUNT = 0, ENTRY_WRITE = 4, ENTRY_READ = 8;   // the bulletin, item 25
 	constexpr uint32_t ENTRY_END = 0x80000000;   // the read address's bit 31: the table's last entry
-	constexpr uint32_t SRC_OTHER = 0x06003000;   // a second source, rewritten into the table after the start
+	constexpr uint32_t SRC_OTHER = 0x05C13000;   // a second source, rewritten into the table after the start
 	constexpr uint32_t DST_OTHER = 0x06009000;
 	constexpr uint32_t PATTERN = 0xA5000000;     // source long word n holds PATTERN | n
 	constexpr uint32_t PATTERN_OTHER = 0x5A5A5A5A;
@@ -172,7 +174,7 @@ int main()
 	// A DMA to work RAM-H ends when it has made its long words, one a cycle
 	{
 		Rig r;
-		r.start(0, DST_WRAM, BYTES);
+		r.start(0, DST_WRAM, BYTES, MD_START, SRC_B);
 		endsAt("wram_h_longs", r, IST_BIT_L0, cyclesOf(BYTES / LONG));
 	}
 	// A level started while another runs waits on standby and runs after it (p. 47; the bulletin, item 22): its end
@@ -264,8 +266,8 @@ int main()
 	// first long word is there and its last isn't, and at its end all of it
 	{
 		Rig r;
-		r.fill(SRC, DST_WRAM, BYTES_LONG);
-		r.start(0, DST_WRAM, BYTES_LONG);
+		r.fill(SRC_B, DST_WRAM, BYTES_LONG);
+		r.start(0, DST_WRAM, BYTES_LONG, MD_START, SRC_B);
 		const uint32_t lastOff = BYTES_LONG - LONG;
 		const uint32_t lastWant = PATTERN | (lastOff / LONG);
 		const uint32_t atStart = r.bus->readLong(DST_WRAM + lastOff);
@@ -324,12 +326,12 @@ int main()
 	// transfer. Read when the engine gets to them, the second took the third's registers and its data never came.
 	{
 		Rig r;
-		constexpr uint32_t SRC_THIRD = 0x06005000, DST_THIRD = 0x0600A000;
-		r.fill(SRC, DST_WRAM, BYTES);
+		constexpr uint32_t SRC_THIRD = 0x05C15000, DST_THIRD = 0x0600A000;
+		r.fill(SRC_B, DST_WRAM, BYTES);
 		r.fill(SRC_OTHER, DST_OTHER, BYTES);
 		r.fill(SRC_THIRD, DST_THIRD, BYTES);
 		r.bus->writeLong(SRC_OTHER, PATTERN_OTHER);
-		r.start(0, DST_WRAM, BYTES);
+		r.start(0, DST_WRAM, BYTES, MD_START, SRC_B);
 		r.start(0, DST_OTHER, BYTES, MD_START, SRC_OTHER);
 		r.start(0, DST_THIRD, BYTES, MD_START, SRC_THIRD);
 		r.runTo(3 * cyclesOf(BYTES / LONG) + 1);

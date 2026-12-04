@@ -5,9 +5,9 @@
  *                  and the start factors. Every expected value comes from the SCU User's Manual (third
  *                  version, 1994) or Sega's SCU bulletin ("the bulletin", latest SCU specifications,
  *                  items 01-36) or Technical Bulletin #39 (06-05-1996), with its page or item (#275).
- *    Version:      0.1.1
+ *    Version:      0.1.2
  *    Created:      28-11-2026
- *    Modified:     02-12-2026
+ *    Modified:     04-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "system_bus/system_bus.h"
@@ -204,8 +204,9 @@ namespace
 	// Case 1: direct_wram
 	void case_direct_wram()
 	{
-		// test choice: work RAM-H source and destination (SCU User's Manual Figure 1.3, p. 4)
-		constexpr uint32_t SRC = 0x06001000;
+		// test choice: a VDP1 VRAM source (the B-bus) and a work RAM-H destination (SCU User's Manual Figure 1.3,
+		// p. 4); work RAM-H to work RAM-H is refused (case_direct_wram_to_wram_illegal)
+		constexpr uint32_t SRC = 0x05C01000;
 		constexpr uint32_t DST = 0x06002000;
 		// test choice: 64 bytes (0x40)
 		constexpr int COUNT = 0x40;
@@ -241,11 +242,55 @@ namespace
 		report("direct_wram", ok, detail);
 	}
 
+	// Case 1b: a direct transfer from work RAM-H to work RAM-H is refused with the DMA-illegal interrupt (IST bit 12,
+	// p. 33): no end interrupt and nothing written. Measured on the console (04-12-2026, #286's disc
+	// sdk/tests/scu_dma_illegal 0.1.0): 64 bytes on level 2 raised the illegal interrupt alone and the destination kept
+	// its 16 long words; the same transfer to VDP2 VRAM ended and was copied.
+	void case_direct_wram_to_wram_illegal()
+	{
+		constexpr uint32_t SRC = 0x06001000;   // the console's case: work RAM-H to work RAM-H
+		constexpr uint32_t DST = 0x06002000;
+		constexpr int COUNT = 0x40;            // the console's 64 bytes
+		constexpr uint32_t AD_RA_WA4 = 0x102;  // DxRA 1, DxWA 010B, as the console's disc
+		constexpr int LEVEL = 2;               // the console's level
+		constexpr uint16_t IST_ILLEGAL = 0x1000;   // bit 12 (Table 2.1, p. 27)
+		constexpr int DETAIL_SIZE = 256;
+
+		Rig rig;
+		rig.fillPattern(SRC, COUNT);
+		rig.set(LEVEL, SRC, DST, COUNT, AD_RA_WA4, MD_DIRECT_START);
+		rig.en(LEVEL, EN_ENABLE | EN_START);
+
+		bool ok = true;
+		char detail[DETAIL_SIZE] = "";
+		for (int i = 0; i < COUNT; ++i)
+		{
+			if (rig.readByte(DST + i) != 0)
+			{
+				ok = false;
+				snprintf(detail, sizeof(detail), "byte at 0x%08X written: 0x%02X", DST + i, rig.readByte(DST + i));
+				break;
+			}
+		}
+		const uint16_t ist = rig.readIST();
+		if ((ist & IST_ILLEGAL) == 0)
+		{
+			ok = false;
+			snprintf(detail, sizeof(detail), "IST bit 12 not set, IST=0x%04X", ist);
+		}
+		if ((ist & IST_L2) != 0)
+		{
+			ok = false;
+			snprintf(detail, sizeof(detail), "level 2 end raised, IST=0x%04X", ist);
+		}
+		report("direct_wram_to_wram_illegal", ok, detail);
+	}
+
 	// Case 2: level1_count_zero_is_4k
 	void case_level1_count_zero_is_4k()
 	{
 		// test choice: work RAM-H source and destination (SCU User's Manual Figure 1.3, p. 4)
-		constexpr uint32_t SRC = 0x06010000;
+		constexpr uint32_t SRC = 0x05C10000;
 		constexpr uint32_t DST = 0x06020000;
 		// Technical Bulletin #39: D1C/D2C field zero means 4K bytes
 		constexpr int COUNT = COUNT_MAX_LEVEL12;
@@ -286,7 +331,7 @@ namespace
 	void case_level2_count_12_bits()
 	{
 		// Test choice: source and destination in work RAM-H, 0x10000 apart
-		constexpr uint32_t SRC_ADDR = 0x06010000;
+		constexpr uint32_t SRC_ADDR = 0x05C10000;
 		constexpr uint32_t DST_ADDR = 0x06020000;
 		// Test choice: the DxC value written; the 12-bit field (Figure 3.4, p. 42) takes the low 12 bits
 		constexpr uint32_t C_VAL = 0x1010;
@@ -329,7 +374,7 @@ namespace
 	void case_level0_count_20_bits()
 	{
 		// Test choice: source and destination in work RAM-H, 0x10000 apart
-		constexpr uint32_t SRC_ADDR = 0x06010000;
+		constexpr uint32_t SRC_ADDR = 0x05C10000;
 		constexpr uint32_t DST_ADDR = 0x06020000;
 		// Test choice: the DxC value written; level 0 uses the full 20-bit field (Figure 3.4, p. 42)
 		constexpr uint32_t C_VAL = 0x1010;
@@ -443,7 +488,7 @@ namespace
 	void case_wram_write_add_not_effective()
 	{
 		Rig rig;
-		constexpr uint32_t SRC_ADDR = 0x06001000;   // test choice
+		constexpr uint32_t SRC_ADDR = 0x05C01000;   // test choice
 		constexpr uint32_t DST_ADDR = 0x06002000;   // test choice
 		constexpr int COUNT = 0x10;                 // test choice
 		constexpr uint32_t DxAD_VALUE = 0x100;      // RA (0x100) | WA_0 (0x000), no write add (Table 3.2, p. 43)
@@ -466,7 +511,7 @@ namespace
 	void case_update_bits_direct()
 	{
 		Rig rig;
-		constexpr uint32_t SRC_ADDR = 0x06001000;   // test choice
+		constexpr uint32_t SRC_ADDR = 0x05C01000;   // test choice
 		constexpr uint32_t DST_ADDR = 0x06002000;   // test choice
 		constexpr int COUNT = 0x20;                 // test choice
 		constexpr int PATTERN_SIZE = 0x40;          // test choice
@@ -505,7 +550,7 @@ namespace
 		// Test choice: 0x40 bytes of source pattern so the second start's 0x20-byte transfer fits
 		constexpr uint32_t SRC_SIZE = 0x40;
 		// Test choice: source and destination addresses
-		constexpr uint32_t SRC_ADDR = 0x06001000;
+		constexpr uint32_t SRC_ADDR = 0x05C01000;
 		constexpr uint32_t DST_ADDR = 0x06002000;
 		// Test choice: transfer size
 		constexpr int COUNT = 0x20;
@@ -717,7 +762,7 @@ namespace
 	{
 		Rig rig;
 		// Test choice: source and destination in work RAM-H, 16-byte transfer
-		constexpr uint32_t SRC_ADDR = 0x06001000;
+		constexpr uint32_t SRC_ADDR = 0x05C01000;
 		constexpr uint32_t DST_ADDR = 0x06002000;
 		constexpr int TRANSFER_BYTES = 0x10;
 		constexpr int DETAIL_SIZE = 256;
@@ -769,7 +814,7 @@ namespace
 	{
 		Rig rig;
 		// Test choice: source and destination in work RAM-H, 16-byte transfer
-		constexpr uint32_t SRC_ADDR = 0x06001000;
+		constexpr uint32_t SRC_ADDR = 0x05C01000;
 		constexpr uint32_t DST_ADDR = 0x06002000;
 		constexpr int TRANSFER_BYTES = 0x10;
 		constexpr int DETAIL_SIZE = 256;
@@ -803,7 +848,7 @@ namespace
 	{
 		Rig rig;
 		// test choice: 16 bytes of pattern, source and destination in WRAM-H
-		constexpr uint32_t SRC_ADDR = 0x06001000;
+		constexpr uint32_t SRC_ADDR = 0x05C01000;
 		constexpr uint32_t DST_ADDR = 0x06002000;
 		constexpr uint32_t COUNT = 0x10;
 		constexpr uint32_t MD = 0x101; // test choice: direct mode, factor 111B (Start)
@@ -845,7 +890,7 @@ namespace
 	{
 		Rig rig;
 		// test choice: 16 bytes of pattern, source and destination in WRAM-H
-		constexpr uint32_t SRC_ADDR = 0x06001000;
+		constexpr uint32_t SRC_ADDR = 0x05C01000;
 		constexpr uint32_t DST_ADDR = 0x06002000;
 		constexpr uint32_t COUNT = 0x10;
 		constexpr uint32_t MD = 0x101; // test choice: direct mode, factor 000B (V-Blank-IN)
@@ -879,7 +924,7 @@ namespace
 	{
 		Rig rig;
 		// Test choice: source and destination addresses in WRAM-H, 0x1000 apart
-		constexpr uint32_t SRC = 0x06001000;
+		constexpr uint32_t SRC = 0x05C01000;
 		constexpr uint32_t DST = 0x06002000;
 		// Test choice: transfer size
 		constexpr int COUNT = 0x10;
@@ -913,6 +958,7 @@ namespace
 int main()
 {
 	case_direct_wram();
+	case_direct_wram_to_wram_illegal();
 	case_level1_count_zero_is_4k();
 	case_level2_count_12_bits();
 	case_level0_count_20_bits();
