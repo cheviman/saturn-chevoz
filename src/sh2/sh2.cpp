@@ -2,9 +2,9 @@
  *    Name:         sh2.cpp
  *    Description:  The SH-2, ported line for line from htmlsaturn's sh2.js (comments kept). Its instructions'
  *                  code is in sh2-ops.h, one handler each, which execute() dispatches to (#56).
- *    Version:      0.2.15
+ *    Version:      0.2.16
  *    Created:      16-11-2026
- *    Modified:     03-12-2026
+ *    Modified:     04-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2-ops.h"
@@ -2901,6 +2901,8 @@ SH2_STEP_INLINE int32_t Sh2::_stepBegin(StepFrame& frame)
 					// happens once per interrupt served, not per step.
 					this->_irqMaxRecalc();
 				}
+				// An external one's vector comes from the chip that asked, which takes it as its acknowledge (#284)
+				if(irq.source == IRQ_EXTERNAL) this->bus.externalInterruptTaken(*this, irq.vector);
 				this->_serveInterrupt(irq.level, irq.vector);
 			}
 		}

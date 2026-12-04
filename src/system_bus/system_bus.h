@@ -1,9 +1,9 @@
 /**
  *    Name:         system_bus.h
  *    Description:  Sega Saturn System Bus (memory map, MMIO, SCU, SMPC, CD Block, SCSP, VDP); a line-for-line port of htmlsaturn's bus.js.
- *    Version:      0.1.10
+ *    Version:      0.1.11
  *    Created:      16-11-2026
- *    Modified:     03-12-2026
+ *    Modified:     04-12-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -572,6 +572,8 @@ public:
     int64_t vdp2WriteLast = 0;
     void connectVdp2(Vdp2* v);
     uint32_t slotWait(uint32_t addr, uint32_t size, bool write, int64_t when) override;
+    // The SCU's interrupt acknowledge: the master SH-2 took the vector of one of its sources, whose IST bit goes (#284)
+    void externalInterruptTaken(const Sh2& cpu, int32_t vector) override;
     uint32_t _vdp2VramOpen(uint32_t bank, int64_t when);
 
     // --- Methods ---

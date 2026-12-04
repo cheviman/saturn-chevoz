@@ -1,9 +1,9 @@
 /**
  *    Name:         system_bus.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.3.3
+ *    Version:      0.3.4
  *    Created:      17-11-2026
- *    Modified:     03-12-2026
+ *    Modified:     04-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -676,9 +676,7 @@ void saturn::SystemBus::_scuIrq(int bit, uint8_t level, uint8_t vector)
 	// register that does not reach that bit: the CD IRQ was ALWAYS delivered, even when
 	// the game had it masked (the typical IMS 0xBFFF blocks it precisely through
 	// bit 15) — CD IRQs landing in the middle of critical sections of the streaming.
-	//? The IST bit stays 1 once the SH-2 takes the interrupt, until the program writes 0 to it. Whether the SCU's
-	//? acknowledge clears it is not in the manual; the bulletin (item 07) forbids writing IST at all, which would
-	//? leave a handler no way to clear it. Open in #284.
+	// The IST bit goes when the master SH-2 takes the interrupt (externalInterruptTaken, #284), not before.
 	//? The A-bus interrupt acknowledge (AIACK, 25FE00A8H, p. 61) is not modelled: after an A-bus interrupt is
 	//? accepted the manual has A-bus interrupts ineffective until the program sets AIACK to 1, and its initial value
 	//? is 0. Here every A-bus interrupt IMS bit 15 lets through is delivered (#288).
@@ -719,6 +717,25 @@ uint32_t SystemBus::_scuWithdraw(uint32_t bits)
 		if((bits & b) && this->cpuMaster->withdrawInterrupt(it.vec)) waiting |= b;
 	}
 	return waiting;
+}
+
+// The SCU's interrupt acknowledge (#284): the SH-2 fetches the vector from the SCU when it takes the interrupt, and the
+// source's IST bit is 0 from then on. Measured on the console with sdk/tests/scu_ist (04-12-2026): timer 0 taken
+// unmasked reads 0 at its handler's first read and after it, with or without the handler writing IST, and the
+// handler runs once; timer 0 masked rises to 1, and once unmasked is taken once and reads 0 after. The manual does not
+// say it (Table 3.8, p. 59, gives only what a write does).
+//? Only timer 0 was measured. The other sources are cleared the same way: the acknowledge is the SCU's, one for the
+//? vector it gives, not the source's. The A-bus ones (vector 50H-5FH) have AIACK besides (p. 61), not modelled (#288).
+void SystemBus::externalInterruptTaken(const Sh2& cpu, int32_t vector)
+{
+	if(&cpu != this->cpuMaster) return;
+	for(const auto& it : this->scuInts)
+	{
+		if(static_cast<int32_t>(it.vec) != vector) continue;
+		const uint32_t ist = static_cast<uint32_t>(this->_readRegBE(this->scuRegs.data(), SCU_IST, 4));
+		this->_writeRegBE(this->scuRegs.data(), SCU_IST, ist & ~(static_cast<uint32_t>(1) << it.bit), 4);
+		return;
+	}
 }
 
 // "Sprite Draw End" (bit 13): the VDP1 finished processing its command list.
@@ -6097,8 +6114,11 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 			// A 0 "resets interrupt" (Table 3.8, p. 59): the request goes with it, the one latched while masked and
 			// the one still waiting in the SH-2 (#275). Before, a masked source cleared here was still delivered when
 			// IMS unmasked it.
-			//? The bulletin (item 07) forbids writing IST: written, a bit that should rise "is sometimes not raised".
-			//? Which, and when, is not stated: the write here always works.
+			// The bulletin (item 07) forbids writing IST: written, a bit that should rise "is sometimes not raised". The
+			// console loses them (sdk/tests/scu_ist, 04-12-2026): H-Blank-IN reset and polled with 1s written to IST
+			// between the reads rose a line late in 87 of 1024 trials, against 0 of 1024 with reads only.
+			//? Not modelled: the window around a write in which a rise is lost is not measured (#457). Here a rise
+			//? always lands.
 			if(off >= SCU_IST && off < SCU_IST + 4 && size == 4)
 			{
 				const uint32_t ist = static_cast<uint32_t>(this->_readRegBE(this->scuRegs.data(), SCU_IST, 4));
