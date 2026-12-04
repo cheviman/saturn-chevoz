@@ -3,9 +3,9 @@
  *    Description:  What sdk/tests/frame.mjs does around htmlsaturn's frame, for the native headless (#154): the
  *                  input steps of --input and the chips' memories of --dump, with both backup memories (#150) and
  *                  a RAM cartridge's DRAM (#388).
- *    Version:      0.2.3
+ *    Version:      0.2.4
  *    Created:      22-11-2026
- *    Modified:     03-12-2026
+ *    Modified:     04-12-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -14,6 +14,7 @@
 #include "system_bus/system_bus.h"
 #include "scsp/scsp.h"
 #include "cart/cart.h"
+#include "machine/json.h"
 
 #include <fstream>
 #include <sstream>
@@ -28,293 +29,6 @@ namespace saturn
 {
 	namespace
 	{
-		struct Json
-		{
-			enum Type { NUL, BOOL, NUMBER, STRING, ARRAY, OBJECT } type = NUL;
-			bool b = false;
-			double n = 0;
-			std::string s;
-			std::vector<Json> items;
-			std::vector<std::pair<std::string, Json>> members;
-		};
-
-		class JsonParser
-		{
-		public:
-			JsonParser(const std::string& path, const std::string& text) : path_(path), text_(text) {}
-
-			Json parse()
-			{
-				skipWhitespace();
-				Json value = parseValue();
-				skipWhitespace();
-				if (pos_ != text_.size())
-					throw std::runtime_error(path_ + ": not valid JSON at byte " + std::to_string(pos_));
-				return value;
-			}
-
-		private:
-			const std::string& path_;
-			const std::string& text_;
-			size_t pos_ = 0;
-
-			void skipWhitespace()
-			{
-				while (pos_ < text_.size())
-				{
-					char c = text_[pos_];
-					if (c == ' ' || c == '\t' || c == '\r' || c == '\n')
-						pos_++;
-					else
-						break;
-				}
-			}
-
-			void expect(char c)
-			{
-				if (pos_ >= text_.size() || text_[pos_] != c)
-					throw std::runtime_error(path_ + ": not valid JSON at byte " + std::to_string(pos_));
-				pos_++;
-			}
-
-			Json parseValue()
-			{
-				if (pos_ >= text_.size())
-					throw std::runtime_error(path_ + ": not valid JSON at byte " + std::to_string(pos_));
-
-				char c = text_[pos_];
-				if (c == 'n') return parseNull();
-				if (c == 't') return parseTrue();
-				if (c == 'f') return parseFalse();
-				if (c == '"') return parseString();
-				if (c == '[') return parseArray();
-				if (c == '{') return parseObject();
-				if (c == '-' || (c >= '0' && c <= '9')) return parseNumber();
-
-				throw std::runtime_error(path_ + ": not valid JSON at byte " + std::to_string(pos_));
-			}
-
-			Json parseNull()
-			{
-				if (text_.compare(pos_, 4, "null") == 0)
-				{
-					pos_ += 4;
-					Json j;
-					j.type = Json::NUL;
-					return j;
-				}
-				throw std::runtime_error(path_ + ": not valid JSON at byte " + std::to_string(pos_));
-			}
-
-			Json parseTrue()
-			{
-				if (text_.compare(pos_, 4, "true") == 0)
-				{
-					pos_ += 4;
-					Json j;
-					j.type = Json::BOOL;
-					j.b = true;
-					return j;
-				}
-				throw std::runtime_error(path_ + ": not valid JSON at byte " + std::to_string(pos_));
-			}
-
-			Json parseFalse()
-			{
-				if (text_.compare(pos_, 5, "false") == 0)
-				{
-					pos_ += 5;
-					Json j;
-					j.type = Json::BOOL;
-					j.b = false;
-					return j;
-				}
-				throw std::runtime_error(path_ + ": not valid JSON at byte " + std::to_string(pos_));
-			}
-
-			Json parseString()
-			{
-				expect('"');
-				std::string result;
-				while (pos_ < text_.size())
-				{
-					char c = text_[pos_];
-					if (c == '"')
-					{
-						pos_++;
-						Json j;
-						j.type = Json::STRING;
-						j.s = result;
-						return j;
-					}
-					if (c == '\\')
-					{
-						pos_++;
-						if (pos_ >= text_.size())
-							throw std::runtime_error(path_ + ": not valid JSON at byte " + std::to_string(pos_));
-						char esc = text_[pos_];
-						pos_++;
-						switch (esc)
-						{
-						case '"': result += '"'; break;
-						case '\\': result += '\\'; break;
-						case '/': result += '/'; break;
-						case 'b': result += '\b'; break;
-						case 'f': result += '\f'; break;
-						case 'n': result += '\n'; break;
-						case 'r': result += '\r'; break;
-						case 't': result += '\t'; break;
-						case 'u':
-						{
-							if (pos_ + 4 > text_.size())
-								throw std::runtime_error(path_ + ": not valid JSON at byte " + std::to_string(pos_));
-							std::string hex = text_.substr(pos_, 4);
-							pos_ += 4;
-							for (char h : hex)
-								if (!((h >= '0' && h <= '9') || (h >= 'a' && h <= 'f') || (h >= 'A' && h <= 'F')))
-									throw std::runtime_error(path_ + ": not valid JSON at byte " + std::to_string(pos_));
-							unsigned int codePoint = std::stoul(hex, nullptr, 16);
-							if (codePoint >= 0xD800 && codePoint <= 0xDFFF)
-								throw std::runtime_error(path_ + ": not valid JSON at byte " + std::to_string(pos_));
-							encodeUtf8(result, codePoint);
-							break;
-						}
-						default:
-							throw std::runtime_error(path_ + ": not valid JSON at byte " + std::to_string(pos_));
-						}
-					}
-					else
-					{
-						result += c;
-						pos_++;
-					}
-				}
-				throw std::runtime_error(path_ + ": not valid JSON at byte " + std::to_string(pos_));
-			}
-
-			void encodeUtf8(std::string& out, unsigned int cp)
-			{
-				if (cp < 0x80)
-					out += static_cast<char>(cp);
-				else if (cp < 0x800)
-				{
-					out += static_cast<char>(0xC0 | (cp >> 6));
-					out += static_cast<char>(0x80 | (cp & 0x3F));
-				}
-				else if (cp < 0x10000)
-				{
-					out += static_cast<char>(0xE0 | (cp >> 12));
-					out += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
-					out += static_cast<char>(0x80 | (cp & 0x3F));
-				}
-				else
-				{
-					out += static_cast<char>(0xF0 | (cp >> 18));
-					out += static_cast<char>(0x80 | ((cp >> 12) & 0x3F));
-					out += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
-					out += static_cast<char>(0x80 | (cp & 0x3F));
-				}
-			}
-
-			Json parseNumber()
-			{
-				size_t start = pos_;
-				if (pos_ < text_.size() && text_[pos_] == '-') pos_++;
-				while (pos_ < text_.size() && text_[pos_] >= '0' && text_[pos_] <= '9') pos_++;
-				if (pos_ < text_.size() && text_[pos_] == '.')
-				{
-					pos_++;
-					while (pos_ < text_.size() && text_[pos_] >= '0' && text_[pos_] <= '9') pos_++;
-				}
-				if (pos_ < text_.size() && (text_[pos_] == 'e' || text_[pos_] == 'E'))
-				{
-					pos_++;
-					if (pos_ < text_.size() && (text_[pos_] == '+' || text_[pos_] == '-')) pos_++;
-					while (pos_ < text_.size() && text_[pos_] >= '0' && text_[pos_] <= '9') pos_++;
-				}
-				std::string numStr = text_.substr(start, pos_ - start);
-				char* end;
-				double val = std::strtod(numStr.c_str(), &end);
-				if (end == numStr.c_str())
-					throw std::runtime_error(path_ + ": not valid JSON at byte " + std::to_string(start));
-				Json j;
-				j.type = Json::NUMBER;
-				j.n = val;
-				return j;
-			}
-
-			Json parseArray()
-			{
-				expect('[');
-				Json j;
-				j.type = Json::ARRAY;
-				skipWhitespace();
-				if (pos_ < text_.size() && text_[pos_] == ']')
-				{
-					pos_++;
-					return j;
-				}
-				while (true)
-				{
-					skipWhitespace();
-					j.items.push_back(parseValue());
-					skipWhitespace();
-					if (pos_ >= text_.size())
-						throw std::runtime_error(path_ + ": not valid JSON at byte " + std::to_string(pos_));
-					if (text_[pos_] == ',')
-					{
-						pos_++;
-						continue;
-					}
-					if (text_[pos_] == ']')
-					{
-						pos_++;
-						break;
-					}
-					throw std::runtime_error(path_ + ": not valid JSON at byte " + std::to_string(pos_));
-				}
-				return j;
-			}
-
-			Json parseObject()
-			{
-				expect('{');
-				Json j;
-				j.type = Json::OBJECT;
-				skipWhitespace();
-				if (pos_ < text_.size() && text_[pos_] == '}')
-				{
-					pos_++;
-					return j;
-				}
-				while (true)
-				{
-					skipWhitespace();
-					Json key = parseString();
-					skipWhitespace();
-					expect(':');
-					skipWhitespace();
-					Json val = parseValue();
-					j.members.emplace_back(key.s, val);
-					skipWhitespace();
-					if (pos_ >= text_.size())
-						throw std::runtime_error(path_ + ": not valid JSON at byte " + std::to_string(pos_));
-					if (text_[pos_] == ',')
-					{
-						pos_++;
-						continue;
-					}
-					if (text_[pos_] == '}')
-					{
-						pos_++;
-						break;
-					}
-					throw std::runtime_error(path_ + ": not valid JSON at byte " + std::to_string(pos_));
-				}
-				return j;
-			}
-		};
-
 		std::string jsonTypeName(const Json& j)
 		{
 			switch (j.type)
@@ -463,8 +177,7 @@ namespace saturn
 		buffer << file.rdbuf();
 		std::string text = buffer.str();
 
-		JsonParser parser(path, text);
-		Json root = parser.parse();
+		Json root = parseJson(path, text);
 
 		if (root.type != Json::ARRAY || root.items.empty())
 			throw std::runtime_error(path + ": must be a non-empty list");

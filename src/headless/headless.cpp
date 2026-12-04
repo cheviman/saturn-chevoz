@@ -1,9 +1,9 @@
 /**
  *    Name:         headless.cpp
  *    Description:  Runs the native emulator without a window, frame by frame; a line-for-line port of htmlsaturn's headless.mjs.
- *    Version:      0.10.0
+ *    Version:      0.11.0
  *    Created:      17-11-2026
- *    Modified:     02-12-2026
+ *    Modified:     04-12-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -28,6 +28,7 @@
 #include "headless/mednafen_debug.h"
 #include "headless/vdp2_reads.h"
 #include "headless/disc_folder.h"
+#include "headless/mcp.h"
 
 #include <iostream>
 #include <fstream>
@@ -96,9 +97,23 @@ namespace
 int main(int argc, char** argv)
 {
 	{
+		// --mcp (#11): no run of its own; the MCP client loads and runs the machine through its tools (mcp.h).
+		if(argc >= 2 && std::string(argv[1]) == "--mcp")
+		{
+			std::string bios, mcpCart;
+			for(int i = 2; i < argc; i += 2)
+			{
+				const std::string option = argv[i];
+				if(i + 1 < argc && option == "--bios") bios = argv[i + 1];
+				else if(i + 1 < argc && option == "--cart") mcpCart = argv[i + 1];
+				else { std::cerr << "HEADLESS: --mcp takes --bios <file> and --cart <name>, not " << option << std::endl; return 2; }
+			}
+			return runMcp(bios, mcpCart);
+		}
 		if(argc < 4)
 		{
 			std::cerr << "Usage: " << argv[0] << " <game folder, .cue or .chd> <frames> <bios file> [--trace [dumpFrame]] [--events=F0-F1] [--png <file>] [--input <file.json>] [--dump <dir>] [--audio <file.wav>] [--smem <8 hex digits>] [--smem-file <file>] [--cart none|backup-4m|backup-8m|backup-16m|backup-32m|ram-1m|ram-4m] [--backup <file>] [--cart-backup <file>] [--unformatted] [--full-names] [--sci-out <file>] [--mednafen-debug <file>] [--vdp2-reads <file>] [--scsp-keys <file>] [--frame-hashes <file>] [--scu-dsp-trace <file>] [--scu-dsp-trace-max <lines>] [--scu-dsp-break <pc, hex>[:<word, hex>]] [--scu-dsp-from <frame>] [--save-state <frame>:<file>] [--load-state <file>]" << std::endl;
+			std::cerr << "       " << argv[0] << " --mcp [--bios <file>] [--cart <name>]: speak the Model Context Protocol over stdio, the debugging contract's calls as its tools (#11)" << std::endl;
 			std::cerr << "  --audio: the SCSP's output as a 32-bit float stereo WAV at 44,100 Hz, float so the samples keep the engine's bits (diag/audio-hash.mjs's hash, #105)" << std::endl;
 			std::cerr << "  --smem: the SMPC's 4 bytes of battery-backed memory at power-on, SMEM1 first as INTBACK returns them in OREG12-15 (ST-169-R1 p.41); without it they are 0, a console with no battery (p.44) (#151)" << std::endl;
 			std::cerr << "  --smem-file: the battery: SMEM at power-on comes from the file (4 bytes; a missing file is 0, a battery just put in), and after the last frame the file gets SMEM as the run left it, so what the BIOS or the program wrote with SETSMEM is there for the next run; --smem, if given too, replaces the file's bytes at power-on (#151)" << std::endl;
