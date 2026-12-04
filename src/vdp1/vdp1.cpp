@@ -74,8 +74,6 @@ Vdp1::Vdp1(SystemBus* bus)
 	  _drawStepB(0.0),
 	  _drawPreviousStep(0.0),
 	  _drawEnds(0),
-	  _drawEndsScanned(false),
-	  _drawCutTo(-1),
 	  _gpIsTextured(false),
 	  _gpSPD(false),
 	  _gpEndsOn(false),
@@ -1210,8 +1208,6 @@ namespace
 	constexpr uint32_t CMDCTRL_DISTORTED_MIRROR = 0x3;   // undocumented, drawn as 2 (_drawCommands)
 	// The end code of the 8-bit colour modes 2-4, the whole byte (the ECD rows, p.145-147; #283)
 	constexpr uint32_t END_CODE_8BPP = 0xFF;
-	// CMDCTRL's Dir bit 4 as _gpFlip holds it (bits 5-4 shifted down): horizontal inversion (p.77, Figure 8.3 p.142)
-	constexpr uint32_t FLIP_H = 0x1;
 	// _drawPreviousStep before a line's first end code: no column
 	constexpr double NO_STEP = 123456789;
 	// The Gouraud walk's rounding error taken back before a table value is truncated (_gouraudEntry, #285)
@@ -1326,8 +1322,8 @@ bool Vdp1::_getpixel(int32_t numLine, int32_t lineIndex)
 	int32_t li = lineIndex;
 	int32_t ln = numLine;
 	uint32_t flip = this->_gpFlip;
-	// Horizontal inversion: the dot at drawing column li is the character's li-th from its right end. The end codes
-	// are met in the character's order all the same (_drawLine, #283).
+	// Horizontal inversion: the dot at drawing column li is the character's li-th from its right end, and the end
+	// codes are met in the line's order, the character's right end first (_drawLine, measured on the console, #283).
 	if(flip == 1) li = static_cast<int32_t>(this->_charWidth) - li - 1;
 	else if(flip == 2) ln = static_cast<int32_t>(this->_charHeight) - ln - 1;
 	else if(flip == 3) { ln = static_cast<int32_t>(this->_charHeight) - ln - 1; li = static_cast<int32_t>(this->_charWidth) - li - 1; }
@@ -1359,14 +1355,11 @@ bool Vdp1::_getpixel(int32_t numLine, int32_t lineIndex)
 
 		case 0x2:  // 64 colors (8 bpp), bank
 			// The end code of the three 8-bit modes is the byte FFH, compared before the dot's upper bits are
-			// ignored: the manual says that in mode 2 and mode 3 the top 2 bits and top 1 bit, respectively, are ignored
-			// the palette code the dot gives (Mode 2-4, p.91), and the end code is a value of the character
-			// pattern. The native compared the masked dot, as Yabause does, which made 3FH, 7FH and BFH end codes
-			// too; Yabause found that cutting lines there drops dots the console draws in Scud, and that drawing no
-			// end code leaves white lines around its sprites, and turned code 63 transparent. FFH alone is what
-			// fits both: 3FH, 7FH and BFH are colour 63, FFH is the end code (#283).
-			//? pp.86-88 (Figure 6.10, the end code values) are only pictures in the repository's copy of ST-013-R3,
-			//? and the console is unmeasured (#1-#3): #283's disc, rows with 3FH, 7FH, BFH and FFH, ECD 0 and 1.
+			// ignored: Mode 2-4, p.91 states that in mode 2 the top two bits and in mode 3 the top one bit
+			// of the palette code the dot gives are discarded. Measured on the console (#283's disc, 04-12-2026):
+			// in 64 colours 3FH, 7FH and BFH draw colour 3FH with ECD 0 and FFH ends the line; with ECD 1 FFH draws
+			// 3FH. The native compared the masked dot, as Yabause does, which made all four end codes (and
+			// Yabause's workaround turned code 63 transparent).
 			raw = this->_r8(addrChar + static_cast<uint32_t>(ln) * this->_charWidth + static_cast<uint32_t>(li));
 			if(endsOn && raw == END_CODE_8BPP) return true;
 			raw &= 0x3F;
@@ -1376,8 +1369,9 @@ bool Vdp1::_getpixel(int32_t numLine, int32_t lineIndex)
 			return false;
 
 		case 0x3:  // 128 colors (8 bpp), bank
-			// The end code is the byte FFH before the upper bit is ignored, as in 64 colours (#283): the native
-			// compared the 7-bit dot with FFH and never found one.
+			// The end code is the byte FFH before the upper bit is ignored, as in 64 colours: on the console 3FH,
+			// 7FH and BFH draw 3FH, 7FH and 3FH and FFH ends the line with ECD 0 (#283's disc). The native compared
+			// the 7-bit dot with FFH and never found one.
 			raw = this->_r8(addrChar + static_cast<uint32_t>(ln) * this->_charWidth + static_cast<uint32_t>(li));
 			if(endsOn && raw == END_CODE_8BPP) return true;
 			raw &= 0x7F;
@@ -1691,30 +1685,13 @@ void Vdp1::_drawLine(const Command& cmd, int32_t x1, int32_t y1, int32_t x2, int
 	this->_drawStepR = stepR; this->_drawStepG = stepG; this->_drawStepB = stepB;
 	this->_drawPreviousStep = NO_STEP; this->_drawEnds = 0;
 	this->_precomputeCommand(cmd);   // hoists the command's invariants out of the pixel loop
-	// Horizontal inversion draws the line from its right end, reading the character in its own order: Figure 6.10
-	// (p.87) shows a line "Drawing with no inversion (left to right)" and one "Drawing with horizontal inversion
-	// (right to left)", the character's dots 0-F laid out F to 0. So the end codes are met in the character's order:
-	// the first from the character's left is transparent and the second stops the drawing, which then leaves the
-	// dots to its right in the character, the left end of the line on the screen. The walk below goes from the
-	// line's left end, so they are found first, from its right end, and the dots past the second are not drawn. The
-	// native used to meet them from the line's left, the character's right end first (#283).
-	//? The figure's words are read from the repository's copy, whose page is a picture with broken text, and the
-	//? console is unmeasured (#1-#3): #283's disc, a 16-colour sprite with two end codes, with and without inversion.
-	this->_drawEndsScanned = false;
-	this->_drawCutTo = -1;
-	if(this->_gpIsTextured && this->_gpEndsOn && (this->_gpFlip & FLIP_H) && this->_drawTexLength > 0)
-	{
-		this->_drawEndsScanned = true;
-		double previous = NO_STEP;
-		uint32_t ends = 0;
-		for(int32_t k = this->_drawTexLength - 1; k >= 0; k--)
-		{
-			const int32_t step = this->_lineColumn(k);
-			if(!this->_getpixel(numLine, step) || step == previous) continue;
-			previous = step;
-			if(++ends == 2) { this->_drawCutTo = k; break; }
-		}
-	}
+	// The end codes are met in the order the line is walked, from its first vertex: with horizontal inversion the
+	// character is read from its right end (_getpixel), so the first end code from the character's right is the
+	// transparent one and the second stops the line. Measured on the console (#283's disc, 04-12-2026): a normal
+	// sprite with the codes 1 2 V 3 4 V 5...E drawn inverted keeps the character's dots 3, 4 and 6-F and drops 0 and
+	// 1, in 16, 64, 128 and 256 colours; Figure 6.10's picture text (p.87), read as the character's order, was wrong.
+	//? The disc drew normal sprites only: a scaled or distorted sprite whose vertices are mirrored walks from the
+	//? other end of the screen line, and whether the console then meets the codes in that order is unmeasured.
 	int32_t i = 0, a = 0;
 	int32_t dx = x2 - x1, dy = y2 - y1;
 	const int32_t ax = (dx >= 0) ? 1 : -1, ay = (dy >= 0) ? 1 : -1;
@@ -1760,12 +1737,10 @@ bool Vdp1::_pixelDraw(int32_t x, int32_t y, int32_t i)
 	//? Only X: the rows a sprite drawn taller or shorter than its character shows are still floor(i * H / total)
 	//? (_drawQuad), which the figure doesn't show: the console with the link (#1-#3).
 	const int32_t currentStep = this->_lineColumn(i);
-	if(i <= this->_drawCutTo) {}   // past the second end code an inverted line met (_drawLine, #283)
-	else if(this->_getpixel(this->_drawNumLine, currentStep))
+	if(this->_getpixel(this->_drawNumLine, currentStep))
 	{
-		// an end code: the first the line meets is transparent, the second stops it; an inverted line counted
-		// them before it was drawn (_drawLine)
-		if(!this->_drawEndsScanned && currentStep != this->_drawPreviousStep) { this->_drawPreviousStep = currentStep; if(++this->_drawEnds == 2) return true; }
+		// an end code: the first the line meets is transparent, the second stops it (_drawLine)
+		if(currentStep != this->_drawPreviousStep) { this->_drawPreviousStep = currentStep; if(++this->_drawEnds == 2) return true; }
 	}
 	else this->_putpixel(*this->_drawCmd, x, y);
 	// Gouraud: the dot just drawn took the value the walk had reached, its vertex's at the line's first dot; the

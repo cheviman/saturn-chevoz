@@ -163,10 +163,6 @@ public:
     double _drawStepB;
     double _drawPreviousStep;
     uint32_t _drawEnds;
-    // A line drawn with horizontal inversion has its end codes found before it is drawn, in the character's order
-    // (_drawLine, #283): _drawEndsScanned says so, and the dots up to _drawCutTo (-1 none) lie past the second one
-    bool _drawEndsScanned;
-    int32_t _drawCutTo;
 
     // Invariants of the current command
     bool _gpIsTextured;
