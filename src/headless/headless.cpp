@@ -1,9 +1,9 @@
 /**
  *    Name:         headless.cpp
  *    Description:  Runs the native emulator without a window, frame by frame; a line-for-line port of htmlsaturn's headless.mjs.
- *    Version:      0.10.0
+ *    Version:      0.11.0
  *    Created:      17-11-2026
- *    Modified:     02-12-2026
+ *    Modified:     04-12-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -98,7 +98,7 @@ int main(int argc, char** argv)
 	{
 		if(argc < 4)
 		{
-			std::cerr << "Usage: " << argv[0] << " <game folder, .cue or .chd> <frames> <bios file> [--trace [dumpFrame]] [--events=F0-F1] [--png <file>] [--input <file.json>] [--dump <dir>] [--audio <file.wav>] [--smem <8 hex digits>] [--smem-file <file>] [--cart none|backup-4m|backup-8m|backup-16m|backup-32m|ram-1m|ram-4m] [--backup <file>] [--cart-backup <file>] [--unformatted] [--full-names] [--sci-out <file>] [--mednafen-debug <file>] [--vdp2-reads <file>] [--scsp-keys <file>] [--frame-hashes <file>] [--scu-dsp-trace <file>] [--scu-dsp-trace-max <lines>] [--scu-dsp-break <pc, hex>[:<word, hex>]] [--scu-dsp-from <frame>] [--save-state <frame>:<file>] [--load-state <file>]" << std::endl;
+			std::cerr << "Usage: " << argv[0] << " <game folder, .cue or .chd> <frames> <bios file> [--trace [dumpFrame]] [--events=F0-F1] [--png <file>] [--input <file.json>] [--dump <dir>] [--audio <file.wav>] [--smem <8 hex digits>] [--smem-file <file>] [--cart none|backup-4m|backup-8m|backup-16m|backup-32m|ram-1m|ram-4m] [--backup <file>] [--cart-backup <file>] [--unformatted] [--full-names] [--sci-out <file>] [--mednafen-debug <file>] [--vdp2-reads <file>] [--scsp-keys <file>] [--frame-hashes <file>] [--scu-dsp-trace <file>] [--scu-dsp-trace-max <lines>] [--scu-dsp-break <pc, hex>[:<word, hex>]] [--scu-dsp-from <frame>] [--save-state <frame>:<file>] [--load-state <file>] [--power-on-first <disc>:<frames>]" << std::endl;
 			std::cerr << "  --audio: the SCSP's output as a 32-bit float stereo WAV at 44,100 Hz, float so the samples keep the engine's bits (diag/audio-hash.mjs's hash, #105)" << std::endl;
 			std::cerr << "  --smem: the SMPC's 4 bytes of battery-backed memory at power-on, SMEM1 first as INTBACK returns them in OREG12-15 (ST-169-R1 p.41); without it they are 0, a console with no battery (p.44) (#151)" << std::endl;
 			std::cerr << "  --smem-file: the battery: SMEM at power-on comes from the file (4 bytes; a missing file is 0, a battery just put in), and after the last frame the file gets SMEM as the run left it, so what the BIOS or the program wrote with SETSMEM is there for the next run; --smem, if given too, replaces the file's bytes at power-on (#151)" << std::endl;
@@ -111,6 +111,7 @@ int main(int argc, char** argv)
 			std::cerr << "  --vdp2-reads: after every frame, each screen the VDP2's cycle patterns or ZMCTL leave without the VRAM reads it needs, one text line \"<frame> <screen> <read> <drawn|left-out> <detail>\" (ST-058-R2 Tables 3.2-3.4, 5.2 and p. 61; vdp2_reads.h has the format) (#130, #176)" << std::endl;
 			std::cerr << "  --frame-hashes: every frame composed as --png composes it, one text line \"<frame> <FNV-1a 32 of the RGBA, 8 hex digits> <width>x<height>\", the line saturn --frame-hashes writes from its window (#261)" << std::endl;
 			std::cerr << "  --save-state <frame>:<file>: the whole machine written to <file> once <frame> frames have run (#264)" << std::endl;
+			std::cerr << "  --power-on-first <disc>:<frames>: the same process first powers on with that disc and runs it that many frames, then powers on again for this run, which must print what a fresh process prints (#332)" << std::endl;
 			std::cerr << "  --load-state <file>: the run goes on from a state --save-state or saturn wrote, with the same BIOS and disc; <frames> is then the frame it stops at" << std::endl;
 			std::cerr << "  --scsp-keys: every key on and off a slot takes, and every write of a sounding slot's pitch, level or place (#203), keyed on or in its release, and every release's end (#208), one text line \"<frame> <sample> <on|off|set|end> <slot> <the slot's 16 register words>\", sample being the index in --audio's WAV of the first sample after it (scsp_keys.h has the format) (#200)" << std::endl;
 			return 2;
@@ -153,6 +154,11 @@ int main(int argc, char** argv)
 		// folder, both from a frame on (scu_dsp_out.h has the formats). --dump itself has the DSP's state after the
 		// last frame.
 		std::string inputPath, dumpDir, audioPath, smemArg, smemPath, cartName, backupPath, cartBackupPath, sciOutPath, mednafenDebugPath, vdp2ReadsPath, scspKeysPath, frameHashesPath, saveStateArg, loadStatePath;
+		// --power-on-first <disc>:<frames> (#332): before this run, the same process powers the machine on with another
+		// disc and the same BIOS and runs it that many frames, quietly; then this run powers on (machine::build takes
+		// that machine apart) and runs as it does in a fresh process. What it prints must be a fresh process's, byte for
+		// byte: the power-on again that saturn's window and a libretro frontend (#267) change the disc with.
+		std::string powerOnFirstArg;
 		std::string scuDspTracePath, scuDspTraceMaxArg, scuDspBreakArg, scuDspFromArg;
 		for(int i = 4; i + 1 < argc; i++)
 		{
@@ -175,6 +181,7 @@ int main(int argc, char** argv)
 			else if(std::string(argv[i]) == "--scu-dsp-from") scuDspFromArg = argv[i + 1];
 			else if(std::string(argv[i]) == "--save-state") saveStateArg = argv[i + 1];
 			else if(std::string(argv[i]) == "--load-state") loadStatePath = argv[i + 1];
+			else if(std::string(argv[i]) == "--power-on-first") powerOnFirstArg = argv[i + 1];
 		}
 		long scuDspFrom = 0;
 		if(!scuDspFromArg.empty())
@@ -265,7 +272,39 @@ int main(int argc, char** argv)
 		out << "HEADLESS: game = " << gamePath << std::endl;
 		out << "HEADLESS: frame cap = " << maxFrames << std::endl;
 
-		build();   // the regions and the chips wired as a console (machine::build, #261)
+		if(!powerOnFirstArg.empty())
+		{
+			const size_t colon = powerOnFirstArg.rfind(':');
+			char* end = nullptr;
+			const long long n = colon == std::string::npos ? -1 : std::strtoll(powerOnFirstArg.c_str() + colon + 1, &end, 10);
+			if(colon == std::string::npos || colon == 0 || n < 1 || *end != 0)
+			{
+				std::cerr << "HEADLESS: --power-on-first " << powerOnFirstArg << ": not <disc>:<frames>" << std::endl;
+				return 2;
+			}
+			const std::string firstDisc = powerOnFirstArg.substr(0, colon);
+			std::ifstream firstBios(biosPath, std::ios::binary);
+			if(!firstBios.is_open()) { std::cerr << "HEADLESS: failed to open BIOS file: " << biosPath << std::endl; return 2; }
+			std::vector<uint8_t> firstBiosBytes((std::istreambuf_iterator<char>(firstBios)), std::istreambuf_iterator<char>());
+			// The order below, as a run's: wired, the BIOS, SMEM, the disc and its cartridge, the CPUs' tracing; the
+			// audio drained every frame, as --trace drains it.
+			build();
+			applyBios(fs::path(biosPath).filename().string(), firstBiosBytes.data(), firstBiosBytes.size());
+			bus.smpcSmem = smemPowerOn;
+			try { reader = loadDiscFromCue(firstDisc); }
+			catch(const DiscError& e) { std::cerr << "HEADLESS: --power-on-first: " << e.what() << std::endl; return 2; }
+			cpuSlave->tracing = true;
+			cpu->tracing = true;
+			AudioFrame firstAudio;
+			for(long long f = 0; f < n; f++)
+			{
+				runFrame();
+				drainAudio(bus.scspEngine, firstAudio);
+			}
+			out << "HEADLESS: powered on first with " << firstDisc << " for " << n << " frames" << std::endl;
+		}
+
+		build();   // the regions and the chips wired as a console (machine::build, #261); a second one powers off first (#332)
 
 		// --- Boot: BIOS, disc, reset (same order as the browser) ---
 		std::ifstream biosFile(biosPath, std::ios::binary);
