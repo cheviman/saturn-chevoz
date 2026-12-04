@@ -2,10 +2,11 @@
  *    Name:         bus.h
  *    Description:  What a CPU sees of the rest of the machine: byte, word and long accesses, and
  *                  an optional page table for the fast paths (a null page means MMIO), and what an SH-2 waits on each
- *                  page (#117), and what a chip that grants its accesses by slots adds to that (#228).
- *    Version:      0.1.4
+ *                  page (#117), and what a chip that grants its accesses by slots adds to that (#228), and the
+ *                  acknowledge of an external interrupt the SH-2 takes (#284).
+ *    Version:      0.1.5
  *    Created:      16-11-2026
- *    Modified:     03-12-2026
+ *    Modified:     04-12-2026
  *    Author:       Sebastian Toyos
  */
 #pragma once
@@ -14,6 +15,8 @@
 
 namespace saturn
 {
+
+class Sh2;
 
 // A 64 KB page of plain memory. As in htmlsaturn's bus.js: the page table covers the space up to
 // 0x07FFFFFF in 2048 pages, and a page without an entry is MMIO, which always goes through the
@@ -74,6 +77,13 @@ public:
 	{
 		(void)addr; (void)size; (void)write; (void)when;
 		return 0;
+	}
+
+	// The SH-2 `cpu` has taken an external interrupt (its IRL lines) and fetched `vector` from the chip that asked:
+	// that chip's acknowledge (#284). A bus with no such chip does nothing.
+	virtual void externalInterruptTaken(const Sh2& cpu, int32_t vector)
+	{
+		(void)cpu; (void)vector;
 	}
 };
 
