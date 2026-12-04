@@ -2,7 +2,7 @@
  *    Name:         machine.h
  *    Description:  The emulated console as one machine: its chips, the frame loop, the BIOS and the disc loader, shared
  *                  by saturn_headless and saturn's window (#261: one loader, not two).
- *    Version:      0.4.2
+ *    Version:      0.4.3
  *    Created:      29-11-2026
  *    Modified:     03-12-2026
  *    Author:       Sebastian Toyos
@@ -56,6 +56,8 @@ namespace machine
 	// types. Their sizes and IDs are cart.cpp's CART_SPECS (//? there: not in the manuals Sebas allows).
 	// "none" (#156) leaves the slot empty whatever the disc's serial asks for. Until #167 every Janus disc
 	// carried the product ID T-99901G, which CART_GAMES gives the 1 MB RAM cart; now its default is JANUS.
+	// ram-1m and ram-4m (#388): the two RAM carts, by their bytes as Janus's dram_cart_size_get gives them, so a
+	// program's cartridge heap can be run on any disc; their maps and IDs are cart.cpp's too.
 	struct CartOption { const char* name; int type; };
 	const CartOption CART_OPTIONS[] = {
 		{ "none", Cartridge::NONE },
@@ -63,6 +65,8 @@ namespace machine
 		{ "backup-8m", Cartridge::BACKUP_1M },
 		{ "backup-16m", Cartridge::BACKUP_2M },
 		{ "backup-32m", Cartridge::BACKUP_4M },
+		{ "ram-1m", Cartridge::RAM_1M },
+		{ "ram-4m", Cartridge::RAM_4M },
 	};
 	const int CART_BY_SERIAL = -1;
 
