@@ -2,7 +2,7 @@
  *    Name:         machine.h
  *    Description:  The emulated console as one machine: its chips, the frame loop, the BIOS and the disc loader, shared
  *                  by saturn_headless and saturn's window (#261: one loader, not two).
- *    Version:      0.4.4
+ *    Version:      0.4.5
  *    Created:      29-11-2026
  *    Modified:     04-12-2026
  *    Author:       Sebastian Toyos
@@ -142,8 +142,9 @@ namespace machine
 	// hold on interrupts after LDC, STC, LDS and STS (#413). 16: the SMPC's CD block held in reset (#280) and the
 	// command whose effect waits for its time's end (#278, #279). 17: the VDP1's drawing on the system clock, its next
 	// table's cycle, its draw end and COPR's timeline, and the scheduler's seventh event (#387). 18: each SH-2's write
-	// buffer (#325). 19: the time from V-BLANK-OUT to an INTBACK's first batch of peripheral data (#426).
-	const uint32_t STATE_VERSION = 19;
+	// buffer (#325). 19: the time from V-BLANK-OUT to an INTBACK's first batch of peripheral data (#426). 20: the
+	// INTBACK's IREG1 (#281).
+	const uint32_t STATE_VERSION = 20;
 	std::vector<uint8_t> saveState();
 	void loadState(const std::vector<uint8_t>& bytes);
 	// The product number a state was saved with, without loading it ("" when the bytes aren't a state).
