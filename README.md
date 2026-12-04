@@ -133,7 +133,8 @@ of its own while it boots, so a breakpoint usually names the command's word too.
 `src/debug/debugger.h` is the debugging contract as calls: load, run, pause, resume, memory, the SH-2s' registers
 and the screenshot. `saturn_headless --mcp` serves them as MCP tools over stdio (`load`, `status`, `run`, `step`,
 `resume`, `pause`, `memory_map`, `read_memory`, `write_memory`, `registers`, `screenshot`). Reading and shooting
-change nothing (`docs/decisions.md`). To use it from Claude Code, with the paths of your build and BIOS:
+change nothing (`docs/decisions.md`). `screenshot` writes only a new `.png`, and `load` takes only a 512 KB BIOS.
+To use it from Claude Code, with the paths of your build and BIOS:
 
 ```
 claude mcp add saturn -- <path to saturn_headless> --mcp --bios <bios file>

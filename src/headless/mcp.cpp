@@ -26,6 +26,7 @@
 #include <mutex>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -487,6 +488,20 @@ namespace
 				return toolError("screenshot: file must be a string");
 			file = pf->s;
 		}
+		// The path comes from a client, which may have the tool allowed without asking: only a new .png, so a shot never
+		// replaces a file.
+		if (!file.empty())
+		{
+			const std::filesystem::path path = std::filesystem::u8path(file);
+			std::string extension = path.extension().u8string();
+			std::transform(extension.begin(), extension.end(), extension.begin(),
+				[](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+			std::error_code ignored;
+			if (extension != ".png")
+				return toolError("screenshot: file must end in .png: " + file);
+			if (std::filesystem::exists(std::filesystem::symlink_status(path, ignored)))
+				return toolError("screenshot: file already exists: " + file);
+		}
 		try
 		{
 			auto shot = debug::screenshot();
@@ -587,7 +602,7 @@ namespace
 				{ "inputSchema", schema }
 			}));
 		};
-		addTool("load", "Power on the Saturn with a BIOS and a disc, paused before the first frame. bios: path of the BIOS file (optional when the server was started with --bios). disc: path of a game folder, a disc folder, .cue, .chd, .iso or .bin; without it the tray is empty. cart: none, backup-4m, backup-8m, backup-16m, backup-32m, ram-1m or ram-4m; without it, what the disc asks for.", loadSchema);
+		addTool("load", "Power on the Saturn with a BIOS and a disc, paused before the first frame. bios: path of the 512 KB BIOS file (optional when the server was started with --bios). disc: path of a game folder, a disc folder, .cue, .chd, .iso or .bin; without it the tray is empty. cart: none, backup-4m, backup-8m, backup-16m, backup-32m, ram-1m or ram-4m; without it, what the disc asks for.", loadSchema);
 		addTool("status", "Loaded, paused, the frames run since power-on, the disc, the memory writes made and the fault that stopped the machine, if any.", emptySchema);
 		addTool("run", "Run a number of frames (60 a second on NTSC, up to 36000) and leave the machine paused. Answers when they have run.", runSchema);
 		addTool("step", "Run one frame, with the machine paused.", emptySchema);
@@ -597,7 +612,7 @@ namespace
 		addTool("read_memory", "Read bytes without changing the machine. address: hex, an SH-2 address (cached or cache-through) or the bus's, e.g. 06000000 is work RAM high. length: 1 to 65536. Answers hex, big-endian as the Saturn stores it.", readMemSchema);
 		addTool("write_memory", "Write bytes (hex) into a writable region from an address. A write makes the run differ from one without it.", writeMemSchema);
 		addTool("registers", "The SH-2s' registers: R0-R15, PC, PR, GBR, VBR, SR, MACH, MACL, cycles, and whether each runs. cpu: master, slave or both.", regSchema);
-		addTool("screenshot", "The frame as the console would output it now, as a PNG image. file: also write the PNG to this path.", shotSchema);
+		addTool("screenshot", "The frame as the console would output it now, as a PNG image. file: also write the PNG to this path, which must end in .png and not exist yet.", shotSchema);
 
 		return saturn::jsonObject({ { "tools", tools } });
 	}

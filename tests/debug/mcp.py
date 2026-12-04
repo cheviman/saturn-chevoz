@@ -159,6 +159,9 @@ class Client:
 		return bytes(out)
 
 	def screenshot(self, path):
+		# The tool only writes new files: the last run's goes first.
+		if os.path.exists(path):
+			os.remove(path)
 		content = self.tool("screenshot", {"file": path})["content"]
 		if content[0]["type"] != "image" or content[0]["mimeType"] != "image/png":
 			raise Failure("screenshot: no image content")
@@ -299,6 +302,19 @@ def run(options):
 		client.tool("run", {"frames": 1.5}, fails=True)
 		client.tool("load", {"bios": os.path.join(work, "no-such-bios")}, fails=True)
 		check(True, "the BIOS written, the SH-2's own area, a bad length, half a frame and a missing BIOS are errors")
+
+		# A client's paths: a shot replaces no file and writes nothing but a .png, and only a 512 KB file is a BIOS.
+		taken = contents(shot_path)
+		client.tool("screenshot", {"file": shot_path}, fails=True)
+		check(contents(shot_path) == taken, "a screenshot over a file there is refused, the file as it was")
+		other = os.path.join(work, "shot.txt")
+		client.tool("screenshot", {"file": other}, fails=True)
+		check(not os.path.exists(other), "a screenshot into a file not .png is refused, nothing written")
+		small = os.path.join(work, "not-a-bios")
+		with open(small, "wb") as f:
+			f.write(b"a file that is not a BIOS")
+		client.tool("load", {"bios": small}, fails=True)
+		check(True, "a file that is not 512 KB is not loaded as a BIOS")
 	finally:
 		code = client.close()
 	check(code == 0, "the server ends when stdin does", "exit %d" % code)

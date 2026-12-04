@@ -236,6 +236,9 @@ namespace debug
 		std::ifstream biosFile(std::filesystem::u8path(options.bios), std::ios::binary);
 		if(options.bios.empty() || !biosFile.is_open()) throw DebugError("can't open the BIOS file: " + options.bios);
 		const std::vector<uint8_t> bios((std::istreambuf_iterator<char>(biosFile)), std::istreambuf_iterator<char>());
+		// Stricter than the command line: here the path comes from a client, and what is loaded as the BIOS can be read
+		// back from address 0, so any file would be.
+		if(bios.size() != BIOS_BYTES) throw DebugError("not a BIOS file (512 KB): " + options.bios);
 
 		loaded_ = false;
 		paused_ = true;
