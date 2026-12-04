@@ -128,6 +128,21 @@ for the first 16, into `--dump`'s folder; `--scu-dsp-from <frame>` starts both a
 of its own while it boots, so a breakpoint usually names the command's word too. Watching it changes nothing
 (`tests/scu/step_hook.cpp`); `scu_dsp_out.h` has the formats. The native emulator only.
 
+## The debugging core and MCP (#11)
+
+`src/debug/debugger.h` is the debugging contract as calls: load, run, pause, resume, memory, the SH-2s' registers
+and the screenshot. `saturn_headless --mcp` serves them as MCP tools over stdio (`load`, `status`, `run`, `step`,
+`resume`, `pause`, `memory_map`, `read_memory`, `write_memory`, `registers`, `screenshot`). Reading and shooting
+change nothing (`docs/decisions.md`). `screenshot` writes only a new `.png`, and `load` takes only a 512 KB BIOS.
+To use it from Claude Code, with the paths of your build and BIOS:
+
+```
+claude mcp add saturn -- <path to saturn_headless> --mcp --bios <bios file>
+```
+
+`tests/debug/mcp.py` drives it as a client does, with its own boot ROM; `--bios <file> --disc <path> --frames <n>`
+runs the same checks on a game.
+
 ## How a chip is accepted
 
 1. **Against its specification**, where there is an oracle (the SH-2's, exported from htmlsaturn's
