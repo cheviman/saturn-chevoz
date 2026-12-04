@@ -1,9 +1,9 @@
 /**
  *    Name:         vdp1.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.9
+ *    Version:      0.1.10
  *    Created:      17-11-2026
- *    Modified:     03-12-2026
+ *    Modified:     04-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -1929,8 +1929,8 @@ std::array<uint8_t, 8>& Vdp1::_readPrioritiesSprite(const std::vector<uint8_t>* 
 // (bits 4-0 the even index, bits 12-8 the odd one). Same pattern as PRISA-D but the
 // fields are FIVE bits wide, not three.
 // Same as with priority: the CC bits of the word are an INDEX into these eight.
-// Returns the project's internal 6-bit alpha with the SAME formula that
-// vdp2._alphaOfRatio() uses for the NBGs (ratio 0 = opaque, 31 = the most translucent).
+// Returns the top image's share in 32nds with the SAME formula that
+// vdp2._alphaOfRatio() uses for the NBGs (ratio 0 = 31:1, 31 = 1:31, pp.243-244, #169).
 // It is not re-derived here on purpose: two alpha conventions in the same compositor
 // is how the bugs that nobody finds get in.
 //ok, 17-07-2026
@@ -1987,7 +1987,7 @@ std::array<uint8_t, 8>& Vdp1::_readRatiosSprite(const std::vector<uint8_t>* regs
 		const uint32_t off = 0x100 + ((i >> 1) << 1);
 		const uint32_t w = regs2 ? ((((*regs2)[off] << 8) | (*regs2)[off + 1]) & 0xFFFF) : 0;
 		const uint32_t ratio = ((i & 1) ? (w >> 8) : w) & 0x1F;
-		p[i] = ((~ratio & 0x1F) << 1) + 1;
+		p[i] = static_cast<uint8_t>(VDP2_CC_RATIO_MAX - ratio);
 	}
 	return p;
 }
