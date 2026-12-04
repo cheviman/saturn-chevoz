@@ -1,10 +1,11 @@
 /**
  *    Name:         frame_io.cpp
  *    Description:  What sdk/tests/frame.mjs does around htmlsaturn's frame, for the native headless (#154): the
- *                  input steps of --input and the chips' memories of --dump, with both backup memories (#150).
- *    Version:      0.2.2
+ *                  input steps of --input and the chips' memories of --dump, with both backup memories (#150) and
+ *                  a RAM cartridge's DRAM (#388).
+ *    Version:      0.2.3
  *    Created:      22-11-2026
- *    Modified:     26-11-2026
+ *    Modified:     03-12-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -672,6 +673,14 @@ namespace saturn
 		{
 			writeBin("cart-backup.bin", bus.cart->bufferRaw(), bus.cart->buf.size());
 			result += " cart-backup.bin";
+		}
+		// A RAM cart's DRAM (#388), for sdk/tests/perf_meter.py to walk the cartridge's heap in: the buffer as
+		// cart.cpp keeps it, big-endian, the 1 MB cart's 0x024xxxxx half first and its 0x026xxxxx half after it,
+		// which is the order of Janus's 1 MB area (DRAM #0's last mirror, then DRAM #1).
+		if (bus.cart != nullptr && bus.cart->dram != nullptr)
+		{
+			writeBin("cart-dram.bin", bus.cart->bufferRaw(), bus.cart->buf.size());
+			result += " cart-dram.bin";
 		}
 
 		return result;
