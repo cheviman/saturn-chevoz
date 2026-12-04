@@ -80,7 +80,8 @@ static constexpr uint8_t CART_CTG_MASK = 0x03;
 //? Ymir (smpc.cpp, "TODO: read cartridge code from cartridge"), Mednafen (smpc.cpp, "TODO FIXME: Cartridge
 //? code?") and Yabause (smpc.c, "FIXME : random value") report for any cartridge. A console with each
 //? cartridge in the slot is what settles it; the SAROO sits in that slot itself, so the empty slot needs
-//? another way to boot a disc.
+//? another way to boot a disc. Measured so far: the SAROO cartridge reads 01 in OREG8 (sdk/tests/cdres, 04-12-2026,
+//? #420); the native has no SAROO row yet (#181-#184).
 static constexpr uint8_t CART_CTG_UNMEASURED = 0x00;
 
 struct CartSpec {

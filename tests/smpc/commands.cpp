@@ -116,6 +116,9 @@ namespace
 	constexpr uint8_t OREG10_SNDRES = 0x01; // Bit 0
 	constexpr uint8_t OREG10_DOTSEL = 0x40; // Bit 6
 	constexpr uint8_t OREG11_CDRES = 0x40;  // Bit 6
+	// OREG11 as the console's first INTBACK read it, after the boot ROM: 02H, CDRES 0 and the reserved bit 1 at 1
+	// (sdk/tests/cdres, cold power-on with SAROO, photographed 04-12-2026, #420).
+	constexpr uint8_t OREG11_POWER_ON_CONSOLE = 0x02;
 
 	// Helper to format a byte in hex
 	std::string hex(unsigned v)
@@ -757,8 +760,8 @@ int main()
 
 		std::array<uint8_t, 16> o;
 		std::string what = status(*bus, o);
-		if(what.empty() && (o[11] & OREG11_CDRES) != 0) what = "OREG11 CDRES 1";
-		check("INTBACK OREG11 (p.40)", what);
+		if(what.empty() && o[11] != OREG11_POWER_ON_CONSOLE) what = "OREG11 " + hex(o[11]);
+		check("INTBACK OREG11 at power on, the console's 02H (p.40, #420)", what);
 	}
 
 	// 11. INTBACK status and peripherals

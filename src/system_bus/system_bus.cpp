@@ -1211,8 +1211,10 @@ void SystemBus::_intbackStatus()
 	//? A console reading of OREG10 with the slave off would settle it.
 	o(0xA, OREG10_FIXED | (this->smpcDotsel ? OREG10_DOTSEL : 0) | OREG10_MSHNMI | OREG10_SYSRES |
 	       (this->smpcSoundOn ? OREG10_SNDRES : 0));
-	//? OREG11's bit 1 is RESERVED (p.40) and the native reports it at 1, as Mednafen; what the console reads there is
-	//? not measured.
+	// OREG11's bit 1 is RESERVED (p.40) and reads 1 on the console; CDRES reads 0 at power on there, though Table 1.1
+	// (p.2) gives the CD block as on: the console's first INTBACK after the boot ROM read 02H (sdk/tests/cdres,
+	// 04-12-2026, #420). //? That run had SAROO in the slot, whose firmware runs before the disc and may itself send
+	// CDOFF or CDON: a drive-booted disc would tell the boot ROM's state apart.
 	o(0xB, (this->smpcCdOn ? OREG11_CDRES : 0) | OREG11_BIT1);
 	// OREG12-15 = "SMEM1~4 retained data": the SMPC's 4 bytes of battery-backed
 	// memory, written by SETSMEM (17H). THIS is the only reader of SMEM: the
