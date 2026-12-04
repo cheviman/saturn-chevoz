@@ -1216,6 +1216,10 @@ namespace
 	constexpr double NO_STEP = 123456789;
 	// The Gouraud walk's rounding error taken back before a table value is truncated (_gouraudEntry, #285)
 	constexpr double GOURAUD_SNAP = 1e-6;
+	// Mode 5's words that are transparent with SPD 0: those with bits 15 and 14 both 0, i.e. below 4000H. Measured on
+	// the console (#282, sdk/tests/vdp1_transp, 04-12-2026): 0000H, 0001H and 1234H were left, 4210H, 7FFEH, 8000H,
+	// FC00H and 801FH drawn as they are.
+	constexpr uint32_t RGB_OPAQUE_BITS = 0xC000;
 }
 
 void Vdp1::_precomputeCommand(const Command& cmd)
@@ -1308,8 +1312,8 @@ bool Vdp1::_getpixel(int32_t numLine, int32_t lineIndex)
 	// non-textured parts (p.89): there is no transparent code to compare CMDCOLR with. The native used to skip a
 	// part whose CMDCOLR had 0 in the colour mode's bits with SPD 0, as Yabause does, so colour mode 000 lost 8000H
 	// (RGB black) and FC00H (RGB blue); the comment kept with it said games expect it, naming none (#282).
-	//? Unmeasured on the console (#1-#3): #282's disc, a polygon in colour mode 000 with CMDCOLR 8000H, FC00H and
-	//? 0000H, SPD 0 and 1, read back from the frame buffer.
+	// The console agrees (#282's disc, sdk/tests/vdp1_transp, 04-12-2026): CMDCOLR 8000H, FC00H and 0000H in colour
+	// mode 000 are written as they are with SPD 0 and with SPD 1.
 	if(!this->_gpIsTextured)
 	{
 		this->_pixel = this->_gpColorbank;
@@ -1394,15 +1398,13 @@ bool Vdp1::_getpixel(int32_t numLine, int32_t lineIndex)
 		case 0x6:  // forbidden, behaves like 0x5 (used by Beach de Reach)
 			raw = this->_r16(addrChar + static_cast<uint32_t>(ln) * this->_charWidth * 2 + static_cast<uint32_t>(li) * 2);
 			if(endsOn && raw == 0x7FFF) return true;
-			// With SPD 0, every word without the MSB is transparent, not only 0000H: Mode 5, p.91, marks an RGB
-			// code with an MSB (value 1) as its marker, so a word without it is no colour of this mode, and
-			// Yabause keeps it transparent because games use such words and expect it.
-			// Chosen over "0000H only" for those two reasons (docs/decisions.md, #282).
-			//? The manual's transparent code for RGB is on p.88, which the repository's copy holds only as a picture,
-			//? and the console is unmeasured (#1-#3): #282's disc draws an RGB sprite with 0001H, 1234H and 7FFEH,
-			//? SPD 0 and 1.
-			if(!(raw & 0x8000) && !SPD) raw = 0;
-			this->_pixOpaque = SPD || raw != 0;
+			// With SPD 0, a word with bits 15 and 14 both 0 is transparent: not 0000H alone, as p.147 reads, and not
+			// every word without the MSB, as Yabause and the native took it. The console left 0000H, 0001H and 1234H
+			// and drew 4210H and 7FFEH as they are (#282's disc, sdk/tests/vdp1_transp, 04-12-2026; decisions.md).
+			// With SPD 1 every word is written as it is, on the console too.
+			//? The disc had no word with bit 13 set and bit 14 clear (2000H-3FFFH): whether those are drawn, i.e.
+			//? whether the console tests bits 15-14 or bits 15-13, is not measured (#460).
+			this->_pixOpaque = SPD || (raw & RGB_OPAQUE_BITS) != 0;
 			this->_pixel = raw;
 			return false;
 	}
@@ -1495,7 +1497,7 @@ void Vdp1::_putpixel(const Command& cmd, int32_t x, int32_t y)
 		// a textured part's dot is there unless it is transparent or an end code (p.97), its word 0000H too (#273);
 		// a non-textured part's every dot is there (_getpixel), since per p.97 the drawing ignores the
 		// non-textured color: its CMDCOLR, 0000H too, doesn't decide where the MSB is set (#282).
-		//? Unmeasured on the console (#1-#3): #282's disc, an MSB-on polygon of colour 0000H over a background.
+		// The console agrees (#282's disc, 04-12-2026): MSB on with colour 0000H turned the fill 0123H into 8123H.
 		if(this->_pixOpaque) this->_fbWrite(fb, idx, this->_fbRead(fb, idx) | 0x8000);
 		return;
 	}
