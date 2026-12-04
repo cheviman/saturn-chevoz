@@ -1,9 +1,9 @@
 /**
  *    Name:         system_bus.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.3.3
+ *    Version:      0.3.4
  *    Created:      17-11-2026
- *    Modified:     03-12-2026
+ *    Modified:     04-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -2128,18 +2128,24 @@ static constexpr uint32_t VDP1_FBCR_AT = 0x02;
 static constexpr uint32_t VDP1_EWDR_AT = 0x06;
 static constexpr uint32_t VDP1_EWLR_AT = 0x08;
 static constexpr uint32_t VDP1_EWRR_AT = 0x0A;
-static constexpr uint32_t VDP1_UNDEFINED_AT_RESET[] = { VDP1_TVMR_AT, VDP1_FBCR_AT, VDP1_EWDR_AT, VDP1_EWLR_AT, VDP1_EWRR_AT };
+static constexpr uint32_t VDP1_MODR_AT = 0x16;
+static constexpr uint16_t VDP1_MODR_VERSION = 0x1000;   // VER, bits 15-12: "The value is 1" (4.9, p. 57)
+static constexpr uint32_t VDP1_KEPT_AT_CLOCK_CHANGE[] = { VDP1_EWDR_AT, VDP1_EWLR_AT, VDP1_EWRR_AT };
+static constexpr uint32_t VDP1_ZERO_AT_CLOCK_CHANGE[] = { VDP1_TVMR_AT, VDP1_FBCR_AT };
 
 // The clock change's reset of the LSIs the bus holds: ST-169-R1 (p.30, p.31; #279) says VDP1, VDP2, SCU and SCSP
 // get their power-on defaults, while the CD block and Work RAM keep their contents and VRAM does not. The power-on
 // values are the constructor's, copied from a bus built now, so there is one description of them. The VDP1 and VDP2
 // objects are the machine's (smpcVdpResetDue).
-//? What "not retained" VRAM reads as on the console is not measured (no console run yet): zeros, the native's power
-//? on, for the VDP1's framebuffer, the VDP2's VRAM and the colour RAM. The VDP1's VRAM is left as it is (#387):
-//? Street Fighter Alpha, which runs on the console, writes 01B to PTMR right after its CKCHG352 without writing a list
-//? and counts lines until CEF, and a VRAM of zeros has no draw end to fetch (every table a sprite linked to the
-//? next, the walk round the VRAM forever: ST-013-R3 4.6, p. 53), so on the console that VRAM is not zeros. Kept is
-//? the least the clock change can do to it; what it really holds then is still to be measured.
+// What the memories and the VDP1's write-only registers hold after it was measured on the console with
+// sdk/tests/clock_change (#421, 04-12-2026, CKCHG352 from the 320 mode, against its control without the command):
+// VDP1 VRAM, both frame buffers, VDP2 VRAM and colour RAM keep every word, against p.30's "VRAM: Not retained";
+// MODR goes from 10B0H to 1000H, so TVMR and FBCR are 0 (TVM, VBE, FCM, DIL, DIE and EOS; the 1-cycle mode); EWDR,
+// EWLR and EWRR keep what they held (the 1-cycle mode's erase then writes the old EWDR in the old area at every
+// field, PTMR at 00B). Street Fighter Alpha, which writes 01B to PTMR right after its CKCHG352 without writing a list,
+// needs the kept VDP1 VRAM (#387).
+//? FBCR's FCT and TVMR's bits MODR doesn't show are taken as 0 with the rest; the VDP2's registers are its power on's
+//? (not read by the disc).
 //? The sound RAM and the 68000 are in neither list: both are left as they are (Mednafen's smpc.c turns the 68000
 //? off too). The SMPC keeps its own state.
 void SystemBus::_clockChangeReset()
@@ -2155,27 +2161,31 @@ void SystemBus::_clockChangeReset()
 	this->scuPending = fresh->scuPending;
 	this->scuDmaRuns.clear();   // the engine is free again: since #382 it is free when no run is left
 	this->scuDsp->reset();
-	// VDP1. Assigned, not moved: the buffers stay where the page table and the chips point. Its VRAM is kept (above).
-	this->vdp1Fb = fresh->vdp1Fb;
-	//? What the undefined write-only registers hold after this reset is not measured on a console: they keep what they
-	//? held. Zeros were tried first: Street Fighter Alpha's frames 3480 to 3750 then show a band of stale sprites that
-	//? goes away when these registers are left alone (A/B of 02-12-2026, #279). The status registers and PTMR are the
-	//? power on's, and a bank change, erase or draw asked for before the reset is dropped with it.
+	// VDP1: its VRAM and the frame buffer kept (above; the displayed bank is the Vdp1 object's, which the machine
+	// carries over), the registers the power on's but for the erase's, which keep what they held. TVMR and FBCR at 0.
+	// The status registers and PTMR are the power on's, and a bank change, erase or draw asked for before the reset is
+	// dropped with it.
 	const std::vector<uint8_t> held = this->vdp1Regs;
 	this->vdp1Regs = fresh->vdp1Regs;
-	for(const uint32_t at : VDP1_UNDEFINED_AT_RESET)
+	for(const uint32_t at : VDP1_KEPT_AT_CLOCK_CHANGE)
 	{
 		this->vdp1Regs[at] = held[at];
 		this->vdp1Regs[at + 1] = held[at + 1];
 	}
+	for(const uint32_t at : VDP1_ZERO_AT_CLOCK_CHANGE)
+	{
+		this->vdp1Regs[at] = 0;
+		this->vdp1Regs[at + 1] = 0;
+	}
+	// MODR shows those settings and the VDP1's version, 1 (ST-013-R3, 4.9, p. 57): 1000H, as the console reads it
+	// right after the command's NMI, before any frame change has refreshed it.
+	this->vdp1Regs[VDP1_MODR_AT] = VDP1_MODR_VERSION >> 8;
+	this->vdp1Regs[VDP1_MODR_AT + 1] = VDP1_MODR_VERSION & 0xFF;
 	this->vdp1ChangeManual = fresh->vdp1ChangeManual;
 	this->vdp1EraseManual = fresh->vdp1EraseManual;
 	this->vdp1PlotRequest = fresh->vdp1PlotRequest;
-	// VDP2
-	this->vdp2Vram = fresh->vdp2Vram;
+	// VDP2: VRAM and colour RAM kept (above), the registers the power on's.
 	this->vdp2Regs = fresh->vdp2Regs;
-	this->cram = fresh->cram;
-	this->cramMirror = fresh->cramMirror;
 	this->vdp2SpriteWin = fresh->vdp2SpriteWin;
 	this->vdp2WriteDone.clear();
 	this->vdp2WriteLast = fresh->vdp2WriteLast;
@@ -5480,6 +5490,12 @@ uint32_t SystemBus::_mmioReadDevice(uint32_t a, int size)
 		uint32_t off = a & 0x7F;
 		// PDR1/PDR2: the read re-evaluates the port bus (pad direct mode).
 		if(off == 0x75 || off == 0x77) return this->_readPdr(off == 0x77 ? 1 : 0);
+		// SF: only bit 0 is the flag (ST-169-R1, 2.2, p. 13); bits 7-1 read COMREG's last command's. Measured on the
+		// console with sdk/tests/clock_change (#421, 04-12-2026): 0E right after CKCHG352's NMI (SF clear), 19 right
+		// after NMIREQ's (18H, SF still set), 02 after Janus's SSHON at start-up, 00 after MSHON.
+		//? Only even codes were read: the bit 0 of an odd one (SSHOFF 03H, CKCHG320 0FH...) is taken to be the flag's
+		//? too, as Janus polls SF's bit 0 after SSHOFF and a console where it read COMREG's would never see it clear.
+		if(off == SMPC_SF_AT) return (this->smpc[SMPC_SF_AT] & SMPC_SF_BUSY) | (this->smpc[SMPC_COMREG_AT] & ~SMPC_SF_BUSY);
 		return this->smpc[off];
 	}
 

@@ -1,9 +1,9 @@
 /**
  *    Name:         vdp1.h
  *    Description:  The Saturn's VDP1: sprite and polygon processor. A line-for-line port of htmlsaturn's vdp1.js.
- *    Version:      0.1.9
+ *    Version:      0.1.10
  *    Created:      16-11-2026
- *    Modified:     03-12-2026
+ *    Modified:     04-12-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -214,6 +214,8 @@ public:
     // Diagnostics
     bool lastPlot;
     bool lastErase;
+    // The bank displayed since the last change is in a 1-cycle field: it is erased when it is handed back (#421).
+    bool _eraseDisplayed;
     bool lastSwap;
     uint32_t commandsDrawn;
 
@@ -303,7 +305,8 @@ public:
     bool _mustPlot();
 
     // Framebuffer Ops
-    void _erase();
+    // displayed: the bank a 1-cycle field displayed, erased whatever FBCR now says (#421).
+    void _erase(bool displayed = false);
     void _buildEraseVBlank();
     bool _swapBanks();
     void _refreshState();
