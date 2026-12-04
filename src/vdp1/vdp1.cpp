@@ -102,6 +102,7 @@ Vdp1::Vdp1(SystemBus* bus)
 	  _loprPending(0),
 	  lastPlot(false),
 	  lastErase(false),
+	  _eraseDisplayed(false),
 	  lastSwap(false),
 	  commandsDrawn(0),
 	  drawStarted(-1),
@@ -327,7 +328,17 @@ void Vdp1::plot()   //!wip, 03-12-2026
     // goes before a drawing it starts: "Erase by V-blank and change in next field" (FBCR, 4.2, p. 39), and the new
     // list is drawn into the bank the change has just handed to drawing. Started before the change (the first #387
     // try), a PTM 10B list was drawn into the bank then displayed and showed one frame ahead of the console.
+    // The 1-cycle mode erases the bank it displays, field by field, with or without a drawing: per ST-013-R3, 1, p. 3
+    // and FBCR's table, 4.2, p. 39, the frame buffer clears itself each time a frame gets drawn. Measured on the
+    // console with sdk/tests/clock_change (#421, 04-12-2026): PTMR at 00B, the bank the CPU sees reads EWDR inside the
+    // erase area from the second field of the 1-cycle mode on, and the first field after FCM goes from 1 to 0 hands it
+    // a bank not yet erased. A bank displayed in a 1-cycle field is erased by the time it is handed back to drawing,
+    // so it is erased here, when it is handed back; a drawing started now erases it as it always did (_erase below).
+    //? Where in the field the console erases (behind the beam, as the manual's figure has it) is not measured: what
+    //? the displayed picture shows of it is the composed bank's, not erased while it is shown.
+    const bool eraseHanded = this->_eraseDisplayed && change && !start;
     this->_swapBanks();
+    if(change) this->_eraseDisplayed = (this->_fbcr() & 0x2) == 0;
     if(start)
     {
         this->_cutDrawing(now);
@@ -339,6 +350,7 @@ void Vdp1::plot()   //!wip, 03-12-2026
     else
     {
         this->lastErase = false;
+        if(eraseHanded) this->_erase(true);
         // No change: the drawing goes on in the next field (manual mode; until a change is asked for, the
         // characters go into the back screen, 4.2, p. 39).
         if(this->_activeDraw && this->_drawEndAt < 0)
@@ -662,9 +674,9 @@ bool Vdp1::_mustPlot()
 // FCM=0 is "1-cycle mode" and erases on every plot. With FCM=1 the erase is on the
 // EDGE and only happens if someone asked for it: the FBCR write with (val&3)==2,
 // or the VBE at the close of the previous frame (see _buildEraseVBlank).
-void Vdp1::_erase()
+void Vdp1::_erase(bool displayed)
 {
-    if((this->_fbcr() & 0x2) != 0 && !this->bus->vdp1EraseManual) { this->lastErase = false; return; }
+    if(!displayed && (this->_fbcr() & 0x2) != 0 && !this->bus->vdp1EraseManual) { this->lastErase = false; return; }
 
     // In worker mode the actual fill is done by the worker on ITS banks; here only
     // the request is consumed and the trace is left (lastErase), as always.
@@ -685,7 +697,10 @@ void Vdp1::_erase()
         // exact same bytes are written in the same memory order.
         if(this->_fbBpp == 2)
         {
-            uint32_t w = ((ewrr >> 6) & 0x3F8) + 8;   // ((EWRR >> 9) & 0x7F) * 8 + 8
+            // The lower right's X3 is defined in ST-013-R3, 4.4, p. 47 as the register setting multiplied by 8,
+            // minus 1: the area ends before dot X3 * 8. Yabause's + 8 erased eight dots more; the console's erase
+            // of X1 1, X3 20 (dots 8 to 159) over 104 lines writes 15,808 words (sdk/tests/clock_change, #421).
+            uint32_t w = ((ewrr >> 6) & 0x3F8);       // ((EWRR >> 9) & 0x7F) * 8
             if(w > this->_fbWidth) w = this->_fbWidth;
             if(w > x1 && h > y1)
             {

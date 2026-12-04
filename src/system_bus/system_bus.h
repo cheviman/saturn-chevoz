@@ -113,6 +113,10 @@ public:
     static constexpr int SMPC_OREG_SMEM1 = 0xC;   // OREG12 = SMEM1, up to OREG15 = SMEM4 (ST-169-R1 p.41)
     // SMPC_RE_BIOS_PAL is a regex in JS, handled in .cpp or via string matching.
     // The SMPC's command codes (ST-169-R1 Tables 2.1-2.3, p.12).
+    // COMREG and SF, by their offset in the SMPC's register file (ST-169-R1, Table 2.1: 2001FH and 20063H).
+    static constexpr uint32_t SMPC_COMREG_AT = 0x1F;
+    static constexpr uint32_t SMPC_SF_AT = 0x63;
+    static constexpr uint8_t SMPC_SF_BUSY = 0x01;
     static constexpr uint8_t SMPC_CMD_MSHON = 0x00;
     static constexpr uint8_t SMPC_CMD_SSHON = 0x02;
     static constexpr uint8_t SMPC_CMD_SSHOFF = 0x03;
