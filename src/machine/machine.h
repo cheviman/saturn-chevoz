@@ -2,9 +2,9 @@
  *    Name:         machine.h
  *    Description:  The emulated console as one machine: its chips, the frame loop, the BIOS and the disc loader, shared
  *                  by saturn_headless and saturn's window (#261: one loader, not two).
- *    Version:      0.4.3
+ *    Version:      0.4.4
  *    Created:      29-11-2026
- *    Modified:     03-12-2026
+ *    Modified:     04-12-2026
  *    Author:       Sebastian Toyos
  */
 #pragma once

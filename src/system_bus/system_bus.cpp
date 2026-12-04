@@ -1,9 +1,9 @@
 /**
  *    Name:         system_bus.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.3.3
+ *    Version:      0.3.4
  *    Created:      17-11-2026
- *    Modified:     03-12-2026
+ *    Modified:     04-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -5937,7 +5937,7 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 							// The SMPC's time is counted by segment (Machine::advancePeripherals ticks the whole
 							// segment the CPU ran, from its start): the part of it run before this write is added, or
 							// the batch came that much early (measured: 44 ticks of 32 cycles early at line 16).
-							//? The interrupt still comes at the end of the segment it falls in, up to a line late.
+							//? The interrupt still comes at the end of the segment it falls in, up to a line late (#454).
 							const double inSegment = this->plan
 								? static_cast<double>(std::max<int64_t>(0, this->plan->cycleAlive() - this->plan->cycle)) : 0.0;
 							if(ireg1 & SMPC_IREG1_OPE)
