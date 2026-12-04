@@ -1,7 +1,7 @@
 /**
  *    Name:         system_bus.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.3.2
+ *    Version:      0.3.3
  *    Created:      17-11-2026
  *    Modified:     03-12-2026
  *    Author:       Sebastian Toyos
@@ -41,6 +41,8 @@ namespace saturn
 {
 
 // ---------- The CPU's access to VDP2 VRAM with the display on (#228): the block by SystemBus::slotWait ----------
+#define SDRAM_SINCE		0x06000000	// high work RAM, the console's SDRAM, and its mirrors (SCU User's Manual, Figure 1.5)
+#define SDRAM_UNTIL		0x08000000
 #define VDP2_VRAM_SINCE		0x05E00000	// VDP2 VRAM in the SCU's map (SCU User's Manual, Figure 1.5)
 #define VDP2_VRAM_UNTIL		0x05E80000
 #define VDP2_VRAM_OFFSET_MASK	0x7FFFF		// 4 Mbits (ST-058-R2 p. 27, Figure 3.1)
@@ -5078,8 +5080,11 @@ void SystemBus::_buildPages()
 //		RAM's was the console's 1.93 until the data cache (#116) moved its kernel's first misses: the native
 //		measured 1.81 with it, and with a cached access's contention (#227) 2.05 gives 1.91 and 2.06 or 2.07
 //		1.97 (a tick is 0.03 here; 2.07 gave 1.94 before #227)
-//	hold	how long 8 writes in a row keep the bus each: the console's figure of that kernel plus the loop frame's
-//		4 states over its 8 writes (0.50), the refresh's share still in it (_buildWaits takes it out; #325)
+//	hold	how long the bus stays busy from a write's start, the SH-2's write buffer as Sh2::_busWaitAdd has it.
+//		SDRAM: the console's figure of 8 writes in a row plus the loop frame's 4 states over them (0.50), the
+//		refresh's share still in it (_buildWaits takes it out; #325). Elsewhere: fitted so that 8 writes in a
+//		row cost the console's figure with the buffer held to the write's end, the refresh inside (the two
+//		kernels simulated, docs/decisions.md)
 //	fetch	an instruction fetch with the cache off, its state included: the NOPs kernel's 55.12 cycles an
 //		iteration less its 12 states, over its 11 fetches
 //	fill	a cache miss's line fill past its state, instruction or data: the sweep's 9.15 a load less its state
@@ -5098,13 +5103,13 @@ struct WaitArea
 
 static const WaitArea WAIT_AREAS[] = {
 	//	since		until		read b, w, l		write b, w, l		hold b, w, l		fetch	fill
-	{ 0x06000000, 0x08000000, { 829, 833, 830 },	{ 209, 209, 209 },	{ 410, 411, 410 },	492,	713 },	// high work RAM
+	{ SDRAM_SINCE, SDRAM_UNTIL, { 829, 833, 830 },	{ 209, 209, 209 },	{ 410, 411, 410 },	492,	713 },	// high work RAM
 	{ 0x00200000, 0x00300000, { 836, 838, 1550 },	{ 205, 205, 205 },	{ 730, 734, 1461 },	0,	0 },	// low work RAM
 	{ 0x05C00000, 0x05C80000, { 4621, 4627, 4621 },	{ 206, 206, 206 },	{ 1112, 1112, 1220 },	0,	0 },	// VDP1 VRAM
 	{ 0x05C80000, 0x05D00000, { 4622, 4619, 4619 },	{ 206, 206, 206 },	{ 1113, 1112, 1212 },	0,	0 },	// VDP1 frame buffer
-	{ 0x05E00000, 0x05E80000, { 4093, 4090, 4097 },	{ 209, 209, 209 },	{ 546, 546, 607 },	0,	0 },	// VDP2 VRAM, display off
-	{ 0x05F00000, 0x05F80000, { 4064, 4064, 4069 },	{ 203, 203, 203 },	{ 540, 540, 800 },	0,	0 },	// colour RAM
-	{ 0x05A00000, 0x05B00000, { 4948, 4936, 4943 },	{ 1524, 1524, 1524 },	{ 1904, 1905, 3430 },	0,	0 },	// sound RAM
+	{ 0x05E00000, 0x05E80000, { 4093, 4090, 4097 },	{ 209, 209, 209 },	{ 537, 537, 607 },	0,	0 },	// VDP2 VRAM, display off
+	{ 0x05F00000, 0x05F80000, { 4064, 4064, 4069 },	{ 203, 203, 203 },	{ 531, 531, 800 },	0,	0 },	// colour RAM
+	{ 0x05A00000, 0x05B00000, { 4948, 4936, 4943 },	{ 1524, 1524, 1524 },	{ 1901, 1902, 3430 },	0,	0 },	// sound RAM
 	{ 0x00000000, 0x00080000, { 935, 932, 1750 },	{ 100, 100, 100 },	{ 0, 0, 0 },		0,	0 },	// BIOS ROM
 	{ 0x00100000, 0x00110000, { 932, 932, 932 },	{ 100, 100, 100 },	{ 0, 0, 0 },		0,	0 },	// SMPC
 	{ 0x05FE0000, 0x05FF0000, { 827, 827, 827 },	{ 100, 100, 100 },	{ 0, 0, 0 },		0,	0 },	// SCU registers
@@ -5114,10 +5119,10 @@ static const WaitArea WAIT_AREAS[] = {
 
 // The figures include the access's own state, which SH2_CYCLES already charges: a row's table entry is past it.
 #define STATE_HUNDREDTHS	100
-// The holds above are the console's back-to-back writes, so the refresh was running in them: six cycles (7.5.7, figure
-// 7.25, p. 174, with the BIOS's MCR H'0078) of every 216 (its RTCSR H'0088, CLK/4, and RTCOR H'36). The bus takes the
-// refresh by itself (Sh2::_refreshed, #325), so each hold keeps the rest. High work RAM's comes to 3.99 and 4.00, the
-// SDRAM write's four cycles (figure 7.18: Tr, Tc, Trwl, Tap).
+// SDRAM's holds above are the console's back-to-back writes, so the refresh was running in them: six cycles (7.5.7,
+// figure 7.25, p. 174, with the BIOS's MCR H'0078) of every 216 (its RTCSR H'0088, CLK/4, and RTCOR H'36). The bus
+// takes the refresh by itself on an SDRAM write (Sh2::_refreshed, #325), so each of those holds keeps the rest: 3.99
+// and 4.00, the SDRAM write's four cycles (figure 7.18: Tr, Tc, Trwl, Tap).
 #define CONSOLE_REFRESH_EVERY_CYCLES	216
 #define CONSOLE_REFRESH_TAKES_CYCLES	6
 
@@ -5127,12 +5132,13 @@ void SystemBus::_buildWaits()
 	for(const WaitArea& a : WAIT_AREAS)
 	{
 		BusWaits w;
+		w.sdram = a.since == SDRAM_SINCE;
 		for(int i = 0; i < 3; i++)
 		{
 			w.read[i] = static_cast<uint16_t>(a.read[i] - STATE_HUNDREDTHS);
 			w.write[i] = static_cast<uint16_t>(a.write[i] - STATE_HUNDREDTHS);
-			w.hold[i] = static_cast<uint16_t>((a.hold[i] * (CONSOLE_REFRESH_EVERY_CYCLES - CONSOLE_REFRESH_TAKES_CYCLES)
-				+ CONSOLE_REFRESH_EVERY_CYCLES / 2) / CONSOLE_REFRESH_EVERY_CYCLES);
+			w.hold[i] = w.sdram ? static_cast<uint16_t>((a.hold[i] * (CONSOLE_REFRESH_EVERY_CYCLES - CONSOLE_REFRESH_TAKES_CYCLES)
+				+ CONSOLE_REFRESH_EVERY_CYCLES / 2) / CONSOLE_REFRESH_EVERY_CYCLES) : a.hold[i];
 		}
 		w.fetch = a.fetch ? static_cast<uint16_t>(a.fetch - STATE_HUNDREDTHS) : 0;
 		w.fill = a.fill;
