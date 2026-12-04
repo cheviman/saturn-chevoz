@@ -2,9 +2,9 @@
  *    Name:         sh2.cpp
  *    Description:  The SH-2, ported line for line from htmlsaturn's sh2.js (comments kept). Its instructions'
  *                  code is in sh2-ops.h, one handler each, which execute() dispatches to (#56).
- *    Version:      0.2.15
+ *    Version:      0.2.16
  *    Created:      16-11-2026
- *    Modified:     03-12-2026
+ *    Modified:     04-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2-ops.h"
@@ -1252,13 +1252,22 @@ bool Sh2::_isInternalCounter(uint32_t addr) { uint32_t o = addr & 0x1FF; return 
 #define CCR_CP			0x10		// cache purge; always reads 0
 #define CCR_RESERVED		0x20		// always reads 0
 #define CCR_WAY_SHIFT		6		// W1-W0: the way the address array is accessed in
-// A write to CCR lands at the end of the instruction after the one that wrote it: on the console (SAROO,
-// 28-11-2026, sh2_cache 0.2.0, docs/decisions.md, #242) a load on the very next instruction still used the CCR
-// before the write, in both directions, and a load two instructions after cpu_cache_purge's write of CE used the
-// new one (0.1.0). A read of CCR waits for the write (7.11.2, pp. 210-211). Counted in _stepEnd: the writing
-// instruction's end leaves 1, the next one's lands it.
-//? Measured: one instruction late, not two; eight NOPs late. The cycles it takes are not known.
-#define CCR_LAND_STEPS		2
+// A write to CCR lands with the instruction fetches after it, counted in longwords (the SH-2 fetches a longword at a
+// time), not in instructions: on the console (SAROO, 04-12-2026, ccr_way 0.1.0, #422) the cache address array read
+// after a write of W1-W0 gave the new way from the first longword fetched after the write's own when the code ran
+// through the cache-through partition, and only from the second when it ran from the cache (every fetch a hit):
+//	the read after the write	cache-through	cached
+//	in the write's longword		before		before
+//	in the next longword		new		before
+//	two longwords on		new		new
+// A read of CCR waits for the write (7.11.2, pp. 210-211). sh2_cache 0.2.0's loads after a write of CE (#242) fit it:
+// the next instruction's load used the CCR before the write, eight NOPs' the new one.
+//? Why a bus fetch lands it sooner than a cache hit (the time a bus fetch takes, most likely) is not measured, nor a
+//? fetch that misses the cache: it is counted as a hit. A write with no fetch of another longword after it (a loop
+//? within one longword) lands after CCR_LAND_CAP instructions here; the console was not measured there.
+#define CCR_LAND_HIT_LONGWORDS	2
+// The most instructions a write waits: ccr_way's control, sixteen NOPs, gave the new way on the console.
+#define CCR_LAND_CAP		16
 // The LRU information after a hit or a replacement in each way (table 8.3, p. 223): the bits the way keeps, and the
 // bits it sets.
 static const uint8_t CACHE_LRU_KEEP[CACHE_WAYS] = {0x07, 0x19, 0x2A, 0x34};
@@ -1305,6 +1314,8 @@ uint16_t Sh2::readInstr(uint32_t addr)
 	// this fetch's lowest.
 	this->cacheOwedHistory = (this->cacheOwedHistory << CACHE_OWED_BITS) | this->cacheOwedThis;
 	this->cacheOwedThis = 0;
+	// A CCR write not landed yet: a fetch that starts another longword counts (CCR_LAND_HIT_LONGWORDS).
+	if(this->ccrDelay != 0 && (addr & ~CACHE_LONGWORD_MASK) != this->ccrLong) this->_ccrFetch(addr);
 	const bool sequential = addr == this->lastFetchAddr + CACHE_FETCH_STEP;
 	this->lastFetchAddr = addr;
 	// A fetch that starts a longword in sequence meets the memory access of three instructions before (#227).
@@ -1545,12 +1556,11 @@ void Sh2::_arrayWrite(uint32_t off, uint32_t value, uint32_t size)
 // address and compares nothing (#311's text speaks of "the way that matches"; the manual's selection is taken).
 //? It is accessed in longwords only (p. 225); a byte or word read gives those bytes of the longword here, a byte or
 //? word write is taken as the longword's: what the console does with them is not measured.
-//? W1-W0 written and the array read on the next instruction, with no read-back: the console gave the way selected
-//? before in sh2_cache's control disc (the write and the read in one longword, H'2601B794 and H'2601B796, running
-//? uncached) and the way just selected in sh2_cache (the write at 4n+2, the read in the next longword) (SAROO,
-//? 29-11-2026, sh2_cache 0.4.0, #243). Here the write lands CCR_LAND_STEPS later, so both give the way before, as the
-//? control did. That the fetch between the two is what lets the write land is read from the two discs' layouts, not
-//? measured on its own, so it is not modelled (#311). Janus reads CCR back, which gives the new way on both.
+// Which way a read sees after a write of W1-W0 is the landed one: the console's measurement is at CCR_LAND_HIT_LONGWORDS
+// (ccr_way 0.1.0, #422). It also explains sh2_cache 0.4.0's two layouts (#243): the read in the write's longword gave
+// the way before, the one in the next longword, through the cache-through partition, the new one.
+//? The console's read gives bits 31-29, 3, 1 and 0 that the manual leaves out of figure 8.11 (ccr_way: E5000805,
+//? 6500080C, E5000807 for the same tag); what they hold is not known, so here they read 0.
 uint32_t Sh2::_addressArrayRead(uint32_t addr, uint32_t size) const
 {
 	const uint32_t entry = (addr >> CACHE_LINE_SHIFT) & CACHE_ENTRY_MASK;
@@ -1573,11 +1583,23 @@ void Sh2::_addressArrayWrite(uint32_t addr, uint32_t value, uint32_t size)
 	if(static_cast<int32_t>(entry) == (this->icLastLine & static_cast<int32_t>(CACHE_ENTRY_MASK))) this->icLastLine = -1;
 }
 
-// A write to CCR (writeInternal): the reserved bit reads 0 (p. 214) and the write lands CCR_LAND_STEPS later.
+// A write to CCR (writeInternal): the reserved bit reads 0 (p. 214) and the write lands with the fetches after it
+// (CCR_LAND_HIT_LONGWORDS). The last fetch is the writing instruction's (or its delay slot's).
 void Sh2::_ccrWrite()
 {
 	this->internalRegs[CCR_OFF] &= static_cast<uint8_t>(~CCR_RESERVED);
-	this->ccrDelay = CCR_LAND_STEPS;
+	this->ccrDelay = CCR_LAND_CAP;
+	this->ccrLong = this->lastFetchAddr & ~CACHE_LONGWORD_MASK;
+	this->ccrHits = 0;
+}
+
+// A fetch of another longword while a CCR write waits: one that reaches the bus (the cache off as CCR stands, or the
+// cache-through partition) lands it, a cache hit counts towards CCR_LAND_HIT_LONGWORDS (#422). Called before the
+// fetch is made, so the instruction it fetches runs with the write landed.
+void Sh2::_ccrFetch(uint32_t addr)
+{
+	this->ccrLong = addr & ~CACHE_LONGWORD_MASK;
+	if(!this->cacheOn || (addr >> 29) != 0 || ++this->ccrHits >= CCR_LAND_HIT_LONGWORDS) this->_ccrChange();
 }
 
 // A write to CCR lands: CE, ID, OD, TW and the way take effect, and CP purges the whole cache: the valid bits and
@@ -2082,7 +2104,7 @@ uint32_t Sh2::readInternal(uint32_t addr, uint32_t size)
 			return this->internalRegs[off];
 		}
 		if(off == FRT_FRCL || off == FRT_FICRL) return this->frt.temp;
-		// A read of CCR waits for a write to it that hasn't landed (7.11.2, pp. 210-211; CCR_LAND_STEPS).
+		// A read of CCR waits for a write to it that hasn't landed (7.11.2, pp. 210-211; CCR_LAND_HIT_LONGWORDS).
 		if(this->ccrDelay != 0 && off <= CCR_OFF && off + size > CCR_OFF) this->_ccrChange();
 		// SSR: it is the only point through which the transmitter is observed. See _sciPutToDay. The flags it shows at 1
 		// are the ones a 0 can clear (13.2.7, p. 342; #360).
@@ -2971,7 +2993,7 @@ SH2_STEP_INLINE uint16_t Sh2::_stepFetch()
 SH2_STEP_INLINE void Sh2::_stepEnd(const StepFrame& frame, uint16_t op)
 {
 	this->_aeCount(frame.aeWaits);
-	// A CCR write lands at the end of the instruction after the one that wrote it (CCR_LAND_STEPS).
+	// A CCR write with no fetch of another longword after it lands after CCR_LAND_CAP instructions.
 	if(this->ccrDelay != 0 && --this->ccrDelay == 0) this->_ccrChange();
 	// REAL cost of the instruction (see SH2_CYCLES above), not a fixed 1. The
 	// conditionals that branch add their extra from group8(), so here the table is read
