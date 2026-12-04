@@ -1,9 +1,9 @@
 /**
  *    Name:         vdp2.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.9
+ *    Version:      0.1.10
  *    Created:      17-11-2026
- *    Modified:     02-12-2026
+ *    Modified:     04-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -30,6 +30,7 @@
 #include <string>
 #include <vector>
 #include <array>
+#include <tuple>
 #include <functional>
 #include <sstream>
 #include <stdexcept>
@@ -1481,6 +1482,10 @@ void Vdp2::_readVerticalCellScroll(LayerConfig& layer, bool isNbg0)
 #define CYC_BANK_B0		2
 #define CYC_BANK_B1		3
 static const char* const CYC_BANK_NAME[CYC_BANKS] = { "a0", "a1", "b0", "b1" };	// the report's names (#348)
+// Pattern names are read from two banks at most, one of A0 and B0 and one of A1 and B1 (ST-058-R2 p. 33,
+// Figure 3.3): the pairs are an A bank and the B bank this far after it (A0 with B0, A1 with B1).
+#define CYC_PN_PAIR_STRIDE	(CYC_BANK_B0 - CYC_BANK_A0)
+#define CYC_PN_PAIRS		2
 #define CYC_TIMINGS_NORMAL	8	// T0-T7 in the normal modes (p. 31)
 #define CYC_TIMINGS_HIRES	4	// T0-T3 in hi-res and exclusive monitor (p. 31)
 #define CYC_FIELD_BITS		4	// one access command a timing, T0 in bits 15-12 of the L register (p. 39)
@@ -1665,8 +1670,24 @@ static const uint8_t CYC_VCS_RANGE[CYC_NBGS_ZOOM] = { 0x03, 0x07 };
 //    //? B1 taking from B0, VRAM-A's halves and an undivided VRAM are not measured; the rule is applied to
 //    //? every divided VRAM both ways. Banks RBG0 takes are no access in pc.cmd (_readPatternsCycle), so
 //    //? their CPU timings take nothing, as #16's 18 discs show on the console; not measured apart.
+//  - PATTERN NAMES IN TWO BANKS AT MOST (p. 33, Figure 3.3: one of VRAM-A0 and B0, one of A1 and B1). When
+//    both banks of a pair hold pattern name reads of displayed screens, THE A BANK'S ARE NOT MADE (the
+//    console, #342, docs/decisions.md): the screens that read their pattern names there are left short, and
+//    out of the frame as above. Measured on the US Model 2 with cc_ratio's scene, each NBG's pattern name
+//    read at T0 and character read at T1 of one bank: NBG k in bank k lost NBG0 (A0) and NBG1 (A1) and kept
+//    NBG2 (B0) and NBG3 (B1) (#169, 29-11-2026); VRAM-A and VRAM-B swapped lost NBG2 (A0) and NBG3 (A1) and
+//    kept NBG0 (B0) and NBG1 (B1) (04-12-2026). So it is the bank, not the screen. The report's line is
+//    "pattern-name-bank" (drawn), then the short count.
+//    //? Only same-timing reads (T0 in both banks) and a divided VRAM are measured: reads at different
+//    //? timings of the pair, an undivided VRAM (the A0 and B0 registers then name all of VRAM-A and B) and a
+//    //? screen with reads in both banks of a pair are taken the same way, not measured apart. A pattern name
+//    //? command for a screen that is off is not counted as a read: not measured either.
+//    //? What the losing screen draws is not fully known: in the 29-11 photos NBG0 drew stripes, 00200200H
+//    //? (the blank pattern name at VRAM address 0, its character 0) as 16-colour dots, as if its pattern
+//    //? names read as 0; in the 04-12 photos NBG2, with the same word at address 0 and its character reads
+//    //? in A0 too, drew nothing. Nothing is drawn here: the 04-12 photos and NBG1's and NBG3's, not NBG0's.
 // RBG0 and RBG1 are not checked here: their reads are the RDBSxx banks (p. 31), not the cycle patterns.
-//ok, 01-12-2026
+//ok, 04-12-2026
 void Vdp2::_checkCycles(Vdp2Config& cfg)
 {
 	const PatternsCycle& pc = cfg.patternsCycle;
@@ -1677,7 +1698,26 @@ void Vdp2::_checkCycles(Vdp2Config& cfg)
 	uint8_t pnTimings[CYC_NBGS] = {}, vcsTimings[CYC_NBGS_ZOOM] = {};
 	int cgAt[CYC_NBGS][CYC_TIMINGS_NORMAL] = {};
 	// the reads the CPU timing of the other half takes (#348): one line a read, for the screen's report
-	std::vector<std::pair<int, std::string>> taken;
+	std::vector<std::tuple<int, std::string, std::string>> taken;   // screen, read, detail
+
+	// p. 33's pairs (#342): the banks that hold pattern name reads of displayed screens, and the A bank of a
+	// pair whose B bank holds some too, whose pattern name reads are not made
+	bool displayed[CYC_NBGS] = {};
+	for(const LayerConfig& layer : cfg.layers)
+	{
+		const int n = layer.name.back() - '0';
+		if(layer.type == "nbg" && n >= 0 && n < CYC_NBGS) displayed[n] = true;
+	}
+	const auto pnOfDisplayed = [&](int v) {
+		return v >= CYC_PN_NBG0 && v < CYC_PN_NBG0 + CYC_NBGS && displayed[v - CYC_PN_NBG0];
+	};
+	bool hasPn[CYC_BANKS] = {}, pnLost[CYC_BANKS] = {};
+	for(int b = 0; b < CYC_BANKS; b++)
+		for(int k = 0; k < pc.timings; k++)
+			if(pnOfDisplayed(pc.cmd[b][k]) && pc.cmd[b ^ 1][k] != CYC_CPU) hasPn[b] = true;
+	for(int a = CYC_BANK_A0; a < CYC_BANK_A0 + CYC_PN_PAIRS; a++)
+		pnLost[a] = hasPn[a] && hasPn[a + CYC_PN_PAIR_STRIDE];
+
 	for(int b = 0; b < CYC_BANKS; b++)
 		for(int k = 0; k < pc.timings; k++)
 		{
@@ -1691,8 +1731,15 @@ void Vdp2::_checkCycles(Vdp2Config& cfg)
 					: (v >= CYC_CG_NBG0 && v < CYC_CG_NBG0 + CYC_NBGS) ? v - CYC_CG_NBG0
 					: (v == CYC_VCS_NBG0 || v == CYC_VCS_NBG1) ? v - CYC_VCS_NBG0 : -1;
 				if(screen >= 0)
-					taken.push_back({ screen, "t" + std::to_string(k) + " of vram-" + CYC_BANK_NAME[b]
+					taken.push_back({ screen, "cpu-timing", "t" + std::to_string(k) + " of vram-" + CYC_BANK_NAME[b]
 						+ " taken by cpu read/write in vram-" + CYC_BANK_NAME[b ^ 1] });
+				continue;
+			}
+			// p. 33: the A bank of a pair whose B bank reads pattern names too loses its own (the console, #342)
+			if(pnLost[b] && pnOfDisplayed(v))
+			{
+				taken.push_back({ v - CYC_PN_NBG0, "pattern-name-bank", "t" + std::to_string(k) + " of vram-" + CYC_BANK_NAME[b]
+					+ " lost to pattern names in vram-" + CYC_BANK_NAME[b + CYC_PN_PAIR_STRIDE] });
 				continue;
 			}
 			if(v >= CYC_PN_NBG0 && v < CYC_PN_NBG0 + CYC_NBGS) { pnCount[v - CYC_PN_NBG0]++; pnTimings[v - CYC_PN_NBG0] |= 1 << k; }
@@ -1721,9 +1768,9 @@ void Vdp2::_checkCycles(Vdp2Config& cfg)
 		if(n < 0 || n >= CYC_NBGS) continue;
 		shown[n] = true;
 
-		// the reads the other half's CPU timing took from this screen (#348), before the counts they leave short
+		// the reads the other half's CPU timing (#348) or p. 33's pair (#342) took from this screen, before the counts they leave short
 		for(const auto& tk : taken)
-			if(tk.first == n) fault(layer.name, "cpu-timing", tk.second, true);
+			if(std::get<0>(tk) == n) fault(layer.name, std::get<1>(tk), std::get<2>(tk), true);
 
 		// ZMCTL: only NBG0 and NBG1 reduce (p. 129); QT wins over HF ("1 1: up to 1/4")
 		int step = CYC_STEP_X1;
