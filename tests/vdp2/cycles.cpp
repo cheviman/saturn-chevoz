@@ -1,16 +1,17 @@
 /**
  *    Name:         cycles.cpp
  *    Description:  The VDP2's VRAM cycle patterns and ZMCTL (#130): scenes whose answers come from ST-058-R2's tables (3.2, 3.3, 3.4, 5.2, Figure 3.5, ZMCTL p. 129),
- *                  and the screens the NBG0 and NBG1 colour counts take off (p. 61, #176),
+ *                  and the screens the NBG0 and NBG1 colour counts take off (p. 61, #176), and p. 33's rule that pattern
+ *                  names are read from two banks at most, one of A0 and B0 and one of A1 and B1 (#342),
  *                  each checked for the report Vdp2::configFromRegisters() leaves in cfg->cycleFaults, the screens left in
  *                  cfg->layers and, where it says, a pixel of the rendered frame. The expected values come from
- *                  the manual's rules, never from a run, but for the CPU timing cases (#348), whose answers are
- *                  the console's (docs/decisions.md). Built with -DVDP2_CYCLES_FRAMES_ONLY against the VDP2
+ *                  the manual's rules, never from a run, but for the CPU timing cases (#348) and the pattern name
+ *                  bank cases (#342), whose answers are the console's (docs/decisions.md). Built with -DVDP2_CYCLES_FRAMES_ONLY against the VDP2
  *                  before #130, it checks only the layers and pixels, and fails: there the screens without
  *                  their reads are still drawn.
- *    Version:      0.3.0
+ *    Version:      0.4.0
  *    Created:      22-11-2026
- *    Modified:     01-12-2026
+ *    Modified:     04-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "system_bus/system_bus.h"
@@ -127,6 +128,13 @@
 #define BGON_NBG0_NBG2 0x0105 // NBG0 and NBG2 on
 #define BGON_NBG0_RBG0 0x0111 // NBG0 and RBG0 on
 #define BGON_NBG0_TO_NBG3 0x010F // NBG0 to NBG3 on (N0ON-N3ON, bits 0-3, p. 48)
+#define CHCTLA_N0N1_16 0x0000 // NBG0 and NBG1 16 colours, 8x8 cells (p. 60)
+#define NBGS 4 // NBG0 to NBG3
+// The banks in the order of their cycle pattern registers (p. 39)
+#define BANK_A0 0
+#define BANK_A1 1
+#define BANK_B0 2
+#define BANK_B1 3
 #define BGON_NBG1_NBG3 0x000A // NBG1 and NBG3 on (N1ON bit 1, N3ON bit 3, p. 48)
 #define BGON_NBG3 0x0008 // NBG3 alone on, as Janus's exception screen shows it (#348)
 #define BGON_NBG3_RBG0 0x0018 // NBG3 and RBG0 on
@@ -230,43 +238,47 @@ namespace
 	// p. 61's first case: NBG0 at the colours given, with NBG2 on. NBG0's reads are enough for 32,768 colours
 	// (Table 3.3, p. 34: 1 pattern name, 4 character reads at x1), all four character reads in the range of
 	// its pattern name read in T0 (Table 3.4: T0-T2, T4-T7); NBG2 at 16 colours gets its 1 and 1 in VRAM-B0.
+	// Both pattern name reads are in VRAM-B0, as p. 33 asks (#342: before it NBG0's was in A0, which the
+	// console does not read beside B0's).
 	void setupNbg0Nbg2(saturn::SystemBus& bus, uint16_t chctla)
 	{
 		setupOtherNbgs(bus);
 		bus.writeWord(VDP2_REG_BASE + REG_CHCTLA, chctla);
 		bus.writeWord(VDP2_REG_BASE + REG_BGON, BGON_NBG0_NBG2);
-		bus.writeWord(VDP2_REG_BASE + CYCA0L, cyc(CMD_N0PN, CMD_N0CG, CMD_N0CG, CMD_NONE));
+		bus.writeWord(VDP2_REG_BASE + CYCA0L, cyc(CMD_NONE, CMD_N0CG, CMD_N0CG, CMD_NONE));
 		bus.writeWord(VDP2_REG_BASE + CYCA1L, cyc(CMD_NONE, CMD_N0CG, CMD_N0CG, CMD_NONE));
-		bus.writeWord(VDP2_REG_BASE + CYCB0L, cyc(CMD_N2PN, CMD_N2CG, CMD_NONE, CMD_NONE));
+		bus.writeWord(VDP2_REG_BASE + CYCB0L, cyc(CMD_N0PN, CMD_N2PN, CMD_N2CG, CMD_NONE));
 	}
 
 	// p. 61's second case: NBG0 at the colours given, with NBG1 to NBG3 on. NBG0's reads are enough for
 	// 16,770,000 colours (Table 3.3: 1 pattern name, 8 character reads at x1), all eight in the range of its
 	// pattern name read in T0 (Table 3.4); NBG1 to NBG3 at 16 colours get their 1 and 1 in VRAM-B0 and B1.
+	// NBG0's pattern name read is in VRAM-B1 with NBG3's, so every pattern name is in B0 or B1, as p. 33 asks
+	// (#342: before it NBG0's was in A0, which the console does not read beside B0's).
 	void setupNbg0ToNbg3(saturn::SystemBus& bus, uint16_t chctla)
 	{
 		setupOtherNbgs(bus);
 		bus.writeWord(VDP2_REG_BASE + REG_CHCTLA, chctla);
 		bus.writeWord(VDP2_REG_BASE + REG_BGON, BGON_NBG0_TO_NBG3);
-		bus.writeWord(VDP2_REG_BASE + CYCA0L, cyc(CMD_N0PN, CMD_N0CG, CMD_N0CG, CMD_NONE));
+		bus.writeWord(VDP2_REG_BASE + CYCA0L, cyc(CMD_NONE, CMD_N0CG, CMD_N0CG, CMD_NONE));
 		bus.writeWord(VDP2_REG_BASE + CYCA0U, cyc(CMD_N0CG, CMD_N0CG, CMD_NONE, CMD_NONE));
 		bus.writeWord(VDP2_REG_BASE + CYCA1L, cyc(CMD_NONE, CMD_N0CG, CMD_N0CG, CMD_NONE));
 		bus.writeWord(VDP2_REG_BASE + CYCA1U, cyc(CMD_N0CG, CMD_N0CG, CMD_NONE, CMD_NONE));
 		bus.writeWord(VDP2_REG_BASE + CYCB0L, cyc(CMD_N1PN, CMD_N1CG, CMD_N2PN, CMD_N2CG));
-		bus.writeWord(VDP2_REG_BASE + CYCB1L, cyc(CMD_N3PN, CMD_N3CG, CMD_NONE, CMD_NONE));
+		bus.writeWord(VDP2_REG_BASE + CYCB1L, cyc(CMD_N0PN, CMD_N3PN, CMD_N3CG, CMD_NONE));
 	}
 
 	// p. 61's third case: NBG1 at the colours given (NBG0 off), with NBG3 on. NBG1's reads are enough for
 	// 32,768 colours (1 pattern name, 4 character reads, all in Table 3.4's range of T0); NBG3 at 16 colours
-	// gets its 1 and 1 in VRAM-B0.
+	// gets its 1 and 1 in VRAM-B0. Both pattern name reads are in VRAM-B0, as p. 33 asks (#342).
 	void setupNbg1Nbg3(saturn::SystemBus& bus, uint16_t chctla)
 	{
 		setupOtherNbgs(bus);
 		bus.writeWord(VDP2_REG_BASE + REG_CHCTLA, chctla);
 		bus.writeWord(VDP2_REG_BASE + REG_BGON, BGON_NBG1_NBG3);
-		bus.writeWord(VDP2_REG_BASE + CYCA0L, cyc(CMD_N1PN, CMD_N1CG, CMD_N1CG, CMD_NONE));
+		bus.writeWord(VDP2_REG_BASE + CYCA0L, cyc(CMD_NONE, CMD_N1CG, CMD_N1CG, CMD_NONE));
 		bus.writeWord(VDP2_REG_BASE + CYCA1L, cyc(CMD_NONE, CMD_N1CG, CMD_N1CG, CMD_NONE));
-		bus.writeWord(VDP2_REG_BASE + CYCB0L, cyc(CMD_N3PN, CMD_N3CG, CMD_NONE, CMD_NONE));
+		bus.writeWord(VDP2_REG_BASE + CYCB0L, cyc(CMD_N1PN, CMD_N3PN, CMD_N3CG, CMD_NONE));
 	}
 
 #ifndef VDP2_CYCLES_FRAMES_ONLY
@@ -415,7 +427,8 @@ int main()
 		false, 0, 0, 0
 	});
 
-	// 10. nbg2-cannot-display: Table 5.2 (p. 130): NBG0 at 256 colours up to 1/2 takes NBG2 off the screen
+	// 10. nbg2-cannot-display: Table 5.2 (p. 130): NBG0 at 256 colours up to 1/2 takes NBG2 off the screen. NBG2's
+	// pattern name read is in VRAM-A0 with NBG0's, so no pair of p. 33 holds pattern names in both banks (#342)
 	cases.push_back({
 		"nbg2-cannot-display",
 		[](saturn::SystemBus& bus) {
@@ -426,16 +439,16 @@ int main()
 			bus.writeWord(VDP2_REG_BASE + REG_MPABN2, MAP_AT_PN_TABLE);
 			bus.writeWord(VDP2_REG_BASE + REG_MPCDN2, MAP_AT_PN_TABLE);
 			bus.writeWord(VDP2_REG_BASE + REG_PRINB, PRINB_6);
-			bus.writeWord(VDP2_REG_BASE + CYCA0L, cyc(CMD_N0PN, CMD_N0CG, CMD_N0CG, CMD_NONE));
+			bus.writeWord(VDP2_REG_BASE + CYCA0L, cyc(CMD_N0PN, CMD_N0CG, CMD_N0CG, CMD_N2PN));
 			bus.writeWord(VDP2_REG_BASE + CYCA1L, cyc(CMD_N0PN, CMD_N0CG, CMD_N0CG, CMD_NONE));
-			bus.writeWord(VDP2_REG_BASE + CYCB0L, cyc(CMD_N2PN, CMD_N2CG, CMD_NONE, CMD_NONE));
+			bus.writeWord(VDP2_REG_BASE + CYCB0L, cyc(CMD_N2CG, CMD_NONE, CMD_NONE, CMD_NONE));
 		},
 		{"nbg2 cannot-display left-out nbg0 at 256 colours up to 1/2"},
 		{"nbg0"},
 		false, 0, 0, 0
 	});
 
-	// 11. nbg2-control: Table 5.2's control: NBG0 at x1, both screens fed and shown
+	// 11. nbg2-control: Table 5.2's control: NBG0 at x1, both screens fed and shown (pattern names in A0, as in 10)
 	cases.push_back({
 		"nbg2-control",
 		[](saturn::SystemBus& bus) {
@@ -446,8 +459,8 @@ int main()
 			bus.writeWord(VDP2_REG_BASE + REG_MPABN2, MAP_AT_PN_TABLE);
 			bus.writeWord(VDP2_REG_BASE + REG_MPCDN2, MAP_AT_PN_TABLE);
 			bus.writeWord(VDP2_REG_BASE + REG_PRINB, PRINB_6);
-			bus.writeWord(VDP2_REG_BASE + CYCA0L, cyc(CMD_N0PN, CMD_N0CG, CMD_N0CG, CMD_NONE));
-			bus.writeWord(VDP2_REG_BASE + CYCB0L, cyc(CMD_N2PN, CMD_N2CG, CMD_NONE, CMD_NONE));
+			bus.writeWord(VDP2_REG_BASE + CYCA0L, cyc(CMD_N0PN, CMD_N0CG, CMD_N0CG, CMD_N2PN));
+			bus.writeWord(VDP2_REG_BASE + CYCB0L, cyc(CMD_N2CG, CMD_NONE, CMD_NONE, CMD_NONE));
 		},
 		{},
 		{"nbg0", "nbg2"},
@@ -752,6 +765,63 @@ int main()
 		},
 		{},
 		{"nbg3", "rbg0"},
+		false, 0, 0, 0
+	});
+
+	// The console's rule (#342, docs/decisions.md): pattern names are read from two banks at most, one of VRAM-A0
+	// and B0 and one of A1 and B1 (p. 33, Figure 3.3); when both banks of a pair hold pattern name reads, the A
+	// bank's are not made. Measured with cc_ratio's scene, four NBGs at 16 colours, each with its pattern name read
+	// at T0 and its character read at T1 of one bank. A helper: NBG k's two reads in the bank given
+	const auto fourNbgs = [](saturn::SystemBus& bus, const int bankOf[NBGS]) {
+		static const int cyclo[NBGS] = { CYCA0L, CYCA1L, CYCB0L, CYCB1L };
+		setupOtherNbgs(bus);
+		bus.writeWord(VDP2_REG_BASE + REG_CHCTLA, CHCTLA_N0N1_16);
+		bus.writeWord(VDP2_REG_BASE + REG_BGON, BGON_NBG0_TO_NBG3);
+		for(int k = 0; k < NBGS; k++)
+			bus.writeWord(VDP2_REG_BASE + cyclo[bankOf[k]], cyc(CMD_N0PN + k, CMD_N0CG + k, CMD_NONE, CMD_NONE));
+	};
+
+	// 28. pn-four-banks: NBG k in bank k (cc_ratio 0.1, the console 29-11-2026): NBG0 (A0) and NBG1 (A1) lose their
+	// pattern names to NBG2's (B0) and NBG3's (B1) and are left out
+	cases.push_back({
+		"pn-four-banks",
+		[fourNbgs](saturn::SystemBus& bus) { static const int banks[NBGS] = { BANK_A0, BANK_A1, BANK_B0, BANK_B1 }; fourNbgs(bus, banks); },
+		{"nbg0 pattern-name-bank drawn t0 of vram-a0 lost to pattern names in vram-b0",
+		 "nbg0 pattern-name left-out needed 1 reserved 0",
+		 "nbg1 pattern-name-bank drawn t0 of vram-a1 lost to pattern names in vram-b1",
+		 "nbg1 pattern-name left-out needed 1 reserved 0"},
+		{"nbg2", "nbg3"},
+		false, 0, 0, 0
+	});
+
+	// 29. pn-four-banks-swapped: VRAM-A and VRAM-B swapped (cc_ratio_swapped, the console 04-12-2026): now NBG2 (A0) and
+	// NBG3 (A1) lose theirs and NBG0 (B0) and NBG1 (B1) are drawn: the bank loses, not the screen
+	cases.push_back({
+		"pn-four-banks-swapped",
+		[fourNbgs](saturn::SystemBus& bus) { static const int banks[NBGS] = { BANK_B0, BANK_B1, BANK_A0, BANK_A1 }; fourNbgs(bus, banks); },
+		{"nbg2 pattern-name-bank drawn t0 of vram-a0 lost to pattern names in vram-b0",
+		 "nbg2 pattern-name left-out needed 1 reserved 0",
+		 "nbg3 pattern-name-bank drawn t0 of vram-a1 lost to pattern names in vram-b1",
+		 "nbg3 pattern-name left-out needed 1 reserved 0"},
+		{"nbg0", "nbg1"},
+		false, 0, 0, 0
+	});
+
+	// 30. pn-two-banks: the control, the rule kept: every pattern name in A0 and A1, the characters in B0 and B1,
+	// all four drawn
+	cases.push_back({
+		"pn-two-banks",
+		[](saturn::SystemBus& bus) {
+			setupOtherNbgs(bus);
+			bus.writeWord(VDP2_REG_BASE + REG_CHCTLA, CHCTLA_N0N1_16);
+			bus.writeWord(VDP2_REG_BASE + REG_BGON, BGON_NBG0_TO_NBG3);
+			bus.writeWord(VDP2_REG_BASE + CYCA0L, cyc(CMD_N0PN, CMD_N2PN, CMD_NONE, CMD_NONE));
+			bus.writeWord(VDP2_REG_BASE + CYCA1L, cyc(CMD_N1PN, CMD_N3PN, CMD_NONE, CMD_NONE));
+			bus.writeWord(VDP2_REG_BASE + CYCB0L, cyc(CMD_N0CG, CMD_N2CG, CMD_NONE, CMD_NONE));
+			bus.writeWord(VDP2_REG_BASE + CYCB1L, cyc(CMD_N1CG, CMD_N3CG, CMD_NONE, CMD_NONE));
+		},
+		{},
+		{"nbg0", "nbg1", "nbg2", "nbg3"},
 		false, 0, 0, 0
 	});
 
