@@ -142,8 +142,8 @@ namespace machine
 	// hold on interrupts after LDC, STC, LDS and STS (#413). 16: the SMPC's CD block held in reset (#280) and the
 	// command whose effect waits for its time's end (#278, #279). 17: the VDP1's drawing on the system clock, its next
 	// table's cycle, its draw end and COPR's timeline, and the scheduler's seventh event (#387). 18: each SH-2's write
-	// buffer (#325).
-	const uint32_t STATE_VERSION = 18;
+	// buffer (#325). 19: an inverted line's end codes met as it is drawn again, as the console does (#283).
+	const uint32_t STATE_VERSION = 19;
 	std::vector<uint8_t> saveState();
 	void loadState(const std::vector<uint8_t>& bytes);
 	// The product number a state was saved with, without loading it ("" when the bytes aren't a state).

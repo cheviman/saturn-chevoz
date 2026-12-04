@@ -907,10 +907,10 @@ namespace
 		check(name.c_str(), "Figure 6.10 p.87, ECD p.145-147, Mode 2-3 p.91 (#283)", rig.run());
 	}
 
-	// 16c. End codes with horizontal inversion (#283): the inverted line is drawn from its right end, reading the
-	// character in its own order (Figure 6.10, p.87: "drawing with horizontal inversion (right to left)"), so the
-	// first end code from the character's left is transparent and the second stops the drawing; the dots past it in
-	// the character, at the line's left end, are not drawn. The control: the native met them from the line's left.
+	// 16c. End codes with horizontal inversion (#283): the line meets them from its left end, the character's right
+	// end first, so the first end code from the character's right is transparent and the second stops the line.
+	// The reference is the console (#283's disc, 04-12-2026): the codes 1 2 F 3 4 F 5...E inverted keep the
+	// character's dots 3, 4 and 6-F. The control: b1fcc595's rule, the codes met in the character's order.
 	void endCodesInverted()
 	{
 		Rig rig;
@@ -921,12 +921,12 @@ namespace
 		c.colr = 0x1230;
 		c.xa = 16; c.ya = 8;
 		rig.list.push_back(c);
-		// the character's dot k lands at x = 31 - k; dots 0, 1, 3 and 4 are drawn, 2 is the first end code, 5 stops
-		rig.put(31, 8, 0x1231);
-		rig.put(30, 8, 0x1232);
-		rig.put(28, 8, 0x1233);
+		// the character's dot k lands at x = 31 - k: dots F-6 (x 16-25) are drawn, 5 (x 26) is the first end code,
+		// 4 and 3 (x 27, 28) are drawn, 2 (x 29) stops the line, 1 and 0 (x 30, 31) stay background
+		for(int k = 15; k >= 6; k--) rig.put(31 - k, 8, static_cast<uint16_t>(0x1230 | codes[k]));
 		rig.put(27, 8, 0x1234);
-		check("end codes, horizontal inversion", "Figure 6.10 p.87, Dir bit 4 p.77 (#283)", rig.run());
+		rig.put(28, 8, 0x1233);
+		check("end codes, horizontal inversion", "#283's console disc, Dir bit 4 p.77", rig.run());
 	}
 
 	// 17. A non-textured part has no transparent pixel (#282): SPD and the transparent code are the character

@@ -79,8 +79,6 @@ namespace saturn
 		s.io(_drawStepB);
 		s.io(_drawPreviousStep);
 		s.io(_drawEnds);
-		s.io(_drawEndsScanned);
-		s.io(_drawCutTo);
 		s.io(_gpIsTextured);
 		s.io(_gpSPD);
 		s.io(_gpEndsOn);
