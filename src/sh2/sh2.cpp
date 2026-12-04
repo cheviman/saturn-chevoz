@@ -2923,6 +2923,8 @@ SH2_STEP_INLINE int32_t Sh2::_stepBegin(StepFrame& frame)
 					// happens once per interrupt served, not per step.
 					this->_irqMaxRecalc();
 				}
+				// An external one's vector comes from the chip that asked, which takes it as its acknowledge (#284)
+				if(irq.source == IRQ_EXTERNAL) this->bus.externalInterruptTaken(*this, irq.vector);
 				this->_serveInterrupt(irq.level, irq.vector);
 			}
 		}

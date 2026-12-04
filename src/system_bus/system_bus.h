@@ -1,9 +1,9 @@
 /**
  *    Name:         system_bus.h
  *    Description:  Sega Saturn System Bus (memory map, MMIO, SCU, SMPC, CD Block, SCSP, VDP); a line-for-line port of htmlsaturn's bus.js.
- *    Version:      0.1.10
+ *    Version:      0.1.11
  *    Created:      16-11-2026
- *    Modified:     03-12-2026
+ *    Modified:     04-12-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -113,6 +113,10 @@ public:
     static constexpr int SMPC_OREG_SMEM1 = 0xC;   // OREG12 = SMEM1, up to OREG15 = SMEM4 (ST-169-R1 p.41)
     // SMPC_RE_BIOS_PAL is a regex in JS, handled in .cpp or via string matching.
     // The SMPC's command codes (ST-169-R1 Tables 2.1-2.3, p.12).
+    // COMREG and SF, by their offset in the SMPC's register file (ST-169-R1, Table 2.1: 2001FH and 20063H).
+    static constexpr uint32_t SMPC_COMREG_AT = 0x1F;
+    static constexpr uint32_t SMPC_SF_AT = 0x63;
+    static constexpr uint8_t SMPC_SF_BUSY = 0x01;
     static constexpr uint8_t SMPC_CMD_MSHON = 0x00;
     static constexpr uint8_t SMPC_CMD_SSHON = 0x02;
     static constexpr uint8_t SMPC_CMD_SSHOFF = 0x03;
@@ -145,6 +149,22 @@ public:
     //? that; how long the console's SMPC takes to read a port isn't given. Also the time of a command that isn't in
     //? Tables 2.1-2.3.
     static constexpr int SMPC_LATENCY_CMD = 2000;
+    // An INTBACK for the peripherals alone, on the console (#426: sdk/tests/intback_display 0.2.0 through SAROO,
+    // 04-12-2026; a standard pad on port 1, port 2 empty, the master at 26.87 MHz timing on its FRT at /32, 8 runs a
+    // case). IREG1's OPE (bit 1, ST-169-R1 p.38): 0 the acquisition time optimized, 1 not.
+    // Not optimized and issued in V-BLANK: its interrupt 250-258 ticks (298-307 us) after V-BLANK-OUT, where the
+    // collection begins (p.56).
+    static constexpr double SMPC_PERIPH_COLLECT_US = 300.0;
+    // Not optimized and issued with the display active: 370-371 ticks (441-442 us) after the COMREG write, wherever
+    // in the display (lines 16 and 112).
+    static constexpr double SMPC_PERIPH_AT_ONCE_US = 441.0;
+    // Optimized: peripheral data gathering starts as near to V-BLANK-IN as feasible, the measured
+    // collection time plus "a 1 msec margin" (p.55-56). Measured: the interrupt 782-966 ticks (931-1150 us) before
+    // V-BLANK-IN, issued at line 16, 112 or 200 of the display or 2 lines into V-BLANK (then in the next field).
+    static constexpr double SMPC_PERIPH_OPTIMIZED_MARGIN_US = 1000.0;
+    // Optimized and issued later than that point (line 222): 380-381 ticks (452-454 us) after the COMREG write.
+    static constexpr double SMPC_PERIPH_OPTIMIZED_AT_ONCE_US = 453.0;
+    static constexpr uint8_t SMPC_IREG1_OPE = 0x02;
 
     static constexpr uint8_t CD_ST_BUSY = 0x00; // busy (seeking, spinning up the motor...)
     static constexpr uint8_t CD_ST_PAUSE = 0x01; // paused on a sector
@@ -497,6 +517,8 @@ public:
     // collection not completed by then ("time over", p.50).
     bool intbackAwaitVblankOut = false;
     bool intbackCollecting = false;
+    // The SH-2 cycles from V-BLANK-OUT to the batch intbackAwaitVblankOut waits for; 0, SMPC_LATENCY_CMD (#426)
+    double intbackVblankOutLatency = 0;
     std::optional<SmpcPending> smpcPending;   // the JS {remaining, irq} or null
     int32_t intbackBit7 = -1;
     bool smpcSlaveOn = false;
@@ -572,6 +594,8 @@ public:
     int64_t vdp2WriteLast = 0;
     void connectVdp2(Vdp2* v);
     uint32_t slotWait(uint32_t addr, uint32_t size, bool write, int64_t when) override;
+    // The SCU's interrupt acknowledge: the master SH-2 took the vector of one of its sources, whose IST bit goes (#284)
+    void externalInterruptTaken(const Sh2& cpu, int32_t vector) override;
     uint32_t _vdp2VramOpen(uint32_t bank, int64_t when);
 
     // --- Methods ---
@@ -628,7 +652,7 @@ public:
     uint8_t _intbackPeripheral(bool fresh);
     // Gives the next batch of the INTBACK's peripheral data and its interrupt; the INTBACK ends with the batch that
     // leaves none (#281)
-    void _intbackBatch();
+    void _intbackBatch(double latency = SMPC_LATENCY_CMD);
     // Ends the INTBACK's peripheral phase: the last batch, a break or time over (ST-169-R1 p.50, #281)
     void _intbackEnd();
     void _reportPort(int port, std::vector<uint8_t>& out) const;

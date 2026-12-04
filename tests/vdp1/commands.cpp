@@ -5,9 +5,9 @@
  *                  compares the whole draw bank (512x256, 16 bits a dot) word for word with what the manual says.
  *                  Each list starts with the system clipping, user clipping and local coordinate commands, which
  *                  are undefined after a reset (p.111, p.113, p.117).
- *    Version:      0.1.2
+ *    Version:      0.1.3
  *    Created:      28-11-2026
- *    Modified:     03-12-2026
+ *    Modified:     04-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "system_bus/system_bus.h"
@@ -907,10 +907,10 @@ namespace
 		check(name.c_str(), "Figure 6.10 p.87, ECD p.145-147, Mode 2-3 p.91 (#283)", rig.run());
 	}
 
-	// 16c. End codes with horizontal inversion (#283): the inverted line is drawn from its right end, reading the
-	// character in its own order (Figure 6.10, p.87: "drawing with horizontal inversion (right to left)"), so the
-	// first end code from the character's left is transparent and the second stops the drawing; the dots past it in
-	// the character, at the line's left end, are not drawn. The control: the native met them from the line's left.
+	// 16c. End codes with horizontal inversion (#283): the line meets them from its left end, the character's right
+	// end first, so the first end code from the character's right is transparent and the second stops the line.
+	// The reference is the console (#283's disc, 04-12-2026): the codes 1 2 F 3 4 F 5...E inverted keep the
+	// character's dots 3, 4 and 6-F. The control: b1fcc595's rule, the codes met in the character's order.
 	void endCodesInverted()
 	{
 		Rig rig;
@@ -921,12 +921,12 @@ namespace
 		c.colr = 0x1230;
 		c.xa = 16; c.ya = 8;
 		rig.list.push_back(c);
-		// the character's dot k lands at x = 31 - k; dots 0, 1, 3 and 4 are drawn, 2 is the first end code, 5 stops
-		rig.put(31, 8, 0x1231);
-		rig.put(30, 8, 0x1232);
-		rig.put(28, 8, 0x1233);
+		// the character's dot k lands at x = 31 - k: dots F-6 (x 16-25) are drawn, 5 (x 26) is the first end code,
+		// 4 and 3 (x 27, 28) are drawn, 2 (x 29) stops the line, 1 and 0 (x 30, 31) stay background
+		for(int k = 15; k >= 6; k--) rig.put(31 - k, 8, static_cast<uint16_t>(0x1230 | codes[k]));
 		rig.put(27, 8, 0x1234);
-		check("end codes, horizontal inversion", "Figure 6.10 p.87, Dir bit 4 p.77 (#283)", rig.run());
+		rig.put(28, 8, 0x1233);
+		check("end codes, horizontal inversion", "#283's console disc, Dir bit 4 p.77", rig.run());
 	}
 
 	// 17. A non-textured part has no transparent pixel (#282): SPD and the transparent code are the character
@@ -945,6 +945,28 @@ namespace
 			rig.fill(x0, 20, x1, 23, colours[k]);
 		}
 		check(spd ? "non-textured colours, SPD 1" : "non-textured colours, SPD 0", "SPD p.79 and p.145-147, colour mode p.89 (#282)", rig.run());
+	}
+
+	// 18. RGB words without the MSB (#282), as the console drew them (sdk/tests/vdp1_transp, 04-12-2026): over a
+	// background of 0123H, an RGB sprite of the disc's words leaves 0000H, 0001H and 1234H with SPD 0 (bits 15 and
+	// 14 both 0) and draws 7FFEH, 4210H, 8000H, FC00H and 801FH as they are; with SPD 1 every word is written.
+	// The control: the native left every word without the MSB with SPD 0, 7FFEH and 4210H too.
+	void rgbWordsWithoutMsb(bool spd)
+	{
+		Rig rig;
+		const uint16_t words[8] = { 0x0000, 0x0001, 0x1234, 0x7FFE, 0x4210, 0x8000, 0xFC00, 0x801F };
+		// The words the console left with SPD 0: the first three
+		const int left = 3;
+		const uint16_t back = 0x0123;
+		for(int c = 0; c < 8; c++)
+			rig.vram16(CHAR_ADDR + 2 * c, words[c]);
+		rig.background(16, 8, 23, 8, back);
+		Cmd cmd = Rig::sprite(CTRL_NORMAL, pmodMode(MODE_RGB) | (spd ? PMOD_SPD : 0), 8, 1);
+		cmd.xa = 16; cmd.ya = 8;
+		rig.list.push_back(cmd);
+		for(int c = 0; c < 8; c++)
+			rig.put(16 + c, 8, (spd || c >= left) ? words[c] : back);
+		check(spd ? "RGB words without the MSB, SPD 1" : "RGB words without the MSB, SPD 0", "the console, #282's disc", rig.run());
 	}
 
 	void group_colour()
@@ -974,6 +996,8 @@ namespace
 		endCodesInverted();
 		nonTexturedColours(false);
 		nonTexturedColours(true);
+		rgbWordsWithoutMsb(false);
+		rgbWordsWithoutMsb(true);
 	}
 
 	// ==== cases: clipping ====
