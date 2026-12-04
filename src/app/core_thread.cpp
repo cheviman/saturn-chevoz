@@ -2,9 +2,9 @@
  *    Name:         core_thread.cpp
  *    Description:  The machine on its own thread for saturn's window (#261): audio-led pacing, the frame handed over
  *                  composed, the pad applied before each frame.
- *    Version:      0.2.1
+ *    Version:      0.3.1
  *    Created:      29-11-2026
- *    Modified:     03-12-2026
+ *    Modified:     04-12-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -390,9 +390,14 @@ namespace app
 		const vdp2_worker::FrameDone composed = [this, &made](const Vdp2& frame, int64_t number, bool displayOff)
 		{
 			publishFrame(frame, number, displayOff, made);
-			if(maxFrames <= 0) return;
-			std::lock_guard<std::mutex> guard(lock);
-			hashes.push_back({newest.number, newest.hash, newest.width, newest.height});
+			if(maxFrames > 0)
+			{
+				std::lock_guard<std::mutex> guard(lock);
+				hashes.push_back({newest.number, newest.hash, newest.width, newest.height});
+			}
+			// The count moves here, once the frame can be taken, not when the core handed it to this thread: whoever
+			// sees frame N counted takes frame N or a later one, as with the composition in line.
+			frames = number;
 		};
 		// The frame in hand composed and handed over; false, the failure kept, when a composition threw.
 		const auto finish = [this]
@@ -467,7 +472,6 @@ namespace app
 				failureText = "VDP1 compose: " + error;
 				break;
 			}
-			frames = framesEmulated;
 			// The backup memories, once a game wrote them and BACKUP_WRITE_FRAMES passed (#264).
 			if(bus.backupDirty || (cart && cart->dirty))
 			{
