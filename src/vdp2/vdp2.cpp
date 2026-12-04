@@ -111,10 +111,6 @@ constexpr int VDP2_SPWIN_TYPE_LAST = 7;
 // SPLOG (bit 15), laid out as each scroll screen's byte (N0W0A bit 0 to N0LOG bit 7).
 constexpr uint32_t VDP2_REG_WCTLC = 0xD4;
 constexpr int VDP2_WCTL_SPRITE_SHIFT = 8;
-// colorCalc's 8-bit alpha from the 6-bit one, titan.c's (alpha6 << 2) + 3: 0x3F lands on 0xFF (#169 asks the
-// console how its 32 steps round)
-constexpr int VDP2_ALPHA8_SHIFT = 2;
-constexpr int VDP2_ALPHA8_LOW = 3;
 
 
 Vdp2::Vdp2(SystemBus* bus)
@@ -581,11 +577,14 @@ int Vdp2::ccModeOf(uint16_t ccctl)
 // one place for the scroll screens (_putPixelLayer) and the sprite that is the top image (Vdp1::_composeOutput,
 // #168). VDP2_CC_ADD adds the two and saturates each channel at FFH. Otherwise the ratio is the top image's
 // (alphaTop) or, with CCRTMD, the second image's screen's (alphaSecond: a scroll screen's, the sprite's, the
-// line color's or the back screen's), both as the 6-bit alpha of _alphaOfRatio, and VDP2_ALPHA_OPAQUE leaves
-// the top image as it is.
-//? The blend's arithmetic is titan.c's, 8-bit alpha = (alpha6 << 2) + 3 so that 0x3F lands on 0xFF: whether
-//? the console's steps of 1/32 round like this, and what ratio 0 gives, is #169.
-//ok, 23-11-2026
+// line color's or the back screen's), both as the top image's share in 32nds of _alphaOfRatio, and
+// VDP2_ALPHA_OPAQUE leaves the top image as it is.
+// The blend is the ratio table's (pp.243-244), top * (31 - n) / 32 + second * (n + 1) / 32: on the console
+// (cc_ratio, #169, 04-12-2026) every mid-tone patch, scroll screens and sprites, matched the table's strip and
+// not the one of titan.c's 8-bit alpha (alpha6 << 2) + 3, which made ratio 0 opaque and sat one step above.
+//? The rounding is not known: a photo can't tell a level of 255 apart. Here the sum is truncated once; a
+//? lossless capture of cc_ratio would settle it.
+//ok, 04-12-2026
 void Vdp2::colorCalc(int ccMode, int alphaTop, int alphaSecond, const std::array<int, 3>& second, int& r, int& g, int& b)
 {
 	if(ccMode == VDP2_CC_ADD)
@@ -595,13 +594,12 @@ void Vdp2::colorCalc(int ccMode, int alphaTop, int alphaSecond, const std::array
 		b = std::min(b + second[2], VDP2_CC_CHANNEL_MAX);
 		return;
 	}
-	const int a6 = (ccMode == VDP2_CC_RATIO_SECOND) ? alphaSecond : alphaTop;
-	if(a6 >= VDP2_ALPHA_OPAQUE) return;
-	const int a = (a6 << VDP2_ALPHA8_SHIFT) + VDP2_ALPHA8_LOW;
-	const int ra = VDP2_CC_CHANNEL_MAX - a;
-	r = (r * a) / VDP2_CC_CHANNEL_MAX + (second[0] * ra) / VDP2_CC_CHANNEL_MAX;
-	g = (g * a) / VDP2_CC_CHANNEL_MAX + (second[1] * ra) / VDP2_CC_CHANNEL_MAX;
-	b = (b * a) / VDP2_CC_CHANNEL_MAX + (second[2] * ra) / VDP2_CC_CHANNEL_MAX;
+	const int share = (ccMode == VDP2_CC_RATIO_SECOND) ? alphaSecond : alphaTop;
+	if(share >= VDP2_ALPHA_OPAQUE) return;
+	const int rs = VDP2_ALPHA_OPAQUE - share;
+	r = (r * share + second[0] * rs) >> VDP2_CC_RATIO_SHIFT;
+	g = (g * share + second[1] * rs) >> VDP2_CC_RATIO_SHIFT;
+	b = (b * share + second[2] * rs) >> VDP2_CC_RATIO_SHIFT;
 }
 
 // Adds to the finished image the color offset of the top image at each pixel, after every layer's color
@@ -1334,16 +1332,17 @@ std::array<int, 3> Vdp2::_readColorOffset(int mask)
 	return { s9(this->_r(0x114)), s9(this->_r(0x116)), s9(this->_r(0x118)) }; // COAR/COAG/COAB
 }
 
-// Color calculation ratio of a layer: 6 bits, 0x3F = opaque. 'bitIn' is the
-// layer's bit in CCCTL and 'ratio' the 5-bit field of the CCRxx register.
+// Color calculation ratio of a layer as the top image's share in 32nds (31 - ratio, the table of pp.243-244,
+// #169), VDP2_ALPHA_OPAQUE without color calculation. 'bitIn' is the layer's bit in CCCTL and 'ratio' the
+// 5-bit field of the CCRxx register.
 // Yabause takes the ratio also when CCRTMD (bit9) is active, because in
 // that mode any layer can contribute its own as "second image".
 uint8_t Vdp2::_alphaOfRatio(int bitIn, int ratio)
 {
 	const int ccctl = this->_r(0xEC);
 	if((ccctl & bitIn) || (ccctl & 0x200))
-		return static_cast<uint8_t>(((~ratio & 0x1F) << 1) + 1);
-	return 0x3F;
+		return static_cast<uint8_t>(VDP2_CC_RATIO_MAX - (ratio & VDP2_CC_RATIO_MAX));
+	return VDP2_ALPHA_OPAQUE;
 }
 
 // Fills in the color calculation / color offset / window / mosaic fields
