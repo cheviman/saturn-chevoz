@@ -1,6 +1,6 @@
 """
  *    Name:         mcp.py
- *    Description:  saturn_headless --mcp driven the way an MCP client drives it (#11): initialize, tools/list,
+ *    Description:  chevoz_headless --mcp driven the way an MCP client drives it (#11): initialize, tools/list,
  *                  tools/call; a game is loaded, paused, its RAM read and a screenshot taken. What the tools answer
  *                  is compared with what the command line writes for the same frame: --dump's memories, --trace's
  *                  work RAM and --png's frame. Reading and shooting change nothing: the run goes on and a later

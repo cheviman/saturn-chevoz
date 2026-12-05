@@ -1,6 +1,6 @@
 /**
  *    Name:         ui_dev.h
- *    Description:  saturn's development layer (#261's start of #266): built only with SATURN_DEV_LAYER, drawn on top
+ *    Description:  chevoz's development layer (#261's start of #266): built only with CHEVOZ_DEV_LAYER, drawn on top
  *                  of the user layer, never the other way round.
  *    Version:      0.1.0
  *    Created:      29-11-2026

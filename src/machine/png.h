@@ -1,6 +1,6 @@
 /**
  *    Name:         png.h
- *    Description:  The frame as a PNG (#153), shared by the headless's --png and saturn's gallery (#263).
+ *    Description:  The frame as a PNG (#153), shared by the headless's --png and chevoz's gallery (#263).
  *    Version:      0.2.0
  *    Created:      29-11-2026
  *    Modified:     04-12-2026

@@ -1,6 +1,6 @@
 /**
  *    Name:         sci_out.h
- *    Description:  saturn_headless --sci-out <file> (#149): every character the SH-2s' SCI shifts out, with
+ *    Description:  chevoz_headless --sci-out <file> (#149): every character the SH-2s' SCI shifts out, with
  *                  the frame, the CPU and the cycle its last stop bit ended, one text line each.
  *    Version:      0.1.1
  *    Created:      22-11-2026

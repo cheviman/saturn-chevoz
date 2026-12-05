@@ -1,6 +1,6 @@
 /**
  *    Name:         log_file.h
- *    Description:  saturn's log file (#264): every run writes what the emulator says on std::cerr and std::clog to
+ *    Description:  chevoz's log file (#264): every run writes what the emulator says on std::cerr and std::clog to
  *                  a file in the data folder as well, so a player's bug report carries the log.
  *    Version:      0.1.0
  *    Created:      29-11-2026
@@ -23,9 +23,9 @@ namespace saturn
 namespace app
 {
 	const char* const LOG_FOLDER = "logs";
-	const char* const LOG_FILE = "saturn.log";
+	const char* const LOG_FILE = "chevoz.log";
 	// The run before this one's log, kept beside it: the run that crashed is the one before the report.
-	const char* const LOG_FILE_PREVIOUS = "saturn.previous.log";
+	const char* const LOG_FILE_PREVIOUS = "chevoz.previous.log";
 
 	// A stream buffer that writes each line to the file, prefixed with the wall time "HH:MM:SS.mmm ", and passes
 	// every character on to the stream's own buffer unchanged. Lines from several threads don't mix: a line is
@@ -57,8 +57,8 @@ namespace app
 	{
 	public:
 		~LogFile() { close(); }
-		// Creates <dataFolder>/logs, renames an existing saturn.log to saturn.previous.log (replacing the older one),
-		// opens a new saturn.log and tees std::cerr and std::clog into it. False with the reason in `error` (an
+		// Creates <dataFolder>/logs, renames an existing chevoz.log to chevoz.previous.log (replacing the older one),
+		// opens a new chevoz.log and tees std::cerr and std::clog into it. False with the reason in `error` (an
 		// empty dataFolder is an error: there is nowhere to write).
 		bool open(const std::string& dataFolder, std::string& error);
 		// Writes one line to the file (prefixed like the tees' lines), for what isn't said on a stream: SDL's log.

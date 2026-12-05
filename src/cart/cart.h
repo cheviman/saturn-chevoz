@@ -172,7 +172,7 @@ public:
 
     void formatBackup();
     // Leaves the backup cart as nothing has formatted it yet, so formatting it is the BIOS's own work
-    // (saturn_headless --unformatted, #150).
+    // (chevoz_headless --unformatted, #150).
     void blankBackup();
     bool estaFormatted() const;
     size_t backupUsed() const;

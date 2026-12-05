@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # Name:         backup_images.py
-# Description:  (#150) Checks that saturn_headless keeps both backup memories between runs: run 1 of a disc that
+# Description:  (#150) Checks that chevoz_headless keeps both backup memories between runs: run 1 of a disc that
 #               saves by itself writes the image, run 2 loads it and sees the same bytes, and the controls (no
 #               image, --unformatted, the four cartridge sizes, the usage errors) give what is computed here.
 #               The expected images are computed, never read from a run: the formats are the ones the US BIOS
@@ -12,7 +12,7 @@
 # Modified:     29-11-2026
 # Author:       Sebastian Toyos
 #
-#     py emu/tests/compare/backup_images.py <saturn_headless> <bios file> <roms dir> <work dir> [--frames N]
+#     py emu/tests/compare/backup_images.py <chevoz_headless> <bios file> <roms dir> <work dir> [--frames N]
 #
 # Exit: 0 all checks passed, 1 one failed, 2 usage error.
 
@@ -129,7 +129,7 @@ def check_run(name, headless, roms_dir, cue, frames, bios, options, work_dir):
 
 def main(argv):
 	if len(argv) < 5:
-		sys.stderr.write("usage: py backup_images.py <saturn_headless> <bios file> <roms dir> <work dir> [--frames N]\n")
+		sys.stderr.write("usage: py backup_images.py <chevoz_headless> <bios file> <roms dir> <work dir> [--frames N]\n")
 		return 2
 
 	# Absolute: every run's working folder is the work dir, so a relative path would not reach the files.

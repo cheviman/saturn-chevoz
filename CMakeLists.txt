@@ -6,7 +6,7 @@
 # Author:       Sebastian Toyos
 
 cmake_minimum_required(VERSION 3.20)
-project(saturn_emu LANGUAGES C CXX)
+project(chevoz_emu LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -22,22 +22,22 @@ endif()
 # builds them with it. The runs in between are the builder's own discs, composing every frame (--frame-hashes), as the
 # window does: code the training never ran is optimised for size (docs/decisions.md has the steps and the numbers).
 # Both turn link-time optimisation on, which the profile needs. //? GCC and Clang flags not run here, only MSVC.
-set(SATURN_EMU_PGO "OFF" CACHE STRING "Profile-guided optimisation of the emulator: OFF, GENERATE or USE")
-set_property(CACHE SATURN_EMU_PGO PROPERTY STRINGS OFF GENERATE USE)
-if(NOT SATURN_EMU_PGO STREQUAL "OFF")
-	if(NOT SATURN_EMU_PGO MATCHES "^(GENERATE|USE)$")
-		message(FATAL_ERROR "SATURN_EMU_PGO is OFF, GENERATE or USE, not '${SATURN_EMU_PGO}'")
+set(CHEVOZ_PGO "OFF" CACHE STRING "Profile-guided optimisation of the emulator: OFF, GENERATE or USE")
+set_property(CACHE CHEVOZ_PGO PROPERTY STRINGS OFF GENERATE USE)
+if(NOT CHEVOZ_PGO STREQUAL "OFF")
+	if(NOT CHEVOZ_PGO MATCHES "^(GENERATE|USE)$")
+		message(FATAL_ERROR "CHEVOZ_PGO is OFF, GENERATE or USE, not '${CHEVOZ_PGO}'")
 	endif()
 	set(CMAKE_INTERPROCEDURAL_OPTIMIZATION ON)
 	if(MSVC)
 		# /GENPROFILE writes the profile beside the program, /USEPROFILE reads it from there.
-		if(SATURN_EMU_PGO STREQUAL "GENERATE")
+		if(CHEVOZ_PGO STREQUAL "GENERATE")
 			add_link_options(/GENPROFILE)
 		else()
 			add_link_options(/USEPROFILE)
 		endif()
 	else()
-		string(TOLOWER ${SATURN_EMU_PGO} PGO_STEP)
+		string(TOLOWER ${CHEVOZ_PGO} PGO_STEP)
 		add_compile_options(-fprofile-${PGO_STEP})
 		add_link_options(-fprofile-${PGO_STEP})
 	endif()
@@ -45,8 +45,8 @@ endif()
 
 # The core: no platform dependencies, so the headless runs and the tests build anywhere.
 # vdp1_worker is out: the VDP1 draws in line, on the core's clock (#387). The composition's thread is vdp2_worker,
-# in saturn_machine below (#441): the core has no threads.
-add_library(saturn_core
+# in chevoz_machine below (#441): the core has no threads.
+add_library(chevoz_core
 	src/sh2/sh2.cpp
 	src/scheduler/scheduler.cpp
 	src/scu/scu.cpp
@@ -70,11 +70,11 @@ add_library(saturn_core
 	src/m68k_core/m68k_core_state.cpp
 	src/system_bus/system_bus_state.cpp
 )
-target_include_directories(saturn_core PUBLIC src)
+target_include_directories(chevoz_core PUBLIC src)
 
 # The headless runner and the tests besides the core. recomp/ builds the core alone (#56): its own tests are its own.
-option(SATURN_EMU_PROGRAMS "Build saturn_headless and the emulator's tests" ON)
-if(NOT SATURN_EMU_PROGRAMS)
+option(CHEVOZ_PROGRAMS "Build chevoz_headless and the emulator's tests" ON)
+if(NOT CHEVOZ_PROGRAMS)
 	return()
 endif()
 
@@ -92,11 +92,11 @@ endif()
 # side of the frame-by-frame comparison against the JS.
 # The machine (#261): the chips wired as a console, the frame loop, the BIOS and the disc loader, moved out of the
 # headless so the window runs the same one. One loader, not two.
-add_library(saturn_machine STATIC src/machine/machine.cpp src/machine/chd_disc.cpp src/machine/png.cpp
+add_library(chevoz_machine STATIC src/machine/machine.cpp src/machine/chd_disc.cpp src/machine/png.cpp
 	src/headless/disc_folder.cpp src/headless/audio_out.cpp src/debug/debugger.cpp src/machine/json.cpp
 	src/vdp2_worker/vdp2_worker.cpp)
 find_package(Threads REQUIRED)
-target_link_libraries(saturn_machine PUBLIC saturn_core satdisc_iso Threads::Threads)
+target_link_libraries(chevoz_machine PUBLIC chevoz_core satdisc_iso Threads::Threads)
 
 # CHD disc images (#262) through libchdr, a pinned submodule (BSD-3, CREDITS.md) with its own codecs: LZMA, miniz for
 # deflate, its FLAC (dr_flac) and zstd, all built from the submodule, so the three platforms decode with the same code.
@@ -111,7 +111,7 @@ add_subdirectory(third_party/libchdr EXCLUDE_FROM_ALL)
 if(MSVC)
 	target_compile_options(chdr-static PRIVATE /W3)   # third-party code: not held to the emulator's /W4
 endif()
-target_link_libraries(saturn_machine PRIVATE chdr-static)
+target_link_libraries(chevoz_machine PRIVATE chdr-static)
 
 # satdsp's disassembler (#49), from tools/ as it is, as satdisc's image builder: the headless shows the SCU DSP's
 # program in its dumps and its trace in the words its author wrote it in. MIT, which GPL v2 or later code can carry.
@@ -123,68 +123,68 @@ if(MSVC)
 	target_compile_definitions(satdsp_dis PRIVATE _CRT_SECURE_NO_WARNINGS)
 endif()
 
-add_executable(saturn_headless src/headless/headless.cpp src/headless/frame_io.cpp src/headless/smem_io.cpp src/headless/sci_out.cpp src/headless/mednafen_debug.cpp src/headless/vdp2_reads.cpp src/headless/scsp_keys.cpp src/headless/scu_dsp_out.cpp src/headless/mcp.cpp)
-target_link_libraries(saturn_headless PRIVATE saturn_machine satdsp_dis)
+add_executable(chevoz_headless src/headless/headless.cpp src/headless/frame_io.cpp src/headless/smem_io.cpp src/headless/sci_out.cpp src/headless/mednafen_debug.cpp src/headless/vdp2_reads.cpp src/headless/scsp_keys.cpp src/headless/scu_dsp_out.cpp src/headless/mcp.cpp)
+target_link_libraries(chevoz_headless PRIVATE chevoz_machine satdsp_dis)
 # --mcp reads its messages on a thread of its own (#11).
 find_package(Threads REQUIRED)
-target_link_libraries(saturn_headless PRIVATE Threads::Threads)
+target_link_libraries(chevoz_headless PRIVATE Threads::Threads)
 
 enable_testing()
 
 # The debugging core (#11): a run observed at every frame (every region read, the registers, the screenshot) gives
 # the same machine as a run nobody looks at; one written byte, the control, doesn't.
 add_executable(test_debug_observe tests/debug/observe.cpp)
-target_link_libraries(test_debug_observe PRIVATE saturn_machine)
+target_link_libraries(test_debug_observe PRIVATE chevoz_machine)
 add_test(NAME debug_observe COMMAND test_debug_observe ${CMAKE_CURRENT_BINARY_DIR}/debug-observe-test)
 
 # The SH-2 against htmlsaturn's oracle (the reference pseudocode, exported to a case file).
 add_executable(test_sh2_oracle tests/sh2/oracle.cpp)
-target_link_libraries(test_sh2_oracle PRIVATE saturn_core)
+target_link_libraries(test_sh2_oracle PRIVATE chevoz_core)
 add_test(NAME sh2_oracle COMMAND test_sh2_oracle ${CMAKE_CURRENT_SOURCE_DIR}/tests/sh2/oracle-cases.txt)
 
 # The SH-2's SCI transmitter (#149): each character at the cycle the SH7604 manual's bit-rate formula gives,
 # worked out in the test from the manual and not read back from the emulator. Needs no exported file.
 add_executable(test_sh2_sci tests/sh2/sci.cpp)
-target_link_libraries(test_sh2_sci PRIVATE saturn_core)
+target_link_libraries(test_sh2_sci PRIVATE chevoz_core)
 add_test(NAME sh2_sci COMMAND test_sh2_sci)
 
 # The SH-2's idle skip against its timers (#155): runDry stops one cycle before the FRT's and the WDT's
 # next event, a whole turn away when the counter already sits on one. Needs no exported file.
 add_executable(test_sh2_rundry_timers tests/sh2/rundry_timers.cpp)
-target_link_libraries(test_sh2_rundry_timers PRIVATE saturn_core)
+target_link_libraries(test_sh2_rundry_timers PRIVATE chevoz_core)
 add_test(NAME sh2_rundry_timers COMMAND test_sh2_rundry_timers)
 
 # The SH-2 bus state controller's refresh timer (#229): RTCNT at RTCSR's clock, CMF and RTCNT back to 0 on the
 # match with RTCOR, the CMI request while CMF and CMIE are 1 and the H'A55A write key, worked out in the test
 # from the SH7604 hardware manual's section 7. Needs no exported file.
 add_executable(test_sh2_refresh tests/sh2/refresh.cpp)
-target_link_libraries(test_sh2_refresh PRIVATE saturn_core)
+target_link_libraries(test_sh2_refresh PRIVATE chevoz_core)
 add_test(NAME sh2_refresh COMMAND test_sh2_refresh)
 
 # The SH-2 FRT's status flags (#327): each is cleared by a 0 only after it was read as 1, so one raised between a
 # program's read and its write of FTCSR stays, from the SH7604 hardware manual's 11.2.5. Needs no exported file.
 add_executable(test_sh2_ftcsr tests/sh2/ftcsr.cpp)
-target_link_libraries(test_sh2_ftcsr PRIVATE saturn_core)
+target_link_libraries(test_sh2_ftcsr PRIVATE chevoz_core)
 add_test(NAME sh2_ftcsr COMMAND test_sh2_ftcsr)
 
 # The SH-2 FRT's TEMP (#313): FRC, OCRA/OCRB and FICR go through one 8-bit register, so FRC's two byte reads are one
 # count across a carry of its lower byte, from the SH7604 hardware manual's 11.3. Needs no exported file.
 add_executable(test_sh2_frt_temp tests/sh2/frt_temp.cpp)
-target_link_libraries(test_sh2_frt_temp PRIVATE saturn_core)
+target_link_libraries(test_sh2_frt_temp PRIVATE chevoz_core)
 add_test(NAME sh2_frt_temp COMMAND test_sh2_frt_temp)
 
 # The SH-2's other status flags (#360): SSR's, WTCSR's OVF, RSTCSR's WOVF, CHCR's TE and DMAOR's AE and NMIF are each
 # cleared by a 0 only after they were read as 1, and FTCSR's rule holds for a word written at H'FE10, from the SH7604
 # hardware manual's 9.2, 12.2 and 13.2.7. Needs no exported file.
 add_executable(test_sh2_status_flags tests/sh2/status_flags.cpp)
-target_link_libraries(test_sh2_status_flags PRIVATE saturn_core)
+target_link_libraries(test_sh2_status_flags PRIVATE chevoz_core)
 add_test(NAME sh2_status_flags COMMAND test_sh2_status_flags)
 
 # The SH-2's on-chip interrupt requests (#268): each a level held while its flag and enable bit are 1, so a handler
 # that returns without clearing the flag is taken again and a flag or enable cleared before service withdraws it, and
 # within a level table 5.4's order, from the SH7604 hardware manual's 5.2.5 and table 5.4. Needs no exported file.
 add_executable(test_sh2_irq_level tests/sh2/irq_level.cpp)
-target_link_libraries(test_sh2_irq_level PRIVATE saturn_core)
+target_link_libraries(test_sh2_irq_level PRIVATE chevoz_core)
 add_test(NAME sh2_irq_level COMMAND test_sh2_irq_level)
 
 # The SH-2's exceptions of a program's error (#72): address errors (vectors 9 and 10) and undefined code
@@ -192,7 +192,7 @@ add_test(NAME sh2_irq_level COMMAND test_sh2_irq_level)
 # manual's section 4; every one of the 65,536 codes against the manual's instruction codes. Needs no
 # exported file.
 add_executable(test_sh2_exceptions tests/sh2/exceptions.cpp)
-target_link_libraries(test_sh2_exceptions PRIVATE saturn_core)
+target_link_libraries(test_sh2_exceptions PRIVATE chevoz_core)
 add_test(NAME sh2_exceptions COMMAND test_sh2_exceptions)
 
 # The SH-2's user break controller (#213): the examples of the SH7604 hardware manual's 6.3.6 with their
@@ -200,31 +200,31 @@ add_test(NAME sh2_exceptions COMMAND test_sh2_exceptions)
 # the reserved bits and the mode compatible with the SH7000 series; the PC stacked is 6.3.5's. Needs no
 # exported file.
 add_executable(test_sh2_ubc tests/sh2/ubc.cpp)
-target_link_libraries(test_sh2_ubc PRIVATE saturn_core)
+target_link_libraries(test_sh2_ubc PRIVATE chevoz_core)
 add_test(NAME sh2_ubc COMMAND test_sh2_ubc)
 
 # The SH-2's cache holds data (#116): the stale read across two CPUs, OD, TW, the LRU, TAS.B and CCR's landing.
 add_executable(test_sh2_cache tests/sh2/cache.cpp)
-target_link_libraries(test_sh2_cache PRIVATE saturn_core)
+target_link_libraries(test_sh2_cache PRIVATE chevoz_core)
 add_test(NAME sh2_cache COMMAND test_sh2_cache)
 
 # No interrupt is accepted right after LDC, STC, LDS or STS (#413): each kind of request on that boundary, beside its
 # control after an ordinary instruction. Needs no exported file.
 add_executable(test_sh2_irq_hold tests/sh2/irq_hold.cpp)
-target_link_libraries(test_sh2_irq_hold PRIVATE saturn_core)
+target_link_libraries(test_sh2_irq_hold PRIVATE chevoz_core)
 add_test(NAME sh2_irq_hold COMMAND test_sh2_irq_hold)
 
 # The SH-2's fetch page shortcut on the system bus (#231): SystemBus sets Bus::pages each time it builds its page
 # table, so a fetch of code in work RAM with the cache off skips the bus's readWord, and it costs the same cycles as
 # through it. Needs no exported file.
 add_executable(test_sh2_fetch_pages tests/sh2/fetch_pages.cpp)
-target_link_libraries(test_sh2_fetch_pages PRIVATE saturn_core)
+target_link_libraries(test_sh2_fetch_pages PRIVATE chevoz_core)
 add_test(NAME sh2_fetch_pages COMMAND test_sh2_fetch_pages)
 
 # The SH-2 against htmlsaturn's SH-2 on every opcode. The case file is generated (48 MB, not in the
 # repo): node tests/sh2/export-differential.mjs <htmlsaturn> build/sh2-differential.txt
 add_executable(test_sh2_differential tests/sh2/differential.cpp)
-target_link_libraries(test_sh2_differential PRIVATE saturn_core)
+target_link_libraries(test_sh2_differential PRIVATE chevoz_core)
 if(EXISTS ${CMAKE_CURRENT_BINARY_DIR}/sh2-differential.txt)
 	add_test(NAME sh2_differential COMMAND test_sh2_differential ${CMAKE_CURRENT_BINARY_DIR}/sh2-differential.txt)
 endif()
@@ -232,7 +232,7 @@ endif()
 # The 68000 against htmlsaturn's EstyJs core on every opcode. The case file is generated (not in the
 # repo): node tests/m68k/export-differential.mjs <htmlsaturn> build/m68k-differential.txt
 add_executable(test_m68k_differential tests/m68k/differential.cpp)
-target_link_libraries(test_m68k_differential PRIVATE saturn_core)
+target_link_libraries(test_m68k_differential PRIVATE chevoz_core)
 if(EXISTS ${CMAKE_CURRENT_BINARY_DIR}/m68k-differential.txt)
 	add_test(NAME m68k_differential COMMAND test_m68k_differential ${CMAKE_CURRENT_BINARY_DIR}/m68k-differential.txt)
 endif()
@@ -240,7 +240,7 @@ endif()
 # The SCSP DSP's float conversions against htmlsaturn's. The case file is generated (not in the
 # repo): node tests/scsp/export-dspfloat.mjs <htmlsaturn> build/scsp-dspfloat.txt
 add_executable(test_scsp_dspfloat tests/scsp/dspfloat.cpp)
-target_link_libraries(test_scsp_dspfloat PRIVATE saturn_core)
+target_link_libraries(test_scsp_dspfloat PRIVATE chevoz_core)
 if(EXISTS ${CMAKE_CURRENT_BINARY_DIR}/scsp-dspfloat.txt)
 	add_test(NAME scsp_dspfloat COMMAND test_scsp_dspfloat ${CMAKE_CURRENT_BINARY_DIR}/scsp-dspfloat.txt)
 endif()
@@ -248,24 +248,24 @@ endif()
 # The SCSP's envelope against the console's measured times (#202): the attack's curve and length, the decays' and
 # the release's step, the key rate scale.
 add_executable(test_scsp_envelope tests/scsp/envelope.cpp)
-target_link_libraries(test_scsp_envelope PRIVATE saturn_core)
+target_link_libraries(test_scsp_envelope PRIVATE chevoz_core)
 add_test(NAME scsp_envelope COMMAND test_scsp_envelope)
 
 # The SCSP's slots against ST-077-R2 (#277), each case naming its page: EGHOLD, LPSLNK and the key rate scale on
 # every rate; the LFO's waves, depths, rates, reset and noise; FM's sources and shift; the data sources; TL and the
 # mixer's levels and pans.
 add_executable(test_scsp_slots tests/scsp/slots.cpp)
-target_link_libraries(test_scsp_slots PRIVATE saturn_core)
+target_link_libraries(test_scsp_slots PRIVATE chevoz_core)
 add_test(NAME scsp_slots COMMAND test_scsp_slots)
 
 # The SCSP's timers, interrupts and MIDI flags against ST-077-R2 (#277), through the bus.
 add_executable(test_scsp_timers tests/scsp/timers.cpp)
-target_link_libraries(test_scsp_timers PRIVATE saturn_core)
+target_link_libraries(test_scsp_timers PRIVATE chevoz_core)
 add_test(NAME scsp_timers COMMAND test_scsp_timers)
 # The SCSP's write-only bits read 0 (#291, ST-077-R2 p. 35): each one written and read back through the 68000's and
 # the SH-2's reads; the readable bits beside them are the control.
 add_executable(test_scsp_readback tests/scsp/readback.cpp)
-target_link_libraries(test_scsp_readback PRIVATE saturn_core)
+target_link_libraries(test_scsp_readback PRIVATE chevoz_core)
 add_test(NAME scsp_readback COMMAND test_scsp_readback)
 
 # VDP2 8x8 and 16x16 cells, flipped and not, on NBG0 and RBG0, against htmlsaturn's frame (#64). The case
@@ -273,10 +273,10 @@ add_test(NAME scsp_readback COMMAND test_scsp_readback)
 # The VDP2's cycle patterns and ZMCTL (#130): scenes whose answers come from ST-058-R2's tables, no case file.
 # Built with -DVDP2_CYCLES_FRAMES_ONLY against the core before #130 it checks only the frames, and fails: the control.
 add_executable(test_vdp2_cycles tests/vdp2/cycles.cpp)
-target_link_libraries(test_vdp2_cycles PRIVATE saturn_core)
+target_link_libraries(test_vdp2_cycles PRIVATE chevoz_core)
 add_test(NAME vdp2_cycles COMMAND test_vdp2_cycles)
 add_executable(test_vdp2_cells tests/vdp2/cells.cpp)
-target_link_libraries(test_vdp2_cells PRIVATE saturn_core)
+target_link_libraries(test_vdp2_cells PRIVATE chevoz_core)
 if(EXISTS ${CMAKE_CURRENT_BINARY_DIR}/vdp2-cells.txt)
 	add_test(NAME vdp2_cells COMMAND test_vdp2_cells ${CMAKE_CURRENT_BINARY_DIR}/vdp2-cells.txt)
 endif()
@@ -285,13 +285,13 @@ endif()
 # plane, a table changed between lines moves the lines below when RPRCTL reads Xst again, and a 2-word
 # coefficient's line colour data colours each line; each with its control.
 add_executable(test_vdp2_rotation tests/vdp2/rotation.cpp)
-target_link_libraries(test_vdp2_rotation PRIVATE saturn_core)
+target_link_libraries(test_vdp2_rotation PRIVATE chevoz_core)
 add_test(NAME vdp2_rotation COMMAND test_vdp2_rotation)
 
 # The VDP2's window and color offset rules against frames worked out by hand from ST-058-R2 (#132): the
 # sprite window, the color offset after color calculation, and the normal window the chip invalidates.
 add_executable(test_vdp2_window_offset tests/vdp2/window_offset.cpp)
-target_link_libraries(test_vdp2_window_offset PRIVATE saturn_core)
+target_link_libraries(test_vdp2_window_offset PRIVATE chevoz_core)
 add_test(NAME vdp2_window_offset COMMAND test_vdp2_window_offset)
 
 # The sprite layer against frames worked out by hand from ST-058-R2: its color offset after its color calculation
@@ -299,20 +299,20 @@ add_test(NAME vdp2_window_offset COMMAND test_vdp2_window_offset)
 # color screen under it (#168). Built with -DSPRITE_LAYER_BEFORE_157_159 or -DSPRITE_LAYER_BEFORE_168 against the core
 # before them it fails the feature scenes and passes the controls.
 add_executable(test_vdp2_sprite_layer tests/vdp2/sprite_layer.cpp)
-target_link_libraries(test_vdp2_sprite_layer PRIVATE saturn_core)
+target_link_libraries(test_vdp2_sprite_layer PRIVATE chevoz_core)
 add_test(NAME vdp2_sprite_layer COMMAND test_vdp2_sprite_layer)
 
 # The back screen and line color screen tables read for the height the frame is drawn at (#170): TVMD's vertical
 # resolution changed between two frames, the second frame's lines past the old height against the tables' entries
 # for them, worked out by hand from ST-058-R2 (Figures 7.2 and 7.4, pp.173-175).
 add_executable(test_vdp2_line_tables tests/vdp2/line_tables.cpp)
-target_link_libraries(test_vdp2_line_tables PRIVATE saturn_core)
+target_link_libraries(test_vdp2_line_tables PRIVATE chevoz_core)
 add_test(NAME vdp2_line_tables COMMAND test_vdp2_line_tables)
 
-# saturn's game library (#263): discs made by the test, their IP.BIN read through machine::peekDisc, the cache that
+# chevoz's game library (#263): discs made by the test, their IP.BIN read through machine::peekDisc, the cache that
 # keeps a second start from opening any disc, and the state kept per game. No window: library.cpp needs no SDL.
 add_executable(test_app_library tests/app/library.cpp src/app/library.cpp)
-target_link_libraries(test_app_library PRIVATE saturn_machine)
+target_link_libraries(test_app_library PRIVATE chevoz_machine)
 add_test(NAME app_library COMMAND test_app_library ${CMAKE_CURRENT_BINARY_DIR}/library-test)
 
 # The VDP2's composition against frames worked out by hand from ST-058-R2 (#274): bitmaps of NBG0 and NBG1, NBG2
@@ -321,27 +321,27 @@ add_test(NAME app_library COMMAND test_app_library ${CMAKE_CURRENT_BINARY_DIR}/l
 # and its disable bit, normal shadow and the back screen; the sprite as one of the images (#294); each case names
 # its page. Built with -DCOMPOSE_BEFORE_294 against the core before #294 it fails the #294 scenes.
 add_executable(test_vdp2_compose tests/vdp2/compose.cpp)
-target_link_libraries(test_vdp2_compose PRIVATE saturn_core)
+target_link_libraries(test_vdp2_compose PRIVATE chevoz_core)
 add_test(NAME vdp2_compose COMMAND test_vdp2_compose)
 # The frame with the display off (#249): TVMD DISP 0 gives the frame TVMD's other bits size, all of it the blanking's
 # colour with no screen or sprite, under BDCLMD 0 and 1; the control is the same scene with DISP 1.
 add_executable(test_vdp2_display_off tests/vdp2/display_off.cpp)
-target_link_libraries(test_vdp2_display_off PRIVATE saturn_core)
+target_link_libraries(test_vdp2_display_off PRIVATE chevoz_core)
 add_test(NAME vdp2_display_off COMMAND test_vdp2_display_off)
 # VCNT counts from the display's first line (#357): 0 there and the display's line count on the V blank's first, in
 # each VRESO, on NTSC and PAL, and in double-density interlace. The control is the count from VBlank-IN.
 add_executable(test_vdp2_vcounter tests/vdp2/vcounter.cpp)
-target_link_libraries(test_vdp2_vcounter PRIVATE saturn_core)
+target_link_libraries(test_vdp2_vcounter PRIVATE chevoz_core)
 add_test(NAME vdp2_vcounter COMMAND test_vdp2_vcounter)
 # The composition on its own thread (#441): the frame it hands over is composeOn()'s of the state submit() copied,
 # writes made after submit() never reach it, and the control, the same write made before, changes the hash.
 add_executable(test_vdp2_compose_thread tests/vdp2/compose_thread.cpp)
-target_link_libraries(test_vdp2_compose_thread PRIVATE saturn_machine)
+target_link_libraries(test_vdp2_compose_thread PRIVATE chevoz_machine)
 add_test(NAME vdp2_compose_thread COMMAND test_vdp2_compose_thread)
 # The VDP2's read-only registers keep no write (#363): different writes to TVSTAT, VER, HCNT and VCNT leave the same
 # register bank (what --dump writes), and reads of any size give the status; the control is a writable register.
 add_executable(test_vdp2_read_only_regs tests/vdp2/read_only_regs.cpp)
-target_link_libraries(test_vdp2_read_only_regs PRIVATE saturn_core)
+target_link_libraries(test_vdp2_read_only_regs PRIVATE chevoz_core)
 add_test(NAME vdp2_read_only_regs COMMAND test_vdp2_read_only_regs)
 
 # The VDP1's high-speed shrink against ST-013-R3 (#133) and the dots a scaled sprite shows without it (#165):
@@ -350,7 +350,7 @@ add_test(NAME vdp2_read_only_regs COMMAND test_vdp2_read_only_regs)
 # checked against the same sprite without it, and the last line hashes control scenes #165 doesn't change. The
 # case file is generated (not in the repo): py tests/vdp1/hss.py build/vdp1-hss.txt
 add_executable(test_vdp1_hss tests/vdp1/hss.cpp)
-target_link_libraries(test_vdp1_hss PRIVATE saturn_core)
+target_link_libraries(test_vdp1_hss PRIVATE chevoz_core)
 if(EXISTS ${CMAKE_CURRENT_BINARY_DIR}/vdp1-hss.txt)
 	add_test(NAME vdp1_hss COMMAND test_vdp1_hss ${CMAKE_CURRENT_BINARY_DIR}/vdp1-hss.txt)
 endif()
@@ -359,19 +359,19 @@ endif()
 # commands of a frame, or after the switch, they wait for the next one; written before it, they change the next
 # frame (the controls).
 add_executable(test_vdp1_fbcr_latch tests/vdp1/fbcr_latch.cpp)
-target_link_libraries(test_vdp1_fbcr_latch PRIVATE saturn_core)
+target_link_libraries(test_vdp1_fbcr_latch PRIVATE chevoz_core)
 add_test(NAME vdp1_fbcr_latch COMMAND test_vdp1_fbcr_latch)
 
 # The drawing commands against ST-013-R3 (#273): scenes worked out by hand from the manual, each case naming its
 # page and figure, the whole draw bank compared word for word with what the manual says.
 add_executable(test_vdp1_commands tests/vdp1/commands.cpp)
-target_link_libraries(test_vdp1_commands PRIVATE saturn_core)
+target_link_libraries(test_vdp1_commands PRIVATE chevoz_core)
 add_test(NAME vdp1_commands COMMAND test_vdp1_commands)
 
 # Shapes whose lines run over 999 dots inside the vertex range -1024..1023 are drawn (ST-013-R3 p.105, #146), the
 # console's quad of #145 among them; the 999-dot shapes are the control.
 add_executable(test_vdp1_long_shapes tests/vdp1/long_shapes.cpp)
-target_link_libraries(test_vdp1_long_shapes PRIVATE saturn_core)
+target_link_libraries(test_vdp1_long_shapes PRIVATE chevoz_core)
 add_test(NAME vdp1_long_shapes COMMAND test_vdp1_long_shapes)
 
 # A palette sprite keeps color RAM mode 2's 8 bits a channel, alone and through color calculation (ST-058-R2 p.42,
@@ -379,17 +379,17 @@ add_test(NAME vdp1_long_shapes COMMAND test_vdp1_long_shapes)
 # The VDP1's drawing takes its list's time (#387): an SH-2 program starts it with PTMR and counts to its draw end;
 # longer lists end later, one longer than a field is cut by the change or, with none, ends in the next field.
 add_executable(test_vdp1_draw_time tests/vdp1/draw_time.cpp)
-target_link_libraries(test_vdp1_draw_time PRIVATE saturn_machine)
+target_link_libraries(test_vdp1_draw_time PRIVATE chevoz_machine)
 add_test(NAME vdp1_draw_time COMMAND test_vdp1_draw_time)
 add_executable(test_vdp1_cram_mode2 tests/vdp1/cram_mode2.cpp)
-target_link_libraries(test_vdp1_cram_mode2 PRIVATE saturn_core)
+target_link_libraries(test_vdp1_cram_mode2 PRIVATE chevoz_core)
 add_test(NAME vdp1_cram_mode2 COMMAND test_vdp1_cram_mode2)
 
 # The CD reader's directory listing against htmlsaturn's (#67): files of size 0 in the root and in a
 # subdirectory stay listed. The image and its listing are generated (not in the repo):
 # node tests/cd/export-listing.mjs <htmlsaturn> build/cd-listing.txt
 add_executable(test_cd_listing tests/cd/listing.cpp)
-target_link_libraries(test_cd_listing PRIVATE saturn_core)
+target_link_libraries(test_cd_listing PRIVATE chevoz_core)
 if(EXISTS ${CMAKE_CURRENT_BINARY_DIR}/cd-listing.txt)
 	add_test(NAME cd_listing COMMAND test_cd_listing ${CMAKE_CURRENT_BINARY_DIR}/cd-listing.txt)
 endif()
@@ -398,7 +398,7 @@ endif()
 # CD reader serves from it are the .iso satdisc writes with the same SOURCE_DATE_EPOCH. disc_folder.py makes the
 # folders and runs satdisc, built here from tools/ as it is so the test needs no other build.
 add_executable(test_cd_disc_folder tests/cd/disc_folder.cpp src/headless/disc_folder.cpp)
-target_link_libraries(test_cd_disc_folder PRIVATE saturn_core satdisc_iso)
+target_link_libraries(test_cd_disc_folder PRIVATE chevoz_core satdisc_iso)
 add_executable(satdisc ${SATDISC_DIR}/satdisc.c)
 target_link_libraries(satdisc PRIVATE satdisc_iso)
 set_target_properties(satdisc PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
@@ -407,12 +407,12 @@ if(MSVC)
 endif()
 find_package(Python3 COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
-	# saturn_headless --mcp driven as an MCP client drives it (#11): its RAM reads against --dump's and --trace's
+	# chevoz_headless --mcp driven as an MCP client drives it (#11): its RAM reads against --dump's and --trace's
 	# bytes of the same frame, its screenshot against --png's file; the control must find them apart.
 	add_test(NAME debug_mcp COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/debug/mcp.py
-		$<TARGET_FILE:saturn_headless> ${CMAKE_CURRENT_BINARY_DIR}/debug-mcp-test)
+		$<TARGET_FILE:chevoz_headless> ${CMAKE_CURRENT_BINARY_DIR}/debug-mcp-test)
 	add_test(NAME debug_mcp_control COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/debug/mcp.py
-		$<TARGET_FILE:saturn_headless> ${CMAKE_CURRENT_BINARY_DIR}/debug-mcp-control --control)
+		$<TARGET_FILE:chevoz_headless> ${CMAKE_CURRENT_BINARY_DIR}/debug-mcp-control --control)
 	add_test(NAME cd_disc_folder COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/cd/disc_folder.py
 		$<TARGET_FILE:satdisc> $<TARGET_FILE:test_cd_disc_folder>)
 endif()
@@ -421,23 +421,23 @@ endif()
 # writes) gives the bins the test works out again, and through loadCue the same tracks and every sector the
 # .cue/.bin gives; a copy with a byte of its hunks broken stops with DiscError, the undamaged copy is the control.
 add_executable(test_cd_chd tests/cd/chd.cpp)
-target_link_libraries(test_cd_chd PRIVATE saturn_machine)
+target_link_libraries(test_cd_chd PRIVATE chevoz_machine)
 add_test(NAME cd_chd COMMAND test_cd_chd ${CMAKE_CURRENT_SOURCE_DIR}/tests/cd/chd_fixture.chd)
 
 # The CD block's CR1-CR4 are two sets of latches (#232): what the host writes is not what it reads back, and a
 # periodic report the block writes between the host's CR3 and CR4 does not change the command the block takes. And
 # the rows of sdk/tests/cr_latches against the console's answers (#234), open until the console has answered.
 add_executable(test_cd_cr_latches tests/cd/cr_latches.cpp)
-target_link_libraries(test_cd_cr_latches PRIVATE saturn_core)
+target_link_libraries(test_cd_cr_latches PRIVATE chevoz_core)
 add_test(NAME cd_cr_latches COMMAND test_cd_cr_latches)
 
 # Its control (#234): the same test built against the core before 1fd8da5, one set of latches, which must fail where
 # one set differs from two and give what that core gave the disc. The core is an emu/ folder of that commit, outside
-# this tree: git worktree add --detach <dir> 1fd8da5^, then -DSATURN_EMU_CORE_BEFORE_1FD8DA5=<dir>/emu.
-set(SATURN_EMU_CORE_BEFORE_1FD8DA5 "" CACHE PATH "emu/ of the commit before 1fd8da5, for cd_cr_latches' control")
-if(SATURN_EMU_CORE_BEFORE_1FD8DA5)
-	set(_before "${SATURN_EMU_CORE_BEFORE_1FD8DA5}/src")
-	add_library(saturn_core_before_1fd8da5 STATIC
+# this tree: git worktree add --detach <dir> 1fd8da5^, then -DCHEVOZ_CORE_BEFORE_1FD8DA5=<dir>/emu.
+set(CHEVOZ_CORE_BEFORE_1FD8DA5 "" CACHE PATH "emu/ of the commit before 1fd8da5, for cd_cr_latches' control")
+if(CHEVOZ_CORE_BEFORE_1FD8DA5)
+	set(_before "${CHEVOZ_CORE_BEFORE_1FD8DA5}/src")
+	add_library(chevoz_core_before_1fd8da5 STATIC
 		${_before}/sh2/sh2.cpp
 		${_before}/scheduler/scheduler.cpp
 		${_before}/scu/scu.cpp
@@ -450,10 +450,10 @@ if(SATURN_EMU_CORE_BEFORE_1FD8DA5)
 		${_before}/m68k_core/m68k_core.cpp
 		${_before}/system_bus/system_bus.cpp
 	)
-	target_include_directories(saturn_core_before_1fd8da5 PUBLIC ${_before})
+	target_include_directories(chevoz_core_before_1fd8da5 PUBLIC ${_before})
 	add_executable(test_cd_cr_latches_control tests/cd/cr_latches.cpp)
 	target_compile_definitions(test_cd_cr_latches_control PRIVATE CR_LATCHES_CONTROL=1)
-	target_link_libraries(test_cd_cr_latches_control PRIVATE saturn_core_before_1fd8da5)
+	target_link_libraries(test_cd_cr_latches_control PRIVATE chevoz_core_before_1fd8da5)
 	add_test(NAME cd_cr_latches_control COMMAND test_cd_cr_latches_control)
 endif()
 
@@ -461,7 +461,7 @@ endif()
 # bus accesses, Data RAM and registers (#63). The case file is generated (not in the repo):
 # node tests/scu/export-dma.mjs <htmlsaturn> build/scu-dsp-dma.txt
 add_executable(test_scu_dsp_dma tests/scu/dma.cpp)
-target_link_libraries(test_scu_dsp_dma PRIVATE saturn_core)
+target_link_libraries(test_scu_dsp_dma PRIVATE chevoz_core)
 if(EXISTS ${CMAKE_CURRENT_BINARY_DIR}/scu-dsp-dma.txt)
 	add_test(NAME scu_dsp_dma COMMAND test_scu_dsp_dma ${CMAKE_CURRENT_BINARY_DIR}/scu-dsp-dma.txt)
 endif()
@@ -470,27 +470,27 @@ endif()
 # so a conditional JMP or MVI tests the last operation's flags. The expected registers, flags and Data RAM are
 # worked out from the SCU User's Manual's command pages (htmlsaturn still runs the ALU on every word).
 add_executable(test_scu_dsp_alu tests/scu/alu.cpp)
-target_link_libraries(test_scu_dsp_alu PRIVATE saturn_core)
+target_link_libraries(test_scu_dsp_alu PRIVATE chevoz_core)
 add_test(NAME scu_dsp_alu COMMAND test_scu_dsp_alu)
 # The SCU DSP's step hook (#49): it sees every command executed, in order, and changes nothing of the run.
 add_executable(test_scu_dsp_step_hook tests/scu/step_hook.cpp)
-target_link_libraries(test_scu_dsp_step_hook PRIVATE saturn_core)
+target_link_libraries(test_scu_dsp_step_hook PRIVATE chevoz_core)
 add_test(NAME scu_dsp_step_hook COMMAND test_scu_dsp_step_hook)
 
 # The SCU's DMA levels 0-2, its interrupt controller and its timers 0 and 1, against the SCU User's Manual (third
 # version) and Sega's SCU bulletin (items 01-36) and Technical Bulletin #39 (#275): each case names its page or item.
 add_executable(test_scu_dma_levels tests/scu/dma_levels.cpp)
-target_link_libraries(test_scu_dma_levels PRIVATE saturn_core)
+target_link_libraries(test_scu_dma_levels PRIVATE chevoz_core)
 add_test(NAME scu_dma_levels COMMAND test_scu_dma_levels)
 add_executable(test_scu_interrupts tests/scu/interrupts.cpp)
-target_link_libraries(test_scu_interrupts PRIVATE saturn_core)
+target_link_libraries(test_scu_interrupts PRIVATE chevoz_core)
 add_test(NAME scu_interrupts COMMAND test_scu_interrupts)
 add_executable(test_scu_timers tests/scu/timers.cpp)
-target_link_libraries(test_scu_timers PRIVATE saturn_core)
+target_link_libraries(test_scu_timers PRIVATE chevoz_core)
 add_test(NAME scu_timers COMMAND test_scu_timers)
 # The SCU DMA's time (#326): a transfer ends when its destination has taken its writes, one level at a time.
 add_executable(test_scu_dma_timing tests/scu/dma_timing.cpp)
-target_link_libraries(test_scu_dma_timing PRIVATE saturn_core)
+target_link_libraries(test_scu_dma_timing PRIVATE chevoz_core)
 add_test(NAME scu_dma_timing COMMAND test_scu_dma_timing)
 
 # The SMPC's peripheral ports as ST-169-R1 section 3.3 and Sega's peripheral bulletins describe them (#74): each
@@ -498,41 +498,41 @@ add_test(NAME scu_dma_timing COMMAND test_scu_dma_timing)
 # NPE, the 0-byte port mode, and the Stunner's lines in SH-2 direct mode and its H/V latch; the expected bytes are
 # written from the manual's tables.
 add_executable(test_smpc_peripherals tests/smpc/peripherals.cpp)
-target_link_libraries(test_smpc_peripherals PRIVATE saturn_core)
+target_link_libraries(test_smpc_peripherals PRIVATE chevoz_core)
 add_test(NAME smpc_peripherals COMMAND test_smpc_peripherals)
 
 # The SMPC's commands checked against ST-169-R1 (#276): OREG31, SF, the effect and the time of each one.
 add_executable(test_smpc_commands tests/smpc/commands.cpp)
-target_link_libraries(test_smpc_commands PRIVATE saturn_machine)   # SYSRES and the clock change need every chip (#278, #279)
+target_link_libraries(test_smpc_commands PRIVATE chevoz_machine)   # SYSRES and the clock change need every chip (#278, #279)
 add_test(NAME smpc_commands COMMAND test_smpc_commands)
 
 # The machine powers on again in one process (#332): two SH-2 programs written here stand for the BIOS; the first
 # one powered on again after the other ends every field as at its first power-on, the process's own start. Each
 # order once, so each program is the reference of a process.
 add_executable(test_machine_power_on_again tests/machine/power_on_again.cpp)
-target_link_libraries(test_machine_power_on_again PRIVATE saturn_machine)
+target_link_libraries(test_machine_power_on_again PRIVATE chevoz_machine)
 add_test(NAME machine_power_on_again_ab COMMAND test_machine_power_on_again ab)
 add_test(NAME machine_power_on_again_ba COMMAND test_machine_power_on_again ba)
 # The bus's RAMs start zeroed wherever it is built (#295): a bus constructed over dirty memory reads zeros in work
 # RAM-H and -L, the sound RAM and the BIOS ROM; VDP1 VRAM, zeroed before too, is the control.
 add_executable(test_machine_ram_power_on tests/machine/ram_power_on.cpp)
-target_link_libraries(test_machine_ram_power_on PRIVATE saturn_core)
+target_link_libraries(test_machine_ram_power_on PRIVATE chevoz_core)
 add_test(NAME machine_ram_power_on COMMAND test_machine_ram_power_on)
 
 # A save state as untrusted input (#333): every field a chip takes as an index, a count or a length, out of range, is
 # refused and the machine stays as it was.
 add_executable(test_machine_state_corrupt tests/machine/state_corrupt.cpp)
-target_link_libraries(test_machine_state_corrupt PRIVATE saturn_machine)
+target_link_libraries(test_machine_state_corrupt PRIVATE chevoz_machine)
 add_test(NAME machine_state_corrupt COMMAND test_machine_state_corrupt ${CMAKE_CURRENT_BINARY_DIR})
 # The scheduler's events at their own cycle (#418): an SH-2 program stands for the BIOS and sets an SCU DMA level on
 # V-Blank-IN, V-Blank-OUT and timer 0; each transfer's first write starts on its event's cycle.
 add_executable(test_machine_event_cycle tests/machine/event_cycle.cpp)
-target_link_libraries(test_machine_event_cycle PRIVATE saturn_machine)
+target_link_libraries(test_machine_event_cycle PRIVATE chevoz_machine)
 add_test(NAME machine_event_cycle COMMAND test_machine_event_cycle)
 
 # The time per frame of a crashed program (#318): both SH-2s in an exception loop, R15 walking down.
 add_executable(test_machine_exception_storm tests/machine/exception_storm.cpp)
-target_link_libraries(test_machine_exception_storm PRIVATE saturn_machine)
+target_link_libraries(test_machine_exception_storm PRIVATE chevoz_machine)
 add_test(NAME machine_exception_storm COMMAND test_machine_exception_storm ${CMAKE_CURRENT_BINARY_DIR}/exception_storm.log)
 # The player's settings file (#264): written, read back after a restart, a game's value over the global one.
 add_executable(test_app_settings tests/app/settings.cpp src/app/settings.cpp)
@@ -550,33 +550,33 @@ target_link_libraries(test_app_log_file PRIVATE Threads::Threads)
 add_test(NAME app_log_file COMMAND test_app_log_file ${CMAKE_CURRENT_BINARY_DIR})
 
 # ============================================================================
-#   saturn: the emulator with a window (#261), in layers. The user layer (window, video, audio, input, disc and BIOS)
-#   always; the development layer (#266) on top only with SATURN_DEV_LAYER, so a build without it proves the user
+#   chevoz: the emulator with a window (#261), in layers. The user layer (window, video, audio, input, disc and BIOS)
+#   always; the development layer (#266) on top only with CHEVOZ_DEV_LAYER, so a build without it proves the user
 #   layer stands alone. SDL3 for the window, audio, gamepads and file dialogs, SDL_GPU to present, Dear ImGui (its
 #   SDL_GPU backend) for every menu. Both pinned submodules: SDL3 is zlib, ImGui MIT.
 # ============================================================================
-option(SATURN_WINDOW "Build saturn, the emulator with a window" ON)
-option(SATURN_DEV_LAYER "Build saturn's development layer (#266) into the window" ON)
-if(SATURN_WINDOW)
+option(CHEVOZ_WINDOW "Build chevoz, the emulator with a window" ON)
+option(CHEVOZ_DEV_LAYER "Build chevoz's development layer (#266) into the window" ON)
+if(CHEVOZ_WINDOW)
 	set(SDL_SHARED OFF CACHE BOOL "" FORCE)
 	set(SDL_STATIC ON CACHE BOOL "" FORCE)
 	set(SDL_TEST_LIBRARY OFF CACHE BOOL "" FORCE)
 	set(SDL_TESTS OFF CACHE BOOL "" FORCE)
 	set(SDL_EXAMPLES OFF CACHE BOOL "" FORCE)
 	set(SDL_INSTALL OFF CACHE BOOL "" FORCE)
-	# XTEST only synthesises X11 input for other programs; saturn reads input, so a Linux machine builds without
+	# XTEST only synthesises X11 input for other programs; chevoz reads input, so a Linux machine builds without
 	# libxtst-dev (SDL3 stops at configure otherwise, measured on Ubuntu 24.04 in WSL).
 	set(SDL_X11_XTEST OFF CACHE BOOL "" FORCE)
 	add_subdirectory(third_party/SDL EXCLUDE_FROM_ALL)
 
 	set(IMGUI_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/imgui)
-	add_library(saturn_imgui STATIC
+	add_library(chevoz_imgui STATIC
 		${IMGUI_DIR}/imgui.cpp ${IMGUI_DIR}/imgui_draw.cpp ${IMGUI_DIR}/imgui_tables.cpp ${IMGUI_DIR}/imgui_widgets.cpp
 		${IMGUI_DIR}/backends/imgui_impl_sdl3.cpp ${IMGUI_DIR}/backends/imgui_impl_sdlgpu3.cpp)
-	target_include_directories(saturn_imgui PUBLIC ${IMGUI_DIR} ${IMGUI_DIR}/backends)
-	target_link_libraries(saturn_imgui PUBLIC SDL3::SDL3-static)
+	target_include_directories(chevoz_imgui PUBLIC ${IMGUI_DIR} ${IMGUI_DIR}/backends)
+	target_link_libraries(chevoz_imgui PUBLIC SDL3::SDL3-static)
 	if(MSVC)
-		target_compile_options(saturn_imgui PRIVATE /W3)   # third-party code: not held to the emulator's /W4
+		target_compile_options(chevoz_imgui PRIVATE /W3)   # third-party code: not held to the emulator's /W4
 	endif()
 
 	# The fonts go inside the executable (OFL, each folder with its licence): Inter for the interface, JetBrains Mono
@@ -591,33 +591,33 @@ if(SATURN_WINDOW)
 		COMMAND ${CMAKE_COMMAND} "-DOUT=${FONTS_CPP}" "-DNAMES=${FONT_NAMES}" "-DFILES=${FONT_FILES}"
 			-P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed.cmake
 		DEPENDS ${FONT_FILES} ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed.cmake
-		COMMENT "Embedding saturn's fonts"
+		COMMENT "Embedding chevoz's fonts"
 		VERBATIM)
 
 	# stb_image decodes the gallery's pictures (#263): the SDK's copy of the header (tools/third_party/stb, public
 	# domain or MIT), built as third-party code with no warnings of ours, PNG and JPEG only.
-	add_library(saturn_stb_image OBJECT src/app/stb_image.c)
-	target_include_directories(saturn_stb_image PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/../tools/third_party/stb)
+	add_library(chevoz_stb_image OBJECT src/app/stb_image.c)
+	target_include_directories(chevoz_stb_image PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/../tools/third_party/stb)
 	if(MSVC)
-		target_compile_options(saturn_stb_image PRIVATE /W0)
+		target_compile_options(chevoz_stb_image PRIVATE /W0)
 	else()
-		target_compile_options(saturn_stb_image PRIVATE -w)
+		target_compile_options(chevoz_stb_image PRIVATE -w)
 	endif()
 
-	add_executable(saturn WIN32 src/app/main.cpp src/app/core_thread.cpp src/app/present.cpp src/app/pad_input.cpp
+	add_executable(chevoz WIN32 src/app/main.cpp src/app/core_thread.cpp src/app/present.cpp src/app/pad_input.cpp
 	src/app/ui_theme.cpp src/app/ui_user.cpp src/app/ui_settings.cpp src/app/settings.cpp src/app/player_settings.cpp
 	src/app/state_slots.cpp src/app/log_file.cpp src/app/texture_cache.cpp src/app/library.cpp src/app/covers.cpp
-	src/app/pictures.cpp src/app/ui_gallery.cpp $<TARGET_OBJECTS:saturn_stb_image> ${FONTS_CPP})
-	target_include_directories(saturn PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../tools/third_party/stb)
-	target_link_libraries(saturn PRIVATE saturn_machine saturn_imgui)
-	if(SATURN_DEV_LAYER)
-		target_sources(saturn PRIVATE src/app/ui_dev.cpp)
-		target_compile_definitions(saturn PRIVATE SATURN_DEV_LAYER=1)
+	src/app/pictures.cpp src/app/ui_gallery.cpp $<TARGET_OBJECTS:chevoz_stb_image> ${FONTS_CPP})
+	target_include_directories(chevoz PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../tools/third_party/stb)
+	target_link_libraries(chevoz PRIVATE chevoz_machine chevoz_imgui)
+	if(CHEVOZ_DEV_LAYER)
+		target_sources(chevoz PRIVATE src/app/ui_dev.cpp)
+		target_compile_definitions(chevoz PRIVATE CHEVOZ_DEV_LAYER=1)
 	endif()
 
 	# The gallery's downloaded covers (#263) against a DAT and art served by file:// URLs: curl runs, no network.
 	add_executable(test_app_covers tests/app/covers.cpp src/app/covers.cpp src/app/library.cpp)
-	target_link_libraries(test_app_covers PRIVATE saturn_machine SDL3::SDL3-static)
+	target_link_libraries(test_app_covers PRIVATE chevoz_machine SDL3::SDL3-static)
 	add_test(NAME app_covers COMMAND test_app_covers ${CMAKE_CURRENT_BINARY_DIR}/covers-test)
 
 	# The gallery driven by gamepad keys alone, headless: Dear ImGui's null backends (no window, no GPU), the
@@ -625,7 +625,7 @@ if(SATURN_WINDOW)
 	add_executable(test_app_gallery tests/app/gallery.cpp src/app/ui_gallery.cpp src/app/library.cpp src/app/ui_theme.cpp
 		src/app/settings.cpp src/app/log_file.cpp
 		${IMGUI_DIR}/backends/imgui_impl_null.cpp ${FONTS_CPP})
-	target_link_libraries(test_app_gallery PRIVATE saturn_machine saturn_imgui)
+	target_link_libraries(test_app_gallery PRIVATE chevoz_machine chevoz_imgui)
 	add_test(NAME app_gallery COMMAND test_app_gallery)
 	# The pad's mapping per device (#264): SDL's names both ways, a device's choices through settings.ini.
 	add_executable(test_app_pad_map tests/app/pad_map.cpp src/app/pad_input.cpp src/app/settings.cpp)
@@ -635,7 +635,7 @@ if(SATURN_WINDOW)
 	# The core thread without a window (#264, #332): a state of an earlier frame is shown once loaded, and a save asked
 	# for when a game closes isn't made by the next one.
 	add_executable(test_app_core_thread tests/app/core_thread.cpp src/app/core_thread.cpp src/app/state_slots.cpp)
-	target_link_libraries(test_app_core_thread PRIVATE saturn_machine SDL3::SDL3-static)
+	target_link_libraries(test_app_core_thread PRIVATE chevoz_machine SDL3::SDL3-static)
 	add_test(NAME app_core_thread COMMAND test_app_core_thread ${CMAKE_CURRENT_BINARY_DIR})
 	# The Settings page driven by the pad alone (#264): the user layer on ImGui's null backends, with ImGui built
 	# again with assertions that fail in every build type (tests/app/imgui_test_config.h).
@@ -647,6 +647,6 @@ if(SATURN_WINDOW)
 		${IMGUI_DIR}/backends/imgui_impl_null.cpp)
 	target_include_directories(test_app_settings_page PRIVATE src tests ${IMGUI_DIR} ${IMGUI_DIR}/backends)
 	target_compile_definitions(test_app_settings_page PRIVATE "IMGUI_USER_CONFIG=\"app/imgui_test_config.h\"")
-	target_link_libraries(test_app_settings_page PRIVATE saturn_machine SDL3::SDL3-static)
+	target_link_libraries(test_app_settings_page PRIVATE chevoz_machine SDL3::SDL3-static)
 	add_test(NAME app_settings_page COMMAND test_app_settings_page ${CMAKE_CURRENT_BINARY_DIR})
 endif()

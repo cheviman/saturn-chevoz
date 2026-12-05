@@ -246,7 +246,7 @@ namespace debug
 		disc_ = DiscInfo();
 		writeCount = 0;
 		cartOverride = cartType;
-		// saturn_headless's order (headless.cpp), so a session's frames are its frames: the machine, the BIOS, the
+		// chevoz_headless's order (headless.cpp), so a session's frames are its frames: the machine, the BIOS, the
 		// disc with its cartridge.
 		build();
 		applyBios(std::filesystem::u8path(options.bios).filename().u8string(), bios.data(), bios.size());

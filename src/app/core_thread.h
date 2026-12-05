@@ -1,6 +1,6 @@
 /**
  *    Name:         core_thread.h
- *    Description:  The machine on its own thread for saturn's window (#261): it runs frames paced by the audio,
+ *    Description:  The machine on its own thread for chevoz's window (#261): it runs frames paced by the audio,
  *                  has each one composed on the composing thread (#441) and the newest handed to the interface,
  *                  which draws it on the GPU.
  *    Version:      0.3.1
@@ -45,10 +45,10 @@ namespace app
 		uint64_t order = 0;       // how many frames the core had handed over with it, 0 for none: it only grows, while
 		                          // `number` goes back when a state of an earlier frame is loaded
 		bool displayOff = false;
-		uint32_t hash = 0;        // FNV-1a 32 of rgba: the frame hash #261 compares with saturn_headless's
+		uint32_t hash = 0;        // FNV-1a 32 of rgba: the frame hash #261 compares with chevoz_headless's
 	};
 
-	// A frame's hash as the run left it, for --frame-hashes (#261): saturn_headless writes the same lines.
+	// A frame's hash as the run left it, for --frame-hashes (#261): chevoz_headless writes the same lines.
 	struct FrameHash
 	{
 		int64_t number;
@@ -109,7 +109,7 @@ namespace app
 		std::string discProduct() const { return product; }
 		// Every frame's hash of a run with a frame cap, in order; read it once finished() is true.
 		const std::vector<FrameHash>& frameHashes() const { return hashes; }
-		// The machine's fields of saturn_headless --trace's line for a capped run's last frame, from "f=" to "rt=" (its
+		// The machine's fields of chevoz_headless --trace's line for a capped run's last frame, from "f=" to "rt=" (its
 		// line less the frame's audio, " an=" on): what #332 compares to say a power-on reached a fresh process's
 		// state, memories and CPUs included, not only the picture. Empty for a run without a cap.
 		const std::string& endState() const { return endStateText; }

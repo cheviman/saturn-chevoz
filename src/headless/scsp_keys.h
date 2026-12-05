@@ -1,6 +1,6 @@
 /**
  *    Name:         scsp_keys.h
- *    Description:  saturn_headless --scsp-keys <file> (#200): every key on and key off the SCSP's slots take, with
+ *    Description:  chevoz_headless --scsp-keys <file> (#200): every key on and key off the SCSP's slots take, with
  *                  the frame, the sample it took effect at and the slot's registers, one text line each.
  *    Version:      0.3.0
  *    Created:      25-11-2026

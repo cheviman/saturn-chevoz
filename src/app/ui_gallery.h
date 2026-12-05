@@ -1,6 +1,6 @@
 /**
  *    Name:         ui_gallery.h
- *    Description:  saturn's first screen once a library folder is chosen (#263): the games as a grid of cards, a
+ *    Description:  chevoz's first screen once a library folder is chosen (#263): the games as a grid of cards, a
  *                  game's details beside it and the pad's hints below, as Sebas's pen.dev frame "Gallery"
  *                  (local/ui.pen). Driven by the pad alone (Dear ImGui's gamepad navigation, an on-screen keyboard
  *                  for the search) as well as by the mouse and the keyboard.

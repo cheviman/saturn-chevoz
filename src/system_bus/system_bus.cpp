@@ -1758,7 +1758,7 @@ void SystemBus::formatBackup()
         b[i * 2 + 1] = static_cast<uint8_t>(SIGNATURE[i % SIGNATURE.length()]);
 }
 
-// Leaves the internal backup memory as nothing has formatted it yet (saturn_headless --unformatted, #150):
+// Leaves the internal backup memory as nothing has formatted it yet (chevoz_headless --unformatted, #150):
 // all zeros, as the constructor finds it before formatBackup(), so the BIOS finds no signature and
 // formatting it is its own work. The memory is the 256 Kbit battery backup RAM that a SYSRES keeps (SMPC
 // User's Manual ST-169-R1, p. 29), in the 64 Kbyte region at 0x00180000 (SCU User's Manual, third

@@ -1,6 +1,6 @@
 /**
  *    Name:         core_thread.cpp
- *    Description:  The machine on its own thread for saturn's window (#261): audio-led pacing, the frame handed over
+ *    Description:  The machine on its own thread for chevoz's window (#261): audio-led pacing, the frame handed over
  *                  composed, the pad applied before each frame.
  *    Version:      0.3.1
  *    Created:      29-11-2026
@@ -359,12 +359,12 @@ namespace app
 		if(!backupPath.empty() && bus.backupDirty)
 		{
 			if(writeBackupImage(backupPath, bus.backupRam.data(), bus.backupRam.size())) bus.backupDirty = false;
-			else std::cerr << "saturn: can't write the backup memory to " << backupPath << std::endl;
+			else std::cerr << "chevoz: can't write the backup memory to " << backupPath << std::endl;
 		}
 		if(!cartBackupPath.empty() && cart && cart->bupram && cart->dirty)
 		{
 			if(writeBackupImage(cartBackupPath, cart->bufferRaw(), cart->buf.size())) cart->clearDirty();
-			else std::cerr << "saturn: can't write the cartridge's backup memory to " << cartBackupPath << std::endl;
+			else std::cerr << "chevoz: can't write the cartridge's backup memory to " << cartBackupPath << std::endl;
 		}
 		backupDirtySince = -1;
 	}
@@ -478,7 +478,7 @@ namespace app
 				if(backupDirtySince < 0) backupDirtySince = framesEmulated;
 				else if(framesEmulated - backupDirtySince >= BACKUP_WRITE_FRAMES) writeBackups();
 			}
-			// --save-state (#264): the state after frame N and its composition, where saturn_headless saves it.
+			// --save-state (#264): the state after frame N and its composition, where chevoz_headless saves it.
 			if(framesEmulated == saveFrame)
 			{
 				if(!finish()) break;
@@ -505,7 +505,7 @@ namespace app
 				leadLowMs = lowQueued < 0 ? -1.0 : lowQueued * CORE_MS_PER_SECOND / CORE_AUDIO_BYTES_PER_SECOND;
 				lowQueued = -1;
 				if(rateLog)
-					std::clog << "saturn: rate frame " << framesEmulated << " fps " << fps.load() << " audio lead "
+					std::clog << "chevoz: rate frame " << framesEmulated << " fps " << fps.load() << " audio lead "
 						<< leadLowMs.load() << " ms dry " << audioDry.load() << std::endl;
 				rateFrames = 0;
 				rateStart = now;

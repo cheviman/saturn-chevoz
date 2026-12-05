@@ -1,6 +1,6 @@
 /**
  *    Name:         pad_input.cpp
- *    Description:  The SATURN pad's two bytes from the player's gamepad or keyboard, for saturn's window (#261). The
+ *    Description:  The SATURN pad's two bytes from the player's gamepad or keyboard, for chevoz's window (#261). The
  *                  mapping per device and its menu are #264's; this is the default.
  *    Version:      0.2.0
  *    Created:      29-11-2026

@@ -1,6 +1,6 @@
 /**
  *    Name:         png.cpp
- *    Description:  The frame as a PNG, moved from the headless (#153) so saturn's gallery (#263) writes a game's last
+ *    Description:  The frame as a PNG, moved from the headless (#153) so chevoz's gallery (#263) writes a game's last
  *                  frame with the same writer; its CRC-32 is also the one the Redump DAT's crc field is.
  *    Version:      0.2.0
  *    Created:      29-11-2026

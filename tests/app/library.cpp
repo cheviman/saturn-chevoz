@@ -1,6 +1,6 @@
 /**
  *    Name:         library.cpp
- *    Description:  saturn's game library (#263) on discs made here, whose answers are known because this file wrote
+ *    Description:  chevoz's game library (#263) on discs made here, whose answers are known because this file wrote
  *                  them: a cue of raw 2352-byte sectors with an audio track, a 2048-byte .iso, a program .bin and a
  *                  lone IP.BIN that are not discs (no ISO 9660 volume after the header), the user's pictures beside a
  *                  disc and in a covers folder. A second Library on the same data folder must open no disc file, and

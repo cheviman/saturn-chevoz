@@ -701,7 +701,7 @@ public:
     uint16_t _cdReadReg(uint32_t reg);
     void _cdWriteReg(uint32_t reg, uint16_t value, bool strobe);
     void formatBackup();
-    // Leaves the internal backup memory as nothing has formatted it yet (saturn_headless --unformatted, #150).
+    // Leaves the internal backup memory as nothing has formatted it yet (chevoz_headless --unformatted, #150).
     void blankBackup();
     bool mountDisc(CdReader* reader);
     void ejectDisc();

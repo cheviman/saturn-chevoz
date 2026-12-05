@@ -105,7 +105,7 @@ namespace debug
 	class Session
 	{
 	public:
-		// Powers on (again, #332) with this BIOS and disc, as saturn_headless does, paused before the first frame.
+		// Powers on (again, #332) with this BIOS and disc, as chevoz_headless does, paused before the first frame.
 		// Throws DebugError; the session is then not loaded.
 		DiscInfo load(const LoadOptions& options);
 		bool loaded() const { return loaded_; }

@@ -341,7 +341,7 @@ void Cartridge::formatBackup()
 	this->dirty = true;
 }
 
-// Leaves the backup cart as nothing has formatted it yet (saturn_headless --unformatted, #150): the area
+// Leaves the backup cart as nothing has formatted it yet (chevoz_headless --unformatted, #150): the area
 // formatBackup() leaves empty, without the signature, so the BIOS finds no format and doing it is its own
 // work. The even bytes stay 0xFF, the open bus formatBackup() gives them.
 //? What a cart's memory holds before its first format is not in the manuals Sebas allows: 0x00 in the

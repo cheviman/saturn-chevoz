@@ -1,6 +1,6 @@
 /**
  *    Name:         scu_dsp_out.cpp
- *    Description:  The SCU DSP's face of the debugging contract in saturn_headless (#49): see scu_dsp_out.h.
+ *    Description:  The SCU DSP's face of the debugging contract in chevoz_headless (#49): see scu_dsp_out.h.
  *    Version:      0.1.0
  *    Created:      29-11-2026
  *    Modified:     29-11-2026

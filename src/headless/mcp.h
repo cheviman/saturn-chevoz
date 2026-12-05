@@ -1,6 +1,6 @@
 /**
  *    Name:         mcp.h
- *    Description:  The MCP face of the debugging contract (#11): saturn_headless --mcp speaks the Model Context
+ *    Description:  The MCP face of the debugging contract (#11): chevoz_headless --mcp speaks the Model Context
  *                  Protocol over stdio, its tools the calls of debug/debugger.h.
  *    Version:      0.1.0
  *    Created:      04-12-2026

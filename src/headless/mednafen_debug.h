@@ -1,6 +1,6 @@
 /**
  *    Name:         mednafen_debug.h
- *    Description:  saturn_headless --mednafen-debug <file> (#207): every byte the program writes to CS0's
+ *    Description:  chevoz_headless --mednafen-debug <file> (#207): every byte the program writes to CS0's
  *                  0x02100001 (libjanus's DBGIO_DEV_MEDNAFEN_DEBUG device), raw, in order.
  *    Version:      0.1.0
  *    Created:      28-11-2026

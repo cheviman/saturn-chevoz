@@ -74,7 +74,7 @@ and/or ports the following GPL components.
 - Repo: https://github.com/dexie/Dexie.js
 - License: Apache-2.0 (GPL-compatible).
 
-## SDL3, Dear ImGui and the fonts of `saturn`'s window (#261)
+## SDL3, Dear ImGui and the fonts of `chevoz`'s window (#261)
 
 Not GPL: each keeps its own licence, all of them compatible with distribution inside a GPL program.
 
@@ -90,16 +90,16 @@ Not GPL: each keeps its own licence, all of them compatible with distribution in
   https://github.com/JetBrains/JetBrainsMono, SIL OFL 1.1 (`OFL.txt`).
 - **stb_image v2.27** (the SDK's copy, `tools/third_party/stb/stb_image.h`, built by `src/app/stb_image.c` with PNG
   and JPEG): the gallery's pictures (#263). https://github.com/nothings/stb, Sean Barrett, public domain or MIT.
-- **curl** is not part of saturn: the gallery runs the one on the system's PATH, and only when the user asks it to
+- **curl** is not part of chevoz: the gallery runs the one on the system's PATH, and only when the user asks it to
   find covers (#263). The covers come from libretro-thumbnails and the Redump names from libretro-database's DAT,
-  fetched by the user; saturn ships no box art.
+  fetched by the user; chevoz ships no box art.
 
 ## libchdr — CHD disc images (#262)
 
 Not GPL: BSD-3, compatible with distribution inside a GPL program, as are the codecs it carries.
 
 - **libchdr** (submodule `third_party/libchdr`, tag `v0.3.0`, commit `93d8c23`): reads MAME's CHD images, every
-  hunk's CRC checked, for `saturn_headless` and `saturn` through the one disc loader (`src/machine/chd_disc.cpp`).
+  hunk's CRC checked, for `chevoz_headless` and `chevoz` through the one disc loader (`src/machine/chd_disc.cpp`).
   https://github.com/rtissera/libchdr, BSD-3-Clause (Romain Tisserand; its CHD code from MAME, Aaron Giles).
 - Its codecs, built from the submodule's `deps/` and `include/`, not from the system:
   - **LZMA SDK 25.01** (Igor Pavlov): public domain.

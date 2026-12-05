@@ -1,6 +1,6 @@
 /**
  *    Name:         scsp_keys.cpp
- *    Description:  saturn_headless --scsp-keys <file> (#200): every key on and key off the SCSP's slots take, and
+ *    Description:  chevoz_headless --scsp-keys <file> (#200): every key on and key off the SCSP's slots take, and
  *                  every write of a sounding slot's pitch, level or place (#203), and every release's end (#208),
  *                  with the frame, the sample it took effect at and the slot's registers, one text line each.
  *    Version:      0.3.0

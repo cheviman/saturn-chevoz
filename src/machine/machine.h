@@ -1,7 +1,7 @@
 /**
  *    Name:         machine.h
  *    Description:  The emulated console as one machine: its chips, the frame loop, the BIOS and the disc loader, shared
- *                  by saturn_headless and saturn's window (#261: one loader, not two).
+ *                  by chevoz_headless and chevoz's window (#261: one loader, not two).
  *    Version:      0.4.6
  *    Created:      29-11-2026
  *    Modified:     04-12-2026 (#294: the sprite layer among the VDP2's images)
@@ -28,7 +28,7 @@
 
 // One machine per process: the state headless.cpp kept in file statics (htmlsaturn's index.html globals), moved here
 // as it was, so the headless's runs stay byte for byte what they were. It powers on again in the same process (#332):
-// build() takes apart the machine an earlier power-on left and builds it anew, so saturn's window changes the disc
+// build() takes apart the machine an earlier power-on left and builds it anew, so chevoz's window changes the disc
 // and a libretro frontend reloads its content (#267) without a new process. Two machines at once remain out of reach.
 namespace saturn
 {
