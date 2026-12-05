@@ -74,9 +74,10 @@ namespace saturn
 		walkColorRGB(s, _colLeft);
 		s.io(_drawNumLine);
 		s.io(_drawStepTex);
-		s.io(_drawStepR);
-		s.io(_drawStepG);
-		s.io(_drawStepB);
+		s.io(_drawGrd);
+		walkColorRGB(s, _drawGrdFrom);
+		walkColorRGB(s, _drawGrdTo);
+		s.io(_drawGrdDots);
 		s.io(_drawPreviousStep);
 		s.io(_drawEnds);
 		s.io(_gpIsTextured);

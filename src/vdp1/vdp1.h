@@ -94,7 +94,7 @@ public:
         uint16_t grda;
     };
 
-    // {r, g, b} as JS numbers: the gouraud walk adds fractional steps to it (_colLeft)
+    // {r, g, b} as JS numbers; a Gouraud entry is a whole number in them (_colLeft, _drawGrdFrom, _drawGrdTo)
     struct ColorRGB {
         double r;
         double g;
@@ -151,16 +151,18 @@ public:
     uint32_t _charWidth;
     uint32_t _charHeight;
 
-    // Interpolated gouraud color of the current scanline's left column
+    // The Gouraud table entry of the dot being drawn, per channel (_pixelDraw, #285)
     ColorRGB _colLeft;
 
     // State of the rasterization hot path
     Command* _drawCmd; //? Pointer to command in VRAM or local copy? JS uses object reference
     int32_t _drawNumLine;
     double _drawStepTex;
-    double _drawStepR;
-    double _drawStepG;
-    double _drawStepB;
+    // The Gouraud walk of the line being drawn (#285): its first and last dots' entries over its dots
+    bool _drawGrd;
+    ColorRGB _drawGrdFrom;
+    ColorRGB _drawGrdTo;
+    int32_t _drawGrdDots;
     double _drawPreviousStep;
     uint32_t _drawEnds;
 
@@ -330,6 +332,7 @@ public:
     void _loadGouraud(const Command& cmd);
     uint32_t _gouraudAdjust(uint32_t color, int32_t tableValue);
     static int32_t _gouraudEntry(double v);
+    static int32_t _gouraudStep(double from, double to, int32_t n, int32_t k);
     void _precomputeCommand(const Command& cmd);
     bool _getpixel(int32_t numLine, int32_t lineIndex);
     int32_t _lineColumn(int32_t i);
@@ -348,7 +351,7 @@ public:
     // cb(x, y, i) != 0 stops the walk; an empty cb is the JS null. Returns the steps (0x7FFFFFFF for a giant shape)
     int32_t _iterateLine(int32_t x1, int32_t y1, int32_t x2, int32_t y2, bool greedy, const std::function<int32_t(int32_t, int32_t, int32_t)>& cb);
     double _interp(double start, double end, double steps);
-    void _drawLine(const Command& cmd, int32_t x1, int32_t y1, int32_t x2, int32_t y2, bool greedy, int32_t numLine, double stepTex, double stepR, double stepG, double stepB);
+    void _drawLine(const Command& cmd, int32_t x1, int32_t y1, int32_t x2, int32_t y2, bool greedy, int32_t numLine, double stepTex);
     bool _pixelDraw(int32_t x, int32_t y, int32_t i);
     void _lineGouraud(const Command& cmd, int32_t x1, int32_t y1, int32_t x2, int32_t y2, const ColorRGB& table1, const ColorRGB& table2);
     bool _preClipped(int32_t tlx, int32_t tly, int32_t blx, int32_t bly, int32_t trx, int32_t try_, int32_t brx, int32_t bry);

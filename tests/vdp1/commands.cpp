@@ -1291,107 +1291,92 @@ namespace
 		check("Gouraud and half-transparency", "p.95", rig.run());
 	}
 
-	// Gouraud with a different entry at each vertex (#285): the values for R, G, and B interpolated across
-	// the four points (or two for lines) are added to the colour (p.64, Table 5.3 p.65), so the dot at
-	// a vertex takes that vertex's entry. The colour is 10H in every channel, which an entry e turns into e, so a
-	// vertex's dot is its entry as RGB code. Between the vertices only what the manual gives is checked: each channel
-	// within its two vertices' entries and never turning back. The control: the native stepped before each dot (and
-	// a line by its greedy length), so the first dot took a step from its vertex and the last stopped short.
+	// Gouraud with a different entry at each vertex, against the console (#285). sdk/tests/vdp1_gouraud draws these
+	// parts in one list over the colour 10H a channel, which an entry e turns into e (p.64, Table 5.3 p.65), and
+	// prints an FNV-1a sum of each part's box, its words row by row, low byte first. The sums are the console's, read
+	// from Sebas's photo of the disc's first page (folder 285a-gouraud 8df9371, 04-12-2026): they say every dot of
+	// each box. LD32, the slanted line, isn't here: its values match but its dots sit in other rows (#458).
+	// The control: the native before this change (stepping a double from each vertex's entry) misses every sum but
+	// LK, PK and PF, whose tables are flat.
 	constexpr uint16_t GRD_NEUTRAL = 0x10;
-	constexpr uint16_t GRD_VERTEX_A = grd(0x00, 0x1F, 0x10);
-	constexpr uint16_t GRD_VERTEX_B = grd(0x1F, 0x10, 0x00);
-	constexpr uint16_t GRD_VERTEX_C = grd(0x10, 0x00, 0x1F);
-	constexpr uint16_t GRD_VERTEX_D = grd(0x1F, 0x1F, 0x00);
 	constexpr uint16_t COLOUR_NEUTRAL = rgb(GRD_NEUTRAL, GRD_NEUTRAL, GRD_NEUTRAL);
+	// FNV-1a's 32-bit offset basis and prime
+	constexpr uint32_t FNV_BASIS = 0x811C9DC5u;
+	constexpr uint32_t FNV_PRIME = 0x01000193u;
+	// The side of the distorted sprite's character: 16 x 16 RGB dots of COLOUR_NEUTRAL
+	constexpr int GRD_CHAR_SIDE = 16;
 
-	// the dot at (x, y) against a vertex's entry; "" when it is the entry's RGB code
-	std::string vertexDot(const Rig& rig, const char* vertex, int x, int y, uint16_t entry)
+	enum class GrdKind { Line, Polygon, Sprite };
+
+	struct GrdPart
 	{
-		const uint16_t got = rig.dot(x, y), want = static_cast<uint16_t>(RGB_MSB | entry);
-		if(got == want) return {};
+		const char* name;
+		GrdKind kind;
+		std::vector<uint16_t> table;   // A, B, C, D
+		int x[4], y[4];                // a line uses A and B
+		int box[4];                    // x0, y0, x1, y1
+		uint32_t console;              // the console's sum of the box
+	};
+
+	// the disc's tables: lines R 00H-1FH, G 1FH-00H, B 00H-01H; quads R left to right, G top to bottom, B 1FH at A,
+	// 00H at B and D, 10H at C; the flat ones 08H/18H/03H and 10H at every vertex
+	const std::vector<uint16_t> GRD_T_LINE = { grd(0x00, 0x1F, 0x00), grd(0x1F, 0x00, 0x01), 0, 0 };
+	const std::vector<uint16_t> GRD_T_QUAD = { grd(0x00, 0x00, 0x1F), grd(0x1F, 0x00, 0x00), grd(0x1F, 0x1F, 0x10), grd(0x00, 0x1F, 0x00) };
+	const std::vector<uint16_t> GRD_T_KNOWN = { grd(0x08, 0x18, 0x03), grd(0x08, 0x18, 0x03), grd(0x08, 0x18, 0x03), grd(0x08, 0x18, 0x03) };
+	const std::vector<uint16_t> GRD_T_FLAT = { grd(0x10, 0x10, 0x10), grd(0x10, 0x10, 0x10), grd(0x10, 0x10, 0x10), grd(0x10, 0x10, 0x10) };
+
+	const std::vector<GrdPart> GRD_PARTS = {
+		{ "L16", GrdKind::Line, GRD_T_LINE, { 8, 23 }, { 8, 8 }, { 8, 8, 23, 8 }, 0x3c5668bdu },
+		{ "L64", GrdKind::Line, GRD_T_LINE, { 8, 71 }, { 12, 12 }, { 8, 12, 71, 12 }, 0x87c7b035u },
+		{ "L64R", GrdKind::Line, GRD_T_LINE, { 71, 8 }, { 16, 16 }, { 8, 16, 71, 16 }, 0xc63477b5u },
+		{ "LV32", GrdKind::Line, GRD_T_LINE, { 90, 90 }, { 8, 39 }, { 90, 8, 90, 39 }, 0x1bfc6595u },
+		{ "LK", GrdKind::Line, GRD_T_KNOWN, { 8, 71 }, { 20, 20 }, { 8, 20, 71, 20 }, 0x22636ec5u },
+		{ "P16", GrdKind::Polygon, GRD_T_QUAD, { 150, 165, 165, 150 }, { 8, 8, 23, 23 }, { 150, 8, 165, 23 }, 0x7ac7bda5u },
+		{ "S16", GrdKind::Sprite, GRD_T_QUAD, { 180, 195, 195, 180 }, { 8, 8, 23, 23 }, { 180, 8, 195, 23 }, 0x7ac7bda5u },
+		{ "PK", GrdKind::Polygon, GRD_T_KNOWN, { 210, 225, 225, 210 }, { 8, 8, 23, 23 }, { 210, 8, 225, 23 }, 0x38e3e1c5u },
+		{ "PF", GrdKind::Polygon, GRD_T_FLAT, { 240, 255, 255, 240 }, { 8, 8, 23, 23 }, { 240, 8, 255, 23 }, 0x3fb04dc5u },
+		{ "P32", GrdKind::Polygon, GRD_T_QUAD, { 8, 39, 39, 8 }, { 40, 40, 103, 103 }, { 8, 40, 39, 103 }, 0x46819cf5u },
+	};
+
+	// one part drawn alone over a cleared bank, its box's sum against the console's
+	std::string gouraudConsolePart(const GrdPart& p)
+	{
+		Rig rig;
+		rig.table16(GRD_ADDR, p.table);
+		Cmd c;
+		if(p.kind == GrdKind::Line) c = Rig::shape(CTRL_LINE, CC_GOURAUD, COLOUR_NEUTRAL, p.x[0], p.y[0], p.x[1], p.y[1]);
+		else if(p.kind == GrdKind::Polygon)
+			c = Rig::shape(CTRL_POLYGON, CC_GOURAUD, COLOUR_NEUTRAL, p.x[0], p.y[0], p.x[1], p.y[1], p.x[2], p.y[2], p.x[3], p.y[3]);
+		else
+		{
+			for(int i = 0; i < GRD_CHAR_SIDE * GRD_CHAR_SIDE; i++) rig.vram16(CHAR_ADDR + static_cast<uint32_t>(2 * i), COLOUR_NEUTRAL);
+			c = Rig::sprite(CTRL_DISTORTED, pmodMode(MODE_RGB) | CC_GOURAUD, GRD_CHAR_SIDE, GRD_CHAR_SIDE);
+			c.xa = p.x[0]; c.ya = p.y[0]; c.xb = p.x[1]; c.yb = p.y[1]; c.xc = p.x[2]; c.yc = p.y[2]; c.xd = p.x[3]; c.yd = p.y[3];
+		}
+		c.grda = static_cast<uint16_t>(GRD_ADDR / ADDR_UNIT);
+		rig.list.push_back(c);
+		if(!rig.draw()) return "the drawing did not finish";
+		uint32_t h = FNV_BASIS;
+		for(int y = p.box[1]; y <= p.box[3]; y++)
+			for(int x = p.box[0]; x <= p.box[2]; x++)
+			{
+				const uint16_t w = rig.dot(x, y);
+				h = (h ^ (w & 0xFFu)) * FNV_PRIME;
+				h = (h ^ static_cast<uint32_t>(w >> 8)) * FNV_PRIME;
+			}
+		if(h == p.console) return {};
 		char m[96];
-		std::snprintf(m, sizeof m, "vertex %s (%d,%d): %04X, expected %04X", vertex, x, y, got, want);
+		std::snprintf(m, sizeof m, "box sum %08X, the console's %08X", h, p.console);
 		return m;
 	}
 
-	// a run of dots from one vertex's entry to another's: each channel within the two and monotonic
-	std::string betweenDots(const Rig& rig, int x0, int y0, int dx, int dy, int n, uint16_t from, uint16_t to)
+	void calcGouraudConsole()
 	{
-		for(int ch = 0; ch < 3; ch++)
+		for(const GrdPart& p : GRD_PARTS)
 		{
-			const int a = (from >> (5 * ch)) & 0x1F, b = (to >> (5 * ch)) & 0x1F;
-			int prev = a;
-			for(int k = 0; k < n; k++)
-			{
-				const int v = (rig.dot(x0 + k * dx, y0 + k * dy) >> (5 * ch)) & 0x1F;
-				const bool inside = v >= std::min(a, b) && v <= std::max(a, b);
-				const bool onward = (b >= a) ? v >= prev : v <= prev;
-				if(!inside || !onward)
-				{
-					char m[128];
-					std::snprintf(m, sizeof m, "(%d,%d) channel %d is %02X between %02X and %02X after %02X", x0 + k * dx, y0 + k * dy, ch, v, a, b, prev);
-					return m;
-				}
-				prev = v;
-			}
+			const std::string name = std::string("Gouraud as the console steps it, ") + p.name;
+			check(name.c_str(), "#285's console disc, p.64, Table 5.3 p.65", gouraudConsolePart(p));
 		}
-		return {};
-	}
-
-	// a line's two dots at its vertices take A's and B's entries (two points, p.64); the issue's example, 1FH to 00H
-	// over 16 dots, is its red channel
-	void calcGouraudLineVertices()
-	{
-		Rig rig;
-		rig.table16(GRD_ADDR, { GRD_VERTEX_B, GRD_VERTEX_A, GRD_NEUTRAL, GRD_NEUTRAL });
-		Cmd c = Rig::shape(CTRL_LINE, CC_GOURAUD, COLOUR_NEUTRAL, 40, 40, 55, 40);
-		c.grda = static_cast<uint16_t>(GRD_ADDR / ADDR_UNIT);
-		rig.list.push_back(c);
-		std::string what = rig.draw() ? std::string() : "the drawing did not finish";
-		if(what.empty()) what = vertexDot(rig, "A", 40, 40, GRD_VERTEX_B);
-		if(what.empty()) what = vertexDot(rig, "B", 55, 40, GRD_VERTEX_A);
-		if(what.empty()) what = betweenDots(rig, 40, 40, 1, 0, 16, GRD_VERTEX_B, GRD_VERTEX_A);
-		check("Gouraud on a line, each vertex its entry", "p.64, Table 5.3 p.65 (#285)", what);
-	}
-
-	// a polygon or a distorted sprite (CTRL_POLYGON or CTRL_DISTORTED) over (x0,y0)-(x0+15,y0+15), A to D clockwise
-	// from the upper left (Figure 8.3 p.142): each corner takes its vertex's entry, and the four edges run between
-	std::string gouraudQuad(uint16_t ctrl, int x0, int y0)
-	{
-		Rig rig;
-		rig.table16(GRD_ADDR, { GRD_VERTEX_A, GRD_VERTEX_B, GRD_VERTEX_C, GRD_VERTEX_D });
-		const int x1 = x0 + 15, y1 = y0 + 15;
-		Cmd c;
-		if(ctrl == CTRL_DISTORTED)
-		{
-			for(int r = 0; r < 16; r++)
-				for(int col = 0; col < 16; col++) rig.vram16(CHAR_ADDR + 2 * (r * 16 + col), COLOUR_NEUTRAL);
-			c = Rig::sprite(CTRL_DISTORTED, pmodMode(MODE_RGB) | CC_GOURAUD, 16, 16);
-			c.xa = x0; c.ya = y0; c.xb = x1; c.yb = y0; c.xc = x1; c.yc = y1; c.xd = x0; c.yd = y1;
-		}
-		else c = Rig::shape(CTRL_POLYGON, CC_GOURAUD, COLOUR_NEUTRAL, x0, y0, x1, y0, x1, y1, x0, y1);
-		c.grda = static_cast<uint16_t>(GRD_ADDR / ADDR_UNIT);
-		rig.list.push_back(c);
-		std::string what = rig.draw() ? std::string() : "the drawing did not finish";
-		if(what.empty()) what = vertexDot(rig, "A", x0, y0, GRD_VERTEX_A);
-		if(what.empty()) what = vertexDot(rig, "B", x1, y0, GRD_VERTEX_B);
-		if(what.empty()) what = vertexDot(rig, "C", x1, y1, GRD_VERTEX_C);
-		if(what.empty()) what = vertexDot(rig, "D", x0, y1, GRD_VERTEX_D);
-		if(what.empty()) what = betweenDots(rig, x0, y0, 1, 0, 16, GRD_VERTEX_A, GRD_VERTEX_B);
-		if(what.empty()) what = betweenDots(rig, x1, y0, 0, 1, 16, GRD_VERTEX_B, GRD_VERTEX_C);
-		if(what.empty()) what = betweenDots(rig, x0, y1, 1, 0, 16, GRD_VERTEX_D, GRD_VERTEX_C);
-		if(what.empty()) what = betweenDots(rig, x0, y0, 0, 1, 16, GRD_VERTEX_A, GRD_VERTEX_D);
-		return what;
-	}
-
-	void calcGouraudPolygonVertices()
-	{
-		check("Gouraud on a polygon, each vertex its entry", "p.64, Table 5.3 p.65 (#285)", gouraudQuad(CTRL_POLYGON, 40, 60));
-	}
-
-	void calcGouraudDistortedVertices()
-	{
-		check("Gouraud on a distorted sprite, each vertex its entry", "p.64-65, Table 5.3 p.65 (#285)", gouraudQuad(CTRL_DISTORTED, 80, 60));
 	}
 
 	// Figure 6.8 p.85: the mesh draws only where (x + y) is even
@@ -1515,9 +1500,7 @@ namespace
 		calcGouraudLine();
 		calcGouraudHalfLuminance();
 		calcGouraudHalfTransparency();
-		calcGouraudLineVertices();
-		calcGouraudPolygonVertices();
-		calcGouraudDistortedVertices();
+		calcGouraudConsole();
 		calcMeshPolygon();
 		calcMeshSprite();
 		calcMeshLineOdd();
