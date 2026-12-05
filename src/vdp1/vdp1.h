@@ -29,6 +29,10 @@ constexpr int32_t VDP1_VERTEX_MIN = -1024;
 constexpr int32_t VDP1_VERTEX_MAX = 1023;
 constexpr int32_t VDP1_LINE_SPAN_MAX = VDP1_VERTEX_MAX - VDP1_VERTEX_MIN;
 constexpr int32_t VDP1_LINE_DOTS_MAX = VDP1_LINE_SPAN_MAX + 1;
+// The bits of a vertex word the VDP1 takes: 13, bit 12 the sign. A console drew #419's disc (vdp1_vertex, photo of
+// 04-12-2026): a corner moved by 0x2000 or 0x8000 drew the control square, one moved by 0x0400, 0x0800, -0x0800 or
+// 0x1000 didn't, so bits 15-13 are dropped and bits 12-10 count, against p.105's 11 bits with 15-11 copies of 10.
+constexpr int VDP1_VERTEX_BITS = 13;
 
 // The registers the drawing writes (ST-013-R3 Table 4.1, p. 34): the transfer end status, the last and the current
 // operation command addresses.
@@ -91,7 +95,7 @@ public:
         uint16_t grda;
     };
 
-    // {r, g, b} as JS numbers: the gouraud walk adds fractional steps to it (_colLeft)
+    // {r, g, b} as JS numbers; a Gouraud entry is a whole number in them (_colLeft, _drawGrdFrom, _drawGrdTo)
     struct ColorRGB {
         double r;
         double g;
@@ -148,22 +152,20 @@ public:
     uint32_t _charWidth;
     uint32_t _charHeight;
 
-    // Interpolated gouraud color of the current scanline's left column
+    // The Gouraud table entry of the dot being drawn, per channel (_pixelDraw, #285)
     ColorRGB _colLeft;
 
     // State of the rasterization hot path
     Command* _drawCmd; //? Pointer to command in VRAM or local copy? JS uses object reference
     int32_t _drawNumLine;
     double _drawStepTex;
-    double _drawStepR;
-    double _drawStepG;
-    double _drawStepB;
+    // The Gouraud walk of the line being drawn (#285): its first and last dots' entries over its dots
+    bool _drawGrd;
+    ColorRGB _drawGrdFrom;
+    ColorRGB _drawGrdTo;
+    int32_t _drawGrdDots;
     double _drawPreviousStep;
     uint32_t _drawEnds;
-    // A line drawn with horizontal inversion has its end codes found before it is drawn, in the character's order
-    // (_drawLine, #283): _drawEndsScanned says so, and the dots up to _drawCutTo (-1 none) lie past the second one
-    bool _drawEndsScanned;
-    int32_t _drawCutTo;
 
     // Invariants of the current command
     bool _gpIsTextured;
@@ -215,6 +217,8 @@ public:
     // Diagnostics
     bool lastPlot;
     bool lastErase;
+    // The bank displayed since the last change is in a 1-cycle field: it is erased when it is handed back (#421).
+    bool _eraseDisplayed;
     bool lastSwap;
     uint32_t commandsDrawn;
 
@@ -252,6 +256,7 @@ public:
     uint8_t _r8(uint32_t a);
     uint16_t _r16(uint32_t a);
     int16_t _s16(uint16_t v);
+    int16_t _vertex(uint16_t v);
     uint16_t _reg(uint32_t a);
     void _setReg(uint32_t a, uint16_t v);
 
@@ -306,7 +311,8 @@ public:
     bool _mustPlot();
 
     // Framebuffer Ops
-    void _erase();
+    // displayed: the bank a 1-cycle field displayed, erased whatever FBCR now says (#421).
+    void _erase(bool displayed = false);
     void _buildEraseVBlank();
     bool _swapBanks();
     void _refreshState();
@@ -329,6 +335,7 @@ public:
     void _loadGouraud(const Command& cmd);
     uint32_t _gouraudAdjust(uint32_t color, int32_t tableValue);
     static int32_t _gouraudEntry(double v);
+    static int32_t _gouraudStep(double from, double to, int32_t n, int32_t k);
     void _precomputeCommand(const Command& cmd);
     bool _getpixel(int32_t numLine, int32_t lineIndex);
     int32_t _lineColumn(int32_t i);
@@ -347,7 +354,7 @@ public:
     // cb(x, y, i) != 0 stops the walk; an empty cb is the JS null. Returns the steps (0x7FFFFFFF for a giant shape)
     int32_t _iterateLine(int32_t x1, int32_t y1, int32_t x2, int32_t y2, bool greedy, const std::function<int32_t(int32_t, int32_t, int32_t)>& cb);
     double _interp(double start, double end, double steps);
-    void _drawLine(const Command& cmd, int32_t x1, int32_t y1, int32_t x2, int32_t y2, bool greedy, int32_t numLine, double stepTex, double stepR, double stepG, double stepB);
+    void _drawLine(const Command& cmd, int32_t x1, int32_t y1, int32_t x2, int32_t y2, bool greedy, int32_t numLine, double stepTex);
     bool _pixelDraw(int32_t x, int32_t y, int32_t i);
     void _lineGouraud(const Command& cmd, int32_t x1, int32_t y1, int32_t x2, int32_t y2, const ColorRGB& table1, const ColorRGB& table2);
     bool _preClipped(int32_t tlx, int32_t tly, int32_t blx, int32_t bly, int32_t trx, int32_t try_, int32_t brx, int32_t bry);

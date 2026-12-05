@@ -1,7 +1,7 @@
 /**
  *    Name:         machine.cpp
  *    Description:  The emulated console as one machine (machine.h), moved out of headless.cpp as it was (#261).
- *    Version:      0.4.5
+ *    Version:      0.4.6
  *    Created:      29-11-2026
  *    Modified:     04-12-2026 (#294: the sprite layer among the VDP2's images)
  *    Author:       Sebastian Toyos
@@ -208,8 +208,8 @@ namespace machine
 		bus.connectVdp1(vdp1);   // a PTMR write starts its drawing on the system clock (#387)
 	}
 
-	// The clock change's VDP1 and VDP2 (ST-169-R1 p.30-31, #279): built anew, as at power on. The VDP2's debug and
-	// rasterizer settings are the caller's and stay.
+	// The clock change's VDP1 and VDP2 (ST-169-R1 p.30-31, #279): built anew, as at power on, the displayed frame
+	// buffer kept (#421). The VDP2's debug and rasterizer settings are the caller's and stay.
 	static void vdpPowerOn()
 	{
 		const auto layersOff = vdp2->layersOff;
@@ -218,12 +218,15 @@ namespace machine
 		// A drawing in progress goes with the old VDP1, and its draw end with it (#387).
 		plan.cancel(EV_VDP1_END);
 		composer.invalidate();   // a frame in hand is composed to its end; the old VDPs' buffers go with them (#441)
+		// The displayed bank is the Vdp1 object's, and the clock change keeps both frame buffers (#421).
+		std::vector<uint8_t> displayed = std::move(vdp1->_fbDisplay);
 		delete vdp1;
 		delete vdp2;
 		vdp2 = new Vdp2(&bus);
 		bus.connectVdp2(vdp2);
 		vdp1 = new Vdp1(&bus);
 		bus.connectVdp1(vdp1);
+		if(displayed.size() == vdp1->_fbDisplay.size()) vdp1->_fbDisplay = std::move(displayed);
 		vdp2->layersOff = layersOff;
 		vdp2->ignorePriority = ignorePriority;
 		vdp2->bandStart = bandStart;

@@ -4,10 +4,11 @@
  *                  requests its vector and level; the Interrupt Mask Register (IMS, Figure 3.21, p. 57)
  *                  masks requests and its bit 15 masks the A-bus; the Interrupt Status Register (IST,
  *                  Table 3.8, p. 59) resets on a 0 write and keeps on a 1 write; and the priorities are
- *                  the levels of Table 2.1 (p. 27).
- *    Version:      0.1.2
+ *                  the levels of Table 2.1 (p. 27); and the SH-2 taking an interrupt clears its IST bit, as the
+ *                  console does (#284).
+ *    Version:      0.1.3
  *    Created:      28-11-2026
- *    Modified:     02-12-2026
+ *    Modified:     04-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "system_bus/system_bus.h"
@@ -82,6 +83,24 @@ namespace
 	constexpr uint32_t EXT_IST_BIT = 16, EXT_VEC = 0x50, EXT_LVL = 0x7;
 	constexpr uint32_t MAX_LEVEL = 0xF;   // level F is the highest (p. 27)
 
+	// Timer 0's row (Table 2.1, p. 27), for the acknowledge case (#284)
+	constexpr uint32_t TIMER0_BIT = 3, TIMER0_VEC = 0x43;
+	constexpr uint32_t TIMER0_SOURCE = 3;   // its index in SOURCES and fireSource
+	constexpr uint32_t IMS_TIMER0_OPEN = IMS_INIT & ~(1u << TIMER0_BIT);
+
+	// The master SH-2 run on NOPs in work RAM-H for the acknowledge case: its vector table at the RAM's start, the
+	// program and timer 0's handler apart (test choices). SR's I3-I0 are bits 7-4 (SH7604 manual, 2.2.2): 0 takes
+	// every level, F holds them all.
+	constexpr uint32_t CPU_VBR = 0x06000000;
+	constexpr uint32_t CPU_PROGRAM = 0x06001000;
+	constexpr uint32_t CPU_HANDLER = 0x06002000;
+	constexpr uint32_t CPU_CODE_BYTES = 0x40;
+	constexpr uint16_t OP_NOP = 0x0009;
+	constexpr uint32_t SR_OPEN = 0x00;
+	constexpr uint32_t SR_HOLD_ALL = 0xF0;
+	constexpr uint32_t VECTOR_BYTES = 4;
+	constexpr int STEPS = 4;
+
 	// The IMS and IST values the cases write
 	constexpr uint32_t IMS_VBLANK_IN_OPEN = IMS_INIT & ~(1u << VBLANK_IN_BIT);                           // BFFEH
 	constexpr uint32_t IMS_VBLANKS_OPEN = IMS_INIT & ~((1u << VBLANK_IN_BIT) | (1u << VBLANK_OUT_BIT));   // BFFCH
@@ -139,6 +158,32 @@ namespace
 					else if(ev == saturn::EV_SCU_TIMER1) bus->scuTimer1Zero();
 				}
 			}
+		}
+
+		// The CPU at CPU_PROGRAM on NOPs, timer 0's vector at CPU_HANDLER on NOPs, I3-I0 as given
+		void cpuOnNops(uint32_t sr)
+		{
+			for (uint32_t a = 0; a < CPU_CODE_BYTES; a += 2)
+			{
+				bus->writeWord(CPU_PROGRAM + a, OP_NOP);
+				bus->writeWord(CPU_HANDLER + a, OP_NOP);
+			}
+			bus->writeLong(CPU_VBR + TIMER0_VEC * VECTOR_BYTES, CPU_HANDLER);
+			cpu.vbr = CPU_VBR;
+			cpu.pc = CPU_PROGRAM;
+			cpu.sr = sr;
+			cpu.invalidateFetch();
+		}
+
+		void steps(int n)
+		{
+			for (int i = 0; i < n; i++)
+				cpu.step();
+		}
+
+		bool inHandler() const
+		{
+			return cpu.pc >= CPU_HANDLER && cpu.pc < CPU_HANDLER + CPU_CODE_BYTES;
 		}
 
 		uint32_t readIst() const
@@ -507,6 +552,58 @@ int main()
 			}
 		}
 		report("priorities_by_level", ok, msg);
+	}
+
+	// Case 10: acknowledge_clears_ist (#284). The console (sdk/tests/scu_ist, 04-12-2026): timer 0 unmasked reads 0
+	// at its handler's first read; masked it rises to 1, and once unmasked it is taken and reads 0 after. The control
+	// is the same request held by SR: the bit stays 1 while the CPU has not taken it.
+	{
+		Rig r;
+		r.reg(REG_IMS, IMS_TIMER0_OPEN);
+		r.cpuOnNops(SR_HOLD_ALL);
+		r.fireSource(TIMER0_SOURCE);
+		r.steps(STEPS);
+		bool ok = r.istBit(TIMER0_BIT) && r.waiting(TIMER0_VEC) && !r.inHandler();
+		std::string msg;
+		if (!ok)
+		{
+			msg = "held by SR: IST bit 3 expected 1, got " + std::to_string(r.istBit(TIMER0_BIT)) + "; 0x43 waiting expected 1, got " + std::to_string(r.waiting(TIMER0_VEC)) + "; in handler expected 0, got " + std::to_string(r.inHandler());
+		}
+		else
+		{
+			r.cpu.sr = SR_OPEN;
+			r.steps(STEPS);
+			if (!r.inHandler() || r.istBit(TIMER0_BIT) || r.waiting(TIMER0_VEC))
+			{
+				ok = false;
+				msg = "taken: in handler expected 1, got " + std::to_string(r.inHandler()) + "; IST bit 3 expected 0, got " + std::to_string(r.istBit(TIMER0_BIT)) + "; 0x43 waiting expected 0, got " + std::to_string(r.waiting(TIMER0_VEC));
+			}
+		}
+		report("acknowledge_clears_ist", ok, msg);
+	}
+	{
+		Rig r;
+		r.reg(REG_IMS, IMS_INIT);
+		r.cpuOnNops(SR_OPEN);
+		r.fireSource(TIMER0_SOURCE);
+		r.steps(STEPS);
+		bool ok = r.istBit(TIMER0_BIT) && !r.inHandler();
+		std::string msg;
+		if (!ok)
+		{
+			msg = "masked: IST bit 3 expected 1, got " + std::to_string(r.istBit(TIMER0_BIT)) + "; in handler expected 0, got " + std::to_string(r.inHandler());
+		}
+		else
+		{
+			r.reg(REG_IMS, IMS_TIMER0_OPEN);
+			r.steps(STEPS);
+			if (!r.inHandler() || r.istBit(TIMER0_BIT))
+			{
+				ok = false;
+				msg = "unmasked: in handler expected 1, got " + std::to_string(r.inHandler()) + "; IST bit 3 expected 0, got " + std::to_string(r.istBit(TIMER0_BIT));
+			}
+		}
+		report("acknowledge_clears_ist", ok, msg);
 	}
 
 	return g_fail ? 1 : 0;

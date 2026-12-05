@@ -69,13 +69,12 @@ Vdp1::Vdp1(SystemBus* bus)
 	  _drawCmd(nullptr),
 	  _drawNumLine(0),
 	  _drawStepTex(0.0),
-	  _drawStepR(0.0),
-	  _drawStepG(0.0),
-	  _drawStepB(0.0),
+	  _drawGrd(false),
+	  _drawGrdFrom{0, 0, 0},
+	  _drawGrdTo{0, 0, 0},
+	  _drawGrdDots(0),
 	  _drawPreviousStep(0.0),
 	  _drawEnds(0),
-	  _drawEndsScanned(false),
-	  _drawCutTo(-1),
 	  _gpIsTextured(false),
 	  _gpSPD(false),
 	  _gpEndsOn(false),
@@ -104,6 +103,7 @@ Vdp1::Vdp1(SystemBus* bus)
 	  _loprPending(0),
 	  lastPlot(false),
 	  lastErase(false),
+	  _eraseDisplayed(false),
 	  lastSwap(false),
 	  commandsDrawn(0),
 	  drawStarted(-1),
@@ -135,6 +135,18 @@ uint16_t Vdp1::_r16(uint32_t a)
 int16_t Vdp1::_s16(uint16_t x)
 {
 	return (x & 0x8000) ? static_cast<int16_t>(x - 0x10000) : static_cast<int16_t>(x);
+}
+
+// A vertex word as the VDP1 reads it: its low VDP1_VERTEX_BITS bits, sign-extended (#419's console photo).
+//? Measured on polyline vertices only; the other commands' coordinate words (sprites, lines, polygons, the clip and
+//? local coordinate commands, a scaled sprite's width and height) go through the same decode, not measured.
+//ok, 04-12-2026
+int16_t Vdp1::_vertex(uint16_t x)
+{
+	constexpr uint16_t sign = static_cast<uint16_t>(1u << (VDP1_VERTEX_BITS - 1));
+	constexpr uint16_t mask = static_cast<uint16_t>((1u << VDP1_VERTEX_BITS) - 1);
+	const uint16_t v = static_cast<uint16_t>(x & mask);
+	return static_cast<int16_t>((v & sign) ? static_cast<int32_t>(v) - (1 << VDP1_VERTEX_BITS) : static_cast<int32_t>(v));
 }
 
 uint16_t Vdp1::_reg(uint32_t off)
@@ -243,10 +255,10 @@ Vdp1::Command Vdp1::_readCommand(uint32_t addr)
 	c.colr = this->_r16(addr + 0x06);
 	c.srca = this->_r16(addr + 0x08);
 	c.size = this->_r16(addr + 0x0A);
-	c.xa = this->_s16(this->_r16(addr + 0x0C)); c.already = this->_s16(this->_r16(addr + 0x0E));
-	c.xb = this->_s16(this->_r16(addr + 0x10)); c.yb = this->_s16(this->_r16(addr + 0x12));
-	c.xc = this->_s16(this->_r16(addr + 0x14)); c.yc = this->_s16(this->_r16(addr + 0x16));
-	c.xd = this->_s16(this->_r16(addr + 0x18)); c.yd = this->_s16(this->_r16(addr + 0x1A));
+	c.xa = this->_vertex(this->_r16(addr + 0x0C)); c.already = this->_vertex(this->_r16(addr + 0x0E));
+	c.xb = this->_vertex(this->_r16(addr + 0x10)); c.yb = this->_vertex(this->_r16(addr + 0x12));
+	c.xc = this->_vertex(this->_r16(addr + 0x14)); c.yc = this->_vertex(this->_r16(addr + 0x16));
+	c.xd = this->_vertex(this->_r16(addr + 0x18)); c.yd = this->_vertex(this->_r16(addr + 0x1A));
 	c.grda = this->_r16(addr + 0x1C);
 	return c;
 }
@@ -317,7 +329,17 @@ void Vdp1::plot()   //!wip, 03-12-2026
     // goes before a drawing it starts: "Erase by V-blank and change in next field" (FBCR, 4.2, p. 39), and the new
     // list is drawn into the bank the change has just handed to drawing. Started before the change (the first #387
     // try), a PTM 10B list was drawn into the bank then displayed and showed one frame ahead of the console.
+    // The 1-cycle mode erases the bank it displays, field by field, with or without a drawing: per ST-013-R3, 1, p. 3
+    // and FBCR's table, 4.2, p. 39, the frame buffer clears itself each time a frame gets drawn. Measured on the
+    // console with sdk/tests/clock_change (#421, 04-12-2026): PTMR at 00B, the bank the CPU sees reads EWDR inside the
+    // erase area from the second field of the 1-cycle mode on, and the first field after FCM goes from 1 to 0 hands it
+    // a bank not yet erased. A bank displayed in a 1-cycle field is erased by the time it is handed back to drawing,
+    // so it is erased here, when it is handed back; a drawing started now erases it as it always did (_erase below).
+    //? Where in the field the console erases (behind the beam, as the manual's figure has it) is not measured: what
+    //? the displayed picture shows of it is the composed bank's, not erased while it is shown.
+    const bool eraseHanded = this->_eraseDisplayed && change && !start;
     this->_swapBanks();
+    if(change) this->_eraseDisplayed = (this->_fbcr() & 0x2) == 0;
     if(start)
     {
         this->_cutDrawing(now);
@@ -329,6 +351,7 @@ void Vdp1::plot()   //!wip, 03-12-2026
     else
     {
         this->lastErase = false;
+        if(eraseHanded) this->_erase(true);
         // No change: the drawing goes on in the next field (manual mode; until a change is asked for, the
         // characters go into the back screen, 4.2, p. 39).
         if(this->_activeDraw && this->_drawEndAt < 0)
@@ -642,9 +665,9 @@ bool Vdp1::_mustPlot()
 // FCM=0 is "1-cycle mode" and erases on every plot. With FCM=1 the erase is on the
 // EDGE and only happens if someone asked for it: the FBCR write with (val&3)==2,
 // or the VBE at the close of the previous frame (see _buildEraseVBlank).
-void Vdp1::_erase()
+void Vdp1::_erase(bool displayed)
 {
-    if((this->_fbcr() & 0x2) != 0 && !this->bus->vdp1EraseManual) { this->lastErase = false; return; }
+    if(!displayed && (this->_fbcr() & 0x2) != 0 && !this->bus->vdp1EraseManual) { this->lastErase = false; return; }
 
     // In worker mode the actual fill is done by the worker on ITS banks; here only
     // the request is consumed and the trace is left (lastErase), as always.
@@ -665,7 +688,10 @@ void Vdp1::_erase()
         // exact same bytes are written in the same memory order.
         if(this->_fbBpp == 2)
         {
-            uint32_t w = ((ewrr >> 6) & 0x3F8) + 8;   // ((EWRR >> 9) & 0x7F) * 8 + 8
+            // The lower right's X3 is defined in ST-013-R3, 4.4, p. 47 as the register setting multiplied by 8,
+            // minus 1: the area ends before dot X3 * 8. Yabause's + 8 erased eight dots more; the console's erase
+            // of X1 1, X3 20 (dots 8 to 159) over 104 lines writes 15,808 words (sdk/tests/clock_change, #421).
+            uint32_t w = ((ewrr >> 6) & 0x3F8);       // ((EWRR >> 9) & 0x7F) * 8
             if(w > this->_fbWidth) w = this->_fbWidth;
             if(w > x1 && h > y1)
             {
@@ -1188,12 +1214,12 @@ namespace
 	constexpr uint32_t CMDCTRL_DISTORTED_MIRROR = 0x3;   // undocumented, drawn as 2 (_drawCommands)
 	// The end code of the 8-bit colour modes 2-4, the whole byte (the ECD rows, p.145-147; #283)
 	constexpr uint32_t END_CODE_8BPP = 0xFF;
-	// CMDCTRL's Dir bit 4 as _gpFlip holds it (bits 5-4 shifted down): horizontal inversion (p.77, Figure 8.3 p.142)
-	constexpr uint32_t FLIP_H = 0x1;
 	// _drawPreviousStep before a line's first end code: no column
 	constexpr double NO_STEP = 123456789;
-	// The Gouraud walk's rounding error taken back before a table value is truncated (_gouraudEntry, #285)
-	constexpr double GOURAUD_SNAP = 1e-6;
+	// Mode 5's words that are transparent with SPD 0: those with bits 15 and 14 both 0, i.e. below 4000H. Measured on
+	// the console (#282, sdk/tests/vdp1_transp, 04-12-2026): 0000H, 0001H and 1234H were left, 4210H, 7FFEH, 8000H,
+	// FC00H and 801FH drawn as they are.
+	constexpr uint32_t RGB_OPAQUE_BITS = 0xC000;
 }
 
 void Vdp1::_precomputeCommand(const Command& cmd)
@@ -1286,8 +1312,8 @@ bool Vdp1::_getpixel(int32_t numLine, int32_t lineIndex)
 	// non-textured parts (p.89): there is no transparent code to compare CMDCOLR with. The native used to skip a
 	// part whose CMDCOLR had 0 in the colour mode's bits with SPD 0, as Yabause does, so colour mode 000 lost 8000H
 	// (RGB black) and FC00H (RGB blue); the comment kept with it said games expect it, naming none (#282).
-	//? Unmeasured on the console (#1-#3): #282's disc, a polygon in colour mode 000 with CMDCOLR 8000H, FC00H and
-	//? 0000H, SPD 0 and 1, read back from the frame buffer.
+	// The console agrees (#282's disc, sdk/tests/vdp1_transp, 04-12-2026): CMDCOLR 8000H, FC00H and 0000H in colour
+	// mode 000 are written as they are with SPD 0 and with SPD 1.
 	if(!this->_gpIsTextured)
 	{
 		this->_pixel = this->_gpColorbank;
@@ -1300,8 +1326,8 @@ bool Vdp1::_getpixel(int32_t numLine, int32_t lineIndex)
 	int32_t li = lineIndex;
 	int32_t ln = numLine;
 	uint32_t flip = this->_gpFlip;
-	// Horizontal inversion: the dot at drawing column li is the character's li-th from its right end. The end codes
-	// are met in the character's order all the same (_drawLine, #283).
+	// Horizontal inversion: the dot at drawing column li is the character's li-th from its right end, and the end
+	// codes are met in the line's order, the character's right end first (_drawLine, measured on the console, #283).
 	if(flip == 1) li = static_cast<int32_t>(this->_charWidth) - li - 1;
 	else if(flip == 2) ln = static_cast<int32_t>(this->_charHeight) - ln - 1;
 	else if(flip == 3) { ln = static_cast<int32_t>(this->_charHeight) - ln - 1; li = static_cast<int32_t>(this->_charWidth) - li - 1; }
@@ -1333,14 +1359,11 @@ bool Vdp1::_getpixel(int32_t numLine, int32_t lineIndex)
 
 		case 0x2:  // 64 colors (8 bpp), bank
 			// The end code of the three 8-bit modes is the byte FFH, compared before the dot's upper bits are
-			// ignored: the manual says that in mode 2 and mode 3 the top 2 bits and top 1 bit, respectively, are ignored
-			// the palette code the dot gives (Mode 2-4, p.91), and the end code is a value of the character
-			// pattern. The native compared the masked dot, as Yabause does, which made 3FH, 7FH and BFH end codes
-			// too; Yabause found that cutting lines there drops dots the console draws in Scud, and that drawing no
-			// end code leaves white lines around its sprites, and turned code 63 transparent. FFH alone is what
-			// fits both: 3FH, 7FH and BFH are colour 63, FFH is the end code (#283).
-			//? pp.86-88 (Figure 6.10, the end code values) are only pictures in the repository's copy of ST-013-R3,
-			//? and the console is unmeasured (#1-#3): #283's disc, rows with 3FH, 7FH, BFH and FFH, ECD 0 and 1.
+			// ignored: Mode 2-4, p.91 states that in mode 2 the top two bits and in mode 3 the top one bit
+			// of the palette code the dot gives are discarded. Measured on the console (#283's disc, 04-12-2026):
+			// in 64 colours 3FH, 7FH and BFH draw colour 3FH with ECD 0 and FFH ends the line; with ECD 1 FFH draws
+			// 3FH. The native compared the masked dot, as Yabause does, which made all four end codes (and
+			// Yabause's workaround turned code 63 transparent).
 			raw = this->_r8(addrChar + static_cast<uint32_t>(ln) * this->_charWidth + static_cast<uint32_t>(li));
 			if(endsOn && raw == END_CODE_8BPP) return true;
 			raw &= 0x3F;
@@ -1350,8 +1373,9 @@ bool Vdp1::_getpixel(int32_t numLine, int32_t lineIndex)
 			return false;
 
 		case 0x3:  // 128 colors (8 bpp), bank
-			// The end code is the byte FFH before the upper bit is ignored, as in 64 colours (#283): the native
-			// compared the 7-bit dot with FFH and never found one.
+			// The end code is the byte FFH before the upper bit is ignored, as in 64 colours: on the console 3FH,
+			// 7FH and BFH draw 3FH, 7FH and 3FH and FFH ends the line with ECD 0 (#283's disc). The native compared
+			// the 7-bit dot with FFH and never found one.
 			raw = this->_r8(addrChar + static_cast<uint32_t>(ln) * this->_charWidth + static_cast<uint32_t>(li));
 			if(endsOn && raw == END_CODE_8BPP) return true;
 			raw &= 0x7F;
@@ -1372,15 +1396,13 @@ bool Vdp1::_getpixel(int32_t numLine, int32_t lineIndex)
 		case 0x6:  // forbidden, behaves like 0x5 (used by Beach de Reach)
 			raw = this->_r16(addrChar + static_cast<uint32_t>(ln) * this->_charWidth * 2 + static_cast<uint32_t>(li) * 2);
 			if(endsOn && raw == 0x7FFF) return true;
-			// With SPD 0, every word without the MSB is transparent, not only 0000H: Mode 5, p.91, marks an RGB
-			// code with an MSB (value 1) as its marker, so a word without it is no colour of this mode, and
-			// Yabause keeps it transparent because games use such words and expect it.
-			// Chosen over "0000H only" for those two reasons (docs/decisions.md, #282).
-			//? The manual's transparent code for RGB is on p.88, which the repository's copy holds only as a picture,
-			//? and the console is unmeasured (#1-#3): #282's disc draws an RGB sprite with 0001H, 1234H and 7FFEH,
-			//? SPD 0 and 1.
-			if(!(raw & 0x8000) && !SPD) raw = 0;
-			this->_pixOpaque = SPD || raw != 0;
+			// With SPD 0, a word with bits 15 and 14 both 0 is transparent: not 0000H alone, as p.147 reads, and not
+			// every word without the MSB, as Yabause and the native took it. The console left 0000H, 0001H and 1234H
+			// and drew 4210H and 7FFEH as they are (#282's disc, sdk/tests/vdp1_transp, 04-12-2026; decisions.md).
+			// With SPD 1 every word is written as it is, on the console too.
+			//? The disc had no word with bit 13 set and bit 14 clear (2000H-3FFFH): whether those are drawn, i.e.
+			//? whether the console tests bits 15-14 or bits 15-13, is not measured (#460).
+			this->_pixOpaque = SPD || (raw & RGB_OPAQUE_BITS) != 0;
 			this->_pixel = raw;
 			return false;
 	}
@@ -1473,7 +1495,7 @@ void Vdp1::_putpixel(const Command& cmd, int32_t x, int32_t y)
 		// a textured part's dot is there unless it is transparent or an end code (p.97), its word 0000H too (#273);
 		// a non-textured part's every dot is there (_getpixel), since per p.97 the drawing ignores the
 		// non-textured color: its CMDCOLR, 0000H too, doesn't decide where the MSB is set (#282).
-		//? Unmeasured on the console (#1-#3): #282's disc, an MSB-on polygon of colour 0000H over a background.
+		// The console agrees (#282's disc, 04-12-2026): MSB on with colour 0000H turned the fill 0123H into 8123H.
 		if(this->_pixOpaque) this->_fbWrite(fb, idx, this->_fbRead(fb, idx) | 0x8000);
 		return;
 	}
@@ -1566,13 +1588,29 @@ uint16_t Vdp1::_gouraudPixel(uint16_t pix)
 		this->_gouraudAdjust((pix & 0x7C00) >> 10, _gouraudEntry(this->_colLeft.b)));
 }
 
-// The table value the walk has reached, truncated. The walk adds a double step per dot, which misses an integer it
-// should land on by a few ulps (16/15 added fifteen times is 15.999...): GOURAUD_SNAP takes that back before the
-// truncation. A value the walk really reaches between two integers is at least 1/2047 from both (the steps are
-// differences of integers over at most VDP1_LINE_SPAN_MAX dots, _iterateLine's cut, #146), far above the snap (#285).
+// A channel's table entry as _gouraudStep gave it: a whole number held in a double.
 int32_t Vdp1::_gouraudEntry(double v)
 {
-	return static_cast<int32_t>(std::floor(v + GOURAUD_SNAP));
+	return static_cast<int32_t>(v);
+}
+
+// The entry dot k of an n-dot walk takes between two entries, measured on the console (#285, sdk/tests/vdp1_gouraud,
+// 04-12-2026): the u = |to - from| + 1 values from the lower entry to the higher are taken as a character u dots
+// wide drawn n dots long, by Figure 6.5's rules (_figureDot, p.82), read from the walk's start when the channel
+// rises and from its end when it falls. So a vertex takes its own entry only when the walk is at least as long as
+// the values (enlarged): 00H to 1FH over 16 dots is 01H, 03H ... 1FH and 1FH to 00H is 1FH, 1DH ... 01H; over 64,
+// 00H 00H 01H 01H ... 1FH 1FH. The manual says only "interpolated" (p.64). Every dot of ten of the disc's eleven
+// parts (lines of 16, 32 and 64 dots both ways, polygons and a distorted sprite of 16 x 16 and 32 x 64, with 00H,
+// 1FH, 10H and flat tables) gave the console's box sums; the eleventh is a slanted line, whose dots sit in other
+// rows (#458), its values the same.
+//? A tie in the enlarged rule (a half going down, _figureDot) never came up in the disc's walks, and neither did a
+//? slanted quad's row, whose greedy dots (_drawLine) are counted here as the texture counts them (#1-#3).
+int32_t Vdp1::_gouraudStep(double from, double to, int32_t n, int32_t k)
+{
+	const int32_t a = static_cast<int32_t>(from), b = static_cast<int32_t>(to);
+	const int32_t u = std::abs(b - a) + 1;
+	if(b >= a) return a + _figureDot(k, n, u);
+	return b + _figureDot(n - 1 - k, n, u);
 }
 
 // 8-bit framebuffer (TVMR TVM0=1).
@@ -1588,10 +1626,12 @@ void Vdp1::_putpixel8(const Command& cmd, uint32_t idx)
 // Whether a line is longer than any between two vertices inside their range (VDP1_LINE_SPAN_MAX): it isn't
 // drawn. A console draws a quad with a 1043-dot edge (#145's disc mic3d_ortho1, #146); the native used to cut at
 // 999, htmlsaturn's guard.
-//? What the VDP1 does with a vertex outside -1024..1023 (bits 15-11 not the copies of bit 10 that p.105 asks
-//? for) the manual doesn't say: the native takes the 16 bits and cuts the lines this long, which also keeps a
-//? garbage list from hanging the emulator (Burning Rangers). Not measured on a console.
-//ok, 02-12-2026
+// A vertex takes 13 bits (VDP1_VERTEX_BITS, #419's console photo), so a vertex outside -1024..1023 is a real place.
+//? How the VDP1 draws a line longer than this the photo doesn't settle: it draws one (a polyline with a corner
+//? 0x0800 dots away left pieces of both its edges in the cell), and pieces show where the dot positions seem to
+//? wrap at 2048, but the pieces near the far corner and the near one don't follow one rule. The native still cuts
+//? them, which also keeps a garbage list from hanging the emulator (Burning Rangers): #451 measures it.
+//ok, 04-12-2026
 static inline bool lineTooLong(int32_t dx, int32_t dy)
 {
 	return std::abs(dx) > VDP1_LINE_SPAN_MAX || std::abs(dy) > VDP1_LINE_SPAN_MAX;
@@ -1659,36 +1699,18 @@ double Vdp1::_interp(double start, double end, double steps)
 	return (end - start) / steps;
 }
 // ==== chunk vdp1_05 ====
-void Vdp1::_drawLine(const Command& cmd, int32_t x1, int32_t y1, int32_t x2, int32_t y2, bool greedy, int32_t numLine, double stepTex, double stepR, double stepG, double stepB)
+void Vdp1::_drawLine(const Command& cmd, int32_t x1, int32_t y1, int32_t x2, int32_t y2, bool greedy, int32_t numLine, double stepTex)
 {
 	this->_drawCmd = const_cast<Command*>(&cmd); this->_drawNumLine = static_cast<int32_t>(numLine); this->_drawStepTex = stepTex;
-	this->_drawStepR = stepR; this->_drawStepG = stepG; this->_drawStepB = stepB;
 	this->_drawPreviousStep = NO_STEP; this->_drawEnds = 0;
 	this->_precomputeCommand(cmd);   // hoists the command's invariants out of the pixel loop
-	// Horizontal inversion draws the line from its right end, reading the character in its own order: Figure 6.10
-	// (p.87) shows a line "Drawing with no inversion (left to right)" and one "Drawing with horizontal inversion
-	// (right to left)", the character's dots 0-F laid out F to 0. So the end codes are met in the character's order:
-	// the first from the character's left is transparent and the second stops the drawing, which then leaves the
-	// dots to its right in the character, the left end of the line on the screen. The walk below goes from the
-	// line's left end, so they are found first, from its right end, and the dots past the second are not drawn. The
-	// native used to meet them from the line's left, the character's right end first (#283).
-	//? The figure's words are read from the repository's copy, whose page is a picture with broken text, and the
-	//? console is unmeasured (#1-#3): #283's disc, a 16-colour sprite with two end codes, with and without inversion.
-	this->_drawEndsScanned = false;
-	this->_drawCutTo = -1;
-	if(this->_gpIsTextured && this->_gpEndsOn && (this->_gpFlip & FLIP_H) && this->_drawTexLength > 0)
-	{
-		this->_drawEndsScanned = true;
-		double previous = NO_STEP;
-		uint32_t ends = 0;
-		for(int32_t k = this->_drawTexLength - 1; k >= 0; k--)
-		{
-			const int32_t step = this->_lineColumn(k);
-			if(!this->_getpixel(numLine, step) || step == previous) continue;
-			previous = step;
-			if(++ends == 2) { this->_drawCutTo = k; break; }
-		}
-	}
+	// The end codes are met in the order the line is walked, from its first vertex: with horizontal inversion the
+	// character is read from its right end (_getpixel), so the first end code from the character's right is the
+	// transparent one and the second stops the line. Measured on the console (#283's disc, 04-12-2026): a normal
+	// sprite with the codes 1 2 V 3 4 V 5...E drawn inverted keeps the character's dots 3, 4 and 6-F and drops 0 and
+	// 1, in 16, 64, 128 and 256 colours; Figure 6.10's picture text (p.87), read as the character's order, was wrong.
+	//? The disc drew normal sprites only: a scaled or distorted sprite whose vertices are mirrored walks from the
+	//? other end of the screen line, and whether the console then meets the codes in that order is unmeasured.
 	int32_t i = 0, a = 0;
 	int32_t dx = x2 - x1, dy = y2 - y1;
 	const int32_t ax = (dx >= 0) ? 1 : -1, ay = (dy >= 0) ? 1 : -1;
@@ -1725,27 +1747,29 @@ void Vdp1::_drawLine(const Command& cmd, int32_t x1, int32_t y1, int32_t x2, int
 	}
 }
 
-// Per-pixel draw body (FIXED method -> monomorphic -> V8 inlines it). Advances the
-// column's gouraud, samples the texture and writes the pixel. Returns true to
+// Per-pixel draw body (FIXED method -> monomorphic -> V8 inlines it). Takes the
+// dot's Gouraud entries, samples the texture and writes the pixel. Returns true to
 // cut the line when the texture's 2 end-codes were detected.
 bool Vdp1::_pixelDraw(int32_t x, int32_t y, int32_t i)
 {
+	// Gouraud: dot i's entry on the line's walk (_gouraudStep, #285)
+	if(this->_drawGrd)
+	{
+		const int32_t n = this->_drawGrdDots;
+		this->_colLeft.r = _gouraudStep(this->_drawGrdFrom.r, this->_drawGrdTo.r, n, i);
+		this->_colLeft.g = _gouraudStep(this->_drawGrdFrom.g, this->_drawGrdTo.g, n, i);
+		this->_colLeft.b = _gouraudStep(this->_drawGrdFrom.b, this->_drawGrdTo.b, n, i);
+	}
 	// The dot's character column is _lineColumn's.
 	//? Only X: the rows a sprite drawn taller or shorter than its character shows are still floor(i * H / total)
 	//? (_drawQuad), which the figure doesn't show: the console with the link (#1-#3).
 	const int32_t currentStep = this->_lineColumn(i);
-	if(i <= this->_drawCutTo) {}   // past the second end code an inverted line met (_drawLine, #283)
-	else if(this->_getpixel(this->_drawNumLine, currentStep))
+	if(this->_getpixel(this->_drawNumLine, currentStep))
 	{
-		// an end code: the first the line meets is transparent, the second stops it; an inverted line counted
-		// them before it was drawn (_drawLine)
-		if(!this->_drawEndsScanned && currentStep != this->_drawPreviousStep) { this->_drawPreviousStep = currentStep; if(++this->_drawEnds == 2) return true; }
+		// an end code: the first the line meets is transparent, the second stops it (_drawLine)
+		if(currentStep != this->_drawPreviousStep) { this->_drawPreviousStep = currentStep; if(++this->_drawEnds == 2) return true; }
 	}
 	else this->_putpixel(*this->_drawCmd, x, y);
-	// Gouraud: the dot just drawn took the value the walk had reached, its vertex's at the line's first dot; the
-	// next takes one step more (#285). It used to step before the dot, so a line's first dot took a step from its
-	// vertex.
-	this->_colLeft.r += this->_drawStepR; this->_colLeft.g += this->_drawStepG; this->_colLeft.b += this->_drawStepB;
 	return false;
 }
 
@@ -1759,22 +1783,17 @@ int32_t Vdp1::_lineColumn(int32_t i)
 	return _figureDot(i, this->_drawTexLength, static_cast<int32_t>(this->_charWidth));
 }
 
-// Line with gouraud between two vertices of the table (for polyline/line). The R, G, B values
-// interpolated across the four points (two for lines) are added to the colour (p.64, Table 5.3
-// p.65): the first dot takes the first vertex's value and the last the second's, so the steps are the line's dots
-// less one, counted as _drawLine walks it (not greedy). The native divided by the greedy walk's count, so the last
-// dot stopped short of its vertex (#285).
-//? How the console steps between the vertices (its precision, its rounding) the manual doesn't say: here a double
-//? per channel, truncated by _gouraudAdjust. Unmeasured on the console (#1-#3): #285's disc.
+// Line with gouraud between two vertices of the table (for polyline/line): "two points in the case of lines" (p.64),
+// walked from the first vertex to the second over the line's dots as _drawLine draws it (not greedy), each dot's
+// entry by the console's rule (_gouraudStep, #285). The native divided by the greedy walk's count and then stepped
+// a double, so it neither reached the console's first dots nor its last.
 void Vdp1::_lineGouraud(const Command& cmd, int32_t x1, int32_t y1, int32_t x2, int32_t y2, const ColorRGB& table1, const ColorRGB& table2)
 {
-	const int32_t len = this->_iterateLine(x1, y1, x2, y2, false, nullptr);
-	const double stepR = this->_interp(table1.r, table2.r, len - 1);
-	const double stepG = this->_interp(table1.g, table2.g, len - 1);
-	const double stepB = this->_interp(table1.b, table2.b, len - 1);
-	this->_colLeft.r = table1.r; this->_colLeft.g = table1.g; this->_colLeft.b = table1.b;
+	this->_drawGrd = true;
+	this->_drawGrdFrom = table1; this->_drawGrdTo = table2;
+	this->_drawGrdDots = this->_iterateLine(x1, y1, x2, y2, false, nullptr);
 	this->_drawTexLength = 0;   // no character: _pixelDraw keeps the step, not the last quad's line (#165)
-	this->_drawLine(cmd, x1, y1, x2, y2, false, 0, 0, stepR, stepG, stepB);
+	this->_drawLine(cmd, x1, y1, x2, y2, false, 0, 0);
 }
 
 // Discards objects completely outside the system clipping.
@@ -1812,10 +1831,9 @@ void Vdp1::_drawQuad(const Command& cmd, int32_t tlx, int32_t tly, int32_t blx, 
 	const int32_t total = std::max(totalLeft, totalRight);
 	if(total <= 0) return;
 
-	// Gouraud: interpolates A->D (left) and B->C (right) over "total" scanlines.
+	// Gouraud: A->D (left) and B->C (right) over "total" scanlines, then each row from its left to its right.
 	const bool gouraud = (cmd.pmod & 0x4) != 0;
-	ColorRGB colA, colB;
-	double stepLeftR = 0, stepLeftG = 0, stepLeftB = 0, stepRightR = 0, stepRightG = 0, stepRightB = 0;
+	ColorRGB colA{0, 0, 0}, colB{0, 0, 0}, colC{0, 0, 0}, colD{0, 0, 0};
 	if(gouraud)
 	{
 		this->_loadGouraud(cmd);
@@ -1824,16 +1842,13 @@ void Vdp1::_drawQuad(const Command& cmd, int32_t tlx, int32_t tly, int32_t blx, 
 		// _spriteDistorted/_polygon), so the LEFT edge goes A->D and the
 		// RIGHT one goes B->C. It is the "colors[0]=A; colors[1]=D; colors[2]=B; colors[3]=C"
 		// of drawQuad(). Careful with the indices: D is _grd[3] and B is _grd[1], NOT the other way around.
-		colA = this->_grd[0]; const ColorRGB colD = this->_grd[3]; colB = this->_grd[1]; const ColorRGB colC = this->_grd[2];
-		// The first row takes A and B, the last D and C, and each row's first dot its left edge's value and its last
-		// dot its right edge's (below): rows - 1 and dots - 1 steps, so every vertex takes its own entry (p.64,
-		// Table 5.3 p.65). The native divided by the rows and the dots, so the last row and column stopped a step
-		// short of C and D (#285).
-		//? The console's stepping between them (precision, rounding) is unknown, as in _lineGouraud (#1-#3).
-		const double rowSteps = total - 1;
-		stepLeftR = this->_interp(colA.r, colD.r, rowSteps); stepLeftG = this->_interp(colA.g, colD.g, rowSteps); stepLeftB = this->_interp(colA.b, colD.b, rowSteps);
-		stepRightR = this->_interp(colB.r, colC.r, rowSteps); stepRightG = this->_interp(colB.g, colC.g, rowSteps); stepRightB = this->_interp(colB.b, colC.b, rowSteps);
+		colA = this->_grd[0]; colD = this->_grd[3]; colB = this->_grd[1]; colC = this->_grd[2];
+		// Row i's left entry is A->D's dot i of the rows and its right entry B->C's, and the row walks from the one to
+		// the other over its dots, each by the console's rule (_gouraudStep): a 16 x 16 polygon from 00H at A and D to
+		// 1FH at B and C reads 01H at its left column and 1FH at its right, as the console drew it (#285).
 	}
+	this->_drawGrd = gouraud;
+	this->_drawGrdDots = 0;
 
 	// The shorter side advances less than a pixel per scanline (it stretches the texture).
 	double stepLeftLine = 1, stepRightLine = 1;
@@ -1852,19 +1867,17 @@ void Vdp1::_drawQuad(const Command& cmd, int32_t tlx, int32_t tly, int32_t blx, 
 		const double stepTexX = this->_interp(0, this->_charWidth, length);
 		const double stepTexY = this->_interp(0, this->_charHeight, total);
 
-		double stepLRr = 0, stepLRg = 0, stepLRb = 0;
 		if(gouraud)
 		{
-			const double leftR = colA.r + stepLeftR * i, leftG = colA.g + stepLeftG * i, leftB = colA.b + stepLeftB * i;
-			const double rightR = colB.r + stepRightR * i, rightG = colB.g + stepRightG * i, rightB = colB.b + stepRightB * i;
-			stepLRr = this->_interp(leftR, rightR, length - 1);
-			stepLRg = this->_interp(leftG, rightG, length - 1);
-			stepLRb = this->_interp(leftB, rightB, length - 1);
-			this->_colLeft.r = leftR; this->_colLeft.g = leftG; this->_colLeft.b = leftB;
+			this->_drawGrdFrom = { static_cast<double>(_gouraudStep(colA.r, colD.r, total, i)),
+				static_cast<double>(_gouraudStep(colA.g, colD.g, total, i)), static_cast<double>(_gouraudStep(colA.b, colD.b, total, i)) };
+			this->_drawGrdTo = { static_cast<double>(_gouraudStep(colB.r, colC.r, total, i)),
+				static_cast<double>(_gouraudStep(colB.g, colC.g, total, i)), static_cast<double>(_gouraudStep(colB.b, colC.b, total, i)) };
+			this->_drawGrdDots = length;
 		}
 
 		this->_drawTexLength = length;
-		this->_drawLine(cmd, xL, yL, xR, yR, true, static_cast<int32_t>(stepTexY * i), stepTexX, stepLRr, stepLRg, stepLRb);
+		this->_drawLine(cmd, xL, yL, xR, yR, true, static_cast<int32_t>(stepTexY * i), stepTexX);
 	}
 }
 
@@ -1902,8 +1915,8 @@ std::array<uint8_t, 8>& Vdp1::_readPrioritiesSprite(const std::vector<uint8_t>* 
 // (bits 4-0 the even index, bits 12-8 the odd one). Same pattern as PRISA-D but the
 // fields are FIVE bits wide, not three.
 // Same as with priority: the CC bits of the word are an INDEX into these eight.
-// Returns the project's internal 6-bit alpha with the SAME formula that
-// vdp2._alphaOfRatio() uses for the NBGs (ratio 0 = opaque, 31 = the most translucent).
+// Returns the top image's share in 32nds with the SAME formula that
+// vdp2._alphaOfRatio() uses for the NBGs (ratio 0 = 31:1, 31 = 1:31, pp.243-244, #169).
 // It is not re-derived here on purpose: two alpha conventions in the same compositor
 // is how the bugs that nobody finds get in.
 //ok, 17-07-2026
@@ -1933,7 +1946,7 @@ std::array<uint8_t, 8>& Vdp1::_readRatiosSprite(const std::vector<uint8_t>* regs
 		const uint32_t off = 0x100 + ((i >> 1) << 1);
 		const uint32_t w = regs2 ? ((((*regs2)[off] << 8) | (*regs2)[off + 1]) & 0xFFFF) : 0;
 		const uint32_t ratio = ((i & 1) ? (w >> 8) : w) & 0x1F;
-		p[i] = ((~ratio & 0x1F) << 1) + 1;
+		p[i] = static_cast<uint8_t>(VDP2_CC_RATIO_MAX - ratio);
 	}
 	return p;
 }

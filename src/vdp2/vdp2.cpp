@@ -30,6 +30,7 @@
 #include <string>
 #include <vector>
 #include <array>
+#include <tuple>
 #include <functional>
 #include <sstream>
 #include <stdexcept>
@@ -85,9 +86,10 @@ constexpr uint16_t VDP2_TVMD_DISP = 0x8000;
 //    vertical display period at all, and the video signal in the blanking interval is at blanking level, black.
 // So with no display period there is no border for BDCLMD to colour, and the frame is the blanking's black
 // whatever BDCLMD and the back screen hold. The other reading, that DISP 0 only blanks the picture and the
-// whole screen becomes border (black or the back screen by BDCLMD), is what the console decides.
-//? Black is the reading of the manual, not a measurement: sdk/tests/dispoff's disc turns the display off
-//? with a red back screen under BDCLMD 1 and then 0, and the console's photo settles it (#249).
+// whole screen becomes border (black or the back screen by BDCLMD), was ruled out on the console.
+//ok, 04-12-2026: measured on the console (Saturn + SAROO, sdk/tests/dispoff at d3d71f5, #249): with a red back
+// screen and DISP 0 the TV shows black under BDCLMD 1 and under BDCLMD 0 alike, keeping sync; the control
+// phases (DISP 1, green and blue back screens) show their colour.
 constexpr std::array<int, 3> VDP2_BLANKING_RGB = { 0, 0, 0 };
 // In double-density interlace the window's vertical coordinates drop bit 0 (Table 8.2, ST-058-R2 p.183): the
 // register's value shifted right by one is the field's line, as a frame line shifted right by one is.
@@ -106,10 +108,6 @@ constexpr int VDP2_SPWIN_TYPE_LAST = 7;
 // SPLOG (bit 15), laid out as each scroll screen's byte (N0W0A bit 0 to N0LOG bit 7).
 constexpr uint32_t VDP2_REG_WCTLC = 0xD4;
 constexpr int VDP2_WCTL_SPRITE_SHIFT = 8;
-// colorCalc's 8-bit alpha from the 6-bit one, titan.c's (alpha6 << 2) + 3: 0x3F lands on 0xFF (#169 asks the
-// console how its 32 steps round)
-constexpr int VDP2_ALPHA8_SHIFT = 2;
-constexpr int VDP2_ALPHA8_LOW = 3;
 
 
 Vdp2::Vdp2(SystemBus* bus)
@@ -727,11 +725,14 @@ int Vdp2::ccModeOf(uint16_t ccctl)
 // one place for the scroll screens (_putPixelLayer) and the sprite that is the top image (Vdp1::_composeOutput,
 // #168). VDP2_CC_ADD adds the two and saturates each channel at FFH. Otherwise the ratio is the top image's
 // (alphaTop) or, with CCRTMD, the second image's screen's (alphaSecond: a scroll screen's, the sprite's, the
-// line color's or the back screen's), both as the 6-bit alpha of _alphaOfRatio, and VDP2_ALPHA_OPAQUE leaves
-// the top image as it is.
-//? The blend's arithmetic is titan.c's, 8-bit alpha = (alpha6 << 2) + 3 so that 0x3F lands on 0xFF: whether
-//? the console's steps of 1/32 round like this, and what ratio 0 gives, is #169.
-//ok, 23-11-2026
+// line color's or the back screen's), both as the top image's share in 32nds of _alphaOfRatio, and
+// VDP2_ALPHA_OPAQUE leaves the top image as it is.
+// The blend is the ratio table's (pp.243-244), top * (31 - n) / 32 + second * (n + 1) / 32: on the console
+// (cc_ratio, #169, 04-12-2026) every mid-tone patch, scroll screens and sprites, matched the table's strip and
+// not the one of titan.c's 8-bit alpha (alpha6 << 2) + 3, which made ratio 0 opaque and sat one step above.
+//? The rounding is not known: a photo can't tell a level of 255 apart. Here the sum is truncated once; a
+//? lossless capture of cc_ratio would settle it.
+//ok, 04-12-2026
 void Vdp2::colorCalc(int ccMode, int alphaTop, int alphaSecond, const std::array<int, 3>& second, int& r, int& g, int& b)
 {
 	if(ccMode == VDP2_CC_ADD)
@@ -741,13 +742,12 @@ void Vdp2::colorCalc(int ccMode, int alphaTop, int alphaSecond, const std::array
 		b = std::min(b + second[2], VDP2_CC_CHANNEL_MAX);
 		return;
 	}
-	const int a6 = (ccMode == VDP2_CC_RATIO_SECOND) ? alphaSecond : alphaTop;
-	if(a6 >= VDP2_ALPHA_OPAQUE) return;
-	const int a = (a6 << VDP2_ALPHA8_SHIFT) + VDP2_ALPHA8_LOW;
-	const int ra = VDP2_CC_CHANNEL_MAX - a;
-	r = (r * a) / VDP2_CC_CHANNEL_MAX + (second[0] * ra) / VDP2_CC_CHANNEL_MAX;
-	g = (g * a) / VDP2_CC_CHANNEL_MAX + (second[1] * ra) / VDP2_CC_CHANNEL_MAX;
-	b = (b * a) / VDP2_CC_CHANNEL_MAX + (second[2] * ra) / VDP2_CC_CHANNEL_MAX;
+	const int share = (ccMode == VDP2_CC_RATIO_SECOND) ? alphaSecond : alphaTop;
+	if(share >= VDP2_ALPHA_OPAQUE) return;
+	const int rs = VDP2_ALPHA_OPAQUE - share;
+	r = (r * share + second[0] * rs) >> VDP2_CC_RATIO_SHIFT;
+	g = (g * share + second[1] * rs) >> VDP2_CC_RATIO_SHIFT;
+	b = (b * share + second[2] * rs) >> VDP2_CC_RATIO_SHIFT;
 }
 
 // Adds to the finished image the color offset of the top image at each pixel, after every layer's color
@@ -1492,16 +1492,17 @@ std::array<int, 3> Vdp2::_readColorOffset(int mask)
 	return { s9(this->_r(0x114)), s9(this->_r(0x116)), s9(this->_r(0x118)) }; // COAR/COAG/COAB
 }
 
-// Color calculation ratio of a layer: 6 bits, 0x3F = opaque. 'bitIn' is the
-// layer's bit in CCCTL and 'ratio' the 5-bit field of the CCRxx register.
+// Color calculation ratio of a layer as the top image's share in 32nds (31 - ratio, the table of pp.243-244,
+// #169), VDP2_ALPHA_OPAQUE without color calculation. 'bitIn' is the layer's bit in CCCTL and 'ratio' the
+// 5-bit field of the CCRxx register.
 // Yabause takes the ratio also when CCRTMD (bit9) is active, because in
 // that mode any layer can contribute its own as "second image".
 uint8_t Vdp2::_alphaOfRatio(int bitIn, int ratio)
 {
 	const int ccctl = this->_r(0xEC);
 	if((ccctl & bitIn) || (ccctl & 0x200))
-		return static_cast<uint8_t>(((~ratio & 0x1F) << 1) + 1);
-	return 0x3F;
+		return static_cast<uint8_t>(VDP2_CC_RATIO_MAX - (ratio & VDP2_CC_RATIO_MAX));
+	return VDP2_ALPHA_OPAQUE;
 }
 
 // Fills in the color calculation / color offset / window / mosaic fields
@@ -1640,6 +1641,10 @@ void Vdp2::_readVerticalCellScroll(LayerConfig& layer, bool isNbg0)
 #define CYC_BANK_B0		2
 #define CYC_BANK_B1		3
 static const char* const CYC_BANK_NAME[CYC_BANKS] = { "a0", "a1", "b0", "b1" };	// the report's names (#348)
+// Pattern names are read from two banks at most, one of A0 and B0 and one of A1 and B1 (ST-058-R2 p. 33,
+// Figure 3.3): the pairs are an A bank and the B bank this far after it (A0 with B0, A1 with B1).
+#define CYC_PN_PAIR_STRIDE	(CYC_BANK_B0 - CYC_BANK_A0)
+#define CYC_PN_PAIRS		2
 #define CYC_TIMINGS_NORMAL	8	// T0-T7 in the normal modes (p. 31)
 #define CYC_TIMINGS_HIRES	4	// T0-T3 in hi-res and exclusive monitor (p. 31)
 #define CYC_FIELD_BITS		4	// one access command a timing, T0 in bits 15-12 of the L register (p. 39)
@@ -1824,8 +1829,24 @@ static const uint8_t CYC_VCS_RANGE[CYC_NBGS_ZOOM] = { 0x03, 0x07 };
 //    //? B1 taking from B0, VRAM-A's halves and an undivided VRAM are not measured; the rule is applied to
 //    //? every divided VRAM both ways. Banks RBG0 takes are no access in pc.cmd (_readPatternsCycle), so
 //    //? their CPU timings take nothing, as #16's 18 discs show on the console; not measured apart.
+//  - PATTERN NAMES IN TWO BANKS AT MOST (p. 33, Figure 3.3: one of VRAM-A0 and B0, one of A1 and B1). When
+//    both banks of a pair hold pattern name reads of displayed screens, THE A BANK'S ARE NOT MADE (the
+//    console, #342, docs/decisions.md): the screens that read their pattern names there are left short, and
+//    out of the frame as above. Measured on the US Model 2 with cc_ratio's scene, each NBG's pattern name
+//    read at T0 and character read at T1 of one bank: NBG k in bank k lost NBG0 (A0) and NBG1 (A1) and kept
+//    NBG2 (B0) and NBG3 (B1) (#169, 29-11-2026); VRAM-A and VRAM-B swapped lost NBG2 (A0) and NBG3 (A1) and
+//    kept NBG0 (B0) and NBG1 (B1) (04-12-2026). So it is the bank, not the screen. The report's line is
+//    "pattern-name-bank" (drawn), then the short count.
+//    //? Only same-timing reads (T0 in both banks) and a divided VRAM are measured: reads at different
+//    //? timings of the pair, an undivided VRAM (the A0 and B0 registers then name all of VRAM-A and B) and a
+//    //? screen with reads in both banks of a pair are taken the same way, not measured apart. A pattern name
+//    //? command for a screen that is off is not counted as a read: not measured either.
+//    //? What the losing screen draws is not fully known: in the 29-11 photos NBG0 drew stripes, 00200200H
+//    //? (the blank pattern name at VRAM address 0, its character 0) as 16-colour dots, as if its pattern
+//    //? names read as 0; in the 04-12 photos NBG2, with the same word at address 0 and its character reads
+//    //? in A0 too, drew nothing. Nothing is drawn here: the 04-12 photos and NBG1's and NBG3's, not NBG0's.
 // RBG0 and RBG1 are not checked here: their reads are the RDBSxx banks (p. 31), not the cycle patterns.
-//ok, 01-12-2026
+//ok, 04-12-2026
 void Vdp2::_checkCycles(Vdp2Config& cfg)
 {
 	const PatternsCycle& pc = cfg.patternsCycle;
@@ -1836,7 +1857,26 @@ void Vdp2::_checkCycles(Vdp2Config& cfg)
 	uint8_t pnTimings[CYC_NBGS] = {}, vcsTimings[CYC_NBGS_ZOOM] = {};
 	int cgAt[CYC_NBGS][CYC_TIMINGS_NORMAL] = {};
 	// the reads the CPU timing of the other half takes (#348): one line a read, for the screen's report
-	std::vector<std::pair<int, std::string>> taken;
+	std::vector<std::tuple<int, std::string, std::string>> taken;   // screen, read, detail
+
+	// p. 33's pairs (#342): the banks that hold pattern name reads of displayed screens, and the A bank of a
+	// pair whose B bank holds some too, whose pattern name reads are not made
+	bool displayed[CYC_NBGS] = {};
+	for(const LayerConfig& layer : cfg.layers)
+	{
+		const int n = layer.name.back() - '0';
+		if(layer.type == "nbg" && n >= 0 && n < CYC_NBGS) displayed[n] = true;
+	}
+	const auto pnOfDisplayed = [&](int v) {
+		return v >= CYC_PN_NBG0 && v < CYC_PN_NBG0 + CYC_NBGS && displayed[v - CYC_PN_NBG0];
+	};
+	bool hasPn[CYC_BANKS] = {}, pnLost[CYC_BANKS] = {};
+	for(int b = 0; b < CYC_BANKS; b++)
+		for(int k = 0; k < pc.timings; k++)
+			if(pnOfDisplayed(pc.cmd[b][k]) && pc.cmd[b ^ 1][k] != CYC_CPU) hasPn[b] = true;
+	for(int a = CYC_BANK_A0; a < CYC_BANK_A0 + CYC_PN_PAIRS; a++)
+		pnLost[a] = hasPn[a] && hasPn[a + CYC_PN_PAIR_STRIDE];
+
 	for(int b = 0; b < CYC_BANKS; b++)
 		for(int k = 0; k < pc.timings; k++)
 		{
@@ -1850,8 +1890,15 @@ void Vdp2::_checkCycles(Vdp2Config& cfg)
 					: (v >= CYC_CG_NBG0 && v < CYC_CG_NBG0 + CYC_NBGS) ? v - CYC_CG_NBG0
 					: (v == CYC_VCS_NBG0 || v == CYC_VCS_NBG1) ? v - CYC_VCS_NBG0 : -1;
 				if(screen >= 0)
-					taken.push_back({ screen, "t" + std::to_string(k) + " of vram-" + CYC_BANK_NAME[b]
+					taken.push_back({ screen, "cpu-timing", "t" + std::to_string(k) + " of vram-" + CYC_BANK_NAME[b]
 						+ " taken by cpu read/write in vram-" + CYC_BANK_NAME[b ^ 1] });
+				continue;
+			}
+			// p. 33: the A bank of a pair whose B bank reads pattern names too loses its own (the console, #342)
+			if(pnLost[b] && pnOfDisplayed(v))
+			{
+				taken.push_back({ v - CYC_PN_NBG0, "pattern-name-bank", "t" + std::to_string(k) + " of vram-" + CYC_BANK_NAME[b]
+					+ " lost to pattern names in vram-" + CYC_BANK_NAME[b + CYC_PN_PAIR_STRIDE] });
 				continue;
 			}
 			if(v >= CYC_PN_NBG0 && v < CYC_PN_NBG0 + CYC_NBGS) { pnCount[v - CYC_PN_NBG0]++; pnTimings[v - CYC_PN_NBG0] |= 1 << k; }
@@ -1880,9 +1927,9 @@ void Vdp2::_checkCycles(Vdp2Config& cfg)
 		if(n < 0 || n >= CYC_NBGS) continue;
 		shown[n] = true;
 
-		// the reads the other half's CPU timing took from this screen (#348), before the counts they leave short
+		// the reads the other half's CPU timing (#348) or p. 33's pair (#342) took from this screen, before the counts they leave short
 		for(const auto& tk : taken)
-			if(tk.first == n) fault(layer.name, "cpu-timing", tk.second, true);
+			if(std::get<0>(tk) == n) fault(layer.name, std::get<1>(tk), std::get<2>(tk), true);
 
 		// ZMCTL: only NBG0 and NBG1 reduce (p. 129); QT wins over HF ("1 1: up to 1/4")
 		int step = CYC_STEP_X1;

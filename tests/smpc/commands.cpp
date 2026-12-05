@@ -2,20 +2,23 @@
  *    Name:         commands.cpp
  *    Description:  The SMPC's command set (ST-169-R1): each command's code in OREG31, its minimum time, its
  *                  state effects (slave, sound, CD, clock, NMI, reset), and the INTBACK status and peripheral
- *                  batches (#276), when the INTBACK's peripheral phase begins and ends (#281, #322), and what SYSRES
+ *                  batches (#276), when the INTBACK's peripheral phase begins and ends (#281, #322) and when an
+ *                  INTBACK for the peripherals alone answers on the console (#426), how the one with the status
+ *                  goes on and ends on the console (#281: its status's time and SR, the continue, BREAK), and what SYSRES
  *                  (#278), the clock change (#279) and CDON/CDOFF (#280) do to the console. The expected bytes
  *                  and times are written from ST-169-R1's tables and pages, not from what the emulator does. What
  *                  the manual gives and the native doesn't do yet is printed OPEN with its issue and is not a
  *                  failure.
- *    Version:      0.2.2
+ *    Version:      0.2.4
  *    Created:      28-11-2026
- *    Modified:     03-12-2026
+ *    Modified:     04-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "machine/machine.h"
 #include "system_bus/system_bus.h"
 #include "sh2/sh2.h"
 #include "cd/cd.h"
+#include "scheduler/scheduler.h"
 
 #include <cmath>
 #include <cstdint>
@@ -64,7 +67,16 @@ namespace
 	constexpr int64_t TIME_40US = 40;
 	constexpr int64_t TIME_70US = 70;
 	constexpr int64_t TIME_100MS = 100000;
-	constexpr int64_t TIME_INTBACK_STATUS = 300;
+	// INTBACK's status: p.17's "approximately 300 us"; on the console 56-57 ticks of 128 cycles at 26.87 MHz, 267-272
+	// us, the handler's entry in it (#281: sdk/tests/intback_session 0.1.0 through SAROO, 04-12-2026, IREG1 08H)
+	constexpr double TIME_INTBACK_STATUS_LOW_US = 266.8;
+	constexpr double TIME_INTBACK_STATUS_HIGH_US = 271.6;
+	// BREAK in the peripheral phase: SF falls 6 ticks of 128 cycles after it on the console, +-1 tick (#281)
+	constexpr double TIME_BREAK_LOW_US = 23.8;
+	constexpr double TIME_BREAK_HIGH_US = 33.3;
+	// The INTBACK's first batch with OPE 0, before V-BLANK-IN (#426's range; #281's continues fall in it: VCNT 206-207)
+	constexpr double OPTIMIZED_LOW_US = 931.0;
+	constexpr double OPTIMIZED_HIGH_US = 1150.3;
 
 	// SCU IST bit 7 (System Manager/SMPC interrupt), byte at 0xA7
 	constexpr uint8_t SCU_IST_SMPC = 0x80;
@@ -79,12 +91,16 @@ namespace
 	constexpr uint8_t IREG0_STATUS = 0x01;
 	constexpr uint8_t IREG1_NO_PERIPHERALS = 0x00;
 	constexpr uint8_t IREG1_PEN = 0x08;
+	// IREG1's OPE (bit 1, p.38): 1, the acquisition time not optimized; the collection begins at V-BLANK-OUT (p.56)
+	constexpr uint8_t IREG1_OPE = 0x02;
 	constexpr uint8_t IREG2_INTBACK = 0xF0;
 
 	// The SR (p.39 for the status, figure 3.13 on p.66 for peripheral data): status 0 1 PDE RESB; peripheral data
 	// 1 PDL NPE RESB P2MD P1MD. Nothing pressed on the reset button and both ports in 15-byte mode.
 	constexpr uint8_t SR_STATUS = 0x40;            // the status, no peripheral data left
-	constexpr uint8_t SR_STATUS_PDE = 0x60;        // the status, peripheral data left (PDE, bit 5)
+	// The status, peripheral data left: p.39 gives 0 1 PDE for bits 7-5; the console reads 6FH, the port modes at 11B
+	// (#281, intback_session's "end")
+	constexpr uint8_t SR_STATUS_PDE = 0x6F;
 	constexpr uint8_t SR_PERIPHERAL_LAST = 0xC0;   // bit 7, PDL (first batch), NPE 0 (nothing left)
 
 	// SETTIME's IREG0-6 in BCD (p.46), 28-11-2026 19:30:45, a Saturday: year 20 26, day of the week 6 (Saturday)
@@ -116,6 +132,9 @@ namespace
 	constexpr uint8_t OREG10_SNDRES = 0x01; // Bit 0
 	constexpr uint8_t OREG10_DOTSEL = 0x40; // Bit 6
 	constexpr uint8_t OREG11_CDRES = 0x40;  // Bit 6
+	// OREG11 as the console's first INTBACK read it, after the boot ROM: 02H, CDRES 0 and the reserved bit 1 at 1
+	// (sdk/tests/cdres, cold power-on with SAROO, photographed 04-12-2026, #420).
+	constexpr uint8_t OREG11_POWER_ON_CONSOLE = 0x02;
 
 	// Helper to format a byte in hex
 	std::string hex(unsigned v)
@@ -133,6 +152,19 @@ namespace
 	}
 
 	// Check command timing: SF must be 1 for N-1 cycles, 0 at N (ST-169-R1 command pages)
+	// SF busy until lowUs and ready by highUs, a range the console gives
+	std::string timingRange(saturn::SystemBus& bus, double lowUs, double highUs, uint32_t hz)
+	{
+		const int64_t low = static_cast<int64_t>(std::floor(lowUs * hz / 1e6));
+		const int64_t high = static_cast<int64_t>(std::ceil(highUs * hz / 1e6));
+		if((bus.readByte(SF) & 1) != 1) return "SF not 1 at start";
+		bus.smpcTick(low);
+		if((bus.readByte(SF) & 1) != 1) return "SF 0 before " + std::to_string(lowUs) + " us";
+		bus.smpcTick(high - low);
+		if((bus.readByte(SF) & 1) != 0) return "SF 1 after " + std::to_string(highUs) + " us";
+		return "";
+	}
+
 	std::string timing(saturn::SystemBus& bus, int64_t us, uint32_t hz)
 	{
 		int64_t n = (int64_t)std::ceil(us * hz / 1e6);
@@ -244,16 +276,17 @@ namespace
 
 	uint16_t word(const uint8_t* p) { return static_cast<uint16_t>((p[0] << 8) | p[1]); }
 
-	// The LSIs the clock change puts at their power-on values and the VRAMs it doesn't retain (p.30-31), and the same
-	// after a SYSRES: "" when all of it is as at power on. The clock change keeps the VDP1's VRAM (clockChange): Street
-	// Fighter Alpha, which runs on the console, needs a draw end in it right after its CKCHG352 (system_bus.cpp's
-	// _clockChangeReset, #387).
+	// The LSIs the clock change puts at their power-on values (p.30-31), and the same after a SYSRES: "" when all of it
+	// is as at power on. The clock change keeps the VRAMs (clockChange), against p.30's "VRAM: Not retained": the
+	// console keeps every word of VDP1 VRAM, the frame buffers, VDP2 VRAM and colour RAM (sdk/tests/clock_change,
+	// #421, 04-12-2026); a SYSRES retains no memory but the backup RAM (p.29).
 	std::string lsiAtPowerOn(const saturn::SystemBus& bus, bool clockChange = false)
 	{
 		if(clockChange ? word(&bus.vdp1Vram[0]) != MARK : word(&bus.vdp1Vram[0]) != 0)
 			return clockChange ? "VDP1 VRAM mark lost" : "VDP1 VRAM kept";
-		if(word(&bus.vdp2Vram[0]) != 0) return "VDP2 VRAM kept";
-		if(word(&bus.cram[0]) != 0) return "colour RAM kept";
+		if(clockChange ? word(&bus.vdp2Vram[0]) != MARK : word(&bus.vdp2Vram[0]) != 0)
+			return clockChange ? "VDP2 VRAM mark lost" : "VDP2 VRAM kept";
+		if(!clockChange && word(&bus.cram[0]) != 0) return "colour RAM kept";
 		if(word(&bus.vdp2Regs[VDP2_TVMD_AT & 0x1FF]) != 0) return "TVMD kept";
 		if(scuReg(bus, SCU_IMS_AT) != SCU_IMS_POWER_ON) return "SCU IMS not 0000BFFFH";
 		if(scuReg(bus, SCU_T0C_AT) != 0) return "SCU T0C kept";
@@ -312,6 +345,14 @@ namespace
 	constexpr size_t DISC_SECTOR_BYTES = 2048;
 	constexpr uint8_t BUFFER_MARK = 0xA5;
 	constexpr double SECOND_OF_SECTORS = 150;        // the drive's data sectors a second (2x)
+	// What the console's own block answered to CDOFF and CDON (sdk/tests/cd_onoff 0.1.0, SAROO switched to the
+	// console's block, no disc, photographed 04-12-2026): held, every register read FFFF; after CDON, 0 until the
+	// signature, read 24 fields after the disc's first look, which follows CDON by one to three fields (its INTBACK
+	// and a screen update); HIRQ with the signature 0BE1 (CMOK DCHG ESEL EHST ECPY EFLS MPED).
+	constexpr uint16_t CD_HELD_READ = 0xFFFF;
+	constexpr int CD_BOOT_FIELDS_MIN = 24;
+	constexpr int CD_BOOT_FIELDS_MAX = 28;
+	constexpr uint16_t CD_BOOT_HIRQ = 0x0BE1;
 
 	std::string signature(saturn::SystemBus& bus)
 	{
@@ -653,8 +694,9 @@ int main()
 		check("INTBACK OREG31 (p.41)", what);
 
 		// Timing
-		what = timing(*bus, TIME_INTBACK_STATUS, CLOCK_NTSC_320_HZ);
-		check("INTBACK status time (p.17)", what);
+		//? the console's time was measured with IREG1 08H; the status alone is taken to take the same
+		what = timingRange(*bus, TIME_INTBACK_STATUS_LOW_US, TIME_INTBACK_STATUS_HIGH_US, CLOCK_NTSC_320_HZ);
+		check("INTBACK status time (p.17, the console's, #281)", what);
 	}
 
 	// INTBACK status interrupt
@@ -669,12 +711,15 @@ int main()
 		bus->scuRegs[SCU_IST_OFFSET] = 0;
 		issue(*bus, CMD_INTBACK);
 
-		int64_t n = (int64_t)std::ceil(TIME_INTBACK_STATUS * CLOCK_NTSC_320_HZ / 1e6);
-		bus->smpcTick(n - 1);
+		// the interrupt with SF's fall, in the console's range (#281)
+		const int64_t low = (int64_t)std::floor(TIME_INTBACK_STATUS_LOW_US * CLOCK_NTSC_320_HZ / 1e6);
+		const int64_t high = (int64_t)std::ceil(TIME_INTBACK_STATUS_HIGH_US * CLOCK_NTSC_320_HZ / 1e6);
+		bus->smpcTick(low);
 		std::string what;
-		if((bus->scuRegs[SCU_IST_OFFSET] & SCU_IST_SMPC) != 0) what = "IST bit 7 set before SF=0";
-		bus->smpcTick(1);
-		if(what.empty() && (bus->scuRegs[SCU_IST_OFFSET] & SCU_IST_SMPC) == 0) what = "IST bit 7 clear after SF=0";
+		if((bus->scuRegs[SCU_IST_OFFSET] & SCU_IST_SMPC) != 0) what = "IST bit 7 set before the status's time";
+		bus->smpcTick(high - low);
+		if(what.empty() && (bus->scuRegs[SCU_IST_OFFSET] & SCU_IST_SMPC) == 0) what = "IST bit 7 clear after the status's time";
+		else if(what.empty() && (bus->readByte(SF) & 1) != 0) what = "SF 1 with the interrupt";
 		check("INTBACK status interrupt (p.12)", what);
 	}
 
@@ -757,8 +802,8 @@ int main()
 
 		std::array<uint8_t, 16> o;
 		std::string what = status(*bus, o);
-		if(what.empty() && (o[11] & OREG11_CDRES) != 0) what = "OREG11 CDRES 1";
-		check("INTBACK OREG11 (p.40)", what);
+		if(what.empty() && o[11] != OREG11_POWER_ON_CONSOLE) what = "OREG11 " + hex(o[11]);
+		check("INTBACK OREG11 at power on, the console's 02H (p.40, #420)", what);
 	}
 
 	// 11. INTBACK status and peripherals
@@ -779,7 +824,7 @@ int main()
 		uint8_t sr = bus->readByte(SR);
 		std::string what;
 		if(sr != SR_STATUS_PDE) what = "SR 0x" + hex(sr) + ", expected 0x" + hex(SR_STATUS_PDE);
-		check("INTBACK status with PEN SR (p.39)", what);
+		check("INTBACK status with PEN SR (p.39, the console's, #281)", what);
 
 		bus->scuRegs[SCU_IST_OFFSET] = 0;
 
@@ -822,14 +867,13 @@ int main()
 		bus->smpcTick(SETTLE_CYCLES);
 		bus->scuRegs[SCU_IST_OFFSET] = 0;
 
-		// BREAK: IREG0 bit 6 = 1, bit 7 unchanged
+		// BREAK: IREG0 bit 6 = 1, bit 7 unchanged; SF falls in the console's time, with no interrupt (#281)
 		bus->writeByte(IREG0, IREG0_STATUS | IREG0_BREAK);
+		std::string what = timingRange(*bus, TIME_BREAK_LOW_US, TIME_BREAK_HIGH_US, CLOCK_NTSC_320_HZ);
 		bus->smpcTick(SETTLE_CYCLES);
-
-		std::string what;
-		if((bus->scuRegs[SCU_IST_OFFSET] & SCU_IST_SMPC) != 0) what = "IST bit 7 set";
-		else if((bus->readByte(SF) & 1) != 0) what = "SF 1";
-		check("INTBACK break (p.50)", what);
+		if(what.empty() && (bus->scuRegs[SCU_IST_OFFSET] & SCU_IST_SMPC) != 0) what = "IST bit 7 set";
+		else if(what.empty() && (bus->readByte(SF) & 1) != 0) what = "SF 1";
+		check("INTBACK break (p.50, the console's time, #281)", what);
 	}
 
 	// 13. SYSRES
@@ -868,10 +912,10 @@ int main()
 			bus->ports[0].a = PAD_RELEASED;
 			bus->ports[0].b = PAD_RELEASED;
 		};
-		const auto statusAndPeripherals = [](saturn::SystemBus& bus)
+		const auto statusAndPeripherals = [](saturn::SystemBus& bus, uint8_t ireg1 = IREG1_PEN)
 		{
 			bus.writeByte(IREG0, IREG0_STATUS);
-			bus.writeByte(IREG1, IREG1_PEN);
+			bus.writeByte(IREG1, ireg1);
 			bus.writeByte(IREG2, IREG2_INTBACK);
 			issue(bus, CMD_INTBACK);
 			bus.smpcTick(SETTLE_CYCLES);
@@ -914,13 +958,14 @@ int main()
 			check("INTBACK ends with its last peripheral batch (p.50, p.53)", what);
 		}
 
-		// a continue before V-BLANK-OUT waits for it
+		// not optimized (OPE 1), a continue before V-BLANK-OUT waits for it (p.56); OPE 0 is timed below (#281)
 		{
 			auto bus = std::make_unique<saturn::SystemBus>();
 			saturn::Sh2 master(*bus, "master");
 			bus->cpuMaster = &master;
 			padBus(bus);
-			statusAndPeripherals(*bus);
+			bus->vblankIn();
+			statusAndPeripherals(*bus, IREG1_PEN | IREG1_OPE);
 			bus->scuRegs[SCU_IST_OFFSET] = 0;
 			bus->writeByte(IREG0, IREG0_STATUS ^ IREG0_CONTINUE);
 			bus->smpcTick(SETTLE_CYCLES);
@@ -932,10 +977,10 @@ int main()
 				bus->smpcTick(SETTLE_CYCLES);
 				if(!smpcIrq(*bus)) what = "no interrupt after V-BLANK-OUT";
 			}
-			check("INTBACK collects the peripherals from V-BLANK-OUT (p.17, p.56)", what);
+			check("INTBACK not optimized collects the peripherals from V-BLANK-OUT (p.17, p.56)", what);
 		}
 
-		// an INTBACK for the peripherals alone issued in V-BLANK, p.17's window: no interrupt and SF busy until
+		// an INTBACK for the peripherals alone issued in V-BLANK, p.17's window, not optimized (p.56): no interrupt and SF busy until
 		// V-BLANK-OUT, then the batch
 		{
 			auto bus = std::make_unique<saturn::SystemBus>();
@@ -945,7 +990,7 @@ int main()
 			bus->vblankIn();
 			bus->scuRegs[SCU_IST_OFFSET] = 0;
 			bus->writeByte(IREG0, 0x00);
-			bus->writeByte(IREG1, IREG1_PEN);
+			bus->writeByte(IREG1, IREG1_PEN | IREG1_OPE);
 			bus->writeByte(IREG2, IREG2_INTBACK);
 			issue(*bus, CMD_INTBACK);
 			bus->smpcTick(SETTLE_CYCLES);
@@ -963,29 +1008,196 @@ int main()
 			check("INTBACK for peripherals alone waits for V-BLANK-OUT (p.17, p.56)", what);
 		}
 
-		// an INTBACK for the peripherals alone issued with the display active, outside p.17's window, which the
-		// manual doesn't describe: the collection starts at once and the batch comes at the command's latency, with
-		// no V-BLANK-OUT in between. X-Men vs. Street Fighter issues it in its V-BLANK-OUT handler and waits on SF
-		// for about 262,000 cycles, well short of the next V-BLANK-OUT, and runs on the console (#322's report).
-		// The control: the native of #281, which waits for the next V-BLANK-OUT, fails it.
+		// An INTBACK for the peripherals alone, timed as the console times it (#426: sdk/tests/intback_display 0.2.0
+		// through SAROO, the figures and their ranges at the native's SMPC_PERIPH_* constants). The reference is the
+		// console's: OPE 1 issued in the display answers 441-442 us after the command, wherever in it; issued in
+		// V-BLANK, 298-307 us after V-BLANK-OUT; OPE 0 answers 931-1150 us before V-BLANK-IN, or 452-454 us after a
+		// command issued later than that. A case passes if its interrupt comes within the console's range (the
+		// native's line steps aside: here the bus is ticked a cycle at a time). The control: the native of #322,
+		// which answered every one 2000 cycles after the command or V-BLANK-OUT, fails the five.
+		{
+			struct Case
+			{
+				const char* name;
+				uint8_t ireg1;
+				bool inVblank;        // issued in V-BLANK (after VBLANK-IN), else in the display
+				int32_t line;         // lines after the edge
+				bool fromVblankOut;   // the range counts from V-BLANK-OUT, else from the command
+				bool beforeVblankIn;  // the range counts back from the next V-BLANK-IN
+				double lowUs, highUs;
+			};
+			const Case cases[] = {
+				{ "OPE 1 issued at display line 16 answers 441-442 us after the command", IREG1_PEN | IREG1_OPE, false, 16, false, false, 440.6, 441.8 },
+				{ "OPE 1 issued at display line 112 answers 441-442 us after the command", IREG1_PEN | IREG1_OPE, false, 112, false, false, 440.6, 441.8 },
+				{ "OPE 1 issued in V-BLANK answers 298-307 us after V-BLANK-OUT", IREG1_PEN | IREG1_OPE, true, 16, true, false, 297.7, 307.2 },
+				{ "OPE 0 issued at display line 16 answers 931-1150 us before V-BLANK-IN", IREG1_PEN, false, 16, false, true, 931.0, 1150.3 },
+				{ "OPE 0 issued at display line 112 answers 931-1150 us before V-BLANK-IN", IREG1_PEN, false, 112, false, true, 931.0, 1150.3 },
+				{ "OPE 0 issued 2 lines into V-BLANK answers 931-1150 us before the next V-BLANK-IN", IREG1_PEN, true, 2, false, true, 931.0, 1150.3 },
+				{ "OPE 0 issued at display line 222 answers 452-454 us after the command", IREG1_PEN, false, 222, false, false, 452.5, 453.7 },
+			};
+			for(const Case& c : cases)
+			{
+				auto bus = std::make_unique<saturn::SystemBus>();
+				saturn::Sh2 master(*bus, "master");
+				bus->cpuMaster = &master;
+				saturn::Scheduler plan{};
+				bus->connectScheduler(&plan);
+				padBus(bus);
+				const int64_t perLine = bus->cyclesPerLine;
+				const int64_t lines = bus->linesPerFrame;
+				const int64_t visible = bus->linesVisibleTv();
+				const int64_t blank = lines - visible;
+				const double hz = static_cast<double>(bus->clockHz());
+				// The frame from V-BLANK-IN, as Machine::runFrame has it; plan.cycle is the clock
+				plan.cycle = 0;
+				plan.bootFrame(lines * perLine, static_cast<int32_t>(lines), static_cast<int32_t>(visible));
+				bus->vblankIn();
+				int64_t at = c.line * perLine;
+				if(!c.inVblank)
+				{
+					bus->vblankOut();
+					at += blank * perLine;
+				}
+				plan.cycle = at;
+				bus->scuRegs[SCU_IST_OFFSET] = 0;
+				bus->writeByte(IREG0, 0x00);
+				bus->writeByte(IREG1, c.ireg1);
+				bus->writeByte(IREG2, IREG2_INTBACK);
+				issue(*bus, CMD_INTBACK);
+				// The cycle the interrupt comes at, ticked a cycle at a time, with V-BLANK-OUT at its own
+				const int64_t vblankOutAt = blank * perLine;
+				const int64_t vblankInAt = lines * perLine;
+				int64_t irqAt = -1;
+				for(int64_t t = at; t < at + lines * perLine && irqAt < 0; t++)
+				{
+					if(c.inVblank && t == vblankOutAt) bus->vblankOut();
+					plan.cycle = t + 1;
+					bus->smpcTick(1);
+					if(smpcIrq(*bus)) irqAt = t + 1;
+				}
+				std::string what;
+				if(irqAt < 0) what = "no interrupt in a field";
+				else
+				{
+					double us = 0;
+					if(c.beforeVblankIn) us = static_cast<double>(vblankInAt - irqAt) * 1e6 / hz;
+					else if(c.fromVblankOut) us = static_cast<double>(irqAt - vblankOutAt) * 1e6 / hz;
+					else us = static_cast<double>(irqAt - at) * 1e6 / hz;
+					if(us < c.lowUs || us > c.highUs)
+						what = std::to_string(us) + " us, the console's " + std::to_string(c.lowUs) + "-" + std::to_string(c.highUs);
+					else if(bus->readByte(SR) != SR_PERIPHERAL_LAST) what = "SR 0x" + hex(bus->readByte(SR)) + ", expected 0x" + hex(SR_PERIPHERAL_LAST);
+					else if((bus->readByte(SF) & 1) != 0) what = "SF 1 after the only batch";
+				}
+				check((std::string("INTBACK for peripherals alone, ") + c.name + " (#426)").c_str(), what);
+			}
+		}
+
+		// The INTBACK with the status, OPE 0, continued at the points the console ran it (#281: intback_session 0.1.0
+		// through SAROO): the batch at the optimized point, 931-1150 us before the next V-BLANK-IN (#426's range; the
+		// console's continues gave VCNT 207, 206 and 206), not at V-BLANK-OUT. The control: the native of #426's WIP,
+		// which gave a continue its batch at V-BLANK-OUT or 2000 cycles after it, fails the three.
+		{
+			struct Case
+			{
+				const char* name;
+				bool inVblank;          // the INTBACK issued in V-BLANK, else in the display
+				int32_t line;           // lines after the edge
+				int32_t continueLine;   // the continue at this display line, or -1: 2 lines after the status
+			};
+			const Case cases[] = {
+				{ "continued in V-BLANK", true, 16, -1 },
+				{ "continued at display line 109", true, 16, 109 },
+				{ "issued at display line 16 and continued", false, 16, -1 },
+			};
+			for(const Case& c : cases)
+			{
+				auto bus = std::make_unique<saturn::SystemBus>();
+				saturn::Sh2 master(*bus, "master");
+				bus->cpuMaster = &master;
+				saturn::Scheduler plan{};
+				bus->connectScheduler(&plan);
+				padBus(bus);
+				const int64_t perLine = bus->cyclesPerLine;
+				const int64_t lines = bus->linesPerFrame;
+				const int64_t visible = bus->linesVisibleTv();
+				const int64_t blank = lines - visible;
+				const double hz = static_cast<double>(bus->clockHz());
+				const int64_t vblankOutAt = blank * perLine;
+				const int64_t vblankInAt = lines * perLine;
+				plan.cycle = 0;
+				plan.bootFrame(lines * perLine, static_cast<int32_t>(lines), static_cast<int32_t>(visible));
+				bus->vblankIn();
+				int64_t t = c.line * perLine;
+				bool outDone = false;
+				if(!c.inVblank)
+				{
+					bus->vblankOut();
+					outDone = true;
+					t += vblankOutAt;
+				}
+				plan.cycle = t;
+				bus->scuRegs[SCU_IST_OFFSET] = 0;
+				bus->writeByte(IREG0, IREG0_STATUS);
+				bus->writeByte(IREG1, IREG1_PEN);
+				bus->writeByte(IREG2, IREG2_INTBACK);
+				issue(*bus, CMD_INTBACK);
+				// a cycle at a time, V-BLANK-OUT at its own, until the cycle given or an interrupt
+				const auto tickTo = [&](int64_t end, bool untilIrq)
+				{
+					for(; t < end; t++)
+					{
+						if(t == vblankOutAt && !outDone) { bus->vblankOut(); outDone = true; }
+						plan.cycle = t + 1;
+						bus->smpcTick(1);
+						if(untilIrq && smpcIrq(*bus)) { t++; return true; }
+					}
+					return false;
+				};
+				std::string what;
+				if(!tickTo(vblankInAt, true)) what = "no status interrupt";
+				else
+				{
+					const int64_t continueAt = (c.continueLine < 0) ? t + 2 * perLine : vblankOutAt + c.continueLine * perLine;
+					(void)tickTo(continueAt, false);
+					bus->scuRegs[SCU_IST_OFFSET] = 0;
+					bus->writeByte(IREG0, IREG0_STATUS ^ IREG0_CONTINUE);
+					if(!tickTo(vblankInAt, true)) what = "no batch before V-BLANK-IN";
+					else
+					{
+						const double us = static_cast<double>(vblankInAt - t) * 1e6 / hz;
+						if(us < OPTIMIZED_LOW_US || us > OPTIMIZED_HIGH_US)
+							what = std::to_string(us) + " us before V-BLANK-IN, the console's " + std::to_string(OPTIMIZED_LOW_US) + "-" + std::to_string(OPTIMIZED_HIGH_US);
+						else if(bus->readByte(SR) != SR_PERIPHERAL_LAST) what = "SR 0x" + hex(bus->readByte(SR)) + ", expected 0x" + hex(SR_PERIPHERAL_LAST);
+					}
+				}
+				check((std::string("INTBACK with the status, OPE 0, ") + c.name + ": the batch at the optimized point (p.55-56, #281)").c_str(), what);
+			}
+		}
+
+		// IREG0 written again with the INTBACK's own 01H, bit 7 not reversed: not a continue (p.50); on the console no
+		// batch came and the INTBACK ended at V-BLANK-IN (#281, intback_session's "same"). The control: the native of
+		// #426's WIP took the first write of any value as a continue.
 		{
 			auto bus = std::make_unique<saturn::SystemBus>();
 			saturn::Sh2 master(*bus, "master");
 			bus->cpuMaster = &master;
 			padBus(bus);
 			bus->vblankIn();
-			bus->vblankOut();
+			statusAndPeripherals(*bus);
 			bus->scuRegs[SCU_IST_OFFSET] = 0;
-			bus->writeByte(IREG0, 0x00);
-			bus->writeByte(IREG1, IREG1_PEN);
-			bus->writeByte(IREG2, IREG2_INTBACK);
-			issue(*bus, CMD_INTBACK);
+			bus->writeByte(IREG0, IREG0_STATUS);
+			bus->smpcTick(SETTLE_CYCLES);
+			bus->vblankOut();
 			bus->smpcTick(SETTLE_CYCLES);
 			std::string what;
-			if(!smpcIrq(*bus)) what = "no interrupt without a V-BLANK-OUT";
-			else if(bus->readByte(SR) != SR_PERIPHERAL_LAST) what = "SR 0x" + hex(bus->readByte(SR)) + ", expected 0x" + hex(SR_PERIPHERAL_LAST);
-			else if((bus->readByte(SF) & 1) != 0) what = "SF 1 after the only batch";
-			check("INTBACK for peripherals alone issued in the display collects at once (outside p.17's window)", what);
+			if(smpcIrq(*bus)) what = "a batch for an IREG0 write that doesn't reverse bit 7";
+			else if((bus->readByte(SF) & 1) == 0) what = "SF 0 before V-BLANK-IN";
+			else
+			{
+				bus->vblankIn();
+				if((bus->readByte(SF) & 1) != 0) what = "SF 1 after V-BLANK-IN";
+			}
+			check("INTBACK continue is a reversal of IREG0 bit 7; without one, time over at V-BLANK-IN (p.50, #281)", what);
 		}
 
 		// time over: the collection began at V-BLANK-OUT and V-BLANK-IN came with no continue
@@ -1116,7 +1328,7 @@ int main()
 		if(!master.nmiPending) what = "nmiPending false";
 		else if((bus->readByte(SF) & 1) != 0) what = "SF 1";
 		check((name + "the master's NMI when it ends").c_str(), what);
-		check((name + "VDP1, VDP2, SCU and SCSP at power on, VRAM not retained but the VDP1's").c_str(), lsiAtPowerOn(*bus, true));
+		check((name + "VDP1, VDP2, SCU and SCSP at power on, the VRAMs kept (#421)").c_str(), lsiAtPowerOn(*bus, true));
 		// The one write-only register of the VDP1 with a value after a reset (ST-013-R3, 4.3); the others are
 		// undefined (section 4), so nothing is asked of them.
 		check((name + "VDP1 PTMR back to 00B").c_str(), word(&bus->vdp1Regs[VDP1_PTMR_AT & 0x1F]) == 0 ? "" : "PTMR kept");
@@ -1148,20 +1360,34 @@ int main()
 			if(bus->cd) what = "the block's buffer is still there";
 			check("CDOFF doesn't retain the CD buffer (p.28)", what);
 
-			// Held: a command written is lost, nothing runs and nothing is raised
+			// Held: a command written is lost and nothing runs; CR1-CR4 and HIRQ read FFFF (the console, cd_onoff 0.1.0)
 			for(int i = 0; i < 4; i++) bus->writeWord(CD_CR1_AT + CD_CR_STEP * i, CD_GET_STATUS);
 			bus->cdTick(SECOND_OF_SECTORS);
 			bus->cdPeriodic();
 			what.clear();
-			if(bus->readWord(CD_HIRQ_AT) != 0) what = "HIRQ raised";
+			if(bus->readWord(CD_HIRQ_AT) != CD_HELD_READ) what = "HIRQ " + hex(bus->readWord(CD_HIRQ_AT) >> 8) + hex(bus->readWord(CD_HIRQ_AT) & 0xFF);
 			else if(bus->cdCmdPending >= 0) what = "a command pending";
 			for(int i = 0; i < 4 && what.empty(); i++)
-				if(bus->readWord(CD_CR1_AT + CD_CR_STEP * i) != 0) what = "CR" + std::to_string(i + 1) + " answers";
-			check("CDOFF holds the CD block (p.28)", what);
+				if(bus->readWord(CD_CR1_AT + CD_CR_STEP * i) != CD_HELD_READ) what = "CR" + std::to_string(i + 1) + " not FFFF";
+			check("CDOFF holds the CD block (p.28; the console: FFFF)", what);
 
+			// CDON: CR1-CR4 and HIRQ read 0 until the block is up, then the signature with HIRQ 0BE1 (the console,
+			// cd_onoff 0.1.0: 24 fields after its first look, which follows CDON by a field or two)
 			issue(*bus, CMD_CDON);
 			bus->smpcTick(SETTLE_CYCLES);
+			what.clear();
+			for(int f = 0; f < CD_BOOT_FIELDS_MIN && what.empty(); f++)
+			{
+				if(bus->readWord(CD_HIRQ_AT) != 0) what = "HIRQ at field " + std::to_string(f);
+				for(int i = 0; i < 4 && what.empty(); i++)
+					if(bus->readWord(CD_CR1_AT + CD_CR_STEP * i) != 0) what = "CR" + std::to_string(i + 1) + " at field " + std::to_string(f);
+				bus->cdPeriodic();
+			}
+			check("CDON: the block reads 0 while it comes up (the console)", what);
+			int up = CD_BOOT_FIELDS_MIN;
+			while(!signature(*bus).empty() && up < CD_BOOT_FIELDS_MAX) { bus->cdPeriodic(); up++; }
 			what = signature(*bus);
+			if(what.empty() && bus->readWord(CD_HIRQ_AT) != CD_BOOT_HIRQ) what = "HIRQ " + hex(bus->readWord(CD_HIRQ_AT) >> 8) + hex(bus->readWord(CD_HIRQ_AT) & 0xFF);
 			if(what.empty() && !bus->cd) what = "no block state";
 			if(what.empty() && (bus->cd->data[0] != 0 || !bus->cd->part[0].empty())) what = "buffer kept";
 			if(what.empty() && bus->cd->pos.status != saturn::SystemBus::CD_ST_BUSY) what = "drive ready at once";

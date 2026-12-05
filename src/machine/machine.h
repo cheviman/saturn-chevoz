@@ -2,7 +2,7 @@
  *    Name:         machine.h
  *    Description:  The emulated console as one machine: its chips, the frame loop, the BIOS and the disc loader, shared
  *                  by saturn_headless and saturn's window (#261: one loader, not two).
- *    Version:      0.4.3
+ *    Version:      0.4.6
  *    Created:      29-11-2026
  *    Modified:     04-12-2026 (#294: the sprite layer among the VDP2's images)
  *    Author:       Sebastian Toyos
@@ -137,8 +137,13 @@ namespace machine
 	// hold on interrupts after LDC, STC, LDS and STS (#413). 16: the SMPC's CD block held in reset (#280) and the
 	// command whose effect waits for its time's end (#278, #279). 17: the VDP1's drawing on the system clock, its next
 	// table's cycle, its draw end and COPR's timeline, and the scheduler's seventh event (#387). 18: each SH-2's write
-	// buffer (#325). 19: the VDP2's images carry their ratio, and the sprite layer is one of them (#294).
-	const uint32_t STATE_VERSION = 19;
+	// buffer (#325). 19: each SH-2's CCR write landing with the fetches after it (#422). 20: an inverted line's end
+	// codes met as it is drawn again, as the console does (#283). 21: the time from V-BLANK-OUT to an INTBACK's first
+	// batch of peripheral data (#426). 22: the VDP1's bank displayed in a 1-cycle field, erased when handed back
+	// (#421). 23: the CD block coming up after CDON (#280). 24: the INTBACK's IREG1 (#281). 25: the VDP1's
+	// Gouraud walk, its two ends' entries and its dots in place of its steps (#285). 26: the VDP2's images carry
+	// their ratio, and the sprite layer is one of them (#294).
+	const uint32_t STATE_VERSION = 26;
 	std::vector<uint8_t> saveState();
 	void loadState(const std::vector<uint8_t>& bytes);
 	// The product number a state was saved with, without loading it ("" when the bytes aren't a state).

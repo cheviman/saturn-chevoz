@@ -50,14 +50,21 @@ constexpr uint16_t VDP2_CCCTL_CCRTMD = 0x200;
 constexpr int VDP2_CC_RATIO_TOP = 0;
 constexpr int VDP2_CC_ADD = 1;
 constexpr int VDP2_CC_RATIO_SECOND = 2;
-// The 6-bit alpha of a ratio (Vdp2::_alphaOfRatio) that leaves the top image opaque, and a channel's top value,
-// where the sum saturates to FFH when it overflows (sums above FFH clamp to FFH, p.235)
-constexpr int VDP2_ALPHA_OPAQUE = 0x3F;
+// A ratio as the compositors carry it (Vdp2::_alphaOfRatio, Vdp1::_readRatiosSprite, Vdp2::_alpha): the top
+// image's share in 32nds. The Color Calculation Ratio Register's table (ST-058-R2 pp.243-244) gives ratio n as
+// top : second = (31 - n) : (n + 1), from 00000 = 31:1 to 11111 = 1:31, so a ratio never leaves the top image
+// whole and its share is 31 - n (1 to 31). VDP2_ALPHA_OPAQUE, 32 of 32, is the share of an image with no color
+// calculation; the console agreed with the table, not with an opaque ratio 0, in #169's photos (04-12-2026).
+//ok, 04-12-2026
+constexpr int VDP2_CC_RATIO_MAX = 0x1F;
+constexpr int VDP2_CC_RATIO_SHIFT = 5;
+constexpr int VDP2_ALPHA_OPAQUE = 1 << VDP2_CC_RATIO_SHIFT;
+// A channel's top value, where the addition saturates (sums above FFH clamp to FFH, p.235)
 constexpr int VDP2_CC_CHANNEL_MAX = 0xFF;
 // LNCLEN (1800E8H, p.231): SPLCEN, bit 5, inserts the line color screen under the sprite layer (#168)
 constexpr uint16_t VDP2_LNCLEN_SPLCEN = 0x20;
-// Vdp2::spriteLineColor, one entry per display line (#168): the line color's R, G and B, its ratio as the 6-bit
-// alpha of _alphaOfRatio, and 1 where SPLCEN inserts it under the sprite layer (0: the second image is the VDP2's)
+// Vdp2::spriteLineColor, one entry per display line (#168): the line color's R, G and B, its ratio as the top
+// image's share of _alphaOfRatio, and 1 where SPLCEN inserts it under the sprite layer (0: the second image is the VDP2's)
 constexpr size_t VDP2_SPRITE_LNC_BYTES = 5;
 constexpr size_t VDP2_SPRITE_LNC_RATIO = 3;
 constexpr size_t VDP2_SPRITE_LNC_ON = 4;
@@ -211,7 +218,7 @@ struct Vdp2SpriteDot {
 	uint8_t kind{VDP2_SPRITE_NONE};
 	uint8_t r{}, g{}, b{};      // its color, before its color calculation and color offset
 	uint8_t priority{};         // the number its PR bits pick in PRISA-PRISD (p.209)
-	uint8_t ratio{};            // the ratio its CC bits pick in CCRSA-CCRSD (p.210), as the 6-bit alpha of _alphaOfRatio
+	uint8_t ratio{};            // the ratio its CC bits pick in CCRSA-CCRSD (p.210), as the top image's share in 32nds (_alphaOfRatio)
 	uint8_t flags{};            // VDP2_SPRITE_DOT_*
 };
 
