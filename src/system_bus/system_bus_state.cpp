@@ -343,6 +343,7 @@ namespace saturn
 			walkSmpcPending(s, *smpcPending);
 		}
 		s.io(intbackBit7);
+		s.io(intbackIreg1);   // #281, version 20
 		s.io(intbackAwaitVblankOut);
 		s.io(intbackCollecting);
 		s.io(intbackVblankOutLatency);   // #426, version 19

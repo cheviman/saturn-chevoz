@@ -1,7 +1,7 @@
 /**
  *    Name:         system_bus.h
  *    Description:  Sega Saturn System Bus (memory map, MMIO, SCU, SMPC, CD Block, SCSP, VDP); a line-for-line port of htmlsaturn's bus.js.
- *    Version:      0.1.11
+ *    Version:      0.1.12
  *    Created:      16-11-2026
  *    Modified:     04-12-2026
  *    Author:       Sebastian Toyos
@@ -142,8 +142,11 @@ public:
     static constexpr double SMPC_TIME_100MS_US = 100000.0;   // SYSRES CKCHG352 CKCHG320: "100 msec +" (p.29-31)
     // INTBACK's status: the SMPC finishes reading the status some 300 us after the INTBACK command is issued, and an
     // SMPC interrupt request follows (p.17). The 320 ms of p.12 and p.36 is the INTBACK's maximum, with its peripheral
-    // data (which ends by V-BLANK-IN at the latest, p.50).
-    static constexpr double SMPC_TIME_INTBACK_STATUS_US = 300.0;
+    // data (which ends by V-BLANK-IN at the latest, p.50). The console's (#281: sdk/tests/intback_session 0.1.0
+    // through SAROO, 04-12-2026, IREG0 01H and IREG1 08H, the master at 26.87 MHz on its FRT at /128): the status's
+    // interrupt 56-57 ticks after the COMREG write in all six cases, 267-272 us with the handler's entry in it.
+    //? One run of eight shown on the screen; with IREG1 00H (the status alone) not measured.
+    static constexpr double SMPC_TIME_INTBACK_STATUS_US = 270.0;
     //? A batch of peripheral data is given 2000 SH-2 cycles (~75 us, htmlsaturn's figure for the whole INTBACK) from
     //? V-BLANK-OUT, where the collection begins (p.17, p.56, #281), or from the continue that asks for it after
     //? that; how long the console's SMPC takes to read a port isn't given. Also the time of a command that isn't in
@@ -165,6 +168,13 @@ public:
     // Optimized and issued later than that point (line 222): 380-381 ticks (452-454 us) after the COMREG write.
     static constexpr double SMPC_PERIPH_OPTIMIZED_AT_ONCE_US = 453.0;
     static constexpr uint8_t SMPC_IREG1_OPE = 0x02;
+    // The SR after the status of an INTBACK that asks for the peripherals too: 6FH on the console (#281,
+    // intback_session's "end"), bit 7 at 0, NPE (bit 5) at 1 and the port modes (bits 3-0) at 11B; p.39 gives only
+    // bits 7-5 for the status. With the status alone (IREG1 PEN 0) the native gives 40H, //? not measured.
+    static constexpr uint8_t SMPC_SR_STATUS_PERIPHERALS = 0x6F;
+    // A BREAK during the peripheral phase: SF falls 6 ticks of 128 cycles (~29 us at 26.87 MHz, +-1 tick) after the
+    // IREG0 write, and no interrupt comes (#281, intback_session's "brk", one run shown).
+    static constexpr double SMPC_BREAK_SF_US = 28.6;
 
     static constexpr uint8_t CD_ST_BUSY = 0x00; // busy (seeking, spinning up the motor...)
     static constexpr uint8_t CD_ST_PAUSE = 0x01; // paused on a sector
@@ -520,7 +530,11 @@ public:
     // The SH-2 cycles from V-BLANK-OUT to the batch intbackAwaitVblankOut waits for; 0, SMPC_LATENCY_CMD (#426)
     double intbackVblankOutLatency = 0;
     std::optional<SmpcPending> smpcPending;   // the JS {remaining, irq} or null
+    // IREG0's bit 7 the last continue left, or the INTBACK's own: to signal a continue from the SH-2 to the SMPC, flip
+    // IREG bit 7 (ST-169-R1 p.50); -1 with no INTBACK open (#281)
     int32_t intbackBit7 = -1;
+    // The INTBACK's IREG1, read at the command: its OPE says when a batch comes (#426, #281)
+    uint8_t intbackIreg1 = 0;
     bool smpcSlaveOn = false;
     uint8_t smpcDotsel = 0;
     bool smpcResetHab = false;   // RESD 1 at power on (ST-169-R1 p.33, p.39)
@@ -667,6 +681,12 @@ public:
     void _intbackBatch(double latency = SMPC_LATENCY_CMD);
     // Ends the INTBACK's peripheral phase: the last batch, a break or time over (ST-169-R1 p.50, #281)
     void _intbackEnd();
+    // The first batch of an INTBACK's peripheral data, when the console gives it: the INTBACK for the peripherals
+    // alone at its command, the one with the status at its continue (#426, #281)
+    void _intbackFirstBatch(double cyclesPerUs);
+    // The SH-2 cycles of the segment in progress run before this bus access: the SMPC's time is ticked by segment
+    // from its start (#426)
+    double _smpcInSegment() const;
     void _reportPort(int port, std::vector<uint8_t>& out) const;
     static void _reportController(const Controller& c, std::vector<uint8_t>& out);
     static std::array<uint8_t, 3> _reportMouse(const Controller& c);

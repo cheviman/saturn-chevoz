@@ -1,7 +1,7 @@
 /**
  *    Name:         system_bus.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.3.4
+ *    Version:      0.3.5
  *    Created:      17-11-2026
  *    Modified:     04-12-2026
  *    Author:       Sebastian Toyos
@@ -1425,6 +1425,66 @@ void SystemBus::_intbackEnd()
 	this->intbackStreamSent = 0;
 	this->smpcPending = std::nullopt;
 	this->smpc[0x63] = 0x00;
+}
+
+double SystemBus::_smpcInSegment() const
+{
+	return this->plan ? static_cast<double>(std::max<int64_t>(0, this->plan->cycleAlive() - this->plan->cycle)) : 0.0;
+}
+
+// The first batch of the INTBACK's peripheral data, with its SR and interrupt, when the console gives it (#426,
+// measured with intback_display through SAROO; the figures at SMPC_PERIPH_COLLECT_US), for the INTBACK for the
+// peripherals alone at its command and for the one with the status at its continue (#281, intback_session):
+// - OPE 1, not optimized, in V-BLANK (TVSTAT VBLANK 1, ST-058-R2 p.22): the collection begins at V-BLANK-OUT
+//   (ST-169-R1 p.56) and ends SMPC_PERIPH_COLLECT_US later;
+// - OPE 1 with the display active: SMPC_PERIPH_AT_ONCE_US later, wherever in the display. The manual gives the
+//   INTBACK only the window of p.17 and p.56; X-Men vs. Street Fighter issues it in its V-BLANK-OUT handler (#322);
+// - OPE 0, optimized: SMPC_PERIPH_OPTIMIZED_MARGIN_US before the next V-BLANK-IN (p.55-56: the collection placed as
+//   close to V-BLANK-IN as it can be, with a 1 ms margin), or SMPC_PERIPH_OPTIMIZED_AT_ONCE_US later if that point
+//   is nearer than that. #281's console run gives a continue the same point: in V-BLANK 2 lines after the status
+//   (the batch at VCNT 207 of the next field), at line ~109 of the display, and after an INTBACK issued at line 16
+//   (both at VCNT 206); not V-BLANK-OUT, which the native gave it before.
+//? The manual's optimization measures the first collection and places the next ones (p.56); the console gave every
+//? INTBACK the optimized point, the first of the disc's included, so the native has no first unoptimized one.
+//? Issued 16 lines into V-BLANK (the window), 7 of #426's 8 runs were not measured one by one: the latest answered
+//? at the optimized point (VCNT 207) and the earliest about 90 lines before it. Not modelled.
+//? Only a pad on port 1 and nothing on port 2 measured: a port's collection time by kind and count of peripherals
+//? is not. A continue with OPE 1, and one later than the optimized point, are not measured: as the INTBACK for the
+//? peripherals alone.
+// The SMPC's time is counted by segment (Machine::advancePeripherals ticks the whole segment the CPU ran, from its
+// start): the part of it run before this write is added, or the batch came that much early (measured: 44 ticks of
+// 32 cycles early at line 16).
+//? The interrupt still comes at the end of the segment it falls in, up to a line late (#454).
+void SystemBus::_intbackFirstBatch(double cyclesPerUs)
+{
+	this->intbackVblankOutLatency = 0;
+	const double inSegment = this->_smpcInSegment();
+	if(this->intbackIreg1 & SMPC_IREG1_OPE)
+	{
+		if(this->tvstat & BUS_TVSTAT_VBLANK)
+		{
+			this->intbackAwaitVblankOut = true;
+			this->intbackVblankOutLatency = SMPC_PERIPH_COLLECT_US * cyclesPerUs;
+		}
+		else
+		{
+			this->intbackCollecting = true;
+			this->_intbackBatch(SMPC_PERIPH_AT_ONCE_US * cyclesPerUs + inSegment);
+		}
+		return;
+	}
+	const double atOnce = SMPC_PERIPH_OPTIMIZED_AT_ONCE_US * cyclesPerUs;
+	double latency = atOnce;
+	// The frame runs from V-BLANK-IN to the next (Machine::runFrame), so the next V-BLANK-IN is the frame's end, after
+	// the V-BLANK-OUT of an INTBACK issued in V-BLANK.
+	if(this->plan && this->plan->cyclesPerFrame > 0)
+	{
+		const double toVblankIn = static_cast<double>(this->plan->frameStart
+			+ this->plan->cyclesPerFrame - this->plan->cycleAlive());
+		latency = std::max(atOnce, toVblankIn - SMPC_PERIPH_OPTIMIZED_MARGIN_US * cyclesPerUs);
+	}
+	this->intbackCollecting = true;
+	this->_intbackBatch(latency + inSegment);
 }
 
 // A port's part of the peripheral data: its status byte (figure 3.14), then its peripheral's ID and data, or a
@@ -4597,8 +4657,10 @@ void SystemBus::vblankIn()
 	tvstat |= 0x0008;
 	// An INTBACK's peripheral collection not completed by V-BLANK-IN is over (time over, ST-169-R1 p.50, #281); one
 	// whose collection hasn't begun (issued after V-BLANK-OUT) still waits for the next V-BLANK-OUT.
-	// An INTBACK for the peripherals alone issued with the display active has its time from the console (#426, the
-	// INTBACK case of _mmioWriteDevice); the continue of one with the status waits for the next V-BLANK-OUT.
+	// An INTBACK's first batch has its time from the console (#426, #281: _intbackFirstBatch). One whose status came
+	// in V-BLANK and got no continue ends at the V-BLANK-IN after V-BLANK-OUT (#281's "late" and "same": SF falls at
+	// VCNT 224, no interrupt).
+	//? One whose status came in the display, with no continue, at that display's V-BLANK-IN: not measured; here not.
 	if(this->intbackPeriphPending && this->intbackCollecting) this->_intbackEnd();
 	_scuDmaPerEvent(0);   // DMA channels armed on VBlank-IN
 	_scuIrq(0, 0xF, 0x40);
@@ -5717,11 +5779,11 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 			// The INTBACK that acquires peripheral data ends: 1) the data is all gathered;
 			// 2) V-BLANK-IN arrives before the gathering finishes (time over); 3) the SH-2
 			// requests a break (ST-169-R1 p.50): the batch with
-			// NPE 0 (_intbackBatch), vblankIn and the break below. The collection begins at V-BLANK-OUT (p.17, p.56):
-			// a continue before it waits for it (vblankOut). SF stays busy between the batches (p.43). (#281)
-			//? While the phase is open (between two batches of one V-blank, or between the status and V-BLANK-OUT),
-			//? a write to IREG0 for a new INTBACK's parameters is still taken as a continue or a break: SF is busy
-			//? then, and the manual has the SH-2 wait for it before a command (section 2.2).
+			// NPE 0 (_intbackBatch), vblankIn and the break below. The first batch comes when _intbackFirstBatch says;
+			// SF stays busy between the batches (p.43). (#281)
+			// A continue is a reversal of IREG0's bit 7 against the INTBACK's own IREG0 or the last continue (p.50): on
+			// the console, IREG0 written with 01H again after an INTBACK with 01H gave no batch, and the INTBACK ended
+			// at V-BLANK-IN (#281, intback_session's "same"); the native took any first write as a continue.
 			if(off == 0x01 && this->intbackPeriphPending)
 			{
 				// CONTINUE (a toggle of IREG0 bit 7) asks for the next batch; BREAK (bit 6) ends the phase. It used to
@@ -5729,7 +5791,15 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 				// faithful SR the game entered the protocol and hung there. Until #281 every continue after the last
 				// batch collected afresh, which htmlsaturn kept for Virtua Cop's logo; with it ended, Virtua Cop's
 				// frames 900-3600 are the same pixel for pixel (the games A/B in #281's commit).
-				if(value & 0x40) { this->_intbackEnd(); return; }
+				// BREAK: no interrupt, and SF falls SMPC_BREAK_SF_US later on the console (#281)
+				if(value & 0x40)
+				{
+					this->_intbackEnd();
+					this->smpc[0x63] = 0x01;
+					this->smpcPending = SmpcPending{ SMPC_BREAK_SF_US * static_cast<double>(this->clockHz()) / US_PER_S
+						+ this->_smpcInSegment(), false, false };
+					return;
+				}
 				// CONTINUE IS A TOGGLE OF BIT 7, not just any write to IREG0.
 				// Within a session, the host asks for the next peripheral
 				// by INVERTING bit 7 of IREG0, and the SMPC answers when it sees the CHANGE.
@@ -5773,7 +5843,11 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 					// PDL goes with the first batch alone and NPE stays 1 while batches remain (figure 3.13).
 					// SF=1 (busy): the IRQ is given by smpcTick(), irq because this IS the INTBACK (its
 					// peripheral phase), the only class D command and the only one that asks for an interrupt.
-					if(this->intbackCollecting) this->_intbackBatch();
+					// The first batch when the console gives it (#281); the next ones, after a batch that left
+					// data, at the native's latency //? (one pad: a single batch measured)
+					if(this->intbackStream.empty())
+						this->_intbackFirstBatch(static_cast<double>(this->clockHz()) / US_PER_S);
+					else if(this->intbackCollecting) this->_intbackBatch();
 					else this->intbackAwaitVblankOut = true;
 				}
 				return;
@@ -5953,6 +6027,7 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 					case SMPC_CMD_INTBACK:
 					{
 						uint8_t ireg1 = this->smpc[0x03];
+						this->intbackIreg1 = ireg1;
 						this->intbackStream.clear();   // a new INTBACK starts its own collection (#74)
 						this->intbackStreamSent = 0;
 						// The peripheral phase, when IREG1 asks for it, waits for V-BLANK-OUT (p.17, p.56) and ends
@@ -5967,71 +6042,20 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 							this->_intbackStatus();
 							if(ireg1 & 0x08)                      // also asks for peripherals
 							{
-								// bit6 fixed at 1 + NPE (peripherals left to deliver): the CONTINUE asks for them.
-								this->smpc[0x61] = 0x60;
+								// NPE (peripherals left to deliver): the CONTINUE asks for them. The console's SR here
+								// (#281), not p.39's 0 1 PDE alone.
+								this->smpc[0x61] = SMPC_SR_STATUS_PERIPHERALS;
 								this->intbackPeriphPending = true;
-								this->intbackBit7 = -1;
+								// the continue reverses the bit 7 this INTBACK's IREG0 has (p.50)
+								this->intbackBit7 = (this->smpc[0x01] >> 7) & 1;
 							}
 							else this->smpc[0x61] = 0x40;
 						}
 						else if(ireg1 & 0x08)         // peripherals only (single phase)
 						{
 							this->intbackPeriphPending = true;
-							this->intbackBit7 = -1;
-							this->intbackVblankOutLatency = 0;
-							// Its first batch, with its SR and interrupt, when the console gives it (#426, measured
-							// with intback_display through SAROO; the figures at SMPC_PERIPH_COLLECT_US):
-							// - OPE 1, not optimized, issued in V-BLANK (TVSTAT VBLANK 1, ST-058-R2 p.22): the
-							//   collection begins at V-BLANK-OUT (ST-169-R1 p.56) and ends SMPC_PERIPH_COLLECT_US
-							//   later;
-							// - OPE 1 issued with the display active: SMPC_PERIPH_AT_ONCE_US after the command,
-							//   wherever in the display. The manual gives the INTBACK only the window of p.17 and
-							//   p.56; X-Men vs. Street Fighter issues it in its V-BLANK-OUT handler (#281, #322);
-							// - OPE 0, optimized: SMPC_PERIPH_OPTIMIZED_MARGIN_US before the next V-BLANK-IN
-							//   (p.55-56: the collection placed as close to V-BLANK-IN as it can be, with a 1 ms
-							//   margin), or SMPC_PERIPH_OPTIMIZED_AT_ONCE_US after the command if that point is
-							//   nearer than that.
-							//? The manual's optimization measures the first collection and places the next ones
-							//? (p.56); the console gave every INTBACK the optimized point, the first of the disc's
-							//? included, so the native has no first unoptimized one. Issued 16 lines into V-BLANK
-							//? (the window), 7 of 8 runs were not measured one by one: the latest answered at the
-							//? optimized point (VCNT 207) and the earliest about 90 lines before it. Not modelled.
-							//? Only a pad on port 1 and nothing on port 2 measured: a port's collection time by
-							//? kind and count of peripherals is not.
-							// The SMPC's time is counted by segment (Machine::advancePeripherals ticks the whole
-							// segment the CPU ran, from its start): the part of it run before this write is added, or
-							// the batch came that much early (measured: 44 ticks of 32 cycles early at line 16).
-							//? The interrupt still comes at the end of the segment it falls in, up to a line late (#454).
-							const double inSegment = this->plan
-								? static_cast<double>(std::max<int64_t>(0, this->plan->cycleAlive() - this->plan->cycle)) : 0.0;
-							if(ireg1 & SMPC_IREG1_OPE)
-							{
-								if(this->tvstat & BUS_TVSTAT_VBLANK)
-								{
-									this->intbackAwaitVblankOut = true;
-									this->intbackVblankOutLatency = SMPC_PERIPH_COLLECT_US * cyclesPerUs;
-								}
-								else
-								{
-									this->intbackCollecting = true;
-									this->_intbackBatch(SMPC_PERIPH_AT_ONCE_US * cyclesPerUs + inSegment);
-								}
-							}
-							else
-							{
-								const double atOnce = SMPC_PERIPH_OPTIMIZED_AT_ONCE_US * cyclesPerUs;
-								double latency = atOnce;
-								// The frame runs from V-BLANK-IN to the next (Machine::runFrame), so the next
-								// V-BLANK-IN is the frame's end, after the V-BLANK-OUT of an INTBACK issued in V-BLANK.
-								if(this->plan && this->plan->cyclesPerFrame > 0)
-								{
-									const double toVblankIn = static_cast<double>(this->plan->frameStart
-										+ this->plan->cyclesPerFrame - this->plan->cycleAlive());
-									latency = std::max(atOnce, toVblankIn - SMPC_PERIPH_OPTIMIZED_MARGIN_US * cyclesPerUs);
-								}
-								this->intbackCollecting = true;
-								this->_intbackBatch(latency + inSegment);
-							}
+							this->intbackBit7 = (this->smpc[0x01] >> 7) & 1;
+							this->_intbackFirstBatch(cyclesPerUs);
 						}
 						break;
 					}
@@ -6080,7 +6104,8 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 				if(cmd == SMPC_CMD_INTBACK && !intbackStatus && (this->smpc[0x03] & 0x08)) return;
 				const auto itTime = SMPC_TIME_US.find(cmd);
 				double latency = SMPC_LATENCY_CMD;
-				if(intbackStatus) latency = SMPC_TIME_INTBACK_STATUS_US * cyclesPerUs;
+				// counted from this write, not from the segment's start (_smpcInSegment, #426, #281)
+				if(intbackStatus) latency = SMPC_TIME_INTBACK_STATUS_US * cyclesPerUs + this->_smpcInSegment();
 				else if(itTime != SMPC_TIME_US.end()) latency = itTime->second * cyclesPerUs;
 				this->smpcPending = SmpcPending{ latency, cmd == SMPC_CMD_INTBACK, cmd == SMPC_CMD_INTBACK && this->intbackPeriphPending };
 			}
