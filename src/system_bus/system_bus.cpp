@@ -730,6 +730,9 @@ uint32_t SystemBus::_scuWithdraw(uint32_t bits)
 // say it (Table 3.8, p. 59, gives only what a write does).
 //? Only timer 0 was measured. The other sources are cleared the same way: the acknowledge is the SCU's, one for the
 //? vector it gives, not the source's. The A-bus ones (vector 50H-5FH) have AIACK besides (p. 61), not modelled (#288).
+//? Whether an A-bus source's IST bit is cleared too is open (#462): scu_mac no longer reads it in its handler, so
+//? nothing here tells; a console disc reading IST in external 00's handler (the CD block's Q subcode), with timer 0's
+//? read beside it as the control scu_ist measured, would.
 void SystemBus::externalInterruptTaken(const Sh2& cpu, int32_t vector)
 {
 	if(&cpu != this->cpuMaster) return;
