@@ -145,8 +145,8 @@ namespace machine
 	// buffer (#325). 19: each SH-2's CCR write landing with the fetches after it (#422). 20: an inverted line's end
 	// codes met as it is drawn again, as the console does (#283). 21: the time from V-BLANK-OUT to an INTBACK's first
 	// batch of peripheral data (#426). 22: the VDP1's bank displayed in a 1-cycle field, erased when handed back
-	// (#421).
-	const uint32_t STATE_VERSION = 22;
+	// (#421). 23: the CD block coming up after CDON (#280).
+	const uint32_t STATE_VERSION = 23;
 	std::vector<uint8_t> saveState();
 	void loadState(const std::vector<uint8_t>& bytes);
 	// The product number a state was saved with, without loading it ("" when the bytes aren't a state).

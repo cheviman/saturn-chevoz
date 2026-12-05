@@ -529,6 +529,18 @@ public:
     // CDOFF holds the CD block in reset until CDON (#280). Not !smpcCdOn: the block is on at power on (ST-169-R1
     // p.2, Table 1.1, "CD Block ON Status") while CDRES reads 0 there, as the console's first INTBACK read it (#420).
     bool smpcCdHeld = false;
+    // Fields left until the block a CDON released has come up (#280): until then CR1-CR4 and HIRQ read 0, and then
+    // they hold the power on's "CDBLOCK" and HIRQ. 0 when the block is up or held. Counted by cdPeriodic, once a field.
+    int32_t cdBootFields = 0;
+    // How long the console's block took from CDON to its signature: cd_onoff 0.1.0 (#280, photographed 04-12-2026, a
+    // console with SAROO switched to its own block, no disc) read the signature 24 fields after its first look, which
+    // comes a few fields after CDON (its INTBACK and a screen update). 27 makes the native read the same 24 on the same
+    // disc (26 read 23).
+    //? The time from CDON to the signature is the console's within a field or two (the disc counts from its first
+    //? look, not from CDON), with an empty drive; with a disc it was not measured.
+    static constexpr int32_t CD_BOOT_FIELDS = 27;
+    // What every register of a block CDOFF holds reads (cd_onoff 0.1.0, 04-12-2026): FFFF.
+    static constexpr uint16_t CD_HELD_READ = 0xFFFF;
     // The command whose effect is applied when its time ends and not at the COMREG write: SYSRES, CKCHG352 or
     // CKCHG320 (#278, #279). SMPC_CMD_NONE for every other.
     static constexpr uint8_t SMPC_CMD_NONE = 0xFF;
@@ -690,6 +702,7 @@ public:
     void _cdRegistersPowerOn(const SystemBus& fresh);
     void _cdHold();
     void _cdRelease();
+    void _cdBootEnd();
     void _cdRespStatus(bool rejected, uint8_t mod);
     void _cdResp(uint16_t r0, uint16_t r1, uint16_t r2, uint16_t r3);
     int32_t _cdBufAlloc();

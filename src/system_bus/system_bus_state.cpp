@@ -352,6 +352,7 @@ namespace saturn
 		s.io(smpcSoundOn);
 		s.io(smpcCdOn);
 		s.io(smpcCdHeld);
+		s.io(cdBootFields);   // #280, version 19
 		s.io(smpcAtEnd);
 		s.io(smpcSmem);
 		s.io(areaCode);
