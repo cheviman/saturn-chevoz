@@ -1,6 +1,6 @@
 /**
  *    Name:         app.h
- *    Description:  What saturn's window shares between its main loop and its interface layers (#261): the running
+ *    Description:  What chevoz's window shares between its main loop and its interface layers (#261): the running
  *                  machine, the presentation settings and the requests the menus make of the main loop.
  *    Version:      0.2.0
  *    Created:      29-11-2026

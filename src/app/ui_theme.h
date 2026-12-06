@@ -1,6 +1,6 @@
 /**
  *    Name:         ui_theme.h
- *    Description:  saturn's look in Dear ImGui (#261): the design's colour tokens, its spacing, and the fonts.
+ *    Description:  chevoz's look in Dear ImGui (#261): the design's colour tokens, its spacing, and the fonts.
  *    Version:      0.1.0
  *    Created:      29-11-2026
  *    Modified:     29-11-2026

@@ -1,10 +1,10 @@
 /**
  *    Name:         core_thread.cpp
- *    Description:  The machine on its own thread for saturn's window (#261): audio-led pacing, the frame handed over
+ *    Description:  The machine on its own thread for chevoz's window (#261): audio-led pacing, the frame handed over
  *                  composed, the pad applied before each frame.
- *    Version:      0.2.1
+ *    Version:      0.3.1
  *    Created:      29-11-2026
- *    Modified:     03-12-2026
+ *    Modified:     04-12-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -318,7 +318,7 @@ namespace app
 					if(audio) SDL_ClearAudioStream(audio);
 					Frame made;
 					std::string error;
-					if(composeFrame(made.displayOff, error)) publishFrame(made);
+					if(composeFrame(made.displayOff, error)) publishFrame(*vdp2, framesEmulated, made.displayOff, made);
 				}
 			}
 		}
@@ -332,13 +332,14 @@ namespace app
 		stateServing = false;
 	}
 
-	// The composed frame (vdp2->fb) handed to the interface as the newest.
-	void CoreThread::publishFrame(Frame& made)
+	// The composed frame handed to the interface as the newest.
+	void CoreThread::publishFrame(const Vdp2& frame, int64_t number, bool displayOff, Frame& made)
 	{
-		made.rgba = vdp2->fb;
-		made.width = vdp2->width;
-		made.height = vdp2->height;
-		made.number = framesEmulated;
+		made.rgba = frame.fb;
+		made.width = frame.width;
+		made.height = frame.height;
+		made.number = number;
+		made.displayOff = displayOff;
 		made.hash = fnv1a(made.rgba.data(), made.rgba.size());
 		std::lock_guard<std::mutex> guard(lock);
 		made.order = ++published;
@@ -358,12 +359,12 @@ namespace app
 		if(!backupPath.empty() && bus.backupDirty)
 		{
 			if(writeBackupImage(backupPath, bus.backupRam.data(), bus.backupRam.size())) bus.backupDirty = false;
-			else std::cerr << "saturn: can't write the backup memory to " << backupPath << std::endl;
+			else std::cerr << "chevoz: can't write the backup memory to " << backupPath << std::endl;
 		}
 		if(!cartBackupPath.empty() && cart && cart->bupram && cart->dirty)
 		{
 			if(writeBackupImage(cartBackupPath, cart->bufferRaw(), cart->buf.size())) cart->clearDirty();
-			else std::cerr << "saturn: can't write the cartridge's backup memory to " << cartBackupPath << std::endl;
+			else std::cerr << "chevoz: can't write the cartridge's backup memory to " << cartBackupPath << std::endl;
 		}
 		backupDirtySince = -1;
 	}
@@ -385,12 +386,35 @@ namespace app
 		bool soundPut = false;
 		leadLowMs = -1.0;
 		audioDry = 0;
+		// Each frame on the composing thread (#441), in order: `made` is that thread's until finishFrames().
+		const vdp2_worker::FrameDone composed = [this, &made](const Vdp2& frame, int64_t number, bool displayOff)
+		{
+			publishFrame(frame, number, displayOff, made);
+			if(maxFrames > 0)
+			{
+				std::lock_guard<std::mutex> guard(lock);
+				hashes.push_back({newest.number, newest.hash, newest.width, newest.height});
+			}
+			// The count moves here, once the frame can be taken, not when the core handed it to this thread: whoever
+			// sees frame N counted takes frame N or a later one, as with the composition in line.
+			frames = number;
+		};
+		// The frame in hand composed and handed over; false, the failure kept, when a composition threw.
+		const auto finish = [this]
+		{
+			std::string error;
+			if(finishFrames(error)) return true;
+			std::lock_guard<std::mutex> guard(lock);
+			failureText = "VDP1 compose: " + error;
+			return false;
+		};
 
 		while(!quit && (maxFrames <= 0 || framesEmulated < maxFrames))
 		{
 			// A save or a load goes between two frames, paused or not (#264).
 			if(stateRequest.load() != STATE_NONE)
 			{
+				if(!finish()) break;
 				Frame shown;
 				{
 					std::lock_guard<std::mutex> guard(lock);
@@ -442,27 +466,22 @@ namespace app
 			}
 
 			std::string error;
-			if(!composeFrame(made.displayOff, error))
+			if(!composeFrameApart(composed, error))
 			{
 				std::lock_guard<std::mutex> guard(lock);
 				failureText = "VDP1 compose: " + error;
 				break;
 			}
-			publishFrame(made);
-			{
-				std::lock_guard<std::mutex> guard(lock);
-				if(maxFrames > 0) hashes.push_back({newest.number, newest.hash, newest.width, newest.height});
-			}
-			frames = framesEmulated;
 			// The backup memories, once a game wrote them and BACKUP_WRITE_FRAMES passed (#264).
 			if(bus.backupDirty || (cart && cart->dirty))
 			{
 				if(backupDirtySince < 0) backupDirtySince = framesEmulated;
 				else if(framesEmulated - backupDirtySince >= BACKUP_WRITE_FRAMES) writeBackups();
 			}
-			// --save-state (#264): the state after frame N and its composition, where saturn_headless saves it.
+			// --save-state (#264): the state after frame N and its composition, where chevoz_headless saves it.
 			if(framesEmulated == saveFrame)
 			{
+				if(!finish()) break;
 				std::string message;
 				Frame shown;
 				{
@@ -486,12 +505,13 @@ namespace app
 				leadLowMs = lowQueued < 0 ? -1.0 : lowQueued * CORE_MS_PER_SECOND / CORE_AUDIO_BYTES_PER_SECOND;
 				lowQueued = -1;
 				if(rateLog)
-					std::clog << "saturn: rate frame " << framesEmulated << " fps " << fps.load() << " audio lead "
+					std::clog << "chevoz: rate frame " << framesEmulated << " fps " << fps.load() << " audio lead "
 						<< leadLowMs.load() << " ms dry " << audioDry.load() << std::endl;
 				rateFrames = 0;
 				rateStart = now;
 			}
 		}
+		finish();
 		if(maxFrames > 0 && framesEmulated > 0) endStateText = traceFields();
 		writeBackups();
 		done = true;

@@ -1,11 +1,11 @@
 /**
  *    Name:         main.cpp
- *    Description:  saturn, the native emulator with a window (#261): SDL3 for the window, audio, gamepads and file
+ *    Description:  chevoz, the native emulator with a window (#261): SDL3 for the window, audio, gamepads and file
  *                  dialogs, SDL_GPU to present, Dear ImGui for the menus; the machine runs on its own thread. The
  *                  gallery (#263) is the first screen once a library folder is chosen.
- *    Version:      0.4.0
+ *    Version:      0.4.1
  *    Created:      29-11-2026
- *    Modified:     03-12-2026
+ *    Modified:     04-12-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -26,7 +26,7 @@
 #include "app/ui_user.h"
 #include "machine/machine.h"
 #include "machine/png.h"
-#if SATURN_DEV_LAYER
+#if CHEVOZ_DEV_LAYER
 #include "app/ui_dev.h"
 #endif
 
@@ -114,31 +114,31 @@ namespace app
 			"       %s --bios <file> --frames <n> --disc <file> --frame-hashes <file> [--disc <file> --frame-hashes <file>...]\n"
 			"          [--end-state <file>] [--save-state <frame>:<file>] [--load-state <file>]\n"
 			"  --library: the gallery's folders, for this run and the next (#263)\n"
-			"  --data: saturn's data folder: settings.ini, the log, the save states, the backup memories and the library's\n"
+			"  --data: chevoz's data folder: settings.ini, the log, the save states, the backup memories and the library's\n"
 			"    cache, frames and covers (default: the user's data folder). Without a window, only its settings and\n"
 			"    backup memories, and neither without --data\n"
 			"  --dev: the development layer's panels from the start\n"
 			"  --rate-log: a line a second with the frame, the rate and the audio queued ahead (#366)\n"
 			"  --load-state without --frames: the window's first game starts from the state\n"
 			"  --frames, --frame-hashes: no window; run n frames as fast as the machine goes and write each frame as\n"
-			"    \"<frame> <FNV-1a 32 of the RGBA, 8 hex digits> <width>x<height>\", saturn_headless --frame-hashes's line.\n"
+			"    \"<frame> <FNV-1a 32 of the RGBA, 8 hex digits> <width>x<height>\", chevoz_headless --frame-hashes's line.\n"
 			"    Several discs power the machine on one after another in this process, each into the --frame-hashes after it.\n"
 			"    Without --disc the window opens, and the game started from the gallery is the one hashed.\n"
-			"  --end-state: a line a disc, in order: the machine's fields of saturn_headless --trace's line for its last frame\n"
+			"  --end-state: a line a disc, in order: the machine's fields of chevoz_headless --trace's line for its last frame\n"
 			"  --save-state, --load-state: one disc's state saved once <frame> frames ran, or the run started from one\n"
 			"    (#264); with --load-state, --frames is the frame the run stops at\n"
-#if SATURN_DEV_LAYER
+#if CHEVOZ_DEV_LAYER
 			"  --pad-script <file>: a virtual pad plays the file's lines (main.cpp, PadScript); <file>.log says what\n"
 			"    the gallery showed\n"
 #endif
 			, program, program);
 	}
 
-	// The frame hashes of a capped run, one line a frame, as saturn_headless --frame-hashes writes them.
+	// The frame hashes of a capped run, one line a frame, as chevoz_headless --frame-hashes writes them.
 	static bool writeHashes(const CoreThread& core, const std::string& out)
 	{
 		std::ofstream file(out, std::ios::binary);
-		if(!file.is_open()) { std::fprintf(stderr, "saturn: --frame-hashes: can't write %s\n", out.c_str()); return false; }
+		if(!file.is_open()) { std::fprintf(stderr, "chevoz: --frame-hashes: can't write %s\n", out.c_str()); return false; }
 		char line[64];
 		for(const FrameHash& h : core.frameHashes())
 		{
@@ -168,19 +168,19 @@ namespace app
 	}
 
 	// The hash check of #261: the same machine and the same composition as the window, without a window, so its
-	// lines compare with saturn_headless --frame-hashes's. The discs power the machine on in turn on one CoreThread,
+	// lines compare with chevoz_headless --frame-hashes's. The discs power the machine on in turn on one CoreThread,
 	// as the window starts one game after another (#332), so a disc's lines here compare with its own in a fresh
 	// process.
 	static int runHashes(App& app, const std::vector<std::string>& discs, long long frames,
 		const std::vector<std::string>& outs, const std::string& endStatePath, long long saveFrame,
 		const std::string& savePath, const std::string& loadPath)
 	{
-		if(!SDL_Init(0)) { std::fprintf(stderr, "saturn: SDL_Init: %s\n", SDL_GetError()); return 1; }
+		if(!SDL_Init(0)) { std::fprintf(stderr, "chevoz: SDL_Init: %s\n", SDL_GetError()); return 1; }
 		std::ofstream endStates;
 		if(!endStatePath.empty())
 		{
 			endStates.open(endStatePath, std::ios::binary);
-			if(!endStates.is_open()) { std::fprintf(stderr, "saturn: --end-state: can't write %s\n", endStatePath.c_str()); SDL_Quit(); return 1; }
+			if(!endStates.is_open()) { std::fprintf(stderr, "chevoz: --end-state: can't write %s\n", endStatePath.c_str()); SDL_Quit(); return 1; }
 		}
 		CoreThread core(nullptr);
 		// --data (#264): that folder's settings.ini and backup memories, as the window uses its own.
@@ -191,12 +191,12 @@ namespace app
 		{
 			app.settings.setGame("");   // the disc before's own settings aren't this one's
 			std::string error;
-			if(!core.start(app.biosPath, discs[i], frames, true, error)) { std::fprintf(stderr, "saturn: %s\n", error.c_str()); SDL_Quit(); return 1; }
+			if(!core.start(app.biosPath, discs[i], frames, true, error)) { std::fprintf(stderr, "chevoz: %s\n", error.c_str()); SDL_Quit(); return 1; }
 			while(!core.finished()) SDL_Delay(HASH_POLL_MS);
 			core.stop();
 			if(!writeHashes(core, outs[i])) { SDL_Quit(); return 1; }
 			if(endStates.is_open()) endStates << core.endState() << '\n';
-			if(!core.failure().empty()) { std::fprintf(stderr, "saturn: %s: %s\n", discs[i].c_str(), core.failure().c_str()); SDL_Quit(); return 1; }
+			if(!core.failure().empty()) { std::fprintf(stderr, "chevoz: %s: %s\n", discs[i].c_str(), core.failure().c_str()); SDL_Quit(); return 1; }
 		}
 		SDL_Quit();
 		return 0;
@@ -234,7 +234,7 @@ namespace app
 		return s;
 	}
 
-#if SATURN_DEV_LAYER
+#if CHEVOZ_DEV_LAYER
 	// A virtual pad for #263's measurements: SDL's virtual joystick, typed as a gamepad so SDL maps it, plays a
 	// script's lines. The gallery is then driven as a pad drives it (ImGui reads it through SDL), with no mouse
 	// and no keyboard. One line each, # starts a comment:
@@ -244,10 +244,13 @@ namespace app
 	//   downloads <on|off>    find-covers          (the network checks' control: the settings' checkbox and button)
 	//   mouse <x> <y>         click                dclick                  (design points, times the display scale)
 	//   minimise              (the window; nothing after it runs: a minimised window's script waits)
+	//   open <disc>           (the open dialog's answer, as File > Open disc gives it: the disc powers the machine on,
+	//                         the game going closed first, #332)
+	//   wait-game <frames>    (until the game going has run that many frames of its own)
 	//   expect selected <text>   expect running|settings|keyboard <0|1>   expect tab <n>
 	// "focus" matches the focused card's title, any case; "favourite" a disc's title marked favourite; "opened" and
 	// "cached" the library's discFilesOpened() and discsFromCache(). <file>.log gets each line with what the gallery
-	// showed; a failed expect writes FAIL and makes saturn's exit code 3.
+	// showed; a failed expect writes FAIL and makes chevoz's exit code 3.
 	class PadScript
 	{
 	public:
@@ -273,7 +276,7 @@ namespace app
 			desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
 			desc.naxes = SDL_GAMEPAD_AXIS_COUNT;
 			desc.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
-			desc.name = "saturn pad script";
+			desc.name = "chevoz pad script";
 			const SDL_JoystickID id = SDL_AttachVirtualJoystick(&desc);
 			if(id) joystick = SDL_OpenJoystick(id);
 			if(!joystick) { say(std::string("FAIL no virtual pad: ") + SDL_GetError()); return false; }
@@ -305,6 +308,7 @@ namespace app
 			}
 			if(release > 0) return;
 			if(wait > 0) { wait--; return; }
+			if(waitGame >= 0) { if(core.started() && core.frameCount() < waitGame) return; waitGame = -1; }
 			if(waitScan) { if(library.scanning()) return; waitScan = false; }
 			if(at >= lines.size()) return;
 			const std::string line = lines[at++];
@@ -402,12 +406,20 @@ namespace app
 			}
 			else if(verb == "find-covers") { if(covers) covers->find(library.discs()); }
 			else if(verb == "minimise") SDL_MinimizeWindow(window);
+			else if(verb == "open")
+			{
+				if(what.empty()) { say(head + line + " FAIL no disc"); failed = true; return; }
+				disc = what;
+			}
+			else if(verb == "wait-game") waitGame = std::max(0, std::atoi(what.c_str()));
 			else if(verb == "quit") app.requests.quit = true;
 			else { say(head + line + " FAIL unknown line"); failed = true; return; }
 			say(head + line + state);
 		}
 
 		bool ok() const { return !failed; }
+		// The disc an "open" line asked for, taken by the loop as the open dialog's (empty: none).
+		std::string disc;
 
 		// After the SDL3 backend's NewFrame, before ImGui's: the script's mouse wins over the real cursor.
 		void inject(ImGuiIO& io)
@@ -445,6 +457,7 @@ namespace app
 
 		std::vector<std::string> lines;
 		size_t at = 0;
+		long long waitGame = -1;
 		// The left button down or up, given to ImGui by the next inject().
 		void button(bool down, int count)
 		{
@@ -596,7 +609,7 @@ namespace app
 
 	static int runWindow(App& app, const Options& options)
 	{
-		if(!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD)) { std::fprintf(stderr, "saturn: SDL_Init: %s\n", SDL_GetError()); return 1; }
+		if(!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD)) { std::fprintf(stderr, "chevoz: SDL_Init: %s\n", SDL_GetError()); return 1; }
 		// The data folder (#264): the settings, the log, the save states, the backup memories and the library's files.
 		std::string dataFolder = options.data;
 		if(!dataFolder.empty())
@@ -613,7 +626,7 @@ namespace app
 		std::string logError;
 		if(app.log.open(dataFolder, logError)) SDL_SetLogOutputFunction(logSdl, &app.log);
 		else app.notice = "No log file: " + logError;
-		std::clog << "saturn: data folder " << (dataFolder.empty() ? std::string("(none)") : dataFolder) << std::endl;
+		std::clog << "chevoz: data folder " << (dataFolder.empty() ? std::string("(none)") : dataFolder) << std::endl;
 		if(!app.settings.load(dataFolder)) app.notice = "Can't read the settings file " + app.settings.path();
 		else if(importLibraryIni(app.settings)) app.requests.saveSettings = true;
 		applySettings(app);
@@ -625,21 +638,21 @@ namespace app
 		}
 		float scale = SDL_GetDisplayContentScale(SDL_GetPrimaryDisplay());
 		if(scale <= 0.0f) scale = 1.0f;
-		SDL_Window* window = SDL_CreateWindow("saturn", (int)(WINDOW_WIDTH * scale), (int)(WINDOW_HEIGHT * scale),
+		SDL_Window* window = SDL_CreateWindow("chevoz", (int)(WINDOW_WIDTH * scale), (int)(WINDOW_HEIGHT * scale),
 			SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN | SDL_WINDOW_HIGH_PIXEL_DENSITY);
-		if(!window) { std::fprintf(stderr, "saturn: SDL_CreateWindow: %s\n", SDL_GetError()); return 1; }
+		if(!window) { std::fprintf(stderr, "chevoz: SDL_CreateWindow: %s\n", SDL_GetError()); return 1; }
 		SDL_SetWindowPosition(window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
 		// SPIR-V for Vulkan, DXIL for Direct3D 12, MSL and metallib for Metal: the formats ImGui's backend carries.
 		// The backend the player chose (Settings, Video), or SDL's choice when it has none or it can't be made.
 		const SDL_GPUShaderFormat formats = SDL_GPU_SHADERFORMAT_SPIRV | SDL_GPU_SHADERFORMAT_DXIL
 			| SDL_GPU_SHADERFORMAT_MSL | SDL_GPU_SHADERFORMAT_METALLIB;
 		SDL_GPUDevice* device = app.present.gpuBackend.empty() ? nullptr : SDL_CreateGPUDevice(formats, false, app.present.gpuBackend.c_str());
-		if(!device && !app.present.gpuBackend.empty()) std::clog << "saturn: no " << app.present.gpuBackend << " device, SDL chooses" << std::endl;
+		if(!device && !app.present.gpuBackend.empty()) std::clog << "chevoz: no " << app.present.gpuBackend << " device, SDL chooses" << std::endl;
 		if(!device) device = SDL_CreateGPUDevice(formats, false, nullptr);
-		if(device) std::clog << "saturn: GPU " << SDL_GetGPUDeviceDriver(device) << std::endl;
+		if(device) std::clog << "chevoz: GPU " << SDL_GetGPUDeviceDriver(device) << std::endl;
 		if(!device || !SDL_ClaimWindowForGPUDevice(device, window))
 		{
-			std::fprintf(stderr, "saturn: no GPU device: %s\n", SDL_GetError());
+			std::fprintf(stderr, "chevoz: no GPU device: %s\n", SDL_GetError());
 			return 1;
 		}
 		bool vsync = app.present.vsync;
@@ -712,12 +725,12 @@ namespace app
 			const long long hashFrames = options.hashes.empty() ? 0 : options.frames;
 			uint64_t uiFrame = 0;
 			Uint64 lastTicks = SDL_GetTicks();
-#if SATURN_DEV_LAYER
+#if CHEVOZ_DEV_LAYER
 			PadScript script;
 			const bool scripted = !options.padScript.empty();
 			if(scripted && !script.open(options.padScript))
 			{
-				std::fprintf(stderr, "saturn: --pad-script: can't run %s\n", options.padScript.c_str());
+				std::fprintf(stderr, "chevoz: --pad-script: can't run %s\n", options.padScript.c_str());
 				exitCode = 2;
 				app.requests.quit = true;
 			}
@@ -741,7 +754,7 @@ namespace app
 							{
 								app.pads[port] = SDL_OpenGamepad(event.gdevice.which);
 								app.padMaps[port] = loadPadMap(app.settings, padGuid(app.pads[port]));
-								std::clog << "saturn: port " << port + 1 << ": " << (SDL_GetGamepadName(app.pads[port]) ? SDL_GetGamepadName(app.pads[port]) : "gamepad")
+								std::clog << "chevoz: port " << port + 1 << ": " << (SDL_GetGamepadName(app.pads[port]) ? SDL_GetGamepadName(app.pads[port]) : "gamepad")
 									<< " (" << padGuid(app.pads[port]) << ")" << std::endl;
 								break;
 							}
@@ -803,7 +816,7 @@ namespace app
 								core.saveState(stateSlotPath(app.settings.folder(), core.discProduct(), STATE_SLOT_QUICK), STATE_SLOT_QUICK);
 							else if(key == SDLK_F4 && core.started() && !core.stateBusy())
 								core.loadState(stateSlotPath(app.settings.folder(), core.discProduct(), STATE_SLOT_QUICK));
-#if SATURN_DEV_LAYER
+#if CHEVOZ_DEV_LAYER
 							else if(key == SDLK_F12) app.devVisible = !app.devVisible;
 #endif
 						}
@@ -850,7 +863,7 @@ namespace app
 				{
 					app.stateNotice = (stateOk ? "" : "Failed: ") + stateMessage;
 					app.slotsStale = true;
-					std::clog << "saturn: state " << stateMessage << std::endl;
+					std::clog << "chevoz: state " << stateMessage << std::endl;
 				}
 				if(takePending(pendingBios, path)) chooseBios(app, path, true);
 				if(takePending(pendingDisc, path)) wanted = path;
@@ -878,17 +891,18 @@ namespace app
 					aspectLocked = lockAspect;
 				}
 				app.galleryShown = !core.started() && !library.folders.empty();
-#if SATURN_DEV_LAYER
+#if CHEVOZ_DEV_LAYER
 				if(scripted) script.step(app, library, &covers, gallery, core, uiFrame);
+				if(scripted && !script.disc.empty()) { wanted = script.disc; script.disc.clear(); }
 #endif
 
 				ImGui_ImplSDLGPU3_NewFrame();
 				ImGui_ImplSDL3_NewFrame();
-#if SATURN_DEV_LAYER
+#if CHEVOZ_DEV_LAYER
 				if(scripted) script.inject(io);
 #endif
 				ImGui::NewFrame();
-#if SATURN_DEV_LAYER
+#if CHEVOZ_DEV_LAYER
 				if(app.devVisible) ImGui::DockSpaceOverViewport(0, nullptr, ImGuiDockNodeFlags_PassthruCentralNode);
 #endif
 				// The Settings page covers the window, so the gallery under it is neither drawn nor driven.
@@ -911,12 +925,12 @@ namespace app
 						if(app.biosPath.empty())
 						{
 							app.requests.openBios = true;
-							app.notice = "Choose a BIOS to play: saturn carries none.";
+							app.notice = "Choose a BIOS to play: chevoz carries none.";
 						}
 					}
 				}
 				drawUserLayer(app);
-#if SATURN_DEV_LAYER
+#if CHEVOZ_DEV_LAYER
 				drawDevLayer(app);
 #endif
 				ImGui::Render();
@@ -1032,7 +1046,7 @@ namespace app
 			app.core = nullptr;
 			app.library = nullptr;
 			app.covers = nullptr;
-#if SATURN_DEV_LAYER
+#if CHEVOZ_DEV_LAYER
 			if(scripted)
 			{
 				script.say("end: discs=" + std::to_string(library.discs().size()) + " opened=" + std::to_string(library.discFilesOpened()) +
@@ -1082,15 +1096,15 @@ int main(int argc, char** argv)
 		else if(arg == "--library" && hasValue) options.libraries.push_back(argv[++i]);
 		else if(arg == "--data" && hasValue) options.data = argv[++i];
 		else if(arg == "--rate-log") options.rateLog = true;
-#if SATURN_DEV_LAYER
+#if CHEVOZ_DEV_LAYER
 		else if(arg == "--pad-script" && hasValue) options.padScript = argv[++i];
 #endif
 		else if(arg == "--dev")
 		{
-#if SATURN_DEV_LAYER
+#if CHEVOZ_DEV_LAYER
 			app.devVisible = true;
 #else
-			std::fprintf(stderr, "saturn: built without the development layer\n");
+			std::fprintf(stderr, "chevoz: built without the development layer\n");
 			return 2;
 #endif
 		}
@@ -1117,7 +1131,7 @@ int main(int argc, char** argv)
 			}
 			if(!options.data.empty() && !app.settings.load(options.data))
 			{
-				std::fprintf(stderr, "saturn: --data: can't read %s\n", app.settings.path().c_str());
+				std::fprintf(stderr, "chevoz: --data: can't read %s\n", app.settings.path().c_str());
 				return 2;
 			}
 			return runHashes(app, discs, options.frames, hashes, endState, saveFrame, savePath, loadState);

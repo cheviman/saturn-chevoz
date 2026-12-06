@@ -9,9 +9,9 @@
 #    Modified:     29-11-2026
 #    Author:       Sebastian Toyos
 #
-#    py emu/tests/compare/save_state.py <saturn_headless or saturn> <bios> <work dir> <frame N> <frames> <disc>...
+#    py emu/tests/compare/save_state.py <chevoz_headless or chevoz> <bios> <work dir> <frame N> <frames> <disc>...
 #
-# Each disc is run four times by the program given (saturn_headless, or saturn's --frames run: both take the same
+# Each disc is run four times by the program given (chevoz_headless, or chevoz's --frames run: both take the same
 # options):
 #   A   <frames> frames, --frame-hashes, --save-state N         (the run that never stopped, saving at N)
 #   A2  the same again                                          (the control: two runs that never stopped agree)
@@ -24,7 +24,7 @@ import struct
 import subprocess
 import sys
 
-# saturn's --save-state writes a slot file (app/state_slots.h): this magic, then the date it was saved, 8 bytes.
+# chevoz's --save-state writes a slot file (app/state_slots.h): this magic, then the date it was saved, 8 bytes.
 SLOT_MAGIC = b"SATSLOT1"
 SLOT_DATE_BYTES = struct.calcsize("<q")
 
@@ -48,7 +48,7 @@ def difference(a, b):
 
 
 def run(program, disc, frames, bios, options, log):
-	cmd = [program] + (["--bios", bios, "--disc", disc, "--frames", str(frames)] if os.path.basename(program).lower().startswith("saturn.") or os.path.basename(program) == "saturn" else [disc, str(frames), bios]) + options
+	cmd = [program] + (["--bios", bios, "--disc", disc, "--frames", str(frames)] if os.path.basename(program).lower().startswith("chevoz.") or os.path.basename(program) == "chevoz" else [disc, str(frames), bios]) + options
 	with open(log, "w", encoding="utf-8", errors="replace") as out:
 		code = subprocess.run(cmd, stdout=out, stderr=subprocess.STDOUT).returncode
 	return code
@@ -96,7 +96,7 @@ def check_disc(program, bios, work, n, frames, disc):
 
 def main(argv):
 	if len(argv) < 7:
-		sys.stderr.write("usage: py save_state.py <saturn_headless or saturn> <bios> <work dir> <frame N> <frames> <disc>...\n")
+		sys.stderr.write("usage: py save_state.py <chevoz_headless or chevoz> <bios> <work dir> <frame N> <frames> <disc>...\n")
 		return 2
 	program, bios, work = os.path.abspath(argv[1]), os.path.abspath(argv[2]), os.path.abspath(argv[3])
 	n, frames = int(argv[4]), int(argv[5])

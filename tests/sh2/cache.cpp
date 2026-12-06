@@ -5,12 +5,13 @@
  *                  the master changes it, and the slave reads the old value; after an associative purge of the
  *                  line, or through the cache-through mirror, the new one; the control, with the slave's cache off
  *                  (CE = 0), the new one. Then OD (no data replacement), TW (two ways as RAM), the pseudo-LRU's
- *                  order, write-through, TAS.B, the address array with CCR's way, and a CCR write's landing one
- *                  instruction late. Every expected value is worked out here from the SH7604 hardware manual
- *                  (section 8, pp. 213-229) or from the console's sh2_cache run (#242), not read from the emulator.
- *    Version:      0.1.1
+ *                  order, write-through, TAS.B, the address array with CCR's way, a CCR write's landing after
+ *                  the next instruction, and which way the address array gives after a write of W1-W0 (#422). Every
+ *                  expected value is worked out here from the SH7604 hardware manual (section 8, pp. 213-229) or
+ *                  from the console's sh2_cache and ccr_way runs (#242, #422), not read from the emulator.
+ *    Version:      0.2.0
  *    Created:      29-11-2026
- *    Modified:     02-12-2026
+ *    Modified:     04-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "bus.h"
@@ -453,6 +454,76 @@ void ccrLanding()
 	check(loaded, "CCR: CE set, a load two instructions later loads the line");
 }
 
+
+// 10. Which way the address array gives after a write of W1-W0 (the console, ccr_way 0.1.0, 04-12-2026, #422): a tag of
+// its own in each way of X's entry, way CCR_WAY_PREV selected and read back, CCR_WAY_NEW written, STEPS NOPs (or a
+// read-back) and the entry read, the write at 4n or 4n+2 (PAD), the code run through the cache-through partition or
+// from the cache (run once before, so every fetch of the measured run is a hit). It returns the way the read's tag
+// came from, or -1.
+constexpr uint32_t CCR_WAY_PREV = 1;
+constexpr uint32_t CCR_WAY_NEW = 2;
+constexpr uint32_t CCR_WAY_TAG_BASE = 0x05000000;	// ccr_way's: A-bus CS0, which nothing here reads
+constexpr uint32_t CCR_WAY_NOPS = 16;			// ccr_way's control, the new way on the console
+int ccrWay(bool cached, bool pad, uint32_t nops, bool readBack)
+{
+	Machine m;
+	saturn::Sh2& cpu = *m.slave;
+	initCache(cpu, CE);
+	const uint32_t base = cached ? (CODE & ~CACHE_THROUGH) : CODE;
+	uint32_t pc = base;
+	if(pad) { m.bus->put16(pc, NOP); pc += 2; }
+	m.bus->put16(pc, movbStore(0, 1)); pc += 2;	// MOV.B R0,@R1: W1-W0
+	for(uint32_t k = 0; k < nops; ++k) { m.bus->put16(pc, NOP); pc += 2; }
+	if(readBack) { m.bus->put16(pc, movbLoad(1, 4)); pc += 2; }
+	m.bus->put16(pc, movlLoad(2, 3)); pc += 2;	// MOV.L @R2,R3: the address array
+	const uint32_t steps = (pad ? 1 : 0) + 1 + nops + (readBack ? 1 : 0) + 1;
+	const uint32_t entry = ADDRESS_ARRAY | (X & 0x3F0);
+	for(uint32_t run = 0; run < (cached ? 2u : 1u); ++run)
+	{
+		for(uint32_t w = 0; w < 4; ++w)
+		{
+			setCcr(cpu, static_cast<uint8_t>(CE | (w << WAY_SHIFT)));
+			cpu.writeLong(entry | (CCR_WAY_TAG_BASE + (w + 1) * WAY_STRIDE) | AA_VALID_ADDR, 0);
+		}
+		setCcr(cpu, static_cast<uint8_t>(CE | (CCR_WAY_PREV << WAY_SHIFT)));
+		cpu.r[0] = static_cast<int32_t>(CE | (CCR_WAY_NEW << WAY_SHIFT));
+		cpu.r[1] = static_cast<int32_t>(CCR);
+		cpu.r[2] = static_cast<int32_t>(entry);
+		cpu.r[3] = 0;
+		cpu.pc = base;
+		for(uint32_t k = 0; k < steps; ++k) cpu.step();
+	}
+	const uint32_t v = static_cast<uint32_t>(cpu.r[3]);
+	if(!(v & AA_VALID)) return -1;
+	const uint32_t n = ((v & AA_TAG_MASK) - CCR_WAY_TAG_BASE) / WAY_STRIDE;
+	return (n >= 1 && n <= 4) ? static_cast<int>(n - 1) : -1;
+}
+
+void ccrWays()
+{
+	struct Case { const char* name; bool pad; uint32_t nops; bool readBack; int through; int cached; };
+	// The console's table (#422): through, the new way from the first longword fetched after the write's; cached,
+	// from the second.
+	const int P = static_cast<int>(CCR_WAY_PREV);
+	const int N = static_cast<int>(CCR_WAY_NEW);
+	const Case cases[] = {
+		{"next 4n", false, 0, false, P, P},
+		{"next 4n+2", true, 0, false, N, P},
+		{"1 nop 4n", false, 1, false, N, P},
+		{"1 nop 4n+2", true, 1, false, N, P},
+		{"2 nop 4n", false, 2, false, N, P},
+		{"2 nop 4n+2", true, 2, false, N, N},
+		{"readback (control)", false, 0, true, N, N},
+		{"16 nops (control)", false, CCR_WAY_NOPS, false, N, N},
+	};
+	for(const Case& c : cases)
+	{
+		checkEq(static_cast<uint32_t>(ccrWay(false, c.pad, c.nops, c.readBack)), static_cast<uint32_t>(c.through),
+			std::string("CCR way, through: ") + c.name);
+		checkEq(static_cast<uint32_t>(ccrWay(true, c.pad, c.nops, c.readBack)), static_cast<uint32_t>(c.cached),
+			std::string("CCR way, cached: ") + c.name);
+	}
+}
 }
 
 int main()
@@ -467,6 +538,7 @@ int main()
 	arrays();
 	arrayWays();
 	ccrLanding();
+	ccrWays();
 	std::printf("sh2_cache: %d checks, %d failed\n", checks, failures);
 	return failures ? 1 : 0;
 }

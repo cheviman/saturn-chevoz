@@ -5,6 +5,7 @@ bool _aeWaits() const;
 void _aeCount(bool pendingBefore);
 void _ccrChange();
 void _ccrWrite();
+void _ccrFetch(uint32_t addr);
 int32_t _cacheFind(uint32_t addr) const;
 uint32_t _cacheVictim(uint32_t entry) const;
 void _cacheTouch(uint32_t entry, uint32_t way);

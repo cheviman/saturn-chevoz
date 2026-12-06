@@ -7,10 +7,12 @@
  *                  line color SPLCEN inserts under it (pp.231-235, #168). Each feature has its controls, the same
  *                  scene without it. Built with -DSPRITE_LAYER_BEFORE_157_159 against the core before #157 and
  *                  #159, or -DSPRITE_LAYER_BEFORE_168 against the core before #168, it composes as that core can,
- *                  and fails the feature scenes.
- *    Version:      0.1.2
+ *                  and fails the feature scenes. Since #294 the sprite is one of the VDP2's images and these scenes
+ *                  check that its window, offset and color calculation kept working; -DSPRITE_LAYER_BEFORE_294
+ *                  builds it against the core before #294, where it passes too.
+ *    Version:      0.1.3
  *    Created:      23-11-2026
- *    Modified:     29-11-2026
+ *    Modified:     04-12-2026 (#294: the rig composes as machine::composeFrame does)
  *    Author:       Sebastian Toyos
  */
 #include "system_bus/system_bus.h"
@@ -206,14 +208,20 @@ namespace
 			vdp1->_fbDisplay[o] = static_cast<uint8_t>(w >> 8);
 			vdp1->_fbDisplay[o + 1] = static_cast<uint8_t>(w & 0xFF);
 		}
-		// renders the frame and composes the sprite layer over it, as headless.cpp's writeFramePng does
+		// renders the frame with the sprite layer among the VDP2's images (#294); built for an older core, the
+		// sprite composed over the VDP2's frame as that core did
 		bool render()
 		{
 			if(vdp1) vdp1->publishSpriteWindow();
+#if !defined(SPRITE_LAYER_BEFORE_157_159) && !defined(SPRITE_LAYER_BEFORE_168) && !defined(SPRITE_LAYER_BEFORE_294)
+			// #294: the sprite layer's dots join the VDP2's images, as machine::composeFrame does
+			if(vdp1) vdp1->publishSpriteLayer(vdp2->spriteDots);
+#endif
 			vdp2->fieldForced = 0;
 			std::unique_ptr<saturn::Vdp2::Vdp2Config> cfg(vdp2->configFromRegisters());
 			if(cfg->displayOff) return false;
 			vdp2->render(cfg.get());
+#if defined(SPRITE_LAYER_BEFORE_157_159) || defined(SPRITE_LAYER_BEFORE_168) || defined(SPRITE_LAYER_BEFORE_294)
 			if(vdp1)
 			{
 #if defined(SPRITE_LAYER_BEFORE_157_159)
@@ -232,6 +240,7 @@ namespace
 					fb[i] = s[i]; fb[i + 1] = s[i + 1]; fb[i + 2] = s[i + 2];
 				}
 			}
+#endif
 			return true;
 		}
 	};
@@ -442,10 +451,10 @@ namespace
 	// bitmap TOP over the whole screen, with no color calculation of its own (N0CCEN 0), so it shows TOP
 	// unblended. CCMD adds the top image and the second image, saturating at FFH; CCRTMD takes the ratio of the
 	// second image's screen: NBG0's, the back screen's where NBG0 is off, the line color's where SPLCEN inserts
-	// it. The frames are worked out with the native's blend, top * a / 255 + second * (255 - a) / 255 with
-	// integer division, a = (31 - ratio) * 8 + 7 (the 6-bit alpha of Vdp2::_alphaOfRatio, then (alpha6 << 2) +
-	// 3); how the console rounds its 32 steps is #169. Ratios: the sprite's own 8 (a 191), NBG0's 16 (a 127),
-	// the back screen's 24 (a 63), the line color's 28 (a 31).
+	// it. The frames are worked out with the ratio table's blend (pp.243-244), ratio n as top : second =
+	// (31 - n) : (n + 1) in 32nds, which the console showed in #169's photos: (top * (31 - n) + second * (n + 1))
+	// / 32, the sum truncated once (the console's rounding is a //? in Vdp2::colorCalc). Ratios: the sprite's own
+	// 8 (23:9), NBG0's 16 (15:17), the back screen's 24 (7:25), the line color's 28 (3:29).
 	constexpr uint32_t CCRNA = 0x108;          // NBG0's color calculation ratio, bits 4-0, p.243
 	constexpr uint32_t CCRLB = 0x10E;          // line color screen ratio bits 4-0 (LCCCRT), back screen bits 12-8 (BKCCRT), p.243
 	constexpr uint32_t LNCLEN = 0xE8;          // line color screen enable, p.231
@@ -495,27 +504,27 @@ namespace
 			});
 		}
 		{
-			// CCRTMD takes NBG0's ratio 16 (a 127): 248*127/255 = 123 + 96*128/255 = 48; 0 + 64*128/255 = 32;
-			// 128*127/255 = 63 + 128*128/255 = 64
+			// CCRTMD takes NBG0's ratio 16 (15:17): (248*15 + 96*17)/32 = 167; 64*17/32 = 34;
+			// (128*15 + 128*17)/32 = 128
 			Rig r; ccScene(r, CCCTL_SPCCEN | CCCTL_CCRTMD, true, 0, PRIS_TIES_NBG0);
 			check("sprite_ccrtmd_nbg0_ratio", r, 320, 224, [](int x, int y) -> Rgb {
-				return inRectA(x, y) ? Rgb{ 171, 32, 127 } : TOP_RGB;
+				return inRectA(x, y) ? Rgb{ 167, 34, 128 } : TOP_RGB;
 			});
 		}
 		{
-			// NBG0 off: the second image is the back screen BACK (64, 128, 32) with its ratio 24 (a 63):
-			// 61 + 48; 0 + 96; 31 + 24
+			// NBG0 off: the second image is the back screen BACK (64, 128, 32) with its ratio 24 (7:25):
+			// (248*7 + 64*25)/32 = 104; 128*25/32 = 100; (128*7 + 32*25)/32 = 53
 			Rig r; ccScene(r, CCCTL_SPCCEN | CCCTL_CCRTMD, false, 0, PRIS_TIES_NBG0);
 			check("sprite_ccrtmd_back_ratio", r, 320, 224, [](int x, int y) -> Rgb {
-				return inRectA(x, y) ? Rgb{ 109, 96, 55 } : BACK_RGB;
+				return inRectA(x, y) ? Rgb{ 104, 100, 53 } : BACK_RGB;
 			});
 		}
 		{
-			// SPLCEN inserts the line color (0, 248, 0) under the sprite with its ratio 28 (a 31): 30 + 0; 0 +
-			// 217; 15 + 0
+			// SPLCEN inserts the line color (0, 248, 0) under the sprite with its ratio 28 (3:29): 248*3/32 = 23;
+			// 248*29/32 = 224; 128*3/32 = 12
 			Rig r; ccScene(r, CCCTL_SPCCEN | CCCTL_CCRTMD, true, LNCLEN_SPLCEN, PRIS_TIES_NBG0);
 			check("sprite_ccrtmd_line_color_ratio", r, 320, 224, [](int x, int y) -> Rgb {
-				return inRectA(x, y) ? Rgb{ 30, 217, 15 } : TOP_RGB;
+				return inRectA(x, y) ? Rgb{ 23, 224, 12 } : TOP_RGB;
 			});
 		}
 		{
@@ -526,26 +535,29 @@ namespace
 			});
 		}
 		{
-			// no CCMD or CCRTMD: the sprite's own ratio 8 (a 191) with the line color: 185 + 0; 0 + 62; 95 + 0
+			// no CCMD or CCRTMD: the sprite's own ratio 8 (23:9) with the line color: 248*23/32 = 178;
+			// 248*9/32 = 69; 128*23/32 = 92
 			Rig r; ccScene(r, CCCTL_SPCCEN, true, LNCLEN_SPLCEN, PRIS_TIES_NBG0);
 			check("sprite_own_ratio_line_color", r, 320, 224, [](int x, int y) -> Rgb {
-				return inRectA(x, y) ? Rgb{ 185, 62, 95 } : TOP_RGB;
+				return inRectA(x, y) ? Rgb{ 178, 69, 92 } : TOP_RGB;
 			});
 		}
 		// the controls are the same scenes with CCMD and CCRTMD at 0, or with the sprite not the top image, or
 		// without SPCCEN, and the core before #168 passes them
 		{
-			// the sprite's own ratio 8 (a 191) with TOP: 185 + 24; 0 + 16; 95 + 32
+			// the sprite's own ratio 8 (23:9) with TOP: (248*23 + 96*9)/32 = 205; 64*9/32 = 18;
+			// (128*23 + 128*9)/32 = 128
 			Rig r; ccScene(r, CCCTL_SPCCEN, true, 0, PRIS_TIES_NBG0);
 			check("sprite_own_ratio_nbg0", r, 320, 224, [](int x, int y) -> Rgb {
-				return inRectA(x, y) ? Rgb{ 209, 16, 127 } : TOP_RGB;
+				return inRectA(x, y) ? Rgb{ 205, 18, 128 } : TOP_RGB;
 			});
 		}
 		{
-			// the sprite's own ratio 8 (a 191) with BACK: 185 + 16; 0 + 32; 95 + 8
+			// the sprite's own ratio 8 (23:9) with BACK: (248*23 + 64*9)/32 = 196; 128*9/32 = 36;
+			// (128*23 + 32*9)/32 = 101
 			Rig r; ccScene(r, CCCTL_SPCCEN, false, 0, PRIS_TIES_NBG0);
 			check("sprite_own_ratio_back", r, 320, 224, [](int x, int y) -> Rgb {
-				return inRectA(x, y) ? Rgb{ 201, 32, 103 } : BACK_RGB;
+				return inRectA(x, y) ? Rgb{ 196, 36, 101 } : BACK_RGB;
 			});
 		}
 		{

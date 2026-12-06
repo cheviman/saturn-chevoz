@@ -16,11 +16,11 @@ namespace saturn
 {
 namespace app
 {
-	// SDL_GetPrefPath's folder: %APPDATA%\saturn-fullset\saturn on Windows, $XDG_DATA_HOME/saturn-fullset/saturn
-	// (~/.local/share/...) on Linux, ~/Library/Application Support/saturn-fullset/saturn on macOS. The settings, the
+	// SDL_GetPrefPath's folder: %APPDATA%\saturn-fullset\chevoz on Windows, $XDG_DATA_HOME/saturn-fullset/chevoz
+	// (~/.local/share/...) on Linux, ~/Library/Application Support/saturn-fullset/chevoz on macOS. The settings, the
 	// log, the save states and the backup memories all live under it, so one folder is what a bug report carries.
 	const char* const PREF_ORG = "saturn-fullset";
-	const char* const PREF_APP = "saturn";
+	const char* const PREF_APP = "chevoz";
 	const char* const SETTINGS_FILE = "settings.ini";
 	const char* const GLOBAL_SECTION = "global";
 	// A game's section is "game <product number>", the disc's own ID (IP.BIN's product number, ST-040-R4 is the

@@ -1,96 +1,86 @@
 /**
  *    Name:         vdp2_worker.h
- *    Description:  VDP2 worker thread logic for rasterizing bands of lines; a line-for-line port of htmlsaturn's vdp2-worker.js.
- *    Version:      0.1.0
+ *    Description:  The frame's composition (the VDP1's display bank read as the sprite's dots, #294, then the VDP2's frame)
+ *                  on a thread apart from the core (#441): the state the core leaves at the frame's end is copied into a bus, a VDP2 and
+ *                  a VDP1 of the thread's own, and composed there while the core runs the next frame.
+ *    Version:      0.2.1
  *    Created:      16-11-2026
- *    Modified:     16-11-2026
+ *    Modified:     04-12-2026
  *    Author:       Sebastian Toyos
  */
 
 #pragma once
 
+#include <condition_variable>
 #include <cstdint>
-#include <array>
-#include <vector>
-#include <string>
 #include <functional>
 #include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
 
 namespace saturn
 {
-	class Vdp2;
 	class SystemBus;
-	class Scheduler;
-	class Sh2;
-	class ScuDspEngine;
 	class Vdp1;
-	class ScspEngine;
-	class CdReader;
-	class Cartridge;
-	class M68k;
-	class M68kCore;
+	class Vdp2;
 
 	namespace vdp2_worker
 	{
-		// Bus mock: only what the VDP2 touches.
-		struct BusMock
+		// The one composition of a frame, on whatever thread owns `vdp2` and `vdp1`: the frame is left in vdp2.fb
+		// (RGBA, vdp2.width x vdp2.height). False with the reason when reading the sprite's dots throws; displayOff says
+		// whether TVMD's DISP was 0.
+		bool composeOn(Vdp2& vdp2, Vdp1& vdp1, bool& displayOff, std::string& error);
+
+		// A composed frame, handed over on the composing thread: the frame in frame.fb, the number submit() was given.
+		// Frames arrive in the order they were submitted, one at a time.
+		using FrameDone = std::function<void(const Vdp2& frame, int64_t number, bool displayOff)>;
+
+		// The composing thread. Every call is the core thread's (or whichever thread owns the machine at that moment);
+		// the thread starts at the first submit() and ends in stop().
+		//
+		// While it has a frame it composes from its own copy, so the core's writes after submit() never reach the
+		// picture, and a run is as deterministic as with the composition in line. What the composition leaves behind
+		// (the VDPs' output buffers, which the save state holds) stays here until sync() gives it back to the machine.
+		class FrameComposer
 		{
-			std::vector<uint8_t> vdp2Vram; // 0x80000 bytes
-			std::vector<uint8_t> cram;     // 0x1000 bytes
-			std::vector<uint8_t> vdp2Regs; // 0x200 bytes
-			// The VDP2 does not use them, but the constructor shares code with the VDP1 path.
-			std::vector<uint8_t> vdp1Vram; // 0x80000 bytes
-			std::vector<uint8_t> vdp1Regs; // 0x20 bytes
-			// Pointer to current geometry configuration
-			void* _geo; 
+		public:
+			FrameComposer();
+			~FrameComposer();
+			FrameComposer(const FrameComposer&) = delete;
+			FrameComposer& operator=(const FrameComposer&) = delete;
 
-			// Returns the current geometry object stored in _geo
-			void* tvGeometry() const { return _geo; }
+			// Waits for the frame before, copies what the composition reads of `bus`, `vdp2` and `vdp1` as they are now,
+			// and returns while the thread composes it. False with the reason when an earlier frame's composition failed.
+			bool submit(SystemBus& bus, Vdp2& vdp2, Vdp1& vdp1, int64_t number, FrameDone done, std::string& error);
+			// Waits for the frame in hand and leaves the machine's VDPs (and bus.vdp2SpriteWin) as composing every
+			// submitted frame in line would have left them. False with the reason when a composition failed.
+			bool sync(SystemBus& bus, Vdp2& vdp2, Vdp1& vdp1, std::string& error);
+			// The machine's VDPs were replaced or loaded: waits, drops what was to be given back, and takes the
+			// machine's output buffers again at the next submit().
+			void invalidate();
+			// Ends the thread, after the frame in hand. A later submit() starts it again.
+			void stop();
+
+		private:
+			void run();
+			void waitIdle(std::unique_lock<std::mutex>& guard);
+
+			// The thread's own machine: only the members the composition reads and writes are ever filled.
+			std::unique_ptr<SystemBus> shadowBus;
+			std::unique_ptr<Vdp2> shadowVdp2;
+			std::unique_ptr<Vdp1> shadowVdp1;
+			bool seeded = false;       // the shadow VDPs hold the machine's output buffers, or newer ones
+			bool owed = false;         // they are newer: sync() gives them back
+
+			std::thread thread;
+			std::mutex lock;           // guards busy, quit and failure; the shadow is the thread's while busy
+			std::condition_variable posted, finished;
+			bool busy = false;
+			bool quit = false;
+			std::string failure;
+			int64_t jobNumber = 0;
+			FrameDone jobDone;
 		};
-
-		// INPUT slot structure (snapshot)
-		struct InputSnapshot
-		{
-			const uint8_t* vdp2Vram;
-			const uint8_t* cram;
-			const uint8_t* vdp2Regs;
-		};
-
-		// OUTPUT slot structure
-		struct OutputSlot
-		{
-			uint8_t* fb;
-			uint8_t* priorities;
-			uint8_t* shadowOk;
-		};
-
-		// Message structure for communication
-		struct WorkerMessage
-		{
-			uint32_t id;
-			int slot;
-			int output;
-			void* geo;
-			int field;
-			// ... other fields as needed
-		};
-
-		// Global state variables (file-level in JS)
-		extern BusMock bus;
-		extern Vdp2* vdp2;
-		extern std::vector<InputSnapshot> input;
-		extern std::vector<OutputSlot> output;
-		extern int myBand;
-		extern int countThreads;
-		extern bool parentPortExists; // Mock for parentPort existence
-
-		// Function to send message to main thread
-		void postToMain(const WorkerMessage& m);
-
-		// Rasterize function
-		void rasterize(const WorkerMessage& msg);
-
-		// Receive function
-		void receive(const WorkerMessage& msg);
 	}
 }

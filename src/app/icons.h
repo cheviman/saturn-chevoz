@@ -1,6 +1,6 @@
 /**
  *    Name:         icons.h
- *    Description:  The Font Awesome 7 Free glyphs saturn's interface uses, as UTF-8 strings for Dear ImGui (#261).
+ *    Description:  The Font Awesome 7 Free glyphs chevoz's interface uses, as UTF-8 strings for Dear ImGui (#261).
  *    Version:      0.1.0
  *    Created:      29-11-2026
  *    Modified:     29-11-2026

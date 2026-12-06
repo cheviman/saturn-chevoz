@@ -18,7 +18,7 @@ talks to the emulator through the MCP or gdb stay MIT.
 | SH-2 (interpreter, on-chip modules, cache) | ported line for line from `sh2.js`, its instructions one handler each (`sh2-ops.def`, `sh2-ops.h`), which `recomp/`'s translated code calls too (#56); the SCI's transmitter follows the SH7604 manual where `sh2.js` doesn't: the next character starts where the last one ended, and the idle skip stops before an end (#149), and it asks for its TXI and TEI interrupts at the cycle of their event (#351); a program's errors take their exception as the manual's section 4 says, where `sh2.js` reads through and halts: address errors vectors 9 (CPU) and 10 (DMAC), undefined code vectors 4 and 6 (#72); the user break controller, which `sh2.js` doesn't have, is the manual's section 6: both channels on the CPU's fetches and data accesses and the DMAC's cycles, the break at level 15, vector 12 (#213); what the bus holds a CPU for each access that reaches it, from the console's figures: each area's reads and writes, a write's buffer, an uncached fetch, a cache miss's fill, the slave's bus request and the other SH-2's share of the bus (#117); the cache holds data as well as instructions, as the manual's section 8 says: each CPU's own, write-through, with the pseudo-LRU, OD, ID, TW, the purge and address arrays, and a CCR write that lands one instruction late as on the console (#116); VDP2 VRAM with the display on waits for a CPU timing of its bank's cycle pattern or for a blanking, its writes through the VDP2's buffer (#228); a sequential longword fetch from the cache three instructions after a data access through it, or a write, waits a cycle, as the console's cache_timing run gives it (#227) | the oracle: **6,770 / 6,770**; the differential against the JS on every opcode: **215,072 / 215,072**; the SCI against the manual's bit-rate formula and its interrupt rules: `tests/sh2/sci.cpp` (#149, #351); the exceptions against the manual, and the 65,536 codes against its instruction codes: `tests/sh2/exceptions.cpp` (#72); the user break controller against the examples of the manual's 6.3.6: `tests/sh2/ubc.cpp` (#213); the bus's waits against the console's: `sdk/tests/bus_timing.py` (#117); the cache against the manual's section 8 and the console's sh2_cache run: `tests/sh2/cache.cpp` (#116); a cached access's cost at different spacings against the console's: `sdk/tests/cache_timing.py` (#227) |
 | 68000 (EstyJS core) | ported from htmlsaturn's EstyJS | the differential against the JS on every opcode: **262,144 / 262,144** on Windows and Linux, with the JS's two faults against the 68000 mended in the generator's copy (#222) |
 | bus, scheduler, SCU, VDP1, VDP2, SCSP, CD block, cartridge | ported from htmlsaturn | the whole machine against htmlsaturn (BIOS 1.00a (U)): SH-2 PCs and cycles, WRAM, VDP1 and VDP2 VRAM, sound RAM and the SCSP's output identical every frame, Sonic 3D Blast for 1200 frames and Sega Rally to frame 863: at 864 the BIOS sends on the SCI, which the native times by the manual and htmlsaturn doesn't (#134, #105, #149; `docs/decisions.md`) |
-| disc folder (#70) | the SDK's `<name>.cd` (A.BIN, the root's files and its IP.BIN) boots with no image step: `saturn_headless` builds in memory the image satdisc would write from it, with satdisc's own builder (`tools/disc/satdisc_iso.c`, MIT), and the CD block reads it sector by sector as any image; dated `SOURCE_DATE_EPOCH` or a fixed date; `--full-names` gives its primary volume full ISO 9660 names, for a disc built with `ISO9660_FULL_NAMES` (#248), which the folder doesn't say | the image and every sector the reader serves against satdisc's `.iso` of the same folder and date, in Level 1 and in full names, with a day later and the other names as the controls: `tests/cd/disc_folder.py` |
+| disc folder (#70) | the SDK's `<name>.cd` (A.BIN, the root's files and its IP.BIN) boots with no image step: `chevoz_headless` builds in memory the image satdisc would write from it, with satdisc's own builder (`tools/disc/satdisc_iso.c`, MIT), and the CD block reads it sector by sector as any image; dated `SOURCE_DATE_EPOCH` or a fixed date; `--full-names` gives its primary volume full ISO 9660 names, for a disc built with `ISO9660_FULL_NAMES` (#248), which the folder doesn't say | the image and every sector the reader serves against satdisc's `.iso` of the same folder and date, in Level 1 and in full names, with a day later and the other names as the controls: `tests/cd/disc_folder.py` |
 | VDP2 character cells (NBG0 and RBG0; 8x8 and 16x16; no flip, H, V, HV) | ported from htmlsaturn | the frame against htmlsaturn's, pixel by pixel: **16 / 16** scenes (#64) |
 | VDP2 rotation planes: the parameter table read on every line with RPRCTL, screen-over 1, the line colour from the coefficient | the VDP2 manual where htmlsaturn freezes the table at the frame's end, draws screen-over 1 as 0 and has no coefficient line colour (#131; `docs/decisions.md`) | the manual's rules: `tests/vdp2/rotation.cpp`, **7 / 7** scenes, three of them fail on the build before |
 | VDP2 sprite window, color offset, normal window end (#132) | follows ST-058-R2 where `vdp2.js` doesn't: the sprite window from the VDP1 bank's MSB, the color offset after color calculation with the top image's bits, a WPEYx of 1FCH-1FFH in interlaced hi-res invalid | frames worked out by hand from the manual: `tests/vdp2/window_offset.cpp`, **20 / 20** (11 fail before #132) |
@@ -49,7 +49,7 @@ node tests/scu/export-dma.mjs <path to htmlsaturn> build/scu-dsp-dma.txt
 
 Configure again after generating them, and `ctest` picks them up.
 
-The whole machine is compared with htmlsaturn frame by frame: `saturn_headless --trace` and
+The whole machine is compared with htmlsaturn frame by frame: `chevoz_headless --trace` and
 `tests/compare/trace.mjs` print the same fields per frame, which must be identical up to `au=`, where the JS
 line ends: `an=` the SCSP's stereo samples of the frame and `au=` their hash, the mix of htmlsaturn's
 `diag/audio-hash.mjs` (#105). The native line then gives `cr=`, color RAM's hash, and `r2=`, the hash of
@@ -60,7 +60,7 @@ stereo WAV at 44,100 Hz, and `tests/compare/audio_hash.py` reads it back as `aud
 same run (`--silence` gives its first audible sample):
 
 ```
-build/saturn_headless <disc> 1200 <bios> --trace --audio rally.wav > native.txt
+build/chevoz_headless <disc> 1200 <bios> --trace --audio rally.wav > native.txt
 node tests/compare/trace.mjs <path to htmlsaturn> <disc> 1200 <bios> > js.txt
 py tests/compare/audio_hash.py rally.wav rally 1200
 ```
@@ -91,18 +91,22 @@ cartridge's memory at power-on when the file exists and write them back after th
 loads what run 1 wrote in run 2, and checks the controls against images it computes:
 
 ```
-py tests/compare/backup_images.py build/saturn_headless <bios> <roms dir> <work dir>
+py tests/compare/backup_images.py build/chevoz_headless <bios> <roms dir> <work dir>
 ```
 
-`saturn` powers the machine on again in the same process for each disc (#332). Run without a window it takes several
+The window and `--frame-hashes` compose each frame on a thread apart from the core (#441, `src/vdp2_worker`): the
+thread gets a copy of what the composition reads at the frame's end, so the frames, the trace and the save state are
+the ones of composing in line, which `chevoz_headless --compose-inline` still does, for measuring the thread.
+
+`chevoz` powers the machine on again in the same process for each disc (#332). Run without a window it takes several
 discs, each `--disc` with its own `--frame-hashes`, and `--end-state <file>` writes one line a disc: its last frame's
 `--trace` fields from `f=` to `rt=` (both CPUs, the memories' hashes, the clock). `tests/compare/power_on_again.py`
 runs the discs in turn and the first one again, all in one process, and compares each one's hashes and end state
-with its run in a fresh `saturn_headless`, itself run twice as the control. `ctest`'s `machine_power_on_again_ab`
+with its run in a fresh `chevoz_headless`, itself run twice as the control. `ctest`'s `machine_power_on_again_ab`
 and `_ba` check the same without a disc or a BIOS, on two SH-2 programs written in the test:
 
 ```
-py tests/compare/power_on_again.py --saturn build/saturn --headless build/saturn_headless --bios <bios> --frames 1200 --out <work dir> <disc> <disc> <disc>
+py tests/compare/power_on_again.py --chevoz build/chevoz --headless build/chevoz_headless --bios <bios> --frames 1200 --out <work dir> <disc> <disc> <disc>
 ```
 
 `--sci-out <file>` writes each character the SH-2s' SCI shifts out, one line `<frame> <master|slave> <cycle>
@@ -127,6 +131,21 @@ unless it says otherwise), and `--scu-dsp-break <pc>[:<word>]` the same four fil
 for the first 16, into `--dump`'s folder; `--scu-dsp-from <frame>` starts both at a frame. The BIOS runs a DSP program
 of its own while it boots, so a breakpoint usually names the command's word too. Watching it changes nothing
 (`tests/scu/step_hook.cpp`); `scu_dsp_out.h` has the formats. The native emulator only.
+
+## The debugging core and MCP (#11)
+
+`src/debug/debugger.h` is the debugging contract as calls: load, run, pause, resume, memory, the SH-2s' registers
+and the screenshot. `chevoz_headless --mcp` serves them as MCP tools over stdio (`load`, `status`, `run`, `step`,
+`resume`, `pause`, `memory_map`, `read_memory`, `write_memory`, `registers`, `screenshot`). Reading and shooting
+change nothing (`docs/decisions.md`). `screenshot` writes only a new `.png`, and `load` takes only a 512 KB BIOS.
+To use it from Claude Code, with the paths of your build and BIOS:
+
+```
+claude mcp add chevoz -- <path to chevoz_headless> --mcp --bios <bios file>
+```
+
+`tests/debug/mcp.py` drives it as a client does, with its own boot ROM; `--bios <file> --disc <path> --frames <n>`
+runs the same checks on a game.
 
 ## How a chip is accepted
 

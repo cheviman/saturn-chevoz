@@ -1,6 +1,6 @@
 /**
  *    Name:         ui_gallery.cpp
- *    Description:  saturn's gallery (#263), as Sebas's pen.dev frame "Gallery" (local/ui.pen): the top bar with the
+ *    Description:  chevoz's gallery (#263), as Sebas's pen.dev frame "Gallery" (local/ui.pen): the top bar with the
  *                  tabs and the search, the grid of cards, the details with the IP.BIN table, the hint bar, the
  *                  on-screen keyboard and the settings panel. Every size below is the frame's, in points at a scale
  *                  of 1 (a 1280x720 window).
@@ -483,8 +483,8 @@ namespace app
 		const float cy = o.y + TOP_BAR_HEIGHT * k * 0.5f;
 		dl->AddLine(ImVec2(o.x, o.y + TOP_BAR_HEIGHT * k - 1), ImVec2(o.x + width, o.y + TOP_BAR_HEIGHT * k - 1), theme::LINE);
 		dl->AddCircleFilled(ImVec2(o.x + EDGE * k + BRAND_MARK * k, cy), BRAND_MARK * k, theme::ACCENT);
-		const ImVec2 bs = app.fonts.uiBold->CalcTextSizeA(SIZE_BRAND * k, FLT_MAX, 0.0f, "saturn");
-		dl->AddText(app.fonts.uiBold, SIZE_BRAND * k, ImVec2(o.x + EDGE * k + 2 * BRAND_MARK * k + 10 * k, cy - bs.y * 0.5f), theme::TEXT, "saturn");
+		const ImVec2 bs = app.fonts.uiBold->CalcTextSizeA(SIZE_BRAND * k, FLT_MAX, 0.0f, "chevoz");
+		dl->AddText(app.fonts.uiBold, SIZE_BRAND * k, ImVec2(o.x + EDGE * k + 2 * BRAND_MARK * k + 10 * k, cy - bs.y * 0.5f), theme::TEXT, "chevoz");
 
 		// The tabs: pills, the chosen one raised. LB and RB on the pad go through them.
 		float x = EDGE * k + 2 * BRAND_MARK * k + 10 * k + bs.x + BAR_GAP * k;

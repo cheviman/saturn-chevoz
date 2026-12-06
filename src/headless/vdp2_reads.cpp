@@ -1,6 +1,6 @@
 /**
  *    Name:         vdp2_reads.cpp
- *    Description:  saturn_headless --vdp2-reads <file> (#130): every frame, each screen the VDP2's cycle patterns
+ *    Description:  chevoz_headless --vdp2-reads <file> (#130): every frame, each screen the VDP2's cycle patterns
  *                  or ZMCTL leave without the VRAM reads it needs, one text line each.
  *    Version:      0.1.1
  *    Created:      22-11-2026

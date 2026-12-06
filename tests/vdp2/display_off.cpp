@@ -8,7 +8,7 @@
  *                  photo of sdk/tests/dispoff settles it, and this test follows it.
  *    Version:      0.1.0
  *    Created:      29-11-2026
- *    Modified:     29-11-2026
+ *    Modified:     04-12-2026 (#294: the sprite layer among the VDP2's images)
  *    Author:       Sebastian Toyos
  */
 #include "system_bus/system_bus.h"
@@ -141,22 +141,15 @@ namespace
 			for(int y = 0; y <= SPRITE_LAST_Y; y++)
 				for(int x = 0; x < VDP1_BANK_W; x++) spriteDot(x, y, SPR_DOT_TYPE0);
 		}
-		// renders the frame and composes the sprite layer over it, as headless.cpp's writeFramePng does
+		// renders the frame with the sprite layer, as machine::composeFrame does
 		void render()
 		{
 			vdp1->publishSpriteWindow();
+			vdp1->publishSpriteLayer(vdp2->spriteDots);   // #294: the sprite's dots among the VDP2's images
 			vdp2->fieldForced = 0;
 			std::unique_ptr<saturn::Vdp2::Vdp2Config> cfg(vdp2->configFromRegisters());
 			displayOff = cfg->displayOff;
 			vdp2->render(cfg.get());
-			const std::vector<uint8_t>& s = vdp1->compose(&vdp2->priorities, &vdp2->fb, &vdp2->shadowOk,
-				&vdp2->fbBeforeOffset, &vdp2->spriteShown, &vdp2->_alpha, &vdp2->spriteLineColor);
-			std::vector<uint8_t>& fb = vdp2->fb;
-			for(size_t i = 0, n = std::min(s.size(), fb.size()); i + 3 < n; i += 4)
-			{
-				if(s[i + 3] == 0) continue;
-				fb[i] = s[i]; fb[i + 1] = s[i + 1]; fb[i + 2] = s[i + 2];
-			}
 		}
 	};
 

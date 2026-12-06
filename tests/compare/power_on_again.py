@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
 # Name:         power_on_again.py
-# Description:  The machine powering on again in one process (#332): saturn runs the discs one after another on one
+# Description:  The machine powering on again in one process (#332): chevoz runs the discs one after another on one
 #               CoreThread, then the first one again, and every run must give byte for byte what that disc gives
 #               alone in a fresh process: its frame hashes, and the machine's state at its last frame (the CPUs, the
-#               memories, the clock: saturn_headless --trace's fields). The fresh process is the reference, and its
+#               memories, the clock: chevoz_headless --trace's fields). The fresh process is the reference, and its
 #               control is the same disc run twice in fresh processes, which must agree.
-# Version:      0.1.0
+# Version:      0.1.1
 # Created:      29-11-2026
-# Modified:     29-11-2026
+# Modified:     04-12-2026
 # Author:       Sebastian Toyos
 #
-#     py emu/tests/compare/power_on_again.py --saturn <exe> --headless <exe> --bios <file> --frames <n> --out <dir>
+#     py emu/tests/compare/power_on_again.py --chevoz <exe> --headless <exe> --bios <file> --frames <n> --out <dir>
 #         <disc> <disc> [<disc>...]
 #
 # Exit: 0 every run identical to its fresh one, 1 a run or a control differs, 2 a program failed or a usage error.
@@ -21,7 +21,7 @@ import subprocess
 import sys
 import time
 
-END_CUT = " an="	# the trace line's audio fields start here: saturn's end state stops before them
+END_CUT = " an="	# the trace line's audio fields start here: chevoz's end state stops before them
 
 
 class RunFailed(Exception):
@@ -85,14 +85,17 @@ def compare(label, hashes_path, end_line, ref):
 
 
 def main(argv):
-	ap = argparse.ArgumentParser(description="saturn's machine powering on again in one process (#332)")
-	ap.add_argument("--saturn", required=True)
+	ap = argparse.ArgumentParser(description="chevoz's machine powering on again in one process (#332)")
+	ap.add_argument("--chevoz", required=True)
 	ap.add_argument("--headless", required=True)
 	ap.add_argument("--bios", required=True)
 	ap.add_argument("--frames", required=True, type=int)
 	ap.add_argument("--out", required=True)
 	ap.add_argument("discs", nargs="+")
 	args = ap.parse_args(argv[1:])
+	# Windows' CreateProcess does not find a program given as a relative path with '/' (WinError 2), which the joint
+	# run passes: the path is made absolute here, as on Linux and macOS it already works either way.
+	args.chevoz, args.headless = os.path.abspath(args.chevoz), os.path.abspath(args.headless)
 	if len(args.discs) < 2 or args.frames < 1:
 		sys.stderr.write("power_on_again.py: two discs at least, and a positive --frames\n")
 		return 2
@@ -122,18 +125,18 @@ def main(argv):
 				print("FAIL control %s: two fresh runs differ (%s), the measurement means nothing" % (name_of(disc), " and ".join(what) or "no trace"))
 				failed += 1
 			refs[disc] = a
-		# 2. saturn alone, one disc in a fresh process: #261's equality with the headless, the start of the chain.
+		# 2. chevoz alone, one disc in a fresh process: #261's equality with the headless, the start of the chain.
 		for i, disc in enumerate(distinct, 1):
 			hashes, end = out("alone_%d.txt" % i), out("alone_%d.end" % i)
-			run(args.saturn, ["--bios", args.bios, "--frames", n, "--disc", disc, "--frame-hashes", hashes, "--end-state", end],
-				"saturn alone %s" % name_of(disc), [hashes, end])
+			run(args.chevoz, ["--bios", args.bios, "--frames", n, "--disc", disc, "--frame-hashes", hashes, "--end-state", end],
+				"chevoz alone %s" % name_of(disc), [hashes, end])
 			with open(end, encoding="utf-8") as f:
 				end_line = f.read().splitlines()[0] if os.path.getsize(end) else ""
 			if compare("alone %s" % name_of(disc), hashes, end_line, refs[disc]):
 				passed += 1
 			else:
 				failed += 1
-		# 3. The sequence in one saturn process, the first disc again at the end: each run after another disc's.
+		# 3. The sequence in one chevoz process, the first disc again at the end: each run after another disc's.
 		sequence = args.discs + [args.discs[0]]
 		seq_args = ["--bios", args.bios, "--frames", n]
 		files = []
@@ -141,7 +144,7 @@ def main(argv):
 			files.append(out("seq_%d.txt" % j))
 			seq_args += ["--disc", disc, "--frame-hashes", files[-1]]
 		seq_end = out("seq.end")
-		run(args.saturn, seq_args + ["--end-state", seq_end], "saturn sequence " + ", ".join(name_of(d) for d in sequence), files + [seq_end])
+		run(args.chevoz, seq_args + ["--end-state", seq_end], "chevoz sequence " + ", ".join(name_of(d) for d in sequence), files + [seq_end])
 		with open(seq_end, encoding="utf-8") as f:
 			ends = f.read().splitlines()
 		for j, disc in enumerate(sequence, 1):

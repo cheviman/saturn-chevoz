@@ -1,7 +1,7 @@
 /**
  *    Name:         ui_dev.cpp
- *    Description:  saturn's development layer (#261's start of #266): the "Development" menu and the "Machine"
- *                  panel, built only with SATURN_DEV_LAYER, drawn on top of the user layer.
+ *    Description:  chevoz's development layer (#261's start of #266): the "Development" menu and the "Machine"
+ *                  panel, built only with CHEVOZ_DEV_LAYER, drawn on top of the user layer.
  *    Version:      0.1.0
  *    Created:      29-11-2026
  *    Modified:     03-12-2026

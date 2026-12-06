@@ -1,9 +1,9 @@
 /**
  *    Name:         machine.cpp
  *    Description:  The emulated console as one machine (machine.h), moved out of headless.cpp as it was (#261).
- *    Version:      0.4.5
+ *    Version:      0.4.6
  *    Created:      29-11-2026
- *    Modified:     03-12-2026
+ *    Modified:     04-12-2026 (#294: the sprite layer among the VDP2's images)
  *    Author:       Sebastian Toyos
  */
 
@@ -42,6 +42,8 @@ namespace machine
 	std::unique_ptr<Sh2> cpu;
 	std::unique_ptr<Sh2> cpuSlave;
 	Vdp2* vdp2 = nullptr;
+	// The thread the frames are composed on (#441); it starts at the first frame composed apart and ends in powerOff().
+	static vdp2_worker::FrameComposer composer;
 	Vdp1* vdp1 = nullptr;
 	bool biosLoaded = false;
 	std::unique_ptr<M68k> m68k;
@@ -206,8 +208,8 @@ namespace machine
 		bus.connectVdp1(vdp1);   // a PTMR write starts its drawing on the system clock (#387)
 	}
 
-	// The clock change's VDP1 and VDP2 (ST-169-R1 p.30-31, #279): built anew, as at power on. The VDP2's debug and
-	// rasterizer settings are the caller's and stay.
+	// The clock change's VDP1 and VDP2 (ST-169-R1 p.30-31, #279): built anew, as at power on, the displayed frame
+	// buffer kept (#421). The VDP2's debug and rasterizer settings are the caller's and stay.
 	static void vdpPowerOn()
 	{
 		const auto layersOff = vdp2->layersOff;
@@ -215,12 +217,16 @@ namespace machine
 		const int bandStart = vdp2->bandStart, bandStep = vdp2->bandStep, fieldForced = vdp2->fieldForced;
 		// A drawing in progress goes with the old VDP1, and its draw end with it (#387).
 		plan.cancel(EV_VDP1_END);
+		composer.invalidate();   // a frame in hand is composed to its end; the old VDPs' buffers go with them (#441)
+		// The displayed bank is the Vdp1 object's, and the clock change keeps both frame buffers (#421).
+		std::vector<uint8_t> displayed = std::move(vdp1->_fbDisplay);
 		delete vdp1;
 		delete vdp2;
 		vdp2 = new Vdp2(&bus);
 		bus.connectVdp2(vdp2);
 		vdp1 = new Vdp1(&bus);
 		bus.connectVdp1(vdp1);
+		if(displayed.size() == vdp1->_fbDisplay.size()) vdp1->_fbDisplay = std::move(displayed);
 		vdp2->layersOff = layersOff;
 		vdp2->ignorePriority = ignorePriority;
 		vdp2->bandStart = bandStart;
@@ -258,6 +264,7 @@ namespace machine
 		const auto sciOut = cpu->sciOut;
 		const auto slaveSciOut = cpuSlave->sciOut;
 
+		composer.invalidate();   // as vdpPowerOn: a frame in hand is composed to its end (#441)
 		m68k.reset();
 		cpuSlave.reset();
 		cpu.reset();
@@ -829,42 +836,31 @@ namespace machine
 		return reader;
 	}
 
-	// The frame as frame.mjs composes it (htmlsaturn's index.html, drawTv): VDP2's layers, then VDP1's
-	// framebuffer composed by priority, and every sprite pixel compose() leaves opaque (alpha not 0) put
-	// over the VDP2 frame, byte by byte; the VDP2 frame keeps its own alpha. Moved from the headless's
-	// writeFramePng (#261) so the window shows the frame --png writes.
+	// The frame (vdp2_worker's composeOn, moved from the headless's writeFramePng by #261 so the window shows the
+	// frame --png writes) on the calling thread, after the composing thread's frames.
 	bool composeFrame(bool& displayOff, std::string& error)
 	{
-		std::unique_ptr<Vdp2::Vdp2Config> cfg(vdp2->configFromRegisters());
-		vdp1->publishSpriteWindow();   // the VDP2 reads the sprite window from the VDP1's display bank (#132)
-		// Double-density interlace: render() draws one field a call (vdp2.cpp), so the picture gets both fields of
-		// these registers and memory, as the TV weaves them (#211); otherwise one call, as before.
-		if(((vdp2->_r(HEADLESS_TVMD) >> HEADLESS_LSMD_SHIFT) & HEADLESS_LSMD_MASK) == HEADLESS_LSMD_DOUBLE)
-		{
-			const int forced = vdp2->fieldForced;
-			vdp2->fieldForced = 0;
-			vdp2->render(cfg.get());
-			vdp2->fieldForced = 1;
-			vdp2->render(cfg.get());
-			vdp2->fieldForced = forced;
-		}
-		else
-			vdp2->render(cfg.get());
-		const std::vector<uint8_t>* sprites = nullptr;
-		// #215: in double-density interlace each field takes the VDP1 bank drawn for it
-		vdp1->weaveFields = (((vdp2->_r(HEADLESS_TVMD) >> HEADLESS_LSMD_SHIFT) & HEADLESS_LSMD_MASK) == HEADLESS_LSMD_DOUBLE);
-		try { sprites = &vdp1->compose(&vdp2->priorities, &vdp2->fb, &vdp2->shadowOk, &vdp2->fbBeforeOffset, &vdp2->spriteShown, &vdp2->_alpha, &vdp2->spriteLineColor); }
-		catch(const std::exception& e) { vdp1->weaveFields = false; error = e.what(); return false; }
-		vdp1->weaveFields = false;
-		displayOff = cfg->displayOff;
-		std::vector<uint8_t>& fb = vdp2->fb;
-		for(size_t i = 0, n = std::min(sprites->size(), fb.size()); i + 3 < n; i += 4)
-		{
-			if((*sprites)[i + 3] == 0) continue;
-			fb[i] = (*sprites)[i]; fb[i + 1] = (*sprites)[i + 1]; fb[i + 2] = (*sprites)[i + 2];
-		}
-		return true;
+		if(!composer.sync(bus, *vdp2, *vdp1, error)) return false;
+		composer.invalidate();   // the machine's buffers become the newer ones
+		return vdp2_worker::composeOn(*vdp2, *vdp1, displayOff, error);
 	}
+
+	bool composeFrameApart(vdp2_worker::FrameDone done, std::string& error)
+	{
+		return composer.submit(bus, *vdp2, *vdp1, framesEmulated, std::move(done), error);
+	}
+
+	void abandonFrames()
+	{
+		composer.invalidate();
+	}
+
+	bool finishFrames(std::string& error)
+	{
+		if(!vdp2 || !vdp1) return true;
+		return composer.sync(bus, *vdp2, *vdp1, error);
+	}
+
 	// Builds `object` anew where it is, as the program's start builds a static object: its storage zeroed first (the
 	// static initialisation, C++17 [basic.start.static]), then its constructor (the dynamic one). A member a
 	// constructor leaves alone is then 0 at every power-on, as in a fresh process, not what the last disc left. The
@@ -886,6 +882,7 @@ namespace machine
 		// What holds the bus goes first: the CPUs and the VDPs keep a pointer to it and the bus to them. The bus frees
 		// only what it built itself (its SCU DSP and SCSP engine, ~SystemBus); the disc and the cartridge it points at
 		// go after it, so a live bus never points at a freed one.
+		composer.stop();   // the composing thread ends with the machine it composed (#441): the next frame starts it
 		m68k.reset();
 		cpuSlave.reset();
 		cpu.reset();
@@ -1004,6 +1001,9 @@ namespace machine
 
 	std::vector<uint8_t> saveState()
 	{
+		// The VDPs' output buffers are state: the composing thread's frames go back into them first (#441).
+		std::string composeError;
+		if(!finishFrames(composeError)) throw StateError("VDP1 compose: " + composeError);
 		StateIo s;
 		walkHeader(s);
 		walkMachine(s);
@@ -1017,6 +1017,7 @@ namespace machine
 			walkHeader(header);   // throws before anything is touched
 		}
 		const std::vector<uint8_t> before = saveState();
+		composer.invalidate();   // the VDPs' buffers are the state's from here (#441)
 		try
 		{
 			StateIo s(bytes);

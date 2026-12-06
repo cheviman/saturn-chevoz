@@ -1,7 +1,7 @@
 /**
  *    Name:         trace.mjs
  *    Description:  Per-frame state of htmlsaturn's headless (SH-2 PCs and cycles, hashes of WRAM, VDP2
- *                  VRAM, VDP1 VRAM and sound RAM, RTC clock, the SCSP's output of the frame): the JS side of the frame-by-frame comparison with saturn_headless --trace.
+ *                  VRAM, VDP1 VRAM and sound RAM, RTC clock, the SCSP's output of the frame): the JS side of the frame-by-frame comparison with chevoz_headless --trace.
  *                  Usage: node trace.mjs <htmlsaturn dir> <game folder or .cue> <frames> <bios file> [dumpFrame] [--events=F0-F1]
  *    Version:      0.4.0
  *    Created:      17-11-2026
@@ -19,7 +19,7 @@ const frames = parseInt(process.argv[4], 10);
 const biosFile = process.argv[5];
 const dumpFrame = process.argv[6] !== undefined && !process.argv[6].startsWith("-") ? parseInt(process.argv[6], 10) : -1;   // optional: write the five hashed blocks at that frame
 // --events=F0-F1 (#134): inside those frames, one "ev" line per chip register access and per interrupt the
-// master takes, with its PC and cycles (saturn_headless --trace --events=F0-F1 prints the same)
+// master takes, with its PC and cycles (chevoz_headless --trace --events=F0-F1 prints the same)
 const evArg = process.argv.slice(6).map((a) => /^--events=(\d+)-(\d+)$/.exec(a)).find((m) => m);
 const eventFrom = evArg ? parseInt(evArg[1], 10) : -1;
 const eventTo = evArg ? parseInt(evArg[2], 10) : -1;
@@ -47,7 +47,7 @@ const hex8 = (v) => "0x" + (v >>> 0).toString(16).padStart(8, "0");
 
 // The SCSP's output of the frame (#105): everything the engine's ring holds, drained every frame so the ring never
 // overwrites itself, hashed with diag/audio-hash.mjs's mix (FNV-1a over each float's 32 bits, left then right).
-// saturn_headless --trace prints the same as an= and au=.
+// chevoz_headless --trace prints the same as an= and au=.
 const floatView = new Float32Array(1);
 const floatBits = new Uint32Array(floatView.buffer);
 function drainAudio(engine)

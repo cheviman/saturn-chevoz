@@ -1,8 +1,8 @@
 /**
  *    Name:         log_file.cpp
- *    Description:  saturn's log file (#264): what std::cerr and std::clog say lands in the file, line by line with
+ *    Description:  chevoz's log file (#264): what std::cerr and std::clog say lands in the file, line by line with
  *                  the time, still reaches the stream, survives two threads writing at once, and the run before's log
- *                  is kept as saturn.previous.log.
+ *                  is kept as chevoz.previous.log.
  *    Version:      0.1.0
  *    Created:      29-11-2026
  *    Modified:     29-11-2026
@@ -109,7 +109,7 @@ int main(int argc, char** argv)
 	}
 	expect(threadLines == 400, "both threads' 400 lines are whole, got " + std::to_string(threadLines));
 
-	// A second run keeps the first one's log as saturn.previous.log.
+	// A second run keeps the first one's log as chevoz.previous.log.
 	{
 		LogFile log;
 		expect(log.open(folder.string(), error), "open again: " + error);
@@ -120,7 +120,7 @@ int main(int argc, char** argv)
 	const std::vector<std::string> previous = lines(previousPath);
 	bool firstKept = false;
 	for(const auto& l : previous) if(l.find("HEADLESS: first line") != std::string::npos) firstKept = true;
-	expect(firstKept, "the run before's log is saturn.previous.log");
+	expect(firstKept, "the run before's log is chevoz.previous.log");
 	const std::vector<std::string> second = lines(logPath);
 	expect(second.size() == 1 && second[0].find("second run") != std::string::npos, "the new log holds only the new run");
 

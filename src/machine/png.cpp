@@ -1,10 +1,10 @@
 /**
  *    Name:         png.cpp
- *    Description:  The frame as a PNG, moved from the headless (#153) so saturn's gallery (#263) writes a game's last
+ *    Description:  The frame as a PNG, moved from the headless (#153) so chevoz's gallery (#263) writes a game's last
  *                  frame with the same writer; its CRC-32 is also the one the Redump DAT's crc field is.
- *    Version:      0.1.0
+ *    Version:      0.2.0
  *    Created:      29-11-2026
- *    Modified:     29-11-2026
+ *    Modified:     04-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "machine/png.h"
@@ -59,7 +59,7 @@ namespace machine
 	}
 
 	// w x h pixels, RGBA, row after row: the layout of Vdp2::fb.
-	bool writePng(const std::string& path, int w, int h, const std::vector<uint8_t>& rgba)
+	std::vector<uint8_t> encodePng(int w, int h, const std::vector<uint8_t>& rgba)
 	{
 		const size_t row = static_cast<size_t>(w) * 4;
 		std::vector<uint8_t> raw;
@@ -95,6 +95,12 @@ namespace machine
 		pngChunk(file, "IHDR", ihdr);
 		pngChunk(file, "IDAT", z);
 		pngChunk(file, "IEND", {});
+		return file;
+	}
+
+	bool writePng(const std::string& path, int w, int h, const std::vector<uint8_t>& rgba)
+	{
+		const std::vector<uint8_t> file = encodePng(w, h, rgba);
 		std::ofstream f(path, std::ios::binary);
 		f.write(reinterpret_cast<const char*>(file.data()), static_cast<std::streamsize>(file.size()));
 		return static_cast<bool>(f);

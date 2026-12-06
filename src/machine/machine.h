@@ -1,10 +1,10 @@
 /**
  *    Name:         machine.h
  *    Description:  The emulated console as one machine: its chips, the frame loop, the BIOS and the disc loader, shared
- *                  by saturn_headless and saturn's window (#261: one loader, not two).
- *    Version:      0.4.3
+ *                  by chevoz_headless and chevoz's window (#261: one loader, not two).
+ *    Version:      0.4.6
  *    Created:      29-11-2026
- *    Modified:     03-12-2026
+ *    Modified:     04-12-2026 (#294: the sprite layer among the VDP2's images)
  *    Author:       Sebastian Toyos
  */
 #pragma once
@@ -14,6 +14,7 @@
 #include "system_bus/system_bus.h"
 #include "vdp1/vdp1.h"
 #include "vdp2/vdp2.h"
+#include "vdp2_worker/vdp2_worker.h"
 #include "m68k/m68k.h"
 #include "machine/state_io.h"
 #include "cd/cd.h"
@@ -27,7 +28,7 @@
 
 // One machine per process: the state headless.cpp kept in file statics (htmlsaturn's index.html globals), moved here
 // as it was, so the headless's runs stay byte for byte what they were. It powers on again in the same process (#332):
-// build() takes apart the machine an earlier power-on left and builds it anew, so saturn's window changes the disc
+// build() takes apart the machine an earlier power-on left and builds it anew, so chevoz's window changes the disc
 // and a libretro frontend reloads its content (#267) without a new process. Two machines at once remain out of reach.
 namespace saturn
 {
@@ -39,12 +40,6 @@ namespace machine
 	{
 		explicit DiscError(const std::string& what) : std::runtime_error(what) {}
 	};
-
-	// TVMD (VDP2 180000H, ST-058-R2 p. 16): LSMD bits 7-6, 3 = double-density interlace (#211).
-	const uint32_t HEADLESS_TVMD = 0x00;
-	const int HEADLESS_LSMD_SHIFT = 6;
-	const int HEADLESS_LSMD_MASK = 0x3;
-	const int HEADLESS_LSMD_DOUBLE = 3;
 
 	struct RegionInfo
 	{
@@ -142,8 +137,13 @@ namespace machine
 	// hold on interrupts after LDC, STC, LDS and STS (#413). 16: the SMPC's CD block held in reset (#280) and the
 	// command whose effect waits for its time's end (#278, #279). 17: the VDP1's drawing on the system clock, its next
 	// table's cycle, its draw end and COPR's timeline, and the scheduler's seventh event (#387). 18: each SH-2's write
-	// buffer (#325).
-	const uint32_t STATE_VERSION = 18;
+	// buffer (#325). 19: each SH-2's CCR write landing with the fetches after it (#422). 20: an inverted line's end
+	// codes met as it is drawn again, as the console does (#283). 21: the time from V-BLANK-OUT to an INTBACK's first
+	// batch of peripheral data (#426). 22: the VDP1's bank displayed in a 1-cycle field, erased when handed back
+	// (#421). 23: the CD block coming up after CDON (#280). 24: the INTBACK's IREG1 (#281). 25: the VDP1's
+	// Gouraud walk, its two ends' entries and its dots in place of its steps (#285). 26: the VDP2's images carry
+	// their ratio, and the sprite layer is one of them (#294).
+	const uint32_t STATE_VERSION = 26;
 	std::vector<uint8_t> saveState();
 	void loadState(const std::vector<uint8_t>& bytes);
 	// The product number a state was saved with, without loading it ("" when the bytes aren't a state).
@@ -159,5 +159,13 @@ namespace machine
 	// Composes the frame into vdp2->fb (RGBA, vdp2->width x vdp2->height). False with the reason when the VDP1's
 	// compose throws; displayOff says whether TVMD's DISP was 0 (the frame is then the blanking's colour, #249).
 	bool composeFrame(bool& displayOff, std::string& error);
+	// The same composition of the machine as it is now, on the composing thread (#441): returns once the thread has
+	// copied what it reads, having waited for the frame before, and `done` gets the frame there. The core goes on
+	// meanwhile; vdp2->fb is not the frame until finishFrames(). saveState() calls that itself.
+	bool composeFrameApart(vdp2_worker::FrameDone done, std::string& error);
+	// Waits for the frames composed apart and leaves the VDPs' buffers as composing them in line would have.
+	bool finishFrames(std::string& error);
+	// Waits for the frame in hand without giving anything back: before what its `done` writes into goes away.
+	void abandonFrames();
 }
 }

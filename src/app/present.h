@@ -1,6 +1,6 @@
 /**
  *    Name:         present.h
- *    Description:  The composed frame on the GPU for saturn's window (#261): uploaded to a texture and blitted to the
+ *    Description:  The composed frame on the GPU for chevoz's window (#261): uploaded to a texture and blitted to the
  *                  swapchain at the size the presentation settings ask for. No shader of ours: SDL_BlitGPUTexture.
  *    Version:      0.1.0
  *    Created:      29-11-2026

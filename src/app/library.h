@@ -1,6 +1,6 @@
 /**
  *    Name:         library.h
- *    Description:  saturn's game library (#263): the folders the user picked, scanned in the background for discs
+ *    Description:  chevoz's game library (#263): the folders the user picked, scanned in the background for discs
  *                  identified by their IP.BIN, cached so a second start opens no disc, and what the user did with
  *                  each game (favourite, time played, last played).
  *    Version:      0.1.0

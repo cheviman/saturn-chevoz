@@ -131,7 +131,7 @@ namespace
 		return rom;
 	}
 
-	// FNV-1a 32, as saturn_headless --trace hashes the memories.
+	// FNV-1a 32, as chevoz_headless --trace hashes the memories.
 	uint32_t fnv1a(const uint8_t* data, size_t size)
 	{
 		uint32_t h = 0x811C9DC5u;

@@ -1,6 +1,6 @@
 /**
  *    Name:         ui_user.cpp
- *    Description:  saturn's user layer (#261): the menu bar, the start screen while no disc runs, and the notice.
+ *    Description:  chevoz's user layer (#261): the menu bar, the start screen while no disc runs, and the notice.
  *    Version:      0.2.1
  *    Created:      29-11-2026
  *    Modified:     29-11-2026
@@ -16,7 +16,7 @@
 
 #include <imgui.h>
 
-#if SATURN_DEV_LAYER
+#if CHEVOZ_DEV_LAYER
 #include "app/ui_dev.h"
 #endif
 
@@ -364,7 +364,7 @@ namespace app
 		ImGui::SameLine(0.0f, ImGui::GetFontSize());
 		ImGui::BeginGroup();
 		ImGui::PushFont(app.fonts.uiBold, GUIDE_TITLE_SIZE * k);
-		ImGui::TextUnformatted(running && !app.core->discTitle().empty() ? app.core->discTitle().c_str() : "saturn");
+		ImGui::TextUnformatted(running && !app.core->discTitle().empty() ? app.core->discTitle().c_str() : "chevoz");
 		ImGui::PopFont();
 		char line[GUIDE_TEXT_SIZE];
 		if(running) snprintf(line, sizeof line, "Paused  -  frame %lld", (long long)app.core->frameCount());
@@ -446,7 +446,7 @@ namespace app
 			ImGui::PopStyleColor();
 			ImGui::PopFont();
 			ImGui::Spacing();
-			if(guideButton(ICON_POWER_OFF "  Quit saturn", false, k)) app.requests.quit = true;
+			if(guideButton(ICON_POWER_OFF "  Quit chevoz", false, k)) app.requests.quit = true;
 		}
 		ImGui::EndChild();
 
@@ -502,13 +502,13 @@ namespace app
 		if(barButton(ICON_STOP, "Stop: end the run")) app.requests.stop = true;
 		const ImGuiStyle& style = ImGui::GetStyle();
 		const float button = ImGui::CalcTextSize(ICON_EXPAND).x + 2.0f * style.FramePadding.x;
-#if SATURN_DEV_LAYER
+#if CHEVOZ_DEV_LAYER
 		const int rightButtons = 3;
 #else
 		const int rightButtons = 2;
 #endif
 		ImGui::SameLine(ImGui::GetWindowWidth() - rightButtons * (button + style.ItemSpacing.x) - style.WindowPadding.x);
-#if SATURN_DEV_LAYER
+#if CHEVOZ_DEV_LAYER
 		if(barButton(ICON_BUG, "Development panels (F12)", app.devVisible)) app.devVisible = !app.devVisible;
 #endif
 		if(barButton(ICON_GEAR, "Settings")) openSettingsPage(app, SECTION_VIDEO);
@@ -535,7 +535,7 @@ namespace app
 		// 1. The menu bar, on the start screen; in a game, drawGameBar's.
 		if(!inGame && !app.galleryShown && app.menuBarVisible && ImGui::BeginMainMenuBar())
 		{
-			// The brand: an accent dot, then "saturn" in the bold font.
+			// The brand: an accent dot, then "chevoz" in the bold font.
 			ImDrawList* dl = ImGui::GetWindowDrawList();
 			ImVec2 dotPos = ImGui::GetCursorScreenPos();
 			dotPos.x += BRAND_DOT_RADIUS * k;
@@ -544,7 +544,7 @@ namespace app
 			ImGui::Dummy(ImVec2(BRAND_DOT_RADIUS * 2.0f * k, 0.0f));
 			ImGui::SameLine();
 			ImGui::PushFont(app.fonts.uiBold, 0.0f);
-			ImGui::TextUnformatted("saturn");
+			ImGui::TextUnformatted("chevoz");
 			ImGui::PopFont();
 			ImGui::Spacing();
 
@@ -592,7 +592,7 @@ namespace app
 				ImGui::EndMenu();
 			}
 
-#if SATURN_DEV_LAYER
+#if CHEVOZ_DEV_LAYER
 			drawDevMenu(app);
 #endif
 
@@ -624,7 +624,7 @@ namespace app
 			ImGui::PopFont();
 			ImGui::Spacing();
 			ImGui::PushStyleColor(ImGuiCol_Text, theme::MUTED);
-			ImGui::TextWrapped("saturn runs your own discs and your own BIOS: it carries neither.");
+			ImGui::TextWrapped("chevoz runs your own discs and your own BIOS: it carries neither.");
 			ImGui::PopStyleColor();
 			ImGui::Spacing();
 			ImGui::Spacing();
@@ -709,7 +709,7 @@ namespace app
 			if(ImGui::Button("Folder...", ImVec2(START_BTN_WIDTH * k, 0.0f)))
 				app.requests.chooseLibrary = true;
 			ImGui::PushStyleColor(ImGuiCol_Text, theme::DIM);
-			ImGui::TextUnformatted("A folder of your discs: saturn shows them as a gallery.");
+			ImGui::TextUnformatted("A folder of your discs: chevoz shows them as a gallery.");
 			ImGui::PopStyleColor();
 
 			ImGui::EndChild();

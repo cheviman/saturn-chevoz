@@ -5,7 +5,7 @@
  *                  expected bytes are written from Mednafen's cdb.c and SAROO's FPGA, not from what the emulator
  *                  does. And the rows of sdk/tests/cr_latches, the disc that asks the console's own CD block (#234),
  *                  each against the console's answer. Built with -DCR_LATCHES_CONTROL=1 against the core before
- *                  1fd8da5 (CMakeLists.txt, SATURN_EMU_CORE_BEFORE_1FD8DA5) it is the control: it must fail where
+ *                  1fd8da5 (CMakeLists.txt, CHEVOZ_CORE_BEFORE_1FD8DA5) it is the control: it must fail where
  *                  the console differs from that core, and give what that core gave the disc.
  *    Version:      0.3.1
  *    Created:      27-11-2026

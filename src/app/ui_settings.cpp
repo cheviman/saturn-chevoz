@@ -1,6 +1,6 @@
 /**
  *    Name:         ui_settings.cpp
- *    Description:  saturn's Settings page (#264): the whole window, a side bar of sections with the Global / game
+ *    Description:  chevoz's Settings page (#264): the whole window, a side bar of sections with the Global / game
  *                  switch, and each section's groups of rows (toggles, segmented choices, pickers, sliders), as
  *                  the design's "Settings · Video" and "Settings · Controllers" (local/ui.pen) draw them. Every row
  *                  reads and writes settings.ini through player_settings.h's keys; the pad alone reaches all of it.
@@ -984,7 +984,7 @@ namespace app
 			rowInfo(p, "This game", std::to_string(used) + " of " + std::to_string(STATE_SLOTS) + " slots used", nullptr);
 		}
 		groupEnd(p);
-		note(p, "A state is read back only by the build that wrote it: a new version of saturn refuses an older state instead "
+		note(p, "A state is read back only by the build that wrote it: a new version of chevoz refuses an older state instead "
 			"of loading it wrong.");
 	}
 
@@ -1057,7 +1057,7 @@ namespace app
 	{
 		sectionHead(p, "SAROO", "The SAROO board in the cartridge slot, running the firmware chosen.");
 		//? #181, #265: no SAROO in the native emulator yet; the section says so instead of offering settings that do nothing.
-		note(p, "saturn doesn't emulate a SAROO yet: the board and its firmware are #181, and launching a game from the gallery "
+		note(p, "chevoz doesn't emulate a SAROO yet: the board and its firmware are #181, and launching a game from the gallery "
 			"through it is #265. This section chooses the firmware and the SD card's folder once they come.");
 	}
 
@@ -1073,7 +1073,7 @@ namespace app
 	static void sectionLibrary(Page& p)
 	{
 		App& app = p.app;
-		sectionHead(p, "Library", "The folders of your discs, their covers, and where saturn keeps its own files.");
+		sectionHead(p, "Library", "The folders of your discs, their covers, and where chevoz keeps its own files.");
 		if(app.library)
 		{
 			// The gallery's folders (#263): the path under each one's name, and the button that takes it out.
@@ -1134,13 +1134,13 @@ namespace app
 
 	static void sectionLog(Page& p)
 	{
-		sectionHead(p, "Log", "What saturn prints, kept in a file: the last run's and the one before it.");
+		sectionHead(p, "Log", "What chevoz prints, kept in a file: the last run's and the one before it.");
 		groupBegin(p);
 		if(rowInfo(p, "Log file", p.app.log.isOpen() ? p.app.log.path() : std::string("No log file: the data folder can't be written"),
 			"Open the folder"))
 			p.app.requests.openLogFolder = true;
 		groupEnd(p);
-		note(p, "A bug report needs this folder's saturn.log, and saturn.previous.log after a crash.");
+		note(p, "A bug report needs this folder's chevoz.log, and chevoz.previous.log after a crash.");
 	}
 }
 }
