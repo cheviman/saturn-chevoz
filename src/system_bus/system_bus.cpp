@@ -685,7 +685,7 @@ void saturn::SystemBus::_scuIrq(int bit, uint8_t level, uint8_t vector)
 	//? The A-bus interrupt acknowledge's hold (AIACK, 25FE00A8H, p. 61) is not modelled: after an A-bus interrupt is
 	//? accepted the manual has A-bus interrupts ineffective until the program writes 1 to AIACK. Not measured: on the
 	//? console with SAROO the CD block's request never reached IST or the SH-2 (#288's scu_aiack, 06-12-2026), so the
-	//? hold could not be seen. Here every A-bus interrupt IMS bit 15 lets through is delivered. What AIACK reads is
+	//? hold could not be seen (#518). Here every A-bus interrupt IMS bit 15 lets through is delivered. What AIACK reads is
 	//? the console's since #288 (_scuAiack).
 	uint32_t imr = this->_readRegBE(this->scuRegs.data(), SCU_IMS, 4);
 	if (!(imr & SystemBus::_scuMaskBit(bit)))
