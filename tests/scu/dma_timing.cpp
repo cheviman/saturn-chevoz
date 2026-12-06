@@ -13,13 +13,14 @@
  *                  code before #382 read 65,536 entries of 1 Mbyte in the instant it started, minutes, and fails it).
  *                  A level started three times in a row, each with its own registers, makes three transfers (X-Men's
  *                  title screen): the registers are taken at each start, not when the engine gets to it.
- *    Version:      0.4.1
+ *    Version:      0.4.2
  *    Created:      29-11-2026
- *    Modified:     04-12-2026
+ *    Modified:     06-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "system_bus/system_bus.h"
 #include "scheduler/scheduler.h"
+#include "sh2/sh2.h"
 #include "machine/state_io.h"
 
 #include <chrono>
@@ -286,11 +287,11 @@ int main()
 	// makes the entry before it, is the one made
 	{
 		Rig r;
-		r.fill(SRC, DST_WRAM, BYTES_LONG);
+		r.fill(SRC_B, DST_WRAM, BYTES_LONG);
 		r.bus->writeLong(SRC_OTHER, PATTERN_OTHER);
 		r.bus->writeLong(DST_OTHER, 0);
-		r.entry(TABLE, BYTES_LONG, DST_WRAM, SRC);
-		r.entry(TABLE + TABLE_ENTRY, LONG, DST_OTHER, SRC | ENTRY_END);
+		r.entry(TABLE, BYTES_LONG, DST_WRAM, SRC_B);
+		r.entry(TABLE + TABLE_ENTRY, LONG, DST_OTHER, SRC_B | ENTRY_END);
 		r.start(0, TABLE, 0, MD_INDIRECT | MD_START);
 		r.entry(TABLE + TABLE_ENTRY, LONG, DST_OTHER, SRC_OTHER | ENTRY_END);
 		const int64_t end = cyclesOf(BYTES_LONG / LONG) + cyclesOf(1);
@@ -341,6 +342,42 @@ int main()
 			"the three destinations' first long words expected " + std::to_string(PATTERN) + ", "
 			+ std::to_string(PATTERN_OTHER) + ", " + std::to_string(PATTERN) + "; got " + std::to_string(first) + ", "
 			+ std::to_string(second) + ", " + std::to_string(third));
+	}
+	// An indirect entry the engine can't make holds it and the master (#286, the console's disc 0.3.0: an indirect work
+	// RAM-L read to VDP2 VRAM never let the CPU out of its wait). The held level stays in operation, the one started
+	// behind it on standby never begins, nothing is written, no interrupt comes, and the master stops; the same table
+	// with a work RAM-H source (made on the console, 0.3.0's c-in) ends and leaves the master running.
+	{
+		constexpr uint32_t WRAM_L_SRC = 0x00280000;   // work RAM-L, as the disc's lwr-in
+		constexpr uint32_t VDP2_DST = 0x05E10000;     // VDP2 VRAM, as the disc's
+		constexpr uint32_t SRC_MADE = SRC;            // work RAM-H: the control's source, as the disc's c-in
+		constexpr uint32_t IST_BIT_ILLEGAL = 12;      // Table 2.1, p. 27
+		for(const bool refused : {true, false})
+		{
+			Rig r;
+			saturn::Sh2 cpu{*r.bus, "master"};
+			r.bus->connectCpu(&cpu);
+			const uint32_t src = refused ? WRAM_L_SRC : SRC_MADE;
+			r.fill(src, VDP2_DST, BYTES_SHORT);
+			r.entry(TABLE, BYTES_SHORT, VDP2_DST, src | ENTRY_END);
+			r.start(0, TABLE, 0, MD_INDIRECT | MD_START);
+			r.start(1, DST_VRAM, BYTES_SHORT);
+			r.runTo(FIELD_CYCLES);
+			const uint32_t got = r.bus->readLong(VDP2_DST), dsta = r.dsta();
+			const bool end0 = r.ist(IST_BIT_L0), end1 = r.ist(IST_BIT_L1), ill = r.ist(IST_BIT_ILLEGAL);
+			if(refused)
+				report("indirect_refused_entry_holds", got == 0 && !end0 && !end1 && !ill && dsta == (DSTA_D0MV | DSTA_D1WT)
+					&& cpu.halted, "the destination, the ends of levels 0 and 1, the illegal bit, DSTA and the master halted "
+					"expected 0, 0, 0, 0, 528, 1; got " + std::to_string(got) + ", " + std::to_string(end0) + ", "
+					+ std::to_string(end1) + ", " + std::to_string(ill) + ", " + std::to_string(dsta) + ", "
+					+ std::to_string(cpu.halted));
+			else
+				report("indirect_made_entry_control", got == PATTERN && end0 && end1 && !ill && dsta == 0 && !cpu.halted,
+					"the destination, the ends of levels 0 and 1, the illegal bit, DSTA and the master halted expected "
+					+ std::to_string(PATTERN) + ", 1, 1, 0, 0, 0; got " + std::to_string(got) + ", " + std::to_string(end0)
+					+ ", " + std::to_string(end1) + ", " + std::to_string(ill) + ", " + std::to_string(dsta) + ", "
+					+ std::to_string(cpu.halted));
+		}
 	}
 	return g_fail ? 1 : 0;
 }

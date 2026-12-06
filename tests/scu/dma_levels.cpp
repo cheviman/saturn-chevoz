@@ -5,7 +5,7 @@
  *                  and the start factors. Every expected value comes from the SCU User's Manual (third
  *                  version, 1994) or Sega's SCU bulletin ("the bulletin", latest SCU specifications,
  *                  items 01-36) or Technical Bulletin #39 (06-05-1996), with its page or item (#275).
- *    Version:      0.1.3
+ *    Version:      0.1.4
  *    Created:      28-11-2026
  *    Modified:     06-12-2026
  *    Author:       Sebastian Toyos
@@ -652,9 +652,10 @@ namespace
 		constexpr uint32_t ENTRY3_COUNT = 0x04;
 		// Test choice: 0x100-byte stride between entries
 		constexpr uint32_t ENTRY_STRIDE = 0x100;
-		// Test choice: table, source and destination base addresses
+		// Test choice: table, source and destination base addresses; a VDP1 VRAM source, as an entry from work RAM-H to
+		// work RAM-H holds the engine (#286, case_console_refused_and_made)
 		constexpr uint32_t TABLE_ADDR = 0x06000000;
-		constexpr uint32_t SRC_BASE = 0x06001000;
+		constexpr uint32_t SRC_BASE = 0x05C01000;
 		constexpr uint32_t DST_BASE = 0x06003000;
 		// Test choice: DxAD value 101H (Table 3.2, p. 43)
 		constexpr uint32_t AD_VAL = 0x101;
@@ -741,7 +742,7 @@ namespace
 	void case_indirect_update_mode()
 	{
 		Rig rig;
-		constexpr uint32_t SRC_BASE = 0x06001000;    // test choice
+		constexpr uint32_t SRC_BASE = 0x05C01000;    // test choice: VDP1 VRAM (work RAM-H to work RAM-H holds, #286)
 		constexpr uint32_t DST_BASE = 0x06003000;    // test choice
 		constexpr uint32_t FILL_SIZE = 0x300;        // test choice
 		constexpr uint32_t ENTRY0_COUNT = 0x10;      // test choice
@@ -780,7 +781,7 @@ namespace
 	void case_indirect_count_20_bits_level1()
 	{
 		Rig rig;
-		constexpr uint32_t SRC_ADDR = 0x06010000;    // test choice
+		constexpr uint32_t SRC_ADDR = 0x05C10000;    // test choice: VDP1 VRAM (work RAM-H to work RAM-H holds, #286)
 		constexpr uint32_t DST_ADDR = 0x06030000;    // test choice
 		constexpr uint32_t TRANSFER_COUNT = 0x1010;  // test choice, 20-bit count (Technical Bulletin #39)
 		constexpr uint32_t FILL_SIZE = 0x1020;       // test choice, count + 0x10

@@ -96,6 +96,7 @@ namespace saturn
 		s.io(v.lastEntry);
 		s.io(v.bBus);
 		s.io(v.step);
+		s.io(v.held);
 		s.io(v.mode);
 		s.io(v.readAdd);
 		s.io(v.writeAdd);

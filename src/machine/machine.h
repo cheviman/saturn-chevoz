@@ -154,7 +154,8 @@ namespace machine
 	// 28: a TIMx write's reload, which the timer's next count takes, as the console does (#289).
 	// 29: the VDP1's drawing keeps the fraction of a cycle its tables left, the console's time a table and a
 	// line (#428).
-	const uint32_t STATE_VERSION = 29;
+	// 30: an SCU DMA transfer held on an indirect entry the engine can't make (#286).
+	const uint32_t STATE_VERSION = 30;
 	std::vector<uint8_t> saveState();
 	void loadState(const std::vector<uint8_t>& bytes);
 	// The product number a state was saved with, without loading it ("" when the bytes aren't a state).

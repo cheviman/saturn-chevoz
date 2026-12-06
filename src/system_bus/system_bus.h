@@ -498,6 +498,7 @@ public:
         int64_t at;
         int32_t level;
         uint8_t begun, lastEntry, bBus, step;
+        uint8_t held;   // an indirect entry the engine can't make: it and the master stay there (#286, _scuDmaHold)
         uint32_t mode, readAdd, writeAdd;
         uint32_t srcStart, table;
         uint32_t src, dst, cnt, done;
@@ -676,6 +677,8 @@ public:
     void _scuDmaEntry(ScuDmaRun& r);
     void _scuDmaLatch(ScuDmaRun& r);
     bool _scuDmaIllegal(const ScuDmaRun& r) const;
+    bool _scuDmaPairRefused(uint32_t src, uint32_t dst) const;
+    void _scuDmaHold(ScuDmaRun& r);
     void _scuDmaBegin(ScuDmaRun& r);
     void _scuDmaFinish(const ScuDmaRun& r);
     void _scuDmaAdvance(int64_t now);

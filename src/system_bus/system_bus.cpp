@@ -1079,6 +1079,26 @@ void SystemBus::_scuDmaEntry(ScuDmaRun& r)
 	r.table += SCU_IND_ENTRY_BYTES;
 	r.lastEntry = (eSrc & SCU_IND_END) ? 1 : 0;
 	this->_scuDmaStretch(r, eSrc & SCU_ADDR_MASK, eDst & SCU_ADDR_MASK, this->_scuDmaCount(r.level, eCnt, true));
+	if(this->_scuDmaPairRefused(r.src, r.dst)) this->_scuDmaHold(r);
+}
+
+// An indirect entry the engine can't make holds it, and the master CPU with it. Measured on the console with #286's
+// disc sdk/tests/scu_dma_illegal 0.3.0 (06-12-2026): an indirect transfer of one entry from work RAM-L to VDP2 VRAM,
+// which made direct raises the illegal interrupt (0.2.0's lwr-v2), raised no interrupt the disc saw and never let it
+// out of its wait loop: the back colour the CPU writes stayed on the one it wrote before DxGO, though the same disc's
+// time-out control (c-to) timed out and went on. The indirect work RAM-H to work RAM-H never came back either (0.1.0,
+// 0.2.0's i-in). The bulletin's item 24 says indirect mode raises no illegal interrupt.
+// So here: nothing of the entry is written, no end and no illegal interrupt, the level stays in operation (DSTA), the
+// transfers on standby behind it never begin, and the master stops for good (as a TAS.B the console hangs on, #164).
+//? The pairs are the direct rule's (_scuDmaPairRefused): indirect work RAM-L read is measured, work RAM-H to work
+//? RAM-H is disc 0.4.0's i-in (whether it is the same hold or a handler called without end), and VDP1 to VDP2 and
+//? work RAM-L written are its other choices. Whether the slave SH-2 and the master's cache hits go on (an SCU that
+//? keeps the CPU bus would stop the CPUs' external accesses, not their cache), whether the hold ever ends, and whether
+//? the entries before a held one are made, are not measured: only the master stops, at once.
+void SystemBus::_scuDmaHold(ScuDmaRun& r)
+{
+	r.held = 1;
+	if(this->cpuMaster) this->cpuMaster->halted = true;
 }
 
 // A level starts: its set registers are taken now, whenever the engine gets to it (see the section's header). A direct
@@ -1099,7 +1119,9 @@ void SystemBus::_scuDmaLatch(ScuDmaRun& r)
 	// I/O area, and the console (#286's disc 0.2.0, ra0-hv, 06-12-2026) ended it and wrote the first long word 16 times.
 	// A VDP2 VRAM read (the bulletin's item 02) is made as asked: the console ended it and copied it (0.2.0's v2r-h).
 	// What the engine refuses is _scuDmaIllegal's.
-	//? An A-bus write (the bulletin's item 01) is made as asked: 0.2.0 never got to its abw-d, #286's disc 0.3.0 has it.
+	// An A-bus write (the bulletin's item 01) is made as asked: the console ended it, direct and indirect, to the A-bus's
+	// dummy region (#286's disc 0.3.0, abw-d and abw-in, 104 FRT ticks of 8 cycles against 30 to 34 to the B-bus).
+	//? What it wrote there is not read back; the A-bus's write time is not taken: a write a cycle here.
 	r.srcStart = src & SCU_ADDR_MASK;
 	if(r.mode & SCU_DXMD_MOD) r.table = dst & SCU_ADDR_MASK;
 	else
@@ -1121,19 +1143,24 @@ void SystemBus::_scuDmaLatch(ScuDmaRun& r)
 //? Both ends on the B-bus is one pair measured, VDP1 to VDP2, taken for the whole B-bus (VDP1 to VDP1, the sound
 //? RAM) because the two pairs measured on one bus, one on each bus, were both refused. An A-bus to A-bus transfer,
 //? and the CPU bus's other areas (the BIOS ROM, the backup RAM), are not measured: made as asked.
-//? Indirect transfers are left as made: the bulletin's item 24 says indirect mode raises no illegal interrupt, and
-//? the console's indirect work RAM-H to work RAM-H (0.1.0, and 0.2.0's i-in) never came back: the screen froze, no
-//? time-out ran. Whether the engine or the CPU was held is #286's disc 0.3.0.
+// An indirect transfer raises no illegal interrupt (the bulletin's item 24): an entry with a refused pair holds the
+// engine and the master instead (_scuDmaHold, measured on 0.3.0).
 //? When the illegal interrupt rises is not measured (24 to 26 FRT ticks of 8 cycles from DxGO to its handler on
 //? 0.2.0, against 31 to 37 to a legal transfer's end): here when the engine gets to the transfer. Nor whether the
 //? update bits write DxR and DxW then: here they don't.
 bool SystemBus::_scuDmaIllegal(const ScuDmaRun& r) const
 {
-	if(r.mode & SCU_DXMD_MOD) return false;
+	return !(r.mode & SCU_DXMD_MOD) && this->_scuDmaPairRefused(r.src, r.dst);
+}
+
+// The pairs the engine can't make: work RAM-L at either end, both ends in work RAM-H, both on the B-bus (the measure
+// is _scuDmaIllegal's). Direct, the illegal interrupt; an indirect entry, the hold (_scuDmaHold).
+bool SystemBus::_scuDmaPairRefused(uint32_t src, uint32_t dst) const
+{
 	const auto in = [](uint32_t a, uint32_t first, uint32_t end) { return a >= first && a < end; };
-	const bool srcWramL = in(r.src, SCU_WRAML_FIRST, SCU_WRAML_END), dstWramL = in(r.dst, SCU_WRAML_FIRST, SCU_WRAML_END);
-	const bool srcWramH = in(r.src, SCU_WRAMH_FIRST, SCU_WRAMH_END), dstWramH = in(r.dst, SCU_WRAMH_FIRST, SCU_WRAMH_END);
-	const bool srcB = in(r.src, SCU_BBUS_FIRST, SCU_BBUS_END), dstB = in(r.dst, SCU_BBUS_FIRST, SCU_BBUS_END);
+	const bool srcWramL = in(src, SCU_WRAML_FIRST, SCU_WRAML_END), dstWramL = in(dst, SCU_WRAML_FIRST, SCU_WRAML_END);
+	const bool srcWramH = in(src, SCU_WRAMH_FIRST, SCU_WRAMH_END), dstWramH = in(dst, SCU_WRAMH_FIRST, SCU_WRAMH_END);
+	const bool srcB = in(src, SCU_BBUS_FIRST, SCU_BBUS_END), dstB = in(dst, SCU_BBUS_FIRST, SCU_BBUS_END);
 	return srcWramL || dstWramL || (srcWramH && dstWramH) || (srcB && dstB);
 }
 
@@ -1176,10 +1203,16 @@ void SystemBus::_scuDmaAdvance(int64_t now)
 	while(!this->scuDmaRuns.empty())
 	{
 		ScuDmaRun r = this->scuDmaRuns.front();
+		if(r.held) break;   // never moves again (_scuDmaHold)
 		if(!r.begun)
 		{
 			if(r.at > now) break;
 			this->_scuDmaBegin(r);
+			if(r.held)
+			{
+				this->scuDmaRuns.front() = r;
+				break;
+			}
 			if(this->_scuDmaIllegal(r))
 			{
 				// Refused: nothing is written and no end interrupt; the next transfer on standby begins now.
@@ -1201,6 +1234,7 @@ void SystemBus::_scuDmaAdvance(int64_t now)
 			}
 			if(waits || r.lastEntry) break;
 			this->_scuDmaEntry(r);
+			if(r.held) { waits = true; break; }
 		}
 		if(waits)
 		{
@@ -1218,7 +1252,7 @@ void SystemBus::_scuDmaAdvance(int64_t now)
 // an end lands on its cycle and the data moves while a long stretch runs.
 void SystemBus::_scuDmaSchedule(int64_t now)
 {
-	if(this->scuDmaRuns.empty()) return;
+	if(this->scuDmaRuns.empty() || this->scuDmaRuns.front().held) return;
 	const ScuDmaRun& r = this->scuDmaRuns.front();
 	const int64_t due = r.begun ? r.at + this->_scuDmaStretchLeft(r) : r.at;
 	this->plan->scheduleIn(EV_SCU_DMA, std::min(due, now + SCU_DMA_SLICE_CYCLES));
@@ -1281,7 +1315,8 @@ uint32_t SystemBus::_scuDsta()
 	for(size_t i = 0; i < this->scuDmaRuns.size(); i++)
 	{
 		const ScuDmaRun& run = this->scuDmaRuns[i];
-		if(i == 0 && run.begun && run.lastEntry && run.at + this->_scuDmaStretchLeft(run) <= now) continue;
+		// A held transfer (_scuDmaHold) stays in operation, its time spent or not.
+		if(i == 0 && run.begun && run.lastEntry && !run.held && run.at + this->_scuDmaStretchLeft(run) <= now) continue;
 		dsta |= (running ? SCU_DSTA_D0WT : SCU_DSTA_D0MV) << (SCU_DSTA_LEVEL_SHIFT * run.level);
 		running = true;
 	}
