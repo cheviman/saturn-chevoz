@@ -649,6 +649,9 @@ namespace
 	// Work RAM-H and its mirrors as the SCU's DMA addresses it, on the CPU's bus (Figure 1.3, p. 4)
 	constexpr uint32_t SCU_WRAMH_FIRST = 0x06000000;
 	constexpr uint32_t SCU_WRAMH_END = 0x08000000;
+	// Work RAM-L as the SCU's DMA addresses it, on the CPU's bus (Figure 1.3, p. 4): the native maps its 1 MB there
+	constexpr uint32_t SCU_WRAML_FIRST = 0x00200000;
+	constexpr uint32_t SCU_WRAML_END = 0x00300000;
 	// The DMA-illegal interrupt: IST bit 12, level 3, vector 4CH (Table 2.1, p. 27)
 	constexpr int SCU_IST_DMA_ILLEGAL_BIT = 12;
 	constexpr uint8_t SCU_DMA_ILLEGAL_LEVEL = 0x3;
@@ -1092,10 +1095,11 @@ void SystemBus::_scuDmaLatch(ScuDmaRun& r)
 	static constexpr uint32_t WRITE_ADD_BYTES[SCU_DXWA_MASK + 1] = {0, 2, 4, 8, 16, 32, 64, 128};   // Table 3.3, p. 43
 	r.readAdd = (add & SCU_DXRA) ? SCU_DXRA_BYTES : 0;
 	r.writeAdd = WRITE_ADD_BYTES[add & SCU_DXWA_MASK];
-	//? DxRA 0 is allowed only in the A-bus I/O area (the bulletin, item 16); anywhere else it reads the same address
-	//? here. A transfer to an area a level can't reach (the bulletin: item 01, A-bus writes; item 02, VDP2 reads; item
-	//? 04, work RAM-L) is made as asked: what the console does is #286's disc 0.2.0, not yet run. The one
-	//? DMA-illegal case measured is work RAM-H to work RAM-H (_scuDmaIllegal).
+	// DxRA 0 reads the same address every time, from work RAM-H too: the bulletin's item 16 allows it only in the A-bus
+	// I/O area, and the console (#286's disc 0.2.0, ra0-hv, 06-12-2026) ended it and wrote the first long word 16 times.
+	// A VDP2 VRAM read (the bulletin's item 02) is made as asked: the console ended it and copied it (0.2.0's v2r-h).
+	// What the engine refuses is _scuDmaIllegal's.
+	//? An A-bus write (the bulletin's item 01) is made as asked: 0.2.0 never got to its abw-d, #286's disc 0.3.0 has it.
 	r.srcStart = src & SCU_ADDR_MASK;
 	if(r.mode & SCU_DXMD_MOD) r.table = dst & SCU_ADDR_MASK;
 	else
@@ -1106,23 +1110,31 @@ void SystemBus::_scuDmaLatch(ScuDmaRun& r)
 	}
 }
 
-// Whether the engine refuses the transfer it gets to with the DMA-illegal interrupt (IST bit 12, covering a DMA
-// with parameters the hardware rejects, p. 33): measured on the console (04-12-2026, #286's disc
-// sdk/tests/scu_dma_illegal 0.1.0), a direct transfer of 64 bytes from work RAM-H to work RAM-H on level 2 raised
-// the illegal interrupt and no end interrupt, and wrote nothing (the destination kept its 16 long words); the same
-// transfer to VDP2 VRAM ended and was copied.
-//? Whether it is "one bus" (a B-bus to B-bus or A-bus to A-bus transfer too) or work RAM-H alone is disc 0.2.0's
-//? i-v1v2; work RAM-L (item 04) is its lww-v1 and lwr-v2. The indirect transfer from work RAM-H to work RAM-H never
-//? ended on the console and its illegal interrupt is not known (the bulletin's item 24 says indirect mode raises
-//? none; 0.1.0's screen froze behind it): left as made, 0.2.0's i-in. When the illegal interrupt rises is not
-//? measured (25 FRT ticks of 8 cycles from DxGO to the handler, against 27 to a legal 64-byte transfer's end):
-//? here when the engine gets to the transfer. Nor whether the update bits write DxR and DxW then: here they don't.
+// Whether the engine refuses a transfer it is handed with the DMA-illegal interrupt (IST bit 12, the interrupt for
+// a DMA transfer the parameters do not allow, p. 33). Measured on the console with #286's disc
+// sdk/tests/scu_dma_illegal, direct transfers of 64 bytes on level 2: each refused one raised the illegal interrupt
+// and no end interrupt and wrote nothing (its destination kept all 16 long words); each other one ended and was copied.
+//   - refused: work RAM-H to work RAM-H (0.1.0, 04-12-2026, and 0.2.0's i-hh, 06-12-2026); VDP1 VRAM to VDP2 VRAM
+//     (i-v1v2); work RAM-L to VDP2 VRAM and VDP1 VRAM to work RAM-L (lwr-v2, lww-v1: the bulletin's item 04).
+//   - made: work RAM-H to VDP2 VRAM, VDP1 VRAM to work RAM-H, VDP2 VRAM to work RAM-H, and DxRA 0 from work RAM-H.
+// So the rule here: work RAM-L at either end, or both ends on one bus, work RAM-H's or the B-bus.
+//? Both ends on the B-bus is one pair measured, VDP1 to VDP2, taken for the whole B-bus (VDP1 to VDP1, the sound
+//? RAM) because the two pairs measured on one bus, one on each bus, were both refused. An A-bus to A-bus transfer,
+//? and the CPU bus's other areas (the BIOS ROM, the backup RAM), are not measured: made as asked.
+//? Indirect transfers are left as made: the bulletin's item 24 says indirect mode raises no illegal interrupt, and
+//? the console's indirect work RAM-H to work RAM-H (0.1.0, and 0.2.0's i-in) never came back: the screen froze, no
+//? time-out ran. Whether the engine or the CPU was held is #286's disc 0.3.0.
+//? When the illegal interrupt rises is not measured (24 to 26 FRT ticks of 8 cycles from DxGO to its handler on
+//? 0.2.0, against 31 to 37 to a legal transfer's end): here when the engine gets to the transfer. Nor whether the
+//? update bits write DxR and DxW then: here they don't.
 bool SystemBus::_scuDmaIllegal(const ScuDmaRun& r) const
 {
 	if(r.mode & SCU_DXMD_MOD) return false;
-	const bool srcWramH = r.src >= SCU_WRAMH_FIRST && r.src < SCU_WRAMH_END;
-	const bool dstWramH = r.dst >= SCU_WRAMH_FIRST && r.dst < SCU_WRAMH_END;
-	return srcWramH && dstWramH;
+	const auto in = [](uint32_t a, uint32_t first, uint32_t end) { return a >= first && a < end; };
+	const bool srcWramL = in(r.src, SCU_WRAML_FIRST, SCU_WRAML_END), dstWramL = in(r.dst, SCU_WRAML_FIRST, SCU_WRAML_END);
+	const bool srcWramH = in(r.src, SCU_WRAMH_FIRST, SCU_WRAMH_END), dstWramH = in(r.dst, SCU_WRAMH_FIRST, SCU_WRAMH_END);
+	const bool srcB = in(r.src, SCU_BBUS_FIRST, SCU_BBUS_END), dstB = in(r.dst, SCU_BBUS_FIRST, SCU_BBUS_END);
+	return srcWramL || dstWramL || (srcWramH && dstWramH) || (srcB && dstB);
 }
 
 // The engine gets to a level's transfer: an indirect one reads its table's first entry.

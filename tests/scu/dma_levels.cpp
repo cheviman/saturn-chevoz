@@ -5,9 +5,9 @@
  *                  and the start factors. Every expected value comes from the SCU User's Manual (third
  *                  version, 1994) or Sega's SCU bulletin ("the bulletin", latest SCU specifications,
  *                  items 01-36) or Technical Bulletin #39 (06-05-1996), with its page or item (#275).
- *    Version:      0.1.2
+ *    Version:      0.1.3
  *    Created:      28-11-2026
- *    Modified:     04-12-2026
+ *    Modified:     06-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "system_bus/system_bus.h"
@@ -242,33 +242,38 @@ namespace
 		report("direct_wram", ok, detail);
 	}
 
-	// Case 1b: a direct transfer from work RAM-H to work RAM-H is refused with the DMA-illegal interrupt (IST bit 12,
-	// p. 33): no end interrupt and nothing written. Measured on the console (04-12-2026, #286's disc
-	// sdk/tests/scu_dma_illegal 0.1.0): 64 bytes on level 2 raised the illegal interrupt alone and the destination kept
-	// its 16 long words; the same transfer to VDP2 VRAM ended and was copied.
-	void case_direct_wram_to_wram_illegal()
-	{
-		constexpr uint32_t SRC = 0x06001000;   // the console's case: work RAM-H to work RAM-H
-		constexpr uint32_t DST = 0x06002000;
-		constexpr int COUNT = 0x40;            // the console's 64 bytes
-		constexpr uint32_t AD_RA_WA4 = 0x102;  // DxRA 1, DxWA 010B, as the console's disc
-		constexpr int LEVEL = 2;               // the console's level
-		constexpr uint16_t IST_ILLEGAL = 0x1000;   // bit 12 (Table 2.1, p. 27)
-		constexpr int DETAIL_SIZE = 256;
+	// Case 1b: what the engine refuses with the DMA-illegal interrupt (IST bit 12, p. 33) and what it makes, measured on
+	// the console with #286's disc sdk/tests/scu_dma_illegal (0.1.0 on 04-12-2026, 0.2.0 on 06-12-2026): direct
+	// transfers of 64 bytes on level 2. A refused one raised the illegal interrupt and no end interrupt, and its
+	// destination kept all 16 long words; a made one ended and was copied. The addresses are the disc's.
+	constexpr uint32_t CON_WRAMH_SRC = 0x06001000;   // work RAM-H (the disc's own buffers)
+	constexpr uint32_t CON_WRAMH_DST = 0x06002000;
+	constexpr uint32_t CON_WRAML = 0x00280000;       // work RAM-L, the second half of its MB
+	constexpr uint32_t CON_VDP1 = 0x05C70000;        // VDP1 VRAM, its last 64 KB
+	constexpr uint32_t CON_VDP2 = 0x05E10000;        // VDP2 VRAM, bank A0 at 10000H
+	constexpr int CON_COUNT = 0x40;                  // the disc's 64 bytes
+	constexpr uint16_t CON_RA4_WA2 = 0x101;          // DxRA 1, DxWA 001B: to the B-bus (Tables 3.2, 3.3, p. 43)
+	constexpr uint16_t CON_RA4_WA4 = 0x102;          // DxRA 1, DxWA 010B: elsewhere
+	constexpr uint16_t CON_RA0_WA2 = 0x001;          // DxRA 0: the same address read every time
+	constexpr int CON_LEVEL = 2;                     // the disc's level
+	constexpr uint16_t IST_ILLEGAL = 0x1000;         // bit 12 (Table 2.1, p. 27)
+	constexpr int CON_DETAIL_SIZE = 256;
 
+	void con_refused(const char* name, uint32_t src, uint32_t dst, uint16_t ad)
+	{
 		Rig rig;
-		rig.fillPattern(SRC, COUNT);
-		rig.set(LEVEL, SRC, DST, COUNT, AD_RA_WA4, MD_DIRECT_START);
-		rig.en(LEVEL, EN_ENABLE | EN_START);
+		rig.fillPattern(src, CON_COUNT);
+		rig.set(CON_LEVEL, src, dst, CON_COUNT, ad, MD_DIRECT_START);
+		rig.en(CON_LEVEL, EN_ENABLE | EN_START);
 
 		bool ok = true;
-		char detail[DETAIL_SIZE] = "";
-		for (int i = 0; i < COUNT; ++i)
+		char detail[CON_DETAIL_SIZE] = "";
+		for (int i = 0; i < CON_COUNT; ++i)
 		{
-			if (rig.readByte(DST + i) != 0)
+			if (rig.readByte(dst + i) != 0)
 			{
 				ok = false;
-				snprintf(detail, sizeof(detail), "byte at 0x%08X written: 0x%02X", DST + i, rig.readByte(DST + i));
+				snprintf(detail, sizeof(detail), "byte at 0x%08X written: 0x%02X", dst + i, rig.readByte(dst + i));
 				break;
 			}
 		}
@@ -283,13 +288,61 @@ namespace
 			ok = false;
 			snprintf(detail, sizeof(detail), "level 2 end raised, IST=0x%04X", ist);
 		}
-		report("direct_wram_to_wram_illegal", ok, detail);
+		report(name, ok, detail);
+	}
+
+	// `repeat`: DxRA 0, the destination's every long word the source's first
+	void con_made(const char* name, uint32_t src, uint32_t dst, uint16_t ad, bool repeat)
+	{
+		constexpr int LONG_BYTES = 4;
+
+		Rig rig;
+		rig.fillPattern(src, CON_COUNT);
+		rig.set(CON_LEVEL, src, dst, CON_COUNT, ad, MD_DIRECT_START);
+		rig.en(CON_LEVEL, EN_ENABLE | EN_START);
+
+		bool ok = true;
+		char detail[CON_DETAIL_SIZE] = "";
+		for (int i = 0; i < CON_COUNT; ++i)
+		{
+			const uint8_t want = patternByte(repeat ? i % LONG_BYTES : i);
+			if (rig.readByte(dst + i) != want)
+			{
+				ok = false;
+				snprintf(detail, sizeof(detail), "byte at 0x%08X is 0x%02X, expected 0x%02X", dst + i, rig.readByte(dst + i), want);
+				break;
+			}
+		}
+		const uint16_t ist = rig.readIST();
+		if ((ist & IST_L2) == 0)
+		{
+			ok = false;
+			snprintf(detail, sizeof(detail), "level 2 end not raised, IST=0x%04X", ist);
+		}
+		if ((ist & IST_ILLEGAL) != 0)
+		{
+			ok = false;
+			snprintf(detail, sizeof(detail), "IST bit 12 set, IST=0x%04X", ist);
+		}
+		report(name, ok, detail);
+	}
+
+	void case_console_refused_and_made()
+	{
+		con_refused("direct_wram_to_wram_illegal", CON_WRAMH_SRC, CON_WRAMH_DST, CON_RA4_WA4);   // i-hh
+		con_refused("direct_vdp1_to_vdp2_illegal", CON_VDP1, CON_VDP2, CON_RA4_WA2);             // i-v1v2
+		con_refused("direct_wraml_read_illegal", CON_WRAML, CON_VDP2, CON_RA4_WA2);              // lwr-v2
+		con_refused("direct_wraml_write_illegal", CON_VDP1, CON_WRAML, CON_RA4_WA4);             // lww-v1
+		con_made("direct_wramh_to_vdp2_made", CON_WRAMH_SRC, CON_VDP2, CON_RA4_WA2, false);      // c-hv2
+		con_made("direct_vdp1_to_wramh_made", CON_VDP1, CON_WRAMH_DST, CON_RA4_WA4, false);      // c-v1h
+		con_made("direct_vdp2_read_made", CON_VDP2, CON_WRAMH_DST, CON_RA4_WA4, false);          // v2r-h, item 02
+		con_made("direct_read_add_0_made", CON_WRAMH_SRC, CON_VDP2, CON_RA0_WA2, true);          // ra0-hv, item 16
 	}
 
 	// Case 2: level1_count_zero_is_4k
 	void case_level1_count_zero_is_4k()
 	{
-		// test choice: work RAM-H source and destination (SCU User's Manual Figure 1.3, p. 4)
+		// test choice: a VDP1 VRAM source and a work RAM-H destination (SCU User's Manual Figure 1.3, p. 4)
 		constexpr uint32_t SRC = 0x05C10000;
 		constexpr uint32_t DST = 0x06020000;
 		// Technical Bulletin #39: D1C/D2C field zero means 4K bytes
@@ -958,7 +1011,7 @@ namespace
 int main()
 {
 	case_direct_wram();
-	case_direct_wram_to_wram_illegal();
+	case_console_refused_and_made();
 	case_level1_count_zero_is_4k();
 	case_level2_count_12_bits();
 	case_level0_count_20_bits();
