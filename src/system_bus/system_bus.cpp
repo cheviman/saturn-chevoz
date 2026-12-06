@@ -1,9 +1,9 @@
 /**
  *    Name:         system_bus.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.3.5
+ *    Version:      0.3.6
  *    Created:      17-11-2026
- *    Modified:     04-12-2026
+ *    Modified:     06-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -777,11 +777,37 @@ void saturn::SystemBus::vdp1EndDraw()   //ok, 17-07-2026
 	this->_scuIrq(13, 0x2, 0x4D);
 }
 
-// The CD block asserts its interrupt (SCU external 0) when HIRQ & HIRQ_Mask.
+// The CD block asserts its interrupt (SCU external 0) when HIRQ & HIRQ_Mask. On the board (#465) the flags are its
+// interface chip's and the mask the host side's (CdBoard): the same test, raised at the same moments, a host write to
+// HIRQ or its mask and each time the block sets a flag (for the board, a run in which the SH-1 wrote HIRQ).
 void saturn::SystemBus::_cdUpdateIrq()
 {
-	if (this->cdHirq & this->cdHirqMask)
+	const uint16_t asserted = this->cdBoard ? (this->cdBoard->hirq() & this->cdBoard->hirqMask()) : (this->cdHirq & this->cdHirqMask);
+	if (asserted)
 		this->_scuIrq(16, 0x7, 0x50);
+}
+
+// The board (#465), made from its firmware. CD-DA goes to the SCSP's external input as the high-level block's does.
+bool saturn::SystemBus::useCdBoard(const std::vector<uint8_t>& firmware, std::string& error)
+{
+	this->cdBoard = CdBoard::create(firmware, error);
+	if(!this->cdBoard) return false;
+	this->cdBoard->audioOut = [this](const uint8_t* sector) { if(this->scspEngine) this->scspEngine->receiveCdda(sector); };
+	if(this->cdReader) this->cdBoard->mount(this->cdReader);
+	return true;
+}
+
+// The board's time is the native's: each scheduler segment, as cdTick for the high-level block, gives it its share
+// at the SH-1's clock (CD_BOARD_SH1_HZ). A board that fails stops there, and the log says why once.
+void saturn::SystemBus::cdBoardRun(int64_t cycles)
+{
+	if(!this->cdBoard || cycles <= 0) return;
+	if(!this->cdBoard->advance(static_cast<uint64_t>(cycles), this->clockHz()) && !this->cdBoardFailureShown)
+	{
+		this->cdBoardFailureShown = true;
+		std::clog << "CD block board failed: " << this->cdBoard->failure() << std::endl;
+	}
+	if(this->cdBoard->takeFlagWrites()) this->_cdUpdateIrq();
 }
 
 // ---------------- SCU DMA (levels 0-2) ----------------
@@ -1707,6 +1733,8 @@ uint32_t SystemBus::_cdRegister(uint32_t a)
 // CR4 marks the response as read (it lets the periodic report in, #232).
 uint16_t SystemBus::_cdReadReg(uint32_t reg)
 {
+	// The board's interface chip (#465). Held by CDOFF, it reads as the console's held block did.
+	if(this->cdBoard) return this->smpcCdHeld ? CD_HELD_READ : this->cdBoard->readRegister(reg);
 	// Held in reset, the console's block read FFFF (_cdHold); coming up after CDON, 0 (_cdRelease) (#280).
 	//? Measured for CR1-CR4 and HIRQ; the data register and HIRQ's mask taken as the same.
 	if(this->smpcCdHeld) return CD_HELD_READ;
@@ -1725,6 +1753,13 @@ uint16_t SystemBus::_cdReadReg(uint32_t reg)
 // longword in _mmioWrite.
 void SystemBus::_cdWriteReg(uint32_t reg, uint16_t value, bool strobe)
 {
+	if(this->cdBoard)
+	{
+		if(this->smpcCdHeld) return;   // as the high-level block held: the write is lost (#280)
+		this->cdBoard->writeRegister(reg, value, strobe);
+		if(reg == CD_REG_HIRQ || reg == CD_REG_HIRQ_MASK) this->_cdUpdateIrq();
+		return;
+	}
 	if(this->smpcCdHeld || this->cdBootFields > 0) return;   // held, or not up yet: the write is lost (#280)
 	// HIRQ: the hardware clears with ZEROS (HIRQ &= val in Yabause cs2.c and in Mednafen cdb.cpp). The value written
 	// is the mask of bits to KEEP, not the bits to clear: the BIOS writes 0xFFBE to lower CMOK (bit0) and ESEL (bit6)
@@ -1776,6 +1811,8 @@ bool SystemBus::mountDisc(CdReader* reader)
 {
     if(!reader || reader->tracks.empty()) return false;
     this->cdReader = reader;
+    // The board's drive reads the image itself (#465); held by CDOFF it has the disc when CDON releases it.
+    if(this->cdBoard) { this->cdBoard->mount(reader); return true; }
     // A block CDOFF holds in reset sees the disc when CDON releases it (_cdRelease, #280).
     if(this->smpcCdHeld || this->cdBootFields > 0) return true;
     this->cd = std::make_unique<CdState>();
@@ -1818,6 +1855,7 @@ void SystemBus::ejectDisc()
 {
 	cdReader = nullptr;
 	cd = nullptr;
+	if(cdBoard) { cdBoard->eject(); return; }   // the board's drive (#465)
 	if(smpcCdHeld || cdBootFields > 0) return;   // held, or not up yet: nothing to report (#280)
 	_writeRegBE(cdRegs.data(), 0x18, 0x0700, 2);   // CR1 = NODISC
 	_cdIrq(CD_HIRQ_DCHG | CD_HIRQ_EFLS);
@@ -2204,6 +2242,8 @@ void SystemBus::_cdPresentSignature()
 void SystemBus::resetCdBlock()
 {
 	if(this->smpcCdHeld) { this->_cdRelease(); return; }
+	// The board's SH-1 starts again from its reset vector (#465), where the high-level block presents its signature.
+	if(this->cdBoard) { this->cdBoard->reset(); return; }
 	if(this->cdBootFields > 0) return;   // coming up: _cdBootEnd presents it (#280)
 	this->_cdPresentSignature();
 }
@@ -2320,6 +2360,8 @@ void SystemBus::_cdRegistersPowerOn(const SystemBus& fresh)
 // drops the write, and nothing runs.
 void SystemBus::_cdHold()
 {
+	// The board's SH-1 held in reset (#465): it runs nothing, and the host reads the held block's FFFF (_cdReadReg).
+	if(this->cdBoard) { this->smpcCdHeld = true; this->cdBoard->hold(); return; }
 	const auto fresh = std::make_unique<SystemBus>();
 	this->_cdRegistersPowerOn(*fresh);
 	this->cdRegs.fill(0);
@@ -2338,6 +2380,9 @@ void SystemBus::_cdHold()
 //? Writes during the wait are dropped, as held: the disc didn't write then.
 void SystemBus::_cdRelease()
 {
+	// The board's SH-1 runs from its reset vector (#465): how long it takes to come up is its firmware's own, so no
+	// CD_BOOT_FIELDS wait.
+	if(this->cdBoard) { this->smpcCdHeld = false; this->cdBoard->release(); return; }
 	this->smpcCdHeld = false;
 	this->cdBootFields = CD_BOOT_FIELDS;
 }
@@ -5682,6 +5727,16 @@ uint32_t SystemBus::_mmioReadDevice(uint32_t a, int size)
 	// CD block data register seen from the A-bus (0x05818000): it is the
 	// same DTR as 0x05890000 and it is the one the SCU DMA uses to bring the
 	// sectors down to RAM. Without a disc it falls to the unknown-MMIO log, as before.
+	if(a >= 0x05818000 && a < 0x05818004 && this->cdBoard && size >= 2)
+	{
+		// The board's FIFO (#465), a long as two words, the upper first.
+		//? The A-bus waits (#475): none charged, as for the high-level block. srg320's captures (a word read: AWAIT low
+		//? inside the strobe; a word write held 1.16 us) are another console's under other A-bus settings: the board's
+		//? waits follow our own capture under Janus's.
+		const uint32_t high = this->_cdReadReg(CD_REG_DTR);
+		if(size < 4) return high;
+		return (high << CD_REG_HALF_SHIFT) | this->_cdReadReg(CD_REG_DTR);
+	}
 	if(a >= 0x05818000 && a < 0x05818004 && this->cd && size >= 2)
 		return this->_cdReadDtr(size);
 
@@ -6304,7 +6359,8 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 				return;
 			}
 			if(reg == CD_REG_DTR) { this->_writeRegBE(this->cdRegs.data(), reg + (low ? 1 : 0), byte, 1); return; }
-			const uint32_t old = reg == CD_REG_HIRQ_MASK ? this->cdHirqMask
+			const uint32_t old = this->cdBoard ? this->cdBoard->heldRegister(reg)
+				: reg == CD_REG_HIRQ_MASK ? this->cdHirqMask
 				: (reg >= CD_CR_FIRST && reg <= CD_REG_CR4) ? this->_readRegBE(this->cdHostCr.data(), reg - CD_CR_FIRST, 2)
 				: this->_readRegBE(this->cdRegs.data(), reg, 2);
 			const uint32_t merged = low ? ((old & (CD_REG_BYTE_MASK << CD_REG_BYTE_SHIFT)) | byte) : ((byte << CD_REG_BYTE_SHIFT) | (old & CD_REG_BYTE_MASK));
@@ -6320,6 +6376,13 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 		// The CD block DTR seen from the A-bus (0x05818000), write side: it is the
 		// same register as 0x05890000 and it is where the SCU DMA UPLOADS the sectors
 		// of a Put Sector Data. Mirror of the read path in _mmioRead.
+		if(a >= 0x05818000 && a < 0x05818004 && size >= 2 && this->cdBoard)
+		{
+			// The board's FIFO (#465), a long as two words, the upper first.
+			if(size == 4) this->_cdWriteReg(CD_REG_DTR, static_cast<uint16_t>(value >> CD_REG_HALF_SHIFT), true);
+			this->_cdWriteReg(CD_REG_DTR, static_cast<uint16_t>(value & CD_REG_WORD_MASK), true);
+			return;
+		}
 		if(a >= 0x05818000 && a < 0x05818004 && size >= 2 &&
 		   this->cd && this->cd->dt.active && this->cd->dt.writing)
 		{

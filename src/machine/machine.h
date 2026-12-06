@@ -2,9 +2,9 @@
  *    Name:         machine.h
  *    Description:  The emulated console as one machine: its chips, the frame loop, the BIOS and the disc loader, shared
  *                  by chevoz_headless and chevoz's window (#261: one loader, not two).
- *    Version:      0.4.6
+ *    Version:      0.4.7
  *    Created:      29-11-2026
- *    Modified:     04-12-2026 (#294: the sprite layer among the VDP2's images)
+ *    Modified:     06-12-2026 (#294: the sprite layer among the VDP2's images)
  *    Author:       Sebastian Toyos
  */
 #pragma once
@@ -82,6 +82,9 @@ namespace machine
 	extern int cartOverride;
 	extern bool unformattedBackup;
 	extern bool fullNamesDisc;
+	// The CD block's SH-1 firmware (#465, --cdblock-firmware): the 64 KB ROM image the board runs, empty for the
+	// high-level CD block, the default. The caller's setting, as cartOverride: build() makes the board from it.
+	extern std::vector<uint8_t> cdblockFirmware;
 
 	const RegionInfo& currentRegion();
 	// Wires the chips as a console, before applyBios. A machine built before in this process is powered off first
@@ -142,8 +145,9 @@ namespace machine
 	// batch of peripheral data (#426). 22: the VDP1's bank displayed in a 1-cycle field, erased when handed back
 	// (#421). 23: the CD block coming up after CDON (#280). 24: the INTBACK's IREG1 (#281). 25: the VDP1's
 	// Gouraud walk, its two ends' entries and its dots in place of its steps (#285). 26: the VDP2's images carry
-	// their ratio, and the sprite layer is one of them (#294).
-	const uint32_t STATE_VERSION = 26;
+	// their ratio, and the sprite layer is one of them (#294). 27: whether the CD block is the SH-1 board, and the
+	// board's state with it (#465).
+	const uint32_t STATE_VERSION = 27;
 	std::vector<uint8_t> saveState();
 	void loadState(const std::vector<uint8_t>& bytes);
 	// The product number a state was saved with, without loading it ("" when the bytes aren't a state).

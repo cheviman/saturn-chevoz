@@ -1,0 +1,286 @@
+/**
+ *    Name:         host_board.cpp
+ *    Description:  The CD block's SH-1 board on the native's bus (#465), with host_board.s's test firmware: the host
+ *                  writes a command at CR1-CR4 and reads the firmware's answer there, HIRQ's flag and the SCU's
+ *                  external interrupt 0 follow (with the mask, and not without it: the control), a sector of a test
+ *                  image reaches the host through the data port at 0x25818000 by the board's drive, decoder and DMA,
+ *                  the board's state saved mid-read and loaded into another bus ends the read the same, a state
+ *                  of another firmware or of the high-level CD block is refused, and CDOFF holds the board (FFFF,
+ *                  writes lost) until CDON restarts it. The expected words are the test image's own bytes and the
+ *                  firmware's own protocol (host_board.s), not what the emulator gives.
+ *    Version:      0.1.0
+ *    Created:      06-12-2026
+ *    Modified:     06-12-2026
+ *    Author:       Sebastian Toyos
+ */
+#include "system_bus/system_bus.h"
+#include "cd/cd.h"
+#include "cd/cd_board.h"
+#include "machine/state_io.h"
+#include "cdblock.h"
+
+#include <cstdint>
+#include <cstdio>
+#include <fstream>
+#include <iterator>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace
+{
+	// The A-bus registers the host reaches (cache-through), as system_bus.cpp decodes them: HIRQ, its mask, CR1-CR4,
+	// and the data port the SCU's DMA reads.
+	constexpr uint32_t HIRQ = 0x25890008;
+	constexpr uint32_t HIRQ_MASK = 0x2589000C;
+	constexpr uint32_t CR[4] = { 0x25890018, 0x2589001C, 0x25890020, 0x25890024 };
+	constexpr uint32_t DATA_PORT = 0x25818000;
+	// SCU IST (SCU User's Manual, 25FE00A4H) and its bit 16, external interrupt 0, the CD block's (_cdUpdateIrq).
+	constexpr uint32_t SCU_IST = 0x25FE00A4;
+	constexpr uint32_t IST_CD = 1u << saturn::SystemBus::SCU_IST_EXTERNAL_FIRST;
+	// What a held block reads (system_bus.h, CD_HELD_READ: the console's FFFF, #280).
+	constexpr uint16_t HELD_READ = 0xFFFF;
+
+	// host_board.s's protocol, named as there.
+	constexpr uint16_t HIRQ_ANSWER = 0x0001;
+	constexpr uint16_t HIRQ_SECTOR = 0x0004;
+	constexpr uint16_t CMD_ECHO = 0x0100;
+	constexpr uint16_t CMD_READ = 0x0600;
+	constexpr size_t SECTOR_WORDS = 1170;
+
+	// The board's ROM (cdblock.h, cdblock_create: 64 KB): the assembled program, padded.
+	constexpr size_t FIRMWARE_BYTES = 0x10000;
+
+	// The test image: 2048-byte sectors, each byte the low byte of (LBA * 7 + its offset), so a sector of another LBA
+	// or offset differs. Sector 20 is read: frame address 170, 00:02:20 (an LBA is a frame address less 150, 75
+	// frames a second).
+	constexpr uint32_t IMAGE_SECTORS = 64;
+	constexpr uint32_t USER_BYTES = 2048;
+	constexpr uint32_t LBA_READ = 20;
+	constexpr uint32_t FAD_OFFSET = 150;
+	constexpr uint32_t FRAMES_A_SECOND = 75;
+	constexpr uint32_t SECONDS_A_MINUTE = 60;
+	constexpr uint8_t MODE_1 = 0x01;
+	constexpr uint32_t PATTERN_STEP = 7;
+	// A raw sector: 12 bytes of sync, the 4-byte header, then the 2048 user bytes (ECMA-130, mode 1).
+	constexpr size_t SYNC_BYTES = 12;
+	constexpr size_t HEADER_BYTES = 4;
+
+	// Time, in SH-2 cycles at the bus's clock: a scheduler segment's worth at a time, and the bounds a step waits.
+	constexpr uint32_t SEGMENTS_A_SECOND = 60 * 263;   // a line's segment in an NTSC field, about
+	constexpr double ANSWER_WAIT = 0.002;   // the firmware answers within microseconds: 2 ms is far past it
+	constexpr double SECTOR_WAIT = 0.5;     // a seek is 67 ms and a few sectors at double speed (cdblock.h's defaults)
+
+	int failures = 0;
+	void check(bool ok, const std::string& what)
+	{
+		std::printf("%s %s\n", ok ? "PASS" : "FAIL", what.c_str());
+		if(!ok) failures++;
+	}
+
+	uint8_t bcd(uint32_t n) { return static_cast<uint8_t>(((n / 10) << 4) | (n % 10)); }
+
+	std::vector<uint8_t> testImage()
+	{
+		std::vector<uint8_t> image(IMAGE_SECTORS * USER_BYTES);
+		for(uint32_t lba = 0; lba < IMAGE_SECTORS; lba++)
+			for(uint32_t i = 0; i < USER_BYTES; i++)
+				image[lba * USER_BYTES + i] = static_cast<uint8_t>(lba * PATTERN_STEP + i);
+		return image;
+	}
+
+	struct Bench
+	{
+		saturn::CdReader reader;
+		std::unique_ptr<saturn::SystemBus> bus;
+	};
+
+	bool makeBench(Bench& b, const std::vector<uint8_t>& firmware, const std::vector<uint8_t>& image)
+	{
+		if(!b.reader.loadImage(image.data(), image.size(), "host_board.iso")) return false;
+		b.bus = std::make_unique<saturn::SystemBus>();
+		std::string error;
+		if(!b.bus->useCdBoard(firmware, error)) { std::printf("useCdBoard: %s\n", error.c_str()); return false; }
+		return b.bus->mountDisc(&b.reader);
+	}
+
+	// Runs the board for `seconds` of the bus's clock, a segment at a time, as advancePeripherals does.
+	void run(saturn::SystemBus& bus, double seconds)
+	{
+		const int64_t segment = bus.clockHz() / SEGMENTS_A_SECOND;
+		for(double t = 0; t < seconds; t += 1.0 / SEGMENTS_A_SECOND) bus.cdBoardRun(segment);
+	}
+
+	// Runs until HIRQ has `flag`, at most `seconds`. True when it came.
+	bool runUntil(saturn::SystemBus& bus, uint16_t flag, double seconds)
+	{
+		const int64_t segment = bus.clockHz() / SEGMENTS_A_SECOND;
+		for(double t = 0; t < seconds; t += 1.0 / SEGMENTS_A_SECOND)
+		{
+			if(bus.readWord(HIRQ) & flag) return true;
+			bus.cdBoardRun(segment);
+		}
+		return (bus.readWord(HIRQ) & flag) != 0;
+	}
+
+	void command(saturn::SystemBus& bus, const uint16_t words[4])
+	{
+		for(int i = 0; i < 4; i++) bus.writeWord(CR[i], words[i]);
+	}
+
+	// The sector's words through the data port: the host reads a word while the board's FIFO has one (the native
+	// gives 0 from an empty FIFO, not a wait: cd_board.cpp), and the board runs between.
+	std::vector<uint16_t> readSector(saturn::SystemBus& bus)
+	{
+		std::vector<uint16_t> words;
+		const int64_t segment = bus.clockHz() / SEGMENTS_A_SECOND;
+		for(double t = 0; t < SECTOR_WAIT && words.size() < SECTOR_WORDS; t += 1.0 / SEGMENTS_A_SECOND)
+		{
+			while(words.size() < SECTOR_WORDS && cdblock_host_fifo(bus.cdBoard->board(), nullptr) > 0)
+				words.push_back(bus.readWord(DATA_PORT));
+			bus.cdBoardRun(segment);
+		}
+		return words;
+	}
+
+	// The words sector LBA_READ must give: its header (minute, second, frame in BCD, mode 1), then the image's bytes,
+	// then the rest of a raw sector as the reader builds it (EDC, zeros, ECC), the part this test has no source of
+	// its own for.
+	std::vector<uint16_t> expectedSector(saturn::CdReader& reader, const std::vector<uint8_t>& image)
+	{
+		const uint32_t fad = LBA_READ + FAD_OFFSET;
+		std::array<uint8_t, 2352> raw = reader.readSectorRaw2352(LBA_READ);
+		raw[SYNC_BYTES + 0] = bcd(fad / (FRAMES_A_SECOND * SECONDS_A_MINUTE));
+		raw[SYNC_BYTES + 1] = bcd((fad / FRAMES_A_SECOND) % SECONDS_A_MINUTE);
+		raw[SYNC_BYTES + 2] = bcd(fad % FRAMES_A_SECOND);
+		raw[SYNC_BYTES + 3] = MODE_1;
+		for(uint32_t i = 0; i < USER_BYTES; i++) raw[SYNC_BYTES + HEADER_BYTES + i] = image[LBA_READ * USER_BYTES + i];
+		std::vector<uint16_t> words;
+		for(size_t i = SYNC_BYTES; i + 1 < raw.size(); i += 2) words.push_back(static_cast<uint16_t>(raw[i] << 8 | raw[i + 1]));
+		return words;
+	}
+
+	void readCommand(uint16_t words[4])
+	{
+		const uint32_t fad = LBA_READ + FAD_OFFSET;
+		words[0] = CMD_READ;
+		words[1] = static_cast<uint16_t>(fad);
+		words[2] = static_cast<uint16_t>(bcd(fad / (FRAMES_A_SECOND * SECONDS_A_MINUTE)) << 8 | bcd((fad / FRAMES_A_SECOND) % SECONDS_A_MINUTE));
+		words[3] = static_cast<uint16_t>(bcd(fad % FRAMES_A_SECOND) << 8 | MODE_1);
+	}
+
+	std::vector<uint8_t> readFirmware(const char* path)
+	{
+		std::ifstream f(path, std::ios::binary);
+		std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+		if(bytes.empty() || bytes.size() > FIRMWARE_BYTES) return {};
+		bytes.resize(FIRMWARE_BYTES, 0);
+		return bytes;
+	}
+}
+
+int main(int argc, char** argv)
+{
+	if(argc < 2) { std::printf("usage: test_cd_host_board <host_board.bin>\n"); return 2; }
+	const std::vector<uint8_t> firmware = readFirmware(argv[1]);
+	if(firmware.empty()) { std::printf("FAIL %s: no firmware of at most 64 KB\n", argv[1]); return 1; }
+	const std::vector<uint8_t> image = testImage();
+	const uint16_t echo[4] = { CMD_ECHO, 0x1234, 0x5678, 0x9ABC };
+
+	// 1. A command and its answer, HIRQ, and the SCU interrupt with the mask; the control has the mask clear.
+	for(const bool masked : { false, true })
+	{
+		Bench b;
+		check(makeBench(b, firmware, image), "the board made and the image mounted");
+		if(!b.bus) return 1;
+		saturn::SystemBus& bus = *b.bus;
+		run(bus, ANSWER_WAIT);   // the firmware sets itself up
+		bus.writeWord(HIRQ_MASK, masked ? HIRQ_ANSWER : 0);
+		command(bus, echo);
+		const bool before = (bus.readWord(HIRQ) & HIRQ_ANSWER) == 0 && (bus.readLong(SCU_IST) & IST_CD) == 0;
+		check(before, std::string("before the board runs: no answer, no interrupt") + (masked ? "" : " (control)"));
+		run(bus, ANSWER_WAIT);
+		check((bus.readWord(HIRQ) & HIRQ_ANSWER) != 0, std::string("HIRQ's flag set by the firmware") + (masked ? "" : " (control)"));
+		bool answered = true;
+		for(int i = 0; i < 4; i++) answered = answered && bus.readWord(CR[i]) == static_cast<uint16_t>(~echo[i]);
+		check(answered, std::string("CR1-CR4 read the firmware's answer, each word inverted") + (masked ? "" : " (control)"));
+		const bool irq = (bus.readLong(SCU_IST) & IST_CD) != 0;
+		check(irq == masked, masked ? "the SCU's external interrupt 0 with HIRQ's mask set" : "no SCU interrupt with the mask clear (control)");
+		// A host write of HIRQ clears the bits written 0.
+		bus.writeWord(HIRQ, static_cast<uint16_t>(~HIRQ_ANSWER));
+		check((bus.readWord(HIRQ) & HIRQ_ANSWER) == 0, std::string("a host write of 0 clears HIRQ's flag") + (masked ? "" : " (control)"));
+	}
+
+	// 2. A sector through the data port, read by the board's drive from the image.
+	Bench a;
+	if(!makeBench(a, firmware, image)) { check(false, "the bench for the sector"); return 1; }
+	const std::vector<uint16_t> expected = expectedSector(a.reader, image);
+	uint16_t read[4];
+	readCommand(read);
+	run(*a.bus, ANSWER_WAIT);
+	command(*a.bus, read);
+	check(runUntil(*a.bus, HIRQ_ANSWER, ANSWER_WAIT), "the read command answered");
+	// 3. The state, saved while the drive seeks, loaded into another bus with the same firmware and image.
+	saturn::StateIo saved;
+	a.bus->serialize(saved);
+	Bench c;
+	if(!makeBench(c, firmware, image)) { check(false, "the bench for the state"); return 1; }
+	bool loaded = true;
+	try { saturn::StateIo in(saved.data); c.bus->serialize(in); }
+	catch(const std::exception& e) { loaded = false; std::printf("state: %s\n", e.what()); }
+	check(loaded, "the bus's state with the board's loads into a bus with the same firmware");
+
+	check(runUntil(*a.bus, HIRQ_SECTOR, SECTOR_WAIT), "HIRQ's sector flag: the drive read the sector");
+	const std::vector<uint16_t> words = readSector(*a.bus);
+	check(words.size() == SECTOR_WORDS, "1170 words through the data port (" + std::to_string(words.size()) + ")");
+	check(words == expected, "they are frame address 170's header and the image's bytes of LBA 20");
+	if(words.size() == SECTOR_WORDS && words != expected)
+		for(size_t i = 0; i < words.size(); i++)
+			if(words[i] != expected[i]) { std::printf("  first difference at word %zu: %04x, expected %04x\n", i, words[i], expected[i]); break; }
+
+	if(loaded)
+	{
+		check(runUntil(*c.bus, HIRQ_SECTOR, SECTOR_WAIT), "the loaded bus: HIRQ's sector flag");
+		check(readSector(*c.bus) == expected, "the loaded bus: the same sector");
+	}
+
+	// The control of the load: a board of another firmware refuses the state (the library names the ROM by its CRC).
+	{
+		std::vector<uint8_t> other = firmware;
+		other[FIRMWARE_BYTES - 1] ^= 1;
+		Bench d;
+		bool refused = false;
+		if(makeBench(d, other, image))
+		{
+			try { saturn::StateIo in(saved.data); d.bus->serialize(in); }
+			catch(const saturn::StateError&) { refused = true; }
+		}
+		check(refused, "a board of another firmware refuses the state (control)");
+		const auto highLevel = std::make_unique<saturn::SystemBus>();   // too big for the stack
+		refused = false;
+		try { saturn::StateIo in(saved.data); highLevel->serialize(in); }
+		catch(const saturn::StateError&) { refused = true; }
+		check(refused, "the high-level CD block refuses the board's state");
+	}
+
+	// 4. CDOFF holds the board: FFFF, a command lost; CDON restarts the firmware, which answers again.
+	{
+		Bench b;
+		if(!makeBench(b, firmware, image)) { check(false, "the bench for CDOFF"); return 1; }
+		saturn::SystemBus& bus = *b.bus;
+		run(bus, ANSWER_WAIT);
+		bus._cdHold();
+		check(bus.readWord(HIRQ) == HELD_READ && bus.readWord(CR[0]) == HELD_READ, "held: HIRQ and CR1 read FFFF");
+		command(bus, echo);
+		run(bus, ANSWER_WAIT);
+		bus._cdRelease();
+		check((bus.readWord(HIRQ) & HIRQ_ANSWER) == 0, "a command written while held is lost");
+		run(bus, ANSWER_WAIT);
+		command(bus, echo);
+		run(bus, ANSWER_WAIT);
+		check((bus.readWord(HIRQ) & HIRQ_ANSWER) != 0 && bus.readWord(CR[0]) == static_cast<uint16_t>(~echo[0]), "after CDON the firmware answers again");
+	}
+
+	std::printf(failures ? "FAIL %d\n" : "PASS\n", failures);
+	return failures ? 1 : 0;
+}

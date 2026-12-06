@@ -1,9 +1,9 @@
 /**
  *    Name:         system_bus.h
  *    Description:  Sega Saturn System Bus (memory map, MMIO, SCU, SMPC, CD Block, SCSP, VDP); a line-for-line port of htmlsaturn's bus.js.
- *    Version:      0.1.12
+ *    Version:      0.1.13
  *    Created:      16-11-2026
- *    Modified:     04-12-2026
+ *    Modified:     06-12-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -19,6 +19,7 @@
 #include <map>
 
 #include "bus.h"
+#include "cd/cd_board.h"
 
 // The write buffer, 16-bit words (the VDP2's bus to a bank), a longword two. ST-058-R2 p. 36: no write access wait
 // cycle is entered when the two word write access happens at least twice, read as: some writes don't wait; the
@@ -458,6 +459,10 @@ public:
     
     CdReader* cdReader = nullptr;
     std::unique_ptr<CdState> cd;
+    // The CD block run low level on its SH-1 board (#465), when a firmware file was given (useCdBoard): the
+    // registers, the data port, the interrupt, the disc and the SMPC's CDOFF/CDON go to it, and the high-level CD
+    // block above (cd, cdRegs, cdHirq) stays still. Null for the high-level one, the default.
+    std::unique_ptr<CdBoard> cdBoard;
     
     Sh2* cpuMaster = nullptr;
     Sh2* cpuSlave = nullptr;
@@ -651,6 +656,12 @@ public:
     uint32_t _scuWithdraw(uint32_t bits);
     void vdp1EndDraw();
     void _cdUpdateIrq();
+    // The board (#465): made from a firmware image before the disc is mounted; false with the library's reason.
+    bool useCdBoard(const std::vector<uint8_t>& firmware, std::string& error);
+    // Its share of `cycles` SH-2 cycles at clockHz(), run now; then the SCU interrupt if the SH-1 wrote HIRQ.
+    void cdBoardRun(int64_t cycles);
+    // The board's failure is shown once (cdBoardRun): a failed board runs no more.
+    bool cdBoardFailureShown = false;
     uint32_t _scuDmaCount(int channel, uint32_t raw, bool indirect);
     // #382: the engine's steps (system_bus.cpp's SCU DMA section)
     static uint64_t _scuDmaStepWrites(const ScuDmaRun& r);

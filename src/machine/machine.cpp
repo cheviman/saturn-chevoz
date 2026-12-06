@@ -1,9 +1,9 @@
 /**
  *    Name:         machine.cpp
  *    Description:  The emulated console as one machine (machine.h), moved out of headless.cpp as it was (#261).
- *    Version:      0.4.6
+ *    Version:      0.4.7
  *    Created:      29-11-2026
- *    Modified:     04-12-2026 (#294: the sprite layer among the VDP2's images)
+ *    Modified:     06-12-2026 (#294: the sprite layer among the VDP2's images)
  *    Author:       Sebastian Toyos
  */
 
@@ -333,6 +333,7 @@ namespace machine
 		// burst: in a burst, 2-3 sectors arrived TOGETHER at the frame edge and the games'
 		// sequencer saw impossible states at the end of a stream.
 		bus.cdTick((double)cycles * CD_SECTORS_PER_SEC / hz);
+		bus.cdBoardRun(cycles);   // the CD block's SH-1 board, when there is one (#465)
 		bus.smpcTick(cycles);   // the SMPC command takes time: see bus.smpcTick
 		if(bus.smpcSystemResetDue) { systemReset(); return false; }
 		if(bus.smpcVdpResetDue) { bus.smpcVdpResetDue = false; vdpPowerOn(); }
@@ -539,6 +540,7 @@ namespace machine
 	// --full-names (#248): a disc folder's image takes full ISO 9660 names in its primary volume, as satdisc iso
 	// --full-names masters it (saturn_add_disc's ISO9660_FULL_NAMES); without it, Level 1. An image is read as it is.
 	bool fullNamesDisc = false;
+	std::vector<uint8_t> cdblockFirmware;
 
 	// Reads a backup image (--backup, --cart-backup, #150) over `size` bytes at `dest`. A missing file is not an
 	// error: the run starts with the memory as the console leaves it and the file is written at the end. A file of
@@ -1099,6 +1101,13 @@ namespace machine
 		REGIONS_pal.vertical = 240;
 
 		wireChips();
+		// The CD block (#465): the board with the caller's firmware, or the high-level one; the log says which.
+		if(!cdblockFirmware.empty())
+		{
+			std::string error;
+			if(bus.useCdBoard(cdblockFirmware, error)) std::clog << "CD block: the SH-1 board" << std::endl;
+			else std::clog << "CD block: high level, the board refused the firmware: " << error << std::endl;
+		}
 	}
 }
 }
