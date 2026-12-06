@@ -3,9 +3,9 @@
  *    Description:  The System Bus's part of the save state (#264): the memory, the MMIO registers, the CD block,
  *                  the SMPC, the SCSP, the input ports and the video timing, walked in one order for saving and
  *                  loading (machine/state_io.h).
- *    Version:      0.3.2
+ *    Version:      0.3.3
  *    Created:      29-11-2026
- *    Modified:     04-12-2026
+ *    Modified:     06-12-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -328,6 +328,13 @@ namespace saturn
 		s.io(cdHirqMask);
 		s.io(cdCmdPending);
 		s.io(cdCmdCr);
+		// The CD block's SH-1 board (#465, version 27). A state of one CD block does not load into the other: the
+		// firmware is the caller's (--cdblock-firmware), not the state's.
+		bool hasBoard = cdBoard != nullptr;
+		s.io(hasBoard);
+		if(s.loading && hasBoard != (cdBoard != nullptr))
+			throw StateError(hasBoard ? "the state has the CD block's SH-1 board, this run the high-level CD block" : "the state has the high-level CD block, this run the SH-1 board");
+		if(cdBoard) cdBoard->serialize(s);
 		for(auto& p : ports) walkController(s, p);
 		for(auto& tap : tapConnectors)
 			for(auto& connector : tap) walkController(s, connector);

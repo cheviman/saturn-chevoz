@@ -1,0 +1,109 @@
+/**
+ *    Name:         cd_board.h
+ *    Description:  The CD block run low level (#465): LysergicWarp's SH-1 board (third_party/cdblock, #464) with a
+ *                  firmware file, beside the high-level CD block of system_bus.cpp, which stays the default. This is
+ *                  the board's place in the native: the host side of its interface chip as the A-bus reaches it,
+ *                  its clock on the native's, its drive fed by the disc image (CdReader), its CD-DA out, and its
+ *                  part of the save state.
+ *    Version:      0.1.0
+ *    Created:      06-12-2026
+ *    Modified:     06-12-2026
+ *    Author:       Sebastian Toyos
+ */
+
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <string>
+#include <vector>
+
+struct cdblock_board;
+
+namespace saturn
+{
+
+class CdReader;
+class StateIo;
+
+// The board's SH-1 clock. 20 MHz is the clock the library's disc drive counts its defaults in (cdblock.h,
+// cdblock_drive_config: a sector at single speed is 266667 cycles, "1/75 s of a 20 MHz clock"), and the SCI rates of
+// the SH7034's manual it quotes are at 20 MHz (REJ09B0272, Table 13.4).
+//? The CD block's own crystal was not measured: srg320's captures sample the board at 40 MHz and show the CD word
+//? clock, not the SH-1's (docs/srg320-captures.md on claude/charming-nightingale-b3cb78).
+static constexpr uint64_t CD_BOARD_SH1_HZ = 20000000;
+
+class CdBoard
+{
+public:
+	// The firmware is the SH-1's 64 KB ROM image (cdblock_create). Null, with the reason in `error`, when the library
+	// refuses it.
+	static std::unique_ptr<CdBoard> create(const std::vector<uint8_t>& firmware, std::string& error);
+	~CdBoard();
+	CdBoard(const CdBoard&) = delete;
+	CdBoard& operator=(const CdBoard&) = delete;
+
+	// --- The host side: one 16-bit A-bus cycle of a register, `reg` the offset system_bus.cpp's _cdRegister gives
+	// (0x00 the data register, 0x08 HIRQ, 0x0C HIRQ's mask, 0x18-0x24 CR1-CR4). ---
+	uint16_t readRegister(uint32_t reg);
+	// `strobe` false holds back the command a write to CR4 sends: the first half of a longword (_mmioWrite).
+	void writeRegister(uint32_t reg, uint16_t value, bool strobe);
+	// What a byte write merges with: the register as the host last wrote it (HIRQ: the flags).
+	uint16_t heldRegister(uint32_t reg) const;
+	// The host's interrupt flags and their mask: the CD block's interrupt is SCU external 0 while (flags & mask).
+	uint16_t hirq() const;
+	uint16_t hirqMask() const { return this->mask; }
+
+	// --- Time: the board's share of `cycles` of a clock of `hz`, run now. False once the board has failed (its
+	// error in failure()). ---
+	bool advance(uint64_t cycles, uint64_t hz);
+	// True when the SH-1 wrote HIRQ since the last call: system_bus.cpp raises the interrupt then, as _cdIrq does.
+	bool takeFlagWrites();
+	const std::string& failure() const { return this->failed; }
+
+	// --- SMPC: CDOFF holds the board in reset, CDON lets it run from its reset vector; the reset button resets it.
+	void hold();
+	void release();
+	void reset();
+	bool held() const { return this->holding; }
+
+	// --- The drive: a disc in, or none. The reader stays the caller's and must outlive the board or the next mount.
+	void mount(CdReader* reader);
+	void eject();
+	// CD-DA: each audio sector the drive plays, 2352 bytes of 16-bit little-endian stereo samples (cdblock.h,
+	// cdblock_audio_sink), as the high-level CD block hands its sectors to ScspEngine::receiveCdda.
+	std::function<void(const uint8_t*)> audioOut;
+
+	// --- The save state: the board's bytes (cdblock_state_save) and this side's registers.
+	void serialize(StateIo& s);
+
+	// The library's board, for the tests.
+	cdblock_board* board() { return this->b; }
+
+private:
+	CdBoard() = default;
+	cdblock_board* b = nullptr;
+	CdReader* reader = nullptr;
+	// HIRQ's mask is the host side's: the library keeps the flags, and no mask (cdblock.h, Host interface).
+	uint16_t mask = 0;
+	// CR1-CR3 as the host writes them, sent with CR4's write: the library takes the four words at once
+	// (cdblock_host_command).
+	std::array<uint16_t, 4> command = {};
+	// The other host registers, by register number (_cdRegister's offset / 4).
+	std::array<uint16_t, 16> other = {};
+	// The board's clock: the cycle a run reaches next (an instruction can end past it), and the remainder of the
+	// conversion from the native's cycles.
+	uint64_t due = 0;
+	uint64_t remainder = 0;
+	bool holding = false;
+	std::string failed;
+
+	void fail();
+	void setDisc();
+	static int sectorProvider(void* user, uint32_t frameAddress, uint8_t* raw);
+	static int audioSink(void* user, uint32_t frameAddress, const uint8_t* raw, int speed);
+};
+
+}

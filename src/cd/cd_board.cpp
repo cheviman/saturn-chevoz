@@ -1,0 +1,381 @@
+/**
+ *    Name:         cd_board.cpp
+ *    Description:  The CD block run low level (#465): see cd_board.h.
+ *    Version:      0.1.0
+ *    Created:      06-12-2026
+ *    Modified:     06-12-2026
+ *    Author:       Sebastian Toyos
+ */
+
+#include "cd/cd_board.h"
+#include "cd/cd.h"
+#include "machine/state_io.h"
+#include "cdblock.h"
+
+#include <algorithm>
+#include <cstring>
+#include <string>
+#include <vector>
+
+namespace saturn
+{
+
+namespace
+{
+	// cdblock.h, cdblock_create: "The ROM is 64 KB".
+	static constexpr size_t FIRMWARE_BYTES = 0x10000;
+
+	// system_bus.cpp, _cdRegister: A5-A2 pick one of sixteen 16-bit registers, so the register number is reg >> 2.
+	static constexpr uint32_t REG_DATA = 0x00;
+	static constexpr uint32_t REG_HIRQ = 0x08;
+	static constexpr uint32_t REG_HIRQ_MASK = 0x0C;
+	static constexpr uint32_t REG_CR1 = 0x18;
+	static constexpr uint32_t REG_CR4 = 0x24;
+	static constexpr uint32_t REG_CR_STRIDE = 4;
+	static constexpr uint32_t REG_INDEX_SHIFT = 2;
+
+	// A frame address is an LBA + 150: CdReader::readSectorRaw2352 writes the header so.
+	static constexpr uint32_t FRAME_ADDRESS_FIRST = 150;
+
+	// The track's control/ADR byte: bit 6 set for data (cdblock.h, cdblock_track), ADR 1. system_bus.cpp,
+	// _cdBuildToc gives control 4 to data tracks and 0 to audio, ADR 1.
+	static constexpr uint8_t CONTROL_DATA = 0x41;
+	static constexpr uint8_t CONTROL_AUDIO = 0x01;
+
+	// The one log kind the board keeps: the SH-1's writes to HIRQ (cdblock.h, CDBLOCK_LOG_HOST_FLAGS).
+	static constexpr uint32_t HOST_FLAGS_KIND = 1u << CDBLOCK_LOG_HOST_FLAGS;
+
+	// The clock so the board runs on cycles and the disc drive works (cdblock.h: the disc drive "needs
+	// CDBLOCK_CLOCK"); device timing so the host reads and writes the data port through the FIFO (cdblock.h, Host
+	// interface).
+	static constexpr uint32_t BOARD_FLAGS = CDBLOCK_CLOCK | CDBLOCK_DEVICE_TIMING;
+}
+
+std::unique_ptr<CdBoard> CdBoard::create(const std::vector<uint8_t>& firmware, std::string& error)
+{
+	if (firmware.size() != FIRMWARE_BYTES)
+	{
+		error = "the firmware is " + std::to_string(firmware.size()) + " bytes, the board's ROM is 65536";
+		return nullptr;
+	}
+
+	cdblock_options options = {};
+	options.flags = BOARD_FLAGS;
+	options.card_rom = nullptr;
+	options.card_rom_size = 0;
+
+	cdblock_board* made = cdblock_create(firmware.data(), firmware.size(), &options);
+	if (!made)
+	{
+		error = cdblock_last_error(nullptr);
+		return nullptr;
+	}
+
+	std::unique_ptr<CdBoard> board(new CdBoard());
+	board->b = made;
+	cdblock_log_kinds(made, HOST_FLAGS_KIND);
+	cdblock_drive_select_disc(made, nullptr);
+	cdblock_set_audio_sink(made, &CdBoard::audioSink, board.get());
+	return board;
+}
+
+CdBoard::~CdBoard()
+{
+	if (this->b)
+	{
+		cdblock_destroy(this->b);
+	}
+}
+
+void CdBoard::fail()
+{
+	if (!this->failed.empty())
+	{
+		return;
+	}
+	const char* why = cdblock_last_error(this->b);
+	this->failed = why ? why : "the board failed";
+}
+
+uint16_t CdBoard::hirq() const
+{
+	return cdblock_host_flags(this->b);
+}
+
+uint16_t CdBoard::readRegister(uint32_t reg)
+{
+	if (reg == REG_DATA)
+	{
+		uint16_t word = 0;
+		cdblock_host_transfer(this->b, 1, nullptr, &word);
+		//? An empty FIFO: the A-bus waits on AWAIT until the chip has a word (srg320's captures show AWAIT low
+		//? inside a data port read), not modelled: the read gives 0 and takes nothing.
+		return word;
+	}
+	if (reg == REG_HIRQ)
+	{
+		return hirq();
+	}
+	if (reg == REG_HIRQ_MASK)
+	{
+		return this->mask;
+	}
+	if (reg >= REG_CR1 && reg <= REG_CR4 && (reg - REG_CR1) % REG_CR_STRIDE == 0)
+	{
+		// The SH-1's response latches; reading CR4 marks the response read (cdblock.h, Host interface).
+		uint16_t v = 0;
+		cdblock_host_response_word(this->b, (reg - REG_CR1) / REG_CR_STRIDE, &v);
+		return v;
+	}
+	//? The interface chip's other host registers are not in the library: plain storage here.
+	return this->other[reg >> REG_INDEX_SHIFT];
+}
+
+void CdBoard::writeRegister(uint32_t reg, uint16_t value, bool strobe)
+{
+	if (reg == REG_DATA)
+	{
+		cdblock_host_transfer(this->b, 1, &value, nullptr);
+		//? A full FIFO drops the word, as the empty one gives 0: the wait is not modelled.
+		return;
+	}
+	if (reg == REG_HIRQ)
+	{
+		// A write clears the bits written 0 and keeps the rest, as the high-level CD block's _cdWriteReg does (the
+		// BIOS writes FFBE to clear CMOK and ESEL).
+		cdblock_host_clear_flags(this->b, value);
+		return;
+	}
+	if (reg == REG_HIRQ_MASK)
+	{
+		this->mask = value;
+		return;
+	}
+	if (reg >= REG_CR1 && reg <= REG_CR4 && (reg - REG_CR1) % REG_CR_STRIDE == 0)
+	{
+		const uint32_t index = (reg - REG_CR1) / REG_CR_STRIDE;
+		this->command[index] = value;
+		if (reg == REG_CR4 && strobe)
+		{
+			//? The library takes the four words at once, so the SH-1 can't see CR1-CR3 before CR4's write.
+			cdblock_host_command(this->b, this->command.data());
+		}
+		return;
+	}
+	this->other[reg >> REG_INDEX_SHIFT] = value;
+}
+
+uint16_t CdBoard::heldRegister(uint32_t reg) const
+{
+	if (reg == REG_HIRQ)
+	{
+		return hirq();
+	}
+	if (reg == REG_HIRQ_MASK)
+	{
+		return this->mask;
+	}
+	if (reg >= REG_CR1 && reg <= REG_CR4 && (reg - REG_CR1) % REG_CR_STRIDE == 0)
+	{
+		return this->command[(reg - REG_CR1) / REG_CR_STRIDE];
+	}
+	if (reg == REG_DATA)
+	{
+		return 0;
+	}
+	return this->other[reg >> REG_INDEX_SHIFT];
+}
+
+bool CdBoard::advance(uint64_t cycles, uint64_t hz)
+{
+	if (!this->failed.empty())
+	{
+		return false;
+	}
+	if (this->holding || hz == 0)
+	{
+		return true;
+	}
+
+	this->remainder += cycles * CD_BOARD_SH1_HZ;
+	const uint64_t share = this->remainder / hz;
+	this->remainder %= hz;
+	this->due += share;
+
+	// The board runs its share of each scheduler segment at once, so a host access sees it as of the segment's end
+	// before (//?: a host access does not catch the board up to its own cycle); a run ends at an instruction's end,
+	// so `due` keeps the overshoot for the next segment; an SLEEPing SH-1 skips to its next event (cdblock_clock_next,
+	// 0 when none).
+	for (uint64_t now = cdblock_clock_cycles(this->b); now < this->due; now = cdblock_clock_cycles(this->b))
+	{
+		const int exit = cdblock_run_cycles(this->b, this->due - now, nullptr);
+		if (exit == CDBLOCK_EXIT_SLEEP)
+		{
+			const uint64_t next = cdblock_clock_next(this->b);
+			const uint64_t left = this->due - now;
+			cdblock_clock_advance(this->b, next == 0 ? left : std::min(next, left));
+			continue;
+		}
+		if (exit == CDBLOCK_EXIT_ERROR)
+		{
+			fail();
+			return false;
+		}
+	}
+	return true;
+}
+
+bool CdBoard::takeFlagWrites()
+{
+	const bool any = cdblock_log_count(this->b) != 0;
+	if (any)
+	{
+		cdblock_clear_log(this->b);
+	}
+	return any;
+}
+
+void CdBoard::hold()
+{
+	// CDOFF holds the SH-1 in reset: it runs nothing, and the host reads what system_bus.cpp gives a held block.
+	this->holding = true;
+}
+
+void CdBoard::release()
+{
+	this->holding = false;
+	if (cdblock_reset(this->b) != 0)
+	{
+		fail();
+	}
+	this->due = cdblock_clock_cycles(this->b);
+	this->remainder = 0;
+}
+
+void CdBoard::reset()
+{
+	// The clock counts from reset (cdblock.h: cdblock_clock_cycles "cycles since reset"), so due restarts from it.
+	if (cdblock_reset(this->b) != 0)
+	{
+		fail();
+	}
+	this->due = cdblock_clock_cycles(this->b);
+	this->remainder = 0;
+}
+
+void CdBoard::setDisc()
+{
+	std::vector<cdblock_track> tracks;
+	uint32_t leadOut = FRAME_ADDRESS_FIRST;
+	for (const CdReader::Track& t : this->reader->tracks)
+	{
+		cdblock_track e;
+		e.start = t.lbaStart + FRAME_ADDRESS_FIRST;
+		e.control = t.type == "audio" ? CONTROL_AUDIO : CONTROL_DATA;
+		tracks.push_back(e);
+		leadOut = std::max(leadOut, t.lbaEnd + 1 + FRAME_ADDRESS_FIRST);
+	}
+	if (cdblock_drive_disc_tracks(this->b, tracks.data(), tracks.size(), leadOut) != 0)
+	{
+		fail();
+	}
+	// The sectors come from the image as the drive reads them (the provider), not copied into the board, so the
+	// state holds no disc (cdblock.h, state).
+	cdblock_drive_disc_sector_provider(this->b, &CdBoard::sectorProvider, this);
+}
+
+void CdBoard::mount(CdReader* r)
+{
+	this->reader = r;
+	if (!r)
+	{
+		eject();
+		return;
+	}
+
+	// The drive starts with its tray closed and a disc in (cdblock.h): before the board's first cycle the disc is
+	// the one in it at power on.
+	if (cdblock_clock_cycles(this->b) == 0 && !this->holding)
+	{
+		setDisc();
+		return;
+	}
+
+	// A disc changed while running: the lid opens, the disc goes in, the lid closes, which starts the drive as at
+	// power on (cdblock.h, tray and disc).
+	cdblock_drive_disc_tray(this->b, 1);
+	cdblock_drive_disc_present(this->b, 0);
+	cdblock_drive_disc_present(this->b, 1);
+	setDisc();
+	cdblock_drive_disc_tray(this->b, 0);
+}
+
+void CdBoard::eject()
+{
+	cdblock_drive_disc_sector_provider(this->b, nullptr, nullptr);
+	cdblock_drive_disc_tray(this->b, 1);
+	cdblock_drive_disc_present(this->b, 0);
+	this->reader = nullptr;
+	//? The lid stays open until a disc is mounted: the native's ejectDisc has no lid of its own.
+}
+
+int CdBoard::sectorProvider(void* user, uint32_t frameAddress, uint8_t* raw)
+{
+	CdBoard* self = static_cast<CdBoard*>(user);
+	if (!self->reader || frameAddress < FRAME_ADDRESS_FIRST)
+	{
+		return 0;
+	}
+	const uint32_t lba = frameAddress - FRAME_ADDRESS_FIRST;
+	if (!self->reader->trackOf(lba))
+	{
+		// Outside the image's tracks the drive keeps what it would read there (cdblock.h, sector provider).
+		return 0;
+	}
+	const auto sector = self->reader->readSectorRaw2352(lba);
+	std::memcpy(raw, sector.data(), sector.size());
+	return 0;
+}
+
+int CdBoard::audioSink(void* user, uint32_t, const uint8_t* raw, int)
+{
+	CdBoard* self = static_cast<CdBoard*>(user);
+	if (self->audioOut)
+	{
+		self->audioOut(raw);
+	}
+	//? The speed is not passed on: ScspEngine::receiveCdda takes each sector as it comes, so at double speed twice as
+	//? many a second reach it.
+	return 0;
+}
+
+void CdBoard::serialize(StateIo& s)
+{
+	s.tag("cd board");
+	s.io(this->mask);
+	s.io(this->command);
+	s.io(this->other);
+	s.io(this->due);
+	s.io(this->remainder);
+	s.io(this->holding);
+	s.io(this->failed);
+
+	// The providers, the audio sink and the firmware are not in it (cdblock.h): they are this side's, set again by
+	// mount; a state saved from another firmware is refused by the library (it names the ROM by its CRC-32).
+	std::vector<uint8_t> bytes;
+	if (!s.loading)
+	{
+		bytes.resize(cdblock_state_size(this->b));
+		if (cdblock_state_save(this->b, bytes.data(), bytes.size()) != 0)
+		{
+			throw StateError(std::string("the CD block board's state: ") + cdblock_last_error(this->b));
+		}
+	}
+	s.io(bytes);
+	if (s.loading && cdblock_state_load(this->b, bytes.data(), bytes.size()) != 0)
+	{
+		throw StateError(std::string("the CD block board's state: ") + cdblock_last_error(this->b));
+	}
+}
+
+}

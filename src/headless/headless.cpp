@@ -1,9 +1,9 @@
 /**
  *    Name:         headless.cpp
  *    Description:  Runs the native emulator without a window, frame by frame; a line-for-line port of htmlsaturn's headless.mjs.
- *    Version:      0.11.0
+ *    Version:      0.11.1
  *    Created:      17-11-2026
- *    Modified:     04-12-2026
+ *    Modified:     06-12-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -112,7 +112,7 @@ int main(int argc, char** argv)
 		}
 		if(argc < 4)
 		{
-			std::cerr << "Usage: " << argv[0] << " <game folder, .cue or .chd> <frames> <bios file> [--trace [dumpFrame]] [--events=F0-F1] [--png <file>] [--input <file.json>] [--dump <dir>] [--audio <file.wav>] [--smem <8 hex digits>] [--smem-file <file>] [--cart none|backup-4m|backup-8m|backup-16m|backup-32m|ram-1m|ram-4m] [--backup <file>] [--cart-backup <file>] [--unformatted] [--full-names] [--sci-out <file>] [--mednafen-debug <file>] [--vdp2-reads <file>] [--scsp-keys <file>] [--frame-hashes <file> [--compose-inline]] [--scu-dsp-trace <file>] [--scu-dsp-trace-max <lines>] [--scu-dsp-break <pc, hex>[:<word, hex>]] [--scu-dsp-from <frame>] [--save-state <frame>:<file>] [--load-state <file>] [--power-on-first <disc>:<frames>]" << std::endl;
+			std::cerr << "Usage: " << argv[0] << " <game folder, .cue or .chd> <frames> <bios file> [--trace [dumpFrame]] [--events=F0-F1] [--png <file>] [--input <file.json>] [--dump <dir>] [--audio <file.wav>] [--smem <8 hex digits>] [--smem-file <file>] [--cart none|backup-4m|backup-8m|backup-16m|backup-32m|ram-1m|ram-4m] [--backup <file>] [--cart-backup <file>] [--unformatted] [--full-names] [--sci-out <file>] [--mednafen-debug <file>] [--vdp2-reads <file>] [--scsp-keys <file>] [--frame-hashes <file> [--compose-inline]] [--scu-dsp-trace <file>] [--scu-dsp-trace-max <lines>] [--scu-dsp-break <pc, hex>[:<word, hex>]] [--scu-dsp-from <frame>] [--save-state <frame>:<file>] [--load-state <file>] [--power-on-first <disc>:<frames>] [--cdblock-firmware <file>]" << std::endl;
 			std::cerr << "       " << argv[0] << " --mcp [--bios <file>] [--cart <name>]: speak the Model Context Protocol over stdio, the debugging contract's calls as its tools (#11)" << std::endl;
 			std::cerr << "  --audio: the SCSP's output as a 32-bit float stereo WAV at 44,100 Hz, float so the samples keep the engine's bits (diag/audio-hash.mjs's hash, #105)" << std::endl;
 			std::cerr << "  --smem: the SMPC's 4 bytes of battery-backed memory at power-on, SMEM1 first as INTBACK returns them in OREG12-15 (ST-169-R1 p.41); without it they are 0, a console with no battery (p.44) (#151)" << std::endl;
@@ -175,6 +175,9 @@ int main(int argc, char** argv)
 		// that machine apart) and runs as it does in a fresh process. What it prints must be a fresh process's, byte for
 		// byte: the power-on again that chevoz's window and a libretro frontend (#267) change the disc with.
 		std::string powerOnFirstArg;
+		// --cdblock-firmware <file> (#465): the CD block run low level on its SH-1 board, with this 64 KB firmware
+		// image; without it, or with a file that can't be read, the high-level CD block, and the log says which.
+		std::string cdblockFirmwarePath;
 		std::string scuDspTracePath, scuDspTraceMaxArg, scuDspBreakArg, scuDspFromArg;
 		for(int i = 4; i + 1 < argc; i++)
 		{
@@ -198,6 +201,7 @@ int main(int argc, char** argv)
 			else if(std::string(argv[i]) == "--save-state") saveStateArg = argv[i + 1];
 			else if(std::string(argv[i]) == "--load-state") loadStatePath = argv[i + 1];
 			else if(std::string(argv[i]) == "--power-on-first") powerOnFirstArg = argv[i + 1];
+			else if(std::string(argv[i]) == "--cdblock-firmware") cdblockFirmwarePath = argv[i + 1];
 		}
 		long scuDspFrom = 0;
 		if(!scuDspFromArg.empty())
@@ -289,6 +293,14 @@ int main(int argc, char** argv)
 		out << "HEADLESS: BIOS = " << fs::path(biosPath).filename().string() << std::endl;
 		out << "HEADLESS: game = " << gamePath << std::endl;
 		out << "HEADLESS: frame cap = " << maxFrames << std::endl;
+		if(cdblockFirmwarePath.empty()) out << "HEADLESS: CD block = high level (no --cdblock-firmware)" << std::endl;
+		else
+		{
+			std::ifstream firmwareFile(cdblockFirmwarePath, std::ios::binary);
+			if(firmwareFile.is_open()) cdblockFirmware.assign(std::istreambuf_iterator<char>(firmwareFile), std::istreambuf_iterator<char>());
+			if(cdblockFirmware.empty()) out << "HEADLESS: CD block = high level: --cdblock-firmware " << cdblockFirmwarePath << " can't be read" << std::endl;
+			else out << "HEADLESS: CD block = SH-1 board, firmware " << fs::path(cdblockFirmwarePath).filename().string() << std::endl;
+		}
 
 		if(!powerOnFirstArg.empty())
 		{

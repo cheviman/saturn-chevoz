@@ -1,8 +1,8 @@
 # Name:         CMakeLists.txt
 # Description:  The native debugging emulator: the core as a library, its tests, and the CD block's SH-1 board (#464).
-# Version:      0.7.0
+# Version:      0.7.1
 # Created:      16-11-2026
-# Modified:     05-12-2026
+# Modified:     06-12-2026
 # Author:       Sebastian Toyos
 
 cmake_minimum_required(VERSION 3.20)
@@ -43,6 +43,16 @@ if(NOT CHEVOZ_PGO STREQUAL "OFF")
 	endif()
 endif()
 
+# The CD block's SH-1 board (#464): LysergicWarp's Sega-Saturn-CDB-Emulator (BSD-3, C++20, no outside dependencies),
+# a vendored copy of the parts the native builds (third_party/cdblock/VENDORED.md says which commit, what is left
+# out and why). Its own CMakeLists.txt makes the static library cdblock, which the core links (cd/cd_board.cpp,
+# #465): the CD block run low level when a firmware file is given, the high-level one otherwise.
+add_subdirectory(third_party/cdblock EXCLUDE_FROM_ALL)
+if(MSVC)
+	target_compile_options(cdblock PRIVATE /W3)   # third-party code: not held to the emulator's /W4
+	target_compile_definitions(cdblock PRIVATE _CRT_SECURE_NO_WARNINGS)   # its trace and tests use fopen
+endif()
+
 # The core: no platform dependencies, so the headless runs and the tests build anywhere.
 # vdp1_worker is out: the VDP1 draws in line, on the core's clock (#387). The composition's thread is vdp2_worker,
 # in chevoz_machine below (#441): the core has no threads.
@@ -54,6 +64,7 @@ add_library(chevoz_core
 	src/vdp2/vdp2.cpp
 	src/scsp/scsp.cpp
 	src/cd/cd.cpp
+	src/cd/cd_board.cpp
 	src/cart/cart.cpp
 	src/m68k/m68k.cpp
 	src/m68k_core/m68k_core.cpp
@@ -71,6 +82,7 @@ add_library(chevoz_core
 	src/system_bus/system_bus_state.cpp
 )
 target_include_directories(chevoz_core PUBLIC src)
+target_link_libraries(chevoz_core PUBLIC cdblock)
 
 # The headless runner and the tests besides the core. recomp/ builds the core alone (#56): its own tests are its own.
 option(CHEVOZ_PROGRAMS "Build chevoz_headless and the emulator's tests" ON)
@@ -457,15 +469,8 @@ if(CHEVOZ_CORE_BEFORE_1FD8DA5)
 	add_test(NAME cd_cr_latches_control COMMAND test_cd_cr_latches_control)
 endif()
 
-# The CD block's SH-1 board (#464): LysergicWarp's Sega-Saturn-CDB-Emulator (BSD-3, C++20, no outside dependencies),
-# a vendored copy of the parts the native builds (third_party/cdblock/VENDORED.md says which commit, what is left
-# out and why). Its own CMakeLists.txt makes the static library cdblock; nothing links it yet (#465 wires it in), so
-# the machine is the same. Its tests are hand-encoded SH-1 programs and need no firmware ROM.
-add_subdirectory(third_party/cdblock EXCLUDE_FROM_ALL)
-if(MSVC)
-	target_compile_options(cdblock PRIVATE /W3)   # third-party code: not held to the emulator's /W4
-	target_compile_definitions(cdblock PRIVATE _CRT_SECURE_NO_WARNINGS)   # its trace and tests use fopen
-endif()
+# The CD block's SH-1 board's tests (#464): hand-encoded SH-1 programs, no firmware ROM. The library is above, with
+# the core.
 set(CDBLOCK_TESTS_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/cdblock/tests/emulator)
 add_executable(test_cdblock_board
 	${CDBLOCK_TESTS_DIR}/main.cpp
@@ -525,8 +530,23 @@ if(CHEVOZ_SH_AS AND CHEVOZ_SH_LD AND CHEVOZ_SH_OBJCOPY)
 	add_test(NAME cdblock_sh1_isa COMMAND ${CMAKE_COMMAND} -DAS=${CHEVOZ_SH_AS}
 		-DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/cdblock/sh2_only.s -DOUT=${CMAKE_CURRENT_BINARY_DIR}/sh2_only
 		-P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cdblock/sh1_isa.cmake)
+	# The board on the native's bus (#465): host_board.s, the test firmware, answers a command through CR1-CR4 with
+	# HIRQ and the SCU interrupt, reads a sector of a test image with the board's drive and hands it to the host
+	# through the data port; the state, CDOFF and CDON with it.
+	set(_hb ${CMAKE_CURRENT_BINARY_DIR}/host_board)
+	add_custom_command(OUTPUT ${_hb}.bin
+		COMMAND ${CHEVOZ_SH_AS} -isa=sh -o ${_hb}.o ${CMAKE_CURRENT_SOURCE_DIR}/tests/cdblock/host_board.s
+		COMMAND ${CHEVOZ_SH_LD} -Ttext=0 -e 0 -o ${_hb}.elf ${_hb}.o
+		COMMAND ${CHEVOZ_SH_OBJCOPY} -O binary -j .text ${_hb}.elf ${_hb}.bin
+		DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/tests/cdblock/host_board.s
+		COMMENT "Assembling host_board.s for the SH-1 (-isa=sh)")
+	add_custom_target(cd_host_board_image ALL DEPENDS ${_hb}.bin)
+	add_executable(test_cd_host_board tests/cd/host_board.cpp)
+	target_link_libraries(test_cd_host_board PRIVATE chevoz_core)
+	add_dependencies(test_cd_host_board cd_host_board_image)
+	add_test(NAME cd_host_board COMMAND test_cd_host_board ${_hb}.bin)
 else()
-	message(STATUS "sh2eb-elf binutils not in ${SATURN_TOOLCHAIN}/bin: cdblock_sh1_only and cdblock_sh1_isa not registered")
+	message(STATUS "sh2eb-elf binutils not in ${SATURN_TOOLCHAIN}/bin: cdblock_sh1_only, cdblock_sh1_isa and cd_host_board not registered")
 endif()
 
 # The SCU DSP's DMAs: the hold ones (DMA05-08), with DMA01-04 and no DMA as the control, against htmlsaturn's
