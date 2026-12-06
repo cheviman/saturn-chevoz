@@ -476,6 +476,9 @@ add_test(NAME scu_dsp_alu COMMAND test_scu_dsp_alu)
 add_executable(test_scu_dsp_step_hook tests/scu/step_hook.cpp)
 target_link_libraries(test_scu_dsp_step_hook PRIVATE chevoz_core)
 add_test(NAME scu_dsp_step_hook COMMAND test_scu_dsp_step_hook)
+add_executable(test_scu_dsp_end tests/scu/dsp_end.cpp)
+target_link_libraries(test_scu_dsp_end PRIVATE chevoz_core)
+add_test(NAME scu_dsp_end COMMAND test_scu_dsp_end)
 
 # The SCU's DMA levels 0-2, its interrupt controller and its timers 0 and 1, against the SCU User's Manual (third
 # version) and Sega's SCU bulletin (items 01-36) and Technical Bulletin #39 (#275): each case names its page or item.

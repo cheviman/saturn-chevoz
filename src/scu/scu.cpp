@@ -1,9 +1,9 @@
 /**
  *    Name:         scu.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.1
+ *    Version:      0.1.2
  *    Created:      17-11-2026
- *    Modified:     28-11-2026
+ *    Modified:     05-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -204,8 +204,14 @@ void ScuDspEngine::_writeControl(std::uint32_t val)
 {
 	// Only certain bits are writable; the rest are preserved.
 	//   writable (val & 0x060380FF): P, LE, EX, ES, EP, PR
-	//   preserved (pcp & 0x00FC0000): E, V, C, Z, S, T0
-	this->pcp = static_cast<uint32_t>((this->pcp & 0x00FC0000) | (val & 0x060380FF));
+	//   preserved (pcp & 0x00F80000): V, C, Z, S, T0
+	// E (bit 18) is cleared by a write of 0 to it (#468): the Saturn technical bulletin No. 26 (SCU) has the CPU
+	// set 0 to E when it activates the DSP, since with E at 1 an ENDI raises no interrupt. Keeping E on every write,
+	// as htmlsaturn's scu.js does, let only the first ENDI interrupt: Sonic R writes 0 to the port before each
+	// program and hung after its first one. A write of 1 leaves E as it was.
+	//? whether a write of 1 sets E: the SCU User's Manual's entry for E (3.3, p. 52) is missing from our copy
+	const std::uint32_t keptE = (val & (1u << PCP_E)) != 0 ? (this->pcp & (1u << PCP_E)) : 0u;
+	this->pcp = static_cast<uint32_t>((this->pcp & 0x00F80000) | keptE | (val & 0x060380FF));
 
 	if (this->_bit(PCP_LE))
 	{
