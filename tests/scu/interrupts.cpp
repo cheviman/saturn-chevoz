@@ -5,10 +5,11 @@
  *                  masks requests and its bit 15 masks the A-bus; the Interrupt Status Register (IST,
  *                  Table 3.8, p. 59) resets on a 0 write and keeps on a 1 write; and the priorities are
  *                  the levels of Table 2.1 (p. 27); and the SH-2 taking an interrupt clears its IST bit, as the
- *                  console does (#284).
- *    Version:      0.1.3
+ *                  console does (#284). AIACK reads the A-bus's request as IMS bit
+ *                  15 lets it through, not what was written, as the console reads it (#288).
+ *    Version:      0.1.4
  *    Created:      28-11-2026
- *    Modified:     04-12-2026
+ *    Modified:     06-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "system_bus/system_bus.h"
@@ -29,6 +30,15 @@ namespace
 	constexpr uint32_t SCU_BASE = 0x25FE0000;
 	constexpr uint32_t REG_IMS = 0xA0;    // Interrupt Mask Register (Figure 3.21, p. 57)
 	constexpr uint32_t REG_IST = 0xA4;    // Interrupt Status Register (Figure 3.22, p. 58)
+	constexpr uint32_t REG_AIACK = 0xA8;  // A-Bus Interrupt Acknowledge (Figure 3.23, p. 61)
+	// AIACK's bit 0 written 1 and 0 (Table 3.9, p. 61), and what the console read (#288's scu_aiack 0.2.0)
+	constexpr uint32_t AIACK_WRITE_VALID = 1;
+	constexpr uint32_t AIACK_WRITE_INVALID = 0;
+	constexpr uint32_t AIACK_READ_DOWN = 0;
+	constexpr uint32_t AIACK_READ_UP = 1;
+	// The CD block's HIRQ_MASK and HIRQ with CMOK (bit 0) let through, and with nothing let through
+	constexpr uint16_t CD_CMOK = 1;
+	constexpr uint16_t CD_MASK_NONE = 0;
 	constexpr uint32_t REG_T0C = 0x90;    // timer 0 compare (Figure 3.18, p. 55)
 	constexpr uint32_t REG_T1S = 0x94;    // timer 1 set data (Figure 3.19, p. 55)
 	constexpr uint32_t REG_T1MD = 0x98;   // timer 1 mode, bit 0 the timer enable (Figure 1.16, p. 11)
@@ -604,6 +614,45 @@ int main()
 			}
 		}
 		report("acknowledge_clears_ist", ok, msg);
+	}
+
+	// Case 11: aiack_reads_the_request. The reference is the console (#288, scu_aiack 0.2.0 on 06-12-2026, both
+	// repeats): AIACK written 1 or 0 with the A-bus's request down reads 0; the request up reads 0 with IMS bit 15
+	// masked and 1 with it open; down again it reads 0 after a write of 1. The manual (Table 3.9, p. 61) would read
+	// back the write: the console didn't.
+	{
+		Rig r;
+		std::string msg;
+		auto aiack = [&r]() { return r.bus->readLong(SCU_BASE + REG_AIACK); };
+		auto request = [&r](uint16_t mask) { r.bus->cdHirqMask = mask; r.bus->cdHirq = CD_CMOK; r.bus->_cdUpdateIrq(); };
+		struct Step { const char *name; uint32_t ims; uint16_t mask; bool write; uint32_t value; uint32_t expect; };
+		const Step steps[] = {
+			{ "off1",  IMS_INIT,      CD_MASK_NONE, true,  AIACK_WRITE_VALID,   AIACK_READ_DOWN },
+			{ "off0",  IMS_INIT,      CD_MASK_NONE, true,  AIACK_WRITE_INVALID, AIACK_READ_DOWN },
+			{ "offim", IMS_ABUS_OPEN, CD_MASK_NONE, true,  AIACK_WRITE_VALID,   AIACK_READ_DOWN },
+			{ "onims", IMS_INIT,      CD_CMOK,      false, 0,                   AIACK_READ_DOWN },
+			{ "on",    IMS_ABUS_OPEN, CD_CMOK,      false, 0,                   AIACK_READ_UP },
+			{ "off",   IMS_INIT,      CD_MASK_NONE, true,  AIACK_WRITE_VALID,   AIACK_READ_DOWN },
+		};
+		bool ok = aiack() == AIACK_READ_DOWN;
+		if (!ok)
+			msg = "at power on: expected " + hex32(AIACK_READ_DOWN) + ", got " + hex32(aiack());
+		for (const Step &st : steps)
+		{
+			if (!ok)
+				break;
+			r.reg(REG_IMS, st.ims);
+			request(st.mask);
+			if (st.write)
+				r.reg(REG_AIACK, st.value);
+			const uint32_t got = aiack();
+			if (got != st.expect)
+			{
+				ok = false;
+				msg = std::string(st.name) + ": expected " + hex32(st.expect) + ", got " + hex32(got);
+			}
+		}
+		report("aiack_reads_the_request", ok, msg);
 	}
 
 	return g_fail ? 1 : 0;
