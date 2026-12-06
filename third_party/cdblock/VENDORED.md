@@ -31,7 +31,7 @@ from `spec/cdblock` alone. A copy carries only what the native builds and tests.
 - `tests/emulator/board.cpp`: the helper `exchange(const Board &, const std::vector<cdblock_strobe> &)` is
   `link_exchange`. With MSVC (19.50) the unqualified call `exchange(b, standard)` finds `std::exchange` by
   argument-dependent lookup (a `std::vector` argument), whose template is the better match for a non-const
-  `Board`, and the file does not compile (C2679). Renamed, the 146 tests pass. To be offered upstream (#464).
+  `Board`, and the file does not compile (C2679). Renamed, the 146 tests pass. Offered upstream as LysergicWarp/Sega-Saturn-CDB-Emulator#23.
 
 ## Updating
 
