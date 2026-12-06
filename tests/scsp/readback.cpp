@@ -5,11 +5,13 @@
  *                  read back as 0, through scspRead as the 68000 reaches it and through the SH-2's bus (25B00000H);
  *                  the readable fields beside them are the control and read back what was written. The expected values
  *                  come from the manual's (R)/(W) marks, not from the emulator. The local worker drafted the cases
- *                  from a spec and compacted them; they were read and fixed here. The console run #291 asks for
- *                  (the same reads on the console, from both CPUs) is not made.
- *    Version:      0.1.0
+ *                  from a spec and compacted them; they were read and fixed here.
+ *                  0.2.0: the console's answer (scsp_readback 0.2.0, 06-12-2026, both CPUs): run_console_table checks
+ *                  every word of $400-$42E against the photo; MEM4MB and MCIEB, readable by the manual's text, read 0
+ *                  on the console and their cases now say so.
+ *    Version:      0.2.0
  *    Created:      02-12-2026
- *    Modified:     02-12-2026
+ *    Modified:     06-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "scsp_harness.h"
@@ -84,10 +86,8 @@ static constexpr uint16_t MASK_SA_LOW = 0xFFFF;
 
 // Expected values
 static constexpr uint16_t EXP_ZERO = 0x0000;
-static constexpr uint16_t EXP_MEM4MB = 0x0200;
 static constexpr uint16_t EXP_DGATE_DDIR = 0x6000;
 static constexpr uint16_t EXP_SCIEB = 0x07FF;
-static constexpr uint16_t EXP_MCIEB = 0x0040;
 static constexpr uint16_t EXP_KYONB = 0x0800;
 static constexpr uint16_t EXP_SA_LOW = 0x1234;
 
@@ -131,13 +131,13 @@ static void run_write_only_dac18b_mvol_p88()
 	checkBoth("write_only_dac18b_mvol_p88", b, REG_DAC18B_MVOL, MASK_DAC18B_MVOL, EXP_ZERO);
 }
 
-// p29: MEM4MB bit is readable, reads back the written value
-static void run_readable_mem4mb_p29()
+// p29: MEM4MB has no mark in Table 4.4; the console reads it 0 (scsp_readback 0.2.0, $400 written with it read 0000)
+static void run_write_only_mem4mb_console()
 {
 	Rig r;
 	SystemBus* b = r.bus.get();
 	write16(b, REG_DAC18B_MVOL, VAL_MEM4MB);
-	checkBoth("readable_mem4mb_p29", b, REG_DAC18B_MVOL, MASK_MEM4MB, EXP_MEM4MB);
+	checkBoth("write_only_mem4mb_console", b, REG_DAC18B_MVOL, MASK_MEM4MB, EXP_ZERO);
 }
 
 // p103: RBL and RBP are write-only, read back as 0
@@ -249,13 +249,13 @@ static void run_write_only_scilv_p99()
 	}
 }
 
-// p97: MCIEB is readable, reads back the written value
-static void run_readable_mcieb_p97()
+// p97: MCIEB is (R) in its text and W in Figure 4.63; the console reads it 0 (scsp_readback 0.2.0: FFFF read 0000)
+static void run_write_only_mcieb_console()
 {
 	Rig r;
 	SystemBus* b = r.bus.get();
 	write16(b, REG_MCIEB, VAL_MCIEB);
-	checkBoth("readable_mcieb_p97", b, REG_MCIEB, MASK_MCIEB, EXP_MCIEB);
+	checkBoth("write_only_mcieb_console", b, REG_MCIEB, MASK_MCIEB, EXP_ZERO);
 }
 
 // p97: MCIRE is write-only, read back as 0
@@ -314,10 +314,75 @@ static void run_byte_read_tima_p94()
 	report("byte_read_tima_p94_sh2", oksh2, gotsh2, exp);
 }
 
+// THE CONSOLE'S TABLE (#291): sdk/tests/scsp_readback 0.2.0 on a US console (06-12-2026, SAROO folder
+// 291b-scsprb 90f2c0d) wrote each word of $400-$42E with FFFF and then 0000 and read it back after each, from the
+// master SH-2 (the 68000 stopped) and from the 68000; both CPUs read every word alike. $416 was written EFFF, so the
+// DMA never starts. $410 is the SH-2's alone: the 68000's write of FFFF there stopped the console (#291's comment).
+// A word whose value is the chip's live state ($408's CA and envelope, SCIPD and MCIPD's pending bits) is checked only
+// in the bits the console read 0 in both patterns.
+static constexpr int CONSOLE_FIRST = 0x400;
+static constexpr int CONSOLE_WORDS = 24;
+static constexpr uint16_t CONSOLE_ONES = 0xFFFF;
+static constexpr uint16_t CONSOLE_DEXE = 0x1000;
+static constexpr uint16_t CONSOLE_ALL = 0xFFFF;
+
+struct ConsoleRow {
+	uint16_t careOnes;	// the bits compared after FFFF
+	uint16_t readOnes;	// what the console read there
+	uint16_t careZeros;	// the bits compared after 0000
+	uint16_t readZeros;
+};
+
+static constexpr ConsoleRow CONSOLE_ROWS[CONSOLE_WORDS] = {
+	{ CONSOLE_ALL, 0x0000, CONSOLE_ALL, 0x0000 },	// $400 (VER read 0 too)
+	{ CONSOLE_ALL, 0x0000, CONSOLE_ALL, 0x0000 },	// $402
+	{ CONSOLE_ALL, 0x0900, CONSOLE_ALL, 0x0900 },	// $404: MOEMP and MIEMP, the FIFOs empty
+	{ CONSOLE_ALL, 0x0000, CONSOLE_ALL, 0x0000 },	// $406
+	{ 0xF800,      0x0000, 0xF800,      0x0000 },	// $408: read 007F both times, CA and the envelope live
+	{ CONSOLE_ALL, 0x0000, CONSOLE_ALL, 0x0000 },	// $40A
+	{ CONSOLE_ALL, 0x0000, CONSOLE_ALL, 0x0000 },	// $40C
+	{ CONSOLE_ALL, 0x0000, CONSOLE_ALL, 0x0000 },	// $40E
+	{ CONSOLE_ALL, 0x0000, CONSOLE_ALL, 0x0000 },	// $410 (the SH-2's read)
+	{ CONSOLE_ALL, 0x0000, CONSOLE_ALL, 0x0000 },	// $412
+	{ CONSOLE_ALL, 0x0000, CONSOLE_ALL, 0x0000 },	// $414
+	{ CONSOLE_ALL, 0x6000, CONSOLE_ALL, 0x0000 },	// $416: DGATE and DDIR
+	{ CONSOLE_ALL, 0x0000, CONSOLE_ALL, 0x0000 },	// $418
+	{ CONSOLE_ALL, 0x0000, CONSOLE_ALL, 0x0000 },	// $41A
+	{ CONSOLE_ALL, 0x0000, CONSOLE_ALL, 0x0000 },	// $41C
+	{ CONSOLE_ALL, 0x07FF, CONSOLE_ALL, 0x0000 },	// $41E: SCIEB
+	{ 0xF800,      0x0000, 0xF800,      0x0000 },	// $420: SCIPD, read 07E0 both times
+	{ CONSOLE_ALL, 0x0000, CONSOLE_ALL, 0x0000 },	// $422
+	{ CONSOLE_ALL, 0x0000, CONSOLE_ALL, 0x0000 },	// $424
+	{ CONSOLE_ALL, 0x0000, CONSOLE_ALL, 0x0000 },	// $426
+	{ CONSOLE_ALL, 0x0000, CONSOLE_ALL, 0x0000 },	// $428
+	{ CONSOLE_ALL, 0x0000, CONSOLE_ALL, 0x0000 },	// $42A: MCIEB
+	{ 0xF800,      0x0000, 0xF800,      0x0000 },	// $42C: MCIPD, read 07E0 both times
+	{ CONSOLE_ALL, 0x0000, CONSOLE_ALL, 0x0000 },	// $42E
+};
+
+static void run_console_table()
+{
+	for (int i = 0; i < CONSOLE_WORDS; i++) {
+		Rig r;
+		SystemBus* b = r.bus.get();
+		const int off = CONSOLE_FIRST + 2 * i;
+		const ConsoleRow& row = CONSOLE_ROWS[i];
+		const uint16_t ones = (off == REG_DTLG) ? static_cast<uint16_t>(CONSOLE_ONES & ~CONSOLE_DEXE) : CONSOLE_ONES;
+		char name[64];
+
+		write16(b, off, ones);
+		std::snprintf(name, sizeof(name), "console_%03X_ones", off);
+		checkBoth(name, b, off, row.careOnes, row.readOnes);
+		write16(b, off, VAL_CLEAR);
+		std::snprintf(name, sizeof(name), "console_%03X_zeros", off);
+		checkBoth(name, b, off, row.careZeros, row.readZeros);
+	}
+}
+
 static void run_readback()
 {
 	run_write_only_dac18b_mvol_p88();
-	run_readable_mem4mb_p29();
+	run_write_only_mem4mb_console();
 	run_write_only_rbl_rbp_p103();
 	run_write_only_mobuf_p92();
 	run_write_only_mslc_p89();
@@ -329,12 +394,13 @@ static void run_readback()
 	run_readable_scieb_p96();
 	run_write_only_scire_p96();
 	run_write_only_scilv_p99();
-	run_readable_mcieb_p97();
+	run_write_only_mcieb_console();
 	run_write_only_mcire_p97();
 	run_write_only_kyonex_p35();
 	run_readable_kyonb_p35();
 	run_readable_sa_p35();
 	run_byte_read_tima_p94();
+	run_console_table();
 }
 
 } // namespace readback_cases
