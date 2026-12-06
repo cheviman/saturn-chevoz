@@ -1,9 +1,9 @@
 /**
  *    Name:         vdp1.h
  *    Description:  The Saturn's VDP1: sprite and polygon processor. A line-for-line port of htmlsaturn's vdp1.js.
- *    Version:      0.1.10
+ *    Version:      0.1.11
  *    Created:      16-11-2026
- *    Modified:     04-12-2026 (#294: the sprite layer's dots published for the VDP2's composition)
+ *    Modified:     06-12-2026 (#428: the drawing's time, from the console's figures)
  *    Author:       Sebastian Toyos
  */
 
@@ -41,24 +41,85 @@ constexpr uint32_t VDP1_LOPR = 0x12;
 constexpr uint32_t VDP1_COPR = 0x14;
 constexpr uint16_t VDP1_EDSR_CEF = 0x2;   // bit 1: the current frame's end bit fetch status (4.6, p. 53)
 
-// THE TIME A DRAWING TAKES (#387, #428). ST-013-R3 1.1 (p. 1) has the VDP1 run its draw commands from VRAM,
-// putting parts in its frame buffer 1 pixel at a time, on the VDP clock, the system's (Table 4.2, p. 37): one scheduler
-// cycle is one VDP1 clock. The manual gives no figure for a dot or a table, so the native charges none until the
-// console gives them (#428's disc, sdk/tests/vdp1_timing): a list is drawn whole at its start, its draw end comes on
-// the start's cycle, and no frame change can find it unfinished. A figure made up here decided which of a game's or a
-// test's parts were drawn (15 a table and 1 a dot cut mic3d's 704-dot modes at the change, 03-12-2026); a list drawn
-// at its start loses none of them. docs/decisions.md has what that breaks of the manual: transfer-over, a list too
-// long for its field, never happens here.
-//? Both 0 until #428's console run: then the figures go here, the walk on the clock (Vdp1::walkTo) already spreads
-//? the tables over them.
-constexpr int64_t VDP1_DOT_CYCLES = 0;
-constexpr int64_t VDP1_FETCH_CYCLES = 0;
+// THE TIME A DRAWING TAKES (#387, #428). The VDP1 works through the draw commands held in VRAM and paints the parts
+// in the frame buffer one pixel at a time (ST-013-R3 1.1, p. 1), on the VDP clock, the system's own (Table 4.2, p. 37):
+// one scheduler cycle is one VDP1 clock. The manual gives no figure for a dot or a table; the console's (#428's disc
+// sdk/tests/vdp1_timing 0.1.0 on a SAROO console, 06-12-2026: 41 lists timed from the PTMR write to CEF on the
+// master's FRT, the figures on #428 and in sdk/tests/vdp1_timing.py's CONSOLE). docs/decisions.md has the arithmetic.
+// They are in ten-thousandths of a cycle (VDP1_COST_UNIT): a table is 16.471 cycles, and SKIP_1024 would be off by 482
+// cycles at whole ones. The walk keeps the fraction between tables (_drawFrac).
+constexpr int64_t VDP1_COST_UNIT = 10000;
+// Every table fetched, whatever it holds: SKIP_n and LOCAL_n end together at every n (16, 64, 256, 1024), so a skipped
+// table ("reading of the table is terminated", 3.1) costs what a processed local coordinate does; the least squares
+// line through their least figures is 16.471 a table (residuals 13, -10, -4 and 2 cycles), about one 16-bit word of
+// the table's 16 a cycle (VRAM is accessed in short bursts, 2.2).
+constexpr int64_t VDP1_TABLE_COST = 164715;
+// A 20H-byte table read besides the command (3.3, Figure 3.2): the colour lookup table of colour mode 1, "read if
+// specified" once a command (3.1 step 5). SPR64_M1 is 18 cycles a sprite over SPR64_M0 (92,272 - 91,984 over 16),
+// a table's fetch within the 6 cycles a command the case's grain leaves.
+constexpr int64_t VDP1_LOOKUP_TABLE_COST = VDP1_TABLE_COST;
+// The Gouraud shading table, 8 bytes read once a command (3.1 step 5, Figure 3.2): a quarter of a table's 20H.
+constexpr int64_t VDP1_GOURAUD_TABLE_COST = VDP1_TABLE_COST / 4;
+// A part (a polygon or a normal sprite, the two the disc drew) on top of its table: what POLY_64, POLY_128 and ENTER_PC1
+// leave besides their lines (the three solved together with VDP1_LINE_COST and VDP1_DOT_COST).
+constexpr int64_t VDP1_PART_COST = 193462;
+// A quad's line, walked from its left edge's dot to its right's: VDP1_LINE_COST + VDP1_DOT_COST a dot walked. From
+// POLY_64 (64 lines of 64 dots, 5,724.8 a polygon), POLY_128 (128 of 128, 21,282.8) and ENTER_PC1 (64 lines of 472
+// dots with pre-clipping off, every dot walked, 37,129.8): 12.175 a line and 1.2027 a dot. The dots walked count,
+// not the dots written: POLY64_MESH (half of them written) and POLY64_HLUM end with POLY_64 (91,888 all three).
+constexpr int64_t VDP1_LINE_COST = 121746;
+constexpr int64_t VDP1_DOT_COST = 12027;
+// Short lines take longer than that: POLY_8 and POLY_16 are 95 and 103 cycles a polygon over it, SPR8_M5 and
+// SPR16_M0 137 and 187. A line takes the longer of the two times, the one above and VDP1_*_FRONT_COST +
+// VDP1_FRONT_DOT_COST a dot: from the 8 and 16 cases, 29.52 + 0.520 a dot for a polygon's line and 34.77 + 0.520 for
+// a sprite's (the same slope from both pairs). At 32 dots the sprite's is the longer (51.4 against 50.7, SPR32_M0
+// 51.36 a line) and the polygon's the shorter (46.2, POLY_32 51.17).
+//? Why a line has two times is not known (a front end that reads and steps, a back end that writes, the longer
+//? deciding?); POLY_32 stays 16 cycles a polygon over the model, 1 %, 261 cycles of the case: no rule found fits it
+//? with the 8, 16, 64 and 128 cases.
+constexpr int64_t VDP1_POLYGON_FRONT_COST = 295221;
+constexpr int64_t VDP1_SPRITE_FRONT_COST = 347721;
+constexpr int64_t VDP1_FRONT_DOT_COST = 5199;
+// Shadow and half-transparency read the frame buffer's dot before writing it (6.4, p. 94): POLY64_SHAD and
+// POLY64_HTRN both take 557,400, 34,819 a polygon, 8.306 a dot walked in place of VDP1_DOT_COST. Half-luminance
+// reads nothing and costs nothing (POLY64_HLUM = POLY_64).
+//? One size only (64): whether part of it is a line's and not a dot's is not separated.
+constexpr int64_t VDP1_READ_DOT_COST = 83059;
+// Gouraud shading: POLY64_GOUR is 306 cycles a polygon over POLY_64; less its table (VDP1_GOURAUD_TABLE_COST), 4.717
+// a line.
+//? One size only: a line's or a dot's (0.074) is not separated; a line's is taken, as the shading's steps are set
+//? for each line (5.3, p. 64: the four points' values interpolated along the edges, then along the line).
+constexpr int64_t VDP1_GOURAUD_LINE_COST = 47169;
+// Clipping against the system clipping area (CMDPMOD Pclp, bit 11, p. 79, Figure 6.6 p. 83: with pre-clipping,
+// the calculation that tells whether clipping is needed runs). RIGHT_PC0 and BELOW_PC0 (wholly
+// outside, pre-clipping on) take 1,338.8 a polygon: 20.616 a line once the part's is taken. ENTER_PC0's lines, 400
+// dots outside then 72 inside, take the 72 dots' time and 5.660 more: the dots before the area aren't walked.
+// STRAD_PC0 and STRAD_PC1 (32 dots inside, then 32 outside to the right) end together, the 32 inside's time and
+// 3.89 and 3.80 more (3.846 taken): a line that leaves the area is not walked further, pre-clipping on or off. With pre-clipping off a line
+// that never enters is walked whole: BELOW_PC1 89.06 a line, the model's 89.15.
+//? RIGHT_PC1 (wholly right, pre-clipping off) is 85.96 a line, 3.19 under the model, 3,297 cycles of the case: why a
+//? line right of the area costs less than one below it is not known, and one case is no rule: not fitted.
+//? Measured on 64-dot lines and the right, left and bottom edges only; user clipping is not timed (the system
+//? area is taken), nor whether a part wholly outside is rejected at once or line by line (the time is a line's).
+constexpr int64_t VDP1_LINE_OUTSIDE_COST = 206164;
+constexpr int64_t VDP1_LINE_ENTER_COST = 56596;
+constexpr int64_t VDP1_LINE_EXIT_COST = 38459;
+// WHAT THE DISC DIDN'T DRAW COSTS ITS TABLE ONLY (VDP1_TABLE_COST): an unmeasured time may not cut a list or move a
+// draw end (03-12-2026, #428). The figures above are charged to a polygon or a normal sprite drawn into a 16-bit frame
+// buffer without double interlace, with user clipping and MSB on off, the setting of every case (vdp1_timing's main.c:
+// TVMR 0, FBCR 2, CMDPMOD with neither bit 10 nor bit 15); the rest is charged as a skipped table. Charging it the
+// polygon's and the sprite's figures cut Daytona USA's attract lists (376 distorted sprites, ~500,000 cycles, past
+// every field change: the race's textures load wrong later) and mic3d's last piece in every 8-bit frame buffer mode.
+//? Scaled and distorted sprites (types 1-3), lines and polylines (5-7), 8-bit frame buffers (TVMR bit 0), double
+//? interlace (FBCR DIE), user clipping (CMDPMOD bit 10) and MSB on (bit 15) have no figure: each waits for a case on
+//? the console's disc (#524). Inside what is charged, slanted parts (the disc's were squares), high speed shrink, end codes
+//? and transparent dots (every sprite case had ECD and SPD set) are charged by the dots walked, as above.
 // The tables VDP1 VRAM holds: they are fetched every 20H bytes and VRAM ends at 7FFFFH (ST-013-R3 5.4). A drawing that
 // has fetched more tables than that without its draw end command has gone round a loop (a table that links back): the
-// console goes on walking it until the frame change, CEF at 0 (4.6, p. 53). With no time a table, the walk on the clock
-// would never reach that change, so the native stops it here and leaves it unfinished until the change or a new start.
+// console goes on walking it until the frame change, CEF at 0 (4.6, p. 53). The native stops it here and leaves it
+// unfinished until the change or a new start, so a loop of skipped tables isn't walked 27,000 times a field.
 //? The tables a loop's parts are drawn again are VDP1_VRAM_TABLES, not the console's count: with half-transparency or
-//? a shadow the picture may differ (the console's count is #428's figure times the field's time).
+//? a shadow the picture may differ (the console's count is the field's time over the loop's).
 constexpr uint32_t VDP1_VRAM_TABLES = 0x80000 / 0x20;
 // The line of the field, counted from V-Blank-IN's, at whose H-Blank-IN the VDP1 changes its frame buffers: after
 // the completion of one line's display that comes after the V-blank IN interrupt (ST-013-R3, System Register Settings
@@ -249,6 +310,16 @@ public:
     int32_t _drawReturn;
     uint32_t pxFrame;
     uint32_t _pxSegment;
+    // The time of the table being drawn past its fetch, in VDP1_COST_UNIT (#428): its part and its lines. Scratch of
+    // one table (the walk reads and draws a table at once).
+    int64_t _drawCost;
+    // The fraction of a cycle the tables so far left over, in VDP1_COST_UNIT: _drawAt is the whole cycles.
+    int64_t _drawFrac;
+    // The line being drawn against the system clipping area (#428): the dots walked before it entered the area, the
+    // dots walked inside it, and where the walk is (LINE_BEFORE, LINE_INSIDE, LINE_LEFT).
+    uint32_t _lineOut;
+    uint32_t _lineIn;
+    uint8_t _lineState;
 
     // --- Methods ---
 
@@ -359,6 +430,10 @@ public:
     void _lineGouraud(const Command& cmd, int32_t x1, int32_t y1, int32_t x2, int32_t y2, const ColorRGB& table1, const ColorRGB& table2);
     bool _preClipped(int32_t tlx, int32_t tly, int32_t blx, int32_t bly, int32_t trx, int32_t try_, int32_t brx, int32_t bry);
     void _drawQuad(const Command& cmd, int32_t tlx, int32_t tly, int32_t blx, int32_t bly, int32_t trx, int32_t try_, int32_t brx, int32_t bry);
+    // A quad's line's time from what its walk met (#428), in VDP1_COST_UNIT.
+    int64_t _lineCost(const Command& cmd, bool textured) const;
+    bool _partTimed(const Command& cmd) const;
+    void _advanceDraw(int64_t cost);
 
     // VDP2 Interaction
     // regs2: the VDP2 registers, nullptr where the JS has none (the test bus)

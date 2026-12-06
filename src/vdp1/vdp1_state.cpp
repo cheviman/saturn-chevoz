@@ -2,9 +2,9 @@
  *    Name:         vdp1_state.cpp
  *    Description:  The VDP1's part of the save state (#264): the frame buffer, the drawing's invariants and the
  *                  per-pixel state, walked in one order for saving and loading (machine/state_io.h).
- *    Version:      0.2.2
+ *    Version:      0.2.3
  *    Created:      29-11-2026
- *    Modified:     04-12-2026
+ *    Modified:     06-12-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -121,11 +121,13 @@ namespace saturn
 		s.io(drawStarted);
 		s.io(drawEnded);
 		s.io(_drawAt);
+		s.io(_drawFrac);   // #428: the cycle's fraction the tables so far left
 		s.io(_drawEndAt);
 		s.io(_drawUntil);
 		s.io(_drawEndCopr);
 		// bus: wiring (machine::reset connects the bus again).
 		// workerMode: configuration (set once at reset, not part of the run's state).
 		// _drawCmd: scratch (a pointer into the command list, rebuilt from the queue on load).
+		// _drawCost, _lineOut, _lineIn, _lineState: scratch of one table's drawing (#428), which the walk does at once.
 	}
 }
