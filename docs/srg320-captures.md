@@ -1,6 +1,6 @@
 # srg320's logic-analyser captures, read against the native emulator
 
-Version 0.1.0, 05-12-2026 (created 05-12-2026). Sebastian Toyos.
+Version 0.1.1, 05-12-2026 (created 05-12-2026). Sebastian Toyos.
 
 srg320 (the author of the Saturn core for MiSTer) published, in
 [srg320/Saturn_hw](https://github.com/srg320/Saturn_hw) (read at commit `ee329ee81be4`), screenshots of a
@@ -49,33 +49,33 @@ The full pulse table is the appendix. The sections below take the accesses one b
 
 | Access | Native | Capture | Verdict | Issue |
 |---|---|---|---|---|
-| CD block register word read (A-bus CS2) | nothing charged | 49.1 samples on the C-bus, 15.5 MCLK | disagree | proposed |
-| CD block data port long read | nothing charged | 81.1 to 84.1 samples, 25.6 to 26.6 MCLK | disagree | proposed, #465 |
-| CD block register writes | nothing charged | 11 samples on the C-bus, A-bus strobes 22 to 23 apart | disagree (small) | proposed |
+| CD block register word read (A-bus CS2) | nothing charged | 49.1 samples on the C-bus, 15.5 MCLK | disagree | #475 |
+| CD block data port long read | nothing charged | 81.1 to 84.1 samples, 25.6 to 26.6 MCLK | disagree | #475, #465 |
+| CD block register writes | nothing charged | 11 samples on the C-bus, A-bus strobes 22 to 23 apart | disagree (small) | #475 |
 | Sound RAM read long | 49.43 | 50.6 MCLK | agree (2.4%) | |
 | Sound RAM writes back to back | hold 34.30 | 32.9 to 33.2 MCLK apart | agree (3.6%) | |
-| Sound RAM write with the bus free | 15.24 | 3.5 MCLK on the C-bus | disagree | proposed |
-| SCSP register write word | nothing charged | B-bus 5.7 MCLK, then the SCSP busy 8.5 to 12.0 | disagree | proposed |
-| SCSP register read word | nothing charged | 64.5 MCLK behind a write | disagree | proposed |
+| Sound RAM write with the bus free | 15.24 | 3.5 MCLK on the C-bus | disagree | #482 |
+| SCSP register write word | nothing charged | B-bus 5.7 MCLK, then the SCSP busy 8.5 to 12.0 | disagree | #476 |
+| SCSP register read word | nothing charged | 64.5 MCLK behind a write | disagree | #476 |
 | SMPC register read | 9.32 | 7.5 MCLK on the C-bus | agree | |
-| SCU register write | 1.00 | 3.5 MCLK on the C-bus | disagree (about 1 cycle, unmeasured) | |
+| SCU register write | 1.00 | 3.5 MCLK on the C-bus | disagree (about 1 cycle, unmeasured) | #481 |
 | VDP1 VRAM read long | 46.21 | 46.4 MCLK | agree (0.4%) | |
 | VDP1 VRAM write long / word | hold 12.20 / 11.12 | 11.1 / 10.2 MCLK | agree (10%) | |
-| VDP1 register write word | hold 0 | same B-bus cycle as a VRAM word write | disagree | proposed |
+| VDP1 register write word | hold 0 | same B-bus cycle as a VRAM word write | disagree | #481 |
 | VDP2 VRAM read long | 40.97 (display off) | 37.6 MCLK | disagree (8%) | #228 |
 | VDP2 VRAM writes back to back | hold 6.07 | 5.7 to 6.0 MCLK apart, and stalls of 7.9 to 9.2 | agree; stalls not modelled | #228 |
 | VDP2 VRAM write word | hold 5.37 | about 4.9 MCLK | agree | |
-| VDP2 register write word | hold 0 | 5.0 MCLK apart back to back | disagree | proposed |
+| VDP2 register write word | hold 0 | 5.0 MCLK apart back to back | disagree | #481 |
 | VDP2 register read | 40.59 | 35.1 to 35.4 MCLK | disagree (13.5%; another register) | |
 | B-bus read: the C-bus held for all of it | one CPU held | CS2 low through the whole B-bus access | agree | #230 |
-| SCU indirect DMA C-bus to B-bus | the CPU never leaves the bus | the master off the C-bus about 45 MCLK an entry | no counterpart | #322, proposed |
-| SCU direct DMA C-bus to B-bus | start immediate | first source read 14.2 MCLK after the start | disagree | #322, proposed |
-| SCU DMA from the A-bus | 1 cycle a unit, source free | one A-bus word every 25 to 29 samples, 15.8 to 17.7 MCLK a long to VDP1/VDP2 | disagree | #322, proposed |
+| SCU indirect DMA C-bus to B-bus | the CPU never leaves the bus | the master off the C-bus about 45 MCLK an entry | no counterpart | #479, #322 |
+| SCU direct DMA C-bus to B-bus | start immediate | first source read 14.2 MCLK after the start | disagree | #479, #322 |
+| SCU DMA from the A-bus | 1 cycle a unit, source free | one A-bus word every 25 to 29 samples, 15.8 to 17.7 MCLK a long to VDP1/VDP2 | disagree | #479, #322 |
 | Low work RAM word read / writes back to back | 8.38 / hold 7.34 | 6.95 MCLK a word | agree | |
-| Low work RAM line fill | 0 | 55.6 MCLK a line | disagree | proposed |
+| Low work RAM line fill | 0 | 55.6 MCLK a line | disagree | #478 |
 | BIOS ROM read word / long | 9.32 / 17.50 | 7.8 / 15.6 MCLK | agree | |
-| Backup RAM read | nothing charged | 7.5 MCLK | disagree | proposed |
-| Slave SH-2 interrupt levels | the slave gets no interrupt | IRL changes at HBLANK, VBLANK-IN, VBLANK-OUT | no counterpart | proposed |
+| Backup RAM read | nothing charged | 7.5 MCLK | disagree | #477 |
+| Slave SH-2 interrupt levels | the slave gets no interrupt | IRL changes at HBLANK, VBLANK-IN, VBLANK-OUT | no counterpart | #480 |
 | CD block side (gate array, SH-1 DMA, A-bus waits) | the board is not on this branch | see below | no counterpart | #465, #469 |
 | Get Hardware Info's answer | 0201/0000/0400 | CR2 0002, CR3 0000 | disagree (CR2) | #456 |
 
@@ -299,20 +299,20 @@ array) and **#469** (the SH-1's DMA cycles).
 
 ## What this proposes
 
-**Issues to open** (proposed here, not opened; each a native gap the captures show, waiting for its
-control):
+**Issues opened** (each a native gap the captures show, waiting for its control; milestone Emulator,
+label needs-console):
 
-1. The native charges nothing for A-bus CS2 accesses (CD block registers and data port): 15.5 MCLK a
+1. #475: the native charges nothing for A-bus CS2 accesses (CD block registers and data port): 15.5 MCLK a
    register word read, 25.6 to 26.6 a data port long read on srg320's console.
-2. The native does not time SCSP register accesses: a write keeps the SCSP busy 16 to 20 MCLK, a read
+2. #476: the native does not time SCSP register accesses: a write keeps the SCSP busy 16 to 20 MCLK, a read
    costs about 42.
-3. Backup RAM reads cost nothing in the native (7.5 MCLK in the capture).
-4. A low work RAM line fill and a fetch from low work RAM cost nothing in the native (55.6 MCLK a line).
-5. SCU DMA: the source read, an SCSP destination, the start latency and the master's hold off the
+3. #477: backup RAM reads cost nothing in the native (7.5 MCLK in the capture).
+4. #478: a low work RAM line fill and a fetch from low work RAM cost nothing in the native (55.6 MCLK a line).
+5. #479: SCU DMA: the source read, an SCSP destination, the start latency and the master's hold off the
    C-bus (with #322).
-6. The slave SH-2 gets no interrupt in the native; its IRL moves at HBLANK, VBLANK-IN and VBLANK-OUT.
-7. VDP1 and VDP2 register writes hold the B-bus 0 in the native.
-8. The sound RAM write's split: 3.5 MCLK with the bus free in the capture, 15.24 in the native, with
+6. #480: the slave SH-2 gets no interrupt in the native; its IRL moves at HBLANK, VBLANK-IN and VBLANK-OUT.
+7. #481: VDP1, VDP2 (and SCU) register writes hold the B-bus 0 in the native.
+8. #482: the sound RAM write's split: 3.5 MCLK with the bus free in the capture, 15.24 in the native, with
    the total of a run of writes right.
 
 **Controls** (ours, on our console; the native changes on their answer, not on these captures):
