@@ -239,6 +239,7 @@ namespace saturn
 	{
 		s.io(v.sample);
 		s.io(v.tCount);
+		s.io(v.tReload);
 		s.ioCount(v.midiOutCount, STATE_MIDI_FIFO_BYTES, "MIDI-OUT FIFO's count");
 		s.io(v.midiOutLeft);
 		s.io(v.dmaInProgress);

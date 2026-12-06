@@ -394,7 +394,10 @@ public:
 
     struct ScspState {
         uint32_t sample;
-        std::array<int32_t, 3> tCount;   // TIMA-TIMC's counts: a write sets one at once (#289, p. 94)
+        std::array<int32_t, 3> tCount;   // TIMA-TIMC's counts
+        // A TIMx write, which the timer's next count loads (the console's measurement, #289); NO_RELOAD when none
+        std::array<int32_t, 3> tReload;
+        static constexpr int32_t NO_RELOAD = -1;
         int32_t midiOutCount;   // bytes in the MIDI-OUT FIFO, the one being sent included (#277)
         double midiOutLeft;     // samples until the byte being sent is out
         bool dmaInProgress;

@@ -147,7 +147,8 @@ namespace machine
 	// Gouraud walk, its two ends' entries and its dots in place of its steps (#285). 26: the VDP2's images carry
 	// their ratio, and the sprite layer is one of them (#294). 27: whether the CD block is the SH-1 board, and the
 	// board's state with it (#465).
-	const uint32_t STATE_VERSION = 27;
+	// 28: a TIMx write's reload, which the timer's next count takes, as the console does (#289).
+	const uint32_t STATE_VERSION = 28;
 	std::vector<uint8_t> saveState();
 	void loadState(const std::vector<uint8_t>& bytes);
 	// The product number a state was saved with, without loading it ("" when the bytes aren't a state).

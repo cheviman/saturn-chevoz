@@ -309,6 +309,7 @@ saturn::SystemBus::SystemBus() {
     // of memory cycles it takes, i.e. the share the 68000 loses (see _scspDma).
     scsp.sample = 0;
     scsp.tCount = {0, 0, 0};
+    scsp.tReload = {ScspState::NO_RELOAD, ScspState::NO_RELOAD, ScspState::NO_RELOAD};
     scsp.midiOutCount = 0;
     scsp.midiOutLeft = 0.0;
     scsp.dmaInProgress = false;
@@ -4550,20 +4551,25 @@ void SystemBus::scspWrite(uint32_t off, uint32_t val, int size)
 		return;
 	}
 	_writeRegBE(scspRam.data(), off, val, size);
-	// TIMA/TIMB/TIMC: THE COUNT STARTS AT THE WRITE (#289). Per ST-077-R2 p. 94, the count starts the moment
-	// TIMA, TIMB and TIMC are programmed, and the request fires when the count reaches FFH, (255 - TIMx) counts
-	// after it (pp. 93-94, Tables 4.33-4.37). Until #289 the write only left a reload that the timer's next count took,
-	// so the first request came one count late: htmlsaturn reverted the count from the write on 28-07-2026 because
-	// Sega Rally's countdown doubled ("3,3 2,2 1,1"), and the cause was the interleave, not this rule: the 68000 saw
-	// the chip once every 2-3 samples. It sees it every sample now (scspRun), and this rule goes back in with it.
-	//? Whether the write also restarts TxCTL's prescaler isn't in the manual: here it runs on from the sample count,
-	//? so the first count after the write comes 1 to 2^t samples after it (t = TxCTL).
+	// TIMA/TIMB/TIMC: THE TIMER'S NEXT COUNT TAKES THE WRITTEN VALUE, AS THE CONSOLE DOES (#289). The manual says
+	// counting starts right after TIMA, TIMB and TIMC are written (ST-077-R2 p. 94), the request
+	// coming when the count reaches FFH, (255 - TIMx) counts after it (pp. 93-94, Tables 4.33-4.37). The console
+	// disagrees by one count, and it wins: sdk/tests/scsp_timers 0.1.0 (06-12-2026, US console, SAROO) timed the first
+	// request after the write at 255.28-255.98 samples for TIMA 00H at TACTL 0, 127.25-128.05 for 80H, 15.37-16.06 for
+	// F0H and 1.29-1.96 for FEH: (255 - TIMx) counts plus the part of a sample up to the first count, never under it.
+	// So the write leaves a reload that the timer's next count loads (and requests on, if it is FFH), and the counts
+	// after it go on to FFH. (A count set at the write that requests on passing FFH to 00H gives the same requests:
+	// this one is chosen as the code htmlsaturn had; nothing a program reads tells them apart.) b6de3b72 set the count
+	// at the write, as p. 94 reads, and the disc read the native one count early (252.24-254.89 for 00H).
+	// The write doesn't restart TxCTL's prescaler: at TACTL 3 the console's 16 writes, half a sample apart, put the
+	// first request 120.47-127.44 samples after it for F0H and 8.32-15.87 for FEH, a whole 8-sample spread (a restart
+	// would give one sample): the first count comes 1 to 2^t samples after the write, as the sample count puts it.
 	// Only a write that reaches TIMx's byte sets the count: a byte written to TxCTL alone sets no TIMx (p. 94:
-	// counting starts after TIMA, TIMB and TIMC are programmed). (Before #277 any write to the word reloaded it.)
+	// counting begins after TIMA, TIMB and TIMC are set). (Before #277 any write to the word reloaded it.)
 	for(int i = 0; i < 3; i++)
 	{
 		const uint32_t tim = 0x419 + i * 2;
-		if(off <= tim && off + size > tim) scsp.tCount[i] = scspRam[tim] & 0xFF;
+		if(off <= tim && off + size > tim) scsp.tReload[i] = scspRam[tim] & 0xFF;
 	}
 	// MOBUF ($407): a byte into the MIDI-OUT FIFO, which cancels the "became empty" interrupt (p. 98, Table 4.38).
 	//? A byte written while the FIFO is full is dropped: the manual says nothing of it.
@@ -4601,7 +4607,8 @@ static constexpr uint32_t SCSP_EACH_SAMPLE = 0x400;   // SCIPD/MCIPD bit 10, one
 // them at 11.2896 MHz / 44.1 kHz, the segment's count split evenly, so none is lost or added: M68k::run carries an
 // instruction's overshoot to the next call). htmlsaturn measured the cost of grain 1 at +0.03 ms per frame
 // (diag/bench-audio.mjs, 27-07-2026). A segment with no sample runs the 68000 alone.
-//? The SH-2 still sees the chip at segment grain: its reads of MCIPD land between two segments' samples.
+//? The SH-2 still sees the chip at segment grain: its reads of MCIPD land between two segments' samples. On the
+//? console its poll counts every sample's bit 10 (scsp_timers: 1,024 in 1,024 samples, the native 366): #515.
 void SystemBus::scspRun(uint32_t samples, int32_t cycles68k, const std::function<void(int32_t)>& run68k)
 {
 	if(samples == 0) { run68k(cycles68k); return; }
@@ -4658,7 +4665,9 @@ void SystemBus::scspTick(uint32_t samples)
 			uint32_t control = scspRam[0x418 + i * 2] & 0x7;
 			if(!(s.sample & ((1 << control) - 1)))
 			{
-				s.tCount[i] = (s.tCount[i] + 1) & 0xFF;
+				// The count after a TIMx write loads it (scspWrite, the console's measurement, #289)
+				if(s.tReload[i] >= 0) { s.tCount[i] = s.tReload[i]; s.tReload[i] = ScspState::NO_RELOAD; }
+				else s.tCount[i] = (s.tCount[i] + 1) & 0xFF;
 				if(s.tCount[i] == 0xFF) _scspSetPending(0x40 << i);   // Timer i
 			}
 		}
