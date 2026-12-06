@@ -1,9 +1,9 @@
 /**
  *    Name:         vdp1.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.10
+ *    Version:      0.1.11
  *    Created:      17-11-2026
- *    Modified:     04-12-2026 (#294: the sprite layer's dots published for the VDP2's composition)
+ *    Modified:     06-12-2026 (#428: the drawing's time, from the console's figures)
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -28,6 +28,32 @@
 #include <algorithm>
 #include <string>
 #include <vector>
+
+// Where a quad's line's walk is against the system clipping area (_pixelDraw, _lineCost; #428): before it entered,
+// inside, or left after being inside.
+#define LINE_BEFORE	0
+#define LINE_INSIDE	1
+#define LINE_LEFT	2
+// CMDPMOD (ST-013-R3 6.3, p. 79): Pclp, bit 11, pre-clipping disabled; the colour calculation, bits 2-0, whose
+// shadow (001B), half-transparency (011B) and Gouraud + half-transparency (111B) read the frame buffer's dot (6.4).
+#define PMOD_PCLP	0x0800
+#define PMOD_CC		0x0007
+#define CC_SHADOW	0x1
+#define CC_HALF_TRANS	0x3
+#define CC_GOURAUD_HALF_TRANS	0x7
+// The colour mode, CMDPMOD bits 5-3: mode 1 reads a colour lookup table (6.5, p. 89).
+#define PMOD_COLOR_MODE_SHIFT	3
+#define PMOD_COLOR_MODE_MASK	0x7
+#define COLOR_MODE_LOOKUP	1
+// CMDCTRL's command, bits 3-0 (7.1): a polygon; 0-3 are sprites.
+#define CTRL_COMMAND	0x000F
+#define COMMAND_POLYGON	0x4
+#define COMMAND_NORMAL_SPRITE	0x0
+// CMDPMOD's user clipping enable (bit 10) and MSB on (bit 15) (p. 79), and a 16-bit frame buffer's bytes a dot (TVMR
+// bit 0 at 0, 4.1, p. 36): what #428's disc never set or always had, so _partTimed asks for them.
+#define PMOD_USER_CLIP	0x0400
+#define PMOD_MSB_ON	0x8000
+#define FB_BYTES_16BPP	2
 #include <array>
 #include <functional>
 #include <sstream>
@@ -117,7 +143,12 @@ Vdp1::Vdp1(SystemBus* bus)
 	  _drawGuard(0),
 	  _drawReturn(-1),
 	  pxFrame(0),
-	  _pxSegment(0)
+	  _pxSegment(0),
+	  _drawCost(0),
+	  _drawFrac(0),
+	  _lineOut(0),
+	  _lineIn(0),
+	  _lineState(0)
 {
 }
 
@@ -450,6 +481,7 @@ void Vdp1::_beginDrawing(int64_t now)
 {
 	this->_activeDraw = false;
 	this->_drawAt = now;
+	this->_drawFrac = 0;
 	this->_drawEndAt = -1;
 	this->drawStarted = now;
 	this->drawEnded = -1;
@@ -513,6 +545,15 @@ void Vdp1::walkTo(int64_t now)
 	}
 }
 
+
+// A table's time, in VDP1_COST_UNIT, past _drawAt: the whole cycles move _drawAt, the fraction is kept for the next
+// (#428: a table is 16.471 cycles).
+void Vdp1::_advanceDraw(int64_t cost)
+{
+	this->_drawFrac += cost;
+	this->_drawAt += this->_drawFrac / VDP1_COST_UNIT;
+	this->_drawFrac %= VDP1_COST_UNIT;
+}
 
 // --- The composing thread's copies (#441) ---
 
@@ -805,12 +846,13 @@ void Vdp1::_refreshState()
 // ENDR and the pseudo draw continuation still wait (the paragraph below).
 //
 // SINCE #387 the walk runs on the system clock: each table's fetch starts at _drawAt, the cycle the tables before it
-// took (VDP1_FETCH_CYCLES a table, VDP1_DOT_CYCLES a dot walked), and the walk stops at `until`, the next frame change,
+// took (#428's figures: VDP1_TABLE_COST a table and what _drawQuad charges its lines, vdp1.h), and the walk stops at
+// `until`, the next frame change,
 // so what a change cuts is never drawn, and walkTo calls it with `until` just past the clock: a table is read when its
 // fetch starts. The dots of a table are put then, ahead of the clock by its own time at most (a host grain: the
 // console puts them one at a time); COPR moves with each fetch, and CEF and the draw end interrupt come on the end's
 // cycle (EV_VDP1_END). ENDR still does nothing (an issue of its own).
-//!wip, 03-12-2026
+//!wip, 06-12-2026
 bool Vdp1::_drawCommands(double budget, int64_t until)
 {
 	const bool timed = until != INT64_MAX;
@@ -856,7 +898,7 @@ bool Vdp1::_drawCommands(double budget, int64_t until)
 			return false;
 		}
 		if(timed) this->_setReg(VDP1_COPR, static_cast<uint16_t>((addr >> 3) & 0xFFFF));   // its fetch starts now
-		const uint32_t dotsBefore = this->_pxSegment;
+		this->_drawCost = 0;
 		// Budget exhausted and the list did NOT finish: the state is saved and we exit WITHOUT
 		// raising CEF and WITHOUT Draw End, which is correct — CEF is set when
 		// the draw-end command has been FETCHED, and it has not been fetched yet.
@@ -950,7 +992,8 @@ bool Vdp1::_drawCommands(double budget, int64_t until)
 				else addr = (addr + 0x20);
 				break;
 		}
-		if(timed) this->_drawAt += VDP1_FETCH_CYCLES + static_cast<int64_t>(this->_pxSegment - dotsBefore) * VDP1_DOT_CYCLES;
+		// The table's fetch and what it drew (#428): the next fetch starts then.
+		if(timed) this->_advanceDraw(VDP1_TABLE_COST + this->_drawCost);
 	}
 
 	// On the system clock the draw end command is fetched at _drawAt, and CEF, COPR and the interrupt come at the end
@@ -958,7 +1001,7 @@ bool Vdp1::_drawCommands(double budget, int64_t until)
 	if(timed)
 	{
 		this->_drawAddr = addr; this->_drawReturn = addrReturn;
-		this->_drawEndAt = this->_drawAt + VDP1_FETCH_CYCLES;
+		this->_drawEndAt = this->_drawAt + (this->_drawFrac + VDP1_TABLE_COST) / VDP1_COST_UNIT;
 		this->_drawEndCopr = static_cast<uint16_t>((addr >> 3) & 0xFFFF);
 		this->bus->plan->scheduleIn(EV_VDP1_END, this->_drawEndAt);
 		// The master may be running a segment past it (a PTMR write's walk): it is cut there (stepsBlock).
@@ -1752,6 +1795,18 @@ void Vdp1::_drawLine(const Command& cmd, int32_t x1, int32_t y1, int32_t x2, int
 // cut the line when the texture's 2 end-codes were detected.
 bool Vdp1::_pixelDraw(int32_t x, int32_t y, int32_t i)
 {
+	// The line's walk against the system clipping area, for its time (_lineCost, #428).
+	if(this->_lineState != LINE_LEFT)
+	{
+		const bool inside = !this->_sysClipped(x, y);
+		if(this->_lineState == LINE_BEFORE)
+		{
+			if(inside) { this->_lineState = LINE_INSIDE; this->_lineIn = 1; }
+			else this->_lineOut++;
+		}
+		else if(inside) this->_lineIn++;
+		else this->_lineState = LINE_LEFT;
+	}
 	// Gouraud: dot i's entry on the line's walk (_gouraudStep, #285)
 	if(this->_drawGrd)
 	{
@@ -1807,11 +1862,61 @@ bool Vdp1::_preClipped(int32_t tlx, int32_t tly, int32_t blx, int32_t bly, int32
 	return false;
 }
 
+// Whether the console's disc drew parts like this one (#428, vdp1.h): a polygon or a normal sprite, into a 16-bit
+// frame buffer without double interlace (the geometry _configureGeometry latched), user clipping and MSB on off.
+bool Vdp1::_partTimed(const Command& cmd) const
+{
+	const uint32_t kind = cmd.ctrl & CTRL_COMMAND;
+	if(kind != COMMAND_POLYGON && kind != COMMAND_NORMAL_SPRITE) return false;
+	if(this->_fbBpp != FB_BYTES_16BPP || this->_interlaced != 1) return false;
+	return (cmd.pmod & (PMOD_USER_CLIP | PMOD_MSB_ON)) == 0;
+}
+
+// A quad's line's time (#428, vdp1.h's figures), from what _pixelDraw met on its walk: the longer of its two times
+// over the dots walked; with pre-clipping on (Pclp 0) the dots before the area aren't walked and a line that never
+// enters costs VDP1_LINE_OUTSIDE_COST; a line that left the area is not walked further.
+int64_t Vdp1::_lineCost(const Command& cmd, bool textured) const
+{
+	const bool preClip = (cmd.pmod & PMOD_PCLP) == 0;
+	const uint32_t cc = cmd.pmod & PMOD_CC;
+	const bool readsDot = cc == CC_SHADOW || cc == CC_HALF_TRANS || cc == CC_GOURAUD_HALF_TRANS;
+	if(this->_lineState == LINE_BEFORE && preClip) return VDP1_LINE_OUTSIDE_COST;
+	const int64_t dots = static_cast<int64_t>(this->_lineIn) + (preClip ? 0 : static_cast<int64_t>(this->_lineOut));
+	const int64_t front = (textured ? VDP1_SPRITE_FRONT_COST : VDP1_POLYGON_FRONT_COST) + VDP1_FRONT_DOT_COST * dots;
+	const int64_t back = VDP1_LINE_COST + (readsDot ? VDP1_READ_DOT_COST : VDP1_DOT_COST) * dots;
+	int64_t cost = std::max(front, back);
+	if(preClip && this->_lineOut > 0) cost += VDP1_LINE_ENTER_COST;
+	if(this->_lineState == LINE_LEFT) cost += VDP1_LINE_EXIT_COST;
+	return cost;
+}
+
 // Rasterizes the quad (tl, bl, tr, br) sampling the texture per scanline with
 // affine interpolation (edge-walking), plus gouraud. Ported from drawQuad().
+// Its time goes to _drawCost (#428): the part's, its tables' (lookup, Gouraud) and each line's (_lineCost), only when
+// the console measured parts like it (_partTimed); any other part costs its table only (vdp1.h).
 void Vdp1::_drawQuad(const Command& cmd, int32_t tlx, int32_t tly, int32_t blx, int32_t bly, int32_t trx, int32_t try_, int32_t brx, int32_t bry)
 {
-	if(this->_preClipped(tlx, tly, blx, bly, trx, try_, brx, bry)) return;
+	const bool textured = (cmd.ctrl & CTRL_COMMAND) != COMMAND_POLYGON;
+	const bool gouraudTable = (cmd.pmod & 0x4) != 0;
+	const bool timed = this->_partTimed(cmd);
+	if(timed)
+	{
+		this->_drawCost += VDP1_PART_COST;
+		if(textured && ((cmd.pmod >> PMOD_COLOR_MODE_SHIFT) & PMOD_COLOR_MODE_MASK) == COLOR_MODE_LOOKUP)
+			this->_drawCost += VDP1_LOOKUP_TABLE_COST;
+		if(gouraudTable) this->_drawCost += VDP1_GOURAUD_TABLE_COST;
+	}
+
+	// Wholly outside the system clipping area: nothing is drawn. With pre-clipping on, each of its lines costs
+	// VDP1_LINE_OUTSIDE_COST; with it off the lines are walked dot by dot (below), drawing nothing.
+	if(!(cmd.pmod & PMOD_PCLP) && this->_preClipped(tlx, tly, blx, bly, trx, try_, brx, bry))
+	{
+		const int32_t left = this->_iterateLine(tlx, tly, blx, bly, false, nullptr);
+		const int32_t right = this->_iterateLine(trx, try_, brx, bry, false, nullptr);
+		if(timed && left != 0x7FFFFFFF && right != 0x7FFFFFFF)
+			this->_drawCost += static_cast<int64_t>(std::max(left, right)) * (VDP1_LINE_OUTSIDE_COST + (gouraudTable ? VDP1_GOURAUD_LINE_COST : 0));
+		return;
+	}
 
 	this->_charWidth = ((cmd.size >> 8) & 0x3F) * 8;
 	this->_charHeight = cmd.size & 0xFF;
@@ -1877,7 +1982,9 @@ void Vdp1::_drawQuad(const Command& cmd, int32_t tlx, int32_t tly, int32_t blx, 
 		}
 
 		this->_drawTexLength = length;
+		this->_lineOut = 0; this->_lineIn = 0; this->_lineState = LINE_BEFORE;
 		this->_drawLine(cmd, xL, yL, xR, yR, true, static_cast<int32_t>(stepTexY * i), stepTexX);
+		if(timed) this->_drawCost += this->_lineCost(cmd, textured) + (gouraud ? VDP1_GOURAUD_LINE_COST : 0);
 	}
 }
 
