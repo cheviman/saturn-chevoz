@@ -1,9 +1,9 @@
 /**
  *    Name:         system_bus.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.3.3
+ *    Version:      0.3.4
  *    Created:      17-11-2026
- *    Modified:     03-12-2026
+ *    Modified:     06-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -655,6 +655,9 @@ namespace
 	constexpr uint32_t SCU_T1MD_MD = 0x100;     // bit 8, 1: only on the lines timer 0 designates
 	constexpr uint32_t SCU_IMS = 0xA0;   // Interrupt Mask Register (Figure 3.21, p. 57)
 	constexpr uint32_t SCU_IST = 0xA4;   // Interrupt Status Register (Figure 3.22, p. 58)
+	constexpr uint32_t SCU_AIACK = 0xA8;         // A-Bus Interrupt Acknowledge (Figure 3.23, p. 61)
+	constexpr uint32_t SCU_AIACK_BYTES = 4;      // a long word (Table 3.1, p. 40)
+	constexpr uint32_t SCU_AIACK_BIT = 0x1;      // bit 0, the only one Figure 3.23 names
 }
 
 // Fires an SCU interrupt: marks the status and, if it is not masked
@@ -679,9 +682,11 @@ void saturn::SystemBus::_scuIrq(int bit, uint8_t level, uint8_t vector)
 	//? The IST bit stays 1 once the SH-2 takes the interrupt, until the program writes 0 to it. Whether the SCU's
 	//? acknowledge clears it is not in the manual; the bulletin (item 07) forbids writing IST at all, which would
 	//? leave a handler no way to clear it. Open in #284.
-	//? The A-bus interrupt acknowledge (AIACK, 25FE00A8H, p. 61) is not modelled: after an A-bus interrupt is
-	//? accepted the manual has A-bus interrupts ineffective until the program sets AIACK to 1, and its initial value
-	//? is 0. Here every A-bus interrupt IMS bit 15 lets through is delivered (#288).
+	//? The A-bus interrupt acknowledge's hold (AIACK, 25FE00A8H, p. 61) is not modelled: after an A-bus interrupt is
+	//? accepted the manual has A-bus interrupts ineffective until the program writes 1 to AIACK. Not measured: on the
+	//? console with SAROO the CD block's request never reached IST or the SH-2 (#288's scu_aiack, 06-12-2026), so the
+	//? hold could not be seen. Here every A-bus interrupt IMS bit 15 lets through is delivered. What AIACK reads is
+	//? the console's since #288 (_scuAiack).
 	uint32_t imr = this->_readRegBE(this->scuRegs.data(), SCU_IMS, 4);
 	if (!(imr & SystemBus::_scuMaskBit(bit)))
 	{
@@ -701,6 +706,22 @@ void saturn::SystemBus::_scuIrq(int bit, uint8_t level, uint8_t vector)
 uint32_t SystemBus::_scuMaskBit(int bit)
 {
 	return static_cast<uint32_t>(1) << ((bit >= SCU_IST_EXTERNAL_FIRST) ? SCU_IMS_ABUS_BIT : bit);
+}
+
+// What a read of AIACK (25FE00A8H) gives: the console's, not what was written (#288). The manual has bit 0 read and
+// written (Table 3.9, p. 61); the console, with SAROO in the CD block's place (scu_aiack 0.2.0, 06-12-2026, twice):
+// a write of 1 or 0 with the A-bus's request down read 0 every time, at the program's start too, and bit 0 read 1
+// only while the A-bus's request was up and IMS bit 15 open, with no write before; with IMS bit 15 masked it read 0.
+// So bit 0 is the A-bus's request let through by IMS. The A-bus's one source here is the CD block (HIRQ & HIRQ_MASK,
+// as SAROO's FPGA drives its line too: SS_IRQ in its FPGA/SSMaster.v). A write is kept in scuRegs and not read back.
+//? Whether the last write gates it is not measured: every step that read 1 came after a write of 1 (#288).
+//? Bits 1-31 read 0 on the console with the request down (0.1.0's full reads); with it up only bit 0 was shown.
+uint32_t SystemBus::_scuAiack()
+{
+	const uint32_t ims = this->_readRegBE(this->scuRegs.data(), SCU_IMS, 4);
+	const bool request = (this->cdHirq & this->cdHirqMask) != 0;
+	const bool open = (ims & (static_cast<uint32_t>(1) << SCU_IMS_ABUS_BIT)) == 0;
+	return (request && open) ? SCU_AIACK_BIT : 0;
 }
 
 // Takes back the requests of `bits` (IST bits) the SH-2 has not served yet (#275). The SCU's request to the CPU is
@@ -5510,6 +5531,13 @@ uint32_t SystemBus::_mmioReadDevice(uint32_t a, int size)
 			uint8_t dsta[SCU_DSTA_BYTES];
 			this->_writeRegBE(dsta, 0, this->_scuDsta(), SCU_DSTA_BYTES);
 			return this->_readRegBE(dsta, offScu - SCU_DSTA, size);
+		}
+		// AIACK reads the A-bus's request as IMS lets it through, not what was written (#288).
+		if(offScu >= SCU_AIACK && offScu + size <= SCU_AIACK + SCU_AIACK_BYTES)
+		{
+			uint8_t aiack[SCU_AIACK_BYTES];
+			this->_writeRegBE(aiack, 0, this->_scuAiack(), SCU_AIACK_BYTES);
+			return this->_readRegBE(aiack, offScu - SCU_AIACK, size);
 		}
 		return this->_readRegBE(this->scuRegs.data(), offScu, size);
 	}

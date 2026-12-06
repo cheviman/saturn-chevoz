@@ -1,9 +1,9 @@
 /**
  *    Name:         system_bus.h
  *    Description:  Sega Saturn System Bus (memory map, MMIO, SCU, SMPC, CD Block, SCSP, VDP); a line-for-line port of htmlsaturn's bus.js.
- *    Version:      0.1.10
+ *    Version:      0.1.11
  *    Created:      16-11-2026
- *    Modified:     03-12-2026
+ *    Modified:     06-12-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -619,6 +619,8 @@ public:
     void _scuDmaEnd(int level);
     // DSTA as a read gives it (#346): the levels in operation and on standby, from scuDmaRuns.
     uint32_t _scuDsta();
+    // AIACK as a read gives it (#288): the A-bus's request let through by IMS bit 15, as the console reads it.
+    uint32_t _scuAiack();
     // EV_SCU_DMA: the transfers whose time is up raise their end interrupt (#326).
     void scuDmaEvent();
     void _scuDmaPerEvent(int factor);
