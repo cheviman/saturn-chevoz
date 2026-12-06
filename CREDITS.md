@@ -107,6 +107,17 @@ Not GPL: BSD-3, compatible with distribution inside a GPL program, as are the co
   - **dr_flac** (David Reid, in `include/dr_libs`): public domain or MIT-0.
   - **zstd 1.5.7** (Meta): BSD (dual BSD / GPLv2).
 
+## Sega-Saturn-CDB-Emulator — the CD block's SH-1 board (#464)
+
+Not GPL: BSD-3, compatible with distribution inside a GPL program.
+
+- **Sega-Saturn-CDB-Emulator** (a vendored copy in `third_party/cdblock`, commit `303de90`): the CD block's board,
+  the SH7034 with its on-chip modules, the interface chip, the buffer DRAM, the MPEG card, the drive link and a
+  disc drive. https://github.com/LysergicWarp/Sega-Saturn-CDB-Emulator, BSD-3-Clause (LysergicWarp). Its instruction
+  handlers derive from MAME's SH core, BSD-3 (David Haywood; Juergen Buchmueller, R. Belmont): its
+  `MAME-NOTICE.txt`. Its `LICENSE`, `CREDITS.md` and `MAME-NOTICE.txt` are kept beside it; `VENDORED.md` says what
+  was copied, what was left out and the one local change. Not linked into chevoz yet (#465).
+
 ## What is NOT distributed
 
 The Sega Saturn **BIOS** and the **games' disc images** are the property of their respective owners

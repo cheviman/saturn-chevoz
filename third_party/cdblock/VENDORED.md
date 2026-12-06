@@ -1,0 +1,39 @@
+# The vendored CD block board
+
+Our note, not the library's. The rest of this folder is LysergicWarp's **Sega-Saturn-CDB-Emulator**
+(https://github.com/LysergicWarp/Sega-Saturn-CDB-Emulator, BSD-3-Clause: `LICENSE`, `CREDITS.md`,
+`MAME-NOTICE.txt`), copied on 05-12-2026 (#464) from commit **303de90f1c328f23ceb1102645183b402802d131**
+(30-11-2026, "Accept a decided request at the end of another's entry, and test the wait's corner cases").
+
+## Why a copy and not a submodule
+
+The other libraries in `emu/third_party` are submodules. This one is not, because of the clean room
+(`docs/cleanroom.md`): the upstream tree holds, beside the board, material about Sega's CD block firmware itself
+(its Python harness carries per-revision code listings of the firmware, `cdblock/cdb10[456]-code.txt` and
+`ygr022-code.txt`; its firmware tests and example extensions work on that firmware; its README's terms come from
+it). A submodule would check all of that out on the implementation side, where our own firmware (#466) is written
+from `spec/cdblock` alone. A copy carries only what the native builds and tests.
+
+## What is here, and what is left out
+
+- Here, unchanged unless listed below: `include/`, `src/`, `tests/emulator/` (the C++ tests: hand-encoded SH-1
+  programs, no firmware ROM), `CMakeLists.txt` (the static library `cdblock`, which `emu/CMakeLists.txt` adds),
+  `.clang-format`, `LICENSE`, `CREDITS.md`, `MAME-NOTICE.txt`.
+- Left out: `README.md`, `cdblock/` (the Python harness), `tests/firmware/`, `examples/`, `scripts/`, `dumps/`,
+  `Makefile`, `Dockerfile`, `.clang-tidy`, `.gitignore`, `.gitattributes` (the repository's own applies: LF).
+  The README documents the library's API and model and is read upstream at the commit above; `include/cdblock.h`
+  documents every call itself.
+- Comments in `src/` and `tests/emulator/` also describe, in places, what the firmware does (the library was made
+  to run it). They are the library's, not `spec/`'s: #466 does not take the firmware's behaviour from them.
+
+## Local changes
+
+- `tests/emulator/board.cpp`: the helper `exchange(const Board &, const std::vector<cdblock_strobe> &)` is
+  `link_exchange`. With MSVC (19.50) the unqualified call `exchange(b, standard)` finds `std::exchange` by
+  argument-dependent lookup (a `std::vector` argument), whose template is the better match for a non-const
+  `Board`, and the file does not compile (C2679). Renamed, the 146 tests pass. Offered upstream as LysergicWarp/Sega-Saturn-CDB-Emulator#23.
+
+## Updating
+
+Copy the same folders from a newer commit, apply the local changes above unless upstream has them, update the
+commit here, and run `ctest -R cdblock` on the three platforms.
