@@ -4,12 +4,13 @@
  *                  reach them: the timers' rates and periods, the interrupt bits, SCIRE/MCIRE, the CPU bit, SCILV's
  *                  levels, the SCU's Sound Request, MIDI-IN empty and MIDI-OUT's FIFO. A first draft came from the
  *                  local worker against an exact spec and a check that built and ran it; it was read and fixed here.
- *                  #289: a TIMx write starts the count (the first request (255 - TIMx) counts after it), and the
- *                  sound CPU, run sample by sample with the chip (scspRun), sees one SCIPD bit 10 edge per sample;
- *                  the control runs the same CPU after the whole segment, as the native did, and sees one.
- *    Version:      0.2.0
+ *                  #289: a TIMx write is taken by the timer's next count (the first request (255 - TIMx) counts
+ *                  after that one, as the console measured it), and the sound CPU, run sample by sample with the
+ *                  chip (scspRun), sees one SCIPD bit 10 edge per sample; the control runs the same CPU after the
+ *                  whole segment, as the native did, and sees one.
+ *    Version:      0.3.0
  *    Created:      28-11-2026
- *    Modified:     02-12-2026
+ *    Modified:     06-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "scsp_harness.h"
@@ -105,10 +106,11 @@ static void tmrClearBit(SystemBus* b, int regOff, int bit)
 }
 
 // Tables 4.33-4.37 (p. 92-94): TxCTL t counts once every 2^t samples; the request comes when the count reaches FFH,
-// (255 - TIMx) counts after the write, and again every 256 counts after it (Table 4.37's longest time at TIMx 00H).
-// The count starts at the write (p. 94, #289); its first count comes 1 to 2^t samples after it (the prescaler's
-// phase, //? in scspWrite), so the request is at (254 - TIMx) * 2^t + 1 to (255 - TIMx) * 2^t samples. The code before
-// #289 started at the count after the write and gave (255 - TIMx) * 2^t + 1 to (256 - TIMx) * 2^t: it fails.
+// and again every 256 counts after it (Table 4.37's longest time at TIMx 00H). The window is the console's, not p. 94's
+// "counting begins immediately": sdk/tests/scsp_timers 0.1.0 (06-12-2026) timed the first request (255 - TIMx) counts
+// after the first count that follows the write (TACTL 0, TIMA 00H: 255.28-255.98 samples; TACTL 3, F0H: 120.47-127.44),
+// the prescaler running on through the write. So the request is at (255 - TIMx) * 2^t + 1 to (256 - TIMx) * 2^t
+// samples after it. The count set at the write (b6de3b72, as p. 94 reads) gave one count less: it fails (#289).
 static void run_tmr_period_p93()
 {
 	bool ok = true;
@@ -124,8 +126,8 @@ static void run_tmr_period_p93()
 			tmrWriteWord(b, tmrTimOff(i), static_cast<uint16_t>((t << 8) | TIM_START));
 
 			const int period = 256 * (1 << t);
-			const int firstLo = (254 - TIM_START) * (1 << t) + 1;
-			const int firstHi = (255 - TIM_START) * (1 << t);
+			const int firstLo = (255 - TIM_START) * (1 << t) + 1;
+			const int firstHi = (256 - TIM_START) * (1 << t);
 
 			int reqs[3] = { -1, -1, -1 };
 			int count = 0;
