@@ -1,9 +1,9 @@
 /**
  *    Name:         machine.cpp
  *    Description:  The emulated console as one machine (machine.h), moved out of headless.cpp as it was (#261).
- *    Version:      0.4.7
+ *    Version:      0.4.8
  *    Created:      29-11-2026
- *    Modified:     06-12-2026 (#294: the sprite layer among the VDP2's images)
+ *    Modified:     07-12-2026 (#515: the SH-2s' segments end at every SCSP sample)
  *    Author:       Sebastian Toyos
  */
 
@@ -85,6 +85,20 @@ namespace machine
 	static double remainder68k = 0;
 	bool m68kDied = false;
 
+	// The SH-2s see the SCSP at sample grain (#515): every segment ends at the next sample, so the chip steps between
+	// the CPUs' cycles. False cuts the segments at the scheduler's events only, as before #515: the tests' control.
+	bool scspSampleGrain = true;
+
+	// The SH-2 cycles from the clock's position to the SCSP's next sample: the cycle at which advancePeripherals's
+	// count of samples reaches the next whole one. At least 1, so a remainder the doubles left a hair short of a whole
+	// sample ends in a 1-cycle segment and not in an empty one.
+	static int64_t cyclesToNextSample()
+	{
+		const double hz = static_cast<double>(bus.clockHz());
+		const double cycles = std::ceil((1.0 - remainderSamples) * hz / HZ_AUDIO);
+		return std::max<int64_t>(1, static_cast<int64_t>(cycles));
+	}
+
 	// ============================================================================
 	//   ORCHESTRATION PORTED FROM index.html (without the UI). Faithful copies of:
 	//   stepsBlock / correrInterleaved / runFrame / reset.
@@ -95,6 +109,13 @@ namespace machine
 	{
 		bus.segmentCut = false;   // the segment's end was read from the queue just now
 		cpu->idle = false; if(cpuSlave) cpuSlave->idle = false;   // re-evaluate idle every chunk: the other CPU/DMA may have touched the polled memory
+		// And re-prove it inside the chunk (#515): the idle loop's proof is two passes with the same state, and the pass
+		// that straddles the chunk's start read the polled memory before the chips stepped. Compared against the
+		// snapshot taken before the cut, that pass proved the loop idle with the read it made before the SCSP's sample,
+		// and the CPU jumped the whole chunk without reading again: tests/machine/scsp_sample_grain's master missed 8
+		// of 7,371 bit 10 edges, each where an event cut the chunk a cycle before a sample. The next back-branch now
+		// takes a fresh snapshot, and only a pass made wholly inside the chunk proves the loop idle.
+		cpu->idleBackPC = -1; if(cpuSlave) cpuSlave->idleBackPC = -1;
 		// By CYCLES, not by steps (faithful copy of index.html: see the long comment there).
 		// It is counted RELATIVE: the cycle counter goes back to zero on cpu.reset(), and against an
 		// absolute target that reset left the while spinning. The `d <= 0` covers the CPU
@@ -446,6 +467,19 @@ namespace machine
 			// a fixed chunk of 1700 cycles, but now its length is decided by the HARDWARE (when
 			// the next line is due, the next VBlank...), not by a constant.
 			int64_t until = std::min(plan.nextCycle(), frameEnd);
+			// THE SH-2S SEE THE SCSP AT SAMPLE GRAIN (#515). The segment ends at the chip's next sample too (609.39
+			// SH-2 cycles apart at 26.8741 MHz / 44.1 kHz, ST-077-R2's sampling rate, p. 92): both SH-2s run their share of
+			// the line between two samples, and the chip steps (advancePeripherals) before they run on. A segment
+			// to the next event held 2-3 samples, all stepped after the CPUs had run it: a master polling MCIPD and
+			// clearing bit 10 through MCIRE ("one interrupt each sample", p. 98, Table 4.38) counted one edge a
+			// segment, 366 in 1,024 samples on sdk/tests/scsp_timers, where the console counts 1,024 (06-12-2026,
+			// SAROO); its first timer request spread over 253.69-258.01 samples after the TIMA write, the console's
+			// over 255.28-255.98. A timer's or bit 10's request reaches the SCU (Sound Request) at its sample too.
+			// The other way, bringing the chip up to an SH-2's cycle when it reads or writes it, was not taken: the
+			// master runs its segment before the slave does, so a chip brought up to the master's cycle stands in
+			// the slave's future, and the chip's catch-up runs the 68000 too (they share sound RAM and the
+			// registers). The CD, the SMPC and the CD block's board step at the same cuts (advancePeripherals).
+			if(scspSampleGrain) until = std::min(until, plan.cycle + cyclesToNextSample());
 			int64_t segment = until - plan.cycle;
 			if(segment > 0)
 			{
