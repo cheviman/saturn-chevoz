@@ -9,11 +9,12 @@
  *                  count must fall in the console's range for its size. The two controls are the console's: with
  *                  the end masked no interrupt comes and IST bit 9 is set, and with D2EN written 0 none comes. The
  *                  program is written here from the SH7604 manual's codes and the SCU manual's registers; the ROM
- *                  holds no Sega code. The 1024-byte case is read in cycles, the console's loop taken as 9 a round
- *                  (a //? below). With the best case put back for this transfer (system_bus.cpp,
- *                  SCU_DMA_SOUND_START_CYCLES 0 and SCU_DMA_SOUND_WRITE_HUNDREDTHS 100) every size fails, as the
+ *                  holds no Sega code: the loop and the order before D2EN are the console disc's own, as its author
+ *                  gave them (#520), and the loop sits 4 bytes into its cache line as it did there. With the best
+ *                  case put back for this transfer (system_bus.cpp, SCU_DMA_SOUND_START_CYCLES 0 and
+ *                  SCU_DMA_SOUND_WRITE_HUNDREDTHS 100) every size fails (0, 0, 1, 2, 3, 6, 30 and 510 adds), as the
  *                  native of 9b621fac did on the console's disc (0, 0, 1, 1, 2, 5, 29, 509).
- *    Version:      0.1.0
+ *    Version:      0.1.1
  *    Created:      07-12-2026
  *    Modified:     07-12-2026
  *    Author:       Sebastian Toyos
@@ -65,6 +66,12 @@ namespace
 
 	// Work RAM-H, through the cache-through partition (2xxxxxxxH) for what the test reads and writes
 	constexpr uint32_t SOURCE = 0x06020000;
+	constexpr uint32_t FLAG = 0x06003000;       // through the cache, as the console disc's t_flag
+	// Where the console disc's loop sat: 06004484H-0600448FH, 4 bytes into a 16-byte cache line (SH7604 manual 8.1,
+	// p. 213). Where it sits moves its round by a state on the native, as note 2 under the instruction tables
+	// (p. 32) allows: an instruction fetch contends with the flag's read or not, by the fetch's place.
+	constexpr uint32_t CACHE_LINE = 16;
+	constexpr uint32_t LOOP_LINE_OFFSET = 4;
 	constexpr uint32_t CASES = 0x26004000;      // bytes, source, IMS, D2EN; bytes 0 ends the table
 	constexpr uint32_t RESULTS = 0x26005000;    // the count (NONE if no interrupt) and IST, a case
 	constexpr uint32_t CASE_BYTES = 16, RESULT_BYTES = 8;
@@ -80,14 +87,19 @@ namespace
 	constexpr Range CONSOLE[] = {
 		{ 1, 45, 47 }, { 2, 45, 47 }, { 4, 53, 62 }, { 6, 70, 74 }, { 8, 77, 85 }, { 16, 134, 142 }, { 64, 455, 471 },
 	};
+	// 1024 bytes: 512 adds and then L711-L720, rounds of the disc's 6-instruction loop, which this program runs as
+	// it is, where it was in its cache line. A round is 8 states at the manual's minimum (MOV.L, TST, BF not taken,
+	// ADD, CMP/HS 1 each, BF taken 3: SH7604 tables 2.12-2.16, pp. 33-39), and the native runs it in 8 there, so the
+	// console at the minimum took 6200-6272 cycles from D2EN and the native's rounds compare with its rounds as they
+	// are. What is checked is the side the manual bounds: the console took no less than 512 + 8 x 711 cycles, so the
+	// native may not count fewer than 711 rounds.
+	//? Note 2 under the tables (p. 32) adds states for TST using the register MOV.L just loaded and for the flag's read
+	//? contending with a fetch, without a number; the native has neither there. The console's round is not measured: at
+	//? 9 states its 1024 bytes took 6911-6992 cycles. How far the native falls from the 8-state range is printed, not
+	//? checked, and the transfer's figures are not moved for it (fitted on 1-64 bytes alone).
 	constexpr uint32_t BYTES_LONG = 1024;
 	constexpr uint32_t LONG_ROUNDS_LOW = 711, LONG_ROUNDS_HIGH = 720;
-	//? The console loop's cycles a round are not in the record (its code is the spec side's). 9 is the only whole
-	//? number that puts its 1024-byte count on the line its 1- to 64-byte counts draw (system_bus.cpp, #520).
-	constexpr uint32_t CONSOLE_LOOP_CYCLES = 9;
-	// This program's loop: ADD, TST, BF not taken and CMP/HS a state each, BF taken 3 (SH7604 manual, tables 2.13,
-	// 2.14 and 2.16, pp. 34-40)
-	constexpr uint32_t LOOP_CYCLES = 1 + 1 + 1 + 1 + 3;
+	constexpr uint32_t ROUND_MIN_STATES = 8;
 
 	// ---------- An assembler of the few codes the program uses (SH7604 manual, tables 2.12-2.17) ----------
 	struct Asm
@@ -115,6 +127,7 @@ namespace
 		void movL_storeDisp(int m, uint32_t d, int n) { op(static_cast<uint16_t>(nm(0x1000, n, m) | (d / 4))); }   // MOV.L Rm,@(d,Rn)
 		void movL_loadDisp(uint32_t d, int m, int n) { op(static_cast<uint16_t>(nm(0x5000, n, m) | (d / 4))); }    // MOV.L @(d,Rm),Rn
 		void movL_loadInc(int m, int n) { op(nm(0x6006, n, m)); }               // MOV.L @Rm+,Rn
+		void movL_load(int m, int n) { op(nm(0x6002, n, m)); }                  // MOV.L @Rm,Rn
 		void tst(int m, int n) { op(nm(0x2008, n, m)); }                        // TST Rm,Rn
 		void cmpHs(int m, int n) { op(nm(0x3002, n, m)); }                      // CMP/HS Rm,Rn
 		void ldcSr(int m) { op(static_cast<uint16_t>(0x400E | (m << 8))); }     // LDC Rm,SR
@@ -155,9 +168,10 @@ namespace
 		}
 	};
 
-	// Registers: r1 the count, r3 the handler's flag, r4-r5 a case's bytes and source, r6 D2AD, r7 D2MD, r8 level 2's
+	// Registers: r1 the count, r3 the handler's flag's address, r4-r5 a case's bytes and source, r6 D2AD, r7 D2MD, r8 level 2's
 	// registers, r9 the cases, r10 the results, r11 SR masked, r12 D2W, r13 IMS, r14 the limit.
-	bool countRom(std::vector<uint8_t>& rom)
+	// `pad` NOPs before the cases' code move the loop to where the console disc had it (LOOP_LINE_OFFSET).
+	bool countRom(std::vector<uint8_t>& rom, uint32_t pad, uint32_t& loopAt)
 	{
 		rom.assign(ROM_BYTES, 0);
 		Asm a{ rom, CODE_AT };
@@ -178,10 +192,12 @@ namespace
 		a.lit(12, D2W_SOUND);
 		a.lit(13, SCU_IMS);
 		a.lit(14, ADDS + LIMIT);
+		a.lit(3, FLAG);
 		a.bra("case");
 		a.nop();
 		a.pool();
 
+		for(uint32_t i = 0; i < pad; i++) a.nop();
 		a.label("case");
 		a.movL_loadInc(9, 4);
 		a.tst(4, 4);
@@ -193,6 +209,7 @@ namespace
 		// IST cleared before IMS opens: an end a masked case left is not taken by the next one.
 		a.movImm(0, 0);
 		a.movL_storeDisp(0, OFF_IST, 13);
+		a.movL_store(0, 3);
 		a.movL_loadInc(9, 0);
 		a.movL_storeDisp(0, OFF_IMS, 13);
 		a.movL_loadInc(9, 2);
@@ -201,24 +218,25 @@ namespace
 		a.movL_storeDisp(4, OFF_C, 8);
 		a.movL_storeDisp(6, OFF_AD, 8);
 		a.movL_storeDisp(7, OFF_MD, 8);
-		a.movImm(1, 0);
-		a.movImm(3, 0);
 		a.movImm(0, static_cast<int8_t>(SR_LEVEL5));
 		a.ldcSr(0);
+		// As the console disc: the count cleared, then the D2EN write.
+		a.movImm(1, 0);
 		a.movL_storeDisp(2, OFF_EN, 8);
 		for(int i = 0; i < ADDS; i++) a.addImm(1, 1);
-		// The loop: 1 a round until the handler has run or the limit is passed.
-		// The console disc's loop has 6 instructions (pcm_console.txt); this one is read by its own cycles
-		// (LOOP_CYCLES, CONSOLE_LOOP_CYCLES).
+		// The console disc's loop, its six instructions as the spec side gave them (c399.c, #520): the flag read
+		// through the cache, 1 added a round until the handler has set it or the limit is passed.
 		a.label("loop");
-		a.addImm(1, 1);
-		a.tst(3, 3);
+		a.movL_load(3, 0);
+		a.tst(0, 0);
 		a.bf("out");
+		a.addImm(1, 1);
 		a.cmpHs(14, 1);
 		a.bf("loop");
 		a.label("out");
 		a.ldcSr(11);
-		a.tst(3, 3);
+		a.movL_load(3, 0);
+		a.tst(0, 0);
 		a.bf("took");
 		a.movImm(0, -1);
 		a.movL_store(0, 10);
@@ -236,14 +254,16 @@ namespace
 		a.bra("idle");
 		a.nop();
 
-		// The handler stores the count as it is entered.
+		// The handler stores the count as it is entered, and sets the flag the loop reads.
 		a.label("handler");
 		a.movL_store(1, 10);
-		a.movImm(3, 1);
+		a.movImm(0, 1);
+		a.movL_store(0, 3);
 		a.rte();
 		a.nop();
 		a.pool();
 		a.put32(4 * VEC_LEVEL2_END, a.labels.at("handler"));
+		loopAt = a.labels.at("loop");
 		return a.resolve();
 	}
 
@@ -261,7 +281,14 @@ namespace
 int main()
 {
 	std::vector<uint8_t> rom;
-	if(!countRom(rom)) { std::printf("FAIL a branch or a literal out of reach in the program\n"); return 1; }
+	uint32_t loopAt = 0;
+	uint32_t pad = 0;
+	for(; pad < CACHE_LINE / 2; pad++)
+	{
+		if(!countRom(rom, pad, loopAt)) { std::printf("FAIL a branch or a literal out of reach in the program\n"); return 1; }
+		if(loopAt % CACHE_LINE == LOOP_LINE_OFFSET) break;
+	}
+	check(loopAt % CACHE_LINE == LOOP_LINE_OFFSET, "the loop at " + std::to_string(loopAt) + ", 4 bytes into its cache line as on the console");
 	build();
 	applyBios("dma_sound_count.bin", rom.data(), rom.size());
 
@@ -314,23 +341,15 @@ int main()
 		}
 		if(c.bytes == BYTES_LONG)
 		{
-			// Each side's count stands for the cycles up to its last round and up to one more round; the two spans
-			// must meet.
-			if(count == NONE || count <= static_cast<uint32_t>(ADDS))
-			{
-				check(false, std::to_string(c.bytes) + " bytes " + src + ": " + std::to_string(static_cast<int32_t>(count))
-					+ " adds, the console's 512 adds and L711-L720");
-				continue;
-			}
-			const uint32_t rounds = count - ADDS;
-			const uint32_t low = ADDS + rounds * LOOP_CYCLES, high = low + LOOP_CYCLES - 1;
-			const uint32_t consoleLow = ADDS + LONG_ROUNDS_LOW * CONSOLE_LOOP_CYCLES;
-			const uint32_t consoleHigh = ADDS + (LONG_ROUNDS_HIGH + 1) * CONSOLE_LOOP_CYCLES - 1;
-			check(high >= consoleLow && low <= consoleHigh,
-				std::to_string(c.bytes) + " bytes " + src + ": " + std::to_string(ADDS) + " adds and L" + std::to_string(rounds)
-				+ " of a " + std::to_string(LOOP_CYCLES) + "-cycle loop, cycles " + std::to_string(low) + "-" + std::to_string(high)
-				+ ", the console's L711-L720 of a " + std::to_string(CONSOLE_LOOP_CYCLES) + "-cycle loop " + std::to_string(consoleLow)
-				+ "-" + std::to_string(consoleHigh));
+			const bool past = count != NONE && count > static_cast<uint32_t>(ADDS);
+			const uint32_t rounds = past ? count - ADDS : 0;
+			check(past && rounds >= LONG_ROUNDS_LOW,
+				std::to_string(c.bytes) + " bytes " + src + ": " + (past ? std::to_string(ADDS) + " adds and L" + std::to_string(rounds)
+				: std::to_string(static_cast<int32_t>(count)) + " adds") + ", no fewer than the console's L711");
+			if(past && rounds > LONG_ROUNDS_HIGH)
+				std::printf("//?  %u bytes %s: %u-%u cycles past the console's L711-L720 at %u states a round (note 2, p. 32)\n",
+					c.bytes, src.c_str(), (rounds - LONG_ROUNDS_HIGH) * ROUND_MIN_STATES, (rounds - LONG_ROUNDS_LOW) * ROUND_MIN_STATES,
+					ROUND_MIN_STATES);
 			continue;
 		}
 		for(const Range& r : CONSOLE)

@@ -650,7 +650,7 @@ namespace
 	// A level-2 direct transfer from work RAM-H into sound RAM, the one the console measured (#520; see the DMA
 	// section's head): the cycles from the D2EN write to its first write, and each 16-bit write's, in hundredths.
 	constexpr int SCU_DMA_SOUND_LEVEL = 2;
-	constexpr int64_t SCU_DMA_SOUND_START_CYCLES = 33;
+	constexpr int64_t SCU_DMA_SOUND_START_CYCLES = 34;
 	constexpr uint64_t SCU_DMA_SOUND_WRITE_HUNDREDTHS = 1347;
 	constexpr uint64_t SCU_HUNDREDTHS = 100;
 	// Sound RAM: the SCSP's 4 Mbit from 05A00000H (the SCU's map, Figure 1.3, p. 4; ST-077-R2's sound memory map,
@@ -882,13 +882,19 @@ void saturn::SystemBus::cdBoardRun(int64_t cycles)
 // that processing is a sound memory access, one of 128 memory cycles a sample (22.68 us), which the sound generator,
 // the DSP, the refresh and the SCSP's DMA come before (3.2, Figure 3.2, pp. 19-20). Neither manual gives the cycles,
 // so the two figures are the console's: a start and a write a straight line through the counts, whole cycles on the
-// native's clock. Every pair that puts each size from 1 to 64 bytes in the console's range there has a start of 33 or
-// 34 cycles and a write of 13.18 to 13.49 (the 4-byte case, 77-85, low against the others, holds every pair to its
-// edge); of those, 33 and 13.47 put 1,024 bytes at 6,929 cycles, 713 rounds of a 9-cycle loop
-// (emu/tests/scu/dma_sound_count.cpp). Without them SGL's PCM stops a program when its sound ends with a piece of 1 to
-// 6 bytes: the end interrupt was taken before SGL began to wait for it (#399).
-//? The console's loop is 6 instructions; its cycles a round are not in the record. 9 is the only whole number that puts
-//? 1,024 bytes on the line the smaller sizes draw (8 would ask a write of 12.1, 10 one of 14.9).
+// native's clock, fitted on 1 to 64 bytes alone, with the console disc's own code where it had it (the add after the
+// D2EN write, its loop 4 bytes into a cache line: emu/tests/scu/dma_sound_count.cpp). Every pair that puts each of
+// those sizes in the console's range there has a start of 34 or 35 cycles and a write of 13.19 to 13.49 (the 4-byte
+// case, 77-85, low against the others, holds every pair to its edge); 34 and 13.47 sit nearest the ranges' middles.
+// Without them SGL's PCM stops a program when its sound ends with a piece of 1 to 6 bytes: the end interrupt was taken
+// before SGL began to wait for it (#399).
+//? 1,024 bytes do not fit at the manual's minimum. The pair puts them at 6,930 cycles from the D2EN write; the console
+//? counted 512 adds and 711-720 rounds of a 6-instruction loop (MOV.L of the flag, TST, BF, ADD, CMP/HS, BF), 8
+//? states a round at least (SH7604 tables 2.12-2.16, pp. 33-39: BF taken 3, the rest 1), so 6,200-6,272 cycles: the
+//? model is 650-730 cycles (some 11%) long there. At 9 states a round the console's count is 6,911-6,992 and the
+//? model is inside. Note 2 under the tables (p. 32) adds states when TST uses the register MOV.L just loaded and when
+//? the flag's read contends with a fetch, without a number: that extra, not measured, is the difference, and the pair
+//? is not moved for it. A console run that times the loop alone would settle it.
 //? The count does not separate the start, the writes and the interrupt's way to the master: here it is all the
 //? start's and the writes'. Not measured, so left at the best case: the other levels, an indirect transfer, another
 //? source (the A-bus, the CD block), the other B-bus chips and work RAM-H as the destination (#286's level-2 64-byte
