@@ -1,8 +1,8 @@
 # Name:         CMakeLists.txt
 # Description:  The native debugging emulator: the core as a library, its tests, and the CD block's SH-1 board (#464).
-# Version:      0.7.1
+# Version:      0.7.2
 # Created:      16-11-2026
-# Modified:     06-12-2026
+# Modified:     07-12-2026
 # Author:       Sebastian Toyos
 
 cmake_minimum_required(VERSION 3.20)
@@ -587,6 +587,11 @@ add_test(NAME scu_timers COMMAND test_scu_timers)
 add_executable(test_scu_dma_timing tests/scu/dma_timing.cpp)
 target_link_libraries(test_scu_dma_timing PRIVATE chevoz_core)
 add_test(NAME scu_dma_timing COMMAND test_scu_dma_timing)
+# The console's count of a level-2 DMA into sound RAM (#520): the master's adds from D2EN to the end interrupt, against
+# the console's figures (spec/sgl/records/pcm_console.txt), with its two controls.
+add_executable(test_scu_dma_sound_count tests/scu/dma_sound_count.cpp)
+target_link_libraries(test_scu_dma_sound_count PRIVATE chevoz_machine)
+add_test(NAME scu_dma_sound_count COMMAND test_scu_dma_sound_count)
 
 # The SMPC's peripheral ports as ST-169-R1 section 3.3 and Sega's peripheral bulletins describe them (#74): each
 # controller's INTBACK bytes on port 1, on port 2 and through a 6P multitap, the batches of 32 OREGs with PDL and

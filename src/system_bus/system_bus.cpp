@@ -1,9 +1,9 @@
 /**
  *    Name:         system_bus.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.3.7
+ *    Version:      0.3.8
  *    Created:      17-11-2026
- *    Modified:     06-12-2026
+ *    Modified:     07-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -647,6 +647,19 @@ namespace
 	constexpr uint32_t SCU_LONG = 4;
 	// What a DMA write takes, in cycles (#326; see the DMA section's head)
 	constexpr uint64_t SCU_DMA_WRITE_CYCLES = 1;
+	// A level-2 direct transfer from work RAM-H into sound RAM, the one the console measured (#520; see the DMA
+	// section's head): the cycles from the D2EN write to its first write, and each 16-bit write's, in hundredths.
+	constexpr int SCU_DMA_SOUND_LEVEL = 2;
+	constexpr int64_t SCU_DMA_SOUND_START_CYCLES = 33;
+	constexpr uint64_t SCU_DMA_SOUND_WRITE_HUNDREDTHS = 1347;
+	constexpr uint64_t SCU_HUNDREDTHS = 100;
+	// Sound RAM: the SCSP's 4 Mbit from 05A00000H (the SCU's map, Figure 1.3, p. 4; ST-077-R2's sound memory map,
+	// Figure 1.3, p. 3: 000000H-07FFFFH, and 080000H-0FFFFFH "not installed")
+	constexpr uint32_t SCU_SOUND_RAM_FIRST = 0x05A00000;
+	constexpr uint32_t SCU_SOUND_RAM_END = 0x05A80000;
+	// Work RAM-H, 1 Mbyte from 06000000H and its images up to 07FFFFFFH (Figure 1.3, p. 4)
+	constexpr uint32_t SCU_WRAM_H_FIRST = 0x06000000;
+	constexpr uint32_t SCU_WRAM_H_END = 0x08000000;
 	// How often a transfer in flight moves its data, at most, in system cycles (#382): a host grain, not the hardware's.
 	constexpr int64_t SCU_DMA_SLICE_CYCLES = 256;
 
@@ -859,6 +872,30 @@ void saturn::SystemBus::cdBoardRun(int64_t cycles)
 //? lines and the game skipped from the factory scene to its demo), so the DMA does not pay the CPU's way through
 //? the SCU. The read of the source is taken as overlapped with the writes, and the SCU's clock as the SH-2's. To be
 //? measured on the console.
+// INTO SOUND RAM A WRITE WAITS FOR THE SCSP (#520). The console measured one kind of transfer: level 2, direct, from
+// work RAM-H into sound RAM (spec/sgl/records/pcm_console.txt, Saturn with SAROO, 06-12-2026: D2AD 101H, D2MD 7, the
+// master counting adds from its cache from the D2EN write to the end interrupt). It took 45-47 adds for 1 or 2 bytes,
+// 53-62 for 4, 70-74 for 6, 77-85 for 8, 134-142 for 16, 455-471 for 64, and 512 adds and 711-720 rounds of a loop
+// for 1,024: a start of some thirty cycles and some thirteen a 16-bit write, where the best case above gave 0, 1, 1,
+// 2, 5, 29 and 509 adds. The SCSP's manual says why a write is that slow: the SCSP takes the address and data into its
+// buffer and holds the ready signal until its internal processing has ended (ST-077-R2 3.1, caution (2), p. 18), and
+// that processing is a sound memory access, one of 128 memory cycles a sample (22.68 us), which the sound generator,
+// the DSP, the refresh and the SCSP's DMA come before (3.2, Figure 3.2, pp. 19-20). Neither manual gives the cycles,
+// so the two figures are the console's: a start and a write a straight line through the counts, whole cycles on the
+// native's clock. Every pair that puts each size from 1 to 64 bytes in the console's range there has a start of 33 or
+// 34 cycles and a write of 13.18 to 13.49 (the 4-byte case, 77-85, low against the others, holds every pair to its
+// edge); of those, 33 and 13.47 put 1,024 bytes at 6,929 cycles, 713 rounds of a 9-cycle loop
+// (emu/tests/scu/dma_sound_count.cpp). Without them SGL's PCM stops a program when its sound ends with a piece of 1 to
+// 6 bytes: the end interrupt was taken before SGL began to wait for it (#399).
+//? The console's loop is 6 instructions; its cycles a round are not in the record. 9 is the only whole number that puts
+//? 1,024 bytes on the line the smaller sizes draw (8 would ask a write of 12.1, 10 one of 14.9).
+//? The count does not separate the start, the writes and the interrupt's way to the master: here it is all the
+//? start's and the writes'. Not measured, so left at the best case: the other levels, an indirect transfer, another
+//? source (the A-bus, the CD block), the other B-bus chips and work RAM-H as the destination (#286's level-2 64-byte
+//? work RAM-H to VDP2 VRAM took 31 FRT ticks of 8 cycles on disc 0.2.0, handler dispatch included: not fitted). Not
+//? modelled: the sound generator's, the DSP's and the 68000's memory cycles (the probe ran with none) and the phase
+//? of the SCSP's memory cycles, which a run's few adds of spread on the console may be; the SH-2 clock the probe ran
+//? at (320 or 352 mode: the figures are in SH-2 cycles and the SCSP's clock is its own).
 // THE DATA MOVES AS THE TIME PASSES (#382). A transfer is kept with its cursor (ScuDmaRun) and makes its writes as the
 // system clock reaches them: each long word is read from the source and written when the engine's time gets to it,
 // and an indirect table's entry is read when the engine gets to it. Before, the whole transfer was copied in the
@@ -932,9 +969,42 @@ uint64_t SystemBus::_scuDmaStepWrites(const ScuDmaRun& r)
 	return inLong == SCU_LONG ? 1 : inLong;
 }
 
-// The cycles the stretch still takes: its whole long words and the bytes at its end, a write a cycle (#326).
+// The transfer the console measured (#520, the DMA section's head): level 2, direct, from work RAM-H into sound RAM.
+// The destination is where the next write goes, so a transfer that runs out of sound RAM goes on at the best case.
+bool SystemBus::_scuDmaToSound(const ScuDmaRun& r)
+{
+	return r.level == SCU_DMA_SOUND_LEVEL && !(r.mode & SCU_DXMD_MOD)
+		&& r.srcStart >= SCU_WRAM_H_FIRST && r.srcStart < SCU_WRAM_H_END
+		&& r.dst >= SCU_SOUND_RAM_FIRST && r.dst < SCU_SOUND_RAM_END;
+}
+
+// The cycles of a transfer into sound RAM's first `writes` writes, from the first one's start: a 16-bit write each
+// SCU_DMA_SOUND_WRITE_HUNDREDTHS, the fraction carried from one write to the next.
+static int64_t scuDmaSoundCycles(uint64_t writes)
+{
+	return static_cast<int64_t>(writes * SCU_DMA_SOUND_WRITE_HUNDREDTHS / SCU_HUNDREDTHS);
+}
+
+// The B-bus writes a transfer has made after `done` bytes: a word every 2 bytes, and a last lone byte one more.
+static uint64_t scuDmaBusWrites(uint32_t done)
+{
+	return (static_cast<uint64_t>(done) + SCU_BBUS_UNIT - 1) / SCU_BBUS_UNIT;
+}
+
+// The cycles the stretch's next step takes: its writes, a write a cycle (#326), or into sound RAM at its own figure.
+int64_t SystemBus::_scuDmaStepCycles(const ScuDmaRun& r)
+{
+	const uint64_t writes = _scuDmaStepWrites(r);
+	if(!_scuDmaToSound(r)) return static_cast<int64_t>(writes * SCU_DMA_WRITE_CYCLES);
+	const uint64_t made = scuDmaBusWrites(r.done);
+	return scuDmaSoundCycles(made + writes) - scuDmaSoundCycles(made);
+}
+
+// The cycles the stretch still takes: its whole long words and the bytes at its end, a write a cycle (#326), or into
+// sound RAM at its own figure (#520).
 int64_t SystemBus::_scuDmaStretchLeft(const ScuDmaRun& r)
 {
+	if(_scuDmaToSound(r)) return scuDmaSoundCycles(scuDmaBusWrites(r.cnt)) - scuDmaSoundCycles(scuDmaBusWrites(r.done));
 	const uint32_t left = r.cnt - r.done;
 	const uint32_t tail = left % SCU_LONG;
 	const uint64_t perLong = r.bBus ? SCU_LONG / SCU_BBUS_UNIT : 1;
@@ -1023,10 +1093,12 @@ void SystemBus::_scuDmaLatch(ScuDmaRun& r)
 }
 
 // The engine gets to a level's transfer: an indirect one reads its table's first entry.
+// A transfer into sound RAM first waits its start (#520).
 void SystemBus::_scuDmaBegin(ScuDmaRun& r)
 {
 	r.begun = 1;
 	if(r.mode & SCU_DXMD_MOD) this->_scuDmaEntry(r);
+	if(_scuDmaToSound(r)) r.at += SCU_DMA_SOUND_START_CYCLES;
 }
 
 // The transfer has made its last write: the update bits and the end interrupt.
@@ -1069,7 +1141,7 @@ void SystemBus::_scuDmaAdvance(int64_t now)
 		{
 			while(r.done < r.cnt)
 			{
-				const int64_t cost = static_cast<int64_t>(this->_scuDmaStepWrites(r) * SCU_DMA_WRITE_CYCLES);
+				const int64_t cost = this->_scuDmaStepCycles(r);
 				if(now != INT64_MAX && r.at + cost > now) { waits = true; break; }
 				this->_scuDmaStep(r);
 				r.at += cost;
