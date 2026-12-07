@@ -2,9 +2,9 @@
  *    Name:         machine.h
  *    Description:  The emulated console as one machine: its chips, the frame loop, the BIOS and the disc loader, shared
  *                  by chevoz_headless and chevoz's window (#261: one loader, not two).
- *    Version:      0.4.8
+ *    Version:      0.4.9
  *    Created:      29-11-2026
- *    Modified:     06-12-2026 (#289 and #428: states 28 and 29)
+ *    Modified:     07-12-2026 (#515: scspSampleGrain)
  *    Author:       Sebastian Toyos
  */
 #pragma once
@@ -82,6 +82,10 @@ namespace machine
 	extern int cartOverride;
 	extern bool unformattedBackup;
 	extern bool fullNamesDisc;
+	// The SH-2s' segments end at every SCSP sample (#515, runFrame), true from the start; false ends them at the
+	// scheduler's events only, the grain before #515: the control of tests/machine/scsp_sample_grain.cpp. Not machine
+	// state: powerOff leaves it as the caller set it.
+	extern bool scspSampleGrain;
 	// The CD block's SH-1 firmware (#465, --cdblock-firmware): the 64 KB ROM image the board runs, empty for the
 	// high-level CD block, the default. The caller's setting, as cartOverride: build() makes the board from it.
 	extern std::vector<uint8_t> cdblockFirmware;

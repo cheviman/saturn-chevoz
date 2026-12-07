@@ -1,9 +1,9 @@
 /**
  *    Name:         system_bus.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.3.7
+ *    Version:      0.3.8
  *    Created:      17-11-2026
- *    Modified:     06-12-2026
+ *    Modified:     07-12-2026 (#515: scspRun's note, the SH-2s at sample grain)
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -4606,8 +4606,8 @@ static constexpr uint32_t SCSP_EACH_SAMPLE = 0x400;   // SCIPD/MCIPD bit 10, one
 // them at 11.2896 MHz / 44.1 kHz, the segment's count split evenly, so none is lost or added: M68k::run carries an
 // instruction's overshoot to the next call). htmlsaturn measured the cost of grain 1 at +0.03 ms per frame
 // (diag/bench-audio.mjs, 27-07-2026). A segment with no sample runs the 68000 alone.
-//? The SH-2 still sees the chip at segment grain: its reads of MCIPD land between two segments' samples. On the
-//? console its poll counts every sample's bit 10 (scsp_timers: 1,024 in 1,024 samples, the native 366): #515.
+// The SH-2s see it at sample grain too since #515: runFrame ends their segments at every sample, so a segment here
+// holds one sample at most while they run (the halted master's rest of the field holds more).
 void SystemBus::scspRun(uint32_t samples, int32_t cycles68k, const std::function<void(int32_t)>& run68k)
 {
 	if(samples == 0) { run68k(cycles68k); return; }

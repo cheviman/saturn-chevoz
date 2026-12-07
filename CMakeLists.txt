@@ -624,6 +624,11 @@ add_test(NAME machine_state_corrupt COMMAND test_machine_state_corrupt ${CMAKE_C
 add_executable(test_machine_event_cycle tests/machine/event_cycle.cpp)
 target_link_libraries(test_machine_event_cycle PRIVATE chevoz_machine)
 add_test(NAME machine_event_cycle COMMAND test_machine_event_cycle)
+# The SH-2s see the SCSP at sample grain (#515): an SH-2 program stands for the BIOS, polls MCIPD and clears bit 10
+# through MCIRE; it counts one edge a sample, the control (segments cut at the events only) fewer.
+add_executable(test_machine_scsp_sample_grain tests/machine/scsp_sample_grain.cpp)
+target_link_libraries(test_machine_scsp_sample_grain PRIVATE chevoz_machine)
+add_test(NAME machine_scsp_sample_grain COMMAND test_machine_scsp_sample_grain)
 
 # The time per frame of a crashed program (#318): both SH-2s in an exception loop, R15 walking down.
 add_executable(test_machine_exception_storm tests/machine/exception_storm.cpp)
