@@ -199,6 +199,13 @@ add_executable(test_sh2_irq_level tests/sh2/irq_level.cpp)
 target_link_libraries(test_sh2_irq_level PRIVATE chevoz_core)
 add_test(NAME sh2_irq_level COMMAND test_sh2_irq_level)
 
+# The SH-2 division unit's overflow (#519): a quotient outside signed 32 bits overflows, the minus side down to -2^32
+# included, and so does a division of two negative numbers whose quotient is the maximum value with a remainder, from
+# the SH7604 hardware manual's 10.3.3 and table 10.2. Needs no exported file.
+add_executable(test_sh2_divu tests/sh2/divu.cpp)
+target_link_libraries(test_sh2_divu PRIVATE chevoz_core)
+add_test(NAME sh2_divu COMMAND test_sh2_divu)
+
 # The SH-2's exceptions of a program's error (#72): address errors (vectors 9 and 10) and undefined code
 # (vectors 4 and 6), with the vector, the stacked SR and PC and R15 written from the SH7604 hardware
 # manual's section 4; every one of the 65,536 codes against the manual's instruction codes. Needs no
