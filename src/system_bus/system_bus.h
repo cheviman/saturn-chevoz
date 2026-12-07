@@ -1,9 +1,9 @@
 /**
  *    Name:         system_bus.h
  *    Description:  Sega Saturn System Bus (memory map, MMIO, SCU, SMPC, CD Block, SCSP, VDP); a line-for-line port of htmlsaturn's bus.js.
- *    Version:      0.1.14
+ *    Version:      0.1.15
  *    Created:      16-11-2026
- *    Modified:     06-12-2026
+ *    Modified:     07-12-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -669,6 +669,8 @@ public:
     // #382: the engine's steps (system_bus.cpp's SCU DMA section)
     static uint64_t _scuDmaStepWrites(const ScuDmaRun& r);
     static int64_t _scuDmaStretchLeft(const ScuDmaRun& r);
+    static bool _scuDmaToSound(const ScuDmaRun& r);
+    static int64_t _scuDmaStepCycles(const ScuDmaRun& r);
     void _scuDmaStep(ScuDmaRun& r);
     static void _scuDmaStretch(ScuDmaRun& r, uint32_t src, uint32_t dst, uint32_t cnt);
     void _scuDmaEntry(ScuDmaRun& r);
