@@ -1,9 +1,9 @@
 /**
  *    Name:         system_bus.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.3.9
+ *    Version:      0.3.10
  *    Created:      17-11-2026
- *    Modified:     07-12-2026 (#515: scspRun's note, the SH-2s at sample grain; #520: the level-2 DMA into sound RAM)
+ *    Modified:     08-12-2026 (#286: the transfers the SCU's DMA refuses, and the indirect entry that holds it)
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -1086,15 +1086,16 @@ void SystemBus::_scuDmaEntry(ScuDmaRun& r)
 // disc sdk/tests/scu_dma_illegal 0.3.0 (06-12-2026): an indirect transfer of one entry from work RAM-L to VDP2 VRAM,
 // which made direct raises the illegal interrupt (0.2.0's lwr-v2), raised no interrupt the disc saw and never let it
 // out of its wait loop: the back colour the CPU writes stayed on the one it wrote before DxGO, though the same disc's
-// time-out control (c-to) timed out and went on. The indirect work RAM-H to work RAM-H never came back either (0.1.0,
-// 0.2.0's i-in). The bulletin's item 24 says indirect mode raises no illegal interrupt.
+// time-out control (c-to) timed out and went on. The indirect work RAM-H to work RAM-H is the same hold (0.4.0's i-in,
+// 08-12-2026: the colour before DxGO, not a handler's). The bulletin's item 24 says indirect mode raises no illegal
+// interrupt.
 // So here: nothing of the entry is written, no end and no illegal interrupt, the level stays in operation (DSTA), the
 // transfers on standby behind it never begin, and the master stops for good (as a TAS.B the console hangs on, #164).
-//? The pairs are the direct rule's (_scuDmaPairRefused): indirect work RAM-L read is measured, work RAM-H to work
-//? RAM-H is disc 0.4.0's i-in (whether it is the same hold or a handler called without end), and VDP1 to VDP2 and
-//? work RAM-L written are its other choices. Whether the slave SH-2 and the master's cache hits go on (an SCU that
-//? keeps the CPU bus would stop the CPUs' external accesses, not their cache), whether the hold ever ends, and whether
-//? the entries before a held one are made, are not measured: only the master stops, at once.
+//? The pairs are the direct rule's (_scuDmaPairRefused): indirect work RAM-L read and work RAM-H to work RAM-H are
+//? measured; VDP1 to VDP2 and work RAM-L written are not (disc 0.4.0's A and B, #575). Whether the slave SH-2 and the
+//? master's cache hits go on (an SCU that keeps the CPU bus would stop the CPUs' external accesses, not their cache),
+//? whether the hold ever ends, and whether the entries before a held one are made, are not measured either (#575):
+//? only the master stops, at once.
 void SystemBus::_scuDmaHold(ScuDmaRun& r)
 {
 	r.held = 1;
@@ -1147,7 +1148,7 @@ void SystemBus::_scuDmaLatch(ScuDmaRun& r)
 // engine and the master instead (_scuDmaHold, measured on 0.3.0).
 //? When the illegal interrupt rises is not measured (24 to 26 FRT ticks of 8 cycles from DxGO to its handler on
 //? 0.2.0, against 31 to 37 to a legal transfer's end): here when the engine gets to the transfer. Nor whether the
-//? update bits write DxR and DxW then: here they don't.
+//? update bits write DxR and DxW then: here they don't (#575).
 bool SystemBus::_scuDmaIllegal(const ScuDmaRun& r) const
 {
 	return !(r.mode & SCU_DXMD_MOD) && this->_scuDmaPairRefused(r.src, r.dst);

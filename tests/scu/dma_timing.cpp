@@ -13,9 +13,9 @@
  *                  code before #382 read 65,536 entries of 1 Mbyte in the instant it started, minutes, and fails it).
  *                  A level started three times in a row, each with its own registers, makes three transfers (X-Men's
  *                  title screen): the registers are taken at each start, not when the engine gets to it.
- *    Version:      0.4.2
+ *    Version:      0.4.3
  *    Created:      29-11-2026
- *    Modified:     06-12-2026
+ *    Modified:     08-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "system_bus/system_bus.h"
@@ -343,40 +343,45 @@ int main()
 			+ std::to_string(PATTERN_OTHER) + ", " + std::to_string(PATTERN) + "; got " + std::to_string(first) + ", "
 			+ std::to_string(second) + ", " + std::to_string(third));
 	}
-	// An indirect entry the engine can't make holds it and the master (#286, the console's disc 0.3.0: an indirect work
-	// RAM-L read to VDP2 VRAM never let the CPU out of its wait). The held level stays in operation, the one started
+	// An indirect entry the engine can't make holds it and the master (#286): on the console an indirect work RAM-L read
+	// to VDP2 VRAM (disc 0.3.0's lwr-in) and an indirect work RAM-H to work RAM-H (0.4.0's i-in) never let the CPU out
+	// of its wait, its back colour the one it wrote before DxGO. The held level stays in operation, the one started
 	// behind it on standby never begins, nothing is written, no interrupt comes, and the master stops; the same table
-	// with a work RAM-H source (made on the console, 0.3.0's c-in) ends and leaves the master running.
+	// with a work RAM-H source to VDP2 VRAM (made on the console, 0.3.0's and 0.4.0's c-in) ends and leaves the master
+	// running.
 	{
 		constexpr uint32_t WRAM_L_SRC = 0x00280000;   // work RAM-L, as the disc's lwr-in
 		constexpr uint32_t VDP2_DST = 0x05E10000;     // VDP2 VRAM, as the disc's
-		constexpr uint32_t SRC_MADE = SRC;            // work RAM-H: the control's source, as the disc's c-in
+		constexpr uint32_t WRAM_H_DST = DST_WRAM;     // work RAM-H, as the disc's i-in
 		constexpr uint32_t IST_BIT_ILLEGAL = 12;      // Table 2.1, p. 27
-		for(const bool refused : {true, false})
+		struct HoldCase { const char* name; uint32_t src, dst; bool refused; };
+		const HoldCase cases[] = {
+			{"indirect_refused_entry_holds", WRAM_L_SRC, VDP2_DST, true},
+			{"indirect_wramh_to_wramh_holds", SRC, WRAM_H_DST, true},
+			{"indirect_made_entry_control", SRC, VDP2_DST, false},
+		};
+		for(const HoldCase& c : cases)
 		{
 			Rig r;
 			saturn::Sh2 cpu{*r.bus, "master"};
 			r.bus->connectCpu(&cpu);
-			const uint32_t src = refused ? WRAM_L_SRC : SRC_MADE;
-			r.fill(src, VDP2_DST, BYTES_SHORT);
-			r.entry(TABLE, BYTES_SHORT, VDP2_DST, src | ENTRY_END);
+			r.fill(c.src, c.dst, BYTES_SHORT);
+			r.entry(TABLE, BYTES_SHORT, c.dst, c.src | ENTRY_END);
 			r.start(0, TABLE, 0, MD_INDIRECT | MD_START);
 			r.start(1, DST_VRAM, BYTES_SHORT);
 			r.runTo(FIELD_CYCLES);
-			const uint32_t got = r.bus->readLong(VDP2_DST), dsta = r.dsta();
+			const uint32_t got = r.bus->readLong(c.dst), dsta = r.dsta();
 			const bool end0 = r.ist(IST_BIT_L0), end1 = r.ist(IST_BIT_L1), ill = r.ist(IST_BIT_ILLEGAL);
-			if(refused)
-				report("indirect_refused_entry_holds", got == 0 && !end0 && !end1 && !ill && dsta == (DSTA_D0MV | DSTA_D1WT)
-					&& cpu.halted, "the destination, the ends of levels 0 and 1, the illegal bit, DSTA and the master halted "
-					"expected 0, 0, 0, 0, 528, 1; got " + std::to_string(got) + ", " + std::to_string(end0) + ", "
-					+ std::to_string(end1) + ", " + std::to_string(ill) + ", " + std::to_string(dsta) + ", "
-					+ std::to_string(cpu.halted));
-			else
-				report("indirect_made_entry_control", got == PATTERN && end0 && end1 && !ill && dsta == 0 && !cpu.halted,
+			const std::string seen = std::to_string(got) + ", " + std::to_string(end0) + ", " + std::to_string(end1)
+				+ ", " + std::to_string(ill) + ", " + std::to_string(dsta) + ", " + std::to_string(cpu.halted);
+			if(c.refused)
+				report(c.name, got == 0 && !end0 && !end1 && !ill && dsta == (DSTA_D0MV | DSTA_D1WT) && cpu.halted,
 					"the destination, the ends of levels 0 and 1, the illegal bit, DSTA and the master halted expected "
-					+ std::to_string(PATTERN) + ", 1, 1, 0, 0, 0; got " + std::to_string(got) + ", " + std::to_string(end0)
-					+ ", " + std::to_string(end1) + ", " + std::to_string(ill) + ", " + std::to_string(dsta) + ", "
-					+ std::to_string(cpu.halted));
+					"0, 0, 0, 0, 528, 1; got " + seen);
+			else
+				report(c.name, got == PATTERN && end0 && end1 && !ill && dsta == 0 && !cpu.halted,
+					"the destination, the ends of levels 0 and 1, the illegal bit, DSTA and the master halted expected "
+					+ std::to_string(PATTERN) + ", 1, 1, 0, 0, 0; got " + seen);
 		}
 	}
 	return g_fail ? 1 : 0;

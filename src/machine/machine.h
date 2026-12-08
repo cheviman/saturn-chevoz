@@ -2,9 +2,9 @@
  *    Name:         machine.h
  *    Description:  The emulated console as one machine: its chips, the frame loop, the BIOS and the disc loader, shared
  *                  by chevoz_headless and chevoz's window (#261: one loader, not two).
- *    Version:      0.4.9
+ *    Version:      0.4.10
  *    Created:      29-11-2026
- *    Modified:     07-12-2026 (#515: scspSampleGrain)
+ *    Modified:     08-12-2026 (#286: state 30)
  *    Author:       Sebastian Toyos
  */
 #pragma once

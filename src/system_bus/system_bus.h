@@ -1,9 +1,9 @@
 /**
  *    Name:         system_bus.h
  *    Description:  Sega Saturn System Bus (memory map, MMIO, SCU, SMPC, CD Block, SCSP, VDP); a line-for-line port of htmlsaturn's bus.js.
- *    Version:      0.1.15
+ *    Version:      0.1.16
  *    Created:      16-11-2026
- *    Modified:     07-12-2026
+ *    Modified:     08-12-2026
  *    Author:       Sebastian Toyos
  */
 

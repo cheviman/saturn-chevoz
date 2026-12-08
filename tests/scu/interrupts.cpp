@@ -7,9 +7,9 @@
  *                  the levels of Table 2.1 (p. 27); and the SH-2 taking an interrupt clears its IST bit, as the
  *                  console does (#284). AIACK reads the A-bus's request as IMS bit
  *                  15 lets it through, not what was written, as the console reads it (#288).
- *    Version:      0.1.4
+ *    Version:      0.1.5
  *    Created:      28-11-2026
- *    Modified:     06-12-2026
+ *    Modified:     08-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "system_bus/system_bus.h"
