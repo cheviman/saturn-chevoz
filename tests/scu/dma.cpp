@@ -164,8 +164,8 @@ namespace
 		if(name == "ct1") return static_cast<std::uint64_t>(d.ct[1]);
 		if(name == "ct2") return static_cast<std::uint64_t>(d.ct[2]);
 		if(name == "ct3") return static_cast<std::uint64_t>(d.ct[3]);
-		if(name == "rx") return static_cast<std::uint64_t>(d.rx);
-		if(name == "ry") return static_cast<std::uint64_t>(d.ry);
+		if(name == "rx") return static_cast<std::uint32_t>(d.rx);
+		if(name == "ry") return static_cast<std::uint32_t>(d.ry);
 		if(name == "ac") return d.ac & MASK48;
 		if(name == "p") return d.p & MASK48;
 		if(name == "alu") return d.alu & MASK48;

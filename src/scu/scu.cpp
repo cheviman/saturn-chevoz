@@ -1,9 +1,9 @@
 /**
  *    Name:         scu.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.2
+ *    Version:      0.1.3
  *    Created:      17-11-2026
- *    Modified:     05-12-2026
+ *    Modified:     08-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -421,7 +421,7 @@ void ScuDspEngine::step()
 			break;
 	}
 
-	// The multiplier is updated every cycle with the current RX/RY.
+	// The multiplier is updated every cycle with the current RX/RY, both two's complement (scu.h, #489).
 	this->mul = static_cast<std::uint64_t>(static_cast<std::int64_t>(this->rx) * static_cast<std::int64_t>(this->ry));
 
 	this->pc = (this->pc + 1) & 0xFF;
@@ -502,7 +502,11 @@ void ScuDspEngine::_executeAlu(std::uint32_t inst)
 
 		case 0x6: // AD2 (full 48-bit addition)
 		{
-			this->alu = this->ac + this->p;
+			// The result is 48 bits, [ACH][ACL] + [PH][PL] (AD2, p. 97), and Z is "1 when operation result is 0":
+			// the sum is cut to 48 bits before Z. AC and P can hold a value sign-extended past bit 47 (MOV [s],A and
+			// MOV [s],P, the signed product, #489) or cut at bit 47 (the other ALU results): a 48-bit AC of -16 and
+			// a P of 16 gave 1000000000000H, Z 0, where the register holds 0.
+			this->alu = (this->ac + this->p) & SCU_MASK48;
 			this->_setBit(PCP_Z, this->alu == 0ULL);
 			this->_setBit(PCP_S, (this->alu & SCU_BIT47) != 0ULL);
 			const std::uint64_t carry = ((this->ac & SCU_MASK48) + (this->p & SCU_MASK48)) & SCU_BIT48;

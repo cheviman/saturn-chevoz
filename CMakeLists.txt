@@ -578,6 +578,11 @@ add_test(NAME scu_dsp_step_hook COMMAND test_scu_dsp_step_hook)
 add_executable(test_scu_dsp_end tests/scu/dsp_end.cpp)
 target_link_libraries(test_scu_dsp_end PRIVATE chevoz_core)
 add_test(NAME scu_dsp_end COMMAND test_scu_dsp_end)
+# The SCU DSP's multiplier takes RX and RY as two's complement and AD2's Z looks at 48 bits (#489); its control is
+# the same test against scu.h with RX and RY unsigned again, which fails the rows with a negative operand.
+add_executable(test_scu_dsp_mul_sign tests/scu/mul_sign.cpp)
+target_link_libraries(test_scu_dsp_mul_sign PRIVATE chevoz_core)
+add_test(NAME scu_dsp_mul_sign COMMAND test_scu_dsp_mul_sign)
 
 # The SCU's DMA levels 0-2, its interrupt controller and its timers 0 and 1, against the SCU User's Manual (third
 # version) and Sega's SCU bulletin (items 01-36) and Technical Bulletin #39 (#275): each case names its page or item.
