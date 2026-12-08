@@ -1,9 +1,9 @@
 /**
  *    Name:         system_bus.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.3.9
+ *    Version:      0.3.10
  *    Created:      17-11-2026
- *    Modified:     07-12-2026 (#515: scspRun's note, the SH-2s at sample grain; #520: the level-2 DMA into sound RAM)
+ *    Modified:     08-12-2026 (#517: a slot whose release has ended reads CA 0)
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -4441,12 +4441,27 @@ uint32_t SystemBus::_scspTimWritten(uint32_t base, uint32_t off, uint32_t val, i
 // release 10H: 40H at full level in decay 2, 60H at the key off, 61H 1005 samples later, 62H at 2030),
 // the layout MAME reads. The native gives its own envelope's segment and level there, so the disc reads the
 // native's tables as it reads the console's rates.
-void SystemBus::_scspRefreshCa()   //ok, 26-11-2026
+//
+// A SLOT WHOSE RELEASE HAS ENDED READS CA 0 (#517). sdk/tests/sound_ca 0.1.0 on the console (08-12-2026, US Model 2,
+// SAROO folder "E-403 soundca 83546f0", built from 83546f08): slot 1 played until CA was 2, was keyed off with RR 1FH
+// and read 8 ticks of timer A later (1,792 to 2,048 samples, the release long over), with MSLC on slot 1 since before
+// the key off, so the read is slot 1's and no other slot's: CA 0, where a phase that ran on would give 2 and the
+// native's, which stops where the release ended (the engine skips an off slot), gave 2. #291's disc agrees: slot 0,
+// keyed off by the BIOS long before, reads 007F on the console. ST-077-R2 p. 20: at 3FFH in its release "the sound
+// generator does not access memory"; p. 89 says nothing of an idle slot's CA. The rule is taken on the read, not by
+// clearing the phase: a key on sets the phase to 0 anyway (_keyOn), so nothing else sees the difference.
+//? CA while the release still sounds isn't measured: the native gives the phase that runs on. Nor is that of a slot
+//? still keyed on whose one-pass sample (LPCTL 0) passed LEA: the native gives where it stopped.
+static constexpr uint32_t SCSP_CA_SHIFT = 10 + 12;	// the phase's 10 fraction bits, then 4096 samples a unit (p. 89)
+static constexpr uint32_t SCSP_CA_MASK = 0xF;		// CA[3:0], bits 10-7 of $408 (p. 28)
+
+void SystemBus::_scspRefreshCa()   //ok, 08-12-2026
 {
 	if(!this->scspEngine) return;
 	uint32_t mslc = (this->scspRam[0x408] >> 3) & 0x1F;
 	const ScspSlot& slot = this->scspEngine->slots[mslc];
-	uint32_t ca = (static_cast<uint32_t>(slot.fcnt) >> (10 + 12)) & 0xF;
+	const bool released = slot.egOff && slot.ecurp == PHASE_RELEASE;
+	uint32_t ca = released ? 0 : (static_cast<uint32_t>(slot.fcnt) >> SCSP_CA_SHIFT) & SCSP_CA_MASK;
 	// The attenuation the engine plays with, 3FFH once the slot is off.
 	uint32_t att = slot.egOff ? SCSP_ENV_MASK : static_cast<uint32_t>(slot.att);
 	uint32_t w = (mslc << 11) | (ca << 7) | ((static_cast<uint32_t>(slot.ecurp) & 3) << 5) | ((att >> 5) & 0x1F);

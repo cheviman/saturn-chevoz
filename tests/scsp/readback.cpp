@@ -9,9 +9,11 @@
  *                  0.2.0: the console's answer (scsp_readback 0.2.0, 06-12-2026, both CPUs): run_console_table checks
  *                  every word of $400-$42E against the photo; MEM4MB and MCIEB, readable by the manual's text, read 0
  *                  on the console and their cases now say so.
- *    Version:      0.2.0
+ *                  0.3.0: $408's CA as sound_ca 0.1.0 read it on the console (08-12-2026, #403, #517): a slot keyed
+ *                  off reads CA 0 once its release has ended, and 0 again right after its next key on.
+ *    Version:      0.3.0
  *    Created:      02-12-2026
- *    Modified:     06-12-2026
+ *    Modified:     08-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "scsp_harness.h"
@@ -379,6 +381,57 @@ static void run_console_table()
 	}
 }
 
+// $408'S CA AROUND A KEY OFF AND A KEY ON (#517, #403): sdk/tests/sound_ca 0.1.0 on a US console (08-12-2026, SAROO
+// folder "E-403 soundca 83546f0", built from 83546f08). Its 68000 played slot 1 (16-bit, a normal loop of 4 units of
+// CA) until CA was 2, keyed it off with RR 1FH, waited 8 ticks of timer A (1,792 to 2,048 samples) with MSLC on slot 1
+// all along, and read CA 0: the release over, the slot no longer gives where its phase stood. Keyed on again, its
+// first read gave CA 0 too (the case "replayed"), and CA went to 1 4,096 samples on (p. 89's unit). Read here at the
+// wait's short end, the release of RR 1FH long over by then. The read while the slot plays at CA 2 is the case's own
+// start, the play_to() the probe ran: a playing slot gives its phase.
+static constexpr int CA_SLOT = 1;
+static constexpr int CA_UNIT = 4096;				// samples a unit of CA (p. 89)
+static constexpr int CA_UNITS = 4;					// the probe's sample, SCA_SAMPLE_SAMPLES
+static constexpr int CA_PLAYED = 2;					// the probe's SCA_CA_PLAYED
+static constexpr int CA_RELEASE_SAMPLES = 7 * 256;	// SCA_RELEASE_TICKS' shortest wait: 7 whole ticks of 256 samples
+static constexpr int CA_SAMPLE_VALUE = 0x1000;
+static constexpr int MSLC_SHIFT = 11;				// MSLC[4:0], bits 15-11 (p. 28)
+static constexpr uint16_t MASK_CA = 0x0780;			// CA[3:0], bits 10-7 (p. 28)
+static constexpr int CA_SHIFT = 7;
+
+static int readCa(SystemBus* b)
+{
+	write16(b, REG_MSLC, static_cast<uint16_t>(CA_SLOT << MSLC_SHIFT));
+	return (read68k(b, REG_MSLC) & MASK_CA) >> CA_SHIFT;
+}
+
+static void run_console_ca_key_off_on()
+{
+	Rig r;
+	SystemBus* b = r.bus.get();
+	ScspEngine* e = r.e;
+	ram16Fill(e, WAVE_BASE, CA_UNITS * CA_UNIT, CA_SAMPLE_VALUE);
+	SlotSetup c;
+	c.lea = CA_UNITS * CA_UNIT - 1;
+	setupSlot(e, CA_SLOT, c);
+	keyOn(e, CA_SLOT);
+	int played = 0;
+	while (readCa(b) != CA_PLAYED && played < CA_UNITS * CA_UNIT) {
+		e->advance(1);
+		played++;
+	}
+	reportValue("console_408_ca_playing", readCa(b) == CA_PLAYED, readCa(b), CA_PLAYED);
+
+	keyOffAll(e);
+	e->advance(CA_RELEASE_SAMPLES);
+	write16(b, REG_MSLC, static_cast<uint16_t>(CA_SLOT << MSLC_SHIFT));
+	checkBoth("console_408_ca_after_release", b, REG_MSLC, MASK_CA, EXP_ZERO);
+
+	keyOn(e, CA_SLOT);
+	checkBoth("console_408_ca_key_on", b, REG_MSLC, MASK_CA, EXP_ZERO);
+	e->advance(CA_UNIT);
+	reportValue("console_408_ca_one_unit_on", readCa(b) == 1, readCa(b), 1);
+}
+
 static void run_readback()
 {
 	run_write_only_dac18b_mvol_p88();
@@ -401,6 +454,7 @@ static void run_readback()
 	run_readable_sa_p35();
 	run_byte_read_tima_p94();
 	run_console_table();
+	run_console_ca_key_off_on();
 }
 
 } // namespace readback_cases
