@@ -27,6 +27,7 @@ std::string _dump(const std::string& head);
 void _illegal(uint16_t op, uint32_t addr, uint32_t vector, uint32_t savedPc);
 void _exception(uint32_t vector, uint32_t savedPc);
 void _divOverflow();
+void _divide(uint64_t dividend);
 void _dmaExecute();
 void _dmaTransfer(int channel);
 uint32_t _dmacValue(uint32_t off);
