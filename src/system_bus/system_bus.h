@@ -470,7 +470,7 @@ public:
     Sh2* cpuMaster = nullptr;
     Sh2* cpuSlave = nullptr;
     
-    struct ScuDspEngine* scuDsp = nullptr;
+    ScuDspEngine* scuDsp = nullptr;
     
     // SCU Interrupts
     struct ScuDspInt {
