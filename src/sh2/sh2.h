@@ -171,7 +171,7 @@ public:
 	bool aeCpu;       // a CPU address error waits to be taken (vector 9)
 	uint32_t aeLate;  // the instructions that still complete before it is taken (#162, _aeLate)
 	uint32_t aePc;    // the address of the instruction whose access raised the waiting one (#364, _addressError)
-	bool aeSlot;      // that instruction was a delay slot (#364)
+	bool aeNext;      // the next instruction's data access makes it wait one more (#364, _aeNextAccess)
 	bool executing;   // an instruction is running (step's execute): its accesses' errors come late
 	bool aeDma;       // a DMAC address error waits for it (vector 10)
 	bool aeMuted;     // an address error's own exception is stacking: none is accepted (4.8.3, p. 77)

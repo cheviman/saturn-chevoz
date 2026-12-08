@@ -64,7 +64,7 @@ namespace saturn
 		s.io(aeCpu);
 		s.io(aeLate);
 		s.io(aePc);
-		s.io(aeSlot);
+		s.io(aeNext);
 		s.io(executing);
 		s.io(aeDma);
 		s.io(aeMuted);

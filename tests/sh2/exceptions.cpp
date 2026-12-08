@@ -11,8 +11,9 @@
  *                  Since #233, what a misaligned access reads and writes on the system bus, disc 0.4.2's rows
  *                  53-82: each row's bytes from the console's photos (30-11-2026) and the native's rule before
  *                  #233 (the bytes at the address as given) beside them as the control, which fails every row.
- *                  Since #364 a second error while one waits restarts the wait (sh2.cpp's AE_REARM_OWN).
- *    Version:      0.4.1
+ *                  Since #364 one more instruction completes after an access whose PC has A1 clear when it is a
+ *                  delay slot's or the next instruction makes an access of its own (sh2.cpp's AE_LATE_NEXT_ON_BUS).
+ *    Version:      0.4.2
  *    Created:      22-11-2026
  *    Modified:     08-12-2026
  *    Author:       Sebastian Toyos
@@ -633,7 +634,7 @@ int main()
 	// ---- CPU address errors, vector 9, table 4.6 (p. 71) ----
 	// The PC stacked is the instruction after the last one executed (table 4.11, p. 76), but the console
 	// completes one more instruction after a faulting MOV, two after a write to the on-chip modules and after
-	// a read in a delay slot, and none after TAS.B (#162, docs/decisions.md "The console answers the SH-2
+	// an access in a delay slot at A1 clear (#364), and none after TAS.B (#162, docs/decisions.md "The console answers the SH-2
 	// exceptions disc"); this test's former expectation of table 4.11 alone was the native's mistake.
 	{
 		saturn::Sh2 cpu(bus, "master");
@@ -739,26 +740,64 @@ int main()
 	}
 	{
 		// No address error is accepted right after a delayed branch (table 4.10 and 4.6.1, p. 75), so the
-		// boundary that takes it is at the target; the console completes two more instructions there.
+		// boundary that takes it is at the target. A slot at A1 set: one late, as outside a slot (#364's rows
+		// 07-08, a write, and 20, a longword read, both R6 = 1).
 		saturn::Sh2 cpu(bus, "master");
 		setup(bus, cpu);
 		put16(bus, CODE, OP_BRA_TARGET);
 		put16(bus, CODE + 2, OP_MOVW_LOAD);
 		cpu.r[1] = static_cast<int32_t>(DATA + 1);
-		steps(cpu, 4);
-		expectException("AE: in a delay slot, held until the branch is done", cpu, bus, VEC_CPU_ADDRESS_ERROR, TARGET + 4);
+		steps(cpu, 3);
+		expectException("AE: in a delay slot at A1 set, held until the branch is done, one late (#364)", cpu, bus, VEC_CPU_ADDRESS_ERROR, TARGET + 2);
 	}
 	{
-		// A second error while one waits, from the next instruction, restarts the wait: one exception, one
-		// instruction after the second (#364's rows 09 and 10, two longword writes; chosen for reads too, the
-		// //? at sh2.cpp's AE_REARM_OWN).
+		// A slot at A1 clear: two late, #162's row 17 (MOV.W read in BRA's slot, the first half: R6 = 2) and
+		// #364's row 19. OP_BRA_TARGET_AT_2 from CODE + 2: CODE + 6 + 0x7D x 2 = TARGET.
+		constexpr uint16_t OP_BRA_TARGET_AT_2 = 0xA07D;
+		saturn::Sh2 cpu(bus, "master");
+		setup(bus, cpu);
+		put16(bus, CODE, OP_NOP);
+		put16(bus, CODE + 2, OP_BRA_TARGET_AT_2);
+		put16(bus, CODE + 4, OP_MOVW_LOAD);
+		cpu.r[1] = static_cast<int32_t>(DATA + 1);
+		steps(cpu, 5);
+		expectException("AE: in a delay slot at A1 clear, two late (#162 row 17, #364)", cpu, bus, VEC_CPU_ADDRESS_ERROR, TARGET + 4);
+	}
+	{
+		// A second error while one waits is not accepted; the next instruction's access, at A1 clear, lets one
+		// more complete (#364's rows 09 and 10, two longword writes, R6 = 1; a read taken as any access, the //?
+		// at sh2.cpp's AE_LATE_NEXT_ON_BUS).
 		saturn::Sh2 cpu(bus, "master");
 		setup(bus, cpu);
 		put16(bus, CODE, OP_MOVW_LOAD);
 		put16(bus, CODE + 2, OP_MOVW_LOAD);
 		cpu.r[1] = static_cast<int32_t>(DATA + 1);
 		steps(cpu, 4);
-		expectException("AE: a second error while one waits: one exception, after the second's next (#364)", cpu, bus, VEC_CPU_ADDRESS_ERROR, CODE + 6);
+		expectException("AE: the next instruction accesses at A1 clear and errs too: one exception, two late (#364)", cpu, bus, VEC_CPU_ADDRESS_ERROR, CODE + 6);
+	}
+	{
+		// The same with the next access aligned, no error of its own (#364's row 21, R6 = 1).
+		constexpr uint16_t OP_MOVW_LOAD_R2 = 0x6021;   // MOV.W @R2,R0
+		saturn::Sh2 cpu(bus, "master");
+		setup(bus, cpu);
+		put16(bus, CODE, OP_MOVW_LOAD);
+		put16(bus, CODE + 2, OP_MOVW_LOAD_R2);
+		cpu.r[1] = static_cast<int32_t>(DATA + 1);
+		cpu.r[2] = static_cast<int32_t>(DATA);
+		steps(cpu, 4);
+		expectException("AE: the next instruction accesses at A1 clear and doesn't err: two late (#364)", cpu, bus, VEC_CPU_ADDRESS_ERROR, CODE + 6);
+	}
+	{
+		// At A1 set the next instruction's access adds nothing (#364's row 18, R6 = 0: the second write ran and
+		// nothing after it).
+		saturn::Sh2 cpu(bus, "master");
+		setup(bus, cpu);
+		put16(bus, CODE, OP_NOP);
+		put16(bus, CODE + 2, OP_MOVW_LOAD);
+		put16(bus, CODE + 4, OP_MOVW_LOAD);
+		cpu.r[1] = static_cast<int32_t>(DATA + 1);
+		steps(cpu, 4);
+		expectException("AE: the next instruction accesses at A1 set: one late (#364 row 18)", cpu, bus, VEC_CPU_ADDRESS_ERROR, CODE + 6);
 	}
 	{
 		// 4.8.3 (p. 77): the general illegal instruction stacks with SP off a multiple of four, which errs; the

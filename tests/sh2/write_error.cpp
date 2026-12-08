@@ -2,24 +2,29 @@
  *    Name:         write_error.cpp
  *    Description:  A longword write that takes a CPU address error, on the native's system bus (#364): where it
  *                  lands in high work RAM and in sound RAM, behind the SCU on the B-bus, and how many instructions
- *                  complete after it, alone, in a delay slot and followed by a second write that errs too. The
- *                  cases are sdk/tests/sh2_write_error's (cases.sx), the expected values the console's photo of that
- *                  disc, and the native's rule before #364 beside them as the control, which must fail every row
- *                  where the console differs from it.
- *    Version:      0.1.0
+ *                  complete after it, alone, in a delay slot and followed by a second write, at either half of its
+ *                  fetch longword. The cases are sdk/tests/sh2_write_error's (cases.sx), the expected values the
+ *                  console's photos of that disc, and two controls beside them: the native's rule before #364, which
+ *                  must fail every row where the console differs from it, and the rule fitted to 0.1.0's photo alone
+ *                  (fb0e9e85: a slot write takes none, a second error re-arms outside a slot), which must fail rows
+ *                  18-21.
+ *    Version:      0.2.0
  *    Created:      08-12-2026
- *    Modified:     08-12-2026
+ *    Modified:     08-12-2026 (0.2.0: rows 16-21 of disc 0.2.0, and the fitted rule's control)
  *    Author:       Sebastian Toyos
  *
  *    The console: sdk/tests/sh2_write_error 0.1.0 (from 83546f08) on a US console with a SAROO, folder
- *    "C-364 wrerr 83546f0", 08-12-2026, back screen green, EXPECTED OK 03 BAD 00 OPEN 10, SUM ACE229A8; the rows
- *    read from the photo of the screen (docs/decisions.md, #364). Each row fills three longwords with
+ *    "C-364 wrerr 83546f0", 08-12-2026, back screen green, EXPECTED OK 03 BAD 00 OPEN 10, SUM ACE229A8; and 0.2.0
+ *    (from fb0e9e85), folder "C-364 wrerr2 fb0e9e8", the same day, green, OK 13 BAD 00 OPEN 08, SUM 631EC331, which
+ *    the reading of rows 01-21 gives back; the rows read from the photos of the screen (docs/decisions.md, #364).
+ *    Rows 14 and 15 are rows 12 and 13 read again two frames later, the same on the console: not run here. Each row
+ *    fills three longwords with
  *    80818283 84858687 88898A8B, writes C1C2C3C4 at the middle one + the row's offset (and D1D2D3D4 4 bytes on, for
  *    the second write) and its vector 9 handler reads the three longwords back first thing; R6 counts the ADD #1,R6
  *    that ran after the writes.
  *    Row 13 is s9's own address, 0xA5A5A5A9, in the 101 partition (table 7.3, p. 135: reserved): on the console
- *    neither write reached sound RAM, where the native put them before #364; where they go, if anywhere, is the next
- *    disc's question.
+ *    neither write reached sound RAM, where the native put them before #364; rows 16 and 17, an aligned write there
+ *    aimed at sound RAM and at high work RAM, reached neither.
  */
 #include "sh2/sh2.h"
 #include "system_bus/system_bus.h"
@@ -61,6 +66,9 @@ constexpr uint32_t WRAM_HIGH = 0x06000000;
 constexpr uint32_t READBACK_WRAM = CACHE_THROUGH | (WRAM_HIGH + 0x10000);
 constexpr uint32_t READBACK_SOUND = 0x25A5A5A4;
 constexpr uint32_t S9_ADDRESS = 0xA5A5A5A9;     // spec/sgl/event.md's s9; main.c's WR_S9_ADDRESS
+constexpr uint32_t S9_ALIGNED = 0xA5A5A5A8;     // main.c's WR_S9_ALIGNED (row 16)
+constexpr uint32_t PART_101 = 0xA0000000;       // main.c's WR_PART_101 (row 17)
+constexpr uint32_t PART_MASK = 0x1FFFFFFF;      // A28-A0 (table 8.2, p. 216)
 constexpr uint32_t LONG_BYTES = 4;
 constexpr uint32_t LONGS = 3;
 
@@ -88,9 +96,17 @@ constexpr uint16_t OP_MOVL_R3_AT_4R1 = 0x1131;  // MOV.L R3,@(4,R1)
 constexpr uint16_t OP_ADD1_R6 = 0x7601;         // ADD #1,R6
 constexpr uint16_t OP_NOP = 0x0009;
 constexpr uint16_t OP_BRA_PLUS_2 = 0xA002;      // BRA to its address + 4 + 2 x 2: past the two NOPs
+constexpr uint16_t OP_BRA_PLUS_0 = 0xA000;      // BRA to its address + 4: the instruction right after its slot
+constexpr uint16_t OP_MOVL_AT_R1_R3 = 0x6312;   // MOV.L @R1,R3
+constexpr uint16_t OP_MOVL_R3_AT_R4 = 0x2432;   // MOV.L R3,@R4
 
-enum class Case { Lw, Slot, Second, SlotSecond };
-enum class Where { Wram, Sound, S9 };
+// cases.sx's cases, each starting at a multiple of four, as there: Lw, Slot, Second and SlotSecond are rows 02-13's;
+// SecondH1 (row 18) is Second after a NOP, so its first write is the second half of its fetch longword; SlotSecondH0
+// (row 19) is a NOP, then BRA to right after its slot, the first write in the slot (the first half), the second at
+// the target; SlotRead (row 20) is Slot with a longword read; ThenAligned (row 21) is the write, then an aligned
+// longword write four bytes on (R4 = (R1 & ~3) + 4), which doesn't err.
+enum class Case { Lw, Slot, Second, SlotSecond, SecondH1, SlotSecondH0, SlotRead, ThenAligned };
+enum class Where { Wram, Sound, S9, S9A, W9A };
 
 struct Row
 {
@@ -105,7 +121,7 @@ struct Row
 	uint32_t mem[LONGS];
 };
 
-// Rows 02-13 of the console's photo.
+// Rows 02-13 of 0.1.0's photo, the same in 0.2.0's, and rows 16-21 of 0.2.0's.
 constexpr Row ROWS[] = {
 	{2, "W+1 LW", Case::Lw, Where::Wram, 1, VEC_CPU_ADDRESS_ERROR, 1, {0x80818283, 0xC1C2C3C4, 0x88898A8B}},
 	{3, "S+0 LW", Case::Lw, Where::Sound, 0, VEC_NONE, 3, {0x80818283, 0xC1C2C3C4, 0x88898A8B}},
@@ -119,6 +135,12 @@ constexpr Row ROWS[] = {
 	{11, "W+1 SL2", Case::SlotSecond, Where::Wram, 1, VEC_CPU_ADDRESS_ERROR, 0, {0x80818283, 0xC1C2C3C4, 0xD1D2D3D4}},
 	{12, "S+1 SL2", Case::SlotSecond, Where::Sound, 1, VEC_CPU_ADDRESS_ERROR, 0, {0x80818283, 0xC1C2C3C4, 0xD1D2D3D4}},
 	{13, "S9 SL2", Case::SlotSecond, Where::S9, 1, VEC_CPU_ADDRESS_ERROR, 0, {0x80818283, 0x84858687, 0x88898A8B}},
+	{16, "S9A LW", Case::Lw, Where::S9A, 0, VEC_NONE, 3, {0x80818283, 0x84858687, 0x88898A8B}},
+	{17, "W9A LW", Case::Lw, Where::W9A, 0, VEC_NONE, 3, {0x80818283, 0x84858687, 0x88898A8B}},
+	{18, "W1 2NDH", Case::SecondH1, Where::Wram, 1, VEC_CPU_ADDRESS_ERROR, 0, {0x80818283, 0xC1C2C3C4, 0xD1D2D3D4}},
+	{19, "W1 SL2H", Case::SlotSecondH0, Where::Wram, 1, VEC_CPU_ADDRESS_ERROR, 1, {0x80818283, 0xC1C2C3C4, 0xD1D2D3D4}},
+	{20, "W1 SLR", Case::SlotRead, Where::Wram, 1, VEC_CPU_ADDRESS_ERROR, 1, {0x80818283, 0x84858687, 0x88898A8B}},
+	{21, "W1 2NDA", Case::ThenAligned, Where::Wram, 1, VEC_CPU_ADDRESS_ERROR, 1, {0x80818283, 0xC1C2C3C4, 0xD1D2D3D4}},
 };
 
 struct Result
@@ -128,18 +150,29 @@ struct Result
 	uint32_t mem[LONGS];
 };
 
-bool isSlot(Case c) { return c == Case::Slot || c == Case::SlotSecond; }
-bool hasSecond(Case c) { return c == Case::Second || c == Case::SlotSecond; }
+bool isSlot(Case c) { return c == Case::Slot || c == Case::SlotSecond || c == Case::SlotSecondH0 || c == Case::SlotRead; }
+bool hasSecond(Case c) { return c == Case::Second || c == Case::SlotSecond || c == Case::SecondH1 || c == Case::SlotSecondH0; }
+bool isRead(Case c) { return c == Case::SlotRead; }
+// An instruction between the first access and the ADDs: the second write, erring or not.
+bool hasNext(Case c) { return hasSecond(c) || c == Case::ThenAligned; }
 
 // cases.sx's case, at CODE: the write(s), NONE_ADDS ADD #1,R6, then NOPs to run into.
 void putCase(saturn::SystemBus& bus, Case c)
 {
 	uint32_t at = CODE;
 	auto put = [&](uint16_t op) { bus.writeWord(at, op); at += 2; };
-	if(isSlot(c))
+	if(c == Case::SecondH1)
+		put(OP_NOP);
+	if(c == Case::SlotSecondH0)
+	{
+		put(OP_NOP);
+		put(OP_BRA_PLUS_0);
+		put(OP_MOVL_R2_AT_R1);
+	}
+	else if(isSlot(c))
 	{
 		put(OP_BRA_PLUS_2);
-		put(OP_MOVL_R2_AT_R1);
+		put(isRead(c) ? OP_MOVL_AT_R1_R3 : OP_MOVL_R2_AT_R1);
 		put(OP_NOP);
 		put(OP_NOP);
 	}
@@ -147,13 +180,27 @@ void putCase(saturn::SystemBus& bus, Case c)
 		put(OP_MOVL_R2_AT_R1);
 	if(hasSecond(c))
 		put(OP_MOVL_R3_AT_4R1);
+	if(c == Case::ThenAligned)
+		put(OP_MOVL_R3_AT_R4);
 	for(uint32_t i = 0; i < NONE_ADDS; i++)
 		put(OP_ADD1_R6);
 	for(int i = 0; i < STEPS_MAX; i++)
 		put(OP_NOP);
 }
 
-uint32_t readback(Where w) { return w == Where::Wram ? READBACK_WRAM : READBACK_SOUND; }
+uint32_t readback(Where w) { return (w == Where::Wram || w == Where::W9A) ? READBACK_WRAM : READBACK_SOUND; }
+
+// The first access's address, main.c's _target.
+uint32_t target(const Row& row, uint32_t rb)
+{
+	switch(row.where)
+	{
+	case Where::S9: return S9_ADDRESS;
+	case Where::S9A: return S9_ALIGNED;
+	case Where::W9A: return ((rb + LONG_BYTES + row.offset) & PART_MASK) | PART_101;
+	default: return rb + LONG_BYTES + row.offset;
+	}
+}
 
 // One row on the core, as the disc runs it.
 Result runCore(const Row& row)
@@ -175,9 +222,11 @@ Result runCore(const Row& row)
 	cpu.vbr = VBR;
 	cpu.sr = SR_CASE;
 	cpu.r[15] = static_cast<int32_t>(STACK);
-	cpu.r[1] = static_cast<int32_t>(row.where == Where::S9 ? S9_ADDRESS : rb + LONG_BYTES + row.offset);
+	const uint32_t first = target(row, rb);
+	cpu.r[1] = static_cast<int32_t>(first);
 	cpu.r[2] = static_cast<int32_t>(VALUE);
 	cpu.r[3] = static_cast<int32_t>(SECOND);
+	cpu.r[4] = static_cast<int32_t>((first & ~(LONG_BYTES - 1)) + LONG_BYTES);
 	cpu.r[6] = 0;
 
 	Result r{VEC_NONE, 0, {}};
@@ -195,22 +244,38 @@ Result runCore(const Row& row)
 
 // The native's rule before #364, from its definition: a misaligned longword lands at the address with A1-A0
 // dropped in both memories (#233's high work RAM rule), the second write likewise, and the 101 partition reaches
-// what its A26-A0 does (s9's, sound RAM at 0x5A5A8, row 13's readback); a write in a delay slot lets one more
-// complete (AE_LATE_SLOT, read from #162's row 17); a second error while one waits is not accepted, so the second
-// write is one of the instructions the first error lets complete.
+// what its A26-A0 does (s9's, sound RAM at 0x5A5A8, row 13's readback; row 16's the same longword; row 17's high
+// work RAM at the readback); an access in a delay slot lets one more complete (sh2.cpp's AE_LATE_SLOT then, read from #162's row
+// 17); a second error while one waits is not accepted, so the second write is one of the instructions the first
+// error lets complete.
 Result ruleBefore(const Row& row)
 {
 	Result r{VEC_NONE, NONE_ADDS, {PATTERN[0], PATTERN[1], PATTERN[2]}};
 	const uint32_t first = (LONG_BYTES + row.offset) & ~(LONG_BYTES - 1);
-	r.mem[first / LONG_BYTES] = VALUE;
-	if(hasSecond(row.kind))
+	if(!isRead(row.kind))
+		r.mem[first / LONG_BYTES] = VALUE;
+	if(hasNext(row.kind))
 		r.mem[((LONG_BYTES + row.offset + SECOND_OFFSET) & ~(LONG_BYTES - 1)) / LONG_BYTES] = SECOND;
 	if(row.offset % LONG_BYTES == 0)
 		return r;
 	r.vector = VEC_CPU_ADDRESS_ERROR;
 	const uint32_t late = 1 + (isSlot(row.kind) ? 1 : 0);
-	r.r6 = late - (hasSecond(row.kind) ? 1 : 0);
+	r.r6 = late - (hasNext(row.kind) ? 1 : 0);
 	return r;
+}
+
+// R6 by the rule fitted to 0.1.0's photo alone (fb0e9e85's sh2.cpp): a write in a delay slot takes no extra one, a
+// read there does (AE_LATE_SLOT); a second error from a later instruction restarts the wait with one more
+// (AE_REARM_OWN) unless the first came from a delay slot; the memory as the console's.
+uint32_t ruleFittedR6(const Row& row)
+{
+	if(row.offset % LONG_BYTES == 0)
+		return NONE_ADDS;
+	if(isSlot(row.kind) && isRead(row.kind))
+		return 2;
+	if(hasSecond(row.kind) && !isSlot(row.kind))
+		return 1;
+	return 1 - (hasNext(row.kind) ? 1 : 0);
 }
 
 bool same(const Result& a, uint32_t vector, uint32_t r6, const uint32_t* mem)
@@ -234,6 +299,7 @@ int main()
 {
 	std::setvbuf(stdout, nullptr, _IONBF, 0);
 	int differs = 0;
+	int fittedDiffers = 0;
 	for(const Row& row : ROWS)
 	{
 		const Result core = runCore(row);
@@ -243,14 +309,22 @@ int main()
 		std::printf("  %02u %-7s core %s\n", row.id, row.label, show(core.vector, core.r6, core.mem).c_str());
 		check(same(core, row.vector, row.r6, row.mem), std::string(name) + ": the console's",
 			"core " + show(core.vector, core.r6, core.mem) + ", console " + show(row.vector, row.r6, row.mem));
+		const uint32_t fitted = ruleFittedR6(row);
+		if(fitted != row.r6)
+		{
+			fittedDiffers++;
+			check(core.r6 != fitted, std::string(name) + ": the rule fitted to 0.1.0 fails where the console differs",
+				"core R6 still " + std::to_string(core.r6) + ", the fitted rule's");
+		}
 		if(same(rule, row.vector, row.r6, row.mem))
 			continue;
 		differs++;
 		check(!same(core, rule.vector, rule.r6, rule.mem), std::string(name) + ": the rule before #364 fails where the console differs",
 			"core still " + show(core.vector, core.r6, core.mem) + ", the rule's");
 	}
-	std::printf("write error: %u rows, %d where the console differs from the rule before #364\n",
-		static_cast<unsigned>(sizeof(ROWS) / sizeof(ROWS[0])), differs);
+	std::printf("write error: %u rows, %d where the console differs from the rule before #364, %d from the rule fitted "
+		"to 0.1.0\n", static_cast<unsigned>(sizeof(ROWS) / sizeof(ROWS[0])), differs, fittedDiffers);
+	check(fittedDiffers == 4, "write error: the fitted rule's control reaches rows 18-21", std::to_string(fittedDiffers));
 
 	if(g_fail)
 		std::printf("%d failed\n", g_fail);
