@@ -126,7 +126,29 @@ static const std::array<uint8_t, 65536> SH2_CYCLES = []()
 // 2 MK-80000A, SAROO 0.9; three ADD #1,R6 follow each trigger and R6 counts the ones that ran; docs/decisions.md):
 #define AE_LATE_ACCESS		1	// rows 08-14 and 16: a MOV whose read or write errs, R6 = 1
 #define AE_LATE_ONCHIP_WRITE	2	// row 15: MOV.B write to H'FFFFFFF0, in the on-chip modules, R6 = 2
-#define AE_LATE_SLOT		1	// row 17: MOV.W read at an odd address in BRA's slot, R6 = 2: one more
+// One more completes when the faulting instruction's PC has A1 clear (the first half of its fetch longword) and
+// either it is a delay slot or the instruction after it makes a data access of its own, a write that errs or not; the
+// two don't add up (#364: sdk/tests/sh2_write_error 0.1.0 and 0.2.0 on a US console with SAROO,
+// folders "C-364 wrerr 83546f0" and "C-364 wrerr2 fb0e9e8", 08-12-2026; the ADDs after each case count in R6):
+//   A1 clear, the next a write:      rows 09-10 (MOV.L at H'06004278, MOV.L at +5 next, which errs), 21 (H'060042F8,
+//                                    an aligned MOV.L next, which doesn't): R6 = 1, the write and one ADD ran
+//   A1 clear in a slot:              #162's row 17 (MOV.W read in BRA's slot, the first half, an ADD at the target),
+//                                    R6 = 2; row 19 (BRA at H'060042C2, MOV.L in its slot at H'060042C4, a MOV.L
+//                                    at the target H'060042C6), R6 = 1: both, one more, not two
+//   A1 clear, the next an ADD:       rows 02-06 (H'0600424C), #233's rows 53-82 but the word writes: R6 = 1
+//   A1 set:                          rows 07-08 (slot at H'06004262, ADD at the target), 11-13 (slot at H'0600428E,
+//                                    MOV.L at the target), 18 (H'060042AA, MOV.L next that errs), 20 (MOV.L read in a
+//                                    slot at H'060042DA), #162's rows 08-14 and 16: one, whatever comes next
+// So neither the slot nor a second error is what adds (0.1.0's rows fitted both; 0.2.0's rows 18-21 tell them apart:
+// 18 R6 0 and 19 1 where a slot rule gave 1 and 0, 20 1 where it gave 2, 21 1 with no second error at all). A second
+// error while one waits changes nothing: the next instruction's access adds its one whether it errs or not.
+//? Why, not known. What the rows share: F came first in its fetch, so the instruction after the next is fetched
+//? on its own, and a bus cycle comes right after F's access (the next one's data access, or the branch target's
+//? fetch after a slot: #162's row 17's is in another longword; row 19's is in F's own, but its MOV.L writes), where
+//? the fetch and the memory access contend (figure 5.7, p. 100). Not measured: a read as the next instruction's
+//? access (taken as any access), a PC-relative one, the next a branch whose slot accesses, a word write or a module
+//? write followed by an access, a slot at A1 clear whose target is in its own longword and makes no access.
+#define AE_LATE_NEXT_ON_BUS	1
 #define AE_LATE_TAS		0	// rows 39, 41, 42 and 44: TAS.B is on time, R6 = 0
 #define AE_LATE_NOW		0	// exception handling's own accesses and the fetch: taken at once (4.8.3, p. 77)
 // A word write at an odd address lets two instructions complete where the other MOVs let one: #233's rows 56, 57,
@@ -338,7 +360,7 @@ Sh2::Sh2(Bus& bus, const char* name)
 	this->halted = false;               // true if it hit an illegal opcode
 	this->sleeping = false;              // true after SLEEP (waits for an interrupt)
 	this->nmiPending = false;                // NMI pending (IMASK does NOT filter it)
-	this->aeCpu = false; this->aeLate = 0; this->aeDma = false; this->aeMuted = false;   // address errors (#72)
+	this->aeCpu = false; this->aeLate = 0; this->aePc = 0; this->aeNext = false; this->aeDma = false; this->aeMuted = false;   // address errors (#72)
 	this->executing = false;                // step() sets it around execute(): its accesses' errors come late (#162)
 	this->inSlot = false; this->slotIllegal = false;
 
@@ -545,13 +567,20 @@ void Sh2::requestInterrupt(int32_t level, int32_t vector)
 	// console's since #233: the address bits the size doesn't use are dropped (_busRead, _busWrite, _cacheRead,
 	// _cacheWriteHit). //? The stacking with R15 off a multiple of four, the stacked write data being
 	//? undefined (4.8.3, p. 77), takes the same rule; not measured.
-	//? An error while another waits (the instructions after the faulting one that err themselves) is not
-	//? accepted: one exception, at the first one's time. Not measured: disc 0.3.0's row 48 asks.
+	// An error while another waits is not accepted: one exception, at the first one's time, which the next
+	// instruction's access may still put one later (AE_LATE_NEXT_ON_BUS, #364: rows 09-10 err twice and 21 once,
+	// and R6 is 1 in all three).
+	// The plain one-late error outside a slot, with the faulting instruction first in its fetch longword, waits
+	// for the next instruction's access (aeNext, _aeNextAccess).
+	//ok, 08-12-2026 (#364)
 	void Sh2::_addressError(uint32_t addr, uint32_t size, const char* what, uint32_t late)
 	{
 		if(this->aeMuted || this->aeCpu) return;   // 4.8.3; one error at a time is enough to take it
+		const uint32_t at = this->pc - 2;   // the instruction making the access (_aeLate)
 		this->aeCpu = true;
 		this->aeLate = late;
+		this->aePc = at;
+		this->aeNext = this->executing && !this->inSlot && (at & 2) == 0 && late == AE_LATE_ACCESS;
 		// The same error at the same PC as the last one is counted without its head (#219).
 		if(this->alertAddressError != Alert::Off && !this->_warnAgain(what, size, addr, 0) && !this->_warnCapped(what))
 		{
@@ -578,7 +607,7 @@ void Sh2::requestInterrupt(int32_t level, int32_t vector)
 			return;
 		}
 		const uint32_t vector = this->aeCpu ? VEC_CPU_ADDRESS_ERROR : VEC_DMA_ADDRESS_ERROR;
-		if(this->aeCpu) { this->aeCpu = false; this->aeLate = 0; }
+		if(this->aeCpu) { this->aeCpu = false; this->aeLate = 0; this->aeNext = false; }
 		else this->aeDma = false;
 		this->aeMuted = true;
 		this->_exception(vector, this->pc);
@@ -587,17 +616,28 @@ void Sh2::requestInterrupt(int32_t level, int32_t vector)
 
 	// How many instructions complete after the one whose access errs before the CPU takes the error (#162,
 	// the AE_LATE_ macros): the accesses of an instruction come late, exception handling's own come at once; a
-	// word write's one more by its place in its fetch longword (#233, AE_LATE_WORD_WRITE). this->pc is past the
-	// instruction when its access is made, in a delay slot too (jumpDelayed), so the instruction is at pc - 2.
-	//ok, 30-11-2026 (#162, #233)
+	// word write's one more by its place in its fetch longword (#233, AE_LATE_WORD_WRITE), and a delay slot's one
+	// more there (#364, AE_LATE_NEXT_ON_BUS). this->pc is past the instruction when
+	// its access is made, in a delay slot too (jumpDelayed), so the instruction is at pc - 2.
+	//? A module write or a word write in a slot at A1 clear: not measured, they keep their own count.
+	//ok, 08-12-2026 (#162, #233, #364)
 	uint32_t Sh2::_aeLate(uint32_t addr, uint32_t size, bool write) const
 	{
 		if(!this->executing) return AE_LATE_NOW;
-		uint32_t late = AE_LATE_ACCESS;
-		if(write && addr >= ONCHIP_PERIPHERAL_BASE) late = AE_LATE_ONCHIP_WRITE;
-		else if(write && size == 2 && ((this->pc - 2) & 2) == 0) late = AE_LATE_WORD_WRITE;
-		if(this->inSlot) late += AE_LATE_SLOT;
-		return late;
+		const bool firstHalf = ((this->pc - 2) & 2) == 0;
+		if(write && addr >= ONCHIP_PERIPHERAL_BASE) return AE_LATE_ONCHIP_WRITE;
+		if(write && size == 2 && firstHalf) return AE_LATE_WORD_WRITE;
+		if(this->inSlot && firstHalf) return AE_LATE_ACCESS + AE_LATE_NEXT_ON_BUS;
+		return AE_LATE_ACCESS;
+	}
+
+	// A CPU data access while an error waits for the next instruction's (aeNext): made by an instruction after the
+	// faulting one, the error waits one more (AE_LATE_NEXT_ON_BUS, #364); the faulting instruction's own don't count.
+	void Sh2::_aeNextAccess()
+	{
+		if(!this->executing || this->pc - 2 == this->aePc) return;
+		this->aeLate += AE_LATE_NEXT_ON_BUS;
+		this->aeNext = false;
 	}
 
 	// A CPU address error waits at this boundary while instructions are still to complete before it. While it
@@ -614,6 +654,7 @@ void Sh2::requestInterrupt(int32_t level, int32_t vector)
 	void Sh2::_aeCount(bool pendingBefore)
 	{
 		if(pendingBefore && this->aeCpu && this->aeLate > 0) this->aeLate--;
+		if(pendingBefore) this->aeNext = false;   // the next instruction ended with no access of its own
 	}
 
 
@@ -632,7 +673,7 @@ void Sh2::requestInterrupt(int32_t level, int32_t vector)
 		this->sleeping = false;
 		this->nmiPending = false;
 		this->irqHold = false;
-		this->aeCpu = false; this->aeLate = 0; this->aeDma = false; this->aeMuted = false; this->executing = false;
+		this->aeCpu = false; this->aeLate = 0; this->aePc = 0; this->aeNext = false; this->aeDma = false; this->aeMuted = false; this->executing = false;
 		this->inSlot = false; this->slotIllegal = false;
 		this->irqPending = {};
 		this->irqLevelMax = -1;
@@ -1650,6 +1691,30 @@ void Sh2::_ccrChange()
 
 static inline bool busIs16(uint32_t addr) { return ((addr >> BSC_AREA_SHIFT) & BSC_AREA_MASK) == BSC_AREA_16BIT; }
 
+// Behind the SCU, on the B-bus, a misaligned longword write is two word writes from the address with A0 dropped: the
+// upper half there and the lower half at the next word, + 2, which with A1 set is the next longword's first word
+// (#364: sdk/tests/sh2_write_error 0.1.0 on a US console with SAROO, folder "C-364 wrerr 83546f0", 08-12-2026; sound
+// RAM at 0x25A5A5A8 filled 80818283 84858687 88898A8B, C1C2C3C4 written at +1 gave 80818283 C1C2C3C4 88898A8B, at +2
+// and at +3 80818283 8485C1C2 C3C48A8B). Not #233's rule for high work RAM (the longword at the address with A1-A0
+// dropped) nor low work RAM's (both halves at the address with A0 dropped, A1 set). Why: the B-bus is 16 bits wide,
+// and the SCU writes a longword on it as two words, its 32bit data going out in two halves (SCU User's Manual,
+// the DSP's DMA command, p. 132), at the address it is given, which only drops what a word doesn't use.
+// The B-bus is the SCU's Sound, VDP1 and VDP2 regions, 0x05A00000-0x05FBFFFF (SCU User's Manual, figure 1.3, p. 4;
+// the SCU's registers at 0x05FE0000 are its own, not the B-bus).
+//? Only sound RAM was measured; the split is the SCU's B-bus interface's, so the whole B-bus takes it. Not measured:
+//? a misaligned read there (the longword with A1-A0 dropped, as before), the same write through the cache area with
+//? the line loaded (_cacheWriteHit writes the line at the longword with A1-A0 dropped, as before), and the A-bus,
+//? 16 bits too but where a longword at the CD block's CR4 reached the register A5-A2 pick (#234), which both rules give.
+#define BBUS_FIRST		0x05A00000u	// figure 1.3: Sound Region
+#define BBUS_END		0x05FC0000u	// figure 1.3: the end of the VDP 2 Region
+#define BBUS_ADDRESS_MASK	0x07FFFFFFu	// A26-A0: the cache and cache-through partitions reach the same space (table 7.3, p. 135)
+
+static inline bool busIsB(uint32_t addr)
+{
+	const uint32_t a = addr & BBUS_ADDRESS_MASK;
+	return a >= BBUS_FIRST && a < BBUS_END;
+}
+
 // What the bus answers to a read of the size, with no cache in the way.
 uint32_t Sh2::_busRead(uint32_t addr, uint32_t size)
 {
@@ -1665,6 +1730,7 @@ uint32_t Sh2::_busRead(uint32_t addr, uint32_t size)
 
 // What a write of the size puts on the bus, _busRead's mirror: a misaligned longword in a 16-bit area writes its two
 // halves to the same word, the upper first, so the lower stays.
+// On the B-bus a misaligned longword with A1 set writes its halves to two words, + 2 (busIsB, #364).
 void Sh2::_busWrite(uint32_t addr, uint32_t value, uint32_t size)
 {
 	if(size == 1) this->bus.writeByte(addr, static_cast<uint8_t>(value));
@@ -1674,6 +1740,13 @@ void Sh2::_busWrite(uint32_t addr, uint32_t value, uint32_t size)
 		const uint32_t word = addr & ~1u;
 		this->bus.writeWord(word, static_cast<uint16_t>(value >> 16));
 		this->bus.writeWord(word, static_cast<uint16_t>(value));
+	}
+	else if((addr & 2) && busIsB(addr))
+	{
+		// With A1 clear the two words are the longword at the address with A1-A0 dropped: the write is as before.
+		const uint32_t word = addr & ~1u;
+		this->bus.writeWord(word, static_cast<uint16_t>(value >> 16));
+		this->bus.writeWord(word + 2, static_cast<uint16_t>(value));
 	}
 	else this->bus.writeLong(addr & ~3u, value);
 }
@@ -1704,6 +1777,17 @@ void Sh2::_memWrite(uint32_t addr, uint32_t value, uint32_t size)
 	if(part == PART_DATA_ARRAY) { this->cacheOwedThis = CACHE_CONTENTION_HUNDREDTHS; this->_arrayWrite(addr & CACHE_ARRAY_MASK, value, size); return; }
 	if(part == PART_PURGE) { this->cacheOwedThis = CACHE_CONTENTION_HUNDREDTHS; this->_cachePurgeLine(addr); return; }
 	if(part == PART_ADDRESS_ARRAY) { this->cacheOwedThis = CACHE_CONTENTION_HUNDREDTHS; this->_addressArrayWrite(addr, value, size); return; }
+	// The 101 partition is reserved (table 7.3, p. 135: reserved areas must not be accessed, as that causes operating
+	// errors). Before #364 the native took its A26-A0 and wrote there, so s9's 0xA5A5A5A9 reached sound RAM at 0x5A5A8.
+	// The console doesn't (con-r5, 08-12-2026, folder "C-364 wrerr 83546f0", sdk/tests/sh2_write_error 0.1.0): row 13
+	// left sound RAM's 0x5A5A4-0x5A5AF as the fill, where row 12, the same code and timing through the cache-through
+	// partition, showed both writes. So a write there reaches no memory here.
+	//? Not sound RAM at 5A5A8 (con-r5, C-364, row 13 against row 12); where it goes is the next disc's question
+	//? (sh2_write_error 0.2.0, rows 15-17 and its scan). A read there still reads A26-A0 as before, and the write's
+	//? bus time is not charged: neither is measured. The 100 partition (H'80000000-H'9FFFFFFF, reserved too) was
+	//? not in con-r5's run (C-364): not measured, it still writes A26-A0.
+	//ok, 08-12-2026 (#364)
+	if(part == PART_RESERVED_101) return;
 	// A write's memory access meets the fetch as a cached load's does, through the cache or past it (#227): see
 	// _busWaitAdd, whose write figure has that cycle taken out.
 	if(this->cacheOn && part <= PART_CACHE_THROUGH) this->cacheOwedThis = CACHE_CONTENTION_HUNDREDTHS;
@@ -1832,18 +1916,18 @@ void Sh2::busSegmentEnd()
 // Each access first checks table 4.6 (p. 71, accessErrs): the error waits for the instruction's end
 // (_addressError) and the access goes on. Writes to the synchronous DRAM mode space never err (note 1).
 //ok, 22-11-2026 (#72)
-uint8_t Sh2::readByte(uint32_t addr)  { if(this->ubc.data) return static_cast<uint8_t>(this->_ubcRead(addr, 1)); if(accessErrs(addr, 1)) this->_addressError(addr, 1, "byte read", this->_aeLate(addr, 1, false)); if(this->isInternalReg(addr)){ if(this->_isInternalCounter(addr)) this->readInternalReg = true; return this->readInternal(addr, 1) & 0xFF; }   return static_cast<uint8_t>(this->_memRead(addr, 1)); }
-uint16_t Sh2::readWord(uint32_t addr)  { if(this->ubc.data) return static_cast<uint16_t>(this->_ubcRead(addr, 2)); if(accessErrs(addr, 2)) this->_addressError(addr, 2, "word read", this->_aeLate(addr, 2, false)); if(this->isInternalReg(addr)){ if(this->_isInternalCounter(addr)) this->readInternalReg = true; return this->readInternal(addr, 2) & 0xFFFF; } return static_cast<uint16_t>(this->_memRead(addr, 2)); }
-uint32_t Sh2::readLong(uint32_t addr)  { if(this->ubc.data) return this->_ubcRead(addr, 4); if(accessErrs(addr, 4)) this->_addressError(addr, 4, "longword read", this->_aeLate(addr, 4, false)); if(this->isInternalReg(addr)){ if(this->_isInternalCounter(addr)) this->readInternalReg = true; return this->readInternal(addr, 4); }    return this->_memRead(addr, 4); }
+uint8_t Sh2::readByte(uint32_t addr)  { if(this->aeNext) this->_aeNextAccess(); if(this->ubc.data) return static_cast<uint8_t>(this->_ubcRead(addr, 1)); if(accessErrs(addr, 1)) this->_addressError(addr, 1, "byte read", this->_aeLate(addr, 1, false)); if(this->isInternalReg(addr)){ if(this->_isInternalCounter(addr)) this->readInternalReg = true; return this->readInternal(addr, 1) & 0xFF; }   return static_cast<uint8_t>(this->_memRead(addr, 1)); }
+uint16_t Sh2::readWord(uint32_t addr)  { if(this->aeNext) this->_aeNextAccess(); if(this->ubc.data) return static_cast<uint16_t>(this->_ubcRead(addr, 2)); if(accessErrs(addr, 2)) this->_addressError(addr, 2, "word read", this->_aeLate(addr, 2, false)); if(this->isInternalReg(addr)){ if(this->_isInternalCounter(addr)) this->readInternalReg = true; return this->readInternal(addr, 2) & 0xFFFF; } return static_cast<uint16_t>(this->_memRead(addr, 2)); }
+uint32_t Sh2::readLong(uint32_t addr)  { if(this->aeNext) this->_aeNextAccess(); if(this->ubc.data) return this->_ubcRead(addr, 4); if(accessErrs(addr, 4)) this->_addressError(addr, 4, "longword read", this->_aeLate(addr, 4, false)); if(this->isInternalReg(addr)){ if(this->_isInternalCounter(addr)) this->readInternalReg = true; return this->readInternal(addr, 4); }    return this->_memRead(addr, 4); }
 
 // this.writeOnWrap marks that the loop pass touched memory: if it wrote, it is NOT
 // an idle loop (it moves state forward outside the registers), so it is not skipped.
 // Writes from THIS CPU write a line of its cache that holds the address (_memWrite), and those to the purge area
 // clear the mirrored line. Those from the OTHER CPU and from the DMA reach no line: that non-coherence is what
 // saves the SF Alpha's slave (see the constructor).
-void Sh2::writeByte(uint32_t addr, uint32_t value) { if(this->ubc.data) this->_ubcCycle(addr, 1, true, false, false, value & 0xFF); if(accessErrs(addr, 1) && !isSdramMode(addr)) this->_addressError(addr, 1, "byte write", this->_aeLate(addr, 1, true)); this->writeOnWrap = true; if(this->isInternalReg(addr)) this->writeInternal(addr, value, 1); else this->_memWrite(addr, value & 0xFF, 1); }
-void Sh2::writeWord(uint32_t addr, uint32_t value) { if(this->ubc.data) this->_ubcCycle(addr, 2, true, false, false, value & 0xFFFF); if(accessErrs(addr, 2) && !isSdramMode(addr)) this->_addressError(addr, 2, "word write", this->_aeLate(addr, 2, true)); this->writeOnWrap = true; if(this->isInternalReg(addr)) this->writeInternal(addr, value, 2); else this->_memWrite(addr, value & 0xFFFF, 2); }
-void Sh2::writeLong(uint32_t addr, uint32_t value) { if(this->ubc.data) this->_ubcCycle(addr, 4, true, false, false, value); if(accessErrs(addr, 4) && !isSdramMode(addr)) this->_addressError(addr, 4, "longword write", this->_aeLate(addr, 4, true)); this->writeOnWrap = true; if(this->isInternalReg(addr)) this->writeInternal(addr, value, 4); else this->_memWrite(addr, value, 4); }
+void Sh2::writeByte(uint32_t addr, uint32_t value) { if(this->aeNext) this->_aeNextAccess(); if(this->ubc.data) this->_ubcCycle(addr, 1, true, false, false, value & 0xFF); if(accessErrs(addr, 1) && !isSdramMode(addr)) this->_addressError(addr, 1, "byte write", this->_aeLate(addr, 1, true)); this->writeOnWrap = true; if(this->isInternalReg(addr)) this->writeInternal(addr, value, 1); else this->_memWrite(addr, value & 0xFF, 1); }
+void Sh2::writeWord(uint32_t addr, uint32_t value) { if(this->aeNext) this->_aeNextAccess(); if(this->ubc.data) this->_ubcCycle(addr, 2, true, false, false, value & 0xFFFF); if(accessErrs(addr, 2) && !isSdramMode(addr)) this->_addressError(addr, 2, "word write", this->_aeLate(addr, 2, true)); this->writeOnWrap = true; if(this->isInternalReg(addr)) this->writeInternal(addr, value, 2); else this->_memWrite(addr, value & 0xFFFF, 2); }
+void Sh2::writeLong(uint32_t addr, uint32_t value) { if(this->aeNext) this->_aeNextAccess(); if(this->ubc.data) this->_ubcCycle(addr, 4, true, false, false, value); if(accessErrs(addr, 4) && !isSdramMode(addr)) this->_addressError(addr, 4, "longword write", this->_aeLate(addr, 4, true)); this->writeOnWrap = true; if(this->isInternalReg(addr)) this->writeInternal(addr, value, 4); else this->_memWrite(addr, value, 4); }
 
 // The SCI's registers (offsets from H'FFFFFE00) and the bits the transmitter uses: SH7604 hardware
 // manual, section 13.2, table 13.2 (p. 335) for the addresses, 13.2.5 SMR (p. 336), 13.2.6 SCR
@@ -2992,6 +3076,7 @@ SH2_STEP_INLINE int32_t Sh2::_stepBegin(StepFrame& frame)
 	{
 		this->_addressError(pcBefore, 2, "instruction fetch", AE_LATE_NOW);
 		this->aeLate = 0;
+		this->aeNext = false;
 		this->_takeAddressErrors();
 		const uint32_t cost = (uint32_t)(this->cycles - frame.cyclesStart);
 		if(cost > 1)

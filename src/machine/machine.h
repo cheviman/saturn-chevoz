@@ -4,7 +4,7 @@
  *                  by chevoz_headless and chevoz's window (#261: one loader, not two).
  *    Version:      0.4.10
  *    Created:      29-11-2026
- *    Modified:     08-12-2026 (#286: state 30)
+ *    Modified:     08-12-2026 (#286: state 30; #364: STATE_VERSION 31)
  *    Author:       Sebastian Toyos
  */
 #pragma once
@@ -155,7 +155,8 @@ namespace machine
 	// 29: the VDP1's drawing keeps the fraction of a cycle its tables left, the console's time a table and a
 	// line (#428).
 	// 30: an SCU DMA transfer held on an indirect entry the engine can't make (#286).
-	const uint32_t STATE_VERSION = 30;
+	// 31: which instruction raised the waiting CPU address error, and whether it was a delay slot (#364).
+	const uint32_t STATE_VERSION = 31;
 	std::vector<uint8_t> saveState();
 	void loadState(const std::vector<uint8_t>& bytes);
 	// The product number a state was saved with, without loading it ("" when the bytes aren't a state).
