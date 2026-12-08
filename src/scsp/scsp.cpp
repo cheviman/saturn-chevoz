@@ -526,7 +526,7 @@ void ScspEngine::_egAdvance(ScspSlot* s)
 	// every this many 1/256 samples. //? How the chip steps them is not measured, only how long they take.
 	//? Their start isn't either: on the console AR 1FH was still at 14H (280H, no step) at the first read of $408
 	//? some 470 cycles of the 68000's instruction times or more after KYONEX, about 1.8 samples or more
-	//? (sdk/tests/sound_ca 0.1.0, 08-12-2026, first word 0014 in its three cases); these steps give 7 by then (000C).
+	//? (sdk/tests/sound_ca 0.1.0, 08-12-2026, first word 0014 in its three cases); these steps give 7 by then (000C). #595.
 	static const int FAST_ATTACK_STEP[6] = { 365, 287, 194, 147, 93, 70 };
 	static constexpr int FAST_ATTACK_EFF = 50;
 	static constexpr int ACC_ONE = 256;
