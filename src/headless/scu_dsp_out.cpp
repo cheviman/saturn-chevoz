@@ -73,8 +73,8 @@ std::string writeScuDspState(const ScuDspEngine& dsp, const std::string& dir, co
 	json << " \"ct\": [" << dsp.ct[0] << ", " << dsp.ct[1] << ", " << dsp.ct[2] << ", " << dsp.ct[3] << "],\n";
 	json << " \"ra0\": \"" << hex(dsp.ra0, HEX_DIGITS_32) << "\",\n";
 	json << " \"wa0\": \"" << hex(dsp.wa0, HEX_DIGITS_32) << "\",\n";
-	json << " \"rx\": \"" << hex(dsp.rx, HEX_DIGITS_32) << "\",\n";
-	json << " \"ry\": \"" << hex(dsp.ry, HEX_DIGITS_32) << "\",\n";
+	json << " \"rx\": \"" << hex(static_cast<std::uint32_t>(dsp.rx), HEX_DIGITS_32) << "\",\n";
+	json << " \"ry\": \"" << hex(static_cast<std::uint32_t>(dsp.ry), HEX_DIGITS_32) << "\",\n";
 	json << " \"ac\": \"" << hex(dsp.ac & SCU_MASK48, HEX_DIGITS_48) << "\",\n";
 	json << " \"p\": \"" << hex(dsp.p & SCU_MASK48, HEX_DIGITS_48) << "\",\n";
 	json << " \"alu\": \"" << hex(dsp.alu & SCU_MASK48, HEX_DIGITS_48) << "\",\n";

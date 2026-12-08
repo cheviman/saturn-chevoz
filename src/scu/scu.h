@@ -1,9 +1,9 @@
 /**
  *    Name:         scu.h
  *    Description:  Sega Saturn SCU DSP (32-bit VLIW processor); a line-for-line port of htmlsaturn's scu.js.
- *    Version:      0.2.0
+ *    Version:      0.3.0
  *    Created:      16-11-2026
- *    Modified:     29-11-2026
+ *    Modified:     08-12-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -52,6 +52,8 @@ public:
     // SCU bus callbacks (bus.js injects them). No-op by default.
     std::function<std::uint32_t(std::uint32_t)> readLong;         //? with no bus connected, it reads 0
     std::function<void(std::uint32_t, std::uint32_t)> writeLong;
+    // The B-bus's 16-bit write (#490): a DMA to the B-bus writes each long word as two halves (pp. 133, 135).
+    std::function<void(std::uint32_t, std::uint16_t)> writeWord;
 
     // Optional callback for the end-of-program IRQ (ENDI).
     std::function<void()> onFinish;
@@ -88,11 +90,14 @@ public:
     // Array of 4 integers holding the current pointers for Data RAM banks CT0-CT3.
     std::array<std::uint32_t, 4> ct;
 
-    // 32-bit integer holding the multiplier X register.
-    std::uint32_t rx;
-
-    // 32-bit integer holding the multiplier Y register.
-    std::uint32_t ry;
+    // The multiplier's X and Y registers, 32-bit two's complement (#489): every path into RX loads a signed value
+    // (MOV SImm,[d] sign-extends bit 7 to D31, p. 117; MVI's Imm is signed 25-bit data, p. 120) and the product
+    // goes to PH:PL, a 48-bit register PH extends by sign (Figure 4.1, p. 75; MOV [s],P, p. 107). Declared
+    // unsigned, the product of -1 and 1 was 0xFFFFFFFF, not -1: Jo Engine's benchmark found it (#81).
+    //? No page of our copy of the SCU manual says "signed" of the multiplier itself (its even pages are missing);
+    //? the console's answer is Jo's benchmark disc ending "dsp errors 0" (#439).
+    std::int32_t rx;
+    std::int32_t ry;
 
     // 48-bit Accumulator register.
     std::uint64_t ac;
@@ -117,7 +122,8 @@ public:
 
     ScuDspEngine();
 
-    void connectBus(std::function<std::uint32_t(std::uint32_t)> readLong, std::function<void(std::uint32_t, std::uint32_t)> writeLong);
+    void connectBus(std::function<std::uint32_t(std::uint32_t)> readLong, std::function<void(std::uint32_t, std::uint32_t)> writeLong,
+        std::function<void(std::uint32_t, std::uint16_t)> writeWord);
     void reset();
 
     // Internal bit manipulation helpers
@@ -170,6 +176,7 @@ public:
     void _dspDma07(std::uint32_t inst);
     void _dspDma08(std::uint32_t inst);
     std::uint32_t _readCounterMd(std::uint32_t inst);
+    void _dmaToBus(std::uint32_t inst, std::uint32_t count);
 };
 
 } // namespace saturn

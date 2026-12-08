@@ -147,10 +147,10 @@ namespace
 
 		// rx
 		std::uint32_t expRx = cs.haveExpRx ? cs.expRx : 0;
-		if (eng->rx != expRx)
+		if (static_cast<std::uint32_t>(eng->rx) != expRx)
 		{
 			std::cout << "FAIL " << cs.name << ": rx expected 0x" << std::hex << expRx
-			          << " got 0x" << eng->rx << std::dec << std::endl;
+			          << " got 0x" << static_cast<std::uint32_t>(eng->rx) << std::dec << std::endl;
 			return false;
 		}
 

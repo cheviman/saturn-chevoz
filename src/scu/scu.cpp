@@ -1,9 +1,9 @@
 /**
  *    Name:         scu.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.2
+ *    Version:      0.1.3
  *    Created:      17-11-2026
- *    Modified:     05-12-2026
+ *    Modified:     08-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -51,6 +51,7 @@ ScuDspEngine::ScuDspEngine()
 	// SCU bus callbacks (bus.js injects them). No-op by default.
 	this->readLong = [](std::uint32_t) -> std::uint32_t { return 0; }; //? with no bus connected, it reads 0
 	this->writeLong = [](std::uint32_t, std::uint32_t) -> void {};
+	this->writeWord = [](std::uint32_t, std::uint16_t) -> void {};
 
 	// Optional callback for the end-of-program IRQ (ENDI).
 	this->onFinish = nullptr;
@@ -61,12 +62,15 @@ ScuDspEngine::ScuDspEngine()
 	this->reset();
 }
 
-void ScuDspEngine::connectBus(std::function<std::uint32_t(std::uint32_t)> readLong, std::function<void(std::uint32_t, std::uint32_t)> writeLong)
+void ScuDspEngine::connectBus(std::function<std::uint32_t(std::uint32_t)> readLong, std::function<void(std::uint32_t, std::uint32_t)> writeLong,
+	std::function<void(std::uint32_t, std::uint16_t)> writeWord)
 {
 	if (readLong)
 		this->readLong = readLong;
 	if (writeLong)
 		this->writeLong = writeLong;
+	if (writeWord)
+		this->writeWord = writeWord;
 }
 
 void ScuDspEngine::reset()
@@ -421,7 +425,7 @@ void ScuDspEngine::step()
 			break;
 	}
 
-	// The multiplier is updated every cycle with the current RX/RY.
+	// The multiplier is updated every cycle with the current RX/RY, both two's complement (scu.h, #489).
 	this->mul = static_cast<std::uint64_t>(static_cast<std::int64_t>(this->rx) * static_cast<std::int64_t>(this->ry));
 
 	this->pc = (this->pc + 1) & 0xFF;
@@ -502,7 +506,11 @@ void ScuDspEngine::_executeAlu(std::uint32_t inst)
 
 		case 0x6: // AD2 (full 48-bit addition)
 		{
-			this->alu = this->ac + this->p;
+			// The result is 48 bits, [ACH][ACL] + [PH][PL] (AD2, p. 97), and Z is "1 when operation result is 0":
+			// the sum is cut to 48 bits before Z. AC and P can hold a value sign-extended past bit 47 (MOV [s],A and
+			// MOV [s],P, the signed product, #489) or cut at bit 47 (the other ALU results): a 48-bit AC of -16 and
+			// a P of 16 gave 1000000000000H, Z 0, where the register holds 0.
+			this->alu = (this->ac + this->p) & SCU_MASK48;
 			this->_setBit(PCP_Z, this->alu == 0ULL);
 			this->_setBit(PCP_S, (this->alu & SCU_BIT47) != 0ULL);
 			const std::uint64_t carry = ((this->ac & SCU_MASK48) + (this->p & SCU_MASK48)) & SCU_BIT48;
@@ -844,34 +852,10 @@ void ScuDspEngine::_dspDma01(std::uint32_t inst)
 	this->_setBit(PCP_T0, 0);
 }
 
-//ok, 15-07-2026 - DMA02: Data RAM -> bus, immediate count (imm)
+//ok, 08-12-2026 - DMA02: Data RAM -> bus, immediate count (imm)
 void ScuDspEngine::_dspDma02(std::uint32_t inst)
 {
-	const std::uint32_t imm = inst & 0xFF;
-	const std::uint32_t sel = (inst >> 8) & 0x03;
-	const std::uint32_t add = this->_addDma(inst);
-
-	if (add != 1)
-	{
-		for (std::uint32_t i = 0; i < imm; i++)
-		{
-			const std::uint32_t val = static_cast<uint32_t>(this->md[sel][this->ct[sel] & 0x3F]);
-			this->writeLong(static_cast<uint32_t>(this->wa0 << 2), val);
-			this->ct[sel] = (this->ct[sel] + 1) & 0x3F;
-			this->wa0 = static_cast<uint32_t>(this->wa0 + (add >> 1));
-		}
-	}
-	else
-	{
-		for (std::uint32_t i = 0; i < imm; i++)
-		{
-			const std::uint32_t val = static_cast<uint32_t>(this->md[sel][this->ct[sel] & 0x3F]);
-			this->writeLong(static_cast<uint32_t>(this->wa0 << 2), val);
-			this->ct[sel] = (this->ct[sel] + 1) & 0x3F;
-			this->wa0 = static_cast<uint32_t>(this->wa0 + 1);
-		}
-	}
-	this->_setBit(PCP_T0, 0);
+	this->_dmaToBus(inst, inst & 0xFF);
 }
 
 //ok, 15-07-2026 - DMA03: bus -> Data RAM, indirect count (from MD)
@@ -903,19 +887,63 @@ void ScuDspEngine::_dspDma03(std::uint32_t inst)
 	this->_setBit(PCP_T0, 0);
 }
 
-//ok, 15-07-2026 - DMA04: Data RAM -> bus, indirect count (from MD)
+//ok, 08-12-2026 - DMA04: Data RAM -> bus, indirect count (from MD)
 void ScuDspEngine::_dspDma04(std::uint32_t inst)
 {
-	std::uint32_t count = this->_readCounterMd(inst);
-	const std::uint32_t add = this->_addDma(inst);
+	this->_dmaToBus(inst, this->_readCounterMd(inst));
+}
+
+// The bus side of the DSP's DMA (SCU User's Manual, Figure 3.2, p. 41: the SCU decodes bits 26-0)
+static constexpr std::uint32_t DSP_DMA_ADDR_MASK = 0x07FFFFFF;
+// The B-bus (Figure 1.3, p. 4): the sound region from 05A00000H, VDP1 from 05C00000H and VDP2 up to 05FC0000H, the
+// range system_bus.cpp's SCU DMA writes 16 bits at a time
+static constexpr std::uint32_t DSP_DMA_BBUS_FIRST = 0x05A00000;
+static constexpr std::uint32_t DSP_DMA_BBUS_END = 0x05FC0000;
+// A B-bus write is 16 bits: the long word's high half, then its low half (pp. 133, 135; the bus is big-endian)
+static constexpr std::uint32_t DSP_DMA_HALF_SHIFT = 16;
+static constexpr std::uint32_t DSP_DMA_HALF_MASK = 0xFFFF;
+// "written at intervals of 16bit X (0-64)" (pp. 133, 135): each half is 2 bytes x the add number after the last
+static constexpr std::uint32_t DSP_DMA_HALF_BYTES = 2;
+
+//ok, 08-12-2026 - Data RAM -> bus (DMA02/04, and DMA06/08 through them): one rule for both counts (#490)
+// The two forms' pages give one text for the address (SCU User's Manual, p. 133 for the immediate count and p. 135 for
+// the count from data RAM): the A-Bus allows only add numbers 0 and 1 and writes 32bit at a time; for the B-Bus
+// every add number 0 - 64 is allowed and the write unit is 16bit; 32bit data is split in two and written
+// 16X apart (0-64). The add field's three bits are Table 3.3's (p. 43: 001B 2 bytes up to 111B 128): the DSP's
+// DMA is a channel of the SCU's DMA controller (the bulletin's item 20), and item 18's write add values per area
+// "apply also to the DMA instruction of DSP". The native had two rules: the immediate count stepped WA0 by add / 2
+// long words (add 1 by one), the count from data RAM by add, so with add 2 into work RAM-H it wrote every other long
+// word, past Jo Engine's benchmark's array and over its mesh pointers (#81, #490).
+// - B-bus: each half is its own 16-bit write, 2 x add bytes after the last, so a long word moves WA0 by add.
+// - Work RAM-H and the A-bus, a 32-bit write: add 2 (010B), the one value p. 43 and item 18 give work RAM-H, adds 4
+//   bytes, a long word, the step Jo's benchmark (add 2) is written for.
+//? Any other add there isn't known: p. 43 says work RAM-H "should be set to 010B", and for the A-bus p. 133 allows 0
+//? and 1 where item 18 allows 000B and 010B. Here add 1 moves WA0 by one long word and add 2n by n (the immediate
+//? form's step since the port, htmlsaturn's scu.js); the SCU's own DMA (system_bus.cpp) moves one long word for any
+//? of them. The console decides (#439, Jo's benchmark disc).
+void ScuDspEngine::_dmaToBus(std::uint32_t inst, std::uint32_t count)
+{
 	const std::uint32_t sel = (inst >> 8) & 0x03;
+	const std::uint32_t add = this->_addDma(inst);
+	const std::uint32_t start = (this->wa0 << 2) & DSP_DMA_ADDR_MASK;
+	const bool bBus = start >= DSP_DMA_BBUS_FIRST && start < DSP_DMA_BBUS_END;
 
 	for (std::uint32_t i = 0; i < count; i++)
 	{
 		const std::uint32_t val = static_cast<uint32_t>(this->md[sel][this->ct[sel] & 0x3F]);
-		this->writeLong(static_cast<uint32_t>(this->wa0 << 2), val);
+		const std::uint32_t addr = this->wa0 << 2;
+		if (bBus)
+		{
+			this->writeWord(addr, static_cast<std::uint16_t>(val >> DSP_DMA_HALF_SHIFT));
+			this->writeWord(addr + add * DSP_DMA_HALF_BYTES, static_cast<std::uint16_t>(val & DSP_DMA_HALF_MASK));
+			this->wa0 = static_cast<uint32_t>(this->wa0 + add);
+		}
+		else
+		{
+			this->writeLong(addr, val);
+			this->wa0 = static_cast<uint32_t>(this->wa0 + (add == 1 ? 1 : (add >> 1)));
+		}
 		this->ct[sel] = (this->ct[sel] + 1) & 0x3F;
-		this->wa0 = static_cast<uint32_t>(this->wa0 + add);
 	}
 	this->_setBit(PCP_T0, 0);
 }
