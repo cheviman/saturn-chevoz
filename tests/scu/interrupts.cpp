@@ -7,9 +7,9 @@
  *                  the levels of Table 2.1 (p. 27); and the SH-2 taking an interrupt clears its IST bit, as the
  *                  console does (#284). AIACK reads the A-bus's request as IMS bit
  *                  15 lets it through, not what was written, as the console reads it (#288).
- *    Version:      0.1.4
+ *    Version:      0.1.5
  *    Created:      28-11-2026
- *    Modified:     06-12-2026
+ *    Modified:     08-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "system_bus/system_bus.h"
@@ -118,9 +118,10 @@ namespace
 	constexpr uint32_t IST_KEEP_ALL_BUT_VBLANK_IN = ~(1u << VBLANK_IN_BIT);                              // FFFFFFFEH
 	constexpr uint32_t IST_KEEP_VBLANK_IN_ONLY = 1u << VBLANK_IN_BIT;                                    // 00000001H
 
-	// How the sources are made to fire. A level's DMA of 4 bytes in work RAM-H started by its start bit (the
+	// How the sources are made to fire. A level's DMA of 4 bytes from VDP1 VRAM to work RAM-H (from work RAM-H it
+	// raises the DMA-illegal interrupt instead, #286) started by its start bit (the
 	// manual's normal add value 101H, p. 21; DxMD 7, factor 111B; DxEN enable and start, p. 45): test choices
-	constexpr uint32_t DMA_SRC_ADDR = 0x06001000;
+	constexpr uint32_t DMA_SRC_ADDR = 0x05C01000;
 	constexpr uint32_t DMA_DST_ADDR = 0x06002000;
 	constexpr uint32_t DMA_COUNT = 4;
 	constexpr uint32_t DMA_AD = 0x101;

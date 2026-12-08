@@ -13,13 +13,14 @@
  *                  code before #382 read 65,536 entries of 1 Mbyte in the instant it started, minutes, and fails it).
  *                  A level started three times in a row, each with its own registers, makes three transfers (X-Men's
  *                  title screen): the registers are taken at each start, not when the engine gets to it.
- *    Version:      0.4.0
+ *    Version:      0.4.3
  *    Created:      29-11-2026
- *    Modified:     02-12-2026
+ *    Modified:     08-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "system_bus/system_bus.h"
 #include "scheduler/scheduler.h"
+#include "sh2/sh2.h"
 #include "machine/state_io.h"
 
 #include <chrono>
@@ -52,6 +53,8 @@ namespace
 	constexpr uint32_t SRC = 0x06001000;     // work RAM-H
 	constexpr uint32_t DST_VRAM = 0x05C00000;   // VDP1 VRAM, on the B-bus: a write a 16-bit word (p. 43)
 	constexpr uint32_t DST_WRAM = 0x06008000;   // work RAM-H: a write a long word (Figure 2.1, p. 16)
+	constexpr uint32_t SRC_B = 0x05C10000;      // VDP1 VRAM: the source of a transfer into work RAM-H, which from work RAM-H
+	                                            // raises the DMA-illegal interrupt (#286, measured on the console)
 	constexpr uint32_t BYTES = 0x100;
 	constexpr uint32_t BYTES_SHORT = 0x40;
 	constexpr uint32_t WORD = 2, LONG = 4;
@@ -61,7 +64,7 @@ namespace
 	constexpr uint32_t TABLE = 0x06010000;       // work RAM-H, zeros: entries of 1 Mbyte from 0 to 0, none the last
 	constexpr uint32_t TABLE_ENTRY = 12, ENTRY_COUNT = 0, ENTRY_WRITE = 4, ENTRY_READ = 8;   // the bulletin, item 25
 	constexpr uint32_t ENTRY_END = 0x80000000;   // the read address's bit 31: the table's last entry
-	constexpr uint32_t SRC_OTHER = 0x06003000;   // a second source, rewritten into the table after the start
+	constexpr uint32_t SRC_OTHER = 0x05C13000;   // a second source, rewritten into the table after the start
 	constexpr uint32_t DST_OTHER = 0x06009000;
 	constexpr uint32_t PATTERN = 0xA5000000;     // source long word n holds PATTERN | n
 	constexpr uint32_t PATTERN_OTHER = 0x5A5A5A5A;
@@ -172,7 +175,7 @@ int main()
 	// A DMA to work RAM-H ends when it has made its long words, one a cycle
 	{
 		Rig r;
-		r.start(0, DST_WRAM, BYTES);
+		r.start(0, DST_WRAM, BYTES, MD_START, SRC_B);
 		endsAt("wram_h_longs", r, IST_BIT_L0, cyclesOf(BYTES / LONG));
 	}
 	// A level started while another runs waits on standby and runs after it (p. 47; the bulletin, item 22): its end
@@ -264,8 +267,8 @@ int main()
 	// first long word is there and its last isn't, and at its end all of it
 	{
 		Rig r;
-		r.fill(SRC, DST_WRAM, BYTES_LONG);
-		r.start(0, DST_WRAM, BYTES_LONG);
+		r.fill(SRC_B, DST_WRAM, BYTES_LONG);
+		r.start(0, DST_WRAM, BYTES_LONG, MD_START, SRC_B);
 		const uint32_t lastOff = BYTES_LONG - LONG;
 		const uint32_t lastWant = PATTERN | (lastOff / LONG);
 		const uint32_t atStart = r.bus->readLong(DST_WRAM + lastOff);
@@ -284,11 +287,11 @@ int main()
 	// makes the entry before it, is the one made
 	{
 		Rig r;
-		r.fill(SRC, DST_WRAM, BYTES_LONG);
+		r.fill(SRC_B, DST_WRAM, BYTES_LONG);
 		r.bus->writeLong(SRC_OTHER, PATTERN_OTHER);
 		r.bus->writeLong(DST_OTHER, 0);
-		r.entry(TABLE, BYTES_LONG, DST_WRAM, SRC);
-		r.entry(TABLE + TABLE_ENTRY, LONG, DST_OTHER, SRC | ENTRY_END);
+		r.entry(TABLE, BYTES_LONG, DST_WRAM, SRC_B);
+		r.entry(TABLE + TABLE_ENTRY, LONG, DST_OTHER, SRC_B | ENTRY_END);
 		r.start(0, TABLE, 0, MD_INDIRECT | MD_START);
 		r.entry(TABLE + TABLE_ENTRY, LONG, DST_OTHER, SRC_OTHER | ENTRY_END);
 		const int64_t end = cyclesOf(BYTES_LONG / LONG) + cyclesOf(1);
@@ -324,12 +327,12 @@ int main()
 	// transfer. Read when the engine gets to them, the second took the third's registers and its data never came.
 	{
 		Rig r;
-		constexpr uint32_t SRC_THIRD = 0x06005000, DST_THIRD = 0x0600A000;
-		r.fill(SRC, DST_WRAM, BYTES);
+		constexpr uint32_t SRC_THIRD = 0x05C15000, DST_THIRD = 0x0600A000;
+		r.fill(SRC_B, DST_WRAM, BYTES);
 		r.fill(SRC_OTHER, DST_OTHER, BYTES);
 		r.fill(SRC_THIRD, DST_THIRD, BYTES);
 		r.bus->writeLong(SRC_OTHER, PATTERN_OTHER);
-		r.start(0, DST_WRAM, BYTES);
+		r.start(0, DST_WRAM, BYTES, MD_START, SRC_B);
 		r.start(0, DST_OTHER, BYTES, MD_START, SRC_OTHER);
 		r.start(0, DST_THIRD, BYTES, MD_START, SRC_THIRD);
 		r.runTo(3 * cyclesOf(BYTES / LONG) + 1);
@@ -339,6 +342,47 @@ int main()
 			"the three destinations' first long words expected " + std::to_string(PATTERN) + ", "
 			+ std::to_string(PATTERN_OTHER) + ", " + std::to_string(PATTERN) + "; got " + std::to_string(first) + ", "
 			+ std::to_string(second) + ", " + std::to_string(third));
+	}
+	// An indirect entry the engine can't make holds it and the master (#286): on the console an indirect work RAM-L read
+	// to VDP2 VRAM (disc 0.3.0's lwr-in) and an indirect work RAM-H to work RAM-H (0.4.0's i-in) never let the CPU out
+	// of its wait, its back colour the one it wrote before DxGO. The held level stays in operation, the one started
+	// behind it on standby never begins, nothing is written, no interrupt comes, and the master stops; the same table
+	// with a work RAM-H source to VDP2 VRAM (made on the console, 0.3.0's and 0.4.0's c-in) ends and leaves the master
+	// running.
+	{
+		constexpr uint32_t WRAM_L_SRC = 0x00280000;   // work RAM-L, as the disc's lwr-in
+		constexpr uint32_t VDP2_DST = 0x05E10000;     // VDP2 VRAM, as the disc's
+		constexpr uint32_t WRAM_H_DST = DST_WRAM;     // work RAM-H, as the disc's i-in
+		constexpr uint32_t IST_BIT_ILLEGAL = 12;      // Table 2.1, p. 27
+		struct HoldCase { const char* name; uint32_t src, dst; bool refused; };
+		const HoldCase cases[] = {
+			{"indirect_refused_entry_holds", WRAM_L_SRC, VDP2_DST, true},
+			{"indirect_wramh_to_wramh_holds", SRC, WRAM_H_DST, true},
+			{"indirect_made_entry_control", SRC, VDP2_DST, false},
+		};
+		for(const HoldCase& c : cases)
+		{
+			Rig r;
+			saturn::Sh2 cpu{*r.bus, "master"};
+			r.bus->connectCpu(&cpu);
+			r.fill(c.src, c.dst, BYTES_SHORT);
+			r.entry(TABLE, BYTES_SHORT, c.dst, c.src | ENTRY_END);
+			r.start(0, TABLE, 0, MD_INDIRECT | MD_START);
+			r.start(1, DST_VRAM, BYTES_SHORT);
+			r.runTo(FIELD_CYCLES);
+			const uint32_t got = r.bus->readLong(c.dst), dsta = r.dsta();
+			const bool end0 = r.ist(IST_BIT_L0), end1 = r.ist(IST_BIT_L1), ill = r.ist(IST_BIT_ILLEGAL);
+			const std::string seen = std::to_string(got) + ", " + std::to_string(end0) + ", " + std::to_string(end1)
+				+ ", " + std::to_string(ill) + ", " + std::to_string(dsta) + ", " + std::to_string(cpu.halted);
+			if(c.refused)
+				report(c.name, got == 0 && !end0 && !end1 && !ill && dsta == (DSTA_D0MV | DSTA_D1WT) && cpu.halted,
+					"the destination, the ends of levels 0 and 1, the illegal bit, DSTA and the master halted expected "
+					"0, 0, 0, 0, 528, 1; got " + seen);
+			else
+				report(c.name, got == PATTERN && end0 && end1 && !ill && dsta == 0 && !cpu.halted,
+					"the destination, the ends of levels 0 and 1, the illegal bit, DSTA and the master halted expected "
+					+ std::to_string(PATTERN) + ", 1, 1, 0, 0, 0; got " + seen);
+		}
 	}
 	return g_fail ? 1 : 0;
 }

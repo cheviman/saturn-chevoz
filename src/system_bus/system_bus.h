@@ -1,9 +1,9 @@
 /**
  *    Name:         system_bus.h
  *    Description:  Sega Saturn System Bus (memory map, MMIO, SCU, SMPC, CD Block, SCSP, VDP); a line-for-line port of htmlsaturn's bus.js.
- *    Version:      0.1.15
+ *    Version:      0.1.16
  *    Created:      16-11-2026
- *    Modified:     07-12-2026
+ *    Modified:     08-12-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -498,6 +498,7 @@ public:
         int64_t at;
         int32_t level;
         uint8_t begun, lastEntry, bBus, step;
+        uint8_t held;   // an indirect entry the engine can't make: it and the master stay there (#286, _scuDmaHold)
         uint32_t mode, readAdd, writeAdd;
         uint32_t srcStart, table;
         uint32_t src, dst, cnt, done;
@@ -675,6 +676,9 @@ public:
     static void _scuDmaStretch(ScuDmaRun& r, uint32_t src, uint32_t dst, uint32_t cnt);
     void _scuDmaEntry(ScuDmaRun& r);
     void _scuDmaLatch(ScuDmaRun& r);
+    bool _scuDmaIllegal(const ScuDmaRun& r) const;
+    bool _scuDmaPairRefused(uint32_t src, uint32_t dst) const;
+    void _scuDmaHold(ScuDmaRun& r);
     void _scuDmaBegin(ScuDmaRun& r);
     void _scuDmaFinish(const ScuDmaRun& r);
     void _scuDmaAdvance(int64_t now);
