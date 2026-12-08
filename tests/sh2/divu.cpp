@@ -1,11 +1,11 @@
 /**
  *    Name:         divu.cpp
- *    Description:  The SH-2 division unit against the console (#519): the 15 divisions of sdk/tests/sh2_divu, with
- *                  DVCR, DVDNTH, DVDNTL and DVDNT as the console read them (US console + SAROO, 08-12-2026, folder
- *                  `B-519 divu 83546f0`, disc built from 83546f08; the photo's table folds to its SUM 571865D6), and
- *                  a few divisions that fit, against the arithmetic (10.3.1 and 10.3.2, p. 292). The control is
- *                  123c00b7's divider put back (sh2.cpp at 83546f08): it fails rows 01, 04-08, 10-12, 14 and 15.
- *    Version:      0.2.0
+ *    Description:  The SH-2 division unit against the console (#519): the 30 divisions of sdk/tests/sh2_divu's two
+ *                  discs, with DVCR, DVDNTH, DVDNTL and DVDNT as the console read them (US console + SAROO,
+ *                  08-12-2026: sh2_divu, folder `B-519 divu 83546f0`, SUM 571865D6; sh2_divu_edges, folder
+ *                  `C-519 divuedges 977b98f`, SUM 95983909), and a few divisions that fit, against the arithmetic
+ *                  (10.3.1 and 10.3.2, p. 292). The control is 123c00b7's divider put back (sh2.cpp at 83546f08).
+ *    Version:      0.2.1
  *    Created:      07-12-2026
  *    Modified:     08-12-2026
  *    Author:       Sebastian Toyos
@@ -108,6 +108,29 @@ namespace
 		{ "14 2^32/-1 I", true, 0x00000001, 0x00000000, 0xFFFFFFFF, OVFIE, OVFIE | OVF, 0xFFFFFFFE, 0x00000003,
 			0x00000003 },
 		{ "15 NN MAX I", true, 0xFFFFFFFF, 0x00000001, 0xFFFFFFFE, OVFIE, OVFIE, 0xFFFFFFFF, 0x7FFFFFFF, 0x7FFFFFFF },
+		// sh2_divu_edges, 08-12-2026, folder `C-519 divuedges 977b98f`, SUM 95983909: rows 16-18 are where a
+		// quotient-range test (Mednafen's) would overflow, 23-26 a divisor of 0.
+		{ "16 -2^31/1", true, 0xFFFFFFFF, 0x80000000, 0x00000001, 0, 0, 0x00000000, 0x80000000, 0x80000000 },
+		{ "17 -2^32/2", true, 0xFFFFFFFF, 0x00000000, 0x00000002, 0, 0, 0x00000000, 0x80000000, 0x80000000 },
+		{ "18 -2^33/4 I", true, 0xFFFFFFFE, 0x00000000, 0x00000004, OVFIE, OVFIE, 0x00000000, 0x80000000,
+			0x80000000 },
+		{ "19 -2^31-1/1", true, 0xFFFFFFFF, 0x7FFFFFFF, 0x00000001, 0, OVF, 0x00000001, 0x80000000, 0x80000000 },
+		{ "20 -2^31-1 I", true, 0xFFFFFFFF, 0x7FFFFFFF, 0x00000001, OVFIE, OVFIE | OVF, 0x00000001, 0xFFFFFFFD,
+			0xFFFFFFFD },
+		{ "21 -2^32/-2", true, 0xFFFFFFFF, 0x00000000, 0xFFFFFFFE, 0, 0, 0x00000000, 0x80000000, 0x80000000 },
+		{ "22 NN 2^31 I", true, 0xFFFFFFFE, 0xFFFFFFFF, 0xFFFFFFFE, OVFIE, OVFIE | OVF, 0x00000003, 0xFFFFFFFA,
+			0xFFFFFFFA },
+		{ "23 X/0", true, 0x12345678, 0x9ABCDEF0, 0x00000000, 0, OVF, 0x91A2B3C4, 0x7FFFFFFF, 0x7FFFFFFF },
+		{ "24 X/0 I", true, 0x12345678, 0x9ABCDEF0, 0x00000000, OVFIE, OVFIE | OVF, 0x91A2B3C4, 0xD5E6F787,
+			0xD5E6F787 },
+		{ "25 32 -X/0", false, 0, 0x9ABCDEF0, 0x00000000, 0, OVF, 0xFFFFFFFC, 0x80000000, 0x80000000 },
+		{ "26 32 X/0 I", false, 0, 0x12345678, 0x00000000, OVFIE, OVFIE | OVF, 0x00000000, 0x91A2B3C7, 0x91A2B3C7 },
+		{ "27 PP OV I", true, 0x00000003, 0xF0000000, 0x00000002, OVFIE, OVFIE | OVF, 0x00000003, 0x80000007,
+			0x80000007 },
+		{ "28 -2^63/7 I", true, 0x80000000, 0x00000001, 0x00000007, OVFIE, OVFIE | OVF, 0x00000046, 0x0000000B,
+			0x0000000B },
+		{ "29 X/MIN", true, 0x3FFFFFFF, 0x80000000, 0x80000000, 0, 0, 0x00000000, 0x80000001, 0x80000001 },
+		{ "30 -2^62/MIN", true, 0xC0000000, 0x00000000, 0x80000000, 0, 0, 0x00000000, 0x80000000, 0x80000000 },
 	};
 
 	// A division that fits, against the arithmetic: OVF 0, the quotient truncated toward zero in DVDNTL (and DVDNT),

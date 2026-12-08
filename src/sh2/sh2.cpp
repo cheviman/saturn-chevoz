@@ -2794,9 +2794,10 @@ uint32_t Sh2::_dmacValue(uint32_t off)
 	// - H'80000000 / -1 in 32/32 doesn't, though its quotient, 2^31, doesn't fit: it wraps to H'80000000,
 	//   remainder 0;
 	// - two negatives whose quotient is H'7FFFFFFF with a remainder don't overflow.
-	//? Where this rule and Mednafen's (a quotient-range test with the second point as an exception) disagree: a
-	//? negative 64/32 dividend of exactly -2^31 times a positive divisor. This rule says it fits, quotient -2^31, as
-	//? the 32/32 H'80000000 / 1 did on the console; Mednafen flags it. Not run on the console in 64/32 yet.
+	// Where this rule and Mednafen's (a quotient-range test with the second point as an exception) disagree, a
+	// negative 64/32 dividend of exactly -2^31 times a positive divisor, the console sides with this rule: its run of
+	// sh2_divu_edges (08-12-2026, folder `C-519 divuedges 977b98f`, SUM 95983909) left -2^31 / 1, -2^32 / 2 and
+	// -2^33 / 4 at OVF 0, quotient H'80000000, remainder 0.
 	//
 	// On an overflow the unit runs DIVU_OVERFLOW_STEPS non-restoring steps on the 64-bit dividend, the divisor
 	// aligned to its high word: subtract the divisor when the partial result's sign is the divisor's, add it when
@@ -2804,7 +2805,8 @@ uint32_t Sh2::_dmacValue(uint32_t off)
 	// the high word that leaves, and DVDNTL its low word with OVFIE at 1 (the console: FFFFFFFE, FFFFFFFC and
 	// 0000000A on the rows that overflowed, 00000003 for 2^32 / -1 with OVFIE 1). The steps are Mednafen's
 	// DIVU64_Partial's (emu/CREDITS.md); the console is what checked them.
-	//? A divisor of 0 goes through the same steps, as in Mednafen; the console hasn't run one yet.
+	// A divisor of 0 goes through the same steps: sh2_divu_edges' rows 23-26 (64/32 and 32/32, OVFIE 0 and 1) gave
+	// on the console the values they leave.
 	void Sh2::_divide(uint64_t dividend)
 	{
 		const uint32_t divisor = this->divu.dvsr;
