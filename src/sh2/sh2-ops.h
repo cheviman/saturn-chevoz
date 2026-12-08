@@ -4,9 +4,9 @@
  *                  the interpreter's execute() and the code the translator emits (#56) both call them,
  *                  so the translated code and the interpreter are one model of the CPU. sh2-ops.def
  *                  lists them with their codes.
- *    Version:      0.1.3
+ *    Version:      0.1.4
  *    Created:      26-11-2026
- *    Modified:     02-12-2026
+ *    Modified:     08-12-2026
  *    Author:       Sebastian Toyos
  */
 #pragma once
@@ -37,6 +37,7 @@ constexpr int SH2_EXTRA_JUMP_S = 1;
 #define PART_CACHE_THROUGH	1	// 001, the same space, never through the cache
 #define PART_PURGE		2	// 010, associative purge
 #define PART_ADDRESS_ARRAY	3	// 011
+#define PART_RESERVED_101	5	// 101, H'A0000000-H'BFFFFFFF: reserved (table 7.3, p. 135); a write reaches no memory (#364)
 #define PART_DATA_ARRAY		6	// 110
 #define PART_IO			7	// 111
 

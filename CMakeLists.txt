@@ -1,8 +1,8 @@
 # Name:         CMakeLists.txt
 # Description:  The native debugging emulator: the core as a library, its tests, and the CD block's SH-1 board (#464).
-# Version:      0.7.2
+# Version:      0.7.3
 # Created:      16-11-2026
-# Modified:     07-12-2026
+# Modified:     08-12-2026
 # Author:       Sebastian Toyos
 
 cmake_minimum_required(VERSION 3.20)
@@ -213,6 +213,13 @@ add_test(NAME sh2_divu COMMAND test_sh2_divu)
 add_executable(test_sh2_exceptions tests/sh2/exceptions.cpp)
 target_link_libraries(test_sh2_exceptions PRIVATE chevoz_core)
 add_test(NAME sh2_exceptions COMMAND test_sh2_exceptions)
+
+# A longword write that takes a CPU address error (#364): where it lands in high work RAM and in sound RAM, on the
+# B-bus, and how many instructions complete after it, alone, in a delay slot and before a second write, against the
+# console's photo of sdk/tests/sh2_write_error, with the rule before #364 as the control. Needs no exported file.
+add_executable(test_sh2_write_error tests/sh2/write_error.cpp)
+target_link_libraries(test_sh2_write_error PRIVATE chevoz_core)
+add_test(NAME sh2_write_error COMMAND test_sh2_write_error)
 
 # The SH-2's user break controller (#213): the examples of the SH7604 hardware manual's 6.3.6 with their
 # register values as printed, table 6.3's address bits, the break held pending at mask 15, the DMAC's cycles,

@@ -11,9 +11,10 @@
  *                  Since #233, what a misaligned access reads and writes on the system bus, disc 0.4.2's rows
  *                  53-82: each row's bytes from the console's photos (30-11-2026) and the native's rule before
  *                  #233 (the bytes at the address as given) beside them as the control, which fails every row.
- *    Version:      0.4.0
+ *                  Since #364 a second error while one waits restarts the wait (sh2.cpp's AE_REARM_OWN).
+ *    Version:      0.4.1
  *    Created:      22-11-2026
- *    Modified:     30-11-2026
+ *    Modified:     08-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "bus.h"
@@ -748,14 +749,16 @@ int main()
 		expectException("AE: in a delay slot, held until the branch is done", cpu, bus, VEC_CPU_ADDRESS_ERROR, TARGET + 4);
 	}
 	{
-		// The second error is not taken while the first is pending; one exception is stacked.
+		// A second error while one waits, from the next instruction, restarts the wait: one exception, one
+		// instruction after the second (#364's rows 09 and 10, two longword writes; chosen for reads too, the
+		// //? at sh2.cpp's AE_REARM_OWN).
 		saturn::Sh2 cpu(bus, "master");
 		setup(bus, cpu);
 		put16(bus, CODE, OP_MOVW_LOAD);
 		put16(bus, CODE + 2, OP_MOVW_LOAD);
 		cpu.r[1] = static_cast<int32_t>(DATA + 1);
-		steps(cpu, 3);
-		expectException("AE: a second error while one waits: one exception", cpu, bus, VEC_CPU_ADDRESS_ERROR, CODE + 4);
+		steps(cpu, 4);
+		expectException("AE: a second error while one waits: one exception, after the second's next (#364)", cpu, bus, VEC_CPU_ADDRESS_ERROR, CODE + 6);
 	}
 	{
 		// 4.8.3 (p. 77): the general illegal instruction stacks with SP off a multiple of four, which errs; the

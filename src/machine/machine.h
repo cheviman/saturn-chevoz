@@ -2,9 +2,9 @@
  *    Name:         machine.h
  *    Description:  The emulated console as one machine: its chips, the frame loop, the BIOS and the disc loader, shared
  *                  by chevoz_headless and chevoz's window (#261: one loader, not two).
- *    Version:      0.4.9
+ *    Version:      0.4.10
  *    Created:      29-11-2026
- *    Modified:     07-12-2026 (#515: scspSampleGrain)
+ *    Modified:     08-12-2026 (#364: STATE_VERSION 30)
  *    Author:       Sebastian Toyos
  */
 #pragma once
@@ -153,8 +153,8 @@ namespace machine
 	// board's state with it (#465).
 	// 28: a TIMx write's reload, which the timer's next count takes, as the console does (#289).
 	// 29: the VDP1's drawing keeps the fraction of a cycle its tables left, the console's time a table and a
-	// line (#428).
-	const uint32_t STATE_VERSION = 29;
+	// line (#428). 30: which instruction raised the waiting CPU address error, and whether it was a delay slot (#364).
+	const uint32_t STATE_VERSION = 30;
 	std::vector<uint8_t> saveState();
 	void loadState(const std::vector<uint8_t>& bytes);
 	// The product number a state was saved with, without loading it ("" when the bytes aren't a state).

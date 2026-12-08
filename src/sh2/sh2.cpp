@@ -2,9 +2,9 @@
  *    Name:         sh2.cpp
  *    Description:  The SH-2, ported line for line from htmlsaturn's sh2.js (comments kept). Its instructions'
  *                  code is in sh2-ops.h, one handler each, which execute() dispatches to (#56).
- *    Version:      0.2.17
+ *    Version:      0.2.18
  *    Created:      16-11-2026
- *    Modified:     07-12-2026
+ *    Modified:     08-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2-ops.h"
@@ -127,6 +127,21 @@ static const std::array<uint8_t, 65536> SH2_CYCLES = []()
 #define AE_LATE_ACCESS		1	// rows 08-14 and 16: a MOV whose read or write errs, R6 = 1
 #define AE_LATE_ONCHIP_WRITE	2	// row 15: MOV.B write to H'FFFFFFF0, in the on-chip modules, R6 = 2
 #define AE_LATE_SLOT		1	// row 17: MOV.W read at an odd address in BRA's slot, R6 = 2: one more
+// A write in a delay slot takes none of AE_LATE_SLOT's one more (#364: sdk/tests/sh2_write_error 0.1.0 on a US console
+// with SAROO, folder "C-364 wrerr 83546f0", 08-12-2026): MOV.L R2,@R1 at +1 in BRA's slot, rows 07 (high work RAM) and
+// 08 (sound RAM), R6 = 1, as the same write outside a slot (rows 02-06). Why a slot read gets one more and a slot
+// write none, taken from the manual: a read stalls the CPU until its data has come back, as the manual puts it
+// (7.11.2, p. 211), so the branch target goes on while it waits, and a write is handed to the bus state controller's
+// one-level write buffer and the CPU is told at once that it is done (p. 211). //? Row 17 is the only slot read
+// measured.
+// A second address error while one waits restarts the wait, with the second's own late, when the first came from an
+// instruction outside a delay slot (#364 rows 09 and 10: MOV.L at +1, then MOV.L at +5 right after it, which errs
+// too; R6 = 1, so the ADD after the second write ran) and not when the first came from a delay slot (rows 11-13: the
+// first MOV.L in BRA's slot, the second at the target; R6 = 0, the second write ran and nothing after it).
+//? Chosen, not measured, the rule between the two: the rows differ in the slot and also in the fetch, so "the second
+//? MOV was fetched with the first" (rows 09-10: H'06004278 and H'0600427A, one longword; rows 11-13: H'0600428E and
+//? H'06004294) gives the same rows. #364's next disc tells the two apart.
+#define AE_REARM_OWN		1	// the second error's instruction completes too, and _aeCount counts it: one more
 #define AE_LATE_TAS		0	// rows 39, 41, 42 and 44: TAS.B is on time, R6 = 0
 #define AE_LATE_NOW		0	// exception handling's own accesses and the fetch: taken at once (4.8.3, p. 77)
 // A word write at an odd address lets two instructions complete where the other MOVs let one: #233's rows 56, 57,
@@ -332,7 +347,7 @@ Sh2::Sh2(Bus& bus, const char* name)
 	this->halted = false;               // true if it hit an illegal opcode
 	this->sleeping = false;              // true after SLEEP (waits for an interrupt)
 	this->nmiPending = false;                // NMI pending (IMASK does NOT filter it)
-	this->aeCpu = false; this->aeLate = 0; this->aeDma = false; this->aeMuted = false;   // address errors (#72)
+	this->aeCpu = false; this->aeLate = 0; this->aePc = 0; this->aeSlot = false; this->aeDma = false; this->aeMuted = false;   // address errors (#72)
 	this->executing = false;                // step() sets it around execute(): its accesses' errors come late (#162)
 	this->inSlot = false; this->slotIllegal = false;
 
@@ -539,13 +554,28 @@ void Sh2::requestInterrupt(int32_t level, int32_t vector)
 	// console's since #233: the address bits the size doesn't use are dropped (_busRead, _busWrite, _cacheRead,
 	// _cacheWriteHit). //? The stacking with R15 off a multiple of four, the stacked write data being
 	//? undefined (4.8.3, p. 77), takes the same rule; not measured.
-	//? An error while another waits (the instructions after the faulting one that err themselves) is not
-	//? accepted: one exception, at the first one's time. Not measured: disc 0.3.0's row 48 asks.
+	// An error while another waits, from an instruction after the faulting one, restarts the wait unless the
+	// first came from a delay slot (#364, AE_REARM_OWN): one exception still, vector 9, at the later time. A
+	// second error of the same instruction changes nothing.
+	//ok, 08-12-2026 (#364)
 	void Sh2::_addressError(uint32_t addr, uint32_t size, const char* what, uint32_t late)
 	{
-		if(this->aeMuted || this->aeCpu) return;   // 4.8.3; one error at a time is enough to take it
+		if(this->aeMuted) return;   // 4.8.3
+		const uint32_t at = this->pc - 2;   // the instruction making the access (_aeLate)
+		if(this->aeCpu)
+		{
+			if(this->executing && !this->aeSlot && at != this->aePc)
+			{
+				this->aeLate = late + AE_REARM_OWN;
+				this->aePc = at;
+				this->aeSlot = this->inSlot;
+			}
+			return;
+		}
 		this->aeCpu = true;
 		this->aeLate = late;
+		this->aePc = at;
+		this->aeSlot = this->inSlot;
 		// The same error at the same PC as the last one is counted without its head (#219).
 		if(this->alertAddressError != Alert::Off && !this->_warnAgain(what, size, addr, 0) && !this->_warnCapped(what))
 		{
@@ -590,7 +620,7 @@ void Sh2::requestInterrupt(int32_t level, int32_t vector)
 		uint32_t late = AE_LATE_ACCESS;
 		if(write && addr >= ONCHIP_PERIPHERAL_BASE) late = AE_LATE_ONCHIP_WRITE;
 		else if(write && size == 2 && ((this->pc - 2) & 2) == 0) late = AE_LATE_WORD_WRITE;
-		if(this->inSlot) late += AE_LATE_SLOT;
+		if(this->inSlot && !write) late += AE_LATE_SLOT;   // a slot write takes none (#364)
 		return late;
 	}
 
@@ -626,7 +656,7 @@ void Sh2::requestInterrupt(int32_t level, int32_t vector)
 		this->sleeping = false;
 		this->nmiPending = false;
 		this->irqHold = false;
-		this->aeCpu = false; this->aeLate = 0; this->aeDma = false; this->aeMuted = false; this->executing = false;
+		this->aeCpu = false; this->aeLate = 0; this->aePc = 0; this->aeSlot = false; this->aeDma = false; this->aeMuted = false; this->executing = false;
 		this->inSlot = false; this->slotIllegal = false;
 		this->irqPending = {};
 		this->irqLevelMax = -1;
@@ -1644,6 +1674,30 @@ void Sh2::_ccrChange()
 
 static inline bool busIs16(uint32_t addr) { return ((addr >> BSC_AREA_SHIFT) & BSC_AREA_MASK) == BSC_AREA_16BIT; }
 
+// Behind the SCU, on the B-bus, a misaligned longword write is two word writes from the address with A0 dropped: the
+// upper half there and the lower half at the next word, + 2, which with A1 set is the next longword's first word
+// (#364: sdk/tests/sh2_write_error 0.1.0 on a US console with SAROO, folder "C-364 wrerr 83546f0", 08-12-2026; sound
+// RAM at 0x25A5A5A8 filled 80818283 84858687 88898A8B, C1C2C3C4 written at +1 gave 80818283 C1C2C3C4 88898A8B, at +2
+// and at +3 80818283 8485C1C2 C3C48A8B). Not #233's rule for high work RAM (the longword at the address with A1-A0
+// dropped) nor low work RAM's (both halves at the address with A0 dropped, A1 set). Why: the B-bus is 16 bits wide,
+// and the SCU writes a longword on it as two words, its 32bit data going out in two halves (SCU User's Manual,
+// the DSP's DMA command, p. 132), at the address it is given, which only drops what a word doesn't use.
+// The B-bus is the SCU's Sound, VDP1 and VDP2 regions, 0x05A00000-0x05FBFFFF (SCU User's Manual, figure 1.3, p. 4;
+// the SCU's registers at 0x05FE0000 are its own, not the B-bus).
+//? Only sound RAM was measured; the split is the SCU's B-bus interface's, so the whole B-bus takes it. Not measured:
+//? a misaligned read there (the longword with A1-A0 dropped, as before), the same write through the cache area with
+//? the line loaded (_cacheWriteHit writes the line at the longword with A1-A0 dropped, as before), and the A-bus,
+//? 16 bits too but where a longword at the CD block's CR4 reached the register A5-A2 pick (#234), which both rules give.
+#define BBUS_FIRST		0x05A00000u	// figure 1.3: Sound Region
+#define BBUS_END		0x05FC0000u	// figure 1.3: the end of the VDP 2 Region
+#define BBUS_ADDRESS_MASK	0x07FFFFFFu	// A26-A0: the cache and cache-through partitions reach the same space (table 7.3, p. 135)
+
+static inline bool busIsB(uint32_t addr)
+{
+	const uint32_t a = addr & BBUS_ADDRESS_MASK;
+	return a >= BBUS_FIRST && a < BBUS_END;
+}
+
 // What the bus answers to a read of the size, with no cache in the way.
 uint32_t Sh2::_busRead(uint32_t addr, uint32_t size)
 {
@@ -1659,6 +1713,7 @@ uint32_t Sh2::_busRead(uint32_t addr, uint32_t size)
 
 // What a write of the size puts on the bus, _busRead's mirror: a misaligned longword in a 16-bit area writes its two
 // halves to the same word, the upper first, so the lower stays.
+// On the B-bus a misaligned longword with A1 set writes its halves to two words, + 2 (busIsB, #364).
 void Sh2::_busWrite(uint32_t addr, uint32_t value, uint32_t size)
 {
 	if(size == 1) this->bus.writeByte(addr, static_cast<uint8_t>(value));
@@ -1668,6 +1723,13 @@ void Sh2::_busWrite(uint32_t addr, uint32_t value, uint32_t size)
 		const uint32_t word = addr & ~1u;
 		this->bus.writeWord(word, static_cast<uint16_t>(value >> 16));
 		this->bus.writeWord(word, static_cast<uint16_t>(value));
+	}
+	else if((addr & 2) && busIsB(addr))
+	{
+		// With A1 clear the two words are the longword at the address with A1-A0 dropped: the write is as before.
+		const uint32_t word = addr & ~1u;
+		this->bus.writeWord(word, static_cast<uint16_t>(value >> 16));
+		this->bus.writeWord(word + 2, static_cast<uint16_t>(value));
 	}
 	else this->bus.writeLong(addr & ~3u, value);
 }
@@ -1698,6 +1760,17 @@ void Sh2::_memWrite(uint32_t addr, uint32_t value, uint32_t size)
 	if(part == PART_DATA_ARRAY) { this->cacheOwedThis = CACHE_CONTENTION_HUNDREDTHS; this->_arrayWrite(addr & CACHE_ARRAY_MASK, value, size); return; }
 	if(part == PART_PURGE) { this->cacheOwedThis = CACHE_CONTENTION_HUNDREDTHS; this->_cachePurgeLine(addr); return; }
 	if(part == PART_ADDRESS_ARRAY) { this->cacheOwedThis = CACHE_CONTENTION_HUNDREDTHS; this->_addressArrayWrite(addr, value, size); return; }
+	// The 101 partition is reserved (table 7.3, p. 135: reserved areas must not be accessed, as that causes operating
+	// errors). Before #364 the native took its A26-A0 and wrote there, so s9's 0xA5A5A5A9 reached sound RAM at 0x5A5A8.
+	// The console doesn't (con-r5, 08-12-2026, folder "C-364 wrerr 83546f0", sdk/tests/sh2_write_error 0.1.0): row 13
+	// left sound RAM's 0x5A5A4-0x5A5AF as the fill, where row 12, the same code and timing through the cache-through
+	// partition, showed both writes. So a write there reaches no memory here.
+	//? Not sound RAM at 5A5A8 (con-r5, C-364, row 13 against row 12); where it goes is the next disc's question
+	//? (sh2_write_error 0.2.0, rows 15-17 and its scan). A read there still reads A26-A0 as before, and the write's
+	//? bus time is not charged: neither is measured. The 100 partition (H'80000000-H'9FFFFFFF, reserved too) was
+	//? not in con-r5's run (C-364): not measured, it still writes A26-A0.
+	//ok, 08-12-2026 (#364)
+	if(part == PART_RESERVED_101) return;
 	// A write's memory access meets the fetch as a cached load's does, through the cache or past it (#227): see
 	// _busWaitAdd, whose write figure has that cycle taken out.
 	if(this->cacheOn && part <= PART_CACHE_THROUGH) this->cacheOwedThis = CACHE_CONTENTION_HUNDREDTHS;
