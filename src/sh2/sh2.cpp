@@ -147,7 +147,7 @@ static const std::array<uint8_t, 65536> SH2_CYCLES = []()
 //? fetch after a slot: #162's row 17's is in another longword; row 19's is in F's own, but its MOV.L writes), where
 //? the fetch and the memory access contend (figure 5.7, p. 100). Not measured: a read as the next instruction's
 //? access (taken as any access), a PC-relative one, the next a branch whose slot accesses, a word write or a module
-//? write followed by an access, a slot at A1 clear whose target is in its own longword and makes no access.
+//? write followed by an access, a slot at A1 clear whose target is in its own longword and makes no access (#599).
 #define AE_LATE_NEXT_ON_BUS	1
 #define AE_LATE_TAS		0	// rows 39, 41, 42 and 44: TAS.B is on time, R6 = 0
 #define AE_LATE_NOW		0	// exception handling's own accesses and the fetch: taken at once (4.8.3, p. 77)
@@ -619,7 +619,7 @@ void Sh2::requestInterrupt(int32_t level, int32_t vector)
 	// word write's one more by its place in its fetch longword (#233, AE_LATE_WORD_WRITE), and a delay slot's one
 	// more there (#364, AE_LATE_NEXT_ON_BUS). this->pc is past the instruction when
 	// its access is made, in a delay slot too (jumpDelayed), so the instruction is at pc - 2.
-	//? A module write or a word write in a slot at A1 clear: not measured, they keep their own count.
+	//? A module write or a word write in a slot at A1 clear: not measured, they keep their own count (#599).
 	//ok, 08-12-2026 (#162, #233, #364)
 	uint32_t Sh2::_aeLate(uint32_t addr, uint32_t size, bool write) const
 	{
@@ -1704,7 +1704,7 @@ static inline bool busIs16(uint32_t addr) { return ((addr >> BSC_AREA_SHIFT) & B
 //? Only sound RAM was measured; the split is the SCU's B-bus interface's, so the whole B-bus takes it. Not measured:
 //? a misaligned read there (the longword with A1-A0 dropped, as before), the same write through the cache area with
 //? the line loaded (_cacheWriteHit writes the line at the longword with A1-A0 dropped, as before), and the A-bus,
-//? 16 bits too but where a longword at the CD block's CR4 reached the register A5-A2 pick (#234), which both rules give.
+//? 16 bits too but where a longword at the CD block's CR4 reached the register A5-A2 pick (#234), which both rules give (#597).
 #define BBUS_FIRST		0x05A00000u	// figure 1.3: Sound Region
 #define BBUS_END		0x05FC0000u	// figure 1.3: the end of the VDP 2 Region
 #define BBUS_ADDRESS_MASK	0x07FFFFFFu	// A26-A0: the cache and cache-through partitions reach the same space (table 7.3, p. 135)
@@ -1782,10 +1782,10 @@ void Sh2::_memWrite(uint32_t addr, uint32_t value, uint32_t size)
 	// The console doesn't (con-r5, 08-12-2026, folder "C-364 wrerr 83546f0", sdk/tests/sh2_write_error 0.1.0): row 13
 	// left sound RAM's 0x5A5A4-0x5A5AF as the fill, where row 12, the same code and timing through the cache-through
 	// partition, showed both writes. So a write there reaches no memory here.
-	//? Not sound RAM at 5A5A8 (con-r5, C-364, row 13 against row 12); where it goes is the next disc's question
-	//? (sh2_write_error 0.2.0, rows 15-17 and its scan). A read there still reads A26-A0 as before, and the write's
-	//? bus time is not charged: neither is measured. The 100 partition (H'80000000-H'9FFFFFFF, reserved too) was
-	//? not in con-r5's run (C-364): not measured, it still writes A26-A0.
+	//? Not sound RAM at 5A5A8 (con-r5, C-364, row 13 against row 12), nor two frames later, nor an aligned write's
+	//? target in sound RAM or high work RAM, nor anything the scan read (sh2_write_error 0.2.0, rows 15-17). What the
+	//? bus does with it, a read there (still A26-A0) and the write's bus time are not measured; nor is the 100
+	//? partition (H'80000000-H'9FFFFFFF, reserved too), which still writes A26-A0 (#598).
 	//ok, 08-12-2026 (#364)
 	if(part == PART_RESERVED_101) return;
 	// A write's memory access meets the fetch as a cached load's does, through the cache or past it (#227): see
