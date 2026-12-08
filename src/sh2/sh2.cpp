@@ -2,9 +2,9 @@
  *    Name:         sh2.cpp
  *    Description:  The SH-2, ported line for line from htmlsaturn's sh2.js (comments kept). Its instructions'
  *                  code is in sh2-ops.h, one handler each, which execute() dispatches to (#56).
- *    Version:      0.2.17
+ *    Version:      0.2.18
  *    Created:      16-11-2026
- *    Modified:     07-12-2026
+ *    Modified:     08-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2-ops.h"
@@ -259,12 +259,18 @@ static const std::array<uint8_t, 65536> SH2_CYCLES = []()
 #define CHCR_IE			0x4	// CHCR bit 2: the transfer end interrupt (9.2.4, p. 240)
 #define DVCR_OVF		0x1	// DVCR bit 0 (10.2.3, p. 290)
 #define DVCR_OVFIE		0x2	// DVCR bit 1
-// The DIVU's quotient is signed 32 bits: a quotient outside that range overflows (10.3.3, p. 293), and with OVFIE at 0
-// DVDNTL then takes the maximum value to the plus side, the minimum to the minus side (10.3.3; table 10.2, p. 294).
-#define DIVU_QUOTIENT_MAX	INT64_C(0x7FFFFFFF)
-#define DIVU_QUOTIENT_MIN	(-INT64_C(0x80000000))
+// With OVFIE at 0 an overflow leaves DVDNTL the maximum value to the plus side, the minimum to the minus side (10.3.3,
+// p. 293; table 10.2, p. 294). The side is the dividend's sign against the divisor's: the console's run of #519
+// (sh2_divu, 08-12-2026, folder `B-519 divu 83546f0`) gave 80000000 for 2^31 / -1 and 7FFFFFFF for -2^63 / -1.
 #define DIVU_DVDNTL_PLUS	0x7FFFFFFFu
 #define DIVU_DVDNTL_MINUS	0x80000000u
+// An overflow ends after 6 cycles: the manual splits them into three cycles the divider spends raising flags and
+// three more for the division itself (10.3.3, p. 293): three division steps, their result in DVDNTH, and in DVDNTL
+// too with OVFIE at 1 (table 10.2). Console run #519 gave, on all nine overflowed rows, the value the three steps leave.
+#define DIVU_OVERFLOW_STEPS	3
+// The overflow test is on the dividend's magnitude in ones' complement, ~dividend for a negative one, against 2^31
+// times the divisor's: see _divide.
+#define DIVU_QUOTIENT_BITS	31
 // RTCSR's CKS2-CKS0 (7.2.5, p. 147): 000 count-up disabled, then CLK/4, /16, /64, /256, /1024, /2048 and
 // /4096, as the shift of the CPU clock (the SH7604's CLK is the clock the CPU's cycles count).
 static const uint32_t RTC_SHIFT[8] = { 0, 2, 4, 6, 8, 10, 11, 12 };
@@ -2775,121 +2781,84 @@ uint32_t Sh2::_dmacValue(uint32_t off)
 		this->_onchipLines();
 	}
 
-	// DIVU: 32/32 division (triggered by writing DVDNT). Quotient -> DVDNTL/DVDNT,
-	// remainder -> DVDNTH. Truncates toward zero, same as the HW.
-	void Sh2::divide32(int32_t dividend)
+	// The DIVU's datapath, the two divisions' (#519). The 32/32 division is the 64/32 one on DVDNT sign-extended: a
+	// DVDNT write puts the value in DVDNTL and its sign in all of DVDNTH (10.2.2, p. 290; 10.2.5, p. 291), and the
+	// console's run of #519 read DVDNT and DVDNTL equal after every division.
+	//
+	// Overflow: a divisor of 0, or the dividend's magnitude in ones' complement (the dividend itself when positive,
+	// ~dividend when negative) at or past 2^31 times the divisor's magnitude. The manual says the results fall
+	// outside what signed 32-bit values can represent, and two negatives with the maximum quotient and a remainder
+	// (10.3.3, p. 293); the console's run (sh2_divu, 08-12-2026, folder `B-519 divu 83546f0`, all 15 rows, its SUM
+	// 571865D6) disagrees at three points, and this rule gives all three:
+	// - 2^31 / -1 in 64/32 overflows, though its quotient, -2^31, fits;
+	// - H'80000000 / -1 in 32/32 doesn't, though its quotient, 2^31, doesn't fit: it wraps to H'80000000,
+	//   remainder 0;
+	// - two negatives whose quotient is H'7FFFFFFF with a remainder don't overflow.
+	// Where this rule and Mednafen's (a quotient-range test with the second point as an exception) disagree, a
+	// negative 64/32 dividend of exactly -2^31 times a positive divisor, the console sides with this rule: its run of
+	// sh2_divu_edges (08-12-2026, folder `C-519 divuedges 977b98f`, SUM 95983909) left -2^31 / 1, -2^32 / 2 and
+	// -2^33 / 4 at OVF 0, quotient H'80000000, remainder 0.
+	//
+	// On an overflow the unit runs DIVU_OVERFLOW_STEPS non-restoring steps on the 64-bit dividend, the divisor
+	// aligned to its high word: subtract the divisor when the partial result's sign is the divisor's, add it when
+	// not, then shift left by one with the quotient bit (1 when the new sign is the divisor's) into bit 0. DVDNTH is
+	// the high word that leaves, and DVDNTL its low word with OVFIE at 1 (the console: FFFFFFFE, FFFFFFFC and
+	// 0000000A on the rows that overflowed, 00000003 for 2^32 / -1 with OVFIE 1). The steps are Mednafen's
+	// DIVU64_Partial's (emu/CREDITS.md); the console is what checked them.
+	// A divisor of 0 goes through the same steps: sh2_divu_edges' rows 23-26 (64/32 and 32/32, OVFIE 0 and 1) gave
+	// on the console the values they leave.
+	void Sh2::_divide(uint64_t dividend)
 	{
-		const int32_t divisor = this->divu.dvsr;
-		if(divisor == 0)
+		const uint32_t divisor = this->divu.dvsr;
+		const bool dividendNegative = (dividend >> 63) != 0;
+		const bool divisorNegative = (divisor >> 31) != 0;
+		const uint64_t ones = dividendNegative ? ~dividend : dividend;
+		// H'80000000's magnitude is 2^31: in 64 bits it doesn't wrap.
+		const uint64_t magnitude = divisorNegative ? static_cast<uint64_t>(~divisor) + 1 : divisor;
+
+		if(divisor != 0 && (ones >> DIVU_QUOTIENT_BITS) < magnitude)
 		{
-			// Division by zero: saturates and uses the dividend's 3 high bits for DVDNTH.
-			if(dividend & 0x80000000)
-			{
-				this->divu.dvdntl = 0x80000000 | 0;
-				this->divu.dvdnth = (0xFFFFFFFC | ((static_cast<uint32_t>(dividend) >> 29) & 0x3)) | 0;
-			}
-			else
-			{
-				this->divu.dvdntl = 0x7FFFFFFF;
-				this->divu.dvdnth = (static_cast<uint32_t>(dividend) >> 29) | 0;
-			}
-			this->_divOverflow();
-		}
-		else if(dividend == INT32_MIN && divisor == -1)
-		{
-			// H'80000000 / -1: the one 32/32 quotient outside signed 32 bits, 2^31, an overflow to the plus side
-			// (10.3.3, p. 293; #519). The host's division would trap on it. DVDNTL takes the maximum value, as the
-			// manual says for OVFIE at 0 (table 10.2, p. 294).
-			//? With OVFIE at 1 table 10.2 says DVDNTL holds the operation's result "until overflow generation is
-			//? detected", and DVDNTH holds it in both cases: neither value is stated. DVDNTL is the maximum value in
-			//? both cases, as divide64's overflows, and DVDNTH the remainder, 0, until the console probe of #519
-			//? (sdk/tests/sh2_divu) shows them.
-			this->divu.dvdntl = DIVU_DVDNTL_PLUS;
-			this->divu.dvdnth = 0;
-			this->_divOverflow();
+			// No overflow. -2^63 always overflows above (its ~ is 2^63-1), so the host's division can't trap on
+			// -2^63 / -1. Both truncate toward zero, as the console's rows that fit. A quotient of 2^31 (a negative
+			// dividend of exactly 2^31 times a negative divisor) wraps to H'80000000, as the console's 32/32 row.
+			const int64_t a = static_cast<int64_t>(dividend);
+			const int64_t b = static_cast<int32_t>(divisor);
+			this->divu.dvdntl = static_cast<uint32_t>(a / b);
+			this->divu.dvdnth = static_cast<uint32_t>(a % b);
 		}
 		else
 		{
-			const int32_t d = dividend;
-			this->divu.dvdntl = (d / divisor) | 0;   // the | 0 truncates toward zero
-			this->divu.dvdnth = (d % divisor) | 0;
+			const uint64_t aligned = static_cast<uint64_t>(divisor) << 32;
+			uint64_t partial = dividend;
+			bool sign = dividendNegative;
+			for(int32_t step = 0; step < DIVU_OVERFLOW_STEPS; step++)
+			{
+				partial = (sign == divisorNegative) ? partial - aligned : partial + aligned;
+				sign = (partial >> 63) != 0;
+				partial = (partial << 1) | ((sign == divisorNegative) ? 1u : 0u);
+			}
+			this->divu.dvdnth = static_cast<uint32_t>(partial >> 32);
+			if(this->divu.dvcr & DVCR_OVFIE) this->divu.dvdntl = static_cast<uint32_t>(partial);
+			else this->divu.dvdntl = (dividendNegative != divisorNegative) ? DIVU_DVDNTL_MINUS : DIVU_DVDNTL_PLUS;
+			this->_divOverflow();
 		}
 		this->divu.dvdntul = this->divu.dvdntl;
 		this->divu.dvdntuh = this->divu.dvdnth;
 	}
 
-	// DIVU: 64/32 division (triggered by writing DVDNTL). The dividend is
-	// DVDNTH:DVDNTL, signed. Quotient -> DVDNTL, remainder -> DVDNTH.
+	// DIVU: 32/32 division (triggered by writing DVDNT): the dividend sign-extended into DVDNTH. Quotient -> DVDNTL
+	// (DVDNT reads it), remainder -> DVDNTH.
+	void Sh2::divide32(int32_t dividend)
+	{
+		this->_divide(static_cast<uint64_t>(static_cast<int64_t>(dividend)));
+	}
+
+	// DIVU: 64/32 division (triggered by writing DVDNTL). The dividend is DVDNTH:DVDNTL, signed, put together
+	// unsigned (in C++17 a signed shift of DVDNTH's bit 31 into bit 63 is undefined). Quotient -> DVDNTL,
+	// remainder -> DVDNTH.
 	void Sh2::divide64(int32_t low)
 	{
-		const int32_t divisor = this->divu.dvsr;
-		// Put together unsigned: in C++17 a signed shift of DVDNTH's bit 31 into bit 63 is undefined (#519).
-		const int64_t dividend = static_cast<int64_t>((static_cast<uint64_t>(this->divu.dvdnth) << 32)
-			| static_cast<uint32_t>(low));
-
-		if(divisor == 0)
-		{
-			this->divu.dvdntl = (this->divu.dvdnth & 0x80000000) ? (0x80000000 | 0) : 0x7FFFFFFF;
-			this->divu.dvdnth = (this->divu.dvdnth << 3) | 0;
-			this->_divOverflow();
-		}
-		else if(dividend == INT64_MIN && divisor == -1)
-		{
-			// -2^63 / -1: the quotient, 2^63, overflows to the plus side (10.3.3, p. 293; #519), and int64_t can't
-			// hold it (the host's division would trap). The registers are the next branch's, the plus side's.
-			this->divu.dvdntl = DIVU_DVDNTL_PLUS;
-			this->divu.dvdnth = 0xFFFFFFFE | 0;
-			this->_divOverflow();
-		}
-		else
-		{
-			int64_t q = dividend / static_cast<int64_t>(divisor);   // BigInt also truncates toward zero
-			int64_t r = dividend % static_cast<int64_t>(divisor);
-			if(q > DIVU_QUOTIENT_MAX)
-			{
-				this->divu.dvdntl = 0x7FFFFFFF;
-				this->divu.dvdnth = 0xFFFFFFFE | 0;
-				this->_divOverflow();
-			}
-			else if((q >> 32) < -1)
-			{
-				this->divu.dvdntl = 0x80000000 | 0;
-				this->divu.dvdnth = 0xFFFFFFFE | 0;
-				this->_divOverflow();
-			}
-			else if(q < DIVU_QUOTIENT_MIN)
-			{
-				// #519: the rest of the minus side, -2^32 to -2^31-1 (2^32 / -1 among them), is outside signed 32 bits
-				// too and overflows (10.3.3, p. 293): the branch above only took the quotients below -2^32. With OVFIE
-				// at 0 DVDNTL takes the minimum value (table 10.2, p. 294).
-				//? With OVFIE at 1 table 10.2 says DVDNTL holds the operation's result "until overflow generation is
-				//? detected", and DVDNTH holds it in both cases: neither value is stated, so they stay what the native
-				//? gave before #519 (the quotient's low 32 bits, the remainder) until the console probe of #519
-				//? (sdk/tests/sh2_divu) shows them.
-				this->divu.dvdntl = (this->divu.dvcr & DVCR_OVFIE) ? static_cast<uint32_t>(static_cast<int32_t>(q))
-					: DIVU_DVDNTL_MINUS;
-				this->divu.dvdnth = static_cast<int32_t>(r) | 0;
-				this->_divOverflow();
-			}
-			else if(dividend < 0 && divisor < 0 && q == DIVU_QUOTIENT_MAX && r != 0)
-			{
-				// The manual's other overflow: divide two negatives and the quotient becomes the largest
-				// value, with a negative remainder (10.3.3, p. 293), though the truncated quotient
-				// fits. To the plus side: DVDNTL is the maximum value, the quotient itself.
-				//? DVDNTH, and DVDNTL with OVFIE at 1, aren't stated (table 10.2, p. 294): they stay the quotient and
-				//? the remainder until the console probe of #519 (sdk/tests/sh2_divu) shows them.
-				this->divu.dvdntl = static_cast<int32_t>(q) | 0;
-				this->divu.dvdnth = static_cast<int32_t>(r) | 0;
-				this->_divOverflow();
-			}
-			else
-			{
-				this->divu.dvdntl = static_cast<int32_t>(q) | 0;
-				this->divu.dvdnth = static_cast<int32_t>(r) | 0;
-			}
-		}
-		this->divu.dvdntul = this->divu.dvdntl;
-		this->divu.dvdntuh = this->divu.dvdnth;
+		this->_divide((static_cast<uint64_t>(this->divu.dvdnth) << 32) | static_cast<uint32_t>(low));
 	}
 // ---- from fix_g.cpp.txt ----
 // step()'s three parts go into step() inline, so the interpreter's step is one function as it was before #56;
