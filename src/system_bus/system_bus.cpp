@@ -240,7 +240,8 @@ saturn::SystemBus::SystemBus() {
         // The DSP does its DMA against the SCU bus: we give it memory access.
         this->scuDsp->connectBus(
             [this](uint32_t addr) -> uint32_t { return this->readLong(addr); },
-            [this](uint32_t addr, uint32_t val) { this->writeLong(addr, val); });
+            [this](uint32_t addr, uint32_t val) { this->writeLong(addr, val); },
+            [this](uint32_t addr, uint16_t val) { this->writeWord(addr, val); });
         // ENDI: end of program with interrupt -> the SCU's "DSP End" (bit 5).
         this->scuDsp->onFinish = [this]() { this->_scuIrq(5, 0xA, 0x45); };
     }

@@ -52,6 +52,8 @@ public:
     // SCU bus callbacks (bus.js injects them). No-op by default.
     std::function<std::uint32_t(std::uint32_t)> readLong;         //? with no bus connected, it reads 0
     std::function<void(std::uint32_t, std::uint32_t)> writeLong;
+    // The B-bus's 16-bit write (#490): a DMA to the B-bus writes each long word as two halves (pp. 133, 135).
+    std::function<void(std::uint32_t, std::uint16_t)> writeWord;
 
     // Optional callback for the end-of-program IRQ (ENDI).
     std::function<void()> onFinish;
@@ -120,7 +122,8 @@ public:
 
     ScuDspEngine();
 
-    void connectBus(std::function<std::uint32_t(std::uint32_t)> readLong, std::function<void(std::uint32_t, std::uint32_t)> writeLong);
+    void connectBus(std::function<std::uint32_t(std::uint32_t)> readLong, std::function<void(std::uint32_t, std::uint32_t)> writeLong,
+        std::function<void(std::uint32_t, std::uint16_t)> writeWord);
     void reset();
 
     // Internal bit manipulation helpers
@@ -173,6 +176,7 @@ public:
     void _dspDma07(std::uint32_t inst);
     void _dspDma08(std::uint32_t inst);
     std::uint32_t _readCounterMd(std::uint32_t inst);
+    void _dmaToBus(std::uint32_t inst, std::uint32_t count);
 };
 
 } // namespace saturn

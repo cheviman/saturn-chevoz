@@ -3,10 +3,12 @@
  *    Description:  SCU DSP DMA against htmlsaturn (the cases come from export-dma.mjs): the hold DMAs
  *                  DMA05-DMA08, which were empty stubs before #63, and as the control DMA01-04 and a
  *                  program with no DMA; the bus log, Data RAM and registers htmlsaturn left are the
- *                  reference, compared access by access, word by word and register by register.
- *    Version:      0.1.0
+ *                  reference, compared access by access, word by word and register by register. Four cases are
+ *                  left out on purpose: the count from data RAM with add 2, which htmlsaturn steps twice as far
+ *                  (#490; tests/scu/dma_step.cpp judges them against the manual).
+ *    Version:      0.2.0
  *    Created:      20-11-2026
- *    Modified:     20-11-2026
+ *    Modified:     08-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "scu/scu.h"
@@ -51,6 +53,20 @@ namespace
 	constexpr std::uint64_t MAX_PROG_ADDR = static_cast<std::uint64_t>(PROGRAM_WORDS - 1);
 	// hex digits of a Data RAM bank line: 64 words of 8 digits (format.md)
 	constexpr size_t BANK_HEX_LEN = static_cast<size_t>(BANK_WORDS) * WORD_HEX_LEN;
+
+	// The cases where the native leaves htmlsaturn on purpose (#490): DMA04 and DMA08, data RAM to the bus with the
+	// count from data RAM, at add 2. scu.js steps WA0 by add there and by add / 2 with the immediate count; the SCU
+	// manual gives both forms one text (pp. 133, 135), and the native steps both one way (scu.cpp, _dmaToBus).
+	const char* const DEPARTS_490[] = {"DMA04_abus_add2", "DMA04_wramh_add2", "DMA08_abus_add2", "DMA08_wramh_add2"};
+	constexpr int DEPARTS_490_COUNT = static_cast<int>(sizeof(DEPARTS_490) / sizeof(DEPARTS_490[0]));
+
+	bool departs490(const std::string& name)
+	{
+		for(const char* d : DEPARTS_490)
+			if(name == d)
+				return true;
+		return false;
+	}
 
 	struct Access
 	{
@@ -193,6 +209,10 @@ namespace
 			},
 			[&log](std::uint32_t a, std::uint32_t v) {
 				log.push_back({'W', a, v});
+			},
+			// a 16-bit B-bus write: no case writes to the B-bus, so one here is a difference
+			[&log](std::uint32_t a, std::uint16_t v) {
+				log.push_back({'H', a, v});
 			});
 		d->ra0 = c.ra0;
 		d->wa0 = c.wa0;
@@ -477,13 +497,21 @@ int main(int argc, char** argv)
 
 	int totalCases = static_cast<int>(cases.size());
 	int differCases = 0;
+	int departCases = 0;
 	for(const auto& c : cases)
 	{
+		if(departs490(c.name))
+		{
+			std::printf("%s: left out, the native departs from htmlsaturn here (#490)\n", c.name.c_str());
+			departCases++;
+			continue;
+		}
 		if(runCase(c))
 			differCases++;
 	}
 
-	std::printf("SCU DSP DMA against htmlsaturn: %d cases, %d differ\n", totalCases, differCases);
-	// a file with nothing to compare is not a pass
-	return (differCases == 0 && totalCases > 0) ? 0 : 1;
+	std::printf("SCU DSP DMA against htmlsaturn: %d cases, %d differ, %d left out (#490)\n", totalCases, differCases,
+		departCases);
+	// a file with nothing to compare is not a pass, nor one without every case the list leaves out (a stale list)
+	return (differCases == 0 && totalCases > departCases && departCases == DEPARTS_490_COUNT) ? 0 : 1;
 }
