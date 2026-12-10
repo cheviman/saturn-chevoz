@@ -3,7 +3,7 @@
  *    Description:  Ported from htmlsaturn (comments kept).
  *    Version:      0.1.12
  *    Created:      17-11-2026
- *    Modified:     09-12-2026 (#429: ENDR ends the drawing)
+ *    Modified:     09-12-2026 (#429: ENDR ends the drawing; #455: a looping walk's table count stays at its limit)
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -905,13 +905,16 @@ bool Vdp1::_drawCommands(double budget, int64_t until)
 			this->_drawAddr = addr; this->_drawGuard = guard; this->_drawReturn = addrReturn;
 			return false;
 		}
-		// A loop (vdp1.h's VDP1_VRAM_TABLES): the drawing waits, unfinished, for the change or a new start.
-		if(timed && guard++ >= VDP1_VRAM_TABLES)
+		// A loop (vdp1.h's VDP1_VRAM_TABLES): the drawing waits, unfinished, for the change or a new start. The count
+		// stays at the limit, which the state's check reads (vdp1_state.cpp): counted on at each resume, a loop in manual
+		// mode left it past any limit (#455).
+		if(timed && guard >= VDP1_VRAM_TABLES)
 		{
 			this->_drawAddr = addr; this->_drawGuard = guard; this->_drawReturn = addrReturn;
 			this->_drawAt = this->_drawUntil;
 			return false;
 		}
+		if(timed) guard++;
 		if(timed) this->_setReg(VDP1_COPR, static_cast<uint16_t>((addr >> 3) & 0xFFFF));   // its fetch starts now
 		this->_drawCost = 0;
 		// Budget exhausted and the list did NOT finish: the state is saved and we exit WITHOUT

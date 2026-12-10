@@ -18,7 +18,9 @@
  *                    user clipping on, ends with SKIP_16's (vdp1.h);
  *                  - ENDR (4.5, p. 51), written by the program once COPR reaches a polygon's table, stops the drawing
  *                    there: later polygons aren't drawn, no draw end, CEF at 0, COPR kept, no resume in the next field
- *                    (#429). Its control, the same list with no ENDR, draws every polygon.
+ *                    (#429). Its control, the same list with no ENDR, draws every polygon;
+ *                  - a state saved in a drawing that has walked more than 4000 tables loads and goes on as the run that
+ *                    didn't stop (#455).
  *                  The control: the same test on a native that charges no time (65670194's) fails 36 checks: 34 of
  *                  the 35 cases compared (LOCAL_16 passes, 0 against the console's 0) and the ten polygons' two (they
  *                  end in their field); the self-linked list and the two untimed lists pass (no time either way).
@@ -32,6 +34,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <exception>
 #include <string>
 #include <vector>
 
@@ -66,6 +69,9 @@ namespace
 	// The list ENDR cuts: polygons of 32 x 32 in rows of 8, far enough apart to tell which were drawn.
 	constexpr int ENDR_POLYGONS = 16;
 	constexpr int ENDR_SIDE = 32, ENDR_STEP = 36, ENDR_ROW = 8;
+	// The skipped tables that take the drawing's command count past the 4000 a state's check read (#455): their time is
+	// 16.471 cycles each (vdp1.h, VDP1_TABLE_COST), so 4500 of them fit the field with the polygons still to come.
+	constexpr int SKIPPED_TABLES = 4500;
 	// The SCU's interrupt status (SCU User's Manual Figure 3.22, p. 58): bit 13, the sprite draw end.
 	constexpr uint32_t SCU_IST = 0x25FE00A4;
 	constexpr uint32_t IST_OFFSET = 0xA4;
@@ -432,6 +438,32 @@ namespace
 		check(f.back().seen && (f.back().edsr & EDSR_CEF) != 0, "ENDR after the draw end: CEF stays 1 (EDSR " + std::to_string(f.back().edsr) + ")");
 	}
 
+	// A state saved in a timed drawing that has walked more than 4000 tables loads and goes on as the run that didn't
+	// stop (#455).
+	void checkStateMidDraw()
+	{
+		std::vector<Table> list = preamble();
+		for(int k = 0; k < SKIPPED_TABLES; k++)
+			list.push_back({ static_cast<uint16_t>(CMD_LOCAL | JP_SKIP_NEXT), 0, 0, 0, 0, 0, { 0, 0, 0, 0, 0, 0, 0, 0 }, 0 });
+		const std::vector<Table> polygons = polygonsOf(LONG_POLYGONS, SCREEN_W, false);
+		list.insert(list.end(), polygons.begin() + 2, polygons.end());   // its preamble is in already
+
+		setUp(list, FBCR_NO_CHANGE, Endr::NEVER);
+		runFrame();
+		check(vdp1->_activeDraw && vdp1->_drawGuard > 4000, "a drawing in progress after a field, " + std::to_string(vdp1->_drawGuard) +
+			" tables walked: past 4000");
+		const std::vector<uint8_t> mid = saveState();
+		for(int k = 1; k < FRAMES_CASE; k++) runFrame();
+		const std::vector<uint8_t> whole = saveState();
+		const bool ends = (vdp1->_reg(EDSR_OFFSET) & EDSR_CEF) != 0;
+		std::string refused;
+		try { loadState(mid); }
+		catch(const std::exception& e) { refused = e.what(); }
+		check(refused.empty(), "the state of that field loads" + (refused.empty() ? std::string() : ": " + refused));
+		if(!refused.empty()) return;
+		for(int k = 1; k < FRAMES_CASE; k++) runFrame();
+		check(ends && saveState() == whole, "run on, it ends as the run that didn't stop (the machine's whole state equal)");
+	}
 }
 
 int main()
@@ -493,6 +525,7 @@ int main()
 			std::to_string(f[2].edsr) + ")");
 	}
 	checkEndr();
+	checkStateMidDraw();
 	powerOff();
 	std::printf(failures ? "FAILED: %d\n" : "all passed\n", failures);
 	return failures ? 1 : 0;
