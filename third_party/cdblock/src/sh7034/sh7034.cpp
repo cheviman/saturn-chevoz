@@ -48,7 +48,7 @@ void Sh7034::reset()
     // A check that failed inside a transfer leaves the guard set.
     servicing = access_logged = false;
     clock = 0;
-    bus_free = 0;
+    bus_free = cpu_bus_end = 0;
     stealing = false;
     rtc_next = refresh_free = cpu_busy = 0;
     rtcsr_read = 0;
@@ -1248,6 +1248,17 @@ bool Sh7034::dreq(unsigned channel, uint16_t &word)
         return false;
     dma_unit(channel, rs, &word);
     return true;
+}
+
+uint32_t Sh7034::dreq_to_end(unsigned channel) const
+{
+    if (channel > 1 || !dma_enabled(channel) || !(dma[channel].chcr & chcr::IE))
+        return 0;
+    const unsigned rs = request_source(dma[channel].chcr);
+    if (!(rs == chcr::RS_DREQ_DUAL || rs == chcr::RS_DREQ_FROM_MEMORY || rs == chcr::RS_DREQ_TO_MEMORY))
+        return 0;
+    // TCR 0 means 65536 transfers (section 9.2.3).
+    return dma[channel].tcr ? dma[channel].tcr : 0x10000u;
 }
 
 bool Sh7034::take_dma_fault(std::string &text)

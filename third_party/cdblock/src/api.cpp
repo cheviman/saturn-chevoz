@@ -14,6 +14,7 @@ using cdblock::LogKind;
 
 // The library's values that the header's numbers stand for.
 static_assert(Card::period == CDBLOCK_CARD_PERIOD);
+static_assert(Card::video_cycles == CDBLOCK_CARD_VIDEO_CYCLES && Card::audio_cycles == CDBLOCK_CARD_AUDIO_CYCLES);
 static_assert(cdblock::Interface::fifo_words == CDBLOCK_FIFO_WORDS);
 static_assert(int(Exit::Error) == CDBLOCK_EXIT_ERROR);
 static_assert(int(Exit::Stop) == CDBLOCK_EXIT_STOP);
@@ -523,6 +524,23 @@ int cdblock_drive_disc_tracks(cdblock_board *b, const cdblock_track *tracks, siz
     if (const char *why = cdblock::DiscDrive::invalid(list, lead_out))
         return fail(b, why);
     disc->set_tracks(std::move(list), lead_out);
+    return 0;
+}
+
+int cdblock_drive_disc_sessions(cdblock_board *b, const cdblock_session *sessions, size_t count)
+{
+    auto *disc = dynamic_cast<cdblock::DiscDrive *>(&b->board->drive());
+    if (!disc)
+        return fail(b, "the drive is not the disc drive");
+    if (!sessions && count)
+        return fail(b, "no sessions given");
+    std::vector<cdblock::Session> list;
+    list.reserve(count);
+    for (size_t i = 0; i < count; ++i)
+        list.push_back({sessions[i].first_track, sessions[i].last_track, sessions[i].lead_out, sessions[i].next_area});
+    if (const char *why = disc->invalid_sessions(list))
+        return fail(b, why);
+    disc->set_sessions(std::move(list));
     return 0;
 }
 
