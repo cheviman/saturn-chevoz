@@ -292,8 +292,8 @@ saturn::SystemBus::SystemBus() {
     areaCode = SMPC_AREA_NA;
     // RTC (SMPC clock): it is an EMULATED clock, the console's own, same as the
     // hardware's (which has its crystal and its battery). The host is NOT asked for the
-    // time: `rtcMs` is the console's time and it advances with EMULATED TIME, one
-    // frame at a time from the loop (see rtcTick).
+    // time: `rtcMs` is the console's time and it advances with EMULATED TIME, with
+    // each segment the loop runs (see rtcTick).
     //? This used to call new Date() on every INTBACK read. Two problems:
     //? (1) the boot was NOT DETERMINISTIC -> at the same cycles, two runs
     //? gave different states, and that made two agents measure opposite things
@@ -302,7 +302,7 @@ saturn::SystemBus::SystemBus() {
     //? the cycles: for the console, time jumped.
     //ok, 16-07-2026
     rtcMs = 820497600000; // JS value Date.UTC(1996, 0, 1, 12, 0, 0), 01/01/1996 12:00 UTC; was 0 (1970) (#66)
-    rtcRemainderMs = 0.0;                            // fractional frame accumulator
+    rtcRemainderMs = 0.0;                            // ms not yet a whole one
 
     // --- SCSP (sound chip): registers + timers + interrupts ---
     scspRam.fill(0); // SCSP registers (0x000-0xFFF)
@@ -421,14 +421,9 @@ bool saturn::SystemBus::isPal() const
 	return (this->areaCode & SMPC_AREA_MASK_PAL) != 0;
 }
 
-// Advances the console clock ONE FRAME of EMULATED time. The loop calls it once
-// per frame, so the RTC runs at the Saturn's pace and not the browser's: if the
-// emulator runs slow, the clock runs slow; in turbo, it runs fast. Same as the hardware.
-// NTSC = 1000/59.94006 = 16.6833 ms per frame; PAL = 1000/50 = exactly 20 ms.
-// The fractional remainder is accumulated so as not to lose ~0.4 s every 10 minutes.
 // ==== smpcTick: hand port (bus.js 605-640, its chunk was lost)
 // Clears SF and fires the interrupt when the SMPC command has served its time.
-// The loop calls it once per frame (same as rtcTick).
+// The loop calls it with every segment, as it does rtcTick.
 // The command's EFFECT (SNDON, CKCHG, INTBACK...) was already applied when it was written; the only thing
 // that waits here is the SIGNALING, which is what the game looks at. It is the same split as
 // the CD block: HLE with latency. That is why the descriptor only keeps `remaining`: it used to carry
@@ -491,17 +486,25 @@ void saturn::SystemBus::smpcTick(int64_t cycles)
 	if(withIrq) this->_scuIrq(7, 8, 0x47);
 }
 
-//ok, 16-07-2026
-void saturn::SystemBus::rtcTick()
+// Milliseconds in a second.
+static constexpr int64_t MS_PER_S = 1000;
+
+// Advances the console's clock by `cycles` SH-2 cycles of EMULATED time, at the clock in force (clockHz()). The loop
+// calls it with each segment it runs, before smpcTick: a SYSRES there powers the console on again and keeps rtcMs and
+// rtcRemainderMs. A field so adds the cycles it takes, 263 lines of 1708 or 1820 on NTSC and 313 on PAL (#563; before,
+// 1001/60 ms or 20 ms a field, 0.19 % slow against the 16.715 ms of NTSC's 449,204 cycles at 26.8741 MHz).
+// The console's RTC is the SMPC's: it counts up a second at a time (ST-169-R1 p. 19) and keeps counting with the main
+// power off, on its battery (p. 3, Table 1.2), so it runs on a time base of its own, not on the CPU's. The native has
+// no other time than the cycles: it ties both to their nominal rates, so a program can time one by the other.
+// The sum is taken in Hz-ths of a millisecond, which are whole numbers: a field that ends on a whole millisecond reads
+// it (a sum of doubles read one less at PAL 320's field 125). rtcRemainderMs stays in ms and rounds back to them.
+//ok, 09-12-2026
+void saturn::SystemBus::rtcTick(int64_t cycles)
 {
-	double msPerFrame = this->isPal() ? 20.0 : (1001000.0 / 60000.0);   // 16.68333... ms
-	this->rtcRemainderMs += msPerFrame;
-	int64_t integers = static_cast<int64_t>(std::floor(this->rtcRemainderMs));
-	if (integers > 0)
-	{
-		this->rtcMs += integers;
-		this->rtcRemainderMs -= static_cast<double>(integers);
-	}
+	const int64_t hz = this->clockHz();
+	const int64_t units = std::llround(this->rtcRemainderMs * static_cast<double>(hz)) + cycles * MS_PER_S;
+	this->rtcMs += units / hz;
+	this->rtcRemainderMs = static_cast<double>(units % hz) / static_cast<double>(hz);
 }
 
 // The console's time, as a Date (in UTC: the Saturn's RTC has no time zone,

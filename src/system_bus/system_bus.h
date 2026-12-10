@@ -650,7 +650,7 @@ public:
     void _detectAreaBios(const std::string& name);
     bool isPal() const;
     void smpcTick(int64_t cycles);
-    void rtcTick();
+    void rtcTick(int64_t cycles);
     // rtcDate returns a Date object in JS. In C++ we might return a struct or time_t
     struct RtcDate {
         int year, month, day, hour, minute, second;

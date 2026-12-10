@@ -351,6 +351,7 @@ namespace machine
 		// sequencer saw impossible states at the end of a stream.
 		bus.cdTick((double)cycles * CD_SECTORS_PER_SEC / hz);
 		bus.cdBoardRun(cycles);   // the CD block's SH-1 board, when there is one (#465)
+		bus.rtcTick(cycles);   // the RTC counts the same emulated time (#563); before smpcTick, see rtcTick
 		bus.smpcTick(cycles);   // the SMPC command takes time: see bus.smpcTick
 		if(bus.smpcSystemResetDue) { systemReset(); return false; }
 		if(bus.smpcVdpResetDue) { bus.smpcVdpResetDue = false; vdpPowerOn(); }
@@ -521,7 +522,6 @@ namespace machine
 		if(biosLoaded) vdp2->configureResolution();   // cfgVideo is always null in the headless
 
 		bus.cdPeriodic();
-		bus.rtcTick();
 		framesEmulated++;
 	}
 
