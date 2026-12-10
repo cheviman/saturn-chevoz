@@ -1,9 +1,9 @@
 /**
  *    Name:         vdp1.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.11
+ *    Version:      0.1.12
  *    Created:      17-11-2026
- *    Modified:     06-12-2026 (#428: the drawing's time, from the console's figures)
+ *    Modified:     09-12-2026 (#429: ENDR ends the drawing; #455: a looping walk's table count stays at its limit)
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -489,8 +489,8 @@ void Vdp1::_beginDrawing(int64_t now)
 	this->_drawCommands(std::numeric_limits<double>::infinity(), now);
 }
 
-// The drawing in progress ends at `now` without its draw end: a frame change or a new start. COPR keeps the table
-// it was at (4.8, p. 55); CEF stays 0 and no interrupt comes.
+// The drawing in progress ends at `now` without its draw end: a frame change, a new start or ENDR. COPR keeps the
+// table it was at (4.8, p. 55); CEF stays 0 and no interrupt comes.
 void Vdp1::_cutDrawing(int64_t now)
 {
 	if(!this->_activeDraw) return;
@@ -499,6 +499,23 @@ void Vdp1::_cutDrawing(int64_t now)
 	this->_drawEndAt = -1;
 	this->_activeDraw = false;
 	this->drawEnded = -1;
+}
+
+// ENDR (10000CH) written at `now`: the manual has it force the drawing then in progress to stop, and that an interrupted
+// drawing cannot be resumed (ST-013-R3 4.5, p. 51). The draw end command isn't fetched, so CEF stays 0 and no draw end
+// interrupt comes (4.6, p. 52), and COPR holds the address—scaled by 1/8H—of whichever command table was cut short
+// (4.8, p. 55): the table the walk is at. The tables whose fetch starts by the write are drawn; a drawing whose draw end
+// command's fetch has ended by then is over, and its EV_VDP1_END raises CEF as usual.
+//? The manual says the termination occurs in roughly 30 clock cycles after the data write (p. 51): the
+//? native stops at the write, so a table whose fetch would start in those cycles (a table takes 16.471, #428) is not
+//? read, and a table whose fetch has started is drawn whole, not to the dot the console was at (walkTo's grain). What
+//? data other than 0000H does isn't said either: any write ends it. Neither is measured on a console.
+void Vdp1::forceEnd(int64_t now)
+{
+	if(!this->_activeDraw) return;
+	this->walkTo(now);
+	if(!this->_activeDraw || (this->_drawEndAt >= 0 && this->_drawEndAt <= now)) return;
+	this->_cutDrawing(now);
 }
 
 // EV_VDP1_END: either the next table's fetch is due (walkTo's wake) or the draw end command's fetch has ended. "When
@@ -835,15 +852,13 @@ void Vdp1::_refreshState()
 //
 // WHY THIS IS THE BASE OF THREE DEBTS AT ONCE. All three ask for the same thing -that the VDP1
 // consume the list SPREAD OUT and not in one go- and that is why "they get paid off together or not at all":
-//   1. COPR advancing during drawing. On hardware the address value keeps changing
-//      while commands are being processed. Today it is set in one go on the last command.
-//   2. ENDR (0x10000C). It ends the drawing in progress by force.
-//      Today it can do nothing because at the instant the game writes it there is
-//      NEVER a drawing in progress: the frame's has already finished and the next one's has not started.
+//   1. COPR advancing during drawing. On hardware the address value keeps being updated throughout
+//      command processing. Today it is set in one go on the last command.
+//   2. ENDR (0x10000C). It aborts the drawing operation that is in progress (forceEnd, #429).
 //   3. The pseudo draw continuation: splitting a large drawing over two frames.
 //
 // What 29-07-2026 left for later, the start at the trigger and the time over the console's clock, is #387 below;
-// ENDR and the pseudo draw continuation still wait (the paragraph below).
+// ENDR is forceEnd (#429). The pseudo draw continuation still waits.
 //
 // SINCE #387 the walk runs on the system clock: each table's fetch starts at _drawAt, the cycle the tables before it
 // took (#428's figures: VDP1_TABLE_COST a table and what _drawQuad charges its lines, vdp1.h), and the walk stops at
@@ -851,8 +866,8 @@ void Vdp1::_refreshState()
 // so what a change cuts is never drawn, and walkTo calls it with `until` just past the clock: a table is read when its
 // fetch starts. The dots of a table are put then, ahead of the clock by its own time at most (a host grain: the
 // console puts them one at a time); COPR moves with each fetch, and CEF and the draw end interrupt come on the end's
-// cycle (EV_VDP1_END). ENDR still does nothing (an issue of its own).
-//!wip, 06-12-2026
+// cycle (EV_VDP1_END).
+//!wip, 09-12-2026
 bool Vdp1::_drawCommands(double budget, int64_t until)
 {
 	const bool timed = until != INT64_MAX;
@@ -890,13 +905,16 @@ bool Vdp1::_drawCommands(double budget, int64_t until)
 			this->_drawAddr = addr; this->_drawGuard = guard; this->_drawReturn = addrReturn;
 			return false;
 		}
-		// A loop (vdp1.h's VDP1_VRAM_TABLES): the drawing waits, unfinished, for the change or a new start.
-		if(timed && guard++ >= VDP1_VRAM_TABLES)
+		// A loop (vdp1.h's VDP1_VRAM_TABLES): the drawing waits, unfinished, for the change or a new start. The count
+		// stays at the limit, which the state's check reads (vdp1_state.cpp): counted on at each resume, a loop in manual
+		// mode left it past any limit (#455).
+		if(timed && guard >= VDP1_VRAM_TABLES)
 		{
 			this->_drawAddr = addr; this->_drawGuard = guard; this->_drawReturn = addrReturn;
 			this->_drawAt = this->_drawUntil;
 			return false;
 		}
+		if(timed) guard++;
 		if(timed) this->_setReg(VDP1_COPR, static_cast<uint16_t>((addr >> 3) & 0xFFFF));   // its fetch starts now
 		this->_drawCost = 0;
 		// Budget exhausted and the list did NOT finish: the state is saved and we exit WITHOUT

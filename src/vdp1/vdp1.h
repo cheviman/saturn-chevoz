@@ -1,9 +1,9 @@
 /**
  *    Name:         vdp1.h
  *    Description:  The Saturn's VDP1: sprite and polygon processor. A line-for-line port of htmlsaturn's vdp1.js.
- *    Version:      0.1.11
+ *    Version:      0.1.12
  *    Created:      16-11-2026
- *    Modified:     06-12-2026 (#428: the drawing's time, from the console's figures)
+ *    Modified:     09-12-2026 (#429: forceEnd, ENDR's end of the drawing)
  *    Author:       Sebastian Toyos
  */
 
@@ -295,6 +295,8 @@ public:
     uint16_t _drawEndCopr;
     // The PTMR write with PTM 01B starts a drawing at `now` (bus, #387).
     void trigger(int64_t now);
+    // ENDR written at `now` (bus, #429): the drawing in progress ends, without its draw end.
+    void forceEnd(int64_t now);
     // EV_VDP1_END: the next table's fetch is due, or the draw end command's has ended: CEF, COPR and the interrupt.
     void drawEndEvent();
     // The drawing catches up with `now`: every table whose fetch starts by then is read and drawn, COPR at the last.
