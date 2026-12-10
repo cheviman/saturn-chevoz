@@ -206,10 +206,11 @@ int main(int argc, char** argv)
 		check(!session.loaded(), "nothing is loaded after a refusal");
 	}
 
-	// Control: a program with one byte changed is told apart.
-	std::vector<uint8_t> changed = read(work / "folder" / "A.BIN");
-	changed[3] ^= 1;
-	check(changed != image, "control: a changed byte is found");
+	// Control: the same ELF with one byte of its second segment changed gives another image: the comparisons above can
+	// fail.
+	const std::vector<uint8_t> other = { 0x11, 0x22, 0x33, 0x45 };
+	write(work / "other.elf", elf(ENTRY, code, other));
+	check(readElf(work / "other.elf").image != image, "control: a changed byte in the ELF is found");
 
 	std::printf("%s\n", failures ? "FAILED" : "PASS");
 	return failures ? 1 : 0;
