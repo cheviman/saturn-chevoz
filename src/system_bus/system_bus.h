@@ -1,9 +1,9 @@
 /**
  *    Name:         system_bus.h
  *    Description:  Sega Saturn System Bus (memory map, MMIO, SCU, SMPC, CD Block, SCSP, VDP); a line-for-line port of htmlsaturn's bus.js.
- *    Version:      0.1.17
+ *    Version:      0.1.18
  *    Created:      16-11-2026
- *    Modified:     09-12-2026
+ *    Modified:     10-12-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -251,6 +251,12 @@ public:
     static constexpr uint32_t CD_HIRQ_CSCT = 0x0004; // a complete sector was read
     static constexpr uint32_t CD_HIRQ_BFUL = 0x0008; // buffers full
     static constexpr uint32_t CD_HIRQ_PENDING = 0x0010; // playback finished
+    // A Play/Seek position (CR1 low byte and CR2, or CR3 low byte and CR4): bit 23 set = a FAD in bits 22-0 (at
+    // the end, a count of sectors), clear = (track << 8) | index; all ones = no change. As case 0x10 reads them,
+    // ported from Mednafen (the CD block has no public manual, see Scan in _cdExecute).
+    static constexpr uint32_t CD_POS_FAD = 0x800000;
+    static constexpr uint32_t CD_POS_FAD_MASK = 0x7FFFFF;
+    static constexpr uint32_t CD_POS_NO_CHANGE = 0xFFFFFF;
     static constexpr uint32_t CD_HIRQ_SCDQ = 0x0400; // the Q subchannel was updated
     static constexpr uint32_t CD_FI_WORDS = 6;
     static constexpr uint32_t CD_FI_BUFVIRT = 0xF0; // "virtual buffer" code of the table in the DTR
