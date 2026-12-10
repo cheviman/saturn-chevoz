@@ -196,11 +196,24 @@ def reference(headless, disc, bios, frames, folder):
 	return memories, contents(png)
 
 
+# VDP2's registers computed at the read (ST-058-R2: TVSTAT 180004H, HCNT 180008H, VCNT 18000AH): read_memory gives
+# what a program reads (#449), --dump the store. peek.cpp compares them with the program's own read.
+COMPUTED = {"vdp2-regs.bin": [(0x004, 2), (0x008, 4)]}
+
+
+def without_computed(name, data):
+	out = bytearray(data)
+	for at, size in COMPUTED.get(name, ()):
+		out[at:at + size] = bytes(size)
+	return bytes(out)
+
+
 def differences(client, memories):
 	"""The memories whose bytes read through MCP are not the reference's, with the first offset apart."""
 	apart = []
 	for name, address, expected in memories:
-		got = client.read_memory(address, len(expected))
+		got = without_computed(name, client.read_memory(address, len(expected)))
+		expected = without_computed(name, expected)
 		if got != expected:
 			first = next(i for i in range(len(expected)) if got[i] != expected[i])
 			apart.append("%s at +%X" % (name, first))
@@ -297,11 +310,16 @@ def run(options):
 		check(client.data("write_memory", {"address": "06000800", "hex": "DEADbeef"})["writes"] == 1, "write_memory")
 		check(client.data("read_memory", {"address": "0x26000800", "length": 4})["hex"] == "deadbeef", "and read back")
 		client.tool("write_memory", {"address": "00000000", "hex": "00"}, fails=True)
-		client.tool("read_memory", {"address": "FFFFFE10", "length": 1}, fails=True)
+		# The SH-2's own on-chip modules (#449): FRT's TIER is H'01 at reset (SH7604 manual, 11.2.4); the purge area
+		# has nothing to read.
+		check(client.data("read_memory", {"address": "FFFFFE10", "length": 1, "cpu": "slave"})["hex"] == "01",
+			"the slave's own TIER is read")
+		client.tool("read_memory", {"address": "FFFFFE10", "length": 1, "cpu": "both"}, fails=True)
+		client.tool("read_memory", {"address": "40000000", "length": 1}, fails=True)
 		client.tool("read_memory", {"address": "06000000", "length": 0}, fails=True)
 		client.tool("run", {"frames": 1.5}, fails=True)
 		client.tool("load", {"bios": os.path.join(work, "no-such-bios")}, fails=True)
-		check(True, "the BIOS written, the SH-2's own area, a bad length, half a frame and a missing BIOS are errors")
+		check(True, "the BIOS written, the purge area, a bad cpu, a bad length, half a frame and a missing BIOS are errors")
 
 		# A client's paths: a shot replaces no file and writes nothing but a .png, and only a 512 KB file is a BIOS.
 		taken = contents(shot_path)

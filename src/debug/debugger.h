@@ -6,7 +6,7 @@
  *                  and the screenshot.
  *    Version:      0.1.0
  *    Created:      04-12-2026
- *    Modified:     04-12-2026
+ *    Modified:     09-12-2026
  *    Author:       Sebastian Toyos
  */
 #pragma once
@@ -25,11 +25,11 @@
 //
 // Observing never changes the machine (the contract, section 1). Memory is read from the chips' stores, not through
 // the bus: a read the SH-2 makes can move a chip (the CD block's data port, a flag a read arms) and charge waits.
-// So what has no store is refused with the reason, never made up:
-//  - a register block gives the bytes its store holds, which for a bit the chip computes at the read (VDP2's TVSTAT
-//    among them) is not what a program would read;
-//  - the SH-2s' on-chip modules and cache arrays (E0000000H up, 40000000H to DFFFFFFFH) are not served yet.
-//? The CD block's registers are not served: their values are made at the read (SystemBus::_cdReadReg).
+// A register is read as a program would read it at this point (#449): computed bits (VDP2's TVSTAT among them) are
+// made, and what that read consumes or clears is put back after (SystemBus::peekByte). The SH-2s' cache arrays and
+// on-chip modules are each CPU's own (the `cpu` argument; Sh2::peekByte), and the CD block's registers are served
+// with the same rule. What has no read without effect is refused with the reason, never made up: the CD block board's
+// (#465) data port and CR4.
 // Work RAM is read as the memory holds it: a line an SH-2's cache still has from before a DMA is not shown.
 namespace saturn
 {
@@ -41,7 +41,10 @@ namespace debug
 		explicit DebugError(const std::string& what) : std::runtime_error(what) {}
 	};
 
-	// A range of the 27-bit bus the calls serve. `writable`: the contract marks it W (section 6).
+	enum class Cpu { Master, Slave };
+
+	// A range the calls serve: of the 27-bit bus, or of an SH-2's own areas (`perCpu`, a 32-bit address).
+	// `writable`: the contract marks it W (section 6).
 	struct Region
 	{
 		const char* name;
@@ -49,14 +52,15 @@ namespace debug
 		uint32_t size;      // bytes of the range; a smaller store repeats through it
 		uint32_t store;     // bytes of the store behind it
 		bool writable;
-		bool registers;     // the register store, not memory (see above)
+		bool registers;     // registers, read as a program reads them (see above)
+		bool perCpu = false;   // each SH-2's own: its cache arrays and on-chip modules
 	};
 	// The regions of the machine in force (a cartridge's memory is there when it has some).
 	std::vector<Region> memoryMap();
 
-	// `length` bytes from `address`, an SH-2's address (cached or cache-through) or the bus's. All of them must be
-	// in served regions. Throws DebugError. Changes nothing.
-	std::vector<uint8_t> readMemory(uint32_t address, size_t length);
+	// `length` bytes from `address`, an SH-2's address (cached or cache-through), the bus's, or one of `cpu`'s own
+	// areas. All of them must be in served regions. Throws DebugError. Changes nothing.
+	std::vector<uint8_t> readMemory(uint32_t address, size_t length, Cpu cpu = Cpu::Master);
 
 	// Writes the bytes into memory marked W, as a byte write of the bus stores them (color RAM's mirror and the
 	// backup memory's dirty flag included). An SH-2 whose cache holds the line keeps the old one, as after a DMA.
@@ -66,7 +70,6 @@ namespace debug
 	// The writes writeMemory made since the last power-on of a Session.
 	uint64_t writesMade();
 
-	enum class Cpu { Master, Slave };
 	struct Registers
 	{
 		uint32_t r[16];

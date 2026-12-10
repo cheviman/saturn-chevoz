@@ -4,7 +4,7 @@
  *                  Protocol over stdio, its tools the calls of debug/debugger.h.
  *    Version:      0.1.0
  *    Created:      04-12-2026
- *    Modified:     04-12-2026
+ *    Modified:     09-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "headless/mcp.h"
@@ -366,7 +366,8 @@ namespace
 				{ "start", saturn::jsonString(hexAddress(r.start)) },
 				{ "size", saturn::jsonNumber(static_cast<double>(r.size)) },
 				{ "writable", saturn::jsonBool(r.writable) },
-				{ "registers", saturn::jsonBool(r.registers) }
+				{ "registers", saturn::jsonBool(r.registers) },
+				{ "perCpu", saturn::jsonBool(r.perCpu) }
 			}));
 		}
 		return toolOk(saturn::writeJson(saturn::jsonObject({ { "regions", arr } })));
@@ -389,9 +390,16 @@ namespace
 			return toolError("read_memory: " + err);
 		if (length < 1 || length > static_cast<int64_t>(kMaxReadBytes))
 			return toolError("read_memory: length must be between 1 and " + std::to_string(kMaxReadBytes));
+		debug::Cpu which = debug::Cpu::Master;
+		if(const Json* pc = saturn::jsonMember(args, "cpu"))
+		{
+			if(pc->type != Json::STRING || (pc->s != "master" && pc->s != "slave"))
+				return toolError("read_memory: cpu must be \"master\" or \"slave\"");
+			if(pc->s == "slave") which = debug::Cpu::Slave;
+		}
 		try
 		{
-			auto bytes = debug::readMemory(address, static_cast<size_t>(length));
+			auto bytes = debug::readMemory(address, static_cast<size_t>(length), which);
 			return toolOk(saturn::writeJson(saturn::jsonObject({
 				{ "address", saturn::jsonString(hexAddress(address)) },
 				{ "length", saturn::jsonNumber(static_cast<double>(length)) },
@@ -564,7 +572,8 @@ namespace
 			{ "type", saturn::jsonString("object") },
 			{ "properties", saturn::jsonObject({
 				{ "address", saturn::jsonObject({ { "type", saturn::jsonString("string") } }) },
-				{ "length", saturn::jsonObject({ { "type", saturn::jsonString("integer") } }) }
+				{ "length", saturn::jsonObject({ { "type", saturn::jsonString("integer") } }) },
+				{ "cpu", saturn::jsonObject({ { "type", saturn::jsonString("string") } }) }
 			}) },
 			{ "required", saturn::jsonArray({ saturn::jsonString("address"), saturn::jsonString("length") }) }
 		});
@@ -608,8 +617,8 @@ namespace
 		addTool("step", "Run one frame, with the machine paused.", emptySchema);
 		addTool("resume", "Let the machine run on its own, frame after frame, until pause.", emptySchema);
 		addTool("pause", "Stop the running machine between two frames.", emptySchema);
-		addTool("memory_map", "The memory regions read_memory serves: name, start address, size, and whether write_memory may write them. A region marked registers gives the register store, not what a program's read would compute.", emptySchema);
-		addTool("read_memory", "Read bytes without changing the machine. address: hex, an SH-2 address (cached or cache-through) or the bus's, e.g. 06000000 is work RAM high. length: 1 to 65536. Answers hex, big-endian as the Saturn stores it.", readMemSchema);
+		addTool("memory_map", "The memory regions read_memory serves: name, start address, size, whether write_memory may write them, and perCpu for each SH-2's own (cache arrays, on-chip modules). A region marked registers reads as a program would read it at that point.", emptySchema);
+		addTool("read_memory", "Read bytes without changing the machine. address: hex, an SH-2 address (cached or cache-through), the bus's, or an SH-2's own area (cache arrays, on-chip registers from FFFFFE00), e.g. 06000000 is work RAM high. length: 1 to 65536. cpu: master (default) or slave, whose own areas are read. Registers are read as a program would read them at this point, and what such a read consumes stays. Answers hex, big-endian as the Saturn stores it.", readMemSchema);
 		addTool("write_memory", "Write bytes (hex) into a writable region from an address. A write makes the run differ from one without it.", writeMemSchema);
 		addTool("registers", "The SH-2s' registers: R0-R15, PC, PR, GBR, VBR, SR, MACH, MACL, cycles, and whether each runs. cpu: master, slave or both.", regSchema);
 		addTool("screenshot", "The frame as the console would output it now, as a PNG image. file: also write the PNG to this path, which must end in .png and not exist yet.", shotSchema);

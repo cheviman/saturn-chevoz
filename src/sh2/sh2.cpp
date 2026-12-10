@@ -892,11 +892,11 @@ void Sh2::inputCapture()
 	// OCRA and OCRB share the address 0xFFFFFE14/15: the OCRS bit (bit 4) of TOCR
 	// picks which of the two the access hits. It does NOT affect the operation of the
 	// comparators, only access from the CPU.
-	bool Sh2::_ocrIsB() { return (this->internalRegs[0x17] & 0x10) != 0; }
+	bool Sh2::_ocrIsB() const { return (this->internalRegs[0x17] & 0x10) != 0; }
 
 	// A byte of OCRA or OCRB. Reading these two registers moves both their high and low bytes straight
 	// to the CPU, bypassing TEMP (11.3, p. 304): TEMP is left as it is.
-	uint32_t Sh2::_readOcr(uint32_t off)
+	uint32_t Sh2::_readOcr(uint32_t off) const
 	{
 		const uint32_t v = this->_ocrIsB() ? this->frt.ocrb : this->frt.ocra;
 		return (off == FRT_OCRH) ? ((v >> 8) & 0xFF) : (v & 0xFF);
@@ -2271,7 +2271,73 @@ uint32_t Sh2::readInternal(uint32_t addr, uint32_t size)
 			(b[(off + 2) & 0x1FF] << 8) | b[(off + 3) & 0x1FF]));
 	}
 
-	// ---------- On-chip peripherals: write ----------
+	// ---------- What a debugger reads of the CPU's own areas (#449) ----------
+// The cache's address and data arrays (partitions 011 and 110, table 7.3) and the on-chip modules from H'FFFFFE00.
+bool Sh2::peekable(uint32_t addr) const
+{
+	const uint32_t part = addr >> 29;
+	return part == PART_ADDRESS_ARRAY || part == PART_DATA_ARRAY || addr >= ONCHIP_PERIPHERAL_BASE;
+}
+
+// The byte a program's read of `addr` would give, with nothing changed: the registers readInternal makes, TEMP's
+// path for FRC and FICR (the caller keeps `temp`, from frt.temp, along a run of bytes read upper first), CCR as the
+// write that is landing leaves it, and SSR with the characters that ended by now taken.
+uint8_t Sh2::peekByte(uint32_t addr, uint8_t& temp) const
+{
+	const uint32_t part = addr >> 29;
+	if(part == PART_DATA_ARRAY) return static_cast<uint8_t>(this->_arrayRead(addr & CACHE_ARRAY_MASK, 1));
+	if(part == PART_ADDRESS_ARRAY) return static_cast<uint8_t>(this->_addressArrayRead(addr, 1));
+	const uint32_t off = addr & 0x1FF;
+	const auto& b = this->internalRegs;
+	// A long register's byte at its offset, big-endian.
+	auto byteOf = [off](uint32_t v) -> uint8_t { return static_cast<uint8_t>(v >> (8 * (3 - (off & 3)))); };
+	if(off == FRT_FRCH || off == FRT_FICRH) { temp = b[off + 1]; return b[off]; }
+	if(off == FRT_FRCL || off == FRT_FICRL) return temp;
+	if(off == FRT_OCRH || off == FRT_OCRL) return static_cast<uint8_t>(this->_readOcr(off));
+	// A read of CCR waits for a write that is landing (7.11.2), which also leaves CP at 0.
+	if(off == CCR_OFF) return static_cast<uint8_t>(b[CCR_OFF] & ~CCR_CP);
+	if(off == SCI_SSR)
+	{
+		// _sciPutToDay's end of the character in TSR, on a copy: TDR's, if written, is loaded (TDRE up, TEND down) and
+		// may have ended too; else TEND.
+		uint8_t ssr = b[SCI_SSR];
+		if(this->sci.tsrUntil != 0 && this->cycles >= this->sci.tsrUntil)
+		{
+			if(!(ssr & SSR_TDRE) && (b[SCI_SCR] & SCR_TE))
+			{
+				ssr = static_cast<uint8_t>((ssr | SSR_TDRE) & ~SSR_TEND);
+				if(this->cycles >= this->sci.tsrUntil + this->sci.cyclesChar) ssr |= SSR_TEND;
+			}
+			else ssr |= SSR_TEND;
+		}
+		return ssr;
+	}
+	if(off >= 0x180 && off <= 0x1B3) return byteOf(this->_dmacValue(off));
+	if(off >= 0x1E0 && off <= 0x1E3) return byteOf(this->bcr1);
+	if(off == 0xE0 || off == 0xE1)
+	{
+		const uint32_t icr = 0x8000 | (b[0xE0] & 0x01 ? 0x0100 : 0) | (b[0xE1] & 0x01);
+		return static_cast<uint8_t>(off == 0xE0 ? icr >> 8 : icr);
+	}
+	if(off >= 0x100 && off < 0x140)
+	{
+		// The divider's registers and their mirrors at 120H, as readInternal's switch picks them.
+		switch(off & ~0x23u)
+		{
+			case 0x100: return byteOf(this->divu.dvsr);
+			case 0x104: return byteOf(this->divu.dvdntl);
+			case 0x108: return byteOf(this->divu.dvcr);
+			case 0x10C: return byteOf(this->divu.vcrdiv);
+			case 0x110: return byteOf(this->divu.dvdnth);
+			case 0x114: return byteOf(this->divu.dvdntl);
+			case 0x118: return byteOf(this->divu.dvdntuh);
+			case 0x11C: return byteOf(this->divu.dvdntul);
+		}
+	}
+	return b[off];
+}
+
+// ---------- On-chip peripherals: write ----------
 	void Sh2::writeInternal(uint32_t addr, uint32_t value, uint32_t size)
 	{
 		const uint32_t off = (addr & 0x1FF);
@@ -2638,7 +2704,7 @@ uint32_t Sh2::readInternal(uint32_t addr, uint32_t size)
 
 	// Full value (32 bits) of the DMAC register that contains the offset.
 // ---- from fix_f.cpp.txt ----
-uint32_t Sh2::_dmacValue(uint32_t off)
+uint32_t Sh2::_dmacValue(uint32_t off) const
 	{
 		switch(off & ~0x3)
 		{

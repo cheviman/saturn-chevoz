@@ -69,6 +69,8 @@ add_library(chevoz_core
 	src/m68k/m68k.cpp
 	src/m68k_core/m68k_core.cpp
 	src/system_bus/system_bus.cpp
+	# The debugging core's reads of the register areas (#449).
+	src/system_bus/system_bus_peek.cpp
 	# Each chip's part of the save state (#264, machine/state_io.h).
 	src/sh2/sh2_state.cpp
 	src/scheduler/scheduler_state.cpp
@@ -148,6 +150,10 @@ enable_testing()
 add_executable(test_debug_observe tests/debug/observe.cpp)
 target_link_libraries(test_debug_observe PRIVATE chevoz_machine)
 add_test(NAME debug_observe COMMAND test_debug_observe ${CMAKE_CURRENT_BINARY_DIR}/debug-observe-test)
+# The reads the core used to refuse (#449): on-chip, cache arrays, the CD block, the registers made at the read.
+add_executable(test_debug_peek tests/debug/peek.cpp)
+target_link_libraries(test_debug_peek PRIVATE chevoz_machine)
+add_test(NAME debug_peek COMMAND test_debug_peek ${CMAKE_CURRENT_BINARY_DIR}/debug-peek-test)
 
 # The SH-2 against htmlsaturn's oracle (the reference pseudocode, exported to a case file).
 add_executable(test_sh2_oracle tests/sh2/oracle.cpp)

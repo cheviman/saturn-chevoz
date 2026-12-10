@@ -188,6 +188,13 @@ None of them changes the emulated state: they act on how the frame is composed f
 | a model (#12) | the alerts' context, read only |
 | the real console, over the link | the subset the console can answer (memory, registers through a stub, breakpoints by trap) with the same calls |
 
+### The MCP's tools (`chevoz_headless --mcp`)
+
+- **`read_memory` gives what a program's read gives** at that point, registers computed at the read included, and
+  leaves the machine as it was: what such a read would consume or clear stays (#449). The SH-2s' cache arrays and
+  on-chip modules are each CPU's own, chosen by `cpu`. A register with no read free of effects is refused with the
+  reason.
+
 ## 11. htmlsaturn's hooks the port keeps
 
 PC history per SH-2 (`histPc`), the halt and sleep flags, idle-loop detection, the interrupt queue

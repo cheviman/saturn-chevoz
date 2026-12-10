@@ -3,7 +3,7 @@
  *    Description:  The debugging core of debug/debugger.h (#11) over the machine of machine/machine.h.
  *    Version:      0.1.0
  *    Created:      04-12-2026
- *    Modified:     04-12-2026
+ *    Modified:     09-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "debug/debugger.h"
@@ -12,6 +12,7 @@
 #include "m68k_core/m68k_core.h"
 #include "machine/png.h"
 #include "scsp/scsp.h"
+#include "vdp1/vdp1.h"
 
 #include <cstdio>
 #include <filesystem>
@@ -52,6 +53,16 @@ namespace debug
 		constexpr uint32_t VDP2_REGS_AT = 0x05F80000, VDP2_REGS_RANGE = 0x40000;
 		constexpr uint32_t SCU_REGS_AT = 0x05FE0000, SCU_REGS_RANGE = 0x10000;
 		constexpr uint32_t WRAM_HIGH_AT = 0x06000000, WRAM_HIGH_RANGE = 0x2000000;
+		// The CD block's registers (the A-bus's CS2) and its data port; the store is the 16 registers, 4 bytes apart.
+		constexpr uint32_t CD_AT = 0x05890000, CD_RANGE = 0x10000, CD_BYTES = 0x40;
+		constexpr uint32_t CD_DATA_AT = 0x05818000, CD_DATA_BYTES = 4;
+		// Each SH-2's own areas (table 7.3): the address array and the data array fill their partitions with mirrors
+		// of the 1 KB and 4 KB behind them (8.4.8, 8.4.9), and the on-chip registers are the top 512 bytes.
+		constexpr uint32_t ADDRESS_ARRAY_AT = 0x60000000, PARTITION_BYTES = 0x20000000, ADDRESS_ARRAY_BYTES = 0x400;
+		constexpr uint32_t DATA_ARRAY_AT = 0xC0000000, DATA_ARRAY_BYTES = 0x1000;
+		constexpr uint32_t ONCHIP_AT = 0xFFFFFE00, ONCHIP_BYTES = 0x200;
+		// The VDP1's COPR, two bytes of its registers: reading it walks the drawing in progress (ST-013-R3, 4.8).
+		constexpr uint32_t COPR_END = VDP1_COPR + 2;
 
 		uint64_t writeCount = 0;
 
@@ -67,18 +78,47 @@ namespace debug
 			return text;
 		}
 
-		// A region's register store, by where it starts.
-		const uint8_t* registerStore(uint32_t start)
+		// One byte of a register region, as a program would read it now.
+		uint8_t readRegister(const Region& r, uint32_t at)
 		{
-			switch(start)
+			// COPR is where a drawing on the clock stands at this cycle (#387), which the read walks: the walk draws
+			// into the framebuffer and moves events, so the whole machine is kept and put back, as screenshot() does.
+			if(r.start == VDP1_REGS_AT && (at & (r.store - 1)) >= VDP1_COPR && (at & (r.store - 1)) < COPR_END && vdp1->walkPending())
 			{
-			case SMPC_AT: return bus.smpc.data();
-			case SCSP_AT: return bus.scspRam.data();
-			case VDP1_REGS_AT: return bus.vdp1Regs.data();
-			case VDP2_REGS_AT: return bus.vdp2Regs.data();
-			case SCU_REGS_AT: return bus.scuRegs.data();
-			default: return nullptr;
+				const std::vector<uint8_t> before = saveState();
+				// Loading the state just saved changes nothing, so a state loadState refuses is found out before the
+				// walk, and not after it.
+				try { loadState(before); }
+				catch(const std::exception& e) { throw DebugError(std::string("COPR mid-drawing: the machine can't be put back: ") + e.what()); }
+				const uint8_t value = bus.readByte(at);
+				loadState(before);
+				return value;
 			}
+			uint8_t value = 0;
+			const char* why = nullptr;
+			if(!bus.peekByte(at, value, why)) throw DebugError("address " + hex8(at) + ": " + why);
+			return value;
+		}
+
+		// `length` bytes from `address` of `which`'s own areas. TEMP goes along the run, as the program's reads of FRC
+		// and FICR, upper byte first, make it.
+		std::vector<uint8_t> readOwn(uint32_t address, size_t length, Cpu which)
+		{
+			const Sh2& c = which == Cpu::Master ? *cpu : *cpuSlave;
+			if(length > 0 && length - 1 > UINT32_MAX - address)
+				throw DebugError("address " + hex8(address) + ", " + std::to_string(length) + " bytes: past FFFFFFFF");
+			std::vector<uint8_t> out;
+			out.reserve(length);
+			uint8_t temp = c.frt.temp;
+			for(size_t i = 0; i < length; i++)
+			{
+				const uint32_t at = address + static_cast<uint32_t>(i);
+				if(!c.peekable(at))
+					throw DebugError("address " + hex8(at) + ": nothing to read there (the purge area is written only, "
+						"80000000-BFFFFFFF is reserved, the on-chip registers start at FFFFFE00)");
+				out.push_back(c.peekByte(at, temp));
+			}
+			return out;
 		}
 
 		const Region* regionOf(const std::vector<Region>& map, uint32_t at)
@@ -93,7 +133,7 @@ namespace debug
 		{
 			const uint32_t area = address & AREA_BITS;
 			if(area != AREA_CACHED && area != AREA_THROUGH)
-				throw DebugError("address " + hex8(address) + ": the SH-2's own areas (cache arrays, on-chip modules) are not served yet");
+				throw DebugError("address " + hex8(address) + ": the SH-2's own areas (cache arrays, on-chip modules) are not writable");
 			const uint32_t at = address & ~AREA_BITS;
 			if(at >= BUS_SIZE || length > BUS_SIZE - at)
 				throw DebugError("address " + hex8(address) + ", " + std::to_string(length) + " bytes: past the bus's 27 bits");
@@ -124,6 +164,11 @@ namespace debug
 			{ "vdp2-regs", VDP2_REGS_AT, VDP2_REGS_RANGE, static_cast<uint32_t>(bus.vdp2Regs.size()), false, true },
 			{ "scu-regs", SCU_REGS_AT, SCU_REGS_RANGE, static_cast<uint32_t>(bus.scuRegs.size()), false, true },
 			{ "wram-high", WRAM_HIGH_AT, WRAM_HIGH_RANGE, static_cast<uint32_t>(bus.wramHigh.size()), true, false },
+			{ "cd-data", CD_DATA_AT, CD_DATA_BYTES, CD_DATA_BYTES, false, true },
+			{ "cd-regs", CD_AT, CD_RANGE, CD_BYTES, false, true },
+			{ "sh2-address-array", ADDRESS_ARRAY_AT, PARTITION_BYTES, ADDRESS_ARRAY_BYTES, false, false, true },
+			{ "sh2-data-array", DATA_ARRAY_AT, PARTITION_BYTES, DATA_ARRAY_BYTES, false, false, true },
+			{ "sh2-onchip", ONCHIP_AT, ONCHIP_BYTES, ONCHIP_BYTES, false, true, true },
 		};
 		// The cartridge's memory, as it gives its pages to the bus.
 		if(cart)
@@ -132,9 +177,11 @@ namespace debug
 		return map;
 	}
 
-	std::vector<uint8_t> readMemory(uint32_t address, size_t length)
+	std::vector<uint8_t> readMemory(uint32_t address, size_t length, Cpu which)
 	{
 		const std::vector<Region> map = memoryMap();
+		const uint32_t area = address & AREA_BITS;
+		if(area != AREA_CACHED && area != AREA_THROUGH) return readOwn(address, length, which);
 		const uint32_t from = busAddress(address, length);
 		std::vector<uint8_t> out;
 		out.reserve(length);
@@ -145,8 +192,7 @@ namespace debug
 			if(!r) throw DebugError(noRegion(at));
 			if(r->registers)
 			{
-				// The store's index is the address's low bits, as the bus takes them (_mmioReadDevice).
-				out.push_back(registerStore(r->start)[at & (r->store - 1)]);
+				out.push_back(readRegister(*r, at));
 				continue;
 			}
 			// Memory: the bus's own page, so the mirrors are the ones a program sees.

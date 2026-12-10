@@ -785,6 +785,10 @@ public:
     void _cdExecute();
     
     uint32_t scspRead(uint32_t off, int size);
+    // The debugging core's read of a register area (#449, system_bus_peek.cpp): the byte a program's read of bus
+    // address `a` would give now, with what the read changes put back. False, with the reason, when there is no such
+    // read.
+    bool peekByte(uint32_t a, uint8_t& out, const char*& why);
     void _scspRefreshDsp(uint32_t off);
     void _scspRefreshMidi();
     uint32_t _scspWordWritten(uint32_t base, uint32_t off, uint32_t val, int size);

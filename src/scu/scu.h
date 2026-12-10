@@ -139,6 +139,8 @@ public:
 
     void writeRegister(std::uint32_t offset, std::uint32_t value);
     std::uint32_t readRegister(std::uint32_t offset);
+    // What a read of the port would give, with V and the data address left as they are (#449, the debugging core).
+    std::uint32_t peekRegister(std::uint32_t offset) const;
 
     // Register write handlers
     void _writeControl(std::uint32_t val);
