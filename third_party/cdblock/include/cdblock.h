@@ -61,7 +61,10 @@ typedef struct cdblock_board cdblock_board;
  * - An interrupt is accepted at the first instruction boundary 3 cycles or more after its request,
  *   4 for an IRQ. Its entry takes 5 states, a fetch from the code it leaves, its two pushes and
  *   its read of the vector, and 3 states more when it ends SLEEP.
- * - Not counted: DRAM refresh and the bus cycles of DMA transfers.
+ * - A DMA transfer's bus cycles hold the bus, a unit a read and a write cycle (a single address one
+ *   a cycle at WCR2's states), and the CPU's next bus cycle waits: all of a burst's at once, one
+ *   unit after each of the CPU's bus cycles in cycle-steal mode.
+ * - Not counted: DRAM refresh.
  * - The multiplier's states, an IRQ's wait and the card's states follow Renesas's manuals.
  * - Unconfirmed: whether MAC.W keeps the multiplier two states or three (the manual says both),
  *   any wait the MPEG card adds on WAIT, and the wait of a user break on data.

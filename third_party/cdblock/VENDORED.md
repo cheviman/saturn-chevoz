@@ -36,6 +36,12 @@ from `spec/cdblock` alone. A copy carries only what the native builds and tests.
   interrupt controller in `src/sh7034/sh7034.h`, `bus_states` and `entry_states` in `src/board/board.cpp` name the
   manual page of what was read, or what stays unconfirmed (`docs/decisions.md`). No value changes. Not offered
   upstream.
+- DMA transfers take bus cycles (#469): `src/sh7034/{sh7034.h,sh7034.cpp,registers.h}` hold the bus for each
+  unit's cycles and move a cycle-steal auto-request one unit at a time, `src/board/{board.h,board.cpp}` make the CPU
+  wait and give a sleeping CPU an event a unit; `include/cdblock.h` says so; `tests/emulator/cycles.cpp` has the
+  tests. The save state gains the bus's hold
+  (`tests/emulator/state.cpp` takes the modules' new size). Offered upstream as LysergicWarp/Sega-Saturn-CDB-Emulator#24 (the
+  issue); this change is not sent.
 
 ## Updating
 
