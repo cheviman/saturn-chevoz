@@ -1,9 +1,10 @@
 /**
  *    Name:         system_bus.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.3.13
+ *    Version:      0.3.14
  *    Created:      17-11-2026
- *    Modified:     10-12-2026 (#631: OREG31 by its name; #650: the SCSP hooks a clock change carries over)
+ *    Modified:     10-12-2026 (#631: OREG31 by its name; #650: the SCSP hooks a clock change carries over; #649: the DSP's
+ *                  DMA waits for the SCU DMA engine)
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -244,6 +245,8 @@ saturn::SystemBus::SystemBus() {
             [this](uint32_t addr, uint16_t val) { this->writeWord(addr, val); });
         // ENDI: end of program with interrupt -> the SCU's "DSP End" (bit 5).
         this->scuDsp->onFinish = [this]() { this->_scuIrq(5, 0xA, 0x45); };
+        // A DMA command asks the SCU's DMA engine whether it is free (#649, scu.cpp's step).
+        this->scuDsp->dmaBusy = [this]() { return this->_scuDmaBusy(); };
     }
 
     // The controllers in the ports and in a 6P multitap's connectors are `ports` and `tapConnectors`
@@ -634,6 +637,9 @@ namespace
 	constexpr uint32_t SCU_DSTA_D0MV = 1u << 4;
 	constexpr uint32_t SCU_DSTA_D0WT = 1u << 5;
 	constexpr int SCU_DSTA_LEVEL_SHIFT = 4;
+	// The DSP's DMA standby flag, DDWT: item 12 of Figure 3.13, bit 1 (the levels' standby flags are the higher bit of
+	// each pair, the operation flag DDMV bit 0)
+	constexpr uint32_t SCU_DSTA_DDWT = 1u << 1;
 	// The indirect table: three long words a transfer, the byte number, the write address and the read address,
 	// with bit 31 of the last read address set (the bulletin, item 25; the manual's Figure 2.8, p. 23, is the
 	// earlier four-word table "with the read and write addresses reversed", which item 25 replaces)
@@ -1252,6 +1258,29 @@ void SystemBus::_scuDmaAdvance(int64_t now)
 		this->_scuDmaFinish(r);
 	}
 	this->scuDmaAdvancing = false;
+	// A DSP DMA command waiting behind the engine's transfers (#649, scu.cpp's step) goes when the last has ended.
+	if(this->scuDmaRuns.empty() && this->scuDsp && this->scuDsp->dmaWaiting()) this->_scuDspRun();
+}
+
+// Whether the engine has a level's transfer in operation or on standby now (#649): a DSP DMA command waits behind it.
+// The writes owed up to now land first (scuDmaCatchUp), so a transfer whose last write is due by now has ended. A held
+// transfer (_scuDmaHold) never ends, and the DSP's DMA behind it waits for good, as the levels on standby behind it.
+// A bus without the system clock makes every transfer whole at its start (_scuDma): it is never busy.
+bool SystemBus::_scuDmaBusy()
+{
+	if(!this->plan) return false;
+	this->scuDmaCatchUp(this->plan->cycleAlive());
+	return !this->scuDmaRuns.empty();
+}
+
+// The SCU DSP's program from where it stands. HLE, without cycle timing: it runs to its end, to a DMA command that
+// waits for the SCU's DMA engine (#649; _scuDmaAdvance runs it again when the engine is free) or to the step cap.
+void SystemBus::_scuDspRun()
+{
+	// Step cap: a microprogram without END cannot hang the browser.
+	this->scuDsp->execute(0x10000);
+	if(this->scuDsp->executing() && !this->scuDsp->dmaWaiting() && this->logging)
+		this->_registerUnknown("W", 0x05FE0080, 4);   // did not finish: to the radar
 }
 
 // The next time the engine must move: the front stretch's end, or SCU_DMA_SLICE_CYCLES on, whichever comes first, so
@@ -1308,9 +1337,10 @@ void SystemBus::_scuDma(int channel)
 // A transfer whose last write is made by now has stopped, though its end interrupt is raised by this cycle's event.
 // The read moves nothing: the engine is brought up to date at every stretch's end (_scuDmaSchedule), so only the
 // front transfer's last stretch can have ended since.
+// The DSP's DMA command waiting behind the engine's transfers (#649) is on standby: DDWT, bit 1.
 //? Not modelled: D0BK and D1BK (bits 16, 17: a level interrupted by a higher one; the engine runs the levels in the
 //? order they started, the priorities are #326's //?), DACSA, DACSB and DACSD (bits 20 to 22: the bus being
-//? accessed) and the DSP's DDMV and DDWT (bits 0, 1: the DSP's DMA is made whole in its command, scu.cpp).
+//? accessed) and the DSP's DDMV (bit 0: the DSP's DMA is made whole when it runs, scu.cpp).
 uint32_t SystemBus::_scuDsta()
 {
 	// A bus without the system clock ends a transfer at once (_scuDma): nothing is ever in operation.
@@ -1326,6 +1356,7 @@ uint32_t SystemBus::_scuDsta()
 		dsta |= (running ? SCU_DSTA_D0WT : SCU_DSTA_D0MV) << (SCU_DSTA_LEVEL_SHIFT * run.level);
 		running = true;
 	}
+	if(this->scuDsp && this->scuDsp->dmaWaiting()) dsta |= SCU_DSTA_DDWT;
 	return dsta;
 }
 
@@ -6554,17 +6585,12 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 			// When the Program Control Port is written with the EX bit started, the DSP
 			// has to run: the BIOS sits in a busy-wait on EX and does not advance
 			// until the program ends (END instruction). It is executed right away:
-			// HLE, without cycle timing (the SCU DMAs take their time since #326, see _scuDma).
+			// HLE, without cycle timing (the SCU DMAs take their time since #326, see _scuDma),
+			// up to a DMA command that waits behind the SCU DMA's transfers (#649, _scuDspRun).
 			if(this->scuDsp && size == 4 && off >= 0x80 && off <= 0x8C)
 			{
 				this->scuDsp->writeRegister(off, value);
-				if(off == 0x80 && this->scuDsp->executing())
-				{
-					// Step cap: a microprogram without END cannot hang the browser.
-					this->scuDsp->execute(0x10000);
-					if(this->scuDsp->executing() && this->logging)
-						this->_registerUnknown("W", 0x05FE0080, 4);   // did not finish: to the radar
-				}
+				if(off == 0x80 && this->scuDsp->executing()) this->_scuDspRun();
 				return;
 			}
 			this->_writeRegBE(this->scuRegs.data(), off, value, size);

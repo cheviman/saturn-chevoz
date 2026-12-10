@@ -1,9 +1,9 @@
 /**
  *    Name:         scu.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.5
+ *    Version:      0.2.0
  *    Created:      17-11-2026
- *    Modified:     10-12-2026 (#650: the step hook is given the engine)
+ *    Modified:     10-12-2026 (#650: the step hook is given the engine; #649: a DMA command waits for the SCU's DMA engine)
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -148,6 +148,13 @@ bool ScuDspEngine::flagT0() const
 	return (static_cast<uint32_t>(this->pcp) >> PCP_T0) & 1;
 }
 
+// T0 is set only by a DMA command waiting for the SCU's DMA engine (step): the native makes a DMA whole in its
+// command and clears T0 at its end, so a running program with T0 at 1 is one on standby (#649).
+bool ScuDspEngine::dmaWaiting() const
+{
+	return this->executing() && this->flagT0();
+}
+
 void ScuDspEngine::writeRegister(std::uint32_t offset, std::uint32_t value)
 {
 	value = static_cast<uint32_t>(value);
@@ -225,7 +232,11 @@ void ScuDspEngine::_writeControl(std::uint32_t val)
 	// program and hung after its first one. A write of 1 leaves E as it was.
 	//? whether a write of 1 sets E: the SCU User's Manual's entry for E (3.3, p. 52) is missing from our copy
 	const std::uint32_t keptE = (val & (1u << PCP_E)) != 0 ? (this->pcp & (1u << PCP_E)) : 0u;
-	this->pcp = static_cast<uint32_t>((this->pcp & 0x00F80000) | keptE | (val & 0x060380FF));
+	// T0 is not kept (#649): a write ends a DMA command's wait for the SCU's DMA engine, and the program goes on from
+	// where the write leaves it; a run still at the command waits again (system_bus.cpp runs it after the write).
+	//? What the console does with a DMA command on standby when the port is written is not known.
+	const std::uint32_t kept = 0x00F80000u & ~(1u << PCP_T0);
+	this->pcp = static_cast<uint32_t>((this->pcp & kept) | keptE | (val & 0x060380FF));
 
 	if (this->_bit(PCP_LE))
 	{
@@ -383,9 +394,16 @@ void ScuDspEngine::execute(int maxSteps)
 	while (this->executing() && n < maxSteps)
 	{
 		this->step();
+		// A DMA command waiting for the SCU's DMA engine (#649): the bus runs the program again when it is free.
+		if (this->dmaWaiting())
+			break;
 		n++;
 	}
 }
+
+// A DMA command: bits 31-30 11 (the other commands) and 29-28 00 (SCU User's Manual 4.5, Figures 4.8-4.9, p. 132)
+static constexpr std::uint32_t DSP_CMD_SHIFT = 28;
+static constexpr std::uint32_t DSP_CMD_DMA = 0xC;
 
 //ok, 28-11-2026 - executes exactly one VLIW instruction of the microprogram (the ALU only for operation commands, #102)
 void ScuDspEngine::step()
@@ -394,6 +412,25 @@ void ScuDspEngine::step()
 		return;
 
 	const std::uint32_t instruction = static_cast<std::uint32_t>(this->programRam[this->pc]);
+
+	// A DMA command waits while the SCU's DMA engine makes its levels' transfers (#649). The DSP's DMA is a channel
+	// of the same controller as levels 2-0 (SCU User's Manual 1.1, pp. 2-3: "total 4 channel DMA transfer"), DSTA
+	// has a standby flag for it (Figure 3.13, pp. 48-49), and the engine already runs its transfers one at a time in
+	// the order they started (system_bus.cpp, #326): the DSP's goes behind the ones it finds. The boot ROM 1.003 needs
+	// it: it starts a level 0 of 64 KB from work RAM-H into VDP1 VRAM, and 64 cycles later a DSP program whose DMA
+	// copies that VRAM into sound RAM, the buffer its power-on sound loops; made at once, the copy read the VRAM
+	// before the level wrote it and the sound's first lap, 1.88 to 3.01 s, was silent, where Mednafen plays it.
+	// The command is issued and waits: T0 is set at a DMA's start and reset at its end (Table 4.6, p. 87), and the
+	// program stays at the command. The observer sees it once, when it runs.
+	//? Where the DSP's channel stands among the levels' priorities (2 over 1 over 0, 3.2, p. 41) is not given: the
+	//? engine's order is #326's //?. On the console the DSP runs on while its DMA waits (a JMP T0 loop); here it stops
+	//? at the command, its run has no time of its own (HLE). The console decides (a level 0 into VRAM and a DSP DMA
+	//? reading it back at once).
+	if ((instruction >> DSP_CMD_SHIFT) == DSP_CMD_DMA && this->dmaBusy && this->dmaBusy())
+	{
+		this->_setBit(PCP_T0, true);
+		return;
+	}
 
 	// The observer sees the DSP as the command finds it (#49).
 	if (this->stepHook != nullptr)

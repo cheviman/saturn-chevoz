@@ -618,6 +618,12 @@ add_test(NAME scu_dsp_dma_step COMMAND test_scu_dsp_dma_step)
 add_executable(test_scu_dsp_dma_read tests/scu/dma_read.cpp)
 target_link_libraries(test_scu_dsp_dma_read PRIVATE chevoz_core)
 add_test(NAME scu_dsp_dma_read COMMAND test_scu_dsp_dma_read)
+# The SCU DSP's DMA waits for the SCU's DMA engine (#649): started while a level's transfer runs, it reads what the
+# level wrote and ends after it, T0 set and DSTA's DDWT meanwhile; with the engine free, or without the system clock,
+# it runs whole at its start. Before #649 it read the VRAM before the level wrote it, as the boot ROM 1.003's sound.
+add_executable(test_scu_dsp_dma_wait tests/scu/dsp_dma_wait.cpp)
+target_link_libraries(test_scu_dsp_dma_wait PRIVATE chevoz_core)
+add_test(NAME scu_dsp_dma_wait COMMAND test_scu_dsp_dma_wait)
 
 # The SCU's DMA levels 0-2, its interrupt controller and its timers 0 and 1, against the SCU User's Manual (third
 # version) and Sega's SCU bulletin (items 01-36) and Technical Bulletin #39 (#275): each case names its page or item.
