@@ -1855,7 +1855,11 @@ static const uint8_t CYC_VCS_RANGE[CYC_NBGS_ZOOM] = { 0x03, 0x07 };
 //      A0 against NBG1 at 8000H of B0 draws nothing: C000H of B0 is never written either, and A0 held NBG2's
 //      page at C000H, so the read is not in A0. Adjacent timings (NBG3 at T1 of A1 against NBG2 at T0 of B1)
 //      draw both. So the first disc's control drew NBG2's page through NBG1, and NBG2 drew 1C000H's in black,
-//      that disc's colour for those codes.
+//      that disc's colour for those codes. Page 1 (NBG0 at 4000H of A1 against NBG1 at 8000H of B1, at T1) on
+//      the disc's first pass (Sebas, 10-12-2026, no photo) drew lines of the character at VRAM address 0 over
+//      the screen and no block: A0 already held NBG2's page at C000H, and B1 not yet (the disc's last page
+//      writes it there); the photo, on the second pass, has the block. So the A1/B1 pair reads B1, the B
+//      screen's own bank.
 //    Here the A screen's read is not counted and the B screen's plane addresses are ORed with the A screen's.
 //    The report's lines are "pattern-name-bank" (drawn) and the short count for the A screen, and
 //    "pattern-name-or" (drawn) for the B screen when the OR moves an address.
@@ -1863,10 +1867,9 @@ static const uint8_t CYC_VCS_RANGE[CYC_NBGS_ZOOM] = { 0x03, 0x07 };
 //    //? address. The OR is chosen as what two addresses on one path give when both are selected; not measured.
 //    //? The console ORs two fetch addresses, cell by cell; ORing the plane addresses gives the same when the
 //    //? two screens have the same plane, page and pattern name sizes and the same scroll, as measured, and
-//    //? differs otherwise: not measured. Every NBG2 page the disc wrote has the same block, so the bank read
-//    //? is known only by where C000H held one: in B1 and A0 for the A1/B1 pairs (drawn), in B1 and A0 and not
-//    //? in B0 or A1 for the A0/B0 pair (none drawn). The B screen's own bank fits both; so would the other
-//    //? pair's A bank (A0 for A1/B1, A1 for A0/B0), not measured apart.
+//    //? differs otherwise: not measured. The A0/B0 pair's bank is B0 or A1, the two where C000H held no page
+//    //? (nothing was drawn, while A0 and B1 held one): B0, the B screen's own as A1/B1's, is taken; A1 is
+//    //? not ruled out.
 //    //? What the A screen draws is not known. On the second disc's pages 3, 7 and 8 (a pair's read at T0
 //    //? of A1 lost) lines of the character at VRAM address 0, its top row, crossed the whole screen and the
 //    //? cyan block: page 3 has only NBG0 and NBG1 on, so NBG0, the A screen, drew them. Pages 1 and 9 (T1
