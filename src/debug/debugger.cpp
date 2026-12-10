@@ -1,9 +1,9 @@
 /**
  *    Name:         debugger.cpp
  *    Description:  The debugging core of debug/debugger.h (#11) over the machine of machine/machine.h.
- *    Version:      0.1.0
+ *    Version:      0.1.1
  *    Created:      04-12-2026
- *    Modified:     09-12-2026
+ *    Modified:     10-12-2026 (#632: a disc's file by the loader's own list, discFileOf)
  *    Author:       Sebastian Toyos
  */
 #include "debug/debugger.h"
@@ -211,12 +211,12 @@ namespace debug
 			}
 			std::string ext = path.extension().u8string();
 			std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-			// The loader takes what these hold, and any other file's folder for a disc: it is refused here instead.
-			const bool isImage = ext == ".bin" || ext == ".img" || ext == ".iso";
-			if(ext != ".cue" && ext != ".chd" && !isImage)
+			// The loader's own list (#632): it refuses any other file too, but here the reason names a program's ways in.
+			const DiscFile kind = discFileOf(path.filename().u8string());   // the name alone: only its extension counts
+			if(kind == DiscFile::NONE)
 				throw DebugError(options.disc + ": neither a disc (.cue, .chd, .iso, .bin, .img or a folder), nor an ELF; a bare "
 					"binary needs its load `address`");
-			if(isImage && ext != ".iso" && !isSaturnImage(path))
+			if(kind == DiscFile::IMAGE && ext != ".iso" && !isSaturnImage(path))
 				throw DebugError(options.disc + ": no Saturn disc image (no SEGA SEGASATURN system ID); a bare binary needs "
 					"its load `address`");
 			return false;

@@ -1,8 +1,8 @@
 # Name:         CMakeLists.txt
 # Description:  The native debugging emulator: the core as a library, its tests, and the CD block's SH-1 board (#464).
-# Version:      0.7.4
+# Version:      0.7.5
 # Created:      16-11-2026
-# Modified:     09-12-2026
+# Modified:     10-12-2026
 # Author:       Sebastian Toyos
 
 cmake_minimum_required(VERSION 3.20)
@@ -457,6 +457,10 @@ if(Python3_Interpreter_FOUND)
 		$<TARGET_FILE:chevoz_headless> ${CMAKE_CURRENT_BINARY_DIR}/debug-mcp-control --control)
 	add_test(NAME cd_disc_folder COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/cd/disc_folder.py
 		$<TARGET_FILE:satdisc> $<TARGET_FILE:test_cd_disc_folder>)
+	# A path that is neither a disc nor a folder (#632): chevoz_headless exits with the reason instead of mounting the
+	# first .cue beside it. Controls: satdisc's disc mounts as its .cue, its .iso, its folder and its disc folder.
+	add_test(NAME machine_not_a_disc COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/machine/not_a_disc.py
+		$<TARGET_FILE:chevoz_headless> $<TARGET_FILE:satdisc> ${CMAKE_CURRENT_BINARY_DIR}/not-a-disc-test)
 endif()
 
 # A CD CHD against the .cue/.bin it was made from (#262): chd_fixture.chd (chdman 0.205 from what chd_fixture.py

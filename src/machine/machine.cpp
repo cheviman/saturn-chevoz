@@ -1,9 +1,9 @@
 /**
  *    Name:         machine.cpp
  *    Description:  The emulated console as one machine (machine.h), moved out of headless.cpp as it was (#261).
- *    Version:      0.4.9
+ *    Version:      0.4.10
  *    Created:      29-11-2026
- *    Modified:     09-12-2026 (#485: the sound side on the 68000's own clock, its samples where that clock puts them)
+ *    Modified:     10-12-2026 (#632: a path that is neither a disc nor a folder is refused, not taken as its folder)
  *    Author:       Sebastian Toyos
  */
 
@@ -562,6 +562,15 @@ namespace machine
 		return e;
 	}
 
+	DiscFile discFileOf(const std::string& path)
+	{
+		const std::string ext = lowerExt(fs::path(path));
+		if(ext == ".cue") return DiscFile::CUE;
+		if(ext == ".chd") return DiscFile::CHD;
+		if(ext == ".iso" || ext == ".bin" || ext == ".img") return DiscFile::IMAGE;
+		return DiscFile::NONE;
+	}
+
 	// The cartridge --cart puts in the slot instead of the one the disc's serial asks for (headless.mjs's choice).
 	int cartOverride = CART_BY_SERIAL;
 	// --unformatted (#150): the backup memories start as nothing has formatted them, so the format is the BIOS's own
@@ -707,6 +716,18 @@ namespace machine
 		// threw "ENOTDIR: not a directory" and NO probe could mount it (26-07-2026,
 		// Sebas asked for all the Japanese games to boot). With a file we work
 		// on its containing folder, which is where the .bin files the cue references live.
+		// A path that is neither a folder nor one of those files is refused with the reason (#632). Its folder used to be
+		// taken as the disc's, so `--disc hello.elf` or a text file mounted the first .cue beside it and said nothing,
+		// and so did a folder's name mistyped: its parent's first .cue.
+		const DiscFile kind = discFileOf(path);
+		std::error_code statusError;
+		const fs::file_status status = fs::status(path, statusError);
+		if(kind == DiscFile::NONE && !fs::is_directory(status))
+		{
+			if(status.type() == fs::file_type::not_found) throw DiscError(path + ": no such file or folder");
+			if(!fs::exists(status)) throw DiscError("can't read " + path + ": " + statusError.message());
+			throw DiscError(path + ": neither a disc image (.cue, .chd, .iso, .bin or .img) nor a folder");
+		}
 		fs::path folder = path;
 		std::error_code listError;
 		// An error here (the path doesn't exist, no permission) reads as "not a folder": the listing below says it.
@@ -736,19 +757,19 @@ namespace machine
 		std::string chdName;
 		std::string looseName;
 		const bool givenFile = path != folder.string();
-		const std::string givenExt = givenFile ? lowerExt(fs::path(path)) : std::string();
-		if(givenExt == ".cue")
+		const DiscFile givenKind = givenFile ? kind : DiscFile::NONE;
+		if(givenKind == DiscFile::CUE)
 			cueName = fs::path(path).filename().string();
-		else if(givenExt == ".chd")
+		else if(givenKind == DiscFile::CHD)
 			chdName = fs::path(path).filename().string();
-		else if(givenExt == ".iso" || givenExt == ".bin" || givenExt == ".img")
+		else if(givenKind == DiscFile::IMAGE)
 		{
 			// The image given, not the folder's first cue or image, which ran another game than the one the gallery
 			// was asked for (#263; tests/app/library.cpp). A track of a cue is that cue's disc, its audio included.
 			looseName = fs::path(path).filename().string();
 			for(const auto& f : files)
 			{
-				if(lowerExt(fs::path(f)) != ".cue") continue;
+				if(discFileOf(f) != DiscFile::CUE) continue;
 				std::ifstream cueFile(folder / f, std::ios::binary);
 				std::stringstream buffer;
 				buffer << cueFile.rdbuf();
@@ -764,14 +785,14 @@ namespace machine
 		else
 		{
 			for(const auto& f : files)
-				if(lowerExt(fs::path(f)) == ".cue")
+				if(discFileOf(f) == DiscFile::CUE)
 				{
 					cueName = f;
 					break;
 				}
 			if(cueName.empty())
 				for(const auto& f : files)
-					if(lowerExt(fs::path(f)) == ".chd")
+					if(discFileOf(f) == DiscFile::CHD)
 					{
 						chdName = f;
 						break;
@@ -839,8 +860,7 @@ namespace machine
 			std::string loose = looseName;
 			if(loose.empty()) for(const auto& f : files)
 			{
-				const auto ext = lowerExt(fs::path(f));
-				if(ext == ".iso" || ext == ".bin" || ext == ".img")
+				if(discFileOf(f) == DiscFile::IMAGE)
 				{
 					loose = f;
 					break;
