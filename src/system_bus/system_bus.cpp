@@ -1,9 +1,11 @@
 /**
  *    Name:         system_bus.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.3.11
+ *    Version:      0.3.15
  *    Created:      17-11-2026
- *    Modified:     09-12-2026 (#485: the sound side on the 68000's own clock, scspRun)
+ *    Modified:     10-12-2026 (#631: OREG31 by its name; #650: the SCSP hooks a clock change carries over; #649: the DSP's
+ *                  DMA waits for the SCU DMA engine; 0.3.15: #365, a Play with the same start while it still reads keeps
+ *                  the pickup)
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -244,6 +246,8 @@ saturn::SystemBus::SystemBus() {
             [this](uint32_t addr, uint16_t val) { this->writeWord(addr, val); });
         // ENDI: end of program with interrupt -> the SCU's "DSP End" (bit 5).
         this->scuDsp->onFinish = [this]() { this->_scuIrq(5, 0xA, 0x45); };
+        // A DMA command asks the SCU's DMA engine whether it is free (#649, scu.cpp's step).
+        this->scuDsp->dmaBusy = [this]() { return this->_scuDmaBusy(); };
     }
 
     // The controllers in the ports and in a 6P multitap's connectors are `ports` and `tapConnectors`
@@ -634,6 +638,9 @@ namespace
 	constexpr uint32_t SCU_DSTA_D0MV = 1u << 4;
 	constexpr uint32_t SCU_DSTA_D0WT = 1u << 5;
 	constexpr int SCU_DSTA_LEVEL_SHIFT = 4;
+	// The DSP's DMA standby flag, DDWT: item 12 of Figure 3.13, bit 1 (the levels' standby flags are the higher bit of
+	// each pair, the operation flag DDMV bit 0)
+	constexpr uint32_t SCU_DSTA_DDWT = 1u << 1;
 	// The indirect table: three long words a transfer, the byte number, the write address and the read address,
 	// with bit 31 of the last read address set (the bulletin, item 25; the manual's Figure 2.8, p. 23, is the
 	// earlier four-word table "with the read and write addresses reversed", which item 25 replaces)
@@ -1252,6 +1259,29 @@ void SystemBus::_scuDmaAdvance(int64_t now)
 		this->_scuDmaFinish(r);
 	}
 	this->scuDmaAdvancing = false;
+	// A DSP DMA command waiting behind the engine's transfers (#649, scu.cpp's step) goes when the last has ended.
+	if(this->scuDmaRuns.empty() && this->scuDsp && this->scuDsp->dmaWaiting()) this->_scuDspRun();
+}
+
+// Whether the engine has a level's transfer in operation or on standby now (#649): a DSP DMA command waits behind it.
+// The writes owed up to now land first (scuDmaCatchUp), so a transfer whose last write is due by now has ended. A held
+// transfer (_scuDmaHold) never ends, and the DSP's DMA behind it waits for good, as the levels on standby behind it.
+// A bus without the system clock makes every transfer whole at its start (_scuDma): it is never busy.
+bool SystemBus::_scuDmaBusy()
+{
+	if(!this->plan) return false;
+	this->scuDmaCatchUp(this->plan->cycleAlive());
+	return !this->scuDmaRuns.empty();
+}
+
+// The SCU DSP's program from where it stands. HLE, without cycle timing: it runs to its end, to a DMA command that
+// waits for the SCU's DMA engine (#649; _scuDmaAdvance runs it again when the engine is free) or to the step cap.
+void SystemBus::_scuDspRun()
+{
+	// Step cap: a microprogram without END cannot hang the browser.
+	this->scuDsp->execute(0x10000);
+	if(this->scuDsp->executing() && !this->scuDsp->dmaWaiting() && this->logging)
+		this->_registerUnknown("W", 0x05FE0080, 4);   // did not finish: to the radar
 }
 
 // The next time the engine must move: the front stretch's end, or SCU_DMA_SLICE_CYCLES on, whichever comes first, so
@@ -1308,9 +1338,10 @@ void SystemBus::_scuDma(int channel)
 // A transfer whose last write is made by now has stopped, though its end interrupt is raised by this cycle's event.
 // The read moves nothing: the engine is brought up to date at every stretch's end (_scuDmaSchedule), so only the
 // front transfer's last stretch can have ended since.
+// The DSP's DMA command waiting behind the engine's transfers (#649) is on standby: DDWT, bit 1.
 //? Not modelled: D0BK and D1BK (bits 16, 17: a level interrupted by a higher one; the engine runs the levels in the
 //? order they started, the priorities are #326's //?), DACSA, DACSB and DACSD (bits 20 to 22: the bus being
-//? accessed) and the DSP's DDMV and DDWT (bits 0, 1: the DSP's DMA is made whole in its command, scu.cpp).
+//? accessed) and the DSP's DDMV (bit 0: the DSP's DMA is made whole when it runs, scu.cpp).
 uint32_t SystemBus::_scuDsta()
 {
 	// A bus without the system clock ends a transfer at once (_scuDma): nothing is ever in operation.
@@ -1326,6 +1357,7 @@ uint32_t SystemBus::_scuDsta()
 		dsta |= (running ? SCU_DSTA_D0WT : SCU_DSTA_D0MV) << (SCU_DSTA_LEVEL_SHIFT * run.level);
 		running = true;
 	}
+	if(this->scuDsp && this->scuDsp->dmaWaiting()) dsta |= SCU_DSTA_DDWT;
 	return dsta;
 }
 
@@ -2515,17 +2547,22 @@ void SystemBus::_clockChangeReset()
 	this->_applyRegionTvstat();
 	this->hcntLatch = fresh->hcntLatch;
 	this->vcntLatch = fresh->vcntLatch;
-	// SCSP: its registers and its engine; the harness's hooks on the engine stay with it.
+	// SCSP: its registers and its engine; the harness's hooks go over to the new engine. They are given the engine
+	// that calls them (#650): before, they kept the one they were attached to, and read it after it was deleted here.
+	// The sample count, --audio's index of the next sample (#200), goes on from the samples drained so far, as over a
+	// SYSRES (machine.cpp, systemReset); before #650 it started again at 0.
 	this->scspRam = fresh->scspRam;
 	this->scsp = fresh->scsp;
 	auto keyHook = this->scspEngine->keyHook;
 	auto setHook = this->scspEngine->setHook;
 	auto endHook = this->scspEngine->endHook;
+	const uint64_t audioOut = this->scspEngine->pushed - static_cast<uint64_t>(this->scspEngine->samplesAvailable());
 	delete this->scspEngine;
 	this->scspEngine = new ScspEngine(this);
 	this->scspEngine->keyHook = keyHook;
 	this->scspEngine->setHook = setHook;
 	this->scspEngine->endHook = endHook;
+	this->scspEngine->pushed = audioOut;
 	this->_buildPages();
 	// The CD block is retained, and its interrupt line with it: the SCU at power on sees it again.
 	this->_cdUpdateIrq();
@@ -3544,6 +3581,35 @@ void SystemBus::_cdExecute()
 			uint32_t start = ((cr[0] & 0xFF) << 16) | cr[1];
 			uint32_t end    = ((cr[2] & 0xFF) << 16) | cr[3];
 			const uint8_t mode = (cr[2] >> 8) & 0xFF;
+
+			// The same start again while the drive still reads the play that started there (#365): the pickup stays
+			// where it is and the count runs from the sector it reads next, so the sectors already in the buffer are
+			// not delivered twice.
+			//? No manual describes the CD block: this is inferred from what a game needs on the console. Daytona
+			//? USA's loader sends Play FAD S count N, polls k sectors in the buffer, and sends Play FAD S count N-k
+			//? without deleting them; then it takes N sectors as one file. Restarting at S, as this block did,
+			//? delivered S..S+k-1 again after the k already there, the file came out shifted by k sectors and the
+			//? cars' textures were garbage; the console draws them. Ignoring the second Play fits Daytona too: the
+			//? two differ only when a sector lands between the poll and the Play (then one sector more here, which
+			//? the loader's Reset Selector clears before its next read, measured). This one is chosen because the
+			//? count the program sends means something under it. The status is left as it is (PLAY): what the
+			//? console reports to this Play is not known either. Checked against the console: #652.
+			// A play whose count has all been read no longer reads, even before the drive's next step turns it to
+			// PAUSE: the same start then seeks back to it. libcodec's stream.c reads a broken frame again that way
+			// (Reset Selector, then Play from the frame's sector), and with this rule's first form got the sectors
+			// after the play's end instead (audio_stream's broken disc: read again 4 times, not 3; emu-r13's join).
+			if(cd.phase == "playing" && cd.scanMode < 0 && !this->_cdEndReached() && start != CD_POS_NO_CHANGE
+				&& end != CD_POS_NO_CHANGE && (start & CD_POS_FAD) && (end & CD_POS_FAD) && start == cd.playCmdStart)
+			{
+				cd.playCmdEnd = CD_POS_FAD | ((cd.currentSector + (end & CD_POS_FAD_MASK)) & CD_POS_FAD_MASK);
+				if(!(mode & 0x70)) cd.playCmdRep = mode & 0x0F;   // number of repetitions, as below
+				cd.repetitionsDone = 0;
+				cd.playEnd = cd.playCmdEnd;
+				cd.playRepeat = cd.playCmdRep;
+				cd.playEndIrq = CD_HIRQ_PENDING;
+				this->_cdRespStatus(false, 0);
+				break;
+			}
 
 			if(start == 0xFFFFFF) start = cd.playCmdStart;   // "the one from last time"
 			if(end == 0xFFFFFF) end = cd.playCmdEnd;
@@ -6178,7 +6244,7 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 				// OREGs from top to bottom and can end up covering OREG31 (the command
 				// code in OREG31 may be overwritten by peripheral
 				// data); with a single pad we do not come anywhere close, so it stays.
-				if(cmd < 0x20) this->smpc[0x5F] = cmd;
+				if(cmd < 0x20) this->smpc[SMPC_OREG31_AT] = cmd;
 				// A new command takes the pending one's place, its effect at the end with it.
 				this->smpcAtEnd = SMPC_CMD_NONE;
 				// The clock the command's time is counted at: the one in force when it is issued, before a CKCHG
@@ -6549,17 +6615,12 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 			// When the Program Control Port is written with the EX bit started, the DSP
 			// has to run: the BIOS sits in a busy-wait on EX and does not advance
 			// until the program ends (END instruction). It is executed right away:
-			// HLE, without cycle timing (the SCU DMAs take their time since #326, see _scuDma).
+			// HLE, without cycle timing (the SCU DMAs take their time since #326, see _scuDma),
+			// up to a DMA command that waits behind the SCU DMA's transfers (#649, _scuDspRun).
 			if(this->scuDsp && size == 4 && off >= 0x80 && off <= 0x8C)
 			{
 				this->scuDsp->writeRegister(off, value);
-				if(off == 0x80 && this->scuDsp->executing())
-				{
-					// Step cap: a microprogram without END cannot hang the browser.
-					this->scuDsp->execute(0x10000);
-					if(this->scuDsp->executing() && this->logging)
-						this->_registerUnknown("W", 0x05FE0080, 4);   // did not finish: to the radar
-				}
+				if(off == 0x80 && this->scuDsp->executing()) this->_scuDspRun();
 				return;
 			}
 			this->_writeRegBE(this->scuRegs.data(), off, value, size);

@@ -1,9 +1,9 @@
 /**
  *    Name:         scsp.h
  *    Description:  Sega Saturn SCSP (Sound Control and Synthesis Processor); a line-for-line port of htmlsaturn's scsp.js.
- *    Version:      0.4.3
+ *    Version:      0.4.4
  *    Created:      16-11-2026
- *    Modified:     04-12-2026
+ *    Modified:     10-12-2026 (#650: the hooks are given the engine)
  *    Author:       Sebastian Toyos
  */
 
@@ -194,19 +194,23 @@ public:
     int writePos;
     int posRead;
     int count;
-    // Samples pushed since the engine was built (#200): drained every frame, the index in --audio's WAV of the next
-    // sample. Not cleared by reset(), which the headless calls before its first frame.
+    // Samples pushed since power-on (#200): drained every frame, the index in --audio's WAV of the next sample. Not
+    // cleared by reset(), which the headless calls before its first frame. A SYSRES or a clock change builds a new
+    // engine, which goes on from the samples drained by then (#650); those not drained go with the old one.
     uint64_t pushed = 0;
+    // The three hooks are given the engine that calls them, and don't keep one of their own: a SYSRES builds the
+    // engine anew and a clock change replaces it, and both carry the hooks over to the new one (#650). One that kept
+    // the engine it was attached to went on reading the old one, freed, after a clock change.
     // Called when a slot keys on or off, past the guards that ignore a key on while the slot is on and a key off
     // while it is released (ST-077-R2 p. 35, Figure 4.8): only what the circuit does (--scsp-keys, #200).
-    std::function<void(int slot, bool on)> keyHook;
+    std::function<void(const ScspEngine& engine, int slot, bool on)> keyHook;
     // Called when a slot that sounds has its pitch ($10: OCT, FNS), its level ($0C: TL) or its place ($16: DISDL,
     // DIPAN) written, after the write (--scsp-keys's "set" lines, #203): what a song's pitch bends, fades and pans do
     // to a note while it plays. A slot sounds while it is keyed on, and released until its release ends (#208).
-    std::function<void(int slot)> setHook;
+    std::function<void(const ScspEngine& engine, int slot)> setHook;
     // Called when a released slot stops sounding (--scsp-keys's "end" lines, #208): its release reaches 3FFH, its
     // one-pass sample passes LEA, or it is keyed off with its sample already past LEA.
-    std::function<void(int slot)> endHook;
+    std::function<void(const ScspEngine& engine, int slot)> endHook;
 
     // Sound stack
     int16_t soundStack[64];

@@ -3,10 +3,11 @@
  *    Description:  The machine's thread without a window, a game or a Sega BIOS (#264, #332): a disc made by the test
  *                  (test_discs.h) and a boot ROM whose program only loops. A state of an earlier frame, once loaded,
  *                  is handed over to the window, and so are the frames after it; a disc started after another hands
- *                  its frames over too; a save asked for as a game closes isn't made by the next game.
- *    Version:      0.1.0
+ *                  its frames over too; a save asked for as a game closes isn't made by the next game. A file that is
+ *                  no disc is refused with the reason (#632).
+ *    Version:      0.1.1
  *    Created:      29-11-2026
- *    Modified:     29-11-2026
+ *    Modified:     10-12-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -99,6 +100,13 @@ int main(int argc, char** argv)
 	Frame shown;
 	std::string error, message;
 	bool ok = false;
+
+	// A file that is neither a disc nor a folder (#632) is the window's error with the reason, not the folder's first
+	// image mounted: the BIOS and both discs are beside it. The first disc's start below is the control.
+	const std::string notDisc = (folder / "hello.elf").string();
+	testdiscs::writeText(notDisc, "\x7f" "ELF");
+	expect(!core.start(bios, notDisc, 0, true, error) && error.find("neither a disc image") != std::string::npos,
+		"a file that is no disc is refused with the reason (" + error + ")");
 
 	// A state of an earlier frame. The window keeps the newest frame it took, as here.
 	expect(core.start(bios, first, 0, true, error), "the first disc starts: " + error);

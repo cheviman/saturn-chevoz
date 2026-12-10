@@ -1,9 +1,9 @@
 /**
  *    Name:         scsp.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.4.2
+ *    Version:      0.4.3
  *    Created:      17-11-2026
- *    Modified:     08-12-2026
+ *    Modified:     10-12-2026 (#650: the hooks are given the engine)
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -606,7 +606,7 @@ void ScspEngine::_egAdvance(ScspSlot* s)
 		if(s->ecurp == PHASE_RELEASE && !s->egOff)
 		{
 			s->egOff = 1;
-			if(this->endHook) this->endHook(s->num);   // --scsp-keys (#208)
+			if(this->endHook) this->endHook(*this, s->num);   // --scsp-keys (#208)
 		}
 	}
 }
@@ -639,7 +639,7 @@ void ScspEngine::notifyWrite(int off, int size)
 		{
 			if(first <= word + 1 && last >= word)
 			{
-				this->setHook(num);
+				this->setHook(*this, num);
 				break;
 			}
 		}
@@ -693,7 +693,7 @@ void ScspEngine::_keyOn(ScspSlot* s)
 	s->attackAcc = 0;
 	s->env = 0;
 	s->ecurp = PHASE_ATTACK;         // current phase: attack
-	if(this->keyHook) this->keyHook(s->num, true);   // --scsp-keys (#200)
+	if(this->keyHook) this->keyHook(*this, s->num, true);   // --scsp-keys (#200)
 }
 
 void ScspEngine::_keyOff(ScspSlot* s)
@@ -704,9 +704,9 @@ void ScspEngine::_keyOff(ScspSlot* s)
 	// The release starts from the level the key off finds (p. 40, Figure 4.12; the console's release 10H: 40H at
 	// the key off, then 60H, 26-11-2026).
 	s->ecurp = PHASE_RELEASE;
-	if(this->keyHook) this->keyHook(s->num, false);   // --scsp-keys (#200)
+	if(this->keyHook) this->keyHook(*this, s->num, false);   // --scsp-keys (#200)
 	// A one-pass sample already past LEA: the slot was silent keyed on, and released it sounds no more (#208).
-	if(s->egOff && this->endHook) this->endHook(s->num);
+	if(s->egOff && this->endHook) this->endHook(*this, s->num);
 }
 
 // --------------------------------------------------------------------------
@@ -739,7 +739,7 @@ bool ScspEngine::_limitPhase(ScspSlot* s)
 			if(s->fcnt > s->lea)
 			{
 				// Released, it stops sounding here (--scsp-keys's "end", #208); keyed on, at its key off.
-				if(!s->egOff && s->ecurp == PHASE_RELEASE && this->endHook) this->endHook(s->num);
+				if(!s->egOff && s->ecurp == PHASE_RELEASE && this->endHook) this->endHook(*this, s->num);
 				s->egOff = 1; s->att = SCSP_ENV_MASK; return false;
 			}
 			break;

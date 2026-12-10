@@ -1,9 +1,9 @@
 /**
  *    Name:         vdp2.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.10
+ *    Version:      0.1.11
  *    Created:      17-11-2026
- *    Modified:     04-12-2026 (#294: the sprite layer as one of the images)
+ *    Modified:     10-12-2026 (#648: the pattern name cut at different timings, unmeasured)
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -1841,6 +1841,9 @@ static const uint8_t CYC_VCS_RANGE[CYC_NBGS_ZOOM] = { 0x03, 0x07 };
 //    //? timings of the pair, an undivided VRAM (the A0 and B0 registers then name all of VRAM-A and B) and a
 //    //? screen with reads in both banks of a pair are taken the same way, not measured apart. A pattern name
 //    //? command for a screen that is off is not counted as a read: not measured either.
+//    //? Reads at different timings are #648's probe: the Japanese boot ROM 1.003's logo screen (NBG3's at T2 of
+//    //? A1, NBG2's at T0 of B1) loses its background, NBG3, here and not on Mednafen. Sebas, 10-12-2026: the cut
+//    //? stays until the console measures it.
 //    //? What the losing screen draws is not fully known: in the 29-11 photos NBG0 drew stripes, 00200200H
 //    //? (the blank pattern name at VRAM address 0, its character 0) as 16-colour dots, as if its pattern
 //    //? names read as 0; in the 04-12 photos NBG2, with the same word at address 0 and its character reads

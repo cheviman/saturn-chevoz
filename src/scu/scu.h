@@ -1,9 +1,9 @@
 /**
  *    Name:         scu.h
  *    Description:  Sega Saturn SCU DSP (32-bit VLIW processor); a line-for-line port of htmlsaturn's scu.js.
- *    Version:      0.3.0
+ *    Version:      0.4.0
  *    Created:      16-11-2026
- *    Modified:     08-12-2026
+ *    Modified:     10-12-2026 (#650: the step hook is given the engine; #649: a DMA command waits for the SCU's DMA engine)
  *    Author:       Sebastian Toyos
  */
 
@@ -58,10 +58,18 @@ public:
     // Optional callback for the end-of-program IRQ (ENDI).
     std::function<void()> onFinish;
 
-    // Optional: called before each command is executed, with its address and its word (#49: the debugging
-    // contract's trace and breakpoints, headless/scu_dsp_out.h). It observes: with or without it the DSP does the
-    // same (tests/scu/step_hook.cpp).
-    std::function<void(std::uint32_t pc, std::uint32_t word)> stepHook;
+    // Whether the SCU's DMA engine has transfers of its levels in operation or on standby (#649), asked by a DMA
+    // command before it moves anything. The DSP's DMA is a channel of the same controller as levels 2-0 ("total 4
+    // channel DMA transfer", SCU User's Manual 1.1, pp. 2-3) and has its own standby flag in DSTA (Figure 3.13, pp.
+    // 48-49): a command that finds the engine busy waits, the DSP with it, and the bus runs it again when the engine
+    // is free (system_bus.cpp, _scuDmaAdvance). Wiring, not state; with none connected the engine is always free.
+    std::function<bool()> dmaBusy;
+
+    // Optional: called before each command is executed, with this engine, the command's address and its word (#49:
+    // the debugging contract's trace and breakpoints, headless/scu_dsp_out.h). It observes: with or without it the DSP
+    // does the same (tests/scu/step_hook.cpp). It is given the engine and doesn't keep one: a SYSRES builds the bus
+    // and its engine anew, and carries the hook over (#650).
+    std::function<void(const ScuDspEngine& engine, std::uint32_t pc, std::uint32_t word)> stepHook;
 
     // Program Control Port state (flags and control bits).
     std::uint32_t pcp;
@@ -136,6 +144,8 @@ public:
     bool flagS() const;
     bool flagC() const;
     bool flagT0() const;
+    // The program waits at a DMA command for the SCU's DMA engine (#649): it runs and T0 is set (scu.cpp, step).
+    bool dmaWaiting() const;
 
     void writeRegister(std::uint32_t offset, std::uint32_t value);
     std::uint32_t readRegister(std::uint32_t offset);
