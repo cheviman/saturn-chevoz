@@ -62,11 +62,12 @@ typedef struct cdblock_board cdblock_board;
  *   4 for an IRQ. Its entry takes 5 states, a fetch from the code it leaves, its two pushes and
  *   its read of the vector, and 3 states more when it ends SLEEP.
  * - A DMA transfer's bus cycles hold the bus, a unit a read and a write cycle (a single address one
- *   a cycle at WCR2's states), and the CPU's next bus cycle waits: all of a burst's at once, one
- *   unit after each of the CPU's bus cycles in cycle-steal mode.
- * - With CKS selecting a clock, RTCNT counts it and each match with RTCOR sets CMF; with RFSHE set and RMODE
- *   clear it takes a CAS-before-RAS refresh of three states, and RLW's waits with RW1 set. The DRAM's cycles and
- *   the writes to external space wait for it, and it closes the DRAM's row.
+ *   a cycle at WCR2's states), and the CPU stands still until they end: all of a burst's at once,
+ *   one unit after each of the CPU's bus cycles in cycle-steal mode.
+ * - With CKS selecting a clock, RTCNT counts it and each match with RTCOR sets CMF. With RFSHE
+ *   set and RMODE clear a match takes a CAS-before-RAS refresh of three states, and RLW's waits
+ *   with RW1 set. The DRAM's cycles and the writes to external space wait for it, and it closes
+ *   the DRAM's row.
  * - The multiplier's states, an IRQ's wait and the card's states follow Renesas's manuals.
  * - Unconfirmed: whether MAC.W keeps the multiplier two states or three (the manual says both),
  *   any wait the MPEG card adds on WAIT, and the wait of a user break on data.
@@ -216,7 +217,8 @@ CDBLOCK_EXPORT uint64_t cdblock_instructions(const cdblock_board *board);
 
 /* CPU state, memory and registers. Peek and poke have no side effects. Poke reaches RAM, the
  * buffer and the two bytes past it at 0x09080000 only. Bus accesses behave as the CPU's, devices
- * included, without the CPU's checks. */
+ * included, without the CPU's checks. Setting the CPU keeps what the SH-1's registers hold: SR's
+ * flags, and MACH's low 10 bits with bit 9 copied above them. */
 CDBLOCK_EXPORT void cdblock_get_cpu(cdblock_board *board, cdblock_cpu *cpu);
 CDBLOCK_EXPORT int cdblock_set_cpu(cdblock_board *board, const cdblock_cpu *cpu);
 CDBLOCK_EXPORT int cdblock_peek(cdblock_board *board, uint32_t address, uint8_t *bytes, size_t count);

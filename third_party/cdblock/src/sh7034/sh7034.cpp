@@ -204,7 +204,7 @@ unsigned Sh7034::area1_states(uint32_t address, bool write, bool single)
     row_open = true;
     row_address = address;
     // At short pitch in burst operation a single address DMA write has a silent cycle each time
-    // (p. 154). //? The silent cycle of a write after an access in its row is not counted.
+    // (p. 154). Not counted, unconfirmed: a silent cycle of a write after an access in its row.
     const unsigned silent = single && write && !slow && (control & dcr::BE) ? 1 : 0;
     return silent + (same ? column : (control & dcr::TPC ? 2u : 1u) + 1 + column);
 }
@@ -1100,8 +1100,8 @@ unsigned Sh7034::rtc_shift() const
 {
     // CKS 0 stops the counter; 1 to 7 divide φ by 2, 8, 32, 128, 512, 2048 and 4096. As the ITU's, the divider runs
     // from reset, an assumption.
-    static constexpr uint8_t shifts[8] = {0, 1, 3, 5, 7, 9, 11, 12};
-    return board->clocked() ? shifts[(regs[RTCSR + 1] & rtcsr::CKS) >> rtcsr::CKS_SHIFT] : 0;
+    static constexpr uint8_t cks_shifts[8] = {0, 1, 3, 5, 7, 9, 11, 12};
+    return board->clocked() ? cks_shifts[(regs[RTCSR + 1] & rtcsr::CKS) >> rtcsr::CKS_SHIFT] : 0;
 }
 
 uint8_t Sh7034::rtc_count() const
@@ -1149,12 +1149,12 @@ void Sh7034::rtc_match()
     rtc_next += uint64_t(regs[RTCOR + 1] + 1) << rtc_shift();
     regs[RTCSR + 1] |= rtcsr::CMF;
     // A match while the last refresh is still under way is taken as that one, so a period shorter than a refresh
-    // leaves the CPU a bus cycle between them. //? The manual does not say what such a period does.
+    // leaves the CPU a bus cycle between them, unconfirmed: the manual does not say what such a period does.
     if ((regs[RCR + 1] & (rcr::RFSHE | rcr::RMODE)) == rcr::RFSHE && clock > refresh_free)
     {
         // CAS-before-RAS: TRp, TRr and TRc, and RLW's waits when WCR1's RW1 is set (p. 159, Figure 8.30).
         const unsigned states =
-            3 + ((regs[WCR1] & wcr1::RW1) ? ((regs[RCR + 1] & rcr::RLW) >> rcr::RLW_SHIFT) + 1 : 0);
+            3u + ((regs[WCR1] & wcr1::RW1) ? unsigned((regs[RCR + 1] & rcr::RLW) >> rcr::RLW_SHIFT) + 1u : 0u);
         // It halts a burst under way (p. 171), and otherwise follows the CPU's cycle under way.
         if (bus_free > clock && dma_refreshing)
         {
