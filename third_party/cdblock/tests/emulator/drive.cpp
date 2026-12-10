@@ -426,6 +426,7 @@ void disc_drive_sessions()
     const cdblock_session other_lead_out[2] = {{1, 1, 10000, 0}, {2, 3, 59999, 0}};
     const cdblock_session area_early[2] = {{1, 1, 10000, 5000}, {2, 3, 60000, 0}};
     const cdblock_session area_behind[2] = {{1, 1, 10000, 0}, {2, 3, 60000, 60000}};
+    const cdblock_session all_first[2] = {{1, 3, 50000, 0}, {4, 4, 60000, 0}};
     CHECK(cdblock_drive_disc_sessions(b, from_two, 2) == -1 && contains(b.error(), "the first at track 1"));
     CHECK(cdblock_drive_disc_sessions(b, gap, 2) == -1 && contains(b.error(), "the track after"));
     CHECK(cdblock_drive_disc_sessions(b, short_of_end, 2) == -1 && contains(b.error(), "last track"));
@@ -433,6 +434,7 @@ void disc_drive_sessions()
     CHECK(cdblock_drive_disc_sessions(b, other_lead_out, 2) == -1 && contains(b.error(), "lead-out"));
     CHECK(cdblock_drive_disc_sessions(b, area_early, 2) == -1 && contains(b.error(), "only the last"));
     CHECK(cdblock_drive_disc_sessions(b, area_behind, 2) == -1 && contains(b.error(), "next program area"));
+    CHECK(cdblock_drive_disc_sessions(b, all_first, 2) == -1 && contains(b.error(), "but the last"));
     CHECK(cdblock_drive_disc_sessions(b, nullptr, 1) == -1);
     const cdblock_session two[2] = {{1, 1, 10000, 0}, {2, 3, 60000, 0}};
     CHECK(cdblock_drive_disc_sessions(b, two, 2) == 0);

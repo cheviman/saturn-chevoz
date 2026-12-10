@@ -149,6 +149,10 @@ const char *DiscDrive::invalid(const std::vector<Track> &list, uint32_t end, con
         const bool last = i + 1 == sessions.size();
         if (!last)
         {
+            // The next session's first track is past this one's last: a session before the last
+            // cannot end at the disc's last track.
+            if (s.last_track == list.size())
+                return "each session but the last ends before the disc's last track";
             const uint32_t next = list[s.last_track].start;
             if (next < session_pregap || s.lead_out >= next - session_pregap)
                 return "a session's lead-out lies before the next session's program area, 150 frames before "
