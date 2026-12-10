@@ -188,8 +188,8 @@ namespace
 		return _wcsicmp(extension, L".bat") == 0 || _wcsicmp(extension, L".cmd") == 0;
 	}
 
-	// Runs argv[0] with no shell, its input empty, and waits; `output` is its stdout and stderr. A name without an
-	// extension can only become an .exe (CreateProcessW appends no other).
+	// Runs argv[0] with no shell, its input empty, and waits; `output` is its stdout and stderr. argv[0] is a full path
+	// (fileProposal), to which CreateProcessW appends nothing: the extension seen is the one run.
 	int runProgram(const std::vector<std::filesystem::path::string_type>& argv, std::string& output)
 	{
 		if(isBatchFile(argv[0]))
@@ -354,6 +354,9 @@ namespace
 	std::string fileProposal(const Proposal& proposal, const WrittenProposal& written, const std::filesystem::path& gh,
 		const std::filesystem::path& repo)
 	{
+		// Windows looks for a bare name in the current folder before PATH: a gh.exe lying in the project would be run.
+		if(!gh.is_absolute())
+			throw DebugError("proposal: --gh takes the program's full path, not " + gh.u8string());
 		const auto text = [](const std::string& utf8) { return std::filesystem::u8path(utf8).native(); };
 		const std::vector<std::filesystem::path::string_type> argv = {
 			gh.native(), text("issue"), text("create"), text("--repo"), repo.native(), text("--title"), text(proposal.title),

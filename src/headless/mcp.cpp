@@ -624,10 +624,6 @@ namespace
 				return toolError("propose_issue: file must be true or false");
 			file = p->b;
 		}
-		// Refused before anything is written: a client that asked for an issue must not take a folder for one.
-		if(file && (options.gh.empty() || options.ghRepo.empty()))
-			return toolError("propose_issue: filing is off in this server (start it with --gh <program> --gh-repo <owner/name>); "
-				"without file the proposal is written to a folder");
 		debug::WrittenProposal written;
 		try
 		{
@@ -646,6 +642,10 @@ namespace
 		});
 		if(file)
 		{
+			// An error, not a result: a client that asked for an issue must not take a folder for one.
+			if(options.gh.empty() || options.ghRepo.empty())
+				return toolError("propose_issue: filing is off in this server (start it with --gh <full path of gh> --gh-repo "
+					"<owner/name>); the proposal is in " + written.folder.u8string());
 			try
 			{
 				const std::string issue = debug::fileProposal(proposal, written, std::filesystem::path(options.gh),

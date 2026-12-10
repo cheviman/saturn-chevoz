@@ -50,7 +50,7 @@ namespace debug
 
 	// Files a written proposal with GitHub's CLI: `gh` issue create in `repo` (owner/name), its body the folder's
 	// body.md. The program is run directly, with no shell, so no text of the proposal is read as a command; on Windows a
-	// .bat or .cmd, which goes through cmd.exe, is refused. Returns what it printed (the issue's URL). Throws DebugError
+	// .bat or .cmd, which goes through cmd.exe, is refused. `gh` is a full path, never looked for. Returns what it printed (the issue's URL). Throws DebugError
 	// when it can't be run or fails. gh attaches no files: the dumps and the screenshot stay in the folder, and the body
 	// carries the registers, the PCs and each dump's first bytes.
 	std::string fileProposal(const Proposal& proposal, const WrittenProposal& written, const std::filesystem::path& gh,

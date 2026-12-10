@@ -199,7 +199,7 @@ None of them changes the emulated state: they act on how the frame is composed f
   program), and the BIOS boots it as any disc: nothing of the boot is skipped.
 - **`propose_issue` writes what is missing** (#11): a title, a milestone, what was needed, where it came up and its
   Done when, in a new folder with the evidence of the moment (both SH-2s' registers and last PCs, a screenshot, the
-  memory ranges asked for). With `file`, and only in a server started with `--gh <program> --gh-repo <owner/name>`,
+  memory ranges asked for). With `file`, and only in a server started with `--gh <full path of gh> --gh-repo <owner/name>`,
   it files it with GitHub's CLI; gh attaches no files, so the body carries the text evidence and the folder keeps the
   binaries.
 

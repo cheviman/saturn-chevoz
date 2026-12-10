@@ -282,8 +282,10 @@ def check_proposal(client, into, memories, png, synthetic):
 	client.tool("propose_issue", proposal("bad dump", [(0x40000000, 4)]), fails=True)
 	client.tool("propose_issue", proposal("long dump", [(WRAM_HIGH, 65537)]), fails=True)
 	client.tool("propose_issue", {"title": "no fields"}, fails=True)
+	check(folders(into) == taken, "a refused proposal writes nothing")
 	off = client.tool("propose_issue", proposal("file it", file=True), fails=True)["content"][0]["text"]
-	check(folders(into) == taken and "filing is off" in off, "a refused proposal writes nothing; without --gh none is filed", off)
+	check(folders(into) == sorted(taken + ["file-it"]) and "filing is off" in off and "file-it" in off,
+		"without --gh nothing is filed: the reason, and the proposal in its folder", off)
 
 
 def check_filing(headless, work, bios, disc):
@@ -316,8 +318,23 @@ def check_filing(headless, work, bios, disc):
 			not os.path.exists(os.path.join(where, "gh-called.json")), "without file, gh is not run")
 	finally:
 		client.close()
+	check_name_refused(headless, work, where)
 	if sys.platform == "win32":
 		check_batch_refused(headless, work, where)
+
+
+def check_name_refused(headless, work, where):
+	"""A bare name would be looked for in the current folder and in PATH, where another program of that name may be:
+	--gh takes a full path. The name here is this Python's, so a server that looked for it would run the stand-in."""
+	client = Client(headless, os.path.join(work, "mcp-name.log"),
+		["--proposals", "out", "--gh", os.path.basename(sys.executable), "--gh-repo", "owner/name"], where)
+	try:
+		answer = client.request("tools/call", {"name": "propose_issue", "arguments": proposal("by name", file=True)})["result"]
+		text = answer["content"][0]["text"]
+		check(answer["isError"] and "full path" in text and "by-name" in text and
+			not os.path.exists(os.path.join(where, "gh-called.json")), "a program given by name is not looked for", text[:300])
+	finally:
+		client.close()
 
 
 def check_batch_refused(headless, work, where):
