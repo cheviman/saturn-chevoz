@@ -654,6 +654,11 @@ add_test(NAME machine_state_corrupt COMMAND test_machine_state_corrupt ${CMAKE_C
 add_executable(test_machine_event_cycle tests/machine/event_cycle.cpp)
 target_link_libraries(test_machine_event_cycle PRIVATE chevoz_machine)
 add_test(NAME machine_event_cycle COMMAND test_machine_event_cycle)
+# The RTC advances by each field's emulated time (#563), NTSC and PAL, 320 and 352; the fixed figure of before
+# (1001/60 or 20 ms a field) reads less.
+add_executable(test_machine_rtc_frame tests/machine/rtc_frame.cpp)
+target_link_libraries(test_machine_rtc_frame PRIVATE chevoz_machine)
+add_test(NAME machine_rtc_frame COMMAND test_machine_rtc_frame)
 # The SH-2s see the SCSP at sample grain (#515): an SH-2 program stands for the BIOS, polls MCIPD and clears bit 10
 # through MCIRE; it counts one edge a sample, the control (segments cut at the events only) fewer.
 add_executable(test_machine_scsp_sample_grain tests/machine/scsp_sample_grain.cpp)
