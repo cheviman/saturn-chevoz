@@ -13,6 +13,7 @@
 
 #include "machine/machine.h"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <stdexcept>
@@ -80,6 +81,11 @@ namespace debug
 		bool sleeping;
 	};
 	Registers readRegisters(Cpu cpu);
+
+	// The ring of PCs each SH-2 keeps in a Session (Sh2::histPc, 16 of them), oldest first: how it got where it is.
+	// Zeros until that many instructions ran.
+	constexpr size_t PC_HISTORY = 16;
+	std::array<uint32_t, PC_HISTORY> pcHistory(Cpu cpu);
 
 	struct Screenshot
 	{

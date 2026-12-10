@@ -10,6 +10,7 @@
 #include "headless/mcp.h"
 
 #include "debug/debugger.h"
+#include "debug/proposal.h"
 #include "machine/json.h"
 
 #include <algorithm>
@@ -564,6 +565,102 @@ namespace
 		}
 	}
 
+	// A proposal's dumps argument: [{"address": "06004000", "length": 64}, ...].
+	bool parseDumps(const Json& arg, std::vector<debug::DumpRange>& out, std::string& err)
+	{
+		if(arg.type != Json::ARRAY)
+		{
+			err = "dump: expected a list of {address, length}";
+			return false;
+		}
+		for(const Json& item : arg.items)
+		{
+			const Json* pa = saturn::jsonMember(item, "address");
+			const Json* pl = saturn::jsonMember(item, "length");
+			if(!pa || !pl)
+			{
+				err = "dump: each entry takes address and length";
+				return false;
+			}
+			uint32_t address = 0;
+			int64_t length = 0;
+			if(!parseAddress(*pa, "dump address", address, err) || !parseInt(*pl, "dump length", length, err))
+				return false;
+			out.push_back({ address, static_cast<size_t>(length) });
+		}
+		return true;
+	}
+
+	Json toolPropose(const Json& args, const debug::Session& session, const McpOptions& options)
+	{
+		debug::Proposal proposal;
+		const std::pair<const char*, std::string*> texts[] = {
+			{ "title", &proposal.title }, { "milestone", &proposal.milestone }, { "needed", &proposal.needed },
+			{ "where", &proposal.where }, { "done_when", &proposal.doneWhen }
+		};
+		for(const auto& [name, into] : texts)
+		{
+			const Json* p = saturn::jsonMember(args, name);
+			if(!p || p->type != Json::STRING)
+				return toolError(std::string("propose_issue: ") + name + " must be a string");
+			*into = p->s;
+		}
+		if(const Json* p = saturn::jsonMember(args, "dump"))
+		{
+			std::string err;
+			if(!parseDumps(*p, proposal.dumps, err))
+				return toolError("propose_issue: " + err);
+		}
+		if(const Json* p = saturn::jsonMember(args, "cpu"))
+		{
+			if(p->type != Json::STRING || (p->s != "master" && p->s != "slave"))
+				return toolError("propose_issue: cpu must be \"master\" or \"slave\"");
+			if(p->s == "slave") proposal.cpu = debug::Cpu::Slave;
+		}
+		bool file = false;
+		if(const Json* p = saturn::jsonMember(args, "file"))
+		{
+			if(p->type != Json::BOOL)
+				return toolError("propose_issue: file must be true or false");
+			file = p->b;
+		}
+		// Refused before anything is written: a client that asked for an issue must not take a folder for one.
+		if(file && (options.gh.empty() || options.ghRepo.empty()))
+			return toolError("propose_issue: filing is off in this server (start it with --gh <program> --gh-repo <owner/name>); "
+				"without file the proposal is written to a folder");
+		debug::WrittenProposal written;
+		try
+		{
+			written = debug::writeProposal(proposal, session, std::filesystem::path(options.proposals));
+		}
+		catch(const std::exception& e)
+		{
+			return toolError(std::string("propose_issue: ") + e.what());
+		}
+		std::vector<Json> files;
+		for(const std::string& name : written.files) files.push_back(saturn::jsonString(name));
+		Json result = saturn::jsonObject({
+			{ "folder", saturn::jsonString(written.folder.u8string()) },
+			{ "files", saturn::jsonArray(files) },
+			{ "filed", saturn::jsonBool(false) }
+		});
+		if(file)
+		{
+			try
+			{
+				const std::string issue = debug::fileProposal(proposal, written, std::filesystem::path(options.gh),
+					std::filesystem::path(options.ghRepo));
+				result.members.back().second = saturn::jsonBool(true);
+				result.members.push_back({ "issue", saturn::jsonString(issue) });
+			}
+			catch(const std::exception& e)
+			{
+				return toolError(std::string(e.what()) + "; the proposal is in " + written.folder.u8string());
+			}
+		}
+		return toolOk(saturn::writeJson(result));
+	}
+
 	Json toolsList()
 	{
 		Json loadSchema = saturn::jsonObject({
@@ -612,6 +709,27 @@ namespace
 				{ "file", saturn::jsonObject({ { "type", saturn::jsonString("string") } }) }
 			}) }
 		});
+		auto typed = [](const char* type) { return saturn::jsonObject({ { "type", saturn::jsonString(type) } }); };
+		Json dumpItem = saturn::jsonObject({
+			{ "type", saturn::jsonString("object") },
+			{ "properties", saturn::jsonObject({ { "address", typed("string") }, { "length", typed("integer") } }) },
+			{ "required", saturn::jsonArray({ saturn::jsonString("address"), saturn::jsonString("length") }) }
+		});
+		Json proposeSchema = saturn::jsonObject({
+			{ "type", saturn::jsonString("object") },
+			{ "properties", saturn::jsonObject({
+				{ "title", typed("string") },
+				{ "milestone", typed("string") },
+				{ "needed", typed("string") },
+				{ "where", typed("string") },
+				{ "done_when", typed("string") },
+				{ "dump", saturn::jsonObject({ { "type", saturn::jsonString("array") }, { "items", dumpItem } }) },
+				{ "cpu", typed("string") },
+				{ "file", typed("boolean") }
+			}) },
+			{ "required", saturn::jsonArray({ saturn::jsonString("title"), saturn::jsonString("milestone"),
+				saturn::jsonString("needed"), saturn::jsonString("where"), saturn::jsonString("done_when") }) }
+		});
 		Json emptySchema = saturn::jsonObject({
 			{ "type", saturn::jsonString("object") },
 			{ "properties", saturn::jsonObject() }
@@ -637,11 +755,12 @@ namespace
 		addTool("write_memory", "Write bytes (hex) into a writable region from an address. A write makes the run differ from one without it.", writeMemSchema);
 		addTool("registers", "The SH-2s' registers: R0-R15, PC, PR, GBR, VBR, SR, MACH, MACL, cycles, and whether each runs. cpu: master, slave or both.", regSchema);
 		addTool("screenshot", "The frame as the console would output it now, as a PNG image. file: also write the PNG to this path, which must end in .png and not exist yet.", shotSchema);
+		addTool("propose_issue", "Something is missing or fails (a function, a tool, an emulator feature): write it as an issue instead of working around it. title and milestone (one line each; milestones: Emulator, SDK, ...), needed: what was needed, where: where it came up (file, port, sample), done_when: how to tell it is done. The emulator's evidence goes with it: both SH-2s' registers and last PCs, a screenshot, and the memory ranges of dump. Written to a new folder (body.md and the files); file: true also files it with GitHub's CLI, when the server was started for it. cpu: whose own areas a dump reads.", proposeSchema);
 
 		return saturn::jsonObject({ { "tools", tools } });
 	}
 
-	Json handleRequest(const std::string& line, debug::Session& session, const std::string& defaultBios, const std::string& defaultCart)
+	Json handleRequest(const std::string& line, debug::Session& session, const McpOptions& options)
 	{
 		Json msg;
 		try
@@ -728,7 +847,7 @@ namespace
 			try
 			{
 				if (pName->s == "load")
-					return rpcResult(id, toolLoad(session, toolArgs, defaultBios, defaultCart));
+					return rpcResult(id, toolLoad(session, toolArgs, options.bios, options.cart));
 				if (pName->s == "status")
 					return rpcResult(id, toolStatus(session));
 				if (pName->s == "run")
@@ -749,6 +868,8 @@ namespace
 					return rpcResult(id, toolRegisters(toolArgs));
 				if (pName->s == "screenshot")
 					return rpcResult(id, toolScreenshot(toolArgs, session));
+				if (pName->s == "propose_issue")
+					return rpcResult(id, toolPropose(toolArgs, session, options));
 				return rpcError(id, kInvalidParams, "unknown tool: " + pName->s);
 			}
 			catch (const std::exception& e)
@@ -761,7 +882,7 @@ namespace
 	}
 } // namespace
 
-int runMcp(const std::string& bios, const std::string& cart)
+int runMcp(const McpOptions& options)
 {
 	// Redirect fd 1 to fd 2 so std::cout and printf go to stderr; stdout carries only the protocol.
 	std::fflush(stdout);
@@ -834,7 +955,7 @@ int runMcp(const std::string& bios, const std::string& cart)
 
 		if (!line.empty())
 		{
-			const Json response = handleRequest(line, session, bios, cart);
+			const Json response = handleRequest(line, session, options);
 			if (response.type != Json::NUL)
 				writeMessage(saturn::writeJson(response));
 			continue;

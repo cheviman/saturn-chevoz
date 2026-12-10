@@ -7,9 +7,11 @@
  *                  frame still matches the command line's. Without --bios and --disc, the program under test is a
  *                  boot ROM written here that counts in a loop, writing the count to each memory and to the back
  *                  screen's colour. --control: a byte written, and a frame more, must be found apart.
+ *                  propose_issue writes its folder, whose evidence is compared with the same reference; its filing runs
+ *                  against a stand-in for gh given by path (Python on a script named "issue"), never GitHub's.
  *    Version:      0.1.0
  *    Created:      04-12-2026
- *    Modified:     04-12-2026
+ *    Modified:     09-12-2026
  *    Author:       Sebastian Toyos
 """
 
@@ -34,7 +36,19 @@ WRAM_LOW, WRAM_HIGH, WRAM_BYTES = 0x00200000, 0x06000000, 0x100000
 DUMPED = [("vdp1-vram.bin", 0x05C00000), ("vdp2-vram.bin", 0x05E00000), ("cram.bin", 0x05F00000),
 	("sound-ram.bin", 0x05A00000), ("vdp2-regs.bin", 0x05F80000), ("backup.bin", 0x00180000)]
 TOOLS = {"load", "status", "run", "step", "resume", "pause", "memory_map", "read_memory", "write_memory",
-	"registers", "screenshot"}
+	"registers", "screenshot", "propose_issue"}
+# The stand-in for gh: "<python> issue create ..." runs this script, which records what it was given.
+FAKE_GH = """import json, sys
+args = sys.argv[1:]
+with open(args[args.index("--body-file") + 1], "rb") as f:
+	body = f.read().decode("utf-8")
+with open("gh-called.json", "w", encoding="utf-8") as f:
+	json.dump({"args": args, "body": body}, f)
+if "refuse this" in args[args.index("--title") + 1]:
+	print("stand-in: refused")
+	sys.exit(3)
+print("https://github.com/owner/name/issues/1")
+"""
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
 # The synthetic boot ROM: 512 KB, the reset PC and SP in vectors 0 and 1 (SH7604 manual, table 4.4).
@@ -103,9 +117,10 @@ def check(condition, what, detail=""):
 class Client:
 	"""An MCP client over stdio: one JSON message per line."""
 
-	def __init__(self, headless, log):
+	def __init__(self, headless, log, options=(), cwd=None):
 		self.log = open(log, "wb")
-		self.process = subprocess.Popen([headless, "--mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.log)
+		self.process = subprocess.Popen([headless, "--mcp"] + list(options), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+			stderr=self.log, cwd=cwd)
 		self.lines = queue.Queue()
 		self.id = 0
 		threading.Thread(target=self.read, daemon=True).start()
@@ -220,6 +235,89 @@ def differences(client, memories):
 	return apart
 
 
+def proposal(title, dump=(), **more):
+	arguments = {"title": title, "milestone": "Emulator", "needed": "a read of X", "where": "mcp.py, frame under test",
+		"done_when": "X reads as the console reads it", "dump": [{"address": "%08X" % a, "length": n} for a, n in dump]}
+	arguments.update(more)
+	return arguments
+
+
+def folders(path):
+	return sorted(os.listdir(path)) if os.path.isdir(path) else []
+
+
+def check_proposal(client, into, memories, png, synthetic):
+	"""propose_issue at the frame under test: its evidence against the command line's bytes of that frame."""
+	high = memories[-1][2]
+	result = client.data("propose_issue", proposal("No read of X!", [(WRAM_HIGH, 64), (WRAM_HIGH + 0x800, 600)]))
+	folder = result["folder"]
+	check(result["filed"] is False and os.path.basename(folder) == "no-read-of-x" and
+		sorted(result["files"]) == sorted(os.listdir(folder)), "a proposal is a new folder named after its title",
+		json.dumps(result))
+	check(contents(os.path.join(folder, "dump-06000000-64.bin")) == high[:64] and
+		contents(os.path.join(folder, "dump-06000800-600.bin")) == high[0x800:0x800 + 600], "its dumps are --trace's bytes of the frame")
+	check(contents(os.path.join(folder, "screenshot.png")) == png, "its screenshot is --png's file")
+	registers = client.data("registers")
+	text = contents(os.path.join(folder, "registers.txt")).decode("utf-8")
+	check("PC=" + registers["master"]["pc"] in text and "R15=" + registers["slave"]["r"][15] in text, "its registers are both SH-2s'")
+	trace = contents(os.path.join(folder, "trace.txt")).decode("utf-8").splitlines()
+	master = trace[0].split()
+	check(master[0] == "master:" and len(master) == 17 and trace[1].startswith("slave:"), "its trace is 16 PCs of each CPU", str(trace))
+	if synthetic:
+		check(all(CODE_AT <= int(pc, 16) < 2 * CODE_AT for pc in master[1:]), "the master's PCs are the counting loop's", trace[0])
+	body = contents(os.path.join(folder, "body.md")).decode("utf-8")
+	first = "06000000  " + " ".join("%02x" % b for b in high[:16])
+	for part in ("## What was needed\n\na read of X", "## Where it came up\n\nmcp.py", "## Done when\n\nX reads as",
+			"## Evidence", first, "the first 256", "screenshot.png", trace[0]):
+		check(part in body, "the body has %r" % part[:40], body[:400])
+	summary = json.loads(contents(os.path.join(folder, "proposal.json")))
+	check(summary["title"] == "No read of X!" and summary["milestone"] == "Emulator", "proposal.json")
+	again = client.data("propose_issue", proposal("No read of X!"))["folder"]
+	check(os.path.basename(again) == "no-read-of-x-2", "the same title again takes another folder", again)
+	check(contents(os.path.join(folder, "body.md")).decode("utf-8") == body, "and leaves the first as it was")
+
+	taken = folders(into)
+	client.tool("propose_issue", proposal("  "), fails=True)
+	client.tool("propose_issue", proposal("two\nlines"), fails=True)
+	client.tool("propose_issue", proposal("bad dump", [(0x40000000, 4)]), fails=True)
+	client.tool("propose_issue", proposal("long dump", [(WRAM_HIGH, 65537)]), fails=True)
+	client.tool("propose_issue", {"title": "no fields"}, fails=True)
+	off = client.tool("propose_issue", proposal("file it", file=True), fails=True)["content"][0]["text"]
+	check(folders(into) == taken and "filing is off" in off, "a refused proposal writes nothing; without --gh none is filed", off)
+
+
+def check_filing(headless, work, bios, disc):
+	"""The filing path against the stand-in gh: what it is given, and what a failure of it answers."""
+	where = os.path.join(work, "gh")
+	shutil.rmtree(where, ignore_errors=True)
+	os.makedirs(where)
+	with open(os.path.join(where, "issue"), "w", encoding="utf-8") as f:
+		f.write(FAKE_GH)
+	client = Client(headless, os.path.join(work, "mcp-gh.log"),
+		["--proposals", "out", "--gh", sys.executable, "--gh-repo", "owner/name"], where)
+	try:
+		client.data("load", {"bios": bios, "disc": disc})
+		client.data("run", {"frames": 2})
+		# What a shell or a careless quoting would change.
+		title = 'A "quoted" gap & %PATH% $(echo) \\ \u00f1\u2192 ends in \\'
+		result = client.data("propose_issue", proposal(title, [(WRAM_HIGH, 16)], file=True))
+		check(result["filed"] is True and result["issue"] == "https://github.com/owner/name/issues/1", "filed through the stand-in", json.dumps(result))
+		called = json.loads(contents(os.path.join(where, "gh-called.json")))
+		args = called["args"]
+		check(args[:3] == ["create", "--repo", "owner/name"] and args[args.index("--title") + 1] == title and
+			args[args.index("--milestone") + 1] == "Emulator", "its arguments arrive as written", json.dumps(args))
+		body = contents(os.path.join(where, result["folder"], "body.md")).decode("utf-8")
+		check(called["body"] == body and "## Done when" in body, "and the body is the folder's body.md")
+		refused = client.tool("propose_issue", proposal("refuse this", file=True), fails=True)["content"][0]["text"]
+		check("(3)" in refused and "stand-in: refused" in refused and "refuse-this" in refused,
+			"a failing gh is an error that says why and where the proposal is", refused)
+		os.remove(os.path.join(where, "gh-called.json"))
+		check(client.data("propose_issue", proposal("only written"))["filed"] is False and
+			not os.path.exists(os.path.join(where, "gh-called.json")), "without file, gh is not run")
+	finally:
+		client.close()
+
+
 def run(options):
 	headless = os.path.abspath(options.headless)
 	work = os.path.abspath(options.work)
@@ -236,7 +334,9 @@ def run(options):
 	frames = options.frames
 	memories, png = reference(headless, disc, bios, frames, os.path.join(work, "at-%d" % frames))
 
-	client = Client(headless, os.path.join(work, "mcp.log"))
+	proposals = os.path.join(work, "proposals")
+	shutil.rmtree(proposals, ignore_errors=True)
+	client = Client(headless, os.path.join(work, "mcp.log"), ["--proposals", proposals])
 	try:
 		hello = client.request("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
 			"clientInfo": {"name": "mcp.py", "version": "0.1.0"}})["result"]
@@ -263,7 +363,11 @@ def run(options):
 		check(state["paused"] and state["frame"] == frames, "run and step to frame %d" % frames, json.dumps(state))
 
 		if options.control:
+			before = client.data("propose_issue", proposal("control", [(WRAM_HIGH + 0x800, 16)]))["folder"]
 			client.data("write_memory", {"address": "06000800", "hex": "5a"})
+			after = client.data("propose_issue", proposal("control", [(WRAM_HIGH + 0x800, 16)]))["folder"]
+			check(contents(os.path.join(before, "dump-06000800-16.bin")) != contents(os.path.join(after, "dump-06000800-16.bin")),
+				"control: a proposal's dump is the memory as it stands")
 			apart = differences(client, memories)
 			check(any(a.startswith("wh ") for a in apart), "control: a written byte is found", str(apart))
 			if synthetic:
@@ -288,6 +392,7 @@ def run(options):
 			check(CODE_AT <= int(registers["master"]["pc"], 16) < 2 * CODE_AT and int(registers["master"]["r"][0], 16) > 0,
 				"the master is in the counting loop", json.dumps(registers["master"]))
 		check(client.data("memory_map")["regions"], "memory_map")
+		check_proposal(client, proposals, memories, png, synthetic)
 
 		# Observing changed nothing: the same session goes on and still gives the command line's later frame.
 		later, later_png = reference(headless, disc, bios, 2 * frames, os.path.join(work, "at-%d" % (2 * frames)))
@@ -336,6 +441,7 @@ def run(options):
 	finally:
 		code = client.close()
 	check(code == 0, "the server ends when stdin does", "exit %d" % code)
+	check_filing(headless, work, bios, disc)
 
 
 def main():

@@ -319,6 +319,16 @@ namespace debug
 		return out;
 	}
 
+	std::array<uint32_t, PC_HISTORY> pcHistory(Cpu which)
+	{
+		requireMachine();
+		const Sh2& c = which == Cpu::Master ? *cpu : *cpuSlave;
+		static_assert(PC_HISTORY == std::tuple_size<decltype(Sh2::histPc)>::value);
+		std::array<uint32_t, PC_HISTORY> out{};
+		for(size_t i = 0; i < PC_HISTORY; i++) out[i] = static_cast<uint32_t>(c.histPc[(static_cast<size_t>(c.histIdx) + i) % PC_HISTORY]);
+		return out;
+	}
+
 	Screenshot screenshot()
 	{
 		requireMachine();
