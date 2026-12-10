@@ -1,9 +1,9 @@
 /**
  *    Name:         system_bus.h
  *    Description:  Sega Saturn System Bus (memory map, MMIO, SCU, SMPC, CD Block, SCSP, VDP); a line-for-line port of htmlsaturn's bus.js.
- *    Version:      0.1.17
+ *    Version:      0.1.18
  *    Created:      16-11-2026
- *    Modified:     09-12-2026
+ *    Modified:     10-12-2026 (#631: OREG31 by its name)
  *    Author:       Sebastian Toyos
  */
 
@@ -117,6 +117,8 @@ public:
     // COMREG and SF, by their offset in the SMPC's register file (ST-169-R1, Table 2.1: 2001FH and 20063H).
     static constexpr uint32_t SMPC_COMREG_AT = 0x1F;
     static constexpr uint32_t SMPC_SF_AT = 0x63;
+    // OREG31, where the SMPC puts the code of the command it begins (ST-169-R1 Figure 1.3, p.5: 2010005FH; p.21) (#631).
+    static constexpr uint32_t SMPC_OREG31_AT = 0x5F;
     static constexpr uint8_t SMPC_SF_BUSY = 0x01;
     static constexpr uint8_t SMPC_CMD_MSHON = 0x00;
     static constexpr uint8_t SMPC_CMD_SSHON = 0x02;

@@ -1,9 +1,9 @@
 /**
  *    Name:         system_bus.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.3.11
+ *    Version:      0.3.12
  *    Created:      17-11-2026
- *    Modified:     09-12-2026 (#485: the sound side on the 68000's own clock, scspRun)
+ *    Modified:     10-12-2026 (#631: OREG31 by its name)
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -6178,7 +6178,7 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 				// OREGs from top to bottom and can end up covering OREG31 (the command
 				// code in OREG31 may be overwritten by peripheral
 				// data); with a single pad we do not come anywhere close, so it stays.
-				if(cmd < 0x20) this->smpc[0x5F] = cmd;
+				if(cmd < 0x20) this->smpc[SMPC_OREG31_AT] = cmd;
 				// A new command takes the pending one's place, its effect at the end with it.
 				this->smpcAtEnd = SMPC_CMD_NONE;
 				// The clock the command's time is counted at: the one in force when it is issued, before a CKCHG
