@@ -1,9 +1,9 @@
 /**
  *    Name:         headless.cpp
  *    Description:  Runs the native emulator without a window, frame by frame; a line-for-line port of htmlsaturn's headless.mjs.
- *    Version:      0.11.1
+ *    Version:      0.12.0
  *    Created:      17-11-2026
- *    Modified:     06-12-2026
+ *    Modified:     09-12-2026 (0.12.0: --sci-until, #621)
  *    Author:       Sebastian Toyos
  */
 
@@ -112,7 +112,7 @@ int main(int argc, char** argv)
 		}
 		if(argc < 4)
 		{
-			std::cerr << "Usage: " << argv[0] << " <game folder, .cue or .chd> <frames> <bios file> [--trace [dumpFrame]] [--events=F0-F1] [--png <file>] [--input <file.json>] [--dump <dir>] [--audio <file.wav>] [--smem <8 hex digits>] [--smem-file <file>] [--cart none|backup-4m|backup-8m|backup-16m|backup-32m|ram-1m|ram-4m] [--backup <file>] [--cart-backup <file>] [--unformatted] [--full-names] [--sci-out <file>] [--mednafen-debug <file>] [--vdp2-reads <file>] [--scsp-keys <file>] [--frame-hashes <file> [--compose-inline]] [--scu-dsp-trace <file>] [--scu-dsp-trace-max <lines>] [--scu-dsp-break <pc, hex>[:<word, hex>]] [--scu-dsp-from <frame>] [--save-state <frame>:<file>] [--load-state <file>] [--power-on-first <disc>:<frames>] [--cdblock-firmware <file>]" << std::endl;
+			std::cerr << "Usage: " << argv[0] << " <game folder, .cue or .chd> <frames> <bios file> [--trace [dumpFrame]] [--events=F0-F1] [--png <file>] [--input <file.json>] [--dump <dir>] [--audio <file.wav>] [--smem <8 hex digits>] [--smem-file <file>] [--cart none|backup-4m|backup-8m|backup-16m|backup-32m|ram-1m|ram-4m] [--backup <file>] [--cart-backup <file>] [--unformatted] [--full-names] [--sci-out <file> [--sci-until <line>]] [--mednafen-debug <file>] [--vdp2-reads <file>] [--scsp-keys <file>] [--frame-hashes <file> [--compose-inline]] [--scu-dsp-trace <file>] [--scu-dsp-trace-max <lines>] [--scu-dsp-break <pc, hex>[:<word, hex>]] [--scu-dsp-from <frame>] [--save-state <frame>:<file>] [--load-state <file>] [--power-on-first <disc>:<frames>] [--cdblock-firmware <file>]" << std::endl;
 			std::cerr << "       " << argv[0] << " --mcp [--bios <file>] [--cart <name>]: speak the Model Context Protocol over stdio, the debugging contract's calls as its tools (#11)" << std::endl;
 			std::cerr << "  --audio: the SCSP's output as a 32-bit float stereo WAV at 44,100 Hz, float so the samples keep the engine's bits (diag/audio-hash.mjs's hash, #105)" << std::endl;
 			std::cerr << "  --smem: the SMPC's 4 bytes of battery-backed memory at power-on, SMEM1 first as INTBACK returns them in OREG12-15 (ST-169-R1 p.41); without it they are 0, a console with no battery (p.44) (#151)" << std::endl;
@@ -122,6 +122,7 @@ int main(int argc, char** argv)
 			std::cerr << "  --unformatted: both backup memories start as nothing has formatted them, so formatting them is the BIOS's own work (#150)" << std::endl;
 			std::cerr << "  --full-names: a disc folder's image takes full ISO 9660 names in its primary volume, as satdisc iso --full-names writes it (saturn_add_disc's ISO9660_FULL_NAMES); without it, Level 1 (#248)" << std::endl;
 			std::cerr << "  --sci-out: each character the SH-2s' SCI shifts out, one text line \"<frame> <master|slave> <cycle> <byte>\": the cycle its last stop bit ended on that CPU's counter (--trace's mc=/sc=), the byte in hex; text, so a diff or a grep reads it and one file keeps both CPUs apart (#149)" << std::endl;
+			std::cerr << "  --sci-until: with --sci-out, the run stops at the end of the frame in which either SH-2's SCI first sends that line, ended by \"\\n\" (a \"\\r\" before it ends it too): the same run cut sooner, every character of that frame in the file; <frames> stays the cap, and a line on stderr says which stopped it (#621)" << std::endl;
 			std::cerr << "  --mednafen-debug: every byte the SH-2s write to CS0's 0x02100001 (0x22100001), where libjanus's DBGIO_DEV_MEDNAFEN_DEBUG device puts its text, raw and in order; the program sees the same bus with or without it (#207)" << std::endl;
 			std::cerr << "  --vdp2-reads: after every frame, each screen the VDP2's cycle patterns or ZMCTL leave without the VRAM reads it needs, one text line \"<frame> <screen> <read> <drawn|left-out> <detail>\" (ST-058-R2 Tables 3.2-3.4, 5.2 and p. 61; vdp2_reads.h has the format) (#130, #176)" << std::endl;
 			std::cerr << "  --frame-hashes: every frame composed as --png composes it, one text line \"<frame> <FNV-1a 32 of the RGBA, 8 hex digits> <width>x<height>\", the line chevoz --frame-hashes writes from its window (#261)" << std::endl;
@@ -162,6 +163,11 @@ int main(int argc, char** argv)
 		// --cart, --backup, --cart-backup and --unformatted (#150): the backup memories a program saves to (#35 checks
 		// its output with them). Native only: htmlsaturn and sdk/tests/frame.mjs stay as they are (22-11-2026).
 		// --sci-out <file> (#149): every character the SCI of either SH-2 shifts out (sci_out.h has the format).
+		// --sci-until <line> (#621): with --sci-out, the run stops at the end of the frame in which either SH-2 first
+		// sends that line (sci_out.h's SciLineWatch): most of an SDK check's frames came after its program's last line.
+		// Nothing of the machine changes, the same run is cut sooner; <frames> is the cap. A run that reaches the cap
+		// without the line says so on the log, and exits as a run without the option does: the test that reads the
+		// file judges a line that never came, as it did before.
 		// --mednafen-debug <file> (#207): the bytes written to the Mednafen debug port, 0x02100001 (mednafen_debug.h).
 		// --vdp2-reads <file> (#130): the screens the cycle patterns or ZMCTL leave without their reads, every frame
 		// (vdp2_reads.h has the format). Native only: htmlsaturn stays fixed since 22-11-2026.
@@ -175,6 +181,8 @@ int main(int argc, char** argv)
 		// that machine apart) and runs as it does in a fresh process. What it prints must be a fresh process's, byte for
 		// byte: the power-on again that chevoz's window and a libretro frontend (#267) change the disc with.
 		std::string powerOnFirstArg;
+		std::string sciUntilLine;
+		bool sciUntilGiven = false;
 		// --cdblock-firmware <file> (#465): the CD block run low level on its SH-1 board, with this 64 KB firmware
 		// image; without it, or with a file that can't be read, the high-level CD block, and the log says which.
 		std::string cdblockFirmwarePath;
@@ -190,6 +198,7 @@ int main(int argc, char** argv)
 			else if(std::string(argv[i]) == "--smem") smemArg = argv[i + 1];
 			else if(std::string(argv[i]) == "--smem-file") smemPath = argv[i + 1];
 			else if(std::string(argv[i]) == "--sci-out") sciOutPath = argv[i + 1];
+			else if(std::string(argv[i]) == "--sci-until") { sciUntilLine = argv[i + 1]; sciUntilGiven = true; }
 			else if(std::string(argv[i]) == "--mednafen-debug") mednafenDebugPath = argv[i + 1];
 			else if(std::string(argv[i]) == "--vdp2-reads") vdp2ReadsPath = argv[i + 1];
 			else if(std::string(argv[i]) == "--scsp-keys") scspKeysPath = argv[i + 1];
@@ -244,7 +253,8 @@ int main(int argc, char** argv)
 		}
 		// An option with no value after it is a usage error, not an option left out: a run that silently started
 		// with a cold SMEM would be taken for one that started with the bytes asked for.
-		if(std::string(argv[argc - 1]) == "--smem" || std::string(argv[argc - 1]) == "--smem-file")
+		if(std::string(argv[argc - 1]) == "--smem" || std::string(argv[argc - 1]) == "--smem-file"
+			|| std::string(argv[argc - 1]) == "--sci-until")
 		{
 			std::cerr << "HEADLESS: " << argv[argc - 1] << " needs a value" << std::endl;
 			return 2;
@@ -259,6 +269,12 @@ int main(int argc, char** argv)
 		if(!smemArg.empty() && !parseSmem(smemArg, smemPowerOn))
 		{
 			std::cerr << "HEADLESS: --smem: " << smemArg << " is not 8 hex digits (SMEM1 to SMEM4)" << std::endl;
+			return 2;
+		}
+		// The SCI's text is watched by --sci-out's writer: without the file there is nothing that reads the characters.
+		if(sciUntilGiven && sciOutPath.empty())
+		{
+			std::cerr << "HEADLESS: --sci-until watches the SCI's characters --sci-out writes: give --sci-out too" << std::endl;
 			return 2;
 		}
 		bool composeInline = false;
@@ -423,6 +439,7 @@ int main(int argc, char** argv)
 				delete vdp2; delete vdp1;
 				return 2;
 			}
+			if(sciUntilGiven) sciOut.watch(sciUntilLine);
 			sciOut.attach(*cpu, *cpuSlave);
 		}
 		// The Mednafen debug port (#207): the bus's own hook, which reset() doesn't touch.
@@ -551,7 +568,9 @@ int main(int argc, char** argv)
 		auto startTime = std::chrono::steady_clock::now();
 		const auto CAP_MS = std::chrono::milliseconds(8 * 60 * 1000);
 
-		for(int f = static_cast<int>(framesEmulated); f < maxFrames; f++)   // a loaded state starts at its frame (#264)
+		// A loaded state starts at its frame (#264). --sci-until (#621): the frame the line came in is run to its end,
+		// all of it as any other frame, and the next one isn't.
+		for(int f = static_cast<int>(framesEmulated); f < maxFrames && sciOut.lineFrame() < 0; f++)
 		{
 			bus.traceEvents = cpu->traceEvents = f >= eventFrom && f <= eventTo;
 			for(const InputStep& step : inputSteps)
@@ -704,6 +723,14 @@ int main(int argc, char** argv)
 				std::cout << "HEADLESS: cut by wall clock (" << (CAP_MS.count() / 1000) << "s) at frame " << f << std::endl;
 				break;
 			}
+		}
+
+		if(sciUntilGiven)
+		{
+			if(sciOut.lineFrame() >= 0)
+				out << "HEADLESS: --sci-until: the line came in frame " << sciOut.lineFrame() << "; the run stopped at its end" << std::endl;
+			else
+				out << "HEADLESS: --sci-until: the line never came; the run went to the frame cap, " << maxFrames << " frames" << std::endl;
 		}
 
 		// The composing thread's last frame, and the VDPs as it left them (#441).
