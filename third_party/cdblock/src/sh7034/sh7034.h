@@ -50,7 +50,9 @@ class Sh7034
     // module's request, and 3 on an IRQ (Table 5.5). The CPU takes the decision as the last state
     // of an instruction starts, so the boundary that accepts a request comes 3 cycles or more
     // after it, 4 for an IRQ. Measured on a console for ITU0's compare match under code in the
-    // on-chip RAM. The IRQ's and the user break's times are unconfirmed.
+    // on-chip RAM. The IRQ's one state more is the manual's (REJ09B0272-0700 Table 5.5, p. 80).
+    // //? A user break on data: the manual says where it breaks "cannot be specified exactly"
+    // (p. 92) and Table 5.5 names only NMI and the modules; a module's time is kept.
     //
     // deciding gets the cycle at which the first request above mask that the controller is still
     // deciding on is ready, 0 for none.

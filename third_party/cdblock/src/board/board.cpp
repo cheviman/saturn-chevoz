@@ -117,8 +117,12 @@ bool wide_fetch(const Target &t)
 // The states of a CPU access as the bus state controller's registers set them (Hardware Manual
 // Table 8.4 and section 8.5). The on-chip ROM and RAM take one state and are 32 bits wide. Every
 // other device is on a 16-bit bus, where a longword is two cycles, but the modules below
-// MODULE_16_BIT, a cycle a byte. Unconfirmed: the card's access times, and the two cycles of a
-// longword in the modules' 16-bit half and of a word in their 8-bit half.
+// MODULE_16_BIT, a cycle a byte. The card's registers (area 2) and its ROM (area 6 with A27 set,
+// always external memory space, REJ09B0272-0700 p. 137) take what the controller's registers set:
+// one state and WCR3's long wait (pp. 115-116).
+// //? Nothing the card adds is modelled: the board ties WAIT high, and no capture shows a card
+// access. //? The two cycles of a longword in the modules' 16-bit half and of a word in their 8-bit
+// half are unconfirmed.
 unsigned bus_states(Sh7034 &bsc, const Target &t, uint32_t address, unsigned size, bool write)
 {
     const unsigned cycles = size == 4 ? 2 : 1;
@@ -153,7 +157,9 @@ unsigned bus_states(Sh7034 &bsc, const Target &t, uint32_t address, unsigned siz
 // one more than TRAPA there (Hardware Manual Table 5.5, Programming Manual Figures 7.93 and 7.95).
 // On a console a loop in the on-chip RAM lost two cycles more to an interrupt than to a TRAPA with
 // the same handler, and a compare match reached its handler one cycle later under code in the
-// buffer DRAM. The fetch is this model's reading of that cycle, unconfirmed.
+// buffer DRAM. The fetch is that of the instruction the entry replaces, which Figure 7.95 draws as
+// its first stage (Table 5.5's 5 + m1 + m2 + m3 has no term for it; the console's cycle under DRAM
+// code does).
 constexpr uint64_t entry_states = 5;
 // An entry that ends SLEEP takes three states more. On a console a compare match reached its
 // handler three cycles later out of SLEEP than at the soonest from running code. Unconfirmed for

@@ -32,6 +32,10 @@ from `spec/cdblock` alone. A copy carries only what the native builds and tests.
   `link_exchange`. With MSVC (19.50) the unqualified call `exchange(b, standard)` finds `std::exchange` by
   argument-dependent lookup (a `std::vector` argument), whose template is the better match for a non-const
   `Board`, and the file does not compile (C2679). Renamed, the 146 tests pass. Offered upstream as LysergicWarp/Sega-Saturn-CDB-Emulator#23.
+- Comments only (#472): the clock's list in `include/cdblock.h`, the multiplier in `src/cpu/pipeline.cpp`, the
+  interrupt controller in `src/sh7034/sh7034.h`, `bus_states` and `entry_states` in `src/board/board.cpp` name the
+  manual page of what was read, or what stays unconfirmed (`docs/decisions.md`). No value changes. Not offered
+  upstream.
 
 ## Updating
 
