@@ -1,9 +1,9 @@
 /**
  *    Name:         system_bus.h
  *    Description:  Sega Saturn System Bus (memory map, MMIO, SCU, SMPC, CD Block, SCSP, VDP); a line-for-line port of htmlsaturn's bus.js.
- *    Version:      0.1.18
+ *    Version:      0.1.19
  *    Created:      16-11-2026
- *    Modified:     10-12-2026 (#631: OREG31 by its name)
+ *    Modified:     10-12-2026 (#631: OREG31 by its name; #649: the DSP's DMA waits for the SCU DMA engine)
  *    Author:       Sebastian Toyos
  */
 
@@ -698,8 +698,13 @@ public:
     void _scuDmaSchedule(int64_t now);
     void _scuDma(int channel);
     void _scuDmaEnd(int level);
-    // DSTA as a read gives it (#346): the levels in operation and on standby, from scuDmaRuns.
+    // DSTA as a read gives it (#346): the levels in operation and on standby, from scuDmaRuns, and the DSP's DMA on
+    // standby (#649).
     uint32_t _scuDsta();
+    // Whether the engine has a level's transfer in operation or on standby now: a DSP DMA command waits behind it (#649).
+    bool _scuDmaBusy();
+    // Runs the SCU DSP's program from where it stands, to its end, to a DMA command that waits or to the step cap.
+    void _scuDspRun();
     // AIACK as a read gives it (#288): the A-bus's request let through by IMS bit 15, as the console reads it.
     uint32_t _scuAiack();
     // EV_SCU_DMA: the transfers whose time is up raise their end interrupt (#326).
