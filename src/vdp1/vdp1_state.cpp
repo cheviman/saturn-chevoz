@@ -2,9 +2,9 @@
  *    Name:         vdp1_state.cpp
  *    Description:  The VDP1's part of the save state (#264): the frame buffer, the drawing's invariants and the
  *                  per-pixel state, walked in one order for saving and loading (machine/state_io.h).
- *    Version:      0.2.3
+ *    Version:      0.2.4
  *    Created:      29-11-2026
- *    Modified:     06-12-2026
+ *    Modified:     09-12-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -19,7 +19,8 @@
 // The widest and tallest character CMDSIZE gives (ST-013-R3, CMDSIZE: 6 bits of 8 dots, 8 bits of lines).
 #define STATE_VDP1_CHAR_WIDTH	504
 #define STATE_VDP1_CHAR_HEIGHT	255
-// The commands a list is cut at (_drawCommands).
+// The commands a list is cut at without the system clock (_drawCommands). On the clock the walk counts up to the
+// tables VDP1 VRAM holds (VDP1_VRAM_TABLES, #455).
 #define STATE_VDP1_COMMANDS	4000
 
 namespace saturn
@@ -113,7 +114,8 @@ namespace saturn
 		s.io(commandsDrawn);
 		s.io(_activeDraw);
 		s.io(_drawAddr);
-		s.ioCount(_drawGuard, STATE_VDP1_COMMANDS, "VDP1 command count");
+		// The walk's own limit: the machine's draws are timed (a rig without the scheduler draws in one go).
+		s.ioCount(_drawGuard, bus->plan ? VDP1_VRAM_TABLES : STATE_VDP1_COMMANDS, "VDP1 command count");
 		s.io(_drawReturn);
 		s.io(pxFrame);
 		s.io(_pxSegment);

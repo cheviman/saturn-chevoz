@@ -66,6 +66,10 @@ and/or ports the following GPL components.
     `scu.inc`).
   - `scsp.js` — SCSP: timers, interrupts (SCIPD/SCIEB/SCILV, MCIPD/MCIEB) and the IRQ level
     delivered to the 68k, plus the effects DSP (from `scsp.inc` / `scsp.h`).
+- chevoz file taken from Mednafen's idea (#519):
+  - `src/sh2/sh2.cpp` — the DIVU's result after an overflow: three non-restoring steps on the
+    64-bit dividend (`DIVU64_Partial` in `ss/sh7095.inc`), written anew and checked against the
+    console's run of `sdk/tests/sh2_divu` (08-12-2026). The overflow test is not Mednafen's.
 
 ## Dexie.js — IndexedDB wrapper
 

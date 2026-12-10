@@ -3,9 +3,9 @@
  *    Description:  The System Bus's part of the save state (#264): the memory, the MMIO registers, the CD block,
  *                  the SMPC, the SCSP, the input ports and the video timing, walked in one order for saving and
  *                  loading (machine/state_io.h).
- *    Version:      0.3.4
+ *    Version:      0.3.5
  *    Created:      29-11-2026
- *    Modified:     08-12-2026
+ *    Modified:     09-12-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -246,6 +246,11 @@ namespace saturn
 		s.io(v.dmaInProgress);
 		s.io(v.dmaRemaining);
 		s.io(v.dmaFrac);
+		// The sound side's clock within a sample (#485): scspRun steps the chip when it reaches the sample's end.
+		s.io(v.phase68k);
+		s.require(v.phase68k >= 0 && v.phase68k < SystemBus::SCSP_M68K_CYCLES_PER_SAMPLE, "SCSP's 68000 clock in its sample");
+		s.io(v.stealFrac);
+		s.require(v.stealFrac >= 0.0 && v.stealFrac <= 1.0, "SCSP DMA's share of the 68000");
 	}
 
 	static void walkController(StateIo& s, Controller& v)

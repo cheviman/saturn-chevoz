@@ -2,7 +2,7 @@
 # Description:  The native debugging emulator: the core as a library, its tests, and the CD block's SH-1 board (#464).
 # Version:      0.8.0
 # Created:      16-11-2026
-# Modified:     09-12-2026 (0.8.0: headless_sci_until, --sci-until's rule, #621)
+# Modified:     09-12-2026 (0.8.0: headless_sci_until, --sci-until's rule, #621, after round emu-r12's 0.7.4)
 # Author:       Sebastian Toyos
 
 cmake_minimum_required(VERSION 3.20)
@@ -69,6 +69,8 @@ add_library(chevoz_core
 	src/m68k/m68k.cpp
 	src/m68k_core/m68k_core.cpp
 	src/system_bus/system_bus.cpp
+	# The debugging core's reads of the register areas (#449).
+	src/system_bus/system_bus_peek.cpp
 	# Each chip's part of the save state (#264, machine/state_io.h).
 	src/sh2/sh2_state.cpp
 	src/scheduler/scheduler_state.cpp
@@ -105,7 +107,8 @@ endif()
 # The machine (#261): the chips wired as a console, the frame loop, the BIOS and the disc loader, moved out of the
 # headless so the window runs the same one. One loader, not two.
 add_library(chevoz_machine STATIC src/machine/machine.cpp src/machine/chd_disc.cpp src/machine/png.cpp
-	src/headless/disc_folder.cpp src/headless/audio_out.cpp src/debug/debugger.cpp src/machine/json.cpp
+	src/headless/disc_folder.cpp src/headless/audio_out.cpp src/debug/debugger.cpp src/debug/program.cpp
+	src/debug/proposal.cpp src/machine/json.cpp
 	src/vdp2_worker/vdp2_worker.cpp)
 find_package(Threads REQUIRED)
 target_link_libraries(chevoz_machine PUBLIC chevoz_core satdisc_iso Threads::Threads)
@@ -148,6 +151,14 @@ enable_testing()
 add_executable(test_debug_observe tests/debug/observe.cpp)
 target_link_libraries(test_debug_observe PRIVATE chevoz_machine)
 add_test(NAME debug_observe COMMAND test_debug_observe ${CMAKE_CURRENT_BINARY_DIR}/debug-observe-test)
+# The reads the core used to refuse (#449): on-chip, cache arrays, the CD block, the registers made at the read.
+add_executable(test_debug_peek tests/debug/peek.cpp)
+target_link_libraries(test_debug_peek PRIVATE chevoz_machine)
+add_test(NAME debug_peek COMMAND test_debug_peek ${CMAKE_CURRENT_BINARY_DIR}/debug-peek-test)
+
+add_executable(test_debug_program tests/debug/program.cpp)
+target_link_libraries(test_debug_program PRIVATE chevoz_machine)
+add_test(NAME debug_program COMMAND test_debug_program ${CMAKE_CURRENT_BINARY_DIR}/debug-program-test)
 
 # The SH-2 against htmlsaturn's oracle (the reference pseudocode, exported to a case file).
 add_executable(test_sh2_oracle tests/sh2/oracle.cpp)
@@ -220,6 +231,13 @@ add_executable(test_sh2_exceptions tests/sh2/exceptions.cpp)
 target_link_libraries(test_sh2_exceptions PRIVATE chevoz_core)
 add_test(NAME sh2_exceptions COMMAND test_sh2_exceptions)
 
+# A longword write that takes a CPU address error (#364): where it lands in high work RAM and in sound RAM, on the
+# B-bus, and how many instructions complete after it, alone, in a delay slot and before a second write, against the
+# console's photo of sdk/tests/sh2_write_error, with the rule before #364 as the control. Needs no exported file.
+add_executable(test_sh2_write_error tests/sh2/write_error.cpp)
+target_link_libraries(test_sh2_write_error PRIVATE chevoz_core)
+add_test(NAME sh2_write_error COMMAND test_sh2_write_error)
+
 # The SH-2's user break controller (#213): the examples of the SH7604 hardware manual's 6.3.6 with their
 # register values as printed, table 6.3's address bits, the break held pending at mask 15, the DMAC's cycles,
 # the reserved bits and the mode compatible with the SH7000 series; the PC stacked is 6.3.5's. Needs no
@@ -287,6 +305,11 @@ add_test(NAME scsp_slots COMMAND test_scsp_slots)
 add_executable(test_scsp_timers tests/scsp/timers.cpp)
 target_link_libraries(test_scsp_timers PRIVATE chevoz_core)
 add_test(NAME scsp_timers COMMAND test_scsp_timers)
+# The sound side on its own clock (#485): the chip's sample n at the 68000's cycle 256 n, however the SH-2's side cuts
+# the time; the 68000 the same byte for byte under every cut, the rule before #485 as the control.
+add_executable(test_scsp_sound_clock tests/scsp/sound_clock.cpp)
+target_link_libraries(test_scsp_sound_clock PRIVATE chevoz_core)
+add_test(NAME scsp_sound_clock COMMAND test_scsp_sound_clock)
 # The SCSP's write-only bits read 0 (#291, ST-077-R2 p. 35): each one written and read back through the 68000's and
 # the SH-2's reads; the readable bits beside them are the control.
 add_executable(test_scsp_readback tests/scsp/readback.cpp)
@@ -595,6 +618,12 @@ add_test(NAME scu_dsp_mul_sign COMMAND test_scu_dsp_mul_sign)
 add_executable(test_scu_dsp_dma_step tests/scu/dma_step.cpp)
 target_link_libraries(test_scu_dsp_dma_step PRIVATE chevoz_core)
 add_test(NAME scu_dsp_dma_step COMMAND test_scu_dsp_dma_step)
+# The SCU DSP's DMA from the bus to data RAM reads per area as the SCU bulletin's items 16 and 27 and the manual's
+# pp. 132-134 give it, for both counts (#559): work RAM-H a long word a read at add 1. Its control is scu.cpp stepping
+# add / 2 off the A-bus again, which fails it.
+add_executable(test_scu_dsp_dma_read tests/scu/dma_read.cpp)
+target_link_libraries(test_scu_dsp_dma_read PRIVATE chevoz_core)
+add_test(NAME scu_dsp_dma_read COMMAND test_scu_dsp_dma_read)
 
 # The SCU's DMA levels 0-2, its interrupt controller and its timers 0 and 1, against the SCU User's Manual (third
 # version) and Sega's SCU bulletin (items 01-36) and Technical Bulletin #39 (#275): each case names its page or item.
@@ -653,6 +682,11 @@ add_test(NAME machine_state_corrupt COMMAND test_machine_state_corrupt ${CMAKE_C
 add_executable(test_machine_event_cycle tests/machine/event_cycle.cpp)
 target_link_libraries(test_machine_event_cycle PRIVATE chevoz_machine)
 add_test(NAME machine_event_cycle COMMAND test_machine_event_cycle)
+# The RTC advances by each field's emulated time (#563), NTSC and PAL, 320 and 352; the fixed figure of before
+# (1001/60 or 20 ms a field) reads less.
+add_executable(test_machine_rtc_frame tests/machine/rtc_frame.cpp)
+target_link_libraries(test_machine_rtc_frame PRIVATE chevoz_machine)
+add_test(NAME machine_rtc_frame COMMAND test_machine_rtc_frame)
 # The SH-2s see the SCSP at sample grain (#515): an SH-2 program stands for the BIOS, polls MCIPD and clears bit 10
 # through MCIRE; it counts one edge a sample, the control (segments cut at the events only) fewer.
 add_executable(test_machine_scsp_sample_grain tests/machine/scsp_sample_grain.cpp)

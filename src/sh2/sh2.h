@@ -5,9 +5,9 @@
  *                  A line-for-line port of htmlsaturn's sh2.js: the comments there carry the
  *                  hardware facts and are kept in sh2.cpp. The user break controller is not in
  *                  sh2.js: it is written from section 6 of the SH7604 hardware manual (#213).
- *    Version:      0.1.16
+ *    Version:      0.1.17
  *    Created:      16-11-2026
- *    Modified:     04-12-2026
+ *    Modified:     08-12-2026
  *    Author:       Sebastian Toyos
  */
 #pragma once
@@ -170,6 +170,8 @@ public:
 	Alert alertAddressError = Alert::Log;   // address-error: table 4.6 (vectors 9 and 10)
 	bool aeCpu;       // a CPU address error waits to be taken (vector 9)
 	uint32_t aeLate;  // the instructions that still complete before it is taken (#162, _aeLate)
+	uint32_t aePc;    // the address of the instruction whose access raised the waiting one (#364, _addressError)
+	bool aeNext;      // the next instruction's data access makes it wait one more (#364, _aeNextAccess)
 	bool executing;   // an instruction is running (step's execute): its accesses' errors come late
 	bool aeDma;       // a DMAC address error waits for it (vector 10)
 	bool aeMuted;     // an address error's own exception is stacking: none is accepted (4.8.3, p. 77)
@@ -286,6 +288,11 @@ public:
 	// Gives sciOut the characters that have finished by this CPU's cycle, each one once, and changes nothing the
 	// CPU or its save state has (#367): the next step takes their end, as it does without sciOut.
 	void sciFlush();
+	// The debugging core's reads of the CPU's own areas (#449): whether `addr` is the cache's address or data array or
+	// an on-chip register, and the byte a program's read of it would give, with nothing changed. `temp` is TEMP (11.3)
+	// along a run of bytes: start it from frt.temp.
+	bool peekable(uint32_t addr) const;
+	uint8_t peekByte(uint32_t addr, uint8_t& temp) const;
 	// How many of the characters _sciPutToDay is about to take sciOut already has, 0 to 2. Not the machine's, so
 	// not in the save state: a loaded one counts them again (sh2_state.cpp).
 	uint8_t sciFlushed = 0;

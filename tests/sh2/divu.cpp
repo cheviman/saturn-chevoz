@@ -1,14 +1,13 @@
 /**
  *    Name:         divu.cpp
- *    Description:  The SH-2 division unit's overflow (#519): a quotient outside signed 32 bits overflows, and so does
- *                  a division between two negative numbers whose quotient is the maximum value with a remainder
- *                  (SH7604 hardware manual 10.3.3, p. 293). OVF is set, and with OVFIE at 0 DVDNTL takes the maximum
- *                  value to the plus side, the minimum to the minus side (10.3.3; table 10.2, p. 294). The rest of
- *                  the result registers on overflow isn't stated: it isn't checked here (sdk/tests/sh2_divu is the
- *                  console probe). The expected values are the manual's and the arithmetic's, not the emulator's.
- *    Version:      0.1.0
+ *    Description:  The SH-2 division unit against the console (#519): the 30 divisions of sdk/tests/sh2_divu's two
+ *                  discs, with DVCR, DVDNTH, DVDNTL and DVDNT as the console read them (US console + SAROO,
+ *                  08-12-2026: sh2_divu, folder `B-519 divu 83546f0`, SUM 571865D6; sh2_divu_edges, folder
+ *                  `C-519 divuedges 977b98f`, SUM 95983909), and a few divisions that fit, against the arithmetic
+ *                  (10.3.1 and 10.3.2, p. 292). The control is 123c00b7's divider put back (sh2.cpp at 83546f08).
+ *    Version:      0.2.1
  *    Created:      07-12-2026
- *    Modified:     07-12-2026
+ *    Modified:     08-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "bus.h"
@@ -50,8 +49,6 @@ namespace
 	constexpr uint32_t DVDNTH = 0xFFFFFF10;
 	constexpr uint32_t DVDNTL = 0xFFFFFF14;
 	constexpr uint32_t OVF = 0x1, OVFIE = 0x2;
-	// DVDNTL on an overflow with OVFIE at 0 (10.3.3, p. 293; table 10.2, p. 294).
-	constexpr uint32_t DVDNTL_PLUS = 0x7FFFFFFF, DVDNTL_MINUS = 0x80000000;
 
 	bool g_fail = false;
 
@@ -71,82 +68,101 @@ namespace
 		std::unique_ptr<FlatBus> bus = std::make_unique<FlatBus>();
 		saturn::Sh2 cpu{ *bus, "master" };
 
-		// A 64/32 division of dividend by divisor, DVCR cleared first and its OVFIE given.
-		void divide64(int64_t dividend, int32_t divisor, uint32_t dvcr = 0)
+		// The disc's order: DVCR, DVSR, then DVDNTH and DVDNTL (64/32) or DVDNT (32/32).
+		void divide(bool wide, uint32_t high, uint32_t low, uint32_t divisor, uint32_t dvcr)
 		{
 			cpu.writeLong(DVCR, dvcr);
-			cpu.writeLong(DVSR, static_cast<uint32_t>(divisor));
-			cpu.writeLong(DVDNTH, static_cast<uint32_t>(static_cast<uint64_t>(dividend) >> 32));
-			cpu.writeLong(DVDNTL, static_cast<uint32_t>(dividend));
+			cpu.writeLong(DVSR, divisor);
+			if(wide)
+			{
+				cpu.writeLong(DVDNTH, high);
+				cpu.writeLong(DVDNTL, low);
+			}
+			else cpu.writeLong(DVDNT, low);
 		}
-		void divide32(int32_t dividend, int32_t divisor)
-		{
-			cpu.writeLong(DVCR, 0);
-			cpu.writeLong(DVSR, static_cast<uint32_t>(divisor));
-			cpu.writeLong(DVDNT, static_cast<uint32_t>(dividend));
-		}
-		uint32_t ovf() { return cpu.readLong(DVCR) & OVF; }
 	};
 
-	// A 64/32 division that doesn't overflow: OVF 0, the quotient in DVDNTL, the remainder in DVDNTH (10.3.1, p. 292).
-	void fits64(const char* name, int64_t dividend, int32_t divisor)
+	// One row of sdk/tests/sh2_divu: the operands as the disc writes them, and the four registers the console read.
+	struct ConsoleRow
 	{
-		Rig r;
-		r.divide64(dividend, divisor);
-		check(name, "OVF", r.ovf(), 0);
-		check(name, "DVDNTL", r.cpu.readLong(DVDNTL), static_cast<uint32_t>(dividend / divisor));
-		check(name, "DVDNTH", r.cpu.readLong(DVDNTH), static_cast<uint32_t>(dividend % divisor));
-	}
+		const char* name;
+		bool wide;
+		uint32_t high, low, divisor, dvcr;
+		uint32_t readDvcr, readDvdnth, readDvdntl, readDvdnt;
+	};
 
-	// A 64/32 division that overflows: OVF 1, with OVFIE at 0 DVDNTL the side's value; with OVFIE at 1 OVF only.
-	void overflows64(const char* name, int64_t dividend, int32_t divisor, uint32_t dvdntl)
+	constexpr ConsoleRow CONSOLE[] = {
+		{ "01 2^31/-1", true, 0x00000000, 0x80000000, 0xFFFFFFFF, 0, 1, 0xFFFFFFFE, 0x80000000, 0x80000000 },
+		{ "02 -1E9-7/7", true, 0xFFFFFFFF, 0xC46535F9, 0x00000007, 0, 0, 0xFFFFFFFA, 0xF77C2C49, 0xF77C2C49 },
+		{ "03 NN MAX", true, 0xFFFFFFFF, 0x00000002, 0xFFFFFFFE, 0, 0, 0x00000000, 0x7FFFFFFF, 0x7FFFFFFF },
+		{ "04 2^32/-1", true, 0x00000001, 0x00000000, 0xFFFFFFFF, 0, 1, 0xFFFFFFFE, 0x80000000, 0x80000000 },
+		{ "05 -2^31-1", true, 0x00000000, 0x80000001, 0xFFFFFFFF, 0, 1, 0xFFFFFFFE, 0x80000000, 0x80000000 },
+		{ "06 -2^31-3", true, 0x00000001, 0x00000006, 0xFFFFFFFE, 0, 1, 0xFFFFFFFC, 0x80000000, 0x80000000 },
+		{ "07 -2^32", true, 0x00000002, 0x00000000, 0xFFFFFFFE, 0, 1, 0xFFFFFFFC, 0x80000000, 0x80000000 },
+		{ "08 -2^32-1", true, 0x00000002, 0x00000002, 0xFFFFFFFE, 0, 1, 0xFFFFFFFC, 0x80000000, 0x80000000 },
+		{ "09 2^31/1", true, 0x00000000, 0x80000000, 0x00000001, 0, 1, 0xFFFFFFFE, 0x7FFFFFFF, 0x7FFFFFFF },
+		{ "10 NN MAX R", true, 0xFFFFFFFF, 0x00000001, 0xFFFFFFFE, 0, 0, 0xFFFFFFFF, 0x7FFFFFFF, 0x7FFFFFFF },
+		{ "11 -2^63/-1", true, 0x80000000, 0x00000000, 0xFFFFFFFF, 0, 1, 0x0000000A, 0x7FFFFFFF, 0x7FFFFFFF },
+		{ "12 32 MIN/-1", false, 0, 0x80000000, 0xFFFFFFFF, 0, 0, 0x00000000, 0x80000000, 0x80000000 },
+		{ "13 32 MIN/1", false, 0, 0x80000000, 0x00000001, 0, 0, 0x00000000, 0x80000000, 0x80000000 },
+		{ "14 2^32/-1 I", true, 0x00000001, 0x00000000, 0xFFFFFFFF, OVFIE, OVFIE | OVF, 0xFFFFFFFE, 0x00000003,
+			0x00000003 },
+		{ "15 NN MAX I", true, 0xFFFFFFFF, 0x00000001, 0xFFFFFFFE, OVFIE, OVFIE, 0xFFFFFFFF, 0x7FFFFFFF, 0x7FFFFFFF },
+		// sh2_divu_edges, 08-12-2026, folder `C-519 divuedges 977b98f`, SUM 95983909: rows 16-18 are where a
+		// quotient-range test (Mednafen's) would overflow, 23-26 a divisor of 0.
+		{ "16 -2^31/1", true, 0xFFFFFFFF, 0x80000000, 0x00000001, 0, 0, 0x00000000, 0x80000000, 0x80000000 },
+		{ "17 -2^32/2", true, 0xFFFFFFFF, 0x00000000, 0x00000002, 0, 0, 0x00000000, 0x80000000, 0x80000000 },
+		{ "18 -2^33/4 I", true, 0xFFFFFFFE, 0x00000000, 0x00000004, OVFIE, OVFIE, 0x00000000, 0x80000000,
+			0x80000000 },
+		{ "19 -2^31-1/1", true, 0xFFFFFFFF, 0x7FFFFFFF, 0x00000001, 0, OVF, 0x00000001, 0x80000000, 0x80000000 },
+		{ "20 -2^31-1 I", true, 0xFFFFFFFF, 0x7FFFFFFF, 0x00000001, OVFIE, OVFIE | OVF, 0x00000001, 0xFFFFFFFD,
+			0xFFFFFFFD },
+		{ "21 -2^32/-2", true, 0xFFFFFFFF, 0x00000000, 0xFFFFFFFE, 0, 0, 0x00000000, 0x80000000, 0x80000000 },
+		{ "22 NN 2^31 I", true, 0xFFFFFFFE, 0xFFFFFFFF, 0xFFFFFFFE, OVFIE, OVFIE | OVF, 0x00000003, 0xFFFFFFFA,
+			0xFFFFFFFA },
+		{ "23 X/0", true, 0x12345678, 0x9ABCDEF0, 0x00000000, 0, OVF, 0x91A2B3C4, 0x7FFFFFFF, 0x7FFFFFFF },
+		{ "24 X/0 I", true, 0x12345678, 0x9ABCDEF0, 0x00000000, OVFIE, OVFIE | OVF, 0x91A2B3C4, 0xD5E6F787,
+			0xD5E6F787 },
+		{ "25 32 -X/0", false, 0, 0x9ABCDEF0, 0x00000000, 0, OVF, 0xFFFFFFFC, 0x80000000, 0x80000000 },
+		{ "26 32 X/0 I", false, 0, 0x12345678, 0x00000000, OVFIE, OVFIE | OVF, 0x00000000, 0x91A2B3C7, 0x91A2B3C7 },
+		{ "27 PP OV I", true, 0x00000003, 0xF0000000, 0x00000002, OVFIE, OVFIE | OVF, 0x00000003, 0x80000007,
+			0x80000007 },
+		{ "28 -2^63/7 I", true, 0x80000000, 0x00000001, 0x00000007, OVFIE, OVFIE | OVF, 0x00000046, 0x0000000B,
+			0x0000000B },
+		{ "29 X/MIN", true, 0x3FFFFFFF, 0x80000000, 0x80000000, 0, 0, 0x00000000, 0x80000001, 0x80000001 },
+		{ "30 -2^62/MIN", true, 0xC0000000, 0x00000000, 0x80000000, 0, 0, 0x00000000, 0x80000000, 0x80000000 },
+	};
+
+	// A division that fits, against the arithmetic: OVF 0, the quotient truncated toward zero in DVDNTL (and DVDNT),
+	// the remainder in DVDNTH (10.3.1 and 10.3.2, p. 292).
+	void fits(const char* name, bool wide, int64_t dividend, int32_t divisor)
 	{
 		Rig r;
-		r.divide64(dividend, divisor);
-		check(name, "OVF", r.ovf(), OVF);
-		check(name, "DVDNTL", r.cpu.readLong(DVDNTL), dvdntl);
-		Rig e;
-		e.divide64(dividend, divisor, OVFIE);
-		check(name, "OVF with OVFIE", e.ovf(), OVF);
+		r.divide(wide, static_cast<uint32_t>(static_cast<uint64_t>(dividend) >> 32), static_cast<uint32_t>(dividend),
+			static_cast<uint32_t>(divisor), 0);
+		check(name, "OVF", r.cpu.readLong(DVCR) & OVF, 0);
+		check(name, "DVDNTL", r.cpu.readLong(DVDNTL), static_cast<uint32_t>(dividend / divisor));
+		check(name, "DVDNT", r.cpu.readLong(DVDNT), static_cast<uint32_t>(dividend / divisor));
+		check(name, "DVDNTH", r.cpu.readLong(DVDNTH), static_cast<uint32_t>(dividend % divisor));
 	}
 }
 
 int main()
 {
-	// The boundaries just inside: -2^31 and 2^31-1 fit
-	fits64("minus_2_31_fits", INT64_C(0x80000000), -1);
-	fits64("minus_2_31_by_2_fits", INT64_C(0x100000000), -2);
-	fits64("plus_2_31_less_1_fits", INT64_C(0x7FFFFFFF), 1);
-	fits64("ordinary", INT64_C(-1000000007), 7);
-	// Two negative numbers, the maximum quotient with no remainder: it fits
-	fits64("two_negatives_max_exact", -INT64_C(0xFFFFFFFE), -2);
-
-	// #519: the minus side from -2^31-1 down to -2^32 overflows (10.3.3, p. 293)
-	overflows64("2_32_by_minus_1", INT64_C(0x100000000), -1, DVDNTL_MINUS);
-	overflows64("minus_2_31_less_1", INT64_C(0x80000001), -1, DVDNTL_MINUS);
-	overflows64("minus_2_31_less_3_by_2", INT64_C(0x100000006), -2, DVDNTL_MINUS);
-	overflows64("minus_2_32_exact", INT64_C(0x200000000), -2, DVDNTL_MINUS);
-	overflows64("minus_2_32_by_negative_dividend", -INT64_C(0x100000000), 1, DVDNTL_MINUS);
-	// The quotients past it, which the native flagged before #519 as well
-	overflows64("minus_2_32_less_1", INT64_C(0x200000002), -2, DVDNTL_MINUS);
-	overflows64("plus_2_31", INT64_C(0x80000000), 1, DVDNTL_PLUS);
-	// Two negative numbers, the maximum quotient and a negative remainder: an overflow to the plus side (10.3.3)
-	overflows64("two_negatives_max_remainder", -INT64_C(0xFFFFFFFF), -2, DVDNTL_PLUS);
-	// -2^63 / -1, whose quotient no 64-bit integer holds
-	overflows64("minus_2_63_by_minus_1", INT64_MIN, -1, DVDNTL_PLUS);
-
-	// 32/32: H'80000000 / -1 is the one quotient outside signed 32 bits, to the plus side
+	for(const ConsoleRow& row : CONSOLE)
 	{
 		Rig r;
-		r.divide32(INT32_MIN, -1);
-		check("32_min_by_minus_1", "OVF", r.ovf(), OVF);
-		check("32_min_by_minus_1", "DVDNT", r.cpu.readLong(DVDNT), DVDNTL_PLUS);
-		r.divide32(INT32_MIN, 1);
-		check("32_min_by_1", "OVF", r.ovf(), 0);
-		check("32_min_by_1", "DVDNT", r.cpu.readLong(DVDNT), DVDNTL_MINUS);
-		r.divide32(-7, 2);
-		check("32_minus_7_by_2", "DVDNT", r.cpu.readLong(DVDNT), static_cast<uint32_t>(-3));
-		check("32_minus_7_by_2", "DVDNTH", r.cpu.readLong(DVDNTH), static_cast<uint32_t>(-1));
+		r.divide(row.wide, row.high, row.low, row.divisor, row.dvcr);
+		check(row.name, "DVCR", r.cpu.readLong(DVCR), row.readDvcr);
+		check(row.name, "DVDNTH", r.cpu.readLong(DVDNTH), row.readDvdnth);
+		check(row.name, "DVDNTL", r.cpu.readLong(DVDNTL), row.readDvdntl);
+		check(row.name, "DVDNT", r.cpu.readLong(DVDNT), row.readDvdnt);
 	}
+
+	fits("64_plus_2_31_less_1", true, INT64_C(0x7FFFFFFF), 1);
+	fits("64_minus_2_31_less_1_by_minus_1", true, -INT64_C(0x7FFFFFFF), -1);
+	fits("64_ordinary_negative_divisor", true, INT64_C(1000000007), -7);
+	fits("32_minus_7_by_2", false, -7, 2);
+	fits("32_max_by_minus_1", false, INT32_MAX, -1);
 	return g_fail ? 1 : 0;
 }

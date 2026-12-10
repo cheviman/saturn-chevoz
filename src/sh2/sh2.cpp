@@ -2,9 +2,9 @@
  *    Name:         sh2.cpp
  *    Description:  The SH-2, ported line for line from htmlsaturn's sh2.js (comments kept). Its instructions'
  *                  code is in sh2-ops.h, one handler each, which execute() dispatches to (#56).
- *    Version:      0.2.17
+ *    Version:      0.2.18
  *    Created:      16-11-2026
- *    Modified:     07-12-2026
+ *    Modified:     08-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2-ops.h"
@@ -126,7 +126,29 @@ static const std::array<uint8_t, 65536> SH2_CYCLES = []()
 // 2 MK-80000A, SAROO 0.9; three ADD #1,R6 follow each trigger and R6 counts the ones that ran; docs/decisions.md):
 #define AE_LATE_ACCESS		1	// rows 08-14 and 16: a MOV whose read or write errs, R6 = 1
 #define AE_LATE_ONCHIP_WRITE	2	// row 15: MOV.B write to H'FFFFFFF0, in the on-chip modules, R6 = 2
-#define AE_LATE_SLOT		1	// row 17: MOV.W read at an odd address in BRA's slot, R6 = 2: one more
+// One more completes when the faulting instruction's PC has A1 clear (the first half of its fetch longword) and
+// either it is a delay slot or the instruction after it makes a data access of its own, a write that errs or not; the
+// two don't add up (#364: sdk/tests/sh2_write_error 0.1.0 and 0.2.0 on a US console with SAROO,
+// folders "C-364 wrerr 83546f0" and "C-364 wrerr2 fb0e9e8", 08-12-2026; the ADDs after each case count in R6):
+//   A1 clear, the next a write:      rows 09-10 (MOV.L at H'06004278, MOV.L at +5 next, which errs), 21 (H'060042F8,
+//                                    an aligned MOV.L next, which doesn't): R6 = 1, the write and one ADD ran
+//   A1 clear in a slot:              #162's row 17 (MOV.W read in BRA's slot, the first half, an ADD at the target),
+//                                    R6 = 2; row 19 (BRA at H'060042C2, MOV.L in its slot at H'060042C4, a MOV.L
+//                                    at the target H'060042C6), R6 = 1: both, one more, not two
+//   A1 clear, the next an ADD:       rows 02-06 (H'0600424C), #233's rows 53-82 but the word writes: R6 = 1
+//   A1 set:                          rows 07-08 (slot at H'06004262, ADD at the target), 11-13 (slot at H'0600428E,
+//                                    MOV.L at the target), 18 (H'060042AA, MOV.L next that errs), 20 (MOV.L read in a
+//                                    slot at H'060042DA), #162's rows 08-14 and 16: one, whatever comes next
+// So neither the slot nor a second error is what adds (0.1.0's rows fitted both; 0.2.0's rows 18-21 tell them apart:
+// 18 R6 0 and 19 1 where a slot rule gave 1 and 0, 20 1 where it gave 2, 21 1 with no second error at all). A second
+// error while one waits changes nothing: the next instruction's access adds its one whether it errs or not.
+//? Why, not known. What the rows share: F came first in its fetch, so the instruction after the next is fetched
+//? on its own, and a bus cycle comes right after F's access (the next one's data access, or the branch target's
+//? fetch after a slot: #162's row 17's is in another longword; row 19's is in F's own, but its MOV.L writes), where
+//? the fetch and the memory access contend (figure 5.7, p. 100). Not measured: a read as the next instruction's
+//? access (taken as any access), a PC-relative one, the next a branch whose slot accesses, a word write or a module
+//? write followed by an access, a slot at A1 clear whose target is in its own longword and makes no access (#599).
+#define AE_LATE_NEXT_ON_BUS	1
 #define AE_LATE_TAS		0	// rows 39, 41, 42 and 44: TAS.B is on time, R6 = 0
 #define AE_LATE_NOW		0	// exception handling's own accesses and the fetch: taken at once (4.8.3, p. 77)
 // A word write at an odd address lets two instructions complete where the other MOVs let one: #233's rows 56, 57,
@@ -259,12 +281,18 @@ static const std::array<uint8_t, 65536> SH2_CYCLES = []()
 #define CHCR_IE			0x4	// CHCR bit 2: the transfer end interrupt (9.2.4, p. 240)
 #define DVCR_OVF		0x1	// DVCR bit 0 (10.2.3, p. 290)
 #define DVCR_OVFIE		0x2	// DVCR bit 1
-// The DIVU's quotient is signed 32 bits: a quotient outside that range overflows (10.3.3, p. 293), and with OVFIE at 0
-// DVDNTL then takes the maximum value to the plus side, the minimum to the minus side (10.3.3; table 10.2, p. 294).
-#define DIVU_QUOTIENT_MAX	INT64_C(0x7FFFFFFF)
-#define DIVU_QUOTIENT_MIN	(-INT64_C(0x80000000))
+// With OVFIE at 0 an overflow leaves DVDNTL the maximum value to the plus side, the minimum to the minus side (10.3.3,
+// p. 293; table 10.2, p. 294). The side is the dividend's sign against the divisor's: the console's run of #519
+// (sh2_divu, 08-12-2026, folder `B-519 divu 83546f0`) gave 80000000 for 2^31 / -1 and 7FFFFFFF for -2^63 / -1.
 #define DIVU_DVDNTL_PLUS	0x7FFFFFFFu
 #define DIVU_DVDNTL_MINUS	0x80000000u
+// An overflow ends after 6 cycles: the manual splits them into three cycles the divider spends raising flags and
+// three more for the division itself (10.3.3, p. 293): three division steps, their result in DVDNTH, and in DVDNTL
+// too with OVFIE at 1 (table 10.2). Console run #519 gave, on all nine overflowed rows, the value the three steps leave.
+#define DIVU_OVERFLOW_STEPS	3
+// The overflow test is on the dividend's magnitude in ones' complement, ~dividend for a negative one, against 2^31
+// times the divisor's: see _divide.
+#define DIVU_QUOTIENT_BITS	31
 // RTCSR's CKS2-CKS0 (7.2.5, p. 147): 000 count-up disabled, then CLK/4, /16, /64, /256, /1024, /2048 and
 // /4096, as the shift of the CPU clock (the SH7604's CLK is the clock the CPU's cycles count).
 static const uint32_t RTC_SHIFT[8] = { 0, 2, 4, 6, 8, 10, 11, 12 };
@@ -332,7 +360,7 @@ Sh2::Sh2(Bus& bus, const char* name)
 	this->halted = false;               // true if it hit an illegal opcode
 	this->sleeping = false;              // true after SLEEP (waits for an interrupt)
 	this->nmiPending = false;                // NMI pending (IMASK does NOT filter it)
-	this->aeCpu = false; this->aeLate = 0; this->aeDma = false; this->aeMuted = false;   // address errors (#72)
+	this->aeCpu = false; this->aeLate = 0; this->aePc = 0; this->aeNext = false; this->aeDma = false; this->aeMuted = false;   // address errors (#72)
 	this->executing = false;                // step() sets it around execute(): its accesses' errors come late (#162)
 	this->inSlot = false; this->slotIllegal = false;
 
@@ -539,13 +567,20 @@ void Sh2::requestInterrupt(int32_t level, int32_t vector)
 	// console's since #233: the address bits the size doesn't use are dropped (_busRead, _busWrite, _cacheRead,
 	// _cacheWriteHit). //? The stacking with R15 off a multiple of four, the stacked write data being
 	//? undefined (4.8.3, p. 77), takes the same rule; not measured.
-	//? An error while another waits (the instructions after the faulting one that err themselves) is not
-	//? accepted: one exception, at the first one's time. Not measured: disc 0.3.0's row 48 asks.
+	// An error while another waits is not accepted: one exception, at the first one's time, which the next
+	// instruction's access may still put one later (AE_LATE_NEXT_ON_BUS, #364: rows 09-10 err twice and 21 once,
+	// and R6 is 1 in all three).
+	// The plain one-late error outside a slot, with the faulting instruction first in its fetch longword, waits
+	// for the next instruction's access (aeNext, _aeNextAccess).
+	//ok, 08-12-2026 (#364)
 	void Sh2::_addressError(uint32_t addr, uint32_t size, const char* what, uint32_t late)
 	{
 		if(this->aeMuted || this->aeCpu) return;   // 4.8.3; one error at a time is enough to take it
+		const uint32_t at = this->pc - 2;   // the instruction making the access (_aeLate)
 		this->aeCpu = true;
 		this->aeLate = late;
+		this->aePc = at;
+		this->aeNext = this->executing && !this->inSlot && (at & 2) == 0 && late == AE_LATE_ACCESS;
 		// The same error at the same PC as the last one is counted without its head (#219).
 		if(this->alertAddressError != Alert::Off && !this->_warnAgain(what, size, addr, 0) && !this->_warnCapped(what))
 		{
@@ -572,7 +607,7 @@ void Sh2::requestInterrupt(int32_t level, int32_t vector)
 			return;
 		}
 		const uint32_t vector = this->aeCpu ? VEC_CPU_ADDRESS_ERROR : VEC_DMA_ADDRESS_ERROR;
-		if(this->aeCpu) { this->aeCpu = false; this->aeLate = 0; }
+		if(this->aeCpu) { this->aeCpu = false; this->aeLate = 0; this->aeNext = false; }
 		else this->aeDma = false;
 		this->aeMuted = true;
 		this->_exception(vector, this->pc);
@@ -581,17 +616,28 @@ void Sh2::requestInterrupt(int32_t level, int32_t vector)
 
 	// How many instructions complete after the one whose access errs before the CPU takes the error (#162,
 	// the AE_LATE_ macros): the accesses of an instruction come late, exception handling's own come at once; a
-	// word write's one more by its place in its fetch longword (#233, AE_LATE_WORD_WRITE). this->pc is past the
-	// instruction when its access is made, in a delay slot too (jumpDelayed), so the instruction is at pc - 2.
-	//ok, 30-11-2026 (#162, #233)
+	// word write's one more by its place in its fetch longword (#233, AE_LATE_WORD_WRITE), and a delay slot's one
+	// more there (#364, AE_LATE_NEXT_ON_BUS). this->pc is past the instruction when
+	// its access is made, in a delay slot too (jumpDelayed), so the instruction is at pc - 2.
+	//? A module write or a word write in a slot at A1 clear: not measured, they keep their own count (#599).
+	//ok, 08-12-2026 (#162, #233, #364)
 	uint32_t Sh2::_aeLate(uint32_t addr, uint32_t size, bool write) const
 	{
 		if(!this->executing) return AE_LATE_NOW;
-		uint32_t late = AE_LATE_ACCESS;
-		if(write && addr >= ONCHIP_PERIPHERAL_BASE) late = AE_LATE_ONCHIP_WRITE;
-		else if(write && size == 2 && ((this->pc - 2) & 2) == 0) late = AE_LATE_WORD_WRITE;
-		if(this->inSlot) late += AE_LATE_SLOT;
-		return late;
+		const bool firstHalf = ((this->pc - 2) & 2) == 0;
+		if(write && addr >= ONCHIP_PERIPHERAL_BASE) return AE_LATE_ONCHIP_WRITE;
+		if(write && size == 2 && firstHalf) return AE_LATE_WORD_WRITE;
+		if(this->inSlot && firstHalf) return AE_LATE_ACCESS + AE_LATE_NEXT_ON_BUS;
+		return AE_LATE_ACCESS;
+	}
+
+	// A CPU data access while an error waits for the next instruction's (aeNext): made by an instruction after the
+	// faulting one, the error waits one more (AE_LATE_NEXT_ON_BUS, #364); the faulting instruction's own don't count.
+	void Sh2::_aeNextAccess()
+	{
+		if(!this->executing || this->pc - 2 == this->aePc) return;
+		this->aeLate += AE_LATE_NEXT_ON_BUS;
+		this->aeNext = false;
 	}
 
 	// A CPU address error waits at this boundary while instructions are still to complete before it. While it
@@ -608,6 +654,7 @@ void Sh2::requestInterrupt(int32_t level, int32_t vector)
 	void Sh2::_aeCount(bool pendingBefore)
 	{
 		if(pendingBefore && this->aeCpu && this->aeLate > 0) this->aeLate--;
+		if(pendingBefore) this->aeNext = false;   // the next instruction ended with no access of its own
 	}
 
 
@@ -626,7 +673,7 @@ void Sh2::requestInterrupt(int32_t level, int32_t vector)
 		this->sleeping = false;
 		this->nmiPending = false;
 		this->irqHold = false;
-		this->aeCpu = false; this->aeLate = 0; this->aeDma = false; this->aeMuted = false; this->executing = false;
+		this->aeCpu = false; this->aeLate = 0; this->aePc = 0; this->aeNext = false; this->aeDma = false; this->aeMuted = false; this->executing = false;
 		this->inSlot = false; this->slotIllegal = false;
 		this->irqPending = {};
 		this->irqLevelMax = -1;
@@ -845,11 +892,11 @@ void Sh2::inputCapture()
 	// OCRA and OCRB share the address 0xFFFFFE14/15: the OCRS bit (bit 4) of TOCR
 	// picks which of the two the access hits. It does NOT affect the operation of the
 	// comparators, only access from the CPU.
-	bool Sh2::_ocrIsB() { return (this->internalRegs[0x17] & 0x10) != 0; }
+	bool Sh2::_ocrIsB() const { return (this->internalRegs[0x17] & 0x10) != 0; }
 
 	// A byte of OCRA or OCRB. Reading these two registers moves both their high and low bytes straight
 	// to the CPU, bypassing TEMP (11.3, p. 304): TEMP is left as it is.
-	uint32_t Sh2::_readOcr(uint32_t off)
+	uint32_t Sh2::_readOcr(uint32_t off) const
 	{
 		const uint32_t v = this->_ocrIsB() ? this->frt.ocrb : this->frt.ocra;
 		return (off == FRT_OCRH) ? ((v >> 8) & 0xFF) : (v & 0xFF);
@@ -1644,6 +1691,30 @@ void Sh2::_ccrChange()
 
 static inline bool busIs16(uint32_t addr) { return ((addr >> BSC_AREA_SHIFT) & BSC_AREA_MASK) == BSC_AREA_16BIT; }
 
+// Behind the SCU, on the B-bus, a misaligned longword write is two word writes from the address with A0 dropped: the
+// upper half there and the lower half at the next word, + 2, which with A1 set is the next longword's first word
+// (#364: sdk/tests/sh2_write_error 0.1.0 on a US console with SAROO, folder "C-364 wrerr 83546f0", 08-12-2026; sound
+// RAM at 0x25A5A5A8 filled 80818283 84858687 88898A8B, C1C2C3C4 written at +1 gave 80818283 C1C2C3C4 88898A8B, at +2
+// and at +3 80818283 8485C1C2 C3C48A8B). Not #233's rule for high work RAM (the longword at the address with A1-A0
+// dropped) nor low work RAM's (both halves at the address with A0 dropped, A1 set). Why: the B-bus is 16 bits wide,
+// and the SCU writes a longword on it as two words, its 32bit data going out in two halves (SCU User's Manual,
+// the DSP's DMA command, p. 132), at the address it is given, which only drops what a word doesn't use.
+// The B-bus is the SCU's Sound, VDP1 and VDP2 regions, 0x05A00000-0x05FBFFFF (SCU User's Manual, figure 1.3, p. 4;
+// the SCU's registers at 0x05FE0000 are its own, not the B-bus).
+//? Only sound RAM was measured; the split is the SCU's B-bus interface's, so the whole B-bus takes it. Not measured:
+//? a misaligned read there (the longword with A1-A0 dropped, as before), the same write through the cache area with
+//? the line loaded (_cacheWriteHit writes the line at the longword with A1-A0 dropped, as before), and the A-bus,
+//? 16 bits too but where a longword at the CD block's CR4 reached the register A5-A2 pick (#234), which both rules give (#597).
+#define BBUS_FIRST		0x05A00000u	// figure 1.3: Sound Region
+#define BBUS_END		0x05FC0000u	// figure 1.3: the end of the VDP 2 Region
+#define BBUS_ADDRESS_MASK	0x07FFFFFFu	// A26-A0: the cache and cache-through partitions reach the same space (table 7.3, p. 135)
+
+static inline bool busIsB(uint32_t addr)
+{
+	const uint32_t a = addr & BBUS_ADDRESS_MASK;
+	return a >= BBUS_FIRST && a < BBUS_END;
+}
+
 // What the bus answers to a read of the size, with no cache in the way.
 uint32_t Sh2::_busRead(uint32_t addr, uint32_t size)
 {
@@ -1659,6 +1730,7 @@ uint32_t Sh2::_busRead(uint32_t addr, uint32_t size)
 
 // What a write of the size puts on the bus, _busRead's mirror: a misaligned longword in a 16-bit area writes its two
 // halves to the same word, the upper first, so the lower stays.
+// On the B-bus a misaligned longword with A1 set writes its halves to two words, + 2 (busIsB, #364).
 void Sh2::_busWrite(uint32_t addr, uint32_t value, uint32_t size)
 {
 	if(size == 1) this->bus.writeByte(addr, static_cast<uint8_t>(value));
@@ -1668,6 +1740,13 @@ void Sh2::_busWrite(uint32_t addr, uint32_t value, uint32_t size)
 		const uint32_t word = addr & ~1u;
 		this->bus.writeWord(word, static_cast<uint16_t>(value >> 16));
 		this->bus.writeWord(word, static_cast<uint16_t>(value));
+	}
+	else if((addr & 2) && busIsB(addr))
+	{
+		// With A1 clear the two words are the longword at the address with A1-A0 dropped: the write is as before.
+		const uint32_t word = addr & ~1u;
+		this->bus.writeWord(word, static_cast<uint16_t>(value >> 16));
+		this->bus.writeWord(word + 2, static_cast<uint16_t>(value));
 	}
 	else this->bus.writeLong(addr & ~3u, value);
 }
@@ -1698,6 +1777,17 @@ void Sh2::_memWrite(uint32_t addr, uint32_t value, uint32_t size)
 	if(part == PART_DATA_ARRAY) { this->cacheOwedThis = CACHE_CONTENTION_HUNDREDTHS; this->_arrayWrite(addr & CACHE_ARRAY_MASK, value, size); return; }
 	if(part == PART_PURGE) { this->cacheOwedThis = CACHE_CONTENTION_HUNDREDTHS; this->_cachePurgeLine(addr); return; }
 	if(part == PART_ADDRESS_ARRAY) { this->cacheOwedThis = CACHE_CONTENTION_HUNDREDTHS; this->_addressArrayWrite(addr, value, size); return; }
+	// The 101 partition is reserved (table 7.3, p. 135: reserved areas must not be accessed, as that causes operating
+	// errors). Before #364 the native took its A26-A0 and wrote there, so s9's 0xA5A5A5A9 reached sound RAM at 0x5A5A8.
+	// The console doesn't (con-r5, 08-12-2026, folder "C-364 wrerr 83546f0", sdk/tests/sh2_write_error 0.1.0): row 13
+	// left sound RAM's 0x5A5A4-0x5A5AF as the fill, where row 12, the same code and timing through the cache-through
+	// partition, showed both writes. So a write there reaches no memory here.
+	//? Not sound RAM at 5A5A8 (con-r5, C-364, row 13 against row 12), nor two frames later, nor an aligned write's
+	//? target in sound RAM or high work RAM, nor anything the scan read (sh2_write_error 0.2.0, rows 15-17). What the
+	//? bus does with it, a read there (still A26-A0) and the write's bus time are not measured; nor is the 100
+	//? partition (H'80000000-H'9FFFFFFF, reserved too), which still writes A26-A0 (#598).
+	//ok, 08-12-2026 (#364)
+	if(part == PART_RESERVED_101) return;
 	// A write's memory access meets the fetch as a cached load's does, through the cache or past it (#227): see
 	// _busWaitAdd, whose write figure has that cycle taken out.
 	if(this->cacheOn && part <= PART_CACHE_THROUGH) this->cacheOwedThis = CACHE_CONTENTION_HUNDREDTHS;
@@ -1826,18 +1916,18 @@ void Sh2::busSegmentEnd()
 // Each access first checks table 4.6 (p. 71, accessErrs): the error waits for the instruction's end
 // (_addressError) and the access goes on. Writes to the synchronous DRAM mode space never err (note 1).
 //ok, 22-11-2026 (#72)
-uint8_t Sh2::readByte(uint32_t addr)  { if(this->ubc.data) return static_cast<uint8_t>(this->_ubcRead(addr, 1)); if(accessErrs(addr, 1)) this->_addressError(addr, 1, "byte read", this->_aeLate(addr, 1, false)); if(this->isInternalReg(addr)){ if(this->_isInternalCounter(addr)) this->readInternalReg = true; return this->readInternal(addr, 1) & 0xFF; }   return static_cast<uint8_t>(this->_memRead(addr, 1)); }
-uint16_t Sh2::readWord(uint32_t addr)  { if(this->ubc.data) return static_cast<uint16_t>(this->_ubcRead(addr, 2)); if(accessErrs(addr, 2)) this->_addressError(addr, 2, "word read", this->_aeLate(addr, 2, false)); if(this->isInternalReg(addr)){ if(this->_isInternalCounter(addr)) this->readInternalReg = true; return this->readInternal(addr, 2) & 0xFFFF; } return static_cast<uint16_t>(this->_memRead(addr, 2)); }
-uint32_t Sh2::readLong(uint32_t addr)  { if(this->ubc.data) return this->_ubcRead(addr, 4); if(accessErrs(addr, 4)) this->_addressError(addr, 4, "longword read", this->_aeLate(addr, 4, false)); if(this->isInternalReg(addr)){ if(this->_isInternalCounter(addr)) this->readInternalReg = true; return this->readInternal(addr, 4); }    return this->_memRead(addr, 4); }
+uint8_t Sh2::readByte(uint32_t addr)  { if(this->aeNext) this->_aeNextAccess(); if(this->ubc.data) return static_cast<uint8_t>(this->_ubcRead(addr, 1)); if(accessErrs(addr, 1)) this->_addressError(addr, 1, "byte read", this->_aeLate(addr, 1, false)); if(this->isInternalReg(addr)){ if(this->_isInternalCounter(addr)) this->readInternalReg = true; return this->readInternal(addr, 1) & 0xFF; }   return static_cast<uint8_t>(this->_memRead(addr, 1)); }
+uint16_t Sh2::readWord(uint32_t addr)  { if(this->aeNext) this->_aeNextAccess(); if(this->ubc.data) return static_cast<uint16_t>(this->_ubcRead(addr, 2)); if(accessErrs(addr, 2)) this->_addressError(addr, 2, "word read", this->_aeLate(addr, 2, false)); if(this->isInternalReg(addr)){ if(this->_isInternalCounter(addr)) this->readInternalReg = true; return this->readInternal(addr, 2) & 0xFFFF; } return static_cast<uint16_t>(this->_memRead(addr, 2)); }
+uint32_t Sh2::readLong(uint32_t addr)  { if(this->aeNext) this->_aeNextAccess(); if(this->ubc.data) return this->_ubcRead(addr, 4); if(accessErrs(addr, 4)) this->_addressError(addr, 4, "longword read", this->_aeLate(addr, 4, false)); if(this->isInternalReg(addr)){ if(this->_isInternalCounter(addr)) this->readInternalReg = true; return this->readInternal(addr, 4); }    return this->_memRead(addr, 4); }
 
 // this.writeOnWrap marks that the loop pass touched memory: if it wrote, it is NOT
 // an idle loop (it moves state forward outside the registers), so it is not skipped.
 // Writes from THIS CPU write a line of its cache that holds the address (_memWrite), and those to the purge area
 // clear the mirrored line. Those from the OTHER CPU and from the DMA reach no line: that non-coherence is what
 // saves the SF Alpha's slave (see the constructor).
-void Sh2::writeByte(uint32_t addr, uint32_t value) { if(this->ubc.data) this->_ubcCycle(addr, 1, true, false, false, value & 0xFF); if(accessErrs(addr, 1) && !isSdramMode(addr)) this->_addressError(addr, 1, "byte write", this->_aeLate(addr, 1, true)); this->writeOnWrap = true; if(this->isInternalReg(addr)) this->writeInternal(addr, value, 1); else this->_memWrite(addr, value & 0xFF, 1); }
-void Sh2::writeWord(uint32_t addr, uint32_t value) { if(this->ubc.data) this->_ubcCycle(addr, 2, true, false, false, value & 0xFFFF); if(accessErrs(addr, 2) && !isSdramMode(addr)) this->_addressError(addr, 2, "word write", this->_aeLate(addr, 2, true)); this->writeOnWrap = true; if(this->isInternalReg(addr)) this->writeInternal(addr, value, 2); else this->_memWrite(addr, value & 0xFFFF, 2); }
-void Sh2::writeLong(uint32_t addr, uint32_t value) { if(this->ubc.data) this->_ubcCycle(addr, 4, true, false, false, value); if(accessErrs(addr, 4) && !isSdramMode(addr)) this->_addressError(addr, 4, "longword write", this->_aeLate(addr, 4, true)); this->writeOnWrap = true; if(this->isInternalReg(addr)) this->writeInternal(addr, value, 4); else this->_memWrite(addr, value, 4); }
+void Sh2::writeByte(uint32_t addr, uint32_t value) { if(this->aeNext) this->_aeNextAccess(); if(this->ubc.data) this->_ubcCycle(addr, 1, true, false, false, value & 0xFF); if(accessErrs(addr, 1) && !isSdramMode(addr)) this->_addressError(addr, 1, "byte write", this->_aeLate(addr, 1, true)); this->writeOnWrap = true; if(this->isInternalReg(addr)) this->writeInternal(addr, value, 1); else this->_memWrite(addr, value & 0xFF, 1); }
+void Sh2::writeWord(uint32_t addr, uint32_t value) { if(this->aeNext) this->_aeNextAccess(); if(this->ubc.data) this->_ubcCycle(addr, 2, true, false, false, value & 0xFFFF); if(accessErrs(addr, 2) && !isSdramMode(addr)) this->_addressError(addr, 2, "word write", this->_aeLate(addr, 2, true)); this->writeOnWrap = true; if(this->isInternalReg(addr)) this->writeInternal(addr, value, 2); else this->_memWrite(addr, value & 0xFFFF, 2); }
+void Sh2::writeLong(uint32_t addr, uint32_t value) { if(this->aeNext) this->_aeNextAccess(); if(this->ubc.data) this->_ubcCycle(addr, 4, true, false, false, value); if(accessErrs(addr, 4) && !isSdramMode(addr)) this->_addressError(addr, 4, "longword write", this->_aeLate(addr, 4, true)); this->writeOnWrap = true; if(this->isInternalReg(addr)) this->writeInternal(addr, value, 4); else this->_memWrite(addr, value, 4); }
 
 // The SCI's registers (offsets from H'FFFFFE00) and the bits the transmitter uses: SH7604 hardware
 // manual, section 13.2, table 13.2 (p. 335) for the addresses, 13.2.5 SMR (p. 336), 13.2.6 SCR
@@ -2181,7 +2271,73 @@ uint32_t Sh2::readInternal(uint32_t addr, uint32_t size)
 			(b[(off + 2) & 0x1FF] << 8) | b[(off + 3) & 0x1FF]));
 	}
 
-	// ---------- On-chip peripherals: write ----------
+	// ---------- What a debugger reads of the CPU's own areas (#449) ----------
+// The cache's address and data arrays (partitions 011 and 110, table 7.3) and the on-chip modules from H'FFFFFE00.
+bool Sh2::peekable(uint32_t addr) const
+{
+	const uint32_t part = addr >> 29;
+	return part == PART_ADDRESS_ARRAY || part == PART_DATA_ARRAY || addr >= ONCHIP_PERIPHERAL_BASE;
+}
+
+// The byte a program's read of `addr` would give, with nothing changed: the registers readInternal makes, TEMP's
+// path for FRC and FICR (the caller keeps `temp`, from frt.temp, along a run of bytes read upper first), CCR as the
+// write that is landing leaves it, and SSR with the characters that ended by now taken.
+uint8_t Sh2::peekByte(uint32_t addr, uint8_t& temp) const
+{
+	const uint32_t part = addr >> 29;
+	if(part == PART_DATA_ARRAY) return static_cast<uint8_t>(this->_arrayRead(addr & CACHE_ARRAY_MASK, 1));
+	if(part == PART_ADDRESS_ARRAY) return static_cast<uint8_t>(this->_addressArrayRead(addr, 1));
+	const uint32_t off = addr & 0x1FF;
+	const auto& b = this->internalRegs;
+	// A long register's byte at its offset, big-endian.
+	auto byteOf = [off](uint32_t v) -> uint8_t { return static_cast<uint8_t>(v >> (8 * (3 - (off & 3)))); };
+	if(off == FRT_FRCH || off == FRT_FICRH) { temp = b[off + 1]; return b[off]; }
+	if(off == FRT_FRCL || off == FRT_FICRL) return temp;
+	if(off == FRT_OCRH || off == FRT_OCRL) return static_cast<uint8_t>(this->_readOcr(off));
+	// A read of CCR waits for a write that is landing (7.11.2), which also leaves CP at 0.
+	if(off == CCR_OFF) return static_cast<uint8_t>(b[CCR_OFF] & ~CCR_CP);
+	if(off == SCI_SSR)
+	{
+		// _sciPutToDay's end of the character in TSR, on a copy: TDR's, if written, is loaded (TDRE up, TEND down) and
+		// may have ended too; else TEND.
+		uint8_t ssr = b[SCI_SSR];
+		if(this->sci.tsrUntil != 0 && this->cycles >= this->sci.tsrUntil)
+		{
+			if(!(ssr & SSR_TDRE) && (b[SCI_SCR] & SCR_TE))
+			{
+				ssr = static_cast<uint8_t>((ssr | SSR_TDRE) & ~SSR_TEND);
+				if(this->cycles >= this->sci.tsrUntil + this->sci.cyclesChar) ssr |= SSR_TEND;
+			}
+			else ssr |= SSR_TEND;
+		}
+		return ssr;
+	}
+	if(off >= 0x180 && off <= 0x1B3) return byteOf(this->_dmacValue(off));
+	if(off >= 0x1E0 && off <= 0x1E3) return byteOf(this->bcr1);
+	if(off == 0xE0 || off == 0xE1)
+	{
+		const uint32_t icr = 0x8000 | (b[0xE0] & 0x01 ? 0x0100 : 0) | (b[0xE1] & 0x01);
+		return static_cast<uint8_t>(off == 0xE0 ? icr >> 8 : icr);
+	}
+	if(off >= 0x100 && off < 0x140)
+	{
+		// The divider's registers and their mirrors at 120H, as readInternal's switch picks them.
+		switch(off & ~0x23u)
+		{
+			case 0x100: return byteOf(this->divu.dvsr);
+			case 0x104: return byteOf(this->divu.dvdntl);
+			case 0x108: return byteOf(this->divu.dvcr);
+			case 0x10C: return byteOf(this->divu.vcrdiv);
+			case 0x110: return byteOf(this->divu.dvdnth);
+			case 0x114: return byteOf(this->divu.dvdntl);
+			case 0x118: return byteOf(this->divu.dvdntuh);
+			case 0x11C: return byteOf(this->divu.dvdntul);
+		}
+	}
+	return b[off];
+}
+
+// ---------- On-chip peripherals: write ----------
 	void Sh2::writeInternal(uint32_t addr, uint32_t value, uint32_t size)
 	{
 		const uint32_t off = (addr & 0x1FF);
@@ -2548,7 +2704,7 @@ uint32_t Sh2::readInternal(uint32_t addr, uint32_t size)
 
 	// Full value (32 bits) of the DMAC register that contains the offset.
 // ---- from fix_f.cpp.txt ----
-uint32_t Sh2::_dmacValue(uint32_t off)
+uint32_t Sh2::_dmacValue(uint32_t off) const
 	{
 		switch(off & ~0x3)
 		{
@@ -2775,121 +2931,84 @@ uint32_t Sh2::_dmacValue(uint32_t off)
 		this->_onchipLines();
 	}
 
-	// DIVU: 32/32 division (triggered by writing DVDNT). Quotient -> DVDNTL/DVDNT,
-	// remainder -> DVDNTH. Truncates toward zero, same as the HW.
-	void Sh2::divide32(int32_t dividend)
+	// The DIVU's datapath, the two divisions' (#519). The 32/32 division is the 64/32 one on DVDNT sign-extended: a
+	// DVDNT write puts the value in DVDNTL and its sign in all of DVDNTH (10.2.2, p. 290; 10.2.5, p. 291), and the
+	// console's run of #519 read DVDNT and DVDNTL equal after every division.
+	//
+	// Overflow: a divisor of 0, or the dividend's magnitude in ones' complement (the dividend itself when positive,
+	// ~dividend when negative) at or past 2^31 times the divisor's magnitude. The manual says the results fall
+	// outside what signed 32-bit values can represent, and two negatives with the maximum quotient and a remainder
+	// (10.3.3, p. 293); the console's run (sh2_divu, 08-12-2026, folder `B-519 divu 83546f0`, all 15 rows, its SUM
+	// 571865D6) disagrees at three points, and this rule gives all three:
+	// - 2^31 / -1 in 64/32 overflows, though its quotient, -2^31, fits;
+	// - H'80000000 / -1 in 32/32 doesn't, though its quotient, 2^31, doesn't fit: it wraps to H'80000000,
+	//   remainder 0;
+	// - two negatives whose quotient is H'7FFFFFFF with a remainder don't overflow.
+	// Where this rule and Mednafen's (a quotient-range test with the second point as an exception) disagree, a
+	// negative 64/32 dividend of exactly -2^31 times a positive divisor, the console sides with this rule: its run of
+	// sh2_divu_edges (08-12-2026, folder `C-519 divuedges 977b98f`, SUM 95983909) left -2^31 / 1, -2^32 / 2 and
+	// -2^33 / 4 at OVF 0, quotient H'80000000, remainder 0.
+	//
+	// On an overflow the unit runs DIVU_OVERFLOW_STEPS non-restoring steps on the 64-bit dividend, the divisor
+	// aligned to its high word: subtract the divisor when the partial result's sign is the divisor's, add it when
+	// not, then shift left by one with the quotient bit (1 when the new sign is the divisor's) into bit 0. DVDNTH is
+	// the high word that leaves, and DVDNTL its low word with OVFIE at 1 (the console: FFFFFFFE, FFFFFFFC and
+	// 0000000A on the rows that overflowed, 00000003 for 2^32 / -1 with OVFIE 1). The steps are Mednafen's
+	// DIVU64_Partial's (emu/CREDITS.md); the console is what checked them.
+	// A divisor of 0 goes through the same steps: sh2_divu_edges' rows 23-26 (64/32 and 32/32, OVFIE 0 and 1) gave
+	// on the console the values they leave.
+	void Sh2::_divide(uint64_t dividend)
 	{
-		const int32_t divisor = this->divu.dvsr;
-		if(divisor == 0)
+		const uint32_t divisor = this->divu.dvsr;
+		const bool dividendNegative = (dividend >> 63) != 0;
+		const bool divisorNegative = (divisor >> 31) != 0;
+		const uint64_t ones = dividendNegative ? ~dividend : dividend;
+		// H'80000000's magnitude is 2^31: in 64 bits it doesn't wrap.
+		const uint64_t magnitude = divisorNegative ? static_cast<uint64_t>(~divisor) + 1 : divisor;
+
+		if(divisor != 0 && (ones >> DIVU_QUOTIENT_BITS) < magnitude)
 		{
-			// Division by zero: saturates and uses the dividend's 3 high bits for DVDNTH.
-			if(dividend & 0x80000000)
-			{
-				this->divu.dvdntl = 0x80000000 | 0;
-				this->divu.dvdnth = (0xFFFFFFFC | ((static_cast<uint32_t>(dividend) >> 29) & 0x3)) | 0;
-			}
-			else
-			{
-				this->divu.dvdntl = 0x7FFFFFFF;
-				this->divu.dvdnth = (static_cast<uint32_t>(dividend) >> 29) | 0;
-			}
-			this->_divOverflow();
-		}
-		else if(dividend == INT32_MIN && divisor == -1)
-		{
-			// H'80000000 / -1: the one 32/32 quotient outside signed 32 bits, 2^31, an overflow to the plus side
-			// (10.3.3, p. 293; #519). The host's division would trap on it. DVDNTL takes the maximum value, as the
-			// manual says for OVFIE at 0 (table 10.2, p. 294).
-			//? With OVFIE at 1 table 10.2 says DVDNTL holds the operation's result "until overflow generation is
-			//? detected", and DVDNTH holds it in both cases: neither value is stated. DVDNTL is the maximum value in
-			//? both cases, as divide64's overflows, and DVDNTH the remainder, 0, until the console probe of #519
-			//? (sdk/tests/sh2_divu) shows them.
-			this->divu.dvdntl = DIVU_DVDNTL_PLUS;
-			this->divu.dvdnth = 0;
-			this->_divOverflow();
+			// No overflow. -2^63 always overflows above (its ~ is 2^63-1), so the host's division can't trap on
+			// -2^63 / -1. Both truncate toward zero, as the console's rows that fit. A quotient of 2^31 (a negative
+			// dividend of exactly 2^31 times a negative divisor) wraps to H'80000000, as the console's 32/32 row.
+			const int64_t a = static_cast<int64_t>(dividend);
+			const int64_t b = static_cast<int32_t>(divisor);
+			this->divu.dvdntl = static_cast<uint32_t>(a / b);
+			this->divu.dvdnth = static_cast<uint32_t>(a % b);
 		}
 		else
 		{
-			const int32_t d = dividend;
-			this->divu.dvdntl = (d / divisor) | 0;   // the | 0 truncates toward zero
-			this->divu.dvdnth = (d % divisor) | 0;
+			const uint64_t aligned = static_cast<uint64_t>(divisor) << 32;
+			uint64_t partial = dividend;
+			bool sign = dividendNegative;
+			for(int32_t step = 0; step < DIVU_OVERFLOW_STEPS; step++)
+			{
+				partial = (sign == divisorNegative) ? partial - aligned : partial + aligned;
+				sign = (partial >> 63) != 0;
+				partial = (partial << 1) | ((sign == divisorNegative) ? 1u : 0u);
+			}
+			this->divu.dvdnth = static_cast<uint32_t>(partial >> 32);
+			if(this->divu.dvcr & DVCR_OVFIE) this->divu.dvdntl = static_cast<uint32_t>(partial);
+			else this->divu.dvdntl = (dividendNegative != divisorNegative) ? DIVU_DVDNTL_MINUS : DIVU_DVDNTL_PLUS;
+			this->_divOverflow();
 		}
 		this->divu.dvdntul = this->divu.dvdntl;
 		this->divu.dvdntuh = this->divu.dvdnth;
 	}
 
-	// DIVU: 64/32 division (triggered by writing DVDNTL). The dividend is
-	// DVDNTH:DVDNTL, signed. Quotient -> DVDNTL, remainder -> DVDNTH.
+	// DIVU: 32/32 division (triggered by writing DVDNT): the dividend sign-extended into DVDNTH. Quotient -> DVDNTL
+	// (DVDNT reads it), remainder -> DVDNTH.
+	void Sh2::divide32(int32_t dividend)
+	{
+		this->_divide(static_cast<uint64_t>(static_cast<int64_t>(dividend)));
+	}
+
+	// DIVU: 64/32 division (triggered by writing DVDNTL). The dividend is DVDNTH:DVDNTL, signed, put together
+	// unsigned (in C++17 a signed shift of DVDNTH's bit 31 into bit 63 is undefined). Quotient -> DVDNTL,
+	// remainder -> DVDNTH.
 	void Sh2::divide64(int32_t low)
 	{
-		const int32_t divisor = this->divu.dvsr;
-		// Put together unsigned: in C++17 a signed shift of DVDNTH's bit 31 into bit 63 is undefined (#519).
-		const int64_t dividend = static_cast<int64_t>((static_cast<uint64_t>(this->divu.dvdnth) << 32)
-			| static_cast<uint32_t>(low));
-
-		if(divisor == 0)
-		{
-			this->divu.dvdntl = (this->divu.dvdnth & 0x80000000) ? (0x80000000 | 0) : 0x7FFFFFFF;
-			this->divu.dvdnth = (this->divu.dvdnth << 3) | 0;
-			this->_divOverflow();
-		}
-		else if(dividend == INT64_MIN && divisor == -1)
-		{
-			// -2^63 / -1: the quotient, 2^63, overflows to the plus side (10.3.3, p. 293; #519), and int64_t can't
-			// hold it (the host's division would trap). The registers are the next branch's, the plus side's.
-			this->divu.dvdntl = DIVU_DVDNTL_PLUS;
-			this->divu.dvdnth = 0xFFFFFFFE | 0;
-			this->_divOverflow();
-		}
-		else
-		{
-			int64_t q = dividend / static_cast<int64_t>(divisor);   // BigInt also truncates toward zero
-			int64_t r = dividend % static_cast<int64_t>(divisor);
-			if(q > DIVU_QUOTIENT_MAX)
-			{
-				this->divu.dvdntl = 0x7FFFFFFF;
-				this->divu.dvdnth = 0xFFFFFFFE | 0;
-				this->_divOverflow();
-			}
-			else if((q >> 32) < -1)
-			{
-				this->divu.dvdntl = 0x80000000 | 0;
-				this->divu.dvdnth = 0xFFFFFFFE | 0;
-				this->_divOverflow();
-			}
-			else if(q < DIVU_QUOTIENT_MIN)
-			{
-				// #519: the rest of the minus side, -2^32 to -2^31-1 (2^32 / -1 among them), is outside signed 32 bits
-				// too and overflows (10.3.3, p. 293): the branch above only took the quotients below -2^32. With OVFIE
-				// at 0 DVDNTL takes the minimum value (table 10.2, p. 294).
-				//? With OVFIE at 1 table 10.2 says DVDNTL holds the operation's result "until overflow generation is
-				//? detected", and DVDNTH holds it in both cases: neither value is stated, so they stay what the native
-				//? gave before #519 (the quotient's low 32 bits, the remainder) until the console probe of #519
-				//? (sdk/tests/sh2_divu) shows them.
-				this->divu.dvdntl = (this->divu.dvcr & DVCR_OVFIE) ? static_cast<uint32_t>(static_cast<int32_t>(q))
-					: DIVU_DVDNTL_MINUS;
-				this->divu.dvdnth = static_cast<int32_t>(r) | 0;
-				this->_divOverflow();
-			}
-			else if(dividend < 0 && divisor < 0 && q == DIVU_QUOTIENT_MAX && r != 0)
-			{
-				// The manual's other overflow: divide two negatives and the quotient becomes the largest
-				// value, with a negative remainder (10.3.3, p. 293), though the truncated quotient
-				// fits. To the plus side: DVDNTL is the maximum value, the quotient itself.
-				//? DVDNTH, and DVDNTL with OVFIE at 1, aren't stated (table 10.2, p. 294): they stay the quotient and
-				//? the remainder until the console probe of #519 (sdk/tests/sh2_divu) shows them.
-				this->divu.dvdntl = static_cast<int32_t>(q) | 0;
-				this->divu.dvdnth = static_cast<int32_t>(r) | 0;
-				this->_divOverflow();
-			}
-			else
-			{
-				this->divu.dvdntl = static_cast<int32_t>(q) | 0;
-				this->divu.dvdnth = static_cast<int32_t>(r) | 0;
-			}
-		}
-		this->divu.dvdntul = this->divu.dvdntl;
-		this->divu.dvdntuh = this->divu.dvdnth;
+		this->_divide((static_cast<uint64_t>(this->divu.dvdnth) << 32) | static_cast<uint32_t>(low));
 	}
 // ---- from fix_g.cpp.txt ----
 // step()'s three parts go into step() inline, so the interpreter's step is one function as it was before #56;
@@ -3023,6 +3142,7 @@ SH2_STEP_INLINE int32_t Sh2::_stepBegin(StepFrame& frame)
 	{
 		this->_addressError(pcBefore, 2, "instruction fetch", AE_LATE_NOW);
 		this->aeLate = 0;
+		this->aeNext = false;
 		this->_takeAddressErrors();
 		const uint32_t cost = (uint32_t)(this->cycles - frame.cyclesStart);
 		if(cost > 1)

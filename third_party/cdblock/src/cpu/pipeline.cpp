@@ -24,8 +24,11 @@ constexpr unsigned KIND_SHIFT = 5, MULTIPLIER_SHIFT = 7, LOADS_SHIFT = 10;
 constexpr unsigned PLAIN = 0, CONDITIONAL = 1, TRAP = 2;
 // The multiplier (Programming Manual Figures 7.14 and 7.45 to 7.52). An instruction reaches it in
 // a data access stage, which ends no sooner than the multiply before it: MULS, MULU and MAC.W keep
-// the multiplier for three states past their access. Unconfirmed on a console but for MULS.W back
-// to back.
+// the multiplier for three states past their access. MULS.W's and MULU.W's three are the manual's
+// (Software Manual REJ09B0171-0500O p. 465, Figures 7.56 and 7.57), and a console's for MULS.W back
+// to back; STS waits for them and STS.L a state longer (pp. 469-470).
+// //? MAC.W: p. 440 says the multiplier runs two states past the last MA and Figure 7.23 draws two,
+// Figures 7.24 and 7.25 draw three. Three is kept.
 // - MULTIPLY: MULS and MULU. The access is a stage of one state without a bus cycle.
 // - MULTIPLY_MEMORY: MAC.W, whose second read is the access.
 // - REGISTER: STS and LDS between MACH or MACL and a register, and CLRMAC. As MULTIPLY's stage.

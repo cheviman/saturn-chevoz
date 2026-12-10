@@ -139,6 +139,8 @@ public:
 
     void writeRegister(std::uint32_t offset, std::uint32_t value);
     std::uint32_t readRegister(std::uint32_t offset);
+    // What a read of the port would give, with V and the data address left as they are (#449, the debugging core).
+    std::uint32_t peekRegister(std::uint32_t offset) const;
 
     // Register write handlers
     void _writeControl(std::uint32_t val);
@@ -177,6 +179,8 @@ public:
     void _dspDma08(std::uint32_t inst);
     std::uint32_t _readCounterMd(std::uint32_t inst);
     void _dmaToBus(std::uint32_t inst, std::uint32_t count);
+    void _dmaFromBus(std::uint32_t inst, std::uint32_t count);
+    std::uint32_t _dmaReadStep(std::uint32_t inst, std::uint32_t start);
 };
 
 } // namespace saturn

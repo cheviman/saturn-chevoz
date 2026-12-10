@@ -1,9 +1,9 @@
 /**
  *    Name:         machine.cpp
  *    Description:  The emulated console as one machine (machine.h), moved out of headless.cpp as it was (#261).
- *    Version:      0.4.8
+ *    Version:      0.4.9
  *    Created:      29-11-2026
- *    Modified:     07-12-2026 (#515: the SH-2s' segments end at every SCSP sample)
+ *    Modified:     09-12-2026 (#485: the sound side on the 68000's own clock, its samples where that clock puts them)
  *    Author:       Sebastian Toyos
  */
 
@@ -58,7 +58,7 @@ namespace machine
 	static uint32_t historyPcWritten = 0;
 
 	static const int32_t HZ_AUDIO = 44100;
-	static const int32_t HZ_M68K = HZ_AUDIO * 256;
+	static const int32_t HZ_M68K = HZ_AUDIO * SystemBus::SCSP_M68K_CYCLES_PER_SAMPLE;
 
 
 	// The field in progress (#197): its lines and its SH-2 cycles, from the bus (latchFieldTiming) as the frame
@@ -81,7 +81,6 @@ namespace machine
 	}
 
 	static const int32_t CD_SECTORS_PER_SEC = 150;
-	static double remainderSamples = 0;
 	static double remainder68k = 0;
 	bool m68kDied = false;
 
@@ -90,12 +89,13 @@ namespace machine
 	bool scspSampleGrain = true;
 
 	// The SH-2 cycles from the clock's position to the SCSP's next sample: the cycle at which advancePeripherals's
-	// count of samples reaches the next whole one. At least 1, so a remainder the doubles left a hair short of a whole
-	// sample ends in a 1-cycle segment and not in an empty one.
+	// count of the 68000's clock reaches the sample's end (the chip's samples are on that clock since #485). At least 1,
+	// so a remainder the doubles left a hair short of a whole sample ends in a 1-cycle segment and not in an empty one.
 	static int64_t cyclesToNextSample()
 	{
 		const double hz = static_cast<double>(bus.clockHz());
-		const double cycles = std::ceil((1.0 - remainderSamples) * hz / HZ_AUDIO);
+		const double left68k = static_cast<double>(SystemBus::SCSP_M68K_CYCLES_PER_SAMPLE - bus.scsp.phase68k) - remainder68k;
+		const double cycles = std::ceil(left68k * hz / HZ_M68K);
 		return std::max<int64_t>(1, static_cast<int64_t>(cycles));
 	}
 
@@ -195,8 +195,8 @@ namespace machine
 	// event. One event per audio sample would be 735 per frame, more cuts than the 281
 	// chunks we came here precisely to remove; and audio does not depend on the exact cycle.
 	//
-	// The fractional accumulators (remainderSamples, remainder68k, and the internal cd.accum) make sure
-	// nothing is lost between segments: it is the same reason they existed before.
+	// The fractional accumulators (remainder68k, and the internal cd.accum) make sure nothing is lost between segments:
+	// it is the same reason they existed before. The chip's samples are counted on the 68000's clock (#485), not apart.
 	// SNDON's reset of the sound CPU (#173). The SMPC's manual: the 68000 is held in reset at power on and
 	// begins execution via a power-on vector from the SNDON command (ST-169-R1 p. 3, Table 1.1), when the command ends
 	// (30 us at least, p. 25). It used to be applied only at the start of the next frame, and until then the
@@ -299,7 +299,6 @@ namespace machine
 		fieldCycles = 0;
 		masterAhead = 0;
 		slaveAhead = 0;
-		remainderSamples = 0;
 		remainder68k = 0;
 		m68kDied = false;
 
@@ -342,10 +341,7 @@ namespace machine
 		// the clock CKCHG320/CKCHG352 set for the region (#197; before, a field's share at 60000/1001 or 50 Hz).
 		const double hz = static_cast<double>(bus.clockHz());
 
-		remainderSamples += (double)cycles * HZ_AUDIO / hz;
-		int32_t samples = (int32_t)std::floor(remainderSamples);
-		remainderSamples -= samples;
-
+		// The sound side's clock: the 68000's cycles these SH-2 cycles last, the chip's samples among them (#485).
 		remainder68k += (double)cycles * HZ_M68K / hz;
 		int32_t cycles68k = (int32_t)std::floor(remainder68k);
 		remainder68k -= cycles68k;
@@ -355,6 +351,7 @@ namespace machine
 		// sequencer saw impossible states at the end of a stream.
 		bus.cdTick((double)cycles * CD_SECTORS_PER_SEC / hz);
 		bus.cdBoardRun(cycles);   // the CD block's SH-1 board, when there is one (#465)
+		bus.rtcTick(cycles);   // the RTC counts the same emulated time (#563); before smpcTick, see rtcTick
 		bus.smpcTick(cycles);   // the SMPC command takes time: see bus.smpcTick
 		if(bus.smpcSystemResetDue) { systemReset(); return false; }
 		if(bus.smpcVdpResetDue) { bus.smpcVdpResetDue = false; vdpPowerOn(); }
@@ -370,10 +367,8 @@ namespace machine
 		// Hanging it off the 68k left MUTE everything the SCSP does on its own: the envelopes in progress
 		// froze and CD audio -which comes in through EXTS and does not go through the 68000- did not play.
 		// The SCSP's internal DMA steals memory cycles from the 68000, which executes from the sound
-		// RAM: while it runs, the sound CPU advances less.
+		// RAM: while it runs, the sound CPU advances less (scspRun takes that share a sample at a time, #485).
 		bool withSound = (m68k != nullptr) && bus.smpcSoundOn;
-		if(withSound && bus.scsp.dmaRemaining > 0)
-			cycles68k = (int32_t)std::floor((double)cycles68k * (1.0 - bus.scsp.dmaFrac));
 
 		auto run68k = [&](int32_t c) {
 			if(!withSound || !m68k) return;
@@ -388,7 +383,9 @@ namespace machine
 		// htmlsaturn's try of 27-07-2026 (interleaving per sample) dropped Sega Rally's health.mjs from 80% image and
 		// 230 colours to 28% and 144 and was reverted without a cause found; the ten games' A/B of #289 says what
 		// the native's does (the commit that brings it).
-		bus.scspRun(static_cast<uint32_t>(samples), cycles68k, run68k);
+		// Each sample at the 68000's cycle its clock gives it (#485), not where this segment starts: the segment's
+		// cuts are the SH-2 side's, and the sound side's state may not follow them.
+		bus.scspRun(cycles68k, run68k);
 		return true;
 	}
 
@@ -525,7 +522,6 @@ namespace machine
 		if(biosLoaded) vdp2->configureResolution();   // cfgVideo is always null in the headless
 
 		bus.cdPeriodic();
-		bus.rtcTick();
 		framesEmulated++;
 	}
 
@@ -940,7 +936,6 @@ namespace machine
 		slaveAhead = 0;
 		REGIONS_ntsc = RegionInfo();
 		REGIONS_pal = RegionInfo();
-		remainderSamples = 0;
 		remainder68k = 0;
 		m68kDied = false;
 		built = false;
@@ -996,7 +991,6 @@ namespace machine
 		s.require(fieldCycles >= 0, "field's cycles");
 		s.io(masterAhead);
 		s.io(slaveAhead);
-		s.io(remainderSamples);
 		s.io(remainder68k);
 		s.io(m68kDied);
 		s.ioFixed(pcHistory, "master PC history");

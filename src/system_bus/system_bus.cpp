@@ -1,9 +1,9 @@
 /**
  *    Name:         system_bus.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.3.10
+ *    Version:      0.3.11
  *    Created:      17-11-2026
- *    Modified:     08-12-2026 (#286: the transfers the SCU's DMA refuses, and the indirect entry that holds it)
+ *    Modified:     09-12-2026 (#485: the sound side on the 68000's own clock, scspRun)
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -292,8 +292,8 @@ saturn::SystemBus::SystemBus() {
     areaCode = SMPC_AREA_NA;
     // RTC (SMPC clock): it is an EMULATED clock, the console's own, same as the
     // hardware's (which has its crystal and its battery). The host is NOT asked for the
-    // time: `rtcMs` is the console's time and it advances with EMULATED TIME, one
-    // frame at a time from the loop (see rtcTick).
+    // time: `rtcMs` is the console's time and it advances with EMULATED TIME, with
+    // each segment the loop runs (see rtcTick).
     //? This used to call new Date() on every INTBACK read. Two problems:
     //? (1) the boot was NOT DETERMINISTIC -> at the same cycles, two runs
     //? gave different states, and that made two agents measure opposite things
@@ -302,7 +302,7 @@ saturn::SystemBus::SystemBus() {
     //? the cycles: for the console, time jumped.
     //ok, 16-07-2026
     rtcMs = 820497600000; // JS value Date.UTC(1996, 0, 1, 12, 0, 0), 01/01/1996 12:00 UTC; was 0 (1970) (#66)
-    rtcRemainderMs = 0.0;                            // fractional frame accumulator
+    rtcRemainderMs = 0.0;                            // ms not yet a whole one
 
     // --- SCSP (sound chip): registers + timers + interrupts ---
     scspRam.fill(0); // SCSP registers (0x000-0xFFF)
@@ -316,6 +316,8 @@ saturn::SystemBus::SystemBus() {
     scsp.dmaInProgress = false;
     scsp.dmaRemaining = 0;
     scsp.dmaFrac = 0.0;
+    scsp.phase68k = 0;
+    scsp.stealFrac = 0.0;
     reset68k = false;      // the loop resets the 68k when the BIOS turns it on
 
     // SCSP audio engine: 32 PCM synthesis slots over scspRam + soundRam.
@@ -419,14 +421,9 @@ bool saturn::SystemBus::isPal() const
 	return (this->areaCode & SMPC_AREA_MASK_PAL) != 0;
 }
 
-// Advances the console clock ONE FRAME of EMULATED time. The loop calls it once
-// per frame, so the RTC runs at the Saturn's pace and not the browser's: if the
-// emulator runs slow, the clock runs slow; in turbo, it runs fast. Same as the hardware.
-// NTSC = 1000/59.94006 = 16.6833 ms per frame; PAL = 1000/50 = exactly 20 ms.
-// The fractional remainder is accumulated so as not to lose ~0.4 s every 10 minutes.
 // ==== smpcTick: hand port (bus.js 605-640, its chunk was lost)
 // Clears SF and fires the interrupt when the SMPC command has served its time.
-// The loop calls it once per frame (same as rtcTick).
+// The loop calls it with every segment, as it does rtcTick.
 // The command's EFFECT (SNDON, CKCHG, INTBACK...) was already applied when it was written; the only thing
 // that waits here is the SIGNALING, which is what the game looks at. It is the same split as
 // the CD block: HLE with latency. That is why the descriptor only keeps `remaining`: it used to carry
@@ -489,17 +486,25 @@ void saturn::SystemBus::smpcTick(int64_t cycles)
 	if(withIrq) this->_scuIrq(7, 8, 0x47);
 }
 
-//ok, 16-07-2026
-void saturn::SystemBus::rtcTick()
+// Milliseconds in a second.
+static constexpr int64_t MS_PER_S = 1000;
+
+// Advances the console's clock by `cycles` SH-2 cycles of EMULATED time, at the clock in force (clockHz()). The loop
+// calls it with each segment it runs, before smpcTick: a SYSRES there powers the console on again and keeps rtcMs and
+// rtcRemainderMs. A field so adds the cycles it takes, 263 lines of 1708 or 1820 on NTSC and 313 on PAL (#563; before,
+// 1001/60 ms or 20 ms a field, 0.19 % slow against the 16.715 ms of NTSC's 449,204 cycles at 26.8741 MHz).
+// The console's RTC is the SMPC's: it counts up a second at a time (ST-169-R1 p. 19) and keeps counting with the main
+// power off, on its battery (p. 3, Table 1.2), so it runs on a time base of its own, not on the CPU's. The native has
+// no other time than the cycles: it ties both to their nominal rates, so a program can time one by the other.
+// The sum is taken in Hz-ths of a millisecond, which are whole numbers: a field that ends on a whole millisecond reads
+// it (a sum of doubles read one less at PAL 320's field 125). rtcRemainderMs stays in ms and rounds back to them.
+//ok, 09-12-2026
+void saturn::SystemBus::rtcTick(int64_t cycles)
 {
-	double msPerFrame = this->isPal() ? 20.0 : (1001000.0 / 60000.0);   // 16.68333... ms
-	this->rtcRemainderMs += msPerFrame;
-	int64_t integers = static_cast<int64_t>(std::floor(this->rtcRemainderMs));
-	if (integers > 0)
-	{
-		this->rtcMs += integers;
-		this->rtcRemainderMs -= static_cast<double>(integers);
-	}
+	const int64_t hz = this->clockHz();
+	const int64_t units = std::llround(this->rtcRemainderMs * static_cast<double>(hz)) + cycles * MS_PER_S;
+	this->rtcMs += units / hz;
+	this->rtcRemainderMs = static_cast<double>(units % hz) / static_cast<double>(hz);
 }
 
 // The console's time, as a Date (in UTC: the Saturn's RTC has no time zone,
@@ -4523,12 +4528,27 @@ uint32_t SystemBus::_scspTimWritten(uint32_t base, uint32_t off, uint32_t val, i
 // release 10H: 40H at full level in decay 2, 60H at the key off, 61H 1005 samples later, 62H at 2030),
 // the layout MAME reads. The native gives its own envelope's segment and level there, so the disc reads the
 // native's tables as it reads the console's rates.
-void SystemBus::_scspRefreshCa()   //ok, 26-11-2026
+//
+// A SLOT WHOSE RELEASE HAS ENDED READS CA 0 (#517). sdk/tests/sound_ca 0.1.0 on the console (08-12-2026, US Model 2,
+// SAROO folder "E-403 soundca 83546f0", built from 83546f08): slot 1 played until CA was 2, was keyed off with RR 1FH
+// and read 8 ticks of timer A later (1,792 to 2,048 samples, the release long over), with MSLC on slot 1 since before
+// the key off, so the read is slot 1's and no other slot's: CA 0, where a phase that ran on would give 2 and the
+// native's, which stops where the release ended (the engine skips an off slot), gave 2. #291's disc agrees: slot 0,
+// keyed off by the BIOS long before, reads 007F on the console. ST-077-R2 p. 20: at 3FFH in its release "the sound
+// generator does not access memory"; p. 89 says nothing of an idle slot's CA. The rule is taken on the read, not by
+// clearing the phase: a key on sets the phase to 0 anyway (_keyOn), so nothing else sees the difference.
+//? CA while the release still sounds isn't measured: the native gives the phase that runs on. Nor is that of a slot
+//? still keyed on whose one-pass sample (LPCTL 0) passed LEA: the native gives where it stopped.
+static constexpr uint32_t SCSP_CA_SHIFT = 10 + 12;	// the phase's 10 fraction bits, then 4096 samples a unit (p. 89)
+static constexpr uint32_t SCSP_CA_MASK = 0xF;		// CA[3:0], bits 10-7 of $408 (p. 28)
+
+void SystemBus::_scspRefreshCa()   //ok, 08-12-2026
 {
 	if(!this->scspEngine) return;
 	uint32_t mslc = (this->scspRam[0x408] >> 3) & 0x1F;
 	const ScspSlot& slot = this->scspEngine->slots[mslc];
-	uint32_t ca = (static_cast<uint32_t>(slot.fcnt) >> (10 + 12)) & 0xF;
+	const bool released = slot.egOff && slot.ecurp == PHASE_RELEASE;
+	uint32_t ca = released ? 0 : (static_cast<uint32_t>(slot.fcnt) >> SCSP_CA_SHIFT) & SCSP_CA_MASK;
 	// The attenuation the engine plays with, 3FFH once the slot is off.
 	uint32_t att = slot.egOff ? SCSP_ENV_MASK : static_cast<uint32_t>(slot.att);
 	uint32_t w = (mslc << 11) | (ca << 7) | ((static_cast<uint32_t>(slot.ecurp) & 3) << 5) | ((att >> 5) & 0x1F);
@@ -4763,24 +4783,53 @@ static constexpr uint32_t SCSP_EACH_SAMPLE = 0x400;   // SCIPD/MCIPD bit 10, one
 // THE 68000 SEES THE CHIP AT SAMPLE GRAIN (#289). The scheduler's segment holds 2-3 samples and the headless used
 // to run them all and then the sound CPU's cycles for the whole segment: a driver that polls SCIPD (Sega Rally reads
 // it 129,872 times in 1,200 frames, with SCIEB 0) saw one bit 10 edge where the console gives two or three, and a
-// timer's request up to a segment late. Here each sample is followed by its share of the 68000's cycles (256 of
-// them at 11.2896 MHz / 44.1 kHz, the segment's count split evenly, so none is lost or added: M68k::run carries an
-// instruction's overshoot to the next call). htmlsaturn measured the cost of grain 1 at +0.03 ms per frame
-// (diag/bench-audio.mjs, 27-07-2026). A segment with no sample runs the 68000 alone.
+// timer's request up to a segment late. htmlsaturn measured the cost of grain 1 at +0.03 ms per frame
+// (diag/bench-audio.mjs, 27-07-2026).
 // The SH-2s see it at sample grain too since #515: runFrame ends their segments at every sample, so a segment here
 // holds one sample at most while they run (the halted master's rest of the field holds more).
-void SystemBus::scspRun(uint32_t samples, int32_t cycles68k, const std::function<void(int32_t)>& run68k)
+// AND ON THE 68000'S OWN CLOCK (#485). The sound CPU and the chip keep their own time: 256 of the 68000's cycles a
+// sample (SCSP_M68K_CYCLES_PER_SAMPLE), so the chip's sample n falls on the 68000's cycle 256 n. Until #485 the chip
+// stepped at the start of the caller's chunk, the SH-2's segment (all its samples before the 68000's cycles, and since
+// #289 each sample before an even share of them), so the 68000's cycle at which a sample's edge or timer request
+// reached it moved with every place the SH-2's side cut the segment. Some of those cuts are set by what the SH-2
+// program does: an SCU DMA's end (#326, a8f324e9) and the VDP1's list end (#387, cb827f5e), bisected with two pairs of
+// SDK discs that never touch the sound side; the BIOS's sound driver, running on in the 68000, took its interrupts at
+// other instructions, and sound RAM differed in some frames (#485). Here the 68000 runs up to each sample's cycle and
+// the chip steps there, so a cut changes nothing on the sound side: M68k::run carries an instruction's overshoot to
+// its next call, and the core takes its interrupts between instructions, so the same cycles in two calls are the same
+// instructions as in one (tests/scsp/sound_clock).
+uint32_t SystemBus::scspRun(int32_t cycles68k, const std::function<void(int32_t)>& run68k)
 {
-	if(samples == 0) { run68k(cycles68k); return; }
-	const int64_t total = cycles68k;
-	int64_t given = 0;
-	for(uint32_t n = 1; n <= samples; n++)
+	auto& s = this->scsp;
+	uint32_t samples = 0;
+	while(cycles68k > 0)
 	{
-		this->scspTick(1);
-		const int64_t upTo = total * n / samples;
-		run68k(static_cast<int32_t>(upTo - given));
-		given = upTo;
+		const int32_t step = std::min(cycles68k, SCSP_M68K_CYCLES_PER_SAMPLE - s.phase68k);
+		const int32_t run = this->_scspCycles68kBy(s.phase68k + step) - this->_scspCycles68kBy(s.phase68k);
+		if(run > 0) run68k(run);
+		s.phase68k += step;
+		cycles68k -= step;
+		if(s.phase68k == SCSP_M68K_CYCLES_PER_SAMPLE)
+		{
+			s.phase68k = 0;
+			this->scspTick(1);
+			samples++;
+			// The internal DMA's share is taken a whole sample at a time, the samples it is still running at their
+			// start: a share read wherever the caller cut the time would move the 68000 with the SH-2 again.
+			//? A transfer started inside a sample costs the 68000 nothing until the next one. Not measured on the
+			//? console: neither the share (see _scspDma) nor when it starts.
+			s.stealFrac = s.dmaRemaining > 0 ? s.dmaFrac : 0.0;
+		}
 	}
+	return samples;
+}
+
+// The 68000's cycles in a sample's first `phase` cycles of the clock: all of them, less the internal DMA's share, the
+// running count rounded down so that two calls give what one does (#485).
+int32_t SystemBus::_scspCycles68kBy(int32_t phase) const
+{
+	if(this->scsp.stealFrac <= 0.0) return phase;
+	return static_cast<int32_t>(std::floor(static_cast<double>(phase) * (1.0 - this->scsp.stealFrac)));
 }
 
 // Advances the SCSP timers by `samples` samples and fires the interrupts.
@@ -6442,6 +6491,9 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 					else this->vdp1PlotRequest = true;
 				}
 			}
+			// ENDR hook (offset 0x0C): a write ends the drawing in progress (ST-013-R3 4.5, p. 51; vdp1.cpp's forceEnd).
+			// Without the clock a drawing is never in progress when the CPU writes: plot() draws the whole list at once.
+			if(off < 0x0E && off + size > 0x0C && this->vdp1 && this->plan) this->vdp1->forceEnd(this->plan->cycleAlive());
 			return;
 		}
 		if(a >= 0x05FE0000 && a < 0x05FF0000)

@@ -2,9 +2,9 @@
  *    Name:         machine.h
  *    Description:  The emulated console as one machine: its chips, the frame loop, the BIOS and the disc loader, shared
  *                  by chevoz_headless and chevoz's window (#261: one loader, not two).
- *    Version:      0.4.10
+ *    Version:      0.4.13
  *    Created:      29-11-2026
- *    Modified:     08-12-2026 (#286: state 30)
+ *    Modified:     10-12-2026 (#485: STATE_VERSION 32; #469, #470: 33 and 34)
  *    Author:       Sebastian Toyos
  */
 #pragma once
@@ -155,7 +155,12 @@ namespace machine
 	// 29: the VDP1's drawing keeps the fraction of a cycle its tables left, the console's time a table and a
 	// line (#428).
 	// 30: an SCU DMA transfer held on an indirect entry the engine can't make (#286).
-	const uint32_t STATE_VERSION = 30;
+	// 31: which instruction raised the waiting CPU address error, and whether it was a delay slot (#364).
+	// 32: the sound side's clock within its sample and the SCSP DMA's share of it, in place of the machine's count of
+	// samples apart from the 68000's (#485).
+	// 33: the CD block board's bus hold, which its DMA's units take (#469).
+	// 34: the CD block board's refresh timer (#470).
+	const uint32_t STATE_VERSION = 34;
 	std::vector<uint8_t> saveState();
 	void loadState(const std::vector<uint8_t>& bytes);
 	// The product number a state was saved with, without loading it ("" when the bytes aren't a state).

@@ -1,9 +1,9 @@
 /**
  *    Name:         scsp.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.4.1
+ *    Version:      0.4.2
  *    Created:      17-11-2026
- *    Modified:     29-11-2026
+ *    Modified:     08-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -524,6 +524,9 @@ void ScspEngine::_egAdvance(ScspSlot* s)
 	// The fast attacks (eff 50 and up, AR 19H-1FH with KRS off) take longer than 66 ticks on the console: their
 	// measured lengths (96, 76, 52, 40, 26, 20 and 20 samples, 26-11-2026) over the attack's 66 steps give a step
 	// every this many 1/256 samples. //? How the chip steps them is not measured, only how long they take.
+	//? Their start isn't either: on the console AR 1FH was still at 14H (280H, no step) at the first read of $408
+	//? some 470 cycles of the 68000's instruction times or more after KYONEX, about 1.8 samples or more
+	//? (sdk/tests/sound_ca 0.1.0, 08-12-2026, first word 0014 in its three cases); these steps give 7 by then (000C). #595.
 	static const int FAST_ATTACK_STEP[6] = { 365, 287, 194, 147, 93, 70 };
 	static constexpr int FAST_ATTACK_EFF = 50;
 	static constexpr int ACC_ONE = 256;

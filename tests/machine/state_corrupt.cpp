@@ -10,9 +10,9 @@
  *                  (the bad value is in the machine), and `--use NAME` runs a field on what it loaded, where an
  *                  AddressSanitizer build reports the access.
  *    Usage:        test_machine_state_corrupt DIR [--use NAME]
- *    Version:      0.1.1
+ *    Version:      0.1.3
  *    Created:      02-12-2026
- *    Modified:     03-12-2026
+ *    Modified:     10-12-2026 (#485: the SCSP's sound clock and DMA share; #455: the VDP1 walk's count at its limit)
  *    Author:       Sebastian Toyos
  */
 #include "machine/machine.h"
@@ -166,6 +166,8 @@ namespace
 		BAD("vdp2 timings", bus.vdp2TimingsPerCycle, 64);
 		LONG("vdp2 write buffer", bus.vdp2WriteDone, VDP2_WRITE_BUFFER_WORDS + 1);
 		BAD("midi fifo", bus.scsp.midiOutCount, 5);
+		BAD("scsp sound clock", bus.scsp.phase68k, SystemBus::SCSP_M68K_CYCLES_PER_SAMPLE);   // #485: scspRun never steps past it
+		BAD("scsp dma share", bus.scsp.stealFrac, 2.0);
 	}
 
 	void listCd()
@@ -216,7 +218,7 @@ namespace
 		BAD("vdp1 cram mode", vdp1->_cramMode, 4);
 		BAD("vdp1 char width", vdp1->_charWidth, 505);
 		BAD("vdp1 char height", vdp1->_charHeight, 256);
-		BAD("vdp1 command count", vdp1->_drawGuard, 4001);
+		BAD("vdp1 command count", vdp1->_drawGuard, VDP1_VRAM_TABLES + 1);   // the timed walk's limit (#455)
 		// VRESO 11B in TVMD's low byte, and the VDP1 taller than the VDP2.
 		BOTH("vdp1 over vdp2", const uint8_t tvmd = bus.vdp2Regs[1]; const auto fb = vdp1->fb; const auto height = vdp1->height;
 			bus.vdp2Regs[1] = tvmd | 0x30; vdp1->height = 512; vdp1->fb.resize(vdp1->width * 512 * 4);
@@ -296,7 +298,7 @@ namespace
 			const auto at = std::search(state.begin(), state.end(), tag.begin(), tag.end());
 			const size_t lines = static_cast<size_t>(at - state.begin()) + tag.size() + sizeof(int64_t);
 			const int32_t bad = 0x40000000; std::memcpy(&state[lines], &bad, sizeof bad); return state;);
-		// Then fieldCycles, masterAhead, slaveAhead, remainderSamples, remainder68k, m68kDied and pcHistory's length.
+		// Then fieldCycles, masterAhead, slaveAhead, remainder68k, m68kDied and pcHistory's length.
 		BOTH("machine history length", auto state = saveState(); const std::string tag = "system_bus";
 			const std::string machineTag = "machine";
 			const auto at = std::search(state.begin(), state.end(), machineTag.begin(), machineTag.end());

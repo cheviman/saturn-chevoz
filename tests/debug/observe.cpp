@@ -6,7 +6,7 @@
  *                  writes of the debugger are checked against the machine's stores directly.
  *    Version:      0.1.0
  *    Created:      04-12-2026
- *    Modified:     04-12-2026
+ *    Modified:     09-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "debug/debugger.h"
@@ -294,8 +294,8 @@ int main(int argc, char* argv[])
 	check(threw, "writeMemory BIOS throws");
 
 	threw = false;
-	try { readMemory(0xFFFFFE10, 1); } catch(const DebugError&) { threw = true; }
-	check(threw, "readMemory 0xFFFFFE10 throws");
+	try { readMemory(0x40000000, 1); } catch(const DebugError&) { threw = true; }
+	check(threw, "readMemory of the purge area throws");
 
 	// Check if 0x00300000 is in memoryMap
 	bool inMap = false;

@@ -15,13 +15,18 @@
  *                  - a list whose table links to itself has no draw end to fetch: CEF stays 0 (4.6, p. 53), and the
  *                    machine goes on (the walk stops at VDP1_VRAM_TABLES and waits for the change).
  *                  - what the disc didn't draw costs its table only: POLY_64's list as distorted sprites, and with
- *                    user clipping on, ends with SKIP_16's (vdp1.h).
+ *                    user clipping on, ends with SKIP_16's (vdp1.h);
+ *                  - ENDR (4.5, p. 51), written by the program once COPR reaches a polygon's table, stops the drawing
+ *                    there: later polygons aren't drawn, no draw end, CEF at 0, COPR kept, no resume in the next field
+ *                    (#429). Its control, the same list with no ENDR, draws every polygon;
+ *                  - a state saved in a drawing that has walked more than 4000 tables loads and goes on as the run that
+ *                    didn't stop (#455).
  *                  The control: the same test on a native that charges no time (65670194's) fails 36 checks: 34 of
  *                  the 35 cases compared (LOCAL_16 passes, 0 against the console's 0) and the ten polygons' two (they
  *                  end in their field); the self-linked list and the two untimed lists pass (no time either way).
- *    Version:      0.2.1
+ *    Version:      0.3.0
  *    Created:      03-12-2026
- *    Modified:     06-12-2026
+ *    Modified:     09-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "machine/machine.h"
@@ -29,6 +34,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <exception>
 #include <string>
 #include <vector>
 
@@ -52,6 +58,20 @@ namespace
 	constexpr uint32_t FBCR_ONE_CYCLE = 0x0; // FCM 0: the frame changes every field (4.2, p. 38)
 	constexpr uint32_t FBCR_NO_CHANGE = 0x2; // FCM 1, FCT 0: no change until one is asked for
 	constexpr uint32_t PTM_ON_WRITE = 0x1;   // 4.3, p. 45
+	// ENDR, which forces the drawing to end (4.5, p. 51), and COPR, the table the VDP1 is at (4.8, p. 55).
+	constexpr uint32_t ENDR = VDP1_REGS + 0xC, COPR = VDP1_REGS + 0x14;
+	constexpr uint32_t COPR_OFFSET = 0x14;
+	// When the program writes ENDR: never (the control), once COPR reaches a table, or once the draw end came.
+	enum class Endr { NEVER, AT_TABLE, AFTER_END };
+	// The table of the polygon ENDR is written in: the sixth polygon's (tables 0 and 1 are the preamble's), so some
+	// polygons are before it and some after.
+	constexpr int ENDR_TABLE = 7;
+	// The list ENDR cuts: polygons of 32 x 32 in rows of 8, far enough apart to tell which were drawn.
+	constexpr int ENDR_POLYGONS = 16;
+	constexpr int ENDR_SIDE = 32, ENDR_STEP = 36, ENDR_ROW = 8;
+	// The skipped tables that take the drawing's command count past the 4000 a state's check read (#455): their time is
+	// 16.471 cycles each (vdp1.h, VDP1_TABLE_COST), so 4500 of them fit the field with the polygons still to come.
+	constexpr int SKIPPED_TABLES = 4500;
 	// The SCU's interrupt status (SCU User's Manual Figure 3.22, p. 58): bit 13, the sprite draw end.
 	constexpr uint32_t SCU_IST = 0x25FE00A4;
 	constexpr uint32_t IST_OFFSET = 0xA4;
@@ -83,6 +103,9 @@ namespace
 	uint16_t bt(int disp) { return static_cast<uint16_t>(0x8900 | (disp & 0xFF)); }                         // BT disp               10001001dddddddd
 	uint16_t bra(int disp) { return static_cast<uint16_t>(0xA000 | (disp & 0xFFF)); }                       // BRA disp              1010dddddddddddd
 	uint16_t movImm(int n, int i) { return static_cast<uint16_t>(0xE000 | (n << 8) | (i & 0xFF)); }         // MOV #imm,Rn           1110nnnniiiiiiii
+	uint16_t movwLoad(int n, int m) { return static_cast<uint16_t>(0x6001 | (n << 8) | (m << 4)); }         // MOV.W @Rm,Rn          0110nnnnmmmm0001
+	uint16_t cmpHs(int n, int m) { return static_cast<uint16_t>(0x3002 | (n << 8) | (m << 4)); }            // CMP/HS Rm,Rn          0011nnnnmmmm0010
+	uint16_t bf(int disp) { return static_cast<uint16_t>(0x8B00 | (disp & 0xFF)); }                         // BF disp               10001011dddddddd
 	const uint16_t NOP = 0x0009;
 
 	void putLong(std::vector<uint8_t>& rom, uint32_t at, uint32_t v)
@@ -91,10 +114,11 @@ namespace
 		rom[at + 2] = static_cast<uint8_t>(v >> 8); rom[at + 3] = static_cast<uint8_t>(v);
 	}
 
-	// The program: TVMR, FBCR, then PTMR (01B); then the loop: read IST, count, store the count, until bit 13; then
-	// the mark, and a jump to itself. MOV.L @(disp,PC) reads (PC & ~3) + 4 + disp * 4 (table 2.12's note); BT and
-	// BRA go to PC + 4 + disp * 2 (table 2.16).
-	std::vector<uint8_t> romOf(uint32_t fbcr)
+	// The program: TVMR, FBCR, then PTMR (01B); with Endr::AT_TABLE, a loop on COPR until it reaches ENDR_TABLE's table
+	// and 0000H to ENDR; then the loop: read IST, count, store the count, until bit 13; then the mark, ENDR if asked
+	// for after the end, and a jump to itself. MOV.L @(disp,PC) reads (PC & ~3) + 4 + disp * 4 (table 2.12's note); BT,
+	// BF and BRA go to PC + 4 + disp * 2 (table 2.16).
+	std::vector<uint8_t> romOf(uint32_t fbcr, Endr endr)
 	{
 		std::vector<uint8_t> rom(ROM_BYTES, 0);
 		putLong(rom, 0, CODE_AT);
@@ -103,6 +127,8 @@ namespace
 		const std::vector<Literal> literals = {
 			{ 1, TVMR }, { 2, TVMR_NORMAL }, { 8, FBCR }, { 9, fbcr }, { 10, PTMR }, { 11, PTM_ON_WRITE },
 			{ 3, SCU_IST }, { 4, IST_SPRITE_END }, { 6, COUNT_AT }, { 7, DONE_AT },
+			// COPR holds the table's address / 8 (4.8, p. 55).
+			{ 12, COPR }, { 13, ENDR_TABLE * TABLE_BYTES / 8 }, { 14, ENDR },
 		};
 		std::vector<uint16_t> code;
 		std::vector<uint32_t> loadAt;
@@ -111,6 +137,16 @@ namespace
 		code.push_back(movwStore(1, 2));       // TVMR
 		code.push_back(movwStore(8, 9));       // FBCR
 		code.push_back(movwStore(10, 11));     // PTMR: the drawing starts
+		const auto forceEnd = [&code]() { code.push_back(movImm(0, 0)); code.push_back(movwStore(14, 0)); };
+		if(endr == Endr::AT_TABLE)
+		{
+			const uint32_t waitAt = CODE_AT + 2 * static_cast<uint32_t>(code.size());
+			code.push_back(movwLoad(0, 12));   // r0 = COPR (under 8000H: no sign to extend)
+			code.push_back(cmpHs(0, 13));      // T = r0 >= ENDR_TABLE's COPR
+			const uint32_t bfAt = CODE_AT + 2 * static_cast<uint32_t>(code.size());
+			code.push_back(bf((static_cast<int>(waitAt) - static_cast<int>(bfAt + 4)) / 2));
+			forceEnd();
+		}
 		const uint32_t loopAt = CODE_AT + 2 * static_cast<uint32_t>(code.size());
 		code.push_back(movlLoad(0, 3));        // r0 = IST
 		code.push_back(addImm(5, 1));          // count
@@ -119,6 +155,7 @@ namespace
 		const uint32_t btAt = CODE_AT + 2 * static_cast<uint32_t>(code.size());
 		code.push_back(bt((static_cast<int>(loopAt) - static_cast<int>(btAt + 4)) / 2));
 		code.push_back(movlStore(7, 4));       // @DONE_AT = bit 13: the draw end was seen
+		if(endr == Endr::AFTER_END) forceEnd();
 		const uint32_t braAt = CODE_AT + 2 * static_cast<uint32_t>(code.size());
 		code.push_back(bra((static_cast<int>(braAt) - static_cast<int>(braAt + 4)) / 2));
 		code.push_back(NOP);
@@ -292,13 +329,15 @@ namespace
 
 	// What a field's end left: the program's count and mark, the draw end's status bit, EDSR.
 	// The VDP1's drawStarted and drawEnded: the PTMR write's cycle and the draw end's, -1 if none came.
-	struct Field { uint32_t count; bool seen; bool ist; uint32_t edsr; int64_t started; int64_t ended; };
+	struct Field { uint32_t count; bool seen; bool ist; uint32_t edsr; int64_t started; int64_t ended; uint32_t copr; };
 
-	std::vector<Field> run(const std::vector<Table>& list, uint32_t fbcr, int frames)
+	// A machine with the program for a BIOS and the list in VDP1 VRAM, the frame buffer cleared.
+	void setUp(const std::vector<Table>& list, uint32_t fbcr, Endr endr)
 	{
 		build();
-		const std::vector<uint8_t> rom = romOf(fbcr);
+		const std::vector<uint8_t> rom = romOf(fbcr, endr);
 		applyBios("draw_time.bin", rom.data(), rom.size());
+		for(size_t i = 0; i < bus.vdp1Fb.size(); i++) bus.vdp1Fb[i] = 0;
 		for(size_t t = 0; t < list.size(); t++)
 		{
 			const uint32_t at = static_cast<uint32_t>(t) * TABLE_BYTES;
@@ -312,6 +351,11 @@ namespace
 			putWord(bus.vdp1Vram, at + 0x1C, list[t].grda);
 		}
 		for(uint32_t k = 0; k < 4; k++) putWord(bus.vdp1Vram, GOURAUD_OFFSET + 2 * k, GOURAUD_MIDDLE);
+	}
+
+	std::vector<Field> run(const std::vector<Table>& list, uint32_t fbcr, int frames, Endr endr = Endr::NEVER)
+	{
+		setUp(list, fbcr, endr);
 		std::vector<Field> fields;
 		for(int f = 0; f < frames; f++)
 		{
@@ -323,9 +367,102 @@ namespace
 			field.edsr = vdp1->_reg(EDSR_OFFSET);
 			field.started = vdp1->drawStarted;
 			field.ended = vdp1->drawEnded;
+			field.copr = vdp1->_reg(COPR_OFFSET);
 			fields.push_back(field);
 		}
 		return fields;
+	}
+
+	// The polygons of the list ENDR cuts, left to right then top to bottom.
+	std::vector<Table> endrList()
+	{
+		std::vector<Table> list = preamble();
+		for(int k = 0; k < ENDR_POLYGONS; k++)
+		{
+			const int16_t x = static_cast<int16_t>(IN_X + (k % ENDR_ROW) * ENDR_STEP);
+			const int16_t y = static_cast<int16_t>(IN_Y + (k / ENDR_ROW) * ENDR_STEP);
+			const int16_t r = static_cast<int16_t>(x + ENDR_SIDE - 1), b = static_cast<int16_t>(y + ENDR_SIDE - 1);
+			list.push_back({ CMD_POLYGON, 0, 0, RGB_WHITE, 0, 0, { x, y, r, y, r, b, x, b }, 0 });
+		}
+		list.push_back({ CMD_END, 0, 0, 0, 0, 0, { 0, 0, 0, 0, 0, 0, 0, 0 }, 0 });
+		return list;
+	}
+
+	// Whether the polygon k of endrList() was drawn: its middle dot, in the drawing bank (16 bits a dot, 512 a line).
+	bool drawn(int k)
+	{
+		const uint32_t x = IN_X + (k % ENDR_ROW) * ENDR_STEP + ENDR_SIDE / 2;
+		const uint32_t y = IN_Y + (k / ENDR_ROW) * ENDR_STEP + ENDR_SIDE / 2;
+		const uint32_t at = (y * 512 + x) * 2;
+		return bus.vdp1Fb[at] == (RGB_WHITE >> 8) && bus.vdp1Fb[at + 1] == (RGB_WHITE & 0xFF);
+	}
+
+	// ENDR (ST-013-R3 4.5, p. 51): ends the drawing in progress, which cannot resume after that;
+	// CEF is the draw end command's fetch (4.6, p. 52), so no CEF and no interrupt; COPR keeps the
+	// table the drawing ended at (4.8, p. 55).
+	void checkEndr()
+	{
+		const std::vector<Table> list = endrList();
+		const int endTable = static_cast<int>(list.size()) - 1;
+		// The control: no ENDR, the whole list.
+		std::vector<Field> f = run(list, FBCR_NO_CHANGE, FRAMES_CASE);
+		int missing = 0;
+		for(int k = 0; k < ENDR_POLYGONS; k++) missing += drawn(k) ? 0 : 1;
+		check(missing == 0 && f.back().ist && (f.back().edsr & EDSR_CEF) != 0 && f.back().copr == endTable * TABLE_BYTES / 8,
+			"no ENDR (the control): " + std::to_string(missing) + " of " + std::to_string(ENDR_POLYGONS) +
+			" polygons missing, draw end " + std::to_string(f.back().ist) + ", EDSR " + std::to_string(f.back().edsr) + ", COPR " + std::to_string(f.back().copr));
+
+		f = run(list, FBCR_NO_CHANGE, FRAMES_CASE, Endr::AT_TABLE);
+		const int cut = ENDR_TABLE - 2;   // the polygon the VDP1 is at when ENDR is written: past the two preamble tables
+		int before = 0, after = 0;
+		for(int k = 0; k < cut; k++) before += drawn(k) ? 1 : 0;
+		for(int k = cut + 1; k < ENDR_POLYGONS; k++) after += drawn(k) ? 1 : 0;
+		check(before == cut && after == 0, "ENDR in polygon " + std::to_string(cut) + ": " + std::to_string(before) + " of " +
+			std::to_string(cut) + " polygons before it drawn, " + std::to_string(after) + " after it");
+		check(!f.back().ist && !f.back().seen && (f.back().edsr & EDSR_CEF) == 0 && f.back().ended < 0,
+			"ENDR: no draw end, no interrupt, CEF at 0 (EDSR " + std::to_string(f.back().edsr) + ")");
+		check(f[0].copr == ENDR_TABLE * TABLE_BYTES / 8 && f.back().copr == f[0].copr,
+			"ENDR: COPR stays at the table it ended in (" + std::to_string(f[0].copr) + " and " + std::to_string(f.back().copr) + ")");
+
+		// A list longer than its field, in manual mode with no change: without ENDR it goes on in the next field (the
+		// control); cut, it is never resumed.
+		const std::vector<Table> longList = polygonsOf(LONG_POLYGONS, SCREEN_W, false);
+		const std::vector<Field> whole = run(longList, FBCR_NO_CHANGE, FRAMES_CASE);
+		const std::vector<Field> ended = run(longList, FBCR_NO_CHANGE, FRAMES_CASE, Endr::AT_TABLE);
+		check(whole.back().ist && !ended.back().ist && ended[1].copr == ENDR_TABLE * TABLE_BYTES / 8 && ended.back().copr == ended[1].copr,
+			"ENDR in a list of two fields: the control ends it (draw end " + std::to_string(whole.back().ist) +
+			"), cut it is never resumed (draw end " + std::to_string(ended.back().ist) + ", COPR " + std::to_string(ended.back().copr) + ")");
+
+		// ENDR with no drawing in progress: the finished one keeps its CEF.
+		f = run(list, FBCR_NO_CHANGE, FRAMES_CASE, Endr::AFTER_END);
+		check(f.back().seen && (f.back().edsr & EDSR_CEF) != 0, "ENDR after the draw end: CEF stays 1 (EDSR " + std::to_string(f.back().edsr) + ")");
+	}
+
+	// A state saved in a timed drawing that has walked more than 4000 tables loads and goes on as the run that didn't
+	// stop (#455).
+	void checkStateMidDraw()
+	{
+		std::vector<Table> list = preamble();
+		for(int k = 0; k < SKIPPED_TABLES; k++)
+			list.push_back({ static_cast<uint16_t>(CMD_LOCAL | JP_SKIP_NEXT), 0, 0, 0, 0, 0, { 0, 0, 0, 0, 0, 0, 0, 0 }, 0 });
+		const std::vector<Table> polygons = polygonsOf(LONG_POLYGONS, SCREEN_W, false);
+		list.insert(list.end(), polygons.begin() + 2, polygons.end());   // its preamble is in already
+
+		setUp(list, FBCR_NO_CHANGE, Endr::NEVER);
+		runFrame();
+		check(vdp1->_activeDraw && vdp1->_drawGuard > 4000, "a drawing in progress after a field, " + std::to_string(vdp1->_drawGuard) +
+			" tables walked: past 4000");
+		const std::vector<uint8_t> mid = saveState();
+		for(int k = 1; k < FRAMES_CASE; k++) runFrame();
+		const std::vector<uint8_t> whole = saveState();
+		const bool ends = (vdp1->_reg(EDSR_OFFSET) & EDSR_CEF) != 0;
+		std::string refused;
+		try { loadState(mid); }
+		catch(const std::exception& e) { refused = e.what(); }
+		check(refused.empty(), "the state of that field loads" + (refused.empty() ? std::string() : ": " + refused));
+		if(!refused.empty()) return;
+		for(int k = 1; k < FRAMES_CASE; k++) runFrame();
+		check(ends && saveState() == whole, "run on, it ends as the run that didn't stop (the machine's whole state equal)");
 	}
 }
 
@@ -387,6 +524,8 @@ int main()
 		check(f.size() == 3 && !f[2].ist && (f[2].edsr & EDSR_CEF) == 0, "a list that links to itself: no draw end and CEF at 0 after three fields (EDSR " +
 			std::to_string(f[2].edsr) + ")");
 	}
+	checkEndr();
+	checkStateMidDraw();
 	powerOff();
 	std::printf(failures ? "FAILED: %d\n" : "all passed\n", failures);
 	return failures ? 1 : 0;
