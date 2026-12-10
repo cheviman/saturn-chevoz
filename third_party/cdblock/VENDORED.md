@@ -66,7 +66,9 @@ from `spec/cdblock` alone. A copy carries only what the native builds and tests.
   low 10 bits with bit 9 above them in LDS, LDS.L and `cdblock_set_cpu`, a saturating MAC.W's overflow sets
   MACH's bit 0, and a state load refuses any other MACH; `include/cdblock.h` says so; `tests/emulator/cpu.cpp`
   has the tests. Issue LysergicWarp/Sega-Saturn-CDB-Emulator#19, offered as
-  LysergicWarp/Sega-Saturn-CDB-Emulator#30.
+  LysergicWarp/Sega-Saturn-CDB-Emulator#30. Upstream's review (10-12) asked for the issue's acceptance in the tests
+  (the console's LDS.L values, the negative overflow, bit 0 kept and CLRMAC, a state with MACH `0x12345678`
+  refused) and for an overflow's other MACH bits to be marked unconfirmed: here too, as the PR's second commit.
 
 - An exception that ends SLEEP stacks the instruction after it (#643): `src/cpu/{sh1.h,sh1.cpp,instructions.cpp}`
   move PC past the SLEEP at the entry and drop the `Woken` state, and `src/board/board.cpp` drops its untimed
