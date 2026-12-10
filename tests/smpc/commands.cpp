@@ -9,9 +9,9 @@
  *                  and times are written from ST-169-R1's tables and pages, not from what the emulator does. What
  *                  the manual gives and the native doesn't do yet is printed OPEN with its issue and is not a
  *                  failure.
- *    Version:      0.2.4
+ *    Version:      0.2.5
  *    Created:      28-11-2026
- *    Modified:     04-12-2026
+ *    Modified:     10-12-2026 (#631: OREG31 after SYSRES)
  *    Author:       Sebastian Toyos
  */
 #include "machine/machine.h"
@@ -1288,6 +1288,14 @@ int main()
 			if(bus.smpcSmem[i] != SMEM_DATA[i]) what = "SMEM lost";
 		if(what.empty() && bus.rtcDate().year != SETTIME_YEAR) what = "clock back at " + std::to_string(bus.rtcDate().year);
 		check("SYSRES keeps SMEM and the clock: no cold reset (p.44)", what);
+
+		// SYSRES's result parameter is OREG31 = 0DH (p.29), and a type A command's flow ends waiting for the exception
+		// (Table 2.4, p.13; Figure 2.1, p.14): the boot ROM the reset starts is what reads it. The SMPC gives the reset
+		// (Figure 1.1, p.2), so its OREG31 goes over. The control: the native before #631 read 0 here.
+		what.clear();
+		if(bus.readByte(OREG31) != CMD_SYSRES)
+			what = "OREG31 0x" + hex(bus.readByte(OREG31)) + ", expected 0x" + hex(CMD_SYSRES);
+		check("SYSRES leaves its code in OREG31 for the boot ROM it starts (p.29, #631)", what);
 
 		runFrame();
 		what.clear();

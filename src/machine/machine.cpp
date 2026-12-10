@@ -1,9 +1,9 @@
 /**
  *    Name:         machine.cpp
  *    Description:  The emulated console as one machine (machine.h), moved out of headless.cpp as it was (#261).
- *    Version:      0.4.9
+ *    Version:      0.4.10
  *    Created:      29-11-2026
- *    Modified:     09-12-2026 (#485: the sound side on the 68000's own clock, its samples where that clock puts them)
+ *    Modified:     10-12-2026 (#631: a SYSRES keeps OREG31, its code, for the boot ROM it starts)
  *    Author:       Sebastian Toyos
  */
 
@@ -263,6 +263,15 @@ namespace machine
 	// reach goes over: the backup RAM; the SMPC's SMEM and clock, which its battery holds and only a cold reset
 	// clears (p.44); the boot ROM, the region, the disc, the cartridge and the controllers, which are the board and
 	// what is plugged into it; and the harness's own switches.
+	// OREG31 goes over too, holding the command's code, 0DH (#631). It is SYSRES's result parameter (p.29), and SYSRES
+	// is a type A command, whose flow ends with the master in an endless loop waiting for the exception (Table 2.4,
+	// p.13; Figure 2.1, p.14): the result is read by what the exception starts, here the boot ROM at the power-on
+	// vector. The SMPC gives the reset and doesn't take it: SYSRES is one of its outputs (Figure 1.1, p.2). The
+	// Japanese boot ROM 1.003 counts on it: at its reset vector it issues SYSRES and waits in that loop unless OREG31
+	// reads 0DH or F0H, so a SYSRES that cleared OREG31 reset the console every 100 ms for good.
+	//? Whether the SMPC's other registers (OREG0-30, the IREGs, the parallel I/O's settings) keep what they held is
+	//? not stated: they are built as power-on builds them. What OREG31 reads at a cold power-on, and what F0H stands
+	//? for, is not stated either: 0 here, so that ROM resets the console once, 100 ms after power-on, and goes on.
 	//? A RAM cartridge loses its contents ("None of the memory"); a backup cartridge keeps them, its memory being
 	//? the cartridge's own and non-volatile, which p.29 doesn't speak of.
 	//? What the console's RAMs read after it is not measured: zeros, the native's power on.
@@ -272,6 +281,7 @@ namespace machine
 		const auto backupRam = std::make_unique<decltype(bus.backupRam)>(bus.backupRam);
 		const bool backupDirty = bus.backupDirty;
 		const auto smem = bus.smpcSmem;
+		const uint8_t oreg31 = bus.smpc[SystemBus::SMPC_OREG31_AT];
 		const int64_t rtcMs = bus.rtcMs;
 		const double rtcRemainderMs = bus.rtcRemainderMs;
 		const uint8_t areaCode = bus.areaCode;
@@ -306,6 +316,7 @@ namespace machine
 		bus.backupRam = *backupRam;
 		bus.backupDirty = backupDirty;
 		bus.smpcSmem = smem;
+		bus.smpc[SystemBus::SMPC_OREG31_AT] = oreg31;
 		bus.rtcMs = rtcMs;
 		bus.rtcRemainderMs = rtcRemainderMs;
 		bus.areaCode = areaCode;
