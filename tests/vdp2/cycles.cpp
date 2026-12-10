@@ -3,14 +3,15 @@
  *    Description:  The VDP2's VRAM cycle patterns and ZMCTL (#130): scenes whose answers come from ST-058-R2's tables (3.2, 3.3, 3.4, 5.2, Figure 3.5, ZMCTL p. 129),
  *                  and the screens the NBG0 and NBG1 colour counts take off (p. 61, #176), and p. 33's rule that pattern
  *                  names are read from two banks at most, one of A0 and B0 and one of A1 and B1 (#342), which the
- *                  console breaks only at the same timing of a pair (#648),
+ *                  console breaks only at the same timing of a pair, where the B screen reads at the OR of the two
+ *                  screens' addresses (#648),
  *                  each checked for the report Vdp2::configFromRegisters() leaves in cfg->cycleFaults, the screens left in
  *                  cfg->layers and, where it says, a pixel of the rendered frame. The expected values come from
  *                  the manual's rules, never from a run, but for the CPU timing cases (#348) and the pattern name
  *                  bank cases (#342, #648), whose answers are the console's (docs/decisions.md). Built with -DVDP2_CYCLES_FRAMES_ONLY against the VDP2
  *                  before #130, it checks only the layers and pixels, and fails: there the screens without
  *                  their reads are still drawn.
- *    Version:      0.5.0
+ *    Version:      0.6.0
  *    Created:      22-11-2026
  *    Modified:     10-12-2026
  *    Author:       Sebastian Toyos
@@ -154,6 +155,14 @@
 #define BANKS 4 // A0, A1, B0, B1
 #define CYC_WORD_HIGH_SHIFT 16 // pn_timing's words: CYCxxL (T0-T3) in the high half, CYCxxU (T4-T7) in the low
 #define CYC_WORD_LOW_MASK 0xFFFFu
+// #648's second disc (pn_timing 0.2.0): NBG k's page at (k + 1) x 4000H of the bank of its pattern name read. A map
+// value names a 4000H-byte page here (two-word names, 64x64 cells, one-page planes, p. 74); MPOFN is 0.
+#define BGON_NBG0_NBG1 0x0003 // NBG0 and NBG1 on (N0ON bit 0, N1ON bit 1, p. 48)
+#define PAGE_BYTES 0x4000
+#define MAP_BOTH(page) (((page) << 8) | (page)) // MPxxN's plane A (bits 5-0) and plane B (bits 13-8), p. 87
+#define OR_N0_PAGE (0x24000 / PAGE_BYTES) // NBG0's page: 4000H of A1
+#define OR_N1_PAGE (0x68000 / PAGE_BYTES) // NBG1's page: 8000H of B1
+#define OR_PAGE_ADDR (0x24000 | 0x68000) // the page the console read for NBG1: C000H of B1
 
 // Expected pixel colours: CRAM[0x11] = 0x7C11, each RGB555 channel times 8 (the emulator's expansion)
 #define EXPECTED_R 136 // red 0x11
@@ -835,9 +844,8 @@ int main()
 
 	// #648 (pn_timing 0.1.0, the console 10-12-2026, docs/decisions.md): pattern names in both banks of a pair at
 	// DIFFERENT timings are all read; the cut of #342 is only at the same timing. Each scene is a page of the disc:
-	// its four cycle pattern words (A0, A1, B0, B1) and its screens on, every NBG at 256 colours. The disc's control
-	// at the same timings (page 4) is not here: the console lost NBG1 too there, which the native doesn't yet
-	// (//? #648's second disc). A helper:
+	// its four cycle pattern words (A0, A1, B0, B1) and its screens on, every NBG at 256 colours. At the same timing
+	// the B screen reads at the OR of the two pages' addresses (the second disc, pn-same-or). A helper:
 	const auto pnTiming = [](saturn::SystemBus& bus, const uint32_t words[BANKS], uint16_t bgon) {
 		static const int cycL[BANKS] = { CYCA0L, CYCA1L, CYCB0L, CYCB1L };
 		static const int cycU[BANKS] = { CYCA0U, CYCA1U, CYCB0U, CYCB1U };
@@ -918,6 +926,29 @@ int main()
 		{},
 		{"nbg2", "nbg3"},
 		false, 0, 0, 0
+	});
+
+	// 38. pn-same-or: the second disc's page 1, NBG0's pattern names at T1 of A1 (its page at 4000H of A1) against
+	// NBG1's at T1 of B1 (its page at 8000H of B1): NBG0 is left out and NBG1 draws the page at C000H of B1, the OR of
+	// the two; its own page is blank (character 0, all transparent), so the pixel is the OR page's, not the back
+	// screen's
+	cases.push_back({
+		"pn-same-or",
+		[pnTiming](saturn::SystemBus& bus) {
+			static const uint32_t w[BANKS] = { 0xFF44FFFFu, 0xF0FFFFFFu, 0xFF55FFFFu, 0xF1FFFFFFu };
+			pnTiming(bus, w, BGON_NBG0_NBG1);
+			bus.writeWord(VDP2_REG_BASE + REG_MPABN0, MAP_BOTH(OR_N0_PAGE));
+			bus.writeWord(VDP2_REG_BASE + REG_MPCDN0, MAP_BOTH(OR_N0_PAGE));
+			bus.writeWord(VDP2_REG_BASE + REG_MPABN1, MAP_BOTH(OR_N1_PAGE));
+			bus.writeWord(VDP2_REG_BASE + REG_MPCDN1, MAP_BOTH(OR_N1_PAGE));
+			for(int i = 0; i < PN_ENTRIES; i++)
+				bus.vdp2Vram[OR_PAGE_ADDR + i * PN_ENTRY_BYTES + PN_ENTRY_BYTES - 1] = PN_CHAR_NO;
+		},
+		{"nbg0 pattern-name-bank drawn t1 of vram-a1 lost to pattern names in vram-b1",
+		 "nbg0 pattern-name left-out needed 1 reserved 0",
+		 "nbg1 pattern-name-or drawn t1 of vram-b1 read at the or of its address and nbg0's"},
+		{"nbg1"},
+		true, EXPECTED_R, EXPECTED_G, EXPECTED_B
 	});
 
 	int totalCases = static_cast<int>(cases.size());
