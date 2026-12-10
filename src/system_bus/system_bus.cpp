@@ -3594,8 +3594,12 @@ void SystemBus::_cdExecute()
 			//? the loader's Reset Selector clears before its next read, measured). This one is chosen because the
 			//? count the program sends means something under it. The status is left as it is (PLAY): what the
 			//? console reports to this Play is not known either. Checked against the console: #652.
-			if(cd.phase == "playing" && cd.scanMode < 0 && start != CD_POS_NO_CHANGE && end != CD_POS_NO_CHANGE
-				&& (start & CD_POS_FAD) && (end & CD_POS_FAD) && start == cd.playCmdStart)
+			// A play whose count has all been read no longer reads, even before the drive's next step turns it to
+			// PAUSE: the same start then seeks back to it. libcodec's stream.c reads a broken frame again that way
+			// (Reset Selector, then Play from the frame's sector), and with this rule's first form got the sectors
+			// after the play's end instead (audio_stream's broken disc: read again 4 times, not 3; emu-r13's join).
+			if(cd.phase == "playing" && cd.scanMode < 0 && !this->_cdEndReached() && start != CD_POS_NO_CHANGE
+				&& end != CD_POS_NO_CHANGE && (start & CD_POS_FAD) && (end & CD_POS_FAD) && start == cd.playCmdStart)
 			{
 				cd.playCmdEnd = CD_POS_FAD | ((cd.currentSector + (end & CD_POS_FAD_MASK)) & CD_POS_FAD_MASK);
 				if(!(mode & 0x70)) cd.playCmdRep = mode & 0x0F;   // number of repetitions, as below
