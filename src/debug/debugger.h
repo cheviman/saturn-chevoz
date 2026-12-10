@@ -94,7 +94,12 @@ namespace debug
 	struct LoadOptions
 	{
 		std::string bios;       // the BIOS file
-		std::string disc;       // a game folder, a disc folder, .cue, .chd or a loose image; "" leaves the tray empty
+		// What to run: a game folder, a disc folder, .cue, .chd or a loose image; or a program just built, an ELF or a
+		// bare binary with `address` (#448), put on a disc of its own (debug/program.h). "" leaves the tray empty.
+		std::string disc;
+		std::string ip;         // a program's IP.BIN, when none is beside it
+		bool hasAddress = false;    // `disc` is a bare binary
+		uint32_t address = 0;       // where it is loaded and starts
 		std::string cart;       // --cart's names (machine::CART_OPTIONS); "" is the one the disc asks for
 	};
 
@@ -108,7 +113,8 @@ namespace debug
 	class Session
 	{
 	public:
-		// Powers on (again, #332) with this BIOS and disc, as chevoz_headless does, paused before the first frame.
+		// Powers on (again, #332) with this BIOS and disc or program, as chevoz_headless does, paused before the first
+		// frame. A program's disc is made in memory: the BIOS reads and starts it as any disc.
 		// Throws DebugError; the session is then not loaded.
 		DiscInfo load(const LoadOptions& options);
 		bool loaded() const { return loaded_; }

@@ -276,6 +276,19 @@ namespace
 				return toolError("load: cart must be a string");
 			opts.cart = p->s;
 		}
+		if (const Json* p = saturn::jsonMember(args, "ip"))
+		{
+			if (p->type != Json::STRING)
+				return toolError("load: ip must be a string");
+			opts.ip = p->s;
+		}
+		if (const Json* p = saturn::jsonMember(args, "address"))
+		{
+			std::string err;
+			if (!parseAddress(*p, "address", opts.address, err))
+				return toolError("load: " + err);
+			opts.hasAddress = true;
+		}
 		try
 		{
 			session.load(opts);
@@ -558,7 +571,9 @@ namespace
 			{ "properties", saturn::jsonObject({
 				{ "bios", saturn::jsonObject({ { "type", saturn::jsonString("string") } }) },
 				{ "disc", saturn::jsonObject({ { "type", saturn::jsonString("string") } }) },
-				{ "cart", saturn::jsonObject({ { "type", saturn::jsonString("string") } }) }
+				{ "cart", saturn::jsonObject({ { "type", saturn::jsonString("string") } }) },
+				{ "address", saturn::jsonObject({ { "type", saturn::jsonString("string") } }) },
+				{ "ip", saturn::jsonObject({ { "type", saturn::jsonString("string") } }) }
 			}) }
 		});
 		Json runSchema = saturn::jsonObject({
@@ -611,7 +626,7 @@ namespace
 				{ "inputSchema", schema }
 			}));
 		};
-		addTool("load", "Power on the Saturn with a BIOS and a disc, paused before the first frame. bios: path of the 512 KB BIOS file (optional when the server was started with --bios). disc: path of a game folder, a disc folder, .cue, .chd, .iso or .bin; without it the tray is empty. cart: none, backup-4m, backup-8m, backup-16m, backup-32m, ram-1m or ram-4m; without it, what the disc asks for.", loadSchema);
+		addTool("load", "Power on the Saturn with a BIOS and a disc, paused before the first frame. bios: path of the 512 KB BIOS file (optional when the server was started with --bios). disc: path of a game folder, a disc folder, .cue, .chd, .iso or .bin; or of a program just built, an ELF or a bare binary, which is put on a disc and booted by the BIOS as any disc (the SDK's <name>.cd folder beside it is used, with its first file replaced; else an IP.BIN in <name>.ip/ or beside it); without it the tray is empty. address: hex, where a bare binary is loaded and starts. ip: path of the IP.BIN, when there is none beside the program. cart: none, backup-4m, backup-8m, backup-16m, backup-32m, ram-1m or ram-4m; without it, what the disc asks for.", loadSchema);
 		addTool("status", "Loaded, paused, the frames run since power-on, the disc, the memory writes made and the fault that stopped the machine, if any.", emptySchema);
 		addTool("run", "Run a number of frames (60 a second on NTSC, up to 36000) and leave the machine paused. Answers when they have run.", runSchema);
 		addTool("step", "Run one frame, with the machine paused.", emptySchema);

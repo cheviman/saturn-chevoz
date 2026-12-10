@@ -7,6 +7,7 @@
  *    Author:       Sebastian Toyos
  */
 #include "debug/debugger.h"
+#include "debug/program.h"
 
 #include "headless/audio_out.h"
 #include "m68k_core/m68k_core.h"
@@ -14,7 +15,11 @@
 #include "scsp/scsp.h"
 #include "vdp1/vdp1.h"
 
+#include <algorithm>
+#include <cctype>
+#include <chrono>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -143,6 +148,78 @@ namespace debug
 		std::string noRegion(uint32_t at)
 		{
 			return "address " + hex8(at) + ": nothing is served there (see the memory map)";
+		}
+
+		namespace fs = std::filesystem;
+
+		// A folder of our own in the system's temporary one, removed with what it holds when this goes.
+		struct TempFolder
+		{
+			fs::path path;
+			TempFolder()
+			{
+				std::error_code ec;
+				const fs::path root = fs::temp_directory_path(ec);
+				if(ec) throw DebugError("no temporary folder: " + ec.message());
+				const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+				for(int i = 0; i < 100; i++)
+				{
+					const fs::path at = root / ("saturn-load-" + std::to_string(stamp) + "-" + std::to_string(i));
+					if(fs::create_directory(at, ec)) { path = at; return; }
+				}
+				throw DebugError("can't make a temporary folder in " + root.u8string());
+			}
+			~TempFolder()
+			{
+				std::error_code ignored;
+				if(!path.empty()) fs::remove_all(path, ignored);
+			}
+		};
+
+		// A loose image's system ID, at the start of its first sector (2048 bytes each) or past the sync and header of
+		// a raw one (2352): what a Saturn disc says it is (ISO sector 0; the BIOS reads it there).
+		bool isSaturnImage(const fs::path& file)
+		{
+			std::ifstream in(file, std::ios::binary);
+			char head[32] = {};
+			in.read(head, sizeof head);
+			constexpr char ID[] = "SEGA SEGASATURN ";
+			constexpr size_t ID_BYTES = sizeof ID - 1, RAW_SECTOR_USER_AT = 16;
+			return std::memcmp(head, ID, ID_BYTES) == 0 || std::memcmp(head + RAW_SECTOR_USER_AT, ID, ID_BYTES) == 0;
+		}
+
+		// Whether `disc` is a program to be put on a disc (an ELF, or a binary with its address), and the program if so.
+		// False for a disc; a file that is neither throws with the reason.
+		bool programOf(const LoadOptions& options, const fs::path& path, Program& program)
+		{
+			std::error_code ec;
+			if(!fs::is_regular_file(path, ec))
+			{
+				if(options.hasAddress) throw DebugError(options.disc + ": no such file");
+				return false;
+			}
+			if(isElf(path))
+			{
+				if(options.hasAddress) throw DebugError(options.disc + ": an ELF says where it goes: no `address`");
+				program = readElf(path);
+				return true;
+			}
+			if(options.hasAddress)
+			{
+				program = readBinary(path, options.address);
+				return true;
+			}
+			std::string ext = path.extension().u8string();
+			std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+			// The loader takes what these hold, and any other file's folder for a disc: it is refused here instead.
+			const bool isImage = ext == ".bin" || ext == ".img" || ext == ".iso";
+			if(ext != ".cue" && ext != ".chd" && !isImage)
+				throw DebugError(options.disc + ": neither a disc (.cue, .chd, .iso, .bin, .img or a folder), nor an ELF; a bare "
+					"binary needs its load `address`");
+			if(isImage && ext != ".iso" && !isSaturnImage(path))
+				throw DebugError(options.disc + ": no Saturn disc image (no SEGA SEGASATURN system ID); a bare binary needs "
+					"its load `address`");
+			return false;
 		}
 	}
 
@@ -292,6 +369,19 @@ namespace debug
 		disc_ = DiscInfo();
 		writeCount = 0;
 		cartOverride = cartType;
+		// A program's disc is built before the machine is powered, so a file that is refused leaves nothing half done.
+		const std::filesystem::path given = std::filesystem::u8path(options.disc);
+		std::unique_ptr<TempFolder> programFolder;
+		if(!options.disc.empty())
+		{
+			Program program;
+			if(programOf(options, given, program))
+			{
+				programFolder = std::make_unique<TempFolder>();
+				writeProgramFolder(given, program, std::filesystem::u8path(options.ip), programFolder->path);
+			}
+		}
+		else if(options.hasAddress) throw DebugError("`address` goes with a bare binary in `disc`");
 		// chevoz_headless's order (headless.cpp), so a session's frames are its frames: the machine, the BIOS, the
 		// disc with its cartridge.
 		build();
@@ -300,7 +390,7 @@ namespace debug
 		else
 		{
 			// The path arrives as UTF-8 (a JSON message's); the loader takes the host's narrow encoding, as argv gives it.
-			try { reader = loadDiscFromCue(std::filesystem::u8path(options.disc).string()); }
+			try { reader = loadDiscFromCue((programFolder ? programFolder->path : given).string()); }
 			catch(const DiscError& e) { throw DebugError(e.what()); }
 			catch(const std::exception& e) { throw DebugError("disc " + options.disc + ": " + e.what()); }
 			const auto* info = reader->info();

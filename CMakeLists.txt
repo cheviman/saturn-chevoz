@@ -107,7 +107,7 @@ endif()
 # The machine (#261): the chips wired as a console, the frame loop, the BIOS and the disc loader, moved out of the
 # headless so the window runs the same one. One loader, not two.
 add_library(chevoz_machine STATIC src/machine/machine.cpp src/machine/chd_disc.cpp src/machine/png.cpp
-	src/headless/disc_folder.cpp src/headless/audio_out.cpp src/debug/debugger.cpp src/machine/json.cpp
+	src/headless/disc_folder.cpp src/headless/audio_out.cpp src/debug/debugger.cpp src/debug/program.cpp src/machine/json.cpp
 	src/vdp2_worker/vdp2_worker.cpp)
 find_package(Threads REQUIRED)
 target_link_libraries(chevoz_machine PUBLIC chevoz_core satdisc_iso Threads::Threads)
@@ -154,6 +154,10 @@ add_test(NAME debug_observe COMMAND test_debug_observe ${CMAKE_CURRENT_BINARY_DI
 add_executable(test_debug_peek tests/debug/peek.cpp)
 target_link_libraries(test_debug_peek PRIVATE chevoz_machine)
 add_test(NAME debug_peek COMMAND test_debug_peek ${CMAKE_CURRENT_BINARY_DIR}/debug-peek-test)
+
+add_executable(test_debug_program tests/debug/program.cpp)
+target_link_libraries(test_debug_program PRIVATE chevoz_machine)
+add_test(NAME debug_program COMMAND test_debug_program ${CMAKE_CURRENT_BINARY_DIR}/debug-program-test)
 
 # The SH-2 against htmlsaturn's oracle (the reference pseudocode, exported to a case file).
 add_executable(test_sh2_oracle tests/sh2/oracle.cpp)
