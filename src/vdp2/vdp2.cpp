@@ -1,9 +1,9 @@
 /**
  *    Name:         vdp2.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.11
+ *    Version:      0.1.12
  *    Created:      17-11-2026
- *    Modified:     10-12-2026 (#648: the pattern name cut at different timings, unmeasured)
+ *    Modified:     10-12-2026 (#648: the pattern name cut only at the same timing of a pair, as the console)
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -1829,21 +1829,27 @@ static const uint8_t CYC_VCS_RANGE[CYC_NBGS_ZOOM] = { 0x03, 0x07 };
 //    //? B1 taking from B0, VRAM-A's halves and an undivided VRAM are not measured; the rule is applied to
 //    //? every divided VRAM both ways. Banks RBG0 takes are no access in pc.cmd (_readPatternsCycle), so
 //    //? their CPU timings take nothing, as #16's 18 discs show on the console; not measured apart.
-//  - PATTERN NAMES IN TWO BANKS AT MOST (p. 33, Figure 3.3: one of VRAM-A0 and B0, one of A1 and B1). When
-//    both banks of a pair hold pattern name reads of displayed screens, THE A BANK'S ARE NOT MADE (the
-//    console, #342, docs/decisions.md): the screens that read their pattern names there are left short, and
-//    out of the frame as above. Measured on the US Model 2 with cc_ratio's scene, each NBG's pattern name
-//    read at T0 and character read at T1 of one bank: NBG k in bank k lost NBG0 (A0) and NBG1 (A1) and kept
-//    NBG2 (B0) and NBG3 (B1) (#169, 29-11-2026); VRAM-A and VRAM-B swapped lost NBG2 (A0) and NBG3 (A1) and
-//    kept NBG0 (B0) and NBG1 (B1) (04-12-2026). So it is the bank, not the screen. The report's line is
-//    "pattern-name-bank" (drawn), then the short count.
-//    //? Only same-timing reads (T0 in both banks) and a divided VRAM are measured: reads at different
-//    //? timings of the pair, an undivided VRAM (the A0 and B0 registers then name all of VRAM-A and B) and a
-//    //? screen with reads in both banks of a pair are taken the same way, not measured apart. A pattern name
-//    //? command for a screen that is off is not counted as a read: not measured either.
-//    //? Reads at different timings are #648's probe: the Japanese boot ROM 1.003's logo screen (NBG3's at T2 of
-//    //? A1, NBG2's at T0 of B1) loses its background, NBG3, here and not on Mednafen. Sebas, 10-12-2026: the cut
-//    //? stays until the console measures it.
+//  - PATTERN NAMES IN TWO BANKS AT MOST (p. 33, Figure 3.3: one of VRAM-A0 and B0, one of A1 and B1). The
+//    console breaks the rule only at a timing: when both banks of a pair hold pattern name reads of displayed
+//    screens AT THE SAME TIMING, THE A BANK'S READ AT THAT TIMING IS NOT MADE (the console, #342 and #648,
+//    docs/decisions.md); reads at different timings of the pair are all made. The screen that reads its
+//    pattern names there is left short, and out of the frame as above. Measured on the US Model 2:
+//    - #342, cc_ratio's scene, each NBG's pattern name read at T0 and character read at T1 of one bank: NBG k in
+//      bank k lost NBG0 (A0) and NBG1 (A1) and kept NBG2 (B0) and NBG3 (B1) (#169, 29-11-2026); VRAM-A and
+//      VRAM-B swapped lost NBG2 (A0) and NBG3 (A1) and kept NBG0 (B0) and NBG1 (B1) (04-12-2026). So it is the
+//      bank, not the screen.
+//    - #648, pn_timing 0.1.0 (photos of 10-12-2026), 256 colours, VRAM divided: the Japanese boot ROM 1.003's
+//      logo layout (NBG3's pattern names at T2 of A1, NBG2's at T0 of B1) draws both screens, alone and with
+//      NBG0 at T3 of A1 and NBG1 at T1 of B1; so do T0 of A1 against T2 of B1, T2 of A0 against T0 of B0 and
+//      T4 of A1 against T0 of B1. The control at the same timings (NBG3 at T0 of A1 against NBG2 at T0 of B1,
+//      NBG0 at T1 of A1 against NBG1 at T1 of B1) loses NBG3 and NBG0, the A bank's, as #342.
+//    The report's line is "pattern-name-bank" (drawn), then the short count.
+//    //? That control lost NBG1 too, the B bank's screen at T1, which this rule draws: #342 measured T0 alone,
+//    //? and whether a pair at T1, or a bank's second same-timing pair, loses both screens is #648's second
+//    //? disc (648b). T1 of A1 against T0 of B1 (adjacent timings) was on the first disc, not photographed.
+//    //? An undivided VRAM (the A0 and B0 registers then name all of VRAM-A and B) and a screen with reads in
+//    //? both banks of a pair are taken the same way, not measured apart. A pattern name command for a screen
+//    //? that is off is not counted as a read: not measured either.
 //    //? What the losing screen draws is not fully known: in the 29-11 photos NBG0 drew stripes, 00200200H
 //    //? (the blank pattern name at VRAM address 0, its character 0) as 16-colour dots, as if its pattern
 //    //? names read as 0; in the 04-12 photos NBG2, with the same word at address 0 and its character reads
@@ -1862,8 +1868,9 @@ void Vdp2::_checkCycles(Vdp2Config& cfg)
 	// the reads the CPU timing of the other half takes (#348): one line a read, for the screen's report
 	std::vector<std::tuple<int, std::string, std::string>> taken;   // screen, read, detail
 
-	// p. 33's pairs (#342): the banks that hold pattern name reads of displayed screens, and the A bank of a
-	// pair whose B bank holds some too, whose pattern name reads are not made
+	// p. 33's pairs (#342, #648): the timings at which each bank holds a pattern name read of a displayed
+	// screen (bit k = Tk), and those of an A bank whose B bank holds one at the same timing, whose reads there
+	// are not made
 	bool displayed[CYC_NBGS] = {};
 	for(const LayerConfig& layer : cfg.layers)
 	{
@@ -1873,12 +1880,12 @@ void Vdp2::_checkCycles(Vdp2Config& cfg)
 	const auto pnOfDisplayed = [&](int v) {
 		return v >= CYC_PN_NBG0 && v < CYC_PN_NBG0 + CYC_NBGS && displayed[v - CYC_PN_NBG0];
 	};
-	bool hasPn[CYC_BANKS] = {}, pnLost[CYC_BANKS] = {};
+	uint8_t pnAt[CYC_BANKS] = {}, pnLostAt[CYC_BANKS] = {};
 	for(int b = 0; b < CYC_BANKS; b++)
 		for(int k = 0; k < pc.timings; k++)
-			if(pnOfDisplayed(pc.cmd[b][k]) && pc.cmd[b ^ 1][k] != CYC_CPU) hasPn[b] = true;
+			if(pnOfDisplayed(pc.cmd[b][k]) && pc.cmd[b ^ 1][k] != CYC_CPU) pnAt[b] |= 1 << k;
 	for(int a = CYC_BANK_A0; a < CYC_BANK_A0 + CYC_PN_PAIRS; a++)
-		pnLost[a] = hasPn[a] && hasPn[a + CYC_PN_PAIR_STRIDE];
+		pnLostAt[a] = pnAt[a] & pnAt[a + CYC_PN_PAIR_STRIDE];
 
 	for(int b = 0; b < CYC_BANKS; b++)
 		for(int k = 0; k < pc.timings; k++)
@@ -1897,8 +1904,9 @@ void Vdp2::_checkCycles(Vdp2Config& cfg)
 						+ " taken by cpu read/write in vram-" + CYC_BANK_NAME[b ^ 1] });
 				continue;
 			}
-			// p. 33: the A bank of a pair whose B bank reads pattern names too loses its own (the console, #342)
-			if(pnLost[b] && pnOfDisplayed(v))
+			// p. 33: the A bank of a pair whose B bank reads pattern names at the same timing loses its own
+			// there (the console, #342, #648)
+			if(((pnLostAt[b] >> k) & 1) && pnOfDisplayed(v))
 			{
 				taken.push_back({ v - CYC_PN_NBG0, "pattern-name-bank", "t" + std::to_string(k) + " of vram-" + CYC_BANK_NAME[b]
 					+ " lost to pattern names in vram-" + CYC_BANK_NAME[b + CYC_PN_PAIR_STRIDE] });

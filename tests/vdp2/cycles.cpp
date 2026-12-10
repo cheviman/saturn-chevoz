@@ -2,16 +2,17 @@
  *    Name:         cycles.cpp
  *    Description:  The VDP2's VRAM cycle patterns and ZMCTL (#130): scenes whose answers come from ST-058-R2's tables (3.2, 3.3, 3.4, 5.2, Figure 3.5, ZMCTL p. 129),
  *                  and the screens the NBG0 and NBG1 colour counts take off (p. 61, #176), and p. 33's rule that pattern
- *                  names are read from two banks at most, one of A0 and B0 and one of A1 and B1 (#342),
+ *                  names are read from two banks at most, one of A0 and B0 and one of A1 and B1 (#342), which the
+ *                  console breaks only at the same timing of a pair (#648),
  *                  each checked for the report Vdp2::configFromRegisters() leaves in cfg->cycleFaults, the screens left in
  *                  cfg->layers and, where it says, a pixel of the rendered frame. The expected values come from
  *                  the manual's rules, never from a run, but for the CPU timing cases (#348) and the pattern name
- *                  bank cases (#342), whose answers are the console's (docs/decisions.md). Built with -DVDP2_CYCLES_FRAMES_ONLY against the VDP2
+ *                  bank cases (#342, #648), whose answers are the console's (docs/decisions.md). Built with -DVDP2_CYCLES_FRAMES_ONLY against the VDP2
  *                  before #130, it checks only the layers and pixels, and fails: there the screens without
  *                  their reads are still drawn.
- *    Version:      0.4.0
+ *    Version:      0.5.0
  *    Created:      22-11-2026
- *    Modified:     04-12-2026
+ *    Modified:     10-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "system_bus/system_bus.h"
@@ -146,6 +147,13 @@
 #define PRINB_6 6 // NBG2 priority 6
 #define PRINA_N0_7_N1_5 0x0507 // NBG0 priority 7, NBG1 priority 5 (bits 10-8, p. 209)
 #define PRINB_N2_6_N3_4 0x0406 // NBG2 priority 6, NBG3 priority 4 (bits 10-8, p. 209)
+// #648's scenes (pn_timing 0.1.0): every NBG at 256 colours, one pattern name and two character reads (Tables 3.2, 3.3)
+#define CHCTLA_N0N1_256 0x1010 // NBG0 (N0CHCN bits 6-4) and NBG1 (N1CHCN bits 13-12) 256 colours, 8x8 cells (p. 60)
+#define CHCTLB_N2N3_256 0x0022 // NBG2 (N2CHCN bit 1) and NBG3 (N3CHCN bit 5) 256 colours, 8x8 cells (p. 60)
+#define BGON_NBG2_NBG3 0x000C // NBG2 and NBG3 on (N2ON bit 2, N3ON bit 3, p. 48)
+#define BANKS 4 // A0, A1, B0, B1
+#define CYC_WORD_HIGH_SHIFT 16 // pn_timing's words: CYCxxL (T0-T3) in the high half, CYCxxU (T4-T7) in the low
+#define CYC_WORD_LOW_MASK 0xFFFFu
 
 // Expected pixel colours: CRAM[0x11] = 0x7C11, each RGB555 channel times 8 (the emulator's expansion)
 #define EXPECTED_R 136 // red 0x11
@@ -822,6 +830,93 @@ int main()
 		},
 		{},
 		{"nbg0", "nbg1", "nbg2", "nbg3"},
+		false, 0, 0, 0
+	});
+
+	// #648 (pn_timing 0.1.0, the console 10-12-2026, docs/decisions.md): pattern names in both banks of a pair at
+	// DIFFERENT timings are all read; the cut of #342 is only at the same timing. Each scene is a page of the disc:
+	// its four cycle pattern words (A0, A1, B0, B1) and its screens on, every NBG at 256 colours. The disc's control
+	// at the same timings (page 4) is not here: the console lost NBG1 too there, which the native doesn't yet
+	// (//? #648's second disc). A helper:
+	const auto pnTiming = [](saturn::SystemBus& bus, const uint32_t words[BANKS], uint16_t bgon) {
+		static const int cycL[BANKS] = { CYCA0L, CYCA1L, CYCB0L, CYCB1L };
+		static const int cycU[BANKS] = { CYCA0U, CYCA1U, CYCB0U, CYCB1U };
+		setupOtherNbgs(bus);
+		bus.writeWord(VDP2_REG_BASE + REG_CHCTLA, CHCTLA_N0N1_256);
+		bus.writeWord(VDP2_REG_BASE + REG_CHCTLB, CHCTLB_N2N3_256);
+		bus.writeWord(VDP2_REG_BASE + REG_BGON, bgon);
+		for(int b = 0; b < BANKS; b++)
+		{
+			bus.writeWord(VDP2_REG_BASE + cycL[b], static_cast<uint16_t>(words[b] >> CYC_WORD_HIGH_SHIFT));
+			bus.writeWord(VDP2_REG_BASE + cycU[b], static_cast<uint16_t>(words[b] & CYC_WORD_LOW_MASK));
+		}
+	};
+
+	// 31. pn-1003-logo: the Japanese boot ROM 1.003's logo layout, NBG3's pattern names at T2 of A1, NBG2's at T0 of
+	// B1 (page 1): both drawn
+	cases.push_back({
+		"pn-1003-logo",
+		[pnTiming](saturn::SystemBus& bus) { static const uint32_t w[BANKS] = { 0x7744FFFFu, 0xFF30FFFFu, 0x6655FFFFu, 0x21FFFFFFu }; pnTiming(bus, w, BGON_NBG2_NBG3); },
+		{},
+		{"nbg2", "nbg3"},
+		false, 0, 0, 0
+	});
+
+	// 32. pn-1003-logo-four: the same words with the four on, NBG0's pattern names at T3 of A1 and NBG1's at T1 of B1
+	// (page 2): all four drawn
+	cases.push_back({
+		"pn-1003-logo-four",
+		[pnTiming](saturn::SystemBus& bus) { static const uint32_t w[BANKS] = { 0x7744FFFFu, 0xFF30FFFFu, 0x6655FFFFu, 0x21FFFFFFu }; pnTiming(bus, w, BGON_NBG0_TO_NBG3); },
+		{},
+		{"nbg0", "nbg1", "nbg2", "nbg3"},
+		false, 0, 0, 0
+	});
+
+	// 33. pn-reverse: NBG3's at T0 of A1, NBG2's at T2 of B1, NBG0's at T1 of A1, NBG1's at T3 of B1 (page 3): all
+	// four drawn
+	cases.push_back({
+		"pn-reverse",
+		[pnTiming](saturn::SystemBus& bus) { static const uint32_t w[BANKS] = { 0x7744FFFFu, 0x30FFFFFFu, 0x6655FFFFu, 0xFF21FFFFu }; pnTiming(bus, w, BGON_NBG0_TO_NBG3); },
+		{},
+		{"nbg0", "nbg1", "nbg2", "nbg3"},
+		false, 0, 0, 0
+	});
+
+	// 34. pn-pair-a0-b0: the other pair, NBG3's at T2 of A0, NBG2's at T0 of B0, NBG0's at T3 of A0, NBG1's at T1 of
+	// B0 (page 5): all four drawn
+	cases.push_back({
+		"pn-pair-a0-b0",
+		[pnTiming](saturn::SystemBus& bus) { static const uint32_t w[BANKS] = { 0xFF30FFFFu, 0x7744FFFFu, 0x21FFFFFFu, 0x6655FFFFu }; pnTiming(bus, w, BGON_NBG0_TO_NBG3); },
+		{},
+		{"nbg0", "nbg1", "nbg2", "nbg3"},
+		false, 0, 0, 0
+	});
+
+	// 35. pn-rule-kept: the control keeping p. 33, the pattern names in A1 and B0 (page 6): all four drawn
+	cases.push_back({
+		"pn-rule-kept",
+		[pnTiming](saturn::SystemBus& bus) { static const uint32_t w[BANKS] = { 0x7744FFFFu, 0xFF30FFFFu, 0x21FFFFFFu, 0x6655FFFFu }; pnTiming(bus, w, BGON_NBG0_TO_NBG3); },
+		{},
+		{"nbg0", "nbg1", "nbg2", "nbg3"},
+		false, 0, 0, 0
+	});
+
+	// 36. pn-1003-logo-alone: only NBG2's and NBG3's reads in the cycle patterns, NBG3's pattern names at T2 of A1,
+	// NBG2's at T0 of B1 (page 7): both drawn
+	cases.push_back({
+		"pn-1003-logo-alone",
+		[pnTiming](saturn::SystemBus& bus) { static const uint32_t w[BANKS] = { 0x77FFFFFFu, 0xFF3FFFFFu, 0x66FFFFFFu, 0x2FFFFFFFu }; pnTiming(bus, w, BGON_NBG2_NBG3); },
+		{},
+		{"nbg2", "nbg3"},
+		false, 0, 0, 0
+	});
+
+	// 37. pn-far: NBG3's at T4 of A1, NBG2's at T0 of B1 (page 9): both drawn
+	cases.push_back({
+		"pn-far",
+		[pnTiming](saturn::SystemBus& bus) { static const uint32_t w[BANKS] = { 0x77FFFFFFu, 0xFFFF3FFFu, 0x66FFFFFFu, 0x2FFFFFFFu }; pnTiming(bus, w, BGON_NBG2_NBG3); },
+		{},
+		{"nbg2", "nbg3"},
 		false, 0, 0, 0
 	});
 
