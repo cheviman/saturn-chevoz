@@ -113,15 +113,19 @@ the copy is updated.
 
 | Upstream | Ours | What | State here |
 |---|---|---|---|
-| #27 | #643 | An exception out of SLEEP stacks the SLEEP's address | Fixed locally, PR #31 |
+| #27 | #643 | An exception out of SLEEP stacks the SLEEP's address | Fixed locally; PR #31 closed by upstream's pre-review check (its issue needs a console measurement, which we can't take) |
 | #19 | #644 | MACH holds 32 bits; a saturating MAC.W's overflow leaves it | Fixed locally, PR #30 |
 | #17 | #469, #641 | DMA units take no bus time | Fixed locally, PR #28; upstream is updating #17 with newer console figures |
 | #25 | #470, #642 | The DRAM refresh takes no cycles; a console's costs DRAM code 8, the model 7 | Fixed locally (7), draft PR #29 after #17; the 8th cycle is #642 |
 | #18 | #645 | A sector's 1,170 words move on channel 0 at once, not at the drive's pace | Fixed locally, PR #34 on #28; a word load's cost is 6.3% here against the console's 3.9% |
 | #16 | #646 | The MPEG card's requests are counted in instructions, not cycles | Fixed locally, PR #32 |
-| #10 | #647 | The drive gives one session and never ends its TOC | Fixed locally, PR #33 |
+| #10 | #647 | The drive gives one session and never ends its TOC | Fixed locally; PR #33 closed by upstream's pre-review check (its issue needs a capture of the drive's link, which we can't take) |
 | #20 | none | The Python harness takes no disc image | Not here: the harness is left out |
 | #26 | none | The tests are built only against libstdc++ | Not ours: our build already compiles them with MSVC's library |
+
+Upstream checks every pull request against its CONTRIBUTING.md before review: the output of `make test` and of
+`make firmware-test` with the CDB105 dump, and, for an issue labelled `needs hardware`, the console measurements it
+waits for, with the method. A manual, another emulator or a standard does not answer an issue's Unknown points.
 
 ## Updating
 
