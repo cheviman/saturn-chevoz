@@ -1,10 +1,11 @@
 /**
  *    Name:         system_bus.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.3.14
+ *    Version:      0.3.15
  *    Created:      17-11-2026
  *    Modified:     10-12-2026 (#631: OREG31 by its name; #650: the SCSP hooks a clock change carries over; #649: the DSP's
- *                  DMA waits for the SCU DMA engine)
+ *                  DMA waits for the SCU DMA engine; 0.3.15: #365, a Play with the same start while it still reads keeps
+ *                  the pickup)
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -3580,6 +3581,31 @@ void SystemBus::_cdExecute()
 			uint32_t start = ((cr[0] & 0xFF) << 16) | cr[1];
 			uint32_t end    = ((cr[2] & 0xFF) << 16) | cr[3];
 			const uint8_t mode = (cr[2] >> 8) & 0xFF;
+
+			// The same start again while the drive still reads the play that started there (#365): the pickup stays
+			// where it is and the count runs from the sector it reads next, so the sectors already in the buffer are
+			// not delivered twice.
+			//? No manual describes the CD block: this is inferred from what a game needs on the console. Daytona
+			//? USA's loader sends Play FAD S count N, polls k sectors in the buffer, and sends Play FAD S count N-k
+			//? without deleting them; then it takes N sectors as one file. Restarting at S, as this block did,
+			//? delivered S..S+k-1 again after the k already there, the file came out shifted by k sectors and the
+			//? cars' textures were garbage; the console draws them. Ignoring the second Play fits Daytona too: the
+			//? two differ only when a sector lands between the poll and the Play (then one sector more here, which
+			//? the loader's Reset Selector clears before its next read, measured). This one is chosen because the
+			//? count the program sends means something under it. The status is left as it is (PLAY): what the
+			//? console reports to this Play is not known either. Checked against the console: #652.
+			if(cd.phase == "playing" && cd.scanMode < 0 && start != CD_POS_NO_CHANGE && end != CD_POS_NO_CHANGE
+				&& (start & CD_POS_FAD) && (end & CD_POS_FAD) && start == cd.playCmdStart)
+			{
+				cd.playCmdEnd = CD_POS_FAD | ((cd.currentSector + (end & CD_POS_FAD_MASK)) & CD_POS_FAD_MASK);
+				if(!(mode & 0x70)) cd.playCmdRep = mode & 0x0F;   // number of repetitions, as below
+				cd.repetitionsDone = 0;
+				cd.playEnd = cd.playCmdEnd;
+				cd.playRepeat = cd.playCmdRep;
+				cd.playEndIrq = CD_HIRQ_PENDING;
+				this->_cdRespStatus(false, 0);
+				break;
+			}
 
 			if(start == 0xFFFFFF) start = cd.playCmdStart;   // "the one from last time"
 			if(end == 0xFFFFFF) end = cd.playCmdEnd;
