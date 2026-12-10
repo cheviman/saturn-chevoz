@@ -808,7 +808,7 @@ uint64_t dma_clock(uint16_t chcr, uint32_t source, uint32_t destination, uint16_
     if (value)
     {
         CHECK(b.peek(tcr0, 2) == 0 && (b.peek(chcr0 + 1, 1) & 2));
-        CHECK(b.peek(destination, 2) == 0 && b.peek(destination + 2 * (words - 1u), 2) == uint32_t(words - 1u));
+        CHECK(b.peek(destination, 2) == 0 && b.peek(destination + 2 * (words - 1u), 2) == words - 1u);
     }
     return clock;
 }
@@ -835,6 +835,59 @@ void dma_units_hold_the_bus()
                   dma_clock(auto_steal, source, destination, words, 0) ==
               13u * words - 3u * (words / 256u));
     }
+}
+
+// The cycles that 8 words of an auto-request transfer add over 4, with code_at running NOPs: what each word costs
+// the code, as a console's figures for a loop beside the units were taken.
+uint64_t dma_cost_of_four(uint16_t chcr, uint32_t source, uint32_t destination, uint32_t code_at)
+{
+    uint64_t clocks[2];
+    const uint16_t words[2] = {4, 8};
+    for (unsigned i = 0; i < 2; ++i)
+    {
+        Program p;
+        Board b(p, &clocked);
+        firmware_bsc(b);
+        b.write(sar0, 4, source);
+        b.write(dar0, 4, destination);
+        b.write(tcr0, 2, words[i]);
+        b.write(chcr0, 2, chcr);
+        std::vector<uint16_t> code(201, nop);
+        code[0] = store_w;
+        place(b, code_at, code, dmaor);
+        cdblock_cpu cpu = b.cpu();
+        cpu.r[2] = 1;
+        cdblock_set_cpu(b, &cpu);
+        clocks[i] = cycles_of(b, code.size());
+        CHECK(b.peek(tcr0, 2) == 0);
+    }
+    return clocks[1] - clocks[0];
+}
+
+void dma_units_as_on_a_console()
+{
+    // A console's cycles a word, words in dual address mode by auto-request, beside a loop in the on-chip RAM or in
+    // the buffer DRAM, in burst and in cycle steal mode. The moves: within a DRAM row, from one row to another, from
+    // the on-chip RAM to the DRAM, from the DRAM to the on-chip RAM, and within the on-chip RAM. The code's row is
+    // another one, and beside code in the DRAM a cycle-steal unit makes the code's next fetch open its row again.
+    constexpr uint32_t moves[5][2] = {{0x09002000, 0x09002100},
+                                      {0x09002000, 0x09004000},
+                                      {0x0f000000, 0x09004000},
+                                      {0x09002000, 0x0f000800},
+                                      {0x0f000000, 0x0f000800}};
+    struct Row
+    {
+        uint32_t code_at;
+        uint16_t chcr;
+        uint64_t cycles[5];
+    };
+    const Row rows[] = {{ram, auto_burst, {4, 10, 3, 3, 2}},
+                        {ram, auto_steal, {4, 10, 3, 3, 2}},
+                        {buffer, auto_burst, {4, 10, 3, 3, 2}},
+                        {buffer, auto_steal, {10, 13, 9, 9, 2}}};
+    for (const Row &row : rows)
+        for (unsigned m = 0; m < 5; ++m)
+            CHECK(dma_cost_of_four(row.chcr, moves[m][0], moves[m][1], row.code_at) == 4 * row.cycles[m]);
 }
 
 void dma_cycle_steal_goes_by_unit()
@@ -1075,6 +1128,7 @@ const std::vector<Test> cycle_tests = {
     {"cycles: a saved state counts as its board", state_keeps_the_cycles},
     {"cycles: the trace's cycle column", trace_shows_the_cycle},
     {"cycles: a DMA unit's bus cycles hold the bus", dma_units_hold_the_bus},
+    {"cycles: DMA units against a console's figures", dma_units_as_on_a_console},
     {"cycles: a cycle-steal transfer goes by unit", dma_cycle_steal_goes_by_unit},
     {"cycles: a single address DMA takes WCR2's states", dma_single_address_uses_wcr2},
     {"cycles: a transfer while the CPU sleeps", dma_while_the_cpu_sleeps},

@@ -407,6 +407,9 @@ class Board final : public Sh1Port, public DrivePort
     // changes clear it through events_moved.
     uint64_t device_due = 0;
     void advance_events(uint64_t elapsed);
+    // The CPU waits here while the DMAC holds the bus, before its states without a bus cycle. A refresh does not
+    // stop those.
+    void wait_bus();
     // A CPU bus cycle: it waits while the DMAC holds the bus, and for a refresh if the two can't go together, then
     // takes its states, at least at_least.
     void cpu_cycle(uint32_t address, unsigned size, bool write, unsigned at_least = 0);

@@ -492,6 +492,13 @@ void Board::cpu_cycle(uint32_t address, unsigned size, bool write, unsigned at_l
     advance(states);
 }
 
+void Board::wait_bus()
+{
+    // The wait may bring a DREQ's units, which hold the bus on.
+    while (sh7034_.cycles() < sh7034_.bus_free_at())
+        advance(sh7034_.bus_free_at() - sh7034_.cycles());
+}
+
 void Board::dma_cycle(uint32_t address, unsigned size, bool write, bool single)
 {
     if (!options.clock)
@@ -846,6 +853,9 @@ void Board::completed(bool branched)
                 after_cpu_cycle();
             }
         }
+    // The CPU stands still while the DMAC holds the bus, in its states without a bus cycle as well: on a console a
+    // loop in on-chip RAM loses every state of a cycle-steal unit.
+    wait_bus();
     if (const uint64_t rest = pipeline_.finish(sh7034_.cycles(), branched, in_slot))
         advance(rest);
 }

@@ -3,7 +3,9 @@
 Our note, not the library's. The rest of this folder is LysergicWarp's **Sega-Saturn-CDB-Emulator**
 (https://github.com/LysergicWarp/Sega-Saturn-CDB-Emulator, BSD-3-Clause: `LICENSE`, `CREDITS.md`,
 `MAME-NOTICE.txt`), copied on 05-12-2026 (#464) from commit **303de90f1c328f23ceb1102645183b402802d131**
-(30-11-2026, "Accept a decided request at the end of another's entry, and test the wait's corner cases").
+(30-11-2026, "Accept a decided request at the end of another's entry, and test the wait's corner cases"). Upstream's
+**cc4b17461e9a747f5b3c9bae059e5f2da19437db** (09-12-2026) is that commit with our MSVC fix merged (its PR #23): the
+copy is upstream's files at cc4b1746 and the local changes below.
 
 ## Why a copy and not a submodule
 
@@ -28,10 +30,9 @@ from `spec/cdblock` alone. A copy carries only what the native builds and tests.
 
 ## Local changes
 
-- `tests/emulator/board.cpp`: the helper `exchange(const Board &, const std::vector<cdblock_strobe> &)` is
-  `link_exchange`. With MSVC (19.50) the unqualified call `exchange(b, standard)` finds `std::exchange` by
-  argument-dependent lookup (a `std::vector` argument), whose template is the better match for a non-const
-  `Board`, and the file does not compile (C2679). Renamed, the 146 tests pass. Offered upstream as LysergicWarp/Sega-Saturn-CDB-Emulator#23.
+- No longer local: `tests/emulator/board.cpp`'s helper `exchange` renamed `link_exchange`, which MSVC (19.50)
+  needs (argument-dependent lookup finds `std::exchange`, C2679). Merged upstream as
+  LysergicWarp/Sega-Saturn-CDB-Emulator#23, in cc4b1746.
 - Comments only (#472): the clock's list in `include/cdblock.h`, the multiplier in `src/cpu/pipeline.cpp`, the
   interrupt controller in `src/sh7034/sh7034.h`, `bus_states` and `entry_states` in `src/board/board.cpp` name the
   manual page of what was read, or what stays unconfirmed (`docs/decisions.md`). No value changes. Not offered
@@ -40,14 +41,23 @@ from `spec/cdblock` alone. A copy carries only what the native builds and tests.
   unit's cycles and move a cycle-steal auto-request one unit at a time, `src/board/{board.h,board.cpp}` make the CPU
   wait and give a sleeping CPU an event a unit; `include/cdblock.h` says so; `tests/emulator/cycles.cpp` has the
   tests. The save state gains the bus's hold
-  (`tests/emulator/state.cpp` takes the modules' new size). Offered upstream as LysergicWarp/Sega-Saturn-CDB-Emulator#24 (the
-  issue); this change is not sent.
+  (`tests/emulator/state.cpp` takes the modules' new size). Upstream closed the issue we filed,
+  LysergicWarp/Sega-Saturn-CDB-Emulator#24, as a duplicate of its own #17. The change is offered as
+  LysergicWarp/Sega-Saturn-CDB-Emulator#28, with #641's fixes below.
 
 - The BSC's refresh (#470): `src/sh7034/{sh7034.h,sh7034.cpp,registers.h}` count RTCNT and take the CAS-before-RAS
   cycles, `src/board/{board.h,board.cpp}` hold the CPU's and the DMAC's cycles for them; `include/cdblock.h` says so;
   `tests/emulator/cycles.cpp` has the tests. The save state gains the timer's, and a load refuses times no board
-  reaches (`tests/emulator/state.cpp`). Offered upstream as
-  LysergicWarp/Sega-Saturn-CDB-Emulator#25 (the issue); this change is not sent.
+  reaches (`tests/emulator/state.cpp`). Issue LysergicWarp/Sega-Saturn-CDB-Emulator#25. The change is offered as
+  the draft LysergicWarp/Sega-Saturn-CDB-Emulator#29, built on PR #28, since upstream takes its #25 after its #17.
+
+- The CPU stands still during a DMA unit (#641): `src/board/{board.h,board.cpp}` make it wait for the DMAC before
+  its states that have no bus cycle too, not only before its bus cycles. Without that, an on-chip loop beside a
+  cycle-steal unit lost one cycle a word less than a console does. `tests/emulator/cycles.cpp` takes the console
+  table of LysergicWarp/Sega-Saturn-CDB-Emulator#17, 20 cells, which all pass. The same commit has three fixes for
+  upstream's `-Werror` (GCC 14.2): a useless cast in a test, `shifts` renamed `cks_shifts`, and an unsigned refresh
+  length. It also writes the two `//?` of `src/sh7034/sh7034.cpp` as "unconfirmed", upstream's word. All of it is in
+  upstream's PRs #28 and #29.
 
 - Comments only (#471): `src/drive/disc.h`'s drive times say which the captures of the CD block give (the double
   speed sector) and mark the rest `//?` (`docs/decisions.md`). No value changes. Not offered upstream.

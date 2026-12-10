@@ -189,7 +189,8 @@ constexpr unsigned PB10MD_SHIFT = 4, PB10MD_RXD1 = 2;
 namespace vectors
 {
 constexpr unsigned USER_BREAK = 12, IRQ0 = 64, IRQ6 = 70, IRQ7 = 71, DEI0 = 72, IMIA0 = 80, IMIB0 = 81, OVI0 = 82,
-                   ERI0 = 100, RXI0 = 101, TXI0 = 102, TEI0 = 103, ERI1 = 104, RXI1 = 105, TXI1 = 106, TEI1 = 107, CMI = 113;
+                   ERI0 = 100, RXI0 = 101, TXI0 = 102, TEI0 = 103, ERI1 = 104, RXI1 = 105, TXI1 = 106, TEI1 = 107,
+                   CMI = 113;
 }
 
 }
