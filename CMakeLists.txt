@@ -69,6 +69,8 @@ add_library(chevoz_core
 	src/m68k/m68k.cpp
 	src/m68k_core/m68k_core.cpp
 	src/system_bus/system_bus.cpp
+	# The debugging core's reads of the register areas (#449).
+	src/system_bus/system_bus_peek.cpp
 	# Each chip's part of the save state (#264, machine/state_io.h).
 	src/sh2/sh2_state.cpp
 	src/scheduler/scheduler_state.cpp
@@ -105,7 +107,8 @@ endif()
 # The machine (#261): the chips wired as a console, the frame loop, the BIOS and the disc loader, moved out of the
 # headless so the window runs the same one. One loader, not two.
 add_library(chevoz_machine STATIC src/machine/machine.cpp src/machine/chd_disc.cpp src/machine/png.cpp
-	src/headless/disc_folder.cpp src/headless/audio_out.cpp src/debug/debugger.cpp src/machine/json.cpp
+	src/headless/disc_folder.cpp src/headless/audio_out.cpp src/debug/debugger.cpp src/debug/program.cpp
+	src/debug/proposal.cpp src/machine/json.cpp
 	src/vdp2_worker/vdp2_worker.cpp)
 find_package(Threads REQUIRED)
 target_link_libraries(chevoz_machine PUBLIC chevoz_core satdisc_iso Threads::Threads)
@@ -148,6 +151,14 @@ enable_testing()
 add_executable(test_debug_observe tests/debug/observe.cpp)
 target_link_libraries(test_debug_observe PRIVATE chevoz_machine)
 add_test(NAME debug_observe COMMAND test_debug_observe ${CMAKE_CURRENT_BINARY_DIR}/debug-observe-test)
+# The reads the core used to refuse (#449): on-chip, cache arrays, the CD block, the registers made at the read.
+add_executable(test_debug_peek tests/debug/peek.cpp)
+target_link_libraries(test_debug_peek PRIVATE chevoz_machine)
+add_test(NAME debug_peek COMMAND test_debug_peek ${CMAKE_CURRENT_BINARY_DIR}/debug-peek-test)
+
+add_executable(test_debug_program tests/debug/program.cpp)
+target_link_libraries(test_debug_program PRIVATE chevoz_machine)
+add_test(NAME debug_program COMMAND test_debug_program ${CMAKE_CURRENT_BINARY_DIR}/debug-program-test)
 
 # The SH-2 against htmlsaturn's oracle (the reference pseudocode, exported to a case file).
 add_executable(test_sh2_oracle tests/sh2/oracle.cpp)

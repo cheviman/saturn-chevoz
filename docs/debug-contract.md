@@ -188,6 +188,21 @@ None of them changes the emulated state: they act on how the frame is composed f
 | a model (#12) | the alerts' context, read only |
 | the real console, over the link | the subset the console can answer (memory, registers through a stub, breakpoints by trap) with the same calls |
 
+### The MCP's tools (`chevoz_headless --mcp`)
+
+- **`read_memory` gives what a program's read gives** at that point, registers computed at the read included, and
+  leaves the machine as it was: what such a read would consume or clear stays (#449). The SH-2s' cache arrays and
+  on-chip modules are each CPU's own, chosen by `cpu`. A register with no read free of effects is refused with the
+  reason.
+- **`load` takes a program just built** besides a disc (#448): an ELF, or a bare binary with its `address`. It is put
+  on a disc of its own (the SDK's `<name>.cd` beside it with its 1st-read file replaced, or an IP.BIN and the
+  program), and the BIOS boots it as any disc: nothing of the boot is skipped.
+- **`propose_issue` writes what is missing** (#11): a title, a milestone, what was needed, where it came up and its
+  Done when, in a new folder with the evidence of the moment (both SH-2s' registers and last PCs, a screenshot, the
+  memory ranges asked for). With `file`, and only in a server started with `--gh <full path of gh> --gh-repo <owner/name>`,
+  it files it with GitHub's CLI; gh attaches no files, so the body carries the text evidence and the folder keeps the
+  binaries.
+
 ## 11. htmlsaturn's hooks the port keeps
 
 PC history per SH-2 (`histPc`), the halt and sleep flags, idle-loop detection, the interrupt queue

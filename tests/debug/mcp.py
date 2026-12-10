@@ -7,9 +7,11 @@
  *                  frame still matches the command line's. Without --bios and --disc, the program under test is a
  *                  boot ROM written here that counts in a loop, writing the count to each memory and to the back
  *                  screen's colour. --control: a byte written, and a frame more, must be found apart.
+ *                  propose_issue writes its folder, whose evidence is compared with the same reference; its filing runs
+ *                  against a stand-in for gh given by path (Python on a script named "issue"), never GitHub's.
  *    Version:      0.1.0
  *    Created:      04-12-2026
- *    Modified:     04-12-2026
+ *    Modified:     09-12-2026
  *    Author:       Sebastian Toyos
 """
 
@@ -34,7 +36,19 @@ WRAM_LOW, WRAM_HIGH, WRAM_BYTES = 0x00200000, 0x06000000, 0x100000
 DUMPED = [("vdp1-vram.bin", 0x05C00000), ("vdp2-vram.bin", 0x05E00000), ("cram.bin", 0x05F00000),
 	("sound-ram.bin", 0x05A00000), ("vdp2-regs.bin", 0x05F80000), ("backup.bin", 0x00180000)]
 TOOLS = {"load", "status", "run", "step", "resume", "pause", "memory_map", "read_memory", "write_memory",
-	"registers", "screenshot"}
+	"registers", "screenshot", "propose_issue"}
+# The stand-in for gh: "<python> issue create ..." runs this script, which records what it was given.
+FAKE_GH = """import json, sys
+args = sys.argv[1:]
+with open(args[args.index("--body-file") + 1], "rb") as f:
+	body = f.read().decode("utf-8")
+with open("gh-called.json", "w", encoding="utf-8") as f:
+	json.dump({"args": args, "body": body}, f)
+if "refuse this" in args[args.index("--title") + 1]:
+	print("stand-in: refused")
+	sys.exit(3)
+print("https://github.com/owner/name/issues/1")
+"""
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
 # The synthetic boot ROM: 512 KB, the reset PC and SP in vectors 0 and 1 (SH7604 manual, table 4.4).
@@ -103,9 +117,10 @@ def check(condition, what, detail=""):
 class Client:
 	"""An MCP client over stdio: one JSON message per line."""
 
-	def __init__(self, headless, log):
+	def __init__(self, headless, log, options=(), cwd=None):
 		self.log = open(log, "wb")
-		self.process = subprocess.Popen([headless, "--mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.log)
+		self.process = subprocess.Popen([headless, "--mcp"] + list(options), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+			stderr=self.log, cwd=cwd)
 		self.lines = queue.Queue()
 		self.id = 0
 		threading.Thread(target=self.read, daemon=True).start()
@@ -196,15 +211,147 @@ def reference(headless, disc, bios, frames, folder):
 	return memories, contents(png)
 
 
+# VDP2's registers computed at the read (ST-058-R2: TVSTAT 180004H, HCNT 180008H, VCNT 18000AH): read_memory gives
+# what a program reads (#449), --dump the store. peek.cpp compares them with the program's own read.
+COMPUTED = {"vdp2-regs.bin": [(0x004, 2), (0x008, 4)]}
+
+
+def without_computed(name, data):
+	out = bytearray(data)
+	for at, size in COMPUTED.get(name, ()):
+		out[at:at + size] = bytes(size)
+	return bytes(out)
+
+
 def differences(client, memories):
 	"""The memories whose bytes read through MCP are not the reference's, with the first offset apart."""
 	apart = []
 	for name, address, expected in memories:
-		got = client.read_memory(address, len(expected))
+		got = without_computed(name, client.read_memory(address, len(expected)))
+		expected = without_computed(name, expected)
 		if got != expected:
 			first = next(i for i in range(len(expected)) if got[i] != expected[i])
 			apart.append("%s at +%X" % (name, first))
 	return apart
+
+
+def proposal(title, dump=(), **more):
+	arguments = {"title": title, "milestone": "Emulator", "needed": "a read of X", "where": "mcp.py, frame under test",
+		"done_when": "X reads as the console reads it", "dump": [{"address": "%08X" % a, "length": n} for a, n in dump]}
+	arguments.update(more)
+	return arguments
+
+
+def folders(path):
+	return sorted(os.listdir(path)) if os.path.isdir(path) else []
+
+
+def check_proposal(client, into, memories, png, synthetic):
+	"""propose_issue at the frame under test: its evidence against the command line's bytes of that frame."""
+	high = memories[-1][2]
+	result = client.data("propose_issue", proposal("No read of X!", [(WRAM_HIGH, 64), (WRAM_HIGH + 0x800, 600)]))
+	folder = result["folder"]
+	check(result["filed"] is False and os.path.basename(folder) == "no-read-of-x" and
+		sorted(result["files"]) == sorted(os.listdir(folder)), "a proposal is a new folder named after its title",
+		json.dumps(result))
+	check(contents(os.path.join(folder, "dump-06000000-64.bin")) == high[:64] and
+		contents(os.path.join(folder, "dump-06000800-600.bin")) == high[0x800:0x800 + 600], "its dumps are --trace's bytes of the frame")
+	check(contents(os.path.join(folder, "screenshot.png")) == png, "its screenshot is --png's file")
+	registers = client.data("registers")
+	text = contents(os.path.join(folder, "registers.txt")).decode("utf-8")
+	check("PC=" + registers["master"]["pc"] in text and "R15=" + registers["slave"]["r"][15] in text, "its registers are both SH-2s'")
+	trace = contents(os.path.join(folder, "trace.txt")).decode("utf-8").splitlines()
+	master = trace[0].split()
+	check(master[0] == "master:" and len(master) == 17 and trace[1].startswith("slave:"), "its trace is 16 PCs of each CPU", str(trace))
+	if synthetic:
+		check(all(CODE_AT <= int(pc, 16) < 2 * CODE_AT for pc in master[1:]), "the master's PCs are the counting loop's", trace[0])
+	body = contents(os.path.join(folder, "body.md")).decode("utf-8")
+	first = "06000000  " + " ".join("%02x" % b for b in high[:16])
+	for part in ("## What was needed\n\na read of X", "## Where it came up\n\nmcp.py", "## Done when\n\nX reads as",
+			"## Evidence", first, "the first 256", "screenshot.png", trace[0]):
+		check(part in body, "the body has %r" % part[:40], body[:400])
+	summary = json.loads(contents(os.path.join(folder, "proposal.json")))
+	check(summary["title"] == "No read of X!" and summary["milestone"] == "Emulator", "proposal.json")
+	again = client.data("propose_issue", proposal("No read of X!"))["folder"]
+	check(os.path.basename(again) == "no-read-of-x-2", "the same title again takes another folder", again)
+	check(contents(os.path.join(folder, "body.md")).decode("utf-8") == body, "and leaves the first as it was")
+
+	taken = folders(into)
+	client.tool("propose_issue", proposal("  "), fails=True)
+	client.tool("propose_issue", proposal("two\nlines"), fails=True)
+	client.tool("propose_issue", proposal("bad dump", [(0x40000000, 4)]), fails=True)
+	client.tool("propose_issue", proposal("long dump", [(WRAM_HIGH, 65537)]), fails=True)
+	client.tool("propose_issue", {"title": "no fields"}, fails=True)
+	check(folders(into) == taken, "a refused proposal writes nothing")
+	off = client.tool("propose_issue", proposal("file it", file=True), fails=True)["content"][0]["text"]
+	check(folders(into) == sorted(taken + ["file-it"]) and "filing is off" in off and "file-it" in off,
+		"without --gh nothing is filed: the reason, and the proposal in its folder", off)
+
+
+def check_filing(headless, work, bios, disc):
+	"""The filing path against the stand-in gh: what it is given, and what a failure of it answers."""
+	where = os.path.join(work, "gh")
+	shutil.rmtree(where, ignore_errors=True)
+	os.makedirs(where)
+	with open(os.path.join(where, "issue"), "w", encoding="utf-8") as f:
+		f.write(FAKE_GH)
+	client = Client(headless, os.path.join(work, "mcp-gh.log"),
+		["--proposals", "out", "--gh", sys.executable, "--gh-repo", "owner/name"], where)
+	try:
+		client.data("load", {"bios": bios, "disc": disc})
+		client.data("run", {"frames": 2})
+		# What a shell or a careless quoting would change.
+		title = 'A "quoted" gap & %PATH% $(echo) \\ \u00f1\u2192 ends in \\'
+		result = client.data("propose_issue", proposal(title, [(WRAM_HIGH, 16)], file=True))
+		check(result["filed"] is True and result["issue"] == "https://github.com/owner/name/issues/1", "filed through the stand-in", json.dumps(result))
+		called = json.loads(contents(os.path.join(where, "gh-called.json")))
+		args = called["args"]
+		check(args[:3] == ["create", "--repo", "owner/name"] and args[args.index("--title") + 1] == title and
+			args[args.index("--milestone") + 1] == "Emulator", "its arguments arrive as written", json.dumps(args))
+		body = contents(os.path.join(where, result["folder"], "body.md")).decode("utf-8")
+		check(called["body"] == body and "## Done when" in body, "and the body is the folder's body.md")
+		refused = client.tool("propose_issue", proposal("refuse this", file=True), fails=True)["content"][0]["text"]
+		check("(3)" in refused and "stand-in: refused" in refused and "refuse-this" in refused,
+			"a failing gh is an error that says why and where the proposal is", refused)
+		os.remove(os.path.join(where, "gh-called.json"))
+		check(client.data("propose_issue", proposal("only written"))["filed"] is False and
+			not os.path.exists(os.path.join(where, "gh-called.json")), "without file, gh is not run")
+	finally:
+		client.close()
+	check_name_refused(headless, work, where)
+	if sys.platform == "win32":
+		check_batch_refused(headless, work, where)
+
+
+def check_name_refused(headless, work, where):
+	"""A bare name would be looked for in the current folder and in PATH, where another program of that name may be:
+	--gh takes a full path. The name here is this Python's, so a server that looked for it would run the stand-in."""
+	client = Client(headless, os.path.join(work, "mcp-name.log"),
+		["--proposals", "out", "--gh", os.path.basename(sys.executable), "--gh-repo", "owner/name"], where)
+	try:
+		answer = client.request("tools/call", {"name": "propose_issue", "arguments": proposal("by name", file=True)})["result"]
+		text = answer["content"][0]["text"]
+		check(answer["isError"] and "full path" in text and "by-name" in text and
+			not os.path.exists(os.path.join(where, "gh-called.json")), "a program given by name is not looked for", text[:300])
+	finally:
+		client.close()
+
+
+def check_batch_refused(headless, work, where):
+	"""Windows runs a .bat or .cmd through cmd.exe, which would run what a title says: such a gh is never run."""
+	shim = os.path.join(where, "shim.cmd")
+	with open(shim, "w", encoding="ascii", newline="\r\n") as f:
+		f.write("@echo off\necho ran> shim-ran.txt\n")
+	client = Client(headless, os.path.join(work, "mcp-batch.log"),
+		["--proposals", "out", "--gh", shim, "--gh-repo", "owner/name"], where)
+	try:
+		answer = client.request("tools/call", {"name": "propose_issue",
+			"arguments": proposal('x" & echo y> injected.txt & "', file=True)})["result"]
+		ran = [name for name in ("shim-ran.txt", "injected.txt") if os.path.exists(os.path.join(where, name))]
+		check(answer["isError"] and "batch file" in answer["content"][0]["text"] and not ran,
+			"a batch file as gh is refused and nothing of it runs", "%s %s" % (ran, answer["content"][0]["text"][:200]))
+	finally:
+		client.close()
 
 
 def run(options):
@@ -223,7 +370,9 @@ def run(options):
 	frames = options.frames
 	memories, png = reference(headless, disc, bios, frames, os.path.join(work, "at-%d" % frames))
 
-	client = Client(headless, os.path.join(work, "mcp.log"))
+	proposals = os.path.join(work, "proposals")
+	shutil.rmtree(proposals, ignore_errors=True)
+	client = Client(headless, os.path.join(work, "mcp.log"), ["--proposals", proposals])
 	try:
 		hello = client.request("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
 			"clientInfo": {"name": "mcp.py", "version": "0.1.0"}})["result"]
@@ -250,7 +399,11 @@ def run(options):
 		check(state["paused"] and state["frame"] == frames, "run and step to frame %d" % frames, json.dumps(state))
 
 		if options.control:
+			before = client.data("propose_issue", proposal("control", [(WRAM_HIGH + 0x800, 16)]))["folder"]
 			client.data("write_memory", {"address": "06000800", "hex": "5a"})
+			after = client.data("propose_issue", proposal("control", [(WRAM_HIGH + 0x800, 16)]))["folder"]
+			check(contents(os.path.join(before, "dump-06000800-16.bin")) != contents(os.path.join(after, "dump-06000800-16.bin")),
+				"control: a proposal's dump is the memory as it stands")
 			apart = differences(client, memories)
 			check(any(a.startswith("wh ") for a in apart), "control: a written byte is found", str(apart))
 			if synthetic:
@@ -275,6 +428,7 @@ def run(options):
 			check(CODE_AT <= int(registers["master"]["pc"], 16) < 2 * CODE_AT and int(registers["master"]["r"][0], 16) > 0,
 				"the master is in the counting loop", json.dumps(registers["master"]))
 		check(client.data("memory_map")["regions"], "memory_map")
+		check_proposal(client, proposals, memories, png, synthetic)
 
 		# Observing changed nothing: the same session goes on and still gives the command line's later frame.
 		later, later_png = reference(headless, disc, bios, 2 * frames, os.path.join(work, "at-%d" % (2 * frames)))
@@ -297,11 +451,16 @@ def run(options):
 		check(client.data("write_memory", {"address": "06000800", "hex": "DEADbeef"})["writes"] == 1, "write_memory")
 		check(client.data("read_memory", {"address": "0x26000800", "length": 4})["hex"] == "deadbeef", "and read back")
 		client.tool("write_memory", {"address": "00000000", "hex": "00"}, fails=True)
-		client.tool("read_memory", {"address": "FFFFFE10", "length": 1}, fails=True)
+		# The SH-2's own on-chip modules (#449): FRT's TIER is H'01 at reset (SH7604 manual, 11.2.4); the purge area
+		# has nothing to read.
+		check(client.data("read_memory", {"address": "FFFFFE10", "length": 1, "cpu": "slave"})["hex"] == "01",
+			"the slave's own TIER is read")
+		client.tool("read_memory", {"address": "FFFFFE10", "length": 1, "cpu": "both"}, fails=True)
+		client.tool("read_memory", {"address": "40000000", "length": 1}, fails=True)
 		client.tool("read_memory", {"address": "06000000", "length": 0}, fails=True)
 		client.tool("run", {"frames": 1.5}, fails=True)
 		client.tool("load", {"bios": os.path.join(work, "no-such-bios")}, fails=True)
-		check(True, "the BIOS written, the SH-2's own area, a bad length, half a frame and a missing BIOS are errors")
+		check(True, "the BIOS written, the purge area, a bad cpu, a bad length, half a frame and a missing BIOS are errors")
 
 		# A client's paths: a shot replaces no file and writes nothing but a .png, and only a 512 KB file is a BIOS.
 		taken = contents(shot_path)
@@ -318,6 +477,7 @@ def run(options):
 	finally:
 		code = client.close()
 	check(code == 0, "the server ends when stdin does", "exit %d" % code)
+	check_filing(headless, work, bios, disc)
 
 
 def main():

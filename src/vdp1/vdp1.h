@@ -299,6 +299,8 @@ public:
     void forceEnd(int64_t now);
     // EV_VDP1_END: the next table's fetch is due, or the draw end command's has ended: CEF, COPR and the interrupt.
     void drawEndEvent();
+    // A drawing is in progress that walkTo may take further (the debugging core asks before it reads COPR, #449).
+    bool walkPending() const { return this->_activeDraw && this->_drawEndAt < 0; }
     // The drawing catches up with `now`: every table whose fetch starts by then is read and drawn, COPR at the last.
     void walkTo(int64_t now);
     void _beginDrawing(int64_t now);

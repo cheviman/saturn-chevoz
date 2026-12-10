@@ -288,6 +288,11 @@ public:
 	// Gives sciOut the characters that have finished by this CPU's cycle, each one once, and changes nothing the
 	// CPU or its save state has (#367): the next step takes their end, as it does without sciOut.
 	void sciFlush();
+	// The debugging core's reads of the CPU's own areas (#449): whether `addr` is the cache's address or data array or
+	// an on-chip register, and the byte a program's read of it would give, with nothing changed. `temp` is TEMP (11.3)
+	// along a run of bytes: start it from frt.temp.
+	bool peekable(uint32_t addr) const;
+	uint8_t peekByte(uint32_t addr, uint8_t& temp) const;
 	// How many of the characters _sciPutToDay is about to take sciOut already has, 0 to 2. Not the machine's, so
 	// not in the save state: a loaded one counts them again (sh2_state.cpp).
 	uint8_t sciFlushed = 0;

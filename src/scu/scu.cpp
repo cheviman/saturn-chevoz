@@ -204,6 +204,16 @@ std::uint32_t ScuDspEngine::readRegister(std::uint32_t offset)
 	}
 }
 
+std::uint32_t ScuDspEngine::peekRegister(std::uint32_t offset) const
+{
+	switch (offset & 0xFF)
+	{
+		case 0x80: return static_cast<uint32_t>(this->pcp & 0x00FD00FF);   // readRegister's, V not cleared
+		case 0x8C: return this->executing() ? 0 : static_cast<std::uint32_t>(this->md[this->dataRamPage][this->dataRamReadAddress & 0x3F]);
+		default: return 0;
+	}
+}
+
 void ScuDspEngine::_writeControl(std::uint32_t val)
 {
 	// Only certain bits are writable; the rest are preserved.
