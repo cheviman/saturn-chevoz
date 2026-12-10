@@ -2,9 +2,10 @@
  *    Name:         machine.h
  *    Description:  The emulated console as one machine: its chips, the frame loop, the BIOS and the disc loader, shared
  *                  by chevoz_headless and chevoz's window (#261: one loader, not two).
- *    Version:      0.4.14
+ *    Version:      0.4.15
  *    Created:      29-11-2026
- *    Modified:     10-12-2026 (#485: STATE_VERSION 32; #469, #470: 33 and 34; #643, #644: 35; #645-#647: 36)
+ *    Modified:     10-12-2026 (#485: STATE_VERSION 32; #469, #470: 33 and 34; #643, #644: 35; #645-#647: 36;
+ *                  0.4.15: #632, discFileOf)
  *    Author:       Sebastian Toyos
  */
 #pragma once
@@ -106,7 +107,12 @@ namespace machine
 	void applyBios(const std::string& name, const uint8_t* data, size_t size);
 	bool readBackupImage(const std::string& path, uint8_t* dest, size_t size, bool& loaded, std::string& error);
 	bool writeBackupImage(const std::string& path, const uint8_t* data, size_t size);
-	// A folder, a disc folder or a loose .cue/.chd/.iso/.bin/.img, mounted on the bus with its cartridge. Throws DiscError.
+	// What a loose file is to the loader, by its extension in any case: a cue, a CHD, an image (.iso, .bin or .img), or
+	// none of them (#632). The debugging core's load (#448) takes its files by the same list.
+	enum class DiscFile { NONE, CUE, CHD, IMAGE };
+	DiscFile discFileOf(const std::string& path);
+	// A folder, a disc folder or a loose .cue/.chd/.iso/.bin/.img, mounted on the bus with its cartridge. Throws DiscError,
+	// also for a path that is neither (#632): a file of another kind, or nothing there.
 	std::unique_ptr<CdReader> loadDiscFromCue(const std::string& path);
 	// What the gallery (#263) reads of a disc without mounting it: track 1's first PEEK_SECTORS sectors, enough for
 	// the IP.BIN in sector 0 (CdReader::info()) and the ISO 9660 volume descriptor in sector 16 (rootDir), at the
