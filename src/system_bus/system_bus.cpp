@@ -3130,8 +3130,9 @@ void SystemBus::_cdDriveStep()
 	// Measured on a US Model 2's own CD block (sdk/tests/cd_auth 0.1.0, 10-12-2026, through SAROO's switch, an
 	// original disc in its drive, #651): after CDOFF and CDON, the boot ROM 1.003's read of FAD 150 for 16 sectors
 	// raised CSCT 16 times and PEND, and left partition 0 with 0 sectors and Get Auth Status with type 0; after
-	// Auth Device (EFLS 283 fields later, type 4) the same read left 16. So CSCT comes for every sector read, and
-	// a sector reaches the filters only once the disc is authenticated.
+	// Auth Device (EFLS 283 fields later, type 4) the same read left 16. 0.1.1 the same day: a second read with no
+	// Auth Device left 0 too, and the control's sector began "SEGA SEGASATURN". So CSCT comes for every sector
+	// read, and a sector reaches the filters only once the disc is authenticated.
 	//? Measured for type 0 and type 4 only: whether a disc of type 1-3 (an audio CD's data track, a data CD, a
 	// copy) gets its sectors is not; the native gives them (authType != 0), as Mednafen's cdb.c does. Which CD
 	// block the boot ROM 1.003, which never sends Auth Device, went with is not known: on this one its reads find
