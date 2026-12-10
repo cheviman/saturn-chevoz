@@ -1,9 +1,9 @@
 /**
  *    Name:         vdp2.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.13
+ *    Version:      0.1.14
  *    Created:      17-11-2026
- *    Modified:     10-12-2026 (#648: at the same timing of a pair the B screen reads at the OR of the two addresses)
+ *    Modified:     10-12-2026 (#648: the third disc's photos: the B screen's read is at the OR, and A0/B0 reads B0)
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -1860,22 +1860,24 @@ static const uint8_t CYC_VCS_RANGE[CYC_NBGS_ZOOM] = { 0x03, 0x07 };
 //      the screen and no block: A0 already held NBG2's page at C000H, and B1 not yet (the disc's last page
 //      writes it there); the photo, on the second pass, has the block. So the A1/B1 pair reads B1, the B
 //      screen's own bank.
+//    - #648, pn_timing 0.3.0 (photos of 10-12-2026): slots 1 to 6 (4000H each) of every bank hold a tag page
+//      whose one block names its bank and slot. NBG0 and NBG1 at T1 of A1 and B1 with slots 1 and 3, 3 and 1,
+//      2 and 3, 2 and 2, 1 and 5, 3 and 3 drew B1's slot 3, 3, 3, 2, 5 and 3: the OR, not the sum (4, 4, 5, 4,
+//      6, 6), and neither screen's own slot alone (1 and 3 against 3 and 1). At T1 of A0 and B0, slots 1 and
+//      2, then 1 and 3, drew B0's slot 3 both times: the A0/B0 pair reads B0 too. NBG3 at T0 of A1 against
+//      NBG2 at T1 of B1 (adjacent the other way) drew both. No page drew anything of the A screen's, and the
+//      four controls drew as the earlier discs did.
 //    Here the A screen's read is not counted and the B screen's plane addresses are ORed with the A screen's.
 //    The report's lines are "pattern-name-bank" (drawn) and the short count for the A screen, and
 //    "pattern-name-or" (drawn) for the B screen when the OR moves an address.
-//    //? An OR or a sum: no page measured shares an address bit with the other, so both give the same
-//    //? address. The OR is chosen as what two addresses on one path give when both are selected; not measured.
 //    //? The console ORs two fetch addresses, cell by cell; ORing the plane addresses gives the same when the
 //    //? two screens have the same plane, page and pattern name sizes and the same scroll, as measured, and
-//    //? differs otherwise: not measured. The A0/B0 pair's bank is B0 or A1, the two where C000H held no page
-//    //? (nothing was drawn, while A0 and B1 held one): B0, the B screen's own as A1/B1's, is taken; A1 is
-//    //? not ruled out.
+//    //? differs otherwise: not measured.
 //    //? What the A screen draws is not known. On the second disc's pages 3, 7 and 8 (a pair's read at T0
 //    //? of A1 lost) lines of the character at VRAM address 0, its top row, crossed the whole screen and the
 //    //? cyan block: page 3 has only NBG0 and NBG1 on, so NBG0, the A screen, drew them. Pages 1 and 9 (T1
-//    //? alone) show nothing of the A screen's, and the first disc's control, page 7's words, drew no such
-//    //? lines. Nothing is drawn here.
-//    //? T0 of A1 against T1 of B1 (adjacent the other way) was on the second disc, not photographed.
+//    //? alone) show nothing of the A screen's, nor do the third disc's eight T1 pairs, and the first disc's
+//    //? control, page 7's words, drew no such lines. Nothing is drawn here.
 //    //? An undivided VRAM (the A0 and B0 registers then name all of VRAM-A and B) and a screen with reads in
 //    //? both banks of a pair are taken the same way, not measured apart. A pattern name command for a screen
 //    //? that is off is not counted as a read: not measured either.
