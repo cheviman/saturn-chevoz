@@ -49,13 +49,12 @@ class Sh1Port
 class Sh1
 {
   public:
-    // SLEEP repeats itself while waiting. An exception wakes it, and once the handler returns it
-    // falls through to the next instruction.
+    // SLEEP stays at itself while waiting. The exception that wakes it stacks the address of the
+    // instruction after it, and the handler returns there.
     enum class Sleep : uint8_t
     {
         Awake,
-        Waiting,
-        Woken
+        Waiting
     };
     struct State
     {
@@ -92,6 +91,13 @@ class Sh1
     void request_check()
     {
         test_irq = true;
+    }
+    // MACH as the SH-1 holds it: its low 10 bits, with bit 9 read in bits 31 to 10 (Hardware Manual
+    // 2.1.3 and Programming Manual Figure 2.3, printed 19). LDS and LDS.L keep bits 9 to 0 and copy
+    // bit 9 above them (Programming Manual 6.28, printed 103-104).
+    static constexpr uint32_t mach_bits(uint32_t value)
+    {
+        return (value & 0x3ff) | ((value & 0x200) ? 0xfffffc00u : 0);
     }
     // SLEEP waiting for an interrupt.
     bool sleeping() const
@@ -131,6 +137,9 @@ class Sh1
     bool take_address_error();
     // illegal_at is the address of an illegal instruction, whose entry this then is.
     void enter_exception(unsigned vector, uint32_t pushed_pc, bool woke, const uint32_t *illegal_at = nullptr);
+    // Ends SLEEP for the exception about to be entered, if the CPU is in it: PC moves past the
+    // SLEEP, which the entry then stacks. Whether it did.
+    bool wake();
 
     uint8_t read_byte(uint32_t address)
     {

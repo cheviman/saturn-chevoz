@@ -4,7 +4,7 @@
  *                  by chevoz_headless and chevoz's window (#261: one loader, not two).
  *    Version:      0.4.13
  *    Created:      29-11-2026
- *    Modified:     10-12-2026 (#485: STATE_VERSION 32; #469, #470: 33 and 34)
+ *    Modified:     10-12-2026 (#485: STATE_VERSION 32; #469, #470: 33 and 34; #643, #644: 35)
  *    Author:       Sebastian Toyos
  */
 #pragma once
@@ -160,7 +160,9 @@ namespace machine
 	// samples apart from the 68000's (#485).
 	// 33: the CD block board's bus hold, which its DMA's units take (#469).
 	// 34: the CD block board's refresh timer (#470).
-	const uint32_t STATE_VERSION = 34;
+	// 35: the CD block board's CPU leaves SLEEP past it and holds MACH's 10 bits (#643, #644): a 34 state can hold
+	// the SLEEP's second pass and a MACH the SH-1 cannot.
+	const uint32_t STATE_VERSION = 35;
 	std::vector<uint8_t> saveState();
 	void loadState(const std::vector<uint8_t>& bytes);
 	// The product number a state was saved with, without loading it ("" when the bytes aren't a state).

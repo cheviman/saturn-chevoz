@@ -62,6 +62,36 @@ from `spec/cdblock` alone. A copy carries only what the native builds and tests.
 - Comments only (#471): `src/drive/disc.h`'s drive times say which the captures of the CD block give (the double
   speed sector) and mark the rest `//?` (`docs/decisions.md`). No value changes. Not offered upstream.
 
+- MACH holds the SH-1's 10 bits (#644): `src/cpu/{sh1.h,sh1.cpp,instructions.cpp}` and `src/api.cpp` keep MACH's
+  low 10 bits with bit 9 above them in LDS, LDS.L and `cdblock_set_cpu`, a saturating MAC.W's overflow sets
+  MACH's bit 0, and a state load refuses any other MACH; `include/cdblock.h` says so; `tests/emulator/cpu.cpp`
+  has the tests. Issue LysergicWarp/Sega-Saturn-CDB-Emulator#19, offered as
+  LysergicWarp/Sega-Saturn-CDB-Emulator#30.
+
+- An exception that ends SLEEP stacks the instruction after it (#643): `src/cpu/{sh1.h,sh1.cpp,instructions.cpp}`
+  move PC past the SLEEP at the entry and drop the `Woken` state, and `src/board/board.cpp` drops its untimed
+  second pass of SLEEP; `tests/emulator/{cycles,exceptions,interrupts,state}.cpp` take the stacked A + 2 and a
+  handler that drops its frame. Unconfirmed on a console. Issue LysergicWarp/Sega-Saturn-CDB-Emulator#27, offered
+  as LysergicWarp/Sega-Saturn-CDB-Emulator#31.
+
+## Upstream's open issues
+
+What upstream's tracker says the board does not do yet, each with our issue, so that work on the board (#465) and
+on our firmware (#466) does not take one of these for a fault of its own. Checked on 10-12-2026; look again when
+the copy is updated.
+
+| Upstream | Ours | What | State here |
+|---|---|---|---|
+| #27 | #643 | An exception out of SLEEP stacks the SLEEP's address | Fixed locally, PR #31 |
+| #19 | #644 | MACH holds 32 bits; a saturating MAC.W's overflow leaves it | Fixed locally, PR #30 |
+| #17 | #469, #641 | DMA units take no bus time | Fixed locally, PR #28; upstream is updating #17 with newer console figures |
+| #25 | #470, #642 | The DRAM refresh takes no cycles; a console's costs DRAM code 8, the model 7 | Fixed locally (7), draft PR #29 after #17; the 8th cycle is #642 |
+| #18 | #645 | A sector's 1,170 words move on channel 0 at once, not at the drive's pace | Open, after #17 |
+| #16 | #646 | The MPEG card's requests are counted in instructions, not cycles | Open |
+| #10 | #647 | The drive gives one session and never ends its TOC | Open |
+| #20 | none | The Python harness takes no disc image | Not here: the harness is left out |
+| #26 | none | The tests are built only against libstdc++ | Not ours: our build already compiles them with MSVC's library |
+
 ## Updating
 
 Copy the same folders from a newer commit, apply the local changes above unless upstream has them, update the
