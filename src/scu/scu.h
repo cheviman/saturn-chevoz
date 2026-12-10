@@ -177,6 +177,8 @@ public:
     void _dspDma08(std::uint32_t inst);
     std::uint32_t _readCounterMd(std::uint32_t inst);
     void _dmaToBus(std::uint32_t inst, std::uint32_t count);
+    void _dmaFromBus(std::uint32_t inst, std::uint32_t count);
+    std::uint32_t _dmaReadStep(std::uint32_t inst, std::uint32_t start);
 };
 
 } // namespace saturn
