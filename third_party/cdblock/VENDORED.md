@@ -43,6 +43,12 @@ from `spec/cdblock` alone. A copy carries only what the native builds and tests.
   (`tests/emulator/state.cpp` takes the modules' new size). Offered upstream as LysergicWarp/Sega-Saturn-CDB-Emulator#24 (the
   issue); this change is not sent.
 
+- The BSC's refresh (#470): `src/sh7034/{sh7034.h,sh7034.cpp,registers.h}` count RTCNT and take the CAS-before-RAS
+  cycles, `src/board/{board.h,board.cpp}` hold the CPU's and the DMAC's cycles for them; `include/cdblock.h` says so;
+  `tests/emulator/cycles.cpp` has the tests. The save state gains the timer's, and a load refuses times no board
+  reaches (`tests/emulator/state.cpp`). Offered upstream as
+  LysergicWarp/Sega-Saturn-CDB-Emulator#25 (the issue); this change is not sent.
+
 ## Updating
 
 Copy the same folders from a newer commit, apply the local changes above unless upstream has them, update the
