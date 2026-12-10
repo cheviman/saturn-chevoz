@@ -601,6 +601,12 @@ add_test(NAME scu_dsp_mul_sign COMMAND test_scu_dsp_mul_sign)
 add_executable(test_scu_dsp_dma_step tests/scu/dma_step.cpp)
 target_link_libraries(test_scu_dsp_dma_step PRIVATE chevoz_core)
 add_test(NAME scu_dsp_dma_step COMMAND test_scu_dsp_dma_step)
+# The SCU DSP's DMA from the bus to data RAM reads per area as the SCU bulletin's items 16 and 27 and the manual's
+# pp. 132-134 give it, for both counts (#559): work RAM-H a long word a read at add 1. Its control is scu.cpp stepping
+# add / 2 off the A-bus again, which fails it.
+add_executable(test_scu_dsp_dma_read tests/scu/dma_read.cpp)
+target_link_libraries(test_scu_dsp_dma_read PRIVATE chevoz_core)
+add_test(NAME scu_dsp_dma_read COMMAND test_scu_dsp_dma_read)
 
 # The SCU's DMA levels 0-2, its interrupt controller and its timers 0 and 1, against the SCU User's Manual (third
 # version) and Sega's SCU bulletin (items 01-36) and Technical Bulletin #39 (#275): each case names its page or item.

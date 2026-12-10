@@ -1,9 +1,9 @@
 /**
  *    Name:         scu.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.3
+ *    Version:      0.1.4
  *    Created:      17-11-2026
- *    Modified:     08-12-2026
+ *    Modified:     09-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -823,33 +823,10 @@ void ScuDspEngine::_dspDma06(std::uint32_t inst) { const std::uint32_t s = this-
 void ScuDspEngine::_dspDma07(std::uint32_t inst) { const std::uint32_t s = this->ra0; this->_dspDma03(inst); this->ra0 = s; }
 void ScuDspEngine::_dspDma08(std::uint32_t inst) { const std::uint32_t s = this->wa0; this->_dspDma04(inst); this->wa0 = s; }
 // ==== chunk scu_03 ====
-//ok, 15-07-2026 - DMA01: bus -> Data RAM, immediate count (imm)
+//ok, 09-12-2026 - DMA01: bus -> Data RAM, immediate count (imm)
 void ScuDspEngine::_dspDma01(std::uint32_t inst)
 {
-	const std::uint32_t imm = inst & 0xFF;
-	const std::uint32_t sel = (inst >> 8) & 0x03;
-	std::uint32_t add = this->_addDma(inst);
-
-	if (this->_isABus(static_cast<uint32_t>(this->ra0 << 2)))
-	{
-		if (add > 1) add = 1;
-		for (std::uint32_t i = 0; i < imm; i++)
-		{
-			this->md[sel][this->ct[sel] & 0x3F] = this->readLong(static_cast<uint32_t>(this->ra0 << 2));
-			this->ct[sel] = (this->ct[sel] + 1) & 0x3F;
-			this->ra0 = static_cast<uint32_t>(this->ra0 + add);
-		}
-	}
-	else
-	{
-		for (std::uint32_t i = 0; i < imm; i++)
-		{
-			this->md[sel][this->ct[sel] & 0x3F] = this->readLong(static_cast<uint32_t>(this->ra0 << 2));
-			this->ct[sel] = (this->ct[sel] + 1) & 0x3F;
-			this->ra0 = static_cast<uint32_t>(this->ra0 + (add >> 1));
-		}
-	}
-	this->_setBit(PCP_T0, 0);
+	this->_dmaFromBus(inst, inst & 0xFF);
 }
 
 //ok, 08-12-2026 - DMA02: Data RAM -> bus, immediate count (imm)
@@ -858,33 +835,10 @@ void ScuDspEngine::_dspDma02(std::uint32_t inst)
 	this->_dmaToBus(inst, inst & 0xFF);
 }
 
-//ok, 15-07-2026 - DMA03: bus -> Data RAM, indirect count (from MD)
+//ok, 09-12-2026 - DMA03: bus -> Data RAM, indirect count (from MD)
 void ScuDspEngine::_dspDma03(std::uint32_t inst)
 {
-	std::uint32_t count = this->_readCounterMd(inst);
-	std::uint32_t add = this->_addDma(inst);
-	const std::uint32_t sel = (inst >> 8) & 0x3;
-
-	if (this->_isABus(static_cast<uint32_t>(this->ra0 << 2)))
-	{
-		if (add > 1) add = 1;
-		for (std::uint32_t i = 0; i < count; i++)
-		{
-			this->md[sel][this->ct[sel] & 0x3F] = this->readLong(static_cast<uint32_t>(this->ra0 << 2));
-			this->ct[sel] = (this->ct[sel] + 1) & 0x3F;
-			this->ra0 = static_cast<uint32_t>(this->ra0 + add);
-		}
-	}
-	else
-	{
-		for (std::uint32_t i = 0; i < count; i++)
-		{
-			this->md[sel][this->ct[sel] & 0x3F] = this->readLong(static_cast<uint32_t>(this->ra0 << 2));
-			this->ct[sel] = (this->ct[sel] + 1) & 0x3F;
-			this->ra0 = static_cast<uint32_t>(this->ra0 + (add >> 1));
-		}
-	}
-	this->_setBit(PCP_T0, 0);
+	this->_dmaFromBus(inst, this->_readCounterMd(inst));
 }
 
 //ok, 08-12-2026 - DMA04: Data RAM -> bus, indirect count (from MD)
@@ -904,6 +858,58 @@ static constexpr std::uint32_t DSP_DMA_HALF_SHIFT = 16;
 static constexpr std::uint32_t DSP_DMA_HALF_MASK = 0xFFFF;
 // "written at intervals of 16bit X (0-64)" (pp. 133, 135): each half is 2 bytes x the add number after the last
 static constexpr std::uint32_t DSP_DMA_HALF_BYTES = 2;
+// add field 001B, the add number 1: the assembler's value when it is omitted (pp. 132, 134)
+static constexpr std::uint32_t DSP_DMA_ADD_ONE = 1;
+// RA0 counts long words (p. 87): one a read is a step of 1
+static constexpr std::uint32_t DSP_DMA_ONE_LONG = 1;
+
+static bool isDspDmaBBus(std::uint32_t addr)
+{
+	const std::uint32_t chk = addr & DSP_DMA_ADDR_MASK;
+	return chk >= DSP_DMA_BBUS_FIRST && chk < DSP_DMA_BBUS_END;
+}
+
+//ok, 09-12-2026 - bus -> Data RAM (DMA01/03, and DMA05/07 through them): one read step for both counts (#559)
+// The step is in long words, RA0's unit (p. 87: as DMA moves 1 long word per unit, the external address
+// steps by the address add number). What the pages and the bulletin give:
+// - Immediate count (p. 132): the add numbers 0 to 64, no rule per area. Count from data RAM (p. 134): add 0 or 1
+//   only, "Valid only for A-Bus", "Address add is 32bit units".
+// - The bulletin's item 16, which also covers DSP DMA instructions: the read add is 0 or 1 for the A-bus
+//   I/O area, and only 1 for every other one. The SCU's read add value 1 is 4 bytes (D0RA, bit 8), one long word.
+// - Item 27: from the B-bus the DSP's DMA must use 010B.
+// So:
+// - A-bus: add 0 stays, any other add moves one long word. //? Add 0 outside the I/O area (item 16) and 2-64 there
+//   aren't allowed, and aren't known.
+// - Work RAM-H: add 1 moves one long word (item 16, p. 134), not the same one again: the native stepped add / 2, so
+//   the omitted add (1) re-read one address. Add 2 moves one too, measured on the console (#49,
+//   sdk/tests/jobs/transform.dsp). MAME's scudsp.cpp keeps RA0 with add 1; an emulator isn't a source, item 16 is.
+//   //? Add 0 and 4-64 there aren't known: add / 2 long words, htmlsaturn's, is kept.
+// - B-bus: add 2 moves one long word (item 27). //? What the other adds do there isn't known: add / 2 long words is
+//   kept, so add 1 reads one address again.
+// The console decides every //? here.
+std::uint32_t ScuDspEngine::_dmaReadStep(std::uint32_t inst, std::uint32_t start)
+{
+	const std::uint32_t add = this->_addDma(inst);
+	if (this->_isABus(start))
+		return add == 0 ? 0 : DSP_DMA_ONE_LONG;
+	if (add == DSP_DMA_ADD_ONE && !isDspDmaBBus(start))
+		return DSP_DMA_ONE_LONG;
+	return add >> 1;
+}
+
+void ScuDspEngine::_dmaFromBus(std::uint32_t inst, std::uint32_t count)
+{
+	const std::uint32_t sel = (inst >> 8) & 0x03;
+	const std::uint32_t step = this->_dmaReadStep(inst, this->ra0 << 2);
+
+	for (std::uint32_t i = 0; i < count; i++)
+	{
+		this->md[sel][this->ct[sel] & 0x3F] = this->readLong(this->ra0 << 2);
+		this->ct[sel] = (this->ct[sel] + 1) & 0x3F;
+		this->ra0 = static_cast<uint32_t>(this->ra0 + step);
+	}
+	this->_setBit(PCP_T0, 0);
+}
 
 //ok, 08-12-2026 - Data RAM -> bus (DMA02/04, and DMA06/08 through them): one rule for both counts (#490)
 // The two forms' pages give one text for the address (SCU User's Manual, p. 133 for the immediate count and p. 135 for
@@ -925,8 +931,7 @@ void ScuDspEngine::_dmaToBus(std::uint32_t inst, std::uint32_t count)
 {
 	const std::uint32_t sel = (inst >> 8) & 0x03;
 	const std::uint32_t add = this->_addDma(inst);
-	const std::uint32_t start = (this->wa0 << 2) & DSP_DMA_ADDR_MASK;
-	const bool bBus = start >= DSP_DMA_BBUS_FIRST && start < DSP_DMA_BBUS_END;
+	const bool bBus = isDspDmaBBus(this->wa0 << 2);
 
 	for (std::uint32_t i = 0; i < count; i++)
 	{
