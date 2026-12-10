@@ -49,9 +49,10 @@ namespace debug
 	WrittenProposal writeProposal(const Proposal& proposal, const Session& session, const std::filesystem::path& into);
 
 	// Files a written proposal with GitHub's CLI: `gh` issue create in `repo` (owner/name), its body the folder's
-	// body.md. The program is run directly, with no shell, so no text of the proposal is read as a command. Returns what
-	// it printed (the issue's URL). Throws DebugError when it can't be run or fails. gh attaches no files: the dumps and
-	// the screenshot stay in the folder, and the body carries the registers, the PCs and each dump's first bytes.
+	// body.md. The program is run directly, with no shell, so no text of the proposal is read as a command; on Windows a
+	// .bat or .cmd, which goes through cmd.exe, is refused. Returns what it printed (the issue's URL). Throws DebugError
+	// when it can't be run or fails. gh attaches no files: the dumps and the screenshot stay in the folder, and the body
+	// carries the registers, the PCs and each dump's first bytes.
 	std::string fileProposal(const Proposal& proposal, const WrittenProposal& written, const std::filesystem::path& gh,
 		const std::filesystem::path& repo);
 }

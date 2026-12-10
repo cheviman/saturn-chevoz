@@ -316,6 +316,25 @@ def check_filing(headless, work, bios, disc):
 			not os.path.exists(os.path.join(where, "gh-called.json")), "without file, gh is not run")
 	finally:
 		client.close()
+	if sys.platform == "win32":
+		check_batch_refused(headless, work, where)
+
+
+def check_batch_refused(headless, work, where):
+	"""Windows runs a .bat or .cmd through cmd.exe, which would run what a title says: such a gh is never run."""
+	shim = os.path.join(where, "shim.cmd")
+	with open(shim, "w", encoding="ascii", newline="\r\n") as f:
+		f.write("@echo off\necho ran> shim-ran.txt\n")
+	client = Client(headless, os.path.join(work, "mcp-batch.log"),
+		["--proposals", "out", "--gh", shim, "--gh-repo", "owner/name"], where)
+	try:
+		answer = client.request("tools/call", {"name": "propose_issue",
+			"arguments": proposal('x" & echo y> injected.txt & "', file=True)})["result"]
+		ran = [name for name in ("shim-ran.txt", "injected.txt") if os.path.exists(os.path.join(where, name))]
+		check(answer["isError"] and "batch file" in answer["content"][0]["text"] and not ran,
+			"a batch file as gh is refused and nothing of it runs", "%s %s" % (ran, answer["content"][0]["text"][:200]))
+	finally:
+		client.close()
 
 
 def run(options):

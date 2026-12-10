@@ -178,9 +178,23 @@ namespace
 		return out + L"\"";
 	}
 
-	// Runs argv[0] with no shell, its input empty, and waits; `output` is its stdout and stderr.
+	// CreateProcessW runs a .bat or .cmd through cmd.exe, which reads that quoting its own way: a text of the proposal
+	// would be run as a command. Windows drops a name's trailing dots and spaces, so they don't hide the extension.
+	bool isBatchFile(std::wstring name)
+	{
+		while(!name.empty() && (name.back() == L'.' || name.back() == L' ')) name.pop_back();
+		if(name.size() < 4) return false;
+		const wchar_t* extension = name.c_str() + name.size() - 4;
+		return _wcsicmp(extension, L".bat") == 0 || _wcsicmp(extension, L".cmd") == 0;
+	}
+
+	// Runs argv[0] with no shell, its input empty, and waits; `output` is its stdout and stderr. A name without an
+	// extension can only become an .exe (CreateProcessW appends no other).
 	int runProgram(const std::vector<std::filesystem::path::string_type>& argv, std::string& output)
 	{
+		if(isBatchFile(argv[0]))
+			throw DebugError("proposal: " + std::filesystem::path(argv[0]).u8string() + " is a batch file, which Windows runs "
+				"through cmd.exe: give the program itself (gh.exe)");
 		std::wstring line;
 		for(const auto& argument : argv) line += (line.empty() ? L"" : L" ") + quoted(argument);
 		SECURITY_ATTRIBUTES inherited{ sizeof inherited, nullptr, TRUE };
