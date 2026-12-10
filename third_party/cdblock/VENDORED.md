@@ -49,6 +49,9 @@ from `spec/cdblock` alone. A copy carries only what the native builds and tests.
   reaches (`tests/emulator/state.cpp`). Offered upstream as
   LysergicWarp/Sega-Saturn-CDB-Emulator#25 (the issue); this change is not sent.
 
+- Comments only (#471): `src/drive/disc.h`'s drive times say which the captures of the CD block give (the double
+  speed sector) and mark the rest `//?` (`docs/decisions.md`). No value changes. Not offered upstream.
+
 ## Updating
 
 Copy the same folders from a newer commit, apply the local changes above unless upstream has them, update the

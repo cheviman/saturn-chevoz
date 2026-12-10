@@ -140,29 +140,34 @@
 namespace cdblock
 {
 
+// srg320's captures of the CD block (docs/srg320-captures.md of the emulator's repository) hold the CD data stream
+// at double speed and the report bytes, none of the drive's link or its commands: of these times only the double
+// speed sector is measured, and the others are //?.
 struct DiscDriveConfig
 {
-    // A sector at single speed, 1/75 s of a 20 MHz φ. Double speed takes half.
+    // A sector at single speed, 1/75 s of a 20 MHz φ, the CD's rate. Double speed takes half, 133,333, which the
+    // captures give: a word every 5.67 µs, 1176 words a sector. //? Single speed is the rate's, not captured.
     uint32_t sector_cycles = 266'667;
-    // From one strobe of a link frame to the next, and from the last to the link frame's end. A
+    // //? From one strobe of a link frame to the next, and from the last to the link frame's end. A
     // byte takes 3200 cycles at the SH-1's 50,000 bit/s, and the CDB105 firmware starts its answer
     // 189 instructions after a strobe, which take 336 cycles. Strobes need 3536 cycles apart:
     // 4000, 200 µs, a guess.
     uint32_t strobe_cycles = 4'000;
-    // From a seek, read or ring seek command to arriving at its frame address.
+    // //? From a seek, read or ring seek command to arriving at its frame address: not captured, and a drive's seek
+    // time depends on the distance.
     uint32_t seek_cycles = 1'333'333;
-    // Frames the position moves in each sector period while scanning.
+    // //? Frames the position moves in each sector period while scanning: not captured.
     uint32_t scan_frames = 15;
     // Frames before a read's frame address where the read arrives, the drive reading on into it, as
     // a drive finds its place on the way. Firmware that arms DMA channel 0 a few sectors into a read
     // then takes the read's frame address at the first try. 4, as Ymir's drive emulation lands, is a
-    // guess for stability and speed: where a real drive lands is unconfirmed.
+    // guess for stability and speed. //? Where a real drive lands is not captured.
     uint32_t landing_frames = 4;
     // From one link frame to the next while no disc turns: the tray open, the drive looking for a
-    // disc or without one. 16.626 ms, as a JVC ENR-013A starts them, unconfirmed for other drives.
+    // disc or without one. 16.626 ms, as a JVC ENR-013A starts them. //? Not captured; other drives unconfirmed.
     uint32_t idle_frame_cycles = 332'520;
     // How long the drive looks for a disc after a close on an empty tray, reporting 02, before it
-    // reports no disc. 3.2 s, as a JVC ENR-013A looks, unconfirmed for other drives.
+    // reports no disc. 3.2 s, as a JVC ENR-013A looks. //? Not captured; other drives unconfirmed.
     uint32_t search_cycles = 64'000'000;
 };
 
