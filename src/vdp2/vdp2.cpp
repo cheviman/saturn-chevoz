@@ -1,9 +1,9 @@
 /**
  *    Name:         vdp2.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.11
+ *    Version:      0.1.15
  *    Created:      17-11-2026
- *    Modified:     10-12-2026 (#648: the pattern name cut at different timings, unmeasured)
+ *    Modified:     10-12-2026 (#681 asks whether the console's OR is per cell)
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -1829,27 +1829,64 @@ static const uint8_t CYC_VCS_RANGE[CYC_NBGS_ZOOM] = { 0x03, 0x07 };
 //    //? B1 taking from B0, VRAM-A's halves and an undivided VRAM are not measured; the rule is applied to
 //    //? every divided VRAM both ways. Banks RBG0 takes are no access in pc.cmd (_readPatternsCycle), so
 //    //? their CPU timings take nothing, as #16's 18 discs show on the console; not measured apart.
-//  - PATTERN NAMES IN TWO BANKS AT MOST (p. 33, Figure 3.3: one of VRAM-A0 and B0, one of A1 and B1). When
-//    both banks of a pair hold pattern name reads of displayed screens, THE A BANK'S ARE NOT MADE (the
-//    console, #342, docs/decisions.md): the screens that read their pattern names there are left short, and
-//    out of the frame as above. Measured on the US Model 2 with cc_ratio's scene, each NBG's pattern name
-//    read at T0 and character read at T1 of one bank: NBG k in bank k lost NBG0 (A0) and NBG1 (A1) and kept
-//    NBG2 (B0) and NBG3 (B1) (#169, 29-11-2026); VRAM-A and VRAM-B swapped lost NBG2 (A0) and NBG3 (A1) and
-//    kept NBG0 (B0) and NBG1 (B1) (04-12-2026). So it is the bank, not the screen. The report's line is
-//    "pattern-name-bank" (drawn), then the short count.
-//    //? Only same-timing reads (T0 in both banks) and a divided VRAM are measured: reads at different
-//    //? timings of the pair, an undivided VRAM (the A0 and B0 registers then name all of VRAM-A and B) and a
-//    //? screen with reads in both banks of a pair are taken the same way, not measured apart. A pattern name
-//    //? command for a screen that is off is not counted as a read: not measured either.
-//    //? Reads at different timings are #648's probe: the Japanese boot ROM 1.003's logo screen (NBG3's at T2 of
-//    //? A1, NBG2's at T0 of B1) loses its background, NBG3, here and not on Mednafen. Sebas, 10-12-2026: the cut
-//    //? stays until the console measures it.
+//  - PATTERN NAMES IN TWO BANKS AT MOST (p. 33, Figure 3.3: one of VRAM-A0 and B0, one of A1 and B1). The
+//    console breaks the rule only at a timing: when both banks of a pair hold pattern name reads of displayed
+//    screens AT THE SAME TIMING, THE A BANK'S READ AT THAT TIMING IS NOT MADE (the console, #342 and #648,
+//    docs/decisions.md); reads at different timings of the pair are all made. The screen that reads its
+//    pattern names there is left short, and out of the frame as above. THE B BANK'S READ IS MADE, BUT AT THE
+//    OR OF THE TWO SCREENS' ADDRESSES: the B screen draws the pattern names at its own address ORed with the
+//    A screen's, in its own bank. Measured on the US Model 2:
+//    - #342, cc_ratio's scene, each NBG's pattern name read at T0 and character read at T1 of one bank, each
+//      page at offset 0 of its bank (so the OR is the B screen's own page): NBG k in bank k lost NBG0 (A0) and
+//      NBG1 (A1) and kept NBG2 (B0) and NBG3 (B1) (#169, 29-11-2026); VRAM-A and VRAM-B swapped lost NBG2 (A0)
+//      and NBG3 (A1) and kept NBG0 (B0) and NBG1 (B1) (04-12-2026). So it is the bank, not the screen.
+//    - #648, pn_timing 0.1.0 (photos of 10-12-2026), 256 colours, VRAM divided: the Japanese boot ROM 1.003's
+//      logo layout (NBG3's pattern names at T2 of A1, NBG2's at T0 of B1) draws both screens, alone and with
+//      NBG0 at T3 of A1 and NBG1 at T1 of B1; so do T0 of A1 against T2 of B1, T2 of A0 against T0 of B0 and
+//      T4 of A1 against T0 of B1. The control at the same timings (NBG3 at T0 of A1 against NBG2 at T0 of B1,
+//      NBG0 at T1 of A1 against NBG1 at T1 of B1) drew only NBG2's block.
+//    - #648, pn_timing 0.2.0 (photos of 10-12-2026), the same layout: NBG k's page at (k + 1) x 4000H of the
+//      bank of its pattern name read, its block in column k. NBG0 at 4000H of A1 against NBG1 at 8000H of B1
+//      draws NBG2's block, the page at C000H of B1, at T0, T1 and T2 (NBG2 off at T0 and T1), and so does the
+//      swapped pair (NBG1 at 8000H of A1, NBG0 at 4000H of B1), not NBG0's page that B1 held at 4000H. NBG3
+//      at 10000H of A1 against NBG2 at C000H of B1, at T0, T1, T2 and T3, draws grey stripes, the colour the
+//      disc gives every code no character holds: 1C000H of B1, which the disc never writes. On the pages with
+//      both pairs the stripes stop at the cyan block's edge: NBG1, in front of NBG2, drew it. NBG0 at 4000H of
+//      A0 against NBG1 at 8000H of B0 draws nothing: C000H of B0 is never written either, and A0 held NBG2's
+//      page at C000H, so the read is not in A0. Adjacent timings (NBG3 at T1 of A1 against NBG2 at T0 of B1)
+//      draw both. So the first disc's control drew NBG2's page through NBG1, and NBG2 drew 1C000H's in black,
+//      that disc's colour for those codes. Page 1 (NBG0 at 4000H of A1 against NBG1 at 8000H of B1, at T1) on
+//      the disc's first pass (Sebas, 10-12-2026, no photo) drew lines of the character at VRAM address 0 over
+//      the screen and no block: A0 already held NBG2's page at C000H, and B1 not yet (the disc's last page
+//      writes it there); the photo, on the second pass, has the block. So the A1/B1 pair reads B1, the B
+//      screen's own bank.
+//    - #648, pn_timing 0.3.0 (photos of 10-12-2026): slots 1 to 6 (4000H each) of every bank hold a tag page
+//      whose one block names its bank and slot. NBG0 and NBG1 at T1 of A1 and B1 with slots 1 and 3, 3 and 1,
+//      2 and 3, 2 and 2, 1 and 5, 3 and 3 drew B1's slot 3, 3, 3, 2, 5 and 3: the OR, not the sum (4, 4, 5, 4,
+//      6, 6), and neither screen's own slot alone (1 and 3 against 3 and 1). At T1 of A0 and B0, slots 1 and
+//      2, then 1 and 3, drew B0's slot 3 both times: the A0/B0 pair reads B0 too. NBG3 at T0 of A1 against
+//      NBG2 at T1 of B1 (adjacent the other way) drew both. No page drew anything of the A screen's, and the
+//      four controls drew as the earlier discs did.
+//    Here the A screen's read is not counted and the B screen's plane addresses are ORed with the A screen's.
+//    The report's lines are "pattern-name-bank" (drawn) and the short count for the A screen, and
+//    "pattern-name-or" (drawn) for the B screen when the OR moves an address.
+//    //? The console ORs two fetch addresses, cell by cell; ORing the plane addresses gives the same when the
+//    //? two screens have the same plane, page and pattern name sizes and the same scroll, as measured, and
+//    //? differs otherwise: not measured (#681).
+//    //? What the A screen draws is not known. On the second disc's pages 3, 7 and 8 (a pair's read at T0
+//    //? of A1 lost) lines of the character at VRAM address 0, its top row, crossed the whole screen and the
+//    //? cyan block: page 3 has only NBG0 and NBG1 on, so NBG0, the A screen, drew them. Pages 1 and 9 (T1
+//    //? alone) show nothing of the A screen's, nor do the third disc's eight T1 pairs, and the first disc's
+//    //? control, page 7's words, drew no such lines. Nothing is drawn here.
+//    //? An undivided VRAM (the A0 and B0 registers then name all of VRAM-A and B) and a screen with reads in
+//    //? both banks of a pair are taken the same way, not measured apart. A pattern name command for a screen
+//    //? that is off is not counted as a read: not measured either.
 //    //? What the losing screen draws is not fully known: in the 29-11 photos NBG0 drew stripes, 00200200H
 //    //? (the blank pattern name at VRAM address 0, its character 0) as 16-colour dots, as if its pattern
 //    //? names read as 0; in the 04-12 photos NBG2, with the same word at address 0 and its character reads
 //    //? in A0 too, drew nothing. Nothing is drawn here: the 04-12 photos and NBG1's and NBG3's, not NBG0's.
 // RBG0 and RBG1 are not checked here: their reads are the RDBSxx banks (p. 31), not the cycle patterns.
-//ok, 04-12-2026
+//ok, 10-12-2026
 void Vdp2::_checkCycles(Vdp2Config& cfg)
 {
 	const PatternsCycle& pc = cfg.patternsCycle;
@@ -1862,8 +1899,9 @@ void Vdp2::_checkCycles(Vdp2Config& cfg)
 	// the reads the CPU timing of the other half takes (#348): one line a read, for the screen's report
 	std::vector<std::tuple<int, std::string, std::string>> taken;   // screen, read, detail
 
-	// p. 33's pairs (#342): the banks that hold pattern name reads of displayed screens, and the A bank of a
-	// pair whose B bank holds some too, whose pattern name reads are not made
+	// p. 33's pairs (#342, #648): the timings at which each bank holds a pattern name read of a displayed
+	// screen (bit k = Tk), and those of an A bank whose B bank holds one at the same timing, whose reads there
+	// are not made
 	bool displayed[CYC_NBGS] = {};
 	for(const LayerConfig& layer : cfg.layers)
 	{
@@ -1873,12 +1911,39 @@ void Vdp2::_checkCycles(Vdp2Config& cfg)
 	const auto pnOfDisplayed = [&](int v) {
 		return v >= CYC_PN_NBG0 && v < CYC_PN_NBG0 + CYC_NBGS && displayed[v - CYC_PN_NBG0];
 	};
-	bool hasPn[CYC_BANKS] = {}, pnLost[CYC_BANKS] = {};
+	uint8_t pnAt[CYC_BANKS] = {}, pnLostAt[CYC_BANKS] = {};
 	for(int b = 0; b < CYC_BANKS; b++)
 		for(int k = 0; k < pc.timings; k++)
-			if(pnOfDisplayed(pc.cmd[b][k]) && pc.cmd[b ^ 1][k] != CYC_CPU) hasPn[b] = true;
+			if(pnOfDisplayed(pc.cmd[b][k]) && pc.cmd[b ^ 1][k] != CYC_CPU) pnAt[b] |= 1 << k;
 	for(int a = CYC_BANK_A0; a < CYC_BANK_A0 + CYC_PN_PAIRS; a++)
-		pnLost[a] = hasPn[a] && hasPn[a + CYC_PN_PAIR_STRIDE];
+		pnLostAt[a] = pnAt[a] & pnAt[a + CYC_PN_PAIR_STRIDE];
+
+	// #648: at those timings the B bank's read is made at the OR of the two screens' addresses, so the B
+	// screen's plane addresses take the A screen's bits (the A screen keeps its own: it is left out below)
+	const auto layerOf = [&cfg](int n) -> LayerConfig* {
+		for(LayerConfig& layer : cfg.layers)
+			if(layer.type == "nbg" && layer.name.back() - '0' == n) return &layer;
+		return nullptr;
+	};
+	for(int a = CYC_BANK_A0; a < CYC_BANK_A0 + CYC_PN_PAIRS; a++)
+		for(int k = 0; k < pc.timings; k++)
+		{
+			if(!((pnLostAt[a] >> k) & 1)) continue;
+			const int b = a + CYC_PN_PAIR_STRIDE;
+			const int screenA = pc.cmd[a][k] - CYC_PN_NBG0, screenB = pc.cmd[b][k] - CYC_PN_NBG0;
+			const LayerConfig* layerA = layerOf(screenA);
+			LayerConfig* layerB = layerOf(screenB);
+			if(layerA == nullptr || layerB == nullptr || layerA == layerB) continue;
+			bool moved = false;
+			for(size_t i = 0; i < layerB->planetbl.size() && i < layerA->planetbl.size(); i++)
+			{
+				const uint32_t ored = layerB->planetbl[i] | layerA->planetbl[i];
+				if(ored != layerB->planetbl[i]) { layerB->planetbl[i] = ored; moved = true; }
+			}
+			if(moved)
+				taken.push_back({ screenB, "pattern-name-or", "t" + std::to_string(k) + " of vram-" + CYC_BANK_NAME[b]
+					+ " read at the or of its address and nbg" + std::to_string(screenA) + "'s" });
+		}
 
 	for(int b = 0; b < CYC_BANKS; b++)
 		for(int k = 0; k < pc.timings; k++)
@@ -1897,8 +1962,9 @@ void Vdp2::_checkCycles(Vdp2Config& cfg)
 						+ " taken by cpu read/write in vram-" + CYC_BANK_NAME[b ^ 1] });
 				continue;
 			}
-			// p. 33: the A bank of a pair whose B bank reads pattern names too loses its own (the console, #342)
-			if(pnLost[b] && pnOfDisplayed(v))
+			// p. 33: the A bank of a pair whose B bank reads pattern names at the same timing loses its own
+			// there (the console, #342, #648)
+			if(((pnLostAt[b] >> k) & 1) && pnOfDisplayed(v))
 			{
 				taken.push_back({ v - CYC_PN_NBG0, "pattern-name-bank", "t" + std::to_string(k) + " of vram-" + CYC_BANK_NAME[b]
 					+ " lost to pattern names in vram-" + CYC_BANK_NAME[b + CYC_PN_PAIR_STRIDE] });
