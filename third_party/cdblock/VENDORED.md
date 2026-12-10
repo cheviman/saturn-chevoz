@@ -74,6 +74,35 @@ from `spec/cdblock` alone. A copy carries only what the native builds and tests.
   handler that drops its frame. Unconfirmed on a console. Issue LysergicWarp/Sega-Saturn-CDB-Emulator#27, offered
   as LysergicWarp/Sega-Saturn-CDB-Emulator#31.
 
+- The MPEG card's requests on the clock (#646): with device timing and the clock, `src/board/{board.h,board.cpp}`
+  make the card's video and audio data requests events of their own, each at its own period in cycles, in place of
+  a tick counted in instructions; `src/board/{card.h,card.cpp}`, `src/api.cpp` and `include/cdblock.h` follow.
+  `tests/emulator/timing.cpp` has the tests. The save state gains the two request times (`tests/emulator/state.cpp`
+  takes the board's own 48 bytes). Issue LysergicWarp/Sega-Saturn-CDB-Emulator#16, offered as
+  LysergicWarp/Sega-Saturn-CDB-Emulator#32.
+
+- A multisession disc and the TOC's end (#647): `src/drive/{disc.h,disc.cpp}` read a disc's TOC by session, with
+  B0 (the next session's program area) and the TOC's end, and `cdblock_drive_disc_sessions` (`src/api.cpp`,
+  `include/cdblock.h`) gives the drive its sessions. `tests/emulator/drive.cpp` has "disc drive sessions". The save
+  state gains the sessions and the session whose TOC is read. Issue LysergicWarp/Sega-Saturn-CDB-Emulator#10,
+  offered as LysergicWarp/Sega-Saturn-CDB-Emulator#33.
+
+- A DMA unit asked for inside a CPU bus cycle takes the bus as that cycle ends (#645): `src/sh7034/sh7034.{h,cpp}`
+  keep the end of the CPU's bus cycle under way and `src/board/board.cpp`'s `cpu_cycle` sets it.
+  `tests/emulator/cycles.cpp` has "a timer's unit after the CPU's bus cycle", which fails without it. Upstream's
+  version also bounds the bus's hold in a loaded state; here the refresh's check (#470) already does. The second
+  commit of LysergicWarp/Sega-Saturn-CDB-Emulator#28.
+
+- A sector's words at the drive's pace (#645): `src/drive/{drive.h,disc.h,disc.cpp}` hand the board the sector with
+  its period, `src/board/{board.h,board.cpp,interface.h,interface.cpp}` send its 1,170 words on DREQ0 at (k + 1) /
+  1176 of the period, gated by bit 7 of `0x0a00001a`, and log the sector with its last word,
+  `src/sh7034/sh7034.{h,cpp}` give the units left to the count's end; `include/cdblock.h` and
+  `src/board/logbook.h` say so. `tests/emulator/drive.cpp` has the pace and cost tests, and its link frames run on
+  to the end of the sector they started; `tests/emulator/state.cpp` takes the board's own 78 bytes. The console
+  figures of upstream's issue give code in the DRAM 7.2% (a BT) and 3.9% (a word load) slower; the model gives 7.6%
+  and 6.3%, and the load's gap is unconfirmed. Issue LysergicWarp/Sega-Saturn-CDB-Emulator#18, offered as
+  LysergicWarp/Sega-Saturn-CDB-Emulator#34, stacked on #28.
+
 ## Upstream's open issues
 
 What upstream's tracker says the board does not do yet, each with our issue, so that work on the board (#465) and
@@ -86,9 +115,9 @@ the copy is updated.
 | #19 | #644 | MACH holds 32 bits; a saturating MAC.W's overflow leaves it | Fixed locally, PR #30 |
 | #17 | #469, #641 | DMA units take no bus time | Fixed locally, PR #28; upstream is updating #17 with newer console figures |
 | #25 | #470, #642 | The DRAM refresh takes no cycles; a console's costs DRAM code 8, the model 7 | Fixed locally (7), draft PR #29 after #17; the 8th cycle is #642 |
-| #18 | #645 | A sector's 1,170 words move on channel 0 at once, not at the drive's pace | Open, after #17 |
-| #16 | #646 | The MPEG card's requests are counted in instructions, not cycles | Open |
-| #10 | #647 | The drive gives one session and never ends its TOC | Open |
+| #18 | #645 | A sector's 1,170 words move on channel 0 at once, not at the drive's pace | Fixed locally, PR #34 on #28; a word load's cost is 6.3% here against the console's 3.9% |
+| #16 | #646 | The MPEG card's requests are counted in instructions, not cycles | Fixed locally, PR #32 |
+| #10 | #647 | The drive gives one session and never ends its TOC | Fixed locally, PR #33 |
 | #20 | none | The Python harness takes no disc image | Not here: the harness is left out |
 | #26 | none | The tests are built only against libstdc++ | Not ours: our build already compiles them with MSVC's library |
 

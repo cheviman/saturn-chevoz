@@ -30,6 +30,8 @@ struct Peer
     bool failed = false;
     // The drive's strobe spacing, the link frame's end that long after its last strobe.
     uint64_t spacing = strobe;
+    // Whether a link frame that starts with a sector's block runs on to that sector's last word.
+    bool to_sector_end = true;
     // Each subcode frame taken so far: its cycle, the symbol word and whether it started a block.
     struct Frame
     {
@@ -125,11 +127,35 @@ struct Peer
                     failed = cdblock_clock_advance(b, event && event < left ? event : left) != 0;
                     subcode();
                 }
+                words();
                 return got;
             }
         }
         CHECK(false); // the link frame did not end
         return got;
+    }
+
+    // While the drive reads, the rest of the sector period, event by event for the subcode frames:
+    // by then the sector the drive handed on as this link frame started, with its block's first
+    // frame, has sent its words, the last 6 word times before the next header, and its log entry
+    // has come. The period is 98 times the frames' spacing, within 98 cycles of it, so the run
+    // stops 200 cycles short.
+    void words()
+    {
+        size_t start = frames.size();
+        while (start > 0 && !frames[start - 1].start)
+            --start;
+        if (!to_sector_end || start == 0 || strobes.empty() || frames[start - 1].cycle != strobes.front() ||
+            frames.size() < start + 1)
+            return;
+        const uint64_t header = frames[start - 1].cycle, period = 98 * (frames[start].cycle - header);
+        const uint64_t end = header + period - 200;
+        while (!failed && cdblock_clock_cycles(b) < end)
+        {
+            const uint64_t left = end - cdblock_clock_cycles(b), event = cdblock_clock_next(b);
+            failed = cdblock_clock_advance(b, event && event < left ? event : left) != 0;
+            subcode();
+        }
     }
 
     // A subcode frame taken as the firmware's handler takes it: the symbol word read, flags 5 and 6
@@ -350,6 +376,97 @@ void disc_drive_toc()
         if (point == 0xa2)
             CHECK(r[8] == 0x63 && r[9] == 0x04 && r[10] == 0x00);
     }
+}
+
+// The lead-in entries of a TOC read: n link frames' status, control/ADR, point, the time's three
+// bytes and the absolute time's, after the link frame that sends the command.
+struct Entry
+{
+    uint8_t status, control, point;
+    uint32_t relative, absolute;
+};
+std::vector<Entry> lead_in(Peer &peer, uint8_t session, size_t n)
+{
+    peer.stage(0x03, uint32_t(session) << 16, 2);
+    peer.link_frame();
+    std::vector<Entry> out;
+    for (size_t i = 0; i < n; ++i)
+    {
+        const auto r = peer.link_frame();
+        CHECK(summed(r) && r[2] == 0);
+        const auto frames = [&](size_t at) {
+            const auto d = [&](uint8_t v) { return uint32_t(v >> 4) * 10 + (v & 15); };
+            return d(r[at]) * 4500 + d(r[at + 1]) * 75 + d(r[at + 2]);
+        };
+        out.push_back({r[0], r[1], r[3], frames(4), frames(8)});
+    }
+    return out;
+}
+
+void disc_drive_sessions()
+{
+    // A disc of two sessions: track 1 in the first, to its lead-out at 10000, tracks 2 and 3 in the
+    // second. Each TOC read reports its session's lead-in, the first with B0 at the second's
+    // program area, and a read past the last the TOC's end.
+    Program p;
+    p.loop();
+    Board b(p, &clocked);
+    const cdblock_session one[1] = {{1, 1, 2000, 0}};
+    CHECK(cdblock_drive_disc_sessions(b, one, 1) == -1 && contains(b.error(), "not the disc drive"));
+    cdblock_drive_config config;
+    cdblock_drive_config_defaults(&config);
+    Peer peer(b, &config);
+    const cdblock_track tracks[3] = {{150, 0x41}, {20000, 0x41}, {40000, 0x01}};
+    CHECK(cdblock_drive_disc_tracks(b, tracks, 3, 60000) == 0);
+    // Session lists the disc cannot have.
+    const cdblock_session from_two[2] = {{2, 2, 10000, 0}, {3, 3, 60000, 0}};
+    const cdblock_session gap[2] = {{1, 1, 10000, 0}, {3, 3, 60000, 0}};
+    const cdblock_session short_of_end[2] = {{1, 1, 10000, 0}, {2, 2, 60000, 0}};
+    const cdblock_session into_pregap[2] = {{1, 1, 19850, 0}, {2, 3, 60000, 0}};
+    const cdblock_session other_lead_out[2] = {{1, 1, 10000, 0}, {2, 3, 59999, 0}};
+    const cdblock_session area_early[2] = {{1, 1, 10000, 5000}, {2, 3, 60000, 0}};
+    const cdblock_session area_behind[2] = {{1, 1, 10000, 0}, {2, 3, 60000, 60000}};
+    CHECK(cdblock_drive_disc_sessions(b, from_two, 2) == -1 && contains(b.error(), "the first at track 1"));
+    CHECK(cdblock_drive_disc_sessions(b, gap, 2) == -1 && contains(b.error(), "the track after"));
+    CHECK(cdblock_drive_disc_sessions(b, short_of_end, 2) == -1 && contains(b.error(), "last track"));
+    CHECK(cdblock_drive_disc_sessions(b, into_pregap, 2) == -1 && contains(b.error(), "program area"));
+    CHECK(cdblock_drive_disc_sessions(b, other_lead_out, 2) == -1 && contains(b.error(), "lead-out"));
+    CHECK(cdblock_drive_disc_sessions(b, area_early, 2) == -1 && contains(b.error(), "only the last"));
+    CHECK(cdblock_drive_disc_sessions(b, area_behind, 2) == -1 && contains(b.error(), "next program area"));
+    CHECK(cdblock_drive_disc_sessions(b, nullptr, 1) == -1);
+    const cdblock_session two[2] = {{1, 1, 10000, 0}, {2, 3, 60000, 0}};
+    CHECK(cdblock_drive_disc_sessions(b, two, 2) == 0);
+
+    // The first session, over and over: track 1, A0, A1, A2 and B0.
+    auto e = lead_in(peer, 1, 6);
+    CHECK(e[0].status == 0x04 && e[0].control == 0x41 && e[0].point == 0x01 && e[0].absolute == 150);
+    CHECK(e[1].point == 0xa0 && e[1].control == 0x41 && e[1].absolute == 1 * 4500);
+    CHECK(e[2].point == 0xa1 && e[2].control == 0x41 && e[2].absolute == 1 * 4500);
+    CHECK(e[3].point == 0xa2 && e[3].control == 0x41 && e[3].absolute == 10000);
+    CHECK(e[4].point == 0xb0 && e[4].control == 0x45 && e[4].relative == 19850 && e[4].absolute == 60000);
+    CHECK(e[5].point == 0x01);
+    // A read with byte 1 at 0 takes the first session too.
+    e = lead_in(peer, 0, 1);
+    CHECK(e[0].point == 0x01);
+    // The second: tracks 2 and 3, A0 2, A1 3, A2 the disc's lead-out, and no B0.
+    e = lead_in(peer, 2, 6);
+    CHECK(e[0].point == 0x02 && e[0].absolute == 20000 && e[1].point == 0x03 && e[1].control == 0x01);
+    CHECK(e[2].point == 0xa0 && e[2].control == 0x41 && e[2].absolute == 2 * 4500);
+    CHECK(e[3].point == 0xa1 && e[3].control == 0x01 && e[3].absolute == 3 * 4500);
+    CHECK(e[4].point == 0xa2 && e[4].absolute == 60000 && e[5].point == 0x02);
+    // Past the last, the TOC's end with zeros after its status.
+    e = lead_in(peer, 3, 2);
+    CHECK(e[0].status == 0x90 && e[0].control == 0 && e[0].point == 0 && e[0].absolute == 0 && e[1].status == 0x90);
+    // The last session announces a next area when the caller gives one.
+    const cdblock_session open[2] = {{1, 1, 10000, 0}, {2, 3, 60000, 70000}};
+    CHECK(cdblock_drive_disc_sessions(b, open, 2) == 0);
+    e = lead_in(peer, 2, 6);
+    CHECK(e[5].point == 0xb0 && e[5].relative == 70000 && e[5].absolute == 60000);
+    // New tracks are a disc of one session again: the whole TOC, and no end.
+    CHECK(cdblock_drive_disc_tracks(b, tracks, 3, 60000) == 0);
+    e = lead_in(peer, 3, 7);
+    CHECK(e[0].point == 0x01 && e[3].point == 0xa0 && e[5].point == 0xa2 && e[5].absolute == 60000 &&
+          e[6].point == 0x01);
 }
 
 // A Q report with its fields given: relative and absolute times as frames.
@@ -614,6 +731,213 @@ void disc_drive_seek_and_read()
     peer.stage(0x08, 0, 1);
     peer.link_frame();
     CHECK(peer.link_frame() == q(0x46, 1004) && b.log(CDBLOCK_LOG_DRIVE_SECTOR).size() == 4);
+}
+
+// A board reading from 1000 at double speed with the peer, its next sector period's start: the
+// header of 1000.
+uint64_t reading(Peer &peer)
+{
+    peer.stage(0x06, 1000, 2);
+    peer.link_frame();
+    CHECK(peer.link_frame() == q(0x36, 1000));
+    return peer.strobes.front() + double_speed;
+}
+
+void disc_drive_sector_pace()
+{
+    Program p;
+    p.loop();
+    Board b(p, &clocked);
+    cdblock_drive_config config;
+    cdblock_drive_config_defaults(&config);
+    config.landing_frames = 0;
+    config.seek_cycles = 0;
+    Peer peer(b, &config);
+    uint64_t header = reading(peer);
+    const auto count = [&] { return b.peek(0x05ffff4a, 2); };
+    const auto to = [&](const Board &x, uint64_t cycle) {
+        CHECK(cycle >= cdblock_clock_cycles(x) && cdblock_clock_advance(x, cycle - cdblock_clock_cycles(x)) == 0);
+    };
+    const auto last = [&] {
+        const auto sectors = b.log(CDBLOCK_LOG_DRIVE_SECTOR);
+        return sectors.empty() ? cdblock_log_entry{} : sectors.back();
+    };
+    // Armed before the header of 1000: word k at (k + 1) / 1176 of the period from the header flag,
+    // the first 113 cycles after it, the second 227, the last 680 before the next header, the
+    // sector's log entry with it.
+    b.write(0x0a000006, 2, 0xffef);
+    arm_channel0(b);
+    to(b, header - 1);
+    CHECK(!(b.peek(0x0a000006, 2) & 0x10));
+    to(b, header);
+    CHECK((b.peek(0x0a000006, 2) & 0x10) && (b.peek(0x0a00001a, 2) & 0x80) && count() == 1170);
+    to(b, header + 112);
+    CHECK(count() == 1170);
+    to(b, header + 113);
+    CHECK(count() == 1169 && b.peek(0x09002000, 2) == 0x0013);
+    to(b, header + 226);
+    CHECK(count() == 1169);
+    to(b, header + 227);
+    CHECK(count() == 1168);
+    to(b, header + 132'652);
+    CHECK(count() == 1 && b.log(CDBLOCK_LOG_DRIVE_SECTOR).empty());
+    to(b, header + 132'653);
+    CHECK(count() == 0 && last().address == 1000 && last().value == 1170);
+    CHECK(double_speed - 132'653 == 680);
+    // 1001 with bit 7 of the decoder control written 0 inside it: no further word of it moves. The
+    // next header sets it again, and the words of 1002 fill the rest of the count.
+    header += double_speed;
+    arm_channel0(b);
+    to(b, header + 20'000);
+    const uint32_t left = count();
+    CHECK(left > 900 && left < 1170);
+    b.write(0x0a00001a, 2, b.peek(0x0a00001a, 2) & 0xff7f);
+    to(b, header + double_speed - 1);
+    CHECK(count() == left && !(b.peek(0x0a00001a, 2) & 0x80));
+    CHECK(last().address == 1001 && last().value == 1170 - left);
+    header += double_speed;
+    to(b, header);
+    CHECK(b.peek(0x0a00001a, 2) & 0x80);
+    to(b, header + double_speed - 1);
+    CHECK(count() == 0 && last().address == 1002 && last().value == left);
+    // 1003 armed inside the sector as the firmware arms it, bit 7 cleared first: none of its words,
+    // and the whole of 1004.
+    header += double_speed;
+    to(b, header + 20'000);
+    b.write(0x0a00001a, 2, b.peek(0x0a00001a, 2) & 0xff7f);
+    arm_channel0(b);
+    to(b, header + double_speed - 1);
+    CHECK(count() == 1170 && last().address == 1003 && last().value == 0);
+    header += double_speed;
+    to(b, header + double_speed - 1);
+    CHECK(count() == 0 && last().address == 1004 && last().value == 1170);
+    // 1005 with three words to move: cdblock_clock_next names none of the words before the end
+    // interrupt is enabled, then the third, which ends the count, 340 cycles after the header.
+    header += double_speed;
+    arm_channel0(b);
+    b.write(0x05ffff4a, 2, 3);
+    to(b, header + 1);
+    CHECK(cdblock_clock_next(b) > 339);
+    b.write(0x05ffff4e, 2, 0x436d);
+    CHECK(cdblock_clock_next(b) == 339);
+    to(b, header + 339);
+    CHECK(count() == 1);
+    to(b, header + 340);
+    CHECK(count() == 0 && (b.peek(0x05ffff4e, 2) & 0x0002));
+    to(b, header + double_speed - 1);
+    CHECK(last().address == 1005 && last().value == 3);
+    // 1006 saved 30000 cycles in: the board loaded from it and a copy move the same words at the
+    // same cycles as the board went on to.
+    header += double_speed;
+    arm_channel0(b);
+    to(b, header + 30'000);
+    std::vector<uint8_t> state(cdblock_state_size(b));
+    CHECK(cdblock_state_save(b, state.data(), state.size()) == 0);
+    cdblock_board *raw_copy = cdblock_clone(b);
+    CHECK(raw_copy != nullptr);
+    if (!raw_copy)
+        return;
+    Board copy(raw_copy);
+    const auto trace = [&](Board &x) {
+        std::vector<uint32_t> seen;
+        for (uint64_t at = header + 30'000; at < header + double_speed; at += 997)
+        {
+            to(x, at);
+            seen.push_back(x.peek(0x05ffff4a, 2));
+        }
+        to(x, header + double_speed - 1);
+        const auto sectors = x.log(CDBLOCK_LOG_DRIVE_SECTOR);
+        seen.push_back(sectors.empty() ? ~0u : uint32_t(sectors.back().value));
+        return seen;
+    };
+    const auto went = trace(b);
+    CHECK(went.front() < 1170 && went.front() > 800 && went[went.size() - 2] == 0 && went.back() == 1170);
+    CHECK(trace(copy) == went);
+    CHECK(cdblock_state_load(b, state.data(), state.size()) == 0);
+    CHECK(trace(b) == went);
+    // 1007 cut short by a pause, which takes effect as its link frame ends: the words moved up to
+    // then, and none after. A read again starts its next sector at the header.
+    b.write(0x0a000006, 2, 0xffef);
+    arm_channel0(b);
+    peer.stage(0x08, 0, 2);
+    peer.link_frame();
+    const uint64_t paused = peer.strobes.back() + strobe;
+    const uint32_t moved = 1170 - count();
+    CHECK(last().address == 1007 && last().value == moved);
+    const uint64_t due = (paused - peer.strobes.front()) * 1176 / double_speed;
+    CHECK(moved > 0 && moved < 1170 && moved + 1 >= due && moved <= due + 1);
+    CHECK(peer.link_frame() == q(0x46, 1008));
+    peer.stage(0x06, 1008, 2);
+    peer.link_frame();
+    CHECK(peer.link_frame() == q(0x36, 1008));
+    arm_channel0(b);
+    peer.link_frame();
+    peer.words();
+    CHECK(count() == 0 && last().address == 1008 && last().value == 1170);
+}
+
+void disc_drive_sector_pace_costs()
+{
+    // Code in the buffer DRAM while the drive reads at double speed takes longer with channel 0
+    // armed, each word's unit holding the bus, than the same code on a copy whose channel takes
+    // none, and a BT to itself, whose fetches stay in the code's row, more than a word load from
+    // another row, whose accesses change rows anyway: a unit makes the BT's row open again.
+    // Measured on a console with a MODE drive, issue #18: the BT 7.2% longer, the load 3.9%. The
+    // model gives 7.6% and 6.3%: a unit takes its 5 states, precharge, row and long-pitch column,
+    // and the row's 3 again when it falls among the code's column accesses. Unconfirmed: the
+    // console's load pays about 4.4 cycles a word, less than the unit's own 5, as if part of the
+    // unit went by in the CPU's cycles without the bus, which the model does not do.
+    const std::vector<uint16_t> kernels[] = {{0x89fe}, {0x6211, 0x89fd}};
+    double cost[2] = {};
+    for (unsigned n = 0; n < 2; ++n)
+    {
+        const std::vector<uint16_t> &code = kernels[n];
+        Program p;
+        p.loop();
+        Board b(p, &clocked);
+        // The BSC as the firmware sets it: area 1 as DRAM, 512-byte rows.
+        b.write(0x05ffffa0, 2, 0x8000);
+        b.write(0x05ffffa2, 2, 0xffff);
+        b.write(0x05ffffa6, 2, 0x9800);
+        b.write(0x05ffffa8, 2, 0x7500);
+        cdblock_drive_config config;
+        cdblock_drive_config_defaults(&config);
+        config.landing_frames = 0;
+        config.seek_cycles = 0;
+        Peer peer(b, &config);
+        const uint64_t header = reading(peer);
+        CHECK(cdblock_clock_advance(b, header + 200 - cdblock_clock_cycles(b)) == 0);
+        cdblock_board *raw_still = cdblock_clone(b);
+        CHECK(raw_still != nullptr);
+        if (!raw_still)
+            continue;
+        Board still(raw_still);
+        arm_channel0(b);
+        const auto run = [&](const Board &x) {
+            std::vector<uint8_t> bytes;
+            for (const uint16_t word : code)
+            {
+                bytes.push_back(uint8_t(word >> 8));
+                bytes.push_back(uint8_t(word));
+            }
+            cdblock_poke(x, 0x09010000, bytes.data(), bytes.size());
+            cdblock_cpu cpu = x.cpu();
+            cpu.pc = 0x09010000;
+            cpu.r[1] = 0x09020000;
+            cpu.sr = 0xf1;
+            cpu.delay = 0;
+            cdblock_set_cpu(x, &cpu);
+            const uint64_t before = cdblock_clock_cycles(x);
+            CHECK(x.run(10'000) == CDBLOCK_EXIT_BUDGET);
+            return cdblock_clock_cycles(x) - before;
+        };
+        const uint64_t armed = run(b), quiet = run(still);
+        // Within the sector's words, and the channel took some.
+        CHECK(header + 200 + armed < header + 132'653 && b.peek(0x05ffff4a, 2) < 1170);
+        CHECK(armed > quiet);
+        cost[n] = double(armed - quiet) / double(quiet);
+    }
+    CHECK(cost[0] > cost[1] && cost[1] > 0);
 }
 
 void disc_drive_commands()
@@ -989,6 +1313,8 @@ void disc_drive_subcode()
     // report before the sector's block starts. What it changes is sent. Its symbols hold no Q
     // here, so the reports are the ones built from the tracks.
     CHECK(cdblock_drive_disc_subcode_provider(b, provide_subcode, &subcodes) == 0);
+    // From here on the link frames end with their own ends, the part of a block they count.
+    peer.to_sector_end = false;
     peer.frames.clear();
     CHECK(command(peer, 0x06, 1001, 2) == q(0x36, 1001) && peer.frames.empty());
     CHECK((subcodes.frame_addresses == std::vector<uint32_t>{1006, 1001}) &&
@@ -1019,6 +1345,7 @@ void disc_drive_subcode()
     {
         Board copy(raw_copy);
         Peer copied(copy, nullptr, false);
+        copied.to_sector_end = false;
         copied.link_frame();
         CHECK(subcodes.frame_addresses.size() == 6 && subcodes.frame_addresses.back() == 1005);
         CHECK(copied.frames.size() == 98 && !copied.frames.front().start &&
@@ -2304,6 +2631,9 @@ const std::vector<Test> drive_tests = {
     {"disc drive link frames and their timing", disc_drive_cadence},
     {"disc drive link at SCI0's bit rate", disc_drive_byte_time},
     {"disc drive TOC", disc_drive_toc},
+    {"disc drive sector words at the stream's pace", disc_drive_sector_pace},
+    {"disc drive sector words: what they cost DRAM code", disc_drive_sector_pace_costs},
+    {"disc drive sessions", disc_drive_sessions},
     {"disc drive tracks and their reports", disc_drive_tracks},
     {"disc drive missing and unreadable sectors", disc_drive_sector_states},
     {"disc drive seek cut short", disc_drive_seek_cut_short},

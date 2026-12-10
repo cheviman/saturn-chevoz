@@ -129,13 +129,23 @@ class Sh7034
     // mode from the device, word is the device's data. To the device, the unit's data is returned
     // in word. False when the channel is not enabled for an external request.
     bool dreq(unsigned channel, uint16_t &word);
+    // The units left on channel 0 or 1 while it is enabled for an external request with its end
+    // interrupt enabled, 0 otherwise.
+    uint32_t dreq_to_end(unsigned channel) const;
     // With the clock the DMAC's bus cycles hold the bus, each from the end of the one before, and
     // the CPU's next bus cycle waits until bus_free (sections 9.3.4 and 9.3.5). A burst's units, a
     // request's and a DREQ's hold it as they move. refreshing: a cycle that a refresh holds off.
     void hold_bus(unsigned states, bool refreshing)
     {
-        bus_free = std::max({bus_free, clock, refreshing ? refresh_free : uint64_t(0)}) + states;
+        bus_free = std::max({bus_free, clock, cpu_bus_end, refreshing ? refresh_free : uint64_t(0)}) + states;
         dma_refreshing = refreshing;
+    }
+    // The CPU's bus cycle runs to end: a unit asked for inside it, as a DREQ or a timer's request
+    // at its cycle, takes the bus as the CPU's cycle ends, which the bus arbitration finishes
+    // before it hands the bus over (section 9.3.4).
+    void cpu_bus_until(uint64_t end)
+    {
+        cpu_bus_end = end;
     }
     // Refresh (section 8.5.6). With the clock RTCNT counts the clock CKS selects, and each match with RTCOR sets CMF
     // and, with RFSHE set and RMODE clear, takes a CAS-before-RAS cycle, which the DRAM's cycles and the writes to
@@ -338,6 +348,8 @@ class Sh7034
     uint64_t clock = 0;
     // The cycle the DMAC's last bus cycle ends at, and whether a cycle-steal channel has a unit left.
     uint64_t bus_free = 0;
+    // The end of the CPU's bus cycle in progress, 0 outside one: a state is never saved inside it.
+    uint64_t cpu_bus_end = 0;
     bool stealing = false;
     // The cycle of RTCNT's next match while CKS selects a clock, else 0; the cycle through which the last refresh
     // holds the DRAM and the writes to external space; the cycle the CPU's cycle under way ends at, which at an

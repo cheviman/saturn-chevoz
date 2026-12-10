@@ -317,7 +317,9 @@ const cdblock_options cardless_options{CDBLOCK_CLOCK | CDBLOCK_DEVICE_TIMING, nu
 
 // A counter in r0, stored and then a SLEEP each pass, with SR.I at 0. ITU0's compare match A has a
 // handler that clears the flag and counts at 0x0f000200, IRQ6 and IRQ7 each one that clears the
-// interface's flags of theirs, and the DMA address error and the user break one that returns.
+// interface's flags of theirs, and the DMA address error and the user break one that returns. The
+// three handlers nest by level and save nothing, so each has registers of its own: r8 to r11 for
+// ITU0's, r12 and r13 for IRQ6's, r4 and r5 for IRQ7's.
 Program machine_program()
 {
     Program p;
@@ -344,16 +346,16 @@ Program machine_program()
     p.nop();
     p.pool();
     const uint32_t irq6 = p.here();
-    p.li(8, 0x0a000004);
-    p.mov(0, 9);
-    p.store_w(9, 8);
+    p.li(12, 0x0a000004);
+    p.mov(0, 13);
+    p.store_w(13, 12);
     p.rte();
     p.nop();
     p.pool();
     const uint32_t irq7 = p.here();
-    p.li(8, 0x0a000006);
-    p.mov(0, 9);
-    p.store_w(9, 8);
+    p.li(4, 0x0a000006);
+    p.mov(0, 5);
+    p.store_w(5, 4);
     p.rte();
     p.nop();
     p.pool();
@@ -1516,11 +1518,11 @@ void values()
 {
     // A state whose size and CRC fit, with one field at a value no board holds or cut short, is
     // refused by the part the field is in, and the board is as it was. The fields are found from
-    // the state's end back: every state ends with the board's own 32 bytes, while no error's text
+    // the state's end back: every state ends with the board's own 78 bytes, while no error's text
     // is among them.
     Program p;
     p.loop();
-    constexpr size_t board_end = 32;
+    constexpr size_t board_end = 78;
     const auto refuses = [](const Board &target, std::vector<uint8_t> given, size_t at, uint8_t value,
                             const char *why) {
         given[at] = value;
@@ -1540,6 +1542,9 @@ void values()
         refuses(b, state, taken, 1, "count of sector bytes taken");
         refuses(b, state, write_at, 6, "FIFO position");
         refuses(b, state, read_at, 6, "FIFO position");
+        // The board's own end with 16 bytes after the sector's words, the last of which is its
+        // decoder status: one without a sector is refused.
+        refuses(b, state, state.size() - 16 - 1, 1, "sector words");
         // The interface's fields before those take 66 bytes and the on-chip modules' 1016, which end
         // with the clock, the bus's hold, the refresh timer's 18, the open row's 5 bytes, a byte of modes logged,
         // the sources that request an interrupt and the cycle each of the 31 began to. No source is past the 31st, a
@@ -1582,7 +1587,7 @@ void values()
     }
     {
         // The disc drive's fields end with: whether it scans backward and whether it seeks, the
-        // TOC entry, the speed, three times, the seek's target, the position, the mode a seek
+        // TOC's session and entry, the speed, three times, the seek's target, the position, the mode a seek
         // arrives in and the mode. Before them the subcode it took last, the block it sends, the
         // ring seek's answer, the search's fields and the tray's, and before those the last sector
         // state given.
@@ -1594,13 +1599,15 @@ void values()
         CHECK(cdblock_clock_advance(b, 200'000) == 0);
         size_t at = state.size() - board_end - 1;
         const auto back = [&](size_t width) { return at -= width; };
-        const size_t seeking = back(1), speed = back(4 + 4), target = back(24 + 4), position = back(4);
+        const size_t seeking = back(1), toc_session = back(4), speed = back(4 + 4), target = back(24 + 4),
+                     position = back(4);
         const size_t arrival = back(1), mode = back(1), block_frame = back(1 + 4 + 96 + 4);
         const size_t unsearched = back(24 + 96 + 6 + 8 + 4), unreported = back(1 + 4);
         const size_t sector_state = back(1 + 2 + 1);
         refuses(b, state, seeking, 2, "flag");
         refuses(b, state, speed, 0, "drive speed");
         refuses(b, state, speed, 3, "drive speed");
+        refuses(b, state, toc_session + 1, 1, "TOC session");
         refuses(b, state, target + 2, 0x10, "frame address");
         refuses(b, state, position + 2, 0x10, "frame address");
         refuses(b, state, arrival, 9, "drive mode");
