@@ -114,6 +114,15 @@ py tests/compare/power_on_again.py --chevoz build/chevoz --headless build/chevoz
 (#149). `sdk/tests/sci_out.py` checks it with a disc that sends a known text at two bit rates. The native
 emulator only: htmlsaturn stays as it is.
 
+`--sci-until <line>`, with `--sci-out`, stops the run at the end of the frame in which either SH-2's SCI first sends
+that line whole: the characters up to a `\n`, a `\r` before it being part of the end, each CPU's line apart from the
+other's (#621). Nothing in the machine changes: it is the same run cut sooner, every character of that frame in the
+file, and `<frames>` is only the cap. A `HEADLESS: --sci-until:` line on stderr (where `--sci-out` sends the run's
+log) says which ended the run, the line, with its frame, or the cap. A run that reaches the cap exits as one without
+the option does, so the test that reads the file judges the line that never came. The SDK's checks that
+read nothing but that file pass their program's last line (`sdk/tests/sci_project.py`'s `until_args`);
+`sdk/tests/sci_until.py` checks the option on the SCI disc, `ctest`'s `headless_sci_until` the line's rule.
+
 `--mednafen-debug <file>` writes every byte the SH-2s write to CS0's 0x02100001 (0x22100001 cache-through), raw
 and in order: the text libjanus's `DBGIO_DEV_MEDNAFEN_DEBUG` device and libyaul-examples' gamemath send there a
 byte at a time (#207). Only byte writes at that address; the write still goes to the A-bus, so the program sees the

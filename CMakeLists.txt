@@ -1,8 +1,8 @@
 # Name:         CMakeLists.txt
 # Description:  The native debugging emulator: the core as a library, its tests, and the CD block's SH-1 board (#464).
-# Version:      0.7.2
+# Version:      0.8.0
 # Created:      16-11-2026
-# Modified:     07-12-2026
+# Modified:     09-12-2026 (0.8.0: headless_sci_until, --sci-until's rule, #621)
 # Author:       Sebastian Toyos
 
 cmake_minimum_required(VERSION 3.20)
@@ -159,6 +159,12 @@ add_test(NAME sh2_oracle COMMAND test_sh2_oracle ${CMAKE_CURRENT_SOURCE_DIR}/tes
 add_executable(test_sh2_sci tests/sh2/sci.cpp)
 target_link_libraries(test_sh2_sci PRIVATE chevoz_core)
 add_test(NAME sh2_sci COMMAND test_sh2_sci)
+
+# chevoz_headless --sci-until's rule (#621): the line a CPU's characters must hold to stop the run, fed bytes alone.
+add_executable(test_headless_sci_until tests/headless/sci_until.cpp src/headless/sci_out.cpp)
+target_include_directories(test_headless_sci_until PRIVATE src)
+target_link_libraries(test_headless_sci_until PRIVATE chevoz_core)
+add_test(NAME headless_sci_until COMMAND test_headless_sci_until)
 
 # The SH-2's idle skip against its timers (#155): runDry stops one cycle before the FRT's and the WDT's
 # next event, a whole turn away when the counter already sits on one. Needs no exported file.
