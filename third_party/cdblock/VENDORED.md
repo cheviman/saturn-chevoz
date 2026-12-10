@@ -32,6 +32,25 @@ from `spec/cdblock` alone. A copy carries only what the native builds and tests.
   `link_exchange`. With MSVC (19.50) the unqualified call `exchange(b, standard)` finds `std::exchange` by
   argument-dependent lookup (a `std::vector` argument), whose template is the better match for a non-const
   `Board`, and the file does not compile (C2679). Renamed, the 146 tests pass. Offered upstream as LysergicWarp/Sega-Saturn-CDB-Emulator#23.
+- Comments only (#472): the clock's list in `include/cdblock.h`, the multiplier in `src/cpu/pipeline.cpp`, the
+  interrupt controller in `src/sh7034/sh7034.h`, `bus_states` and `entry_states` in `src/board/board.cpp` name the
+  manual page of what was read, or what stays unconfirmed (`docs/decisions.md`). No value changes. Not offered
+  upstream.
+- DMA transfers take bus cycles (#469): `src/sh7034/{sh7034.h,sh7034.cpp,registers.h}` hold the bus for each
+  unit's cycles and move a cycle-steal auto-request one unit at a time, `src/board/{board.h,board.cpp}` make the CPU
+  wait and give a sleeping CPU an event a unit; `include/cdblock.h` says so; `tests/emulator/cycles.cpp` has the
+  tests. The save state gains the bus's hold
+  (`tests/emulator/state.cpp` takes the modules' new size). Offered upstream as LysergicWarp/Sega-Saturn-CDB-Emulator#24 (the
+  issue); this change is not sent.
+
+- The BSC's refresh (#470): `src/sh7034/{sh7034.h,sh7034.cpp,registers.h}` count RTCNT and take the CAS-before-RAS
+  cycles, `src/board/{board.h,board.cpp}` hold the CPU's and the DMAC's cycles for them; `include/cdblock.h` says so;
+  `tests/emulator/cycles.cpp` has the tests. The save state gains the timer's, and a load refuses times no board
+  reaches (`tests/emulator/state.cpp`). Offered upstream as
+  LysergicWarp/Sega-Saturn-CDB-Emulator#25 (the issue); this change is not sent.
+
+- Comments only (#471): `src/drive/disc.h`'s drive times say which the captures of the CD block give (the double
+  speed sector) and mark the rest `//?` (`docs/decisions.md`). No value changes. Not offered upstream.
 
 ## Updating
 
