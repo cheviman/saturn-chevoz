@@ -6457,6 +6457,9 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 					else this->vdp1PlotRequest = true;
 				}
 			}
+			// ENDR hook (offset 0x0C): a write ends the drawing in progress (ST-013-R3 4.5, p. 51; vdp1.cpp's forceEnd).
+			// Without the clock a drawing is never in progress when the CPU writes: plot() draws the whole list at once.
+			if(off < 0x0E && off + size > 0x0C && this->vdp1 && this->plan) this->vdp1->forceEnd(this->plan->cycleAlive());
 			return;
 		}
 		if(a >= 0x05FE0000 && a < 0x05FF0000)
