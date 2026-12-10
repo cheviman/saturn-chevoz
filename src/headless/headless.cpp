@@ -1,9 +1,9 @@
 /**
  *    Name:         headless.cpp
  *    Description:  Runs the native emulator without a window, frame by frame; a line-for-line port of htmlsaturn's headless.mjs.
- *    Version:      0.11.1
+ *    Version:      0.11.2
  *    Created:      17-11-2026
- *    Modified:     06-12-2026
+ *    Modified:     10-12-2026 (#650: the SCSP's hooks go over a SYSRES, and all three are let go at the end)
  *    Author:       Sebastian Toyos
  */
 
@@ -449,7 +449,7 @@ int main(int argc, char** argv)
 			return 2;
 		}
 		// The SCSP's key on and off, with the slot's registers (#200). Connected after applyBios, as the SCI: the
-		// engine is the bus's own, built once, and reset() keeps its hook.
+		// engine is the bus's own and reset() keeps its hooks; a SYSRES builds a new one and carries them over (#650).
 		ScspKeysWriter scspKeys;
 		if(!scspKeysPath.empty())
 		{
@@ -461,7 +461,8 @@ int main(int argc, char** argv)
 			}
 			scspKeys.attach(*bus.scspEngine);
 		}
-		// The SCU DSP's trace and breakpoint (#49). The engine is the bus's own, built once, as the SCSP's.
+		// The SCU DSP's trace and breakpoint (#49). The engine is the bus's own, and its hook goes over a SYSRES as the
+		// SCSP's (#650).
 		ScuDspDebug scuDspDebug;
 		const bool scuDspDebugOn = !scuDspTracePath.empty() || scuDspBreakPc >= 0;
 		if(scuDspDebugOn)
@@ -742,7 +743,10 @@ int main(int argc, char** argv)
 		if(!vdp2ReadsPath.empty() && !vdp2Reads.close()) { std::cerr << "HEADLESS: --vdp2-reads: can't write " << vdp2ReadsPath << std::endl; delete vdp2; delete vdp1; return 2; }
 		if(!scspKeysPath.empty())
 		{
-			bus.scspEngine->keyHook = nullptr;   // the writer goes out of scope with this block
+			// the writer goes out of scope with this block, and its three hooks with it
+			bus.scspEngine->keyHook = nullptr;
+			bus.scspEngine->setHook = nullptr;
+			bus.scspEngine->endHook = nullptr;
 			if(!scspKeys.close()) { std::cerr << "HEADLESS: --scsp-keys: can't write " << scspKeysPath << std::endl; delete vdp2; delete vdp1; return 2; }
 		}
 		if(!mednafenDebugPath.empty() && !mednafenDebug.close(bus)) { std::cerr << "HEADLESS: --mednafen-debug: can't write " << mednafenDebugPath << std::endl; delete vdp2; delete vdp1; return 2; }

@@ -5,19 +5,21 @@
  *                  batches (#276), when the INTBACK's peripheral phase begins and ends (#281, #322) and when an
  *                  INTBACK for the peripherals alone answers on the console (#426), how the one with the status
  *                  goes on and ends on the console (#281: its status's time and SR, the continue, BREAK), and what SYSRES
- *                  (#278), the clock change (#279) and CDON/CDOFF (#280) do to the console. The expected bytes
- *                  and times are written from ST-169-R1's tables and pages, not from what the emulator does. What
- *                  the manual gives and the native doesn't do yet is printed OPEN with its issue and is not a
- *                  failure.
- *    Version:      0.2.5
+ *                  (#278), the clock change (#279) and CDON/CDOFF (#280) do to the console, the harness's SCSP and
+ *                  SCU DSP hooks included (#650). The expected bytes and times are written from ST-169-R1's tables
+ *                  and pages, not from what the emulator does. What the manual gives and the native doesn't do yet
+ *                  is printed OPEN with its issue and is not a failure.
+ *    Version:      0.2.6
  *    Created:      28-11-2026
- *    Modified:     10-12-2026 (#631: OREG31 after SYSRES)
+ *    Modified:     10-12-2026 (#631: OREG31 after SYSRES; #650: the hooks over SYSRES and the clock change)
  *    Author:       Sebastian Toyos
  */
 #include "machine/machine.h"
 #include "system_bus/system_bus.h"
 #include "sh2/sh2.h"
 #include "cd/cd.h"
+#include "scsp/scsp.h"
+#include "scu/scu.h"
 #include "scheduler/scheduler.h"
 
 #include <cmath>
@@ -318,6 +320,35 @@ namespace
 	constexpr int FRAMES_AFTER_SYSRES = 3;
 	constexpr int SETTIME_YEAR = 2026;
 	constexpr int VDP1_LOCAL_MARK = 17;
+	// The harness's hooks over a SYSRES (#650): slot 0 keyed on from the SH-2 and a one-command SCU DSP program.
+	constexpr uint32_t SCSP_SLOT0_AT = 0x25B00000;    // slot 0's first word, the SCSP's 100000H (ST-077-R2 p.24) on the B-bus
+	constexpr uint16_t SCSP_KEY_ON_EXECUTE = 0x1800;  // KYONEX (bit 12) and KYONB (bit 11): slot 0 keyed on (p.25, Figure 4.2; p.35, Table 4.10)
+	constexpr uint32_t SCU_PPAF_AT = 0x25FE0080;      // the DSP's program control port (SCU User's Manual p.51, Figure 3.14)
+	constexpr uint32_t SCU_PPD_AT = 0x25FE0084;       // its program RAM data port (p.53, Figure 3.15)
+	constexpr uint32_t DSP_WORD_END = 0xF0000000;     // END (p.156, Figure 4.12)
+
+	// What a hook was given: the engine that called it, and the slot and key on, or the address and the word.
+	struct HookCall
+	{
+		const void* engine;
+		uint32_t first;
+		uint32_t second;
+	};
+
+	// Takes every sample the SCSP has made, as --audio's drain after a frame does, and gives how many.
+	uint64_t drainSamples(saturn::ScspEngine& engine)
+	{
+		std::vector<float> left(saturn::ScspEngine::CAP), right(saturn::ScspEngine::CAP);
+		return static_cast<uint64_t>(engine.readAudio(left.data(), right.data(), engine.samplesAvailable()));
+	}
+
+	// "" when the engine's sample count is the index of the next sample in what was drained (#200, #650).
+	std::string countGoesOn(saturn::ScspEngine& engine, uint64_t drained)
+	{
+		const uint64_t next = drained + static_cast<uint64_t>(engine.samplesAvailable());
+		if(engine.pushed == next) return "";
+		return "sample count " + std::to_string(engine.pushed) + ", the next drained sample is " + std::to_string(next);
+	}
 
 	std::vector<uint8_t> idleRom()
 	{
@@ -1229,6 +1260,13 @@ int main()
 		build();
 		const std::vector<uint8_t> rom = idleRom();
 		applyBios("smpc commands test", rom.data(), rom.size());
+		// The harness's hooks, attached once after the boot ROM as chevoz_headless attaches --scsp-keys and
+		// --scu-dsp-trace (#650).
+		std::vector<HookCall> keys, steps;
+		bus.scspEngine->keyHook = [&keys](const saturn::ScspEngine& from, int slot, bool on)
+			{ keys.push_back({ &from, static_cast<uint32_t>(slot), on ? 1u : 0u }); };
+		bus.scuDsp->stepHook = [&steps](const saturn::ScuDspEngine& from, uint32_t pc, uint32_t word)
+			{ steps.push_back({ &from, pc, word }); };
 
 		for(int i = 0; i < SETTIME_BYTES; ++i) bus.writeByte(IREG0 + 2 * i, SETTIME_DATA[i]);
 		issue(bus, CMD_SETTIME);
@@ -1245,6 +1283,7 @@ int main()
 		leaveMarks(bus);
 		bus.smpcDotsel = 1;   // as a CKCHG352 left it
 		cpu->r[1] = MARK;
+		uint64_t drained = drainSamples(*bus.scspEngine);   // what --audio has written by now (#650)
 
 		issue(bus, CMD_SYSRES);
 		for(int f = 0; f < FRAMES_BEFORE_SYSRES; f++) runFrame();
@@ -1302,14 +1341,46 @@ int main()
 		if(cpu->halted || cpu->pc < ROM_CODE_AT || cpu->pc > ROM_CODE_AT + 4) what = "master not in the boot ROM";
 		check("SYSRES: the console runs its boot ROM after it (p.29)", what);
 
+		// The SYSRES built the bus anew, its SCSP and SCU DSP engines with it: the hooks went over to the new ones and
+		// are given them (#650). The control: without the machine carrying them over, neither is called.
+		keys.clear();
+		steps.clear();
+		bus.writeWord(SCSP_SLOT0_AT, SCSP_KEY_ON_EXECUTE);
+		bus.writeLong(SCU_PPAF_AT, 1u << saturn::PCP_LE);   // the program counter loaded with P = 0
+		bus.writeLong(SCU_PPD_AT, DSP_WORD_END);
+		bus.writeLong(SCU_PPAF_AT, (1u << saturn::PCP_EX) | (1u << saturn::PCP_LE));   // run from 0
+		what.clear();
+		if(keys.size() != 1 || keys[0].first != 0 || keys[0].second != 1)
+			what = std::to_string(keys.size()) + " key calls, expected slot 0's key on";
+		else if(keys[0].engine != bus.scspEngine) what = "the key hook was given another SCSP engine";
+		else if(steps.size() != 1 || steps[0].first != 0 || steps[0].second != DSP_WORD_END)
+			what = std::to_string(steps.size()) + " DSP steps, expected END at 0";
+		else if(steps[0].engine != bus.scuDsp) what = "the step hook was given another SCU DSP";
+		check("SYSRES keeps the harness's SCSP and SCU DSP hooks, on the new engines (#650)", what);
+		// The key lines' sample is --audio's index of the next sample (#200): the new engine counts on from what was
+		// drained before the reset, not from 0 (#650). The control: from 0, it falls short by what was drained.
+		check("SYSRES: the SCSP's sample count goes on from what --audio has (#650)", countGoesOn(*bus.scspEngine, drained));
+
 		// The clock change on the machine: the VDP1's own state goes too (p.30, #279)
 		vdp1->localX = VDP1_LOCAL_MARK;
+		drained += drainSamples(*bus.scspEngine);
 		issue(bus, CMD_CKCHG352);
 		for(int f = 0; f < FRAMES_BEFORE_SYSRES + FRAMES_AFTER_SYSRES; f++) runFrame();
 		what.clear();
 		if(vdp1->localX != 0) what = "VDP1 local coordinate kept";
 		else if(bus.vdp2 != vdp2) what = "the bus holds another VDP2";
 		check("CKCHG352 puts the VDP1 and VDP2 at power on (p.30)", what);
+
+		// The clock change replaces the SCSP's engine (SystemBus::_clockChangeReset) and carries its hooks over; they
+		// are given the new engine, not the one they were attached to (#650).
+		keys.clear();
+		bus.writeWord(SCSP_SLOT0_AT, SCSP_KEY_ON_EXECUTE);
+		what.clear();
+		if(keys.size() != 1 || keys[0].first != 0 || keys[0].second != 1)
+			what = std::to_string(keys.size()) + " key calls, expected slot 0's key on";
+		else if(keys[0].engine != bus.scspEngine) what = "the key hook was given another SCSP engine";
+		check("CKCHG352 keeps the SCSP's hooks, on its new engine (#650)", what);
+		check("CKCHG352: the SCSP's sample count goes on from what --audio has (#650)", countGoesOn(*bus.scspEngine, drained));
 		powerOff();
 	}
 

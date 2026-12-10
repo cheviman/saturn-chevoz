@@ -1,9 +1,9 @@
 /**
  *    Name:         scu.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.4
+ *    Version:      0.1.5
  *    Created:      17-11-2026
- *    Modified:     09-12-2026
+ *    Modified:     10-12-2026 (#650: the step hook is given the engine)
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -397,7 +397,7 @@ void ScuDspEngine::step()
 
 	// The observer sees the DSP as the command finds it (#49).
 	if (this->stepHook != nullptr)
-		this->stepHook(this->pc, instruction);
+		this->stepHook(*this, this->pc, instruction);
 
 	this->incFlg[0] = false;
 	this->incFlg[1] = false;

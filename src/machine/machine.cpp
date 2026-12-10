@@ -1,9 +1,9 @@
 /**
  *    Name:         machine.cpp
  *    Description:  The emulated console as one machine (machine.h), moved out of headless.cpp as it was (#261).
- *    Version:      0.4.10
+ *    Version:      0.4.11
  *    Created:      29-11-2026
- *    Modified:     10-12-2026 (#631: a SYSRES keeps OREG31, its code, for the boot ROM it starts)
+ *    Modified:     10-12-2026 (#631: a SYSRES keeps OREG31, its code, for the boot ROM it starts; #650: and the SCSP's and SCU DSP's hooks)
  *    Author:       Sebastian Toyos
  */
 
@@ -294,6 +294,17 @@ namespace machine
 		const bool slaveTrace = cpuSlave->traceEvents, slaveTracing = cpuSlave->tracing;
 		const auto sciOut = cpu->sciOut;
 		const auto slaveSciOut = cpuSlave->sciOut;
+		// The SCSP's and the SCU DSP's hooks (--scsp-keys, --scu-dsp-trace, --scu-dsp-break) are the harness's too: the
+		// bus is built anew with both engines, so they go over to the new ones. Each is given the engine that calls it,
+		// so none reads the old one (#650: before, everything after 1.003's SYSRES at power-on went unlogged).
+		const auto keyHook = bus.scspEngine->keyHook;
+		const auto setHook = bus.scspEngine->setHook;
+		const auto endHook = bus.scspEngine->endHook;
+		const auto stepHook = bus.scuDsp->stepHook;
+		// The SCSP's sample count is the index of --audio's next sample (#200), which --scsp-keys's lines carry: the new
+		// engine goes on from the samples drained so far. The ones the old engine made since the last drain go with it.
+		// (Before #650 the count started again at 0: 1.003's keys came ~3,700 samples early against its WAV.)
+		const uint64_t audioOut = bus.scspEngine->pushed - static_cast<uint64_t>(bus.scspEngine->samplesAvailable());
 
 		composer.invalidate();   // as vdpPowerOn: a frame in hand is composed to its end (#441)
 		m68k.reset();
@@ -327,6 +338,11 @@ namespace machine
 		bus.logging = logging;
 		bus.traceEvents = busTrace;
 		bus._mmioUnknown = unknown;
+		bus.scspEngine->keyHook = keyHook;
+		bus.scspEngine->setHook = setHook;
+		bus.scspEngine->endHook = endHook;
+		bus.scuDsp->stepHook = stepHook;
+		bus.scspEngine->pushed = audioOut;
 
 		wireChips();
 		reset();

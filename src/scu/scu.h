@@ -1,9 +1,9 @@
 /**
  *    Name:         scu.h
  *    Description:  Sega Saturn SCU DSP (32-bit VLIW processor); a line-for-line port of htmlsaturn's scu.js.
- *    Version:      0.3.0
+ *    Version:      0.3.1
  *    Created:      16-11-2026
- *    Modified:     08-12-2026
+ *    Modified:     10-12-2026 (#650: the step hook is given the engine)
  *    Author:       Sebastian Toyos
  */
 
@@ -58,10 +58,11 @@ public:
     // Optional callback for the end-of-program IRQ (ENDI).
     std::function<void()> onFinish;
 
-    // Optional: called before each command is executed, with its address and its word (#49: the debugging
-    // contract's trace and breakpoints, headless/scu_dsp_out.h). It observes: with or without it the DSP does the
-    // same (tests/scu/step_hook.cpp).
-    std::function<void(std::uint32_t pc, std::uint32_t word)> stepHook;
+    // Optional: called before each command is executed, with this engine, the command's address and its word (#49:
+    // the debugging contract's trace and breakpoints, headless/scu_dsp_out.h). It observes: with or without it the DSP
+    // does the same (tests/scu/step_hook.cpp). It is given the engine and doesn't keep one: a SYSRES builds the bus
+    // and its engine anew, and carries the hook over (#650).
+    std::function<void(const ScuDspEngine& engine, std::uint32_t pc, std::uint32_t word)> stepHook;
 
     // Program Control Port state (flags and control bits).
     std::uint32_t pcp;

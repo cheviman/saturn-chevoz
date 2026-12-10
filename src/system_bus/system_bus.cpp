@@ -1,9 +1,9 @@
 /**
  *    Name:         system_bus.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.3.12
+ *    Version:      0.3.13
  *    Created:      17-11-2026
- *    Modified:     10-12-2026 (#631: OREG31 by its name)
+ *    Modified:     10-12-2026 (#631: OREG31 by its name; #650: the SCSP hooks a clock change carries over)
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -2515,17 +2515,22 @@ void SystemBus::_clockChangeReset()
 	this->_applyRegionTvstat();
 	this->hcntLatch = fresh->hcntLatch;
 	this->vcntLatch = fresh->vcntLatch;
-	// SCSP: its registers and its engine; the harness's hooks on the engine stay with it.
+	// SCSP: its registers and its engine; the harness's hooks go over to the new engine. They are given the engine
+	// that calls them (#650): before, they kept the one they were attached to, and read it after it was deleted here.
+	// The sample count, --audio's index of the next sample (#200), goes on from the samples drained so far, as over a
+	// SYSRES (machine.cpp, systemReset); before #650 it started again at 0.
 	this->scspRam = fresh->scspRam;
 	this->scsp = fresh->scsp;
 	auto keyHook = this->scspEngine->keyHook;
 	auto setHook = this->scspEngine->setHook;
 	auto endHook = this->scspEngine->endHook;
+	const uint64_t audioOut = this->scspEngine->pushed - static_cast<uint64_t>(this->scspEngine->samplesAvailable());
 	delete this->scspEngine;
 	this->scspEngine = new ScspEngine(this);
 	this->scspEngine->keyHook = keyHook;
 	this->scspEngine->setHook = setHook;
 	this->scspEngine->endHook = endHook;
+	this->scspEngine->pushed = audioOut;
 	this->_buildPages();
 	// The CD block is retained, and its interrupt line with it: the SCU at power on sees it again.
 	this->_cdUpdateIrq();

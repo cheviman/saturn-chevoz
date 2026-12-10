@@ -5,9 +5,9 @@
  *                  it. The order is worked out from the SCU User's Manual (ST-97-R5-072694): a loop bottom goes
  *                  back to TOP while LOP is not 0 (Figure 4.3, p. 86; BTM p. 154) and a jump is taken after the
  *                  command that follows it (Figure 4.2, p. 85).
- *    Version:      0.1.0
+ *    Version:      0.1.1
  *    Created:      29-11-2026
- *    Modified:     29-11-2026
+ *    Modified:     10-12-2026 (#650: the hook is given the engine)
  *    Author:       Sebastian Toyos
  */
 #include "scu/scu.h"
@@ -54,7 +54,7 @@ namespace
 		for (size_t i = 0; i < PROGRAM.size(); ++i)
 			eng->programRam[i] = PROGRAM[i];
 		if (seen != nullptr)
-			eng->stepHook = [seen](std::uint32_t pc, std::uint32_t word) { seen->emplace_back(pc, word); };
+			eng->stepHook = [seen](const saturn::ScuDspEngine&, std::uint32_t pc, std::uint32_t word) { seen->emplace_back(pc, word); };
 		eng->writeRegister(PCP_OFFSET, PCP_EX_LE);
 		eng->execute(MAX_STEPS);
 		return eng;
