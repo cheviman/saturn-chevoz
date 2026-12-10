@@ -1,9 +1,9 @@
 /**
  *    Name:         system_bus.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.3.10
+ *    Version:      0.3.11
  *    Created:      17-11-2026
- *    Modified:     08-12-2026 (#286: the transfers the SCU's DMA refuses, and the indirect entry that holds it; #517: a slot whose release has ended reads CA 0)
+ *    Modified:     09-12-2026 (#485: the sound side on the 68000's own clock, scspRun)
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -316,6 +316,8 @@ saturn::SystemBus::SystemBus() {
     scsp.dmaInProgress = false;
     scsp.dmaRemaining = 0;
     scsp.dmaFrac = 0.0;
+    scsp.phase68k = 0;
+    scsp.stealFrac = 0.0;
     reset68k = false;      // the loop resets the 68k when the BIOS turns it on
 
     // SCSP audio engine: 32 PCM synthesis slots over scspRam + soundRam.
@@ -4778,24 +4780,53 @@ static constexpr uint32_t SCSP_EACH_SAMPLE = 0x400;   // SCIPD/MCIPD bit 10, one
 // THE 68000 SEES THE CHIP AT SAMPLE GRAIN (#289). The scheduler's segment holds 2-3 samples and the headless used
 // to run them all and then the sound CPU's cycles for the whole segment: a driver that polls SCIPD (Sega Rally reads
 // it 129,872 times in 1,200 frames, with SCIEB 0) saw one bit 10 edge where the console gives two or three, and a
-// timer's request up to a segment late. Here each sample is followed by its share of the 68000's cycles (256 of
-// them at 11.2896 MHz / 44.1 kHz, the segment's count split evenly, so none is lost or added: M68k::run carries an
-// instruction's overshoot to the next call). htmlsaturn measured the cost of grain 1 at +0.03 ms per frame
-// (diag/bench-audio.mjs, 27-07-2026). A segment with no sample runs the 68000 alone.
+// timer's request up to a segment late. htmlsaturn measured the cost of grain 1 at +0.03 ms per frame
+// (diag/bench-audio.mjs, 27-07-2026).
 // The SH-2s see it at sample grain too since #515: runFrame ends their segments at every sample, so a segment here
 // holds one sample at most while they run (the halted master's rest of the field holds more).
-void SystemBus::scspRun(uint32_t samples, int32_t cycles68k, const std::function<void(int32_t)>& run68k)
+// AND ON THE 68000'S OWN CLOCK (#485). The sound CPU and the chip keep their own time: 256 of the 68000's cycles a
+// sample (SCSP_M68K_CYCLES_PER_SAMPLE), so the chip's sample n falls on the 68000's cycle 256 n. Until #485 the chip
+// stepped at the start of the caller's chunk, the SH-2's segment (all its samples before the 68000's cycles, and since
+// #289 each sample before an even share of them), so the 68000's cycle at which a sample's edge or timer request
+// reached it moved with every place the SH-2's side cut the segment. Some of those cuts are set by what the SH-2
+// program does: an SCU DMA's end (#326, a8f324e9) and the VDP1's list end (#387, cb827f5e), bisected with two pairs of
+// SDK discs that never touch the sound side; the BIOS's sound driver, running on in the 68000, took its interrupts at
+// other instructions, and sound RAM differed in some frames (#485). Here the 68000 runs up to each sample's cycle and
+// the chip steps there, so a cut changes nothing on the sound side: M68k::run carries an instruction's overshoot to
+// its next call, and the core takes its interrupts between instructions, so the same cycles in two calls are the same
+// instructions as in one (tests/scsp/sound_clock).
+uint32_t SystemBus::scspRun(int32_t cycles68k, const std::function<void(int32_t)>& run68k)
 {
-	if(samples == 0) { run68k(cycles68k); return; }
-	const int64_t total = cycles68k;
-	int64_t given = 0;
-	for(uint32_t n = 1; n <= samples; n++)
+	auto& s = this->scsp;
+	uint32_t samples = 0;
+	while(cycles68k > 0)
 	{
-		this->scspTick(1);
-		const int64_t upTo = total * n / samples;
-		run68k(static_cast<int32_t>(upTo - given));
-		given = upTo;
+		const int32_t step = std::min(cycles68k, SCSP_M68K_CYCLES_PER_SAMPLE - s.phase68k);
+		const int32_t run = this->_scspCycles68kBy(s.phase68k + step) - this->_scspCycles68kBy(s.phase68k);
+		if(run > 0) run68k(run);
+		s.phase68k += step;
+		cycles68k -= step;
+		if(s.phase68k == SCSP_M68K_CYCLES_PER_SAMPLE)
+		{
+			s.phase68k = 0;
+			this->scspTick(1);
+			samples++;
+			// The internal DMA's share is taken a whole sample at a time, the samples it is still running at their
+			// start: a share read wherever the caller cut the time would move the 68000 with the SH-2 again.
+			//? A transfer started inside a sample costs the 68000 nothing until the next one. Not measured on the
+			//? console: neither the share (see _scspDma) nor when it starts.
+			s.stealFrac = s.dmaRemaining > 0 ? s.dmaFrac : 0.0;
+		}
 	}
+	return samples;
+}
+
+// The 68000's cycles in a sample's first `phase` cycles of the clock: all of them, less the internal DMA's share, the
+// running count rounded down so that two calls give what one does (#485).
+int32_t SystemBus::_scspCycles68kBy(int32_t phase) const
+{
+	if(this->scsp.stealFrac <= 0.0) return phase;
+	return static_cast<int32_t>(std::floor(static_cast<double>(phase) * (1.0 - this->scsp.stealFrac)));
 }
 
 // Advances the SCSP timers by `samples` samples and fires the interrupts.

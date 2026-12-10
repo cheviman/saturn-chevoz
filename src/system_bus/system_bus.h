@@ -1,9 +1,9 @@
 /**
  *    Name:         system_bus.h
  *    Description:  Sega Saturn System Bus (memory map, MMIO, SCU, SMPC, CD Block, SCSP, VDP); a line-for-line port of htmlsaturn's bus.js.
- *    Version:      0.1.16
+ *    Version:      0.1.17
  *    Created:      16-11-2026
- *    Modified:     08-12-2026
+ *    Modified:     09-12-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -403,7 +403,16 @@ public:
         bool dmaInProgress;
         int64_t dmaRemaining;   // samples left; -= samples can pass 0 (a JS number)
         double dmaFrac;
+        // The sound side's own clock (#485): the 68000's cycles since the chip's last sample, 0 to
+        // SCSP_M68K_CYCLES_PER_SAMPLE - 1, so sample n falls on the 68000's cycle 256 n whatever the SH-2 does.
+        int32_t phase68k;
+        // The share of this sample's 68000 cycles the internal DMA takes: dmaFrac as the sample started (scspRun).
+        double stealFrac;
     };
+
+    // The 68000's cycles in one of the chip's samples: the sound CPU runs at 11.2896 MHz (ST-077-R2 p. 10, Table 2.1)
+    // and the chip samples at 44.1 kHz (p. 9, section 2.1), 11,289,600 / 44,100 = 256.
+    static constexpr int32_t SCSP_M68K_CYCLES_PER_SAMPLE = 256;
 
     struct ScuDmaState {
         bool built;
@@ -795,9 +804,12 @@ public:
     void _scspDma();
     void scspWrite(uint32_t off, uint32_t val, int size);
     void scspTick(uint32_t samples);
-    // #289: `samples` samples of the chip with the sound CPU's `cycles68k` cycles between them, one sample at a time,
-    // so the 68000 sees the timers and SCIPD bit 10 as they change; run68k(c) runs it for c cycles.
-    void scspRun(uint32_t samples, int32_t cycles68k, const std::function<void(int32_t)>& run68k);
+    // #289, #485: the sound side's `cycles68k` cycles of the 68000's clock, the chip stepping a sample each time that
+    // clock reaches a multiple of SCSP_M68K_CYCLES_PER_SAMPLE, so the 68000 sees the timers and SCIPD bit 10 at its own
+    // cycle, however the caller cuts the time; run68k(c) runs it for c cycles. Returns the samples stepped.
+    uint32_t scspRun(int32_t cycles68k, const std::function<void(int32_t)>& run68k);
+    // The 68000's cycles of a sample's first `phase` cycles of the clock, less the internal DMA's share (#485).
+    int32_t _scspCycles68kBy(int32_t phase) const;
     void _scspSetPending(uint32_t bits);
     void _scspClearPending(uint32_t bits);
     void _scspEvalInt();

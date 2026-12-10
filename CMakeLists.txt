@@ -1,8 +1,8 @@
 # Name:         CMakeLists.txt
 # Description:  The native debugging emulator: the core as a library, its tests, and the CD block's SH-1 board (#464).
-# Version:      0.7.3
+# Version:      0.7.4
 # Created:      16-11-2026
-# Modified:     08-12-2026
+# Modified:     09-12-2026
 # Author:       Sebastian Toyos
 
 cmake_minimum_required(VERSION 3.20)
@@ -288,6 +288,11 @@ add_test(NAME scsp_slots COMMAND test_scsp_slots)
 add_executable(test_scsp_timers tests/scsp/timers.cpp)
 target_link_libraries(test_scsp_timers PRIVATE chevoz_core)
 add_test(NAME scsp_timers COMMAND test_scsp_timers)
+# The sound side on its own clock (#485): the chip's sample n at the 68000's cycle 256 n, however the SH-2's side cuts
+# the time; the 68000 the same byte for byte under every cut, the rule before #485 as the control.
+add_executable(test_scsp_sound_clock tests/scsp/sound_clock.cpp)
+target_link_libraries(test_scsp_sound_clock PRIVATE chevoz_core)
+add_test(NAME scsp_sound_clock COMMAND test_scsp_sound_clock)
 # The SCSP's write-only bits read 0 (#291, ST-077-R2 p. 35): each one written and read back through the 68000's and
 # the SH-2's reads; the readable bits beside them are the control.
 add_executable(test_scsp_readback tests/scsp/readback.cpp)
