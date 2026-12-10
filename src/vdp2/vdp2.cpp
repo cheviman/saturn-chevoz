@@ -1,9 +1,9 @@
 /**
  *    Name:         vdp2.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.14
+ *    Version:      0.1.15
  *    Created:      17-11-2026
- *    Modified:     10-12-2026 (#648: the third disc's photos: the B screen's read is at the OR, and A0/B0 reads B0)
+ *    Modified:     10-12-2026 (#681 asks whether the console's OR is per cell)
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -1872,7 +1872,7 @@ static const uint8_t CYC_VCS_RANGE[CYC_NBGS_ZOOM] = { 0x03, 0x07 };
 //    "pattern-name-or" (drawn) for the B screen when the OR moves an address.
 //    //? The console ORs two fetch addresses, cell by cell; ORing the plane addresses gives the same when the
 //    //? two screens have the same plane, page and pattern name sizes and the same scroll, as measured, and
-//    //? differs otherwise: not measured.
+//    //? differs otherwise: not measured (#681).
 //    //? What the A screen draws is not known. On the second disc's pages 3, 7 and 8 (a pair's read at T0
 //    //? of A1 lost) lines of the character at VRAM address 0, its top row, crossed the whole screen and the
 //    //? cyan block: page 3 has only NBG0 and NBG1 on, so NBG0, the A screen, drew them. Pages 1 and 9 (T1
