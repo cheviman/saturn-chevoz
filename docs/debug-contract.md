@@ -214,6 +214,14 @@ None of them changes the emulated state: they act on how the frame is composed f
 - **`input`** sets a controller on an SMPC port, now or before a given frame (#447); **`save_state` and `load_state`**
   are the window's save states, in files (#447); `save_state` writes only a new file ending in `.state`, as
   `screenshot` writes only a new `.png`.
+- **`step_back`** goes back one frame (to the start of the frame held, or of the frame before) or undoes one
+  processor's last instruction, standing where a step that ran it started (#10). **`history`** sets the states it
+  needs: one every `interval` frames at a frame's start, `keep` of them, deflated; the server starts with 60 and 32.
+  The machine is never run backwards: the nearest state at or before the point is loaded and the frames run forward
+  to it, with the scheduled inputs; each processor's instructions are counted from its frame's start in every run
+  that can stop, which is how a point inside a frame is found again. A write, an input set now or a state loaded
+  begins the history again. **`run`** with `hashes` gives each frame's picture hash (`--frame-hashes`' number) and the
+  whole state's.
 
 ### The gdb stub (`chevoz_headless --gdb <port>`, #688)
 

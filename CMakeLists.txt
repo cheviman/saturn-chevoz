@@ -127,11 +127,16 @@ set(CHDR_WANT_RAW_DATA_SECTOR ON CACHE BOOL "" FORCE)
 set(WITH_SYSTEM_ZLIB OFF CACHE BOOL "" FORCE)
 set(WITH_SYSTEM_ZSTD OFF CACHE BOOL "" FORCE)
 set(WITH_LZMA_ASM OFF CACHE BOOL "" FORCE)
+# The debugger's history (#10) keeps its save states deflated by the same miniz: its compressing half too, which
+# libchdr leaves out (it only inflates). Its decoder is the same code either way.
+set(MINIZ_DEFLATE_APIS ON CACHE BOOL "" FORCE)
 add_subdirectory(third_party/libchdr EXCLUDE_FROM_ALL)
 if(MSVC)
 	target_compile_options(chdr-static PRIVATE /W3)   # third-party code: not held to the emulator's /W4
 endif()
-target_link_libraries(chevoz_machine PRIVATE chdr-static)
+target_link_libraries(chevoz_machine PRIVATE chdr-static miniz)
+# miniz's target names no include folder of its own: libchdr adds it to its own sources.
+target_include_directories(chevoz_machine PRIVATE third_party/libchdr/deps/miniz-3.1.1)
 
 # satdsp's disassembler (#49), from tools/ as it is, as satdisc's image builder: the headless shows the SCU DSP's
 # program in its dumps and its trace in the words its author wrote it in. MIT, which GPL v2 or later code can carry.
@@ -466,6 +471,12 @@ if(Python3_Interpreter_FOUND)
 		$<TARGET_FILE:chevoz_headless> ${CMAKE_CURRENT_BINARY_DIR}/debug-mcp-test)
 	add_test(NAME debug_mcp_control COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/debug/mcp.py
 		$<TARGET_FILE:chevoz_headless> ${CMAKE_CURRENT_BINARY_DIR}/debug-mcp-control --control)
+	# #10: a state saved at a frame gives, loaded into the same machine, a fresh one and held inside a frame, the frames
+	# of the run that never stopped; a step back of one instruction of each processor and of one frame lands where the
+	# step came from; a rewind over a scheduled button replays it. The control: a state with the scheduler's clock left
+	# at a later frame's diverges. On the synthetic ROM with 120 frames; the discs' 600 are run by hand (docs/decisions.md).
+	add_test(NAME debug_rewind COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/debug/rewind.py
+		$<TARGET_FILE:chevoz_headless> ${CMAKE_CURRENT_BINARY_DIR}/debug-rewind-test --frames 120)
 	add_test(NAME cd_disc_folder COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/cd/disc_folder.py
 		$<TARGET_FILE:satdisc> $<TARGET_FILE:test_cd_disc_folder>)
 	# A path that is neither a disc nor a folder (#632): chevoz_headless exits with the reason instead of mounting the
