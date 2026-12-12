@@ -5,9 +5,9 @@
  *                  A line-for-line port of htmlsaturn's sh2.js: the comments there carry the
  *                  hardware facts and are kept in sh2.cpp. The user break controller is not in
  *                  sh2.js: it is written from section 6 of the SH7604 hardware manual (#213).
- *    Version:      0.1.17
+ *    Version:      0.1.18
  *    Created:      16-11-2026
- *    Modified:     08-12-2026
+ *    Modified:     12-12-2026 (0.1.18: #447, accessHook)
  *    Author:       Sebastian Toyos
  */
 #pragma once
@@ -68,6 +68,11 @@ public:
 	void inputCapture();
 
 	// --- Memory as the CPU sees it (on-chip registers, cache data array, then the bus) ---
+	// The debugging core's watchpoints (#447): every data access the six calls below make, before it is made, with
+	// the address as the CPU gives it, its size in bytes and, for a write, the value. A fetch is not one (readInstr).
+	// Null when nobody watches; one for both CPUs (`c` tells them apart), so it outlives a SYSRES's new Sh2s. It
+	// observes: it mustn't touch the CPU or the bus.
+	static void (*accessHook)(Sh2& c, uint32_t addr, uint32_t size, bool write, uint32_t value);
 	uint8_t readByte(uint32_t addr);
 	uint16_t readWord(uint32_t addr);
 	uint32_t readLong(uint32_t addr);

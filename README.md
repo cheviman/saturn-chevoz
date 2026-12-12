@@ -143,9 +143,13 @@ of its own while it boots, so a breakpoint usually names the command's word too.
 
 ## The debugging core and MCP (#11)
 
-`src/debug/debugger.h` is the debugging contract as calls: load, run, pause, resume, memory, the SH-2s' registers
-and the screenshot. `chevoz_headless --mcp` serves them as MCP tools over stdio (`load`, `status`, `run`, `step`,
-`resume`, `pause`, `memory_map`, `read_memory`, `write_memory`, `registers`, `screenshot`). Reading and shooting
+`src/debug/debugger.h` is the debugging contract as calls: load, run, pause, resume, memory, the screenshot; and
+(#447) a step of one instruction of either SH-2, the 68000 or the SCU DSP or of one line, breakpoints and
+watchpoints, every processor's registers read and written in a fixed order (gdb's for the SH-2 and the 68000), input
+and save states. `chevoz_headless --mcp` serves them as MCP tools over stdio (`load`, `status`, `run`, `step`,
+`resume`, `pause`, `memory_map`, `read_memory`, `write_memory`, `registers`, `write_register`, `add_breakpoint`,
+`add_watchpoint`, `remove_point`, `list_points`, `input`, `save_state`, `load_state`, `screenshot`). A stop inside a
+frame holds it there, and the next run goes on from it. Reading, shooting, stepping and breakpoints that never hit
 change nothing (`docs/decisions.md`). `screenshot` writes only a new `.png`, and `load` takes only a 512 KB BIOS.
 To use it from Claude Code, with the paths of your build and BIOS:
 
@@ -155,6 +159,18 @@ claude mcp add chevoz -- <path to chevoz_headless> --mcp --bios <bios file>
 
 `tests/debug/mcp.py` drives it as a client does, with its own boot ROM; `--bios <file> --disc <path> --frames <n>`
 runs the same checks on a game.
+
+`chevoz_headless --gdb <port> --bios <file> [--disc <disc, folder or ELF>]` serves gdb's remote protocol on that TCP
+port of 127.0.0.1 (0: the system picks one, said on stderr as `GDB: listening on 127.0.0.1:<port>`), the program held
+before its first frame; the SH-2s are threads 1 and 2 (`src/debug/gdb_stub.h`, `docs/debug-contract.md`). With the
+SDK toolchain's gdb:
+
+```
+sh2eb-elf-gdb -ex "target remote 127.0.0.1:<port>" <program.elf>
+```
+
+`tests/debug/gdb.py` (ctest `debug_gdb`, registered when the toolchain has gcc and gdb) drives it with gdb in batch
+mode over `tests/debug/gdb/target.c`, built as a boot ROM.
 
 ## How a chip is accepted
 

@@ -1,9 +1,9 @@
 /**
  *    Name:         headless.cpp
  *    Description:  Runs the native emulator without a window, frame by frame; a line-for-line port of htmlsaturn's headless.mjs.
- *    Version:      0.12.1
+ *    Version:      0.13.0
  *    Created:      17-11-2026
- *    Modified:     10-12-2026 (0.12.1: #650, the SCSP's hooks go over a SYSRES, and all three are let go at the end; after
+ *    Modified:     12-12-2026 (0.13.0: --gdb, #688; 0.12.1: #650, the SCSP's hooks go over a SYSRES, and all three are let go at the end; after
  *                  0.12.0's --sci-until, #621)
  *    Author:       Sebastian Toyos
  */
@@ -30,6 +30,7 @@
 #include "headless/vdp2_reads.h"
 #include "headless/disc_folder.h"
 #include "headless/mcp.h"
+#include "debug/gdb_stub.h"
 
 #include <iostream>
 #include <fstream>
@@ -42,6 +43,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <iomanip>
 #include <chrono>
 #include <algorithm>
@@ -114,10 +116,43 @@ int main(int argc, char** argv)
 			}
 			return runMcp(mcp);
 		}
+		// --gdb <port> (#688): gdb's remote serial protocol on a TCP port, the SH-2s as threads 1 and 2
+		// (debug/gdb_stub.h). The program is loaded and held before its first frame until gdb says continue.
+		if(argc >= 2 && std::string(argv[1]) == "--gdb")
+		{
+			if(argc < 3) { std::cerr << "HEADLESS: --gdb takes a port (0: the system picks one)" << std::endl; return 2; }
+			const long port = std::strtol(argv[2], nullptr, 10);
+			if(port < 0 || port > 65535) { std::cerr << "HEADLESS: --gdb " << argv[2] << ": not a TCP port" << std::endl; return 2; }
+			// Only this machine by default: the stub reads and writes the emulated machine for whoever connects.
+			std::string host = "127.0.0.1";
+			debug::LoadOptions load;
+			for(int i = 3; i < argc; i += 2)
+			{
+				const std::string option = argv[i];
+				if(i + 1 >= argc) { std::cerr << "HEADLESS: --gdb's " << option << " takes a value" << std::endl; return 2; }
+				const std::string value = argv[i + 1];
+				if(option == "--host") host = value;
+				else if(option == "--bios") load.bios = value;
+				else if(option == "--disc") load.disc = value;
+				else if(option == "--ip") load.ip = value;
+				else if(option == "--cart") load.cart = value;
+				else if(option == "--address") { load.hasAddress = true; load.address = static_cast<uint32_t>(std::strtoul(value.c_str(), nullptr, 16)); }
+				else { std::cerr << "HEADLESS: --gdb takes --host <IPv4>, --bios <file>, --disc <disc, folder or ELF>, --ip <IP.BIN>, --address <hex> and --cart <name>, not " << option << std::endl; return 2; }
+			}
+			debug::Session session;
+			try
+			{
+				const debug::DiscInfo info = session.load(load);
+				std::cerr << "GDB: loaded " << (info.title.empty() ? std::string("(no disc)") : info.title) << std::endl;
+			}
+			catch(const debug::DebugError& e) { std::cerr << "HEADLESS: " << e.what() << std::endl; return 2; }
+			return debug::serveGdb(session, host, static_cast<uint16_t>(port), std::cerr);
+		}
 		if(argc < 4)
 		{
 			std::cerr << "Usage: " << argv[0] << " <game folder, .cue or .chd> <frames> <bios file> [--trace [dumpFrame]] [--events=F0-F1] [--png <file>] [--input <file.json>] [--dump <dir>] [--audio <file.wav>] [--smem <8 hex digits>] [--smem-file <file>] [--cart none|backup-4m|backup-8m|backup-16m|backup-32m|ram-1m|ram-4m] [--backup <file>] [--cart-backup <file>] [--unformatted] [--full-names] [--sci-out <file> [--sci-until <line>]] [--mednafen-debug <file>] [--vdp2-reads <file>] [--scsp-keys <file>] [--frame-hashes <file> [--compose-inline]] [--scu-dsp-trace <file>] [--scu-dsp-trace-max <lines>] [--scu-dsp-break <pc, hex>[:<word, hex>]] [--scu-dsp-from <frame>] [--save-state <frame>:<file>] [--load-state <file>] [--power-on-first <disc>:<frames>] [--cdblock-firmware <file>]" << std::endl;
 			std::cerr << "       " << argv[0] << " --mcp [--bios <file>] [--cart <name>] [--proposals <dir>] [--gh <full path of gh> --gh-repo <owner/name>]: speak the Model Context Protocol over stdio, the debugging contract's calls as its tools; propose_issue writes into --proposals and files with --gh only when both are given (#11)" << std::endl;
+			std::cerr << "       " << argv[0] << " --gdb <port> --bios <file> [--disc <disc, folder or ELF>] [--ip <IP.BIN>] [--address <hex>] [--cart <name>] [--host <IPv4>]: serve gdb's remote protocol on that TCP port (0: the system picks one, said on stderr), on 127.0.0.1 unless --host says otherwise; the SH-2s are threads 1 (master) and 2 (slave); monitor frame, run-to <frame> and hash (#688)" << std::endl;
 			std::cerr << "  --audio: the SCSP's output as a 32-bit float stereo WAV at 44,100 Hz, float so the samples keep the engine's bits (diag/audio-hash.mjs's hash, #105)" << std::endl;
 			std::cerr << "  --smem: the SMPC's 4 bytes of battery-backed memory at power-on, SMEM1 first as INTBACK returns them in OREG12-15 (ST-169-R1 p.41); without it they are 0, a console with no battery (p.44) (#151)" << std::endl;
 			std::cerr << "  --smem-file: the battery: SMEM at power-on comes from the file (4 bytes; a missing file is 0, a battery just put in), and after the last frame the file gets SMEM as the run left it, so what the BIOS or the program wrote with SETSMEM is there for the next run; --smem, if given too, replaces the file's bytes at power-on (#151)" << std::endl;

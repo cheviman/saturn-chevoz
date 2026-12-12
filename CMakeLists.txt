@@ -109,10 +109,14 @@ endif()
 # headless so the window runs the same one. One loader, not two.
 add_library(chevoz_machine STATIC src/machine/machine.cpp src/machine/chd_disc.cpp src/machine/png.cpp
 	src/headless/disc_folder.cpp src/headless/audio_out.cpp src/debug/debugger.cpp src/debug/program.cpp
-	src/debug/proposal.cpp src/machine/json.cpp
+	src/debug/proposal.cpp src/debug/gdb_stub.cpp src/debug/gdb_socket.cpp src/machine/json.cpp
 	src/vdp2_worker/vdp2_worker.cpp)
 find_package(Threads REQUIRED)
 target_link_libraries(chevoz_machine PUBLIC chevoz_core satdisc_iso Threads::Threads)
+# The gdb stub's socket (#688): Winsock on Windows (MSVC takes it from gdb_socket.cpp's pragma too; MinGW needs it named).
+if(WIN32)
+	target_link_libraries(chevoz_machine PUBLIC ws2_32)
+endif()
 
 # CHD disc images (#262) through libchdr, a pinned submodule (BSD-3, CREDITS.md) with its own codecs: LZMA, miniz for
 # deflate, its FLAC (dr_flac) and zstd, all built from the submodule, so the three platforms decode with the same code.
@@ -588,6 +592,19 @@ if(CHEVOZ_SH_AS AND CHEVOZ_SH_LD AND CHEVOZ_SH_OBJCOPY)
 	add_test(NAME cd_host_board COMMAND test_cd_host_board ${_hb}.bin)
 else()
 	message(STATUS "sh2eb-elf binutils not in ${SATURN_TOOLCHAIN}/bin: cdblock_sh1_only, cdblock_sh1_isa and cd_host_board not registered")
+endif()
+
+# chevoz_headless --gdb driven by the toolchain's own gdb in batch mode (#688): tests/debug/gdb/target.c built with -g as
+# a boot ROM; a breakpoint in main, a C line stepped, a local and a global printed, a watchpoint on the program's write
+# (its control, built without the write, must not stop), the slave stopped in its job, and the state at frame 120
+# with all those stops resumed equal to the run's without them. Needs the toolchain's gcc and gdb besides binutils.
+find_program(CHEVOZ_SH_GCC sh2eb-elf-gcc HINTS ${SATURN_TOOLCHAIN}/bin NO_DEFAULT_PATH)
+find_program(CHEVOZ_SH_GDB sh2eb-elf-gdb HINTS ${SATURN_TOOLCHAIN}/bin NO_DEFAULT_PATH)
+if(Python3_Interpreter_FOUND AND CHEVOZ_SH_GCC AND CHEVOZ_SH_OBJCOPY AND CHEVOZ_SH_GDB)
+	add_test(NAME debug_gdb COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/debug/gdb.py
+		$<TARGET_FILE:chevoz_headless> ${CHEVOZ_SH_GCC} ${CHEVOZ_SH_OBJCOPY} ${CHEVOZ_SH_GDB} ${CMAKE_CURRENT_BINARY_DIR}/debug-gdb-test)
+else()
+	message(STATUS "Python 3, or sh2eb-elf-gcc, -objcopy or -gdb not in ${SATURN_TOOLCHAIN}/bin: debug_gdb not registered")
 endif()
 
 # The SCU DSP's DMAs: the hold ones (DMA05-08), with DMA01-04 and no DMA as the control, against htmlsaturn's

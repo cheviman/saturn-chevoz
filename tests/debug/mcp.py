@@ -9,9 +9,13 @@
  *                  screen's colour. --control: a byte written, and a frame more, must be found apart.
  *                  propose_issue writes its folder, whose evidence is compared with the same reference; its filing runs
  *                  against a stand-in for gh given by path (Python on a script named "issue"), never GitHub's.
- *    Version:      0.1.0
+ *                  #447: the boot ROM starts the slave, the 68000 and the SCU DSP too; each is stepped, breakpoints and
+ *                  watchpoints are set that never hit, a state is saved, and the run ends in the plain run's state, byte
+ *                  for byte. Then each call's control: breakpoints and watchpoints where the program runs and stores,
+ *                  registers written, input set, a state loaded. --control: a register written is found in the state.
+ *    Version:      0.2.0
  *    Created:      04-12-2026
- *    Modified:     09-12-2026
+ *    Modified:     12-12-2026
  *    Author:       Sebastian Toyos
 """
 
@@ -55,6 +59,86 @@ PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 ROM_BYTES = 0x80000
 CODE_AT = 0x100
 RESET_SP = 0x06100000
+# #447: the reset vector goes to SETUP_AT, which starts the SCU DSP, the 68000 and the slave and then runs the counting
+# loop at CODE_AT. Both SH-2s take the reset vector: the slave finds the flag the master set before SSHON and goes to
+# its own loop at SLAVE_AT.
+SETUP_AT = 0x400
+SLAVE_AT = 0x600
+SLAVE_FLAG = 0x20280000              # work RAM low, cache-through: zero at power on, 1 once the master issued SSHON
+SLAVE_COUNT = 0x26080000             # work RAM high, where the slave stores its count
+SMPC_COMREG, SMPC_SF = 0x2010001F, 0x20100063    # ST-169-R1, Table 2.1 (system_bus.h's SMPC_COMREG_AT, SMPC_SF_AT)
+SMPC_SSHON, SMPC_SNDON = 0x02, 0x06              # ST-169-R1, Tables 2.1-2.3, p. 12
+SOUND_RAM = 0x25A00000               # the 68000's address 0 (SCU User's Manual, Figure 1.3, p. 4)
+M68K_SSP, M68K_PC = 0x0007F000, 0x00000400       # the 68000's reset vectors 0 and 1, in sound RAM
+M68K_LOOP = 0x528060FC               # ADDQ.L #1,D0; BRA.S back to it (MC68000 manual: 5280, 60 with displacement -4)
+SCU_PPAF, SCU_PPD = 0x25FE0080, 0x25FE0084       # the DSP's program control and program RAM data ports (SCU User's Manual 1.1, 3.3)
+PPAF_LE, PPAF_EX = 1 << 15, 1 << 16  # load the PC from P, start the program (scu.h's PCP_LE, PCP_EX)
+DSP_NOP, DSP_END = 0x00000000, 0xF0000000        # END: 1111 in bits 31-28, bit 27 clear (scu.cpp's decoding)
+# NOP; NOP; END. The engine runs a program in one go when PPAF starts it (system_bus.cpp's _scuDspRun, HLE): the
+# slave's loop starts it again at every pass, so the DSP has instructions to step all the time.
+DSP_PROGRAM = [DSP_NOP, DSP_NOP, DSP_END]
+
+
+def assemble(at, items):
+	"""SH-2 code at `at`: 16-bit opcodes, ("lit", n, value) for MOV.L @(disp,PC),Rn of a literal in the pool after the
+	code, ("label", name) and ("bt"|"bf", name) for a conditional branch (SH7604 manual, tables 2.12-2.16)."""
+	labels, address = {}, at
+	for item in items:
+		if isinstance(item, tuple) and item[0] == "label":
+			labels[item[1]] = address
+		else:
+			address += 2
+	literals = [item for item in items if isinstance(item, tuple) and item[0] == "lit"]
+	pool = (address + 3) & ~3
+	words, address, index = [], at, 0
+	for item in items:
+		if isinstance(item, int):
+			words.append(item)
+		elif item[0] == "lit":
+			literal = pool + 4 * index
+			index += 1
+			words.append(0xD000 | item[1] << 8 | (literal - ((address & ~3) + 4)) // 4)
+		elif item[0] in ("bt", "bf"):
+			disp = (labels[item[1]] - (address + 4)) // 2
+			words.append((0x8900 if item[0] == "bt" else 0x8B00) | (disp & 0xFF))
+		else:
+			continue
+		address += 2
+	code = b"".join(struct.pack(">H", w) for w in words)
+	code += bytes(pool - (at + len(code)))
+	return code + b"".join(struct.pack(">I", item[2]) for item in literals)
+
+
+def setup_code():
+	"""What runs first on both SH-2s: the slave goes to its loop; the master loads the DSP's program, puts the
+	68000's loop in sound RAM and issues SNDON, sets the flag and issues SSHON, then goes to the counting loop."""
+	MOVL = lambda m, n: 0x2002 | n << 8 | m << 4          # MOV.L Rm,@Rn
+	MOVB = lambda m, n: 0x2000 | n << 8 | m << 4          # MOV.B Rm,@Rn
+	MOVI = lambda imm, n: 0xE000 | n << 8 | imm           # MOV #imm,Rn
+	return assemble(SETUP_AT, [
+		("lit", 1, SLAVE_FLAG), 0x6012,                   # MOV.L @R1,R0
+		0x2008, ("bt", "master"),                         # TST R0,R0; BT master
+		("lit", 2, SLAVE_AT), 0x422B, 0x0009,             # JMP @R2; NOP
+		("label", "master"),
+		("lit", 1, SCU_PPAF), ("lit", 0, PPAF_LE), MOVL(0, 1),
+		("lit", 2, SCU_PPD), MOVI(0, 0), MOVL(0, 2), MOVL(0, 2), ("lit", 3, DSP_END), MOVL(3, 2),
+		("lit", 1, SOUND_RAM), ("lit", 0, M68K_SSP), MOVL(0, 1),
+		("lit", 0, M68K_PC), 0x1101,                      # MOV.L R0,@(4,R1)
+		("lit", 1, SOUND_RAM + M68K_PC), ("lit", 0, M68K_LOOP), MOVL(0, 1),
+		("lit", 1, SMPC_SF), ("lit", 2, SMPC_COMREG),
+		MOVI(1, 0), MOVB(0, 1), MOVI(SMPC_SNDON, 0), MOVB(0, 2),
+		("label", "wait"), 0x6010, 0xC801, ("bf", "wait"),   # MOV.B @R1,R0; TST #1,R0; BF wait
+		("lit", 3, SLAVE_FLAG), MOVI(1, 0), MOVL(0, 3),
+		MOVB(0, 1), MOVI(SMPC_SSHON, 0), MOVB(0, 2),
+		("lit", 4, CODE_AT), 0x442B, 0x0009,              # JMP @R4; NOP
+	])
+
+
+def slave_code():
+	"""The slave's loop: counts in R0, stores the count and starts the DSP's program from PC 0."""
+	return assemble(SLAVE_AT, [("lit", 9, SLAVE_COUNT), ("lit", 10, PPAF_LE | PPAF_EX), ("lit", 11, SCU_PPAF), ("label", "loop"),
+		0x7001, 0x2902, 0x2BA2,                           # ADD #1,R0; MOV.L R0,@R9; MOV.L R10,@R11
+		0xAFFB, 0x0009])                                  # BRA loop; NOP
 
 
 def boot_rom():
@@ -77,7 +161,11 @@ def boot_rom():
 	code.append(0xA000 | ((loop - branch - 2) & 0xFFF))         # BRA loop: PC + 4 + disp * 2
 	code.append(0x0009)                                         # NOP, its delay slot
 	rom = bytearray(ROM_BYTES)
-	struct.pack_into(">II", rom, 0, CODE_AT, RESET_SP)
+	struct.pack_into(">II", rom, 0, SETUP_AT, RESET_SP)
+	setup, slave = setup_code(), slave_code()
+	assert SETUP_AT + len(setup) <= SLAVE_AT
+	rom[SETUP_AT:SETUP_AT + len(setup)] = setup
+	rom[SLAVE_AT:SLAVE_AT + len(slave)] = slave
 	pool = (CODE_AT + 2 * len(code) + 3) & ~3
 	for i, (n, value) in enumerate(loads):
 		literal = pool + 4 * i
@@ -354,6 +442,239 @@ def check_batch_refused(headless, work, where):
 		client.close()
 
 
+# #447's addresses in the synthetic program: the master's ADD #1,R0, after the eight literal loads and TVMD's write
+# (boot_rom); its first store, MOV.L R0,@R2 into work RAM high, follows it.
+MASTER_LOOP = CODE_AT + 2 * (8 + 1)
+SLAVE_LOOP = SLAVE_AT + 2 * 3                      # its ADD #1,R0, after its three literal loads
+LOOP_PCS = {
+	"master": {MASTER_LOOP + 2 * k for k in range(8)},          # ADD, six stores and BRA (its slot runs with it)
+	"slave": {SLAVE_LOOP, SLAVE_LOOP + 2, SLAVE_LOOP + 4, SLAVE_LOOP + 6},
+	"m68k": {M68K_PC, M68K_PC + 2},
+	"scu-dsp": set(range(len(DSP_PROGRAM))),
+}
+# Breakpoints nothing can meet: an instruction's address is even on the SH-2 and the 68000. A watchpoint on the boot
+# ROM's first word: a write there reaches no memory, and no program makes one.
+NEVER = [("master", 0x06000001), ("slave", 0x06000001), ("m68k", 0x00000401)]
+NEVER_DSP = ("scu-dsp", 0xFF)
+
+
+def saved(client, path):
+	"""save_state into a new file, its bytes."""
+	if os.path.exists(path):
+		os.remove(path)
+	client.data("save_state", {"file": path})
+	return contents(path)
+
+
+def plain_state(headless, work, bios, disc, frames, name, before=None):
+	"""A run of `frames` frames through the tools, nobody looking but what `before(client)` does at frame 0."""
+	client = Client(headless, os.path.join(work, "mcp-%s.log" % name))
+	try:
+		client.data("load", {"bios": bios, "disc": disc})
+		if before:
+			before(client)
+		client.data("run", {"frames": frames})
+		return saved(client, os.path.join(work, "%s.state" % name))
+	finally:
+		client.close()
+
+
+def check_debugging(headless, work, bios, disc, frames, synthetic, control):
+	"""#447: steps, breakpoints, watchpoints, every processor's registers, input and save states. A run observed
+	through them ends in the plain run's state, byte for byte; the controls show each call does what it says."""
+	half = frames // 2
+	reference = plain_state(headless, work, bios, disc, frames, "plain")
+	if control:
+		# A register written at frame `half` must be found in the end state: the comparison can tell runs apart.
+		client = Client(headless, os.path.join(work, "mcp-written.log"))
+		try:
+			client.data("load", {"bios": bios, "disc": disc})
+			client.data("run", {"frames": half})
+			client.data("write_register", {"cpu": "master", "register": "r5", "value": "25A00200"})
+			client.data("run", {"frames": frames - half})
+			check(saved(client, os.path.join(work, "written.state")) != reference, "control: a register written is found in the state")
+		finally:
+			client.close()
+		return
+
+	client = Client(headless, os.path.join(work, "mcp-447.log"))
+	try:
+		listed = {t["name"] for t in client.request("tools/list")["result"]["tools"]}
+		check({"write_register", "add_breakpoint", "add_watchpoint", "remove_point", "list_points", "input", "save_state",
+			"load_state"} <= listed, "tools/list has #447's tools")
+		client.data("load", {"bios": bios, "disc": disc})
+		never = [client.data("add_breakpoint", {"cpu": cpu, "address": "%08X" % a})["id"] for cpu, a in NEVER]
+		if synthetic:
+			never.append(client.data("add_breakpoint", {"cpu": NEVER_DSP[0], "address": "%X" % NEVER_DSP[1]})["id"])
+		never.append(client.data("add_watchpoint", {"address": "00000000", "length": 4, "access": "write"})["id"])
+		state = client.data("run", {"frames": half})
+		check(state["stop"]["kind"] == "frames" and state["frame"] == half and not state["in_frame"],
+			"with breakpoints and a watchpoint that never hit, run stops at its frames", json.dumps(state))
+
+		for cpu in (("master", "slave", "m68k", "scu-dsp") if synthetic else ("master",)):
+			pcs = []
+			for _ in range(3):
+				state = client.data("step", {"what": cpu})
+				stop = state["stop"]
+				check(stop["kind"] == "step" and stop["processor"] == cpu and state["in_frame"], "step one %s instruction" % cpu, json.dumps(stop))
+				pcs.append(int(stop["pc"], 16))
+			registers = client.data("registers", {"cpu": cpu})[cpu]
+			check(int(registers["pc"], 16) == pcs[-1], "the %s's registers give the stop's PC" % cpu, json.dumps(registers))
+			if synthetic:
+				check(set(pcs) <= LOOP_PCS[cpu] and len(set(pcs)) > 1, "the %s steps through its loop" % cpu, str([hex(p) for p in pcs]))
+		first = client.data("step", {"what": "line"})["stop"]
+		second = client.data("step", {"what": "line"})["stop"]
+		check(first["kind"] == "line" and second["kind"] == "line" and second["line"] != first["line"],
+			"step a line, then the next", "%s %s" % (json.dumps(first), json.dumps(second)))
+		held = os.path.join(work, "held.state")
+		if os.path.exists(held):
+			os.remove(held)
+		client.tool("save_state", {"file": held}, fails=True)
+		shot = os.path.join(work, "held.png")
+		if os.path.exists(shot):
+			os.remove(shot)
+		client.tool("screenshot", {"file": shot}, fails=True)
+		check(not os.path.exists(held) and not os.path.exists(shot), "inside a frame a stop holds, a state and a screenshot are refused")
+		state = client.data("run", {"frames": 1})
+		check(state["stop"]["kind"] == "frames" and not state["in_frame"] and state["frame"] == half + 1,
+			"run 1 ends the held frame", json.dumps(state))
+		middle = os.path.join(work, "middle.state")
+		saved(client, middle)
+		client.data("run", {"frames": frames - half - 1})
+		check(saved(client, os.path.join(work, "observed.state")) == reference,
+			"stepped on every processor and by lines, breakpoints and a watchpoint set, a state saved: the run ends in the plain run's state, byte for byte")
+		points = client.data("list_points")
+		check(all(p["hits"] == 0 for p in points["breakpoints"] + points["watchpoints"]), "none of them hit", json.dumps(points))
+		check(client.data("load_state", {"file": middle})["frame"] == half + 1, "load_state goes back to the state's frame")
+		client.data("run", {"frames": frames - half - 1})
+		check(saved(client, os.path.join(work, "again.state")) == reference, "and run on from there, the same state again")
+		bad = os.path.join(work, "not.state")
+		with open(bad, "wb") as f:
+			f.write(b"not a state")
+		client.tool("load_state", {"file": bad}, fails=True)
+		check(saved(client, os.path.join(work, "kept.state")) == reference, "a file that is not a state is refused, the machine as it was")
+		other = os.path.join(work, "kept.bin")
+		if os.path.exists(other):
+			os.remove(other)
+		client.tool("save_state", {"file": other}, fails=True)
+		check(not os.path.exists(other), "save_state into a file not ending in .state is refused and writes nothing (the control: kept.state above)")
+		for point in never:
+			client.data("remove_point", {"id": point})
+		client.tool("remove_point", {"id": never[0]}, fails=True)
+		check(client.data("list_points") == {"breakpoints": [], "watchpoints": []}, "removed, and removed again is an error")
+		if synthetic:
+			check_points(client, bios, disc)
+			check_registers(client)
+	finally:
+		code = client.close()
+	check(code == 0, "the #447 server ends when stdin does", "exit %d" % code)
+	if synthetic:
+		check_input(headless, work, bios, disc, frames, reference)
+
+
+def check_points(client, bios, disc):
+	"""The controls of the breakpoints and watchpoints that never hit: set where the program runs, each stops."""
+	for cpu, address in (("master", MASTER_LOOP), ("master", CACHE_THROUGH | MASTER_LOOP), ("slave", SLAVE_LOOP),
+			("m68k", M68K_PC), ("scu-dsp", 1)):
+		point = client.data("add_breakpoint", {"cpu": cpu, "address": "%X" % address})["id"]
+		state = client.data("run", {"frames": 2})
+		stop = state["stop"]
+		check(stop["kind"] == "breakpoint" and stop["processor"] == cpu and stop["id"] == point and state["in_frame"] and
+			int(stop["pc"], 16) == address & ~CACHE_THROUGH, "a breakpoint at %s %X stops it there" % (cpu, address), json.dumps(stop))
+		check(client.data("list_points")["breakpoints"][0]["hits"] == 1, "and counts the stop")
+		client.data("remove_point", {"id": point})
+	check(client.data("run", {"frames": 1})["stop"]["kind"] == "frames", "removed, they stop nothing")
+
+	point = client.data("add_watchpoint", {"address": "06000000", "length": 4, "cpu": "master"})["id"]
+	stop = client.data("run", {"frames": 1})["stop"]
+	master = client.data("registers", {"cpu": "master"})["master"]
+	check(stop["kind"] == "watchpoint" and stop["processor"] == "master" and stop["address"] == "26000000" and stop["size"] == 4 and
+		stop["access"] == "write" and stop["value"] == master["r"][0] and int(stop["pc"], 16) == MASTER_LOOP + 4,
+		"a write watchpoint stops the master after its store, with the address, the size and the value", json.dumps(stop))
+	client.data("remove_point", {"id": point})
+	point = client.data("add_watchpoint", {"address": "06080000", "cpu": "master"})["id"]
+	check(client.data("run", {"frames": 1})["stop"]["kind"] == "frames", "the slave's stores don't stop a watchpoint of the master's")
+	client.data("remove_point", {"id": point})
+	point = client.data("add_watchpoint", {"address": "06080002", "length": 2, "cpu": "slave"})["id"]
+	stop = client.data("run", {"frames": 1})["stop"]
+	check(stop["kind"] == "watchpoint" and stop["processor"] == "slave" and stop["address"] == "26080000",
+		"a watchpoint of the slave's, on part of its store, stops it", json.dumps(stop))
+	client.data("remove_point", {"id": point})
+	client.data("run", {"frames": 1})
+
+	# From the power-on: both SH-2s read the flag at their reset (the master at once, the slave after SSHON); only the
+	# master writes it.
+	client.data("load", {"bios": bios, "disc": disc})
+	read = client.data("add_watchpoint", {"address": "%08X" % (SLAVE_FLAG & ~CACHE_THROUGH), "access": "read"})["id"]
+	first = client.data("run", {"frames": 1})
+	second = client.data("run", {"frames": 1})
+	check(first["stop"]["kind"] == "watchpoint" and first["stop"]["processor"] == "master" and first["stop"]["access"] == "read" and
+		first["stop"]["address"] == "%08X" % SLAVE_FLAG and second["stop"]["processor"] == "slave",
+		"a read watchpoint stops the master, then the slave, at their reads of the flag",
+		"%s %s" % (json.dumps(first["stop"]), json.dumps(second["stop"])))
+	client.data("remove_point", {"id": read})
+	client.data("load", {"bios": bios, "disc": disc})
+	write = client.data("add_watchpoint", {"address": "%08X" % SLAVE_FLAG, "access": "write"})["id"]
+	stop = client.data("run", {"frames": 1})["stop"]
+	check(stop["kind"] == "watchpoint" and stop["processor"] == "master" and stop["value"] == "00000001",
+		"a write watchpoint on it stops only at the master's write of 1", json.dumps(stop))
+	client.data("remove_point", {"id": write})
+	client.tool("add_watchpoint", {"address": "06000000", "length": 0}, fails=True)
+	client.tool("add_watchpoint", {"address": "06000000", "access": "execute"}, fails=True)
+	client.tool("add_breakpoint", {"cpu": "scsp", "address": "0"}, fails=True)
+	check(True, "a watchpoint of no bytes or of another access, a breakpoint on another chip, are refused")
+
+
+def check_registers(client):
+	"""write_register on each processor, read back; what a CPU has no place for is refused."""
+	client.data("run", {"frames": 2})
+	writes = client.data("status")["writes"]
+	written = client.data("write_register", {"cpu": "master", "register": "r5", "value": "12345678"})["master"]
+	check(written["r5"] == "12345678" and client.data("registers", {"cpu": "master"})["master"]["r"][5] == "12345678",
+		"write the master's R5, and read it back")
+	check(client.data("write_register", {"cpu": "slave", "register": 22, "value": "F0"})["slave"]["sr"] == "000000F0",
+		"the slave's SR by its index, 22 (gdb's order)")
+	check(client.data("write_register", {"cpu": "m68k", "register": "d3", "value": "CAFEF00D"})["m68k"]["d3"] == "CAFEF00D",
+		"the 68000's D3")
+	check(client.data("write_register", {"cpu": "scu-dsp", "register": "ac", "value": "123456789ABC"})["scu-dsp"]["ac"] == "123456789ABC",
+		"the DSP's 48-bit AC")
+	check(client.data("status")["writes"] == writes + 4, "each write is counted")
+	for refused in ({"cpu": "master", "register": "sr", "value": "400"}, {"cpu": "master", "register": "pc", "value": "06000001"},
+			{"cpu": "master", "register": 23, "value": "0"}, {"cpu": "master", "register": "r0", "value": "123456789"},
+			{"cpu": "m68k", "register": "sr", "value": "FFFF"}, {"cpu": "m68k", "register": "pc", "value": "401"},
+			{"cpu": "scu-dsp", "register": "ct0", "value": "40"}, {"cpu": "scsp", "register": "r0", "value": "0"}):
+		client.tool("write_register", refused, fails=True)
+	check(client.data("status")["writes"] == writes + 4, "SR bits an SH-2 or the 68000 has no place for, odd PCs, a register past the layout, a value too wide and another chip are refused, nothing written")
+	m68k = client.data("registers", {"cpu": "m68k"})["m68k"]
+	dsp = client.data("registers", {"cpu": "scu-dsp"})["scu-dsp"]
+	check(list(m68k) == ["d%d" % i for i in range(8)] + ["a%d" % i for i in range(8)] + ["sr", "pc"] and
+		list(dsp) == ["pc", "top", "lop", "ct0", "ct1", "ct2", "ct3", "rx", "ry", "ra0", "wa0", "ac", "p"],
+		"the 68000's and the DSP's registers in their documented order")
+
+
+def check_input(headless, work, bios, disc, frames, reference):
+	"""A pad set now or before a frame lands in the SMPC's port, which the state holds."""
+	half = frames // 2
+	pressed = {"port": 1, "pressed": ["A", "start", "r"]}
+
+	def set_now(client):
+		client.data("run", {"frames": half})
+		answer = client.data("input", pressed)
+		check(answer["a"] == "F3" and answer["b"] == "7F" and answer["kind"] == "pad", "input: A and Start clear their bits of the first byte, R of the second", json.dumps(answer))
+
+	def set_before(client):
+		answer = client.data("input", dict(pressed, frame=half))
+		check(answer["scheduled"] == 1, "input before a frame is kept for it")
+		client.data("run", {"frames": half})
+		client.tool("input", dict(pressed, frame=half - 1), fails=True)
+		check(True, "input for a frame that began is refused")
+
+	now = plain_state(headless, work, bios, disc, frames - half, "input-now", set_now)
+	before = plain_state(headless, work, bios, disc, frames - half, "input-before", set_before)
+	check(now == before, "set before frame %d or at its start, the same state" % half)
+	check(now != reference, "control: and not the state without it")
+
+
 def run(options):
 	headless = os.path.abspath(options.headless)
 	work = os.path.abspath(options.work)
@@ -411,6 +732,7 @@ def run(options):
 				apart = differences(client, memories)
 				check(any(a.startswith("vdp2-vram.bin") for a in apart), "control: a frame more is found in VDP2 VRAM", str(apart))
 				check(client.screenshot(os.path.join(work, "mcp.png")) != png, "control: and in the screenshot")
+			check_debugging(headless, work, bios, disc, frames, synthetic, True)
 			print("control: the comparisons failed as they must")
 			return
 
@@ -477,7 +799,9 @@ def run(options):
 	finally:
 		code = client.close()
 	check(code == 0, "the server ends when stdin does", "exit %d" % code)
-	check_filing(headless, work, bios, disc)
+	if not options.control:
+		check_debugging(headless, work, bios, disc, frames, synthetic, False)
+		check_filing(headless, work, bios, disc)
 
 
 def main():

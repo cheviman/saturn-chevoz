@@ -1,9 +1,9 @@
 /**
  *    Name:         m68k_core.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.0
+ *    Version:      0.1.1
  *    Created:      17-11-2026
- *    Modified:     17-11-2026
+ *    Modified:     12-12-2026 (0.1.1: #447, instructionHook)
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -5385,6 +5385,8 @@ void saturn::M68kCore::reset(uint32_t addr) {
 	//BUG.say(sprintf('cpu.reset() addr 0x%08x, A7 0x%08x, PC 0x%08x', addr, regs.a[7], regs.pc));
 }
 
+void (*saturn::M68kCore::instructionHook)(saturn::M68kCore& core) = nullptr;
+
 void saturn::M68kCore::runCode() {
 	"use strict";
 	while (tot_cycles < frameRowCycles) {
@@ -5453,6 +5455,8 @@ void saturn::M68kCore::runCode() {
 			tot_cycles += 4;
 			continue;
 		}
+
+		if (instructionHook) instructionHook(*this);
 
 		try {
 			uint16_t op = prefetch1;

@@ -1,10 +1,11 @@
 /**
  *    Name:         machine.cpp
  *    Description:  The emulated console as one machine (machine.h), moved out of headless.cpp as it was (#261).
- *    Version:      0.4.12
+ *    Version:      0.4.13
  *    Created:      29-11-2026
- *    Modified:     10-12-2026 (#631: a SYSRES keeps OREG31, its code, for the boot ROM it starts; #650: and the SCSP's and SCU DSP's hooks;
- *                  0.4.12: #632, a path that is neither a disc nor a folder is refused, not taken as its folder)
+ *    Modified:     12-12-2026 (#631: a SYSRES keeps OREG31, its code, for the boot ROM it starts; #650: and the SCSP's and SCU DSP's hooks;
+ *                  0.4.12: #632, a path that is neither a disc nor a folder is refused, not taken as its folder;
+ *                  0.4.13: #447, the debugging core's frame hooks)
  *    Author:       Sebastian Toyos
  */
 
@@ -51,6 +52,7 @@ namespace machine
 	std::unique_ptr<CdReader> reader;     // the disc must outlive the run
 	std::unique_ptr<Cartridge> cart;      // same for the cartridge (bus.putCartridge keeps a pointer)
 	int64_t framesEmulated = 0;
+	FrameHooks* frameHooks = nullptr;
 
 	static const int32_t HISTORY_PC_SIZE = 64;
 	static std::vector<int32_t> pcHistory(HISTORY_PC_SIZE, 0);
@@ -140,11 +142,17 @@ namespace machine
 				const int32_t jump = cpu->runDry(static_cast<int32_t>(n - masterAhead - spentM));
 				if(jump > 0){ spentM += jump; continue; }
 			}
+			if(frameHooks) frameHooks->sh2Before(*cpu);
 			pcHistory[historyPcWritten++ & (HISTORY_PC_SIZE - 1)] = static_cast<int32_t>(cpu->pc);
 			int64_t before = cpu->cycles;
-			cpu->step();
+			const uint32_t pcBefore = cpu->pc;
+			// step() returns 1 for a cycle spent asleep or in a proven idle loop too: an instruction ran when the PC
+			// moved, or when the CPU wasn't resting both before and after the step.
+			const bool resting = cpu->sleeping || cpu->idle;
+			const int32_t ran = cpu->step();
 			int64_t d = cpu->cycles - before;
 			spentM += d > 0 ? d : 1;
+			if(frameHooks) frameHooks->sh2After(*cpu, cpu->pc != pcBefore || (ran == 1 && !(resting && (cpu->sleeping || cpu->idle))));
 			// An event the step put inside the segment cuts it there (#326); the slave and the chips run the same cut.
 			if(bus.segmentCut)
 			{
@@ -170,10 +178,14 @@ namespace machine
 					const int32_t jump = cpuSlave->runDry(static_cast<int32_t>(targetS - spentS));
 					if(jump > 0){ spentS += jump; continue; }
 				}
+				if(frameHooks) frameHooks->sh2Before(*cpuSlave);
 				int64_t before = cpuSlave->cycles;
-				cpuSlave->step();
+				const uint32_t pcBefore = cpuSlave->pc;
+				const bool resting = cpuSlave->sleeping || cpuSlave->idle;
+				const int32_t ran = cpuSlave->step();
 				int64_t d = cpuSlave->cycles - before;
 				spentS += d > 0 ? d : 1;
+				if(frameHooks) frameHooks->sh2After(*cpuSlave, cpuSlave->pc != pcBefore || (ran == 1 && !(resting && (cpuSlave->sleeping || cpuSlave->idle))));
 			}
 			slaveAhead = std::max<int64_t>(0, spentS - targetS);
 			cpuSlave->busSegmentEnd();
@@ -435,6 +447,7 @@ namespace machine
 				// hblankIn(): what an HBlank-IN interrupt or DMA writes lands on the next line.
 				vdp2->latchRotationLine(line - (fieldLines - static_cast<int32_t>(bus.linesVisibleTv())));
 				bus.hblankIn(line);
+				if(frameHooks) frameHooks->lineBegun(line);
 				break;
 			}
 			case EV_VBLANK_OUT:
