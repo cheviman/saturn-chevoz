@@ -2,10 +2,10 @@
  *    Name:         mcp.cpp
  *    Description:  The MCP face of the debugging contract (#11): chevoz_headless --mcp speaks the Model Context
  *                  Protocol over stdio, its tools the calls of debug/debugger.h.
- *    Version:      0.2.0
+ *    Version:      0.3.0
  *    Created:      04-12-2026
  *    Modified:     12-12-2026 (0.2.0: #447, step what, write_register, breakpoints and watchpoints, input, save_state and
- *                  load_state)
+ *                  load_state; 0.3.0: #10, step_back, history and run's frame hashes)
  *    Author:       Sebastian Toyos
  */
 #include "headless/mcp.h"
@@ -60,6 +60,15 @@ namespace
 	constexpr int64_t kMaxRunFrames = 36000;
 	// 64 KiB, so an answer stays a size a model can read.
 	constexpr size_t kMaxReadBytes = 65536;
+	// run's hashes: a minute of frames, about 60 bytes of answer each.
+	constexpr int64_t kMaxHashedFrames = 3600;
+	// The history a server starts with (#10): a state every second of NTSC frames, 32 of them. A step back runs at
+	// most 59 frames from one (0.5 s on Sonic R), and 32 deflated states hold about 60 MB on Sonic R and Daytona USA
+	// (docs/decisions.md).
+	constexpr int64_t kHistoryInterval = 60;
+	constexpr int64_t kHistoryKeep = 32;
+	// history's most states: over an hour back at 60 frames apart, about 8 GB on those games.
+	constexpr int64_t kMaxHistoryKeep = 4096;
 
 	// The base64 alphabet, standard form with = padding.
 	const std::array<char, 64> kBase64Alphabet = {
@@ -367,10 +376,40 @@ namespace
 			return toolError("run: " + err);
 		if (frames < 1 || frames > kMaxRunFrames)
 			return toolError("run: frames must be between 1 and " + std::to_string(kMaxRunFrames));
+		bool hashes = false;
+		if (const Json* ph = saturn::jsonMember(args, "hashes"))
+		{
+			if (ph->type != Json::BOOL)
+				return toolError("run: hashes must be true or false");
+			hashes = ph->b;
+		}
+		if (hashes && frames > kMaxHashedFrames)
+			return toolError("run: with hashes, frames must be between 1 and " + std::to_string(kMaxHashedFrames));
 		try
 		{
-			session.run(frames);
-			return toolOk(saturn::writeJson(statusObject(session)));
+			if (!hashes)
+			{
+				session.run(frames);
+				return toolOk(saturn::writeJson(statusObject(session)));
+			}
+			// #10: a frame at a time, each hashed at its end; a stop inside a frame ends the list there.
+			Json list = saturn::jsonArray();
+			for (int64_t i = 0; i < frames; i++)
+			{
+				const debug::Stop stop = session.run(1);
+				if (stop.inFrame)
+					break;
+				const debug::FrameHash h = debug::frameHash();
+				list.items.push_back(saturn::jsonObject({
+					{ "frame", saturn::jsonNumber(static_cast<double>(h.frame)) },
+					{ "picture", saturn::jsonString(hexBits(h.picture, 32)) },
+					{ "size", saturn::jsonString(std::to_string(h.width) + "x" + std::to_string(h.height)) },
+					{ "state", saturn::jsonString(hexBits(h.state, 32)) }
+				}));
+			}
+			Json out = statusObject(session);
+			out.members.push_back({ "hashes", list });
+			return toolOk(saturn::writeJson(out));
 		}
 		catch (const std::exception& e)
 		{
@@ -766,6 +805,91 @@ namespace
 		}
 	}
 
+	Json historyObject(const debug::Session& session)
+	{
+		const debug::Session::History h = session.history();
+		return saturn::jsonObject({
+			{ "interval", saturn::jsonNumber(static_cast<double>(h.interval)) },
+			{ "keep", saturn::jsonNumber(static_cast<double>(h.keep)) },
+			{ "states", saturn::jsonNumber(static_cast<double>(h.states)) },
+			{ "bytes", saturn::jsonNumber(static_cast<double>(h.bytes)) },
+			{ "state_bytes", saturn::jsonNumber(static_cast<double>(h.stateBytes)) },
+			{ "first", saturn::jsonNumber(static_cast<double>(h.first)) },
+			{ "last", saturn::jsonNumber(static_cast<double>(h.last)) }
+		});
+	}
+
+	Json toolHistory(debug::Session& session, const Json& args)
+	{
+		const debug::Session::History now = session.history();
+		int64_t interval = now.interval, keep = static_cast<int64_t>(now.keep);
+		std::string err;
+		if (const Json* p = saturn::jsonMember(args, "interval"))
+		{
+			if (!parseInt(*p, "interval", interval, err))
+				return toolError("history: " + err);
+			if (interval < 0 || interval > kMaxRunFrames)
+				return toolError("history: interval must be between 0 (off) and " + std::to_string(kMaxRunFrames));
+			if (interval > 0 && keep == 0)
+				keep = kHistoryKeep;
+		}
+		if (const Json* p = saturn::jsonMember(args, "keep"))
+		{
+			if (!parseInt(*p, "keep", keep, err))
+				return toolError("history: " + err);
+			if (keep < 1 || keep > kMaxHistoryKeep)
+				return toolError("history: keep must be between 1 and " + std::to_string(kMaxHistoryKeep));
+		}
+		try
+		{
+			session.setHistory(interval, static_cast<size_t>(keep));
+			return toolOk(saturn::writeJson(historyObject(session)));
+		}
+		catch (const std::exception& e)
+		{
+			return toolError(std::string("history: ") + e.what());
+		}
+	}
+
+	Json toolStepBack(debug::Session& session, const Json& args)
+	{
+		std::string what = "frame";
+		if (const Json* p = saturn::jsonMember(args, "what"))
+		{
+			if (p->type != Json::STRING)
+				return toolError("step_back: what must be a string");
+			what = p->s;
+		}
+		int64_t limit = 60;
+		if (const Json* p = saturn::jsonMember(args, "limit"))
+		{
+			std::string err;
+			if (!parseInt(*p, "limit", limit, err))
+				return toolError("step_back: " + err);
+			if (limit < 1 || limit > kMaxRunFrames)
+				return toolError("step_back: limit must be between 1 and " + std::to_string(kMaxRunFrames));
+		}
+		debug::Processor processor = debug::Processor::Master;
+		if (what != "frame" && !debug::processorFromName(what, processor))
+			return toolError("step_back: what must be \"frame\", \"master\", \"slave\", \"m68k\" or \"scu-dsp\"");
+		if (!session.paused())
+			return toolError("step_back: pause first");
+		try
+		{
+			if (what == "frame")
+				session.stepBackFrame();
+			else
+				session.stepBack(processor, limit);
+			Json out = statusObject(session);
+			out.members.push_back({ "history", historyObject(session) });
+			return toolOk(saturn::writeJson(out));
+		}
+		catch (const std::exception& e)
+		{
+			return toolError(std::string("step_back: ") + e.what());
+		}
+	}
+
 	Json toolRegisterFile(const Json& args)
 	{
 		debug::Processor p;
@@ -1094,7 +1218,8 @@ namespace
 		Json runSchema = saturn::jsonObject({
 			{ "type", saturn::jsonString("object") },
 			{ "properties", saturn::jsonObject({
-				{ "frames", saturn::jsonObject({ { "type", saturn::jsonString("integer") } }) }
+				{ "frames", saturn::jsonObject({ { "type", saturn::jsonString("integer") } }) },
+				{ "hashes", saturn::jsonObject({ { "type", saturn::jsonString("boolean") } }) }
 			}) },
 			{ "required", saturn::jsonArray({ saturn::jsonString("frames") }) }
 		});
@@ -1178,6 +1303,7 @@ namespace
 			if (m.first == "properties")
 				m.second.members.push_back({ "pressed", pressedArray });
 		Json fileSchema = schema({ { "file", "string" } }, { "file" });
+		Json historySchema = schema({ { "interval", "integer" }, { "keep", "integer" } }, {});
 
 		Json tools = saturn::jsonArray();
 		auto addTool = [&](const char* name, const char* desc, const Json& schema)
@@ -1190,7 +1316,7 @@ namespace
 		};
 		addTool("load", "Power on the Saturn with a BIOS and a disc, paused before the first frame. bios: path of the 512 KB BIOS file (optional when the server was started with --bios). disc: path of a game folder, a disc folder, .cue, .chd, .iso or .bin; or of a program just built, an ELF or a bare binary, which is put on a disc and booted by the BIOS as any disc (the SDK's <name>.cd folder beside it is used, with its first file replaced; else an IP.BIN in <name>.ip/ or beside it); without it the tray is empty. address: hex, where a bare binary is loaded and starts. ip: path of the IP.BIN, when there is none beside the program. cart: none, backup-4m, backup-8m, backup-16m, backup-32m, ram-1m or ram-4m; without it, what the disc asks for.", loadSchema);
 		addTool("status", "Loaded, paused, the frames run since power-on, the disc, the memory writes made and the fault that stopped the machine, if any.", emptySchema);
-		addTool("run", "Run a number of frames (60 a second on NTSC, up to 36000) and leave the machine paused. Answers when they have run.", runSchema);
+		addTool("run", "Run a number of frames (60 a second on NTSC, up to 36000) and leave the machine paused. Answers when they have run. hashes: true answers each frame's hashes too (up to 3600 frames): picture, the FNV-1a 32 of the frame composed as --frame-hashes composes it, and state, of the whole save state; hashing changes nothing.", runSchema);
 		addTool("step", "With the machine paused, run one frame (what: frame, the default), until the next line begins (line: H-Blank-IN), or until one processor runs one instruction (what: master, slave, m68k or scu-dsp; the others run meanwhile, and a breakpoint or a watchpoint may stop first; limit: the frames that may end before, 60 by default). A stop inside a frame holds it there: the other tools read the machine at that point, and the next run or step goes on from it. Answers the status, with the stop.", stepSchema);
 		addTool("resume", "Let the machine run on its own, frame after frame, until pause.", emptySchema);
 		addTool("pause", "Stop the running machine between two frames.", emptySchema);
@@ -1204,6 +1330,8 @@ namespace
 		addTool("remove_point", "Remove a breakpoint or a watchpoint by its id. Answers the ones left.", removeSchema);
 		addTool("list_points", "The breakpoints and the watchpoints, with the stops each made.", emptySchema);
 		addTool("input", "Set a controller on an SMPC port, as the program reads it. port: 1 or 2. kind: pad (default), pad3d, wheel, mouse, keyboard, mission, mission6, md3, md6, gun, 6p or none. pressed: button names (up, down, left, right, start, a, b, c, x, y, z, l, r; mode for the Mega Drive pad); the others are released. ax, ay, az, ar, al, bx, by, bz, wheel: the axes, 0-255. frame: set it before that frame begins instead of now.", inputSchema);
+		addTool("step_back", "With the machine paused, go back: to the start of the frame (what: frame, the default; between two frames, the frame before), or undo one processor's last instruction (what: master, slave, m68k or scu-dsp), standing where a step that ran it started from. The machine is not run backwards: it loads the history's nearest state before that point and runs forward to it, as the frames and the scheduled inputs ran (limit: the frames back to look for that processor's instruction, 60 by default). A write, an input set now (input without frame) or a state loaded begins the history again. Answers the status, with the stop and the history.", stepSchema);
+		addTool("history", "The states kept for step_back (#10): one at the start of every interval frames, keep of them at most, the oldest dropped. interval: frames, 0 turns it off; keep: 1 to 4096. Without arguments it changes nothing. Answers the interval, keep, the states held, their bytes and the first and last frame they reach.", historySchema);
 		addTool("save_state", "Save the whole machine into a new file, which must end in .state and not exist yet (the window's save state). Only between two frames: inside one held by a stop, step a frame first.", fileSchema);
 		addTool("load_state", "Load a save state saved with this build, disc and BIOS. A frame held by a stop is run to its end first.", fileSchema);
 		addTool("screenshot", "The frame as the console would output it now, as a PNG image. file: also write the PNG to this path, which must end in .png and not exist yet.", shotSchema);
@@ -1336,6 +1464,10 @@ namespace
 					return rpcResult(id, toolSaveState(session, toolArgs));
 				if (pName->s == "load_state")
 					return rpcResult(id, toolLoadState(session, toolArgs));
+				if (pName->s == "step_back")
+					return rpcResult(id, toolStepBack(session, toolArgs));
+				if (pName->s == "history")
+					return rpcResult(id, toolHistory(session, toolArgs));
 				if (pName->s == "propose_issue")
 					return rpcResult(id, toolPropose(toolArgs, session, options));
 				return rpcError(id, kInvalidParams, "unknown tool: " + pName->s);
@@ -1376,6 +1508,7 @@ int runMcp(const McpOptions& options)
 	};
 
 	debug::Session session;
+	session.setHistory(kHistoryInterval, static_cast<size_t>(kHistoryKeep));
 
 	std::mutex mtx;
 	std::condition_variable cv;

@@ -148,8 +148,10 @@ of its own while it boots, so a breakpoint usually names the command's word too.
 watchpoints, every processor's registers read and written in a fixed order (gdb's for the SH-2 and the 68000), input
 and save states. `chevoz_headless --mcp` serves them as MCP tools over stdio (`load`, `status`, `run`, `step`,
 `resume`, `pause`, `memory_map`, `read_memory`, `write_memory`, `registers`, `write_register`, `add_breakpoint`,
-`add_watchpoint`, `remove_point`, `list_points`, `input`, `save_state`, `load_state`, `screenshot`). A stop inside a
-frame holds it there, and the next run goes on from it. Reading, shooting, stepping and breakpoints that never hit
+`add_watchpoint`, `remove_point`, `list_points`, `input`, `save_state`, `load_state`, `screenshot`; and (#10)
+`step_back`, `history` and `run`'s frame hashes). A stop inside a frame holds it there, and the next run goes on from
+it. A step back, of a frame or of one processor's instruction, loads the nearest of the states kept every 60 frames and
+runs forward to the point (`tests/debug/rewind.py` measures it). Reading, shooting, stepping and breakpoints that never hit
 change nothing (`docs/decisions.md`). `screenshot` writes only a new `.png`, and `load` takes only a 512 KB BIOS.
 To use it from Claude Code, with the paths of your build and BIOS:
 

@@ -2,9 +2,9 @@
  *    Name:         state_io.h
  *    Description:  The save state's stream (#264): one function per chip walks its members in order, and the same
  *                  walk writes them or reads them back, so a member saved and a member loaded can't drift apart.
- *    Version:      0.2.0
+ *    Version:      0.2.1
  *    Created:      29-11-2026
- *    Modified:     02-12-2026
+ *    Modified:     12-12-2026 (0.2.1: #10, arrays of plain values copied in one go)
  *    Author:       Sebastian Toyos
  */
 #pragma once
@@ -134,11 +134,28 @@ namespace saturn
 			ioEach(v, walk);
 		}
 
-		template<class T, size_t N>
-		void io(T (&v)[N]) { for(size_t i = 0; i < N; i++) io(v[i]); }
+		// An array of plain values is its elements' bytes one after the other (an element with unique object
+		// representations leaves no padding between two), so it is copied in one go: the same bytes as a walk of each,
+		// a hundred times faster on the work RAMs (#10: 9.6 MB walked a byte at a time took 125 ms to save). A bool
+		// keeps its walk, which saves it as 0 or 1 and checks it on loading; a pointer keeps its, which refuses it.
+		template<class T>
+		static constexpr bool bulk = std::is_trivially_copyable<T>::value && wholeBytes<T>
+			&& !std::is_same<typename std::remove_all_extents<T>::type, bool>::value
+			&& !std::is_pointer<typename std::remove_all_extents<T>::type>::value;
 
 		template<class T, size_t N>
-		void io(std::array<T, N>& v) { for(auto& e : v) io(e); }
+		void io(T (&v)[N])
+		{
+			if constexpr(bulk<T>) raw(v, sizeof(v));
+			else for(size_t i = 0; i < N; i++) io(v[i]);
+		}
+
+		template<class T, size_t N>
+		void io(std::array<T, N>& v)
+		{
+			if constexpr(bulk<T>) { if(N) raw(v.data(), sizeof(T) * N); }
+			else for(auto& e : v) io(e);
+		}
 
 		// libstdc++'s pair isn't trivially copyable (its assignment is user-provided): its two halves.
 		template<class A, class B>

@@ -6,7 +6,8 @@
  *                  and the screenshot; then (#447) a step of one instruction of either SH-2, the 68000 or the SCU DSP
  *                  and of one line, breakpoints and watchpoints, every processor's registers read and written, input
  *                  and save states.
- *    Version:      0.2.0
+ *                  #10: frame hashes and the step back, a frame or an instruction, from states kept every few frames.
+ *    Version:      0.3.0
  *    Created:      04-12-2026
  *    Modified:     12-12-2026
  *    Author:       Sebastian Toyos
@@ -19,6 +20,8 @@
 #include <memory>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
+#include <future>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -99,6 +102,18 @@ namespace debug
 	// The frame composed from the chips as they stand, as the headless's --png composes it. Composing writes into the
 	// chips' output buffers, so the machine is saved and put back around it (saveState, loadState). Throws DebugError.
 	Screenshot screenshot();
+
+	// What a frame hash names (#10): the frame composed now, as --frame-hashes composes it, and the whole machine.
+	struct FrameHash
+	{
+		int64_t frame = 0;          // frames run since the power-on
+		uint32_t picture = 0;       // FNV-1a 32 of the composed RGBA: the number --frame-hashes writes for this frame
+		int width = 0, height = 0;
+		uint32_t state = 0;         // FNV-1a 32 of saveState's bytes: every member the machine keeps
+	};
+	// Between two frames only (as screenshot). Changes nothing: the machine is saved and put back around composing.
+	// Throws DebugError.
+	FrameHash frameHash();
 
 	struct LoadOptions
 	{
@@ -282,13 +297,63 @@ namespace debug
 		std::vector<uint8_t> saveState();
 		void loadState(const std::vector<uint8_t>& bytes);
 
+		// Time travel (#10), the LLE way: the machine is never run backwards nor patched. The session keeps a save
+		// state every `interval` frames, at a frame's start, and a step back loads the nearest one at or before the
+		// point and runs forward from it to the point: the machine is deterministic (the frames, the scheduled inputs),
+		// so the run from the state is the run that was made. Each processor's instructions are counted from its
+		// frame's start in every run that can stop, which is how a point inside a frame is found again.
+		// What breaks the history: a write (writeMemory, writeRegister), an input set now (setInput), a state loaded,
+		// a power-on. It starts again at the next frame's start; a step back to before it throws DebugError.
+		// `keep`: the most states held, the oldest dropped first: a step back reaches interval * keep frames at most.
+		// The states are held deflated (docs/decisions.md has their sizes).
+		// interval 0 turns it off (the default) and frees the states.
+		struct History
+		{
+			int64_t interval = 0;
+			size_t keep = 0;
+			size_t states = 0;          // states held
+			uint64_t bytes = 0;         // their bytes, as held (deflated)
+			uint64_t stateBytes = 0;    // the latest one's bytes, as saveState gives them
+			int64_t first = -1;         // the earliest frame a step back reaches; -1 with none
+			int64_t last = -1;          // the latest state's frame
+		};
+		void setHistory(int64_t interval, size_t keep);
+		History history() const;
+		// Undoes `p`'s last instruction: the machine stands where a step of `p` that ran that instruction started from
+		// (registers and memory equal), held inside that frame (a Step stop of `p`), or at the frame's start when that
+		// was its first instruction of the frame. Breakpoints and watchpoints don't stop the run to it. Throws DebugError
+		// when the history doesn't reach it, or `p` ran no instruction in the last `limit` frames.
+		Stop stepBack(Processor p, int64_t limit = 60);
+		// The frame's start: of the frame held by a stop, or of the frame before when between two.
+		Stop stepBackFrame();
+
 		// The thread the frames run on (debugger.cpp), the chips' hooks with it.
 		struct Core;
 
 	private:
 		void requireLoaded() const;
-		Stop go(int64_t frames, int stepWhat, bool line, bool unstopped);
+		// seekWhat >= 0: a run to the point where that processor's count in the frame reaches seekCount (an SH-2:
+		// right after its instruction of that number; the 68000 or the DSP: at its hook before the instruction of that
+		// number), with nothing else stopping it.
+		Stop go(int64_t frames, int stepWhat, bool line, bool unstopped, int seekWhat = -1, uint64_t seekCount = 0);
 		void finishFrame();
+		// The history (#10).
+		struct Snapshot
+		{
+			int64_t frame = 0;
+			// saveState's bytes, deflated on a thread of its own: a state is mostly zeros and repeats, and deflating
+			// one takes longer than saving it, which the frames would wait for (docs/decisions.md).
+			std::shared_future<std::vector<uint8_t>> packed;
+			size_t size = 0;                // saveState's bytes
+		};
+		void clearHistory();
+		void checkHistory();
+		void takeSnapshot();      // on the core thread, at a frame's start
+		// The machine at the start of `frame`, or at `processor`'s count `count` inside it (go's seek), from the latest
+		// state at or before it.
+		Stop seek(int64_t frame, int processor, uint64_t count);
+		// `p`'s count at the end of `frame`, by a run of that frame from the history.
+		uint64_t countOfFrame(int64_t frame, Processor p);
 
 		bool loaded_ = false;
 		bool paused_ = true;
@@ -299,6 +364,13 @@ namespace debug
 		std::vector<Watchpoint> watchpoints_;
 		std::vector<InputChange> inputs_;
 		int nextId_ = 1;
+		int64_t historyInterval_ = 0;
+		size_t historyKeep_ = 0;
+		std::deque<Snapshot> snapshots_;
+		uint64_t historyWrites_ = 0;    // writesMade() as the history began
+		uint64_t inputsSet_ = 0;        // setInput's calls since the power-on
+		uint64_t historyInputs_ = 0;    // and as the history began
+		bool replaying_ = false;        // a step back's run: no state is taken
 		std::unique_ptr<Core> core_;
 	};
 }
