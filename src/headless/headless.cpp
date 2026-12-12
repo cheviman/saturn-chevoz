@@ -1,9 +1,10 @@
 /**
  *    Name:         headless.cpp
  *    Description:  Runs the native emulator without a window, frame by frame; a line-for-line port of htmlsaturn's headless.mjs.
- *    Version:      0.12.0
+ *    Version:      0.14.0
  *    Created:      17-11-2026
- *    Modified:     09-12-2026 (0.12.0: --sci-until, #621)
+ *    Modified:     12-12-2026 (0.14.0: --zones, #693; 0.13.0: --gdb, #688; 0.12.1: #650, the SCSP's hooks go over a SYSRES, and all three are let go at the end; after
+ *                  0.12.0's --sci-until, #621)
  *    Author:       Sebastian Toyos
  */
 
@@ -26,9 +27,11 @@
 #include "headless/smem_io.h"
 #include "headless/sci_out.h"
 #include "headless/mednafen_debug.h"
+#include "headless/zones_out.h"
 #include "headless/vdp2_reads.h"
 #include "headless/disc_folder.h"
 #include "headless/mcp.h"
+#include "debug/gdb_stub.h"
 
 #include <iostream>
 #include <fstream>
@@ -41,6 +44,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <iomanip>
 #include <chrono>
 #include <algorithm>
@@ -113,10 +117,43 @@ int main(int argc, char** argv)
 			}
 			return runMcp(mcp);
 		}
+		// --gdb <port> (#688): gdb's remote serial protocol on a TCP port, the SH-2s as threads 1 and 2
+		// (debug/gdb_stub.h). The program is loaded and held before its first frame until gdb says continue.
+		if(argc >= 2 && std::string(argv[1]) == "--gdb")
+		{
+			if(argc < 3) { std::cerr << "HEADLESS: --gdb takes a port (0: the system picks one)" << std::endl; return 2; }
+			const long port = std::strtol(argv[2], nullptr, 10);
+			if(port < 0 || port > 65535) { std::cerr << "HEADLESS: --gdb " << argv[2] << ": not a TCP port" << std::endl; return 2; }
+			// Only this machine by default: the stub reads and writes the emulated machine for whoever connects.
+			std::string host = "127.0.0.1";
+			debug::LoadOptions load;
+			for(int i = 3; i < argc; i += 2)
+			{
+				const std::string option = argv[i];
+				if(i + 1 >= argc) { std::cerr << "HEADLESS: --gdb's " << option << " takes a value" << std::endl; return 2; }
+				const std::string value = argv[i + 1];
+				if(option == "--host") host = value;
+				else if(option == "--bios") load.bios = value;
+				else if(option == "--disc") load.disc = value;
+				else if(option == "--ip") load.ip = value;
+				else if(option == "--cart") load.cart = value;
+				else if(option == "--address") { load.hasAddress = true; load.address = static_cast<uint32_t>(std::strtoul(value.c_str(), nullptr, 16)); }
+				else { std::cerr << "HEADLESS: --gdb takes --host <IPv4>, --bios <file>, --disc <disc, folder or ELF>, --ip <IP.BIN>, --address <hex> and --cart <name>, not " << option << std::endl; return 2; }
+			}
+			debug::Session session;
+			try
+			{
+				const debug::DiscInfo info = session.load(load);
+				std::cerr << "GDB: loaded " << (info.title.empty() ? std::string("(no disc)") : info.title) << std::endl;
+			}
+			catch(const debug::DebugError& e) { std::cerr << "HEADLESS: " << e.what() << std::endl; return 2; }
+			return debug::serveGdb(session, host, static_cast<uint16_t>(port), std::cerr);
+		}
 		if(argc < 4)
 		{
-			std::cerr << "Usage: " << argv[0] << " <game folder, .cue or .chd> <frames> <bios file> [--trace [dumpFrame]] [--events=F0-F1] [--png <file>] [--input <file.json>] [--dump <dir>] [--audio <file.wav>] [--smem <8 hex digits>] [--smem-file <file>] [--cart none|backup-4m|backup-8m|backup-16m|backup-32m|ram-1m|ram-4m] [--backup <file>] [--cart-backup <file>] [--unformatted] [--full-names] [--sci-out <file> [--sci-until <line>]] [--mednafen-debug <file>] [--vdp2-reads <file>] [--scsp-keys <file>] [--frame-hashes <file> [--compose-inline]] [--scu-dsp-trace <file>] [--scu-dsp-trace-max <lines>] [--scu-dsp-break <pc, hex>[:<word, hex>]] [--scu-dsp-from <frame>] [--save-state <frame>:<file>] [--load-state <file>] [--power-on-first <disc>:<frames>] [--cdblock-firmware <file>]" << std::endl;
+			std::cerr << "Usage: " << argv[0] << " <game folder, .cue or .chd> <frames> <bios file> [--trace [dumpFrame]] [--events=F0-F1] [--png <file>] [--input <file.json>] [--dump <dir>] [--audio <file.wav>] [--smem <8 hex digits>] [--smem-file <file>] [--cart none|backup-4m|backup-8m|backup-16m|backup-32m|ram-1m|ram-4m] [--backup <file>] [--cart-backup <file>] [--unformatted] [--full-names] [--sci-out <file> [--sci-until <line>]] [--mednafen-debug <file>] [--zones <file>] [--vdp2-reads <file>] [--scsp-keys <file>] [--frame-hashes <file> [--compose-inline]] [--scu-dsp-trace <file>] [--scu-dsp-trace-max <lines>] [--scu-dsp-break <pc, hex>[:<word, hex>]] [--scu-dsp-from <frame>] [--save-state <frame>:<file>] [--load-state <file>] [--power-on-first <disc>:<frames>] [--cdblock-firmware <file>]" << std::endl;
 			std::cerr << "       " << argv[0] << " --mcp [--bios <file>] [--cart <name>] [--proposals <dir>] [--gh <full path of gh> --gh-repo <owner/name>]: speak the Model Context Protocol over stdio, the debugging contract's calls as its tools; propose_issue writes into --proposals and files with --gh only when both are given (#11)" << std::endl;
+			std::cerr << "       " << argv[0] << " --gdb <port> --bios <file> [--disc <disc, folder or ELF>] [--ip <IP.BIN>] [--address <hex>] [--cart <name>] [--host <IPv4>]: serve gdb's remote protocol on that TCP port (0: the system picks one, said on stderr), on 127.0.0.1 unless --host says otherwise; the SH-2s are threads 1 (master) and 2 (slave); monitor frame, run-to <frame> and hash (#688)" << std::endl;
 			std::cerr << "  --audio: the SCSP's output as a 32-bit float stereo WAV at 44,100 Hz, float so the samples keep the engine's bits (diag/audio-hash.mjs's hash, #105)" << std::endl;
 			std::cerr << "  --smem: the SMPC's 4 bytes of battery-backed memory at power-on, SMEM1 first as INTBACK returns them in OREG12-15 (ST-169-R1 p.41); without it they are 0, a console with no battery (p.44) (#151)" << std::endl;
 			std::cerr << "  --smem-file: the battery: SMEM at power-on comes from the file (4 bytes; a missing file is 0, a battery just put in), and after the last frame the file gets SMEM as the run left it, so what the BIOS or the program wrote with SETSMEM is there for the next run; --smem, if given too, replaces the file's bytes at power-on (#151)" << std::endl;
@@ -127,6 +164,7 @@ int main(int argc, char** argv)
 			std::cerr << "  --sci-out: each character the SH-2s' SCI shifts out, one text line \"<frame> <master|slave> <cycle> <byte>\": the cycle its last stop bit ended on that CPU's counter (--trace's mc=/sc=), the byte in hex; text, so a diff or a grep reads it and one file keeps both CPUs apart (#149)" << std::endl;
 			std::cerr << "  --sci-until: with --sci-out, the run stops at the end of the frame in which either SH-2's SCI first sends that line, ended by \"\\n\" (a \"\\r\" before it ends it too): the same run cut sooner, every character of that frame in the file; <frames> stays the cap, and a line on stderr says which stopped it (#621)" << std::endl;
 			std::cerr << "  --mednafen-debug: every byte the SH-2s write to CS0's 0x02100001 (0x22100001), where libjanus's DBGIO_DEV_MEDNAFEN_DEBUG device puts its text, raw and in order; the program sees the same bus with or without it (#207)" << std::endl;
+			std::cerr << "  --zones: the program's profiling zones (Janus's <sys/profile.h>, built with PROFILE), each one's length in cycles of the SH-2 that ran it, as a Perfetto (Chrome trace JSON) file with V-blank in and the VDP1's drawings on the same timeline; the program sees the same bus with or without it (#693)" << std::endl;
 			std::cerr << "  --vdp2-reads: after every frame, each screen the VDP2's cycle patterns or ZMCTL leave without the VRAM reads it needs, one text line \"<frame> <screen> <read> <drawn|left-out> <detail>\" (ST-058-R2 Tables 3.2-3.4, 5.2 and p. 61; vdp2_reads.h has the format) (#130, #176)" << std::endl;
 			std::cerr << "  --frame-hashes: every frame composed as --png composes it, one text line \"<frame> <FNV-1a 32 of the RGBA, 8 hex digits> <width>x<height>\", the line chevoz --frame-hashes writes from its window (#261)" << std::endl;
 			std::cerr << "  --compose-inline: --frame-hashes composes each frame on the core's own thread instead of the composing thread: the same lines, for measuring the thread (#441)" << std::endl;
@@ -172,13 +210,14 @@ int main(int argc, char** argv)
 		// without the line says so on the log, and exits as a run without the option does: the test that reads the
 		// file judges a line that never came, as it did before.
 		// --mednafen-debug <file> (#207): the bytes written to the Mednafen debug port, 0x02100001 (mednafen_debug.h).
+		// --zones <file> (#693): the profiling zones' starts and ends, per SH-2, as a Perfetto file (zones_out.h).
 		// --vdp2-reads <file> (#130): the screens the cycle patterns or ZMCTL leave without their reads, every frame
 		// (vdp2_reads.h has the format). Native only: htmlsaturn stays fixed since 22-11-2026.
 		// --scu-dsp-trace <file>, --scu-dsp-trace-max <lines>, --scu-dsp-break <pc> and --scu-dsp-from <frame> (#49):
 		// the SCU DSP's commands as it executes them, and its state each time it reaches an address, into --dump's
 		// folder, both from a frame on (scu_dsp_out.h has the formats). --dump itself has the DSP's state after the
 		// last frame.
-		std::string inputPath, dumpDir, audioPath, smemArg, smemPath, cartName, backupPath, cartBackupPath, sciOutPath, mednafenDebugPath, vdp2ReadsPath, scspKeysPath, frameHashesPath, saveStateArg, loadStatePath;
+		std::string inputPath, dumpDir, audioPath, smemArg, smemPath, cartName, backupPath, cartBackupPath, sciOutPath, mednafenDebugPath, zonesPath, vdp2ReadsPath, scspKeysPath, frameHashesPath, saveStateArg, loadStatePath;
 		// --power-on-first <disc>:<frames> (#332): before this run, the same process powers the machine on with another
 		// disc and the same BIOS and runs it that many frames, quietly; then this run powers on (machine::build takes
 		// that machine apart) and runs as it does in a fresh process. What it prints must be a fresh process's, byte for
@@ -203,6 +242,7 @@ int main(int argc, char** argv)
 			else if(std::string(argv[i]) == "--sci-out") sciOutPath = argv[i + 1];
 			else if(std::string(argv[i]) == "--sci-until") { sciUntilLine = argv[i + 1]; sciUntilGiven = true; }
 			else if(std::string(argv[i]) == "--mednafen-debug") mednafenDebugPath = argv[i + 1];
+			else if(std::string(argv[i]) == "--zones") zonesPath = argv[i + 1];
 			else if(std::string(argv[i]) == "--vdp2-reads") vdp2ReadsPath = argv[i + 1];
 			else if(std::string(argv[i]) == "--scsp-keys") scspKeysPath = argv[i + 1];
 			else if(std::string(argv[i]) == "--frame-hashes") frameHashesPath = argv[i + 1];
@@ -295,10 +335,10 @@ int main(int argc, char** argv)
 				return 2;
 			}
 		}
-		// A run that writes the frame, the dump, a backup image, the SCI's output, the VDP2's reads or the SCSP's keys wants the state at exactly frame N, as frame.mjs
+		// A run that writes the frame, the dump, a backup image, the SCI's output, the profiling zones (#693), the VDP2's reads or the SCSP's keys wants the state at exactly frame N, as frame.mjs
 		// runs it: no hang detection, no wall clock, and stdout keeps only frame.mjs's lines (input, dump, FAIL).
 		const bool frameMode = !pngPath.empty() || !inputPath.empty() || !dumpDir.empty() || !audioPath.empty()
-			|| !backupPath.empty() || !cartBackupPath.empty() || !sciOutPath.empty() || !vdp2ReadsPath.empty() || !scspKeysPath.empty() || !frameHashesPath.empty() || !scuDspTracePath.empty()
+			|| !backupPath.empty() || !cartBackupPath.empty() || !sciOutPath.empty() || !zonesPath.empty() || !vdp2ReadsPath.empty() || !scspKeysPath.empty() || !frameHashesPath.empty() || !scuDspTracePath.empty()
 			|| !saveStateArg.empty() || !loadStatePath.empty();
 		if(frameMode && maxFrames < 1) { std::cerr << "HEADLESS: <frames> must be a positive integer" << std::endl; return 2; }
 		std::vector<InputStep> inputSteps;
@@ -457,6 +497,18 @@ int main(int argc, char** argv)
 			}
 			mednafenDebug.attach(bus);
 		}
+		// The profiling zones (#693): Sh2::accessHook, one for both CPUs, which reset() doesn't touch.
+		ZonesWriter zones;
+		if(!zonesPath.empty())
+		{
+			if(!zones.open(zonesPath))
+			{
+				std::cerr << "HEADLESS: --zones: can't write " << zonesPath << std::endl;
+				delete vdp2; delete vdp1;
+				return 2;
+			}
+			zones.attach(bus, *cpu, *cpuSlave);
+		}
 		// The VDP2's missing reads (#130).
 		Vdp2ReadsWriter vdp2Reads;
 		if(!vdp2ReadsPath.empty() && !vdp2Reads.open(vdp2ReadsPath))
@@ -466,7 +518,7 @@ int main(int argc, char** argv)
 			return 2;
 		}
 		// The SCSP's key on and off, with the slot's registers (#200). Connected after applyBios, as the SCI: the
-		// engine is the bus's own, built once, and reset() keeps its hook.
+		// engine is the bus's own and reset() keeps its hooks; a SYSRES builds a new one and carries them over (#650).
 		ScspKeysWriter scspKeys;
 		if(!scspKeysPath.empty())
 		{
@@ -478,7 +530,8 @@ int main(int argc, char** argv)
 			}
 			scspKeys.attach(*bus.scspEngine);
 		}
-		// The SCU DSP's trace and breakpoint (#49). The engine is the bus's own, built once, as the SCSP's.
+		// The SCU DSP's trace and breakpoint (#49). The engine is the bus's own, and its hook goes over a SYSRES as the
+		// SCSP's (#650).
 		ScuDspDebug scuDspDebug;
 		const bool scuDspDebugOn = !scuDspTracePath.empty() || scuDspBreakPc >= 0;
 		if(scuDspDebugOn)
@@ -591,6 +644,7 @@ int main(int argc, char** argv)
 			catch(const std::exception& e) { std::cerr << "DIAG frame " << f << ": " << e.what() << std::endl; throw; }
 			catch(...) { std::cerr << "DIAG frame " << f << ": unknown exception" << std::endl; throw; }
 			if(!sciOutPath.empty()) sciOut.endFrame(*cpu, *cpuSlave);
+			if(!zonesPath.empty()) zones.endFrame(f, plan.frameStart, plan.cycle, *cpu, *cpuSlave, *vdp1);
 			if(!vdp2ReadsPath.empty()) vdp2Reads.endFrame(f, *vdp2);
 			if(traceMode || !audioPath.empty() || !frameHashesPath.empty())
 			{
@@ -769,8 +823,16 @@ int main(int argc, char** argv)
 		if(!vdp2ReadsPath.empty() && !vdp2Reads.close()) { std::cerr << "HEADLESS: --vdp2-reads: can't write " << vdp2ReadsPath << std::endl; delete vdp2; delete vdp1; return 2; }
 		if(!scspKeysPath.empty())
 		{
-			bus.scspEngine->keyHook = nullptr;   // the writer goes out of scope with this block
+			// the writer goes out of scope with this block, and its three hooks with it
+			bus.scspEngine->keyHook = nullptr;
+			bus.scspEngine->setHook = nullptr;
+			bus.scspEngine->endHook = nullptr;
 			if(!scspKeys.close()) { std::cerr << "HEADLESS: --scsp-keys: can't write " << scspKeysPath << std::endl; delete vdp2; delete vdp1; return 2; }
+		}
+		if(!zonesPath.empty())
+		{
+			if(!zones.close()) { std::cerr << "HEADLESS: --zones: can't write " << zonesPath << std::endl; delete vdp2; delete vdp1; return 2; }
+			out << "HEADLESS: --zones: " << zones.zones() << " zones" << (zones.mismatched() ? ", " + std::to_string(zones.mismatched()) + " ends that closed no open zone left out" : std::string()) << " -> " << zonesPath << std::endl;
 		}
 		if(!mednafenDebugPath.empty() && !mednafenDebug.close(bus)) { std::cerr << "HEADLESS: --mednafen-debug: can't write " << mednafenDebugPath << std::endl; delete vdp2; delete vdp1; return 2; }
 		if(!sciOutPath.empty() && !sciOut.close()) { std::cerr << "HEADLESS: --sci-out: can't write " << sciOutPath << std::endl; delete vdp2; delete vdp1; return 2; }

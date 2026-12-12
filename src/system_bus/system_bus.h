@@ -1,9 +1,10 @@
 /**
  *    Name:         system_bus.h
  *    Description:  Sega Saturn System Bus (memory map, MMIO, SCU, SMPC, CD Block, SCSP, VDP); a line-for-line port of htmlsaturn's bus.js.
- *    Version:      0.1.17
+ *    Version:      0.1.20
  *    Created:      16-11-2026
- *    Modified:     09-12-2026
+ *    Modified:     10-12-2026 (#631: OREG31 by its name; #649: the DSP's DMA waits for the SCU DMA engine; 0.1.20: #365,
+ *                  a Play or Seek position's codes by name)
  *    Author:       Sebastian Toyos
  */
 
@@ -117,6 +118,8 @@ public:
     // COMREG and SF, by their offset in the SMPC's register file (ST-169-R1, Table 2.1: 2001FH and 20063H).
     static constexpr uint32_t SMPC_COMREG_AT = 0x1F;
     static constexpr uint32_t SMPC_SF_AT = 0x63;
+    // OREG31, where the SMPC puts the code of the command it begins (ST-169-R1 Figure 1.3, p.5: 2010005FH; p.21) (#631).
+    static constexpr uint32_t SMPC_OREG31_AT = 0x5F;
     static constexpr uint8_t SMPC_SF_BUSY = 0x01;
     static constexpr uint8_t SMPC_CMD_MSHON = 0x00;
     static constexpr uint8_t SMPC_CMD_SSHON = 0x02;
@@ -251,6 +254,12 @@ public:
     static constexpr uint32_t CD_HIRQ_CSCT = 0x0004; // a complete sector was read
     static constexpr uint32_t CD_HIRQ_BFUL = 0x0008; // buffers full
     static constexpr uint32_t CD_HIRQ_PENDING = 0x0010; // playback finished
+    // A Play/Seek position (CR1 low byte and CR2, or CR3 low byte and CR4): bit 23 set = a FAD in bits 22-0 (at
+    // the end, a count of sectors), clear = (track << 8) | index; all ones = no change. As case 0x10 reads them,
+    // ported from Mednafen (the CD block has no public manual, see Scan in _cdExecute).
+    static constexpr uint32_t CD_POS_FAD = 0x800000;
+    static constexpr uint32_t CD_POS_FAD_MASK = 0x7FFFFF;
+    static constexpr uint32_t CD_POS_NO_CHANGE = 0xFFFFFF;
     static constexpr uint32_t CD_HIRQ_SCDQ = 0x0400; // the Q subchannel was updated
     static constexpr uint32_t CD_FI_WORDS = 6;
     static constexpr uint32_t CD_FI_BUFVIRT = 0xF0; // "virtual buffer" code of the table in the DTR
@@ -696,8 +705,13 @@ public:
     void _scuDmaSchedule(int64_t now);
     void _scuDma(int channel);
     void _scuDmaEnd(int level);
-    // DSTA as a read gives it (#346): the levels in operation and on standby, from scuDmaRuns.
+    // DSTA as a read gives it (#346): the levels in operation and on standby, from scuDmaRuns, and the DSP's DMA on
+    // standby (#649).
     uint32_t _scuDsta();
+    // Whether the engine has a level's transfer in operation or on standby now: a DSP DMA command waits behind it (#649).
+    bool _scuDmaBusy();
+    // Runs the SCU DSP's program from where it stands, to its end, to a DMA command that waits or to the step cap.
+    void _scuDspRun();
     // AIACK as a read gives it (#288): the A-bus's request let through by IMS bit 15, as the console reads it.
     uint32_t _scuAiack();
     // EV_SCU_DMA: the transfers whose time is up raise their end interrupt (#326).

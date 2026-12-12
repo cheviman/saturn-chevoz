@@ -202,6 +202,44 @@ None of them changes the emulated state: they act on how the frame is composed f
   memory ranges asked for). With `file`, and only in a server started with `--gh <full path of gh> --gh-repo <owner/name>`,
   it files it with GitHub's CLI; gh attaches no files, so the body carries the text evidence and the folder keeps the
   binaries.
+- **`step` runs one instruction of a processor or one line** besides a frame (#447): `what` is `frame`, `line`,
+  `master`, `slave`, `m68k` or `scu-dsp`. A stop inside a frame (a step, a breakpoint, a watchpoint) holds the frame
+  there: every tool reads the machine at that point, and the next `run` or `step` goes on from it. `status` gives the
+  last stop. `save_state` and `screenshot` are refused inside a held frame; `run 1` ends it.
+- **`add_breakpoint`, `add_watchpoint`, `remove_point`, `list_points`** (#447): an execution breakpoint per processor;
+  a watchpoint on an SH-2's data accesses (read, write or both) over an address range, on either SH-2 or both. An
+  SH-2's cached and cache-through addresses are one. Set and never hit, they change nothing in the run.
+- **`registers` and `write_register` serve the 68000 and the SCU DSP too** (#447), each in a fixed order
+  (`debug::registerLayout`): gdb's for the SH-2 and the 68000.
+- **`input`** sets a controller on an SMPC port, now or before a given frame (#447); **`save_state` and `load_state`**
+  are the window's save states, in files (#447); `save_state` writes only a new file ending in `.state`, as
+  `screenshot` writes only a new `.png`.
+- **`step_back`** goes back one frame (to the start of the frame held, or of the frame before) or undoes one
+  processor's last instruction, standing where a step that ran it started (#10). **`history`** sets the states it
+  needs: one every `interval` frames at a frame's start, `keep` of them, deflated; the server starts with 60 and 32.
+  The machine is never run backwards: the nearest state at or before the point is loaded and the frames run forward
+  to it, with the scheduled inputs; each processor's instructions are counted from its frame's start in every run
+  that can stop, which is how a point inside a frame is found again. A write, an input set now or a state loaded
+  begins the history again. **`run`** with `hashes` gives each frame's picture hash (`--frame-hashes`' number) and the
+  whole state's.
+
+### The gdb stub (`chevoz_headless --gdb <port>`, #688)
+
+- **The program is loaded and held before its first frame**; it runs when gdb says `continue`. Only 127.0.0.1 listens
+  unless `--host` names another address: whoever connects reads and writes the machine. One client; `kill` or
+  `detach` ends the process.
+- **The two SH-2s are threads 1 (master) and 2 (slave)**; a stop names the one that stopped. The other SH-2 runs while
+  one steps: both are one machine's, so gdb's scheduler-locking means nothing here. `info threads` says "off" for a
+  slave SSHON hasn't started.
+- **Registers in sh-tdep's order** (R0-R15, PC, PR, GBR, VBR, MACH, MACL, SR); the target description names the
+  architecture `sh2`, so gdb doesn't take the ELF's generic `sh`. Memory through `read_memory`'s reads, which change
+  nothing, of the thread's SH-2.
+- **`Z0` and `Z1` are one breakpoint**, on both SH-2s (the core compares the PC, it writes nothing into memory, so ROM
+  breaks as RAM does); `Z2`-`Z4` a watchpoint on both SH-2s' data accesses, reported with the address gdb set.
+- **Ctrl-C** stops a `continue` between two frames. `monitor frame`, `monitor run-to <frame>` (gdb isn't told the
+  machine ran: `maint flush register-cache` after it) and `monitor hash` (the frame's PNG and the state, FNV-1a)
+  are for tests and launch configurations; a long `run-to` sends its progress as console output, which keeps gdb
+  waiting past its `remotetimeout`.
 
 ## 11. htmlsaturn's hooks the port keeps
 

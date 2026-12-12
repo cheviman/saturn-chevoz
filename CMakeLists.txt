@@ -1,8 +1,9 @@
 # Name:         CMakeLists.txt
 # Description:  The native debugging emulator: the core as a library, its tests, and the CD block's SH-1 board (#464).
-# Version:      0.8.0
+# Version:      0.8.1
 # Created:      16-11-2026
-# Modified:     09-12-2026 (0.8.0: headless_sci_until, --sci-until's rule, #621, after round emu-r12's 0.7.4)
+# Modified:     10-12-2026 (0.8.1: scu_dsp_dma_wait, #649, and machine_not_a_disc, #632; after 0.8.0's
+#               headless_sci_until, --sci-until's rule, #621, and round emu-r12's 0.7.4)
 # Author:       Sebastian Toyos
 
 cmake_minimum_required(VERSION 3.20)
@@ -108,10 +109,14 @@ endif()
 # headless so the window runs the same one. One loader, not two.
 add_library(chevoz_machine STATIC src/machine/machine.cpp src/machine/chd_disc.cpp src/machine/png.cpp
 	src/headless/disc_folder.cpp src/headless/audio_out.cpp src/debug/debugger.cpp src/debug/program.cpp
-	src/debug/proposal.cpp src/machine/json.cpp
+	src/debug/proposal.cpp src/debug/gdb_stub.cpp src/debug/gdb_socket.cpp src/machine/json.cpp
 	src/vdp2_worker/vdp2_worker.cpp)
 find_package(Threads REQUIRED)
 target_link_libraries(chevoz_machine PUBLIC chevoz_core satdisc_iso Threads::Threads)
+# The gdb stub's socket (#688): Winsock on Windows (MSVC takes it from gdb_socket.cpp's pragma too; MinGW needs it named).
+if(WIN32)
+	target_link_libraries(chevoz_machine PUBLIC ws2_32)
+endif()
 
 # CHD disc images (#262) through libchdr, a pinned submodule (BSD-3, CREDITS.md) with its own codecs: LZMA, miniz for
 # deflate, its FLAC (dr_flac) and zstd, all built from the submodule, so the three platforms decode with the same code.
@@ -122,11 +127,16 @@ set(CHDR_WANT_RAW_DATA_SECTOR ON CACHE BOOL "" FORCE)
 set(WITH_SYSTEM_ZLIB OFF CACHE BOOL "" FORCE)
 set(WITH_SYSTEM_ZSTD OFF CACHE BOOL "" FORCE)
 set(WITH_LZMA_ASM OFF CACHE BOOL "" FORCE)
+# The debugger's history (#10) keeps its save states deflated by the same miniz: its compressing half too, which
+# libchdr leaves out (it only inflates). Its decoder is the same code either way.
+set(MINIZ_DEFLATE_APIS ON CACHE BOOL "" FORCE)
 add_subdirectory(third_party/libchdr EXCLUDE_FROM_ALL)
 if(MSVC)
 	target_compile_options(chdr-static PRIVATE /W3)   # third-party code: not held to the emulator's /W4
 endif()
-target_link_libraries(chevoz_machine PRIVATE chdr-static)
+target_link_libraries(chevoz_machine PRIVATE chdr-static miniz)
+# miniz's target names no include folder of its own: libchdr adds it to its own sources.
+target_include_directories(chevoz_machine PRIVATE third_party/libchdr/deps/miniz-3.1.1)
 
 # satdsp's disassembler (#49), from tools/ as it is, as satdisc's image builder: the headless shows the SCU DSP's
 # program in its dumps and its trace in the words its author wrote it in. MIT, which GPL v2 or later code can carry.
@@ -138,7 +148,7 @@ if(MSVC)
 	target_compile_definitions(satdsp_dis PRIVATE _CRT_SECURE_NO_WARNINGS)
 endif()
 
-add_executable(chevoz_headless src/headless/headless.cpp src/headless/frame_io.cpp src/headless/smem_io.cpp src/headless/sci_out.cpp src/headless/mednafen_debug.cpp src/headless/vdp2_reads.cpp src/headless/scsp_keys.cpp src/headless/scu_dsp_out.cpp src/headless/mcp.cpp)
+add_executable(chevoz_headless src/headless/headless.cpp src/headless/frame_io.cpp src/headless/smem_io.cpp src/headless/sci_out.cpp src/headless/mednafen_debug.cpp src/headless/zones_out.cpp src/headless/vdp2_reads.cpp src/headless/scsp_keys.cpp src/headless/scu_dsp_out.cpp src/headless/mcp.cpp)
 target_link_libraries(chevoz_headless PRIVATE chevoz_machine satdsp_dis)
 # --mcp reads its messages on a thread of its own (#11).
 find_package(Threads REQUIRED)
@@ -461,8 +471,18 @@ if(Python3_Interpreter_FOUND)
 		$<TARGET_FILE:chevoz_headless> ${CMAKE_CURRENT_BINARY_DIR}/debug-mcp-test)
 	add_test(NAME debug_mcp_control COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/debug/mcp.py
 		$<TARGET_FILE:chevoz_headless> ${CMAKE_CURRENT_BINARY_DIR}/debug-mcp-control --control)
+	# #10: a state saved at a frame gives, loaded into the same machine, a fresh one and held inside a frame, the frames
+	# of the run that never stopped; a step back of one instruction of each processor and of one frame lands where the
+	# step came from; a rewind over a scheduled button replays it. The control: a state with the scheduler's clock left
+	# at a later frame's diverges. On the synthetic ROM with 120 frames; the discs' 600 are run by hand (docs/decisions.md).
+	add_test(NAME debug_rewind COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/debug/rewind.py
+		$<TARGET_FILE:chevoz_headless> ${CMAKE_CURRENT_BINARY_DIR}/debug-rewind-test --frames 120)
 	add_test(NAME cd_disc_folder COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/cd/disc_folder.py
 		$<TARGET_FILE:satdisc> $<TARGET_FILE:test_cd_disc_folder>)
+	# A path that is neither a disc nor a folder (#632): chevoz_headless exits with the reason instead of mounting the
+	# first .cue beside it. Controls: satdisc's disc mounts as its .cue, its .iso, its folder and its disc folder.
+	add_test(NAME machine_not_a_disc COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/machine/not_a_disc.py
+		$<TARGET_FILE:chevoz_headless> $<TARGET_FILE:satdisc> ${CMAKE_CURRENT_BINARY_DIR}/not-a-disc-test)
 endif()
 
 # A CD CHD against the .cue/.bin it was made from (#262): chd_fixture.chd (chdman 0.205 from what chd_fixture.py
@@ -585,6 +605,19 @@ else()
 	message(STATUS "sh2eb-elf binutils not in ${SATURN_TOOLCHAIN}/bin: cdblock_sh1_only, cdblock_sh1_isa and cd_host_board not registered")
 endif()
 
+# chevoz_headless --gdb driven by the toolchain's own gdb in batch mode (#688): tests/debug/gdb/target.c built with -g as
+# a boot ROM; a breakpoint in main, a C line stepped, a local and a global printed, a watchpoint on the program's write
+# (its control, built without the write, must not stop), the slave stopped in its job, and the state at frame 120
+# with all those stops resumed equal to the run's without them. Needs the toolchain's gcc and gdb besides binutils.
+find_program(CHEVOZ_SH_GCC sh2eb-elf-gcc HINTS ${SATURN_TOOLCHAIN}/bin NO_DEFAULT_PATH)
+find_program(CHEVOZ_SH_GDB sh2eb-elf-gdb HINTS ${SATURN_TOOLCHAIN}/bin NO_DEFAULT_PATH)
+if(Python3_Interpreter_FOUND AND CHEVOZ_SH_GCC AND CHEVOZ_SH_OBJCOPY AND CHEVOZ_SH_GDB)
+	add_test(NAME debug_gdb COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/debug/gdb.py
+		$<TARGET_FILE:chevoz_headless> ${CHEVOZ_SH_GCC} ${CHEVOZ_SH_OBJCOPY} ${CHEVOZ_SH_GDB} ${CMAKE_CURRENT_BINARY_DIR}/debug-gdb-test)
+else()
+	message(STATUS "Python 3, or sh2eb-elf-gcc, -objcopy or -gdb not in ${SATURN_TOOLCHAIN}/bin: debug_gdb not registered")
+endif()
+
 # The SCU DSP's DMAs: the hold ones (DMA05-08), with DMA01-04 and no DMA as the control, against htmlsaturn's
 # bus accesses, Data RAM and registers (#63). The case file is generated (not in the repo):
 # node tests/scu/export-dma.mjs <htmlsaturn> build/scu-dsp-dma.txt
@@ -624,6 +657,12 @@ add_test(NAME scu_dsp_dma_step COMMAND test_scu_dsp_dma_step)
 add_executable(test_scu_dsp_dma_read tests/scu/dma_read.cpp)
 target_link_libraries(test_scu_dsp_dma_read PRIVATE chevoz_core)
 add_test(NAME scu_dsp_dma_read COMMAND test_scu_dsp_dma_read)
+# The SCU DSP's DMA waits for the SCU's DMA engine (#649): started while a level's transfer runs, it reads what the
+# level wrote and ends after it, T0 set and DSTA's DDWT meanwhile; with the engine free, or without the system clock,
+# it runs whole at its start. Before #649 it read the VRAM before the level wrote it, as the boot ROM 1.003's sound.
+add_executable(test_scu_dsp_dma_wait tests/scu/dsp_dma_wait.cpp)
+target_link_libraries(test_scu_dsp_dma_wait PRIVATE chevoz_core)
+add_test(NAME scu_dsp_dma_wait COMMAND test_scu_dsp_dma_wait)
 
 # The SCU's DMA levels 0-2, its interrupt controller and its timers 0 and 1, against the SCU User's Manual (third
 # version) and Sega's SCU bulletin (items 01-36) and Technical Bulletin #39 (#275): each case names its page or item.

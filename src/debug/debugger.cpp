@@ -1,9 +1,11 @@
 /**
  *    Name:         debugger.cpp
  *    Description:  The debugging core of debug/debugger.h (#11) over the machine of machine/machine.h.
- *    Version:      0.1.0
+ *    Version:      0.3.0
  *    Created:      04-12-2026
- *    Modified:     09-12-2026
+ *    Modified:     12-12-2026 (#632: a disc's file by the loader's own list, discFileOf; 0.2.0: #447, steps, breakpoints,
+ *                  watchpoints, every processor's registers, input and save states, the frames on a thread of their own;
+ *                  0.3.0: #10, frame hashes, the history of states and the step back by a run from the nearest one)
  *    Author:       Sebastian Toyos
  */
 #include "debug/debugger.h"
@@ -12,18 +14,23 @@
 #include "headless/audio_out.h"
 #include "m68k_core/m68k_core.h"
 #include "machine/png.h"
+#include "miniz.h"
 #include "scsp/scsp.h"
+#include "scu/scu.h"
 #include "vdp1/vdp1.h"
 
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <memory>
+#include <mutex>
+#include <thread>
 
 namespace saturn
 {
@@ -211,12 +218,12 @@ namespace debug
 			}
 			std::string ext = path.extension().u8string();
 			std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-			// The loader takes what these hold, and any other file's folder for a disc: it is refused here instead.
-			const bool isImage = ext == ".bin" || ext == ".img" || ext == ".iso";
-			if(ext != ".cue" && ext != ".chd" && !isImage)
+			// The loader's own list (#632): it refuses any other file too, but here the reason names a program's ways in.
+			const DiscFile kind = discFileOf(path.filename().u8string());   // the name alone: only its extension counts
+			if(kind == DiscFile::NONE)
 				throw DebugError(options.disc + ": neither a disc (.cue, .chd, .iso, .bin, .img or a folder), nor an ELF; a bare "
 					"binary needs its load `address`");
-			if(isImage && ext != ".iso" && !isSaturnImage(path))
+			if(kind == DiscFile::IMAGE && ext != ".iso" && !isSaturnImage(path))
 				throw DebugError(options.disc + ": no Saturn disc image (no SEGA SEGASATURN system ID); a bare binary needs "
 					"its load `address`");
 			return false;
@@ -329,9 +336,17 @@ namespace debug
 		return out;
 	}
 
+	namespace
+	{
+		// A session's stop holds a frame where it stands (#447): set by Session as its last stop changes.
+		bool frameHeld = false;
+	}
+
 	Screenshot screenshot()
 	{
 		requireMachine();
+		// The machine is saved and put back around the composition, and a state is taken between two frames only.
+		if(frameHeld) throw DebugError("a stop holds the frame where it stands: a screenshot composes a whole frame, and run 1 ends it");
 		Screenshot shot;
 		std::string error;
 		// Composing writes into chip members a save state keeps: the sprite window it reads off the VDP1's bank (#132)
@@ -352,9 +367,580 @@ namespace debug
 		return shot;
 	}
 
+	namespace
+	{
+		// FNV-1a 32, the hash chevoz_headless's --frame-hashes and --trace write (headless.cpp).
+		constexpr uint32_t FNV_OFFSET = 2166136261u;
+		constexpr uint32_t FNV_PRIME = 16777619u;
+		uint32_t fnv1a(const uint8_t* data, size_t length)
+		{
+			uint32_t h = FNV_OFFSET;
+			for(size_t i = 0; i < length; i++) { h ^= data[i]; h *= FNV_PRIME; }
+			return h;
+		}
+	}
+
+	FrameHash frameHash()
+	{
+		requireMachine();
+		if(frameHeld) throw DebugError("a stop holds the frame where it stands: a frame hash composes a whole frame, and run 1 ends it");
+		FrameHash out;
+		out.frame = framesEmulated;
+		std::string error;
+		bool displayOff = false;
+		// As screenshot: composing writes into members the state keeps, so the machine is put back after it. The state
+		// is hashed as it stood before composing.
+		const std::vector<uint8_t> before = saveState();
+		out.state = fnv1a(before.data(), before.size());
+		const bool composed = composeFrame(displayOff, error);
+		if(composed)
+		{
+			out.width = vdp2->width;
+			out.height = vdp2->height;
+			out.picture = fnv1a(vdp2->fb.data(), vdp2->fb.size());
+		}
+		loadState(before);
+		if(!composed) throw DebugError("VDP1 compose: " + error);
+		return out;
+	}
+
+	// ============================================================================
+	//   PROCESSORS AND THEIR REGISTERS (#447)
+	// ============================================================================
+	namespace
+	{
+		const char* const PROCESSOR_NAMES[PROCESSORS] = { "master", "slave", "m68k", "scu-dsp" };
+
+		// SR's bits an SH-2 holds: M, Q, I3-I0, S, T, the mask LDC Rm,SR stores (sh2-ops.h, SH7604 hardware manual 2.1).
+		constexpr uint32_t SH2_SR_BITS = 0x000003F3;
+		// SR's bits the 68000 holds: T (15), S (13), I2-I0 (10-8) and the CCR's X N Z V C (4-0), as getSR() makes it.
+		constexpr uint32_t M68K_SR_BITS = 0x0000A71F;
+		// The 68000's address bus is 24 bits: its PC as the bus sees it.
+		constexpr uint32_t M68K_ADDRESS_MASK = 0x00FFFFFF;
+		// The DSP's program RAM is 256 words (scu.h's programRam): its PC is 8 bits.
+		constexpr uint32_t DSP_PC_MASK = 0xFF;
+		// AC and P are 48 bits; the engine's AD2 leaves them masked to 48 (scu.cpp, SCU_MASK48).
+		constexpr uint64_t BITS48 = 0x0000FFFFFFFFFFFFull;
+
+		enum Sh2Reg { SH2_PC = 16, SH2_PR, SH2_GBR, SH2_VBR, SH2_MACH, SH2_MACL, SH2_SR, SH2_COUNT };
+		enum M68kReg { M68K_A0 = 8, M68K_SR = 16, M68K_PC, M68K_COUNT };
+		enum DspReg { DSP_PC, DSP_TOP, DSP_LOP, DSP_CT0, DSP_RX = DSP_CT0 + 4, DSP_RY, DSP_RA0, DSP_WA0, DSP_AC, DSP_P, DSP_COUNT };
+
+		std::vector<RegisterInfo> sh2Layout()
+		{
+			static const char* const R[16] = { "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15" };
+			std::vector<RegisterInfo> out;
+			for(const char* n : R) out.push_back({ n, 32 });
+			for(const char* n : { "pc", "pr", "gbr", "vbr", "mach", "macl", "sr" }) out.push_back({ n, 32 });
+			return out;
+		}
+
+		std::vector<RegisterInfo> m68kLayout()
+		{
+			static const char* const R[16] = { "d0", "d1", "d2", "d3", "d4", "d5", "d6", "d7", "a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7" };
+			std::vector<RegisterInfo> out;
+			for(const char* n : R) out.push_back({ n, 32 });
+			out.push_back({ "sr", 16 });
+			out.push_back({ "pc", 32 });
+			return out;
+		}
+
+		std::vector<RegisterInfo> dspLayout()
+		{
+			return { { "pc", 8 }, { "top", 8 }, { "lop", 16 }, { "ct0", 6 }, { "ct1", 6 }, { "ct2", 6 }, { "ct3", 6 },
+				{ "rx", 32 }, { "ry", 32 }, { "ra0", 32 }, { "wa0", 32 }, { "ac", 48 }, { "p", 48 } };
+		}
+
+		Sh2& sh2Of(Processor p)
+		{
+			requireMachine();
+			return p == Processor::Master ? *cpu : *cpuSlave;
+		}
+
+		M68kCore& m68kOf()
+		{
+			requireMachine();
+			if(!m68k || !m68k->cpu) throw DebugError("the 68000 isn't there: no SNDON has started it since the power-on");
+			return *m68k->cpu;
+		}
+
+		ScuDspEngine& dspOf()
+		{
+			requireMachine();
+			if(!bus.scuDsp) throw DebugError("no SCU DSP: load first");
+			return *bus.scuDsp;
+		}
+
+		// The address a breakpoint and a watchpoint compare: an SH-2's cached (000) and cache-through (001) areas are
+		// the same bytes (hardware manual, table 7.3), so the area bits go; the other areas are their own addresses.
+		uint32_t sh2Key(uint32_t address)
+		{
+			const uint32_t area = address & AREA_BITS;
+			return area == AREA_CACHED || area == AREA_THROUGH ? address & ~AREA_BITS : address;
+		}
+
+		uint32_t breakKey(Processor p, uint32_t address)
+		{
+			switch(p)
+			{
+				case Processor::M68k: return address & M68K_ADDRESS_MASK;
+				case Processor::ScuDsp: return address & DSP_PC_MASK;
+				default: return sh2Key(address);
+			}
+		}
+
+		Processor processorOf(const Sh2& c) { return c.slave ? Processor::Slave : Processor::Master; }
+	}
+
+	const char* processorName(Processor p) { return PROCESSOR_NAMES[static_cast<int>(p)]; }
+
+	bool processorFromName(const std::string& name, Processor& p)
+	{
+		for(int i = 0; i < PROCESSORS; i++)
+			if(name == PROCESSOR_NAMES[i]) { p = static_cast<Processor>(i); return true; }
+		return false;
+	}
+
+	const std::vector<RegisterInfo>& registerLayout(Processor p)
+	{
+		static const std::vector<RegisterInfo> sh2 = sh2Layout(), m68 = m68kLayout(), dsp = dspLayout();
+		switch(p)
+		{
+			case Processor::M68k: return m68;
+			case Processor::ScuDsp: return dsp;
+			default: return sh2;
+		}
+	}
+
+	std::vector<uint64_t> readRegisterFile(Processor p)
+	{
+		std::vector<uint64_t> out;
+		if(p == Processor::M68k)
+		{
+			M68kCore& k = m68kOf();
+			for(int32_t d : k.regs.d) out.push_back(static_cast<uint32_t>(d));
+			for(int32_t a : k.regs.a) out.push_back(static_cast<uint32_t>(a));
+			out.push_back(k.getSR());
+			out.push_back(k.regs.pc);
+			return out;
+		}
+		if(p == Processor::ScuDsp)
+		{
+			const ScuDspEngine& e = dspOf();
+			out = { e.pc, e.top, e.lop, e.ct[0], e.ct[1], e.ct[2], e.ct[3], static_cast<uint32_t>(e.rx), static_cast<uint32_t>(e.ry),
+				e.ra0, e.wa0, e.ac & BITS48, e.p & BITS48 };
+			return out;
+		}
+		const Sh2& c = sh2Of(p);
+		for(int32_t r : c.r) out.push_back(static_cast<uint32_t>(r));
+		out.push_back(c.pc);
+		out.push_back(c.pr);
+		out.push_back(c.gbr);
+		out.push_back(c.vbr);
+		out.push_back(static_cast<uint32_t>(c.mach));
+		out.push_back(static_cast<uint32_t>(c.macl));
+		out.push_back(c.sr);
+		return out;
+	}
+
+	void writeRegister(Processor p, size_t index, uint64_t value)
+	{
+		const std::vector<RegisterInfo>& layout = registerLayout(p);
+		if(index >= layout.size()) throw DebugError(std::string(processorName(p)) + " has " + std::to_string(layout.size()) + " registers: no " + std::to_string(index));
+		const RegisterInfo& info = layout[index];
+		if(value >> info.bits) throw DebugError(std::string(processorName(p)) + " " + info.name + " is " + std::to_string(info.bits) + " bits");
+		const uint32_t v32 = static_cast<uint32_t>(value);
+		if(p == Processor::M68k)
+		{
+			M68kCore& k = m68kOf();
+			if(index == M68K_SR && (v32 & ~M68K_SR_BITS)) throw DebugError("m68k sr: the 68000 holds only T, S, I2-I0 and X N Z V C (A71F)");
+			if(index == M68K_PC && (v32 & 1)) throw DebugError("m68k pc: an instruction's address is even");
+			if(index < M68K_A0) k.regs.d[index] = static_cast<int32_t>(v32);
+			else if(index < M68K_SR) k.regs.a[index - M68K_A0] = static_cast<int32_t>(v32);
+			else if(index == M68K_SR) k.setSR(v32);   // the stack pointers trade places as S changes, as on the CPU
+			else k.setPC(v32);                       // refills the two prefetched words from the new PC
+		}
+		else if(p == Processor::ScuDsp)
+		{
+			ScuDspEngine& e = dspOf();
+			switch(index)
+			{
+				case DSP_PC: e.pc = v32; break;
+				case DSP_TOP: e.top = v32; break;
+				case DSP_LOP: e.lop = v32; break;
+				case DSP_RX: e.rx = static_cast<int32_t>(v32); break;
+				case DSP_RY: e.ry = static_cast<int32_t>(v32); break;
+				case DSP_RA0: e.ra0 = v32; break;
+				case DSP_WA0: e.wa0 = v32; break;
+				case DSP_AC: e.ac = value; break;
+				case DSP_P: e.p = value; break;
+				default: e.ct[index - DSP_CT0] = v32; break;
+			}
+		}
+		else
+		{
+			Sh2& c = sh2Of(p);
+			if(index == SH2_SR && (v32 & ~SH2_SR_BITS)) throw DebugError(std::string(processorName(p)) + " sr: an SH-2 holds only M, Q, I3-I0, S and T (3F3)");
+			if(index == SH2_PC && (v32 & 1)) throw DebugError(std::string(processorName(p)) + " pc: an instruction's address is even");
+			if(index < SH2_PC) c.r[index] = static_cast<int32_t>(v32);
+			else switch(index)
+			{
+				case SH2_PC: c.pc = v32; c.invalidateFetch(); break;
+				case SH2_PR: c.pr = v32; break;
+				case SH2_GBR: c.gbr = v32; break;
+				case SH2_VBR: c.vbr = v32; break;
+				case SH2_MACH: c.mach = static_cast<int32_t>(v32); break;
+				case SH2_MACL: c.macl = static_cast<int32_t>(v32); break;
+				default: c.sr = v32; break;
+			}
+			// An idle loop is proven against a snapshot of the registers (Sh2::idleSnap): written, the proof is void,
+			// and the CPU proves it again.
+			c.idle = false;
+			c.idleBackPC = -1;
+		}
+		writeCount++;
+	}
+
+	const char* stopKindName(StopKind k)
+	{
+		static const char* const NAMES[] = { "frames", "step", "line", "breakpoint", "watchpoint", "limit", "fault" };
+		return NAMES[static_cast<int>(k)];
+	}
+
+	// ============================================================================
+	//   THE SESSION'S CORE THREAD (#447)
+	// ============================================================================
+	// The frames run on this thread; the session's thread asks for a run (go) and waits until the core stops, at a
+	// frame's end or in a hook (hold). Strictly one of the two runs at a time: the handover goes through the mutex, so
+	// each sees what the other wrote. The goal (framesLeft, stepWhat...) and the session's lists are written by the
+	// session's thread only while the core waits.
+	struct Session::Core : FrameHooks
+	{
+		enum class Phase { Waiting, Go, Stopped, Quit };
+
+		explicit Core(Session& owner) : s(owner), thread([this] { main(); }) {}
+		~Core()
+		{
+			{ std::lock_guard<std::mutex> lk(m); phase = Phase::Quit; }
+			cv.notify_all();
+			if(thread.joinable()) thread.join();
+		}
+
+		Session& s;
+		std::mutex m;
+		std::condition_variable cv;
+		Phase phase = Phase::Waiting;
+		// The goal of the run asked for.
+		int64_t framesLeft = 0;     // frame ends before the run is over (a held frame's end counts)
+		int stepWhat = -1;          // the Processor stepped, -1 for none
+		bool line = false;          // stop when a line begins
+		bool unstopped = false;     // nothing stops: a held frame run to its end for a load
+		bool stepArmed = false;     // the 68000 or the DSP: its next instruction hook follows one it ran
+		// #10: each processor's count in the frame running, from its start: an SH-2's instructions run (sh2After with
+		// one executed), the 68000's and the DSP's instruction hooks met (each before its instruction). Kept by every run
+		// whose hooks count (`counting`); `countsValid` says the frame's hooks counted from its start.
+		bool counting = false;
+		bool countsValid = false;
+		uint64_t count[PROCESSORS] = {};
+		int seekWhat = -1;          // go's seek: hold when this processor's count reaches seekCount
+		uint64_t seekCount = 0;
+		// A watchpoint met inside an SH-2's instruction, stopped at once that instruction is done (sh2After).
+		bool watchPending[2] = { false, false };
+		Stop watchStop[2];
+		Stop stop;                  // what the core hands back
+		std::thread thread;         // last: started once the members above are made
+
+		void main()
+		{
+			std::unique_lock<std::mutex> lk(m);
+			for(;;)
+			{
+				cv.wait(lk, [this] { return phase == Phase::Go || phase == Phase::Quit; });
+				if(phase == Phase::Quit) return;
+				lk.unlock();
+				const Stop done = runFrames();
+				lk.lock();
+				stop = done;
+				phase = Phase::Stopped;
+				cv.notify_all();
+			}
+		}
+
+		// Frames from the start of one, until the goal's frames have ended. A hook may hold the thread inside one.
+		Stop runFrames()
+		{
+			while(framesLeft > 0)
+			{
+				// A frame's start: a state for the history (#10), and the counts begin again. The inputs of this frame
+				// come after the state, so a run from it applies them as this one does.
+				if(s.historyInterval_ > 0 && !s.replaying_) s.takeSnapshot();
+				for(uint64_t& n : count) n = 0;
+				countsValid = counting;
+				for(const InputChange& change : s.inputs_)
+					if(change.frame == framesEmulated) bus.ports[change.port] = change.controller;
+				const int64_t at = framesEmulated;
+				std::string fault;
+				try { runFrame(); }
+				catch(const M68kCore::FatalError& e) { fault = "frame " + std::to_string(at) + ": 68000: " + e.message; }
+				catch(const M68kCore::Exception23& e) { fault = "frame " + std::to_string(at) + ": 68000: exception " + std::to_string(e.num); }
+				catch(const std::exception& e) { fault = "frame " + std::to_string(at) + ": " + e.what(); }
+				catch(...) { fault = "frame " + std::to_string(at) + ": an exception of no known type"; }
+				if(!fault.empty())
+				{
+					s.fault_ = fault;
+					Stop f;
+					f.kind = StopKind::Fault;
+					return f;
+				}
+				// The SCSP's samples are taken every frame, as the window takes them: nobody listens here.
+				AudioFrame audio;
+				drainAudio(bus.scspEngine, audio);
+				framesLeft--;
+			}
+			Stop done;
+			done.kind = stepWhat >= 0 || line ? StopKind::Limit : StopKind::Frames;
+			return done;
+		}
+
+		// Holds the core inside a frame and hands the machine to the session's thread, until it asks for a run again.
+		void hold(Stop at)
+		{
+			at.inFrame = true;
+			std::unique_lock<std::mutex> lk(m);
+			stop = at;
+			phase = Phase::Stopped;
+			cv.notify_all();
+			cv.wait(lk, [this] { return phase == Phase::Go || phase == Phase::Quit; });
+		}
+
+		const Breakpoint* breakAt(Processor p, uint32_t key)
+		{
+			for(Breakpoint& b : s.breakpoints_)
+				if(b.processor == p && b.address == key) { b.hits++; return &b; }
+			return nullptr;
+		}
+
+		void sh2Before(Sh2& c) override
+		{
+			if(unstopped) return;
+			const Processor p = processorOf(c);
+			if(const Breakpoint* b = breakAt(p, sh2Key(c.pc)))
+			{
+				Stop at;
+				at.kind = StopKind::Breakpoint;
+				at.processor = p;
+				at.id = b->id;
+				at.pc = c.pc;
+				hold(at);
+			}
+		}
+
+		void sh2After(Sh2& c, bool executed) override
+		{
+			const Processor p = processorOf(c);
+			const int i = static_cast<int>(p);
+			if(executed)
+			{
+				count[i]++;
+				if(seekWhat == i && count[i] == seekCount)
+				{
+					Stop at;
+					at.kind = StopKind::Step;
+					at.processor = p;
+					at.pc = c.pc;
+					hold(at);
+					return;
+				}
+			}
+			if(unstopped) return;
+			if(watchPending[i])
+			{
+				watchPending[i] = false;
+				Stop at = watchStop[i];
+				at.pc = c.pc;
+				hold(at);
+			}
+			else if(stepWhat == i && executed)
+			{
+				Stop at;
+				at.kind = StopKind::Step;
+				at.processor = p;
+				at.pc = c.pc;
+				hold(at);
+			}
+		}
+
+		void lineBegun(int32_t begun) override
+		{
+			if(unstopped || !line) return;
+			Stop at;
+			at.kind = StopKind::Line;
+			at.line = begun;
+			hold(at);
+		}
+
+		// The 68000's and the DSP's hooks come before each instruction: a step stops at the hook after the one that
+		// followed the instruction it ran.
+		void beforeInstruction(Processor p, uint32_t pc)
+		{
+			const int i = static_cast<int>(p);
+			count[i]++;
+			if(seekWhat == i && count[i] == seekCount)
+			{
+				Stop at;
+				at.kind = StopKind::Step;
+				at.processor = p;
+				at.pc = pc;
+				hold(at);
+				return;
+			}
+			if(unstopped) return;
+			const Breakpoint* b = breakAt(p, breakKey(p, pc));
+			bool stepped = false;
+			if(stepWhat == static_cast<int>(p))
+			{
+				stepped = stepArmed;
+				stepArmed = true;
+			}
+			if(!b && !stepped) return;
+			Stop at;
+			at.kind = b ? StopKind::Breakpoint : StopKind::Step;
+			at.processor = p;
+			at.id = b ? b->id : 0;
+			at.pc = pc;
+			hold(at);
+		}
+
+		void access(Sh2& c, uint32_t address, uint32_t size, bool write, uint32_t value)
+		{
+			if(unstopped) return;
+			const int i = static_cast<int>(processorOf(c));
+			if(watchPending[i]) return;
+			const uint64_t from = sh2Key(address), to = from + size;
+			for(Watchpoint& w : s.watchpoints_)
+			{
+				if(!(w.processors & (1u << i)) || !(static_cast<int>(w.access) & (write ? 2 : 1))) continue;
+				if(from >= static_cast<uint64_t>(w.address) + w.length || w.address >= to) continue;
+				w.hits++;
+				Stop& at = watchStop[i];
+				at = Stop();
+				at.kind = StopKind::Watchpoint;
+				at.processor = processorOf(c);
+				at.id = w.id;
+				at.address = address;
+				at.size = size;
+				at.write = write;
+				at.value = write ? value : 0;
+				watchPending[i] = true;
+				return;
+			}
+		}
+	};
+
+	namespace
+	{
+		// The hooks the chips call are plain functions (Sh2::accessHook, M68kCore::instructionHook): the session's
+		// core they go to. One session per process.
+		Session::Core* activeCore = nullptr;
+	}
+
+	Session::Session() = default;
+
+	Session::~Session()
+	{
+		if(!core_) return;
+		try { if(loaded_ && last_.inFrame) finishFrame(); }
+		catch(...) {}
+		core_.reset();
+		frameHooks = nullptr;
+		Sh2::accessHook = nullptr;
+		M68kCore::instructionHook = nullptr;
+		if(bus.scuDsp) bus.scuDsp->stepHook = nullptr;
+		activeCore = nullptr;
+	}
+
 	void Session::requireLoaded() const
 	{
 		if(!loaded_) throw DebugError("nothing is loaded: load first");
+	}
+
+	// A run on the core thread. The chips' hooks are set for what this run can stop at, and only then: with no
+	// breakpoint, watchpoint or step to look for, a frame runs as it runs without a debugger, not even calling one.
+	Stop Session::go(int64_t frames, int stepWhat, bool line, bool unstopped, int seekWhat, uint64_t seekCount)
+	{
+		requireLoaded();
+		if(!core_) { core_ = std::make_unique<Core>(*this); }
+		Core& c = *core_;
+		activeCore = &c;
+		bool sh2Breaks = false, m68kBreaks = false, dspBreaks = false;
+		for(const Breakpoint& b : breakpoints_)
+		{
+			if(b.processor == Processor::M68k) m68kBreaks = true;
+			else if(b.processor == Processor::ScuDsp) dspBreaks = true;
+			else sh2Breaks = true;
+		}
+		const bool stepsSh2 = stepWhat == static_cast<int>(Processor::Master) || stepWhat == static_cast<int>(Processor::Slave);
+		const bool watches = !watchpoints_.empty();
+		// A write or an input set now since the history began: its states don't lead here any more (#10).
+		if(!replaying_) checkHistory();
+		const bool looks = !unstopped;
+		// #10: with the history on, a run that can stop inside a frame counts every processor's instructions from the
+		// frame's start, so a step back finds the point again; a seek counts always. A run that can't stop counts
+		// nothing: it ends between two frames, where no count is needed.
+		const bool canStop = looks && (sh2Breaks || m68kBreaks || dspBreaks || watches || stepWhat >= 0 || line);
+		const bool counting = seekWhat >= 0 || (historyInterval_ > 0 && canStop);
+		frameHooks = counting || (looks && (sh2Breaks || watches || stepsSh2 || line)) ? core_.get() : nullptr;
+		Sh2::accessHook = looks && watches ? +[](Sh2& c2, uint32_t a, uint32_t size, bool write, uint32_t value) {
+			if(activeCore) activeCore->access(c2, a, size, write, value);
+		} : nullptr;
+		M68kCore::instructionHook = counting || (looks && (m68kBreaks || stepWhat == static_cast<int>(Processor::M68k))) ? +[](M68kCore& k) {
+			if(activeCore) activeCore->beforeInstruction(Processor::M68k, k.regs.pc);
+		} : nullptr;
+		// The DSP's hook (#49) is a member of the engine, which a SYSRES builds anew and hands it to (machine.cpp).
+		if(bus.scuDsp)
+		{
+			if(counting || (looks && (dspBreaks || stepWhat == static_cast<int>(Processor::ScuDsp))))
+				bus.scuDsp->stepHook = [](const ScuDspEngine&, uint32_t pc, uint32_t) {
+					if(activeCore) activeCore->beforeInstruction(Processor::ScuDsp, pc);
+				};
+			else bus.scuDsp->stepHook = nullptr;
+		}
+		{
+			std::unique_lock<std::mutex> lk(c.m);
+			c.framesLeft = frames;
+			c.stepWhat = stepWhat;
+			c.line = line;
+			c.unstopped = unstopped;
+			c.seekWhat = seekWhat;
+			c.seekCount = seekCount;
+			// A frame held goes on with hooks that count or not as this run's: its counts mean nothing once they differ.
+			if(last_.inFrame && c.counting != counting) c.countsValid = false;
+			c.counting = counting;
+			// Held before the 68000's or the DSP's instruction, that instruction is the step's: it runs as the core goes on.
+			c.stepArmed = last_.inFrame && stepWhat == static_cast<int>(last_.processor)
+				&& (last_.processor == Processor::M68k || last_.processor == Processor::ScuDsp)
+				&& (last_.kind == StopKind::Step || last_.kind == StopKind::Breakpoint);
+			c.phase = Core::Phase::Go;
+			c.cv.notify_all();
+			c.cv.wait(lk, [&c] { return c.phase == Core::Phase::Stopped; });
+			last_ = c.stop;
+		}
+		if(last_.kind == StopKind::Fault) last_.inFrame = false;
+		frameHeld = last_.inFrame;
+		paused_ = true;
+		if(last_.kind == StopKind::Fault) throw DebugError(fault_);
+		return last_;
+	}
+
+	// A held frame run to its end with nothing stopping it, before the machine is built or loaded anew. A fault in it
+	// is the old machine's and goes with it.
+	void Session::finishFrame()
+	{
+		if(!last_.inFrame) return;
+		try { go(1, -1, false, true); }
+		catch(const DebugError&) {}
+		last_ = Stop();
+		frameHeld = false;
 	}
 
 	DiscInfo Session::load(const LoadOptions& options)
@@ -373,11 +959,16 @@ namespace debug
 		// back from address 0, so any file would be.
 		if(bios.size() != BIOS_BYTES) throw DebugError("not a BIOS file (512 KB): " + options.bios);
 
+		// The core may be held inside a frame of the machine about to be taken apart.
+		if(loaded_) finishFrame();
 		loaded_ = false;
 		paused_ = true;
 		fault_.clear();
 		disc_ = DiscInfo();
+		last_ = Stop();
 		writeCount = 0;
+		inputsSet_ = 0;
+		clearHistory();
 		cartOverride = cartType;
 		// A program's disc is built before the machine is powered, so a file that is refused leaves nothing half done.
 		const std::filesystem::path given = std::filesystem::u8path(options.disc);
@@ -425,32 +1016,277 @@ namespace debug
 		paused_ = false;
 	}
 
-	void Session::oneFrame()
-	{
-		const int64_t at = framesEmulated;
-		try { runFrame(); }
-		catch(const M68kCore::FatalError& e) { fault_ = "frame " + std::to_string(at) + ": 68000: " + e.message; }
-		catch(const M68kCore::Exception23& e) { fault_ = "frame " + std::to_string(at) + ": 68000: exception " + std::to_string(e.num); }
-		catch(const std::exception& e) { fault_ = "frame " + std::to_string(at) + ": " + e.what(); }
-		if(!fault_.empty()) { paused_ = true; throw DebugError(fault_); }
-		// The SCSP's samples are taken every frame, as the window takes them: nobody listens here.
-		AudioFrame audio;
-		drainAudio(bus.scspEngine, audio);
-	}
-
-	void Session::run(int64_t frames)
+	Stop Session::run(int64_t frames)
 	{
 		requireLoaded();
 		if(!fault_.empty()) throw DebugError(fault_);
 		paused_ = true;
-		for(int64_t i = 0; i < frames; i++) oneFrame();
+		if(frames <= 0) return last_;
+		return go(frames, -1, false, false);
+	}
+
+	Stop Session::step(Processor p, int64_t limit)
+	{
+		requireLoaded();
+		if(!fault_.empty()) throw DebugError(fault_);
+		if(limit < 1) throw DebugError("a step's limit is at least one frame");
+		return go(limit, static_cast<int>(p), false, false);
+	}
+
+	Stop Session::stepLine()
+	{
+		requireLoaded();
+		if(!fault_.empty()) throw DebugError(fault_);
+		// A line begins every 1,700-odd cycles; two frames' ends bound it should a SYSRES take the frame.
+		return go(2, -1, true, false);
 	}
 
 	bool Session::advance()
 	{
 		if(!loaded_ || paused_) return false;
-		oneFrame();
+		const Stop at = go(1, -1, false, false);
+		// A breakpoint or a watchpoint met while running leaves the session paused there.
+		paused_ = at.kind != StopKind::Frames;
 		return true;
+	}
+
+	int Session::addBreakpoint(Processor p, uint32_t address)
+	{
+		Breakpoint b;
+		b.id = nextId_++;
+		b.processor = p;
+		b.address = breakKey(p, address);
+		breakpoints_.push_back(b);
+		return b.id;
+	}
+
+	int Session::addWatchpoint(uint32_t address, uint32_t length, Access access, unsigned processors)
+	{
+		const unsigned sh2s = (1u << static_cast<int>(Processor::Master)) | (1u << static_cast<int>(Processor::Slave));
+		if(length == 0) throw DebugError("a watchpoint's length is at least 1 byte");
+		if(processors == 0 || (processors & ~sh2s)) throw DebugError("a watchpoint watches the SH-2s' accesses: master, slave or both");
+		Watchpoint w;
+		w.id = nextId_++;
+		w.address = sh2Key(address);
+		w.length = length;
+		w.access = access;
+		w.processors = processors;
+		watchpoints_.push_back(w);
+		return w.id;
+	}
+
+	bool Session::removeBreakpoint(int id)
+	{
+		const auto at = std::find_if(breakpoints_.begin(), breakpoints_.end(), [id](const Breakpoint& b) { return b.id == id; });
+		if(at == breakpoints_.end()) return false;
+		breakpoints_.erase(at);
+		return true;
+	}
+
+	bool Session::removeWatchpoint(int id)
+	{
+		const auto at = std::find_if(watchpoints_.begin(), watchpoints_.end(), [id](const Watchpoint& w) { return w.id == id; });
+		if(at == watchpoints_.end()) return false;
+		watchpoints_.erase(at);
+		// A hit met and not yet stopped at goes with it.
+		if(core_) core_->watchPending[0] = core_->watchPending[1] = false;
+		return true;
+	}
+
+	void Session::setInput(int port, const Controller& controller)
+	{
+		requireLoaded();
+		if(port < 0 || port >= SMPC_PORTS) throw DebugError("the SMPC has ports 0 and 1 (its ports 1 and 2)");
+		bus.ports[port] = controller;
+		// No frame says when it came, so no run from a state makes it again: the history begins anew (#10).
+		inputsSet_++;
+	}
+
+	void Session::scheduleInput(const InputChange& change)
+	{
+		if(change.port < 0 || change.port >= SMPC_PORTS) throw DebugError("the SMPC has ports 0 and 1 (its ports 1 and 2)");
+		// The frames that began are gone: a change for one would never be applied.
+		const int64_t first = framesEmulated + (last_.inFrame ? 1 : 0);
+		if(loaded_ && change.frame < first) throw DebugError("frame " + std::to_string(change.frame) + " has begun: the first a change can be set before is " + std::to_string(first));
+		inputs_.push_back(change);
+		// States past it are of a run without it (they are there after a step back): a run from them isn't this one.
+		while(!snapshots_.empty() && snapshots_.back().frame > change.frame) snapshots_.pop_back();
+	}
+
+	std::vector<uint8_t> Session::saveState()
+	{
+		requireLoaded();
+		if(last_.inFrame) throw DebugError("a state is taken between two frames, and a stop holds this one: run 1 ends it");
+		return machine::saveState();
+	}
+
+	void Session::loadState(const std::vector<uint8_t>& bytes)
+	{
+		requireLoaded();
+		finishFrame();
+		try { machine::loadState(bytes); }
+		catch(const StateError& e) { throw DebugError(std::string("state: ") + e.what()); }
+		fault_.clear();
+		last_ = Stop();
+		paused_ = true;
+		clearHistory();
+	}
+
+	// ============================================================================
+	//   TIME TRAVEL (#10)
+	// ============================================================================
+	void Session::clearHistory()
+	{
+		snapshots_.clear();
+		historyWrites_ = writesMade();
+		historyInputs_ = inputsSet_;
+	}
+
+	void Session::checkHistory()
+	{
+		if(writesMade() != historyWrites_ || inputsSet_ != historyInputs_) clearHistory();
+	}
+
+	namespace
+	{
+		// Deflate's fastest level: a 10 MB state comes to 1-19 % of its size (measured on the SDK's stream and mic3d
+		// discs, Sonic R and Daytona USA, docs/decisions.md).
+		constexpr int HISTORY_LEVEL = MZ_BEST_SPEED;
+
+		std::vector<uint8_t> deflateState(const std::vector<uint8_t>& bytes, int64_t frame)
+		{
+			mz_ulong packedSize = mz_compressBound(static_cast<mz_ulong>(bytes.size()));
+			std::vector<uint8_t> packed(packedSize);
+			if(mz_compress2(packed.data(), &packedSize, bytes.data(), static_cast<mz_ulong>(bytes.size()), HISTORY_LEVEL) != MZ_OK)
+				throw DebugError("the history could not deflate frame " + std::to_string(frame) + "'s state");
+			packed.resize(packedSize);
+			packed.shrink_to_fit();
+			return packed;
+		}
+	}
+
+	// On the core thread, at a frame's start (Core::runFrames), while the session's thread waits for it.
+	void Session::takeSnapshot()
+	{
+		if(!snapshots_.empty() && framesEmulated < snapshots_.back().frame + historyInterval_) return;
+		Snapshot taken;
+		taken.frame = framesEmulated;
+		auto bytes = std::make_shared<const std::vector<uint8_t>>(machine::saveState());
+		taken.size = bytes->size();
+		// Deflated beside the frames, from the copy: the machine goes on meanwhile (docs/decisions.md has the times).
+		const int64_t frame = framesEmulated;
+		taken.packed = std::async(std::launch::async, [bytes, frame] { return deflateState(*bytes, frame); }).share();
+		snapshots_.push_back(std::move(taken));
+		while(snapshots_.size() > historyKeep_) snapshots_.pop_front();
+	}
+
+	void Session::setHistory(int64_t interval, size_t keep)
+	{
+		if(interval < 0) throw DebugError("the history's interval is a number of frames, 0 to turn it off");
+		if(interval > 0 && keep == 0) throw DebugError("the history keeps one state at least");
+		const bool wasOn = historyInterval_ > 0;
+		historyInterval_ = interval;
+		historyKeep_ = interval > 0 ? keep : 0;
+		if(!interval || !wasOn) clearHistory();
+		while(snapshots_.size() > historyKeep_) snapshots_.pop_front();
+	}
+
+	Session::History Session::history() const
+	{
+		History h;
+		h.interval = historyInterval_;
+		h.keep = historyKeep_;
+		h.states = snapshots_.size();
+		for(const Snapshot& taken : snapshots_) h.bytes += taken.packed.get().size();
+		if(!snapshots_.empty())
+		{
+			h.first = snapshots_.front().frame;
+			h.last = snapshots_.back().frame;
+			h.stateBytes = snapshots_.back().size;
+		}
+		return h;
+	}
+
+	Stop Session::seek(int64_t frame, int processor, uint64_t count)
+	{
+		const Snapshot* from = nullptr;
+		for(const Snapshot& taken : snapshots_)
+			if(taken.frame <= frame) from = &taken;
+		if(!from)
+		{
+			if(snapshots_.empty()) throw DebugError("the history holds no state yet: it begins at a frame's start, and again after a write, an input set now or a state loaded");
+			throw DebugError("the history reaches back to frame " + std::to_string(snapshots_.front().frame) + "'s start: frame " + std::to_string(frame) + " is before it");
+		}
+		std::vector<uint8_t> bytes(from->size);
+		mz_ulong size = static_cast<mz_ulong>(bytes.size());
+		const std::vector<uint8_t>& packed = from->packed.get();
+		if(mz_uncompress(bytes.data(), &size, packed.data(), static_cast<mz_ulong>(packed.size())) != MZ_OK || size != bytes.size())
+			throw DebugError("the history's state of frame " + std::to_string(from->frame) + " does not inflate");
+		finishFrame();
+		replaying_ = true;
+		struct Replay { bool& on; ~Replay() { on = false; } } replay{ replaying_ };
+		try { machine::loadState(bytes); }
+		catch(const StateError& e) { throw DebugError(std::string("state: ") + e.what()); }
+		fault_.clear();
+		last_ = Stop();
+		frameHeld = false;
+		if(frame > from->frame) go(frame - from->frame, -1, false, true);
+		if(processor < 0 || count == 0) return last_;
+		const Stop at = go(1, -1, false, true, processor, count);
+		// The run from the state is the run that was made, or the machine is not deterministic: a member the state
+		// misses, found by bisecting frames from here (tests/debug/rewind.py), never covered.
+		if(!at.inFrame)
+			throw DebugError("the run from frame " + std::to_string(from->frame) + "'s state ended frame " + std::to_string(frame)
+				+ " before " + processorName(static_cast<Processor>(processor)) + " made count " + std::to_string(count) + ": the replay is not the run (#10)");
+		return at;
+	}
+
+	uint64_t Session::countOfFrame(int64_t frame, Processor p)
+	{
+		seek(frame, -1, 0);
+		replaying_ = true;
+		struct Replay { bool& on; ~Replay() { on = false; } } replay{ replaying_ };
+		// A seek that never arrives counts the whole frame.
+		go(1, -1, false, true, static_cast<int>(p), UINT64_MAX);
+		return core_->count[static_cast<int>(p)];
+	}
+
+	Stop Session::stepBack(Processor p, int64_t limit)
+	{
+		requireLoaded();
+		if(historyInterval_ <= 0) throw DebugError("the history is off: setHistory turns it on (MCP: history)");
+		checkHistory();
+		const int i = static_cast<int>(p);
+		const bool sh2 = p == Processor::Master || p == Processor::Slave;
+		int64_t frame = framesEmulated;
+		uint64_t ran = 0;
+		if(last_.inFrame)
+		{
+			if(!core_ || !core_->countsValid)
+				throw DebugError("this frame's instructions weren't counted from its start (the history was turned on, or the run's stops changed, inside it): step back a frame first");
+			ran = core_->count[i];
+			// Held at the 68000's or the DSP's own hook, before the instruction there: that one hasn't run.
+			if(!sh2 && ran > 0 && last_.processor == p && (last_.kind == StopKind::Step || last_.kind == StopKind::Breakpoint)) ran--;
+		}
+		for(int64_t back = 0; ran == 0; back++)
+		{
+			if(back >= limit) throw DebugError(std::string(processorName(p)) + " ran no instruction in the " + std::to_string(limit) + " frames before");
+			if(--frame < 0) throw DebugError(std::string(processorName(p)) + " ran no instruction since the power-on");
+			ran = countOfFrame(frame, p);
+		}
+		// Undo instruction `ran`: an SH-2 stands right after the one before it (or at the frame's start when it was the
+		// first), where a step that ran it started; the 68000 and the DSP at their hook before it, where theirs did.
+		return seek(frame, i, sh2 ? ran - 1 : ran);
+	}
+
+	Stop Session::stepBackFrame()
+	{
+		requireLoaded();
+		if(historyInterval_ <= 0) throw DebugError("the history is off: setHistory turns it on (MCP: history)");
+		checkHistory();
+		const int64_t frame = last_.inFrame ? framesEmulated : framesEmulated - 1;
+		if(frame < 0) throw DebugError("frame 0 starts at the power-on: there is no frame before it");
+		return seek(frame, -1, 0);
 	}
 }
 }

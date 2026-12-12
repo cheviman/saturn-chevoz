@@ -1,9 +1,11 @@
 /**
  *    Name:         machine.cpp
  *    Description:  The emulated console as one machine (machine.h), moved out of headless.cpp as it was (#261).
- *    Version:      0.4.9
+ *    Version:      0.4.13
  *    Created:      29-11-2026
- *    Modified:     09-12-2026 (#485: the sound side on the 68000's own clock, its samples where that clock puts them)
+ *    Modified:     12-12-2026 (#631: a SYSRES keeps OREG31, its code, for the boot ROM it starts; #650: and the SCSP's and SCU DSP's hooks;
+ *                  0.4.12: #632, a path that is neither a disc nor a folder is refused, not taken as its folder;
+ *                  0.4.13: #447, the debugging core's frame hooks)
  *    Author:       Sebastian Toyos
  */
 
@@ -50,6 +52,7 @@ namespace machine
 	std::unique_ptr<CdReader> reader;     // the disc must outlive the run
 	std::unique_ptr<Cartridge> cart;      // same for the cartridge (bus.putCartridge keeps a pointer)
 	int64_t framesEmulated = 0;
+	FrameHooks* frameHooks = nullptr;
 
 	static const int32_t HISTORY_PC_SIZE = 64;
 	static std::vector<int32_t> pcHistory(HISTORY_PC_SIZE, 0);
@@ -139,11 +142,17 @@ namespace machine
 				const int32_t jump = cpu->runDry(static_cast<int32_t>(n - masterAhead - spentM));
 				if(jump > 0){ spentM += jump; continue; }
 			}
+			if(frameHooks) frameHooks->sh2Before(*cpu);
 			pcHistory[historyPcWritten++ & (HISTORY_PC_SIZE - 1)] = static_cast<int32_t>(cpu->pc);
 			int64_t before = cpu->cycles;
-			cpu->step();
+			const uint32_t pcBefore = cpu->pc;
+			// step() returns 1 for a cycle spent asleep or in a proven idle loop too: an instruction ran when the PC
+			// moved, or when the CPU wasn't resting both before and after the step.
+			const bool resting = cpu->sleeping || cpu->idle;
+			const int32_t ran = cpu->step();
 			int64_t d = cpu->cycles - before;
 			spentM += d > 0 ? d : 1;
+			if(frameHooks) frameHooks->sh2After(*cpu, cpu->pc != pcBefore || (ran == 1 && !(resting && (cpu->sleeping || cpu->idle))));
 			// An event the step put inside the segment cuts it there (#326); the slave and the chips run the same cut.
 			if(bus.segmentCut)
 			{
@@ -169,10 +178,14 @@ namespace machine
 					const int32_t jump = cpuSlave->runDry(static_cast<int32_t>(targetS - spentS));
 					if(jump > 0){ spentS += jump; continue; }
 				}
+				if(frameHooks) frameHooks->sh2Before(*cpuSlave);
 				int64_t before = cpuSlave->cycles;
-				cpuSlave->step();
+				const uint32_t pcBefore = cpuSlave->pc;
+				const bool resting = cpuSlave->sleeping || cpuSlave->idle;
+				const int32_t ran = cpuSlave->step();
 				int64_t d = cpuSlave->cycles - before;
 				spentS += d > 0 ? d : 1;
+				if(frameHooks) frameHooks->sh2After(*cpuSlave, cpuSlave->pc != pcBefore || (ran == 1 && !(resting && (cpuSlave->sleeping || cpuSlave->idle))));
 			}
 			slaveAhead = std::max<int64_t>(0, spentS - targetS);
 			cpuSlave->busSegmentEnd();
@@ -263,6 +276,15 @@ namespace machine
 	// reach goes over: the backup RAM; the SMPC's SMEM and clock, which its battery holds and only a cold reset
 	// clears (p.44); the boot ROM, the region, the disc, the cartridge and the controllers, which are the board and
 	// what is plugged into it; and the harness's own switches.
+	// OREG31 goes over too, holding the command's code, 0DH (#631). It is SYSRES's result parameter (p.29), and SYSRES
+	// is a type A command, whose flow ends with the master in an endless loop waiting for the exception (Table 2.4,
+	// p.13; Figure 2.1, p.14): the result is read by what the exception starts, here the boot ROM at the power-on
+	// vector. The SMPC gives the reset and doesn't take it: SYSRES is one of its outputs (Figure 1.1, p.2). The
+	// Japanese boot ROM 1.003 counts on it: at its reset vector it issues SYSRES and waits in that loop unless OREG31
+	// reads 0DH or F0H, so a SYSRES that cleared OREG31 reset the console every 100 ms for good.
+	//? Whether the SMPC's other registers (OREG0-30, the IREGs, the parallel I/O's settings) keep what they held is
+	//? not stated: they are built as power-on builds them. What OREG31 reads at a cold power-on, and what F0H stands
+	//? for, is not stated either: 0 here, so that ROM resets the console once, 100 ms after power-on, and goes on.
 	//? A RAM cartridge loses its contents ("None of the memory"); a backup cartridge keeps them, its memory being
 	//? the cartridge's own and non-volatile, which p.29 doesn't speak of.
 	//? What the console's RAMs read after it is not measured: zeros, the native's power on.
@@ -272,6 +294,7 @@ namespace machine
 		const auto backupRam = std::make_unique<decltype(bus.backupRam)>(bus.backupRam);
 		const bool backupDirty = bus.backupDirty;
 		const auto smem = bus.smpcSmem;
+		const uint8_t oreg31 = bus.smpc[SystemBus::SMPC_OREG31_AT];
 		const int64_t rtcMs = bus.rtcMs;
 		const double rtcRemainderMs = bus.rtcRemainderMs;
 		const uint8_t areaCode = bus.areaCode;
@@ -284,6 +307,17 @@ namespace machine
 		const bool slaveTrace = cpuSlave->traceEvents, slaveTracing = cpuSlave->tracing;
 		const auto sciOut = cpu->sciOut;
 		const auto slaveSciOut = cpuSlave->sciOut;
+		// The SCSP's and the SCU DSP's hooks (--scsp-keys, --scu-dsp-trace, --scu-dsp-break) are the harness's too: the
+		// bus is built anew with both engines, so they go over to the new ones. Each is given the engine that calls it,
+		// so none reads the old one (#650: before, everything after 1.003's SYSRES at power-on went unlogged).
+		const auto keyHook = bus.scspEngine->keyHook;
+		const auto setHook = bus.scspEngine->setHook;
+		const auto endHook = bus.scspEngine->endHook;
+		const auto stepHook = bus.scuDsp->stepHook;
+		// The SCSP's sample count is the index of --audio's next sample (#200), which --scsp-keys's lines carry: the new
+		// engine goes on from the samples drained so far. The ones the old engine made since the last drain go with it.
+		// (Before #650 the count started again at 0: 1.003's keys came ~3,700 samples early against its WAV.)
+		const uint64_t audioOut = bus.scspEngine->pushed - static_cast<uint64_t>(bus.scspEngine->samplesAvailable());
 
 		composer.invalidate();   // as vdpPowerOn: a frame in hand is composed to its end (#441)
 		m68k.reset();
@@ -306,6 +340,7 @@ namespace machine
 		bus.backupRam = *backupRam;
 		bus.backupDirty = backupDirty;
 		bus.smpcSmem = smem;
+		bus.smpc[SystemBus::SMPC_OREG31_AT] = oreg31;
 		bus.rtcMs = rtcMs;
 		bus.rtcRemainderMs = rtcRemainderMs;
 		bus.areaCode = areaCode;
@@ -316,6 +351,11 @@ namespace machine
 		bus.logging = logging;
 		bus.traceEvents = busTrace;
 		bus._mmioUnknown = unknown;
+		bus.scspEngine->keyHook = keyHook;
+		bus.scspEngine->setHook = setHook;
+		bus.scspEngine->endHook = endHook;
+		bus.scuDsp->stepHook = stepHook;
+		bus.scspEngine->pushed = audioOut;
 
 		wireChips();
 		reset();
@@ -407,6 +447,7 @@ namespace machine
 				// hblankIn(): what an HBlank-IN interrupt or DMA writes lands on the next line.
 				vdp2->latchRotationLine(line - (fieldLines - static_cast<int32_t>(bus.linesVisibleTv())));
 				bus.hblankIn(line);
+				if(frameHooks) frameHooks->lineBegun(line);
 				break;
 			}
 			case EV_VBLANK_OUT:
@@ -562,6 +603,15 @@ namespace machine
 		return e;
 	}
 
+	DiscFile discFileOf(const std::string& path)
+	{
+		const std::string ext = lowerExt(fs::path(path));
+		if(ext == ".cue") return DiscFile::CUE;
+		if(ext == ".chd") return DiscFile::CHD;
+		if(ext == ".iso" || ext == ".bin" || ext == ".img") return DiscFile::IMAGE;
+		return DiscFile::NONE;
+	}
+
 	// The cartridge --cart puts in the slot instead of the one the disc's serial asks for (headless.mjs's choice).
 	int cartOverride = CART_BY_SERIAL;
 	// --unformatted (#150): the backup memories start as nothing has formatted them, so the format is the BIOS's own
@@ -707,6 +757,18 @@ namespace machine
 		// threw "ENOTDIR: not a directory" and NO probe could mount it (26-07-2026,
 		// Sebas asked for all the Japanese games to boot). With a file we work
 		// on its containing folder, which is where the .bin files the cue references live.
+		// A path that is neither a folder nor one of those files is refused with the reason (#632). Its folder used to be
+		// taken as the disc's, so `--disc hello.elf` or a text file mounted the first .cue beside it and said nothing,
+		// and so did a folder's name mistyped: its parent's first .cue.
+		const DiscFile kind = discFileOf(path);
+		std::error_code statusError;
+		const fs::file_status status = fs::status(path, statusError);
+		if(kind == DiscFile::NONE && !fs::is_directory(status))
+		{
+			if(status.type() == fs::file_type::not_found) throw DiscError(path + ": no such file or folder");
+			if(!fs::exists(status)) throw DiscError("can't read " + path + ": " + statusError.message());
+			throw DiscError(path + ": neither a disc image (.cue, .chd, .iso, .bin or .img) nor a folder");
+		}
 		fs::path folder = path;
 		std::error_code listError;
 		// An error here (the path doesn't exist, no permission) reads as "not a folder": the listing below says it.
@@ -736,19 +798,19 @@ namespace machine
 		std::string chdName;
 		std::string looseName;
 		const bool givenFile = path != folder.string();
-		const std::string givenExt = givenFile ? lowerExt(fs::path(path)) : std::string();
-		if(givenExt == ".cue")
+		const DiscFile givenKind = givenFile ? kind : DiscFile::NONE;
+		if(givenKind == DiscFile::CUE)
 			cueName = fs::path(path).filename().string();
-		else if(givenExt == ".chd")
+		else if(givenKind == DiscFile::CHD)
 			chdName = fs::path(path).filename().string();
-		else if(givenExt == ".iso" || givenExt == ".bin" || givenExt == ".img")
+		else if(givenKind == DiscFile::IMAGE)
 		{
 			// The image given, not the folder's first cue or image, which ran another game than the one the gallery
 			// was asked for (#263; tests/app/library.cpp). A track of a cue is that cue's disc, its audio included.
 			looseName = fs::path(path).filename().string();
 			for(const auto& f : files)
 			{
-				if(lowerExt(fs::path(f)) != ".cue") continue;
+				if(discFileOf(f) != DiscFile::CUE) continue;
 				std::ifstream cueFile(folder / f, std::ios::binary);
 				std::stringstream buffer;
 				buffer << cueFile.rdbuf();
@@ -764,14 +826,14 @@ namespace machine
 		else
 		{
 			for(const auto& f : files)
-				if(lowerExt(fs::path(f)) == ".cue")
+				if(discFileOf(f) == DiscFile::CUE)
 				{
 					cueName = f;
 					break;
 				}
 			if(cueName.empty())
 				for(const auto& f : files)
-					if(lowerExt(fs::path(f)) == ".chd")
+					if(discFileOf(f) == DiscFile::CHD)
 					{
 						chdName = f;
 						break;
@@ -839,8 +901,7 @@ namespace machine
 			std::string loose = looseName;
 			if(loose.empty()) for(const auto& f : files)
 			{
-				const auto ext = lowerExt(fs::path(f));
-				if(ext == ".iso" || ext == ".bin" || ext == ".img")
+				if(discFileOf(f) == DiscFile::IMAGE)
 				{
 					loose = f;
 					break;

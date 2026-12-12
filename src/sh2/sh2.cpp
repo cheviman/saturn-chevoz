@@ -2,9 +2,9 @@
  *    Name:         sh2.cpp
  *    Description:  The SH-2, ported line for line from htmlsaturn's sh2.js (comments kept). Its instructions'
  *                  code is in sh2-ops.h, one handler each, which execute() dispatches to (#56).
- *    Version:      0.2.18
+ *    Version:      0.2.19
  *    Created:      16-11-2026
- *    Modified:     08-12-2026
+ *    Modified:     12-12-2026 (0.2.19: #447, accessHook)
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2-ops.h"
@@ -1916,18 +1916,20 @@ void Sh2::busSegmentEnd()
 // Each access first checks table 4.6 (p. 71, accessErrs): the error waits for the instruction's end
 // (_addressError) and the access goes on. Writes to the synchronous DRAM mode space never err (note 1).
 //ok, 22-11-2026 (#72)
-uint8_t Sh2::readByte(uint32_t addr)  { if(this->aeNext) this->_aeNextAccess(); if(this->ubc.data) return static_cast<uint8_t>(this->_ubcRead(addr, 1)); if(accessErrs(addr, 1)) this->_addressError(addr, 1, "byte read", this->_aeLate(addr, 1, false)); if(this->isInternalReg(addr)){ if(this->_isInternalCounter(addr)) this->readInternalReg = true; return this->readInternal(addr, 1) & 0xFF; }   return static_cast<uint8_t>(this->_memRead(addr, 1)); }
-uint16_t Sh2::readWord(uint32_t addr)  { if(this->aeNext) this->_aeNextAccess(); if(this->ubc.data) return static_cast<uint16_t>(this->_ubcRead(addr, 2)); if(accessErrs(addr, 2)) this->_addressError(addr, 2, "word read", this->_aeLate(addr, 2, false)); if(this->isInternalReg(addr)){ if(this->_isInternalCounter(addr)) this->readInternalReg = true; return this->readInternal(addr, 2) & 0xFFFF; } return static_cast<uint16_t>(this->_memRead(addr, 2)); }
-uint32_t Sh2::readLong(uint32_t addr)  { if(this->aeNext) this->_aeNextAccess(); if(this->ubc.data) return this->_ubcRead(addr, 4); if(accessErrs(addr, 4)) this->_addressError(addr, 4, "longword read", this->_aeLate(addr, 4, false)); if(this->isInternalReg(addr)){ if(this->_isInternalCounter(addr)) this->readInternalReg = true; return this->readInternal(addr, 4); }    return this->_memRead(addr, 4); }
+void (*Sh2::accessHook)(Sh2& c, uint32_t addr, uint32_t size, bool write, uint32_t value) = nullptr;
+
+uint8_t Sh2::readByte(uint32_t addr)  { if(accessHook) accessHook(*this, addr, 1, false, 0); if(this->aeNext) this->_aeNextAccess(); if(this->ubc.data) return static_cast<uint8_t>(this->_ubcRead(addr, 1)); if(accessErrs(addr, 1)) this->_addressError(addr, 1, "byte read", this->_aeLate(addr, 1, false)); if(this->isInternalReg(addr)){ if(this->_isInternalCounter(addr)) this->readInternalReg = true; return this->readInternal(addr, 1) & 0xFF; }   return static_cast<uint8_t>(this->_memRead(addr, 1)); }
+uint16_t Sh2::readWord(uint32_t addr)  { if(accessHook) accessHook(*this, addr, 2, false, 0); if(this->aeNext) this->_aeNextAccess(); if(this->ubc.data) return static_cast<uint16_t>(this->_ubcRead(addr, 2)); if(accessErrs(addr, 2)) this->_addressError(addr, 2, "word read", this->_aeLate(addr, 2, false)); if(this->isInternalReg(addr)){ if(this->_isInternalCounter(addr)) this->readInternalReg = true; return this->readInternal(addr, 2) & 0xFFFF; } return static_cast<uint16_t>(this->_memRead(addr, 2)); }
+uint32_t Sh2::readLong(uint32_t addr)  { if(accessHook) accessHook(*this, addr, 4, false, 0); if(this->aeNext) this->_aeNextAccess(); if(this->ubc.data) return this->_ubcRead(addr, 4); if(accessErrs(addr, 4)) this->_addressError(addr, 4, "longword read", this->_aeLate(addr, 4, false)); if(this->isInternalReg(addr)){ if(this->_isInternalCounter(addr)) this->readInternalReg = true; return this->readInternal(addr, 4); }    return this->_memRead(addr, 4); }
 
 // this.writeOnWrap marks that the loop pass touched memory: if it wrote, it is NOT
 // an idle loop (it moves state forward outside the registers), so it is not skipped.
 // Writes from THIS CPU write a line of its cache that holds the address (_memWrite), and those to the purge area
 // clear the mirrored line. Those from the OTHER CPU and from the DMA reach no line: that non-coherence is what
 // saves the SF Alpha's slave (see the constructor).
-void Sh2::writeByte(uint32_t addr, uint32_t value) { if(this->aeNext) this->_aeNextAccess(); if(this->ubc.data) this->_ubcCycle(addr, 1, true, false, false, value & 0xFF); if(accessErrs(addr, 1) && !isSdramMode(addr)) this->_addressError(addr, 1, "byte write", this->_aeLate(addr, 1, true)); this->writeOnWrap = true; if(this->isInternalReg(addr)) this->writeInternal(addr, value, 1); else this->_memWrite(addr, value & 0xFF, 1); }
-void Sh2::writeWord(uint32_t addr, uint32_t value) { if(this->aeNext) this->_aeNextAccess(); if(this->ubc.data) this->_ubcCycle(addr, 2, true, false, false, value & 0xFFFF); if(accessErrs(addr, 2) && !isSdramMode(addr)) this->_addressError(addr, 2, "word write", this->_aeLate(addr, 2, true)); this->writeOnWrap = true; if(this->isInternalReg(addr)) this->writeInternal(addr, value, 2); else this->_memWrite(addr, value & 0xFFFF, 2); }
-void Sh2::writeLong(uint32_t addr, uint32_t value) { if(this->aeNext) this->_aeNextAccess(); if(this->ubc.data) this->_ubcCycle(addr, 4, true, false, false, value); if(accessErrs(addr, 4) && !isSdramMode(addr)) this->_addressError(addr, 4, "longword write", this->_aeLate(addr, 4, true)); this->writeOnWrap = true; if(this->isInternalReg(addr)) this->writeInternal(addr, value, 4); else this->_memWrite(addr, value, 4); }
+void Sh2::writeByte(uint32_t addr, uint32_t value) { if(accessHook) accessHook(*this, addr, 1, true, value); if(this->aeNext) this->_aeNextAccess(); if(this->ubc.data) this->_ubcCycle(addr, 1, true, false, false, value & 0xFF); if(accessErrs(addr, 1) && !isSdramMode(addr)) this->_addressError(addr, 1, "byte write", this->_aeLate(addr, 1, true)); this->writeOnWrap = true; if(this->isInternalReg(addr)) this->writeInternal(addr, value, 1); else this->_memWrite(addr, value & 0xFF, 1); }
+void Sh2::writeWord(uint32_t addr, uint32_t value) { if(accessHook) accessHook(*this, addr, 2, true, value); if(this->aeNext) this->_aeNextAccess(); if(this->ubc.data) this->_ubcCycle(addr, 2, true, false, false, value & 0xFFFF); if(accessErrs(addr, 2) && !isSdramMode(addr)) this->_addressError(addr, 2, "word write", this->_aeLate(addr, 2, true)); this->writeOnWrap = true; if(this->isInternalReg(addr)) this->writeInternal(addr, value, 2); else this->_memWrite(addr, value & 0xFFFF, 2); }
+void Sh2::writeLong(uint32_t addr, uint32_t value) { if(accessHook) accessHook(*this, addr, 4, true, value); if(this->aeNext) this->_aeNextAccess(); if(this->ubc.data) this->_ubcCycle(addr, 4, true, false, false, value); if(accessErrs(addr, 4) && !isSdramMode(addr)) this->_addressError(addr, 4, "longword write", this->_aeLate(addr, 4, true)); this->writeOnWrap = true; if(this->isInternalReg(addr)) this->writeInternal(addr, value, 4); else this->_memWrite(addr, value, 4); }
 
 // The SCI's registers (offsets from H'FFFFFE00) and the bits the transmitter uses: SH7604 hardware
 // manual, section 13.2, table 13.2 (p. 335) for the addresses, 13.2.5 SMR (p. 336), 13.2.6 SCR

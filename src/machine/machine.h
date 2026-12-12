@@ -2,9 +2,10 @@
  *    Name:         machine.h
  *    Description:  The emulated console as one machine: its chips, the frame loop, the BIOS and the disc loader, shared
  *                  by chevoz_headless and chevoz's window (#261: one loader, not two).
- *    Version:      0.4.14
+ *    Version:      0.4.16
  *    Created:      29-11-2026
- *    Modified:     10-12-2026 (#485: STATE_VERSION 32; #469, #470: 33 and 34; #643, #644: 35; #645-#647: 36)
+ *    Modified:     12-12-2026 (#485: STATE_VERSION 32; #469, #470: 33 and 34; #643, #644: 35; #645-#647: 36;
+ *                  0.4.15: #632, discFileOf; 0.4.16: #447, frameHooks)
  *    Author:       Sebastian Toyos
  */
 #pragma once
@@ -90,6 +91,23 @@ namespace machine
 	// high-level CD block, the default. The caller's setting, as cartOverride: build() makes the board from it.
 	extern std::vector<uint8_t> cdblockFirmware;
 
+	// The debugging core's view inside a frame (#447): the frame loop calls these at the points a debugger stops at,
+	// so a stop needs no copy of the loop. Null when nobody debugs, and the caller's setting as scspSampleGrain: not
+	// machine state, powerOff leaves it. They observe: what they do mustn't change the machine (debug/debugger.cpp
+	// blocks the core's thread in them, and the frame goes on from where it stood).
+	struct FrameHooks
+	{
+		virtual ~FrameHooks() = default;
+		// Before an SH-2 runs a step() of stepsBlock: its PC is the instruction it is about to run.
+		virtual void sh2Before(Sh2& c) = 0;
+		// After that step(); `executed`: an instruction ran or an exception was entered (the PC moved). False when the
+		// step only let time pass (SLEEP, a write buffer's wait).
+		virtual void sh2After(Sh2& c, bool executed) = 0;
+		// After an H-Blank-IN is dispatched: `line` is the line it began, plan.nextLine()'s.
+		virtual void lineBegun(int32_t line) = 0;
+	};
+	extern FrameHooks* frameHooks;
+
 	const RegionInfo& currentRegion();
 	// Wires the chips as a console, before applyBios. A machine built before in this process is powered off first
 	// (powerOff), so every power-on starts from the state a fresh process starts from (#332).
@@ -106,7 +124,12 @@ namespace machine
 	void applyBios(const std::string& name, const uint8_t* data, size_t size);
 	bool readBackupImage(const std::string& path, uint8_t* dest, size_t size, bool& loaded, std::string& error);
 	bool writeBackupImage(const std::string& path, const uint8_t* data, size_t size);
-	// A folder, a disc folder or a loose .cue/.chd/.iso/.bin/.img, mounted on the bus with its cartridge. Throws DiscError.
+	// What a loose file is to the loader, by its extension in any case: a cue, a CHD, an image (.iso, .bin or .img), or
+	// none of them (#632). The debugging core's load (#448) takes its files by the same list.
+	enum class DiscFile { NONE, CUE, CHD, IMAGE };
+	DiscFile discFileOf(const std::string& path);
+	// A folder, a disc folder or a loose .cue/.chd/.iso/.bin/.img, mounted on the bus with its cartridge. Throws DiscError,
+	// also for a path that is neither (#632): a file of another kind, or nothing there.
 	std::unique_ptr<CdReader> loadDiscFromCue(const std::string& path);
 	// What the gallery (#263) reads of a disc without mounting it: track 1's first PEEK_SECTORS sectors, enough for
 	// the IP.BIN in sector 0 (CdReader::info()) and the ISO 9660 volume descriptor in sector 16 (rootDir), at the
