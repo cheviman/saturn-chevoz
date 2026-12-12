@@ -890,10 +890,10 @@ namespace debug
 		const bool canStop = looks && (sh2Breaks || m68kBreaks || dspBreaks || watches || stepWhat >= 0 || line);
 		const bool counting = seekWhat >= 0 || (historyInterval_ > 0 && canStop);
 		frameHooks = counting || (looks && (sh2Breaks || watches || stepsSh2 || line)) ? core_.get() : nullptr;
-		Sh2::accessHook = looks && watches ? [](Sh2& c2, uint32_t a, uint32_t size, bool write, uint32_t value) {
+		Sh2::accessHook = looks && watches ? +[](Sh2& c2, uint32_t a, uint32_t size, bool write, uint32_t value) {
 			if(activeCore) activeCore->access(c2, a, size, write, value);
 		} : nullptr;
-		M68kCore::instructionHook = counting || (looks && (m68kBreaks || stepWhat == static_cast<int>(Processor::M68k))) ? [](M68kCore& k) {
+		M68kCore::instructionHook = counting || (looks && (m68kBreaks || stepWhat == static_cast<int>(Processor::M68k))) ? +[](M68kCore& k) {
 			if(activeCore) activeCore->beforeInstruction(Processor::M68k, k.regs.pc);
 		} : nullptr;
 		// The DSP's hook (#49) is a member of the engine, which a SYSRES builds anew and hands it to (machine.cpp).
