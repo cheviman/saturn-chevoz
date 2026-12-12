@@ -212,7 +212,8 @@ None of them changes the emulated state: they act on how the frame is composed f
 - **`registers` and `write_register` serve the 68000 and the SCU DSP too** (#447), each in a fixed order
   (`debug::registerLayout`): gdb's for the SH-2 and the 68000.
 - **`input`** sets a controller on an SMPC port, now or before a given frame (#447); **`save_state` and `load_state`**
-  are the window's save states, in files (#447).
+  are the window's save states, in files (#447); `save_state` writes only a new file ending in `.state`, as
+  `screenshot` writes only a new `.png`.
 
 ## 11. htmlsaturn's hooks the port keeps
 

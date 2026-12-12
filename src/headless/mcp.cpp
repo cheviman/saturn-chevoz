@@ -1026,8 +1026,14 @@ namespace
 		const Json* pf = saturn::jsonMember(args, "file");
 		if (!pf || pf->type != Json::STRING || pf->s.empty())
 			return toolError("save_state: file must be a path");
-		// As screenshot's: a path from a client that may have the tool allowed without asking never replaces a file.
+		// As screenshot's: a path from a client that may have the tool allowed without asking is only a new .state (the
+		// window's slots' extension, app/state_slots.cpp), so a state never replaces a file nor makes one of another kind.
 		const std::filesystem::path path = std::filesystem::u8path(pf->s);
+		std::string extension = path.extension().u8string();
+		std::transform(extension.begin(), extension.end(), extension.begin(),
+			[](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+		if (extension != ".state")
+			return toolError("save_state: file must end in .state: " + pf->s);
 		std::error_code ignored;
 		if (std::filesystem::exists(std::filesystem::symlink_status(path, ignored)))
 			return toolError("save_state: file already exists: " + pf->s);
@@ -1198,7 +1204,7 @@ namespace
 		addTool("remove_point", "Remove a breakpoint or a watchpoint by its id. Answers the ones left.", removeSchema);
 		addTool("list_points", "The breakpoints and the watchpoints, with the stops each made.", emptySchema);
 		addTool("input", "Set a controller on an SMPC port, as the program reads it. port: 1 or 2. kind: pad (default), pad3d, wheel, mouse, keyboard, mission, mission6, md3, md6, gun, 6p or none. pressed: button names (up, down, left, right, start, a, b, c, x, y, z, l, r; mode for the Mega Drive pad); the others are released. ax, ay, az, ar, al, bx, by, bz, wheel: the axes, 0-255. frame: set it before that frame begins instead of now.", inputSchema);
-		addTool("save_state", "Save the whole machine into a new file (the window's save state). Only between two frames: inside one held by a stop, step a frame first.", fileSchema);
+		addTool("save_state", "Save the whole machine into a new file, which must end in .state and not exist yet (the window's save state). Only between two frames: inside one held by a stop, step a frame first.", fileSchema);
 		addTool("load_state", "Load a save state saved with this build, disc and BIOS. A frame held by a stop is run to its end first.", fileSchema);
 		addTool("screenshot", "The frame as the console would output it now, as a PNG image. file: also write the PNG to this path, which must end in .png and not exist yet.", shotSchema);
 		addTool("propose_issue", "Something is missing or fails (a function, a tool, an emulator feature): write it as an issue instead of working around it. title and milestone (one line each; milestones: Emulator, SDK, ...), needed: what was needed, where: where it came up (file, port, sample), done_when: how to tell it is done. The emulator's evidence goes with it: both SH-2s' registers and last PCs, a screenshot, and the memory ranges of dump. Written to a new folder (body.md and the files); file: true also files it with GitHub's CLI, when the server was started for it. cpu: whose own areas a dump reads.", proposeSchema);

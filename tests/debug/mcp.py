@@ -553,6 +553,11 @@ def check_debugging(headless, work, bios, disc, frames, synthetic, control):
 			f.write(b"not a state")
 		client.tool("load_state", {"file": bad}, fails=True)
 		check(saved(client, os.path.join(work, "kept.state")) == reference, "a file that is not a state is refused, the machine as it was")
+		other = os.path.join(work, "kept.bin")
+		if os.path.exists(other):
+			os.remove(other)
+		client.tool("save_state", {"file": other}, fails=True)
+		check(not os.path.exists(other), "save_state into a file not ending in .state is refused and writes nothing (the control: kept.state above)")
 		for point in never:
 			client.data("remove_point", {"id": point})
 		client.tool("remove_point", {"id": never[0]}, fails=True)
