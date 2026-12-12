@@ -160,6 +160,18 @@ claude mcp add chevoz -- <path to chevoz_headless> --mcp --bios <bios file>
 `tests/debug/mcp.py` drives it as a client does, with its own boot ROM; `--bios <file> --disc <path> --frames <n>`
 runs the same checks on a game.
 
+`chevoz_headless --gdb <port> --bios <file> [--disc <disc, folder or ELF>]` serves gdb's remote protocol on that TCP
+port of 127.0.0.1 (0: the system picks one, said on stderr as `GDB: listening on 127.0.0.1:<port>`), the program held
+before its first frame; the SH-2s are threads 1 and 2 (`src/debug/gdb_stub.h`, `docs/debug-contract.md`). With the
+SDK toolchain's gdb:
+
+```
+sh2eb-elf-gdb -ex "target remote 127.0.0.1:<port>" <program.elf>
+```
+
+`tests/debug/gdb.py` (ctest `debug_gdb`, registered when the toolchain has gcc and gdb) drives it with gdb in batch
+mode over `tests/debug/gdb/target.c`, built as a boot ROM.
+
 ## How a chip is accepted
 
 1. **Against its specification**, where there is an oracle (the SH-2's, exported from htmlsaturn's

@@ -215,6 +215,24 @@ None of them changes the emulated state: they act on how the frame is composed f
   are the window's save states, in files (#447); `save_state` writes only a new file ending in `.state`, as
   `screenshot` writes only a new `.png`.
 
+### The gdb stub (`chevoz_headless --gdb <port>`, #688)
+
+- **The program is loaded and held before its first frame**; it runs when gdb says `continue`. Only 127.0.0.1 listens
+  unless `--host` names another address: whoever connects reads and writes the machine. One client; `kill` or
+  `detach` ends the process.
+- **The two SH-2s are threads 1 (master) and 2 (slave)**; a stop names the one that stopped. The other SH-2 runs while
+  one steps: both are one machine's, so gdb's scheduler-locking means nothing here. `info threads` says "off" for a
+  slave SSHON hasn't started.
+- **Registers in sh-tdep's order** (R0-R15, PC, PR, GBR, VBR, MACH, MACL, SR); the target description names the
+  architecture `sh2`, so gdb doesn't take the ELF's generic `sh`. Memory through `read_memory`'s reads, which change
+  nothing, of the thread's SH-2.
+- **`Z0` and `Z1` are one breakpoint**, on both SH-2s (the core compares the PC, it writes nothing into memory, so ROM
+  breaks as RAM does); `Z2`-`Z4` a watchpoint on both SH-2s' data accesses, reported with the address gdb set.
+- **Ctrl-C** stops a `continue` between two frames. `monitor frame`, `monitor run-to <frame>` (gdb isn't told the
+  machine ran: `maint flush register-cache` after it) and `monitor hash` (the frame's PNG and the state, FNV-1a)
+  are for tests and launch configurations; a long `run-to` sends its progress as console output, which keeps gdb
+  waiting past its `remotetimeout`.
+
 ## 11. htmlsaturn's hooks the port keeps
 
 PC history per SH-2 (`histPc`), the halt and sleep flags, idle-loop detection, the interrupt queue
