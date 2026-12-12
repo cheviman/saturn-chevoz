@@ -2,9 +2,10 @@
  *    Name:         mcp.cpp
  *    Description:  The MCP face of the debugging contract (#11): chevoz_headless --mcp speaks the Model Context
  *                  Protocol over stdio, its tools the calls of debug/debugger.h.
- *    Version:      0.1.0
+ *    Version:      0.2.0
  *    Created:      04-12-2026
- *    Modified:     09-12-2026
+ *    Modified:     12-12-2026 (0.2.0: #447, step what, write_register, breakpoints and watchpoints, input, save_state and
+ *                  load_state)
  *    Author:       Sebastian Toyos
  */
 #include "headless/mcp.h"
@@ -19,11 +20,13 @@
 #include <cerrno>
 #include <condition_variable>
 #include <cstdio>
+#include <climits>
 #include <cstring>
 #include <deque>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <mutex>
 #include <stdexcept>
 #include <string>
@@ -171,6 +174,51 @@ namespace
 		return true;
 	}
 
+	// ---------------------------------------------------------------------------------------------------------------
+	// #447: steps, breakpoints and watchpoints, every processor's registers, input and save states.
+	// ---------------------------------------------------------------------------------------------------------------
+
+	// A register's value in hex, as many digits as its bits take.
+	std::string hexBits(uint64_t value, int bits)
+	{
+		const int digits = (bits + 3) / 4;
+		char buf[17];
+		std::snprintf(buf, sizeof buf, "%0*llX", digits, static_cast<unsigned long long>(value));
+		return std::string(buf);
+	}
+
+	Json stopObject(const debug::Stop& stop)
+	{
+		Json out = saturn::jsonObject({
+			{ "kind", saturn::jsonString(debug::stopKindName(stop.kind)) },
+			{ "in_frame", saturn::jsonBool(stop.inFrame) }
+		});
+		switch (stop.kind)
+		{
+			case debug::StopKind::Step:
+			case debug::StopKind::Breakpoint:
+			case debug::StopKind::Watchpoint:
+				out.members.push_back({ "processor", saturn::jsonString(debug::processorName(stop.processor)) });
+				out.members.push_back({ "pc", saturn::jsonString(hexAddress(stop.pc)) });
+				break;
+			default:
+				break;
+		}
+		if (stop.kind == debug::StopKind::Breakpoint || stop.kind == debug::StopKind::Watchpoint)
+			out.members.push_back({ "id", saturn::jsonNumber(static_cast<double>(stop.id)) });
+		if (stop.kind == debug::StopKind::Watchpoint)
+		{
+			out.members.push_back({ "address", saturn::jsonString(hexAddress(stop.address)) });
+			out.members.push_back({ "size", saturn::jsonNumber(static_cast<double>(stop.size)) });
+			out.members.push_back({ "access", saturn::jsonString(stop.write ? "write" : "read") });
+			if (stop.write)
+				out.members.push_back({ "value", saturn::jsonString(hexBits(stop.value, static_cast<int>(stop.size) * 8)) });
+		}
+		if (stop.kind == debug::StopKind::Line)
+			out.members.push_back({ "line", saturn::jsonNumber(static_cast<double>(stop.line)) });
+		return out;
+	}
+
 	Json statusObject(const debug::Session& session)
 	{
 		Json disc = saturn::jsonObject({
@@ -184,7 +232,9 @@ namespace
 			{ "frame", saturn::jsonNumber(static_cast<double>(session.frame())) },
 			{ "disc", disc },
 			{ "writes", saturn::jsonNumber(static_cast<double>(debug::writesMade())) },
-			{ "fault", saturn::jsonString(session.fault()) }
+			{ "fault", saturn::jsonString(session.fault()) },
+			{ "in_frame", saturn::jsonBool(session.inFrame()) },
+			{ "stop", stopObject(session.lastStop()) }
 		});
 	}
 
@@ -328,21 +378,6 @@ namespace
 		}
 	}
 
-	Json toolStep(debug::Session& session)
-	{
-		if (!session.paused())
-			return toolError("step: pause first");
-		try
-		{
-			session.run(1);
-			return toolOk(saturn::writeJson(statusObject(session)));
-		}
-		catch (const std::exception& e)
-		{
-			return toolError(std::string("step: ") + e.what());
-		}
-	}
-
 	Json toolResume(debug::Session& session)
 	{
 		try
@@ -473,6 +508,8 @@ namespace
 		}
 	}
 
+	Json toolRegisterFile(const Json& args);   // the 68000's and the DSP's (#447), below
+
 	Json toolRegisters(const Json& args)
 	{
 		const Json* pc = saturn::jsonMember(args, "cpu");
@@ -483,8 +520,10 @@ namespace
 				return toolError("registers: cpu must be a string");
 			which = pc->s;
 		}
+		if (which == "m68k" || which == "scu-dsp")
+			return toolRegisterFile(args);
 		if (which != "master" && which != "slave" && which != "both")
-			return toolError("registers: cpu must be \"master\", \"slave\" or \"both\"");
+			return toolError("registers: cpu must be \"master\", \"slave\", \"both\", \"m68k\" or \"scu-dsp\"");
 		try
 		{
 			Json result = saturn::jsonObject();
@@ -661,6 +700,379 @@ namespace
 		return toolOk(saturn::writeJson(result));
 	}
 
+	// A processor argument by its name: master, slave, m68k or scu-dsp.
+	bool parseProcessor(const Json* arg, const std::string& name, debug::Processor& out, std::string& err)
+	{
+		if (!arg)
+		{
+			err = "missing " + name;
+			return false;
+		}
+		if (arg->type != Json::STRING || !debug::processorFromName(arg->s, out))
+		{
+			err = name + " must be \"master\", \"slave\", \"m68k\" or \"scu-dsp\"";
+			return false;
+		}
+		return true;
+	}
+
+	// The registers in debug::registerLayout's order, by name, each in hex as wide as the register.
+	Json registerFileObject(debug::Processor p)
+	{
+		const auto& layout = debug::registerLayout(p);
+		const std::vector<uint64_t> values = debug::readRegisterFile(p);
+		Json out = saturn::jsonObject();
+		for (size_t i = 0; i < layout.size(); i++)
+			out.members.push_back({ layout[i].name, saturn::jsonString(hexBits(values[i], layout[i].bits)) });
+		return out;
+	}
+
+	Json toolStepWhat(debug::Session& session, const Json& args)
+	{
+		std::string what = "frame";
+		if (const Json* p = saturn::jsonMember(args, "what"))
+		{
+			if (p->type != Json::STRING)
+				return toolError("step: what must be a string");
+			what = p->s;
+		}
+		int64_t limit = 60;
+		if (const Json* p = saturn::jsonMember(args, "limit"))
+		{
+			std::string err;
+			if (!parseInt(*p, "limit", limit, err))
+				return toolError("step: " + err);
+			if (limit < 1 || limit > kMaxRunFrames)
+				return toolError("step: limit must be between 1 and " + std::to_string(kMaxRunFrames));
+		}
+		debug::Processor processor = debug::Processor::Master;
+		if (what != "frame" && what != "line" && !debug::processorFromName(what, processor))
+			return toolError("step: what must be \"frame\", \"line\", \"master\", \"slave\", \"m68k\" or \"scu-dsp\"");
+		if (!session.paused())
+			return toolError("step: pause first");
+		try
+		{
+			if (what == "frame")
+				session.run(1);
+			else if (what == "line")
+				session.stepLine();
+			else
+				session.step(processor, limit);
+			return toolOk(saturn::writeJson(statusObject(session)));
+		}
+		catch (const std::exception& e)
+		{
+			return toolError(std::string("step: ") + e.what());
+		}
+	}
+
+	Json toolRegisterFile(const Json& args)
+	{
+		debug::Processor p;
+		std::string err;
+		if (!parseProcessor(saturn::jsonMember(args, "cpu"), "cpu", p, err))
+			return toolError("registers: " + err);
+		try
+		{
+			return toolOk(saturn::writeJson(saturn::jsonObject({ { debug::processorName(p), registerFileObject(p) } })));
+		}
+		catch (const std::exception& e)
+		{
+			return toolError(std::string("registers: ") + e.what());
+		}
+	}
+
+	Json toolWriteRegister(const Json& args)
+	{
+		debug::Processor p;
+		std::string err;
+		if (!parseProcessor(saturn::jsonMember(args, "cpu"), "cpu", p, err))
+			return toolError("write_register: " + err);
+		const auto& layout = debug::registerLayout(p);
+		const Json* reg = saturn::jsonMember(args, "register");
+		if (!reg)
+			return toolError("write_register: missing register");
+		size_t index = layout.size();
+		if (reg->type == Json::STRING)
+		{
+			for (size_t i = 0; i < layout.size(); i++)
+				if (reg->s == layout[i].name)
+					index = i;
+		}
+		else
+		{
+			int64_t n;
+			if (!parseInt(*reg, "register", n, err))
+				return toolError("write_register: " + err);
+			if (n < static_cast<int64_t>(layout.size()))
+				index = static_cast<size_t>(n);
+		}
+		if (index >= layout.size())
+			return toolError(std::string("write_register: ") + debug::processorName(p) + " has no such register");
+		const Json* pv = saturn::jsonMember(args, "value");
+		if (!pv || pv->type != Json::STRING)
+			return toolError("write_register: value must be a string of hex digits");
+		std::string digits = pv->s;
+		if (digits.size() >= 2 && digits[0] == '0' && (digits[1] == 'x' || digits[1] == 'X'))
+			digits = digits.substr(2);
+		// 48 bits is the widest register (the DSP's AC and P): 12 digits.
+		if (digits.empty() || digits.size() > 12 || !std::all_of(digits.begin(), digits.end(), isHexDigit))
+			return toolError("write_register: value must be up to 12 hex digits");
+		const uint64_t value = std::stoull(digits, nullptr, 16);
+		try
+		{
+			debug::writeRegister(p, index, value);
+			return toolOk(saturn::writeJson(saturn::jsonObject({ { debug::processorName(p), registerFileObject(p) } })));
+		}
+		catch (const std::exception& e)
+		{
+			return toolError(std::string("write_register: ") + e.what());
+		}
+	}
+
+	Json pointsObject(const debug::Session& session)
+	{
+		Json breaks = saturn::jsonArray();
+		for (const debug::Breakpoint& b : session.breakpoints())
+			breaks.items.push_back(saturn::jsonObject({
+				{ "id", saturn::jsonNumber(static_cast<double>(b.id)) },
+				{ "cpu", saturn::jsonString(debug::processorName(b.processor)) },
+				{ "address", saturn::jsonString(hexAddress(b.address)) },
+				{ "hits", saturn::jsonNumber(static_cast<double>(b.hits)) }
+			}));
+		Json watches = saturn::jsonArray();
+		for (const debug::Watchpoint& w : session.watchpoints())
+		{
+			Json cpus = saturn::jsonArray();
+			for (debug::Processor p : { debug::Processor::Master, debug::Processor::Slave })
+				if (w.processors & (1u << static_cast<int>(p)))
+					cpus.items.push_back(saturn::jsonString(debug::processorName(p)));
+			const char* access = w.access == debug::Access::Read ? "read" : w.access == debug::Access::Write ? "write" : "access";
+			watches.items.push_back(saturn::jsonObject({
+				{ "id", saturn::jsonNumber(static_cast<double>(w.id)) },
+				{ "address", saturn::jsonString(hexAddress(w.address)) },
+				{ "length", saturn::jsonNumber(static_cast<double>(w.length)) },
+				{ "access", saturn::jsonString(access) },
+				{ "cpus", cpus },
+				{ "hits", saturn::jsonNumber(static_cast<double>(w.hits)) }
+			}));
+		}
+		return saturn::jsonObject({ { "breakpoints", breaks }, { "watchpoints", watches } });
+	}
+
+	Json toolAddBreakpoint(debug::Session& session, const Json& args)
+	{
+		debug::Processor p;
+		std::string err;
+		if (!parseProcessor(saturn::jsonMember(args, "cpu"), "cpu", p, err))
+			return toolError("add_breakpoint: " + err);
+		const Json* pa = saturn::jsonMember(args, "address");
+		uint32_t address;
+		if (!pa)
+			return toolError("add_breakpoint: missing address");
+		if (!parseAddress(*pa, "address", address, err))
+			return toolError("add_breakpoint: " + err);
+		const int id = session.addBreakpoint(p, address);
+		return toolOk(saturn::writeJson(saturn::jsonObject({ { "id", saturn::jsonNumber(static_cast<double>(id)) } })));
+	}
+
+	Json toolAddWatchpoint(debug::Session& session, const Json& args)
+	{
+		std::string err;
+		const Json* pa = saturn::jsonMember(args, "address");
+		uint32_t address;
+		if (!pa)
+			return toolError("add_watchpoint: missing address");
+		if (!parseAddress(*pa, "address", address, err))
+			return toolError("add_watchpoint: " + err);
+		int64_t length = 1;
+		if (const Json* pl = saturn::jsonMember(args, "length"))
+		{
+			if (!parseInt(*pl, "length", length, err))
+				return toolError("add_watchpoint: " + err);
+			if (length < 1 || length > 0xFFFFFFFFll)
+				return toolError("add_watchpoint: length must be at least 1 and fit 32 bits");
+		}
+		debug::Access access = debug::Access::Write;
+		if (const Json* pk = saturn::jsonMember(args, "access"))
+		{
+			if (pk->type == Json::STRING && pk->s == "read") access = debug::Access::Read;
+			else if (pk->type == Json::STRING && pk->s == "write") access = debug::Access::Write;
+			else if (pk->type == Json::STRING && pk->s == "access") access = debug::Access::Any;
+			else return toolError("add_watchpoint: access must be \"read\", \"write\" or \"access\"");
+		}
+		unsigned cpus = (1u << static_cast<int>(debug::Processor::Master)) | (1u << static_cast<int>(debug::Processor::Slave));
+		if (const Json* pc = saturn::jsonMember(args, "cpu"))
+		{
+			if (pc->type == Json::STRING && pc->s == "master") cpus = 1u << static_cast<int>(debug::Processor::Master);
+			else if (pc->type == Json::STRING && pc->s == "slave") cpus = 1u << static_cast<int>(debug::Processor::Slave);
+			else if (!(pc->type == Json::STRING && pc->s == "both")) return toolError("add_watchpoint: cpu must be \"master\", \"slave\" or \"both\"");
+		}
+		try
+		{
+			const int id = session.addWatchpoint(address, static_cast<uint32_t>(length), access, cpus);
+			return toolOk(saturn::writeJson(saturn::jsonObject({ { "id", saturn::jsonNumber(static_cast<double>(id)) } })));
+		}
+		catch (const std::exception& e)
+		{
+			return toolError(std::string("add_watchpoint: ") + e.what());
+		}
+	}
+
+	Json toolRemovePoint(debug::Session& session, const Json& args)
+	{
+		const Json* pi = saturn::jsonMember(args, "id");
+		int64_t id;
+		std::string err;
+		if (!pi)
+			return toolError("remove_point: missing id");
+		if (!parseInt(*pi, "id", id, err))
+			return toolError("remove_point: " + err);
+		if (id > INT32_MAX || (!session.removeBreakpoint(static_cast<int>(id)) && !session.removeWatchpoint(static_cast<int>(id))))
+			return toolError("remove_point: no breakpoint or watchpoint " + std::to_string(id));
+		return toolOk(saturn::writeJson(pointsObject(session)));
+	}
+
+	// The buttons of the controllers' first two data bytes, by name: the bit each takes, 0 when pressed (ST-169-R1
+	// table 3.10, the SATURN pad; the bus's Controller says which kinds share the layout).
+	struct ButtonBit { const char* name; bool second; int bit; };
+	constexpr ButtonBit kButtons[] = {
+		{ "right", false, 7 }, { "left", false, 6 }, { "down", false, 5 }, { "up", false, 4 },
+		{ "start", false, 3 }, { "a", false, 2 }, { "c", false, 1 }, { "b", false, 0 },
+		{ "r", true, 7 }, { "x", true, 6 }, { "y", true, 5 }, { "z", true, 4 }, { "l", true, 3 },
+		{ "mode", true, 7 },   // the Mega Drive 6-button pad's MODE, in R's place
+	};
+
+	Json toolInput(debug::Session& session, const Json& args)
+	{
+		std::string err;
+		const Json* pp = saturn::jsonMember(args, "port");
+		int64_t port;
+		if (!pp)
+			return toolError("input: missing port");
+		if (!parseInt(*pp, "port", port, err))
+			return toolError("input: " + err);
+		if (port != 1 && port != 2)
+			return toolError("input: port must be 1 or 2");
+		Controller c;
+		c.kind = CONTROLLER_PAD;
+		if (const Json* pk = saturn::jsonMember(args, "kind"))
+		{
+			if (pk->type != Json::STRING || !controllerKindFromName(pk->s, c.kind))
+				return toolError("input: kind must be none, pad, pad3d, wheel, mouse, keyboard, mission, mission6, md3, md6, gun or 6p");
+		}
+		if (const Json* pb = saturn::jsonMember(args, "pressed"))
+		{
+			if (pb->type != Json::ARRAY)
+				return toolError("input: pressed must be an array of button names");
+			for (const Json& b : pb->items)
+			{
+				std::string name = b.type == Json::STRING ? b.s : "";
+				std::transform(name.begin(), name.end(), name.begin(), [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+				const ButtonBit* found = nullptr;
+				for (const ButtonBit& k : kButtons)
+					if (name == k.name)
+						found = &k;
+				if (!found)
+					return toolError("input: pressed: not a button: " + (b.type == Json::STRING ? b.s : saturn::writeJson(b)));
+				uint8_t& byte = found->second ? c.b : c.a;
+				byte = static_cast<uint8_t>(byte & ~(1u << found->bit));
+			}
+		}
+		// The axes, unsigned bytes as the report carries them.
+		const std::pair<const char*, uint8_t*> axes[] = {
+			{ "ax", &c.ax }, { "ay", &c.ay }, { "az", &c.az }, { "ar", &c.ar }, { "al", &c.al },
+			{ "bx", &c.bx }, { "by", &c.by }, { "bz", &c.bz }, { "wheel", &c.wheel }
+		};
+		for (const auto& axis : axes)
+			if (const Json* pa = saturn::jsonMember(args, axis.first))
+			{
+				int64_t v;
+				if (!parseInt(*pa, axis.first, v, err) || v > 255)
+					return toolError(std::string("input: ") + axis.first + " must be 0 to 255");
+				*axis.second = static_cast<uint8_t>(v);
+			}
+		try
+		{
+			if (const Json* pf = saturn::jsonMember(args, "frame"))
+			{
+				int64_t frame;
+				if (!parseInt(*pf, "frame", frame, err))
+					return toolError("input: " + err);
+				debug::InputChange change;
+				change.frame = frame;
+				change.port = static_cast<int>(port - 1);
+				change.controller = c;
+				session.scheduleInput(change);
+			}
+			else
+				session.setInput(static_cast<int>(port - 1), c);
+			return toolOk(saturn::writeJson(saturn::jsonObject({
+				{ "port", saturn::jsonNumber(static_cast<double>(port)) },
+				{ "kind", saturn::jsonString(controllerKindName(c.kind)) },
+				{ "a", saturn::jsonString(hexBits(c.a, 8)) },
+				{ "b", saturn::jsonString(hexBits(c.b, 8)) },
+				{ "scheduled", saturn::jsonNumber(static_cast<double>(session.scheduledInputs().size())) }
+			})));
+		}
+		catch (const std::exception& e)
+		{
+			return toolError(std::string("input: ") + e.what());
+		}
+	}
+
+	Json toolSaveState(debug::Session& session, const Json& args)
+	{
+		const Json* pf = saturn::jsonMember(args, "file");
+		if (!pf || pf->type != Json::STRING || pf->s.empty())
+			return toolError("save_state: file must be a path");
+		// As screenshot's: a path from a client that may have the tool allowed without asking never replaces a file.
+		const std::filesystem::path path = std::filesystem::u8path(pf->s);
+		std::error_code ignored;
+		if (std::filesystem::exists(std::filesystem::symlink_status(path, ignored)))
+			return toolError("save_state: file already exists: " + pf->s);
+		try
+		{
+			const std::vector<uint8_t> bytes = session.saveState();
+			std::ofstream out(path, std::ios::binary);
+			if (!out)
+				return toolError("save_state: cannot open " + pf->s + " for writing");
+			out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+			out.flush();
+			if (!out)
+				return toolError("save_state: cannot write " + pf->s);
+			return toolOk(saturn::writeJson(saturn::jsonObject({
+				{ "file", saturn::jsonString(pf->s) },
+				{ "bytes", saturn::jsonNumber(static_cast<double>(bytes.size())) },
+				{ "frame", saturn::jsonNumber(static_cast<double>(session.frame())) }
+			})));
+		}
+		catch (const std::exception& e)
+		{
+			return toolError(std::string("save_state: ") + e.what());
+		}
+	}
+
+	Json toolLoadState(debug::Session& session, const Json& args)
+	{
+		const Json* pf = saturn::jsonMember(args, "file");
+		if (!pf || pf->type != Json::STRING || pf->s.empty())
+			return toolError("load_state: file must be a path");
+		std::ifstream in(std::filesystem::u8path(pf->s), std::ios::binary);
+		if (!in)
+			return toolError("load_state: cannot open " + pf->s);
+		const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+		try
+		{
+			session.loadState(bytes);
+			return toolOk(saturn::writeJson(statusObject(session)));
+		}
+		catch (const std::exception& e)
+		{
+			return toolError(std::string("load_state: ") + e.what());
+		}
+	}
+
 	Json toolsList()
 	{
 		Json loadSchema = saturn::jsonObject({
@@ -734,6 +1146,32 @@ namespace
 			{ "type", saturn::jsonString("object") },
 			{ "properties", saturn::jsonObject() }
 		});
+		auto schema = [&](std::initializer_list<std::pair<const char*, const char*>> props, std::initializer_list<const char*> required)
+		{
+			Json properties = saturn::jsonObject();
+			for (const auto& prop : props)
+				properties.members.push_back({ prop.first, typed(prop.second) });
+			Json req = saturn::jsonArray();
+			for (const char* r : required)
+				req.items.push_back(saturn::jsonString(r));
+			Json out = saturn::jsonObject({ { "type", saturn::jsonString("object") }, { "properties", properties } });
+			if (!req.items.empty())
+				out.members.push_back({ "required", req });
+			return out;
+		};
+		Json stepSchema = schema({ { "what", "string" }, { "limit", "integer" } }, {});
+		Json writeRegSchema = schema({ { "cpu", "string" }, { "register", "string" }, { "value", "string" } }, { "cpu", "register", "value" });
+		Json breakSchema = schema({ { "cpu", "string" }, { "address", "string" } }, { "cpu", "address" });
+		Json watchSchema = schema({ { "address", "string" }, { "length", "integer" }, { "access", "string" }, { "cpu", "string" } }, { "address" });
+		Json removeSchema = schema({ { "id", "integer" } }, { "id" });
+		Json pressedArray = saturn::jsonObject({ { "type", saturn::jsonString("array") }, { "items", typed("string") } });
+		Json inputSchema = schema({ { "port", "integer" }, { "kind", "string" }, { "frame", "integer" }, { "ax", "integer" }, { "ay", "integer" },
+			{ "az", "integer" }, { "ar", "integer" }, { "al", "integer" }, { "bx", "integer" }, { "by", "integer" }, { "bz", "integer" },
+			{ "wheel", "integer" } }, { "port" });
+		for (auto& m : inputSchema.members)
+			if (m.first == "properties")
+				m.second.members.push_back({ "pressed", pressedArray });
+		Json fileSchema = schema({ { "file", "string" } }, { "file" });
 
 		Json tools = saturn::jsonArray();
 		auto addTool = [&](const char* name, const char* desc, const Json& schema)
@@ -747,13 +1185,21 @@ namespace
 		addTool("load", "Power on the Saturn with a BIOS and a disc, paused before the first frame. bios: path of the 512 KB BIOS file (optional when the server was started with --bios). disc: path of a game folder, a disc folder, .cue, .chd, .iso or .bin; or of a program just built, an ELF or a bare binary, which is put on a disc and booted by the BIOS as any disc (the SDK's <name>.cd folder beside it is used, with its first file replaced; else an IP.BIN in <name>.ip/ or beside it); without it the tray is empty. address: hex, where a bare binary is loaded and starts. ip: path of the IP.BIN, when there is none beside the program. cart: none, backup-4m, backup-8m, backup-16m, backup-32m, ram-1m or ram-4m; without it, what the disc asks for.", loadSchema);
 		addTool("status", "Loaded, paused, the frames run since power-on, the disc, the memory writes made and the fault that stopped the machine, if any.", emptySchema);
 		addTool("run", "Run a number of frames (60 a second on NTSC, up to 36000) and leave the machine paused. Answers when they have run.", runSchema);
-		addTool("step", "Run one frame, with the machine paused.", emptySchema);
+		addTool("step", "With the machine paused, run one frame (what: frame, the default), until the next line begins (line: H-Blank-IN), or until one processor runs one instruction (what: master, slave, m68k or scu-dsp; the others run meanwhile, and a breakpoint or a watchpoint may stop first; limit: the frames that may end before, 60 by default). A stop inside a frame holds it there: the other tools read the machine at that point, and the next run or step goes on from it. Answers the status, with the stop.", stepSchema);
 		addTool("resume", "Let the machine run on its own, frame after frame, until pause.", emptySchema);
 		addTool("pause", "Stop the running machine between two frames.", emptySchema);
 		addTool("memory_map", "The memory regions read_memory serves: name, start address, size, whether write_memory may write them, and perCpu for each SH-2's own (cache arrays, on-chip modules). A region marked registers reads as a program would read it at that point.", emptySchema);
 		addTool("read_memory", "Read bytes without changing the machine. address: hex, an SH-2 address (cached or cache-through), the bus's, or an SH-2's own area (cache arrays, on-chip registers from FFFFFE00), e.g. 06000000 is work RAM high. length: 1 to 65536. cpu: master (default) or slave, whose own areas are read. Registers are read as a program would read them at this point, and what such a read consumes stays. Answers hex, big-endian as the Saturn stores it.", readMemSchema);
 		addTool("write_memory", "Write bytes (hex) into a writable region from an address. A write makes the run differ from one without it.", writeMemSchema);
-		addTool("registers", "The SH-2s' registers: R0-R15, PC, PR, GBR, VBR, SR, MACH, MACL, cycles, and whether each runs. cpu: master, slave or both.", regSchema);
+		addTool("registers", "The SH-2s' registers: R0-R15, PC, PR, GBR, VBR, SR, MACH, MACL, cycles, and whether each runs. cpu: master, slave or both; or m68k (D0-D7, A0-A7, SR, PC) or scu-dsp (PC, TOP, LOP, CT0-CT3, RX, RY, RA0, WA0, AC, P), in hex as wide as each register.", regSchema);
+		addTool("write_register", "Write one register. cpu: master, slave, m68k or scu-dsp. register: its name as registers gives it, or its index in that order (an SH-2: R0-R15, PC, PR, GBR, VBR, MACH, MACL, SR, gdb's). value: hex. A value wider than the register, SR bits the CPU has no place for and an odd PC are refused. A write makes the run differ from one without it. Answers the processor's registers.", writeRegSchema);
+		addTool("add_breakpoint", "Stop a processor before it runs the instruction at an address. cpu: master, slave, m68k or scu-dsp. address: hex (an SH-2's cached and cache-through address are one; the DSP's is its program RAM index). Answers its id. Set and never hit, it changes nothing in the run.", breakSchema);
+		addTool("add_watchpoint", "Stop an SH-2 after an instruction whose data access touches [address, address + length). access: write (default), read or access. cpu: master, slave or both (default). Answers its id; the stop gives the access's address, size and the value written.", watchSchema);
+		addTool("remove_point", "Remove a breakpoint or a watchpoint by its id. Answers the ones left.", removeSchema);
+		addTool("list_points", "The breakpoints and the watchpoints, with the stops each made.", emptySchema);
+		addTool("input", "Set a controller on an SMPC port, as the program reads it. port: 1 or 2. kind: pad (default), pad3d, wheel, mouse, keyboard, mission, mission6, md3, md6, gun, 6p or none. pressed: button names (up, down, left, right, start, a, b, c, x, y, z, l, r; mode for the Mega Drive pad); the others are released. ax, ay, az, ar, al, bx, by, bz, wheel: the axes, 0-255. frame: set it before that frame begins instead of now.", inputSchema);
+		addTool("save_state", "Save the whole machine into a new file (the window's save state). Only between two frames: inside one held by a stop, step a frame first.", fileSchema);
+		addTool("load_state", "Load a save state saved with this build, disc and BIOS. A frame held by a stop is run to its end first.", fileSchema);
 		addTool("screenshot", "The frame as the console would output it now, as a PNG image. file: also write the PNG to this path, which must end in .png and not exist yet.", shotSchema);
 		addTool("propose_issue", "Something is missing or fails (a function, a tool, an emulator feature): write it as an issue instead of working around it. title and milestone (one line each; milestones: Emulator, SDK, ...), needed: what was needed, where: where it came up (file, port, sample), done_when: how to tell it is done. The emulator's evidence goes with it: both SH-2s' registers and last PCs, a screenshot, and the memory ranges of dump. Written to a new folder (body.md and the files); file: true also files it with GitHub's CLI, when the server was started for it. cpu: whose own areas a dump reads.", proposeSchema);
 
@@ -853,7 +1299,7 @@ namespace
 				if (pName->s == "run")
 					return rpcResult(id, toolRun(session, toolArgs));
 				if (pName->s == "step")
-					return rpcResult(id, toolStep(session));
+					return rpcResult(id, toolStepWhat(session, toolArgs));
 				if (pName->s == "resume")
 					return rpcResult(id, toolResume(session));
 				if (pName->s == "pause")
@@ -868,6 +1314,22 @@ namespace
 					return rpcResult(id, toolRegisters(toolArgs));
 				if (pName->s == "screenshot")
 					return rpcResult(id, toolScreenshot(toolArgs, session));
+				if (pName->s == "write_register")
+					return rpcResult(id, toolWriteRegister(toolArgs));
+				if (pName->s == "add_breakpoint")
+					return rpcResult(id, toolAddBreakpoint(session, toolArgs));
+				if (pName->s == "add_watchpoint")
+					return rpcResult(id, toolAddWatchpoint(session, toolArgs));
+				if (pName->s == "remove_point")
+					return rpcResult(id, toolRemovePoint(session, toolArgs));
+				if (pName->s == "list_points")
+					return rpcResult(id, toolOk(saturn::writeJson(pointsObject(session))));
+				if (pName->s == "input")
+					return rpcResult(id, toolInput(session, toolArgs));
+				if (pName->s == "save_state")
+					return rpcResult(id, toolSaveState(session, toolArgs));
+				if (pName->s == "load_state")
+					return rpcResult(id, toolLoadState(session, toolArgs));
 				if (pName->s == "propose_issue")
 					return rpcResult(id, toolPropose(toolArgs, session, options));
 				return rpcError(id, kInvalidParams, "unknown tool: " + pName->s);

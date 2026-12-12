@@ -202,6 +202,17 @@ None of them changes the emulated state: they act on how the frame is composed f
   memory ranges asked for). With `file`, and only in a server started with `--gh <full path of gh> --gh-repo <owner/name>`,
   it files it with GitHub's CLI; gh attaches no files, so the body carries the text evidence and the folder keeps the
   binaries.
+- **`step` runs one instruction of a processor or one line** besides a frame (#447): `what` is `frame`, `line`,
+  `master`, `slave`, `m68k` or `scu-dsp`. A stop inside a frame (a step, a breakpoint, a watchpoint) holds the frame
+  there: every tool reads the machine at that point, and the next `run` or `step` goes on from it. `status` gives the
+  last stop. `save_state` and `screenshot` are refused inside a held frame; `run 1` ends it.
+- **`add_breakpoint`, `add_watchpoint`, `remove_point`, `list_points`** (#447): an execution breakpoint per processor;
+  a watchpoint on an SH-2's data accesses (read, write or both) over an address range, on either SH-2 or both. An
+  SH-2's cached and cache-through addresses are one. Set and never hit, they change nothing in the run.
+- **`registers` and `write_register` serve the 68000 and the SCU DSP too** (#447), each in a fixed order
+  (`debug::registerLayout`): gdb's for the SH-2 and the 68000.
+- **`input`** sets a controller on an SMPC port, now or before a given frame (#447); **`save_state` and `load_state`**
+  are the window's save states, in files (#447).
 
 ## 11. htmlsaturn's hooks the port keeps
 
