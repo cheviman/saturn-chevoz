@@ -1,13 +1,15 @@
 /**
  *    Name:         target.c
  *    Description:  The program tests/debug/gdb.py debugs through chevoz_headless --gdb (#688): a boot ROM built from C
- *                  with -g, so gdb has lines, a local and globals. The master starts the slave, whose job is a
- *                  function with a breakpoint of its own, then makes one write to `watched` that a watchpoint must see;
- *                  built with -DCONTROL it writes `unwatched` instead, at the same place, and the watchpoint must not
- *                  fire. The lines tests/debug/gdb.py stops at carry a LINE_ marker it looks for.
- *    Version:      0.1.0
+ *                  with -g, so gdb has lines, a local and globals. The master starts the slave, then makes one write
+ *                  to `watched` that a watchpoint must see; built with -DCONTROL it writes `unwatched` instead, at the
+ *                  same place, and the watchpoint must not fire. Then it rings the slave's doorbell over and over, and
+ *                  each ring starts the slave's job, a function with a breakpoint of its own, as Janus's
+ *                  cpu_dual_slave_notify starts a slave job. The lines tests/debug/gdb.py stops at carry a LINE_
+ *                  marker it looks for.
+ *    Version:      0.2.0
  *    Created:      12-12-2026
- *    Modified:     12-12-2026
+ *    Modified:     13-12-2026 (#688: the slave's job starts on the doorbell, not in a loop of its own)
  *    Author:       Sebastian Toyos
  */
 #include <stdint.h>
@@ -26,6 +28,19 @@
 #define SLAVE_SP 0x060F0000
 // The loop before the write: long enough that the slave is running when the write is made.
 #define LOOPS 1000u
+// The slave's FRT control/status register and its input capture flag, which a doorbell sets; the flag clears when it
+// is written 0 after being read 1 (SH7604 hardware manual, 11.2.5, p.301).
+#define FTCSR (*(volatile uint8_t*)0xFFFFFE11u)
+#define FTCSR_ICF 0x80u
+// A word written here raises the slave's input capture: the doorbell Janus's cpu_dual_slave_notify rings (MINIT in
+// libjanus's scu/map.h). The emulator runs the slave from inside that write until it waits again (system_bus.cpp's
+// doorbell burst), so the job's breakpoint is met there.
+//? The manual and page that give the address: libjanus names none.
+#define SLAVE_DOORBELL (*(volatile uint16_t*)0x21000000u)
+#define DOORBELL_VALUE 0xFFFFu
+// The master rings once every RING_EVERY passes of its last loop: the slave has long finished a job and waits again
+// before the next ring.
+#define RING_EVERY 0x400u
 #define WRITTEN 0x00C0FFEEu
 // The values above as the assembly below reads them (they carry no suffix for that).
 #define STR(x) #x
@@ -102,7 +117,12 @@ static __attribute__((noinline)) void slave_job(uint32_t n)
 void slave_main(void)
 {
 	uint32_t n = 0;
-	for(;;) slave_job(++n);
+	for(;;)
+	{
+		while(!(FTCSR & FTCSR_ICF)) {}
+		FTCSR = (uint8_t)(FTCSR & ~FTCSR_ICF);
+		slave_job(++n);
+	}
 }
 
 // Where the control stops: past the write's place, so a watchpoint that didn't fire is seen not to.
@@ -123,5 +143,9 @@ int main(void)
 	watched = WRITTEN;
 #endif
 	reached();
-	for(;;) counter = counter + 1u;
+	for(;;)
+	{
+		counter = counter + 1u;
+		if(counter % RING_EVERY == 0u) SLAVE_DOORBELL = DOORBELL_VALUE;   /* LINE_RING */
+	}
 }

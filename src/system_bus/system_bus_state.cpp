@@ -395,7 +395,7 @@ namespace saturn
 		s.io(vdp2WriteLast);
 		// smpcSystemResetDue, smpcVdpResetDue: taken by the machine as smpcTick returns, false between two frames.
 		// bootRom, logging, traceEvents: config (set at startup, not by the machine running).
-		// cdReader, cpuMaster, cpuSlave, scuDsp, scspEngine, cart, mednafenDebugOut, plan, vdp2: wiring (connected by the machine's build).
+		// cdReader, cpuMaster, cpuSlave, scuDsp, scspEngine, cart, mednafenDebugOut, plan, vdp2, slaveBurstStep: wiring (connected by the machine's build).
 		// _mmioUnknown, _descAddr, _descType, _descN: diagnostics (--desc), not part of the run.
 		// segmentCut, scuDmaAdvancing: scratch. The first is cleared as each segment starts and ends (stepsBlock), the
 		// second is set only inside _scuDmaAdvance, so neither holds anything between two frames.

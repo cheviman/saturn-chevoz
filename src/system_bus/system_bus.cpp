@@ -1,11 +1,12 @@
 /**
  *    Name:         system_bus.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.3.16
+ *    Version:      0.3.17
  *    Created:      17-11-2026
- *    Modified:     10-12-2026 (#631: OREG31 by its name; #650: the SCSP hooks a clock change carries over; #649: the DSP's
+ *    Modified:     13-12-2026 (#631: OREG31 by its name; #650: the SCSP hooks a clock change carries over; #649: the DSP's
  *                  DMA waits for the SCU DMA engine; 0.3.15: #365, a Play with the same start while it still reads keeps
- *                  the pickup; 0.3.16: #651, the data sector's gate on Auth Device, measured on a console)
+ *                  the pickup; 0.3.16: #651, the data sector's gate on Auth Device, measured on a console; 0.3.17: #688,
+ *                  the doorbell burst's slave steps go through the frame loop's hooks)
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -6138,7 +6139,13 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 					Sh2* s = this->cpuSlave;
 					s->idle = false;
 					const int64_t before = s->cycles;
-					for(int i = 0; i < 400 && !s->halted && !s->idle; i++) s->step();
+					// Each step through the frame loop's (#688), so a debugger stops the slave here too: the frame
+					// is then held inside the master's write, as the SCU DSP's steps are inside the PPAF write (#447).
+					for(int i = 0; i < 400 && !s->halted && !s->idle; i++)
+					{
+						if(this->slaveBurstStep) this->slaveBurstStep(*s);
+						else s->step();
+					}
 					this->doorbellBurstCycles += s->cycles - before;
 					this->_doorbellInBurst = false;
 				}
