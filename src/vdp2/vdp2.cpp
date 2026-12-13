@@ -1013,8 +1013,8 @@ void Vdp2::_windowSpriteLayer()
 	// image section of a screen chosen for insertion, and sprites can only be designated in their
 	// entirety (LNCLEN's note, ST-058-R2 p.231): with SPLCEN set, a sprite that is the top image takes the line
 	// color of its line as its second image, and under CCRTMD its ratio (CCRLB LCCCRT, p.235), as a scroll screen
-	// with its LNCLEN bit does in _putPixelLayer. Since #294 _resolveImages inserts it for the sprite as for any
-	// screen (_spriteLayer.lncEnable); the line's color and ratio are still left per line in spriteLineColor, the
+	// bit does in _putPixelLayer. Since #294 _resolveImages inserts it for the sprite as for any screen
+	// (_spriteLayer.lncEnable); the line's color and ratio are still left per line in spriteLineColor, the
 	// record line_tables.cpp checks; only the current field's lines.
 	//ok, 23-11-2026
 void Vdp2::_lineColorSpriteLayer()

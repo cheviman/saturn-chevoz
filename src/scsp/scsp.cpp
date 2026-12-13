@@ -1369,8 +1369,8 @@ void ScspEngine::_mirrorEfreg()
 				if(att > SCSP_ENV_MASK) att = SCSP_ENV_MASK;
 
 				int env = (TABLE_EG_GAIN[att] * s->tl) >> 10;
-				// SDIR: when this bit is 1B, the sound data is emitted
-				// directly, with no scaling by EG, TL, ALFO, etc. applied.
+				// SDIR: when this bit is 1B, the sound data is output without
+				// having been scaled by EG, TL, ALFO, etc.
 				if(s->sdir) env = SCSP_ENV_LEN;
 				s->env = env;
 

@@ -1,11 +1,11 @@
 /**
  *    Name:         readback.cpp
- *    Description:  The SCSP's write-only bits read 0 (#291): ST-077-R2 p. 35 states that reading a write-only
- *                  register or bit returns 0B. Each write-only field is written with its bits set and
- *                  read back as 0, through scspRead as the 68000 reaches it and through the SH-2's bus (25B00000H);
- *                  the readable fields beside them are the control and read back what was written. The expected values
- *                  come from the manual's (R)/(W) marks, not from the emulator. The local worker drafted the cases
- *                  from a spec and compacted them; they were read and fixed here.
+ *    Description:  The SCSP's write-only bits read 0 (#291): ST-077-R2 p. 35 says a write-only register or bit
+ *                  returns 0B when read. Each write-only field is written with its bits set and read back as 0,
+ *                  through scspRead as the 68000 reaches it and through the SH-2's bus (25B00000H); the readable
+ *                  fields beside them are the control and read back what was written. The expected values come from
+ *                  the manual's (R)/(W) marks, not from the emulator. The local worker drafted the cases from a spec
+ *                  and compacted them; they were read and fixed here.
  *                  0.2.0: the console's answer (scsp_readback 0.2.0, 06-12-2026, both CPUs): run_console_table checks
  *                  every word of $400-$42E against the photo; MEM4MB and MCIEB, readable by the manual's text, read 0
  *                  on the console and their cases now say so.
