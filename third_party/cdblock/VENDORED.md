@@ -62,6 +62,10 @@ from `spec/cdblock` alone. A copy carries only what the native builds and tests.
 - Comments only (#471): `src/drive/disc.h`'s drive times say which the captures of the CD block give (the double
   speed sector) and mark the rest `//?` (`docs/decisions.md`). No value changes. Not offered upstream.
 
+- Comments only (#660): the comment over `holds_interrupt` in `src/cpu/sh1.cpp` names the same eight instructions
+  of the hardware manual's Table 4.9 in another order, since upstream's line matched the manual's wording and this
+  repository goes public (#661). No code changes. Not offered upstream: an update from upstream keeps this line.
+
 - MACH holds the SH-1's 10 bits (#644): `src/cpu/{sh1.h,sh1.cpp,instructions.cpp}` and `src/api.cpp` keep MACH's
   low 10 bits with bit 9 above them in LDS, LDS.L and `cdblock_set_cpu`, a saturating MAC.W's overflow sets
   MACH's bit 0, and a state load refuses any other MACH; `include/cdblock.h` says so; `tests/emulator/cpu.cpp`
