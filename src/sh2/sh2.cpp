@@ -789,7 +789,7 @@ void Sh2::requestInterrupt(int32_t level, int32_t vector)
 	// including that it is a 16-BIT (word) write
 	// and not a byte or long one.
 	// How the slave is left at power-on is confirmed as well: the boot ROM
-	// sets VBR=0x6000400, SP=0x6001000 and enables the FRT input capture
+	// sets VBR=0x6000400, SP=0x6001000 and enables the FRT capture
 	// interrupt (64H, level 15) — so the doorbell comes in through vector 0x64 at
 	// level 15, which is the ICIE below.
 // ---- from fix_c.cpp.txt ----
