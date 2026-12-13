@@ -1,9 +1,9 @@
 /**
  *    Name:         vdp1.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.12
+ *    Version:      0.1.13
  *    Created:      17-11-2026
- *    Modified:     09-12-2026 (#429: ENDR ends the drawing; #455: a looping walk's table count stays at its limit)
+ *    Modified:     12-12-2026 (#554: the frame buffers change past V-Blank-OUT, as the console's)
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -130,6 +130,8 @@ Vdp1::Vdp1(SystemBus* bus)
 	  lastPlot(false),
 	  lastErase(false),
 	  _eraseDisplayed(false),
+	  _changeDue(false),
+	  _changeFbcr(0),
 	  lastSwap(false),
 	  commandsDrawn(0),
 	  drawStarted(-1),
@@ -302,6 +304,33 @@ Vdp1::Command Vdp1::_readCommand(uint32_t addr)
 // is seen in the same frame instead of the next. It is what we want for a
 // "give me a frame" function; the semantics of banks, erase and persistence
 // stay the same.
+
+// WHEN THE FRAME BUFFERS CHANGE (#554). Measured on the console with sdk/tests/vdp1_change (10-12-2026, 152 trials,
+// docs/decisions.md): FCM and FCT written anywhere in the V blank change the frame buffers at that blank's V-Blank-OUT,
+// and written in the display, its line 0 included, at the next one. The change is seen before or after the first
+// H-Blank-IN past V-Blank-OUT (O+000 or O+001, TVSTAT's HBLANK read just before EDSR), so it is made at that
+// H-Blank-IN, and what it does is taken at V-Blank-OUT, before a write on line 0.
+// Before, it was made one line after V-Blank-IN (#387), the line ST-013-R3 gives for VBE (System Register Settings
+// Switch Timing, p. 35), so a write from the blank's third line on waited a field more than on the console.
+// FBCR is taken whole: its FCM, and the EOS, DIE and DIL the change puts in force. Janus writes the field's DIL in its
+// V-Blank-OUT handler, for the change after this one; read at the H-Blank-IN, that write reached this one, and each
+// field of double-density interlace was drawn with the other's lines (mic3d_clear_rows8).
+//? The console showed it for FCM and FCT; that the other bits go with them is the register taken once, not measured.
+//? Nor is the exact cycle it is taken at: no trial wrote between the blank's last line and line 0's VCNT.
+void Vdp1::latchChange()   //!wip, 12-12-2026
+{
+	this->_changeFbcr = static_cast<uint16_t>(this->_fbcr());
+	this->_changeDue = (this->_changeFbcr & 0x2) == 0 || this->bus->vdp1ChangeManual;
+	this->bus->vdp1ChangeManual = false;
+}
+
+int64_t Vdp1::changeCycle()
+{
+	Scheduler* plan = this->bus->plan;
+	// cyclesHblank: where in a line TVSTAT's HBLANK goes to 1.
+	return plan->cycleOfLine(plan->lines - plan->linesVisible) + this->bus->cyclesHblank;
+}
+
 // One VDP1 frame on the CONSOLE side: geometry, erase, plot of the command
 // list and bank swap. It touches the hardware (EDSR, COPR, the framebuffer and the
 // Draw End interrupt), so it runs once per Saturn frame and in the emulation
@@ -315,23 +344,20 @@ void Vdp1::plot()   //!wip, 03-12-2026
     this->_cramMode = this->_readModeCram();
     if(!this->bus->plan) { this->_plotWhole(); return; }
 
-    // THE FRAME CHANGE, WITH THE DRAWING ON THE SYSTEM CLOCK (#387). plot() runs at the H-Blank-IN one line after
-    // V-Blank-IN (machine.cpp's dispatchEvent, VDP1_CHANGE_LINE), where the console changes the frame buffers (1-cycle
-    // mode, or the change FCT asked for). ST-013-R3 gives the blanking's switch as happening after display of a line
-    // ends, which is the line following the V-blank IN interrupt (System Register Settings Switch Timing, p. 35, said
-    // of VBE), and FCM and FCT as taking effect "at the time of a field change" (4.2, p. 38).
-    //? The manual names that line for VBE, not in so many words for the change; it is taken for both because the
-    //? programs bound it from both sides: Janus's sync reads CEF in its V-Blank-IN handler, about 500 cycles after the
-    //? interrupt, and needs the change not done yet (with it at V-Blank-IN its variable mode stops: perf_meter's disc
-    //? never writes its record); X-Men: Children of the Atom reads CEF in its V-Blank-OUT handler and needs the change
-    //? done and the next list drawn by then (with it at V-Blank-OUT it reads BEF alone and stops on a black screen).
+    // THE FRAME CHANGE, WITH THE DRAWING ON THE SYSTEM CLOCK (#387). plot() runs at the first H-Blank-IN past
+    // V-Blank-OUT (machine.cpp's EV_VDP1_CHANGE), where the console changes the frame buffers (1-cycle mode, or the
+    // change FCT asked for): latchChange() has the measurement (#554).
     // A drawing started by PTMR's write (trigger) or by the change before (PTM 10B) has walked its list up to here, each
     // table at its fetch's cycle (walkTo), and its draw end comes as EV_VDP1_END on its cycle.
     const int64_t now = this->bus->plan->cycleAlive();
     //? The next field is taken as long as this one: a TVMD written in it that changes the field's lines or dots
     //? (machine.cpp latches them at the next frame's start) moves where its walk stops by the difference.
     const int64_t nextChange = now + this->bus->plan->cyclesPerFrame;
-    const bool change = (this->_fbcr() & 0x2) == 0 || this->bus->vdp1ChangeManual;
+    const bool change = this->_changeDue;
+    this->_changeDue = false;
+    // VBE erases in the V blank that ends here: it is asked for before the change, so the erase is done for a drawing
+    // this change starts, and one VBE cleared after the change doesn't erase again at the next.
+    this->_buildEraseVBlank();
     if(change)
     {
         // A drawing that hasn't fetched its draw end command by the change is cut there: the drawing can't always
@@ -369,8 +395,9 @@ void Vdp1::plot()   //!wip, 03-12-2026
     //? Where in the field the console erases (behind the beam, as the manual's figure has it) is not measured: what
     //? the displayed picture shows of it is the composed bank's, not erased while it is shown.
     const bool eraseHanded = this->_eraseDisplayed && change && !start;
-    this->_swapBanks();
-    if(change) this->_eraseDisplayed = (this->_fbcr() & 0x2) == 0;
+    if(change) this->_changeBanks(this->_changeFbcr);
+    else this->lastSwap = false;
+    if(change) this->_eraseDisplayed = (this->_changeFbcr & 0x2) == 0;
     if(start)
     {
         this->_cutDrawing(now);
@@ -391,8 +418,6 @@ void Vdp1::plot()   //!wip, 03-12-2026
             this->walkTo(now);
         }
     }
-    // VBE arms the next field's erase after this field's (as before #387: _erase consumes the request first).
-    this->_buildEraseVBlank();
     this->_refreshState();
 }
 
@@ -456,7 +481,8 @@ void Vdp1::_plotWhole()
 
 // PTM 01B written: "drawing begins when the register is written", and written again during a drawing, drawing
 // starts over from the head of the command table (ST-013-R3 4.3, p. 45). The drawing walks its list up to the next frame
-// change, one line into the next blanking (VDP1_CHANGE_LINE), where the change may cut it (plot). The erase goes before it, as plot() did before #387.
+// change, past the next V-Blank-OUT (changeCycle), where the change may cut it (plot). The erase goes before it, as
+// plot() did before #387.
 //? The console erases the bank at the change (4.4); the native erases the bank it is about to draw into when the
 //? drawing starts, as it always did, so a second start in one field erases again.
 void Vdp1::trigger(int64_t now)   //!wip, 03-12-2026
@@ -470,7 +496,7 @@ void Vdp1::trigger(int64_t now)   //!wip, 03-12-2026
 	Scheduler* plan = this->bus->plan;
 	// This frame's change, or the next frame's once it has passed (the frame starts at V-Blank-IN).
 	//? The next field is taken as long as this one, as in plot().
-	int64_t nextChange = plan->cycleOfLine(VDP1_CHANGE_LINE);
+	int64_t nextChange = this->changeCycle();
 	if(nextChange <= now) nextChange += plan->cyclesPerFrame;
 	this->_drawUntil = nextChange;
 	this->walkTo(now);
@@ -808,7 +834,14 @@ void Vdp1::_buildEraseVBlank()
 bool Vdp1::_swapBanks()
 {
 	if((this->_fbcr() & 0x2) != 0 && !this->bus->vdp1ChangeManual) { this->lastSwap = false; return false; }
+	this->bus->vdp1ChangeManual = false;
+	this->_changeBanks(static_cast<uint16_t>(this->_fbcr()));
+	return true;
+}
 
+// The change itself: the banks, and the settings of the FBCR it took that change with them.
+void Vdp1::_changeBanks(uint16_t fbcr)
+{
 	// In worker mode the copies do not run: the banks with real content live in the
 	// worker (which does this same swap on its own) and _fbDisplay is overwritten by its
 	// reply. The latches and flags below do run, since they are what the CPU observes.
@@ -818,23 +851,17 @@ bool Vdp1::_swapBanks()
 		std::copy(this->_fbDisplay.begin(), this->_fbDisplay.end(), this->bus->vdp1Fb.begin());
 		std::copy(this->_fbTmp.begin(), this->_fbTmp.end(), this->_fbDisplay.begin());
 	}
-	this->bus->vdp1ChangeManual = false;
 	this->lastSwap = true;
 	// EOS, DIE and DIL take effect here, at the switch, automatic (FCM 0) or asked for (FCM 1): the frame buffer
 	// switching settings (p.35). The drawing after it reads them from the latch, so a write between two
 	// commands or after the switch waits for the next one (#166).
-	//? The native switches at the end of plot(), after the frame's drawing and one frame before the console
-	//? (see plot()): a write in the V blank is latched here before the next drawing, as at the console's
-	//? switch; a write during the display, before the console's switch, reaches the drawing one frame later
-	//? here. Not measured on a console (#1-#3).
 	// The bank now displayed was drawn with the latch before this one (#215)
 	this->_fbcrDisplay = this->_fbcrSwitch;
-	this->_fbcrSwitch = this->_fbcr() & FBCR_AT_SWITCH;
+	this->_fbcrSwitch = fbcr & FBCR_AT_SWITCH;
 	// LOPR: the bank change LATCHES COPR (the address of the last command
 	// processed in this frame). The register is written in the next plot();
 	// see the long comment up above.
 	this->_loprPending = this->_reg(0x14);
-	return true;
 }
 
 // Status registers maintained by the VDP1 itself (the rest are written by the CPU).

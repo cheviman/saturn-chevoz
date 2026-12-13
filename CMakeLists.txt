@@ -439,6 +439,11 @@ add_test(NAME vdp1_long_shapes COMMAND test_vdp1_long_shapes)
 add_executable(test_vdp1_draw_time tests/vdp1/draw_time.cpp)
 target_link_libraries(test_vdp1_draw_time PRIVATE chevoz_machine)
 add_test(NAME vdp1_draw_time COMMAND test_vdp1_draw_time)
+# When the VDP1 changes its frame buffers (#554): FCT written on lines of the blank and of the display, against the
+# console's answer, the change at V-Blank-OUT's line; and the DIL that V-Blank-OUT took.
+add_executable(test_vdp1_change_time tests/vdp1/change_time.cpp)
+target_link_libraries(test_vdp1_change_time PRIVATE chevoz_machine)
+add_test(NAME vdp1_change_time COMMAND test_vdp1_change_time)
 add_executable(test_vdp1_cram_mode2 tests/vdp1/cram_mode2.cpp)
 target_link_libraries(test_vdp1_cram_mode2 PRIVATE chevoz_core)
 add_test(NAME vdp1_cram_mode2 COMMAND test_vdp1_cram_mode2)

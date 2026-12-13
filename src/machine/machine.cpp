@@ -1,11 +1,11 @@
 /**
  *    Name:         machine.cpp
  *    Description:  The emulated console as one machine (machine.h), moved out of headless.cpp as it was (#261).
- *    Version:      0.4.13
+ *    Version:      0.4.14
  *    Created:      29-11-2026
  *    Modified:     12-12-2026 (#631: a SYSRES keeps OREG31, its code, for the boot ROM it starts; #650: and the SCSP's and SCU DSP's hooks;
  *                  0.4.12: #632, a path that is neither a disc nor a folder is refused, not taken as its folder;
- *                  0.4.13: #447, the debugging core's frame hooks)
+ *                  0.4.13: #447, the debugging core's frame hooks; 0.4.14: #554, the VDP1 change past V-Blank-OUT)
  *    Author:       Sebastian Toyos
  */
 
@@ -438,9 +438,6 @@ namespace machine
 			case EV_HBLANK_IN:
 			{
 				const int32_t line = plan.nextLine();
-				// The VDP1 changes its frame buffers one line into the vertical blanking (Vdp1::plot, #387), before
-				// what this H-Blank-IN raises can read EDSR.
-				if(line == VDP1_CHANGE_LINE && biosLoaded) vdp1->plot();
 				// #131: the VDP2 reads the rotation parameter tables on every display line; the
 				// frame is drawn at its end, so each line's read is kept now. The frame starts at
 				// VBlank-IN, so the display lines are the last linesVisibleTv() ones. It goes before
@@ -451,8 +448,14 @@ namespace machine
 				break;
 			}
 			case EV_VBLANK_OUT:
-				// The vertical retrace ended: the active display comes back.
+				// The vertical retrace ended: the active display comes back. The VDP1 takes here the change it makes on
+				// this line (EV_VDP1_CHANGE), before the handler this raises can write FBCR.
+				if(biosLoaded) vdp1->latchChange();
 				bus.vblankOut();
+				break;
+			case EV_VDP1_CHANGE:
+				// The VDP1 changes its frame buffers, at the display's first H-Blank-IN (Vdp1::changeCycle, #554).
+				if(biosLoaded) vdp1->plot();
 				break;
 			case EV_SCU_DMA:
 				// An SCU DMA transfer's time is up: its end interrupt (#326).
@@ -497,6 +500,7 @@ namespace machine
 		// The VISIBLE lines come from the TVMD's VRESO, not from a per-region constant: with 240
 		// or 256 the V blank lasts less and VBlank-OUT lands earlier. See bus.linesVisibleTv().
 		plan.bootFrame(fieldCycles, fieldLines, bus.linesVisibleTv());
+		plan.scheduleIn(EV_VDP1_CHANGE, vdp1->changeCycle());
 		int64_t frameEnd = plan.cycle + fieldCycles;
 
 		while(plan.cycle < frameEnd && !cpu->halted)
@@ -555,8 +559,8 @@ namespace machine
 		// stand at it, not a segment past it.
 		plan.markSegment();
 
-		// THE VDP1'S FRAME CHANGE IS ONE LINE INTO THE BLANKING (dispatchEvent's H-Blank-IN, #387), with its drawing
-		// from the PTMR write.
+		// THE VDP1'S FRAME CHANGE IS PAST V-BLANK-OUT (dispatchEvent's EV_VDP1_CHANGE, #554), with its drawing from the
+		// PTMR write.
 		// Until #387 the whole plot ran here, at the frame's end: a PTMR write was only a request then, and a plot at
 		// the V-Blank-IN event ran before the game's handler could make it (25-07-2026: Street Fighter Alpha fell into
 		// the BootROM at ~750 frames). Since the write starts the drawing itself, that reason is gone.
