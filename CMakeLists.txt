@@ -1,8 +1,9 @@
 # Name:         CMakeLists.txt
 # Description:  The native debugging emulator: the core as a library, its tests, and the CD block's SH-1 board (#464).
-# Version:      0.8.1
+# Version:      0.8.2
 # Created:      16-11-2026
-# Modified:     10-12-2026 (0.8.1: scu_dsp_dma_wait, #649, and machine_not_a_disc, #632; after 0.8.0's
+# Modified:     13-12-2026 (0.8.2: chevoz_headless.sources, the stamp sdk/tests checks the headless with, #748),
+#               10-12-2026 (0.8.1: scu_dsp_dma_wait, #649, and machine_not_a_disc, #632; after 0.8.0's
 #               headless_sci_until, --sci-until's rule, #621, and round emu-r12's 0.7.4)
 # Author:       Sebastian Toyos
 
@@ -153,6 +154,12 @@ target_link_libraries(chevoz_headless PRIVATE chevoz_machine satdsp_dis)
 # --mcp reads its messages on a thread of its own (#11).
 find_package(Threads REQUIRED)
 target_link_libraries(chevoz_headless PRIVATE Threads::Threads)
+# chevoz_headless.sources beside it (#748): every file it was compiled from, with its SHA-256
+# (tools/cmake/sources_stamp.cmake). The SDK's frame checks run whichever headless emulator.ini names, often one another
+# worktree built: an older one failed clocks.py 6 of 28 with nothing saying it was older. framecheck.py checks the
+# stamp against its own tree and says which files differ.
+include(${CMAKE_CURRENT_SOURCE_DIR}/../tools/cmake/sources_stamp.cmake)
+saturn_sources_stamp(chevoz_headless.sources ROOT "${CMAKE_CURRENT_SOURCE_DIR}/.." TARGETS chevoz_headless)
 
 enable_testing()
 
