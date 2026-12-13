@@ -1,10 +1,10 @@
 /**
  *    Name:         system_bus.h
  *    Description:  Sega Saturn System Bus (memory map, MMIO, SCU, SMPC, CD Block, SCSP, VDP); a line-for-line port of htmlsaturn's bus.js.
- *    Version:      0.1.20
+ *    Version:      0.1.21
  *    Created:      16-11-2026
- *    Modified:     10-12-2026 (#631: OREG31 by its name; #649: the DSP's DMA waits for the SCU DMA engine; 0.1.20: #365,
- *                  a Play or Seek position's codes by name)
+ *    Modified:     13-12-2026 (#631: OREG31 by its name; #649: the DSP's DMA waits for the SCU DMA engine; 0.1.20: #365,
+ *                  a Play or Seek position's codes by name; 0.1.21: #688, slaveBurstStep)
  *    Author:       Sebastian Toyos
  */
 
@@ -461,6 +461,11 @@ public:
     // doorbell's addresses: 16 million instructions of the slave a frame, 3.4 s a frame) got a slave with no
     // clock: past a frame's worth of cycles the doorbell only raises the capture. A frame's own, so no state.
     int64_t doorbellBurstCycles = 0;
+    // How the burst steps the slave (#688): the frame loop's step, with the debugging hooks around it as stepsBlock
+    // calls them (machine.cpp sets it when it wires the chips). Without it the burst's steps were the only SH-2 steps
+    // a debugger never saw: a breakpoint in a slave job started by the doorbell never stopped. Null (a test's rig
+    // with no frame loop) steps the slave bare.
+    void (*slaveBurstStep)(Sh2& slave) = nullptr;
     
     // Zero at power-on, as bus.js's new Uint8Array leaves them; the port left them uninitialized, so a register nothing
     // had written (the CD block's holes between CR1-CR4, 0x1A or 0x26) read whatever the heap held: on Linux the core
