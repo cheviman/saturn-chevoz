@@ -1,11 +1,12 @@
 /**
  *    Name:         machine.cpp
  *    Description:  The emulated console as one machine (machine.h), moved out of headless.cpp as it was (#261).
- *    Version:      0.4.14
+ *    Version:      0.4.15
  *    Created:      29-11-2026
- *    Modified:     12-12-2026 (#631: a SYSRES keeps OREG31, its code, for the boot ROM it starts; #650: and the SCSP's and SCU DSP's hooks;
+ *    Modified:     13-12-2026 (#631: a SYSRES keeps OREG31, its code, for the boot ROM it starts; #650: and the SCSP's and SCU DSP's hooks;
  *                  0.4.12: #632, a path that is neither a disc nor a folder is refused, not taken as its folder;
- *                  0.4.13: #447, the debugging core's frame hooks; 0.4.14: #554, the VDP1 change past V-Blank-OUT)
+ *                  0.4.13: #447, the debugging core's frame hooks; 0.4.14: #688, the doorbell burst's slave steps
+ *                  through them; 0.4.15: #554, the VDP1 change past V-Blank-OUT)
  *    Author:       Sebastian Toyos
  */
 
@@ -106,6 +107,27 @@ namespace machine
 	//   ORCHESTRATION PORTED FROM index.html (without the UI). Faithful copies of:
 	//   stepsBlock / correrInterleaved / runFrame / reset.
 	// ============================================================================
+	// One step() of the slave with the debugging hooks around it (#447): stepsBlock's slave loop and the doorbell's burst
+	// (system_bus.cpp, bus.slaveBurstStep, #688) both step it here, so a debugger sees every instruction the slave runs.
+	// Returns the cycles the step took.
+	static int64_t slaveStep(Sh2& slave)
+	{
+		if(frameHooks) frameHooks->sh2Before(slave);
+		const int64_t before = slave.cycles;
+		const uint32_t pcBefore = slave.pc;
+		// step() returns 1 for a cycle spent asleep or in a proven idle loop too: an instruction ran when the PC
+		// moved, or when the CPU wasn't resting both before and after the step.
+		const bool resting = slave.sleeping || slave.idle;
+		const int32_t ran = slave.step();
+		if(frameHooks) frameHooks->sh2After(slave, slave.pc != pcBefore || (ran == 1 && !(resting && (slave.sleeping || slave.idle))));
+		return slave.cycles - before;
+	}
+
+	static void slaveBurstStep(Sh2& slave)
+	{
+		slaveStep(slave);
+	}
+
 	// Returns the cycles the segment ran: n, or less when the bus put an event inside it (an SCU DMA's end, #326),
 	// which the master stops at so the event lands on its cycle and not at the end of the line.
 	static int32_t stepsBlock(int32_t n)
@@ -178,14 +200,8 @@ namespace machine
 					const int32_t jump = cpuSlave->runDry(static_cast<int32_t>(targetS - spentS));
 					if(jump > 0){ spentS += jump; continue; }
 				}
-				if(frameHooks) frameHooks->sh2Before(*cpuSlave);
-				int64_t before = cpuSlave->cycles;
-				const uint32_t pcBefore = cpuSlave->pc;
-				const bool resting = cpuSlave->sleeping || cpuSlave->idle;
-				const int32_t ran = cpuSlave->step();
-				int64_t d = cpuSlave->cycles - before;
+				const int64_t d = slaveStep(*cpuSlave);
 				spentS += d > 0 ? d : 1;
-				if(frameHooks) frameHooks->sh2After(*cpuSlave, cpuSlave->pc != pcBefore || (ran == 1 && !(resting && (cpuSlave->sleeping || cpuSlave->idle))));
 			}
 			slaveAhead = std::max<int64_t>(0, spentS - targetS);
 			cpuSlave->busSegmentEnd();
@@ -236,6 +252,7 @@ namespace machine
 		plan.connectCpu(cpu.get());   // its progress interpolates the clock within each segment
 		cpuSlave = std::make_unique<Sh2>(bus, "slave");
 		bus.connectCpuSlave(cpuSlave.get());
+		bus.slaveBurstStep = slaveBurstStep;   // the doorbell's burst steps the slave as stepsBlock does (#688)
 		vdp2 = new Vdp2(&bus);
 		bus.connectVdp2(vdp2);   // its cycle patterns grant the CPU's VRAM accesses (#228)
 		vdp1 = new Vdp1(&bus);

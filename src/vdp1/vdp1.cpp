@@ -853,8 +853,8 @@ void Vdp1::_changeBanks(uint16_t fbcr)
 	}
 	this->lastSwap = true;
 	// EOS, DIE and DIL take effect here, at the switch, automatic (FCM 0) or asked for (FCM 1): the frame buffer
-	// switching settings (p.35). The drawing after it reads them from the latch, so a write between two
-	// commands or after the switch waits for the next one (#166).
+	// switching settings (p.35). The drawing after it reads them from the latch, so
+	// a write between two commands or after the switch waits for the next one (#166).
 	// The bank now displayed was drawn with the latch before this one (#215)
 	this->_fbcrDisplay = this->_fbcrSwitch;
 	this->_fbcrSwitch = fbcr & FBCR_AT_SWITCH;
