@@ -2,7 +2,7 @@
 # Description:  The native debugging emulator: the core as a library, its tests, and the CD block's SH-1 board (#464).
 # Version:      0.8.3
 # Created:      16-11-2026
-# Modified:     14-12-2026 (0.8.3: the window's tests from #332's branch of 30-11, test_app_guide first),
+# Modified:     14-12-2026 (0.8.3: test_app_guide and test_app_bios_region, from #332's window branch of 30-11),
 #               13-12-2026 (0.8.2: chevoz_headless.sources, the stamp sdk/tests checks the headless with, #748),
 #               10-12-2026 (0.8.1: scu_dsp_dma_wait, #649, and machine_not_a_disc, #632; after 0.8.0's
 #               headless_sci_until, --sci-until's rule, #621, and round emu-r12's 0.7.4)
