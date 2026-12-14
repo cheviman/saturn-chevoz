@@ -817,8 +817,8 @@ void SystemBus::externalInterruptTaken(const Sh2& cpu, int32_t vector)
 //
 // The idea was right and still stands: the VDP1 LIES to the game, because however heavy
 // the list is, the "I'm done" always lands at the same instant of the frame. The time
-// even came straight from the hardware without inventing anything — the VDP1 fills its
-// frame buffer 1 PIXEL AT A TIME with parts, and the measured cost goes from 20,000 to 180,000 pixels per
+// even came straight from the hardware without inventing anything — the VDP1 draws parts into the
+// frame buffer 1 PIXEL per step, and the measured cost goes from 20,000 to 180,000 pixels per
 // frame, i.e. from 12 to 105 lines out of 262.
 //
 // WHY IT CANNOT BE DONE THIS WAY: plot() does not run when the plot is triggered, it runs WHEN
@@ -6301,8 +6301,8 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 						if(this->cpuSlave) this->cpuSlave->reset();
 						break;
 					// CKCHG320 / CKCHG352: system clock change (320 or 352 pixels
-					// wide). The SMPC switches the clock and signals the MASTER SH-2
-					// via NMI. The BIOS relies on this: it requests CKCHG and parks itself in
+					// wide). The SMPC changes the clock and then sends the MASTER SH-2 an NMI.
+					// The BIOS counts on it: it asks for CKCHG and parks itself in
 					// "SLEEP; BRA self" with IMASK at 15 waiting for the NMI. Without this the
 					// CPU sleeps forever, cpu.cycles stays STUCK and the emulator
 					// looks hung (it does not crash: it simply does not advance anymore).

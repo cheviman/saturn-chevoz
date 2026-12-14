@@ -946,7 +946,7 @@ bool Vdp1::_drawCommands(double budget, int64_t until)
 		this->_drawCost = 0;
 		// Budget exhausted and the list did NOT finish: the state is saved and we exit WITHOUT
 		// raising CEF and WITHOUT Draw End, which is correct — CEF is set when
-		// the draw-end command has been FETCHED, and it has not been fetched yet.
+		// the walk has FETCHED the draw end command, and it has not got that far yet.
 		// The budget is measured in PIXELS ACTUALLY PUT (_pxSegment, which _putpixel
 		// increments). It is checked BETWEEN commands, so a segment can overshoot by what
 		// the last one costs — which is what the hardware does: it does not split a command in half.
