@@ -271,7 +271,7 @@ int main()
 	};
 	const float cardY = 64 + 20 + 13 + 16 + 100;
 	saturn::app::GalleryActions m = click(24 + 2 * 178 + 80, cardY, false);
-	checkStr("15. a click selects CHARLIE GOLF", discs[2].key(), state.selectedKey);
+	checkStr("15. a click selects CHARLIE GOLF", discs[2].path, state.selectedPath);
 	checkStr("15. a click doesn't start", "", m.start);
 	m = click(24 + 3 * 178 + 80, cardY, true);
 	checkStr("15. a double click starts DELTA FORCE", "/games/delta.cue", m.start);
@@ -288,7 +288,7 @@ int main()
 	io.AddMousePosEvent(24 + 2 * 178 + 80, cardY);      // onto CHARLIE GOLF
 	frame();
 	for(int i = 0; i < 10; i++) frame();                 // standing still
-	checkStr("16. the hovered card stays selected", discs[2].key(), state.selectedKey);
+	checkStr("16. the hovered card stays selected", discs[2].path, state.selectedPath);
 
 	// 17. The gallery asks for the Settings page (#264; main.cpp opens it): with Start, and with a click on the gear,
 	// the button left of the pad's text (about 60 points wide).
@@ -318,7 +318,21 @@ int main()
 		}
 		for(int i = 0; i < 5; i++) frame();
 		checkStr("18. back on the card left", left, state.focusedTitle);
-		checkStr("18. the card left is the one selected", discs[3].key(), state.selectedKey);
+		checkStr("18. the card left is the one selected", discs[3].path, state.selectedPath);
+	}
+
+	// 19. Two copies of one game (a .cue and a .chd of the same disc: one product, version, device and title, so one
+	// Disc::key()) are two cards, and selecting one lights that one alone (Sebas, 30-11-2026: "cuando te parás en la
+	// anteúltima, marca la última": both X-MEN VS STREET FIGHTER cards lit up together).
+	{
+		saturn::app::Disc copy = discs[0];
+		copy.path = "/games/alpha.chd";
+		model.discs.push_back(copy);
+		for(int i = 0; i < 3; i++) frame();
+		click(24 + 80, cardY, false);
+		checkStr("19. a click selects the first copy", discs[0].path, state.selectedPath);
+		checkInt("19. one card is lit, not the copy too", 1, state.litCards);
+		checkStr("19. the copies share one key", discs[0].key(), copy.key());
 	}
 
 	ImGui_ImplNullRender_Shutdown();

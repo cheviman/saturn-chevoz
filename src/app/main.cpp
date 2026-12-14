@@ -3,9 +3,9 @@
  *    Description:  chevoz, the native emulator with a window (#261): SDL3 for the window, audio, gamepads and file
  *                  dialogs, SDL_GPU to present, Dear ImGui for the menus; the machine runs on its own thread. The
  *                  gallery (#263) is the first screen once a library folder is chosen.
- *    Version:      0.4.1
+ *    Version:      0.4.2
  *    Created:      29-11-2026
- *    Modified:     04-12-2026
+ *    Modified:     14-12-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -19,6 +19,7 @@
 #include "app/pictures.h"
 #include "app/player_settings.h"
 #include "app/present.h"
+#include "app/region_check.h"
 #include "app/texture_cache.h"
 #include "app/ui_gallery.h"
 #include "app/ui_theme.h"
@@ -53,8 +54,12 @@
 #include <string>
 #include <vector>
 
-// The window at a content scale of 1: 4:3, so the picture fills it edge to edge (960x720 is 320x240 three times).
-#define WINDOW_WIDTH       960
+// The window at a content scale of 1: the design's frame, 1280x720 (local/ui.pen: Gallery, Settings and the
+// guide are all drawn on it). It opened at 960x720 since 1e1ca27, the game's 4:3, and the gallery showed three
+// columns of the design's five with its top bar squeezed (Sebas, 30-11-2026: "no se ve como el pencil"; #349).
+// While a game runs in a window the window narrows to 4:3 at its height (960x720 is 320x240 three times), so the
+// picture fills it edge to edge, and it takes the gallery's size back when the game ends.
+#define WINDOW_WIDTH       1280
 #define WINDOW_HEIGHT      720
 // 4:3: every Saturn width shows 4:3 on a TV (present.h).
 #define PICTURE_ASPECT     (4.0f / 3.0f)
@@ -221,7 +226,19 @@ namespace app
 		std::string framePicture;
 		double seconds = 0.0;
 		bool active = false;
+		// The no-picture notice (#332): the frames seen since power-on and whether one of them had a picture.
+		uint64_t lastOrder = 0;      // Frame::order of the last frame counted
+		int64_t framesSeen = 0;
+		bool pictureSeen = false;
+		bool noPictureSaid = false;
 	};
+
+	// Ten seconds of one-colour frames since power-on say the BIOS drew nothing (#332): every dump the emulator
+	// was measured with shows its logo within 300 frames (1.01 (J) with Virtua Fighter 2 (J): the logo at frame
+	// 300, 30-11-2026), and a game's own black (a fade) comes after a picture. Sebas's 1.003 (J) run showed black
+	// for 20 s with no word from the window (30-11-2026).
+	constexpr int NO_PICTURE_SECONDS = 10;
+	constexpr int64_t NO_PICTURE_FRAMES = NO_PICTURE_SECONDS * 60;
 
 	static int64_t nowSeconds()
 	{
@@ -238,16 +255,16 @@ namespace app
 	// A virtual pad for #263's measurements: SDL's virtual joystick, typed as a gamepad so SDL maps it, plays a
 	// script's lines. The gallery is then driven as a pad drives it (ImGui reads it through SDL), with no mouse
 	// and no keyboard. One line each, # starts a comment:
-	//   wait <frames>         wait-scan            press <a|b|x|y|start|back|up|down|left|right|lb|rb>
+	//   wait <frames>         wait-scan            press <a|b|x|y|start|back|up|down|left|right|lb|rb|guide>
 	//   expect focus <text>   expect shown <n>     expect search <text>    expect favourite <text>
-	//   expect opened <n>     expect cached <n>    log <text>              quit
+	//   expect opened <n>     expect cached <n>    log <text>              quit            dismiss
 	//   downloads <on|off>    find-covers          (the network checks' control: the settings' checkbox and button)
 	//   mouse <x> <y>         click                dclick                  (design points, times the display scale)
 	//   minimise              (the window; nothing after it runs: a minimised window's script waits)
 	//   open <disc>           (the open dialog's answer, as File > Open disc gives it: the disc powers the machine on,
 	//                         the game going closed first, #332)
 	//   wait-game <frames>    (until the game going has run that many frames of its own)
-	//   expect selected <text>   expect running|settings|keyboard <0|1>   expect tab <n>
+	//   expect selected <text>   expect running|settings|keyboard <0|1>   expect tab <n>   expect notice <text>
 	// "focus" matches the focused card's title, any case; "favourite" a disc's title marked favourite; "opened" and
 	// "cached" the library's discFilesOpened() and discsFromCache(). <file>.log gets each line with what the gallery
 	// showed; a failed expect writes FAIL and makes chevoz's exit code 3.
@@ -320,7 +337,7 @@ namespace app
 			const std::string head = "frame " + std::to_string(frame) + ": ";
 			const std::string state = " | focus=\"" + gallery.focusedTitle + "\" shown=" + std::to_string(gallery.shown) +
 				" tab=" + std::to_string(gallery.tab) + " search=\"" + gallery.search + "\" keyboard=" +
-				(gallery.keyboardOpen ? "1" : "0") + " settings=" + (app.settingsPageOpen ? std::to_string(app.settingsSection + 1) : std::string("0")) + " selected=\"" + gallery.selectedKey + "\"" + " running=" +
+				(gallery.keyboardOpen ? "1" : "0") + " settings=" + (app.settingsPageOpen ? std::to_string(app.settingsSection + 1) : std::string("0")) + " selected=\"" + gallery.selectedPath + "\"" + " running=" +
 				(core.started() ? "1" : "0") + " frames=" + std::to_string(core.frameCount()) + " paused=" + (core.paused() ? "1" : "0") +
 				" disc=\"" + app.discPath + "\" mouse=" +
 				std::to_string((int)ImGui::GetIO().MousePos.x) + "," + std::to_string((int)ImGui::GetIO().MousePos.y) + " over=\"" +
@@ -332,6 +349,7 @@ namespace app
 				std::to_string((int)ImGui::GetIO().DisplaySize.x) + "x" + std::to_string((int)ImGui::GetIO().DisplaySize.y) + " font=" + std::to_string(ImGui::GetFontSize());
 			if(verb == "wait") wait = std::max(0, std::atoi(what.c_str()));
 			else if(verb == "wait-scan") waitScan = true;
+			else if(verb == "dismiss") app.notice.clear();   // the notice's X, so the next notice is the one expected (#332)
 			else if(verb == "press")
 			{
 				const int button = buttonOf(what);
@@ -357,9 +375,10 @@ namespace app
 				else if(kind == "selected")
 				{
 					for(const Disc& disc : library.discs())
-						if(disc.key() == gallery.selectedKey && !value.empty()) ok = lowerText(disc.title).find(lowerText(value)) != std::string::npos;
+						if(disc.path == gallery.selectedPath && !value.empty()) ok = lowerText(disc.title).find(lowerText(value)) != std::string::npos;
 				}
 				else if(kind == "running") ok = core.started() == (value == "1");
+				else if(kind == "notice") ok = value.empty() ? app.notice.empty() : lowerText(app.notice).find(lowerText(value)) != std::string::npos;
 				else if(kind == "settings") ok = app.settingsPageOpen == (value == "1");
 				else if(kind == "keyboard") ok = gallery.keyboardOpen == (value == "1");
 				else if(kind == "tab") ok = gallery.tab == std::atoi(value.c_str());
@@ -450,7 +469,8 @@ namespace app
 				{ "y", SDL_GAMEPAD_BUTTON_NORTH }, { "start", SDL_GAMEPAD_BUTTON_START }, { "back", SDL_GAMEPAD_BUTTON_BACK },
 				{ "up", SDL_GAMEPAD_BUTTON_DPAD_UP }, { "down", SDL_GAMEPAD_BUTTON_DPAD_DOWN },
 				{ "left", SDL_GAMEPAD_BUTTON_DPAD_LEFT }, { "right", SDL_GAMEPAD_BUTTON_DPAD_RIGHT },
-				{ "lb", SDL_GAMEPAD_BUTTON_LEFT_SHOULDER }, { "rb", SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER } };
+				{ "lb", SDL_GAMEPAD_BUTTON_LEFT_SHOULDER }, { "rb", SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER },
+				{ "guide", SDL_GAMEPAD_BUTTON_GUIDE } };   // Home: the pause guide over a game (#263, #332)
 			for(const auto& b : BUTTONS) if(name == b.name) return b.button;
 			return -1;
 		}
@@ -500,14 +520,7 @@ namespace app
 		library.addPlayed(playing.key, (int64_t)playing.seconds, nowSeconds());
 		// A frame of one colour (the display off, the BIOS's black before the game draws) is no picture of the game:
 		// a play stopped during the boot left a black card (seen 29-11-2026), so the picture before it stays.
-		bool oneColour = frame.displayOff || frame.rgba.size() < 4;
-		if(!oneColour)
-		{
-			oneColour = true;
-			for(size_t i = 4; i + 3 < frame.rgba.size() && oneColour; i += 4)
-				oneColour = std::equal(frame.rgba.begin() + i, frame.rgba.begin() + i + 3, frame.rgba.begin());
-		}
-		if(!oneColour && frame.number >= 0 && frame.width > 0 && machine::writePng(playing.framePicture, frame.width, frame.height, frame.rgba))
+		if(!oneColour(frame) && frame.number >= 0 && frame.width > 0 && machine::writePng(playing.framePicture, frame.width, frame.height, frame.rgba))
 		{
 			library.frameWritten(playing.key);
 			if(pictures) pictures->forget(playing.framePicture);
@@ -551,8 +564,18 @@ namespace app
 		app.slotsStale = true;
 		if(!started) return false;
 		playing = Playing{};
+		playing.lastOrder = frame.order;   // the frame kept from the last run isn't this one's
 		for(const Disc& d : library.discs())
 			if(d.path == disc) { playing.key = d.key(); playing.framePicture = d.framePicture; playing.active = true; }
+		// The region notice (#332): when the disc isn't for the console's area, said now, before the BIOS's black.
+		// The game's own Region value applies, as configureCore gave it to the core.
+		if(app.notice.empty())
+			for(const Disc& d : library.discs())
+				if(d.path == disc)
+				{
+					const std::string mode = app.settings.get(KEY_REGION, "bios");
+					app.notice = regionNotice(d.title, d.region, consoleArea(mode, app.biosArea), mode == "bios");
+				}
 		return true;
 	}
 
@@ -562,15 +585,20 @@ namespace app
 	{
 		std::ifstream file(path, std::ios::binary);
 		std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
-		const BiosCheck check = checkBios(bytes.data(), bytes.size());
+		const BiosCheck check = checkBios(bytes.data(), bytes.size(), path);
 		if(!file.is_open() || check.verdict == BiosVerdict::NOT_A_BIOS)
 		{
 			app.notice = "Not a Saturn BIOS: " + path + (file.is_open() ? " (" + check.name + ")" : " (can't read it)");
 			return;
 		}
 		app.biosPath = path;
+		app.biosArea = check.area;
+		app.biosNote = check.note;
 		app.biosName = check.verdict == BiosVerdict::KNOWN ? check.name + " (a dump the emulator was measured with)"
 			: check.name + " (a Saturn BIOS, not one the emulator was measured with)";
+		// A dump games don't boot on says so the moment it is chosen (#332: Sebas chose 1.003 (J) by its file name,
+		// "Sega Saturn BIOS (Oct 12, 1994)", and every game stayed black with no word from the window, 30-11-2026).
+		if(!check.note.empty()) app.notice = check.name + ": " + check.note;
 		if(!remember) return;
 		app.settings.set(KEY_BIOS, path, false);
 		app.requests.saveSettings = true;
@@ -638,7 +666,12 @@ namespace app
 		}
 		float scale = SDL_GetDisplayContentScale(SDL_GetPrimaryDisplay());
 		if(scale <= 0.0f) scale = 1.0f;
-		SDL_Window* window = SDL_CreateWindow("chevoz", (int)(WINDOW_WIDTH * scale), (int)(WINDOW_HEIGHT * scale),
+		// The interface's own scale: Dear ImGui draws a font at a whole number of pixels, so the design's 14 points at
+		// a content scale of 1.25 are 18 pixels, not 17.5, and every size follows the font (k = font / 14 in the
+		// ui_*.cpp files). The window is sized by that scale, or the design's 1280 points don't fit in it: the gallery
+		// showed four columns of its five (seen 30-11-2026, #349).
+		const float uiScale = (float)(int)(theme::FONT_SIZE * scale + 0.5f) / theme::FONT_SIZE;
+		SDL_Window* window = SDL_CreateWindow("chevoz", (int)(WINDOW_WIDTH * uiScale + 0.5f), (int)(WINDOW_HEIGHT * uiScale + 0.5f),
 			SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN | SDL_WINDOW_HIGH_PIXEL_DENSITY);
 		if(!window) { std::fprintf(stderr, "chevoz: SDL_CreateWindow: %s\n", SDL_GetError()); return 1; }
 		SDL_SetWindowPosition(window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
@@ -703,6 +736,7 @@ namespace app
 			Frame frame;
 			Pending pendingDisc, pendingBios, pendingFolder;
 			bool aspectLocked = false;
+			int galleryW = 0, galleryH = 0;   // the window's size before a game narrowed it to 4:3
 
 			// The library (#263): its folders from the settings, or the command line's for this run and the next.
 			Library library(dataFolder.empty() ? std::string() : dataFolder + "/");
@@ -866,6 +900,11 @@ namespace app
 					std::clog << "chevoz: state " << stateMessage << std::endl;
 				}
 				if(takePending(pendingBios, path)) chooseBios(app, path, true);
+				if(!app.requests.useBios.empty())
+				{
+					chooseBios(app, app.requests.useBios, true);
+					app.requests.useBios.clear();
+				}
 				if(takePending(pendingDisc, path)) wanted = path;
 				if(takePending(pendingFolder, path))
 				{
@@ -880,14 +919,45 @@ namespace app
 					wanted.clear();
 				}
 				if(playing.active && core.started() && !core.paused() && !core.finished()) playing.seconds += elapsed;
+				// The no-picture notice (#332): NO_PICTURE_FRAMES frames since power-on, every one of one colour. The
+				// check ends at the first frame with a picture, so the frame is scanned only while the screen is
+				// black. The region notice, when it is up, already says why the screen is black.
+				if(core.started() && !playing.pictureSeen && frame.order != playing.lastOrder)
+				{
+					playing.lastOrder = frame.order;
+					playing.framesSeen++;
+					if(!oneColour(frame)) playing.pictureSeen = true;
+					else if(playing.framesSeen >= NO_PICTURE_FRAMES && !playing.noPictureSaid)
+					{
+						playing.noPictureSaid = true;
+						if(app.notice.empty()) app.notice = noPictureNotice(app.biosName, NO_PICTURE_SECONDS, app.biosNote);
+					}
+				}
 				if(!core.failure().empty() && app.notice.empty()) app.notice = core.failure();
+				// The starting state (#332): from Play until the first frame with a picture the screen is the BIOS's
+				// black, and nothing said the game was coming (Sebas, 30-11-2026: "no sabés si se colgó o no"). The user
+				// layer draws it over the black; the pause guide and a finished run have the screen for themselves.
+				app.starting = core.started() && !core.finished() && !playing.pictureSeen;
+				if(app.starting) app.startingFrames = playing.framesSeen;
 
 				// While a game runs in a window, the window keeps the picture's 4:3, so the picture touches every edge;
 				// the start screen and full screen are free.
 				const bool lockAspect = core.started() && !app.present.fullscreen;
 				if(lockAspect != aspectLocked)
 				{
+					// The size goes with the lock: 4:3 at the window's height for the game, the size the gallery had
+					// when the game ends. A maximised window keeps its size (SDL ignores the call), and the lock alone
+					// then letterboxes nothing: the presenter fits the picture.
+					int w = 0, h = 0;
+					SDL_GetWindowSize(window, &w, &h);
+					if(lockAspect)
+					{
+						galleryW = w;
+						galleryH = h;
+						SDL_SetWindowSize(window, (int)(h * PICTURE_ASPECT + 0.5f), h);
+					}
 					SDL_SetWindowAspectRatio(window, lockAspect ? PICTURE_ASPECT : 0.0f, lockAspect ? PICTURE_ASPECT : 0.0f);
+					if(!lockAspect && galleryW > 0 && !app.present.fullscreen) SDL_SetWindowSize(window, galleryW, galleryH);
 					aspectLocked = lockAspect;
 				}
 				app.galleryShown = !core.started() && !library.folders.empty();

@@ -2,9 +2,9 @@
  *    Name:         app.h
  *    Description:  What chevoz's window shares between its main loop and its interface layers (#261): the running
  *                  machine, the presentation settings and the requests the menus make of the main loop.
- *    Version:      0.2.0
+ *    Version:      0.2.1
  *    Created:      29-11-2026
- *    Modified:     29-11-2026
+ *    Modified:     30-11-2026
  *    Author:       Sebastian Toyos
  */
 #pragma once
@@ -59,6 +59,7 @@ namespace app
 	{
 		bool openDisc = false;
 		bool openBios = false;
+		std::string useBios;         // a BIOS of the Settings page's list to choose (its path); empty for none
 		bool quit = false;
 		bool toggleFullscreen = false;
 		bool stop = false;           // end the run and go back to the start screen or the gallery
@@ -88,6 +89,9 @@ namespace app
 		std::string biosPath;        // the BIOS the user chose; the run starts once both are set
 		std::string discPath;
 		std::string notice;          // one line the user layer shows until dismissed (a load error, a failure)
+		// From Play until the game's first frame with a picture (main.cpp): the user layer says the game is starting.
+		bool starting = false;
+		long long startingFrames = 0;   // the frames the machine ran since power-on, all of one colour so far
 		bool devVisible = false;     // the development layer's panels (--dev, or its menu)
 		// The pause guide (ui_user.cpp): Home on the pad or Esc opens and closes it over the paused game, as a
 		// console's guide button does (Sebas, 29-11-2026: "como tenia la 360 cuando apretabas el boton del home").
@@ -111,6 +115,8 @@ namespace app
 		bool settingsForGame = false;     // the page writes the running game's own values, not the global ones
 		int settingsSection = 0;          // a SettingsSection
 		std::string biosName;           // what checkBios called the BIOS file, for the BIOS section
+		char biosArea = 0;              // the console's area the BIOS gives ('J', 'U', 'E'; bios_check.h), for the region notice (#332)
+		std::string biosNote;           // what bios_check.h knows of the dump when games don't boot on it, for the no-picture notice
 		std::vector<StateSlot> slots;   // the States tab's slots, read again when slotsStale
 		bool slotsStale = true;
 		int slotSelected = 0;

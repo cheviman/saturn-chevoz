@@ -36,7 +36,12 @@ namespace app
 		bool focusGrid = true;           // put the pad's focus on the grid's first card on the next frame
 		bool focusDetails = false;       // put it on the details' Play button
 		bool inDetails = false;          // the pad's focus was on the details' buttons last frame (B goes back, not clear)
-		std::string selectedKey;         // the card the details show: the focused one, else the hovered one
+		// The card the details show, by its disc's path: the focused one, else the hovered one. By the path and not
+		// by Disc::key(): two copies of one game (a .cue and a .chd of the same disc) have one key, and both cards
+		// lit up when either was selected (Sebas, 30-11-2026: "cuando te parás en la anteúltima, marca la última").
+		// What a game keeps (time played, favourite, picture) stays by its key, the copies share it.
+		std::string selectedPath;
+		int litCards = 0;                // the cards drawn with the accent's ring in the last frame: one, the test's check
 		// Read by the pad script (main.cpp): what the grid shows this frame.
 		int shown = 0;
 		std::string focusedTitle;

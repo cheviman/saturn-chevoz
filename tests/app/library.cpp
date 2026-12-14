@@ -7,9 +7,9 @@
  *                  a changed disc is read again. Every disc it lists is the one a run mounts. The IP.BIN layout is
  *                  Sega's (ST-040-R4 is not among the manuals the repo allows: the offsets are
  *                  CdReader::parseHeader's, the reader the run uses).
- *    Version:      0.2.0
+ *    Version:      0.2.1
  *    Created:      29-11-2026
- *    Modified:     29-11-2026
+ *    Modified:     30-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "app/library.h"
@@ -74,8 +74,10 @@ int main(int argc, char** argv)
 		"FILE \"Alpha (Track 01).bin\" BINARY\r\n  TRACK 01 MODE1/2352\r\n    INDEX 01 00:00:00\r\n"
 		"FILE \"Alpha (Track 02).bin\" BINARY\r\n  TRACK 02 AUDIO\r\n    INDEX 00 00:00:00\r\n    INDEX 01 00:02:00\r\n");
 	write(games / "Alpha" / "Alpha.png", std::vector<uint8_t>(8, 0));
-	// A 2048-byte image, its picture in the covers folder; a Janus test disc beside it.
-	write(games / "beta.iso", image(header("MK-81000", "BETA RACING"), SECTOR_USER, true));
+	// A 2048-byte image, its picture in the covers folder; a Janus test disc beside it. Its title is in mixed case,
+	// as "Sonic 3D Blast" is on its disc: by its letters it comes before ALPHA STORY, by its bytes after it (a capital
+	// sorts before every small letter), and the gallery showed Sonic after STREET FIGHTER that way (30-11-2026).
+	write(games / "beta.iso", image(header("MK-81000", "Air Racing"), SECTOR_USER, true));
 	write(games / "covers" / "beta.jpg", std::vector<uint8_t>(8, 0));
 	write(games / "sdk" / "hello.iso", image(header("JANUS", "HELLO"), SECTOR_USER, true));
 	// Not discs: a program, and an IP.BIN with no volume after it.
@@ -92,12 +94,13 @@ int main(int argc, char** argv)
 			for(const Disc& d : discs) std::printf("  found \"%s\" at %s\n", d.title.c_str(), d.path.c_str());
 		std::printf("  first scan: %d disc files opened\n", library.discFilesOpened());
 		const Disc* alpha = find(discs, "ALPHA STORY");
-		const Disc* beta = find(discs, "BETA RACING");
+		const Disc* beta = find(discs, "Air Racing");
 		const Disc* hello = find(discs, "HELLO");
 		check(alpha && beta && hello, "every title from its IP.BIN");
 		if(alpha && beta && hello)
 		{
-			check(discs[0].title == "ALPHA STORY" && discs[2].title == "HELLO", "sorted by title");
+			check(discs[0].title == "Air Racing" && discs[1].title == "ALPHA STORY" && discs[2].title == "HELLO",
+				"sorted by title, letter by letter whatever the case");
 			check(alpha->product == "T-1234G" && alpha->version == "V1.001" && alpha->region == "JUE" && alpha->peripherals == "JA"
 				&& alpha->device == "CD-1/1", "the IP.BIN's fields, trimmed");
 			check(fs::path(alpha->path).filename() == "Alpha.cue", "a cue is the disc's path");
@@ -143,14 +146,14 @@ int main(int argc, char** argv)
 	}
 	{
 		// beta changes (another size): read again; the rest from the cache. A disc taken away is gone.
-		std::vector<uint8_t> more = image(header("MK-81000", "BETA RACING 2"), SECTOR_USER, true);
+		std::vector<uint8_t> more = image(header("MK-81000", "Air Racing 2"), SECTOR_USER, true);
 		more.resize(more.size() + SECTOR_USER, 0);
 		write(games / "beta.iso", more);
 		fs::remove(games / "sdk" / "hello.iso");
 		Library library(dataDir);
 		library.folders = { games.string() };
 		const std::vector<Disc> discs = scanned(library);
-		check(discs.size() == 2 && find(discs, "BETA RACING 2") && !find(discs, "HELLO"), "a changed disc read again, a removed one gone");
+		check(discs.size() == 2 && find(discs, "Air Racing 2") && !find(discs, "HELLO"), "a changed disc read again, a removed one gone");
 		check(library.discFilesOpened() == 1, "only the changed disc opened");
 	}
 	{

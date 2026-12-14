@@ -3,9 +3,9 @@
  *    Description:  The machine on its own thread for chevoz's window (#261): it runs frames paced by the audio,
  *                  has each one composed on the composing thread (#441) and the newest handed to the interface,
  *                  which draws it on the GPU.
- *    Version:      0.3.1
+ *    Version:      0.3.2
  *    Created:      29-11-2026
- *    Modified:     04-12-2026
+ *    Modified:     14-12-2026
  *    Author:       Sebastian Toyos
  */
 #pragma once
@@ -47,6 +47,17 @@ namespace app
 		bool displayOff = false;
 		uint32_t hash = 0;        // FNV-1a 32 of rgba: the frame hash #261 compares with chevoz_headless's
 	};
+
+	// A frame of one colour: the display off, or every pixel the first one's RGB (the BIOS's black before it
+	// draws, a fade). No picture of a game (main.cpp's endPlay keeps the card's picture), and what a BIOS that
+	// never drew shows (#332: the no-picture notice). A frame with no pixels counts as one colour.
+	inline bool oneColour(const Frame& frame)
+	{
+		if(frame.displayOff || frame.rgba.size() < 4) return true;
+		for(size_t i = 4; i + 3 < frame.rgba.size(); i += 4)
+			if(frame.rgba[i] != frame.rgba[0] || frame.rgba[i + 1] != frame.rgba[1] || frame.rgba[i + 2] != frame.rgba[2]) return false;
+		return true;
+	}
 
 	// A frame's hash as the run left it, for --frame-hashes (#261): chevoz_headless writes the same lines.
 	struct FrameHash
