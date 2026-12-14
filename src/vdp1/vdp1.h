@@ -1,9 +1,9 @@
 /**
  *    Name:         vdp1.h
  *    Description:  The Saturn's VDP1: sprite and polygon processor. A line-for-line port of htmlsaturn's vdp1.js.
- *    Version:      0.1.12
+ *    Version:      0.1.13
  *    Created:      16-11-2026
- *    Modified:     09-12-2026 (#429: forceEnd, ENDR's end of the drawing)
+ *    Modified:     13-12-2026 (#554: the change past V-Blank-OUT, latchChange and changeCycle; VDP1_CHANGE_LINE gone)
  *    Author:       Sebastian Toyos
  */
 
@@ -121,10 +121,6 @@ constexpr int64_t VDP1_LINE_EXIT_COST = 38459;
 //? The tables a loop's parts are drawn again are VDP1_VRAM_TABLES, not the console's count: with half-transparency or
 //? a shadow the picture may differ (the console's count is the field's time over the loop's).
 constexpr uint32_t VDP1_VRAM_TABLES = 0x80000 / 0x20;
-// The line of the field, counted from V-Blank-IN's, at whose H-Blank-IN the VDP1 changes its frame buffers: after
-// the completion of one line's display that comes after the V-blank IN interrupt (ST-013-R3, System Register Settings
-// Switch Timing, p. 35). Vdp1::plot has why it is taken for the change.
-constexpr int32_t VDP1_CHANGE_LINE = 1;
 
 class StateIo;   // machine/state_io.h: the save state's walk (#264)
 
@@ -280,6 +276,10 @@ public:
     bool lastErase;
     // The bank displayed since the last change is in a 1-cycle field: it is erased when it is handed back (#421).
     bool _eraseDisplayed;
+    // The change V-Blank-OUT took (latchChange), which the display's first H-Blank-IN makes (#554).
+    bool _changeDue;
+    // FBCR as V-Blank-OUT took it: the change puts its EOS, DIE and DIL in force.
+    uint16_t _changeFbcr;
     bool lastSwap;
     uint32_t commandsDrawn;
 
@@ -360,6 +360,10 @@ public:
 
     // Main Cycle
     void plot();
+    // V-Blank-OUT: what FBCR asks for is taken, for the change of this line (#554).
+    void latchChange();
+    // The system cycle of this field's frame buffer change: the first H-Blank-IN past V-Blank-OUT (#554).
+    int64_t changeCycle();
     // The bank geometry the worker sends along (the JS object {width, height, bpp, interlaced})
     struct GeoBank {
         uint32_t width;
@@ -390,6 +394,7 @@ public:
     void _erase(bool displayed = false);
     void _buildEraseVBlank();
     bool _swapBanks();
+    void _changeBanks(uint16_t fbcr);
     void _refreshState();
 
     // Drawing
