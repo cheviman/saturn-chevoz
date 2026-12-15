@@ -697,6 +697,13 @@ add_test(NAME scu_dma_timing COMMAND test_scu_dma_timing)
 add_executable(test_scu_dma_sound_count tests/scu/dma_sound_count.cpp)
 target_link_libraries(test_scu_dma_sound_count PRIVATE chevoz_machine)
 add_test(NAME scu_dma_sound_count COMMAND test_scu_dma_sound_count)
+# A write add of 2 into work RAM-H as the console copies it (#785): each long word at its destination rounded down to 4,
+# the destination 2 bytes on a long word, so 5 to 8 bytes land past the fourth on the first long word. The rule is the
+# console's (spec/sgl/system.md, slTransferEntry), counts 1 to 8; its controls, add 4 into work RAM-H and add 2 into
+# VDP2 VRAM, copy exactly. Against the native before #785 its 5- to 8-byte cases fail.
+add_executable(test_scu_dma_write_add_wramh tests/scu/dma_write_add_wramh.cpp)
+target_link_libraries(test_scu_dma_write_add_wramh PRIVATE chevoz_core)
+add_test(NAME scu_dma_write_add_wramh COMMAND test_scu_dma_write_add_wramh)
 
 # The SMPC's peripheral ports as ST-169-R1 section 3.3 and Sega's peripheral bulletins describe them (#74): each
 # controller's INTBACK bytes on port 1, on port 2 and through a 6P multitap, the batches of 32 OREGs with PDL and

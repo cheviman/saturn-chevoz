@@ -1,12 +1,13 @@
 /**
  *    Name:         system_bus.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.3.17
+ *    Version:      0.3.18
  *    Created:      17-11-2026
- *    Modified:     13-12-2026 (#631: OREG31 by its name; #650: the SCSP hooks a clock change carries over; #649: the DSP's
+ *    Modified:     15-12-2026 (#631: OREG31 by its name; #650: the SCSP hooks a clock change carries over; #649: the DSP's
  *                  DMA waits for the SCU DMA engine; 0.3.15: #365, a Play with the same start while it still reads keeps
  *                  the pickup; 0.3.16: #651, the data sector's gate on Auth Device, measured on a console; 0.3.17: #688,
- *                  the doorbell burst's slave steps go through the frame loop's hooks)
+ *                  the doorbell burst's slave steps go through the frame loop's hooks; 0.3.18: #785, a write add of 2
+ *                  into work RAM-H writes each long word at its address rounded down to 4, as the console)
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -659,6 +660,13 @@ namespace
 	constexpr uint32_t SCU_CS2_END = 0x05900000;
 	// The C-bus's unit, a long word (Figure 2.1, p. 16)
 	constexpr uint32_t SCU_LONG = 4;
+	// DxWA 001B's 2 bytes (Table 3.3, p. 43): into work RAM-H the console writes each long word at its address rounded
+	// down to a long word and moves the address 2 (#785, see _scuDmaStepWrites's head)
+	constexpr uint32_t SCU_DXWA_2_BYTES = 2;
+	// How a stretch's long word moves its write address off the B-bus (ScuDmaRun::step, set by _scuDmaStretch)
+	constexpr uint8_t SCU_STEP_NONE = 0;        // CS2 with DxWA 000B: every long word to one address (p. 43)
+	constexpr uint8_t SCU_STEP_WRITTEN = 1;     // by the bytes written: one long word after the other
+	constexpr uint8_t SCU_STEP_WRAMH_ADD2 = 2;  // work RAM-H with DxWA 001B: at the address rounded down, 2 on (#785)
 	// Work RAM-H and its mirrors as the SCU's DMA addresses it, on the CPU's bus (Figure 1.3, p. 4)
 	constexpr uint32_t SCU_WRAMH_FIRST = 0x06000000;
 	constexpr uint32_t SCU_WRAMH_END = 0x08000000;
@@ -992,6 +1000,27 @@ uint32_t SystemBus::_scuDmaCount(int channel, uint32_t raw, bool indirect)
 //? access crosses a region boundary of the memory map, and that cannot be resolved without modeling the DMA's buffer.
 //? Where an update register is left after a count that is not a multiple of 4 is not stated: here the read address
 //? moves by the count, and the write address by what was written (a lone last byte on the B-bus does not move it).
+//
+// WORK RAM-H WITH A WRITE ADD OF 2 (DxWA 001B) DOES NOT COPY WHOLE (#785). Table 3.3 asks 010B for any destination off
+// the A-bus and the B-bus (p. 43), though the manual's own direct example writes work RAM-H with 101H (p. 21): the two
+// disagree, and the console decides. On the console (spec/sgl/system.md, slTransferEntry, #772 and #773, 14-12-2026:
+// level 2, indirect, D2AD 0101H, from VDP2 VRAM to a long-word boundary in work RAM-H, counts 1 to 8, each read as a
+// CRC of the 32 bytes around its destination) 1 to 4 bytes arrived whole, and with 5 to 8 the bytes past the fourth
+// landed over the destination's first four while the long word after it kept its guard (8 bytes left only the
+// source's bytes 4 to 7 there). Of 256 ways of copying tried, one gives the four counts' CRCs: each long word written
+// at its address rounded down to 4, the address moving 2 bytes a long word. Here so: the long word goes to the write
+// address with its two low bits cleared, the bytes of a last part long word in their places in it (bytes 4 to 6 of a
+// 7-byte copy over bytes 0 to 2), and the address moves 2. The writes, and so the time, are the same as before.
+// Before, the native ignored the add there and copied exactly what was asked.
+//? Only that case was measured. What the rule gives elsewhere, not run on the console: more than 8 bytes keep every
+//? second long word (long word 2k + 1 over 2k); a destination 1 to 3 bytes past a long word writes its first long
+//? word at the boundary below it; the direct mode and the other levels the same as the indirect level 2; a source
+//? off VDP2 VRAM (VDP1, sound RAM, the A-bus) the same. The write address an update bit leaves is the start plus 2 a
+//? long word, the last part long word's included: not measured either.
+//? The other adds into work RAM-H (000B, 011B to 111B) and add 2 into the A-bus are not measured: one long word after
+//? the other, as before. The 2-byte rule reads as an address that moves by the add and drops its two low bits on a
+//? long word's write, which would put 000B's long words on one address and leave gaps from 011B up; not run, so not
+//? modelled.
 uint64_t SystemBus::_scuDmaStepWrites(const ScuDmaRun& r)
 {
 	const uint32_t inLong = std::min(r.cnt - r.done, SCU_LONG);
@@ -1060,15 +1089,19 @@ void SystemBus::_scuDmaStep(ScuDmaRun& r)
 	}
 	else
 	{
-		if(inLong == SCU_LONG) this->writeLong(r.dst, val);
-		else for(uint32_t k = 0; k < inLong; k++) this->writeByte(r.dst + k, (val >> (24 - k * 8)) & 0xFF);
-		r.dst += r.step ? inLong : 0;
+		// #785: into work RAM-H with DxWA 001B the long word goes to its address rounded down to 4, 2 bytes on
+		const bool half = r.step == SCU_STEP_WRAMH_ADD2;
+		const uint32_t at = half ? (r.dst & ~(SCU_LONG - 1)) : r.dst;
+		if(inLong == SCU_LONG) this->writeLong(at, val);
+		else for(uint32_t k = 0; k < inLong; k++) this->writeByte(at + k, (val >> (24 - k * 8)) & 0xFF);
+		r.dst += half ? r.writeAdd : (r.step == SCU_STEP_WRITTEN ? inLong : 0);
 	}
 	r.src += r.readAdd;
 	r.done += inLong;
 }
 
-// Sets the stretch to come: the bus its writes go to and whether a long word's write moves the write address.
+// Sets the stretch to come: the bus its writes go to and how a long word's write moves the write address, both from
+// where the stretch starts.
 void SystemBus::_scuDmaStretch(ScuDmaRun& r, uint32_t src, uint32_t dst, uint32_t cnt)
 {
 	r.src = src;
@@ -1077,7 +1110,10 @@ void SystemBus::_scuDmaStretch(ScuDmaRun& r, uint32_t src, uint32_t dst, uint32_
 	r.done = 0;
 	r.bBus = (dst >= SCU_BBUS_FIRST && dst < SCU_BBUS_END) ? 1 : 0;
 	const bool cs2 = dst >= SCU_CS2_FIRST && dst < SCU_CS2_END;
-	r.step = (cs2 && r.writeAdd == 0) ? 0 : 1;
+	const bool wramH = dst >= SCU_WRAMH_FIRST && dst < SCU_WRAMH_END;
+	if(cs2 && r.writeAdd == 0) r.step = SCU_STEP_NONE;
+	else if(wramH && r.writeAdd == SCU_DXWA_2_BYTES) r.step = SCU_STEP_WRAMH_ADD2;
+	else r.step = SCU_STEP_WRITTEN;
 }
 
 // Reads an indirect table's next entry, at the time the engine gets to it: DxW holds the table's address (p. 41), and

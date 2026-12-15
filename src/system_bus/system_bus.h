@@ -1,10 +1,11 @@
 /**
  *    Name:         system_bus.h
  *    Description:  Sega Saturn System Bus (memory map, MMIO, SCU, SMPC, CD Block, SCSP, VDP); a line-for-line port of htmlsaturn's bus.js.
- *    Version:      0.1.21
+ *    Version:      0.1.22
  *    Created:      16-11-2026
- *    Modified:     13-12-2026 (#631: OREG31 by its name; #649: the DSP's DMA waits for the SCU DMA engine; 0.1.20: #365,
- *                  a Play or Seek position's codes by name; 0.1.21: #688, slaveBurstStep)
+ *    Modified:     15-12-2026 (#631: OREG31 by its name; #649: the DSP's DMA waits for the SCU DMA engine; 0.1.20: #365,
+ *                  a Play or Seek position's codes by name; 0.1.21: #688, slaveBurstStep; 0.1.22: #785, a DMA run's step
+ *                  takes three values)
  *    Author:       Sebastian Toyos
  */
 
@@ -520,7 +521,8 @@ public:
     {
         int64_t at;
         int32_t level;
-        uint8_t begun, lastEntry, bBus, step;
+        uint8_t begun, lastEntry, bBus;
+        uint8_t step;   // how a long word moves the write address off the B-bus: SCU_STEP_* in system_bus.cpp (#785)
         uint8_t held;   // an indirect entry the engine can't make: it and the master stay there (#286, _scuDmaHold)
         uint32_t mode, readAdd, writeAdd;
         uint32_t srcStart, table;
