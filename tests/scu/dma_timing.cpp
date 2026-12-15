@@ -13,9 +13,9 @@
  *                  code before #382 read 65,536 entries of 1 Mbyte in the instant it started, minutes, and fails it).
  *                  A level started three times in a row, each with its own registers, makes three transfers (X-Men's
  *                  title screen): the registers are taken at each start, not when the engine gets to it.
- *    Version:      0.4.3
+ *    Version:      0.4.4
  *    Created:      29-11-2026
- *    Modified:     08-12-2026
+ *    Modified:     15-12-2026 (#785: a transfer into work RAM-H takes Table 3.3's 102H, the B-bus 101H)
  *    Author:       Sebastian Toyos
  */
 #include "system_bus/system_bus.h"
@@ -43,7 +43,11 @@ namespace
 	// The DMA status register (Figure 3.13, pp. 48-49): a level's operation and standby flags
 	constexpr uint32_t OFF_DSTA = 0x7C;
 	constexpr uint32_t DSTA_D0MV = 1u << 4, DSTA_D1MV = 1u << 8, DSTA_D1WT = 1u << 9;
-	constexpr uint32_t AD_NORMAL = 0x101;    // read add 4, write add 2: "the address add value indicated in normal DMA" (p. 21)
+	// The add values (Tables 3.2 and 3.3, p. 43): read add 4 and the write add the destination takes, 2 bytes on the
+	// B-bus, a 16-bit write each, and 4 elsewhere. With 101H into work RAM-H the console doesn't copy more than 4 bytes
+	// whole (#785, spec/sgl/system.md).
+	constexpr uint32_t AD_B_BUS = 0x101;
+	constexpr uint32_t AD_WRAM_H = 0x102;
 	constexpr uint32_t MD_START = 0x7;       // direct mode, start factor 111B (p. 163)
 	constexpr uint32_t MD_INDIRECT = 0x01000000;   // DxMOD, bit 24: indirect mode (p. 163)
 	constexpr uint32_t EN_GO = 0x101;        // enable and start (Figure 3.9, p. 45)
@@ -90,13 +94,14 @@ namespace
 			bus->writeLong(SCU_BASE + OFF_IST, 0);
 		}
 
-		void start(int level, uint32_t dst, uint32_t bytes, uint32_t mode = MD_START, uint32_t src = SRC)
+		void start(int level, uint32_t dst, uint32_t bytes, uint32_t mode = MD_START, uint32_t src = SRC,
+			uint32_t ad = AD_B_BUS)
 		{
 			const uint32_t base = SCU_BASE + static_cast<uint32_t>(level) * LEVEL_STRIDE;
 			bus->writeLong(base + OFF_R, src);
 			bus->writeLong(base + OFF_W, dst);
 			bus->writeLong(base + OFF_C, bytes);
-			bus->writeLong(base + OFF_AD, AD_NORMAL);
+			bus->writeLong(base + OFF_AD, ad);
 			bus->writeLong(base + OFF_MD, mode);
 			bus->writeLong(base + OFF_EN, EN_GO);
 		}
@@ -175,7 +180,7 @@ int main()
 	// A DMA to work RAM-H ends when it has made its long words, one a cycle
 	{
 		Rig r;
-		r.start(0, DST_WRAM, BYTES, MD_START, SRC_B);
+		r.start(0, DST_WRAM, BYTES, MD_START, SRC_B, AD_WRAM_H);
 		endsAt("wram_h_longs", r, IST_BIT_L0, cyclesOf(BYTES / LONG));
 	}
 	// A level started while another runs waits on standby and runs after it (p. 47; the bulletin, item 22): its end
@@ -268,7 +273,7 @@ int main()
 	{
 		Rig r;
 		r.fill(SRC_B, DST_WRAM, BYTES_LONG);
-		r.start(0, DST_WRAM, BYTES_LONG, MD_START, SRC_B);
+		r.start(0, DST_WRAM, BYTES_LONG, MD_START, SRC_B, AD_WRAM_H);
 		const uint32_t lastOff = BYTES_LONG - LONG;
 		const uint32_t lastWant = PATTERN | (lastOff / LONG);
 		const uint32_t atStart = r.bus->readLong(DST_WRAM + lastOff);
@@ -292,7 +297,7 @@ int main()
 		r.bus->writeLong(DST_OTHER, 0);
 		r.entry(TABLE, BYTES_LONG, DST_WRAM, SRC_B);
 		r.entry(TABLE + TABLE_ENTRY, LONG, DST_OTHER, SRC_B | ENTRY_END);
-		r.start(0, TABLE, 0, MD_INDIRECT | MD_START);
+		r.start(0, TABLE, 0, MD_INDIRECT | MD_START, SRC, AD_WRAM_H);
 		r.entry(TABLE + TABLE_ENTRY, LONG, DST_OTHER, SRC_OTHER | ENTRY_END);
 		const int64_t end = cyclesOf(BYTES_LONG / LONG) + cyclesOf(1);
 		endsAt("indirect_two_entries_end", r, IST_BIT_L0, end);
@@ -332,9 +337,9 @@ int main()
 		r.fill(SRC_OTHER, DST_OTHER, BYTES);
 		r.fill(SRC_THIRD, DST_THIRD, BYTES);
 		r.bus->writeLong(SRC_OTHER, PATTERN_OTHER);
-		r.start(0, DST_WRAM, BYTES, MD_START, SRC_B);
-		r.start(0, DST_OTHER, BYTES, MD_START, SRC_OTHER);
-		r.start(0, DST_THIRD, BYTES, MD_START, SRC_THIRD);
+		r.start(0, DST_WRAM, BYTES, MD_START, SRC_B, AD_WRAM_H);
+		r.start(0, DST_OTHER, BYTES, MD_START, SRC_OTHER, AD_WRAM_H);
+		r.start(0, DST_THIRD, BYTES, MD_START, SRC_THIRD, AD_WRAM_H);
 		r.runTo(3 * cyclesOf(BYTES / LONG) + 1);
 		const uint32_t first = r.bus->readLong(DST_WRAM), second = r.bus->readLong(DST_OTHER),
 			third = r.bus->readLong(DST_THIRD);

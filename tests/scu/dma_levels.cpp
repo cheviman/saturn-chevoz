@@ -5,9 +5,10 @@
  *                  and the start factors. Every expected value comes from the SCU User's Manual (third
  *                  version, 1994) or Sega's SCU bulletin ("the bulletin", latest SCU specifications,
  *                  items 01-36) or Technical Bulletin #39 (06-05-1996), with its page or item (#275).
- *    Version:      0.1.4
+ *    Version:      0.1.5
  *    Created:      28-11-2026
- *    Modified:     06-12-2026
+ *    Modified:     15-12-2026 (#785: the cases into work RAM-H take Table 3.3's 102H, which the console copies
+ *                  whole; with p. 21's 101H it doesn't copy more than 4 bytes whole there)
  *    Author:       Sebastian Toyos
  */
 #include "system_bus/system_bus.h"
@@ -64,12 +65,15 @@ namespace
 
 	// DxAD bits (Table 3.2, p. 43; Table 3.3, p. 43)
 	constexpr uint16_t AD_RA = 0x0100;   // bit 8, adds 4 bytes to read address
-	constexpr uint16_t AD_WA_2 = 0x0001; // bits 2-0: 001, 2 bytes
+	constexpr uint16_t AD_WA_4 = 0x0002; // bits 2-0: 010, 4 bytes
 	constexpr uint16_t AD_WA_32 = 0x0005; // bits 2-0: 101, 32 bytes
 	constexpr uint16_t AD_WA_0 = 0x0000; // bits 2-0: 000, nothing
 
 	// The values the cases write to DxAD (Table 3.2 and Table 3.3, p. 43)
-	constexpr uint32_t AD_NORMAL = AD_RA | AD_WA_2;    // 101H, "the address add value indicated in normal DMA" (p. 21)
+	// 102H, Table 3.3's write add for any destination off the A-bus and the B-bus (p. 43): the cases into work RAM-H.
+	// The manual's normal DMA example gives 101H (p. 21), but with it the console doesn't copy more than 4 bytes whole
+	// into work RAM-H (#785, spec/sgl/system.md, slTransferEntry).
+	constexpr uint32_t AD_WRAM_H = AD_RA | AD_WA_4;
 	constexpr uint32_t AD_TABLE_32 = AD_RA | AD_WA_32;  // 105H, the manual's VDP1 example (Figure 2.10, p. 26)
 	constexpr uint32_t AD_WRITE_NONE = AD_RA | AD_WA_0; // 100H, DxWA 000B
 	// The values the cases write to DxMD (p. 163)
@@ -210,8 +214,8 @@ namespace
 		constexpr uint32_t DST = 0x06002000;
 		// test choice: 64 bytes (0x40)
 		constexpr int COUNT = 0x40;
-		// test choice: DxAD 101H, RA (0x100) | WA_1 (0x001)
-		constexpr uint32_t AD_RA_WA1 = 0x101;
+		// DxAD 102H: the write add Table 3.3 gives work RAM-H (p. 43); 101H doesn't copy whole there (#785)
+		constexpr uint32_t AD_RA_WA4 = AD_WRAM_H;
 		// test choice: factor 111B, direct start
 		constexpr uint32_t FACTOR = 0x7;
 		// test choice: 256-byte detail buffer
@@ -219,7 +223,7 @@ namespace
 
 		Rig rig;
 		rig.fillPattern(SRC, COUNT);
-		rig.set(0, SRC, DST, COUNT, AD_RA_WA1, FACTOR);
+		rig.set(0, SRC, DST, COUNT, AD_RA_WA4, FACTOR);
 		rig.en(0, EN_ENABLE | EN_START);
 
 		bool ok = true;
@@ -349,8 +353,8 @@ namespace
 		constexpr int COUNT = COUNT_MAX_LEVEL12;
 		// test choice: fill one byte past the transfer to check the boundary
 		constexpr int FILL_BYTES = COUNT + 1;
-		// test choice: DxAD 101H, RA (0x100) | WA_1 (0x001)
-		constexpr uint32_t AD_RA_WA1 = 0x101;
+		// DxAD 102H: the write add Table 3.3 gives work RAM-H (p. 43); 101H doesn't copy whole there (#785)
+		constexpr uint32_t AD_RA_WA4 = AD_WRAM_H;
 		// test choice: factor 111B, direct start
 		constexpr uint32_t FACTOR = 0x7;
 		// test choice: 256-byte detail buffer
@@ -358,7 +362,7 @@ namespace
 
 		Rig rig;
 		rig.fillPattern(SRC, FILL_BYTES);
-		rig.set(1, SRC, DST, 0, AD_RA_WA1, FACTOR);
+		rig.set(1, SRC, DST, 0, AD_RA_WA4, FACTOR);
 		rig.en(1, EN_ENABLE | EN_START);
 
 		bool ok = true;
@@ -391,8 +395,8 @@ namespace
 		constexpr int expected_count = C_VAL & D12C_MASK;
 		// Test choice: 0x20 bytes of source data, enough for the 0x10-byte transfer
 		constexpr uint32_t SRC_SIZE = 0x20;
-		// Test choice: DxAD 0x101 = RA (0x100) | WA_1 (0x001), 1-byte write add
-		constexpr uint32_t AD_VAL = AD_RA | 0x001;
+		// DxAD 102H: the write add Table 3.3 gives work RAM-H (p. 43); 101H doesn't copy whole there (#785)
+		constexpr uint32_t AD_VAL = AD_WRAM_H;
 		// Test choice: direct mode, start factor
 		constexpr uint32_t MD_VAL = MD_DIRECT_START;
 		// Test choice: detail buffer size
@@ -434,8 +438,8 @@ namespace
 		constexpr int expected_count = C_VAL;
 		// Test choice: 0x1020 bytes of source data, enough for the 0x1010-byte transfer
 		constexpr uint32_t SRC_SIZE = 0x1020;
-		// Test choice: DxAD 0x101 = RA (0x100) | WA_1 (0x001), 1-byte write add
-		constexpr uint32_t AD_VAL = AD_RA | 0x001;
+		// DxAD 102H: the write add Table 3.3 gives work RAM-H (p. 43); 101H doesn't copy whole there (#785)
+		constexpr uint32_t AD_VAL = AD_WRAM_H;
 		// Test choice: direct mode, start factor
 		constexpr uint32_t MD_VAL = MD_DIRECT_START;
 		// Test choice: detail buffer size
@@ -568,7 +572,7 @@ namespace
 		constexpr uint32_t DST_ADDR = 0x06002000;   // test choice
 		constexpr int COUNT = 0x20;                 // test choice
 		constexpr int PATTERN_SIZE = 0x40;          // test choice
-		constexpr uint32_t DxAD_VALUE = 0x101;      // RA (0x100) | WA_1 (0x001), 2-byte write add (Table 3.2, p. 43)
+		constexpr uint32_t DxAD_VALUE = AD_WRAM_H;  // 102H: the write add Table 3.3 gives work RAM-H (p. 43); 101H doesn't copy whole there (#785)
 		constexpr uint32_t MD_VALUE = 0x00010107;   // RUP (0x00010000) | WUP (0x00000100) | Factor 7 (0x00000007) (p. 163)
 		constexpr int DETAIL_SIZE = 256;            // test choice
 		rig.fillPattern(SRC_ADDR, PATTERN_SIZE);
@@ -607,8 +611,8 @@ namespace
 		constexpr uint32_t DST_ADDR = 0x06002000;
 		// Test choice: transfer size
 		constexpr int COUNT = 0x20;
-		// Test choice: DxAD value 101H (Table 3.2, p. 43)
-		constexpr uint32_t AD_VAL = 0x101;
+		// DxAD 102H: the write add Table 3.3 gives work RAM-H (p. 43); 101H doesn't copy whole there (#785)
+		constexpr uint32_t AD_VAL = AD_WRAM_H;
 		// Test choice: DxMD value 7 (no update bits)
 		constexpr uint32_t MD_VAL = 0x7;
 		// Test choice: detail buffer size
@@ -657,8 +661,8 @@ namespace
 		constexpr uint32_t TABLE_ADDR = 0x06000000;
 		constexpr uint32_t SRC_BASE = 0x05C01000;
 		constexpr uint32_t DST_BASE = 0x06003000;
-		// Test choice: DxAD value 101H (Table 3.2, p. 43)
-		constexpr uint32_t AD_VAL = 0x101;
+		// DxAD 102H: the write add Table 3.3 gives work RAM-H (p. 43); 101H doesn't copy whole there (#785)
+		constexpr uint32_t AD_VAL = AD_WRAM_H;
 		// Test choice: DxMD value 0x01000007 (indirect, factor 111B)
 		constexpr uint32_t MD_VAL = 0x01000007;
 		// Test choice: detail buffer size
@@ -681,7 +685,7 @@ namespace
 		rig.writeLong(TABLE_ADDR + (IND_ENTRY * 2) + IND_WRITE, DST_BASE + (ENTRY_STRIDE * 2));
 		rig.writeLong(TABLE_ADDR + (IND_ENTRY * 2) + IND_READ, IND_END | (SRC_BASE + (ENTRY_STRIDE * 2)));
 
-		// set(0, 0, table, 0, 0x101, 0x01000007)
+		// set(0, 0, table, 0, 0x102, 0x01000007)
 		rig.set(0, 0, TABLE_ADDR, 0, AD_VAL, MD_VAL);
 		rig.en(0, EN_ENABLE | EN_START);
 
@@ -762,8 +766,8 @@ namespace
 		rig.writeLong(TABLE_ADDR + 2 * IND_ENTRY + IND_WRITE, DST_BASE + 2 * ENTRY_ADDR_STEP);
 		rig.writeLong(TABLE_ADDR + 2 * IND_ENTRY + IND_READ, IND_END | (SRC_BASE + 2 * ENTRY_ADDR_STEP));
 
-		// DxMD: indirect, write-update, factor 7 (p. 23); DxAD: normal DMA (p. 21)
-		rig.set(0, 0, TABLE_ADDR, 0, AD_NORMAL, MD_INDIRECT_UPDATE);
+		// DxMD: indirect, write-update, factor 7 (p. 23); DxAD: work RAM-H's 102H (Table 3.3, p. 43; #785)
+		rig.set(0, 0, TABLE_ADDR, 0, AD_WRAM_H, MD_INDIRECT_UPDATE);
 		rig.en(0, EN_ENABLE | EN_START);
 
 		bool ok = true;
@@ -793,8 +797,8 @@ namespace
 		rig.writeLong(TABLE_ADDR + IND_WRITE, DST_ADDR);
 		rig.writeLong(TABLE_ADDR + IND_READ, IND_END | SRC_ADDR);
 
-		// DxMD: indirect, save mode, factor 7 (p. 23); DxAD: normal DMA (p. 21)
-		rig.set(1, 0, TABLE_ADDR, 0, AD_NORMAL, MD_INDIRECT_START);
+		// DxMD: indirect, save mode, factor 7 (p. 23); DxAD: work RAM-H's 102H (Table 3.3, p. 43; #785)
+		rig.set(1, 0, TABLE_ADDR, 0, AD_WRAM_H, MD_INDIRECT_START);
 		rig.en(1, EN_ENABLE | EN_START);
 
 		bool ok = true;
@@ -823,7 +827,7 @@ namespace
 
 		rig.fillPattern(SRC_ADDR, TRANSFER_BYTES);
 
-		rig.set(0, SRC_ADDR, DST_ADDR, TRANSFER_BYTES, AD_NORMAL, FACTOR_VBLANK_IN);
+		rig.set(0, SRC_ADDR, DST_ADDR, TRANSFER_BYTES, AD_WRAM_H, FACTOR_VBLANK_IN);
 		rig.en(0, EN_ENABLE);
 
 		bool ok = true;
@@ -875,7 +879,7 @@ namespace
 
 		rig.fillPattern(SRC_ADDR, TRANSFER_BYTES);
 
-		rig.set(0, SRC_ADDR, DST_ADDR, TRANSFER_BYTES, AD_NORMAL, FACTOR_HBLANK_IN);
+		rig.set(0, SRC_ADDR, DST_ADDR, TRANSFER_BYTES, AD_WRAM_H, FACTOR_HBLANK_IN);
 		rig.en(0, EN_ENABLE);
 
 		bool ok = true;
@@ -905,12 +909,12 @@ namespace
 		constexpr uint32_t SRC_ADDR = 0x05C01000;
 		constexpr uint32_t DST_ADDR = 0x06002000;
 		constexpr uint32_t COUNT = 0x10;
-		constexpr uint32_t MD = 0x101; // test choice: direct mode, factor 111B (Start)
+		constexpr uint32_t AD = AD_WRAM_H; // DxAD 102H: the write add Table 3.3 gives work RAM-H (p. 43); 101H doesn't copy whole there (#785)
 		constexpr int DETAIL_SIZE = 256;
 
 		rig.fillPattern(SRC_ADDR, COUNT);
 
-		rig.set(0, SRC_ADDR, DST_ADDR, COUNT, MD, FACTOR_START);
+		rig.set(0, SRC_ADDR, DST_ADDR, COUNT, AD, FACTOR_START);
 
 		bool ok = true;
 		char detail[DETAIL_SIZE] = "";
@@ -947,12 +951,12 @@ namespace
 		constexpr uint32_t SRC_ADDR = 0x05C01000;
 		constexpr uint32_t DST_ADDR = 0x06002000;
 		constexpr uint32_t COUNT = 0x10;
-		constexpr uint32_t MD = 0x101; // test choice: direct mode, factor 000B (V-Blank-IN)
+		constexpr uint32_t AD = AD_WRAM_H; // DxAD 102H: the write add Table 3.3 gives work RAM-H (p. 43); 101H doesn't copy whole there (#785)
 		constexpr int DETAIL_SIZE = 256;
 
 		rig.fillPattern(SRC_ADDR, COUNT);
 
-		rig.set(0, SRC_ADDR, DST_ADDR, COUNT, MD, FACTOR_VBLANK_IN);
+		rig.set(0, SRC_ADDR, DST_ADDR, COUNT, AD, FACTOR_VBLANK_IN);
 		rig.en(0, EN_ENABLE | EN_START); // Enable and Start
 
 		bool ok = true;
@@ -982,8 +986,8 @@ namespace
 		constexpr uint32_t DST = 0x06002000;
 		// Test choice: transfer size
 		constexpr int COUNT = 0x10;
-		// Test choice: DxAD for this case (Table 3.2, p. 43)
-		constexpr uint32_t AD = 0x101;
+		// DxAD 102H: the write add Table 3.3 gives work RAM-H (p. 43); 101H doesn't copy whole there (#785)
+		constexpr uint32_t AD = AD_WRAM_H;
 		// Test choice: detail buffer size
 		constexpr int DETAIL_SIZE = 256;
 
