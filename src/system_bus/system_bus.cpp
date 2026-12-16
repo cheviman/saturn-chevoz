@@ -663,12 +663,12 @@ namespace
 	// The C-bus's unit, a long word (Figure 2.1, p. 16)
 	constexpr uint32_t SCU_LONG = 4;
 	// DxWA 001B's 2 bytes (Table 3.3, p. 43): into work RAM-H the console writes each long word at its address rounded
-	// down to a long word and moves the address 2 (#785, see _scuDmaStepWrites's head)
+	// down to a long word and moves the address 2 (#785), the first at the address asked (#830; _scuDmaStepWrites's head)
 	constexpr uint32_t SCU_DXWA_2_BYTES = 2;
 	// How a stretch's long word moves its write address off the B-bus (ScuDmaRun::step, set by _scuDmaStretch)
 	constexpr uint8_t SCU_STEP_NONE = 0;        // CS2 with DxWA 000B: every long word to one address (p. 43)
 	constexpr uint8_t SCU_STEP_WRITTEN = 1;     // by the bytes written: one long word after the other
-	constexpr uint8_t SCU_STEP_WRAMH_ADD2 = 2;  // work RAM-H with DxWA 001B: at the address rounded down, 2 on (#785)
+	constexpr uint8_t SCU_STEP_WRAMH_ADD2 = 2;  // work RAM-H with DxWA 001B: at the address rounded down, 2 on (#785, #830)
 	// Work RAM-H and its mirrors as the SCU's DMA addresses it, on the CPU's bus (Figure 1.3, p. 4)
 	constexpr uint32_t SCU_WRAMH_FIRST = 0x06000000;
 	constexpr uint32_t SCU_WRAMH_END = 0x08000000;
@@ -1019,11 +1019,22 @@ uint32_t SystemBus::_scuDmaCount(int channel, uint32_t raw, bool indirect)
 // address with its two low bits cleared, the bytes of a last part long word in their places in it (bytes 4 to 6 of a
 // 7-byte copy over bytes 0 to 2), and the address moves 2. The writes, and so the time, are the same as before.
 // Before, the native ignored the add there and copied exactly what was asked.
+// A DESTINATION OFF A LONG WORD (#830): the first long word goes to the address asked, not rounded down. On the
+// console the same list's last entry, 2 bytes of VDP2's vertical counter (a register 2 bytes past a long word) to a
+// work RAM-H address 2 bytes past a long word, left the counter at the asked address: line 226 there, where the native
+// with the first long word rounded down too read 0, its buffer's start (the bytes went 2 below) (#773's probe, run on
+// the console 14-12-2026 and on the native with #785's fix 15-12-2026). Only the stretch's first long word is so: the
+// ones after it keep the rule above. On a long-word boundary the two are the same, so #785's counts are untouched.
 //? Only that case was measured. What the rule gives elsewhere, not run on the console: more than 8 bytes keep every
-//? second long word (long word 2k + 1 over 2k); a destination 1 to 3 bytes past a long word writes its first long
-//? word at the boundary below it; the direct mode and the other levels the same as the indirect level 2; a source
-//? off VDP2 VRAM (VDP1, sound RAM, the A-bus) the same. The write address an update bit leaves is the start plus 2 a
-//? long word, the last part long word's included: not measured either.
+//? second long word (long word 2k + 1 over 2k); the direct mode and the other levels the same as the indirect level
+//? 2; a source off VDP2 VRAM (VDP1, sound RAM, the A-bus) the same. The write address an update bit leaves is the
+//? start plus 2 a long word, the last part long word's included: not measured either.
+//? Off a long word, not run on the console: a destination off one with a source on one (here the source's first
+//? bytes go to the asked address, as in the measured row, where both were 2 past; the source's bytes in the same
+//? places of their long word would go there instead if the SCU kept each byte's place); what the console writes to
+//? the bytes of that long word before the asked address (the probe read only the asked address; here they are left
+//? alone); and more than one long word from such a destination (here the second goes to the address moved 2 and
+//? rounded down, over part of the first). The disc sdk/tests/scu_dma_off reads these on the console.
 //? The other adds into work RAM-H (000B, 011B to 111B) and add 2 into the A-bus are not measured: one long word after
 //? the other, as before. The 2-byte rule reads as an address that moves by the add and drops its two low bits on a
 //? long word's write, which would put 000B's long words on one address and leave gaps from 011B up; not run, so not
@@ -1096,9 +1107,10 @@ void SystemBus::_scuDmaStep(ScuDmaRun& r)
 	}
 	else
 	{
-		// #785: into work RAM-H with DxWA 001B the long word goes to its address rounded down to 4, 2 bytes on
+		// #785: into work RAM-H with DxWA 001B the long word goes to its address rounded down to 4, 2 bytes on; the
+		// stretch's first goes to the address asked (#830)
 		const bool half = r.step == SCU_STEP_WRAMH_ADD2;
-		const uint32_t at = half ? (r.dst & ~(SCU_LONG - 1)) : r.dst;
+		const uint32_t at = (half && r.done != 0) ? (r.dst & ~(SCU_LONG - 1)) : r.dst;
 		if(inLong == SCU_LONG) this->writeLong(at, val);
 		else for(uint32_t k = 0; k < inLong; k++) this->writeByte(at + k, (val >> (24 - k * 8)) & 0xFF);
 		r.dst += half ? r.writeAdd : (r.step == SCU_STEP_WRITTEN ? inLong : 0);
