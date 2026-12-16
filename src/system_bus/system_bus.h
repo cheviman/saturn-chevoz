@@ -1,9 +1,9 @@
 /**
  *    Name:         system_bus.h
  *    Description:  Sega Saturn System Bus (memory map, MMIO, SCU, SMPC, CD Block, SCSP, VDP); a line-for-line port of htmlsaturn's bus.js.
- *    Version:      0.1.23
+ *    Version:      0.1.24
  *    Created:      16-11-2026
- *    Modified:     15-12-2026 (#631: OREG31 by its name; #649: the DSP's DMA waits for the SCU DMA engine; 0.1.20: #365,
+ *    Modified:     16-12-2026 (0.1.24: #834, CD_PEND_LATE_SECTORS and pendLateRest), 15-12-2026 (#631: OREG31 by its name; #649: the DSP's DMA waits for the SCU DMA engine; 0.1.20: #365,
  *                  a Play or Seek position's codes by name; 0.1.21: #688, slaveBurstStep; 0.1.22: #785, a DMA run's step
  *                  takes three values; 0.1.23: #518, AIACK as written; #456, Get Hardware Info's answer by name)
  *    Author:       Sebastian Toyos
@@ -214,6 +214,17 @@ public:
     static constexpr uint32_t CD_PLAY_LOCK_CONSOLE_MS = 143;
     static constexpr uint32_t CD_SEEK_ODE_STEPS = 1;
     static constexpr uint32_t CD_AUTH_WAIT_CONSOLE_MS = 4590;
+    // PEND comes late (#834): the console's own CD block raised it 12,457 and 12,465 FRT ticks (phi/32) after a play's
+    // last CSCT (sdk/tests/cd_wait 0.2.0, END and PEND, 16-12-2026, SAROO 5253 CTRL 3000), its sector period 5,595
+    // ticks (cd_wait 0.1.0 and 0.2.0); the native's drive finds the range's end one period after that CSCT, so the
+    // rest, 1.23 periods, is a wait before PEND. A pause in that wait cancels it: cd_wait 0.1.0's EMPTY, the drive
+    // paused 0.3 ms after the step that ends its play, read HIRQ 0DC5 on the console, no PEND (the native gave 0DD5).
+    // The 143 ms of CD_PLAY_LOCK_CONSOLE_MS were fitted to whole fields, so these 8 ms fall in its spread.
+    //? The status in that wait: the native reports PAUSE from the end step, the console's is not measured. Measured
+    //? on Play's PEND only; EFLS at a file read's end stays where it was.
+    static constexpr double CD_PEND_AFTER_LAST_CSCT_TICKS = 12461.0;   // the middle of 12,457 and 12,465
+    static constexpr double CD_SECTOR_PERIOD_TICKS = 5595.0;
+    static constexpr double CD_PEND_LATE_SECTORS = CD_PEND_AFTER_LAST_CSCT_TICKS / CD_SECTOR_PERIOD_TICKS - 1.0;
     static constexpr uint8_t CD_ST_RETRY = 0x08; // retrying a read
     static constexpr uint8_t CD_ST_ERROR = 0x09; // read error
     static constexpr uint8_t CD_ST_FATAL = 0x0A; // fatal error
@@ -396,6 +407,7 @@ public:
         uint32_t playEnd;
         uint8_t playRepeat;
         uint16_t playEndIrq;
+        double pendLateRest;   // sectors left before the late PEND, 0 when none waits (#834)
         int32_t seekRemaining;
         uint32_t sectorsAfterSeek;
         // The console's drive's first Play after its spin-up (#634): the one cd_auth measured, set when the drive
