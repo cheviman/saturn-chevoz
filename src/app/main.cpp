@@ -3,9 +3,10 @@
  *    Description:  chevoz, the native emulator with a window (#261): SDL3 for the window, audio, gamepads and file
  *                  dialogs, SDL_GPU to present, Dear ImGui for the menus; the machine runs on its own thread. The
  *                  gallery (#263) is the first screen once a library folder is chosen.
- *    Version:      0.4.3
+ *    Version:      0.4.4
  *    Created:      29-11-2026
- *    Modified:     15-12-2026 (0.4.3: Metal on MTLGPUFamilyMac1 GPUs, #817), 14-12-2026
+ *    Modified:     16-12-2026 (0.4.4: a port's 3D pad or Arcade Racer, and port 2 plugged only with a pad, #684),
+ *                  15-12-2026 (0.4.3: Metal on MTLGPUFamilyMac1 GPUs, #817), 14-12-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -808,6 +809,7 @@ namespace app
 							{
 								app.pads[port] = SDL_OpenGamepad(event.gdevice.which);
 								app.padMaps[port] = loadPadMap(app.settings, padGuid(app.pads[port]));
+								app.padStates[port] = PadPortState{};
 								std::clog << "chevoz: port " << port + 1 << ": " << (SDL_GetGamepadName(app.pads[port]) ? SDL_GetGamepadName(app.pads[port]) : "gamepad")
 									<< " (" << padGuid(app.pads[port]) << ")" << std::endl;
 								break;
@@ -819,6 +821,7 @@ namespace app
 								SDL_CloseGamepad(app.pads[port]);
 								app.pads[port] = nullptr;
 								app.padMaps[port] = defaultPadMap();
+								app.padStates[port] = PadPortState{};
 								if(app.controllersPort == port) app.padCapture = -1;
 							}
 					// The Controllers section waits for a press (#264): the next button, or an axis pushed past its threshold,
@@ -835,6 +838,8 @@ namespace app
 							bound.axis = event.gaxis.axis;
 							bound.sign = event.gaxis.value > 0 ? 1 : -1;
 						}
+						// The wheel takes only an axis: a button other than Back leaves it waiting (#684).
+						if(app.padCapture == PB_WHEEL && bound.button >= 0 && bound.button != SDL_GAMEPAD_BUTTON_BACK) bound.button = -1;
 						if(bound.button == SDL_GAMEPAD_BUTTON_BACK) app.padCapture = -1;
 						else if(bound.button >= 0 || bound.axis >= 0)
 						{
@@ -895,17 +900,18 @@ namespace app
 
 				// The pads go to the game only while nothing of the interface takes them, and not the press that started
 				// the game: it is held off until every button is let go. Port 1 reads the keyboard when it has no pad;
-				// port 2 only a pad.
+				// port 2 only a pad, and is empty without one. Each port is the kind its device's settings choose (#684);
+				// held off, it stays plugged in with nothing pressed.
 				PadBytes pads[PAD_PORTS];
 				bool released = true;
 				for(int port = 0; port < PAD_PORTS; port++)
 				{
-					if(port == 0 || app.pads[port]) pads[port] = readPad(app.pads[port], app.padMaps[port]);
+					if(port == 0 || app.pads[port]) pads[port] = readPad(app.pads[port], app.padMaps[port], app.padStates[port]);
 					if(pads[port].first != 0xFF || (pads[port].second & PAD_SECOND_BUTTONS) != PAD_SECOND_BUTTONS) released = false;
 				}
 				if(released) padHeld = false;
 				const bool toGame = !padHeld && !app.guideOpen && !app.settingsPageOpen && !io.WantCaptureKeyboard;
-				for(int port = 0; port < PAD_PORTS; port++) core.setPad(port, toGame ? pads[port] : PadBytes{});
+				for(int port = 0; port < PAD_PORTS; port++) core.setPad(port, toGame ? pads[port] : releasedPad(pads[port]));
 				// While a binding waits for its press the pad mustn't also move the interface.
 				if(app.padCapture >= 0) io.ConfigFlags &= ~ImGuiConfigFlags_NavEnableGamepad;
 				else io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;

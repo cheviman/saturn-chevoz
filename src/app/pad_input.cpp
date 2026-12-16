@@ -1,16 +1,18 @@
 /**
  *    Name:         pad_input.cpp
- *    Description:  The SATURN pad's two bytes from the player's gamepad or keyboard, for chevoz's window (#261). The
- *                  mapping per device and its menu are #264's; this is the default.
- *    Version:      0.2.0
+ *    Description:  A port's controller from the player's gamepad or keyboard, for chevoz's window (#261): a SATURN
+ *                  pad, a 3D Control Pad or an Arcade Racer (#684). The mapping per device and its menu are #264's.
+ *    Version:      0.3.0
  *    Created:      29-11-2026
- *    Modified:     29-11-2026
+ *    Modified:     16-12-2026 (0.3.0: the 3D pad and the Arcade Racer, the mapping apart from SDL's devices, #684)
  *    Author:       Sebastian Toyos
  */
 #include "app/pad_input.h"
+#include "system_bus/system_bus.h"
 
 #include <SDL3/SDL.h>
 
+#include <algorithm>
 #include <cstring>
 
 // ST-169-R1 table 3.10
@@ -45,6 +47,20 @@
 // Half of a trigger's 0..32767 range.
 #define PAD_AXIS_PRESSED 16384
 
+// SDL's stick axes run -32768..32767 (left and up negative, SDL_GetGamepadAxis), its triggers 0..32767.
+#define HOST_STICK_MIN -32768
+#define HOST_AXIS_MAX 32767
+// A stick axis as an analog device's byte: the host's 65536 steps in 256, left and up 0, right and down 255, so the
+// rest (0) is 80H. ST-169-R1 table 3.11 (p. 77): coords run (0,0) at top-left to (255,255) at bottom-right.
+#define STICK_TO_BYTE_SHIFT 8
+// A trigger's 0..32767 as 0..255: released 0, the whole throw 255.
+#define TRIGGER_TO_BYTE_SHIFT 7
+// The Arcade Racer's wheel byte: left 0, right 255, centre 127 (Arcade Racer bulletin, table 1, as the bus cites
+// it), so 127 steps on the left and 128 on the right.
+#define WHEEL_CENTRE 127
+#define WHEEL_LEFT_STEPS 127
+#define WHEEL_RIGHT_STEPS 128
+
 namespace saturn
 {
 namespace app
@@ -58,6 +74,26 @@ namespace app
 	{
 		"up", "down", "left", "right", "start", "a", "b", "c", "x", "y", "z", "l", "r"
 	};
+
+	const char* padBindingLabel(int binding)
+	{
+		if(binding >= 0 && binding < SB_COUNT) return SATURN_BUTTON_LABELS[binding];
+		if(binding == PB_MODE) return "Analog switch";
+		if(binding == PB_WHEEL) return "Wheel";
+		return "";
+	}
+
+	const char* padBindingKey(int binding)
+	{
+		if(binding >= 0 && binding < SB_COUNT) return SATURN_BUTTON_KEYS[binding];
+		if(binding == PB_MODE) return "mode";
+		if(binding == PB_WHEEL) return "wheel";
+		return "";
+	}
+
+	const PadKind PAD_KIND_LIST[PAD_KINDS] = { PAD_KIND_PAD, PAD_KIND_PAD3D, PAD_KIND_WHEEL };
+	const char* const PAD_KIND_LABELS[PAD_KINDS] = { "SATURN pad", "3D Control Pad", "Arcade Racer" };
+	const char* const PAD_KIND_KEYS[PAD_KINDS] = { "pad", "pad3d", "wheel" };
 
 	// The bit to clear and which byte holds it for each button.
 	struct PadBit
@@ -101,6 +137,9 @@ namespace app
 		m.bind[SB_L].sign = 1;
 		m.bind[SB_R].axis = SDL_GAMEPAD_AXIS_RIGHT_TRIGGER;
 		m.bind[SB_R].sign = 1;
+		m.bind[PB_MODE].button = SDL_GAMEPAD_BUTTON_LEFT_STICK;
+		m.bind[PB_WHEEL].axis = SDL_GAMEPAD_AXIS_LEFTX;
+		m.bind[PB_WHEEL].sign = 1;
 		return m;
 	}
 
@@ -173,22 +212,32 @@ namespace app
 	PadMap loadPadMap(const Settings& settings, const std::string& guid)
 	{
 		PadMap m = defaultPadMap();
-		for (int i = 0; i < SB_COUNT; i++)
+		for (int i = 0; i < PB_COUNT; i++)
 		{
-			const std::string value = settings.get("pad." + guid + "." + SATURN_BUTTON_KEYS[i], "");
+			const std::string value = settings.get("pad." + guid + "." + padBindingKey(i), "");
 			if (!value.empty())
 			{
 				PadBinding b;
-				if (parseBinding(value, b))
+				// The wheel is an axis: a button there would leave it at its centre.
+				if (parseBinding(value, b) && (i != PB_WHEEL || b.axis >= 0))
 					m.bind[i] = b;
 			}
 		}
+		const std::string kind = settings.get("pad." + guid + ".kind", "");
+		for (int k = 0; k < PAD_KINDS; k++)
+			if (kind == PAD_KIND_KEYS[k]) m.kind = PAD_KIND_LIST[k];
 		return m;
 	}
 
-	void savePadBinding(Settings& settings, const std::string& guid, int saturnButton, const PadBinding& binding)
+	void savePadBinding(Settings& settings, const std::string& guid, int binding, const PadBinding& bound)
 	{
-		settings.set("pad." + guid + "." + SATURN_BUTTON_KEYS[saturnButton], bindingName(binding), false);
+		settings.set("pad." + guid + "." + padBindingKey(binding), bindingName(bound), false);
+	}
+
+	void savePadKind(Settings& settings, const std::string& guid, PadKind kind)
+	{
+		for (int k = 0; k < PAD_KINDS; k++)
+			if (PAD_KIND_LIST[k] == kind) settings.set("pad." + guid + ".kind", PAD_KIND_KEYS[k], false);
 	}
 
 	void resetPadMap(Settings& settings, const std::string& guid)
@@ -196,80 +245,170 @@ namespace app
 		settings.removeGlobalPrefix("pad." + guid + ".");
 	}
 
-	PadBytes readPad(SDL_Gamepad* gamepad, const PadMap& map)
+	HostPad readHostPad(SDL_Gamepad* gamepad)
+	{
+		HostPad host;
+		for (int i = 0; i < SDL_GAMEPAD_BUTTON_COUNT; i++)
+			host.button[i] = SDL_GetGamepadButton(gamepad, (SDL_GamepadButton)i);
+		for (int i = 0; i < SDL_GAMEPAD_AXIS_COUNT; i++)
+			host.axis[i] = SDL_GetGamepadAxis(gamepad, (SDL_GamepadAxis)i);
+		return host;
+	}
+
+	// A binding's input is down: its button, or its axis past PAD_AXIS_PRESSED in its direction.
+	static bool bindingDown(const HostPad& host, const PadBinding& b)
+	{
+		if (b.button >= 0 && b.button < SDL_GAMEPAD_BUTTON_COUNT) return host.button[b.button];
+		if (b.axis >= 0 && b.axis < SDL_GAMEPAD_AXIS_COUNT) return b.sign * host.axis[b.axis] > PAD_AXIS_PRESSED;
+		return false;
+	}
+
+	static uint8_t stickByte(int v)
+	{
+		return static_cast<uint8_t>((v - HOST_STICK_MIN) >> STICK_TO_BYTE_SHIFT);
+	}
+
+	static uint8_t triggerByte(int v)
+	{
+		return static_cast<uint8_t>(std::clamp(v, 0, HOST_AXIS_MAX) >> TRIGGER_TO_BYTE_SHIFT);
+	}
+
+	// The wheel's axis, turned by its sign so right is positive, as the wheel byte.
+	static uint8_t wheelByte(const HostPad& host, const PadBinding& b)
+	{
+		if (b.axis < 0 || b.axis >= SDL_GAMEPAD_AXIS_COUNT) return WHEEL_CENTRE;
+		const int d = std::clamp((b.sign < 0 ? -1 : 1) * host.axis[b.axis], -HOST_AXIS_MAX, HOST_AXIS_MAX);
+		const int steps = d < 0 ? WHEEL_LEFT_STEPS : WHEEL_RIGHT_STEPS;
+		// 32767 is the whole turn: -32767 gives 0, 32767 gives 255.
+		return static_cast<uint8_t>(WHEEL_CENTRE + d * steps / HOST_AXIS_MAX);
+	}
+
+	PadBytes mapPad(const HostPad& host, const PadMap& map, PadPortState& state)
 	{
 		PadBytes pad;
+		pad.kind = map.kind;
 
-		if (gamepad)
+		// The 3D pad's switch changes its mode once a press.
+		const bool switchDown = bindingDown(host, map.bind[PB_MODE]);
+		if (map.kind == PAD_KIND_PAD3D && switchDown && !state.switchDown) state.analog = !state.analog;
+		state.switchDown = switchDown;
+		//? the 3D pad in digital mode reports as a SATURN pad (02H), its stick moving the directions: what the
+		// emulators and libyaul expect, in no manual read. A 3D pad that reports otherwise would show here.
+		const bool analog = map.kind == PAD_KIND_PAD3D && state.analog;
+		if (map.kind == PAD_KIND_PAD3D && !analog) pad.kind = PAD_KIND_PAD;
+		// The left stick moves the directions only where it isn't an axis of its own.
+		const bool stickMoves = !analog && map.kind != PAD_KIND_WHEEL;
+		const int x = host.axis[SDL_GAMEPAD_AXIS_LEFTX];
+		const int y = host.axis[SDL_GAMEPAD_AXIS_LEFTY];
+
+		for (int i = 0; i < SB_COUNT; i++)
 		{
-			const int x = SDL_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_LEFTX);
-			const int y = SDL_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_LEFTY);
-
-			for (int i = 0; i < SB_COUNT; i++)
+			bool pressed = bindingDown(host, map.bind[i]);
+			if (!pressed && stickMoves)
 			{
-				const PadBinding& b = map.bind[i];
-				bool pressed = false;
-
-				if (b.button >= 0)
-					pressed = SDL_GetGamepadButton(gamepad, (SDL_GamepadButton)b.button);
-				else if (b.axis >= 0)
-					pressed = b.sign * SDL_GetGamepadAxis(gamepad, (SDL_GamepadAxis)b.axis) > PAD_AXIS_PRESSED;
-
-				// The left stick moves the directions whatever the map.
-				if (!pressed)
-				{
-					if (i == SB_RIGHT && x > PAD_STICK_DEADZONE) pressed = true;
-					if (i == SB_LEFT && x < -PAD_STICK_DEADZONE) pressed = true;
-					if (i == SB_DOWN && y > PAD_STICK_DEADZONE) pressed = true;
-					if (i == SB_UP && y < -PAD_STICK_DEADZONE) pressed = true;
-				}
-
-				if (pressed)
-				{
-					if (PAD_BITS[i].byte == 0)
-						pad.first &= ~PAD_BITS[i].bit;
-					else
-						pad.second &= ~PAD_BITS[i].bit;
-				}
+				if (i == SB_RIGHT && x > PAD_STICK_DEADZONE) pressed = true;
+				if (i == SB_LEFT && x < -PAD_STICK_DEADZONE) pressed = true;
+				if (i == SB_DOWN && y > PAD_STICK_DEADZONE) pressed = true;
+				if (i == SB_UP && y < -PAD_STICK_DEADZONE) pressed = true;
+			}
+			if (pressed)
+			{
+				if (PAD_BITS[i].byte == 0)
+					pad.first &= ~PAD_BITS[i].bit;
+				else
+					pad.second &= ~PAD_BITS[i].bit;
 			}
 		}
-		else
+
+		if (analog)
 		{
-			// SDL_GetKeyboardState returns a bool per scancode, not a bit mask.
-			const bool* keys = SDL_GetKeyboardState(nullptr);
-
-			if (keys[SDL_SCANCODE_RIGHT])
-				pad.first &= ~PAD_RIGHT;
-			if (keys[SDL_SCANCODE_LEFT])
-				pad.first &= ~PAD_LEFT;
-			if (keys[SDL_SCANCODE_DOWN])
-				pad.first &= ~PAD_DOWN;
-			if (keys[SDL_SCANCODE_UP])
-				pad.first &= ~PAD_UP;
-
-			if (keys[SDL_SCANCODE_RETURN])
-				pad.first &= ~PAD_START;
-			if (keys[SDL_SCANCODE_Z])
-				pad.first &= ~PAD_A;
-			if (keys[SDL_SCANCODE_C])
-				pad.first &= ~PAD_C;
-			if (keys[SDL_SCANCODE_X])
-				pad.first &= ~PAD_B;
-
-			if (keys[SDL_SCANCODE_A])
-				pad.second &= ~PAD_X;
-			if (keys[SDL_SCANCODE_S])
-				pad.second &= ~PAD_Y;
-			if (keys[SDL_SCANCODE_D])
-				pad.second &= ~PAD_Z;
-
-			if (keys[SDL_SCANCODE_Q])
-				pad.second &= ~PAD_L;
-			if (keys[SDL_SCANCODE_W])
-				pad.second &= ~PAD_R;
+			//? whether the 3D pad also clears its L and R bits from its analog triggers is not read: here they
+			// follow the map, as a SATURN pad's (half the throw by default).
+			pad.ax = stickByte(x);
+			pad.ay = stickByte(y);
+			pad.ar = triggerByte(host.axis[SDL_GAMEPAD_AXIS_RIGHT_TRIGGER]);
+			pad.al = triggerByte(host.axis[SDL_GAMEPAD_AXIS_LEFT_TRIGGER]);
 		}
+		//? which of the Arcade Racer's controls (its shift paddles among them) clear which bits of the first byte
+		// is not read here: the map binds the thirteen buttons as a pad's, and the bus sends X Y Z of the second.
+		if (map.kind == PAD_KIND_WHEEL) pad.wheel = wheelByte(host, map.bind[PB_WHEEL]);
+		return pad;
+	}
+
+	PadBytes readPad(SDL_Gamepad* gamepad, const PadMap& map, PadPortState& state)
+	{
+		if (gamepad) return mapPad(readHostPad(gamepad), map, state);
+
+		// The keyboard is a SATURN pad.
+		PadBytes pad;
+		pad.kind = PAD_KIND_PAD;
+		// SDL_GetKeyboardState returns a bool per scancode, not a bit mask.
+		const bool* keys = SDL_GetKeyboardState(nullptr);
+
+		if (keys[SDL_SCANCODE_RIGHT])
+			pad.first &= ~PAD_RIGHT;
+		if (keys[SDL_SCANCODE_LEFT])
+			pad.first &= ~PAD_LEFT;
+		if (keys[SDL_SCANCODE_DOWN])
+			pad.first &= ~PAD_DOWN;
+		if (keys[SDL_SCANCODE_UP])
+			pad.first &= ~PAD_UP;
+
+		if (keys[SDL_SCANCODE_RETURN])
+			pad.first &= ~PAD_START;
+		if (keys[SDL_SCANCODE_Z])
+			pad.first &= ~PAD_A;
+		if (keys[SDL_SCANCODE_C])
+			pad.first &= ~PAD_C;
+		if (keys[SDL_SCANCODE_X])
+			pad.first &= ~PAD_B;
+
+		if (keys[SDL_SCANCODE_A])
+			pad.second &= ~PAD_X;
+		if (keys[SDL_SCANCODE_S])
+			pad.second &= ~PAD_Y;
+		if (keys[SDL_SCANCODE_D])
+			pad.second &= ~PAD_Z;
+
+		if (keys[SDL_SCANCODE_Q])
+			pad.second &= ~PAD_L;
+		if (keys[SDL_SCANCODE_W])
+			pad.second &= ~PAD_R;
 
 		return pad;
+	}
+
+	PadBytes releasedPad(const PadBytes& pad)
+	{
+		PadBytes released;
+		released.kind = pad.kind;
+		return released;
+	}
+
+	void toController(const PadBytes& pad, Controller& c)
+	{
+		switch (pad.kind)
+		{
+			case PAD_KIND_PAD:
+				c.kind = CONTROLLER_PAD;
+				break;
+			case PAD_KIND_PAD3D:
+				c.kind = CONTROLLER_PAD3D;
+				c.ax = pad.ax;
+				c.ay = pad.ay;
+				c.ar = pad.ar;
+				c.al = pad.al;
+				break;
+			case PAD_KIND_WHEEL:
+				c.kind = CONTROLLER_WHEEL;
+				c.wheel = pad.wheel;
+				break;
+			default:
+				c.kind = CONTROLLER_NONE;
+				return;
+		}
+		c.a = pad.first;
+		c.b = pad.second;
 	}
 }
 }
