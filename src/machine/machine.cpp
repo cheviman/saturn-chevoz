@@ -642,6 +642,7 @@ namespace machine
 	// --full-names masters it (saturn_add_disc's ISO9660_FULL_NAMES); without it, Level 1. An image is read as it is.
 	bool fullNamesDisc = false;
 	std::vector<uint8_t> cdblockFirmware;
+	bool cdDriveOde = false;
 
 	// Reads a backup image (--backup, --cart-backup, #150) over `size` bytes at `dest`. A missing file is not an
 	// error: the run starts with the memory as the console leaves it and the file is written at the end. A file of
@@ -1211,6 +1212,7 @@ namespace machine
 		REGIONS_pal.vertical = 240;
 
 		wireChips();
+		bus.cdDriveOde = cdDriveOde;
 		// The CD block (#465): the board with the caller's firmware, or the high-level one; the log says which.
 		if(!cdblockFirmware.empty())
 		{

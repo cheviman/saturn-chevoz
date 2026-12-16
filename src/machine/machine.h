@@ -2,9 +2,10 @@
  *    Name:         machine.h
  *    Description:  The emulated console as one machine: its chips, the frame loop, the BIOS and the disc loader, shared
  *                  by chevoz_headless and chevoz's window (#261: one loader, not two).
- *    Version:      0.4.17
+ *    Version:      0.4.18
  *    Created:      29-11-2026
- *    Modified:     12-12-2026 (#485: STATE_VERSION 32; #469, #470: 33 and 34; #643, #644: 35; #645-#647: 36;
+ *    Modified:     16-12-2026 (0.4.18: cdDriveOde and STATE_VERSION 38, #634, #653),
+ *                  12-12-2026 (#485: STATE_VERSION 32; #469, #470: 33 and 34; #643, #644: 35; #645-#647: 36;
  *                  0.4.15: #632, discFileOf; 0.4.16: #447, frameHooks; 0.4.17: #554, 37)
  *    Author:       Sebastian Toyos
  */
@@ -90,6 +91,9 @@ namespace machine
 	// The CD block's SH-1 firmware (#465, --cdblock-firmware): the 64 KB ROM image the board runs, empty for the
 	// high-level CD block, the default. The caller's setting, as cartOverride: build() makes the board from it.
 	extern std::vector<uint8_t> cdblockFirmware;
+	// The high-level CD block's drive (#634, #653, --drive): false the console's own with its measured times, the
+	// default; true an ODE in its place, the drive before 15-12-2026. The caller's setting: build() gives it to the bus.
+	extern bool cdDriveOde;
 
 	// The debugging core's view inside a frame (#447): the frame loop calls these at the points a debugger stops at,
 	// so a stop needs no copy of the loop. Null when nobody debugs, and the caller's setting as scspSampleGrain: not
@@ -188,7 +192,7 @@ namespace machine
 	// 36: the CD block board's MPEG card requests on the clock, the disc's sessions and the TOC being read, and the
 	// sector whose words go out at the drive's pace (#646, #647, #645).
 	// 37: the frame buffer change's event and what it took at V-Blank-OUT (#554).
-	const uint32_t STATE_VERSION = 37;
+	const uint32_t STATE_VERSION = 38;
 	std::vector<uint8_t> saveState();
 	void loadState(const std::vector<uint8_t>& bytes);
 	// The product number a state was saved with, without loading it ("" when the bytes aren't a state).
