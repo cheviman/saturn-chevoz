@@ -2,10 +2,10 @@
  *    Name:         machine.h
  *    Description:  The emulated console as one machine: its chips, the frame loop, the BIOS and the disc loader, shared
  *                  by chevoz_headless and chevoz's window (#261: one loader, not two).
- *    Version:      0.4.17
+ *    Version:      0.4.18
  *    Created:      29-11-2026
- *    Modified:     12-12-2026 (#485: STATE_VERSION 32; #469, #470: 33 and 34; #643, #644: 35; #645-#647: 36;
- *                  0.4.15: #632, discFileOf; 0.4.16: #447, frameHooks; 0.4.17: #554, 37)
+ *    Modified:     16-12-2026 (#485: STATE_VERSION 32; #469, #470: 33 and 34; #643, #644: 35; #645-#647: 36;
+ *                  0.4.15: #632, discFileOf; 0.4.16: #447, frameHooks; 0.4.17: #554, 37; 0.4.18: #822, 38)
  *    Author:       Sebastian Toyos
  */
 #pragma once
@@ -188,7 +188,8 @@ namespace machine
 	// 36: the CD block board's MPEG card requests on the clock, the disc's sessions and the TOC being read, and the
 	// sector whose words go out at the drive's pace (#646, #647, #645).
 	// 37: the frame buffer change's event and what it took at V-Blank-OUT (#554).
-	const uint32_t STATE_VERSION = 37;
+	// 38: the SCU's sources held since the SH-2 took them, in place of the masked ones' latch, which is IST now (#822).
+	const uint32_t STATE_VERSION = 38;
 	std::vector<uint8_t> saveState();
 	void loadState(const std::vector<uint8_t>& bytes);
 	// The product number a state was saved with, without loading it ("" when the bytes aren't a state).
