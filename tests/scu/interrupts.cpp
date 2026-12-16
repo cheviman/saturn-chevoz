@@ -7,11 +7,12 @@
  *                  the levels of Table 2.1 (p. 27). The SCU passing a request to the SH-2 clears its IST bit, a 0
  *                  written to IST leaves a request passed, and a source the SH-2 took is held until IMS is written,
  *                  as the console does (#822, in place of #284's bit cleared at the acknowledge and #275's request
- *                  taken back by a 0 write). AIACK reads the A-bus's request as IMS bit
- *                  15 lets it through, not what was written, as the console reads it (#288).
- *    Version:      0.2.0
+ *                  taken back by a 0 write). AIACK reads its bit 0 as written, and an A-bus request's arrival
+ *                  takes it to 0, as the console's own CD block gives it (#518).
+ *    Version:      0.2.1
  *    Created:      28-11-2026
- *    Modified:     16-12-2026
+ *    Modified:     16-12-2026 (0.2.0, 0.2.1: #822's cases, over 0.1.6); 15-12-2026 (0.1.6: AIACK as the console's own
+ *                  CD block reads it, #518); 08-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "system_bus/system_bus.h"
@@ -33,11 +34,11 @@ namespace
 	constexpr uint32_t REG_IMS = 0xA0;    // Interrupt Mask Register (Figure 3.21, p. 57)
 	constexpr uint32_t REG_IST = 0xA4;    // Interrupt Status Register (Figure 3.22, p. 58)
 	constexpr uint32_t REG_AIACK = 0xA8;  // A-Bus Interrupt Acknowledge (Figure 3.23, p. 61)
-	// AIACK's bit 0 written 1 and 0 (Table 3.9, p. 61), and what the console read (#288's scu_aiack 0.2.0)
+	// AIACK's bit 0 written 1 and 0 (Table 3.9, p. 61), and what the console read back (#518's scu_aiack 0.2.0)
 	constexpr uint32_t AIACK_WRITE_VALID = 1;
 	constexpr uint32_t AIACK_WRITE_INVALID = 0;
-	constexpr uint32_t AIACK_READ_DOWN = 0;
-	constexpr uint32_t AIACK_READ_UP = 1;
+	constexpr uint32_t AIACK_READ_VALID = 1;
+	constexpr uint32_t AIACK_READ_INVALID = 0;
 	// The CD block's HIRQ_MASK and HIRQ with CMOK (bit 0) let through, and with nothing let through
 	constexpr uint16_t CD_CMOK = 1;
 	constexpr uint16_t CD_MASK_NONE = 0;
@@ -621,10 +622,11 @@ int main()
 		report("pass_clears_ist", ok, msg);
 	}
 
-	// Case 11: aiack_reads_the_request. The reference is the console (#288, scu_aiack 0.2.0 on 06-12-2026, both
-	// repeats): AIACK written 1 or 0 with the A-bus's request down reads 0; the request up reads 0 with IMS bit 15
-	// masked and 1 with it open; down again it reads 0 after a write of 1. The manual (Table 3.9, p. 61) would read
-	// back the write: the console didn't.
+	// Case 11: aiack_reads_the_request. The reference is the console's own CD block (#518, scu_aiack 0.2.0 from a CD-R
+	// through SAROO's switch with SS_CTRL 3000, 15-12-2026, both repeats): with the A-bus's request down AIACK reads
+	// what was written, 1 or 0, IMS bit 15 masked or open; the request's arrival reads 0 with IMS bit 15 masked and
+	// still 0 with it open; a write of 1 with the request down reads 1 again. The steps are the disc's, in its order.
+	//? AIACK at power on isn't judged: the console's program read 1 at its start, after the BIOS.
 	{
 		Rig r;
 		std::string msg;
@@ -632,16 +634,14 @@ int main()
 		auto request = [&r](uint16_t mask) { r.bus->cdHirqMask = mask; r.bus->cdHirq = CD_CMOK; r.bus->_cdUpdateIrq(); };
 		struct Step { const char *name; uint32_t ims; uint16_t mask; bool write; uint32_t value; uint32_t expect; };
 		const Step steps[] = {
-			{ "off1",  IMS_INIT,      CD_MASK_NONE, true,  AIACK_WRITE_VALID,   AIACK_READ_DOWN },
-			{ "off0",  IMS_INIT,      CD_MASK_NONE, true,  AIACK_WRITE_INVALID, AIACK_READ_DOWN },
-			{ "offim", IMS_ABUS_OPEN, CD_MASK_NONE, true,  AIACK_WRITE_VALID,   AIACK_READ_DOWN },
-			{ "onims", IMS_INIT,      CD_CMOK,      false, 0,                   AIACK_READ_DOWN },
-			{ "on",    IMS_ABUS_OPEN, CD_CMOK,      false, 0,                   AIACK_READ_UP },
-			{ "off",   IMS_INIT,      CD_MASK_NONE, true,  AIACK_WRITE_VALID,   AIACK_READ_DOWN },
+			{ "off1",  IMS_INIT,      CD_MASK_NONE, true,  AIACK_WRITE_VALID,   AIACK_READ_VALID },
+			{ "off0",  IMS_INIT,      CD_MASK_NONE, true,  AIACK_WRITE_INVALID, AIACK_READ_INVALID },
+			{ "offim", IMS_ABUS_OPEN, CD_MASK_NONE, true,  AIACK_WRITE_VALID,   AIACK_READ_VALID },
+			{ "onims", IMS_INIT,      CD_CMOK,      false, 0,                   AIACK_READ_INVALID },
+			{ "on",    IMS_ABUS_OPEN, CD_CMOK,      false, 0,                   AIACK_READ_INVALID },
+			{ "off",   IMS_INIT,      CD_MASK_NONE, true,  AIACK_WRITE_VALID,   AIACK_READ_VALID },
 		};
-		bool ok = aiack() == AIACK_READ_DOWN;
-		if (!ok)
-			msg = "at power on: expected " + hex32(AIACK_READ_DOWN) + ", got " + hex32(aiack());
+		bool ok = true;
 		for (const Step &st : steps)
 		{
 			if (!ok)

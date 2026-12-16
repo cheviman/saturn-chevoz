@@ -1,17 +1,20 @@
 /**
  *    Name:         system_bus.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.3.21
+ *    Version:      0.3.22
  *    Created:      17-11-2026
- *    Modified:     16-12-2026 (#631: OREG31 by its name; #650: the SCSP hooks a clock change carries over; #649: the DSP's
- *                  DMA waits for the SCU DMA engine; 0.3.15: #365, a Play with the same start while it still reads keeps
- *                  the pickup; 0.3.16: #651, the data sector's gate on Auth Device, measured on a console; 0.3.17: #688,
- *                  the doorbell burst's slave steps go through the frame loop's hooks; 0.3.18: #785, a write add of 2
- *                  into work RAM-H writes each long word at its address rounded down to 4, as the console; 0.3.19: #830, a stretch's
- *                  first long word at the address asked; 0.3.20: #822, the SCU's request to the CPU as the console:
- *                  passing it clears the IST bit, a 0 written to IST leaves it, a source taken is held until IMS is
- *                  written; 0.3.21: #830, off a long word each byte in its place, the long words counted by the
- *                  destination's places, as scu_dma_off's console rows)
+ *    Modified:     16-12-2026 (#684: the 3D pad's format as the console sends it; 0.3.20: #822, the SCU's request to the
+ *                  CPU as the console: passing it clears the IST bit, a 0 written to IST leaves it, a source taken is
+ *                  held until IMS is written; 0.3.21, 0.3.22: #830, a stretch's first long word at the address asked,
+ *                  then off a long word each byte in its place, the long words counted by the destination's places, as
+ *                  scu_dma_off's console rows), 15-12-2026 (#631: OREG31 by its name; #650: the SCSP hooks a clock
+ *                  change carries over; #649: the DSP's DMA waits for the SCU DMA engine; 0.3.15: #365, a Play with the
+ *                  same start while it still reads keeps the pickup; 0.3.16: #651, the data sector's gate on Auth Device,
+ *                  measured on a console; 0.3.17: #688, the doorbell burst's slave steps go through the frame loop's
+ *                  hooks; 0.3.18: #785, a write add of 2 into work RAM-H writes each long word at its address rounded
+ *                  down to 4, as the console; 0.3.19: #518, AIACK reads its write back and an A-bus request takes it to
+ *                  0, as the console's own CD block; #456: Get Hardware Info answers as the console's CD block, CR4 by
+ *                  whether a disc is in)
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -768,6 +771,13 @@ void saturn::SystemBus::_scuIrq(int bit, uint8_t level, uint8_t vector)
 	// passes it (#822).
 	uint32_t ist = this->_readRegBE(this->scuRegs.data(), SCU_IST, 4);
 	this->_writeRegBE(this->scuRegs.data(), SCU_IST, (ist | (static_cast<uint32_t>(1) << bit)), 4);
+	// An A-bus request's arrival takes AIACK's bit 0 to 0, with IMS bit 15 masked too (#518: the console's own CD
+	// block, scu_aiack 0.2.0 on 15-12-2026, the request coming with AIACK 1 read 0 and IST bit 16 set).
+	if (bit >= SCU_IST_EXTERNAL_FIRST)
+	{
+		const uint32_t aiack = this->_readRegBE(this->scuRegs.data(), SCU_AIACK, SCU_AIACK_BYTES);
+		this->_writeRegBE(this->scuRegs.data(), SCU_AIACK, aiack & ~SCU_AIACK_BIT, SCU_AIACK_BYTES);
+	}
 
 	// The MASK of an A-Bus interrupt (IST bits 16+; the CD block is
 	// external 0) is BIT 15 of the IMS: the IMS ends there, it has no bits 16-31.
@@ -778,10 +788,10 @@ void saturn::SystemBus::_scuIrq(int bit, uint8_t level, uint8_t vector)
 	// bit 15) — CD IRQs landing in the middle of critical sections of the streaming.
 	// The IST bit goes when the SCU passes the request (_scuPass, #822), not when the SH-2 takes it (#284's rule).
 	//? The A-bus interrupt acknowledge's hold (AIACK, 25FE00A8H, p. 61) is not modelled: after an A-bus interrupt is
-	//? accepted the manual has A-bus interrupts ineffective until the program writes 1 to AIACK. Not measured: on the
-	//? console with SAROO the CD block's request never reached IST or the SH-2 (#288's scu_aiack, 06-12-2026), so the
-	//? hold could not be seen (#518). Here every A-bus interrupt IMS bit 15 lets through is delivered. What AIACK reads is
-	//? the console's since #288 (_scuAiack).
+	//? accepted the manual has A-bus interrupts ineffective until the program writes 1 to AIACK. On the console's own CD
+	//? block (#518, scu_aiack 0.2.0, 15-12-2026) the request that took AIACK to 0 was still taken once with AIACK 0; a
+	//? second request before a write of 1 wasn't tried, since the handler takes the request away. Here every A-bus
+	//? interrupt IMS bit 15 lets through is passed.
 	if(this->_scuPassable(bit, vector)) this->_scuPass(bit, level, vector);
 }
 
@@ -792,20 +802,18 @@ uint32_t SystemBus::_scuMaskBit(int bit)
 	return static_cast<uint32_t>(1) << ((bit >= SCU_IST_EXTERNAL_FIRST) ? SCU_IMS_ABUS_BIT : bit);
 }
 
-// What a read of AIACK (25FE00A8H) gives: the console's, not what was written (#288). The manual has bit 0 read and
-// written (Table 3.9, p. 61); the console, with SAROO in the CD block's place (scu_aiack 0.2.0, 06-12-2026, twice):
-// a write of 1 or 0 with the A-bus's request down read 0 every time, at the program's start too, and bit 0 read 1
-// only while the A-bus's request was up and IMS bit 15 open, with no write before; with IMS bit 15 masked it read 0.
-// So bit 0 is the A-bus's request let through by IMS. The A-bus's one source here is the CD block (HIRQ & HIRQ_MASK,
-// as SAROO's FPGA drives its line too: SS_IRQ in its FPGA/SSMaster.v). A write is kept in scuRegs and not read back.
-//? Whether the last write gates it is not measured: every step that read 1 came after a write of 1 (#288).
-//? Bits 1-31 read 0 on the console with the request down (0.1.0's full reads); with it up only bit 0 was shown.
+// What a read of AIACK (25FE00A8H) gives: bit 0 as the program last wrote it, taken to 0 when an A-bus request comes
+// (_scuIrq). The console's own CD block (#518, scu_aiack 0.2.0 from a CD-R through SAROO's switch with SS_CTRL 3000,
+// 15-12-2026, both repeats): a write of 1 read 1 and one of 0 read 0, with IMS bit 15 masked or open and the request
+// down; the request's arrival read 0, with IMS bit 15 masked or open, and 1 again after a write of 1. So the manual's
+// read and written bit 0 (Table 3.9, p. 61) holds. SAROO in the CD block's place had read 0 after every write and 1
+// only while its request was up with IMS bit 15 open (#288, 06-12-2026): its FPGA drives the A-bus line its own way,
+// and the native has the console's own CD block.
+//? Bits 1-31 read 0 on the console (scu_aiack 0.1.0's full reads, with SAROO); a write's other bits are not kept.
+//? AIACK at power on isn't known: the console's program read 1 at its start, after the BIOS.
 uint32_t SystemBus::_scuAiack()
 {
-	const uint32_t ims = this->_readRegBE(this->scuRegs.data(), SCU_IMS, 4);
-	const bool request = (this->cdHirq & this->cdHirqMask) != 0;
-	const bool open = (ims & (static_cast<uint32_t>(1) << SCU_IMS_ABUS_BIT)) == 0;
-	return (request && open) ? SCU_AIACK_BIT : 0;
+	return this->_readRegBE(this->scuRegs.data(), SCU_AIACK, SCU_AIACK_BYTES) & SCU_AIACK_BIT;
 }
 
 // Takes back the requests of `bits` (IST bits) the SH-2 has not served yet (#275): a source the program masks before
@@ -1875,6 +1883,8 @@ void SystemBus::_reportController(const Controller& c, std::vector<uint8_t>& out
 			break;
 		case CONTROLLER_PAD3D:
 			// Not in a manual read: the two button bytes as the harness gives them, then AX, AY, AR, AL (bus.js).
+			// The console agrees (16-12-2026, sdk/samples/input with a 3D Control Pad, #684): ID 16H, the stick at
+			// rest 80H 80H and up-left low, the triggers' whole throw 255 in R then L.
 			out.insert(out.end(), { ID_PAD3D, c.a, c.b, c.ax, c.ay, c.ar, c.al });
 			break;
 		case CONTROLLER_WHEEL:
@@ -2161,7 +2171,10 @@ bool SystemBus::mountDisc(CdReader* reader)
     // BUSY -> ready for the software to see.
     this->cd->phase = "starting";
     this->cd->pos.status = CD_ST_BUSY;
-    this->cdBootRest = 150;
+    // The console's drive took 3.12 s from its block's signature after CDON to the pause (#634); the ODE's 1 s is the
+    // transition above, no figure. //? The console's power on with a disc wasn't measured: it's taken as after CDON.
+    this->cdBootRest = static_cast<int32_t>((this->cdDriveOde ? CD_SPINUP_ODE_MS : CD_SPINUP_CONSOLE_MS) *
+        CD_SECTORS_PER_SEC / CD_MS_PER_S);
     this->_cdPositionFrom(0x800000 | 150);
     this->cd->currentSector = this->cd->pos.fad;
     // DCHG is signaled RIGHT AWAY -the disc changed at this instant, the hardware knows that
@@ -2214,6 +2227,7 @@ void SystemBus::_cdStateInitial()
 	cd->playEndIrq = 0;                // HIRQ to fire on finishing (PEND / EFLS)
 	cd->seekRemaining = 0;             // drive steps the seek in progress still needs
 	cd->sectorsAfterSeek = 2;          // sectors read since the last seek (2 = already in steady state)
+	cd->playLockPending = false;       // the console's drive's first Play after its spin-up still to come (#634)
 	cd->playCmdStart = 0;              // last parameters of the Play command
 	cd->playCmdEnd = 0;
 	cd->playCmdRep = 0;
@@ -2377,6 +2391,7 @@ void SystemBus::_cdFlsReset()
 	CdFls* f = &this->cd->fls;
 	f->active = false;
 	f->doAuth = false;
+	f->authDelay = 0;
 	f->abort = false;
 	f->gen = false;
 	// The JS drops its generator (gen = null) and the next operation starts from the top; the
@@ -2947,7 +2962,15 @@ void SystemBus::_cdInitSeek(uint32_t dest, uint32_t end, uint8_t repeat, uint16_
 	// which is what the games poll, and it is what cured Sonic's crash when leaving
 	// a video (3 Plays in 2 frames; with the phase skipped its state machine
 	// walked a branch impossible on real hardware and clobbered R14).
-	cd.seekRemaining = 1;
+	// The console's drive (#634): its first Play after the spin-up, from the pause the drive came to, took 127-160 ms
+	// before its first sector (cd_auth, after CDON), as the steps of the seek here. //? Any other Play wasn't
+	// measured, and taken as the ODE's one step: given the same 143 ms from every pause, Virtua Cop and Virtua
+	// Fighter 2 hung and Daytona USA stopped on an illegal instruction (16-12-2026), and they run on the console;
+	// the Play after Auth Device took 65-66 fields on the console against 14-16: a seek's distance is #833.
+	const bool fromRest = cd.phase == "paused" || cd.phase == "stopped";
+	cd.seekRemaining = (!this->cdDriveOde && cd.playLockPending && fromRest) ?
+		CD_PLAY_LOCK_CONSOLE_MS * CD_SECTORS_PER_SEC / CD_MS_PER_S : CD_SEEK_ODE_STEPS;
+	cd.playLockPending = false;
 	cd.pos.status = CD_ST_BUSY;
 	cd.pos.repcount = 0;
 	cd.phase = "seeking";
@@ -3128,6 +3151,7 @@ void SystemBus::_cdDriveStep()
 		this->cdBootRest = 0;
 		cd.phase = "paused";
 		cd.pos.status = CD_ST_PAUSE;
+		cd.playLockPending = true;
 		// Only now has the operation finished: EFLS is what the software takes as
 		// "the block can work now".
 		this->_cdIrq(CD_HIRQ_EFLS);
@@ -3584,17 +3608,19 @@ void SystemBus::_cdExecute()
 			break;
 
 		case 0x01:   // Get Hardware Info: CD block version + MPEG card
-			// The 4 fields CDC_GetHwInfo returns, one per byte:
-			//   CR2 high = hardware flag (0x02)   CR2 low = version (0x01)
-			//   CR3 high = authentication of the MPEG CARD   CR3 low = 0
-			//   CR4      = drive revision (0x0400)
-			// CR3 = 0 is what tells the game THAT THERE IS NO authenticated MPEG CARD,
-			// and it is consistent with us rejecting commands 0x90-0xAF further down.
-			// (The 0x0201 of CR2 is NOT "there is MPEG", as this comment used to say:
-			// they are the CD block's flag and version.) Values from Yabause's
-			// Cs2GetHardwareInfo; the BIOS really demands them: with others the disc does not boot.
-			this->_cdResp((this->_cdStatusBase(false, 0) << 8), 0x0201, 0x0000, 0x0400);
+		{
+			// The console's own CD block (US Model 2, #456): CR2 0002H and CR3 0000H every time; CR4 0700H with a disc
+			// in the drive (an original disc, cd_auth 0.1.0 on 10-12-2026, and a CD-R, 0.1.1 on 15-12-2026) and FF00H
+			// with none (#234, #280). Yabause's 0201H/0400H, which the native gave until then, is no console's we have
+			// read. srg320's capture (docs/srg320-captures.md) has CR2 0002H too, and 0000H in a read that may be CR4.
+			// CR3 = 0: no authenticated MPEG card, as the 90H-AFH commands further down are rejected.
+			//? What CR4's upper byte means (07H with either disc, FFH with none) isn't known, nor what an open tray
+			//? gives: it's taken as no disc here. srg320's 0000H isn't explained.
+			const bool disc = this->cdReader && this->cd->pos.status != CD_ST_OPEN;
+			this->_cdResp((this->_cdStatusBase(false, 0) << 8), CD_HWINFO_CR2, CD_HWINFO_CR3,
+				disc ? CD_HWINFO_CR4_DISC : CD_HWINFO_CR4_NO_DISC);
 			break;
+		}
 
 		case 0x02:   // Get TOC: delivers the 408 bytes of the TOC through the DTR
 			if(cd.dt.active) { this->_cdRespStatus(false, CD_ST_WAIT); break; }
@@ -4434,6 +4460,9 @@ case 0x55:   // Exec FAD Search: searches for a sector by FAD within a partition
 				this->cd->fls.pnum   = pnum;
 				this->cd->fls.doAuth = true;
 				this->cd->fls.active = true;
+				// On the console's drive EFLS came 268-283 fields after the command (#653): the auth's reads begin
+				// after this wait. //? What the block does in it isn't known: no sector came in (CSCT 0 until then).
+				this->cd->fls.authDelay = this->cdDriveOde ? 0 : CD_AUTH_WAIT_CONSOLE_MS * CD_SECTORS_PER_SEC / CD_MS_PER_S;
 				break;
 			}
 
@@ -6094,7 +6123,7 @@ uint32_t SystemBus::_mmioReadDevice(uint32_t a, int size)
 			this->_writeRegBE(dsta, 0, this->_scuDsta(), SCU_DSTA_BYTES);
 			return this->_readRegBE(dsta, offScu - SCU_DSTA, size);
 		}
-		// AIACK reads the A-bus's request as IMS lets it through, not what was written (#288).
+		// AIACK reads its bit 0 as written, and 0 once an A-bus request came (#518).
 		if(offScu >= SCU_AIACK && offScu + size <= SCU_AIACK + SCU_AIACK_BYTES)
 		{
 			uint8_t aiack[SCU_AIACK_BYTES];
@@ -7129,6 +7158,8 @@ bool SystemBus::_cdFlsStep()
 	CdState& cd = *this->cd;
 	CdFls& fls = cd.fls;
 	if(!fls.active && !fls.abort) return false;
+	// Auth Device's wait on the console's drive (#653), a drive step at a time.
+	if(!fls.abort && fls.authDelay > 0) { fls.authDelay--; return false; }
 
 	if(!fls.abort)
 	{

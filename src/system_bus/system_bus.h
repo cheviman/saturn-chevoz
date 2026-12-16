@@ -1,11 +1,12 @@
 /**
  *    Name:         system_bus.h
  *    Description:  Sega Saturn System Bus (memory map, MMIO, SCU, SMPC, CD Block, SCSP, VDP); a line-for-line port of htmlsaturn's bus.js.
- *    Version:      0.1.23
+ *    Version:      0.1.24
  *    Created:      16-11-2026
  *    Modified:     16-12-2026 (#631: OREG31 by its name; #649: the DSP's DMA waits for the SCU DMA engine; 0.1.20: #365,
  *                  a Play or Seek position's codes by name; 0.1.21: #688, slaveBurstStep; 0.1.22: #785, a DMA run's step
- *                  takes three values; 0.1.23: #822, scuHeld in scuPending's place)
+ *                  takes three values; 0.1.23: #518, AIACK as written; #456, Get Hardware Info's answer by name;
+ *                  0.1.24: #822, scuHeld in scuPending's place)
  *    Author:       Sebastian Toyos
  */
 
@@ -189,6 +190,31 @@ public:
     static constexpr uint8_t CD_ST_SCAN = 0x05; // scan (fast forward/rewind)
     static constexpr uint8_t CD_ST_OPEN = 0x06; // tray open
     static constexpr uint8_t CD_ST_NODISC = 0x07; // no disc
+    // Get Hardware Info's answer on the console's own CD block (#456): CR2, CR3, and CR4 with a disc in and with none.
+    static constexpr uint16_t CD_HWINFO_CR2 = 0x0002;
+    static constexpr uint16_t CD_HWINFO_CR3 = 0x0000;
+    static constexpr uint16_t CD_HWINFO_CR4_DISC = 0x0700;
+    static constexpr uint16_t CD_HWINFO_CR4_NO_DISC = 0xFF00;
+    // The drive's times (#634, #653), in ms and turned into drive sectors at CD_SECTORS_PER_SEC. The console's own drive,
+    // measured by sdk/tests/cd_auth on a US Model 2 with an original disc (0.1.0 and 0.1.1, 10-12-2026), field counts
+    // at 59.94 Hz: from the block's signature after CDON to Get Status's pause at FAD 96, 190 and 184 fields (3.12 s,
+    // their middle; a CD-R took 154 on 15-12-2026); a Play of 16 sectors from that pause to PEND, 16 and 14 fields,
+    // that is 16 sectors at 2x (107 ms) and 127-160 ms before the first one (143, their middle; the first Play after
+    // the spin-up only, the one measured: given to every Play from a pause it hung Virtua Cop and VF2, which run on
+    // the console, #634); Auth Device to EFLS,
+    // 268-283 fields (4.59 s at 275, their middle), of which the auth's own reads take what they take here, and the
+    // rest is a wait before them (CD_AUTH_WAIT_CONSOLE_MS: 4470 ms gave the native's cd_auth 268 fields, the range's
+    // low end, and 7 fields more, 117 ms, put it at the middle). The Play after Auth Device took 66 and 65 fields
+    // for 16 sectors (0.1.0, 0.1.1), against 14-16 before it: the seek back from where the auth read is not
+    // modelled (#833), nor any seek's distance.
+    // The ODE (the drive the native had until 15-12-2026, Sebas's decision of 25-07-2026: the CD block with an
+    // optical drive emulator in the drive's place, no pickup): about 1 s to come up, one step of seek, no wait.
+    static constexpr uint32_t CD_MS_PER_S = 1000;
+    static constexpr uint32_t CD_SPINUP_CONSOLE_MS = 3120;
+    static constexpr uint32_t CD_SPINUP_ODE_MS = 1000;
+    static constexpr uint32_t CD_PLAY_LOCK_CONSOLE_MS = 143;
+    static constexpr uint32_t CD_SEEK_ODE_STEPS = 1;
+    static constexpr uint32_t CD_AUTH_WAIT_CONSOLE_MS = 4590;
     static constexpr uint8_t CD_ST_RETRY = 0x08; // retrying a read
     static constexpr uint8_t CD_ST_ERROR = 0x09; // read error
     static constexpr uint8_t CD_ST_FATAL = 0x0A; // fatal error
@@ -336,6 +362,8 @@ public:
     struct CdFls {
         bool active;
         bool doAuth;
+        // Drive sectors Auth Device still waits before its reads, on the console's drive (#653); 0 on the ODE.
+        uint32_t authDelay = 0;
         bool abort;
         int32_t pnum;
         std::array<uint8_t, 2048> pbuf;
@@ -371,6 +399,9 @@ public:
         uint16_t playEndIrq;
         int32_t seekRemaining;
         uint32_t sectorsAfterSeek;
+        // The console's drive's first Play after its spin-up (#634): the one cd_auth measured, set when the drive
+        // first comes to its pause and spent by the next seek.
+        bool playLockPending;
         uint32_t playCmdStart;
         uint32_t playCmdEnd;
         uint8_t playCmdRep;
@@ -490,6 +521,9 @@ public:
     // registers, the data port, the interrupt, the disc and the SMPC's CDOFF/CDON go to it, and the high-level CD
     // block above (cd, cdRegs, cdHirq) stays still. Null for the high-level one, the default.
     std::unique_ptr<CdBoard> cdBoard;
+    // The CD drive the high-level block has (#634, #653): the console's own, with its measured times, the default
+    // since 15-12-2026; or, when true, an ODE in its place, the native's drive until then (--drive ode).
+    bool cdDriveOde = false;
     
     Sh2* cpuMaster = nullptr;
     Sh2* cpuSlave = nullptr;
@@ -723,7 +757,7 @@ public:
     bool _scuDmaBusy();
     // Runs the SCU DSP's program from where it stands, to its end, to a DMA command that waits or to the step cap.
     void _scuDspRun();
-    // AIACK as a read gives it (#288): the A-bus's request let through by IMS bit 15, as the console reads it.
+    // AIACK as a read gives it (#518): bit 0 as written, 0 once an A-bus request came, as the console reads it.
     uint32_t _scuAiack();
     // EV_SCU_DMA: the transfers whose time is up raise their end interrupt (#326).
     void scuDmaEvent();
