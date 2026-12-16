@@ -800,6 +800,13 @@ if(CHEVOZ_WINDOW)
 	if(MSVC)
 		target_compile_options(chevoz_imgui PRIVATE /W3)   # third-party code: not held to the emulator's /W4
 	endif()
+	# On macOS the backend's metallib shaders need macOS 14 and the package runs from 12: the backend's file sees
+	# SDL_GetGPUShaderFormats without METALLIB, so it takes its MSL source (src/app/imgui_shader_formats.cpp, #817).
+	if(APPLE)
+		target_sources(chevoz_imgui PRIVATE src/app/imgui_shader_formats.cpp)
+		set_source_files_properties(${IMGUI_DIR}/backends/imgui_impl_sdlgpu3.cpp PROPERTIES
+			COMPILE_DEFINITIONS "SDL_GetGPUShaderFormats=chevoz_imgui_shader_formats")
+	endif()
 
 	# The fonts go inside the executable (OFL, each folder with its licence): Inter for the interface, JetBrains Mono
 	# for numbers and addresses, Font Awesome 7 Free's solid and regular sets for the icons (CREDITS.md).
