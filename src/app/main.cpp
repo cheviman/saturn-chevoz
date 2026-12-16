@@ -3,9 +3,9 @@
  *    Description:  chevoz, the native emulator with a window (#261): SDL3 for the window, audio, gamepads and file
  *                  dialogs, SDL_GPU to present, Dear ImGui for the menus; the machine runs on its own thread. The
  *                  gallery (#263) is the first screen once a library folder is chosen.
- *    Version:      0.4.2
+ *    Version:      0.4.3
  *    Created:      29-11-2026
- *    Modified:     14-12-2026
+ *    Modified:     15-12-2026 (0.4.3: Metal on MTLGPUFamilyMac1 GPUs, #817), 14-12-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -137,6 +137,26 @@ namespace app
 			"    the gallery showed\n"
 #endif
 			, program, program);
+	}
+
+	// SDL_CreateGPUDevice, with Metal's "MTLGPUFamilyMac1" GPUs allowed. SDL's Metal backend wants MTLGPUFamilyMac2 by
+	// default, and the oldest macOS the package runs on (Monterey, #19) runs on Mac1 GPUs: the Intel Mac on the bench
+	// (Macmini7,1, Intel Iris, "Metal GPUFamily macOS 1") got "Device does not meet the hardware requirements for
+	// SDL_GPU Metal" and no window (15-12-2026, #817). SDL_gpu.h allows Mac1 if the program writes no sRGB texture, and
+	// chevoz writes none: its textures are R8G8B8A8_UNORM and its swapchain SDL_GPU_SWAPCHAINCOMPOSITION_SDR.
+	static SDL_GPUDevice* createGpuDevice(SDL_GPUShaderFormat formats, const char* backend)
+	{
+		const SDL_PropertiesID props = SDL_CreateProperties();
+		SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_DEBUGMODE_BOOLEAN, false);
+		SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_SPIRV_BOOLEAN, (formats & SDL_GPU_SHADERFORMAT_SPIRV) != 0);
+		SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_DXIL_BOOLEAN, (formats & SDL_GPU_SHADERFORMAT_DXIL) != 0);
+		SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_MSL_BOOLEAN, (formats & SDL_GPU_SHADERFORMAT_MSL) != 0);
+		SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_METALLIB_BOOLEAN, (formats & SDL_GPU_SHADERFORMAT_METALLIB) != 0);
+		SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_METAL_ALLOW_MACFAMILY1_BOOLEAN, true);
+		if(backend) SDL_SetStringProperty(props, SDL_PROP_GPU_DEVICE_CREATE_NAME_STRING, backend);
+		SDL_GPUDevice* device = SDL_CreateGPUDeviceWithProperties(props);
+		SDL_DestroyProperties(props);
+		return device;
 	}
 
 	// The frame hashes of a capped run, one line a frame, as chevoz_headless --frame-hashes writes them.
@@ -679,9 +699,9 @@ namespace app
 		// The backend the player chose (Settings, Video), or SDL's choice when it has none or it can't be made.
 		const SDL_GPUShaderFormat formats = SDL_GPU_SHADERFORMAT_SPIRV | SDL_GPU_SHADERFORMAT_DXIL
 			| SDL_GPU_SHADERFORMAT_MSL | SDL_GPU_SHADERFORMAT_METALLIB;
-		SDL_GPUDevice* device = app.present.gpuBackend.empty() ? nullptr : SDL_CreateGPUDevice(formats, false, app.present.gpuBackend.c_str());
+		SDL_GPUDevice* device = app.present.gpuBackend.empty() ? nullptr : createGpuDevice(formats, app.present.gpuBackend.c_str());
 		if(!device && !app.present.gpuBackend.empty()) std::clog << "chevoz: no " << app.present.gpuBackend << " device, SDL chooses" << std::endl;
-		if(!device) device = SDL_CreateGPUDevice(formats, false, nullptr);
+		if(!device) device = createGpuDevice(formats, nullptr);
 		if(device) std::clog << "chevoz: GPU " << SDL_GetGPUDeviceDriver(device) << std::endl;
 		if(!device || !SDL_ClaimWindowForGPUDevice(device, window))
 		{
