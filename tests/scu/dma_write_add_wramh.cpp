@@ -10,9 +10,14 @@
  *                  add into VDP2 VRAM (the console's, same section). Registers from the SCU User's Manual (third
  *                  version, 1994), the indirect table from Sega's SCU bulletin (item 25). Against the native before
  *                  #785 the four 2-byte cases of 5 to 8 bytes fail and the other 20 pass (15-12-2026).
- *    Version:      0.1.0
+ *                  0.2.0 (#830): a destination 2 bytes past a long word. On the console a 2-byte copy, with the source
+ *                  and the destination both 2 bytes past a long word and the same add, left the source's two bytes at
+ *                  the asked address (#773's probe, its last row). The case checks only those two bytes: what the
+ *                  console writes around them is not known. Against d7994c19's native it fails (the bytes land 2
+ *                  below) and the 24 cases of 0.1.0 pass.
+ *    Version:      0.2.0
  *    Created:      15-12-2026
- *    Modified:     15-12-2026
+ *    Modified:     16-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "system_bus/system_bus.h"
@@ -84,6 +89,11 @@ namespace
 	constexpr uint32_t LONG_BYTES = 4;
 	constexpr uint32_t MAX_COUNT = 8;
 	constexpr uint32_t CASE_ROWS = 3;
+
+	// #830's row: the source and the destination both 2 bytes past a long word, 2 bytes copied (#773's probe copied
+	// VDP2's vertical counter, a 16-bit register 2 bytes past a long word, to work RAM-H 2 bytes past a long word)
+	constexpr uint32_t OFF_LONG = 2;
+	constexpr uint32_t OFF_COUNT = 2;
 
 	int failures = 0;
 
@@ -186,6 +196,39 @@ namespace
 		}
 		return ok;
 	}
+
+	// #830's case: the same transfer, checking only the `count` bytes at dst, which must be the source's first bytes
+	// (the pattern's SRC_FIRST + i). The bytes around them are left out: the console's row read only the asked address.
+	bool runAsked(const char* name, uint32_t src, uint32_t dst, uint32_t count, uint16_t ad)
+	{
+		Rig rig;
+		rig.fill(dst - WINDOW_BEFORE, static_cast<int>(WINDOW_BYTES), GUARD);
+		rig.pattern(src, static_cast<int>(MAX_COUNT));
+
+		rig.bus->writeLong(TABLE_ADDR + IND_COUNT, count);
+		rig.bus->writeLong(TABLE_ADDR + IND_WRITE, dst);
+		rig.bus->writeLong(TABLE_ADDR + IND_READ, src | IND_END);
+
+		rig.setRegs(LEVEL, 0, TABLE_ADDR, 0, ad, MD_INDIRECT_GO);
+		rig.go(LEVEL);
+
+		bool ok = true;
+		for (uint32_t i = 0; i < count; ++i)
+		{
+			const uint8_t want = static_cast<uint8_t>(SRC_FIRST + i);
+			const uint8_t got = rig.bus->readByte(dst + i);
+			if (got != want)
+			{
+				ok = false;
+				std::printf("  dst + %u: expected %02X, got %02X\n", i, want, got);
+			}
+		}
+
+		std::printf("%s %s\n", ok ? "ok" : "FAIL", name);
+		if (!ok)
+			++failures;
+		return ok;
+	}
 }
 
 int main()
@@ -219,6 +262,10 @@ int main()
 			expectedWindow(VDP2_DST, n, WRITE_ADD_4, false));
 	}
 
-	std::printf("SCU DMA write add into work RAM-H (#785): %u cases, %d failed\n", CASE_ROWS * MAX_COUNT, failures);
+	// #830: the source and the destination 2 bytes past a long word, 2 bytes, the measured configuration otherwise
+	runAsked("wramh_add2_dst2_count2", VDP2_SRC + OFF_LONG, WRAMH_DST + OFF_LONG, OFF_COUNT, AD_RA | AD_WA_2);
+
+	std::printf("SCU DMA write add into work RAM-H (#785, #830): %u cases, %d failed\n", CASE_ROWS * MAX_COUNT + 1,
+		failures);
 	return failures == 0 ? 0 : 1;
 }
