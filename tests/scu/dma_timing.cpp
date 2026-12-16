@@ -13,9 +13,10 @@
  *                  code before #382 read 65,536 entries of 1 Mbyte in the instant it started, minutes, and fails it).
  *                  A level started three times in a row, each with its own registers, makes three transfers (X-Men's
  *                  title screen): the registers are taken at each start, not when the engine gets to it.
- *    Version:      0.4.4
+ *    Version:      0.4.5
  *    Created:      29-11-2026
- *    Modified:     15-12-2026 (#785: a transfer into work RAM-H takes Table 3.3's 102H, the B-bus 101H)
+ *    Modified:     16-12-2026 (#785: a transfer into work RAM-H takes Table 3.3's 102H, the B-bus 101H; 0.4.5: #822,
+ *                  the hold cases mask the ends, so their IST bits stay with a master SH-2 on the bus)
  *    Author:       Sebastian Toyos
  */
 #include "system_bus/system_bus.h"
@@ -40,6 +41,7 @@ namespace
 	constexpr uint32_t LEVEL_STRIDE = 0x20;
 	constexpr uint32_t OFF_R = 0x00, OFF_W = 0x04, OFF_C = 0x08, OFF_AD = 0x0C, OFF_EN = 0x10, OFF_MD = 0x14;
 	constexpr uint32_t OFF_IMS = 0xA0, OFF_IST = 0xA4;
+	constexpr uint32_t IMS_MASK_ALL = 0xBFFF;   // IMS's initial value, every source masked (Figure 3.21, p. 57)
 	// The DMA status register (Figure 3.13, pp. 48-49): a level's operation and standby flags
 	constexpr uint32_t OFF_DSTA = 0x7C;
 	constexpr uint32_t DSTA_D0MV = 1u << 4, DSTA_D1MV = 1u << 8, DSTA_D1WT = 1u << 9;
@@ -370,6 +372,9 @@ int main()
 			Rig r;
 			saturn::Sh2 cpu{*r.bus, "master"};
 			r.bus->connectCpu(&cpu);
+			// The ends masked: with the master on the bus, the SCU would pass an unmasked end to it and its IST bit
+			// would read 0 (#822). The bits are this case's probe of the levels' ends, not what it asks.
+			r.bus->writeLong(SCU_BASE + OFF_IMS, IMS_MASK_ALL);
 			r.fill(c.src, c.dst, BYTES_SHORT);
 			r.entry(TABLE, BYTES_SHORT, c.dst, c.src | ENTRY_END);
 			r.start(0, TABLE, 0, MD_INDIRECT | MD_START);

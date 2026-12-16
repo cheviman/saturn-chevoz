@@ -15,7 +15,11 @@
  *                  the asked address (#773's probe, its last row). The case checks only those two bytes: what the
  *                  console writes around them is not known. Against d7994c19's native it fails (the bytes land 2
  *                  below) and the 24 cases of 0.1.0 pass.
- *    Version:      0.2.0
+ *                  0.3.0 (#830): the 13 rows of the console disc sdk/tests/scu_dma_off 0.1.0 (16-12-2026): source and
+ *                  destination 0 to 3 bytes past a long word, 1 to 8 bytes, indirect and direct, each with the 12 bytes
+ *                  from the destination's long word and the guard around them. Against the native before (#830's
+ *                  first rule, the source read in long words from the start) o26 and o08 fail and the other 11 pass.
+ *    Version:      0.3.0
  *    Created:      15-12-2026
  *    Modified:     16-12-2026
  *    Author:       Sebastian Toyos
@@ -265,7 +269,93 @@ int main()
 	// #830: the source and the destination 2 bytes past a long word, 2 bytes, the measured configuration otherwise
 	runAsked("wramh_add2_dst2_count2", VDP2_SRC + OFF_LONG, WRAMH_DST + OFF_LONG, OFF_COUNT, AD_RA | AD_WA_2);
 
-	std::printf("SCU DMA write add into work RAM-H (#785, #830): %u cases, %d failed\n", CASE_ROWS * MAX_COUNT + 1,
-		failures);
+	// The 13 rows of the console disc scu_dma_off 0.1.0 (Sebas's photo, 16-12-2026, #830): level 2, D2AD 0101H,
+	// VDP2 VRAM to work RAM-H, the 12 bytes from the destination's long word, A5H the guard
+	constexpr uint32_t MD_DIRECT_GO = 0x00000007;	// DxMD: bit 24 clear, direct mode, start factor 111B (p. 163)
+	constexpr uint32_t ROW_BYTES = 12;	// the console read 12 bytes from the destination's long word
+	constexpr uint32_t PATTERN_BYTES = 16;	// the source block, byte i reading SRC_FIRST + i
+
+	struct OffRow
+	{
+		const char* name;
+		uint32_t srcOff;
+		uint32_t dstOff;
+		uint32_t count;
+		bool direct;
+		uint32_t want[ROW_BYTES / LONG_BYTES];
+	};
+
+	const OffRow offRows[] = {
+		{"dmaoff_a2", 0, 0, 2, false, 0x1011a5a5, 0xa5a5a5a5, 0xa5a5a5a5},
+		{"dmaoff_a8", 0, 0, 8, false, 0x14151617, 0xa5a5a5a5, 0xa5a5a5a5},
+		{"dmaoff_o22", 2, 2, 2, false, 0xa5a51213, 0xa5a5a5a5, 0xa5a5a5a5},
+		{"dmaoff_o02", 0, 2, 2, false, 0xa5a51011, 0xa5a5a5a5, 0xa5a5a5a5},
+		{"dmaoff_o20", 2, 0, 2, false, 0x1213a5a5, 0xa5a5a5a5, 0xa5a5a5a5},
+		{"dmaoff_o01", 0, 1, 1, false, 0xa510a5a5, 0xa5a5a5a5, 0xa5a5a5a5},
+		{"dmaoff_o03", 0, 3, 1, false, 0xa5a5a510, 0xa5a5a5a5, 0xa5a5a5a5},
+		{"dmaoff_o24", 2, 2, 4, false, 0xa5a51213, 0x1415a5a5, 0xa5a5a5a5},
+		{"dmaoff_o04", 0, 2, 4, false, 0xa5a51011, 0x1213a5a5, 0xa5a5a5a5},
+		// The two rows the native before this change got wrong: it wrote a5a51213 1617a5a5 and a5a51011 14151617
+		{"dmaoff_o26", 2, 2, 6, false, 0xa5a51213, 0x14151617, 0xa5a5a5a5},
+		{"dmaoff_o08", 0, 2, 8, false, 0xa5a51011, 0x16171415, 0xa5a5a5a5},
+		{"dmaoff_d8", 0, 0, 8, true, 0x14151617, 0xa5a5a5a5, 0xa5a5a5a5},
+		{"dmaoff_d22", 2, 2, 2, true, 0xa5a51213, 0xa5a5a5a5, 0xa5a5a5a5},
+	};
+
+	for (const OffRow& row : offRows)
+	{
+		Rig rig;
+		rig.fill(WRAMH_DST - WINDOW_BEFORE, static_cast<int>(WINDOW_BYTES), GUARD);
+		rig.pattern(VDP2_SRC, static_cast<int>(PATTERN_BYTES));
+
+		const uint32_t src = VDP2_SRC + row.srcOff;
+		const uint32_t dst = WRAMH_DST + row.dstOff;
+
+		if (!row.direct)
+		{
+			rig.bus->writeLong(TABLE_ADDR + IND_COUNT, row.count);
+			rig.bus->writeLong(TABLE_ADDR + IND_WRITE, dst);
+			rig.bus->writeLong(TABLE_ADDR + IND_READ, src | IND_END);
+			rig.setRegs(LEVEL, 0, TABLE_ADDR, 0, AD_RA | AD_WA_2, MD_INDIRECT_GO);
+		}
+		else
+		{
+			rig.setRegs(LEVEL, src, dst, row.count, AD_RA | AD_WA_2, MD_DIRECT_GO);
+		}
+		rig.go(LEVEL);
+
+		std::vector<uint8_t> want(WINDOW_BYTES, GUARD);
+		for (uint32_t w = 0; w < ROW_BYTES / LONG_BYTES; ++w)
+		{
+			for (uint32_t b = 0; b < LONG_BYTES; ++b)
+			{
+				want[WINDOW_BEFORE + w * LONG_BYTES + b] = static_cast<uint8_t>(row.want[w] >> (24 - b * 8));
+			}
+		}
+
+		bool ok = true;
+		for (uint32_t i = 0; i < WINDOW_BYTES; ++i)
+		{
+			const uint8_t got = rig.bus->readByte(WRAMH_DST - WINDOW_BEFORE + i);
+			if (got != want[i])
+			{
+				ok = false;
+				std::printf("  offset %02X: expected %02X, got %02X\n", i, want[i], got);
+			}
+		}
+
+		if (ok)
+		{
+			std::printf("ok %s\n", row.name);
+		}
+		else
+		{
+			std::printf("FAIL %s\n", row.name);
+			++failures;
+		}
+	}
+
+	std::printf("SCU DMA write add into work RAM-H (#785, #830): %u cases, %d failed\n",
+		static_cast<unsigned>(CASE_ROWS * MAX_COUNT + 1 + sizeof(offRows) / sizeof(offRows[0])), failures);
 	return failures == 0 ? 0 : 1;
 }

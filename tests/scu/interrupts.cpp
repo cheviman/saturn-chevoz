@@ -4,13 +4,15 @@
  *                  requests its vector and level; the Interrupt Mask Register (IMS, Figure 3.21, p. 57)
  *                  masks requests and its bit 15 masks the A-bus; the Interrupt Status Register (IST,
  *                  Table 3.8, p. 59) resets on a 0 write and keeps on a 1 write; and the priorities are
- *                  the levels of Table 2.1 (p. 27); and the SH-2 taking an interrupt clears its IST bit, as the
- *                  console does (#284). AIACK reads its bit 0 as written, and an A-bus request's arrival
+ *                  the levels of Table 2.1 (p. 27). The SCU passing a request to the SH-2 clears its IST bit, a 0
+ *                  written to IST leaves a request passed, and a source the SH-2 took is held until IMS is written,
+ *                  as the console does (#822, in place of #284's bit cleared at the acknowledge and #275's request
+ *                  taken back by a 0 write). AIACK reads its bit 0 as written, and an A-bus request's arrival
  *                  takes it to 0, as the console's own CD block gives it (#518).
- *    Version:      0.1.6
+ *    Version:      0.2.1
  *    Created:      28-11-2026
- *    Modified:     15-12-2026 (0.1.6: AIACK as the console's own CD block reads it, #518);
- *                  08-12-2026
+ *    Modified:     16-12-2026 (0.2.0, 0.2.1: #822's cases, over 0.1.6); 15-12-2026 (0.1.6: AIACK as the console's own
+ *                  CD block reads it, #518); 08-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "system_bus/system_bus.h"
@@ -98,6 +100,7 @@ namespace
 	constexpr uint32_t TIMER0_BIT = 3, TIMER0_VEC = 0x43;
 	constexpr uint32_t TIMER0_SOURCE = 3;   // its index in SOURCES and fireSource
 	constexpr uint32_t IMS_TIMER0_OPEN = IMS_INIT & ~(1u << TIMER0_BIT);
+	constexpr uint32_t IST_KEEP_ALL_BUT_TIMER0 = ~(1u << TIMER0_BIT);   // FFFFFFF7H: a 0 resets timer 0's bit alone
 
 	// The master SH-2 run on NOPs in work RAM-H for the acknowledge case: its vector table at the RAM's start, the
 	// program and timer 0's handler apart (test choices). SR's I3-I0 are bits 7-4 (SH7604 manual, 2.2.2): 0 takes
@@ -312,21 +315,29 @@ namespace
 }
 int main()
 {
-	// Case 1: table_2_1
+	// Case 1: table_2_1. Each source fired masked sets its IST bit and asks nothing; the IMS write that unmasks it
+	// passes its vector at its level, and the bit is 0 from then (#822: the console's "dir", scu_mask_chg)
 	{
 		bool allOk = true;
 		std::string failMsg;
 		for (size_t i = 0; i < N_SRC && allOk; ++i)
 		{
 			Rig r;
-			r.reg(REG_IMS, 0);
-			r.reg(REG_IST, 0);
+			r.reg(REG_IMS, IMS_INIT);
+			r.reg(REG_IST, IST_RESET_ALL);
 			r.fireSource(i);
 			const Src &s = SOURCES[i];
-			if (!r.istBit(s.bit))
+			if (!r.istBit(s.bit) || r.waiting(s.vec))
 			{
 				allOk = false;
-				failMsg = std::string(s.name) + ": IST bit " + std::to_string(s.bit) + " expected 1, got 0";
+				failMsg = std::string(s.name) + " masked: IST bit " + std::to_string(s.bit) + " expected 1, got " + std::to_string(r.istBit(s.bit)) + "; vector " + hex32(s.vec) + " waiting expected 0, got " + std::to_string(r.waiting(s.vec));
+				break;
+			}
+			r.reg(REG_IMS, IMS_NONE);
+			if (r.istBit(s.bit))
+			{
+				allOk = false;
+				failMsg = std::string(s.name) + " unmasked: IST bit " + std::to_string(s.bit) + " expected 0, got 1";
 			}
 			else if (!r.waiting(s.vec))
 			{
@@ -443,7 +454,9 @@ int main()
 		report("ims_masks_a_waiting_request", ok, msg);
 	}
 
-	// Case 6: ist_reset_takes_back_a_waiting_request
+	// Case 6: ist_reset_leaves_a_passed_request (#822). The console took timer 0 passed before a 0 written to IST:
+	// "bios", whose BIOS call resets the bit after it unmasks, and "bkeep" (scu_mask_chg 0.2.0, 16-12-2026, 4 of 4
+	// each). #275 had the write take it back, the manual's reading.
 	{
 		Rig r;
 		r.reg(REG_IMS, IMS_NONE);
@@ -457,23 +470,13 @@ int main()
 		else
 		{
 			r.reg(REG_IST, IST_RESET_ALL);
-			if (r.waiting(VBLANK_IN_VEC))
+			if (!r.waiting(VBLANK_IN_VEC))
 			{
 				ok = false;
-				msg = "after IST=0: 0x40 waiting expected 0, got 1";
-			}
-			else
-			{
-				r.reg(REG_IMS, IMS_VBLANK_IN_ONLY);
-				r.reg(REG_IMS, IMS_NONE);
-				if (r.waiting(VBLANK_IN_VEC))
-				{
-					ok = false;
-					msg = "after IMS=0x0001 then IMS=0: 0x40 waiting expected 0, got 1";
-				}
+				msg = "after IST=0: 0x40 waiting expected 1, got 0";
 			}
 		}
-		report("ist_reset_takes_back_a_waiting_request", ok, msg);
+		report("ist_reset_leaves_a_passed_request", ok, msg);
 	}
 
 	// Case 7: abus_mask_is_bit_15
@@ -566,20 +569,21 @@ int main()
 		report("priorities_by_level", ok, msg);
 	}
 
-	// Case 10: acknowledge_clears_ist (#284). The console (sdk/tests/scu_ist, 04-12-2026): timer 0 unmasked reads 0
-	// at its handler's first read; masked it rises to 1, and once unmasked it is taken and reads 0 after. The control
-	// is the same request held by SR: the bit stays 1 while the CPU has not taken it.
+	// Case 10: pass_clears_ist. The console (sdk/tests/scu_ist, 04-12-2026, #284): timer 0 unmasked reads 0 at its
+	// handler's first read; masked it rises to 1, and once unmasked it is taken and reads 0 after. The same request
+	// held by SR reads 0 too: the bit goes when the SCU passes the request, not when the CPU takes it (#822; "dir"
+	// read 0 right after its unmask with SR's mask at 15).
 	{
 		Rig r;
 		r.reg(REG_IMS, IMS_TIMER0_OPEN);
 		r.cpuOnNops(SR_HOLD_ALL);
 		r.fireSource(TIMER0_SOURCE);
 		r.steps(STEPS);
-		bool ok = r.istBit(TIMER0_BIT) && r.waiting(TIMER0_VEC) && !r.inHandler();
+		bool ok = !r.istBit(TIMER0_BIT) && r.waiting(TIMER0_VEC) && !r.inHandler();
 		std::string msg;
 		if (!ok)
 		{
-			msg = "held by SR: IST bit 3 expected 1, got " + std::to_string(r.istBit(TIMER0_BIT)) + "; 0x43 waiting expected 1, got " + std::to_string(r.waiting(TIMER0_VEC)) + "; in handler expected 0, got " + std::to_string(r.inHandler());
+			msg = "held by SR: IST bit 3 expected 0, got " + std::to_string(r.istBit(TIMER0_BIT)) + "; 0x43 waiting expected 1, got " + std::to_string(r.waiting(TIMER0_VEC)) + "; in handler expected 0, got " + std::to_string(r.inHandler());
 		}
 		else
 		{
@@ -591,7 +595,7 @@ int main()
 				msg = "taken: in handler expected 1, got " + std::to_string(r.inHandler()) + "; IST bit 3 expected 0, got " + std::to_string(r.istBit(TIMER0_BIT)) + "; 0x43 waiting expected 0, got " + std::to_string(r.waiting(TIMER0_VEC));
 			}
 		}
-		report("acknowledge_clears_ist", ok, msg);
+		report("pass_clears_ist", ok, msg);
 	}
 	{
 		Rig r;
@@ -615,7 +619,7 @@ int main()
 				msg = "unmasked: in handler expected 1, got " + std::to_string(r.inHandler()) + "; IST bit 3 expected 0, got " + std::to_string(r.istBit(TIMER0_BIT));
 			}
 		}
-		report("acknowledge_clears_ist", ok, msg);
+		report("pass_clears_ist", ok, msg);
 	}
 
 	// Case 11: aiack_reads_the_request. The reference is the console's own CD block (#518, scu_aiack 0.2.0 from a CD-R
@@ -654,6 +658,165 @@ int main()
 			}
 		}
 		report("aiack_reads_the_request", ok, msg);
+	}
+
+	// Case 12: unmask_pass_clears_ist. The console's "dir" (sdk/tests/scu_mask_chg 0.1.0 and 0.2.0, #780 and #822):
+	// IST read 0 right after the IMS write that unmasked timer 0 with SR's mask at 15, and the handler ran once SR
+	// opened.
+	{
+		Rig r;
+		r.reg(REG_IMS, IMS_INIT);
+		r.cpuOnNops(SR_HOLD_ALL);
+		r.fireSource(TIMER0_SOURCE);
+		r.steps(STEPS);
+		bool ok = r.istBit(TIMER0_BIT) && !r.waiting(TIMER0_VEC) && !r.inHandler();
+		std::string msg;
+		if (!ok)
+		{
+			msg = "masked: IST bit " + std::to_string(TIMER0_BIT) + " expected 1, got "
+				+ std::to_string(r.istBit(TIMER0_BIT))
+				+ "; " + hex32(TIMER0_VEC) + " waiting expected 0, got " + std::to_string(r.waiting(TIMER0_VEC))
+				+ "; in handler expected 0, got " + std::to_string(r.inHandler());
+		}
+		else
+		{
+			r.reg(REG_IMS, IMS_TIMER0_OPEN);
+			if (r.istBit(TIMER0_BIT) || !r.waiting(TIMER0_VEC) || r.inHandler())
+			{
+				ok = false;
+				msg = "unmasked: IST bit " + std::to_string(TIMER0_BIT) + " expected 0, got "
+					+ std::to_string(r.istBit(TIMER0_BIT))
+					+ "; " + hex32(TIMER0_VEC) + " waiting expected 1, got " + std::to_string(r.waiting(TIMER0_VEC))
+					+ "; in handler expected 0, got " + std::to_string(r.inHandler());
+			}
+			else
+			{
+				r.cpu.sr = SR_OPEN;
+				r.steps(STEPS);
+				if (!r.inHandler() || r.istBit(TIMER0_BIT) || r.waiting(TIMER0_VEC))
+				{
+					ok = false;
+					msg = "taken: in handler expected 1, got " + std::to_string(r.inHandler())
+						+ "; IST bit " + std::to_string(TIMER0_BIT) + " expected 0, got "
+						+ std::to_string(r.istBit(TIMER0_BIT))
+						+ "; " + hex32(TIMER0_VEC) + " waiting expected 0, got "
+						+ std::to_string(r.waiting(TIMER0_VEC));
+				}
+			}
+		}
+		report("unmask_pass_clears_ist", ok, msg);
+	}
+
+	// Case 13: rise_while_waiting_stays. The console's "bkeep" and "bkpnw" (scu_mask_chg 0.2.0, #822): timer 0 passed
+	// and held by SR, reset with a 0 and risen again, read 1 after an IMS write and at its handler's first read.
+	{
+		Rig r;
+		r.reg(REG_IMS, IMS_TIMER0_OPEN);
+		r.cpuOnNops(SR_HOLD_ALL);
+		r.fireSource(TIMER0_SOURCE);
+		r.steps(STEPS);
+		bool ok = !r.istBit(TIMER0_BIT) && r.waiting(TIMER0_VEC) && !r.inHandler();
+		std::string msg;
+		if (!ok)
+		{
+			msg = "passed: IST bit " + std::to_string(TIMER0_BIT) + " expected 0, got "
+				+ std::to_string(r.istBit(TIMER0_BIT))
+				+ "; " + hex32(TIMER0_VEC) + " waiting expected 1, got " + std::to_string(r.waiting(TIMER0_VEC))
+				+ "; in handler expected 0, got " + std::to_string(r.inHandler());
+		}
+		else
+		{
+			r.reg(REG_IST, IST_KEEP_ALL_BUT_TIMER0);
+			if (!r.waiting(TIMER0_VEC))
+			{
+				ok = false;
+				msg = "reset: " + hex32(TIMER0_VEC) + " waiting expected 1, got "
+					+ std::to_string(r.waiting(TIMER0_VEC));
+			}
+			else
+			{
+				r.fireSource(TIMER0_SOURCE);
+				if (!r.istBit(TIMER0_BIT) || !r.waiting(TIMER0_VEC))
+				{
+					ok = false;
+					msg = "risen again: IST bit " + std::to_string(TIMER0_BIT) + " expected 1, got "
+						+ std::to_string(r.istBit(TIMER0_BIT))
+						+ "; " + hex32(TIMER0_VEC) + " waiting expected 1, got "
+						+ std::to_string(r.waiting(TIMER0_VEC));
+				}
+				else
+				{
+					r.reg(REG_IMS, IMS_TIMER0_OPEN);
+					if (!r.istBit(TIMER0_BIT) || !r.waiting(TIMER0_VEC))
+					{
+						ok = false;
+						msg = "IMS written: IST bit " + std::to_string(TIMER0_BIT) + " expected 1, got "
+							+ std::to_string(r.istBit(TIMER0_BIT))
+							+ "; " + hex32(TIMER0_VEC) + " waiting expected 1, got "
+							+ std::to_string(r.waiting(TIMER0_VEC));
+					}
+					else
+					{
+						r.cpu.sr = SR_OPEN;
+						r.steps(STEPS);
+						if (!r.inHandler() || !r.istBit(TIMER0_BIT) || r.waiting(TIMER0_VEC))
+						{
+							ok = false;
+							msg = "taken: in handler expected 1, got " + std::to_string(r.inHandler())
+								+ "; IST bit " + std::to_string(TIMER0_BIT) + " expected 1, got "
+								+ std::to_string(r.istBit(TIMER0_BIT))
+								+ "; " + hex32(TIMER0_VEC) + " waiting expected 0, got "
+								+ std::to_string(r.waiting(TIMER0_VEC));
+						}
+					}
+				}
+			}
+		}
+		report("rise_while_waiting_stays", ok, msg);
+	}
+
+	// Case 14: taken_source_held_until_ims. The console's "ack" (scu_mask_chg 0.2.0, #822): timer 0 taken with SR's
+	// mask at 0, reset with a 0 and risen again with no IMS write, was not taken and read 1; scu_ist's "ack", the rise
+	// right after an IMS write, was taken (#284).
+	{
+		Rig r;
+		r.reg(REG_IMS, IMS_TIMER0_OPEN);
+		r.cpuOnNops(SR_OPEN);
+		r.fireSource(TIMER0_SOURCE);
+		r.steps(STEPS);
+		bool ok = r.inHandler() && !r.istBit(TIMER0_BIT) && !r.waiting(TIMER0_VEC);
+		std::string msg;
+		if (!ok)
+		{
+			msg = "taken: in handler expected 1, got " + std::to_string(r.inHandler())
+				+ "; IST bit " + std::to_string(TIMER0_BIT) + " expected 0, got " + std::to_string(r.istBit(TIMER0_BIT))
+				+ "; " + hex32(TIMER0_VEC) + " waiting expected 0, got " + std::to_string(r.waiting(TIMER0_VEC));
+		}
+		else
+		{
+			r.reg(REG_IST, IST_KEEP_ALL_BUT_TIMER0);
+			r.fireSource(TIMER0_SOURCE);
+			if (!r.istBit(TIMER0_BIT) || r.waiting(TIMER0_VEC))
+			{
+				ok = false;
+				msg = "held: IST bit " + std::to_string(TIMER0_BIT) + " expected 1, got "
+					+ std::to_string(r.istBit(TIMER0_BIT))
+					+ "; " + hex32(TIMER0_VEC) + " waiting expected 0, got " + std::to_string(r.waiting(TIMER0_VEC));
+			}
+			else
+			{
+				r.reg(REG_IMS, IMS_TIMER0_OPEN);
+				if (r.istBit(TIMER0_BIT) || !r.waiting(TIMER0_VEC))
+				{
+					ok = false;
+					msg = "IMS written: IST bit " + std::to_string(TIMER0_BIT) + " expected 0, got "
+						+ std::to_string(r.istBit(TIMER0_BIT))
+						+ "; " + hex32(TIMER0_VEC) + " waiting expected 1, got "
+						+ std::to_string(r.waiting(TIMER0_VEC));
+				}
+			}
+		}
+		report("taken_source_held_until_ims", ok, msg);
 	}
 
 	return g_fail ? 1 : 0;

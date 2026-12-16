@@ -4,9 +4,9 @@
  *                  switch, and each section's groups of rows (toggles, segmented choices, pickers, sliders), as
  *                  the design's "Settings · Video" and "Settings · Controllers" (local/ui.pen) draw them. Every row
  *                  reads and writes settings.ini through player_settings.h's keys; the pad alone reaches all of it.
- *    Version:      0.2.0
+ *    Version:      0.2.1
  *    Created:      29-11-2026
- *    Modified:     29-11-2026
+ *    Modified:     16-12-2026 (0.2.1: the port's kind, SATURN pad, 3D Control Pad or Arcade Racer, #684)
  *    Author:       Sebastian Toyos
  */
 #include "app/ui_settings.h"
@@ -806,9 +806,6 @@ namespace app
 	constexpr float CTRL_ICON_SIZE = 18.0f;
 	constexpr float CTRL_ICON_GAP = 14.0f;          // the icon box and the device's name
 	constexpr float CTRL_NAME_GAP = 2.0f;           // the name and its line
-	constexpr float CTRL_KIND_HEIGHT = 30.0f;       // the "SATURN pad" chip
-	constexpr float CTRL_KIND_PAD_X = 12.0f;
-	constexpr float CTRL_KIND_SIZE = 13.0f;
 	constexpr float CTRL_COLUMN_GAP = 20.0f;
 	constexpr float CTRL_HEAD_HEIGHT = 33.0f;
 	constexpr float CTRL_HEAD_SIZE = 11.0f;
@@ -867,7 +864,11 @@ namespace app
 		{
 			const char* padName = SDL_GetGamepadName(pad);
 			name = padName ? padName : "Gamepad";
-			line = "Connected \xC2\xB7 port " + std::to_string(port + 1) + " as a SATURN pad";
+			const PadKind kind = app.padMaps[port].kind;
+			int shown = 0;
+			for(int i = 0; i < PAD_KINDS; i++) if(PAD_KIND_LIST[i] == kind) shown = i;
+			line = "Connected \xC2\xB7 port " + std::to_string(port + 1) + " as a " + PAD_KIND_LABELS[shown];
+			if(kind == PAD_KIND_PAD3D) line += app.padStates[port].analog ? ", analog" : ", digital";
 		}
 		else
 		{
@@ -882,16 +883,22 @@ namespace app
 			theme::DIM, line.c_str());
 		if(pad)
 		{
-			//? the port takes a Saturn pad only: the other peripherals (3D pad, mouse, wheel) aren't emulated through it yet.
-			const char* kind = "SATURN pad";
-			ImGui::PushFont(app.fonts.ui, CTRL_KIND_SIZE * k);
-			const ImVec2 ks = ImGui::CalcTextSize(kind);
-			ImGui::PopFont();
-			const float kw = ks.x + 2.0f * CTRL_KIND_PAD_X * k;
-			const ImVec2 kLo(cardEnd.x - CTRL_DEVICE_PAD_X * k - kw, card.y + (CTRL_DEVICE_HEIGHT - CTRL_KIND_HEIGHT) * 0.5f * k);
-			draw->AddRectFilled(kLo, ImVec2(kLo.x + kw, kLo.y + CTRL_KIND_HEIGHT * k), theme::RAISED, TRACK_ROUNDING * k);
-			drawText(p, app.fonts.ui, CTRL_KIND_SIZE, ImVec2(kLo.x + CTRL_KIND_PAD_X * k, kLo.y + (CTRL_KIND_HEIGHT * k - ks.y) * 0.5f),
-				theme::TEXT, kind);
+			// The kind the device plugs in as (#684), saved with its mapping. The mouse, the keyboard and the other
+			// peripherals the bus models aren't offered: no host device stands for them yet.
+			int selected = 0;
+			for(int i = 0; i < PAD_KINDS; i++) if(PAD_KIND_LIST[i] == app.padMaps[port].kind) selected = i;
+			const float kindW = segmentedWidth(p, PAD_KIND_LABELS, PAD_KINDS) * k;
+			const float kindH = (SEG_HEIGHT + 2.0f * SEG_PAD) * k;
+			ImGui::SetCursorScreenPos(ImVec2(cardEnd.x - CTRL_DEVICE_PAD_X * k - kindW, card.y + (CTRL_DEVICE_HEIGHT * k - kindH) * 0.5f));
+			const int kindPicked = segmented(p, "##kind", PAD_KIND_LABELS, PAD_KINDS, selected);
+			if(kindPicked >= 0)
+			{
+				app.padMaps[port].kind = PAD_KIND_LIST[kindPicked];
+				app.padStates[port] = PadPortState{};
+				savePadKind(app.settings, padGuid(pad), PAD_KIND_LIST[kindPicked]);
+				app.requests.saveSettings = true;
+				app.padCapture = -1;
+			}
 		}
 		ImGui::SetCursorScreenPos(ImVec2(card.x, cardEnd.y));
 		ImGui::Dummy(ImVec2(p.width, CONTENT_GAP * k - ImGui::GetStyle().ItemSpacing.y));
@@ -901,10 +908,15 @@ namespace app
 		static const int DIRS[] = { SB_UP, SB_DOWN, SB_LEFT, SB_RIGHT, SB_START };
 		static const int FACES[] = { SB_A, SB_B, SB_C, SB_X, SB_Y, SB_Z };
 		static const int SHOULDERS[] = { SB_L, SB_R };
+		static const int MODE[] = { PB_MODE };
+		static const int WHEEL[] = { PB_WHEEL };
 		struct Column { const char* title; const int* buttons; int count; };
-		static const Column COLUMNS[] = {
-			{ "DIRECTIONS AND START", DIRS, 5 }, { "FACE BUTTONS", FACES, 6 }, { "SHOULDERS", SHOULDERS, 2 } };
-		const int columnCount = static_cast<int>(sizeof COLUMNS / sizeof COLUMNS[0]);
+		// A 3D pad adds its switch's column, an Arcade Racer its wheel's.
+		Column COLUMNS[] = {
+			{ "DIRECTIONS AND START", DIRS, 5 }, { "FACE BUTTONS", FACES, 6 }, { "SHOULDERS", SHOULDERS, 2 }, { "", nullptr, 0 } };
+		int columnCount = 3;
+		if(app.padMaps[port].kind == PAD_KIND_PAD3D) COLUMNS[columnCount++] = { "3D CONTROL PAD", MODE, 1 };
+		if(app.padMaps[port].kind == PAD_KIND_WHEEL) COLUMNS[columnCount++] = { "ARCADE RACER", WHEEL, 1 };
 		const float colW = (p.width - (columnCount - 1) * CTRL_COLUMN_GAP * k) / columnCount;
 		const ImVec2 mapTop = ImGui::GetCursorScreenPos();
 		float bottom = mapTop.y;
@@ -933,7 +945,7 @@ namespace app
 				if(capturing || hot)
 					draw->AddRectFilled(rLo, rHi, capturing ? theme::ACCENT_SOFT : theme::ZEBRA, GROUP_ROUNDING * k, corners);
 				drawText(p, app.fonts.ui, theme::FONT_SIZE, ImVec2(rLo.x + CTRL_ROW_PAD_X * k, rLo.y + (CTRL_ROW_HEIGHT - theme::FONT_SIZE) * 0.5f * k),
-					theme::TEXT, SATURN_BUTTON_LABELS[button]);
+					theme::TEXT, padBindingLabel(button));
 				const std::string bound = capturing ? std::string("Press a button\xE2\x80\xA6") : bindingName(app.padMaps[port].bind[button]);
 				ImGui::PushFont(app.fonts.ui, theme::FONT_SIZE_SMALL * k);
 				const ImVec2 bs = ImGui::CalcTextSize(bound.c_str());
@@ -955,8 +967,15 @@ namespace app
 		ImGui::PushStyleColor(ImGuiCol_Text, theme::MUTED);
 		ImGui::TextUnformatted(ICON_CIRCLE_DOT);
 		ImGui::SameLine();
-		if(app.padCapture >= 0)
-			ImGui::Text("Press the pad's button for %s, or move a stick or a trigger. Back cancels.", SATURN_BUTTON_LABELS[app.padCapture]);
+		const PadKind kind = app.padMaps[port].kind;
+		if(app.padCapture == PB_WHEEL)
+			ImGui::TextUnformatted("Turn the wheel, or push the stick, to the right. Back cancels.");
+		else if(app.padCapture >= 0)
+			ImGui::Text("Press the pad's button for %s, or move a stick or a trigger. Back cancels.", padBindingLabel(app.padCapture));
+		else if(kind == PAD_KIND_PAD3D)
+			ImGui::TextUnformatted("Choose a button with A, then press the pad's button for it. In analog mode the left stick and the triggers are the 3D pad's; the switch changes the mode.");
+		else if(kind == PAD_KIND_WHEEL)
+			ImGui::TextUnformatted("Choose a button with A, then press the pad's button for it. The wheel is the axis bound to it, its centre 127.");
 		else
 			ImGui::TextUnformatted("Choose a button with A, then press the pad's button for it. The left stick always moves the directions too.");
 		ImGui::PopStyleColor();

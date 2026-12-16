@@ -1,11 +1,12 @@
 /**
  *    Name:         system_bus.h
  *    Description:  Sega Saturn System Bus (memory map, MMIO, SCU, SMPC, CD Block, SCSP, VDP); a line-for-line port of htmlsaturn's bus.js.
- *    Version:      0.1.23
+ *    Version:      0.1.24
  *    Created:      16-11-2026
- *    Modified:     15-12-2026 (#631: OREG31 by its name; #649: the DSP's DMA waits for the SCU DMA engine; 0.1.20: #365,
+ *    Modified:     16-12-2026 (#631: OREG31 by its name; #649: the DSP's DMA waits for the SCU DMA engine; 0.1.20: #365,
  *                  a Play or Seek position's codes by name; 0.1.21: #688, slaveBurstStep; 0.1.22: #785, a DMA run's step
- *                  takes three values; 0.1.23: #518, AIACK as written; #456, Get Hardware Info's answer by name)
+ *                  takes three values; 0.1.23: #518, AIACK as written; #456, Get Hardware Info's answer by name;
+ *                  0.1.24: #822, scuHeld in scuPending's place)
  *    Author:       Sebastian Toyos
  */
 
@@ -544,7 +545,9 @@ public:
     bool scuTimer1Stopped = true;
     // Whether timer 0 matched on the line timer 1's count ends in, for T1MD bit 8, read at the 0 (#287).
     bool scuTimer1MatchT0 = false;
-    uint32_t scuPending = 0;
+    // The SCU's sources (IST bits) the master SH-2 has taken since the last IMS write: the SCU doesn't pass them again
+    // until the next one (#822). A masked source's latch is its IST bit.
+    uint32_t scuHeld = 0;
     // The SCU DMA's engine (#326, #382): one transfer at a time (SCU User's Manual p. 47; the bulletin, item 22), its
     // data moved as the system clock reaches each write (_scuDmaAdvance). scuDmaRuns: the transfers started and not
     // ended, the front one being made and the rest on standby, in the order they started. A run's `at` is the system
@@ -715,6 +718,8 @@ public:
     static constexpr int SCU_IST_EXTERNAL_FIRST = 16;
     static constexpr int SCU_IMS_ABUS_BIT = 15;
     static uint32_t _scuMaskBit(int bit);
+    bool _scuPassable(int bit, uint8_t vector);
+    void _scuPass(int bit, uint8_t level, uint8_t vector);
     uint32_t _scuWithdraw(uint32_t bits);
     void vdp1EndDraw();
     void _cdUpdateIrq();

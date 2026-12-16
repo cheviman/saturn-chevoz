@@ -1,10 +1,10 @@
 /**
  *    Name:         headless.cpp
  *    Description:  Runs the native emulator without a window, frame by frame; a line-for-line port of htmlsaturn's headless.mjs.
- *    Version:      0.15.0
+ *    Version:      0.15.1
  *    Created:      17-11-2026
- *    Modified:     16-12-2026 (0.15.0: --drive console|ode, and CHEVOZ_DRIVE for the run that doesn't give it, the MCP's
- *                  too, #634);
+ *    Modified:     16-12-2026 (0.15.1: #822, scuHeld in the SCU line; 0.15.0: --drive console|ode, and CHEVOZ_DRIVE for
+ *                  the run that doesn't give it, the MCP's too, #634);
  *                  12-12-2026 (0.14.0: --zones, #693; 0.13.0: --gdb, #688; 0.12.1: #650, the SCSP's hooks go over a SYSRES, and all three are let go at the end; after
  *                  0.12.0's --sci-until, #621)
  *    Author:       Sebastian Toyos
@@ -895,7 +895,7 @@ int main(int argc, char** argv)
 
 		uint32_t imr = bus._readRegBE(bus.scuRegs.data(), 0xA0, 4);
 		uint32_t ist = bus._readRegBE(bus.scuRegs.data(), 0xA4, 4);
-		std::cout << "scuPending: " << hexStr(bus.scuPending, 8) << " | IMR: " << hexStr(imr, 8) << " | IST: " << hexStr(ist, 8) << std::endl;
+		std::cout << "scuHeld: " << hexStr(bus.scuHeld, 8) << " | IMR: " << hexStr(imr, 8) << " | IST: " << hexStr(ist, 8) << std::endl;
 
 		// (headless.mjs then prints the master loop and its PC-relative literals, from the dump: not ported yet)
 		delete vdp2;

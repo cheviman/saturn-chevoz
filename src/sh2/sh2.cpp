@@ -2,9 +2,9 @@
  *    Name:         sh2.cpp
  *    Description:  The SH-2, ported line for line from htmlsaturn's sh2.js (comments kept). Its instructions'
  *                  code is in sh2-ops.h, one handler each, which execute() dispatches to (#56).
- *    Version:      0.2.19
+ *    Version:      0.2.20
  *    Created:      16-11-2026
- *    Modified:     12-12-2026 (0.2.19: #447, accessHook)
+ *    Modified:     16-12-2026 (0.2.19: #447, accessHook; 0.2.20: #822, interruptWaiting)
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2-ops.h"
@@ -1180,6 +1180,16 @@ static const uint32_t WDT_SHIFT[8] = { 1, 6, 7, 8, 9, 10, 12, 13 };
 			this->_irqMaxRecalc();
 			return true;
 		}
+		return false;
+	}
+
+	// Whether an external request with this vector waits in the queue, not taken yet: the SCU doesn't pass a source
+	// again while its request waits (#822).
+	bool Sh2::interruptWaiting(int32_t vector) const
+	{
+		vector &= 0xFF;
+		for(const auto& q : this->irqPending)
+			if(q.source == IRQ_EXTERNAL && q.vector == vector) return true;
 		return false;
 	}
 
