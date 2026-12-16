@@ -2,9 +2,10 @@
  *    Name:         pad_input.cpp
  *    Description:  A port's controller from the player's gamepad or keyboard, for chevoz's window (#261): a SATURN
  *                  pad, a 3D Control Pad or an Arcade Racer (#684). The mapping per device and its menu are #264's.
- *    Version:      0.3.0
+ *    Version:      0.3.1
  *    Created:      29-11-2026
- *    Modified:     16-12-2026 (0.3.0: the 3D pad and the Arcade Racer, the mapping apart from SDL's devices, #684)
+ *    Modified:     16-12-2026 (0.3.1: the 3D pad's facts from the console; 0.3.0: the 3D pad and the Arcade
+ *                  Racer, the mapping apart from SDL's devices, #684)
  *    Author:       Sebastian Toyos
  */
 #include "app/pad_input.h"
@@ -292,8 +293,9 @@ namespace app
 		const bool switchDown = bindingDown(host, map.bind[PB_MODE]);
 		if (map.kind == PAD_KIND_PAD3D && switchDown && !state.switchDown) state.analog = !state.analog;
 		state.switchDown = switchDown;
-		//? the 3D pad in digital mode reports as a SATURN pad (02H), its stick moving the directions: what the
-		// emulators and libyaul expect, in no manual read. A 3D pad that reports otherwise would show here.
+		// The 3D pad in digital mode reports as a SATURN pad, ID 02H; in analog mode 16H (the console, 16-12-2026,
+		// sdk/samples/input with a 3D Control Pad on port 1). //? that its stick moves the directions in digital mode
+		// is the emulators' and libyaul's: that photo had the stick at rest.
 		const bool analog = map.kind == PAD_KIND_PAD3D && state.analog;
 		if (map.kind == PAD_KIND_PAD3D && !analog) pad.kind = PAD_KIND_PAD;
 		// The left stick moves the directions only where it isn't an axis of its own.
@@ -322,8 +324,10 @@ namespace app
 
 		if (analog)
 		{
-			//? whether the 3D pad also clears its L and R bits from its analog triggers is not read: here they
-			// follow the map, as a SATURN pad's (half the throw by default).
+			// On the console the stick in analog mode clears no direction (up and left held: X 1, Y 110, no bit), and
+			// the triggers at their whole throw clear the L and R bits too (AR and AL 255, L and R held) (16-12-2026,
+			// sdk/samples/input). //? where in the throw they clear them isn't measured: here the map's (half the
+			// throw by default).
 			pad.ax = stickByte(x);
 			pad.ay = stickByte(y);
 			pad.ar = triggerByte(host.axis[SDL_GAMEPAD_AXIS_RIGHT_TRIGGER]);
