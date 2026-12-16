@@ -1,17 +1,17 @@
 /**
  *    Name:         system_bus.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.3.20
+ *    Version:      0.3.21
  *    Created:      17-11-2026
- *    Modified:     16-12-2026 (#631: OREG31 by its name; #650: the SCSP hooks a clock change carries over; #649: the DSP's
+ *    Modified:     16-12-2026 (0.3.20: #684, the 3D pad's format as the console sends it; 0.3.21: #834, a Play's PEND
+ *                  1.23 sector periods after the step that ends it, as the console's own CD block), 15-12-2026 (#631:
+ *                  OREG31 by its name; #650: the SCSP hooks a clock change carries over; #649: the DSP's
  *                  DMA waits for the SCU DMA engine; 0.3.15: #365, a Play with the same start while it still reads keeps
  *                  the pickup; 0.3.16: #651, the data sector's gate on Auth Device, measured on a console; 0.3.17: #688,
  *                  the doorbell burst's slave steps go through the frame loop's hooks; 0.3.18: #785, a write add of 2
  *                  into work RAM-H writes each long word at its address rounded down to 4, as the console; 0.3.19: #518,
  *                  AIACK reads its write back and an A-bus request takes it to 0, as the console's own CD block;
- *                  #456: Get Hardware Info answers as the console's CD block, CR4 by whether a disc is in;
- *                  16-12-2026, 0.3.20: #834, a Play's PEND 1.23 sector periods after the step that ends it, as the console's own CD
- *                  block)
+ *                  #456: Get Hardware Info answers as the console's CD block, CR4 by whether a disc is in)
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -1825,6 +1825,8 @@ void SystemBus::_reportController(const Controller& c, std::vector<uint8_t>& out
 			break;
 		case CONTROLLER_PAD3D:
 			// Not in a manual read: the two button bytes as the harness gives them, then AX, AY, AR, AL (bus.js).
+			// The console agrees (16-12-2026, sdk/samples/input with a 3D Control Pad, #684): ID 16H, the stick at
+			// rest 80H 80H and up-left low, the triggers' whole throw 255 in R then L.
 			out.insert(out.end(), { ID_PAD3D, c.a, c.b, c.ax, c.ay, c.ar, c.al });
 			break;
 		case CONTROLLER_WHEEL:

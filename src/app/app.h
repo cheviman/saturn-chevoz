@@ -2,9 +2,9 @@
  *    Name:         app.h
  *    Description:  What chevoz's window shares between its main loop and its interface layers (#261): the running
  *                  machine, the presentation settings and the requests the menus make of the main loop.
- *    Version:      0.2.1
+ *    Version:      0.2.2
  *    Created:      29-11-2026
- *    Modified:     30-11-2026
+ *    Modified:     16-12-2026 (0.2.2: each port's pad state, the 3D pad's mode, #684)
  *    Author:       Sebastian Toyos
  */
 #pragma once
@@ -128,8 +128,9 @@ namespace app
 		// Controllers (#264): the first two gamepads connected are ports 1 and 2, each read through its device's map.
 		SDL_Gamepad* pads[2] = {nullptr, nullptr};
 		PadMap padMaps[2];
+		PadPortState padStates[2];      // the 3D pad's mode on each port (#684)
 		int controllersPort = 0;        // the port the Controllers section shows
-		int padCapture = -1;            // the SaturnButton waiting for a press on that port's pad, -1 for none
+		int padCapture = -1;            // the binding (PadMap::bind's index) waiting for a press on that port's pad, -1 for none
 	};
 }
 }
