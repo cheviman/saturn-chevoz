@@ -7,9 +7,9 @@
  *                  a changed disc is read again. Every disc it lists is the one a run mounts. The IP.BIN layout is
  *                  Sega's (ST-040-R4 is not among the manuals the repo allows: the offsets are
  *                  CdReader::parseHeader's, the reader the run uses).
- *    Version:      0.2.1
+ *    Version:      0.3.0
  *    Created:      29-11-2026
- *    Modified:     30-11-2026
+ *    Modified:     16-12-2026 (0.3.0: folders linked into the library, a link to an ancestor and a folder reached by two links, #831)
  *    Author:       Sebastian Toyos
  */
 #include "app/library.h"
@@ -204,6 +204,38 @@ int main(int argc, char** argv)
 		check(mounted((mixed / "Alpha (Track 02).bin").string()) == "T-0001G, 2 tracks", "its audio track too");
 		check(mounted(mixed.string()) == "T-0001G, 2 tracks", "the folder mounts its cue");
 		check(mounted((mixed / "gone.iso").string()).rfind("error: ", 0) == 0, "an image that isn't there is an error, not another disc");
+	}
+	{
+		// Links (#831): the user's games linked into a library folder, as #817's run on macOS did. A folder linked into
+		// the root is walked; a link to the root itself (an ancestor) ends there; a second link to the same folder adds
+		// nothing. Without the right to make a link (Windows without developer mode), the case says so and isn't run.
+		const fs::path store = work / "store" / "game";
+		const fs::path lib = work / "lib";
+		write(store / "gamma.iso", image(header("T-0005G", "GAMMA"), SECTOR_USER, true));
+		write(lib / "delta.iso", image(header("T-0006G", "DELTA"), SECTOR_USER, true));
+		std::error_code lec;
+		fs::create_directory_symlink(store, lib / "game", lec);
+		if(!lec) fs::create_directory_symlink(lib, lib / "loop", lec);
+		if(!lec) fs::create_directory_symlink(store, lib / "again", lec);
+		if(lec)
+			std::printf("  links: not run, no link could be made here (%s)\n", lec.message().c_str());
+		else
+		{
+			Library library((work / "data4").string() + "/");
+			library.folders = { lib.string() };
+			const std::vector<Disc> discs = scanned(library);
+			auto count = [&](const std::string& title)
+			{
+				int n = 0;
+				for(const Disc& d : discs) n += d.title == title;
+				return n;
+			};
+			for(const Disc& d : discs) std::printf("  linked: \"%s\" at %s\n", d.title.c_str(), d.path.c_str());
+			check(count("GAMMA") >= 1, "a folder linked into a root is scanned");
+			check(count("DELTA") == 1, "a link to an ancestor ends the walk: the root's disc once");
+			check(count("GAMMA") <= 1, "a disc reached by two links is listed once");
+			check(discs.size() == 2, "the two discs, nothing else");
+		}
 	}
 	fs::remove_all(work, ec);
 	if(failures) { std::printf("%d failed\n", failures); return 1; }
