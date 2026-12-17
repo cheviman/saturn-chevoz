@@ -2,9 +2,9 @@
  *    Name:         machine.h
  *    Description:  The emulated console as one machine: its chips, the frame loop, the BIOS and the disc loader, shared
  *                  by chevoz_headless and chevoz's window (#261: one loader, not two).
- *    Version:      0.4.19
+ *    Version:      0.4.20
  *    Created:      29-11-2026
- *    Modified:     16-12-2026 (0.4.19: #822, STATE_VERSION 39; 0.4.18: cdDriveOde and STATE_VERSION 38, #634, #653),
+ *    Modified:     17-12-2026 (0.4.20: #822, STATE_VERSION 40), 16-12-2026 (0.4.19: #822, STATE_VERSION 39; 0.4.18: cdDriveOde and STATE_VERSION 38, #634, #653),
  *                  12-12-2026 (#485: STATE_VERSION 32; #469, #470: 33 and 34; #643, #644: 35; #645-#647: 36;
  *                  0.4.15: #632, discFileOf; 0.4.16: #447, frameHooks; 0.4.17: #554, 37)
  *    Author:       Sebastian Toyos
@@ -194,7 +194,8 @@ namespace machine
 	// 37: the frame buffer change's event and what it took at V-Blank-OUT (#554).
 	// 38: the drive's first Play lock and the auth's wait (#634, #653).
 	// 39: the SCU's sources held since the SH-2 took them, in place of the masked ones' latch, which is IST now (#822).
-	const uint32_t STATE_VERSION = 39;
+	// 40: the SCU's sources passed at their rise and not taken yet, whose IST bit the taking clears (#822).
+	const uint32_t STATE_VERSION = 40;
 	std::vector<uint8_t> saveState();
 	void loadState(const std::vector<uint8_t>& bytes);
 	// The product number a state was saved with, without loading it ("" when the bytes aren't a state).

@@ -4,14 +4,16 @@
  *                  requests its vector and level; the Interrupt Mask Register (IMS, Figure 3.21, p. 57)
  *                  masks requests and its bit 15 masks the A-bus; the Interrupt Status Register (IST,
  *                  Table 3.8, p. 59) resets on a 0 write and keeps on a 1 write; and the priorities are
- *                  the levels of Table 2.1 (p. 27). The SCU passing a request to the SH-2 clears its IST bit, a 0
- *                  written to IST leaves a request passed, and a source the SH-2 took is held until IMS is written,
- *                  as the console does (#822, in place of #284's bit cleared at the acknowledge and #275's request
- *                  taken back by a 0 write). AIACK reads its bit 0 as written, and an A-bus request's arrival
+ *                  the levels of Table 2.1 (p. 27). The SCU passing a request to the SH-2 at the IMS write that
+ *                  unmasks it clears its IST bit, one passed at its rise keeps it until the SH-2 takes the request,
+ *                  which clears it, a 0 written to IST leaves a request passed, and a source the SH-2 took is held
+ *                  until IMS is written, as the console does (#822, over #284's bit cleared at the acknowledge and in
+ *                  place of #275's request taken back by a 0 write). AIACK reads its bit 0 as written, and an A-bus request's arrival
  *                  takes it to 0, as the console's own CD block gives it (#518).
- *    Version:      0.2.1
+ *    Version:      0.2.2
  *    Created:      28-11-2026
- *    Modified:     16-12-2026 (0.2.0, 0.2.1: #822's cases, over 0.1.6); 15-12-2026 (0.1.6: AIACK as the console's own
+ *    Modified:     17-12-2026 (0.2.2: #822, a rise's bit kept until the taking, as smpc_intback_when's console run);
+ *                  16-12-2026 (0.2.0, 0.2.1: #822's cases, over 0.1.6); 15-12-2026 (0.1.6: AIACK as the console's own
  *                  CD block reads it, #518); 08-12-2026
  *    Author:       Sebastian Toyos
  */
@@ -569,21 +571,23 @@ int main()
 		report("priorities_by_level", ok, msg);
 	}
 
-	// Case 10: pass_clears_ist. The console (sdk/tests/scu_ist, 04-12-2026, #284): timer 0 unmasked reads 0 at its
-	// handler's first read; masked it rises to 1, and once unmasked it is taken and reads 0 after. The same request
-	// held by SR reads 0 too: the bit goes when the SCU passes the request, not when the CPU takes it (#822; "dir"
-	// read 0 right after its unmask with SR's mask at 15).
+	// Case 10: rise_kept_until_taken and pass_clears_ist. The console: timer 0 unmasked reads 0 at its handler's first
+	// read (sdk/tests/scu_ist, 04-12-2026, #284), and the SMPC's request, risen with IMS unmasking it and SR's mask at
+	// 15, read 1 in IST until the program reset it (sdk/tests/smpc_intback_when, 13-12-2026, #744: 90 statuses of 90):
+	// a rise's bit stands while SR holds the request, and the taking clears it (#822). Masked, timer 0 rises to 1, and
+	// once unmasked it is taken and reads 0 after: the unmasking IMS write clears it ("dir" read 0 right after its
+	// unmask with SR's mask at 15).
 	{
 		Rig r;
 		r.reg(REG_IMS, IMS_TIMER0_OPEN);
 		r.cpuOnNops(SR_HOLD_ALL);
 		r.fireSource(TIMER0_SOURCE);
 		r.steps(STEPS);
-		bool ok = !r.istBit(TIMER0_BIT) && r.waiting(TIMER0_VEC) && !r.inHandler();
+		bool ok = r.istBit(TIMER0_BIT) && r.waiting(TIMER0_VEC) && !r.inHandler();
 		std::string msg;
 		if (!ok)
 		{
-			msg = "held by SR: IST bit 3 expected 0, got " + std::to_string(r.istBit(TIMER0_BIT)) + "; 0x43 waiting expected 1, got " + std::to_string(r.waiting(TIMER0_VEC)) + "; in handler expected 0, got " + std::to_string(r.inHandler());
+			msg = "held by SR: IST bit 3 expected 1, got " + std::to_string(r.istBit(TIMER0_BIT)) + "; 0x43 waiting expected 1, got " + std::to_string(r.waiting(TIMER0_VEC)) + "; in handler expected 0, got " + std::to_string(r.inHandler());
 		}
 		else
 		{
@@ -595,7 +599,7 @@ int main()
 				msg = "taken: in handler expected 1, got " + std::to_string(r.inHandler()) + "; IST bit 3 expected 0, got " + std::to_string(r.istBit(TIMER0_BIT)) + "; 0x43 waiting expected 0, got " + std::to_string(r.waiting(TIMER0_VEC));
 			}
 		}
-		report("pass_clears_ist", ok, msg);
+		report("rise_kept_until_taken", ok, msg);
 	}
 	{
 		Rig r;
@@ -708,18 +712,19 @@ int main()
 	}
 
 	// Case 13: rise_while_waiting_stays. The console's "bkeep" and "bkpnw" (scu_mask_chg 0.2.0, #822): timer 0 passed
-	// and held by SR, reset with a 0 and risen again, read 1 after an IMS write and at its handler's first read.
+	// at its rise and held by SR, its bit standing, reset with a 0 and risen again, read 1 after an IMS write and at
+	// its handler's first read: the taking clears only a bit that has stood since the pass.
 	{
 		Rig r;
 		r.reg(REG_IMS, IMS_TIMER0_OPEN);
 		r.cpuOnNops(SR_HOLD_ALL);
 		r.fireSource(TIMER0_SOURCE);
 		r.steps(STEPS);
-		bool ok = !r.istBit(TIMER0_BIT) && r.waiting(TIMER0_VEC) && !r.inHandler();
+		bool ok = r.istBit(TIMER0_BIT) && r.waiting(TIMER0_VEC) && !r.inHandler();
 		std::string msg;
 		if (!ok)
 		{
-			msg = "passed: IST bit " + std::to_string(TIMER0_BIT) + " expected 0, got "
+			msg = "passed: IST bit " + std::to_string(TIMER0_BIT) + " expected 1, got "
 				+ std::to_string(r.istBit(TIMER0_BIT))
 				+ "; " + hex32(TIMER0_VEC) + " waiting expected 1, got " + std::to_string(r.waiting(TIMER0_VEC))
 				+ "; in handler expected 0, got " + std::to_string(r.inHandler());
