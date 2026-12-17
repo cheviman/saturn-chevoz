@@ -3,9 +3,10 @@
  *    Description:  chevoz, the native emulator with a window (#261): SDL3 for the window, audio, gamepads and file
  *                  dialogs, SDL_GPU to present, Dear ImGui for the menus; the machine runs on its own thread. The
  *                  gallery (#263) is the first screen once a library folder is chosen.
- *    Version:      0.4.4
+ *    Version:      0.4.5
  *    Created:      29-11-2026
- *    Modified:     16-12-2026 (0.4.4: a port's 3D pad or Arcade Racer, and port 2 plugged only with a pad, #684),
+ *    Modified:     17-12-2026 (0.4.5: the window opens without sound when SDL's audio can't start, #866),
+ *                  16-12-2026 (0.4.4: a port's 3D pad or Arcade Racer, and port 2 plugged only with a pad, #684),
  *                  15-12-2026 (0.4.3: Metal on MTLGPUFamilyMac1 GPUs, #817), 14-12-2026
  *    Author:       Sebastian Toyos
  */
@@ -658,7 +659,16 @@ namespace app
 
 	static int runWindow(App& app, const Options& options)
 	{
-		if(!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD)) { std::fprintf(stderr, "chevoz: SDL_Init: %s\n", SDL_GetError()); return 1; }
+		if(!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) { std::fprintf(stderr, "chevoz: SDL_Init: %s\n", SDL_GetError()); return 1; }
+		// Audio on its own (#866): on a Linux without ALSA's library SDL's audio can't start ("Failed loading
+		// libasound.so.2", #740's clean run), and asked together with the video it took the window down. Without it
+		// the window runs without sound, as when the library loads and no device answers.
+		std::string audioError;
+		if(!SDL_InitSubSystem(SDL_INIT_AUDIO))
+		{
+			audioError = SDL_GetError();
+			std::fprintf(stderr, "chevoz: no audio: %s\n", audioError.c_str());
+		}
 		// The data folder (#264): the settings, the log, the save states, the backup memories and the library's files.
 		std::string dataFolder = options.data;
 		if(!dataFolder.empty())
@@ -675,6 +685,7 @@ namespace app
 		std::string logError;
 		if(app.log.open(dataFolder, logError)) SDL_SetLogOutputFunction(logSdl, &app.log);
 		else app.notice = "No log file: " + logError;
+		if(!audioError.empty()) app.log.write("SDL: no audio: " + audioError);
 		std::clog << "chevoz: data folder " << (dataFolder.empty() ? std::string("(none)") : dataFolder) << std::endl;
 		if(!app.settings.load(dataFolder)) app.notice = "Can't read the settings file " + app.settings.path();
 		else if(importLibraryIni(app.settings)) app.requests.saveSettings = true;
@@ -719,7 +730,7 @@ namespace app
 		spec.channels = AUDIO_CHANNELS;
 		spec.freq = AUDIO_RATE;
 		// The stream the core writes to, bound to the device the player chose (#264: a device change rebinds it).
-		SDL_AudioStream* sound = SDL_CreateAudioStream(&spec, &spec);
+		SDL_AudioStream* sound = audioError.empty() ? SDL_CreateAudioStream(&spec, &spec) : nullptr;
 		AudioSettings audioNow = app.audio;
 		SDL_AudioDeviceID playback = sound ? openPlayback(app.audio.device, spec) : 0;
 		if(playback && SDL_BindAudioStream(playback, sound)) SDL_SetAudioStreamGain(sound, app.audio.volume / (float)VOLUME_MAX);
