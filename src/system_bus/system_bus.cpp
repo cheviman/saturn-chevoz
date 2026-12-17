@@ -1,9 +1,11 @@
 /**
  *    Name:         system_bus.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.3.22
+ *    Version:      0.3.23
  *    Created:      17-11-2026
- *    Modified:     16-12-2026 (#684: the 3D pad's format as the console sends it; 0.3.20: #822, the SCU's request to the
+ *    Modified:     17-12-2026 (0.3.23: #822, a rise's IST bit stands until the SH-2 takes its request, as
+ *                  smpc_intback_when's console run), 16-12-2026 (#684: the 3D pad's format as the console sends it;
+ *                  0.3.20: #822, the SCU's request to the
  *                  CPU as the console: passing it clears the IST bit, a 0 written to IST leaves it, a source taken is
  *                  held until IMS is written; 0.3.21, 0.3.22: #830, a stretch's first long word at the address asked,
  *                  then off a long word each byte in its place, the long words counted by the destination's places, as
@@ -234,8 +236,9 @@ saturn::SystemBus::SystemBus() {
     // it fires and stops. See _scuTimer1Check.
     scuTimer1Count = 0;
     scuTimer1Stopped = true;
-    // The SCU's sources taken since the last IMS write (#822).
+    // The SCU's sources taken since the last IMS write, and those passed at their rise and not taken yet (#822).
     scuHeld = 0;
+    scuRisePassed = 0;
     cdHirqMask = 0x0000;   // which bits of the CD HIRQ fire the interrupt
     // Command requested and not yet answered, in time sectors (see the CD block
     // timing model above). -1 = none pending.
@@ -718,10 +721,15 @@ namespace
 }
 
 // THE SCU'S REQUEST TO THE CPU (#822). What the console does, from sdk/tests/scu_mask_chg 0.1.0 (#780, 15-12-2026)
-// and 0.2.0 (16-12-2026) and sdk/tests/scu_ist (#284, 04-12-2026), timer 0 on the SH-2's own vector, 4 runs a case:
+// and 0.2.0 (16-12-2026) and sdk/tests/scu_ist (#284, 04-12-2026), timer 0 on the SH-2's own vector, 4 runs a case,
+// and sdk/tests/smpc_intback_when (#744, 13-12-2026), the SMPC's request polled in IST:
 // - the SCU passes a source's request to the master SH-2 when its IST bit is 1 and IMS lets it through: as it rises,
-//   or at the IMS write that unmasks it. The bit is 0 from that moment, before the CPU takes it: unmasked with SR's
-//   mask at 15 it read 0 right after the IMS write ("dir"), and scu_ist's handler read it 0;
+//   or at the IMS write that unmasks it. Passed at that write, the bit is 0 from that moment, before the CPU takes
+//   it: unmasked with SR's mask at 15 it read 0 right after the IMS write ("dir"). Passed as it rises, the bit stays
+//   1 until the CPU takes the request, and the taking clears it: smpc_intback_when (#744, 13-12-2026) polled the
+//   SMPC's bit with SR's mask at 15 and IMS unmasked once, before its first shot, and got 90 statuses of 90, and
+//   scu_ist's handler read timer 0's bit 0. A 0 written before the CPU takes it ends that: the bit that rises again
+//   is left by the taking ("bkeep", whose first rise came with SR's mask at 15 before the case's 0 write);
 // - while that request waits in the SH-2, a rise of the same source is not passed again: its bit stays 1, and the
 //   handler that takes the first reads it 1 ("bkeep", "bkpnw");
 // - a 0 written to IST resets the bit and leaves a request already passed: "bkeep" was taken after one, and "bios"
@@ -733,12 +741,15 @@ namespace
 //   dispatcher writes IMS as it enters and leaves (Janus's ic.h has its code), so a handler set through it is never
 //   held; one on the SH-2's own vector writes IMS for the next.
 // The 1s write to IST changes none of it: "dirnw" and "bkpnw", without it, read as "dir" and "bkeep".
-//? Only timer 0 was measured. Every source goes the same way here: the request is the SCU's, not the source's.
+//? Only timer 0 was measured, and the SMPC's rise with SR's mask at 15. Every source goes the same way here: the
+//? request is the SCU's, not the source's.
 //? Whether the hold is the taken source's alone or every source's, and whether an IMS write that leaves the source
 //? as it was ends it (here any IMS write does), is not measured: a disc taking timer 0 on its own vector, then
 //? writing IMS unchanged, or letting timer 1 rise unmasked, would tell.
-//? That a rise passed with SR's mask above the source's level reads 0 at once is the rule for the unmask applied to
-//? the rise: "bkeep" only shows it was passed before its 0 write.
+//? Why the unmasking write clears the bit at once and the rise leaves it until the taking is not known. A rise that
+//? comes while the bit still stands from the pass, with no 0 between, is cleared with it by the taking here: not
+//? measured. Read 0 at once, the rule this replaces (#822's first, 16-12-2026), lost the first shot's status of
+//? smpc_intback_when and smpc_intback_p2md on the native (29 of 30; no status).
 
 // Whether the SCU passes source `bit`'s request now: IMS lets it through, it has not been taken since the last IMS
 // write, and its request isn't waiting in the SH-2 already. With no master SH-2 (a test's bus alone) nothing is
@@ -751,11 +762,18 @@ bool saturn::SystemBus::_scuPassable(int bit, uint8_t vector)
 	return this->cpuMaster && !this->cpuMaster->interruptWaiting(vector);
 }
 
-// Passes source `bit`'s request to the master SH-2: its IST bit is 0 from here (#822).
-void saturn::SystemBus::_scuPass(int bit, uint8_t level, uint8_t vector)
+// Passes source `bit`'s request to the master SH-2 (#822). At the IMS write that unmasks it (atRise false) its IST bit
+// is 0 from here; at its rise the bit stands until the SH-2 takes the request (externalInterruptTaken) or a 0 written
+// to IST resets it ("THE SCU'S REQUEST TO THE CPU" above).
+void saturn::SystemBus::_scuPass(int bit, uint8_t level, uint8_t vector, bool atRise)
 {
-	const uint32_t ist = static_cast<uint32_t>(this->_readRegBE(this->scuRegs.data(), SCU_IST, 4));
-	this->_writeRegBE(this->scuRegs.data(), SCU_IST, ist & ~(static_cast<uint32_t>(1) << bit), 4);
+	const uint32_t b = static_cast<uint32_t>(1) << bit;
+	if(atRise) this->scuRisePassed |= b;
+	else
+	{
+		const uint32_t ist = static_cast<uint32_t>(this->_readRegBE(this->scuRegs.data(), SCU_IST, 4));
+		this->_writeRegBE(this->scuRegs.data(), SCU_IST, ist & ~b, 4);
+	}
 	this->cpuMaster->requestInterrupt(level, vector);
 }
 
@@ -786,13 +804,13 @@ void saturn::SystemBus::_scuIrq(int bit, uint8_t level, uint8_t vector)
 	// register that does not reach that bit: the CD IRQ was ALWAYS delivered, even when
 	// the game had it masked (the typical IMS 0xBFFF blocks it precisely through
 	// bit 15) — CD IRQs landing in the middle of critical sections of the streaming.
-	// The IST bit goes when the SCU passes the request (_scuPass, #822), not when the SH-2 takes it (#284's rule).
+	// The rise's IST bit stands until the SH-2 takes the request (_scuPass, externalInterruptTaken, #822).
 	//? The A-bus interrupt acknowledge's hold (AIACK, 25FE00A8H, p. 61) is not modelled: after an A-bus interrupt is
 	//? accepted the manual has A-bus interrupts ineffective until the program writes 1 to AIACK. On the console's own CD
 	//? block (#518, scu_aiack 0.2.0, 15-12-2026) the request that took AIACK to 0 was still taken once with AIACK 0; a
 	//? second request before a write of 1 wasn't tried, since the handler takes the request away. Here every A-bus
 	//? interrupt IMS bit 15 lets through is passed.
-	if(this->_scuPassable(bit, vector)) this->_scuPass(bit, level, vector);
+	if(this->_scuPassable(bit, vector)) this->_scuPass(bit, level, vector, true);
 }
 
 // The IMS bit that masks an IST bit: its own, and bit 15 for the sixteen A-bus ones (IMS15 "A-Bus Interrupt Mask
@@ -835,9 +853,10 @@ uint32_t SystemBus::_scuWithdraw(uint32_t bits)
 }
 
 // The SCU's interrupt acknowledge: the SH-2 fetches the vector from the SCU when it takes the interrupt. The source is
-// held from then until IMS is written (#822, "THE SCU'S REQUEST TO THE CPU" above). Its IST bit is left as it is: the
-// pass cleared it, and a rise since is still 1 at the handler's first read (scu_mask_chg's "bkeep"). #284's rule, the
-// bit cleared here, read scu_ist's handler right and "dir" and "bkeep" wrong.
+// held from then until IMS is written (#822, "THE SCU'S REQUEST TO THE CPU" above). Its IST bit is cleared here when
+// it has stood since the rise that passed the request (scu_ist's handler read 0, #284); otherwise it is left as it
+// is: the unmasking IMS write cleared it, or a 0 reset it, and a rise since is still 1 at the handler's first read
+// (scu_mask_chg's "bkeep").
 //? The A-bus ones (vector 50H-5FH) have AIACK besides (p. 61), not modelled (#288).
 //? Whether an A-bus source's IST bit is cleared too is open (#462): scu_mac no longer reads it in its handler, so
 //? nothing here tells; a console disc reading IST in external 00's handler (the CD block's Q subcode), with timer 0's
@@ -848,7 +867,14 @@ void SystemBus::externalInterruptTaken(const Sh2& cpu, int32_t vector)
 	for(const auto& it : this->scuInts)
 	{
 		if(static_cast<int32_t>(it.vec) != vector) continue;
-		this->scuHeld |= static_cast<uint32_t>(1) << it.bit;
+		const uint32_t b = static_cast<uint32_t>(1) << it.bit;
+		if((this->scuRisePassed & b) != 0)
+		{
+			const uint32_t ist = static_cast<uint32_t>(this->_readRegBE(this->scuRegs.data(), SCU_IST, 4));
+			this->_writeRegBE(this->scuRegs.data(), SCU_IST, ist & ~b, 4);
+			this->scuRisePassed &= ~b;
+		}
+		this->scuHeld |= b;
 		return;
 	}
 }
@@ -2621,6 +2647,7 @@ void SystemBus::_clockChangeReset()
 	this->scuTimer1Stopped = fresh->scuTimer1Stopped;
 	this->scuTimer1MatchT0 = fresh->scuTimer1MatchT0;   // #287's line match, with the count it goes with
 	this->scuHeld = fresh->scuHeld;
+	this->scuRisePassed = fresh->scuRisePassed;
 	this->scuDmaRuns.clear();   // the engine is free again: since #382 it is free when no run is left
 	this->scuDsp->reset();
 	// VDP1: its VRAM and the frame buffer kept (above; the displayed bank is the Vdp1 object's, which the machine
@@ -6728,12 +6755,13 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 					if((newImr & bMask) && !(oldImr & bMask)) masked |= static_cast<uint32_t>(1) << it.bit;
 				}
 				const uint32_t back = this->_scuWithdraw(masked);
+				this->scuRisePassed &= ~back;
 				uint32_t ist = static_cast<uint32_t>(this->_readRegBE(this->scuRegs.data(), SCU_IST, 4)) | back;
 				this->_writeRegBE(this->scuRegs.data(), SCU_IST, ist, 4);
 				for(const auto& it : this->scuInts)
 				{
 					if((ist & (static_cast<uint32_t>(1) << it.bit)) == 0) continue;
-					if(this->_scuPassable(it.bit, it.vec)) this->_scuPass(it.bit, it.level, it.vec);
+					if(this->_scuPassable(it.bit, it.vec)) this->_scuPass(it.bit, it.level, it.vec, false);
 				}
 				return;
 			}
@@ -6752,6 +6780,7 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 			{
 				const uint32_t ist = static_cast<uint32_t>(this->_readRegBE(this->scuRegs.data(), SCU_IST, 4));
 				this->_writeRegBE(this->scuRegs.data(), SCU_IST, ist & static_cast<uint32_t>(value), 4);
+				this->scuRisePassed &= static_cast<uint32_t>(value);
 				return;
 			}
 			// SCU DSP (0x80-0x8C): control, microprogram load and data RAM.
