@@ -1,9 +1,11 @@
 /**
  *    Name:         system_bus.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.3.19
+ *    Version:      0.3.21
  *    Created:      17-11-2026
- *    Modified:     15-12-2026 (#631: OREG31 by its name; #650: the SCSP hooks a clock change carries over; #649: the DSP's
+ *    Modified:     16-12-2026 (0.3.20: #684, the 3D pad's format as the console sends it; 0.3.21: #834, a Play's PEND
+ *                  1.23 sector periods after the step that ends it, as the console's own CD block), 15-12-2026 (#631:
+ *                  OREG31 by its name; #650: the SCSP hooks a clock change carries over; #649: the DSP's
  *                  DMA waits for the SCU DMA engine; 0.3.15: #365, a Play with the same start while it still reads keeps
  *                  the pickup; 0.3.16: #651, the data sector's gate on Auth Device, measured on a console; 0.3.17: #688,
  *                  the doorbell burst's slave steps go through the frame loop's hooks; 0.3.18: #785, a write add of 2
@@ -1823,6 +1825,8 @@ void SystemBus::_reportController(const Controller& c, std::vector<uint8_t>& out
 			break;
 		case CONTROLLER_PAD3D:
 			// Not in a manual read: the two button bytes as the harness gives them, then AX, AY, AR, AL (bus.js).
+			// The console agrees (16-12-2026, sdk/samples/input with a 3D Control Pad, #684): ID 16H, the stick at
+			// rest 80H 80H and up-left low, the triggers' whole throw 255 in R then L.
 			out.insert(out.end(), { ID_PAD3D, c.a, c.b, c.ax, c.ay, c.ar, c.al });
 			break;
 		case CONTROLLER_WHEEL:
@@ -2163,6 +2167,7 @@ void SystemBus::_cdStateInitial()
 	cd->playRepeat = 0;                // how many times to repeat the range
 	cd->repetitionsDone = 0;
 	cd->playEndIrq = 0;                // HIRQ to fire on finishing (PEND / EFLS)
+	cd->pendLateRest = 0;              // the late PEND's wait (#834)
 	cd->seekRemaining = 0;             // drive steps the seek in progress still needs
 	cd->sectorsAfterSeek = 2;          // sectors read since the last seek (2 = already in steady state)
 	cd->playLockPending = false;       // the console's drive's first Play after its spin-up still to come (#634)
@@ -2314,6 +2319,7 @@ void SystemBus::_cdSoftReset()
 	for (int32_t i = CD_BUFFERS - 1; i >= 0; i--)
 		cd->free.push_back(i);
 	cd->playEndIrq = 0;
+	cd->pendLateRest = 0;
 	cd->playEnd = 0x800000;
 	cd->playRepeat = 0;
 	// The reset throws away what the filesystem had cached (Mednafen's SWReset):
@@ -2876,6 +2882,7 @@ void SystemBus::_cdInitSeek(uint32_t dest, uint32_t end, uint8_t repeat, uint16_
 	cd.playEnd = end;
 	cd.playRepeat = repeat;
 	cd.playEndIrq = irqEnd;
+	cd.pendLateRest = 0;   // a new play or seek drops the late PEND of the one before (#834)
 	// "Without moving the pickup" while already playing: only the
 	// range changes, there is no new seek. Unless a SCAN is in progress: then the
 	// pickup is jumping around, so there is no "do not move" that holds and it seeks
@@ -2990,6 +2997,12 @@ void SystemBus::cdTick(double sectors)
 	{
 		this->cdCmdPending -= sectors;
 		if(this->cdCmdPending < 0) this->_cdResolveCommand();
+	}
+	// The late PEND (CD_PEND_LATE_SECTORS, #834), counted in the same time as the drive.
+	if(cd.pendLateRest > 0)
+	{
+		cd.pendLateRest -= sectors;
+		if(cd.pendLateRest <= 0) { cd.pendLateRest = 0; this->_cdIrq(CD_HIRQ_PENDING); }
 	}
 	cd.accum += static_cast<double>(sectors);
 	if(cd.accum > 400) cd.accum = 400;   // ceiling in case the loop falls behind (turbo, tab in the background)
@@ -3130,8 +3143,10 @@ void SystemBus::_cdDriveStep()
 		{
 			cd.pos.status = CD_ST_PAUSE;
 			cd.phase = "paused";
-			// End-of-playback interrupt (PEND in Play Disc).
-			if(cd.playEndIrq) { this->_cdIrq(cd.playEndIrq); cd.playEndIrq = 0; }
+			// End-of-playback interrupt (PEND in Play Disc), PEND itself CD_PEND_LATE_SECTORS later (#834).
+			if(cd.playEndIrq == CD_HIRQ_PENDING) cd.pendLateRest = CD_PEND_LATE_SECTORS;
+			else if(cd.playEndIrq) this->_cdIrq(cd.playEndIrq);
+			cd.playEndIrq = 0;
 		}
 		else
 		{
@@ -3581,6 +3596,7 @@ void SystemBus::_cdExecute()
 
 		case 0x04:   // Initialize CD System
 			cd.playEndIrq = 0;
+			cd.pendLateRest = 0;
 			cd.playEnd = 0x800000;
 			cd.playRepeat = 0;
 			cd.pos.status = CD_ST_BUSY;
@@ -3608,6 +3624,7 @@ void SystemBus::_cdExecute()
 			cd.pos.status = CD_ST_OPEN;
 			cd.authType = 0x00;
 			cd.playEndIrq = 0;
+			cd.pendLateRest = 0;
 			cd.playRepeat = 0;
 			cd.scanMode = -1;
 			this->_cdRespStatus(false, 0);
@@ -3715,7 +3732,8 @@ void SystemBus::_cdExecute()
 			}
 			else if(dest == 0xFFFFFF)   // pause on the current sector
 			{
-				cd.playEndIrq = 0; cd.playEnd = 0x800000; cd.playRepeat = 0;
+				// It cancels a late PEND still waiting (#834, cd_wait 0.1.0's EMPTY).
+				cd.playEndIrq = 0; cd.pendLateRest = 0; cd.playEnd = 0x800000; cd.playRepeat = 0;
 				cd.phase = "paused";
 			}
 			else this->_cdInitSeek(dest, 0x800000, 0, 0, false);

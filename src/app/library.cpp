@@ -3,9 +3,9 @@
  *    Description:  chevoz's game library (#263): the folders the user picked, scanned in the background for discs
  *                  identified by their IP.BIN, cached so a second start opens no disc, and what the user did with
  *                  each game (favourite, time played, last played).
- *    Version:      0.1.1
+ *    Version:      0.2.0
  *    Created:      29-11-2026
- *    Modified:     30-11-2026
+ *    Modified:     16-12-2026 (0.2.0: folders linked into a root are walked, each folder and file once by its real path, #831)
  *    Author:       Sebastian Toyos
  */
 #include "app/library.h"
@@ -280,11 +280,29 @@ namespace app
 		std::map<std::pair<std::string, std::string>, std::string> picturesBeside;
 		std::map<std::string, std::string> picturesCovers;
 
+		// A file's key is its real path: the links resolved, so a disc reached by two paths (a folder linked inside a
+		// root it is already in, a linked file, two roots of which one holds the other) is one disc, and the listing,
+		// the cache and a cue's files all name it the same way (#831). A path that can't be resolved keeps its
+		// absolute form, as before.
+		auto realKey = [](const fs::path& path)
+		{
+			std::error_code kec;
+			const fs::path absolute = fs::absolute(path, kec);
+			const fs::path real = fs::weakly_canonical(absolute, kec);
+			return (kec ? absolute : real).lexically_normal().string();
+		};
+		// The folders the walk has gone into, by their real path. Links to folders are followed (the user's games
+		// linked into a library folder, #831), and a folder already entered is not entered again: a link to an
+		// ancestor ends there instead of looping, and a folder reached by two paths is walked once.
+		std::set<std::string> entered;
+
 		for(const std::string& root : roots)
 		{
 			if(quit) break;
+			if(!entered.insert(realKey(root)).second) continue;
 			std::error_code ec;
-			fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec);
+			fs::recursive_directory_iterator it(root,
+				fs::directory_options::skip_permission_denied | fs::directory_options::follow_directory_symlink, ec);
 			if(ec) continue;
 			fs::recursive_directory_iterator end;
 			while(it != end)
@@ -292,10 +310,16 @@ namespace app
 				if(quit) break;
 				std::error_code fec;
 				fs::file_status st = it->status(fec);
-				if(!fec && fs::is_regular_file(st))
+				if(!fec && fs::is_directory(st))
+				{
+					if(!entered.insert(realKey(it->path())).second) it.disable_recursion_pending();
+				}
+				else if(!fec && fs::is_regular_file(st))
 				{
 					fs::path p = it->path();
-					std::string normal = fs::absolute(p).lexically_normal().string();
+					std::string normal = realKey(p);
+					// A disc file already listed by another path (a linked file) is not a second candidate.
+					const bool seen = listing.count(normal) != 0;
 					uint64_t sz = 0;
 					int64_t mt = 0;
 					std::error_code szec, mtec;
@@ -323,6 +347,8 @@ namespace app
 						if(parentNameLower == COVER_DIR_NAME)
 							picturesCovers[stemLower] = p.string();
 					}
+					else if(seen)
+						;
 					else if(ext == EXT_CUE)
 						cues.push_back(p.string());
 					else if(ext == EXT_ISO || ext == EXT_BIN || ext == EXT_IMG || ext == EXT_CHD)
@@ -346,7 +372,7 @@ namespace app
 		};
 		auto process = [&](const std::string& path)
 		{
-			const std::string normal = fs::absolute(fs::path(path)).lexically_normal().string();
+			const std::string normal = realKey(path);
 			CacheEntry entry{};
 			bool known = false;
 			auto it = cache.find(normal);
@@ -356,7 +382,7 @@ namespace app
 				bool trackOk = true;
 				if(!it->second.trackFile.empty() && it->second.trackFile != path)
 				{
-					auto tit = listing.find(fs::absolute(fs::path(it->second.trackFile)).lexically_normal().string());
+					auto tit = listing.find(realKey(it->second.trackFile));
 					trackOk = tit != listing.end() && tit->second.size == it->second.trackSize && tit->second.mtime == it->second.trackMtime;
 				}
 				if(trackOk)
@@ -375,7 +401,7 @@ namespace app
 					opened += peek.filesOpened;
 					entry.trackFile = peek.trackFile;
 					entry.files = peek.files;
-					auto tit = listing.find(fs::absolute(fs::path(peek.trackFile)).lexically_normal().string());
+					auto tit = listing.find(realKey(peek.trackFile));
 					if(tit != listing.end()) { entry.trackSize = tit->second.size; entry.trackMtime = tit->second.mtime; }
 					const CdReader::HeaderGame* h = peek.reader ? peek.reader->info() : nullptr;
 					if(h && peek.reader->rootDir)
@@ -398,7 +424,7 @@ namespace app
 					return;
 				}
 			}
-			for(const std::string& f : entry.files) referenced.insert(fs::absolute(fs::path(f)).lexically_normal().string());
+			for(const std::string& f : entry.files) referenced.insert(realKey(f));
 			cachePaths.push_back(normal);
 			cacheEntries.push_back(entry);
 			if(!entry.saturn) return;
@@ -448,7 +474,7 @@ namespace app
 		for(const std::string& img : images)
 		{
 			if(quit) break;
-			if(referenced.count(fs::absolute(fs::path(img)).lexically_normal().string()) == 0) process(img);
+			if(referenced.count(realKey(img)) == 0) process(img);
 		}
 
 		// g. Write cache

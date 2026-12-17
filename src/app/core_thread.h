@@ -3,9 +3,9 @@
  *    Description:  The machine on its own thread for chevoz's window (#261): it runs frames paced by the audio,
  *                  has each one composed on the composing thread (#441) and the newest handed to the interface,
  *                  which draws it on the GPU.
- *    Version:      0.3.2
+ *    Version:      0.3.3
  *    Created:      29-11-2026
- *    Modified:     14-12-2026
+ *    Modified:     16-12-2026 (0.3.3: PadBytes carries the kind and the 3D pad's and wheel's axes, #684)
  *    Author:       Sebastian Toyos
  */
 #pragma once
@@ -27,12 +27,22 @@ class Vdp2;
 
 namespace app
 {
-	// The SATURN pad's two data bytes as the cable sends them (ST-169-R1 table 3.10), 0 = pressed: the first
-	// Right Left Down Up Start A C B from bit 7 down, the second R X Y Z L in bits 7-3 and bits 2-0 at 1.
+	// What the window plugs into a port (#684), as --input names them: nothing, a SATURN pad, a 3D Control Pad, an
+	// Arcade Racer. The core thread makes it the bus's ControllerKind (pad_input.h's toController).
+	enum PadKind : uint8_t { PAD_KIND_NONE, PAD_KIND_PAD, PAD_KIND_PAD3D, PAD_KIND_WHEEL };
+
+	// One port's controller as the window reads it: its kind, and the fields its format sends. The two button bytes
+	// are the cable's (ST-169-R1 table 3.10), 0 = pressed: the first Right Left Down Up Start A C B from bit 7 down,
+	// the second R X Y Z L in bits 7-3 and bits 2-0 at 1. The axes are the 3D pad's and the Arcade Racer's, at rest
+	// as the bus's Controller starts them.
 	struct PadBytes
 	{
+		PadKind kind = PAD_KIND_NONE;
 		uint8_t first = 0xFF;
 		uint8_t second = 0xFF;
+		uint8_t ax = 0x80, ay = 0x80;   // the 3D pad's stick
+		uint8_t ar = 0x00, al = 0x00;   // the 3D pad's triggers
+		uint8_t wheel = 127;            // the Arcade Racer's wheel, centre 127 (Arcade Racer bulletin, table 1)
 	};
 
 	// One composed frame: RGBA as machine::composeFrame leaves it in the VDP2's buffer.
@@ -213,7 +223,8 @@ namespace app
 		mutable std::mutex lock;          // guards newest, pads, failureText
 		std::condition_variable wake;     // a pause lifted, a step asked for, or stop
 		Frame newest;
-		PadBytes pads[2];
+		// Port 1 starts with a pad and port 2 empty, as the bus's ports do, until the window's first read.
+		PadBytes pads[2] = { PadBytes{ PAD_KIND_PAD }, PadBytes{} };
 		std::string failureText;
 	};
 }

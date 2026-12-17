@@ -2,13 +2,14 @@
  *    Name:         core_thread.cpp
  *    Description:  The machine on its own thread for chevoz's window (#261): audio-led pacing, the frame handed over
  *                  composed, the pad applied before each frame.
- *    Version:      0.3.1
+ *    Version:      0.3.2
  *    Created:      29-11-2026
- *    Modified:     04-12-2026
+ *    Modified:     16-12-2026 (0.3.2: the port's kind and axes, not only the pad's bytes, #684)
  *    Author:       Sebastian Toyos
  */
 
 #include "app/core_thread.h"
+#include "app/pad_input.h"
 #include "app/state_slots.h"
 #include "machine/machine.h"
 #include "headless/audio_out.h"
@@ -439,13 +440,9 @@ namespace app
 			if(steps.load() > 0) steps--;
 
 			{
-				// The pad before the frame: the SMPC reads the port at the INTBACK the frame's code asks for.
+				// The pads before the frame: the SMPC reads the ports at the INTBACK the frame's code asks for.
 				std::lock_guard<std::mutex> guard(lock);
-				for(int port = 0; port < 2; port++)
-				{
-					bus.ports[port].a = pads[port].first;
-					bus.ports[port].b = pads[port].second;
-				}
+				for(int port = 0; port < 2; port++) toController(pads[port], bus.ports[port]);
 			}
 			runFrame();
 

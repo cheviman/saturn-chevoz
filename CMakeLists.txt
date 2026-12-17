@@ -1,8 +1,10 @@
 # Name:         CMakeLists.txt
 # Description:  The native debugging emulator: the core as a library, its tests, and the CD block's SH-1 board (#464).
-# Version:      0.8.3
+# Version:      0.8.5
 # Created:      16-11-2026
-# Modified:     14-12-2026 (0.8.3: test_app_guide and test_app_bios_region, from #332's window branch of 30-11),
+# Modified:     16-12-2026 (0.8.5: test_app_pad_map against frame_io's --input, #684; 0.8.4: CHEVOZ_PGO=USE gives
+#               Clang the profile's path, #366),
+#               14-12-2026 (0.8.3: test_app_guide and test_app_bios_region, from #332's window branch of 30-11),
 #               13-12-2026 (0.8.2: chevoz_headless.sources, the stamp sdk/tests checks the headless with, #748),
 #               10-12-2026 (0.8.1: scu_dsp_dma_wait, #649, and machine_not_a_disc, #632; after 0.8.0's
 #               headless_sci_until, --sci-until's rule, #621, and round emu-r12's 0.7.4)
@@ -24,7 +26,10 @@ endif()
 # Profile-guided optimisation (#366), off by default: GENERATE builds programs that write a profile as they run, USE
 # builds them with it. The runs in between are the builder's own discs, composing every frame (--frame-hashes), as the
 # window does: code the training never ran is optimised for size (docs/decisions.md has the steps and the numbers).
-# Both turn link-time optimisation on, which the profile needs. //? GCC and Clang flags not run here, only MSVC.
+# Both turn link-time optimisation on, which the profile needs. Clang (run on macOS, #366): GENERATE's programs write
+# .profraw files where LLVM_PROFILE_FILE says, `llvm-profdata merge` (`xcrun llvm-profdata` on macOS) joins them into
+# default.profdata in the emulator's build folder, and USE reads that file by its path, so any generator finds it.
+# //? GCC's flags not run here.
 set(CHEVOZ_PGO "OFF" CACHE STRING "Profile-guided optimisation of the emulator: OFF, GENERATE or USE")
 set_property(CACHE CHEVOZ_PGO PROPERTY STRINGS OFF GENERATE USE)
 if(NOT CHEVOZ_PGO STREQUAL "OFF")
@@ -41,8 +46,14 @@ if(NOT CHEVOZ_PGO STREQUAL "OFF")
 		endif()
 	else()
 		string(TOLOWER ${CHEVOZ_PGO} PGO_STEP)
-		add_compile_options(-fprofile-${PGO_STEP})
-		add_link_options(-fprofile-${PGO_STEP})
+		set(PGO_FLAG -fprofile-${PGO_STEP})
+		# Clang's bare -fprofile-use reads default.profdata from the compiler's working folder: the build folder under
+		# Ninja, a target's own folder under Make. The path makes it one file for every generator.
+		if(CHEVOZ_PGO STREQUAL "USE" AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+			set(PGO_FLAG -fprofile-use=${CMAKE_CURRENT_BINARY_DIR}/default.profdata)
+		endif()
+		add_compile_options(${PGO_FLAG})
+		add_link_options(${PGO_FLAG})
 	endif()
 endif()
 
@@ -856,14 +867,16 @@ if(CHEVOZ_WINDOW)
 		${IMGUI_DIR}/backends/imgui_impl_null.cpp ${FONTS_CPP})
 	target_link_libraries(test_app_gallery PRIVATE chevoz_machine chevoz_imgui)
 	add_test(NAME app_gallery COMMAND test_app_gallery)
-	# The pad's mapping per device (#264): SDL's names both ways, a device's choices through settings.ini.
-	add_executable(test_app_pad_map tests/app/pad_map.cpp src/app/pad_input.cpp src/app/settings.cpp)
+	# The pad's mapping per device (#264): SDL's names both ways, a device's choices through settings.ini; and the
+	# 3D pad and the Arcade Racer (#684) against the headless --input's fields, so frame_io.cpp is in it.
+	add_executable(test_app_pad_map tests/app/pad_map.cpp src/app/pad_input.cpp src/app/settings.cpp src/headless/frame_io.cpp)
 	target_include_directories(test_app_pad_map PRIVATE src)
-	target_link_libraries(test_app_pad_map PRIVATE SDL3::SDL3-static)
+	target_link_libraries(test_app_pad_map PRIVATE chevoz_machine SDL3::SDL3-static)
 	add_test(NAME app_pad_map COMMAND test_app_pad_map ${CMAKE_CURRENT_BINARY_DIR})
 	# The core thread without a window (#264, #332): a state of an earlier frame is shown once loaded, and a save asked
 	# for when a game closes isn't made by the next one.
-	add_executable(test_app_core_thread tests/app/core_thread.cpp src/app/core_thread.cpp src/app/state_slots.cpp)
+	add_executable(test_app_core_thread tests/app/core_thread.cpp src/app/core_thread.cpp src/app/state_slots.cpp
+		src/app/pad_input.cpp src/app/settings.cpp)
 	target_link_libraries(test_app_core_thread PRIVATE chevoz_machine SDL3::SDL3-static)
 	add_test(NAME app_core_thread COMMAND test_app_core_thread ${CMAKE_CURRENT_BINARY_DIR})
 	# What the window says before a disc boots (#332): the BIOS's area, the region notice, the one-colour frame

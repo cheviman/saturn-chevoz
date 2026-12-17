@@ -3,9 +3,10 @@
  *    Description:  The System Bus's part of the save state (#264): the memory, the MMIO registers, the CD block,
  *                  the SMPC, the SCSP, the input ports and the video timing, walked in one order for saving and
  *                  loading (machine/state_io.h).
- *    Version:      0.3.6
+ *    Version:      0.3.7
  *    Created:      29-11-2026
- *    Modified:     16-12-2026 (0.3.6: the drive's first Play lock and the auth's wait, #634, #653), 09-12-2026
+ *    Modified:     16-12-2026 (0.3.6: the drive's first Play lock and the auth's wait, #634, #653; 0.3.7: the late PEND's
+ *                  wait, #834), 09-12-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -205,6 +206,7 @@ namespace saturn
 		s.io(v.playEnd);
 		s.io(v.playRepeat);
 		s.io(v.playEndIrq);
+		s.io(v.pendLateRest);   // #834, version 39
 		s.io(v.seekRemaining);
 		s.io(v.sectorsAfterSeek);
 		s.io(v.playLockPending);   // #634, version 38
