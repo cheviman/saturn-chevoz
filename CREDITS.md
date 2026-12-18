@@ -85,12 +85,14 @@ Not GPL: each keeps its own licence, all of them compatible with distribution in
 - **SDL3** (submodule `third_party/SDL`, `release-3.4.20`): window, audio, gamepads, file dialogs and SDL_GPU.
   https://github.com/libsdl-org/SDL, zlib licence. **Altered** (zlib's third condition): chevoz's build applies one
   patch, `third_party/patches/SDL/0001-d3d12-warp-adapter.patch` (#887), so SDL_GPU's Direct3D 12 backend takes
-  Windows' software adapter (WARP) when chevoz asks and doesn't read through NULL on a lost device; the patched lines
-  say so in `src/gpu/d3d12/SDL_gpu_d3d12.c`.
+  Windows' software adapter (WARP) when chevoz asks and doesn't read through NULL on a lost device. The patch goes on
+  a copy of `src/gpu/d3d12/SDL_gpu_d3d12.c` in the build folder, which the build compiles in place of the
+  submodule's (#895); the copy's patched lines say so.
 - **Dear ImGui** (submodule `third_party/imgui`, `v1.93.1-docking`): every menu and panel, with its SDL3 and
   SDL_GPU backends. https://github.com/ocornut/imgui, MIT licence. Altered: chevoz's build applies
   `third_party/patches/imgui/0001-sdlgpu3-lost-device.patch` (#887), so the SDL_GPU backend draws nothing instead of
-  writing through NULL on a lost device; the patched lines say so in `backends/imgui_impl_sdlgpu3.cpp`.
+  writing through NULL on a lost device. The patch goes on a copy of `backends/imgui_impl_sdlgpu3.cpp` in the build
+  folder, which the build compiles in place of the submodule's (#895); the copy's patched lines say so.
 - **Font Awesome Free 7.3.1** (`third_party/fonts/fontawesome`, `fa-solid-900.otf` and `fa-regular-400.otf`): the
   interface's icons. https://fontawesome.com, Fonticons, Inc.: fonts SIL OFL 1.1, icons CC BY 4.0 (`LICENSE.txt`).
 - **Inter 4.1** (`third_party/fonts/inter`, Regular and SemiBold): the interface's text. https://rsms.me/inter,

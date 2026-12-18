@@ -1,8 +1,8 @@
 # Name:         CMakeLists.txt
 # Description:  The native debugging emulator: the core as a library, its tests, and the CD block's SH-1 board (#464).
-# Version:      0.8.7
+# Version:      0.8.8
 # Created:      16-11-2026
-# Modified:     18-12-2026 (0.8.7: SDL's patch guards a lost device's uniform buffers, and Dear ImGui's patch, #887;
+# Modified:     18-12-2026 (0.8.8: the patches go on copies in the build folder, the submodules stay clean, #895; 0.8.7: SDL's patch guards a lost device's uniform buffers, and Dear ImGui's patch, #887;
 #               0.8.6: SDL's patch applied at configure, cmake/patches.cmake, #887),
 #               16-12-2026 (0.8.5: test_app_pad_map against frame_io's --input, #684; 0.8.4: CHEVOZ_PGO=USE gives
 #               Clang the profile's path, #366),
@@ -802,20 +802,27 @@ if(CHEVOZ_WINDOW)
 	# XTEST only synthesises X11 input for other programs; chevoz reads input, so a Linux machine builds without
 	# libxtst-dev (SDL3 stops at configure otherwise, measured on Ubuntu 24.04 in WSL).
 	set(SDL_X11_XTEST OFF CACHE BOOL "" FORCE)
-	# SDL and Dear ImGui stay at their tags in git; chevoz's changes to them (#887: Direct3D 12's software adapter on
-	# request, and no write through NULL on a lost device) are applied here from third_party/patches (each patch's
-	# header says what it changes and why it isn't upstream).
+	# SDL and Dear ImGui stay at their tags in git and untouched in the checkout; chevoz's changes to them (#887:
+	# Direct3D 12's software adapter on request, and no write through NULL on a lost device) are applied from
+	# third_party/patches to copies of the files they touch in the build folder, which the build compiles in place of
+	# the originals (#895: cmake/patches.cmake says why; each patch's header says what it changes and why it isn't
+	# upstream).
 	include(cmake/patches.cmake)
-	chevoz_apply_patches(${CMAKE_CURRENT_SOURCE_DIR}/third_party/SDL
+	set(SDL_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/SDL)
+	set(SDL_PATCHED ${CMAKE_CURRENT_BINARY_DIR}/patched/SDL)
+	chevoz_patch_copies(${SDL_DIR} ${SDL_PATCHED} SDL_PATCHED_FILES
 		${CMAKE_CURRENT_SOURCE_DIR}/third_party/patches/SDL/0001-d3d12-warp-adapter.patch)
-	chevoz_apply_patches(${CMAKE_CURRENT_SOURCE_DIR}/third_party/imgui
-		${CMAKE_CURRENT_SOURCE_DIR}/third_party/patches/imgui/0001-sdlgpu3-lost-device.patch)
 	add_subdirectory(third_party/SDL EXCLUDE_FROM_ALL)
+	chevoz_compile_patched(SDL3-static ${SDL_DIR} ${SDL_PATCHED} ${SDL_PATCHED_FILES})
 
 	set(IMGUI_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/imgui)
+	set(IMGUI_PATCHED ${CMAKE_CURRENT_BINARY_DIR}/patched/imgui)
+	chevoz_patch_copies(${IMGUI_DIR} ${IMGUI_PATCHED} IMGUI_PATCHED_FILES
+		${CMAKE_CURRENT_SOURCE_DIR}/third_party/patches/imgui/0001-sdlgpu3-lost-device.patch)
 	add_library(chevoz_imgui STATIC
 		${IMGUI_DIR}/imgui.cpp ${IMGUI_DIR}/imgui_draw.cpp ${IMGUI_DIR}/imgui_tables.cpp ${IMGUI_DIR}/imgui_widgets.cpp
 		${IMGUI_DIR}/backends/imgui_impl_sdl3.cpp ${IMGUI_DIR}/backends/imgui_impl_sdlgpu3.cpp)
+	chevoz_compile_patched(chevoz_imgui ${IMGUI_DIR} ${IMGUI_PATCHED} ${IMGUI_PATCHED_FILES})
 	target_include_directories(chevoz_imgui PUBLIC ${IMGUI_DIR} ${IMGUI_DIR}/backends)
 	target_link_libraries(chevoz_imgui PUBLIC SDL3::SDL3-static)
 	if(MSVC)
@@ -825,7 +832,7 @@ if(CHEVOZ_WINDOW)
 	# SDL_GetGPUShaderFormats without METALLIB, so it takes its MSL source (src/app/imgui_shader_formats.cpp, #817).
 	if(APPLE)
 		target_sources(chevoz_imgui PRIVATE src/app/imgui_shader_formats.cpp)
-		set_source_files_properties(${IMGUI_DIR}/backends/imgui_impl_sdlgpu3.cpp PROPERTIES
+		set_source_files_properties(${IMGUI_PATCHED}/backends/imgui_impl_sdlgpu3.cpp PROPERTIES
 			COMPILE_DEFINITIONS "SDL_GetGPUShaderFormats=chevoz_imgui_shader_formats")
 	endif()
 
