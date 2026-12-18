@@ -3,10 +3,11 @@
  *    Description:  chevoz, the native emulator with a window (#261): SDL3 for the window, audio, gamepads and file
  *                  dialogs, SDL_GPU to present, Dear ImGui for the menus; the machine runs on its own thread. The
  *                  gallery (#263) is the first screen once a library folder is chosen.
- *    Version:      0.4.7
+ *    Version:      0.4.8
  *    Created:      29-11-2026
- *    Modified:     18-12-2026 (0.4.7: Direct3D 12's software adapter, WARP, on request or when the GPU fails before the
- *                  first frame, #887; 0.4.6: a lost GPU device ends the window with a message, not a crash, #887),
+ *    Modified:     18-12-2026 (0.4.8: the open stall after the new-window fallback, #887; 0.4.7: Direct3D 12's software
+ *                  adapter, WARP, on request or when the GPU fails before the first frame, #887; 0.4.6: a lost GPU
+ *                  device ends the window with a message, not a crash, #887),
  *                  17-12-2026 (0.4.5: the window opens without sound when SDL's audio can't start, #866),
  *                  16-12-2026 (0.4.4: a port's 3D pad or Arcade Racer, and port 2 plugged only with a pad, #684),
  *                  15-12-2026 (0.4.3: Metal on MTLGPUFamilyMac1 GPUs, #817), 14-12-2026
@@ -913,6 +914,9 @@ namespace app
 				// kept it, and DXGI refused the software device's ("Could not create swapchain! ... 0x80070005",
 				// --lose-gpu 1:draw in the gallery, 5 runs of 5). Then the window is made again, as it was, and the old
 				// one goes with the swapchain it keeps.
+				//? One run of this path with a game (tiles, --lose-gpu 1:draw, 1500 frames, 18-12-2026) stayed at the
+				//? game's frame 0 for 12 minutes, the window answering; killed before its stacks were taken. Not seen
+				//? again in 42 runs: 22 that day, then 0 of 20 with that run's exact command line (#887).
 				if(!SDL_ClaimWindowForGPUDevice(device, window))
 				{
 					const std::string refused = SDL_GetError();

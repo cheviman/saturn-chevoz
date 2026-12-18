@@ -1,8 +1,9 @@
 # Name:         CMakeLists.txt
 # Description:  The native debugging emulator: the core as a library, its tests, and the CD block's SH-1 board (#464).
-# Version:      0.8.6
+# Version:      0.8.7
 # Created:      16-11-2026
-# Modified:     18-12-2026 (0.8.6: SDL's one patch applied at configure, cmake/patches.cmake, #887),
+# Modified:     18-12-2026 (0.8.7: SDL's patch guards a lost device's uniform buffers, and Dear ImGui's patch, #887;
+#               0.8.6: SDL's patch applied at configure, cmake/patches.cmake, #887),
 #               16-12-2026 (0.8.5: test_app_pad_map against frame_io's --input, #684; 0.8.4: CHEVOZ_PGO=USE gives
 #               Clang the profile's path, #366),
 #               14-12-2026 (0.8.3: test_app_guide and test_app_bios_region, from #332's window branch of 30-11),
@@ -801,11 +802,14 @@ if(CHEVOZ_WINDOW)
 	# XTEST only synthesises X11 input for other programs; chevoz reads input, so a Linux machine builds without
 	# libxtst-dev (SDL3 stops at configure otherwise, measured on Ubuntu 24.04 in WSL).
 	set(SDL_X11_XTEST OFF CACHE BOOL "" FORCE)
-	# SDL stays at release-3.4.20 in git; chevoz's one change, Direct3D 12's software adapter on request (#887), is
-	# applied here from third_party/patches/SDL (the patch's header says why upstream doesn't take it).
+	# SDL and Dear ImGui stay at their tags in git; chevoz's changes to them (#887: Direct3D 12's software adapter on
+	# request, and no write through NULL on a lost device) are applied here from third_party/patches (each patch's
+	# header says what it changes and why it isn't upstream).
 	include(cmake/patches.cmake)
 	chevoz_apply_patches(${CMAKE_CURRENT_SOURCE_DIR}/third_party/SDL
 		${CMAKE_CURRENT_SOURCE_DIR}/third_party/patches/SDL/0001-d3d12-warp-adapter.patch)
+	chevoz_apply_patches(${CMAKE_CURRENT_SOURCE_DIR}/third_party/imgui
+		${CMAKE_CURRENT_SOURCE_DIR}/third_party/patches/imgui/0001-sdlgpu3-lost-device.patch)
 	add_subdirectory(third_party/SDL EXCLUDE_FROM_ALL)
 
 	set(IMGUI_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/imgui)

@@ -9,12 +9,15 @@ Description:  chevoz on a lost GPU device (#887). With the GPU adapter on "hardw
               the window says so on stderr and in its notice, runs on and ends with 0; a device lost after frame 1
               ends the window as on "hardware". On "warp" the window runs on the software adapter from the start, and
               a loss there ends it. The controls are the runs with no removal: they run their frames and end with 0.
-              The device removed after chevoz's check and before SDL draws is the window the check leaves
-              (libsdl-org/SDL#16260): those runs are shown, not judged. Run by hand on Windows: it needs a display
-              and a Direct3D 12 adapter, which no CI runner has.
-Version:      0.2.0
+              The device removed after chevoz's check and before the frame's draw (late) is the window the check
+              leaves: SDL and Dear ImGui then make nothing and write through NULL, which the patches in
+              emu/third_party/patches guard, so the frame draws nothing and the next frame's check ends the window
+              (or, in frame 1 on "auto", moves it to WARP). Run by hand on Windows: it needs a display and a Direct3D
+              12 adapter, which no CI runner has.
+Version:      0.3.0
 Created:      18-12-2026
-Modified:     18-12-2026 (0.2.0: the adapter setting's cases, the fallback to WARP in the first frame)
+Modified:     18-12-2026 (0.3.0: the late cases judged, after the SDL and Dear ImGui patches' guards; 0.2.0: the
+              adapter setting's cases, the fallback to WARP in the first frame)
 Author:       Sebastian Toyos
 
     py emu/tests/app/lost_gpu.py <chevoz.exe> [--bios <file> --disc <file>] [--timeout <seconds>]
@@ -61,9 +64,13 @@ CASES = (
 	("warp, control: no removal", "warp", None, ENDS_RUNS),
 	("warp, frame 1, start", "warp", "1:start", ENDS_LOST),
 )
-# After the check, before SDL draws: shown, not judged.
-WINDOW_CASES = (("hardware, frame 1, late", "hardware", "1:late", None),
-	("hardware, frame 120, late", "hardware", "120:late", None))
+# After the check, before the frame's draw: frame 1's buffers, textures and transfer buffers are new (Dear ImGui's
+# patch), frame 120's uniform buffers come from SDL's pool (SDL's patch).
+LATE_CASES = (("hardware, frame 1, late", "hardware", "1:late", ENDS_LOST),
+	("hardware, frame 120, late", "hardware", "120:late", ENDS_LOST),
+	("auto, frame 1, late", "auto", "1:late", ENDS_FALLBACK),
+	("auto, frame 120, late", "auto", "120:late", ENDS_LOST),
+	("warp, frame 120, late", "warp", "120:late", ENDS_LOST))
 # main.cpp's EXIT_GPU_FAILED.
 EXIT_GPU_FAILED = 1
 # Windows' access violation, the crash #887 found, as a process's exit code.
@@ -134,7 +141,7 @@ def main(argv):
 	if args.disc is not None:
 		rounds.append(("disc", ["--bios", str(args.bios), "--disc", str(args.disc)]))
 	fails = []
-	for (where, game), (case, adapter, frame, ends) in [(r, c) for r in rounds for c in CASES + WINDOW_CASES]:
+	for (where, game), (case, adapter, frame, ends) in [(r, c) for r in rounds for c in CASES + LATE_CASES]:
 		name = f"{where}, {case}"
 		script = FALLBACK_SCRIPT if ends == ENDS_FALLBACK else PAD_SCRIPT
 		code, err = run_case(args.chevoz, adapter, frame, script, game, args.timeout)
@@ -142,9 +149,6 @@ def main(argv):
 		print(f"{name}: exit {'timeout' if code is None else hex(code)}")
 		for line in lines:
 			print(f"  {line}")
-		if ends is None:
-			print("  (the check's window, libsdl-org/SDL#16260: not judged)")
-			continue
 		judge(name, frame, ends, code, err, fails)
 	if not fails:
 		print("lost_gpu: PASS")

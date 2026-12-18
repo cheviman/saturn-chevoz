@@ -1,0 +1,78 @@
+chevoz's change to Dear ImGui v1.93.1-docking's SDL_GPU backend (saturn-fullset #887): on a lost GPU device, the
+backend draws nothing instead of writing through NULL.
+
+SDL_GPU makes no buffer, texture or transfer buffer once the device was removed, and SDL_MapGPUTransferBuffer gives
+NULL. imgui_impl_sdlgpu3.cpp checks those only with IM_ASSERT, which a release build drops, and then memcpy'd through
+the NULL: the vertex and index uploads (ImGui_ImplSDLGPU3_PrepareDrawData) and the texture upload
+(ImGui_ImplSDLGPU3_UpdateTexture). When the device is lost between chevoz's check before a frame and the frame's draw,
+in a frame that makes them (the first frames, where the font atlas and the buffers are new), that was an access
+violation in VCRUNTIME140's memcpy with no message (#887). With the guards that frame draws nothing: PrepareDrawData
+releases its buffers so RenderDrawData returns and the next frame makes them again, and UpdateTexture leaves the
+texture's status as it was (releasing a texture it just made), so the next frame asks again. chevoz's check before the
+next frame ends the window with its message (emu/tests/app/lost_gpu.py's late cases: exit 1 at frames 1 and 2, or WARP
+on "auto" in frame 1, against 0xC0000005 in 12 of 12 runs of the same build without this patch, 18-12-2026).
+
+Not sent upstream yet: that is Sebas's decision (#887). The submodule stays at v1.93.1-docking; emu/CMakeLists.txt
+applies this file at configure (git apply), and stops naming it when it no longer applies.
+
+diff --git a/backends/imgui_impl_sdlgpu3.cpp b/backends/imgui_impl_sdlgpu3.cpp
+index 43c541fcd..d05c3f820 100644
+--- a/backends/imgui_impl_sdlgpu3.cpp
++++ b/backends/imgui_impl_sdlgpu3.cpp
+@@ -197,6 +197,22 @@ void ImGui_ImplSDLGPU3_PrepareDrawData(ImDrawData* draw_data, SDL_GPUCommandBuff
+ 
+     ImDrawVert* vtx_dst = (ImDrawVert*)SDL_MapGPUTransferBuffer(v->Device, fd->VertexTransferBuffer, true);
+     ImDrawIdx* idx_dst = (ImDrawIdx*)SDL_MapGPUTransferBuffer(v->Device, fd->IndexTransferBuffer, true);
++    if (vtx_dst == nullptr || idx_dst == nullptr)
++    {
++        // chevoz (saturn-fullset #887): a lost device makes no buffers; this frame draws nothing, the next makes them again.
++        if (vtx_dst != nullptr)
++            SDL_UnmapGPUTransferBuffer(v->Device, fd->VertexTransferBuffer);
++        if (idx_dst != nullptr)
++            SDL_UnmapGPUTransferBuffer(v->Device, fd->IndexTransferBuffer);
++        SDL_ReleaseGPUBuffer(v->Device, fd->VertexBuffer);
++        SDL_ReleaseGPUBuffer(v->Device, fd->IndexBuffer);
++        SDL_ReleaseGPUTransferBuffer(v->Device, fd->VertexTransferBuffer);
++        SDL_ReleaseGPUTransferBuffer(v->Device, fd->IndexTransferBuffer);
++        fd->VertexBuffer = fd->IndexBuffer = nullptr;
++        fd->VertexTransferBuffer = fd->IndexTransferBuffer = nullptr;
++        fd->VertexBufferSize = fd->IndexBufferSize = 0;
++        return;
++    }
+     for (const ImDrawList* draw_list : draw_data->CmdLists)
+     {
+         memcpy(vtx_dst, draw_list->VtxBuffer.Data, draw_list->VtxBuffer.Size * sizeof(ImDrawVert));
+@@ -245,6 +261,8 @@ void ImGui_ImplSDLGPU3_RenderDrawData(ImDrawData* draw_data, SDL_GPUCommandBuffe
+ 
+     ImGui_ImplSDLGPU3_Data* bd = ImGui_ImplSDLGPU3_GetBackendData();
+     ImGui_ImplSDLGPU3_FrameData* fd = &bd->MainWindowFrameData;
++    if (fd->VertexBuffer == nullptr || fd->IndexBuffer == nullptr) // chevoz (saturn-fullset #887): see PrepareDrawData
++        return;
+ 
+     if (pipeline == nullptr)
+         pipeline = bd->Pipeline;
+@@ -363,6 +381,8 @@ void ImGui_ImplSDLGPU3_UpdateTexture(ImTextureData* tex)
+ 
+         SDL_GPUTexture* raw_tex = SDL_CreateGPUTexture(v->Device, &texture_info);
+         IM_ASSERT(raw_tex != nullptr && "Failed to create texture, call SDL_GetError() for more info");
++        if (raw_tex == nullptr) // chevoz (saturn-fullset #887): a lost device makes no texture; the next frame asks again
++            return;
+ 
+         // Store identifiers
+         tex->SetTexID((ImTextureID)(intptr_t)raw_tex);
+@@ -398,6 +418,15 @@ void ImGui_ImplSDLGPU3_UpdateTexture(ImTextureData* tex)
+         // Copy to transfer buffer
+         {
+             void* texture_ptr = SDL_MapGPUTransferBuffer(v->Device, bd->TexTransferBuffer, true);
++            if (texture_ptr == nullptr) // chevoz (saturn-fullset #887): a lost device maps nothing; the next frame asks again
++            {
++                if (tex->Status == ImTextureStatus_WantCreate)
++                {
++                    SDL_ReleaseGPUTexture(v->Device, raw_tex);
++                    tex->SetTexID(ImTextureID_Invalid);
++                }
++                return;
++            }
+             for (int y = 0; y < upload_h; y++)
+                 memcpy((void*)((uintptr_t)texture_ptr + y * upload_pitch), tex->GetPixelsAt(upload_x, upload_y + y), upload_pitch);
+             SDL_UnmapGPUTransferBuffer(v->Device, bd->TexTransferBuffer);
