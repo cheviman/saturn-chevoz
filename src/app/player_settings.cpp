@@ -2,9 +2,9 @@
  *    Name:         player_settings.cpp
  *    Description:  The player's settings by name: settings.ini's keys into the application (#264); the Settings
  *                  page (ui_settings.cpp) reads and writes them.
- *    Version:      0.2.0
+ *    Version:      0.2.1
  *    Created:      29-11-2026
- *    Modified:     29-11-2026
+ *    Modified:     18-12-2026 (0.2.1: video.gpu_adapter, #887), 29-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "app/player_settings.h"
@@ -41,6 +41,7 @@ namespace app
 		}
 		const std::string gpu = s.get(KEY_GPU_BACKEND, "auto");
 		app.present.gpuBackend = (gpu == "auto") ? "" : gpu;
+		app.present.gpuAdapter = s.get(KEY_GPU_ADAPTER, "auto");
 		const bool fullscreen = s.getBool(KEY_FULLSCREEN, false);
 		if(fullscreen != app.present.fullscreen)
 		{

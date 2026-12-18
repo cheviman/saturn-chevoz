@@ -4,9 +4,9 @@
  *                  switch, and each section's groups of rows (toggles, segmented choices, pickers, sliders), as
  *                  the design's "Settings · Video" and "Settings · Controllers" (local/ui.pen) draw them. Every row
  *                  reads and writes settings.ini through player_settings.h's keys; the pad alone reaches all of it.
- *    Version:      0.2.1
+ *    Version:      0.2.2
  *    Created:      29-11-2026
- *    Modified:     16-12-2026 (0.2.1: the port's kind, SATURN pad, 3D Control Pad or Arcade Racer, #684)
+ *    Modified:     18-12-2026 (0.2.2: the GPU adapter row and the one in use, #887), 16-12-2026 (0.2.1: the port's kind, SATURN pad, 3D Control Pad or Arcade Racer, #684)
  *    Author:       Sebastian Toyos
  */
 #include "app/ui_settings.h"
@@ -762,6 +762,15 @@ namespace app
 		rowBool(p, KEY_VSYNC, true, "Vsync", "The picture waits for the screen; the sound sets the speed either way");
 		rowChoice(p, KEY_GPU_BACKEND, "auto", GPU_VALUES, GPU_NAMES, static_cast<int>(sizeof GPU_VALUES / sizeof GPU_VALUES[0]),
 			"GPU backend", "Applies on restart");
+#if defined(_WIN32)
+		// Direct3D 12's adapter (#887): Windows' software one (WARP) runs where a GPU's device is lost, as Windows
+		// Sandbox's paravirtualized GPU is; Auto falls back to it only when the GPU fails before the first frame.
+		static const char* const ADAPTER_VALUES[] = { "auto", "hardware", "warp" };
+		static const char* const ADAPTER_NAMES[] = { "Auto", "GPU only", "Software" };
+		const std::string adapterHelp = "Applies on restart. Now: " + (p.app.gpuInUse.empty() ? std::string("?") : p.app.gpuInUse);
+		rowChoice(p, KEY_GPU_ADAPTER, "auto", ADAPTER_VALUES, ADAPTER_NAMES, static_cast<int>(sizeof ADAPTER_VALUES / sizeof ADAPTER_VALUES[0]),
+			"GPU adapter", adapterHelp.c_str());
+#endif
 		groupEnd(p);
 	}
 

@@ -2,9 +2,9 @@
  *    Name:         pictures.cpp
  *    Description:  The gallery's pictures as GPU textures (#263): decoded by stb_image on a thread, uploaded in the
  *                  frame's copy pass as present.cpp uploads the machine's frame.
- *    Version:      0.1.0
+ *    Version:      0.1.1
  *    Created:      29-11-2026
- *    Modified:     29-11-2026
+ *    Modified:     18-12-2026 (0.1.1: moveTo, the GPU device replaced at the start, #887), 29-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "app/pictures.h"
@@ -62,6 +62,20 @@ namespace app
 		if(it == entries.end() || it->second.state == Entry::QUEUED) return;   // a queued one decodes the new file
 		if(it->second.texture) retired.push_back(it->second.texture);
 		entries.erase(it);
+	}
+
+	void Pictures::moveTo(SDL_GPUDevice* next)
+	{
+		std::lock_guard<std::mutex> guard(lock);
+		for(auto it = entries.begin(); it != entries.end();)
+		{
+			if(it->second.texture == nullptr) { ++it; continue; }
+			SDL_ReleaseGPUTexture(device, it->second.texture);
+			it = entries.erase(it);
+		}
+		for(SDL_GPUTexture* t : retired) SDL_ReleaseGPUTexture(device, t);
+		retired.clear();
+		device = next;
 	}
 
 	void Pictures::decode()

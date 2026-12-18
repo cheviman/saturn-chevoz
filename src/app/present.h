@@ -2,9 +2,9 @@
  *    Name:         present.h
  *    Description:  The composed frame on the GPU for chevoz's window (#261): uploaded to a texture and blitted to the
  *                  swapchain at the size the presentation settings ask for. No shader of ours: SDL_BlitGPUTexture.
- *    Version:      0.1.0
+ *    Version:      0.1.1
  *    Created:      29-11-2026
- *    Modified:     29-11-2026
+ *    Modified:     18-12-2026 (0.1.1: moveTo, the GPU device replaced at the start, #887), 29-11-2026
  *    Author:       Sebastian Toyos
  */
 #pragma once
@@ -38,6 +38,9 @@ namespace app
 		bool hasFrame() const { return texture != nullptr; }
 		// Forgets the frame, so draw() only clears: the run was stopped.
 		void forget() { release(); }
+		// The GPU device replaced (#887: lost at the start, made again on WARP): what was made on the old one is
+		// released there, and the next upload makes it on `next`.
+		void moveTo(SDL_GPUDevice* next) { release(); device = next; }
 		// Clears `target` to `clear` and blits the last uploaded frame into frameRect(...). Without a frame it only
 		// clears.
 		void draw(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* target, int targetW, int targetH, int top,
