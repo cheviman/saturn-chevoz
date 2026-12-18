@@ -1,9 +1,9 @@
 /**
  *    Name:         system_bus.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.3.24
+ *    Version:      0.3.25
  *    Created:      17-11-2026
- *    Modified:     17-12-2026 (0.3.23: #822, a rise's IST bit stands until the SH-2 takes its request, as
+ *    Modified:     18-12-2026 (0.3.25: #899, V-Blank-OUT's interrupt in the blank's last line), 17-12-2026 (0.3.23: #822, a rise's IST bit stands until the SH-2 takes its request, as
  *                  smpc_intback_when's console run; 0.3.24: main's 0.3.21 merged, #834, a Play's PEND 1.23 sector
  *                  periods after the step that ends it, as the console's own CD block), 16-12-2026 (#684: the 3D pad's format as the console sends it;
  *                  0.3.20: #822, the SCU's request to the
@@ -5196,6 +5196,14 @@ void SystemBus::vblankIn()
 	_scuIrq(0, 0xF, 0x40);
 	hblankTick();
 }
+
+void SystemBus::vblankOutInterrupt()
+{
+	this->vblankOutRaised = true;
+	_scuDmaPerEvent(1);   // DMA channels armed on VBlank-OUT
+	_scuIrq(1, 0xE, 0x41);
+}
+
 void SystemBus::vblankOut()
 {
 	tvstat &= ~0x0008;
@@ -5207,8 +5215,8 @@ void SystemBus::vblankOut()
 		tvstat ^= BUS_TVSTAT_ODD;
 	else
 		tvstat |= BUS_TVSTAT_ODD;
-	_scuDmaPerEvent(1);   // DMA channels armed on VBlank-OUT
-	_scuIrq(1, 0xE, 0x41);
+	if(!this->vblankOutRaised) this->vblankOutInterrupt();
+	this->vblankOutRaised = false;
 	// An INTBACK's peripheral collection begins at V-BLANK-OUT (ST-169-R1 p.17, p.56): the batch a continue (or the
 	// INTBACK itself) asked for is given now, and the continues after it are answered at once (#281)
 	if(this->intbackPeriphPending)

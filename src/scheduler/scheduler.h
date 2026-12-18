@@ -3,7 +3,7 @@
  *    Description:  MASTER CLOCK of the system and event queue; a line-for-line port of htmlsaturn's scheduler.js.
  *    Version:      0.1.5
  *    Created:      16-11-2026
- *    Modified:     12-12-2026 (#554: EV_VDP1_CHANGE)
+ *    Modified:     18-12-2026 (#899: EV_VBLANK_OUT_IRQ), 12-12-2026 (#554: EV_VDP1_CHANGE)
  *    Author:       Sebastian Toyos
  */
 
@@ -43,7 +43,8 @@ static constexpr int EV_SCU_DMA    = 4;   // an SCU DMA transfer ends (#326)
 static constexpr int EV_SCU_TIMER1 = 5;   // the SCU's timer 1 counts down to 0 (#287)
 static constexpr int EV_VDP1_END   = 6;   // the VDP1 fetches its list's draw end command (#387)
 static constexpr int EV_VDP1_CHANGE = 7;  // the VDP1 changes its frame buffers, past V-Blank-OUT (#554)
-static constexpr int EV_TYPES      = 8;
+static constexpr int EV_VBLANK_OUT_IRQ = 8;   // V-Blank-OUT's interrupt, in the blank's last line (#899)
+static constexpr int EV_TYPES      = 9;
 
 // Names for the events, indexed by type.
 extern const std::array<std::string, EV_TYPES> EV_NAMES;

@@ -5,14 +5,14 @@
  *                  level to start on an event factor (SCU User's Manual: DxMD's start factor, p. 163; DxEN, p. 45),
  *                  then spins. The hardware starts the transfer at the event (the start factors, p. 21 step 7), so
  *                  the transfer's first write starts on the event's cycle: V-Blank-IN (the field's first cycle),
- *                  V-Blank-OUT (the first displayed line's) and timer 0 (the H-Blank-IN of the line its compare
+ *                  V-Blank-OUT (the blank's last line's, where its interrupt and this factor rise, #899) and timer 0 (the H-Blank-IN of the line its compare
  *                  value names, p. 55). The transfer is longer than a field, so at the field's end it is still the
  *                  engine's front one and its start is read back from where it stands.
  *                  The control: dispatched after the slice (the clock's progress inside the segment not started
  *                  again at the event, runFrame before #418), each start lands a segment late and every case fails.
- *    Version:      0.1.0
+ *    Version:      0.1.1
  *    Created:      03-12-2026
- *    Modified:     03-12-2026
+ *    Modified:     18-12-2026 (0.1.1: #899, V-Blank-OUT's line)
  *    Author:       Sebastian Toyos
  */
 #include "machine/machine.h"
@@ -124,7 +124,7 @@ namespace
 	};
 
 	int64_t vblankInCycle() { return plan.frameStart; }
-	int64_t vblankOutCycle() { return plan.cycleOfLine(plan.lines - plan.linesVisible); }
+	int64_t vblankOutCycle() { return plan.cycleOfLine(plan.lines - plan.linesVisible - 1); }
 	// Timer 0 counts H-Blank-INs and V-Blank-OUT clears it (p. 55). The first field starts at V-Blank-IN, before
 	// any V-Blank-OUT, so it counts from its power-on 0: line 0's H-Blank-IN makes it 1, and the compare value N is
 	// met at line N - 1's.
