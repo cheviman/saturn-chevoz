@@ -4,8 +4,8 @@
  *                  machine. An SH-2 program, written here from the SH7604 manual's code tables, stands for the BIOS:
  *                  it writes 01B to PTMR, which starts the drawing (ST-013-R3 4.3, p. 45), and counts its loops until
  *                  the SCU's interrupt status shows the sprite draw end (SCU User's Manual, IST bit 13, p. 58). The
- *                  lists are the ones sdk/tests/vdp1_timing's disc timed on a console (06-12-2026, its figures on
- *                  #428), written into VDP1 VRAM by the test. It checks:
+ *                  lists are the ones sdk/tests/vdp1_timing's two discs timed on a console (06-12-2026, the figures
+ *                  on #428, and 18-12-2026, on #524), written into VDP1 VRAM by the test. It checks:
  *                  - every case's time from the PTMR write to the draw end, less SKIP_16's, is the console's least
  *                    figure less SKIP_16's, within the two cases' poll spacing on the console (their cycles over
  *                    their reads): what the console's poll loop can't tell apart. The difference cancels the poll
@@ -14,22 +14,24 @@
  *                    1-cycle mode, leave BEF at 0 ("transfer-over", 4.6, p. 52-53) and no draw end;
  *                  - a list whose table links to itself has no draw end to fetch: CEF stays 0 (4.6, p. 53), and the
  *                    machine goes on (the walk stops at VDP1_VRAM_TABLES and waits for the change).
- *                  - what the disc didn't draw costs its table only: POLY_64's list as distorted sprites, and with
- *                    user clipping on, ends with SKIP_16's (vdp1.h);
  *                  - ENDR (4.5, p. 51), written by the program once COPR reaches a polygon's table, stops the drawing
  *                    there: later polygons aren't drawn, no draw end, CEF at 0, COPR kept, no resume in the next field
  *                    (#429). Its control, the same list with no ENDR, draws every polygon;
  *                  - a state saved in a drawing that has walked more than 4000 tables loads and goes on as the run that
  *                    didn't stop (#455).
- *                  The control: the same test on a native that charges no time (65670194's) fails 36 checks: 34 of
- *                  the 35 cases compared (LOCAL_16 passes, 0 against the console's 0) and the ten polygons' two (they
- *                  end in their field); the self-linked list and the two untimed lists pass (no time either way).
- *    Version:      0.3.0
+ *                  The control: the same test on the native before #524 (4f81978d), which charged only #428's parts:
+ *                  it fails 56 of the checks (POLY_32 of the first disc, 55 of the second's 66 compared) and passes the
+ *                  rest.
+ *    Version:      0.4.0
  *    Created:      03-12-2026
- *    Modified:     09-12-2026
+ *    Modified:     18-12-2026 (#524: the second disc's 72 cases)
  *    Author:       Sebastian Toyos
  */
 #include "machine/machine.h"
+
+// The second disc's cases are its own table, the one its program is built from (#524).
+#define VT_PARTS	1
+#include "../../../sdk/tests/vdp1_timing/vdp1_timing_test.h"
 
 #include <cstdint>
 #include <cstdio>
@@ -118,14 +120,14 @@ namespace
 	// and 0000H to ENDR; then the loop: read IST, count, store the count, until bit 13; then the mark, ENDR if asked
 	// for after the end, and a jump to itself. MOV.L @(disp,PC) reads (PC & ~3) + 4 + disp * 4 (table 2.12's note); BT,
 	// BF and BRA go to PC + 4 + disp * 2 (table 2.16).
-	std::vector<uint8_t> romOf(uint32_t fbcr, Endr endr)
+	std::vector<uint8_t> romOf(uint32_t tvmr, uint32_t fbcr, Endr endr)
 	{
 		std::vector<uint8_t> rom(ROM_BYTES, 0);
 		putLong(rom, 0, CODE_AT);
 		putLong(rom, 4, RESET_SP);
 		struct Literal { int reg; uint32_t value; };
 		const std::vector<Literal> literals = {
-			{ 1, TVMR }, { 2, TVMR_NORMAL }, { 8, FBCR }, { 9, fbcr }, { 10, PTMR }, { 11, PTM_ON_WRITE },
+			{ 1, TVMR }, { 2, tvmr }, { 8, FBCR }, { 9, fbcr }, { 10, PTMR }, { 11, PTM_ON_WRITE },
 			{ 3, SCU_IST }, { 4, IST_SPRITE_END }, { 6, COUNT_AT }, { 7, DONE_AT },
 			// COPR holds the table's address / 8 (4.8, p. 55).
 			{ 12, COPR }, { 13, ENDR_TABLE * TABLE_BYTES / 8 }, { 14, ENDR },
@@ -179,7 +181,7 @@ namespace
 	// CMDCOLR +06H, CMDSRCA +08H, CMDSIZE +0AH, the vertices from +0CH (XA, YA, XB, YB, XC, YC, XD, YD), CMDGRDA +1CH.
 	struct Table { uint16_t ctrl, link, pmod, colr, srca, size; int16_t v[8]; uint16_t grda; };
 
-	// The disc's cases (sdk/tests/vdp1_timing/vdp1_timing_test.h), with the console's least cycles and the reads
+	// The first disc's cases (sdk/tests/vdp1_timing/vdp1_timing_test.h), with the console's least cycles and the reads
 	// of its first run (#428's photos, 06-12-2026).
 	enum Kind { SKIP, LOCAL, POLYGON, SPRITE };
 	enum Position { IN, RIGHT, STRADDLE, BELOW, ENTER };
@@ -187,8 +189,7 @@ namespace
 	constexpr uint16_t PMOD_SHADOW = 0x1, PMOD_HALF_LUM = 0x2, PMOD_HALF_TRANS = 0x3, PMOD_GOURAUD = 0x4;
 	struct Case { const char* name; Kind kind; int count; int side; Position position; int colorMode; uint16_t pmod;
 		int64_t consoleLeast; int64_t consoleReads; bool fitted; };
-	// POLY_32 and RIGHT_PC1 are the model's two misses (vdp1.h: 16 cycles a polygon over POLY_32, 3.19 a line under
-	// RIGHT_PC1): printed, not counted.
+	// RIGHT_PC1 is the model's miss here (vdp1.h: 3.2 cycles a line over it): printed, not counted.
 	const Case CASES[] = {
 		{ "SKIP_16", SKIP, 16, 0, IN, 0, PMOD_NONE, 304, 4, true },
 		{ "SKIP_64", SKIP, 64, 0, IN, 0, PMOD_NONE, 1136, 8, true },
@@ -200,7 +201,7 @@ namespace
 		{ "LOCAL_1024", LOCAL, 1024, 0, IN, 0, PMOD_NONE, 16896, 176, true },
 		{ "POLY_8", POLYGON, 16, 8, IN, 0, PMOD_NONE, 4912, 52, true },
 		{ "POLY_16", POLYGON, 16, 16, IN, 0, PMOD_NONE, 10288, 109, true },
-		{ "POLY_32", POLYGON, 16, 32, IN, 0, PMOD_NONE, 26800, 280, false },
+		{ "POLY_32", POLYGON, 16, 32, IN, 0, PMOD_NONE, 26800, 280, true },
 		{ "POLY_64", POLYGON, 16, 64, IN, 0, PMOD_NONE, 91888, 694, true },
 		{ "POLY_128", POLYGON, 16, 128, IN, 0, PMOD_NONE, 340816, 3551, true },
 		{ "SPR64_M0", SPRITE, 16, 64, IN, 0, PMOD_ECD_SPD, 91984, 959, true },
@@ -232,13 +233,145 @@ namespace
 	// below at Y 300, and lines from X -400 into the area.
 	constexpr int IN_X = 8, IN_Y = 8, RIGHT_X = 400, BELOW_Y = 300, ENTER_LEFT_X = -400;
 	// VDP1 VRAM past the tables: the character, the lookup table and the Gouraud table (main.c's offsets).
-	constexpr uint32_t CHAR_OFFSET = 0x40000, LUT_OFFSET = 0x48000, GOURAUD_OFFSET = 0x48100;
+	// They are vdp1_timing_test.h's CHAR_OFFSET, LUT_OFFSET and GOURAUD_OFFSET.
 	constexpr uint16_t CMD_SPRITE = 0x0000, JP_SKIP_NEXT = 0x4000;
-	// A distorted sprite (CMDCTRL 0002H, 7.1, p. 110) and CMDPMOD's user clipping bit (bit 10, p. 79): neither on the disc.
-	constexpr uint16_t CMD_DISTORTED = 0x0002, PMOD_USER_CLIP = 0x0400;
-	constexpr size_t POLY_64_INDEX = 11;
 	constexpr uint16_t POLYGON_COLOR = 0xA108;   // RGB1555(1, 31, 8, 8), main.c's
 	constexpr uint16_t GOURAUD_MIDDLE = 0x4210;   // the four corners at 10H: the colour isn't changed
+
+	// The second disc's characters of transparent dots and with end codes (parts.h, parts.c).
+	constexpr uint32_t CHAR_CLEAR_AT = 0x49000, CHAR_END_AT = 0x4A000;
+	constexpr uint32_t CHAR_END_WORDS = 64 * 64 / 4, CHAR_END_ROW_WORDS = 64 / 4, CHAR_END_WORD = 3;
+	constexpr uint16_t CHAR_FILL = 0x5555, CHAR_END_FILL = 0x55FF;
+	// CMDCTRL's commands (ST-013-R3 7.1, p. 110): a scaled sprite, its zoom point upper left (bits 11-8, 5), a distorted
+	// sprite, a polyline, a line, the user clipping area.
+	constexpr uint16_t CMD_SCALED = 0x0001, ZOOM_UPPER_LEFT = 0x0500, CMD_DISTORTED = 0x0002, CMD_POLYLINE = 0x0005;
+	constexpr uint16_t CMD_LINE = 0x0006, CMD_USER_CLIP = 0x0008;
+	// TVMR's TVM (4.1, p. 36) and FBCR's DIE and DIL (4.2, p. 39).
+	constexpr uint32_t TVM_8 = 0x1, TVM_ROT_16 = 0x2, TVM_ROT_8 = 0x3, FBCR_DIE = 0x8, FBCR_DIL = 0x4;
+
+	// The second disc's table (vdp1_timing_parts.h), and the console's least cycles and first run's reads for each of
+	// its cases, in its order (#524's photos, 18-12-2026; sdk/tests/vdp1_timing.py's PARTS_CONSOLE).
+	struct Part { const char* name; int kind, count, character, side, shape, colorMode; uint16_t pmod; int buffer, window, gap; };
+#define CASE_ENTRY(name, kind, count, character, side, shape, colorMode, pmod, buffer, window, gap) \
+		{ #name, kind, count, character, side, shape, colorMode, static_cast<uint16_t>(pmod), buffer, window, gap },
+	const Part PARTS[VT_CASE_COUNT] = { VT_CASES(CASE_ENTRY) };
+#undef CASE_ENTRY
+	struct Figure { const char* name; int64_t least, reads; };
+	const Figure PARTS_CONSOLE[VT_CASE_COUNT] = {
+		{ "END", 24, 1 },
+		{ "SKIP_16", 304, 4 },
+		{ "POLY_64", 91872, 917 },
+		{ "SPR64_M0", 91968, 918 },
+		{ "SCL_64", 91960, 919 },
+		{ "SCL_32", 76928, 768 },
+		{ "SCL_W32", 152336, 1151 },
+		{ "SCL_H32", 46736, 467 },
+		{ "SCL_W16", 114936, 1147 },
+		{ "SCL_W8", 90272, 901 },
+		{ "SCL_W128", 171192, 1708 },
+		{ "SCL_H128", 182536, 1822 },
+		{ "SCL_128", 340872, 3400 },
+		{ "SCL_ZP32", 76920, 768 },
+		{ "SCL_W32_HS", 52552, 525 },
+		{ "SCL_W16_HS", 82640, 825 },
+		{ "SCL_W8_HS", 59176, 591 },
+		{ "SCL_W16_M1", 115136, 1150 },
+		{ "SCL_W16_M4", 114928, 1147 },
+		{ "SCL_W16_M5", 114936, 1147 },
+		{ "SCL_W8_M5", 90664, 905 },
+		{ "SCL_W8_M5HS", 59480, 595 },
+		{ "SCL_96_48", 99088, 989 },
+		{ "SCL_S16", 11640, 118 },
+		{ "SCL_STRAD", 56568, 565 },
+		{ "SCL_ENTER0", 107712, 1075 },
+		{ "SCL_ENTER1", 594704, 5932 },
+		{ "SCL_GAP64", 152512, 206 },
+		{ "SPR64_SHAD", 557792, 5563 },
+		{ "SPR_STRAD", 56568, 565 },
+		{ "SPR64_TRANS", 91960, 918 },
+		{ "SPR64_ECD0", 91976, 918 },
+		{ "SPR64_END", 46136, 461 },
+		{ "DST_64", 91968, 918 },
+		{ "DST_16", 11640, 117 },
+		{ "DST_W32", 152344, 1520 },
+		{ "DST_SHX", 91760, 916 },
+		{ "DST_SHY", 131488, 1312 },
+		{ "DST_DIAM", 169688, 1282 },
+		{ "POLY_SHX", 91664, 915 },
+		{ "POLY_SHY", 131480, 1312 },
+		{ "POLY_DIAM", 169592, 1693 },
+		{ "LINE_H16", 5728, 59 },
+		{ "LINE_H64", 9432, 64 },
+		{ "LINE_H256", 24280, 244 },
+		{ "LINE_V64", 9448, 95 },
+		{ "LINE_D64", 9440, 95 },
+		{ "LINE_GOUR", 10944, 111 },
+		{ "LINE_OUT", 4120, 42 },
+		{ "PLINE_64", 26480, 265 },
+		{ "UC_ALL", 91872, 917 },
+		{ "UC_LEFT", 58568, 585 },
+		{ "UC_RIGHT", 58568, 585 },
+		{ "UC_FAR", 21768, 218 },
+		{ "UC_LEFT_OUT", 91872, 917 },
+		{ "UC_LEFT_PC1", 58472, 584 },
+		{ "UC_SPR", 91960, 918 },
+		{ "UC_DST", 91968, 918 },
+		{ "POLY64_MON", 557392, 5559 },
+		{ "SPR64_MON", 557792, 5563 },
+		{ "POLY64_8B", 85648, 855 },
+		{ "POLY128_8B", 315808, 3150 },
+		{ "SPR64_8B", 85744, 856 },
+		{ "SCL_W32_8B", 149232, 1489 },
+		{ "DST_64_8B", 85656, 855 },
+		{ "POLY64_R16", 91872, 918 },
+		{ "SPR64_R16", 91960, 918 },
+		{ "POLY64_R8", 85648, 855 },
+		{ "POLY64_DI0", 91864, 917 },
+		{ "SPR64_DI0", 91968, 918 },
+		{ "DST_64_DI0", 91968, 918 },
+		{ "POLY64_DI1", 91864, 917 },
+	};
+	// The model's misses on it (the "//?" of vdp1.h): printed, not counted.
+	const std::vector<std::string> PARTS_NOT_FITTED = { "DST_SHX", "POLY_SHX", "SCL_W8_M5", "SCL_W8_M5HS" };
+	// SKIP_16's place in it; the one before, END, isn't compared: its one read saw CEF already set.
+	constexpr int PART_SKIP_16 = 1;
+
+	// The shapes, as parts.c's _shapes: the vertices A to D, the last dots included.
+	struct Shape { int16_t v[8]; };
+	constexpr Shape rect(int x, int y, int w, int h)
+	{
+		return { { static_cast<int16_t>(x), static_cast<int16_t>(y), static_cast<int16_t>(x + w - 1), static_cast<int16_t>(y),
+			static_cast<int16_t>(x + w - 1), static_cast<int16_t>(y + h - 1), static_cast<int16_t>(x), static_cast<int16_t>(y + h - 1) } };
+	}
+	Shape shapeOf(int shape)
+	{
+		switch(shape)
+		{
+			case VT_SHAPE_64: return rect(8, 8, 64, 64);
+			case VT_SHAPE_32: return rect(8, 8, 32, 32);
+			case VT_SHAPE_16: return rect(8, 8, 16, 16);
+			case VT_SHAPE_128: return rect(8, 8, 128, 128);
+			case VT_SHAPE_W32: return rect(8, 8, 32, 64);
+			case VT_SHAPE_W16: return rect(8, 8, 16, 64);
+			case VT_SHAPE_W8: return rect(8, 8, 8, 64);
+			case VT_SHAPE_W128: return rect(8, 8, 128, 64);
+			case VT_SHAPE_H32: return rect(8, 8, 64, 32);
+			case VT_SHAPE_H128: return rect(8, 8, 64, 128);
+			case VT_SHAPE_96_48: return rect(8, 8, 96, 48);
+			case VT_SHAPE_STRADDLE: return rect(288, 8, 64, 64);
+			case VT_SHAPE_ENTER: return rect(-400, 8, 472, 64);
+			case VT_SHAPE_SHEAR_X: return { { 8, 8, 71, 8, 103, 71, 40, 71 } };
+			case VT_SHAPE_SHEAR_Y: return { { 8, 8, 71, 40, 71, 103, 8, 71 } };
+			case VT_SHAPE_DIAMOND: return { { 72, 8, 135, 71, 72, 134, 9, 71 } };
+			case VT_SHAPE_LINE_16: return { { 8, 8, 23, 8, 0, 0, 0, 0 } };
+			case VT_SHAPE_LINE_64: return { { 8, 8, 71, 8, 0, 0, 0, 0 } };
+			case VT_SHAPE_LINE_256: return { { 8, 8, 263, 8, 0, 0, 0, 0 } };
+			case VT_SHAPE_LINE_V64: return { { 8, 8, 8, 71, 0, 0, 0, 0 } };
+			case VT_SHAPE_LINE_D64: return { { 8, 8, 71, 71, 0, 0, 0, 0 } };
+			case VT_SHAPE_LINE_OUT: return { { 400, 8, 463, 8, 0, 0, 0, 0 } };
+			default: return { { 8, 8, 31, 31, 0, 0, 0, 0 } };   // VT_SHAPE_ZOOM_32
+		}
+	}
 
 	// The screen of user_init and the disc's preamble: the system clipping area and the local coordinates at 0.
 	std::vector<Table> preamble()
@@ -287,6 +420,52 @@ namespace
 		return list;
 	}
 
+	// A case of the second disc, as parts.c makes it: the preamble, the user clipping area if it has one, its commands.
+	std::vector<Table> listOf(const Part& p)
+	{
+		std::vector<Table> list = preamble();
+		if(p.window != VT_WINDOW_NONE)
+		{
+			const int16_t left = p.window == VT_WINDOW_RIGHT ? 40 : p.window == VT_WINDOW_FAR ? 200 : 0;
+			const int16_t right = p.window == VT_WINDOW_LEFT ? 39 : SCREEN_W - 1;
+			list.push_back({ CMD_USER_CLIP, 0, 0, 0, 0, 0, { left, 0, 0, 0, right, SCREEN_H - 1, 0, 0 }, 0 });
+		}
+		Table t = { 0, 0, static_cast<uint16_t>(p.pmod | (p.colorMode << 3)), POLYGON_COLOR, 0, 0, { 0, 0, 0, 0, 0, 0, 0, 0 }, 0 };
+		const Shape shape = shapeOf(p.shape);
+		for(int k = 0; k < 8; k++) t.v[k] = shape.v[k];
+		switch(p.kind)
+		{
+			case VT_KIND_SKIP: t = { static_cast<uint16_t>(CMD_LOCAL | JP_SKIP_NEXT), 0, 0, 0, 0, 0, { 0, 0, 0, 0, 0, 0, 0, 0 }, 0 }; break;
+			case VT_KIND_POLYGON: t.ctrl = CMD_POLYGON; break;
+			case VT_KIND_SPRITE: t.ctrl = CMD_SPRITE; break;
+			case VT_KIND_SCALED: t.ctrl = CMD_SCALED; break;
+			case VT_KIND_ZOOMED: t.ctrl = CMD_SCALED | ZOOM_UPPER_LEFT; break;
+			case VT_KIND_DISTORTED: t.ctrl = CMD_DISTORTED; break;
+			case VT_KIND_LINE: t.ctrl = CMD_LINE; break;
+			case VT_KIND_POLYLINE: t.ctrl = CMD_POLYLINE; break;
+		}
+		if(p.kind >= VT_KIND_SPRITE && p.kind <= VT_KIND_DISTORTED)
+		{
+			t.colr = (p.colorMode == 1) ? static_cast<uint16_t>(LUT_OFFSET >> 3) : 0;
+			t.srca = static_cast<uint16_t>((p.character == VT_CHAR_END ? CHAR_END_AT : p.character == VT_CHAR_CLEAR ? CHAR_CLEAR_AT : CHAR_OFFSET) >> 3);
+			t.size = static_cast<uint16_t>(((p.side / 8) << 8) | p.side);
+		}
+		if((p.pmod & VT_PMOD_GOURAUD) != 0) t.grda = static_cast<uint16_t>(GOURAUD_OFFSET >> 3);
+		for(int k = 0; k < p.count; k++) list.push_back(t);
+		list.push_back({ CMD_END, 0, 0, 0, 0, 0, { 0, 0, 0, 0, 0, 0, 0, 0 }, 0 });
+		return list;
+	}
+
+	uint32_t tvmrOf(const Part& p)
+	{
+		return p.buffer == VT_BUFFER_8 ? TVM_8 : p.buffer == VT_BUFFER_ROT_16 ? TVM_ROT_16 : p.buffer == VT_BUFFER_ROT_8 ? TVM_ROT_8 : TVMR_NORMAL;
+	}
+
+	uint32_t fbcrOf(const Part& p)
+	{
+		return FBCR_NO_CHANGE | (p.buffer == VT_BUFFER_DIE_EVEN ? FBCR_DIE : p.buffer == VT_BUFFER_DIE_ODD ? FBCR_DIE | FBCR_DIL : 0);
+	}
+
 	// Polygons the size of the screen at (0, 0), the last one linked to itself or followed by the draw end.
 	std::vector<Table> polygonsOf(int polygons, int side, bool selfLinked)
 	{
@@ -332,10 +511,10 @@ namespace
 	struct Field { uint32_t count; bool seen; bool ist; uint32_t edsr; int64_t started; int64_t ended; uint32_t copr; };
 
 	// A machine with the program for a BIOS and the list in VDP1 VRAM, the frame buffer cleared.
-	void setUp(const std::vector<Table>& list, uint32_t fbcr, Endr endr)
+	void setUp(const std::vector<Table>& list, uint32_t fbcr, Endr endr, uint32_t tvmr = TVMR_NORMAL)
 	{
 		build();
-		const std::vector<uint8_t> rom = romOf(fbcr, endr);
+		const std::vector<uint8_t> rom = romOf(tvmr, fbcr, endr);
 		applyBios("draw_time.bin", rom.data(), rom.size());
 		for(size_t i = 0; i < bus.vdp1Fb.size(); i++) bus.vdp1Fb[i] = 0;
 		for(size_t t = 0; t < list.size(); t++)
@@ -351,11 +530,14 @@ namespace
 			putWord(bus.vdp1Vram, at + 0x1C, list[t].grda);
 		}
 		for(uint32_t k = 0; k < 4; k++) putWord(bus.vdp1Vram, GOURAUD_OFFSET + 2 * k, GOURAUD_MIDDLE);
+		// SPR64_END's character (parts.c): 64 x 64 dots of 4 bits, the end code at dots 14 and 15 of each line.
+		for(uint32_t k = 0; k < CHAR_END_WORDS; k++)
+			putWord(bus.vdp1Vram, CHAR_END_AT + 2 * k, (k % CHAR_END_ROW_WORDS == CHAR_END_WORD) ? CHAR_END_FILL : CHAR_FILL);
 	}
 
-	std::vector<Field> run(const std::vector<Table>& list, uint32_t fbcr, int frames, Endr endr = Endr::NEVER)
+	std::vector<Field> run(const std::vector<Table>& list, uint32_t fbcr, int frames, Endr endr = Endr::NEVER, uint32_t tvmr = TVMR_NORMAL)
 	{
-		setUp(list, fbcr, endr);
+		setUp(list, fbcr, endr, tvmr);
 		std::vector<Field> fields;
 		for(int f = 0; f < frames; f++)
 		{
@@ -490,24 +672,25 @@ int main()
 		check(std::llabs(native - console) <= tolerance, what);
 	}
 
-	// What the disc didn't draw costs its table only until the console times it (vdp1.h, #524): POLY_64's list with its polygons made distorted sprites,
-	// and with user clipping on, ends when SKIP_16's does (16 tables each), within the cycle the fraction rounds.
+	// The second disc's, the same way against its own SKIP_16 (#524).
+	const Figure& skip = PARTS_CONSOLE[PART_SKIP_16];
+	for(int k = PART_SKIP_16 + 1; k < VT_CASE_COUNT; k++)
 	{
-		const Case& poly64 = CASES[POLY_64_INDEX];
-		std::vector<Table> distorted = listOf(poly64), clipped = listOf(poly64);
-		for(Table& t : distorted)
-			if(t.ctrl == CMD_POLYGON) { t.ctrl = CMD_DISTORTED; t.srca = static_cast<uint16_t>(CHAR_OFFSET >> 3); t.size = static_cast<uint16_t>(((poly64.side / 8) << 8) | poly64.side); t.pmod = PMOD_ECD_SPD; }
-		for(Table& t : clipped)
-			if(t.ctrl == CMD_POLYGON) t.pmod = PMOD_USER_CLIP;
-		const struct { const char* name; const std::vector<Table>& list; } untimed[] = {
-			{ "POLY_64 as distorted sprites", distorted }, { "POLY_64 with user clipping on", clipped } };
-		for(const auto& u : untimed)
-		{
-			const std::vector<Field> f = run(u.list, FBCR_NO_CHANGE, FRAMES_CASE);
-			const int64_t time = f.back().ended - f.back().started;
-			check(f.back().ended >= 0 && std::llabs(time - anchorTime) <= 1, std::string(u.name) + ": " + std::to_string(time) +
-				" cycles, SKIP_16's " + std::to_string(anchorTime) + ": its tables only");
-		}
+		const Part& p = PARTS[k];
+		const Figure& figure = PARTS_CONSOLE[k];
+		if(std::string(p.name) != figure.name) { check(false, std::string("the console's figures out of the table's order: ") + p.name + ", " + figure.name); continue; }
+		const std::vector<Field> f = run(listOf(p), fbcrOf(p), FRAMES_CASE, Endr::NEVER, tvmrOf(p));
+		const Field& last = f.back();
+		if(last.ended < 0) { check(false, std::string(p.name) + ": no draw end in " + std::to_string(FRAMES_CASE) + " fields"); continue; }
+		const int64_t native = (last.ended - last.started) - anchorTime;
+		const int64_t console = figure.least - skip.least;
+		const int64_t tolerance = figure.least / figure.reads + skip.least / skip.reads;
+		const std::string what = std::string(p.name) + ": " + std::to_string(native) + " cycles over SKIP_16, the console's " +
+			std::to_string(console) + " (within " + std::to_string(tolerance) + ")";
+		bool fitted = true;
+		for(const std::string& miss : PARTS_NOT_FITTED) if(miss == p.name) fitted = false;
+		if(!fitted) { std::printf("not fitted (vdp1.h) %s, off by %lld\n", what.c_str(), static_cast<long long>(native - console)); continue; }
+		check(std::llabs(native - console) <= tolerance, what);
 	}
 
 	// Ten polygons the size of the screen in 1-cycle mode, each about 91,000 cycles (224 lines of 320 dots inside, 96
