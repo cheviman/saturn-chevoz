@@ -97,6 +97,7 @@ def check_build(emu, build):
 				copy = os.path.normcase(os.path.normpath(copy_path))
 				if original in sources[target]:
 					bad.append(f"{target} compiles {name}/{rel} from the submodule, not its patched copy")
+					continue
 				if copy not in sources[target]:
 					print(f"patches_clean: {target} doesn't compile {name}/{rel} on this platform: not judged")
 					continue
