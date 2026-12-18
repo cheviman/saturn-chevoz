@@ -847,7 +847,7 @@ if(CHEVOZ_WINDOW)
 	add_executable(chevoz WIN32 src/app/main.cpp src/app/core_thread.cpp src/app/present.cpp src/app/pad_input.cpp
 	src/app/ui_theme.cpp src/app/ui_user.cpp src/app/ui_settings.cpp src/app/settings.cpp src/app/player_settings.cpp
 	src/app/state_slots.cpp src/app/log_file.cpp src/app/texture_cache.cpp src/app/library.cpp src/app/covers.cpp
-	src/app/pictures.cpp src/app/ui_gallery.cpp $<TARGET_OBJECTS:chevoz_stb_image> ${FONTS_CPP})
+	src/app/pictures.cpp src/app/ui_gallery.cpp src/app/gpu_watch.cpp $<TARGET_OBJECTS:chevoz_stb_image> ${FONTS_CPP})
 	target_include_directories(chevoz PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../tools/third_party/stb)
 	target_link_libraries(chevoz PRIVATE chevoz_machine chevoz_imgui)
 	if(CHEVOZ_DEV_LAYER)

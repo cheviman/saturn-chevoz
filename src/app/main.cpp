@@ -3,9 +3,10 @@
  *    Description:  chevoz, the native emulator with a window (#261): SDL3 for the window, audio, gamepads and file
  *                  dialogs, SDL_GPU to present, Dear ImGui for the menus; the machine runs on its own thread. The
  *                  gallery (#263) is the first screen once a library folder is chosen.
- *    Version:      0.4.5
+ *    Version:      0.4.6
  *    Created:      29-11-2026
- *    Modified:     17-12-2026 (0.4.5: the window opens without sound when SDL's audio can't start, #866),
+ *    Modified:     18-12-2026 (0.4.6: a lost GPU device ends the window with a message, not a crash, #887),
+ *                  17-12-2026 (0.4.5: the window opens without sound when SDL's audio can't start, #866),
  *                  16-12-2026 (0.4.4: a port's 3D pad or Arcade Racer, and port 2 plugged only with a pad, #684),
  *                  15-12-2026 (0.4.3: Metal on MTLGPUFamilyMac1 GPUs, #817), 14-12-2026
  *    Author:       Sebastian Toyos
@@ -15,6 +16,7 @@
 #include "app/bios_check.h"
 #include "app/core_thread.h"
 #include "app/covers.h"
+#include "app/gpu_watch.h"
 #include "app/icons.h"
 #include "app/library.h"
 #include "app/pad_input.h"
@@ -81,6 +83,8 @@
 #define PAD_AXIS_THRESHOLD 16384
 // The Saturn's two control ports.
 #define PAD_PORTS          2
+// The exit code of a window that could not go on: no GPU device at the start, or the device lost (#887).
+#define EXIT_GPU_FAILED    1
 
 namespace saturn
 {
@@ -137,6 +141,10 @@ namespace app
 #if CHEVOZ_DEV_LAYER
 			"  --pad-script <file>: a virtual pad plays the file's lines (main.cpp, PadScript); <file>.log says what\n"
 			"    the gallery showed\n"
+			"  --lose-gpu <n>:<when>: the Direct3D 12 device is removed in the interface's frame n (1: the first), a probe\n"
+			"    of what chevoz does on a lost device (#887). <when>: start, before the frame's command buffer; draw,\n"
+			"    once it has its swapchain texture, before chevoz asks the device; late, after it asked, before anything\n"
+			"    draws (the window the question leaves)\n"
 #endif
 			, program, program);
 	}
@@ -239,7 +247,20 @@ namespace app
 		std::string padScript;
 		std::string loadState;   // the window's first run starts from it (#366)
 		bool rateLog = false;    // --rate-log (#366)
+		long long loseGpuAt = 0; // --lose-gpu (#887): the interface frame the device is removed in; 0, never
+		std::string loseGpuWhen; // --lose-gpu's start, draw or late
 	};
+
+#if CHEVOZ_DEV_LAYER
+	// --lose-gpu's probe (#887): the device removed at the point of the frame `when` names.
+	static void loseGpuProbe(const Options& options, GpuWatch& watch, uint64_t uiFrame, const char* when)
+	{
+		if(options.loseGpuAt <= 0 || uiFrame != (uint64_t)options.loseGpuAt || options.loseGpuWhen != when) return;
+		std::string why;
+		if(watch.remove(why)) std::clog << "chevoz: --lose-gpu: the device was removed in frame " << uiFrame << ", " << when << std::endl;
+		else std::fprintf(stderr, "chevoz: --lose-gpu: %s\n", why.c_str());
+	}
+#endif
 
 	// The game being played from the gallery: its key, for the time played and its last frame (#263).
 	struct Playing
@@ -718,8 +739,14 @@ namespace app
 		if(!device || !SDL_ClaimWindowForGPUDevice(device, window))
 		{
 			std::fprintf(stderr, "chevoz: no GPU device: %s\n", SDL_GetError());
-			return 1;
+			return EXIT_GPU_FAILED;
 		}
+		// The device-lost question (#887), where it can be asked: Direct3D 12. Elsewhere the loss is seen when an SDL call
+		// fails.
+		GpuWatch watch;
+		std::string watchWhy;
+		if(watch.attach(device, watchWhy)) std::clog << "chevoz: the GPU device is asked whether it was lost before every frame" << std::endl;
+		else std::clog << "chevoz: the GPU device can't be asked whether it was lost: " << watchWhy << std::endl;
 		bool vsync = app.present.vsync;
 		SDL_SetGPUSwapchainParameters(device, window, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, presentMode(device, window, vsync));
 		SDL_ShowWindow(window);
@@ -804,6 +831,9 @@ namespace app
 
 			bool done = false;
 			const char* endedBy = "a quit asked for (the menu, the script or the hash run's end)";
+			// The GPU device lost (#887), and why: SDL's error or the removal reason the device gives.
+			bool gpuLost = false;
+			std::string gpuError;
 			while(!done)
 			{
 				SDL_Event event;
@@ -1117,16 +1147,54 @@ namespace app
 				}
 
 				ImDrawData* draw = ImGui::GetDrawData();
+#if CHEVOZ_DEV_LAYER
+				loseGpuProbe(options, watch, uiFrame, "start");
+#endif
+				// A lost device (#887). SDL 3.4.20 draws on with what it could not make: its uniform push and blit
+				// dereference the uniform buffer its pool could not create (D3D12_INTERNAL_PushUniformData: the Sandbox's
+				// crash at the first present), and Dear ImGui's SDL_GPU backend copies into a transfer buffer it could
+				// not create (ImGui_ImplSDLGPU3_UpdateTexture). SDL won't change that: a lost device "is not intended to
+				// be recoverable" (libsdl-org/SDL#16260, closed). So the device is asked (GpuWatch) once the frame has a
+				// command buffer and again before it draws, and nothing reaches SDL's drawing on a lost one. Besides, a
+				// command buffer, a swapchain texture or a submit that fails is taken as the loss: these three fail only
+				// on an error, a minimised or busy window gives no texture and true (SDL_gpu.h,
+				// SDL_WaitAndAcquireGPUSwapchainTexture). chevoz makes no new device: the window ends and says why.
 				SDL_GPUCommandBuffer* cmd = SDL_AcquireGPUCommandBuffer(device);
-				if(!cmd) continue;
+				if(!cmd)
+				{
+					gpuLost = true;
+					gpuError = SDL_GetError();
+					break;
+				}
+				if(watch.lost(gpuError))
+				{
+					gpuLost = true;
+					SDL_CancelGPUCommandBuffer(cmd);
+					break;
+				}
 				if(core.started() && core.takeFrame(frame)) presenter.upload(cmd, frame);   // a stopped run keeps its last frame
 				pictures.upload(cmd);
 				thumbs.flush(cmd);   // the States tab's thumbnails, before any render pass as the frame's
 				SDL_GPUTexture* swapchain = nullptr;
 				Uint32 width = 0, height = 0;
-				SDL_WaitAndAcquireGPUSwapchainTexture(cmd, window, &swapchain, &width, &height);
-				if(swapchain && draw->DisplaySize.x > 0.0f && draw->DisplaySize.y > 0.0f)
+				if(!SDL_WaitAndAcquireGPUSwapchainTexture(cmd, window, &swapchain, &width, &height))
 				{
+					gpuLost = true;
+					gpuError = SDL_GetError();
+					SDL_CancelGPUCommandBuffer(cmd);
+					break;
+				}
+#if CHEVOZ_DEV_LAYER
+				loseGpuProbe(options, watch, uiFrame, "draw");
+#endif
+				if(watch.lost(gpuError)) gpuLost = true;
+				else if(swapchain && draw->DisplaySize.x > 0.0f && draw->DisplaySize.y > 0.0f)
+				{
+					// //? A device lost after the question and before SDL's own calls below still crashes inside SDL
+					// (forced with --lose-gpu <n>:late); SDL won't guard it (libsdl-org/SDL#16260).
+#if CHEVOZ_DEV_LAYER
+					loseGpuProbe(options, watch, uiFrame, "late");
+#endif
 					// The frame first, under the interface. The GPU only scales the frame the machine composed: the
 					// frame hash is taken before it (docs/decisions.md, #261). In a game the bar floats over the
 					// picture, so nothing is kept for it at the top.
@@ -1141,7 +1209,22 @@ namespace app
 					ImGui_ImplSDLGPU3_RenderDrawData(draw, cmd, pass);
 					SDL_EndGPURenderPass(pass);
 				}
-				SDL_SubmitGPUCommandBuffer(cmd);
+				// Submitted even when the device was found lost: a command buffer with a swapchain texture can't be
+				// cancelled (SDL_gpu.h, SDL_CancelGPUCommandBuffer).
+				if(!SDL_SubmitGPUCommandBuffer(cmd) && !gpuLost)
+				{
+					gpuLost = true;
+					gpuError = SDL_GetError();
+				}
+				if(gpuLost) break;
+			}
+			if(gpuLost)
+			{
+				if(gpuError.empty()) gpuError = "SDL gave no error";
+				std::fprintf(stderr, "chevoz: the GPU device was lost: %s\n", gpuError.c_str());
+				app.log.write("chevoz: the GPU device was lost: " + gpuError);
+				endedBy = "the GPU device lost";
+				exitCode = EXIT_GPU_FAILED;
 			}
 
 			core.stop();
@@ -1172,6 +1255,7 @@ namespace app
 		ImGui::DestroyContext();
 		if(sound) SDL_DestroyAudioStream(sound);
 		SDL_ReleaseWindowFromGPUDevice(device, window);
+		watch.release();
 		SDL_DestroyGPUDevice(device);
 		SDL_DestroyWindow(window);
 		SDL_SetLogOutputFunction(SDL_GetDefaultLogOutputFunction(), nullptr);
@@ -1205,6 +1289,14 @@ int main(int argc, char** argv)
 		else if(arg == "--rate-log") options.rateLog = true;
 #if CHEVOZ_DEV_LAYER
 		else if(arg == "--pad-script" && hasValue) options.padScript = argv[++i];
+		else if(arg == "--lose-gpu" && hasValue)
+		{
+			const std::string value = argv[++i];
+			const size_t colon = value.find(':');
+			options.loseGpuAt = std::atoll(value.substr(0, colon).c_str());
+			options.loseGpuWhen = colon == std::string::npos ? std::string() : value.substr(colon + 1);
+			if(options.loseGpuAt <= 0 || (options.loseGpuWhen != "start" && options.loseGpuWhen != "draw" && options.loseGpuWhen != "late")) { usage(argv[0]); return 2; }
+		}
 #endif
 		else if(arg == "--dev")
 		{
