@@ -110,6 +110,8 @@ Not GPL: BSD-3, compatible with distribution inside a GPL program, as are the co
   - **miniz 3.1.1** (deflate, in place of zlib): MIT.
   - **dr_flac** (David Reid, in `include/dr_libs`): public domain or MIT-0.
   - **zstd 1.5.7** (Meta): BSD (dual BSD / GPLv2).
+  - The copies of miniz and zstd in libchdr's `deps/` carry no licence file: theirs, from each one's upstream tag,
+    are in `third_party/licenses/libchdr/deps/` (#877), and the package ships them.
 
 ## Sega-Saturn-CDB-Emulator — the CD block's SH-1 board (#464)
 
