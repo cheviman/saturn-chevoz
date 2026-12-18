@@ -2,9 +2,9 @@
  *    Name:         app.h
  *    Description:  What chevoz's window shares between its main loop and its interface layers (#261): the running
  *                  machine, the presentation settings and the requests the menus make of the main loop.
- *    Version:      0.2.2
+ *    Version:      0.2.3
  *    Created:      29-11-2026
- *    Modified:     16-12-2026 (0.2.2: each port's pad state, the 3D pad's mode, #684)
+ *    Modified:     18-12-2026 (0.2.3: gpuAdapter, the adapter in use, #887), 16-12-2026 (0.2.2: each port's pad state, the 3D pad's mode, #684)
  *    Author:       Sebastian Toyos
  */
 #pragma once
@@ -51,6 +51,9 @@ namespace app
 		int aspect = ASPECT_TV;
 		int windowScale = 0;         // the window's size as a multiple of 320x240 points; 0 keeps the user's
 		std::string gpuBackend;      // SDL_GPU's driver name ("direct3d12", "vulkan", "metal"); empty: SDL's choice
+		// Windows (#887): "auto", the GPU, and Direct3D 12's software adapter (WARP) when the GPU's device is lost before
+		// the window's first frame is done; "hardware", the GPU only; "warp", the software adapter only.
+		std::string gpuAdapter = "auto";
 	};
 
 	// What a menu asks of the main loop, done there after the interface is drawn: the file dialogs and the
@@ -121,6 +124,7 @@ namespace app
 		bool slotsStale = true;
 		int slotSelected = 0;
 		class TextureCache* thumbs = nullptr;
+		std::string gpuInUse;           // the window's GPU device: its driver and adapter (#887), for Settings > Video
 		// The gallery's library and its covers (#263), the window's: the Settings page's Library section changes them.
 		class Library* library = nullptr;
 		class Covers* covers = nullptr;

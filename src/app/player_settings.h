@@ -2,9 +2,9 @@
  *    Name:         player_settings.h
  *    Description:  The player's settings by name (#264): the keys of settings.ini and what each one sets in the
  *                  application. The Settings page (ui_settings.cpp) draws their rows.
- *    Version:      0.2.0
+ *    Version:      0.2.1
  *    Created:      29-11-2026
- *    Modified:     29-11-2026
+ *    Modified:     18-12-2026 (0.2.1: video.gpu_adapter, #887), 29-11-2026
  *    Author:       Sebastian Toyos
  */
 #pragma once
@@ -26,6 +26,7 @@ namespace app
 	const char* const KEY_FILTER = "video.filter";                // nearest / linear
 	const char* const KEY_VSYNC = "video.vsync";                  // true / false
 	const char* const KEY_GPU_BACKEND = "video.gpu_backend";      // auto / direct3d12 / vulkan / metal (at the next start)
+	const char* const KEY_GPU_ADAPTER = "video.gpu_adapter";      // auto / hardware / warp: Direct3D 12's adapter (#887, at the next start)
 	const char* const KEY_AUDIO_DEVICE = "audio.device";          // a playback device's name; empty: the default
 	const char* const KEY_VOLUME = "audio.volume";                // 0-100
 	const char* const KEY_LATENCY = "audio.latency_frames";       // 1-8 frames queued ahead

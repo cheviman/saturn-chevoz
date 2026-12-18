@@ -3,9 +3,10 @@
  *    Description:  chevoz, the native emulator with a window (#261): SDL3 for the window, audio, gamepads and file
  *                  dialogs, SDL_GPU to present, Dear ImGui for the menus; the machine runs on its own thread. The
  *                  gallery (#263) is the first screen once a library folder is chosen.
- *    Version:      0.4.6
+ *    Version:      0.4.7
  *    Created:      29-11-2026
- *    Modified:     18-12-2026 (0.4.6: a lost GPU device ends the window with a message, not a crash, #887),
+ *    Modified:     18-12-2026 (0.4.7: Direct3D 12's software adapter, WARP, on request or when the GPU fails before the
+ *                  first frame, #887; 0.4.6: a lost GPU device ends the window with a message, not a crash, #887),
  *                  17-12-2026 (0.4.5: the window opens without sound when SDL's audio can't start, #866),
  *                  16-12-2026 (0.4.4: a port's 3D pad or Arcade Racer, and port 2 plugged only with a pad, #684),
  *                  15-12-2026 (0.4.3: Metal on MTLGPUFamilyMac1 GPUs, #817), 14-12-2026
@@ -85,6 +86,9 @@
 #define PAD_PORTS          2
 // The exit code of a window that could not go on: no GPU device at the start, or the device lost (#887).
 #define EXIT_GPU_FAILED    1
+// chevoz's SDL patch (third_party/patches/SDL/0001-d3d12-warp-adapter.patch, #887): a boolean create property that makes
+// SDL_GPU's Direct3D 12 backend take the software adapter (WARP). SDL itself has no way to choose the adapter.
+#define CHEVOZ_PROP_GPU_DEVICE_CREATE_D3D12_WARP_BOOLEAN "chevoz.gpu.device.create.d3d12.warp"
 
 namespace saturn
 {
@@ -130,6 +134,9 @@ namespace app
 			"    backup memories, and neither without --data\n"
 			"  --dev: the development layer's panels from the start\n"
 			"  --rate-log: a line a second with the frame, the rate and the audio queued ahead (#366)\n"
+			"  --gpu-adapter <auto|hardware|warp>: Direct3D 12's adapter for this run, over Settings > Video (#887): auto, the\n"
+			"    GPU, and Windows' software renderer (WARP) when the GPU fails before the first frame; hardware, the GPU only;\n"
+			"    warp, the software renderer only\n"
 			"  --load-state without --frames: the window's first game starts from the state\n"
 			"  --frames, --frame-hashes: no window; run n frames as fast as the machine goes and write each frame as\n"
 			"    \"<frame> <FNV-1a 32 of the RGBA, 8 hex digits> <width>x<height>\", chevoz_headless --frame-hashes's line.\n"
@@ -154,7 +161,8 @@ namespace app
 	// (Macmini7,1, Intel Iris, "Metal GPUFamily macOS 1") got "Device does not meet the hardware requirements for
 	// SDL_GPU Metal" and no window (15-12-2026, #817). SDL_gpu.h allows Mac1 if the program writes no sRGB texture, and
 	// chevoz writes none: its textures are R8G8B8A8_UNORM and its swapchain SDL_GPU_SWAPCHAINCOMPOSITION_SDR.
-	static SDL_GPUDevice* createGpuDevice(SDL_GPUShaderFormat formats, const char* backend)
+	// With `warp`, Direct3D 12's software adapter (chevoz's SDL patch, #887); `backend` is then direct3d12.
+	static SDL_GPUDevice* createGpuDevice(SDL_GPUShaderFormat formats, const char* backend, bool warp)
 	{
 		const SDL_PropertiesID props = SDL_CreateProperties();
 		SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_DEBUGMODE_BOOLEAN, false);
@@ -164,9 +172,17 @@ namespace app
 		SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_METALLIB_BOOLEAN, (formats & SDL_GPU_SHADERFORMAT_METALLIB) != 0);
 		SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_METAL_ALLOW_MACFAMILY1_BOOLEAN, true);
 		if(backend) SDL_SetStringProperty(props, SDL_PROP_GPU_DEVICE_CREATE_NAME_STRING, backend);
+		SDL_SetBooleanProperty(props, CHEVOZ_PROP_GPU_DEVICE_CREATE_D3D12_WARP_BOOLEAN, warp);
 		SDL_GPUDevice* device = SDL_CreateGPUDeviceWithProperties(props);
 		SDL_DestroyProperties(props);
 		return device;
+	}
+
+	// The device's driver and adapter, as the log and Settings > Video say them (#887).
+	static std::string gpuInUse(SDL_GPUDevice* device)
+	{
+		const char* name = SDL_GetStringProperty(SDL_GetGPUDeviceProperties(device), SDL_PROP_GPU_DEVICE_NAME_STRING, nullptr);
+		return std::string(SDL_GetGPUDeviceDriver(device)) + ", " + (name ? name : "an adapter with no name");
 	}
 
 	// The frame hashes of a capped run, one line a frame, as chevoz_headless --frame-hashes writes them.
@@ -249,6 +265,7 @@ namespace app
 		bool rateLog = false;    // --rate-log (#366)
 		long long loseGpuAt = 0; // --lose-gpu (#887): the interface frame the device is removed in; 0, never
 		std::string loseGpuWhen; // --lose-gpu's start, draw or late
+		std::string gpuAdapter;  // --gpu-adapter (#887): auto, hardware or warp over the setting; empty, the setting's
 	};
 
 #if CHEVOZ_DEV_LAYER
@@ -732,10 +749,32 @@ namespace app
 		// The backend the player chose (Settings, Video), or SDL's choice when it has none or it can't be made.
 		const SDL_GPUShaderFormat formats = SDL_GPU_SHADERFORMAT_SPIRV | SDL_GPU_SHADERFORMAT_DXIL
 			| SDL_GPU_SHADERFORMAT_MSL | SDL_GPU_SHADERFORMAT_METALLIB;
-		SDL_GPUDevice* device = app.present.gpuBackend.empty() ? nullptr : createGpuDevice(formats, app.present.gpuBackend.c_str());
-		if(!device && !app.present.gpuBackend.empty()) std::clog << "chevoz: no " << app.present.gpuBackend << " device, SDL chooses" << std::endl;
-		if(!device) device = createGpuDevice(formats, nullptr);
-		if(device) std::clog << "chevoz: GPU " << SDL_GetGPUDeviceDriver(device) << std::endl;
+		// Direct3D 12's adapter (#887): the command line's, or Settings > Video's. WARP is Direct3D 12's, so it takes
+		// that backend whatever the backend setting says; elsewhere than Windows there is no WARP and no fallback.
+		const std::string adapterChoice = options.gpuAdapter.empty() ? app.present.gpuAdapter : options.gpuAdapter;
+#ifdef _WIN32
+		bool onWarp = adapterChoice == "warp";
+		const bool warpFallback = adapterChoice != "hardware" && adapterChoice != "warp";
+#else
+		bool onWarp = false;
+		const bool warpFallback = false;
+		if(adapterChoice == "warp") std::clog << "chevoz: --gpu-adapter warp is Direct3D 12's, Windows only: the GPU runs" << std::endl;
+#endif
+		SDL_GPUDevice* device = nullptr;
+		if(onWarp) device = createGpuDevice(formats, "direct3d12", true);
+		else if(!app.present.gpuBackend.empty()) device = createGpuDevice(formats, app.present.gpuBackend.c_str(), false);
+		if(!device && (onWarp || !app.present.gpuBackend.empty()))
+			std::clog << "chevoz: no " << (onWarp ? std::string("direct3d12 software (WARP)") : app.present.gpuBackend) << " device, SDL chooses" << std::endl;
+		if(!device)
+		{
+			onWarp = false;
+			device = createGpuDevice(formats, nullptr, false);
+		}
+		if(device)
+		{
+			app.gpuInUse = gpuInUse(device);
+			std::clog << "chevoz: GPU " << app.gpuInUse << std::endl;
+		}
 		if(!device || !SDL_ClaimWindowForGPUDevice(device, window))
 		{
 			std::fprintf(stderr, "chevoz: no GPU device: %s\n", SDL_GetError());
@@ -834,6 +873,84 @@ namespace app
 			// The GPU device lost (#887), and why: SDL's error or the removal reason the device gives.
 			bool gpuLost = false;
 			std::string gpuError;
+			// Until the window's first frame is done on the GPU (#887): a device lost by then is replaced by one on
+			// Direct3D 12's software adapter (WARP), when the adapter setting allows it. Windows Sandbox's
+			// paravirtualized GPU is lost there: "Could not create buffer! 0x887A0006" (DXGI_ERROR_DEVICE_HUNG) at the
+			// first frame, seen with the diag build of 18-12-2026. A device lost later ends the window as before.
+			bool firstFramePending = true;
+			// The window's device made again on WARP: what was made on the lost device is released there and made
+			// again on the new one (the frame, the gallery's pictures, the States tab's thumbnails, Dear ImGui's
+			// textures). False with gpuError extended when it can't be, and then the window ends as for any loss.
+			auto moveToWarp = [&]() -> bool
+			{
+				const std::string lostOne = app.gpuInUse;
+				// Everything of the lost device goes first. SDL makes a Direct3D 12 device only after checking the first
+				// adapter's (D3D12_PrepareDriver), and Direct3D 12 hands back the lost device for that adapter while any
+				// reference to it lives: with the old device still up, SDL said "SDL_HINT_GPU_DRIVER direct3d12
+				// unsupported!" (measured with --lose-gpu 1:start, 18-12-2026).
+				SDL_WaitForGPUIdle(device);
+				ImGui_ImplSDLGPU3_Shutdown();
+				presenter.moveTo(nullptr);
+				thumbs.moveTo(nullptr);
+				pictures.moveTo(nullptr);
+				SDL_ReleaseWindowFromGPUDevice(device, window);
+				watch.release();
+				SDL_DestroyGPUDevice(device);
+				device = createGpuDevice(formats, "direct3d12", true);
+				if(!device)
+				{
+					app.gpuInUse.clear();
+					gpuError += "; no software (WARP) device either: " + std::string(SDL_GetError());
+					return false;
+				}
+				onWarp = true;
+				app.gpuInUse = gpuInUse(device);
+				presenter.moveTo(device);
+				thumbs.moveTo(device);
+				pictures.moveTo(device);
+				app.slotsStale = true;   // the States tab sets its thumbnails again
+				// A window takes one swapchain, and the lost device's can outlive it: a present queued on the lost device
+				// kept it, and DXGI refused the software device's ("Could not create swapchain! ... 0x80070005",
+				// --lose-gpu 1:draw in the gallery, 5 runs of 5). Then the window is made again, as it was, and the old
+				// one goes with the swapchain it keeps.
+				if(!SDL_ClaimWindowForGPUDevice(device, window))
+				{
+					const std::string refused = SDL_GetError();
+					int x = 0, y = 0, w = 0, h = 0;
+					SDL_GetWindowPosition(window, &x, &y);
+					SDL_GetWindowSize(window, &w, &h);
+					SDL_Window* fresh = SDL_CreateWindow("chevoz", w, h, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+					if(!fresh || !SDL_ClaimWindowForGPUDevice(device, fresh))
+					{
+						gpuError += "; the software (WARP) device can't take the window (" + refused + ") nor a new one: " + SDL_GetError();
+						if(fresh) SDL_DestroyWindow(fresh);
+						return false;
+					}
+					SDL_SetWindowPosition(fresh, x, y);
+					if(app.present.fullscreen) SDL_SetWindowFullscreen(fresh, true);
+					ImGui_ImplSDL3_Shutdown();
+					ImGui_ImplSDL3_InitForSDLGPU(fresh);
+					SDL_ShowWindow(fresh);
+					SDL_DestroyWindow(window);
+					window = fresh;
+					app.window = fresh;
+					std::clog << "chevoz: the software device took a new window: the old one kept the lost device's swapchain (" << refused << ")" << std::endl;
+				}
+				SDL_SetGPUSwapchainParameters(device, window, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, presentMode(device, window, vsync));
+				init.Device = device;
+				init.ColorTargetFormat = SDL_GetGPUSwapchainTextureFormat(device, window);
+				ImGui_ImplSDLGPU3_Init(&init);
+				std::string why;
+				if(watch.attach(device, why)) std::clog << "chevoz: the software device is asked whether it was lost before every frame" << std::endl;
+				else std::clog << "chevoz: the software device can't be asked whether it was lost: " << why << std::endl;
+				const std::string line = "chevoz: the GPU device (" + lostOne + ") was lost before the first frame was done (" +
+					gpuError + "); the window goes on with " + app.gpuInUse;
+				std::clog << line << std::endl;
+				app.log.write(line);
+				app.notice = "The GPU (" + lostOne + ") failed at the start: chevoz runs on Windows' software renderer (WARP), "
+					"slower. Settings > Video > GPU adapter chooses.";
+				return true;
+			};
 			while(!done)
 			{
 				SDL_Event event;
@@ -1158,65 +1275,91 @@ namespace app
 				// command buffer and again before it draws, and nothing reaches SDL's drawing on a lost one. Besides, a
 				// command buffer, a swapchain texture or a submit that fails is taken as the loss: these three fail only
 				// on an error, a minimised or busy window gives no texture and true (SDL_gpu.h,
-				// SDL_WaitAndAcquireGPUSwapchainTexture). chevoz makes no new device: the window ends and says why.
-				SDL_GPUCommandBuffer* cmd = SDL_AcquireGPUCommandBuffer(device);
-				if(!cmd)
+				// SDL_WaitAndAcquireGPUSwapchainTexture). A device lost before the first frame is done is replaced by a
+				// software one (moveToWarp); a later loss ends the window, which says why.
+				// The frame's GPU part: a lost device leaves it (break) with gpuLost set.
+				do
 				{
-					gpuLost = true;
-					gpuError = SDL_GetError();
-					break;
-				}
-				if(watch.lost(gpuError))
-				{
-					gpuLost = true;
-					SDL_CancelGPUCommandBuffer(cmd);
-					break;
-				}
-				if(core.started() && core.takeFrame(frame)) presenter.upload(cmd, frame);   // a stopped run keeps its last frame
-				pictures.upload(cmd);
-				thumbs.flush(cmd);   // the States tab's thumbnails, before any render pass as the frame's
-				SDL_GPUTexture* swapchain = nullptr;
-				Uint32 width = 0, height = 0;
-				if(!SDL_WaitAndAcquireGPUSwapchainTexture(cmd, window, &swapchain, &width, &height))
-				{
-					gpuLost = true;
-					gpuError = SDL_GetError();
-					SDL_CancelGPUCommandBuffer(cmd);
-					break;
-				}
+					SDL_GPUCommandBuffer* cmd = SDL_AcquireGPUCommandBuffer(device);
+					if(!cmd)
+					{
+						gpuLost = true;
+						gpuError = SDL_GetError();
+						break;
+					}
+					if(watch.lost(gpuError))
+					{
+						gpuLost = true;
+						SDL_CancelGPUCommandBuffer(cmd);
+						break;
+					}
+					if(core.started() && core.takeFrame(frame)) presenter.upload(cmd, frame);   // a stopped run keeps its last frame
+					pictures.upload(cmd);
+					thumbs.flush(cmd);   // the States tab's thumbnails, before any render pass as the frame's
+					SDL_GPUTexture* swapchain = nullptr;
+					Uint32 width = 0, height = 0;
+					if(!SDL_WaitAndAcquireGPUSwapchainTexture(cmd, window, &swapchain, &width, &height))
+					{
+						gpuLost = true;
+						gpuError = SDL_GetError();
+						SDL_CancelGPUCommandBuffer(cmd);
+						break;
+					}
 #if CHEVOZ_DEV_LAYER
-				loseGpuProbe(options, watch, uiFrame, "draw");
+					loseGpuProbe(options, watch, uiFrame, "draw");
 #endif
-				if(watch.lost(gpuError)) gpuLost = true;
-				else if(swapchain && draw->DisplaySize.x > 0.0f && draw->DisplaySize.y > 0.0f)
-				{
-					// //? A device lost after the question and before SDL's own calls below still crashes inside SDL
-					// (forced with --lose-gpu <n>:late); SDL won't guard it (libsdl-org/SDL#16260).
+					if(watch.lost(gpuError)) gpuLost = true;
+					else if(swapchain && draw->DisplaySize.x > 0.0f && draw->DisplaySize.y > 0.0f)
+					{
+						// //? A device lost after the question and before SDL's own calls below still crashes inside SDL
+						// (forced with --lose-gpu <n>:late); SDL won't guard it (libsdl-org/SDL#16260).
 #if CHEVOZ_DEV_LAYER
-					loseGpuProbe(options, watch, uiFrame, "late");
+						loseGpuProbe(options, watch, uiFrame, "late");
 #endif
-					// The frame first, under the interface. The GPU only scales the frame the machine composed: the
-					// frame hash is taken before it (docs/decisions.md, #261). In a game the bar floats over the
-					// picture, so nothing is kept for it at the top.
-					const int top = (app.menuBarVisible && !core.started() && !app.galleryShown) ? (int)(ImGui::GetFrameHeight() * draw->FramebufferScale.y) : 0;
-					presenter.draw(cmd, swapchain, (int)width, (int)height, top, app.present, fcolor(theme::BG));
-					ImGui_ImplSDLGPU3_PrepareDrawData(draw, cmd);
-					SDL_GPUColorTargetInfo target = {};
-					target.texture = swapchain;
-					target.load_op = SDL_GPU_LOADOP_LOAD;   // over the frame, not instead of it
-					target.store_op = SDL_GPU_STOREOP_STORE;
-					SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(cmd, &target, 1, nullptr);
-					ImGui_ImplSDLGPU3_RenderDrawData(draw, cmd, pass);
-					SDL_EndGPURenderPass(pass);
-				}
-				// Submitted even when the device was found lost: a command buffer with a swapchain texture can't be
-				// cancelled (SDL_gpu.h, SDL_CancelGPUCommandBuffer).
-				if(!SDL_SubmitGPUCommandBuffer(cmd) && !gpuLost)
+						// The frame first, under the interface. The GPU only scales the frame the machine composed: the
+						// frame hash is taken before it (docs/decisions.md, #261). In a game the bar floats over the
+						// picture, so nothing is kept for it at the top.
+						const int top = (app.menuBarVisible && !core.started() && !app.galleryShown) ? (int)(ImGui::GetFrameHeight() * draw->FramebufferScale.y) : 0;
+						presenter.draw(cmd, swapchain, (int)width, (int)height, top, app.present, fcolor(theme::BG));
+						ImGui_ImplSDLGPU3_PrepareDrawData(draw, cmd);
+						SDL_GPUColorTargetInfo target = {};
+						target.texture = swapchain;
+						target.load_op = SDL_GPU_LOADOP_LOAD;   // over the frame, not instead of it
+						target.store_op = SDL_GPU_STOREOP_STORE;
+						SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(cmd, &target, 1, nullptr);
+						ImGui_ImplSDLGPU3_RenderDrawData(draw, cmd, pass);
+						SDL_EndGPURenderPass(pass);
+					}
+					// Submitted even when the device was found lost: a command buffer with a swapchain texture can't be
+					// cancelled (SDL_gpu.h, SDL_CancelGPUCommandBuffer).
+					// The first frame's submit is waited for (#887): a device lost by its end is still "at the start".
+					SDL_GPUFence* fence = nullptr;
+					const bool submitted = firstFramePending ? (fence = SDL_SubmitGPUCommandBufferAndAcquireFence(cmd)) != nullptr
+						: SDL_SubmitGPUCommandBuffer(cmd);
+					if(!submitted && !gpuLost)
+					{
+						gpuLost = true;
+						gpuError = SDL_GetError();
+					}
+					if(fence)
+					{
+						if(!SDL_WaitForGPUFences(device, true, &fence, 1) && !gpuLost)
+						{
+							gpuLost = true;
+							gpuError = SDL_GetError();
+						}
+						SDL_ReleaseGPUFence(device, fence);
+						if(!gpuLost && watch.lost(gpuError)) gpuLost = true;
+					}
+				} while(false);
+				if(gpuLost && firstFramePending && warpFallback && !onWarp && moveToWarp())
 				{
-					gpuLost = true;
-					gpuError = SDL_GetError();
+					gpuLost = false;
+					gpuError.clear();
+					continue;   // the next frame, on the new device
 				}
 				if(gpuLost) break;
+				firstFramePending = false;
 			}
 			if(gpuLost)
 			{
@@ -1229,7 +1372,7 @@ namespace app
 
 			core.stop();
 			endPlay(playing, library, &pictures, frame);
-			SDL_WaitForGPUIdle(device);
+			if(device) SDL_WaitForGPUIdle(device);   // none when the software device couldn't be made (#887)
 			thumbs.clear();
 			app.thumbs = nullptr;
 			for(SDL_Gamepad*& pad : app.pads) if(pad) { SDL_CloseGamepad(pad); pad = nullptr; }
@@ -1251,12 +1394,16 @@ namespace app
 		if(playback) SDL_CloseAudioDevice(playback);
 
 		ImGui_ImplSDL3_Shutdown();
-		ImGui_ImplSDLGPU3_Shutdown();
+		// Not up when a lost device's replacement couldn't take the window (#887, moveToWarp).
+		if(ImGui::GetIO().BackendRendererUserData) ImGui_ImplSDLGPU3_Shutdown();
 		ImGui::DestroyContext();
 		if(sound) SDL_DestroyAudioStream(sound);
-		SDL_ReleaseWindowFromGPUDevice(device, window);
-		watch.release();
-		SDL_DestroyGPUDevice(device);
+		if(device)
+		{
+			SDL_ReleaseWindowFromGPUDevice(device, window);
+			watch.release();
+			SDL_DestroyGPUDevice(device);
+		}
 		SDL_DestroyWindow(window);
 		SDL_SetLogOutputFunction(SDL_GetDefaultLogOutputFunction(), nullptr);
 		app.log.close();
@@ -1287,6 +1434,11 @@ int main(int argc, char** argv)
 		else if(arg == "--library" && hasValue) options.libraries.push_back(argv[++i]);
 		else if(arg == "--data" && hasValue) options.data = argv[++i];
 		else if(arg == "--rate-log") options.rateLog = true;
+		else if(arg == "--gpu-adapter" && hasValue)
+		{
+			options.gpuAdapter = argv[++i];
+			if(options.gpuAdapter != "auto" && options.gpuAdapter != "hardware" && options.gpuAdapter != "warp") { usage(argv[0]); return 2; }
+		}
 #if CHEVOZ_DEV_LAYER
 		else if(arg == "--pad-script" && hasValue) options.padScript = argv[++i];
 		else if(arg == "--lose-gpu" && hasValue)

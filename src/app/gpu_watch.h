@@ -2,9 +2,9 @@
  *    Name:         gpu_watch.h
  *    Description:  Whether chevoz's GPU device was lost (#887), asked of the Direct3D 12 device SDL_GPU made, before a
  *                  frame is drawn: SDL 3.4.20 has no such query and crashes drawing on a lost device.
- *    Version:      0.1.0
+ *    Version:      0.1.1
  *    Created:      18-12-2026
- *    Modified:     18-12-2026
+ *    Modified:     18-12-2026 (0.1.1: the WARP adapter's device too), 18-12-2026
  *    Author:       Sebastian Toyos
  */
 #pragma once
@@ -26,8 +26,9 @@ namespace app
 		GpuWatch& operator=(const GpuWatch&) = delete;
 
 		// Takes the Direct3D 12 device of SDL's `device` when its driver is direct3d12 and the adapter is the one SDL
-		// named; false with why otherwise (another driver, another platform, another adapter), and then lost() is
-		// always false: the loss is seen only when an SDL call fails.
+		// named (the first by high performance, or the software one, WARP, that chevoz's SDL patch takes on request);
+		// false with why otherwise (another driver, another platform, another adapter), and then lost() is always
+		// false: the loss is seen only when an SDL call fails.
 		bool attach(SDL_GPUDevice* device, std::string& why);
 		// True once the device reports itself removed, with the reason.
 		bool lost(std::string& reason) const;

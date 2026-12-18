@@ -2,9 +2,9 @@
  *    Name:         texture_cache.h
  *    Description:  Small RGBA pictures of the interface as SDL_GPU textures Dear ImGui draws (#264): the States tab's
  *                  thumbnails. ImGui's SDL_GPU backend takes an SDL_GPUTexture* as its ImTextureID.
- *    Version:      0.1.0
+ *    Version:      0.1.1
  *    Created:      29-11-2026
- *    Modified:     29-11-2026
+ *    Modified:     18-12-2026 (0.1.1: moveTo, the GPU device replaced at the start, #887), 29-11-2026
  *    Author:       Sebastian Toyos
  */
 #pragma once
@@ -32,6 +32,9 @@ namespace app
 		void set(int key, const std::vector<uint8_t>& rgba, int width, int height);
 		void erase(int key);
 		void clear();
+		// The GPU device replaced (#887): every texture released on the old device and forgotten, as clear(); the
+		// pictures come back when their owner sets them again (the States tab, once its slots are read again).
+		void moveTo(SDL_GPUDevice* next) { clear(); device = next; }
 		// Uploads every picture set since the last flush through one copy pass on `cmd`; call it before any render
 		// pass of `cmd`, as Presenter::upload.
 		void flush(SDL_GPUCommandBuffer* cmd);

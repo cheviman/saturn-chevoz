@@ -1,0 +1,64 @@
+chevoz's one change to SDL 3.4.20 (saturn-fullset #887): SDL_GPU's Direct3D 12 backend takes Direct3D 12's software
+adapter (WARP, IDXGIFactory4::EnumWarpAdapter) instead of the first high-performance one, both where it checks the
+adapter (D3D12_PrepareDriver) and where it makes the device (D3D12_CreateDevice), when the device is created with the
+boolean property
+
+	chevoz.gpu.device.create.d3d12.warp
+
+(chevoz's name, CHEVOZ_PROP_GPU_DEVICE_CREATE_D3D12_WARP_BOOLEAN in emu/src/app/main.cpp). SDL has no way to choose
+the adapter: D3D12_CreateDevice always takes EnumAdapterByGpuPreference(0) (3.4.20 and upstream main, read 18-12-2026).
+chevoz uses it when the player asks for WARP, and when the GPU's device is lost before the window's first frame is
+done, as Windows Sandbox's paravirtualized GPU is (DXGI_ERROR_DEVICE_HUNG at the first buffer, #887). The check
+takes the same adapter because a lost device stays the first adapter's until its last reference goes: checking that
+one, SDL refused the software device ("SDL_HINT_GPU_DRIVER direct3d12 unsupported!", --lose-gpu 1:start, 18-12-2026).
+
+Not sent upstream: SDL closed this loss as not planned, a lost device "is not intended to be recoverable"
+(libsdl-org/SDL#16260), and SDL's AGENTS.md asks for no AI-made contributions. The submodule stays at release-3.4.20;
+emu/CMakeLists.txt applies this file at configure (git apply), and stops naming it when it no longer applies.
+
+diff --git a/src/gpu/d3d12/SDL_gpu_d3d12.c b/src/gpu/d3d12/SDL_gpu_d3d12.c
+index b4986fb89..b9c889e65 100644
+--- a/src/gpu/d3d12/SDL_gpu_d3d12.c
++++ b/src/gpu/d3d12/SDL_gpu_d3d12.c
+@@ -8657,6 +8657,23 @@ static bool D3D12_PrepareDriver(SDL_VideoDevice *_this, SDL_PropertiesID props)
+             0,
+             &adapter);
+     }
++    /* chevoz (saturn-fullset #887): the adapter D3D12_CreateDevice takes, the software one (WARP) when the property
++       asks for it. */
++    if (SUCCEEDED(res) && SDL_GetBooleanProperty(props, "chevoz.gpu.device.create.d3d12.warp", false)) {
++        IDXGIAdapter1_Release(adapter);
++        adapter = NULL;
++        res = IDXGIFactory1_QueryInterface(
++            factory,
++            D3D_GUID(D3D_IID_IDXGIFactory4),
++            (void **)&factory4);
++        if (SUCCEEDED(res)) {
++            res = IDXGIFactory4_EnumWarpAdapter(
++                factory4,
++                D3D_GUID(D3D_IID_IDXGIAdapter1),
++                (void **)&adapter);
++            IDXGIFactory4_Release(factory4);
++        }
++    }
+     if (FAILED(res)) {
+         SDL_LogWarn(SDL_LOG_CATEGORY_GPU, "D3D12: Failed to find adapter for D3D12Device");
+         IDXGIFactory1_Release(factory);
+@@ -9132,6 +9149,17 @@ static SDL_GPUDevice *D3D12_CreateDevice(bool debugMode, bool preferLowPower, SD
+             &renderer->adapter);
+     }
+ 
++    /* chevoz (saturn-fullset #887): Direct3D 12's software adapter (WARP) instead, when the creator asks for it with the
++       boolean property "chevoz.gpu.device.create.d3d12.warp". Not in upstream SDL. */
++    if (SUCCEEDED(res) && SDL_GetBooleanProperty(props, "chevoz.gpu.device.create.d3d12.warp", false)) {
++        IDXGIAdapter1_Release(renderer->adapter);
++        renderer->adapter = NULL;
++        res = IDXGIFactory4_EnumWarpAdapter(
++            renderer->factory,
++            D3D_GUID(D3D_IID_IDXGIAdapter1),
++            (void **)&renderer->adapter);
++    }
++
+     if (FAILED(res)) {
+         D3D12_INTERNAL_DestroyRenderer(renderer);
+         CHECK_D3D12_ERROR_AND_RETURN("Could not find adapter for D3D12Device", NULL);

@@ -2,9 +2,9 @@
  *    Name:         gpu_watch.cpp
  *    Description:  Whether chevoz's GPU device was lost (#887), asked of the Direct3D 12 device SDL_GPU made, before a
  *                  frame is drawn: SDL 3.4.20 has no such query and crashes drawing on a lost device.
- *    Version:      0.1.0
+ *    Version:      0.1.1
  *    Created:      18-12-2026
- *    Modified:     18-12-2026
+ *    Modified:     18-12-2026 (0.1.1: the WARP adapter's device too), 18-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "app/gpu_watch.h"
@@ -86,12 +86,24 @@ namespace app
 		}
 	}
 
+	// An adapter's name as SDL records it (SDL_PROP_GPU_DEVICE_NAME_STRING: the description, UTF-8).
+	static std::string adapterName(IDXGIAdapter1* adapter, HRESULT& result)
+	{
+		DXGI_ADAPTER_DESC1 desc = {};
+		result = adapter->GetDesc1(&desc);
+		if(FAILED(result)) return std::string();
+		char* text = SDL_iconv_wchar_utf8(desc.Description);
+		const std::string name = text ? text : "?";
+		SDL_free(text);
+		return name;
+	}
+
 	// SDL's device, taken as SDL took it: the first adapter by high performance from a DXGI factory (SDL_GPU's
 	// D3D12_CreateDevice, when low power isn't preferred, as chevoz never asks), and D3D12CreateDevice on it, which
 	// returns the device the process already has for that adapter: Direct3D 12 keeps one device per adapter
 	// (Microsoft's D3D12CreateDevice documentation). The adapter's name must be the one SDL recorded, or the device would
-	// be another's. The DLLs are loaded by name, as SDL loads them, so chevoz's import table doesn't change; they stay
-	// loaded, since SDL uses them.
+	// be another's; the software adapter (WARP) is the other one chevoz's SDL takes. The DLLs are loaded by name, as
+	// SDL loads them, so chevoz's import table doesn't change; they stay loaded, since SDL uses them.
 	static ID3D12Device* takeDevice(const char* sdlName, std::string& why)
 	{
 		HMODULE dxgi = LoadLibraryW(L"dxgi.dll");
@@ -122,23 +134,37 @@ namespace app
 			else
 				result = factory->EnumAdapters1(WATCH_ADAPTER_INDEX, &adapter);
 		}
-		DXGI_ADAPTER_DESC1 desc = {};
-		if(SUCCEEDED(result)) result = adapter->GetDesc1(&desc);
+		// The first adapter, or Direct3D 12's software one (WARP) when SDL named that: chevoz's SDL patch takes it on
+		// request (third_party/patches/SDL, #887).
+		std::string name = SUCCEEDED(result) ? adapterName(adapter, result) : std::string();
+		if(SUCCEEDED(result) && (sdlName == nullptr || name != sdlName))
+		{
+			IDXGIFactory4* factory4 = nullptr;
+			IDXGIAdapter1* warp = nullptr;
+			std::string warpName;
+			HRESULT warpResult = factory->QueryInterface(__uuidof(IDXGIFactory4), (void**)&factory4);
+			if(SUCCEEDED(warpResult)) warpResult = factory4->EnumWarpAdapter(__uuidof(IDXGIAdapter1), (void**)&warp);
+			if(SUCCEEDED(warpResult)) warpName = adapterName(warp, warpResult);
+			if(SUCCEEDED(warpResult) && sdlName != nullptr && warpName == sdlName)
+			{
+				releaseCom(adapter);
+				adapter = warp;
+				warp = nullptr;
+				name = warpName;
+			}
+			releaseCom(warp);
+			releaseCom(factory4);
+		}
 		if(FAILED(result)) why = "no adapter: " + hresultText(result);
+		else if(sdlName == nullptr || name != sdlName)
+			why = "the first adapter is " + name + ", the software one isn't either; SDL's is " + (sdlName ? sdlName : "?");
 		else
 		{
-			char* name = SDL_iconv_wchar_utf8(desc.Description);
-			const bool same = name != nullptr && sdlName != nullptr && std::strcmp(name, sdlName) == 0;
-			if(!same) why = std::string("the first adapter is ") + (name ? name : "?") + ", SDL's is " + (sdlName ? sdlName : "?");
-			SDL_free(name);
-			if(same)
+			result = createDevice(adapter, WATCH_FEATURE_LEVEL, __uuidof(ID3D12Device), (void**)&device);
+			if(FAILED(result))
 			{
-				result = createDevice(adapter, WATCH_FEATURE_LEVEL, __uuidof(ID3D12Device), (void**)&device);
-				if(FAILED(result))
-				{
-					why = "D3D12CreateDevice: " + hresultText(result);
-					device = nullptr;
-				}
+				why = "D3D12CreateDevice: " + hresultText(result);
+				device = nullptr;
 			}
 		}
 		releaseCom(adapter);
