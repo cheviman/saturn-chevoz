@@ -40,7 +40,8 @@ namespace app
 #endif
 
 	private:
-		void* d3d12Device = nullptr;   // ID3D12Device*, an added reference to SDL's
+		// ID3D12Device*, an added reference to SDL's; unused off Windows, where clang warns of it (macOS, 18-12-2026)
+		[[maybe_unused]] void* d3d12Device = nullptr;
 	};
 }
 }
