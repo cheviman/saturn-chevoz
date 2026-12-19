@@ -1,9 +1,9 @@
 /**
  *    Name:         machine.cpp
  *    Description:  The emulated console as one machine (machine.h), moved out of headless.cpp as it was (#261).
- *    Version:      0.4.15
+ *    Version:      0.4.16
  *    Created:      29-11-2026
- *    Modified:     13-12-2026 (#631: a SYSRES keeps OREG31, its code, for the boot ROM it starts; #650: and the SCSP's and SCU DSP's hooks;
+ *    Modified:     18-12-2026 (0.4.16: #899, V-Blank-OUT's interrupt before its line 0), 13-12-2026 (#631: a SYSRES keeps OREG31, its code, for the boot ROM it starts; #650: and the SCSP's and SCU DSP's hooks;
  *                  0.4.12: #632, a path that is neither a disc nor a folder is refused, not taken as its folder;
  *                  0.4.13: #447, the debugging core's frame hooks; 0.4.14: #688, the doorbell burst's slave steps
  *                  through them; 0.4.15: #554, the VDP1 change past V-Blank-OUT)
@@ -464,9 +464,13 @@ namespace machine
 				if(frameHooks) frameHooks->lineBegun(line);
 				break;
 			}
+			case EV_VBLANK_OUT_IRQ:
+				// V-Blank-OUT's interrupt, in the blank's last line (bootFrame, #899).
+				bus.vblankOutInterrupt();
+				break;
 			case EV_VBLANK_OUT:
 				// The vertical retrace ended: the active display comes back. The VDP1 takes here the change it makes on
-				// this line (EV_VDP1_CHANGE), before the handler this raises can write FBCR.
+				// this line (EV_VDP1_CHANGE), with what its interrupt's handler wrote in FBCR a line before (#899).
 				if(biosLoaded) vdp1->latchChange();
 				bus.vblankOut();
 				break;

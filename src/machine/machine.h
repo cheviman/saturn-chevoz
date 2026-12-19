@@ -4,7 +4,7 @@
  *                  by chevoz_headless and chevoz's window (#261: one loader, not two).
  *    Version:      0.4.21
  *    Created:      29-11-2026
- *    Modified:     17-12-2026 (0.4.20: #822, STATE_VERSION 40; 0.4.21: main's #834 merged, STATE_VERSION 41),
+ *    Modified:     18-12-2026 (#899, STATE_VERSION 42), 17-12-2026 (0.4.20: #822, STATE_VERSION 40; 0.4.21: main's #834 merged, STATE_VERSION 41),
  *                  16-12-2026 (#834's 39 on main; 0.4.19: #822, STATE_VERSION 39; 0.4.18: cdDriveOde and STATE_VERSION 38, #634, #653),
  *                  12-12-2026 (#485: STATE_VERSION 32; #469, #470: 33 and 34; #643, #644: 35; #645-#647: 36;
  *                  0.4.15: #632, discFileOf; 0.4.16: #447, frameHooks; 0.4.17: #554, 37)
@@ -197,7 +197,8 @@ namespace machine
 	// 39: the SCU's sources held since the SH-2 took them, in place of the masked ones' latch, which is IST now (#822).
 	// 40: the SCU's sources passed at their rise and not taken yet, whose IST bit the taking clears (#822).
 	// 41: 40 with the late PEND's wait (#834, 39 on main before the merge).
-	const uint32_t STATE_VERSION = 41;
+	// 42: V-Blank-OUT's interrupt is an event of its own (#899).
+	const uint32_t STATE_VERSION = 42;
 	std::vector<uint8_t> saveState();
 	void loadState(const std::vector<uint8_t>& bytes);
 	// The product number a state was saved with, without loading it ("" when the bytes aren't a state).

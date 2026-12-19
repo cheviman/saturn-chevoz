@@ -1,9 +1,9 @@
 /**
  *    Name:         vdp1.h
  *    Description:  The Saturn's VDP1: sprite and polygon processor. A line-for-line port of htmlsaturn's vdp1.js.
- *    Version:      0.1.13
+ *    Version:      0.1.14
  *    Created:      16-11-2026
- *    Modified:     13-12-2026 (#554: the change past V-Blank-OUT, latchChange and changeCycle; VDP1_CHANGE_LINE gone)
+ *    Modified:     18-12-2026 (#524: the time of every part, from the second disc the console timed)
  *    Author:       Sebastian Toyos
  */
 
@@ -41,11 +41,15 @@ constexpr uint32_t VDP1_LOPR = 0x12;
 constexpr uint32_t VDP1_COPR = 0x14;
 constexpr uint16_t VDP1_EDSR_CEF = 0x2;   // bit 1: the current frame's end bit fetch status (4.6, p. 53)
 
-// THE TIME A DRAWING TAKES (#387, #428). The VDP1 works through the draw commands held in VRAM and paints the parts
-// in the frame buffer one pixel at a time (ST-013-R3 1.1, p. 1), on the VDP clock, the system's own (Table 4.2, p. 37):
-// one scheduler cycle is one VDP1 clock. The manual gives no figure for a dot or a table; the console's (#428's disc
-// sdk/tests/vdp1_timing 0.1.0 on a SAROO console, 06-12-2026: 41 lists timed from the PTMR write to CEF on the
-// master's FRT, the figures on #428 and in sdk/tests/vdp1_timing.py's CONSOLE). docs/decisions.md has the arithmetic.
+// THE TIME A DRAWING TAKES (#387, #428, #524). The VDP1 works through the draw commands held in VRAM and paints the
+// parts in the frame buffer one pixel at a time (ST-013-R3 1.1, p. 1), on the VDP clock, the system's own (Table 4.2,
+// p. 37): one scheduler cycle is one VDP1 clock. The manual gives no figure for a dot or a table; the console's, timed
+// on a SAROO console from the PTMR write to CEF on the master's FRT: 41 lists of #428's disc (sdk/tests/vdp1_timing
+// 0.1.0, 06-12-2026) and 72 of #524's (vdp1_timing_parts 0.1.0, 18-12-2026), the figures in
+// sdk/tests/vdp1_timing.py's CONSOLE and PARTS_CONSOLE. The constants are the fit over both discs together that keeps
+// the worst case's miss smallest; docs/decisions.md (#524) has the arithmetic. Five of the 113 are outside the
+// console's grain (a pass of the poll loop, about 100 cycles, for the case and for SKIP_16), each a "//?" below. The
+// case names are the discs'.
 // They are in ten-thousandths of a cycle (VDP1_COST_UNIT): a table is 16.471 cycles, and SKIP_1024 would be off by 482
 // cycles at whole ones. The walk keeps the fraction between tables (_drawFrac).
 constexpr int64_t VDP1_COST_UNIT = 10000;
@@ -55,65 +59,92 @@ constexpr int64_t VDP1_COST_UNIT = 10000;
 // the table's 16 a cycle (VRAM is accessed in short bursts, 2.2).
 constexpr int64_t VDP1_TABLE_COST = 164715;
 // A 20H-byte table read besides the command (3.3, Figure 3.2): the colour lookup table of colour mode 1, "read if
-// specified" once a command (3.1 step 5). SPR64_M1 is 18 cycles a sprite over SPR64_M0 (92,272 - 91,984 over 16),
-// a table's fetch within the 6 cycles a command the case's grain leaves.
+// specified" once a command (3.1 step 5). SPR64_M1 is 18 cycles a sprite over SPR64_M0 (92,272 - 91,984 over 16) and
+// SCL_W16_M1 12.5 over SCL_W16, a table's fetch within the 6 cycles a command the cases' grain leaves.
 constexpr int64_t VDP1_LOOKUP_TABLE_COST = VDP1_TABLE_COST;
-// The Gouraud shading table, 8 bytes read once a command (3.1 step 5, Figure 3.2): a quarter of a table's 20H.
-constexpr int64_t VDP1_GOURAUD_TABLE_COST = VDP1_TABLE_COST / 4;
-// A part (a polygon or a normal sprite, the two the disc drew) on top of its table: what POLY_64, POLY_128 and ENTER_PC1
-// leave besides their lines (the three solved together with VDP1_LINE_COST and VDP1_DOT_COST).
-constexpr int64_t VDP1_PART_COST = 193462;
-// A quad's line, walked from its left edge's dot to its right's: VDP1_LINE_COST + VDP1_DOT_COST a dot walked. From
-// POLY_64 (64 lines of 64 dots, 5,724.8 a polygon), POLY_128 (128 of 128, 21,282.8) and ENTER_PC1 (64 lines of 472
-// dots with pre-clipping off, every dot walked, 37,129.8): 12.175 a line and 1.2027 a dot. The dots walked count,
-// not the dots written: POLY64_MESH (half of them written) and POLY64_HLUM end with POLY_64 (91,888 all three).
-constexpr int64_t VDP1_LINE_COST = 121746;
-constexpr int64_t VDP1_DOT_COST = 12027;
-// Short lines take longer than that: POLY_8 and POLY_16 are 95 and 103 cycles a polygon over it, SPR8_M5 and
-// SPR16_M0 137 and 187. A line takes the longer of the two times, the one above and VDP1_*_FRONT_COST +
-// VDP1_FRONT_DOT_COST a dot: from the 8 and 16 cases, 29.52 + 0.520 a dot for a polygon's line and 34.77 + 0.520 for
-// a sprite's (the same slope from both pairs). At 32 dots the sprite's is the longer (51.4 against 50.7, SPR32_M0
-// 51.36 a line) and the polygon's the shorter (46.2, POLY_32 51.17).
-//? Why a line has two times is not known (a front end that reads and steps, a back end that writes, the longer
-//? deciding?); POLY_32 stays 16 cycles a polygon over the model, 1 %, 261 cycles of the case: no rule found fits it
-//? with the 8, 16, 64 and 128 cases.
-constexpr int64_t VDP1_POLYGON_FRONT_COST = 295221;
-constexpr int64_t VDP1_SPRITE_FRONT_COST = 347721;
-constexpr int64_t VDP1_FRONT_DOT_COST = 5199;
-// Shadow and half-transparency read the frame buffer's dot before writing it (6.4, p. 94): POLY64_SHAD and
-// POLY64_HTRN both take 557,400, 34,819 a polygon, 8.306 a dot walked in place of VDP1_DOT_COST. Half-luminance
+// A part on top of its table and its lines: a polygon; a sprite, normal, scaled (two corners or a zoom point) and
+// distorted alike (SPR64_M0, SCL_64, SCL_ZP32 and DST_64 end with each other); a line or a polyline, once for its four
+// lines (LINE_H16, LINE_H64, LINE_H256 and PLINE_64).
+constexpr int64_t VDP1_POLYGON_PART_COST = 560000;
+constexpr int64_t VDP1_SPRITE_PART_COST = 645000;
+constexpr int64_t VDP1_LINE_PART_COST = 419600;
+// A line walked, of a quad (from its left edge's dot to its right's) or of a line command: VDP1_LINE_COST +
+// VDP1_DOT_COST a dot walked. The dots walked count, not the dots written: POLY64_MESH (half of them written),
+// SPR64_TRANS (none), POLY64_DI0 and POLY64_DI1 (double interlace writes every other line) end with POLY_64. A slanted
+// quad's lines count the dots of the greedy walk (POLY_SHY, 96 a line; POLY_DIAM, 127; _drawLine).
+//? POLY_SHX and DST_SHX, the square leaning to the side, are 13 and 15 cycles a part under the model (0.2 %), 216 and
+//? 241 cycles of the cases: why is not known.
+constexpr int64_t VDP1_LINE_COST = 112500;
+constexpr int64_t VDP1_DOT_COST = 12072;
+// A dot walked outside the clipping area, with pre-clipping off, by a line that then enters it: ENTER_PC1 and
+// SCL_ENTER1, 400 of their 472 dots a line. A line that never enters costs VDP1_DOT_COST a dot (BELOW_PC1).
+//? The 400 dots are 1.7 cycles a line under VDP1_DOT_COST's: one length only, so a dot's or a line's isn't separated.
+constexpr int64_t VDP1_DOT_OUTSIDE_COST = 12030;
+// A dot in an 8-bit frame buffer (TVMR bit 0), normal (POLY64_8B, POLY128_8B, SPR64_8B, DST_64_8B) or of rotation
+// (POLY64_R8); a 16-bit one of rotation costs the normal one's (POLY64_R16).
+constexpr int64_t VDP1_DOT_8BPP_COST = 11120;
+// A dot whose frame buffer dot is read before it is written: shadow and half-transparency (6.4, p. 94: POLY64_SHAD,
+// POLY64_HTRN, SPR64_SHAD) and MSB on, which keeps the dot's other bits (p. 97: POLY64_MON, SPR64_MON). Half-luminance
 // reads nothing and costs nothing (POLY64_HLUM = POLY_64).
-//? One size only (64): whether part of it is a line's and not a dot's is not separated.
-constexpr int64_t VDP1_READ_DOT_COST = 83059;
-// Gouraud shading: POLY64_GOUR is 306 cycles a polygon over POLY_64; less its table (VDP1_GOURAUD_TABLE_COST), 4.717
-// a line.
-//? One size only: a line's or a dot's (0.074) is not separated; a line's is taken, as the shading's steps are set
-//? for each line (5.3, p. 64: the four points' values interpolated along the edges, then along the line).
-constexpr int64_t VDP1_GOURAUD_LINE_COST = 47169;
-// Clipping against the system clipping area (CMDPMOD Pclp, bit 11, p. 79, Figure 6.6 p. 83: with pre-clipping,
-// the calculation that tells whether clipping is needed runs). RIGHT_PC0 and BELOW_PC0 (wholly
-// outside, pre-clipping on) take 1,338.8 a polygon: 20.616 a line once the part's is taken. ENTER_PC0's lines, 400
-// dots outside then 72 inside, take the 72 dots' time and 5.660 more: the dots before the area aren't walked.
-// STRAD_PC0 and STRAD_PC1 (32 dots inside, then 32 outside to the right) end together, the 32 inside's time and
-// 3.89 and 3.80 more (3.846 taken): a line that leaves the area is not walked further, pre-clipping on or off. With pre-clipping off a line
-// that never enters is walked whole: BELOW_PC1 89.06 a line, the model's 89.15.
-//? RIGHT_PC1 (wholly right, pre-clipping off) is 85.96 a line, 3.19 under the model, 3,297 cycles of the case: why a
-//? line right of the area costs less than one below it is not known, and one case is no rule: not fitted.
-//? Measured on 64-dot lines and the right, left and bottom edges only; user clipping is not timed (the system
-//? area is taken), nor whether a part wholly outside is rejected at once or line by line (the time is a line's).
-constexpr int64_t VDP1_LINE_OUTSIDE_COST = 206164;
-constexpr int64_t VDP1_LINE_ENTER_COST = 56596;
-constexpr int64_t VDP1_LINE_EXIT_COST = 38459;
-// WHAT THE DISC DIDN'T DRAW COSTS ITS TABLE ONLY (VDP1_TABLE_COST): an unmeasured time may not cut a list or move a
-// draw end (03-12-2026, #428). The figures above are charged to a polygon or a normal sprite drawn into a 16-bit frame
-// buffer without double interlace, with user clipping and MSB on off, the setting of every case (vdp1_timing's main.c:
-// TVMR 0, FBCR 2, CMDPMOD with neither bit 10 nor bit 15); the rest is charged as a skipped table. Charging it the
-// polygon's and the sprite's figures cut Daytona USA's attract lists (376 distorted sprites, ~500,000 cycles, past
-// every field change: the race's textures load wrong later) and mic3d's last piece in every 8-bit frame buffer mode.
-//? Scaled and distorted sprites (types 1-3), lines and polylines (5-7), 8-bit frame buffers (TVMR bit 0), double
-//? interlace (FBCR DIE), user clipping (CMDPMOD bit 10) and MSB on (bit 15) have no figure: each waits for a case on
-//? the console's disc (#524). Inside what is charged, slanted parts (the disc's were squares), high speed shrink, end codes
-//? and transparent dots (every sprite case had ECD and SPD set) are charged by the dots walked, as above.
+//? 16-bit frame buffers only: in an 8-bit one, where the manual allows none of these, the 8-bit dot is charged.
+constexpr int64_t VDP1_READ_DOT_COST = 83127;
+// A quad's lines shorter than VDP1_SHORT_DOTS take longer than that: by these at 8 dots (POLY_8, SPR8_M5) and 16
+// (POLY_16, SPR16_M0, SCL_S16, DST_16), and by nothing at 32 (POLY_32, SPR32_M0, SCL_W32_HS).
+//? The three lengths are the console's; between them it is a straight line and under 8 dots the 8 dots' figure, which
+//? nothing measured says. Two straight times a line takes the longer of, the model #428 had, leave the sprite's 8, 16
+//? and 32 dots off by more than the grain. Why short lines cost more is not known, nor what a line command's under 16
+//? dots takes (LINE_H16 has nothing more).
+constexpr int32_t VDP1_SHORT_DOTS_8 = 8;
+constexpr int32_t VDP1_SHORT_DOTS_16 = 16;
+constexpr int32_t VDP1_SHORT_DOTS = 32;
+constexpr int64_t VDP1_POLYGON_SHORT_8_COST = 80600;
+constexpr int64_t VDP1_POLYGON_SHORT_16_COST = 49100;
+constexpr int64_t VDP1_SPRITE_SHORT_8_COST = 124000;
+constexpr int64_t VDP1_SPRITE_SHORT_16_COST = 97000;
+// A CHARACTER DRAWN NARROWER THAN IT IS costs more than drawn whole: SCL_W32 (64 dots drawn 32 wide) takes 152,336
+// cycles, SPR64_M0 91,968. On top of the line's time, VDP1_SHRINK_SKIP_COST for each of the character's dots passed
+// over up to the last one drawn (Figure 6.5's rule, _figureDot; the dots past it aren't read: counting them too leaves
+// SCL_W16 and SCL_W8 430 cycles off) and VDP1_SHRINK_STEP_COST for each drawn dot that has any before it. A drawn line
+// shorter than VDP1_SHRINK_SHORT_DOTS takes VDP1_SHRINK_SHORT_COST less for each dot it is short (SCL_W8, SCL_W8_HS).
+// With high-speed shrink (6.2, p. 81) the line reads every other dot, so the character is half as wide: 64 drawn 32
+// wide isn't shrunk at all (SCL_W32_HS, 52,552). Rows left out when a sprite is drawn shorter cost nothing (SCL_H32),
+// and drawing it larger costs the dots drawn and nothing else (SCL_W128, SCL_H128, SCL_128, SCL_96_48: the last one
+// was kept out of the fit and came within it).
+//? Measured drawn at 1/2, 1/4 and 1/8 of the width only: between those and the whole width (64 drawn 60 wide) the
+//? "drawn dots with a dot passed over before them" is the reading that joins the two ends, not a measurement, and so is
+//? the straight line between the 8 and 16 dots' figures (#898).
+//? SCL_W8_M5 and SCL_W8_M5HS (RGB characters drawn 8 wide) are 0.33 a line over the model, 346 and 349 cycles of the
+//? cases (0.4 and 0.6 %): no other case tells colour modes apart.
+constexpr int64_t VDP1_SHRINK_SKIP_COST = 10152;
+constexpr int64_t VDP1_SHRINK_STEP_COST = 20345;
+constexpr int64_t VDP1_SHRINK_SHORT_COST = 5209;
+constexpr int32_t VDP1_SHRINK_SHORT_DOTS = 16;
+// Gouraud shading: the part's (its 8-byte table, 3.1 step 5, and what it sets up) and each line's, from a polygon of 64
+// lines (POLY64_GOUR, 306 cycles over POLY_64) and a line command (LINE_GOUR, 23.4 over LINE_H64).
+//? A line's or a dot's (0.07) is not separated, both cases' lines having 64 dots; a line's is taken, as the shading's
+//? steps are set for each line (5.3, p. 64: the four points' values interpolated along the edges, then along the line).
+constexpr int64_t VDP1_GOURAUD_PART_COST = 189000;
+constexpr int64_t VDP1_GOURAUD_LINE_COST = 45350;
+// Clipping (CMDPMOD Pclp, bit 11, p. 79, Figure 6.6 p. 83: with pre-clipping, the calculation that tells whether
+// clipping is needed runs). The area is the system's, and the user's window too when the part draws inside it (6.2,
+// p. 84). With pre-clipping on, a quad's line wholly outside costs VDP1_LINE_OUTSIDE_COST (RIGHT_PC0, BELOW_PC0, UC_FAR)
+// and a line command's VDP1_LINE_PART_OUTSIDE_COST (LINE_OUT), and the dots before the area aren't walked: the line
+// costs its dots inside and VDP1_LINE_ENTER_COST (ENTER_PC0, SCL_ENTER0). A line that leaves the area isn't walked
+// further, pre-clipping on or off, and costs VDP1_LINE_EXIT_COST (STRAD_PC0, STRAD_PC1, SCL_STRAD, SPR_STRAD); one a
+// second end code stops costs the dots up to that code, it included, and VDP1_LINE_END_CODE_COST (SPR64_END, 16 dots of
+// 64). At the user window's edges both are VDP1_LINE_USER_EDGE_COST (UC_LEFT,
+// UC_RIGHT, UC_LEFT_PC1). Drawing outside the window walks the whole line (UC_LEFT_OUT = UC_ALL = POLY_64 and the
+// window's table).
+//? RIGHT_PC1 (wholly right, pre-clipping off) is 3.2 a line under the model, about 3,300 cycles of the case: why a line
+//? right of the area costs less than one below it is not known, and one case is no rule: not fitted.
+//? Not measured: a part with the window on whose line meets the system area's edge instead (the window's figure is
+//? taken), and whether a part wholly outside is rejected at once or line by line (the time is a line's).
+constexpr int64_t VDP1_LINE_OUTSIDE_COST = 200390;
+constexpr int64_t VDP1_LINE_PART_OUTSIDE_COST = 53050;
+constexpr int64_t VDP1_LINE_ENTER_COST = 57000;
+constexpr int64_t VDP1_LINE_EXIT_COST = 40500;
+constexpr int64_t VDP1_LINE_END_CODE_COST = 35000;
+constexpr int64_t VDP1_LINE_USER_EDGE_COST = 60800;
 // The tables VDP1 VRAM holds: they are fetched every 20H bytes and VRAM ends at 7FFFFH (ST-013-R3 5.4). A drawing that
 // has fetched more tables than that without its draw end command has gone round a loop (a table that links back): the
 // console goes on walking it until the frame change, CEF at 0 (4.6, p. 53). The native stops it here and leaves it
@@ -319,8 +350,8 @@ public:
     int64_t _drawCost;
     // The fraction of a cycle the tables so far left over, in VDP1_COST_UNIT: _drawAt is the whole cycles.
     int64_t _drawFrac;
-    // The line being drawn against the system clipping area (#428): the dots walked before it entered the area, the
-    // dots walked inside it, and where the walk is (LINE_BEFORE, LINE_INSIDE, LINE_LEFT).
+    // The line being drawn against the clipping area, the system's and the user's window (#428, #524): the dots walked
+    // before it entered the area, the dots walked inside it, and where the walk is (LINE_BEFORE, LINE_INSIDE, LINE_LEFT).
     uint32_t _lineOut;
     uint32_t _lineIn;
     uint8_t _lineState;
@@ -439,9 +470,10 @@ public:
     void _lineGouraud(const Command& cmd, int32_t x1, int32_t y1, int32_t x2, int32_t y2, const ColorRGB& table1, const ColorRGB& table2);
     bool _preClipped(int32_t tlx, int32_t tly, int32_t blx, int32_t bly, int32_t trx, int32_t try_, int32_t brx, int32_t bry);
     void _drawQuad(const Command& cmd, int32_t tlx, int32_t tly, int32_t blx, int32_t bly, int32_t trx, int32_t try_, int32_t brx, int32_t bry);
-    // A quad's line's time from what its walk met (#428), in VDP1_COST_UNIT.
-    int64_t _lineCost(const Command& cmd, bool textured) const;
-    bool _partTimed(const Command& cmd) const;
+    // A line's time from what its walk met (#428, #524), in VDP1_COST_UNIT.
+    int64_t _lineCost(const Command& cmd) const;
+    int64_t _shrinkCost(int32_t first, int32_t dots) const;
+    int64_t _partCost(const Command& cmd) const;
     void _advanceDraw(int64_t cost);
 
     // VDP2 Interaction

@@ -1,9 +1,9 @@
 /**
  *    Name:         system_bus.h
  *    Description:  Sega Saturn System Bus (memory map, MMIO, SCU, SMPC, CD Block, SCSP, VDP); a line-for-line port of htmlsaturn's bus.js.
- *    Version:      0.1.26
+ *    Version:      0.1.27
  *    Created:      16-11-2026
- *    Modified:     17-12-2026 (0.1.25: #822, scuRisePassed; 0.1.26: main's 0.1.24 merged, #834, CD_PEND_LATE_SECTORS and
+ *    Modified:     18-12-2026 (0.1.27: #899, vblankOutInterrupt), 17-12-2026 (0.1.25: #822, scuRisePassed; 0.1.26: main's 0.1.24 merged, #834, CD_PEND_LATE_SECTORS and
  *                  pendLateRest), 16-12-2026 (#631: OREG31 by its name; #649: the DSP's DMA waits for the SCU DMA engine; 0.1.20: #365,
  *                  a Play or Seek position's codes by name; 0.1.21: #688, slaveBurstStep; 0.1.22: #785, a DMA run's step
  *                  takes three values; 0.1.23: #518, AIACK as written; #456, Get Hardware Info's answer by name;
@@ -895,6 +895,10 @@ public:
     uint8_t scspLevel68k();
     void vblankIn();
     void vblankOut();
+    // V-Blank-OUT's interrupt, which the console raises in the blank's last line (#899). vblankOut raises it itself when
+    // nothing has (a test's rig, which has no scheduler). Not in the save state: a frame ends with it false.
+    void vblankOutInterrupt();
+    bool vblankOutRaised = false;
     bool _scuTimer0Check();
     void _scuTimer1Check(bool matchT0);
     // EV_SCU_TIMER1: timer 1's count reached 0, T1S dots after the H-Blank-IN that loaded it (#287).

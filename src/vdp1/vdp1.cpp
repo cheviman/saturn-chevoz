@@ -1,9 +1,9 @@
 /**
  *    Name:         vdp1.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.13
+ *    Version:      0.1.14
  *    Created:      17-11-2026
- *    Modified:     12-12-2026 (#554: the frame buffers change past V-Blank-OUT, as the console's)
+ *    Modified:     18-12-2026 (#524: every part takes the time the console gives it)
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -29,8 +29,8 @@
 #include <string>
 #include <vector>
 
-// Where a quad's line's walk is against the system clipping area (_pixelDraw, _lineCost; #428): before it entered,
-// inside, or left after being inside.
+// Where a line's walk is against the clipping area (_pixelDraw, _lineCost; #428): before it entered, inside, or left
+// after being inside (a second end code leaves it too, #524).
 #define LINE_BEFORE	0
 #define LINE_INSIDE	1
 #define LINE_LEFT	2
@@ -45,15 +45,16 @@
 #define PMOD_COLOR_MODE_SHIFT	3
 #define PMOD_COLOR_MODE_MASK	0x7
 #define COLOR_MODE_LOOKUP	1
-// CMDCTRL's command, bits 3-0 (7.1): a polygon; 0-3 are sprites.
+#define PMOD_GOURAUD	0x0004
+// CMDCTRL's command, bits 3-0 (7.1): a polygon; 0-3 are sprites; 5-7 polylines and lines.
 #define CTRL_COMMAND	0x000F
 #define COMMAND_POLYGON	0x4
-#define COMMAND_NORMAL_SPRITE	0x0
-// CMDPMOD's user clipping enable (bit 10) and MSB on (bit 15) (p. 79), and a 16-bit frame buffer's bytes a dot (TVMR
-// bit 0 at 0, 4.1, p. 36): what #428's disc never set or always had, so _partTimed asks for them.
-#define PMOD_USER_CLIP	0x0400
+// CMDPMOD's user clipping, bits 10 and 9 (p. 84): enabled, and drawing inside the window; MSB on, bit 15 (p. 97).
+#define PMOD_USER_MODE	0x0600
+#define PMOD_USER_INSIDE	0x0400
 #define PMOD_MSB_ON	0x8000
-#define FB_BYTES_16BPP	2
+// An 8-bit frame buffer's bytes a dot (TVMR bit 0 at 1, 4.1, p. 36).
+#define FB_BYTES_8BPP	1
 #include <array>
 #include <functional>
 #include <sstream>
@@ -1245,6 +1246,7 @@ void Vdp1::_polyline(const Command& cmd)
 		static_cast<int32_t>(cmd.yc) + this->localY,
 		static_cast<int32_t>(cmd.yd) + this->localY
 	};
+	this->_drawCost += this->_partCost(cmd);
 	this->_loadGouraud(cmd);
 	this->_lineGouraud(cmd, X[0], Y[0], X[1], Y[1], this->_grd[0], this->_grd[1]);
 	this->_lineGouraud(cmd, X[1], Y[1], X[2], Y[2], this->_grd[1], this->_grd[2]);
@@ -1259,6 +1261,7 @@ void Vdp1::_line(const Command& cmd)
 	int32_t y1 = static_cast<int32_t>(cmd.already) + this->localY;
 	int32_t x2 = static_cast<int32_t>(cmd.xb) + this->localX;
 	int32_t y2 = static_cast<int32_t>(cmd.yb) + this->localY;
+	this->_drawCost += this->_partCost(cmd);
 	this->_loadGouraud(cmd);
 	this->_lineGouraud(cmd, x1, y1, x2, y2, this->_grd[0], this->_grd[1]);
 }
@@ -1840,10 +1843,12 @@ void Vdp1::_drawLine(const Command& cmd, int32_t x1, int32_t y1, int32_t x2, int
 // cut the line when the texture's 2 end-codes were detected.
 bool Vdp1::_pixelDraw(int32_t x, int32_t y, int32_t i)
 {
-	// The line's walk against the system clipping area, for its time (_lineCost, #428).
+	// The line's walk against the clipping area, for its time (_lineCost, #428): the system's, and the user's window
+	// when the part draws inside it (#524).
 	if(this->_lineState != LINE_LEFT)
 	{
-		const bool inside = !this->_sysClipped(x, y);
+		const bool inside = !this->_sysClipped(x, y) &&
+			!((this->_drawCmd->pmod & PMOD_USER_MODE) == PMOD_USER_INSIDE && this->_userClipped(x, y));
 		if(this->_lineState == LINE_BEFORE)
 		{
 			if(inside) { this->_lineState = LINE_INSIDE; this->_lineIn = 1; }
@@ -1867,7 +1872,15 @@ bool Vdp1::_pixelDraw(int32_t x, int32_t y, int32_t i)
 	if(this->_getpixel(this->_drawNumLine, currentStep))
 	{
 		// an end code: the first the line meets is transparent, the second stops it (_drawLine)
-		if(currentStep != this->_drawPreviousStep) { this->_drawPreviousStep = currentStep; if(++this->_drawEnds == 2) return true; }
+		if(currentStep != this->_drawPreviousStep)
+		{
+			this->_drawPreviousStep = currentStep;
+			if(++this->_drawEnds == 2)
+			{
+				if(this->_lineState == LINE_INSIDE) this->_lineState = LINE_LEFT;   // stopped, as at the area's edge (#524)
+				return true;
+			}
+		}
 	}
 	else this->_putpixel(*this->_drawCmd, x, y);
 	return false;
@@ -1893,7 +1906,9 @@ void Vdp1::_lineGouraud(const Command& cmd, int32_t x1, int32_t y1, int32_t x2, 
 	this->_drawGrdFrom = table1; this->_drawGrdTo = table2;
 	this->_drawGrdDots = this->_iterateLine(x1, y1, x2, y2, false, nullptr);
 	this->_drawTexLength = 0;   // no character: _pixelDraw keeps the step, not the last quad's line (#165)
+	this->_lineOut = 0; this->_lineIn = 0; this->_lineState = LINE_BEFORE;
 	this->_drawLine(cmd, x1, y1, x2, y2, false, 0, 0);
+	this->_drawCost += this->_lineCost(cmd);
 }
 
 // Discards objects completely outside the system clipping.
@@ -1907,50 +1922,79 @@ bool Vdp1::_preClipped(int32_t tlx, int32_t tly, int32_t blx, int32_t bly, int32
 	return false;
 }
 
-// Whether the console's disc drew parts like this one (#428, vdp1.h): a polygon or a normal sprite, into a 16-bit
-// frame buffer without double interlace (the geometry _configureGeometry latched), user clipping and MSB on off.
-bool Vdp1::_partTimed(const Command& cmd) const
+// A part's time on top of its table's and its lines' (#428, #524, vdp1.h's figures), with the tables it reads.
+int64_t Vdp1::_partCost(const Command& cmd) const
 {
 	const uint32_t kind = cmd.ctrl & CTRL_COMMAND;
-	if(kind != COMMAND_POLYGON && kind != COMMAND_NORMAL_SPRITE) return false;
-	if(this->_fbBpp != FB_BYTES_16BPP || this->_interlaced != 1) return false;
-	return (cmd.pmod & (PMOD_USER_CLIP | PMOD_MSB_ON)) == 0;
+	int64_t cost = kind < COMMAND_POLYGON ? VDP1_SPRITE_PART_COST : kind == COMMAND_POLYGON ? VDP1_POLYGON_PART_COST : VDP1_LINE_PART_COST;
+	if(kind < COMMAND_POLYGON && ((cmd.pmod >> PMOD_COLOR_MODE_SHIFT) & PMOD_COLOR_MODE_MASK) == COLOR_MODE_LOOKUP)
+		cost += VDP1_LOOKUP_TABLE_COST;
+	if(cmd.pmod & PMOD_GOURAUD) cost += VDP1_GOURAUD_PART_COST;
+	return cost;
 }
 
-// A quad's line's time (#428, vdp1.h's figures), from what _pixelDraw met on its walk: the longer of its two times
-// over the dots walked; with pre-clipping on (Pclp 0) the dots before the area aren't walked and a line that never
-// enters costs VDP1_LINE_OUTSIDE_COST; a line that left the area is not walked further.
-int64_t Vdp1::_lineCost(const Command& cmd, bool textured) const
+// What a sprite's line takes for the character's dots it passes over (#524, vdp1.h), from its walk: `dots` drawn from
+// its dot `first`. The character is read up to the last dot the line takes, from its start or, when the line came in
+// from outside the clipping area, from the first dot it takes there.
+//? No shrunk sprite was measured across the area's edge.
+int64_t Vdp1::_shrinkCost(int32_t first, int32_t dots) const
 {
+	const int32_t length = this->_drawTexLength;
+	int32_t width = static_cast<int32_t>(this->_charWidth);
+	if(this->_gpHss && length < width) width >>= 1;   // high-speed shrink reads every other dot (_hssColumn)
+	if(dots <= 0 || length >= width) return 0;
+	const int32_t start = first > 0 ? _figureDot(first, length, width) : 0;
+	const int32_t skipped = _figureDot(first + dots - 1, length, width) - start + 1 - dots;
+	if(skipped <= 0) return 0;
+	int64_t steps = VDP1_SHRINK_STEP_COST * std::min(dots, skipped);
+	if(length < VDP1_SHRINK_SHORT_DOTS) steps -= VDP1_SHRINK_SHORT_COST * (VDP1_SHRINK_SHORT_DOTS - length);
+	return VDP1_SHRINK_SKIP_COST * skipped + std::max<int64_t>(steps, 0);
+}
+
+// What a quad's short line takes over a long one's time (#524, vdp1.h), from its figures at 8 and 16 dots.
+static int64_t shortLineCost(int64_t dots, int64_t at8, int64_t at16)
+{
+	if(dots >= VDP1_SHORT_DOTS) return 0;
+	if(dots >= VDP1_SHORT_DOTS_16) return at16 * (VDP1_SHORT_DOTS - dots) / (VDP1_SHORT_DOTS - VDP1_SHORT_DOTS_16);
+	if(dots <= VDP1_SHORT_DOTS_8) return at8;
+	return at8 + (at16 - at8) * (dots - VDP1_SHORT_DOTS_8) / (VDP1_SHORT_DOTS_16 - VDP1_SHORT_DOTS_8);
+}
+
+// A line's time (#428, #524, vdp1.h's figures), from what _pixelDraw met on its walk: the dots walked, and what a short
+// or a shrunk line takes besides; with pre-clipping on (Pclp 0) the dots before the area aren't walked and a line that
+// never enters costs its outside time; a line that left the area, or that a second end code stopped, is not walked
+// further.
+int64_t Vdp1::_lineCost(const Command& cmd) const
+{
+	const uint32_t kind = cmd.ctrl & CTRL_COMMAND;
 	const bool preClip = (cmd.pmod & PMOD_PCLP) == 0;
+	const int64_t gouraud = (cmd.pmod & PMOD_GOURAUD) ? VDP1_GOURAUD_LINE_COST : 0;
+	if(this->_lineState == LINE_BEFORE && preClip)
+		return (kind > COMMAND_POLYGON ? VDP1_LINE_PART_OUTSIDE_COST : VDP1_LINE_OUTSIDE_COST) + gouraud;
 	const uint32_t cc = cmd.pmod & PMOD_CC;
-	const bool readsDot = cc == CC_SHADOW || cc == CC_HALF_TRANS || cc == CC_GOURAUD_HALF_TRANS;
-	if(this->_lineState == LINE_BEFORE && preClip) return VDP1_LINE_OUTSIDE_COST;
-	const int64_t dots = static_cast<int64_t>(this->_lineIn) + (preClip ? 0 : static_cast<int64_t>(this->_lineOut));
-	const int64_t front = (textured ? VDP1_SPRITE_FRONT_COST : VDP1_POLYGON_FRONT_COST) + VDP1_FRONT_DOT_COST * dots;
-	const int64_t back = VDP1_LINE_COST + (readsDot ? VDP1_READ_DOT_COST : VDP1_DOT_COST) * dots;
-	int64_t cost = std::max(front, back);
-	if(preClip && this->_lineOut > 0) cost += VDP1_LINE_ENTER_COST;
-	if(this->_lineState == LINE_LEFT) cost += VDP1_LINE_EXIT_COST;
+	const bool readsDot = cc == CC_SHADOW || cc == CC_HALF_TRANS || cc == CC_GOURAUD_HALF_TRANS || (cmd.pmod & PMOD_MSB_ON);
+	const int64_t dot = this->_fbBpp == FB_BYTES_8BPP ? VDP1_DOT_8BPP_COST : VDP1_DOT_COST;
+	const int64_t inside = (readsDot && this->_fbBpp != FB_BYTES_8BPP) ? VDP1_READ_DOT_COST : dot;
+	const int64_t outside = this->_lineState == LINE_BEFORE ? dot : std::min(dot, VDP1_DOT_OUTSIDE_COST);
+	const int64_t in = this->_lineIn, out = preClip ? 0 : static_cast<int64_t>(this->_lineOut);
+	int64_t cost = VDP1_LINE_COST + in * inside + out * outside + gouraud;
+	if(kind == COMMAND_POLYGON) cost += shortLineCost(in + out, VDP1_POLYGON_SHORT_8_COST, VDP1_POLYGON_SHORT_16_COST);
+	else if(kind < COMMAND_POLYGON)
+		cost += std::max(shortLineCost(in + out, VDP1_SPRITE_SHORT_8_COST, VDP1_SPRITE_SHORT_16_COST),
+			this->_shrinkCost(preClip ? static_cast<int32_t>(this->_lineOut) : 0, static_cast<int32_t>(in + out)));
+	const bool window = (cmd.pmod & PMOD_USER_MODE) == PMOD_USER_INSIDE;
+	if(preClip && this->_lineOut > 0) cost += window ? VDP1_LINE_USER_EDGE_COST : VDP1_LINE_ENTER_COST;
+	if(this->_lineState == LINE_LEFT)
+		cost += this->_drawEnds >= 2 ? VDP1_LINE_END_CODE_COST : window ? VDP1_LINE_USER_EDGE_COST : VDP1_LINE_EXIT_COST;
 	return cost;
 }
 
 // Rasterizes the quad (tl, bl, tr, br) sampling the texture per scanline with
 // affine interpolation (edge-walking), plus gouraud. Ported from drawQuad().
-// Its time goes to _drawCost (#428): the part's, its tables' (lookup, Gouraud) and each line's (_lineCost), only when
-// the console measured parts like it (_partTimed); any other part costs its table only (vdp1.h).
+// Its time goes to _drawCost (#428, #524): the part's with its tables' (_partCost) and each line's (_lineCost).
 void Vdp1::_drawQuad(const Command& cmd, int32_t tlx, int32_t tly, int32_t blx, int32_t bly, int32_t trx, int32_t try_, int32_t brx, int32_t bry)
 {
-	const bool textured = (cmd.ctrl & CTRL_COMMAND) != COMMAND_POLYGON;
-	const bool gouraudTable = (cmd.pmod & 0x4) != 0;
-	const bool timed = this->_partTimed(cmd);
-	if(timed)
-	{
-		this->_drawCost += VDP1_PART_COST;
-		if(textured && ((cmd.pmod >> PMOD_COLOR_MODE_SHIFT) & PMOD_COLOR_MODE_MASK) == COLOR_MODE_LOOKUP)
-			this->_drawCost += VDP1_LOOKUP_TABLE_COST;
-		if(gouraudTable) this->_drawCost += VDP1_GOURAUD_TABLE_COST;
-	}
+	this->_drawCost += this->_partCost(cmd);
 
 	// Wholly outside the system clipping area: nothing is drawn. With pre-clipping on, each of its lines costs
 	// VDP1_LINE_OUTSIDE_COST; with it off the lines are walked dot by dot (below), drawing nothing.
@@ -1958,8 +2002,8 @@ void Vdp1::_drawQuad(const Command& cmd, int32_t tlx, int32_t tly, int32_t blx, 
 	{
 		const int32_t left = this->_iterateLine(tlx, tly, blx, bly, false, nullptr);
 		const int32_t right = this->_iterateLine(trx, try_, brx, bry, false, nullptr);
-		if(timed && left != 0x7FFFFFFF && right != 0x7FFFFFFF)
-			this->_drawCost += static_cast<int64_t>(std::max(left, right)) * (VDP1_LINE_OUTSIDE_COST + (gouraudTable ? VDP1_GOURAUD_LINE_COST : 0));
+		if(left != 0x7FFFFFFF && right != 0x7FFFFFFF)
+			this->_drawCost += static_cast<int64_t>(std::max(left, right)) * (VDP1_LINE_OUTSIDE_COST + ((cmd.pmod & PMOD_GOURAUD) ? VDP1_GOURAUD_LINE_COST : 0));
 		return;
 	}
 
@@ -2029,7 +2073,7 @@ void Vdp1::_drawQuad(const Command& cmd, int32_t tlx, int32_t tly, int32_t blx, 
 		this->_drawTexLength = length;
 		this->_lineOut = 0; this->_lineIn = 0; this->_lineState = LINE_BEFORE;
 		this->_drawLine(cmd, xL, yL, xR, yR, true, static_cast<int32_t>(stepTexY * i), stepTexX);
-		if(timed) this->_drawCost += this->_lineCost(cmd, textured) + (gouraud ? VDP1_GOURAUD_LINE_COST : 0);
+		this->_drawCost += this->_lineCost(cmd);
 	}
 }
 
