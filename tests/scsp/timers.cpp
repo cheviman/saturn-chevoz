@@ -111,7 +111,7 @@ static void tmrClearBit(SystemBus* b, int regOff, int bit)
 // "counting begins immediately": sdk/tests/scsp_timers 0.1.0 (06-12-2026) timed the first request (255 - TIMx) counts
 // after the first count that follows the write (TACTL 0, TIMA 00H: 255.28-255.98 samples; TACTL 3, F0H: 120.47-127.44),
 // the prescaler running on through the write. So the request is at (255 - TIMx) * 2^t + 1 to (256 - TIMx) * 2^t
-// samples after it. The count set at the write (2811366c, as p. 94 reads) gave one count less: it fails (#112).
+// samples after it. The count set at the write (0a389926, as p. 94 reads) gave one count less: it fails (#112).
 static void run_tmr_period_p93()
 {
 	bool ok = true;

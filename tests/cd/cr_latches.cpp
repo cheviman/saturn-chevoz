@@ -5,7 +5,7 @@
  *                  expected bytes are written from Mednafen's cdb.c and SAROO's FPGA, not from what the emulator
  *                  does. And the rows of sdk/tests/cr_latches, the disc that asks the console's own CD block (#82),
  *                  each against the console's answer. Built with -DCR_LATCHES_CONTROL=1 against the core before
- *                  e8158d4 (CMakeLists.txt, CHEVOZ_CORE_BEFORE_1FD8DA5) it is the control: it must fail where
+ *                  13d6765 (CMakeLists.txt, CHEVOZ_CORE_BEFORE_1FD8DA5) it is the control: it must fail where
  *                  the console differs from that core, and give what that core gave the disc.
  *    Version:      0.3.1
  *    Created:      27-11-2026
@@ -114,7 +114,7 @@ namespace
 		return false;
 	}
 
-	// #80's two checks, both of which the core before e8158d4 (one set of latches) must fail. Its third, that a
+	// #80's two checks, both of which the core before 13d6765 (one set of latches) must fail. Its third, that a
 	// misaligned longword write at 0x25890027 changes nothing outside the registers, the console proved wrong: the
 	// write is CR4's and sends a command (#82), the row "longword write 0x25890027" below.
 	constexpr const char* CHECK_NOT_READ_BACK = "a host write is not read back";
@@ -133,7 +133,7 @@ namespace
 		if(!b.reader.loadImage(image.data(), image.size(), "blank.iso")) return false;
 		b.bus = std::make_unique<saturn::SystemBus>();
 #if CR_LATCHES_CONTROL
-		// The core before e8158d4 leaves cdRegs uninitialized (as every core before #82's fix of system_bus.h), so its
+		// The core before 13d6765 leaves cdRegs uninitialized (as every core before #82's fix of system_bus.h), so its
 		// holes between CR1-CR4 read what the heap held: on Linux 0x26 read other than 0. The control gets them as the
 		// fixed core has them, zero, so it differs from the current core only by the latches. The four registers
 		// themselves the constructor writes (the signature) and are kept.
@@ -160,8 +160,8 @@ namespace
 		const char* name;
 		// The console's answer, from the disc's photo (#82).
 		const char* console;
-		// What the native before e8158d4 (f4b55e7) gave the disc, 29-11-2026 (cr_latches 0.1.0, US BIOS 1.01a): the
-		// control. The native at 94cdeaa gave "2 sets" and "answer" and the rest the same.
+		// What the native before 13d6765 (4100da9) gave the disc, 29-11-2026 (cr_latches 0.1.0, US BIOS 1.01a): the
+		// control. The native at 0fffe49 gave "2 sets" and "answer" and the rest the same.
 		const char* control;
 	};
 
@@ -418,7 +418,7 @@ int main()
 		{
 			// The control build must be the core the table's control column was measured on.
 			controlMismatches++;
-			std::printf("CONTROL MISMATCH %s: got \"%s\", the native before e8158d4 gave the disc \"%s\"\n", row.name,
+			std::printf("CONTROL MISMATCH %s: got \"%s\", the native before 13d6765 gave the disc \"%s\"\n", row.name,
 				got[i].c_str(), row.control);
 		}
 		if(!row.console)
@@ -438,7 +438,7 @@ int main()
 
 	if(!CR_LATCHES_CONTROL) return failed ? 1 : 0;
 
-	// The control (the core before e8158d4, one set of latches): #80's two checks must fail, and every judged row
+	// The control (the core before 13d6765, one set of latches): #80's two checks must fail, and every judged row
 	// must fail exactly where the console's answer differs from what this core gave the disc.
 	bool ok = controlMismatches == 0;
 	ok = ok && failedCheck(CHECK_NOT_READ_BACK) && failedCheck(CHECK_REPORT);
@@ -448,6 +448,6 @@ int main()
 		if(row.console && failedCheck(row.name) != (std::strcmp(row.console, row.control) != 0)) ok = false;
 	}
 	std::printf("control: %s\n", ok ? "fails where the console differs from it, as it must"
-		: "does NOT fail where it must, or is not the core before e8158d4");
+		: "does NOT fail where it must, or is not the core before 13d6765");
 	return ok ? 0 : 1;
 }

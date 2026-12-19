@@ -317,7 +317,7 @@ static void run_byte_read_tima_p94()
 }
 
 // THE CONSOLE'S TABLE (#114): sdk/tests/scsp_readback 0.2.0 on a US console (06-12-2026, SAROO folder
-// 291b-scsprb 90f2c0d) wrote each word of $400-$42E with FFFF and then 0000 and read it back after each, from the
+// 291b-scsprb 44f99b1) wrote each word of $400-$42E with FFFF and then 0000 and read it back after each, from the
 // master SH-2 (the 68000 stopped) and from the 68000; both CPUs read every word alike. $416 was written EFFF, so the
 // DMA never starts. $410 is the SH-2's alone: the 68000's write of FFFF there stopped the console (#114's comment).
 // A word whose value is the chip's live state ($408's CA and envelope, SCIPD and MCIPD's pending bits) is checked only
@@ -382,7 +382,7 @@ static void run_console_table()
 }
 
 // $408'S CA AROUND A KEY OFF AND A KEY ON (#203, cheviman/saturn-fullset#403): sdk/tests/sound_ca 0.1.0 on a US console (08-12-2026, SAROO
-// folder "E-403 soundca 83546f0", built from 83546f08). Its 68000 played slot 1 (16-bit, a normal loop of 4 units of
+// folder "E-403 soundca 904837a", built from 904837ad). Its 68000 played slot 1 (16-bit, a normal loop of 4 units of
 // CA) until CA was 2, keyed it off with RR 1FH, waited 8 ticks of timer A (1,792 to 2,048 samples) with MSLC on slot 1
 // all along, and read CA 0: the release over, the slot no longer gives where its phase stood. Keyed on again, its
 // first read gave CA 0 too (the case "replayed"), and CA went to 1 4,096 samples on (p. 89's unit). Read here at the

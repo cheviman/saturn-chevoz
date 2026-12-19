@@ -70,7 +70,7 @@ namespace app
 	constexpr float TAB_PAD = 14.0f;
 	constexpr float TAB_GAP = 4.0f;
 	constexpr float SEARCH_WIDTH = 280.0f;
-	constexpr float SEARCH_MIN_WIDTH = 160.0f;   // a narrow window (960 points since 9750ecb) shrinks the search
+	constexpr float SEARCH_MIN_WIDTH = 160.0f;   // a narrow window (960 points since fea136d) shrinks the search
 	constexpr float SEARCH_HEIGHT = 38.0f;
 	constexpr float BAR_GAP = 24.0f;
 	// The hint bar's glyphs: a ring 24 across with the button's letter.

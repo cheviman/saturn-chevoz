@@ -129,7 +129,7 @@ static const std::array<uint8_t, 65536> SH2_CYCLES = []()
 // One more completes when the faulting instruction's PC has A1 clear (the first half of its fetch longword) and
 // either it is a delay slot or the instruction after it makes a data access of its own, a write that errs or not; the
 // two don't add up (cheviman/saturn-fullset#364: sdk/tests/sh2_write_error 0.1.0 and 0.2.0 on a US console with SAROO,
-// folders "C-364 wrerr 83546f0" and "C-364 wrerr2 d2e63cf", 08-12-2026; the ADDs after each case count in R6):
+// folders "C-364 wrerr 904837a" and "C-364 wrerr2 a1d13a7", 08-12-2026; the ADDs after each case count in R6):
 //   A1 clear, the next a write:      rows 09-10 (MOV.L at H'06004278, MOV.L at +5 next, which errs), 21 (H'060042F8,
 //                                    an aligned MOV.L next, which doesn't): R6 = 1, the write and one ADD ran
 //   A1 clear in a slot:              #44's row 17 (MOV.W read in BRA's slot, the first half, an ADD at the target),
@@ -283,7 +283,7 @@ static const std::array<uint8_t, 65536> SH2_CYCLES = []()
 #define DVCR_OVFIE		0x2	// DVCR bit 1
 // With OVFIE at 0 an overflow leaves DVDNTL the maximum value to the plus side, the minimum to the minus side (10.3.3,
 // p. 293; table 10.2, p. 294). The side is the dividend's sign against the divisor's: the console's run of #205
-// (sh2_divu, 08-12-2026, folder `B-519 divu 83546f0`) gave 80000000 for 2^31 / -1 and 7FFFFFFF for -2^63 / -1.
+// (sh2_divu, 08-12-2026, folder `B-519 divu 904837a`) gave 80000000 for 2^31 / -1 and 7FFFFFFF for -2^63 / -1.
 #define DIVU_DVDNTL_PLUS	0x7FFFFFFFu
 #define DIVU_DVDNTL_MINUS	0x80000000u
 // An overflow ends after 6 cycles: the manual splits them into three cycles the divider spends raising flags and
@@ -1703,7 +1703,7 @@ static inline bool busIs16(uint32_t addr) { return ((addr >> BSC_AREA_SHIFT) & B
 
 // Behind the SCU, on the B-bus, a misaligned longword write is two word writes from the address with A0 dropped: the
 // upper half there and the lower half at the next word, + 2, which with A1 set is the next longword's first word
-// (cheviman/saturn-fullset#364: sdk/tests/sh2_write_error 0.1.0 on a US console with SAROO, folder "C-364 wrerr 83546f0", 08-12-2026; sound
+// (cheviman/saturn-fullset#364: sdk/tests/sh2_write_error 0.1.0 on a US console with SAROO, folder "C-364 wrerr 904837a", 08-12-2026; sound
 // RAM at 0x25A5A5A8 filled 80818283 84858687 88898A8B, C1C2C3C4 written at +1 gave 80818283 C1C2C3C4 88898A8B, at +2
 // and at +3 80818283 8485C1C2 C3C48A8B). Not #81's rule for high work RAM (the longword at the address with A1-A0
 // dropped) nor low work RAM's (both halves at the address with A0 dropped, A1 set). Why: the B-bus is 16 bits wide,
@@ -1789,7 +1789,7 @@ void Sh2::_memWrite(uint32_t addr, uint32_t value, uint32_t size)
 	if(part == PART_ADDRESS_ARRAY) { this->cacheOwedThis = CACHE_CONTENTION_HUNDREDTHS; this->_addressArrayWrite(addr, value, size); return; }
 	// The 101 partition is reserved (table 7.3, p. 135: reserved areas must not be accessed, as that causes operating
 	// errors). Before cheviman/saturn-fullset#364 the native took its A26-A0 and wrote there, so s9's 0xA5A5A5A9 reached sound RAM at 0x5A5A8.
-	// The console doesn't (con-r5, 08-12-2026, folder "C-364 wrerr 83546f0", sdk/tests/sh2_write_error 0.1.0): row 13
+	// The console doesn't (con-r5, 08-12-2026, folder "C-364 wrerr 904837a", sdk/tests/sh2_write_error 0.1.0): row 13
 	// left sound RAM's 0x5A5A4-0x5A5AF as the fill, where row 12, the same code and timing through the cache-through
 	// partition, showed both writes. So a write there reaches no memory here.
 	//? Not sound RAM at 5A5A8 (con-r5, C-364, row 13 against row 12), nor two frames later, nor an aligned write's
@@ -2950,7 +2950,7 @@ uint32_t Sh2::_dmacValue(uint32_t off) const
 	// Overflow: a divisor of 0, or the dividend's magnitude in ones' complement (the dividend itself when positive,
 	// ~dividend when negative) at or past 2^31 times the divisor's magnitude. The manual says the results fall
 	// outside what signed 32-bit values can represent, and two negatives with the maximum quotient and a remainder
-	// (10.3.3, p. 293); the console's run (sh2_divu, 08-12-2026, folder `B-519 divu 83546f0`, all 15 rows, its SUM
+	// (10.3.3, p. 293); the console's run (sh2_divu, 08-12-2026, folder `B-519 divu 904837a`, all 15 rows, its SUM
 	// 571865D6) disagrees at three points, and this rule gives all three:
 	// - 2^31 / -1 in 64/32 overflows, though its quotient, -2^31, fits;
 	// - H'80000000 / -1 in 32/32 doesn't, though its quotient, 2^31, doesn't fit: it wraps to H'80000000,
@@ -2958,7 +2958,7 @@ uint32_t Sh2::_dmacValue(uint32_t off) const
 	// - two negatives whose quotient is H'7FFFFFFF with a remainder don't overflow.
 	// Where this rule and Mednafen's (a quotient-range test with the second point as an exception) disagree, a
 	// negative 64/32 dividend of exactly -2^31 times a positive divisor, the console sides with this rule: its run of
-	// sh2_divu_edges (08-12-2026, folder `C-519 divuedges 2794312`, SUM 95983909) left -2^31 / 1, -2^32 / 2 and
+	// sh2_divu_edges (08-12-2026, folder `C-519 divuedges c610814`, SUM 95983909) left -2^31 / 1, -2^32 / 2 and
 	// -2^33 / 4 at OVF 0, quotient H'80000000, remainder 0.
 	//
 	// On an overflow the unit runs DIVU_OVERFLOW_STEPS non-restoring steps on the 64-bit dividend, the divisor

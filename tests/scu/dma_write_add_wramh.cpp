@@ -13,7 +13,7 @@
  *                  0.2.0 (#281): a destination 2 bytes past a long word. On the console a 2-byte copy, with the source
  *                  and the destination both 2 bytes past a long word and the same add, left the source's two bytes at
  *                  the asked address (cheviman/saturn-fullset#773's probe, its last row). The case checks only those two bytes: what the
- *                  console writes around them is not known. Against de650318's native it fails (the bytes land 2
+ *                  console writes around them is not known. Against ff01222c's native it fails (the bytes land 2
  *                  below) and the 24 cases of 0.1.0 pass.
  *                  0.3.0 (#281): the 13 rows of the console disc sdk/tests/scu_dma_off 0.1.0 (16-12-2026): source and
  *                  destination 0 to 3 bytes past a long word, 1 to 8 bytes, indirect and direct, each with the 12 bytes

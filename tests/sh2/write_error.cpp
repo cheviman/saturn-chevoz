@@ -6,16 +6,16 @@
  *                  fetch longword. The cases are sdk/tests/sh2_write_error's (cases.sx), the expected values the
  *                  console's photos of that disc, and two controls beside them: the native's rule before cheviman/saturn-fullset#364, which
  *                  must fail every row where the console differs from it, and the rule fitted to 0.1.0's photo alone
- *                  (d2e63cf6: a slot write takes none, a second error re-arms outside a slot), which must fail rows
+ *                  (a1d13a74: a slot write takes none, a second error re-arms outside a slot), which must fail rows
  *                  18-21.
  *    Version:      0.2.0
  *    Created:      08-12-2026
  *    Modified:     08-12-2026 (0.2.0: rows 16-21 of disc 0.2.0, and the fitted rule's control)
  *    Author:       Sebastian Toyos
  *
- *    The console: sdk/tests/sh2_write_error 0.1.0 (from 83546f08) on a US console with a SAROO, folder
- *    "C-364 wrerr 83546f0", 08-12-2026, back screen green, EXPECTED OK 03 BAD 00 OPEN 10, SUM ACE229A8; and 0.2.0
- *    (from d2e63cf6), folder "C-364 wrerr2 d2e63cf", the same day, green, OK 13 BAD 00 OPEN 08, SUM 631EC331, which
+ *    The console: sdk/tests/sh2_write_error 0.1.0 (from 904837ad) on a US console with a SAROO, folder
+ *    "C-364 wrerr 904837a", 08-12-2026, back screen green, EXPECTED OK 03 BAD 00 OPEN 10, SUM ACE229A8; and 0.2.0
+ *    (from a1d13a74), folder "C-364 wrerr2 a1d13a7", the same day, green, OK 13 BAD 00 OPEN 08, SUM 631EC331, which
  *    the reading of rows 01-21 gives back; the rows read from the photos of the screen (docs/decisions.md, cheviman/saturn-fullset#364).
  *    Rows 14 and 15 are rows 12 and 13 read again two frames later, the same on the console: not run here. Each row
  *    fills three longwords with
@@ -264,7 +264,7 @@ Result ruleBefore(const Row& row)
 	return r;
 }
 
-// R6 by the rule fitted to 0.1.0's photo alone (d2e63cf6's sh2.cpp): a write in a delay slot takes no extra one, a
+// R6 by the rule fitted to 0.1.0's photo alone (a1d13a74's sh2.cpp): a write in a delay slot takes no extra one, a
 // read there does (AE_LATE_SLOT); a second error from a later instruction restarts the wait with one more
 // (AE_REARM_OWN) unless the first came from a delay slot; the memory as the console's.
 uint32_t ruleFittedR6(const Row& row)

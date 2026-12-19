@@ -4637,7 +4637,7 @@ uint32_t SystemBus::scspRead(uint32_t off, int size)
 
 // THE BITS A READ GIVES (#114). Reading a write-only register (bit) returns 0B
 // (ST-077-R2 p. 35). The common registers follow the console, which read fewer bits than the manual's marks give:
-// sdk/tests/scsp_readback 0.2.0 (06-12-2026, a US console with a SAROO, folder 291b-scsprb 90f2c0d) wrote each word of
+// sdk/tests/scsp_readback 0.2.0 (06-12-2026, a US console with a SAROO, folder 291b-scsprb 44f99b1) wrote each word of
 // $400-$42E with FFFF and 0000 and read it back after each, from the master SH-2 with the 68000 stopped and from the
 // 68000; both CPUs read every word alike. What it read:
 //   - Only SCIEB and the pending bits of SCIPD and MCIPD (bits 10-0 of $41E, $420, $42C), CA and the envelope of $408
@@ -4773,7 +4773,7 @@ uint32_t SystemBus::_scspTimWritten(uint32_t base, uint32_t off, uint32_t val, i
 // native's tables as it reads the console's rates.
 //
 // A SLOT WHOSE RELEASE HAS ENDED READS CA 0 (#203). sdk/tests/sound_ca 0.1.0 on the console (08-12-2026, US Model 2,
-// SAROO folder "E-403 soundca 83546f0", built from 83546f08): slot 1 played until CA was 2, was keyed off with RR 1FH
+// SAROO folder "E-403 soundca 904837a", built from 904837ad): slot 1 played until CA was 2, was keyed off with RR 1FH
 // and read 8 ticks of timer A later (1,792 to 2,048 samples, the release long over), with MSLC on slot 1 since before
 // the key off, so the read is slot 1's and no other slot's: CA 0, where a phase that ran on would give 2 and the
 // native's, which stops where the release ended (the engine skips an off slot), gave 2. #114's disc agrees: slot 0,
@@ -4982,7 +4982,7 @@ void SystemBus::scspWrite(uint32_t off, uint32_t val, int size)
 	// F0H and 1.29-1.96 for FEH: (255 - TIMx) counts plus the part of a sample up to the first count, never under it.
 	// So the write leaves a reload that the timer's next count loads (and requests on, if it is FFH), and the counts
 	// after it go on to FFH. (A count set at the write that requests on passing FFH to 00H gives the same requests:
-	// this one is chosen as the code htmlsaturn had; nothing a program reads tells them apart.) 2811366c set the count
+	// this one is chosen as the code htmlsaturn had; nothing a program reads tells them apart.) 0a389926 set the count
 	// at the write, as p. 94 reads, and the disc read the native one count early (252.24-254.89 for 00H).
 	// The write doesn't restart TxCTL's prescaler: at TACTL 3 the console's 16 writes, half a sample apart, put the
 	// first request 120.47-127.44 samples after it for F0H and 8.32-15.87 for FEH, a whole 8-sample spread (a restart
@@ -5035,7 +5035,7 @@ static constexpr uint32_t SCSP_EACH_SAMPLE = 0x400;   // SCIPD/MCIPD bit 10, one
 // stepped at the start of the caller's chunk, the SH-2's segment (all its samples before the 68000's cycles, and since
 // #112 each sample before an even share of them), so the 68000's cycle at which a sample's edge or timer request
 // reached it moved with every place the SH-2's side cut the segment. Some of those cuts are set by what the SH-2
-// program does: an SCU DMA's end (#126, 3cd06d85) and the VDP1's list end (#146, 41ae6efb), bisected with two pairs of
+// program does: an SCU DMA's end (#126, 4cd0c969) and the VDP1's list end (#146, 7cc3667f), bisected with two pairs of
 // SDK discs that never touch the sound side; the BIOS's sound driver, running on in the 68000, took its interrupts at
 // other instructions, and sound RAM differed in some frames (#195). Here the 68000 runs up to each sample's cycle and
 // the chip steps there, so a cut changes nothing on the sound side: M68k::run carries an instruction's overshoot to

@@ -61,7 +61,7 @@
 #include <vector>
 
 // The window at a content scale of 1: the design's frame, 1280x720 (local/ui.pen: Gallery, Settings and the
-// guide are all drawn on it). It opened at 960x720 since 9750ecb, the game's 4:3, and the gallery showed three
+// guide are all drawn on it). It opened at 960x720 since fea136d, the game's 4:3, and the gallery showed three
 // columns of the design's five with its top bar squeezed (Sebas, 30-11-2026: "no se ve como el pencil"; #137).
 // While a game runs in a window the window narrows to 4:3 at its height (960x720 is 320x240 three times), so the
 // picture fills it edge to edge, and it takes the gallery's size back when the game ends.

@@ -16,7 +16,7 @@
  *                  - written as V-Blank-OUT's interrupt handler starts, it is that blank's change too, the handler
  *                    running on the blank's last line (#297: the console's Janus callback read VCNT 511 there). With
  *                    the interrupt raised with line 0, as before #297, both fail.
- *                  The control: on the native that changed one line after V-Blank-IN (VDP1_CHANGE_LINE, 93728b1f)
+ *                  The control: on the native that changed one line after V-Blank-IN (VDP1_CHANGE_LINE, a5a74ed9)
  *                  every change fails its line, and the blank's lines from 225 on their field too (15 failures).
  *    Version:      0.2.0
  *    Created:      12-12-2026

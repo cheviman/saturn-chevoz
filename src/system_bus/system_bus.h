@@ -514,7 +514,7 @@ public:
     
     // Zero at power-on, as bus.js's new Uint8Array leaves them; the port left them uninitialized, so a register nothing
     // had written (the CD block's holes between CR1-CR4, 0x1A or 0x26) read whatever the heap held: on Linux the core
-    // before e8158d4 read something other than 0 at 0x26 (#82's control). What the console's block reads there is
+    // before 13d6765 read something other than 0 at 0x26 (#82's control). What the console's block reads there is
     // #82's question; 0 is the port's value, not an answer. The SMPC's registers too: a bus built on the heap (the
     // tests) left them undefined, the headless's static one at 0 (#99).
     std::array<uint8_t, 0x100> scuRegs = {};

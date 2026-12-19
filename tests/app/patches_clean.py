@@ -8,7 +8,7 @@ Description:  Configuring chevoz with its window leaves the checkout as it was (
               each patched file, its copy among the sources of the target that compiled the original (SDL3-static,
               chevoz_imgui) and the original no longer, and every line a patch adds is in its copy. A file the target
               doesn't compile on this platform (SDL's Direct3D 12 backend off Windows) is said, not judged. The control
-              is the tree before #294 (4f81978d's patches.cmake, which patched the submodules' checkouts): it ends with
+              is the tree before #294 (9c1ec2dc's patches.cmake, which patched the submodules' checkouts): it ends with
               both submodules modified and no copies.
 Version:      0.1.0
 Created:      18-12-2026

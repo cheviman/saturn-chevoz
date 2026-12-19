@@ -87,7 +87,7 @@ constexpr uint16_t VDP2_TVMD_DISP = 0x8000;
 // So with no display period there is no border for BDCLMD to colour, and the frame is the blanking's black
 // whatever BDCLMD and the back screen hold. The other reading, that DISP 0 only blanks the picture and the
 // whole screen becomes border (black or the back screen by BDCLMD), was ruled out on the console.
-//ok, 04-12-2026: measured on the console (Saturn + SAROO, sdk/tests/dispoff at d3d71f5, #86): with a red back
+//ok, 04-12-2026: measured on the console (Saturn + SAROO, sdk/tests/dispoff at 916c339, #86): with a red back
 // screen and DISP 0 the TV shows black under BDCLMD 1 and under BDCLMD 0 alike, keeping sync; the control
 // phases (DISP 1, green and blue back screens) show their colour.
 constexpr std::array<int, 3> VDP2_BLANKING_RGB = { 0, 0, 0 };

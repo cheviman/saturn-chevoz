@@ -910,7 +910,7 @@ namespace
 	// 16c. End codes with horizontal inversion (#106): the line meets them from its left end, the character's right
 	// end first, so the first end code from the character's right is transparent and the second stops the line.
 	// The reference is the console (#106's disc, 04-12-2026): the codes 1 2 F 3 4 F 5...E inverted keep the
-	// character's dots 3, 4 and 6-F. The control: 4f58ddad's rule, the codes met in the character's order.
+	// character's dots 3, 4 and 6-F. The control: 8da2e040's rule, the codes met in the character's order.
 	void endCodesInverted()
 	{
 		Rig rig;
@@ -1294,7 +1294,7 @@ namespace
 	// Gouraud with a different entry at each vertex, against the console (#108). sdk/tests/vdp1_gouraud draws these
 	// parts in one list over the colour 10H a channel, which an entry e turns into e (p.64, Table 5.3 p.65), and
 	// prints an FNV-1a sum of each part's box, its words row by row, low byte first. The sums are the console's, read
-	// from Sebas's photo of the disc's first page (folder 285a-gouraud 8df9371, 04-12-2026): they say every dot of
+	// from Sebas's photo of the disc's first page (folder 285a-gouraud cda4745, 04-12-2026): they say every dot of
 	// each box. LD32, the slanted line, isn't here: its values match but its dots sit in other rows (#175).
 	// The control: the native before this change (stepping a double from each vertex's entry) misses every sum but
 	// LK, PK and PF, whose tables are flat.

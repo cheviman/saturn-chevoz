@@ -19,7 +19,7 @@
  *                    (#158). Its control, the same list with no ENDR, draws every polygon;
  *                  - a state saved in a drawing that has walked more than 4000 tables loads and goes on as the run that
  *                    didn't stop (#172).
- *                  The control: the same test on the native before #207 (4f81978d), which charged only #157's parts:
+ *                  The control: the same test on the native before #207 (9c1ec2dc), which charged only #157's parts:
  *                  it fails 56 of the checks (POLY_32 of the first disc, 55 of the second's 66 compared) and passes the
  *                  rest.
  *    Version:      0.4.0

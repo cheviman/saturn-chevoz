@@ -525,10 +525,10 @@ add_executable(test_cd_cr_latches tests/cd/cr_latches.cpp)
 target_link_libraries(test_cd_cr_latches PRIVATE chevoz_core)
 add_test(NAME cd_cr_latches COMMAND test_cd_cr_latches)
 
-# Its control (#82): the same test built against the core before e8158d4, one set of latches, which must fail where
+# Its control (#82): the same test built against the core before 13d6765, one set of latches, which must fail where
 # one set differs from two and give what that core gave the disc. The core is an emu/ folder of that commit, outside
-# this tree: git worktree add --detach <dir> e8158d4^, then -DCHEVOZ_CORE_BEFORE_1FD8DA5=<dir>/emu.
-set(CHEVOZ_CORE_BEFORE_1FD8DA5 "" CACHE PATH "emu/ of the commit before e8158d4, for cd_cr_latches' control")
+# this tree: git worktree add --detach <dir> 13d6765^, then -DCHEVOZ_CORE_BEFORE_1FD8DA5=<dir>/emu.
+set(CHEVOZ_CORE_BEFORE_1FD8DA5 "" CACHE PATH "emu/ of the commit before 13d6765, for cd_cr_latches' control")
 if(CHEVOZ_CORE_BEFORE_1FD8DA5)
 	set(_before "${CHEVOZ_CORE_BEFORE_1FD8DA5}/src")
 	add_library(chevoz_core_before_1fd8da5 STATIC

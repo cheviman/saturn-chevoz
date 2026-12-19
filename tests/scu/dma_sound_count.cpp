@@ -13,7 +13,7 @@
  *                  gave them (#206), and the loop sits 4 bytes into its cache line as it did there. With the best
  *                  case put back for this transfer (system_bus.cpp, SCU_DMA_SOUND_START_CYCLES 0 and
  *                  SCU_DMA_SOUND_WRITE_HUNDREDTHS 100) every size fails (0, 0, 1, 2, 3, 6, 30 and 510 adds), as the
- *                  native of 9b621fac did on the console's disc (0, 0, 1, 1, 2, 5, 29, 509).
+ *                  native of 1129befd did on the console's disc (0, 0, 1, 1, 2, 5, 29, 509).
  *    Version:      0.1.1
  *    Created:      07-12-2026
  *    Modified:     07-12-2026
