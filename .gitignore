@@ -1,0 +1,27 @@
+# Builds (build/ for the native build, build-w/ and the other build-* folders for the
+# other configurations)
+build/
+build-*/
+out/
+*.o
+*.elf
+
+# Game data and BIOS never enter the repo
+roms/
+bios/
+*.bin
+*.iso
+*.cue
+*.zip
+
+# Sega material never enters the repo
+sega/
+*.a
+
+# Local work
+local/
+__pycache__/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
