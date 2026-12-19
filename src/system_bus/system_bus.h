@@ -3,11 +3,11 @@
  *    Description:  Sega Saturn System Bus (memory map, MMIO, SCU, SMPC, CD Block, SCSP, VDP); a line-for-line port of htmlsaturn's bus.js.
  *    Version:      0.1.27
  *    Created:      16-11-2026
- *    Modified:     18-12-2026 (0.1.27: #899, vblankOutInterrupt), 17-12-2026 (0.1.25: #822, scuRisePassed; 0.1.26: main's 0.1.24 merged, #834, CD_PEND_LATE_SECTORS and
- *                  pendLateRest), 16-12-2026 (#631: OREG31 by its name; #649: the DSP's DMA waits for the SCU DMA engine; 0.1.20: #365,
- *                  a Play or Seek position's codes by name; 0.1.21: #688, slaveBurstStep; 0.1.22: #785, a DMA run's step
- *                  takes three values; 0.1.23: #518, AIACK as written; #456, Get Hardware Info's answer by name;
- *                  0.1.24: #822, scuHeld in scuPending's place)
+ *    Modified:     18-12-2026 (0.1.27: #297, vblankOutInterrupt), 17-12-2026 (0.1.25: #280, scuRisePassed; 0.1.26: main's 0.1.24 merged, #285, CD_PEND_LATE_SECTORS and
+ *                  pendLateRest), 16-12-2026 (#232: OREG31 by its name; #250: the DSP's DMA waits for the SCU DMA engine; 0.1.20: #142,
+ *                  a Play or Seek position's codes by name; 0.1.21: cheviman/saturn-fullset#688, slaveBurstStep; 0.1.22: #272, a DMA run's step
+ *                  takes three values; 0.1.23: #204, AIACK as written; #173, Get Hardware Info's answer by name;
+ *                  0.1.24: #280, scuHeld in scuPending's place)
  *    Author:       Sebastian Toyos
  */
 
@@ -27,7 +27,7 @@
 
 // The write buffer, 16-bit words (the VDP2's bus to a bank), a longword two. ST-058-R2 p. 36: no write access wait
 // cycle is entered when the two word write access happens at least twice, read as: some writes don't wait; the
-// manual gives no depth. Fitted (#228) to the console's writes with the display on and no CPU timing (sdk/tests/compress
+// manual gives no depth. Fitted (#76) to the console's writes with the display on and no CPU timing (sdk/tests/compress
 // 0.2.0's trace disc, US Model 2, 29-11-2026), cycles a byte into VDP2 VRAM, console against the native at depth 2 to 6
 // (window 265):
 //   Huffman's lone byte writes, MTEX 217.7: 282.5, 248.2, 221.4, 198.1, 181.8; PCM8 328.5: 479.6, 388.1, 329.2, 304.4,
@@ -38,7 +38,7 @@
 
 namespace saturn {
 
-class StateIo;   // machine/state_io.h: the save state's walk (#264)
+class StateIo;   // machine/state_io.h: the save state's walk (#91)
 
 // Forward declarations
 class Sh2;
@@ -56,7 +56,7 @@ class M68kCore;
 constexpr int SMPC_PORTS = 2;
 constexpr int SMPC_6P_CONNECTORS = 6;
 
-// What the harness plugs into a port or a 6P connector (#74), by the names --input gives them (frame_io.cpp).
+// What the harness plugs into a port or a 6P connector (#18), by the names --input gives them (frame_io.cpp).
 enum ControllerKind : uint8_t
 {
 	CONTROLLER_NONE,
@@ -100,7 +100,7 @@ struct Controller
 
 class SystemBus : public Bus {
 public:
-	// The save state's walk (#264): every member that changes while the machine runs, saved and loaded in one order.
+	// The save state's walk (#91): every member that changes while the machine runs, saved and loaded in one order.
 	void serialize(StateIo& s);
     // --- Constants ---
     static constexpr uint8_t SMPC_AREA_JAPAN     = 0x01;   // Japan                    -> NTSC
@@ -121,7 +121,7 @@ public:
     // COMREG and SF, by their offset in the SMPC's register file (ST-169-R1, Table 2.1: 2001FH and 20063H).
     static constexpr uint32_t SMPC_COMREG_AT = 0x1F;
     static constexpr uint32_t SMPC_SF_AT = 0x63;
-    // OREG31, where the SMPC puts the code of the command it begins (ST-169-R1 Figure 1.3, p.5: 2010005FH; p.21) (#631).
+    // OREG31, where the SMPC puts the code of the command it begins (ST-169-R1 Figure 1.3, p.5: 2010005FH; p.21) (#232).
     static constexpr uint32_t SMPC_OREG31_AT = 0x5F;
     static constexpr uint8_t SMPC_SF_BUSY = 0x01;
     static constexpr uint8_t SMPC_CMD_MSHON = 0x00;
@@ -149,17 +149,17 @@ public:
     static constexpr double SMPC_TIME_100MS_US = 100000.0;   // SYSRES CKCHG352 CKCHG320: "100 msec +" (p.29-31)
     // INTBACK's status: the SMPC finishes reading the status some 300 us after the INTBACK command is issued, and an
     // SMPC interrupt request follows (p.17). The 320 ms of p.12 and p.36 is the INTBACK's maximum, with its peripheral
-    // data (which ends by V-BLANK-IN at the latest, p.50). The console's (#281: sdk/tests/intback_session 0.1.0
+    // data (which ends by V-BLANK-IN at the latest, p.50). The console's (#104: sdk/tests/intback_session 0.1.0
     // through SAROO, 04-12-2026, IREG0 01H and IREG1 08H, the master at 26.87 MHz on its FRT at /128): the status's
     // interrupt 56-57 ticks after the COMREG write in all six cases, 267-272 us with the handler's entry in it.
     //? One run of eight shown on the screen; with IREG1 00H (the status alone) not measured.
     static constexpr double SMPC_TIME_INTBACK_STATUS_US = 270.0;
     //? A batch of peripheral data is given 2000 SH-2 cycles (~75 us, htmlsaturn's figure for the whole INTBACK) from
-    //? V-BLANK-OUT, where the collection begins (p.17, p.56, #281), or from the continue that asks for it after
+    //? V-BLANK-OUT, where the collection begins (p.17, p.56, #104), or from the continue that asks for it after
     //? that; how long the console's SMPC takes to read a port isn't given. Also the time of a command that isn't in
     //? Tables 2.1-2.3.
     static constexpr int SMPC_LATENCY_CMD = 2000;
-    // An INTBACK for the peripherals alone, on the console (#426: sdk/tests/intback_display 0.2.0 through SAROO,
+    // An INTBACK for the peripherals alone, on the console (#155: sdk/tests/intback_display 0.2.0 through SAROO,
     // 04-12-2026; a standard pad on port 1, port 2 empty, the master at 26.87 MHz timing on its FRT at /32, 8 runs a
     // case). IREG1's OPE (bit 1, ST-169-R1 p.38): 0 the acquisition time optimized, 1 not.
     // Not optimized and issued in V-BLANK: its interrupt 250-258 ticks (298-307 us) after V-BLANK-OUT, where the
@@ -175,12 +175,12 @@ public:
     // Optimized and issued later than that point (line 222): 380-381 ticks (452-454 us) after the COMREG write.
     static constexpr double SMPC_PERIPH_OPTIMIZED_AT_ONCE_US = 453.0;
     static constexpr uint8_t SMPC_IREG1_OPE = 0x02;
-    // The SR after the status of an INTBACK that asks for the peripherals too: 6FH on the console (#281,
+    // The SR after the status of an INTBACK that asks for the peripherals too: 6FH on the console (#104,
     // intback_session's "end"), bit 7 at 0, NPE (bit 5) at 1 and the port modes (bits 3-0) at 11B; p.39 gives only
     // bits 7-5 for the status. With the status alone (IREG1 PEN 0) the native gives 40H, //? not measured.
     static constexpr uint8_t SMPC_SR_STATUS_PERIPHERALS = 0x6F;
     // A BREAK during the peripheral phase: SF falls 6 ticks of 128 cycles (~29 us at 26.87 MHz, +-1 tick) after the
-    // IREG0 write, and no interrupt comes (#281, intback_session's "brk", one run shown).
+    // IREG0 write, and no interrupt comes (#104, intback_session's "brk", one run shown).
     static constexpr double SMPC_BREAK_SF_US = 28.6;
 
     static constexpr uint8_t CD_ST_BUSY = 0x00; // busy (seeking, spinning up the motor...)
@@ -191,23 +191,23 @@ public:
     static constexpr uint8_t CD_ST_SCAN = 0x05; // scan (fast forward/rewind)
     static constexpr uint8_t CD_ST_OPEN = 0x06; // tray open
     static constexpr uint8_t CD_ST_NODISC = 0x07; // no disc
-    // Get Hardware Info's answer on the console's own CD block (#456): CR2, CR3, and CR4 with a disc in and with none.
+    // Get Hardware Info's answer on the console's own CD block (#173): CR2, CR3, and CR4 with a disc in and with none.
     static constexpr uint16_t CD_HWINFO_CR2 = 0x0002;
     static constexpr uint16_t CD_HWINFO_CR3 = 0x0000;
     static constexpr uint16_t CD_HWINFO_CR4_DISC = 0x0700;
     static constexpr uint16_t CD_HWINFO_CR4_NO_DISC = 0xFF00;
-    // The drive's times (#634, #653), in ms and turned into drive sectors at CD_SECTORS_PER_SEC. The console's own drive,
+    // The drive's times (#235, #254), in ms and turned into drive sectors at CD_SECTORS_PER_SEC. The console's own drive,
     // measured by sdk/tests/cd_auth on a US Model 2 with an original disc (0.1.0 and 0.1.1, 10-12-2026), field counts
     // at 59.94 Hz: from the block's signature after CDON to Get Status's pause at FAD 96, 190 and 184 fields (3.12 s,
     // their middle; a CD-R took 154 on 15-12-2026); a Play of 16 sectors from that pause to PEND, 16 and 14 fields,
     // that is 16 sectors at 2x (107 ms) and 127-160 ms before the first one (143, their middle; the first Play after
     // the spin-up only, the one measured: given to every Play from a pause it hung Virtua Cop and VF2, which run on
-    // the console, #634); Auth Device to EFLS,
+    // the console, #235); Auth Device to EFLS,
     // 268-283 fields (4.59 s at 275, their middle), of which the auth's own reads take what they take here, and the
     // rest is a wait before them (CD_AUTH_WAIT_CONSOLE_MS: 4470 ms gave the native's cd_auth 268 fields, the range's
     // low end, and 7 fields more, 117 ms, put it at the middle). The Play after Auth Device took 66 and 65 fields
     // for 16 sectors (0.1.0, 0.1.1), against 14-16 before it: the seek back from where the auth read is not
-    // modelled (#833), nor any seek's distance.
+    // modelled (#284), nor any seek's distance.
     // The ODE (the drive the native had until 15-12-2026, Sebas's decision of 25-07-2026: the CD block with an
     // optical drive emulator in the drive's place, no pickup): about 1 s to come up, one step of seek, no wait.
     static constexpr uint32_t CD_MS_PER_S = 1000;
@@ -216,7 +216,7 @@ public:
     static constexpr uint32_t CD_PLAY_LOCK_CONSOLE_MS = 143;
     static constexpr uint32_t CD_SEEK_ODE_STEPS = 1;
     static constexpr uint32_t CD_AUTH_WAIT_CONSOLE_MS = 4590;
-    // PEND comes late (#834): the console's own CD block raised it 12,457 and 12,465 FRT ticks (phi/32) after a play's
+    // PEND comes late (#285): the console's own CD block raised it 12,457 and 12,465 FRT ticks (phi/32) after a play's
     // last CSCT (sdk/tests/cd_wait 0.2.0, END and PEND, 16-12-2026, SAROO 5253 CTRL 3000), its sector period 5,595
     // ticks (cd_wait 0.1.0 and 0.2.0); the native's drive finds the range's end one period after that CSCT, so the
     // rest, 1.23 periods, is a wait before PEND. A pause in that wait cancels it: cd_wait 0.1.0's EMPTY, the drive
@@ -254,7 +254,7 @@ public:
     // The dots of a whole line in the 352 family (HRESO odd), as _scuTimer1Tick counts them.
     static constexpr uint32_t POINTS_PER_LINE_352 = 0x1C7;
 
-    // The field and the line in master SH-2 cycles (#197), measured on the console: US Model 2, 26-11-2026,
+    // The field and the line in master SH-2 cycles (#60), measured on the console: US Model 2, 26-11-2026,
     // sdk/tests/field_length's two discs, the FRT at phi/32 over 600 fields: 449,204.00 cycles a field in 320
     // mode and 478,659.95 in 352. Both are 263 lines, of 1708 and of 1820 cycles: four cycles a dot of the
     // line's 427 and 455 (POINTS_PER_LINE, POINTS_PER_LINE_352), the CPU and the VDP2 on the same clock.
@@ -271,9 +271,9 @@ public:
     static constexpr uint32_t CLOCK_PAL_352_HZ = 28437500;
     
     static constexpr double CD_CMD_LATENCY = 0.05;
-    // CR1's offset in the CD block's registers (0x25890018): CR1-CR4 are 16-bit, 4 bytes apart, to 0x27 (#232).
+    // CR1's offset in the CD block's registers (0x25890018): CR1-CR4 are 16-bit, 4 bytes apart, to 0x27 (#80).
     static constexpr uint32_t CD_CR_FIRST = 0x18;
-    // The block picks its 16-bit register by A5-A2 and ignores A1 (SAROO's tech.txt; the console, #234: a word read at
+    // The block picks its 16-bit register by A5-A2 and ignores A1 (SAROO's tech.txt; the console, #82: a word read at
     // 0x2589001A gives CR1, at 0x25890026 CR4, a word write at 0x25890025 sends a command): register n sits at n * 4.
     static constexpr uint32_t CD_REG_SELECT_SHIFT = 2;
     static constexpr uint32_t CD_REG_SELECT_MASK = 0xF;
@@ -374,7 +374,7 @@ public:
     struct CdFls {
         bool active;
         bool doAuth;
-        // Drive sectors Auth Device still waits before its reads, on the console's drive (#653); 0 on the ODE.
+        // Drive sectors Auth Device still waits before its reads, on the console's drive (#254); 0 on the ODE.
         uint32_t authDelay = 0;
         bool abort;
         int32_t pnum;
@@ -409,10 +409,10 @@ public:
         uint32_t playEnd;
         uint8_t playRepeat;
         uint16_t playEndIrq;
-        double pendLateRest;   // sectors left before the late PEND, 0 when none waits (#834)
+        double pendLateRest;   // sectors left before the late PEND, 0 when none waits (#285)
         int32_t seekRemaining;
         uint32_t sectorsAfterSeek;
-        // The console's drive's first Play after its spin-up (#634): the one cd_auth measured, set when the drive
+        // The console's drive's first Play after its spin-up (#235): the one cd_auth measured, set when the drive
         // first comes to its pause and spent by the next seek.
         bool playLockPending;
         uint32_t playCmdStart;
@@ -449,15 +449,15 @@ public:
     struct ScspState {
         uint32_t sample;
         std::array<int32_t, 3> tCount;   // TIMA-TIMC's counts
-        // A TIMx write, which the timer's next count loads (the console's measurement, #289); NO_RELOAD when none
+        // A TIMx write, which the timer's next count loads (the console's measurement, #112); NO_RELOAD when none
         std::array<int32_t, 3> tReload;
         static constexpr int32_t NO_RELOAD = -1;
-        int32_t midiOutCount;   // bytes in the MIDI-OUT FIFO, the one being sent included (#277)
+        int32_t midiOutCount;   // bytes in the MIDI-OUT FIFO, the one being sent included (#100)
         double midiOutLeft;     // samples until the byte being sent is out
         bool dmaInProgress;
         int64_t dmaRemaining;   // samples left; -= samples can pass 0 (a JS number)
         double dmaFrac;
-        // The sound side's own clock (#485): the 68000's cycles since the chip's last sample, 0 to
+        // The sound side's own clock (#195): the 68000's cycles since the chip's last sample, 0 to
         // SCSP_M68K_CYCLES_PER_SAMPLE - 1, so sample n falls on the 68000's cycle 256 n whatever the SH-2 does.
         int32_t phase68k;
         // The share of this sample's 68000 cycles the internal DMA takes: dmaFrac as the sample started (scspRun).
@@ -489,24 +489,24 @@ public:
     
     // MMIO Registers
     std::vector<uint8_t> vdp2Regs;
-    std::vector<uint8_t> vdp2SpriteWin;   // per screen pixel, the MSB of the VDP1 display bank's word: Vdp1::publishSpriteWindow fills it before the VDP2 renders (#132; htmlsaturn never does, empty = absent)
+    std::vector<uint8_t> vdp2SpriteWin;   // per screen pixel, the MSB of the VDP1 display bank's word: Vdp1::publishSpriteWindow fills it before the VDP2 renders (#27; htmlsaturn never does, empty = absent)
     bool cramMirror = true;
     std::vector<uint8_t> vdp1Regs;
     
     bool vdp1ChangeManual = false;
     bool vdp1EraseManual = false;
     bool vdp1PlotRequest = false;
-    // The VDP1 draws its list over the system clock (#387): the PTMR write starts it at the write's cycle, and a read
+    // The VDP1 draws its list over the system clock (#146): the PTMR write starts it at the write's cycle, and a read
     // of COPR gives where it stands. Without the VDP1 or the system clock (a test's rig) the request waits for plot().
     Vdp1* vdp1 = nullptr;
     void connectVdp1(Vdp1* v) { this->vdp1 = v; }
     bool _doorbellInBurst = false;
-    // The SH-2 cycles the doorbell's bursts have run the slave for since the frame began (#318). The burst
+    // The SH-2 cycles the doorbell's bursts have run the slave for since the frame began (#122). The burst
     // runs it beside its own time, so a program that rings without end (a crashed CPU whose stack walks the
     // doorbell's addresses: 16 million instructions of the slave a frame, 3.4 s a frame) got a slave with no
     // clock: past a frame's worth of cycles the doorbell only raises the capture. A frame's own, so no state.
     int64_t doorbellBurstCycles = 0;
-    // How the burst steps the slave (#688): the frame loop's step, with the debugging hooks around it as stepsBlock
+    // How the burst steps the slave (cheviman/saturn-fullset#688): the frame loop's step, with the debugging hooks around it as stepsBlock
     // calls them (machine.cpp sets it when it wires the chips). Without it the burst's steps were the only SH-2 steps
     // a debugger never saw: a breakpoint in a slave job started by the doorbell never stopped. Null (a test's rig
     // with no frame loop) steps the slave bare.
@@ -514,14 +514,14 @@ public:
     
     // Zero at power-on, as bus.js's new Uint8Array leaves them; the port left them uninitialized, so a register nothing
     // had written (the CD block's holes between CR1-CR4, 0x1A or 0x26) read whatever the heap held: on Linux the core
-    // before 1fd8da5 read something other than 0 at 0x26 (#234's control). What the console's block reads there is
-    // #234's question; 0 is the port's value, not an answer. The SMPC's registers too: a bus built on the heap (the
-    // tests) left them undefined, the headless's static one at 0 (#276).
+    // before e8158d4 read something other than 0 at 0x26 (#82's control). What the console's block reads there is
+    // #82's question; 0 is the port's value, not an answer. The SMPC's registers too: a bus built on the heap (the
+    // tests) left them undefined, the headless's static one at 0 (#99).
     std::array<uint8_t, 0x100> scuRegs = {};
     std::array<uint8_t, 0x80> smpc = {};
     std::array<uint8_t, 0x40> cdRegs = {};
     // What the host writes at CR1-CR4 (0x18-0x27), kept apart from the responses it reads there, which stay in
-    // cdRegs (#232): the two directions are two sets of latches (Mednafen's cdb.c CData[] and Results[]; SAROO's
+    // cdRegs (#80): the two directions are two sets of latches (Mednafen's cdb.c CData[] and Results[]; SAROO's
     // FPGA, which takes the CD block's place on the console, a CRn and a RESPn register at each address).
     std::array<uint8_t, 0x10> cdHostCr = {};
 
@@ -530,11 +530,11 @@ public:
     
     CdReader* cdReader = nullptr;
     std::unique_ptr<CdState> cd;
-    // The CD block run low level on its SH-1 board (#465), when a firmware file was given (useCdBoard): the
+    // The CD block run low level on its SH-1 board (#179), when a firmware file was given (useCdBoard): the
     // registers, the data port, the interrupt, the disc and the SMPC's CDOFF/CDON go to it, and the high-level CD
     // block above (cd, cdRegs, cdHirq) stays still. Null for the high-level one, the default.
     std::unique_ptr<CdBoard> cdBoard;
-    // The CD drive the high-level block has (#634, #653): the console's own, with its measured times, the default
+    // The CD drive the high-level block has (#235, #254): the console's own, with its measured times, the default
     // since 15-12-2026; or, when true, an ODE in its place, the native's drive until then (--drive ode).
     bool cdDriveOde = false;
     
@@ -552,19 +552,19 @@ public:
     std::vector<ScuDspInt> scuInts;
     
     uint32_t scuTimer0 = 0;
-    // Signed: the count goes below 0 in the line it ends (#275). It was uint32_t, the port of a JS number, and wrapped
+    // Signed: the count goes below 0 in the line it ends (#98). It was uint32_t, the port of a JS number, and wrapped
     // instead, so timer 1 never fired.
     int32_t scuTimer1Count = 0;
     bool scuTimer1Stopped = true;
-    // Whether timer 0 matched on the line timer 1's count ends in, for T1MD bit 8, read at the 0 (#287).
+    // Whether timer 0 matched on the line timer 1's count ends in, for T1MD bit 8, read at the 0 (#110).
     bool scuTimer1MatchT0 = false;
     // The SCU's sources (IST bits) the master SH-2 has taken since the last IMS write: the SCU doesn't pass them again
-    // until the next one (#822). A masked source's latch is its IST bit.
+    // until the next one (#280). A masked source's latch is its IST bit.
     uint32_t scuHeld = 0;
     // The sources whose request the SCU passed at their rise and the master SH-2 hasn't taken, with their IST bit at
-    // 1 since: the taking clears it (#822).
+    // 1 since: the taking clears it (#280).
     uint32_t scuRisePassed = 0;
-    // The SCU DMA's engine (#326, #382): one transfer at a time (SCU User's Manual p. 47; the bulletin, item 22), its
+    // The SCU DMA's engine (#126, #145): one transfer at a time (SCU User's Manual p. 47; the bulletin, item 22), its
     // data moved as the system clock reaches each write (_scuDmaAdvance). scuDmaRuns: the transfers started and not
     // ended, the front one being made and the rest on standby, in the order they started. A run's `at` is the system
     // cycle its next write starts (on standby: the cycle it may begin from); the stretch is a direct transfer or an
@@ -574,8 +574,8 @@ public:
         int64_t at;
         int32_t level;
         uint8_t begun, lastEntry, bBus;
-        uint8_t step;   // how a long word moves the write address off the B-bus: SCU_STEP_* in system_bus.cpp (#785)
-        uint8_t held;   // an indirect entry the engine can't make: it and the master stay there (#286, _scuDmaHold)
+        uint8_t step;   // how a long word moves the write address off the B-bus: SCU_STEP_* in system_bus.cpp (#272)
+        uint8_t held;   // an indirect entry the engine can't make: it and the master stay there (#109, _scuDmaHold)
         uint32_t mode, readAdd, writeAdd;
         uint32_t srcStart, table;
         uint32_t src, dst, cnt, done;
@@ -590,7 +590,7 @@ public:
     double cdCmdPending = -1;   // sectors still to wait; CD_CMD_LATENCY is 0.05
     std::array<uint32_t, 4> cdCmdCr = {0, 0, 0, 0};
     
-    // Input State (#74): what is plugged into each port, and into each connector of a port's 6P multitap
+    // Input State (#18): what is plugged into each port, and into each connector of a port's 6P multitap
     // (Controller, above). Port 1 starts with a SATURN pad and port 2 empty, as htmlsaturn's bus.js.
     std::array<Controller, SMPC_PORTS> ports = {Controller{CONTROLLER_PAD}, Controller{}};
     std::array<std::array<Controller, SMPC_6P_CONNECTORS>, SMPC_PORTS> tapConnectors = {};
@@ -605,34 +605,34 @@ public:
         double remaining;   // SH-2 cycles; the table has fractions (30 * 26.8741)
         bool irq;
         // The INTBACK goes on after this interrupt (its peripheral data still to give), so SF stays busy: the manual
-        // says a requested SMPC interrupt sets SF to busy '1' (ST-169-R1 p.43, #281)
+        // says a requested SMPC interrupt sets SF to busy '1' (ST-169-R1 p.43, #104)
         bool busyAfter;
     };
-    // The INTBACK's peripheral phase (#281): a batch waits for V-BLANK-OUT, where the collection begins (ST-169-R1
+    // The INTBACK's peripheral phase (#104): a batch waits for V-BLANK-OUT, where the collection begins (ST-169-R1
     // p.17, p.56), and whether V-BLANK-OUT came since the INTBACK was issued, so the V-BLANK-IN after it ends a
     // collection not completed by then ("time over", p.50).
     bool intbackAwaitVblankOut = false;
     bool intbackCollecting = false;
-    // The SH-2 cycles from V-BLANK-OUT to the batch intbackAwaitVblankOut waits for; 0, SMPC_LATENCY_CMD (#426)
+    // The SH-2 cycles from V-BLANK-OUT to the batch intbackAwaitVblankOut waits for; 0, SMPC_LATENCY_CMD (#155)
     double intbackVblankOutLatency = 0;
     std::optional<SmpcPending> smpcPending;   // the JS {remaining, irq} or null
     // IREG0's bit 7 the last continue left, or the INTBACK's own: to signal a continue from the SH-2 to the SMPC, flip
-    // IREG bit 7 (ST-169-R1 p.50); -1 with no INTBACK open (#281)
+    // IREG bit 7 (ST-169-R1 p.50); -1 with no INTBACK open (#104)
     int32_t intbackBit7 = -1;
-    // The INTBACK's IREG1, read at the command: its OPE says when a batch comes (#426, #281)
+    // The INTBACK's IREG1, read at the command: its OPE says when a batch comes (#155, #104)
     uint8_t intbackIreg1 = 0;
     bool smpcSlaveOn = false;
     uint8_t smpcDotsel = 0;
     bool smpcResetHab = false;   // RESD 1 at power on (ST-169-R1 p.33, p.39)
     bool smpcSoundOn = false;
     bool smpcCdOn = false;
-    // CDOFF holds the CD block in reset until CDON (#280). Not !smpcCdOn: the block is on at power on (ST-169-R1
-    // p.2, Table 1.1, "CD Block ON Status") while CDRES reads 0 there, as the console's first INTBACK read it (#420).
+    // CDOFF holds the CD block in reset until CDON (#103). Not !smpcCdOn: the block is on at power on (ST-169-R1
+    // p.2, Table 1.1, "CD Block ON Status") while CDRES reads 0 there, as the console's first INTBACK read it (#152).
     bool smpcCdHeld = false;
-    // Fields left until the block a CDON released has come up (#280): until then CR1-CR4 and HIRQ read 0, and then
+    // Fields left until the block a CDON released has come up (#103): until then CR1-CR4 and HIRQ read 0, and then
     // they hold the power on's "CDBLOCK" and HIRQ. 0 when the block is up or held. Counted by cdPeriodic, once a field.
     int32_t cdBootFields = 0;
-    // How long the console's block took from CDON to its signature: cd_onoff 0.1.0 (#280, photographed 04-12-2026, a
+    // How long the console's block took from CDON to its signature: cd_onoff 0.1.0 (#103, photographed 04-12-2026, a
     // console with SAROO switched to its own block, no disc) read the signature 24 fields after its first look, which
     // comes a few fields after CDON (its INTBACK and a screen update). 27 makes the native read the same 24 on the same
     // disc (26 read 23).
@@ -642,15 +642,15 @@ public:
     // What every register of a block CDOFF holds reads (cd_onoff 0.1.0, 04-12-2026): FFFF.
     static constexpr uint16_t CD_HELD_READ = 0xFFFF;
     // The command whose effect is applied when its time ends and not at the COMREG write: SYSRES, CKCHG352 or
-    // CKCHG320 (#278, #279). SMPC_CMD_NONE for every other.
+    // CKCHG320 (#101, #102). SMPC_CMD_NONE for every other.
     static constexpr uint8_t SMPC_CMD_NONE = 0xFF;
     uint8_t smpcAtEnd = SMPC_CMD_NONE;
     // What smpcTick leaves for the machine, which holds the chips the bus doesn't: a SYSRES whose time ended (the
-    // whole console is to be powered on again, #278) and a clock change's (the VDP1 and the VDP2, #279). Taken by
+    // whole console is to be powered on again, #101) and a clock change's (the VDP1 and the VDP2, #102). Taken by
     // the machine as soon as smpcTick returns, so never set between two frames.
     bool smpcSystemResetDue = false;
     bool smpcVdpResetDue = false;
-    std::array<uint8_t, SMPC_SMEM_BYTES> smpcSmem = {0, 0, 0, 0};   // the headless seeds it (--smem, --smem-file, #151)
+    std::array<uint8_t, SMPC_SMEM_BYTES> smpcSmem = {0, 0, 0, 0};   // the headless seeds it (--smem, --smem-file, #33)
     uint8_t areaCode = SMPC_AREA_NA;   // the constructor sets it; _detectAreaBios replaces it
     int64_t rtcMs = 0;
     double rtcRemainderMs = 0.0;
@@ -664,7 +664,7 @@ public:
     // Cartridge
     Cartridge* cart = nullptr;
 
-    // --mednafen-debug (#207): called with each byte an SH-2 (or its DMAC) writes to CS0's 0x02100001, the address
+    // --mednafen-debug (#62): called with each byte an SH-2 (or its DMAC) writes to CS0's 0x02100001, the address
     // libjanus's DBGIO_DEV_MEDNAFEN_DEBUG device writes its text to (MEDNAFEN_DEBUG_ADDR in system_bus.cpp). Empty
     // when the option is off. It is an output of the harness only: the write goes on to the A-bus as before, so
     // the program sees what a Saturn with nothing answering there gives it (docs/decisions.md).
@@ -687,12 +687,12 @@ public:
     int32_t _descN = 0;
     bool logging = false;
     
-    // Page Table: the table Bus::pages points at, set by _buildPages each time it builds it (#231).
+    // Page Table: the table Bus::pages points at, set by _buildPages each time it builds it (#79).
     std::vector<Page> pages;
-    // What an SH-2 waits on each page (#117), the table Bus::waits points at: built with the pages (_buildWaits).
+    // What an SH-2 waits on each page (#23), the table Bus::waits points at: built with the pages (_buildWaits).
     std::vector<BusWaits> waitTable;
 
-    // The CPU's access to VDP2 VRAM by the cycle patterns and the beam (#228, system_bus.cpp's block).
+    // The CPU's access to VDP2 VRAM by the cycle patterns and the beam (#76, system_bus.cpp's block).
     Vdp2* vdp2 = nullptr;
     // Bumped by every write to the VDP2 registers the timings depend on (TVMD to BGON); the CPU's timings by bank
     // are decoded again when it moved (vdp2CpuSeen).
@@ -701,12 +701,12 @@ public:
     std::array<uint8_t, 4> vdp2CpuTimings{};   // by bank A0, A1, B0, B1: bit k set where timing Tk is the CPU's
     uint32_t vdp2TimingsPerCycle = 8;
     // The VDP2's write buffer: when each word in it is written to VRAM, on the system clock in hundredths, oldest
-    // first (#228).
+    // first (#76).
     std::vector<int64_t> vdp2WriteDone;
     int64_t vdp2WriteLast = 0;
     void connectVdp2(Vdp2* v);
     uint32_t slotWait(uint32_t addr, uint32_t size, bool write, int64_t when) override;
-    // The SCU's interrupt acknowledge: the master SH-2 took the vector of one of its sources, whose IST bit goes (#284)
+    // The SCU's interrupt acknowledge: the master SH-2 took the vector of one of its sources, whose IST bit goes (#107)
     void externalInterruptTaken(const Sh2& cpu, int32_t vector) override;
     uint32_t _vdp2VramOpen(uint32_t bank, int64_t when);
 
@@ -739,14 +739,14 @@ public:
     uint32_t _scuWithdraw(uint32_t bits);
     void vdp1EndDraw();
     void _cdUpdateIrq();
-    // The board (#465): made from a firmware image before the disc is mounted; false with the library's reason.
+    // The board (#179): made from a firmware image before the disc is mounted; false with the library's reason.
     bool useCdBoard(const std::vector<uint8_t>& firmware, std::string& error);
     // Its share of `cycles` SH-2 cycles at clockHz(), run now; then the SCU interrupt if the SH-1 wrote HIRQ.
     void cdBoardRun(int64_t cycles);
     // The board's failure is shown once (cdBoardRun): a failed board runs no more.
     bool cdBoardFailureShown = false;
     uint32_t _scuDmaCount(int channel, uint32_t raw, bool indirect);
-    // #382: the engine's steps (system_bus.cpp's SCU DMA section)
+    // #145: the engine's steps (system_bus.cpp's SCU DMA section)
     static uint64_t _scuDmaStepWrites(const ScuDmaRun& r);
     static int64_t _scuDmaStretchLeft(const ScuDmaRun& r);
     static bool _scuDmaToSound(const ScuDmaRun& r);
@@ -761,21 +761,21 @@ public:
     void _scuDmaBegin(ScuDmaRun& r);
     void _scuDmaFinish(const ScuDmaRun& r);
     void _scuDmaAdvance(int64_t now);
-    // The engine's writes up to `now` made, for a chip that reads what it writes (the VDP1's walk, #387).
+    // The engine's writes up to `now` made, for a chip that reads what it writes (the VDP1's walk, #146).
     void scuDmaCatchUp(int64_t now);
     void _scuDmaSchedule(int64_t now);
     void _scuDma(int channel);
     void _scuDmaEnd(int level);
-    // DSTA as a read gives it (#346): the levels in operation and on standby, from scuDmaRuns, and the DSP's DMA on
-    // standby (#649).
+    // DSTA as a read gives it (#134): the levels in operation and on standby, from scuDmaRuns, and the DSP's DMA on
+    // standby (#250).
     uint32_t _scuDsta();
-    // Whether the engine has a level's transfer in operation or on standby now: a DSP DMA command waits behind it (#649).
+    // Whether the engine has a level's transfer in operation or on standby now: a DSP DMA command waits behind it (#250).
     bool _scuDmaBusy();
     // Runs the SCU DSP's program from where it stands, to its end, to a DMA command that waits or to the step cap.
     void _scuDspRun();
-    // AIACK as a read gives it (#518): bit 0 as written, 0 once an A-bus request came, as the console reads it.
+    // AIACK as a read gives it (#204): bit 0 as written, 0 once an A-bus request came, as the console reads it.
     uint32_t _scuAiack();
-    // EV_SCU_DMA: the transfers whose time is up raise their end interrupt (#326).
+    // EV_SCU_DMA: the transfers whose time is up raise their end interrupt (#126).
     void scuDmaEvent();
     void _scuDmaPerEvent(int factor);
     void _intbackStatus();
@@ -783,31 +783,31 @@ public:
     // the OREGs and returns the SR that goes with it.
     uint8_t _intbackPeripheral(bool fresh);
     // Gives the next batch of the INTBACK's peripheral data and its interrupt; the INTBACK ends with the batch that
-    // leaves none (#281)
+    // leaves none (#104)
     void _intbackBatch(double latency = SMPC_LATENCY_CMD);
-    // Ends the INTBACK's peripheral phase: the last batch, a break or time over (ST-169-R1 p.50, #281)
+    // Ends the INTBACK's peripheral phase: the last batch, a break or time over (ST-169-R1 p.50, #104)
     void _intbackEnd();
     // The first batch of an INTBACK's peripheral data, when the console gives it: the INTBACK for the peripherals
-    // alone at its command, the one with the status at its continue (#426, #281)
+    // alone at its command, the one with the status at its continue (#155, #104)
     void _intbackFirstBatch(double cyclesPerUs);
     // The SH-2 cycles of the segment in progress run before this bus access: the SMPC's time is ticked by segment
-    // from its start (#426)
+    // from its start (#155)
     double _smpcInSegment() const;
     void _reportPort(int port, std::vector<uint8_t>& out) const;
     static void _reportController(const Controller& c, std::vector<uint8_t>& out);
     static std::array<uint8_t, 3> _reportMouse(const Controller& c);
     static uint8_t _nibblePadDirect(const Controller& c, bool th, bool tr);
     uint8_t _readPdr(int port);
-    // The beam is on `line`: a Stunner that sees it there pulses its port's bit 6 (#74).
+    // The beam is on `line`: a Stunner that sees it there pulses its port's bit 6 (#18).
     void _gunLine(uint32_t line);
     void _cdCommand();
     static bool _cdDecodes(uint32_t a);
-    // The CD block's register an access at `a` reaches, by A5-A2 (#234), and one 16-bit bus cycle to it.
+    // The CD block's register an access at `a` reaches, by A5-A2 (#82), and one 16-bit bus cycle to it.
     static uint32_t _cdRegister(uint32_t a);
     uint16_t _cdReadReg(uint32_t reg);
     void _cdWriteReg(uint32_t reg, uint16_t value, bool strobe);
     void formatBackup();
-    // Leaves the internal backup memory as nothing has formatted it yet (chevoz_headless --unformatted, #150).
+    // Leaves the internal backup memory as nothing has formatted it yet (chevoz_headless --unformatted, #32).
     void blankBackup();
     bool mountDisc(CdReader* reader);
     void ejectDisc();
@@ -822,9 +822,9 @@ public:
     void _cdWriteCr(uint16_t r0, uint16_t r1, uint16_t r2, uint16_t r3);
     void _cdPresentSignature();
     void resetCdBlock();
-    // The clock change's power-on values (ST-169-R1 p.30-31): the bus's share of VDP1, VDP2, SCU and SCSP (#279).
+    // The clock change's power-on values (ST-169-R1 p.30-31): the bus's share of VDP1, VDP2, SCU and SCSP (#102).
     void _clockChangeReset();
-    // The CD block's registers and latches as at power on; CDOFF holds it in reset, CDON releases it (#280).
+    // The CD block's registers and latches as at power on; CDOFF holds it in reset, CDON releases it (#103).
     void _cdRegistersPowerOn(const SystemBus& fresh);
     void _cdHold();
     void _cdRelease();
@@ -869,7 +869,7 @@ public:
     void _cdExecute();
     
     uint32_t scspRead(uint32_t off, int size);
-    // The debugging core's read of a register area (#449, system_bus_peek.cpp): the byte a program's read of bus
+    // The debugging core's read of a register area (#166, system_bus_peek.cpp): the byte a program's read of bus
     // address `a` would give now, with what the read changes put back. False, with the reason, when there is no such
     // read.
     bool peekByte(uint32_t a, uint8_t& out, const char*& why);
@@ -878,16 +878,16 @@ public:
     uint32_t _scspWordWritten(uint32_t base, uint32_t off, uint32_t val, int size);
     uint32_t _scspTimWritten(uint32_t base, uint32_t off, uint32_t val, int size);
     void _scspRefreshCa();
-    // #291: the bits of the SCSP register word at `word` (even) that a read gives back; write-only ones read 0.
+    // #114: the bits of the SCSP register word at `word` (even) that a read gives back; write-only ones read 0.
     static uint32_t _scspReadMask(uint32_t word);
     void _scspDma();
     void scspWrite(uint32_t off, uint32_t val, int size);
     void scspTick(uint32_t samples);
-    // #289, #485: the sound side's `cycles68k` cycles of the 68000's clock, the chip stepping a sample each time that
+    // #112, #195: the sound side's `cycles68k` cycles of the 68000's clock, the chip stepping a sample each time that
     // clock reaches a multiple of SCSP_M68K_CYCLES_PER_SAMPLE, so the 68000 sees the timers and SCIPD bit 10 at its own
     // cycle, however the caller cuts the time; run68k(c) runs it for c cycles. Returns the samples stepped.
     uint32_t scspRun(int32_t cycles68k, const std::function<void(int32_t)>& run68k);
-    // The 68000's cycles of a sample's first `phase` cycles of the clock, less the internal DMA's share (#485).
+    // The 68000's cycles of a sample's first `phase` cycles of the clock, less the internal DMA's share (#195).
     int32_t _scspCycles68kBy(int32_t phase) const;
     void _scspSetPending(uint32_t bits);
     void _scspClearPending(uint32_t bits);
@@ -895,13 +895,13 @@ public:
     uint8_t scspLevel68k();
     void vblankIn();
     void vblankOut();
-    // V-Blank-OUT's interrupt, which the console raises in the blank's last line (#899). vblankOut raises it itself when
+    // V-Blank-OUT's interrupt, which the console raises in the blank's last line (#297). vblankOut raises it itself when
     // nothing has (a test's rig, which has no scheduler). Not in the save state: a frame ends with it false.
     void vblankOutInterrupt();
     bool vblankOutRaised = false;
     bool _scuTimer0Check();
     void _scuTimer1Check(bool matchT0);
-    // EV_SCU_TIMER1: timer 1's count reached 0, T1S dots after the H-Blank-IN that loaded it (#287).
+    // EV_SCU_TIMER1: timer 1's count reached 0, T1S dots after the H-Blank-IN that loaded it (#110).
     void scuTimer1Zero();
     
     void connectScheduler(Scheduler* plan);
@@ -913,22 +913,22 @@ public:
     };
     TvGeometry tvGeometry();
     uint32_t linesVisibleTv();
-    // #197: the field's lines and the line's cycles for the region and the TVMD's HRESO, into linesPerFrame,
+    // #60: the field's lines and the line's cycles for the region and the TVMD's HRESO, into linesPerFrame,
     // cyclesPerLine and cyclesHblank; the frame calls it as it starts.
     void latchFieldTiming();
-    // #197: the system clock in Hz, by region and CKCHG320/CKCHG352 (smpcDotsel).
+    // #60: the system clock in Hz, by region and CKCHG320/CKCHG352 (smpcDotsel).
     uint32_t clockHz() const;
     void _markReadTemp();
     // `line`: the line that starts, counted from VBlank-IN as the scheduler counts it (-1: unknown).
     void hblankIn(int32_t line = -1);
     void hblankTick();
     void _latchHv();
-    // #357: the V counter's line (the display's first is 0) of the scheduler's line `line` (VBlank-IN's is 0).
+    // #139: the V counter's line (the display's first is 0) of the scheduler's line `line` (VBlank-IN's is 0).
     uint32_t _vCounterLine(int64_t line);
     uint16_t _vcntOfLine(uint32_t line);
     void _buildPages();
     void _buildWaits();
-    // #363: VDP2 register reads a word at a time, the read-only registers from the bus's status, and the bank's
+    // #141: VDP2 register reads a word at a time, the read-only registers from the bus's status, and the bank's
     // read-only bytes held fixed after a write.
     uint32_t _vdp2RegRead(uint32_t off, int size);
     uint32_t _vdp2RegWord(uint32_t off);
@@ -947,7 +947,7 @@ public:
     void _mmioWrite(uint32_t a, uint32_t value, int size);
     uint32_t _mmioReadDevice(uint32_t a, int size);
     void _mmioWriteDevice(uint32_t a, uint32_t value, int size);
-    // --events (#134): one line per chip register access, with the master SH-2's PC and cycles,
+    // --events (#29): one line per chip register access, with the master SH-2's PC and cycles,
     // the same format as htmlsaturn's bus.js, so the two can be diffed inside a frame.
     bool traceEvents = false;
     void _traceMmio(char kind, uint32_t a, int size, uint32_t value);

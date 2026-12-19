@@ -1,7 +1,7 @@
 /**
  *    Name:         vdp2_worker.h
- *    Description:  The frame's composition (the VDP1's display bank read as the sprite's dots, #294, then the VDP2's frame)
- *                  on a thread apart from the core (#441): the state the core leaves at the frame's end is copied into a bus, a VDP2 and
+ *    Description:  The frame's composition (the VDP1's display bank read as the sprite's dots, #117, then the VDP2's frame)
+ *                  on a thread apart from the core (#162): the state the core leaves at the frame's end is copied into a bus, a VDP2 and
  *                  a VDP1 of the thread's own, and composed there while the core runs the next frame.
  *    Version:      0.2.1
  *    Created:      16-11-2026

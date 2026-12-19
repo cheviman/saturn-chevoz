@@ -1,6 +1,6 @@
 /**
  *    Name:         state_corrupt.cpp
- *    Description:  A save state as untrusted input (#333): a machine with a disc, a backup cartridge and the sound CPU,
+ *    Description:  A save state as untrusted input (#131): a machine with a disc, a backup cartridge and the sound CPU,
  *                  and for every index, count, position and length a chip later takes from its state, a state with
  *                  that field out of range, its buffer one element short or its length made up. Each load must be
  *                  refused with StateError and leave the machine's state byte for byte as it was; the same machine's
@@ -12,7 +12,7 @@
  *    Usage:        test_machine_state_corrupt DIR [--use NAME]
  *    Version:      0.1.3
  *    Created:      02-12-2026
- *    Modified:     10-12-2026 (#485: the SCSP's sound clock and DMA share; #455: the VDP1 walk's count at its limit)
+ *    Modified:     10-12-2026 (#195: the SCSP's sound clock and DMA share; #172: the VDP1 walk's count at its limit)
  *    Author:       Sebastian Toyos
  */
 #include "machine/machine.h"
@@ -166,7 +166,7 @@ namespace
 		BAD("vdp2 timings", bus.vdp2TimingsPerCycle, 64);
 		LONG("vdp2 write buffer", bus.vdp2WriteDone, VDP2_WRITE_BUFFER_WORDS + 1);
 		BAD("midi fifo", bus.scsp.midiOutCount, 5);
-		BAD("scsp sound clock", bus.scsp.phase68k, SystemBus::SCSP_M68K_CYCLES_PER_SAMPLE);   // #485: scspRun never steps past it
+		BAD("scsp sound clock", bus.scsp.phase68k, SystemBus::SCSP_M68K_CYCLES_PER_SAMPLE);   // #195: scspRun never steps past it
 		BAD("scsp dma share", bus.scsp.stealFrac, 2.0);
 	}
 
@@ -218,7 +218,7 @@ namespace
 		BAD("vdp1 cram mode", vdp1->_cramMode, 4);
 		BAD("vdp1 char width", vdp1->_charWidth, 505);
 		BAD("vdp1 char height", vdp1->_charHeight, 256);
-		BAD("vdp1 command count", vdp1->_drawGuard, VDP1_VRAM_TABLES + 1);   // the timed walk's limit (#455)
+		BAD("vdp1 command count", vdp1->_drawGuard, VDP1_VRAM_TABLES + 1);   // the timed walk's limit (#172)
 		// VRESO 11B in TVMD's low byte, and the VDP1 taller than the VDP2.
 		BOTH("vdp1 over vdp2", const uint8_t tvmd = bus.vdp2Regs[1]; const auto fb = vdp1->fb; const auto height = vdp1->height;
 			bus.vdp2Regs[1] = tvmd | 0x30; vdp1->height = 512; vdp1->fb.resize(vdp1->width * 512 * 4);
@@ -315,7 +315,7 @@ namespace
 		BOTH("cut state", auto state = saveState(); state.resize(state.size() / 2); return state;);
 	}
 
-	// The opposite case (#431): the master's PC history count wraps, so a state with any value of it loads. It lies
+	// The opposite case (#159): the master's PC history count wraps, so a state with any value of it loads. It lies
 	// after the history's length (64) and its entries.
 	std::vector<uint8_t> savedWithHistoryCount(uint32_t count)
 	{

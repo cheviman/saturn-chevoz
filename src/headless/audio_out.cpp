@@ -1,6 +1,6 @@
 /**
  *    Name:         audio_out.cpp
- *    Description:  The SCSP's output out of the native headless (#105): the frame's drain of the engine's ring, the
+ *    Description:  The SCSP's output out of the native headless (#21): the frame's drain of the engine's ring, the
  *                  hash of diag/audio-hash.mjs and the 32-bit float WAV of --audio.
  *    Version:      0.1.0
  *    Created:      22-11-2026

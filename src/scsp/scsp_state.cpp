@@ -1,6 +1,6 @@
 /**
  *    Name:         scsp_state.cpp
- *    Description:  The SCSP's part of the save state (#264): the slots, the DSP's registers and the ring buffer,
+ *    Description:  The SCSP's part of the save state (#91): the slots, the DSP's registers and the ring buffer,
  *                  walked in one order for saving and loading (machine/state_io.h).
  *    Version:      0.2.0
  *    Created:      29-11-2026
@@ -13,7 +13,7 @@
 
 // The widths of the slot's register fields (ST-077-R2, SCSP User's Manual, the slot control registers): MDL and ISEL
 // are 4 bits, a send level or a sensitivity is a shift of at most MUTE_LEVEL, PLFOWS and ALFOWS 2 bits (p. 78),
-// LFO position 8 bits of the wave (#333).
+// LFO position 8 bits of the wave (#131).
 #define STATE_SLOT_FIELD4	16
 #define STATE_SLOT_SHIFTS	(MUTE_LEVEL + 1)
 #define STATE_SLOT_LFO_WAVES	4
@@ -33,7 +33,7 @@ namespace saturn
 {
 	namespace
 	{
-		// The slot's fields that index a table, a buffer or a shift (#333).
+		// The slot's fields that index a table, a buffer or a shift (#131).
 		void requireSlot(StateIo& s, const ScspSlot& v, int i)
 		{
 			s.require(v.num == i, "SCSP slot number");

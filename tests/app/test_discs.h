@@ -1,6 +1,6 @@
 /**
  *    Name:         test_discs.h
- *    Description:  Discs written by chevoz's library tests (#263), so their answers are known: an IP.BIN at
+ *    Description:  Discs written by chevoz's library tests (#90), so their answers are known: an IP.BIN at
  *                  CdReader::parseHeader's offsets in sector 0 and an ISO 9660 primary volume descriptor in sector
  *                  16 (ECMA-119: type 1, "CD001", the block size at 128, the root's record at 156).
  *    Version:      0.1.0

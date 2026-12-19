@@ -1,11 +1,11 @@
 /**
  *    Name:         scsp_keys.cpp
- *    Description:  chevoz_headless --scsp-keys <file> (#200): every key on and key off the SCSP's slots take, and
- *                  every write of a sounding slot's pitch, level or place (#203), and every release's end (#208),
+ *    Description:  chevoz_headless --scsp-keys <file> (#61): every key on and key off the SCSP's slots take, and
+ *                  every write of a sounding slot's pitch, level or place (cheviman/saturn-fullset#203), and every release's end (cheviman/saturn-fullset#208),
  *                  with the frame, the sample it took effect at and the slot's registers, one text line each.
  *    Version:      0.3.1
  *    Created:      25-11-2026
- *    Modified:     10-12-2026 (#650: each line reads the engine its hook is given)
+ *    Modified:     10-12-2026 (#251: each line reads the engine its hook is given)
  *    Author:       Sebastian Toyos
  */
 #include "headless/scsp_keys.h"
@@ -30,7 +30,7 @@ bool ScspKeysWriter::open(const std::string& path)
 void ScspKeysWriter::attach(ScspEngine& engine)
 {
 	// Each line reads the engine its hook is given, not this one: a SYSRES builds a new one and carries the hooks
-	// over to it (#650).
+	// over to it (#251).
 	engine.keyHook = [this](const ScspEngine& from, int slot, bool on) { _line(from, slot, on ? "on" : "off"); };
 	engine.setHook = [this](const ScspEngine& from, int slot) { _line(from, slot, "set"); };
 	engine.endHook = [this](const ScspEngine& from, int slot) { _line(from, slot, "end"); };

@@ -1,7 +1,7 @@
 /**
  *    Name:         json.h
- *    Description:  A small JSON reader and writer (RFC 8259): the parser --input had in headless/frame_io.cpp (#154),
- *                  moved here so the MCP server (#11) reads its messages with the same one, and a writer for its answers.
+ *    Description:  A small JSON reader and writer (RFC 8259): the parser --input had in headless/frame_io.cpp (#36),
+ *                  moved here so the MCP server (#7) reads its messages with the same one, and a writer for its answers.
  *    Version:      0.1.0
  *    Created:      04-12-2026
  *    Modified:     04-12-2026

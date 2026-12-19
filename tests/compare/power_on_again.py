@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # Name:         power_on_again.py
-# Description:  The machine powering on again in one process (#332): chevoz runs the discs one after another on one
+# Description:  The machine powering on again in one process (#130): chevoz runs the discs one after another on one
 #               CoreThread, then the first one again, and every run must give byte for byte what that disc gives
 #               alone in a fresh process: its frame hashes, and the machine's state at its last frame (the CPUs, the
 #               memories, the clock: chevoz_headless --trace's fields). The fresh process is the reference, and its
@@ -85,7 +85,7 @@ def compare(label, hashes_path, end_line, ref):
 
 
 def main(argv):
-	ap = argparse.ArgumentParser(description="chevoz's machine powering on again in one process (#332)")
+	ap = argparse.ArgumentParser(description="chevoz's machine powering on again in one process (#130)")
 	ap.add_argument("--chevoz", required=True)
 	ap.add_argument("--headless", required=True)
 	ap.add_argument("--bios", required=True)
@@ -125,7 +125,7 @@ def main(argv):
 				print("FAIL control %s: two fresh runs differ (%s), the measurement means nothing" % (name_of(disc), " and ".join(what) or "no trace"))
 				failed += 1
 			refs[disc] = a
-		# 2. chevoz alone, one disc in a fresh process: #261's equality with the headless, the start of the chain.
+		# 2. chevoz alone, one disc in a fresh process: #88's equality with the headless, the start of the chain.
 		for i, disc in enumerate(distinct, 1):
 			hashes, end = out("alone_%d.txt" % i), out("alone_%d.end" % i)
 			run(args.chevoz, ["--bios", args.bios, "--frames", n, "--disc", disc, "--frame-hashes", hashes, "--end-state", end],

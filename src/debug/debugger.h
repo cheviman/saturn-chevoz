@@ -1,12 +1,12 @@
 /**
  *    Name:         debugger.h
- *    Description:  The debugging core (#11): the calls of the debugging contract (docs/debug-contract.md, #6) that
- *                  every face makes, the MCP first and then Saturn Explorer's tap (#152) and the window's development
- *                  layer (#266): load, run, pause, resume, step a frame, read and write memory, the SH-2s' registers
- *                  and the screenshot; then (#447) a step of one instruction of either SH-2, the 68000 or the SCU DSP
+ *    Description:  The debugging core (#7): the calls of the debugging contract (docs/debug-contract.md, #2) that
+ *                  every face makes, the MCP first and then Saturn Explorer's tap (#34) and the window's development
+ *                  layer (#92): load, run, pause, resume, step a frame, read and write memory, the SH-2s' registers
+ *                  and the screenshot; then (#164) a step of one instruction of either SH-2, the 68000 or the SCU DSP
  *                  and of one line, breakpoints and watchpoints, every processor's registers read and written, input
  *                  and save states.
- *                  #10: frame hashes and the step back, a frame or an instruction, from states kept every few frames.
+ *                  #6: frame hashes and the step back, a frame or an instruction, from states kept every few frames.
  *    Version:      0.3.0
  *    Created:      04-12-2026
  *    Modified:     12-12-2026
@@ -32,11 +32,11 @@
 //
 // Observing never changes the machine (the contract, section 1). Memory is read from the chips' stores, not through
 // the bus: a read the SH-2 makes can move a chip (the CD block's data port, a flag a read arms) and charge waits.
-// A register is read as a program would read it at this point (#449): computed bits (VDP2's TVSTAT among them) are
+// A register is read as a program would read it at this point (#166): computed bits (VDP2's TVSTAT among them) are
 // made, and what that read consumes or clears is put back after (SystemBus::peekByte). The SH-2s' cache arrays and
 // on-chip modules are each CPU's own (the `cpu` argument; Sh2::peekByte), and the CD block's registers are served
 // with the same rule. What has no read without effect is refused with the reason, never made up: the CD block board's
-// (#465) data port and CR4.
+// (#179) data port and CR4.
 // Work RAM is read as the memory holds it: a line an SH-2's cache still has from before a DMA is not shown.
 namespace saturn
 {
@@ -96,14 +96,14 @@ namespace debug
 	struct Screenshot
 	{
 		int width = 0, height = 0;
-		bool displayOff = false;        // TVMD's DISP 0: the frame is the blanking's colour (#249)
+		bool displayOff = false;        // TVMD's DISP 0: the frame is the blanking's colour (#86)
 		std::vector<uint8_t> png;       // the bytes --png writes for this frame
 	};
 	// The frame composed from the chips as they stand, as the headless's --png composes it. Composing writes into the
 	// chips' output buffers, so the machine is saved and put back around it (saveState, loadState). Throws DebugError.
 	Screenshot screenshot();
 
-	// What a frame hash names (#10): the frame composed now, as --frame-hashes composes it, and the whole machine.
+	// What a frame hash names (#6): the frame composed now, as --frame-hashes composes it, and the whole machine.
 	struct FrameHash
 	{
 		int64_t frame = 0;          // frames run since the power-on
@@ -119,7 +119,7 @@ namespace debug
 	{
 		std::string bios;       // the BIOS file
 		// What to run: a game folder, a disc folder, .cue, .chd or a loose image; or a program just built, an ELF or a
-		// bare binary with `address` (#448), put on a disc of its own (debug/program.h). "" leaves the tray empty.
+		// bare binary with `address` (#165), put on a disc of its own (debug/program.h). "" leaves the tray empty.
 		std::string disc;
 		std::string ip;         // a program's IP.BIN, when none is beside it
 		bool hasAddress = false;    // `disc` is a bare binary
@@ -133,8 +133,8 @@ namespace debug
 		std::string cartridge;          // the cartridge in the slot; "" when empty
 	};
 
-	// The processors a debugger steps and stops (#447): the two SH-2s, the sound 68000 and the SCU DSP. A gdb stub
-	// (#688) serves the two SH-2s as two threads of one program.
+	// The processors a debugger steps and stops (#164): the two SH-2s, the sound 68000 and the SCU DSP. A gdb stub
+	// (cheviman/saturn-fullset#688) serves the two SH-2s as two threads of one program.
 	enum class Processor { Master, Slave, M68k, ScuDsp };
 	constexpr int PROCESSORS = 4;
 	const char* processorName(Processor p);              // "master", "slave", "m68k", "scu-dsp"
@@ -243,7 +243,7 @@ namespace debug
 		Session(const Session&) = delete;
 		Session& operator=(const Session&) = delete;
 
-		// Powers on (again, #332) with this BIOS and disc or program, as chevoz_headless does, paused before the first
+		// Powers on (again, #130) with this BIOS and disc or program, as chevoz_headless does, paused before the first
 		// frame. A program's disc is made in memory: the BIOS reads and starts it as any disc. A frame held by a stop
 		// is run to its end first, with nothing stopping it. Breakpoints, watchpoints and inputs stay.
 		// Throws DebugError; the session is then not loaded.
@@ -290,14 +290,14 @@ namespace debug
 		void scheduleInput(const InputChange& change);
 		const std::vector<InputChange>& scheduledInputs() const { return inputs_; }
 
-		// The save state of machine/machine.h (#264), the same bytes the window's slots write (app/state_slots.cpp).
+		// The save state of machine/machine.h (#91), the same bytes the window's slots write (app/state_slots.cpp).
 		// Taken between two frames only: inside one, saveState throws DebugError (run(1) ends the frame).
 		// loadState ends a held frame first, unstopped, and the state's frame is the session's; it throws DebugError
 		// with the reason (machine::loadState's StateError) and the machine as it was.
 		std::vector<uint8_t> saveState();
 		void loadState(const std::vector<uint8_t>& bytes);
 
-		// Time travel (#10), the LLE way: the machine is never run backwards nor patched. The session keeps a save
+		// Time travel (#6), the LLE way: the machine is never run backwards nor patched. The session keeps a save
 		// state every `interval` frames, at a frame's start, and a step back loads the nearest one at or before the
 		// point and runs forward from it to the point: the machine is deterministic (the frames, the scheduled inputs),
 		// so the run from the state is the run that was made. Each processor's instructions are counted from its
@@ -337,7 +337,7 @@ namespace debug
 		// number), with nothing else stopping it.
 		Stop go(int64_t frames, int stepWhat, bool line, bool unstopped, int seekWhat = -1, uint64_t seekCount = 0);
 		void finishFrame();
-		// The history (#10).
+		// The history (#6).
 		struct Snapshot
 		{
 			int64_t frame = 0;

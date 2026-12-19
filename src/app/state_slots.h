@@ -1,6 +1,6 @@
 /**
  *    Name:         state_slots.h
- *    Description:  The save state's files (#264): one file a slot, holding when it was saved, a thumbnail of the
+ *    Description:  The save state's files (#91): one file a slot, holding when it was saved, a thumbnail of the
  *                  frame on the screen then and the machine's bytes (machine::saveState), in the data folder.
  *    Version:      0.1.0
  *    Created:      29-11-2026

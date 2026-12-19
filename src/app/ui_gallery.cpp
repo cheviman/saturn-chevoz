@@ -1,6 +1,6 @@
 /**
  *    Name:         ui_gallery.cpp
- *    Description:  chevoz's gallery (#263), as Sebas's pen.dev frame "Gallery" (local/ui.pen): the top bar with the
+ *    Description:  chevoz's gallery (#90), as Sebas's pen.dev frame "Gallery" (local/ui.pen): the top bar with the
  *                  tabs and the search, the grid of cards, the details with the IP.BIN table, the hint bar, the
  *                  on-screen keyboard and the settings panel. Every size below is the frame's, in points at a scale
  *                  of 1 (a 1280x720 window).
@@ -70,7 +70,7 @@ namespace app
 	constexpr float TAB_PAD = 14.0f;
 	constexpr float TAB_GAP = 4.0f;
 	constexpr float SEARCH_WIDTH = 280.0f;
-	constexpr float SEARCH_MIN_WIDTH = 160.0f;   // a narrow window (960 points since 1e1ca27) shrinks the search
+	constexpr float SEARCH_MIN_WIDTH = 160.0f;   // a narrow window (960 points since 9750ecb) shrinks the search
 	constexpr float SEARCH_HEIGHT = 38.0f;
 	constexpr float BAR_GAP = 24.0f;
 	// The hint bar's glyphs: a ring 24 across with the button's letter.
@@ -402,7 +402,7 @@ namespace app
 			textAt(dl, app.fonts.ui, SIZE_META, k, ImVec2(sa.x + 10 * k, sa.y + 33 * k), theme::DIM, stats[i].label);
 		}
 		at.y += (STAT_HEIGHT + 14.0f) * k;
-		//? #265: the SAROO marks (which firmware launched it) and the SAROO button come with the launch through SAROO.
+		//? cheviman/saroo-clone#7: the SAROO marks (which firmware launched it) and the SAROO button come with the launch through SAROO.
 		// The actions: Play, and the favourite's star.
 		ImGui::SetCursorScreenPos(at);
 		const float fav = ACTION_HEIGHT * k;
@@ -683,7 +683,7 @@ namespace app
 		ImGui::PopFont();
 		ImGui::PopStyleColor();
 		// The design's window holds five cards exactly (1280 - 360 - 2 x 24 = 5 x 160 + 4 x 18), and the division then
-		// lands a hair under 5 at a display scale of 1.25: the grid showed four (seen 30-11-2026, #349). COLUMN_SLACK
+		// lands a hair under 5 at a display scale of 1.25: the grid showed four (seen 30-11-2026, #137). COLUMN_SLACK
 		// of a card's step is far under a pixel and far over the rounding.
 		const int columns = std::max(1, (int)((gridW - 2 * EDGE * k + CARD_GAP_X * k) / ((CARD_WIDTH + CARD_GAP_X) * k) + COLUMN_SLACK));
 		state.focusedTitle.clear();

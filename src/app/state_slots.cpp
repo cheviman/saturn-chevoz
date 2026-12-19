@@ -1,6 +1,6 @@
 /**
  *    Name:         state_slots.cpp
- *    Description:  The save state's slot files (#264): the path of a slot, the file's layout, and its read, write
+ *    Description:  The save state's slot files (#91): the path of a slot, the file's layout, and its read, write
  *                  and delete.
  *    Version:      0.1.0
  *    Created:      29-11-2026

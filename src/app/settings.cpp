@@ -1,6 +1,6 @@
 /**
  *    Name:         settings.cpp
- *    Description:  The player's settings (#264): read, write and query the INI file.
+ *    Description:  The player's settings (#91): read, write and query the INI file.
  *    Version:      0.1.0
  *    Created:      29-11-2026
  *    Modified:     29-11-2026

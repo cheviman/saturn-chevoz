@@ -1,6 +1,6 @@
 /**
  *    Name:         cd_board.cpp
- *    Description:  The CD block run low level (#465): see cd_board.h.
+ *    Description:  The CD block run low level (#179): see cd_board.h.
  *    Version:      0.1.0
  *    Created:      06-12-2026
  *    Modified:     06-12-2026

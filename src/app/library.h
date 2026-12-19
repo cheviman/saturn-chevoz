@@ -1,6 +1,6 @@
 /**
  *    Name:         library.h
- *    Description:  chevoz's game library (#263): the folders the user picked, scanned in the background for discs
+ *    Description:  chevoz's game library (#90): the folders the user picked, scanned in the background for discs
  *                  identified by their IP.BIN, cached so a second start opens no disc, and what the user did with
  *                  each game (favourite, time played, last played).
  *    Version:      0.1.0
@@ -22,7 +22,7 @@ namespace saturn
 {
 namespace app
 {
-	// Where a game's picture comes from, in the order the gallery takes them (#263): the user's always wins, then a
+	// Where a game's picture comes from, in the order the gallery takes them (#90): the user's always wins, then a
 	// frame of the game itself, then one downloaded on request.
 	enum class PictureSource { NONE, USER, FRAME, DOWNLOADED };
 
@@ -53,7 +53,7 @@ namespace app
 		PictureSource pictureSource() const;
 		// The picture to show for pictureSource(), empty for NONE.
 		std::string picture() const;
-		// Janus's discs: the SDK's default product ID (sdk/cmake/saturn.cmake, IP_PRODUCT_ID, #167), no game's.
+		// Janus's discs: the SDK's default product ID (sdk/cmake/saturn.cmake, IP_PRODUCT_ID, cheviman/saturn-fullset#167), no game's.
 		bool testDisc() const { return product == "JANUS"; }
 	};
 
@@ -73,7 +73,7 @@ namespace app
 		explicit Library(const std::string& dataDir);
 		~Library();   // stops a running scan
 
-		// The folders scan() looks in and whether covers are downloaded, only when asked and off by default (#263).
+		// The folders scan() looks in and whether covers are downloaded, only when asked and off by default (#90).
 		// settings.ini keeps both (player_settings.h).
 		std::vector<std::string> folders;
 		bool downloads = false;
@@ -94,7 +94,7 @@ namespace app
 		void coverWritten(const std::string& key);
 
 		// Files of discs (cues and track files) the scans of this process opened, and discs taken from the cache:
-		// a second start of an unchanged library opens none (#263's check).
+		// a second start of an unchanged library opens none (#90's check).
 		int discFilesOpened() const { return opened.load(); }
 		int discsFromCache() const { return cached.load(); }
 

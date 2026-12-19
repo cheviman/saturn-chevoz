@@ -1,6 +1,6 @@
 /**
  *    Name:         sh2_state.cpp
- *    Description:  The SH-2's part of the save state (#264): the registers, the bus timing, the interrupts, the cache
+ *    Description:  The SH-2's part of the save state (#91): the registers, the bus timing, the interrupts, the cache
  *                  and the on-chip modules, walked in one order for saving and loading (machine/state_io.h).
  *    Version:      0.2.4
  *    Created:      29-11-2026
@@ -11,7 +11,7 @@
 #include "sh2/sh2.h"
 #include "machine/state_io.h"
 
-// A cache line's bytes (SH7604 Hardware Manual, 8.1, p. 213): what a fetch reads from cacheData at icLastOff (#333).
+// A cache line's bytes (SH7604 Hardware Manual, 8.1, p. 213): what a fetch reads from cacheData at icLastOff (#131).
 #define STATE_CACHE_LINE_BYTES	16
 
 namespace saturn
@@ -19,7 +19,7 @@ namespace saturn
 	namespace
 	{
 		// A prescaled timer's cached period: its shift fits a 32-bit count and the period is that shift's, as the
-		// _xxxRecalc functions leave the pair (#333).
+		// _xxxRecalc functions leave the pair (#131).
 		template<class Timer>
 		void requirePrescaler(const StateIo& s, const Timer& t, const char* field)
 		{
@@ -151,9 +151,9 @@ namespace saturn
 		// sciOut: wiring, the front end's callback
 		// sciFlushed: what sciOut has had, and not the machine's. A character that had ended when the state was
 		// saved is the saved run's, whose sciFlush gave it at that frame's end, so this run doesn't give it again
-		// (#367).
+		// (#144).
 		if(s.loading) sciFlushed = _sciEnded(nullptr);
-		// bus.refreshEvery, bus.refreshTakes: worked out again from MCR, RTCSR and RTCOR (#325)
+		// bus.refreshEvery, bus.refreshTakes: worked out again from MCR, RTCSR and RTCOR (#125)
 		if(s.loading) _refreshRecalc();
 		// warnFolded, warnIndex, warnLast: diagnostic, the folded warnings' counts
 	}

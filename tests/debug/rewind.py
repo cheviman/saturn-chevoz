@@ -1,6 +1,6 @@
 """
  *    Name:         rewind.py
- *    Description:  #10's measure: determinism of the save state and the step back, over chevoz_headless --mcp.
+ *    Description:  #6's measure: determinism of the save state and the step back, over chevoz_headless --mcp.
  *                  The uninterrupted run's pictures are checked against the headless's --frame-hashes; a
  *                  state saved at frame N is then loaded -- into the same machine, into a fresh one, and
  *                  mid-frame -- and each must replay the same frames. Stepping back one instruction or one
@@ -290,7 +290,7 @@ def run(options):
 
 
 def main():
-	parser = argparse.ArgumentParser(description="#10's measure: determinism of the save state and the step back.")
+	parser = argparse.ArgumentParser(description="#6's measure: determinism of the save state and the step back.")
 	parser.add_argument("headless")
 	parser.add_argument("work")
 	parser.add_argument("--bios")

@@ -1,11 +1,11 @@
 /**
  *    Name:         core_thread.h
- *    Description:  The machine on its own thread for chevoz's window (#261): it runs frames paced by the audio,
- *                  has each one composed on the composing thread (#441) and the newest handed to the interface,
+ *    Description:  The machine on its own thread for chevoz's window (#88): it runs frames paced by the audio,
+ *                  has each one composed on the composing thread (#162) and the newest handed to the interface,
  *                  which draws it on the GPU.
  *    Version:      0.3.3
  *    Created:      29-11-2026
- *    Modified:     16-12-2026 (0.3.3: PadBytes carries the kind and the 3D pad's and wheel's axes, #684)
+ *    Modified:     16-12-2026 (0.3.3: PadBytes carries the kind and the 3D pad's and wheel's axes, #260)
  *    Author:       Sebastian Toyos
  */
 #pragma once
@@ -27,7 +27,7 @@ class Vdp2;
 
 namespace app
 {
-	// What the window plugs into a port (#684), as --input names them: nothing, a SATURN pad, a 3D Control Pad, an
+	// What the window plugs into a port (#260), as --input names them: nothing, a SATURN pad, a 3D Control Pad, an
 	// Arcade Racer. The core thread makes it the bus's ControllerKind (pad_input.h's toController).
 	enum PadKind : uint8_t { PAD_KIND_NONE, PAD_KIND_PAD, PAD_KIND_PAD3D, PAD_KIND_WHEEL };
 
@@ -55,12 +55,12 @@ namespace app
 		uint64_t order = 0;       // how many frames the core had handed over with it, 0 for none: it only grows, while
 		                          // `number` goes back when a state of an earlier frame is loaded
 		bool displayOff = false;
-		uint32_t hash = 0;        // FNV-1a 32 of rgba: the frame hash #261 compares with chevoz_headless's
+		uint32_t hash = 0;        // FNV-1a 32 of rgba: the frame hash #88 compares with chevoz_headless's
 	};
 
 	// A frame of one colour: the display off, or every pixel the first one's RGB (the BIOS's black before it
 	// draws, a fade). No picture of a game (main.cpp's endPlay keeps the card's picture), and what a BIOS that
-	// never drew shows (#332: the no-picture notice). A frame with no pixels counts as one colour.
+	// never drew shows (#130: the no-picture notice). A frame with no pixels counts as one colour.
 	inline bool oneColour(const Frame& frame)
 	{
 		if(frame.displayOff || frame.rgba.size() < 4) return true;
@@ -69,7 +69,7 @@ namespace app
 		return true;
 	}
 
-	// A frame's hash as the run left it, for --frame-hashes (#261): chevoz_headless writes the same lines.
+	// A frame's hash as the run left it, for --frame-hashes (#88): chevoz_headless writes the same lines.
 	struct FrameHash
 	{
 		int64_t number;
@@ -81,7 +81,7 @@ namespace app
 	const int CORE_CART_BY_SERIAL = -1;
 
 	// The machine is one per process (machine.h), so there is one CoreThread. Each start() powers the machine on
-	// anew (machine::build, #332): a second disc in the same run starts from the state a fresh process starts from.
+	// anew (machine::build, #130): a second disc in the same run starts from the state a fresh process starts from.
 	class CoreThread
 	{
 	public:
@@ -117,12 +117,12 @@ namespace app
 		// Frames per second the machine ran over the last second of wall time.
 		double rate() const { return fps.load(); }
 		// The sound still queued ahead of the speakers when a frame's was added, in milliseconds: the lowest of the
-		// last second, and -1 for a run with no sound or before its first second (#366). It is the margin a slow
+		// last second, and -1 for a run with no sound or before its first second (#143). It is the margin a slow
 		// frame has: at 0 the queue ran dry.
 		double audioLeadMs() const { return leadLowMs.load(); }
-		// Frames of this run whose sound found the queue empty, the first one apart: each is a gap heard (#366).
+		// Frames of this run whose sound found the queue empty, the first one apart: each is a gap heard (#143).
 		int64_t audioDryCount() const { return audioDry.load(); }
-		// One line a second on std::clog with the frame, the rate and the two above (--rate-log, #366): the window's
+		// One line a second on std::clog with the frame, the rate and the two above (--rate-log, #143): the window's
 		// pacing measured without reading the screen. Set before start().
 		void setRateLog(bool on) { rateLog = on; }
 		// The disc's title and product number from its IP.BIN, as the loader read them.
@@ -131,11 +131,11 @@ namespace app
 		// Every frame's hash of a run with a frame cap, in order; read it once finished() is true.
 		const std::vector<FrameHash>& frameHashes() const { return hashes; }
 		// The machine's fields of chevoz_headless --trace's line for a capped run's last frame, from "f=" to "rt=" (its
-		// line less the frame's audio, " an=" on): what #332 compares to say a power-on reached a fresh process's
+		// line less the frame's audio, " an=" on): what #130 compares to say a power-on reached a fresh process's
 		// state, memories and CPUs included, not only the picture. Empty for a run without a cap.
 		const std::string& endState() const { return endStateText; }
 
-		// Save states (#264). The machine is the core thread's alone, so a save or a load is a request it takes
+		// Save states (#91). The machine is the core thread's alone, so a save or a load is a request it takes
 		// between two frames (paused or not); the interface asks and later reads the answer.
 		//  - saveState: the state and a thumbnail of the newest frame to `path` (state_slots.h's file).
 		//  - loadState: the state from `path`; on success the frame it holds is composed and handed over at once,
@@ -146,12 +146,12 @@ namespace app
 		bool stateBusy() const { return stateRequest.load() != STATE_NONE || stateServing.load(); }
 		// The last request's result: true with what was done, false with why not; read once (it is then cleared).
 		bool takeStateResult(bool& ok, std::string& message);
-		// The --frame-hashes run's control points (#264): save at frame N into `path`, or load `path` before the
+		// The --frame-hashes run's control points (#91): save at frame N into `path`, or load `path` before the
 		// first frame, from the command line.
 		void saveAtFrame(int64_t frame, const std::string& path) { saveFrame = frame; saveFramePath = path; }
 		void loadBeforeStart(const std::string& path) { loadFirstPath = path; }
 
-		// Backup RAM files (#264): the internal memory's and the cartridge's, read when the disc is mounted (a file
+		// Backup RAM files (#91): the internal memory's and the cartridge's, read when the disc is mounted (a file
 		// that isn't there yet is not an error: the console's memory runs and the file is written later) and written
 		// back once a game has written to the memory and BACKUP_WRITE_FRAMES frames have passed, and when the run
 		// ends. Empty paths: nothing is read or written. Set before start().
@@ -162,11 +162,11 @@ namespace app
 		const std::string& cartBackupFile() const { return cartBackupPath; }
 		// The region (machine::applyRegion's mode), applied once the disc is mounted; regionName() is the result.
 		// Called on start()'s thread once the disc is mounted, with its product number, before the region and the
-		// backup memories are applied: the per-game settings set them there (#264).
+		// backup memories are applied: the per-game settings set them there (#91).
 		void onDiscMounted(std::function<void(const std::string&)> callback) { discMounted = std::move(callback); }
 		void setRegion(const std::string& mode) { regionMode = mode; }
 		// The cartridge for the next start (machine::CART_OPTIONS's type, or machine::CART_BY_SERIAL): set by the
-		// disc-mounted callback, so a game's own Expansion setting picks it (#264).
+		// disc-mounted callback, so a game's own Expansion setting picks it (#91).
 		void setCart(int type) { cartType = type; }
 		std::string regionName() const { return regionText; }
 		// Frames of sound queued ahead of the speakers (Settings, Audio: latency), 1 to 8.

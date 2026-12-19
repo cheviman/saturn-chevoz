@@ -20,14 +20,14 @@
 
 namespace saturn {
 
-class StateIo;   // machine/state_io.h: the save state's walk (#264)
+class StateIo;   // machine/state_io.h: the save state's walk (#91)
 
 class SystemBus;
 
 class M68k
 {
 public:
-	// The save state's walk (#264): every member that changes while the machine runs, saved and loaded in one order.
+	// The save state's walk (#91): every member that changes while the machine runs, saved and loaded in one order.
 	void serialize(StateIo& s);
 	// bus: the Saturn's Bus. The 68k sees the sound RAM at 0x000000-0x07FFFF and the
 	// SCSP registers at 0x100000+ (shared with the SH-2).

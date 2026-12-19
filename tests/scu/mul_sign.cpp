@@ -1,11 +1,11 @@
 /**
  *    Name:         mul_sign.cpp
- *    Description:  SCU DSP: the multiplier takes RX and RY as 32-bit two's complement (#489), and AD2 cuts its sum to
+ *    Description:  SCU DSP: the multiplier takes RX and RY as 32-bit two's complement (#196), and AD2 cuts its sum to
  *                  48 bits before Z. The expected products and flags are worked out from the SCU User's Manual
  *                  (ST-097-R5, third version): MOV SImm,[d] sign-extends bit 7 to D31 (p. 117), MVI's Imm is signed
  *                  25-bit data (p. 120), PH:PL is 48 bits and PH extends PL by sign (Figure 4.1, p. 75; MOV [s],P,
  *                  p. 107), AD2 adds [ACH][ACL] and [PH][PL] and sets Z "when operation result is 0" (p. 97).
- *                  Jo Engine's benchmark checks its DSP's dot products against the CPU's signed ones (#81).
+ *                  Jo Engine's benchmark checks its DSP's dot products against the CPU's signed ones (cheviman/saturn-fullset#81).
  *                  The control: the same test against scu.h with RX and RY declared unsigned again must fail.
  *    Version:      0.1.0
  *    Created:      08-12-2026

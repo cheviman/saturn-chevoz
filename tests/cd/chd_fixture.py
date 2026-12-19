@@ -1,5 +1,5 @@
 #	Name:         chd_fixture.py
-#	Description:  Writes the .cue/.bin of chd_fixture.chd (#262): three short tracks of known bytes, which
+#	Description:  Writes the .cue/.bin of chd_fixture.chd (#89): three short tracks of known bytes, which
 #	              tests/cd/chd.cpp works out again to check the CHD reader against the .bin the CHD came from.
 #	Version:      0.1.0
 #	Created:      29-11-2026

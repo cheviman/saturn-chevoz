@@ -1,6 +1,6 @@
 /**
  *    Name:         present.cpp
- *    Description:  The composed frame on the GPU for chevoz's window (#261): uploaded to a texture and blitted to the
+ *    Description:  The composed frame on the GPU for chevoz's window (#88): uploaded to a texture and blitted to the
  *                  swapchain at the size the presentation settings ask for. No shader of ours: SDL_BlitGPUTexture.
  *    Version:      0.1.0
  *    Created:      29-11-2026
@@ -27,7 +27,7 @@ namespace app
 		}
 
 		int availH = targetH - top;
-		// Stretch: the whole area, whatever the frame's shape (#264's Video setting).
+		// Stretch: the whole area, whatever the frame's shape (#91's Video setting).
 		if(aspect == ASPECT_STRETCH)
 		{
 			return {0, top, targetW, availH};
@@ -189,7 +189,7 @@ namespace app
 		}
 
 		// The GPU only scales the frame the machine composed; the frame hash is taken before it (docs/decisions.md,
-		// #261), and the blit needs no shader of ours.
+		// #88), and the blit needs no shader of ours.
 		SDL_GPUBlitInfo blit = {};
 		blit.source.texture = texture;
 		blit.source.w = width;

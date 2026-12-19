@@ -1,7 +1,7 @@
 /**
  *    Name:         irq_hold.cpp
  *    Description:  No interrupt is accepted at the boundary right after LDC, STC, LDS or STS (SH7604 hardware manual
- *                  4.6.2 and table 4.10, p. 75; #413): a request put on that boundary is taken one instruction later,
+ *                  4.6.2 and table 4.10, p. 75; #149): a request put on that boundary is taken one instruction later,
  *                  with the PC stacked there. Each kind of interrupt (the NMI, an IRL request, an on-chip module's,
  *                  the user break) and each of the 24 instructions the table names, a delay slot among them. Every
  *                  case has its control: the same request after an ordinary instruction is taken at once. With the

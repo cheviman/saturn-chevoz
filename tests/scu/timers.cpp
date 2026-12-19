@@ -4,7 +4,7 @@
  *                  timer 1 counts down from T1S (Figure 3.19, p. 55) and interrupts at 0 (the bulletin, item 31).
  *                  Every expected value comes from the SCU User's Manual (third version, 1994) or the bulletin
  *                  (latest SCU specifications, items 01-36) with its page or item, as the case list gives. The cases
- *                  with the system clock (#287) check the cycle timer 1 reaches 0 on: loaded at H-Blank-IN and
+ *                  with the system clock (#110) check the cycle timer 1 reaches 0 on: loaded at H-Blank-IN and
  *                  counted down one a dot (p. 31).
  *    Version:      0.2.0
  *    Created:      28-11-2026
@@ -532,7 +532,7 @@ namespace
 		report("t1_only_on_timer0_line", ok, "");
 	}
 
-	// ---- With the system clock (#287) ----
+	// ---- With the system clock (#110) ----
 
 	// The SCU's DMA registers of level 0 and DSTA (Figures 3.3-3.9, pp. 41-45; DSTA p. 48)
 	constexpr uint32_t D0R = 0x00, D0W = 0x04, D0C = 0x08, D0AD = 0x0C, D0EN = 0x10, D0MD = 0x14, DSTA = 0x7C;

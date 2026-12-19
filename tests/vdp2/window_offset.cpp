@@ -1,10 +1,10 @@
 /**
  *    Name:         window_offset.cpp
  *    Description:  The VDP2's window and color offset rules against frames worked out by hand from the VDP2
- *                  manual (ST-058-R2), #132: the sprite window (p.187), the color offset added after color
+ *                  manual (ST-058-R2), #27: the sprite window (p.187), the color offset added after color
  *                  calculation with the top image's enable bits (p.251), and a normal window the chip
  *                  invalidates when WPEY0/WPEY1 is 1FCH-1FFH in interlaced hi-res (restriction on the window
- *                  position register, p.181), and #158: in double-density interlace the window's vertical
+ *                  position register, p.181), and #40: in double-density interlace the window's vertical
  *                  coordinates give the field's line, bit 0 invalid (Table 8.2, p.183). Each feature has its
  *                  controls, the same scene without it.
  *    Version:      0.2.1
@@ -78,7 +78,7 @@ namespace
 	constexpr uint16_t PRINA_NBG0_7 = 0x0007;
 	constexpr int BITMAP_W = 512;
 	constexpr int BITMAP_H = 256;
-	// The bitmap's VRAM reads (#130: a screen the cycle patterns don't feed is left out). The bitmap fills
+	// The bitmap's VRAM reads (#25: a screen the cycle patterns don't feed is left out). The bitmap fills
 	// VRAM-A (256 KB at 0); VRAM is not split (RAMCTL 0), so the A0 register is VRAM-A's (p.40). 32,768
 	// colours at x1 need 4 reads (Table 3.3, p.34): NBG0 character/bitmap reads (command 4) at T0-T3, the
 	// four timings a hi-res cycle has (p.31), so the same pattern feeds the 320 and 640 scenes; every other
@@ -320,7 +320,7 @@ namespace
 		}
 	}
 
-	// --- D. In double-density interlace the window's vertical coordinates give the field's line (Table 8.2, p.183, #158) ---
+	// --- D. In double-density interlace the window's vertical coordinates give the field's line (Table 8.2, p.183, #40) ---
 	// NBG0 covers the screen, the window spans the whole width, so only its lines are tested; Rig::render() renders
 	// both fields, so the frame's even lines are field 0's and its odd lines field 1's.
 	constexpr uint16_t TV_320_SINGLE = 0x8080;   // 320x224, single-density interlace (DISP bit 15, LSMD 10B), p.16

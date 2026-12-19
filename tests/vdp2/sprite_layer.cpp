@@ -2,17 +2,17 @@
  *    Name:         sprite_layer.cpp
  *    Description:  The sprite layer against frames worked out by hand from the VDP2 manual (ST-058-R2): its
  *                  color offset added after its color calculation, with the top image's enable bit (CLOFEN's
- *                  note, p.251, #157), its transparent process window, WCTLC's upper byte (p.193, #159), and its
+ *                  note, p.251, #39), its transparent process window, WCTLC's upper byte (p.193, #41), and its
  *                  color calculation by CCCTL's mode, CCMD's add and CCRTMD's second image's ratio, with the
- *                  line color SPLCEN inserts under it (pp.231-235, #168). Each feature has its controls, the same
- *                  scene without it. Built with -DSPRITE_LAYER_BEFORE_157_159 against the core before #157 and
- *                  #159, or -DSPRITE_LAYER_BEFORE_168 against the core before #168, it composes as that core can,
- *                  and fails the feature scenes. Since #294 the sprite is one of the VDP2's images and these scenes
+ *                  line color SPLCEN inserts under it (pp.231-235, #49). Each feature has its controls, the same
+ *                  scene without it. Built with -DSPRITE_LAYER_BEFORE_157_159 against the core before #39 and
+ *                  #41, or -DSPRITE_LAYER_BEFORE_168 against the core before #49, it composes as that core can,
+ *                  and fails the feature scenes. Since #117 the sprite is one of the VDP2's images and these scenes
  *                  check that its window, offset and color calculation kept working; -DSPRITE_LAYER_BEFORE_294
- *                  builds it against the core before #294, where it passes too.
+ *                  builds it against the core before #117, where it passes too.
  *    Version:      0.1.3
  *    Created:      23-11-2026
- *    Modified:     04-12-2026 (#294: the rig composes as machine::composeFrame does)
+ *    Modified:     04-12-2026 (#117: the rig composes as machine::composeFrame does)
  *    Author:       Sebastian Toyos
  */
 #include "system_bus/system_bus.h"
@@ -78,7 +78,7 @@ namespace
 	constexpr uint16_t PRINA_NBG0_7 = 0x0007;
 	constexpr int BITMAP_W = 512;
 	constexpr int BITMAP_H = 256;
-	// The bitmap's VRAM reads (#130: a screen the cycle patterns don't feed is left out). The bitmap fills
+	// The bitmap's VRAM reads (#25: a screen the cycle patterns don't feed is left out). The bitmap fills
 	// VRAM-A (256 KB at 0); VRAM is not split (RAMCTL 0), so the A0 register is VRAM-A's (p.40). 32,768
 	// colours at x1 need 4 reads (Table 3.3, p.34): NBG0 character/bitmap reads (command 4) at T0-T3, the
 	// first four timings of the cycle; every other timing no access (command 0xF, p.40).
@@ -101,7 +101,7 @@ namespace
 	constexpr uint16_t PRIS_TIES_NBG0 = 0x0007;
 	constexpr uint16_t PRIS_BELOW_NBG0 = 0x0006;
 
-	// --- A. The sprite's color offset (#157) ---
+	// --- A. The sprite's color offset (#39) ---
 	// NBG0 black: RGB 0 with bit 15 set, so it is opaque and covers the screen
 	constexpr uint16_t NBG0_BLACK = 0x8000;
 	// The sprite's palette entry 1 (Color RAM mode 0, RAMCTL 0: 1024 words of RGB555), black
@@ -127,7 +127,7 @@ namespace
 	constexpr uint16_t NBG0_OFF_G = 0x064;  // offset B green, +100
 	constexpr uint16_t NBG0_OFF_B = 0x100;  // offset B blue, -256
 
-	// --- B. The sprite layer's window (#159) ---
+	// --- B. The sprite layer's window (#41) ---
 	// WCTLA low byte (NBG0), p.193: the area bit at 0 makes the inside transparent, at 1 the outside
 	constexpr uint16_t W0_INSIDE = 0x0003;   // N0W0E, N0W0A (inside is the drawn area)
 	constexpr uint16_t W1_INSIDE = 0x000C;   // N0W1E, N0W1A
@@ -208,13 +208,13 @@ namespace
 			vdp1->_fbDisplay[o] = static_cast<uint8_t>(w >> 8);
 			vdp1->_fbDisplay[o + 1] = static_cast<uint8_t>(w & 0xFF);
 		}
-		// renders the frame with the sprite layer among the VDP2's images (#294); built for an older core, the
+		// renders the frame with the sprite layer among the VDP2's images (#117); built for an older core, the
 		// sprite composed over the VDP2's frame as that core did
 		bool render()
 		{
 			if(vdp1) vdp1->publishSpriteWindow();
 #if !defined(SPRITE_LAYER_BEFORE_157_159) && !defined(SPRITE_LAYER_BEFORE_168) && !defined(SPRITE_LAYER_BEFORE_294)
-			// #294: the sprite layer's dots join the VDP2's images, as machine::composeFrame does
+			// #117: the sprite layer's dots join the VDP2's images, as machine::composeFrame does
 			if(vdp1) vdp1->publishSpriteLayer(vdp2->spriteDots);
 #endif
 			vdp2->fieldForced = 0;
@@ -281,7 +281,7 @@ namespace
 	}
 
 	// --- A. The sprite's color offset is added to the result of its color calculation, with the top image's
-	//        enable bit (CLOFEN's note, p.251, #157) ---
+	//        enable bit (CLOFEN's note, p.251, #39) ---
 	// The sprite (x 40-119, y 20-99, black) and NBG0 (black, priority 7) cover the screen. Where the sprite's
 	// priority ties NBG0's the sprite is the top image (p.224), so the sprite's enable bit decides there and
 	// NBG0's away from it. Every colour is black, so the blend of sprite and layer is 0 whatever the ratio's
@@ -346,7 +346,7 @@ namespace
 		}
 	}
 
-	// --- B. The sprite layer's transparent process window, WCTLC's upper byte (p.193, #159) ---
+	// --- B. The sprite layer's transparent process window, WCTLC's upper byte (p.193, #41) ---
 	// The sprite (type 2, SPWINEN on) covers the top half of the screen, x 0-319, y 0-111; the bottom half has
 	// no sprite. W0 is x 0-99, W1 x 50-149, the sprite window x 120-179 (the MSB of the sprite data, p.187).
 	// The window makes the sprite transparent where it says so; NBG0 shows through there.
@@ -446,13 +446,13 @@ namespace
 		}
 	}
 
-	// --- C. The sprite's color calculation by CCCTL's mode (ST-058-R2 pp.234-235, #168) ---
+	// --- C. The sprite's color calculation by CCCTL's mode (ST-058-R2 pp.234-235, #49) ---
 	// The sprite (x 40-119, y 20-99, inRectA) ties NBG0's priority, so it is the top image there; NBG0 is the
 	// bitmap TOP over the whole screen, with no color calculation of its own (N0CCEN 0), so it shows TOP
 	// unblended. CCMD adds the top image and the second image, saturating at FFH; CCRTMD takes the ratio of the
 	// second image's screen: NBG0's, the back screen's where NBG0 is off, the line color's where SPLCEN inserts
 	// it. The frames are worked out with the ratio table's blend (pp.243-244), ratio n as top : second =
-	// (31 - n) : (n + 1) in 32nds, which the console showed in #169's photos: (top * (31 - n) + second * (n + 1))
+	// (31 - n) : (n + 1) in 32nds, which the console showed in #50's photos: (top * (31 - n) + second * (n + 1))
 	// / 32, the sum truncated once (the console's rounding is a //? in Vdp2::colorCalc). Ratios: the sprite's own
 	// 8 (23:9), NBG0's 16 (15:17), the back screen's 24 (7:25), the line color's 28 (3:29).
 	constexpr uint32_t CCRNA = 0x108;          // NBG0's color calculation ratio, bits 4-0, p.243
@@ -543,7 +543,7 @@ namespace
 			});
 		}
 		// the controls are the same scenes with CCMD and CCRTMD at 0, or with the sprite not the top image, or
-		// without SPCCEN, and the core before #168 passes them
+		// without SPCCEN, and the core before #49 passes them
 		{
 			// the sprite's own ratio 8 (23:9) with TOP: (248*23 + 96*9)/32 = 205; 64*9/32 = 18;
 			// (128*23 + 128*9)/32 = 128

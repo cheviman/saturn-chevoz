@@ -1,13 +1,13 @@
 /**
  *    Name:         step_hook.cpp
- *    Description:  SCU DSP: the step hook (#49) is called once for every command executed, in the order they
+ *    Description:  SCU DSP: the step hook (cheviman/saturn-fullset#49) is called once for every command executed, in the order they
  *                  execute, with the command's address and word, and a run with it leaves the DSP as a run without
  *                  it. The order is worked out from the SCU User's Manual (ST-97-R5-072694): a loop bottom goes
  *                  back to TOP while LOP is not 0 (Figure 4.3, p. 86; BTM p. 154) and a jump is taken after the
  *                  command that follows it (Figure 4.2, p. 85).
  *    Version:      0.1.1
  *    Created:      29-11-2026
- *    Modified:     10-12-2026 (#650: the hook is given the engine)
+ *    Modified:     10-12-2026 (#251: the hook is given the engine)
  *    Author:       Sebastian Toyos
  */
 #include "scu/scu.h"

@@ -1,4 +1,4 @@
-# Licence files the vendored copies lack (#877)
+# Licence files the vendored copies lack (cheviman/saturn-fullset#877)
 
 Some code the emulator links comes inside a submodule that carries it without its licence file. The submodule is
 upstream's tree, pinned, and is not edited here, so the licence file is kept in this folder instead, at the same path

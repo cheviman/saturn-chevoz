@@ -1,12 +1,12 @@
 /**
  *    Name:         write_error.cpp
- *    Description:  A longword write that takes a CPU address error, on the native's system bus (#364): where it
+ *    Description:  A longword write that takes a CPU address error, on the native's system bus (cheviman/saturn-fullset#364): where it
  *                  lands in high work RAM and in sound RAM, behind the SCU on the B-bus, and how many instructions
  *                  complete after it, alone, in a delay slot and followed by a second write, at either half of its
  *                  fetch longword. The cases are sdk/tests/sh2_write_error's (cases.sx), the expected values the
- *                  console's photos of that disc, and two controls beside them: the native's rule before #364, which
+ *                  console's photos of that disc, and two controls beside them: the native's rule before cheviman/saturn-fullset#364, which
  *                  must fail every row where the console differs from it, and the rule fitted to 0.1.0's photo alone
- *                  (fb0e9e85: a slot write takes none, a second error re-arms outside a slot), which must fail rows
+ *                  (d2e63cf6: a slot write takes none, a second error re-arms outside a slot), which must fail rows
  *                  18-21.
  *    Version:      0.2.0
  *    Created:      08-12-2026
@@ -15,15 +15,15 @@
  *
  *    The console: sdk/tests/sh2_write_error 0.1.0 (from 83546f08) on a US console with a SAROO, folder
  *    "C-364 wrerr 83546f0", 08-12-2026, back screen green, EXPECTED OK 03 BAD 00 OPEN 10, SUM ACE229A8; and 0.2.0
- *    (from fb0e9e85), folder "C-364 wrerr2 fb0e9e8", the same day, green, OK 13 BAD 00 OPEN 08, SUM 631EC331, which
- *    the reading of rows 01-21 gives back; the rows read from the photos of the screen (docs/decisions.md, #364).
+ *    (from d2e63cf6), folder "C-364 wrerr2 d2e63cf", the same day, green, OK 13 BAD 00 OPEN 08, SUM 631EC331, which
+ *    the reading of rows 01-21 gives back; the rows read from the photos of the screen (docs/decisions.md, cheviman/saturn-fullset#364).
  *    Rows 14 and 15 are rows 12 and 13 read again two frames later, the same on the console: not run here. Each row
  *    fills three longwords with
  *    80818283 84858687 88898A8B, writes C1C2C3C4 at the middle one + the row's offset (and D1D2D3D4 4 bytes on, for
  *    the second write) and its vector 9 handler reads the three longwords back first thing; R6 counts the ADD #1,R6
  *    that ran after the writes.
  *    Row 13 is s9's own address, 0xA5A5A5A9, in the 101 partition (table 7.3, p. 135: reserved): on the console
- *    neither write reached sound RAM, where the native put them before #364; rows 16 and 17, an aligned write there
+ *    neither write reached sound RAM, where the native put them before cheviman/saturn-fullset#364; rows 16 and 17, an aligned write there
  *    aimed at sound RAM and at high work RAM, reached neither.
  */
 #include "sh2/sh2.h"
@@ -51,7 +51,7 @@ void check(bool cond, const std::string& name, const std::string& why)
 	}
 }
 
-// The core before #72 has no alerts; this sets them off.
+// The core before #16 has no alerts; this sets them off.
 void quiet(saturn::Sh2& c)
 {
 	c.alertIllegal = saturn::Sh2::Alert::Off;
@@ -242,10 +242,10 @@ Result runCore(const Row& row)
 	return r;
 }
 
-// The native's rule before #364, from its definition: a misaligned longword lands at the address with A1-A0
-// dropped in both memories (#233's high work RAM rule), the second write likewise, and the 101 partition reaches
+// The native's rule before cheviman/saturn-fullset#364, from its definition: a misaligned longword lands at the address with A1-A0
+// dropped in both memories (#81's high work RAM rule), the second write likewise, and the 101 partition reaches
 // what its A26-A0 does (s9's, sound RAM at 0x5A5A8, row 13's readback; row 16's the same longword; row 17's high
-// work RAM at the readback); an access in a delay slot lets one more complete (sh2.cpp's AE_LATE_SLOT then, read from #162's row
+// work RAM at the readback); an access in a delay slot lets one more complete (sh2.cpp's AE_LATE_SLOT then, read from #44's row
 // 17); a second error while one waits is not accepted, so the second write is one of the instructions the first
 // error lets complete.
 Result ruleBefore(const Row& row)
@@ -264,7 +264,7 @@ Result ruleBefore(const Row& row)
 	return r;
 }
 
-// R6 by the rule fitted to 0.1.0's photo alone (fb0e9e85's sh2.cpp): a write in a delay slot takes no extra one, a
+// R6 by the rule fitted to 0.1.0's photo alone (d2e63cf6's sh2.cpp): a write in a delay slot takes no extra one, a
 // read there does (AE_LATE_SLOT); a second error from a later instruction restarts the wait with one more
 // (AE_REARM_OWN) unless the first came from a delay slot; the memory as the console's.
 uint32_t ruleFittedR6(const Row& row)
@@ -319,10 +319,10 @@ int main()
 		if(same(rule, row.vector, row.r6, row.mem))
 			continue;
 		differs++;
-		check(!same(core, rule.vector, rule.r6, rule.mem), std::string(name) + ": the rule before #364 fails where the console differs",
+		check(!same(core, rule.vector, rule.r6, rule.mem), std::string(name) + ": the rule before cheviman/saturn-fullset#364 fails where the console differs",
 			"core still " + show(core.vector, core.r6, core.mem) + ", the rule's");
 	}
-	std::printf("write error: %u rows, %d where the console differs from the rule before #364, %d from the rule fitted "
+	std::printf("write error: %u rows, %d where the console differs from the rule before cheviman/saturn-fullset#364, %d from the rule fitted "
 		"to 0.1.0\n", static_cast<unsigned>(sizeof(ROWS) / sizeof(ROWS[0])), differs, fittedDiffers);
 	check(fittedDiffers == 4, "write error: the fitted rule's control reaches rows 18-21", std::to_string(fittedDiffers));
 

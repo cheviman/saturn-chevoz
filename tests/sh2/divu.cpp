@@ -1,10 +1,10 @@
 /**
  *    Name:         divu.cpp
- *    Description:  The SH-2 division unit against the console (#519): the 30 divisions of sdk/tests/sh2_divu's two
+ *    Description:  The SH-2 division unit against the console (#205): the 30 divisions of sdk/tests/sh2_divu's two
  *                  discs, with DVCR, DVDNTH, DVDNTL and DVDNT as the console read them (US console + SAROO,
  *                  08-12-2026: sh2_divu, folder `B-519 divu 83546f0`, SUM 571865D6; sh2_divu_edges, folder
- *                  `C-519 divuedges 977b98f`, SUM 95983909), and a few divisions that fit, against the arithmetic
- *                  (10.3.1 and 10.3.2, p. 292). The control is 123c00b7's divider put back (sh2.cpp at 83546f08).
+ *                  `C-519 divuedges 2794312`, SUM 95983909), and a few divisions that fit, against the arithmetic
+ *                  (10.3.1 and 10.3.2, p. 292). The control is a91f8772's divider put back (sh2.cpp at 83546f08).
  *    Version:      0.2.1
  *    Created:      07-12-2026
  *    Modified:     08-12-2026
@@ -108,7 +108,7 @@ namespace
 		{ "14 2^32/-1 I", true, 0x00000001, 0x00000000, 0xFFFFFFFF, OVFIE, OVFIE | OVF, 0xFFFFFFFE, 0x00000003,
 			0x00000003 },
 		{ "15 NN MAX I", true, 0xFFFFFFFF, 0x00000001, 0xFFFFFFFE, OVFIE, OVFIE, 0xFFFFFFFF, 0x7FFFFFFF, 0x7FFFFFFF },
-		// sh2_divu_edges, 08-12-2026, folder `C-519 divuedges 977b98f`, SUM 95983909: rows 16-18 are where a
+		// sh2_divu_edges, 08-12-2026, folder `C-519 divuedges 2794312`, SUM 95983909: rows 16-18 are where a
 		// quotient-range test (Mednafen's) would overflow, 23-26 a divisor of 0.
 		{ "16 -2^31/1", true, 0xFFFFFFFF, 0x80000000, 0x00000001, 0, 0, 0x00000000, 0x80000000, 0x80000000 },
 		{ "17 -2^32/2", true, 0xFFFFFFFF, 0x00000000, 0x00000002, 0, 0, 0x00000000, 0x80000000, 0x80000000 },

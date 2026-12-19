@@ -2,7 +2,7 @@
  *    Name:         sh7604_codes.h
  *    Description:  The SH7604's instruction codes as its hardware manual lists them (tables 2.12-2.17,
  *                  pp. 33-41: 142 codes, n, m, i and d free bits) and the ones that rewrite the PC (note 2
- *                  of table 4.1, p. 65), for the tests that tell undefined code apart (#72): a code that
+ *                  of table 4.1, p. 65), for the tests that tell undefined code apart (#16): a code that
  *                  matches none is undefined code, which takes the general (4) or slot (6) illegal
  *                  instruction exception (4.5.3 and 4.5.4, pp. 74-75).
  *    Version:      0.1.1
@@ -78,7 +78,7 @@ template<size_t N> inline bool matchesAny(const char* const (&codes)[N], uint16_
 inline bool defined(uint16_t op) { return matchesAny(INSTRUCTION_CODES, op); }
 inline bool rewritesPc(uint16_t op) { return matchesAny(REWRITES_PC, op); }
 // Undefined code: not in the manual's codes. PREF @Rn (0000nnnn10000011) is one of them, as the console measured it
-// (vector 4 with its own address, #161's disc, row 34; #163).
+// (vector 4 with its own address, #43's disc, row 34; #45).
 inline bool undefinedCode(uint16_t op) { return !defined(op); }
 
 }

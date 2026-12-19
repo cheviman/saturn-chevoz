@@ -18,7 +18,7 @@ const game = process.argv[3];
 const frames = parseInt(process.argv[4], 10);
 const biosFile = process.argv[5];
 const dumpFrame = process.argv[6] !== undefined && !process.argv[6].startsWith("-") ? parseInt(process.argv[6], 10) : -1;   // optional: write the five hashed blocks at that frame
-// --events=F0-F1 (#134): inside those frames, one "ev" line per chip register access and per interrupt the
+// --events=F0-F1 (#29): inside those frames, one "ev" line per chip register access and per interrupt the
 // master takes, with its PC and cycles (chevoz_headless --trace --events=F0-F1 prints the same)
 const evArg = process.argv.slice(6).map((a) => /^--events=(\d+)-(\d+)$/.exec(a)).find((m) => m);
 const eventFrom = evArg ? parseInt(evArg[1], 10) : -1;
@@ -45,7 +45,7 @@ function fnv1a(data)
 
 const hex8 = (v) => "0x" + (v >>> 0).toString(16).padStart(8, "0");
 
-// The SCSP's output of the frame (#105): everything the engine's ring holds, drained every frame so the ring never
+// The SCSP's output of the frame (#21): everything the engine's ring holds, drained every frame so the ring never
 // overwrites itself, hashed with diag/audio-hash.mjs's mix (FNV-1a over each float's 32 bits, left then right).
 // chevoz_headless --trace prints the same as an= and au=.
 const floatView = new Float32Array(1);
@@ -72,9 +72,9 @@ for(let f = 0; f < frames; f++)
 	const { bus, cpu, cpuSlave } = H;
 	const audio = drainAudio(bus.scspEngine);
 	console.log(
-		`f=${f} m=${hex8(cpu.pc)} mc=${cpu.cycles} s=${hex8(cpuSlave.pc)} sc=${cpuSlave.cycles} sh=${bus.smpcSlaveOn ? 1 : 0} ` +   // sc: the slave's cycles (#118)
-		`wl=${fnv1a(bus.wramLow)} wh=${fnv1a(bus.wramHigh)} vr=${fnv1a(bus.vdp2Vram)} v1=${fnv1a(bus.vdp1Vram)} sr=${fnv1a(bus.soundRam)} rt=${String(bus.rtcMs)}` // clock for frame-by-frame comparison (#66)
-		+ ` ${audio}`   // the frame's samples and their hash (#105)
+		`f=${f} m=${hex8(cpu.pc)} mc=${cpu.cycles} s=${hex8(cpuSlave.pc)} sc=${cpuSlave.cycles} sh=${bus.smpcSlaveOn ? 1 : 0} ` +   // sc: the slave's cycles (#24)
+		`wl=${fnv1a(bus.wramLow)} wh=${fnv1a(bus.wramHigh)} vr=${fnv1a(bus.vdp2Vram)} v1=${fnv1a(bus.vdp1Vram)} sr=${fnv1a(bus.soundRam)} rt=${String(bus.rtcMs)}` // clock for frame-by-frame comparison (#13)
+		+ ` ${audio}`   // the frame's samples and their hash (#21)
 	);
 	if(f === dumpFrame)
 		for(const [n, m] of [["wl", bus.wramLow], ["wh", bus.wramHigh], ["vr", bus.vdp2Vram], ["v1", bus.vdp1Vram], ["sr", bus.soundRam]])

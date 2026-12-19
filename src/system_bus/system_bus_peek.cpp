@@ -1,6 +1,6 @@
 /**
  *    Name:         system_bus_peek.cpp
- *    Description:  What the debugging core reads of the bus's register areas (#449): the byte a program's read would
+ *    Description:  What the debugging core reads of the bus's register areas (#166): the byte a program's read would
  *                  give now, with what the real read changes put back. The read goes through the same code the program's
  *                  does, so a computed bit (VDP2's TVSTAT, the SCSP's CA, the CD block's data port) is the one a
  *                  program would see, and what that read consumes or clears (EXLTFG, the data port's next word, the
@@ -48,7 +48,7 @@ namespace saturn
 
 	bool SystemBus::peekByte(uint32_t a, uint8_t& out, const char*& why)
 	{
-		// The CD block's registers and its data port (#234): A1 is not looked at, A5-A2 pick the register, and the data
+		// The CD block's registers and its data port (#82): A1 is not looked at, A5-A2 pick the register, and the data
 		// port gives the transfer's words one after another, so the word at +2 is the second one a long read takes.
 		const bool dataPort = a >= PEEK_CD_DATA_AT && a < PEEK_CD_DATA_END;
 		if(dataPort || (a >= PEEK_CD_AT && a < PEEK_CD_END))
@@ -58,12 +58,12 @@ namespace saturn
 			uint32_t word = 0;
 			if(this->cdBoard && !this->smpcCdHeld && reg == CD_REG_DTR)
 			{
-				why = "the CD block board's data port (#465): its library has no read that takes no word from the FIFO";
+				why = "the CD block board's data port (#179): its library has no read that takes no word from the FIFO";
 				return false;
 			}
 			if(this->cdBoard && !this->smpcCdHeld && reg == CD_REG_CR4)
 			{
-				why = "CR4 of the CD block board (#465): reading it marks the response read, and its library has no other read of it";
+				why = "CR4 of the CD block board (#179): reading it marks the response read, and its library has no other read of it";
 				return false;
 			}
 			if(reg == CD_REG_DTR)
@@ -82,7 +82,7 @@ namespace saturn
 			}
 			else
 			{
-				// Reading CR4 marks the response as read (#232), which the periodic report waits for.
+				// Reading CR4 marks the response as read (#80), which the periodic report waits for.
 				const bool resultsRead = this->cd ? this->cd->resultsRead : false;
 				word = this->_cdReadReg(reg);
 				if(this->cd) this->cd->resultsRead = resultsRead;

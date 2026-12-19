@@ -1,6 +1,6 @@
 /**
  *    Name:         gpu_watch.h
- *    Description:  Whether chevoz's GPU device was lost (#887), asked of the Direct3D 12 device SDL_GPU made, before a
+ *    Description:  Whether chevoz's GPU device was lost (#293), asked of the Direct3D 12 device SDL_GPU made, before a
  *                  frame is drawn: SDL 3.4.20 has no such query and crashes drawing on a lost device.
  *    Version:      0.1.1
  *    Created:      18-12-2026

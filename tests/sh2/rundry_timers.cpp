@@ -1,13 +1,13 @@
 /**
  *    Name:         rundry_timers.cpp
- *    Description:  Sh2::runDry's caps at the FRT and WDT events (#155): a dry jump stops one cycle
+ *    Description:  Sh2::runDry's caps at the FRT and WDT events (#37): a dry jump stops one cycle
  *                  before the FRC reaches OCRA, OCRB or 0, and before WTCNT overflows; when the counter
  *                  already sits on an event, that event is a whole turn away (65536 FRT ticks, 256 WDT
  *                  ticks), as htmlsaturn's sh2.js computes it, and the next step() makes the match and
  *                  requests its interrupt. The expected cycles are worked out here from the tick periods,
  *                  not read from the emulator. The first draft was the local worker's, reviewed.
- *                  #245: a CPU asleep, run as headless.cpp's stepsBlock runs it over three FRC turns, ends with
- *                  `cycles` equal to the time run and the FRC that time gives (before #245 one cycle short at
+ *                  #84: a CPU asleep, run as headless.cpp's stepsBlock runs it over three FRC turns, ends with
+ *                  `cycles` equal to the time run and the FRC that time gives (before #84 one cycle short at
  *                  each step a dry jump stopped on); an idle CPU, which already charged its step, is the control.
  *    Version:      0.2.0
  *    Created:      22-11-2026
@@ -348,7 +348,7 @@ int main()
 			"pending=" + std::to_string(cpu.irqPending.size()));
 	}
 
-	// 6. sleep: every cycle the FRT ran is on the counter (#245)
+	// 6. sleep: every cycle the FRT ran is on the counter (#84)
 	{
 		FlatBus& bus = freshBus();
 		saturn::Sh2 cpu(bus, "master");
@@ -372,7 +372,7 @@ int main()
 			"sleeping=" + std::to_string(cpu.sleeping));
 	}
 
-	// 7. idle control: the idle CPU already charged its step (#245)
+	// 7. idle control: the idle CPU already charged its step (#84)
 	{
 		FlatBus& bus = freshBus();
 		saturn::Sh2 cpu(bus, "master");

@@ -1,12 +1,12 @@
 /**
  *    Name:         pad_map.cpp
- *    Description:  The pad's mapping per device (#264): SDL's names read back as the bindings they name, a device's
+ *    Description:  The pad's mapping per device (#91): SDL's names read back as the bindings they name, a device's
  *                  choices survive a restart through settings.ini, a missing key keeps the default, a reset forgets the
- *                  device's choices and no other device's. The 3D pad and the Arcade Racer (#684): for the same
+ *                  device's choices and no other device's. The 3D pad and the Arcade Racer (#260): for the same
  *                  positions the window's mapping leaves on the bus what the headless --input's fields set.
  *    Version:      0.2.0
  *    Created:      29-11-2026
- *    Modified:     16-12-2026 (0.2.0: the 3D pad and the Arcade Racer against --input, #684)
+ *    Modified:     16-12-2026 (0.2.0: the 3D pad and the Arcade Racer against --input, #260)
  *    Author:       Sebastian Toyos
  */
 
@@ -95,7 +95,7 @@ static void same(const HostPad& host, const PadMap& map, PadPortState& state, co
 	expect(d.empty(), what + ":" + d);
 }
 
-// The 3D pad and the Arcade Racer (#684), each position against the --input fields that give it.
+// The 3D pad and the Arcade Racer (#260), each position against the --input fields that give it.
 static void kinds()
 {
 	PadMap pad3d = defaultPadMap();
@@ -189,7 +189,7 @@ int main(int argc, char** argv)
 	std::error_code ec;
 	fs::remove_all(folder, ec);
 
-	// The default is #261's fixed map.
+	// The default is #88's fixed map.
 	const PadMap d = defaultPadMap();
 	expect(d.bind[SB_UP].button == SDL_GAMEPAD_BUTTON_DPAD_UP, "Up is the D-pad's up");
 	expect(d.bind[SB_START].button == SDL_GAMEPAD_BUTTON_START, "Start is Start");
@@ -252,7 +252,7 @@ int main(int argc, char** argv)
 		expect(s.get("pad." + pad2 + ".x", "") == "garbage", "a reset leaves the other pad's keys");
 	}
 
-	// The kind and the two new bindings survive a restart (#684); a wheel bound to a button is refused.
+	// The kind and the two new bindings survive a restart (#260); a wheel bound to a button is refused.
 	{
 		Settings s;
 		s.load(folder.string());

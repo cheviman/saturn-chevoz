@@ -1,11 +1,11 @@
 /**
  *    Name:         debugger.cpp
- *    Description:  The debugging core of debug/debugger.h (#11) over the machine of machine/machine.h.
+ *    Description:  The debugging core of debug/debugger.h (#7) over the machine of machine/machine.h.
  *    Version:      0.3.0
  *    Created:      04-12-2026
- *    Modified:     12-12-2026 (#632: a disc's file by the loader's own list, discFileOf; 0.2.0: #447, steps, breakpoints,
+ *    Modified:     12-12-2026 (#233: a disc's file by the loader's own list, discFileOf; 0.2.0: #164, steps, breakpoints,
  *                  watchpoints, every processor's registers, input and save states, the frames on a thread of their own;
- *                  0.3.0: #10, frame hashes, the history of states and the step back by a run from the nearest one)
+ *                  0.3.0: #6, frame hashes, the history of states and the step back by a run from the nearest one)
  *    Author:       Sebastian Toyos
  */
 #include "debug/debugger.h"
@@ -93,7 +93,7 @@ namespace debug
 		// One byte of a register region, as a program would read it now.
 		uint8_t readRegister(const Region& r, uint32_t at)
 		{
-			// COPR is where a drawing on the clock stands at this cycle (#387), which the read walks: the walk draws
+			// COPR is where a drawing on the clock stands at this cycle (#146), which the read walks: the walk draws
 			// into the framebuffer and moves events, so the whole machine is kept and put back, as screenshot() does.
 			if(r.start == VDP1_REGS_AT && (at & (r.store - 1)) >= VDP1_COPR && (at & (r.store - 1)) < COPR_END && vdp1->walkPending())
 			{
@@ -218,7 +218,7 @@ namespace debug
 			}
 			std::string ext = path.extension().u8string();
 			std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-			// The loader's own list (#632): it refuses any other file too, but here the reason names a program's ways in.
+			// The loader's own list (#233): it refuses any other file too, but here the reason names a program's ways in.
 			const DiscFile kind = discFileOf(path.filename().u8string());   // the name alone: only its extension counts
 			if(kind == DiscFile::NONE)
 				throw DebugError(options.disc + ": neither a disc (.cue, .chd, .iso, .bin, .img or a folder), nor an ELF; a bare "
@@ -338,7 +338,7 @@ namespace debug
 
 	namespace
 	{
-		// A session's stop holds a frame where it stands (#447): set by Session as its last stop changes.
+		// A session's stop holds a frame where it stands (#164): set by Session as its last stop changes.
 		bool frameHeld = false;
 	}
 
@@ -349,7 +349,7 @@ namespace debug
 		if(frameHeld) throw DebugError("a stop holds the frame where it stands: a screenshot composes a whole frame, and run 1 ends it");
 		Screenshot shot;
 		std::string error;
-		// Composing writes into chip members a save state keeps: the sprite window it reads off the VDP1's bank (#132)
+		// Composing writes into chip members a save state keeps: the sprite window it reads off the VDP1's bank (#27)
 		// and the VDPs' output buffers (measured: after a shot of a 320x224 frame the state was 71,680 bytes longer,
 		// and 931,848 bytes still differed with the sprite window put back). So the machine is saved before and put
 		// back after: observing never changes it, and every shot is composed as --png composes after the last frame,
@@ -405,7 +405,7 @@ namespace debug
 	}
 
 	// ============================================================================
-	//   PROCESSORS AND THEIR REGISTERS (#447)
+	//   PROCESSORS AND THEIR REGISTERS (#164)
 	// ============================================================================
 	namespace
 	{
@@ -608,7 +608,7 @@ namespace debug
 	}
 
 	// ============================================================================
-	//   THE SESSION'S CORE THREAD (#447)
+	//   THE SESSION'S CORE THREAD (#164)
 	// ============================================================================
 	// The frames run on this thread; the session's thread asks for a run (go) and waits until the core stops, at a
 	// frame's end or in a hook (hold). Strictly one of the two runs at a time: the handover goes through the mutex, so
@@ -636,7 +636,7 @@ namespace debug
 		bool line = false;          // stop when a line begins
 		bool unstopped = false;     // nothing stops: a held frame run to its end for a load
 		bool stepArmed = false;     // the 68000 or the DSP: its next instruction hook follows one it ran
-		// #10: each processor's count in the frame running, from its start: an SH-2's instructions run (sh2After with
+		// #6: each processor's count in the frame running, from its start: an SH-2's instructions run (sh2After with
 		// one executed), the 68000's and the DSP's instruction hooks met (each before its instruction). Kept by every run
 		// whose hooks count (`counting`); `countsValid` says the frame's hooks counted from its start.
 		bool counting = false;
@@ -671,7 +671,7 @@ namespace debug
 		{
 			while(framesLeft > 0)
 			{
-				// A frame's start: a state for the history (#10), and the counts begin again. The inputs of this frame
+				// A frame's start: a state for the history (#6), and the counts begin again. The inputs of this frame
 				// come after the state, so a run from it applies them as this one does.
 				if(s.historyInterval_ > 0 && !s.replaying_) s.takeSnapshot();
 				for(uint64_t& n : count) n = 0;
@@ -881,10 +881,10 @@ namespace debug
 		}
 		const bool stepsSh2 = stepWhat == static_cast<int>(Processor::Master) || stepWhat == static_cast<int>(Processor::Slave);
 		const bool watches = !watchpoints_.empty();
-		// A write or an input set now since the history began: its states don't lead here any more (#10).
+		// A write or an input set now since the history began: its states don't lead here any more (#6).
 		if(!replaying_) checkHistory();
 		const bool looks = !unstopped;
-		// #10: with the history on, a run that can stop inside a frame counts every processor's instructions from the
+		// #6: with the history on, a run that can stop inside a frame counts every processor's instructions from the
 		// frame's start, so a step back finds the point again; a seek counts always. A run that can't stop counts
 		// nothing: it ends between two frames, where no count is needed.
 		const bool canStop = looks && (sh2Breaks || m68kBreaks || dspBreaks || watches || stepWhat >= 0 || line);
@@ -896,7 +896,7 @@ namespace debug
 		M68kCore::instructionHook = counting || (looks && (m68kBreaks || stepWhat == static_cast<int>(Processor::M68k))) ? +[](M68kCore& k) {
 			if(activeCore) activeCore->beforeInstruction(Processor::M68k, k.regs.pc);
 		} : nullptr;
-		// The DSP's hook (#49) is a member of the engine, which a SYSRES builds anew and hands it to (machine.cpp).
+		// The DSP's hook (cheviman/saturn-fullset#49) is a member of the engine, which a SYSRES builds anew and hands it to (machine.cpp).
 		if(bus.scuDsp)
 		{
 			if(counting || (looks && (dspBreaks || stepWhat == static_cast<int>(Processor::ScuDsp))))
@@ -1098,7 +1098,7 @@ namespace debug
 		requireLoaded();
 		if(port < 0 || port >= SMPC_PORTS) throw DebugError("the SMPC has ports 0 and 1 (its ports 1 and 2)");
 		bus.ports[port] = controller;
-		// No frame says when it came, so no run from a state makes it again: the history begins anew (#10).
+		// No frame says when it came, so no run from a state makes it again: the history begins anew (#6).
 		inputsSet_++;
 	}
 
@@ -1133,7 +1133,7 @@ namespace debug
 	}
 
 	// ============================================================================
-	//   TIME TRAVEL (#10)
+	//   TIME TRAVEL (#6)
 	// ============================================================================
 	void Session::clearHistory()
 	{
@@ -1237,7 +1237,7 @@ namespace debug
 		// misses, found by bisecting frames from here (tests/debug/rewind.py), never covered.
 		if(!at.inFrame)
 			throw DebugError("the run from frame " + std::to_string(from->frame) + "'s state ended frame " + std::to_string(frame)
-				+ " before " + processorName(static_cast<Processor>(processor)) + " made count " + std::to_string(count) + ": the replay is not the run (#10)");
+				+ " before " + processorName(static_cast<Processor>(processor)) + " made count " + std::to_string(count) + ": the replay is not the run (#6)");
 		return at;
 	}
 

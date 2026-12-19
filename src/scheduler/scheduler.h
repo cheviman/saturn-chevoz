@@ -3,7 +3,7 @@
  *    Description:  MASTER CLOCK of the system and event queue; a line-for-line port of htmlsaturn's scheduler.js.
  *    Version:      0.1.5
  *    Created:      16-11-2026
- *    Modified:     18-12-2026 (#899: EV_VBLANK_OUT_IRQ), 12-12-2026 (#554: EV_VDP1_CHANGE)
+ *    Modified:     18-12-2026 (#297: EV_VBLANK_OUT_IRQ), 12-12-2026 (#212: EV_VDP1_CHANGE)
  *    Author:       Sebastian Toyos
  */
 
@@ -31,7 +31,7 @@ class CdReader;
 class Cartridge;
 class M68k;
 class M68kCore;
-class StateIo;   // machine/state_io.h: the save state's walk (#264)
+class StateIo;   // machine/state_io.h: the save state's walk (#91)
 
 // Event types. They are integers and not strings because the dispatch is a hot path
 // (~265 events per frame) and a switch over integers is a jump table.
@@ -39,11 +39,11 @@ static constexpr int EV_HBLANK_IN  = 0;   // a new video line starts
 static constexpr int EV_VBLANK_IN  = 1;   // active display ended
 static constexpr int EV_VBLANK_OUT = 2;   // the next frame starts
 static constexpr int EV_CD_SECTOR  = 3;   // the reader delivers a sector
-static constexpr int EV_SCU_DMA    = 4;   // an SCU DMA transfer ends (#326)
-static constexpr int EV_SCU_TIMER1 = 5;   // the SCU's timer 1 counts down to 0 (#287)
-static constexpr int EV_VDP1_END   = 6;   // the VDP1 fetches its list's draw end command (#387)
-static constexpr int EV_VDP1_CHANGE = 7;  // the VDP1 changes its frame buffers, past V-Blank-OUT (#554)
-static constexpr int EV_VBLANK_OUT_IRQ = 8;   // V-Blank-OUT's interrupt, in the blank's last line (#899)
+static constexpr int EV_SCU_DMA    = 4;   // an SCU DMA transfer ends (#126)
+static constexpr int EV_SCU_TIMER1 = 5;   // the SCU's timer 1 counts down to 0 (#110)
+static constexpr int EV_VDP1_END   = 6;   // the VDP1 fetches its list's draw end command (#146)
+static constexpr int EV_VDP1_CHANGE = 7;  // the VDP1 changes its frame buffers, past V-Blank-OUT (#212)
+static constexpr int EV_VBLANK_OUT_IRQ = 8;   // V-Blank-OUT's interrupt, in the blank's last line (#297)
 static constexpr int EV_TYPES      = 9;
 
 // Names for the events, indexed by type.
@@ -72,7 +72,7 @@ public:
 	int32_t lines;
 	int32_t line;
 	// The frame's displayed lines, as bootFrame placed its VBlank-OUT: the bus counts VCNT from the display's first
-	// line with it (#357), so a TVMD written in the frame moves both at the next one, together.
+	// line with it (#139), so a TVMD written in the frame moves both at the next one, together.
 	int32_t linesVisible = 0;
 
 	// --- TIME WITHIN THE SEGMENT (see cycleAlive) ---
@@ -149,7 +149,7 @@ public:
 	};
 	StateInfo state();
 
-	// The save state's walk (#264, machine/state_io.h): every member that changes while the machine runs; `cpu` is
+	// The save state's walk (#91, machine/state_io.h): every member that changes while the machine runs; `cpu` is
 	// wiring, set again by machine::reset().
 	void serialize(StateIo& s);
 };

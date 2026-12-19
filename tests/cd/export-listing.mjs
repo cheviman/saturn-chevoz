@@ -2,7 +2,7 @@
  *    Name:         export-listing.mjs
  *    Description:  Builds a small ISO 9660 image with a file of size 0 in the root and in a subdirectory, lists it
  *                  with htmlsaturn's CdReader (cd.js) and writes the image and the listing for tests/cd/listing.cpp
- *                  (#67). The listing must be the records the image was built with, or nothing is written.
+ *                  (#14). The listing must be the records the image was built with, or nothing is written.
  *                  Usage: node export-listing.mjs <htmlsaturn dir> <output .txt> (the image goes beside it, .iso)
  *    Version:      0.1.0
  *    Created:      23-11-2026

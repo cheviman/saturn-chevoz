@@ -2,7 +2,7 @@
  *    Name:         export-dma.mjs
  *    Description:  Runs small SCU DSP programs with htmlsaturn's ScuDspEngine and writes them and the results
  *                  (bus accesses, Data RAM, registers) into a case file for tests/scu/dma.cpp: the hold DMAs
- *                  (DMA05-08, #63), and the non-hold DMAs (DMA01-04) and a program with no DMA as the control.
+ *                  (DMA05-08, #10), and the non-hold DMAs (DMA01-04) and a program with no DMA as the control.
  *                  Usage: node export-dma.mjs <htmlsaturn dir> <output file>
  *    Version:      0.1.0
  *    Created:      20-11-2026

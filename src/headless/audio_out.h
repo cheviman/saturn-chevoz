@@ -1,6 +1,6 @@
 /**
  *    Name:         audio_out.h
- *    Description:  The SCSP's output out of the native headless (#105): each frame's samples taken from the
+ *    Description:  The SCSP's output out of the native headless (#21): each frame's samples taken from the
  *                  engine's ring, their FNV-1a hash as htmlsaturn's diag/audio-hash.mjs mixes it, and the
  *                  --audio file (a 32-bit float stereo WAV at 44,100 Hz).
  *    Version:      0.1.0

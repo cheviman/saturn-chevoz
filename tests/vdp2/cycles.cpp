@@ -1,15 +1,15 @@
 /**
  *    Name:         cycles.cpp
- *    Description:  The VDP2's VRAM cycle patterns and ZMCTL (#130): scenes whose answers come from ST-058-R2's tables (3.2, 3.3, 3.4, 5.2, Figure 3.5, ZMCTL p. 129),
- *                  and the screens the NBG0 and NBG1 colour counts take off (p. 61, #176), and p. 33's rule that pattern
- *                  names are read from two banks at most, one of A0 and B0 and one of A1 and B1 (#342), which the
+ *    Description:  The VDP2's VRAM cycle patterns and ZMCTL (#25): scenes whose answers come from ST-058-R2's tables (3.2, 3.3, 3.4, 5.2, Figure 3.5, ZMCTL p. 129),
+ *                  and the screens the NBG0 and NBG1 colour counts take off (p. 61, #55), and p. 33's rule that pattern
+ *                  names are read from two banks at most, one of A0 and B0 and one of A1 and B1 (#133), which the
  *                  console breaks only at the same timing of a pair, where the B screen reads at the OR of the two
- *                  screens' addresses (#648),
+ *                  screens' addresses (#249),
  *                  each checked for the report Vdp2::configFromRegisters() leaves in cfg->cycleFaults, the screens left in
  *                  cfg->layers and, where it says, a pixel of the rendered frame. The expected values come from
- *                  the manual's rules, never from a run, but for the CPU timing cases (#348) and the pattern name
- *                  bank cases (#342, #648), whose answers are the console's (docs/decisions.md). Built with -DVDP2_CYCLES_FRAMES_ONLY against the VDP2
- *                  before #130, it checks only the layers and pixels, and fails: there the screens without
+ *                  the manual's rules, never from a run, but for the CPU timing cases (#136) and the pattern name
+ *                  bank cases (#133, #249), whose answers are the console's (docs/decisions.md). Built with -DVDP2_CYCLES_FRAMES_ONLY against the VDP2
+ *                  before #25, it checks only the layers and pixels, and fails: there the screens without
  *                  their reads are still drawn.
  *    Version:      0.6.0
  *    Created:      22-11-2026
@@ -138,7 +138,7 @@
 #define BANK_B0 2
 #define BANK_B1 3
 #define BGON_NBG1_NBG3 0x000A // NBG1 and NBG3 on (N1ON bit 1, N3ON bit 3, p. 48)
-#define BGON_NBG3 0x0008 // NBG3 alone on, as Janus's exception screen shows it (#348)
+#define BGON_NBG3 0x0008 // NBG3 alone on, as Janus's exception screen shows it (#136)
 #define BGON_NBG3_RBG0 0x0018 // NBG3 and RBG0 on
 #define RAMCTL_SPLIT_RBG_B0 0x0330 // Split, RDBSB0 = 3 (VRAM-B0 is RBG0's character patterns)
 #define ZMCTL_N0ZMHF 0x0001 // NBG0 zoom 1/2 horizontal
@@ -148,14 +148,14 @@
 #define PRINB_6 6 // NBG2 priority 6
 #define PRINA_N0_7_N1_5 0x0507 // NBG0 priority 7, NBG1 priority 5 (bits 10-8, p. 209)
 #define PRINB_N2_6_N3_4 0x0406 // NBG2 priority 6, NBG3 priority 4 (bits 10-8, p. 209)
-// #648's scenes (pn_timing 0.1.0): every NBG at 256 colours, one pattern name and two character reads (Tables 3.2, 3.3)
+// #249's scenes (pn_timing 0.1.0): every NBG at 256 colours, one pattern name and two character reads (Tables 3.2, 3.3)
 #define CHCTLA_N0N1_256 0x1010 // NBG0 (N0CHCN bits 6-4) and NBG1 (N1CHCN bits 13-12) 256 colours, 8x8 cells (p. 60)
 #define CHCTLB_N2N3_256 0x0022 // NBG2 (N2CHCN bit 1) and NBG3 (N3CHCN bit 5) 256 colours, 8x8 cells (p. 60)
 #define BGON_NBG2_NBG3 0x000C // NBG2 and NBG3 on (N2ON bit 2, N3ON bit 3, p. 48)
 #define BANKS 4 // A0, A1, B0, B1
 #define CYC_WORD_HIGH_SHIFT 16 // pn_timing's words: CYCxxL (T0-T3) in the high half, CYCxxU (T4-T7) in the low
 #define CYC_WORD_LOW_MASK 0xFFFFu
-// #648's second disc (pn_timing 0.2.0): NBG k's page at (k + 1) x 4000H of the bank of its pattern name read. A map
+// #249's second disc (pn_timing 0.2.0): NBG k's page at (k + 1) x 4000H of the bank of its pattern name read. A map
 // value names a 4000H-byte page here (two-word names, 64x64 cells, one-page planes, p. 74); MPOFN is 0.
 #define BGON_NBG0_NBG1 0x0003 // NBG0 and NBG1 on (N0ON bit 0, N1ON bit 1, p. 48)
 #define PAGE_BYTES 0x4000
@@ -255,7 +255,7 @@ namespace
 	// p. 61's first case: NBG0 at the colours given, with NBG2 on. NBG0's reads are enough for 32,768 colours
 	// (Table 3.3, p. 34: 1 pattern name, 4 character reads at x1), all four character reads in the range of
 	// its pattern name read in T0 (Table 3.4: T0-T2, T4-T7); NBG2 at 16 colours gets its 1 and 1 in VRAM-B0.
-	// Both pattern name reads are in VRAM-B0, as p. 33 asks (#342: before it NBG0's was in A0, which the
+	// Both pattern name reads are in VRAM-B0, as p. 33 asks (#133: before it NBG0's was in A0, which the
 	// console does not read beside B0's).
 	void setupNbg0Nbg2(saturn::SystemBus& bus, uint16_t chctla)
 	{
@@ -271,7 +271,7 @@ namespace
 	// 16,770,000 colours (Table 3.3: 1 pattern name, 8 character reads at x1), all eight in the range of its
 	// pattern name read in T0 (Table 3.4); NBG1 to NBG3 at 16 colours get their 1 and 1 in VRAM-B0 and B1.
 	// NBG0's pattern name read is in VRAM-B1 with NBG3's, so every pattern name is in B0 or B1, as p. 33 asks
-	// (#342: before it NBG0's was in A0, which the console does not read beside B0's).
+	// (#133: before it NBG0's was in A0, which the console does not read beside B0's).
 	void setupNbg0ToNbg3(saturn::SystemBus& bus, uint16_t chctla)
 	{
 		setupOtherNbgs(bus);
@@ -287,7 +287,7 @@ namespace
 
 	// p. 61's third case: NBG1 at the colours given (NBG0 off), with NBG3 on. NBG1's reads are enough for
 	// 32,768 colours (1 pattern name, 4 character reads, all in Table 3.4's range of T0); NBG3 at 16 colours
-	// gets its 1 and 1 in VRAM-B0. Both pattern name reads are in VRAM-B0, as p. 33 asks (#342).
+	// gets its 1 and 1 in VRAM-B0. Both pattern name reads are in VRAM-B0, as p. 33 asks (#133).
 	void setupNbg1Nbg3(saturn::SystemBus& bus, uint16_t chctla)
 	{
 		setupOtherNbgs(bus);
@@ -445,7 +445,7 @@ int main()
 	});
 
 	// 10. nbg2-cannot-display: Table 5.2 (p. 130): NBG0 at 256 colours up to 1/2 takes NBG2 off the screen. NBG2's
-	// pattern name read is in VRAM-A0 with NBG0's, so no pair of p. 33 holds pattern names in both banks (#342)
+	// pattern name read is in VRAM-A0 with NBG0's, so no pair of p. 33 holds pattern names in both banks (#133)
 	cases.push_back({
 		"nbg2-cannot-display",
 		[](saturn::SystemBus& bus) {
@@ -696,7 +696,7 @@ int main()
 		false, 0, 0, 0
 	});
 
-	// The console's rule (#348, docs/decisions.md): NBG3 at 16 colours with its reads in VRAM-B1 at T3 (character) and
+	// The console's rule (#136, docs/decisions.md): NBG3 at 16 colours with its reads in VRAM-B1 at T3 (character) and
 	// T7 (pattern name), as dbgio's VDP2 device sets them for Janus's exception screen. On the US Model 2, VRAM-B0 at
 	// CPU read/write in T3 and T7 (libsgl's base state, T1 to T7) leaves NBG3 off the screen; B0 at CPU in other
 	// timings, VRAM-A0 and A1 at CPU in every timing, B0 at another screen's read, or B0 taken by RBG0 do not.
@@ -770,7 +770,7 @@ int main()
 	});
 
 	// 27. cpu-timing-rbg0-bank: B0 RBG0's while RBG0 is displayed: its cycle pattern is ignored (pp. 31, 149), CPU
-	// timings included (the console: #16's 18 discs under libsgl's state with RBG0 on)
+	// timings included (the console: cheviman/saturn-fullset#16's 18 discs under libsgl's state with RBG0 on)
 	cases.push_back({
 		"cpu-timing-rbg0-bank",
 		[nbg3InB1](saturn::SystemBus& bus) {
@@ -785,7 +785,7 @@ int main()
 		false, 0, 0, 0
 	});
 
-	// The console's rule (#342, docs/decisions.md): pattern names are read from two banks at most, one of VRAM-A0
+	// The console's rule (#133, docs/decisions.md): pattern names are read from two banks at most, one of VRAM-A0
 	// and B0 and one of A1 and B1 (p. 33, Figure 3.3); when both banks of a pair hold pattern name reads, the A
 	// bank's are not made. Measured with cc_ratio's scene, four NBGs at 16 colours, each with its pattern name read
 	// at T0 and its character read at T1 of one bank. A helper: NBG k's two reads in the bank given
@@ -842,8 +842,8 @@ int main()
 		false, 0, 0, 0
 	});
 
-	// #648 (pn_timing 0.1.0, the console 10-12-2026, docs/decisions.md): pattern names in both banks of a pair at
-	// DIFFERENT timings are all read; the cut of #342 is only at the same timing. Each scene is a page of the disc:
+	// #249 (pn_timing 0.1.0, the console 10-12-2026, docs/decisions.md): pattern names in both banks of a pair at
+	// DIFFERENT timings are all read; the cut of #133 is only at the same timing. Each scene is a page of the disc:
 	// its four cycle pattern words (A0, A1, B0, B1) and its screens on, every NBG at 256 colours. At the same timing
 	// the B screen reads at the OR of the two pages' addresses (the second disc, pn-same-or). A helper:
 	const auto pnTiming = [](saturn::SystemBus& bus, const uint32_t words[BANKS], uint16_t bgon) {

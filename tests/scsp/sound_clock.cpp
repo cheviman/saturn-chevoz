@@ -1,13 +1,13 @@
 /**
  *    Name:         sound_clock.cpp
- *    Description:  The sound side on its own clock (#485): the SCSP steps its sample n at the 68000's cycle 256 n
+ *    Description:  The sound side on its own clock (#195): the SCSP steps its sample n at the 68000's cycle 256 n
  *                  (11.2896 MHz, ST-077-R2 p. 10, Table 2.1; 44.1 kHz, p. 9), however the SH-2's side cuts the time
- *                  it hands the sound side. Two checks, each with its control, the rule before #485 put back here
+ *                  it hands the sound side. Two checks, each with its control, the rule before #195 put back here
  *                  (the sample stepped at the start of its share of the caller's chunk, a chunk's cycles split evenly
- *                  between its samples, #289):
+ *                  between its samples, #112):
  *                  - the schedule, by the arithmetic: every call that runs the 68000 starts after exactly
  *                    floor(G / 256) samples, G being the 68000's cycles before it, and ends inside that sample;
- *                  - the 68000 itself, the symptom #485 was found by (other return addresses on its stack): a program,
+ *                  - the 68000 itself, the symptom #195 was found by (other return addresses on its stack): a program,
  *                    written here from the M68000's code tables, takes timer A's interrupt every few samples, logs
  *                    the address each one interrupted in sound RAM and rewrites the timer in its handler; its
  *                    registers, sound RAM and the chip's registers are the same byte for byte whether the time comes
@@ -58,12 +58,12 @@ constexpr uint32_t REGS_68K = 0x100000;
 
 // main:    LEA    $00004000,A6       4DF9 0000 4000 the log
 //          MOVE.W #$2000,SR          46FC 2000      supervisor, interrupt mask 0
-// loop:    ADDQ.L #1,D0              5280
+// loop:    ADDQ.L cheviman/saturn-link#1,D0              5280
 //          MULU.W D0,D1              C2C0           38 + 2n cycles: the loop's length changes as D0 counts
 //          NOP                       4E71
-//          ADDQ.L #3,D2              5682
+//          ADDQ.L cheviman/saturn-link#3,D2              5682
 //          BRA.S  loop               60F6           to loop: 100AH - (1012H + 2)
-// handler: ADDQ.L #1,D7              5287
+// handler: ADDQ.L cheviman/saturn-link#1,D7              5287
 //          MOVE.L 2(A7),(A6)+        2CEF 0002      the interrupted address, past the stacked SR (M68000 UM 6.3.2)
 //          MOVE.W #$0040,$00100422   33FC 0040 0010 0422   SCIRE: timer A's request reset
 //          MOVE.W #$00F8,$00100418   33FC 00F8 0010 0418   TIMA from F8H again
@@ -124,8 +124,8 @@ std::vector<int32_t> cuts(Cuts kind)
 	return out;
 }
 
-// The rule before #485, put back for the controls: the caller's chunk holds the samples its end reaches, each one
-// stepped before its share of the chunk's cycles, the cycles split evenly between them (#289's scspRun).
+// The rule before #195, put back for the controls: the caller's chunk holds the samples its end reaches, each one
+// stepped before its share of the chunk's cycles, the cycles split evenly between them (#112's scspRun).
 void runBefore485(SystemBus* b, int64_t& clock, int32_t chunk, const std::function<void(int32_t)>& run68k)
 {
 	const int64_t samples = (clock + chunk) / CYCLES_PER_SAMPLE - clock / CYCLES_PER_SAMPLE;
@@ -221,9 +221,9 @@ int main()
 		const std::string name = std::string("schedule, ") + CUT_NAMES[i];
 		report(name.c_str(), now[i].offSchedule == 0 && now[i].samples == static_cast<uint32_t>(SAMPLES_RUN), got, expected);
 	}
-	// The control: the rule before #485 runs the 68000 a sample early wherever the chunk starts on a sample's edge.
+	// The control: the rule before #195 runs the 68000 a sample early wherever the chunk starts on a sample's edge.
 	std::snprintf(got, sizeof(got), "%d calls off their sample", before[1].offSchedule);
-	report("control, the rule before #485, a call a sample: off its schedule", before[1].offSchedule > 0, got, "some");
+	report("control, the rule before #195, a call a sample: off its schedule", before[1].offSchedule > 0, got, "some");
 	std::printf("     %s\n", got);
 
 	// The 68000: the same state whatever the cuts; the program took timer A's interrupt all along.
@@ -238,14 +238,14 @@ int main()
 		std::snprintf(expected, sizeof(expected), "pc %06X d0 %d d7 %d", now[0].pc, now[0].d[0], now[0].d[7]);
 		report(name.c_str(), now[i] == now[0], got, expected);
 	}
-	// The control: with the rule before #485 an SH-2 event's cut inside a sample moves the interrupts (#485's symptom).
+	// The control: with the rule before #195 an SH-2 event's cut inside a sample moves the interrupts (#195's symptom).
 	int movedInterrupts = 0;
 	for(int64_t i = 0; i < std::min(before[1].interrupts, before[2].interrupts); i++)
 		if(std::memcmp(&before[1].soundRam[LOG_AT + 4 * i], &before[2].soundRam[LOG_AT + 4 * i], 4) != 0) movedInterrupts++;
 	const bool moved = before[2].soundRam != before[1].soundRam && movedInterrupts > 0;
 	std::snprintf(got, sizeof(got), "%d of %lld interrupts at another address", movedInterrupts,
 		static_cast<long long>(before[1].interrupts));
-	report("control, the rule before #485: a sample cut inside against a call a sample", moved, got, "some");
+	report("control, the rule before #195: a sample cut inside against a call a sample", moved, got, "some");
 	std::printf("     %s\n", got);
 
 	std::printf(failures ? "FAILED: %d\n" : "all passed\n", failures);

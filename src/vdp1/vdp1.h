@@ -3,7 +3,7 @@
  *    Description:  The Saturn's VDP1: sprite and polygon processor. A line-for-line port of htmlsaturn's vdp1.js.
  *    Version:      0.1.14
  *    Created:      16-11-2026
- *    Modified:     18-12-2026 (#524: the time of every part, from the second disc the console timed)
+ *    Modified:     18-12-2026 (#207: the time of every part, from the second disc the console timed)
  *    Author:       Sebastian Toyos
  */
 
@@ -21,15 +21,15 @@
 #include "bus.h"
 
 namespace saturn {
-struct Vdp2SpriteDot;   // vdp2.h: a sprite dot as the VDP2 composes it (#294)
+struct Vdp2SpriteDot;   // vdp2.h: a sprite dot as the VDP2 composes it (#117)
 // A vertex coordinate ranges from -1024 to 1023 (ST-013-R3 6.7, p.105). All of a shape's vertices take the same
 // local coordinates, so two vertices inside the range are at most this far apart on an axis, and so is every
-// line drawn between a quad's edges (#146).
+// line drawn between a quad's edges (#30).
 constexpr int32_t VDP1_VERTEX_MIN = -1024;
 constexpr int32_t VDP1_VERTEX_MAX = 1023;
 constexpr int32_t VDP1_LINE_SPAN_MAX = VDP1_VERTEX_MAX - VDP1_VERTEX_MIN;
 constexpr int32_t VDP1_LINE_DOTS_MAX = VDP1_LINE_SPAN_MAX + 1;
-// The bits of a vertex word the VDP1 takes: 13, bit 12 the sign. A console drew #419's disc (vdp1_vertex, photo of
+// The bits of a vertex word the VDP1 takes: 13, bit 12 the sign. A console drew #151's disc (vdp1_vertex, photo of
 // 04-12-2026): a corner moved by 0x2000 or 0x8000 drew the control square, one moved by 0x0400, 0x0800, -0x0800 or
 // 0x1000 didn't, so bits 15-13 are dropped and bits 12-10 count, against p.105's 11 bits with 15-11 copies of 10.
 constexpr int VDP1_VERTEX_BITS = 13;
@@ -41,13 +41,13 @@ constexpr uint32_t VDP1_LOPR = 0x12;
 constexpr uint32_t VDP1_COPR = 0x14;
 constexpr uint16_t VDP1_EDSR_CEF = 0x2;   // bit 1: the current frame's end bit fetch status (4.6, p. 53)
 
-// THE TIME A DRAWING TAKES (#387, #428, #524). The VDP1 works through the draw commands held in VRAM and paints the
+// THE TIME A DRAWING TAKES (#146, #157, #207). The VDP1 works through the draw commands held in VRAM and paints the
 // parts in the frame buffer one pixel at a time (ST-013-R3 1.1, p. 1), on the VDP clock, the system's own (Table 4.2,
 // p. 37): one scheduler cycle is one VDP1 clock. The manual gives no figure for a dot or a table; the console's, timed
-// on a SAROO console from the PTMR write to CEF on the master's FRT: 41 lists of #428's disc (sdk/tests/vdp1_timing
-// 0.1.0, 06-12-2026) and 72 of #524's (vdp1_timing_parts 0.1.0, 18-12-2026), the figures in
+// on a SAROO console from the PTMR write to CEF on the master's FRT: 41 lists of #157's disc (sdk/tests/vdp1_timing
+// 0.1.0, 06-12-2026) and 72 of #207's (vdp1_timing_parts 0.1.0, 18-12-2026), the figures in
 // sdk/tests/vdp1_timing.py's CONSOLE and PARTS_CONSOLE. The constants are the fit over both discs together that keeps
-// the worst case's miss smallest; docs/decisions.md (#524) has the arithmetic. Five of the 113 are outside the
+// the worst case's miss smallest; docs/decisions.md (#207) has the arithmetic. Five of the 113 are outside the
 // console's grain (a pass of the poll loop, about 100 cycles, for the case and for SKIP_16), each a "//?" below. The
 // case names are the discs'.
 // They are in ten-thousandths of a cycle (VDP1_COST_UNIT): a table is 16.471 cycles, and SKIP_1024 would be off by 482
@@ -91,7 +91,7 @@ constexpr int64_t VDP1_READ_DOT_COST = 83127;
 // A quad's lines shorter than VDP1_SHORT_DOTS take longer than that: by these at 8 dots (POLY_8, SPR8_M5) and 16
 // (POLY_16, SPR16_M0, SCL_S16, DST_16), and by nothing at 32 (POLY_32, SPR32_M0, SCL_W32_HS).
 //? The three lengths are the console's; between them it is a straight line and under 8 dots the 8 dots' figure, which
-//? nothing measured says. Two straight times a line takes the longer of, the model #428 had, leave the sprite's 8, 16
+//? nothing measured says. Two straight times a line takes the longer of, the model #157 had, leave the sprite's 8, 16
 //? and 32 dots off by more than the grain. Why short lines cost more is not known, nor what a line command's under 16
 //? dots takes (LINE_H16 has nothing more).
 constexpr int32_t VDP1_SHORT_DOTS_8 = 8;
@@ -112,7 +112,7 @@ constexpr int64_t VDP1_SPRITE_SHORT_16_COST = 97000;
 // was kept out of the fit and came within it).
 //? Measured drawn at 1/2, 1/4 and 1/8 of the width only: between those and the whole width (64 drawn 60 wide) the
 //? "drawn dots with a dot passed over before them" is the reading that joins the two ends, not a measurement, and so is
-//? the straight line between the 8 and 16 dots' figures (#898).
+//? the straight line between the 8 and 16 dots' figures (#296).
 //? SCL_W8_M5 and SCL_W8_M5HS (RGB characters drawn 8 wide) are 0.33 a line over the model, 346 and 349 cycles of the
 //? cases (0.4 and 0.6 %): no other case tells colour modes apart.
 constexpr int64_t VDP1_SHRINK_SKIP_COST = 10152;
@@ -153,13 +153,13 @@ constexpr int64_t VDP1_LINE_USER_EDGE_COST = 60800;
 //? a shadow the picture may differ (the console's count is the field's time over the loop's).
 constexpr uint32_t VDP1_VRAM_TABLES = 0x80000 / 0x20;
 
-class StateIo;   // machine/state_io.h: the save state's walk (#264)
+class StateIo;   // machine/state_io.h: the save state's walk (#91)
 
 class SystemBus;
 
 class Vdp1 {
 public:
-	// The save state's walk (#264): every member that changes while the machine runs, saved and loaded in one order.
+	// The save state's walk (#91): every member that changes while the machine runs, saved and loaded in one order.
 	void serialize(StateIo& s);
     // --- Types ---
     // A 32-byte command as _readCommand reads it (the JS object, field for field;
@@ -235,19 +235,19 @@ public:
     // Current pixel state
     uint32_t _pixel;
     // Whether the dot is drawn: decided by the character's code (transparent 0 unless SPD), not by the word it
-    // becomes, since a lookup table's word 0000H is written as it is (ST-013-R3 Figure 6.18, p.101; #273)
+    // becomes, since a lookup table's word 0000H is written as it is (ST-013-R3 Figure 6.18, p.101; #96)
     bool _pixOpaque;
     uint32_t _charWidth;
     uint32_t _charHeight;
 
-    // The Gouraud table entry of the dot being drawn, per channel (_pixelDraw, #285)
+    // The Gouraud table entry of the dot being drawn, per channel (_pixelDraw, #108)
     ColorRGB _colLeft;
 
     // State of the rasterization hot path
     Command* _drawCmd; //? Pointer to command in VRAM or local copy? JS uses object reference
     int32_t _drawNumLine;
     double _drawStepTex;
-    // The Gouraud walk of the line being drawn (#285): its first and last dots' entries over its dots
+    // The Gouraud walk of the line being drawn (#108): its first and last dots' entries over its dots
     bool _drawGrd;
     ColorRGB _drawGrdFrom;
     ColorRGB _drawGrdTo;
@@ -267,18 +267,18 @@ public:
     bool _gpMesh;
     uint32_t _gpMsbon;
     uint32_t _gpSubmode;
-    // High-speed shrink (CMDPMOD bit 12) on a scaled or distorted sprite, and FBCR's EOS (#133)
+    // High-speed shrink (CMDPMOD bit 12) on a scaled or distorted sprite, and FBCR's EOS (#28)
     bool _gpHss;
     uint32_t _gpEos;
     // Pixels in the line being drawn, as _drawQuad measures it (0 for _lineGouraud's lines): the character's
-    // dots are picked by it (#165), and high-speed shrink compares it with the character's width to know
-    // whether the line is reduced (#133)
+    // dots are picked by it (#47), and high-speed shrink compares it with the character's width to know
+    // whether the line is reduced (#28)
     int32_t _drawTexLength;
 
     // Gouraud table of the current command (4 vertices xBGR555)
     std::array<ColorRGB, 4> _grd;
 
-    // Reusable buffers for the quad edges: an edge of VDP1_LINE_SPAN_MAX has one dot more than it (#146)
+    // Reusable buffers for the quad edges: an edge of VDP1_LINE_SPAN_MAX has one dot more than it (#30)
     std::array<int32_t, VDP1_LINE_DOTS_MAX> _xLeft;
     std::array<int32_t, VDP1_LINE_DOTS_MAX> _yLeft;
     std::array<int32_t, VDP1_LINE_DOTS_MAX> _xRight;
@@ -290,12 +290,12 @@ public:
     std::array<uint8_t, 8> _ccrs;
 
     // FBCR's EOS, DIE and DIL as the last frame buffer switch left them (_swapBanks): the drawing takes them
-    // from here, not from the register (ST-013-R3 p.35, #166)
+    // from here, not from the register (ST-013-R3 p.35, #48)
     uint16_t _fbcrSwitch;
-    // #215: the latch the display bank was drawn with (the one before the last switch), so a double-density
+    // #68: the latch the display bank was drawn with (the one before the last switch), so a double-density
     // capture can tell which field each bank holds
     uint16_t _fbcrDisplay;
-    // #215: the headless's capture in double-density interlace sets it while it composes: each VDP2 field takes the
+    // #68: the headless's capture in double-density interlace sets it while it composes: each VDP2 field takes the
     // bank drawn for it (the display bank or the drawing one), as the TV weaves two frames
     bool weaveFields;
 
@@ -305,16 +305,16 @@ public:
     // Diagnostics
     bool lastPlot;
     bool lastErase;
-    // The bank displayed since the last change is in a 1-cycle field: it is erased when it is handed back (#421).
+    // The bank displayed since the last change is in a 1-cycle field: it is erased when it is handed back (#153).
     bool _eraseDisplayed;
-    // The change V-Blank-OUT took (latchChange), which the display's first H-Blank-IN makes (#554).
+    // The change V-Blank-OUT took (latchChange), which the display's first H-Blank-IN makes (#212).
     bool _changeDue;
     // FBCR as V-Blank-OUT took it: the change puts its EOS, DIE and DIL in force.
     uint16_t _changeFbcr;
     bool lastSwap;
     uint32_t commandsDrawn;
 
-    // The drawing over the system clock (#387), with the scheduler (machine.cpp); a rig without one draws in plot().
+    // The drawing over the system clock (#146), with the scheduler (machine.cpp); a rig without one draws in plot().
     // drawStarted, drawEnded: the last drawing's start and its draw end, in system cycles; drawEnded is -1 while it
     // runs and when it was cut. _drawAt: the cycle the next table's fetch starts. _drawEndAt: the draw end's cycle,
     // EV_VDP1_END's, -1 when none is due. _drawUntil: the next frame change, where the walk stops.
@@ -324,13 +324,13 @@ public:
     int64_t _drawEndAt;
     int64_t _drawUntil;
     uint16_t _drawEndCopr;
-    // The PTMR write with PTM 01B starts a drawing at `now` (bus, #387).
+    // The PTMR write with PTM 01B starts a drawing at `now` (bus, #146).
     void trigger(int64_t now);
-    // ENDR written at `now` (bus, #429): the drawing in progress ends, without its draw end.
+    // ENDR written at `now` (bus, #158): the drawing in progress ends, without its draw end.
     void forceEnd(int64_t now);
     // EV_VDP1_END: the next table's fetch is due, or the draw end command's has ended: CEF, COPR and the interrupt.
     void drawEndEvent();
-    // A drawing is in progress that walkTo may take further (the debugging core asks before it reads COPR, #449).
+    // A drawing is in progress that walkTo may take further (the debugging core asks before it reads COPR, #166).
     bool walkPending() const { return this->_activeDraw && this->_drawEndAt < 0; }
     // The drawing catches up with `now`: every table whose fetch starts by then is read and drawn, COPR at the last.
     void walkTo(int64_t now);
@@ -345,12 +345,12 @@ public:
     int32_t _drawReturn;
     uint32_t pxFrame;
     uint32_t _pxSegment;
-    // The time of the table being drawn past its fetch, in VDP1_COST_UNIT (#428): its part and its lines. Scratch of
+    // The time of the table being drawn past its fetch, in VDP1_COST_UNIT (#157): its part and its lines. Scratch of
     // one table (the walk reads and draws a table at once).
     int64_t _drawCost;
     // The fraction of a cycle the tables so far left over, in VDP1_COST_UNIT: _drawAt is the whole cycles.
     int64_t _drawFrac;
-    // The line being drawn against the clipping area, the system's and the user's window (#428, #524): the dots walked
+    // The line being drawn against the clipping area, the system's and the user's window (#157, #207): the dots walked
     // before it entered the area, the dots walked inside it, and where the walk is (LINE_BEFORE, LINE_INSIDE, LINE_LEFT).
     uint32_t _lineOut;
     uint32_t _lineIn;
@@ -375,7 +375,7 @@ public:
     uint16_t _ewrr();
 
     // Framebuffer Access
-    uint16_t _fbRead(const std::vector<uint8_t>& buf, uint32_t idx);   // the bank is the caller's, as in vdp1.js (#153)
+    uint16_t _fbRead(const std::vector<uint8_t>& buf, uint32_t idx);   // the bank is the caller's, as in vdp1.js (#35)
     void _fbWrite(std::vector<uint8_t>& buf, uint32_t idx, uint16_t v);
 
     // Color Helpers
@@ -391,9 +391,9 @@ public:
 
     // Main Cycle
     void plot();
-    // V-Blank-OUT: what FBCR asks for is taken, for the change of this line (#554).
+    // V-Blank-OUT: what FBCR asks for is taken, for the change of this line (#212).
     void latchChange();
-    // The system cycle of this field's frame buffer change: the first H-Blank-IN past V-Blank-OUT (#554).
+    // The system cycle of this field's frame buffer change: the first H-Blank-IN past V-Blank-OUT (#212).
     int64_t changeCycle();
     // The bank geometry the worker sends along (the JS object {width, height, bpp, interlaced})
     struct GeoBank {
@@ -403,14 +403,14 @@ public:
         uint32_t interlaced;
     };
     // The VDP2 buffers are per pixel and may be absent (null in the JS): pointers, nullptr = absent
-    // The sprite window's source for the VDP2: the MSB of the display bank's word under each screen pixel (#132).
+    // The sprite window's source for the VDP2: the MSB of the display bank's word under each screen pixel (#27).
     void publishSpriteWindow();
-    // The composing thread's copies (#441, vdp2_worker): what composing a frame writes, what the core writes that
+    // The composing thread's copies (#162, vdp2_worker): what composing a frame writes, what the core writes that
     // composing reads, and the part of composing that changes what the machine can read afterwards.
     void copyOutput(const Vdp1& from);
     void copyComposeInput(const Vdp1& from);
     void configureOutput();
-    // #294: the sprite layer's dot under each screen pixel, decoded from the display bank by SPCTL, PRISA-PRISD,
+    // #117: the sprite layer's dot under each screen pixel, decoded from the display bank by SPCTL, PRISA-PRISD,
     // CCRSA-CCRSD and SDCTL, for the VDP2 to compose among its images (Vdp2::spriteDots, before Vdp2::render)
     void publishSpriteLayer(std::vector<Vdp2SpriteDot>& dots);
 
@@ -421,7 +421,7 @@ public:
     bool _mustPlot();
 
     // Framebuffer Ops
-    // displayed: the bank a 1-cycle field displayed, erased whatever FBCR now says (#421).
+    // displayed: the bank a 1-cycle field displayed, erased whatever FBCR now says (#153).
     void _erase(bool displayed = false);
     void _buildEraseVBlank();
     bool _swapBanks();
@@ -430,7 +430,7 @@ public:
 
     // Drawing
     // `until`: the cycle the walk stops at, a table whose fetch would start there or later waiting for the next walk
-    // (#387); INT64_MAX walks to the end and ends there, as a rig without the system clock does.
+    // (#146); INT64_MAX walks to the end and ends there, as a rig without the system clock does.
     bool _drawCommands(double budget = std::numeric_limits<double>::infinity(), int64_t until = INT64_MAX);
     uint32_t _commandCost(uint32_t type, const Command& cmd);
 
@@ -470,7 +470,7 @@ public:
     void _lineGouraud(const Command& cmd, int32_t x1, int32_t y1, int32_t x2, int32_t y2, const ColorRGB& table1, const ColorRGB& table2);
     bool _preClipped(int32_t tlx, int32_t tly, int32_t blx, int32_t bly, int32_t trx, int32_t try_, int32_t brx, int32_t bry);
     void _drawQuad(const Command& cmd, int32_t tlx, int32_t tly, int32_t blx, int32_t bly, int32_t trx, int32_t try_, int32_t brx, int32_t bry);
-    // A line's time from what its walk met (#428, #524), in VDP1_COST_UNIT.
+    // A line's time from what its walk met (#157, #207), in VDP1_COST_UNIT.
     int64_t _lineCost(const Command& cmd) const;
     int64_t _shrinkCost(int32_t first, int32_t dots) const;
     int64_t _partCost(const Command& cmd) const;

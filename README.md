@@ -15,15 +15,15 @@ talks to the emulator through the MCP or gdb stay MIT.
 
 | chip | state | checked by |
 |---|---|---|
-| SH-2 (interpreter, on-chip modules, cache) | ported line for line from `sh2.js`, its instructions one handler each (`sh2-ops.def`, `sh2-ops.h`), which `recomp/`'s translated code calls too (#56); the SCI's transmitter follows the SH7604 manual where `sh2.js` doesn't: the next character starts where the last one ended, and the idle skip stops before an end (#149), and it asks for its TXI and TEI interrupts at the cycle of their event (#351); a program's errors take their exception as the manual's section 4 says, where `sh2.js` reads through and halts: address errors vectors 9 (CPU) and 10 (DMAC), undefined code vectors 4 and 6 (#72); the user break controller, which `sh2.js` doesn't have, is the manual's section 6: both channels on the CPU's fetches and data accesses and the DMAC's cycles, the break at level 15, vector 12 (#213); what the bus holds a CPU for each access that reaches it, from the console's figures: each area's reads and writes, a write's buffer, an uncached fetch, a cache miss's fill, the slave's bus request and the other SH-2's share of the bus (#117); the cache holds data as well as instructions, as the manual's section 8 says: each CPU's own, write-through, with the pseudo-LRU, OD, ID, TW, the purge and address arrays, and a CCR write that lands one instruction late as on the console (#116); VDP2 VRAM with the display on waits for a CPU timing of its bank's cycle pattern or for a blanking, its writes through the VDP2's buffer (#228); a sequential longword fetch from the cache three instructions after a data access through it, or a write, waits a cycle, as the console's cache_timing run gives it (#227) | the oracle: **6,770 / 6,770**; the differential against the JS on every opcode: **215,072 / 215,072**; the SCI against the manual's bit-rate formula and its interrupt rules: `tests/sh2/sci.cpp` (#149, #351); the exceptions against the manual, and the 65,536 codes against its instruction codes: `tests/sh2/exceptions.cpp` (#72); the user break controller against the examples of the manual's 6.3.6: `tests/sh2/ubc.cpp` (#213); the bus's waits against the console's: `sdk/tests/bus_timing.py` (#117); the cache against the manual's section 8 and the console's sh2_cache run: `tests/sh2/cache.cpp` (#116); a cached access's cost at different spacings against the console's: `sdk/tests/cache_timing.py` (#227) |
-| 68000 (EstyJS core) | ported from htmlsaturn's EstyJS | the differential against the JS on every opcode: **262,144 / 262,144** on Windows and Linux, with the JS's two faults against the 68000 mended in the generator's copy (#222) |
-| bus, scheduler, SCU, VDP1, VDP2, SCSP, CD block, cartridge | ported from htmlsaturn | the whole machine against htmlsaturn (BIOS 1.00a (U)): SH-2 PCs and cycles, WRAM, VDP1 and VDP2 VRAM, sound RAM and the SCSP's output identical every frame, Sonic 3D Blast for 1200 frames and Sega Rally to frame 863: at 864 the BIOS sends on the SCI, which the native times by the manual and htmlsaturn doesn't (#134, #105, #149; `docs/decisions.md`) |
-| disc folder (#70) | the SDK's `<name>.cd` (A.BIN, the root's files and its IP.BIN) boots with no image step: `chevoz_headless` builds in memory the image satdisc would write from it, with satdisc's own builder (`tools/disc/satdisc_iso.c`, MIT), and the CD block reads it sector by sector as any image; dated `SOURCE_DATE_EPOCH` or a fixed date; `--full-names` gives its primary volume full ISO 9660 names, for a disc built with `ISO9660_FULL_NAMES` (#248), which the folder doesn't say | the image and every sector the reader serves against satdisc's `.iso` of the same folder and date, in Level 1 and in full names, with a day later and the other names as the controls: `tests/cd/disc_folder.py` |
-| VDP2 character cells (NBG0 and RBG0; 8x8 and 16x16; no flip, H, V, HV) | ported from htmlsaturn | the frame against htmlsaturn's, pixel by pixel: **16 / 16** scenes (#64) |
-| VDP2 rotation planes: the parameter table read on every line with RPRCTL, screen-over 1, the line colour from the coefficient | the VDP2 manual where htmlsaturn freezes the table at the frame's end, draws screen-over 1 as 0 and has no coefficient line colour (#131; `docs/decisions.md`) | the manual's rules: `tests/vdp2/rotation.cpp`, **7 / 7** scenes, three of them fail on the build before |
-| VDP2 sprite window, color offset, normal window end (#132) | follows ST-058-R2 where `vdp2.js` doesn't: the sprite window from the VDP1 bank's MSB, the color offset after color calculation with the top image's bits, a WPEYx of 1FCH-1FFH in interlaced hi-res invalid | frames worked out by hand from the manual: `tests/vdp2/window_offset.cpp`, **20 / 20** (11 fail before #132) |
-| SCU DSP DMAs (DMA01-08; A-Bus and WRAM-H; address steps 1 and 2) | ported from htmlsaturn, but where the SCU manual and bulletin say otherwise: the data RAM to bus step (#490) and a work RAM-H read at add 1, one long word a step (#559) | the bus accesses, Data RAM and registers against htmlsaturn's: **25 / 25** programs compared, 8 left out (#63); the manual's rules: `tests/scu/dma_step.cpp` and `dma_read.cpp` |
-| SCU DMA levels 0-2: their time | a transfer ends, and raises its end interrupt, when it has made its writes, one a cycle (the best case; the SCU manual p. 43, Figure 2.1 p. 16), and a level started while another runs waits on standby (p. 47; the SCU bulletin, item 22) (#329) | `tests/scu/dma_timing.cpp` against those pages |
+| SH-2 (interpreter, on-chip modules, cache) | ported line for line from `sh2.js`, its instructions one handler each (`sh2-ops.def`, `sh2-ops.h`), which `recomp/`'s translated code calls too (cheviman/saturn-recomp#4); the SCI's transmitter follows the SH7604 manual where `sh2.js` doesn't: the next character starts where the last one ended, and the idle skip stops before an end (#31), and it asks for its TXI and TEI interrupts at the cycle of their event (#138); a program's errors take their exception as the manual's section 4 says, where `sh2.js` reads through and halts: address errors vectors 9 (CPU) and 10 (DMAC), undefined code vectors 4 and 6 (#16); the user break controller, which `sh2.js` doesn't have, is the manual's section 6: both channels on the CPU's fetches and data accesses and the DMAC's cycles, the break at level 15, vector 12 (#67); what the bus holds a CPU for each access that reaches it, from the console's figures: each area's reads and writes, a write's buffer, an uncached fetch, a cache miss's fill, the slave's bus request and the other SH-2's share of the bus (#23); the cache holds data as well as instructions, as the manual's section 8 says: each CPU's own, write-through, with the pseudo-LRU, OD, ID, TW, the purge and address arrays, and a CCR write that lands one instruction late as on the console (#22); VDP2 VRAM with the display on waits for a CPU timing of its bank's cycle pattern or for a blanking, its writes through the VDP2's buffer (#76); a sequential longword fetch from the cache three instructions after a data access through it, or a write, waits a cycle, as the console's cache_timing run gives it (#75) | the oracle: **6,770 / 6,770**; the differential against the JS on every opcode: **215,072 / 215,072**; the SCI against the manual's bit-rate formula and its interrupt rules: `tests/sh2/sci.cpp` (#31, #138); the exceptions against the manual, and the 65,536 codes against its instruction codes: `tests/sh2/exceptions.cpp` (#16); the user break controller against the examples of the manual's 6.3.6: `tests/sh2/ubc.cpp` (#67); the bus's waits against the console's: `sdk/tests/bus_timing.py` (#23); the cache against the manual's section 8 and the console's sh2_cache run: `tests/sh2/cache.cpp` (#22); a cached access's cost at different spacings against the console's: `sdk/tests/cache_timing.py` (#75) |
+| 68000 (EstyJS core) | ported from htmlsaturn's EstyJS | the differential against the JS on every opcode: **262,144 / 262,144** on Windows and Linux, with the JS's two faults against the 68000 mended in the generator's copy (#73) |
+| bus, scheduler, SCU, VDP1, VDP2, SCSP, CD block, cartridge | ported from htmlsaturn | the whole machine against htmlsaturn (BIOS 1.00a (U)): SH-2 PCs and cycles, WRAM, VDP1 and VDP2 VRAM, sound RAM and the SCSP's output identical every frame, Sonic 3D Blast for 1200 frames and Sega Rally to frame 863: at 864 the BIOS sends on the SCI, which the native times by the manual and htmlsaturn doesn't (#29, #21, #31; `docs/decisions.md`) |
+| disc folder (#15) | the SDK's `<name>.cd` (A.BIN, the root's files and its IP.BIN) boots with no image step: `chevoz_headless` builds in memory the image satdisc would write from it, with satdisc's own builder (`tools/disc/satdisc_iso.c`, MIT), and the CD block reads it sector by sector as any image; dated `SOURCE_DATE_EPOCH` or a fixed date; `--full-names` gives its primary volume full ISO 9660 names, for a disc built with `ISO9660_FULL_NAMES` (cheviman/saturn-fullset#248), which the folder doesn't say | the image and every sector the reader serves against satdisc's `.iso` of the same folder and date, in Level 1 and in full names, with a day later and the other names as the controls: `tests/cd/disc_folder.py` |
+| VDP2 character cells (NBG0 and RBG0; 8x8 and 16x16; no flip, H, V, HV) | ported from htmlsaturn | the frame against htmlsaturn's, pixel by pixel: **16 / 16** scenes (#11) |
+| VDP2 rotation planes: the parameter table read on every line with RPRCTL, screen-over 1, the line colour from the coefficient | the VDP2 manual where htmlsaturn freezes the table at the frame's end, draws screen-over 1 as 0 and has no coefficient line colour (#26; `docs/decisions.md`) | the manual's rules: `tests/vdp2/rotation.cpp`, **7 / 7** scenes, three of them fail on the build before |
+| VDP2 sprite window, color offset, normal window end (#27) | follows ST-058-R2 where `vdp2.js` doesn't: the sprite window from the VDP1 bank's MSB, the color offset after color calculation with the top image's bits, a WPEYx of 1FCH-1FFH in interlaced hi-res invalid | frames worked out by hand from the manual: `tests/vdp2/window_offset.cpp`, **20 / 20** (11 fail before #27) |
+| SCU DSP DMAs (DMA01-08; A-Bus and WRAM-H; address steps 1 and 2) | ported from htmlsaturn, but where the SCU manual and bulletin say otherwise: the data RAM to bus step (#197) and a work RAM-H read at add 1, one long word a step (#213) | the bus accesses, Data RAM and registers against htmlsaturn's: **25 / 25** programs compared, 8 left out (#10); the manual's rules: `tests/scu/dma_step.cpp` and `dma_read.cpp` |
+| SCU DMA levels 0-2: their time | a transfer ends, and raises its end interrupt, when it has made its writes, one a cycle (the best case; the SCU manual p. 43, Figure 2.1 p. 16), and a level started while another runs waits on standby (p. 47; the SCU bulletin, item 22) (#128) | `tests/scu/dma_timing.cpp` against those pages |
 
 ## Building and testing
 
@@ -52,8 +52,8 @@ Configure again after generating them, and `ctest` picks them up.
 The whole machine is compared with htmlsaturn frame by frame: `chevoz_headless --trace` and
 `tests/compare/trace.mjs` print the same fields per frame, which must be identical up to `au=`, where the JS
 line ends: `an=` the SCSP's stereo samples of the frame and `au=` their hash, the mix of htmlsaturn's
-`diag/audio-hash.mjs` (#105). The native line then gives `cr=`, color RAM's hash, and `r2=`, the hash of
-VDP2's 0x200 register bytes, the blocks `--dump` writes as `cram.bin` and `vdp2-regs.bin` (#272), so each of
+`diag/audio-hash.mjs` (#21). The native line then gives `cr=`, color RAM's hash, and `r2=`, the hash of
+VDP2's 0x200 register bytes, the blocks `--dump` writes as `cram.bin` and `vdp2-regs.bin` (#95), so each of
 the image's memories has a hash every frame. `--trace <frame>` writes the hashed blocks at that frame as
 `<field>_cpp_<frame>.bin`. `--audio <file.wav>` writes that output as a 32-bit float
 stereo WAV at 44,100 Hz, and `tests/compare/audio_hash.py` reads it back as `audio-hash.mjs` hashes the
@@ -65,15 +65,15 @@ node tests/compare/trace.mjs <path to htmlsaturn> <disc> 1200 <bios> > js.txt
 py tests/compare/audio_hash.py rally.wav rally 1200
 ```
 
-`--scsp-keys <file>` writes every key on and key off the SCSP's slots take (#200), one text line each:
+`--scsp-keys <file>` writes every key on and key off the SCSP's slots take (#61), one text line each:
 `<frame> <sample> <on|off> <slot>` and the slot's 16 register words as they were written, four hex digits each,
 `sample` being the index in `--audio`'s WAV of the first sample after it. A key on while the slot is on, or a key off
 while it is released, is ignored by the chip and writes nothing. A `set` line is a write of a sounding slot's pitch,
-level or place (#203): keyed on, or released until its release ends (#208), which an `end` line marks. The sequence
-test of the sound driver (#107) checks every note against it.
+level or place (cheviman/saturn-fullset#203): keyed on, or released until its release ends (cheviman/saturn-fullset#208), which an `end` line marks. The sequence
+test of the sound driver (cheviman/saturn-fullset#107) checks every note against it.
 
 The console's settings go in through the SMPC's SMEM, the 4 bytes of battery-backed memory the BIOS keeps
-the language and the rest in (#151): `--smem <8 hex digits>` gives them at power-on, SMEM1 first as INTBACK
+the language and the rest in (#33): `--smem <8 hex digits>` gives them at power-on, SMEM1 first as INTBACK
 returns them, and `--smem-file <file>` is the battery, read at power-on (a missing file is 0) and written
 with SMEM as the run left it after the last frame, so what SETSMEM wrote reaches the next run. Without
 either, SMEM is 0, a console with no battery. `sdk/tests/smem_intback.py` checks both on a disc that reads
@@ -83,7 +83,7 @@ SMEM through INTBACK and writes it with SETSMEM:
 py ../sdk/tests/smem_intback.py <repository's build of the sdk>
 ```
 
-The backup memories go in and out as images (#150): `--cart backup-4m|backup-8m|backup-16m|backup-32m`
+The backup memories go in and out as images (#32): `--cart backup-4m|backup-8m|backup-16m|backup-32m`
 puts that cartridge in the slot, `--backup <file>` and `--cart-backup <file>` load the internal and the
 cartridge's memory at power-on when the file exists and write them back after the last frame,
 `--unformatted` starts both as nothing has formatted them, and `--dump` adds `backup.bin` and
@@ -94,11 +94,11 @@ loads what run 1 wrote in run 2, and checks the controls against images it compu
 py tests/compare/backup_images.py build/chevoz_headless <bios> <roms dir> <work dir>
 ```
 
-The window and `--frame-hashes` compose each frame on a thread apart from the core (#441, `src/vdp2_worker`): the
+The window and `--frame-hashes` compose each frame on a thread apart from the core (#162, `src/vdp2_worker`): the
 thread gets a copy of what the composition reads at the frame's end, so the frames, the trace and the save state are
 the ones of composing in line, which `chevoz_headless --compose-inline` still does, for measuring the thread.
 
-`chevoz` powers the machine on again in the same process for each disc (#332). Run without a window it takes several
+`chevoz` powers the machine on again in the same process for each disc (#130). Run without a window it takes several
 discs, each `--disc` with its own `--frame-hashes`, and `--end-state <file>` writes one line a disc: its last frame's
 `--trace` fields from `f=` to `rt=` (both CPUs, the memories' hashes, the clock). `tests/compare/power_on_again.py`
 runs the discs in turn and the first one again, all in one process, and compares each one's hashes and end state
@@ -111,12 +111,12 @@ py tests/compare/power_on_again.py --chevoz build/chevoz --headless build/chevoz
 
 `--sci-out <file>` writes each character the SH-2s' SCI shifts out, one line `<frame> <master|slave> <cycle>
 <byte>`: the cycle on that CPU's counter (`mc=`/`sc=` above) at which its last stop bit ended, the byte in hex
-(#149). `sdk/tests/sci_out.py` checks it with a disc that sends a known text at two bit rates. The native
+(#31). `sdk/tests/sci_out.py` checks it with a disc that sends a known text at two bit rates. The native
 emulator only: htmlsaturn stays as it is.
 
 `--sci-until <line>`, with `--sci-out`, stops the run at the end of the frame in which either SH-2's SCI first sends
 that line whole: the characters up to a `\n`, a `\r` before it being part of the end, each CPU's line apart from the
-other's (#621). Nothing in the machine changes: it is the same run cut sooner, every character of that frame in the
+other's (cheviman/saturn-fullset#621). Nothing in the machine changes: it is the same run cut sooner, every character of that frame in the
 file, and `<frames>` is only the cap. A `HEADLESS: --sci-until:` line on stderr (where `--sci-out` sends the run's
 log) says which ended the run, the line, with its frame, or the cap. A run that reaches the cap exits as one without
 the option does, so the test that reads the file judges the line that never came. The SDK's checks that
@@ -125,15 +125,15 @@ read nothing but that file pass their program's last line (`sdk/tests/sci_projec
 
 `--mednafen-debug <file>` writes every byte the SH-2s write to CS0's 0x02100001 (0x22100001 cache-through), raw
 and in order: the text libjanus's `DBGIO_DEV_MEDNAFEN_DEBUG` device and libyaul-examples' gamemath send there a
-byte at a time (#207). Only byte writes at that address; the write still goes to the A-bus, so the program sees the
+byte at a time (#62). Only byte writes at that address; the write still goes to the A-bus, so the program sees the
 same machine with or without the option (`docs/decisions.md`). The native emulator only.
 
 `--vdp2-reads <file>` writes, after every frame, each screen the VDP2's cycle pattern registers or ZMCTL leave
-without the VRAM reads it needs, one line `<frame> <screen> <read> <drawn|left-out> <detail>` (#130). A screen
+without the VRAM reads it needs, one line `<frame> <screen> <read> <drawn|left-out> <detail>` (#25). A screen
 short of reads is left out of the frame (`docs/decisions.md` says why); `tests/vdp2/cycles.cpp` checks the rules
 against ST-058-R2's tables. The native emulator only.
 
-The SCU DSP (#49): `--dump <dir>` also writes its state after the last frame, `scu-dsp.json` (the registers and
+The SCU DSP (cheviman/saturn-fullset#49): `--dump <dir>` also writes its state after the last frame, `scu-dsp.json` (the registers and
 flags), `scu-dsp-program.bin`, `scu-dsp-data.bin` and `scu-dsp.txt`, its program as `satdsp` disassembles it.
 `--scu-dsp-trace <file>` writes a line for each command it executes (`--scu-dsp-trace-max <lines>` of them, 100,000
 unless it says otherwise), and `--scu-dsp-break <pc>[:<word>]` the same four files each time it reaches an address,
@@ -141,14 +141,14 @@ for the first 16, into `--dump`'s folder; `--scu-dsp-from <frame>` starts both a
 of its own while it boots, so a breakpoint usually names the command's word too. Watching it changes nothing
 (`tests/scu/step_hook.cpp`); `scu_dsp_out.h` has the formats. The native emulator only.
 
-## The debugging core and MCP (#11)
+## The debugging core and MCP (#7)
 
 `src/debug/debugger.h` is the debugging contract as calls: load, run, pause, resume, memory, the screenshot; and
-(#447) a step of one instruction of either SH-2, the 68000 or the SCU DSP or of one line, breakpoints and
+(#164) a step of one instruction of either SH-2, the 68000 or the SCU DSP or of one line, breakpoints and
 watchpoints, every processor's registers read and written in a fixed order (gdb's for the SH-2 and the 68000), input
 and save states. `chevoz_headless --mcp` serves them as MCP tools over stdio (`load`, `status`, `run`, `step`,
 `resume`, `pause`, `memory_map`, `read_memory`, `write_memory`, `registers`, `write_register`, `add_breakpoint`,
-`add_watchpoint`, `remove_point`, `list_points`, `input`, `save_state`, `load_state`, `screenshot`; and (#10)
+`add_watchpoint`, `remove_point`, `list_points`, `input`, `save_state`, `load_state`, `screenshot`; and (#6)
 `step_back`, `history` and `run`'s frame hashes). A stop inside a frame holds it there, and the next run goes on from
 it. A step back, of a frame or of one processor's instruction, loads the nearest of the states kept every 60 frames and
 runs forward to the point (`tests/debug/rewind.py` measures it). Reading, shooting, stepping and breakpoints that never hit

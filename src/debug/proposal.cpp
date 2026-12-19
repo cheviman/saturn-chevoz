@@ -1,6 +1,6 @@
 /**
  *    Name:         proposal.cpp
- *    Description:  The proposal of what is missing and its filing (proposal.h, #11).
+ *    Description:  The proposal of what is missing and its filing (proposal.h, #7).
  *    Version:      0.1.0
  *    Created:      09-12-2026
  *    Modified:     09-12-2026

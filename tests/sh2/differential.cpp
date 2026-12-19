@@ -4,9 +4,9 @@
  *                  SH-2: every 16-bit opcode, run for one step on N seeded random states, compared with
  *                  htmlsaturn's JS. Rebuilds the same states as the exporter: xorshift32 PRNG, 1 MB of flat
  *                  RAM per state, registers per (opcode, state), the instruction at 0x1000 and a NOP behind it.
- *                  Undefined code (PREF @Rn's, the only one in the cases) is counted and not compared (#163).
+ *                  Undefined code (PREF @Rn's, the only one in the cases) is counted and not compared (#45).
  *                  A delayed branch that runs its slot costs the native the slot's states more than htmlsaturn
- *                  (#172), and its expected cycles say so.
+ *                  (#52), and its expected cycles say so.
  *    Version:      0.1.2
  *    Created:      16-11-2026
  *    Modified:     23-11-2026
@@ -166,7 +166,7 @@ const uint32_t SR_T = 1;
 
 // Whether `op` is a delayed branch that runs its slot from a state whose SR is `sr`: BRA, BSR, BRAF, BSRF, JMP, JSR,
 // RTS and RTE always, BT/S when T is 1 and BF/S when T is 0 (table 2.16, p.39; table 2.17 for RTE). The native adds
-// the slot's states to the branch's (#172); htmlsaturn, which exported the cases, charges the branch's alone, as
+// the slot's states to the branch's (#52); htmlsaturn, which exported the cases, charges the branch's alone, as
 // the native did before. The manual gives each instruction its own states, the slot's included: the native follows
 // it, and the cases' cycles are htmlsaturn's, so this is where the two are told apart.
 bool slotRuns(uint16_t op, uint32_t sr)
@@ -233,7 +233,7 @@ int main(int argc, char** argv)
 
 		// Undefined code is not compared: the native takes vector 4 there as the manual (4.5.3, p. 74) and the
 		// console say, and htmlsaturn halts, so the exporter left out every such code but PREF @Rn's 16, which
-		// sh2.js runs as a no-op and the console takes as undefined code (#161's disc, row 34; #163).
+		// sh2.js runs as a no-op and the console takes as undefined code (#43's disc, row 34; #45).
 		if(sh7604::undefinedCode(static_cast<uint16_t>(c.op)))
 		{
 			undefinedSkipped++;

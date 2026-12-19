@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """
 Name:         patches_clean.py
-Description:  Configuring chevoz with its window leaves the checkout as it was (#895): the patches of
+Description:  Configuring chevoz with its window leaves the checkout as it was (#294): the patches of
               emu/third_party/patches go on copies in the build folder (emu/cmake/patches.cmake), so `git status
               --porcelain` after each of two configures is what it was before them, and lists neither
               emu/third_party/SDL nor emu/third_party/imgui. The build compiles the copies: CMake's file API names, for
               each patched file, its copy among the sources of the target that compiled the original (SDL3-static,
               chevoz_imgui) and the original no longer, and every line a patch adds is in its copy. A file the target
               doesn't compile on this platform (SDL's Direct3D 12 backend off Windows) is said, not judged. The control
-              is the tree before #895 (4f81978d's patches.cmake, which patched the submodules' checkouts): it ends with
+              is the tree before #294 (4f81978d's patches.cmake, which patched the submodules' checkouts): it ends with
               both submodules modified and no copies.
 Version:      0.1.0
 Created:      18-12-2026
@@ -115,7 +115,7 @@ def main(argv):
 	if "--" in argv:
 		extra = argv[argv.index("--") + 1:]
 		argv = argv[:argv.index("--")]
-	ap = argparse.ArgumentParser(description="Configuring chevoz leaves the checkout clean (#895).")
+	ap = argparse.ArgumentParser(description="Configuring chevoz leaves the checkout clean (#294).")
 	ap.add_argument("build", type=Path)
 	ap.add_argument("--emu", type=Path, default=Path(__file__).resolve().parents[2])
 	ap.add_argument("--cmake", default=os.environ.get("CMAKE", "cmake"))

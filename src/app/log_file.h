@@ -1,6 +1,6 @@
 /**
  *    Name:         log_file.h
- *    Description:  chevoz's log file (#264): every run writes what the emulator says on std::cerr and std::clog to
+ *    Description:  chevoz's log file (#91): every run writes what the emulator says on std::cerr and std::clog to
  *                  a file in the data folder as well, so a player's bug report carries the log.
  *    Version:      0.1.0
  *    Created:      29-11-2026

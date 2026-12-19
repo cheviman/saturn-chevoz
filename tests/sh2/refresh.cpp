@@ -1,6 +1,6 @@
 /**
  *    Name:         refresh.cpp
- *    Description:  The SH-2 bus state controller's refresh timer (#229): RTCNT counts at the clock RTCSR's
+ *    Description:  The SH-2 bus state controller's refresh timer (#77): RTCNT counts at the clock RTCSR's
  *                  CKS2-CKS0 pick, CMF is set when it matches RTCOR and RTCNT goes back to 0, CMI is requested
  *                  while CMF and CMIE are 1, and a 32-bit write is performed only with H'A55A in its upper half.
  *                  The expected values are worked out here from the SH7604 hardware manual (7.1.4 p. 133, table

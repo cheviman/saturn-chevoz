@@ -1,10 +1,10 @@
 /**
  *    Name:         player_settings.h
- *    Description:  The player's settings by name (#264): the keys of settings.ini and what each one sets in the
+ *    Description:  The player's settings by name (#91): the keys of settings.ini and what each one sets in the
  *                  application. The Settings page (ui_settings.cpp) draws their rows.
  *    Version:      0.2.1
  *    Created:      29-11-2026
- *    Modified:     18-12-2026 (0.2.1: video.gpu_adapter, #887), 29-11-2026
+ *    Modified:     18-12-2026 (0.2.1: video.gpu_adapter, #293), 29-11-2026
  *    Author:       Sebastian Toyos
  */
 #pragma once
@@ -26,7 +26,7 @@ namespace app
 	const char* const KEY_FILTER = "video.filter";                // nearest / linear
 	const char* const KEY_VSYNC = "video.vsync";                  // true / false
 	const char* const KEY_GPU_BACKEND = "video.gpu_backend";      // auto / direct3d12 / vulkan / metal (at the next start)
-	const char* const KEY_GPU_ADAPTER = "video.gpu_adapter";      // auto / hardware / warp: Direct3D 12's adapter (#887, at the next start)
+	const char* const KEY_GPU_ADAPTER = "video.gpu_adapter";      // auto / hardware / warp: Direct3D 12's adapter (#293, at the next start)
 	const char* const KEY_AUDIO_DEVICE = "audio.device";          // a playback device's name; empty: the default
 	const char* const KEY_VOLUME = "audio.volume";                // 0-100
 	const char* const KEY_LATENCY = "audio.latency_frames";       // 1-8 frames queued ahead
@@ -36,7 +36,7 @@ namespace app
 	const char* const KEY_CART = "cart";                          // by-disc, or a machine::CART_OPTIONS name (at the next start)
 	const char* const CART_BY_DISC = "by-disc";
 	const char* const BACKUP_FOLDER = "backup";                   // under the data folder
-	// The gallery's (#263): the same for every game, so the Settings page writes them to the global section only.
+	// The gallery's (#90): the same for every game, so the Settings page writes them to the global section only.
 	const char* const KEY_DOWNLOADS = "library.downloads";        // true / false: covers fetched, only when asked
 	const char* const KEY_LIBRARY_FOLDER = "library.folder.";     // + 1, 2...: the folders, in order
 
@@ -54,7 +54,7 @@ namespace app
 	std::vector<std::string> libraryFolders(const Settings& settings);
 	// The gallery's folders from now on: written to the settings (the main loop saves them) and looked at again.
 	void setLibraryFolders(App& app, const std::vector<std::string>& folders);
-	// Before settings.ini held them, the library's folders, downloads and BIOS were in library.ini (#263's first
+	// Before settings.ini held them, the library's folders, downloads and BIOS were in library.ini (#90's first
 	// commits): taken over once, while settings.ini has none. True when it took something. The old file stays.
 	bool importLibraryIni(Settings& settings);
 }

@@ -1,6 +1,6 @@
 /**
  *    Name:         exception_storm.cpp
- *    Description:  The time per frame of a crashed program (#318): both SH-2s take an exception whose handler is
+ *    Description:  The time per frame of a crashed program (#122): both SH-2s take an exception whose handler is
  *                  itself an undefined code, from a stack pointer off a multiple of four, so each loop stacks 16
  *                  bytes lower (the general illegal instruction, then the stacking's address error: SH7604 manual,
  *                  4.5.4 and 4.8.3, pp. 75 and 77) and every address error names an address no one named before.
@@ -43,7 +43,7 @@ namespace
 	constexpr size_t ROM_BYTES = 0x80000;
 	constexpr uint32_t VECTORS = 128;
 	constexpr uint32_t HANDLER_AT = 0x400;
-	// An undefined code, the one #318's crash met: the general illegal instruction, vector 4 (4.5.4, p. 75).
+	// An undefined code, the one #122's crash met: the general illegal instruction, vector 4 (4.5.4, p. 75).
 	constexpr uint16_t UNDEFINED_CODE = 0x4D3A;
 	// In work RAM high, half a megabyte above its base so the walk leaves it within a few frames, and 2 off a
 	// multiple of four: the stacking errs (table 4.6, p. 71).
@@ -54,7 +54,7 @@ namespace
 	constexpr int DEFAULT_FRAMES = 1000;
 	constexpr int BLOCK_FRAMES = 100;
 	// The log's bound: with at most 16 heads of about 800 bytes for each kind of alert at each PC, a storm of
-	// a few kinds writes tens of KB; 1 MiB leaves an order of magnitude. Before #318 a frame wrote 4.6 MB.
+	// a few kinds writes tens of KB; 1 MiB leaves an order of magnitude. Before #122 a frame wrote 4.6 MB.
 	constexpr uintmax_t LOG_BOUND = 1024 * 1024;
 	// The slowest block against the first: where R15 is changes what each exception costs the CPU and so how many
 	// a frame holds (1.5 to 2.3 ms a frame over the walk, measured on Windows), and ctest runs on a loaded machine.

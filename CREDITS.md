@@ -66,7 +66,7 @@ and/or ports the following GPL components.
     `scu.inc`).
   - `scsp.js` — SCSP: timers, interrupts (SCIPD/SCIEB/SCILV, MCIPD/MCIEB) and the IRQ level
     delivered to the 68k, plus the effects DSP (from `scsp.inc` / `scsp.h`).
-- chevoz file taken from Mednafen's idea (#519):
+- chevoz file taken from Mednafen's idea (#205):
   - `src/sh2/sh2.cpp` — the DIVU's result after an overflow: three non-restoring steps on the
     64-bit dividend (`DIVU64_Partial` in `ss/sh7095.inc`), written anew and checked against the
     console's run of `sdk/tests/sh2_divu` (08-12-2026). The overflow test is not Mednafen's.
@@ -78,21 +78,21 @@ and/or ports the following GPL components.
 - Repo: https://github.com/dexie/Dexie.js
 - License: Apache-2.0 (GPL-compatible).
 
-## SDL3, Dear ImGui and the fonts of `chevoz`'s window (#261)
+## SDL3, Dear ImGui and the fonts of `chevoz`'s window (#88)
 
 Not GPL: each keeps its own licence, all of them compatible with distribution inside a GPL program.
 
 - **SDL3** (submodule `third_party/SDL`, `release-3.4.20`): window, audio, gamepads, file dialogs and SDL_GPU.
   https://github.com/libsdl-org/SDL, zlib licence. **Altered** (zlib's third condition): chevoz's build applies one
-  patch, `third_party/patches/SDL/0001-d3d12-warp-adapter.patch` (#887), so SDL_GPU's Direct3D 12 backend takes
+  patch, `third_party/patches/SDL/0001-d3d12-warp-adapter.patch` (#293), so SDL_GPU's Direct3D 12 backend takes
   Windows' software adapter (WARP) when chevoz asks and doesn't read through NULL on a lost device. The patch goes on
   a copy of `src/gpu/d3d12/SDL_gpu_d3d12.c` in the build folder, which the build compiles in place of the
-  submodule's (#895); the copy's patched lines say so.
+  submodule's (#294); the copy's patched lines say so.
 - **Dear ImGui** (submodule `third_party/imgui`, `v1.93.1-docking`): every menu and panel, with its SDL3 and
   SDL_GPU backends. https://github.com/ocornut/imgui, MIT licence. Altered: chevoz's build applies
-  `third_party/patches/imgui/0001-sdlgpu3-lost-device.patch` (#887), so the SDL_GPU backend draws nothing instead of
+  `third_party/patches/imgui/0001-sdlgpu3-lost-device.patch` (#293), so the SDL_GPU backend draws nothing instead of
   writing through NULL on a lost device. The patch goes on a copy of `backends/imgui_impl_sdlgpu3.cpp` in the build
-  folder, which the build compiles in place of the submodule's (#895); the copy's patched lines say so.
+  folder, which the build compiles in place of the submodule's (#294); the copy's patched lines say so.
 - **Font Awesome Free 7.3.1** (`third_party/fonts/fontawesome`, `fa-solid-900.otf` and `fa-regular-400.otf`): the
   interface's icons. https://fontawesome.com, Fonticons, Inc.: fonts SIL OFL 1.1, icons CC BY 4.0 (`LICENSE.txt`).
 - **Inter 4.1** (`third_party/fonts/inter`, Regular and SemiBold): the interface's text. https://rsms.me/inter,
@@ -100,12 +100,12 @@ Not GPL: each keeps its own licence, all of them compatible with distribution in
 - **JetBrains Mono 2.304** (`third_party/fonts/jetbrains-mono`, Regular): numbers and addresses.
   https://github.com/JetBrains/JetBrainsMono, SIL OFL 1.1 (`OFL.txt`).
 - **stb_image v2.27** (the SDK's copy, `tools/third_party/stb/stb_image.h`, built by `src/app/stb_image.c` with PNG
-  and JPEG): the gallery's pictures (#263). https://github.com/nothings/stb, Sean Barrett, public domain or MIT.
+  and JPEG): the gallery's pictures (#90). https://github.com/nothings/stb, Sean Barrett, public domain or MIT.
 - **curl** is not part of chevoz: the gallery runs the one on the system's PATH, and only when the user asks it to
-  find covers (#263). The covers come from libretro-thumbnails and the Redump names from libretro-database's DAT,
+  find covers (#90). The covers come from libretro-thumbnails and the Redump names from libretro-database's DAT,
   fetched by the user; chevoz ships no box art.
 
-## libchdr — CHD disc images (#262)
+## libchdr — CHD disc images (#89)
 
 Not GPL: BSD-3, compatible with distribution inside a GPL program, as are the codecs it carries.
 
@@ -118,9 +118,9 @@ Not GPL: BSD-3, compatible with distribution inside a GPL program, as are the co
   - **dr_flac** (David Reid, in `include/dr_libs`): public domain or MIT-0.
   - **zstd 1.5.7** (Meta): BSD (dual BSD / GPLv2).
   - The copies of miniz and zstd in libchdr's `deps/` carry no licence file: theirs, from each one's upstream tag,
-    are in `third_party/licenses/libchdr/deps/` (#877), and the package ships them.
+    are in `third_party/licenses/libchdr/deps/` (cheviman/saturn-fullset#877), and the package ships them.
 
-## Sega-Saturn-CDB-Emulator — the CD block's SH-1 board (#464)
+## Sega-Saturn-CDB-Emulator — the CD block's SH-1 board (#178)
 
 Not GPL: BSD-3, compatible with distribution inside a GPL program.
 
@@ -129,7 +129,7 @@ Not GPL: BSD-3, compatible with distribution inside a GPL program.
   disc drive. https://github.com/LysergicWarp/Sega-Saturn-CDB-Emulator, BSD-3-Clause (LysergicWarp). Its instruction
   handlers derive from MAME's SH core, BSD-3 (David Haywood; Juergen Buchmueller, R. Belmont): its
   `MAME-NOTICE.txt`. Its `LICENSE`, `CREDITS.md` and `MAME-NOTICE.txt` are kept beside it; `VENDORED.md` says what
-  was copied, what was left out and the one local change. Not linked into chevoz yet (#465).
+  was copied, what was left out and the one local change. Not linked into chevoz yet (#179).
 
 ## What is NOT distributed
 

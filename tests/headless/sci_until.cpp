@@ -1,6 +1,6 @@
 /**
  *    Name:         sci_until.cpp
- *    Description:  chevoz_headless --sci-until's rule (#621), SciLineWatch: a CPU's characters hold the watched line
+ *    Description:  chevoz_headless --sci-until's rule (cheviman/saturn-fullset#621), SciLineWatch: a CPU's characters hold the watched line
  *                  when a line, ended by "\n" with or without a "\r" before it, is that text and nothing more. Each
  *                  case feeds bytes alone and checks the character the rule must stop on; its controls are the
  *                  texts that are not the line: a longer line holding it, a shorter one, the line with no end yet,

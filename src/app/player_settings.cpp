@@ -1,10 +1,10 @@
 /**
  *    Name:         player_settings.cpp
- *    Description:  The player's settings by name: settings.ini's keys into the application (#264); the Settings
+ *    Description:  The player's settings by name: settings.ini's keys into the application (#91); the Settings
  *                  page (ui_settings.cpp) reads and writes them.
  *    Version:      0.2.1
  *    Created:      29-11-2026
- *    Modified:     18-12-2026 (0.2.1: video.gpu_adapter, #887), 29-11-2026
+ *    Modified:     18-12-2026 (0.2.1: video.gpu_adapter, #293), 29-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "app/player_settings.h"
@@ -16,7 +16,7 @@
 #include <string>
 #include <vector>
 
-// #263's first settings file, beside settings.ini.
+// #90's first settings file, beside settings.ini.
 #define LIBRARY_INI "library.ini"
 
 namespace saturn

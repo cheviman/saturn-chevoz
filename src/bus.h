@@ -2,8 +2,8 @@
  *    Name:         bus.h
  *    Description:  What a CPU sees of the rest of the machine: byte, word and long accesses, and
  *                  an optional page table for the fast paths (a null page means MMIO), and what an SH-2 waits on each
- *                  page (#117), and what a chip that grants its accesses by slots adds to that (#228), and the
- *                  acknowledge of an external interrupt the SH-2 takes (#284).
+ *                  page (#23), and what a chip that grants its accesses by slots adds to that (#76), and the
+ *                  acknowledge of an external interrupt the SH-2 takes (#107).
  *    Version:      0.1.5
  *    Created:      16-11-2026
  *    Modified:     04-12-2026
@@ -30,7 +30,7 @@ struct Page
 	bool cram;
 };
 
-// What an SH-2's access to a page costs past its instruction's own state (#117), in hundredths of a cycle, by size
+// What an SH-2's access to a page costs past its instruction's own state (#23), in hundredths of a cycle, by size
 // (byte, word, longword: index size >> 1), for an access that reaches the bus: through the cache-through partition,
 // or with the cache off. What each area costs is the console's measurement (sdk/tests/bus_timing), in
 // system_bus.cpp; docs/decisions.md has the model.
@@ -41,8 +41,8 @@ struct BusWaits
 	uint16_t hold[3];	// the cycles the bus stays busy from a write's start: an access before then waits
 	uint16_t fetch;		// an instruction fetch's cycles past its state, with the cache off
 	uint16_t fill;		// an instruction cache miss's line fill, past what a hit costs
-	bool slots = false;	// the chip grants the access by its own slots: Bus::slotWait says what it adds (#228)
-	bool sdram = false;	// a write leaves the SH-2's write buffer as the bus starts it and the refresh is apart (#325)
+	bool slots = false;	// the chip grants the access by its own slots: Bus::slotWait says what it adds (#76)
+	bool sdram = false;	// a write leaves the SH-2's write buffer as the bus starts it and the refresh is apart (#125)
 };
 
 class Bus
@@ -60,17 +60,17 @@ public:
 	// nullptr when the bus has no page table (the tests' flat RAM, for instance).
 	const Page* pages = nullptr;
 
-	// What an SH-2's access to each 64 KB page costs past its instruction's state (#117), by page as `pages` is;
+	// What an SH-2's access to each 64 KB page costs past its instruction's state (#23), by page as `pages` is;
 	// nullptr when the bus charges nothing (the tests' flat RAM).
 	const BusWaits* waits = nullptr;
 
-	// The refresh the master SH-2's bus state controller runs (#325): one every refreshEvery on the system clock, which
+	// The refresh the master SH-2's bus state controller runs (#125): one every refreshEvery on the system clock, which
 	// takes the external bus for refreshTakes, both in hundredths of a cycle. 0: none (MCR's RFSH off, no refresh timer
 	// clock, or a bus no master has set).
 	int64_t refreshEvery = 0;
 	int64_t refreshTakes = 0;
 
-	// What an access to a page whose BusWaits::slots is set waits past its figure for the chip to grant it (#228),
+	// What an access to a page whose BusWaits::slots is set waits past its figure for the chip to grant it (#76),
 	// in hundredths of a cycle. when: the access's start on the system clock, in hundredths of a cycle. A bus with
 	// no such chip adds nothing.
 	virtual uint32_t slotWait(uint32_t addr, uint32_t size, bool write, int64_t when)
@@ -80,7 +80,7 @@ public:
 	}
 
 	// The SH-2 `cpu` has taken an external interrupt (its IRL lines) and fetched `vector` from the chip that asked:
-	// that chip's acknowledge (#284). A bus with no such chip does nothing.
+	// that chip's acknowledge (#107). A bus with no such chip does nothing.
 	virtual void externalInterruptTaken(const Sh2& cpu, int32_t vector)
 	{
 		(void)cpu; (void)vector;

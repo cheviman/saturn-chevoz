@@ -1,6 +1,6 @@
 /**
  *    Name:         chd_disc.h
- *    Description:  A CD CHD image read as the .cue and .bin files it was made from (#262), for CdReader::loadCue.
+ *    Description:  A CD CHD image read as the .cue and .bin files it was made from (#89), for CdReader::loadCue.
  *    Version:      0.1.0
  *    Created:      29-11-2026
  *    Modified:     29-11-2026
@@ -19,7 +19,7 @@ namespace saturn
 namespace machine
 {
 	// A CD CHD as a cue text and its bins, one bin per track holding the track's sectors (its stored pregap first),
-	// so CdReader::loadCue mounts it as it mounts any .cue and the CD block gets the sector the .bin gives (#262).
+	// so CdReader::loadCue mounts it as it mounts any .cue and the CD block gets the sector the .bin gives (#89).
 	struct ChdAsCue
 	{
 		std::string textCue; // the cue, one FILE per track

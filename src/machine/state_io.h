@@ -1,10 +1,10 @@
 /**
  *    Name:         state_io.h
- *    Description:  The save state's stream (#264): one function per chip walks its members in order, and the same
+ *    Description:  The save state's stream (#91): one function per chip walks its members in order, and the same
  *                  walk writes them or reads them back, so a member saved and a member loaded can't drift apart.
  *    Version:      0.2.1
  *    Created:      29-11-2026
- *    Modified:     12-12-2026 (0.2.1: #10, arrays of plain values copied in one go)
+ *    Modified:     12-12-2026 (0.2.1: #6, arrays of plain values copied in one go)
  *    Author:       Sebastian Toyos
  */
 #pragma once
@@ -59,7 +59,7 @@ namespace saturn
 			raw(&v, sizeof(T));
 		}
 
-		// A bool is read as its byte and only 0 or 1 is one: any other value in a bool is undefined behavior (#333).
+		// A bool is read as its byte and only 0 or 1 is one: any other value in a bool is undefined behavior (#131).
 		// Saved as 0 or 1 too: a bool its owner never set would otherwise put its byte in the state.
 		void io(bool& v)
 		{
@@ -71,7 +71,7 @@ namespace saturn
 			v = b != 0;
 		}
 
-		// A state is a file players pass around (#333): what a walk reads and a chip later uses as an index, a count,
+		// A state is a file players pass around (#131): what a walk reads and a chip later uses as an index, a count,
 		// a position or a length is checked against its container with these, and a value outside it refuses the
 		// load (machine::loadState puts the machine back). Saving they check nothing.
 		void require(bool ok, const char* field) const
@@ -136,7 +136,7 @@ namespace saturn
 
 		// An array of plain values is its elements' bytes one after the other (an element with unique object
 		// representations leaves no padding between two), so it is copied in one go: the same bytes as a walk of each,
-		// a hundred times faster on the work RAMs (#10: 9.6 MB walked a byte at a time took 125 ms to save). A bool
+		// a hundred times faster on the work RAMs (#6: 9.6 MB walked a byte at a time took 125 ms to save). A bool
 		// keeps its walk, which saves it as 0 or 1 and checks it on loading; a pointer keeps its, which refuses it.
 		template<class T>
 		static constexpr bool bulk = std::is_trivially_copyable<T>::value && wholeBytes<T>

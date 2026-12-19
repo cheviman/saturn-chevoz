@@ -5,7 +5,7 @@
  *                  immediate, d a displacement. The states are table 2.17's for the case that doesn't branch:
  *                  a conditional that branches adds its extra in its handler (sh2-ops.h). Undefined code has no
  *                  row. Included where SH2_OP is defined: sh2.h declares the handlers, sh2.cpp builds its cycle
- *                  table, the translator (#56) decodes with it.
+ *                  table, the translator (cheviman/saturn-recomp#4) decodes with it.
  *    Version:      0.1.0
  *    Created:      26-11-2026
  *    Modified:     26-11-2026

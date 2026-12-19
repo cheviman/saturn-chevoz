@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 # Name:         backup_images.py
-# Description:  (#150) Checks that chevoz_headless keeps both backup memories between runs: run 1 of a disc that
+# Description:  (#32) Checks that chevoz_headless keeps both backup memories between runs: run 1 of a disc that
 #               saves by itself writes the image, run 2 loads it and sees the same bytes, and the controls (no
 #               image, --unformatted, the four cartridge sizes, the usage errors) give what is computed here.
 #               The expected images are computed, never read from a run: the formats are the ones the US BIOS
 #               1.01a's own format leaves in each memory, which sdk/tests/save.py compares with the emulator's byte
-#               for byte (#340). //? Not compared with what a console leaves.
+#               for byte (#132). //? Not compared with what a console leaves.
 #               Prints "ok <name>" or "FAIL <name>: <detail>" per check.
 # Version:      0.1.1
 # Created:      22-11-2026
@@ -28,7 +28,7 @@ DISC_CART = "Daytona USA C.C.E. Net Link Edition (USA)/Daytona USA C.C.E. Net Li
 DISC_NO_CART = "Sonic 3D Blast (USA)/Sonic 3D Blast (USA).cue"
 
 # Cart image sizes in bytes: emu/src/cart/cart.cpp's CART_SPECS, the whole buffer (odd and even bytes).
-#? Not in the manuals Sebas allows: Yabause's and Mednafen's sizes (docs/decisions.md, #150).
+#? Not in the manuals Sebas allows: Yabause's and Mednafen's sizes (docs/decisions.md, #32).
 CART_SIZES = {
 	"backup-4m": 0x100000,
 	"backup-8m": 0x200000,
@@ -42,7 +42,7 @@ INTERNAL_SIZE = 0x10000
 # The format signature, repeated over a memory's first block.
 SIGNATURE = b"BackUpRam Format"
 
-# That block's bytes of memory in each cartridge, as the BIOS's format fills it (measured 29-11-2026, #340); the
+# That block's bytes of memory in each cartridge, as the BIOS's format fills it (measured 29-11-2026, #132); the
 # internal memory's is 64.
 CART_SIGNATURE_BYTES = {0x100000: 512, 0x200000: 512, 0x400000: 512, 0x800000: 1024}
 

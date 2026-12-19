@@ -1,17 +1,17 @@
 /**
  *    Name:         exceptions.cpp
- *    Description:  The native SH-2's exceptions of a program's error (#72): address errors of the CPU
+ *    Description:  The native SH-2's exceptions of a program's error (#16): address errors of the CPU
  *                  (vector 9) and of the DMAC (vector 10), general (4) and slot (6) illegal instructions,
  *                  each checked for the vector taken, the SR and PC stacked, R15 after and SR after, with
  *                  controls where table 4.6 says "None (normal)"; then every one of the 65,536 codes, alone
  *                  and in a delay slot, against the manual's instruction codes (sh7604_codes.h). The expected
  *                  values are written from the SH7604 hardware manual, section 4, not read from the emulator.
- *                  It builds against the core before #72 too, and fails there: that is the control. Since #162 and
- *                  #164 the address errors expect what the console measured (#161's disc, docs/decisions.md).
- *                  Since #233, what a misaligned access reads and writes on the system bus, disc 0.4.2's rows
+ *                  It builds against the core before #16 too, and fails there: that is the control. Since #44 and
+ *                  #46 the address errors expect what the console measured (#43's disc, docs/decisions.md).
+ *                  Since #81, what a misaligned access reads and writes on the system bus, disc 0.4.2's rows
  *                  53-82: each row's bytes from the console's photos (30-11-2026) and the native's rule before
- *                  #233 (the bytes at the address as given) beside them as the control, which fails every row.
- *                  Since #364 one more instruction completes after an access whose PC has A1 clear when it is a
+ *                  #81 (the bytes at the address as given) beside them as the control, which fails every row.
+ *                  Since cheviman/saturn-fullset#364 one more instruction completes after an access whose PC has A1 clear when it is a
  *                  delay slot's or the next instruction makes an access of its own (sh2.cpp's AE_LATE_NEXT_ON_BUS).
  *    Version:      0.4.2
  *    Created:      22-11-2026
@@ -69,7 +69,7 @@ public:
 	}
 };
 
-// The core before #72 has no alerts; this sets them off where they exist, so the same file builds against both.
+// The core before #16 has no alerts; this sets them off where they exist, so the same file builds against both.
 template<typename T> auto quietImpl(T& c, int) -> decltype(c.alertIllegal = T::Alert::Off, void())
 {
 	c.alertIllegal = T::Alert::Off;
@@ -122,7 +122,7 @@ constexpr uint16_t OP_BSR_TARGET = 0xB07E;
 constexpr uint16_t OP_BTS_TARGET = 0x8D7E;
 constexpr uint16_t OP_BFS_TARGET = 0x8F7E;
 constexpr uint32_t BRANCH_PC_OFFSET = 4;     // a branch's displacement counts from its address + 4
-constexpr uint32_t LATE_NOPS = 3;            // NOPs after CODE and from TARGET: room for the latest error (#162)
+constexpr uint32_t LATE_NOPS = 3;            // NOPs after CODE and from TARGET: room for the latest error (#44)
 
 // Cache partitions by A31-A29 (table 8.2, p. 216): purge 010, address array 011, data array 110, I/O 111,
 // cache-through 001.
@@ -209,7 +209,7 @@ void prepare(FlatBus& bus, saturn::Sh2& cpu)
 		put16(bus, handler(v) + 2, OP_NOP);
 		put16(bus, handler(v) + 4, OP_NOP);
 	}
-	// The instructions a late address error lets complete (#162: up to two after the faulting one, or after
+	// The instructions a late address error lets complete (#44: up to two after the faulting one, or after
 	// a delay slot) are NOPs.
 	for(uint32_t i = 1; i <= LATE_NOPS; i++)
 		put16(bus, CODE + 2 * i, OP_NOP);
@@ -299,7 +299,7 @@ void runOne(FlatBus& bus, saturn::Sh2& cpu, uint16_t op, uint32_t r1, int n)
 	steps(cpu, n);
 }
 
-// One instruction at CODE + 2, after a NOP at CODE: the second half of a fetch longword (#233's word write).
+// One instruction at CODE + 2, after a NOP at CODE: the second half of a fetch longword (#81's word write).
 void runOneSecondHalf(FlatBus& bus, saturn::Sh2& cpu, uint16_t op, uint32_t r1, int n)
 {
 	setup(bus, cpu);
@@ -318,7 +318,7 @@ void runBranch(FlatBus& bus, saturn::Sh2& cpu, uint16_t branch, uint16_t slot, i
 	steps(cpu, n);
 }
 
-// ---- #233: what a misaligned access reads and writes on the system bus ----
+// ---- #81: what a misaligned access reads and writes on the system bus ----
 // sdk/tests/sh2_exceptions 0.4.2's rows 53-82, on the native's SystemBus (high work RAM, low work RAM), each as
 // the disc makes it: a cache line of MIS_PATTERN_FIRST, +1, ..., one access at MIS_TARGET + the row's offset
 // followed by three ADD #1,R6, the bytes read back through the cache-through partition after the handler. The
@@ -334,8 +334,8 @@ constexpr uint32_t MIS_RD_UNSET = 0x5A5A5A5A;      // R3 before a read: cases.sx
 constexpr uint32_t MIS_FIRST_ID = 53;
 constexpr uint32_t MIS_ADDS = 3;                   // cases.sx's NONE_ADDS
 constexpr int MIS_STEPS_MAX = 8;                   // the access, the ADDs, the exception: room to spare
-constexpr uint32_t MIS_LATE = 1;                   // the console's late address error after a MOV (#162): one ADD
-constexpr uint32_t MIS_LATE_WORD_WRITE = 2;        // and after the rows' word writes (#233, AE_LATE_WORD_WRITE)
+constexpr uint32_t MIS_LATE = 1;                   // the console's late address error after a MOV (#44): one ADD
+constexpr uint32_t MIS_LATE_WORD_WRITE = 2;        // and after the rows' word writes (#81, AE_LATE_WORD_WRITE)
 
 // The system bus: high work RAM at H'06000000, low work RAM at H'00200000, through the cache-through partition
 // by A31-A29 = 001 (table 8.2, p. 216). The disc's lines: its _mis_high is somewhere in high work RAM; here a
@@ -405,7 +405,7 @@ struct MisExpect
 
 
 // The console's answer for each row, read from the photos of disc 0.4.2's pages 4 (53-72) and 5 (73-82) on a US
-// Model 2 with SAROO 0.9, 30-11-2026 (docs/decisions.md, #233). Every row took vector 9 with the guard bytes and the
+// Model 2 with SAROO 0.9, 30-11-2026 (docs/decisions.md, #81). Every row took vector 9 with the guard bytes and the
 // cache's view unchanged (flag ' '). The bytes are the 8 from MIS_TARGET: the pattern 84-8B, with the write where
 // the bus put it; R3 what a read loaded; R6 the ADDs that ran, one, and two after a word write.
 constexpr std::array<uint8_t, MIS_SHOWN> MIS_PATTERN_KEPT = {0x84, 0x85, 0x86, 0x87, 0x88, 0x89, 0x8A, 0x8B};
@@ -457,8 +457,8 @@ bool misIsRead(MisKind k)
 	return k == MisKind::LongRead || k == MisKind::WordRead;
 }
 
-// The native's rule before #233, the control (Sh2::_addressError's //? from #72 to #233): the access is made with
-// the bytes at the address as given, on every bus; the address error is taken one instruction late (#162), so one
+// The native's rule before #81, the control (Sh2::_addressError's //? from #16 to #81): the access is made with
+// the bytes at the address as given, on every bus; the address error is taken one instruction late (#44), so one
 // ADD runs. The console differs on every row, so the core must fail every row on it.
 MisRow misRuleBefore(const MisOp& op)
 {
@@ -581,7 +581,7 @@ std::string misShow(const MisRow& r)
 	return buf;
 }
 
-// Every row: the core against the console where its photo is in, and the control, the native's rule before #233,
+// Every row: the core against the console where its photo is in, and the control, the native's rule before #81,
 // which must pass where the console agrees (or hasn't answered) and fail where it differs, so the core can't
 // pass a row on the old rule by accident.
 void misaligned()
@@ -605,7 +605,7 @@ void misaligned()
 		if(!console.known)
 		{
 			pending++;
-			check(misSame(core, rule), (std::string(name) + ": the rule before #233 (control; the console pending)").c_str(),
+			check(misSame(core, rule), (std::string(name) + ": the rule before #81 (control; the console pending)").c_str(),
 				"core " + misShow(core) + ", rule " + misShow(rule));
 			continue;
 		}
@@ -615,10 +615,10 @@ void misaligned()
 		if(misSame(rule, console.row))
 			continue;
 		differs++;
-		check(!misSame(core, rule), (std::string(name) + ": the rule before #233 fails where the console differs").c_str(),
+		check(!misSame(core, rule), (std::string(name) + ": the rule before #81 fails where the console differs").c_str(),
 			"core still " + misShow(core) + ", the rule's");
 	}
-	std::printf("misaligned: %u rows, %d pending the console's photo (#233), %d where the console differs from the rule\n",
+	std::printf("misaligned: %u rows, %d pending the console's photo (#81), %d where the console differs from the rule\n",
 		MIS_ROWS, pending, differs);
 }
 
@@ -626,7 +626,7 @@ void misaligned()
 
 int main()
 {
-	// Unbuffered: on the core before #72 the old illegal() dump can abort the process, and the lines already
+	// Unbuffered: on the core before #16 the old illegal() dump can abort the process, and the lines already
 	// printed must not be lost with it.
 	std::setvbuf(stdout, nullptr, _IONBF, 0);
 	FlatBus& bus = theBus();
@@ -634,7 +634,7 @@ int main()
 	// ---- CPU address errors, vector 9, table 4.6 (p. 71) ----
 	// The PC stacked is the instruction after the last one executed (table 4.11, p. 76), but the console
 	// completes one more instruction after a faulting MOV, two after a write to the on-chip modules and after
-	// an access in a delay slot at A1 clear (#364), and none after TAS.B (#162, docs/decisions.md "The console answers the SH-2
+	// an access in a delay slot at A1 clear (cheviman/saturn-fullset#364), and none after TAS.B (#44, docs/decisions.md "The console answers the SH-2
 	// exceptions disc"); this test's former expectation of table 4.11 alone was the native's mistake.
 	{
 		saturn::Sh2 cpu(bus, "master");
@@ -642,7 +642,7 @@ int main()
 		expectException("AE: word read at an odd address", cpu, bus, VEC_CPU_ADDRESS_ERROR, CODE + 4);
 	}
 	// A word write at an odd address: one late with the MOV.W in the second half of its fetch longword (row 09 of
-	// #161's disc, at H'060042D2), two late in the first half (#233's rows 56, 57, 66, 67, 76 and 77, at H'06004840):
+	// #43's disc, at H'060042D2), two late in the first half (#81's rows 56, 57, 66, 67, 76 and 77, at H'06004840):
 	// the //? at sh2.cpp's AE_LATE_WORD_WRITE. CODE is a multiple of four.
 	{
 		saturn::Sh2 cpu(bus, "master");
@@ -652,7 +652,7 @@ int main()
 	{
 		saturn::Sh2 cpu(bus, "master");
 		runOne(bus, cpu, OP_MOVW_STORE, DATA + 1, 4);
-		expectException("AE: word write at an odd address, the MOV.W the first half of a fetch, two late (#233)", cpu, bus, VEC_CPU_ADDRESS_ERROR, CODE + 6);
+		expectException("AE: word write at an odd address, the MOV.W the first half of a fetch, two late (#81)", cpu, bus, VEC_CPU_ADDRESS_ERROR, CODE + 6);
 	}
 	{
 		const char* names[] = {"", "AE: longword read off a 4-byte boundary (+1)", "AE: longword read off a 4-byte boundary (+2)",
@@ -707,7 +707,7 @@ int main()
 		char buf[120];
 		std::snprintf(buf, sizeof buf, "pc=0x%08X r15=0x%08X halted=%d", cpu.pc, static_cast<uint32_t>(cpu.r[15]), cpu.halted ? 1 : 0);
 		check(cpu.halted && cpu.pc == CODE && static_cast<uint32_t>(cpu.r[15]) == STACK,
-			"TAS.B to the I/O partition outside the on-chip modules halts the CPU (#164)", buf);
+			"TAS.B to the I/O partition outside the on-chip modules halts the CPU (#46)", buf);
 	}
 	{
 		const struct { uint32_t code; const char* name; } pcrel[] = {
@@ -728,7 +728,7 @@ int main()
 	}
 	{
 		//? 4.3.2 says no more for a fetch: the address that could not be fetched is the instruction "to be
-		//? executed" next. To be confirmed on the console (#72).
+		//? executed" next. To be confirmed on the console (#16).
 		saturn::Sh2 cpu(bus, "master");
 		runOne(bus, cpu, OP_JMP, DATA + 1, 2);   // its delay slot is the NOP at CODE + 2
 		expectException("AE: instruction fetch from an odd address", cpu, bus, VEC_CPU_ADDRESS_ERROR, DATA + 1);
@@ -740,7 +740,7 @@ int main()
 	}
 	{
 		// No address error is accepted right after a delayed branch (table 4.10 and 4.6.1, p. 75), so the
-		// boundary that takes it is at the target. A slot at A1 set: one late, as outside a slot (#364's rows
+		// boundary that takes it is at the target. A slot at A1 set: one late, as outside a slot (cheviman/saturn-fullset#364's rows
 		// 07-08, a write, and 20, a longword read, both R6 = 1).
 		saturn::Sh2 cpu(bus, "master");
 		setup(bus, cpu);
@@ -748,11 +748,11 @@ int main()
 		put16(bus, CODE + 2, OP_MOVW_LOAD);
 		cpu.r[1] = static_cast<int32_t>(DATA + 1);
 		steps(cpu, 3);
-		expectException("AE: in a delay slot at A1 set, held until the branch is done, one late (#364)", cpu, bus, VEC_CPU_ADDRESS_ERROR, TARGET + 2);
+		expectException("AE: in a delay slot at A1 set, held until the branch is done, one late (cheviman/saturn-fullset#364)", cpu, bus, VEC_CPU_ADDRESS_ERROR, TARGET + 2);
 	}
 	{
-		// A slot at A1 clear: two late, #162's row 17 (MOV.W read in BRA's slot, the first half: R6 = 2) and
-		// #364's row 19. OP_BRA_TARGET_AT_2 from CODE + 2: CODE + 6 + 0x7D x 2 = TARGET.
+		// A slot at A1 clear: two late, #44's row 17 (MOV.W read in BRA's slot, the first half: R6 = 2) and
+		// cheviman/saturn-fullset#364's row 19. OP_BRA_TARGET_AT_2 from CODE + 2: CODE + 6 + 0x7D x 2 = TARGET.
 		constexpr uint16_t OP_BRA_TARGET_AT_2 = 0xA07D;
 		saturn::Sh2 cpu(bus, "master");
 		setup(bus, cpu);
@@ -761,11 +761,11 @@ int main()
 		put16(bus, CODE + 4, OP_MOVW_LOAD);
 		cpu.r[1] = static_cast<int32_t>(DATA + 1);
 		steps(cpu, 5);
-		expectException("AE: in a delay slot at A1 clear, two late (#162 row 17, #364)", cpu, bus, VEC_CPU_ADDRESS_ERROR, TARGET + 4);
+		expectException("AE: in a delay slot at A1 clear, two late (#44 row 17, cheviman/saturn-fullset#364)", cpu, bus, VEC_CPU_ADDRESS_ERROR, TARGET + 4);
 	}
 	{
 		// A second error while one waits is not accepted; the next instruction's access, at A1 clear, lets one
-		// more complete (#364's rows 09 and 10, two longword writes, R6 = 1; a read taken as any access, the //?
+		// more complete (cheviman/saturn-fullset#364's rows 09 and 10, two longword writes, R6 = 1; a read taken as any access, the //?
 		// at sh2.cpp's AE_LATE_NEXT_ON_BUS).
 		saturn::Sh2 cpu(bus, "master");
 		setup(bus, cpu);
@@ -773,10 +773,10 @@ int main()
 		put16(bus, CODE + 2, OP_MOVW_LOAD);
 		cpu.r[1] = static_cast<int32_t>(DATA + 1);
 		steps(cpu, 4);
-		expectException("AE: the next instruction accesses at A1 clear and errs too: one exception, two late (#364)", cpu, bus, VEC_CPU_ADDRESS_ERROR, CODE + 6);
+		expectException("AE: the next instruction accesses at A1 clear and errs too: one exception, two late (cheviman/saturn-fullset#364)", cpu, bus, VEC_CPU_ADDRESS_ERROR, CODE + 6);
 	}
 	{
-		// The same with the next access aligned, no error of its own (#364's row 21, R6 = 1).
+		// The same with the next access aligned, no error of its own (cheviman/saturn-fullset#364's row 21, R6 = 1).
 		constexpr uint16_t OP_MOVW_LOAD_R2 = 0x6021;   // MOV.W @R2,R0
 		saturn::Sh2 cpu(bus, "master");
 		setup(bus, cpu);
@@ -785,10 +785,10 @@ int main()
 		cpu.r[1] = static_cast<int32_t>(DATA + 1);
 		cpu.r[2] = static_cast<int32_t>(DATA);
 		steps(cpu, 4);
-		expectException("AE: the next instruction accesses at A1 clear and doesn't err: two late (#364)", cpu, bus, VEC_CPU_ADDRESS_ERROR, CODE + 6);
+		expectException("AE: the next instruction accesses at A1 clear and doesn't err: two late (cheviman/saturn-fullset#364)", cpu, bus, VEC_CPU_ADDRESS_ERROR, CODE + 6);
 	}
 	{
-		// At A1 set the next instruction's access adds nothing (#364's row 18, R6 = 0: the second write ran and
+		// At A1 set the next instruction's access adds nothing (cheviman/saturn-fullset#364's row 18, R6 = 0: the second write ran and
 		// nothing after it).
 		saturn::Sh2 cpu(bus, "master");
 		setup(bus, cpu);
@@ -797,7 +797,7 @@ int main()
 		put16(bus, CODE + 4, OP_MOVW_LOAD);
 		cpu.r[1] = static_cast<int32_t>(DATA + 1);
 		steps(cpu, 4);
-		expectException("AE: the next instruction accesses at A1 set: one late (#364 row 18)", cpu, bus, VEC_CPU_ADDRESS_ERROR, CODE + 6);
+		expectException("AE: the next instruction accesses at A1 set: one late (cheviman/saturn-fullset#364 row 18)", cpu, bus, VEC_CPU_ADDRESS_ERROR, CODE + 6);
 	}
 	{
 		// 4.8.3 (p. 77): the general illegal instruction stacks with SP off a multiple of four, which errs; the
@@ -827,7 +827,7 @@ int main()
 			{OP_TAS, IN_CACHE_THROUGH, "normal: TAS.B to the cache-through area"},
 		};
 		// Three steps: the instruction and the two after it, so an error would have been taken even two late
-		// (#162).
+		// (#44).
 		for(const auto& c : normal)
 		{
 			saturn::Sh2 cpu(bus, "master");

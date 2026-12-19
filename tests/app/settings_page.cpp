@@ -1,11 +1,11 @@
 /**
  *    Name:         settings_page.cpp
- *    Description:  The Settings page driven by the pad alone (#264): ImGui's null backends, the real fonts and
+ *    Description:  The Settings page driven by the pad alone (#91): ImGui's null backends, the real fonts and
  *                  theme, and only gamepad key events. The pad opens and walks the sections, sets a toggle, a
  *                  picker and a segmented choice, closes the page with B, and what it set reads back from a second
  *                  Settings over the same folder (a restart). Every section is drawn once with ImGui's assertions
  *                  on (imgui_test_config.h). In the Library section the pad removes a folder and turns the covers'
- *                  downloads on, and library.ini, where #263 first kept them, is taken over once (#263).
+ *                  downloads on, and library.ini, where #90 first kept them, is taken over once (#90).
  *    Version:      0.2.0
  *    Created:      29-11-2026
  *    Modified:     29-11-2026
@@ -94,7 +94,7 @@ static std::string where(const ImRect& r)
 	return std::to_string((int)r.Min.x) + "," + std::to_string((int)r.Min.y) + " " + std::to_string((int)r.GetWidth()) + "x" + std::to_string((int)r.GetHeight());
 }
 
-// library.ini (#263's first settings file) is taken over once: its folders, downloads and BIOS go to settings.ini, a
+// library.ini (#90's first settings file) is taken over once: its folders, downloads and BIOS go to settings.ini, a
 // BIOS already chosen there stays, and a folder removed later doesn't come back from the old file.
 static void importCheck(const fs::path& folder)
 {
@@ -175,7 +175,7 @@ static void enterCheck(App& app)
 		}
 }
 
-// The Library section by the pad alone (#263): the first of two folders removed, the covers' downloads turned on.
+// The Library section by the pad alone (#90): the first of two folders removed, the covers' downloads turned on.
 static void libraryCheck(App& app, const fs::path& folder)
 {
 	const fs::path games = folder / "games", more = folder / "more";

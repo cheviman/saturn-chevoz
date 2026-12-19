@@ -1,6 +1,6 @@
 /**
  *    Name:         png.cpp
- *    Description:  The frame as a PNG, moved from the headless (#153) so chevoz's gallery (#263) writes a game's last
+ *    Description:  The frame as a PNG, moved from the headless (#35) so chevoz's gallery (#90) writes a game's last
  *                  frame with the same writer; its CRC-32 is also the one the Redump DAT's crc field is.
  *    Version:      0.2.0
  *    Created:      29-11-2026
@@ -17,7 +17,7 @@ namespace saturn
 namespace machine
 {
 	// ============================================================================
-	//   THE FRAME AS A PNG (#153): what sdk/tests/frame.mjs writes from htmlsaturn.
+	//   THE FRAME AS A PNG (#35): what sdk/tests/frame.mjs writes from htmlsaturn.
 	// ============================================================================
 	// PNG (ISO/IEC 15948, W3C PNG 2nd ed.): the 8-byte signature, chunks of length, type, data and the
 	// CRC-32 of type and data (polynomial 0xEDB88320, reflected), IHDR at 8 bits per channel colour type

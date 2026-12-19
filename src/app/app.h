@@ -1,10 +1,10 @@
 /**
  *    Name:         app.h
- *    Description:  What chevoz's window shares between its main loop and its interface layers (#261): the running
+ *    Description:  What chevoz's window shares between its main loop and its interface layers (#88): the running
  *                  machine, the presentation settings and the requests the menus make of the main loop.
  *    Version:      0.2.3
  *    Created:      29-11-2026
- *    Modified:     18-12-2026 (0.2.3: gpuAdapter, the adapter in use, #887), 16-12-2026 (0.2.2: each port's pad state, the 3D pad's mode, #684)
+ *    Modified:     18-12-2026 (0.2.3: gpuAdapter, the adapter in use, #293), 16-12-2026 (0.2.2: each port's pad state, the 3D pad's mode, #260)
  *    Author:       Sebastian Toyos
  */
 #pragma once
@@ -35,7 +35,7 @@ namespace app
 	};
 
 	// How the frame reaches the screen. None of it touches the frame hash: the core's frame is composed on the
-	// CPU before the GPU takes it (#261).
+	// CPU before the GPU takes it (#88).
 	// The picture's shape (Settings, Video: "Aspect"): a TV's 4:3, the frame's pixels square, or the whole window.
 	enum Aspect { ASPECT_TV = 0, ASPECT_SQUARE = 1, ASPECT_STRETCH = 2 };
 
@@ -51,7 +51,7 @@ namespace app
 		int aspect = ASPECT_TV;
 		int windowScale = 0;         // the window's size as a multiple of 320x240 points; 0 keeps the user's
 		std::string gpuBackend;      // SDL_GPU's driver name ("direct3d12", "vulkan", "metal"); empty: SDL's choice
-		// Windows (#887): "auto", the GPU, and Direct3D 12's software adapter (WARP) when the GPU's device is lost before
+		// Windows (#293): "auto", the GPU, and Direct3D 12's software adapter (WARP) when the GPU's device is lost before
 		// the window's first frame is done; "hardware", the GPU only; "warp", the software adapter only.
 		std::string gpuAdapter = "auto";
 	};
@@ -66,15 +66,15 @@ namespace app
 		bool quit = false;
 		bool toggleFullscreen = false;
 		bool stop = false;           // end the run and go back to the start screen or the gallery
-		bool chooseLibrary = false;  // the start screen's "choose a library folder" (#263)
-		bool openLogFolder = false;  // the system's file browser on the log's folder (#264)
+		bool chooseLibrary = false;  // the start screen's "choose a library folder" (#90)
+		bool openLogFolder = false;  // the system's file browser on the log's folder (#91)
 		bool applyWindowSize = false;
 		bool reopenAudio = false;    // the audio device or its latency changed
 		bool saveSettings = false;   // a menu changed a setting: written at the end of the frame
 	};
 
 	// The sound as the player set it (Settings, Audio). The SCSP's samples are never touched: the volume is the
-	// audio stream's gain, after the machine (the frame and the sound hash are the machine's, #261).
+	// audio stream's gain, after the machine (the frame and the sound hash are the machine's, #88).
 	struct AudioSettings
 	{
 		std::string device;          // the playback device's name; empty: the system's default
@@ -102,11 +102,11 @@ namespace app
 		bool guideResumes = false;   // the game ran when the guide opened, so closing it resumes
 		int guideTab = 0;
 		bool menuBarVisible = true;  // the start screen's menu bar; in a game the bar floats and hides (ui_user.cpp)
-		// The gallery (#263) is the first screen once a library folder is chosen: main.cpp draws it, and the user
+		// The gallery (#90) is the first screen once a library folder is chosen: main.cpp draws it, and the user
 		// layer then draws neither the start screen nor its menu bar (the gallery's top bar has their place).
 		bool galleryShown = false;
 
-		// #264: the settings file, the log and the save states.
+		// #91: the settings file, the log and the save states.
 		Settings settings;
 		LogFile log;
 		AudioSettings audio;
@@ -118,21 +118,21 @@ namespace app
 		bool settingsForGame = false;     // the page writes the running game's own values, not the global ones
 		int settingsSection = 0;          // a SettingsSection
 		std::string biosName;           // what checkBios called the BIOS file, for the BIOS section
-		char biosArea = 0;              // the console's area the BIOS gives ('J', 'U', 'E'; bios_check.h), for the region notice (#332)
+		char biosArea = 0;              // the console's area the BIOS gives ('J', 'U', 'E'; bios_check.h), for the region notice (#130)
 		std::string biosNote;           // what bios_check.h knows of the dump when games don't boot on it, for the no-picture notice
 		std::vector<StateSlot> slots;   // the States tab's slots, read again when slotsStale
 		bool slotsStale = true;
 		int slotSelected = 0;
 		class TextureCache* thumbs = nullptr;
-		std::string gpuInUse;           // the window's GPU device: its driver and adapter (#887), for Settings > Video
-		// The gallery's library and its covers (#263), the window's: the Settings page's Library section changes them.
+		std::string gpuInUse;           // the window's GPU device: its driver and adapter (#293), for Settings > Video
+		// The gallery's library and its covers (#90), the window's: the Settings page's Library section changes them.
 		class Library* library = nullptr;
 		class Covers* covers = nullptr;
 		std::string stateNotice;        // the last save or load's result, shown under the slots
-		// Controllers (#264): the first two gamepads connected are ports 1 and 2, each read through its device's map.
+		// Controllers (#91): the first two gamepads connected are ports 1 and 2, each read through its device's map.
 		SDL_Gamepad* pads[2] = {nullptr, nullptr};
 		PadMap padMaps[2];
-		PadPortState padStates[2];      // the 3D pad's mode on each port (#684)
+		PadPortState padStates[2];      // the 3D pad's mode on each port (#260)
 		int controllersPort = 0;        // the port the Controllers section shows
 		int padCapture = -1;            // the binding (PadMap::bind's index) waiting for a press on that port's pad, -1 for none
 	};

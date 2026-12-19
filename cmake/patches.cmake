@@ -1,14 +1,14 @@
 # Name:         patches.cmake
-# Description:  Applies chevoz's patches to pinned submodules at configure (#887), on copies in the build folder (#895):
+# Description:  Applies chevoz's patches to pinned submodules at configure (#293), on copies in the build folder (#294):
 #               the submodule stays at its upstream commit in git and untouched in the checkout, the change lives as a
 #               .patch file in our tree, and the build compiles the patched copy in place of the original. git apply and
 #               cmake -E run on every platform, so the build needs no bash or PowerShell.
 # Version:      0.2.0
 # Created:      18-12-2026
-# Modified:     18-12-2026 (0.2.0: the patches go on copies in the build folder, not in the submodules' checkouts, #895)
+# Modified:     18-12-2026 (0.2.0: the patches go on copies in the build folder, not in the submodules' checkouts, #294)
 # Author:       Sebastian Toyos
 #
-# Why copies in the build folder (#895). 0.1.0 applied the patches inside the submodules' checkouts, so after any
+# Why copies in the build folder (#294). 0.1.0 applied the patches inside the submodules' checkouts, so after any
 # configure of chevoz with its window `git status` showed ` M emu/third_party/SDL` and ` M emu/third_party/imgui`: round
 # sdk01-r14's join refused that tree, and a Windows checkout copied to Linux (CRLF, already patched) failed git apply's
 # check as "no longer applies". The other ways were weighed:

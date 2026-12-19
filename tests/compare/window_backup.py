@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 #
 #    Name:         window_backup.py
-#    Description:  #264's measure of chevoz's backup memory files: a game that saves by itself writes its file in the
+#    Description:  #91's measure of chevoz's backup memory files: a game that saves by itself writes its file in the
 #                  data folder, and a second run (a restart) loads it, so the game finds its save and the file comes
 #                  back the same. The control: a run with no data folder writes nothing.
 #    Version:      0.1.0
@@ -12,7 +12,7 @@
 #    py emu/tests/compare/window_backup.py <chevoz> <bios> <roms dir> <work dir> [--frames N]
 #
 # Daytona USA saves DAYTONA__00 to the internal memory by itself within 3000 frames with BIOS 1.00a (U)
-# (backup_images.py, #150). The file is <data>/backup/<product>.internal.bkr.
+# (backup_images.py, #32). The file is <data>/backup/<product>.internal.bkr.
 
 import os
 import shutil

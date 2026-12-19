@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Name:         not_a_disc.py
-Description:  A path that is neither a disc nor a folder (#632): chevoz_headless exits with the reason on stderr
+Description:  A path that is neither a disc nor a folder (#233): chevoz_headless exits with the reason on stderr
               instead of mounting the first .cue beside it, as `--disc hello.elf` did. Refused: an ELF and a text
               file beside a real disc, and a name with nothing there (a folder's name mistyped mounted its parent's
               first .cue). Controls: the same disc mounts as its .cue, its .iso, its folder and the disc folder it
@@ -28,7 +28,7 @@ import mcp  # noqa: E402
 FRAMES = 1
 MOUNTED = "HEADLESS: disc mounted -> "
 PRODUCT = "T-TEST-MCP"            # the product number mcp.disc_folder's IP.BIN carries
-ELF_MAGIC = b"\x7fELF"            # the file #632 was found with is the SDK's hello.elf
+ELF_MAGIC = b"\x7fELF"            # the file #233 was found with is the SDK's hello.elf
 ELF_HEADER_BYTES = 52             # an ELF32 header's size: the rest of it left at 0
 
 failures = []

@@ -1,10 +1,10 @@
 /**
  *    Name:         ram_power_on.cpp
- *    Description:  The bus's RAMs have a defined power-on content wherever the bus is built (#295): a SystemBus
+ *    Description:  The bus's RAMs have a defined power-on content wherever the bus is built (#118): a SystemBus
  *                  constructed over memory full of a pattern reads zeros in work RAM-H and -L, the sound RAM and the
- *                  BIOS ROM (before a BIOS is loaded), through its arrays and through the SH-2's bus. Before #295 those
+ *                  BIOS ROM (before a BIOS is loaded), through its arrays and through the SH-2's bus. Before #118 those
  *                  std::array members kept the pattern, which is how dma_levels.cpp passed on Windows and failed on
- *                  Linux (#275). The control is VDP1 VRAM, which createCompBuffer already zeroed: it passes before and
+ *                  Linux (#98). The control is VDP1 VRAM, which createCompBuffer already zeroed: it passes before and
  *                  after. Zero is a fresh process's value, not the console's (//? in the bus's constructor).
  *    Version:      0.1.0
  *    Created:      02-12-2026
@@ -62,7 +62,7 @@ int main()
 	const uint32_t high = bus->readLong(WRAM_HIGH_ADDR), low = bus->readLong(WRAM_LOW_ADDR);
 	report("wram_read_through_bus_zero", high == 0 && low == 0,
 		"work RAM-H and -L's first long words expected 0 and 0, got " + std::to_string(high) + " and " + std::to_string(low));
-	// Control: VDP1 VRAM was created zeroed before #295 too
+	// Control: VDP1 VRAM was created zeroed before #118 too
 	checkZero("control_vdp1_vram_zero", firstNonZero(bus->vdp1Vram));
 
 	bus->~SystemBus();

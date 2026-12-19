@@ -1,6 +1,6 @@
 /**
  *    Name:         dsp_dma_wait.cpp
- *    Description:  The SCU DSP's DMA waits for the SCU's DMA engine (#649). The DSP's DMA is a channel of the same
+ *    Description:  The SCU DSP's DMA waits for the SCU's DMA engine (#250). The DSP's DMA is a channel of the same
  *                  controller as levels 2-0 (SCU User's Manual 1.1, pp. 2-3) with its own standby flag in DSTA
  *                  (Figure 3.13, pp. 48-49): a DSP program started while a level's transfer runs reads, with its DMA,
  *                  what the level has written by its end, and ends after it; while it waits T0 is set (Table 4.6, p.
@@ -191,7 +191,7 @@ int main()
 		report("no_clock_runs_at_once", !r.bus->scuDsp->executing() && r.ist(IST_BIT_DSP) && got.empty(),
 			got.empty() ? "the DSP did not end at its start" : got);
 	}
-	// A state saved while the DSP waits needs nothing new (#264): EX and T0 are in its control port. Loaded into
+	// A state saved while the DSP waits needs nothing new (#91): EX and T0 are in its control port. Loaded into
 	// a machine just powered on, the DSP goes on at the level's end with the level's data.
 	{
 		Rig saved;

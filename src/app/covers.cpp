@@ -1,6 +1,6 @@
 /**
  *    Name:         covers.cpp
- *    Description:  The gallery's covers downloaded on request (#263): the search for a disc's Redump name in the
+ *    Description:  The gallery's covers downloaded on request (#90): the search for a disc's Redump name in the
  *                  DAT and the fetch of its box art, off by default, behind the "find covers" button.
  *    Version:      0.1.0
  *    Created:      29-11-2026

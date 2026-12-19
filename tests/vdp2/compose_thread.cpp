@@ -1,6 +1,6 @@
 /**
  *    Name:         compose_thread.cpp
- *    Description:  The composition on its own thread (#441): the frame handed over is composeOn()'s of the state
+ *    Description:  The composition on its own thread (#162): the frame handed over is composeOn()'s of the state
  *                  submit() copied. A write the core makes after submit() never reaches it; the control, the same
  *                  write made before submit() (the thread handed a state one write apart), changes the hash. Frames
  *                  arrive in order, sync() gives the buffers back, and the thread starts again after stop().

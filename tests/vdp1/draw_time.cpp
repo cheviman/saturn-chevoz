@@ -1,11 +1,11 @@
 /**
  *    Name:         draw_time.cpp
- *    Description:  The VDP1's drawing on the system clock (#387) against the console's time (#428), through the whole
+ *    Description:  The VDP1's drawing on the system clock (#146) against the console's time (#157), through the whole
  *                  machine. An SH-2 program, written here from the SH7604 manual's code tables, stands for the BIOS:
  *                  it writes 01B to PTMR, which starts the drawing (ST-013-R3 4.3, p. 45), and counts its loops until
  *                  the SCU's interrupt status shows the sprite draw end (SCU User's Manual, IST bit 13, p. 58). The
  *                  lists are the ones sdk/tests/vdp1_timing's two discs timed on a console (06-12-2026, the figures
- *                  on #428, and 18-12-2026, on #524), written into VDP1 VRAM by the test. It checks:
+ *                  on #157, and 18-12-2026, on #207), written into VDP1 VRAM by the test. It checks:
  *                  - every case's time from the PTMR write to the draw end, less SKIP_16's, is the console's least
  *                    figure less SKIP_16's, within the two cases' poll spacing on the console (their cycles over
  *                    their reads): what the console's poll loop can't tell apart. The difference cancels the poll
@@ -16,20 +16,20 @@
  *                    machine goes on (the walk stops at VDP1_VRAM_TABLES and waits for the change).
  *                  - ENDR (4.5, p. 51), written by the program once COPR reaches a polygon's table, stops the drawing
  *                    there: later polygons aren't drawn, no draw end, CEF at 0, COPR kept, no resume in the next field
- *                    (#429). Its control, the same list with no ENDR, draws every polygon;
+ *                    (#158). Its control, the same list with no ENDR, draws every polygon;
  *                  - a state saved in a drawing that has walked more than 4000 tables loads and goes on as the run that
- *                    didn't stop (#455).
- *                  The control: the same test on the native before #524 (4f81978d), which charged only #428's parts:
+ *                    didn't stop (#172).
+ *                  The control: the same test on the native before #207 (4f81978d), which charged only #157's parts:
  *                  it fails 56 of the checks (POLY_32 of the first disc, 55 of the second's 66 compared) and passes the
  *                  rest.
  *    Version:      0.4.0
  *    Created:      03-12-2026
- *    Modified:     18-12-2026 (#524: the second disc's 72 cases)
+ *    Modified:     18-12-2026 (#207: the second disc's 72 cases)
  *    Author:       Sebastian Toyos
  */
 #include "machine/machine.h"
 
-// The second disc's cases are its own table, the one its program is built from (#524).
+// The second disc's cases are its own table, the one its program is built from (#207).
 #define VT_PARTS	1
 #include "../../../sdk/tests/vdp1_timing/vdp1_timing_test.h"
 
@@ -71,7 +71,7 @@ namespace
 	// The list ENDR cuts: polygons of 32 x 32 in rows of 8, far enough apart to tell which were drawn.
 	constexpr int ENDR_POLYGONS = 16;
 	constexpr int ENDR_SIDE = 32, ENDR_STEP = 36, ENDR_ROW = 8;
-	// The skipped tables that take the drawing's command count past the 4000 a state's check read (#455): their time is
+	// The skipped tables that take the drawing's command count past the 4000 a state's check read (#172): their time is
 	// 16.471 cycles each (vdp1.h, VDP1_TABLE_COST), so 4500 of them fit the field with the polygons still to come.
 	constexpr int SKIPPED_TABLES = 4500;
 	// The SCU's interrupt status (SCU User's Manual Figure 3.22, p. 58): bit 13, the sprite draw end.
@@ -182,7 +182,7 @@ namespace
 	struct Table { uint16_t ctrl, link, pmod, colr, srca, size; int16_t v[8]; uint16_t grda; };
 
 	// The first disc's cases (sdk/tests/vdp1_timing/vdp1_timing_test.h), with the console's least cycles and the reads
-	// of its first run (#428's photos, 06-12-2026).
+	// of its first run (#157's photos, 06-12-2026).
 	enum Kind { SKIP, LOCAL, POLYGON, SPRITE };
 	enum Position { IN, RIGHT, STRADDLE, BELOW, ENTER };
 	constexpr uint16_t PMOD_NONE = 0x0000, PMOD_PCLP = 0x0800, PMOD_MESH = 0x0100, PMOD_ECD_SPD = 0x00C0;
@@ -250,7 +250,7 @@ namespace
 	constexpr uint32_t TVM_8 = 0x1, TVM_ROT_16 = 0x2, TVM_ROT_8 = 0x3, FBCR_DIE = 0x8, FBCR_DIL = 0x4;
 
 	// The second disc's table (vdp1_timing_parts.h), and the console's least cycles and first run's reads for each of
-	// its cases, in its order (#524's photos, 18-12-2026; sdk/tests/vdp1_timing.py's PARTS_CONSOLE).
+	// its cases, in its order (#207's photos, 18-12-2026; sdk/tests/vdp1_timing.py's PARTS_CONSOLE).
 	struct Part { const char* name; int kind, count, character, side, shape, colorMode; uint16_t pmod; int buffer, window, gap; };
 #define CASE_ENTRY(name, kind, count, character, side, shape, colorMode, pmod, buffer, window, gap) \
 		{ #name, kind, count, character, side, shape, colorMode, static_cast<uint16_t>(pmod), buffer, window, gap },
@@ -621,7 +621,7 @@ namespace
 	}
 
 	// A state saved in a timed drawing that has walked more than 4000 tables loads and goes on as the run that didn't
-	// stop (#455).
+	// stop (#172).
 	void checkStateMidDraw()
 	{
 		std::vector<Table> list = preamble();
@@ -672,7 +672,7 @@ int main()
 		check(std::llabs(native - console) <= tolerance, what);
 	}
 
-	// The second disc's, the same way against its own SKIP_16 (#524).
+	// The second disc's, the same way against its own SKIP_16 (#207).
 	const Figure& skip = PARTS_CONSOLE[PART_SKIP_16];
 	for(int k = PART_SKIP_16 + 1; k < VT_CASE_COUNT; k++)
 	{

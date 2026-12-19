@@ -1,6 +1,6 @@
 /**
  *    Name:         dma_sound_count.cpp
- *    Description:  The console's count of a level-2 SCU DMA into sound RAM (#520), run on the native: the master,
+ *    Description:  The console's count of a level-2 SCU DMA into sound RAM (#206), run on the native: the master,
  *                  running adds from its cache, counts from the D2EN write to the end interrupt, whose handler on
  *                  vector 49H stores the count. The settings are the console disc's (spec/sgl/records/
  *                  pcm_console.txt, Saturn with SAROO, 06-12-2026): source in work RAM-H aligned or at 2 mod 16, D2W
@@ -10,7 +10,7 @@
  *                  the end masked no interrupt comes and IST bit 9 is set, and with D2EN written 0 none comes. The
  *                  program is written here from the SH7604 manual's codes and the SCU manual's registers; the ROM
  *                  holds no Sega code: the loop and the order before D2EN are the console disc's own, as its author
- *                  gave them (#520), and the loop sits 4 bytes into its cache line as it did there. With the best
+ *                  gave them (#206), and the loop sits 4 bytes into its cache line as it did there. With the best
  *                  case put back for this transfer (system_bus.cpp, SCU_DMA_SOUND_START_CYCLES 0 and
  *                  SCU_DMA_SOUND_WRITE_HUNDREDTHS 100) every size fails (0, 0, 1, 2, 3, 6, 30 and 510 adds), as the
  *                  native of 9b621fac did on the console's disc (0, 0, 1, 1, 2, 5, 29, 509).
@@ -224,7 +224,7 @@ namespace
 		a.movImm(1, 0);
 		a.movL_storeDisp(2, OFF_EN, 8);
 		for(int i = 0; i < ADDS; i++) a.addImm(1, 1);
-		// The console disc's loop, its six instructions as the spec side gave them (c399.c, #520): the flag read
+		// The console disc's loop, its six instructions as the spec side gave them (c399.c, #206): the flag read
 		// through the cache, 1 added a round until the handler has set it or the limit is passed.
 		a.label("loop");
 		a.movL_load(3, 0);

@@ -1,6 +1,6 @@
 /**
  *    Name:         gdb_socket.cpp
- *    Description:  The gdb remote stub's TCP socket (#688): Winsock on Windows, BSD sockets on Linux and macOS.
+ *    Description:  The gdb remote stub's TCP socket (cheviman/saturn-fullset#688): Winsock on Windows, BSD sockets on Linux and macOS.
  *    Version:      0.1.0
  *    Created:      12-12-2026
  *    Modified:     12-12-2026

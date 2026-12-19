@@ -1,23 +1,23 @@
 /**
  *    Name:         dma_write_add_wramh.cpp
- *    Description:  The SCU DMA's write address add into work RAM-H (#785): with a 2-byte add (DxWA 001B) each
+ *    Description:  The SCU DMA's write address add into work RAM-H (#272): with a 2-byte add (DxWA 001B) each
  *                  long word lands at its destination rounded down to 4 and the destination moves 2 bytes per long
  *                  word, so copies of 1 to 4 bytes arrive whole and from 5 to 8 the bytes past the fourth land over
  *                  the first four while the next long word keeps its guard. That rule is the console's
- *                  (spec/sgl/system.md, slTransferEntry, #772/#773: level 2, indirect, D2AD 0101H, VDP2 VRAM to a
+ *                  (spec/sgl/system.md, slTransferEntry, cheviman/saturn-fullset#772/#773: level 2, indirect, D2AD 0101H, VDP2 VRAM to a
  *                  long-word boundary in work RAM-H, counts 1 to 8), and the cases run that configuration. Its
  *                  controls copy exactly: the 4-byte add into work RAM-H (Table 3.3, p. 43) and the same 2-byte
  *                  add into VDP2 VRAM (the console's, same section). Registers from the SCU User's Manual (third
  *                  version, 1994), the indirect table from Sega's SCU bulletin (item 25). Against the native before
- *                  #785 the four 2-byte cases of 5 to 8 bytes fail and the other 20 pass (15-12-2026).
- *                  0.2.0 (#830): a destination 2 bytes past a long word. On the console a 2-byte copy, with the source
+ *                  #272 the four 2-byte cases of 5 to 8 bytes fail and the other 20 pass (15-12-2026).
+ *                  0.2.0 (#281): a destination 2 bytes past a long word. On the console a 2-byte copy, with the source
  *                  and the destination both 2 bytes past a long word and the same add, left the source's two bytes at
- *                  the asked address (#773's probe, its last row). The case checks only those two bytes: what the
- *                  console writes around them is not known. Against d7994c19's native it fails (the bytes land 2
+ *                  the asked address (cheviman/saturn-fullset#773's probe, its last row). The case checks only those two bytes: what the
+ *                  console writes around them is not known. Against de650318's native it fails (the bytes land 2
  *                  below) and the 24 cases of 0.1.0 pass.
- *                  0.3.0 (#830): the 13 rows of the console disc sdk/tests/scu_dma_off 0.1.0 (16-12-2026): source and
+ *                  0.3.0 (#281): the 13 rows of the console disc sdk/tests/scu_dma_off 0.1.0 (16-12-2026): source and
  *                  destination 0 to 3 bytes past a long word, 1 to 8 bytes, indirect and direct, each with the 12 bytes
- *                  from the destination's long word and the guard around them. Against the native before (#830's
+ *                  from the destination's long word and the guard around them. Against the native before (#281's
  *                  first rule, the source read in long words from the start) o26 and o08 fail and the other 11 pass.
  *    Version:      0.3.0
  *    Created:      15-12-2026
@@ -94,7 +94,7 @@ namespace
 	constexpr uint32_t MAX_COUNT = 8;
 	constexpr uint32_t CASE_ROWS = 3;
 
-	// #830's row: the source and the destination both 2 bytes past a long word, 2 bytes copied (#773's probe copied
+	// #281's row: the source and the destination both 2 bytes past a long word, 2 bytes copied (cheviman/saturn-fullset#773's probe copied
 	// VDP2's vertical counter, a 16-bit register 2 bytes past a long word, to work RAM-H 2 bytes past a long word)
 	constexpr uint32_t OFF_LONG = 2;
 	constexpr uint32_t OFF_COUNT = 2;
@@ -103,7 +103,7 @@ namespace
 
 	// The rule read literally: the window starting at dst - WINDOW_BEFORE, all GUARD at first, then long word by
 	// long word the destination a = dst + moved * k, rounded down to a multiple of 4 when roundDown, taking the
-	// source bytes 4k + b of the copy. With moved 2 and roundDown it is the console's #785 copy; with moved 4 it is
+	// source bytes 4k + b of the copy. With moved 2 and roundDown it is the console's #272 copy; with moved 4 it is
 	// an exact copy.
 	std::vector<uint8_t> expectedWindow(uint32_t dst, uint32_t count, uint32_t moved, bool roundDown)
 	{
@@ -201,7 +201,7 @@ namespace
 		return ok;
 	}
 
-	// #830's case: the same transfer, checking only the `count` bytes at dst, which must be the source's first bytes
+	// #281's case: the same transfer, checking only the `count` bytes at dst, which must be the source's first bytes
 	// (the pattern's SRC_FIRST + i). The bytes around them are left out: the console's row read only the asked address.
 	bool runAsked(const char* name, uint32_t src, uint32_t dst, uint32_t count, uint16_t ad)
 	{
@@ -240,7 +240,7 @@ int main()
 	char name[64];
 
 	// The measured configuration: level 2, indirect, D2AD 0101H, source in VDP2 VRAM, destination on a long-word
-	// boundary in work RAM-H (#785)
+	// boundary in work RAM-H (#272)
 	for (uint32_t n = 1; n <= MAX_COUNT; ++n)
 	{
 		std::snprintf(name, sizeof(name), "wramh_add2_count%u", n);
@@ -266,10 +266,10 @@ int main()
 			expectedWindow(VDP2_DST, n, WRITE_ADD_4, false));
 	}
 
-	// #830: the source and the destination 2 bytes past a long word, 2 bytes, the measured configuration otherwise
+	// #281: the source and the destination 2 bytes past a long word, 2 bytes, the measured configuration otherwise
 	runAsked("wramh_add2_dst2_count2", VDP2_SRC + OFF_LONG, WRAMH_DST + OFF_LONG, OFF_COUNT, AD_RA | AD_WA_2);
 
-	// The 13 rows of the console disc scu_dma_off 0.1.0 (Sebas's photo, 16-12-2026, #830): level 2, D2AD 0101H,
+	// The 13 rows of the console disc scu_dma_off 0.1.0 (Sebas's photo, 16-12-2026, #281): level 2, D2AD 0101H,
 	// VDP2 VRAM to work RAM-H, the 12 bytes from the destination's long word, A5H the guard
 	constexpr uint32_t MD_DIRECT_GO = 0x00000007;	// DxMD: bit 24 clear, direct mode, start factor 111B (p. 163)
 	constexpr uint32_t ROW_BYTES = 12;	// the console read 12 bytes from the destination's long word
@@ -355,7 +355,7 @@ int main()
 		}
 	}
 
-	std::printf("SCU DMA write add into work RAM-H (#785, #830): %u cases, %d failed\n",
+	std::printf("SCU DMA write add into work RAM-H (#272, #281): %u cases, %d failed\n",
 		static_cast<unsigned>(CASE_ROWS * MAX_COUNT + 1 + sizeof(offRows) / sizeof(offRows[0])), failures);
 	return failures == 0 ? 0 : 1;
 }

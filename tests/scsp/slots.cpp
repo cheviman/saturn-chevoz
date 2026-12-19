@@ -1,8 +1,8 @@
 /**
  *    Name:         slots.cpp
- *    Description:  The SCSP's slots against ST-077-R2, the SCSP manual (#277): each case names the page and table it
+ *    Description:  The SCSP's slots against ST-077-R2, the SCSP manual (#100): each case names the page and table it
  *                  checks. The envelope's EGHOLD, LPSLNK and key rate scaling beyond tests/scsp/envelope.cpp; the LFO;
- *                  FM; the data sources; TL and the mixer's send levels and pans; the interpolator (#174). The #277
+ *                  FM; the data sources; TL and the mixer's send levels and pans; the interpolator (#54). The #100
  *                  cases' first drafts came from the local worker against an exact spec and a check that built and ran
  *                  them; each was read and fixed here. The interpolator's were written without it.
  *    Version:      0.2.0
@@ -42,7 +42,7 @@ static constexpr int EG_LPSLNK_EARLY_CAP = 400000;
 // The cap for the past-DL case: decay 1 runs to 3FFH, which at D1R 0x1C is fast, but 100,000 is safe.
 static constexpr int EG_LPSLNK_PAST_DL_CAP = 100000;
 // The KRS cases: the expected samples per level for the release at RR 08H with KRS 8, OCT 7, FNS 200H, as the
-// console measured it (docs/decisions.md, 26-11-2026, #202: 73 samples a level).
+// console measured it (docs/decisions.md, 26-11-2026, cheviman/saturn-fullset#202: 73 samples a level).
 static constexpr double EG_KRS_EXPECTED = 73.0;
 // The number of level changes to record for the KRS period measurement (the test's own choice: 9 changes give 8
 // intervals, enough to average out the odd-rate step pattern).
@@ -2220,14 +2220,14 @@ static void run_level()
 
 } // namespace level_cases
 
-// ===== the interpolator: "primary interpolation" (p. 11, #174) =====
+// ===== the interpolator: "primary interpolation" (p. 11, #54) =====
 namespace interp_cases {
 
 // A slot's output is the line between the two samples around its phase, weighted by the phase's fraction (ST-077-R2
 // p. 11, "44.1KHz fixed, primary interpolation"; p. 56, OP4). Each case plays a known sample at a known rate with
 // SDIR 1 (the output is the data with no level, p. 72) and checks every output against the manual's linear rule,
 // computed here in floating point from the sample's own values: within one LSB, since the interpolator's rounding
-// is not published. The floor rule (the sample at the phase's integer part, the native before #174) is the control:
+// is not published. The floor rule (the sample at the phase's integer part, the native before #54) is the control:
 // the same outputs checked against it must miss by more than that, or the case could not tell the two apart.
 
 // The sample's length in samples, and LEA (the test's own choice: 64, the harness's default loop).
@@ -2239,7 +2239,7 @@ static constexpr int IP_MOD = 20001;
 static constexpr int IP_BIAS = 10000;
 // The 8-bit sample: the 16-bit one's high byte.
 static constexpr int IP_8BIT_SHIFT = 8;
-// The rates (p. 73: 2^OCT x (1024 + FNS) / 1024): OCT -1 (FH) with FNS 512 is 0.75, with FNS 256 0.625: #106's
+// The rates (p. 73: 2^OCT x (1024 + FNS) / 1024): OCT -1 (FH) with FNS 512 is 0.75, with FNS 256 0.625: cheviman/saturn-fullset#106's
 // two plays (sdk/tests/sound_analysis.py's STEP16 and STEP8). Their fractions are multiples of 1/4 and 1/8, which
 // the phase counter's 10-bit fraction holds exactly.
 static constexpr int IP_OCT_DOWN = 0xF;

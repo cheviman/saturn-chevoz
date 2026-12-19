@@ -1,6 +1,6 @@
 /**
  *    Name:         scsp_harness.h
- *    Description:  What the SCSP's tests share (#277): a bus with its engine, register writes as the CPUs make them,
+ *    Description:  What the SCSP's tests share (#100): a bus with its engine, register writes as the CPUs make them,
  *                  sound RAM fills, a slot set up and keyed, and the PASS/FAIL report.
  *    Version:      0.1.0
  *    Created:      28-11-2026

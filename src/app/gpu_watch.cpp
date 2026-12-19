@@ -1,6 +1,6 @@
 /**
  *    Name:         gpu_watch.cpp
- *    Description:  Whether chevoz's GPU device was lost (#887), asked of the Direct3D 12 device SDL_GPU made, before a
+ *    Description:  Whether chevoz's GPU device was lost (#293), asked of the Direct3D 12 device SDL_GPU made, before a
  *                  frame is drawn: SDL 3.4.20 has no such query and crashes drawing on a lost device.
  *    Version:      0.1.1
  *    Created:      18-12-2026
@@ -135,7 +135,7 @@ namespace app
 				result = factory->EnumAdapters1(WATCH_ADAPTER_INDEX, &adapter);
 		}
 		// The first adapter, or Direct3D 12's software one (WARP) when SDL named that: chevoz's SDL patch takes it on
-		// request (third_party/patches/SDL, #887).
+		// request (third_party/patches/SDL, #293).
 		std::string name = SUCCEEDED(result) ? adapterName(adapter, result) : std::string();
 		if(SUCCEEDED(result) && (sdlName == nullptr || name != sdlName))
 		{
@@ -195,7 +195,7 @@ namespace app
 	bool GpuWatch::lost(std::string& reason) const
 	{
 		if(d3d12Device == nullptr) return false;
-		// S_OK while the device works; the removal's reason after (DXGI_ERROR_DEVICE_HUNG in the Sandbox, #887).
+		// S_OK while the device works; the removal's reason after (DXGI_ERROR_DEVICE_HUNG in the Sandbox, #293).
 		const HRESULT result = static_cast<ID3D12Device*>(d3d12Device)->GetDeviceRemovedReason();
 		if(SUCCEEDED(result)) return false;
 		reason = "Direct3D 12: " + hresultText(result);

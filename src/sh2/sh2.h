@@ -1,13 +1,13 @@
 /**
  *    Name:         sh2.h
  *    Description:  The Hitachi SH-2 (SH7604), master or slave: the interpreter, the on-chip
- *                  modules (DIVU, DMAC, FRT, WDT, SCI, BSC, INTC, UBC) and the cache, instructions and data (#116).
+ *                  modules (DIVU, DMAC, FRT, WDT, SCI, BSC, INTC, UBC) and the cache, instructions and data (#22).
  *                  A line-for-line port of htmlsaturn's sh2.js: the comments there carry the
  *                  hardware facts and are kept in sh2.cpp. The user break controller is not in
- *                  sh2.js: it is written from section 6 of the SH7604 hardware manual (#213).
+ *                  sh2.js: it is written from section 6 of the SH7604 hardware manual (#67).
  *    Version:      0.1.19
  *    Created:      16-11-2026
- *    Modified:     16-12-2026 (0.1.18: #447, accessHook; 0.1.19: #822, interruptWaiting)
+ *    Modified:     16-12-2026 (0.1.18: #164, accessHook; 0.1.19: #280, interruptWaiting)
  *    Author:       Sebastian Toyos
  */
 #pragma once
@@ -26,7 +26,7 @@
 namespace saturn
 {
 
-class StateIo;   // machine/state_io.h: the save state's walk (#264)
+class StateIo;   // machine/state_io.h: the save state's walk (#91)
 
 enum class LogLevel
 {
@@ -38,7 +38,7 @@ enum class LogLevel
 class Sh2
 {
 public:
-	// The save state's walk (#264): every member that changes while the machine runs, saved and loaded in one order.
+	// The save state's walk (#91): every member that changes while the machine runs, saved and loaded in one order.
 	void serialize(StateIo& s);
 	Sh2(Bus& bus, const char* name);
 	~Sh2();   // writes the counts of the folded warnings still pending (warnFlush)
@@ -46,7 +46,7 @@ public:
 	// --- Execution ---
 	int32_t step();
 
-	// --- step() in its three parts, for a translated instruction (sh2-block.h, #56): it runs them with its handler
+	// --- step() in its three parts, for a translated instruction (sh2-block.h, cheviman/saturn-recomp#4): it runs them with its handler
 	// between, where step() runs execute() ---
 	struct StepFrame
 	{
@@ -69,7 +69,7 @@ public:
 	void inputCapture();
 
 	// --- Memory as the CPU sees it (on-chip registers, cache data array, then the bus) ---
-	// The debugging core's watchpoints (#447): every data access the six calls below make, before it is made, with
+	// The debugging core's watchpoints (#164): every data access the six calls below make, before it is made, with
 	// the address as the CPU gives it, its size in bytes and, for a write, the value. A fetch is not one (readInstr).
 	// Null when nobody watches; one for both CPUs (`c` tells them apart), so it outlives a SYSRES's new Sh2s. It
 	// observes: it mustn't touch the CPU or the bus.
@@ -84,7 +84,7 @@ public:
 	void invalidateFetch();
 
 	// --- The instructions, one handler each (sh2-ops.def, defined in sh2-ops.h): execute() and the code the
-	// translator emits (#56) call them, so the two are one model of the CPU ---
+	// translator emits (cheviman/saturn-recomp#4) call them, so the two are one model of the CPU ---
 #define SH2_OP(handler, code, states, mnemonic) void handler(uint16_t op);
 #include "sh2/sh2-ops.def"
 #undef SH2_OP
@@ -115,21 +115,21 @@ public:
 
 	//? JS numbers don't wrap: 64 bits here so a long run can't overflow where the JS wouldn't.
 	int64_t cycles;
-	// The bus's hold on this CPU (#117), in hundredths of a cycle. busWait: the instruction running's, from its
+	// The bus's hold on this CPU (#23), in hundredths of a cycle. busWait: the instruction running's, from its
 	// accesses that reach the bus by the bus's table (Bus::waits); _stepEnd charges the whole cycles with the
 	// instruction's states and carries the rest (busCarry). busFree: when the external bus lets go of this CPU's last
 	// write, on the scale cycles * 100; a read or a fetch before then waits for it.
 	uint32_t busWait = 0;
 	uint32_t busCarry = 0;
 	int64_t busFree = 0;
-	// The bus state controller's write buffer, one level (SH7604 manual 7.11.2, p. 211, #325): when it is free for
+	// The bus state controller's write buffer, one level (SH7604 manual 7.11.2, p. 211, #125): when it is free for
 	// the next write, on busFree's scale: as the bus starts an SDRAM write, as any other write ends (_busWaitAdd).
 	int64_t writeBufFree = 0;
-	// The other SH-2 on the same bus (#117): what this CPU held the bus for in the segment running (busHeld, its
+	// The other SH-2 on the same bus (#23): what this CPU held the bus for in the segment running (busHeld, its
 	// accesses busCount) and in the last one (the *Last pair), and the wait each of its own accesses takes for the
 	// other's (busContention), set by busSegmentBegin from the other's last segment. A slave's read also pays the
 	// bus request (busArbitration), part of which it makes while the master holds the bus, and so does a fetch of its
-	// that reaches the bus (busFetchArbitration, #323).
+	// that reaches the bus (busFetchArbitration, #124).
 	uint64_t busHeld = 0;
 	uint32_t busCount = 0;
 	uint64_t busHeldLast = 0;
@@ -137,7 +137,7 @@ public:
 	uint32_t busContention = 0;
 	uint32_t busArbitration = 0;
 	uint32_t busFetchArbitration = 0;
-	// The system clock less this CPU's cycles (#228), set as each segment starts: an access's time on the clock
+	// The system clock less this CPU's cycles (#76), set as each segment starts: an access's time on the clock
 	// the beam runs on is cycles + busClock, which a chip that grants its accesses by slots needs (Bus::slotWait).
 	int64_t busClock = 0;
 	// clock: the system cycle this CPU stands at as its segment starts (the segment's start plus what it already
@@ -150,7 +150,7 @@ public:
 
 	// --- Idle-loop detection ---
 	bool idle;
-	// --events (#134): print each interrupt this CPU takes, with the PC it leaves and its cycles
+	// --events (#29): print each interrupt this CPU takes, with the PC it leaves and its cycles
 	bool traceEvents = false;
 	int32_t idleBackPC;
 	bool writeOnWrap;
@@ -162,7 +162,7 @@ public:
 	std::array<int32_t, 16> histPc;
 	int32_t histIdx;
 
-	// --- Exceptions of a program's error (#72): SH7604 hardware manual, section 4 ---
+	// --- Exceptions of a program's error (#16): SH7604 hardware manual, section 4 ---
 	// What an alert does before the exception is taken (docs/debug-contract.md, section 5.1): Off says
 	// nothing, Log writes the dump to stderr and takes it, Stop writes the dump and halts the CPU instead
 	// of taking it. Off and Log leave the machine as the console leaves it.
@@ -175,9 +175,9 @@ public:
 	Alert alertIllegal = Alert::Log;        // illegal-opcode: undefined code (vectors 4 and 6)
 	Alert alertAddressError = Alert::Log;   // address-error: table 4.6 (vectors 9 and 10)
 	bool aeCpu;       // a CPU address error waits to be taken (vector 9)
-	uint32_t aeLate;  // the instructions that still complete before it is taken (#162, _aeLate)
-	uint32_t aePc;    // the address of the instruction whose access raised the waiting one (#364, _addressError)
-	bool aeNext;      // the next instruction's data access makes it wait one more (#364, _aeNextAccess)
+	uint32_t aeLate;  // the instructions that still complete before it is taken (#44, _aeLate)
+	uint32_t aePc;    // the address of the instruction whose access raised the waiting one (cheviman/saturn-fullset#364, _addressError)
+	bool aeNext;      // the next instruction's data access makes it wait one more (cheviman/saturn-fullset#364, _aeNextAccess)
 	bool executing;   // an instruction is running (step's execute): its accesses' errors come late
 	bool aeDma;       // a DMAC address error waits for it (vector 10)
 	bool aeMuted;     // an address error's own exception is stacking: none is accepted (4.8.3, p. 77)
@@ -186,7 +186,7 @@ public:
 
 	// --- Interrupts ---
 	// Who asks for an interrupt, in the default priority of table 5.4 (SH7604 hardware manual, pp. 87-88), which
-	// orders the requests of one level: the user break, an external (IRL) request, then the on-chip modules' (#268).
+	// orders the requests of one level: the user break, an external (IRL) request, then the on-chip modules' (#94).
 	enum IrqSource : int32_t
 	{
 		IRQ_BREAK = 0,
@@ -206,7 +206,7 @@ public:
 		IRQ_SOURCES
 	};
 	// An entry of the queue. An external request leaves it when the CPU takes it; an on-chip module's is its line,
-	// held while the module's flag and enable bit are 1 and taken again after RTE while it holds (#268).
+	// held while the module's flag and enable bit are 1 and taken again after RTE while it holds (#94).
 	struct Irq
 	{
 		int32_t level;
@@ -216,7 +216,7 @@ public:
 	std::vector<Irq> irqPending;
 	int32_t irqLevelMax;
 	// An LDC, STC, LDS or STS just ran, in line or in a delay slot, so no interrupt is accepted at the next
-	// boundary (SH7604 hardware manual 4.6.2 and table 4.10, p. 75; #413). _stepBegin takes it.
+	// boundary (SH7604 hardware manual 4.6.2 and table 4.10, p. 75; #149). _stepBegin takes it.
 	bool irqHold = false;
 	void holdInterrupts() { irqHold = true; }
 
@@ -226,12 +226,12 @@ public:
 	std::array<uint8_t, 64> cacheLru;        // each entry's six bits of LRU information (8.4.5, p. 222)
 	bool cacheOn;                            // CCR's CE as the last write to CCR landed
 	uint8_t cacheCcr;                        // CCR as it landed: W1-W0, TW, OD, ID, CE
-	uint32_t ccrDelay = 0;                   // at most the instructions left before a CCR write lands (#242, #422); 0: none pending
-	uint32_t ccrLong = 0;                    // the longword of the last fetch since a CCR write waits (#422)
-	uint32_t ccrHits = 0;                    // the cache hits of another longword since that write (#422)
+	uint32_t ccrDelay = 0;                   // at most the instructions left before a CCR write lands (cheviman/saturn-fullset#242, #154); 0: none pending
+	uint32_t ccrLong = 0;                    // the longword of the last fetch since a CCR write waits (#154)
+	uint32_t ccrHits = 0;                    // the cache hits of another longword since that write (#154)
 	bool cacheThroughRead = false;           // TAS.B's read: cache-through whatever its partition (8.4.4, p. 221)
 	int32_t icLastLine;                      // the fetch shortcut: the last line a fetch hit (addr >> 4), -1 for none
-	// #227: what the last instructions' accesses owe a fetch three on (8 bits each, the last one fetched before
+	// #75: what the last instructions' accesses owe a fetch three on (8 bits each, the last one fetched before
 	// lowest) and the running one's, in hundredths of a cycle, and the last fetch's address (a sequential fetch
 	// follows it by 2).
 	uint32_t cacheOwedHistory = 0;
@@ -255,24 +255,24 @@ public:
 	{
 		uint32_t sar[2], dar[2], tcr[2], chcr[2], vcrdma[2], drcr[2];
 		uint32_t dmaor;
-		bool teRead[2];      // CHCR's TE read while it was 1: a 0 written to it now clears it (9.2.4, p. 240; #360)
-		uint8_t dmaorRead;   // DMAOR's AE and NMIF read while they were 1: the same rule (table 9.2, p. 235; #360)
+		bool teRead[2];      // CHCR's TE read while it was 1: a 0 written to it now clears it (9.2.4, p. 240; #140)
+		uint8_t dmaorRead;   // DMAOR's AE and NMIF read while they were 1: the same rule (table 9.2, p. 235; #140)
 	} dmac;
 	struct Frt
 	{
 		uint32_t ocra, ocrb, remainder, shift, period;
 		bool active;
-		uint8_t flagsRead;   // FTCSR's flags read while they were 1: a 0 written to one of these clears it (#327)
-		uint8_t temp;        // TEMP, the 8-bit register FRC's, OCRA's, OCRB's and FICR's bytes go through (11.3, p. 304; #313)
+		uint8_t flagsRead;   // FTCSR's flags read while they were 1: a 0 written to one of these clears it (cheviman/saturn-fullset#327)
+		uint8_t temp;        // TEMP, the 8-bit register FRC's, OCRA's, OCRB's and FICR's bytes go through (11.3, p. 304; #120)
 	} frt;
 	struct Wdt
 	{
 		uint32_t remainder, shift, period;
 		bool active;
-		bool ovfRead;    // WTCSR's OVF read while it was 1: a 0 written to it now clears it (12.2.2, p. 322; #360)
-		bool wovfRead;   // RSTCSR's WOVF read while it was 1: H'A500 now clears it (12.2.3, p. 324; #360)
+		bool ovfRead;    // WTCSR's OVF read while it was 1: a 0 written to it now clears it (12.2.2, p. 322; #140)
+		bool wovfRead;   // RSTCSR's WOVF read while it was 1: H'A500 now clears it (12.2.3, p. 324; #140)
 	} wdt;
-	// The bus state controller's refresh timer (#229, SH7604 hardware manual 7.2.5-7.2.7, pp. 146-148): RTCSR,
+	// The bus state controller's refresh timer (#77, SH7604 hardware manual 7.2.5-7.2.7, pp. 146-148): RTCSR,
 	// RTCNT and RTCOR live in internalRegs; this is the prescaler, cached from RTCSR's CKS2-CKS0 as the FRT's.
 	struct Rtc
 	{
@@ -284,17 +284,17 @@ public:
 	{
 		int64_t tsrUntil;
 		int64_t cyclesChar;
-		uint8_t tsr;   // the character in TSR, taken from TDR when it was loaded (#149)
-		uint8_t flagsRead;   // SSR's TDRE, RDRF, ORER, FER and PER read while they were 1: a 0 clears them (13.2.7; #360)
+		uint8_t tsr;   // the character in TSR, taken from TDR when it was loaded (#31)
+		uint8_t flagsRead;   // SSR's TDRE, RDRF, ORER, FER and PER read while they were 1: a 0 clears them (13.2.7; #140)
 	} sci;
-	// --sci-out (#149): called with each character the SCI finished shifting out of TxD and the cycle of
+	// --sci-out (#31): called with each character the SCI finished shifting out of TxD and the cycle of
 	// this CPU's counter at which its last stop bit ended. Empty: nothing is called. It survives reset().
 	// It only records: it is called in the middle of _sciPutToDay, so it must not touch the CPU's registers.
 	std::function<void(const Sh2& cpu, int64_t cycle, uint8_t byte)> sciOut;
 	// Gives sciOut the characters that have finished by this CPU's cycle, each one once, and changes nothing the
-	// CPU or its save state has (#367): the next step takes their end, as it does without sciOut.
+	// CPU or its save state has (#144): the next step takes their end, as it does without sciOut.
 	void sciFlush();
-	// The debugging core's reads of the CPU's own areas (#449): whether `addr` is the cache's address or data array or
+	// The debugging core's reads of the CPU's own areas (#166): whether `addr` is the cache's address or data array or
 	// an on-chip register, and the byte a program's read of it would give, with nothing changed. `temp` is TEMP (11.3)
 	// along a run of bytes: start it from frt.temp.
 	bool peekable(uint32_t addr) const;
@@ -304,7 +304,7 @@ public:
 	uint8_t sciFlushed = 0;
 	std::array<uint8_t, 0x200> internalRegs;
 
-	// --- User break controller (#213): SH7604 hardware manual, section 6 (pp. 107-127) ---
+	// --- User break controller (#67): SH7604 hardware manual, section 6 (pp. 107-127) ---
 	// The registers stay in internalRegs, where the program reads them back; these are the same values put
 	// together when one is written (_ubcRecalc), and what a bus cycle is compared against (_ubcCycle).
 	struct Ubc
@@ -322,13 +322,13 @@ public:
 		bool seqA;              // sequential condition: channel A matched in an earlier bus cycle (6.3.7 item 2)
 	} ubc;
 
-	// --- Folded warnings (#196) ---
+	// --- Folded warnings (#59) ---
 	// A program in an exception loop meets the same undefined code at the same PC every few instructions,
-	// and each alert's dump is 8 lines: cJSON's misc_tests (#194) wrote without limit until a run of 3,000
+	// and each alert's dump is 8 lines: cJSON's misc_tests (cheviman/saturn-fullset#194) wrote without limit until a run of 3,000
 	// frames was stopped at 11 GB. So a warning whose head and PC were already written is counted instead of
 	// written again, and its count is written when a warning not seen before is (the program moved on), at
 	// the end of the run (the front end calls warnFlush) and when this CPU goes away (the destructor).
-	// What is written is bounded (#318): a crashed program can meet a different head on every instruction
+	// What is written is bounded (#122): a crashed program can meet a different head on every instruction
 	// (a misaligned stack pointer: an address error 16 bytes lower each time), which no fold of equal heads
 	// catches: 4.6 MB of log a frame, and a runner that captured it took longer for every frame (106 ms to
 	// 588 ms in 400 frames, 2.2 GB). So at one PC and for one kind of alert only the first WARN_FAMILY_MAX
@@ -353,7 +353,7 @@ private:
 	uint64_t warnUnkept = 0;                              // new heads past WARN_FOLD_MAX, since the last flush
 	bool warnFullSaid = false;                            // that new heads are no longer written has been said
 
-	// The heads of one kind of alert at one PC (#318): `kind` is the caller's literal, as WarnLast's.
+	// The heads of one kind of alert at one PC (#122): `kind` is the caller's literal, as WarnLast's.
 	struct WarnFamily
 	{
 		std::string head;     // the first one written, which names the family in its count
@@ -366,7 +366,7 @@ private:
 	bool _warnCapped(const char* kind);
 	void _warnInFamily(const char* kind, const std::string& head, size_t keptBefore);
 
-	// The last alert counted (#219). A program in an exception loop raises the same alert at the same PC tens of
+	// The last alert counted (#71). A program in an exception loop raises the same alert at the same PC tens of
 	// millions of times (cJSON's misc_tests on the default stack: 121 million instruction fetch address errors in
 	// 3,000 frames), and formatting its head and its key each time to find it folded was most of the run's time
 	// (the profile is in docs/decisions.md). An alert whose fields and PC are the last one's is counted at once in

@@ -1,14 +1,14 @@
 /**
  *    Name:         sci.cpp
- *    Description:  The native SH-2's SCI transmitter (#149): drives the CPU's SCI registers (SMR,
+ *    Description:  The native SH-2's SCI transmitter (#31): drives the CPU's SCI registers (SMR,
  *                  BRR, SCR, TDR, SSR) at chosen cycles, as a program would, and checks each character
  *                  that leaves TxD and its cycle against the SH7604 hardware manual's bit-rate formula,
  *                  worked out here and not read from the emulator. The first draft was the local
- *                  worker's, reviewed. The transmitter's interrupts (#351): TXI and TEI asked for and
+ *                  worker's, reviewed. The transmitter's interrupts (#138): TXI and TEI asked for and
  *                  withdrawn as the manual says, each at its cycle, also with the CPU asleep. --sci-out's flush
  *                  between frames writes the same characters and changes nothing of the CPU, and TXI and TEI with
- *                  one vector each keep their own request (#367). A request is a level held while
- *                  its flag and enable bit are 1 (#268, 5.2.5): the one the CPU takes stays asked for.
+ *                  one vector each keep their own request (#144). A request is a level held while
+ *                  its flag and enable bit are 1 (#94, 5.2.5): the one the CPU takes stays asked for.
  *    Version:      0.3.1
  *    Created:      22-11-2026
  *    Modified:     02-12-2026
@@ -81,7 +81,7 @@ constexpr uint8_t SCR_TIE = 0x80;
 constexpr uint8_t SCR_TE = 0x20;
 constexpr uint8_t SCR_TEIE = 0x04;
 
-// The interrupt controller (#351): IPRB's bits 15-12 are the SCI's level (5.3.2, p. 90), VCRB's bits 14-8
+// The interrupt controller (#138): IPRB's bits 15-12 are the SCI's level (5.3.2, p. 90), VCRB's bits 14-8
 // TXI's vector and its bits 6-0 TEI's (5.3.5, pp. 92-93).
 constexpr uint32_t IPRB = 0xFFFFFE60;
 constexpr uint32_t VCRB = 0xFFFFFE64;
@@ -99,7 +99,7 @@ constexpr uint32_t STACK_TOP = 0x8000;
 constexpr uint16_t OP_NOP = 0x0009;
 constexpr int32_t DRY_MAX = 1000000;        // far longer than a character, so its end stops the jump
 
-// The FRT's overflow interrupt (#367): TIER's OVIE (11.2.4), TCR's CKS at phi/8 (11.2.6) and FRC (table 11.2,
+// The FRT's overflow interrupt (#144): TIER's OVIE (11.2.4), TCR's CKS at phi/8 (11.2.6) and FRC (table 11.2,
 // p. 297); its level is IPRB's bits 11-8 (5.3.2, p. 90) and its vector VCRD's bits 14-8.
 constexpr uint32_t TIER = 0xFFFFFE10;
 constexpr uint32_t FRC_H = 0xFFFFFE12;
@@ -225,7 +225,7 @@ void interruptSetup(saturn::Sh2& cpu, FlatBus& bus, uint8_t scr)
 	cpu.writeByte(SCR, scr);
 }
 
-// The CPU's whole save state (#264).
+// The CPU's whole save state (#91).
 std::vector<uint8_t> stateOf(saturn::Sh2& cpu)
 {
 	saturn::StateIo out;
@@ -257,7 +257,7 @@ void sendChar(saturn::Sh2& cpu, uint8_t byte)
 	cpu.writeByte(SSR, cpu.readByte(SSR) & ~SSR_TDRE);   // clear TDRE: read SSR, write it back with TDRE at 0
 }
 
-// The end of a frame at cycle `end` (#367): a character that started at `start`, with TEIE set, and an FRT one
+// The end of a frame at cycle `end` (#144): a character that started at `start`, with TEIE set, and an FRT one
 // cycle before it overflows with OVIE set, both at SCI_LEVEL and masked. `out` is --sci-out.
 struct FrameEnd
 {
@@ -672,7 +672,7 @@ int main()
 			ok("slave_name");
 	}
 
-	// 11. The transmitter's interrupts (#351).
+	// 11. The transmitter's interrupts (#138).
 	{
 		constexpr int64_t T = 1000;
 		const int64_t C = cyclesPerChar(0x00, BRR_9600);
@@ -714,7 +714,7 @@ int main()
 
 		// With TSR free, TDRE's clear loads TDR at once and sets TDRE again: another request, though TDRE is 1
 		// both before and after the program's write. The first one, TIE's, is taken by the CPU, and stays asked for:
-		// the request is a level held while TDRE and TIE are 1 (5.2.5, p. 86; #268).
+		// the request is a level held while TDRE and TIE are 1 (5.2.5, p. 86; #94).
 		{
 			saturn::Sh2 cpu(bus, "master");
 			interruptSetup(cpu, bus, SCR_TE | SCR_TIE);
@@ -770,7 +770,7 @@ int main()
 		}
 	}
 
-	// 12. --sci-out's flush between frames (#367) gives the characters that ended and changes nothing of the CPU.
+	// 12. --sci-out's flush between frames (#144) gives the characters that ended and changes nothing of the CPU.
 	// The frame ends at the cycle the character does, and the next step's FRT count overflows, so TEI and OVI are
 	// asked for together at one level. A flush that asked for TEI itself put it first, and the CPU took it first.
 	{
@@ -807,7 +807,7 @@ int main()
 					last[k] = where;
 				}
 				// Masked, both wait; taken, the first one's level keeps the other waiting, and the one taken stays
-				// asked for while its flag and enable bit are 1 (#268).
+				// asked for while its flag and enable bit are 1 (#94).
 				if(without.cpu.irqPending.size() == 2u) bothAsked = true;
 				if(same && stateOf(with.cpu) != stateOf(without.cpu))
 				{
@@ -903,9 +903,9 @@ int main()
 		}
 	}
 
-	// 13. TXI and TEI with one vector, STXV equal to STEV in VCRB (#367): the interrupt controller receives each request
+	// 13. TXI and TEI with one vector, STXV equal to STEV in VCRB (#144): the interrupt controller receives each request
 	// individually (13.4, p. 380), so clearing one's enable bit leaves the other's request, and the
-	// queue holds two requests with one vector or two (#268). Two vectors are the control.
+	// queue holds two requests with one vector or two (#94). Two vectors are the control.
 	for(const bool shared : { true, false })
 	{
 		const int32_t tei = shared ? TXI_VECTOR : TEI_VECTOR;
@@ -919,7 +919,7 @@ int main()
 				(prefix + "_both_asked").c_str(), "queue " + queueOf(cpu));
 		};
 
-		// TIE cleared: TEI waits still, and is taken, and stays asked for while TEND and TEIE are 1 (#268).
+		// TIE cleared: TEI waits still, and is taken, and stays asked for while TEND and TEIE are 1 (#94).
 		{
 			saturn::Sh2 cpu(bus, "master");
 			askBoth(cpu);
@@ -955,7 +955,7 @@ int main()
 
 		// Both asked for at once: TXI goes first (table 5.4, p. 88, 1 against TEI's 0 in IPRB's bits 15-12; table
 		// 13.13). With one vector the program can't tell which it got. TEI's handler is apart, so the PC says which
-		// was taken: both stay asked for (#268).
+		// was taken: both stay asked for (#94).
 		if(!shared)
 		{
 			saturn::Sh2 cpu(bus, "master");

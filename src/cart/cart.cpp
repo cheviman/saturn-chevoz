@@ -53,8 +53,8 @@ const CartSpec CART_SPECS[10] =
 	// The type name goes by the USABLE size; in parentheses, what
 	// Yabause calls it (it names it by the chip's Mbit).
 	//? The sizes and the IDs of these four rows are not in the hardware manuals Sebas allows (cart.h,
-	//? #150): Yabause's and Mednafen's, which agree.
-	//? No row's cartridge code (ctg) is in them either: CART_CTG_UNMEASURED, the open emulators' 0 (cart.h, #156).
+	//? #32): Yabause's and Mednafen's, which agree.
+	//? No row's cartridge code (ctg) is in them either: CART_CTG_UNMEASURED, the open emulators' 0 (cart.h, #38).
 	{ nullptr, 0, 0, 0, nullptr, 0 }, // index 1 unused
 	{ "Backup RAM 512 KB (4 Mbit)", 0x21, CART_CTG_UNMEASURED, 0x100000, "backup", 0x0FFFFF },
 	{ "Backup RAM 1 MB (8 Mbit)", 0x22, CART_CTG_UNMEASURED, 0x200000, "backup", 0x1FFFFF },
@@ -80,7 +80,7 @@ Cartridge::Cartridge(int type)
 
 	this->name = spec.name;
 	this->id = spec.id;          // what readId() returns
-	this->ctg = spec.ctg;        // what INTBACK reports in OREG8 (#156)
+	this->ctg = spec.ctg;        // what INTBACK reports in OREG8 (#38)
 	this->kind = spec.kind ? spec.kind : "";       // "dram" | "backup" | "rom" | null
 	this->window = spec.win;       // window mask (backup only)
 
@@ -318,7 +318,7 @@ uint32_t Cartridge::_busOpen(int size) const
 // repeated over the whole first block (cart.h has its size for each cartridge) in the ODD bytes, with
 // the EVEN ones at 0xFF, and the rest of the area at even=0xFF / odd=0x00. It was ported from
 // FormatBackupRam (Yabause memory.c), which repeats it 4 times whatever the cartridge: 64 bytes, the
-// internal memory's block and not a cartridge's (#340). sdk/tests/save.py checks it byte for byte
+// internal memory's block and not a cartridge's (#132). sdk/tests/save.py checks it byte for byte
 // against the BIOS's own format.
 //? That format ran on blankBackup()'s zeros: whether it clears what an already used cartridge holds
 //? past the first block is not measured.
@@ -341,7 +341,7 @@ void Cartridge::formatBackup()
 	this->dirty = true;
 }
 
-// Leaves the backup cart as nothing has formatted it yet (chevoz_headless --unformatted, #150): the area
+// Leaves the backup cart as nothing has formatted it yet (chevoz_headless --unformatted, #32): the area
 // formatBackup() leaves empty, without the signature, so the BIOS finds no format and doing it is its own
 // work. The even bytes stay 0xFF, the open bus formatBackup() gives them.
 //? What a cart's memory holds before its first format is not in the manuals Sebas allows: 0x00 in the

@@ -2,7 +2,7 @@
  *    Name:         listing.cpp
  *    Description:  The native CD reader's directory listing against htmlsaturn's (the image and its listing come
  *                  from export-listing.mjs, which writes them only when cd.js lists the records the image was
- *                  built with): files of size 0 in the root and in a subdirectory stay in the listing (#67),
+ *                  built with): files of size 0 in the root and in a subdirectory stay in the listing (#14),
  *                  and the files with data, the subdirectory and the end of a sector's records are the control.
  *    Version:      0.1.0
  *    Created:      23-11-2026

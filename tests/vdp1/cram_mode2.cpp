@@ -1,13 +1,13 @@
 /**
  *    Name:         cram_mode2.cpp
- *    Description:  A palette sprite takes color RAM's colors as the VDP2 gives them (#316): in color RAM mode 2 the 8
+ *    Description:  A palette sprite takes color RAM's colors as the VDP2 gives them (#121): in color RAM mode 2 the 8
  *                  bits of each channel (ST-058-R2 3.4, p.42), in modes 0 and 1 the 5 bits with three 0 bits below
  *                  (the same page), alone and through the sprite's color calculation (p.234-235). The mode 0 case is
- *                  the control: it passes with the old 5-bit read too, the mode 2 ones don't. Since #294 the sprite
+ *                  the control: it passes with the old 5-bit read too, the mode 2 ones don't. Since #117 the sprite
  *                  is composed by the VDP2 among its images, over the back screen here (p.176).
  *    Version:      0.2.0
  *    Created:      02-12-2026
- *    Modified:     04-12-2026 (#294: composed through the VDP2; the ratio case with two equal 8-bit images is gone,
+ *    Modified:     04-12-2026 (#117: composed through the VDP2; the ratio case with two equal 8-bit images is gone,
  *                  the back screen has 5 bits a channel)
  *    Author:       Sebastian Toyos
  */

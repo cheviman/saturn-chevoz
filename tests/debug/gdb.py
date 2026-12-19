@@ -1,6 +1,6 @@
 """
  *    Name:         gdb.py
- *    Description:  chevoz_headless --gdb driven by the SDK toolchain's gdb in batch mode (#688): tests/debug/gdb/target.c
+ *    Description:  chevoz_headless --gdb driven by the SDK toolchain's gdb in batch mode (cheviman/saturn-fullset#688): tests/debug/gdb/target.c
  *                  built as a boot ROM with -g; gdb attaches, stops at a breakpoint in main, steps a C line, prints a
  *                  local and a global, sets a watchpoint on the write the program makes and stops on it, stops the slave
  *                  SH-2 in its job (started by the doorbell, as Janus's jobs are, so inside the master's write) three
@@ -12,7 +12,7 @@
  *                  BIOS: Janus's cpu-dual example, its slave's ten ICI jobs each stopped at and each write watched.
  *    Version:      0.2.0
  *    Created:      12-12-2026
- *    Modified:     13-12-2026 (#688: the slave's job started by the doorbell; the SDK program's session)
+ *    Modified:     13-12-2026 (cheviman/saturn-fullset#688: the slave's job started by the doorbell; the SDK program's session)
  *    Author:       Sebastian Toyos
 """
 
@@ -167,7 +167,7 @@ def marker_line(source, marker):
 
 # What the session does, the same for the program and its control: break in main, a C line stepped twice with the
 # local printed after each, the global, a write watchpoint and a breakpoint past the write, then the slave's job three
-# times (each started by a doorbell, inside the master's write: #688), a watchpoint on what the job writes, and back to
+# times (each started by a doorbell, inside the master's write: cheviman/saturn-fullset#688), a watchpoint on what the job writes, and back to
 # the master; with every point deleted, the run to RUN_TO and the machine's hashes.
 SESSION = [
 	"show architecture",
@@ -229,7 +229,7 @@ def raw_interrupt(port):
 
 # An SDK program on its disc through the BIOS (--bios, --sample): a Janus example whose slave runs ICI jobs, as
 # cpu-dual does (its _slave_entry, started by cpu_dual_slave_notify's doorbell, counts _slave_counter to SAMPLE_JOBS
-# and main waits for it). The BIOS reaches main at about frame 680 (#688's hand-over), so the end frame is past it.
+# and main waits for it). The BIOS reaches main at about frame 680 (cheviman/saturn-fullset#688's hand-over), so the end frame is past it.
 SAMPLE_JOBS = 10
 SAMPLE_RUN_TO = 900
 SAMPLE_ENTRY = "_slave_entry"
@@ -253,7 +253,7 @@ SAMPLE_PLAIN = ["monitor run-to %d" % SAMPLE_RUN_TO, "monitor hash", "monitor ru
 
 
 def sample_checks(options, work, failures):
-	"""The Done when's lines on an SDK program: the slave's ICI jobs are where #688's doorbell finding was."""
+	"""The Done when's lines on an SDK program: the slave's ICI jobs are where cheviman/saturn-fullset#688's doorbell finding was."""
 	extra = ["--disc", os.path.abspath(options.sample_disc)]
 
 	def session(name, commands):

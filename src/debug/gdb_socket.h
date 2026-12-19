@@ -1,6 +1,6 @@
 /**
  *    Name:         gdb_socket.h
- *    Description:  The TCP socket the gdb remote stub (#688) serves on: one listening socket and one client, with
+ *    Description:  The TCP socket the gdb remote stub (cheviman/saturn-fullset#688) serves on: one listening socket and one client, with
  *                  Winsock on Windows and BSD sockets on Linux and macOS behind the same calls.
  *    Version:      0.1.0
  *    Created:      12-12-2026

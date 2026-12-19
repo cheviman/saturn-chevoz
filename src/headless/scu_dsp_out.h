@@ -1,6 +1,6 @@
 /**
  *    Name:         scu_dsp_out.h
- *    Description:  The SCU DSP's face of the debugging contract in chevoz_headless (#49): its state as files, in
+ *    Description:  The SCU DSP's face of the debugging contract in chevoz_headless (cheviman/saturn-fullset#49): its state as files, in
  *                  --dump and at a breakpoint (--scu-dsp-break), and every command it executes, disassembled
  *                  (--scu-dsp-trace). The disassembly is satdsp's (tools/dsp/dsp_dis.c), so what a program's
  *                  author reads here is what they wrote.

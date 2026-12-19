@@ -1,10 +1,10 @@
 /**
  *    Name:         core_thread.cpp
- *    Description:  The machine's thread without a window, a game or a Sega BIOS (#264, #332): a disc made by the test
+ *    Description:  The machine's thread without a window, a game or a Sega BIOS (#91, #130): a disc made by the test
  *                  (test_discs.h) and a boot ROM whose program only loops. A state of an earlier frame, once loaded,
  *                  is handed over to the window, and so are the frames after it; a disc started after another hands
  *                  its frames over too; a save asked for as a game closes isn't made by the next game. A file that is
- *                  no disc is refused with the reason (#632).
+ *                  no disc is refused with the reason (#233).
  *    Version:      0.1.1
  *    Created:      29-11-2026
  *    Modified:     10-12-2026
@@ -101,7 +101,7 @@ int main(int argc, char** argv)
 	std::string error, message;
 	bool ok = false;
 
-	// A file that is neither a disc nor a folder (#632) is the window's error with the reason, not the folder's first
+	// A file that is neither a disc nor a folder (#233) is the window's error with the reason, not the folder's first
 	// image mounted: the BIOS and both discs are beside it. The first disc's start below is the control.
 	const std::string notDisc = (folder / "hello.elf").string();
 	testdiscs::writeText(notDisc, "\x7f" "ELF");

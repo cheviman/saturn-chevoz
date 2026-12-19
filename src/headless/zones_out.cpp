@@ -1,6 +1,6 @@
 /**
  *    Name:         zones_out.cpp
- *    Description:  chevoz_headless --zones <file> (#693): the program's profiling zones (Janus's <sys/profile.h>),
+ *    Description:  chevoz_headless --zones <file> (cheviman/saturn-fullset#693): the program's profiling zones (Janus's <sys/profile.h>),
  *                  each one's start and end cycle on the SH-2 that ran it, written as a Perfetto (Chrome trace JSON)
  *                  file with V-blank-in and the VDP1's drawings on the same timeline.
  *    Version:      0.1.0
@@ -172,8 +172,8 @@ void ZonesWriter::endFrame(int frame, int64_t frameStart, int64_t frameEnd, cons
 		+ std::to_string(ZONES_PID) + ",\"tid\":" + std::to_string(ZONES_TID_MASTER) + ",\"ts\":"
 		+ number(_us(frameStart, hz)) + ",\"args\":{\"frame\":" + std::to_string(frame) + "}}");
 	//? The VDP1's last drawing only, as it stands at the frame's end (Vdp1::drawStarted, drawEnded): a frame with two
-	//? drawings shows the second one, and a drawing cut by the change of frame buffers (drawEnded -1) none. #619's
-	//? per-function samples are not here either: they go on this timeline once #619 records them.
+	//? drawings shows the second one, and a drawing cut by the change of frame buffers (drawEnded -1) none. #229's
+	//? per-function samples are not here either: they go on this timeline once #229 records them.
 	if(vdp1.drawEnded >= 0 && vdp1.drawStarted >= 0 && vdp1.drawEnded >= vdp1.drawStarted && vdp1.drawStarted != this->_vdp1Seen)
 	{
 		this->_vdp1Seen = vdp1.drawStarted;

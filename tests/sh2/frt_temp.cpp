@@ -1,6 +1,6 @@
 /**
  *    Name:         frt_temp.cpp
- *    Description:  The SH-2 FRT's TEMP register (#313). FRC, OCRA, OCRB and FICR are 16 bits behind an 8-bit data bus,
+ *    Description:  The SH-2 FRT's TEMP register (#120). FRC, OCRA, OCRB and FICR are 16 bits behind an 8-bit data bus,
  *                  so the CPU reaches them through one 8-bit TEMP (SH7604 hardware manual 11.3, p. 304): reading the
  *                  upper byte of FRC or FICR copies the lower byte to TEMP and reading the lower byte gives TEMP;
  *                  writing the upper byte of FRC or OCR stores TEMP and writing the lower byte writes TEMP and it.

@@ -1,13 +1,13 @@
 /**
  *    Name:         scsp_sample_grain.cpp
- *    Description:  The SH-2s see the SCSP at sample grain (#515), through the whole machine: an SH-2 program, written
+ *    Description:  The SH-2s see the SCSP at sample grain (#201), through the whole machine: an SH-2 program, written
  *                  here from the SH7604 manual's code tables, stands for the BIOS and polls MCIPD; each time bit 10 is
  *                  set ("one interrupt each sample", ST-077-R2 p. 98, Table 4.38) it counts one and clears the bit
  *                  through MCIRE (p. 96). The loop is far shorter than a sample (609.39 cycles at 26.8741 MHz), so
  *                  on the console it counts every sample: sdk/tests/scsp_timers counted 1,024 in 1,024 samples
  *                  (06-12-2026, US console, SAROO). Here the count over ten fields is the chip's own count of samples.
  *                  The control: the segments cut at the scheduler's events only (scspSampleGrain false, the grain
- *                  before #515), where the chip steps the segment's 2-3 samples after the master ran it, and the
+ *                  before #201), where the chip steps the segment's 2-3 samples after the master ran it, and the
  *                  master counts one edge a segment, fewer than the samples.
  *    Version:      0.1.0
  *    Created:      07-12-2026

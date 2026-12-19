@@ -1,6 +1,6 @@
 /**
  *    Name:         log_file.cpp
- *    Description:  chevoz's log file (#264): what std::cerr and std::clog say lands in the file, line by line with
+ *    Description:  chevoz's log file (#91): what std::cerr and std::clog say lands in the file, line by line with
  *                  the time, still reaches the stream, survives two threads writing at once, and the run before's log
  *                  is kept as chevoz.previous.log.
  *    Version:      0.1.0

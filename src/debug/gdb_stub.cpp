@@ -1,6 +1,6 @@
 /**
  *    Name:         gdb_stub.cpp
- *    Description:  The gdb remote face of the debugging contract (#688): gdb's remote serial protocol (the GDB manual,
+ *    Description:  The gdb remote face of the debugging contract (cheviman/saturn-fullset#688): gdb's remote serial protocol (the GDB manual,
  *                  appendix E, "Remote Serial Protocol") on top of a debug::Session, the two SH-2s as threads 1 and 2.
  *    Version:      0.1.0
  *    Created:      12-12-2026
@@ -390,7 +390,7 @@ namespace debug
 			if(!parseHex(args, at, address) || at >= args.size() || args[at++] != ',' || !parseHex(args, at, length) || address > 0xFFFFFFFFu)
 				return error(E_ARGS);
 			if(length > MAX_MEMORY) length = MAX_MEMORY;
-			// The core's read changes nothing (#449), and the thread's SH-2 is the one whose own areas it reads.
+			// The core's read changes nothing (#166), and the thread's SH-2 is the one whose own areas it reads.
 			try
 			{
 				const Cpu cpu = registerThread_ == GDB_THREAD_SLAVE ? Cpu::Slave : Cpu::Master;

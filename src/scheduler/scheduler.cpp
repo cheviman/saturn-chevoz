@@ -3,7 +3,7 @@
  *    Description:  Ported from htmlsaturn (comments kept).
  *    Version:      0.1.6
  *    Created:      17-11-2026
- *    Modified:     18-12-2026 (#899: V-Blank-OUT's interrupt in the blank's last line), 12-12-2026 (#554: EV_VDP1_CHANGE)
+ *    Modified:     18-12-2026 (#297: V-Blank-OUT's interrupt in the blank's last line), 12-12-2026 (#212: EV_VDP1_CHANGE)
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -48,7 +48,7 @@ void Scheduler::connectCpu(Sh2* cpu)
 	this->cpuBase = cpu ? static_cast<int64_t>(cpu->cycles) : 0;
 }
 
-// `ahead`: the cycles of this segment the CPU already ran, past the last one's end (#197), so its progress is
+// `ahead`: the cycles of this segment the CPU already ran, past the last one's end (#60), so its progress is
 // counted from where the segment starts and not from where the CPU stands.
 void Scheduler::markSegment(int64_t ahead)
 {
@@ -116,9 +116,9 @@ void Scheduler::bootFrame(int64_t cyclesPerFrame, int32_t lines, int32_t linesVi
 	this->scheduleIn(EV_HBLANK_IN, this->cycle);
 	// VBlank-OUT falls when the retrace lines end and the display comes back.
 	this->scheduleIn(EV_VBLANK_OUT, this->cycleOfLine(lines - linesVisible));
-	// Its interrupt comes before it, in the blank's last line (#899). On the console Janus's V-Blank-OUT callback read
-	// VCNT 511, that line (#604's 3-604 fieldsctl, 12-12-2026), and the native runs 457 cycles from the interrupt to
-	// that read; FBCR written on that line is still that blank's change (vdp1_change, #554). Raised with line 0, as
+	// Its interrupt comes before it, in the blank's last line (#297). On the console Janus's V-Blank-OUT callback read
+	// VCNT 511, that line (cheviman/saturn-fullset#604's 3-604 fieldsctl, 12-12-2026), and the native runs 457 cycles from the interrupt to
+	// that read; FBCR written on that line is still that blank's change (vdp1_change, #212). Raised with line 0, as
 	// before, the handler's FBCR was a field late: Sega Rally writes FCM and FCT 210 cycles after the interrupt.
 	//? Where in the line isn't measured, only that it is 457 cycles to a line before line 0: the line's start is taken.
 	this->scheduleIn(EV_VBLANK_OUT_IRQ, this->cycleOfLine(lines - linesVisible - 1));

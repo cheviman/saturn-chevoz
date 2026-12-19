@@ -1,6 +1,6 @@
 /**
  *    Name:         ftcsr.cpp
- *    Description:  The SH-2 FRT's status flags, ICF, OCFA, OCFB and OVF of FTCSR (#327): a 0 clears a flag only after
+ *    Description:  The SH-2 FRT's status flags, ICF, OCFA, OCFB and OVF of FTCSR (cheviman/saturn-fullset#327): a 0 clears a flag only after
  *                  it was read while it was 1, a 1 leaves it as it was, and no write raises one (SH7604 hardware
  *                  manual 11.2.5, pp. 300-301). So a flag raised between a program's read of FTCSR and its write of
  *                  what it read stays up: the notification of one SH-2 to the other (ICF) during an FTCSR &= ~OVF. And
@@ -124,7 +124,7 @@ int main()
 		r.cpu.writeByte(FTCSR, 0);
 		check("read_at_0_does_not_clear", r.cpu.readByte(FTCSR), ICF);
 	}
-	// #327: FTCSR &= ~OVF, as Janus's overflow handler does, with the other SH-2's notification between the read and
+	// cheviman/saturn-fullset#327: FTCSR &= ~OVF, as Janus's overflow handler does, with the other SH-2's notification between the read and
 	// the write. OVF is cleared, the notification is not
 	{
 		Rig r;

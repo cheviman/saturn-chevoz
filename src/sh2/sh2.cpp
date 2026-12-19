@@ -1,10 +1,10 @@
 /**
  *    Name:         sh2.cpp
  *    Description:  The SH-2, ported line for line from htmlsaturn's sh2.js (comments kept). Its instructions'
- *                  code is in sh2-ops.h, one handler each, which execute() dispatches to (#56).
+ *                  code is in sh2-ops.h, one handler each, which execute() dispatches to (cheviman/saturn-recomp#4).
  *    Version:      0.2.20
  *    Created:      16-11-2026
- *    Modified:     16-12-2026 (0.2.19: #447, accessHook; 0.2.20: #822, interruptWaiting)
+ *    Modified:     16-12-2026 (0.2.19: #164, accessHook; 0.2.20: #280, interruptWaiting)
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2-ops.h"
@@ -54,25 +54,25 @@ static const std::array<uint8_t, 65536> SH2_CYCLES = []()
 	return t;
 }();
 
-// ---------- Exceptions of a program's error (#72) ----------
+// ---------- Exceptions of a program's error (#16) ----------
 // SH7604 hardware manual, section 4. Vector numbers: table 4.3 (p. 67).
 #define VEC_GENERAL_ILLEGAL	4	// undefined code outside a delay slot (4.5.4, p. 75)
 #define VEC_SLOT_ILLEGAL	6	// undefined code, or an instruction that rewrites the PC, in a delay slot (4.5.3, p. 74)
 #define VEC_CPU_ADDRESS_ERROR	9	// table 4.6 (p. 71), the CPU as bus master
 #define VEC_DMA_ADDRESS_ERROR	10	// table 4.6, the DMAC as bus master
-// What the slave's bus request adds to each of its reads, in hundredths of a cycle (#117): 11.51 less the master's
+// What the slave's bus request adds to each of its reads, in hundredths of a cycle (#23): 11.51 less the master's
 // 8.30 for a read of high work RAM, on the console (sdk/tests/bus_timing, docs/decisions.md).
 #define SH2_SLAVE_BUS_REQUEST	321
-// And to each of its instruction fetches that reach the bus (#323): the slave's NOPs from the cache-through partition
+// And to each of its instruction fetches that reach the bus (#124): the slave's NOPs from the cache-through partition
 // cost 11.05 cycles a NOP on the console against the master's 6.38 (sdk/tests/bus_timing 0.2.0, S_NOPS_CT and
 // NOPS_CT): (11.05 - 6.38) * 8 cycles over the 11 fetches of the kernel's iteration, 3.40 a fetch.
 #define SH2_SLAVE_FETCH_REQUEST	340
 // A longword write to the associative purge partition costs 1.50 a write on the console from the cache and 6.89 from
-// the cache-through partition against its NOPs' 6.38 (#323, bus_timing's PURGE_WL and PURGE_WL_CT): the half cycle is
-// #227's, the fetch three instructions after meeting the purge in the cache, which readInstr charges a fetch from the
-// bus too. No charge of the purge's own (#323's SH2_PURGE_WRITE joined #227's rule in the merge of 30-11-2026).
+// the cache-through partition against its NOPs' 6.38 (#124, bus_timing's PURGE_WL and PURGE_WL_CT): the half cycle is
+// #75's, the fetch three instructions after meeting the purge in the cache, which readInstr charges a fetch from the
+// bus too. No charge of the purge's own (#124's SH2_PURGE_WRITE joined #75's rule in the merge of 30-11-2026).
 
-// ---------- User break controller (#213) ----------
+// ---------- User break controller (#67) ----------
 // SH7604 hardware manual, section 6 (pp. 107-127). It is not in htmlsaturn's sh2.js: every line is the manual's.
 #define VEC_USER_BREAK		12	// table 5.4 (p. 87)
 #define UBC_LEVEL		15	// UBC's level 15 (5.2.2, p. 82): fixed (table 4.8, p. 73)
@@ -120,38 +120,38 @@ static const std::array<uint8_t, 65536> SH2_CYCLES = []()
 #define BRCR_DBEB		0x0008	// channel B compares the data bus too
 #define BRCR_PCBB		0x0004	// channel B's instruction fetch break comes after the instruction
 #define BRCR_WRITABLE		0xF4DC	// bits 11, 9, 8, 5, 1 and 0 "always read 0"
-// When a CPU address error is taken (#162): 4.3.2 (p. 72) says after the bus cycle and "completion of the
+// When a CPU address error is taken (#44): 4.3.2 (p. 72) says after the bus cycle and "completion of the
 // executing instruction", and table 4.11 (p. 76) stacks "the instruction after executed instruction". The
-// console completes more instructions after the faulting one than the native did (#161's disc 0.2.0, US Model
+// console completes more instructions after the faulting one than the native did (#43's disc 0.2.0, US Model
 // 2 MK-80000A, SAROO 0.9; three ADD #1,R6 follow each trigger and R6 counts the ones that ran; docs/decisions.md):
 #define AE_LATE_ACCESS		1	// rows 08-14 and 16: a MOV whose read or write errs, R6 = 1
 #define AE_LATE_ONCHIP_WRITE	2	// row 15: MOV.B write to H'FFFFFFF0, in the on-chip modules, R6 = 2
 // One more completes when the faulting instruction's PC has A1 clear (the first half of its fetch longword) and
 // either it is a delay slot or the instruction after it makes a data access of its own, a write that errs or not; the
-// two don't add up (#364: sdk/tests/sh2_write_error 0.1.0 and 0.2.0 on a US console with SAROO,
-// folders "C-364 wrerr 83546f0" and "C-364 wrerr2 fb0e9e8", 08-12-2026; the ADDs after each case count in R6):
+// two don't add up (cheviman/saturn-fullset#364: sdk/tests/sh2_write_error 0.1.0 and 0.2.0 on a US console with SAROO,
+// folders "C-364 wrerr 83546f0" and "C-364 wrerr2 d2e63cf", 08-12-2026; the ADDs after each case count in R6):
 //   A1 clear, the next a write:      rows 09-10 (MOV.L at H'06004278, MOV.L at +5 next, which errs), 21 (H'060042F8,
 //                                    an aligned MOV.L next, which doesn't): R6 = 1, the write and one ADD ran
-//   A1 clear in a slot:              #162's row 17 (MOV.W read in BRA's slot, the first half, an ADD at the target),
+//   A1 clear in a slot:              #44's row 17 (MOV.W read in BRA's slot, the first half, an ADD at the target),
 //                                    R6 = 2; row 19 (BRA at H'060042C2, MOV.L in its slot at H'060042C4, a MOV.L
 //                                    at the target H'060042C6), R6 = 1: both, one more, not two
-//   A1 clear, the next an ADD:       rows 02-06 (H'0600424C), #233's rows 53-82 but the word writes: R6 = 1
+//   A1 clear, the next an ADD:       rows 02-06 (H'0600424C), #81's rows 53-82 but the word writes: R6 = 1
 //   A1 set:                          rows 07-08 (slot at H'06004262, ADD at the target), 11-13 (slot at H'0600428E,
 //                                    MOV.L at the target), 18 (H'060042AA, MOV.L next that errs), 20 (MOV.L read in a
-//                                    slot at H'060042DA), #162's rows 08-14 and 16: one, whatever comes next
+//                                    slot at H'060042DA), #44's rows 08-14 and 16: one, whatever comes next
 // So neither the slot nor a second error is what adds (0.1.0's rows fitted both; 0.2.0's rows 18-21 tell them apart:
 // 18 R6 0 and 19 1 where a slot rule gave 1 and 0, 20 1 where it gave 2, 21 1 with no second error at all). A second
 // error while one waits changes nothing: the next instruction's access adds its one whether it errs or not.
 //? Why, not known. What the rows share: F came first in its fetch, so the instruction after the next is fetched
 //? on its own, and a bus cycle comes right after F's access (the next one's data access, or the branch target's
-//? fetch after a slot: #162's row 17's is in another longword; row 19's is in F's own, but its MOV.L writes), where
+//? fetch after a slot: #44's row 17's is in another longword; row 19's is in F's own, but its MOV.L writes), where
 //? the fetch and the memory access contend (figure 5.7, p. 100). Not measured: a read as the next instruction's
 //? access (taken as any access), a PC-relative one, the next a branch whose slot accesses, a word write or a module
-//? write followed by an access, a slot at A1 clear whose target is in its own longword and makes no access (#599).
+//? write followed by an access, a slot at A1 clear whose target is in its own longword and makes no access (#223).
 #define AE_LATE_NEXT_ON_BUS	1
 #define AE_LATE_TAS		0	// rows 39, 41, 42 and 44: TAS.B is on time, R6 = 0
 #define AE_LATE_NOW		0	// exception handling's own accesses and the fetch: taken at once (4.8.3, p. 77)
-// A word write at an odd address lets two instructions complete where the other MOVs let one: #233's rows 56, 57,
+// A word write at an odd address lets two instructions complete where the other MOVs let one: #81's rows 56, 57,
 // 66, 67, 76 and 77 of disc 0.4.2 (MOV.W R2,@R1 at +5 and +7 of a line; high work RAM cache-through and cached, low
 // work RAM; 30-11-2026), R6 = 2, where row 09 (MOV.W R0,@R1 at an odd address) had R6 = 1, and the longword writes
 // beside them (rows 53-55, 63-65, 73-75) 1.
@@ -177,7 +177,7 @@ static const std::array<uint8_t, 65536> SH2_CYCLES = []()
 // DMAOR bit 2, AE: an address error stopped the DMAC (section 9.2.7, p. 243).
 #define DMAOR_AE		0x4
 // DMAOR's flags, AE and NMIF (bit 1): bits 1 and 2 of the DMAOR can only receive a 0 after a read that returned 1,
-// which clears them (table 9.2, p. 235, note 2; #360). CHCR's TE (bit 1): clearing TE means reading a 1 and then
+// which clears them (table 9.2, p. 235, note 2; #140). CHCR's TE (bit 1): clearing TE means reading a 1 and then
 // writing 0 (9.2.4, p. 240); note 1 of the same table says the same of bit 1 of CHCR0 and CHCR1.
 //? NMIF is set "when an NMI interrupt is input" (9.2.7): the native's NMI (requestNmi) doesn't set it, so only the
 //? clear rule is modelled here.
@@ -187,14 +187,14 @@ static const std::array<uint8_t, 65536> SH2_CYCLES = []()
 #define DMAC_CHCR0_LOW		0x18F
 #define DMAC_CHCR1_LOW		0x19F
 #define DMAC_DMAOR_LOW		0x1B3
-// The WDT's flags (#360): WTCSR's OVF, cleared by a read of it then a 0 written (12.2.2, p. 322), and RSTCSR's
+// The WDT's flags (#140): WTCSR's OVF, cleared by a read of it then a 0 written (12.2.2, p. 322), and RSTCSR's
 // WOVF, cleared the same way (12.2.3, p. 324), at their read addresses.
 #define WDT_WTCSR		0x80
 #define WDT_RSTCSR		0x83
 #define WTCSR_OVF		0x80
 #define RSTCSR_WOVF		0x80
 
-// The bus state controller (#229), SH7604 hardware manual section 7. Its registers are 16 bits, at these
+// The bus state controller (#77), SH7604 hardware manual section 7. Its registers are 16 bits, at these
 // offsets of the on-chip area for a longword access (table 7.2, p. 134; a word access adds 2). BCR1 (0x1E0)
 // is apart, in bcr1, for its MASTER bit.
 #define BSC_BCR2		0x1E4
@@ -216,7 +216,7 @@ static const std::array<uint8_t, 65536> SH2_CYCLES = []()
 #define FTCSR_FLAGS		0x8E
 #define FTCSR_CCLRA		0x01
 // The FRT's 16-bit registers, each an upper and a lower byte (table 11.2, p. 297). The FRT reaches the CPU on a
-// data bus only 8 bits wide, so they go through the 8-bit TEMP (11.3, p. 304; #313).
+// data bus only 8 bits wide, so they go through the 8-bit TEMP (11.3, p. 304; #120).
 #define FRT_FRCH		0x12
 #define FRT_FRCL		0x13
 #define FRT_OCRH		0x14	// OCRA's or OCRB's, by TOCR's OCRS
@@ -254,7 +254,7 @@ static const std::array<uint8_t, 65536> SH2_CYCLES = []()
 #define INTC_IPRA_LOW		0xE3
 #define INTC_VCRWDT_WITV	0xE4
 #define INTC_VCRWDT_BCMV	0xE5
-// The rest of the interrupt controller's registers the on-chip lines take their level and vector from (#268), each
+// The rest of the interrupt controller's registers the on-chip lines take their level and vector from (#94), each
 // the offset of the byte that holds it: IPRA's bits 15-12 (DIVU) and 11-8 (DMAC) are the byte at 0xFEE2 (5.3.1,
 // p. 89); IPRB's bits 15-12 (SCI) and 11-8 (FRT) the byte at 0xFE60 (5.3.2, p. 90); VCRA's SERV (ERI) and SRXV (RXI)
 // (5.3.4, p. 91), VCRB's STXV and STEV (5.3.5, p. 92), VCRC's FICV and FOCV (5.3.6, p. 93), VCRD's FOVV (5.3.7,
@@ -282,13 +282,13 @@ static const std::array<uint8_t, 65536> SH2_CYCLES = []()
 #define DVCR_OVF		0x1	// DVCR bit 0 (10.2.3, p. 290)
 #define DVCR_OVFIE		0x2	// DVCR bit 1
 // With OVFIE at 0 an overflow leaves DVDNTL the maximum value to the plus side, the minimum to the minus side (10.3.3,
-// p. 293; table 10.2, p. 294). The side is the dividend's sign against the divisor's: the console's run of #519
+// p. 293; table 10.2, p. 294). The side is the dividend's sign against the divisor's: the console's run of #205
 // (sh2_divu, 08-12-2026, folder `B-519 divu 83546f0`) gave 80000000 for 2^31 / -1 and 7FFFFFFF for -2^63 / -1.
 #define DIVU_DVDNTL_PLUS	0x7FFFFFFFu
 #define DIVU_DVDNTL_MINUS	0x80000000u
 // An overflow ends after 6 cycles: the manual splits them into three cycles the divider spends raising flags and
 // three more for the division itself (10.3.3, p. 293): three division steps, their result in DVDNTH, and in DVDNTL
-// too with OVFIE at 1 (table 10.2). Console run #519 gave, on all nine overflowed rows, the value the three steps leave.
+// too with OVFIE at 1 (table 10.2). Console run #205 gave, on all nine overflowed rows, the value the three steps leave.
 #define DIVU_OVERFLOW_STEPS	3
 // The overflow test is on the dividend's magnitude in ones' complement, ~dividend for a negative one, against 2^31
 // times the divisor's: see _divide.
@@ -308,7 +308,7 @@ static inline bool accessErrs(uint32_t addr, uint32_t size)
 static inline bool isSdramMode(uint32_t addr) { return addr >= SDRAM_MODE_BASE && addr <= SDRAM_MODE_END; }
 static bool rewritesPc(uint16_t op);
 static inline bool tasErrs(uint32_t addr) { return pcRelativeErrs(addr) || (addr >> 29) == PART_DATA_ARRAY; }
-// TAS.B to the I/O partition outside the on-chip modules (H'E0000000-H'FFFFFDFF): the console hangs (#164).
+// TAS.B to the I/O partition outside the on-chip modules (H'E0000000-H'FFFFFDFF): the console hangs (#46).
 static inline bool tasHangs(uint32_t addr) { return (addr >> 29) == PART_IO && addr < ONCHIP_PERIPHERAL_BASE; }
 
 Sh2::Sh2(Bus& bus, const char* name)
@@ -317,7 +317,7 @@ Sh2::Sh2(Bus& bus, const char* name)
 	this->name = name ? name : "SH2";       // "master" or "slave"
 	this->slave = (name && strcmp(name, "slave") == 0);
 	// The slave asks the master for the bus on each access (BCR1's MASTER bit, 7.2.1): on the console its read of
-	// high work RAM costs 11.51 cycles alone, the master's 8.30 (sdk/tests/bus_timing, #117).
+	// high work RAM costs 11.51 cycles alone, the master's 8.30 (sdk/tests/bus_timing, #23).
 	//? Measured on reads only: its writes and fetches are charged as the master's.
 	this->busArbitration = this->slave ? SH2_SLAVE_BUS_REQUEST : 0;
 	this->busFetchArbitration = this->slave ? SH2_SLAVE_FETCH_REQUEST : 0;
@@ -360,8 +360,8 @@ Sh2::Sh2(Bus& bus, const char* name)
 	this->halted = false;               // true if it hit an illegal opcode
 	this->sleeping = false;              // true after SLEEP (waits for an interrupt)
 	this->nmiPending = false;                // NMI pending (IMASK does NOT filter it)
-	this->aeCpu = false; this->aeLate = 0; this->aePc = 0; this->aeNext = false; this->aeDma = false; this->aeMuted = false;   // address errors (#72)
-	this->executing = false;                // step() sets it around execute(): its accesses' errors come late (#162)
+	this->aeCpu = false; this->aeLate = 0; this->aePc = 0; this->aeNext = false; this->aeDma = false; this->aeMuted = false;   // address errors (#16)
+	this->executing = false;                // step() sets it around execute(): its accesses' errors come late (#44)
 	this->inSlot = false; this->slotIllegal = false;
 
 	// PC history for the illegal() post-mortem. The dump only shows WHERE
@@ -380,7 +380,7 @@ Sh2::Sh2(Bus& bus, const char* name)
 	this->irqPending.clear();
 	this->irqLevelMax = -1;         // highest level in irqPending, cached for runDry
 
-	// ---------- The cache: instructions and data (#116) ----------
+	// ---------- The cache: instructions and data (#22) ----------
 	// 4 KB: 4 ways x 64 entries x 16-byte lines of mixed instructions and data (SH7604 hardware manual 8.1,
 	// p. 213). BOUNDED BY CONSTRUCTION (fixed-size arrays): it cannot grow or leak memory. Each SH-2 has its own,
 	// and neither sees the other's writes nor the DMA's (no snoop, 8.5.2, p. 227): the slave that polls the
@@ -434,7 +434,7 @@ Sh2::Sh2(Bus& bus, const char* name)
 	// channel is NOT in auto-request. Bits 1-0 = RS1/RS0. Initial H'00.
 	this->dmac.drcr[0] = 0; this->dmac.drcr[1] = 0;
 	this->dmac.dmaor = 0;      // DMAOR       (0xFFFFFFB0) bit0=DME bit1=NMIF bit2=AE bit3=PR
-	this->dmac.teRead[0] = false; this->dmac.teRead[1] = false; this->dmac.dmaorRead = 0;   // nothing read yet (#360)
+	this->dmac.teRead[0] = false; this->dmac.teRead[1] = false; this->dmac.dmaorRead = 0;   // nothing read yet (#140)
 
 	// On-chip FRT (Free-Running Timer). The FRC (0xFFFFFE12/13) lives in the raw array
 	// internalRegs, which already handles the byte access the hardware requires. OCRA and
@@ -444,8 +444,8 @@ Sh2::Sh2(Bus& bus, const char* name)
 	this->frt.ocra = 0xFFFF;   // OCRA (0xFFFFFE14/15 with OCRS=0). Reset H'FFFF
 	this->frt.ocrb = 0xFFFF;   // OCRB (0xFFFFFE14/15 with OCRS=1). Reset H'FFFF
 	this->frt.remainder = 0;   // CPU cycles that have not yet completed a prescaler tick
-	this->frt.flagsRead = 0;   // no FTCSR flag read yet (#327)
-	this->frt.temp = 0;        // TEMP (#313): see _resetInternalReg
+	this->frt.flagsRead = 0;   // no FTCSR flag read yet (cheviman/saturn-fullset#327)
+	this->frt.temp = 0;        // TEMP (#120): see _resetInternalReg
 	// CACHED prescaler: it is recalculated only when the game writes TCR (via
 	// _frtRecalc), not on every instruction. Before, _frtRun read TCR and recalculated
 	// the shift 642k times per frame (4.4 ms/frame measured) — it was the SH-2's bottleneck.
@@ -463,7 +463,7 @@ Sh2::Sh2(Bus& bus, const char* name)
 	this->wdt.shift = 1;       // WTCSR reset -> CKS 0 -> /2 -> shift 1
 	this->wdt.period = 2;      // 1 << shift
 	this->wdt.active = false;  // TME off at reset
-	this->wdt.ovfRead = false; this->wdt.wovfRead = false;   // no flag read yet (#360)
+	this->wdt.ovfRead = false; this->wdt.wovfRead = false;   // no flag read yet (#140)
 
 	// SCI (serial port). Its registers live in internalRegs (0x00-0x05); here goes the
 	// state of the TRANSMITTER, which is what the raw bank cannot represent.
@@ -472,8 +472,8 @@ Sh2::Sh2(Bus& bus, const char* name)
 	//? no data to verify when those flags should be raised.
 	this->sci.tsrUntil = 0;    // CPU cycle at which TSR finishes shifting out the character (0 = free)
 	this->sci.cyclesChar = 0;  // character length in cycles (see _sciRecalc)
-	this->sci.tsr = 0;         // the character in TSR (#149): only read once a load has set it
-	this->sci.flagsRead = 0;   // no SSR flag read yet (#360)
+	this->sci.tsr = 0;         // the character in TSR (#31): only read once a load has set it
+	this->sci.flagsRead = 0;   // no SSR flag read yet (#140)
 
 	// Remaining on-chip registers (cache, BSC, INTC): stored raw
 	// (reading returns what was written). Enough for the BIOS to move forward.
@@ -482,7 +482,7 @@ Sh2::Sh2(Bus& bus, const char* name)
 }
 // ---- from fix_b.cpp.txt ----
 // An external request (the SCU's, on the IRL lines): one entry per vector, which leaves the queue when the CPU takes
-// it or when withdrawInterrupt takes it back. The on-chip modules' are _onchipLines's (#268).
+// it or when withdrawInterrupt takes it back. The on-chip modules' are _onchipLines's (#94).
 void Sh2::requestInterrupt(int32_t level, int32_t vector)
 	{
 		level &= 0xF; vector &= 0xFF;
@@ -535,7 +535,7 @@ void Sh2::requestInterrupt(int32_t level, int32_t vector)
 		this->pc = this->readLong(static_cast<uint32_t>(this->vbr + vector * 4));
 	}
 
-	// Takes an address error or an illegal instruction exception (#72): SR is stacked, then the PC the
+	// Takes an address error or an illegal instruction exception (#16): SR is stacked, then the PC the
 	// caller gives, the start address is read from VBR + vector x 4 and the jump is not a delayed branch
 	// (4.1.2 item 2, p. 66; 4.3.2, p. 72; 4.5.3, p. 74-75). Unlike an interrupt, IMASK is not touched
 	// (p. 66: address error and instruction exception handling do not alter the I3-I0 bits).
@@ -561,18 +561,18 @@ void Sh2::requestInterrupt(int32_t level, int32_t vector)
 
 	// An access of table 4.6 (p. 71) by the CPU: the error is held until the instruction ends (4.3.2, p. 72:
 	// the bus cycle carrying the error finishes and the running instruction completes) and `late` more
-	// instructions complete (_aeLate, #162); then an instruction boundary takes it (_takeAddressErrors). The
+	// instructions complete (_aeLate, #44); then an instruction boundary takes it (_takeAddressErrors). The
 	// bus cycle itself is not stopped: the accessors still make it.
 	// What a misaligned access reads or writes, "the data accessed cannot be guaranteed" (2.2.2, p. 18), is the
-	// console's since #233: the address bits the size doesn't use are dropped (_busRead, _busWrite, _cacheRead,
+	// console's since #81: the address bits the size doesn't use are dropped (_busRead, _busWrite, _cacheRead,
 	// _cacheWriteHit). //? The stacking with R15 off a multiple of four, the stacked write data being
 	//? undefined (4.8.3, p. 77), takes the same rule; not measured.
 	// An error while another waits is not accepted: one exception, at the first one's time, which the next
-	// instruction's access may still put one later (AE_LATE_NEXT_ON_BUS, #364: rows 09-10 err twice and 21 once,
+	// instruction's access may still put one later (AE_LATE_NEXT_ON_BUS, cheviman/saturn-fullset#364: rows 09-10 err twice and 21 once,
 	// and R6 is 1 in all three).
 	// The plain one-late error outside a slot, with the faulting instruction first in its fetch longword, waits
 	// for the next instruction's access (aeNext, _aeNextAccess).
-	//ok, 08-12-2026 (#364)
+	//ok, 08-12-2026 (cheviman/saturn-fullset#364)
 	void Sh2::_addressError(uint32_t addr, uint32_t size, const char* what, uint32_t late)
 	{
 		if(this->aeMuted || this->aeCpu) return;   // 4.8.3; one error at a time is enough to take it
@@ -581,7 +581,7 @@ void Sh2::requestInterrupt(int32_t level, int32_t vector)
 		this->aeLate = late;
 		this->aePc = at;
 		this->aeNext = this->executing && !this->inSlot && (at & 2) == 0 && late == AE_LATE_ACCESS;
-		// The same error at the same PC as the last one is counted without its head (#219).
+		// The same error at the same PC as the last one is counted without its head (#71).
 		if(this->alertAddressError != Alert::Off && !this->_warnAgain(what, size, addr, 0) && !this->_warnCapped(what))
 		{
 			char head[128];
@@ -614,13 +614,13 @@ void Sh2::requestInterrupt(int32_t level, int32_t vector)
 		this->aeMuted = false;
 	}
 
-	// How many instructions complete after the one whose access errs before the CPU takes the error (#162,
+	// How many instructions complete after the one whose access errs before the CPU takes the error (#44,
 	// the AE_LATE_ macros): the accesses of an instruction come late, exception handling's own come at once; a
-	// word write's one more by its place in its fetch longword (#233, AE_LATE_WORD_WRITE), and a delay slot's one
-	// more there (#364, AE_LATE_NEXT_ON_BUS). this->pc is past the instruction when
+	// word write's one more by its place in its fetch longword (#81, AE_LATE_WORD_WRITE), and a delay slot's one
+	// more there (cheviman/saturn-fullset#364, AE_LATE_NEXT_ON_BUS). this->pc is past the instruction when
 	// its access is made, in a delay slot too (jumpDelayed), so the instruction is at pc - 2.
-	//? A module write or a word write in a slot at A1 clear: not measured, they keep their own count (#599).
-	//ok, 08-12-2026 (#162, #233, #364)
+	//? A module write or a word write in a slot at A1 clear: not measured, they keep their own count (#223).
+	//ok, 08-12-2026 (#44, #81, cheviman/saturn-fullset#364)
 	uint32_t Sh2::_aeLate(uint32_t addr, uint32_t size, bool write) const
 	{
 		if(!this->executing) return AE_LATE_NOW;
@@ -632,7 +632,7 @@ void Sh2::requestInterrupt(int32_t level, int32_t vector)
 	}
 
 	// A CPU data access while an error waits for the next instruction's (aeNext): made by an instruction after the
-	// faulting one, the error waits one more (AE_LATE_NEXT_ON_BUS, #364); the faulting instruction's own don't count.
+	// faulting one, the error waits one more (AE_LATE_NEXT_ON_BUS, cheviman/saturn-fullset#364); the faulting instruction's own don't count.
 	void Sh2::_aeNextAccess()
 	{
 		if(!this->executing || this->pc - 2 == this->aePc) return;
@@ -712,9 +712,9 @@ void Sh2::requestInterrupt(int32_t level, int32_t vector)
 		// The transmitter state goes with the reset. It is MANDATORY to restore it here and not only in
 		// the constructor: cpu.reset() sets this.cycles to 0, and an old tsrUntil measured against
 		// the previous counter would stay in the future forever — the transmitter would never
-		// start again. It is measurement trap #2, now on the emulator side.
+		// start again. It is measurement trap cheviman/saturn-link#2, now on the emulator side.
 		this->sci.tsrUntil = 0; this->_sciRecalc();
-		this->sciFlushed = 0;   // what it counted went with TSR (#367)
+		this->sciFlushed = 0;   // what it counted went with TSR (#144)
 		this->sci.flagsRead = 0;
 		// --- FRT ---
 		// CAREFUL with TIER: its H'01 is NOT an enabled interrupt. Bit 0 is a
@@ -742,7 +742,7 @@ void Sh2::requestInterrupt(int32_t level, int32_t vector)
 		this->wdt.remainder = 0;
 		// The internal reset a watchdog overflow makes comes here too: WOVF was just raised, and nobody read it.
 		this->wdt.ovfRead = false; this->wdt.wovfRead = false;
-		// --- BSC's refresh timer (#229) ---
+		// --- BSC's refresh timer (#77) ---
 		// RTCSR, RTCNT and RTCOR are H'0000 after a reset (table 7.2, p. 134), which the fill above left:
 		// count-up disabled.
 		this->rtc.remainder = 0; this->rtc.cmfRead = false;
@@ -751,7 +751,7 @@ void Sh2::requestInterrupt(int32_t level, int32_t vector)
 		// The cache: CCR is H'00 after a reset (table 8.1, p. 214), the cache off and no CCR write pending. The
 		// arrays are not initialized by a reset (8.5.1, p. 226): the lines stay as they were.
 		this->cacheCcr = 0; this->cacheOn = false; this->ccrDelay = 0; this->icLastLine = -1;
-		this->busWait = 0; this->busCarry = 0; this->busFree = 0; this->writeBufFree = 0;   // the cycle counter starts again (#117)
+		this->busWait = 0; this->busCarry = 0; this->busFree = 0; this->writeBufFree = 0;   // the cycle counter starts again (#23)
 		// And the fetch page shortcut: between the reset and now the memory map could have
 		// changed (a new BIOS, a cartridge), and its buffer would be left hanging from the old one.
 		this->invalidateFetch();
@@ -798,7 +798,7 @@ void Sh2::inputCapture()
 		auto& b = this->internalRegs;
 		this->_ftcsrSet(0x80);                 // ICF (Input Capture Flag)
 		b[0x18] = b[0x12]; b[0x19] = b[0x13];  // FICR = copy of the current FRC
-		// It also interrupts if TIER has ICIE (bit 7) enabled: _ftcsrSet's line (#268). The slave's dispatcher
+		// It also interrupts if TIER has ICIE (bit 7) enabled: _ftcsrSet's line (#94). The slave's dispatcher
 		// leaves it OFF (TIER=0x01) and polls the flag. Level = IPRB>>8 (0x60), vector = VCRC>>8 (0x66).
 	}
 
@@ -902,7 +902,7 @@ void Sh2::inputCapture()
 		return (off == FRT_OCRH) ? ((v >> 8) & 0xFF) : (v & 0xFF);
 	}
 
-	// A byte written to OCRA or OCRB goes through TEMP as FRC's (11.3, p. 304; #313): the upper byte is only stored
+	// A byte written to OCRA or OCRB goes through TEMP as FRC's (11.3, p. 304; #120): the upper byte is only stored
 	// in TEMP, and the lower byte's write puts the 16 bits in the register TOCR's OCRS picks at that moment.
 	void Sh2::_writeOcr(uint32_t off, uint32_t value)
 	{
@@ -978,10 +978,10 @@ static const uint32_t WDT_SHIFT[8] = { 1, 6, 7, 8, 9, 10, 12, 13 };
 	void Sh2::_wdtOverflowInterval()
 	{
 		auto& b = this->internalRegs;
-		// OVF (WTCSR bit 7). Never raised in watchdog timer mode. Raised from 0, it has not been read as 1 yet (#360).
+		// OVF (WTCSR bit 7). Never raised in watchdog timer mode. Raised from 0, it has not been read as 1 yet (#140).
 		if(!(b[WDT_WTCSR] & WTCSR_OVF)) this->wdt.ovfRead = false;
 		b[WDT_WTCSR] |= WTCSR_OVF;
-		// ITI, held while OVF is 1 (#268). Level = IPRA bits 7-4 (WDTIP, 0xFFFFFEE2) and vector = VCRWDT bits 14-8
+		// ITI, held while OVF is 1 (#94). Level = IPRA bits 7-4 (WDTIP, 0xFFFFFEE2) and vector = VCRWDT bits 14-8
 		// (WITV, 0xFFFFFEE4). IPRA is a big-endian word: its bits 7-4 are the
 		// HIGH nibble of the byte at 0xFEE3.
 		this->_onchipLines();
@@ -994,7 +994,7 @@ static const uint32_t WDT_SHIFT[8] = { 1, 6, 7, 8, 9, 10, 12, 13 };
 	void Sh2::_wdtOverflowWatchdog()
 	{
 		auto& b = this->internalRegs;
-		// WOVF (RSTCSR bit 7). Not set in interval timer mode. Raised from 0, it has not been read as 1 yet (#360).
+		// WOVF (RSTCSR bit 7). Not set in interval timer mode. Raised from 0, it has not been read as 1 yet (#140).
 		if(!(b[WDT_RSTCSR] & RSTCSR_WOVF)) this->wdt.wovfRead = false;
 		b[WDT_RSTCSR] |= RSTCSR_WOVF;
 		// RSTE=0 (initial value) means not reset when WTCNT overflows: the LSI is not reset
@@ -1046,7 +1046,7 @@ static const uint32_t WDT_SHIFT[8] = { 1, 6, 7, 8, 9, 10, 12, 13 };
 			if(high != 0xA5) return;                                   // invalid magic byte
 			// WTCSR, bit by bit:
 			//   7   OVF   R/(W): writing 0 to bit 7 is the only way to clear the flag, and only after OVF was read
-			//             as 1 (#360, p. 322: the flag clears once OVF is read and a 0 is written to OVF). A 1, or a 0
+			//             as 1 (#140, p. 322: the flag clears once OVF is read and a 0 is written to OVF). A 1, or a 0
 			//             with no such read, leaves it as it was. It is the same pattern as the FRT's FTCSR.
 			//             //? Yabause does "WTCSR = (u8)val | 0x18" (sh2core.c:1577), which
 			//             //? lets a write of 1 RAISE OVF by hand and fire an ITI on its own.
@@ -1058,7 +1058,7 @@ static const uint32_t WDT_SHIFT[8] = { 1, 6, 7, 8, 9, 10, 12, 13 };
 			const bool clearOvf = !(data & WTCSR_OVF) && this->wdt.ovfRead;
 			b[0x80] = ((b[0x80] & WTCSR_OVF) && !clearOvf ? WTCSR_OVF : 0) | (data & 0x67) | 0x18;
 			if(clearOvf) this->wdt.ovfRead = false;
-			this->_onchipLines();   // a cleared OVF drops ITI (#268)
+			this->_onchipLines();   // a cleared OVF drops ITI (#94)
 			// Reset puts H'00 into WTCNT, and clearing the TME bit to 0 does the same.
 			// Yabause does not do this: it only turns off its isenable flag and WTCNT
 			// stays where it was.
@@ -1069,7 +1069,7 @@ static const uint32_t WDT_SHIFT[8] = { 1, 6, 7, 8, 9, 10, 12, 13 };
 		if(off == 0x82)
 		{
 			// RSTCSR. Two different protocols:
-			//   A500H  -> clears WOVF, if it was read as 1 (#360), and does NOT touch RSTE/RSTS.
+			//   A500H  -> clears WOVF, if it was read as 1 (#140), and does NOT touch RSTE/RSTS.
 			//   5AxxH  -> writes RSTE (bit 6) and RSTS (bit 5) and does NOT touch WOVF.
 			if(value == 0xA500)
 			{
@@ -1080,14 +1080,14 @@ static const uint32_t WDT_SHIFT[8] = { 1, 6, 7, 8, 9, 10, 12, 13 };
 		}
 	}
 
-	// ---------- SH7604 bus state controller: the refresh timer (#229) ----------
+	// ---------- SH7604 bus state controller: the refresh timer (#77) ----------
 	// RTCNT is an 8-bit counter that "counts up with input clocks", the one RTCSR's CKS2-CKS0 pick; RTCOR is
 	// "constantly compared" with it, and once the two match, RTCSR's compare match flag goes set and RTCNT
 	// resets to 0 (7.2.6 and 7.2.7, pp. 147-148). The refresh it requests for the DRAM is the
 	// memory's business; what a program sees is the counter, CMF and, with CMIE, the CMI interrupt. The
 	// Saturn's BIOS leaves the master's at CLK/4 with RTCOR H'36 and CMIE off (the console's sdk/tests/
 	// bus_timing, 27-11-2026: RTCSR H'0088), so its CMF is set 216 cycles after that and stays set.
-	// The refresh cycles themselves hold the external bus (_refreshRecalc, _refreshed; #325).
+	// The refresh cycles themselves hold the external bus (_refreshRecalc, _refreshed; #125).
 
 	// Recalculates the cached prescaler from RTCSR's CKS2-CKS0: at reset and when RTCSR is written.
 	void Sh2::_rtcRecalc()
@@ -1117,7 +1117,7 @@ static const uint32_t WDT_SHIFT[8] = { 1, 6, 7, 8, 9, 10, 12, 13 };
 		this->bus.refreshTakes = on ? takes * 100 : 0;
 	}
 
-	// An SDRAM write's start on the external bus once the refresh due by then has had it (#325): a refresh request arriving
+	// An SDRAM write's start on the external bus once the refresh due by then has had it (#125): a refresh request arriving
 	// while an external area access is in progress waits until that access cycle finishes (7.2.4, p. 144), so it runs from
 	// the request or from the end of the write under way, the later of the two. One request before the write before this
 	// one left the buffer has run already. Reads and the other writes take none: their figures (bus_timing) were measured
@@ -1164,12 +1164,12 @@ static const uint32_t WDT_SHIFT[8] = { 1, 6, 7, 8, 9, 10, 12, 13 };
 		b[RTCNT_BYTE] = ((ticks - dist) % turn) & (RTC_TURN - 1);
 		b[RTCSR_BYTE] |= RTCSR_CMF;
 		// The CMI line: per section 7.2.7 (p. 148) the interrupt request stays asserted until CMF in RTSCR is cleared,
-		// and only while CMIE enables it (7.2.5): _onchipLines (#268).
+		// and only while CMIE enables it (7.2.5): _onchipLines (#94).
 		this->_onchipLines();
 	}
 
 	// Takes back an external request not served yet: the SCU's line drops for its status and mask before the CPU
-	// accepts it (#275). Returns whether it was waiting. The on-chip modules' lines are withdrawn by _onchipLines.
+	// accepts it (#98). Returns whether it was waiting. The on-chip modules' lines are withdrawn by _onchipLines.
 	bool Sh2::withdrawInterrupt(int32_t vector)
 	{
 		vector &= 0xFF;
@@ -1184,7 +1184,7 @@ static const uint32_t WDT_SHIFT[8] = { 1, 6, 7, 8, 9, 10, 12, 13 };
 	}
 
 	// Whether an external request with this vector waits in the queue, not taken yet: the SCU doesn't pass a source
-	// again while its request waits (#822).
+	// again while its request waits (#280).
 	bool Sh2::interruptWaiting(int32_t vector) const
 	{
 		vector &= 0xFF;
@@ -1284,11 +1284,11 @@ bool Sh2::isPurge(uint32_t addr) { return (addr >> 29) == 2; }
 // stable for an instant: the counter advances anyway and the loop is waiting for it. Status flags,
 // on the other hand (FTCSR/ICF at 0x11, TIER...), are events set by ANOTHER chip, not by the passing of
 // time, so polling them IS idle. Telling the three offsets apart is what makes
-// the slave's spin on ICF get skipped but the FRC timeout not. The BSC's RTCNT (#229), its longword at 0x1F4 or
+// the slave's spin on ICF get skipped but the FRC timeout not. The BSC's RTCNT (#77), its longword at 0x1F4 or
 // its word at 0x1F6, is a counter of the same kind.
 bool Sh2::_isInternalCounter(uint32_t addr) { uint32_t o = addr & 0x1FF; return o == 0x12 || o == 0x13 || o == 0x81 || (o >= BSC_RTCNT && o <= RTCNT_BYTE); }
 
-// ---------- The cache's geometry, CCR and the LRU (#116) ----------
+// ---------- The cache's geometry, CCR and the LRU (#22) ----------
 // SH7604 hardware manual, section 8: 4 ways of 64 entries, 16-byte lines; the entry is A9-A4 and the tag A28-A10
 // (8.1 and figure 8.2, p. 213-214).
 #define CACHE_LINE_SHIFT	4		// 16-byte lines
@@ -1316,14 +1316,14 @@ bool Sh2::_isInternalCounter(uint32_t addr) { uint32_t o = addr & 0x1FF; return 
 #define CCR_RESERVED		0x20		// always reads 0
 #define CCR_WAY_SHIFT		6		// W1-W0: the way the address array is accessed in
 // A write to CCR lands with the instruction fetches after it, counted in longwords (the SH-2 fetches a longword at a
-// time), not in instructions: on the console (SAROO, 04-12-2026, ccr_way 0.1.0, #422) the cache address array read
+// time), not in instructions: on the console (SAROO, 04-12-2026, ccr_way 0.1.0, #154) the cache address array read
 // after a write of W1-W0 gave the new way from the first longword fetched after the write's own when the code ran
 // through the cache-through partition, and only from the second when it ran from the cache (every fetch a hit):
 //	the read after the write	cache-through	cached
 //	in the write's longword		before		before
 //	in the next longword		new		before
 //	two longwords on		new		new
-// A read of CCR waits for the write (7.11.2, pp. 210-211). sh2_cache 0.2.0's loads after a write of CE (#242) fit it:
+// A read of CCR waits for the write (7.11.2, pp. 210-211). sh2_cache 0.2.0's loads after a write of CE (cheviman/saturn-fullset#242) fit it:
 // the next instruction's load used the CCR before the write, eight NOPs' the new one.
 //? Why a bus fetch lands it sooner than a cache hit (the time a bus fetch takes, most likely) is not measured, nor a
 //? fetch that misses the cache: it is counted as a hit. A write with no fetch of another longword after it (a loop
@@ -1341,7 +1341,7 @@ static const uint8_t CACHE_VICTIM_BITS[CACHE_WAYS] = {0x38, 0x06, 0x01, 0x00};
 // In two-way mode only ways 2 and 3 are replaced (8.4.5, p. 222; 8.5.4, p. 228), and bit 0 is the one bit of the
 // LRU information between them (figure 8.8, p. 223): set, way 3 was the later and way 2 goes.
 #define CACHE_LRU_2_3		0x01
-// The contention of an instruction fetch and a data access on the cache (#227). The SH7604 hardware manual: the cache
+// The contention of an instruction fetch and a data access on the cache (#75). The SH7604 hardware manual: the cache
 // answers one access a cycle, address and data pipelined with the CPU's stages (8.4.1 and figure 8.3, pp. 216-217);
 // an instruction fetch is always a longword, two instructions (BBRA's note on SZA1-SZA0, 6.2.3, p. 113); the pipeline has five
 // stages, fetch, decode, execute, memory access and write-back (1.1, p. 2; figure 5.7, p. 101); and the tables'
@@ -1357,8 +1357,8 @@ static const uint8_t CACHE_VICTIM_BITS[CACHE_WAYS] = {0x38, 0x06, 0x01, 0x00};
 // measures the same to a tick. A store with three NOPs after each 2.10, the native 2.07.
 //? The manual gives no more: which of the two waits, and what a miss or a multi-state instruction between does.
 // Stores with one or two NOPs after each keep the bus's pace on the console (2.61 and 1.68, a loop of 33 cycles as
-// with none): that is the write's, the buffer's and the refresh's (_busWaitAdd, #325), not this rule's.
-//? With the rule X-Men vs. Street Fighter's title loses sprites (#326).
+// with none): that is the write's, the buffer's and the refresh's (_busWaitAdd, #125), not this rule's.
+//? With the rule X-Men vs. Street Fighter's title loses sprites (#126).
 #define CACHE_CONTENTION_HUNDREDTHS	100	// one cycle, in the bus wait's hundredths
 #define CACHE_CONTENTION_DISTANCE	3	// the fetch three instructions after the memory access
 #define CACHE_LONGWORD_MASK		3u	// a fetch starts a longword at a multiple of 4
@@ -1373,7 +1373,7 @@ static const uint8_t CACHE_VICTIM_BITS[CACHE_WAYS] = {0x38, 0x06, 0x01, 0x00};
 // 16), so reading the two bytes from the same line is enough.
 uint16_t Sh2::readInstr(uint32_t addr)
 {
-	// #227: what each of the last instructions' access owes a fetch, CACHE_OWED_BITS each, the instruction before
+	// #75: what each of the last instructions' access owes a fetch, CACHE_OWED_BITS each, the instruction before
 	// this fetch's lowest.
 	this->cacheOwedHistory = (this->cacheOwedHistory << CACHE_OWED_BITS) | this->cacheOwedThis;
 	this->cacheOwedThis = 0;
@@ -1381,17 +1381,17 @@ uint16_t Sh2::readInstr(uint32_t addr)
 	if(this->ccrDelay != 0 && (addr & ~CACHE_LONGWORD_MASK) != this->ccrLong) this->_ccrFetch(addr);
 	const bool sequential = addr == this->lastFetchAddr + CACHE_FETCH_STEP;
 	this->lastFetchAddr = addr;
-	// A fetch that starts a longword in sequence meets the memory access of three instructions before (#227).
+	// A fetch that starts a longword in sequence meets the memory access of three instructions before (#75).
 	const uint32_t contention = (sequential && (addr & CACHE_LONGWORD_MASK) == 0)
 		? (this->cacheOwedHistory >> (CACHE_OWED_BITS * (CACHE_CONTENTION_DISTANCE - 1))) & CACHE_OWED_MASK : 0;
 	if(!this->cacheOn || (addr >> 29) != 0)
 	{
-		// A fetch that reaches the bus costs this CPU the bus's time (#117): the cacheable partition with the cache
+		// A fetch that reaches the bus costs this CPU the bus's time (#23): the cacheable partition with the cache
 		// off, or the cache-through one.
 		if((addr >> 29) <= 1) this->_busFetchAdd(addr, false);
 		// With the cache on it meets the memory access of three instructions before as a hit does: a purge write from
 		// the cache-through partition costs 6.89 a write on the console against its NOPs' 6.38 (bus_timing's
-		// PURGE_WL_CT and NOPS_CT, #323), the half cycle the cached kernel's purge costs (PURGE_WL 1.50, #227's rule).
+		// PURGE_WL_CT and NOPS_CT, #124), the half cycle the cached kernel's purge costs (PURGE_WL 1.50, #75's rule).
 		//? Measured for the purge only: a load or store through the cache from code that fetches past it is charged
 		//? the same.
 		if(this->cacheOn) this->busWait += contention;
@@ -1416,7 +1416,7 @@ uint16_t Sh2::readInstr(uint32_t addr)
 	// consecutive fetches fall in the same 16-byte line. Remembering it avoids redoing the
 	// search through the 4 ways in the common case (without this the cache cost ~4% of the frame).
 	// The hit still updates the LRU information, as every hit does (8.4.5, p. 222).
-	// A hit that starts a longword in sequence pays the contention above (#227).
+	// A hit that starts a longword in sequence pays the contention above (#75).
 	if(static_cast<int32_t>(addr >> CACHE_LINE_SHIFT) == this->icLastLine)
 	{
 		this->busWait += contention;
@@ -1435,7 +1435,7 @@ uint16_t Sh2::readInstr(uint32_t addr)
 			return this->bus.readWord(addr);
 		}
 		way = static_cast<int32_t>(this->_cacheFill(addr, entry));
-		this->_busFetchAdd(addr & ~CACHE_BYTE_MASK, true);   // the line fill's bus time (#117)
+		this->_busFetchAdd(addr & ~CACHE_BYTE_MASK, true);   // the line fill's bus time (#23)
 	}
 	else this->busWait += contention;
 	this->_cacheTouch(entry, static_cast<uint32_t>(way));
@@ -1543,7 +1543,7 @@ uint32_t Sh2::_cacheFill(uint32_t addr, uint32_t entry)
 // A data read of the cache area with the cache on (8.4.1, p. 216): a hit is read from the line; a miss replaces a
 // line and is read from it, or with OD set, is read from memory and replaces nothing (CCR, p. 215; 8.4.5, p. 222).
 // A read misaligned for its size (an address error, table 4.6) reads the line's word or longword at the address
-// with A0, or A1-A0, dropped: the console's cached rows gave the cache-through rows' bytes (#233, _busRead).
+// with A0, or A1-A0, dropped: the console's cached rows gave the cache-through rows' bytes (#81, _busRead).
 uint32_t Sh2::_cacheRead(uint32_t addr, uint32_t size)
 {
 	const uint32_t entry = (addr >> CACHE_LINE_SHIFT) & CACHE_ENTRY_MASK;
@@ -1556,7 +1556,7 @@ uint32_t Sh2::_cacheRead(uint32_t addr, uint32_t size)
 			return this->_busRead(addr, size);
 		}
 		way = static_cast<int32_t>(this->_cacheFill(addr, entry));
-		// The fill's bus time, the one an instruction miss's fill is charged (#117: measured from a data miss's).
+		// The fill's bus time, the one an instruction miss's fill is charged (#23: measured from a data miss's).
 		this->_busFetchAdd(addr & ~CACHE_BYTE_MASK, true);
 	}
 	this->_cacheTouch(entry, static_cast<uint32_t>(way));
@@ -1569,7 +1569,7 @@ uint32_t Sh2::_cacheRead(uint32_t addr, uint32_t size)
 
 // A write to the cache area with the cache on (8.4.2, p. 219): the cache is write-through, so the caller has
 // written memory; a hit writes the line as well and updates the LRU information, a miss writes nothing to the cache.
-// A misaligned write lands where its bus cycle did, at the address with A0, or A1-A0, dropped (#233: the console's
+// A misaligned write lands where its bus cycle did, at the address with A0, or A1-A0, dropped (#81: the console's
 // cached rows left the line as memory, F blank).
 void Sh2::_cacheWriteHit(uint32_t addr, uint32_t value, uint32_t size)
 {
@@ -1616,11 +1616,11 @@ void Sh2::_arrayWrite(uint32_t off, uint32_t value, uint32_t size)
 
 // The address array (8.4.9, pp. 225-226): the entry comes from A9-A4 and the way from CCR's W1-W0.
 // A write goes to the way W1-W0 select, whatever any other way's tag: figure 8.11 takes the tag and V from the
-// address and compares nothing (#311's text speaks of "the way that matches"; the manual's selection is taken).
+// address and compares nothing (#119's text speaks of "the way that matches"; the manual's selection is taken).
 //? It is accessed in longwords only (p. 225); a byte or word read gives those bytes of the longword here, a byte or
 //? word write is taken as the longword's: what the console does with them is not measured.
 // Which way a read sees after a write of W1-W0 is the landed one: the console's measurement is at CCR_LAND_HIT_LONGWORDS
-// (ccr_way 0.1.0, #422). It also explains sh2_cache 0.4.0's two layouts (#243): the read in the write's longword gave
+// (ccr_way 0.1.0, #154). It also explains sh2_cache 0.4.0's two layouts (cheviman/saturn-fullset#243): the read in the write's longword gave
 // the way before, the one in the next longword, through the cache-through partition, the new one.
 //? The console's read gives bits 31-29, 3, 1 and 0 that the manual leaves out of figure 8.11 (ccr_way: E5000805,
 //? 6500080C, E5000807 for the same tag); what they hold is not known, so here they read 0.
@@ -1657,7 +1657,7 @@ void Sh2::_ccrWrite()
 }
 
 // A fetch of another longword while a CCR write waits: one that reaches the bus (the cache off as CCR stands, or the
-// cache-through partition) lands it, a cache hit counts towards CCR_LAND_HIT_LONGWORDS (#422). Called before the
+// cache-through partition) lands it, a cache hit counts towards CCR_LAND_HIT_LONGWORDS (#154). Called before the
 // fetch is made, so the instruction it fetches runs with the write landed.
 void Sh2::_ccrFetch(uint32_t addr)
 {
@@ -1682,8 +1682,8 @@ void Sh2::_ccrChange()
 	}
 }
 
-// ---------- What a bus cycle reaches (#233) ----------
-// The console (docs/decisions.md, #233: sdk/tests/sh2_exceptions 0.4.2 on a US Model 2, 30-11-2026) drops the
+// ---------- What a bus cycle reaches (#81) ----------
+// The console (docs/decisions.md, #81: sdk/tests/sh2_exceptions 0.4.2 on a US Model 2, 30-11-2026) drops the
 // address bits an access's size doesn't use: A0 for a word, A1-A0 for a longword on high work RAM's 32-bit bus,
 // cache-through and cached alike. On low work RAM, in area 0 (A26-A25 = 00: CS0, the BIOS ROM, the SMPC, backup RAM
 // and low work RAM, a 16-bit bus), a longword is two word cycles, the upper half at the address with A0 dropped and
@@ -1693,8 +1693,8 @@ void Sh2::_ccrChange()
 // one's data open (2.2.2, p. 18). Mednafen aligns both buses down, which low work RAM's +6 and +7 rows refute.
 //? Only low work RAM was measured of area 0; the split is the bus state controller's per area, so the area takes
 //? it. Not measured: the A-bus and B-bus (one 32-bit cycle here, which the SCU splits: a longword at the CD block's
-//? CR4 reached the register A5-A2 pick, #234, which both rules give), the on-chip modules and the cache's arrays
-//? (the address as given, as before #233), the DMAC's transfers (bus.readLong as given).
+//? CR4 reached the register A5-A2 pick, #82, which both rules give), the on-chip modules and the cache's arrays
+//? (the address as given, as before #81), the DMAC's transfers (bus.readLong as given).
 #define BSC_AREA_SHIFT		25	// A26-A25 pick the external space's area, CS0 to CS3
 #define BSC_AREA_MASK		3u
 #define BSC_AREA_16BIT		0u	// area 0, the 16-bit one on the Saturn
@@ -1703,9 +1703,9 @@ static inline bool busIs16(uint32_t addr) { return ((addr >> BSC_AREA_SHIFT) & B
 
 // Behind the SCU, on the B-bus, a misaligned longword write is two word writes from the address with A0 dropped: the
 // upper half there and the lower half at the next word, + 2, which with A1 set is the next longword's first word
-// (#364: sdk/tests/sh2_write_error 0.1.0 on a US console with SAROO, folder "C-364 wrerr 83546f0", 08-12-2026; sound
+// (cheviman/saturn-fullset#364: sdk/tests/sh2_write_error 0.1.0 on a US console with SAROO, folder "C-364 wrerr 83546f0", 08-12-2026; sound
 // RAM at 0x25A5A5A8 filled 80818283 84858687 88898A8B, C1C2C3C4 written at +1 gave 80818283 C1C2C3C4 88898A8B, at +2
-// and at +3 80818283 8485C1C2 C3C48A8B). Not #233's rule for high work RAM (the longword at the address with A1-A0
+// and at +3 80818283 8485C1C2 C3C48A8B). Not #81's rule for high work RAM (the longword at the address with A1-A0
 // dropped) nor low work RAM's (both halves at the address with A0 dropped, A1 set). Why: the B-bus is 16 bits wide,
 // and the SCU writes a longword on it as two words, its 32bit data going out in two halves (SCU User's Manual,
 // the DSP's DMA command, p. 132), at the address it is given, which only drops what a word doesn't use.
@@ -1714,7 +1714,7 @@ static inline bool busIs16(uint32_t addr) { return ((addr >> BSC_AREA_SHIFT) & B
 //? Only sound RAM was measured; the split is the SCU's B-bus interface's, so the whole B-bus takes it. Not measured:
 //? a misaligned read there (the longword with A1-A0 dropped, as before), the same write through the cache area with
 //? the line loaded (_cacheWriteHit writes the line at the longword with A1-A0 dropped, as before), and the A-bus,
-//? 16 bits too but where a longword at the CD block's CR4 reached the register A5-A2 pick (#234), which both rules give (#597).
+//? 16 bits too but where a longword at the CD block's CR4 reached the register A5-A2 pick (#82), which both rules give (#221).
 #define BBUS_FIRST		0x05A00000u	// figure 1.3: Sound Region
 #define BBUS_END		0x05FC0000u	// figure 1.3: the end of the VDP 2 Region
 #define BBUS_ADDRESS_MASK	0x07FFFFFFu	// A26-A0: the cache and cache-through partitions reach the same space (table 7.3, p. 135)
@@ -1740,7 +1740,7 @@ uint32_t Sh2::_busRead(uint32_t addr, uint32_t size)
 
 // What a write of the size puts on the bus, _busRead's mirror: a misaligned longword in a 16-bit area writes its two
 // halves to the same word, the upper first, so the lower stays.
-// On the B-bus a misaligned longword with A1 set writes its halves to two words, + 2 (busIsB, #364).
+// On the B-bus a misaligned longword with A1 set writes its halves to two words, + 2 (busIsB, cheviman/saturn-fullset#364).
 void Sh2::_busWrite(uint32_t addr, uint32_t value, uint32_t size)
 {
 	if(size == 1) this->bus.writeByte(addr, static_cast<uint8_t>(value));
@@ -1788,17 +1788,17 @@ void Sh2::_memWrite(uint32_t addr, uint32_t value, uint32_t size)
 	if(part == PART_PURGE) { this->cacheOwedThis = CACHE_CONTENTION_HUNDREDTHS; this->_cachePurgeLine(addr); return; }
 	if(part == PART_ADDRESS_ARRAY) { this->cacheOwedThis = CACHE_CONTENTION_HUNDREDTHS; this->_addressArrayWrite(addr, value, size); return; }
 	// The 101 partition is reserved (table 7.3, p. 135: reserved areas must not be accessed, as that causes operating
-	// errors). Before #364 the native took its A26-A0 and wrote there, so s9's 0xA5A5A5A9 reached sound RAM at 0x5A5A8.
+	// errors). Before cheviman/saturn-fullset#364 the native took its A26-A0 and wrote there, so s9's 0xA5A5A5A9 reached sound RAM at 0x5A5A8.
 	// The console doesn't (con-r5, 08-12-2026, folder "C-364 wrerr 83546f0", sdk/tests/sh2_write_error 0.1.0): row 13
 	// left sound RAM's 0x5A5A4-0x5A5AF as the fill, where row 12, the same code and timing through the cache-through
 	// partition, showed both writes. So a write there reaches no memory here.
 	//? Not sound RAM at 5A5A8 (con-r5, C-364, row 13 against row 12), nor two frames later, nor an aligned write's
 	//? target in sound RAM or high work RAM, nor anything the scan read (sh2_write_error 0.2.0, rows 15-17). What the
 	//? bus does with it, a read there (still A26-A0) and the write's bus time are not measured; nor is the 100
-	//? partition (H'80000000-H'9FFFFFFF, reserved too), which still writes A26-A0 (#598).
-	//ok, 08-12-2026 (#364)
+	//? partition (H'80000000-H'9FFFFFFF, reserved too), which still writes A26-A0 (#222).
+	//ok, 08-12-2026 (cheviman/saturn-fullset#364)
 	if(part == PART_RESERVED_101) return;
-	// A write's memory access meets the fetch as a cached load's does, through the cache or past it (#227): see
+	// A write's memory access meets the fetch as a cached load's does, through the cache or past it (#75): see
 	// _busWaitAdd, whose write figure has that cycle taken out.
 	if(this->cacheOn && part <= PART_CACHE_THROUGH) this->cacheOwedThis = CACHE_CONTENTION_HUNDREDTHS;
 	this->_busWaitAdd(addr, size, true);
@@ -1806,7 +1806,7 @@ void Sh2::_memWrite(uint32_t addr, uint32_t value, uint32_t size)
 	if(part == PART_CACHE && this->cacheOn) this->_cacheWriteHit(addr, value, size);
 }
 
-// ---------- What the bus holds this CPU for (#117) ----------
+// ---------- What the bus holds this CPU for (#23) ----------
 // The console's figures (sdk/tests/bus_timing) and the model are in docs/decisions.md; the table by page is
 // SystemBus::_buildWaits's. Everything here is in hundredths of a cycle.
 //
@@ -1815,7 +1815,7 @@ void Sh2::_memWrite(uint32_t addr, uint32_t value, uint32_t size)
 // before. With the cache on, a read of the cacheable partition goes through the cache (_cacheRead), which calls this
 // only for a miss with OD set; a write goes to the bus all the same (write-through).
 // A hit costs more than its state when its access meets a fetch in the cache, and a write too: readInstr charges it
-// (#227).
+// (#75).
 //
 // It first waits for the bus, and for the other SH-2's share of the last segment (busContention). The bus state
 // controller provides a single-level write buffer (SH7604 manual 7.11.2, pp. 210-211): a write is done for the CPU once
@@ -1826,17 +1826,17 @@ void Sh2::_memWrite(uint32_t addr, uint32_t value, uint32_t size)
 // When the buffer is free again, and where the refresh goes, is by area. SDRAM (high work RAM, BusWaits::sdram): free
 // as the external bus starts the write in it, a refresh due by then first (_refreshed), its holds without the
 // refresh's share. On the console that is what keeps stores with a NOP or two after each at the bus's pace across a
-// loop's branch (cache_timing's CACHED_S1 and S2, #325). Anywhere else: free as the write ends, the refresh inside the
+// loop's branch (cache_timing's CACHED_S1 and S2, #125). Anywhere else: free as the write ends, the refresh inside the
 // hold as it is inside the reads' figures. With SDRAM's rule there, a memcpy into VDP2 VRAM with the display off costs
-// 6.08 cycles a longword against the console's 6.22 (sdk/tests/compress's control, 29-11-2026, #228); with this one,
-// 6.23. Freed at the write's end but with #325's holds and refresh, bus_timing's VDP2 VRAM and colour RAM stores in a
+// 6.08 cycles a longword against the console's 6.22 (sdk/tests/compress's control, 29-11-2026, #76); with this one,
+// 6.23. Freed at the write's end but with #125's holds and refresh, bus_timing's VDP2 VRAM and colour RAM stores in a
 // row and its spaced sound RAM store miss the console by 1.9 to 3.9%.
 //? Why SDRAM differs is not in the manual; what is known is that its write's last two cycles are the SDRAM's own
 //? (Trwl and Tap, figure 7.18). Spaced stores outside SDRAM have no console figure with one or two NOPs between.
-// A chip that grants its accesses by slots (VDP2 VRAM, #228) adds what it holds the access for, by the beam
+// A chip that grants its accesses by slots (VDP2 VRAM, #76) adds what it holds the access for, by the beam
 // (Bus::slotWait): a read waits for it, a write only when the chip's buffer is full.
 //? The other SH-2 is not made to wait for that time (busHeld): the pair against a VDP2 VRAM access with the display
-//? on is not measured, and against one with the display off the model already holds the bus too long (#230).
+//? on is not measured, and against one with the display off the model already holds the bus too long (#78).
 void Sh2::_busWaitAdd(uint32_t addr, uint32_t size, bool write)
 {
 	const BusWaits* w = this->bus.waits;
@@ -1853,7 +1853,7 @@ void Sh2::_busWaitAdd(uint32_t addr, uint32_t size, bool write)
 	if(write)
 	{
 		// The write figure is the spaced write's (bus_timing), whose store meets the fetch three instructions on:
-		// with the cache on, readInstr charges that cycle when the fetch is there, so the write keeps the rest (#227;
+		// with the cache on, readInstr charges that cycle when the fetch is there, so the write keeps the rest (#75;
 		// cache_timing's store with three NOPs after each, which meets it too, costs the console 2.10 and bus_timing's
 		// spaced write 2.00).
 		//? With the cache off the fetch goes to the bus and the figure is kept whole: not measured.
@@ -1890,7 +1890,7 @@ void Sh2::_busFetchAdd(uint32_t addr, bool fill)
 	const BusWaits& e = w[(addr & 0x07FFFFFF) >> 16];
 	const uint32_t cost = fill ? e.fill : e.fetch;
 	if(cost == 0) return;
-	// The slave's bus request on a fetch (#323). //? A line fill on the slave is not measured: charged as the master's.
+	// The slave's bus request on a fetch (#124). //? A line fill on the slave is not measured: charged as the master's.
 	const uint32_t request = fill ? 0 : this->busFetchArbitration;
 	const int64_t now = this->cycles * 100 + this->busWait;
 	const uint32_t stall = (this->busFree > now) ? static_cast<uint32_t>(this->busFree - now) : 0;
@@ -1899,11 +1899,11 @@ void Sh2::_busFetchAdd(uint32_t addr, bool fill)
 	this->busCount++;
 }
 
-// The segment's bookkeeping for the other SH-2's share (#117), called by the scheduler around each CPU's run. Each
+// The segment's bookkeeping for the other SH-2's share (#23), called by the scheduler around each CPU's run. Each
 // access of this CPU waits for the other's bus time of its last segment spread over this CPU's accesses of its own
 // last one, at most one of the other's accesses (they alternate when both keep at it); a slave makes part of its
 // bus request meanwhile, so its wait is less its arbitration. other: nullptr when this CPU is alone.
-//? Both writing, and against a B-bus access, the console differs by 17% and 14% (#230).
+//? Both writing, and against a B-bus access, the console differs by 17% and 14% (#78).
 void Sh2::busSegmentBegin(const Sh2* other, int64_t clock)
 {
 	this->busClock = clock - this->cycles;
@@ -1925,7 +1925,7 @@ void Sh2::busSegmentEnd()
 
 // Each access first checks table 4.6 (p. 71, accessErrs): the error waits for the instruction's end
 // (_addressError) and the access goes on. Writes to the synchronous DRAM mode space never err (note 1).
-//ok, 22-11-2026 (#72)
+//ok, 22-11-2026 (#16)
 void (*Sh2::accessHook)(Sh2& c, uint32_t addr, uint32_t size, bool write, uint32_t value) = nullptr;
 
 uint8_t Sh2::readByte(uint32_t addr)  { if(accessHook) accessHook(*this, addr, 1, false, 0); if(this->aeNext) this->_aeNextAccess(); if(this->ubc.data) return static_cast<uint8_t>(this->_ubcRead(addr, 1)); if(accessErrs(addr, 1)) this->_addressError(addr, 1, "byte read", this->_aeLate(addr, 1, false)); if(this->isInternalReg(addr)){ if(this->_isInternalCounter(addr)) this->readInternalReg = true; return this->readInternal(addr, 1) & 0xFF; }   return static_cast<uint8_t>(this->_memRead(addr, 1)); }
@@ -1959,7 +1959,7 @@ void Sh2::writeLong(uint32_t addr, uint32_t value) { if(accessHook) accessHook(*
 #define SSR_RDRF	0x40	// RDRF: RDR holds received data
 #define SSR_ERRORS	0x38	// ORER, FER and PER: the receive errors, whose interrupt is ERI (13.4, p. 380)
 #define SCR_RIE		0x40	// RIE: the receive interrupts (RXI and ERI) enabled (13.2.6, p. 339)
-// TDRE, RDRF, ORER, FER and PER: per the manual (13.2.7, p. 342; TDRE's own, p. 343; #360), each of these
+// TDRE, RDRF, ORER, FER and PER: per the manual (13.2.7, p. 342; TDRE's own, p. 343; #140), each of these
 // flags can be reset to 0 only after it has been read once following its transition to 1. TEND and MPB are read only.
 #define SSR_FLAGS	0xF8
 #define SCI_ASKS_TXI	0x01	// _sciAsks's bits
@@ -1984,7 +1984,7 @@ void Sh2::writeLong(uint32_t addr, uint32_t value) { if(accessHook) accessHook(*
 // has finished shifting out the previous character. That is what sets the pace of the burst.
 //ok, 29-07-2026
 //
-// THE NEXT CHARACTER STARTS WHERE THE LAST ONE ENDED, not where somebody looked (#149). The SCI checks
+// THE NEXT CHARACTER STARTS WHERE THE LAST ONE ENDED, not where somebody looked (#31). The SCI checks
 // TDRE when it outputs the stop bit; with TDRE at 0 it loads TDR into TSR, outputs the stop bit and
 // begins the next frame (SH7604 manual, 13.3.2, "Transmitting Serial Data", step 3, p. 359). sh2.js
 // loads it at the SSR read that notices the end, so the gap between two characters was the program's
@@ -1992,13 +1992,13 @@ void Sh2::writeLong(uint32_t addr, uint32_t value) { if(accessHook) accessHook(*
 // load is dated at the old tsrUntil, so the state this leaves depends only on `cycles`: it can be
 // called at any moment after the end (an SSR read, a write to the SCI, a step, runDry) and it gives the
 // same result. Not between frames: its interrupts' place in the queue is the step's, after the timers'
-// (sciFlush, #367). A loop because by then up to two characters may have ended:
+// (sciFlush, #144). A loop because by then up to two characters may have ended:
 // TSR's and the one waiting in TDR. This departs from htmlsaturn, which stays as it is (docs/decisions.md).
 //? TEND and the load are dated at the end of the last stop bit, not at its start, where the manual's
 //? step 3 and figure 13.6 put the check: a program that clears TDRE during the stop bit gets its
 //? character one character later than the chip would send it. No measurement decides it yet.
 //ok, 22-11-2026
-// The on-chip modules' interrupt requests (#268). Per 7.2.7, p. 148, the CMF bit in RTSCR staying set
+// The on-chip modules' interrupt requests (#94). Per 7.2.7, p. 148, the CMF bit in RTSCR staying set
 // keeps the request asserted; the other modules' flags behave the same way: each request is a line,
 // held while its flag and its enable bit are both 1, dropped when either is cleared, by the program or by the
 // module. So a handler that returns (RTE lowers the mask) with the flag still 1 is interrupted again, and a flag
@@ -2073,7 +2073,7 @@ void Sh2::_sciPutToDay()
 	}
 }
 
-// Which of the transmitter's interrupts are asked for now (#351): TXI fires when SSR's TDRE bit becomes 1
+// Which of the transmitter's interrupts are asked for now (#138): TXI fires when SSR's TDRE bit becomes 1
 // with TIE at 1, TEI when TEND is, with TEIE at 1 (SH7604 manual, 13.4, p. 380).
 uint32_t Sh2::_sciAsks() const
 {
@@ -2084,7 +2084,7 @@ uint32_t Sh2::_sciAsks() const
 
 // Called after each change of TDRE, TEND, TIE or TEIE, with what _sciAsks gave before it: TXI and TEI are lines of
 // their flag and enable bit (per 13.2.6, p. 339 the request drops when you reset TDRE to 0 or disable TIE; see the
-// TEI note, p. 341), so when either changes _onchipLines puts the queue in step (#268). A program with TIE and TEIE
+// TEI note, p. 341), so when either changes _onchipLines puts the queue in step (#94). A program with TIE and TEIE
 // at 0 never gets past the comparison.
 //? TIE set to 1 with TDRE already 1 asks at once. 13.3.2 (step 2, p. 359) only speaks of the load that sets
 //? TDRE, but the rules above clear the request by its flag or its enable bit, as a level's. Not measured.
@@ -2092,14 +2092,14 @@ uint32_t Sh2::_sciAsks() const
 //? so it is the same here.
 // Per 13.4, p. 380, each request goes to the interrupt controller on its own: with one vector for both
 // (STXV equal to STEV) each is still its own entry, TXI's first (table 5.4, p. 88; table 13.13), and with one vector a
-// program can't tell which it got (#367).
+// program can't tell which it got (#144).
 void Sh2::_sciLines(uint32_t before)
 {
 	if(this->_sciAsks() != before) this->_onchipLines();
 }
 
-// Between frames, so --sci-out has the characters of the frame that ended (#149) without changing the machine
-// (#367). Since #351 an end can ask for TXI or TEI, and one taken here went before what the next step's timers
+// Between frames, so --sci-out has the characters of the frame that ended (#31) without changing the machine
+// (#144). Since #138 an end can ask for TXI or TEI, and one taken here went before what the next step's timers
 // ask for, where without the option it goes after it: at one level, the CPU took them in another order. So the
 // characters that ended are given and not taken: the step takes them, as it does without the option.
 void Sh2::sciFlush()
@@ -2153,7 +2153,7 @@ void Sh2::_sciLoadTsr(int64_t start)
 	this->sci.tsrUntil = start + this->sci.cyclesChar;
 }
 
-// The SCI raises SSR's flags. One that was 0 has not been read as 1 yet, whatever was read before (#360, as FTCSR's
+// The SCI raises SSR's flags. One that was 0 has not been read as 1 yet, whatever was read before (#140, as FTCSR's
 // _ftcsrSet).
 void Sh2::_ssrSet(uint8_t flags)
 {
@@ -2193,7 +2193,7 @@ void Sh2::_sciRecalc()
 uint32_t Sh2::readInternal(uint32_t addr, uint32_t size)
 	{
 		const uint32_t off = (addr & 0x1FF);
-		// The SCI and the FRT are 8-bit modules (#313): a word or a longword read of theirs is taken as its bytes read
+		// The SCI and the FRT are 8-bit modules (#120): a word or a longword read of theirs is taken as its bytes read
 		// in order, the upper first, which is the order 11.3 (p. 304) asks a program for FRC's two halves.
 		//? The manual doesn't say how the chip splits a word access to an 8-bit module, only that the FRT's data bus
 		//? is 8 bits wide. A longword there is an address error (table 4.6), whose data isn't guaranteed either.
@@ -2205,7 +2205,7 @@ uint32_t Sh2::readInternal(uint32_t addr, uint32_t size)
 		}
 		// FRC and FICR go through TEMP (11.3, p. 304; figure 11.3): reading the upper byte sends it to the CPU and moves
 		// the lower byte to TEMP, and reading the lower byte gives TEMP. So the two reads are one count even when the FRC
-		// counts between them; read from the live counter, one across a carry of its lower byte was 256 low (#313).
+		// counts between them; read from the live counter, one across a carry of its lower byte was 256 low (#120).
 		if(off == FRT_FRCH || off == FRT_FICRH)
 		{
 			this->frt.temp = this->internalRegs[off + 1];
@@ -2215,13 +2215,13 @@ uint32_t Sh2::readInternal(uint32_t addr, uint32_t size)
 		// A read of CCR waits for a write to it that hasn't landed (7.11.2, pp. 210-211; CCR_LAND_HIT_LONGWORDS).
 		if(this->ccrDelay != 0 && off <= CCR_OFF && off + size > CCR_OFF) this->_ccrChange();
 		// SSR: it is the only point through which the transmitter is observed. See _sciPutToDay. The flags it shows at 1
-		// are the ones a 0 can clear (13.2.7, p. 342; #360).
+		// are the ones a 0 can clear (13.2.7, p. 342; #140).
 		if(off == SCI_SSR)
 		{
 			this->_sciPutToDay();
 			this->sci.flagsRead |= this->internalRegs[SCI_SSR] & SSR_FLAGS;
 		}
-		// WTCSR's OVF and RSTCSR's WOVF read at 1: the read their clear asks for (12.2.2, 12.2.3; #360).
+		// WTCSR's OVF and RSTCSR's WOVF read at 1: the read their clear asks for (12.2.2, 12.2.3; #140).
 		if(off <= WDT_WTCSR && off + size > WDT_WTCSR && (this->internalRegs[WDT_WTCSR] & WTCSR_OVF))
 			this->wdt.ovfRead = true;
 		if(off <= WDT_RSTCSR && off + size > WDT_RSTCSR && (this->internalRegs[WDT_RSTCSR] & RSTCSR_WOVF))
@@ -2283,7 +2283,7 @@ uint32_t Sh2::readInternal(uint32_t addr, uint32_t size)
 			(b[(off + 2) & 0x1FF] << 8) | b[(off + 3) & 0x1FF]));
 	}
 
-	// ---------- What a debugger reads of the CPU's own areas (#449) ----------
+	// ---------- What a debugger reads of the CPU's own areas (#166) ----------
 // The cache's address and data arrays (partitions 011 and 110, table 7.3) and the on-chip modules from H'FFFFFE00.
 bool Sh2::peekable(uint32_t addr) const
 {
@@ -2355,14 +2355,14 @@ uint8_t Sh2::peekByte(uint32_t addr, uint8_t& temp) const
 		const uint32_t off = (addr & 0x1FF);
 		// A word or a longword written to the SCI or the FRT is its bytes written in order, the upper first, as its
 		// read (readInternal, the same //?). So FRC's word goes through TEMP as its two byte writes, and FTCSR's
-		// byte of a word written at H'FE10 keeps FTCSR's rule (#313, #360).
+		// byte of a word written at H'FE10 keeps FTCSR's rule (#120, #140).
 		if(size != 1 && off < ONCHIP_8BIT_END)
 		{
 			for(uint32_t i = 0; i < size; i++) this->writeInternal(addr + i, (value >> ((size - 1 - i) * 8)) & 0xFF, 1);
 			return;
 		}
 		// FRC goes through TEMP (11.3, p. 304; figure 11.2): the upper byte written is stored in TEMP, and the lower
-		// byte's write puts the 16 bits in FRC (#313). ICR is read only (table 11.2): a write to it changes nothing.
+		// byte's write puts the 16 bits in FRC (#120). ICR is read only (table 11.2): a write to it changes nothing.
 		//? Whether a write to ICR's upper byte still lands in TEMP is not said: it is taken as not.
 		if(off == FRT_FRCH) { this->frt.temp = static_cast<uint8_t>(value); return; }
 		if(off == FRT_FRCL)
@@ -2377,7 +2377,7 @@ uint8_t Sh2::peekByte(uint32_t addr, uint8_t& temp) const
 		// of the value are the write key 0xA55A and are discarded; bit 15
 		// (MASTER) CANNOT be overwritten: the chip sets it. The BIOS writes 0xA55A03F1.
 		if(off == 0x1E0 && size == 4) { this->bcr1 = (this->bcr1 & 0x8000) | (value & 0x1FF7); return; }
-		// The rest of the BSC, BCR2 to RTCOR (#229): the H'A55A key, and the refresh timer.
+		// The rest of the BSC, BCR2 to RTCOR (#77): the H'A55A key, and the refresh timer.
 		if(off >= BSC_BCR2 && off < BSC_END) { this->_writeBsc(off, value, size); return; }
 		// OCRA/OCRB: they share an address, the OCRS bit of TOCR breaks the tie.
 		if(off == FRT_OCRH || off == FRT_OCRL) { this->_writeOcr(off, value); return; }
@@ -2387,7 +2387,7 @@ uint8_t Sh2::peekByte(uint32_t addr, uint8_t& temp) const
 		// FTCSR (0xFFFFFE11): it is R/(W). The flags (bits 7 and 3-1) can ONLY be CLEARED, and only by
 		// writing a 0 to one that was READ while it was 1 (11.2.5, pp. 300-301: reading ICF while it is
 		// 1 and then writing 0 to it clears it, and the same applies to the other three). Writing a 1
-		// leaves a flag as it was. Until #327 any 0 cleared one, so a flag raised between a program's
+		// leaves a flag as it was. Until cheviman/saturn-fullset#327 any 0 cleared one, so a flag raised between a program's
 		// read of FTCSR and its write was lost: Janus's FRT overflow handler clears OVF with
 		// FTCSR &= ~OVF, and the other SH-2's notification (ICF) landed there, after which each CPU
 		// waited for the other. Bit 0 (CCLRA) is normal R/W. Without this a game that writes FTCSR to
@@ -2398,7 +2398,7 @@ uint8_t Sh2::peekByte(uint32_t addr, uint8_t& temp) const
 			const uint8_t clears = static_cast<uint8_t>(~value & FTCSR_FLAGS & this->frt.flagsRead);
 			f[0x11] = static_cast<uint8_t>((f[0x11] & FTCSR_FLAGS & ~clears) | (value & FTCSR_CCLRA));
 			this->frt.flagsRead &= static_cast<uint8_t>(~clears);
-			this->_onchipLines();   // a cleared flag drops its line (#268)
+			this->_onchipLines();   // a cleared flag drops its line (#94)
 			return;
 		}
 		// The SCI's SSR (0xFFFFFE04): SAME CLASS AS FTCSR, and we stored it raw.
@@ -2423,14 +2423,14 @@ uint8_t Sh2::peekByte(uint32_t addr, uint8_t& temp) const
 		// And what was missing altogether: **TDRE is set back to 1 by the HARDWARE when it moves
 		// the data from TDR to TSR**. That transfer is immediate if the transmitter is free; what
 		// takes time is shifting the character out of the pin, and that is signaled by TEND, not TDRE.
-		// Every write to the SCI first brings the transmitter up to this cycle (#149): a character that
+		// Every write to the SCI first brings the transmitter up to this cycle (#31): a character that
 		// already ended is out before TE goes off (it is not aborted), and TSR is free for a TDRE that
 		// is cleared after the end even if nobody read SSR in between.
 		if(off <= SCI_SSR) this->_sciPutToDay();
 		if(off == 0x04 && size == 1)
 		{
 			auto& b = this->internalRegs;
-			// The clear-with-zero ones: a 0 clears one only if it was read as 1 since it was raised (#360); writing 1
+			// The clear-with-zero ones: a 0 clears one only if it was read as 1 since it was raised (#140); writing 1
 			// leaves them as they were. MPBT is normal R/W; TEND and MPB are not overwritten.
 			const uint8_t old = b[SCI_SSR];
 			uint8_t clears = static_cast<uint8_t>(~value & SSR_FLAGS & this->sci.flagsRead & old);
@@ -2470,7 +2470,7 @@ uint8_t Sh2::peekByte(uint32_t addr, uint8_t& temp) const
 		{
 			case 0x100: this->divu.dvsr = static_cast<uint32_t>(v); return;                       // DVSR
 			case 0x104: this->divide32(v); return;                        // DVDNT: starts 32/32
-			// DVCR's OVF and OVFIE, and VCRDIV, are OVFI's line (#268).
+			// DVCR's OVF and OVFIE, and VCRDIV, are OVFI's line (#94).
 			case 0x108: this->divu.dvcr = value & 0x3; this->_onchipLines(); return;         // DVCR
 			case 0x10C: this->divu.vcrdiv = value & 0xFFFF; this->_onchipLines(); return;    // VCRDIV
 			case 0x110: this->divu.dvdnth = static_cast<uint32_t>(v); return;                     // DVDNTH
@@ -2490,7 +2490,7 @@ uint8_t Sh2::peekByte(uint32_t addr, uint8_t& temp) const
 			// TDRE is set to 1 when the TE bit in SCR is cleared to 0: turning off
 			// the transmitter leaves it empty and stops TSR.
 			if(teBefore && !(b[0x02] & 0x20)){ this->_ssrSet(SSR_TDRE | SSR_TEND); this->sci.tsrUntil = 0; }
-			// RIE's lines (RXI, ERI) as well as the transmitter's (#268).
+			// RIE's lines (RXI, ERI) as well as the transmitter's (#94).
 			this->_onchipLines();
 			return;
 		}
@@ -2504,17 +2504,17 @@ uint8_t Sh2::peekByte(uint32_t addr, uint8_t& temp) const
 		// TCR (0x16) sets the FRT's cached prescaler: if the write touches it, recalculate.
 		if(off <= 0x16 && off + size > 0x16) this->_frtRecalc();
 		// TIER's enable bits and the interrupt controller's levels and vectors (IPRB, VCRA-VCRD; IPRA, VCRWDT) change
-		// the on-chip lines' requests (#268).
+		// the on-chip lines' requests (#94).
 		auto touches = [off, size](uint32_t first, uint32_t end) { return off < end && off + size > first; };
 		if(touches(FRT_TIER, FRT_TIER + 1) || touches(INTC_IPRB, INTC_VCRD_END) || touches(INTC_IPRA_HIGH, INTC_IPRA_END))
 			this->_onchipLines();
 		// CCR (0x92) turns the cache on/off (CE) and purges it (CP), once the write lands (_ccrWrite).
 		if(off <= CCR_OFF && off + size > CCR_OFF) this->_ccrWrite();
-		// The UBC's registers (#213): what the bus cycles are compared against is put together again.
+		// The UBC's registers (#67): what the bus cycles are compared against is put together again.
 		if(off < UBC_END && off + size > UBC_FIRST) this->_ubcRecalc();
 	}
 
-	// ---------- SH7604 user break controller (0xFFFFFF40-0xFFFFFF79) (#213) ----------
+	// ---------- SH7604 user break controller (0xFFFFFF40-0xFFFFFF79) (#67) ----------
 	// Section 6 of the hardware manual (pp. 107-127). The registers are the raw bank's bytes; after a write
 	// their reserved bits are put back to 0 there and the values are gathered in this->ubc.
 	//? A byte access to them is "not permitted" (table 6.1, note 2) and is already an address error (table 4.6:
@@ -2559,7 +2559,7 @@ uint8_t Sh2::peekByte(uint32_t addr, uint8_t& temp) const
 		//? the Saturn each SH-2 would see the other's and the SCU's that way; which of them reach the comparator
 		//? is not known here, so none is compared, and a program that sets the bit is told.
 		if((u.brcr & BRCR_EBBE) && this->alertIllegal != Alert::Off)
-			this->_warn("user break controller: EBBE is set in BRCR, and an external bus master's cycles are not compared (#213)");
+			this->_warn("user break controller: EBBE is set in BRCR, and an external bus master's cycles are not compared (#67)");
 	}
 
 	// Whether a bus cycle meets a channel's conditions: 0 is channel A, 1 is channel B.
@@ -2674,7 +2674,7 @@ uint8_t Sh2::peekByte(uint32_t addr, uint8_t& temp) const
 	//? With both channels matching one fetch, one before and one after, it is taken before.
 	// On the instruction after an LDC, STC, LDS or STS a break before execution is not taken here (waits): the request
 	// stays pending, the instruction runs, and step() serves it at the next boundary, before the first instruction
-	// where the interrupt is then taken (6.3.2 item 3, p. 121; table 4.10; #413).
+	// where the interrupt is then taken (6.3.2 item 3, p. 121; table 4.10; #149).
 	void Sh2::_ubcFetch(bool waits)
 	{
 		for(;;)
@@ -2738,7 +2738,7 @@ uint32_t Sh2::_dmacValue(uint32_t off) const
 	// Read of a DMAC register respecting the access width (big-endian).
 	uint32_t Sh2::_readDmac(uint32_t off, uint32_t size)
 	{
-		// A read that carries CHCR's TE or DMAOR's AE and NMIF at 1 is the read their clear asks for (#360).
+		// A read that carries CHCR's TE or DMAOR's AE and NMIF at 1 is the read their clear asks for (#140).
 		auto carries = [off, size](uint32_t byte) { return off <= byte && off + size > byte; };
 		if(carries(DMAC_CHCR0_LOW) && (this->dmac.chcr[0] & CHCR_TE)) this->dmac.teRead[0] = true;
 		if(carries(DMAC_CHCR1_LOW) && (this->dmac.chcr[1] & CHCR_TE)) this->dmac.teRead[1] = true;
@@ -2768,11 +2768,11 @@ uint32_t Sh2::_dmacValue(uint32_t off) const
 			case 0x190: this->dmac.sar[1] = v; return;
 			case 0x194: this->dmac.dar[1] = v; return;
 			case 0x198: this->dmac.tcr[1] = v & 0xFFFFFF; return;
-			case 0x1A0: this->dmac.vcrdma[0] = v & 0xFFFF; this->_onchipLines(); return;   // the lines' vectors (#268)
+			case 0x1A0: this->dmac.vcrdma[0] = v & 0xFFFF; this->_onchipLines(); return;   // the lines' vectors (#94)
 			case 0x1A8: this->dmac.vcrdma[1] = v & 0xFFFF; this->_onchipLines(); return;
 			// CHCR: arming the channel (DE=1, TE=0) with the DMAC enabled starts the
 			// transfer. It is THE trigger games wait for.
-			// TE is only cleared, by a 0 written after it was read as 1 (9.2.4, p. 240; table 9.2 note 1; #360): a 1
+			// TE is only cleared, by a 0 written after it was read as 1 (9.2.4, p. 240; table 9.2 note 1; #140): a 1
 			// written doesn't raise it, and a 0 with no such read leaves it at 1, which keeps the channel from starting
 			// ("transfer is not enabled" while TE is 1, 9.2.4). A byte or word write that misses TE's byte carries its
 			// old value (the read-modify-write above), so it is written as it was.
@@ -2785,7 +2785,7 @@ uint32_t Sh2::_dmacValue(uint32_t off) const
 				const uint32_t te = (chcr & CHCR_TE) && !clearTe ? CHCR_TE : 0;
 				chcr = (v & 0xFFFF & ~static_cast<uint32_t>(CHCR_TE)) | te;
 				if(clearTe) this->dmac.teRead[channel] = false;
-				this->_onchipLines();   // TE and IE are the channel's line (#268)
+				this->_onchipLines();   // TE and IE are the channel's line (#94)
 				if((this->dmac.dmaor & 7) == 1 && (chcr & 0x3) == 1) this->_dmaExecute();
 				return;
 			}
@@ -2796,7 +2796,7 @@ uint32_t Sh2::_dmacValue(uint32_t off) const
 				this->dmac.drcr[off - 0x71] = value & 0x3;
 				return;
 			// DMAOR: enabling the DMAC (DME) starts the channels that were already armed. AE and NMIF are only
-			// cleared, by a 0 written after they were read as 1 (table 9.2, p. 235, note 2; #360): no write raises them.
+			// cleared, by a 0 written after they were read as 1 (table 9.2, p. 235, note 2; #140): no write raises them.
 			case 0x1B0:
 			{
 				const uint32_t old = this->dmac.dmaor;
@@ -2852,7 +2852,7 @@ uint32_t Sh2::_dmacValue(uint32_t off) const
 	{
 		if(this->dmac.dmaor & 0x6) return;
 		if((this->dmac.chcr[0] & 0x203) == 0x201) this->_dmaTransfer(0);
-		// An address error of channel 0 stops both: "all channels stop their transfers" (p. 283) (#72).
+		// An address error of channel 0 stops both: "all channels stop their transfers" (p. 283) (#16).
 		if(this->dmac.dmaor & 0x6) return;
 		if((this->dmac.chcr[1] & 0x203) == 0x201) this->_dmaTransfer(1);
 	}
@@ -2884,11 +2884,11 @@ uint32_t Sh2::_dmacValue(uint32_t off) const
 				// Table 4.6 holds for the DMAC as bus master too (16-byte transfers are longword accesses,
 				// note 2). The transfer with the error is still made, read and write, and SAR, DAR and TCR
 				// count it; then AE is set and the DMAC stops (9.2.7, p. 243; p. 283) and the CPU takes the
-				// DMA address error, vector 10, at its next instruction boundary (#72).
+				// DMA address error, vector 10, at its next instruction boundary (#16).
 				const bool errs = accessErrs(sar, static_cast<uint32_t>(width)) || accessErrs(dar, static_cast<uint32_t>(width));
 				if(this->ubc.dma)
 				{
-					// The DMAC's read and write are peripheral cycles for the UBC (6.2.3, p. 112; #213), each a
+					// The DMAC's read and write are peripheral cycles for the UBC (6.2.3, p. 112; #67), each a
 					// data access of the transfer's size (the size the CPU/DMAC data access operand
 					// specifies, p. 113).
 					const uint32_t v = (width == 1) ? this->bus.readByte(sar) : (width == 2) ? this->bus.readWord(sar) : this->bus.readLong(sar);
@@ -2906,7 +2906,7 @@ uint32_t Sh2::_dmacValue(uint32_t off) const
 				if(errs)
 				{
 					left = cnt - i - 1;
-					if(!(this->dmac.dmaor & DMAOR_AE)) this->dmac.dmaorRead &= static_cast<uint8_t>(~DMAOR_AE);   // raised: not read (#360)
+					if(!(this->dmac.dmaor & DMAOR_AE)) this->dmac.dmaorRead &= static_cast<uint8_t>(~DMAOR_AE);   // raised: not read (#140)
 					this->dmac.dmaor |= DMAOR_AE;
 					this->aeDma = true;
 					if(this->alertAddressError != Alert::Off)
@@ -2927,15 +2927,15 @@ uint32_t Sh2::_dmacValue(uint32_t off) const
 			if(left != 0) return;
 		}
 
-		// TE: transfer finished. It was 0 (the channel only runs with TE at 0): it has not been read as 1 yet (#360).
+		// TE: transfer finished. It was 0 (the channel only runs with TE at 0): it has not been read as 1 yet (#140).
 		this->dmac.teRead[channel] = false;
 		this->dmac.chcr[channel] |= CHCR_TE;
-		// IE (bit 2): the transfer end interrupt, a line held while TE and IE are 1 (#268). The level comes from IPRA
+		// IE (bit 2): the transfer end interrupt, a line held while TE and IE are 1 (#94). The level comes from IPRA
 		// (bits 11-8) and the vector from the channel's VCRDMA.
 		this->_onchipLines();
 	}
 
-	// Division overflow: sets OVF, and with OVFIE the OVFI line holds (#268). The level comes from IPRA (bits 15-12),
+	// Division overflow: sets OVF, and with OVFIE the OVFI line holds (#94). The level comes from IPRA (bits 15-12),
 	// which lives in the on-chip area (0xFFFFFEE2).
 	void Sh2::_divOverflow()
 	{
@@ -2943,9 +2943,9 @@ uint32_t Sh2::_dmacValue(uint32_t off) const
 		this->_onchipLines();
 	}
 
-	// The DIVU's datapath, the two divisions' (#519). The 32/32 division is the 64/32 one on DVDNT sign-extended: a
+	// The DIVU's datapath, the two divisions' (#205). The 32/32 division is the 64/32 one on DVDNT sign-extended: a
 	// DVDNT write puts the value in DVDNTL and its sign in all of DVDNTH (10.2.2, p. 290; 10.2.5, p. 291), and the
-	// console's run of #519 read DVDNT and DVDNTL equal after every division.
+	// console's run of #205 read DVDNT and DVDNTL equal after every division.
 	//
 	// Overflow: a divisor of 0, or the dividend's magnitude in ones' complement (the dividend itself when positive,
 	// ~dividend when negative) at or past 2^31 times the divisor's magnitude. The manual says the results fall
@@ -2958,7 +2958,7 @@ uint32_t Sh2::_dmacValue(uint32_t off) const
 	// - two negatives whose quotient is H'7FFFFFFF with a remainder don't overflow.
 	// Where this rule and Mednafen's (a quotient-range test with the second point as an exception) disagree, a
 	// negative 64/32 dividend of exactly -2^31 times a positive divisor, the console sides with this rule: its run of
-	// sh2_divu_edges (08-12-2026, folder `C-519 divuedges 977b98f`, SUM 95983909) left -2^31 / 1, -2^32 / 2 and
+	// sh2_divu_edges (08-12-2026, folder `C-519 divuedges 2794312`, SUM 95983909) left -2^31 / 1, -2^32 / 2 and
 	// -2^33 / 4 at OVF 0, quotient H'80000000, remainder 0.
 	//
 	// On an overflow the unit runs DIVU_OVERFLOW_STEPS non-restoring steps on the 64-bit dividend, the divisor
@@ -3023,7 +3023,7 @@ uint32_t Sh2::_dmacValue(uint32_t off) const
 		this->_divide((static_cast<uint64_t>(this->divu.dvdnth) << 32) | static_cast<uint32_t>(low));
 	}
 // ---- from fix_g.cpp.txt ----
-// step()'s three parts go into step() inline, so the interpreter's step is one function as it was before #56;
+// step()'s three parts go into step() inline, so the interpreter's step is one function as it was before cheviman/saturn-recomp#4;
 // stepBegin, stepFetch and stepEnd are the same parts out of line, for a translated instruction (sh2-block.h).
 #if defined(_MSC_VER)
 #define SH2_STEP_INLINE __forceinline
@@ -3053,21 +3053,21 @@ SH2_STEP_INLINE int32_t Sh2::_stepBegin(StepFrame& frame)
 	// requires TME=0 (the chip cannot enter standby with the TME bit still set to
 	// 1), so the WDT is already stopped by TME before entering.
 	this->_wdtRun(1);
-	// The BSC's refresh timer (#229) is one more on-chip module, and its CMI can wake the CPU as well.
+	// The BSC's refresh timer (#77) is one more on-chip module, and its CMI can wake the CPU as well.
 	this->_rtcRun(1);
-	// The SCI's character that ended by now, so its interrupt is asked at its own cycle (#351) and not when the
+	// The SCI's character that ended by now, so its interrupt is asked at its own cycle (#138) and not when the
 	// program next reads SSR. With nothing going out it is one comparison with 0.
 	if(this->sci.tsrUntil != 0 && this->cycles >= this->sci.tsrUntil) this->_sciPutToDay();
 	// The exceptions taken from here on count with the instruction for the timers (below, `cost`).
 	frame.cyclesStart = this->cycles;
 
 	// Address errors go before NMI and the interrupts (table 4.1, p. 65): the one an instruction (or its delay
-	// slot, or the exception it took) made is taken here, at a boundary (#72), once the instructions the console
-	// completes after it have run (#162). While it waits, nothing else is accepted (_aeWaits).
+	// slot, or the exception it took) made is taken here, at a boundary (#16), once the instructions the console
+	// completes after it have run (#44). While it waits, nothing else is accepted (_aeWaits).
 	frame.aeWaits = this->_aeWaits();
 	// The instruction before this boundary was an LDC, STC, LDS or STS: no interrupt is accepted here, the NMI, the
 	// requests and the user break among them, and each waits for the next boundary; address errors are accepted
-	// (SH7604 hardware manual 4.6.2 and table 4.10, p. 75; 6.3.2 items 3 and 4, p. 121; #413). It is this boundary's
+	// (SH7604 hardware manual 4.6.2 and table 4.10, p. 75; 6.3.2 items 3 and 4, p. 121; #149). It is this boundary's
 	// alone, so it is taken down here whatever follows. A delayed branch and its slot are one step, so nothing is
 	// accepted between them already (4.6.1).
 	const bool held = this->irqHold;
@@ -3100,7 +3100,7 @@ SH2_STEP_INLINE int32_t Sh2::_stepBegin(StepFrame& frame)
 			{
 				const auto irq = this->irqPending[best];
 				// An on-chip module's request is its line: it stays while the flag and the enable bit hold, and is
-				// taken again once the mask is below its level (#268). The others leave when they are taken.
+				// taken again once the mask is below its level (#94). The others leave when they are taken.
 				if(irq.source < IRQ_DIVU)
 				{
 					this->irqPending.erase(this->irqPending.begin() + best);
@@ -3108,7 +3108,7 @@ SH2_STEP_INLINE int32_t Sh2::_stepBegin(StepFrame& frame)
 					// happens once per interrupt served, not per step.
 					this->_irqMaxRecalc();
 				}
-				// An external one's vector comes from the chip that asked, which takes it as its acknowledge (#284)
+				// An external one's vector comes from the chip that asked, which takes it as its acknowledge (#107)
 				if(irq.source == IRQ_EXTERNAL) this->bus.externalInterruptTaken(*this, irq.vector);
 				this->_serveInterrupt(irq.level, irq.vector);
 			}
@@ -3123,8 +3123,8 @@ SH2_STEP_INLINE int32_t Sh2::_stepBegin(StepFrame& frame)
 	// A sleeping CPU spends the cycle the FRT and the WDT just ran: its clock stays alive during SLEEP (peripheral
 	// modules keep operating while the CPU sleeps), and `cycles` is that clock. Returning without the cycle left
 	// the counter one behind the timers at every step a sleeping CPU took, i.e. at every FRT event a dry jump
-	// (runDry) stops on: -17 cycles over 80 fields of field_length 0.3.0 in 320 mode (#245). The same as an idle
-	// CPU below. //ok, 28-11-2026 (#245)
+	// (runDry) stops on: -17 cycles over 80 fields of field_length 0.3.0 in 320 mode (#84). The same as an idle
+	// CPU below. //ok, 28-11-2026 (#84)
 	if(this->sleeping){ this->cycles++; return 1; }
 
 	// Idle skip: in a spin loop confirmed idle, spinning is a no-op (same state, no
@@ -3134,7 +3134,7 @@ SH2_STEP_INLINE int32_t Sh2::_stepBegin(StepFrame& frame)
 
 	// The PC is recorded BEFORE the fetch: that way the second to last in the history is the
 	// instruction that jumped into nothing, and the last one the first opcode of zeros.
-	// The UBC's break on an instruction fetch (#213): the instruction at the PC is about to be fetched and run,
+	// The UBC's break on an instruction fetch (#67): the instruction at the PC is about to be fetched and run,
 	// so its address goes past the comparator, and a break before execution is taken here.
 	if(this->ubc.fetch) this->_ubcFetch(frame.aeWaits || held);
 
@@ -3146,10 +3146,10 @@ SH2_STEP_INLINE int32_t Sh2::_stepBegin(StepFrame& frame)
 	// error (table 4.6, p. 71): nothing is executed and the error is taken at once.
 	//? The PC stacked is the address that could not be fetched, the address where the instruction that
 	//? follows the last one executed would have begun (4.3.2, p. 72); the manual says no more for a
-	//? fetch, so it waits for the console (#72).
+	//? fetch, so it waits for the console (#16).
 	//? The rest of the I/O area (H'E0000000-H'FFFFFDFF) is reserved space (table 7.3, p. 135): a fetch
 	//? there is not in table 4.6 and is let through.
-	//? A late error still waiting (#162) is taken here with the fetch's: no instruction can complete. Not measured.
+	//? A late error still waiting (#44) is taken here with the fetch's: no instruction can complete. Not measured.
 	if((pcBefore & 1) || pcBefore >= ONCHIP_PERIPHERAL_BASE)
 	{
 		this->_addressError(pcBefore, 2, "instruction fetch", AE_LATE_NOW);
@@ -3187,13 +3187,13 @@ SH2_STEP_INLINE void Sh2::_stepEnd(const StepFrame& frame, uint16_t op)
 	// conditionals that branch add their extra from group8(), so here the table is read
 	// AFTER executing: if it were added before, group8's += would be overwritten.
 	this->cycles += SH2_CYCLES[op & 0xFFFF];
-	// What the bus held the CPU in it (#117), counted by the timers with the rest: its whole cycles, the hundredths
+	// What the bus held the CPU in it (#23), counted by the timers with the rest: its whole cycles, the hundredths
 	// left carried to the next instruction.
 	const uint32_t held = this->busWait + this->busCarry;
 	this->cycles += held / 100;
 	this->busCarry = held % 100;
 	this->busWait = 0;
-	// The FRT and the WDT count the instruction's cycles, not one per instruction (#73). One was
+	// The FRT and the WDT count the instruction's cycles, not one per instruction (#17). One was
 	// advanced at the start of step(), so the rest goes here, with the extra cycles of a taken
 	// branch (group 8) that execute() adds.
 	//? One cycle before the instruction and the rest after it: where inside the instruction the
@@ -3274,7 +3274,7 @@ int32_t Sh2::runDry(int32_t cyclesMax)
 	// With something pending to serve NOTHING is skipped: step() handles that right away,
 	// and besides it is what brings the CPU out of idle or SLEEP.
 	if(this->nmiPending) return 0;
-	if(this->aeCpu || this->aeDma) return 0;   // an address error waits for step() too (#72)
+	if(this->aeCpu || this->aeDma) return 0;   // an address error waits for step() too (#16)
 	// BUT "pending" is NOT "there is something in the queue": it is that there is something that can be SERVED.
 	// The SAME criterion as step() a few lines above —level > IMASK— is used, and not one
 	// of its own, because any difference between the two jams this again.
@@ -3310,7 +3310,7 @@ int32_t Sh2::runDry(int32_t cyclesMax)
 		// Distance in ticks. A 0 means "it is already there", i.e. it goes all the way
 		// around (65536) before matching again. 32 bits and not 16: 65536 does not fit in a
 		// uint16_t, and as 0 it made `ticks - 1` wrap and lifted the cap (sh2.js's numbers keep
-		// 65536). //ok, 22-11-2026 (#155)
+		// 65536). //ok, 22-11-2026 (#37)
 		auto dist = [frc](uint32_t obj) -> uint32_t { uint32_t d = (obj - frc) & 0xFFFF; return d == 0 ? 0x10000 : d; };
 		const uint32_t ticks = std::min({dist(f.ocra), dist(f.ocrb), dist(0)});
 		// Cycles until THAT tick: what is left to complete the tick in progress, plus the
@@ -3328,13 +3328,13 @@ int32_t Sh2::runDry(int32_t cyclesMax)
 	{
 		const uint8_t cnt = this->internalRegs[0x81] & 0xFF;
 		// The ones left to wrap around to 0: 256 with WTCNT at 0, which a uint8_t made 0, the
-		// same slip as the FRT's dist above. //ok, 22-11-2026 (#155)
+		// same slip as the FRT's dist above. //ok, 22-11-2026 (#37)
 		const uint32_t ticks = 0x100 - cnt;
 		const uint32_t until = (w.period - w.remainder) + (uint32_t)(ticks - 1) * w.period - 1;
 		if(until < k) k = until;
 	}
 
-	// The BSC's refresh timer (#229): its event is RTCNT matching RTCOR. Only a match that changes something
+	// The BSC's refresh timer (#77): its event is RTCNT matching RTCOR. Only a match that changes something
 	// stops the jump: one that sets CMF, or one with CMIE on, which asks for the interrupt again. With CMF
 	// already set and CMIE off, as the BIOS leaves the master, a match only takes RTCNT back to 0, which
 	// _rtcAdvance works out for the whole jump; capping there would end every jump within 216 cycles.
@@ -3351,14 +3351,14 @@ int32_t Sh2::runDry(int32_t cyclesMax)
 		}
 	}
 
-	// SCI (#149): the end of a character raises TDRE or TEND, which a loop polling SSR is waiting for,
+	// SCI (#31): the end of a character raises TDRE or TEND, which a loop polling SSR is waiting for,
 	// so it is an event like the timers' and the jump stops on the cycle before it. Without the cap the
 	// poll loop is idle (SSR's value doesn't change while the character goes out) and the jump went
 	// past the end up to the chunk's, so the program wrote its next character late. It is brought up
 	// to date first: the state depends only on the cycle (_sciPutToDay), and a character that ended
 	// with nobody polling would otherwise stop every jump until somebody read SSR.
 	this->_sciPutToDay();
-	// An end it just found may have asked for an interrupt (#351), and that is step()'s.
+	// An end it just found may have asked for an interrupt (#138), and that is step()'s.
 	if(this->irqLevelMax > ((int32_t)((this->sr >> 4) & 0xF))) return 0;
 	if(this->sci.tsrUntil != 0)
 	{
@@ -3367,7 +3367,7 @@ int32_t Sh2::runDry(int32_t cyclesMax)
 	}
 
 	if(k <= 0) return 0;
-	// The time that goes by holds instructions a spinning CPU would have run: the hold of the last one is over (#413).
+	// The time that goes by holds instructions a spinning CPU would have run: the hold of the last one is over (#149).
 	this->irqHold = false;
 	// The timers advance anyway (they keep counting in SLEEP: the built-in peripheral
 	// modules remain active even during sleep mode). With the cap above, none of them
@@ -3407,7 +3407,7 @@ void Sh2::jumpDelayed(uint32_t dest)
 	// even though its loop was cached (the bra came out of the cache but its delay slot was
 	// read from memory already erased by the master).
 	const uint32_t slotPc = this->pc;
-	// The UBC's break on the slot's fetch (#213), before or after: the interrupt is raised ahead of the
+	// The UBC's break on the slot's fetch (#67), before or after: the interrupt is raised ahead of the
 	// first instruction it is then accepted on (6.3.2 items 3
 	// and 4, p. 121), which is the branch's target: step() serves the request there.
 	//? The PC stacked is then the target's: the break happens ahead of the instruction on which the
@@ -3421,7 +3421,7 @@ void Sh2::jumpDelayed(uint32_t dest)
 	// stacked is the branch's target (table 4.11, p. 76). An address error of the slot (or of the branch)
 	// waits: "neither address errors nor interrupts are accepted" after a delayed branch (4.6.1, p. 75), so
 	// step() takes it with the PC at the target.
-	// The slot is an instruction of its own for a late address error (#162): one the branch or an instruction
+	// The slot is an instruction of its own for a late address error (#44): one the branch or an instruction
 	// before it made counts it.
 	const bool aePendingBefore = this->aeCpu;
 	this->inSlot = true;
@@ -3431,13 +3431,13 @@ void Sh2::jumpDelayed(uint32_t dest)
 		this->execute(slot);   // undefined code there sets slotIllegal in illegal()
 		// The slot is an instruction with its own execution states (SH7604 manual, tables 2.12-2.17, pp.35-41:
 		// BRA's 2 states don't hold its slot's), and step() charges only the branch's. Before, every delayed
-		// branch cost its slot's states less than on the console: #114's DT; NOP x4; BF/S; NOP loop, 8 cycles
-		// by the tables, measured 7 (#172). Undefined code is charged here as step() charges it outside a slot.
+		// branch cost its slot's states less than on the console: cheviman/saturn-fullset#114's DT; NOP x4; BF/S; NOP loop, 8 cycles
+		// by the tables, measured 7 (#52). Undefined code is charged here as step() charges it outside a slot.
 		this->cycles += SH2_CYCLES[slot];
 	}
 	this->inSlot = false;
 	this->_aeCount(aePendingBefore);
-	if(this->halted) return;   // a slot that hangs the CPU (TAS.B, #164) keeps its own PC
+	if(this->halted) return;   // a slot that hangs the CPU (TAS.B, #46) keeps its own PC
 	this->pc = dest;
 	if(this->slotIllegal)
 	{
@@ -3508,8 +3508,8 @@ void Sh2::group0(uint16_t op)
 				case 0x2: opBraf(op); break; // BRAF Rm
 				// PREF @Rn (0000nnnn10000011) is not among the SH7604's codes (tables 2.12-2.17, pp. 33-41), and the
 				// console takes it as undefined code: vector 4 with its own address stacked, none of the three ADDs
-				// after it run (#161's disc, row 34, US Model 2 with SAROO 0.9; docs/decisions.md). So it falls to
-				// illegal() like any other undefined code, vector 6 in a delay slot (#163). htmlsaturn and Yabause
+				// after it run (#43's disc, row 34, US Model 2 with SAROO 0.9; docs/decisions.md). So it falls to
+				// illegal() like any other undefined code, vector 6 in a delay slot (#45). htmlsaturn and Yabause
 				// run it as a no-op.
 				default: illegal(op);
 			}
@@ -3949,8 +3949,8 @@ void Sh2::rotcr(int n)
 }
 
 // TAS.B @Rn : atomic test-and-set. T = (byte==0), then sets bit 7.
-// Its address error is on time (AE_LATE_TAS, #162). In the I/O partition outside the on-chip modules it takes
-// none and the console hangs (#164, #161's disc 0.1.0, row 40 at H'E0003000: no handler ran, nothing after
+// Its address error is on time (AE_LATE_TAS, #44). In the I/O partition outside the on-chip modules it takes
+// none and the console hangs (#46, #43's disc 0.1.0, row 40 at H'E0003000: no handler ran, nothing after
 // it was drawn): the CPU halts there, as on a bus that never answers.
 //? Why it hangs is not measured (a guess: the locked read-modify-write cycle of 8.4.4, p. 220, that no device
 //? answers); whether the bus stays locked for the other SH-2 and the DMAC too is not either: only this CPU stops.
@@ -3965,12 +3965,12 @@ void Sh2::tas(int n)
 		if(this->alertAddressError != Alert::Off)   // the address-error alert's log: the access of table 4.6's row
 		{
 			char head[128];
-			std::snprintf(head, sizeof head, "TAS.B at 0x%08X, in the I/O partition outside the on-chip modules: the console hangs (#164)", addr);
+			std::snprintf(head, sizeof head, "TAS.B at 0x%08X, in the I/O partition outside the on-chip modules: the console hangs (#46)", addr);
 			this->_warn(head);
 		}
 		return;
 	}
-	if(tasErrs(addr)) this->_addressError(addr, 1, "TAS.B", AE_LATE_TAS);   // table 4.6 (#72)
+	if(tasErrs(addr)) this->_addressError(addr, 1, "TAS.B", AE_LATE_TAS);   // table 4.6 (#16)
 	// Its read is cache-through even in the cache area; its write compares the tags and writes a line that holds the
 	// address, as any write (8.4.4, p. 221).
 	this->cacheThroughRead = true;
@@ -3981,7 +3981,7 @@ void Sh2::tas(int n)
 }
 
 // TRAPA #imm : software exception.
-// Its stacking is exception handling (4.8.3, p. 77): an address error there is taken at once (#162).
+// Its stacking is exception handling (4.8.3, p. 77): an address error there is taken at once (#44).
 void Sh2::trapa(uint8_t imm)
 {
 	const bool executing = this->executing;
@@ -4009,7 +4009,7 @@ void Sh2::rte()
 // opcode left to implement, it is the core executing empty RAM because someone sent it there. The PC says
 // where it died; PR says who called it, and the pointer-looking registers, with what data.
 // Costs zero on the hot path: it only runs once it has already failed.
-// Before #72 its numbers were decimal digits behind a "0x", zero-padded with std::string(n - length, '0'):
+// Before #16 its numbers were decimal digits behind a "0x", zero-padded with std::string(n - length, '0'):
 // a number longer than its field (any opcode from 10000, an address from 100,000,000) threw
 // std::length_error, so most undefined codes aborted the emulator instead of halting the CPU.
 std::string Sh2::_dump(const std::string& head)
@@ -4039,7 +4039,7 @@ std::string Sh2::_dump(const std::string& head)
 }
 
 // Undefined code reached the decoder (every `default:` of execute() and its groups). It was a halt
-// before #72; the SH7604 takes an exception (4.5.3 and 4.5.4, pp. 74-75): in a delay slot the slot
+// before #16; the SH7604 takes an exception (4.5.3 and 4.5.4, pp. 74-75): in a delay slot the slot
 // illegal instruction, vector 6, taken by jumpDelayed once the branch is done; anywhere else the general
 // illegal instruction, vector 4, with the PC of the undefined code itself (table 4.11, p. 76).
 // A defined opcode that the emulator did not implement would land here too and would be taken as undefined
@@ -4059,7 +4059,7 @@ void Sh2::illegal(uint32_t op)
 // Takes a general (4) or slot (6) illegal instruction exception, after the illegal-opcode alert.
 void Sh2::_illegal(uint16_t op, uint32_t addr, uint32_t vector, uint32_t savedPc)
 {
-	// The same code at the same address and PC as the last alert is counted without its head (#219).
+	// The same code at the same address and PC as the last alert is counted without its head (#71).
 	static constexpr char ILLEGAL_HEAD[] = "%s: 0x%04X at 0x%08X (vector %u)";
 	if(this->alertIllegal != Alert::Off && !this->_warnAgain(ILLEGAL_HEAD, op, addr, vector) && !this->_warnCapped(ILLEGAL_HEAD))
 	{
@@ -4091,14 +4091,14 @@ void Sh2::log(LogLevel level, const std::string& msg)
 	std::fprintf(stderr, "[sh2 %s] %s%s\n", name.c_str(), level == LogLevel::Error ? "ERROR " : (level == LogLevel::Warn ? "warn " : ""), msg.c_str());
 }
 
-// The most warnings kept to fold (#196), and so the most heads written: past it a new one is only counted
-// (#318). A program that walks through memory meets a new PC every time, and writing each would only grow.
+// The most warnings kept to fold (#59), and so the most heads written: past it a new one is only counted
+// (#122). A program that walks through memory meets a new PC every time, and writing each would only grow.
 // 4,096 is far above the different alerts a run has met so far (one to a few dozen).
 static constexpr size_t WARN_FOLD_MAX = 4096;
-// The most heads written for one kind of alert at one PC (#318): enough to see which way its values go.
+// The most heads written for one kind of alert at one PC (#122): enough to see which way its values go.
 static constexpr uint32_t WARN_FAMILY_MAX = 16;
 
-// An alert's warning, folded (#196, sh2.h): the first time a head is met at a PC it is written with its dump
+// An alert's warning, folded (#59, sh2.h): the first time a head is met at a PC it is written with its dump
 // and note; after that it is counted. A warning written for the first time writes the pending counts first,
 // so what came before it stays before it.
 size_t Sh2::_warn(const std::string& head, const std::string& note)
@@ -4155,7 +4155,7 @@ void Sh2::_warnInFamily(const char* kind, const std::string& head, size_t keptBe
 	if(f.written++ == 0) f.head = head;
 }
 
-// The last alert again (#219, sh2.h's WarnLast): the same fields at the same PC give the same head and key, which
+// The last alert again (#71, sh2.h's WarnLast): the same fields at the same PC give the same head and key, which
 // _warn finds folded and counts. warnFolded only grows, so the entry it gave stays that warning's.
 bool Sh2::_warnAgain(const char* kind, uint32_t a, uint32_t b, uint32_t c)
 {

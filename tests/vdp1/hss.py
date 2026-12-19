@@ -1,6 +1,6 @@
 #	Name:         hss.py
 #	Description:  The columns of the character that a sprite reduced with high-speed shrink samples, worked out
-#	              from the VDP1 User's Manual ST-013-R3 (#133): HSS, CMDPMOD bit 12 (p.81), samples only the dots
+#	              from the VDP1 User's Manual ST-013-R3 (#28): HSS, CMDPMOD bit 12 (p.81), samples only the dots
 #	              at even or odd coordinates of the character (FBCR's EOS, p.44) on lines to be reduced, and
 #	              Figure 6.5 (p.82) shows the dots an 8-dot character gives drawn 3 to 10 dots wide, with HSS
 #	              off, and on with each EOS. The script first checks its rules against every row of the figure
@@ -8,9 +8,9 @@
 #	                  py emu/tests/vdp1/hss.py build/vdp1-hss.txt
 #	              Each line is one sprite: the command (1 scaled, 2 distorted), HSS (1 on, 0 off), the
 #	              character's width W in dots, the sprite's width n in dots, EOS, horizontal flip, and the n
-#	              columns of the character the sprite's dots show, left to right. With HSS off (#165) the
+#	              columns of the character the sprite's dots show, left to right. With HSS off (#47) the
 #	              sprites are reduced and enlarged and take the figure's rules over the whole character; with
-#	              it on, reduced (#133), and enlarged or as wide as the character, where HSS changes nothing.
+#	              it on, reduced (#28), and enlarged or as wide as the character, where HSS changes nothing.
 #	Version:      0.1.1
 #	Created:      23-11-2026
 #	Modified:     23-11-2026
@@ -83,7 +83,7 @@ def hss_columns(w, n, eos, flip):
 def plain_columns(w, n, flip):
 	"""A line of a W-dot character drawn n dots wide that HSS doesn't reduce (HSS off, or n >= W): the figure's
 	rules over the whole character. Flip mirrors the column each dot takes, as the native's _getpixel does after
-	picking it; the figure has no flipped rows (#1-#3)."""
+	picking it; the figure has no flipped rows (cheviman/saturn-link#1-cheviman/saturn-link#3)."""
 	cols = scale(w, n)
 	if flip:
 		cols = [w - 1 - c for c in cols]
@@ -111,7 +111,7 @@ SIZES = [(8, n) for n in range(1, 8)] + [(16, n) for n in range(1, 16)] + [(32, 
 # With HSS on, lines it doesn't reduce: as wide as the character and enlarged
 SIZES_HSS_WIDE = [(8, n) for n in range(8, 13)] + [(16, n) for n in (16, 17, 20, 31, 33)] \
 	+ [(32, n) for n in (32, 33, 40, 63, 64)]
-# With HSS off (#165): every width of an 8 and 16-dot character up to three times as wide, and some of 32 and
+# With HSS off (#47): every width of an 8 and 16-dot character up to three times as wide, and some of 32 and
 # 64-dot ones, reduced and enlarged
 SIZES_OFF = [(8, n) for n in range(1, 25)] + [(16, n) for n in range(1, 49)] \
 	+ [(32, n) for n in (1, 2, 3, 5, 7, 11, 16, 20, 31, 32, 33, 40, 47, 63, 64, 65, 96, 100)] \

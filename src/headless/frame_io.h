@@ -1,6 +1,6 @@
 /**
  *    Name:         frame_io.h
- *    Description:  What sdk/tests/frame.mjs does around htmlsaturn's frame, for the native headless (#154): the
+ *    Description:  What sdk/tests/frame.mjs does around htmlsaturn's frame, for the native headless (#36): the
  *                  input steps of --input (bus fields set before a frame) and the chips' memories of --dump.
  *    Version:      0.2.0
  *    Created:      22-11-2026
@@ -49,7 +49,7 @@ namespace saturn
 
 	// Writes frame.mjs --dump's files into dir (created if missing): vdp1-vram, vdp2-vram, cram, vdp2-regs,
 	// sound-ram and scsp-regs as .bin, the bus's bytes as they are, and scsp-slots.json, the SCSP engine's
-	// slots as JSON.stringify(slots, null, 1) prints them; then, past frame.mjs's (#150), backup.bin, the internal
+	// slots as JSON.stringify(slots, null, 1) prints them; then, past frame.mjs's (#32), backup.bin, the internal
 	// backup memory, and cart-backup.bin when a backup cart is in the slot. Returns frame.mjs's log line
 	// ("dump <dir>: ...") with those two names at its end. Throws std::runtime_error when a file can't be written.
 	std::string writeDump(SystemBus& bus, const std::string& dir);

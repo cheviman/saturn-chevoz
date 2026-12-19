@@ -1,6 +1,6 @@
 /**
  *    Name:         display_off.cpp
- *    Description:  The frame with the display off (TVMD DISP 0, #249) from registers: the VDP2 still gives a frame,
+ *    Description:  The frame with the display off (TVMD DISP 0, #86) from registers: the VDP2 still gives a frame,
  *                  at the resolution TVMD's other bits set, all of it the blanking's colour, with no screen and no
  *                  sprite in it, whatever BDCLMD and the back screen hold. Its control is the same scene with DISP 1,
  *                  which shows NBG0, the back screen and the sprite. The colour expected is the reading of
@@ -8,7 +8,7 @@
  *                  photo of sdk/tests/dispoff settles it, and this test follows it.
  *    Version:      0.1.0
  *    Created:      29-11-2026
- *    Modified:     04-12-2026 (#294: the sprite layer among the VDP2's images)
+ *    Modified:     04-12-2026 (#117: the sprite layer among the VDP2's images)
  *    Author:       Sebastian Toyos
  */
 #include "system_bus/system_bus.h"
@@ -63,7 +63,7 @@ namespace
 	constexpr int BITMAP_W = 512;
 	constexpr int BITMAP_H = 256;
 	constexpr int NBG0_LAST_X = 159;
-	// The bitmap's VRAM reads (#130): 32,768 colours at x1 need 4 reads (Table 3.3, p.34), NBG0 bitmap reads
+	// The bitmap's VRAM reads (#25): 32,768 colours at x1 need 4 reads (Table 3.3, p.34), NBG0 bitmap reads
 	// (command 4) at T0-T3 of VRAM-A0; every other timing no access (command 0xF, p.40)
 	constexpr uint16_t CYC_NBG0_BITMAP_X4 = 0x4444;
 	constexpr uint16_t CYC_NONE = 0xFFFF;
@@ -78,7 +78,7 @@ namespace
 	constexpr std::array<int, 3> BACK_RGB = { 248, 0, 0 };
 	constexpr std::array<int, 3> NBG0_RGB = { 0, 248, 0 };
 	constexpr std::array<int, 3> SPR_RGB = { 0, 0, 248 };
-	// The blanking's colour, vdp2.cpp's VDP2_BLANKING_RGB: black, the manual's reading (#249)
+	// The blanking's colour, vdp2.cpp's VDP2_BLANKING_RGB: black, the manual's reading (#86)
 	constexpr std::array<int, 3> BLANK_RGB = { 0, 0, 0 };
 
 	// The sprite: type 0 (SPCTL 0, p.207), priority register 0 at 7 ties NBG0's and a tie goes to the sprite
@@ -145,7 +145,7 @@ namespace
 		void render()
 		{
 			vdp1->publishSpriteWindow();
-			vdp1->publishSpriteLayer(vdp2->spriteDots);   // #294: the sprite's dots among the VDP2's images
+			vdp1->publishSpriteLayer(vdp2->spriteDots);   // #117: the sprite's dots among the VDP2's images
 			vdp2->fieldForced = 0;
 			std::unique_ptr<saturn::Vdp2::Vdp2Config> cfg(vdp2->configFromRegisters());
 			displayOff = cfg->displayOff;

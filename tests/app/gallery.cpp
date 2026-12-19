@@ -251,7 +251,7 @@ int main()
 	checkStr("14. playedText(50700)", "14 h 05", saturn::app::playedText(50700));
 	checkStr("14. lastPlayedText(0, now)", "Never", saturn::app::lastPlayedText(0, 1764500000));
 
-	// 15. The mouse alone (#263 asks for the pad and the mouse; Sebas, 29-11-2026: "no puedo hacer opciones con el
+	// 15. The mouse alone (#90 asks for the pad and the mouse; Sebas, 29-11-2026: "no puedo hacer opciones con el
 	// mouse"). Points from the design's sizes at 1280x720: the grid starts under the 64-point top bar, its first row's
 	// cards at x = 24 + column * 178, y = 64 + 20 + 13 + 16; a card is 160 by 245. Play is the details' first action,
 	// at x 940 and y 64 + 440, 44 high.
@@ -290,7 +290,7 @@ int main()
 	for(int i = 0; i < 10; i++) frame();                 // standing still
 	checkStr("16. the hovered card stays selected", discs[2].path, state.selectedPath);
 
-	// 17. The gallery asks for the Settings page (#264; main.cpp opens it): with Start, and with a click on the gear,
+	// 17. The gallery asks for the Settings page (#91; main.cpp opens it): with Start, and with a click on the gear,
 	// the button left of the pad's text (about 60 points wide).
 	checkInt("17. Start asks for the settings", 1, press(ImGuiKey_GamepadStart).settings ? 1 : 0);
 	m = click(1280 - 24 - 60 - 24 - 19, 32, false);

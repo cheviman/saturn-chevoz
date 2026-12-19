@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Name:         frame_png.py
 # Description:  Compares two pictures of a frame pixel by pixel, RGBA, decoded: the native headless's
-#               (chevoz_headless --png) against sdk/tests/frame.mjs's from htmlsaturn (#153). The files'
+#               (chevoz_headless --png) against sdk/tests/frame.mjs's from htmlsaturn (#35). The files'
 #               bytes differ (the native writes stored deflate blocks, the JS zlib's), the pixels must not.
 # Version:      0.1.0
 # Created:      22-11-2026

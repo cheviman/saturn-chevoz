@@ -1,12 +1,12 @@
 /**
  *    Name:         dma.cpp
  *    Description:  SCU DSP DMA against htmlsaturn (the cases come from export-dma.mjs): the hold DMAs
- *                  DMA05-DMA08, which were empty stubs before #63, and as the control DMA01-04 and a
+ *                  DMA05-DMA08, which were empty stubs before #10, and as the control DMA01-04 and a
  *                  program with no DMA; the bus log, Data RAM and registers htmlsaturn left are the
  *                  reference, compared access by access, word by word and register by register. Eight cases are
  *                  left out on purpose: data RAM to the bus with the count from data RAM at add 2, which htmlsaturn
- *                  steps twice as far (#490; tests/scu/dma_step.cpp judges them against the manual), and work RAM-H
- *                  to data RAM at add 1, which htmlsaturn reads again and again from one address (#559;
+ *                  steps twice as far (#197; tests/scu/dma_step.cpp judges them against the manual), and work RAM-H
+ *                  to data RAM at add 1, which htmlsaturn reads again and again from one address (#213;
  *                  tests/scu/dma_read.cpp).
  *    Version:      0.2.1
  *    Created:      20-11-2026
@@ -57,10 +57,10 @@ namespace
 	constexpr size_t BANK_HEX_LEN = static_cast<size_t>(BANK_WORDS) * WORD_HEX_LEN;
 
 	// The cases where the native leaves htmlsaturn on purpose.
-	// #490: DMA04 and DMA08, data RAM to the bus with the count from data RAM, at add 2. scu.js steps WA0 by add there
+	// #197: DMA04 and DMA08, data RAM to the bus with the count from data RAM, at add 2. scu.js steps WA0 by add there
 	// and by add / 2 with the immediate count; the SCU manual gives both forms one text (pp. 133, 135), and the native
 	// steps both one way (scu.cpp, _dmaToBus).
-	// #559: DMA01, 03, 05 and 07, work RAM-H to data RAM at add 1. scu.js steps RA0 by add / 2, so it reads one address
+	// #213: DMA01, 03, 05 and 07, work RAM-H to data RAM at add 1. scu.js steps RA0 by add / 2, so it reads one address
 	// again and again; the bulletin's item 16 gives add 1, one long word (scu.cpp, _dmaReadStep).
 	const char* const DEPARTS[] = {"DMA04_abus_add2", "DMA04_wramh_add2", "DMA08_abus_add2", "DMA08_wramh_add2",
 		"DMA01_wramh_add1", "DMA03_wramh_add1", "DMA05_wramh_add1", "DMA07_wramh_add1"};
@@ -508,7 +508,7 @@ int main(int argc, char** argv)
 	{
 		if(departs(c.name))
 		{
-			std::printf("%s: left out, the native departs from htmlsaturn here (#490, #559)\n", c.name.c_str());
+			std::printf("%s: left out, the native departs from htmlsaturn here (#197, #213)\n", c.name.c_str());
 			departCases++;
 			continue;
 		}
@@ -516,7 +516,7 @@ int main(int argc, char** argv)
 			differCases++;
 	}
 
-	std::printf("SCU DSP DMA against htmlsaturn: %d cases, %d differ, %d left out (#490, #559)\n", totalCases,
+	std::printf("SCU DSP DMA against htmlsaturn: %d cases, %d differ, %d left out (#197, #213)\n", totalCases,
 		differCases, departCases);
 	// a file with nothing to compare is not a pass, nor one without every case the list leaves out (a stale list)
 	return (differCases == 0 && totalCases > departCases && departCases == DEPARTS_COUNT) ? 0 : 1;

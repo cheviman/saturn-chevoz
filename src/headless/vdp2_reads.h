@@ -1,6 +1,6 @@
 /**
  *    Name:         vdp2_reads.h
- *    Description:  chevoz_headless --vdp2-reads <file> (#130): every frame, each screen the VDP2's cycle patterns
+ *    Description:  chevoz_headless --vdp2-reads <file> (#25): every frame, each screen the VDP2's cycle patterns
  *                  or ZMCTL leave without the VRAM reads it needs, one text line each.
  *    Version:      0.1.0
  *    Created:      22-11-2026
@@ -29,7 +29,7 @@ class Vdp2ReadsWriter
 public:
 	bool open(const std::string& path);
 	// The frame just run: decodes the registers as the frame would be drawn and writes its faults. It reads
-	// the VDP2's registers and VRAM only, so the run is the same with or without it (the trace says so, #130).
+	// the VDP2's registers and VRAM only, so the run is the same with or without it (the trace says so, #25).
 	void endFrame(int frame, Vdp2& vdp2);
 	bool close();
 

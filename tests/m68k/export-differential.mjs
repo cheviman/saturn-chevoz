@@ -22,10 +22,10 @@ if(!htmlsaturn || !outFile)
 const N = nStr ? parseInt(nStr, 10) : 4;
 const SEED = seedStr ? (parseInt(seedStr, 10) >>> 0) : 1;
 
-// The JS core's two faults against the 68000, mended in the copy this script runs (#222): htmlsaturn
+// The JS core's two faults against the 68000, mended in the copy this script runs (#73): htmlsaturn
 // stays as it is, and the native core is fixed to the hardware.
 // - The address error frame's access address. The 68000 stacks the full 32-bit address, top byte
-//   included (docs/decisions.md, #222). ldEA and stEA mask it to 24 bits before exception3, but
+//   included (docs/decisions.md, #73). ldEA and stEA mask it to 24 bits before exception3, but
 //   `ea.a > 0xffffff` is false when ea.a is a negative int: the frame kept the top byte when the address
 //   came out negative and lost it otherwise. The copy hands exception3 the address as it was.
 // - A bus or address error while taking the trace exception escaped runCode. Only reset, bus error and

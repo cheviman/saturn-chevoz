@@ -3,7 +3,7 @@
  *    Description:  Ported from htmlsaturn (comments kept).
  *    Version:      0.1.15
  *    Created:      17-11-2026
- *    Modified:     10-12-2026 (#681 asks whether the console's OR is per cell)
+ *    Modified:     10-12-2026 (#259 asks whether the console's OR is per cell)
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -76,7 +76,7 @@ constexpr int VDP2_TVMD_HRESO_EXCLUSIVE = 0x4;
 // the bit configuration map, section 15.3, p.267).
 constexpr uint16_t VDP2_REG_TVMD = 0x00;
 constexpr uint16_t VDP2_TVMD_DISP = 0x8000;
-// THE FRAME WITH THE DISPLAY OFF (#249): the colour the VDP2 outputs over the whole frame while DISP is 0.
+// THE FRAME WITH THE DISPLAY OFF (#86): the colour the VDP2 outputs over the whole frame while DISP is 0.
 // What the manual says, and why black was chosen over the border colour:
 //  - With DISP at 0, no picture appears on the TV screen (p.267). It does not say what is output instead.
 //  - The border area, the standard display area minus the set display area, shows black or the
@@ -87,7 +87,7 @@ constexpr uint16_t VDP2_TVMD_DISP = 0x8000;
 // So with no display period there is no border for BDCLMD to colour, and the frame is the blanking's black
 // whatever BDCLMD and the back screen hold. The other reading, that DISP 0 only blanks the picture and the
 // whole screen becomes border (black or the back screen by BDCLMD), was ruled out on the console.
-//ok, 04-12-2026: measured on the console (Saturn + SAROO, sdk/tests/dispoff at d3d71f5, #249): with a red back
+//ok, 04-12-2026: measured on the console (Saturn + SAROO, sdk/tests/dispoff at d3d71f5, #86): with a red back
 // screen and DISP 0 the TV shows black under BDCLMD 1 and under BDCLMD 0 alike, keeping sync; the control
 // phases (DISP 1, green and blue back screens) show their colour.
 constexpr std::array<int, 3> VDP2_BLANKING_RGB = { 0, 0, 0 };
@@ -100,7 +100,7 @@ constexpr uint32_t VDP2_REG_WPEY0 = 0xC6;
 constexpr uint32_t VDP2_REG_WPEY1 = 0xCE;
 constexpr int VDP2_WINDOW_Y_MASK = 0x1FF;
 constexpr int VDP2_WPEY_INVALID_FROM = 0x1FC;
-// SPCTL's bits are in vdp2.h (#294: the VDP1 decodes the sprite dots with them). The sprite window exists for
+// SPCTL's bits are in vdp2.h (#117: the VDP1 decodes the sprite dots with them). The sprite window exists for
 // sprite types 2 to 7 with every sprite pixel in palette format (p.187).
 constexpr int VDP2_SPWIN_TYPE_FIRST = 2;
 constexpr int VDP2_SPWIN_TYPE_LAST = 7;
@@ -137,17 +137,17 @@ Vdp2::Vdp2(SystemBus* bus)
     // the answer from here.
     this->shadowOk = std::vector<uint8_t>(this->width * this->height);
     // Color offset of the layer that ended up IN FRONT at each pixel, three signed values (r, g, b)
-    // per pixel: render() adds it to the finished image, after color calculation (#132).
+    // per pixel: render() adds it to the finished image, after color calculation (#27).
     this->_offsetTop = std::vector<int16_t>(this->width * this->height * VDP2_OFFSET_CHANNELS);
-    // The same image before that offset: what a sprite that ends up in front blends with (#157).
+    // The same image before that offset: what a sprite that ends up in front blends with (#39).
     this->fbBeforeOffset = std::vector<uint8_t>(this->width * this->height * VDP2_FB_BYTES_PER_PIXEL);
     this->_images = std::vector<ComposeEntry>(static_cast<size_t>(this->width) * this->height * VDP2_COMPOSE_DEPTH);
     this->_lncOfPixel = std::vector<uint8_t>(static_cast<size_t>(this->width) * this->height * VDP2_OFFSET_CHANNELS);
     this->_gradDots = std::vector<uint8_t>(static_cast<size_t>(this->width) * this->height * VDP2_OFFSET_CHANNELS);
     this->_gradOn = std::vector<uint8_t>(static_cast<size_t>(this->width) * this->height);
-    // Where the sprite layer's window lets it show (#159); with no window, everywhere.
+    // Where the sprite layer's window lets it show (#41); with no window, everywhere.
     this->spriteShown = std::vector<uint8_t>(this->width * this->height, 1);
-    // The line color under the sprite layer, per line (#168); none inserted until SPLCEN asks.
+    // The line color under the sprite layer, per line (#49); none inserted until SPLCEN asks.
     this->spriteLineColor = std::vector<uint8_t>(this->height * VDP2_SPRITE_LNC_BYTES);
 
     // --- Layer isolation (debug) ---
@@ -175,7 +175,7 @@ Vdp2::Vdp2(SystemBus* bus)
     this->fieldForced = -1;
 }
 
-// --- The composing thread's copies (#441) ---
+// --- The composing thread's copies (#162) ---
 
 // The frame's buffers and the state composing leaves: what the save state walks (vdp2_state.cpp) less the inputs and
 // the caller's settings. A target of another size keeps it, with the buffers' contents carried over it, as a resize
@@ -207,7 +207,7 @@ void Vdp2::copyOutput(const Vdp2& from)
 }
 
 // The size configureResolution() gave (a VRESO of 11B keeps the height there was), the rotation tables as each line
-// read them (#131), and the caller's settings.
+// read them (#26), and the caller's settings.
 void Vdp2::copyComposeInput(const Vdp2& from)
 {
 	this->_resize(from.width, from.height);
@@ -313,7 +313,7 @@ void Vdp2::_putPixel(int i, int j, const std::array<int, 3>& rgb)
 }
 
 // ---------------------------------------------------------------------------
-// A screen's pixel joins the images at (i, j) (#274). Composition is no longer a painting back to front where each
+// A screen's pixel joins the images at (i, j) (#97). Composition is no longer a painting back to front where each
 // screen blended with whatever was already in the frame: the VDP2 does color calculation "between the top image and
 // the second image" (12.1, p.234), so with three screens a translucent top blended with the second's result and not
 // with the second, and the extended color calculation (p.236), which adds the third and fourth images, could not be
@@ -369,7 +369,7 @@ void Vdp2::_putPixelLayer(int i, int j, const std::array<int, 3>& rgb, const Lay
 	e.ratio = layer.alpha;
 
 	// The gradation's screen keeps its dot whether or not it ends up among the images here: the dots to the right
-	// of this one read it (#293)
+	// of this one read it (#116)
 	if(layer.gradation)
 	{
 		uint8_t* d = &this->_gradDots[p * VDP2_OFFSET_CHANNELS];
@@ -379,7 +379,7 @@ void Vdp2::_putPixelLayer(int i, int j, const std::array<int, 3>& rgb, const Lay
 
 	const int k = this->_imageSlot(p, e.rank);
 	if(k < 0) return;                            // under the fourth image: it shows in nothing
-	// A rotation pixel's own line color (#131), kept for the pixel in case this screen is the top image
+	// A rotation pixel's own line color (#26), kept for the pixel in case this screen is the top image
 	if(this->_lncPixel)
 	{
 		e.flags |= VDP2_COMPOSE_LNC_PIXEL;
@@ -389,12 +389,12 @@ void Vdp2::_putPixelLayer(int i, int j, const std::array<int, 3>& rgb, const Lay
 		l[2] = static_cast<uint8_t>((*this->_lncPixel)[2]);
 	}
 	//? With RBG0 and RBG1 both displayed and both carrying a coefficient's line color at a pixel, the second one
-	//? drawn overwrites the first's in _lncOfPixel: not modelled (#131 notes RBG1's case too).
+	//? drawn overwrites the first's in _lncOfPixel: not modelled (#26 notes RBG1's case too).
 	this->_placeImage(p, k, e);
 }
 
 // Where an image of rank 'rank' goes among pixel p's images, from the top down: under every image of a higher rank,
-// over the back screen and an empty slot. -1 when it would be under the fourth image (#274).
+// over the back screen and an empty slot. -1 when it would be under the fourth image (#97).
 //ok, 04-12-2026
 int Vdp2::_imageSlot(size_t p, uint8_t rank) const
 {
@@ -413,7 +413,7 @@ void Vdp2::_placeImage(size_t p, int k, const ComposeEntry& e)
 	s[k] = e;
 }
 
-// The screen an image belongs to (#294): the sprite layer's config, or the scroll screen's in _layerTab
+// The screen an image belongs to (#117): the sprite layer's config, or the scroll screen's in _layerTab
 //ok, 04-12-2026
 const Vdp2::LayerConfig& Vdp2::_layerOf(const ComposeEntry& e) const
 {
@@ -421,7 +421,7 @@ const Vdp2::LayerConfig& Vdp2::_layerOf(const ComposeEntry& e) const
 }
 
 // ---------------------------------------------------------------------------
-// The sprite layer among the images (#294). The VDP2 reads the sprite data from the VDP1's frame buffer and puts
+// The sprite layer among the images (#117). The VDP2 reads the sprite data from the VDP1's frame buffer and puts
 // it with the scroll screens by priority (ST-058-R2 chapters 9 and 11): a sprite dot is one of the images at its
 // pixel, with the priority number its PR bits pick in PRISA-PRISD (p.209), in front of every scroll screen at an
 // equal number (Table 11.1, p.224), and so it is the top image, the second, the third or the fourth as any screen
@@ -430,8 +430,8 @@ const Vdp2::LayerConfig& Vdp2::_layerOf(const ComposeEntry& e) const
 // one the second image gives under CCRTMD (p.235); its color offset is SPCOEN/SPCOSL's (pp.251-252). So one rule,
 // _resolveImages, composes it with the screens: a screen in front of a sprite blends with the sprite, its second
 // image, and the extended color calculation takes it as the second, third or fourth image (Figure 12.3, p.237).
-// Before #294 the VDP1 compositor put the sprite over the VDP2's finished frame afterwards.
-// A dot the sprite window hides (spriteShown, #159) is not an image; a priority number of 0 is not displayed
+// Before #117 the VDP1 compositor put the sprite over the VDP2's finished frame afterwards.
+// A dot the sprite window hides (spriteShown, #41) is not an image; a priority number of 0 is not displayed
 // (p.224). The normal and transparent shadows are no image: _spriteShadows darkens the frame under them.
 //? The color calculation window (WCTLD) is not applied to the sprite: the VDP1 compositor never applied it, and
 //? the ticket does not change that. Not measured.
@@ -467,14 +467,14 @@ void Vdp2::_spriteImages()
 	}
 }
 
-// The shadows the sprite layer casts, on the finished frame (chapter 14, pp.256-259, #292): a normal shadow, and a
+// The shadows the sprite layer casts, on the finished frame (chapter 14, pp.256-259, #115): a normal shadow, and a
 // transparent shadow with TPSDSL, halve the frame where the screen under them accepts the shadow (its SDCTL bit, the
 // back screen's BKSDEN) and the shadow's priority number is not under the top image's ("shadowing is only used when
 // the shadowing sprite has the highest priority", p.256; a tie goes to the sprite, Table 11.1); a sprite shadow's
 // dot is darkened for itself (p.259) where it is the top image. Both after the color calculation and the color
 // offset, the order the VDP1 compositor had.
 //? Chapters 12 to 14 of ST-058-R2 do not order the shadow against the color calculation and the color offset
-//? (#157's //?); not measured on a console.
+//? (#39's //?); not measured on a console.
 //ok, 04-12-2026
 void Vdp2::_spriteShadows()
 {
@@ -517,16 +517,16 @@ bool Vdp2::_cramMsb(int index, int mode)
 	return (this->bus->cram[o] & VDP2_CRAM_WORD_MSB) != 0;
 }
 
-// The frame from the images at each pixel (#274), on the current field's lines. At each pixel the top image is
+// The frame from the images at each pixel (#97), on the current field's lines. At each pixel the top image is
 // what shows, and it does its color calculation, if its entry says so, with its second image (12.1, pp.234-235):
 // the line color screen where the top image's screen has its LNCLEN bit, which is inserted only in the designated
 // second image section of the screen (p.231), otherwise the image under it as it is, not blended with what is
 // under that one in turn. With EXCCEN, the second image is first Table 12.2's mix (p.238) with the third and
 // fourth. The top image also gives the pixel its priority number, its shadow bit (SDCTL), the color offset added
-// afterwards (CLOFEN's note, p.251, #132); and fbBeforeOffset gets it as it is. The sprite layer's dots are among
-// the images since #294 (_spriteImages), so this one rule composes the sprite with the scroll screens.
+// afterwards (CLOFEN's note, p.251, #27); and fbBeforeOffset gets it as it is. The sprite layer's dots are among
+// the images since #117 (_spriteImages), so this one rule composes the sprite with the scroll screens.
 //
-// The gradation calculation (12.2, pp.238-239, #293): with CCCTL's BOKEN, BOKN's screen is shaded, its dot at x
+// The gradation calculation (12.2, pp.238-239, #116): with CCCTL's BOKEN, BOKN's screen is shaded, its dot at x
 // blended with its dots at x-1 and x-2, 1:1:2 in quarters of each channel, and "the added results of the area in
 // which the designated screen becomes the top or second image is forced to be the second image": where that screen
 // is the top image, the second image is its own shaded dot (Figure 12.4, p.239, screen C over the back screen); where
@@ -539,7 +539,7 @@ bool Vdp2::_cramMsb(int index, int mode)
 //? Which dots the chip blends at the line's first two dots, and at a transparent dot of the screen to the left
 //? ("correct calculation cannot be done by that boundary", p.239), is not in the manual: the nearest dot of the
 //? screen on the right of the missing one is taken (at the line's dot 0, the dot itself three times).
-//? The sprite (BOKN 000) is not shaded: since #294 it is one of these images, but the gradation of its dots is
+//? The sprite (BOKN 000) is not shaded: since #117 it is one of these images, but the gradation of its dots is
 //? not done yet (the gradation's dots are kept by _putPixelLayer for the scroll screens only).
 //ok, 28-11-2026
 void Vdp2::_resolveImages(const Vdp2Config& cfg)
@@ -561,7 +561,7 @@ void Vdp2::_resolveImages(const Vdp2Config& cfg)
 	//? Whether Table 12.2 counts the back screen as an RGB format image is not said; it is taken as one, its table
 	//? holding 5-bit RGB data (Figure 7.5, p.176) as an RGB format screen's dots do.
 	// A sprite shadow's dot is darkened for itself (p.259) wherever it shows, so as a second, third or fourth image
-	// it is mixed in halved (#294).
+	// it is mixed in halved (#117).
 	//? As the top image it is halved after its color calculation and offset (_spriteShadows), as the VDP1
 	//? compositor did; under another image the manual does not say when: it is halved before the mix. Not measured.
 	const auto imageOf = [&](const ComposeEntry& e) -> Image {
@@ -571,7 +571,7 @@ void Vdp2::_resolveImages(const Vdp2Config& cfg)
 		return { { e.r >> half, e.g >> half, e.b >> half }, (e.flags & VDP2_COMPOSE_CC_BIT) != 0, (e.flags & VDP2_COMPOSE_RGB) != 0, true };
 	};
 	// The ratio of an image as the second image (CCRTMD): a screen's where its color calculation window lets it,
-	// opaque elsewhere, as _alpha held it before #274; a sprite dot's own (#294); the back screen's is CCRLB BKCCRT
+	// opaque elsewhere, as _alpha held it before #97; a sprite dot's own (#117); the back screen's is CCRLB BKCCRT
 	const auto ratioOf = [&](const ComposeEntry& e) -> int {
 		if(e.layer == VDP2_COMPOSE_BACK || e.layer == VDP2_COMPOSE_EMPTY) return cfg.bs.alpha;
 		return (e.flags & VDP2_COMPOSE_WINCC) ? e.ratio : VDP2_ALPHA_OPAQUE;
@@ -617,14 +617,14 @@ void Vdp2::_resolveImages(const Vdp2Config& cfg)
 			}
 			else
 			{
-				// a scroll screen or the sprite layer (#294); the top image's ratio is its entry's, a sprite dot's own
+				// a scroll screen or the sprite layer (#117); the top image's ratio is its entry's, a sprite dot's own
 				const LayerConfig& l = this->_layerOf(top);
 				this->_alpha[p] = (top.flags & VDP2_COMPOSE_WINCC) ? top.ratio : VDP2_ALPHA_OPAQUE;
 				this->priorities[p] = static_cast<uint8_t>((top.rank - 1) / VDP2_COMPOSE_RANK_STEP);
 				this->shadowOk[p] = l.sdEnable ? 1 : 0;
 				to[0] = static_cast<int16_t>(l.offsetColor[0]); to[1] = static_cast<int16_t>(l.offsetColor[1]); to[2] = static_cast<int16_t>(l.offsetColor[2]);
 
-				// The gradation's screen as the top or the second image: its shaded dot is the second image (#293)
+				// The gradation's screen as the top or the second image: its shaded dot is the second image (#116)
 				const bool gradTop = gradation && isGradation(top);
 				const ComposeEntry* gradImage = gradTop ? &top : ((gradation && isGradation(s[1])) ? &s[1] : nullptr);
 				std::array<int, 3> shaded{};
@@ -723,12 +723,12 @@ int Vdp2::ccModeOf(uint16_t ccctl)
 
 // The color calculation of a top image (r, g, b) with its second image, ST-058-R2 chapter 12 (pp.234-235), in
 // one place for the scroll screens (_putPixelLayer) and the sprite that is the top image (Vdp1::_composeOutput,
-// #168). VDP2_CC_ADD adds the two and saturates each channel at FFH. Otherwise the ratio is the top image's
+// #49). VDP2_CC_ADD adds the two and saturates each channel at FFH. Otherwise the ratio is the top image's
 // (alphaTop) or, with CCRTMD, the second image's screen's (alphaSecond: a scroll screen's, the sprite's, the
 // line color's or the back screen's), both as the top image's share in 32nds of _alphaOfRatio, and
 // VDP2_ALPHA_OPAQUE leaves the top image as it is.
 // The blend is the ratio table's (pp.243-244), top * (31 - n) / 32 + second * (n + 1) / 32: on the console
-// (cc_ratio, #169, 04-12-2026) every mid-tone patch, scroll screens and sprites, matched the table's strip and
+// (cc_ratio, #50, 04-12-2026) every mid-tone patch, scroll screens and sprites, matched the table's strip and
 // not the one of titan.c's 8-bit alpha (alpha6 << 2) + 3, which made ratio 0 opaque and sat one step above.
 //? The rounding is not known: a photo can't tell a level of 255 apart. Here the sum is truncated once; a
 //? lossless capture of cc_ratio would settle it.
@@ -751,10 +751,10 @@ void Vdp2::colorCalc(int ccMode, int alphaTop, int alphaSecond, const std::array
 }
 
 // Adds to the finished image the color offset of the top image at each pixel, after every layer's color
-// calculation (#132, the comment over _putPixelLayer): signed add per channel and saturation to 0-255
+// calculation (#27, the comment over _putPixelLayer): signed add per channel and saturation to 0-255
 // (COLOR_ADD from vidsoft.c, as the per-layer add did). Only the current field's lines: the other field's
 // are the previous frame's, which already have theirs. The top image before its color calculation and this
-// offset is already in fbBeforeOffset (_resolveImages, #157, #274).
+// offset is already in fbBeforeOffset (_resolveImages, #39, #97).
 //ok, 28-11-2026
 void Vdp2::_applyColorOffset()
 {
@@ -792,7 +792,7 @@ void Vdp2::_applyColorOffset()
 // The horizontal scaling depends on the screen mode (TVMD HRESO).
 // ==== chunk vdp2_01 ====
 //
-// The chip's edge case (#132): when normal windows are used in interlaced high resolution video mode
+// The chip's edge case (#27): when normal windows are used in interlaced high resolution video mode
 // and the vertical end coordinate window position registers (WPEY0: 1800C6H, WPEY1: 1800CEH) are set
 // between 1FCH and 1FFH, THE WINDOW BECOMES INVALID (the VDP2 restrictions, restriction 5, on the window
 // position register of ST-058-R2 p.181). It is not a rule for the programmer only: it says what the chip
@@ -855,7 +855,7 @@ Vdp2::WindowClip Vdp2::_readCoordWindow(int num)
 	// so the coordinates and the y they are tested against are both shifted right by one (_testWindow), and an
 	// odd value is the even one below it.
 	//? The table says "in various fields" and gives one V7-V0 for both: read as the same field line in the
-	//? even and the odd field (frame lines 2L and 2L + 1). Not measured on a console (#1-#3), nor whether
+	//? even and the odd field (frame lines 2L and 2L + 1). Not measured on a console (cheviman/saturn-link#1-cheviman/saturn-link#3), nor whether
 	//? the odd field's V counter starts one line apart.
 	//ok, 23-11-2026
 	const int tvmd = this->_r(0x00);
@@ -873,7 +873,7 @@ Vdp2::WindowClip Vdp2::_readCoordWindow(int num)
 Vdp2::WindowState Vdp2::_prepareWindows(int wctl)
 {
 	wctl = wctl & 0xFF;   // the JS: (wctl || 0) & 0xFF
-	// A normal window the chip invalidates (WPEYx in 1FCH-1FFH in interlaced hi-res) takes no part (#132).
+	// A normal window the chip invalidates (WPEYx in 1FCH-1FFH in interlaced hi-res) takes no part (#27).
 	if((wctl & 0x2) && this->_windowEndInvalid(0)) wctl &= ~0x2;
 	if((wctl & 0x8) && this->_windowEndInvalid(1)) wctl &= ~0x8;
 	WindowState v;
@@ -932,7 +932,7 @@ int Vdp2::_testWindow(int wctl, int maskEnable, int maskInOut, const WindowClip&
 {
 	if(wctl & maskEnable)
 	{
-		// The frame's line and line count in the coordinates' units: the field's in double-density (#158).
+		// The frame's line and line count in the coordinates' units: the field's in double-density (#40).
 		y >>= clip.yShift;
 		const int lines = this->height >> clip.yShift;
 		if(wctl & maskInOut)
@@ -955,7 +955,7 @@ int Vdp2::_testWindow(int wctl, int maskEnable, int maskInOut, const WindowClip&
 	return 3;
 }
 
-	// Sprite window (#132): the window is derived from the most significant bit of the pixel data, taken
+	// Sprite window (#27): the window is derived from the most significant bit of the pixel data, taken
 	// only when the sprite's frame buffer words are all palette format data and its type is 2 through 7;
 	// where that bit is set the pixel counts as inside, and the rest of the area counts as outside (ST-058-R2 p.187,
 	// Figure 8.5). The VDP1 publishes, per screen pixel, the MSB of the display bank's word the VDP2 reads
@@ -986,9 +986,9 @@ int Vdp2::_testWindowSprite(int wctl, int x, int y)
 	return 1;
 }
 
-	// The sprite layer's transparent process window (#159): SPW0E/SPW0A, SPW1E/SPW1A, SPSWE/SPSWA and SPLOG
+	// The sprite layer's transparent process window (#41): SPW0E/SPW0A, SPW1E/SPW1A, SPSWE/SPSWA and SPLOG
 	// in WCTLC's upper byte (ST-058-R2 p.193) show or hide the sprite as each scroll screen's byte does its
-	// screen. The answer is left per pixel in spriteShown (_spriteImages and _spriteShadows read it, #294), from
+	// screen. The answer is left per pixel in spriteShown (_spriteImages and _spriteShadows read it, #117), from
 	// the same _prepareWindows/_testBothWindows the scroll screens use:
 	// the window is evaluated in one place. Only the current field's lines, as the other per-pixel buffers.
 	//ok, 23-11-2026
@@ -1009,11 +1009,11 @@ void Vdp2::_windowSpriteLayer()
 	}
 }
 
-	// The line color screen under the sprite layer (#168). It is placed only within the second
+	// The line color screen under the sprite layer (#49). It is placed only within the second
 	// image section of a screen chosen for insertion, and sprites can only be designated in their
 	// entirety (LNCLEN's note, ST-058-R2 p.231): with SPLCEN set, a sprite that is the top image takes the line
 	// color of its line as its second image, and under CCRTMD its ratio (CCRLB LCCCRT, p.235), as a scroll screen
-	// bit does in _putPixelLayer. Since #294 _resolveImages inserts it for the sprite as for any screen
+	// bit does in _putPixelLayer. Since #117 _resolveImages inserts it for the sprite as for any screen
 	// (_spriteLayer.lncEnable); the line's color and ratio are still left per line in spriteLineColor, the
 	// record line_tables.cpp checks; only the current field's lines.
 	//ok, 23-11-2026
@@ -1196,7 +1196,7 @@ void Vdp2::render(Vdp2Config* cfg)
 	// ImageData only when they change (see imageDataTv()), so it follows the change.
 	this->_configureResolution();
 	if(!cfg) cfg = new Vdp2Config();
-	// A cfg read before TVMD changed the height has its per-line tables for the other height (#170).
+	// A cfg read before TVMD changed the height has its per-line tables for the other height (#51).
 	this->_fitLineTables(cfg);
 	const std::array<int, 3> bd = cfg->bs.color;
 
@@ -1253,7 +1253,7 @@ void Vdp2::render(Vdp2Config* cfg)
 	this->_fieldStart = fieldStart + this->bandStart * fieldStep;
 	this->_fieldStep = fieldStep * this->bandStep;
 
-	// The back screen is the lowest image at every pixel of the field's lines (#274): one color, or one per line
+	// The back screen is the lowest image at every pixel of the field's lines (#97): one color, or one per line
 	// (BKTAU bit 15, p.176). The other field's lines keep the previous frame's, as the CRT does.
 	for(int j = this->_fieldStart; j < this->height; j += this->_fieldStep)
 	{
@@ -1267,21 +1267,21 @@ void Vdp2::render(Vdp2Config* cfg)
 			s[0] = back;
 			for(int k = 1; k < VDP2_COMPOSE_DEPTH; k++) s[k] = ComposeEntry();
 		}
-		// the gradation's screen has no dot on the line until it is drawn (#293)
+		// the gradation's screen has no dot on the line until it is drawn (#116)
 		std::fill_n(this->_gradOn.begin() + static_cast<std::ptrdiff_t>(j) * this->width, this->width, uint8_t(0));
 	}
 	// Line screen: color per line (or a single one) + its ratio, the second image of the top image whose screen has
 	// its bit in LNCLEN (_resolveImages).
 	this->_lnc = cfg;
 
-	// The sprite layer's window (#159).
+	// The sprite layer's window (#41).
 	this->_windowSpriteLayer();
-	// #249: with the display off no picture goes out, the sprite layer's included: a 0 in spriteShown is a sprite
+	// #86: with the display off no picture goes out, the sprite layer's included: a 0 in spriteShown is a sprite
 	// the VDP2 does not show, so the frame stays the blanking's colour.
 	if(cfg->displayOff) this->_fillField(this->spriteShown, 0);
-	// The line color under the sprite layer, per line (#168).
+	// The line color under the sprite layer, per line (#49).
 	this->_lineColorSpriteLayer();
-	// #294: the sprite layer as one of the screens: its color calculation enable (SPCCEN, CCCTL bit 6, p.240), the
+	// #117: the sprite layer as one of the screens: its color calculation enable (SPCCEN, CCCTL bit 6, p.240), the
 	// line color screen inserted under it (SPLCEN, p.231) and its color offset (SPCOEN/SPCOSL, pp.251-252); its
 	// priority numbers and ratios are per dot (spriteDots)
 	this->_spriteLayer = LayerConfig();
@@ -1295,12 +1295,12 @@ void Vdp2::render(Vdp2Config* cfg)
 	// The screens, each pixel put among the images at its place by its priority number and, at equal numbers, by
 	// 'order', Table 11.1's fixed order (p.224): from front to back sprite -> RBG0 -> NBG0 -> NBG1 -> NBG2 -> NBG3,
 	// hence RBG0=4, NBG0=3, NBG1=2, NBG2=1, NBG3=0, and the sprite 5 (VDP2_ORDER_SPRITE), whose dots join the images
-	// in _spriteImages with their own priority numbers (#294). The other three configurations of that order do not
+	// in _spriteImages with their own priority numbers (#117). The other three configurations of that order do not
 	// reorder anything: they replace who occupies each rank (RBG1 replaces NBG0, EXBG replaces NBG1).
 	// 17-07-2026: NBG0 and RBG0 were swapped. 'order' is a transcription of the TITAN_* constants of Yabause
 	// (titan.h: SPRITE=5, RBG0=4, NBG0=3, NBG1=2, NBG2=1, NBG3=0), which this time match the hardware.
 	// A screen whose priority register is 0 is not displayed (p.224), unless the special priority function can give
-	// its pixels an LSB of 1 (p.227, #274): _putPixelLayer() leaves out each pixel whose number is 0.
+	// its pixels an LSB of 1 (p.227, #97): _putPixelLayer() leaves out each pixel whose number is 0.
 	// The screens are still drawn sorted, so most pixels go on top of what is there; the order no longer decides it.
 	std::vector<LayerConfig> layers;
 	for(const auto& l : cfg->layers) {
@@ -1329,34 +1329,34 @@ void Vdp2::render(Vdp2Config* cfg)
 		else
 			this->_renderNBG(layer);
 	}
-	// The sprite layer's dots among the screens' images (#294)
+	// The sprite layer's dots among the screens' images (#117)
 	this->_spriteImages();
-	// The frame from the images: the top image's color calculation with the images under it (#274)
+	// The frame from the images: the top image's color calculation with the images under it (#97)
 	this->_resolveImages(*cfg);
 	this->_layerTab.clear();
-	// After every layer's color calculation, the top image's color offset (#132).
+	// After every layer's color calculation, the top image's color offset (#27).
 	this->_applyColorOffset();
-	// The sprite layer's shadows over the finished frame (#292, #294)
+	// The sprite layer's shadows over the finished frame (#115, #117)
 	this->_spriteShadows();
 }
 
 // ---------------------------------------------------------------------------
 // configFromRegisters(): decodes the real registers and builds the cfg.
-// With the display off (TVMD DISP=0) it is the blanking frame (#249): displayOff set, the back screen the
+// With the display off (TVMD DISP=0) it is the blanking frame (#86): displayOff set, the back screen the
 // blanking's colour and no screens. Never null. Public signature.
 // ---------------------------------------------------------------------------
 Vdp2::Vdp2Config* Vdp2::configFromRegisters()
 {
 	const uint16_t tvmd = this->_r(VDP2_REG_TVMD);
 
-	// #170: the back screen and line color screen tables hold one entry per line of the frame (Figures 7.2 and
+	// #51: the back screen and line color screen tables hold one entry per line of the frame (Figures 7.2 and
 	// 7.4, ST-058-R2 pp.173-175; in double-density interlace both fields' lines, stored together), and they are
 	// read below for this->height lines. So the resolution TVMD gives now is configured first, as render() does
 	// before it draws: read with the previous frame's height, the frame where VRESO or LSMD grows it read the
 	// lines past the old height out of the tables' end.
 	this->_configureResolution();
 
-	// #249: with DISP at 0 the VDP2 still sends a frame of the size TVMD's other bits give (the TV keeps its sync;
+	// #86: with DISP at 0 the VDP2 still sends a frame of the size TVMD's other bits give (the TV keeps its sync;
 	// only the picture goes) and the blanking colour over all of it (VDP2_BLANKING_RGB says why black), opaque and
 	// with no offset; no screen is read, so there are no cycle faults either. render() draws it as any other frame.
 	//? That the size follows HRESO, VRESO and LSMD with DISP at 0 is not in the manual: a frame with no picture
@@ -1420,7 +1420,7 @@ Vdp2::Vdp2Config* Vdp2::configFromRegisters()
 	//?    → Charging a wait on a model that does not explain what is observed would be inventing the
 	//?    number, which is the same thing that already killed the Mednafen rates hypothesis.
 	//? See PENDING.md section 2.2.
-	// 2. Validating the configuration: since #130, _checkCycles() (below _readPatternsCycle) counts the
+	// 2. Validating the configuration: since #25, _checkCycles() (below _readPatternsCycle) counts the
 	//    reads each NBG needs against what these registers and ZMCTL give it, reports the shortfalls in
 	//    cfg->cycleFaults and leaves out of the frame a screen the chip cannot draw.
 
@@ -1432,14 +1432,14 @@ Vdp2::Vdp2Config* Vdp2::configFromRegisters()
 	// Line screen (LNCLEN 1800E8H). The table is only built if some VDP2 layer
 	// asks for it: it is up to 'height' VRAM + CRAM reads per frame and the register starts at
 	// 0 (power-on and reset both zero it).
-	// SPLCEN (LNCLEN bit 5, "for sprites") asks for it too (#168): the sprite takes it as its second image in
-	// _resolveImages (#294).
+	// SPLCEN (LNCLEN bit 5, "for sprites") asks for it too (#49): the sprite takes it as its second image in
+	// _resolveImages (#117).
 	const uint16_t lnclen = this->_r(0xE8);
 	if(lnclen & 0x3F) {
 		cfg->lncl = this->_readLineScreen(colorMode, vramBig);
 	}
 
-	// Global color calculation mode (CCCTL CCMD, CCRTMD), the same for the sprite (#168)
+	// Global color calculation mode (CCCTL CCMD, CCRTMD), the same for the sprite (#49)
 	const uint16_t ccctl = this->_r(0xEC);
 	cfg->ccMode = Vdp2::ccModeOf(ccctl);
 
@@ -1465,7 +1465,7 @@ Vdp2::Vdp2Config* Vdp2::configFromRegisters()
 	if(bgon & 0x08) add("nbg3", this->_configNBG3(colorMode, vramBig));
 	if(bgon & 0x10) add("rbg0", this->_configRBG0(colorMode, vramBig));
 
-	this->_checkCycles(*cfg);   // #130: the screens without their VRAM reads, reported and left out
+	this->_checkCycles(*cfg);   // #25: the screens without their VRAM reads, reported and left out
 	return cfg;
 }
 
@@ -1493,7 +1493,7 @@ std::array<int, 3> Vdp2::_readColorOffset(int mask)
 }
 
 // Color calculation ratio of a layer as the top image's share in 32nds (31 - ratio, the table of pp.243-244,
-// #169), VDP2_ALPHA_OPAQUE without color calculation. 'bitIn' is the layer's bit in CCCTL and 'ratio' the
+// #50), VDP2_ALPHA_OPAQUE without color calculation. 'bitIn' is the layer's bit in CCCTL and 'ratio' the
 // 5-bit field of the CCRxx register.
 // Yabause takes the ratio also when CCRTMD (bit9) is active, because in
 // that mode any layer can contribute its own as "second image".
@@ -1524,7 +1524,7 @@ void Vdp2::_configCommon(LayerConfig& layer, int bit, int ratio, int wctl)
 	// so 'bit' works as is. RBG1 goes in through bit0
 	// because N0LCEN (1800E8H bit 0) is for NBG0 (or for RBG1).
 	layer.lncEnable = (this->_r(0xE8) & bit) != 0; // LNCLEN xxLCEN
-	// #274: the special priority and special color calculation modes, two bits a screen (SFPRMD p.229, SFCCMD
+	// #97: the special priority and special color calculation modes, two bits a screen (SFPRMD p.229, SFCCMD
 	// p.247: NBG0 bits 1-0 ... NBG3 bits 7-6, RBG0 bits 9-8), and SFSEL's bit, in CCCTL's order (p.221)
 	int idx = 0;
 	while(idx < 5 && !(bit & (1 << idx))) idx++;
@@ -1532,7 +1532,7 @@ void Vdp2::_configCommon(LayerConfig& layer, int bit, int ratio, int wctl)
 	layer.sprMode = (this->_r(VDP2_REG_SFPRMD) >> shift) & VDP2_SPECIAL_MODE_MASK;
 	layer.sccMode = (this->_r(VDP2_REG_SFCCMD) >> shift) & VDP2_SPECIAL_MODE_MASK;
 	layer.sfCodeB = (this->_r(VDP2_REG_SFSEL) & bit) != 0;
-	// #293: BOKN names the screen by a code of its own (p.240), RBG1 by NBG0's as its CCCTL bit is NBG0's
+	// #116: BOKN names the screen by a code of its own (p.240), RBG1 by NBG0's as its CCCTL bit is NBG0's
 	const uint16_t ccctl = this->_r(VDP2_REG_CCCTL);
 	layer.gradation = (ccctl & VDP2_CCCTL_BOKEN) &&
 		VDP2_BOKN_LAYER_BIT[(ccctl >> VDP2_CCCTL_BOKN_SHIFT) & VDP2_CCCTL_BOKN_MASK] == bit;
@@ -1557,15 +1557,15 @@ void Vdp2::_readMosaic(LayerConfig& layer, int bit)
 	}
 }
 
-// TVMD LSMD (180000H bits 7-6, p. 16): 2 = single-density interlace (#210)
+// TVMD LSMD (180000H bits 7-6, p. 16): 2 = single-density interlace (#64)
 #define VDP2_TVMD_LSMD_SHIFT 6
 #define VDP2_TVMD_LSMD_MASK 0x3
 #define VDP2_TVMD_LSMD_SINGLE 2
-// A line scroll table's scroll (Figure 5.4, p. 132): 11 integer bits and 8 of fraction, bits 26-8 (#209)
+// A line scroll table's scroll (Figure 5.4, p. 132): 11 integer bits and 8 of fraction, bits 26-8 (#63)
 #define VDP2_LS_SCROLL_SHIFT 8
 #define VDP2_LS_SCROLL_MASK 0x7FFFF
 #define VDP2_LS_FRACTION 256.0
-// The horizontal scroll taken whole, bits 26-16, and the wrap the native has always given its sum (#209, //?)
+// The horizontal scroll taken whole, bits 26-16, and the wrap the native has always given its sum (#63, //?)
 #define VDP2_LS_X_SHIFT 16
 #define VDP2_LS_X_MASK 0x7FF
 #define VDP2_LS_X_WRAP 0x3FF
@@ -1574,7 +1574,7 @@ void Vdp2::_readMosaic(LayerConfig& layer, int bit)
 // and 'tbl' the value of LSTA0/LSTA1.
 //   bit1 = X scroll per line, bit2 = Y scroll per line, bit3 = zoom per line
 //   bits 4-5 = line interval per table entry: 1, 2, 4 or 8 lines, and 2, 4, 8 or 16 in single-density
-//   interlace (NxLSS, ST-058-R2 p. 137; #210)
+//   interlace (NxLSS, ST-058-R2 p. 137; #64)
 //ok, 26-11-2026
 void Vdp2::_readLineScroll(LayerConfig& layer, int ctl, int tbl)
 {
@@ -1610,7 +1610,7 @@ void Vdp2::_readVerticalCellScroll(LayerConfig& layer, bool isNbg0)
 
 // Layer zoom (ZMXNx/ZMYNx): 3 integer bits + 8 fraction bits. It is the increment
 // in background pixels per screen pixel (1 = 1:1, 0.5 = double size).
-// ---- The VRAM cycle patterns and ZMCTL (#130). Every value from ST-058-R2. ----
+// ---- The VRAM cycle patterns and ZMCTL (#25). Every value from ST-058-R2. ----
 // Registers, as offsets from 180000H
 #define CYC_REG_TVMD		0x00	// TVMD, HRESO2-0 in bits 2-0 (p. 16; the modes: Table 2.1, p. 12)
 #define CYC_REG_RAMCTL		0x0E	// RAMCTL (p. 29; p. 45)
@@ -1640,7 +1640,7 @@ void Vdp2::_readVerticalCellScroll(LayerConfig& layer, bool isNbg0)
 #define CYC_BANK_A1		1
 #define CYC_BANK_B0		2
 #define CYC_BANK_B1		3
-static const char* const CYC_BANK_NAME[CYC_BANKS] = { "a0", "a1", "b0", "b1" };	// the report's names (#348)
+static const char* const CYC_BANK_NAME[CYC_BANKS] = { "a0", "a1", "b0", "b1" };	// the report's names (#136)
 // Pattern names are read from two banks at most, one of A0 and B0 and one of A1 and B1 (ST-058-R2 p. 33,
 // Figure 3.3): the pairs are an A bank and the B bank this far after it (A0 with B0, A1 with B1).
 #define CYC_PN_PAIR_STRIDE	(CYC_BANK_B0 - CYC_BANK_A0)
@@ -1707,7 +1707,7 @@ static const char* const CYC_COLOURS_NAME[CYC_COLOURS] = { "16", "256", "2048", 
 //  - VRAM-B0 and VRAM-B1 while RBG1 is displayed: its reads are fixed in B1 and B0 and the cycle pattern
 //    registers for VRAM-B0 and VRAM-B1 have no effect (p. 31);
 //  - T4 to T7 in hi-res and exclusive monitor modes: one cycle is four accesses there (p. 31, Figure 3.3).
-// cpuPerPixel and illegal keep counting the split banks' T0-T7 as before #130 (diag/vdp2-cycles.mjs's
+// cpuPerPixel and illegal keep counting the split banks' T0-T7 as before #25 (diag/vdp2-cycles.mjs's
 // figures); nothing in the frame reads them.
 //ok, 22-11-2026
 Vdp2::PatternsCycle Vdp2::_readPatternsCycle()
@@ -1785,7 +1785,7 @@ static const uint8_t CYC_VCS_RANGE[CYC_NBGS_ZOOM] = { 0x03, 0x07 };
 //    A SHORT COUNT LEAVES THE SCREEN OUT of the frame (drawn = false): the data it would draw cannot
 //    reach the chip in the cycle.
 //    //? What the console shows instead (nothing, garbage, the last data read, half the dots) is not in the
-//    //? manual and has not been measured on the console (#1-#3); leaving the screen out is the choice
+//    //? manual and has not been measured on the console (cheviman/saturn-link#1-cheviman/saturn-link#3); leaving the screen out is the choice
 //    //? because the image the program asked for cannot be drawn and the emulator, as the SDK's judge,
 //    //? must not draw it anyway. Measure it when the link allows (the issue's last Done when).
 //    The reads are counted over all the banks the chip obeys, not bank by bank: the manual's tables
@@ -1796,7 +1796,7 @@ static const uint8_t CYC_VCS_RANGE[CYC_NBGS_ZOOM] = { 0x03, 0x07 };
 //    //? the count does not look at where the data is.
 //  - SCREENS THAT CANNOT DISPLAY (Table 5.2, p. 130): NBG0 at 16 colours up to 1/4, or 256 colours up to
 //    1/2, takes NBG2 off the screen; NBG1 the same with NBG3. And the colour counts (p. 61, under the
-//    CHCTLA/CHCTLB tables, #176): NBG0 at 2048 or 32,768 colours takes NBG2 off, at 16,770,000 colours
+//    CHCTLA/CHCTLB tables, #55): NBG0 at 2048 or 32,768 colours takes NBG2 off, at 16,770,000 colours
 //    NBG1 to NBG3; NBG1 at 2048 or 32,768 colours takes NBG3 off. p. 61 names no reduction and no cell or
 //    bitmap format, so the colour count alone takes the screen off. Left out of the frame (drawn = false).
 //    One cause a screen is reported, NBG0's before NBG1's: with NBG0 at 16,770,000 colours NBG1 is off too,
@@ -1818,7 +1818,7 @@ static const uint8_t CYC_VCS_RANGE[CYC_NBGS_ZOOM] = { 0x03, 0x07 };
 //      the range of its pattern name read (T4) and four outside, and draws on the console;
 //      //? Yabause (vidsoft.c) shifts such a screen by a cell; that is an emulator, not the console.
 //    - a vertical cell scroll read outside Figure 3.5's timings (p. 35).
-//  - A TIMING THE OTHER HALF GIVES THE CPU IS NOT READ (the console, #348, docs/decisions.md): in a VRAM
+//  - A TIMING THE OTHER HALF GIVES THE CPU IS NOT READ (the console, #136, docs/decisions.md): in a VRAM
 //    divided in two, a "CPU read/write" command in one half at timing T takes that timing from the other
 //    half, and a screen's read set there at T is not made; the screen left short is left out of the frame
 //    as above. Measured on the US Model 2 with NBG3's reads at T3 and T7 of VRAM-B1: VRAM-B0 at CPU in
@@ -1828,24 +1828,24 @@ static const uint8_t CYC_VCS_RANGE[CYC_NBGS_ZOOM] = { 0x03, 0x07 };
 //    bank is one timing of the bank. The report's line is "cpu-timing" (drawn), then the short count.
 //    //? B1 taking from B0, VRAM-A's halves and an undivided VRAM are not measured; the rule is applied to
 //    //? every divided VRAM both ways. Banks RBG0 takes are no access in pc.cmd (_readPatternsCycle), so
-//    //? their CPU timings take nothing, as #16's 18 discs show on the console; not measured apart.
+//    //? their CPU timings take nothing, as cheviman/saturn-fullset#16's 18 discs show on the console; not measured apart.
 //  - PATTERN NAMES IN TWO BANKS AT MOST (p. 33, Figure 3.3: one of VRAM-A0 and B0, one of A1 and B1). The
 //    console breaks the rule only at a timing: when both banks of a pair hold pattern name reads of displayed
-//    screens AT THE SAME TIMING, THE A BANK'S READ AT THAT TIMING IS NOT MADE (the console, #342 and #648,
+//    screens AT THE SAME TIMING, THE A BANK'S READ AT THAT TIMING IS NOT MADE (the console, #133 and #249,
 //    docs/decisions.md); reads at different timings of the pair are all made. The screen that reads its
 //    pattern names there is left short, and out of the frame as above. THE B BANK'S READ IS MADE, BUT AT THE
 //    OR OF THE TWO SCREENS' ADDRESSES: the B screen draws the pattern names at its own address ORed with the
 //    A screen's, in its own bank. Measured on the US Model 2:
-//    - #342, cc_ratio's scene, each NBG's pattern name read at T0 and character read at T1 of one bank, each
+//    - #133, cc_ratio's scene, each NBG's pattern name read at T0 and character read at T1 of one bank, each
 //      page at offset 0 of its bank (so the OR is the B screen's own page): NBG k in bank k lost NBG0 (A0) and
-//      NBG1 (A1) and kept NBG2 (B0) and NBG3 (B1) (#169, 29-11-2026); VRAM-A and VRAM-B swapped lost NBG2 (A0)
+//      NBG1 (A1) and kept NBG2 (B0) and NBG3 (B1) (#50, 29-11-2026); VRAM-A and VRAM-B swapped lost NBG2 (A0)
 //      and NBG3 (A1) and kept NBG0 (B0) and NBG1 (B1) (04-12-2026). So it is the bank, not the screen.
-//    - #648, pn_timing 0.1.0 (photos of 10-12-2026), 256 colours, VRAM divided: the Japanese boot ROM 1.003's
+//    - #249, pn_timing 0.1.0 (photos of 10-12-2026), 256 colours, VRAM divided: the Japanese boot ROM 1.003's
 //      logo layout (NBG3's pattern names at T2 of A1, NBG2's at T0 of B1) draws both screens, alone and with
 //      NBG0 at T3 of A1 and NBG1 at T1 of B1; so do T0 of A1 against T2 of B1, T2 of A0 against T0 of B0 and
 //      T4 of A1 against T0 of B1. The control at the same timings (NBG3 at T0 of A1 against NBG2 at T0 of B1,
 //      NBG0 at T1 of A1 against NBG1 at T1 of B1) drew only NBG2's block.
-//    - #648, pn_timing 0.2.0 (photos of 10-12-2026), the same layout: NBG k's page at (k + 1) x 4000H of the
+//    - #249, pn_timing 0.2.0 (photos of 10-12-2026), the same layout: NBG k's page at (k + 1) x 4000H of the
 //      bank of its pattern name read, its block in column k. NBG0 at 4000H of A1 against NBG1 at 8000H of B1
 //      draws NBG2's block, the page at C000H of B1, at T0, T1 and T2 (NBG2 off at T0 and T1), and so does the
 //      swapped pair (NBG1 at 8000H of A1, NBG0 at 4000H of B1), not NBG0's page that B1 held at 4000H. NBG3
@@ -1860,7 +1860,7 @@ static const uint8_t CYC_VCS_RANGE[CYC_NBGS_ZOOM] = { 0x03, 0x07 };
 //      the screen and no block: A0 already held NBG2's page at C000H, and B1 not yet (the disc's last page
 //      writes it there); the photo, on the second pass, has the block. So the A1/B1 pair reads B1, the B
 //      screen's own bank.
-//    - #648, pn_timing 0.3.0 (photos of 10-12-2026): slots 1 to 6 (4000H each) of every bank hold a tag page
+//    - #249, pn_timing 0.3.0 (photos of 10-12-2026): slots 1 to 6 (4000H each) of every bank hold a tag page
 //      whose one block names its bank and slot. NBG0 and NBG1 at T1 of A1 and B1 with slots 1 and 3, 3 and 1,
 //      2 and 3, 2 and 2, 1 and 5, 3 and 3 drew B1's slot 3, 3, 3, 2, 5 and 3: the OR, not the sum (4, 4, 5, 4,
 //      6, 6), and neither screen's own slot alone (1 and 3 against 3 and 1). At T1 of A0 and B0, slots 1 and
@@ -1872,7 +1872,7 @@ static const uint8_t CYC_VCS_RANGE[CYC_NBGS_ZOOM] = { 0x03, 0x07 };
 //    "pattern-name-or" (drawn) for the B screen when the OR moves an address.
 //    //? The console ORs two fetch addresses, cell by cell; ORing the plane addresses gives the same when the
 //    //? two screens have the same plane, page and pattern name sizes and the same scroll, as measured, and
-//    //? differs otherwise: not measured (#681).
+//    //? differs otherwise: not measured (#259).
 //    //? What the A screen draws is not known. On the second disc's pages 3, 7 and 8 (a pair's read at T0
 //    //? of A1 lost) lines of the character at VRAM address 0, its top row, crossed the whole screen and the
 //    //? cyan block: page 3 has only NBG0 and NBG1 on, so NBG0, the A screen, drew them. Pages 1 and 9 (T1
@@ -1896,10 +1896,10 @@ void Vdp2::_checkCycles(Vdp2Config& cfg)
 	int pnCount[CYC_NBGS] = {}, cgCount[CYC_NBGS] = {}, vcsCount[CYC_NBGS_ZOOM] = {};
 	uint8_t pnTimings[CYC_NBGS] = {}, vcsTimings[CYC_NBGS_ZOOM] = {};
 	int cgAt[CYC_NBGS][CYC_TIMINGS_NORMAL] = {};
-	// the reads the CPU timing of the other half takes (#348): one line a read, for the screen's report
+	// the reads the CPU timing of the other half takes (#136): one line a read, for the screen's report
 	std::vector<std::tuple<int, std::string, std::string>> taken;   // screen, read, detail
 
-	// p. 33's pairs (#342, #648): the timings at which each bank holds a pattern name read of a displayed
+	// p. 33's pairs (#133, #249): the timings at which each bank holds a pattern name read of a displayed
 	// screen (bit k = Tk), and those of an A bank whose B bank holds one at the same timing, whose reads there
 	// are not made
 	bool displayed[CYC_NBGS] = {};
@@ -1918,7 +1918,7 @@ void Vdp2::_checkCycles(Vdp2Config& cfg)
 	for(int a = CYC_BANK_A0; a < CYC_BANK_A0 + CYC_PN_PAIRS; a++)
 		pnLostAt[a] = pnAt[a] & pnAt[a + CYC_PN_PAIR_STRIDE];
 
-	// #648: at those timings the B bank's read is made at the OR of the two screens' addresses, so the B
+	// #249: at those timings the B bank's read is made at the OR of the two screens' addresses, so the B
 	// screen's plane addresses take the A screen's bits (the A screen keeps its own: it is left out below)
 	const auto layerOf = [&cfg](int n) -> LayerConfig* {
 		for(LayerConfig& layer : cfg.layers)
@@ -1949,7 +1949,7 @@ void Vdp2::_checkCycles(Vdp2Config& cfg)
 		for(int k = 0; k < pc.timings; k++)
 		{
 			const int v = pc.cmd[b][k];
-			// The other half of this VRAM at CPU read/write in this timing takes it (the console, #348): the
+			// The other half of this VRAM at CPU read/write in this timing takes it (the console, #136): the
 			// read is not made. An undivided VRAM's second register and a bank RBG0 takes are no access in
 			// pc.cmd already, so they take nothing.
 			if(v != CYC_NO_ACCESS && v != CYC_CPU && pc.cmd[b ^ 1][k] == CYC_CPU)
@@ -1963,7 +1963,7 @@ void Vdp2::_checkCycles(Vdp2Config& cfg)
 				continue;
 			}
 			// p. 33: the A bank of a pair whose B bank reads pattern names at the same timing loses its own
-			// there (the console, #342, #648)
+			// there (the console, #133, #249)
 			if(((pnLostAt[b] >> k) & 1) && pnOfDisplayed(v))
 			{
 				taken.push_back({ v - CYC_PN_NBG0, "pattern-name-bank", "t" + std::to_string(k) + " of vram-" + CYC_BANK_NAME[b]
@@ -1996,7 +1996,7 @@ void Vdp2::_checkCycles(Vdp2Config& cfg)
 		if(n < 0 || n >= CYC_NBGS) continue;
 		shown[n] = true;
 
-		// the reads the other half's CPU timing (#348) or p. 33's pair (#342) took from this screen, before the counts they leave short
+		// the reads the other half's CPU timing (#136) or p. 33's pair (#133) took from this screen, before the counts they leave short
 		for(const auto& tk : taken)
 			if(std::get<0>(tk) == n) fault(layer.name, std::get<1>(tk), std::get<2>(tk), true);
 
@@ -2104,7 +2104,7 @@ Vdp2::BackScreen Vdp2::_readBackScreen(int colorMode, bool vramBig)
 	const uint32_t addr = (((bktau & (vramBig ? 0x7 : 0x3)) << 16) | bktal) * 2;
 	// The back screen uses CLOFEN bit 5 (BKCOEN). Its offset is not added to the color here: it goes with the
 	// screen (bs.offset) and render() adds it only where the back screen is the top image, after color
-	// calculation; as the second image under a translucent layer it does not count (#132, see _putPixelLayer).
+	// calculation; as the second image under a translucent layer it does not count (#27, see _putPixelLayer).
 	const std::array<int, 3> off = this->_readColorOffset(1 << 5);
 
 	const auto conv = [&](int dot) -> std::array<int, 3> {
@@ -2165,7 +2165,7 @@ Vdp2::LineScreen Vdp2::_readLineScreen(int colorMode, bool vramBig)
 
 	// The coefficient data of RBG0/RBG1 can carry its own line colour per pixel (RxKLCE): the
 	// colour RAM addresses are kept with the colours, and _renderRBG() puts the coefficient's 7
-	// bits in them (#131).
+	// bits in them (#26).
 	if(lctau & 0x8000)                          // LCCLMD: one color per line
 	{
 		std::vector<std::array<int, 3>> lines;
@@ -2194,7 +2194,7 @@ Vdp2::LineScreen Vdp2::_readLineScreen(int colorMode, bool vramBig)
 	return ls;
 }
 
-// #170: render() draws this->height lines and reads lines[j] of the back screen and line color screen tables for
+// #51: render() draws this->height lines and reads lines[j] of the back screen and line color screen tables for
 // each of them, so a table must hold one entry per line drawn (Figures 7.2 and 7.4, pp.173-175). configFromRegisters()
 // configures the resolution before it reads them; a cfg whose table has another length was read before TVMD changed
 // the height (TVMD written between that read and this draw): the table is read again from VRAM and the registers as
@@ -2347,7 +2347,7 @@ Vdp2::LayerConfig Vdp2::_configNBG0(int colorMode, bool vramBig)
 		this->_readSizeBitmap(layer, chctla >> 2, 0x3);        // N0BMSZ
 		layer.charBase = (this->_r(0x3C) & 0x7) * 0x20000;    // MPOFN
 		layer.paladdr = (this->_r(0x2C) & 0x7) << 8;          // BMPNA
-		layer.bmSpecPr = (this->_r(VDP2_REG_BMPNA) & VDP2_BMP_SPR) != 0;   // N0BMPR, N0BMCC (p.111, #274)
+		layer.bmSpecPr = (this->_r(VDP2_REG_BMPNA) & VDP2_BMP_SPR) != 0;   // N0BMPR, N0BMCC (p.111, #97)
 		layer.bmSpecCc = (this->_r(VDP2_REG_BMPNA) & VDP2_BMP_SCC) != 0;
 	}
 	else
@@ -2389,7 +2389,7 @@ Vdp2::LayerConfig Vdp2::_configNBG1(int colorMode, bool vramBig)
 		this->_readSizeBitmap(layer, chctla >> 10, 0x3);       // N1BMSZ
 		layer.charBase = ((this->_r(0x3C) & 0x70) >> 4) * 0x20000;
 		layer.paladdr = this->_r(0x2C) & 0x700;               // BMPNA
-		layer.bmSpecPr = ((this->_r(VDP2_REG_BMPNA) >> VDP2_BMP_NBG1_SHIFT) & VDP2_BMP_SPR) != 0;   // N1BMPR, N1BMCC (p.111, #274)
+		layer.bmSpecPr = ((this->_r(VDP2_REG_BMPNA) >> VDP2_BMP_NBG1_SHIFT) & VDP2_BMP_SPR) != 0;   // N1BMPR, N1BMCC (p.111, #97)
 		layer.bmSpecCc = ((this->_r(VDP2_REG_BMPNA) >> VDP2_BMP_NBG1_SHIFT) & VDP2_BMP_SCC) != 0;
 	}
 	else
@@ -2500,7 +2500,7 @@ Vdp2::LayerConfig Vdp2::_configRBG0(int colorMode, bool vramBig)
 			? (this->_r(0x3E) & 0x7) * 0x20000
 			: (this->_r(0x3E) & 0x70) * 0x2000;
 		layer.paladdr = (this->_r(0x2E) & 0x7) << 8;          // BMPNB
-		layer.bmSpecPr = (this->_r(VDP2_REG_BMPNB) & VDP2_BMP_SPR) != 0;   // R0BMPR, R0BMCC (p.111, #274)
+		layer.bmSpecPr = (this->_r(VDP2_REG_BMPNB) & VDP2_BMP_SPR) != 0;   // R0BMPR, R0BMCC (p.111, #97)
 		layer.bmSpecCc = (this->_r(VDP2_REG_BMPNB) & VDP2_BMP_SCC) != 0;
 	}
 	else
@@ -2540,7 +2540,7 @@ Vdp2::LayerConfig Vdp2::_configRBG1(int colorMode, bool vramBig)
 		this->_readSizeBitmap(layer, chctla >> 2, 0x3);        // N0BMSZ
 		layer.charBase = (this->_r(0x3E) & 0x70) * 0x2000;    // MPOFR parameter B
 		layer.paladdr = (this->_r(0x2C) & 0x7) << 8;          // BMPNA
-		layer.bmSpecPr = (this->_r(VDP2_REG_BMPNA) & VDP2_BMP_SPR) != 0;   // N0BMPR, N0BMCC (p.111, #274)
+		layer.bmSpecPr = (this->_r(VDP2_REG_BMPNA) & VDP2_BMP_SPR) != 0;   // N0BMPR, N0BMCC (p.111, #97)
 		layer.bmSpecCc = (this->_r(VDP2_REG_BMPNA) & VDP2_BMP_SCC) != 0;
 	}
 	else
@@ -2557,7 +2557,7 @@ Vdp2::LayerConfig Vdp2::_configRBG1(int colorMode, bool vramBig)
 	return layer;
 }
 
-// #131, from the VDP2 User's Manual ST-058-R2.
+// #26, from the VDP2 User's Manual ST-058-R2.
 // RPRCTL (1800B2H; section 6.3, p.157): whether Xst, Yst and KAst are read again on a line, bits 0, 1
 // and 2 for rotation parameter A and the same bits 8 up for parameter B.
 #define VDP2_REG_RPRCTL 0xB2
@@ -2624,7 +2624,7 @@ Vdp2::LayerConfig::RotationParams Vdp2::_readTableRotation(int which)
 	// from the rotation parameter table in VRAM; section 6.3, p.151). latchRotationLine() calls
 	// this at each display line's HBlank-IN and _renderRBG() uses what each line read, with RPRCTL
 	// (Xst, Yst, KAst) applied there. Called from configFromRegisters() it is the frame-end read, which
-	// is what the lines get when none was latched (#131).
+	// is what the lines get when none was latched (#26).
 	uint32_t i;
 	i = this->_vl(addr); rot.Xst = sx(static_cast<int32_t>(i), 0x1FFFFFC0, 0x10000000) / 65536.0; addr += 4;
 	i = this->_vl(addr); rot.Yst = sx(static_cast<int32_t>(i), 0x1FFFFFC0, 0x10000000) / 65536.0; addr += 4;
@@ -2676,14 +2676,14 @@ Vdp2::LayerConfig::RotationParams Vdp2::_readTableRotation(int which)
 	return rot;
 }
 
-// #131. The frame starts (VBlank-IN): no line of it has read the rotation tables yet.
+// #26. The frame starts (VBlank-IN): no line of it has read the rotation tables yet.
 //ok, 22-11-2026
 void Vdp2::rotationFrameStart()
 {
 	for(RotationLatch& lt : this->_rotLatch) lt.valid = false;
 }
 
-// #131. The VDP2 reads the rotation parameter tables for display line `line`: both tables and RPRCTL,
+// #26. The VDP2 reads the rotation parameter tables for display line `line`: both tables and RPRCTL,
 // as they are in VRAM and the registers now. The headless calls it at that line's HBlank-IN, so a
 // table the program changes between lines reaches the lines below the change, as the manual's
 // per-line read does (p.146-147, p.151).
@@ -2704,7 +2704,7 @@ void Vdp2::latchRotationLine(int line)
 	lt.valid = true;
 }
 
-// #131. The parameters of every display line, from what each line read (latchRotationLine). Every
+// #26. The parameters of every display line, from what each line read (latchRotationLine). Every
 // field is the line's own read, except the three RPRCTL governs: Xst, Yst and KAst are where the
 // screen and the coefficient table start, the lines below add delta Xst, delta Yst and delta KAst
 // to them (Xsp's formula, p.146: Xst + delta Xst x Vcnt), and a line whose RxXSTRE, RxYSTRE or
@@ -2716,7 +2716,7 @@ void Vdp2::latchRotationLine(int line)
 //? or reset, p.157), so it is read on every line here. Mednafen (ss/vdp2.c, FetchRotParams) instead
 //? clears it after each line's read, so a write reaches one line only, and reloads the three at line 0
 //? the same way; until the console says which, the manual's reading is the one taken.
-//? Double-density interlace is left out (false: the frame-end read, as before #131): which latch is
+//? Double-density interlace is left out (false: the frame-end read, as before #26): which latch is
 //? which line of the 448 is not modelled.
 //ok, 22-11-2026
 bool Vdp2::_rotationRows(std::vector<LayerConfig::RotationParams> rows[2])
@@ -2772,7 +2772,7 @@ void Vdp2::_renderNBG(const LayerConfig& layer)
 		const int jm = (mzy > 1) ? (static_cast<int>(std::floor(static_cast<double>(j) / mzy)) * mzy) : j;
 
 		// Vertical scroll: per line (table) or the layer's fixed one, with zoom. Every line of a mosaic block
-		// takes its top line's (jm) table entries, so the block is the top-left dot's colour (4.11, p. 117; #212).
+		// takes its top line's (jm) table entries, so the block is the top-left dot's colour (4.11, p. 117; #66).
 		double yf = (layer.lineScroll & 0x2) ? lsTables.y[jm] : (layer.scrollY + incy * jm);
 		const int y = static_cast<int>(std::floor(yf)) & layer.ymask;
 
@@ -2781,7 +2781,7 @@ void Vdp2::_renderNBG(const LayerConfig& layer)
 		//? Figure 5.4 (p. 132) gives the table 8 fraction bits and the display area wraps a bit map at its
 		//? width (Table 4.12, p. 114), but Street Fighter Alpha's CAPCOM logo (frame 1200, a 512-wide bit map of
 		//? 16,770,000 colours, offsets of 64 k) is drawn whole only this way, the reading the native had before
-		//? (from Yabause): taking the manual's broke 2,964 of its dots (#209). The console can say.
+		//? (from Yabause): taking the manual's broke 2,964 of its dots (#63). The console can say.
 		const int offsetX = (layer.lineScroll & 0x1) ? static_cast<int>(lsTables.x[jm]) : 0;
 
 		if(win.lineFlags) this->_clipOfLine(win, j);
@@ -2803,7 +2803,7 @@ void Vdp2::_renderNBG(const LayerConfig& layer)
 			std::array<int, 3> color;
 			if(layer.bitmap)
 			{
-				this->_pix.specPr = layer.bmSpecPr; this->_pix.specCc = layer.bmSpecCc;   // BMPNA (p.111, #274)
+				this->_pix.specPr = layer.bmSpecPr; this->_pix.specCc = layer.bmSpecCc;   // BMPNA (p.111, #97)
 				color = this->_fetchPixelCell(layer, layer.charBase, x, yy, layer.paladdr, layer.cellw);
 			}
 			else
@@ -2836,14 +2836,14 @@ Vdp2::LineScrollTables Vdp2::_tablesLineScroll(const LayerConfig& layer)
 		const int k = j / layer.lineInc;
 		int32_t a = layer.lineScrollTbl + k * size;
 		// The scrolls are 11 integer bits + 8 of fraction (bits 26-8), the increment 3 + 8 (Figure 5.4, p. 132):
-		// the vertical one's fraction counts (#209); the horizontal one is taken whole (see _renderNBG).
+		// the vertical one's fraction counts (#63); the horizontal one is taken whole (see _renderNBG).
 		if(layer.lineScroll & 0x1)
 		{
 			t.x[j] = (static_cast<uint32_t>(this->_vl(a)) >> VDP2_LS_X_SHIFT) & VDP2_LS_X_MASK;
 			a += 4;
 		}
 		// A line between two read lines goes on from the read line's vertical scroll by the vertical
-		// coordinate increment (p. 137's note; Figure 5.5's, p. 133; #209).
+		// coordinate increment (p. 137's note; Figure 5.5's, p. 133; #63).
 		if(layer.lineScroll & 0x2)
 		{
 			t.y[j] = ((static_cast<uint32_t>(this->_vl(a)) >> VDP2_LS_SCROLL_SHIFT) & VDP2_LS_SCROLL_MASK) / VDP2_LS_FRACTION +
@@ -2900,11 +2900,11 @@ void Vdp2::_renderRBG(const LayerConfig& layer)
 	if(this->_noWindows(winCC)) { ccFixed = (this->_testBothWindows(winCC, 0, 0) != 0); ccFixedValid = true; }
 	if(winFixed == 0) return;
 
-	// #131: the tables as each line read them; without this frame's latches (a test's bare render(),
+	// #26: the tables as each line read them; without this frame's latches (a test's bare render(),
 	// interlace) every line takes the frame-end read, as before
 	std::vector<LayerConfig::RotationParams> rows[2];
 	const bool perLine = this->_rotationRows(rows);
-	// the line colour a pixel takes from its coefficient (#131), alive across _putPixelLayer()
+	// the line colour a pixel takes from its coefficient (#26), alive across _putPixelLayer()
 	std::array<int, 3> lcPixel;
 
 	for(int j = this->_fieldStart; j < this->height; j += this->_fieldStep)
@@ -2969,7 +2969,7 @@ void Vdp2::_renderRBG(const LayerConfig& layer)
 			// character size and colours the plane's (p.115), whatever the plane's pattern name size
 			// is. Outside is beyond the plane's map (xmask/ymask), as for mode 2.
 			//? In bitmap format the manual says only that mode 1 cannot be used (p.115), not what the
-			//? chip then draws; it repeats the bitmap as mode 0 does, as before #131.
+			//? chip then draws; it repeats the bitmap as mode 0 does, as before #26.
 			bool over = false;
 			if(cur->screenover == 0 || (cur->screenover == VDP2_OVER_PATTERN && layer.bitmap))
 			{
@@ -2991,7 +2991,7 @@ void Vdp2::_renderRBG(const LayerConfig& layer)
 			std::array<int, 3> color;
 			if(layer.bitmap)
 			{
-				this->_pix.specPr = layer.bmSpecPr; this->_pix.specCc = layer.bmSpecCc;   // BMPNB (p.111, #274)
+				this->_pix.specPr = layer.bmSpecPr; this->_pix.specCc = layer.bmSpecCc;   // BMPNB (p.111, #97)
 				color = this->_fetchPixelCell(layer, layer.charBase, x, y, layer.paladdr, layer.cellw);
 			}
 			else if(over)
@@ -3062,7 +3062,7 @@ void Vdp2::_coefOfPixel(LayerConfig::RotationParams& p, int i, int j)
 	// Yabause accumulates the integer and fractional parts separately; in floating
 	// point that is equivalent to truncating the total advance per line and per column.
 	// KAacc is the advance down to line j: delta KAst x j, or the lines' sum since KAst was last
-	// read when RxKASTRE reads it again (#131; set by _renderRBG). j stays in the signature for
+	// read when RxKASTRE reads it again (#26; set by _renderRBG). j stays in the signature for
 	// the callers that pass it.
 	(void)j;
 	const int idx = static_cast<int>(std::floor(p.KAacc + p.deltaKAx * i));
@@ -3098,7 +3098,7 @@ void Vdp2::_readCoef(LayerConfig::RotationParams& rot, int idx)
 			msb = (static_cast<uint32_t>(i) >> 31) & 0x1;
 			int v = i & 0x007FFFFF; if(v & 0x00800000) v -= 0x01000000;
 			val = v / 256.0;
-			rot.lineColorCoef = (static_cast<uint32_t>(i) >> VDP2_COEF_LC_SHIFT) & VDP2_COEF_LC_MASK;   // #131
+			rot.lineColorCoef = (static_cast<uint32_t>(i) >> VDP2_COEF_LC_SHIFT) & VDP2_COEF_LC_MASK;   // #26
 		}
 		rot.msb = msb;
 		rot.Xp = val;
@@ -3120,7 +3120,7 @@ void Vdp2::_readCoef(LayerConfig::RotationParams& rot, int idx)
 		msb = (static_cast<uint32_t>(i) >> 31) & 0x1;
 		int v = i & 0x00FFFFFF; if(v & 0x00800000) v -= 0x01000000;
 		val = v / 65536.0;
-		// bits 30-24: the 7-bit line colour screen data (Figure 6.7, p.165), used with RxKLCE (#131)
+		// bits 30-24: the 7-bit line colour screen data (Figure 6.7, p.165), used with RxKLCE (#26)
 		rot.lineColorCoef = (static_cast<uint32_t>(i) >> VDP2_COEF_LC_SHIFT) & VDP2_COEF_LC_MASK;
 	}
 
@@ -3164,7 +3164,7 @@ std::array<int, 3> Vdp2::_pixelTile(const LayerConfig& layer, int x, int y, cons
 }
 
 // The pixel of a pattern name: t1 (and t2 for 2-word ones) at (lx, ly) of its plane. Split out of
-// _pixelTile so screen-over 1 decodes OVPNRA/OVPNRB the same way, as a 1-word name (#131).
+// _pixelTile so screen-over 1 decodes OVPNRA/OVPNRB the same way, as a 1-word name (#26).
 std::array<int, 3> Vdp2::_pixelOfName(const LayerConfig& layer, bool twoWords, int t1, int t2, int lx, int ly)
 {
 	// --- Vdp2PatternAddr: decode the pattern-name ---
@@ -3173,7 +3173,7 @@ std::array<int, 3> Vdp2::_pixelOfName(const LayerConfig& layer, bool twoWords, i
 	{
 		charaddr = t2 & 0x7FFF;
 		flip = (t1 >> 14) & 0x3;
-		// the special function bits, PR and CC (Figure 4.7, p.69; #274)
+		// the special function bits, PR and CC (Figure 4.7, p.69; #97)
 		this->_pix.specPr = (t1 & VDP2_PN2_SPR) != 0;
 		this->_pix.specCc = (t1 & VDP2_PN2_SCC) != 0;
 		paladdr = (layer.colornumber == 0) ? ((t1 & 0x7F) << 4) : ((t1 & 0x70) << 4);
@@ -3182,7 +3182,7 @@ std::array<int, 3> Vdp2::_pixelOfName(const LayerConfig& layer, bool twoWords, i
 	{
 		const int t = t1;
 		const int sup = layer.supplementdata;
-		// a 1-word name's special function bits are PNCN's supplement, N0SPR and N0SCC (p.77; #274)
+		// a 1-word name's special function bits are PNCN's supplement, N0SPR and N0SCC (p.77; #97)
 		this->_pix.specPr = (sup & VDP2_PNCN_SPR) != 0;
 		this->_pix.specCc = (sup & VDP2_PNCN_SCC) != 0;
 		if(layer.colornumber == 0)
@@ -3249,7 +3249,7 @@ std::array<int, 3> Vdp2::_pixelOfName(const LayerConfig& layer, bool twoWords, i
 	}
 
 	// vdp2.js:1915. It used to return only the addresses and the flip, and its callers redid the
-	// pixel as 8x8 (x & 7): 16x16 cells read the wrong sub-cell (#64)
+	// pixel as 8x8 (x & 7): 16x16 cells read the wrong sub-cell (#11)
 	return this->_fetchPixelCell(layer, static_cast<uint32_t>(charaddr), px, py, static_cast<uint32_t>(paladdr), 8);
 }
 // ==== chunk vdp2_07 ====

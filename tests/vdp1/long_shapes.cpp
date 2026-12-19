@@ -1,8 +1,8 @@
 /**
  *    Name:         long_shapes.cpp
  *    Description:  Shapes whose lines run over 999 dots inside the vertex range -1024..1023 (ST-013-R3 6.7, p.105) are
- *                  drawn (#146): flat polygons and a line against the manual, the whole draw bank compared word for
- *                  word, and the console's quad of #145's disc mic3d_ortho1 (table 5, whose edge A-D runs 1043 dots).
+ *                  drawn (#30): flat polygons and a line against the manual, the whole draw bank compared word for
+ *                  word, and the console's quad of cheviman/saturn-fullset#145's disc mic3d_ortho1 (table 5, whose edge A-D runs 1043 dots).
  *                  The 999-dot shapes are the control: they pass with the old 999-dot cut too, the others don't.
  *    Version:      0.1.0
  *    Created:      02-12-2026
@@ -109,7 +109,7 @@ namespace
 		uint16_t grda = 0;
 		if(gouraud)
 		{
-			// the four entries equal, so nothing depends on how the values are stepped between the vertices (#285)
+			// the four entries equal, so nothing depends on how the values are stepped between the vertices (#108)
 			for(uint32_t i = 0; i < 4; i++) rig.vram16(GRD_ADDR + i * 2, rgb(GOURAUD_NEUTRAL + 4, GOURAUD_NEUTRAL + 4, GOURAUD_NEUTRAL + 4) & 0x7FFF);
 			grda = static_cast<uint16_t>(GRD_ADDR / ADDR_UNIT);
 		}
@@ -139,7 +139,7 @@ namespace
 			100, std::max(ya, 0), 110, std::min(ya + span, BANK_H - 1), RED);
 	}
 
-	// The console's quad (#146's comment; #145's disc mic3d_ortho1, VDP1 table 5, local origin 176,112, a 352x224
+	// The console's quad (#30's comment; cheviman/saturn-fullset#145's disc mic3d_ortho1, VDP1 table 5, local origin 176,112, a 352x224
 	// screen): A (20,84), B (-251,-172), C (-1022,-172), D (-1023,25); A-D runs 1043 dots. The console fills the
 	// triangle up and to the left of the edge A-B. The dots checked are well away from the edges: A-B crosses y 100 at
 	// x 94 and y 150 at x 147, A-D is at y 186 at x 10, B-C is above the screen.

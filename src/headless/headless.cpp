@@ -3,10 +3,10 @@
  *    Description:  Runs the native emulator without a window, frame by frame; a line-for-line port of htmlsaturn's headless.mjs.
  *    Version:      0.15.1
  *    Created:      17-11-2026
- *    Modified:     16-12-2026 (0.15.1: #822, scuHeld in the SCU line; 0.15.0: --drive console|ode, and CHEVOZ_DRIVE for
- *                  the run that doesn't give it, the MCP's too, #634);
- *                  12-12-2026 (0.14.0: --zones, #693; 0.13.0: --gdb, #688; 0.12.1: #650, the SCSP's hooks go over a SYSRES, and all three are let go at the end; after
- *                  0.12.0's --sci-until, #621)
+ *    Modified:     16-12-2026 (0.15.1: #280, scuHeld in the SCU line; 0.15.0: --drive console|ode, and CHEVOZ_DRIVE for
+ *                  the run that doesn't give it, the MCP's too, #235);
+ *                  12-12-2026 (0.14.0: --zones, cheviman/saturn-fullset#693; 0.13.0: --gdb, cheviman/saturn-fullset#688; 0.12.1: #251, the SCSP's hooks go over a SYSRES, and all three are let go at the end; after
+ *                  0.12.0's --sci-until, cheviman/saturn-fullset#621)
  *    Author:       Sebastian Toyos
  */
 
@@ -85,10 +85,10 @@ namespace
 	static uint32_t tvmd(){ return vdp2->_r(0x00); }
 	static uint32_t bgon(){ return vdp2->_r(0x20); }
 
-	// The frame as frame.mjs composes it (machine::composeFrame, #261). Returns 0 written, 1 a compose
-	// error, with frame.mjs's FAIL line on stdout (sdk/tests/framecheck.py reads it, #154), 2 the file could not
+	// The frame as frame.mjs composes it (machine::composeFrame, #88). Returns 0 written, 1 a compose
+	// error, with frame.mjs's FAIL line on stdout (sdk/tests/framecheck.py reads it, #36), 2 the file could not
 	// be written. With the display off (TVMD DISP 0) the frame is the one the VDP2 outputs then, the blanking's
-	// colour at the resolution TVMD gives, and is written like any other (#249; frame.mjs still says "no video").
+	// colour at the resolution TVMD gives, and is written like any other (#86; frame.mjs still says "no video").
 	static int writeFramePng(const std::string& path)
 	{
 		bool displayOff = false;
@@ -101,14 +101,14 @@ namespace
 	}
 }
 
-// The environment variable that gives the drive when no --drive does (#634, #832).
+// The environment variable that gives the drive when no --drive does (#235, #283).
 #define CHEVOZ_DRIVE_ENV "CHEVOZ_DRIVE"
 
 int main(int argc, char** argv)
 {
-	// CHEVOZ_DRIVE=console|ode (#634): the drive of a run that gives no --drive, and of the MCP's machines, which take
+	// CHEVOZ_DRIVE=console|ode (#235): the drive of a run that gives no --drive, and of the MCP's machines, which take
 	// no run options. The repository's tests set it to ode through sdk/tests/framecheck.py until their counts of
-	// frames take the console drive's later boot (#832); without it, the console's own drive.
+	// frames take the console drive's later boot (#283); without it, the console's own drive.
 	if(const char *driveEnv = std::getenv(CHEVOZ_DRIVE_ENV))
 	{
 		if(std::string(driveEnv) != "console" && std::string(driveEnv) != "ode")
@@ -119,7 +119,7 @@ int main(int argc, char** argv)
 		cdDriveOde = std::string(driveEnv) == "ode";
 	}
 	{
-		// --mcp (#11): no run of its own; the MCP client loads and runs the machine through its tools (mcp.h).
+		// --mcp (#7): no run of its own; the MCP client loads and runs the machine through its tools (mcp.h).
 		if(argc >= 2 && std::string(argv[1]) == "--mcp")
 		{
 			McpOptions mcp;
@@ -135,7 +135,7 @@ int main(int argc, char** argv)
 			}
 			return runMcp(mcp);
 		}
-		// --gdb <port> (#688): gdb's remote serial protocol on a TCP port, the SH-2s as threads 1 and 2
+		// --gdb <port> (cheviman/saturn-fullset#688): gdb's remote serial protocol on a TCP port, the SH-2s as threads 1 and 2
 		// (debug/gdb_stub.h). The program is loaded and held before its first frame until gdb says continue.
 		if(argc >= 2 && std::string(argv[1]) == "--gdb")
 		{
@@ -170,26 +170,26 @@ int main(int argc, char** argv)
 		if(argc < 4)
 		{
 			std::cerr << "Usage: " << argv[0] << " <game folder, .cue or .chd> <frames> <bios file> [--trace [dumpFrame]] [--events=F0-F1] [--png <file>] [--input <file.json>] [--dump <dir>] [--audio <file.wav>] [--smem <8 hex digits>] [--smem-file <file>] [--cart none|backup-4m|backup-8m|backup-16m|backup-32m|ram-1m|ram-4m] [--backup <file>] [--cart-backup <file>] [--unformatted] [--full-names] [--sci-out <file> [--sci-until <line>]] [--mednafen-debug <file>] [--zones <file>] [--vdp2-reads <file>] [--scsp-keys <file>] [--frame-hashes <file> [--compose-inline]] [--scu-dsp-trace <file>] [--scu-dsp-trace-max <lines>] [--scu-dsp-break <pc, hex>[:<word, hex>]] [--scu-dsp-from <frame>] [--save-state <frame>:<file>] [--load-state <file>] [--power-on-first <disc>:<frames>] [--cdblock-firmware <file>] [--drive console|ode]" << std::endl;
-			std::cerr << "       " << argv[0] << " --mcp [--bios <file>] [--cart <name>] [--proposals <dir>] [--gh <full path of gh> --gh-repo <owner/name>]: speak the Model Context Protocol over stdio, the debugging contract's calls as its tools; propose_issue writes into --proposals and files with --gh only when both are given (#11)" << std::endl;
-			std::cerr << "       " << argv[0] << " --gdb <port> --bios <file> [--disc <disc, folder or ELF>] [--ip <IP.BIN>] [--address <hex>] [--cart <name>] [--host <IPv4>]: serve gdb's remote protocol on that TCP port (0: the system picks one, said on stderr), on 127.0.0.1 unless --host says otherwise; the SH-2s are threads 1 (master) and 2 (slave); monitor frame, run-to <frame> and hash (#688)" << std::endl;
-			std::cerr << "  --audio: the SCSP's output as a 32-bit float stereo WAV at 44,100 Hz, float so the samples keep the engine's bits (diag/audio-hash.mjs's hash, #105)" << std::endl;
-			std::cerr << "  --smem: the SMPC's 4 bytes of battery-backed memory at power-on, SMEM1 first as INTBACK returns them in OREG12-15 (ST-169-R1 p.41); without it they are 0, a console with no battery (p.44) (#151)" << std::endl;
-			std::cerr << "  --smem-file: the battery: SMEM at power-on comes from the file (4 bytes; a missing file is 0, a battery just put in), and after the last frame the file gets SMEM as the run left it, so what the BIOS or the program wrote with SETSMEM is there for the next run; --smem, if given too, replaces the file's bytes at power-on (#151)" << std::endl;
-			std::cerr << "  --cart: that backup cartridge in the slot instead of the one the disc's serial asks for (#150); none: the slot empty (#156); ram-1m, ram-4m: a RAM cartridge, its DRAM in --dump's cart-dram.bin (#388)" << std::endl;
-			std::cerr << "  --backup, --cart-backup: the internal and the cartridge's backup memory, loaded from the image at power-on when the file exists and written to it at the end (#150)" << std::endl;
-			std::cerr << "  --unformatted: both backup memories start as nothing has formatted them, so formatting them is the BIOS's own work (#150)" << std::endl;
-			std::cerr << "  --full-names: a disc folder's image takes full ISO 9660 names in its primary volume, as satdisc iso --full-names writes it (saturn_add_disc's ISO9660_FULL_NAMES); without it, Level 1 (#248)" << std::endl;
-			std::cerr << "  --sci-out: each character the SH-2s' SCI shifts out, one text line \"<frame> <master|slave> <cycle> <byte>\": the cycle its last stop bit ended on that CPU's counter (--trace's mc=/sc=), the byte in hex; text, so a diff or a grep reads it and one file keeps both CPUs apart (#149)" << std::endl;
-			std::cerr << "  --sci-until: with --sci-out, the run stops at the end of the frame in which either SH-2's SCI first sends that line, ended by \"\\n\" (a \"\\r\" before it ends it too): the same run cut sooner, every character of that frame in the file; <frames> stays the cap, and a line on stderr says which stopped it (#621)" << std::endl;
-			std::cerr << "  --mednafen-debug: every byte the SH-2s write to CS0's 0x02100001 (0x22100001), where libjanus's DBGIO_DEV_MEDNAFEN_DEBUG device puts its text, raw and in order; the program sees the same bus with or without it (#207)" << std::endl;
-			std::cerr << "  --zones: the program's profiling zones (Janus's <sys/profile.h>, built with PROFILE), each one's length in cycles of the SH-2 that ran it, as a Perfetto (Chrome trace JSON) file with V-blank in and the VDP1's drawings on the same timeline; the program sees the same bus with or without it (#693)" << std::endl;
-			std::cerr << "  --vdp2-reads: after every frame, each screen the VDP2's cycle patterns or ZMCTL leave without the VRAM reads it needs, one text line \"<frame> <screen> <read> <drawn|left-out> <detail>\" (ST-058-R2 Tables 3.2-3.4, 5.2 and p. 61; vdp2_reads.h has the format) (#130, #176)" << std::endl;
-			std::cerr << "  --frame-hashes: every frame composed as --png composes it, one text line \"<frame> <FNV-1a 32 of the RGBA, 8 hex digits> <width>x<height>\", the line chevoz --frame-hashes writes from its window (#261)" << std::endl;
-			std::cerr << "  --compose-inline: --frame-hashes composes each frame on the core's own thread instead of the composing thread: the same lines, for measuring the thread (#441)" << std::endl;
-			std::cerr << "  --save-state <frame>:<file>: the whole machine written to <file> once <frame> frames have run (#264)" << std::endl;
-			std::cerr << "  --power-on-first <disc>:<frames>: the same process first powers on with that disc and runs it that many frames, then powers on again for this run, which must print what a fresh process prints (#332)" << std::endl;
+			std::cerr << "       " << argv[0] << " --mcp [--bios <file>] [--cart <name>] [--proposals <dir>] [--gh <full path of gh> --gh-repo <owner/name>]: speak the Model Context Protocol over stdio, the debugging contract's calls as its tools; propose_issue writes into --proposals and files with --gh only when both are given (#7)" << std::endl;
+			std::cerr << "       " << argv[0] << " --gdb <port> --bios <file> [--disc <disc, folder or ELF>] [--ip <IP.BIN>] [--address <hex>] [--cart <name>] [--host <IPv4>]: serve gdb's remote protocol on that TCP port (0: the system picks one, said on stderr), on 127.0.0.1 unless --host says otherwise; the SH-2s are threads 1 (master) and 2 (slave); monitor frame, run-to <frame> and hash (cheviman/saturn-fullset#688)" << std::endl;
+			std::cerr << "  --audio: the SCSP's output as a 32-bit float stereo WAV at 44,100 Hz, float so the samples keep the engine's bits (diag/audio-hash.mjs's hash, #21)" << std::endl;
+			std::cerr << "  --smem: the SMPC's 4 bytes of battery-backed memory at power-on, SMEM1 first as INTBACK returns them in OREG12-15 (ST-169-R1 p.41); without it they are 0, a console with no battery (p.44) (#33)" << std::endl;
+			std::cerr << "  --smem-file: the battery: SMEM at power-on comes from the file (4 bytes; a missing file is 0, a battery just put in), and after the last frame the file gets SMEM as the run left it, so what the BIOS or the program wrote with SETSMEM is there for the next run; --smem, if given too, replaces the file's bytes at power-on (#33)" << std::endl;
+			std::cerr << "  --cart: that backup cartridge in the slot instead of the one the disc's serial asks for (#32); none: the slot empty (#38); ram-1m, ram-4m: a RAM cartridge, its DRAM in --dump's cart-dram.bin (cheviman/saturn-fullset#388)" << std::endl;
+			std::cerr << "  --backup, --cart-backup: the internal and the cartridge's backup memory, loaded from the image at power-on when the file exists and written to it at the end (#32)" << std::endl;
+			std::cerr << "  --unformatted: both backup memories start as nothing has formatted them, so formatting them is the BIOS's own work (#32)" << std::endl;
+			std::cerr << "  --full-names: a disc folder's image takes full ISO 9660 names in its primary volume, as satdisc iso --full-names writes it (saturn_add_disc's ISO9660_FULL_NAMES); without it, Level 1 (cheviman/saturn-fullset#248)" << std::endl;
+			std::cerr << "  --sci-out: each character the SH-2s' SCI shifts out, one text line \"<frame> <master|slave> <cycle> <byte>\": the cycle its last stop bit ended on that CPU's counter (--trace's mc=/sc=), the byte in hex; text, so a diff or a grep reads it and one file keeps both CPUs apart (#31)" << std::endl;
+			std::cerr << "  --sci-until: with --sci-out, the run stops at the end of the frame in which either SH-2's SCI first sends that line, ended by \"\\n\" (a \"\\r\" before it ends it too): the same run cut sooner, every character of that frame in the file; <frames> stays the cap, and a line on stderr says which stopped it (cheviman/saturn-fullset#621)" << std::endl;
+			std::cerr << "  --mednafen-debug: every byte the SH-2s write to CS0's 0x02100001 (0x22100001), where libjanus's DBGIO_DEV_MEDNAFEN_DEBUG device puts its text, raw and in order; the program sees the same bus with or without it (#62)" << std::endl;
+			std::cerr << "  --zones: the program's profiling zones (Janus's <sys/profile.h>, built with PROFILE), each one's length in cycles of the SH-2 that ran it, as a Perfetto (Chrome trace JSON) file with V-blank in and the VDP1's drawings on the same timeline; the program sees the same bus with or without it (cheviman/saturn-fullset#693)" << std::endl;
+			std::cerr << "  --vdp2-reads: after every frame, each screen the VDP2's cycle patterns or ZMCTL leave without the VRAM reads it needs, one text line \"<frame> <screen> <read> <drawn|left-out> <detail>\" (ST-058-R2 Tables 3.2-3.4, 5.2 and p. 61; vdp2_reads.h has the format) (#25, #55)" << std::endl;
+			std::cerr << "  --frame-hashes: every frame composed as --png composes it, one text line \"<frame> <FNV-1a 32 of the RGBA, 8 hex digits> <width>x<height>\", the line chevoz --frame-hashes writes from its window (#88)" << std::endl;
+			std::cerr << "  --compose-inline: --frame-hashes composes each frame on the core's own thread instead of the composing thread: the same lines, for measuring the thread (#162)" << std::endl;
+			std::cerr << "  --save-state <frame>:<file>: the whole machine written to <file> once <frame> frames have run (#91)" << std::endl;
+			std::cerr << "  --power-on-first <disc>:<frames>: the same process first powers on with that disc and runs it that many frames, then powers on again for this run, which must print what a fresh process prints (#130)" << std::endl;
 			std::cerr << "  --load-state <file>: the run goes on from a state --save-state or chevoz wrote, with the same BIOS and disc; <frames> is then the frame it stops at" << std::endl;
-			std::cerr << "  --scsp-keys: every key on and off a slot takes, and every write of a sounding slot's pitch, level or place (#203), keyed on or in its release, and every release's end (#208), one text line \"<frame> <sample> <on|off|set|end> <slot> <the slot's 16 register words>\", sample being the index in --audio's WAV of the first sample after it (scsp_keys.h has the format) (#200)" << std::endl;
+			std::cerr << "  --scsp-keys: every key on and off a slot takes, and every write of a sounding slot's pitch, level or place (cheviman/saturn-fullset#203), keyed on or in its release, and every release's end (cheviman/saturn-fullset#208), one text line \"<frame> <sample> <on|off|set|end> <slot> <the slot's 16 register words>\", sample being the index in --audio's WAV of the first sample after it (scsp_keys.h has the format) (#61)" << std::endl;
 			return 2;
 		}
 
@@ -198,55 +198,55 @@ int main(int argc, char** argv)
 		const std::string biosPath = argv[3];
 		// --trace: one state line per frame (emu/tests/compare/trace.mjs prints the same from the JS), nothing else
 		const bool traceMode = argc > 4 && std::string(argv[4]) == "--trace";
-		// --events=F0-F1 (#134): inside those frames, one "ev" line per chip register access and per
+		// --events=F0-F1 (#29): inside those frames, one "ev" line per chip register access and per
 		// interrupt the master takes, with its PC and cycles (trace.mjs prints the same from the JS)
 		int eventFrom = -1, eventTo = -1;
 		for(int i = 4; i < argc; i++)
 			if(std::sscanf(argv[i], "--events=%d-%d", &eventFrom, &eventTo) == 2) break;
 			else eventFrom = eventTo = -1;
 		const int dumpFrame = argc > 5 && argv[5][0] != '-' ? std::atoi(argv[5]) : -1;
-		// --png <file> (#153): after the last frame, the frame as sdk/tests/frame.mjs writes it
+		// --png <file> (#35): after the last frame, the frame as sdk/tests/frame.mjs writes it
 		std::string pngPath;
 		for(int i = 4; i + 1 < argc; i++)
 			if(std::string(argv[i]) == "--png") { pngPath = argv[i + 1]; break; }
-		// --input <file.json> and --dump <dir> (#154): sdk/tests/frame.mjs's, so sdk/tests/framecheck.py runs
+		// --input <file.json> and --dump <dir> (#36): sdk/tests/frame.mjs's, so sdk/tests/framecheck.py runs
 		// the SDK's frame checks on either emulator with the same arguments: the input steps set bus fields
 		// before their frame, the dump is the chips' memories after the last one.
-		// --audio <file.wav> (#105): the SCSP's output of every frame run, as a 32-bit float stereo WAV at 44,100 Hz.
+		// --audio <file.wav> (#21): the SCSP's output of every frame run, as a 32-bit float stereo WAV at 44,100 Hz.
 		// Float and not 16-bit: the samples keep the bits the engine produced, so the file reproduces
 		// diag/audio-hash.mjs's hash and a difference between emulators is not rounded away (docs/decisions.md).
-		// --smem <8 hex digits> and --smem-file <file> (#151): the SMPC's SMEM at power-on, and the file that keeps it
+		// --smem <8 hex digits> and --smem-file <file> (#33): the SMPC's SMEM at power-on, and the file that keeps it
 		// between runs. The file is written at the end of the run, not at each SETSMEM: SETSMEM already keeps the
 		// bytes for the rest of the run (system_bus.cpp), and the battery only matters at the next power-on, so one
 		// write after the last frame keeps the run itself untouched (docs/decisions.md).
-		// --cart, --backup, --cart-backup and --unformatted (#150): the backup memories a program saves to (#35 checks
+		// --cart, --backup, --cart-backup and --unformatted (#32): the backup memories a program saves to (cheviman/saturn-fullset#35 checks
 		// its output with them). Native only: htmlsaturn and sdk/tests/frame.mjs stay as they are (22-11-2026).
-		// --sci-out <file> (#149): every character the SCI of either SH-2 shifts out (sci_out.h has the format).
-		// --sci-until <line> (#621): with --sci-out, the run stops at the end of the frame in which either SH-2 first
+		// --sci-out <file> (#31): every character the SCI of either SH-2 shifts out (sci_out.h has the format).
+		// --sci-until <line> (cheviman/saturn-fullset#621): with --sci-out, the run stops at the end of the frame in which either SH-2 first
 		// sends that line (sci_out.h's SciLineWatch): most of an SDK check's frames came after its program's last line.
 		// Nothing of the machine changes, the same run is cut sooner; <frames> is the cap. A run that reaches the cap
 		// without the line says so on the log, and exits as a run without the option does: the test that reads the
 		// file judges a line that never came, as it did before.
-		// --mednafen-debug <file> (#207): the bytes written to the Mednafen debug port, 0x02100001 (mednafen_debug.h).
-		// --zones <file> (#693): the profiling zones' starts and ends, per SH-2, as a Perfetto file (zones_out.h).
-		// --vdp2-reads <file> (#130): the screens the cycle patterns or ZMCTL leave without their reads, every frame
+		// --mednafen-debug <file> (#62): the bytes written to the Mednafen debug port, 0x02100001 (mednafen_debug.h).
+		// --zones <file> (cheviman/saturn-fullset#693): the profiling zones' starts and ends, per SH-2, as a Perfetto file (zones_out.h).
+		// --vdp2-reads <file> (#25): the screens the cycle patterns or ZMCTL leave without their reads, every frame
 		// (vdp2_reads.h has the format). Native only: htmlsaturn stays fixed since 22-11-2026.
-		// --scu-dsp-trace <file>, --scu-dsp-trace-max <lines>, --scu-dsp-break <pc> and --scu-dsp-from <frame> (#49):
+		// --scu-dsp-trace <file>, --scu-dsp-trace-max <lines>, --scu-dsp-break <pc> and --scu-dsp-from <frame> (cheviman/saturn-fullset#49):
 		// the SCU DSP's commands as it executes them, and its state each time it reaches an address, into --dump's
 		// folder, both from a frame on (scu_dsp_out.h has the formats). --dump itself has the DSP's state after the
 		// last frame.
 		std::string inputPath, dumpDir, audioPath, smemArg, smemPath, cartName, backupPath, cartBackupPath, sciOutPath, mednafenDebugPath, zonesPath, vdp2ReadsPath, scspKeysPath, frameHashesPath, saveStateArg, loadStatePath;
-		// --power-on-first <disc>:<frames> (#332): before this run, the same process powers the machine on with another
+		// --power-on-first <disc>:<frames> (#130): before this run, the same process powers the machine on with another
 		// disc and the same BIOS and runs it that many frames, quietly; then this run powers on (machine::build takes
 		// that machine apart) and runs as it does in a fresh process. What it prints must be a fresh process's, byte for
-		// byte: the power-on again that chevoz's window and a libretro frontend (#267) change the disc with.
+		// byte: the power-on again that chevoz's window and a libretro frontend (#93) change the disc with.
 		std::string powerOnFirstArg;
 		std::string sciUntilLine;
 		bool sciUntilGiven = false;
-		// --cdblock-firmware <file> (#465): the CD block run low level on its SH-1 board, with this 64 KB firmware
+		// --cdblock-firmware <file> (#179): the CD block run low level on its SH-1 board, with this 64 KB firmware
 		// image; without it, or with a file that can't be read, the high-level CD block, and the log says which.
 		std::string cdblockFirmwarePath;
-		// --drive console|ode (#634, #653): the high-level CD block's drive, the console's own with its measured times
+		// --drive console|ode (#235, #254): the high-level CD block's drive, the console's own with its measured times
 		// (the default) or an ODE in its place, the drive the native had before 15-12-2026.
 		std::string driveArg = cdDriveOde ? "ode" : "console";
 		std::string scuDspTracePath, scuDspTraceMaxArg, scuDspBreakArg, scuDspFromArg;
@@ -363,7 +363,7 @@ int main(int argc, char** argv)
 				return 2;
 			}
 		}
-		// A run that writes the frame, the dump, a backup image, the SCI's output, the profiling zones (#693), the VDP2's reads or the SCSP's keys wants the state at exactly frame N, as frame.mjs
+		// A run that writes the frame, the dump, a backup image, the SCI's output, the profiling zones (cheviman/saturn-fullset#693), the VDP2's reads or the SCSP's keys wants the state at exactly frame N, as frame.mjs
 		// runs it: no hang detection, no wall clock, and stdout keeps only frame.mjs's lines (input, dump, FAIL).
 		const bool frameMode = !pngPath.empty() || !inputPath.empty() || !dumpDir.empty() || !audioPath.empty()
 			|| !backupPath.empty() || !cartBackupPath.empty() || !sciOutPath.empty() || !zonesPath.empty() || !vdp2ReadsPath.empty() || !scspKeysPath.empty() || !frameHashesPath.empty() || !scuDspTracePath.empty()
@@ -422,18 +422,18 @@ int main(int argc, char** argv)
 			out << "HEADLESS: powered on first with " << firstDisc << " for " << n << " frames" << std::endl;
 		}
 
-		build();   // the regions and the chips wired as a console (machine::build, #261); a second one powers off first (#332)
+		build();   // the regions and the chips wired as a console (machine::build, #88); a second one powers off first (#130)
 
 		// --- Boot: BIOS, disc, reset (same order as the browser) ---
 		std::ifstream biosFile(biosPath, std::ios::binary);
 		if(!biosFile.is_open())
 		{
 			std::cerr << "HEADLESS: failed to open BIOS file: " << biosPath << std::endl;
-			return 2;   // a load error, as frame.mjs's (#154)
+			return 2;   // a load error, as frame.mjs's (#36)
 		}
 		std::vector<uint8_t> biosBytes((std::istreambuf_iterator<char>(biosFile)), std::istreambuf_iterator<char>());
 		applyBios(fs::path(biosPath).filename().string(), biosBytes.data(), biosBytes.size());
-		// SMEM at power-on (#151): the bus's constructor left it at 0, a console with no battery; nothing before the
+		// SMEM at power-on (#33): the bus's constructor left it at 0, a console with no battery; nothing before the
 		// first frame writes it, so this is what the BIOS's first INTBACK reads.
 		bus.smpcSmem = smemPowerOn;
 		if(!smemArg.empty() || !smemPath.empty())
@@ -451,7 +451,7 @@ int main(int argc, char** argv)
 			<< " | " << ((info && !info->productNumber.empty()) ? info->productNumber : "-")
 			<< " | tracks: " << reader->tracks.size() << " | disc region: " << (regions.empty() ? "-" : regions) << std::endl;
 
-		// The backup memories at power-on (#150): as the console leaves them unformatted with --unformatted (the
+		// The backup memories at power-on (#32): as the console leaves them unformatted with --unformatted (the
 		// cartridge's was left so by loadDiscFromCue), then the images that exist over them.
 		if(unformattedBackup) bus.blankBackup();
 		if(!cartBackupPath.empty() && !(cart && cart->bupram))
@@ -491,7 +491,7 @@ int main(int argc, char** argv)
 		cpuSlave->tracing = true;
 		cpu->tracing = true;
 
-		// The audio of each frame (#105): drained after every frame when --trace hashes it or --audio writes it.
+		// The audio of each frame (#21): drained after every frame when --trace hashes it or --audio writes it.
 		WavFloatWriter audioFile;
 		if(!audioPath.empty() && !audioFile.open(audioPath))
 		{
@@ -501,7 +501,7 @@ int main(int argc, char** argv)
 		}
 		AudioFrame audio;
 
-		// The SCI's characters (#149). Connected after applyBios: its reset() builds both CPUs anew.
+		// The SCI's characters (#31). Connected after applyBios: its reset() builds both CPUs anew.
 		SciOutWriter sciOut;
 		if(!sciOutPath.empty())
 		{
@@ -514,7 +514,7 @@ int main(int argc, char** argv)
 			if(sciUntilGiven) sciOut.watch(sciUntilLine);
 			sciOut.attach(*cpu, *cpuSlave);
 		}
-		// The Mednafen debug port (#207): the bus's own hook, which reset() doesn't touch.
+		// The Mednafen debug port (#62): the bus's own hook, which reset() doesn't touch.
 		MednafenDebugWriter mednafenDebug;
 		if(!mednafenDebugPath.empty())
 		{
@@ -526,7 +526,7 @@ int main(int argc, char** argv)
 			}
 			mednafenDebug.attach(bus);
 		}
-		// The profiling zones (#693): Sh2::accessHook, one for both CPUs, which reset() doesn't touch.
+		// The profiling zones (cheviman/saturn-fullset#693): Sh2::accessHook, one for both CPUs, which reset() doesn't touch.
 		ZonesWriter zones;
 		if(!zonesPath.empty())
 		{
@@ -538,7 +538,7 @@ int main(int argc, char** argv)
 			}
 			zones.attach(bus, *cpu, *cpuSlave);
 		}
-		// The VDP2's missing reads (#130).
+		// The VDP2's missing reads (#25).
 		Vdp2ReadsWriter vdp2Reads;
 		if(!vdp2ReadsPath.empty() && !vdp2Reads.open(vdp2ReadsPath))
 		{
@@ -546,8 +546,8 @@ int main(int argc, char** argv)
 			delete vdp2; delete vdp1;
 			return 2;
 		}
-		// The SCSP's key on and off, with the slot's registers (#200). Connected after applyBios, as the SCI: the
-		// engine is the bus's own and reset() keeps its hooks; a SYSRES builds a new one and carries them over (#650).
+		// The SCSP's key on and off, with the slot's registers (#61). Connected after applyBios, as the SCI: the
+		// engine is the bus's own and reset() keeps its hooks; a SYSRES builds a new one and carries them over (#251).
 		ScspKeysWriter scspKeys;
 		if(!scspKeysPath.empty())
 		{
@@ -559,8 +559,8 @@ int main(int argc, char** argv)
 			}
 			scspKeys.attach(*bus.scspEngine);
 		}
-		// The SCU DSP's trace and breakpoint (#49). The engine is the bus's own, and its hook goes over a SYSRES as the
-		// SCSP's (#650).
+		// The SCU DSP's trace and breakpoint (cheviman/saturn-fullset#49). The engine is the bus's own, and its hook goes over a SYSRES as the
+		// SCSP's (#251).
 		ScuDspDebug scuDspDebug;
 		const bool scuDspDebugOn = !scuDspTracePath.empty() || scuDspBreakPc >= 0;
 		if(scuDspDebugOn)
@@ -589,7 +589,7 @@ int main(int argc, char** argv)
 			}
 		}
 
-		// The composing thread writes into frameHashes (#441): however this block is left, its frame ends first.
+		// The composing thread writes into frameHashes (#162): however this block is left, its frame ends first.
 		struct AbandonFrames { ~AbandonFrames() { abandonFrames(); } } abandonOnExit;
 		const auto writeFrameHash = [&frameHashes](int64_t number, const Vdp2& frame)
 		{
@@ -597,7 +597,7 @@ int main(int argc, char** argv)
 				<< frame.width << 'x' << frame.height << '\n';
 		};
 
-		// --save-state / --load-state (#264): the run that stops at frame N and the run that goes on from its state must
+		// --save-state / --load-state (#91): the run that stops at frame N and the run that goes on from its state must
 		// give the same frames from N on (the issue's measure, with --frame-hashes on both).
 		int64_t saveStateFrame = -1;
 		std::string saveStatePath;
@@ -653,7 +653,7 @@ int main(int argc, char** argv)
 		auto startTime = std::chrono::steady_clock::now();
 		const auto CAP_MS = std::chrono::milliseconds(8 * 60 * 1000);
 
-		// A loaded state starts at its frame (#264). --sci-until (#621): the frame the line came in is run to its end,
+		// A loaded state starts at its frame (#91). --sci-until (cheviman/saturn-fullset#621): the frame the line came in is run to its end,
 		// all of it as any other frame, and the next one isn't.
 		for(int f = static_cast<int>(framesEmulated); f < maxFrames && sciOut.lineFrame() < 0; f++)
 		{
@@ -680,8 +680,8 @@ int main(int argc, char** argv)
 				drainAudio(bus.scspEngine, audio);
 				audioFile.write(audio);
 			}
-			// --frame-hashes (#261): the frame composed after every frame, as the window composes it, on the composing
-			// thread (#441) unless --compose-inline; the audio is drained too, as the window drains it, so the two runs do
+			// --frame-hashes (#88): the frame composed after every frame, as the window composes it, on the composing
+			// thread (#162) unless --compose-inline; the audio is drained too, as the window drains it, so the two runs do
 			// the same work on the machine.
 			if(!frameHashesPath.empty())
 			{
@@ -714,16 +714,16 @@ int main(int argc, char** argv)
 					<< " m=" << hexStr(cpu->pc, 8)
 					<< " mc=" << cpu->cycles
 					<< " s=" << hexStr(cpuSlave->pc, 8)
-					<< " sc=" << cpuSlave->cycles   // the slave's own counter, as mc= is the master's (#118: #115's split of the frame)
+					<< " sc=" << cpuSlave->cycles   // the slave's own counter, as mc= is the master's (#24: cheviman/saturn-fullset#115's split of the frame)
 					<< " sh=" << (bus.smpcSlaveOn ? 1 : 0)
 					<< " wl=" << hexStr(fnv1a(bus.wramLow.data(), bus.wramLow.size()), 8)
 					<< " wh=" << hexStr(fnv1a(bus.wramHigh.data(), bus.wramHigh.size()), 8)
 					<< " vr=" << hexStr(fnv1a(bus.vdp2Vram.data(), bus.vdp2Vram.size()), 8)
-					<< " v1=" << hexStr(fnv1a(bus.vdp1Vram.data(), bus.vdp1Vram.size()), 8)   // VDP1 VRAM: command and Gouraud tables (#118)
+					<< " v1=" << hexStr(fnv1a(bus.vdp1Vram.data(), bus.vdp1Vram.size()), 8)   // VDP1 VRAM: command and Gouraud tables (#24)
 					<< " sr=" << hexStr(fnv1a(bus.soundRam.data(), bus.soundRam.size()), 8)
-					<< " rt=" << bus.rtcMs // clock for frame-by-frame comparison (#66)
-					<< " an=" << audio.left.size() << " au=" << hexStr(audioHash(audio), 8)   // the frame's samples and their hash, diag/audio-hash.mjs's mix (#105)
-					// Color RAM and VDP2's register bank, the bytes --dump writes (#272). They go last so the fields
+					<< " rt=" << bus.rtcMs // clock for frame-by-frame comparison (#13)
+					<< " an=" << audio.left.size() << " au=" << hexStr(audioHash(audio), 8)   // the frame's samples and their hash, diag/audio-hash.mjs's mix (#21)
+					// Color RAM and VDP2's register bank, the bytes --dump writes (#95). They go last so the fields
 					// before keep their places; trace.mjs's line ends at au=.
 					<< " cr=" << hexStr(fnv1a(bus.cram.data(), bus.cram.size()), 8)
 					<< " r2=" << hexStr(fnv1a(bus.vdp2Regs.data(), bus.vdp2Regs.size()), 8)
@@ -819,13 +819,13 @@ int main(int argc, char** argv)
 				out << "HEADLESS: --sci-until: the line never came; the run went to the frame cap, " << maxFrames << " frames" << std::endl;
 		}
 
-		// The composing thread's last frame, and the VDPs as it left them (#441).
+		// The composing thread's last frame, and the VDPs as it left them (#162).
 		{
 			std::string composeError;
 			if(!finishFrames(composeError)) { std::cout << "FAIL VDP1 compose: " << composeError << std::endl; return 1; }
 		}
 
-		// The counts of the warnings each CPU folded (#196), at the end of the run they were counted in.
+		// The counts of the warnings each CPU folded (#59), at the end of the run they were counted in.
 		cpu->warnFlush();
 		cpuSlave->warnFlush();
 
@@ -833,7 +833,7 @@ int main(int argc, char** argv)
 		// exactly when a test wants the chips' state.
 		if(!dumpDir.empty())
 		{
-			// The SCU DSP's state after the last frame goes at the line's end (#49), past frame.mjs's files.
+			// The SCU DSP's state after the last frame goes at the line's end (cheviman/saturn-fullset#49), past frame.mjs's files.
 			try { std::cout << writeDump(bus, dumpDir) << (bus.scuDsp ? writeScuDspState(*bus.scuDsp, dumpDir, "scu-dsp", maxFrames) : "") << std::endl; }
 			catch(const std::exception& e) { std::cerr << "HEADLESS: --dump: " << e.what() << std::endl; delete vdp2; delete vdp1; return 2; }
 		}
@@ -866,14 +866,14 @@ int main(int argc, char** argv)
 		if(!mednafenDebugPath.empty() && !mednafenDebug.close(bus)) { std::cerr << "HEADLESS: --mednafen-debug: can't write " << mednafenDebugPath << std::endl; delete vdp2; delete vdp1; return 2; }
 		if(!sciOutPath.empty() && !sciOut.close()) { std::cerr << "HEADLESS: --sci-out: can't write " << sciOutPath << std::endl; delete vdp2; delete vdp1; return 2; }
 		if(!audioPath.empty() && !audioFile.close()) { std::cerr << "HEADLESS: --audio: can't write " << audioPath << std::endl; delete vdp2; delete vdp1; return 2; }
-		// The battery keeps SMEM as the run left it (#151): what the BIOS or the program set with SETSMEM.
+		// The battery keeps SMEM as the run left it (#33): what the BIOS or the program set with SETSMEM.
 		if(!smemPath.empty())
 		{
 			try { writeSmemFile(smemPath, bus.smpcSmem); }
 			catch(const std::exception& e) { std::cerr << "HEADLESS: --smem-file: " << e.what() << std::endl; delete vdp2; delete vdp1; return 2; }
 			out << "HEADLESS: SMEM at the end = " << smemText(bus.smpcSmem) << " -> " << smemPath << std::endl;
 		}
-		// The backup memories back to their images (#150), after the last frame as the dump takes them.
+		// The backup memories back to their images (#32), after the last frame as the dump takes them.
 		if(!backupPath.empty() && !writeBackupImage(backupPath, bus.backupRam.data(), bus.backupRam.size()))
 			{ std::cerr << "HEADLESS: --backup: can't write " << backupPath << std::endl; delete vdp2; delete vdp1; return 2; }
 		if(!cartBackupPath.empty() && !writeBackupImage(cartBackupPath, cart->bufferRaw(), cart->buf.size()))

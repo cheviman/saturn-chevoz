@@ -1,6 +1,6 @@
 /**
  *    Name:         zones_out.h
- *    Description:  chevoz_headless --zones <file> (#693): the program's profiling zones (Janus's <sys/profile.h>),
+ *    Description:  chevoz_headless --zones <file> (cheviman/saturn-fullset#693): the program's profiling zones (Janus's <sys/profile.h>),
  *                  each one's start and end cycle on the SH-2 that ran it, written as a Perfetto (Chrome trace JSON)
  *                  file with V-blank-in and the VDP1's drawings on the same timeline.
  *    Version:      0.1.0
@@ -26,9 +26,9 @@ namespace saturn
 // The channel (sdk/janus/libjanus/kernel/sys/profile.h, PROFILE_BEGIN_ADDR and PROFILE_END_ADDR): a zone's start is
 // a longword write of its id to CS0's 0x00100010, its end one to 0x00100014, both through the cache-through
 // partition. The id is the address of the zone's name, a C string in the program. They are beside the Mednafen debug
-// port (0x00100001, #207) and taken for the same reason: a Saturn with nothing in the slot, or a cartridge with
+// port (0x00100001, #62) and taken for the same reason: a Saturn with nothing in the slot, or a cartridge with
 // nothing at 0x021xxxxx, drops the write, and so does the native's bus with the option on or off. The option only
-// looks at the write as the CPU gives it (Sh2::accessHook, the debugging core's tap, #447), so the program can't tell.
+// looks at the write as the CPU gives it (Sh2::accessHook, the debugging core's tap, #164), so the program can't tell.
 // 27 bits, as the bus decodes them: the cached and the cache-through address are one.
 inline constexpr uint32_t ZONES_BEGIN_ADDR = 0x02100010;
 inline constexpr uint32_t ZONES_END_ADDR = 0x02100014;

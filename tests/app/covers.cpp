@@ -1,6 +1,6 @@
 /**
  *    Name:         covers.cpp
- *    Description:  The gallery's downloaded covers (#263) against a DAT and a box art served by file:// URLs, so no
+ *    Description:  The gallery's downloaded covers (#90) against a DAT and a box art served by file:// URLs, so no
  *                  network is touched: with downloads off nothing is fetched; on, a disc whose track 1 CRC-32 and
  *                  size are in the DAT gets the art filed under its Redump name, and a disc with the user's picture
  *                  is left alone. The CRC is worked out here with machine::pngCrc, the DAT's crc field being the

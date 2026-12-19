@@ -1,6 +1,6 @@
 /**
  *    Name:         sh2-block.h
- *    Description:  What the code sh2c translates (#56) runs against: a block of translated SH-2 code is a function
+ *    Description:  What the code sh2c translates (cheviman/saturn-recomp#4) runs against: a block of translated SH-2 code is a function
  *                  that runs its instructions as step() runs them, with each instruction's handler known when it
  *                  was translated (sh2-ops.h), and stops where the next instruction step() would run is not the
  *                  block's next one.

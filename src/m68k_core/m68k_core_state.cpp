@@ -1,6 +1,6 @@
 /**
  *    Name:         m68k_core_state.cpp
- *    Description:  The 68000 CPU core's part of the save state (#264): the registers, the prefetch and the timing,
+ *    Description:  The 68000 CPU core's part of the save state (#91): the registers, the prefetch and the timing,
  *                  walked in one order for saving and loading (machine/state_io.h).
  *    Version:      0.2.0
  *    Created:      29-11-2026

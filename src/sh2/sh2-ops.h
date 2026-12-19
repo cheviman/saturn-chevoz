@@ -1,7 +1,7 @@
 /**
  *    Name:         sh2-ops.h
  *    Description:  The SH-2's instructions, one inline handler each, and what they need from sh2.cpp:
- *                  the interpreter's execute() and the code the translator emits (#56) both call them,
+ *                  the interpreter's execute() and the code the translator emits (cheviman/saturn-recomp#4) both call them,
  *                  so the translated code and the interpreter are one model of the CPU. sh2-ops.def
  *                  lists them with their codes.
  *    Version:      0.1.4
@@ -31,13 +31,13 @@ constexpr int SH2_EXTRA_JUMP_S = 1;
 #define SDRAM_MODE_END		0xFFFFBFFFu
 // The cache partitions, address bits A31-A29 (table 8.2, p. 216). Table 4.6 names the purge, address array
 // and data array spaces, and the "on-chip I/O space". That one is the on-chip peripheral modules, not the whole
-// I/O partition (#164): on the console (#161's disc, docs/decisions.md) TAS.B to the SCI's TDR (H'FFFFFE03)
+// I/O partition (#46): on the console (#43's disc, docs/decisions.md) TAS.B to the SCI's TDR (H'FFFFFE03)
 // takes vector 9, and TAS.B to H'E0003000, in the partition outside the modules, takes no exception: it hangs.
 #define PART_CACHE		0	// 000, the cache area: through the cache when CCR's CE is set
 #define PART_CACHE_THROUGH	1	// 001, the same space, never through the cache
 #define PART_PURGE		2	// 010, associative purge
 #define PART_ADDRESS_ARRAY	3	// 011
-#define PART_RESERVED_101	5	// 101, H'A0000000-H'BFFFFFFF: reserved (table 7.3, p. 135); a write reaches no memory (#364)
+#define PART_RESERVED_101	5	// 101, H'A0000000-H'BFFFFFFF: reserved (table 7.3, p. 135); a write reaches no memory (cheviman/saturn-fullset#364)
 #define PART_DATA_ARRAY		6	// 110
 #define PART_IO			7	// 111
 

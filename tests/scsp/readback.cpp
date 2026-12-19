@@ -1,6 +1,6 @@
 /**
  *    Name:         readback.cpp
- *    Description:  The SCSP's write-only bits read 0 (#291): ST-077-R2 p. 35 says a write-only register or bit
+ *    Description:  The SCSP's write-only bits read 0 (#114): ST-077-R2 p. 35 says a write-only register or bit
  *                  returns 0B when read. Each write-only field is written with its bits set and read back as 0,
  *                  through scspRead as the 68000 reaches it and through the SH-2's bus (25B00000H); the readable
  *                  fields beside them are the control and read back what was written. The expected values come from
@@ -9,7 +9,7 @@
  *                  0.2.0: the console's answer (scsp_readback 0.2.0, 06-12-2026, both CPUs): run_console_table checks
  *                  every word of $400-$42E against the photo; MEM4MB and MCIEB, readable by the manual's text, read 0
  *                  on the console and their cases now say so.
- *                  0.3.0: $408's CA as sound_ca 0.1.0 read it on the console (08-12-2026, #403, #517): a slot keyed
+ *                  0.3.0: $408's CA as sound_ca 0.1.0 read it on the console (08-12-2026, cheviman/saturn-fullset#403, #203): a slot keyed
  *                  off reads CA 0 once its release has ended, and 0 again right after its next key on.
  *    Version:      0.3.0
  *    Created:      02-12-2026
@@ -316,10 +316,10 @@ static void run_byte_read_tima_p94()
 	report("byte_read_tima_p94_sh2", oksh2, gotsh2, exp);
 }
 
-// THE CONSOLE'S TABLE (#291): sdk/tests/scsp_readback 0.2.0 on a US console (06-12-2026, SAROO folder
+// THE CONSOLE'S TABLE (#114): sdk/tests/scsp_readback 0.2.0 on a US console (06-12-2026, SAROO folder
 // 291b-scsprb 90f2c0d) wrote each word of $400-$42E with FFFF and then 0000 and read it back after each, from the
 // master SH-2 (the 68000 stopped) and from the 68000; both CPUs read every word alike. $416 was written EFFF, so the
-// DMA never starts. $410 is the SH-2's alone: the 68000's write of FFFF there stopped the console (#291's comment).
+// DMA never starts. $410 is the SH-2's alone: the 68000's write of FFFF there stopped the console (#114's comment).
 // A word whose value is the chip's live state ($408's CA and envelope, SCIPD and MCIPD's pending bits) is checked only
 // in the bits the console read 0 in both patterns.
 static constexpr int CONSOLE_FIRST = 0x400;
@@ -381,7 +381,7 @@ static void run_console_table()
 	}
 }
 
-// $408'S CA AROUND A KEY OFF AND A KEY ON (#517, #403): sdk/tests/sound_ca 0.1.0 on a US console (08-12-2026, SAROO
+// $408'S CA AROUND A KEY OFF AND A KEY ON (#203, cheviman/saturn-fullset#403): sdk/tests/sound_ca 0.1.0 on a US console (08-12-2026, SAROO
 // folder "E-403 soundca 83546f0", built from 83546f08). Its 68000 played slot 1 (16-bit, a normal loop of 4 units of
 // CA) until CA was 2, keyed it off with RR 1FH, waited 8 ticks of timer A (1,792 to 2,048 samples) with MSLC on slot 1
 // all along, and read CA 0: the release over, the slot no longer gives where its phase stood. Keyed on again, its

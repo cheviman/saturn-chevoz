@@ -1,6 +1,6 @@
 /**
  *    Name:         sh1_only.cpp
- *    Description:  The SH-1-only check (#464): sh1_only.s, assembled with sh2eb-elf-as -isa=sh, runs on
+ *    Description:  The SH-1-only check (#178): sh1_only.s, assembled with sh2eb-elf-as -isa=sh, runs on
  *                  LysergicWarp's CD block board through its C API, and the encodings of MUL.L and DT,
  *                  SH-2-only instructions, are illegal instructions there: two general illegal (vector 4) at
  *                  their own addresses and one slot illegal (vector 6) saving the branch's jump address, with

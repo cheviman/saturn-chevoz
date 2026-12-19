@@ -1,6 +1,6 @@
 /**
  *    Name:         peek.cpp
- *    Description:  The debugging core's reads of what it used to refuse (#449): the SH-2s' on-chip modules and cache
+ *    Description:  The debugging core's reads of what it used to refuse (#166): the SH-2s' on-chip modules and cache
  *                  arrays, the CD block's registers and the registers computed at the read (VDP2's TVSTAT among them).
  *                  A boot ROM written here sets the chips up, waits for the test, then reads each register as a program
  *                  does and stores it in work RAM; the core's reads of the same addresses, taken before the program's,
@@ -404,7 +404,7 @@ int main(int argc, char* argv[])
 	}
 	checkPoint("after the program's reads");
 
-	// Control of the old rule (the register store, #11): it disagrees where the chip computes the bit at the read.
+	// Control of the old rule (the register store, #7): it disagrees where the chip computes the bit at the read.
 	const uint32_t hcnt = core[stableAt("VDP2 HCNT")];
 	check(bus.vdp2Regs[0x08] != static_cast<uint8_t>(hcnt >> 8) || bus.vdp2Regs[0x09] != static_cast<uint8_t>(hcnt),
 		"control: HCNT's store is not what a program reads");

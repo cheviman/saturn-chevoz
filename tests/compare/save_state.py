@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 #
 #    Name:         save_state.py
-#    Description:  #264's measure of the save state: a run saved at frame N and a run loaded from that state give,
+#    Description:  #91's measure of the save state: a run saved at frame N and a run loaded from that state give,
 #                  from frame N on, the same frame hashes as the run that never stopped, and the same whole machine
 #                  at the end (its state, byte for byte). The control: the run that never stopped, twice.
 #    Version:      0.2.0

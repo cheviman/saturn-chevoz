@@ -1,11 +1,11 @@
 /**
  *    Name:         pad_input.h
- *    Description:  A port's controller from a host gamepad or the keyboard, through a mapping per device (#264):
+ *    Description:  A port's controller from a host gamepad or the keyboard, through a mapping per device (#91):
  *                  SDL3's gamepad database names the host's buttons, settings.ini keeps each device's choices. The
- *                  device is a SATURN pad, a 3D Control Pad or an Arcade Racer, as its settings choose (#684).
+ *                  device is a SATURN pad, a 3D Control Pad or an Arcade Racer, as its settings choose (#260).
  *    Version:      0.3.0
  *    Created:      29-11-2026
- *    Modified:     16-12-2026 (0.3.0: the 3D pad and the Arcade Racer, and the mapping apart from SDL's devices, #684)
+ *    Modified:     16-12-2026 (0.3.0: the 3D pad and the Arcade Racer, and the mapping apart from SDL's devices, #260)
  *    Author:       Sebastian Toyos
  */
 #pragma once
@@ -40,14 +40,14 @@ namespace app
 		bool operator==(const PadBinding& o) const { return button == o.button && axis == o.axis && sign == o.sign; }
 	};
 
-	// Two more bindings after the buttons (#684): the 3D pad's digital/analog switch, a button or an axis like the
+	// Two more bindings after the buttons (#260): the 3D pad's digital/analog switch, a button or an axis like the
 	// buttons', and the Arcade Racer's wheel, an axis whose sign says which way is right.
 	enum PadExtraBinding { PB_MODE = SB_COUNT, PB_WHEEL, PB_COUNT };
 	// The names of every binding, buttons first: the tab's ("Analog switch", "Wheel") and settings.ini's ("mode", "wheel").
 	const char* padBindingLabel(int binding);
 	const char* padBindingKey(int binding);
 
-	// The kinds a device can be (#684), PadKind's without "none": the tab's names and settings.ini's, which are
+	// The kinds a device can be (#260), PadKind's without "none": the tab's names and settings.ini's, which are
 	// --input's ("pad", "pad3d", "wheel").
 	constexpr int PAD_KINDS = 3;
 	extern const PadKind PAD_KIND_LIST[PAD_KINDS];
@@ -60,7 +60,7 @@ namespace app
 		PadBinding bind[PB_COUNT];
 	};
 
-	// The map #261 had fixed: the D-pad, Start, South A, East B, right shoulder C, West X, North Y, left shoulder Z,
+	// The map #88 had fixed: the D-pad, Start, South A, East B, right shoulder C, West X, North Y, left shoulder Z,
 	// the triggers L and R. The left stick always moves the directions too, whatever the map (PAD_STICK_DEADZONE),
 	// except where it is an axis of its own: the 3D pad's stick in analog mode, the wheel. A SATURN pad; the 3D pad's
 	// switch is the left stick's press, the wheel the left stick's X.

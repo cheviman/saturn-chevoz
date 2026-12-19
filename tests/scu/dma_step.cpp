@@ -1,16 +1,16 @@
 /**
  *    Name:         dma_step.cpp
  *    Description:  SCU DSP: a DMA from data RAM to the bus steps its address by one rule whether its count is an
- *                  immediate or comes from data RAM, held or not (#490). The expected writes are worked out from the
+ *                  immediate or comes from data RAM, held or not (#197). The expected writes are worked out from the
  *                  SCU User's Manual (ST-097-R5, third version): the two forms' pages give one text (p. 133, DMA
  *                  [RAM],D0,SImm; p. 135, DMA [RAM],D0,[s]): the B-bus is written 16 bits at a time, 32bit data is
  *                  split in two halves written at intervals of 16X (0-64); the add field's bits are the SCU DMA's
  *                  write add value (Table 3.3, p. 43: 001B 2 bytes, 010B 4 bytes, 011B 8 bytes), whose 010B is the
  *                  value for work RAM-H (p. 43; the bulletin's item 18, which also covers the DSP's DMA
  *                  instruction), one long word a write. Jo Engine's benchmark writes its results to work RAM-H with add
- *                  2 and the count from data RAM (#81). Work RAM-H's other add values aren't given: not tested.
+ *                  2 and the count from data RAM (cheviman/saturn-fullset#81). Work RAM-H's other add values aren't given: not tested.
  *                  The control: the same test against scu.cpp with the count from data RAM stepping WA0 by add
- *                  again (the native before #490) must fail.
+ *                  again (the native before #197) must fail.
  *    Version:      0.1.0
  *    Created:      08-12-2026
  *    Modified:     08-12-2026

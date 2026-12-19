@@ -1,14 +1,14 @@
 /**
  *    Name:         cache.cpp
- *    Description:  The SH-2's cache holds data as well as instructions (#116): two CPUs on one bus, each with its
+ *    Description:  The SH-2's cache holds data as well as instructions (#22): two CPUs on one bus, each with its
  *                  own cache, which doesn't see the other's writes. The slave reads a word through the cache area,
  *                  the master changes it, and the slave reads the old value; after an associative purge of the
  *                  line, or through the cache-through mirror, the new one; the control, with the slave's cache off
  *                  (CE = 0), the new one. Then OD (no data replacement), TW (two ways as RAM), the pseudo-LRU's
  *                  order, write-through, TAS.B, the address array with CCR's way, a CCR write's landing after
- *                  the next instruction, and which way the address array gives after a write of W1-W0 (#422). Every
+ *                  the next instruction, and which way the address array gives after a write of W1-W0 (#154). Every
  *                  expected value is worked out here from the SH7604 hardware manual (section 8, pp. 213-229) or
- *                  from the console's sh2_cache and ccr_way runs (#242, #422), not read from the emulator.
+ *                  from the console's sh2_cache and ccr_way runs (cheviman/saturn-fullset#242, #154), not read from the emulator.
  *    Version:      0.2.0
  *    Created:      29-11-2026
  *    Modified:     04-12-2026
@@ -85,7 +85,7 @@ constexpr uint16_t movbLoad(uint32_t m, uint32_t n) { return static_cast<uint16_
 constexpr uint16_t movlLoad(uint32_t m, uint32_t n) { return static_cast<uint16_t>(0x6002 | (n << 8) | (m << 4)); }
 constexpr uint16_t tasb(uint32_t n) { return static_cast<uint16_t>(0x401B | (n << 8)); }
 constexpr uint16_t NOP = 0x0009;
-// The console's NOP count after a CCR write that gave the new value (sh2_cache 0.2.0, OFF_NOPS, #242).
+// The console's NOP count after a CCR write that gave the new value (sh2_cache 0.2.0, OFF_NOPS, cheviman/saturn-fullset#242).
 constexpr uint32_t NOPS_MEASURED = 8;
 constexpr uint32_t T_BIT = 0x1;
 
@@ -377,7 +377,7 @@ void arrays()
 	check((addressArray(*m.slave, X + LINE, 1, CE) & AA_VALID) == 0, "CP: the valid bit cleared");
 }
 
-// The address array's LRU bits and the way a write goes to (8.4.9, p. 225; table 8.3, p. 223; #311).
+// The address array's LRU bits and the way a write goes to (8.4.9, p. 225; table 8.3, p. 223; #119).
 void arrayWays()
 {
 	Machine m;
@@ -409,7 +409,7 @@ void arrayWays()
 	checkEq(addressArray(*m.slave, X, 2, CE), a0 & AA_TAG_MASK, "address array: V = 0 written, LRU 0");
 }
 
-// 9. A CCR write isn't in effect for the next instruction's load, either way (the console, sh2_cache 0.2.0, #242).
+// 9. A CCR write isn't in effect for the next instruction's load, either way (the console, sh2_cache 0.2.0, cheviman/saturn-fullset#242).
 uint32_t ccrCase(uint8_t from, uint8_t to, uint32_t nops, bool readBack, bool* lineLoaded)
 {
 	Machine m;
@@ -455,7 +455,7 @@ void ccrLanding()
 }
 
 
-// 10. Which way the address array gives after a write of W1-W0 (the console, ccr_way 0.1.0, 04-12-2026, #422): a tag of
+// 10. Which way the address array gives after a write of W1-W0 (the console, ccr_way 0.1.0, 04-12-2026, #154): a tag of
 // its own in each way of X's entry, way CCR_WAY_PREV selected and read back, CCR_WAY_NEW written, STEPS NOPs (or a
 // read-back) and the entry read, the write at 4n or 4n+2 (PAD), the code run through the cache-through partition or
 // from the cache (run once before, so every fetch of the measured run is a hit). It returns the way the read's tag
@@ -502,7 +502,7 @@ int ccrWay(bool cached, bool pad, uint32_t nops, bool readBack)
 void ccrWays()
 {
 	struct Case { const char* name; bool pad; uint32_t nops; bool readBack; int through; int cached; };
-	// The console's table (#422): through, the new way from the first longword fetched after the write's; cached,
+	// The console's table (#154): through, the new way from the first longword fetched after the write's; cached,
 	// from the second.
 	const int P = static_cast<int>(CCR_WAY_PREV);
 	const int N = static_cast<int>(CCR_WAY_NEW);

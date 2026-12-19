@@ -1,6 +1,6 @@
 /**
  *    Name:         disc_folder.cpp
- *    Description:  A disc folder's virtual disc against the image satdisc writes from it (#70): the image the headless
+ *    Description:  A disc folder's virtual disc against the image satdisc writes from it (#15): the image the headless
  *                  builds in memory, and every sector the CD reader serves from it once mounted, must be byte for byte
  *                  the .iso given (written by satdisc with the same SOURCE_DATE_EPOCH). disc_folder.py runs it on
  *                  folders it makes, with satdisc's images, and with a different date as the control.
@@ -24,7 +24,7 @@
 
 int main(int argc, char** argv)
 {
-	// --full-names (#248): the folder's image with full ISO 9660 names, as satdisc iso --full-names writes it.
+	// --full-names (cheviman/saturn-fullset#248): the folder's image with full ISO 9660 names, as satdisc iso --full-names writes it.
 	const bool fullNames = argc == 4 && std::string(argv[3]) == "--full-names";
 	if(argc != 3 && !fullNames)
 	{

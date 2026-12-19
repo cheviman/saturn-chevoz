@@ -1,11 +1,11 @@
 /**
  *    Name:         pad_input.cpp
- *    Description:  A port's controller from the player's gamepad or keyboard, for chevoz's window (#261): a SATURN
- *                  pad, a 3D Control Pad or an Arcade Racer (#684). The mapping per device and its menu are #264's.
+ *    Description:  A port's controller from the player's gamepad or keyboard, for chevoz's window (#88): a SATURN
+ *                  pad, a 3D Control Pad or an Arcade Racer (#260). The mapping per device and its menu are #91's.
  *    Version:      0.3.1
  *    Created:      29-11-2026
  *    Modified:     16-12-2026 (0.3.1: the 3D pad's facts from the console; 0.3.0: the 3D pad and the Arcade
- *                  Racer, the mapping apart from SDL's devices, #684)
+ *                  Racer, the mapping apart from SDL's devices, #260)
  *    Author:       Sebastian Toyos
  */
 #include "app/pad_input.h"

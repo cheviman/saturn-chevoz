@@ -3,7 +3,7 @@
  *    Description:  Ported from htmlsaturn (comments kept).
  *    Version:      0.2.0
  *    Created:      17-11-2026
- *    Modified:     10-12-2026 (#650: the step hook is given the engine; #649: a DMA command waits for the SCU's DMA engine)
+ *    Modified:     10-12-2026 (#251: the step hook is given the engine; #250: a DMA command waits for the SCU's DMA engine)
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -56,7 +56,7 @@ ScuDspEngine::ScuDspEngine()
 	// Optional callback for the end-of-program IRQ (ENDI).
 	this->onFinish = nullptr;
 
-	// Optional observer of every command executed (#49).
+	// Optional observer of every command executed (cheviman/saturn-fullset#49).
 	this->stepHook = nullptr;
 
 	this->reset();
@@ -104,7 +104,7 @@ void ScuDspEngine::reset()
 	this->incFlg = {false, false, false, false};
 
 	// The DMA's external addresses. reset() left them out, so each engine started with whatever its memory held and
-	// two runs of a program that reads one before writing it could differ (tests/scu/step_hook.cpp found it, #49).
+	// two runs of a program that reads one before writing it could differ (tests/scu/step_hook.cpp found it, cheviman/saturn-fullset#49).
 	//? What they hold after a reset on the console is not known: 0 here, so the emulator is deterministic.
 	this->ra0 = 0;
 	this->wa0 = 0;
@@ -149,7 +149,7 @@ bool ScuDspEngine::flagT0() const
 }
 
 // T0 is set only by a DMA command waiting for the SCU's DMA engine (step): the native makes a DMA whole in its
-// command and clears T0 at its end, so a running program with T0 at 1 is one on standby (#649).
+// command and clears T0 at its end, so a running program with T0 at 1 is one on standby (#250).
 bool ScuDspEngine::dmaWaiting() const
 {
 	return this->executing() && this->flagT0();
@@ -226,13 +226,13 @@ void ScuDspEngine::_writeControl(std::uint32_t val)
 	// Only certain bits are writable; the rest are preserved.
 	//   writable (val & 0x060380FF): P, LE, EX, ES, EP, PR
 	//   preserved (pcp & 0x00F80000): V, C, Z, S, T0
-	// E (bit 18) is cleared by a write of 0 to it (#468): the Saturn technical bulletin No. 26 (SCU) has the CPU
+	// E (bit 18) is cleared by a write of 0 to it (#181): the Saturn technical bulletin No. 26 (SCU) has the CPU
 	// set 0 to E when it activates the DSP, since with E at 1 an ENDI raises no interrupt. Keeping E on every write,
 	// as htmlsaturn's scu.js does, let only the first ENDI interrupt: Sonic R writes 0 to the port before each
 	// program and hung after its first one. A write of 1 leaves E as it was.
 	//? whether a write of 1 sets E: the SCU User's Manual's entry for E (3.3, p. 52) is missing from our copy
 	const std::uint32_t keptE = (val & (1u << PCP_E)) != 0 ? (this->pcp & (1u << PCP_E)) : 0u;
-	// T0 is not kept (#649): a write ends a DMA command's wait for the SCU's DMA engine, and the program goes on from
+	// T0 is not kept (#250): a write ends a DMA command's wait for the SCU's DMA engine, and the program goes on from
 	// where the write leaves it; a run still at the command waits again (system_bus.cpp runs it after the write).
 	//? What the console does with a DMA command on standby when the port is written is not known.
 	const std::uint32_t kept = 0x00F80000u & ~(1u << PCP_T0);
@@ -394,7 +394,7 @@ void ScuDspEngine::execute(int maxSteps)
 	while (this->executing() && n < maxSteps)
 	{
 		this->step();
-		// A DMA command waiting for the SCU's DMA engine (#649): the bus runs the program again when it is free.
+		// A DMA command waiting for the SCU's DMA engine (#250): the bus runs the program again when it is free.
 		if (this->dmaWaiting())
 			break;
 		n++;
@@ -405,7 +405,7 @@ void ScuDspEngine::execute(int maxSteps)
 static constexpr std::uint32_t DSP_CMD_SHIFT = 28;
 static constexpr std::uint32_t DSP_CMD_DMA = 0xC;
 
-//ok, 28-11-2026 - executes exactly one VLIW instruction of the microprogram (the ALU only for operation commands, #102)
+//ok, 28-11-2026 - executes exactly one VLIW instruction of the microprogram (the ALU only for operation commands, #20)
 void ScuDspEngine::step()
 {
 	if (!this->executing())
@@ -413,17 +413,17 @@ void ScuDspEngine::step()
 
 	const std::uint32_t instruction = static_cast<std::uint32_t>(this->programRam[this->pc]);
 
-	// A DMA command waits while the SCU's DMA engine makes its levels' transfers (#649). The DSP's DMA is a channel
+	// A DMA command waits while the SCU's DMA engine makes its levels' transfers (#250). The DSP's DMA is a channel
 	// of the same controller as levels 2-0 (SCU User's Manual 1.1, pp. 2-3: "total 4 channel DMA transfer"), DSTA
 	// has a standby flag for it (Figure 3.13, pp. 48-49), and the engine already runs its transfers one at a time in
-	// the order they started (system_bus.cpp, #326): the DSP's goes behind the ones it finds. The boot ROM 1.003 needs
+	// the order they started (system_bus.cpp, #126): the DSP's goes behind the ones it finds. The boot ROM 1.003 needs
 	// it: it starts a level 0 of 64 KB from work RAM-H into VDP1 VRAM, and 64 cycles later a DSP program whose DMA
 	// copies that VRAM into sound RAM, the buffer its power-on sound loops; made at once, the copy read the VRAM
 	// before the level wrote it and the sound's first lap, 1.88 to 3.01 s, was silent, where Mednafen plays it.
 	// The command is issued and waits: T0 is set at a DMA's start and reset at its end (Table 4.6, p. 87), and the
 	// program stays at the command. The observer sees it once, when it runs.
 	//? Where the DSP's channel stands among the levels' priorities (2 over 1 over 0, 3.2, p. 41) is not given: the
-	//? engine's order is #326's //?. On the console the DSP runs on while its DMA waits (a JMP T0 loop); here it stops
+	//? engine's order is #126's //?. On the console the DSP runs on while its DMA waits (a JMP T0 loop); here it stops
 	//? at the command, its run has no time of its own (HLE). The console decides (a level 0 into VRAM and a DSP DMA
 	//? reading it back at once).
 	if ((instruction >> DSP_CMD_SHIFT) == DSP_CMD_DMA && this->dmaBusy && this->dmaBusy())
@@ -432,7 +432,7 @@ void ScuDspEngine::step()
 		return;
 	}
 
-	// The observer sees the DSP as the command finds it (#49).
+	// The observer sees the DSP as the command finds it (cheviman/saturn-fullset#49).
 	if (this->stepHook != nullptr)
 		this->stepHook(*this, this->pc, instruction);
 
@@ -454,9 +454,9 @@ void ScuDspEngine::step()
 			// 121). Running the ALU on every word (htmlsaturn's scu.js:407, ported here) gave JMP
 			// an ADD, MVI to RA0 an AD2, BTM an SR and LPS an SL, each writing Z/S/C before
 			// the command ran, so a conditional JMP or MVI tested AC+P instead of the last
-			// operation's flags (#102). MAME, Mednafen, Yabause and Kronos run it only here.
+			// operation's flags (#20). MAME, Mednafen, Yabause and Kronos run it only here.
 			// The ALU runs before the buses, which read its latch (the D1 bus's ALU source).
-			//? No console has run #102's jmp_z and its control yet: the manual's formats and
+			//? No console has run #20's jmp_z and its control yet: the manual's formats and
 			// the four emulators agree, the hardware hasn't been asked.
 			this->_executeAlu(instruction);
 			this->_executeOperation(instruction);
@@ -472,7 +472,7 @@ void ScuDspEngine::step()
 			break;
 	}
 
-	// The multiplier is updated every cycle with the current RX/RY, both two's complement (scu.h, #489).
+	// The multiplier is updated every cycle with the current RX/RY, both two's complement (scu.h, #196).
 	this->mul = static_cast<std::uint64_t>(static_cast<std::int64_t>(this->rx) * static_cast<std::int64_t>(this->ry));
 
 	this->pc = (this->pc + 1) & 0xFF;
@@ -555,7 +555,7 @@ void ScuDspEngine::_executeAlu(std::uint32_t inst)
 		{
 			// The result is 48 bits, [ACH][ACL] + [PH][PL] (AD2, p. 97), and Z is "1 when operation result is 0":
 			// the sum is cut to 48 bits before Z. AC and P can hold a value sign-extended past bit 47 (MOV [s],A and
-			// MOV [s],P, the signed product, #489) or cut at bit 47 (the other ALU results): a 48-bit AC of -16 and
+			// MOV [s],P, the signed product, #196) or cut at bit 47 (the other ALU results): a 48-bit AC of -16 and
 			// a P of 16 gave 1000000000000H, Z 0, where the register holds 0.
 			this->alu = (this->ac + this->p) & SCU_MASK48;
 			this->_setBit(PCP_Z, this->alu == 0ULL);
@@ -864,7 +864,7 @@ std::uint32_t ScuDspEngine::_addDma(std::uint32_t inst)
 // checks whether an address falls on the A-Bus (affects the increment step)
 
 // DMA05..08: the "hold" variants of DMA01..04, which put RA0/WA0 back when done (scu.js:924-927).
-// They were empty stubs: the assembly's de-duplication kept a stub over the real body (#63)
+// They were empty stubs: the assembly's de-duplication kept a stub over the real body (#10)
 void ScuDspEngine::_dspDma05(std::uint32_t inst) { const std::uint32_t s = this->ra0; this->_dspDma01(inst); this->ra0 = s; }
 void ScuDspEngine::_dspDma06(std::uint32_t inst) { const std::uint32_t s = this->wa0; this->_dspDma02(inst); this->wa0 = s; }
 void ScuDspEngine::_dspDma07(std::uint32_t inst) { const std::uint32_t s = this->ra0; this->_dspDma03(inst); this->ra0 = s; }
@@ -916,7 +916,7 @@ static bool isDspDmaBBus(std::uint32_t addr)
 	return chk >= DSP_DMA_BBUS_FIRST && chk < DSP_DMA_BBUS_END;
 }
 
-//ok, 09-12-2026 - bus -> Data RAM (DMA01/03, and DMA05/07 through them): one read step for both counts (#559)
+//ok, 09-12-2026 - bus -> Data RAM (DMA01/03, and DMA05/07 through them): one read step for both counts (#213)
 // The step is in long words, RA0's unit (p. 87: as DMA moves 1 long word per unit, the external address
 // steps by the address add number). What the pages and the bulletin give:
 // - Immediate count (p. 132): the add numbers 0 to 64, no rule per area. Count from data RAM (p. 134): add 0 or 1
@@ -928,7 +928,7 @@ static bool isDspDmaBBus(std::uint32_t addr)
 // - A-bus: add 0 stays, any other add moves one long word. //? Add 0 outside the I/O area (item 16) and 2-64 there
 //   aren't allowed, and aren't known.
 // - Work RAM-H: add 1 moves one long word (item 16, p. 134), not the same one again: the native stepped add / 2, so
-//   the omitted add (1) re-read one address. Add 2 moves one too, measured on the console (#49,
+//   the omitted add (1) re-read one address. Add 2 moves one too, measured on the console (cheviman/saturn-fullset#49,
 //   sdk/tests/jobs/transform.dsp). MAME's scudsp.cpp keeps RA0 with add 1; an emulator isn't a source, item 16 is.
 //   //? Add 0 and 4-64 there aren't known: add / 2 long words, htmlsaturn's, is kept.
 // - B-bus: add 2 moves one long word (item 27). //? What the other adds do there isn't known: add / 2 long words is
@@ -958,7 +958,7 @@ void ScuDspEngine::_dmaFromBus(std::uint32_t inst, std::uint32_t count)
 	this->_setBit(PCP_T0, 0);
 }
 
-//ok, 08-12-2026 - Data RAM -> bus (DMA02/04, and DMA06/08 through them): one rule for both counts (#490)
+//ok, 08-12-2026 - Data RAM -> bus (DMA02/04, and DMA06/08 through them): one rule for both counts (#197)
 // The two forms' pages give one text for the address (SCU User's Manual, p. 133 for the immediate count and p. 135 for
 // the count from data RAM): the A-Bus allows only add numbers 0 and 1 and writes 32bit at a time; for the B-Bus
 // every add number 0 - 64 is allowed and the write unit is 16bit; 32bit data is split in two and written
@@ -966,14 +966,14 @@ void ScuDspEngine::_dmaFromBus(std::uint32_t inst, std::uint32_t count)
 // DMA is a channel of the SCU's DMA controller (the bulletin's item 20), and item 18's write add values per area
 // "apply also to the DMA instruction of DSP". The native had two rules: the immediate count stepped WA0 by add / 2
 // long words (add 1 by one), the count from data RAM by add, so with add 2 into work RAM-H it wrote every other long
-// word, past Jo Engine's benchmark's array and over its mesh pointers (#81, #490).
+// word, past Jo Engine's benchmark's array and over its mesh pointers (cheviman/saturn-fullset#81, #197).
 // - B-bus: each half is its own 16-bit write, 2 x add bytes after the last, so a long word moves WA0 by add.
 // - Work RAM-H and the A-bus, a 32-bit write: add 2 (010B), the one value p. 43 and item 18 give work RAM-H, adds 4
 //   bytes, a long word, the step Jo's benchmark (add 2) is written for.
 //? Any other add there isn't known: p. 43 says work RAM-H "should be set to 010B", and for the A-bus p. 133 allows 0
 //? and 1 where item 18 allows 000B and 010B. Here add 1 moves WA0 by one long word and add 2n by n (the immediate
 //? form's step since the port, htmlsaturn's scu.js); the SCU's own DMA (system_bus.cpp) moves one long word for any
-//? of them. The console decides (#439, Jo's benchmark disc).
+//? of them. The console decides (cheviman/saturn-fullset#439, Jo's benchmark disc).
 void ScuDspEngine::_dmaToBus(std::uint32_t inst, std::uint32_t count)
 {
 	const std::uint32_t sel = (inst >> 8) & 0x03;

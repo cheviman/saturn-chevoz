@@ -18,7 +18,7 @@
 
 namespace saturn {
 
-class StateIo;   // machine/state_io.h: the save state's walk (#264)
+class StateIo;   // machine/state_io.h: the save state's walk (#91)
 
 // ===================== A-bus map =====================
 // The cartridge slot hangs off two A-bus chip-selects. The ranges come
@@ -44,7 +44,7 @@ static constexpr const char* CART_SIGNATURE_BACKUP = "BackUpRam Format";
 
 // Bytes of memory (odd bytes of the buffer) the signature fills, over and over: the whole first block. Measured on
 // what the US BIOS 1.01a's own format leaves in each backup cartridge started with --unformatted, and equal to the
-// block size its status call gives (sdk/tests/save.py's format cases, 29-11-2026, #340): 512 in the 4, 8 and 16 Mbit
+// block size its status call gives (sdk/tests/save.py's format cases, 29-11-2026, #132): 512 in the 4, 8 and 16 Mbit
 // cartridges, 1,024 in the 32 Mbit one.
 //? Not compared with a cartridge formatted on a console.
 static constexpr size_t CART_BACKUP_SIGNATURE_BYTES = 512;
@@ -64,14 +64,14 @@ static constexpr size_t CART_BACKUP_SIGNATURE_BYTES_32MBIT = 1024;
 //   Mednafen extram.c:       R4MiB ? 0x5C : 0x5A
 //   Mednafen backup.c:       0x21
 //
-// What the hardware manuals say (#150): the slot is the SCU's A-bus CS0 (32 Mbyte at 0x02000000) and
+// What the hardware manuals say (#32): the slot is the SCU's A-bus CS0 (32 Mbyte at 0x02000000) and
 // CS1 (16 Mbyte at 0x04000000) regions (SCU User's Manual, third version, Figure 1.3 "SCU Mapping",
 // p. 4), and the SMPC reports a two-bit cartridge code, CTG1 and CTG0, in bits 1-0 of OREG8 with bits
 // 7-2 at 0 (SMPC User's Manual ST-169-R1, INTBACK's result, p. 39).
 //? Neither manual gives the backup carts' sizes or the byte the ID register returns: the rows' size
 //? and id are Yabause's and Mednafen's, which agree, until a cartridge on the bench says.
 
-// OREG8's cartridge code (#156): INTBACK's status gives only CTG1 and CTG0, in bits 1-0, with bits 7-2 at
+// OREG8's cartridge code (#38): INTBACK's status gives only CTG1 and CTG0, in bits 1-0, with bits 7-2 at
 // 0 (ST-169-R1, OREG8 20100031H, p. 39; Technical Bulletin's INTBACK table says the same). It is not the ID
 // register's byte: that one is read on the A-bus, at CART_ADDR_ID.
 static constexpr uint8_t CART_CTG_MASK = 0x03;
@@ -81,13 +81,13 @@ static constexpr uint8_t CART_CTG_MASK = 0x03;
 //? code?") and Yabause (smpc.c, "FIXME : random value") report for any cartridge. A console with each
 //? cartridge in the slot is what settles it; the SAROO sits in that slot itself, so the empty slot needs
 //? another way to boot a disc. Measured so far: the SAROO cartridge reads 01 in OREG8 (sdk/tests/cdres, 04-12-2026,
-//? #420); the native has no SAROO row yet (#181-#184).
+//? #152); the native has no SAROO row yet (cheviman/saroo-clone#3-cheviman/saroo-clone#6).
 static constexpr uint8_t CART_CTG_UNMEASURED = 0x00;
 
 struct CartSpec {
     const char* name;
     uint8_t id;
-    uint8_t ctg;      // the cartridge code INTBACK reports in OREG8's bits 1-0 (CART_CTG_MASK, #156)
+    uint8_t ctg;      // the cartridge code INTBACK reports in OREG8's bits 1-0 (CART_CTG_MASK, #38)
     size_t size;
     const char* kind; // "dram" | "backup" | "rom" | nullptr
     uint32_t win;
@@ -99,7 +99,7 @@ extern const CartSpec CART_SPECS[10];
 class Cartridge
 {
 public:
-	// The save state's walk (#264): every member that changes while the machine runs, saved and loaded in one order.
+	// The save state's walk (#91): every member that changes while the machine runs, saved and loaded in one order.
 	void serialize(StateIo& s);
     // ---- Types. The values are Yabause's (cs0.h) on purpose, so that
     //      a save state or a log can be compared against that source. ----
@@ -172,7 +172,7 @@ public:
 
     void formatBackup();
     // Leaves the backup cart as nothing has formatted it yet, so formatting it is the BIOS's own work
-    // (chevoz_headless --unformatted, #150).
+    // (chevoz_headless --unformatted, #32).
     void blankBackup();
     bool estaFormatted() const;
     size_t backupUsed() const;
@@ -208,7 +208,7 @@ public:
     int type;              // Cartridge type identifier (constant enum value).
     std::string name;      // Human-readable name of the cartridge type.
     uint8_t id;            // Value returned by the ID register (0x04FFFFFF).
-    uint8_t ctg;           // Cartridge code the SMPC reports in OREG8 (CART_CTG_MASK, #156).
+    uint8_t ctg;           // Cartridge code the SMPC reports in OREG8 (CART_CTG_MASK, #38).
     std::string kind;      // Cartridge category: "dram", "backup", "rom", or empty string (null).
     uint32_t window;       // Address window mask for backup RAM.
     

@@ -1,6 +1,6 @@
 /**
  *    Name:         guide.cpp
- *    Description:  The pause guide driven by the pad alone, over a running game (#263, #332): the user layer on
+ *    Description:  The pause guide driven by the pad alone, over a running game (#90, #130): the user layer on
  *                  ImGui's null backends, the real fonts and theme, only gamepad key events, and a CoreThread on a
  *                  disc written here. The dpad goes from the guide's tabs down into its body, reaches the Game
  *                  tab's Stop, and A ends the run: the way back to the gallery without a pointer, since the in-game

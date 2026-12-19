@@ -1,9 +1,9 @@
 /**
  *    Name:         gdb_stub.h
- *    Description:  The gdb remote face of the debugging contract (#688, docs/debug-contract.md section 10): gdb's remote
+ *    Description:  The gdb remote face of the debugging contract (cheviman/saturn-fullset#688, docs/debug-contract.md section 10): gdb's remote
  *                  serial protocol on top of a debug::Session, the two SH-2s as two threads of one program, so any gdb
- *                  client (sh2eb-elf-gdb, VS Code through it, #45) debugs a program's C source. The protocol is apart
- *                  from the socket (gdb_socket.h) so the window's development layer (#266) can serve it too.
+ *                  client (sh2eb-elf-gdb, VS Code through it, cheviman/saturn-fullset#45) debugs a program's C source. The protocol is apart
+ *                  from the socket (gdb_socket.h) so the window's development layer (#92) can serve it too.
  *    Version:      0.1.0
  *    Created:      12-12-2026
  *    Modified:     12-12-2026

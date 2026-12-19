@@ -1,6 +1,6 @@
 /**
  *    Name:         observe.cpp
- *    Description:  The debugging core (#11) observes without changing the machine (docs/debug-contract.md, section 1):
+ *    Description:  The debugging core (#7) observes without changing the machine (docs/debug-contract.md, section 1):
  *                  a synthetic boot ROM runs 20 frames in three sessions (plain, observed, control) and the observed
  *                  session's records must equal the plain's frame by frame, while the control's differ. The reads and
  *                  writes of the debugger are checked against the machine's stores directly.

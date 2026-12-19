@@ -1,14 +1,14 @@
 /**
  *    Name:         timers.cpp
- *    Description:  The SCSP's timers, interrupts and MIDI flags against ST-077-R2 (#277), through the bus as the CPUs
+ *    Description:  The SCSP's timers, interrupts and MIDI flags against ST-077-R2 (#100), through the bus as the CPUs
  *                  reach them: the timers' rates and periods, the interrupt bits, SCIRE/MCIRE, the CPU bit, SCILV's
  *                  levels, the SCU's Sound Request, MIDI-IN empty and MIDI-OUT's FIFO. A first draft came from the
  *                  local worker against an exact spec and a check that built and ran it; it was read and fixed here.
- *                  #289: a TIMx write is taken by the timer's next count (the first request (255 - TIMx) counts
+ *                  #112: a TIMx write is taken by the timer's next count (the first request (255 - TIMx) counts
  *                  after that one, as the console measured it), and the sound CPU, run sample by sample with the
  *                  chip (scspRun), sees one SCIPD bit 10 edge per sample; the control runs the same CPU after the
  *                  whole segment, as the native did, and sees one.
- *                  #485: scspRun takes the 68000's clock alone and steps the chip where that clock ends a sample.
+ *                  #195: scspRun takes the 68000's clock alone and steps the chip where that clock ends a sample.
  *    Version:      0.3.1
  *    Created:      28-11-2026
  *    Modified:     09-12-2026
@@ -61,7 +61,7 @@ static constexpr int TMR_BYTE_MAX_AFTER = 30;
 
 static constexpr int INT_PENDING_CAP = 3;
 
-// #289: a segment of the scheduler's size (2-3 samples) and a sound CPU that polls SCIPD between samples
+// #112: a segment of the scheduler's size (2-3 samples) and a sound CPU that polls SCIPD between samples
 static constexpr uint32_t GRAIN_SAMPLES = 3;
 static constexpr int32_t GRAIN_CYCLES_PER_SAMPLE = 256;   // 11.2896 MHz / 44.1 kHz
 
@@ -111,7 +111,7 @@ static void tmrClearBit(SystemBus* b, int regOff, int bit)
 // "counting begins immediately": sdk/tests/scsp_timers 0.1.0 (06-12-2026) timed the first request (255 - TIMx) counts
 // after the first count that follows the write (TACTL 0, TIMA 00H: 255.28-255.98 samples; TACTL 3, F0H: 120.47-127.44),
 // the prescaler running on through the write. So the request is at (255 - TIMx) * 2^t + 1 to (256 - TIMx) * 2^t
-// samples after it. The count set at the write (b6de3b72, as p. 94 reads) gave one count less: it fails (#289).
+// samples after it. The count set at the write (2811366c, as p. 94 reads) gave one count less: it fails (#112).
 static void run_tmr_period_p93()
 {
 	bool ok = true;
@@ -444,9 +444,9 @@ static void run_midi_in_p98()
 }
 
 // SCIPD bit 10, "one interrupt each sample" (p. 98, Table 4.38), as a sound CPU that polls SCIPD and clears the bit
-// through SCIRE sees it (Sega Rally's driver does, with SCIEB 0): run with the chip sample by sample (scspRun, #289)
+// through SCIRE sees it (Sega Rally's driver does, with SCIEB 0): run with the chip sample by sample (scspRun, #112)
 // it counts one edge per sample. The control hands it the whole segment after the chip's samples, the order the
-// native ran them in before #289: it counts one edge for the segment. Since #485 the chip steps at each sample's end,
+// native ran them in before #112: it counts one edge for the segment. Since #195 the chip steps at each sample's end,
 // after the 68000's cycles of that sample, so the CPU sees the last one as it runs on: one more poll.
 static int edgesSeen(SystemBus* b, bool sampleGrain)
 {
@@ -480,7 +480,7 @@ static void run_each_sample_edges_p98()
 }
 
 // scspRun hands the sound CPU the segment's cycles, none lost or added: a call for each sample's cycles up to the
-// sample's end, where the chip steps, and one for the rest, which the next call's sample goes on from (#485)
+// sample's end, where the chip steps, and one for the rest, which the next call's sample goes on from (#195)
 static void run_scsp_run_cycles()
 {
 	Rig r;

@@ -7,14 +7,14 @@
  *                  the levels of Table 2.1 (p. 27). The SCU passing a request to the SH-2 at the IMS write that
  *                  unmasks it clears its IST bit, one passed at its rise keeps it until the SH-2 takes the request,
  *                  which clears it, a 0 written to IST leaves a request passed, and a source the SH-2 took is held
- *                  until IMS is written, as the console does (#822, over #284's bit cleared at the acknowledge and in
- *                  place of #275's request taken back by a 0 write). AIACK reads its bit 0 as written, and an A-bus request's arrival
- *                  takes it to 0, as the console's own CD block gives it (#518).
+ *                  until IMS is written, as the console does (#280, over #107's bit cleared at the acknowledge and in
+ *                  place of #98's request taken back by a 0 write). AIACK reads its bit 0 as written, and an A-bus request's arrival
+ *                  takes it to 0, as the console's own CD block gives it (#204).
  *    Version:      0.2.2
  *    Created:      28-11-2026
- *    Modified:     17-12-2026 (0.2.2: #822, a rise's bit kept until the taking, as smpc_intback_when's console run);
- *                  16-12-2026 (0.2.0, 0.2.1: #822's cases, over 0.1.6); 15-12-2026 (0.1.6: AIACK as the console's own
- *                  CD block reads it, #518); 08-12-2026
+ *    Modified:     17-12-2026 (0.2.2: #280, a rise's bit kept until the taking, as smpc_intback_when's console run);
+ *                  16-12-2026 (0.2.0, 0.2.1: #280's cases, over 0.1.6); 15-12-2026 (0.1.6: AIACK as the console's own
+ *                  CD block reads it, #204); 08-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "system_bus/system_bus.h"
@@ -36,7 +36,7 @@ namespace
 	constexpr uint32_t REG_IMS = 0xA0;    // Interrupt Mask Register (Figure 3.21, p. 57)
 	constexpr uint32_t REG_IST = 0xA4;    // Interrupt Status Register (Figure 3.22, p. 58)
 	constexpr uint32_t REG_AIACK = 0xA8;  // A-Bus Interrupt Acknowledge (Figure 3.23, p. 61)
-	// AIACK's bit 0 written 1 and 0 (Table 3.9, p. 61), and what the console read back (#518's scu_aiack 0.2.0)
+	// AIACK's bit 0 written 1 and 0 (Table 3.9, p. 61), and what the console read back (#204's scu_aiack 0.2.0)
 	constexpr uint32_t AIACK_WRITE_VALID = 1;
 	constexpr uint32_t AIACK_WRITE_INVALID = 0;
 	constexpr uint32_t AIACK_READ_VALID = 1;
@@ -98,7 +98,7 @@ namespace
 	constexpr uint32_t EXT_IST_BIT = 16, EXT_VEC = 0x50, EXT_LVL = 0x7;
 	constexpr uint32_t MAX_LEVEL = 0xF;   // level F is the highest (p. 27)
 
-	// Timer 0's row (Table 2.1, p. 27), for the acknowledge case (#284)
+	// Timer 0's row (Table 2.1, p. 27), for the acknowledge case (#107)
 	constexpr uint32_t TIMER0_BIT = 3, TIMER0_VEC = 0x43;
 	constexpr uint32_t TIMER0_SOURCE = 3;   // its index in SOURCES and fireSource
 	constexpr uint32_t IMS_TIMER0_OPEN = IMS_INIT & ~(1u << TIMER0_BIT);
@@ -125,7 +125,7 @@ namespace
 	constexpr uint32_t IST_KEEP_VBLANK_IN_ONLY = 1u << VBLANK_IN_BIT;                                    // 00000001H
 
 	// How the sources are made to fire. A level's DMA of 4 bytes from VDP1 VRAM to work RAM-H (from work RAM-H it
-	// raises the DMA-illegal interrupt instead, #286) started by its start bit (the
+	// raises the DMA-illegal interrupt instead, #109) started by its start bit (the
 	// manual's normal add value 101H, p. 21; DxMD 7, factor 111B; DxEN enable and start, p. 45): test choices
 	constexpr uint32_t DMA_SRC_ADDR = 0x05C01000;
 	constexpr uint32_t DMA_DST_ADDR = 0x06002000;
@@ -161,7 +161,7 @@ namespace
 			bus->writeLong(SCU_BASE + off, v);
 		}
 
-		// An SCU DMA ends when its time is up (#326), and timer 1 reaches 0 T1S dots after its H-Blank-IN (#287):
+		// An SCU DMA ends when its time is up (#126), and timer 1 reaches 0 T1S dots after its H-Blank-IN (#110):
 		// the clock runs to each of those events.
 		void runEvents()
 		{
@@ -318,7 +318,7 @@ namespace
 int main()
 {
 	// Case 1: table_2_1. Each source fired masked sets its IST bit and asks nothing; the IMS write that unmasks it
-	// passes its vector at its level, and the bit is 0 from then (#822: the console's "dir", scu_mask_chg)
+	// passes its vector at its level, and the bit is 0 from then (#280: the console's "dir", scu_mask_chg)
 	{
 		bool allOk = true;
 		std::string failMsg;
@@ -456,9 +456,9 @@ int main()
 		report("ims_masks_a_waiting_request", ok, msg);
 	}
 
-	// Case 6: ist_reset_leaves_a_passed_request (#822). The console took timer 0 passed before a 0 written to IST:
+	// Case 6: ist_reset_leaves_a_passed_request (#280). The console took timer 0 passed before a 0 written to IST:
 	// "bios", whose BIOS call resets the bit after it unmasks, and "bkeep" (scu_mask_chg 0.2.0, 16-12-2026, 4 of 4
-	// each). #275 had the write take it back, the manual's reading.
+	// each). #98 had the write take it back, the manual's reading.
 	{
 		Rig r;
 		r.reg(REG_IMS, IMS_NONE);
@@ -572,9 +572,9 @@ int main()
 	}
 
 	// Case 10: rise_kept_until_taken and pass_clears_ist. The console: timer 0 unmasked reads 0 at its handler's first
-	// read (sdk/tests/scu_ist, 04-12-2026, #284), and the SMPC's request, risen with IMS unmasking it and SR's mask at
-	// 15, read 1 in IST until the program reset it (sdk/tests/smpc_intback_when, 13-12-2026, #744: 90 statuses of 90):
-	// a rise's bit stands while SR holds the request, and the taking clears it (#822). Masked, timer 0 rises to 1, and
+	// read (sdk/tests/scu_ist, 04-12-2026, #107), and the SMPC's request, risen with IMS unmasking it and SR's mask at
+	// 15, read 1 in IST until the program reset it (sdk/tests/smpc_intback_when, 13-12-2026, cheviman/saturn-fullset#744: 90 statuses of 90):
+	// a rise's bit stands while SR holds the request, and the taking clears it (#280). Masked, timer 0 rises to 1, and
 	// once unmasked it is taken and reads 0 after: the unmasking IMS write clears it ("dir" read 0 right after its
 	// unmask with SR's mask at 15).
 	{
@@ -626,7 +626,7 @@ int main()
 		report("pass_clears_ist", ok, msg);
 	}
 
-	// Case 11: aiack_reads_the_request. The reference is the console's own CD block (#518, scu_aiack 0.2.0 from a CD-R
+	// Case 11: aiack_reads_the_request. The reference is the console's own CD block (#204, scu_aiack 0.2.0 from a CD-R
 	// through SAROO's switch with SS_CTRL 3000, 15-12-2026, both repeats): with the A-bus's request down AIACK reads
 	// what was written, 1 or 0, IMS bit 15 masked or open; the request's arrival reads 0 with IMS bit 15 masked and
 	// still 0 with it open; a write of 1 with the request down reads 1 again. The steps are the disc's, in its order.
@@ -664,7 +664,7 @@ int main()
 		report("aiack_reads_the_request", ok, msg);
 	}
 
-	// Case 12: unmask_pass_clears_ist. The console's "dir" (sdk/tests/scu_mask_chg 0.1.0 and 0.2.0, #780 and #822):
+	// Case 12: unmask_pass_clears_ist. The console's "dir" (sdk/tests/scu_mask_chg 0.1.0 and 0.2.0, cheviman/saturn-fullset#780 and #280):
 	// IST read 0 right after the IMS write that unmasked timer 0 with SR's mask at 15, and the handler ran once SR
 	// opened.
 	{
@@ -711,7 +711,7 @@ int main()
 		report("unmask_pass_clears_ist", ok, msg);
 	}
 
-	// Case 13: rise_while_waiting_stays. The console's "bkeep" and "bkpnw" (scu_mask_chg 0.2.0, #822): timer 0 passed
+	// Case 13: rise_while_waiting_stays. The console's "bkeep" and "bkpnw" (scu_mask_chg 0.2.0, #280): timer 0 passed
 	// at its rise and held by SR, its bit standing, reset with a 0 and risen again, read 1 after an IMS write and at
 	// its handler's first read: the taking clears only a bit that has stood since the pass.
 	{
@@ -780,9 +780,9 @@ int main()
 		report("rise_while_waiting_stays", ok, msg);
 	}
 
-	// Case 14: taken_source_held_until_ims. The console's "ack" (scu_mask_chg 0.2.0, #822): timer 0 taken with SR's
+	// Case 14: taken_source_held_until_ims. The console's "ack" (scu_mask_chg 0.2.0, #280): timer 0 taken with SR's
 	// mask at 0, reset with a 0 and risen again with no IMS write, was not taken and read 1; scu_ist's "ack", the rise
-	// right after an IMS write, was taken (#284).
+	// right after an IMS write, was taken (#107).
 	{
 		Rig r;
 		r.reg(REG_IMS, IMS_TIMER0_OPEN);

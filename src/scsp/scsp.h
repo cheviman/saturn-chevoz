@@ -3,7 +3,7 @@
  *    Description:  Sega Saturn SCSP (Sound Control and Synthesis Processor); a line-for-line port of htmlsaturn's scsp.js.
  *    Version:      0.4.4
  *    Created:      16-11-2026
- *    Modified:     10-12-2026 (#650: the hooks are given the engine)
+ *    Modified:     10-12-2026 (#251: the hooks are given the engine)
  *    Author:       Sebastian Toyos
  */
 
@@ -18,7 +18,7 @@
 
 namespace saturn {
 
-class StateIo;   // machine/state_io.h: the save state's walk (#264)
+class StateIo;   // machine/state_io.h: the save state's walk (#91)
 
 // Forward declarations
 class SystemBus;
@@ -39,7 +39,7 @@ static constexpr int SCSP_ENV_LB   = 10;
 static constexpr int SCSP_ENV_HB   = 10;
 static constexpr int SCSP_ENV_LEN  = 1 << SCSP_ENV_HB;         // 1024
 static constexpr int SCSP_ENV_MASK = SCSP_ENV_LEN - 1;         // 0x3FF
-// The envelope as the console runs it (docs/decisions.md, 26-11-2026, #202): the 10-bit attenuation moves a step at
+// The envelope as the console runs it (docs/decisions.md, 26-11-2026, cheviman/saturn-fullset#202): the 10-bit attenuation moves a step at
 // each of the rate's ticks; the attack starts at 280H and takes (att >> 4) + 1 a step.
 static constexpr int SCSP_EG_ATTACK_START = 0x280;
 static constexpr int SCSP_EG_ATTACK_SHIFT = 4;
@@ -175,7 +175,7 @@ struct ScspSlot {
 
 class ScspEngine {
 public:
-	// The save state's walk (#264): every member that changes while the machine runs, saved and loaded in one order.
+	// The save state's walk (#91): every member that changes while the machine runs, saved and loaded in one order.
 	void serialize(StateIo& s);
     SystemBus* bus;
     
@@ -194,21 +194,21 @@ public:
     int writePos;
     int posRead;
     int count;
-    // Samples pushed since power-on (#200): drained every frame, the index in --audio's WAV of the next sample. Not
+    // Samples pushed since power-on (#61): drained every frame, the index in --audio's WAV of the next sample. Not
     // cleared by reset(), which the headless calls before its first frame. A SYSRES or a clock change builds a new
-    // engine, which goes on from the samples drained by then (#650); those not drained go with the old one.
+    // engine, which goes on from the samples drained by then (#251); those not drained go with the old one.
     uint64_t pushed = 0;
     // The three hooks are given the engine that calls them, and don't keep one of their own: a SYSRES builds the
-    // engine anew and a clock change replaces it, and both carry the hooks over to the new one (#650). One that kept
+    // engine anew and a clock change replaces it, and both carry the hooks over to the new one (#251). One that kept
     // the engine it was attached to went on reading the old one, freed, after a clock change.
     // Called when a slot keys on or off, past the guards that ignore a key on while the slot is on and a key off
-    // while it is released (ST-077-R2 p. 35, Figure 4.8): only what the circuit does (--scsp-keys, #200).
+    // while it is released (ST-077-R2 p. 35, Figure 4.8): only what the circuit does (--scsp-keys, #61).
     std::function<void(const ScspEngine& engine, int slot, bool on)> keyHook;
     // Called when a slot that sounds has its pitch ($10: OCT, FNS), its level ($0C: TL) or its place ($16: DISDL,
-    // DIPAN) written, after the write (--scsp-keys's "set" lines, #203): what a song's pitch bends, fades and pans do
-    // to a note while it plays. A slot sounds while it is keyed on, and released until its release ends (#208).
+    // DIPAN) written, after the write (--scsp-keys's "set" lines, cheviman/saturn-fullset#203): what a song's pitch bends, fades and pans do
+    // to a note while it plays. A slot sounds while it is keyed on, and released until its release ends (cheviman/saturn-fullset#208).
     std::function<void(const ScspEngine& engine, int slot)> setHook;
-    // Called when a released slot stops sounding (--scsp-keys's "end" lines, #208): its release reaches 3FFH, its
+    // Called when a released slot stops sounding (--scsp-keys's "end" lines, cheviman/saturn-fullset#208): its release reaches 3FFH, its
     // one-pass sample passes LEA, or it is keyed off with its sample already past LEA.
     std::function<void(const ScspEngine& engine, int slot)> endHook;
 
@@ -226,7 +226,7 @@ public:
     int32_t dspExts[2];
 
     // Decoded microprogram. Zeroed until the first decode: a state saved before it carries these, and its load
-    // checks the ones that index the DSP's register files (#333).
+    // checks the ones that index the DSP's register files (#131).
     uint8_t mpIra[128] = {};
     uint8_t mpIwa[128] = {};
     uint8_t mpEwa[128] = {};
@@ -245,11 +245,11 @@ public:
     bool dspOptimize;
 
     // CDDA. Zeroed from the start, as scsp.js's Uint8Array was: the state saves it whole, sectors never written
-    // included, and what the heap left there made two power-ons' states differ (debug_observe on Linux, #11).
+    // included, and what the heap left there made two power-ons' states differ (debug_observe on Linux, #7).
     uint8_t cddaBuf[2 * 75 * 2352] = {};
     int cddaNextEnt;
     int cddaRemaining;
-    // Samples the external input still waits before it reads a stream that starts with the ring empty (#180).
+    // Samples the external input still waits before it reads a stream that starts with the ring empty (#57).
     int cddaPreroll;
 
     // Additional DSP state fields from contract
@@ -260,7 +260,7 @@ public:
     int dspFrcReg;
     int dspYReg;
     int dspSftReg;
-    uint8_t dspReadsPending;   // 0 = none, 1 = read pending, 2 = pending with NOFL: as a bool the 2 became 1 and a NOFL read was converted as a float (#134)
+    uint8_t dspReadsPending;   // 0 = none, 1 = read pending, 2 = pending with NOFL: as a bool the 2 became 1 and a NOFL read was converted as a float (#29)
     int dspReadsValue;
     bool dspWritePending;
     int dspWriteValue;

@@ -1,7 +1,7 @@
 # Name:         sh1_isa.cmake
-# Description:  cdblock_sh1_isa (#464): sh2eb-elf-as -isa=sh refuses each SH-2-only instruction of sh2_only.s,
+# Description:  cdblock_sh1_isa (#178): sh2eb-elf-as -isa=sh refuses each SH-2-only instruction of sh2_only.s,
 #               assembled one line at a time, and -isa=sh2 takes each (the control: the line itself is good code).
-#               This refusal is how an SH-1 firmware image is checked to hold SH-1 code only (docs/decisions.md, #9).
+#               This refusal is how an SH-1 firmware image is checked to hold SH-1 code only (docs/decisions.md, #5).
 # Version:      0.1.0
 # Created:      05-12-2026
 # Modified:     05-12-2026

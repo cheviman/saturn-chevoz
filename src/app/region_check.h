@@ -1,6 +1,6 @@
 /**
  *    Name:         region_check.h
- *    Description:  What the window can say before a disc boots (#332, #263): the console's area the BIOS will
+ *    Description:  What the window can say before a disc boots (#130, #90): the console's area the BIOS will
  *                  compare with the disc's, and the notice when the disc isn't for it; and the notice when the
  *                  BIOS drew nothing in the first seconds. Pure functions, so tests/app/bios_region.cpp holds them.
  *    Version:      0.1.0
@@ -41,7 +41,7 @@ namespace app
 	}
 
 	// The notice at Play when the disc isn't for the console: a console boots a disc only when the disc's area
-	// field holds the console's symbol (docs/decisions.md, #39: 68 runs on four BIOSes; measured again in the
+	// field holds the console's symbol (docs/decisions.md, cheviman/saturn-fullset#39: 68 runs on four BIOSes; measured again in the
 	// window on 30-11-2026: Virtua Fighter 2 (J) on 1.01a (U) and Sega Rally (U) on a Japanese area stay black,
 	// Sega Rally (U) on 1.00 (J) and 1.01 (J) as North America draws). Empty when the field holds the symbol, when
 	// the console's area is 0 (Region: Disc) or when the field is empty (a disc whose IP.BIN wasn't read: nothing

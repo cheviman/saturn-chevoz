@@ -1,6 +1,6 @@
 /**
  *    Name:         cd_board.h
- *    Description:  The CD block run low level (#465): LysergicWarp's SH-1 board (third_party/cdblock, #464) with a
+ *    Description:  The CD block run low level (#179): LysergicWarp's SH-1 board (third_party/cdblock, #178) with a
  *                  firmware file, beside the high-level CD block of system_bus.cpp, which stays the default. This is
  *                  the board's place in the native: the host side of its interface chip as the A-bus reaches it,
  *                  its clock on the native's, its drive fed by the disc image (CdReader), its CD-DA out, and its

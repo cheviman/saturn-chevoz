@@ -1,6 +1,6 @@
 /**
  *    Name:         program.cpp
- *    Description:  The debugging core's load of a program just built (#448), without a BIOS: an ELF written here is read
+ *    Description:  The debugging core's load of a program just built (#165), without a BIOS: an ELF written here is read
  *                  as its loadable segments by their physical addresses, the disc folder made of it holds that image as
  *                  its first file and an IP.BIN whose 1st read address is the program's, and what is neither a disc nor
  *                  an ELF is refused with the reason. The run of an SDK example's ELF against its disc needs the BIOS

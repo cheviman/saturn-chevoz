@@ -1,6 +1,6 @@
 /**
  *    Name:         ubc.cpp
- *    Description:  The native SH-2's user break controller (#213): the examples of the SH7604 hardware manual's
+ *    Description:  The native SH-2's user break controller (#67): the examples of the SH7604 hardware manual's
  *                  6.3.6 (pp. 123-125), with their register values as printed, each checked for the break
  *                  taken or not, the PC and SR stacked (6.3.5, p. 122), R15 and SR after, and BRCR's flags;
  *                  then what section 6 says besides them: table 6.3's address bits by operand size, the
@@ -8,8 +8,8 @@
  *                  access (6.3.3 item 1), a delay slot's fetch (6.3.2 item 3), the reserved bits (6.2.3,
  *                  6.2.9), the reset (table 6.1) and the mode compatible with the SH7000 series (6.3.8). The
  *                  expected values are written from the manual, not read from the emulator. It builds
- *                  against the core before #213 too, where no break is ever taken: that is the control.
- *                  Last, the paths #56's split opened (#226): a fetch, a delay slot and a data access made
+ *                  against the core before #67 too, where no break is ever taken: that is the control.
+ *                  Last, the paths cheviman/saturn-recomp#4's split opened (#74): a fetch, a delay slot and a data access made
  *                  inside a translated block (sh2-block.h, the handlers of sh2-ops.h called directly), each
  *                  beside the same break through step(), the interpreter, as its control.
  *    Version:      0.2.1
@@ -399,7 +399,7 @@ void casesFetch(FlatBus& bus)
 		expectNoBreak("mask 15: the fetch matches, the flag is set and the break waits", cpu, CMFCA);
 		expectValue("mask 15: the fetch matches, the flag is set and the break waits", "R0, the instructions that ran", static_cast<uint32_t>(cpu.r[0]), 3);
 		runToBreak(cpu, 4);
-		// Not right after LDC: the instruction that follows it runs first (4.6.2 and table 4.10, p. 75; #413).
+		// Not right after LDC: the instruction that follows it runs first (4.6.2 and table 4.10, p. 75; #149).
 		expectBreak("mask 15: the break is taken once LDC lowers the mask", cpu, bus, CODE + 10, SR0, CMFCA);
 		expectValue("mask 15: the break is taken once LDC lowers the mask", "R0, the instructions that ran", static_cast<uint32_t>(cpu.r[0]), 4);
 	}
@@ -528,7 +528,7 @@ void casesData(FlatBus& bus)
 		expectValue("mask 15: the write matches, the flag is set and the break waits", "R0, the instructions that ran", static_cast<uint32_t>(cpu.r[0]), 2);
 		// Stage "mask 15: the break is taken once LDC lowers the mask": runToBreak.
 		// The stacked PC is CODE + 10: OP_LDC_R4_SR is at CODE + 6, and no interrupt is accepted before the instruction
-		// after it has run (4.6.2 and table 4.10, p. 75; #413).
+		// after it has run (4.6.2 and table 4.10, p. 75; #149).
 		runToBreak(cpu, 4);
 		expectBreak("mask 15: the break is taken once LDC lowers the mask", cpu, bus, CODE + 10, SR0, CMFCA);
 		expectValue("mask 15: the break is taken once LDC lowers the mask", "R0, the instructions that ran", static_cast<uint32_t>(cpu.r[0]), 3);
@@ -816,7 +816,7 @@ void casesRegisters(FlatBus& bus)
 	}
 }
 
-// ---- The translated blocks (#56, #226): the same breaks inside a block, the interpreter as the control ----
+// ---- The translated blocks (cheviman/saturn-recomp#4, #74): the same breaks inside a block, the interpreter as the control ----
 
 // BBRA's conditions of these cases (6.2.3, pp. 112-113): CPA0 the CPU's cycles, IDA0 a fetch or IDA1 a data
 // access, RWA0 read or RWA1 write, SZA 00 any size, 10 word.

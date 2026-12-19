@@ -1,9 +1,9 @@
 /**
  *    Name:         scu_dsp_out.cpp
- *    Description:  The SCU DSP's face of the debugging contract in chevoz_headless (#49): see scu_dsp_out.h.
+ *    Description:  The SCU DSP's face of the debugging contract in chevoz_headless (cheviman/saturn-fullset#49): see scu_dsp_out.h.
  *    Version:      0.1.1
  *    Created:      29-11-2026
- *    Modified:     10-12-2026 (#650: the step reads the engine its hook is given)
+ *    Modified:     10-12-2026 (#251: the step reads the engine its hook is given)
  *    Author:       Sebastian Toyos
  */
 #include "headless/scu_dsp_out.h"
@@ -130,7 +130,7 @@ void ScuDspDebug::setBreak(std::uint32_t pc, const std::string& dir)
 void ScuDspDebug::attach(ScuDspEngine& engine)
 {
 	// The step reads the engine its hook is given, not this one: a SYSRES builds the bus's anew and carries the hook
-	// over to it (#650).
+	// over to it (#251).
 	engine.stepHook = [this](const ScuDspEngine& from, std::uint32_t pc, std::uint32_t word) { _step(from, pc, word); };
 }
 

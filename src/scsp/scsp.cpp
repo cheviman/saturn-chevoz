@@ -3,7 +3,7 @@
  *    Description:  Ported from htmlsaturn (comments kept).
  *    Version:      0.4.3
  *    Created:      17-11-2026
- *    Modified:     10-12-2026 (#650: the hooks are given the engine)
+ *    Modified:     10-12-2026 (#251: the hooks are given the engine)
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -95,7 +95,7 @@ static void buildTables()
 	// LFOF picks one of 32 frequencies (Table 4.21, p. 77). Every one of the table's is 44,100 / 256 / j Hz, a
 	// whole number j of samples a step of the 256, with j going 1, 2, 3, 4, then by 2, by 4... by 128 every four
 	// LFOFs, from 1FH (172.3 Hz, j 1) down to 00H (0.17 Hz, j 1020). //? That the chip counts j samples a step is
-	// read from the table; the circuit isn't described. (Before #277 a rounded 10.10 step stood for j, and the
+	// read from the table; the circuit isn't described. (Before #100 a rounded 10.10 step stood for j, and the
 	// slowest rates drifted up to 7 % off the table: 0.210 Hz for LFOF 02H's 0.23.)
 	for(int i = 0, j = 0; i < 32; i++)
 	{
@@ -103,27 +103,27 @@ static void buildTables()
 		TABLE_LFO_DIV[31 - i] = j;
 	}
 
-	// The three periodic waves over one LFO period, as ST-077-R2 p. 78 draws them (#277). The noise (ALFOWS or
+	// The three periodic waves over one LFO period, as ST-077-R2 p. 78 draws them (#100). The noise (ALFOWS or
 	// PLFOWS 3) is not a table: it is the slot's noise oscillator, which LFORE and LFOF don't reach (p. 37).
 	const int HALF = SCSP_LFO_LEN / 2;
 	for(int i = 0; i < SCSP_LFO_LEN; i++)
 	{
 		// --- ALFO, Table 4.22: an attenuation, 0 (-0 dB) to FFH, ADDED to the EG. Each wave starts at 0: the
 		// sawtooth climbs to FFH and drops back, the square is 0 for the first half and FFH for the second, the
-		// triangle reaches FFH at the half and comes back. (Before #277 the three started at FFH, upside down.)
+		// triangle reaches FFH at the half and comes back. (Before #100 the three started at FFH, upside down.)
 		TABLE_LFO_SAWT_E[i] = i;
 		TABLE_LFO_SQUA_E[i] = (i < HALF) ? 0 : SCSP_LFO_MASK;
 		TABLE_LFO_TRI_E[i]  = (i < HALF) ? (i * 2) : (SCSP_LFO_MASK - ((i - HALF) * 2));
 
 		// --- PLFO, Table 4.23: signed, 7FH to 80H. The sawtooth starts at 00H and climbs, the square is 7FH for
 		// the first half and 80H for the second, the triangle starts at 00H climbing. The square spans the whole
-		// range like the other two (before #277 it stopped a quarter short, at +-180H of +-200H, from Yabause).
+		// range like the other two (before #100 it stopped a quarter short, at +-180H of +-200H, from Yabause).
 		TABLE_LFO_SAWT_F[(i + HALF) & SCSP_LFO_MASK] = i - HALF;
 		TABLE_LFO_SQUA_F[i] = (i < HALF) ? (HALF - 1) : -HALF;
 		if(i < HALF)
 			TABLE_LFO_TRI_F[(i + 768) & SCSP_LFO_MASK] = (i * 2) - HALF;
 		else
-			TABLE_LFO_TRI_F[(i + 768) & SCSP_LFO_MASK] = (SCSP_LFO_MASK - ((i - HALF) * 2)) - HALF;   // 1FFH down (its top was 200H, past 7FH, before #277)
+			TABLE_LFO_TRI_F[(i + 768) & SCSP_LFO_MASK] = (SCSP_LFO_MASK - ((i - HALF) * 2)) - HALF;   // 1FFH down (its top was 200H, past 7FH, before #100)
 	}
 
 	LFO_WAVES_F[0] = TABLE_LFO_SAWT_F;
@@ -181,7 +181,7 @@ void _gainPan(int output[2], int sdl, int pan)
 int dspFloatAInteger(int v)
 {
 	// the JS's << gives the signed 0x80000000 and its >> is arithmetic: 0xC0000000. Shifting the
-	// uint32_t itself was a logical shift, 0x40000000, and negative floats came out wrong (#65)
+	// uint32_t itself was a logical shift, 0x40000000, and negative floats came out wrong (#12)
 	int signXor = static_cast<int32_t>(static_cast<uint32_t>(v & 0x8000) << 16) >> 1;
 	int exp = (v >> 11) & 0xF;
 	int r = v & 0x7FF;
@@ -239,7 +239,7 @@ saturn::ScspEngine::ScspEngine(SystemBus* bus) : bus(bus), writePos(0), posRead(
 	// CDDA buffer: 150 sectors of 2352 bytes, same as Yabause.
 	this->cddaNextEnt = 0;        // next write offset
 	this->cddaRemaining = 0;       // CDDA bytes pending playback
-	this->cddaPreroll = 0;         // samples a starting stream still waits (#180)
+	this->cddaPreroll = 0;         // samples a starting stream still waits (#57)
 
 	this->reset();
 }
@@ -399,7 +399,7 @@ void saturn::ScspEngine::_decodeSlot(int num)
 	s->mdy = w7 & 0x3F;
 	// Which stack generation each one reads is Table 4.16's (p. 65): see advance(). //? Which SAMPLE "latest" is on
 	// the console for a modulator just before or after the carrier (the 1CH-3BH window comes from the chip's write
-	// lag into a 64-word ring) isn't measured: #290.
+	// lag into a 64-word ring) isn't measured: #113.
 
 	// $10: OCT/FNS -> frequency shift and phase step (finc).
 	const int w8 = this->_word(base + 0x10);
@@ -440,7 +440,7 @@ void ScspEngine::_decodeLfo(ScspSlot* s, int d)
 {
 	// LFORE: "1" resets the LFO, "0" starts it (p. 77). Held at its start while it is 1, so it runs from the start
 	// of its waves when it is let go. The rest of $12 is taken either way: the depths and the waves apply to the
-	// held output too. (Before #277 a reset left the counter where it was, stepped it back by 1/1024 a sample
+	// held output too. (Before #100 a reset left the counter where it was, stepped it back by 1/1024 a sample
 	// through a -1 step, and skipped the rest of the word.)
 	s->lfore = (d >> 15) & 1;
 	if(s->lfore) { s->lfopos = 0; s->lfotick = 0; }
@@ -477,14 +477,14 @@ int ScspEngine::_egKeyScale(const ScspSlot* s) const
 }
 
 // The steps the attenuation takes at this sample at effective rate `eff` (2R + the key scale), as the console
-// runs them (docs/decisions.md, 26-11-2026, #202): a step every 2^(13 - eff / 4) samples for eff a multiple of 4
+// runs them (docs/decisions.md, 26-11-2026, cheviman/saturn-fullset#202): a step every 2^(13 - eff / 4) samples for eff a multiple of 4
 // (R 02H: 4,096; 10H: 32; 1EH: 4 steps a sample), and 1.25, 1.5 and 1.75 times as many for eff 1, 2 and 3 more (the
 // odd rates give 2 more; the key scale 1 and 3 more, the KRS run's 13,141 and 9,387 samples a level against 16,384).
 // Every slot ticks on the same counter. 1FH is as fast as 1EH (eff 62 as 60).
 //
 // The steps come one at a time, spread over quarters of the period: 4, 5, 6 or 7 of every 16 quarters. Two steps at
 // once would end an odd rate's attack a period early, where the console's AR 01H, 05H, 0DH and 11H end within a
-// period of 66 even steps (#202). //? Which quarters carry the extra steps is not measured, only how many.
+// period of 66 even steps (cheviman/saturn-fullset#202). //? Which quarters carry the extra steps is not measured, only how many.
 int ScspEngine::_egSteps(int eff) const
 {
 	static const uint16_t QUARTERS[4] = {
@@ -516,7 +516,7 @@ int ScspEngine::_egSteps(int eff) const
 	return steps;
 }
 
-// One sample of a slot's envelope (#202). The phase changes are seen at the sample after the one that met them, as
+// One sample of a slot's envelope (cheviman/saturn-fullset#202). The phase changes are seen at the sample after the one that met them, as
 // the console's $408 shows: an attack that reaches 0 goes to decay 1 one sample later, and decay 1 goes to decay 2
 // one sample after its level reaches DL.
 void ScspEngine::_egAdvance(ScspSlot* s)
@@ -526,7 +526,7 @@ void ScspEngine::_egAdvance(ScspSlot* s)
 	// every this many 1/256 samples. //? How the chip steps them is not measured, only how long they take.
 	//? Their start isn't either: on the console AR 1FH was still at 14H (280H, no step) at the first read of $408
 	//? some 470 cycles of the 68000's instruction times or more after KYONEX, about 1.8 samples or more
-	//? (sdk/tests/sound_ca 0.1.0, 08-12-2026, first word 0014 in its three cases); these steps give 7 by then (000C). #595.
+	//? (sdk/tests/sound_ca 0.1.0, 08-12-2026, first word 0014 in its three cases); these steps give 7 by then (000C). #220.
 	static const int FAST_ATTACK_STEP[6] = { 365, 287, 194, 147, 93, 70 };
 	static constexpr int FAST_ATTACK_EFF = 50;
 	static constexpr int ACC_ONE = 256;
@@ -580,7 +580,7 @@ void ScspEngine::_egAdvance(ScspSlot* s)
 		case PHASE_DECAY:
 			// Decay 2 starts when the level's top 5 bits MATCH DL (p. 43). A decay 1 that starts already past DL, as
 			// LPSLNK can leave it at the loop start, never matches: it goes on at D1R to 3FFH and stays in decay 1
-			// (p. 45, Figure 4.17). (Before #277 it went to decay 2 at once.)
+			// (p. 45, Figure 4.17). (Before #100 it went to decay 2 at once.)
 			//? Figure 4.17's title also names SCL = DL; at the match the text's rule moves to decay 2, as here.
 			if((s->att >> 5) == s->dl)
 			{
@@ -606,7 +606,7 @@ void ScspEngine::_egAdvance(ScspSlot* s)
 		if(s->ecurp == PHASE_RELEASE && !s->egOff)
 		{
 			s->egOff = 1;
-			if(this->endHook) this->endHook(*this, s->num);   // --scsp-keys (#208)
+			if(this->endHook) this->endHook(*this, s->num);   // --scsp-keys (cheviman/saturn-fullset#208)
 		}
 	}
 }
@@ -629,9 +629,9 @@ void ScspEngine::notifyWrite(int off, int size)
 	int num = (off >> 5) & 0x1F;
 	this->_decodeSlot(num);
 
-	// A sounding slot's pitch, level or place written (--scsp-keys's "set", #203): the words $0C, $10 and $16 of
+	// A sounding slot's pitch, level or place written (--scsp-keys's "set", cheviman/saturn-fullset#203): the words $0C, $10 and $16 of
 	// the slot (ST-077-R2 p. 25, Figure 4.2), by overlap, as a byte or a word may be written. Sounding: keyed on, or
-	// released and its release not ended (#208: a song's changes reach a note in its release).
+	// released and its release not ended (cheviman/saturn-fullset#208: a song's changes reach a note in its release).
 	if(this->setHook && (this->slots[num].ecurp != PHASE_RELEASE || !this->slots[num].egOff))
 	{
 		const int first = off & 0x1F, last = first + size - 1;
@@ -693,7 +693,7 @@ void ScspEngine::_keyOn(ScspSlot* s)
 	s->attackAcc = 0;
 	s->env = 0;
 	s->ecurp = PHASE_ATTACK;         // current phase: attack
-	if(this->keyHook) this->keyHook(*this, s->num, true);   // --scsp-keys (#200)
+	if(this->keyHook) this->keyHook(*this, s->num, true);   // --scsp-keys (#61)
 }
 
 void ScspEngine::_keyOff(ScspSlot* s)
@@ -704,8 +704,8 @@ void ScspEngine::_keyOff(ScspSlot* s)
 	// The release starts from the level the key off finds (p. 40, Figure 4.12; the console's release 10H: 40H at
 	// the key off, then 60H, 26-11-2026).
 	s->ecurp = PHASE_RELEASE;
-	if(this->keyHook) this->keyHook(*this, s->num, false);   // --scsp-keys (#200)
-	// A one-pass sample already past LEA: the slot was silent keyed on, and released it sounds no more (#208).
+	if(this->keyHook) this->keyHook(*this, s->num, false);   // --scsp-keys (#61)
+	// A one-pass sample already past LEA: the slot was silent keyed on, and released it sounds no more (cheviman/saturn-fullset#208).
 	if(s->egOff && this->endHook) this->endHook(*this, s->num);
 }
 
@@ -738,7 +738,7 @@ bool ScspEngine::_limitPhase(ScspSlot* s)
 		case 0:                        // no loop: the slot dies when it passes LEA
 			if(s->fcnt > s->lea)
 			{
-				// Released, it stops sounding here (--scsp-keys's "end", #208); keyed on, at its key off.
+				// Released, it stops sounding here (--scsp-keys's "end", cheviman/saturn-fullset#208); keyed on, at its key off.
 				if(!s->egOff && s->ecurp == PHASE_RELEASE && this->endHook) this->endHook(*this, s->num);
 				s->egOff = 1; s->att = SCSP_ENV_MASK; return false;
 			}
@@ -750,10 +750,10 @@ bool ScspEngine::_limitPhase(ScspSlot* s)
 			// address pointer goes back through an adder/subtractor driven by comparators with
 			// LSA and LEA (p. 48, Figure 4.19), not by loading LSA. So when the phase reaches LEA
 			// it goes back by LEA - LSA and keeps its fraction: a lap is LEA - LSA samples at
-			// any step. Before (#185) it went to LSA once it passed LEA, from Yabause: the
+			// any step. Before (#58) it went to LSA once it passed LEA, from Yabause: the
 			// sample at LEA played, the same data as LSA's twice in a row, and the fraction was
 			// lost, so at a step of 0.75 a lap slipped and a looped wave's pitch moved.
-			//? The console's lap is not measured (#1-#3). LEA at or before LSA, a loop of no
+			//? The console's lap is not measured (cheviman/saturn-link#1-cheviman/saturn-link#3). LEA at or before LSA, a loop of no
 			//? length, isn't in the manual: the phase goes to LSA, as before.
 			if(s->fcnt >= s->lea)
 			{
@@ -985,7 +985,7 @@ void ScspEngine::_executeDsp()
 		int32_t ySigned = static_cast<int32_t>(static_cast<uint32_t>(yInput) << 19) >> 19;
 		int64_t product64 = static_cast<int64_t>(ySigned) * static_cast<int64_t>(xInput);
 		// The multiplier's output is the product's bits from 12 up, so a negative product rounds down (the JS
-		// Math.floor): / alone rounds toward zero and gave one more on every negative product (#134).
+		// Math.floor): / alone rounds toward zero and gave one more on every negative product (#29).
 		int product = static_cast<int>((product64 - ((product64 < 0) ? 4095 : 0)) / 4096);
 
 		int outSum = (f & DSPF_BSEL) ? this->dspSftReg : temp;
@@ -1079,11 +1079,11 @@ void ScspEngine::_mirrorEfreg()
 	// serial digital audio to the SCSP.
 	// --------------------------------------------------------------------------
 	// A stream that starts with the ring empty waits CDDA_PREROLL_SAMPLES before the external input reads it
-	// (#180). The sectors arrive from cdTick, which the headless runs once per scheduler segment, and a segment
+	// (#57). The sectors arrive from cdTick, which the headless runs once per scheduler segment, and a segment
 	// ends at the next event, a line's HBlank-IN at the latest while the CPU runs (263 lines to 735.7 samples a
 	// frame: 2.8 samples), so each sector lands up to that much after its time. Read from its first sample, a
 	// stream had no slack, and a sector later than the one before left the input empty: zeros in the middle of
-	// the track (#108's repeat and its play after a pause: 2 samples). 16 samples is more than any segment's
+	// the track (cheviman/saturn-fullset#108's repeat and its play after a pause: 2 samples). 16 samples is more than any segment's
 	// lateness, and less than a sector (588), so a stream whose drive stops for a sector, as a repeat does when
 	// it goes back to its start, is heard with that sector's silence before it and not in its middle.
 	//? The console's delay from the drive to the DAC isn't known: this one is the emulator's.
@@ -1175,7 +1175,7 @@ void ScspEngine::_mirrorEfreg()
 			int mixLeft = 0, mixRight = 0;
 
 			// --- EXTS: external digital input (CDDA) ---
-			// A starting stream waits its pre-roll first (receiveCdda, #180).
+			// A starting stream waits its pre-roll first (receiveCdda, #57).
 			if(this->cddaRemaining > 0 && this->cddaPreroll > 0) { this->cddaPreroll--; this->dspExts[0] = 0; this->dspExts[1] = 0; }
 			else if(this->cddaRemaining > 0) this->_readCdda();
 			else { this->dspExts[0] = 0; this->dspExts[1] = 0; }
@@ -1184,7 +1184,7 @@ void ScspEngine::_mirrorEfreg()
 			// MIXS is fed only while a microprogram is loaded, and a CPU read of $E80 with none returns 0:
 			// what the console reads (26-11-2026, US Model 2, sdk/tests/scsp_envelope 0.2.0: slot 0 sent
 			// to MIXS 0 at IMXL 7H with the program cleared, MIXS 0 read 0 through a whole 0.5 s at full
-			// level, #202). //? Whether the chip's MIXS reads the slots' sum while a program runs is not
+			// level, cheviman/saturn-fullset#202). //? Whether the chip's MIXS reads the slots' sum while a program runs is not
 			// measured.
 			if(activeDsp)
 			{
@@ -1199,7 +1199,7 @@ void ScspEngine::_mirrorEfreg()
 				// --- the slot's LFO and noise oscillator: this sample's outputs, then a step ---
 				// Each slot's LFO runs on its own: LFORE resets it and LFOF sets its rate (p. 76-77); nothing in the
 				// manual stops it while the slot is off or while ALFOS and PLFOS are 0, so it runs then too (before
-				// #277 it stood still with the depths at 0 and with the slot off). The noise oscillator steps every
+				// #100 it stood still with the depths at 0 and with the slot off). The noise oscillator steps every
 				// sample: it is the SSCTL=01B source and the LFO's noise wave, which LFORE and LFOF don't reach
 				// (p. 36-37, Figure 4.9).
 				//? Whether a key on restarts the LFO isn't in the manual: here it doesn't.
@@ -1246,10 +1246,10 @@ void ScspEngine::_mirrorEfreg()
 				//
 				// The source is the slot MDXSL/MDYSL's low 5 bits name relative to this one, from the generation
 				// Table 4.16 gives the value (p. 65): 1CH-3BH its latest output (stack[32 + m]), the rest the one
-				// before (stack[m]). (Before #277 the generation bit was dropped and every read took the older
+				// before (stack[m]). (Before #100 the generation bit was dropped and every read took the older
 				// one.) The shift is cut to its 10 valid address bits: past 1K words it goes back to 0 (p. 68).
 				//? "Latest" is the previous sample's output for every modulator here; on the chip it may be this
-				//? sample's for one processed just before the carrier: #290.
+				//? sample's for one processed just before the carrier: #113.
 				int offsetFm = 0;
 				if(s->mdl > 4)
 				{
@@ -1266,7 +1266,7 @@ void ScspEngine::_mirrorEfreg()
 				// Both formats come out at 16-bit scale (SCSP_PCM8_TO_16, scsp.h). The phase counter's integer part
 				// (plus the FM shift) is the sample's address and its fraction the interpolator's weight
 				// (SCSP_INTERP_FRAC_BITS, scsp.h): the slot reads the sample there and the next one, and its output
-				// is the line between them at the fraction (p. 11, p. 56: OP3 reads, OP4 interpolates). Before #174
+				// is the line between them at the fraction (p. 11, p. 56: OP3 reads, OP4 interpolates). Before #54
 				// only the first was read and the fraction dropped, so a sample played off its rate stepped.
 				//? The next sample is the one at the next address, read as memory holds it: past the last sample
 				//? of a loop it is LEA's own data, not LSA's. The manual leaves that seam to the program: for normal
@@ -1299,7 +1299,7 @@ void ScspEngine::_mirrorEfreg()
 					// source waveform data. SBCTL1 inverts the sign bit of the source
 					// waveform data (p. 36, Table 4.11).
 					//? The manual names the "source wave form data", the memory's: here only that is inverted, not the
-					//? noise nor the zeros of SSCTL 01B and 10B (before #277 the noise was inverted too).
+					//? noise nor the zeros of SSCTL 01B and 10B (before #100 the noise was inverted too).
 					if(s->sbctl & 1) raw ^= maskSign - 1;   // everything but the sign
 					if(s->sbctl & 2) raw ^= maskSign;       // the sign bit
 					// Sign extension according to the format.
@@ -1319,7 +1319,7 @@ void ScspEngine::_mirrorEfreg()
 				else if(s->ssctl >= 2)
 				{
 					// SSCTL = 10B: internally generated data, all 0 (p. 37, Table 4.12). The slot runs as any
-					// other, its envelope included; only its data is 0. (Before #277 it skipped the slot, so its
+					// other, its envelope included; only its data is 0. (Before #100 it skipped the slot, so its
 					// envelope stood still and it never ended.) //? 11B "cannot be used": taken as 10B.
 					out = 0;
 				}
@@ -1452,7 +1452,7 @@ void ScspEngine::_mirrorEfreg()
 				// The vibrato shifts the phase before the normal step is added. The
 				// shift by fsft scales the modulation according to the octave.
 				// PLFO is 8 bits (p. 78): the wave is cut to them and the scale kept (<< SCSP_LFO_OUT_SHIFT), so
-				// its depth is Table 4.24's (p. 79). (Before #277 the 10-bit wave went in whole.)
+				// its depth is Table 4.24's (p. 79). (Before #100 the 10-bit wave went in whole.)
 				const int plfo = (s->lfofmw == SCSP_LFO_NOISE) ? static_cast<int>(static_cast<int8_t>(noiseNow & 0xFF))
 					: (LFO_WAVES_F[s->lfofmw][posLfo] >> SCSP_LFO_OUT_SHIFT);
 				const int mod = (plfo * (1 << SCSP_LFO_OUT_SHIFT) * (1 << (s->lfofms - 7))) >> (s->fsft + 1);

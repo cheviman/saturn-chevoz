@@ -3,7 +3,7 @@
  *    Description:  Motorola 68000 CPU core; a line-for-line port of htmlsaturn's vendor/estyjs-processor.js.
  *    Version:      0.1.1
  *    Created:      16-11-2026
- *    Modified:     12-12-2026 (0.1.1: #447, instructionHook)
+ *    Modified:     12-12-2026 (0.1.1: #164, instructionHook)
  *    Author:       Sebastian Toyos
  */
 
@@ -20,7 +20,7 @@
 
 namespace saturn {
 
-class StateIo;   // machine/state_io.h: the save state's walk (#264)
+class StateIo;   // machine/state_io.h: the save state's walk (#91)
 
 // Forward declarations
 class Sh2;
@@ -36,7 +36,7 @@ class M68k;
 
 class M68kCore {
 public:
-	// The save state's walk (#264): every member that changes while the machine runs, saved and loaded in one order.
+	// The save state's walk (#91): every member that changes while the machine runs, saved and loaded in one order.
 	void serialize(StateIo& s);
     // Nested structs for records
     struct EffAddr {
@@ -479,7 +479,7 @@ public:
     void setup();
     void reset(uint32_t addr);
     void runCode();
-    // The debugging core's stop before each instruction (#447): runCode calls it with regs.pc at the instruction it is
+    // The debugging core's stop before each instruction (#164): runCode calls it with regs.pc at the instruction it is
     // about to run, once the interrupts of that boundary are taken, and not while STOP waits. Null when nobody debugs;
     // static, so it outlives the M68k a SNDON builds anew. It observes: it mustn't touch the CPU.
     static void (*instructionHook)(M68kCore& core);

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Name:         lost_gpu.py
-Description:  chevoz on a lost GPU device (#887). With the GPU adapter on "hardware", its Direct3D 12 device removed in
+Description:  chevoz on a lost GPU device (#293). With the GPU adapter on "hardware", its Direct3D 12 device removed in
               the first frame or after 119, before the frame's command buffer or before it draws, the window says "the
               GPU device was lost" on stderr and ends with exit code 1, where it crashed inside SDL (0xC0000005 in
               D3D12_INTERNAL_PushUniformData, Windows Sandbox's first present). With the adapter on "auto" (the
@@ -73,7 +73,7 @@ LATE_CASES = (("hardware, frame 1, late", "hardware", "1:late", ENDS_LOST),
 	("warp, frame 120, late", "warp", "120:late", ENDS_LOST))
 # main.cpp's EXIT_GPU_FAILED.
 EXIT_GPU_FAILED = 1
-# Windows' access violation, the crash #887 found, as a process's exit code.
+# Windows' access violation, the crash #293 found, as a process's exit code.
 ACCESS_VIOLATION = 0xC0000005
 TIMEOUT_S = 120
 LOST_LINE = "chevoz: the GPU device was lost: "
@@ -129,7 +129,7 @@ def main(argv):
 	if sys.platform != "win32":
 		print("lost_gpu: Windows only (Direct3D 12's RemoveDevice and WARP): not run")
 		return 0
-	ap = argparse.ArgumentParser(description="chevoz on a lost GPU device: the message, or the software adapter (#887).")
+	ap = argparse.ArgumentParser(description="chevoz on a lost GPU device: the message, or the software adapter (#293).")
 	ap.add_argument("chevoz", type=Path, help="chevoz.exe, built with its development layer")
 	ap.add_argument("--bios", type=Path, help="a BIOS, to run the cases again with --disc playing")
 	ap.add_argument("--disc", type=Path, help="a disc (.cue or .iso) to play in the second round")

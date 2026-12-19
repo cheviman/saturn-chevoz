@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Name:         no_audio_library.py
-Description:  chevoz on a Linux where no sound library loads (#866): its window opens and runs without sound, with
+Description:  chevoz on a Linux where no sound library loads (cheviman/saturn-fullset#866): its window opens and runs without sound, with
               the notice it shows when no audio device answers. Run by hand: it needs a display (the window runs
               its pad script, which no CI runner has).
 Version:      0.1.0
@@ -51,7 +51,7 @@ def main(argv):
 	if sys.platform != "linux":
 		print("no_audio_library: Linux only (the sound libraries are dlopen()ed there): not run")
 		return 0
-	ap = argparse.ArgumentParser(description="chevoz runs without sound when no sound library loads (#866).")
+	ap = argparse.ArgumentParser(description="chevoz runs without sound when no sound library loads (cheviman/saturn-fullset#866).")
 	ap.add_argument("chevoz", type=Path, help="the chevoz binary with a window")
 	ap.add_argument("--timeout", type=int, default=TIMEOUT_S, help="seconds chevoz may run (default: %(default)s)")
 	args = ap.parse_args(argv)

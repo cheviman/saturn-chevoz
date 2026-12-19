@@ -1,6 +1,6 @@
 /**
  *    Name:         settings.h
- *    Description:  The player's settings (#264): one text file in the platform's own place for an application's
+ *    Description:  The player's settings (#91): one text file in the platform's own place for an application's
  *                  data, a global section and one section per game whose keys override the global ones.
  *    Version:      0.1.0
  *    Created:      29-11-2026

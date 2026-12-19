@@ -1,7 +1,7 @@
 /**
  *    Name:         dsp_end.cpp
  *    Description:  SCU DSP: the program end interrupt flag E (PPAF bit 18) is cleared by the CPU's write of 0 to it,
- *                  so each run that ends with ENDI after such a write interrupts again (#468). The reference is the
+ *                  so each run that ends with ENDI after such a write interrupts again (#181). The reference is the
  *                  Saturn technical bulletin No. 26 (SCU): when the DSP is activated, 0 is set to E, and with E at 1
  *                  the program's ENDI raises no termination interrupt. Sonic R's loader
  *                  writes 0 to PPAF before each program; with E kept on every write it hung after its first ENDI.

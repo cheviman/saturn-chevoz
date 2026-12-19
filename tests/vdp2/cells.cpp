@@ -2,7 +2,7 @@
  *    Name:         cells.cpp
  *    Description:  VDP2 cell rendering against htmlsaturn (the cases come from
  *                  export-cells.mjs): NBG0 and RBG0 with 8x8 and 16x16 cells, each with no flip, H, V and HV
- *                  flip, compared pixel by pixel. Before #64 the native _pixelTile returned only the character
+ *                  flip, compared pixel by pixel. Before #11 the native _pixelTile returned only the character
  *                  address and the flip, and its callers worked the pixel out as in an 8x8 cell, so 16x16 cells
  *                  read the wrong sub-cell; htmlsaturn's frame is the reference, 8x8 cells are the control.
  *    Version:      0.1.1

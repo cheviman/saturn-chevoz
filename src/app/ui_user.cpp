@@ -1,6 +1,6 @@
 /**
  *    Name:         ui_user.cpp
- *    Description:  chevoz's user layer (#261): the menu bar, the start screen while no disc runs, the in-game bar, the
+ *    Description:  chevoz's user layer (#88): the menu bar, the start screen while no disc runs, the in-game bar, the
  *                  pause guide and the notice.
  *    Version:      0.2.3
  *    Created:      29-11-2026
@@ -91,7 +91,7 @@ namespace app
 	constexpr int GUIDE_TEXT_SIZE = 128;
 
 	enum GuideTab { GUIDE_GAME, GUIDE_STATES, GUIDE_SETTINGS, GUIDE_CONTROLLERS, GUIDE_SYSTEM, GUIDE_TABS };
-	// The design's five tabs (local/ui.pen): States and Controllers came with #264's save states and mapping.
+	// The design's five tabs (local/ui.pen): States and Controllers came with #91's save states and mapping.
 	static const char* const GUIDE_TAB_LABELS[GUIDE_TABS] = {
 		ICON_PLAY "  Game", ICON_FLOPPY_DISK "  States", ICON_SLIDERS "  Settings", ICON_GAMEPAD "  Controllers",
 		ICON_POWER_OFF "  System" };
@@ -381,7 +381,7 @@ namespace app
 		const ImGuiViewport* view = ImGui::GetMainViewport();
 
 		// The pad's focus follows the tab the shoulders choose: left on the tab before, its ring said "Game" over
-		// another tab's body (seen 30-11-2026, #349).
+		// another tab's body (seen 30-11-2026, #137).
 		const int tabBefore = app.guideTab;
 		if(ImGui::IsKeyPressed(ImGuiKey_GamepadL1, false)) app.guideTab = (app.guideTab + GUIDE_TABS - 1) % GUIDE_TABS;
 		if(ImGui::IsKeyPressed(ImGuiKey_GamepadR1, false)) app.guideTab = (app.guideTab + 1) % GUIDE_TABS;
@@ -492,7 +492,7 @@ namespace app
 			ImGui::SameLine();
 			if(guideButton(app.present.fullscreen ? ICON_EXPAND "  Leave full screen" : ICON_EXPAND "  Full screen", false, k))
 				app.requests.toggleFullscreen = true;
-			// The pad's way out of a game (#263, #332): the in-game bar's Stop is the pointer's, and the guide had
+			// The pad's way out of a game (#90, #130): the in-game bar's Stop is the pointer's, and the guide had
 			// none, so a player with a pad alone couldn't go back to the gallery or change the game.
 			ImGui::SameLine();
 			ImGui::BeginDisabled(!running);
@@ -651,7 +651,7 @@ namespace app
 			{
 				if(ImGui::MenuItem(ICON_DISPLAY "  Full screen", "Alt+Enter", app.present.fullscreen))
 					app.requests.toggleFullscreen = true;
-				// The same settings as the Settings page's Video section, so the file keeps them (#264).
+				// The same settings as the Settings page's Video section, so the file keeps them (#91).
 				bool integer = app.present.integerScale, stretch = app.present.aspect == ASPECT_STRETCH;
 				bool smooth = app.present.linearFilter, vsync = app.present.vsync;
 				if(ImGui::MenuItem("Integer scaling", "", &integer)) viewSetting(app, KEY_INTEGER_SCALE, integer ? "true" : "false");
@@ -770,7 +770,7 @@ namespace app
 			ImGui::PopStyleColor();
 			ImGui::Spacing();
 
-			// Row 3: the library (#263): once a folder is chosen, the gallery is the first screen.
+			// Row 3: the library (#90): once a folder is chosen, the gallery is the first screen.
 			ImGui::PushStyleColor(ImGuiCol_Text, theme::MUTED);
 			ImGui::TextUnformatted(ICON_FOLDER_OPEN "  Library");
 			ImGui::PopStyleColor();

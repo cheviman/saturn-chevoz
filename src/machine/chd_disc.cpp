@@ -1,6 +1,6 @@
 /**
  *    Name:         chd_disc.cpp
- *    Description:  A CD CHD image read as the .cue and .bin files it was made from (#262).
+ *    Description:  A CD CHD image read as the .cue and .bin files it was made from (#89).
  *    Version:      0.1.0
  *    Created:      29-11-2026
  *    Modified:     29-11-2026

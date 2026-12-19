@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # Name:         power_on_first.py
-# Description:  The machine powering on again in one process, through chevoz_headless (#332): disc A powered on and
+# Description:  The machine powering on again in one process, through chevoz_headless (#130): disc A powered on and
 #               run some frames, then disc B powered on and run its frames in the same process (--power-on-first).
 #               B's whole stdout (--trace's line every frame, audio included) and its frame hashes must be byte for
 #               byte those of B in a fresh process. The control: B run twice in fresh processes must agree, or the
@@ -48,7 +48,7 @@ def first_difference(a, b):
 
 
 def main(argv):
-	ap = argparse.ArgumentParser(description="chevoz_headless powering on again in one process (#332)")
+	ap = argparse.ArgumentParser(description="chevoz_headless powering on again in one process (#130)")
 	ap.add_argument("--headless", required=True)
 	ap.add_argument("--bios", required=True)
 	ap.add_argument("--first-frames", required=True, type=int)

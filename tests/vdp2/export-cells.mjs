@@ -53,11 +53,11 @@ const MAP_OFFSET_0 = 0x0000; // MPOFN / MPOFR
 const ZOOM_1 = 0x0001; // ZMXIN0 / ZMYIN0: integer part 1, the fraction register left at 0
 const PRIORITY_7 = 0x0007; // PRINA bits 2-0 for NBG0, PRIR bits 2-0 for RBG0
 const BGON_N0 = 0x0101; // N0ON bit 0 + N0TPON bit 8: dot 0 is drawn, not transparent
-// NBG0's VRAM reads (#130): VRAM is not split (RAMCTL 0), so the A0 register is VRAM-A's and the B0 register
+// NBG0's VRAM reads (#25): VRAM is not split (RAMCTL 0), so the A0 register is VRAM-A's and the B0 register
 // VRAM-B's (ST-058-R2 p. 33). The pattern names (0x4000) and the character (0x40) are in VRAM-A: T0 reads the
 // pattern name (command 0), T1 and T2 the character (command 4), two for 256 colours at x1 (Tables 3.2, 3.3;
 // T1 and T2 are in Table 3.4's range after a T0 read), the rest no access (command 0xF, Table 3.5 p. 40).
-// Before #130 the scene left them at 0, every timing a pattern name read: htmlsaturn draws it anyway, the
+// Before #25 the scene left them at 0, every timing a pattern name read: htmlsaturn draws it anyway, the
 // native leaves out a screen with no character reads.
 const CYC_NBG0_PN_CG_CG = 0x044F; // CYCA0L: T0 N0PN, T1 N0CG, T2 N0CG, T3 none
 const CYC_NONE = 0xFFFF; // every timing no access

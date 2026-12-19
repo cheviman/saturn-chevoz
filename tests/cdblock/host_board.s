@@ -1,10 +1,10 @@
 ! Name:         host_board.s
-! Description:  The test firmware of cd_host_board (#465): an SH-1 program, assembled with sh2eb-elf-as -isa=sh,
+! Description:  The test firmware of cd_host_board (#179): an SH-1 program, assembled with sh2eb-elf-as -isa=sh,
 !               that the native's CD block board runs so the Saturn side can be checked through the native's bus.
 !               It answers each command the host writes in CR1-CR4 with the four words inverted and sets HIRQ bit
 !               0; for a command 06xx it reads the sector at the frame address in CR2 from the drive and hands its
 !               1170 words (the 2340 bytes from the header on) to the host through the data port, with HIRQ bit 2.
-!               It is the test's own protocol, not the CD block's: our firmware (#466) is written from spec/cdblock.
+!               It is the test's own protocol, not the CD block's: our firmware (#180) is written from spec/cdblock.
 ! Version:      0.1.0
 ! Created:      06-12-2026
 ! Modified:     06-12-2026

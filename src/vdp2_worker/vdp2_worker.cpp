@@ -1,6 +1,6 @@
 /**
  *    Name:         vdp2_worker.cpp
- *    Description:  The frame's composition on a thread apart from the core (#441). htmlsaturn's vdp2-worker.js split
+ *    Description:  The frame's composition on a thread apart from the core (#162). htmlsaturn's vdp2-worker.js split
  *                  the VDP2's lines among web workers; here one thread takes the whole composition: the sprite's dots
  *                  and the VDP2's frame over them.
  *    Version:      0.2.1
@@ -29,21 +29,21 @@ namespace vdp2_worker
 	static const int TVMD_LSMD_SHIFT = 6;
 	static const int TVMD_LSMD_MASK = 0x3;
 	static const int TVMD_LSMD_DOUBLE = 0x3;
-	// The frame (machine::composeFrame): the VDP1's display bank read as the sprite layer's dots (#294), then the
+	// The frame (machine::composeFrame): the VDP1's display bank read as the sprite layer's dots (#117), then the
 	// VDP2's frame, which composes those dots with its screens by priority and color calculation in one rule
 	// (Vdp2::_spriteImages, _resolveImages).
 	bool composeOn(Vdp2& vdp2, Vdp1& vdp1, bool& displayOff, std::string& error)
 	{
 		std::unique_ptr<Vdp2::Vdp2Config> cfg(vdp2.configFromRegisters());
-		vdp1.publishSpriteWindow();   // the VDP2 reads the sprite window from the VDP1's display bank (#132)
+		vdp1.publishSpriteWindow();   // the VDP2 reads the sprite window from the VDP1's display bank (#27)
 		const bool doubleDensity = ((vdp2._r(TVMD_AT) >> TVMD_LSMD_SHIFT) & TVMD_LSMD_MASK) == TVMD_LSMD_DOUBLE;
-		// #215: in double-density interlace each field takes the VDP1 bank drawn for it
+		// #68: in double-density interlace each field takes the VDP1 bank drawn for it
 		vdp1.weaveFields = doubleDensity;
 		try { vdp1.publishSpriteLayer(vdp2.spriteDots); }
 		catch(const std::exception& e) { vdp1.weaveFields = false; error = e.what(); return false; }
 		vdp1.weaveFields = false;
 		// Double-density interlace: render() draws one field a call (vdp2.cpp), so the picture gets both fields of
-		// these registers and memory, as the TV weaves them (#211); otherwise one call, as before.
+		// these registers and memory, as the TV weaves them (#65); otherwise one call, as before.
 		if(doubleDensity)
 		{
 			const int forced = vdp2.fieldForced;
@@ -96,7 +96,7 @@ namespace vdp2_worker
 		shadowBus->cram = bus.cram;
 		shadowBus->vdp2Regs = bus.vdp2Regs;
 		shadowBus->vdp1Regs = bus.vdp1Regs;
-		shadowBus->vdp1Fb = bus.vdp1Fb;   // double-density interlace weaves the bank being drawn (#215)
+		shadowBus->vdp1Fb = bus.vdp1Fb;   // double-density interlace weaves the bank being drawn (#68)
 		shadowVdp2->copyComposeInput(vdp2);
 		shadowVdp1->copyComposeInput(vdp1);
 		// What composing in line changes of the machine and the next frame can read: the VDPs' geometry and the

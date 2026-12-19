@@ -1,11 +1,11 @@
 /**
  *    Name:         sci_out.h
- *    Description:  chevoz_headless --sci-out <file> (#149): every character the SH-2s' SCI shifts out, with
+ *    Description:  chevoz_headless --sci-out <file> (#31): every character the SH-2s' SCI shifts out, with
  *                  the frame, the CPU and the cycle its last stop bit ended, one text line each; --sci-until <line>
- *                  (#621): the frame in which either CPU first sends that line.
+ *                  (cheviman/saturn-fullset#621): the frame in which either CPU first sends that line.
  *    Version:      0.2.0
  *    Created:      22-11-2026
- *    Modified:     09-12-2026 (0.2.0: SciLineWatch and --sci-until, #621)
+ *    Modified:     09-12-2026 (0.2.0: SciLineWatch and --sci-until, cheviman/saturn-fullset#621)
  *    Author:       Sebastian Toyos
  */
 #pragma once
@@ -19,7 +19,7 @@
 namespace saturn
 {
 
-// --sci-until <line> (#621): one CPU's characters watched for a line equal to <line>, as the SDK's tests read the
+// --sci-until <line> (cheviman/saturn-fullset#621): one CPU's characters watched for a line equal to <line>, as the SDK's tests read the
 // SCI's text: a line ends at "\n", and a "\r" just before it is part of its end, not of the line. Only characters,
 // nothing of the CPU: the test of the rule (emu/tests/headless/sci_until.cpp) feeds it bytes alone.
 class SciLineWatch
@@ -48,7 +48,7 @@ class SciOutWriter
 {
 public:
 	bool open(const std::string& path);
-	// --sci-until (#621): each CPU's characters are watched for this line from now on (SciLineWatch), each CPU
+	// --sci-until (cheviman/saturn-fullset#621): each CPU's characters are watched for this line from now on (SciLineWatch), each CPU
 	// apart, since their characters are two texts. Before attach.
 	void watch(const std::string& line);
 	// Connects both CPUs' SCI to this file. After reset(): the headless builds the CPUs anew there.
@@ -56,7 +56,7 @@ public:
 	// The frame about to run: the lines written until the next call carry it.
 	void setFrame(int frame) { _frame = frame; }
 	// Writes the characters both CPUs had finished by the end of the frame, so one nobody polled is in the file
-	// with that frame's lines. It changes nothing of either CPU (Sh2::sciFlush, #367).
+	// with that frame's lines. It changes nothing of either CPU (Sh2::sciFlush, #144).
 	void endFrame(Sh2& master, Sh2& slave);
 	// The frame in which the watched line first ended on either CPU, -1 until it has (or with no watch).
 	int lineFrame() const { return _lineFrame; }

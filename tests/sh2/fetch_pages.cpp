@@ -1,11 +1,11 @@
 /**
  *    Name:         fetch_pages.cpp
- *    Description:  The SH-2's fetch page shortcut on the system bus (#231): SystemBus sets the base's
+ *    Description:  The SH-2's fetch page shortcut on the system bus (#79): SystemBus sets the base's
  *                  Bus::pages to its own page table each time it builds it, so with the cache off a
  *                  fetch of code in high work RAM reads the page's buffer and never calls the bus's
- *                  readWord. The control, Bus::pages put back to null as it was before #231, goes
+ *                  readWord. The control, Bus::pages put back to null as it was before #79, goes
  *                  through readWord on every fetch, which shows the counter sees them. The shortcut
- *                  charges the same bus waits as the path through readWord (#117): the same cycles.
+ *                  charges the same bus waits as the path through readWord (#23): the same cycles.
  *                  The first draft was the local worker's, reviewed.
  *    Version:      0.1.0
  *    Created:      28-11-2026
@@ -74,7 +74,7 @@ Run runNops(bool pagesSet, uint32_t base)
 {
 	auto bus = std::make_unique<CountingBus>();
 	if(!pagesSet)
-		bus->Bus::pages = nullptr;   // the control: the bus as it was before #231
+		bus->Bus::pages = nullptr;   // the control: the bus as it was before #79
 
 	// NOPs, big-endian, and two more past the last one run so no fetch reads past the program.
 	for(uint32_t i = 0; i < STEPS + 2; ++i)

@@ -1,11 +1,11 @@
 /**
  *    Name:         status_flags.cpp
- *    Description:  The SH-2's on-chip status flags outside the FRT (#360): SSR's TDRE, RDRF, ORER, FER and PER (13.2.7,
+ *    Description:  The SH-2's on-chip status flags outside the FRT (#140): SSR's TDRE, RDRF, ORER, FER and PER (13.2.7,
  *                  p. 342), WTCSR's OVF (12.2.2, p. 322), RSTCSR's WOVF (12.2.3, p. 324), CHCR's TE (9.2.4, p. 240)
  *                  and DMAOR's AE and NMIF (table 9.2, p. 235, notes 1 and 2), and FTCSR's (11.2.5, pp. 300-301)
  *                  through a word written at H'FE10. Each is cleared by a 0 only when written after a read that gave
  *                  1, a 1 written leaves it, and no write raises it. Each register: not read; read at 0 and raised
- *                  before the write (a flag raised between the program's read and its write, the window #327 found
+ *                  before the write (a flag raised between the program's read and its write, the window cheviman/saturn-fullset#327 found
  *                  on FTCSR); read at 1; with SSR, a second flag raised between the read and the write; and the read
  *                  kept by a save state. The flags are looked at in the emulator's fields, since a read through
  *                  the CPU counts as the program's. The expected values are the manual's, not the emulator's.

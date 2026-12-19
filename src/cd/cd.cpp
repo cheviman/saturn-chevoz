@@ -92,7 +92,7 @@ void CdReader::buildTrack(uint32_t number, const std::string& type, uint32_t sec
 	track.sectorSize = sectorSize;
 	track.lbaStart = lbaStart;
 	track.offsetFile = offsetFile;
-	track.bytes.file = file; // the file's bytes are shared, as cd.js keeps the same Uint8Array (#160)
+	track.bytes.file = file; // the file's bytes are shared, as cd.js keeps the same Uint8Array (#42)
 	const size_t bytesLen = track.bytes.size();
 	
 	// how many sectors fit from offsetFile to the end of the file
@@ -122,7 +122,7 @@ bool CdReader::loadImage(const uint8_t* bytesImage, size_t bytesImageLen, const 
 	return this->loadImage(std::make_shared<const std::vector<uint8_t>>(bytesImage, bytesImage + bytesImageLen), fileName);
 }
 
-// The image's bytes are taken as they are, with no copy (#160).
+// The image's bytes are taken as they are, with no copy (#42).
 bool CdReader::loadImage(CdBin image, const std::string& fileName)
 {
 	(void)fileName;
@@ -308,7 +308,7 @@ bool CdReader::loadCue(const std::string& textCue, const CdBinMap& mapOfBins)
 						p.sectorSize = sizeSectorTrack;
 						p.lbaStart = fadStart - 150;             // we work in LBA
 						p.offsetFile = offset;
-						p.bytes.file = currentBin; // shared, not copied (#160)
+						p.bytes.file = currentBin; // shared, not copied (#42)
 						pending.push_back(p);
 					}
 				}
@@ -434,7 +434,7 @@ std::vector<std::string> saturn::CdReader::filesOfCue(const std::string& textCue
 		}
 
 		// The name as the cue writes it, its folder included: the native headless reads it relative to the
-		// cue's folder (#178). htmlsaturn's cd.js drops the folder because the browser hands it a flat list of
+		// cue's folder (#56). htmlsaturn's cd.js drops the folder because the browser hands it a flat list of
 		// files; resolveBin() still falls back to the base name.
 		if (!name.empty())
 			result.push_back(name);
@@ -446,7 +446,7 @@ saturn::CdBin saturn::CdReader::resolveBin(const std::string& name, const CdBinM
 {
 	if (mapOfBins.empty()) return nullptr;
 
-	// The name as the cue writes it first: two files of the same base name in two folders are two files (#178).
+	// The name as the cue writes it first: two files of the same base name in two folders are two files (#56).
 	auto exact = mapOfBins.find(name);
 	if (exact != mapOfBins.end()) return exact->second;
 
@@ -751,7 +751,7 @@ CdReader::DirRecord CdReader::parseDirRecord(const uint8_t* buf, size_t bufLen, 
 		lba,
 		size,
 		(flags & 0x02) != 0,
-		len // #67: record length from buf[off], same byte htmlsaturn reads at cd.js:641
+		len // #14: record length from buf[off], same byte htmlsaturn reads at cd.js:641
 	};
 }
 
@@ -788,7 +788,7 @@ std::vector<CdReader::DirRecord> CdReader::readDirectory(uint32_t lba, uint32_t 
 			continue;
 		}
 		DirRecord rec = this->parseDirRecord(buf.data(), buf.size(), off); // hardening: pass the buffer length
-		if(rec.len > 0 && rec.name != "." && rec.name != "..") // #67: filter on record length, matching htmlsaturn cd.js:690
+		if(rec.len > 0 && rec.name != "." && rec.name != "..") // #14: filter on record length, matching htmlsaturn cd.js:690
 			inputs.push_back({ rec.name, rec.lba, rec.size, rec.isDirectory, rec.len });
 		off += len;
 	}

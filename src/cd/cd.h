@@ -34,7 +34,7 @@ class M68kCore;
 
 // The bytes of one FILE of a cue (or of a loose image), held once and shared by every track
 // that file holds, as cd.js shares one Uint8Array between them: a copy per track cost tracks x
-// file size, 40 GB for a 500 MB single-FILE disc of 41 tracks (#160).
+// file size, 40 GB for a 500 MB single-FILE disc of 41 tracks (#42).
 using CdBin = std::shared_ptr<const std::vector<uint8_t>>;
 using CdBinMap = std::map<std::string, CdBin>;
 
@@ -100,7 +100,7 @@ public:
 
 public: // the nested types are used by the bus (the JS has no private)
 	// Internal structures
-	// A track's view of its file: the whole file, as in cd.js, read from offsetFile on (#160)
+	// A track's view of its file: the whole file, as in cd.js, read from offsetFile on (#42)
 	struct FileBytes
 	{
 		CdBin file;
@@ -116,7 +116,7 @@ public: // the nested types are used by the bus (the JS has no private)
 		uint32_t sectorSize;
 		uint32_t lbaStart;
 		size_t offsetFile;
-		FileBytes bytes; // shared with the other tracks of its file, never copied (#160)
+		FileBytes bytes; // shared with the other tracks of its file, never copied (#42)
 		uint32_t sectorsCount;
 		uint32_t lbaEnd;
 	};
@@ -162,7 +162,7 @@ public: // the nested types are used by the bus (the JS has no private)
 		uint32_t lba;
 		uint32_t size;
 		bool isDirectory;
-		uint8_t len; // #67: record length, matches htmlsaturn cd.js:690
+		uint8_t len; // #14: record length, matches htmlsaturn cd.js:690
 	};
 };
 

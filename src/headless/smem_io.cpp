@@ -1,6 +1,6 @@
 /**
  *    Name:         smem_io.cpp
- *    Description:  The SMPC's SMEM out of and into the native headless (#151): --smem's text and the
+ *    Description:  The SMPC's SMEM out of and into the native headless (#33): --smem's text and the
  *                  --smem-file battery.
  *    Version:      0.1.0
  *    Created:      22-11-2026

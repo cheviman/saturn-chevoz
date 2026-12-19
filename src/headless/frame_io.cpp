@@ -1,8 +1,8 @@
 /**
  *    Name:         frame_io.cpp
- *    Description:  What sdk/tests/frame.mjs does around htmlsaturn's frame, for the native headless (#154): the
- *                  input steps of --input and the chips' memories of --dump, with both backup memories (#150) and
- *                  a RAM cartridge's DRAM (#388).
+ *    Description:  What sdk/tests/frame.mjs does around htmlsaturn's frame, for the native headless (#36): the
+ *                  input steps of --input and the chips' memories of --dump, with both backup memories (#32) and
+ *                  a RAM cartridge's DRAM (cheviman/saturn-fullset#388).
  *    Version:      0.2.4
  *    Created:      22-11-2026
  *    Modified:     04-12-2026
@@ -147,7 +147,7 @@ namespace saturn
 	const std::vector<Field>& getFields()
 	{
 		// htmlsaturn's frame.mjs accepts any bus field whose typeof matches. Port 1's names are the fields its
-		// bus.js reads for the peripherals; port 2's and the 6P connectors' are the native's own (#74), which
+		// bus.js reads for the peripherals; port 2's and the 6P connectors' are the native's own (#18), which
 		// bus.js doesn't have. A number must be an integer that fits the field: //? the JS stores any number and
 		// its SMPC masks it when it reads; no input file sets one outside the field, so the native refuses it
 		// rather than guess the mask. A controller's name must be one the slot takes.
@@ -376,7 +376,7 @@ namespace saturn
 			result += " scsp-slots.json";
 		}
 
-		// The two backup memories (#150), which frame.mjs's dump doesn't have: htmlsaturn stays as it is
+		// The two backup memories (#32), which frame.mjs's dump doesn't have: htmlsaturn stays as it is
 		// (22-11-2026), so they go after its files and the line is frame.mjs's up to them. Each is the
 		// image --backup and --cart-backup read and write: the bus's 64 KB, and the backup cart's whole
 		// buffer (its bytes at odd addresses and the even ones between them).
@@ -387,9 +387,9 @@ namespace saturn
 			writeBin("cart-backup.bin", bus.cart->bufferRaw(), bus.cart->buf.size());
 			result += " cart-backup.bin";
 		}
-		// A RAM cart's DRAM (#388), for sdk/tests/perf_meter.py to walk the cartridge's heap in: the buffer as
+		// A RAM cart's DRAM (cheviman/saturn-fullset#388), for sdk/tests/perf_meter.py to walk the cartridge's heap in: the buffer as
 		// cart.cpp keeps it, big-endian, the 1 MB cart's 0x024xxxxx half first and its 0x026xxxxx half after it,
-		// which is the order of Janus's 1 MB area (DRAM #0's last mirror, then DRAM #1).
+		// which is the order of Janus's 1 MB area (DRAM cheviman/saturn-fullset#0's last mirror, then DRAM cheviman/saturn-link#1).
 		if (bus.cart != nullptr && bus.cart->dram != nullptr)
 		{
 			writeBin("cart-dram.bin", bus.cart->bufferRaw(), bus.cart->buf.size());

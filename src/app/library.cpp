@@ -1,11 +1,11 @@
 /**
  *    Name:         library.cpp
- *    Description:  chevoz's game library (#263): the folders the user picked, scanned in the background for discs
+ *    Description:  chevoz's game library (#90): the folders the user picked, scanned in the background for discs
  *                  identified by their IP.BIN, cached so a second start opens no disc, and what the user did with
  *                  each game (favourite, time played, last played).
  *    Version:      0.2.0
  *    Created:      29-11-2026
- *    Modified:     16-12-2026 (0.2.0: folders linked into a root are walked, each folder and file once by its real path, #831)
+ *    Modified:     16-12-2026 (0.2.0: folders linked into a root are walked, each folder and file once by its real path, #282)
  *    Author:       Sebastian Toyos
  */
 #include "app/library.h"
@@ -44,7 +44,7 @@ namespace app
 	static const char* EXT_ISO = ".iso";
 	static const char* EXT_BIN = ".bin";
 	static const char* EXT_IMG = ".img";
-	static const char* EXT_CHD = ".chd";   // #262: the loader mounts a CD CHD as the .cue and .bin it came from
+	static const char* EXT_CHD = ".chd";   // #89: the loader mounts a CD CHD as the .cue and .bin it came from
 	static const char* COVER_DIR_NAME = "covers";
 	static const char* PNG_EXT = ".png";
 
@@ -282,7 +282,7 @@ namespace app
 
 		// A file's key is its real path: the links resolved, so a disc reached by two paths (a folder linked inside a
 		// root it is already in, a linked file, two roots of which one holds the other) is one disc, and the listing,
-		// the cache and a cue's files all name it the same way (#831). A path that can't be resolved keeps its
+		// the cache and a cue's files all name it the same way (#282). A path that can't be resolved keeps its
 		// absolute form, as before.
 		auto realKey = [](const fs::path& path)
 		{
@@ -292,7 +292,7 @@ namespace app
 			return (kec ? absolute : real).lexically_normal().string();
 		};
 		// The folders the walk has gone into, by their real path. Links to folders are followed (the user's games
-		// linked into a library folder, #831), and a folder already entered is not entered again: a link to an
+		// linked into a library folder, #282), and a folder already entered is not entered again: a link to an
 		// ancestor ends there instead of looping, and a folder reached by two paths is walked once.
 		std::set<std::string> entered;
 

@@ -1,6 +1,6 @@
 /**
  *    Name:         log_file.cpp
- *    Description:  chevoz's log file (#264): what std::cerr and std::clog say is written to a file with a time
+ *    Description:  chevoz's log file (#91): what std::cerr and std::clog say is written to a file with a time
  *                  prefix, line by line, without mixing lines from several threads.
  *    Version:      0.1.1
  *    Created:      29-11-2026

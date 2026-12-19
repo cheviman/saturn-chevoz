@@ -3,7 +3,7 @@
  *    Description:  Sega Saturn SCU DSP (32-bit VLIW processor); a line-for-line port of htmlsaturn's scu.js.
  *    Version:      0.4.0
  *    Created:      16-11-2026
- *    Modified:     10-12-2026 (#650: the step hook is given the engine; #649: a DMA command waits for the SCU's DMA engine)
+ *    Modified:     10-12-2026 (#251: the step hook is given the engine; #250: a DMA command waits for the SCU's DMA engine)
  *    Author:       Sebastian Toyos
  */
 
@@ -16,7 +16,7 @@
 
 namespace saturn {
 
-class StateIo;   // machine/state_io.h: the save state's walk (#264)
+class StateIo;   // machine/state_io.h: the save state's walk (#91)
 
 // File-level JS constants (BigInt masks for 48-bit registers)
 static constexpr std::uint64_t SCU_MASK32 = 0xFFFFFFFFULL;
@@ -41,7 +41,7 @@ static constexpr int PCP_PR = 26; // Pause cancel
 
 class ScuDspEngine {
 public:
-	// The save state's walk (#264): every member that changes while the machine runs, saved and loaded in one order.
+	// The save state's walk (#91): every member that changes while the machine runs, saved and loaded in one order.
 	void serialize(StateIo& s);
     // Program RAM: 256 32-bit words (the game's microprogram).
     std::array<std::uint32_t, 256> programRam;
@@ -52,23 +52,23 @@ public:
     // SCU bus callbacks (bus.js injects them). No-op by default.
     std::function<std::uint32_t(std::uint32_t)> readLong;         //? with no bus connected, it reads 0
     std::function<void(std::uint32_t, std::uint32_t)> writeLong;
-    // The B-bus's 16-bit write (#490): a DMA to the B-bus writes each long word as two halves (pp. 133, 135).
+    // The B-bus's 16-bit write (#197): a DMA to the B-bus writes each long word as two halves (pp. 133, 135).
     std::function<void(std::uint32_t, std::uint16_t)> writeWord;
 
     // Optional callback for the end-of-program IRQ (ENDI).
     std::function<void()> onFinish;
 
-    // Whether the SCU's DMA engine has transfers of its levels in operation or on standby (#649), asked by a DMA
+    // Whether the SCU's DMA engine has transfers of its levels in operation or on standby (#250), asked by a DMA
     // command before it moves anything. The DSP's DMA is a channel of the same controller as levels 2-0 ("total 4
     // channel DMA transfer", SCU User's Manual 1.1, pp. 2-3) and has its own standby flag in DSTA (Figure 3.13, pp.
     // 48-49): a command that finds the engine busy waits, the DSP with it, and the bus runs it again when the engine
     // is free (system_bus.cpp, _scuDmaAdvance). Wiring, not state; with none connected the engine is always free.
     std::function<bool()> dmaBusy;
 
-    // Optional: called before each command is executed, with this engine, the command's address and its word (#49:
+    // Optional: called before each command is executed, with this engine, the command's address and its word (cheviman/saturn-fullset#49:
     // the debugging contract's trace and breakpoints, headless/scu_dsp_out.h). It observes: with or without it the DSP
     // does the same (tests/scu/step_hook.cpp). It is given the engine and doesn't keep one: a SYSRES builds the bus
-    // and its engine anew, and carries the hook over (#650).
+    // and its engine anew, and carries the hook over (#251).
     std::function<void(const ScuDspEngine& engine, std::uint32_t pc, std::uint32_t word)> stepHook;
 
     // Program Control Port state (flags and control bits).
@@ -98,12 +98,12 @@ public:
     // Array of 4 integers holding the current pointers for Data RAM banks CT0-CT3.
     std::array<std::uint32_t, 4> ct;
 
-    // The multiplier's X and Y registers, 32-bit two's complement (#489): every path into RX loads a signed value
+    // The multiplier's X and Y registers, 32-bit two's complement (#196): every path into RX loads a signed value
     // (MOV SImm,[d] sign-extends bit 7 to D31, p. 117; MVI's Imm is signed 25-bit data, p. 120) and the product
     // goes to PH:PL, a 48-bit register PH extends by sign (Figure 4.1, p. 75; MOV [s],P, p. 107). Declared
-    // unsigned, the product of -1 and 1 was 0xFFFFFFFF, not -1: Jo Engine's benchmark found it (#81).
+    // unsigned, the product of -1 and 1 was 0xFFFFFFFF, not -1: Jo Engine's benchmark found it (cheviman/saturn-fullset#81).
     //? No page of our copy of the SCU manual says "signed" of the multiplier itself (its even pages are missing);
-    //? the console's answer is Jo's benchmark disc ending "dsp errors 0" (#439).
+    //? the console's answer is Jo's benchmark disc ending "dsp errors 0" (cheviman/saturn-fullset#439).
     std::int32_t rx;
     std::int32_t ry;
 
@@ -144,12 +144,12 @@ public:
     bool flagS() const;
     bool flagC() const;
     bool flagT0() const;
-    // The program waits at a DMA command for the SCU's DMA engine (#649): it runs and T0 is set (scu.cpp, step).
+    // The program waits at a DMA command for the SCU's DMA engine (#250): it runs and T0 is set (scu.cpp, step).
     bool dmaWaiting() const;
 
     void writeRegister(std::uint32_t offset, std::uint32_t value);
     std::uint32_t readRegister(std::uint32_t offset);
-    // What a read of the port would give, with V and the data address left as they are (#449, the debugging core).
+    // What a read of the port would give, with V and the data address left as they are (#166, the debugging core).
     std::uint32_t peekRegister(std::uint32_t offset) const;
 
     // Register write handlers

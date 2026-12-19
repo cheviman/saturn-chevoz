@@ -1,12 +1,12 @@
 /**
  *    Name:         ui_settings.cpp
- *    Description:  chevoz's Settings page (#264): the whole window, a side bar of sections with the Global / game
+ *    Description:  chevoz's Settings page (#91): the whole window, a side bar of sections with the Global / game
  *                  switch, and each section's groups of rows (toggles, segmented choices, pickers, sliders), as
  *                  the design's "Settings · Video" and "Settings · Controllers" (local/ui.pen) draw them. Every row
  *                  reads and writes settings.ini through player_settings.h's keys; the pad alone reaches all of it.
  *    Version:      0.2.2
  *    Created:      29-11-2026
- *    Modified:     18-12-2026 (0.2.2: the GPU adapter row and the one in use, #887), 16-12-2026 (0.2.1: the port's kind, SATURN pad, 3D Control Pad or Arcade Racer, #684)
+ *    Modified:     18-12-2026 (0.2.2: the GPU adapter row and the one in use, #293), 16-12-2026 (0.2.1: the port's kind, SATURN pad, 3D Control Pad or Arcade Racer, #260)
  *    Author:       Sebastian Toyos
  */
 #include "app/ui_settings.h"
@@ -79,7 +79,7 @@ namespace app
 	// Every hit area of the page is a button the pad reaches: ImGui 1.92 leaves an InvisibleButton out of the
 	// pad's and the keyboard's navigation unless it asks (measured: tests/app/settings_page.cpp found no item to move to).
 	constexpr ImGuiButtonFlags NAV_BUTTON = ImGuiButtonFlags_EnableNav;
-	// Sebas, 29-11-2026 (#263's notes): controls never touch, at least 8 points apart.
+	// Sebas, 29-11-2026 (#90's notes): controls never touch, at least 8 points apart.
 	constexpr float CONTROL_SPACING = 8.0f;
 
 	// Everything a section draws with: the application, the scale (the font size over the design's 14 points) and
@@ -763,7 +763,7 @@ namespace app
 		rowChoice(p, KEY_GPU_BACKEND, "auto", GPU_VALUES, GPU_NAMES, static_cast<int>(sizeof GPU_VALUES / sizeof GPU_VALUES[0]),
 			"GPU backend", "Applies on restart");
 #if defined(_WIN32)
-		// Direct3D 12's adapter (#887): Windows' software one (WARP) runs where a GPU's device is lost, as Windows
+		// Direct3D 12's adapter (#293): Windows' software one (WARP) runs where a GPU's device is lost, as Windows
 		// Sandbox's paravirtualized GPU is; Auto falls back to it only when the GPU fails before the first frame.
 		static const char* const ADAPTER_VALUES[] = { "auto", "hardware", "warp" };
 		static const char* const ADAPTER_NAMES[] = { "Auto", "GPU only", "Software" };
@@ -892,7 +892,7 @@ namespace app
 			theme::DIM, line.c_str());
 		if(pad)
 		{
-			// The kind the device plugs in as (#684), saved with its mapping. The mouse, the keyboard and the other
+			// The kind the device plugs in as (#260), saved with its mapping. The mouse, the keyboard and the other
 			// peripherals the bus models aren't offered: no host device stands for them yet.
 			int selected = 0;
 			for(int i = 0; i < PAD_KINDS; i++) if(PAD_KIND_LIST[i] == app.padMaps[port].kind) selected = i;
@@ -1117,9 +1117,9 @@ namespace app
 	static void sectionSaroo(Page& p)
 	{
 		sectionHead(p, "SAROO", "The SAROO board in the cartridge slot, running the firmware chosen.");
-		//? #181, #265: no SAROO in the native emulator yet; the section says so instead of offering settings that do nothing.
-		note(p, "chevoz doesn't emulate a SAROO yet: the board and its firmware are #181, and launching a game from the gallery "
-			"through it is #265. This section chooses the firmware and the SD card's folder once they come.");
+		//? cheviman/saroo-clone#3, cheviman/saroo-clone#7: no SAROO in the native emulator yet; the section says so instead of offering settings that do nothing.
+		note(p, "chevoz doesn't emulate a SAROO yet: the board and its firmware are cheviman/saroo-clone#3, and launching a game from the gallery "
+			"through it is cheviman/saroo-clone#7. This section chooses the firmware and the SD card's folder once they come.");
 	}
 
 	// The folder's own name, for its row's label ("D:/games/saturn/" is "saturn"; a drive or a root, itself).
@@ -1137,7 +1137,7 @@ namespace app
 		sectionHead(p, "Library", "The folders of your discs, their covers, and where chevoz keeps its own files.");
 		if(app.library)
 		{
-			// The gallery's folders (#263): the path under each one's name, and the button that takes it out.
+			// The gallery's folders (#90): the path under each one's name, and the button that takes it out.
 			std::vector<std::string> folders = app.library->folders;
 			int remove = -1;
 			groupBegin(p);
@@ -1159,7 +1159,7 @@ namespace app
 			}
 			note(p, "Removing a folder takes its games out of the gallery; their files stay where they are.");
 
-			// The covers: downloaded only when the button is pressed, and only with the switch on (#263). The library
+			// The covers: downloaded only when the button is pressed, and only with the switch on (#90). The library
 			// is one for every game, so the switch writes the global value whatever the page's scope.
 			const bool forGame = app.settingsForGame;
 			app.settingsForGame = false;

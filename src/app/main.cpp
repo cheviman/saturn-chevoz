@@ -1,16 +1,16 @@
 /**
  *    Name:         main.cpp
- *    Description:  chevoz, the native emulator with a window (#261): SDL3 for the window, audio, gamepads and file
+ *    Description:  chevoz, the native emulator with a window (#88): SDL3 for the window, audio, gamepads and file
  *                  dialogs, SDL_GPU to present, Dear ImGui for the menus; the machine runs on its own thread. The
- *                  gallery (#263) is the first screen once a library folder is chosen.
+ *                  gallery (#90) is the first screen once a library folder is chosen.
  *    Version:      0.4.8
  *    Created:      29-11-2026
- *    Modified:     18-12-2026 (0.4.8: the open stall after the new-window fallback, #887; 0.4.7: Direct3D 12's software
- *                  adapter, WARP, on request or when the GPU fails before the first frame, #887; 0.4.6: a lost GPU
- *                  device ends the window with a message, not a crash, #887),
- *                  17-12-2026 (0.4.5: the window opens without sound when SDL's audio can't start, #866),
- *                  16-12-2026 (0.4.4: a port's 3D pad or Arcade Racer, and port 2 plugged only with a pad, #684),
- *                  15-12-2026 (0.4.3: Metal on MTLGPUFamilyMac1 GPUs, #817), 14-12-2026
+ *    Modified:     18-12-2026 (0.4.8: the open stall after the new-window fallback, #293; 0.4.7: Direct3D 12's software
+ *                  adapter, WARP, on request or when the GPU fails before the first frame, #293; 0.4.6: a lost GPU
+ *                  device ends the window with a message, not a crash, #293),
+ *                  17-12-2026 (0.4.5: the window opens without sound when SDL's audio can't start, cheviman/saturn-fullset#866),
+ *                  16-12-2026 (0.4.4: a port's 3D pad or Arcade Racer, and port 2 plugged only with a pad, #260),
+ *                  15-12-2026 (0.4.3: Metal on MTLGPUFamilyMac1 GPUs, #279), 14-12-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -61,8 +61,8 @@
 #include <vector>
 
 // The window at a content scale of 1: the design's frame, 1280x720 (local/ui.pen: Gallery, Settings and the
-// guide are all drawn on it). It opened at 960x720 since 1e1ca27, the game's 4:3, and the gallery showed three
-// columns of the design's five with its top bar squeezed (Sebas, 30-11-2026: "no se ve como el pencil"; #349).
+// guide are all drawn on it). It opened at 960x720 since 9750ecb, the game's 4:3, and the gallery showed three
+// columns of the design's five with its top bar squeezed (Sebas, 30-11-2026: "no se ve como el pencil"; #137).
 // While a game runs in a window the window narrows to 4:3 at its height (960x720 is 320x240 three times), so the
 // picture fills it edge to edge, and it takes the gallery's size back when the game ends.
 #define WINDOW_WIDTH       1280
@@ -85,9 +85,9 @@
 #define PAD_AXIS_THRESHOLD 16384
 // The Saturn's two control ports.
 #define PAD_PORTS          2
-// The exit code of a window that could not go on: no GPU device at the start, or the device lost (#887).
+// The exit code of a window that could not go on: no GPU device at the start, or the device lost (#293).
 #define EXIT_GPU_FAILED    1
-// chevoz's SDL patch (third_party/patches/SDL/0001-d3d12-warp-adapter.patch, #887): a boolean create property that makes
+// chevoz's SDL patch (third_party/patches/SDL/0001-d3d12-warp-adapter.patch, #293): a boolean create property that makes
 // SDL_GPU's Direct3D 12 backend take the software adapter (WARP). SDL itself has no way to choose the adapter.
 #define CHEVOZ_PROP_GPU_DEVICE_CREATE_D3D12_WARP_BOOLEAN "chevoz.gpu.device.create.d3d12.warp"
 
@@ -129,13 +129,13 @@ namespace app
 			"Usage: %s [--bios <file>] [--disc <file>] [--library <folder>]... [--data <folder>] [--dev]\n"
 			"       %s --bios <file> --frames <n> --disc <file> --frame-hashes <file> [--disc <file> --frame-hashes <file>...]\n"
 			"          [--end-state <file>] [--save-state <frame>:<file>] [--load-state <file>]\n"
-			"  --library: the gallery's folders, for this run and the next (#263)\n"
+			"  --library: the gallery's folders, for this run and the next (#90)\n"
 			"  --data: chevoz's data folder: settings.ini, the log, the save states, the backup memories and the library's\n"
 			"    cache, frames and covers (default: the user's data folder). Without a window, only its settings and\n"
 			"    backup memories, and neither without --data\n"
 			"  --dev: the development layer's panels from the start\n"
-			"  --rate-log: a line a second with the frame, the rate and the audio queued ahead (#366)\n"
-			"  --gpu-adapter <auto|hardware|warp>: Direct3D 12's adapter for this run, over Settings > Video (#887): auto, the\n"
+			"  --rate-log: a line a second with the frame, the rate and the audio queued ahead (#143)\n"
+			"  --gpu-adapter <auto|hardware|warp>: Direct3D 12's adapter for this run, over Settings > Video (#293): auto, the\n"
 			"    GPU, and Windows' software renderer (WARP) when the GPU fails before the first frame; hardware, the GPU only;\n"
 			"    warp, the software renderer only\n"
 			"  --load-state without --frames: the window's first game starts from the state\n"
@@ -145,12 +145,12 @@ namespace app
 			"    Without --disc the window opens, and the game started from the gallery is the one hashed.\n"
 			"  --end-state: a line a disc, in order: the machine's fields of chevoz_headless --trace's line for its last frame\n"
 			"  --save-state, --load-state: one disc's state saved once <frame> frames ran, or the run started from one\n"
-			"    (#264); with --load-state, --frames is the frame the run stops at\n"
+			"    (#91); with --load-state, --frames is the frame the run stops at\n"
 #if CHEVOZ_DEV_LAYER
 			"  --pad-script <file>: a virtual pad plays the file's lines (main.cpp, PadScript); <file>.log says what\n"
 			"    the gallery showed\n"
 			"  --lose-gpu <n>:<when>: the Direct3D 12 device is removed in the interface's frame n (1: the first), a probe\n"
-			"    of what chevoz does on a lost device (#887). <when>: start, before the frame's command buffer; draw,\n"
+			"    of what chevoz does on a lost device (#293). <when>: start, before the frame's command buffer; draw,\n"
 			"    once it has its swapchain texture, before chevoz asks the device; late, after it asked, before anything\n"
 			"    draws (the window the question leaves)\n"
 #endif
@@ -158,11 +158,11 @@ namespace app
 	}
 
 	// SDL_CreateGPUDevice, with Metal's "MTLGPUFamilyMac1" GPUs allowed. SDL's Metal backend wants MTLGPUFamilyMac2 by
-	// default, and the oldest macOS the package runs on (Monterey, #19) runs on Mac1 GPUs: the Intel Mac on the bench
+	// default, and the oldest macOS the package runs on (Monterey, cheviman/saturn-fullset#19) runs on Mac1 GPUs: the Intel Mac on the bench
 	// (Macmini7,1, Intel Iris, "Metal GPUFamily macOS 1") got "Device does not meet the hardware requirements for
-	// SDL_GPU Metal" and no window (15-12-2026, #817). SDL_gpu.h allows Mac1 if the program writes no sRGB texture, and
+	// SDL_GPU Metal" and no window (15-12-2026, #279). SDL_gpu.h allows Mac1 if the program writes no sRGB texture, and
 	// chevoz writes none: its textures are R8G8B8A8_UNORM and its swapchain SDL_GPU_SWAPCHAINCOMPOSITION_SDR.
-	// With `warp`, Direct3D 12's software adapter (chevoz's SDL patch, #887); `backend` is then direct3d12.
+	// With `warp`, Direct3D 12's software adapter (chevoz's SDL patch, #293); `backend` is then direct3d12.
 	static SDL_GPUDevice* createGpuDevice(SDL_GPUShaderFormat formats, const char* backend, bool warp)
 	{
 		const SDL_PropertiesID props = SDL_CreateProperties();
@@ -179,7 +179,7 @@ namespace app
 		return device;
 	}
 
-	// The device's driver and adapter, as the log and Settings > Video say them (#887).
+	// The device's driver and adapter, as the log and Settings > Video say them (#293).
 	static std::string gpuInUse(SDL_GPUDevice* device)
 	{
 		const char* name = SDL_GetStringProperty(SDL_GetGPUDeviceProperties(device), SDL_PROP_GPU_DEVICE_NAME_STRING, nullptr);
@@ -219,9 +219,9 @@ namespace app
 		});
 	}
 
-	// The hash check of #261: the same machine and the same composition as the window, without a window, so its
+	// The hash check of #88: the same machine and the same composition as the window, without a window, so its
 	// lines compare with chevoz_headless --frame-hashes's. The discs power the machine on in turn on one CoreThread,
-	// as the window starts one game after another (#332), so a disc's lines here compare with its own in a fresh
+	// as the window starts one game after another (#130), so a disc's lines here compare with its own in a fresh
 	// process.
 	static int runHashes(App& app, const std::vector<std::string>& discs, long long frames,
 		const std::vector<std::string>& outs, const std::string& endStatePath, long long saveFrame,
@@ -235,7 +235,7 @@ namespace app
 			if(!endStates.is_open()) { std::fprintf(stderr, "chevoz: --end-state: can't write %s\n", endStatePath.c_str()); SDL_Quit(); return 1; }
 		}
 		CoreThread core(nullptr);
-		// --data (#264): that folder's settings.ini and backup memories, as the window uses its own.
+		// --data (#91): that folder's settings.ini and backup memories, as the window uses its own.
 		if(!app.settings.folder().empty()) configureCore(app, core);
 		if(saveFrame > 0) core.saveAtFrame(saveFrame, savePath);
 		if(!loadPath.empty()) core.loadBeforeStart(loadPath);
@@ -262,15 +262,15 @@ namespace app
 		std::string hashes;
 		long long frames = 0;
 		std::string padScript;
-		std::string loadState;   // the window's first run starts from it (#366)
-		bool rateLog = false;    // --rate-log (#366)
-		long long loseGpuAt = 0; // --lose-gpu (#887): the interface frame the device is removed in; 0, never
+		std::string loadState;   // the window's first run starts from it (#143)
+		bool rateLog = false;    // --rate-log (#143)
+		long long loseGpuAt = 0; // --lose-gpu (#293): the interface frame the device is removed in; 0, never
 		std::string loseGpuWhen; // --lose-gpu's start, draw or late
-		std::string gpuAdapter;  // --gpu-adapter (#887): auto, hardware or warp over the setting; empty, the setting's
+		std::string gpuAdapter;  // --gpu-adapter (#293): auto, hardware or warp over the setting; empty, the setting's
 	};
 
 #if CHEVOZ_DEV_LAYER
-	// --lose-gpu's probe (#887): the device removed at the point of the frame `when` names.
+	// --lose-gpu's probe (#293): the device removed at the point of the frame `when` names.
 	static void loseGpuProbe(const Options& options, GpuWatch& watch, uint64_t uiFrame, const char* when)
 	{
 		if(options.loseGpuAt <= 0 || uiFrame != (uint64_t)options.loseGpuAt || options.loseGpuWhen != when) return;
@@ -280,21 +280,21 @@ namespace app
 	}
 #endif
 
-	// The game being played from the gallery: its key, for the time played and its last frame (#263).
+	// The game being played from the gallery: its key, for the time played and its last frame (#90).
 	struct Playing
 	{
 		std::string key;
 		std::string framePicture;
 		double seconds = 0.0;
 		bool active = false;
-		// The no-picture notice (#332): the frames seen since power-on and whether one of them had a picture.
+		// The no-picture notice (#130): the frames seen since power-on and whether one of them had a picture.
 		uint64_t lastOrder = 0;      // Frame::order of the last frame counted
 		int64_t framesSeen = 0;
 		bool pictureSeen = false;
 		bool noPictureSaid = false;
 	};
 
-	// Ten seconds of one-colour frames since power-on say the BIOS drew nothing (#332): every dump the emulator
+	// Ten seconds of one-colour frames since power-on say the BIOS drew nothing (#130): every dump the emulator
 	// was measured with shows its logo within 300 frames (1.01 (J) with Virtua Fighter 2 (J): the logo at frame
 	// 300, 30-11-2026), and a game's own black (a fade) comes after a picture. Sebas's 1.003 (J) run showed black
 	// for 20 s with no word from the window (30-11-2026).
@@ -313,7 +313,7 @@ namespace app
 	}
 
 #if CHEVOZ_DEV_LAYER
-	// A virtual pad for #263's measurements: SDL's virtual joystick, typed as a gamepad so SDL maps it, plays a
+	// A virtual pad for #90's measurements: SDL's virtual joystick, typed as a gamepad so SDL maps it, plays a
 	// script's lines. The gallery is then driven as a pad drives it (ImGui reads it through SDL), with no mouse
 	// and no keyboard. One line each, # starts a comment:
 	//   wait <frames>         wait-scan            press <a|b|x|y|start|back|up|down|left|right|lb|rb|guide>
@@ -323,7 +323,7 @@ namespace app
 	//   mouse <x> <y>         click                dclick                  (design points, times the display scale)
 	//   minimise              (the window; nothing after it runs: a minimised window's script waits)
 	//   open <disc>           (the open dialog's answer, as File > Open disc gives it: the disc powers the machine on,
-	//                         the game going closed first, #332)
+	//                         the game going closed first, #130)
 	//   wait-game <frames>    (until the game going has run that many frames of its own)
 	//   expect selected <text>   expect running|settings|keyboard <0|1>   expect tab <n>   expect notice <text>
 	// "focus" matches the focused card's title, any case; "favourite" a disc's title marked favourite; "opened" and
@@ -410,7 +410,7 @@ namespace app
 				std::to_string((int)ImGui::GetIO().DisplaySize.x) + "x" + std::to_string((int)ImGui::GetIO().DisplaySize.y) + " font=" + std::to_string(ImGui::GetFontSize());
 			if(verb == "wait") wait = std::max(0, std::atoi(what.c_str()));
 			else if(verb == "wait-scan") waitScan = true;
-			else if(verb == "dismiss") app.notice.clear();   // the notice's X, so the next notice is the one expected (#332)
+			else if(verb == "dismiss") app.notice.clear();   // the notice's X, so the next notice is the one expected (#130)
 			else if(verb == "press")
 			{
 				const int button = buttonOf(what);
@@ -531,7 +531,7 @@ namespace app
 				{ "up", SDL_GAMEPAD_BUTTON_DPAD_UP }, { "down", SDL_GAMEPAD_BUTTON_DPAD_DOWN },
 				{ "left", SDL_GAMEPAD_BUTTON_DPAD_LEFT }, { "right", SDL_GAMEPAD_BUTTON_DPAD_RIGHT },
 				{ "lb", SDL_GAMEPAD_BUTTON_LEFT_SHOULDER }, { "rb", SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER },
-				{ "guide", SDL_GAMEPAD_BUTTON_GUIDE } };   // Home: the pause guide over a game (#263, #332)
+				{ "guide", SDL_GAMEPAD_BUTTON_GUIDE } };   // Home: the pause guide over a game (#90, #130)
 			for(const auto& b : BUTTONS) if(name == b.name) return b.button;
 			return -1;
 		}
@@ -573,7 +573,7 @@ namespace app
 	}
 
 	// The play that ends: its time and its day go to the library, and its last frame becomes the game's picture
-	// until the user gives one (#263: "the last screen played").
+	// until the user gives one (#90: "the last screen played").
 	static void endPlay(Playing& playing, Library& library, Pictures* pictures, const Frame& frame)
 	{
 		if(!playing.active) return;
@@ -602,7 +602,7 @@ namespace app
 		app.slotsStale = true;
 	}
 
-	// Powers the machine on with `disc`, from the state a fresh process starts from (machine::build, #332): the one
+	// Powers the machine on with `disc`, from the state a fresh process starts from (machine::build, #130): the one
 	// way the window starts a game, closing the one going first. The disc's own settings apply from its mount
 	// (configureCore). `frames` > 0 caps the run and keeps its frame hashes (a gallery-started run hashed as the
 	// command line's).
@@ -628,7 +628,7 @@ namespace app
 		playing.lastOrder = frame.order;   // the frame kept from the last run isn't this one's
 		for(const Disc& d : library.discs())
 			if(d.path == disc) { playing.key = d.key(); playing.framePicture = d.framePicture; playing.active = true; }
-		// The region notice (#332): when the disc isn't for the console's area, said now, before the BIOS's black.
+		// The region notice (#130): when the disc isn't for the console's area, said now, before the BIOS's black.
 		// The game's own Region value applies, as configureCore gave it to the core.
 		if(app.notice.empty())
 			for(const Disc& d : library.discs())
@@ -640,7 +640,7 @@ namespace app
 		return true;
 	}
 
-	// The BIOS the player chose (#264, #57): refused unless it is a Saturn BIOS; one chosen in the menu is remembered
+	// The BIOS the player chose (#91, cheviman/saturn-recomp#5): refused unless it is a Saturn BIOS; one chosen in the menu is remembered
 	// in the settings, one given with --bios is this run's.
 	static void chooseBios(App& app, const std::string& path, bool remember)
 	{
@@ -657,7 +657,7 @@ namespace app
 		app.biosNote = check.note;
 		app.biosName = check.verdict == BiosVerdict::KNOWN ? check.name + " (a dump the emulator was measured with)"
 			: check.name + " (a Saturn BIOS, not one the emulator was measured with)";
-		// A dump games don't boot on says so the moment it is chosen (#332: Sebas chose 1.003 (J) by its file name,
+		// A dump games don't boot on says so the moment it is chosen (#130: Sebas chose 1.003 (J) by its file name,
 		// "Sega Saturn BIOS (Oct 12, 1994)", and every game stayed black with no word from the window, 30-11-2026).
 		if(!check.note.empty()) app.notice = check.name + ": " + check.note;
 		if(!remember) return;
@@ -681,7 +681,7 @@ namespace app
 		return SDL_OpenAudioDevice(chosen, &spec);
 	}
 
-	// SDL's own messages go to the log file as well (#264): a GPU or audio failure is in the bug report.
+	// SDL's own messages go to the log file as well (#91): a GPU or audio failure is in the bug report.
 	static void SDLCALL logSdl(void* userdata, int category, SDL_LogPriority priority, const char* message)
 	{
 		(void)category;
@@ -699,8 +699,8 @@ namespace app
 	static int runWindow(App& app, const Options& options)
 	{
 		if(!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) { std::fprintf(stderr, "chevoz: SDL_Init: %s\n", SDL_GetError()); return 1; }
-		// Audio on its own (#866): on a Linux without ALSA's library SDL's audio can't start ("Failed loading
-		// libasound.so.2", #740's clean run), and asked together with the video it took the window down. Without it
+		// Audio on its own (cheviman/saturn-fullset#866): on a Linux without ALSA's library SDL's audio can't start ("Failed loading
+		// libasound.so.2", cheviman/saturn-fullset#740's clean run), and asked together with the video it took the window down. Without it
 		// the window runs without sound, as when the library loads and no device answers.
 		std::string audioError;
 		if(!SDL_InitSubSystem(SDL_INIT_AUDIO))
@@ -708,7 +708,7 @@ namespace app
 			audioError = SDL_GetError();
 			std::fprintf(stderr, "chevoz: no audio: %s\n", audioError.c_str());
 		}
-		// The data folder (#264): the settings, the log, the save states, the backup memories and the library's files.
+		// The data folder (#91): the settings, the log, the save states, the backup memories and the library's files.
 		std::string dataFolder = options.data;
 		if(!dataFolder.empty())
 		{
@@ -740,7 +740,7 @@ namespace app
 		// The interface's own scale: Dear ImGui draws a font at a whole number of pixels, so the design's 14 points at
 		// a content scale of 1.25 are 18 pixels, not 17.5, and every size follows the font (k = font / 14 in the
 		// ui_*.cpp files). The window is sized by that scale, or the design's 1280 points don't fit in it: the gallery
-		// showed four columns of its five (seen 30-11-2026, #349).
+		// showed four columns of its five (seen 30-11-2026, #137).
 		const float uiScale = (float)(int)(theme::FONT_SIZE * scale + 0.5f) / theme::FONT_SIZE;
 		SDL_Window* window = SDL_CreateWindow("chevoz", (int)(WINDOW_WIDTH * uiScale + 0.5f), (int)(WINDOW_HEIGHT * uiScale + 0.5f),
 			SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN | SDL_WINDOW_HIGH_PIXEL_DENSITY);
@@ -750,7 +750,7 @@ namespace app
 		// The backend the player chose (Settings, Video), or SDL's choice when it has none or it can't be made.
 		const SDL_GPUShaderFormat formats = SDL_GPU_SHADERFORMAT_SPIRV | SDL_GPU_SHADERFORMAT_DXIL
 			| SDL_GPU_SHADERFORMAT_MSL | SDL_GPU_SHADERFORMAT_METALLIB;
-		// Direct3D 12's adapter (#887): the command line's, or Settings > Video's. WARP is Direct3D 12's, so it takes
+		// Direct3D 12's adapter (#293): the command line's, or Settings > Video's. WARP is Direct3D 12's, so it takes
 		// that backend whatever the backend setting says; elsewhere than Windows there is no WARP and no fallback.
 		const std::string adapterChoice = options.gpuAdapter.empty() ? app.present.gpuAdapter : options.gpuAdapter;
 #ifdef _WIN32
@@ -781,7 +781,7 @@ namespace app
 			std::fprintf(stderr, "chevoz: no GPU device: %s\n", SDL_GetError());
 			return EXIT_GPU_FAILED;
 		}
-		// The device-lost question (#887), where it can be asked: Direct3D 12. Elsewhere the loss is seen when an SDL call
+		// The device-lost question (#293), where it can be asked: Direct3D 12. Elsewhere the loss is seen when an SDL call
 		// fails.
 		GpuWatch watch;
 		std::string watchWhy;
@@ -796,7 +796,7 @@ namespace app
 		spec.format = SDL_AUDIO_F32;
 		spec.channels = AUDIO_CHANNELS;
 		spec.freq = AUDIO_RATE;
-		// The stream the core writes to, bound to the device the player chose (#264: a device change rebinds it).
+		// The stream the core writes to, bound to the device the player chose (#91: a device change rebinds it).
 		SDL_AudioStream* sound = audioError.empty() ? SDL_CreateAudioStream(&spec, &spec) : nullptr;
 		AudioSettings audioNow = app.audio;
 		SDL_AudioDeviceID playback = sound ? openPlayback(app.audio.device, spec) : 0;
@@ -812,7 +812,7 @@ namespace app
 		ImGui::CreateContext();
 		ImGuiIO& io = ImGui::GetIO();
 		io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad | ImGuiConfigFlags_DockingEnable;
-		io.IniFilename = nullptr;   // the settings file is #264's
+		io.IniFilename = nullptr;   // the settings file is #91's
 		theme::apply(scale);
 		app.fonts = theme::loadFonts(scale);
 		ImGui_ImplSDL3_InitForSDLGPU(window);
@@ -837,7 +837,7 @@ namespace app
 			bool aspectLocked = false;
 			int galleryW = 0, galleryH = 0;   // the window's size before a game narrowed it to 4:3
 
-			// The library (#263): its folders from the settings, or the command line's for this run and the next.
+			// The library (#90): its folders from the settings, or the command line's for this run and the next.
 			Library library(dataFolder.empty() ? std::string() : dataFolder + "/");
 			Covers covers(library);
 			app.library = &library;
@@ -871,10 +871,10 @@ namespace app
 
 			bool done = false;
 			const char* endedBy = "a quit asked for (the menu, the script or the hash run's end)";
-			// The GPU device lost (#887), and why: SDL's error or the removal reason the device gives.
+			// The GPU device lost (#293), and why: SDL's error or the removal reason the device gives.
 			bool gpuLost = false;
 			std::string gpuError;
-			// Until the window's first frame is done on the GPU (#887): a device lost by then is replaced by one on
+			// Until the window's first frame is done on the GPU (#293): a device lost by then is replaced by one on
 			// Direct3D 12's software adapter (WARP), when the adapter setting allows it. Windows Sandbox's
 			// paravirtualized GPU is lost there: "Could not create buffer! 0x887A0006" (DXGI_ERROR_DEVICE_HUNG) at the
 			// first frame, seen with the diag build of 18-12-2026. A device lost later ends the window as before.
@@ -916,7 +916,7 @@ namespace app
 				// one goes with the swapchain it keeps.
 				//? One run of this path with a game (tiles, --lose-gpu 1:draw, 1500 frames, 18-12-2026) stayed at the
 				//? game's frame 0 for 12 minutes, the window answering; killed before its stacks were taken. Not seen
-				//? again in 42 runs: 22 that day, then 0 of 20 with that run's exact command line (#887).
+				//? again in 42 runs: 22 that day, then 0 of 20 with that run's exact command line (#293).
 				if(!SDL_ClaimWindowForGPUDevice(device, window))
 				{
 					const std::string refused = SDL_GetError();
@@ -964,7 +964,7 @@ namespace app
 					// SDL's quit after the window's close request is the window closing; alone, a signal (SIGINT, SIGTERM).
 					if(event.type == SDL_EVENT_QUIT) { done = true; if(std::strcmp(endedBy, "the window closed") != 0) endedBy = "SDL's quit event (a signal, or the system)"; }
 					if(event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED && event.window.windowID == SDL_GetWindowID(window)) { done = true; endedBy = "the window closed"; }
-					// The first two gamepads are ports 1 and 2 (#264), each read through its own device's map.
+					// The first two gamepads are ports 1 and 2 (#91), each read through its own device's map.
 					if(event.type == SDL_EVENT_GAMEPAD_ADDED)
 						for(int port = 0; port < PAD_PORTS; port++)
 							if(!app.pads[port])
@@ -986,7 +986,7 @@ namespace app
 								app.padStates[port] = PadPortState{};
 								if(app.controllersPort == port) app.padCapture = -1;
 							}
-					// The Controllers section waits for a press (#264): the next button, or an axis pushed past its threshold,
+					// The Controllers section waits for a press (#91): the next button, or an axis pushed past its threshold,
 					// of the port's pad is the Saturn button's new binding; Back cancels.
 					SDL_Gamepad* capturing = app.padCapture >= 0 ? app.pads[app.controllersPort] : nullptr;
 					if(capturing && (event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || event.type == SDL_EVENT_GAMEPAD_AXIS_MOTION)
@@ -1000,7 +1000,7 @@ namespace app
 							bound.axis = event.gaxis.axis;
 							bound.sign = event.gaxis.value > 0 ? 1 : -1;
 						}
-						// The wheel takes only an axis: a button other than Back leaves it waiting (#684).
+						// The wheel takes only an axis: a button other than Back leaves it waiting (#260).
 						if(app.padCapture == PB_WHEEL && bound.button >= 0 && bound.button != SDL_GAMEPAD_BUTTON_BACK) bound.button = -1;
 						if(bound.button == SDL_GAMEPAD_BUTTON_BACK) app.padCapture = -1;
 						else if(bound.button >= 0 || bound.axis >= 0)
@@ -1032,7 +1032,7 @@ namespace app
 							if(key == SDLK_SPACE && core.started()) core.setPaused(!core.paused());
 							else if(key == SDLK_F10 && core.started() && core.paused()) core.stepFrame();
 							else if(key == SDLK_O && ctrl) app.requests.openDisc = true;
-							// Quick save and quick load (#264), as other emulators put them on F2 and F4.
+							// Quick save and quick load (#91), as other emulators put them on F2 and F4.
 							else if(key == SDLK_F2 && core.started() && !core.stateBusy())
 								core.saveState(stateSlotPath(app.settings.folder(), core.discProduct(), STATE_SLOT_QUICK), STATE_SLOT_QUICK);
 							else if(key == SDLK_F4 && core.started() && !core.stateBusy())
@@ -1062,7 +1062,7 @@ namespace app
 
 				// The pads go to the game only while nothing of the interface takes them, and not the press that started
 				// the game: it is held off until every button is let go. Port 1 reads the keyboard when it has no pad;
-				// port 2 only a pad, and is empty without one. Each port is the kind its device's settings choose (#684);
+				// port 2 only a pad, and is empty without one. Each port is the kind its device's settings choose (#260);
 				// held off, it stays plugged in with nothing pressed.
 				PadBytes pads[PAD_PORTS];
 				bool released = true;
@@ -1107,7 +1107,7 @@ namespace app
 					wanted.clear();
 				}
 				if(playing.active && core.started() && !core.paused() && !core.finished()) playing.seconds += elapsed;
-				// The no-picture notice (#332): NO_PICTURE_FRAMES frames since power-on, every one of one colour. The
+				// The no-picture notice (#130): NO_PICTURE_FRAMES frames since power-on, every one of one colour. The
 				// check ends at the first frame with a picture, so the frame is scanned only while the screen is
 				// black. The region notice, when it is up, already says why the screen is black.
 				if(core.started() && !playing.pictureSeen && frame.order != playing.lastOrder)
@@ -1122,7 +1122,7 @@ namespace app
 					}
 				}
 				if(!core.failure().empty() && app.notice.empty()) app.notice = core.failure();
-				// The starting state (#332): from Play until the first frame with a picture the screen is the BIOS's
+				// The starting state (#130): from Play until the first frame with a picture the screen is the BIOS's
 				// black, and nothing said the game was coming (Sebas, 30-11-2026: "no sabés si se colgó o no"). The user
 				// layer draws it over the black; the pause guide and a finished run have the screen for themselves.
 				app.starting = core.started() && !core.finished() && !playing.pictureSeen;
@@ -1271,7 +1271,7 @@ namespace app
 #if CHEVOZ_DEV_LAYER
 				loseGpuProbe(options, watch, uiFrame, "start");
 #endif
-				// A lost device (#887). SDL 3.4.20 draws on with what it could not make: its uniform push and blit
+				// A lost device (#293). SDL 3.4.20 draws on with what it could not make: its uniform push and blit
 				// dereference the uniform buffer its pool could not create (D3D12_INTERNAL_PushUniformData: the Sandbox's
 				// crash at the first present), and Dear ImGui's SDL_GPU backend copies into a transfer buffer it could
 				// not create (ImGui_ImplSDLGPU3_UpdateTexture). SDL won't change that: a lost device "is not intended to
@@ -1321,7 +1321,7 @@ namespace app
 						loseGpuProbe(options, watch, uiFrame, "late");
 #endif
 						// The frame first, under the interface. The GPU only scales the frame the machine composed: the
-						// frame hash is taken before it (docs/decisions.md, #261). In a game the bar floats over the
+						// frame hash is taken before it (docs/decisions.md, #88). In a game the bar floats over the
 						// picture, so nothing is kept for it at the top.
 						const int top = (app.menuBarVisible && !core.started() && !app.galleryShown) ? (int)(ImGui::GetFrameHeight() * draw->FramebufferScale.y) : 0;
 						presenter.draw(cmd, swapchain, (int)width, (int)height, top, app.present, fcolor(theme::BG));
@@ -1336,7 +1336,7 @@ namespace app
 					}
 					// Submitted even when the device was found lost: a command buffer with a swapchain texture can't be
 					// cancelled (SDL_gpu.h, SDL_CancelGPUCommandBuffer).
-					// The first frame's submit is waited for (#887): a device lost by its end is still "at the start".
+					// The first frame's submit is waited for (#293): a device lost by its end is still "at the start".
 					SDL_GPUFence* fence = nullptr;
 					const bool submitted = firstFramePending ? (fence = SDL_SubmitGPUCommandBufferAndAcquireFence(cmd)) != nullptr
 						: SDL_SubmitGPUCommandBuffer(cmd);
@@ -1376,7 +1376,7 @@ namespace app
 
 			core.stop();
 			endPlay(playing, library, &pictures, frame);
-			if(device) SDL_WaitForGPUIdle(device);   // none when the software device couldn't be made (#887)
+			if(device) SDL_WaitForGPUIdle(device);   // none when the software device couldn't be made (#293)
 			thumbs.clear();
 			app.thumbs = nullptr;
 			for(SDL_Gamepad*& pad : app.pads) if(pad) { SDL_CloseGamepad(pad); pad = nullptr; }
@@ -1398,7 +1398,7 @@ namespace app
 		if(playback) SDL_CloseAudioDevice(playback);
 
 		ImGui_ImplSDL3_Shutdown();
-		// Not up when a lost device's replacement couldn't take the window (#887, moveToWarp).
+		// Not up when a lost device's replacement couldn't take the window (#293, moveToWarp).
 		if(ImGui::GetIO().BackendRendererUserData) ImGui_ImplSDLGPU3_Shutdown();
 		ImGui::DestroyContext();
 		if(sound) SDL_DestroyAudioStream(sound);
@@ -1469,7 +1469,7 @@ int main(int argc, char** argv)
 	{
 		if(hashes.empty() || options.frames <= 0) { usage(argv[0]); return 2; }
 		// With discs, no window, a --frame-hashes each. Without one, the game the gallery starts is the one hashed
-		// (#263): one --frame-hashes and no --end-state or state.
+		// (#90): one --frame-hashes and no --end-state or state.
 		if(!discs.empty())
 		{
 			if(hashes.size() != discs.size() || app.biosPath.empty()) { usage(argv[0]); return 2; }

@@ -1,6 +1,6 @@
 /**
  *    Name:         library.cpp
- *    Description:  chevoz's game library (#263) on discs made here, whose answers are known because this file wrote
+ *    Description:  chevoz's game library (#90) on discs made here, whose answers are known because this file wrote
  *                  them: a cue of raw 2352-byte sectors with an audio track, a 2048-byte .iso, a program .bin and a
  *                  lone IP.BIN that are not discs (no ISO 9660 volume after the header), the user's pictures beside a
  *                  disc and in a covers folder. A second Library on the same data folder must open no disc file, and
@@ -9,7 +9,7 @@
  *                  CdReader::parseHeader's, the reader the run uses).
  *    Version:      0.3.0
  *    Created:      29-11-2026
- *    Modified:     16-12-2026 (0.3.0: folders linked into the library, a link to an ancestor and a folder reached by two links, #831)
+ *    Modified:     16-12-2026 (0.3.0: folders linked into the library, a link to an ancestor and a folder reached by two links, #282)
  *    Author:       Sebastian Toyos
  */
 #include "app/library.h"
@@ -168,7 +168,7 @@ int main(int argc, char** argv)
 		check(discs.empty(), "a cue's FILE outside its folder is not followed");
 	}
 	{
-		// What the gallery lists is what a run mounts (#263): several loose images in one folder beside a cue's tracks.
+		// What the gallery lists is what a run mounts (#90): several loose images in one folder beside a cue's tracks.
 		// The loader took the folder's first cue or image whatever image it was given, so a game started another one.
 		const fs::path mixed = work / "games3";
 		write(mixed / "Alpha (Track 01).bin", image(header("T-0001G", "ALPHA"), SECTOR_RAW, true));
@@ -206,7 +206,7 @@ int main(int argc, char** argv)
 		check(mounted((mixed / "gone.iso").string()).rfind("error: ", 0) == 0, "an image that isn't there is an error, not another disc");
 	}
 	{
-		// Links (#831): the user's games linked into a library folder, as #817's run on macOS did. A folder linked into
+		// Links (#282): the user's games linked into a library folder, as #279's run on macOS did. A folder linked into
 		// the root is walked; a link to the root itself (an ancestor) ends there; a second link to the same folder adds
 		// nothing. Without the right to make a link (Windows without developer mode), the case says so and isn't run.
 		const fs::path store = work / "store" / "game";

@@ -1,7 +1,7 @@
 /**
  *    Name:         program.h
  *    Description:  A program just built (an ELF, or a bare binary and its load address) as the disc folder that boots
- *                  it (#448): the debugging core's load takes one besides a disc. Nothing is skipped: the BIOS reads
+ *                  it (#165): the debugging core's load takes one besides a disc. Nothing is skipped: the BIOS reads
  *                  the IP.BIN and the program off that disc, as it reads any other, and the IP.BIN's loader jumps to
  *                  the 1st read address.
  *    Version:      0.1.0

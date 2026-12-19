@@ -1,6 +1,6 @@
 /*
  *    Name:         target.ld
- *    Description:  Links tests/debug/gdb/target.c as a boot ROM (#688): the vectors and the code at address 0, where
+ *    Description:  Links tests/debug/gdb/target.c as a boot ROM (cheviman/saturn-fullset#688): the vectors and the code at address 0, where
  *                  the SH-2s fetch their reset vector (SH7604 hardware manual, table 4.4); its data in work RAM high
  *                  (SCU User's Manual, Figure 1.3, p. 4), the initialised part's image in ROM after the code.
  *    Version:      0.1.0

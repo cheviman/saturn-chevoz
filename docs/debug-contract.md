@@ -1,4 +1,4 @@
-# The debugging contract (draft, #6)
+# The debugging contract (draft, #2)
 
 What the native emulator's core exposes to everything that drives it: the window, the command line,
 the MCP, the gdb stub, the VS Code extension and, one day, the real console through the link. **It is
@@ -31,7 +31,7 @@ saturn [options] <disc.cue | disc.iso | program.elf | program.bin>
 |---|---|
 | `--bios <file \| region>` | BIOS file, or the region to pick it (`us`, `eu`, `jp`); default: the disc's region |
 | `--region <us\|eu\|jp>` | console region (also PAL or NTSC) |
-| `--cart <none\|ram1m\|ram4m\|backup\|rom:file\|ours>` | cartridge; `ours` is our emulated cartridge (#51) |
+| `--cart <none\|ram1m\|ram4m\|backup\|rom:file\|ours>` | cartridge; `ours` is our emulated cartridge (#9) |
 | `--frames <n>` | run n frames and exit (with `--headless`) |
 | `--headless` | no window, no audio device; for CI, tests and the MCP |
 | `--paused` | start frozen at the first instruction |
@@ -81,8 +81,8 @@ An alert is a condition on the hardware, not on an address. Each one can be off,
 
 | alert | condition |
 |---|---|
-| `illegal-opcode` | an SH-2 or the 68k executes an undefined instruction (htmlsaturn halts the CPU; the native SH-2 takes vector 4 or 6, as the console does, #72) |
-| `address-error` | an access of the SH7604 manual's table 4.6 (a misaligned word or long, a byte or long in the wrong half of the on-chip modules, an odd fetch...), or an access to a reserved area; the native SH-2 takes vector 9 or 10 (#72) |
+| `illegal-opcode` | an SH-2 or the 68k executes an undefined instruction (htmlsaturn halts the CPU; the native SH-2 takes vector 4 or 6, as the console does, #16) |
+| `address-error` | an access of the SH7604 manual's table 4.6 (a misaligned word or long, a byte or long in the wrong half of the on-chip modules, an odd fetch...), or an access to a reserved area; the native SH-2 takes vector 9 or 10 (#16) |
 | `vdp1-bad-command` | a VDP1 command of an undefined type, or a command list that loops (the guard counter trips) |
 | `vdp2-bad-pattern` | an illegal VRAM access pattern in the cycle pattern registers |
 | `vram-out-of-range` | a plane, character, coefficient table, line or back screen address that falls outside VRAM |
@@ -93,7 +93,7 @@ An alert is a condition on the hardware, not on an address. Each one can be off,
 | `cd-command-overlap` | a CD command issued while the previous one is still pending (the handshake broken) |
 | `watchdog-reset` | the SH-2 watchdog overflows with reset enabled |
 
-The native SH-2 has the core side of the first two (#72): `Sh2::alertIllegal` and `Sh2::alertAddressError`,
+The native SH-2 has the core side of the first two (#16): `Sh2::alertIllegal` and `Sh2::alertAddressError`,
 each `Off`, `Log` (the dump on stderr, then the exception; the default) or `Stop` (the dump, and the CPU
 halts instead of taking the exception). Off and Log leave the machine as the console leaves it.
 
@@ -139,7 +139,7 @@ against a recorded run, which the emulator says).
 | **SMPC** | command and status registers, IREG and OREG, the real-time clock, the peripherals as last read |
 | **SCSP and 68k** | the 32 slots with their parameters and envelope state, the DSP's program and memory, timers and interrupts, sound RAM **W**; the 68k's registers **W**, PC, SR |
 | **CD block** | CR1-CR4, HIRQ and its mask, the drive state (position, phase, seek), the sector buffers, partitions and filters, the TOC, the last commands with their timing |
-| **Cartridge** | its type, its registers; ours, its full state (#51) |
+| **Cartridge** | its type, its registers; ours, its full state (#9) |
 
 **Disassembly** of each processor around the PC, with symbols from the ELF and the PC-relative
 literals already resolved (`diag/disassemble.mjs` does it today).
@@ -182,40 +182,40 @@ None of them changes the emulated state: they act on how the frame is composed f
 | window | everything, with the panels |
 | `--user` | run, pause, save states, screenshots |
 | command line and `--script` | everything, as text commands |
-| MCP (#11) | everything, plus filing what is missing as an issue |
+| MCP (#7) | everything, plus filing what is missing as an issue |
 | gdb remote (`--gdb`) | execution control, breakpoints and memory on the SH-2s, so any gdb client (VS Code included) debugs the C source |
-| VS Code extension (#45) | the panels inside the editor |
-| a model (#12) | the alerts' context, read only |
+| VS Code extension (cheviman/saturn-fullset#45) | the panels inside the editor |
+| a model (#8) | the alerts' context, read only |
 | the real console, over the link | the subset the console can answer (memory, registers through a stub, breakpoints by trap) with the same calls |
 
 ### The MCP's tools (`chevoz_headless --mcp`)
 
 - **`read_memory` gives what a program's read gives** at that point, registers computed at the read included, and
-  leaves the machine as it was: what such a read would consume or clear stays (#449). The SH-2s' cache arrays and
+  leaves the machine as it was: what such a read would consume or clear stays (#166). The SH-2s' cache arrays and
   on-chip modules are each CPU's own, chosen by `cpu`. A register with no read free of effects is refused with the
   reason.
-- **`load` takes a program just built** besides a disc (#448): an ELF, or a bare binary with its `address`. It is put
+- **`load` takes a program just built** besides a disc (#165): an ELF, or a bare binary with its `address`. It is put
   on a disc of its own (the SDK's `<name>.cd` beside it with its 1st-read file replaced, or an IP.BIN and the
   program), and the BIOS boots it as any disc: nothing of the boot is skipped.
-- **`propose_issue` writes what is missing** (#11): a title, a milestone, what was needed, where it came up and its
+- **`propose_issue` writes what is missing** (#7): a title, a milestone, what was needed, where it came up and its
   Done when, in a new folder with the evidence of the moment (both SH-2s' registers and last PCs, a screenshot, the
   memory ranges asked for). With `file`, and only in a server started with `--gh <full path of gh> --gh-repo <owner/name>`,
   it files it with GitHub's CLI; gh attaches no files, so the body carries the text evidence and the folder keeps the
   binaries.
-- **`step` runs one instruction of a processor or one line** besides a frame (#447): `what` is `frame`, `line`,
+- **`step` runs one instruction of a processor or one line** besides a frame (#164): `what` is `frame`, `line`,
   `master`, `slave`, `m68k` or `scu-dsp`. A stop inside a frame (a step, a breakpoint, a watchpoint) holds the frame
   there: every tool reads the machine at that point, and the next `run` or `step` goes on from it. `status` gives the
   last stop. `save_state` and `screenshot` are refused inside a held frame; `run 1` ends it.
-- **`add_breakpoint`, `add_watchpoint`, `remove_point`, `list_points`** (#447): an execution breakpoint per processor;
+- **`add_breakpoint`, `add_watchpoint`, `remove_point`, `list_points`** (#164): an execution breakpoint per processor;
   a watchpoint on an SH-2's data accesses (read, write or both) over an address range, on either SH-2 or both. An
   SH-2's cached and cache-through addresses are one. Set and never hit, they change nothing in the run.
-- **`registers` and `write_register` serve the 68000 and the SCU DSP too** (#447), each in a fixed order
+- **`registers` and `write_register` serve the 68000 and the SCU DSP too** (#164), each in a fixed order
   (`debug::registerLayout`): gdb's for the SH-2 and the 68000.
-- **`input`** sets a controller on an SMPC port, now or before a given frame (#447); **`save_state` and `load_state`**
-  are the window's save states, in files (#447); `save_state` writes only a new file ending in `.state`, as
+- **`input`** sets a controller on an SMPC port, now or before a given frame (#164); **`save_state` and `load_state`**
+  are the window's save states, in files (#164); `save_state` writes only a new file ending in `.state`, as
   `screenshot` writes only a new `.png`.
 - **`step_back`** goes back one frame (to the start of the frame held, or of the frame before) or undoes one
-  processor's last instruction, standing where a step that ran it started (#10). **`history`** sets the states it
+  processor's last instruction, standing where a step that ran it started (#6). **`history`** sets the states it
   needs: one every `interval` frames at a frame's start, `keep` of them, deflated; the server starts with 60 and 32.
   The machine is never run backwards: the nearest state at or before the point is loaded and the frames run forward
   to it, with the scheduled inputs; each processor's instructions are counted from its frame's start in every run
@@ -223,7 +223,7 @@ None of them changes the emulated state: they act on how the frame is composed f
   begins the history again. **`run`** with `hashes` gives each frame's picture hash (`--frame-hashes`' number) and the
   whole state's.
 
-### The gdb stub (`chevoz_headless --gdb <port>`, #688)
+### The gdb stub (`chevoz_headless --gdb <port>`, cheviman/saturn-fullset#688)
 
 - **The program is loaded and held before its first frame**; it runs when gdb says `continue`. Only 127.0.0.1 listens
   unless `--host` names another address: whoever connects reads and writes the machine. One client; `kill` or

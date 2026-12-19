@@ -1,6 +1,6 @@
 /**
  *    Name:         icons.h
- *    Description:  The Font Awesome 7 Free glyphs chevoz's interface uses, as UTF-8 strings for Dear ImGui (#261).
+ *    Description:  The Font Awesome 7 Free glyphs chevoz's interface uses, as UTF-8 strings for Dear ImGui (#88).
  *    Version:      0.1.1
  *    Created:      29-11-2026
  *    Modified:     14-12-2026
@@ -22,7 +22,7 @@
 #define ICON_FLOPPY_DISK              "\xef\x83\x87"   // U+F0C7 fa-floppy-disk
 #define ICON_FOLDER_OPEN              "\xef\x81\xbc"   // U+F07C fa-folder-open
 // fa-desktop, not fa-display (U+E163): Inter has a glyph of its own at U+E163, and a merged font never replaces
-// a glyph the first font has, so Video's icon came out as Inter's small mark (seen 30-11-2026, #349). Every icon
+// a glyph the first font has, so Video's icon came out as Inter's small mark (seen 30-11-2026, #137). Every icon
 // is at U+F000 or above, where Inter has nothing (ICON_RANGE_FIRST).
 #define ICON_DISPLAY                  "\xef\x8e\x90"   // U+F390 fa-desktop
 #define ICON_VOLUME_HIGH              "\xef\x80\xa8"   // U+F028 fa-volume-high

@@ -1,6 +1,6 @@
 /**
  *    Name:         peripherals.cpp
- *    Description:  The SMPC's peripheral ports (#74): each controller's INTBACK bytes on port 1, on port 2 and
+ *    Description:  The SMPC's peripheral ports (#18): each controller's INTBACK bytes on port 1, on port 2 and
  *                  through a SATURN 6P multitap, the batches of OREG0-31 with PDL and NPE, the 0-byte port mode,
  *                  and the Stunner's lines in SH-2 direct mode and its H/V latch. The expected bytes are written
  *                  from ST-169-R1's tables and Sega's peripheral bulletins, not from what the emulator does.
@@ -52,7 +52,7 @@ namespace
 	constexpr uint32_t VDP2_EXTEN_OFFSET = 0x02;
 
 	// hblankIn takes the scheduler's line, counted from VBlank-IN; a Stunner's gunY is the display's line, the V
-	// counter's (#357). On NTSC at 224 lines the display starts 263 - 224 = 39 lines after VBlank-IN.
+	// counter's (#139). On NTSC at 224 lines the display starts 263 - 224 = 39 lines after VBlank-IN.
 	constexpr int32_t DISPLAY_LINES = 224;
 	constexpr int32_t BLANK_LINES = static_cast<int32_t>(saturn::SystemBus::FIELD_LINES_NTSC) - DISPLAY_LINES;
 	constexpr int32_t fieldLineOf(int32_t displayLine) { return displayLine + BLANK_LINES; }
@@ -132,7 +132,7 @@ namespace
 		bus.writeByte(IREG2, IREG2_INTBACK);
 		bus.writeByte(COMREG, COMREG_INTBACK);
 		// the collection begins at V-BLANK-OUT (ST-169-R1 p.17, p.56), and the continues after it are answered at
-		// once (#281)
+		// once (#104)
 		bus.vblankOut();
 
 		while(true)

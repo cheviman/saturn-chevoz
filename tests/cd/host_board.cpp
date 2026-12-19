@@ -1,6 +1,6 @@
 /**
  *    Name:         host_board.cpp
- *    Description:  The CD block's SH-1 board on the native's bus (#465), with host_board.s's test firmware: the host
+ *    Description:  The CD block's SH-1 board on the native's bus (#179), with host_board.s's test firmware: the host
  *                  writes a command at CR1-CR4 and reads the firmware's answer there, HIRQ's flag and the SCU's
  *                  external interrupt 0 follow (with the mask, and not without it: the control), a sector of a test
  *                  image reaches the host through the data port at 0x25818000 by the board's drive, decoder and DMA,
@@ -38,7 +38,7 @@ namespace
 	// SCU IST (SCU User's Manual, 25FE00A4H) and its bit 16, external interrupt 0, the CD block's (_cdUpdateIrq).
 	constexpr uint32_t SCU_IST = 0x25FE00A4;
 	constexpr uint32_t IST_CD = 1u << saturn::SystemBus::SCU_IST_EXTERNAL_FIRST;
-	// What a held block reads (system_bus.h, CD_HELD_READ: the console's FFFF, #280).
+	// What a held block reads (system_bus.h, CD_HELD_READ: the console's FFFF, #103).
 	constexpr uint16_t HELD_READ = 0xFFFF;
 
 	// host_board.s's protocol, named as there.

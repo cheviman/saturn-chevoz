@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # Name:         audio_hash.py
-# Description:  (#105) Hashes the audio of a WAV written by chevoz_headless --audio (format 3, IEEE float, 2ch, 32-bit,
+# Description:  (#21) Hashes the audio of a WAV written by chevoz_headless --audio (format 3, IEEE float, 2ch, 32-bit,
 #               44100 Hz) the way htmlsaturn's diag/audio-hash.mjs does: it drains the ring in blocks of 1024
 #               stereo samples, so it hashes the first BLOCK*floor(N/BLOCK) samples and leaves the rest.
 #               Also supports --silence to find the first non-zero sample and its NTSC frame.

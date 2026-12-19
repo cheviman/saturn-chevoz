@@ -1,6 +1,6 @@
 /**
  *    Name:         json.cpp
- *    Description:  The JSON reader and writer of machine/json.h (#154, #11).
+ *    Description:  The JSON reader and writer of machine/json.h (#36, #7).
  *    Version:      0.1.0
  *    Created:      04-12-2026
  *    Modified:     04-12-2026

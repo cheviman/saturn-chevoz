@@ -10,7 +10,7 @@ uses for it.
 
 **A capture is someone else's measurement.** It moves nothing in the native by itself: where a capture
 and the native disagree, the native changes only after a control of ours (a console probe, or a capture
-of our own) gives the same answer (`docs/decisions.md`, #117's method). Each access below names that
+of our own) gives the same answer (`docs/decisions.md`, #23's method). Each access below names that
 control.
 
 Only the screenshots were read. The repository also holds disassemblies of Sega's firmware; none was
@@ -39,7 +39,7 @@ opened, and nothing here comes from them.
 - **Conversions.** ns = samples x 11.765 (85 MHz) or x 25 (40 MHz); MCLK = samples / 3.166. A
   percentage is the difference over the native's figure.
 - **The native's figures** are `WAIT_AREAS` in `emu/src/system_bus/system_bus.cpp` (hundredths of a
-  cycle, the access state included), measured on our console by `bus_timing` (#117). A **read** figure is
+  cycle, the access state included), measured on our console by `bus_timing` (#23). A **read** figure is
   what the CPU waits; a **write** figure is what the CPU waits for a write with the bus free; a **hold**
   figure is how long the bus stays busy after a write, so the next access waits for it.
 
@@ -49,35 +49,35 @@ The full pulse table is the appendix. The sections below take the accesses one b
 
 | Access | Native | Capture | Verdict | Issue |
 |---|---|---|---|---|
-| CD block register word read (A-bus CS2) | nothing charged | 49.1 samples on the C-bus, 15.5 MCLK | disagree | #475 |
-| CD block data port long read | nothing charged | 81.1 to 84.1 samples, 25.6 to 26.6 MCLK | disagree | #475, #465 |
-| CD block register writes | nothing charged | 11 samples on the C-bus, A-bus strobes 22 to 23 apart | disagree (small) | #475 |
+| CD block register word read (A-bus CS2) | nothing charged | 49.1 samples on the C-bus, 15.5 MCLK | disagree | #186 |
+| CD block data port long read | nothing charged | 81.1 to 84.1 samples, 25.6 to 26.6 MCLK | disagree | #186, #179 |
+| CD block register writes | nothing charged | 11 samples on the C-bus, A-bus strobes 22 to 23 apart | disagree (small) | #186 |
 | Sound RAM read long | 49.43 | 50.6 MCLK | agree (2.4%) | |
 | Sound RAM writes back to back | hold 34.30 | 32.9 to 33.2 MCLK apart | agree (3.6%) | |
-| Sound RAM write with the bus free | 15.24 | 3.5 MCLK on the C-bus | disagree | #482 |
-| SCSP register write word | nothing charged | B-bus 5.7 MCLK, then the SCSP busy 8.5 to 12.0 | disagree | #476 |
-| SCSP register read word | nothing charged | 64.5 MCLK behind a write | disagree | #476 |
+| Sound RAM write with the bus free | 15.24 | 3.5 MCLK on the C-bus | disagree | #193 |
+| SCSP register write word | nothing charged | B-bus 5.7 MCLK, then the SCSP busy 8.5 to 12.0 | disagree | #187 |
+| SCSP register read word | nothing charged | 64.5 MCLK behind a write | disagree | #187 |
 | SMPC register read | 9.32 | 7.5 MCLK on the C-bus | agree | |
-| SCU register write | 1.00 | 3.5 MCLK on the C-bus | disagree (about 1 cycle, unmeasured) | #481 |
+| SCU register write | 1.00 | 3.5 MCLK on the C-bus | disagree (about 1 cycle, unmeasured) | #192 |
 | VDP1 VRAM read long | 46.21 | 46.4 MCLK | agree (0.4%) | |
 | VDP1 VRAM write long / word | hold 12.20 / 11.12 | 11.1 / 10.2 MCLK | agree (10%) | |
-| VDP1 register write word | hold 0 | same B-bus cycle as a VRAM word write | disagree | #481 |
-| VDP2 VRAM read long | 40.97 (display off) | 37.6 MCLK | disagree (8%) | #228 |
-| VDP2 VRAM writes back to back | hold 6.07 | 5.7 to 6.0 MCLK apart, and stalls of 7.9 to 9.2 | agree; stalls not modelled | #228 |
+| VDP1 register write word | hold 0 | same B-bus cycle as a VRAM word write | disagree | #192 |
+| VDP2 VRAM read long | 40.97 (display off) | 37.6 MCLK | disagree (8%) | #76 |
+| VDP2 VRAM writes back to back | hold 6.07 | 5.7 to 6.0 MCLK apart, and stalls of 7.9 to 9.2 | agree; stalls not modelled | #76 |
 | VDP2 VRAM write word | hold 5.37 | about 4.9 MCLK | agree | |
-| VDP2 register write word | hold 0 | 5.0 MCLK apart back to back | disagree | #481 |
+| VDP2 register write word | hold 0 | 5.0 MCLK apart back to back | disagree | #192 |
 | VDP2 register read | 40.59 | 35.1 to 35.4 MCLK | disagree (13.5%; another register) | |
-| B-bus read: the C-bus held for all of it | one CPU held | CS2 low through the whole B-bus access | agree | #230 |
-| SCU indirect DMA C-bus to B-bus | the CPU never leaves the bus | the master off the C-bus about 45 MCLK an entry | no counterpart | #479, #322 |
-| SCU direct DMA C-bus to B-bus | start immediate | first source read 14.2 MCLK after the start | disagree | #479, #322 |
-| SCU DMA from the A-bus | 1 cycle a unit, source free | one A-bus word every 25 to 29 samples, 15.8 to 17.7 MCLK a long to VDP1/VDP2 | disagree | #479, #322 |
+| B-bus read: the C-bus held for all of it | one CPU held | CS2 low through the whole B-bus access | agree | #78 |
+| SCU indirect DMA C-bus to B-bus | the CPU never leaves the bus | the master off the C-bus about 45 MCLK an entry | no counterpart | #190, #123 |
+| SCU direct DMA C-bus to B-bus | start immediate | first source read 14.2 MCLK after the start | disagree | #190, #123 |
+| SCU DMA from the A-bus | 1 cycle a unit, source free | one A-bus word every 25 to 29 samples, 15.8 to 17.7 MCLK a long to VDP1/VDP2 | disagree | #190, #123 |
 | Low work RAM word read / writes back to back | 8.38 / hold 7.34 | 6.95 MCLK a word | agree | |
-| Low work RAM line fill | 0 | 55.6 MCLK a line | disagree | #478 |
+| Low work RAM line fill | 0 | 55.6 MCLK a line | disagree | #189 |
 | BIOS ROM read word / long | 9.32 / 17.50 | 7.8 / 15.6 MCLK | agree | |
-| Backup RAM read | nothing charged | 7.5 MCLK | disagree | #477 |
-| Slave SH-2 interrupt levels | the slave gets no interrupt | IRL changes at HBLANK, VBLANK-IN, VBLANK-OUT | no counterpart | #480 |
-| CD block side (gate array, SH-1 DMA, A-bus waits) | the board is not on this branch | see below | no counterpart | #465, #469 |
-| Get Hardware Info's answer | 0201/0000/0400 | CR2 0002, CR3 0000 | disagree (CR2) | #456 |
+| Backup RAM read | nothing charged | 7.5 MCLK | disagree | #188 |
+| Slave SH-2 interrupt levels | the slave gets no interrupt | IRL changes at HBLANK, VBLANK-IN, VBLANK-OUT | no counterpart | #191 |
+| CD block side (gate array, SH-1 DMA, A-bus waits) | the board is not on this branch | see below | no counterpart | #179, #182 |
+| Get Hardware Info's answer | 0201/0000/0400 | CR2 0002, CR3 0000 | disagree (CR2) | #173 |
 
 ## The C-bus side of A-bus accesses (SCU captures)
 
@@ -115,7 +115,7 @@ The native charges **nothing** for an access to the A-bus's CS2 area (the CD blo
 	- A write that finds the B-bus free takes 11.1 samples on the C-bus (**3.5 MCLK**); a write that
 	  finds the previous one still on the B-bus is held 68 and 106 samples.
 	- The native charges 15.24 for a write with the bus free. That figure is our console's write
-	  followed by 15 NOPs (15.37, #117): with writes 33 MCLK apart on the B-bus, 15 NOPs don't free the
+	  followed by 15 NOPs (15.37, #23): with writes 33 MCLK apart on the B-bus, 15 NOPs don't free the
 	  bus, so the figure carries part of the hold. **Disagree on the split** (the total of a run of
 	  writes agrees).
 	- Control: one sound RAM write between more than 40 NOPs, timed by the FRT.
@@ -158,13 +158,13 @@ The native charges **nothing** for an access to the A-bus's CS2 area (the CD blo
 - **VDP2 VRAM read long** (`VDP2 VRAM read long`). C-bus -11.8 to +107.2 = 119.0 samples = 1.40 us =
   **37.6 MCLK**; BCS2 1.0 to 39.2 and 48.2 to 89.2, BRDY2 wait +5.1 to +34.2 and +53.1 to +84.2. Native
   with the display off 40.97: **disagree** (8%). The display state of the capture is unknown; with it
-  on, the native (#228's slots) would only be longer. Informs **#228**.
+  on, the native (#76's slots) would only be longer. Informs **#76**.
 - **VDP2 VRAM write long** (`VDP2 VRAM write long`). B-bus 13 samples (6 address, 7 data); back to back
   every 18 to 19 samples = **5.7 to 6.0 MCLK**; native hold 6.07: **agree** (1%). Every 4 to 6 writes the
   VDP2 holds BRDY2 high 29.2 samples (33.0 to 62.2, **9.2 MCLK**) and 25 (138.2 to 163.1, **7.9 MCLK**),
   and the C-bus writes behind them last 46 and 42 samples instead of 11 to 18. The native's display-off
   model has no such stall. `//?` whether it is the slots the display's cycle pattern leaves or something
-  else (refresh): informs **#228**.
+  else (refresh): informs **#76**.
 - **VDP2 VRAM write word** (`VDP2 VRAM write word`, scale 6.524, no cursors). C-bus 11 to 12 samples,
   B-bus 9 to 10, the CPU paced every 31 to 32. The hold is bounded at 15 to 16 samples (**4.9 MCLK**);
   native 5.37: **agree**.
@@ -175,9 +175,9 @@ The native charges **nothing** for an access to the A-bus's CS2 area (the CD blo
   samples = **35.1 to 35.4 MCLK**; two B-bus cycles a read (36 and 38.1 samples) with BRDY2 waits of 26
   and 30. The native's 40.59 is our console's VCNT read: **disagree** by 13.5%, but on another register.
   Control: our `bus_timing` reading this capture's register and VCNT in one run.
-- **The C-bus held for the whole B-bus access** (#230). In every B-bus read here (sound RAM, VDP1 VRAM,
+- **The C-bus held for the whole B-bus access** (#78). In every B-bus read here (sound RAM, VDP1 VRAM,
   VDP2 VRAM, VDP2 register, SCSP register) the C-bus CS2 stays low from the start to the end of the
-  B-bus cycles. That is the native's rule for one CPU. A capture with one CPU can't show the pair #230
+  B-bus cycles. That is the native's rule for one CPU. A capture with one CPU can't show the pair #78
   is about.
 
 ## SCU DMA
@@ -213,7 +213,7 @@ hold, the level priorities and the table entry reads are not modelled).
 	- So a long takes about 50 to 56 samples (**15.8 to 17.7 MCLK**) to VDP1 or VDP2, about 107
 	  (**33.8**) to the SCSP and about 51 (**16.1**) to the C-bus; the native takes 2 cycles (1 to the
 	  C-bus). **Disagree.**
-- Informs **#322** (X-Men's attract misses tiles in timing windows: a DMA that ends 8 to 17 times
+- Informs **#123** (X-Men's attract misses tiles in timing windows: a DMA that ends 8 to 17 times
   later in the native's world changes which window it lands in).
 - **Control:** `bus_timing` kernels timing (FRT) SCU DMA from the A-bus to VDP1, to VDP2 and to the
   C-bus, and C-bus to B-bus direct and indirect, with the CPU counting its own progress during the
@@ -252,9 +252,9 @@ slave). The captures show the slave's IRL lines move:
 
 ## The CD block's side (CDB captures, 40 MHz)
 
-The native's CD block is high level (`CD_CMD_LATENCY` = 0.05 sectors); the SH-1 board (#464) is not on
-this branch. So nothing here has a counterpart yet. It informs **#465** (the board's A-bus waits and gate
-array) and **#469** (the SH-1's DMA cycles).
+The native's CD block is high level (`CD_CMD_LATENCY` = 0.05 sectors); the SH-1 board (#178) is not on
+this branch. So nothing here has a counterpart yet. It informs **#179** (the board's A-bus waits and gate
+array) and **#182** (the SH-1's DMA cycles).
 
 - **The A-bus strobe on the CD block's side.**
 	- Data port word read (`0x25818000 read word`): ACS2 0 to 11.2 and 15.3 to 26.2; AWAIT low 6.4 and
@@ -273,7 +273,7 @@ array) and **#469** (the SH-1's DMA cycles).
 - **The SCU's DMA reading the data port** (`BUS-A read by DMA`, `2`, `3`): one word every 12 samples
   (300 ns), 14 (350 ns) while the SH-1's DMA1 refills the gate array's buffer from its DRAM. A refill is
   SDREQ1 to SDACK1, then 4 to 5 page-mode words at **4 samples (100 ns)** each. In `DMA 3`, AWAIT is low
-  6 samples at the start of each strobe. Informs **#469** and **#465**.
+  6 samples at the start of each strobe. Informs **#182** and **#179**.
 - **Data transfer to the host** (`data transfer to host (start)` to `100,101 (end)`). The words come at
   +1203, +1244, +1284, +1324, +1367 (words 0 to 4) and +9389, +9430, +9470, +9513, +9553 (words 97 to
   101), ARD 13 to 14 each, 40 to 43 apart. Words 4 to 97 are 8,022 samples apart (86 a word on average):
@@ -295,24 +295,24 @@ array) and **#469** (the SH-1's DMA cycles).
 	- `BUSA response GetHardwareInfo` (2021-05-11): CR1 0100h, CR2 0002h, CR3 0000h, and a fourth read
 	  whose address isn't labelled, 0000h (`//?` CR4). Our console answered CR2 to CR4 0002/0000/FF00 with
 	  no disc; the native answers 0201/0000/0400. **CR2 0002h agrees with our console and disagrees with
-	  the native**: informs **#456**. Control: Get Hardware Info on our console with a disc in the drive.
+	  the native**: informs **#173**. Control: Get Hardware Info on our console with a disc in the drive.
 
 ## What this proposes
 
 **Issues opened** (each a native gap the captures show, waiting for its control; milestone Emulator,
 label needs-console):
 
-1. #475: the native charges nothing for A-bus CS2 accesses (CD block registers and data port): 15.5 MCLK a
+1. #186: the native charges nothing for A-bus CS2 accesses (CD block registers and data port): 15.5 MCLK a
    register word read, 25.6 to 26.6 a data port long read on srg320's console.
-2. #476: the native does not time SCSP register accesses: a write keeps the SCSP busy 16 to 20 MCLK, a read
+2. #187: the native does not time SCSP register accesses: a write keeps the SCSP busy 16 to 20 MCLK, a read
    costs about 42.
-3. #477: backup RAM reads cost nothing in the native (7.5 MCLK in the capture).
-4. #478: a low work RAM line fill and a fetch from low work RAM cost nothing in the native (55.6 MCLK a line).
-5. #479: SCU DMA: the source read, an SCSP destination, the start latency and the master's hold off the
-   C-bus (with #322).
-6. #480: the slave SH-2 gets no interrupt in the native; its IRL moves at HBLANK, VBLANK-IN and VBLANK-OUT.
-7. #481: VDP1, VDP2 (and SCU) register writes hold the B-bus 0 in the native.
-8. #482: the sound RAM write's split: 3.5 MCLK with the bus free in the capture, 15.24 in the native, with
+3. #188: backup RAM reads cost nothing in the native (7.5 MCLK in the capture).
+4. #189: a low work RAM line fill and a fetch from low work RAM cost nothing in the native (55.6 MCLK a line).
+5. #190: SCU DMA: the source read, an SCSP destination, the start latency and the master's hold off the
+   C-bus (with #123).
+6. #191: the slave SH-2 gets no interrupt in the native; its IRL moves at HBLANK, VBLANK-IN and VBLANK-OUT.
+7. #192: VDP1, VDP2 (and SCU) register writes hold the B-bus 0 in the native.
+8. #193: the sound RAM write's split: 3.5 MCLK with the bus free in the capture, 15.24 in the native, with
    the total of a run of writes right.
 
 **Controls** (ours, on our console; the native changes on their answer, not on these captures):
@@ -325,7 +325,7 @@ label needs-console):
   the master counting its own progress during the transfer.
 - A slave interrupt probe: the slave with its mask low, counting the interrupts it takes in a frame by
   vector.
-- The CD block: Get Hardware Info with a disc in our console's drive; for the board (#465, #469), the
+- The CD block: Get Hardware Info with a disc in our console's drive; for the board (#179, #182), the
   A-bus strobe and AWAIT under Janus's A-bus settings, which needs a capture of our own.
 
 ## Appendix: every pulse of the SCU and DCC captures

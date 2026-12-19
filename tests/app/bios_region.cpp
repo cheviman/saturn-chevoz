@@ -1,6 +1,6 @@
 /**
  *    Name:         bios_region.cpp
- *    Description:  What the window says before a disc boots (#332): the BIOS's area from its header and its file
+ *    Description:  What the window says before a disc boots (#130): the BIOS's area from its header and its file
  *                  name, the console's area from the Region setting, the notice when the disc isn't for it, the
  *                  one-colour frame and the no-picture notice, and the BIOSes of a folder. Pure functions over
  *                  synthetic headers and frames, and a folder the test writes.

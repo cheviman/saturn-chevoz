@@ -2,16 +2,16 @@
  *    Name:         commands.cpp
  *    Description:  The SMPC's command set (ST-169-R1): each command's code in OREG31, its minimum time, its
  *                  state effects (slave, sound, CD, clock, NMI, reset), and the INTBACK status and peripheral
- *                  batches (#276), when the INTBACK's peripheral phase begins and ends (#281, #322) and when an
- *                  INTBACK for the peripherals alone answers on the console (#426), how the one with the status
- *                  goes on and ends on the console (#281: its status's time and SR, the continue, BREAK), and what SYSRES
- *                  (#278), the clock change (#279) and CDON/CDOFF (#280) do to the console, the harness's SCSP and
- *                  SCU DSP hooks included (#650). The expected bytes and times are written from ST-169-R1's tables
+ *                  batches (#99), when the INTBACK's peripheral phase begins and ends (#104, #123) and when an
+ *                  INTBACK for the peripherals alone answers on the console (#155), how the one with the status
+ *                  goes on and ends on the console (#104: its status's time and SR, the continue, BREAK), and what SYSRES
+ *                  (#101), the clock change (#102) and CDON/CDOFF (#103) do to the console, the harness's SCSP and
+ *                  SCU DSP hooks included (#251). The expected bytes and times are written from ST-169-R1's tables
  *                  and pages, not from what the emulator does. What the manual gives and the native doesn't do yet
  *                  is printed OPEN with its issue and is not a failure.
  *    Version:      0.2.6
  *    Created:      28-11-2026
- *    Modified:     10-12-2026 (#631: OREG31 after SYSRES; #650: the hooks over SYSRES and the clock change)
+ *    Modified:     10-12-2026 (#232: OREG31 after SYSRES; #251: the hooks over SYSRES and the clock change)
  *    Author:       Sebastian Toyos
  */
 #include "machine/machine.h"
@@ -70,13 +70,13 @@ namespace
 	constexpr int64_t TIME_70US = 70;
 	constexpr int64_t TIME_100MS = 100000;
 	// INTBACK's status: p.17's "approximately 300 us"; on the console 56-57 ticks of 128 cycles at 26.87 MHz, 267-272
-	// us, the handler's entry in it (#281: sdk/tests/intback_session 0.1.0 through SAROO, 04-12-2026, IREG1 08H)
+	// us, the handler's entry in it (#104: sdk/tests/intback_session 0.1.0 through SAROO, 04-12-2026, IREG1 08H)
 	constexpr double TIME_INTBACK_STATUS_LOW_US = 266.8;
 	constexpr double TIME_INTBACK_STATUS_HIGH_US = 271.6;
-	// BREAK in the peripheral phase: SF falls 6 ticks of 128 cycles after it on the console, +-1 tick (#281)
+	// BREAK in the peripheral phase: SF falls 6 ticks of 128 cycles after it on the console, +-1 tick (#104)
 	constexpr double TIME_BREAK_LOW_US = 23.8;
 	constexpr double TIME_BREAK_HIGH_US = 33.3;
-	// The INTBACK's first batch with OPE 0, before V-BLANK-IN (#426's range; #281's continues fall in it: VCNT 206-207)
+	// The INTBACK's first batch with OPE 0, before V-BLANK-IN (#155's range; #104's continues fall in it: VCNT 206-207)
 	constexpr double OPTIMIZED_LOW_US = 931.0;
 	constexpr double OPTIMIZED_HIGH_US = 1150.3;
 
@@ -101,7 +101,7 @@ namespace
 	// 1 PDL NPE RESB P2MD P1MD. Nothing pressed on the reset button and both ports in 15-byte mode.
 	constexpr uint8_t SR_STATUS = 0x40;            // the status, no peripheral data left
 	// The status, peripheral data left: p.39 gives 0 1 PDE for bits 7-5; the console reads 6FH, the port modes at 11B
-	// (#281, intback_session's "end")
+	// (#104, intback_session's "end")
 	constexpr uint8_t SR_STATUS_PDE = 0x6F;
 	constexpr uint8_t SR_PERIPHERAL_LAST = 0xC0;   // bit 7, PDL (first batch), NPE 0 (nothing left)
 
@@ -135,7 +135,7 @@ namespace
 	constexpr uint8_t OREG10_DOTSEL = 0x40; // Bit 6
 	constexpr uint8_t OREG11_CDRES = 0x40;  // Bit 6
 	// OREG11 as the console's first INTBACK read it, after the boot ROM: 02H, CDRES 0 and the reserved bit 1 at 1
-	// (sdk/tests/cdres, cold power-on with SAROO, photographed 04-12-2026, #420).
+	// (sdk/tests/cdres, cold power-on with SAROO, photographed 04-12-2026, #152).
 	constexpr uint8_t OREG11_POWER_ON_CONSOLE = 0x02;
 
 	// Helper to format a byte in hex
@@ -232,7 +232,7 @@ namespace
 		std::printf("OPEN %s: %s\n", name, what);
 	}
 
-	// --- The clock change's and SYSRES's marks (#278, #279) ---
+	// --- The clock change's and SYSRES's marks (#101, #102) ---
 	// Where a program writes each memory and register, cache-through (ST-169-R1 p.7 for the SMPC; ST-013-R3 and
 	// ST-058-R2 for the VDP1's and VDP2's areas; SCU User's Manual p.3-4 for the map and p.55 for IMS).
 	constexpr uint32_t BACKUP_AT = 0x20180001;       // the backup RAM's first byte (odd addresses)
@@ -281,7 +281,7 @@ namespace
 	// The LSIs the clock change puts at their power-on values (p.30-31), and the same after a SYSRES: "" when all of it
 	// is as at power on. The clock change keeps the VRAMs (clockChange), against p.30's "VRAM: Not retained": the
 	// console keeps every word of VDP1 VRAM, the frame buffers, VDP2 VRAM and colour RAM (sdk/tests/clock_change,
-	// #421, 04-12-2026); a SYSRES retains no memory but the backup RAM (p.29).
+	// #153, 04-12-2026); a SYSRES retains no memory but the backup RAM (p.29).
 	std::string lsiAtPowerOn(const saturn::SystemBus& bus, bool clockChange = false)
 	{
 		if(clockChange ? word(&bus.vdp1Vram[0]) != MARK : word(&bus.vdp1Vram[0]) != 0)
@@ -307,7 +307,7 @@ namespace
 
 	int64_t cyclesOf(int64_t us, uint32_t hz) { return static_cast<int64_t>(std::ceil(us * hz / 1e6)); }
 
-	// --- A boot ROM for the machine (#278): the power-on vectors (SH7604 manual, table 4.4) and "BRA self; NOP"
+	// --- A boot ROM for the machine (#101): the power-on vectors (SH7604 manual, table 4.4) and "BRA self; NOP"
 	// (tables 2.12-2.16), written here, no Sega code.
 	constexpr size_t ROM_BYTES = 0x80000;
 	constexpr uint32_t ROM_CODE_AT = 0x100;
@@ -320,7 +320,7 @@ namespace
 	constexpr int FRAMES_AFTER_SYSRES = 3;
 	constexpr int SETTIME_YEAR = 2026;
 	constexpr int VDP1_LOCAL_MARK = 17;
-	// The harness's hooks over a SYSRES (#650): slot 0 keyed on from the SH-2 and a one-command SCU DSP program.
+	// The harness's hooks over a SYSRES (#251): slot 0 keyed on from the SH-2 and a one-command SCU DSP program.
 	constexpr uint32_t SCSP_SLOT0_AT = 0x25B00000;    // slot 0's first word, the SCSP's 100000H (ST-077-R2 p.24) on the B-bus
 	constexpr uint16_t SCSP_KEY_ON_EXECUTE = 0x1800;  // KYONEX (bit 12) and KYONB (bit 11): slot 0 keyed on (p.25, Figure 4.2; p.35, Table 4.10)
 	constexpr uint32_t SCU_PPAF_AT = 0x25FE0080;      // the DSP's program control port (SCU User's Manual p.51, Figure 3.14)
@@ -342,7 +342,7 @@ namespace
 		return static_cast<uint64_t>(engine.readAudio(left.data(), right.data(), engine.samplesAvailable()));
 	}
 
-	// "" when the engine's sample count is the index of the next sample in what was drained (#200, #650).
+	// "" when the engine's sample count is the index of the next sample in what was drained (#61, #251).
 	std::string countGoesOn(saturn::ScspEngine& engine, uint64_t drained)
 	{
 		const uint64_t next = drained + static_cast<uint64_t>(engine.samplesAvailable());
@@ -365,7 +365,7 @@ namespace
 		return rom;
 	}
 
-	// --- The CD block (#280) ---
+	// --- The CD block (#103) ---
 	// Its registers on the A-bus: HIRQ and CR1-CR4, four bytes apart; at power on CR1-CR4 read "\0CDBLOCK".
 	constexpr uint32_t CD_HIRQ_AT = 0x25890008;
 	constexpr uint32_t CD_CR1_AT = 0x25890018;
@@ -727,7 +727,7 @@ int main()
 		// Timing
 		//? the console's time was measured with IREG1 08H; the status alone is taken to take the same
 		what = timingRange(*bus, TIME_INTBACK_STATUS_LOW_US, TIME_INTBACK_STATUS_HIGH_US, CLOCK_NTSC_320_HZ);
-		check("INTBACK status time (p.17, the console's, #281)", what);
+		check("INTBACK status time (p.17, the console's, #104)", what);
 	}
 
 	// INTBACK status interrupt
@@ -742,7 +742,7 @@ int main()
 		bus->scuRegs[SCU_IST_OFFSET] = 0;
 		issue(*bus, CMD_INTBACK);
 
-		// the interrupt with SF's fall, in the console's range (#281)
+		// the interrupt with SF's fall, in the console's range (#104)
 		const int64_t low = (int64_t)std::floor(TIME_INTBACK_STATUS_LOW_US * CLOCK_NTSC_320_HZ / 1e6);
 		const int64_t high = (int64_t)std::ceil(TIME_INTBACK_STATUS_HIGH_US * CLOCK_NTSC_320_HZ / 1e6);
 		bus->smpcTick(low);
@@ -834,7 +834,7 @@ int main()
 		std::array<uint8_t, 16> o;
 		std::string what = status(*bus, o);
 		if(what.empty() && o[11] != OREG11_POWER_ON_CONSOLE) what = "OREG11 " + hex(o[11]);
-		check("INTBACK OREG11 at power on, the console's 02H (p.40, #420)", what);
+		check("INTBACK OREG11 at power on, the console's 02H (p.40, #152)", what);
 	}
 
 	// 11. INTBACK status and peripherals
@@ -855,11 +855,11 @@ int main()
 		uint8_t sr = bus->readByte(SR);
 		std::string what;
 		if(sr != SR_STATUS_PDE) what = "SR 0x" + hex(sr) + ", expected 0x" + hex(SR_STATUS_PDE);
-		check("INTBACK status with PEN SR (p.39, the console's, #281)", what);
+		check("INTBACK status with PEN SR (p.39, the console's, #104)", what);
 
 		bus->scuRegs[SCU_IST_OFFSET] = 0;
 
-		// CONTINUE: IREG0 bit 7 changed; the collection begins at V-BLANK-OUT (p.17, p.56, #281)
+		// CONTINUE: IREG0 bit 7 changed; the collection begins at V-BLANK-OUT (p.17, p.56, #104)
 		bus->writeByte(IREG0, IREG0_STATUS ^ IREG0_CONTINUE);
 		bus->vblankOut();
 		bus->smpcTick(SETTLE_CYCLES);
@@ -898,13 +898,13 @@ int main()
 		bus->smpcTick(SETTLE_CYCLES);
 		bus->scuRegs[SCU_IST_OFFSET] = 0;
 
-		// BREAK: IREG0 bit 6 = 1, bit 7 unchanged; SF falls in the console's time, with no interrupt (#281)
+		// BREAK: IREG0 bit 6 = 1, bit 7 unchanged; SF falls in the console's time, with no interrupt (#104)
 		bus->writeByte(IREG0, IREG0_STATUS | IREG0_BREAK);
 		std::string what = timingRange(*bus, TIME_BREAK_LOW_US, TIME_BREAK_HIGH_US, CLOCK_NTSC_320_HZ);
 		bus->smpcTick(SETTLE_CYCLES);
 		if(what.empty() && (bus->scuRegs[SCU_IST_OFFSET] & SCU_IST_SMPC) != 0) what = "IST bit 7 set";
 		else if(what.empty() && (bus->readByte(SF) & 1) != 0) what = "SF 1";
-		check("INTBACK break (p.50, the console's time, #281)", what);
+		check("INTBACK break (p.50, the console's time, #104)", what);
 	}
 
 	// 13. SYSRES
@@ -930,11 +930,11 @@ int main()
 
 	}
 
-	// 14. The INTBACK's peripheral phase (#281): it ends once (1) every peripheral read has been finished, (2)
+	// 14. The INTBACK's peripheral phase (#104): it ends once (1) every peripheral read has been finished, (2)
 	// V-BLANK-IN arrives while data is still outstanding (time over), or (3) the SH-2 asks for a break (p.50;
 	// the break is case 12); it also stops when nothing is left to collect (p.53); the collection starts at
 	// V-BLANK-OUT (p.17, p.56); and SF stays busy while the INTBACK goes on (p.43). The control: the native
-	// before #281 fails the five.
+	// before #104 fails the five.
 	{
 		// a pad on port 1, released, and an INTBACK with the status and the peripherals
 		const auto padBus = [](std::unique_ptr<saturn::SystemBus>& bus)
@@ -989,7 +989,7 @@ int main()
 			check("INTBACK ends with its last peripheral batch (p.50, p.53)", what);
 		}
 
-		// not optimized (OPE 1), a continue before V-BLANK-OUT waits for it (p.56); OPE 0 is timed below (#281)
+		// not optimized (OPE 1), a continue before V-BLANK-OUT waits for it (p.56); OPE 0 is timed below (#104)
 		{
 			auto bus = std::make_unique<saturn::SystemBus>();
 			saturn::Sh2 master(*bus, "master");
@@ -1039,12 +1039,12 @@ int main()
 			check("INTBACK for peripherals alone waits for V-BLANK-OUT (p.17, p.56)", what);
 		}
 
-		// An INTBACK for the peripherals alone, timed as the console times it (#426: sdk/tests/intback_display 0.2.0
+		// An INTBACK for the peripherals alone, timed as the console times it (#155: sdk/tests/intback_display 0.2.0
 		// through SAROO, the figures and their ranges at the native's SMPC_PERIPH_* constants). The reference is the
 		// console's: OPE 1 issued in the display answers 441-442 us after the command, wherever in it; issued in
 		// V-BLANK, 298-307 us after V-BLANK-OUT; OPE 0 answers 931-1150 us before V-BLANK-IN, or 452-454 us after a
 		// command issued later than that. A case passes if its interrupt comes within the console's range (the
-		// native's line steps aside: here the bus is ticked a cycle at a time). The control: the native of #322,
+		// native's line steps aside: here the bus is ticked a cycle at a time). The control: the native of #123,
 		// which answered every one 2000 cycles after the command or V-BLANK-OUT, fails the five.
 		{
 			struct Case
@@ -1119,13 +1119,13 @@ int main()
 					else if(bus->readByte(SR) != SR_PERIPHERAL_LAST) what = "SR 0x" + hex(bus->readByte(SR)) + ", expected 0x" + hex(SR_PERIPHERAL_LAST);
 					else if((bus->readByte(SF) & 1) != 0) what = "SF 1 after the only batch";
 				}
-				check((std::string("INTBACK for peripherals alone, ") + c.name + " (#426)").c_str(), what);
+				check((std::string("INTBACK for peripherals alone, ") + c.name + " (#155)").c_str(), what);
 			}
 		}
 
-		// The INTBACK with the status, OPE 0, continued at the points the console ran it (#281: intback_session 0.1.0
-		// through SAROO): the batch at the optimized point, 931-1150 us before the next V-BLANK-IN (#426's range; the
-		// console's continues gave VCNT 207, 206 and 206), not at V-BLANK-OUT. The control: the native of #426's WIP,
+		// The INTBACK with the status, OPE 0, continued at the points the console ran it (#104: intback_session 0.1.0
+		// through SAROO): the batch at the optimized point, 931-1150 us before the next V-BLANK-IN (#155's range; the
+		// console's continues gave VCNT 207, 206 and 206), not at V-BLANK-OUT. The control: the native of #155's WIP,
 		// which gave a continue its batch at V-BLANK-OUT or 2000 cycles after it, fails the three.
 		{
 			struct Case
@@ -1201,13 +1201,13 @@ int main()
 						else if(bus->readByte(SR) != SR_PERIPHERAL_LAST) what = "SR 0x" + hex(bus->readByte(SR)) + ", expected 0x" + hex(SR_PERIPHERAL_LAST);
 					}
 				}
-				check((std::string("INTBACK with the status, OPE 0, ") + c.name + ": the batch at the optimized point (p.55-56, #281)").c_str(), what);
+				check((std::string("INTBACK with the status, OPE 0, ") + c.name + ": the batch at the optimized point (p.55-56, #104)").c_str(), what);
 			}
 		}
 
 		// IREG0 written again with the INTBACK's own 01H, bit 7 not reversed: not a continue (p.50); on the console no
-		// batch came and the INTBACK ended at V-BLANK-IN (#281, intback_session's "same"). The control: the native of
-		// #426's WIP took the first write of any value as a continue.
+		// batch came and the INTBACK ended at V-BLANK-IN (#104, intback_session's "same"). The control: the native of
+		// #155's WIP took the first write of any value as a continue.
 		{
 			auto bus = std::make_unique<saturn::SystemBus>();
 			saturn::Sh2 master(*bus, "master");
@@ -1228,7 +1228,7 @@ int main()
 				bus->vblankIn();
 				if((bus->readByte(SF) & 1) != 0) what = "SF 1 after V-BLANK-IN";
 			}
-			check("INTBACK continue is a reversal of IREG0 bit 7; without one, time over at V-BLANK-IN (p.50, #281)", what);
+			check("INTBACK continue is a reversal of IREG0 bit 7; without one, time over at V-BLANK-IN (p.50, #104)", what);
 		}
 
 		// time over: the collection began at V-BLANK-OUT and V-BLANK-IN came with no continue
@@ -1254,14 +1254,14 @@ int main()
 		}
 	}
 
-	// 15. SYSRES on the whole console (p.29, #278): the machine, on a boot ROM that only idles
+	// 15. SYSRES on the whole console (p.29, #101): the machine, on a boot ROM that only idles
 	{
 		using namespace saturn::machine;
 		build();
 		const std::vector<uint8_t> rom = idleRom();
 		applyBios("smpc commands test", rom.data(), rom.size());
 		// The harness's hooks, attached once after the boot ROM as chevoz_headless attaches --scsp-keys and
-		// --scu-dsp-trace (#650).
+		// --scu-dsp-trace (#251).
 		std::vector<HookCall> keys, steps;
 		bus.scspEngine->keyHook = [&keys](const saturn::ScspEngine& from, int slot, bool on)
 			{ keys.push_back({ &from, static_cast<uint32_t>(slot), on ? 1u : 0u }); };
@@ -1283,7 +1283,7 @@ int main()
 		leaveMarks(bus);
 		bus.smpcDotsel = 1;   // as a CKCHG352 left it
 		cpu->r[1] = MARK;
-		uint64_t drained = drainSamples(*bus.scspEngine);   // what --audio has written by now (#650)
+		uint64_t drained = drainSamples(*bus.scspEngine);   // what --audio has written by now (#251)
 
 		issue(bus, CMD_SYSRES);
 		for(int f = 0; f < FRAMES_BEFORE_SYSRES; f++) runFrame();
@@ -1330,11 +1330,11 @@ int main()
 
 		// SYSRES's result parameter is OREG31 = 0DH (p.29), and a type A command's flow ends waiting for the exception
 		// (Table 2.4, p.13; Figure 2.1, p.14): the boot ROM the reset starts is what reads it. The SMPC gives the reset
-		// (Figure 1.1, p.2), so its OREG31 goes over. The control: the native before #631 read 0 here.
+		// (Figure 1.1, p.2), so its OREG31 goes over. The control: the native before #232 read 0 here.
 		what.clear();
 		if(bus.readByte(OREG31) != CMD_SYSRES)
 			what = "OREG31 0x" + hex(bus.readByte(OREG31)) + ", expected 0x" + hex(CMD_SYSRES);
-		check("SYSRES leaves its code in OREG31 for the boot ROM it starts (p.29, #631)", what);
+		check("SYSRES leaves its code in OREG31 for the boot ROM it starts (p.29, #232)", what);
 
 		runFrame();
 		what.clear();
@@ -1342,7 +1342,7 @@ int main()
 		check("SYSRES: the console runs its boot ROM after it (p.29)", what);
 
 		// The SYSRES built the bus anew, its SCSP and SCU DSP engines with it: the hooks went over to the new ones and
-		// are given them (#650). The control: without the machine carrying them over, neither is called.
+		// are given them (#251). The control: without the machine carrying them over, neither is called.
 		keys.clear();
 		steps.clear();
 		bus.writeWord(SCSP_SLOT0_AT, SCSP_KEY_ON_EXECUTE);
@@ -1356,12 +1356,12 @@ int main()
 		else if(steps.size() != 1 || steps[0].first != 0 || steps[0].second != DSP_WORD_END)
 			what = std::to_string(steps.size()) + " DSP steps, expected END at 0";
 		else if(steps[0].engine != bus.scuDsp) what = "the step hook was given another SCU DSP";
-		check("SYSRES keeps the harness's SCSP and SCU DSP hooks, on the new engines (#650)", what);
-		// The key lines' sample is --audio's index of the next sample (#200): the new engine counts on from what was
-		// drained before the reset, not from 0 (#650). The control: from 0, it falls short by what was drained.
-		check("SYSRES: the SCSP's sample count goes on from what --audio has (#650)", countGoesOn(*bus.scspEngine, drained));
+		check("SYSRES keeps the harness's SCSP and SCU DSP hooks, on the new engines (#251)", what);
+		// The key lines' sample is --audio's index of the next sample (#61): the new engine counts on from what was
+		// drained before the reset, not from 0 (#251). The control: from 0, it falls short by what was drained.
+		check("SYSRES: the SCSP's sample count goes on from what --audio has (#251)", countGoesOn(*bus.scspEngine, drained));
 
-		// The clock change on the machine: the VDP1's own state goes too (p.30, #279)
+		// The clock change on the machine: the VDP1's own state goes too (p.30, #102)
 		vdp1->localX = VDP1_LOCAL_MARK;
 		drained += drainSamples(*bus.scspEngine);
 		issue(bus, CMD_CKCHG352);
@@ -1372,19 +1372,19 @@ int main()
 		check("CKCHG352 puts the VDP1 and VDP2 at power on (p.30)", what);
 
 		// The clock change replaces the SCSP's engine (SystemBus::_clockChangeReset) and carries its hooks over; they
-		// are given the new engine, not the one they were attached to (#650).
+		// are given the new engine, not the one they were attached to (#251).
 		keys.clear();
 		bus.writeWord(SCSP_SLOT0_AT, SCSP_KEY_ON_EXECUTE);
 		what.clear();
 		if(keys.size() != 1 || keys[0].first != 0 || keys[0].second != 1)
 			what = std::to_string(keys.size()) + " key calls, expected slot 0's key on";
 		else if(keys[0].engine != bus.scspEngine) what = "the key hook was given another SCSP engine";
-		check("CKCHG352 keeps the SCSP's hooks, on its new engine (#650)", what);
-		check("CKCHG352: the SCSP's sample count goes on from what --audio has (#650)", countGoesOn(*bus.scspEngine, drained));
+		check("CKCHG352 keeps the SCSP's hooks, on its new engine (#251)", what);
+		check("CKCHG352: the SCSP's sample count goes on from what --audio has (#251)", countGoesOn(*bus.scspEngine, drained));
 		powerOff();
 	}
 
-	// 16. The clock change's reset (p.30-31, #279), 352 and 320
+	// 16. The clock change's reset (p.30-31, #102), 352 and 320
 	for(uint8_t code : { CMD_CKCHG352, CMD_CKCHG320 })
 	{
 		auto bus = std::make_unique<saturn::SystemBus>();
@@ -1407,7 +1407,7 @@ int main()
 		if(!master.nmiPending) what = "nmiPending false";
 		else if((bus->readByte(SF) & 1) != 0) what = "SF 1";
 		check((name + "the master's NMI when it ends").c_str(), what);
-		check((name + "VDP1, VDP2, SCU and SCSP at power on, the VRAMs kept (#421)").c_str(), lsiAtPowerOn(*bus, true));
+		check((name + "VDP1, VDP2, SCU and SCSP at power on, the VRAMs kept (#153)").c_str(), lsiAtPowerOn(*bus, true));
 		// The one write-only register of the VDP1 with a value after a reset (ST-013-R3, 4.3); the others are
 		// undefined (section 4), so nothing is asked of them.
 		check((name + "VDP1 PTMR back to 00B").c_str(), word(&bus->vdp1Regs[VDP1_PTMR_AT & 0x1F]) == 0 ? "" : "PTMR kept");
@@ -1418,7 +1418,7 @@ int main()
 		check((name + "work RAM retained").c_str(), what);
 	}
 
-	// 17. CDOFF holds the CD block and drops its buffer; CDON releases it from reset (p.27-28, #280)
+	// 17. CDOFF holds the CD block and drops its buffer; CDON releases it from reset (p.27-28, #103)
 	{
 		auto bus = std::make_unique<saturn::SystemBus>();
 		saturn::Sh2 master(*bus, "master");

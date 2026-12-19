@@ -1,6 +1,6 @@
 /**
  *    Name:         target.c
- *    Description:  The program tests/debug/gdb.py debugs through chevoz_headless --gdb (#688): a boot ROM built from C
+ *    Description:  The program tests/debug/gdb.py debugs through chevoz_headless --gdb (cheviman/saturn-fullset#688): a boot ROM built from C
  *                  with -g, so gdb has lines, a local and globals. The master starts the slave, then makes one write
  *                  to `watched` that a watchpoint must see; built with -DCONTROL it writes `unwatched` instead, at the
  *                  same place, and the watchpoint must not fire. Then it rings the slave's doorbell over and over, and
@@ -9,7 +9,7 @@
  *                  marker it looks for.
  *    Version:      0.2.0
  *    Created:      12-12-2026
- *    Modified:     13-12-2026 (#688: the slave's job starts on the doorbell, not in a loop of its own)
+ *    Modified:     13-12-2026 (cheviman/saturn-fullset#688: the slave's job starts on the doorbell, not in a loop of its own)
  *    Author:       Sebastian Toyos
  */
 #include <stdint.h>

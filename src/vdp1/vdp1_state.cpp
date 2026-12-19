@@ -1,10 +1,10 @@
 /**
  *    Name:         vdp1_state.cpp
- *    Description:  The VDP1's part of the save state (#264): the frame buffer, the drawing's invariants and the
+ *    Description:  The VDP1's part of the save state (#91): the frame buffer, the drawing's invariants and the
  *                  per-pixel state, walked in one order for saving and loading (machine/state_io.h).
  *    Version:      0.2.5
  *    Created:      29-11-2026
- *    Modified:     12-12-2026 (#554: _changeDue, _changeFbcr)
+ *    Modified:     12-12-2026 (#212: _changeDue, _changeFbcr)
  *    Author:       Sebastian Toyos
  */
 
@@ -20,7 +20,7 @@
 #define STATE_VDP1_CHAR_WIDTH	504
 #define STATE_VDP1_CHAR_HEIGHT	255
 // The commands a list is cut at without the system clock (_drawCommands). On the clock the walk counts up to the
-// tables VDP1 VRAM holds (VDP1_VRAM_TABLES, #455).
+// tables VDP1 VRAM holds (VDP1_VRAM_TABLES, #172).
 #define STATE_VDP1_COMMANDS	4000
 
 namespace saturn
@@ -44,7 +44,7 @@ namespace saturn
 	void Vdp1::serialize(StateIo& s)
 	{
 		s.tag("vdp1");
-		// The output's geometry, which the VDP2's TVMD sets, and the buffer of that size (#333).
+		// The output's geometry, which the VDP2's TVMD sets, and the buffer of that size (#131).
 		s.ioCount(width, VDP2_MAX_WIDTH, "VDP1 output width");
 		s.ioCount(height, VDP2_MAX_HEIGHT, "VDP1 output height");
 		s.require(width > 0 && height > 0, "VDP1 output size");
@@ -120,17 +120,17 @@ namespace saturn
 		s.io(_drawReturn);
 		s.io(pxFrame);
 		s.io(_pxSegment);
-		// The drawing on the system clock (#387).
+		// The drawing on the system clock (#146).
 		s.io(drawStarted);
 		s.io(drawEnded);
 		s.io(_drawAt);
-		s.io(_drawFrac);   // #428: the cycle's fraction the tables so far left
+		s.io(_drawFrac);   // #157: the cycle's fraction the tables so far left
 		s.io(_drawEndAt);
 		s.io(_drawUntil);
 		s.io(_drawEndCopr);
 		// bus: wiring (machine::reset connects the bus again).
 		// workerMode: configuration (set once at reset, not part of the run's state).
 		// _drawCmd: scratch (a pointer into the command list, rebuilt from the queue on load).
-		// _drawCost, _lineOut, _lineIn, _lineState: scratch of one table's drawing (#428), which the walk does at once.
+		// _drawCost, _lineOut, _lineIn, _lineState: scratch of one table's drawing (#157), which the walk does at once.
 	}
 }

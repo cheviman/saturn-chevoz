@@ -1,11 +1,11 @@
 /**
  *    Name:         rotation.cpp
- *    Description:  VDP2 rotation planes against the VDP2 manual's rules (ST-058-R2), #131: screen-over 1 draws
+ *    Description:  VDP2 rotation planes against the VDP2 manual's rules (ST-058-R2), #26: screen-over 1 draws
  *                  OVPNRA's character outside the plane, a table changed between lines moves the lines below when
  *                  RPRCTL reads Xst again, and a 2-word coefficient's line colour data colours each line; each with
  *                  its control (screen-over 0, RPRCTL 0, KLCE off, 1-word coefficients). The expected CRAM index of
  *                  every pixel comes from the registers and the manual, not from a run. Built against the VDP2
- *                  before #131 (the two latch calls as no-ops) the three cases and the RPRCTL 0 control fail: that
+ *                  before #26 (the two latch calls as no-ops) the three cases and the RPRCTL 0 control fail: that
  *                  build read the table once, at the frame's end, after the change.
  *    Version:      0.1.0
  *    Created:      22-11-2026
@@ -66,7 +66,7 @@ namespace
 	constexpr uint16_t BGON_R0 = 0x1010;             // R0ON (bit 4) + R0TPON (bit 12): dot 0 is drawn
 
 	// the 2-word coefficient's line colour data: bits 30-24 (Figure 6.7, p.165), and the line colour table's
-	// 11-bit colour RAM address keeps bits 10-7 (Figure 7.3, p.173; the composition is #131's //? in vdp2.cpp)
+	// 11-bit colour RAM address keeps bits 10-7 (Figure 7.3, p.173; the composition is #26's //? in vdp2.cpp)
 	constexpr int COEF_LC_SHIFT = 24;
 	constexpr uint32_t COEF_LC_MASK = 0x7F;
 	constexpr uint16_t LNCL_HIGH_MASK = 0x780;
@@ -468,7 +468,7 @@ int main()
 	caseLineColour("coef_linecolour", KTCTL_RAKTE | KTCTL_RAKLCE, [](int, int y) -> int {
 		return static_cast<int>((LNCL_CRAM & LNCL_HIGH_MASK) | (static_cast<uint32_t>(y) & COEF_LC_MASK));
 	});
-	// case 6, control: RAKLCE off, every line the table's colour, as before #131
+	// case 6, control: RAKLCE off, every line the table's colour, as before #26
 	caseLineColour("coef_linecolour_off_control", KTCTL_RAKTE, [](int, int) -> int {
 		return LNCL_CRAM;
 	});

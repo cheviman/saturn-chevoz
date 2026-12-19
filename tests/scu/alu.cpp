@@ -1,6 +1,6 @@
 /**
  *    Name:         alu.cpp
- *    Description:  SCU DSP: the ALU runs only for operation commands (#102). JMP, MVI, BTM, LPS and END
+ *    Description:  SCU DSP: the ALU runs only for operation commands (#20). JMP, MVI, BTM, LPS and END
  *                  leave Z, S and C as they were, so a conditional JMP or MVI tests the last operation
  *                  command's flags. The expected registers, flags and Data RAM are worked out from the SCU
  *                  User's Manual (ST-097-R5, third version): Figure 4.5 p. 92 (only an operation command
@@ -247,7 +247,7 @@ int main()
 		false, false, false, false, false
 	});
 
-	// MVI #5,RA0: bits 29-26 are 0110, AD2: on the old dispatch ac+p=0 set Z
+	// MVI cheviman/saroo-clone#2,RA0: bits 29-26 are 0110, AD2: on the old dispatch ac+p=0 set Z
 	cases.push_back({
 		"mvi_ra0",
 		{0x98000005u, 0xF0000000u},
@@ -258,7 +258,7 @@ int main()
 		true, false, false, false, false
 	});
 
-	// MVI #5,MC0: bits 29-26 are 0000, NOP, so the flags don't move on either dispatch (the control)
+	// MVI cheviman/saroo-clone#2,MC0: bits 29-26 are 0000, NOP, so the flags don't move on either dispatch (the control)
 	cases.push_back({
 		"mvi_mc0_control",
 		{0x80000005u, 0xF0000000u},
@@ -270,7 +270,7 @@ int main()
 		false, false, false, false, true
 	});
 
-	// MVI #7,MC1: bits 29-26 are 0001, AND: on the old dispatch ac&p=0 set Z and cleared C
+	// MVI #3,MC1: bits 29-26 are 0001, AND: on the old dispatch ac&p=0 set Z and cleared C
 	cases.push_back({
 		"mvi_mc1",
 		{0x84000007u, 0xF0000000u},
@@ -282,7 +282,7 @@ int main()
 		false, false, false, false, true
 	});
 
-	// MVI #9,RX: bits 29-26 are 0100, ADD: on the old dispatch FFFFFFFF+1 set Z and C
+	// MVI #5,RX: bits 29-26 are 0100, ADD: on the old dispatch FFFFFFFF+1 set Z and C
 	cases.push_back({
 		"mvi_rx",
 		{0x90000009u, 0xF0000000u},
@@ -293,7 +293,7 @@ int main()
 		false, true, false, false, false
 	});
 
-	// MVI #3,PL: bits 29-26 are 0101, SUB: on the old dispatch 0-1 set S and C (P is read before the MVI writes it)
+	// MVI cheviman/saturn-link#3,PL: bits 29-26 are 0101, SUB: on the old dispatch 0-1 set S and C (P is read before the MVI writes it)
 	cases.push_back({
 		"mvi_pl",
 		{0x94000003u, 0xF0000000u},
@@ -304,7 +304,7 @@ int main()
 		false, false, true, false, false
 	});
 
-	// MVI #10,LOP: bits 29-26 are 1010, SL: on the old dispatch 80000000 shifted left set Z and C
+	// MVI #6,LOP: bits 29-26 are 1010, SL: on the old dispatch 80000000 shifted left set Z and C
 	cases.push_back({
 		"mvi_lop",
 		{0xA8000010u, 0xF0000000u},
@@ -315,7 +315,7 @@ int main()
 		false, false, false, true, false
 	});
 
-	// MVI #7,RA0,Z with Z=0: no transfer; on the old dispatch its own AD2 set Z first and RA0 became 7
+	// MVI #3,RA0,Z with Z=0: no transfer; on the old dispatch its own AD2 set Z first and RA0 became 7
 	cases.push_back({
 		"mvi_cond_z",
 		{0x9B080007u, 0xF0000000u},
@@ -392,7 +392,7 @@ int main()
 		false, false, false, false, false
 	});
 
-	// MVI #2,LOP, then MVI #1,MC0 / BTM / NOP three times (TOP=1), then JMP Z,7: the body runs LOP+1 times and
+	// MVI cheviman/saturn-link#2,LOP, then MVI cheviman/saturn-link#1,MC0 / BTM / NOP three times (TOP=1), then JMP Z,7: the body runs LOP+1 times and
 	// Z=1 reaches the JMP; on the old dispatch the BTM's SR of ac=1 set C and the JMP's ADD cleared Z
 	cases.push_back({
 		"btm_loop",
@@ -405,7 +405,7 @@ int main()
 		false, false, false, true, true
 	});
 
-	// MVI #3,LOP, LPS, MVI #9,MC1 (repeated LOP+1 = 4 times, p. 155), then JMP C,6: C=1 reaches the JMP; on
+	// MVI cheviman/saturn-link#3,LOP, LPS, MVI #5,MC1 (repeated LOP+1 = 4 times, p. 155), then JMP C,6: C=1 reaches the JMP; on
 	// the old dispatch the MVI's AND cleared C and the JMP's ADD of 80000000 set S
 	cases.push_back({
 		"lps_loop",

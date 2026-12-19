@@ -1,6 +1,6 @@
 /**
  *    Name:         proposal.h
- *    Description:  What is missing, written as an issue (#11): the title, the milestone, what was needed, where it came
+ *    Description:  What is missing, written as an issue (#7): the title, the milestone, what was needed, where it came
  *                  up and its Done when, with the emulator's evidence as it stands (memory dumps, registers, the last
  *                  PCs, a screenshot), in a folder of its own. Filing it is a second, separate call.
  *    Version:      0.1.0

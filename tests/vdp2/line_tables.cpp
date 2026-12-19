@@ -1,10 +1,10 @@
 /**
  *    Name:         line_tables.cpp
  *    Description:  The VDP2's back screen and line color screen tables read for the height the frame is drawn at
- *                  (#170): TVMD's vertical resolution changes between two frames and the second frame's lines past
+ *                  (#51): TVMD's vertical resolution changes between two frames and the second frame's lines past
  *                  the old height show the tables' entries for those lines, worked out by hand from ST-058-R2
  *                  (Figures 7.2 and 7.4, pp.173-175: one entry per line, both fields' lines stored together in
- *                  double-density interlace). The core before #170 fails grow_240, grow_448 and tvmd_between and
+ *                  double-density interlace). The core before #51 fails grow_240, grow_448 and tvmd_between and
  *                  passes the controls (steady_224, shrink_224 and every first frame).
  *    Version:      0.1.1
  *    Created:      28-11-2026
@@ -177,7 +177,7 @@ namespace
 					std::printf("%s: no picture\n", name);
 					return false;
 				}
-				// Every line drawn needs its entry: on the core before #170 the tables were read for the previous frame's
+				// Every line drawn needs its entry: on the core before #51 the tables were read for the previous frame's
 				// height, and a frame that grows it would read past their end in render(). A longer table (shrink_224 on
 				// that core) is read inside its end, so the controls pass there.
 				if(static_cast<int>(cfg->bs.lines.size()) < expectH || static_cast<int>(cfg->lncl.lines.size()) < expectH)
@@ -306,7 +306,7 @@ int main()
 		if(r.frame("tvmd_between_first", 224)) checkFrame("tvmd_between_first", r, 224);
 		else frameFailed();
 		// The cfg is read at 224 and TVMD changes before it is drawn: render() draws 240 lines (its geometry is TVMD's
-		// now), so it must read the tables again for them. On the core before #170 this render reads past the end of
+		// now), so it must read the tables again for them. On the core before #51 this render reads past the end of
 		// the 224-entry tables (no table check here: that read is the case).
 		std::unique_ptr<saturn::Vdp2::Vdp2Config> cfg(r.vdp2->configFromRegisters());
 		if(!cfg->displayOff)

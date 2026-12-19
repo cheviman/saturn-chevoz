@@ -1,15 +1,15 @@
 /**
  *    Name:         compose.cpp
  *    Description:  The VDP2's composition against frames worked out by hand from the VDP2 manual (ST-058-R2),
- *                  #274: cell screens NBG0-NBG3, bitmaps, priorities, colour calculation, transparency, shadow
- *                  and the back screen; #292: the MSB shadow (the sprite shadow and the transparent shadow);
- *                  #293: the gradation calculation; #294: the sprite as one of the VDP2's images (a screen over a
+ *                  #97: cell screens NBG0-NBG3, bitmaps, priorities, colour calculation, transparency, shadow
+ *                  and the back screen; #115: the MSB shadow (the sprite shadow and the transparent shadow);
+ *                  #116: the gradation calculation; #117: the sprite as one of the VDP2's images (a screen over a
  *                  sprite, the sprite's offset and ratio, the extended color calculation with the sprite as the top,
- *                  second and third image). Built with -DCOMPOSE_BEFORE_294 against the core before #294 the
- *                  sprite is put over the VDP2's frame, as that core did, and the #294 scenes fail.
+ *                  second and third image). Built with -DCOMPOSE_BEFORE_294 against the core before #117 the
+ *                  sprite is put over the VDP2's frame, as that core did, and the #117 scenes fail.
  *    Version:      0.1.4
  *    Created:      28-11-2026
- *    Modified:     04-12-2026 (#294: the sprite among the images)
+ *    Modified:     04-12-2026 (#117: the sprite among the images)
  *    Author:       Sebastian Toyos
  */
 #include "system_bus/system_bus.h"
@@ -186,8 +186,8 @@ namespace
 			vdp1->_fbDisplay[o + 1] = static_cast<uint8_t>(w & 0xFF);
 		}
 		// renders the frame (both fields of a double-density one) with the sprite layer's dots among the VDP2's
-		// images, as machine::composeFrame does (#294). Built with -DCOMPOSE_BEFORE_294 against the core before
-		// #294 it composes as that core could: the sprite put over the VDP2's finished frame.
+		// images, as machine::composeFrame does (#117). Built with -DCOMPOSE_BEFORE_294 against the core before
+		// #117 it composes as that core could: the sprite put over the VDP2's finished frame.
 		bool render()
 		{
 			if(vdp1) vdp1->publishSpriteWindow();
@@ -368,7 +368,7 @@ namespace
 	}
 
 	// Two frames that must be the same (a rule the manual gives as a relation, not as a value: the ratio's
-	// arithmetic is #169's)
+	// arithmetic is #50's)
 	void checkSame(const char* name, Rig& a, Rig& b)
 	{
 		cases++;
@@ -591,7 +591,7 @@ namespace
 	}
 
 	// --- Color calculation (chapter 12, pp.234-247) ---
-	// Add mode (CCMD, p.241) gives exact values; the ratio's arithmetic is #169's, so the ratio modes are checked
+	// Add mode (CCMD, p.241) gives exact values; the ratio's arithmetic is #50's, so the ratio modes are checked
 	// as relations. NBG0 priority 6, NBG1 5, NBG2 4, each over the whole screen.
 	void threeScreens(Rig& r, const Col& c0, const Col& c1, const Col& c2)
 	{
@@ -908,7 +908,7 @@ namespace
 		}
 	}
 
-	// --- The MSB shadow (chapter 14, Figure 14.5 and SDCTL, p.259), #292 ---
+	// --- The MSB shadow (chapter 14, Figure 14.5 and SDCTL, p.259), #115 ---
 	constexpr uint16_t SDCTL_TPSDSL = 0x0100;     // TPSDSL (bit 8): enables the transparent shadow sprite, p.259
 	constexpr uint32_t PRISB = 0xF2;              // sprite priority register 2 in bits 2-0, p.209
 	constexpr uint16_t PRISB_S2_7 = 0x0007;
@@ -975,11 +975,11 @@ namespace
 		{ Rig r; msbScene(r, 0, true, static_cast<uint16_t>(SPCTL_SPWINEN | 2), static_cast<uint16_t>(SPRITE_MSB | SPRITE_COLOR)); check("msb_control_sprite_window", r, 320, 224, leftRight(C_SPRITE.rgb, C_D.rgb)); }
 	}
 
-	// --- The sprite as one of the VDP2's images (#294) ---
+	// --- The sprite as one of the VDP2's images (#117) ---
 	// A sprite dot is an image at its pixel with its own priority number, in front of the scroll screens at an equal
 	// number (Table 11.1, p.224); a screen in front of it blends with it, its second image (12.1, p.234), and the
 	// extended color calculation takes it as the second, third or fourth image (Figure 12.3, p.237, Table 12.2,
-	// p.238). The add mode (CCMD, p.235) gives exact values; the ratio is checked as a relation (#169).
+	// p.238). The add mode (CCMD, p.235) gives exact values; the ratio is checked as a relation (#50).
 	constexpr uint32_t CLOFSL = 0x112;            // color offset select, p.252 (0: offset A)
 	constexpr uint32_t COAR = 0x114;              // color offset A, red, a signed 9-bit value, p.253
 	constexpr uint32_t CCRSA = 0x100;             // sprite color calculation ratio registers 0 (bits 4-0) and 1, p.210
@@ -1045,7 +1045,7 @@ namespace
 		{
 			// CCRTMD (p.235): with NBG0 over a sprite on the whole screen, the ratio is the sprite's, the second
 			// image's: the frame with NBG0's ratio 3 and the sprite's 20 under CCRTMD is the frame with NBG0's 20
-			// under the top image's ratio (the ratio's arithmetic is #169's)
+			// under the top image's ratio (the ratio's arithmetic is #50's)
 			Rig a; screenOverSprite(a); spriteLayer(a, 320, PRISA_S0_5, C_B2);
 			a.reg(CCCTL, CCCTL_N0 | CCCTL_CCRTMD); a.reg(CCRNA, CCRNA_N0_3_N1_20); a.reg(CCRSA, CCRSA_S0_20);
 			Rig b; screenOverSprite(b); spriteLayer(b, 320, PRISA_S0_5, C_B2);

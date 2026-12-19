@@ -1,6 +1,6 @@
 /**
  *    Name:         covers.h
- *    Description:  Covers for chevoz's gallery downloaded on request only (#263): off by default, behind the "find
+ *    Description:  Covers for chevoz's gallery downloaded on request only (#90): off by default, behind the "find
  *                  covers" button. A disc is matched by its track 1's CRC-32 in the Redump DAT libretro-database
  *                  keeps, and its box art comes from libretro-thumbnails by that Redump name. The request carries
  *                  only the game's name. The emulator ships no box art: the user fetches it.

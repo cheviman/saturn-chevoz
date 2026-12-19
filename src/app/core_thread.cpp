@@ -1,10 +1,10 @@
 /**
  *    Name:         core_thread.cpp
- *    Description:  The machine on its own thread for chevoz's window (#261): audio-led pacing, the frame handed over
+ *    Description:  The machine on its own thread for chevoz's window (#88): audio-led pacing, the frame handed over
  *                  composed, the pad applied before each frame.
  *    Version:      0.3.2
  *    Created:      29-11-2026
- *    Modified:     16-12-2026 (0.3.2: the port's kind and axes, not only the pad's bytes, #684)
+ *    Modified:     16-12-2026 (0.3.2: the port's kind and axes, not only the pad's bytes, #260)
  *    Author:       Sebastian Toyos
  */
 
@@ -27,7 +27,7 @@
 namespace fs = std::filesystem;
 
 // The audio queued ahead of the speakers when the core stops to wait: three frames of the SCSP's 44,100 Hz stereo
-// float. Audio-led pacing (docs/decisions.md, #261): the SCSP's sample clock sets the speed, so the sound never runs
+// float. Audio-led pacing (docs/decisions.md, #88): the SCSP's sample clock sets the speed, so the sound never runs
 // dry or piles up, and the picture shows whichever frame is newest at each vsync; a field of 59.83 Hz on a 60 Hz
 // screen then repeats one frame about every six seconds. Fewer frames ahead underran on a loaded machine; more
 // only add latency.
@@ -45,7 +45,7 @@ namespace fs = std::filesystem;
 #define FNV1A_PRIME              0x01000193u
 // A game writes its save in a burst of frames (the BIOS's backup library copies a file block by block): written a
 // second after the last write was seen started, a save is on disk before the player can quit, and the file isn't
-// rewritten for every block. //? Measured on no game yet: Daytona USA's save took one frame's burst in #150's runs.
+// rewritten for every block. //? Measured on no game yet: Daytona USA's save took one frame's burst in #32's runs.
 #define BACKUP_WRITE_FRAMES      60
 
 namespace saturn
@@ -130,7 +130,7 @@ namespace app
 		}
 		if(audio) SDL_ClearAudioStream(audio);
 
-		// The headless's order (main): the machine wired (built anew when it ran before, #332), the BIOS applied, the
+		// The headless's order (main): the machine wired (built anew when it ran before, #130), the BIOS applied, the
 		// disc mounted, tracing on.
 		hasRun = true;
 		build();
@@ -146,14 +146,14 @@ namespace app
 		cpu->tracing = true;
 		static_assert(CORE_CART_BY_SERIAL == machine::CART_BY_SERIAL, "core_thread.h's copy of CART_BY_SERIAL");
 		if(discMounted) discMounted(product);
-		// The callback chose the cartridge from the settings: the slot takes it before the first frame (#264).
+		// The callback chose the cartridge from the settings: the slot takes it before the first frame (#91).
 		if(cartType != machine::cartOverride)
 		{
 			machine::cartOverride = cartType;
 			machine::chooseCartridge(reader.get());
 		}
 		regionText = applyRegion(regionMode);
-		// The backup memories' files (#264), over the memories the console powers on with.
+		// The backup memories' files (#91), over the memories the console powers on with.
 		backupText.clear();
 		backupPath.clear();
 		cartBackupPath.clear();
@@ -184,7 +184,7 @@ namespace app
 		bus.backupDirty = false;
 		if(cart) cart->clearDirty();
 		backupDirtySince = -1;
-		// --load-state (#264): the run starts from the state, before the thread's first frame.
+		// --load-state (#91): the run starts from the state, before the thread's first frame.
 		if(!loadFirstPath.empty())
 		{
 			std::string message;
@@ -315,7 +315,7 @@ namespace app
 				if(ok)
 				{
 					// The audio queued ahead is the abandoned run's; the picture is the state's own frame, composed now
-					// as the frame loop composes it (composing doesn't touch the machine, #261's control).
+					// as the frame loop composes it (composing doesn't touch the machine, #88's control).
 					if(audio) SDL_ClearAudioStream(audio);
 					Frame made;
 					std::string error;
@@ -387,7 +387,7 @@ namespace app
 		bool soundPut = false;
 		leadLowMs = -1.0;
 		audioDry = 0;
-		// Each frame on the composing thread (#441), in order: `made` is that thread's until finishFrames().
+		// Each frame on the composing thread (#162), in order: `made` is that thread's until finishFrames().
 		const vdp2_worker::FrameDone composed = [this, &made](const Vdp2& frame, int64_t number, bool displayOff)
 		{
 			publishFrame(frame, number, displayOff, made);
@@ -412,7 +412,7 @@ namespace app
 
 		while(!quit && (maxFrames <= 0 || framesEmulated < maxFrames))
 		{
-			// A save or a load goes between two frames, paused or not (#264).
+			// A save or a load goes between two frames, paused or not (#91).
 			if(stateRequest.load() != STATE_NONE)
 			{
 				if(!finish()) break;
@@ -469,13 +469,13 @@ namespace app
 				failureText = "VDP1 compose: " + error;
 				break;
 			}
-			// The backup memories, once a game wrote them and BACKUP_WRITE_FRAMES passed (#264).
+			// The backup memories, once a game wrote them and BACKUP_WRITE_FRAMES passed (#91).
 			if(bus.backupDirty || (cart && cart->dirty))
 			{
 				if(backupDirtySince < 0) backupDirtySince = framesEmulated;
 				else if(framesEmulated - backupDirtySince >= BACKUP_WRITE_FRAMES) writeBackups();
 			}
-			// --save-state (#264): the state after frame N and its composition, where chevoz_headless saves it.
+			// --save-state (#91): the state after frame N and its composition, where chevoz_headless saves it.
 			if(framesEmulated == saveFrame)
 			{
 				if(!finish()) break;

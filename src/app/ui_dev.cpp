@@ -1,6 +1,6 @@
 /**
  *    Name:         ui_dev.cpp
- *    Description:  chevoz's development layer (#261's start of #266): the "Development" menu and the "Machine"
+ *    Description:  chevoz's development layer (#88's start of #92): the "Development" menu and the "Machine"
  *                  panel, built only with CHEVOZ_DEV_LAYER, drawn on top of the user layer.
  *    Version:      0.1.0
  *    Created:      29-11-2026

@@ -2,7 +2,7 @@
 
 Our note, not the library's. The rest of this folder is LysergicWarp's **Sega-Saturn-CDB-Emulator**
 (https://github.com/LysergicWarp/Sega-Saturn-CDB-Emulator, BSD-3-Clause: `LICENSE`, `CREDITS.md`,
-`MAME-NOTICE.txt`), copied on 05-12-2026 (#464) from commit **303de90f1c328f23ceb1102645183b402802d131**
+`MAME-NOTICE.txt`), copied on 05-12-2026 (#178) from commit **303de90f1c328f23ceb1102645183b402802d131**
 (30-11-2026, "Accept a decided request at the end of another's entry, and test the wait's corner cases"). Upstream's
 **cc4b17461e9a747f5b3c9bae059e5f2da19437db** (09-12-2026) is that commit with our MSVC fix merged (its PR #23): the
 copy is upstream's files at cc4b1746 and the local changes below.
@@ -13,7 +13,7 @@ The other libraries in `emu/third_party` are submodules. This one is not, becaus
 (`docs/cleanroom.md`): the upstream tree holds, beside the board, material about Sega's CD block firmware itself
 (its Python harness carries per-revision code listings of the firmware, `cdblock/cdb10[456]-code.txt` and
 `ygr022-code.txt`; its firmware tests and example extensions work on that firmware; its README's terms come from
-it). A submodule would check all of that out on the implementation side, where our own firmware (#466) is written
+it). A submodule would check all of that out on the implementation side, where our own firmware (#180) is written
 from `spec/cdblock` alone. A copy carries only what the native builds and tests.
 
 ## What is here, and what is left out
@@ -26,32 +26,32 @@ from `spec/cdblock` alone. A copy carries only what the native builds and tests.
   The README documents the library's API and model and is read upstream at the commit above; `include/cdblock.h`
   documents every call itself.
 - Comments in `src/` and `tests/emulator/` also describe, in places, what the firmware does (the library was made
-  to run it). They are the library's, not `spec/`'s: #466 does not take the firmware's behaviour from them.
+  to run it). They are the library's, not `spec/`'s: #180 does not take the firmware's behaviour from them.
 
 ## Local changes
 
 - No longer local: `tests/emulator/board.cpp`'s helper `exchange` renamed `link_exchange`, which MSVC (19.50)
   needs (argument-dependent lookup finds `std::exchange`, C2679). Merged upstream as
   LysergicWarp/Sega-Saturn-CDB-Emulator#23, in cc4b1746.
-- Comments only (#472): the clock's list in `include/cdblock.h`, the multiplier in `src/cpu/pipeline.cpp`, the
+- Comments only (#185): the clock's list in `include/cdblock.h`, the multiplier in `src/cpu/pipeline.cpp`, the
   interrupt controller in `src/sh7034/sh7034.h`, `bus_states` and `entry_states` in `src/board/board.cpp` name the
   manual page of what was read, or what stays unconfirmed (`docs/decisions.md`). No value changes. Not offered
   upstream.
-- DMA transfers take bus cycles (#469): `src/sh7034/{sh7034.h,sh7034.cpp,registers.h}` hold the bus for each
+- DMA transfers take bus cycles (#182): `src/sh7034/{sh7034.h,sh7034.cpp,registers.h}` hold the bus for each
   unit's cycles and move a cycle-steal auto-request one unit at a time, `src/board/{board.h,board.cpp}` make the CPU
   wait and give a sleeping CPU an event a unit; `include/cdblock.h` says so; `tests/emulator/cycles.cpp` has the
   tests. The save state gains the bus's hold
   (`tests/emulator/state.cpp` takes the modules' new size). Upstream closed the issue we filed,
   LysergicWarp/Sega-Saturn-CDB-Emulator#24, as a duplicate of its own #17. The change is offered as
-  LysergicWarp/Sega-Saturn-CDB-Emulator#28, with #641's fixes below.
+  LysergicWarp/Sega-Saturn-CDB-Emulator#28, with #242's fixes below.
 
-- The BSC's refresh (#470): `src/sh7034/{sh7034.h,sh7034.cpp,registers.h}` count RTCNT and take the CAS-before-RAS
+- The BSC's refresh (#183): `src/sh7034/{sh7034.h,sh7034.cpp,registers.h}` count RTCNT and take the CAS-before-RAS
   cycles, `src/board/{board.h,board.cpp}` hold the CPU's and the DMAC's cycles for them; `include/cdblock.h` says so;
   `tests/emulator/cycles.cpp` has the tests. The save state gains the timer's, and a load refuses times no board
   reaches (`tests/emulator/state.cpp`). Issue LysergicWarp/Sega-Saturn-CDB-Emulator#25. The change is offered as
   the draft LysergicWarp/Sega-Saturn-CDB-Emulator#29, built on PR #28, since upstream takes its #25 after its #17.
 
-- The CPU stands still during a DMA unit (#641): `src/board/{board.h,board.cpp}` make it wait for the DMAC before
+- The CPU stands still during a DMA unit (#242): `src/board/{board.h,board.cpp}` make it wait for the DMAC before
   its states that have no bus cycle too, not only before its bus cycles. Without that, an on-chip loop beside a
   cycle-steal unit lost one cycle a word less than a console does. `tests/emulator/cycles.cpp` takes the console
   table of LysergicWarp/Sega-Saturn-CDB-Emulator#17, 20 cells, which all pass. The same commit has three fixes for
@@ -59,14 +59,14 @@ from `spec/cdblock` alone. A copy carries only what the native builds and tests.
   length. It also writes the two `//?` of `src/sh7034/sh7034.cpp` as "unconfirmed", upstream's word. All of it is in
   upstream's PRs #28 and #29.
 
-- Comments only (#471): `src/drive/disc.h`'s drive times say which the captures of the CD block give (the double
+- Comments only (#184): `src/drive/disc.h`'s drive times say which the captures of the CD block give (the double
   speed sector) and mark the rest `//?` (`docs/decisions.md`). No value changes. Not offered upstream.
 
-- Comments only (#660): the comment over `holds_interrupt` in `src/cpu/sh1.cpp` names the same eight instructions
+- Comments only (cheviman/saturn-fullset#660): the comment over `holds_interrupt` in `src/cpu/sh1.cpp` names the same eight instructions
   of the hardware manual's Table 4.9 in another order, since upstream's line matched the manual's wording and this
-  repository goes public (#661). No code changes. Not offered upstream: an update from upstream keeps this line.
+  repository goes public (cheviman/saturn-fullset#661). No code changes. Not offered upstream: an update from upstream keeps this line.
 
-- MACH holds the SH-1's 10 bits (#644): `src/cpu/{sh1.h,sh1.cpp,instructions.cpp}` and `src/api.cpp` keep MACH's
+- MACH holds the SH-1's 10 bits (#245): `src/cpu/{sh1.h,sh1.cpp,instructions.cpp}` and `src/api.cpp` keep MACH's
   low 10 bits with bit 9 above them in LDS, LDS.L and `cdblock_set_cpu`, a saturating MAC.W's overflow sets
   MACH's bit 0, and a state load refuses any other MACH; `include/cdblock.h` says so; `tests/emulator/cpu.cpp`
   has the tests. Issue LysergicWarp/Sega-Saturn-CDB-Emulator#19, offered as
@@ -74,32 +74,32 @@ from `spec/cdblock` alone. A copy carries only what the native builds and tests.
   (the console's LDS.L values, the negative overflow, bit 0 kept and CLRMAC, a state with MACH `0x12345678`
   refused) and for an overflow's other MACH bits to be marked unconfirmed: here too, as the PR's second commit.
 
-- An exception that ends SLEEP stacks the instruction after it (#643): `src/cpu/{sh1.h,sh1.cpp,instructions.cpp}`
+- An exception that ends SLEEP stacks the instruction after it (#244): `src/cpu/{sh1.h,sh1.cpp,instructions.cpp}`
   move PC past the SLEEP at the entry and drop the `Woken` state, and `src/board/board.cpp` drops its untimed
   second pass of SLEEP; `tests/emulator/{cycles,exceptions,interrupts,state}.cpp` take the stacked A + 2 and a
   handler that drops its frame. Unconfirmed on a console. Issue LysergicWarp/Sega-Saturn-CDB-Emulator#27, offered
   as LysergicWarp/Sega-Saturn-CDB-Emulator#31.
 
-- The MPEG card's requests on the clock (#646): with device timing and the clock, `src/board/{board.h,board.cpp}`
+- The MPEG card's requests on the clock (#247): with device timing and the clock, `src/board/{board.h,board.cpp}`
   make the card's video and audio data requests events of their own, each at its own period in cycles, in place of
   a tick counted in instructions; `src/board/{card.h,card.cpp}`, `src/api.cpp` and `include/cdblock.h` follow.
   `tests/emulator/timing.cpp` has the tests. The save state gains the two request times (`tests/emulator/state.cpp`
   takes the board's own 48 bytes). Issue LysergicWarp/Sega-Saturn-CDB-Emulator#16, offered as
   LysergicWarp/Sega-Saturn-CDB-Emulator#32.
 
-- A multisession disc and the TOC's end (#647): `src/drive/{disc.h,disc.cpp}` read a disc's TOC by session, with
+- A multisession disc and the TOC's end (#248): `src/drive/{disc.h,disc.cpp}` read a disc's TOC by session, with
   B0 (the next session's program area) and the TOC's end, and `cdblock_drive_disc_sessions` (`src/api.cpp`,
   `include/cdblock.h`) gives the drive its sessions. `tests/emulator/drive.cpp` has "disc drive sessions". The save
   state gains the sessions and the session whose TOC is read. Issue LysergicWarp/Sega-Saturn-CDB-Emulator#10,
   offered as LysergicWarp/Sega-Saturn-CDB-Emulator#33.
 
-- A DMA unit asked for inside a CPU bus cycle takes the bus as that cycle ends (#645): `src/sh7034/sh7034.{h,cpp}`
+- A DMA unit asked for inside a CPU bus cycle takes the bus as that cycle ends (#246): `src/sh7034/sh7034.{h,cpp}`
   keep the end of the CPU's bus cycle under way and `src/board/board.cpp`'s `cpu_cycle` sets it.
   `tests/emulator/cycles.cpp` has "a timer's unit after the CPU's bus cycle", which fails without it. Upstream's
-  version also bounds the bus's hold in a loaded state; here the refresh's check (#470) already does. The second
+  version also bounds the bus's hold in a loaded state; here the refresh's check (#183) already does. The second
   commit of LysergicWarp/Sega-Saturn-CDB-Emulator#28.
 
-- A sector's words at the drive's pace (#645): `src/drive/{drive.h,disc.h,disc.cpp}` hand the board the sector with
+- A sector's words at the drive's pace (#246): `src/drive/{drive.h,disc.h,disc.cpp}` hand the board the sector with
   its period, `src/board/{board.h,board.cpp,interface.h,interface.cpp}` send its 1,170 words on DREQ0 at (k + 1) /
   1176 of the period, gated by bit 7 of `0x0a00001a`, and log the sector with its last word,
   `src/sh7034/sh7034.{h,cpp}` give the units left to the count's end; `include/cdblock.h` and
@@ -111,19 +111,19 @@ from `spec/cdblock` alone. A copy carries only what the native builds and tests.
 
 ## Upstream's open issues
 
-What upstream's tracker says the board does not do yet, each with our issue, so that work on the board (#465) and
-on our firmware (#466) does not take one of these for a fault of its own. Checked on 10-12-2026; look again when
+What upstream's tracker says the board does not do yet, each with our issue, so that work on the board (#179) and
+on our firmware (#180) does not take one of these for a fault of its own. Checked on 10-12-2026; look again when
 the copy is updated.
 
 | Upstream | Ours | What | State here |
 |---|---|---|---|
-| #27 | #643 | An exception out of SLEEP stacks the SLEEP's address | Fixed locally; PR #31 closed by upstream's pre-review check (its issue needs a console measurement, which we can't take) |
-| #19 | #644 | MACH holds 32 bits; a saturating MAC.W's overflow leaves it | Fixed locally, PR #30 |
-| #17 | #469, #641 | DMA units take no bus time | Fixed locally, PR #28; upstream is updating #17 with newer console figures |
-| #25 | #470, #642 | The DRAM refresh takes no cycles; a console's costs DRAM code 8, the model 7 | Fixed locally (7), draft PR #29 after #17; the 8th cycle is #642 |
-| #18 | #645 | A sector's 1,170 words move on channel 0 at once, not at the drive's pace | Fixed locally, PR #34 on #28; a word load's cost is 6.3% here against the console's 3.9% |
-| #16 | #646 | The MPEG card's requests are counted in instructions, not cycles | Fixed locally, PR #32 |
-| #10 | #647 | The drive gives one session and never ends its TOC | Fixed locally; PR #33 closed by upstream's pre-review check (its issue needs a capture of the drive's link, which we can't take) |
+| #27 | #244 | An exception out of SLEEP stacks the SLEEP's address | Fixed locally; PR #31 closed by upstream's pre-review check (its issue needs a console measurement, which we can't take) |
+| #19 | #245 | MACH holds 32 bits; a saturating MAC.W's overflow leaves it | Fixed locally, PR #30 |
+| #17 | #182, #242 | DMA units take no bus time | Fixed locally, PR #28; upstream is updating #17 with newer console figures |
+| #25 | #183, #243 | The DRAM refresh takes no cycles; a console's costs DRAM code 8, the model 7 | Fixed locally (7), draft PR #29 after #17; the 8th cycle is #243 |
+| #18 | #246 | A sector's 1,170 words move on channel 0 at once, not at the drive's pace | Fixed locally, PR #34 on #28; a word load's cost is 6.3% here against the console's 3.9% |
+| #16 | #247 | The MPEG card's requests are counted in instructions, not cycles | Fixed locally, PR #32 |
+| #10 | #248 | The drive gives one session and never ends its TOC | Fixed locally; PR #33 closed by upstream's pre-review check (its issue needs a capture of the drive's link, which we can't take) |
 | #20 | none | The Python harness takes no disc image | Not here: the harness is left out |
 | #26 | none | The tests are built only against libstdc++ | Not ours: our build already compiles them with MSVC's library |
 

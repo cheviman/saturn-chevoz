@@ -1,6 +1,6 @@
 /**
  *    Name:         scu_state.cpp
- *    Description:  The SCU DSP's part of the save state (#264): the program RAM, data RAM, registers and flags,
+ *    Description:  The SCU DSP's part of the save state (#91): the program RAM, data RAM, registers and flags,
  *                  walked in one order for saving and loading (machine/state_io.h).
  *    Version:      0.2.0
  *    Created:      29-11-2026
@@ -11,7 +11,7 @@
 #include "scu/scu.h"
 #include "machine/state_io.h"
 
-// jmpaddr with no jump pending (the engine's own mark); a pending one is a program RAM address (#333).
+// jmpaddr with no jump pending (the engine's own mark); a pending one is a program RAM address (#131).
 #define STATE_DSP_NO_JUMP	-1
 
 namespace saturn

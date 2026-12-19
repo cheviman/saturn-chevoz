@@ -1,6 +1,6 @@
 /**
  *    Name:         state_slots.cpp
- *    Description:  The save state's slot files (#264): a slot written is read back (date, frame, thumbnail, state),
+ *    Description:  The save state's slot files (#91): a slot written is read back (date, frame, thumbnail, state),
  *                  a missing or foreign file is an empty slot, the thumbnail keeps the frame's aspect.
  *    Version:      0.1.0
  *    Created:      29-11-2026

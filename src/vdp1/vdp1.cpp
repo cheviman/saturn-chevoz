@@ -3,7 +3,7 @@
  *    Description:  Ported from htmlsaturn (comments kept).
  *    Version:      0.1.14
  *    Created:      17-11-2026
- *    Modified:     18-12-2026 (#524: every part takes the time the console gives it)
+ *    Modified:     18-12-2026 (#207: every part takes the time the console gives it)
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -29,8 +29,8 @@
 #include <string>
 #include <vector>
 
-// Where a line's walk is against the clipping area (_pixelDraw, _lineCost; #428): before it entered, inside, or left
-// after being inside (a second end code leaves it too, #524).
+// Where a line's walk is against the clipping area (_pixelDraw, _lineCost; #157): before it entered, inside, or left
+// after being inside (a second end code leaves it too, #207).
 #define LINE_BEFORE	0
 #define LINE_INSIDE	1
 #define LINE_LEFT	2
@@ -171,7 +171,7 @@ int16_t Vdp1::_s16(uint16_t x)
 	return (x & 0x8000) ? static_cast<int16_t>(x - 0x10000) : static_cast<int16_t>(x);
 }
 
-// A vertex word as the VDP1 reads it: its low VDP1_VERTEX_BITS bits, sign-extended (#419's console photo).
+// A vertex word as the VDP1 reads it: its low VDP1_VERTEX_BITS bits, sign-extended (#151's console photo).
 //? Measured on polyline vertices only; the other commands' coordinate words (sprites, lines, polygons, the clip and
 //? local coordinate commands, a scaled sprite's width and height) go through the same decode, not measured.
 //ok, 04-12-2026
@@ -229,7 +229,7 @@ uint16_t Vdp1::_ewrr()
 // The bank is the caller's, as in vdp1.js (_fbRead(buf, i)): the pixel writes go to the draw bank
 // (bus.vdp1Fb) and the compose reads the display bank (_fbDisplay). The port had dropped the parameter
 // and wired both to _fbDisplay, so every sprite was drawn into the bank on screen and the next swap sent
-// it to the draw bank, where the erase took it: Sonic 3D Blast's frame 1200 came out black (#153).
+// it to the draw bank, where the erase took it: Sonic 3D Blast's frame 1200 came out black (#35).
 uint16_t Vdp1::_fbRead(const std::vector<uint8_t>& buf, uint32_t i)
 {
 	const uint32_t o = i * 2;
@@ -246,7 +246,7 @@ void Vdp1::_fbWrite(std::vector<uint8_t>& buf, uint32_t i, uint16_t v)
 // A color RAM entry as 8 bits a channel (0-255). The VDP2 reads palette sprites from the same color RAM as the
 // scroll screens (ST-058-R2 3.4, p.42), so there is one read, Vdp2::colorOfCram: modes 0 and 1 give 5 bits with
 // three 0 bits below, mode 2 the long's 8 bits whole. The native used to cut mode 2 to 5 bits, so a palette
-// sprite's 255 came out 248 beside a scroll screen's 255 (#316).
+// sprite's 255 came out 248 beside a scroll screen's 255 (#121).
 //ok, 02-12-2026
 saturn::Vdp1::ColorRGB Vdp1::_cramColor(uint32_t idx)
 {
@@ -306,12 +306,12 @@ Vdp1::Command Vdp1::_readCommand(uint32_t addr)
 // "give me a frame" function; the semantics of banks, erase and persistence
 // stay the same.
 
-// WHEN THE FRAME BUFFERS CHANGE (#554). Measured on the console with sdk/tests/vdp1_change (10-12-2026, 152 trials,
+// WHEN THE FRAME BUFFERS CHANGE (#212). Measured on the console with sdk/tests/vdp1_change (10-12-2026, 152 trials,
 // docs/decisions.md): FCM and FCT written anywhere in the V blank change the frame buffers at that blank's V-Blank-OUT,
 // and written in the display, its line 0 included, at the next one. The change is seen before or after the first
 // H-Blank-IN past V-Blank-OUT (O+000 or O+001, TVSTAT's HBLANK read just before EDSR), so it is made at that
 // H-Blank-IN, and what it does is taken at V-Blank-OUT, before a write on line 0.
-// Before, it was made one line after V-Blank-IN (#387), the line ST-013-R3 gives for VBE (System Register Settings
+// Before, it was made one line after V-Blank-IN (#146), the line ST-013-R3 gives for VBE (System Register Settings
 // Switch Timing, p. 35), so a write from the blank's third line on waited a field more than on the console.
 // FBCR is taken whole: its FCM, and the EOS, DIE and DIL the change puts in force. Janus writes the field's DIL in its
 // V-Blank-OUT handler, for the change after this one; read at the H-Blank-IN, that write reached this one, and each
@@ -345,9 +345,9 @@ void Vdp1::plot()   //!wip, 03-12-2026
     this->_cramMode = this->_readModeCram();
     if(!this->bus->plan) { this->_plotWhole(); return; }
 
-    // THE FRAME CHANGE, WITH THE DRAWING ON THE SYSTEM CLOCK (#387). plot() runs at the first H-Blank-IN past
+    // THE FRAME CHANGE, WITH THE DRAWING ON THE SYSTEM CLOCK (#146). plot() runs at the first H-Blank-IN past
     // V-Blank-OUT (machine.cpp's EV_VDP1_CHANGE), where the console changes the frame buffers (1-cycle mode, or the
-    // change FCT asked for): latchChange() has the measurement (#554).
+    // change FCT asked for): latchChange() has the measurement (#212).
     // A drawing started by PTMR's write (trigger) or by the change before (PTM 10B) has walked its list up to here, each
     // table at its fetch's cycle (walkTo), and its draw end comes as EV_VDP1_END on its cycle.
     const int64_t now = this->bus->plan->cycleAlive();
@@ -374,7 +374,7 @@ void Vdp1::plot()   //!wip, 03-12-2026
     }
     // PTM 10B "starts drawing automatically with frame change" (4.3, p. 45, the table), from the top of the list: only
     // when the frame changes. In manual mode with no change asked for, the drawing started at the last change goes on or
-    // stays ended, its CEF kept. Before #387 the native started it again at every field, with or without a change;
+    // stays ended, its CEF kept. Before #146 the native started it again at every field, with or without a change;
     // X-Men: Children of the Atom (PTM 10B, FCM and FCT written in its V-Blank-OUT handler once it reads CEF) then read
     // CEF at 0 at every V-Blank-OUT and stopped on a black screen.
     // The request a rig's PTMR write leaves is consumed too, so it can't leak into a later frame (_mustPlot).
@@ -382,14 +382,14 @@ void Vdp1::plot()   //!wip, 03-12-2026
     const bool start = request && (change || (this->_ptmr() & 0x2) == 0);
     this->lastPlot = start;
     // The bank drawn is displayed from this change on, through the field's display lines: the picture machine.cpp's
-    // composeFrame makes at the frame's end is the one the console shows in it (before #387 the change came at the
+    // composeFrame makes at the frame's end is the one the console shows in it (before #146 the change came at the
     // frame's end, before the compose, and the native showed each list one frame ahead of the console). The change
     // goes before a drawing it starts: "Erase by V-blank and change in next field" (FBCR, 4.2, p. 39), and the new
-    // list is drawn into the bank the change has just handed to drawing. Started before the change (the first #387
+    // list is drawn into the bank the change has just handed to drawing. Started before the change (the first #146
     // try), a PTM 10B list was drawn into the bank then displayed and showed one frame ahead of the console.
     // The 1-cycle mode erases the bank it displays, field by field, with or without a drawing: per ST-013-R3, 1, p. 3
     // and FBCR's table, 4.2, p. 39, the frame buffer clears itself each time a frame gets drawn. Measured on the
-    // console with sdk/tests/clock_change (#421, 04-12-2026): PTMR at 00B, the bank the CPU sees reads EWDR inside the
+    // console with sdk/tests/clock_change (#153, 04-12-2026): PTMR at 00B, the bank the CPU sees reads EWDR inside the
     // erase area from the second field of the 1-cycle mode on, and the first field after FCM goes from 1 to 0 hands it
     // a bank not yet erased. A bank displayed in a 1-cycle field is erased by the time it is handed back to drawing,
     // so it is erased here, when it is handed back; a drawing started now erases it as it always did (_erase below).
@@ -483,7 +483,7 @@ void Vdp1::_plotWhole()
 // PTM 01B written: "drawing begins when the register is written", and written again during a drawing, drawing
 // starts over from the head of the command table (ST-013-R3 4.3, p. 45). The drawing walks its list up to the next frame
 // change, past the next V-Blank-OUT (changeCycle), where the change may cut it (plot). The erase goes before it, as
-// plot() did before #387.
+// plot() did before #146.
 //? The console erases the bank at the change (4.4); the native erases the bank it is about to draw into when the
 //? drawing starts, as it always did, so a second start in one field erases again.
 void Vdp1::trigger(int64_t now)   //!wip, 03-12-2026
@@ -534,7 +534,7 @@ void Vdp1::_cutDrawing(int64_t now)
 // (4.8, p. 55): the table the walk is at. The tables whose fetch starts by the write are drawn; a drawing whose draw end
 // command's fetch has ended by then is over, and its EV_VDP1_END raises CEF as usual.
 //? The manual says the termination occurs in roughly 30 clock cycles after the data write (p. 51): the
-//? native stops at the write, so a table whose fetch would start in those cycles (a table takes 16.471, #428) is not
+//? native stops at the write, so a table whose fetch would start in those cycles (a table takes 16.471, #157) is not
 //? read, and a table whose fetch has started is drawn whole, not to the dot the console was at (walkTo's grain). What
 //? data other than 0000H does isn't said either: any write ends it. Neither is measured on a console.
 void Vdp1::forceEnd(int64_t now)
@@ -560,15 +560,15 @@ void Vdp1::drawEndEvent()
 	this->bus->vdp1EndDraw();
 }
 
-// THE WALK KEEPS THE CLOCK (#387). The VDP1 reads each table when its fetch starts, so it sees what the CPU and the
+// THE WALK KEEPS THE CLOCK (#146). The VDP1 reads each table when its fetch starts, so it sees what the CPU and the
 // SCU DMA have written by then and nothing later: Sega Rally starts an SCU DMA that writes its list at V-Blank-IN and
 // its drawing (PTM 10B) at the change a line later, and a walk of the whole list at the start read the tables before
 // the DMA's writes had landed (the car missing at frames 1800 and 2700 of the ten-game A/B). Every table whose fetch
-// starts by `now` is read and drawn; the SCU DMA is first brought to `now` (its writes are lazy, #326); the next
+// starts by `now` is read and drawn; the SCU DMA is first brought to `now` (its writes are lazy, #126); the next
 // table's fetch is EV_VDP1_END's wake, and COPR stands at the last table fetched ("continually updated during command
 // processing", 4.8, p. 55). The walk stops at _drawUntil, the next frame change.
 //? A table's dots are put when its fetch starts, not one at a time over its time: a write to VRAM inside one table's
-//? drawing reaches it whole or not at all (a host grain, as before #387 for the whole list).
+//? drawing reaches it whole or not at all (a host grain, as before #146 for the whole list).
 void Vdp1::walkTo(int64_t now)
 {
 	if(!this->_activeDraw || this->_drawEndAt >= 0) return;
@@ -591,7 +591,7 @@ void Vdp1::walkTo(int64_t now)
 
 
 // A table's time, in VDP1_COST_UNIT, past _drawAt: the whole cycles move _drawAt, the fraction is kept for the next
-// (#428: a table is 16.471 cycles).
+// (#157: a table is 16.471 cycles).
 void Vdp1::_advanceDraw(int64_t cost)
 {
 	this->_drawFrac += cost;
@@ -599,7 +599,7 @@ void Vdp1::_advanceDraw(int64_t cost)
 	this->_drawFrac %= VDP1_COST_UNIT;
 }
 
-// --- The composing thread's copies (#441) ---
+// --- The composing thread's copies (#162) ---
 
 // What publishSpriteLayer() leaves in the VDP1: its scratch, which the state holds. The bank's geometry and the colour RAM mode are not
 // copied: configureOutput() set them on the machine's VDP1, and the core's drawing may have set them again since.
@@ -633,7 +633,7 @@ void Vdp1::configureOutput()
 	this->_cramMode = this->_readModeCram();
 }
 
-// The sprite window's source (#132): the VDP2 takes the sprite window from the most significant bit of the
+// The sprite window's source (#27): the VDP2 takes the sprite window from the most significant bit of the
 // sprite data it reads from the VDP1's framebuffer (ST-058-R2 p.187, Figure 8.5), so before the VDP2 renders,
 // bus.vdp2SpriteWin gets, per screen pixel, that bit of the display bank's word under it, read as
 // _composeOutput() reads it (the same geometry, and the pixel doubled when the screen asks for more than the
@@ -662,7 +662,7 @@ void Vdp1::publishSpriteWindow()
 }
 
 // FBCR's bits that vary when the frame buffer is switched (ST-013-R3 p.35): EOS (bit 4, p.44), DIE
-// (bit 3) and DIL (bit 2). _swapBanks latches them; the drawing reads the latch (#166).
+// (bit 3) and DIL (bit 2). _swapBanks latches them; the drawing reads the latch (#48).
 namespace
 {
 	constexpr uint16_t FBCR_EOS = 0x0010;
@@ -672,7 +672,7 @@ namespace
 }
 
 // TVMR sets the size and depth of the bank (VIDSoftVdp1DrawStartBody).
-// DIE is the one the last switch latched (#166), as the bank being drawn uses it.
+// DIE is the one the last switch latched (#48), as the bank being drawn uses it.
 void Vdp1::_configureGeometry()
 {
     const uint16_t tvmr = this->_tvmr();
@@ -775,7 +775,7 @@ void Vdp1::_erase(bool displayed)
         {
             // The lower right's X3 is defined in ST-013-R3, 4.4, p. 47 as the register setting multiplied by 8,
             // minus 1: the area ends before dot X3 * 8. Yabause's + 8 erased eight dots more; the console's erase
-            // of X1 1, X3 20 (dots 8 to 159) over 104 lines writes 15,808 words (sdk/tests/clock_change, #421).
+            // of X1 1, X3 20 (dots 8 to 159) over 104 lines writes 15,808 words (sdk/tests/clock_change, #153).
             uint32_t w = ((ewrr >> 6) & 0x3F8);       // ((EWRR >> 9) & 0x7F) * 8
             if(w > this->_fbWidth) w = this->_fbWidth;
             if(w > x1 && h > y1)
@@ -855,8 +855,8 @@ void Vdp1::_changeBanks(uint16_t fbcr)
 	this->lastSwap = true;
 	// EOS, DIE and DIL take effect here, at the switch, automatic (FCM 0) or asked for (FCM 1): the frame buffer
 	// switching settings (p.35). The drawing after it reads them from the latch, so
-	// a write between two commands or after the switch waits for the next one (#166).
-	// The bank now displayed was drawn with the latch before this one (#215)
+	// a write between two commands or after the switch waits for the next one (#48).
+	// The bank now displayed was drawn with the latch before this one (#68)
 	this->_fbcrDisplay = this->_fbcrSwitch;
 	this->_fbcrSwitch = fbcr & FBCR_AT_SWITCH;
 	// LOPR: the bank change LATCHES COPR (the address of the last command
@@ -882,14 +882,14 @@ void Vdp1::_refreshState()
 // consume the list SPREAD OUT and not in one go- and that is why "they get paid off together or not at all":
 //   1. COPR advancing during drawing. On hardware the address value keeps being updated throughout
 //      command processing. Today it is set in one go on the last command.
-//   2. ENDR (0x10000C). It aborts the drawing operation that is in progress (forceEnd, #429).
+//   2. ENDR (0x10000C). It aborts the drawing operation that is in progress (forceEnd, #158).
 //   3. The pseudo draw continuation: splitting a large drawing over two frames.
 //
-// What 29-07-2026 left for later, the start at the trigger and the time over the console's clock, is #387 below;
-// ENDR is forceEnd (#429). The pseudo draw continuation still waits.
+// What 29-07-2026 left for later, the start at the trigger and the time over the console's clock, is #146 below;
+// ENDR is forceEnd (#158). The pseudo draw continuation still waits.
 //
-// SINCE #387 the walk runs on the system clock: each table's fetch starts at _drawAt, the cycle the tables before it
-// took (#428's figures: VDP1_TABLE_COST a table and what _drawQuad charges its lines, vdp1.h), and the walk stops at
+// SINCE #146 the walk runs on the system clock: each table's fetch starts at _drawAt, the cycle the tables before it
+// took (#157's figures: VDP1_TABLE_COST a table and what _drawQuad charges its lines, vdp1.h), and the walk stops at
 // `until`, the next frame change,
 // so what a change cuts is never drawn, and walkTo calls it with `until` just past the clock: a table is read when its
 // fetch starts. The dots of a table are put then, ahead of the clock by its own time at most (a host grain: the
@@ -935,7 +935,7 @@ bool Vdp1::_drawCommands(double budget, int64_t until)
 		}
 		// A loop (vdp1.h's VDP1_VRAM_TABLES): the drawing waits, unfinished, for the change or a new start. The count
 		// stays at the limit, which the state's check reads (vdp1_state.cpp): counted on at each resume, a loop in manual
-		// mode left it past any limit (#455).
+		// mode left it past any limit (#172).
 		if(timed && guard >= VDP1_VRAM_TABLES)
 		{
 			this->_drawAddr = addr; this->_drawGuard = guard; this->_drawReturn = addrReturn;
@@ -1038,7 +1038,7 @@ bool Vdp1::_drawCommands(double budget, int64_t until)
 				else addr = (addr + 0x20);
 				break;
 		}
-		// The table's fetch and what it drew (#428): the next fetch starts then.
+		// The table's fetch and what it drew (#157): the next fetch starts then.
 		if(timed) this->_advanceDraw(VDP1_TABLE_COST + this->_drawCost);
 	}
 
@@ -1056,7 +1056,7 @@ bool Vdp1::_drawCommands(double budget, int64_t until)
 	}
 
 	// End of drawing without the system clock (a rig): CEF <- 1 and COPR at the draw end table, in one go. On the
-	// clock (above) COPR advances with each fetch and the end comes on its cycle (#387).
+	// clock (above) COPR advances with each fetch and the end comes on its cycle (#146).
 	this->_setReg(0x10, this->_reg(0x10) | 2);
 	this->_setReg(0x14, (addr >> 3) & 0xFFFF);
 	// Sprite Draw End: the hardware signals through the SCU that it finished the list. The
@@ -1170,7 +1170,7 @@ void Vdp1::_spriteNormal(const Command& cmd)
 
 // Scaled sprite: uses the zoom point (CMDCTRL bits 8-11) or two coordinates. Figure 6.2 (p.75): a centred side
 // goes from XA - XB/2 to XA + (XB + 1)/2, rounding off what the manual calls the digits left of the point, read as the
-// fraction dropped, which keeps every zoom point XB + 1 dots wide (#273, docs/decisions.md).
+// fraction dropped, which keeps every zoom point XB + 1 dots wide (#96, docs/decisions.md).
 void Vdp1::_spriteScaled(const Command& cmd)
 {
 	int32_t x0 = static_cast<int32_t>(cmd.xa) + this->localX;
@@ -1294,7 +1294,7 @@ uint32_t Vdp1::_gouraudAdjust(uint32_t colorIn, int32_t tableValue)
 // sub-mode. It is called ONCE per scanline from _drawLine -the only entry point to
 // per-pixel drawing-, instead of being recomputed a million times per pixel inside
 // _getpixel/_putpixel. It is the hoisting of the hot path's invariants.
-// High-speed shrink (#133), VDP1 User's Manual ST-013-R3. HSS is bit 12 of CMDPMOD (p.79, described on p.81)
+// High-speed shrink (#28), VDP1 User's Manual ST-013-R3. HSS is bit 12 of CMDPMOD (p.79, described on p.81)
 // and is valid only for the scaled and distorted sprite commands (p.81: the other drawing commands must
 // write 0); FBCR's EOS, bit 4 (p.44), picks the even or the odd coordinates.
 namespace
@@ -1303,12 +1303,12 @@ namespace
 	constexpr uint32_t CMDCTRL_SCALED = 0x1;         // command selection bits, p.70
 	constexpr uint32_t CMDCTRL_DISTORTED = 0x2;
 	constexpr uint32_t CMDCTRL_DISTORTED_MIRROR = 0x3;   // undocumented, drawn as 2 (_drawCommands)
-	// The end code of the 8-bit colour modes 2-4, the whole byte (the ECD rows, p.145-147; #283)
+	// The end code of the 8-bit colour modes 2-4, the whole byte (the ECD rows, p.145-147; #106)
 	constexpr uint32_t END_CODE_8BPP = 0xFF;
 	// _drawPreviousStep before a line's first end code: no column
 	constexpr double NO_STEP = 123456789;
 	// Mode 5's words that are transparent with SPD 0: those with bits 15 and 14 both 0, i.e. below 4000H. Measured on
-	// the console (#282, sdk/tests/vdp1_transp, 04-12-2026): 0000H, 0001H and 1234H were left, 4210H, 7FFEH, 8000H,
+	// the console (#105, sdk/tests/vdp1_transp, 04-12-2026): 0000H, 0001H and 1234H were left, 4210H, 7FFEH, 8000H,
 	// FC00H and 801FH drawn as they are.
 	constexpr uint32_t RGB_OPAQUE_BITS = 0xC000;
 }
@@ -1331,31 +1331,31 @@ void Vdp1::_precomputeCommand(const Command& cmd)
 	this->_gpMsbon = pmod & 0x8000;
 	this->_gpSubmode = pmod & 0x7;
 	// HSS on another command is a setting the manual forbids (p.81) and doesn't describe: it is read as off.
-	//? What the console draws with it, untested (#1-#3).
+	//? What the console draws with it, untested (cheviman/saturn-link#1-cheviman/saturn-link#3).
 	this->_gpHss = (pmod & CMDPMOD_HSS) != 0 && (type == CMDCTRL_SCALED || type == CMDCTRL_DISTORTED || type == CMDCTRL_DISTORTED_MIRROR);
-	// EOS changes when the frame buffers switch (p.35): the one the last switch latched (#166).
+	// EOS changes when the frame buffers switch (p.35): the one the last switch latched (#48).
 	this->_gpEos = (this->_fbcrSwitch & FBCR_EOS) ? 1 : 0;
 	// Selecting 1 makes the source picture's end code be ignored, whether the sprite is
 	// scaled up or down (p.81); the command notes repeat it (p.158). The end code table on
 	// p.145 disagrees in one row: HSS 1 with ECD 0 on an enlarged sprite keeps the end code. The two texts
 	// win over the one row; ignored is read as ECD 1, "the color of the code is expressed" (p.145).
-	//? An enlarged HSS sprite with end codes on the console says which one is right (#1-#3).
+	//? An enlarged HSS sprite with end codes on the console says which one is right (cheviman/saturn-link#1-cheviman/saturn-link#3).
 	if(this->_gpHss) this->_gpEndsOn = false;
 }
 
-// The column of the character a reduced line samples with high-speed shrink on (#133). For lines to be reduced,
+// The column of the character a reduced line samples with high-speed shrink on (#28). For lines to be reduced,
 // the sampling uses only pixels whose coordinates are even or odd in the original picture data (p.81), and
 // Figure 6.5 (p.82) shows how, for an 8-dot character drawn 3 to 10 dots wide: the line keeps the W/2 dots
 // of EOS's parity and draws them as a line of W/2 dots drawn n wide. The figure's dots, with and without
 // HSS, follow two rules, which emu/tests/vdp1/hss.py checks against every row of it: reduced (n < m dots),
 // pixel k takes dot floor((2k + 1) * m / (2n)), the centre of its share; enlarged (n > m), the dot nearest
 // k * (m - 1) / (n - 1), a half going to the lower one, so the first and last dots are both drawn.
-// Lines HSS doesn't reduce take the same rules over the whole character (_figureDot, #165).
+// Lines HSS doesn't reduce take the same rules over the whole character (_figureDot, #47).
 //? The figure has only an 8-dot character and X; other widths follow the same rules, and the rows a sprite
-//? reduced vertically samples are left as without HSS: the console with the link (#1-#3).
+//? reduced vertically samples are left as without HSS: the console with the link (cheviman/saturn-link#1-cheviman/saturn-link#3).
 // Parity is the character's own (the original picture's coordinates): with horizontal flip, which
 // _getpixel applies after this, the column handed over is the mirror's, so the dot read keeps EOS's parity.
-//? Whether flip keeps the parity of the character or of the drawing order, untested (#1-#3).
+//? Whether flip keeps the parity of the character or of the drawing order, untested (cheviman/saturn-link#1-cheviman/saturn-link#3).
 int32_t Vdp1::_hssColumn(int32_t i)
 {
 	const int32_t m = static_cast<int32_t>(this->_charWidth >> 1);
@@ -1402,8 +1402,8 @@ bool Vdp1::_getpixel(int32_t numLine, int32_t lineIndex)
 	// Table 8.4's SPD row, p.145-147), and the colour mode bits are "only valid for sprites", to be 000B for
 	// non-textured parts (p.89): there is no transparent code to compare CMDCOLR with. The native used to skip a
 	// part whose CMDCOLR had 0 in the colour mode's bits with SPD 0, as Yabause does, so colour mode 000 lost 8000H
-	// (RGB black) and FC00H (RGB blue); the comment kept with it said games expect it, naming none (#282).
-	// The console agrees (#282's disc, sdk/tests/vdp1_transp, 04-12-2026): CMDCOLR 8000H, FC00H and 0000H in colour
+	// (RGB black) and FC00H (RGB blue); the comment kept with it said games expect it, naming none (#105).
+	// The console agrees (#105's disc, sdk/tests/vdp1_transp, 04-12-2026): CMDCOLR 8000H, FC00H and 0000H in colour
 	// mode 000 are written as they are with SPD 0 and with SPD 1.
 	if(!this->_gpIsTextured)
 	{
@@ -1418,7 +1418,7 @@ bool Vdp1::_getpixel(int32_t numLine, int32_t lineIndex)
 	int32_t ln = numLine;
 	uint32_t flip = this->_gpFlip;
 	// Horizontal inversion: the dot at drawing column li is the character's li-th from its right end, and the end
-	// codes are met in the line's order, the character's right end first (_drawLine, measured on the console, #283).
+	// codes are met in the line's order, the character's right end first (_drawLine, measured on the console, #106).
 	if(flip == 1) li = static_cast<int32_t>(this->_charWidth) - li - 1;
 	else if(flip == 2) ln = static_cast<int32_t>(this->_charHeight) - ln - 1;
 	else if(flip == 3) { ln = static_cast<int32_t>(this->_charHeight) - ln - 1; li = static_cast<int32_t>(this->_charWidth) - li - 1; }
@@ -1442,7 +1442,7 @@ bool Vdp1::_getpixel(int32_t numLine, int32_t lineIndex)
 			raw = this->_readPattern16(addrChar + static_cast<uint32_t>(ln) * (this->_charWidth >> 1), static_cast<uint32_t>(li));
 			if(endsOn && raw == 0xF) return true;
 			// The code decides the transparent pixel; the table's word, 0000H too, is written as it is (Figure 6.18,
-			// p.101): the palette bank code and the RGB code are not treated differently (#273)
+			// p.101): the palette bank code and the RGB code are not treated differently (#96)
 			this->_pixOpaque = SPD || raw != 0;
 			if(this->_pixOpaque) raw = this->_r16((raw * 2 + colorlut) & 0x7FFFF);
 			this->_pixel = raw;
@@ -1451,7 +1451,7 @@ bool Vdp1::_getpixel(int32_t numLine, int32_t lineIndex)
 		case 0x2:  // 64 colors (8 bpp), bank
 			// The end code of the three 8-bit modes is the byte FFH, compared before the dot's upper bits are
 			// ignored: Mode 2-4, p.91 states that in mode 2 the top two bits and in mode 3 the top one bit
-			// of the palette code the dot gives are discarded. Measured on the console (#283's disc, 04-12-2026):
+			// of the palette code the dot gives are discarded. Measured on the console (#106's disc, 04-12-2026):
 			// in 64 colours 3FH, 7FH and BFH draw colour 3FH with ECD 0 and FFH ends the line; with ECD 1 FFH draws
 			// 3FH. The native compared the masked dot, as Yabause does, which made all four end codes (and
 			// Yabause's workaround turned code 63 transparent).
@@ -1465,7 +1465,7 @@ bool Vdp1::_getpixel(int32_t numLine, int32_t lineIndex)
 
 		case 0x3:  // 128 colors (8 bpp), bank
 			// The end code is the byte FFH before the upper bit is ignored, as in 64 colours: on the console 3FH,
-			// 7FH and BFH draw 3FH, 7FH and 3FH and FFH ends the line with ECD 0 (#283's disc). The native compared
+			// 7FH and BFH draw 3FH, 7FH and 3FH and FFH ends the line with ECD 0 (#106's disc). The native compared
 			// the 7-bit dot with FFH and never found one.
 			raw = this->_r8(addrChar + static_cast<uint32_t>(ln) * this->_charWidth + static_cast<uint32_t>(li));
 			if(endsOn && raw == END_CODE_8BPP) return true;
@@ -1489,10 +1489,10 @@ bool Vdp1::_getpixel(int32_t numLine, int32_t lineIndex)
 			if(endsOn && raw == 0x7FFF) return true;
 			// With SPD 0, a word with bits 15 and 14 both 0 is transparent: not 0000H alone, as p.147 reads, and not
 			// every word without the MSB, as Yabause and the native took it. The console left 0000H, 0001H and 1234H
-			// and drew 4210H and 7FFEH as they are (#282's disc, sdk/tests/vdp1_transp, 04-12-2026; decisions.md).
+			// and drew 4210H and 7FFEH as they are (#105's disc, sdk/tests/vdp1_transp, 04-12-2026; decisions.md).
 			// With SPD 1 every word is written as it is, on the console too.
 			//? The disc had no word with bit 13 set and bit 14 clear (2000H-3FFFH): whether those are drawn, i.e.
-			//? whether the console tests bits 15-14 or bits 15-13, is not measured (#460).
+			//? whether the console tests bits 15-14 or bits 15-13, is not measured (#177).
 			this->_pixOpaque = SPD || (raw & RGB_OPAQUE_BITS) != 0;
 			this->_pixel = raw;
 			return false;
@@ -1526,7 +1526,7 @@ bool Vdp1::_estaClipped(const Command& cmd, int32_t x, int32_t y)
 		// Outside mode (Cmod 1, p.84): the rectangle's lines are not drawn. p.84's own text says the opposite of
 		// both modes (with Cmod = 0 the area leaves the lines out), against 7.2, which says the lines appear in the
 		// inside drawing mode and are omitted in the outside drawing mode (p.113), which Figure 7.3 and the system
-		// clipping's rule (p.111) agree with: p.113 is taken (#273, docs/decisions.md)
+		// clipping's rule (p.111) agree with: p.113 is taken (#96, docs/decisions.md)
 		if(((cmd.pmod >> 9) & 0x3) == 0x3) uc = !uc;
 		return uc || this->_sysClipped(x, y);
 	}
@@ -1534,7 +1534,7 @@ bool Vdp1::_estaClipped(const Command& cmd, int32_t x, int32_t y)
 }
 
 // CheckDil: in double interlace (FBCR bit 3 = DIE) only every other line is drawn
-// (one field); DIL (bit 2) picks which, as the last switch latched it (#166).
+// (one field); DIL (bit 2) picks which, as the last switch latched it (#48).
 bool Vdp1::_checkDil(int32_t y)
 {
 	if(this->_interlaced != 2) return false;
@@ -1572,7 +1572,7 @@ void Vdp1::_putpixel(const Command& cmd, int32_t x, int32_t y)
 	const uint32_t idx = static_cast<uint32_t>(y) * this->_fbWidth + static_cast<uint32_t>(x);
 	if(this->_fbBpp == 1) { this->_putpixel8(cmd, idx); return; }
 
-	// The draw bank, as vdp1.js:1144: the VDP1 draws where the CPU sees, never into the bank on screen (#153)
+	// The draw bank, as vdp1.js:1144: the VDP1 draws where the CPU sees, never into the bank on screen (#35)
 	auto& fb = this->bus->vdp1Fb;
 
 	const uint16_t pix = this->_pixel;
@@ -1583,10 +1583,10 @@ void Vdp1::_putpixel(const Command& cmd, int32_t x, int32_t y)
 	// 2-7. It is the first stage of the VDP1->VDP2 shadow pipeline.
 	if(this->_gpMsbon)
 	{
-		// a textured part's dot is there unless it is transparent or an end code (p.97), its word 0000H too (#273);
+		// a textured part's dot is there unless it is transparent or an end code (p.97), its word 0000H too (#96);
 		// a non-textured part's every dot is there (_getpixel), since per p.97 the drawing ignores the
-		// non-textured color: its CMDCOLR, 0000H too, doesn't decide where the MSB is set (#282).
-		// The console agrees (#282's disc, 04-12-2026): MSB on with colour 0000H turned the fill 0123H into 8123H.
+		// non-textured color: its CMDCOLR, 0000H too, doesn't decide where the MSB is set (#105).
+		// The console agrees (#105's disc, 04-12-2026): MSB on with colour 0000H turned the fill 0123H into 8123H.
 		if(this->_pixOpaque) this->_fbWrite(fb, idx, this->_fbRead(fb, idx) | 0x8000);
 		return;
 	}
@@ -1601,7 +1601,7 @@ void Vdp1::_putpixel(const Command& cmd, int32_t x, int32_t y)
 	// and ZERO needing dst (diag/vdp1-bench.mjs).
 	switch(this->_gpSubmode)   // blend sub-mode
 	{
-		case 0:  // replace: an opaque dot is written as it is, a lookup table's 0000H too (#273)
+		case 0:  // replace: an opaque dot is written as it is, a lookup table's 0000H too (#96)
 			this->_fbWrite(fb, idx, pix);
 			break;
 
@@ -1685,7 +1685,7 @@ int32_t Vdp1::_gouraudEntry(double v)
 	return static_cast<int32_t>(v);
 }
 
-// The entry dot k of an n-dot walk takes between two entries, measured on the console (#285, sdk/tests/vdp1_gouraud,
+// The entry dot k of an n-dot walk takes between two entries, measured on the console (#108, sdk/tests/vdp1_gouraud,
 // 04-12-2026): the u = |to - from| + 1 values from the lower entry to the higher are taken as a character u dots
 // wide drawn n dots long, by Figure 6.5's rules (_figureDot, p.82), read from the walk's start when the channel
 // rises and from its end when it falls. So a vertex takes its own entry only when the walk is at least as long as
@@ -1693,9 +1693,9 @@ int32_t Vdp1::_gouraudEntry(double v)
 // 00H 00H 01H 01H ... 1FH 1FH. The manual says only "interpolated" (p.64). Every dot of ten of the disc's eleven
 // parts (lines of 16, 32 and 64 dots both ways, polygons and a distorted sprite of 16 x 16 and 32 x 64, with 00H,
 // 1FH, 10H and flat tables) gave the console's box sums; the eleventh is a slanted line, whose dots sit in other
-// rows (#458), its values the same.
+// rows (#175), its values the same.
 //? A tie in the enlarged rule (a half going down, _figureDot) never came up in the disc's walks, and neither did a
-//? slanted quad's row, whose greedy dots (_drawLine) are counted here as the texture counts them (#1-#3).
+//? slanted quad's row, whose greedy dots (_drawLine) are counted here as the texture counts them (cheviman/saturn-link#1-cheviman/saturn-link#3).
 int32_t Vdp1::_gouraudStep(double from, double to, int32_t n, int32_t k)
 {
 	const int32_t a = static_cast<int32_t>(from), b = static_cast<int32_t>(to);
@@ -1709,19 +1709,19 @@ int32_t Vdp1::_gouraudStep(double from, double to, int32_t n, int32_t k)
 //? MSB to build shadow or half-transparency on.
 void Vdp1::_putpixel8(const Command& cmd, uint32_t idx)
 {
-	// with 8 bits a dot the lower 8 bits are written (Figure 6.17, p.99), of every opaque dot (#273)
+	// with 8 bits a dot the lower 8 bits are written (Figure 6.17, p.99), of every opaque dot (#96)
 	if(!this->_pixOpaque) return;
 	this->bus->vdp1Fb[idx] = static_cast<uint8_t>(this->_pixel & 0xFF);
 }
 
 // Whether a line is longer than any between two vertices inside their range (VDP1_LINE_SPAN_MAX): it isn't
-// drawn. A console draws a quad with a 1043-dot edge (#145's disc mic3d_ortho1, #146); the native used to cut at
+// drawn. A console draws a quad with a 1043-dot edge (cheviman/saturn-fullset#145's disc mic3d_ortho1, #30); the native used to cut at
 // 999, htmlsaturn's guard.
-// A vertex takes 13 bits (VDP1_VERTEX_BITS, #419's console photo), so a vertex outside -1024..1023 is a real place.
+// A vertex takes 13 bits (VDP1_VERTEX_BITS, #151's console photo), so a vertex outside -1024..1023 is a real place.
 //? How the VDP1 draws a line longer than this the photo doesn't settle: it draws one (a polyline with a corner
 //? 0x0800 dots away left pieces of both its edges in the cell), and pieces show where the dot positions seem to
 //? wrap at 2048, but the pieces near the far corner and the near one don't follow one rule. The native still cuts
-//? them, which also keeps a garbage list from hanging the emulator (Burning Rangers): #451 measures it.
+//? them, which also keeps a garbage list from hanging the emulator (Burning Rangers): #168 measures it.
 //ok, 04-12-2026
 static inline bool lineTooLong(int32_t dx, int32_t dy)
 {
@@ -1797,7 +1797,7 @@ void Vdp1::_drawLine(const Command& cmd, int32_t x1, int32_t y1, int32_t x2, int
 	this->_precomputeCommand(cmd);   // hoists the command's invariants out of the pixel loop
 	// The end codes are met in the order the line is walked, from its first vertex: with horizontal inversion the
 	// character is read from its right end (_getpixel), so the first end code from the character's right is the
-	// transparent one and the second stops the line. Measured on the console (#283's disc, 04-12-2026): a normal
+	// transparent one and the second stops the line. Measured on the console (#106's disc, 04-12-2026): a normal
 	// sprite with the codes 1 2 V 3 4 V 5...E drawn inverted keeps the character's dots 3, 4 and 6-F and drops 0 and
 	// 1, in 16, 64, 128 and 256 colours; Figure 6.10's picture text (p.87), read as the character's order, was wrong.
 	//? The disc drew normal sprites only: a scaled or distorted sprite whose vertices are mirrored walks from the
@@ -1843,8 +1843,8 @@ void Vdp1::_drawLine(const Command& cmd, int32_t x1, int32_t y1, int32_t x2, int
 // cut the line when the texture's 2 end-codes were detected.
 bool Vdp1::_pixelDraw(int32_t x, int32_t y, int32_t i)
 {
-	// The line's walk against the clipping area, for its time (_lineCost, #428): the system's, and the user's window
-	// when the part draws inside it (#524).
+	// The line's walk against the clipping area, for its time (_lineCost, #157): the system's, and the user's window
+	// when the part draws inside it (#207).
 	if(this->_lineState != LINE_LEFT)
 	{
 		const bool inside = !this->_sysClipped(x, y) &&
@@ -1857,7 +1857,7 @@ bool Vdp1::_pixelDraw(int32_t x, int32_t y, int32_t i)
 		else if(inside) this->_lineIn++;
 		else this->_lineState = LINE_LEFT;
 	}
-	// Gouraud: dot i's entry on the line's walk (_gouraudStep, #285)
+	// Gouraud: dot i's entry on the line's walk (_gouraudStep, #108)
 	if(this->_drawGrd)
 	{
 		const int32_t n = this->_drawGrdDots;
@@ -1867,7 +1867,7 @@ bool Vdp1::_pixelDraw(int32_t x, int32_t y, int32_t i)
 	}
 	// The dot's character column is _lineColumn's.
 	//? Only X: the rows a sprite drawn taller or shorter than its character shows are still floor(i * H / total)
-	//? (_drawQuad), which the figure doesn't show: the console with the link (#1-#3).
+	//? (_drawQuad), which the figure doesn't show: the console with the link (cheviman/saturn-link#1-cheviman/saturn-link#3).
 	const int32_t currentStep = this->_lineColumn(i);
 	if(this->_getpixel(this->_drawNumLine, currentStep))
 	{
@@ -1877,7 +1877,7 @@ bool Vdp1::_pixelDraw(int32_t x, int32_t y, int32_t i)
 			this->_drawPreviousStep = currentStep;
 			if(++this->_drawEnds == 2)
 			{
-				if(this->_lineState == LINE_INSIDE) this->_lineState = LINE_LEFT;   // stopped, as at the area's edge (#524)
+				if(this->_lineState == LINE_INSIDE) this->_lineState = LINE_LEFT;   // stopped, as at the area's edge (#207)
 				return true;
 			}
 		}
@@ -1898,14 +1898,14 @@ int32_t Vdp1::_lineColumn(int32_t i)
 
 // Line with gouraud between two vertices of the table (for polyline/line): "two points in the case of lines" (p.64),
 // walked from the first vertex to the second over the line's dots as _drawLine draws it (not greedy), each dot's
-// entry by the console's rule (_gouraudStep, #285). The native divided by the greedy walk's count and then stepped
+// entry by the console's rule (_gouraudStep, #108). The native divided by the greedy walk's count and then stepped
 // a double, so it neither reached the console's first dots nor its last.
 void Vdp1::_lineGouraud(const Command& cmd, int32_t x1, int32_t y1, int32_t x2, int32_t y2, const ColorRGB& table1, const ColorRGB& table2)
 {
 	this->_drawGrd = true;
 	this->_drawGrdFrom = table1; this->_drawGrdTo = table2;
 	this->_drawGrdDots = this->_iterateLine(x1, y1, x2, y2, false, nullptr);
-	this->_drawTexLength = 0;   // no character: _pixelDraw keeps the step, not the last quad's line (#165)
+	this->_drawTexLength = 0;   // no character: _pixelDraw keeps the step, not the last quad's line (#47)
 	this->_lineOut = 0; this->_lineIn = 0; this->_lineState = LINE_BEFORE;
 	this->_drawLine(cmd, x1, y1, x2, y2, false, 0, 0);
 	this->_drawCost += this->_lineCost(cmd);
@@ -1922,7 +1922,7 @@ bool Vdp1::_preClipped(int32_t tlx, int32_t tly, int32_t blx, int32_t bly, int32
 	return false;
 }
 
-// A part's time on top of its table's and its lines' (#428, #524, vdp1.h's figures), with the tables it reads.
+// A part's time on top of its table's and its lines' (#157, #207, vdp1.h's figures), with the tables it reads.
 int64_t Vdp1::_partCost(const Command& cmd) const
 {
 	const uint32_t kind = cmd.ctrl & CTRL_COMMAND;
@@ -1933,7 +1933,7 @@ int64_t Vdp1::_partCost(const Command& cmd) const
 	return cost;
 }
 
-// What a sprite's line takes for the character's dots it passes over (#524, vdp1.h), from its walk: `dots` drawn from
+// What a sprite's line takes for the character's dots it passes over (#207, vdp1.h), from its walk: `dots` drawn from
 // its dot `first`. The character is read up to the last dot the line takes, from its start or, when the line came in
 // from outside the clipping area, from the first dot it takes there.
 //? No shrunk sprite was measured across the area's edge.
@@ -1951,7 +1951,7 @@ int64_t Vdp1::_shrinkCost(int32_t first, int32_t dots) const
 	return VDP1_SHRINK_SKIP_COST * skipped + std::max<int64_t>(steps, 0);
 }
 
-// What a quad's short line takes over a long one's time (#524, vdp1.h), from its figures at 8 and 16 dots.
+// What a quad's short line takes over a long one's time (#207, vdp1.h), from its figures at 8 and 16 dots.
 static int64_t shortLineCost(int64_t dots, int64_t at8, int64_t at16)
 {
 	if(dots >= VDP1_SHORT_DOTS) return 0;
@@ -1960,7 +1960,7 @@ static int64_t shortLineCost(int64_t dots, int64_t at8, int64_t at16)
 	return at8 + (at16 - at8) * (dots - VDP1_SHORT_DOTS_8) / (VDP1_SHORT_DOTS_16 - VDP1_SHORT_DOTS_8);
 }
 
-// A line's time (#428, #524, vdp1.h's figures), from what _pixelDraw met on its walk: the dots walked, and what a short
+// A line's time (#157, #207, vdp1.h's figures), from what _pixelDraw met on its walk: the dots walked, and what a short
 // or a shrunk line takes besides; with pre-clipping on (Pclp 0) the dots before the area aren't walked and a line that
 // never enters costs its outside time; a line that left the area, or that a second end code stopped, is not walked
 // further.
@@ -1991,7 +1991,7 @@ int64_t Vdp1::_lineCost(const Command& cmd) const
 
 // Rasterizes the quad (tl, bl, tr, br) sampling the texture per scanline with
 // affine interpolation (edge-walking), plus gouraud. Ported from drawQuad().
-// Its time goes to _drawCost (#428, #524): the part's with its tables' (_partCost) and each line's (_lineCost).
+// Its time goes to _drawCost (#157, #207): the part's with its tables' (_partCost) and each line's (_lineCost).
 void Vdp1::_drawQuad(const Command& cmd, int32_t tlx, int32_t tly, int32_t blx, int32_t bly, int32_t trx, int32_t try_, int32_t brx, int32_t bry)
 {
 	this->_drawCost += this->_partCost(cmd);
@@ -2039,7 +2039,7 @@ void Vdp1::_drawQuad(const Command& cmd, int32_t tlx, int32_t tly, int32_t blx, 
 		colA = this->_grd[0]; colD = this->_grd[3]; colB = this->_grd[1]; colC = this->_grd[2];
 		// Row i's left entry is A->D's dot i of the rows and its right entry B->C's, and the row walks from the one to
 		// the other over its dots, each by the console's rule (_gouraudStep): a 16 x 16 polygon from 00H at A and D to
-		// 1FH at B and C reads 01H at its left column and 1FH at its right, as the console drew it (#285).
+		// 1FH at B and C reads 01H at its left column and 1FH at its right, as the console drew it (#108).
 	}
 	this->_drawGrd = gouraud;
 	this->_drawGrdDots = 0;
@@ -2112,7 +2112,7 @@ std::array<uint8_t, 8>& Vdp1::_readPrioritiesSprite(const std::vector<uint8_t>* 
 // fields are FIVE bits wide, not three.
 // Same as with priority: the CC bits of the word are an INDEX into these eight.
 // Returns the top image's share in 32nds with the SAME formula that
-// vdp2._alphaOfRatio() uses for the NBGs (ratio 0 = 31:1, 31 = 1:31, pp.243-244, #169).
+// vdp2._alphaOfRatio() uses for the NBGs (ratio 0 = 31:1, 31 = 1:31, pp.243-244, #50).
 // It is not re-derived here on purpose: two alpha conventions in the same compositor
 // is how the bugs that nobody finds get in.
 //ok, 17-07-2026
@@ -2147,13 +2147,13 @@ std::array<uint8_t, 8>& Vdp1::_readRatiosSprite(const std::vector<uint8_t>* regs
 	return p;
 }
 // ---------------------------------------------------------------------------
-// The sprite layer's dots for the VDP2 (#294). The VDP2 reads the sprite data from the VDP1's frame buffer and
+// The sprite layer's dots for the VDP2 (#117). The VDP2 reads the sprite data from the VDP1's frame buffer and
 // interprets each word with SPCTL's sprite type and color mode (ST-058-R2 chapter 9, pp.200-210): which bits are
 // the priority, the color calculation ratio and the color, and where the shadow bit lands. This decodes, per screen
 // pixel, the display bank's word under it into what the VDP2 composes (Vdp2SpriteDot): no dot, a dot with its
 // color, priority number (PRISA-PRISD), ratio (CCRSA-CCRSD) and color calculation condition (SPCCEN with SPCCCS and
 // SPCCN), or a normal or transparent shadow. The VDP2 puts the dots among its images and composes them with its
-// screens in one rule (Vdp2::_spriteImages, _resolveImages, _spriteShadows). Before #294 this was a compositor that
+// screens in one rule (Vdp2::_spriteImages, _resolveImages, _spriteShadows). Before #117 this was a compositor that
 // put the sprite over the VDP2's finished frame, so a screen over a sprite never blended with it.
 //
 // THE BANK READOUT WHEN THE SCREEN DOES NOT MEASURE THE SAME AS THE FRAMEBUFFER. The VDP1 draws into a bank of FIXED
@@ -2164,7 +2164,7 @@ std::array<uint8_t, 8>& Vdp1::_readRatiosSprite(const std::vector<uint8_t>* regs
 // combinations at once: a 512 bank with a 704 screen doubles, a 1024 bank with a 704 screen goes 1:1, and the
 // normal modes (320/352 x 224/240) touch nothing because they never exceed the bank. Sebas saw it missing in Sega
 // Touring Car (translated): "the broken pixels showing 3d".
-// #215: a capture in double-density interlace whose two banks were each drawn with DIE takes, for each VDP2 line,
+// #68: a capture in double-density interlace whose two banks were each drawn with DIE takes, for each VDP2 line,
 // the bank whose DIL is the line's field (DIL 1 draws the odd lines, _checkDil); the drawing bank is whole by then,
 // its frame drawn. Otherwise the display bank, as always.
 //? Without VDP2 registers (a test bus) SPCLMD=1 and type 0 are taken, the most permissive: RGB sprites show
@@ -2184,7 +2184,7 @@ void Vdp1::publishSpriteLayer(std::vector<Vdp2SpriteDot>& dots)
 	};
 	const uint16_t spctl = rw(VDP2_REG_SPCTL, VDP2_SPCTL_PERMISSIVE);
 	const uint16_t craofb = rw(VDP2_REG_CRAOFB, 0);
-	// SDCTL: its TPSDSL decides the transparent shadow (#292)
+	// SDCTL: its TPSDSL decides the transparent shadow (#115)
 	const uint16_t sdctl = rw(VDP2_REG_SDCTL, 0);
 	// SPCCEN (CCCTL bit 6, p.240): the sprite's color calculation is done only with it on, and then only where the
 	// SPCCCS condition holds (p.205)
@@ -2239,7 +2239,7 @@ void Vdp1::publishSpriteLayer(std::vector<Vdp2SpriteDot>& dots)
 			// Color bank: the sprite type splits the word and marks the shadows.
 			this->_infoPixelSprite(type, pix, spi);
 
-			// THE SHADOWS (ST-058-R2 chapter 14, pp.256-259, #292). Three, and the word decides which:
+			// THE SHADOWS (ST-058-R2 chapter 14, pp.256-259, #115). Three, and the word decides which:
 			//   - the NORMAL shadow: the type's dot color data all 1 but its lowest bit (Figure 14.3, p.257: 0x7FE for
 			//     types 0-3 and 5, 0x3FE for 4 and 6, 0x1FE for 7, 0x7E for 8, 0x3E for 9-B, 0xFE for C-F). It is
 			//     checked FIRST: the remaining bits of the sprite shadow belong to the sprite itself, provided the
@@ -2258,8 +2258,8 @@ void Vdp1::publishSpriteLayer(std::vector<Vdp2SpriteDot>& dots)
 			// With the sprite window on (SPWINEN, types 2-7) the MSB is the window's bit (p.187), and here it is
 			// only that: no shadow, the way SPCLMD 1 makes it the RGB flag and nothing else (p.203).
 			//? The manual doesn't say whether the window's bit still makes a sprite or transparent shadow; one bit
-			//? read two ways would darken every window sprite (#159's frames), so it is read one way. Not measured.
-			//? The word 8000H under the window stays a transparent dot, as before #292; not measured either.
+			//? read two ways would darken every window sprite (#41's frames), so it is read one way. Not measured.
+			//? The word 8000H under the window stays a transparent dot, as before #115; not measured either.
 			const bool msbShadow = spi.shadowMsb && !windowSprite;
 			if(spi.shadowMsb && windowSprite && pix == VDP2_SPRITE_TRANSPARENT_SHADOW) continue;
 			const bool transparentShadow = msbShadow && pix == VDP2_SPRITE_TRANSPARENT_SHADOW;

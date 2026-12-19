@@ -1,18 +1,18 @@
 /**
  *    Name:         dma_read.cpp
  *    Description:  SCU DSP: the read step of a DMA from the bus to data RAM, per area, the same for a count that is an
- *                  immediate and for one in data RAM, held or not (#559). The expected addresses are worked out from
+ *                  immediate and for one in data RAM, held or not (#213). The expected addresses are worked out from
  *                  the SCU User's Manual (ST-097-R5, third version) and Sega's SCU bulletin (Technical Bulletin No.
  *                  26), never from the native's output:
  *                  - A-bus: item 16 (also covers the DSP's DMA instruction): add 0 or 1 in the I/O area, only
  *                    1 elsewhere; p. 134: add 0 / 1, "Address add is 32bit units". So 1 moves one long word, 0 none.
  *                  - Work RAM-H: item 16, only 1: one long word (the add the assembler takes when it is omitted,
- *                    pp. 132, 134). 2 moves one long word too, measured on the console (#49, transform.dsp), with an
+ *                    pp. 132, 134). 2 moves one long word too, measured on the console (cheviman/saturn-fullset#49, transform.dsp), with an
  *                    immediate count: the other form isn't measured and has no add 2 on p. 134, so no case.
  *                  - B-bus: item 27, the add must be 010B (2): one long word.
  *                  The other add numbers aren't known (scu.cpp, _dmaReadStep): no case.
  *                  The control: the same test against scu.cpp stepping add / 2 off the A-bus again (the native
- *                  before #559) must fail: work RAM-H at add 1 reads one address three times.
+ *                  before #213) must fail: work RAM-H at add 1 reads one address three times.
  *    Version:      0.1.0
  *    Created:      09-12-2026
  *    Modified:     09-12-2026

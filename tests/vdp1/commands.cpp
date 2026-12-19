@@ -1,6 +1,6 @@
 /**
  *    Name:         commands.cpp
- *    Description:  The VDP1's drawing commands against the VDP1 User's Manual ST-013-R3 (#273). Every case draws a
+ *    Description:  The VDP1's drawing commands against the VDP1 User's Manual ST-013-R3 (#96). Every case draws a
  *                  scene worked out by hand from the manual, names the page and figure its pixels come from, and
  *                  compares the whole draw bank (512x256, 16 bits a dot) word for word with what the manual says.
  *                  Each list starts with the system clipping, user clipping and local coordinate commands, which
@@ -26,7 +26,7 @@
 //? and 1, Figure 6.11) only as unreadable picture text. What these cases take from them is what the readable pages
 //? repeat: Dir is CMDCTRL bits 5-4 (Figure 8.3, p.142), the end code and transparent pixel rules are CMDPMOD's
 //? ECD and SPD rows on pp.145-147, and the code values (transparent 0, end codes FH, FFH and 7FFFH) are the ones
-//? decisions.md (#129) and fbcr_latch.cpp already use. What the native does beyond them is #282 and #283.
+//? decisions.md (cheviman/saturn-fullset#129) and fbcr_latch.cpp already use. What the native does beyond them is #105 and #106.
 
 namespace
 {
@@ -121,7 +121,7 @@ namespace
 		int userXA = 0, userYA = 0, userXC = BANK_W - 1, userYC = BANK_H - 1;
 		int localX = 0, localY = 0;
 
-		// TVMR 0 and FBCR 0, latched by a switch so the drawing starts from a known FBCR (p.35, #166)
+		// TVMR 0 and FBCR 0, latched by a switch so the drawing starts from a known FBCR (p.35, #48)
 		Rig()
 		{
 			reg(TVMR, 0);
@@ -756,7 +756,7 @@ namespace
 		check("transparent pixel, lookup table, SPD 1", "SPD p.88, Figure 6.18 p.101", rig.run());
 	}
 
-	// The command Daytona USA's race draws its cars with (#365): a distorted sprite, lookup table, PMOD 14C8H (HSS,
+	// The command Daytona USA's race draws its cars with (#142): a distorted sprite, lookup table, PMOD 14C8H (HSS,
 	// user clipping inside, ECD 1, SPD 1) or 1488H (SPD 0). A 16x8 character drawn 8 dots wide: HSS with EOS 0 (FBCR
 	// 0) samples the even dots only (p.81, Figure 6.5 p.82), where a reduced line without it takes the odd ones;
 	// ECD 1 draws code FH as the table's entry (p.86, p.145); SPD decides code 0 (p.88); user clipping keeps the
@@ -784,7 +784,7 @@ namespace
 				if(k != 0 || spd) rig.put(16 + x, 8 + r, lut[k]);
 			}
 		check(spd ? "distorted sprite, lookup table, HSS, ECD 1, SPD 1" : "distorted sprite, lookup table, HSS, ECD 1, SPD 0",
-			"Figure 6.18 p.101, HSS p.81-82, ECD p.86, SPD p.88, Figure 7.3(b) p.113 (#365)", rig.run());
+			"Figure 6.18 p.101, HSS p.81-82, ECD p.86, SPD p.88, Figure 7.3(b) p.113 (#142)", rig.run());
 	}
 
 	// 12. End codes, colour bank, ECD 0 (Figure 6.10, p.87): the first end code is transparent, the second stops
@@ -877,7 +877,7 @@ namespace
 		check("end codes, RGB", "Figure 6.10 p.87, ECD p.147", rig.run());
 	}
 
-	// 16b. End codes in 64 and 128 colours (#283): the end code is the byte FFH, before the dot's upper bits are
+	// 16b. End codes in 64 and 128 colours (#106): the end code is the byte FFH, before the dot's upper bits are
 	// ignored (Mode 2-3 p.91 say that of the palette code); 3FH, 7FH and BFH are colour 63 (127 for 7FH in 128
 	// colours). ECD 0: the first FFH is transparent, the second stops the line; ECD 1: FFH is a colour. The control:
 	// the native turned every byte whose low 6 bits are 3FH transparent in 64 colours and found no end code in 128.
@@ -904,13 +904,13 @@ namespace
 			rig.put(16 + i, 8, static_cast<uint16_t>(bank | (dots[i] & mask)));
 		}
 		const std::string name = std::string("end codes, ") + (mode == MODE_BANK64 ? "64" : "128") + " colours, ECD " + (ecd ? "1" : "0");
-		check(name.c_str(), "Figure 6.10 p.87, ECD p.145-147, Mode 2-3 p.91 (#283)", rig.run());
+		check(name.c_str(), "Figure 6.10 p.87, ECD p.145-147, Mode 2-3 p.91 (#106)", rig.run());
 	}
 
-	// 16c. End codes with horizontal inversion (#283): the line meets them from its left end, the character's right
+	// 16c. End codes with horizontal inversion (#106): the line meets them from its left end, the character's right
 	// end first, so the first end code from the character's right is transparent and the second stops the line.
-	// The reference is the console (#283's disc, 04-12-2026): the codes 1 2 F 3 4 F 5...E inverted keep the
-	// character's dots 3, 4 and 6-F. The control: b1fcc595's rule, the codes met in the character's order.
+	// The reference is the console (#106's disc, 04-12-2026): the codes 1 2 F 3 4 F 5...E inverted keep the
+	// character's dots 3, 4 and 6-F. The control: 4f58ddad's rule, the codes met in the character's order.
 	void endCodesInverted()
 	{
 		Rig rig;
@@ -926,10 +926,10 @@ namespace
 		for(int k = 15; k >= 6; k--) rig.put(31 - k, 8, static_cast<uint16_t>(0x1230 | codes[k]));
 		rig.put(27, 8, 0x1234);
 		rig.put(28, 8, 0x1233);
-		check("end codes, horizontal inversion", "#283's console disc, Dir bit 4 p.77", rig.run());
+		check("end codes, horizontal inversion", "#106's console disc, Dir bit 4 p.77", rig.run());
 	}
 
-	// 17. A non-textured part has no transparent pixel (#282): SPD and the transparent code are the character
+	// 17. A non-textured part has no transparent pixel (#105): SPD and the transparent code are the character
 	// pattern's (CMDPMOD bit 6, p.79; p.145-147), and colour mode 000B, which p.89 asks for non-textured parts, is
 	// "only valid for sprites". Three polygons in colour mode 000 with CMDCOLR 8000H (RGB black), FC00H (RGB blue)
 	// and 0000H are drawn with SPD 0 and with SPD 1. The control: the native drew none of them with SPD 0.
@@ -944,10 +944,10 @@ namespace
 			rig.list.push_back(Rig::shape(CTRL_POLYGON, pmodMode(MODE_BANK16) | (spd ? PMOD_SPD : 0), colours[k], x0, 20, x1, 20, x1, 23, x0, 23));
 			rig.fill(x0, 20, x1, 23, colours[k]);
 		}
-		check(spd ? "non-textured colours, SPD 1" : "non-textured colours, SPD 0", "SPD p.79 and p.145-147, colour mode p.89 (#282)", rig.run());
+		check(spd ? "non-textured colours, SPD 1" : "non-textured colours, SPD 0", "SPD p.79 and p.145-147, colour mode p.89 (#105)", rig.run());
 	}
 
-	// 18. RGB words without the MSB (#282), as the console drew them (sdk/tests/vdp1_transp, 04-12-2026): over a
+	// 18. RGB words without the MSB (#105), as the console drew them (sdk/tests/vdp1_transp, 04-12-2026): over a
 	// background of 0123H, an RGB sprite of the disc's words leaves 0000H, 0001H and 1234H with SPD 0 (bits 15 and
 	// 14 both 0) and draws 7FFEH, 4210H, 8000H, FC00H and 801FH as they are; with SPD 1 every word is written.
 	// The control: the native left every word without the MSB with SPD 0, 7FFEH and 4210H too.
@@ -966,7 +966,7 @@ namespace
 		rig.list.push_back(cmd);
 		for(int c = 0; c < 8; c++)
 			rig.put(16 + c, 8, (spd || c >= left) ? words[c] : back);
-		check(spd ? "RGB words without the MSB, SPD 1" : "RGB words without the MSB, SPD 0", "the console, #282's disc", rig.run());
+		check(spd ? "RGB words without the MSB, SPD 1" : "RGB words without the MSB, SPD 0", "the console, #105's disc", rig.run());
 	}
 
 	void group_colour()
@@ -1291,11 +1291,11 @@ namespace
 		check("Gouraud and half-transparency", "p.95", rig.run());
 	}
 
-	// Gouraud with a different entry at each vertex, against the console (#285). sdk/tests/vdp1_gouraud draws these
+	// Gouraud with a different entry at each vertex, against the console (#108). sdk/tests/vdp1_gouraud draws these
 	// parts in one list over the colour 10H a channel, which an entry e turns into e (p.64, Table 5.3 p.65), and
 	// prints an FNV-1a sum of each part's box, its words row by row, low byte first. The sums are the console's, read
 	// from Sebas's photo of the disc's first page (folder 285a-gouraud 8df9371, 04-12-2026): they say every dot of
-	// each box. LD32, the slanted line, isn't here: its values match but its dots sit in other rows (#458).
+	// each box. LD32, the slanted line, isn't here: its values match but its dots sit in other rows (#175).
 	// The control: the native before this change (stepping a double from each vertex's entry) misses every sum but
 	// LK, PK and PF, whose tables are flat.
 	constexpr uint16_t GRD_NEUTRAL = 0x10;
@@ -1375,7 +1375,7 @@ namespace
 		for(const GrdPart& p : GRD_PARTS)
 		{
 			const std::string name = std::string("Gouraud as the console steps it, ") + p.name;
-			check(name.c_str(), "#285's console disc, p.64, Table 5.3 p.65", gouraudConsolePart(p));
+			check(name.c_str(), "#108's console disc, p.64, Table 5.3 p.65", gouraudConsolePart(p));
 		}
 	}
 
@@ -1457,7 +1457,7 @@ namespace
 	}
 
 	// p.97: the non-textured colour is not reflected, so a polygon of colour 0000H sets bit 15 under every dot as
-	// any other colour does (#282). The control: the native set none with 0000H.
+	// any other colour does (#105). The control: the native set none with 0000H.
 	void calcMonPolygonColour0()
 	{
 		Rig rig;
@@ -1466,7 +1466,7 @@ namespace
 		rig.list.push_back(shapeQ(PMOD_MON, 0x0000));
 		rig.fill(40, 20, 43, 27, 0x8123);
 		rig.fill(44, 20, 47, 27, 0x8000);
-		check("MSB on, polygon of colour 0000H", "p.97: the non-textured colour is not reflected (#282)", rig.run());
+		check("MSB on, polygon of colour 0000H", "p.97: the non-textured colour is not reflected (#105)", rig.run());
 	}
 
 	// p.97: in the mesh condition, only the even (x + y) dots

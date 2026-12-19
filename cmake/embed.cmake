@@ -1,5 +1,5 @@
 # Name:         embed.cmake
-# Description:  Writes files into a C++ source as byte arrays, so chevoz carries its fonts inside the executable (#261).
+# Description:  Writes files into a C++ source as byte arrays, so chevoz carries its fonts inside the executable (#88).
 #               Run as a script (cmake -P), so the build needs no bash or PowerShell on any platform.
 # Version:      0.1.0
 # Created:      29-11-2026

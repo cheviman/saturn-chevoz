@@ -1,6 +1,6 @@
 /**
  *    Name:         chd.cpp
- *    Description:  A CD CHD against the .cue/.bin it was made from (#262): chd_fixture.chd's bins, tracks and
+ *    Description:  A CD CHD against the .cue/.bin it was made from (#89): chd_fixture.chd's bins, tracks and
  *                  sectors through loadCue are the .cue/.bin's, and a damaged copy stops with DiscError.
  *    Version:      0.1.0
  *    Created:      29-11-2026

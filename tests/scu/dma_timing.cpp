@@ -1,21 +1,21 @@
 /**
  *    Name:         dma_timing.cpp
- *    Description:  The SCU DMA's time (#326): a transfer ends, and raises its end interrupt, when it has made
+ *    Description:  The SCU DMA's time (#126): a transfer ends, and raises its end interrupt, when it has made
  *                  its writes, one a cycle, a 16-bit word on the B-bus and a long word elsewhere (SCU User's
  *                  Manual p. 43, Figure 2.1 p. 16; the best case, system_bus.cpp says why); a level started
  *                  while another runs waits on standby and runs after it (p. 47; Sega's SCU bulletin, item 22);
- *                  a bus without the system clock ends it at once. And the DMA status register (#346): while a
+ *                  a bus without the system clock ends it at once. And the DMA status register (#134): while a
  *                  level's transfer runs DSTA shows it in operation, and a level started behind it on standby
- *                  (Figure 3.13, pp. 48-49). A save state keeps the transfers in flight (#264), and DSTA with them.
- *                  The data moves as the time passes (#382): a transfer's last long word is not written at its
+ *                  (Figure 3.13, pp. 48-49). A save state keeps the transfers in flight (#91), and DSTA with them.
+ *                  The data moves as the time passes (#145): a transfer's last long word is not written at its
  *                  start, an indirect table's entry is read when the engine gets to it, and a table with no last
  *                  entry keeps the engine busy while the clock runs on through two fields, inside a time limit (the
- *                  code before #382 read 65,536 entries of 1 Mbyte in the instant it started, minutes, and fails it).
+ *                  code before #145 read 65,536 entries of 1 Mbyte in the instant it started, minutes, and fails it).
  *                  A level started three times in a row, each with its own registers, makes three transfers (X-Men's
  *                  title screen): the registers are taken at each start, not when the engine gets to it.
  *    Version:      0.4.5
  *    Created:      29-11-2026
- *    Modified:     16-12-2026 (#785: a transfer into work RAM-H takes Table 3.3's 102H, the B-bus 101H; 0.4.5: #822,
+ *    Modified:     16-12-2026 (#272: a transfer into work RAM-H takes Table 3.3's 102H, the B-bus 101H; 0.4.5: #280,
  *                  the hold cases mask the ends, so their IST bits stay with a master SH-2 on the bus)
  *    Author:       Sebastian Toyos
  */
@@ -47,7 +47,7 @@ namespace
 	constexpr uint32_t DSTA_D0MV = 1u << 4, DSTA_D1MV = 1u << 8, DSTA_D1WT = 1u << 9;
 	// The add values (Tables 3.2 and 3.3, p. 43): read add 4 and the write add the destination takes, 2 bytes on the
 	// B-bus, a 16-bit write each, and 4 elsewhere. With 101H into work RAM-H the console doesn't copy more than 4 bytes
-	// whole (#785, spec/sgl/system.md).
+	// whole (#272, spec/sgl/system.md).
 	constexpr uint32_t AD_B_BUS = 0x101;
 	constexpr uint32_t AD_WRAM_H = 0x102;
 	constexpr uint32_t MD_START = 0x7;       // direct mode, start factor 111B (p. 163)
@@ -60,12 +60,12 @@ namespace
 	constexpr uint32_t DST_VRAM = 0x05C00000;   // VDP1 VRAM, on the B-bus: a write a 16-bit word (p. 43)
 	constexpr uint32_t DST_WRAM = 0x06008000;   // work RAM-H: a write a long word (Figure 2.1, p. 16)
 	constexpr uint32_t SRC_B = 0x05C10000;      // VDP1 VRAM: the source of a transfer into work RAM-H, which from work RAM-H
-	                                            // raises the DMA-illegal interrupt (#286, measured on the console)
+	                                            // raises the DMA-illegal interrupt (#109, measured on the console)
 	constexpr uint32_t BYTES = 0x100;
 	constexpr uint32_t BYTES_SHORT = 0x40;
 	constexpr uint32_t WORD = 2, LONG = 4;
 
-	// #382: a transfer long enough to cross the engine's slices, an indirect table and the field the clock runs through
+	// #145: a transfer long enough to cross the engine's slices, an indirect table and the field the clock runs through
 	constexpr uint32_t BYTES_LONG = 0x1000;
 	constexpr uint32_t TABLE = 0x06010000;       // work RAM-H, zeros: entries of 1 Mbyte from 0 to 0, none the last
 	constexpr uint32_t TABLE_ENTRY = 12, ENTRY_COUNT = 0, ENTRY_WRITE = 4, ENTRY_READ = 8;   // the bulletin, item 25
@@ -198,7 +198,7 @@ int main()
 			+ std::to_string(firstDone) + "; level 1 expected 0, got " + std::to_string(secondEarly));
 		endsAt("standby_ends_after_its_time", r, IST_BIT_L1, first + cyclesOf(BYTES_SHORT / WORD));
 	}
-	// A state saved with one transfer running and one on standby (#264), loaded into a machine just powered on: both
+	// A state saved with one transfer running and one on standby (#91), loaded into a machine just powered on: both
 	// end at their cycles there, and one started after the load waits for the engine as it would have
 	{
 		Rig saved;
@@ -222,7 +222,7 @@ int main()
 		loaded.bus->serialize(in);
 		report("state_read_to_its_end", in.pos == in.data.size(), "read " + std::to_string(in.pos) + " of "
 			+ std::to_string(in.data.size()) + " bytes");
-		// DSTA is read from the same transfers (#346): the loaded machine shows what the saved one did
+		// DSTA is read from the same transfers (#134): the loaded machine shows what the saved one did
 		const uint32_t loadedDsta = loaded.dsta();
 		report("state_dsta", savedDsta == (DSTA_D0MV | DSTA_D1WT) && loadedDsta == savedDsta, "DSTA saved and loaded expected 528 and 528, got "
 			+ std::to_string(savedDsta) + " and " + std::to_string(loadedDsta));
@@ -238,7 +238,7 @@ int main()
 		report("no_clock_ends_at_once", r.ist(IST_BIT_L0), "IST bit 11 expected 1 at once, got 0");
 		report("no_clock_dsta_stopped", r.dsta() == 0, "DSTA expected 0, got " + std::to_string(r.dsta()));
 	}
-	// DSTA (#346): a level's transfer is in operation from its start to the cycle before its end, and stopped at
+	// DSTA (#134): a level's transfer is in operation from its start to the cycle before its end, and stopped at
 	// its end (Figure 3.13, pp. 48-49: a 0 bit while interrupting or operating confirms that the DMA
 	// operation has stopped)
 	{
@@ -270,7 +270,7 @@ int main()
 			"DSTA with both started, at the first's end, at the second's expected 528, 256, 0; got " + std::to_string(both) + ", "
 			+ std::to_string(second) + ", " + std::to_string(none));
 	}
-	// The data moves as the time passes (#382): at its start a transfer has written nothing of its end, halfway its
+	// The data moves as the time passes (#145): at its start a transfer has written nothing of its end, halfway its
 	// first long word is there and its last isn't, and at its end all of it
 	{
 		Rig r;
@@ -307,8 +307,8 @@ int main()
 		report("indirect_entry_read_when_reached", got == PATTERN_OTHER, "the second entry's long word expected "
 			+ std::to_string(PATTERN_OTHER) + " (the rewritten source), got " + std::to_string(got));
 	}
-	// A table with no last entry (#377's control at 0x05454545 read as zeros): the clock runs on through two fields,
-	// the level stays in operation and its end never comes. The code before #382 read 65,536 entries of 1 Mbyte at the
+	// A table with no last entry (cheviman/saturn-fullset#377's control at 0x05454545 read as zeros): the clock runs on through two fields,
+	// the level stays in operation and its end never comes. The code before #145 read 65,536 entries of 1 Mbyte at the
 	// start, for minutes: the time limit fails it.
 	{
 		auto endless = std::async(std::launch::async, []()
@@ -350,7 +350,7 @@ int main()
 			+ std::to_string(PATTERN_OTHER) + ", " + std::to_string(PATTERN) + "; got " + std::to_string(first) + ", "
 			+ std::to_string(second) + ", " + std::to_string(third));
 	}
-	// An indirect entry the engine can't make holds it and the master (#286): on the console an indirect work RAM-L read
+	// An indirect entry the engine can't make holds it and the master (#109): on the console an indirect work RAM-L read
 	// to VDP2 VRAM (disc 0.3.0's lwr-in) and an indirect work RAM-H to work RAM-H (0.4.0's i-in) never let the CPU out
 	// of its wait, its back colour the one it wrote before DxGO. The held level stays in operation, the one started
 	// behind it on standby never begins, nothing is written, no interrupt comes, and the master stops; the same table
@@ -373,7 +373,7 @@ int main()
 			saturn::Sh2 cpu{*r.bus, "master"};
 			r.bus->connectCpu(&cpu);
 			// The ends masked: with the master on the bus, the SCU would pass an unmasked end to it and its IST bit
-			// would read 0 (#822). The bits are this case's probe of the levels' ends, not what it asks.
+			// would read 0 (#280). The bits are this case's probe of the levels' ends, not what it asks.
 			r.bus->writeLong(SCU_BASE + OFF_IMS, IMS_MASK_ALL);
 			r.fill(c.src, c.dst, BYTES_SHORT);
 			r.entry(TABLE, BYTES_SHORT, c.dst, c.src | ENTRY_END);

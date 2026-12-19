@@ -1,6 +1,6 @@
 /**
  *    Name:         fbcr_latch.cpp
- *    Description:  The VDP1's FBCR latch (#166): EOS, DIE and DIL take effect when the frame buffers switch
+ *    Description:  The VDP1's FBCR latch (#48): EOS, DIE and DIL take effect when the frame buffers switch
  *                  (ST-013-R3 p.35), so the drawing reads them from what Vdp1::_swapBanks() latched and not
  *                  from the register. The scenes write FBCR between two commands of a frame -the drawing
  *                  stopped by _drawCommands' pixel budget and resumed- and after the switch, before the
@@ -114,7 +114,7 @@ namespace
 		}
 
 		// a clean bank, TVMR 0 and FBCR 0, the system clipping over the whole bank, and the switch that
-		// latches FBCR 0 so the first drawing starts from a known latch (p.35, #166)
+		// latches FBCR 0 so the first drawing starts from a known latch (p.35, #48)
 		void reset()
 		{
 			reg(TVMR, 0);

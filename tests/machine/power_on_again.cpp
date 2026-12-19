@@ -1,6 +1,6 @@
 /**
  *    Name:         power_on_again.cpp
- *    Description:  The machine powering on again in one process (#332): two small SH-2 programs stand for the BIOS
+ *    Description:  The machine powering on again in one process (#130): two small SH-2 programs stand for the BIOS
  *                  (no Sega code: their instructions are written here from the SH7604 manual's code tables), each
  *                  leaving its own marks in the memories, the VDP2's registers and the field's timing. In one
  *                  process the first program is powered on (the process's own start, the reference), then the

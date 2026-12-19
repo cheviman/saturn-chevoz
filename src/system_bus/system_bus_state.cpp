@@ -1,12 +1,12 @@
 /**
  *    Name:         system_bus_state.cpp
- *    Description:  The System Bus's part of the save state (#264): the memory, the MMIO registers, the CD block,
+ *    Description:  The System Bus's part of the save state (#91): the memory, the MMIO registers, the CD block,
  *                  the SMPC, the SCSP, the input ports and the video timing, walked in one order for saving and
  *                  loading (machine/state_io.h).
  *    Version:      0.3.9
  *    Created:      29-11-2026
- *    Modified:     17-12-2026 (0.3.8: #822, scuRisePassed; 0.3.9: main's 0.3.7 merged, the late PEND's wait, #834), 16-12-2026 (0.3.7: #822, scuHeld; 0.3.6: the drive's first Play lock and the auth's wait, #634,
- *                  #653), 09-12-2026
+ *    Modified:     17-12-2026 (0.3.8: #280, scuRisePassed; 0.3.9: main's 0.3.7 merged, the late PEND's wait, #285), 16-12-2026 (0.3.7: #280, scuHeld; 0.3.6: the drive's first Play lock and the auth's wait, #235,
+ *                  #254), 09-12-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -18,7 +18,7 @@
 
 // The bus's buffers, as SystemBus's constructor sizes them: the VDP1's 512 KB of VRAM and 256 KB frame buffer, the
 // VDP2's 512 KB of VRAM, 4 KB of color RAM and 512 bytes of registers, and the VDP1's 32 bytes of registers. The
-// chips index them with their address masks, unchecked (#333).
+// chips index them with their address masks, unchecked (#131).
 #define STATE_VDP1_VRAM_BYTES	0x80000
 #define STATE_VDP1_FB_BYTES	0x40000
 #define STATE_VDP2_VRAM_BYTES	0x80000
@@ -145,7 +145,7 @@ namespace saturn
 	}
 
 	// The transfer's list and position against the buffers they index (_cdDtReadWord, _cdDtWriteWord, End Data
-	// Transfer) (#333).
+	// Transfer) (#131).
 	static void requireCdDt(const StateIo& s, const SystemBus::CdState& cd)
 	{
 		const auto& dt = cd.dt;
@@ -164,7 +164,7 @@ namespace saturn
 		s.io(v.active);
 		s.io(v.doAuth);
 		s.io(v.abort);
-		s.io(v.authDelay);   // #653, version 38
+		s.io(v.authDelay);   // #254, version 38
 		s.ioIndex(v.pnum, SystemBus::CD_PARTITIONS, "CD filesystem's partition");
 		s.io(v.pbuf);
 		s.ioIndex(v.pbufOffs, v.pbuf.size(), "CD filesystem's buffer position");
@@ -182,7 +182,7 @@ namespace saturn
 	static void walkCdState(StateIo& s, SystemBus::CdState& v)
 	{
 		s.io(v.repetitionsDone);
-		// A CdState this load has just made is empty: the sizes are the block's, not the buffers' (#333).
+		// A CdState this load has just made is empty: the sizes are the block's, not the buffers' (#131).
 		s.ioSized(v.data, static_cast<size_t>(SystemBus::CD_BUFFERS) * SystemBus::CD_SECTOR_SIZE, "CD sector buffers");
 		s.ioMax(v.free, SystemBus::CD_BUFFERS, "CD free buffer list");
 		s.ioSized(v.part, SystemBus::CD_PARTITIONS, "CD partitions");
@@ -206,10 +206,10 @@ namespace saturn
 		s.io(v.playEnd);
 		s.io(v.playRepeat);
 		s.io(v.playEndIrq);
-		s.io(v.pendLateRest);   // #834, version 41 (39 on main before round sdk01-r9 merged)
+		s.io(v.pendLateRest);   // #285, version 41 (39 on main before round sdk01-r9 merged)
 		s.io(v.seekRemaining);
 		s.io(v.sectorsAfterSeek);
-		s.io(v.playLockPending);   // #634, version 38
+		s.io(v.playLockPending);   // #235, version 38
 		s.io(v.playCmdStart);
 		s.io(v.playCmdEnd);
 		s.io(v.playCmdRep);
@@ -250,7 +250,7 @@ namespace saturn
 		s.io(v.dmaInProgress);
 		s.io(v.dmaRemaining);
 		s.io(v.dmaFrac);
-		// The sound side's clock within a sample (#485): scspRun steps the chip when it reaches the sample's end.
+		// The sound side's clock within a sample (#195): scspRun steps the chip when it reaches the sample's end.
 		s.io(v.phase68k);
 		s.require(v.phase68k >= 0 && v.phase68k < SystemBus::SCSP_M68K_CYCLES_PER_SAMPLE, "SCSP's 68000 clock in its sample");
 		s.io(v.stealFrac);
@@ -331,16 +331,16 @@ namespace saturn
 		s.io(scuTimer0);
 		s.io(scuTimer1Count);
 		s.io(scuTimer1Stopped);
-		s.io(scuTimer1MatchT0);   // #287, version 5; its pending 0 is in the scheduler's queue
-		s.io(scuHeld);   // #822, version 39: the sources taken since the last IMS write, in the masked ones' latch's place
-		s.io(scuRisePassed);   // #822, version 40: the sources passed at their rise and not taken, their IST bit standing
-		// A transfer in flight between two frames (#326), with where it is (#382): without it its end interrupt never
+		s.io(scuTimer1MatchT0);   // #110, version 5; its pending 0 is in the scheduler's queue
+		s.io(scuHeld);   // #280, version 39: the sources taken since the last IMS write, in the masked ones' latch's place
+		s.io(scuRisePassed);   // #280, version 40: the sources passed at their rise and not taken, their IST bit standing
+		// A transfer in flight between two frames (#126), with where it is (#145): without it its end interrupt never
 		// comes in the loaded run, its data stops moving, and the engine would be free before it is.
 		s.ioEach(scuDmaRuns, walkScuDmaRun);
 		s.io(cdHirqMask);
 		s.io(cdCmdPending);
 		s.io(cdCmdCr);
-		// The CD block's SH-1 board (#465, version 27). A state of one CD block does not load into the other: the
+		// The CD block's SH-1 board (#179, version 27). A state of one CD block does not load into the other: the
 		// firmware is the caller's (--cdblock-firmware), not the state's.
 		bool hasBoard = cdBoard != nullptr;
 		s.io(hasBoard);
@@ -362,17 +362,17 @@ namespace saturn
 			walkSmpcPending(s, *smpcPending);
 		}
 		s.io(intbackBit7);
-		s.io(intbackIreg1);   // #281, version 20
+		s.io(intbackIreg1);   // #104, version 20
 		s.io(intbackAwaitVblankOut);
 		s.io(intbackCollecting);
-		s.io(intbackVblankOutLatency);   // #426, version 19
+		s.io(intbackVblankOutLatency);   // #155, version 19
 		s.io(smpcSlaveOn);
 		s.io(smpcDotsel);
 		s.io(smpcResetHab);
 		s.io(smpcSoundOn);
 		s.io(smpcCdOn);
 		s.io(smpcCdHeld);
-		s.io(cdBootFields);   // #280, version 19
+		s.io(cdBootFields);   // #103, version 19
 		s.io(smpcAtEnd);
 		s.io(smpcSmem);
 		s.io(areaCode);

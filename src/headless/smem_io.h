@@ -1,6 +1,6 @@
 /**
  *    Name:         smem_io.h
- *    Description:  The SMPC's SMEM out of and into the native headless (#151): the 4 bytes --smem gives at
+ *    Description:  The SMPC's SMEM out of and into the native headless (#33): the 4 bytes --smem gives at
  *                  power-on, and the --smem-file that keeps them between runs as the console's battery does.
  *    Version:      0.1.0
  *    Created:      22-11-2026

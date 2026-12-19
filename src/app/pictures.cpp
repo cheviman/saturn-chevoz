@@ -1,10 +1,10 @@
 /**
  *    Name:         pictures.cpp
- *    Description:  The gallery's pictures as GPU textures (#263): decoded by stb_image on a thread, uploaded in the
+ *    Description:  The gallery's pictures as GPU textures (#90): decoded by stb_image on a thread, uploaded in the
  *                  frame's copy pass as present.cpp uploads the machine's frame.
  *    Version:      0.1.1
  *    Created:      29-11-2026
- *    Modified:     18-12-2026 (0.1.1: moveTo, the GPU device replaced at the start, #887), 29-11-2026
+ *    Modified:     18-12-2026 (0.1.1: moveTo, the GPU device replaced at the start, #293), 29-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "app/pictures.h"

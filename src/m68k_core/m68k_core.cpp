@@ -3,7 +3,7 @@
  *    Description:  Ported from htmlsaturn (comments kept).
  *    Version:      0.1.1
  *    Created:      17-11-2026
- *    Modified:     12-12-2026 (0.1.1: #447, instructionHook)
+ *    Modified:     12-12-2026 (0.1.1: #164, instructionHook)
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -100,7 +100,7 @@ namespace saturn
 		return (v < 0) ? (0x100000000 + v) : v;
 	}
 
-	// The word as the JS gives it, 0x0000-0xFFFF (//ok, 28-11-2026, #222): a port fault, not the JS's. It
+	// The word as the JS gives it, 0x0000-0xFFFF (//ok, 28-11-2026, #73): a port fault, not the JS's. It
 	// returned int16_t, so EXT.W's r = 0xFF9D became 0xFFFFFF9D and stEA's word store,
 	// (Dn & 0xFFFF0000) | v, set Dn's upper word to FFFF, where EXT.W writes only the word.
 	uint16_t saturn::M68kCore::extByteToWord(uint32_t v) {
@@ -391,7 +391,7 @@ int saturn::M68kCore::exEAM(EffAddr& ea) {
 			return static_cast<uint32_t>(static_cast<uint32_t>(memory->readWord(regs.a[7] - 2)) >> 8);
 		}
 		// The address error frame stacks the full 32-bit address, top byte included (//ok, 28-11-2026,
-		// #222; docs/decisions.md): only A23-A1 reach the bus, so the mask is for the access, not for the
+		// #73; docs/decisions.md): only A23-A1 reach the bus, so the mask is for the access, not for the
 		// frame. The JS masks before exception3 too, but its `ea.a > 0xffffff` is false for a negative
 		// int, so it kept the top byte only when the address came out negative (htmlsaturn's fault, left
 		// as it is; export-differential.mjs mends its copy).
@@ -447,7 +447,7 @@ int saturn::M68kCore::exEAM(EffAddr& ea) {
 			return;
 		}
 		// The address error frame stacks the full 32-bit address, top byte included (//ok, 28-11-2026,
-		// #222; docs/decisions.md): only A23-A1 reach the bus, so the mask is for the access, not for the
+		// #73; docs/decisions.md): only A23-A1 reach the bus, so the mask is for the access, not for the
 		// frame. The JS masks before exception3 too, but its `ea.a > 0xffffff` is false for a negative
 		// int, so it kept the top byte only when the address came out negative (htmlsaturn's fault, left
 		// as it is; export-differential.mjs mends its copy).
@@ -713,7 +713,7 @@ std::array<int, 3> M68kCore::I_LINK(IPar& p) {
 	effAddr_init(tmp, M_ripr, 7);   // the JS new effAddr(M_ripr, 7)
 	// The JS evaluates its arguments left to right: exEA predecrements A7 before An is read, so LINK A7
 	// pushes A7 - 4. C++ leaves the order unspecified and MSVC read An first, pushing the old A7
-	// (//ok, 28-11-2026, #222: m68k_differential's 3 LINK cases). Sequenced here as the JS runs it.
+	// (//ok, 28-11-2026, #73: m68k_differential's 3 LINK cases). Sequenced here as the JS runs it.
 	EffAddr& linkSlot = this->exEA(tmp, 4);
 	this->stEA(linkSlot, 4, static_cast<uint32_t>(this->regs.a[An]));
 	this->regs.a[An] = this->regs.a[7];
@@ -5505,7 +5505,7 @@ void saturn::M68kCore::runCode() {
 		// A bus or address error while taking the trace exception is taken as that exception, and
 		// one inside that a double bus fault (M68000UM 6.3.9.1 p.6-16, 6.3.10 p.6-19: only reset, bus
 		// error and address error halt when they fail), as the instruction's catch above already does
-		// (//ok, 28-11-2026, #222). It escaped runCode, as it does in the JS (htmlsaturn's, left as it is): with an
+		// (//ok, 28-11-2026, #73). It escaped runCode, as it does in the JS (htmlsaturn's, left as it is): with an
 		// odd SSP and T set, an Exception23 m68k.cpp doesn't catch, where the 68000 halts. The trace exception's
 		// cycles stay uncounted, as before.
 		if (SPCFLAG_DOTRACE_val) {

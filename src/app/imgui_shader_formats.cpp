@@ -1,7 +1,7 @@
 /**
  *    Name:         imgui_shader_formats.cpp
  *    Description:  The shader formats Dear ImGui's SDL_GPU backend sees on macOS: MSL alone, so it compiles its MSL
- *                  source and doesn't load its metallib blobs, which need macOS 14 (#817).
+ *                  source and doesn't load its metallib blobs, which need macOS 14 (#279).
  *    Version:      0.1.0
  *    Created:      15-12-2026
  *    Modified:     15-12-2026
@@ -13,7 +13,7 @@
 // 15-12-2026 the same) takes its metallib shaders whenever SDL_GetGPUShaderFormats has METALLIB, and its own comment
 // says those need macOS 14 while its MSL source runs from 10.14. SDL's Metal backend always answers MSL | METALLIB
 // (SDL_gpu_metal.m sets shader_formats to both, whatever the device was created with), so on Monterey, the oldest
-// macOS the package runs on (#19), the pipeline wasn't made and the first draw crashed in
+// macOS the package runs on (cheviman/saturn-fullset#19), the pipeline wasn't made and the first draw crashed in
 // METAL_DrawIndexedPrimitives (the Intel Mac on the bench, 15-12-2026). emu/CMakeLists.txt compiles only the
 // backend's file with SDL_GetGPUShaderFormats renamed to this function; nothing else of ImGui or chevoz goes through
 // it. MSL on every macOS costs one compile of two small shaders at start.

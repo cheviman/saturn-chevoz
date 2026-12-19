@@ -1,6 +1,6 @@
 /**
  *    Name:         read_only_regs.cpp
- *    Description:  The VDP2's read-only registers keep no write (#363): TVSTAT (180004H, p. 21), VRSIZE's version
+ *    Description:  The VDP2's read-only registers keep no write (#141): TVSTAT (180004H, p. 21), VRSIZE's version
  *                  number VER (180006H bits 3-0), HCNT (180008H, p. 23) and VCNT (18000AH, p. 24) are read-only in
  *                  ST-058-R2, so two programs that write different values there leave the same register bank, which
  *                  is what --dump writes (vdp2-regs.bin). The control writes different values to a writable

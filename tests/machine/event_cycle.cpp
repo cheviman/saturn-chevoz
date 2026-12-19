@@ -1,18 +1,18 @@
 /**
  *    Name:         event_cycle.cpp
- *    Description:  The scheduler's events are dispatched at their own cycle (#418), through the whole machine: an SH-2
+ *    Description:  The scheduler's events are dispatched at their own cycle (#150), through the whole machine: an SH-2
  *                  program, written here from the SH7604 manual's code tables, stands for the BIOS and sets an SCU DMA
  *                  level to start on an event factor (SCU User's Manual: DxMD's start factor, p. 163; DxEN, p. 45),
  *                  then spins. The hardware starts the transfer at the event (the start factors, p. 21 step 7), so
  *                  the transfer's first write starts on the event's cycle: V-Blank-IN (the field's first cycle),
- *                  V-Blank-OUT (the blank's last line's, where its interrupt and this factor rise, #899) and timer 0 (the H-Blank-IN of the line its compare
+ *                  V-Blank-OUT (the blank's last line's, where its interrupt and this factor rise, #297) and timer 0 (the H-Blank-IN of the line its compare
  *                  value names, p. 55). The transfer is longer than a field, so at the field's end it is still the
  *                  engine's front one and its start is read back from where it stands.
  *                  The control: dispatched after the slice (the clock's progress inside the segment not started
- *                  again at the event, runFrame before #418), each start lands a segment late and every case fails.
+ *                  again at the event, runFrame before #150), each start lands a segment late and every case fails.
  *    Version:      0.1.1
  *    Created:      03-12-2026
- *    Modified:     18-12-2026 (0.1.1: #899, V-Blank-OUT's line)
+ *    Modified:     18-12-2026 (0.1.1: #297, V-Blank-OUT's line)
  *    Author:       Sebastian Toyos
  */
 #include "machine/machine.h"
@@ -50,7 +50,7 @@ namespace
 	constexpr uint32_t SOURCE = 0x06000000;
 	constexpr uint32_t DEST = 0x25E00000;
 	constexpr uint32_t BBUS_UNIT = 2;
-	// The engine's write cost, #326's model (system_bus.cpp, SCU_DMA_WRITE_CYCLES): not what is under test here, only
+	// The engine's write cost, #126's model (system_bus.cpp, SCU_DMA_WRITE_CYCLES): not what is under test here, only
 	// how the transfer's start is read back from where it stands (its next write's cycle less the writes made).
 	constexpr int64_t WRITE_CYCLES = 1;
 	// Timer 0's compare value: it counts H-Blank-INs from V-Blank-OUT, where it is cleared (p. 55, "reset at V-Blank-OUT").

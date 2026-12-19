@@ -1,6 +1,6 @@
 /**
  *    Name:         vcounter.cpp
- *    Description:  VCNT (18000AH) counts the field's lines from the display's first (#357): that line reads 0 and the
+ *    Description:  VCNT (18000AH) counts the field's lines from the display's first (#139): that line reads 0 and the
  *                  V blank's first reads the display's line count, in each VRESO (224, 240, 256 lines) and on NTSC
  *                  and PAL. VCNT is the line on the TV screen: a window's vertical coordinate is the V counter value
  *                  seen on screen (ST-058-R2 p. 369), and windows count from the display's first line. The scheduler's
@@ -89,7 +89,7 @@ int main()
 			expect(tag + "display_line_10", r.vcntAt(firstDisplayed + 10), 10);
 			expect(tag + "display_last_line", r.vcntAt(r.lines - 1), static_cast<uint32_t>(display - 1));
 			expect(tag + "blank_first_line_reads_display_lines", r.vcntAt(0), static_cast<uint32_t>(display));
-			//? The blank's later lines count on from it: the console's value there is not measured (#357)
+			//? The blank's later lines count on from it: the console's value there is not measured (#139)
 			expect(tag + "blank_last_line", r.vcntAt(firstDisplayed - 1), static_cast<uint32_t>(r.lines - 1));
 		}
 

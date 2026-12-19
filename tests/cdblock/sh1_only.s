@@ -1,5 +1,5 @@
 ! Name:         sh1_only.s
-! Description:  The SH-1-only check (#464): an SH-1 program, assembled with sh2eb-elf-as -isa=sh (which refuses
+! Description:  The SH-1-only check (#178): an SH-1 program, assembled with sh2eb-elf-as -isa=sh (which refuses
 !               every SH-2-only mnemonic), that runs on LysergicWarp's CD block board and executes the encodings
 !               of two SH-2-only instructions, MUL.L and DT, and one in a delay slot. On the SH-1 each one is an
 !               illegal instruction: the board must take the exception, not run them.

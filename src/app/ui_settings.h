@@ -1,6 +1,6 @@
 /**
  *    Name:         ui_settings.h
- *    Description:  chevoz's Settings page (#264): the whole window, a side bar of sections and their rows, as the
+ *    Description:  chevoz's Settings page (#91): the whole window, a side bar of sections and their rows, as the
  *                  design's "Settings · Video" and "Settings · Controllers" (local/ui.pen) draw it.
  *    Version:      0.1.0
  *    Created:      29-11-2026

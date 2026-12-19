@@ -1,6 +1,6 @@
 /**
  *    Name:         change_time.cpp
- *    Description:  When the VDP1 changes its frame buffers (#554), through the whole machine, against the console's
+ *    Description:  When the VDP1 changes its frame buffers (#212), through the whole machine, against the console's
  *                  answer (sdk/tests/vdp1_change, 10-12-2026, docs/decisions.md). An SH-2 program, written here from the
  *                  SH7604 manual's code tables, stands for the BIOS: with FCM at 1 it draws a list of one draw end
  *                  command, waits for a line of the field by VCNT, writes FCM and FCT to FBCR (ST-013-R3 4.2, p. 38)
@@ -14,13 +14,13 @@
  *                    handler needs, and written in the blank it is that blank's. Taking DIL at the change instead
  *                    fails line 0's (//? the console has shown it for FCM and FCT, not for DIL).
  *                  - written as V-Blank-OUT's interrupt handler starts, it is that blank's change too, the handler
- *                    running on the blank's last line (#899: the console's Janus callback read VCNT 511 there). With
- *                    the interrupt raised with line 0, as before #899, both fail.
+ *                    running on the blank's last line (#297: the console's Janus callback read VCNT 511 there). With
+ *                    the interrupt raised with line 0, as before #297, both fail.
  *                  The control: on the native that changed one line after V-Blank-IN (VDP1_CHANGE_LINE, 93728b1f)
  *                  every change fails its line, and the blank's lines from 225 on their field too (15 failures).
  *    Version:      0.2.0
  *    Created:      12-12-2026
- *    Modified:     18-12-2026 (0.2.0: #899, the write from V-Blank-OUT's handler)
+ *    Modified:     18-12-2026 (0.2.0: #297, the write from V-Blank-OUT's handler)
  *    Author:       Sebastian Toyos
  */
 #include "machine/machine.h"
@@ -248,7 +248,7 @@ int main()
 	try
 	{
 		// The display's first line, two of its middle and its last; the blank's first three, two of its middle and its
-		// last, as the native counts them (224 to 262: the console's VCNT jumps from 232 to 489, #554's comment).
+		// last, as the native counts them (224 to 262: the console's VCNT jumps from 232 to 489, #212's comment).
 		for(const uint32_t line : { 0u, 8u, 100u, 223u, 224u, 225u, 226u, 240u, 255u, 262u }) testLine(line);
 		testHandler();
 		const Outcome none = run(100, FBCR_FCM, FBCR_FCM);

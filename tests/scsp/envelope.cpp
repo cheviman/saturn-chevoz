@@ -1,7 +1,7 @@
 /**
  *    Name:         envelope.cpp
  *    Description:  The SCSP's envelope against a real console (docs/decisions.md, the console's scsp_envelope 0.3.0 and
- *                  scsp_envelope_krs 0.4.1 runs, 26-11-2026, #202): the attack's step times, the release, decay 1 and
+ *                  scsp_envelope_krs 0.4.1 runs, 26-11-2026, cheviman/saturn-fullset#202): the attack's step times, the release, decay 1 and
  *                  decay 2 periods, the attack's end and the key rate scale.
  *    Version:      0.1.0
  *    Created:      26-11-2026
@@ -19,7 +19,7 @@
 
 using namespace saturn;
 
-// The console's measured values (docs/decisions.md, 26-11-2026, #202).
+// The console's measured values (docs/decisions.md, 26-11-2026, cheviman/saturn-fullset#202).
 static const int ATTACK_10_DELTAS[] = {
 	32, 32, 32, 32, 32, 32, 32, 64, 32, 64, 32, 64, 96, 64, 128, 128, 192, 288, 705
 };

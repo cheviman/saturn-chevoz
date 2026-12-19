@@ -1,6 +1,6 @@
 /**
  *    Name:         settings.cpp
- *    Description:  The player's settings file (#264): what is written is read back after a "restart" (a second
+ *    Description:  The player's settings file (#91): what is written is read back after a "restart" (a second
  *                  Settings over the same folder), a game's value overrides the global one for that game only, a
  *                  hand-edited file with comments and unknown keys reads, and a missing file is the defaults.
  *    Version:      0.1.0

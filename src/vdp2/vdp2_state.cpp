@@ -1,11 +1,11 @@
 /**
  *    Name:         vdp2_state.cpp
- *    Description:  The VDP2's part of the save state (#264): the frame's buffers, the composition's images, the
+ *    Description:  The VDP2's part of the save state (#91): the frame's buffers, the composition's images, the
  *                  sprite layer's line color and the rotation's latches, walked in one order for saving and loading
  *                  (machine/state_io.h).
  *    Version:      0.2.0
  *    Created:      29-11-2026
- *    Modified:     04-12-2026 (#294: the sprite layer among the VDP2's images)
+ *    Modified:     04-12-2026 (#117: the sprite layer among the VDP2's images)
  *    Author:       Sebastian Toyos
  */
 
@@ -79,7 +79,7 @@ namespace saturn
 	void Vdp2::serialize(StateIo& s)
 	{
 		s.tag("vdp2");
-		// The geometry, and every buffer of the frame sized by it: the render indexes them by line and dot (#333).
+		// The geometry, and every buffer of the frame sized by it: the render indexes them by line and dot (#131).
 		s.ioCount(width, VDP2_MAX_WIDTH, "VDP2 width");
 		s.ioCount(height, VDP2_MAX_HEIGHT, "VDP2 height");
 		s.require(width > 0 && height > 0, "VDP2 size");
@@ -95,7 +95,7 @@ namespace saturn
 		for(const auto& e : _images)
 			s.require(e.layer < STATE_VDP2_SCREENS || e.layer == VDP2_COMPOSE_BACK || e.layer == VDP2_COMPOSE_EMPTY || e.layer == VDP2_COMPOSE_SPRITE, "VDP2 image's screen");
 		s.ioSized(_lncOfPixel, dots * STATE_VDP2_CHANNELS, "VDP2 pixels' line colours");
-		// #293's gradation dots and their mask, the frame's buffers as the images are (joined with #264 on 30-11-2026).
+		// #116's gradation dots and their mask, the frame's buffers as the images are (joined with #91 on 30-11-2026).
 		s.ioSized(_gradDots, dots * STATE_VDP2_CHANNELS, "VDP2 gradation dots");
 		s.ioSized(_gradOn, dots, "VDP2 gradation mask");
 		s.io(_pix);
@@ -118,7 +118,7 @@ namespace saturn
 		s.ioEachMax(_rotLatch, walkRotationLatch, VDP2_MAX_HEIGHT, "VDP2 rotation latches");
 		// bus: wiring (machine::reset connects the bus again).
 		// spriteDots, _spriteLayer: cache (composeFrame publishes the dots from the VDP1's banks and render builds the
-		// sprite's config from the registers before every frame, #294).
+		// sprite's config from the registers before every frame, #117).
 		// _layerTab, _lnc, _lncPixel: cache (configFromRegisters and render rebuild them from the registers and _images).
 		// layersOff, ignorePriority: config (the test scene's settings, not the machine's run).
 	}

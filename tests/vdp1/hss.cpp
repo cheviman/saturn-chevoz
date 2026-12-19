@@ -1,14 +1,14 @@
 /**
  *    Name:         hss.cpp
  *    Description:  The dots a scaled or distorted sprite shows, by the VDP1 manual's Figure 6.5 (ST-013-R3
- *                  p.82): with high-speed shrink (CMDPMOD bit 12, p.81, #133) on reduced lines, and without it,
- *                  reduced and enlarged (#165). Every sprite of hss.py's case file (each width, EOS and flip,
+ *                  p.82): with high-speed shrink (CMDPMOD bit 12, p.81, #28) on reduced lines, and without it,
+ *                  reduced and enlarged (#47). Every sprite of hss.py's case file (each width, EOS and flip,
  *                  HSS on and off) is checked against the columns it works out, in every row. Beside them, what
  *                  the manual says HSS leaves alone, checked against the same sprite drawn with it off: a line
  *                  not reduced, a normal sprite (HSS is valid only for scaled and distorted ones), and the end
  *                  codes, ignored with HSS on whether reduced or enlarged (p.81) as ECD 1 ignores them. The
  *                  last line is a hash of control scenes (polygons, lines, polylines, normal sprites, sprites
- *                  as wide as their character) that #165 must leave as they were: the same in both builds.
+ *                  as wide as their character) that #47 must leave as they were: the same in both builds.
  *    Version:      0.1.2
  *    Created:      23-11-2026
  *    Modified:     23-11-2026
@@ -105,7 +105,7 @@ namespace
 		}
 
 		// a clean bank, TVMR 0 and FBCR with EOS, latched by a frame buffer switch as the drawing reads it
-		// (p.35, #166), the system clipping over the whole bank
+		// (p.35, #48), the system clipping over the whole bank
 		void reset(uint32_t eos)
 		{
 			reg(TVMR, 0);
@@ -246,7 +246,7 @@ namespace
 		if(a == b) { failed++; std::printf("%s: the banks are equal\n", what); }
 	}
 
-	// Scenes #165 must not change: lines, polylines and polygons have no character to pick dots from, and a
+	// Scenes #47 must not change: lines, polylines and polygons have no character to pick dots from, and a
 	// normal sprite or a sprite as wide as its character gets dot i from either rule, so every one of these
 	// banks is the same before and after the fix, and so is their hash
 	saturn::Vdp1::Command controlCommand(uint16_t ctrl, bool gouraud, Rig& rig)

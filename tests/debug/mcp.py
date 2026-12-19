@@ -1,6 +1,6 @@
 """
  *    Name:         mcp.py
- *    Description:  chevoz_headless --mcp driven the way an MCP client drives it (#11): initialize, tools/list,
+ *    Description:  chevoz_headless --mcp driven the way an MCP client drives it (#7): initialize, tools/list,
  *                  tools/call; a game is loaded, paused, its RAM read and a screenshot taken. What the tools answer
  *                  is compared with what the command line writes for the same frame: --dump's memories, --trace's
  *                  work RAM and --png's frame. Reading and shooting change nothing: the run goes on and a later
@@ -9,7 +9,7 @@
  *                  screen's colour. --control: a byte written, and a frame more, must be found apart.
  *                  propose_issue writes its folder, whose evidence is compared with the same reference; its filing runs
  *                  against a stand-in for gh given by path (Python on a script named "issue"), never GitHub's.
- *                  #447: the boot ROM starts the slave, the 68000 and the SCU DSP too; each is stepped, breakpoints and
+ *                  #164: the boot ROM starts the slave, the 68000 and the SCU DSP too; each is stepped, breakpoints and
  *                  watchpoints are set that never hit, a state is saved, and the run ends in the plain run's state, byte
  *                  for byte. Then each call's control: breakpoints and watchpoints where the program runs and stores,
  *                  registers written, input set, a state loaded. --control: a register written is found in the state.
@@ -59,7 +59,7 @@ PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 ROM_BYTES = 0x80000
 CODE_AT = 0x100
 RESET_SP = 0x06100000
-# #447: the reset vector goes to SETUP_AT, which starts the SCU DSP, the 68000 and the slave and then runs the counting
+# #164: the reset vector goes to SETUP_AT, which starts the SCU DSP, the 68000 and the slave and then runs the counting
 # loop at CODE_AT. Both SH-2s take the reset vector: the slave finds the flag the master set before SSHON and goes to
 # its own loop at SLAVE_AT.
 SETUP_AT = 0x400
@@ -70,7 +70,7 @@ SMPC_COMREG, SMPC_SF = 0x2010001F, 0x20100063    # ST-169-R1, Table 2.1 (system_
 SMPC_SSHON, SMPC_SNDON = 0x02, 0x06              # ST-169-R1, Tables 2.1-2.3, p. 12
 SOUND_RAM = 0x25A00000               # the 68000's address 0 (SCU User's Manual, Figure 1.3, p. 4)
 M68K_SSP, M68K_PC = 0x0007F000, 0x00000400       # the 68000's reset vectors 0 and 1, in sound RAM
-M68K_LOOP = 0x528060FC               # ADDQ.L #1,D0; BRA.S back to it (MC68000 manual: 5280, 60 with displacement -4)
+M68K_LOOP = 0x528060FC               # ADDQ.L cheviman/saturn-link#1,D0; BRA.S back to it (MC68000 manual: 5280, 60 with displacement -4)
 SCU_PPAF, SCU_PPD = 0x25FE0080, 0x25FE0084       # the DSP's program control and program RAM data ports (SCU User's Manual 1.1, 3.3)
 PPAF_LE, PPAF_EX = 1 << 15, 1 << 16  # load the PC from P, start the program (scu.h's PCP_LE, PCP_EX)
 DSP_NOP, DSP_END = 0x00000000, 0xF0000000        # END: 1111 in bits 31-28, bit 27 clear (scu.cpp's decoding)
@@ -178,7 +178,7 @@ def boot_rom():
 
 
 def disc_folder(path):
-	"""A disc folder (#70) with nothing to run: the boot ROM above never reads the disc."""
+	"""A disc folder (#15) with nothing to run: the boot ROM above never reads the disc."""
 	os.makedirs(path, exist_ok=True)
 	ip = bytearray(0x8000)
 	ip[0:0x100] = b" " * 0x100
@@ -300,7 +300,7 @@ def reference(headless, disc, bios, frames, folder):
 
 
 # VDP2's registers computed at the read (ST-058-R2: TVSTAT 180004H, HCNT 180008H, VCNT 18000AH): read_memory gives
-# what a program reads (#449), --dump the store. peek.cpp compares them with the program's own read.
+# what a program reads (#166), --dump the store. peek.cpp compares them with the program's own read.
 COMPUTED = {"vdp2-regs.bin": [(0x004, 2), (0x008, 4)]}
 
 
@@ -442,7 +442,7 @@ def check_batch_refused(headless, work, where):
 		client.close()
 
 
-# #447's addresses in the synthetic program: the master's ADD #1,R0, after the eight literal loads and TVMD's write
+# #164's addresses in the synthetic program: the master's ADD #1,R0, after the eight literal loads and TVMD's write
 # (boot_rom); its first store, MOV.L R0,@R2 into work RAM high, follows it.
 MASTER_LOOP = CODE_AT + 2 * (8 + 1)
 SLAVE_LOOP = SLAVE_AT + 2 * 3                      # its ADD #1,R0, after its three literal loads
@@ -480,7 +480,7 @@ def plain_state(headless, work, bios, disc, frames, name, before=None):
 
 
 def check_debugging(headless, work, bios, disc, frames, synthetic, control):
-	"""#447: steps, breakpoints, watchpoints, every processor's registers, input and save states. A run observed
+	"""#164: steps, breakpoints, watchpoints, every processor's registers, input and save states. A run observed
 	through them ends in the plain run's state, byte for byte; the controls show each call does what it says."""
 	half = frames // 2
 	reference = plain_state(headless, work, bios, disc, frames, "plain")
@@ -501,7 +501,7 @@ def check_debugging(headless, work, bios, disc, frames, synthetic, control):
 	try:
 		listed = {t["name"] for t in client.request("tools/list")["result"]["tools"]}
 		check({"write_register", "add_breakpoint", "add_watchpoint", "remove_point", "list_points", "input", "save_state",
-			"load_state"} <= listed, "tools/list has #447's tools")
+			"load_state"} <= listed, "tools/list has #164's tools")
 		client.data("load", {"bios": bios, "disc": disc})
 		never = [client.data("add_breakpoint", {"cpu": cpu, "address": "%08X" % a})["id"] for cpu, a in NEVER]
 		if synthetic:
@@ -567,7 +567,7 @@ def check_debugging(headless, work, bios, disc, frames, synthetic, control):
 			check_registers(client)
 	finally:
 		code = client.close()
-	check(code == 0, "the #447 server ends when stdin does", "exit %d" % code)
+	check(code == 0, "the #164 server ends when stdin does", "exit %d" % code)
 	if synthetic:
 		check_input(headless, work, bios, disc, frames, reference)
 
@@ -773,7 +773,7 @@ def run(options):
 		check(client.data("write_memory", {"address": "06000800", "hex": "DEADbeef"})["writes"] == 1, "write_memory")
 		check(client.data("read_memory", {"address": "0x26000800", "length": 4})["hex"] == "deadbeef", "and read back")
 		client.tool("write_memory", {"address": "00000000", "hex": "00"}, fails=True)
-		# The SH-2's own on-chip modules (#449): FRT's TIER is H'01 at reset (SH7604 manual, 11.2.4); the purge area
+		# The SH-2's own on-chip modules (#166): FRT's TIER is H'01 at reset (SH7604 manual, 11.2.4); the purge area
 		# has nothing to read.
 		check(client.data("read_memory", {"address": "FFFFFE10", "length": 1, "cpu": "slave"})["hex"] == "01",
 			"the slave's own TIER is read")

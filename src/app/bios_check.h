@@ -1,8 +1,8 @@
 /**
  *    Name:         bios_check.h
- *    Description:  The BIOS the player supplies (#264, #57: an executable can't carry Sega's): recognised as one of
+ *    Description:  The BIOS the player supplies (#91, cheviman/saturn-recomp#5: an executable can't carry Sega's): recognised as one of
  *                  the dumps the emulator was measured with, or as a Saturn BIOS by its own header, or refused;
- *                  with the console's area its header gives and what the emulator showed with it (#332), and the
+ *                  with the console's area its header gives and what the emulator showed with it (#130), and the
  *                  BIOSes of a folder, for the Settings page to offer them (Sebas, 30-11-2026).
  *    Version:      0.3.0
  *    Created:      29-11-2026

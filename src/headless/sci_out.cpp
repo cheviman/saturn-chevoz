@@ -1,11 +1,11 @@
 /**
  *    Name:         sci_out.cpp
- *    Description:  chevoz_headless --sci-out <file> (#149): every character the SH-2s' SCI shifts out, with
+ *    Description:  chevoz_headless --sci-out <file> (#31): every character the SH-2s' SCI shifts out, with
  *                  the frame, the CPU and the cycle its last stop bit ended, one text line each; --sci-until <line>
- *                  (#621): the frame in which either CPU first sends that line.
+ *                  (cheviman/saturn-fullset#621): the frame in which either CPU first sends that line.
  *    Version:      0.2.0
  *    Created:      22-11-2026
- *    Modified:     09-12-2026 (0.2.0: SciLineWatch and --sci-until, #621)
+ *    Modified:     09-12-2026 (0.2.0: SciLineWatch and --sci-until, cheviman/saturn-fullset#621)
  *    Author:       Sebastian Toyos
  */
 #include "headless/sci_out.h"

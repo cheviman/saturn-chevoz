@@ -1,10 +1,10 @@
 /**
  *    Name:         rtc_frame.cpp
- *    Description:  The console's RTC advances by the emulated time of each field (#563), through the whole machine: a
+ *    Description:  The console's RTC advances by the emulated time of each field (#215), through the whole machine: a
  *                  program of two instructions stands for the BIOS and spins, on NTSC and PAL, in the 320 and the 352
  *                  families (the VDP2's HRESO and the clock CKCHG chose). After each field the RTC reads the exact
  *                  integer arithmetic of the fields run: their SH-2 cycles at the clock of ST-169-R1 p. 3 (Table
- *                  1.1), the lines per field and four cycles a dot (#197, the console's field_length), floored to ms.
+ *                  1.1), the lines per field and four cycles a dot (#60, the console's field_length), floored to ms.
  *                  PAL 320's field 125 ends on a whole millisecond (2504 ms), where a sum in doubles read one less.
  *                  The control, run on the code of before (a fixed 1001/60 ms or 20 ms a field): NTSC reads less
  *                  than the exact figure from field 7 and PAL from field 32; the test states how far for its last.
@@ -37,7 +37,7 @@ namespace
 	constexpr int64_t RTC_START_MS = 820497600000LL;
 
 	// The system clock in Hz (ST-169-R1 p. 3, Table 1.1) and the field: NTSC's 263 lines (the console's
-	// sdk/tests/field_length, #197), PAL's 313 (htmlsaturn's, not measured), four cycles a dot of a line of 427 dots
+	// sdk/tests/field_length, #60), PAL's 313 (htmlsaturn's, not measured), four cycles a dot of a line of 427 dots
 	// (320 family) or 455 (352).
 	constexpr int64_t NTSC_320_HZ = 26874100, NTSC_352_HZ = 28636400, PAL_320_HZ = 26687500, PAL_352_HZ = 28437500;
 	constexpr int64_t NTSC_LINES = 263, PAL_LINES = 313;
