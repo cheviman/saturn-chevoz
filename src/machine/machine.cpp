@@ -1,10 +1,10 @@
 /**
  *    Name:         machine.cpp
  *    Description:  The emulated console as one machine (machine.h), moved out of headless.cpp as it was (#88).
- *    Version:      0.4.22
+ *    Version:      0.4.23
  *    Created:      29-11-2026
  *    Modified:     21-12-2026 (0.4.22: #299, the drive's second disc, kept across a SYSRES; readDisc out of loadDiscFromCue; 0.4.17: #256, a SYSRES hands the SCSP's samples not yet drained to the new engine;
- *                  0.4.18: #266, a state loaded where it is, uncopied, and saved into a stream reserved once; 0.4.19: #267, the doorbell burst's cycles come off the slave's part of the segment; 0.4.20: #269, a SYSRES keeps SETTIME's day of the week; 0.4.21: #171, EV_SMPC dispatched, a SYSRES's power-on at its cycle),
+ *                  0.4.18: #266, a state loaded where it is, uncopied, and saved into a stream reserved once; 0.4.19: #267, the doorbell burst's cycles come off the slave's part of the segment; 0.4.20: #269, a SYSRES keeps SETTIME's day of the week; 0.4.21: #171, EV_SMPC dispatched, a SYSRES's power-on at its cycle; 0.4.23: #295, the Action Replay's DRAM cleared and its flash's modes left at power-on),
  *                  18-12-2026 (0.4.16: #297, V-Blank-OUT's interrupt before its line 0), 13-12-2026 (#232: a SYSRES keeps OREG31, its code, for the boot ROM it starts; #251: and the SCSP's and SCU DSP's hooks;
  *                  0.4.12: #233, a path that is neither a disc nor a folder is refused, not taken as its folder;
  *                  0.4.13: #164, the debugging core's frame hooks; 0.4.14: cheviman/saturn-fullset#688, the doorbell burst's slave steps
@@ -406,7 +406,9 @@ namespace machine
 		cpuSlave->sciOut = slaveSciOut;
 		if(cart)
 		{
-			if(cart->type == Cartridge::RAM_1M || cart->type == Cartridge::RAM_4M) std::fill(cart->buf.begin(), cart->buf.end(), 0);
+			if(cart->type == Cartridge::RAM_1M || cart->type == Cartridge::RAM_4M || cart->type == Cartridge::ACTION_REPLAY)
+				std::fill(cart->buf.begin(), cart->buf.end(), 0);
+			cart->powerOn();   // the Action Replay's flash leaves its modes, keeps its array (#295)
 			bus.putCartridge(cart.get());
 		}
 		if(inDrive) bus.mountDisc(inDrive);

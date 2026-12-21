@@ -4,9 +4,9 @@
  *                  switch, and each section's groups of rows (toggles, segmented choices, pickers, sliders), as
  *                  the design's "Settings · Video" and "Settings · Controllers" (local/ui.pen) draw them. Every row
  *                  reads and writes settings.ini through player_settings.h's keys; the pad alone reaches all of it.
- *    Version:      0.2.2
+ *    Version:      0.2.3
  *    Created:      29-11-2026
- *    Modified:     18-12-2026 (0.2.2: the GPU adapter row and the one in use, #293), 16-12-2026 (0.2.1: the port's kind, SATURN pad, 3D Control Pad or Arcade Racer, #260)
+ *    Modified:     21-12-2026 (0.2.3: the Action Replay in Expansion, #295), 18-12-2026 (0.2.2: the GPU adapter row and the one in use, #293), 16-12-2026 (0.2.1: the port's kind, SATURN pad, 3D Control Pad or Arcade Racer, #260)
  *    Author:       Sebastian Toyos
  */
 #include "app/ui_settings.h"
@@ -1090,7 +1090,7 @@ namespace app
 
 	// The cartridges machine::CART_OPTIONS offers, by the names the page shows, in its order.
 	constexpr int CART_COUNT = static_cast<int>(sizeof machine::CART_OPTIONS / sizeof machine::CART_OPTIONS[0]);
-	static const char* const CART_NAMES[] = { "Empty", "4 Mbit", "8 Mbit", "16 Mbit", "32 Mbit", "1 MB RAM", "4 MB RAM" };
+	static const char* const CART_NAMES[] = { "Empty", "4 Mbit", "8 Mbit", "16 Mbit", "32 Mbit", "1 MB RAM", "4 MB RAM", "Action Replay" };
 	static_assert(sizeof CART_NAMES / sizeof CART_NAMES[0] == CART_COUNT, "a name for each of machine::CART_OPTIONS");
 
 	static void sectionExpansion(Page& p)

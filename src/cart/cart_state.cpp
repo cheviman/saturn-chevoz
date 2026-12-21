@@ -1,10 +1,10 @@
 /**
  *    Name:         cart_state.cpp
- *    Description:  The cartridge's part of the save state (#91): the buffer and the dirty flag, walked in one order
- *                  for saving and loading (machine/state_io.h).
- *    Version:      0.2.0
+ *    Description:  The cartridge's part of the save state (#91): the buffer and the dirty flag, the Action Replay's
+ *                  flash chips and Comms Link (#295), walked in one order for saving and loading (machine/state_io.h).
+ *    Version:      0.3.0
  *    Created:      29-11-2026
- *    Modified:     02-12-2026
+ *    Modified:     21-12-2026 (0.3.0: the Action Replay, #295, STATE_VERSION 46), 02-12-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -19,7 +19,15 @@ namespace saturn
 		// The cartridge's type fixes the size, and dram, bupram and rom point into it: a shorter one would also move it (#131).
 		s.ioFixed(buf, "cartridge's memory");
 		s.io(dirty);
+		// The Action Replay's (#295): its two chips, none in the other cartridges, which the type fixes.
+		uint32_t chips = static_cast<uint32_t>(flash.size());
+		s.io(chips);
+		s.require(chips == flash.size(), "cartridge's flash chips");
+		for(At29c010a& chip : flash) chip.serialize(s);
+		s.io(linkInput);
+		s.io(linkOutput);
+		s.io(linkByteReady);
 		// type, name, id, ctg, kind, window: config (set at construction from the disc's serial, #91).
-		// dram, bupram, rom: wiring (aliases into buf, rebuilt by reset or loadBuffer).
+		// dram, bupram, rom: wiring (aliases into buf, rebuilt by reset or loadBuffer); clock: wiring (putCartridge).
 	}
 }

@@ -5,11 +5,12 @@
  *                  does, so a computed bit (VDP2's TVSTAT, the SCSP's CA, the CD block's data port) is the one a
  *                  program would see, and what that read consumes or clears (EXLTFG, the data port's next word, the
  *                  DSP's V flag) is as it was after.
- *    Version:      0.1.0
+ *    Version:      0.1.1
  *    Created:      09-12-2026
- *    Modified:     09-12-2026
+ *    Modified:     21-12-2026 (0.1.1: the cartridge's slow path, #295), 09-12-2026
  *    Author:       Sebastian Toyos
  */
+#include "cart/cart.h"
 #include "cd/cd_board.h"
 #include "scu/scu.h"
 #include "sh2/sh2.h"
@@ -31,6 +32,8 @@ namespace saturn
 		constexpr uint32_t PEEK_VDP1_AT = 0x05D00000, PEEK_VDP1_END = 0x05D80000;
 		constexpr uint32_t PEEK_VDP2_AT = 0x05F80000, PEEK_VDP2_END = 0x05FC0000;
 		constexpr uint32_t PEEK_SCU_AT = 0x05FE0000, PEEK_SCU_END = 0x05FF0000;
+		// The A-bus's CS0 and CS1, the cartridge's (cart.h).
+		constexpr uint32_t PEEK_CART_AT = 0x02000000, PEEK_CART_END = 0x05000000;
 		// The SCSP's registers repeat each 4 KB and the others as _mmioReadDevice masks them.
 		constexpr uint32_t PEEK_SCSP_MASK = 0xFFF;
 		constexpr uint32_t PEEK_VDP1_MASK = 0x1F;
@@ -131,6 +134,12 @@ namespace saturn
 		if(a >= PEEK_SMPC_AT && a < PEEK_SMPC_END)
 		{
 			out = static_cast<uint8_t>(this->_mmioReadDevice(a, 1));
+			return true;
+		}
+		// The cartridge's slow path (the Action Replay's flash and Comms Link, #295; open bus and the ID register).
+		if(this->cart && a >= PEEK_CART_AT && a < PEEK_CART_END)
+		{
+			out = this->cart->peekByte(a);
 			return true;
 		}
 		why = "no register area there";
