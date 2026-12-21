@@ -109,6 +109,12 @@ from `spec/cdblock` alone. A copy carries only what the native builds and tests.
   and 6.3%, and the load's gap is unconfirmed. Issue LysergicWarp/Sega-Saturn-CDB-Emulator#18, offered as
   LysergicWarp/Sega-Saturn-CDB-Emulator#34, stacked on #28.
 
+- A short pitch DRAM write's silent cycle (#238): `src/sh7034/{sh7034.h,sh7034.cpp}` give the CPU's and a dual
+  address DMA's writes in the row of the access before them the silent cycle of the hardware manual's p. 154
+  (Figures 8.24 and 8.25), which only a single address DMA write took; `include/cdblock.h` says so.
+  `tests/emulator/cycles.cpp` has "a short pitch write in its row takes the silent cycle": its short pitch checks
+  fail without the change, its long pitch ones are the control. Not offered upstream yet.
+
 ## Upstream's open issues
 
 What upstream's tracker says the board does not do yet, each with our issue, so that work on the board (#179) and

@@ -780,11 +780,12 @@ constexpr unsigned dma_code = 1200; // instructions after the write that starts 
 
 // The clock after DMAOR is written value and dma_code instructions run from the buffer DRAM, with channel 0 set to
 // move words from source to destination. Written 0 it moves nothing.
-uint64_t dma_clock(uint16_t chcr, uint32_t source, uint32_t destination, uint16_t words, uint16_t value)
+uint64_t dma_clock(uint16_t chcr, uint32_t source, uint32_t destination, uint16_t words, uint16_t value,
+                   uint16_t wcr1 = 0xffff)
 {
     Program p;
     Board b(p, &clocked);
-    firmware_bsc(b);
+    firmware_bsc(b, wcr1);
     for (unsigned i = 0; i < words; ++i)
     {
         const uint8_t bytes[2] = {uint8_t(i >> 8), uint8_t(i)};
@@ -831,6 +832,41 @@ void dma_units_hold_the_bus()
                   dma_clock(auto_steal, source, destination, words, 0) ==
               13u * words - 3u * (words / 256u));
     }
+}
+
+void short_pitch_silent_cycle()
+{
+    // At short pitch in burst operation a write after a read or a write in its row takes a silent cycle more (Hardware
+    // Manual p. 154, Figures 8.24 and 8.25). From the buffer DRAM, a word store in the code's row: the code's column
+    // of one state and the store's of one and its silent one, where a load in the same row takes the two columns
+    // alone. A store to another row opens it, a full access without the silent cycle: eight, as before. The control:
+    // at long pitch the store and the load in the code's row take their two columns of two states, no more.
+    Program p;
+    p.loop();
+    const Kernel load{{load_w}, 1, buffer + 0x100, 0, 0}, store{{store_w}, 1, buffer + 0x100, 0, 0};
+    const Kernel far_store{{store_w}, 1, other_row, 0, 0};
+    const uint64_t n = 8;
+    Board b(p, &clocked);
+    firmware_bsc(b, 0xfdfd);
+    CHECK(repeat_cycles(b, load, n) == 2 * n);
+    CHECK(repeat_cycles(b, store, n) == 3 * n);
+    CHECK(repeat_cycles(b, far_store, n) == 8 * n);
+    firmware_bsc(b);
+    CHECK(repeat_cycles(b, load, n) == 4 * n && repeat_cycles(b, store, n) == 4 * n);
+    // A dual address unit within a row, in burst mode: each word after the first a column read of one state and a
+    // column write of one and the silent one at short pitch, two and two at long pitch (the control, the console's
+    // figure in dma_units_as_on_a_console). From one row to another every cycle is a full one, four states at short
+    // pitch, and no write takes the silent cycle.
+    const auto cost = [](uint32_t source, uint32_t destination, uint16_t words, uint16_t wcr1) {
+        return dma_clock(auto_burst, source, destination, words, 1, wcr1) -
+               dma_clock(auto_burst, source, destination, words, 0, wcr1);
+    };
+    const auto per_word = [&](uint32_t source, uint32_t destination, uint16_t wcr1) {
+        return cost(source, destination, 16, wcr1) - cost(source, destination, 1, wcr1);
+    };
+    CHECK(per_word(0x09002000, 0x09002100, 0xfdfd) == 15u * 3);
+    CHECK(per_word(0x09002000, 0x09002100, 0xffff) == 15u * 4);
+    CHECK(per_word(0x09002000, 0x09004000, 0xfdfd) == 15u * 8);
 }
 
 // The cycles that 8 words of an auto-request transfer add over 4, with code_at running NOPs: what each word costs
@@ -1164,6 +1200,7 @@ const std::vector<Test> cycle_tests = {
     {"cycles: a cycle-steal transfer goes by unit", dma_cycle_steal_goes_by_unit},
     {"cycles: a timer's unit after the CPU's bus cycle", dma_unit_after_the_cpu_cycle},
     {"cycles: a single address DMA takes WCR2's states", dma_single_address_uses_wcr2},
+    {"cycles: a short pitch write in its row takes the silent cycle", short_pitch_silent_cycle},
     {"cycles: a transfer while the CPU sleeps", dma_while_the_cpu_sleeps},
     {"cycles: a refresh holds the bus", refresh_holds_the_bus},
     {"cycles: a refresh halts a burst", refresh_halts_a_burst},

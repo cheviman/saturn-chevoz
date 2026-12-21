@@ -114,8 +114,9 @@ class Sh7034
     // and the row's one (sections 8.2.5 and 8.5). In burst operation an access in the row of the
     // last one is a column cycle alone. As ordinary memory the cycle takes one or two states.
     // Without burst operation and in RAS up mode the precharge is charged each time, unconfirmed.
-    // A single address DMA cycle (single) takes WCR2's states in place of WCR1's, and a write at
-    // short pitch in burst operation a silent cycle more (Tables 8.5 and 8.6, p. 154).
+    // A single address DMA cycle (single) takes WCR2's states in place of WCR1's (Tables 8.5 and
+    // 8.6). At short pitch in burst operation a write takes a silent cycle more: a single address
+    // one each time, any other after an access in its row (p. 154).
     unsigned area1_states(uint32_t address, bool write, bool single = false);
     // A bus cycle outside area 1. In RAS up mode it closes the DRAM's row, in RAS down mode the
     // row stays open (section 8.5.5).
