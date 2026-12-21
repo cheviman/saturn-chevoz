@@ -1,9 +1,9 @@
 /**
  *    Name:         debugger.cpp
  *    Description:  The debugging core of debug/debugger.h (#7) over the machine of machine/machine.h.
- *    Version:      0.3.0
+ *    Version:      0.3.1
  *    Created:      04-12-2026
- *    Modified:     12-12-2026 (#233: a disc's file by the loader's own list, discFileOf; 0.2.0: #164, steps, breakpoints,
+ *    Modified:     21-12-2026 (0.3.1: #291, load keeps the BIOS and the program it put in), 12-12-2026 (#233: a disc's file by the loader's own list, discFileOf; 0.2.0: #164, steps, breakpoints,
  *                  watchpoints, every processor's registers, input and save states, the frames on a thread of their own;
  *                  0.3.0: #6, frame hashes, the history of states and the step back by a run from the nearest one)
  *    Author:       Sebastian Toyos
@@ -969,14 +969,19 @@ namespace debug
 		writeCount = 0;
 		inputsSet_ = 0;
 		clearHistory();
+		loadedBios_.clear();
+		loadedProgram_ = Program();
+		loadedProgramFile_.clear();
 		cartOverride = cartType;
 		// A program's disc is built before the machine is powered, so a file that is refused leaves nothing half done.
 		const std::filesystem::path given = std::filesystem::u8path(options.disc);
 		std::unique_ptr<TempFolder> programFolder;
+		Program program;
+		bool isProgram = false;
 		if(!options.disc.empty())
 		{
-			Program program;
-			if(programOf(options, given, program))
+			isProgram = programOf(options, given, program);
+			if(isProgram)
 			{
 				programFolder = std::make_unique<TempFolder>();
 				writeProgramFolder(given, program, std::filesystem::u8path(options.ip), programFolder->path);
@@ -1001,6 +1006,12 @@ namespace debug
 		// As the headless: each CPU keeps its last PCs.
 		cpu->tracing = true;
 		cpuSlave->tracing = true;
+		loadedBios_ = bios;
+		if(isProgram)
+		{
+			loadedProgram_ = std::move(program);
+			loadedProgramFile_ = options.disc;
+		}
 		loaded_ = true;
 		return disc_;
 	}

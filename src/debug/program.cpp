@@ -1,9 +1,9 @@
 /**
  *    Name:         program.cpp
  *    Description:  debug/program.h (#165): an ELF or a bare binary as the disc folder that boots it.
- *    Version:      0.1.0
+ *    Version:      0.1.1
  *    Created:      09-12-2026
- *    Modified:     09-12-2026
+ *    Modified:     21-12-2026 (0.1.1: #291, an ELF's loadable segments on their own), 09-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "debug/program.h"
@@ -97,10 +97,9 @@ namespace debug
 		return in.read(magic, 4) && std::memcmp(magic, ELF_MAGIC, 4) == 0;
 	}
 
-	Program readElf(const std::filesystem::path& file)
+	// An ELF's header checked and its loadable segments with bytes; `b` is the whole file, `name` its path for the errors.
+	static std::vector<Segment> segmentsOf(const std::vector<uint8_t>& b, const std::string& name)
 	{
-		const std::vector<uint8_t> b = readFile(file);
-		const std::string name = file.u8string();
 		if(b.size() < ELF_HEADER_BYTES || std::memcmp(b.data(), ELF_MAGIC, 4) != 0) throw DebugError(name + ": not an ELF");
 		if(b[ELF_CLASS_AT] != ELF_CLASS_32 || b[ELF_DATA_AT] != ELF_DATA_BIG || be16(b, E_MACHINE_AT) != EM_SH
 			|| be16(b, E_TYPE_AT) != ET_EXEC)
@@ -109,22 +108,37 @@ namespace debug
 		const uint16_t entsize = be16(b, E_PHENTSIZE_AT), count = be16(b, E_PHNUM_AT);
 		if(entsize < PHDR_BYTES || static_cast<uint64_t>(phoff) + static_cast<uint64_t>(entsize) * count > b.size())
 			throw DebugError(name + ": its program headers are past the file");
-		struct Segment { uint32_t address, offset, size; };
 		std::vector<Segment> segments;
 		for(uint16_t i = 0; i < count; i++)
 		{
 			const size_t at = phoff + static_cast<size_t>(entsize) * i;
-			const Segment s{ be32(b, at + P_PADDR_AT), be32(b, at + P_OFFSET_AT), be32(b, at + P_FILESZ_AT) };
-			if(be32(b, at + P_TYPE_AT) != PT_LOAD || s.size == 0) continue;
-			if(static_cast<uint64_t>(s.offset) + s.size > b.size()) throw DebugError(name + ": a segment is past the file");
-			segments.push_back(s);
+			const uint32_t offset = be32(b, at + P_OFFSET_AT), size = be32(b, at + P_FILESZ_AT);
+			if(be32(b, at + P_TYPE_AT) != PT_LOAD || size == 0) continue;
+			if(static_cast<uint64_t>(offset) + size > b.size()) throw DebugError(name + ": a segment is past the file");
+			Segment s;
+			s.address = be32(b, at + P_PADDR_AT);
+			s.bytes.assign(b.begin() + offset, b.begin() + offset + size);
+			segments.push_back(std::move(s));
 		}
+		return segments;
+	}
+
+	std::vector<Segment> readElfSegments(const std::filesystem::path& file)
+	{
+		return segmentsOf(readFile(file), file.u8string());
+	}
+
+	Program readElf(const std::filesystem::path& file)
+	{
+		const std::vector<uint8_t> b = readFile(file);
+		const std::string name = file.u8string();
+		const std::vector<Segment> segments = segmentsOf(b, name);
 		if(segments.empty()) throw DebugError(name + ": no loadable segment");
 		uint64_t low = UINT64_MAX, high = 0;
 		for(const Segment& s : segments)
 		{
 			low = std::min<uint64_t>(low, s.address);
-			high = std::max<uint64_t>(high, static_cast<uint64_t>(s.address) + s.size);
+			high = std::max<uint64_t>(high, static_cast<uint64_t>(s.address) + s.bytes.size());
 		}
 		// Work RAM is 1 MB each: more than that is no program of this machine.
 		if(high - low > WRAM_HIGH_END - WRAM_HIGH_FIRST) throw DebugError(name + ": its segments span more than work RAM holds");
@@ -132,7 +146,7 @@ namespace debug
 		p.address = static_cast<uint32_t>(low);
 		p.image.assign(static_cast<size_t>(high - low), 0);
 		for(const Segment& s : segments)
-			std::memcpy(p.image.data() + (s.address - p.address), b.data() + s.offset, s.size);
+			std::memcpy(p.image.data() + (s.address - p.address), s.bytes.data(), s.bytes.size());
 		const uint32_t entry = be32(b, E_ENTRY_AT);
 		if((entry & BUS_MASK) != (p.address & BUS_MASK))
 		{

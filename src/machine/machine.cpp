@@ -1,9 +1,10 @@
 /**
  *    Name:         machine.cpp
  *    Description:  The emulated console as one machine (machine.h), moved out of headless.cpp as it was (#88).
- *    Version:      0.4.17
+ *    Version:      0.4.18
  *    Created:      29-11-2026
- *    Modified:     21-12-2026 (0.4.17: #256, a SYSRES hands the SCSP's samples not yet drained to the new engine),
+ *    Modified:     21-12-2026 (0.4.17: #256, a SYSRES hands the SCSP's samples not yet drained to the new engine;
+ *                  0.4.18: #266, a state loaded where it is, uncopied, and saved into a stream reserved once),
  *                  18-12-2026 (0.4.16: #297, V-Blank-OUT's interrupt before its line 0), 13-12-2026 (#232: a SYSRES keeps OREG31, its code, for the boot ROM it starts; #251: and the SCSP's and SCU DSP's hooks;
  *                  0.4.12: #233, a path that is neither a disc nor a folder is refused, not taken as its folder;
  *                  0.4.13: #164, the debugging core's frame hooks; 0.4.14: cheviman/saturn-fullset#688, the doorbell burst's slave steps
@@ -26,6 +27,7 @@
 #include <cmath>
 #include <cstdio>
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cstring>
 #include <new>
@@ -1050,6 +1052,9 @@ namespace machine
 		return info ? info->productNumber : std::string();
 	}
 
+	// saveState's last size: how much its next stream reserves (#266). Atomic: the history saves on the core thread.
+	static std::atomic<size_t> stateBytesHint{ 0 };
+
 	// The header: what the state needs mounted to mean anything. Saving writes this machine's; loading compares.
 	static void walkHeader(StateIo& s)
 	{
@@ -1124,25 +1129,29 @@ namespace machine
 		std::string composeError;
 		if(!finishFrames(composeError)) throw StateError("VDP1 compose: " + composeError);
 		StateIo s;
+		// The last state's size, so the stream is allocated once instead of grown by doubling (#266). Only a hint: the
+		// bytes are the same either way.
+		s.data.reserve(stateBytesHint.load(std::memory_order_relaxed));
 		walkHeader(s);
 		walkMachine(s);
+		stateBytesHint.store(s.data.size(), std::memory_order_relaxed);
 		return std::move(s.data);
 	}
 
 	void loadState(const std::vector<uint8_t>& bytes)
 	{
-		{
-			StateIo header(bytes);
-			walkHeader(header);   // throws before anything is touched
-		}
+		// Both walks read `bytes` where they are, uncopied (#266): the header's is the start of the machine's, read again
+		// from 0.
+		StateIo s(bytes.data(), bytes.size());
+		walkHeader(s);   // throws before anything is touched
+		s.pos = 0;
 		const std::vector<uint8_t> before = saveState();
 		composer.invalidate();   // the VDPs' buffers are the state's from here (#162)
 		try
 		{
-			StateIo s(bytes);
 			walkHeader(s);
 			walkMachine(s);
-			if(s.pos != s.data.size()) throw StateError("the state has bytes past its end");
+			if(s.pos != s.size()) throw StateError("the state has bytes past its end");
 		}
 		catch(...)
 		{

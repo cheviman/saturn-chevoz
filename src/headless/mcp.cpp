@@ -2,16 +2,18 @@
  *    Name:         mcp.cpp
  *    Description:  The MCP face of the debugging contract (#7): chevoz_headless --mcp speaks the Model Context
  *                  Protocol over stdio, its tools the calls of debug/debugger.h.
- *    Version:      0.3.0
+ *    Version:      0.3.2
  *    Created:      04-12-2026
  *    Modified:     12-12-2026 (0.2.0: #164, step what, write_register, breakpoints and watchpoints, input, save_state and
- *                  load_state; 0.3.0: #6, step_back, history and run's frame hashes)
+ *                  load_state; 0.3.0: #6, step_back, history and run's frame hashes; 0.3.1, 21-12-2026: #266, load_state reads its
+ *                  file in one go; 0.3.2, 21-12-2026: #291, add_breakpoint by symbol or file:line, read_memory by symbol)
  *    Author:       Sebastian Toyos
  */
 #include "headless/mcp.h"
 
 #include "debug/debugger.h"
 #include "debug/proposal.h"
+#include "debug/symbols.h"
 #include "machine/json.h"
 
 #include <algorithm>
@@ -19,6 +21,7 @@
 #include <cctype>
 #include <cerrno>
 #include <condition_variable>
+#include <cstdint>
 #include <cstdio>
 #include <climits>
 #include <cstring>
@@ -461,20 +464,71 @@ namespace
 		return toolOk(saturn::writeJson(saturn::jsonObject({ { "regions", arr } })));
 	}
 
+	// The symbols of the ELF a call names in `elf`, or else of the program load put in (#291), checked against what load
+	// put in the machine every time: an ELF rebuilt since, or another program's, is refused. The last one read is kept
+	// and read again only when its file's time or size changes (a file rewritten at the same size within the file
+	// system's time resolution is not seen). Throws DebugError with the reason.
+	const debug::Symbols& symbolsFor(const debug::Session& session, const Json& args)
+	{
+		static std::unique_ptr<debug::Symbols> kept;
+		static std::filesystem::file_time_type keptTime;
+		static uintmax_t keptSize = 0;
+		if (!session.loaded())
+			throw debug::DebugError("nothing loaded");
+		std::string file = session.loadedProgramFile();
+		if (const Json* pe = saturn::jsonMember(args, "elf"))
+		{
+			if (pe->type != Json::STRING || pe->s.empty())
+				throw debug::DebugError("elf must be a path");
+			file = pe->s;
+		}
+		if (file.empty())
+			throw debug::DebugError("no ELF: load's disc was not one, so `elf` names the ELF of what was loaded");
+		const std::filesystem::path path = std::filesystem::u8path(file);
+		std::error_code ec;
+		const std::filesystem::file_time_type time = std::filesystem::last_write_time(path, ec);
+		const uintmax_t size = ec ? 0 : std::filesystem::file_size(path, ec);
+		if (ec)
+			throw debug::DebugError("can't read " + file);
+		if (!kept || kept->file() != path || keptTime != time || keptSize != size)
+		{
+			kept.reset();
+			kept = std::make_unique<debug::Symbols>(path);
+			keptTime = time;
+			keptSize = size;
+		}
+		kept->checkLoaded(session.loadedBios(), session.loadedProgram());
+		return *kept;
+	}
+
 	Json toolReadMemory(const Json& args, const debug::Session& session)
 	{
 		const Json* pa = saturn::jsonMember(args, "address");
+		const Json* ps = saturn::jsonMember(args, "symbol");
 		const Json* pl = saturn::jsonMember(args, "length");
-		if (!pa)
-			return toolError("read_memory: missing address");
-		if (!pl)
+		if (!pa == !ps)
+			return toolError("read_memory: give address or symbol, one of them");
+		if (!pl && !ps)
 			return toolError("read_memory: missing length");
-		uint32_t address;
+		uint32_t address = 0;
+		int64_t length = 0;
 		std::string err;
-		if (!parseAddress(*pa, "address", address, err))
+		// A symbol (#291): its address, and its size when no length is given.
+		debug::Symbols::Symbol symbol;
+		if (ps)
+		{
+			if (ps->type != Json::STRING || ps->s.empty())
+				return toolError("read_memory: symbol must be a name");
+			try { symbol = symbolsFor(session, args).symbol(ps->s); }
+			catch (const std::exception& e) { return toolError(std::string("read_memory: ") + e.what()); }
+			address = symbol.address;
+			length = symbol.size;
+			if (!pl && length == 0)
+				return toolError("read_memory: " + symbol.name + " has no size in the ELF: give a length");
+		}
+		else if (!parseAddress(*pa, "address", address, err))
 			return toolError("read_memory: " + err);
-		int64_t length;
-		if (!parseInt(*pl, "length", length, err))
+		if (pl && !parseInt(*pl, "length", length, err))
 			return toolError("read_memory: " + err);
 		if (length < 1 || length > static_cast<int64_t>(kMaxReadBytes))
 			return toolError("read_memory: length must be between 1 and " + std::to_string(kMaxReadBytes));
@@ -488,12 +542,15 @@ namespace
 		try
 		{
 			auto bytes = debug::readMemory(address, static_cast<size_t>(length), which);
-			return toolOk(saturn::writeJson(saturn::jsonObject({
+			Json out = saturn::jsonObject({
 				{ "address", saturn::jsonString(hexAddress(address)) },
 				{ "length", saturn::jsonNumber(static_cast<double>(length)) },
 				{ "frame", saturn::jsonNumber(static_cast<double>(session.frame())) },
 				{ "hex", saturn::jsonString(hexLower(bytes)) }
-			})));
+			});
+			if (ps)
+				out.members.push_back({ "symbol", saturn::jsonString(symbol.name) });
+			return toolOk(saturn::writeJson(out));
 		}
 		catch (const std::exception& e)
 		{
@@ -991,13 +1048,61 @@ namespace
 		if (!parseProcessor(saturn::jsonMember(args, "cpu"), "cpu", p, err))
 			return toolError("add_breakpoint: " + err);
 		const Json* pa = saturn::jsonMember(args, "address");
-		uint32_t address;
-		if (!pa)
-			return toolError("add_breakpoint: missing address");
-		if (!parseAddress(*pa, "address", address, err))
-			return toolError("add_breakpoint: " + err);
+		const Json* ps = saturn::jsonMember(args, "symbol");
+		const Json* pl = saturn::jsonMember(args, "line");
+		if ((pa ? 1 : 0) + (ps ? 1 : 0) + (pl ? 1 : 0) != 1)
+			return toolError("add_breakpoint: give address, symbol or line, one of them");
+		uint32_t address = 0;
+		Json out = saturn::jsonObject();
+		if (pa)
+		{
+			if (!parseAddress(*pa, "address", address, err))
+				return toolError("add_breakpoint: " + err);
+		}
+		else
+		{
+			// By the ELF's names (#291): an SH-2 program's, so only an SH-2's breakpoint.
+			if (p != debug::Processor::Master && p != debug::Processor::Slave)
+				return toolError("add_breakpoint: a symbol or a line is an SH-2 program's: cpu master or slave");
+			const Json* pv = ps ? ps : pl;
+			if (pv->type != Json::STRING || pv->s.empty())
+				return toolError(std::string("add_breakpoint: ") + (ps ? "symbol must be a name" : "line must be \"file:line\""));
+			try
+			{
+				const debug::Symbols& symbols = symbolsFor(session, args);
+				if (ps)
+				{
+					const debug::Symbols::Symbol s = symbols.symbol(ps->s);
+					address = s.address;
+					out.members.push_back({ "symbol", saturn::jsonString(s.name) });
+				}
+				else
+				{
+					std::string file;
+					uint32_t number = 0;
+					if (!debug::Symbols::parseLine(pl->s, file, number))
+						return toolError("add_breakpoint: line must be \"file:line\": " + pl->s);
+					const debug::Symbols::Line l = symbols.line(file, number);
+					address = l.address;
+					Json places = saturn::jsonArray();
+					for (uint32_t a : l.places)
+						places.items.push_back(saturn::jsonString(hexAddress(a)));
+					out.members.push_back({ "file", saturn::jsonString(l.file) });
+					out.members.push_back({ "line", saturn::jsonNumber(static_cast<double>(l.line)) });
+					// The line's code may be in several places (a loop's test, an inlined copy): the breakpoint is at the
+					// first, where gdb's info line says the line starts; the others are listed to be set by address.
+					out.members.push_back({ "places", places });
+				}
+			}
+			catch (const std::exception& e)
+			{
+				return toolError(std::string("add_breakpoint: ") + e.what());
+			}
+		}
 		const int id = session.addBreakpoint(p, address);
-		return toolOk(saturn::writeJson(saturn::jsonObject({ { "id", saturn::jsonNumber(static_cast<double>(id)) } })));
+		out.members.insert(out.members.begin(), { "address", saturn::jsonString(hexAddress(address)) });
+		out.members.insert(out.members.begin(), { "id", saturn::jsonNumber(static_cast<double>(id)) });
+		return toolOk(saturn::writeJson(out));
 	}
 
 	Json toolAddWatchpoint(debug::Session& session, const Json& args)
@@ -1188,10 +1293,31 @@ namespace
 		const Json* pf = saturn::jsonMember(args, "file");
 		if (!pf || pf->type != Json::STRING || pf->s.empty())
 			return toolError("load_state: file must be a path");
-		std::ifstream in(std::filesystem::u8path(pf->s), std::ios::binary);
-		if (!in)
+		// The file in one read of its size (#266). istreambuf_iterator took a character at a time: 140 ms of the 157
+		// that a 10 MB state of Sonic R took to load. MSVC's ifstream::read, even unbuffered, still took 18 ms of a
+		// 9.6 MB state that fread reads in 4 to 6 (21-12-2026). A file whose size is not what it was at the start (one
+		// written meanwhile) is refused, not loaded in part.
+		const std::filesystem::path path = std::filesystem::u8path(pf->s);
+#ifdef _WIN32
+		std::FILE* file = _wfopen(path.c_str(), L"rb");
+#else
+		std::FILE* file = std::fopen(path.c_str(), "rb");
+#endif
+		if (!file)
 			return toolError("load_state: cannot open " + pf->s);
-		const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+		std::error_code sizeError;
+		const uintmax_t size = std::filesystem::file_size(path, sizeError);
+		if (sizeError || size > SIZE_MAX)
+		{
+			std::fclose(file);
+			return toolError("load_state: cannot read the size of " + pf->s);
+		}
+		std::vector<uint8_t> bytes(static_cast<size_t>(size));
+		const size_t got = bytes.empty() ? 0 : std::fread(bytes.data(), 1, bytes.size(), file);
+		const bool whole = got == bytes.size() && std::fgetc(file) == EOF && !std::ferror(file);
+		std::fclose(file);
+		if (!whole)
+			return toolError("load_state: cannot read " + pf->s);
 		try
 		{
 			session.loadState(bytes);
@@ -1227,10 +1353,11 @@ namespace
 			{ "type", saturn::jsonString("object") },
 			{ "properties", saturn::jsonObject({
 				{ "address", saturn::jsonObject({ { "type", saturn::jsonString("string") } }) },
+				{ "symbol", saturn::jsonObject({ { "type", saturn::jsonString("string") } }) },
 				{ "length", saturn::jsonObject({ { "type", saturn::jsonString("integer") } }) },
-				{ "cpu", saturn::jsonObject({ { "type", saturn::jsonString("string") } }) }
-			}) },
-			{ "required", saturn::jsonArray({ saturn::jsonString("address"), saturn::jsonString("length") }) }
+				{ "cpu", saturn::jsonObject({ { "type", saturn::jsonString("string") } }) },
+				{ "elf", saturn::jsonObject({ { "type", saturn::jsonString("string") } }) }
+			}) }
 		});
 		Json writeMemSchema = saturn::jsonObject({
 			{ "type", saturn::jsonString("object") },
@@ -1292,7 +1419,8 @@ namespace
 		};
 		Json stepSchema = schema({ { "what", "string" }, { "limit", "integer" } }, {});
 		Json writeRegSchema = schema({ { "cpu", "string" }, { "register", "string" }, { "value", "string" } }, { "cpu", "register", "value" });
-		Json breakSchema = schema({ { "cpu", "string" }, { "address", "string" } }, { "cpu", "address" });
+		Json breakSchema = schema({ { "cpu", "string" }, { "address", "string" }, { "symbol", "string" }, { "line", "string" },
+			{ "elf", "string" } }, { "cpu" });
 		Json watchSchema = schema({ { "address", "string" }, { "length", "integer" }, { "access", "string" }, { "cpu", "string" } }, { "address" });
 		Json removeSchema = schema({ { "id", "integer" } }, { "id" });
 		Json pressedArray = saturn::jsonObject({ { "type", saturn::jsonString("array") }, { "items", typed("string") } });
@@ -1321,11 +1449,11 @@ namespace
 		addTool("resume", "Let the machine run on its own, frame after frame, until pause.", emptySchema);
 		addTool("pause", "Stop the running machine between two frames.", emptySchema);
 		addTool("memory_map", "The memory regions read_memory serves: name, start address, size, whether write_memory may write them, and perCpu for each SH-2's own (cache arrays, on-chip modules). A region marked registers reads as a program would read it at that point.", emptySchema);
-		addTool("read_memory", "Read bytes without changing the machine. address: hex, an SH-2 address (cached or cache-through), the bus's, or an SH-2's own area (cache arrays, on-chip registers from FFFFFE00), e.g. 06000000 is work RAM high. length: 1 to 65536. cpu: master (default) or slave, whose own areas are read. Registers are read as a program would read them at this point, and what such a read consumes stays. Answers hex, big-endian as the Saturn stores it.", readMemSchema);
+		addTool("read_memory", "Read bytes without changing the machine. address: hex, an SH-2 address (cached or cache-through), the bus's, or an SH-2's own area (cache arrays, on-chip registers from FFFFFE00), e.g. 06000000 is work RAM high. Or symbol: a name of the program's ELF (main, or _main as nm shows it), whose size is the length when none is given. elf: the ELF's path when load's disc was not it; an ELF whose loadable bytes are not what was loaded is refused. length: 1 to 65536. cpu: master (default) or slave, whose own areas are read. Registers are read as a program would read them at this point, and what such a read consumes stays. Answers hex, big-endian as the Saturn stores it.", readMemSchema);
 		addTool("write_memory", "Write bytes (hex) into a writable region from an address. A write makes the run differ from one without it.", writeMemSchema);
 		addTool("registers", "The SH-2s' registers: R0-R15, PC, PR, GBR, VBR, SR, MACH, MACL, cycles, and whether each runs. cpu: master, slave or both; or m68k (D0-D7, A0-A7, SR, PC) or scu-dsp (PC, TOP, LOP, CT0-CT3, RX, RY, RA0, WA0, AC, P), in hex as wide as each register.", regSchema);
 		addTool("write_register", "Write one register. cpu: master, slave, m68k or scu-dsp. register: its name as registers gives it, or its index in that order (an SH-2: R0-R15, PC, PR, GBR, VBR, MACH, MACL, SR, gdb's). value: hex. A value wider than the register, SR bits the CPU has no place for and an odd PC are refused. A write makes the run differ from one without it. Answers the processor's registers.", writeRegSchema);
-		addTool("add_breakpoint", "Stop a processor before it runs the instruction at an address. cpu: master, slave, m68k or scu-dsp. address: hex (an SH-2's cached and cache-through address are one; the DSP's is its program RAM index). Answers its id. Set and never hit, it changes nothing in the run.", breakSchema);
+		addTool("add_breakpoint", "Stop a processor before it runs the instruction at an address. cpu: master, slave, m68k or scu-dsp. address: hex (an SH-2's cached and cache-through address are one; the DSP's is its program RAM index). Or, for an SH-2, symbol: a name of the program's ELF, or line: \"file:line\" (main.c:12, any tail of the path), where gdb's info line says the line starts (a line with no code is refused); elf as read_memory's. Answers its id and address, and a line's places. Set and never hit, it changes nothing in the run.", breakSchema);
 		addTool("add_watchpoint", "Stop an SH-2 after an instruction whose data access touches [address, address + length). access: write (default), read or access. cpu: master, slave or both (default). Answers its id; the stop gives the access's address, size and the value written.", watchSchema);
 		addTool("remove_point", "Remove a breakpoint or a watchpoint by its id. Answers the ones left.", removeSchema);
 		addTool("list_points", "The breakpoints and the watchpoints, with the stops each made.", emptySchema);

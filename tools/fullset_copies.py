@@ -33,6 +33,11 @@ FILES = [
 	"tools/dsp/dsp_dis.c",                          # the SCU DSP disassembler of the headless's dumps
 	"tools/dsp/dsp_dis.h",
 	"tools/dsp/dsp_isa.h",
+	"tools/sym/elf.c",                              # the MCP's symbols: an ELF's sections and symbols (#291)
+	"tools/sym/elf.h",
+	"tools/sym/dwarf_line.c",                       # and its .debug_line's rows, for file:line (#291)
+	"tools/sym/dwarf_line.h",
+	"tools/sym/cursor.h",
 	"tools/cmake/sources_stamp.cmake",              # chevoz_headless.sources (cheviman/saturn-fullset#748)
 	"tools/third_party/stb/stb_image.h",            # the window's gallery pictures
 	"sdk/tests/vdp1_timing/vdp1_timing_test.h",     # tests/vdp1/draw_time.cpp

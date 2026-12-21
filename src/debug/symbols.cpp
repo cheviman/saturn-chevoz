@@ -1,0 +1,355 @@
+/**
+ *    Name:         symbols.cpp
+ *    Description:  debug/symbols.h (#291): an SH-2 ELF's symbols and line table for the debugging core's faces.
+ *    Version:      0.1.0
+ *    Created:      21-12-2026
+ *    Modified:     21-12-2026
+ *    Author:       Sebastian Toyos
+ */
+#include "debug/symbols.h"
+
+#include "debug/debugger.h"
+
+extern "C" {
+#include "elf.h"
+#include "dwarf_line.h"
+}
+
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <string>
+#include <vector>
+
+namespace saturn
+{
+namespace debug
+{
+	namespace
+	{
+		// The bus address: the cache-through mirror 2xxxxxxx is the same byte as 0xxxxxxx.
+		constexpr uint32_t BUS_MASK = 0x07FFFFFF;
+
+		// A file's path with '\' taken as '/' (the line table has '/', Windows a path may give '\').
+		std::string slashify(const std::string& path)
+		{
+			std::string out = path;
+			for(char& c : out)
+				if(c == '\\') c = '/';
+			return out;
+		}
+
+		// A symbol counts when it is defined and a name, an object or a function: not STT_FILE (3), a section (4) or
+		// the like, which share a name with no address.
+		constexpr uint8_t STT_OBJECT = 1;    // System V ABI, "Symbol Table": elf.h names only NOTYPE and FUNC
+		bool symbolKind(uint8_t type)
+		{
+			return type == ELF_STT_NOTYPE || type == STT_OBJECT || type == ELF_STT_FUNC;
+		}
+
+		// One entry of gdb's kept line table for a file: a row the line table kept, with the line it names.
+		struct Kept
+		{
+			uint32_t address;
+			uint32_t line;
+			bool is_stmt;
+		};
+
+		// Drops from the end of a file's kept entries every entry at `address`: gdb's line-0 marker at a file switch
+		// and the end_sequence row both take away the entries at their own address.
+		void dropAt(std::vector<Kept>& entries, uint32_t address)
+		{
+			while(!entries.empty() && entries.back().address == address)
+				entries.pop_back();
+		}
+	}
+
+	struct Symbols::Tables
+	{
+		elf_t elf = {};
+		dwarf_line_t lines = {};
+		bool hasLines = false;
+		std::vector<Segment> segments;
+		// Here, not in ~Symbols: a constructor that throws half way frees what it read too (both are safe on empty).
+		~Tables()
+		{
+			dwarf_line_free(&lines);
+			elf_free(&elf);
+		}
+	};
+
+	Symbols::Symbols(const std::filesystem::path& file) : file_(file), tables_(std::make_unique<Tables>())
+	{
+		char error[256] = {};
+		if(!elf_load(&tables_->elf, file_.u8string().c_str(), error, sizeof error))
+			throw DebugError(file_.u8string() + ": " + error);
+
+		const elf_section_t* secLine = elf_section_find(&tables_->elf, ".debug_line");
+		const elf_section_t* secLineStr = elf_section_find(&tables_->elf, ".debug_line_str");
+		const elf_section_t* secStr = elf_section_find(&tables_->elf, ".debug_str");
+		if(secLine != NULL && secLine->data != NULL && secLine->size > 0)
+		{
+			tables_->hasLines = dwarf_line_read(&tables_->lines,
+				secLine->data, secLine->size,
+				secLineStr != NULL ? secLineStr->data : NULL, secLineStr != NULL ? secLineStr->size : 0,
+				secStr != NULL ? secStr->data : NULL, secStr != NULL ? secStr->size : 0,
+				error, sizeof error);
+			if(!tables_->hasLines)
+				throw DebugError(file_.u8string() + ": " + error);
+		}
+
+		tables_->segments = readElfSegments(file_);
+	}
+
+	Symbols::~Symbols() = default;
+
+	void Symbols::checkLoaded(const std::vector<uint8_t>& bios, const Program* program) const
+	{
+		if(tables_->segments.empty())
+			throw DebugError(file_.u8string() + ": not the ELF loaded: it has no loadable segment");
+
+		for(const Segment& segment : tables_->segments)
+		{
+			const uint32_t from = segment.address & BUS_MASK;
+			const uint64_t end = static_cast<uint64_t>(from) + segment.bytes.size();
+			const std::vector<uint8_t>* loaded = nullptr;
+			uint64_t base = 0;
+			// A segment inside the BIOS's 512 KB from 0 is a boot ROM's (tests/debug/gdb/target.ld): the BIOS loaded.
+			if(!bios.empty() && end <= bios.size())
+			{
+				loaded = &bios;
+				base = 0;
+			}
+			else if(program != nullptr)
+			{
+				const uint32_t at = program->address & BUS_MASK;
+				const uint64_t imageEnd = static_cast<uint64_t>(at) + program->image.size();
+				if(from >= at && end <= imageEnd)
+				{
+					loaded = &program->image;
+					base = at;
+				}
+			}
+			if(loaded == nullptr)
+			{
+				char text[160];
+				std::snprintf(text, sizeof text,
+					": its segment at %08X (%zu bytes) is not in what load put in the machine", segment.address,
+					segment.bytes.size());
+				throw DebugError(file_.u8string() + text);
+			}
+
+			for(size_t i = 0; i < segment.bytes.size(); ++i)
+			{
+				// `from` is the segment's bus address and `base` where the loaded bytes begin, so the segment's byte
+				// i is the loaded byte at from - base + i: a segment not at 0 is not at the start of the image.
+				const uint8_t want = (*loaded)[static_cast<size_t>(from - base + i)];
+				if(segment.bytes[i] == want)
+					continue;
+				char text[160];
+				std::snprintf(text, sizeof text,
+					": not the ELF loaded: its byte at %08X is %02X, the machine was loaded with %02X",
+					segment.address + static_cast<uint32_t>(i), segment.bytes[i], want);
+				throw DebugError(file_.u8string() + text);
+			}
+		}
+	}
+
+	Symbols::Symbol Symbols::symbol(const std::string& name) const
+	{
+		// The name as given first; only when no symbol has it, with gcc's '_' before it.
+		for(const std::string& wanted : { name, "_" + name })
+		{
+			std::vector<Symbol> found;
+			for(uint32_t i = 0; i < tables_->elf.symbol_count; ++i)
+			{
+				const elf_symbol_t& sym = tables_->elf.symbols[i];
+				if(sym.shndx == ELF_SHN_UNDEF || !symbolKind(sym.type) || wanted != sym.name)
+					continue;
+				// The same name twice at one address is one symbol, with the first size the ELF gives.
+				auto same = std::find_if(found.begin(), found.end(), [&](const Symbol& f) { return f.address == sym.value; });
+				if(same == found.end())
+					found.push_back(Symbol{ sym.name, sym.value, sym.size });
+				else if(same->size == 0)
+					same->size = sym.size;
+			}
+			if(found.size() == 1)
+				return found[0];
+			if(found.size() > 1)
+			{
+				std::string list;
+				for(const Symbol& f : found)
+				{
+					char text[16];
+					std::snprintf(text, sizeof text, "%08X", f.address);
+					list += list.empty() ? text : ", " + std::string(text);
+				}
+				throw DebugError(file_.u8string() + ": " + std::to_string(found.size()) + " symbols named " + wanted + ": at " + list);
+			}
+		}
+		throw DebugError(file_.u8string() + ": no symbol named " + name);
+	}
+
+	Symbols::Line Symbols::line(const std::string& file, uint32_t line) const
+	{
+		if(!tables_->hasLines)
+			throw DebugError(file_.u8string() + ": has no line table");
+
+		const std::string want = slashify(file);
+		std::vector<uint32_t> candidates;
+		for(uint32_t i = 0; i < tables_->lines.file_count; ++i)
+		{
+			const std::string path = slashify(tables_->lines.files[i]);
+			if(path == want || (path.size() > want.size() + 1
+				&& path.compare(path.size() - want.size() - 1, want.size() + 1, "/" + want) == 0))
+				candidates.push_back(i);
+		}
+
+		// A file entry may have no row at all; only a file with one can be the one asked for.
+		candidates.erase(std::remove_if(candidates.begin(), candidates.end(),
+			[&](uint32_t index) {
+				for(uint32_t r = 0; r < tables_->lines.row_count; ++r)
+					if(tables_->lines.rows[r].file == index)
+						return false;
+				return true;
+			}),
+			candidates.end());
+
+		if(candidates.empty())
+			throw DebugError(file_.u8string() + ": no file " + file + " in the line table");
+
+		std::vector<std::string> paths;
+		for(uint32_t index : candidates)
+		{
+			const std::string path = slashify(tables_->lines.files[index]);
+			if(std::find(paths.begin(), paths.end(), path) == paths.end())
+				paths.push_back(path);
+		}
+		if(paths.size() > 1)
+		{
+			std::string list;
+			for(const std::string& path : paths)
+				list += list.empty() ? path : ", " + path;
+			throw DebugError(file_.u8string() + ": " + file + " is several files: " + list);
+		}
+
+		const uint32_t index = candidates[0];
+		const std::string path = slashify(tables_->lines.files[index]);
+
+		// gdb's kept line table, sequence by sequence: a sequence is the rows from the first row after an
+		// end_sequence row (or the start) to an end_sequence row inclusive.
+		std::vector<std::vector<Kept>> kept(tables_->lines.file_count);
+		bool havePrev = false;
+		uint32_t prevFile = 0;
+		uint32_t prevLine = 0;
+		for(uint32_t r = 0; r < tables_->lines.row_count; ++r)
+		{
+			const dwarf_line_row_t& row = tables_->lines.rows[r];
+			if(row.end_sequence)
+			{
+				// Its address is the first one past the sequence: the entries the sequence kept there go.
+				if(havePrev)
+					dropAt(kept[prevFile], row.address);
+				havePrev = false;
+				prevFile = row.file;
+				continue;
+			}
+
+			// A switch to another file puts a line-0 marker in the old one at this address, and gdb drops the old
+			// file's entries at that marker.
+			if(havePrev && prevFile != row.file)
+				dropAt(kept[prevFile], row.address);
+			// A line is recorded once until it changes: the same file and line again adds nothing.
+			if(!(havePrev && prevFile == row.file && prevLine == row.line))
+				kept[row.file].push_back(Kept{ row.address, row.line, row.is_stmt });
+
+			prevFile = row.file;
+			prevLine = row.line;
+			havePrev = true;
+		}
+
+		const std::vector<Kept>& entries = kept[index];
+
+		// The last kept entry at `at`, in kept order: whether the line `want` is the one that ends there.
+		auto lastAt = [&](uint32_t at, uint32_t wantLine)
+		{
+			for(size_t i = entries.size(); i > 0; --i)
+				if(entries[i - 1].address == at)
+					return entries[i - 1].line == wantLine;
+			return false;
+		};
+
+		// The lowest address a kept is_stmt row of `wantLine` starts at, and whether it has one (0 is an address).
+		auto startAt = [&](uint32_t wantLine, uint32_t& at)
+		{
+			bool found = false;
+			for(const Kept& entry : entries)
+				if(entry.is_stmt && entry.line == wantLine && (!found || entry.address < at))
+				{
+					at = entry.address;
+					found = true;
+				}
+			return found;
+		};
+
+		std::vector<uint32_t> places;
+		for(const Kept& entry : entries)
+			if(entry.is_stmt && entry.line == line)
+				places.push_back(entry.address);
+		std::sort(places.begin(), places.end());
+		places.erase(std::unique(places.begin(), places.end()), places.end());
+
+		// gdb says a line has no code when nothing of it is kept at its start: another line of the same file is kept
+		// there after it, or no row of it was kept at all.
+		if(places.empty() || !lastAt(places.front(), line))
+		{
+			std::vector<uint32_t> after;
+			for(const Kept& entry : entries)
+				if(entry.is_stmt && entry.line > line)
+					after.push_back(entry.line);
+			std::sort(after.begin(), after.end());
+			after.erase(std::unique(after.begin(), after.end()), after.end());
+
+			char text[96];
+			uint32_t next = 0;
+			bool hasNext = false;
+			for(uint32_t candidate : after)
+			{
+				uint32_t at = 0;
+				if(startAt(candidate, at) && lastAt(at, candidate))
+				{
+					next = candidate;
+					hasNext = true;
+					break;
+				}
+			}
+			if(hasNext)
+				std::snprintf(text, sizeof text, ":%u has no code; the next line with code is %u", line, next);
+			else
+				std::snprintf(text, sizeof text, ":%u has no code, nor any line after it", line);
+			throw DebugError(path + text);
+		}
+
+		return Line{ path, line, places.front(), std::move(places) };
+	}
+
+	bool Symbols::parseLine(const std::string& spec, std::string& file, uint32_t& line)
+	{
+		const size_t colon = spec.rfind(':');
+		if(colon == std::string::npos || colon == 0)
+			return false;
+		const std::string digits = spec.substr(colon + 1);
+		if(digits.size() < 1 || digits.size() > 9)
+			return false;
+		for(char c : digits)
+			if(c < '0' || c > '9')
+				return false;
+		const uint32_t value = static_cast<uint32_t>(std::strtoul(digits.c_str(), nullptr, 10));
+		if(value == 0)
+			return false;
+		file = spec.substr(0, colon);
+		line = value;
+		return true;
+	}
+}
+}
