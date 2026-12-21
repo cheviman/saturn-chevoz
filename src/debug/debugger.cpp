@@ -5,7 +5,7 @@
  *    Created:      04-12-2026
  *    Modified:     21-12-2026 (0.3.1: #291, load keeps the BIOS and the program it put in; 0.3.2: #265, runBackToWrite: the
  *                  frame's hooks counted, a seek to one of them and the SH-2s' writes recorded in a replay; 0.3.3: #303, a disc's
- *                  1st-read program kept at load), 12-12-2026 (#233: a disc's file by the loader's own list, discFileOf; 0.2.0: #164, steps, breakpoints,
+ *                  1st-read program kept at load, a file past work RAM high's size not read), 12-12-2026 (#233: a disc's file by the loader's own list, discFileOf; 0.2.0: #164, steps, breakpoints,
  *                  watchpoints, every processor's registers, input and save states, the frames on a thread of their own;
  *                  0.3.0: #6, frame hashes, the history of states and the step back by a run from the nearest one)
  *    Author:       Sebastian Toyos
@@ -202,13 +202,17 @@ namespace debug
 		// (ECMA-119 9.3 keeps a directory's records in their identifiers' order), the one writeProgramFolder replaces as a
 		// program's. False, with nothing to check against, when the disc has no Saturn header or its root no file.
 		//? The 1st read size (F4H) is not looked at: the whole file is taken, as a program's disc puts it whole.
+		// A record's size is the disc's word: a file larger than work RAM high (1 MB, SCU User's Manual, Figure 1.3, p. 4),
+		// where a 1st read goes, is no program the BIOS could load, and is not read (CdReader::readFile sizes its buffer
+		// in 32 bits).
+		constexpr uint32_t FIRST_READ_MOST = 0x100000;
 		bool firstReadOf(CdReader& disc, Program& program)
 		{
 			const CdReader::HeaderGame* header = disc.info();
 			if(!header) return false;
 			for(const CdReader::DirRecord& record : disc.listFiles("/"))
 			{
-				if(record.isDirectory) return false;
+				if(record.isDirectory || record.size > FIRST_READ_MOST) return false;
 				program.address = header->firstProgAddr;
 				program.image = disc.readFile(record.lba, record.size);
 				return true;
