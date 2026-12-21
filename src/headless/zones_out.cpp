@@ -3,9 +3,9 @@
  *    Description:  chevoz_headless --zones <file> (cheviman/saturn-fullset#693): the program's profiling zones (Janus's <sys/profile.h>),
  *                  each one's start and end cycle on the SH-2 that ran it, written as a Perfetto (Chrome trace JSON)
  *                  file with V-blank-in and the VDP1's drawings on the same timeline.
- *    Version:      0.1.0
+ *    Version:      0.1.1
  *    Created:      12-12-2026
- *    Modified:     12-12-2026
+ *    Modified:     21-12-2026 (0.1.1: #267, events placed by cycles + busClock, the per-frame anchors gone), 12-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "headless/zones_out.h"
@@ -118,14 +118,7 @@ void ZonesWriter::_event(const std::string& text)
 
 int64_t ZonesWriter::_place(int which, const Sh2& c)
 {
-	// Before the first frame's end, the CPU's own sum: its cycles plus busClock.
-	if(!this->_anchored[which])
-	{
-		this->_anchored[which] = true;
-		this->_anchorClock[which] = c.cycles + c.busClock;
-		this->_anchorCycles[which] = c.cycles;
-	}
-	int64_t at = this->_anchorClock[which] + (c.cycles - this->_anchorCycles[which]);
+	int64_t at = c.cycles + c.busClock;
 	if(at < this->_last[which]) at = this->_last[which];
 	this->_last[which] = at;
 	return at;
@@ -158,15 +151,8 @@ void ZonesWriter::_access(Sh2& c, uint32_t a, uint32_t value)
 		+ ",\"args\":{\"cycles\":" + std::to_string(length) + ",\"begin_cycle\":" + std::to_string(o.cycle) + "}}");
 }
 
-void ZonesWriter::endFrame(int frame, int64_t frameStart, int64_t frameEnd, const Sh2& master, const Sh2& slave, const Vdp1& vdp1)
+void ZonesWriter::endFrame(int frame, int64_t frameStart, const Vdp1& vdp1)
 {
-	const Sh2* cpus[2] = { &master, &slave };
-	for(int which = 0; which < 2; which++)
-	{
-		this->_anchored[which] = true;
-		this->_anchorClock[which] = frameEnd;
-		this->_anchorCycles[which] = cpus[which]->cycles;
-	}
 	const uint32_t hz = this->_bus->clockHz();
 	this->_event(std::string("{\"name\":\"V-blank in\",\"cat\":\"video\",\"ph\":\"i\",\"s\":\"p\",\"pid\":")
 		+ std::to_string(ZONES_PID) + ",\"tid\":" + std::to_string(ZONES_TID_MASTER) + ",\"ts\":"
