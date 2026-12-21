@@ -3,9 +3,10 @@
  *    Description:  What sdk/tests/frame.mjs does around htmlsaturn's frame, for the native headless (#36): the
  *                  input steps of --input and the chips' memories of --dump, with both backup memories (#32) and
  *                  a RAM cartridge's DRAM (cheviman/saturn-fullset#388).
- *    Version:      0.2.4
+ *    Version:      0.3.0
  *    Created:      22-11-2026
- *    Modified:     04-12-2026
+ *    Modified:     21-12-2026 (0.3.0: each field read back, a step from parsed JSON and to it, for the recordings of
+ *                  #261); 04-12-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -63,6 +64,9 @@ namespace saturn
 		double min, max;
 		std::function<void(SystemBus&, const InputValue&)> set;
 		std::function<bool(const std::string&)> accepts;   // STRING fields: the values it takes; empty = any
+		// The value the bus holds, as set would put it there: what a recording (#261) compares before and after a
+		// frame's input.
+		std::function<InputValue(const SystemBus&)> get;
 	};
 
 	constexpr double BYTE_MAX = 255;         // a data byte, an axis or a key number
@@ -74,6 +78,25 @@ namespace saturn
 	{
 		return c == SLOT_PORT ? bus.ports[p] : bus.tapConnectors[p][c];
 	}
+	const Controller& slotController(const SystemBus& bus, int p, int c)
+	{
+		return c == SLOT_PORT ? bus.ports[p] : bus.tapConnectors[p][c];
+	}
+
+	InputValue numberValue(double n)
+	{
+		InputValue v;
+		v.number = n;
+		return v;
+	}
+
+	InputValue flagValue(bool flag)
+	{
+		InputValue v;
+		v.kind = InputValue::BOOLEAN;
+		v.flag = flag;
+		return v;
+	}
 
 	// The fields of one slot, named prefix + slot + suffix: slot "1" or "2" for a port, "<port>_<connector>"
 	// ("1_1" to "2_6") for a 6P multitap's connector.
@@ -82,23 +105,27 @@ namespace saturn
 		const auto byte = [&](const std::string& name, uint8_t Controller::*member)
 		{
 			fields.push_back({ name, InputValue::NUMBER, 0, BYTE_MAX,
-				[p, c, member](SystemBus& bus, const InputValue& v) { slotController(bus, p, c).*member = static_cast<uint8_t>(v.number); }, {} });
+				[p, c, member](SystemBus& bus, const InputValue& v) { slotController(bus, p, c).*member = static_cast<uint8_t>(v.number); }, {},
+				[p, c, member](const SystemBus& bus) { return numberValue(slotController(bus, p, c).*member); } });
 		};
 		const auto movement = [&](const std::string& name, int32_t Controller::*member)
 		{
 			fields.push_back({ name, InputValue::NUMBER, static_cast<double>(std::numeric_limits<int32_t>::min()),
 				static_cast<double>(std::numeric_limits<int32_t>::max()),
-				[p, c, member](SystemBus& bus, const InputValue& v) { slotController(bus, p, c).*member = static_cast<int32_t>(v.number); }, {} });
+				[p, c, member](SystemBus& bus, const InputValue& v) { slotController(bus, p, c).*member = static_cast<int32_t>(v.number); }, {},
+				[p, c, member](const SystemBus& bus) { return numberValue(slotController(bus, p, c).*member); } });
 		};
 		const auto counter = [&](const std::string& name, uint16_t Controller::*member)
 		{
 			fields.push_back({ name, InputValue::NUMBER, 0, COUNTER_MAX,
-				[p, c, member](SystemBus& bus, const InputValue& v) { slotController(bus, p, c).*member = static_cast<uint16_t>(v.number); }, {} });
+				[p, c, member](SystemBus& bus, const InputValue& v) { slotController(bus, p, c).*member = static_cast<uint16_t>(v.number); }, {},
+				[p, c, member](const SystemBus& bus) { return numberValue(slotController(bus, p, c).*member); } });
 		};
 		const auto flag = [&](const std::string& name, bool Controller::*member)
 		{
 			fields.push_back({ name, InputValue::BOOLEAN, 0, 0,
-				[p, c, member](SystemBus& bus, const InputValue& v) { slotController(bus, p, c).*member = v.flag; }, {} });
+				[p, c, member](SystemBus& bus, const InputValue& v) { slotController(bus, p, c).*member = v.flag; }, {},
+				[p, c, member](const SystemBus& bus) { return flagValue(slotController(bus, p, c).*member); } });
 		};
 
 		// A connector accepts neither a multitap nor the Stunner (the Stunner bulletin warns against
@@ -115,6 +142,13 @@ namespace saturn
 				ControllerKind kind;
 				if (!controllerKindFromName(name, kind)) return false;
 				return !connector || (kind != CONTROLLER_6P && kind != CONTROLLER_GUN);
+			},
+			[p, c](const SystemBus& bus)
+			{
+				InputValue v;
+				v.kind = InputValue::STRING;
+				v.text = controllerKindName(slotController(bus, p, c).kind);
+				return v;
 			} });
 		byte("pad" + s + "a", &Controller::a);
 		byte("pad" + s + "b", &Controller::b);
@@ -177,8 +211,11 @@ namespace saturn
 		buffer << file.rdbuf();
 		std::string text = buffer.str();
 
-		Json root = parseJson(path, text);
+		return inputStepsFromJson(path, parseJson(path, text), frames);
+	}
 
+	std::vector<InputStep> inputStepsFromJson(const std::string& path, const Json& root, int frames)
+	{
 		if (root.type != Json::ARRAY || root.items.empty())
 			throw std::runtime_error(path + ": must be a non-empty list");
 
@@ -294,6 +331,41 @@ namespace saturn
 				}
 			}
 		}
+	}
+
+	std::vector<std::pair<std::string, InputValue>> readInputFields(const SystemBus& bus)
+	{
+		std::vector<std::pair<std::string, InputValue>> values;
+		for (const auto& f : getFields())
+			values.emplace_back(f.name, f.get(bus));
+		return values;
+	}
+
+	bool sameInputValue(const InputValue& a, const InputValue& b)
+	{
+		if (a.kind != b.kind) return false;
+		switch (a.kind)
+		{
+		case InputValue::NUMBER: return a.number == b.number;
+		case InputValue::STRING: return a.text == b.text;
+		case InputValue::BOOLEAN: return a.flag == b.flag;
+		}
+		return false;
+	}
+
+	Json inputStepJson(const InputStep& step)
+	{
+		std::vector<std::pair<std::string, Json>> set;
+		for (const auto& [key, value] : step.set)
+		{
+			switch (value.kind)
+			{
+			case InputValue::NUMBER: set.emplace_back(key, jsonNumber(value.number)); break;
+			case InputValue::STRING: set.emplace_back(key, jsonString(value.text)); break;
+			case InputValue::BOOLEAN: set.emplace_back(key, jsonBool(value.flag)); break;
+			}
+		}
+		return jsonObject({ { "frame", jsonNumber(step.frame) }, { "set", jsonObject(std::move(set)) } });
 	}
 
 	std::string describeInputStep(const InputStep& step, int frame)

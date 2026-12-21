@@ -1,9 +1,9 @@
 /**
  *    Name:         headless.cpp
  *    Description:  Runs the native emulator without a window, frame by frame; a line-for-line port of htmlsaturn's headless.mjs.
- *    Version:      0.18.1
+ *    Version:      0.19.0
  *    Created:      17-11-2026
- *    Modified:     21-12-2026 (0.18.1: --cart ar, #295; 0.18.0: --drive-disc, #299; 0.17.0: --sci-until-prefix and --sci-until-then, and --sci-until given more than
+ *    Modified:     21-12-2026 (0.19.0: --record and --replay, and machine.h's fnv1a in place of this file's copy, #261; 0.18.1: --cart ar, #295; 0.18.0: --drive-disc, #299; 0.17.0: --sci-until-prefix and --sci-until-then, and --sci-until given more than
  *                  once, #257; 0.16.0: --counts, #292, and --profile, #229);
  *                  16-12-2026 (0.15.1: #280, scuHeld in the SCU line; 0.15.0: --drive console|ode, and CHEVOZ_DRIVE for
  *                  the run that doesn't give it, the MCP's too, #235);
@@ -24,6 +24,7 @@
 #include "machine/machine.h"
 #include "machine/png.h"
 #include "headless/frame_io.h"
+#include "headless/replay.h"
 #include "headless/audio_out.h"
 #include "headless/scsp_keys.h"
 #include "headless/scu_dsp_out.h"
@@ -73,17 +74,8 @@ namespace
 		return ss.str();
 	}
 
-	// FNV-1a 32 over a memory block: the per-frame state hash of --trace (same as emu/tests/compare/trace.mjs)
-	static uint32_t fnv1a(const uint8_t* data, size_t len)
-	{
-		uint32_t h = 0x811C9DC5;
-		for(size_t i = 0; i < len; i++)
-		{
-			h ^= data[i];
-			h *= 0x01000193;
-		}
-		return h;
-	}
+	// fnv1a, the per-frame state hash of --trace (as emu/tests/compare/trace.mjs) and --frame-hashes', is machine.h's
+	// since #261: the same FNV-1a 32 the save state names the BIOS by, one copy.
 
 	static uint32_t tvmd(){ return vdp2->_r(0x00); }
 	static uint32_t bgon(){ return vdp2->_r(0x20); }
@@ -172,7 +164,7 @@ int main(int argc, char** argv)
 		}
 		if(argc < 4)
 		{
-			std::cerr << "Usage: " << argv[0] << " <game folder, .cue or .chd> <frames> <bios file> [--trace [dumpFrame]] [--events=F0-F1] [--png <file>] [--input <file.json>] [--dump <dir>] [--audio <file.wav>] [--smem <8 hex digits>] [--smem-file <file>] [--cart none|backup-4m|backup-8m|backup-16m|backup-32m|ram-1m|ram-4m|ar] [--backup <file>] [--cart-backup <file>] [--unformatted] [--full-names] [--sci-out <file> [--sci-until <line> | --sci-until-prefix <start> [--sci-until-then <line>]...]...] [--mednafen-debug <file>] [--zones <file>] [--counts <file>] [--profile <frame>:<file>] [--vdp2-reads <file>] [--scsp-keys <file>] [--frame-hashes <file> [--compose-inline]] [--scu-dsp-trace <file>] [--scu-dsp-trace-max <lines>] [--scu-dsp-break <pc, hex>[:<word, hex>]] [--scu-dsp-from <frame>] [--save-state <frame>:<file>] [--load-state <file>] [--power-on-first <disc>:<frames>] [--cdblock-firmware <file>] [--drive console|ode] [--drive-disc <disc>]" << std::endl;
+			std::cerr << "Usage: " << argv[0] << " <game folder, .cue or .chd> <frames> <bios file> [--trace [dumpFrame]] [--events=F0-F1] [--png <file>] [--input <file.json>] [--dump <dir>] [--audio <file.wav>] [--smem <8 hex digits>] [--smem-file <file>] [--cart none|backup-4m|backup-8m|backup-16m|backup-32m|ram-1m|ram-4m|ar] [--backup <file>] [--cart-backup <file>] [--unformatted] [--full-names] [--sci-out <file> [--sci-until <line> | --sci-until-prefix <start> [--sci-until-then <line>]...]...] [--mednafen-debug <file>] [--zones <file>] [--counts <file>] [--profile <frame>:<file>] [--vdp2-reads <file>] [--scsp-keys <file>] [--frame-hashes <file> [--compose-inline]] [--scu-dsp-trace <file>] [--scu-dsp-trace-max <lines>] [--scu-dsp-break <pc, hex>[:<word, hex>]] [--scu-dsp-from <frame>] [--save-state <frame>:<file>] [--load-state <file>] [--power-on-first <disc>:<frames>] [--cdblock-firmware <file>] [--drive console|ode] [--drive-disc <disc>] [--record <file>] [--replay <file>]" << std::endl;
 			std::cerr << "       " << argv[0] << " --mcp [--bios <file>] [--cart <name>] [--proposals <dir>] [--gh <full path of gh> --gh-repo <owner/name>]: speak the Model Context Protocol over stdio, the debugging contract's calls as its tools; propose_issue writes into --proposals and files with --gh only when both are given (#7)" << std::endl;
 			std::cerr << "       " << argv[0] << " --gdb <port> --bios <file> [--disc <disc, folder or ELF>] [--ip <IP.BIN>] [--address <hex>] [--cart <name>] [--host <IPv4>]: serve gdb's remote protocol on that TCP port (0: the system picks one, said on stderr), on 127.0.0.1 unless --host says otherwise; the SH-2s are threads 1 (master) and 2 (slave); monitor frame, run-to <frame> and hash (cheviman/saturn-fullset#688)" << std::endl;
 			std::cerr << "  --audio: the SCSP's output as a 32-bit float stereo WAV at 44,100 Hz, float so the samples keep the engine's bits (diag/audio-hash.mjs's hash, #21)" << std::endl;
@@ -196,6 +188,8 @@ int main(int argc, char** argv)
 			std::cerr << "  --power-on-first <disc>:<frames>: the same process first powers on with that disc and runs it that many frames, then powers on again for this run, which must print what a fresh process prints (#130)" << std::endl;
 			std::cerr << "  --load-state <file>: the run goes on from a state --save-state or chevoz wrote, with the same BIOS and disc; <frames> is then the frame it stops at" << std::endl;
 			std::cerr << "  --drive-disc <disc>: a second disc (a folder, .cue, .chd, .iso, .bin or .img) the console's own drive holds from the program's first CDOFF on, as an audio CD in the drive of a console whose program booted from a SAROO: the CD block CDON releases finds it as it finds the disc at power on; once, a later CDOFF keeps it; not with --load-state (#312) (#299)" << std::endl;
+			std::cerr << "  --record <file>: the run's input written as it goes, one JSON line per frame whose input changed: the fields --input set and what the SMPC hands the program for each port, its peripheral IDs and data (ST-169-R1 figure 3.10), after a header with the disc, the BIOS, the emulator and the state the run started from (headless/replay.h has the format) (#261)" << std::endl;
+			std::cerr << "  --replay <file>: the input of a --record file fed back in its frames, through --input's fields, instead of --input's; every frame, the bytes the SMPC hands are checked against the recording's, and a difference is a FAIL; a recording made from a state needs the same --load-state (#261)" << std::endl;
 			std::cerr << "  --scsp-keys: every key on and off a slot takes, and every write of a sounding slot's pitch, level or place (cheviman/saturn-fullset#203), keyed on or in its release, and every release's end (cheviman/saturn-fullset#208), one text line \"<frame> <sample> <on|off|set|end> <slot> <the slot's 16 register words>\", sample being the index in --audio's WAV of the first sample after it (scsp_keys.h has the format) (#61)" << std::endl;
 			return 2;
 		}
@@ -247,6 +241,10 @@ int main(int argc, char** argv)
 		// the SCU DSP's commands as it executes them, and its state each time it reaches an address, into --dump's
 		// folder, both from a frame on (scu_dsp_out.h has the formats). --dump itself has the DSP's state after the
 		// last frame.
+		// --record <file> and --replay <file> (#261): the run's input written frame by frame, and played back
+		// (headless/replay.h). They are read and written around --input's steps, so --record records a scripted
+		// --input run as well as a replay, and a replay feeds the bus through the same fields --input sets.
+		std::string recordPath, replayPath;
 		std::string inputPath, dumpDir, audioPath, smemArg, smemPath, cartName, backupPath, cartBackupPath, sciOutPath, mednafenDebugPath, zonesPath, vdp2ReadsPath, scspKeysPath, frameHashesPath, saveStateArg, loadStatePath;
 		// --power-on-first <disc>:<frames> (#130): before this run, the same process powers the machine on with another
 		// disc and the same BIOS and runs it that many frames, quietly; then this run powers on (machine::build takes
@@ -302,6 +300,8 @@ int main(int argc, char** argv)
 			else if(std::string(argv[i]) == "--counts") countsPath = argv[i + 1];
 			else if(std::string(argv[i]) == "--profile") profileArg = argv[i + 1];
 			else if(std::string(argv[i]) == "--drive-disc") driveDiscPath = argv[i + 1];
+			else if(std::string(argv[i]) == "--record") recordPath = argv[i + 1];
+			else if(std::string(argv[i]) == "--replay") replayPath = argv[i + 1];
 		}
 		//? #312: a state doesn't hold which disc is in the drive, so one loaded with --drive-disc could be another machine.
 		if(!driveDiscPath.empty() && !loadStatePath.empty())
@@ -405,13 +405,24 @@ int main(int argc, char** argv)
 		// runs it: no hang detection, no wall clock, and stdout keeps only frame.mjs's lines (input, dump, FAIL).
 		const bool frameMode = !pngPath.empty() || !inputPath.empty() || !dumpDir.empty() || !audioPath.empty()
 			|| !backupPath.empty() || !cartBackupPath.empty() || !sciOutPath.empty() || !zonesPath.empty() || !vdp2ReadsPath.empty() || !scspKeysPath.empty() || !frameHashesPath.empty() || !scuDspTracePath.empty()
-			|| !saveStateArg.empty() || !loadStatePath.empty() || !countsPath.empty() || !profileArg.empty();
+			|| !saveStateArg.empty() || !loadStatePath.empty() || !countsPath.empty() || !profileArg.empty()
+			|| !recordPath.empty() || !replayPath.empty();
 		if(frameMode && maxFrames < 1) { std::cerr << "HEADLESS: <frames> must be a positive integer" << std::endl; return 2; }
 		std::vector<InputStep> inputSteps;
 		if(!inputPath.empty())
 		{
 			try { inputSteps = readInputSteps(inputPath, maxFrames); }
 			catch(const std::exception& e) { std::cerr << "HEADLESS: " << e.what() << std::endl; return 2; }
+		}
+		// A replay ignores any other input: the recording is the whole of it, so --input beside it is refused rather
+		// than one of them dropped in silence.
+		InputReplay replay;
+		if(!replayPath.empty())
+		{
+			if(!inputPath.empty()) { std::cerr << "HEADLESS: --replay feeds the input; --input can't join it" << std::endl; return 2; }
+			try { replay.load(replayPath); }
+			catch(const std::exception& e) { std::cerr << "HEADLESS: --replay " << e.what() << std::endl; return 2; }
+			inputSteps = replay.steps();
 		}
 		std::ostream& out = (traceMode || frameMode) ? std::clog : std::cout;
 
@@ -661,10 +672,11 @@ int main(int argc, char** argv)
 			saveStateFrame = n;
 			saveStatePath = saveStateArg.substr(colon + 1);
 		}
+		std::vector<uint8_t> stateBytes;
 		if(!loadStatePath.empty())
 		{
 			std::ifstream stateFile(loadStatePath, std::ios::binary);
-			std::vector<uint8_t> stateBytes((std::istreambuf_iterator<char>(stateFile)), std::istreambuf_iterator<char>());
+			stateBytes.assign(std::istreambuf_iterator<char>(stateFile), std::istreambuf_iterator<char>());
 			try
 			{
 				if(!stateFile.is_open()) throw StateError("can't read the file");
@@ -677,6 +689,51 @@ int main(int argc, char** argv)
 				return 2;
 			}
 			out << "HEADLESS: state loaded at frame " << framesEmulated << std::endl;
+		}
+
+		// --replay and --record (#261), with the machine as the run's first frame finds it: its disc, its BIOS and the
+		// frame it starts at, after --load-state. A replay must start where its recording did, from the same state:
+		// the input of frame N means nothing to another machine. The emulator and the BIOS that made it are only
+		// said: a recording replayed on another build is what a project's test does, and its hashes judge it.
+		const std::string sourcesStamp = (fs::path(argv[0]).parent_path() / "chevoz_headless.sources").string();
+		if(!replayPath.empty())
+		{
+			const RecordingHeader& made = replay.header();
+			const RecordingHeader now = currentRecordingHeader(framesEmulated, loadStatePath, stateBytes, sourcesStamp);
+			std::string refused;
+			if(made.product != now.product)
+				refused = "it is of the disc " + made.product + ", the disc mounted is " + now.product;
+			else if(made.startFrame != now.startFrame)
+				refused = "it starts at frame " + std::to_string(made.startFrame)
+					+ (made.startState.empty() ? std::string(", from power-on") : ", from the state " + made.startState)
+					+ "; this run starts at frame " + std::to_string(now.startFrame);
+			else if(made.startStateHash != now.startStateHash)
+				refused = made.startState.empty() ? std::string("it starts from power-on, this run from a state")
+					: "it starts from the state " + made.startState + " (" + made.startStateHash + "), this run from another";
+			if(!refused.empty())
+			{
+				std::cerr << "HEADLESS: --replay " << replayPath << ": " << refused << std::endl;
+				delete vdp2; delete vdp1;
+				return 2;
+			}
+			out << "HEADLESS: replay = " << replayPath << ", from frame " << made.startFrame << ", "
+				<< replay.steps().size() << " input steps" << (replay.endFrame() >= 0 ? ", recorded to frame " + std::to_string(replay.endFrame()) : std::string(", with no end")) << std::endl;
+			if(made.bios != now.bios) out << "HEADLESS: --replay: recorded with the BIOS " << made.bios << ", this one is " << now.bios << std::endl;
+			if(made.stateVersion != now.stateVersion || made.sources != now.sources)
+				out << "HEADLESS: --replay: recorded by another build (state version " << made.stateVersion << ", sources "
+					<< (made.sources.empty() ? std::string("-") : made.sources) << "; this one " << now.stateVersion << ", "
+					<< (now.sources.empty() ? std::string("-") : now.sources) << ")" << std::endl;
+		}
+		InputRecorder recorder;
+		if(!recordPath.empty())
+		{
+			std::string error;
+			if(!recorder.open(recordPath, currentRecordingHeader(framesEmulated, loadStatePath, stateBytes, sourcesStamp), error))
+			{
+				std::cerr << "HEADLESS: --record: " << error << std::endl;
+				delete vdp2; delete vdp1;
+				return 2;
+			}
 		}
 
 		// The SH-2s' counters (#292, #229). After --load-state, so the profiled frame is checked against the frame the
@@ -731,12 +788,20 @@ int main(int argc, char** argv)
 		for(int f = static_cast<int>(framesEmulated); f < maxFrames && sciOut.lineFrame() < 0; f++)
 		{
 			bus.traceEvents = cpu->traceEvents = f >= eventFrom && f <= eventTo;
+			recorder.before(bus);
 			for(const InputStep& step : inputSteps)
 				if(step.frame == f)
 				{
 					applyInputStep(bus, step);
 					std::cout << describeInputStep(step, f) << std::endl;
 				}
+			recorder.after(f, bus);
+			if(!replayPath.empty())
+			{
+				const std::string differs = replay.check(f, bus);
+				// A recording made of this replay ends where the run stopped, as any run's does.
+				if(!differs.empty()) { std::cout << "FAIL replay: " << differs << std::endl; recorder.end(framesEmulated); return 1; }
+			}
 			sciOut.setFrame(f);
 			scspKeys.setFrame(f);
 			scuDspDebug.setFrame(f);
@@ -885,6 +950,7 @@ int main(int argc, char** argv)
 				break;
 			}
 		}
+		recorder.end(framesEmulated);
 
 		if(sciOut.waits().size() == 1 && sciOut.waits().lines(0).size() == 1 && !sciOut.waits().lines(0)[0].prefix)
 		{

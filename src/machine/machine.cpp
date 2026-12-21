@@ -1,10 +1,10 @@
 /**
  *    Name:         machine.cpp
  *    Description:  The emulated console as one machine (machine.h), moved out of headless.cpp as it was (#88).
- *    Version:      0.4.23
+ *    Version:      0.4.24
  *    Created:      29-11-2026
  *    Modified:     21-12-2026 (0.4.22: #299, the drive's second disc, kept across a SYSRES; readDisc out of loadDiscFromCue; 0.4.17: #256, a SYSRES hands the SCSP's samples not yet drained to the new engine;
- *                  0.4.18: #266, a state loaded where it is, uncopied, and saved into a stream reserved once; 0.4.19: #267, the doorbell burst's cycles come off the slave's part of the segment; 0.4.20: #269, a SYSRES keeps SETTIME's day of the week; 0.4.21: #171, EV_SMPC dispatched, a SYSRES's power-on at its cycle; 0.4.23: #295, the Action Replay's DRAM cleared and its flash's modes left at power-on),
+ *                  0.4.18: #266, a state loaded where it is, uncopied, and saved into a stream reserved once; 0.4.19: #267, the doorbell burst's cycles come off the slave's part of the segment; 0.4.20: #269, a SYSRES keeps SETTIME's day of the week; 0.4.21: #171, EV_SMPC dispatched, a SYSRES's power-on at its cycle; 0.4.23: #295, the Action Replay's DRAM cleared and its flash's modes left at power-on; 0.4.24: #261, biosHash and fnv1a are machine.h's, a recording names the BIOS by them),
  *                  18-12-2026 (0.4.16: #297, V-Blank-OUT's interrupt before its line 0), 13-12-2026 (#232: a SYSRES keeps OREG31, its code, for the boot ROM it starts; #251: and the SCSP's and SCU DSP's hooks;
  *                  0.4.12: #233, a path that is neither a disc nor a folder is refused, not taken as its folder;
  *                  0.4.13: #164, the debugging core's frame hooks; 0.4.14: cheviman/saturn-fullset#688, the doorbell burst's slave steps
@@ -1086,11 +1086,16 @@ namespace machine
 	static const uint32_t FNV_OFFSET = 0x811C9DC5u;   // FNV-1a 32's offset basis and prime, as --frame-hashes
 	static const uint32_t FNV_PRIME = 0x01000193u;
 
-	static uint32_t biosHash()
+	uint32_t fnv1a(const uint8_t* data, size_t size)
 	{
 		uint32_t h = FNV_OFFSET;
-		for(uint8_t b : bus.bootRom) { h ^= b; h *= FNV_PRIME; }
+		for(size_t i = 0; i < size; i++) { h ^= data[i]; h *= FNV_PRIME; }
 		return h;
+	}
+
+	uint32_t biosHash()
+	{
+		return fnv1a(bus.bootRom.data(), bus.bootRom.size());
 	}
 
 	static std::string discProduct()

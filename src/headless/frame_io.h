@@ -2,9 +2,10 @@
  *    Name:         frame_io.h
  *    Description:  What sdk/tests/frame.mjs does around htmlsaturn's frame, for the native headless (#36): the
  *                  input steps of --input (bus fields set before a frame) and the chips' memories of --dump.
- *    Version:      0.2.0
+ *    Version:      0.3.0
  *    Created:      22-11-2026
- *    Modified:     22-11-2026
+ *    Modified:     21-12-2026 (0.3.0: the bus's fields read back and the steps to and from parsed JSON, for the
+ *                  recordings of #261); 22-11-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -17,6 +18,7 @@
 namespace saturn
 {
 	class SystemBus;
+	struct Json;
 
 	// A value of an input step, as JSON gives it: frame.mjs compares typeof against the bus field's, so a
 	// field takes a number, a string or a boolean and nothing else.
@@ -40,6 +42,17 @@ namespace saturn
 	// a non-empty list, each step's frame an integer in [0, frames), each set a non-empty object, each field
 	// one the bus has, with a value of its type. Throws std::runtime_error with the message frame.mjs gives.
 	std::vector<InputStep> readInputSteps(const std::string& path, int frames);
+	// The same, from JSON already parsed; `path` names it in the messages. A recording's steps (replay.h, #261) are
+	// read by it, so a recording feeds the bus through the fields --input has and nothing else.
+	std::vector<InputStep> inputStepsFromJson(const std::string& path, const Json& root, int frames);
+
+	// Every field --input can set, with the value the bus holds now, in the order the fields are known: port 1,
+	// its six 6P connectors, port 2, its connectors. Setting them all back leaves the controllers as they were.
+	std::vector<std::pair<std::string, InputValue>> readInputFields(const SystemBus& bus);
+	bool sameInputValue(const InputValue& a, const InputValue& b);
+
+	// A step as the --input file has it: {"frame": F, "set": {field: value, ...}}.
+	Json inputStepJson(const InputStep& step);
 
 	// Sets a step's fields on the bus, in order.
 	void applyInputStep(SystemBus& bus, const InputStep& step);
