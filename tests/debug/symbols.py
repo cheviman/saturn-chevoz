@@ -12,9 +12,12 @@
  *                  and its symbols and lines resolve as nm and gdb say; another build's ELF, and the same ELF
  *                  against a 1st read address moved, are refused. With --disc, the SDK program's disc
  *                  (.cue) is loaded with its ELF given, and main is broken on through the BIOS.
- *    Version:      0.1.1
+ *                  #309: with --sample, every line of the program's main.c is set as a breakpoint and
+ *                  checked against gdb's `info line`: a line with code at gdb's start, a line gdb says has
+ *                  no code refused.
+ *    Version:      0.1.2
  *    Created:      21-12-2026
- *    Modified:     21-12-2026 (0.1.1: #303, the ELF of a disc)
+ *    Modified:     21-12-2026 (0.1.2: #309, every line of the sample's main.c)
  *    Author:       Sebastian Toyos
 """
 
@@ -35,6 +38,7 @@ SOURCE_DIR = os.path.join(HERE, "gdb")
 KINDS = "TtDdBbRr"
 LINE_START = re.compile(r'Line (\d+) of "[^"]+"\s+starts at address 0x([0-9a-f]+)')
 NO_CODE = re.compile(r'Line (\d+) of "[^"]+"\s+is at address 0x[0-9a-f]+ .*?but contains no code')
+SOURCE = re.compile(r'Line \d+ of "([^"]+)"')
 CHUNK = 600                         # the SDK program's run: frames at a time
 FRAMES = 3600                       # the SDK program's run: frames altogether
 
@@ -90,6 +94,16 @@ def gdb_lines(gdb, elf, file, numbers):
 		if m:
 			lines[int(m.group(1))] = None
 	return lines
+
+
+def gdb_source(gdb, elf, file):
+	"""The path gdb gives the source `file` of the ELF (`info line file:1`), and its number of lines."""
+	out = subprocess.run([gdb, "-batch", "-nx", "-ex", "info line %s:1" % file, elf], capture_output=True, text=True)
+	m = SOURCE.search(out.stdout)
+	if out.returncode != 0 or not m:
+		raise mcp.Failure("gdb %s: no source %s: %s" % (elf, file, (out.stdout + out.stderr).strip()))
+	with open(m.group(1), encoding="utf-8", errors="replace") as f:
+		return m.group(1), len(f.read().splitlines())
 
 
 def hex8(a):
@@ -272,14 +286,34 @@ def sample(options, elf, work):
 	b = c.data("add_breakpoint", dict({"cpu": "master", "symbol": "main"}, **given))
 	mcp.check(b["address"] == hex8(sample_syms["main"][0]), "the program's own main is the one broken on", b["address"])
 	places = [hex8(sample_syms["main"][0])]
-	lines = gdb_lines(options.gdb, options.sample, "main.c", range(1, 80))
+	# #309: every line of main.c, as gdb's info line answers it: a line with code at gdb's start address, a line
+	# gdb says has no code refused (the control: a refusal is only right where gdb finds no code).
+	_, count = gdb_source(options.gdb, options.sample, "main.c")
+	lines = gdb_lines(options.gdb, options.sample, "main.c", range(1, count + 1))
+	with_code = [n for n, a in lines.items() if a is not None]
+	without_code = [n for n, a in lines.items() if a is None]
+	mcp.check(with_code and without_code, "gdb's info line answers the program's main.c, some lines with code and some without",
+		"%d with an address, %d without code" % (len(with_code), len(without_code)))
+	bad = []
 	for n, want in sorted(lines.items()):
-		if want is None:
+		spec = dict({"cpu": "master", "line": "main.c:%d" % n}, **given)
+		try:
+			if want is None:
+				c.tool("add_breakpoint", spec, fails=True)
+				continue
+			b = c.data("add_breakpoint", spec)
+		except mcp.Failure as f:
+			bad.append("main.c:%d: gdb %s, %s" % (n, "no code" if want is None else hex8(want), f))
 			continue
-		b = c.data("add_breakpoint", dict({"cpu": "master", "line": "main.c:%d" % n}, **given))
-		mcp.check(b["address"] == hex8(want), "main.c:%d at gdb's address" % n, b["address"])
-		places.append(hex8(want))
-		break
+		if b["address"] != hex8(want):
+			bad.append("main.c:%d: %s %s" % (n, hex8(want), b["address"]))
+		c.data("remove_point", {"id": b["id"]})
+	mcp.check(not bad, "the program's main.c: %d lines with code at gdb's address, %d without code refused"
+		% (len(with_code), len(without_code)), "; ".join(bad[:5]))
+	# The first line with code is broken on with main for the run.
+	first = min(with_code)
+	b = c.data("add_breakpoint", dict({"cpu": "master", "line": "main.c:%d" % first}, **given))
+	places.append(hex8(lines[first]))
 	# The BIOS boots from disc before the program's main, so the run goes on in chunks until one of the
 	# two breakpoints stops it; the frames spent are reported when it does not.
 	state = None
