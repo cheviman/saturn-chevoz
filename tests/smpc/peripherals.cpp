@@ -1,12 +1,12 @@
 /**
  *    Name:         peripherals.cpp
  *    Description:  The SMPC's peripheral ports (#18): each controller's INTBACK bytes on port 1, on port 2 and
- *                  through a SATURN 6P multitap, the batches of OREG0-31 with PDL and NPE, the 0-byte port mode,
+ *                  through a SATURN 6P multitap, the batches of OREG0-31 with PDL, NPE and the port modes, the 0-byte port mode,
  *                  and the Stunner's lines in SH-2 direct mode and its H/V latch. The expected bytes are written
  *                  from ST-169-R1's tables and Sega's peripheral bulletins, not from what the emulator does.
- *    Version:      0.1.1
+ *    Version:      0.1.2
  *    Created:      25-11-2026
- *    Modified:     02-12-2026
+ *    Modified:     21-12-2026 (0.1.2: #271, the SR's port modes), 02-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "system_bus/system_bus.h"
@@ -37,6 +37,11 @@ namespace
 	constexpr uint8_t IREG1_PEN = 0x08;
 	constexpr uint8_t IREG1_P1_0BYTE = 0x30;   // Port 1 mode 11 (0-byte), bits 5-4
 	constexpr uint8_t IREG1_P2_0BYTE = 0xC0;   // Port 2 mode 11 (0-byte), bits 7-6
+	// The console's SR after a batch of peripheral data, its bits 3-0 the port modes (figure 3.13, #271): C5H with both
+	// ports in 255-byte mode (IREG1 5AH: P2MD 01, P1MD 01, PEN, OPE) and C0H with both in 15-byte mode (IREG1 0AH)
+	// (sdk/tests/smpc_intback_raw, SAROO, photographed 13-12-2026, cheviman/saturn-fullset#752)
+	constexpr uint8_t IREG1_255BYTE_OPE = 0x5A, SR_255BYTE = 0xC5;
+	constexpr uint8_t IREG1_15BYTE_OPE = 0x0A, SR_15BYTE = 0xC0;
 
 	// SR bits (ST-169-R1 figure 3.13)
 	constexpr uint8_t SR_PDL = 0x40;
@@ -179,6 +184,24 @@ int main()
 		std::string what = compareStreams(data, expected);
 		if(what.empty() && srs.size() == 1 && srs[0] != 0xC0) what = "SR mismatch: got 0x" + hex(srs[0]) + ", expected 0xC0";
 		check("Fresh bus, IREG1 = PEN", what);
+	}
+
+	// 1b. The SR's bits 3-0 follow IREG1's port modes, as the console's (#271)
+	{
+		const struct { const char* name; uint8_t ireg1; uint8_t sr; } cases[] = {
+			{ "SR C5H after a batch with both ports in 255-byte mode (console, #271)", IREG1_255BYTE_OPE, SR_255BYTE },
+			{ "SR C0H after a batch with both ports in 15-byte mode (console, #271)", IREG1_15BYTE_OPE, SR_15BYTE },
+		};
+		for(const auto& c : cases)
+		{
+			auto bus = std::make_unique<saturn::SystemBus>();
+			std::vector<uint8_t> srs;
+			collect(*bus, c.ireg1, &srs);
+			std::string what;
+			if(srs.size() != 1) what = std::to_string(srs.size()) + " batches, expected 1";
+			else if(srs[0] != c.sr) what = "SR 0x" + hex(srs[0]) + ", expected 0x" + hex(c.sr);
+			check(c.name, what);
+		}
 	}
 
 	// 2. Controllers on port 1 and port 2

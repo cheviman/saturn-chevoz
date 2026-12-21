@@ -1,9 +1,9 @@
 /**
  *    Name:         system_bus.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.3.26
+ *    Version:      0.3.27
  *    Created:      17-11-2026
- *    Modified:     21-12-2026 (0.3.26: #269, SETTIME's day of the week kept as sent), 18-12-2026 (0.3.25: #297, V-Blank-OUT's interrupt in the blank's last line), 17-12-2026 (0.3.23: #280, a rise's IST bit stands until the SH-2 takes its request, as
+ *    Modified:     21-12-2026 (0.3.26: #269, SETTIME's day of the week kept as sent; 0.3.27: #271, the SR's port modes after a batch), 18-12-2026 (0.3.25: #297, V-Blank-OUT's interrupt in the blank's last line), 17-12-2026 (0.3.23: #280, a rise's IST bit stands until the SH-2 takes its request, as
  *                  smpc_intback_when's console run; 0.3.24: main's 0.3.21 merged, #285, a Play's PEND 1.23 sector
  *                  periods after the step that ends it, as the console's own CD block), 16-12-2026 (#260: the 3D pad's format as the console sends it;
  *                  0.3.20: #280, the SCU's request to the
@@ -1669,6 +1669,9 @@ namespace
 	constexpr uint8_t SR_PERIPHERAL = 0x80;
 	constexpr uint8_t SR_PDL = 0x40;
 	constexpr uint8_t SR_NPE = 0x20;
+	// Its bits 3-0 are P2MD and P1MD (figure 3.13): IREG1's bits 7-4, the port modes the INTBACK was issued with
+	constexpr int SR_PORT_MODES_SHIFT = IREG1_P1MD_SHIFT;
+	constexpr uint8_t SR_PORT_MODES = 0x0F;
 
 	// The second data byte: which of its bits are buttons, and the fixed ones
 	constexpr uint8_t PAD_B_BUTTONS = 0xF8, PAD_B_FIXED = 0x07;           // R X Y Z L 1 1 1 (table 3.10, bulletin table 1.1)
@@ -1745,9 +1748,13 @@ bool controllerKindFromName(const std::string& name, ControllerKind& kind)
 // OREGs are full it sets NPE and waits for a CONTINUE (p.49). `fresh` starts a collection; otherwise the next batch
 // of the one in progress goes out. Returns the SR for the batch.
 // It used to report port 1 and an empty port 2 in one batch, as bus.js still does; with what bus.js emulates
-// (a pad, 3D pad, wheel or mouse on port 1, port 2 empty) the bytes and the SR (C0H) are the same.
-//? The SR's port mode bits (3-0) stay 0 as before: the manual shows them in the SR (figure 3.13) without saying
-//? whether they echo IREG1, and the games measured against bus.js read the SR with them at 0.
+// (a pad, 3D pad, wheel or mouse on port 1, port 2 empty) the bytes are the same.
+// The SR's bits 3-0 are the port modes of the INTBACK's IREG1 (#271): the console's SR after a batch reads C5H with
+// both ports in 255-byte mode (IREG1 5AH) and C0H with both in 15-byte mode (IREG1 0AH) (sdk/tests/smpc_intback_raw,
+// SAROO, photographed 13-12-2026, cheviman/saturn-fullset#752). They stayed 0 before, C0H for every IREG1.
+//? Only the 15- and 255-byte modes were photographed: the 0-byte mode's 11B is taken the same way, as figure 3.13
+//? gives the bits no other meaning. Which IREG1 they follow when it is written again between the INTBACK and a
+//? continue is not measured: the INTBACK's.
 uint8_t SystemBus::_intbackPeripheral(bool fresh)
 {
 	if(fresh)
@@ -1766,7 +1773,8 @@ uint8_t SystemBus::_intbackPeripheral(bool fresh)
 	for(size_t i = 0; i < n; i++) this->smpc[OREG0 + i * 2] = this->intbackStream[this->intbackStreamSent + i];
 	this->intbackStreamSent += n;
 	const bool more = this->intbackStreamSent < this->intbackStream.size();
-	return SR_PERIPHERAL | (first ? SR_PDL : 0) | (more ? SR_NPE : 0);
+	return SR_PERIPHERAL | (first ? SR_PDL : 0) | (more ? SR_NPE : 0)
+		| ((this->intbackIreg1 >> SR_PORT_MODES_SHIFT) & SR_PORT_MODES);
 }
 
 // The next batch of the INTBACK's peripheral data, collected fresh when the phase starts (#18), with its SR and its
