@@ -990,8 +990,10 @@ void Board::advance_events(uint64_t elapsed)
     for (;;)
     {
         // The devices' events in time order: on a timed link SCI0's transfer ends, SCI1's
-        // transmitter, the serial line's far end, the drive's actions, the sector's words, a sleeping
-        // CPU's cycle-steal unit and the card's video and audio requests, in that order at one cycle.
+        // transmitter, the serial line's far end, the drive's actions, the sector's words, the
+        // interface's DREQ1 units and their words (after DREQ0's, as channel 0 comes before 1 in the
+        // DMAC's fixed priority, section 9.3.3), a sleeping CPU's cycle-steal unit and the card's
+        // video and audio requests, in that order at one cycle.
         enum class Next
         {
             None,
@@ -1000,6 +1002,7 @@ void Board::advance_events(uint64_t elapsed)
             Line,
             Drive,
             Word,
+            Fifo,
             Steal,
             CardVideo,
             CardAudio
@@ -1017,6 +1020,7 @@ void Board::advance_events(uint64_t elapsed)
         consider(serial_.due(), Next::Line);
         consider(drive_due, Next::Drive);
         consider(word_due(), Next::Word);
+        consider(iface.due(), Next::Fifo);
         consider(steal_due(), Next::Steal);
         consider(card_video_due, Next::CardVideo);
         consider(card_audio_due, Next::CardAudio);
@@ -1047,6 +1051,10 @@ void Board::advance_events(uint64_t elapsed)
         else if (which == Next::Word)
         {
             sector_next_word();
+        }
+        else if (which == Next::Fifo)
+        {
+            iface.act();
         }
         else if (which == Next::CardVideo)
         {
@@ -1080,10 +1088,11 @@ uint64_t Board::next_event() const
     unsigned vector = 0;
     uint64_t deciding = 0;
     sh7034_.interrupt_request(vector, (cpu.state.sr & Sh1::SH_I) >> 4, deciding);
-    // Of the sector's words only the one that ends channel 0's count with its interrupt enabled.
+    // Of the sector's words only the one that ends channel 0's count with its interrupt enabled, and
+    // of DREQ1's units the one that ends channel 1's.
     for (const uint64_t due : {sh7034_.timer_event(), drive_due, link_timed() ? sh7034_.sci0_event() : 0,
                                sh7034_.sci1_event(), serial_.event(), card_video_due, card_audio_due, deciding,
-                               steal_due(), count_end_due()})
+                               steal_due(), count_end_due(), sh7034_.dreq_to_end(1) == 1 ? iface.unit_at() : 0})
         if (due && (!best || due - sh7034_.cycles() < best))
             best = due - sh7034_.cycles();
     return best;

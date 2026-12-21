@@ -264,6 +264,114 @@ void fifo_dual_address()
     }
 }
 
+void fifo_units_on_the_clock()
+{
+    // With the clock a DREQ1 request's unit takes the bus 5 states after it, as on a console
+    // SDACK1 comes 13 samples at 40 MHz after SDREQ1 (srg320's captures, "Data transfer to the
+    // host"; the 5 are the least of DREQ0's, Sh7034::dreq_states). While the request holds, the
+    // next unit follows on the bus, and a word toward the host enters the FIFO as its unit ends.
+    // Without the 5 states the FIFO's words and the channel's count move at the request.
+    const cdblock_options options{CDBLOCK_DEVICE_TIMING | CDBLOCK_CLOCK, nullptr, 0};
+    Program p;
+    p.loop();
+    const auto to = [](const Board &x, uint64_t cycle) {
+        CHECK(cycle >= cdblock_clock_cycles(x) && cdblock_clock_advance(x, cycle - cdblock_clock_cycles(x)) == 0);
+    };
+    const auto count = [](const Board &x) { return x.peek(0x05ffff5a, 2); };
+    const auto held = [](const Board &x) { return cdblock_host_fifo(x, nullptr); };
+    {
+        // Toward the host: eight words, six of them in the FIFO from the transfer's request.
+        Board b(p, &options);
+        uint8_t bytes[16];
+        for (unsigned i = 0; i < 16; ++i)
+            bytes[i] = uint8_t(i);
+        cdblock_poke(b, 0x09001000, bytes, sizeof bytes);
+        arm_channel1(b, 0x09001000, 8, false);
+        const uint64_t request = cdblock_clock_cycles(b);
+        b.write(0x0a000002, 2, 4);
+        CHECK(cdblock_host_fifo_due(b) == request + 5);
+        to(b, request + 4);
+        CHECK(count(b) == 8 && held(b) == 0);
+        // The first unit on the bus: the count moved, its word not in until the unit ends.
+        to(b, request + 5);
+        CHECK(count(b) == 7 && held(b) == 0 && cdblock_host_fifo_due(b) > request + 5);
+        // Each word in as its unit ends, the next unit on the bus then, until the FIFO is full.
+        for (size_t in = 0; in < CDBLOCK_FIFO_WORDS; ++in)
+        {
+            const uint64_t end = cdblock_host_fifo_due(b);
+            CHECK(end > cdblock_clock_cycles(b));
+            if (end <= cdblock_clock_cycles(b))
+                break;
+            to(b, end - 1);
+            CHECK(held(b) == in && count(b) == 7 - std::min<size_t>(in, 5));
+            to(b, end);
+            CHECK(held(b) == in + 1 && count(b) == 7 - std::min<size_t>(in + 1, 5));
+        }
+        CHECK(count(b) == 2 && cdblock_host_fifo_due(b) == 0);
+        // Two words read make room: the next request's unit 5 states after the reads, and with it
+        // held the channel's last unit after it, which ends the count with its interrupt enabled and
+        // so is a sleeping CPU's next event.
+        uint16_t out[8] = {};
+        CHECK(cdblock_host_transfer(b, 2, nullptr, out) == 2 && out[0] == 0x0001 && out[1] == 0x0203);
+        const uint64_t read = cdblock_clock_cycles(b);
+        CHECK(held(b) == 4 && cdblock_host_fifo_due(b) == read + 5);
+        to(b, read + 4);
+        CHECK(count(b) == 2);
+        to(b, read + 5);
+        const uint64_t last = cdblock_host_fifo_due(b);
+        CHECK(count(b) == 1 && last > read + 5 && cdblock_clock_next(b) == last - cdblock_clock_cycles(b));
+        for (uint64_t due; (due = cdblock_host_fifo_due(b)) > cdblock_clock_cycles(b);)
+            to(b, due);
+        CHECK(count(b) == 0 && (b.peek(0x05ffff5f, 1) & 2) && held(b) == 6);
+        CHECK(cdblock_host_transfer(b, 8, nullptr, out) == 6 && out[0] == 0x0405 && out[5] == 0x0e0f);
+    }
+    {
+        // A word read while the sixth word's unit is on the bus: that word counts in the FIFO, the
+        // request's unit comes 5 states after the read, after it, and no word is lost.
+        Board b(p, &options);
+        uint8_t bytes[16];
+        for (unsigned i = 0; i < 16; ++i)
+            bytes[i] = uint8_t(i);
+        cdblock_poke(b, 0x09001000, bytes, sizeof bytes);
+        arm_channel1(b, 0x09001000, 8, false);
+        b.write(0x0a000002, 2, 4);
+        to(b, cdblock_host_fifo_due(b));
+        for (int in = 0; in < 5; ++in)
+            to(b, cdblock_host_fifo_due(b));
+        CHECK(held(b) == 5 && count(b) == 2);
+        uint16_t out[8] = {};
+        CHECK(cdblock_host_transfer(b, 1, nullptr, out) == 1 && out[0] == 0x0001);
+        const uint64_t read = cdblock_clock_cycles(b), sixth = cdblock_host_fifo_due(b);
+        CHECK(sixth > read && sixth < read + 5);
+        to(b, sixth);
+        CHECK(held(b) == 5 && cdblock_host_fifo_due(b) == read + 5);
+        for (uint64_t due; (due = cdblock_host_fifo_due(b)) > cdblock_clock_cycles(b);)
+            to(b, due);
+        CHECK(count(b) == 1 && held(b) == 6);
+        CHECK(cdblock_host_transfer(b, 8, nullptr, out) == 6 && out[0] == 0x0203 && out[4] == 0x0a0b &&
+              out[5] == 0x0c0d);
+    }
+    {
+        // From the host: the words stay in the FIFO until their units take them.
+        Board b(p, &options);
+        arm_channel1(b, 0x09002000, 3, true);
+        b.write(0x0a000002, 2, 5);
+        CHECK(cdblock_host_fifo_due(b) == 0);
+        const uint16_t in[3] = {0x1111, 0x2222, 0x3333};
+        const uint64_t request = cdblock_clock_cycles(b);
+        CHECK(cdblock_host_transfer(b, 3, in, nullptr) == 3 && held(b) == 3);
+        CHECK(cdblock_host_fifo_due(b) == request + 5);
+        to(b, request + 4);
+        CHECK(count(b) == 3 && held(b) == 3);
+        to(b, request + 5);
+        CHECK(count(b) == 2 && held(b) == 2 && b.peek(0x09002000, 2) == 0x1111);
+        for (uint64_t due; (due = cdblock_host_fifo_due(b)) > cdblock_clock_cycles(b);)
+            to(b, due);
+        CHECK(held(b) == 0 && b.peek(0x09002000, 4) == 0x11112222 && b.peek(0x09002004, 2) == 0x3333);
+        CHECK(b.peek(0x05ffff5f, 1) & 2);
+    }
+}
+
 }
 
 const std::vector<Test> timing_tests = {
@@ -275,4 +383,5 @@ const std::vector<Test> timing_tests = {
     {"host transfers through the FIFO", fifo_host_transfers},
     {"FIFO level for the host", fifo_level},
     {"FIFO on DMA channel 1 in dual address mode", fifo_dual_address},
+    {"FIFO's DREQ1 units on the clock", fifo_units_on_the_clock},
 };

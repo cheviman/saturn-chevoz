@@ -1534,12 +1534,17 @@ void values()
     {
         // The silent drive has no fields. Before the board's come the serial line's 21 bytes with no
         // byte waiting and the link's 22 with no link frame, and before those the interface's last
-        // fields: the count of sector bytes taken, the sector's count and the FIFO's two positions.
+        // fields: the count of sector bytes taken, the sector's count, DREQ1's 18 (its next unit, the
+        // end of the unit whose word is on its way and the word) and the FIFO's two positions.
         Board b(p);
         const auto state = saved(b);
         CHECK(b.run(9) == CDBLOCK_EXIT_BUDGET);
-        const size_t taken = state.size() - board_end - 21 - 22 - 4, write_at = taken - 8, read_at = write_at - 4;
+        const size_t taken = state.size() - board_end - 21 - 22 - 4, unit = taken - 4 - 18, write_at = unit - 4,
+                     read_at = write_at - 4;
         refuses(b, state, taken, 1, "count of sector bytes taken");
+        // Without the clock DREQ1 has no unit to come, nor a word on its way.
+        refuses(b, state, unit, 1, "time of DREQ1's next unit");
+        refuses(b, state, unit + 8, 1, "time of DREQ1's next unit");
         refuses(b, state, write_at, 6, "FIFO position");
         refuses(b, state, read_at, 6, "FIFO position");
         // The board's own end with 16 bytes after the sector's words, the last of which is its

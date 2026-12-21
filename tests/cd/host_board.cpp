@@ -5,12 +5,13 @@
  *                  external interrupt 0 follow (with the mask, and not without it: the control), a sector of a test
  *                  image reaches the host through the data port at 0x25818000 by the board's drive, decoder and DMA,
  *                  the board's state saved mid-read and loaded into another bus ends the read the same, a state
- *                  of another firmware or of the high-level CD block is refused, and CDOFF holds the board (FFFF,
- *                  writes lost) until CDON restarts it. The expected words are the test image's own bytes and the
+ *                  of another firmware or of the high-level CD block is refused, CDOFF holds the board (FFFF,
+ *                  writes lost) until CDON restarts it, and a data port read of an empty FIFO waits for the word
+ *                  DREQ1's unit brings, as the A-bus waits on AWAIT (#308). The expected words are the test image's own bytes and the
  *                  firmware's own protocol (host_board.s), not what the emulator gives.
- *    Version:      0.1.0
+ *    Version:      0.1.1
  *    Created:      06-12-2026
- *    Modified:     06-12-2026
+ *    Modified:     21-12-2026 (0.1.1: #308, the data port read that waits for DREQ1's word)
  *    Author:       Sebastian Toyos
  */
 #include "system_bus/system_bus.h"
@@ -128,8 +129,9 @@ namespace
 		for(int i = 0; i < 4; i++) bus.writeWord(CR[i], words[i]);
 	}
 
-	// The sector's words through the data port: the host reads a word while the board's FIFO has one (the native
-	// gives 0 from an empty FIFO, not a wait: cd_board.cpp), and the board runs between.
+	// The sector's words through the data port: the host reads a word while the board's FIFO has one (the firmware
+	// writes them with the CPU, not DREQ1's units, so an empty FIFO has nothing on its way and gives 0: cd_board.cpp),
+	// and the board runs between.
 	std::vector<uint16_t> readSector(saturn::SystemBus& bus)
 	{
 		std::vector<uint16_t> words;
@@ -279,6 +281,32 @@ int main(int argc, char** argv)
 		command(bus, echo);
 		run(bus, ANSWER_WAIT);
 		check((bus.readWord(HIRQ) & HIRQ_ANSWER) != 0 && bus.readWord(CR[0]) == static_cast<uint16_t>(~echo[0]), "after CDON the firmware answers again");
+	}
+
+	// 5. A data port read of an empty FIFO waits, as the A-bus does on AWAIT (srg320's captures show AWAIT low inside a
+	// data port read), for the word DREQ1's unit brings; with nothing on its way it gives 0 (the control). Channel 1
+	// is armed here, the firmware idling, with two words of the buffer past the sector's.
+	{
+		Bench b;
+		if(!makeBench(b, firmware, image)) { check(false, "the bench for the FIFO's wait"); return 1; }
+		saturn::SystemBus& bus = *b.bus;
+		run(bus, ANSWER_WAIT);
+		cdblock_board* board = bus.cdBoard->board();
+		const uint8_t bytes[4] = { 0x12, 0x34, 0x56, 0x78 };
+		cdblock_poke(board, 0x09010000, bytes, sizeof bytes);
+		// SAR1, TCR1 2, CHCR1: from memory to the FIFO with DACK, source incremented, burst, words, IE, DE (SH7032/SH7034
+		// manual, section 9.2.4), and DMAOR's DME.
+		cdblock_bus_write(board, 0x05ffff50, 4, 0x09010000);
+		cdblock_bus_write(board, 0x05ffff5a, 2, 2);
+		cdblock_bus_write(board, 0x05ffff5e, 2, 0x125d);
+		cdblock_bus_write(board, 0x05ffff48, 2, 0x0001);
+		check(bus.readWord(DATA_PORT) == 0 && cdblock_host_fifo_due(board) == 0, "nothing on its way: an empty FIFO's read gives 0 (control)");
+		// The transfer toward the host enabled (bit 2 of the chip's transfer control): DREQ1, its unit 5 states on.
+		cdblock_bus_write(board, 0x0a000002, 2, 0x0004);
+		check(cdblock_host_fifo(board, nullptr) == 0 && cdblock_host_fifo_due(board) != 0, "the transfer asked: the FIFO empty, a unit on its way");
+		const uint16_t first = bus.readWord(DATA_PORT);
+		const uint16_t second = bus.readWord(DATA_PORT);
+		check(first == 0x1234 && second == 0x5678, "each read waits for its word: 1234 5678 (" + std::to_string(first) + " " + std::to_string(second) + ")");
 	}
 
 	std::printf(failures ? "FAIL %d\n" : "PASS\n", failures);

@@ -430,6 +430,11 @@ size_t cdblock_host_fifo(const cdblock_board *b, uint16_t *control)
     return chip.port_queued();
 }
 
+uint64_t cdblock_host_fifo_due(const cdblock_board *b)
+{
+    return b->board->interface_chip().due();
+}
+
 int cdblock_decoder_flags(cdblock_board *b, uint16_t bits)
 {
     return guarded(b, [&] {

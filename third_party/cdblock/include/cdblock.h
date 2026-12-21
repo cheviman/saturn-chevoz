@@ -67,7 +67,9 @@ typedef struct cdblock_board cdblock_board;
  * - A DMA transfer's bus cycles hold the bus, a unit a read and a write cycle (a single address one
  *   a cycle at WCR2's states), and the CPU stands still until they end: all of a burst's at once,
  *   one unit after each of the CPU's bus cycles in cycle-steal mode. A disc sector's word on
- *   DREQ0 takes the bus 5 cycles after its request.
+ *   DREQ0 takes the bus 5 cycles after its request, and so does the transfer FIFO's DREQ1 with
+ *   device timing, whose units follow one another while it stays asserted; a word toward the
+ *   host enters the FIFO as its unit ends.
  * - In the DRAM at short pitch in burst operation a write takes a silent cycle more: a single
  *   address DMA's each time, any other in the row of the access before it.
  * - With CKS selecting a clock, RTCNT counts it and each match with RTCOR sets CMF. With RFSHE
@@ -270,7 +272,10 @@ CDBLOCK_EXPORT void cdblock_clear_watches(cdblock_board *board);
  *   transfer control register (0x0a000002) as the SH-1 wrote it: bit 2 enables the transfer and
  *   bit 0 sets it from the host. The SH-1's own read of bit 2 shows instead whether the FIFO is
  *   empty. A host that holds a data port access until the FIFO can serve it asks here, without
- *   moving words. */
+ *   moving words.
+ * - cdblock_host_fifo_due gives, with device timing and the clock, the cycle the FIFO next changes
+ *   on its own: DREQ1's next unit, or the end of a unit whose word enters it, 0 for none. A host
+ *   whose data port access waits, as the A-bus does on AWAIT, runs the board to it. */
 CDBLOCK_EXPORT int cdblock_host_command(cdblock_board *board, const uint16_t cr[4]);
 CDBLOCK_EXPORT int cdblock_host_response(cdblock_board *board, uint16_t cr[4]);
 CDBLOCK_EXPORT int cdblock_host_response_word(cdblock_board *board, unsigned word, uint16_t *value);
@@ -279,6 +284,7 @@ CDBLOCK_EXPORT int cdblock_host_clear_flags(cdblock_board *board, uint16_t keep)
 CDBLOCK_EXPORT int cdblock_host_port_push(cdblock_board *board, const uint16_t *words, size_t count);
 CDBLOCK_EXPORT long cdblock_host_transfer(cdblock_board *board, size_t count, const uint16_t *in, uint16_t *out);
 CDBLOCK_EXPORT size_t cdblock_host_fifo(const cdblock_board *board, uint16_t *control);
+CDBLOCK_EXPORT uint64_t cdblock_host_fifo_due(const cdblock_board *board);
 
 /* Decoder input: header and subcode sync flags (bits 4 and 5, IRQ7 while enabled) and the subcode
  * block start (bit 6), a sector's bytes with its status word, their transfer on DMA channel 0

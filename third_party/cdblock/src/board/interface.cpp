@@ -15,6 +15,8 @@ void Interface::reset()
     storage = {};
     read_at = write_at = 0;
     servicing = false;
+    unit_due = arrives_at = 0;
+    arriving = 0;
     sector.clear();
     sector_taken = 0;
     lines();
@@ -34,6 +36,13 @@ void Interface::exchange(StateIo &io)
         io.u16(word);
     io.offset(read_at, fifo_words - 1, "FIFO position");
     io.offset(write_at, fifo_words - 1, "FIFO position");
+    // DREQ1's next unit and the word on its way lie ahead of the clock, and only with it.
+    io.u64(unit_due);
+    io.u64(arrives_at);
+    io.u16(arriving);
+    io.require(board->clocked() ? (!unit_due || unit_due > board->cycles()) && (!arrives_at || arrives_at > board->cycles())
+                                : !unit_due && !arrives_at,
+               "time of DREQ1's next unit");
     io.bytes(sector);
     io.offset(sector_taken, sector.size(), "count of sector bytes taken");
     // IRQ6's and IRQ7's levels are in the SH7034's part. The FIFO serves no request now, which a
@@ -117,7 +126,7 @@ void Interface::write(unsigned offset, uint16_t value, uint16_t lanes)
         board->log(LogKind::PortWrite, BASE + DATA, value & lanes);
         if (board->device_timing())
         {
-            if (port.size() >= fifo_words)
+            if (port.size() + (arrives_at ? 1 : 0) >= fifo_words)
                 board->violation("data port write with the FIFO full");
             else
                 put(value & lanes);
@@ -127,9 +136,11 @@ void Interface::write(unsigned offset, uint16_t value, uint16_t lanes)
         reg(TRANSFER) = merge(reg(TRANSFER));
         if (value & lanes & FIFO_RESET)
         {
-            // Both positions back to the start, the stored words kept.
+            // Both positions back to the start, the stored words kept. //? A word whose unit is
+            // still on the bus is taken as dropped with the rest.
             port.clear();
             read_at = write_at = 0;
+            arrives_at = 0;
         }
         service();
         return;
@@ -194,10 +205,30 @@ void Interface::port_push(const uint16_t *words, size_t count)
     service();
 }
 
+bool Interface::requesting() const
+{
+    if (!(reg(TRANSFER) & TRANSFER_ENABLE))
+        return false;
+    if (reg(TRANSFER) & FROM_HOST)
+        return !port.empty();
+    return port.size() + (arrives_at ? 1 : 0) < fifo_words;
+}
+
 void Interface::service()
 {
     if (!board->device_timing() || servicing)
         return;
+    if (board->clocked())
+    {
+        // A request's unit takes the bus Sh7034::dreq_states from now. One already asked for, or
+        // the next unit of a request held through a unit on the bus, is not asked again.
+        if (!unit_due && requesting() && board->sh7034().dreq_ready(1))
+        {
+            unit_due = board->cycles() + Sh7034::dreq_states;
+            board->events_moved();
+        }
+        return;
+    }
     servicing = true;
     // In single address mode the chip hands the word over with DACK. In dual address mode the
     // channel's own access of the data port moves it, which the size of the FIFO shows.
@@ -228,13 +259,65 @@ void Interface::service()
     servicing = false;
 }
 
+void Interface::act()
+{
+    const uint64_t now = board->cycles();
+    if (arrives_at && arrives_at <= now)
+    {
+        // The unit toward the host ended: its word is in the FIFO.
+        arrives_at = 0;
+        put(arriving);
+    }
+    if (unit_due && unit_due <= now && arrives_at)
+    {
+        // A request asked while a unit is still on the bus: its unit takes the bus as that one ends.
+        unit_due = arrives_at;
+    }
+    else if (unit_due && unit_due <= now)
+    {
+        unit_due = 0;
+        servicing = true;
+        // //? A request that fell between its sampling and its unit is taken as moving nothing.
+        if (requesting())
+        {
+            const bool from_host = reg(TRANSFER) & FROM_HOST;
+            const size_t before = port.size();
+            uint16_t word = from_host ? port.front() : 0;
+            if (board->sh7034().dreq(1, word))
+            {
+                // In single address mode the word crosses with DACK: from the host it leaves the
+                // FIFO as the unit takes it, toward the host it enters as the unit's cycle ends. In
+                // dual address mode the channel's own access of the data port moves it.
+                const uint64_t end = board->sh7034().bus_free_at();
+                if (port.size() == before)
+                {
+                    if (from_host)
+                        take();
+                    else
+                    {
+                        arriving = word;
+                        arrives_at = end;
+                    }
+                }
+                // While DREQ1 stays asserted the channel's next unit follows this one on the bus,
+                // as a console's first five words come 4 samples apart (srg320's captures). //? In
+                // cycle-steal mode the CPU's bus cycle between them is not modelled.
+                if (requesting() && board->sh7034().dreq_ready(1))
+                    unit_due = end;
+            }
+        }
+        servicing = false;
+    }
+    service();
+}
+
 size_t Interface::host_write(const uint16_t *words, size_t count)
 {
     size_t moved = 0;
     for (; moved < count; ++moved)
     {
         service();
-        if (port.size() >= fifo_words)
+        if (port.size() + (arrives_at ? 1 : 0) >= fifo_words)
             break;
         put(words[moved]);
     }
