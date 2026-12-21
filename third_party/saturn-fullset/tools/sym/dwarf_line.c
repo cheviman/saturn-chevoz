@@ -2,9 +2,9 @@
  *    Name:         dwarf_line.c
  *    Description:  A reader for DWARF's line number programs (.debug_line, versions 2 to 5): every row
  *                  of every sequence, with the file's full path.
- *    Version:      0.2.0
+ *    Version:      0.2.1
  *    Created:      19-11-2026
- *    Modified:     02-12-2026 (#398: each unit's file table, for the inlined calls' files)
+ *    Modified:     21-12-2026 (0.2.1: cheviman/saturn-chevoz#309, each row's discriminator)
  *    Author:       Sebastian Toyos
  */
 
@@ -44,6 +44,7 @@
 #define DW_LNE_end_sequence		1u
 #define DW_LNE_set_address		2u
 #define DW_LNE_define_file		3u
+#define DW_LNE_set_discriminator	4u
 
 // Content types of a version 5 directory or file entry (6.2.4.1).
 #define DW_LNCT_path			1u
@@ -107,6 +108,7 @@ typedef struct line_state {
 	uint32_t file;			// the file register, as the program sets it
 	uint32_t line;
 	bool is_stmt;
+	uint32_t discriminator;	// 0 again after every row (DWARF 4 6.2.5.1 and 6.2.5.2) and at a sequence's start
 } line_state_t;
 
 // --- paths and tables ---
@@ -609,6 +611,7 @@ static bool row_emit(line_reader_t *r, const line_unit_t *u, const line_state_t 
 	row.line = s->line;
 	row.is_stmt = s->is_stmt;
 	row.end_sequence = end_sequence;
+	row.discriminator = s->discriminator;
 	return rows_append(r, &row);
 }
 
@@ -617,6 +620,7 @@ static void state_reset(const line_unit_t *u, line_state_t *s) {
 	s->file = LINE_INITIAL_FILE;
 	s->line = LINE_INITIAL_LINE;
 	s->is_stmt = u->default_is_stmt;
+	s->discriminator = 0;
 }
 
 static bool extended_run(line_reader_t *r, cursor_t *c, line_unit_t *u, line_state_t *s) {
@@ -648,6 +652,10 @@ static bool extended_run(line_reader_t *r, cursor_t *c, line_unit_t *u, line_sta
 			return fail(r, "DW_LNE_set_address with an address that is not 4 bytes");
 		if (!cr_u32(&e, &s->address))
 			return fail(r, "a truncated DW_LNE_set_address");
+		break;
+	case DW_LNE_set_discriminator:
+		if (!cr_uleb(&e, &s->discriminator))
+			return fail(r, "a truncated DW_LNE_set_discriminator");
 		break;
 	case DW_LNE_define_file:
 		if (u->version < DWARF_LINE_VERSION_FORMATS) {
@@ -687,11 +695,13 @@ static bool program_run(line_reader_t *r, cursor_t *c, line_unit_t *u) {
 			s.line += (uint32_t)(u->line_base + (int32_t)(adj % u->line_range));
 			if (!row_emit(r, u, &s, false))
 				return false;
+			s.discriminator = 0;
 		} else {
 			switch (opcode) {
 			case DW_LNS_copy:
 				if (!row_emit(r, u, &s, false))
 					return false;
+				s.discriminator = 0;
 				break;
 			case DW_LNS_advance_pc: {
 				uint32_t adv;

@@ -2,9 +2,9 @@
  *    Name:         dwarf_line.h
  *    Description:  A reader for DWARF's line number programs (.debug_line, versions 2 to 5): every row
  *                  of every sequence, with the file's full path.
- *    Version:      0.2.0
+ *    Version:      0.2.1
  *    Created:      18-11-2026
- *    Modified:     02-12-2026 (#398: each unit's file table, for the inlined calls' files)
+ *    Modified:     21-12-2026 (0.2.1: cheviman/saturn-chevoz#309, each row's discriminator)
  *    Author:       Sebastian Toyos
  */
 
@@ -21,6 +21,8 @@ typedef struct dwarf_line_row {
 	uint32_t line;
 	bool is_stmt;
 	bool end_sequence;		// the row DW_LNE_end_sequence makes: its address is the first one past the sequence
+	uint32_t discriminator;	// DW_LNE_set_discriminator's value for this row, 0 when none (DWARF 4 6.2.5.3): gdb
+							// records a line again only while it has had none (cheviman/saturn-chevoz#309)
 } dwarf_line_row_t;
 
 // A unit's own file table, kept so a DW_AT_call_file (#398), an index into the table of the unit a compile unit's
