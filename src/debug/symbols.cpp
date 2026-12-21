@@ -1,9 +1,9 @@
 /**
  *    Name:         symbols.cpp
  *    Description:  debug/symbols.h (#291): an SH-2 ELF's symbols and line table for the debugging core's faces.
- *    Version:      0.1.0
+ *    Version:      0.1.1
  *    Created:      21-12-2026
- *    Modified:     21-12-2026
+ *    Modified:     21-12-2026 (0.1.1: #309, gdb's non-is_stmt rows)
  *    Author:       Sebastian Toyos
  */
 #include "debug/symbols.h"
@@ -237,11 +237,22 @@ namespace debug
 		const std::string path = slashify(tables_->lines.files[index]);
 
 		// gdb's kept line table, sequence by sequence: a sequence is the rows from the first row after an
-		// end_sequence row (or the start) to an end_sequence row inclusive.
+		// end_sequence row (or the start) to an end_sequence row inclusive. gdb 16.3's dwarf2/read.c,
+		// lnp_state_machine::record_line, with a state machine of its own for each sequence (dwarf_decode_lines_1).
+		//? gdb also puts a line-0 marker in the old file at a DW_LNS_set_file before a sequence's first row, and
+		//? resets m_line_has_non_zero_discriminator at every DW_LNS_set_file and non-zero line advance: dwarf_line's
+		//? rows carry neither, so the marker is not modelled and the flag is reset where a row's file or line is
+		//? not the row's before it (a set_file to the same file, or advances that add up to 0, are taken as none).
 		std::vector<std::vector<Kept>> kept(tables_->lines.file_count);
-		bool havePrev = false;
-		uint32_t prevFile = 0;
-		uint32_t prevLine = 0;
+		bool havePrev = false;          // gdb's m_last_subfile is not NULL
+		uint32_t prevFile = 0;          // m_last_subfile
+		uint32_t prevLine = 0;          // m_last_line
+		uint32_t lastAddress = 0;       // m_last_address: 0 at a sequence's start (gdbarch_adjust_dwarf2_line on 0)
+		bool stmtAtAddress = false;     // m_stmt_at_address: an is_stmt row has been seen at lastAddress
+		bool rowBefore = false;         // the sequence has had a row: rowFile and rowLine are its registers
+		uint32_t rowFile = 0;
+		uint32_t rowLine = 0;
+		bool lineDiscriminated = false; // m_line_has_non_zero_discriminator
 		for(uint32_t r = 0; r < tables_->lines.row_count; ++r)
 		{
 			const dwarf_line_row_t& row = tables_->lines.rows[r];
@@ -251,32 +262,75 @@ namespace debug
 				if(havePrev)
 					dropAt(kept[prevFile], row.address);
 				havePrev = false;
-				prevFile = row.file;
+				lastAddress = 0;
+				stmtAtAddress = false;
+				rowBefore = false;
+				lineDiscriminated = false;
 				continue;
 			}
 
-			// A switch to another file puts a line-0 marker in the old one at this address, and gdb drops the old
-			// file's entries at that marker.
-			if(havePrev && prevFile != row.file)
-				dropAt(kept[prevFile], row.address);
-			// A line is recorded once until it changes: the same file and line again adds nothing.
-			if(!(havePrev && prevFile == row.file && prevLine == row.line))
-				kept[row.file].push_back(Kept{ row.address, row.line, row.is_stmt });
+			// The line's discriminator flag starts again with the line or the file; a row's discriminator sets it.
+			if(rowBefore && rowFile == row.file && rowLine == row.line)
+				lineDiscriminated = lineDiscriminated || row.discriminator != 0;
+			else
+				lineDiscriminated = row.discriminator != 0;
+			rowBefore = true;
+			rowFile = row.file;
+			rowLine = row.line;
 
-			prevFile = row.file;
-			prevLine = row.line;
-			havePrev = true;
+			// A non-is_stmt row in another file at the address an is_stmt row was seen at is not recorded, so the
+			// switch's marker does not take away the is_stmt entries there (#309); a line-0 row is not recorded.
+			const bool fileChanged = !havePrev || prevFile != row.file;
+			const bool ignore = (fileChanged && lastAddress == row.address && !row.is_stmt && stmtAtAddress)
+				|| row.line == 0;
+			if(!ignore)
+			{
+				// A switch to another file puts a line-0 marker in the old one at this address, and gdb drops the
+				// old file's entries at that marker.
+				if(havePrev && prevFile != row.file)
+					dropAt(kept[prevFile], row.address);
+				// dwarf_record_line_p: the same file and line again is recorded again, but not once the line has had
+				// a non-zero discriminator (gdb PR 17276). blend's main.c:91 has a non-is_stmt row at 0x600c3b6 and
+				// its is_stmt row at 0x600c3b8 right after it, no discriminator: gdb starts the line there (#309).
+				if(!(havePrev && prevFile == row.file && prevLine == row.line && lineDiscriminated))
+					kept[row.file].push_back(Kept{ row.address, row.line, row.is_stmt });
+				prevFile = row.file;
+				prevLine = row.line;
+				havePrev = true;
+			}
+
+			if(lastAddress != row.address)
+			{
+				stmtAtAddress = false;
+				lastAddress = row.address;
+			}
+			stmtAtAddress = stmtAtAddress || row.is_stmt;
 		}
 
 		const std::vector<Kept>& entries = kept[index];
 
-		// The last kept entry at `at`, in kept order: whether the line `want` is the one that ends there.
+		// Whether `at` is in the line `wantLine` as gdb 16.3's find_pc_sect_line (symtab.c) finds it: the last kept
+		// entry at `at` (gdb's table is stable-sorted by address, so in kept order), and when that one is not
+		// is_stmt, the is_stmt entry gdb steps back to among the entries at the same address before it. A
+		// non-is_stmt row of line 91 after the is_stmt rows of line 79 at 0x600c376 (blend) leaves 79 there (#309).
 		auto lastAt = [&](uint32_t at, uint32_t wantLine)
 		{
-			for(size_t i = entries.size(); i > 0; --i)
-				if(entries[i - 1].address == at)
-					return entries[i - 1].line == wantLine;
-			return false;
+			std::vector<const Kept*> here;
+			for(const Kept& entry : entries)
+				if(entry.address == at)
+					here.push_back(&entry);
+			if(here.empty())
+				return false;
+			size_t best = here.size() - 1;
+			if(!here[best]->is_stmt)
+			{
+				size_t tmp = best;
+				while(tmp > 0 && !here[tmp]->is_stmt)
+					--tmp;
+				if(here[tmp]->is_stmt)
+					best = tmp;
+			}
+			return here[best]->line == wantLine;
 		};
 
 		// The lowest address a kept is_stmt row of `wantLine` starts at, and whether it has one (0 is an address).
