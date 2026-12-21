@@ -128,6 +128,15 @@ the option does, so the test that reads the file judges the line that never came
 read nothing but that file pass their program's last line (`sdk/tests/sci_project.py`'s `until_args`);
 `sdk/tests/sci_until.py` checks the option on the SCI disc, `ctest`'s `headless_sci_until` the line's rule.
 
+A last line that isn't one exact text is still a wait (#257). `--sci-until-prefix <start>` waits for a line that
+begins with that text, for a program whose last line ends on the values it measured. `--sci-until-then <line>` is
+the line that must come right after the last wait's, on the same CPU, for a last line the program also sends before
+its end (Unity's summary and then its `OK`, where each case may print `OK` too). Each `--sci-until` or
+`--sci-until-prefix` is a wait of its own, and the run stops at the end of the frame in which every wait has come:
+a program whose CPUs race to their ends gives each CPU's last line. A line completes one wait at most, so a wait
+given twice (both CPUs end on the same line) needs that line twice. With more than one wait, or a start, the log
+says each wait's frame and then which ended the run.
+
 `--mednafen-debug <file>` writes every byte the SH-2s write to CS0's 0x02100001 (0x22100001 cache-through), raw
 and in order: the text libjanus's `DBGIO_DEV_MEDNAFEN_DEBUG` device and libyaul-examples' gamemath send there a
 byte at a time (#62). Only byte writes at that address; the write still goes to the A-bus, so the program sees the
