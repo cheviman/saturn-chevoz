@@ -66,7 +66,8 @@ typedef struct cdblock_board cdblock_board;
  *   its read of the vector, and 3 states more when it ends SLEEP.
  * - A DMA transfer's bus cycles hold the bus, a unit a read and a write cycle (a single address one
  *   a cycle at WCR2's states), and the CPU stands still until they end: all of a burst's at once,
- *   one unit after each of the CPU's bus cycles in cycle-steal mode.
+ *   one unit after each of the CPU's bus cycles in cycle-steal mode. A disc sector's word on
+ *   DREQ0 takes the bus 5 cycles after its request.
  * - In the DRAM at short pitch in burst operation a write takes a silent cycle more: a single
  *   address DMA's each time, any other in the row of the access before it.
  * - With CKS selecting a clock, RTCNT counts it and each match with RTCOR sets CMF. With RFSHE

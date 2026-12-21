@@ -115,6 +115,13 @@ from `spec/cdblock` alone. A copy carries only what the native builds and tests.
   `tests/emulator/cycles.cpp` has "a short pitch write in its row takes the silent cycle": its short pitch checks
   fail without the change, its long pitch ones are the control. Not offered upstream yet.
 
+- A DREQ's unit takes the bus 5 states after the request (#236): `src/sh7034/sh7034.h` holds the 5 states, the
+  least of srg320's captures of DREQ0 to DACK0 on a console (the manual's two, p. 208, are a minimum), and
+  `src/board/board.h` puts a sector word's unit that much after its DREQ0; `include/cdblock.h` says so.
+  `tests/emulator/drive.cpp`'s pace test moves by them and fails without them. DREQ1's units still move at the
+  request: the FIFO would run empty before them, and the host side does not wait as AWAIT does (#308). Not offered
+  upstream yet.
+
 ## Upstream's open issues
 
 What upstream's tracker says the board does not do yet, each with our issue, so that work on the board (#179) and

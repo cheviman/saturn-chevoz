@@ -165,8 +165,8 @@ class Board final : public Sh1Port, public DrivePort
         events_moved();
     }
     // A sector period holds 1176 word times of the drive's stream: 2352 bytes, of which the decoder
-    // input takes the 1170 words from the header on, word k at (k + 1) / 1176 of the period from
-    // the header flag, to the nearest cycle. The 12 sync bytes are the 6 word times between a
+    // input takes the 1170 words from the header on, word k's DREQ0 at (k + 1) / 1176 of the
+    // period from the header flag, to the nearest cycle. The 12 sync bytes are the 6 word times between a
     // sector's last word and the next header. A word every 113 cycles at double speed, 227 at
     // single. Measured at double speed with a MODE drive on a console with a CDB106 board, a word
     // every 113.3 cycles (issue #18). //? The pace with the stock drive, and where the first word
@@ -420,11 +420,12 @@ class Board final : public Sh1Port, public DrivePort
     uint64_t sector_start = 0, sector_period = 0;
     uint32_t sector_word = 0, sector_moved = 0, sector_address = 0;
     uint16_t sector_status = 0;
+    // The cycle word k's unit takes the bus: Sh7034::dreq_states after its DREQ0.
     uint64_t word_at(uint64_t k) const
     {
-        return sector_start + (sector_period * (k + 1) + word_slots / 2) / word_slots;
+        return sector_start + (sector_period * (k + 1) + word_slots / 2) / word_slots + Sh7034::dreq_states;
     }
-    // The cycle of the sector's next word, 0 for none.
+    // The cycle of the sector's next word's unit, 0 for none.
     uint64_t word_due() const
     {
         return sector_period ? word_at(sector_word) : 0;

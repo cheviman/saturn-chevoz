@@ -764,28 +764,33 @@ void disc_drive_sector_pace()
         const auto sectors = b.log(CDBLOCK_LOG_DRIVE_SECTOR);
         return sectors.empty() ? cdblock_log_entry{} : sectors.back();
     };
-    // Armed before the header of 1000: word k at (k + 1) / 1176 of the period from the header flag,
-    // the first 113 cycles after it, the second 227, the last 680 before the next header, the
-    // sector's log entry with it.
+    // Armed before the header of 1000: word k's DREQ0 at (k + 1) / 1176 of the period from the
+    // header flag, the first 113 cycles after it, the second 227, the last 680 before the next
+    // header. Each unit takes the bus 5 states after its DREQ0, the least of a console's DREQ0 to
+    // DACK0 in srg320's captures (10 samples at 40 MHz): the count moves at 118, 232 and the last
+    // 675 before the next header, the sector's log entry with it. Without the 5 states the
+    // first word has moved by 117.
     b.write(0x0a000006, 2, 0xffef);
     arm_channel0(b);
     to(b, header - 1);
     CHECK(!(b.peek(0x0a000006, 2) & 0x10));
     to(b, header);
     CHECK((b.peek(0x0a000006, 2) & 0x10) && (b.peek(0x0a00001a, 2) & 0x80) && count() == 1170);
-    to(b, header + 112);
-    CHECK(count() == 1170);
     to(b, header + 113);
+    CHECK(count() == 1170);
+    to(b, header + 117);
+    CHECK(count() == 1170 && b.peek(0x09002000, 2) != 0x0013);
+    to(b, header + 118);
     CHECK(count() == 1169 && b.peek(0x09002000, 2) == 0x0013);
-    to(b, header + 226);
+    to(b, header + 231);
     CHECK(count() == 1169);
-    to(b, header + 227);
+    to(b, header + 232);
     CHECK(count() == 1168);
-    to(b, header + 132'652);
+    to(b, header + 132'657);
     CHECK(count() == 1 && b.log(CDBLOCK_LOG_DRIVE_SECTOR).empty());
-    to(b, header + 132'653);
+    to(b, header + 132'658);
     CHECK(count() == 0 && last().address == 1000 && last().value == 1170);
-    CHECK(double_speed - 132'653 == 680);
+    CHECK(double_speed - 132'658 == 675);
     // 1001 with bit 7 of the decoder control written 0 inside it: no further word of it moves. The
     // next header sets it again, and the words of 1002 fill the rest of the count.
     header += double_speed;
@@ -814,17 +819,18 @@ void disc_drive_sector_pace()
     to(b, header + double_speed - 1);
     CHECK(count() == 0 && last().address == 1004 && last().value == 1170);
     // 1005 with three words to move: cdblock_clock_next names none of the words before the end
-    // interrupt is enabled, then the third, which ends the count, 340 cycles after the header.
+    // interrupt is enabled, then the third, which ends the count: its DREQ0 340 cycles after the
+    // header, its unit 345.
     header += double_speed;
     arm_channel0(b);
     b.write(0x05ffff4a, 2, 3);
     to(b, header + 1);
-    CHECK(cdblock_clock_next(b) > 339);
+    CHECK(cdblock_clock_next(b) > 344);
     b.write(0x05ffff4e, 2, 0x436d);
-    CHECK(cdblock_clock_next(b) == 339);
-    to(b, header + 339);
+    CHECK(cdblock_clock_next(b) == 344);
+    to(b, header + 344);
     CHECK(count() == 1);
-    to(b, header + 340);
+    to(b, header + 345);
     CHECK(count() == 0 && (b.peek(0x05ffff4e, 2) & 0x0002));
     to(b, header + double_speed - 1);
     CHECK(last().address == 1005 && last().value == 3);
@@ -935,7 +941,7 @@ void disc_drive_sector_pace_costs()
         };
         const uint64_t armed = run(b), quiet = run(still);
         // Within the sector's words, and the channel took some.
-        CHECK(header + 200 + armed < header + 132'653 && b.peek(0x05ffff4a, 2) < 1170);
+        CHECK(header + 200 + armed < header + 132'658 && b.peek(0x05ffff4a, 2) < 1170);
         CHECK(armed > quiet);
         cost[n] = double(armed - quiet) / double(quiet);
     }
