@@ -1,9 +1,9 @@
 /**
  *    Name:         scheduler.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.6
+ *    Version:      0.1.7
  *    Created:      17-11-2026
- *    Modified:     18-12-2026 (#297: V-Blank-OUT's interrupt in the blank's last line), 12-12-2026 (#212: EV_VDP1_CHANGE)
+ *    Modified:     21-12-2026 (0.1.7: #171, EV_SMPC's name), 18-12-2026 (#297: V-Blank-OUT's interrupt in the blank's last line), 12-12-2026 (#212: EV_VDP1_CHANGE)
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -40,7 +40,7 @@ namespace saturn
 {
 
 // ==== chunk scheduler_00 ====
-const std::array<std::string, EV_TYPES> EV_NAMES = { "HBlank-IN", "VBlank-IN", "VBlank-OUT", "CD-sector", "SCU-DMA", "SCU-T1", "VDP1-end", "VDP1-change", "VBlank-OUT-irq" };
+const std::array<std::string, EV_TYPES> EV_NAMES = { "HBlank-IN", "VBlank-IN", "VBlank-OUT", "CD-sector", "SCU-DMA", "SCU-T1", "VDP1-end", "VDP1-change", "VBlank-OUT-irq", "SMPC" };
 
 void Scheduler::connectCpu(Sh2* cpu)
 {

@@ -1,11 +1,11 @@
 /**
  *    Name:         system_bus.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.3.29
+ *    Version:      0.3.33
  *    Created:      17-11-2026
  *    Modified:     21-12-2026 (0.3.26: #256, a clock change hands the SCSP's samples not yet drained to the new engine;
  *                  0.3.27: #273, HCNT's layout in the line: the console's 870 and 872 at VCNT 226;
- *                  0.3.28: #161, the manual erase's FBCR write taken at V-Blank-OUT; 0.3.29: #268, the A-bus's CS2 row in WAIT_AREAS, the console's CD block word read),
+ *                  0.3.28: #161, the manual erase's FBCR write taken at V-Blank-OUT; 0.3.29: #268, the A-bus's CS2 row in WAIT_AREAS, the console's CD block word read; 0.3.30: #269, SETTIME's day of the week kept as sent; 0.3.31: #271, the SR's port modes after a batch; 0.3.32: #171, an SMPC command's end an event at its own cycle; 0.3.33: #270, the INTBACK's status at the console's time, later on V-BLANK-IN),
  *                  18-12-2026 (0.3.25: #297, V-Blank-OUT's interrupt in the blank's last line), 17-12-2026 (0.3.23: #280, a rise's IST bit stands until the SH-2 takes its request, as
  *                  smpc_intback_when's console run; 0.3.24: main's 0.3.21 merged, #285, a Play's PEND 1.23 sector
  *                  periods after the step that ends it, as the console's own CD block), 16-12-2026 (#260: the 3D pad's format as the console sends it;
@@ -443,8 +443,9 @@ bool saturn::SystemBus::isPal() const
 }
 
 // ==== smpcTick: hand port (bus.js 605-640, its chunk was lost)
-// Clears SF and fires the interrupt when the SMPC command has served its time.
-// The loop calls it with every segment, as it does rtcTick.
+// Counts the pending SMPC command's time down on a bus without the system clock (a test's bus alone): the loop calls
+// it with every segment, as it does rtcTick, and with the clock the command's end is EV_SMPC's, at its own cycle
+// (#171), so it counts nothing then.
 // The command's EFFECT (SNDON, CKCHG, INTBACK...) was already applied when it was written; the only thing
 // that waits here is the SIGNALING, which is what the game looks at. It is the same split as
 // the CD block: HLE with latency. That is why the descriptor only keeps `remaining`: it used to carry
@@ -452,9 +453,52 @@ bool saturn::SystemBus::isPal() const
 //ok, 26-07-2026
 void saturn::SystemBus::smpcTick(int64_t cycles)
 {
-	if(!this->smpcPending) return;
+	if(!this->smpcPending || this->smpcPending->at >= 0) return;
 	this->smpcPending->remaining -= (cycles > 0 ? cycles : 0);
 	if(this->smpcPending->remaining > 0) return;
+	this->_smpcEnd();
+}
+
+// EV_SMPC: the pending command's time ends at this cycle (#171). Until #171 the end was counted by smpcTick, once a
+// CPU segment (up to a line, event to event), so it landed at the end of the segment its time ran out in: the
+// INTBACK's answer up to a line after the console's (#155's intback_display, 53 FRT ticks at /32), and every other
+// command up to a line early or late.
+//ok, 21-12-2026
+void saturn::SystemBus::smpcEvent()
+{
+	if(!this->smpcPending) return;
+	this->_smpcEnd();
+}
+
+// A command's time from now: an event at its own cycle with the system clock, as the SCU DMA's end (#126) and timer
+// 1's 0 (#110), so the master's segment is cut there (stepsBlock); without the clock smpcTick counts it down.
+// The SMPC ends its command at the first whole SH-2 cycle its time has passed by, as smpcTick did.
+//? A command the slave SH-2 issues is timed from where the master stands (cycleAlive follows the master): the
+//? slave runs its share of the segment after the master's, so the end lands up to a segment late, as an SCU DMA the
+//? slave starts (stepsBlock).
+//ok, 21-12-2026
+void saturn::SystemBus::_smpcPend(double latency, bool irq, bool busyAfter)
+{
+	SmpcPending p{ latency, irq, busyAfter, -1 };
+	if(this->plan)
+	{
+		p.at = this->plan->cycleAlive() + std::max<int64_t>(1, static_cast<int64_t>(std::ceil(latency)));
+		this->plan->scheduleIn(EV_SMPC, p.at);
+		this->segmentCut = true;
+	}
+	this->smpcPending = p;
+}
+
+//ok, 21-12-2026
+void saturn::SystemBus::_smpcCancel()
+{
+	this->smpcPending = std::nullopt;
+	if(this->plan) this->plan->cancel(EV_SMPC);
+}
+
+// The pending command's time is up: SF ready, its interrupt, and its effect at the end (SYSRES, the clock change).
+void saturn::SystemBus::_smpcEnd()
+{
 	const bool withIrq = this->smpcPending->irq;
 	const bool busyAfter = this->smpcPending->busyAfter;
 	this->smpcPending = std::nullopt;
@@ -1586,7 +1630,8 @@ void SystemBus::_intbackStatus()
 	o(0x0, 0x80 | (this->smpcResetHab ? 0 : 0x40));
 	o(0x1, bcd(19 + (yearTm / 100)));   // year high byte (century): 2026 -> 0x20
 	o(0x2, bcd(yearTm % 100));                // year low byte: 2026 -> 0x26
-	int dow = f.weekday;   // the JS f.getUTCDay()
+	// The day of the week SETTIME sent, counted on with the date (#269): the date's own plus the days it stood from it
+	const int dow = (f.weekday + this->rtcWeekdayOffset) % DAYS_PER_WEEK;
 	o(0x3, (dow << 4) | (f.month));   // day-of-week | month (1-12 = 0x01-0x0C)
 	o(0x4, bcd(f.day));         // day of the month (1-31)
 	o(0x5, bcd(f.hour));        // hour (0-23)
@@ -1672,6 +1717,9 @@ namespace
 	constexpr uint8_t SR_PERIPHERAL = 0x80;
 	constexpr uint8_t SR_PDL = 0x40;
 	constexpr uint8_t SR_NPE = 0x20;
+	// Its bits 3-0 are P2MD and P1MD (figure 3.13): IREG1's bits 7-4, the port modes the INTBACK was issued with
+	constexpr int SR_PORT_MODES_SHIFT = IREG1_P1MD_SHIFT;
+	constexpr uint8_t SR_PORT_MODES = 0x0F;
 
 	// The second data byte: which of its bits are buttons, and the fixed ones
 	constexpr uint8_t PAD_B_BUTTONS = 0xF8, PAD_B_FIXED = 0x07;           // R X Y Z L 1 1 1 (table 3.10, bulletin table 1.1)
@@ -1748,9 +1796,13 @@ bool controllerKindFromName(const std::string& name, ControllerKind& kind)
 // OREGs are full it sets NPE and waits for a CONTINUE (p.49). `fresh` starts a collection; otherwise the next batch
 // of the one in progress goes out. Returns the SR for the batch.
 // It used to report port 1 and an empty port 2 in one batch, as bus.js still does; with what bus.js emulates
-// (a pad, 3D pad, wheel or mouse on port 1, port 2 empty) the bytes and the SR (C0H) are the same.
-//? The SR's port mode bits (3-0) stay 0 as before: the manual shows them in the SR (figure 3.13) without saying
-//? whether they echo IREG1, and the games measured against bus.js read the SR with them at 0.
+// (a pad, 3D pad, wheel or mouse on port 1, port 2 empty) the bytes are the same.
+// The SR's bits 3-0 are the port modes of the INTBACK's IREG1 (#271): the console's SR after a batch reads C5H with
+// both ports in 255-byte mode (IREG1 5AH) and C0H with both in 15-byte mode (IREG1 0AH) (sdk/tests/smpc_intback_raw,
+// SAROO, photographed 13-12-2026, cheviman/saturn-fullset#752). They stayed 0 before, C0H for every IREG1.
+//? Only the 15- and 255-byte modes were photographed: the 0-byte mode's 11B is taken the same way, as figure 3.13
+//? gives the bits no other meaning. Which IREG1 they follow when it is written again between the INTBACK and a
+//? continue is not measured: the INTBACK's.
 uint8_t SystemBus::_intbackPeripheral(bool fresh)
 {
 	if(fresh)
@@ -1769,7 +1821,8 @@ uint8_t SystemBus::_intbackPeripheral(bool fresh)
 	for(size_t i = 0; i < n; i++) this->smpc[OREG0 + i * 2] = this->intbackStream[this->intbackStreamSent + i];
 	this->intbackStreamSent += n;
 	const bool more = this->intbackStreamSent < this->intbackStream.size();
-	return SR_PERIPHERAL | (first ? SR_PDL : 0) | (more ? SR_NPE : 0);
+	return SR_PERIPHERAL | (first ? SR_PDL : 0) | (more ? SR_NPE : 0)
+		| ((this->intbackIreg1 >> SR_PORT_MODES_SHIFT) & SR_PORT_MODES);
 }
 
 // The next batch of the INTBACK's peripheral data, collected fresh when the phase starts (#18), with its SR and its
@@ -1783,7 +1836,7 @@ void SystemBus::_intbackBatch(double latency)
 	this->smpc[0x61] = sr;
 	this->smpc[0x63] = 0x01;
 	const bool more = (sr & SR_NPE) != 0;
-	this->smpcPending = SmpcPending{ latency, true, more };
+	this->_smpcPend(latency, true, more);
 	if(!more)
 	{
 		// the phase is over; SF waits for the interrupt above (smpcTick)
@@ -1807,13 +1860,8 @@ void SystemBus::_intbackEnd()
 	this->intbackVblankOutLatency = 0;
 	this->intbackStream.clear();
 	this->intbackStreamSent = 0;
-	this->smpcPending = std::nullopt;
+	this->_smpcCancel();
 	this->smpc[0x63] = 0x00;
-}
-
-double SystemBus::_smpcInSegment() const
-{
-	return this->plan ? static_cast<double>(std::max<int64_t>(0, this->plan->cycleAlive() - this->plan->cycle)) : 0.0;
 }
 
 // The first batch of the INTBACK's peripheral data, with its SR and interrupt, when the console gives it (#155,
@@ -1835,14 +1883,13 @@ double SystemBus::_smpcInSegment() const
 //? Only a pad on port 1 and nothing on port 2 measured: a port's collection time by kind and count of peripherals
 //? is not. A continue with OPE 1, and one later than the optimized point, are not measured: as the INTBACK for the
 //? peripherals alone.
-// The SMPC's time is counted by segment (Machine::advancePeripherals ticks the whole segment the CPU ran, from its
-// start): the part of it run before this write is added, or the batch came that much early (measured: 44 ticks of
-// 32 cycles early at line 16).
-//? The interrupt still comes at the end of the segment it falls in, up to a line late (#171).
+// The time is counted from this write, at its own cycle, and the batch's interrupt is an event at its own (#171): until
+// then it was counted by segment from the segment's start, which #155 made up for by adding the part of the segment
+// run before the write (it came that much early: 44 ticks of 32 cycles at line 16), and the interrupt came at the end
+// of the segment it fell in, up to a line late.
 void SystemBus::_intbackFirstBatch(double cyclesPerUs)
 {
 	this->intbackVblankOutLatency = 0;
-	const double inSegment = this->_smpcInSegment();
 	if(this->intbackIreg1 & SMPC_IREG1_OPE)
 	{
 		if(this->tvstat & BUS_TVSTAT_VBLANK)
@@ -1853,7 +1900,7 @@ void SystemBus::_intbackFirstBatch(double cyclesPerUs)
 		else
 		{
 			this->intbackCollecting = true;
-			this->_intbackBatch(SMPC_PERIPH_AT_ONCE_US * cyclesPerUs + inSegment);
+			this->_intbackBatch(SMPC_PERIPH_AT_ONCE_US * cyclesPerUs);
 		}
 		return;
 	}
@@ -1868,7 +1915,7 @@ void SystemBus::_intbackFirstBatch(double cyclesPerUs)
 		latency = std::max(atOnce, toVblankIn - SMPC_PERIPH_OPTIMIZED_MARGIN_US * cyclesPerUs);
 	}
 	this->intbackCollecting = true;
-	this->_intbackBatch(latency + inSegment);
+	this->_intbackBatch(latency);
 }
 
 // A port's part of the peripheral data: its status byte (figure 3.14), then its peripheral's ID and data, or a
@@ -6416,8 +6463,7 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 				{
 					this->_intbackEnd();
 					this->smpc[0x63] = 0x01;
-					this->smpcPending = SmpcPending{ SMPC_BREAK_SF_US * static_cast<double>(this->clockHz()) / US_PER_S
-						+ this->_smpcInSegment(), false, false };
+					this->_smpcPend(SMPC_BREAK_SF_US * static_cast<double>(this->clockHz()) / US_PER_S, false, false);
 					return;
 				}
 				// CONTINUE IS A TOGGLE OF BIT 7, not just any write to IREG0.
@@ -6623,8 +6669,6 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 						auto fromBcd = [](uint8_t b) -> int { return (((b >> 4) & 0xF) * 10) + (b & 0xF); };
 						auto ir = [&](int n) -> uint8_t { return this->smpc[0x01 + n * 2]; };
 						int year = fromBcd(ir(0)) * 100 + fromBcd(ir(1));  // 0x20,0x26 -> 2026
-						//? IREG2's day of the week (bits 7-4, p.46) is not kept: the status derives it from the date. Whether the
-						//? SMPC counts it on its own, so a day set that doesn't match the date stays as set, is not stated.
 						int month  = (ir(2) & 0x0F) - 1;                 // month 1-12 -> 0-11 (JS)
 						int day  = fromBcd(ir(3));
 						int hour = fromBcd(ir(4));
@@ -6642,6 +6686,15 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 						int64_t secs = days * 86400 + hour * 3600 + min * 60 + sec;
 						this->rtcMs = secs * 1000;
 						this->rtcRemainderMs = 0;
+						// IREG2's day of the week (bits 7-4, p.46) is kept as it was sent, matching the date or not: the
+						// console's SMPC gave back 5 for a Sunday set with day of the week 5 (sdk/tests/smpc_settime's
+						// control, SAROO, 13-12-2026, cheviman/saturn-fullset#749). It is kept as the days it stands
+						// from the date's, so the status counts it on from there (#269).
+						//? That the console's day of the week goes on at midnight with the date, a day at a time, is
+						//? not measured; neither is what a day of the week over 6 (not one of p.46's 0-6) reads back:
+						//? here it is taken modulo 7.
+						const int sentWeekday = (ir(2) >> 4) & 0x0F;
+						this->rtcWeekdayOffset = static_cast<uint8_t>((sentWeekday - this->rtcDate().weekday + DAYS_PER_WEEK) % DAYS_PER_WEEK);
 						break;
 					}
 					case SMPC_CMD_INTBACK:
@@ -6724,10 +6777,21 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 				if(cmd == SMPC_CMD_INTBACK && !intbackStatus && (this->smpc[0x03] & 0x08)) return;
 				const auto itTime = SMPC_TIME_US.find(cmd);
 				double latency = SMPC_LATENCY_CMD;
-				// counted from this write, not from the segment's start (_smpcInSegment, #155, #104)
-				if(intbackStatus) latency = SMPC_TIME_INTBACK_STATUS_US * cyclesPerUs + this->_smpcInSegment();
+				// counted from this write, at its own cycle (#171; #155 and #104 did it for the INTBACK's status alone)
+				if(intbackStatus)
+				{
+					latency = SMPC_TIME_INTBACK_STATUS_US * cyclesPerUs;
+					// Issued while the SMPC is busy from V-BLANK-IN (the frame's start), the status starts when that
+					// ends (#270)
+					if(this->plan && this->plan->cyclesPerFrame > 0)
+					{
+						const double sinceVblankIn = static_cast<double>(this->plan->cycleAlive() - this->plan->frameStart);
+						const double busy = SMPC_VBLANK_IN_BUSY_US * cyclesPerUs;
+						if(sinceVblankIn >= 0 && sinceVblankIn < busy) latency += busy - sinceVblankIn;
+					}
+				}
 				else if(itTime != SMPC_TIME_US.end()) latency = itTime->second * cyclesPerUs;
-				this->smpcPending = SmpcPending{ latency, cmd == SMPC_CMD_INTBACK, cmd == SMPC_CMD_INTBACK && this->intbackPeriphPending };
+				this->_smpcPend(latency, cmd == SMPC_CMD_INTBACK, cmd == SMPC_CMD_INTBACK && this->intbackPeriphPending);
 			}
 			return;
 		}

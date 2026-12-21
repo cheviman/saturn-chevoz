@@ -1,9 +1,9 @@
 /**
  *    Name:         scheduler.h
  *    Description:  MASTER CLOCK of the system and event queue; a line-for-line port of htmlsaturn's scheduler.js.
- *    Version:      0.1.5
+ *    Version:      0.1.6
  *    Created:      16-11-2026
- *    Modified:     18-12-2026 (#297: EV_VBLANK_OUT_IRQ), 12-12-2026 (#212: EV_VDP1_CHANGE)
+ *    Modified:     21-12-2026 (0.1.6: #171, EV_SMPC), 18-12-2026 (#297: EV_VBLANK_OUT_IRQ), 12-12-2026 (#212: EV_VDP1_CHANGE)
  *    Author:       Sebastian Toyos
  */
 
@@ -44,7 +44,8 @@ static constexpr int EV_SCU_TIMER1 = 5;   // the SCU's timer 1 counts down to 0 
 static constexpr int EV_VDP1_END   = 6;   // the VDP1 fetches its list's draw end command (#146)
 static constexpr int EV_VDP1_CHANGE = 7;  // the VDP1 changes its frame buffers, past V-Blank-OUT (#212)
 static constexpr int EV_VBLANK_OUT_IRQ = 8;   // V-Blank-OUT's interrupt, in the blank's last line (#297)
-static constexpr int EV_TYPES      = 9;
+static constexpr int EV_SMPC       = 9;   // an SMPC command's time ends: SF, its interrupt, its effect at the end (#171)
+static constexpr int EV_TYPES      = 10;
 
 // Names for the events, indexed by type.
 extern const std::array<std::string, EV_TYPES> EV_NAMES;

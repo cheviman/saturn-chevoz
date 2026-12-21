@@ -9,9 +9,9 @@
  *                  SCU DSP hooks included (#251), and --audio's samples across both (#256). The expected bytes
  *                  and times are written from ST-169-R1's tables and pages, not from what the emulator does. What the manual gives and the native doesn't do yet
  *                  is printed OPEN with its issue and is not a failure.
- *    Version:      0.2.7
+ *    Version:      0.2.10
  *    Created:      28-11-2026
- *    Modified:     21-12-2026 (#256: the WAV's samples across SYSRES and CKCHG352), 10-12-2026 (#232: OREG31 after
+ *    Modified:     21-12-2026 (#256: the WAV's samples across SYSRES and CKCHG352; 0.2.8: #269, SETTIME's day of the week; 0.2.9: #171, a command's end with the scheduler running; 0.2.10: #270, the INTBACK's status at smpc_intback_when's points), 10-12-2026 (#232: OREG31 after
  *                  SYSRES; #251: the hooks over SYSRES and the clock change)
  *    Author:       Sebastian Toyos
  */
@@ -23,6 +23,8 @@
 #include "scu/scu.h"
 #include "scheduler/scheduler.h"
 
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -70,10 +72,20 @@ namespace
 	constexpr int64_t TIME_40US = 40;
 	constexpr int64_t TIME_70US = 70;
 	constexpr int64_t TIME_100MS = 100000;
-	// INTBACK's status: p.17's "approximately 300 us"; on the console 56-57 ticks of 128 cycles at 26.87 MHz, 267-272
-	// us, the handler's entry in it (#104: sdk/tests/intback_session 0.1.0 through SAROO, 04-12-2026, IREG1 08H)
-	constexpr double TIME_INTBACK_STATUS_LOW_US = 266.8;
-	constexpr double TIME_INTBACK_STATUS_HIGH_US = 271.6;
+	// INTBACK's status: p.17's "approximately 300 us"; on the console the request 875-877 ticks of 8 cycles after COMREG
+	// away from V-BLANK-IN and 996-1012 when COMREG lands on it (#270: sdk/tests/smpc_intback_when through SAROO,
+	// 13-12-2026, the FRT at /8), less the disc's own path from COMREG to its FRT read, 31 cycles on the native
+	constexpr double CONSOLE_HZ = 26874100.0;      // the console's master in the 320 mode, NTSC (Table 1.1, p.3)
+	constexpr double WHEN_TICK_CYCLES = 8.0;       // the disc's FRT at /8
+	constexpr double WHEN_PATH_CYCLES = 31.0;
+	constexpr double TIME_INTBACK_STATUS_LOW_US = (875 * WHEN_TICK_CYCLES - WHEN_PATH_CYCLES) * 1e6 / CONSOLE_HZ;
+	constexpr double TIME_INTBACK_STATUS_HIGH_US = (877 * WHEN_TICK_CYCLES - WHEN_PATH_CYCLES) * 1e6 / CONSOLE_HZ;
+	constexpr double TIME_INTBACK_AT_VBLANK_IN_LOW_US = (996 * WHEN_TICK_CYCLES - WHEN_PATH_CYCLES) * 1e6 / CONSOLE_HZ;
+	constexpr double TIME_INTBACK_AT_VBLANK_IN_HIGH_US = (1012 * WHEN_TICK_CYCLES - WHEN_PATH_CYCLES) * 1e6 / CONSOLE_HZ;
+	// Where the disc's COMREG lands after V-BLANK-IN, the least and the most on the native (#270)
+	constexpr int64_t WHEN_AT_VBLANK_IN_CYCLES[] = { 139, 220 };
+	// The disc's other two points: 300 us before V-BLANK-IN and 600 us after it
+	constexpr double WHEN_BEFORE_US = 300.0, WHEN_AFTER_US = 600.0;
 	// BREAK in the peripheral phase: SF falls 6 ticks of 128 cycles after it on the console, +-1 tick (#104)
 	constexpr double TIME_BREAK_LOW_US = 23.8;
 	constexpr double TIME_BREAK_HIGH_US = 33.3;
@@ -110,6 +122,12 @@ namespace
 	// with month BH (November), day, hour, minute, second; the status gives them back in OREG1-7 (p.39)
 	constexpr int SETTIME_BYTES = 7;
 	constexpr uint8_t SETTIME_DATA[SETTIME_BYTES] = { 0x20, 0x26, 0x6B, 0x28, 0x19, 0x30, 0x45 };
+	// sdk/tests/smpc_settime's control (cheviman/saturn-fullset#749): Sunday 06-12-2026 12:34:56 sent with day of the week 5
+	// (IREG2 5CH). The console's SMPC gave the 5 back (SAROO, 13-12-2026), not the date's 0 (#269).
+	constexpr uint8_t SETTIME_CONTROL_DATA[SETTIME_BYTES] = { 0x20, 0x26, 0x5C, 0x06, 0x12, 0x34, 0x56 };
+	constexpr int SETTIME_WEEKDAY_OREG = 3;   // OREG3: day of the week in bits 7-4, month in bits 3-0 (p.39)
+	// A second at the fastest clock (Table 1.1, p.3): the RTC ticks on, the day doesn't change
+	constexpr int64_t SECOND_CYCLES = 28636400;
 	// SETSMEM's IREG0-3 (p.44), any four bytes; the status gives them back in OREG12-15 (p.41)
 	constexpr int SMEM_BYTES = 4;
 	constexpr uint8_t SMEM_DATA[SMEM_BYTES] = { 0x12, 0x34, 0x56, 0x78 };
@@ -152,6 +170,15 @@ namespace
 	{
 		bus.writeByte(SF, 1);
 		bus.writeByte(COMREG, code);
+	}
+
+	// With the system clock a command's end is an event at its own cycle (#171): the events due by plan.cycle, the
+	// SMPC's given to the bus as Machine::runFrame dispatches it. The others are the test's own to make.
+	void smpcDue(saturn::Scheduler& plan, saturn::SystemBus& bus)
+	{
+		int ev;
+		while((ev = plan.takeExpired()) != -1)
+			if(ev == saturn::EV_SMPC) bus.smpcEvent();
 	}
 
 	// Check command timing: SF must be 1 for N-1 cycles, 0 at N (ST-169-R1 command pages)
@@ -365,6 +392,57 @@ namespace
 		for(int b = 0; b < 4; b++) rom[NMI_VECTOR * 4 + b] = static_cast<uint8_t>(ROM_CODE_AT >> (24 - 8 * b));
 		return rom;
 	}
+
+	// A boot ROM whose master never idles (#171): "ADD #1,R0; BRA back; NOP" (tables 2.12-2.16) counts in R0, so the
+	// loop is never proven idle and the frame hooks see every instruction it runs.
+	constexpr uint16_t ADD_1_R0 = 0x7001;
+	constexpr uint16_t BRA_BACK_ONE = 0xAFFD;   // to the ADD: disp -3, from the BRA's address + 4
+	std::vector<uint8_t> countingRom()
+	{
+		std::vector<uint8_t> rom = idleRom();
+		const uint16_t code[] = { ADD_1_R0, BRA_BACK_ONE, SH_NOP };
+		for(size_t i = 0; i < sizeof(code) / sizeof(code[0]); i++)
+		{
+			rom[ROM_CODE_AT + 2 * i] = static_cast<uint8_t>(code[i] >> 8);
+			rom[ROM_CODE_AT + 2 * i + 1] = static_cast<uint8_t>(code[i] & 0xFF);
+		}
+		return rom;
+	}
+
+	// A command issued by the master at the first instruction it begins at or after `issueAfter`, and where the master
+	// first sees SF ready after it, both on the system clock (#171). The issue is the master's own pair of writes, SF
+	// then COMREG (figure 2.2, p.14), made from the hook as the instruction begins. `longestStep`: the most cycles one
+	// of its steps took, the resolution the master sees SF with.
+	struct EndProbe : saturn::machine::FrameHooks
+	{
+		uint8_t code = 0;
+		bool status = false;   // an INTBACK for the status alone: IREG0 01H, IREG1 00H, IREG2 F0H (p.42)
+		int64_t issueAfter = 0;
+		int64_t issuedAt = -1, readyAt = -1, stepAt = 0, longestStep = 0;
+		void sh2Before(saturn::Sh2& c) override
+		{
+			if(&c != saturn::machine::cpu.get()) return;
+			stepAt = saturn::machine::plan.cycleAlive();
+			if(issuedAt >= 0 || stepAt < issueAfter) return;
+			saturn::SystemBus& bus = saturn::machine::bus;
+			if(status)
+			{
+				bus.writeByte(IREG0, IREG0_STATUS);
+				bus.writeByte(IREG1, IREG1_NO_PERIPHERALS);
+				bus.writeByte(IREG2, IREG2_INTBACK);
+			}
+			issue(bus, code);
+			issuedAt = stepAt;
+		}
+		void sh2After(saturn::Sh2& c, bool) override
+		{
+			if(&c != saturn::machine::cpu.get()) return;
+			const int64_t now = saturn::machine::plan.cycleAlive();
+			longestStep = std::max(longestStep, now - stepAt);
+			if(issuedAt >= 0 && readyAt < 0 && (saturn::machine::bus.smpc[SF & 0x7F] & 1) == 0) readyAt = now;
+		}
+		void lineBegun(int32_t) override {}
+	};
 
 	// --- The CD block (#103) ---
 	// Its registers on the A-bus: HIRQ and CR1-CR4, four bytes apart; at power on CR1-CR4 read "\0CDBLOCK".
@@ -679,6 +757,31 @@ int main()
 		what.clear();
 		if((o[0] & OREG0_STE) == 0) what = "OREG0 STE 0";
 		check("STE after SETTIME (p.39)", what);
+	}
+
+	// 8b. SETTIME keeps the day of the week it is sent, matching the date or not (#269)
+	{
+		auto bus = std::make_unique<saturn::SystemBus>();
+		saturn::Sh2 master(*bus, "master");
+		bus->cpuMaster = &master;
+
+		for(int i = 0; i < SETTIME_BYTES; ++i) bus->writeByte(IREG0 + 2 * i, SETTIME_CONTROL_DATA[i]);
+		issue(*bus, CMD_SETTIME);
+		bus->smpcTick(SETTLE_CYCLES);
+
+		std::array<uint8_t, 16> o;
+		std::string what = status(*bus, o);
+		const uint8_t sent = SETTIME_CONTROL_DATA[SETTIME_WEEKDAY_OREG - 1];
+		if(what.empty() && o[SETTIME_WEEKDAY_OREG] != sent)
+			what = "OREG3 0x" + hex(o[SETTIME_WEEKDAY_OREG]) + ", expected 0x" + hex(sent);
+		check("SETTIME's day of the week as sent (p.46, console)", what);
+
+		// The RTC goes on, within the same day: the day of the week stays as sent
+		bus->rtcTick(SECOND_CYCLES);
+		what = status(*bus, o);
+		if(what.empty() && o[SETTIME_WEEKDAY_OREG] != sent)
+			what = "OREG3 0x" + hex(o[SETTIME_WEEKDAY_OREG]) + " a second on, expected 0x" + hex(sent);
+		check("SETTIME's day of the week a second on", what);
 	}
 
 	// 9. SETSMEM
@@ -1047,7 +1150,10 @@ int main()
 		// command issued later than that. A case passes if its interrupt comes within the console's range (the
 		// native's line steps aside: here the bus is ticked a cycle at a time). The control: the native of #123,
 		// which answered every one 2000 cycles after the command or V-BLANK-OUT, fails the five.
+		// The disc read the FRT in its interrupt handler: the ranges counted from the command are the SMPC's less that
+		// path, 162-164 cycles on the native (#171, system_bus.h's SMPC_PERIPH_*).
 		{
+			constexpr double DISC_PATH_US = 163.0 / 26.8741;
 			struct Case
 			{
 				const char* name;
@@ -1059,13 +1165,13 @@ int main()
 				double lowUs, highUs;
 			};
 			const Case cases[] = {
-				{ "OPE 1 issued at display line 16 answers 441-442 us after the command", IREG1_PEN | IREG1_OPE, false, 16, false, false, 440.6, 441.8 },
-				{ "OPE 1 issued at display line 112 answers 441-442 us after the command", IREG1_PEN | IREG1_OPE, false, 112, false, false, 440.6, 441.8 },
+				{ "OPE 1 issued at display line 16 answers 441-442 us after the command", IREG1_PEN | IREG1_OPE, false, 16, false, false, 440.6 - DISC_PATH_US, 441.8 - DISC_PATH_US },
+				{ "OPE 1 issued at display line 112 answers 441-442 us after the command", IREG1_PEN | IREG1_OPE, false, 112, false, false, 440.6 - DISC_PATH_US, 441.8 - DISC_PATH_US },
 				{ "OPE 1 issued in V-BLANK answers 298-307 us after V-BLANK-OUT", IREG1_PEN | IREG1_OPE, true, 16, true, false, 297.7, 307.2 },
 				{ "OPE 0 issued at display line 16 answers 931-1150 us before V-BLANK-IN", IREG1_PEN, false, 16, false, true, 931.0, 1150.3 },
 				{ "OPE 0 issued at display line 112 answers 931-1150 us before V-BLANK-IN", IREG1_PEN, false, 112, false, true, 931.0, 1150.3 },
 				{ "OPE 0 issued 2 lines into V-BLANK answers 931-1150 us before the next V-BLANK-IN", IREG1_PEN, true, 2, false, true, 931.0, 1150.3 },
-				{ "OPE 0 issued at display line 222 answers 452-454 us after the command", IREG1_PEN, false, 222, false, false, 452.5, 453.7 },
+				{ "OPE 0 issued at display line 222 answers 452-454 us after the command", IREG1_PEN, false, 222, false, false, 452.5 - DISC_PATH_US, 453.7 - DISC_PATH_US },
 			};
 			for(const Case& c : cases)
 			{
@@ -1104,7 +1210,7 @@ int main()
 				{
 					if(c.inVblank && t == vblankOutAt) bus->vblankOut();
 					plan.cycle = t + 1;
-					bus->smpcTick(1);
+					smpcDue(plan, *bus);
 					if(smpcIrq(*bus)) irqAt = t + 1;
 				}
 				std::string what;
@@ -1121,6 +1227,61 @@ int main()
 					else if((bus->readByte(SF) & 1) != 0) what = "SF 1 after the only batch";
 				}
 				check((std::string("INTBACK for peripherals alone, ") + c.name + " (#155)").c_str(), what);
+			}
+		}
+
+		// The INTBACK's status at the points sdk/tests/smpc_intback_when shot it on the console (#270): 300 us before
+		// V-BLANK-IN and 600 us after it, and on V-BLANK-IN, where the disc's COMREG lands 139-220 cycles after it on the
+		// native. Its interrupt within the console's figures, less the disc's own path, a cycle at a time with the
+		// SMPC's end dispatched as the machine does (#171). The control: the native before #270, 270 us wherever the
+		// command lands, fails all four.
+		{
+			constexpr uint8_t IREG1_WHEN = 0x5A;   // the disc's: both ports 255-byte, PEN, OPE (Janus's parameters)
+			struct Point { const char* name; int64_t fromVblankIn; bool beforeNext; double lowUs, highUs; };
+			const double hz = CONSOLE_HZ;
+			const Point points[] = {
+				{ "300 us before V-BLANK-IN", static_cast<int64_t>(std::ceil(WHEN_BEFORE_US * hz / 1e6)), true, TIME_INTBACK_STATUS_LOW_US, TIME_INTBACK_STATUS_HIGH_US },
+				{ "600 us after V-BLANK-IN", static_cast<int64_t>(std::ceil(WHEN_AFTER_US * hz / 1e6)), false, TIME_INTBACK_STATUS_LOW_US, TIME_INTBACK_STATUS_HIGH_US },
+				{ "on V-BLANK-IN, 139 cycles after it", WHEN_AT_VBLANK_IN_CYCLES[0], false, TIME_INTBACK_AT_VBLANK_IN_LOW_US, TIME_INTBACK_AT_VBLANK_IN_HIGH_US },
+				{ "on V-BLANK-IN, 220 cycles after it", WHEN_AT_VBLANK_IN_CYCLES[1], false, TIME_INTBACK_AT_VBLANK_IN_LOW_US, TIME_INTBACK_AT_VBLANK_IN_HIGH_US },
+			};
+			for(const Point& p : points)
+			{
+				auto bus = std::make_unique<saturn::SystemBus>();
+				saturn::Sh2 master(*bus, "master");
+				bus->cpuMaster = &master;
+				saturn::Scheduler plan{};
+				bus->connectScheduler(&plan);
+				padBus(bus);
+				const int64_t lines = bus->linesPerFrame;
+				const int64_t frame = lines * bus->cyclesPerLine;
+				// The frame from V-BLANK-IN, as Machine::runFrame has it
+				plan.cycle = 0;
+				plan.bootFrame(frame, static_cast<int32_t>(lines), static_cast<int32_t>(bus->linesVisibleTv()));
+				bus->vblankIn();
+				const int64_t at = p.beforeNext ? frame - p.fromVblankIn : p.fromVblankIn;
+				plan.cycle = at;
+				bus->scuRegs[SCU_IST_OFFSET] = 0;
+				bus->writeByte(IREG0, IREG0_STATUS);
+				bus->writeByte(IREG1, IREG1_WHEN);
+				bus->writeByte(IREG2, IREG2_INTBACK);
+				issue(*bus, CMD_INTBACK);
+				int64_t irqAt = -1;
+				for(int64_t t = at; t < at + SETTLE_CYCLES && irqAt < 0; t++)
+				{
+					plan.cycle = t + 1;
+					smpcDue(plan, *bus);
+					if(smpcIrq(*bus)) irqAt = t + 1;
+				}
+				std::string what;
+				if(irqAt < 0) what = "no status interrupt";
+				else
+				{
+					const double us = static_cast<double>(irqAt - at) * 1e6 / static_cast<double>(bus->clockHz());
+					if(us < p.lowUs || us > p.highUs)
+						what = std::to_string(us) + " us, the console's " + std::to_string(p.lowUs) + "-" + std::to_string(p.highUs);
+				}
+				check((std::string("INTBACK's status issued ") + p.name + " (#270)").c_str(), what);
 			}
 		}
 
@@ -1180,7 +1341,7 @@ int main()
 					{
 						if(t == vblankOutAt && !outDone) { bus->vblankOut(); outDone = true; }
 						plan.cycle = t + 1;
-						bus->smpcTick(1);
+						smpcDue(plan, *bus);
 						if(untilIrq && smpcIrq(*bus)) { t++; return true; }
 					}
 					return false;
@@ -1526,6 +1687,54 @@ int main()
 			check((std::string("--audio: the SCSP's sample count is the WAV's after a ") + name + " (#256)").c_str(), countGoesOn(*bus.scspEngine, before + wav));
 		}
 		powerOff();
+	}
+
+	// 19. A command's end at its own cycle, with the scheduler running (#171): the machine on a boot ROM whose master
+	// counts in a loop, each command issued by it at five points of a field, its end seen where the master first reads
+	// SF ready. The time is the command's page's (p.23, p.44), or the console's for the INTBACK's status (#104); the
+	// end is right if the master sees it no later than two of its steps after the time, the instruction that crosses
+	// the end and the one that reads it. The control: the native before #171, which counted the time by CPU segment
+	// from the segment's start and ended it at the end of the segment it ran out in, up to a line early or late.
+	{
+		using namespace saturn::machine;
+		struct Cmd { const char* name; uint8_t code; bool status; double lowUs, highUs; };
+		const Cmd ends[] = {
+			{ "RESENAB", CMD_RESENAB, false, TIME_30US, TIME_30US },
+			{ "SETSMEM", CMD_SETSMEM, false, TIME_40US, TIME_40US },
+			{ "INTBACK's status", CMD_INTBACK, true, TIME_INTBACK_STATUS_LOW_US, TIME_INTBACK_STATUS_HIGH_US },
+		};
+		constexpr int POINTS = 5;
+		constexpr int64_t POINT_STEP = 61001;   // cycles between the points, a prime: they fall at unlike places of a line
+		constexpr int FRAMES_TO_SETTLE = 2;
+		for(const Cmd& cmd : ends)
+		{
+			std::string what;
+			for(int point = 0; point < POINTS && what.empty(); point++)
+			{
+				build();
+				const std::vector<uint8_t> rom = countingRom();
+				applyBios("smpc commands test", rom.data(), rom.size());
+				for(int f = 0; f < FRAMES_TO_SETTLE; f++) runFrame();
+				EndProbe probe;
+				probe.code = cmd.code;
+				probe.status = cmd.status;
+				probe.issueAfter = plan.cycle + (point + 1) * POINT_STEP;
+				frameHooks = &probe;
+				for(int f = 0; f < FRAMES_TO_SETTLE && probe.readyAt < 0; f++) runFrame();
+				frameHooks = nullptr;
+				const double hz = static_cast<double>(bus.clockHz());
+				const int64_t low = static_cast<int64_t>(std::ceil(cmd.lowUs * hz / 1e6));
+				const int64_t high = static_cast<int64_t>(std::ceil(cmd.highUs * hz / 1e6));
+				const int64_t took = probe.readyAt - probe.issuedAt;
+				if(probe.issuedAt < 0) what = "not issued";
+				else if(probe.readyAt < 0) what = "SF busy two fields after the command";
+				else if(took < low || took > high + 2 * probe.longestStep)
+					what = "issued at cycle " + std::to_string(probe.issuedAt - plan.frameStart) + " of its field: SF ready after " +
+						std::to_string(took) + " cycles, the time " + std::to_string(low) + "-" + std::to_string(high) +
+						" and the master's steps up to " + std::to_string(probe.longestStep);
+			}
+			check((std::string(cmd.name) + "'s end at its own cycle with the scheduler running (#171)").c_str(), what);
+		}
 	}
 
 	std::printf("%d checks, %d failed, %d open\n", checks, failed, open);

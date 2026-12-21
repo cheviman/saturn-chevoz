@@ -1,10 +1,10 @@
 /**
  *    Name:         machine.cpp
  *    Description:  The emulated console as one machine (machine.h), moved out of headless.cpp as it was (#88).
- *    Version:      0.4.19
+ *    Version:      0.4.21
  *    Created:      29-11-2026
  *    Modified:     21-12-2026 (0.4.17: #256, a SYSRES hands the SCSP's samples not yet drained to the new engine;
- *                  0.4.18: #266, a state loaded where it is, uncopied, and saved into a stream reserved once; 0.4.19: #267, the doorbell burst's cycles come off the slave's part of the segment),
+ *                  0.4.18: #266, a state loaded where it is, uncopied, and saved into a stream reserved once; 0.4.19: #267, the doorbell burst's cycles come off the slave's part of the segment; 0.4.20: #269, a SYSRES keeps SETTIME's day of the week; 0.4.21: #171, EV_SMPC dispatched, a SYSRES's power-on at its cycle),
  *                  18-12-2026 (0.4.16: #297, V-Blank-OUT's interrupt before its line 0), 13-12-2026 (#232: a SYSRES keeps OREG31, its code, for the boot ROM it starts; #251: and the SCSP's and SCU DSP's hooks;
  *                  0.4.12: #233, a path that is neither a disc nor a folder is refused, not taken as its folder;
  *                  0.4.13: #164, the debugging core's frame hooks; 0.4.14: cheviman/saturn-fullset#688, the doorbell burst's slave steps
@@ -328,6 +328,7 @@ namespace machine
 		const uint8_t oreg31 = bus.smpc[SystemBus::SMPC_OREG31_AT];
 		const int64_t rtcMs = bus.rtcMs;
 		const double rtcRemainderMs = bus.rtcRemainderMs;
+		const uint8_t rtcWeekdayOffset = bus.rtcWeekdayOffset;
 		const uint8_t areaCode = bus.areaCode;
 		const auto ports = bus.ports;
 		const auto tapConnectors = bus.tapConnectors;
@@ -375,6 +376,7 @@ namespace machine
 		bus.smpc[SystemBus::SMPC_OREG31_AT] = oreg31;
 		bus.rtcMs = rtcMs;
 		bus.rtcRemainderMs = rtcRemainderMs;
+		bus.rtcWeekdayOffset = rtcWeekdayOffset;
 		bus.areaCode = areaCode;
 		bus._applyRegionTvstat();
 		bus.ports = ports;
@@ -505,6 +507,12 @@ namespace machine
 				// The VDP1 fetched its list's draw end command, at the cycle the list's time gives (#146).
 				vdp1->drawEndEvent();
 				break;
+			case EV_SMPC:
+				// An SMPC command's time ends at its own cycle (#171): SF, its interrupt, a clock change's chips. A
+				// SYSRES's power-on is runFrame's, which stops the frame there.
+				bus.smpcEvent();
+				if(bus.smpcVdpResetDue) { bus.smpcVdpResetDue = false; vdpPowerOn(); }
+				break;
 		}
 	}
 
@@ -581,7 +589,12 @@ namespace machine
 				plan.markSegment();
 			}
 			int ev;
-			while((ev = plan.takeExpired()) != -1) dispatchEvent(ev);
+			while((ev = plan.takeExpired()) != -1)
+			{
+				dispatchEvent(ev);
+				// A SYSRES's time ended (EV_SMPC, #171): the console has been powered on again, and the frame is over.
+				if(bus.smpcSystemResetDue) { systemReset(); framesEmulated++; return; }
+			}
 		}
 		// If the CPU ended up halted, the system clock carries on the same: time does not stop
 		// because a chip hangs. That is exactly what did not happen when the clock was

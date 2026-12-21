@@ -1,9 +1,9 @@
 /**
  *    Name:         system_bus.h
  *    Description:  Sega Saturn System Bus (memory map, MMIO, SCU, SMPC, CD Block, SCSP, VDP); a line-for-line port of htmlsaturn's bus.js.
- *    Version:      0.1.30
+ *    Version:      0.1.33
  *    Created:      16-11-2026
- *    Modified:     21-12-2026 (0.1.28: #273, HCOUNT_SYNC_AT and _hCounterOfDot; 0.1.29: #161, vdp1EraseDisplayManual; 0.1.30: #267, doorbellBurstCycles' comment: the burst's cycles are the slave's time), 18-12-2026 (0.1.27: #297, vblankOutInterrupt), 17-12-2026 (0.1.25: #280, scuRisePassed; 0.1.26: main's 0.1.24 merged, #285, CD_PEND_LATE_SECTORS and
+ *    Modified:     21-12-2026 (0.1.28: #273, HCOUNT_SYNC_AT and _hCounterOfDot; 0.1.29: #161, vdp1EraseDisplayManual; 0.1.30: #267, doorbellBurstCycles' comment: the burst's cycles are the slave's time; 0.1.31: #269, rtcWeekdayOffset; 0.1.32: #171, smpcEvent and SmpcPending's at; the INTBACK's times less intback_display's own path; 0.1.33: #270, SMPC_TIME_INTBACK_STATUS_US and SMPC_VBLANK_IN_BUSY_US), 18-12-2026 (0.1.27: #297, vblankOutInterrupt), 17-12-2026 (0.1.25: #280, scuRisePassed; 0.1.26: main's 0.1.24 merged, #285, CD_PEND_LATE_SECTORS and
  *                  pendLateRest), 16-12-2026 (#232: OREG31 by its name; #250: the DSP's DMA waits for the SCU DMA engine; 0.1.20: #142,
  *                  a Play or Seek position's codes by name; 0.1.21: cheviman/saturn-fullset#688, slaveBurstStep; 0.1.22: #272, a DMA run's step
  *                  takes three values; 0.1.23: #204, AIACK as written; #173, Get Hardware Info's answer by name;
@@ -152,8 +152,26 @@ public:
     // data (which ends by V-BLANK-IN at the latest, p.50). The console's (#104: sdk/tests/intback_session 0.1.0
     // through SAROO, 04-12-2026, IREG0 01H and IREG1 08H, the master at 26.87 MHz on its FRT at /128): the status's
     // interrupt 56-57 ticks after the COMREG write in all six cases, 267-272 us with the handler's entry in it.
-    //? One run of eight shown on the screen; with IREG1 00H (the status alone) not measured.
-    static constexpr double SMPC_TIME_INTBACK_STATUS_US = 270.0;
+    // Measured finer since (#270: sdk/tests/smpc_intback_when through SAROO, 13-12-2026, cheviman/saturn-fullset#744,
+    // the FRT at /8, IREG1 5AH, 30 shots a point): the request seen in IST 875-877 ticks after COMREG, 300 us before
+    // V-BLANK-IN and 600 us after it. The disc polls IST and reads the FRT, a path of 31 cycles on the native, the
+    // middle of what it read with the status's end at its own cycle (#171): 910-914 ticks against 7,257 cycles here,
+    // then 873-877 and 872-874 against 6,969. The middle of the console's range, 7,008 cycles, less it is 6,977
+    // cycles, 259.6 us. #104's figure holds it too, the handler's entry taken off (56 ticks of 128 cycles less ~160).
+    //? The native's pass of that poll is about 4 ticks, where the console's spread of 2 says 2 at most: the native
+    //? reads within 2 ticks of the console's figures, not inside them.
+    //? The status alone (IREG1 PEN 0) is not measured: it is taken to take the same.
+    static constexpr double SMPC_TIME_INTBACK_STATUS_US = 259.6;
+    // The SMPC starts an INTBACK's status later when its command lands on V-BLANK-IN: smpc_intback_when's request came
+    // 996-1012 ticks after a COMREG written as the disc saw V-BLANK-IN, 119-137 ticks (35-41 us) more than elsewhere
+    // in the field (#270), and spread over 16 ticks where the other points spread over 2. The SMPC is taken as busy
+    // from V-BLANK-IN for this long, an INTBACK issued in it starting its status when it ends: the native's disc
+    // writes COMREG 139-220 cycles after V-BLANK-IN, so the wait (960-1088 cycles) and that point give 1,204 cycles,
+    // 44.8 us, and the spread follows where the write lands, as on the console.
+    //? Only the three points were measured: how long the SMPC is busy, whether a command issued before V-BLANK-IN
+    //? and still running then waits too, and whether the other commands wait, are not; here the INTBACK's status
+    //? alone, issued in the span.
+    static constexpr double SMPC_VBLANK_IN_BUSY_US = 44.8;
     //? A batch of peripheral data is given 2000 SH-2 cycles (~75 us, htmlsaturn's figure for the whole INTBACK) from
     //? V-BLANK-OUT, where the collection begins (p.17, p.56, #104), or from the continue that asks for it after
     //? that; how long the console's SMPC takes to read a port isn't given. Also the time of a command that isn't in
@@ -162,18 +180,28 @@ public:
     // An INTBACK for the peripherals alone, on the console (#155: sdk/tests/intback_display 0.2.0 through SAROO,
     // 04-12-2026; a standard pad on port 1, port 2 empty, the master at 26.87 MHz timing on its FRT at /32, 8 runs a
     // case). IREG1's OPE (bit 1, ST-169-R1 p.38): 0 the acquisition time optimized, 1 not.
-    // Not optimized and issued in V-BLANK: its interrupt 250-258 ticks (298-307 us) after V-BLANK-OUT, where the
-    // collection begins (p.56).
-    static constexpr double SMPC_PERIPH_COLLECT_US = 300.0;
+    // The disc reads the FRT in its interrupt handler, so its figures hold its own path from the COMREG write to that
+    // read too (the interrupt's acceptance and the trampoline): 162-164 cycles (about 5 ticks, 6.1 us) on the native,
+    // where the SMPC's time is known to the cycle since its end is an event at its own (#171). The SMPC's times below
+    // are the console's figures, the middle of each range, less that path; until #171 they were the figures as read,
+    // and the native's answer came 5 ticks late at best, up to a line late at worst.
+    //? The path is the native's SH-2 and bus: on the console it is not measured apart.
+    // Not optimized and issued in V-BLANK: its interrupt 1484-1491 ticks after the COMREG write 16 lines into V-BLANK,
+    // 250-258 ticks (298-307 us) after V-BLANK-OUT as the disc places it, where the collection begins (p.56). Taken
+    // from the COMREG write, which the disc times: the native's V-BLANK-OUT stood 3.5 ticks (4.2 us) off the middle of
+    // the console's range with 300 us here.
+    //? The console spreads over 7 ticks where the native's polling gives 2: why is not known.
+    static constexpr double SMPC_PERIPH_COLLECT_US = 304.2;
     // Not optimized and issued with the display active: 370-371 ticks (441-442 us) after the COMREG write, wherever
-    // in the display (lines 16 and 112).
-    static constexpr double SMPC_PERIPH_AT_ONCE_US = 441.0;
+    // in the display (lines 16 and 112), less the disc's path: 435.1 us.
+    static constexpr double SMPC_PERIPH_AT_ONCE_US = 435.1;
     // Optimized: peripheral data gathering starts as near to V-BLANK-IN as feasible, the measured
     // collection time plus "a 1 msec margin" (p.55-56). Measured: the interrupt 782-966 ticks (931-1150 us) before
     // V-BLANK-IN, issued at line 16, 112 or 200 of the display or 2 lines into V-BLANK (then in the next field).
     static constexpr double SMPC_PERIPH_OPTIMIZED_MARGIN_US = 1000.0;
-    // Optimized and issued later than that point (line 222): 380-381 ticks (452-454 us) after the COMREG write.
-    static constexpr double SMPC_PERIPH_OPTIMIZED_AT_ONCE_US = 453.0;
+    // Optimized and issued later than that point (line 222): 380-381 ticks (452-454 us) after the COMREG write, less
+    // the disc's path: 447.0 us.
+    static constexpr double SMPC_PERIPH_OPTIMIZED_AT_ONCE_US = 447.0;
     static constexpr uint8_t SMPC_IREG1_OPE = 0x02;
     // The SR after the status of an INTBACK that asks for the peripherals too: 6FH on the console (#104,
     // intback_session's "end"), bit 7 at 0, NPE (bit 5) at 1 and the port modes (bits 3-0) at 11B; p.39 gives only
@@ -611,11 +639,14 @@ public:
     std::vector<uint8_t> intbackStream;
     size_t intbackStreamSent = 0;
     struct SmpcPending {
-        double remaining;   // SH-2 cycles; the table has fractions (30 * 26.8741)
+        double remaining;   // SH-2 cycles; the table has fractions (30 * 26.8741). Counted by smpcTick on a bus alone
         bool irq;
         // The INTBACK goes on after this interrupt (its peripheral data still to give), so SF stays busy: the manual
         // says a requested SMPC interrupt sets SF to busy '1' (ST-169-R1 p.43, #104)
         bool busyAfter;
+        // With the system clock, the cycle its time ends at, EV_SMPC's (#171); -1 on a bus alone, where smpcTick counts
+        // `remaining` down
+        int64_t at = -1;
     };
     // The INTBACK's peripheral phase (#104): a batch waits for V-BLANK-OUT, where the collection begins (ST-169-R1
     // p.17, p.56), and whether V-BLANK-OUT came since the INTBACK was issued, so the V-BLANK-IN after it ends a
@@ -663,6 +694,9 @@ public:
     uint8_t areaCode = SMPC_AREA_NA;   // the constructor sets it; _detectAreaBios replaces it
     int64_t rtcMs = 0;
     double rtcRemainderMs = 0.0;
+    // The days SETTIME's day of the week stands from the date's, 0-6 (#269): the status gives the date's plus these.
+    static constexpr int DAYS_PER_WEEK = 7;
+    uint8_t rtcWeekdayOffset = 0;
     
     // SCSP State
     std::array<uint8_t, 0x1000> scspRam;
@@ -727,6 +761,8 @@ public:
     void _detectAreaBios(const std::string& name);
     bool isPal() const;
     void smpcTick(int64_t cycles);
+    // EV_SMPC (#171): the pending command's time ends at this cycle
+    void smpcEvent();
     void rtcTick(int64_t cycles);
     // rtcDate returns a Date object in JS. In C++ we might return a struct or time_t
     struct RtcDate {
@@ -799,9 +835,13 @@ public:
     // The first batch of an INTBACK's peripheral data, when the console gives it: the INTBACK for the peripherals
     // alone at its command, the one with the status at its continue (#155, #104)
     void _intbackFirstBatch(double cyclesPerUs);
-    // The SH-2 cycles of the segment in progress run before this bus access: the SMPC's time is ticked by segment
-    // from its start (#155)
-    double _smpcInSegment() const;
+    // A command's time (`latency` SH-2 cycles from now), its interrupt and whether SF stays busy after it: an EV_SMPC at
+    // its own cycle with the system clock (#171), else counted down by smpcTick. Replaces the one pending.
+    void _smpcPend(double latency, bool irq, bool busyAfter);
+    // Nothing of the SMPC is pending any more: its event is taken off the clock too (#171)
+    void _smpcCancel();
+    // What happens when the pending command's time is up: SF, the interrupt, the effect at the end
+    void _smpcEnd();
     void _reportPort(int port, std::vector<uint8_t>& out) const;
     static void _reportController(const Controller& c, std::vector<uint8_t>& out);
     static std::array<uint8_t, 3> _reportMouse(const Controller& c);
