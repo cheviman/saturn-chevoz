@@ -1,9 +1,9 @@
 /**
  *    Name:         system_bus.h
  *    Description:  Sega Saturn System Bus (memory map, MMIO, SCU, SMPC, CD Block, SCSP, VDP); a line-for-line port of htmlsaturn's bus.js.
- *    Version:      0.1.27
+ *    Version:      0.1.28
  *    Created:      16-11-2026
- *    Modified:     18-12-2026 (0.1.27: #297, vblankOutInterrupt), 17-12-2026 (0.1.25: #280, scuRisePassed; 0.1.26: main's 0.1.24 merged, #285, CD_PEND_LATE_SECTORS and
+ *    Modified:     21-12-2026 (0.1.28: #273, HCOUNT_SYNC_AT and _hCounterOfDot), 18-12-2026 (0.1.27: #297, vblankOutInterrupt), 17-12-2026 (0.1.25: #280, scuRisePassed; 0.1.26: main's 0.1.24 merged, #285, CD_PEND_LATE_SECTORS and
  *                  pendLateRest), 16-12-2026 (#232: OREG31 by its name; #250: the DSP's DMA waits for the SCU DMA engine; 0.1.20: #142,
  *                  a Play or Seek position's codes by name; 0.1.21: cheviman/saturn-fullset#688, slaveBurstStep; 0.1.22: #272, a DMA run's step
  *                  takes three values; 0.1.23: #204, AIACK as written; #173, Get Hardware Info's answer by name;
@@ -253,6 +253,11 @@ public:
     static constexpr uint32_t POINTS_PER_LINE = 0x1AB;
     // The dots of a whole line in the 352 family (HRESO odd), as _scuTimer1Tick counts them.
     static constexpr uint32_t POINTS_PER_LINE_352 = 0x1C7;
+    // The H counter's layout in a line (#273, _hCounterOfDot): the count it holds at the H-sync, where the V counter
+    // steps, in the 320 and 352 families, and where its 9 bits run out (0x1FF on the dot before the display's first).
+    static constexpr uint32_t HCOUNT_SYNC_AT = 0x15B;
+    static constexpr uint32_t HCOUNT_SYNC_AT_352 = 0x177;
+    static constexpr uint32_t HCOUNT_TOP = 0x200;
 
     // The field and the line in master SH-2 cycles (#60), measured on the console: US Model 2, 26-11-2026,
     // sdk/tests/field_length's two discs, the FRT at phi/32 over 600 fields: 449,204.00 cycles a field in 320
@@ -923,6 +928,7 @@ public:
     void hblankIn(int32_t line = -1);
     void hblankTick();
     void _latchHv();
+    uint16_t _hCounterOfDot(uint32_t dot);
     // #139: the V counter's line (the display's first is 0) of the scheduler's line `line` (VBlank-IN's is 0).
     uint32_t _vCounterLine(int64_t line);
     uint16_t _vcntOfLine(uint32_t line);
