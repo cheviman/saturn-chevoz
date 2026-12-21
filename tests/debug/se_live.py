@@ -8,14 +8,16 @@
  *                  and --trace's bytes of the same frame. Then the verbs: breakpoints, an instruction step, a
  *                  watchpoint, a tracepoint, pokes, input, and payloads past their ceilings, with the stream kept in
  *                  step; and the control that the comparison sees a change: a poke makes the state hash part from the
- *                  run without it from that frame on.
- *    Version:      0.1.0
+ *                  run without it from that frame on. Last, INP's pad lands in the SMPC's port as the MCP face's
+ *                  input does, whose bytes mcp.py checks against the cable's bit order.
+ *    Version:      0.1.1
  *    Created:      21-12-2026
- *    Modified:     21-12-2026
+ *    Modified:     21-12-2026 (0.1.1: INP's pad against the MCP face's input)
  *    Author:       Sebastian Toyos
 """
 
 import argparse
+import json
 import os
 import socket
 import struct
@@ -40,7 +42,7 @@ STOP_NONE, STOP_EXEC_BP, STOP_STEP = 0, 1, 2
 CAPS = 2 | 8 | 16 | 32 | 64          # frame gate, execution breakpoints, watchpoints, instruction steps, tracepoints
 BP_ENABLED, BP_SLAVE = 8, 4
 TP_ENABLED, TP_ONCE = 1, 4
-PAD_A, PAD_START = 0x0010, 0x1000
+PAD_A, PAD_R, PAD_START = 0x0010, 0x0800, 0x1000
 
 # Yabause 0.9.15's Vdp2 struct, as Saturn Explorer's client reads it back (Drivers/Common/src/SaturnStateShared.cpp at
 # v1.4, kVdp2RegStructOffset): spot points of its table, checked against the whole mapping the tap uses.
@@ -384,6 +386,38 @@ def run(options):
 		"stepped a frame at a time, halted, traced and stepped by instruction, frames 1..%d are the run's without a client" % frame,
 		"first apart %s" % next((f for f in same if got[f] != a[f]), None))
 	check(got.get(frame + 1, (None, None, None))[2] != a[frame + 1][2], "control: after the pokes, frame %d's state is not the run's without them" % (frame + 1))
+
+	# 5. The pad. A, Start and R pressed on port 1 at frame n/2, through INP, must give the states the MCP face's input
+	# gives (its bytes, F3 and 7F, are the cable's: A and Start clear bits 2 and 3 of the first byte, R bit 7 of the
+	# second; ST-169-R1's SATURN pad format), and not the states of the run with no pad.
+	half = n // 2
+	client = mcp.Client(headless, os.path.join(work, "mcp-pad.log"))
+	try:
+		client.data("load", {"bios": bios, "disc": disc})
+		client.data("run", {"frames": half})
+		answer = client.data("input", {"port": 1, "pressed": ["A", "start", "r"]})
+		check(answer["a"] == "F3" and answer["b"] == "7F", "the MCP face's pad: A, Start and R", json.dumps(answer))
+		through = client.data("run", {"frames": n - half, "hashes": True})["hashes"]
+	finally:
+		client.close()
+	wanted = {int(h["frame"]): int(h["state"], 16) for h in through}
+	p, where, hashes_d, log = start(headless, work, "d", bios, disc, n, True)
+	c = Live(where)
+	step_to(c, half)
+	c.request("INP", (0 << 16) | PAD_A | PAD_START | PAD_R)
+	c.request("RUN")
+	try:
+		while True:
+			c.request("GET")
+	except (EOFError, OSError):
+		pass
+	c.close()
+	finish(p, log, "d", work)
+	d = lines_of(hashes_d)
+	check(len(wanted) == n - half and all(f in d and int(d[f][2], 16) == s for f, s in wanted.items()),
+		"INP's pad at frame %d: frames %d..%d have the states of the MCP face's input" % (half, half + 1, n),
+		"first apart %s" % next((f for f in sorted(wanted) if f not in d or int(d[f][2], 16) != wanted[f]), None))
+	check(int(d[n][2], 16) != int(a[n][2], 16), "control: and not the run's with no pad")
 	print("se_live: %d frames, %d snapshots polled" % (n, polls))
 
 
