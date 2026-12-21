@@ -3,9 +3,9 @@
  *    Description:  The System Bus's part of the save state (#91): the memory, the MMIO registers, the CD block,
  *                  the SMPC, the SCSP, the input ports and the video timing, walked in one order for saving and
  *                  loading (machine/state_io.h).
- *    Version:      0.3.10
+ *    Version:      0.3.11
  *    Created:      29-11-2026
- *    Modified:     21-12-2026 (0.3.10: #269, rtcWeekdayOffset), 17-12-2026 (0.3.8: #280, scuRisePassed; 0.3.9: main's 0.3.7 merged, the late PEND's wait, #285), 16-12-2026 (0.3.7: #280, scuHeld; 0.3.6: the drive's first Play lock and the auth's wait, #235,
+ *    Modified:     21-12-2026 (0.3.10: #269, rtcWeekdayOffset; 0.3.11: #171, SmpcPending's at), 17-12-2026 (0.3.8: #280, scuRisePassed; 0.3.9: main's 0.3.7 merged, the late PEND's wait, #285), 16-12-2026 (0.3.7: #280, scuHeld; 0.3.6: the drive's first Play lock and the auth's wait, #235,
  *                  #254), 09-12-2026
  *    Author:       Sebastian Toyos
  */
@@ -293,6 +293,7 @@ namespace saturn
 		s.io(v.remaining);
 		s.io(v.irq);
 		s.io(v.busyAfter);
+		s.io(v.at);   // #171, version 44: EV_SMPC's cycle, the scheduler's queue holding the event
 	}
 
 	void SystemBus::serialize(StateIo& s)

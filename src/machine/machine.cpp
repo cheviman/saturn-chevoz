@@ -1,9 +1,9 @@
 /**
  *    Name:         machine.cpp
  *    Description:  The emulated console as one machine (machine.h), moved out of headless.cpp as it was (#88).
- *    Version:      0.4.17
+ *    Version:      0.4.18
  *    Created:      29-11-2026
- *    Modified:     21-12-2026 (0.4.17: #269, a SYSRES keeps SETTIME's day of the week), 18-12-2026 (0.4.16: #297, V-Blank-OUT's interrupt before its line 0), 13-12-2026 (#232: a SYSRES keeps OREG31, its code, for the boot ROM it starts; #251: and the SCSP's and SCU DSP's hooks;
+ *    Modified:     21-12-2026 (0.4.17: #269, a SYSRES keeps SETTIME's day of the week; 0.4.18: #171, EV_SMPC dispatched, a SYSRES's power-on at its cycle), 18-12-2026 (0.4.16: #297, V-Blank-OUT's interrupt before its line 0), 13-12-2026 (#232: a SYSRES keeps OREG31, its code, for the boot ROM it starts; #251: and the SCSP's and SCU DSP's hooks;
  *                  0.4.12: #233, a path that is neither a disc nor a folder is refused, not taken as its folder;
  *                  0.4.13: #164, the debugging core's frame hooks; 0.4.14: cheviman/saturn-fullset#688, the doorbell burst's slave steps
  *                  through them; 0.4.15: #212, the VDP1 change past V-Blank-OUT)
@@ -492,6 +492,12 @@ namespace machine
 				// The VDP1 fetched its list's draw end command, at the cycle the list's time gives (#146).
 				vdp1->drawEndEvent();
 				break;
+			case EV_SMPC:
+				// An SMPC command's time ends at its own cycle (#171): SF, its interrupt, a clock change's chips. A
+				// SYSRES's power-on is runFrame's, which stops the frame there.
+				bus.smpcEvent();
+				if(bus.smpcVdpResetDue) { bus.smpcVdpResetDue = false; vdpPowerOn(); }
+				break;
 		}
 	}
 
@@ -568,7 +574,12 @@ namespace machine
 				plan.markSegment();
 			}
 			int ev;
-			while((ev = plan.takeExpired()) != -1) dispatchEvent(ev);
+			while((ev = plan.takeExpired()) != -1)
+			{
+				dispatchEvent(ev);
+				// A SYSRES's time ended (EV_SMPC, #171): the console has been powered on again, and the frame is over.
+				if(bus.smpcSystemResetDue) { systemReset(); framesEmulated++; return; }
+			}
 		}
 		// If the CPU ended up halted, the system clock carries on the same: time does not stop
 		// because a chip hangs. That is exactly what did not happen when the clock was
