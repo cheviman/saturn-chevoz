@@ -184,6 +184,7 @@ None of them changes the emulated state: they act on how the frame is composed f
 | command line and `--script` | everything, as text commands |
 | MCP (#7) | everything, plus filing what is missing as an issue |
 | gdb remote (`--gdb`) | execution control, breakpoints and memory on the SH-2s, so any gdb client (VS Code included) debugs the C source |
+| Saturn Explorer's live tap (`--se-live`, #34) | its panels on the running machine: VRAMs, CRAM, registers, work and sound RAM, the SH-2s, breakpoints, tracepoints, pokes and the pad |
 | VS Code extension (cheviman/saturn-fullset#45) | the panels inside the editor |
 | a model (#8) | the alerts' context, read only |
 | the real console, over the link | the subset the console can answer (memory, registers through a stub, breakpoints by trap) with the same calls |
@@ -240,6 +241,22 @@ None of them changes the emulated state: they act on how the frame is composed f
   machine ran: `maint flush register-cache` after it) and `monitor hash` (the frame's PNG and the state, FNV-1a)
   are for tests and launch configurations; a long `run-to` sends its progress as console output, which keeps gdb
   waiting past its `remotetimeout`.
+
+### Saturn Explorer's live tap (`chevoz_headless --se-live [endpoint]`, #34)
+
+- **Saturn Explorer's released client attaches unchanged**: the tap speaks its live protocol, version 25 (its release
+  v1.4, `SeLiveProtocol.h`), on the endpoint it opens by default (`\\.\pipe\SaturnExplorer` on Windows,
+  `/tmp/saturn_explorer.sock` elsewhere) or another one named. One client at a time; the pipe refuses remote clients and
+  the socket is the user's alone, since whoever connects writes the machine. `--paused` holds the machine before its
+  first frame until the client says RUN or STP; frames go at the machine's rate unless `--max-speed`.
+- **Every snapshot is read through `readMemory` and `readRegisters`**, so a run with a client polling gives the frames
+  of the run without it. Where the protocol carries a Yabause layout (its 288-byte VDP2 struct, CRAM and work RAM in
+  host order), the tap builds it from the hardware-order reads; the core stays at the hardware level.
+- **Served:** pause, run, frame steps, instruction steps of the halted SH-2, execution breakpoints on both SH-2s, data
+  watchpoints, tracepoints with their repeat policy, pokes through `writeMemory` (what section 6 marks W), the pad on
+  either port, the log block. **Left out, as empty blocks:** the shadow call stack, the host keyboard map, the SCSP's
+  decoded voices (#319), the CD drive's position (#320), the rewind stream and save slots (LST and ELS answer failed).
+  `src/debug/se_live.h` lists them.
 
 ## 11. htmlsaturn's hooks the port keeps
 
