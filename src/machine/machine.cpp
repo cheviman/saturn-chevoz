@@ -1,9 +1,10 @@
 /**
  *    Name:         machine.cpp
  *    Description:  The emulated console as one machine (machine.h), moved out of headless.cpp as it was (#88).
- *    Version:      0.4.16
+ *    Version:      0.4.17
  *    Created:      29-11-2026
- *    Modified:     18-12-2026 (0.4.16: #297, V-Blank-OUT's interrupt before its line 0), 13-12-2026 (#232: a SYSRES keeps OREG31, its code, for the boot ROM it starts; #251: and the SCSP's and SCU DSP's hooks;
+ *    Modified:     21-12-2026 (0.4.17: #256, a SYSRES hands the SCSP's samples not yet drained to the new engine),
+ *                  18-12-2026 (0.4.16: #297, V-Blank-OUT's interrupt before its line 0), 13-12-2026 (#232: a SYSRES keeps OREG31, its code, for the boot ROM it starts; #251: and the SCSP's and SCU DSP's hooks;
  *                  0.4.12: #233, a path that is neither a disc nor a folder is refused, not taken as its folder;
  *                  0.4.13: #164, the debugging core's frame hooks; 0.4.14: cheviman/saturn-fullset#688, the doorbell burst's slave steps
  *                  through them; 0.4.15: #212, the VDP1 change past V-Blank-OUT)
@@ -331,10 +332,11 @@ namespace machine
 		const auto setHook = bus.scspEngine->setHook;
 		const auto endHook = bus.scspEngine->endHook;
 		const auto stepHook = bus.scuDsp->stepHook;
-		// The SCSP's sample count is the index of --audio's next sample (#61), which --scsp-keys's lines carry: the new
-		// engine goes on from the samples drained so far. The ones the old engine made since the last drain go with it.
-		// (Before #251 the count started again at 0: 1.003's keys came ~3,700 samples early against its WAV.)
-		const uint64_t audioOut = bus.scspEngine->pushed - static_cast<uint64_t>(bus.scspEngine->samplesAvailable());
+		// The SCSP's samples made since the frame's last drain, and its count, the index of --audio's next sample
+		// (#61) that --scsp-keys's lines carry: the new engine starts with them, after the reset() below that empties
+		// its ring. Before #256 they went with the old engine, up to a frame's worth cut from the WAV, and the count
+		// went on from what was drained; before #251 it started again at 0 (1.003's keys ~3,700 samples early).
+		const ScspEngine::Output audioOut = bus.scspEngine->takeOutput();
 
 		composer.invalidate();   // as vdpPowerOn: a frame in hand is composed to its end (#162)
 		m68k.reset();
@@ -372,10 +374,10 @@ namespace machine
 		bus.scspEngine->setHook = setHook;
 		bus.scspEngine->endHook = endHook;
 		bus.scuDsp->stepHook = stepHook;
-		bus.scspEngine->pushed = audioOut;
 
 		wireChips();
 		reset();
+		bus.scspEngine->putOutput(audioOut);
 		cpu->traceEvents = cpuTrace;
 		cpu->tracing = cpuTracing;
 		cpu->sciOut = sciOut;

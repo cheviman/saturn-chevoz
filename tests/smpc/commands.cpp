@@ -6,12 +6,13 @@
  *                  INTBACK for the peripherals alone answers on the console (#155), how the one with the status
  *                  goes on and ends on the console (#104: its status's time and SR, the continue, BREAK), and what SYSRES
  *                  (#101), the clock change (#102) and CDON/CDOFF (#103) do to the console, the harness's SCSP and
- *                  SCU DSP hooks included (#251). The expected bytes and times are written from ST-169-R1's tables
- *                  and pages, not from what the emulator does. What the manual gives and the native doesn't do yet
+ *                  SCU DSP hooks included (#251), and --audio's samples across both (#256). The expected bytes
+ *                  and times are written from ST-169-R1's tables and pages, not from what the emulator does. What the manual gives and the native doesn't do yet
  *                  is printed OPEN with its issue and is not a failure.
- *    Version:      0.2.6
+ *    Version:      0.2.7
  *    Created:      28-11-2026
- *    Modified:     10-12-2026 (#232: OREG31 after SYSRES; #251: the hooks over SYSRES and the clock change)
+ *    Modified:     21-12-2026 (#256: the WAV's samples across SYSRES and CKCHG352), 10-12-2026 (#232: OREG31 after
+ *                  SYSRES; #251: the hooks over SYSRES and the clock change)
  *    Author:       Sebastian Toyos
  */
 #include "machine/machine.h"
@@ -1480,6 +1481,51 @@ int main()
 			if(!bus->cd || bus->cd->data[0] != BUFFER_MARK) what = "the block was reset";
 			check("CDON with the CD on (p.27)", what);
 		}
+	}
+
+	// 18. --audio's WAV across a SYSRES and a CKCHG352 (#256): the SCSP samples at 44.1 kHz (ST-077-R2 p.9, section
+	// 2.1) whatever the SH-2's clock, so the WAV holds 44.1 samples for every millisecond the console ran. The time is
+	// the RTC's (SystemBus::rtcTick), which counts the same cycles at their nominal rate and goes over both resets
+	// (p.29: SYSRES keeps the clock). Drained after every frame, as chevoz_headless's --audio does. The control:
+	// before #256 the engine the reset deleted took the samples it had made since the last drain with it, up to a
+	// frame's worth: SYSRES's 100 ms end ~0.99 of a field after the drain (p.29), ~730 samples short.
+	{
+		using namespace saturn::machine;
+		build();
+		const std::vector<uint8_t> rom = idleRom();
+		applyBios("smpc commands test", rom.data(), rom.size());
+		// Per reset: the 68000's clock count and the sample in progress start again with the new bus (machine.cpp,
+		// systemReset; SystemBus::_clockChangeReset), and the segment the SYSRES ends in has its time but not its
+		// samples, which stop at the next sample's end (cyclesToNextSample): at most a sample each.
+		constexpr double SAMPLES_PER_MS = 44.1;
+		constexpr double SAMPLE_SLACK = 2.0;
+		constexpr int FRAMES_ACROSS = FRAMES_BEFORE_SYSRES + FRAMES_AFTER_SYSRES;
+		for(uint8_t code : { CMD_SYSRES, CMD_CKCHG352 })
+		{
+			const char* name = (code == CMD_SYSRES) ? "SYSRES" : "CKCHG352";
+			runFrame();
+			drainSamples(*bus.scspEngine);
+			const uint64_t before = bus.scspEngine->pushed;   // the WAV's length by now: nothing is left in the ring
+			const int64_t ms0 = bus.rtcMs;
+			const double rem0 = bus.rtcRemainderMs;
+			uint64_t wav = 0;
+			issue(bus, code);
+			for(int f = 0; f < FRAMES_ACROSS; f++)
+			{
+				runFrame();
+				wav += drainSamples(*bus.scspEngine);
+			}
+			const double ms = static_cast<double>(bus.rtcMs - ms0) + (bus.rtcRemainderMs - rem0);
+			const double expected = ms * SAMPLES_PER_MS;
+			std::string what;
+			if(bus.smpcPending || (bus.readByte(SF) & 1) != 0) what = "the command not over";
+			else if(std::fabs(static_cast<double>(wav) - expected) > SAMPLE_SLACK)
+				what = std::to_string(wav) + " samples in the WAV over " + std::to_string(ms) + " ms, expected " + std::to_string(expected);
+			check((std::string("--audio: the WAV holds every sample made across a ") + name + " (p.9, #256)").c_str(), what);
+			// The key lines' sample is the WAV's index of the next sample (#61, #251)
+			check((std::string("--audio: the SCSP's sample count is the WAV's after a ") + name + " (#256)").c_str(), countGoesOn(*bus.scspEngine, before + wav));
+		}
+		powerOff();
 	}
 
 	std::printf("%d checks, %d failed, %d open\n", checks, failed, open);
