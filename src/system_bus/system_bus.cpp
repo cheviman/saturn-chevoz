@@ -475,7 +475,7 @@ void saturn::SystemBus::smpcEvent()
 // The SMPC ends its command at the first whole SH-2 cycle its time has passed by, as smpcTick did.
 //? A command the slave SH-2 issues is timed from where the master stands (cycleAlive follows the master): the
 //? slave runs its share of the segment after the master's, so the end lands up to a segment late, as an SCU DMA the
-//? slave starts (stepsBlock).
+//? slave starts (stepsBlock). #305
 //ok, 21-12-2026
 void saturn::SystemBus::_smpcPend(double latency, bool irq, bool busyAfter)
 {
