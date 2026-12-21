@@ -300,6 +300,8 @@ void fifo_units_on_the_clock()
         {
             const uint64_t end = cdblock_host_fifo_due(b);
             CHECK(end > cdblock_clock_cycles(b));
+            if (end <= cdblock_clock_cycles(b))
+                break;
             to(b, end - 1);
             CHECK(held(b) == in && count(b) == 7 - std::min<size_t>(in, 5));
             to(b, end);
