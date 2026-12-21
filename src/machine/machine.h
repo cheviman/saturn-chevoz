@@ -2,9 +2,10 @@
  *    Name:         machine.h
  *    Description:  The emulated console as one machine: its chips, the frame loop, the BIOS and the disc loader, shared
  *                  by chevoz_headless and chevoz's window (#88: one loader, not two).
- *    Version:      0.4.24
+ *    Version:      0.4.25
  *    Created:      29-11-2026
- *    Modified:     21-12-2026 (0.4.22: #161, STATE_VERSION 43; 0.4.23: #269, STATE_VERSION 44; 0.4.24: #171, STATE_VERSION 45), 18-12-2026 (#297, STATE_VERSION 42), 17-12-2026 (0.4.20: #280, STATE_VERSION 40; 0.4.21: main's #285 merged, STATE_VERSION 41),
+ *    Modified:     21-12-2026 (0.4.22: #161, STATE_VERSION 43; 0.4.23: #269, STATE_VERSION 44; 0.4.24: #171, STATE_VERSION 45;
+ *                  0.4.25: #308, STATE_VERSION 46), 18-12-2026 (#297, STATE_VERSION 42), 17-12-2026 (0.4.20: #280, STATE_VERSION 40; 0.4.21: main's #285 merged, STATE_VERSION 41),
  *                  16-12-2026 (#285's 39 on main; 0.4.19: #280, STATE_VERSION 39; 0.4.18: cdDriveOde and STATE_VERSION 38, #235, #254),
  *                  12-12-2026 (#195: STATE_VERSION 32; #182, #183: 33 and 34; #244, #245: 35; #246-#248: 36;
  *                  0.4.15: #233, discFileOf; 0.4.16: #164, frameHooks; 0.4.17: #212, 37)
@@ -201,7 +202,8 @@ namespace machine
 	// 43: the manual erase taken at V-Blank-OUT and the field it erases the display bank in (#161).
 	// 44: SETTIME's day of the week kept as it was sent (#269).
 	// 45: an SMPC command's end an event at its own cycle, SmpcPending's at (#171).
-	const uint32_t STATE_VERSION = 45;
+	// 46: the CD block board's DREQ1 unit to come and the word on its way to the FIFO (#308).
+	const uint32_t STATE_VERSION = 46;
 	std::vector<uint8_t> saveState();
 	void loadState(const std::vector<uint8_t>& bytes);
 	// The product number a state was saved with, without loading it ("" when the bytes aren't a state).

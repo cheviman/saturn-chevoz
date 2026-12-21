@@ -118,9 +118,18 @@ from `spec/cdblock` alone. A copy carries only what the native builds and tests.
 - A DREQ's unit takes the bus 5 states after the request (#236): `src/sh7034/sh7034.h` holds the 5 states, the
   least of srg320's captures of DREQ0 to DACK0 on a console (the manual's two, p. 208, are a minimum), and
   `src/board/board.h` puts a sector word's unit that much after its DREQ0; `include/cdblock.h` says so.
-  `tests/emulator/drive.cpp`'s pace test moves by them and fails without them. DREQ1's units still move at the
-  request: the FIFO would run empty before them, and the host side does not wait as AWAIT does (#308). Not offered
-  upstream yet.
+  `tests/emulator/drive.cpp`'s pace test moves by them and fails without them. DREQ1's units take them too since
+  #308 (next entry). Not offered upstream yet.
+
+- DREQ1's units on the clock (#308): with device timing and the clock, `src/board/interface.{h,cpp}` ask a unit
+  `Sh7034::dreq_states` after the transfer FIFO's request and move it as a board event (`src/board/board.cpp`,
+  after DREQ0's word at one cycle), the next unit following on the bus while the request holds; a word toward the
+  host enters the FIFO as its unit ends, and a unit due while one is still on the bus waits for it.
+  `src/sh7034/sh7034.{h,cpp}` add `dreq_ready`; `include/cdblock.h` and `src/api.cpp` add `cdblock_host_fifo_due`,
+  the cycle the FIFO next changes, for a host that waits on AWAIT. The interface's state has the next unit, the
+  end of the one in flight and its word (`tests/emulator/state.cpp`'s offsets move by 18). `tests/emulator/timing.cpp`
+  has "FIFO's DREQ1 units on the clock", which fails without the 5 states. Without the clock the units still move
+  at the request. Not offered upstream yet.
 
 - A sector's units spread over the sector (#237), a test only: `tests/emulator/drive.cpp` has "their cost spread over
   the sector", a loop in the DRAM that loses alike in each of eight windows of a double speed sector, which fails

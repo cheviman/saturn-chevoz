@@ -5,9 +5,9 @@
  *                  the board's place in the native: the host side of its interface chip as the A-bus reaches it,
  *                  its clock on the native's, its drive fed by the disc image (CdReader), its CD-DA out, and its
  *                  part of the save state.
- *    Version:      0.1.0
+ *    Version:      0.1.1
  *    Created:      06-12-2026
- *    Modified:     06-12-2026
+ *    Modified:     21-12-2026 (0.1.1: #308, a data port access waits for the FIFO as AWAIT holds the A-bus)
  *    Author:       Sebastian Toyos
  */
 
@@ -102,6 +102,11 @@ private:
 
 	void fail();
 	void setDisc();
+	// The board run to `cycle` of its clock. False once it has failed.
+	bool runTo(uint64_t cycle);
+	// A data port access held as AWAIT holds the A-bus: the board runs while DREQ1's units are on their way and the
+	// FIFO can't serve the access, empty for a read (write false), full for a write.
+	void awaitFifo(bool write);
 	static int sectorProvider(void* user, uint32_t frameAddress, uint8_t* raw);
 	static int audioSink(void* user, uint32_t frameAddress, const uint8_t* raw, int speed);
 };

@@ -9,7 +9,9 @@
 // Where the chip's own behaviour is unknown the register is plain storage.
 //
 // With device timing the chip requests DMA channel 1 on DREQ1 by the transfer control and the
-// FIFO's level. The FIFO keeps its words by position, as Ymir and Yabause model it, because the
+// FIFO's level. With the clock as well, each request's unit takes the bus Sh7034::dreq_states
+// after it, and a word toward the host enters the FIFO as its unit ends: on a console SDACK1 comes
+// 13 samples at 40 MHz after SDREQ1 (srg320's captures, "Data transfer to the host"). The FIFO keeps its words by position, as Ymir and Yabause model it, because the
 // firmware's startup test of the interface reads its words back after emptying it. Unconfirmed: the
 // chip's documentation is not known.
 #include <array>
@@ -43,8 +45,20 @@ class Interface
     void reset();
     // The chip's part of a board's state.
     void exchange(StateIo &io);
-    // DREQ1 under device timing: channel 1 moves words while the FIFO allows.
+    // DREQ1 under device timing: channel 1 moves words while the FIFO allows. With the clock it
+    // asks for a unit Sh7034::dreq_states from now, which act moves at its cycle.
     void service();
+    // With the clock: the cycle of the chip's next event, a DREQ1 unit or the end of the one whose
+    // word enters the FIFO, 0 for none; the next unit's alone; and the event run at its cycle.
+    uint64_t due() const
+    {
+        return unit_due && (!arrives_at || unit_due < arrives_at) ? unit_due : arrives_at;
+    }
+    uint64_t unit_at() const
+    {
+        return unit_due;
+    }
+    void act();
 
     // SH-1 accesses: offset 0..0x1e, even. lanes selects the bytes written (0xff00, 0x00ff or 0xffff).
     uint16_t read(unsigned offset);
@@ -138,6 +152,13 @@ class Interface
     std::array<uint16_t, fifo_words> storage{};
     size_t read_at = 0, write_at = 0;
     bool servicing = false;
+    // With the clock: the cycle DREQ1's next unit takes the bus, 0 for none, and the word toward
+    // the host of a unit still on the bus, which enters the FIFO at arrives_at, 0 for none.
+    uint64_t unit_due = 0, arrives_at = 0;
+    uint16_t arriving = 0;
+    // DREQ1's level: the transfer enabled, and the FIFO holding a word for the SH-1 or room for one
+    // toward the host, a word on its way counted in.
+    bool requesting() const;
     std::vector<uint8_t> sector;
     size_t sector_taken = 0;
     void lines();

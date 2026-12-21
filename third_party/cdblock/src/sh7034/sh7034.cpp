@@ -1240,14 +1240,19 @@ void Sh7034::dma_unit(unsigned n, unsigned rs, uint16_t *device)
     changed();
 }
 
-bool Sh7034::dreq(unsigned channel, uint16_t &word)
+bool Sh7034::dreq_ready(unsigned channel) const
 {
     if (channel > 1 || !dma_enabled(channel))
         return false;
     const unsigned rs = request_source(dma[channel].chcr);
-    if (!(rs == chcr::RS_DREQ_DUAL || rs == chcr::RS_DREQ_FROM_MEMORY || rs == chcr::RS_DREQ_TO_MEMORY))
+    return rs == chcr::RS_DREQ_DUAL || rs == chcr::RS_DREQ_FROM_MEMORY || rs == chcr::RS_DREQ_TO_MEMORY;
+}
+
+bool Sh7034::dreq(unsigned channel, uint16_t &word)
+{
+    if (!dreq_ready(channel))
         return false;
-    dma_unit(channel, rs, &word);
+    dma_unit(channel, request_source(dma[channel].chcr), &word);
     return true;
 }
 

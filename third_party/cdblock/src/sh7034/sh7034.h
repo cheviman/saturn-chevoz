@@ -132,13 +132,16 @@ class Sh7034
     // The console wins: its least, 5, with the rest of the spread taken as the CPU's bus cycle
     // under way, which the unit waits for (cpu_bus_until). //? Where DACK falls in the unit's
     // cycle (taken as its first state), and how the 5 split into DREQ's sampling and the bus's
-    // arbitration. The board's DREQ0 words take it; DREQ1's units still move at the request
+    // arbitration. The board's DREQ0 words and the interface's DREQ1 requests take it: one DMAC
+    // samples both, and the one capture of SDREQ1 (13 samples) lies inside DREQ0's spread
     // (cheviman/saturn-chevoz#308).
     static constexpr unsigned dreq_states = 5;
     // DMAC (section 9). One transfer unit on channel 0 or 1 at its DREQ input. In single address
     // mode from the device, word is the device's data. To the device, the unit's data is returned
     // in word. False when the channel is not enabled for an external request.
     bool dreq(unsigned channel, uint16_t &word);
+    // Whether channel 0 or 1 is enabled for an external request: a DREQ now would move a unit.
+    bool dreq_ready(unsigned channel) const;
     // The units left on channel 0 or 1 while it is enabled for an external request with its end
     // interrupt enabled, 0 otherwise.
     uint32_t dreq_to_end(unsigned channel) const;
