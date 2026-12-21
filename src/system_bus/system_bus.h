@@ -1,9 +1,9 @@
 /**
  *    Name:         system_bus.h
  *    Description:  Sega Saturn System Bus (memory map, MMIO, SCU, SMPC, CD Block, SCSP, VDP); a line-for-line port of htmlsaturn's bus.js.
- *    Version:      0.1.27
+ *    Version:      0.1.28
  *    Created:      16-11-2026
- *    Modified:     18-12-2026 (0.1.27: #297, vblankOutInterrupt), 17-12-2026 (0.1.25: #280, scuRisePassed; 0.1.26: main's 0.1.24 merged, #285, CD_PEND_LATE_SECTORS and
+ *    Modified:     21-12-2026 (0.1.28: #161, vdp1EraseDisplayManual), 18-12-2026 (0.1.27: #297, vblankOutInterrupt), 17-12-2026 (0.1.25: #280, scuRisePassed; 0.1.26: main's 0.1.24 merged, #285, CD_PEND_LATE_SECTORS and
  *                  pendLateRest), 16-12-2026 (#232: OREG31 by its name; #250: the DSP's DMA waits for the SCU DMA engine; 0.1.20: #142,
  *                  a Play or Seek position's codes by name; 0.1.21: cheviman/saturn-fullset#688, slaveBurstStep; 0.1.22: #272, a DMA run's step
  *                  takes three values; 0.1.23: #204, AIACK as written; #173, Get Hardware Info's answer by name;
@@ -494,7 +494,10 @@ public:
     std::vector<uint8_t> vdp1Regs;
     
     bool vdp1ChangeManual = false;
+    // VBE's erase asked for (the TVMR hook, _buildEraseVBlank): the drawing's start erases the drawing bank.
     bool vdp1EraseManual = false;
+    // FBCR written with FCM 1 and FCT 0, the manual erase (#161): V-Blank-OUT takes it (Vdp1::latchChange).
+    bool vdp1EraseDisplayManual = false;
     bool vdp1PlotRequest = false;
     // The VDP1 draws its list over the system clock (#146): the PTMR write starts it at the write's cycle, and a read
     // of COPR gives where it stands. Without the VDP1 or the system clock (a test's rig) the request waits for plot().

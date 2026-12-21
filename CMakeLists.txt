@@ -474,6 +474,12 @@ add_test(NAME vdp1_draw_time COMMAND test_vdp1_draw_time)
 add_executable(test_vdp1_change_time tests/vdp1/change_time.cpp)
 target_link_libraries(test_vdp1_change_time PRIVATE chevoz_machine)
 add_test(NAME vdp1_change_time COMMAND test_vdp1_change_time)
+
+# The manual erase and change against ST-013-R3 4.2, pp. 38-39 (#161): the erase is the display bank's, in the field
+# after V-Blank-OUT takes it, and the bank drawn keeps what the CPU wrote; the native before #161 is the control.
+add_executable(test_vdp1_manual_erase tests/vdp1/manual_erase.cpp)
+target_link_libraries(test_vdp1_manual_erase PRIVATE chevoz_machine)
+add_test(NAME vdp1_manual_erase COMMAND test_vdp1_manual_erase)
 add_executable(test_vdp1_cram_mode2 tests/vdp1/cram_mode2.cpp)
 target_link_libraries(test_vdp1_cram_mode2 PRIVATE chevoz_core)
 add_test(NAME vdp1_cram_mode2 COMMAND test_vdp1_cram_mode2)
