@@ -5,14 +5,16 @@
  *                  A line-for-line port of htmlsaturn's sh2.js: the comments there carry the
  *                  hardware facts and are kept in sh2.cpp. The user break controller is not in
  *                  sh2.js: it is written from section 6 of the SH7604 hardware manual (#67).
- *    Version:      0.1.19
+ *    Version:      0.1.20
  *    Created:      16-11-2026
- *    Modified:     16-12-2026 (0.1.18: #164, accessHook; 0.1.19: #280, interruptWaiting)
+ *    Modified:     21-12-2026 (0.1.20: #229 and #292, counters); 16-12-2026 (0.1.18: #164, accessHook; 0.1.19: #280,
+ *                  interruptWaiting)
  *    Author:       Sebastian Toyos
  */
 #pragma once
 
 #include "bus.h"
+#include "sh2/sh2_counters.h"
 
 #include <array>
 #include <cstdint>
@@ -82,6 +84,11 @@ public:
 	void writeLong(uint32_t addr, uint32_t value);
 	uint16_t readInstr(uint32_t addr);
 	void invalidateFetch();
+
+	// The headless's counts (#292) and profile (#229): the master's counters at [0], the slave's at [1], null when
+	// nobody counts. Static, as accessHook, so they outlive the new Sh2s a reset or a SYSRES builds. They observe: the
+	// CPU writes them and never reads them (sh2_counters.h).
+	static Sh2Counters* counters[2];
 
 	// --- The instructions, one handler each (sh2-ops.def, defined in sh2-ops.h): execute() and the code the
 	// translator emits (cheviman/saturn-recomp#4) call them, so the two are one model of the CPU ---

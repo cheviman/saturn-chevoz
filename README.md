@@ -138,6 +138,18 @@ without the VRAM reads it needs, one line `<frame> <screen> <read> <drawn|left-o
 short of reads is left out of the frame (`docs/decisions.md` says why); `tests/vdp2/cycles.cpp` checks the rules
 against ST-058-R2's tables. The native emulator only.
 
+`--counts <file>` writes, after every frame, two lines `<frame> <master|slave> <instructions> <cycles> <fetch-misses>
+<uncached-fetches> <idle> <exceptions>` (#292), and `--profile <frame>:<file>` the cycles each SH-2 spent at each PC
+in that frame, one line `<master|slave> <pc> <instructions> <cycles> <fetch-misses> <idle> <exceptions>` (#229); the
+frame is `--frame-hashes`'s number. Both come from one set of counters (`src/sh2/sh2_counters.h` says where each cycle
+goes: an instruction's states, its fetch, its misses and the bus's waits at the instruction they hold, a delay slot at
+its own address, the cycles no instruction runs in as idle); a CPU's cycles at all its PCs add up to its counter's
+(`mc=`/`sc=`) in the frame. `tools/profile_symbols.py <profile> <program.elf> --nm <nm>` sums a profile by the ELF's
+symbols. The counters observe: every frame's `--trace` line and hash is the same with them and without them.
+`ctest`'s `sh2_counts` checks them on loops whose states the SH7604 manual's tables give, a loop one NOP longer as the
+control, and a loop whose fetches miss by construction; saturn-fullset's `sdk/tests/cpu_profile.py` on a disc. The
+native emulator only.
+
 The SCU DSP (cheviman/saturn-fullset#49): `--dump <dir>` also writes its state after the last frame, `scu-dsp.json` (the registers and
 flags), `scu-dsp-program.bin`, `scu-dsp-data.bin` and `scu-dsp.txt`, its program as `satdsp` disassembles it.
 `--scu-dsp-trace <file>` writes a line for each command it executes (`--scu-dsp-trace-max <lines>` of them, 100,000

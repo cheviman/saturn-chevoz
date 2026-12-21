@@ -1,9 +1,10 @@
 /**
  *    Name:         headless.cpp
  *    Description:  Runs the native emulator without a window, frame by frame; a line-for-line port of htmlsaturn's headless.mjs.
- *    Version:      0.15.1
+ *    Version:      0.16.0
  *    Created:      17-11-2026
- *    Modified:     16-12-2026 (0.15.1: #280, scuHeld in the SCU line; 0.15.0: --drive console|ode, and CHEVOZ_DRIVE for
+ *    Modified:     21-12-2026 (0.16.0: --counts, #292, and --profile, #229);
+ *                  16-12-2026 (0.15.1: #280, scuHeld in the SCU line; 0.15.0: --drive console|ode, and CHEVOZ_DRIVE for
  *                  the run that doesn't give it, the MCP's too, #235);
  *                  12-12-2026 (0.14.0: --zones, cheviman/saturn-fullset#693; 0.13.0: --gdb, cheviman/saturn-fullset#688; 0.12.1: #251, the SCSP's hooks go over a SYSRES, and all three are let go at the end; after
  *                  0.12.0's --sci-until, cheviman/saturn-fullset#621)
@@ -30,6 +31,7 @@
 #include "headless/sci_out.h"
 #include "headless/mednafen_debug.h"
 #include "headless/zones_out.h"
+#include "headless/cpu_counts.h"
 #include "headless/vdp2_reads.h"
 #include "headless/disc_folder.h"
 #include "headless/mcp.h"
@@ -169,7 +171,7 @@ int main(int argc, char** argv)
 		}
 		if(argc < 4)
 		{
-			std::cerr << "Usage: " << argv[0] << " <game folder, .cue or .chd> <frames> <bios file> [--trace [dumpFrame]] [--events=F0-F1] [--png <file>] [--input <file.json>] [--dump <dir>] [--audio <file.wav>] [--smem <8 hex digits>] [--smem-file <file>] [--cart none|backup-4m|backup-8m|backup-16m|backup-32m|ram-1m|ram-4m] [--backup <file>] [--cart-backup <file>] [--unformatted] [--full-names] [--sci-out <file> [--sci-until <line>]] [--mednafen-debug <file>] [--zones <file>] [--vdp2-reads <file>] [--scsp-keys <file>] [--frame-hashes <file> [--compose-inline]] [--scu-dsp-trace <file>] [--scu-dsp-trace-max <lines>] [--scu-dsp-break <pc, hex>[:<word, hex>]] [--scu-dsp-from <frame>] [--save-state <frame>:<file>] [--load-state <file>] [--power-on-first <disc>:<frames>] [--cdblock-firmware <file>] [--drive console|ode]" << std::endl;
+			std::cerr << "Usage: " << argv[0] << " <game folder, .cue or .chd> <frames> <bios file> [--trace [dumpFrame]] [--events=F0-F1] [--png <file>] [--input <file.json>] [--dump <dir>] [--audio <file.wav>] [--smem <8 hex digits>] [--smem-file <file>] [--cart none|backup-4m|backup-8m|backup-16m|backup-32m|ram-1m|ram-4m] [--backup <file>] [--cart-backup <file>] [--unformatted] [--full-names] [--sci-out <file> [--sci-until <line>]] [--mednafen-debug <file>] [--zones <file>] [--counts <file>] [--profile <frame>:<file>] [--vdp2-reads <file>] [--scsp-keys <file>] [--frame-hashes <file> [--compose-inline]] [--scu-dsp-trace <file>] [--scu-dsp-trace-max <lines>] [--scu-dsp-break <pc, hex>[:<word, hex>]] [--scu-dsp-from <frame>] [--save-state <frame>:<file>] [--load-state <file>] [--power-on-first <disc>:<frames>] [--cdblock-firmware <file>] [--drive console|ode]" << std::endl;
 			std::cerr << "       " << argv[0] << " --mcp [--bios <file>] [--cart <name>] [--proposals <dir>] [--gh <full path of gh> --gh-repo <owner/name>]: speak the Model Context Protocol over stdio, the debugging contract's calls as its tools; propose_issue writes into --proposals and files with --gh only when both are given (#7)" << std::endl;
 			std::cerr << "       " << argv[0] << " --gdb <port> --bios <file> [--disc <disc, folder or ELF>] [--ip <IP.BIN>] [--address <hex>] [--cart <name>] [--host <IPv4>]: serve gdb's remote protocol on that TCP port (0: the system picks one, said on stderr), on 127.0.0.1 unless --host says otherwise; the SH-2s are threads 1 (master) and 2 (slave); monitor frame, run-to <frame> and hash (cheviman/saturn-fullset#688)" << std::endl;
 			std::cerr << "  --audio: the SCSP's output as a 32-bit float stereo WAV at 44,100 Hz, float so the samples keep the engine's bits (diag/audio-hash.mjs's hash, #21)" << std::endl;
@@ -183,6 +185,8 @@ int main(int argc, char** argv)
 			std::cerr << "  --sci-until: with --sci-out, the run stops at the end of the frame in which either SH-2's SCI first sends that line, ended by \"\\n\" (a \"\\r\" before it ends it too): the same run cut sooner, every character of that frame in the file; <frames> stays the cap, and a line on stderr says which stopped it (cheviman/saturn-fullset#621)" << std::endl;
 			std::cerr << "  --mednafen-debug: every byte the SH-2s write to CS0's 0x02100001 (0x22100001), where libjanus's DBGIO_DEV_MEDNAFEN_DEBUG device puts its text, raw and in order; the program sees the same bus with or without it (#62)" << std::endl;
 			std::cerr << "  --zones: the program's profiling zones (Janus's <sys/profile.h>, built with PROFILE), each one's length in cycles of the SH-2 that ran it, as a Perfetto (Chrome trace JSON) file with V-blank in and the VDP1's drawings on the same timeline; the program sees the same bus with or without it (cheviman/saturn-fullset#693)" << std::endl;
+			std::cerr << "  --counts: every frame, each SH-2's instructions, cycles, instruction cache misses, fetches the cache wasn't asked for, idle cycles and exception handling's cycles, two text lines \"<frame> <master|slave> ...\" (cpu_counts.h has the format); the frame is --frame-hashes's number; the program sees the same bus with or without it (#292)" << std::endl;
+			std::cerr << "  --profile <frame>:<file>: the cycles each SH-2 spent at each PC in that frame (--frame-hashes's number), the fetch, the cache misses and the bus's waits counted at the instruction they hold, one line \"<master|slave> <pc> <instructions> <cycles> <fetch-misses> <idle> <exceptions>\" each; tools/profile_symbols.py sums them by symbol from the ELF; the program sees the same bus with or without it (#229)" << std::endl;
 			std::cerr << "  --vdp2-reads: after every frame, each screen the VDP2's cycle patterns or ZMCTL leave without the VRAM reads it needs, one text line \"<frame> <screen> <read> <drawn|left-out> <detail>\" (ST-058-R2 Tables 3.2-3.4, 5.2 and p. 61; vdp2_reads.h has the format) (#25, #55)" << std::endl;
 			std::cerr << "  --frame-hashes: every frame composed as --png composes it, one text line \"<frame> <FNV-1a 32 of the RGBA, 8 hex digits> <width>x<height>\", the line chevoz --frame-hashes writes from its window (#88)" << std::endl;
 			std::cerr << "  --compose-inline: --frame-hashes composes each frame on the core's own thread instead of the composing thread: the same lines, for measuring the thread (#162)" << std::endl;
@@ -246,6 +250,8 @@ int main(int argc, char** argv)
 		// --cdblock-firmware <file> (#179): the CD block run low level on its SH-1 board, with this 64 KB firmware
 		// image; without it, or with a file that can't be read, the high-level CD block, and the log says which.
 		std::string cdblockFirmwarePath;
+		// --counts <file> (#292) and --profile <frame>:<file> (#229): the SH-2s' counters (cpu_counts.h).
+		std::string countsPath, profileArg;
 		// --drive console|ode (#235, #254): the high-level CD block's drive, the console's own with its measured times
 		// (the default) or an ODE in its place, the drive the native had before 15-12-2026.
 		std::string driveArg = cdDriveOde ? "ode" : "console";
@@ -276,6 +282,8 @@ int main(int argc, char** argv)
 			else if(std::string(argv[i]) == "--power-on-first") powerOnFirstArg = argv[i + 1];
 			else if(std::string(argv[i]) == "--cdblock-firmware") cdblockFirmwarePath = argv[i + 1];
 			else if(std::string(argv[i]) == "--drive") driveArg = argv[i + 1];
+			else if(std::string(argv[i]) == "--counts") countsPath = argv[i + 1];
+			else if(std::string(argv[i]) == "--profile") profileArg = argv[i + 1];
 		}
 		if(driveArg != "console" && driveArg != "ode")
 		{
@@ -367,7 +375,7 @@ int main(int argc, char** argv)
 		// runs it: no hang detection, no wall clock, and stdout keeps only frame.mjs's lines (input, dump, FAIL).
 		const bool frameMode = !pngPath.empty() || !inputPath.empty() || !dumpDir.empty() || !audioPath.empty()
 			|| !backupPath.empty() || !cartBackupPath.empty() || !sciOutPath.empty() || !zonesPath.empty() || !vdp2ReadsPath.empty() || !scspKeysPath.empty() || !frameHashesPath.empty() || !scuDspTracePath.empty()
-			|| !saveStateArg.empty() || !loadStatePath.empty();
+			|| !saveStateArg.empty() || !loadStatePath.empty() || !countsPath.empty() || !profileArg.empty();
 		if(frameMode && maxFrames < 1) { std::cerr << "HEADLESS: <frames> must be a positive integer" << std::endl; return 2; }
 		std::vector<InputStep> inputSteps;
 		if(!inputPath.empty())
@@ -633,6 +641,33 @@ int main(int argc, char** argv)
 			out << "HEADLESS: state loaded at frame " << framesEmulated << std::endl;
 		}
 
+		// The SH-2s' counters (#292, #229). After --load-state, so the profiled frame is checked against the frame the
+		// run starts at; the counters outlive the CPUs a SYSRES builds anew (Sh2::counters).
+		CpuCountsWriter cpuCounts;
+		if(!countsPath.empty() && !cpuCounts.openCounts(countsPath))
+		{
+			std::cerr << "HEADLESS: --counts: can't write " << countsPath << std::endl;
+			delete vdp2; delete vdp1;
+			return 2;
+		}
+		if(!profileArg.empty())
+		{
+			std::string error;
+			if(!cpuCounts.setProfile(profileArg, error))
+			{
+				std::cerr << "HEADLESS: --profile " << error << std::endl;
+				delete vdp2; delete vdp1;
+				return 2;
+			}
+			if(cpuCounts.profileFrame() <= framesEmulated || cpuCounts.profileFrame() > maxFrames)
+			{
+				std::cerr << "HEADLESS: --profile: frame " << cpuCounts.profileFrame() << " is not one this run runs (" << (framesEmulated + 1) << " to " << maxFrames << ")" << std::endl;
+				delete vdp2; delete vdp1;
+				return 2;
+			}
+		}
+		if(cpuCounts.counting()) cpuCounts.attach();
+
 		// --- Run frames, instrumenting the boot and detecting the hang ---
 		bool tvmdSawDisp = false;
 		int64_t cyclesPeak = 0;
@@ -667,12 +702,14 @@ int main(int argc, char** argv)
 			sciOut.setFrame(f);
 			scspKeys.setFrame(f);
 			scuDspDebug.setFrame(f);
+			if(cpuCounts.counting()) cpuCounts.beginFrame(framesEmulated + 1);
 			try { runFrame(); }
 			catch(const M68kCore::FatalError& e) { std::cerr << "DIAG frame " << f << ": FatalError " << e.error << " " << e.message << std::endl; throw; }
 			catch(const M68kCore::Exception23& e) { std::cerr << "DIAG frame " << f << ": Exception23 " << e.num << std::endl; throw; }
 			catch(const std::exception& e) { std::cerr << "DIAG frame " << f << ": " << e.what() << std::endl; throw; }
 			catch(...) { std::cerr << "DIAG frame " << f << ": unknown exception" << std::endl; throw; }
 			if(!sciOutPath.empty()) sciOut.endFrame(*cpu, *cpuSlave);
+			if(cpuCounts.counting()) cpuCounts.endFrame(framesEmulated);
 			if(!zonesPath.empty()) zones.endFrame(f, plan.frameStart, *vdp1);
 			if(!vdp2ReadsPath.empty()) vdp2Reads.endFrame(f, *vdp2);
 			if(traceMode || !audioPath.empty() || !frameHashesPath.empty())
@@ -848,6 +885,11 @@ int main(int argc, char** argv)
 				std::cout << "scu-dsp-break " << pcText << ": " << scuDspDebug.breakHits() << " hits, the first "
 					<< std::min<long>(scuDspDebug.breakHits(), SCU_DSP_BREAK_FILES) << " written" << std::endl;
 			}
+		}
+		if(cpuCounts.counting())
+		{
+			std::string error;
+			if(!cpuCounts.close(error)) { std::cerr << "HEADLESS: " << error << std::endl; delete vdp2; delete vdp1; return 2; }
 		}
 		if(!vdp2ReadsPath.empty() && !vdp2Reads.close()) { std::cerr << "HEADLESS: --vdp2-reads: can't write " << vdp2ReadsPath << std::endl; delete vdp2; delete vdp1; return 2; }
 		if(!scspKeysPath.empty())
