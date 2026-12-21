@@ -4,14 +4,16 @@
  *                  (test_discs.h) and a boot ROM whose program only loops. A state of an earlier frame, once loaded,
  *                  is handed over to the window, and so are the frames after it; a disc started after another hands
  *                  its frames over too; a save asked for as a game closes isn't made by the next game. A file that is
- *                  no disc is refused with the reason (#233).
- *    Version:      0.1.1
+ *                  no disc is refused with the reason (#233). The video viewers' read (#262) is made between two frames,
+ *                  and a run read before every frame ends in the state of one nobody looked at.
+ *    Version:      0.1.2
  *    Created:      29-11-2026
- *    Modified:     10-12-2026
+ *    Modified:     21-12-2026 (0.1.2: the video viewers' read, #262), 10-12-2026
  *    Author:       Sebastian Toyos
  */
 
 #include "app/core_thread.h"
+#include "app/state_slots.h"
 #include "test_discs.h"
 
 #include <chrono>
@@ -129,6 +131,53 @@ int main(int argc, char** argv)
 	core.stepFrame();
 	expect(waitFor([&core, saved] { return core.frameCount() == saved + 1; }), "a frame runs from the state");
 	expect(core.takeFrame(shown) && shown.number == saved + 1, "and it is handed over, though a later one was before");
+
+	// The video viewers' read (#262), between two frames of the paused run: made at the frame the run stands at, and a
+	// run read before every frame ends in the state, byte for byte, of one nobody looked at. Control: a frame more is
+	// told apart by the same comparison.
+	{
+		const int64_t at = core.frameCount();
+		core.requestVideo();
+		VideoView view;
+		expect(waitFor([&] { return core.takeVideo(view); }), "the video viewers' read is handed over");
+		expect(view.error.empty() && view.frame == at,
+			"it is read at the paused frame (" + std::to_string(view.frame) + " of " + std::to_string(at) + ") " + view.error);
+		expect(!view.list.ended.empty() && view.dots.size() == view.list.tables.size(), "the list is walked, each table with its dots");
+		expect(view.vdp2.cycles.timings == 4 || view.vdp2.cycles.timings == 8, "the cycle patterns are read");
+		expect(!core.takeVideo(view), "a read is taken once");
+
+		// The state `count` frames past the slot's, read by the viewers before every frame or not; empty when a step
+		// failed.
+		const auto runFrom = [&](bool look, const std::string& path, int count) -> std::vector<uint8_t>
+		{
+			core.loadState(slot);
+			if(!(waitFor([&] { return core.takeStateResult(ok, message); }) && ok)) return {};
+			for(int i = 0; i < count; i++)
+			{
+				if(look)
+				{
+					core.requestVideo();
+					VideoView seen;
+					if(!waitFor([&] { return core.takeVideo(seen); }) || !seen.error.empty()) return {};
+				}
+				const int64_t before = core.frameCount();
+				core.stepFrame();
+				if(!waitFor([&core, before] { return core.frameCount() == before + 1; })) return {};
+			}
+			core.saveState(path, 2);
+			if(!(waitFor([&] { return core.takeStateResult(ok, message); }) && ok)) return {};
+			std::vector<uint8_t> state;
+			std::string readError;
+			if(!readStateSlotState(path, state, readError)) return {};
+			return state;
+		};
+		const std::vector<uint8_t> plain = runFrom(false, (folder / "plain.state").string(), STEPS);
+		const std::vector<uint8_t> looked = runFrom(true, (folder / "looked.state").string(), STEPS);
+		const std::vector<uint8_t> further = runFrom(false, (folder / "further.state").string(), STEPS + 1);
+		expect(!plain.empty() && plain == looked,
+			"a run read by the video viewers before every frame ends in the state of one nobody looked at");
+		expect(!further.empty() && further != plain, "control: a frame more is told apart");
+	}
 
 	// A save asked for as the game closes: the thread has ended, so nobody makes it; the next game must not either.
 	core.stop();
