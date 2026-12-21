@@ -673,7 +673,7 @@ int main(int argc, char** argv)
 			catch(const std::exception& e) { std::cerr << "DIAG frame " << f << ": " << e.what() << std::endl; throw; }
 			catch(...) { std::cerr << "DIAG frame " << f << ": unknown exception" << std::endl; throw; }
 			if(!sciOutPath.empty()) sciOut.endFrame(*cpu, *cpuSlave);
-			if(!zonesPath.empty()) zones.endFrame(f, plan.frameStart, plan.cycle, *cpu, *cpuSlave, *vdp1);
+			if(!zonesPath.empty()) zones.endFrame(f, plan.frameStart, *vdp1);
 			if(!vdp2ReadsPath.empty()) vdp2Reads.endFrame(f, *vdp2);
 			if(traceMode || !audioPath.empty() || !frameHashesPath.empty())
 			{

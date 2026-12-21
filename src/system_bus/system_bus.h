@@ -1,9 +1,9 @@
 /**
  *    Name:         system_bus.h
  *    Description:  Sega Saturn System Bus (memory map, MMIO, SCU, SMPC, CD Block, SCSP, VDP); a line-for-line port of htmlsaturn's bus.js.
- *    Version:      0.1.29
+ *    Version:      0.1.30
  *    Created:      16-11-2026
- *    Modified:     21-12-2026 (0.1.28: #273, HCOUNT_SYNC_AT and _hCounterOfDot; 0.1.29: #161, vdp1EraseDisplayManual), 18-12-2026 (0.1.27: #297, vblankOutInterrupt), 17-12-2026 (0.1.25: #280, scuRisePassed; 0.1.26: main's 0.1.24 merged, #285, CD_PEND_LATE_SECTORS and
+ *    Modified:     21-12-2026 (0.1.28: #273, HCOUNT_SYNC_AT and _hCounterOfDot; 0.1.29: #161, vdp1EraseDisplayManual; 0.1.30: #267, doorbellBurstCycles' comment: the burst's cycles are the slave's time), 18-12-2026 (0.1.27: #297, vblankOutInterrupt), 17-12-2026 (0.1.25: #280, scuRisePassed; 0.1.26: main's 0.1.24 merged, #285, CD_PEND_LATE_SECTORS and
  *                  pendLateRest), 16-12-2026 (#232: OREG31 by its name; #250: the DSP's DMA waits for the SCU DMA engine; 0.1.20: #142,
  *                  a Play or Seek position's codes by name; 0.1.21: cheviman/saturn-fullset#688, slaveBurstStep; 0.1.22: #272, a DMA run's step
  *                  takes three values; 0.1.23: #204, AIACK as written; #173, Get Hardware Info's answer by name;
@@ -510,7 +510,8 @@ public:
     void connectVdp1(Vdp1* v) { this->vdp1 = v; }
     bool _doorbellInBurst = false;
     // The SH-2 cycles the doorbell's bursts have run the slave for since the frame began (#122). The burst
-    // runs it beside its own time, so a program that rings without end (a crashed CPU whose stack walks the
+    // runs it ahead of the master, inside the master's write (its cycles come off its own part of the segments
+    // after: stepsBlock, #267), so a program that rings without end (a crashed CPU whose stack walks the
     // doorbell's addresses: 16 million instructions of the slave a frame, 3.4 s a frame) got a slave with no
     // clock: past a frame's worth of cycles the doorbell only raises the capture. A frame's own, so no state.
     int64_t doorbellBurstCycles = 0;

@@ -1,8 +1,8 @@
 # Name:         CMakeLists.txt
 # Description:  The native debugging emulator: the core as a library, its tests, and the CD block's SH-1 board (#178).
-# Version:      0.8.9
+# Version:      0.8.10
 # Created:      16-11-2026
-# Modified:     21-12-2026 (0.8.9: builds with no saturn-fullset beside it, its files copied in third_party/saturn-fullset
+# Modified:     21-12-2026 (0.8.10: #267, machine_slave_clock; 0.8.9: builds with no saturn-fullset beside it, its files copied in third_party/saturn-fullset
 #               and checked by fullset_copies; the stamp's paths from chevoz's root, #300),
 #               18-12-2026 (0.8.8: the patches go on copies in the build folder, the submodules stay clean, #294; 0.8.7: SDL's patch guards a lost device's uniform buffers, and Dear ImGui's patch, #293;
 #               0.8.6: SDL's patch applied at configure, cmake/patches.cmake, #293),
@@ -834,6 +834,10 @@ add_test(NAME machine_scsp_sample_grain COMMAND test_machine_scsp_sample_grain)
 add_executable(test_machine_exception_storm tests/machine/exception_storm.cpp)
 target_link_libraries(test_machine_exception_storm PRIVATE chevoz_machine)
 add_test(NAME machine_exception_storm COMMAND test_machine_exception_storm ${CMAKE_CURRENT_BINARY_DIR}/exception_storm.log)
+# The slave's clock against the system clock across the doorbell's bursts (#267).
+add_executable(test_machine_slave_clock tests/machine/slave_clock.cpp)
+target_link_libraries(test_machine_slave_clock PRIVATE chevoz_machine)
+add_test(NAME machine_slave_clock COMMAND test_machine_slave_clock)
 # The player's settings file (#91): written, read back after a restart, a game's value over the global one.
 add_executable(test_app_settings tests/app/settings.cpp src/app/settings.cpp)
 target_include_directories(test_app_settings PRIVATE src)

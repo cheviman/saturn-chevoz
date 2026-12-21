@@ -3,9 +3,9 @@
  *    Description:  chevoz_headless --zones <file> (cheviman/saturn-fullset#693): the program's profiling zones (Janus's <sys/profile.h>),
  *                  each one's start and end cycle on the SH-2 that ran it, written as a Perfetto (Chrome trace JSON)
  *                  file with V-blank-in and the VDP1's drawings on the same timeline.
- *    Version:      0.1.0
+ *    Version:      0.1.1
  *    Created:      12-12-2026
- *    Modified:     12-12-2026
+ *    Modified:     21-12-2026 (0.1.1: #267, events placed by cycles + busClock, the per-frame anchors gone), 12-12-2026
  *    Author:       Sebastian Toyos
  */
 #pragma once
@@ -43,13 +43,12 @@ inline constexpr size_t ZONES_NAME_MAX = 64;
 //   --trace prints as mc= and sc=). The cycles are the figure: the microseconds are them at the clock in force
 //   (SystemBus::clockHz) when the zone began;
 // - "ts" is on the system clock (Scheduler::cycle), the one both SH-2s, the VBLANK-IN and the VDP1 share, so the two
-//   CPUs are side by side. A CPU's event is placed by its own counter from the last frame's end, where both stand on
-//   the system clock (Scheduler::cycle and Sh2::cycles after runFrame): within a frame a zone is where its CPU's
-//   cycles put it, so "dur" is its own cycles, and Perfetto's nesting holds. Placed by cycles plus Sh2::busClock
-//   instead, the slave's zones overlapped each other: its counter ran about 800 cycles a frame ahead of that sum on
-//   the sample (12-12-2026), the master's not. Each thread's positions only go forward: one a frame's new anchor
-//   would put before the thread's last event goes at that event, and its zone's "dur" is then shorter than its
-//   cycles (args keep the cycles);
+//   CPUs are side by side. A CPU's event is placed where that CPU stands on it: its cycles plus Sh2::busClock, which
+//   moves with its counter (#267), so "dur" is its own cycles and Perfetto's nesting holds. Until #267 the doorbell's
+//   burst ran the slave beside its time and its busClock went back by the burst at the next segment, so its zones
+//   overlapped, and each CPU was placed from its counter at the last frame's end instead. Each thread's positions
+//   only go forward: a SYSRES starts the clock again from 0, and an event it would put before the thread's last
+//   goes at that event (its zone's "dur" is then shorter than its cycles; args keep the cycles);
 // - each VBLANK-IN is an instant event ("ph":"i", "s":"p") named "V-blank in", with its frame in "args";
 // - each VDP1 drawing seen with its end is a complete event named "VDP1 draw" on thread 3.
 // A zone still open at the end of the run is a begin event ("ph":"B"), which Perfetto shows as not ended. An end
@@ -61,10 +60,9 @@ public:
 	// Connects the tap: Sh2::accessHook, for both CPUs (it is one, and outlives a SYSRES's new Sh2s). Nothing else of
 	// the debugging core may hold the hook in the same run: the headless doesn't run a debug::Session.
 	void attach(SystemBus& bus, Sh2& master, Sh2& slave);
-	// After each frame: that frame's VBLANK-IN (Scheduler::frameStart, where runFrame starts it), the VDP1's last
-	// drawing, if it has ended since the last call, and both CPUs' anchors at the frame's end (frameEnd,
-	// Scheduler::cycle then). The CPUs are passed each time: a SYSRES builds them anew.
-	void endFrame(int frame, int64_t frameStart, int64_t frameEnd, const Sh2& master, const Sh2& slave, const Vdp1& vdp1);
+	// After each frame: that frame's VBLANK-IN (Scheduler::frameStart, where runFrame starts it) and the VDP1's last
+	// drawing, if it has ended since the last call.
+	void endFrame(int frame, int64_t frameStart, const Vdp1& vdp1);
 	// Disconnects the tap, writes the file and closes it.
 	bool close();
 	uint64_t zones() const { return _zones; }
@@ -78,8 +76,7 @@ private:
 		int64_t clock;    // its place on the system clock (_place)
 		uint32_t hz;
 	};
-	// Where a CPU's counter at `cycle` stands on the system clock: from its anchor, and never before the thread's last
-	// event.
+	// Where the CPU stands on the system clock (cycles + busClock), never before the thread's last event.
 	int64_t _place(int which, const Sh2& c);
 	static void _hook(Sh2& c, uint32_t addr, uint32_t size, bool write, uint32_t value);
 	void _access(Sh2& c, uint32_t addr, uint32_t value);
@@ -90,9 +87,6 @@ private:
 	std::ofstream _file;
 	SystemBus* _bus = nullptr;
 	std::vector<Open> _open[2];   // master, slave: the zones open, innermost last
-	bool _anchored[2] = { false, false };
-	int64_t _anchorClock[2] = { 0, 0 };
-	int64_t _anchorCycles[2] = { 0, 0 };
 	int64_t _last[2] = { INT64_MIN, INT64_MIN };   // each thread's last placed event
 	std::map<uint32_t, std::string> _names;
 	std::vector<std::string> _events;

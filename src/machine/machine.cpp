@@ -1,10 +1,10 @@
 /**
  *    Name:         machine.cpp
  *    Description:  The emulated console as one machine (machine.h), moved out of headless.cpp as it was (#88).
- *    Version:      0.4.18
+ *    Version:      0.4.19
  *    Created:      29-11-2026
  *    Modified:     21-12-2026 (0.4.17: #256, a SYSRES hands the SCSP's samples not yet drained to the new engine;
- *                  0.4.18: #266, a state loaded where it is, uncopied, and saved into a stream reserved once),
+ *                  0.4.18: #266, a state loaded where it is, uncopied, and saved into a stream reserved once; 0.4.19: #267, the doorbell burst's cycles come off the slave's part of the segment),
  *                  18-12-2026 (0.4.16: #297, V-Blank-OUT's interrupt before its line 0), 13-12-2026 (#232: a SYSRES keeps OREG31, its code, for the boot ROM it starts; #251: and the SCSP's and SCU DSP's hooks;
  *                  0.4.12: #233, a path that is neither a disc nor a folder is refused, not taken as its folder;
  *                  0.4.13: #164, the debugging core's frame hooks; 0.4.14: cheviman/saturn-fullset#688, the doorbell burst's slave steps
@@ -155,6 +155,9 @@ namespace machine
 		//? A dry jump (runDry) charges no bus time: a CPU spinning on a cache-through flag takes the bus from the
 		//? other on the console, and not here.
 		const bool slaveRuns = bus.smpcSlaveOn && cpuSlave;
+		// The slave's counter as the master's part starts: what it has grown by when the slave's part starts, the
+		// doorbell's burst ran (#267).
+		const int64_t slaveBefore = cpuSlave ? cpuSlave->cycles : 0;
 		// The beam's clock (#76): the segment starts at plan.cycle, and each CPU stands past it by what it already ran.
 		cpu->busSegmentBegin(slaveRuns ? cpuSlave.get() : nullptr, plan.cycle + masterAhead);
 		while(spentM < n - masterAhead && !cpu->halted)
@@ -193,6 +196,14 @@ namespace machine
 		cpu->busSegmentEnd();
 		if(slaveRuns)
 		{
+			// The doorbell's burst (system_bus.cpp, cheviman/saturn-fullset#688) ran the slave inside the master's write,
+			// from where the slave stood: those cycles are its own time, gone by as they were for the master, and its
+			// part of the segment is that much shorter (#267). Counted beside its time instead, the slave ran each
+			// frame the clock's cycles plus the burst's (7,529-8,400 more in a frame of mic3d_dual's with a burst),
+			// and the next busSegmentBegin put its busClock back by as much, so its cycles + busClock went backwards
+			// inside a frame: --zones' slave slices overlapped. Not below 0: a SSHON's reset of the slave in the
+			// master's part (Sh2::reset, cycles 0) is no burst.
+			slaveAhead += std::max<int64_t>(0, cpuSlave->cycles - slaveBefore);
 			cpuSlave->busSegmentBegin(cpu.get(), plan.cycle + slaveAhead);
 			const int64_t targetS = n - slaveAhead;
 			int64_t spentS = 0;
