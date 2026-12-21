@@ -1,9 +1,10 @@
 /**
  *    Name:         vdp2.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.15
+ *    Version:      0.1.16
  *    Created:      17-11-2026
- *    Modified:     10-12-2026 (#259 asks whether the console's OR is per cell)
+ *    Modified:     21-12-2026 (0.1.16: #262, patternName split out of _pixelOfName; the back and line screens' table
+ *                  addresses kept), 10-12-2026 (#259 asks whether the console's OR is per cell)
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -2088,12 +2089,15 @@ void Vdp2::_checkCycles(Vdp2Config& cfg)
 			for(int s = CYC_NBG0 + 1; s < CYC_NBGS; s++) takeOff(s, by);
 	}
 
-	// the screens left out of the frame
-	cfg.layers.erase(std::remove_if(cfg.layers.begin(), cfg.layers.end(), [&cfg](const LayerConfig& l) {
+	// the screens left out of the frame, kept apart for the debugging core's viewers (#262)
+	const auto isLeftOut = [&cfg](const LayerConfig& l) {
 		for(const CycleFault& f : cfg.cycleFaults)
 			if(!f.drawn && f.screen == l.name) return true;
 		return false;
-	}), cfg.layers.end());
+	};
+	for(const LayerConfig& l : cfg.layers)
+		if(isLeftOut(l)) cfg.leftOut.push_back(l);
+	cfg.layers.erase(std::remove_if(cfg.layers.begin(), cfg.layers.end(), isLeftOut), cfg.layers.end());
 }
 
 Vdp2::BackScreen Vdp2::_readBackScreen(int colorMode, bool vramBig)
@@ -2116,6 +2120,7 @@ Vdp2::BackScreen Vdp2::_readBackScreen(int colorMode, bool vramBig)
 		std::vector<std::array<int, 3>> lines;
 		for(int j = 0; j < this->height; j++) lines.push_back(conv(this->_vw(addr + j * 2)));
 		BackScreen bs;
+		bs.address = addr;
 		bs.color = lines[0];
 		bs.lines = lines;
 		bs.alpha = this->_alphaOfRatio(0, (this->_r(0x10E) >> 8) & 0x1F); // CCRLB BKCCRT
@@ -2123,6 +2128,7 @@ Vdp2::BackScreen Vdp2::_readBackScreen(int colorMode, bool vramBig)
 		return bs;
 	}
 	BackScreen bs;
+	bs.address = addr;
 	bs.color = conv(this->_vw(addr));
 	bs.lines = {}; // null in JS
 	bs.alpha = this->_alphaOfRatio(0, (this->_r(0x10E) >> 8) & 0x1F);   // CCRLB BKCCRT
@@ -2176,6 +2182,7 @@ Vdp2::LineScreen Vdp2::_readLineScreen(int colorMode, bool vramBig)
 			lines.push_back(this->colorFromCram(cram.back(), colorMode));
 		}
 		LineScreen ls;
+		ls.address = addr;
 		ls.color = lines[0];
 		ls.lines = lines;
 		ls.alpha = alpha;
@@ -2185,6 +2192,7 @@ Vdp2::LineScreen Vdp2::_readLineScreen(int colorMode, bool vramBig)
 		return ls;
 	}
 	LineScreen ls;
+	ls.address = addr;
 	ls.color = this->colorFromCram(this->_vw(addr) & mask, colorMode);
 	ls.lines = {}; // null in JS
 	ls.alpha = alpha;
@@ -3163,19 +3171,18 @@ std::array<int, 3> Vdp2::_pixelTile(const LayerConfig& layer, int x, int y, cons
 	return this->_pixelOfName(layer, false, this->_vw(addr), 0, lx, ly);
 }
 
-// The pixel of a pattern name: t1 (and t2 for 2-word ones) at (lx, ly) of its plane. Split out of
-// _pixelTile so screen-over 1 decodes OVPNRA/OVPNRB the same way, as a 1-word name (#26).
-std::array<int, 3> Vdp2::_pixelOfName(const LayerConfig& layer, bool twoWords, int t1, int t2, int lx, int ly)
+// Vdp2PatternAddr: the pattern name decoded (#262: split out of _pixelOfName, unchanged).
+Vdp2::PatternName Vdp2::patternName(const LayerConfig& layer, bool twoWords, int t1, int t2) const
 {
-	// --- Vdp2PatternAddr: decode the pattern-name ---
+	PatternName name;
 	int32_t charaddr, paladdr, flip;
 	if(twoWords)
 	{
 		charaddr = t2 & 0x7FFF;
 		flip = (t1 >> 14) & 0x3;
 		// the special function bits, PR and CC (Figure 4.7, p.69; #97)
-		this->_pix.specPr = (t1 & VDP2_PN2_SPR) != 0;
-		this->_pix.specCc = (t1 & VDP2_PN2_SCC) != 0;
+		name.specPr = (t1 & VDP2_PN2_SPR) != 0;
+		name.specCc = (t1 & VDP2_PN2_SCC) != 0;
 		paladdr = (layer.colornumber == 0) ? ((t1 & 0x7F) << 4) : ((t1 & 0x70) << 4);
 	}
 	else
@@ -3183,8 +3190,8 @@ std::array<int, 3> Vdp2::_pixelOfName(const LayerConfig& layer, bool twoWords, i
 		const int t = t1;
 		const int sup = layer.supplementdata;
 		// a 1-word name's special function bits are PNCN's supplement, N0SPR and N0SCC (p.77; #97)
-		this->_pix.specPr = (sup & VDP2_PNCN_SPR) != 0;
-		this->_pix.specCc = (sup & VDP2_PNCN_SCC) != 0;
+		name.specPr = (sup & VDP2_PNCN_SPR) != 0;
+		name.specCc = (sup & VDP2_PNCN_SCC) != 0;
 		if(layer.colornumber == 0)
 			paladdr = ((t & 0xF000) >> 8) | ((sup & 0xE0) << 3);
 		else
@@ -3210,6 +3217,21 @@ std::array<int, 3> Vdp2::_pixelOfName(const LayerConfig& layer, bool twoWords, i
 
 	if(!layer.vramBig) charaddr &= 0x3FFF;
 	charaddr *= 0x20;
+
+	name.character = static_cast<uint32_t>(charaddr);
+	name.palette = paladdr;
+	name.flip = flip;
+	return name;
+}
+
+// The pixel of a pattern name: t1 (and t2 for 2-word ones) at (lx, ly) of its plane. Split out of
+// _pixelTile so screen-over 1 decodes OVPNRA/OVPNRB the same way, as a 1-word name (#26).
+std::array<int, 3> Vdp2::_pixelOfName(const LayerConfig& layer, bool twoWords, int t1, int t2, int lx, int ly)
+{
+	const PatternName name = this->patternName(layer, twoWords, t1, t2);
+	this->_pix.specPr = name.specPr;
+	this->_pix.specCc = name.specCc;
+	const int flip = name.flip;
 
 	// --- pixel within the cell (with flip) ---
 	int px, py;
@@ -3250,7 +3272,7 @@ std::array<int, 3> Vdp2::_pixelOfName(const LayerConfig& layer, bool twoWords, i
 
 	// vdp2.js:1915. It used to return only the addresses and the flip, and its callers redid the
 	// pixel as 8x8 (x & 7): 16x16 cells read the wrong sub-cell (#11)
-	return this->_fetchPixelCell(layer, static_cast<uint32_t>(charaddr), px, py, static_cast<uint32_t>(paladdr), 8);
+	return this->_fetchPixelCell(layer, name.character, px, py, static_cast<uint32_t>(name.palette), 8);
 }
 // ==== chunk vdp2_07 ====
 std::array<int, 3> Vdp2::_fetchPixelCell(const LayerConfig& layer, uint32_t charaddr, int x, int y, uint32_t paladdr, int cellw)

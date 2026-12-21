@@ -1,9 +1,10 @@
 /**
  *    Name:         vdp2.h
  *    Description:  Sega Saturn VDP2 background/layer processor and final video composition; a line-for-line port of htmlsaturn's vdp2.js.
- *    Version:      0.1.11
+ *    Version:      0.1.12
  *    Created:      16-11-2026
- *    Modified:     04-12-2026 (#117: the sprite layer as one of the images)
+ *    Modified:     21-12-2026 (0.1.12: #262, patternName out of _pixelOfName, and the back and line screens' table
+ *                  addresses, for the video viewers), 04-12-2026 (#117: the sprite layer as one of the images)
  *    Author:       Sebastian Toyos
  */
 
@@ -369,6 +370,7 @@ public:
     };
 
     struct BackScreen {
+        uint32_t address{};                     // #262: its table in VRAM (BKTAU, BKTAL), one entry or one a line
         std::array<int, 3> color{};             // without the color offset: render() adds the top image's (#27)
         std::vector<std::array<int, 3>> lines;
         uint8_t alpha{};
@@ -376,6 +378,7 @@ public:
     };
 
     struct LineScreen {
+        uint32_t address{};                     // #262: its table in VRAM (LCTAU, LCTAL)
         std::array<int, 3> color{};
         std::vector<std::array<int, 3>> lines;
         uint8_t alpha{};
@@ -412,6 +415,7 @@ public:
         std::vector<LayerConfig> layers;
         PatternsCycle patternsCycle;
         std::vector<CycleFault> cycleFaults;   // #25: empty when every screen has its reads
+        std::vector<LayerConfig> leftOut;      // #262: the screens cycleFaults leave out, for the debugging core's viewers
         bool displayOff{};                     // #86: TVMD DISP at 0, the frame is the blanking's colour
     };
 
@@ -616,6 +620,17 @@ public:
     // the pixel of a pattern name at (lx, ly) of its plane: the decode half of _pixelTile, shared
     // with screen-over 1, whose OVPNR pattern name is always a 1-word one (#26)
     std::array<int, 3> _pixelOfName(const LayerConfig& layer, bool twoWords, int t1, int t2, int lx, int ly);
+    // #262: a pattern name decoded (Vdp2PatternAddr): its character's VRAM byte address, its palette's colour RAM
+    // address, the flip and the special function bits (Figures 4.7 and 4.8, p. 69 on). _pixelOfName draws with it and
+    // the debugging core's VRAM map (debug/video.cpp) reads it, so both take the one decoding.
+    struct PatternName {
+        uint32_t character{};
+        int palette{};
+        int flip{};
+        bool specPr{};
+        bool specCc{};
+    };
+    PatternName patternName(const LayerConfig& layer, bool twoWords, int t1, int t2) const;
     // the pixel's colour, as the JS: the pixel inside the cell is worked out here, 16x16 sub-cells included (#11)
     std::array<int, 3> _pixelTile(const LayerConfig& layer, int x, int y, const std::vector<uint32_t>& planetbl);
     std::array<int, 3> _fetchPixelCell(const LayerConfig& layer, uint32_t charaddr, int x, int y, uint32_t paladdr, int cellw);
