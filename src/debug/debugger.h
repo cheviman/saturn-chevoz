@@ -9,9 +9,10 @@
  *                  #6: frame hashes and the step back, a frame or an instruction, from states kept every few frames.
  *                  #291: what load put in the machine, for an ELF's symbols to be checked against.
  *                  #265: back to the last write of an address.
- *    Version:      0.3.2
+ *    Version:      0.3.3
  *    Created:      04-12-2026
- *    Modified:     21-12-2026 (0.3.1: #291, the BIOS and the program loaded; 0.3.2: #265, runBackToWrite), 12-12-2026
+ *    Modified:     21-12-2026 (0.3.1: #291, the BIOS and the program loaded; 0.3.2: #265, runBackToWrite; 0.3.3: #303, a disc's
+ *                  1st-read program), 12-12-2026
  *    Author:       Sebastian Toyos
  */
 #pragma once
@@ -254,9 +255,10 @@ namespace debug
 		bool loaded() const { return loaded_; }
 		bool paused() const { return paused_; }
 		// What the last load put in the machine (#291), what an ELF's symbols are checked against (debug/symbols.h):
-		// the BIOS's bytes, and the program with its file when `disc` was one (nullptr and "" when it wasn't).
+		// the BIOS's bytes, and the program with its file when `disc` was one (nullptr and "" when it wasn't). A disc's
+		// own program (#303) is its 1st-read file at the IP.BIN's 1st read address, with no file: an ELF is named to it.
 		const std::vector<uint8_t>& loadedBios() const { return loadedBios_; }
-		const Program* loadedProgram() const { return loadedProgramFile_.empty() ? nullptr : &loadedProgram_; }
+		const Program* loadedProgram() const { return loadedProgramFile_.empty() && !hasFirstRead_ ? nullptr : &loadedProgram_; }
 		const std::string& loadedProgramFile() const { return loadedProgramFile_; }
 		// Frames run since the power-on: inside a frame, the one running.
 		int64_t frame() const;
@@ -397,6 +399,7 @@ namespace debug
 		std::vector<uint8_t> loadedBios_;
 		Program loadedProgram_;
 		std::string loadedProgramFile_;     // UTF-8, as load's `disc` gave it; "" without a program
+		bool hasFirstRead_ = false;         // loadedProgram_ is a disc's 1st-read file (#303)
 	};
 }
 }

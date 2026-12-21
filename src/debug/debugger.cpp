@@ -1,10 +1,11 @@
 /**
  *    Name:         debugger.cpp
  *    Description:  The debugging core of debug/debugger.h (#7) over the machine of machine/machine.h.
- *    Version:      0.3.2
+ *    Version:      0.3.3
  *    Created:      04-12-2026
  *    Modified:     21-12-2026 (0.3.1: #291, load keeps the BIOS and the program it put in; 0.3.2: #265, runBackToWrite: the
- *                  frame's hooks counted, a seek to one of them and the SH-2s' writes recorded in a replay), 12-12-2026 (#233: a disc's file by the loader's own list, discFileOf; 0.2.0: #164, steps, breakpoints,
+ *                  frame's hooks counted, a seek to one of them and the SH-2s' writes recorded in a replay; 0.3.3: #303, a disc's
+ *                  1st-read program kept at load), 12-12-2026 (#233: a disc's file by the loader's own list, discFileOf; 0.2.0: #164, steps, breakpoints,
  *                  watchpoints, every processor's registers, input and save states, the frames on a thread of their own;
  *                  0.3.0: #6, frame hashes, the history of states and the step back by a run from the nearest one)
  *    Author:       Sebastian Toyos
@@ -194,6 +195,25 @@ namespace debug
 			constexpr char ID[] = "SEGA SEGASATURN ";
 			constexpr size_t ID_BYTES = sizeof ID - 1, RAW_SECTOR_USER_AT = 16;
 			return std::memcmp(head, ID, ID_BYTES) == 0 || std::memcmp(head + RAW_SECTOR_USER_AT, ID, ID_BYTES) == 0;
+		}
+
+		// #303: what the BIOS puts in the machine from a disc, for an ELF's symbols to be checked against: the 1st-read
+		// file at the IP.BIN's 1st read address (its F0H). The file is the root's first record, which is the first by name
+		// (ECMA-119 9.3 keeps a directory's records in their identifiers' order), the one writeProgramFolder replaces as a
+		// program's. False, with nothing to check against, when the disc has no Saturn header or its root no file.
+		//? The 1st read size (F4H) is not looked at: the whole file is taken, as a program's disc puts it whole.
+		bool firstReadOf(CdReader& disc, Program& program)
+		{
+			const CdReader::HeaderGame* header = disc.info();
+			if(!header) return false;
+			for(const CdReader::DirRecord& record : disc.listFiles("/"))
+			{
+				if(record.isDirectory) return false;
+				program.address = header->firstProgAddr;
+				program.image = disc.readFile(record.lba, record.size);
+				return true;
+			}
+			return false;
 		}
 
 		// Whether `disc` is a program to be put on a disc (an ELF, or a binary with its address), and the program if so.
@@ -1040,6 +1060,7 @@ namespace debug
 		loadedBios_.clear();
 		loadedProgram_ = Program();
 		loadedProgramFile_.clear();
+		hasFirstRead_ = false;
 		cartOverride = cartType;
 		// A program's disc is built before the machine is powered, so a file that is refused leaves nothing half done.
 		const std::filesystem::path given = std::filesystem::u8path(options.disc);
@@ -1069,6 +1090,13 @@ namespace debug
 			catch(const std::exception& e) { throw DebugError("disc " + options.disc + ": " + e.what()); }
 			const auto* info = reader->info();
 			if(info) { disc_.title = info->title; disc_.product = info->productNumber; }
+			// #303: a disc's own program, read before the first frame as the loader's checks read it.
+			if(!isProgram)
+			{
+				try { hasFirstRead_ = firstReadOf(*reader, loadedProgram_); }
+				catch(const std::exception&) { hasFirstRead_ = false; }
+				if(!hasFirstRead_) loadedProgram_ = Program();
+			}
 		}
 		if(cart) disc_.cartridge = cart->name;
 		// As the headless: each CPU keeps its last PCs.
