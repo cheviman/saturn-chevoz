@@ -1,9 +1,9 @@
 /**
  *    Name:         machine.cpp
  *    Description:  The emulated console as one machine (machine.h), moved out of headless.cpp as it was (#88).
- *    Version:      0.4.16
+ *    Version:      0.4.17
  *    Created:      29-11-2026
- *    Modified:     18-12-2026 (0.4.16: #297, V-Blank-OUT's interrupt before its line 0), 13-12-2026 (#232: a SYSRES keeps OREG31, its code, for the boot ROM it starts; #251: and the SCSP's and SCU DSP's hooks;
+ *    Modified:     21-12-2026 (0.4.17: #269, a SYSRES keeps SETTIME's day of the week), 18-12-2026 (0.4.16: #297, V-Blank-OUT's interrupt before its line 0), 13-12-2026 (#232: a SYSRES keeps OREG31, its code, for the boot ROM it starts; #251: and the SCSP's and SCU DSP's hooks;
  *                  0.4.12: #233, a path that is neither a disc nor a folder is refused, not taken as its folder;
  *                  0.4.13: #164, the debugging core's frame hooks; 0.4.14: cheviman/saturn-fullset#688, the doorbell burst's slave steps
  *                  through them; 0.4.15: #212, the VDP1 change past V-Blank-OUT)
@@ -314,6 +314,7 @@ namespace machine
 		const uint8_t oreg31 = bus.smpc[SystemBus::SMPC_OREG31_AT];
 		const int64_t rtcMs = bus.rtcMs;
 		const double rtcRemainderMs = bus.rtcRemainderMs;
+		const uint8_t rtcWeekdayOffset = bus.rtcWeekdayOffset;
 		const uint8_t areaCode = bus.areaCode;
 		const auto ports = bus.ports;
 		const auto tapConnectors = bus.tapConnectors;
@@ -360,6 +361,7 @@ namespace machine
 		bus.smpc[SystemBus::SMPC_OREG31_AT] = oreg31;
 		bus.rtcMs = rtcMs;
 		bus.rtcRemainderMs = rtcRemainderMs;
+		bus.rtcWeekdayOffset = rtcWeekdayOffset;
 		bus.areaCode = areaCode;
 		bus._applyRegionTvstat();
 		bus.ports = ports;

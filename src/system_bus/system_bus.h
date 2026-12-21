@@ -1,9 +1,9 @@
 /**
  *    Name:         system_bus.h
  *    Description:  Sega Saturn System Bus (memory map, MMIO, SCU, SMPC, CD Block, SCSP, VDP); a line-for-line port of htmlsaturn's bus.js.
- *    Version:      0.1.27
+ *    Version:      0.1.28
  *    Created:      16-11-2026
- *    Modified:     18-12-2026 (0.1.27: #297, vblankOutInterrupt), 17-12-2026 (0.1.25: #280, scuRisePassed; 0.1.26: main's 0.1.24 merged, #285, CD_PEND_LATE_SECTORS and
+ *    Modified:     21-12-2026 (0.1.28: #269, rtcWeekdayOffset), 18-12-2026 (0.1.27: #297, vblankOutInterrupt), 17-12-2026 (0.1.25: #280, scuRisePassed; 0.1.26: main's 0.1.24 merged, #285, CD_PEND_LATE_SECTORS and
  *                  pendLateRest), 16-12-2026 (#232: OREG31 by its name; #250: the DSP's DMA waits for the SCU DMA engine; 0.1.20: #142,
  *                  a Play or Seek position's codes by name; 0.1.21: cheviman/saturn-fullset#688, slaveBurstStep; 0.1.22: #272, a DMA run's step
  *                  takes three values; 0.1.23: #204, AIACK as written; #173, Get Hardware Info's answer by name;
@@ -654,6 +654,9 @@ public:
     uint8_t areaCode = SMPC_AREA_NA;   // the constructor sets it; _detectAreaBios replaces it
     int64_t rtcMs = 0;
     double rtcRemainderMs = 0.0;
+    // The days SETTIME's day of the week stands from the date's, 0-6 (#269): the status gives the date's plus these.
+    static constexpr int DAYS_PER_WEEK = 7;
+    uint8_t rtcWeekdayOffset = 0;
     
     // SCSP State
     std::array<uint8_t, 0x1000> scspRam;

@@ -1,9 +1,9 @@
 /**
  *    Name:         system_bus.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.3.25
+ *    Version:      0.3.26
  *    Created:      17-11-2026
- *    Modified:     18-12-2026 (0.3.25: #297, V-Blank-OUT's interrupt in the blank's last line), 17-12-2026 (0.3.23: #280, a rise's IST bit stands until the SH-2 takes its request, as
+ *    Modified:     21-12-2026 (0.3.26: #269, SETTIME's day of the week kept as sent), 18-12-2026 (0.3.25: #297, V-Blank-OUT's interrupt in the blank's last line), 17-12-2026 (0.3.23: #280, a rise's IST bit stands until the SH-2 takes its request, as
  *                  smpc_intback_when's console run; 0.3.24: main's 0.3.21 merged, #285, a Play's PEND 1.23 sector
  *                  periods after the step that ends it, as the console's own CD block), 16-12-2026 (#260: the 3D pad's format as the console sends it;
  *                  0.3.20: #280, the SCU's request to the
@@ -1582,7 +1582,8 @@ void SystemBus::_intbackStatus()
 	o(0x0, 0x80 | (this->smpcResetHab ? 0 : 0x40));
 	o(0x1, bcd(19 + (yearTm / 100)));   // year high byte (century): 2026 -> 0x20
 	o(0x2, bcd(yearTm % 100));                // year low byte: 2026 -> 0x26
-	int dow = f.weekday;   // the JS f.getUTCDay()
+	// The day of the week SETTIME sent, counted on with the date (#269): the date's own plus the days it stood from it
+	const int dow = (f.weekday + this->rtcWeekdayOffset) % DAYS_PER_WEEK;
 	o(0x3, (dow << 4) | (f.month));   // day-of-week | month (1-12 = 0x01-0x0C)
 	o(0x4, bcd(f.day));         // day of the month (1-31)
 	o(0x5, bcd(f.hour));        // hour (0-23)
@@ -6564,8 +6565,6 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 						auto fromBcd = [](uint8_t b) -> int { return (((b >> 4) & 0xF) * 10) + (b & 0xF); };
 						auto ir = [&](int n) -> uint8_t { return this->smpc[0x01 + n * 2]; };
 						int year = fromBcd(ir(0)) * 100 + fromBcd(ir(1));  // 0x20,0x26 -> 2026
-						//? IREG2's day of the week (bits 7-4, p.46) is not kept: the status derives it from the date. Whether the
-						//? SMPC counts it on its own, so a day set that doesn't match the date stays as set, is not stated.
 						int month  = (ir(2) & 0x0F) - 1;                 // month 1-12 -> 0-11 (JS)
 						int day  = fromBcd(ir(3));
 						int hour = fromBcd(ir(4));
@@ -6583,6 +6582,15 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 						int64_t secs = days * 86400 + hour * 3600 + min * 60 + sec;
 						this->rtcMs = secs * 1000;
 						this->rtcRemainderMs = 0;
+						// IREG2's day of the week (bits 7-4, p.46) is kept as it was sent, matching the date or not: the
+						// console's SMPC gave back 5 for a Sunday set with day of the week 5 (sdk/tests/smpc_settime's
+						// control, SAROO, 13-12-2026, cheviman/saturn-fullset#749). It is kept as the days it stands
+						// from the date's, so the status counts it on from there (#269).
+						//? That the console's day of the week goes on at midnight with the date, a day at a time, is
+						//? not measured; neither is what a day of the week over 6 (not one of p.46's 0-6) reads back:
+						//? here it is taken modulo 7.
+						const int sentWeekday = (ir(2) >> 4) & 0x0F;
+						this->rtcWeekdayOffset = static_cast<uint8_t>((sentWeekday - this->rtcDate().weekday + DAYS_PER_WEEK) % DAYS_PER_WEEK);
 						break;
 					}
 					case SMPC_CMD_INTBACK:

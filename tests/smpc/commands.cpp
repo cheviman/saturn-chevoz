@@ -9,9 +9,9 @@
  *                  SCU DSP hooks included (#251). The expected bytes and times are written from ST-169-R1's tables
  *                  and pages, not from what the emulator does. What the manual gives and the native doesn't do yet
  *                  is printed OPEN with its issue and is not a failure.
- *    Version:      0.2.6
+ *    Version:      0.2.7
  *    Created:      28-11-2026
- *    Modified:     10-12-2026 (#232: OREG31 after SYSRES; #251: the hooks over SYSRES and the clock change)
+ *    Modified:     21-12-2026 (0.2.7: #269, SETTIME's day of the week), 10-12-2026 (#232: OREG31 after SYSRES; #251: the hooks over SYSRES and the clock change)
  *    Author:       Sebastian Toyos
  */
 #include "machine/machine.h"
@@ -109,6 +109,12 @@ namespace
 	// with month BH (November), day, hour, minute, second; the status gives them back in OREG1-7 (p.39)
 	constexpr int SETTIME_BYTES = 7;
 	constexpr uint8_t SETTIME_DATA[SETTIME_BYTES] = { 0x20, 0x26, 0x6B, 0x28, 0x19, 0x30, 0x45 };
+	// sdk/tests/smpc_settime's control (cheviman/saturn-fullset#749): Sunday 06-12-2026 12:34:56 sent with day of the week 5
+	// (IREG2 5CH). The console's SMPC gave the 5 back (SAROO, 13-12-2026), not the date's 0 (#269).
+	constexpr uint8_t SETTIME_CONTROL_DATA[SETTIME_BYTES] = { 0x20, 0x26, 0x5C, 0x06, 0x12, 0x34, 0x56 };
+	constexpr int SETTIME_WEEKDAY_OREG = 3;   // OREG3: day of the week in bits 7-4, month in bits 3-0 (p.39)
+	// A second at the fastest clock (Table 1.1, p.3): the RTC ticks on, the day doesn't change
+	constexpr int64_t SECOND_CYCLES = 28636400;
 	// SETSMEM's IREG0-3 (p.44), any four bytes; the status gives them back in OREG12-15 (p.41)
 	constexpr int SMEM_BYTES = 4;
 	constexpr uint8_t SMEM_DATA[SMEM_BYTES] = { 0x12, 0x34, 0x56, 0x78 };
@@ -678,6 +684,31 @@ int main()
 		what.clear();
 		if((o[0] & OREG0_STE) == 0) what = "OREG0 STE 0";
 		check("STE after SETTIME (p.39)", what);
+	}
+
+	// 8b. SETTIME keeps the day of the week it is sent, matching the date or not (#269)
+	{
+		auto bus = std::make_unique<saturn::SystemBus>();
+		saturn::Sh2 master(*bus, "master");
+		bus->cpuMaster = &master;
+
+		for(int i = 0; i < SETTIME_BYTES; ++i) bus->writeByte(IREG0 + 2 * i, SETTIME_CONTROL_DATA[i]);
+		issue(*bus, CMD_SETTIME);
+		bus->smpcTick(SETTLE_CYCLES);
+
+		std::array<uint8_t, 16> o;
+		std::string what = status(*bus, o);
+		const uint8_t sent = SETTIME_CONTROL_DATA[SETTIME_WEEKDAY_OREG - 1];
+		if(what.empty() && o[SETTIME_WEEKDAY_OREG] != sent)
+			what = "OREG3 0x" + hex(o[SETTIME_WEEKDAY_OREG]) + ", expected 0x" + hex(sent);
+		check("SETTIME's day of the week as sent (p.46, console)", what);
+
+		// The RTC goes on, within the same day: the day of the week stays as sent
+		bus->rtcTick(SECOND_CYCLES);
+		what = status(*bus, o);
+		if(what.empty() && o[SETTIME_WEEKDAY_OREG] != sent)
+			what = "OREG3 0x" + hex(o[SETTIME_WEEKDAY_OREG]) + " a second on, expected 0x" + hex(sent);
+		check("SETTIME's day of the week a second on", what);
 	}
 
 	// 9. SETSMEM
