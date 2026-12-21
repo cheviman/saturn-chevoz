@@ -1,9 +1,11 @@
 /**
  *    Name:         headless.cpp
  *    Description:  Runs the native emulator without a window, frame by frame; a line-for-line port of htmlsaturn's headless.mjs.
- *    Version:      0.15.1
+ *    Version:      0.16.0
  *    Created:      17-11-2026
- *    Modified:     16-12-2026 (0.15.1: #280, scuHeld in the SCU line; 0.15.0: --drive console|ode, and CHEVOZ_DRIVE for
+ *    Modified:     21-12-2026 (0.16.0: --sci-until-prefix and --sci-until-then, and --sci-until given more than
+ *                  once, #257);
+ *                  16-12-2026 (0.15.1: #280, scuHeld in the SCU line; 0.15.0: --drive console|ode, and CHEVOZ_DRIVE for
  *                  the run that doesn't give it, the MCP's too, #235);
  *                  12-12-2026 (0.14.0: --zones, cheviman/saturn-fullset#693; 0.13.0: --gdb, cheviman/saturn-fullset#688; 0.12.1: #251, the SCSP's hooks go over a SYSRES, and all three are let go at the end; after
  *                  0.12.0's --sci-until, cheviman/saturn-fullset#621)
@@ -169,7 +171,7 @@ int main(int argc, char** argv)
 		}
 		if(argc < 4)
 		{
-			std::cerr << "Usage: " << argv[0] << " <game folder, .cue or .chd> <frames> <bios file> [--trace [dumpFrame]] [--events=F0-F1] [--png <file>] [--input <file.json>] [--dump <dir>] [--audio <file.wav>] [--smem <8 hex digits>] [--smem-file <file>] [--cart none|backup-4m|backup-8m|backup-16m|backup-32m|ram-1m|ram-4m] [--backup <file>] [--cart-backup <file>] [--unformatted] [--full-names] [--sci-out <file> [--sci-until <line>]] [--mednafen-debug <file>] [--zones <file>] [--vdp2-reads <file>] [--scsp-keys <file>] [--frame-hashes <file> [--compose-inline]] [--scu-dsp-trace <file>] [--scu-dsp-trace-max <lines>] [--scu-dsp-break <pc, hex>[:<word, hex>]] [--scu-dsp-from <frame>] [--save-state <frame>:<file>] [--load-state <file>] [--power-on-first <disc>:<frames>] [--cdblock-firmware <file>] [--drive console|ode]" << std::endl;
+			std::cerr << "Usage: " << argv[0] << " <game folder, .cue or .chd> <frames> <bios file> [--trace [dumpFrame]] [--events=F0-F1] [--png <file>] [--input <file.json>] [--dump <dir>] [--audio <file.wav>] [--smem <8 hex digits>] [--smem-file <file>] [--cart none|backup-4m|backup-8m|backup-16m|backup-32m|ram-1m|ram-4m] [--backup <file>] [--cart-backup <file>] [--unformatted] [--full-names] [--sci-out <file> [--sci-until <line> | --sci-until-prefix <start> [--sci-until-then <line>]...]...] [--mednafen-debug <file>] [--zones <file>] [--vdp2-reads <file>] [--scsp-keys <file>] [--frame-hashes <file> [--compose-inline]] [--scu-dsp-trace <file>] [--scu-dsp-trace-max <lines>] [--scu-dsp-break <pc, hex>[:<word, hex>]] [--scu-dsp-from <frame>] [--save-state <frame>:<file>] [--load-state <file>] [--power-on-first <disc>:<frames>] [--cdblock-firmware <file>] [--drive console|ode]" << std::endl;
 			std::cerr << "       " << argv[0] << " --mcp [--bios <file>] [--cart <name>] [--proposals <dir>] [--gh <full path of gh> --gh-repo <owner/name>]: speak the Model Context Protocol over stdio, the debugging contract's calls as its tools; propose_issue writes into --proposals and files with --gh only when both are given (#7)" << std::endl;
 			std::cerr << "       " << argv[0] << " --gdb <port> --bios <file> [--disc <disc, folder or ELF>] [--ip <IP.BIN>] [--address <hex>] [--cart <name>] [--host <IPv4>]: serve gdb's remote protocol on that TCP port (0: the system picks one, said on stderr), on 127.0.0.1 unless --host says otherwise; the SH-2s are threads 1 (master) and 2 (slave); monitor frame, run-to <frame> and hash (cheviman/saturn-fullset#688)" << std::endl;
 			std::cerr << "  --audio: the SCSP's output as a 32-bit float stereo WAV at 44,100 Hz, float so the samples keep the engine's bits (diag/audio-hash.mjs's hash, #21)" << std::endl;
@@ -181,6 +183,7 @@ int main(int argc, char** argv)
 			std::cerr << "  --full-names: a disc folder's image takes full ISO 9660 names in its primary volume, as satdisc iso --full-names writes it (saturn_add_disc's ISO9660_FULL_NAMES); without it, Level 1 (cheviman/saturn-fullset#248)" << std::endl;
 			std::cerr << "  --sci-out: each character the SH-2s' SCI shifts out, one text line \"<frame> <master|slave> <cycle> <byte>\": the cycle its last stop bit ended on that CPU's counter (--trace's mc=/sc=), the byte in hex; text, so a diff or a grep reads it and one file keeps both CPUs apart (#31)" << std::endl;
 			std::cerr << "  --sci-until: with --sci-out, the run stops at the end of the frame in which either SH-2's SCI first sends that line, ended by \"\\n\" (a \"\\r\" before it ends it too): the same run cut sooner, every character of that frame in the file; <frames> stays the cap, and a line on stderr says which stopped it (cheviman/saturn-fullset#621)" << std::endl;
+			std::cerr << "  --sci-until-prefix: as --sci-until, for a line that begins with that text (one that ends on the values it measured); --sci-until-then: the line the CPU must send right after the last --sci-until or --sci-until-prefix's (Unity's summary, then OK); each --sci-until or --sci-until-prefix is a wait of its own, and the run stops at the end of the frame in which the last of them came (each CPU's own last line); a line ends one wait at most, so a wait given twice needs its line twice (#257)" << std::endl;
 			std::cerr << "  --mednafen-debug: every byte the SH-2s write to CS0's 0x02100001 (0x22100001), where libjanus's DBGIO_DEV_MEDNAFEN_DEBUG device puts its text, raw and in order; the program sees the same bus with or without it (#62)" << std::endl;
 			std::cerr << "  --zones: the program's profiling zones (Janus's <sys/profile.h>, built with PROFILE), each one's length in cycles of the SH-2 that ran it, as a Perfetto (Chrome trace JSON) file with V-blank in and the VDP1's drawings on the same timeline; the program sees the same bus with or without it (cheviman/saturn-fullset#693)" << std::endl;
 			std::cerr << "  --vdp2-reads: after every frame, each screen the VDP2's cycle patterns or ZMCTL leave without the VRAM reads it needs, one text line \"<frame> <screen> <read> <drawn|left-out> <detail>\" (ST-058-R2 Tables 3.2-3.4, 5.2 and p. 61; vdp2_reads.h has the format) (#25, #55)" << std::endl;
@@ -224,6 +227,11 @@ int main(int argc, char** argv)
 		// --sci-out <file> (#31): every character the SCI of either SH-2 shifts out (sci_out.h has the format).
 		// --sci-until <line> (cheviman/saturn-fullset#621): with --sci-out, the run stops at the end of the frame in which either SH-2 first
 		// sends that line (sci_out.h's SciLineWatch): most of an SDK check's frames came after its program's last line.
+		// --sci-until-prefix <start> and --sci-until-then <line> (#257): a wait for a line that begins with the text, for a
+		// program's last line that holds what it measured, and the line that must come right after the last wait's,
+		// on the same CPU, for a last line the program also sends before its end (Unity's "OK"). Each --sci-until or
+		// --sci-until-prefix is a wait, and the run stops at the end of the frame in which every wait has come: a
+		// program whose CPUs race to their ends gives each CPU's last line.
 		// Nothing of the machine changes, the same run is cut sooner; <frames> is the cap. A run that reaches the cap
 		// without the line says so on the log, and exits as a run without the option does: the test that reads the
 		// file judges a line that never came, as it did before.
@@ -241,8 +249,13 @@ int main(int argc, char** argv)
 		// that machine apart) and runs as it does in a fresh process. What it prints must be a fresh process's, byte for
 		// byte: the power-on again that chevoz's window and a libretro frontend (#93) change the disc with.
 		std::string powerOnFirstArg;
-		std::string sciUntilLine;
-		bool sciUntilGiven = false;
+		// The waits in the order given: then's line joins the wait before it (sci_out.h's SciOutWriter).
+		struct SciUntilArg
+		{
+			bool then;
+			SciLine line;
+		};
+		std::vector<SciUntilArg> sciUntil;
 		// --cdblock-firmware <file> (#179): the CD block run low level on its SH-1 board, with this 64 KB firmware
 		// image; without it, or with a file that can't be read, the high-level CD block, and the log says which.
 		std::string cdblockFirmwarePath;
@@ -261,7 +274,9 @@ int main(int argc, char** argv)
 			else if(std::string(argv[i]) == "--smem") smemArg = argv[i + 1];
 			else if(std::string(argv[i]) == "--smem-file") smemPath = argv[i + 1];
 			else if(std::string(argv[i]) == "--sci-out") sciOutPath = argv[i + 1];
-			else if(std::string(argv[i]) == "--sci-until") { sciUntilLine = argv[i + 1]; sciUntilGiven = true; }
+			else if(std::string(argv[i]) == "--sci-until") sciUntil.push_back({false, {argv[i + 1], false}});
+			else if(std::string(argv[i]) == "--sci-until-prefix") sciUntil.push_back({false, {argv[i + 1], true}});
+			else if(std::string(argv[i]) == "--sci-until-then") sciUntil.push_back({true, {argv[i + 1], false}});
 			else if(std::string(argv[i]) == "--mednafen-debug") mednafenDebugPath = argv[i + 1];
 			else if(std::string(argv[i]) == "--zones") zonesPath = argv[i + 1];
 			else if(std::string(argv[i]) == "--vdp2-reads") vdp2ReadsPath = argv[i + 1];
@@ -325,7 +340,8 @@ int main(int argc, char** argv)
 		// An option with no value after it is a usage error, not an option left out: a run that silently started
 		// with a cold SMEM would be taken for one that started with the bytes asked for.
 		if(std::string(argv[argc - 1]) == "--smem" || std::string(argv[argc - 1]) == "--smem-file"
-			|| std::string(argv[argc - 1]) == "--sci-until")
+			|| std::string(argv[argc - 1]) == "--sci-until" || std::string(argv[argc - 1]) == "--sci-until-prefix"
+			|| std::string(argv[argc - 1]) == "--sci-until-then")
 		{
 			std::cerr << "HEADLESS: " << argv[argc - 1] << " needs a value" << std::endl;
 			return 2;
@@ -343,9 +359,14 @@ int main(int argc, char** argv)
 			return 2;
 		}
 		// The SCI's text is watched by --sci-out's writer: without the file there is nothing that reads the characters.
-		if(sciUntilGiven && sciOutPath.empty())
+		if(!sciUntil.empty() && sciOutPath.empty())
 		{
 			std::cerr << "HEADLESS: --sci-until watches the SCI's characters --sci-out writes: give --sci-out too" << std::endl;
+			return 2;
+		}
+		if(!sciUntil.empty() && sciUntil.front().then)
+		{
+			std::cerr << "HEADLESS: --sci-until-then is the line after a --sci-until's or --sci-until-prefix's: give one before it" << std::endl;
 			return 2;
 		}
 		bool composeInline = false;
@@ -511,7 +532,9 @@ int main(int argc, char** argv)
 				delete vdp2; delete vdp1;
 				return 2;
 			}
-			if(sciUntilGiven) sciOut.watch(sciUntilLine);
+			for(const SciUntilArg& arg : sciUntil)
+				if(arg.then) sciOut.waits().addThen(arg.line);
+				else sciOut.waits().add(arg.line);
 			sciOut.attach(*cpu, *cpuSlave);
 		}
 		// The Mednafen debug port (#62): the bus's own hook, which reset() doesn't touch.
@@ -811,12 +834,29 @@ int main(int argc, char** argv)
 			}
 		}
 
-		if(sciUntilGiven)
+		if(sciOut.waits().size() == 1 && sciOut.waits().lines(0).size() == 1 && !sciOut.waits().lines(0)[0].prefix)
 		{
+			// One line, as cheviman/saturn-fullset#621 gave it: its log line as it was, which sdk/tests/sci_until.py reads.
 			if(sciOut.lineFrame() >= 0)
 				out << "HEADLESS: --sci-until: the line came in frame " << sciOut.lineFrame() << "; the run stopped at its end" << std::endl;
 			else
 				out << "HEADLESS: --sci-until: the line never came; the run went to the frame cap, " << maxFrames << " frames" << std::endl;
+		}
+		else if(sciOut.waits().size() > 0)
+		{
+			// Each wait's frame, then which stopped the run (#257).
+			for(size_t w = 0; w < sciOut.waits().size(); w++)
+			{
+				out << "HEADLESS: --sci-until: wait " << (w + 1) << ",";
+				for(const SciLine& line : sciOut.waits().lines(w))
+					out << " \"" << line.text << (line.prefix ? "...\"" : "\"");
+				if(sciOut.waits().frame(w) >= 0) out << ", came in frame " << sciOut.waits().frame(w) << std::endl;
+				else out << ", never came" << std::endl;
+			}
+			if(sciOut.lineFrame() >= 0)
+				out << "HEADLESS: --sci-until: every wait came, the last in frame " << sciOut.lineFrame() << "; the run stopped at its end" << std::endl;
+			else
+				out << "HEADLESS: --sci-until: a wait never came; the run went to the frame cap, " << maxFrames << " frames" << std::endl;
 		}
 
 		// The composing thread's last frame, and the VDPs as it left them (#162).
