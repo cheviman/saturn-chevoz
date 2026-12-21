@@ -948,6 +948,73 @@ void disc_drive_sector_pace_costs()
     CHECK(cost[0] > cost[1] && cost[1] > 0);
 }
 
+void disc_drive_sector_pace_spread()
+{
+    // A loop the CPU runs from the buffer DRAM while a sector arrives at double speed loses its
+    // cycles to channel 0's units spread over the sector, as the words come at the drive's rate, a
+    // word time apart (1/1176 of the period; srg320's captures of a console: one every 5.67 us):
+    // in each of eight windows of 16,000 cycles, about 141 words each, the loop runs fewer
+    // instructions than on a copy whose channel takes none, and the windows lose alike. Were the
+    // sector's units at one instant, the first window would lose them all and the rest none.
+    Program p;
+    p.loop();
+    Board b(p, &clocked);
+    // The BSC as the firmware sets it: area 1 as DRAM, 512-byte rows.
+    b.write(0x05ffffa0, 2, 0x8000);
+    b.write(0x05ffffa2, 2, 0xffff);
+    b.write(0x05ffffa6, 2, 0x9800);
+    b.write(0x05ffffa8, 2, 0x7500);
+    cdblock_drive_config config;
+    cdblock_drive_config_defaults(&config);
+    config.landing_frames = 0;
+    config.seek_cycles = 0;
+    Peer peer(b, &config);
+    const uint64_t header = reading(peer);
+    CHECK(cdblock_clock_advance(b, header - cdblock_clock_cycles(b)) == 0);
+    cdblock_board *raw_still = cdblock_clone(b);
+    CHECK(raw_still != nullptr);
+    if (!raw_still)
+        return;
+    Board still(raw_still);
+    arm_channel0(b);
+    for (const Board *x : {&b, &still})
+    {
+        const uint8_t bt_to_itself[2] = {0x89, 0xfe};
+        cdblock_poke(*x, 0x09010000, bt_to_itself, 2);
+        cdblock_cpu cpu = x->cpu();
+        cpu.pc = 0x09010000;
+        cpu.sr = 0xf1;
+        cpu.delay = 0;
+        cdblock_set_cpu(*x, &cpu);
+    }
+    constexpr uint64_t window = 16'000;
+    const auto instructions_by_window = [&](const Board &x) {
+        std::vector<uint64_t> counts;
+        for (uint64_t w = 1; w <= 8; ++w)
+        {
+            const uint64_t before = cdblock_instructions(x), end = header + w * window;
+            if (cdblock_clock_cycles(x) < end)
+                CHECK(cdblock_run_cycles(x, end - cdblock_clock_cycles(x), nullptr) == CDBLOCK_EXIT_BUDGET);
+            counts.push_back(cdblock_instructions(x) - before);
+        }
+        return counts;
+    };
+    const std::vector<uint64_t> armed = instructions_by_window(b), quiet = instructions_by_window(still);
+    // The channel took the words of the eight windows, and none of the next.
+    const uint32_t left = b.peek(0x05ffff4a, 2);
+    CHECK(left > 1170 - 8 * 142 && left < 1170 - 8 * 140);
+    double mean = 0;
+    std::vector<double> lost;
+    for (unsigned w = 0; w < 8; ++w)
+    {
+        CHECK(quiet[w] > armed[w]);
+        lost.push_back(double(quiet[w]) - double(armed[w]));
+        mean += lost.back() / 8;
+    }
+    for (const double l : lost)
+        CHECK(l > 0.85 * mean && l < 1.15 * mean);
+}
+
 void disc_drive_commands()
 {
     Program p;
@@ -2641,6 +2708,7 @@ const std::vector<Test> drive_tests = {
     {"disc drive TOC", disc_drive_toc},
     {"disc drive sector words at the stream's pace", disc_drive_sector_pace},
     {"disc drive sector words: what they cost DRAM code", disc_drive_sector_pace_costs},
+    {"disc drive sector words: their cost spread over the sector", disc_drive_sector_pace_spread},
     {"disc drive sessions", disc_drive_sessions},
     {"disc drive tracks and their reports", disc_drive_tracks},
     {"disc drive missing and unreadable sectors", disc_drive_sector_states},

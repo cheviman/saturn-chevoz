@@ -122,6 +122,10 @@ from `spec/cdblock` alone. A copy carries only what the native builds and tests.
   request: the FIFO would run empty before them, and the host side does not wait as AWAIT does (#308). Not offered
   upstream yet.
 
+- A sector's units spread over the sector (#237), a test only: `tests/emulator/drive.cpp` has "their cost spread over
+  the sector", a loop in the DRAM that loses alike in each of eight windows of a double speed sector, which fails
+  with the sector's units at one instant. Not offered upstream yet.
+
 ## Upstream's open issues
 
 What upstream's tracker says the board does not do yet, each with our issue, so that work on the board (#179) and
