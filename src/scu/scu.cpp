@@ -1,9 +1,9 @@
 /**
  *    Name:         scu.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.2.1
+ *    Version:      0.2.2
  *    Created:      17-11-2026
- *    Modified:     21-12-2026 (#240: a DSP DMA count of 00H moves 100H long words)
+ *    Modified:     21-12-2026 (#240: a DSP DMA count of 00H moves 100H long words; #241: the DMA to program RAM)
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -827,21 +827,70 @@ void ScuDspEngine::_executeOthers(std::uint32_t inst)
 //  The immediate path is implemented (without per-cycle timing).
 // ------------------------------------------------------------------
 
-//ok, 15-07-2026 - decodes which of the 8 DMA types it is and executes it
+// The immediate count is bits 7-0 (Figure 4.8, p. 131), in long words (p. 87)
+static constexpr std::uint32_t DSP_DMA_IMM_MASK = 0xFF;
+// Sega's Technical Bulletin #39 (6 May 1996, Figure 1, the DSP row): a setting of 01H-FFH moves that many words and
+// 00H moves 100H, the maximum, both directions alike ("DMA transfer for the DSP is done in word units (4 bytes)")
+static constexpr std::uint32_t DSP_DMA_IMM_ZERO_COUNT = 0x100;
+
+//ok, 21-12-2026 - the long words an immediate count moves (#240)
+// The native looped the setting's value times, so 00H moved nothing. Into data RAM the bulletin's example (6001000H
+// into RAM0 from 00H, count 00H) reads 256 long words and writes the page's 40H words four times over: "Access does
+// not move to another address during a DSP DMA", which is CT's 6-bit wrap in _dmaFromBus.
+static std::uint32_t dspDmaImmCount(std::uint32_t inst)
+{
+	const std::uint32_t setting = inst & DSP_DMA_IMM_MASK;
+	return setting == 0 ? DSP_DMA_IMM_ZERO_COUNT : setting;
+}
+
+// The DMA command's fields (SCU User's Manual, Figures 4.8 and 4.9, p. 131): H in bit 14, the count's form in 13 (0
+// an immediate in 7-0, 1 a data RAM in 2-0), the direction in 12 (0 D0 to the DSP, 1 the DSP to D0) and the RAM in
+// 10-8. Bit 10 is program RAM (pp. 134, 136, 138: "PRG selects program RAM", bits 9-8 then 00).
+static constexpr int DSP_DMA_HOLD_BIT = 14;
+static constexpr int DSP_DMA_FROM_RAM_BIT = 13;
+static constexpr int DSP_DMA_TO_BUS_BIT = 12;
+static constexpr int DSP_DMA_BIT11 = 11;
+static constexpr int DSP_DMA_PRG_BIT = 10;
+
+static bool dspDmaBit(std::uint32_t inst, int bit)
+{
+	return ((inst >> bit) & 1) != 0;
+}
+
+//ok, 21-12-2026 - decodes the DMA command by its fields and executes it (#241)
+// The native decoded bits 14-10 and 14-11 as eight patterns (htmlsaturn's scu.js): bit 10 set was nothing with an
+// immediate count and data RAM bank 0-3 with a count from data RAM, so a DMA to program RAM never loaded a program
+// (p. 89's "DMA D0,[PRG],SImm"). Each form now goes by its own bits; what the patterns gave stays the same for the
+// rest:
+//? - Bit 11 is not in the figures' fields (between dir and RAM): a command with it set does nothing, as before.
+//? - From program RAM to D0: pp. 135 and 139 name PR among the sources in their labels, but no page gives a bit for
+//?   it (the tables of pp. 133, 135, 137, 139 have bits 9-8 only): bit 10 with the direction to D0 does nothing, as
+//?   before.
+// The hold forms keep the transfer's start address, RA0 or WA0 (p. 87, Table 4.6, and pp. 136-139).
 void ScuDspEngine::_executeDma(std::uint32_t inst)
 {
-	const std::uint32_t sub10 = (static_cast<uint32_t>(inst) >> 10) & 0x1F;
-	const std::uint32_t sub11 = (static_cast<uint32_t>(inst) >> 11) & 0x0F;
+	if (dspDmaBit(inst, DSP_DMA_BIT11))
+		return;
+	const bool toBus = dspDmaBit(inst, DSP_DMA_TO_BUS_BIT);
+	const bool toProgram = !toBus && dspDmaBit(inst, DSP_DMA_PRG_BIT);
+	if (toBus && dspDmaBit(inst, DSP_DMA_PRG_BIT))
+		return;
 
-	if (sub10 == 0x00)      this->_dspDma01(inst);
-	else if (sub10 == 0x04) this->_dspDma02(inst);
-	else if (sub11 == 0x04) this->_dspDma03(inst);
-	else if (sub10 == 0x0C) this->_dspDma04(inst);
-	else if (sub11 == 0x08) this->_dspDma05(inst);
-	else if (sub10 == 0x14) this->_dspDma06(inst);
-	else if (sub11 == 0x0C) this->_dspDma07(inst);
-	else if (sub10 == 0x1C) this->_dspDma08(inst);
-	//? else: unrecognized DMA pattern
+	const std::uint32_t count = dspDmaBit(inst, DSP_DMA_FROM_RAM_BIT) ? this->_readCounterMd(inst) : dspDmaImmCount(inst);
+	const std::uint32_t startRa0 = this->ra0;
+	const std::uint32_t startWa0 = this->wa0;
+	if (toBus)
+		this->_dmaToBus(inst, count);
+	else if (toProgram)
+		this->_dmaToProgram(inst, count);
+	else
+		this->_dmaFromBus(inst, count);
+
+	if (dspDmaBit(inst, DSP_DMA_HOLD_BIT))
+	{
+		this->ra0 = startRa0;
+		this->wa0 = startWa0;
+	}
 }
 
 // "add" table (address step) according to bits 15..17
@@ -861,54 +910,7 @@ std::uint32_t ScuDspEngine::_addDma(std::uint32_t inst)
 	return 0;
 }
 
-// checks whether an address falls on the A-Bus (affects the increment step)
-
-// DMA05..08: the "hold" variants of DMA01..04, which put RA0/WA0 back when done (scu.js:924-927).
-// They were empty stubs: the assembly's de-duplication kept a stub over the real body (#10)
-void ScuDspEngine::_dspDma05(std::uint32_t inst) { const std::uint32_t s = this->ra0; this->_dspDma01(inst); this->ra0 = s; }
-void ScuDspEngine::_dspDma06(std::uint32_t inst) { const std::uint32_t s = this->wa0; this->_dspDma02(inst); this->wa0 = s; }
-void ScuDspEngine::_dspDma07(std::uint32_t inst) { const std::uint32_t s = this->ra0; this->_dspDma03(inst); this->ra0 = s; }
-void ScuDspEngine::_dspDma08(std::uint32_t inst) { const std::uint32_t s = this->wa0; this->_dspDma04(inst); this->wa0 = s; }
 // ==== chunk scu_03 ====
-// The immediate count is bits 7-0 (Figure 4.8, p. 131), in long words (p. 87)
-static constexpr std::uint32_t DSP_DMA_IMM_MASK = 0xFF;
-// Sega's Technical Bulletin #39 (6 May 1996, Figure 1, the DSP row): a setting of 01H-FFH moves that many words and
-// 00H moves 100H, the maximum, both directions alike ("DMA transfer for the DSP is done in word units (4 bytes)")
-static constexpr std::uint32_t DSP_DMA_IMM_ZERO_COUNT = 0x100;
-
-//ok, 21-12-2026 - the long words an immediate count moves (#240)
-// The native looped the setting's value times, so 00H moved nothing. Into data RAM the bulletin's example (6001000H
-// into RAM0 from 00H, count 00H) reads 256 long words and writes the page's 40H words four times over: "Access does
-// not move to another address during a DSP DMA", which is CT's 6-bit wrap in _dmaFromBus.
-static std::uint32_t dspDmaImmCount(std::uint32_t inst)
-{
-	const std::uint32_t setting = inst & DSP_DMA_IMM_MASK;
-	return setting == 0 ? DSP_DMA_IMM_ZERO_COUNT : setting;
-}
-
-//ok, 21-12-2026 - DMA01: bus -> Data RAM, immediate count (imm)
-void ScuDspEngine::_dspDma01(std::uint32_t inst)
-{
-	this->_dmaFromBus(inst, dspDmaImmCount(inst));
-}
-
-//ok, 21-12-2026 - DMA02: Data RAM -> bus, immediate count (imm)
-void ScuDspEngine::_dspDma02(std::uint32_t inst)
-{
-	this->_dmaToBus(inst, dspDmaImmCount(inst));
-}
-
-//ok, 09-12-2026 - DMA03: bus -> Data RAM, indirect count (from MD)
-void ScuDspEngine::_dspDma03(std::uint32_t inst)
-{
-	this->_dmaFromBus(inst, this->_readCounterMd(inst));
-}
-
-//ok, 08-12-2026 - DMA04: Data RAM -> bus, indirect count (from MD)
-void ScuDspEngine::_dspDma04(std::uint32_t inst)
-{
-	this->_dmaToBus(inst, this->_readCounterMd(inst));
-}
 
 // The bus side of the DSP's DMA (SCU User's Manual, Figure 3.2, p. 41: the SCU decodes bits 26-0)
 static constexpr std::uint32_t DSP_DMA_ADDR_MASK = 0x07FFFFFF;
@@ -932,7 +934,7 @@ static bool isDspDmaBBus(std::uint32_t addr)
 	return chk >= DSP_DMA_BBUS_FIRST && chk < DSP_DMA_BBUS_END;
 }
 
-//ok, 09-12-2026 - bus -> Data RAM (DMA01/03, and DMA05/07 through them): one read step for both counts (#213)
+//ok, 09-12-2026 - bus -> Data RAM (each form of DMA D0,[M0-M3]): one read step for both counts (#213)
 // The step is in long words, RA0's unit (p. 87: as DMA moves 1 long word per unit, the external address
 // steps by the address add number). What the pages and the bulletin give:
 // - Immediate count (p. 132): the add numbers 0 to 64, no rule per area. Count from data RAM (p. 134): add 0 or 1
@@ -974,7 +976,37 @@ void ScuDspEngine::_dmaFromBus(std::uint32_t inst, std::uint32_t count)
 	this->_setBit(PCP_T0, 0);
 }
 
-//ok, 08-12-2026 - Data RAM -> bus (DMA02/04, and DMA06/08 through them): one rule for both counts (#197)
+// Program RAM holds 256 long words (Figure 4.1, p. 77: "PROGRAM RAM (256 word X 32 bit)")
+static constexpr std::uint32_t DSP_PRG_MASK = 0xFF;
+
+//ok, 21-12-2026 - bus -> program RAM (DMA D0,[PRG], its four forms): loading a program by the DMA command (#241)
+// p. 89: "MVI Imm,[RA0]" sets the transfer's start address, "DMA D0,[PRG],SImm" its count and begins it, and "MVI
+// Imm,[PC],SImm" sets where the loaded program starts. RA0 steps as into data RAM (_dmaReadStep: the read side is the
+// same D0 transfer, Table 4.6). Each long word read goes to the next program RAM address, in the order read, as each
+// one goes to CT + 1 in data RAM (Table 4.6).
+//? Where in program RAM the load starts isn't on any page: data RAM's DMA starts at CTx (pp. 132, 134), and program
+//? RAM has no CT. It starts at address 0: the one register program RAM has, the program control port's program RAM
+//? address (p. 51), is the PC (jumps store into it, p. 85), and a load from the PC would write over the loader's own
+//? next commands, p. 89's MVI to PC among them; p. 89 then points the PC at the loaded program's start. Past 256
+//? words it wraps, as data RAM's page does (Technical Bulletin #39).
+//? The PC: the DMA doesn't change it (no page says it does), and the program goes on from the command after the DMA.
+//? On the console the DSP runs on while its DMA moves words (Table 4.6: T0 until the end signal; the JMP T0 loops)
+//? and the command after the DMA is already fetched (p. 85: pre-fetched commands are executed); here the DMA ends
+//? before the next command is fetched (scu.h: the DSP's DMA has no time of its own). A load over the commands the
+//? loader runs next is where the two could differ. The console decides (a load at the loader's own addresses).
+void ScuDspEngine::_dmaToProgram(std::uint32_t inst, std::uint32_t count)
+{
+	const std::uint32_t step = this->_dmaReadStep(inst, this->ra0 << 2);
+
+	for (std::uint32_t i = 0; i < count; i++)
+	{
+		this->programRam[i & DSP_PRG_MASK] = this->readLong(this->ra0 << 2);
+		this->ra0 = static_cast<uint32_t>(this->ra0 + step);
+	}
+	this->_setBit(PCP_T0, 0);
+}
+
+//ok, 08-12-2026 - Data RAM -> bus (each form of DMA [M0-M3],D0): one rule for both counts (#197)
 // The two forms' pages give one text for the address (SCU User's Manual, p. 133 for the immediate count and p. 135 for
 // the count from data RAM): the A-Bus allows only add numbers 0 and 1 and writes 32bit at a time; for the B-Bus
 // every add number 0 - 64 is allowed and the write unit is 16bit; 32bit data is split in two and written
@@ -1015,8 +1047,6 @@ void ScuDspEngine::_dmaToBus(std::uint32_t inst, std::uint32_t count)
 	}
 	this->_setBit(PCP_T0, 0);
 }
-
-// DMA05..08: "hold" variants (they restore RA0/WA0 when done)
 
 // reads the count of an indirect DMA from Data RAM (with optional CT++)
 // The count is the whole 32-bit word (#240). //? What the pages give: p. 134 takes "[s] data ... as a transfer counter",

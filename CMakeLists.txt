@@ -1,8 +1,8 @@
 # Name:         CMakeLists.txt
 # Description:  The native debugging emulator: the core as a library, its tests, and the CD block's SH-1 board (#178).
-# Version:      0.8.11
+# Version:      0.8.12
 # Created:      16-11-2026
-# Modified:     21-12-2026 (0.8.11: #240, scu_dsp_dma_zero_count; 0.8.10: #267, machine_slave_clock; 0.8.9: builds with no saturn-fullset beside it, its files copied in third_party/saturn-fullset
+# Modified:     21-12-2026 (0.8.12: #241, scu_dsp_dma_program; 0.8.11: #240, scu_dsp_dma_zero_count; 0.8.10: #267, machine_slave_clock; 0.8.9: builds with no saturn-fullset beside it, its files copied in third_party/saturn-fullset
 #               and checked by fullset_copies; the stamp's paths from chevoz's root, #300),
 #               18-12-2026 (0.8.8: the patches go on copies in the build folder, the submodules stay clean, #294; 0.8.7: SDL's patch guards a lost device's uniform buffers, and Dear ImGui's patch, #293;
 #               0.8.6: SDL's patch applied at configure, cmake/patches.cmake, #293),
@@ -754,6 +754,12 @@ add_test(NAME scu_dsp_dma_read COMMAND test_scu_dsp_dma_read)
 add_executable(test_scu_dsp_dma_zero_count tests/scu/dma_zero_count.cpp)
 target_link_libraries(test_scu_dsp_dma_zero_count PRIVATE chevoz_core)
 add_test(NAME scu_dsp_dma_zero_count COMMAND test_scu_dsp_dma_zero_count)
+# A DSP program loads another into program RAM through the DMA (DMA D0,[PRG]) in each of its four forms and runs it
+# (#241), as the SCU User's Manual's p. 89 gives the load. Its control is scu.cpp's decoding before #241, which
+# ignored bit 10 and fails it.
+add_executable(test_scu_dsp_dma_program tests/scu/dsp_dma_program.cpp)
+target_link_libraries(test_scu_dsp_dma_program PRIVATE chevoz_core)
+add_test(NAME scu_dsp_dma_program COMMAND test_scu_dsp_dma_program)
 # The SCU DSP's DMA waits for the SCU's DMA engine (#250): started while a level's transfer runs, it reads what the
 # level wrote and ends after it, T0 set and DSTA's DDWT meanwhile; with the engine free, or without the system clock,
 # it runs whole at its start. Before #250 it read the VRAM before the level wrote it, as the boot ROM 1.003's sound.
