@@ -1,8 +1,8 @@
 # Name:         CMakeLists.txt
 # Description:  The native debugging emulator: the core as a library, its tests, and the CD block's SH-1 board (#178).
-# Version:      0.8.14
+# Version:      0.8.15
 # Created:      16-11-2026
-# Modified:     21-12-2026 (0.8.14: the headless's cpu_counts.cpp, #292 and #229; 0.8.13: test_sh2_counts, #229 and #292; 0.8.12: #241, scu_dsp_dma_program; 0.8.11: #240, scu_dsp_dma_zero_count; 0.8.10: #267, machine_slave_clock; 0.8.9: builds with no saturn-fullset beside it, its files copied in third_party/saturn-fullset
+# Modified:     21-12-2026 (0.8.15: #265, debug_write_back; 0.8.14: the headless's cpu_counts.cpp, #292 and #229; 0.8.13: test_sh2_counts, #229 and #292; 0.8.12: #241, scu_dsp_dma_program; 0.8.11: #240, scu_dsp_dma_zero_count; 0.8.10: #267, machine_slave_clock; 0.8.9: builds with no saturn-fullset beside it, its files copied in third_party/saturn-fullset
 #               and checked by fullset_copies; the stamp's paths from chevoz's root, #300),
 #               18-12-2026 (0.8.8: the patches go on copies in the build folder, the submodules stay clean, #294; 0.8.7: SDL's patch guards a lost device's uniform buffers, and Dear ImGui's patch, #293;
 #               0.8.6: SDL's patch applied at configure, cmake/patches.cmake, #293),
@@ -538,6 +538,11 @@ if(Python3_Interpreter_FOUND)
 	# at a later frame's diverges. On the synthetic ROM with 120 frames; the discs' 600 are run by hand (docs/decisions.md).
 	add_test(NAME debug_rewind COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/debug/rewind.py
 		$<TARGET_FILE:chevoz_headless> ${CMAKE_CURRENT_BINARY_DIR}/debug-rewind-test --frames 120)
+	# #265: run_back_to_write lands where a forward run's watchpoint on the same range stops (processor, PC, every register
+	# and the memories, and the frame's state hash from there), walks back a write at a time and across frames; the
+	# controls: a range nothing wrote, between frames and inside a frame held by a breakpoint, leaves the machine as it was.
+	add_test(NAME debug_write_back COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/debug/write_back.py
+		$<TARGET_FILE:chevoz_headless> ${CMAKE_CURRENT_BINARY_DIR}/debug-write-back-test)
 	# #266: load_state's machine is the state file, byte for byte, and a state a frame later is another (the control). Its
 	# time and the comparison with the code before it (--other, --budget-ms) are measured by hand on a loaded machine.
 	add_test(NAME debug_load_state COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/debug/load_state.py

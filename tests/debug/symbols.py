@@ -7,9 +7,14 @@
  *                  that is not the one loaded, a symbol that is not there, a line with no code, a CPU
  *                  without SH-2 code, a stale ELF: all refused. With --sample, the SDK program's own ELF
  *                  is used the same way through the BIOS.
- *    Version:      0.1.0
+ *                  #303: with a disc loaded, the ELF given is checked against the disc's 1st-read file at
+ *                  the IP.BIN's 1st read address: target.c linked there (gdb/disc.ld) is put on a disc folder,
+ *                  and its symbols and lines resolve as nm and gdb say; another build's ELF, and the same ELF
+ *                  against a 1st read address moved, are refused. With --disc, the SDK program's disc
+ *                  (.cue) is loaded with its ELF given, and main is broken on through the BIOS.
+ *    Version:      0.1.1
  *    Created:      21-12-2026
- *    Modified:     21-12-2026
+ *    Modified:     21-12-2026 (0.1.1: #303, the ELF of a disc)
  *    Author:       Sebastian Toyos
 """
 
@@ -89,6 +94,75 @@ def gdb_lines(gdb, elf, file, numbers):
 
 def hex8(a):
 	return "%08X" % a
+
+
+FIRST_READ = 0x06004000             # gdb/disc.ld's origin, the 1st read address the disc's IP.BIN gives
+FIRST_READ_AT = 0xF0                # the IP.BIN's 1st read address (debug/program.cpp)
+
+
+def build_disc_elf(options, work, name, defines):
+	"""target.c linked at the 1st read address (gdb/disc.ld), and its bytes as objcopy -O binary gives them."""
+	elf = os.path.join(work, name + ".elf")
+	image = os.path.join(work, name + ".bin")
+	cmd = [options.gcc, "-m2", "-mb", "-g", "-O0", "-ffreestanding", "-nostdlib", "-nostartfiles",
+		"-Wl,--no-warn-rwx-segments", "-T", os.path.join(SOURCE_DIR, "disc.ld")] + ["-D" + d for d in defines]
+	cmd += ["-o", elf, os.path.join(SOURCE_DIR, "target.c")]
+	for c in (cmd, [options.objcopy, "-O", "binary", elf, image]):
+		r = subprocess.run(c, capture_output=True, text=True)
+		if r.returncode != 0:
+			raise mcp.Failure(" ".join(c) + ": " + r.stdout + r.stderr)
+	return elf, open(image, "rb").read()
+
+
+def disc_folder(path, image, first_read):
+	"""A disc folder (#15) whose 1st-read file A.BIN is `image` and whose IP.BIN says it goes at `first_read`."""
+	if os.path.isdir(path):
+		shutil.rmtree(path)
+	mcp.disc_folder(path)
+	with open(os.path.join(path, "A.BIN"), "wb") as f:
+		f.write(image)
+	ip = bytearray(open(os.path.join(path, "IP.BIN"), "rb").read())
+	ip[FIRST_READ_AT:FIRST_READ_AT + 4] = first_read.to_bytes(4, "big")
+	with open(os.path.join(path, "IP.BIN"), "wb") as f:
+		f.write(ip)
+
+
+def disc(options, rom, work):
+	"""#303: the ELF of a disc loaded is checked against the disc's 1st-read file."""
+	elf, image = build_disc_elf(options, work, "disc", [])
+	control_elf, _ = build_disc_elf(options, work, "disc-control", ["CONTROL"])
+	syms = nm_symbols(options.nm, elf)
+	mcp.check(syms["main"][0] >= FIRST_READ and syms["reached"][0] >= FIRST_READ, "nm puts disc.elf's code at the 1st read address on")
+	source = open(os.path.join(SOURCE_DIR, "target.c"), encoding="utf-8", errors="replace").read().splitlines()
+	n = [i for i, text in enumerate(source, 1) if "reached();" in text][0]
+	want = gdb_lines(options.gdb, elf, "target.c", [n])[n]
+	folder = os.path.join(work, "disc.cd")
+	disc_folder(folder, image, FIRST_READ)
+	c = mcp.Client(options.headless, os.path.join(work, "disc.log"))
+	c.request("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+		"clientInfo": {"name": "symbols.py", "version": "0.1.1"}})
+	# The boot ROM never reads the disc: what is checked is what the BIOS would read, the disc's 1st-read file.
+	c.data("load", {"bios": rom, "disc": folder})
+	b = c.data("add_breakpoint", {"cpu": "master", "symbol": "main", "elf": elf})
+	mcp.check(b["address"] == hex8(syms["main"][0]), "with a disc loaded, its ELF's main is at nm's address", b["address"])
+	c.data("remove_point", {"id": b["id"]})
+	b = c.data("add_breakpoint", {"cpu": "master", "line": "target.c:%d" % n, "elf": elf})
+	mcp.check(b["address"] == hex8(want), "with a disc loaded, a line of its ELF is at gdb's address", "%s %s" % (b["address"], hex8(want)))
+	c.data("remove_point", {"id": b["id"]})
+	r = c.data("read_memory", {"symbol": "magic_global", "elf": elf})
+	mcp.check(r["address"] == hex8(syms["magic_global"][0]), "with a disc loaded, read_memory by its ELF's symbol reads at nm's address", r["address"])
+	c.tool("add_breakpoint", {"cpu": "master", "symbol": "main", "elf": control_elf}, fails=True)
+	print("ok control: another build's ELF given with the disc is refused")
+	c.tool("add_breakpoint", {"cpu": "master", "symbol": "main"}, fails=True)
+	print("ok with a disc loaded and no ELF given, a symbol is refused")
+	# The same ELF and file, the IP.BIN saying the file goes elsewhere: the ELF is not what the BIOS would load.
+	moved = os.path.join(work, "moved.cd")
+	disc_folder(moved, image, FIRST_READ + 0x100)
+	c.data("load", {"bios": rom, "disc": moved})
+	c.tool("add_breakpoint", {"cpu": "master", "symbol": "main", "elf": elf}, fails=True)
+	print("ok control: the ELF against a 1st read address moved is refused")
+	code = c.close()
+	mcp.check(code == 0, "the server ends when stdin does", "exit %s" % code)
 
 
 def run(options):
@@ -179,6 +253,7 @@ def run(options):
 	code = c.close()
 	mcp.check(code == 0, "the server ends when stdin does", "exit %s" % code)
 
+	disc(options, rom, work)
 	if options.sample:
 		sample(options, elf, work)
 	return True
@@ -189,17 +264,19 @@ def sample(options, elf, work):
 	c = mcp.Client(options.headless, os.path.join(work, "sample.log"))
 	c.request("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
 		"clientInfo": {"name": "symbols.py", "version": "0.1.0"}})
-	c.data("load", {"bios": os.path.abspath(options.bios), "disc": options.sample})
+	# #303: with --disc, the program's disc is loaded and its ELF given; else the ELF is loaded as a program.
+	given = {"elf": os.path.abspath(options.sample)} if options.disc else {}
+	c.data("load", {"bios": os.path.abspath(options.bios), "disc": os.path.abspath(options.disc or options.sample)})
 	sample_syms = nm_symbols(options.nm, options.sample)
 	mcp.check("main" in sample_syms, "nm lists the SDK program's main")
-	b = c.data("add_breakpoint", {"cpu": "master", "symbol": "main"})
+	b = c.data("add_breakpoint", dict({"cpu": "master", "symbol": "main"}, **given))
 	mcp.check(b["address"] == hex8(sample_syms["main"][0]), "the program's own main is the one broken on", b["address"])
 	places = [hex8(sample_syms["main"][0])]
 	lines = gdb_lines(options.gdb, options.sample, "main.c", range(1, 80))
 	for n, want in sorted(lines.items()):
 		if want is None:
 			continue
-		b = c.data("add_breakpoint", {"cpu": "master", "line": "main.c:%d" % n})
+		b = c.data("add_breakpoint", dict({"cpu": "master", "line": "main.c:%d" % n}, **given))
 		mcp.check(b["address"] == hex8(want), "main.c:%d at gdb's address" % n, b["address"])
 		places.append(hex8(want))
 		break
@@ -217,6 +294,9 @@ def sample(options, elf, work):
 		"the SDK program stops at main through the BIOS", "%s %s after %d frames" % (stop.get("kind"), stop.get("pc"), done))
 	c.tool("add_breakpoint", {"cpu": "master", "symbol": "main", "elf": elf}, fails=True)
 	print("ok control: another program's ELF is refused")
+	if options.other:
+		c.tool("add_breakpoint", {"cpu": "master", "symbol": "main", "elf": os.path.abspath(options.other)}, fails=True)
+		print("ok control: another SDK sample's ELF is refused")
 	code = c.close()
 	mcp.check(code == 0, "the server ends when stdin does", "exit %s" % code)
 
@@ -231,9 +311,14 @@ def main():
 	p.add_argument("work")
 	p.add_argument("--bios")
 	p.add_argument("--sample")
+	p.add_argument("--disc", help="#303: the sample's disc (.cue), loaded with --sample's ELF given")
+	p.add_argument("--other", help="another sample's ELF, refused with the program loaded")
 	options = p.parse_args()
 	if (options.bios is None) != (options.sample is None):
 		print("FAIL --bios and --sample go together")
+		return 1
+	if (options.disc or options.other) and not options.sample:
+		print("FAIL --disc and --other go with --sample")
 		return 1
 	try:
 		run(options)

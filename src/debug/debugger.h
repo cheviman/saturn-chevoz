@@ -8,9 +8,11 @@
  *                  and save states.
  *                  #6: frame hashes and the step back, a frame or an instruction, from states kept every few frames.
  *                  #291: what load put in the machine, for an ELF's symbols to be checked against.
- *    Version:      0.3.1
+ *                  #265: back to the last write of an address.
+ *    Version:      0.3.3
  *    Created:      04-12-2026
- *    Modified:     21-12-2026 (0.3.1: #291, the BIOS and the program loaded), 12-12-2026
+ *    Modified:     21-12-2026 (0.3.1: #291, the BIOS and the program loaded; 0.3.2: #265, runBackToWrite; 0.3.3: #303, a disc's
+ *                  1st-read program), 12-12-2026
  *    Author:       Sebastian Toyos
  */
 #pragma once
@@ -253,9 +255,10 @@ namespace debug
 		bool loaded() const { return loaded_; }
 		bool paused() const { return paused_; }
 		// What the last load put in the machine (#291), what an ELF's symbols are checked against (debug/symbols.h):
-		// the BIOS's bytes, and the program with its file when `disc` was one (nullptr and "" when it wasn't).
+		// the BIOS's bytes, and the program with its file when `disc` was one (nullptr and "" when it wasn't). A disc's
+		// own program (#303) is its 1st-read file at the IP.BIN's 1st read address, with no file: an ELF is named to it.
 		const std::vector<uint8_t>& loadedBios() const { return loadedBios_; }
-		const Program* loadedProgram() const { return loadedProgramFile_.empty() ? nullptr : &loadedProgram_; }
+		const Program* loadedProgram() const { return loadedProgramFile_.empty() && !hasFirstRead_ ? nullptr : &loadedProgram_; }
 		const std::string& loadedProgramFile() const { return loadedProgramFile_; }
 		// Frames run since the power-on: inside a frame, the one running.
 		int64_t frame() const;
@@ -333,6 +336,17 @@ namespace debug
 		Stop stepBack(Processor p, int64_t limit = 60);
 		// The frame's start: of the frame held by a stop, or of the frame before when between two.
 		Stop stepBackFrame();
+		// #265: back to the last write of [address, address + length) before this point, on whichever SH-2 made it: the
+		// machine stands right after the instruction that made it, where a watchpoint on the range stops a forward run.
+		// Strictly before: from a stop right after a write of the range, the one before it, so calls in a row walk back
+		// through the writes. The frames are run again from the history's states with the SH-2s' accesses watched; the
+		// last write overlapping the range is the answer. The stop is a Watchpoint one with id 0 (no watchpoint was set):
+		// the write's address as the CPU gave it, its size and the value written. Throws DebugError, with the machine
+		// where it was, when the history doesn't reach a write (none since its oldest state), or this point inside a frame
+		// can't be found again (its instructions weren't counted from the frame's start).
+		//? Only the SH-2s' writes are seen, as a watchpoint sees them: the 68000's and the DMAs' (SCU, SH-2 DMAC, the CD
+		//? block's) are not watched yet.
+		Stop runBackToWrite(uint32_t address, uint32_t length = 1);
 
 		// The thread the frames run on (debugger.cpp), the chips' hooks with it.
 		struct Core;
@@ -341,8 +355,10 @@ namespace debug
 		void requireLoaded() const;
 		// seekWhat >= 0: a run to the point where that processor's count in the frame reaches seekCount (an SH-2:
 		// right after its instruction of that number; the 68000 or the DSP: at its hook before the instruction of that
-		// number), with nothing else stopping it.
-		Stop go(int64_t frames, int stepWhat, bool line, bool unstopped, int seekWhat = -1, uint64_t seekCount = 0);
+		// number), with nothing else stopping it. seekEvent > 0 (#265): a run to the hook at which the frame's count of
+		// hooks met (every processor's, Core::events) reaches it, with nothing else stopping it.
+		Stop go(int64_t frames, int stepWhat, bool line, bool unstopped, int seekWhat = -1, uint64_t seekCount = 0,
+			uint64_t seekEvent = 0);
 		void finishFrame();
 		// The history (#6).
 		struct Snapshot
@@ -358,7 +374,8 @@ namespace debug
 		void takeSnapshot();      // on the core thread, at a frame's start
 		// The machine at the start of `frame`, or at `processor`'s count `count` inside it (go's seek), from the latest
 		// state at or before it.
-		Stop seek(int64_t frame, int processor, uint64_t count);
+		// event > 0 (#265): at the frame's hook of that number instead (go's seekEvent).
+		Stop seek(int64_t frame, int processor, uint64_t count, uint64_t event = 0);
 		// `p`'s count at the end of `frame`, by a run of that frame from the history.
 		uint64_t countOfFrame(int64_t frame, Processor p);
 
@@ -382,6 +399,7 @@ namespace debug
 		std::vector<uint8_t> loadedBios_;
 		Program loadedProgram_;
 		std::string loadedProgramFile_;     // UTF-8, as load's `disc` gave it; "" without a program
+		bool hasFirstRead_ = false;         // loadedProgram_ is a disc's 1st-read file (#303)
 	};
 }
 }
