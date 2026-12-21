@@ -2,11 +2,12 @@
  *    Name:         mcp.cpp
  *    Description:  The MCP face of the debugging contract (#7): chevoz_headless --mcp speaks the Model Context
  *                  Protocol over stdio, its tools the calls of debug/debugger.h.
- *    Version:      0.3.2
+ *    Version:      0.3.3
  *    Created:      04-12-2026
  *    Modified:     12-12-2026 (0.2.0: #164, step what, write_register, breakpoints and watchpoints, input, save_state and
  *                  load_state; 0.3.0: #6, step_back, history and run's frame hashes; 0.3.1, 21-12-2026: #266, load_state reads its
- *                  file in one go; 0.3.2, 21-12-2026: #291, add_breakpoint by symbol or file:line, read_memory by symbol)
+ *                  file in one go; 0.3.2, 21-12-2026: #291, add_breakpoint by symbol or file:line, read_memory by symbol; 0.3.3,
+ *                  21-12-2026: #265, run_back_to_write)
  *    Author:       Sebastian Toyos
  */
 #include "headless/mcp.h"
@@ -947,6 +948,39 @@ namespace
 		}
 	}
 
+	// #265: back to the last write of a range, with the machine paused.
+	Json toolRunBackToWrite(debug::Session& session, const Json& args)
+	{
+		std::string err;
+		const Json* pa = saturn::jsonMember(args, "address");
+		uint32_t address;
+		if (!pa)
+			return toolError("run_back_to_write: missing address");
+		if (!parseAddress(*pa, "address", address, err))
+			return toolError("run_back_to_write: " + err);
+		int64_t length = 1;
+		if (const Json* pl = saturn::jsonMember(args, "length"))
+		{
+			if (!parseInt(*pl, "length", length, err))
+				return toolError("run_back_to_write: " + err);
+			if (length < 1 || length > 0xFFFFFFFFLL)
+				return toolError("run_back_to_write: length must be at least 1 and fit 32 bits");
+		}
+		if (!session.paused())
+			return toolError("run_back_to_write: pause first");
+		try
+		{
+			session.runBackToWrite(address, static_cast<uint32_t>(length));
+			Json out = statusObject(session);
+			out.members.push_back({ "history", historyObject(session) });
+			return toolOk(saturn::writeJson(out));
+		}
+		catch (const std::exception& e)
+		{
+			return toolError(std::string("run_back_to_write: ") + e.what());
+		}
+	}
+
 	Json toolRegisterFile(const Json& args)
 	{
 		debug::Processor p;
@@ -1432,6 +1466,7 @@ namespace
 				m.second.members.push_back({ "pressed", pressedArray });
 		Json fileSchema = schema({ { "file", "string" } }, { "file" });
 		Json historySchema = schema({ { "interval", "integer" }, { "keep", "integer" } }, {});
+		Json writeBackSchema = schema({ { "address", "string" }, { "length", "integer" } }, { "address" });
 
 		Json tools = saturn::jsonArray();
 		auto addTool = [&](const char* name, const char* desc, const Json& schema)
@@ -1459,6 +1494,7 @@ namespace
 		addTool("list_points", "The breakpoints and the watchpoints, with the stops each made.", emptySchema);
 		addTool("input", "Set a controller on an SMPC port, as the program reads it. port: 1 or 2. kind: pad (default), pad3d, wheel, mouse, keyboard, mission, mission6, md3, md6, gun, 6p or none. pressed: button names (up, down, left, right, start, a, b, c, x, y, z, l, r; mode for the Mega Drive pad); the others are released. ax, ay, az, ar, al, bx, by, bz, wheel: the axes, 0-255. frame: set it before that frame begins instead of now.", inputSchema);
 		addTool("step_back", "With the machine paused, go back: to the start of the frame (what: frame, the default; between two frames, the frame before), or undo one processor's last instruction (what: master, slave, m68k or scu-dsp), standing where a step that ran it started from. The machine is not run backwards: it loads the history's nearest state before that point and runs forward to it, as the frames and the scheduled inputs ran (limit: the frames back to look for that processor's instruction, 60 by default). A write, an input set now (input without frame) or a state loaded begins the history again. Answers the status, with the stop and the history.", stepSchema);
+		addTool("run_back_to_write", "With the machine paused, go back to the last write of [address, address + length) before this point (length 1 by default; addresses as add_watchpoint's), on whichever SH-2 made it: the machine stands right after the instruction that made it, where a watchpoint on the range stops a forward run, and the stop gives the write's address, size and value (a watchpoint stop with id 0). Strictly before: from a stop right after such a write, the one before it, so calls in a row walk back through the writes. The frames are run again from the history's states (history turns it on); the 68000's and the DMAs' writes are not seen. With no write since the history's oldest state it answers that, and the machine is where it was. Answers the status, with the stop and the history.", writeBackSchema);
 		addTool("history", "The states kept for step_back (#6): one at the start of every interval frames, keep of them at most, the oldest dropped. interval: frames, 0 turns it off; keep: 1 to 4096. Without arguments it changes nothing. Answers the interval, keep, the states held, their bytes and the first and last frame they reach.", historySchema);
 		addTool("save_state", "Save the whole machine into a new file, which must end in .state and not exist yet (the window's save state). Only between two frames: inside one held by a stop, step a frame first.", fileSchema);
 		addTool("load_state", "Load a save state saved with this build, disc and BIOS. A frame held by a stop is run to its end first.", fileSchema);
@@ -1596,6 +1632,8 @@ namespace
 					return rpcResult(id, toolStepBack(session, toolArgs));
 				if (pName->s == "history")
 					return rpcResult(id, toolHistory(session, toolArgs));
+				if (pName->s == "run_back_to_write")
+					return rpcResult(id, toolRunBackToWrite(session, toolArgs));
 				if (pName->s == "propose_issue")
 					return rpcResult(id, toolPropose(toolArgs, session, options));
 				return rpcError(id, kInvalidParams, "unknown tool: " + pName->s);

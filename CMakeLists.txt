@@ -531,6 +531,11 @@ if(Python3_Interpreter_FOUND)
 	# at a later frame's diverges. On the synthetic ROM with 120 frames; the discs' 600 are run by hand (docs/decisions.md).
 	add_test(NAME debug_rewind COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/debug/rewind.py
 		$<TARGET_FILE:chevoz_headless> ${CMAKE_CURRENT_BINARY_DIR}/debug-rewind-test --frames 120)
+	# #265: run_back_to_write lands where a forward run's watchpoint on the same range stops (processor, PC, every register
+	# and the memories, and the frame's state hash from there), walks back a write at a time and across frames; the
+	# controls: a range nothing wrote, between frames and inside a frame held by a breakpoint, leaves the machine as it was.
+	add_test(NAME debug_write_back COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/debug/write_back.py
+		$<TARGET_FILE:chevoz_headless> ${CMAKE_CURRENT_BINARY_DIR}/debug-write-back-test)
 	# #266: load_state's machine is the state file, byte for byte, and a state a frame later is another (the control). Its
 	# time and the comparison with the code before it (--other, --budget-ms) are measured by hand on a loaded machine.
 	add_test(NAME debug_load_state COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/debug/load_state.py

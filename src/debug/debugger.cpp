@@ -1,9 +1,10 @@
 /**
  *    Name:         debugger.cpp
  *    Description:  The debugging core of debug/debugger.h (#7) over the machine of machine/machine.h.
- *    Version:      0.3.1
+ *    Version:      0.3.2
  *    Created:      04-12-2026
- *    Modified:     21-12-2026 (0.3.1: #291, load keeps the BIOS and the program it put in), 12-12-2026 (#233: a disc's file by the loader's own list, discFileOf; 0.2.0: #164, steps, breakpoints,
+ *    Modified:     21-12-2026 (0.3.1: #291, load keeps the BIOS and the program it put in; 0.3.2: #265, runBackToWrite: the
+ *                  frame's hooks counted, a seek to one of them and the SH-2s' writes recorded in a replay), 12-12-2026 (#233: a disc's file by the loader's own list, discFileOf; 0.2.0: #164, steps, breakpoints,
  *                  watchpoints, every processor's registers, input and save states, the frames on a thread of their own;
  *                  0.3.0: #6, frame hashes, the history of states and the step back by a run from the nearest one)
  *    Author:       Sebastian Toyos
@@ -644,6 +645,27 @@ namespace debug
 		uint64_t count[PROCESSORS] = {};
 		int seekWhat = -1;          // go's seek: hold when this processor's count reaches seekCount
 		uint64_t seekCount = 0;
+		// #265: the hooks met in the frame running, from its start, every processor's (sh2Before, sh2After, the 68000's
+		// and the DSP's instruction hooks, lineBegun), counted where `count` is. A point inside a frame is one of them,
+		// whichever stop held it there (a breakpoint before an SH-2's instruction is no processor's count: the other
+		// SH-2 and the chips may run between the end of one of its instructions and the start of the next).
+		uint64_t events = 0;
+		uint64_t seekEvent = 0;     // go's seekEvent: hold at the hook that brings `events` to it; 0 for none
+		// #265's recorder: the last SH-2 write overlapping [recordFrom, recordTo) in the run, and the hook after it at
+		// which that write's instruction was done (its CPU's sh2After), where a watchpoint holds.
+		struct Write
+		{
+			bool seen = false;
+			int64_t frame = 0;
+			uint64_t after = 0;     // `events` at that sh2After
+			Processor processor = Processor::Master;
+			uint32_t address = 0, size = 0, value = 0;
+		};
+		bool recording = false;
+		uint64_t recordFrom = 0, recordTo = 0;
+		uint64_t recordBefore = 0;  // a write done at this hook or later is not recorded; 0 for no end
+		Write lastWrite;            // done: its sh2After was met
+		Write pendingWrite[2];      // made by an instruction still running, one per SH-2
 		// A watchpoint met inside an SH-2's instruction, stopped at once that instruction is done (sh2After).
 		bool watchPending[2] = { false, false };
 		Stop watchStop[2];
@@ -675,6 +697,7 @@ namespace debug
 				// come after the state, so a run from it applies them as this one does.
 				if(s.historyInterval_ > 0 && !s.replaying_) s.takeSnapshot();
 				for(uint64_t& n : count) n = 0;
+				events = 0;
 				countsValid = counting;
 				for(const InputChange& change : s.inputs_)
 					if(change.frame == framesEmulated) bus.ports[change.port] = change.controller;
@@ -720,10 +743,23 @@ namespace debug
 			return nullptr;
 		}
 
+		// #265: counts a hook; true when it is the one go's seekEvent asked for, and the core was held there.
+		bool event(Processor p, uint32_t pc)
+		{
+			events++;
+			if(seekEvent == 0 || events != seekEvent) return false;
+			Stop at;
+			at.kind = StopKind::Step;
+			at.processor = p;
+			at.pc = pc;
+			hold(at);
+			return true;
+		}
+
 		void sh2Before(Sh2& c) override
 		{
-			if(unstopped) return;
 			const Processor p = processorOf(c);
+			if(event(p, c.pc) || unstopped) return;
 			if(const Breakpoint* b = breakAt(p, sh2Key(c.pc)))
 			{
 				Stop at;
@@ -739,18 +775,27 @@ namespace debug
 		{
 			const Processor p = processorOf(c);
 			const int i = static_cast<int>(p);
-			if(executed)
+			events++;
+			if(executed) count[i]++;
+			// #265: the instruction that made a write the recorder looks for is done: here a watchpoint holds. One that
+			// makes it at the point the record ends (recordBefore) is not before it.
+			if(pendingWrite[i].seen)
 			{
-				count[i]++;
-				if(seekWhat == i && count[i] == seekCount)
+				if(recordBefore == 0 || events < recordBefore)
 				{
-					Stop at;
-					at.kind = StopKind::Step;
-					at.processor = p;
-					at.pc = c.pc;
-					hold(at);
-					return;
+					lastWrite = pendingWrite[i];
+					lastWrite.after = events;
 				}
+				pendingWrite[i].seen = false;
+			}
+			if((seekEvent != 0 && events == seekEvent) || (executed && seekWhat == i && count[i] == seekCount))
+			{
+				Stop at;
+				at.kind = StopKind::Step;
+				at.processor = p;
+				at.pc = c.pc;
+				hold(at);
+				return;
 			}
 			if(unstopped) return;
 			if(watchPending[i])
@@ -772,6 +817,15 @@ namespace debug
 
 		void lineBegun(int32_t begun) override
 		{
+			events++;
+			if(seekEvent != 0 && events == seekEvent)
+			{
+				Stop at;
+				at.kind = StopKind::Line;
+				at.line = begun;
+				hold(at);
+				return;
+			}
 			if(unstopped || !line) return;
 			Stop at;
 			at.kind = StopKind::Line;
@@ -785,7 +839,8 @@ namespace debug
 		{
 			const int i = static_cast<int>(p);
 			count[i]++;
-			if(seekWhat == i && count[i] == seekCount)
+			events++;
+			if((seekEvent != 0 && events == seekEvent) || (seekWhat == i && count[i] == seekCount))
 			{
 				Stop at;
 				at.kind = StopKind::Step;
@@ -813,10 +868,21 @@ namespace debug
 
 		void access(Sh2& c, uint32_t address, uint32_t size, bool write, uint32_t value)
 		{
-			if(unstopped) return;
 			const int i = static_cast<int>(processorOf(c));
-			if(watchPending[i]) return;
 			const uint64_t from = sh2Key(address), to = from + size;
+			// #265: compared as a watchpoint compares, and as it reports: an instruction's first write of the range.
+			if(recording && write && from < recordTo && recordFrom < to && !pendingWrite[i].seen)
+			{
+				Write& w = pendingWrite[i];
+				w.seen = true;
+				w.frame = framesEmulated;
+				w.processor = processorOf(c);
+				w.address = address;
+				w.size = size;
+				w.value = value;
+			}
+			if(unstopped) return;
+			if(watchPending[i]) return;
 			for(Watchpoint& w : s.watchpoints_)
 			{
 				if(!(w.processors & (1u << i)) || !(static_cast<int>(w.access) & (write ? 2 : 1))) continue;
@@ -866,7 +932,7 @@ namespace debug
 
 	// A run on the core thread. The chips' hooks are set for what this run can stop at, and only then: with no
 	// breakpoint, watchpoint or step to look for, a frame runs as it runs without a debugger, not even calling one.
-	Stop Session::go(int64_t frames, int stepWhat, bool line, bool unstopped, int seekWhat, uint64_t seekCount)
+	Stop Session::go(int64_t frames, int stepWhat, bool line, bool unstopped, int seekWhat, uint64_t seekCount, uint64_t seekEvent)
 	{
 		requireLoaded();
 		if(!core_) { core_ = std::make_unique<Core>(*this); }
@@ -888,9 +954,10 @@ namespace debug
 		// frame's start, so a step back finds the point again; a seek counts always. A run that can't stop counts
 		// nothing: it ends between two frames, where no count is needed.
 		const bool canStop = looks && (sh2Breaks || m68kBreaks || dspBreaks || watches || stepWhat >= 0 || line);
-		const bool counting = seekWhat >= 0 || (historyInterval_ > 0 && canStop);
+		// #265: a seek by hook, and the recorder's runs, count too: the hooks they count are the ones a counting run meets.
+		const bool counting = seekWhat >= 0 || seekEvent > 0 || c.recording || (historyInterval_ > 0 && canStop);
 		frameHooks = counting || (looks && (sh2Breaks || watches || stepsSh2 || line)) ? core_.get() : nullptr;
-		Sh2::accessHook = looks && watches ? +[](Sh2& c2, uint32_t a, uint32_t size, bool write, uint32_t value) {
+		Sh2::accessHook = (looks && watches) || c.recording ? +[](Sh2& c2, uint32_t a, uint32_t size, bool write, uint32_t value) {
 			if(activeCore) activeCore->access(c2, a, size, write, value);
 		} : nullptr;
 		M68kCore::instructionHook = counting || (looks && (m68kBreaks || stepWhat == static_cast<int>(Processor::M68k))) ? +[](M68kCore& k) {
@@ -913,6 +980,7 @@ namespace debug
 			c.unstopped = unstopped;
 			c.seekWhat = seekWhat;
 			c.seekCount = seekCount;
+			c.seekEvent = seekEvent;
 			// A frame held goes on with hooks that count or not as this run's: its counts mean nothing once they differ.
 			if(last_.inFrame && c.counting != counting) c.countsValid = false;
 			c.counting = counting;
@@ -1218,7 +1286,7 @@ namespace debug
 		return h;
 	}
 
-	Stop Session::seek(int64_t frame, int processor, uint64_t count)
+	Stop Session::seek(int64_t frame, int processor, uint64_t count, uint64_t event)
 	{
 		const Snapshot* from = nullptr;
 		for(const Snapshot& taken : snapshots_)
@@ -1242,13 +1310,14 @@ namespace debug
 		last_ = Stop();
 		frameHeld = false;
 		if(frame > from->frame) go(frame - from->frame, -1, false, true);
-		if(processor < 0 || count == 0) return last_;
-		const Stop at = go(1, -1, false, true, processor, count);
+		if(event == 0 && (processor < 0 || count == 0)) return last_;
+		const Stop at = event ? go(1, -1, false, true, -1, 0, event) : go(1, -1, false, true, processor, count);
 		// The run from the state is the run that was made, or the machine is not deterministic: a member the state
 		// misses, found by bisecting frames from here (tests/debug/rewind.py), never covered.
 		if(!at.inFrame)
 			throw DebugError("the run from frame " + std::to_string(from->frame) + "'s state ended frame " + std::to_string(frame)
-				+ " before " + processorName(static_cast<Processor>(processor)) + " made count " + std::to_string(count) + ": the replay is not the run (#6)");
+				+ " before " + (event ? "hook " + std::to_string(event) : std::string(processorName(static_cast<Processor>(processor))) + " made count " + std::to_string(count))
+				+ ": the replay is not the run (#6)");
 		return at;
 	}
 
@@ -1288,6 +1357,107 @@ namespace debug
 		// Undo instruction `ran`: an SH-2 stands right after the one before it (or at the frame's start when it was the
 		// first), where a step that ran it started; the 68000 and the DSP at their hook before it, where theirs did.
 		return seek(frame, i, sh2 ? ran - 1 : ran);
+	}
+
+	Stop Session::runBackToWrite(uint32_t address, uint32_t length)
+	{
+		requireLoaded();
+		if(length == 0) throw DebugError("a write's range is at least 1 byte");
+		if(historyInterval_ <= 0) throw DebugError("the history is off: setHistory turns it on (MCP: history)");
+		checkHistory();
+		if(snapshots_.empty()) throw DebugError("the history holds no state yet: it begins at a frame's start, and again after a write, an input set now or a state loaded");
+		if(!core_) core_ = std::make_unique<Core>(*this);
+		Core& c = *core_;
+		// The point: inside a frame, the hook it is held at, whatever held it; between two, the end of the frame before.
+		const Stop was = last_;
+		const int64_t here = framesEmulated;
+		uint64_t point = 0;
+		if(was.inFrame)
+		{
+			if(!c.countsValid)
+				throw DebugError("this frame's hooks weren't counted from its start (the history was turned on, or the run's stops changed, inside it): step back a frame first");
+			point = c.events;
+		}
+		const int64_t lastFrame = was.inFrame ? here : here - 1;
+		const int64_t oldest = snapshots_.front().frame;
+		const uint64_t from = sh2Key(address);
+		char range[64];
+		std::snprintf(range, sizeof range, "%08X-%08X", address, static_cast<uint32_t>(address + length - 1));
+		Core::Write found;
+		if(lastFrame >= oldest)
+		{
+			// Each state's frames run once, from the latest state back: the first run that sees a write has the last one.
+			// The states are walked by frame, not by index: a seek loads one of them and they stay as they are.
+			std::vector<std::pair<int64_t, int64_t>> spans;      // [first, last] frames of each state's run
+			for(size_t s = 0; s < snapshots_.size(); s++)
+			{
+				const int64_t first = snapshots_[s].frame;
+				if(first > lastFrame) break;
+				const int64_t end = s + 1 < snapshots_.size() ? std::min(lastFrame, snapshots_[s + 1].frame - 1) : lastFrame;
+				spans.emplace_back(first, end);
+			}
+			struct Recording
+			{
+				Core& c;
+				bool& replaying;
+				~Recording() { c.recording = false; c.recordBefore = 0; replaying = false; }
+			};
+			for(auto span = spans.rbegin(); span != spans.rend() && !found.seen; ++span)
+			{
+				seek(span->first, -1, 0);
+				replaying_ = true;
+				Recording guard{ c, replaying_ };
+				c.recording = true;
+				c.recordFrom = from;
+				c.recordTo = from + length;
+				c.recordBefore = 0;
+				c.lastWrite = Core::Write();
+				c.pendingWrite[0] = c.pendingWrite[1] = Core::Write();
+				// The frames that end before the point run whole; the point's own frame runs to the point's hook.
+				const bool cut = was.inFrame && span->second == here;
+				const int64_t whole = span->second - span->first + (cut ? 0 : 1);
+				if(whole > 0) go(whole, -1, false, true);
+				if(cut)
+				{
+					c.recordBefore = point;
+					if(!go(1, -1, false, true, -1, 0, point).inFrame)
+						throw DebugError("the run from frame " + std::to_string(span->first) + "'s state ended frame " + std::to_string(here)
+							+ " before hook " + std::to_string(point) + ": the replay is not the run (#6)");
+				}
+				found = c.lastWrite;
+			}
+		}
+		if(!found.seen)
+		{
+			// Where it was: the point found again, as the stop that held it there.
+			if(lastFrame >= oldest)
+			{
+				if(was.inFrame)
+				{
+					seek(here, -1, 0, point);
+					last_ = was;
+					frameHeld = true;
+				}
+				else
+				{
+					seek(here, -1, 0);
+					last_ = was;
+				}
+			}
+			throw DebugError(std::string("no SH-2 wrote ") + range + " since frame " + std::to_string(oldest)
+				+ "'s start, the history's oldest state: the machine is where it was");
+		}
+		Stop at = seek(found.frame, -1, 0, found.after);
+		if(at.processor != found.processor)
+			throw DebugError("the run to the write of frame " + std::to_string(found.frame) + " held at another processor's hook: the replay is not the run (#6)");
+		at.kind = StopKind::Watchpoint;
+		at.id = 0;
+		at.address = found.address;
+		at.size = found.size;
+		at.write = true;
+		at.value = found.value;
+		last_ = at;
+		return last_;
 	}
 
 	Stop Session::stepBackFrame()
