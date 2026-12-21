@@ -1,9 +1,10 @@
 /**
  *    Name:         system_bus.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.3.25
+ *    Version:      0.3.26
  *    Created:      17-11-2026
- *    Modified:     18-12-2026 (0.3.25: #297, V-Blank-OUT's interrupt in the blank's last line), 17-12-2026 (0.3.23: #280, a rise's IST bit stands until the SH-2 takes its request, as
+ *    Modified:     21-12-2026 (0.3.26: #268, the A-bus's CS2 row in WAIT_AREAS, the console's CD block word read),
+ *                  18-12-2026 (0.3.25: #297, V-Blank-OUT's interrupt in the blank's last line), 17-12-2026 (0.3.23: #280, a rise's IST bit stands until the SH-2 takes its request, as
  *                  smpc_intback_when's console run; 0.3.24: main's 0.3.21 merged, #285, a Play's PEND 1.23 sector
  *                  periods after the step that ends it, as the console's own CD block), 16-12-2026 (#260: the 3D pad's format as the console sends it;
  *                  0.3.20: #280, the SCU's request to the
@@ -5747,7 +5748,23 @@ void SystemBus::_buildPages()
 //		and the cycle its access costs the fetch three instructions on (#75): 7.13 measures 9.15
 //? Byte and word writes take the longword's spaced figure: only the longword was spaced. Colour RAM's byte takes
 //? the word's. A register's other sizes take the one measured, and its writes nothing. Not measured, so charged
-//? nothing: backup RAM, the A-bus, the SCSP's registers, fetches outside high work RAM, the SCU's DMA.
+//? nothing: backup RAM, the A-bus's CS0 and CS1 (the cartridge, #228), the SCSP's registers, fetches outside high
+//? work RAM, the SCU's DMA.
+// The A-bus's CS2 (SCU User's Manual Figure 1.3, p. 4: the CD block's registers and data port) is the drive disc's
+// probe (saturn-fullset #715's cd_read 0.2.0, US Model 2 with the SAROO, 21-12-2026, #268): 4,096 word reads of HIRQ
+// (0x25890008) with every interrupt masked took 11,600 FRT counts at phi/8 against the loop's 3,081 with a cached
+// WRAM-H word, 16.64 cycles a read past the loop's. The row is the native's figure that gives the probe those 16.64:
+// the cached read it replaces is the WRAM-H control's 8.33 less its 7.32 here, so 17.65, its state included.
+//? The console's own control in that probe gave 7.09 cycles past the loop for the cache-through WRAM-H word against
+//? bus_timing's 8.33 row (the native's 7.32): the cached read's share differs by 0.23 cycles between the two kernels.
+//? CS2's long read is two of the A-bus's 16-bit cycles (_cdRegister's comment), and its byte one: not measured on the
+//? console, so both take the word's, as a register's other sizes do. srg320's captures (#186, another console under
+//? its program's A-bus settings) give a register word read 15.5 MCLK and a data port long 25.6-26.6. CS2's writes are
+//? posted there (3.5 MCLK on the C-bus, the A-bus's writes 7.0-7.3 apart): not measured on ours, charged nothing.
+//? The console ran with the SAROO, whose FPGA answers CS2 in the CD block's place: a real block's read is not measured
+//? on ours (a CD-R run of the probe, #186).
+//? The A-bus's wait settings are the program's (ASR0 and ASR1, #228): the figure is under those the BIOS leaves,
+//? which the drive disc doesn't change.
 // VDP2 VRAM's row is the display-off figure: with the display on, the VDP2 adds what it holds the access for (#76,
 // SystemBus::slotWait).
 struct WaitArea
@@ -5771,6 +5788,7 @@ static const WaitArea WAIT_AREAS[] = {
 	{ 0x05FE0000, 0x05FF0000, { 827, 827, 827 },	{ 100, 100, 100 },	{ 0, 0, 0 },		0,	0 },	// SCU registers
 	{ 0x05D00000, 0x05D10000, { 2958, 2958, 2958 },	{ 100, 100, 100 },	{ 0, 0, 0 },		0,	0 },	// VDP1 registers
 	{ 0x05F80000, 0x05F90000, { 4059, 4059, 4059 },	{ 100, 100, 100 },	{ 0, 0, 0 },		0,	0 },	// VDP2 registers
+	{ 0x05800000, 0x05900000, { 1765, 1765, 1765 },	{ 100, 100, 100 },	{ 0, 0, 0 },		0,	0 },	// A-bus CS2, the CD block
 };
 
 // The figures include the access's own state, which SH2_CYCLES already charges: a row's table entry is past it.
@@ -6230,9 +6248,9 @@ uint32_t SystemBus::_mmioReadDevice(uint32_t a, int size)
 	if(a >= 0x05818000 && a < 0x05818004 && this->cdBoard && size >= 2)
 	{
 		// The board's FIFO (#179), a long as two words, the upper first.
-		//? The A-bus waits (#186): none charged, as for the high-level block. srg320's captures (a word read: AWAIT low
-		//? inside the strobe; a word write held 1.16 us) are another console's under other A-bus settings: the board's
-		//? waits follow our own capture under Janus's.
+		// The SH-2's read already waited WAIT_AREAS' CS2 row (#268), the console's word read of the block.
+		//? The board's own AWAIT (srg320's captures: a word read with AWAIT low inside the strobe, a word write held
+		//? 1.16 us, #186) is not added on top: another console's under other A-bus settings.
 		const uint32_t high = this->_cdReadReg(CD_REG_DTR);
 		if(size < 4) return high;
 		return (high << CD_REG_HALF_SHIFT) | this->_cdReadReg(CD_REG_DTR);
