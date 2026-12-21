@@ -84,6 +84,7 @@ add_library(chevoz_core
 	src/cd/cd.cpp
 	src/cd/cd_board.cpp
 	src/cart/cart.cpp
+	src/cart/at29c010a.cpp
 	src/m68k/m68k.cpp
 	src/m68k_core/m68k_core.cpp
 	src/system_bus/system_bus.cpp
@@ -832,6 +833,13 @@ add_test(NAME machine_power_on_again_ba COMMAND test_machine_power_on_again ba)
 add_executable(test_machine_ram_power_on tests/machine/ram_power_on.cpp)
 target_link_libraries(test_machine_ram_power_on PRIVATE chevoz_core)
 add_test(NAME machine_ram_power_on COMMAND test_machine_ram_power_on)
+# The Action Replay cartridge (#295): its two AT29C010A flash chips' commands per byte lane (product identification,
+# the sector program with DATA polling and the toggle bit, software data protection, the boot block lockout), the
+# mirror, the ID 0x5C, the DRAM at 0x22400000 and the Comms Link's registers, by themselves and through SystemBus,
+# written from the datasheet (Atmel 0394F-FLASH-02/03) and Charles MacDonald's notes. Needs no exported file.
+add_executable(test_cart_action_replay tests/cart/action_replay.cpp)
+target_link_libraries(test_cart_action_replay PRIVATE chevoz_core)
+add_test(NAME cart_action_replay COMMAND test_cart_action_replay)
 
 # A save state as untrusted input (#131): every field a chip takes as an index, a count or a length, out of range, is
 # refused and the machine stays as it was.

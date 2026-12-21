@@ -1,11 +1,12 @@
 /**
  *    Name:         debugger.cpp
  *    Description:  The debugging core of debug/debugger.h (#7) over the machine of machine/machine.h.
- *    Version:      0.3.3
+ *    Version:      0.3.4
  *    Created:      04-12-2026
  *    Modified:     21-12-2026 (0.3.1: #291, load keeps the BIOS and the program it put in; 0.3.2: #265, runBackToWrite: the
  *                  frame's hooks counted, a seek to one of them and the SH-2s' writes recorded in a replay; 0.3.3: #303, a disc's
- *                  1st-read program kept at load, a file past work RAM high's size not read), 12-12-2026 (#233: a disc's file by the loader's own list, discFileOf; 0.2.0: #164, steps, breakpoints,
+ *                  1st-read program kept at load, a file past work RAM high's size not read; 0.3.4: #295, the Action Replay's flash and
+ *                  Comms Link as a register region), 12-12-2026 (#233: a disc's file by the loader's own list, discFileOf; 0.2.0: #164, steps, breakpoints,
  *                  watchpoints, every processor's registers, input and save states, the frames on a thread of their own;
  *                  0.3.0: #6, frame hashes, the history of states and the step back by a run from the nearest one)
  *    Author:       Sebastian Toyos
@@ -283,6 +284,10 @@ namespace debug
 		if(cart)
 			for(const auto& p : cart->pages())
 				map.push_back({ "cartridge", p.start, p.end - p.start, p.mask + 1, !p.ro, false });
+		// The Action Replay's flash and Comms Link (#295): registers, read as a program would (a flash read in its
+		// program cycle toggles I/O6, which the bus's peek puts back).
+		if(cart && !cart->flash.empty())
+			map.push_back({ "cartridge-flash-link", CART_CS0_START, AR_DECODED_END, AR_DECODED_END, false, true });
 		return map;
 	}
 

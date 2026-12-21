@@ -1,9 +1,9 @@
 /**
  *    Name:         cart.cpp
- *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.2.2
+ *    Description:  Ported from htmlsaturn (comments kept); the Action Replay's flash and Comms Link (#295) are chevoz's.
+ *    Version:      0.3.0
  *    Created:      17-11-2026
- *    Modified:     29-11-2026
+ *    Modified:     21-12-2026 (0.3.0: the Action Replay, #295), 29-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -55,7 +55,13 @@ const CartSpec CART_SPECS[10] =
 	//? The sizes and the IDs of these four rows are not in the hardware manuals Sebas allows (cart.h,
 	//? #32): Yabause's and Mednafen's, which agree.
 	//? No row's cartridge code (ctg) is in them either: CART_CTG_UNMEASURED, the open emulators' 0 (cart.h, #38).
-	{ nullptr, 0, 0, 0, nullptr, 0 }, // index 1 unused
+
+	// --- Action Replay (#295): Yabause's CART_PAR, index 1 ---
+	// Charles MacDonald's "EMS Action Replay Plus notes" (SH-2 memory map of the cart): 256 Kbyte of flash at
+	// 0x22000000 (two Atmel AT29C010A-12PC), the Comms Link's three registers, 4 Mbyte of DRAM at 0x22400000, and
+	// the ID 0x5C (0x5A on early carts). The DRAM is the buffer, as the 4 MB RAM cart's; the flash is `flash`.
+	//? The revised cart's ID, 0x5C, is the row's: the early carts' 0x5A is not offered until one is wanted.
+	{ "Action Replay (4 MB DRAM, 256 KB flash)", 0x5C, CART_CTG_UNMEASURED, 0x400000, "dram", 0 },
 	{ "Backup RAM 512 KB (4 Mbit)", 0x21, CART_CTG_UNMEASURED, 0x100000, "backup", 0x0FFFFF },
 	{ "Backup RAM 1 MB (8 Mbit)", 0x22, CART_CTG_UNMEASURED, 0x200000, "backup", 0x1FFFFF },
 	{ "Backup RAM 2 MB (16 Mbit)", 0x23, CART_CTG_UNMEASURED, 0x400000, "backup", 0x3FFFFF },
@@ -102,6 +108,12 @@ Cartridge::Cartridge(int type)
 	// Same contract as bus.backupDirty (see "HOW TO HOOK IT UP").
 	this->dirty = false;
 
+	// The Action Replay's two flash chips (#295), and the Comms Link with nothing on its other end.
+	if(type == Cartridge::ACTION_REPLAY) this->flash.resize(AR_FLASH_CHIPS);
+	this->linkInput = 0;
+	this->linkOutput = 0;
+	this->linkByteReady = false;
+
 	// A blank backup cart comes formatted, just like a newly bought one:
 	// otherwise the BIOS sees it as corrupt and asks to format it by hand.
 	if(this->bupram) this->formatBackup();
@@ -118,7 +130,8 @@ std::vector<Cartridge::PageEntry> Cartridge::pages() const
 	// --- 4 MB RAM cart: 4 contiguous MB at 0x02400000-0x027FFFFF ---
 	// Yabause DRAM32MBITCs0*: case 0x04..0x07 -> dram[addr & 0x3FFFFF].
 	// Mednafen extram.c: ExtRAM_Mask = 0x3FFFFE (the same, word-aligned).
-	if(this->type == Cartridge::RAM_4M)
+	// The Action Replay's 4 MB of DRAM (#295) sit there too, as MacDonald's notes give them (0x22400000).
+	if(this->type == Cartridge::RAM_4M || this->type == Cartridge::ACTION_REPLAY)
 	{
 		result.push_back({ 0x02400000, 0x02800000, this->dram, 0x3FFFFF, false });
 		return result;
@@ -173,7 +186,7 @@ std::vector<Cartridge::PageEntry> Cartridge::pages() const
 	return result;
 }
 
-uint32_t Cartridge::readMmio(uint32_t addr, int size) const
+uint32_t Cartridge::readMmio(uint32_t addr, int size)
 {
 	return this->_read(addr, size);
 }
@@ -183,9 +196,18 @@ void Cartridge::writeMmio(uint32_t addr, uint32_t val, int size)
 	this->_write(addr, val, size);
 }
 
-uint32_t Cartridge::_read(uint32_t addr, int size) const
+uint32_t Cartridge::_read(uint32_t addr, int size)
 {
 	uint32_t a = addr & 0x07FFFFFF;   // same masking as bus.js (cached mirrors)
+
+	// The Action Replay's flash and Comms Link (#295): byte by byte, each byte the lane it is on.
+	if(!this->flash.empty() && a >= CART_CS0_START && a < AR_DRAM_START)
+	{
+		const At29c010aTime time = this->_now();
+		uint32_t v = 0;
+		for(int i = 0; i < size; i++) v = (v << 8) | this->_arByteRead(a + i - CART_CS0_START, time);
+		return v;
+	}
 
 	// ---------------- CS1: backup cart + ID register ----------------
 	if(a >= CART_CS1_START && a < CART_CS1_END)
@@ -237,6 +259,14 @@ void Cartridge::_write(uint32_t addr, uint32_t val, int size)
 		return;
 	}
 
+	if(!this->flash.empty() && a >= CART_CS0_START && a < AR_DRAM_START)
+	{
+		const At29c010aTime time = this->_now();
+		for(int i = 0; i < size; i++)
+			this->_arByteWrite(a + i - CART_CS0_START, static_cast<uint8_t>(val >> ((size - 1 - i) * 8)), time);
+		return;
+	}
+
 	if(a >= CART_CS0_START && a < CART_CS0_END)
 	{
 		if(this->rom) return;   // the ROM cart is read-only
@@ -250,6 +280,90 @@ void Cartridge::_write(uint32_t addr, uint32_t val, int size)
 	}
 }
 
+// ==================================================================
+//   ACTION REPLAY (#295)
+// ==================================================================
+
+At29c010aTime Cartridge::_now() const
+{
+	if(this->clock) return this->clock();
+	return At29c010aTime{ 0, 0 };
+}
+
+// The block of CS0's low 4 Mbyte an offset is in: A20-A19 pick the flash or one of the Comms Link's registers.
+//? MacDonald's notes give the flash at 0x22000000-0x2203FFFF mirrored every 256 Kbyte and the registers at
+//? 0x22080001, 0x22100001 and 0x22180001; the decode that fits them is A20-A19 over 0x22000000-0x221FFFFF, the
+//? flash's 256 Kbyte twice in its block. What answers at 0x22200000-0x223FFFFF (A21 high) is not given: open bus.
+static uint32_t arBlock(uint32_t offset) { return (offset >> AR_BLOCK_SHIFT) & AR_BLOCK_MASK; }
+
+uint8_t Cartridge::_arByteRead(uint32_t offset, const At29c010aTime& time)
+{
+	if(offset >= AR_DECODED_END) return 0xFF;
+	const uint32_t block = arBlock(offset);
+	if(block == AR_BLOCK_FLASH)
+	{
+		// Two 8-bit chips that fill 256 Kbyte of the 16-bit bus: one per byte lane, each seeing the bus's word
+		// address, its A0 the bus's A1 (libjanus's flash/map.h, FLASH_CHIP_ADDRESS_SHIFT, cheviman/saturn-fullset#892,
+		// and sdk/tests/flash's model reason it the same way). The SH-2 is big-endian: the even byte is chip 0.
+		//? The wiring of the address lines is not measured on a cartridge.
+		return this->flash[offset & 1].read(offset >> 1, time);
+	}
+	//? Only the register's own address, the odd byte MacDonald's notes give, answers: whether the card decodes
+	//? fewer lines (and the register repeats over its block) is not given. Every other byte of a register's block
+	//? is open bus.
+	if((offset & AR_REGISTER_OFFSET_MASK) != AR_REGISTER_OFFSET) return 0xFF;
+	// STATUS: bit 0 the card's flag, the other seven read 1 (MacDonald's notes, Comms Link details, as libjanus's
+	// arp.c and sdk/tests/arp's model have it: ARP_STATUS_BYTE_READY).
+	if(block == AR_BLOCK_STATUS) return static_cast<uint8_t>(AR_STATUS_ONES | (this->linkByteReady ? AR_STATUS_BYTE_READY : 0));
+	// INPUT: the byte the PC wrote; a read changes nothing (the notes' table of the flags by access).
+	if(block == AR_BLOCK_INPUT) return this->linkInput;
+	//? OUTPUT is written, not read: what a read of it gives is not in the notes. Open bus.
+	return 0xFF;
+}
+
+void Cartridge::_arByteWrite(uint32_t offset, uint8_t value, const At29c010aTime& time)
+{
+	if(offset >= AR_DECODED_END) return;
+	const uint32_t block = arBlock(offset);
+	if(block == AR_BLOCK_FLASH)
+	{
+		//? A byte write reaches its lane's chip alone: that the cart gives each chip its own write strobe is not in
+		//? the notes. A word write reaches both, as libjanus's command words (0x9090) expect.
+		this->flash[offset & 1].write(offset >> 1, value, time);
+		return;
+	}
+	if((offset & AR_REGISTER_OFFSET_MASK) != AR_REGISTER_OFFSET) return;
+	// OUTPUT: the card latches the byte and clears its flag (the notes: a Saturn write of the data port clears it).
+	if(block == AR_BLOCK_OUTPUT)
+	{
+		this->linkOutput = value;
+		this->linkByteReady = false;
+	}
+	//? A write to STATUS or INPUT is in neither of MacDonald's notes: dropped (libjanus's arp.c, #205, writes none).
+}
+
+void Cartridge::powerOn()
+{
+	for(At29c010a& chip : this->flash) chip.powerOn();
+	//? What the Comms Link's latches hold at power on is not in the notes: 0, and no byte from the PC.
+	this->linkInput = 0;
+	this->linkOutput = 0;
+	this->linkByteReady = false;
+}
+
+uint8_t Cartridge::peekByte(uint32_t addr)
+{
+	// The flash's chip by its peek (a read toggles I/O6 in a program cycle, and may end one); the rest of the slot's
+	// reads change nothing.
+	const uint32_t a = addr & 0x07FFFFFF;
+	if(!this->flash.empty() && a >= CART_CS0_START && a < AR_DRAM_START)
+	{
+		const uint32_t offset = a - CART_CS0_START;
+		if(offset < AR_DECODED_END && arBlock(offset) == AR_BLOCK_FLASH) return this->flash[offset & 1].peek(offset >> 1, this->_now());
+	}
+	return static_cast<uint8_t>(this->_read(addr, 1));
+}
+
 // Translates a CS0 address to the offset inside the DRAM buffer.
 // Returns 0xFFFFFFFF if the address does not fall in the cartridge window.
 //ok, 16-07-2026
@@ -259,7 +373,7 @@ uint32_t Cartridge::_offsetDram(uint32_t a) const
 	if(a < 0x02400000 || a >= 0x02800000) return 0xFFFFFFFF;
 
 	// 4 MB: 4 contiguous MB, no holes.
-	if(this->type == Cartridge::RAM_4M) return a & 0x3FFFFF;
+	if(this->type == Cartridge::RAM_4M || this->type == Cartridge::ACTION_REPLAY) return a & 0x3FFFFF;
 
 	// 1 MB: bit21 picks the 512 KB half; bits 19 and 20 are not decoded
 	// (hence the mirrors). Equivalent to Mednafen's ExtRAM_Mask = 0x27FFFE,

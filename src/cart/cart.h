@@ -1,9 +1,9 @@
 /**
  *    Name:         cart.h
  *    Description:  Sega Saturn A-bus cartridge emulation (DRAM, Backup RAM, ROM); a line-for-line port of htmlsaturn's cart.js.
- *    Version:      0.2.1
+ *    Version:      0.3.0
  *    Created:      16-11-2026
- *    Modified:     23-11-2026
+ *    Modified:     21-12-2026 (0.3.0: the Action Replay, #295), 23-11-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -15,6 +15,8 @@
 #include <string>
 #include <array>
 #include <functional>
+
+#include "cart/at29c010a.h"
 
 namespace saturn {
 
@@ -84,6 +86,24 @@ static constexpr uint8_t CART_CTG_MASK = 0x03;
 //? #152); the native has no SAROO row yet (cheviman/saroo-clone#3-cheviman/saroo-clone#6).
 static constexpr uint8_t CART_CTG_UNMEASURED = 0x00;
 
+// ===================== The Action Replay (#295) =====================
+// Charles MacDonald's "EMS Action Replay Plus notes" (SH-2 memory map of the cart; the Comms Link details): the
+// flash at 0x22000000-0x2203FFFF mirrored every 256 Kbyte, the Comms Link's OUTPUT at 0x22080001, STATUS at
+// 0x22100001 and INPUT at 0x22180001, the DRAM at 0x22400000. The offsets are from CS0's start.
+static constexpr size_t AR_FLASH_CHIPS = 2;                   // two AT29C010A-12PC, one per byte lane
+static constexpr uint32_t AR_DRAM_START = 0x02400000;
+static constexpr uint32_t AR_DECODED_END = 0x00200000;        // A21 high: nothing the notes give (cart.cpp's arBlock)
+static constexpr uint32_t AR_BLOCK_SHIFT = 19;                // A20-A19 pick the block
+static constexpr uint32_t AR_BLOCK_MASK = 3;
+static constexpr uint32_t AR_BLOCK_FLASH = 0;
+static constexpr uint32_t AR_BLOCK_OUTPUT = 1;                // 0x22080001
+static constexpr uint32_t AR_BLOCK_STATUS = 2;                // 0x22100001
+static constexpr uint32_t AR_BLOCK_INPUT = 3;                 // 0x22180001
+static constexpr uint32_t AR_REGISTER_OFFSET_MASK = 0x7FFFF;  // a register's address inside its block
+static constexpr uint32_t AR_REGISTER_OFFSET = 1;
+static constexpr uint8_t AR_STATUS_BYTE_READY = 0x01;         // STATUS's bit 0, the card's flag
+static constexpr uint8_t AR_STATUS_ONES = 0xFE;               // STATUS's other seven bits read 1
+
 struct CartSpec {
     const char* name;
     uint8_t id;
@@ -104,6 +124,7 @@ public:
     // ---- Types. The values are Yabause's (cs0.h) on purpose, so that
     //      a save state or a log can be compared against that source. ----
     static constexpr int NONE     = 0;   // CART_NONE
+    static constexpr int ACTION_REPLAY = 1;   // CART_PAR (#295)
     static constexpr int BACKUP_512K = 2;   // CART_BACKUPRAM4MBIT   (4 Mbit  -> 512 KB usable)
     static constexpr int BACKUP_1M   = 3;   // CART_BACKUPRAM8MBIT   (8 Mbit  -> 1 MB usable)
     static constexpr int BACKUP_2M   = 4;   // CART_BACKUPRAM16MBIT  (16 Mbit -> 2 MB usable)
@@ -144,7 +165,9 @@ public:
     // ==================================================================
 
     // Entry point for bus MMIO reads, delegating to _read.
-    uint32_t readMmio(uint32_t addr, int size) const;
+    uint32_t readMmio(uint32_t addr, int size);
+    // The byte a program's read would give now, with what the read changes put back (the debugger's, #166).
+    uint8_t peekByte(uint32_t addr);
     // Entry point for bus MMIO writes, delegating to _write.
     void writeMmio(uint32_t addr, uint32_t val, int size);
 
@@ -152,7 +175,7 @@ public:
     //   Core Read/Write
     // ==================================================================
 
-    uint32_t _read(uint32_t addr, int size) const;
+    uint32_t _read(uint32_t addr, int size);
     void _write(uint32_t addr, uint32_t val, int size);
 
     // ==================================================================
@@ -218,6 +241,29 @@ public:
     const uint8_t* rom;  // Alias for buf if kind is "rom".
     
     bool dirty;          // Flag indicating backup RAM has been modified and needs persistence.
+
+    // ==================================================================
+    //   Action Replay (#295)
+    // ==================================================================
+
+    // Its two flash chips, one per byte lane: [0] the even byte (bits 15-8), [1] the odd one. Empty in the
+    // other cartridges.
+    std::vector<At29c010a> flash;
+    // The Comms Link's latches: the byte the PC wrote, the byte the Saturn wrote, and the card's flag (STATUS's
+    // bit 0: the PC wrote a byte the Saturn has not answered).
+    uint8_t linkInput;
+    uint8_t linkOutput;
+    bool linkByteReady;
+    // The machine's clock, for the flash's times: SystemBus::putCartridge wires it. Without it the time stands at 0.
+    std::function<At29c010aTime()> clock;
+    // Power on (machine::powerOn): the flash keeps its array and its nonvolatile settings, not its mode.
+    void powerOn();
+
+private:
+    uint8_t _arByteRead(uint32_t offset, const At29c010aTime& time);
+    void _arByteWrite(uint32_t offset, uint8_t value, const At29c010aTime& time);
+    At29c010aTime _now() const;
+public:
 
 };
 
