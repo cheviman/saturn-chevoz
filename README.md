@@ -38,6 +38,11 @@ ctest --test-dir build
 On Windows, from a Visual Studio developer prompt (Build Tools are enough), using the CMake that
 comes with Visual Studio: an MSYS2 CMake can't drive MSVC.
 
+A clone needs nothing beside it but its submodules (`git clone --recursive`): the files it takes from
+saturn-fullset are in `third_party/saturn-fullset`, byte for byte, and `py tools/fullset_copies.py check|update
+<saturn-fullset tree>` compares them with a saturn-fullset tree or takes them again from one (#300). Inside
+saturn-fullset, as its `emu/`, the ctest `fullset_copies` fails while they differ.
+
 The differential cases are generated, not stored (48 MB), and so are the VDP2 scenes with
 htmlsaturn's frames (7.5 MB) and the SCU DSP programs with what htmlsaturn left (120 KB):
 

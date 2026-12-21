@@ -1,8 +1,10 @@
 # Name:         CMakeLists.txt
 # Description:  The native debugging emulator: the core as a library, its tests, and the CD block's SH-1 board (#178).
-# Version:      0.8.8
+# Version:      0.8.9
 # Created:      16-11-2026
-# Modified:     18-12-2026 (0.8.8: the patches go on copies in the build folder, the submodules stay clean, #294; 0.8.7: SDL's patch guards a lost device's uniform buffers, and Dear ImGui's patch, #293;
+# Modified:     21-12-2026 (0.8.9: builds with no saturn-fullset beside it, its files copied in third_party/saturn-fullset
+#               and checked by fullset_copies; the stamp's paths from chevoz's root, #300),
+#               18-12-2026 (0.8.8: the patches go on copies in the build folder, the submodules stay clean, #294; 0.8.7: SDL's patch guards a lost device's uniform buffers, and Dear ImGui's patch, #293;
 #               0.8.6: SDL's patch applied at configure, cmake/patches.cmake, #293),
 #               16-12-2026 (0.8.5: test_app_pad_map against frame_io's --input, #260; 0.8.4: CHEVOZ_PGO=USE gives
 #               Clang the profile's path, #143),
@@ -108,9 +110,15 @@ if(NOT CHEVOZ_PROGRAMS)
 	return()
 endif()
 
-# satdisc's image builder (#15), from tools/ as it is: the headless boots a disc folder as the image satdisc writes
-# from it, built in memory. It is MIT (the repository's LICENSE), which GPL v2 or later code can carry.
-set(SATDISC_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../tools/disc)
+# What chevoz takes from saturn-fullset (#300): its files byte for byte in third_party/saturn-fullset, so a clone of
+# chevoz builds with nothing beside it. tools/fullset_copies.py checks them against a saturn-fullset tree (the ctest
+# fullset_copies below, when chevoz is that tree's emu/) and takes them again from one. MIT (its LICENSE there), which
+# GPL v2 or later code can carry.
+set(FULLSET_COPIES ${CMAKE_CURRENT_SOURCE_DIR}/third_party/saturn-fullset)
+
+# satdisc's image builder (#15), from saturn-fullset's tools/ as it is: the headless boots a disc folder as the image
+# satdisc writes from it, built in memory.
+set(SATDISC_DIR ${FULLSET_COPIES}/tools/disc)
 add_library(satdisc_iso STATIC ${SATDISC_DIR}/satdisc_iso.c)
 set_target_properties(satdisc_iso PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
 target_include_directories(satdisc_iso PUBLIC ${SATDISC_DIR})
@@ -153,9 +161,9 @@ target_link_libraries(chevoz_machine PRIVATE chdr-static miniz)
 # miniz's target names no include folder of its own: libchdr adds it to its own sources.
 target_include_directories(chevoz_machine PRIVATE third_party/libchdr/deps/miniz-3.1.1)
 
-# satdsp's disassembler (cheviman/saturn-fullset#49), from tools/ as it is, as satdisc's image builder: the headless shows the SCU DSP's
-# program in its dumps and its trace in the words its author wrote it in. MIT, which GPL v2 or later code can carry.
-set(SATDSP_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../tools/dsp)
+# satdsp's disassembler (cheviman/saturn-fullset#49), from saturn-fullset's tools/ as it is, as satdisc's image
+# builder: the headless shows the SCU DSP's program in its dumps and its trace in the words its author wrote it in.
+set(SATDSP_DIR ${FULLSET_COPIES}/tools/dsp)
 add_library(satdsp_dis STATIC ${SATDSP_DIR}/dsp_dis.c)
 set_target_properties(satdsp_dis PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
 target_include_directories(satdsp_dis PUBLIC ${SATDSP_DIR})
@@ -171,9 +179,10 @@ target_link_libraries(chevoz_headless PRIVATE Threads::Threads)
 # chevoz_headless.sources beside it (cheviman/saturn-fullset#748): every file it was compiled from, with its SHA-256
 # (tools/cmake/sources_stamp.cmake). The SDK's frame checks run whichever headless emulator.ini names, often one another
 # worktree built: an older one failed clocks.py 6 of 28 with nothing saying it was older. framecheck.py checks the
-# stamp against its own tree and says which files differ.
-include(${CMAKE_CURRENT_SOURCE_DIR}/../tools/cmake/sources_stamp.cmake)
-saturn_sources_stamp(chevoz_headless.sources ROOT "${CMAKE_CURRENT_SOURCE_DIR}/.." TARGETS chevoz_headless)
+# stamp against its tree's emu/ and says which files differ. Its paths start at chevoz's root (#300): every file the
+# headless is built from is chevoz's, the copies from saturn-fullset included.
+include(${FULLSET_COPIES}/tools/cmake/sources_stamp.cmake)
+saturn_sources_stamp(chevoz_headless.sources ROOT "${CMAKE_CURRENT_SOURCE_DIR}" TARGETS chevoz_headless)
 
 enable_testing()
 
@@ -509,6 +518,28 @@ if(Python3_Interpreter_FOUND)
 	# first .cue beside it. Controls: satdisc's disc mounts as its .cue, its .iso, its folder and its disc folder.
 	add_test(NAME machine_not_a_disc COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/machine/not_a_disc.py
 		$<TARGET_FILE:chevoz_headless> $<TARGET_FILE:satdisc> ${CMAKE_CURRENT_BINARY_DIR}/not-a-disc-test)
+	# The copies from saturn-fullset (#300) against the tree chevoz is the emu/ of, so a change on either side fails
+	# that tree's tests until the other has it. CHEVOZ_FULLSET_DIR names another tree (a clone of chevoz beside one of
+	# saturn-fullset); found, by default, when the folder above is saturn-fullset and its emu/ is this one.
+	# fullset_copies_check is the check's control, run on every build: the copies pass as a tree of their own, and
+	# fail with a byte changed or a file missing.
+	set(_fullset_parent "${CMAKE_CURRENT_SOURCE_DIR}/..")
+	get_filename_component(_fullset_parent "${_fullset_parent}" ABSOLUTE)
+	set(_fullset_default "")
+	if(EXISTS "${_fullset_parent}/sdk/CMakeLists.txt" AND EXISTS "${_fullset_parent}/tools/cmake/sources_stamp.cmake")
+		get_filename_component(_fullset_emu "${_fullset_parent}/emu" REALPATH)
+		get_filename_component(_fullset_self "${CMAKE_CURRENT_SOURCE_DIR}" REALPATH)
+		if(_fullset_emu STREQUAL _fullset_self)
+			set(_fullset_default "${_fullset_parent}")
+		endif()
+	endif()
+	set(CHEVOZ_FULLSET_DIR "${_fullset_default}" CACHE PATH "A saturn-fullset tree to check the copies of third_party/saturn-fullset against (#300)")
+	add_test(NAME fullset_copies_check COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/build/fullset_copies.py
+		${CMAKE_CURRENT_BINARY_DIR}/fullset-copies-test)
+	if(CHEVOZ_FULLSET_DIR)
+		add_test(NAME fullset_copies COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tools/fullset_copies.py
+			check ${CHEVOZ_FULLSET_DIR})
+	endif()
 endif()
 
 # A CD CHD against the .cue/.bin it was made from (#89): chd_fixture.chd (chdman 0.205 from what chd_fixture.py
@@ -851,10 +882,11 @@ if(CHEVOZ_WINDOW)
 		COMMENT "Embedding chevoz's fonts"
 		VERBATIM)
 
-	# stb_image decodes the gallery's pictures (#90): the SDK's copy of the header (tools/third_party/stb, public
-	# domain or MIT), built as third-party code with no warnings of ours, PNG and JPEG only.
+	# stb_image decodes the gallery's pictures (#90): the SDK's copy of the header (saturn-fullset's
+	# tools/third_party/stb, public domain or MIT, #300), built as third-party code with no warnings of ours, PNG and
+	# JPEG only.
 	add_library(chevoz_stb_image OBJECT src/app/stb_image.c)
-	target_include_directories(chevoz_stb_image PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/../tools/third_party/stb)
+	target_include_directories(chevoz_stb_image PUBLIC ${FULLSET_COPIES}/tools/third_party/stb)
 	if(MSVC)
 		target_compile_options(chevoz_stb_image PRIVATE /W0)
 	else()
@@ -865,7 +897,7 @@ if(CHEVOZ_WINDOW)
 	src/app/ui_theme.cpp src/app/ui_user.cpp src/app/ui_settings.cpp src/app/settings.cpp src/app/player_settings.cpp
 	src/app/state_slots.cpp src/app/log_file.cpp src/app/texture_cache.cpp src/app/library.cpp src/app/covers.cpp
 	src/app/pictures.cpp src/app/ui_gallery.cpp src/app/gpu_watch.cpp $<TARGET_OBJECTS:chevoz_stb_image> ${FONTS_CPP})
-	target_include_directories(chevoz PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../tools/third_party/stb)
+	target_include_directories(chevoz PRIVATE ${FULLSET_COPIES}/tools/third_party/stb)
 	target_link_libraries(chevoz PRIVATE chevoz_machine chevoz_imgui)
 	if(CHEVOZ_DEV_LAYER)
 		target_sources(chevoz PRIVATE src/app/ui_dev.cpp)

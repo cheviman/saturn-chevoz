@@ -3,9 +3,9 @@
 # Description:  Compares two pictures of a frame pixel by pixel, RGBA, decoded: the native headless's
 #               (chevoz_headless --png) against sdk/tests/frame.mjs's from htmlsaturn (#35). The files'
 #               bytes differ (the native writes stored deflate blocks, the JS zlib's), the pixels must not.
-# Version:      0.1.0
+# Version:      0.1.1
 # Created:      22-11-2026
-# Modified:     22-11-2026
+# Modified:     21-12-2026 (0.1.1: the reader from chevoz's copy of saturn-fullset's, #300)
 # Author:       Sebastian Toyos
 #
 #     py emu/tests/compare/frame_png.py <native.png> <reference.png>
@@ -16,8 +16,9 @@ import importlib.util
 import sys
 from pathlib import Path
 
-# The PNG reader is the asset sample's (sdk/samples/asset/make_expected.py), not a second one.
-READER = Path(__file__).resolve().parents[3] / "sdk" / "samples" / "asset" / "make_expected.py"
+# The PNG reader is saturn-fullset's asset sample's (sdk/samples/asset/make_expected.py), not a second one: chevoz
+# carries it byte for byte (#300).
+READER = Path(__file__).resolve().parents[2] / "third_party" / "saturn-fullset" / "sdk" / "samples" / "asset" / "make_expected.py"
 
 
 def load_reader():

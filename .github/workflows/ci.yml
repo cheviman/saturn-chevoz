@@ -1,0 +1,81 @@
+# Name:         ci.yml
+# Description:  chevoz on its own (#300): a clone with nothing beside it configures, builds the headless, the window
+#               and the tests, and passes ctest on Windows, Linux and macOS, on every push and pull request.
+# Version:      0.1.0
+# Created:      21-12-2026
+# Modified:     21-12-2026
+# Author:       Sebastian Toyos
+#
+# The repository is public, so the standard runners cost nothing and this runs on every push. Never uploaded, in any
+# form: BIOS files and commercial games; the tests that need them aren't registered without them.
+# The case files exported from htmlsaturn aren't in the repository and aren't made here, so their tests aren't
+# registered (CMakeLists.txt registers each one only when its file exists). vdp1-hss.txt is worked out from the VDP1
+# manual by hss.py, so it is made and its test runs.
+# The copies from saturn-fullset are checked against saturn-fullset's tree when chevoz is its emu/ (fullset_copies);
+# here only their control runs (fullset_copies_check).
+
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, ubuntu-24.04, macos-15]
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: 4
+      PYTHONDONTWRITEBYTECODE: 1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      # The window (#739): the headers SDL3 builds its X11, Wayland, audio and input backends from, the list
+      # saturn-fullset's package.yml installs for the same build (third_party/SDL/docs/README-linux.md).
+      - name: SDL3's build headers (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libasound2-dev libpulse-dev libpipewire-0.3-dev libx11-dev libxext-dev \
+            libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev libxkbcommon-dev libwayland-dev \
+            libdecor-0-dev libdrm-dev libgbm-dev libegl1-mesa-dev libdbus-1-dev libibus-1.0-dev libudev-dev \
+            libusb-1.0-0-dev
+
+      - name: Ninja (macOS)
+        if: runner.os == 'macOS'
+        run: python -m pip install ninja
+
+      # Windows takes CMake's default generator, Visual Studio's, which finds MSVC with no developer prompt; Linux and
+      # macOS take Ninja. --config and -C name Release for the multi-config generator and are ignored by Ninja.
+      - name: Configure
+        shell: bash
+        run: |
+          mkdir -p build
+          python tests/vdp1/hss.py build/vdp1-hss.txt
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            cmake -B build -DCMAKE_BUILD_TYPE=Release
+          else
+            cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          fi
+
+      - name: Build
+        run: cmake --build build --config Release
+
+      - name: ctest
+        run: ctest --test-dir build -C Release --output-on-failure

@@ -22,16 +22,17 @@
  *                  The control: the same test on the native before #207 (9c1ec2dc), which charged only #157's parts:
  *                  it fails 56 of the checks (POLY_32 of the first disc, 55 of the second's 66 compared) and passes the
  *                  rest.
- *    Version:      0.4.0
+ *    Version:      0.4.1
  *    Created:      03-12-2026
- *    Modified:     18-12-2026 (#207: the second disc's 72 cases)
+ *    Modified:     21-12-2026 (0.4.1: the discs' header from chevoz's copy of saturn-fullset's, #300),
+ *                  18-12-2026 (#207: the second disc's 72 cases)
  *    Author:       Sebastian Toyos
  */
 #include "machine/machine.h"
 
 // The second disc's cases are its own table, the one its program is built from (#207).
 #define VT_PARTS	1
-#include "../../../sdk/tests/vdp1_timing/vdp1_timing_test.h"
+#include "../../third_party/saturn-fullset/sdk/tests/vdp1_timing/vdp1_timing_test.h"
 
 #include <cstdint>
 #include <cstdio>

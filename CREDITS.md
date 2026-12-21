@@ -131,6 +131,19 @@ Not GPL: BSD-3, compatible with distribution inside a GPL program.
   `MAME-NOTICE.txt`. Its `LICENSE`, `CREDITS.md` and `MAME-NOTICE.txt` are kept beside it; `VENDORED.md` says what
   was copied, what was left out and the one local change. Not linked into chevoz yet (#179).
 
+## saturn-fullset — the disc image builder, the DSP disassembler and the build's stamp (#300)
+
+- Files: `third_party/saturn-fullset/` (satdisc's image builder and `satdisc`, satdsp's disassembler,
+  `sources_stamp.cmake`, saturn-fullset's copy of `stb_image.h`, two SDK test files and its PNG reader), with
+  `SOURCE.txt` naming the commit they came from.
+- Use: a disc folder boots as the image satdisc writes from it; the SCU DSP's program in the headless's dumps;
+  `chevoz_headless.sources`; the window's gallery pictures; `tests/vdp1/draw_time.cpp` and
+  `tests/compare/frame_png.py`.
+- Author: Sebastian Toyos. Repo: https://github.com/cheviman/saturn-fullset
+- License: MIT (`third_party/saturn-fullset/LICENSE`); `stb_image.h` is public domain or MIT (Sean Barrett).
+- Byte for byte, never changed here: `tools/fullset_copies.py` takes them from a saturn-fullset tree and checks them
+  against it.
+
 ## What is NOT distributed
 
 The Sega Saturn **BIOS** and the **games' disc images** are the property of their respective owners
