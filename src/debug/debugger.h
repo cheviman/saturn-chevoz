@@ -7,14 +7,16 @@
  *                  and of one line, breakpoints and watchpoints, every processor's registers read and written, input
  *                  and save states.
  *                  #6: frame hashes and the step back, a frame or an instruction, from states kept every few frames.
- *    Version:      0.3.0
+ *                  #291: what load put in the machine, for an ELF's symbols to be checked against.
+ *    Version:      0.3.1
  *    Created:      04-12-2026
- *    Modified:     12-12-2026
+ *    Modified:     21-12-2026 (0.3.1: #291, the BIOS and the program loaded), 12-12-2026
  *    Author:       Sebastian Toyos
  */
 #pragma once
 
 #include "machine/machine.h"
+#include "debug/program.h"
 
 #include <array>
 #include <memory>
@@ -250,6 +252,11 @@ namespace debug
 		DiscInfo load(const LoadOptions& options);
 		bool loaded() const { return loaded_; }
 		bool paused() const { return paused_; }
+		// What the last load put in the machine (#291), what an ELF's symbols are checked against (debug/symbols.h):
+		// the BIOS's bytes, and the program with its file when `disc` was one (nullptr and "" when it wasn't).
+		const std::vector<uint8_t>& loadedBios() const { return loadedBios_; }
+		const Program* loadedProgram() const { return loadedProgramFile_.empty() ? nullptr : &loadedProgram_; }
+		const std::string& loadedProgramFile() const { return loadedProgramFile_; }
 		// Frames run since the power-on: inside a frame, the one running.
 		int64_t frame() const;
 		// A stop holds a frame where it stands.
@@ -372,6 +379,9 @@ namespace debug
 		uint64_t historyInputs_ = 0;    // and as the history began
 		bool replaying_ = false;        // a step back's run: no state is taken
 		std::unique_ptr<Core> core_;
+		std::vector<uint8_t> loadedBios_;
+		Program loadedProgram_;
+		std::string loadedProgramFile_;     // UTF-8, as load's `disc` gave it; "" without a program
 	};
 }
 }
