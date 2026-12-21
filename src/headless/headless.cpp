@@ -1,9 +1,9 @@
 /**
  *    Name:         headless.cpp
  *    Description:  Runs the native emulator without a window, frame by frame; a line-for-line port of htmlsaturn's headless.mjs.
- *    Version:      0.17.0
+ *    Version:      0.18.0
  *    Created:      17-11-2026
- *    Modified:     21-12-2026 (0.17.0: --sci-until-prefix and --sci-until-then, and --sci-until given more than
+ *    Modified:     21-12-2026 (0.18.0: --drive-disc, #299; 0.17.0: --sci-until-prefix and --sci-until-then, and --sci-until given more than
  *                  once, #257; 0.16.0: --counts, #292, and --profile, #229);
  *                  16-12-2026 (0.15.1: #280, scuHeld in the SCU line; 0.15.0: --drive console|ode, and CHEVOZ_DRIVE for
  *                  the run that doesn't give it, the MCP's too, #235);
@@ -172,7 +172,7 @@ int main(int argc, char** argv)
 		}
 		if(argc < 4)
 		{
-			std::cerr << "Usage: " << argv[0] << " <game folder, .cue or .chd> <frames> <bios file> [--trace [dumpFrame]] [--events=F0-F1] [--png <file>] [--input <file.json>] [--dump <dir>] [--audio <file.wav>] [--smem <8 hex digits>] [--smem-file <file>] [--cart none|backup-4m|backup-8m|backup-16m|backup-32m|ram-1m|ram-4m] [--backup <file>] [--cart-backup <file>] [--unformatted] [--full-names] [--sci-out <file> [--sci-until <line> | --sci-until-prefix <start> [--sci-until-then <line>]...]...] [--mednafen-debug <file>] [--zones <file>] [--counts <file>] [--profile <frame>:<file>] [--vdp2-reads <file>] [--scsp-keys <file>] [--frame-hashes <file> [--compose-inline]] [--scu-dsp-trace <file>] [--scu-dsp-trace-max <lines>] [--scu-dsp-break <pc, hex>[:<word, hex>]] [--scu-dsp-from <frame>] [--save-state <frame>:<file>] [--load-state <file>] [--power-on-first <disc>:<frames>] [--cdblock-firmware <file>] [--drive console|ode]" << std::endl;
+			std::cerr << "Usage: " << argv[0] << " <game folder, .cue or .chd> <frames> <bios file> [--trace [dumpFrame]] [--events=F0-F1] [--png <file>] [--input <file.json>] [--dump <dir>] [--audio <file.wav>] [--smem <8 hex digits>] [--smem-file <file>] [--cart none|backup-4m|backup-8m|backup-16m|backup-32m|ram-1m|ram-4m] [--backup <file>] [--cart-backup <file>] [--unformatted] [--full-names] [--sci-out <file> [--sci-until <line> | --sci-until-prefix <start> [--sci-until-then <line>]...]...] [--mednafen-debug <file>] [--zones <file>] [--counts <file>] [--profile <frame>:<file>] [--vdp2-reads <file>] [--scsp-keys <file>] [--frame-hashes <file> [--compose-inline]] [--scu-dsp-trace <file>] [--scu-dsp-trace-max <lines>] [--scu-dsp-break <pc, hex>[:<word, hex>]] [--scu-dsp-from <frame>] [--save-state <frame>:<file>] [--load-state <file>] [--power-on-first <disc>:<frames>] [--cdblock-firmware <file>] [--drive console|ode] [--drive-disc <disc>]" << std::endl;
 			std::cerr << "       " << argv[0] << " --mcp [--bios <file>] [--cart <name>] [--proposals <dir>] [--gh <full path of gh> --gh-repo <owner/name>]: speak the Model Context Protocol over stdio, the debugging contract's calls as its tools; propose_issue writes into --proposals and files with --gh only when both are given (#7)" << std::endl;
 			std::cerr << "       " << argv[0] << " --gdb <port> --bios <file> [--disc <disc, folder or ELF>] [--ip <IP.BIN>] [--address <hex>] [--cart <name>] [--host <IPv4>]: serve gdb's remote protocol on that TCP port (0: the system picks one, said on stderr), on 127.0.0.1 unless --host says otherwise; the SH-2s are threads 1 (master) and 2 (slave); monitor frame, run-to <frame> and hash (cheviman/saturn-fullset#688)" << std::endl;
 			std::cerr << "  --audio: the SCSP's output as a 32-bit float stereo WAV at 44,100 Hz, float so the samples keep the engine's bits (diag/audio-hash.mjs's hash, #21)" << std::endl;
@@ -195,6 +195,7 @@ int main(int argc, char** argv)
 			std::cerr << "  --save-state <frame>:<file>: the whole machine written to <file> once <frame> frames have run (#91)" << std::endl;
 			std::cerr << "  --power-on-first <disc>:<frames>: the same process first powers on with that disc and runs it that many frames, then powers on again for this run, which must print what a fresh process prints (#130)" << std::endl;
 			std::cerr << "  --load-state <file>: the run goes on from a state --save-state or chevoz wrote, with the same BIOS and disc; <frames> is then the frame it stops at" << std::endl;
+			std::cerr << "  --drive-disc <disc>: a second disc (a folder, .cue, .chd, .iso, .bin or .img) the console's own drive holds from the program's first CDOFF on, as an audio CD in the drive of a console whose program booted from a SAROO: the CD block CDON releases finds it as it finds the disc at power on; once, a later CDOFF keeps it; not with --load-state (#312) (#299)" << std::endl;
 			std::cerr << "  --scsp-keys: every key on and off a slot takes, and every write of a sounding slot's pitch, level or place (cheviman/saturn-fullset#203), keyed on or in its release, and every release's end (cheviman/saturn-fullset#208), one text line \"<frame> <sample> <on|off|set|end> <slot> <the slot's 16 register words>\", sample being the index in --audio's WAV of the first sample after it (scsp_keys.h has the format) (#61)" << std::endl;
 			return 2;
 		}
@@ -264,6 +265,8 @@ int main(int argc, char** argv)
 		std::string cdblockFirmwarePath;
 		// --counts <file> (#292) and --profile <frame>:<file> (#229): the SH-2s' counters (cpu_counts.h).
 		std::string countsPath, profileArg;
+		// --drive-disc <disc> (#299): the disc the console's own drive holds from the program's first CDOFF on.
+		std::string driveDiscPath;
 		// --drive console|ode (#235, #254): the high-level CD block's drive, the console's own with its measured times
 		// (the default) or an ODE in its place, the drive the native had before 15-12-2026.
 		std::string driveArg = cdDriveOde ? "ode" : "console";
@@ -298,6 +301,13 @@ int main(int argc, char** argv)
 			else if(std::string(argv[i]) == "--drive") driveArg = argv[i + 1];
 			else if(std::string(argv[i]) == "--counts") countsPath = argv[i + 1];
 			else if(std::string(argv[i]) == "--profile") profileArg = argv[i + 1];
+			else if(std::string(argv[i]) == "--drive-disc") driveDiscPath = argv[i + 1];
+		}
+		//? #312: a state doesn't hold which disc is in the drive, so one loaded with --drive-disc could be another machine.
+		if(!driveDiscPath.empty() && !loadStatePath.empty())
+		{
+			std::cerr << "HEADLESS: --drive-disc: not with --load-state, a state doesn't hold which disc is in the drive (#312)" << std::endl;
+			return 2;
 		}
 		if(driveArg != "console" && driveArg != "ode")
 		{
@@ -478,6 +488,12 @@ int main(int argc, char** argv)
 		out << "HEADLESS: disc mounted -> " << ((info && !info->title.empty()) ? info->title : "(no header)")
 			<< " | " << ((info && !info->productNumber.empty()) ? info->productNumber : "-")
 			<< " | tracks: " << reader->tracks.size() << " | disc region: " << (regions.empty() ? "-" : regions) << std::endl;
+		if(!driveDiscPath.empty())
+		{
+			try { putDriveDisc(driveDiscPath); }
+			catch(const DiscError& e) { std::cerr << "HEADLESS: --drive-disc: " << e.what() << std::endl; exit(1); }
+			out << "HEADLESS: drive disc from the first CDOFF -> " << driveDiscPath << " | tracks: " << driveDisc->tracks.size() << std::endl;
+		}
 
 		// The backup memories at power-on (#32): as the console leaves them unformatted with --unformatted (the
 		// cartridge's was left so by loadDiscFromCue), then the images that exist over them.

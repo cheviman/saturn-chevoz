@@ -2,9 +2,9 @@
  *    Name:         machine.h
  *    Description:  The emulated console as one machine: its chips, the frame loop, the BIOS and the disc loader, shared
  *                  by chevoz_headless and chevoz's window (#88: one loader, not two).
- *    Version:      0.4.24
+ *    Version:      0.4.25
  *    Created:      29-11-2026
- *    Modified:     21-12-2026 (0.4.22: #161, STATE_VERSION 43; 0.4.23: #269, STATE_VERSION 44; 0.4.24: #171, STATE_VERSION 45), 18-12-2026 (#297, STATE_VERSION 42), 17-12-2026 (0.4.20: #280, STATE_VERSION 40; 0.4.21: main's #285 merged, STATE_VERSION 41),
+ *    Modified:     21-12-2026 (0.4.25: #299, driveDisc, readDisc and putDriveDisc; 0.4.22: #161, STATE_VERSION 43; 0.4.23: #269, STATE_VERSION 44; 0.4.24: #171, STATE_VERSION 45), 18-12-2026 (#297, STATE_VERSION 42), 17-12-2026 (0.4.20: #280, STATE_VERSION 40; 0.4.21: main's #285 merged, STATE_VERSION 41),
  *                  16-12-2026 (#285's 39 on main; 0.4.19: #280, STATE_VERSION 39; 0.4.18: cdDriveOde and STATE_VERSION 38, #235, #254),
  *                  12-12-2026 (#195: STATE_VERSION 32; #182, #183: 33 and 34; #244, #245: 35; #246-#248: 36;
  *                  0.4.15: #233, discFileOf; 0.4.16: #164, frameHooks; 0.4.17: #212, 37)
@@ -77,6 +77,9 @@ namespace machine
 	extern bool biosLoaded;
 	extern std::unique_ptr<M68k> m68k;
 	extern std::unique_ptr<CdReader> reader;
+	// The disc the console's own drive holds from the program's first CDOFF on (#299, putDriveDisc): null, the drive
+	// keeps `reader`. Freed by powerOff with the disc.
+	extern std::unique_ptr<CdReader> driveDisc;
 	extern std::unique_ptr<Cartridge> cart;
 	extern int64_t framesEmulated;
 	extern RegionInfo REGIONS_ntsc;
@@ -136,6 +139,13 @@ namespace machine
 	// A folder, a disc folder or a loose .cue/.chd/.iso/.bin/.img, mounted on the bus with its cartridge. Throws DiscError,
 	// also for a path that is neither (#233): a file of another kind, or nothing there.
 	std::unique_ptr<CdReader> loadDiscFromCue(const std::string& path);
+	// The same disc read as loadDiscFromCue reads it, neither mounted nor given its cartridge. Throws DiscError as it.
+	std::unique_ptr<CdReader> readDisc(const std::string& path);
+	// The disc the console's own drive is to hold from the program's first CDOFF on (#299): read as readDisc reads it,
+	// kept in driveDisc and given to the bus (SystemBus::cdDriveNext). After build, as loadDiscFromCue. For a program
+	// that booted from another disc and plays one in the drive, as a SAROO boots it from its SD card while the console's
+	// drive holds an audio CD (cheviman/saturn-fullset#902). Throws DiscError as readDisc.
+	void putDriveDisc(const std::string& path);
 	// What the gallery (#90) reads of a disc without mounting it: track 1's first PEEK_SECTORS sectors, enough for
 	// the IP.BIN in sector 0 (CdReader::info()) and the ISO 9660 volume descriptor in sector 16 (rootDir), at the
 	// largest sector a track has (raw, 2352 bytes).

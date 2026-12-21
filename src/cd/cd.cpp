@@ -1,9 +1,9 @@
 /**
  *    Name:         cd.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.2
+ *    Version:      0.1.3
  *    Created:      17-11-2026
- *    Modified:     23-11-2026
+ *    Modified:     21-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -933,15 +933,33 @@ CdReader::DirRecord* CdReader::findFile(const std::string& name)
 	return findIn(this->rootDir->lba, this->rootDir->size);
 }
 
-// Reads the full content of a file (by its record) as a Uint8Array.
-std::vector<uint8_t> CdReader::readFile(uint32_t lba, uint32_t size)
+// Reads the full content of a file (by its record). A record's lba and size are the disc's word (ECMA-119 9.1.3, 9.1.4:
+// two 32-bit fields), so the sectors are counted in 64 bits and the buffer sized in size_t, and a file whose sectors do
+// not all lie in the image, by its last track's last sector, is refused (nullopt): a size from 0xFFFFF801 up wrapped the
+// old 32-bit count to a 0-byte buffer, which the sectors were then copied past (#311). readDirectory caps its sectors
+// at the image's count; a file is refused instead, because a file cut short is not the file its record names.
+//ok, 21-12-2026
+std::optional<std::vector<uint8_t>> CdReader::readFile(uint32_t lba, uint32_t size)
 {
-	uint32_t sectors = static_cast<uint32_t>(std::ceil(static_cast<double>(size) / 2048.0));
-	std::vector<uint8_t> out(sectors * 2048);
-	for(uint32_t i = 0; i < sectors; i++)
+	constexpr uint64_t SECTOR_BYTES = 2048;
+	const uint64_t sectors = (static_cast<uint64_t>(size) + SECTOR_BYTES - 1) / SECTOR_BYTES;
+	if(sectors == 0) return std::vector<uint8_t>();
+	// the image's last sector: the highest lbaEnd of its tracks
+	bool any = false;
+	uint64_t lastLba = 0;
+	for(const Track& t : this->tracks)
 	{
-		std::array<uint8_t, 2048> s = this->readSector(lba + i);
-		std::copy(s.begin(), s.end(), out.begin() + i * 2048);
+		if(t.sectorsCount == 0) continue;
+		any = true;
+		lastLba = std::max<uint64_t>(lastLba, t.lbaEnd);
+	}
+	if(!any || static_cast<uint64_t>(lba) + sectors - 1 > lastLba) return std::nullopt;
+	// at most the image's sectors from here on, so the product fits a size_t on every host
+	std::vector<uint8_t> out(static_cast<size_t>(sectors * SECTOR_BYTES));
+	for(uint64_t i = 0; i < sectors; i++)
+	{
+		std::array<uint8_t, 2048> s = this->readSector(static_cast<uint32_t>(lba + i));
+		std::copy(s.begin(), s.end(), out.begin() + static_cast<size_t>(i * SECTOR_BYTES));
 	}
 	out.resize(size);
 	return out;

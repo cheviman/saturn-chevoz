@@ -1,9 +1,9 @@
 /**
  *    Name:         machine.cpp
  *    Description:  The emulated console as one machine (machine.h), moved out of headless.cpp as it was (#88).
- *    Version:      0.4.21
+ *    Version:      0.4.22
  *    Created:      29-11-2026
- *    Modified:     21-12-2026 (0.4.17: #256, a SYSRES hands the SCSP's samples not yet drained to the new engine;
+ *    Modified:     21-12-2026 (0.4.22: #299, the drive's second disc, kept across a SYSRES; readDisc out of loadDiscFromCue; 0.4.17: #256, a SYSRES hands the SCSP's samples not yet drained to the new engine;
  *                  0.4.18: #266, a state loaded where it is, uncopied, and saved into a stream reserved once; 0.4.19: #267, the doorbell burst's cycles come off the slave's part of the segment; 0.4.20: #269, a SYSRES keeps SETTIME's day of the week; 0.4.21: #171, EV_SMPC dispatched, a SYSRES's power-on at its cycle),
  *                  18-12-2026 (0.4.16: #297, V-Blank-OUT's interrupt before its line 0), 13-12-2026 (#232: a SYSRES keeps OREG31, its code, for the boot ROM it starts; #251: and the SCSP's and SCU DSP's hooks;
  *                  0.4.12: #233, a path that is neither a disc nor a folder is refused, not taken as its folder;
@@ -54,6 +54,7 @@ namespace machine
 	bool biosLoaded = false;
 	std::unique_ptr<M68k> m68k;
 	std::unique_ptr<CdReader> reader;     // the disc must outlive the run
+	std::unique_ptr<CdReader> driveDisc;  // the drive's second disc (#299), as long
 	std::unique_ptr<Cartridge> cart;      // same for the cartridge (bus.putCartridge keeps a pointer)
 	int64_t framesEmulated = 0;
 	FrameHooks* frameHooks = nullptr;
@@ -322,6 +323,10 @@ namespace machine
 	static void systemReset()
 	{
 		const auto bootRom = std::make_unique<decltype(bus.bootRom)>(bus.bootRom);
+		// The disc in the drive stays there (#299): the second disc once the first CDOFF put it in, `reader` until then,
+		// and the second disc still waiting for that CDOFF if it hasn't come.
+		CdReader* const inDrive = driveDisc && bus.cdReader == driveDisc.get() ? driveDisc.get() : reader.get();
+		CdReader* const driveNext = bus.cdDriveNext;
 		const auto backupRam = std::make_unique<decltype(bus.backupRam)>(bus.backupRam);
 		const bool backupDirty = bus.backupDirty;
 		const auto smem = bus.smpcSmem;
@@ -404,7 +409,8 @@ namespace machine
 			if(cart->type == Cartridge::RAM_1M || cart->type == Cartridge::RAM_4M) std::fill(cart->buf.begin(), cart->buf.end(), 0);
 			bus.putCartridge(cart.get());
 		}
-		if(reader) bus.mountDisc(reader.get());
+		if(inDrive) bus.mountDisc(inDrive);
+		bus.cdDriveNext = driveNext;
 	}
 
 	// False when a SYSRES ended in these cycles: the console has been powered on again, and the frame is over.
@@ -806,6 +812,21 @@ namespace machine
 
 	std::unique_ptr<CdReader> loadDiscFromCue(const std::string& path)
 	{
+		std::unique_ptr<CdReader> disc = readDisc(path);
+		if(!bus.mountDisc(disc.get())) throw DiscError("Could not mount the disc (image without readable tracks)");
+		chooseCartridge(disc.get());
+		return disc;
+	}
+
+	void putDriveDisc(const std::string& path)
+	{
+		std::unique_ptr<CdReader> disc = readDisc(path);
+		bus.cdDriveNext = disc.get();
+		driveDisc = std::move(disc);
+	}
+
+	std::unique_ptr<CdReader> readDisc(const std::string& path)
+	{
 		// ACCEPTS A FOLDER, A DISC FOLDER (#15) OR A LOOSE FILE (.cue/.chd/.iso/.bin/.img, CHD since #89). It used to be folders only:
 		// a game saved as "X-Men vs. Street Fighter (Japan).cue" + its .bin next to it
 		// threw "ENOTDIR: not a directory" and NO probe could mount it (26-07-2026,
@@ -974,12 +995,11 @@ namespace machine
 			ok = reader->loadImage(std::make_shared<const std::vector<uint8_t>>(std::move(data)), loose); // no copy (#42)
 		}
 
-		if(!ok || !bus.mountDisc(reader.get()))
+		// mountDisc's own refusal (SystemBus::mountDisc), said before the disc is mounted
+		if(!ok || reader->tracks.empty())
 		{
 			{ std::ostringstream message; message << "Could not mount the disc (image without readable tracks)"; throw DiscError(message.str()); }
 		}
-
-		chooseCartridge(reader.get());
 		return reader;
 	}
 
@@ -1041,6 +1061,7 @@ namespace machine
 		buildAnew(plan);
 		cart.reset();
 		reader.reset();
+		driveDisc.reset();
 		biosLoaded = false;
 		framesEmulated = 0;
 		pcHistory.assign(HISTORY_PC_SIZE, 0);
