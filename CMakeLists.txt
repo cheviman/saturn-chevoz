@@ -1,8 +1,8 @@
 # Name:         CMakeLists.txt
 # Description:  The native debugging emulator: the core as a library, its tests, and the CD block's SH-1 board (#178).
-# Version:      0.8.16
+# Version:      0.8.17
 # Created:      16-11-2026
-# Modified:     21-12-2026 (0.8.16: #311, cd_read_file and CHEVOZ_ASAN; 0.8.15: #265, debug_write_back; 0.8.14: the headless's cpu_counts.cpp, #292 and #229; 0.8.13: test_sh2_counts, #229 and #292; 0.8.12: #241, scu_dsp_dma_program; 0.8.11: #240, scu_dsp_dma_zero_count; 0.8.10: #267, machine_slave_clock; 0.8.9: builds with no saturn-fullset beside it, its files copied in third_party/saturn-fullset
+# Modified:     21-12-2026 (0.8.17: #299, cd_drive_disc; 0.8.16: #311, cd_read_file and CHEVOZ_ASAN; 0.8.15: #265, debug_write_back; 0.8.14: the headless's cpu_counts.cpp, #292 and #229; 0.8.13: test_sh2_counts, #229 and #292; 0.8.12: #241, scu_dsp_dma_program; 0.8.11: #240, scu_dsp_dma_zero_count; 0.8.10: #267, machine_slave_clock; 0.8.9: builds with no saturn-fullset beside it, its files copied in third_party/saturn-fullset
 #               and checked by fullset_copies; the stamp's paths from chevoz's root, #300),
 #               18-12-2026 (0.8.8: the patches go on copies in the build folder, the submodules stay clean, #294; 0.8.7: SDL's patch guards a lost device's uniform buffers, and Dear ImGui's patch, #293;
 #               0.8.6: SDL's patch applied at configure, cmake/patches.cmake, #293),
@@ -602,6 +602,12 @@ add_test(NAME cd_chd COMMAND test_cd_chd ${CMAKE_CURRENT_SOURCE_DIR}/tests/cd/ch
 add_executable(test_cd_read_file tests/cd/read_file.cpp)
 target_link_libraries(test_cd_read_file PRIVATE chevoz_core)
 add_test(NAME cd_read_file COMMAND test_cd_read_file)
+
+# The drive's second disc (#299, the headless's --drive-disc): after the program's CDOFF and CDON, Get TOC gives the
+# second disc's TOC, an audio CD's; without it, the first disc's (the control), and before the CDOFF, the first's too.
+add_executable(test_cd_drive_disc tests/cd/drive_disc.cpp)
+target_link_libraries(test_cd_drive_disc PRIVATE chevoz_core)
+add_test(NAME cd_drive_disc COMMAND test_cd_drive_disc)
 
 # The CD block's CR1-CR4 are two sets of latches (#80): what the host writes is not what it reads back, and a
 # periodic report the block writes between the host's CR3 and CR4 does not change the command the block takes. And

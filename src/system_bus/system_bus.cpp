@@ -1,9 +1,9 @@
 /**
  *    Name:         system_bus.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.3.33
+ *    Version:      0.3.34
  *    Created:      17-11-2026
- *    Modified:     21-12-2026 (0.3.26: #256, a clock change hands the SCSP's samples not yet drained to the new engine;
+ *    Modified:     21-12-2026 (0.3.34: #299, the drive's second disc put in at the first CDOFF; 0.3.26: #256, a clock change hands the SCSP's samples not yet drained to the new engine;
  *                  0.3.27: #273, HCNT's layout in the line: the console's 870 and 872 at VCNT 226;
  *                  0.3.28: #161, the manual erase's FBCR write taken at V-Blank-OUT; 0.3.29: #268, the A-bus's CS2 row in WAIT_AREAS, the console's CD block word read; 0.3.30: #269, SETTIME's day of the week kept as sent; 0.3.31: #271, the SR's port modes after a batch; 0.3.32: #171, an SMPC command's end an event at its own cycle; 0.3.33: #270, the INTBACK's status at the console's time, later on V-BLANK-IN),
  *                  18-12-2026 (0.3.25: #297, V-Blank-OUT's interrupt in the blank's last line), 17-12-2026 (0.3.23: #280, a rise's IST bit stands until the SH-2 takes its request, as
@@ -2783,7 +2783,13 @@ void SystemBus::_cdRegistersPowerOn(const SystemBus& fresh)
 void SystemBus::_cdHold()
 {
 	// The board's SH-1 held in reset (#179): it runs nothing, and the host reads the held block's FFFF (_cdReadReg).
-	if(this->cdBoard) { this->smpcCdHeld = true; this->cdBoard->hold(); return; }
+	if(this->cdBoard)
+	{
+		this->smpcCdHeld = true;
+		this->cdBoard->hold();
+		this->_cdDriveSwap();
+		return;
+	}
 	const auto fresh = std::make_unique<SystemBus>();
 	this->_cdRegistersPowerOn(*fresh);
 	this->cdRegs.fill(0);
@@ -2792,6 +2798,21 @@ void SystemBus::_cdHold()
 	this->cd.reset();
 	this->cdBootFields = 0;
 	this->smpcCdHeld = true;
+	this->_cdDriveSwap();
+}
+
+// The drive's second disc (#299): the first CDOFF after it was given puts it in the drive, with the block held, so
+// mountDisc only leaves it there: the high-level block finds it when CDON's _cdBootEnd mounts it, and the board's drive
+// is given it while its SH-1 is in reset, as a disc in the drive at power on. Once: a later CDOFF keeps the disc.
+//? No tray is modelled: on the console a disc is changed by opening the tray, whose times and the DCHG the block
+//? reports weren't measured. A disc put in while the block is held needs none of them; one changed with the block on
+//? is not asked here.
+void SystemBus::_cdDriveSwap()
+{
+	if(!this->cdDriveNext) return;
+	CdReader* const next = this->cdDriveNext;
+	this->cdDriveNext = nullptr;
+	this->mountDisc(next);
 }
 
 // CDON: "Turns on CD" (ST-169-R1 p.27, #103). A block held in reset comes up as at power on, after a while: on the
