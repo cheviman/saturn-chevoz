@@ -2,9 +2,9 @@
  *    Name:         se_live_channel.cpp
  *    Description:  Saturn Explorer's live tap's stream (#34): a named pipe on Windows, a Unix domain socket on Linux and
  *                  macOS.
- *    Version:      0.1.0
+ *    Version:      0.1.1
  *    Created:      21-12-2026
- *    Modified:     21-12-2026
+ *    Modified:     21-12-2026 (0.1.1: #34, the pipe is the user's alone, as the socket's 0600)
  *    Author:       Sebastian Toyos
  */
 
@@ -21,6 +21,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <sddl.h>
 
 #else
 
@@ -78,6 +79,30 @@ namespace debug
 
 		// Waits for an overlapped operation on `pipe` up to `ms` (INFINITE allowed); on time out it is cancelled and
 		// waited for, so the buffer it holds can be let go. True when it completed, with its bytes in `got`.
+		// The pipe's DACL: all access for the user running chevoz and nobody else, protected from inheritance. Windows's
+		// default DACL for a pipe gives Everyone and Anonymous read access; the socket on Linux and macOS is 0600, and
+		// the pipe is made the same. Empty when the token can't be read: then listen refuses to serve.
+		std::string ownerOnly()
+		{
+			HANDLE token = nullptr;
+			if(!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return std::string();
+			DWORD size = 0;
+			GetTokenInformation(token, TokenUser, nullptr, 0, &size);
+			std::vector<uint8_t> buffer(size ? size : 1);
+			std::string sddl;
+			if(size && GetTokenInformation(token, TokenUser, buffer.data(), size, &size))
+			{
+				char* sid = nullptr;
+				if(ConvertSidToStringSidA(reinterpret_cast<TOKEN_USER*>(buffer.data())->User.Sid, &sid))
+				{
+					sddl = std::string("D:P(A;;GA;;;") + sid + ")";
+					LocalFree(sid);
+				}
+			}
+			CloseHandle(token);
+			return sddl;
+		}
+
 		bool finish(HANDLE pipe, OVERLAPPED& ov, DWORD ms, DWORD& got)
 		{
 			if(WaitForSingleObject(ov.hEvent, ms) != WAIT_OBJECT_0)
@@ -96,8 +121,17 @@ namespace debug
 		endpoint_ = endpoint;
 		// One instance: a second emulator on the name fails here (FILE_FLAG_FIRST_PIPE_INSTANCE) instead of sharing the
 		// client's requests with this one. Byte mode, as the client reads a stream (CreateFileA with no message mode).
+		const std::string sddl = ownerOnly();
+		PSECURITY_DESCRIPTOR descriptor = nullptr;
+		if(sddl.empty() || !ConvertStringSecurityDescriptorToSecurityDescriptorA(sddl.c_str(), SDDL_REVISION_1, &descriptor, nullptr))
+		{
+			error_ = lastError("can't make the pipe the user's alone");
+			return false;
+		}
+		SECURITY_ATTRIBUTES attributes = { sizeof(attributes), descriptor, FALSE };
 		HANDLE h = CreateNamedPipeA(endpoint.c_str(), PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
-			PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1, PIPE_BUFFER, PIPE_BUFFER, 0, nullptr);
+			PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1, PIPE_BUFFER, PIPE_BUFFER, 0, &attributes);
+		LocalFree(descriptor);
 		if(h == INVALID_HANDLE_VALUE) { error_ = lastError(("can't serve " + endpoint).c_str()); return false; }
 		pipe_ = h;
 		connectEvent_ = CreateEventA(nullptr, TRUE, FALSE, nullptr);

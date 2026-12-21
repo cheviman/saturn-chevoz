@@ -246,8 +246,8 @@ None of them changes the emulated state: they act on how the frame is composed f
 
 - **Saturn Explorer's released client attaches unchanged**: the tap speaks its live protocol, version 25 (its release
   v1.4, `SeLiveProtocol.h`), on the endpoint it opens by default (`\\.\pipe\SaturnExplorer` on Windows,
-  `/tmp/saturn_explorer.sock` elsewhere) or another one named. One client at a time; the pipe refuses remote clients and
-  the socket is the user's alone, since whoever connects writes the machine. `--paused` holds the machine before its
+  `/tmp/saturn_explorer.sock` elsewhere) or another one named. One client at a time; the pipe refuses remote clients, and
+  the pipe (its DACL) and the socket (0600) are the user's alone, since whoever connects writes the machine. `--paused` holds the machine before its
   first frame until the client says RUN or STP; frames go at the machine's rate unless `--max-speed`.
 - **Every snapshot is read through `readMemory` and `readRegisters`**, so a run with a client polling gives the frames
   of the run without it. Where the protocol carries a Yabause layout (its 288-byte VDP2 struct, CRAM and work RAM in
