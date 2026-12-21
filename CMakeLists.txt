@@ -1,8 +1,8 @@
 # Name:         CMakeLists.txt
 # Description:  The native debugging emulator: the core as a library, its tests, and the CD block's SH-1 board (#178).
-# Version:      0.8.20
+# Version:      0.8.21
 # Created:      16-11-2026
-# Modified:     21-12-2026 (0.8.20: #262, debug/video.cpp, debug_video and debug_video_samples; 0.8.19: #34, se_live.cpp and se_live_channel.cpp, and debug_se_live; 0.8.18: the headless's replay.cpp and test_replay, #261; 0.8.17: #299, cd_drive_disc; 0.8.16: #311, cd_read_file and CHEVOZ_ASAN; 0.8.15: #265, debug_write_back; 0.8.14: the headless's cpu_counts.cpp, #292 and #229; 0.8.13: test_sh2_counts, #229 and #292; 0.8.12: #241, scu_dsp_dma_program; 0.8.11: #240, scu_dsp_dma_zero_count; 0.8.10: #267, machine_slave_clock; 0.8.9: builds with no saturn-fullset beside it, its files copied in third_party/saturn-fullset
+# Modified:     21-12-2026 (0.8.21: #262, ui_video.cpp in the window's development layer, and test_app_video; 0.8.20: #262, debug/video.cpp, debug_video and debug_video_samples; 0.8.19: #34, se_live.cpp and se_live_channel.cpp, and debug_se_live; 0.8.18: the headless's replay.cpp and test_replay, #261; 0.8.17: #299, cd_drive_disc; 0.8.16: #311, cd_read_file and CHEVOZ_ASAN; 0.8.15: #265, debug_write_back; 0.8.14: the headless's cpu_counts.cpp, #292 and #229; 0.8.13: test_sh2_counts, #229 and #292; 0.8.12: #241, scu_dsp_dma_program; 0.8.11: #240, scu_dsp_dma_zero_count; 0.8.10: #267, machine_slave_clock; 0.8.9: builds with no saturn-fullset beside it, its files copied in third_party/saturn-fullset
 #               and checked by fullset_copies; the stamp's paths from chevoz's root, #300),
 #               18-12-2026 (0.8.8: the patches go on copies in the build folder, the submodules stay clean, #294; 0.8.7: SDL's patch guards a lost device's uniform buffers, and Dear ImGui's patch, #293;
 #               0.8.6: SDL's patch applied at configure, cmake/patches.cmake, #293),
@@ -1033,7 +1033,7 @@ if(CHEVOZ_WINDOW)
 	target_include_directories(chevoz PRIVATE ${FULLSET_COPIES}/tools/third_party/stb)
 	target_link_libraries(chevoz PRIVATE chevoz_machine chevoz_imgui)
 	if(CHEVOZ_DEV_LAYER)
-		target_sources(chevoz PRIVATE src/app/ui_dev.cpp)
+		target_sources(chevoz PRIVATE src/app/ui_dev.cpp src/app/ui_video.cpp)
 		target_compile_definitions(chevoz PRIVATE CHEVOZ_DEV_LAYER=1)
 	endif()
 
@@ -1088,4 +1088,13 @@ if(CHEVOZ_WINDOW)
 	target_compile_definitions(test_app_guide PRIVATE "IMGUI_USER_CONFIG=\"app/imgui_test_config.h\"")
 	target_link_libraries(test_app_guide PRIVATE chevoz_machine SDL3::SDL3-static)
 	add_test(NAME app_guide COMMAND test_app_guide ${CMAKE_CURRENT_BINARY_DIR})
+	# The video viewers' panels (#262) on ImGui's null backends, ImGui built with the tests' asserts: every tab drawn,
+	# a table's dots as runs, the table on top found by a dot, and a click on the bank choosing the table that drew it.
+	add_executable(test_app_video tests/app/video.cpp src/app/ui_video.cpp src/app/ui_theme.cpp ${FONTS_CPP}
+		${IMGUI_DIR}/imgui.cpp ${IMGUI_DIR}/imgui_draw.cpp ${IMGUI_DIR}/imgui_tables.cpp ${IMGUI_DIR}/imgui_widgets.cpp
+		${IMGUI_DIR}/backends/imgui_impl_null.cpp)
+	target_include_directories(test_app_video PRIVATE src tests ${IMGUI_DIR} ${IMGUI_DIR}/backends)
+	target_compile_definitions(test_app_video PRIVATE "IMGUI_USER_CONFIG=\"app/imgui_test_config.h\"")
+	target_link_libraries(test_app_video PRIVATE chevoz_machine SDL3::SDL3-static)
+	add_test(NAME app_video COMMAND test_app_video)
 endif()

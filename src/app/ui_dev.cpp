@@ -1,15 +1,16 @@
 /**
  *    Name:         ui_dev.cpp
- *    Description:  chevoz's development layer (#88's start of #92): the "Development" menu and the "Machine"
- *                  panel, built only with CHEVOZ_DEV_LAYER, drawn on top of the user layer.
- *    Version:      0.1.0
+ *    Description:  chevoz's development layer (#88's start of #92): the "Development" menu, the "Machine" panel and
+ *                  the video viewers (#262, ui_video.h), built only with CHEVOZ_DEV_LAYER, drawn on top of the user layer.
+ *    Version:      0.1.1
  *    Created:      29-11-2026
- *    Modified:     03-12-2026
+ *    Modified:     21-12-2026 (0.1.1: the video viewers, read on the core's thread between two frames, #262), 03-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "app/ui_dev.h"
 #include "app/ui_theme.h"
 #include "app/icons.h"
+#include "app/ui_video.h"
 
 #include <imgui.h>
 #include <deque>
@@ -30,23 +31,32 @@ namespace app
 	constexpr int PLOT_H = 48;
 
 	static void drawMachine(App& app, float k, bool open);
+	static void drawVideo(App& app, float k);
+
+	// The video viewers' window and what it shows (#262): one machine, one window.
+	static bool videoVisible = false;
+	static VideoPanelState videoPanel;
+	// The frame count the last read was asked at, so a paused run is read again once a step has moved it.
+	static int64_t videoAskedAt = -1;
 
 	void drawDevMenu(App& app)
 	{
 		if(ImGui::BeginMenu("Development"))
 		{
 			ImGui::MenuItem(ICON_BUG "  Development panels", "F12", &app.devVisible);
+			ImGui::MenuItem(ICON_LAYER_GROUP "  Video viewers", nullptr, &videoVisible);
 			ImGui::EndMenu();
 		}
 	}
 
 	void drawDevLayer(App& app)
 	{
+		// The panels' size follows the display's content scale, like the fonts (ui_theme.h).
+		const float k = ImGui::GetFontSize() / theme::FONT_SIZE;
+		drawVideo(app, k);
 		if(!app.devVisible)
 			return;
 
-		// The panel's size follows the display's content scale, like the fonts (ui_theme.h).
-		const float k = ImGui::GetFontSize() / theme::FONT_SIZE;
 		const float w = MACHINE_W * k;
 		const float h = MACHINE_H * k;
 
@@ -58,6 +68,34 @@ namespace app
 		drawMachine(app, k, open);
 		ImGui::End();
 		theme::popDark();
+	}
+
+	// The viewers read the machine on the core's thread between two frames (CoreThread::requestVideo): the interface
+	// never touches the machine. Paused, they follow the frame: a step reads again. Running, they read on Read, as a
+	// read stops the run for a moment (a save state and a load).
+	static void drawVideo(App& app, float k)
+	{
+		if(!videoVisible)
+			return;
+		CoreThread* core = app.core && app.core->started() && !app.core->finished() ? app.core : nullptr;
+		if(core)
+		{
+			if(core->takeVideo(videoPanel.view))
+				videoPanel.haveView = true;
+			if(core->paused() && !core->videoBusy() && core->frameCount() != videoAskedAt)
+			{
+				videoAskedAt = core->frameCount();
+				core->requestVideo();
+			}
+		}
+		theme::pushDark();
+		const bool asked = drawVideoPanels(videoPanel, app.fonts.mono, k, &videoVisible, core != nullptr);
+		theme::popDark();
+		if(asked && core && !core->videoBusy())
+		{
+			videoAskedAt = core->frameCount();
+			core->requestVideo();
+		}
 	}
 
 	static void drawMachine(App& app, float k, bool open)

@@ -2,9 +2,10 @@
  *    Name:         core_thread.cpp
  *    Description:  The machine on its own thread for chevoz's window (#88): audio-led pacing, the frame handed over
  *                  composed, the pad applied before each frame.
- *    Version:      0.3.2
+ *    Version:      0.3.3
  *    Created:      29-11-2026
- *    Modified:     16-12-2026 (0.3.2: the port's kind and axes, not only the pad's bytes, #260)
+ *    Modified:     21-12-2026 (0.3.3: the video viewers' read between two frames, #262),
+ *                  16-12-2026 (0.3.2: the port's kind and axes, not only the pad's bytes, #260)
  *    Author:       Sebastian Toyos
  */
 
@@ -219,6 +220,50 @@ namespace app
 		wake.notify_all();
 	}
 
+	void CoreThread::requestVideo()
+	{
+		videoRequest = true;
+		wake.notify_all();
+	}
+
+	bool CoreThread::takeVideo(VideoView& out)
+	{
+		std::lock_guard<std::mutex> guard(lock);
+		if(videoOrder == videoTaken) return false;
+		out = video;
+		videoTaken = videoOrder;
+		return true;
+	}
+
+	// The viewers' read (#262), on the core's thread with no frame being composed: debug/video.h's calls save the
+	// machine, redraw and decode on it, and load it back, so the run goes on as if nobody had looked (debug_video's
+	// and debug_mcp's controls). A failure is the read's, not the run's.
+	void CoreThread::serveVideoRequest()
+	{
+		VideoView view;
+		view.frame = framesEmulated;
+		try
+		{
+			view.list = debug::vdp1List(&view.dots);
+			view.vdp2 = debug::vdp2State();
+			view.vdp1Vram = debug::vramMap("vdp1-vram");
+			view.vdp2Vram = debug::vramMap("vdp2-vram");
+			view.cram = debug::vramMap("cram");
+		}
+		catch(const std::exception& e)
+		{
+			view = VideoView{};
+			view.frame = framesEmulated;
+			view.error = e.what();
+		}
+		{
+			std::lock_guard<std::mutex> guard(lock);
+			video = std::move(view);
+			videoOrder++;
+		}
+		videoRequest = false;
+	}
+
 	void CoreThread::setPad(int port, PadBytes pad)
 	{
 		if(port < 0 || port > 1) return;
@@ -425,11 +470,19 @@ namespace app
 				soundPut = false;   // a load drops the queued sound: the next frame's empty queue is no gap
 				continue;
 			}
+			// The video viewers' read goes between two frames too (#262), once the frame in hand is composed: the read
+			// redraws on the chips and puts them back, so no composition may be reading them meanwhile.
+			if(videoRequest.load())
+			{
+				if(!finish()) break;
+				serveVideoRequest();
+				continue;
+			}
 			if(pausedFlag && steps.load() == 0)
 			{
 				soundPut = false;   // the queue drains while paused: nothing is late when it goes on
 				std::unique_lock<std::mutex> guard(lock);
-				wake.wait_for(guard, std::chrono::milliseconds(CORE_WAIT_MS), [this] { return quit || !pausedFlag || steps.load() > 0 || stateRequest.load() != STATE_NONE; });
+				wake.wait_for(guard, std::chrono::milliseconds(CORE_WAIT_MS), [this] { return quit || !pausedFlag || steps.load() > 0 || stateRequest.load() != STATE_NONE || videoRequest.load(); });
 				continue;
 			}
 			if(!unpaced && !pausedFlag && SDL_GetAudioStreamQueued(audio) > audioLeadFrames.load() * CORE_AUDIO_FRAME_BYTES)

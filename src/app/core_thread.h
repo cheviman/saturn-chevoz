@@ -3,12 +3,15 @@
  *    Description:  The machine on its own thread for chevoz's window (#88): it runs frames paced by the audio,
  *                  has each one composed on the composing thread (#162) and the newest handed to the interface,
  *                  which draws it on the GPU.
- *    Version:      0.3.3
+ *    Version:      0.3.4
  *    Created:      29-11-2026
- *    Modified:     16-12-2026 (0.3.3: PadBytes carries the kind and the 3D pad's and wheel's axes, #260)
+ *    Modified:     21-12-2026 (0.3.4: the video viewers' read, VideoView, between two frames, #262),
+ *                  16-12-2026 (0.3.3: PadBytes carries the kind and the 3D pad's and wheel's axes, #260)
  *    Author:       Sebastian Toyos
  */
 #pragma once
+
+#include "debug/video.h"
 
 #include <SDL3/SDL.h>
 
@@ -75,6 +78,18 @@ namespace app
 		int64_t number;
 		uint32_t hash;
 		int width, height;
+	};
+
+	// What the development layer's video viewers show (#262): debug/video.h's reads of the machine at one point
+	// between two frames. Reading them redraws and decodes on the machine and puts it back as it was.
+	struct VideoView
+	{
+		int64_t frame = -1;                         // the machine's frame count when it was read
+		debug::Vdp1List list;
+		std::vector<std::vector<uint32_t>> dots;    // each table's dots, bank indices (y * list.bankWidth + x)
+		debug::Vdp2State vdp2;
+		std::vector<debug::VramRegion> vdp1Vram, vdp2Vram, cram;
+		std::string error;                          // why it could not be read; the rest is then empty
 	};
 
 	// machine::CART_BY_SERIAL, which this header doesn't include (core_thread.cpp checks the two agree).
@@ -151,6 +166,12 @@ namespace app
 		void saveAtFrame(int64_t frame, const std::string& path) { saveFrame = frame; saveFramePath = path; }
 		void loadBeforeStart(const std::string& path) { loadFirstPath = path; }
 
+		// The video viewers (#262): a read of the machine for VideoView, a request the core takes between two frames
+		// (paused or not), as a save state. takeVideo copies the newest read once; false when none is newer.
+		void requestVideo();
+		bool videoBusy() const { return videoRequest.load(); }
+		bool takeVideo(VideoView& out);
+
 		// Backup RAM files (#91): the internal memory's and the cartridge's, read when the disc is mounted (a file
 		// that isn't there yet is not an error: the console's memory runs and the file is written later) and written
 		// back once a game has written to the memory and BACKUP_WRITE_FRAMES frames have passed, and when the run
@@ -177,6 +198,7 @@ namespace app
 	private:
 		void run();
 		void serveStateRequest(const Frame& shown);
+		void serveVideoRequest();
 		bool loadStateFile(const std::string& path, std::string& message);
 		// A composed frame (frame.fb) handed to the interface as the newest, on the thread that composed it.
 		void publishFrame(const Vdp2& frame, int64_t number, bool displayOff, Frame& made);
@@ -200,6 +222,10 @@ namespace app
 		bool stateOk = false;
 		std::string stateMessage;
 		int64_t saveFrame = -1;
+
+		std::atomic<bool> videoRequest{false};
+		VideoView video;                  // guarded by lock, with videoOrder and videoTaken
+		uint64_t videoOrder = 0, videoTaken = 0;
 		std::string saveFramePath, loadFirstPath;
 
 		SDL_AudioStream* audio;
