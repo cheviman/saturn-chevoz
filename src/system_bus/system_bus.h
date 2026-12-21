@@ -1,9 +1,9 @@
 /**
  *    Name:         system_bus.h
  *    Description:  Sega Saturn System Bus (memory map, MMIO, SCU, SMPC, CD Block, SCSP, VDP); a line-for-line port of htmlsaturn's bus.js.
- *    Version:      0.1.29
+ *    Version:      0.1.30
  *    Created:      16-11-2026
- *    Modified:     21-12-2026 (0.1.28: #269, rtcWeekdayOffset; 0.1.29: #171, smpcEvent and SmpcPending's at; the INTBACK's times less intback_display's own path), 18-12-2026 (0.1.27: #297, vblankOutInterrupt), 17-12-2026 (0.1.25: #280, scuRisePassed; 0.1.26: main's 0.1.24 merged, #285, CD_PEND_LATE_SECTORS and
+ *    Modified:     21-12-2026 (0.1.28: #269, rtcWeekdayOffset; 0.1.29: #171, smpcEvent and SmpcPending's at; the INTBACK's times less intback_display's own path; 0.1.30: #270, SMPC_TIME_INTBACK_STATUS_US and SMPC_VBLANK_IN_BUSY_US), 18-12-2026 (0.1.27: #297, vblankOutInterrupt), 17-12-2026 (0.1.25: #280, scuRisePassed; 0.1.26: main's 0.1.24 merged, #285, CD_PEND_LATE_SECTORS and
  *                  pendLateRest), 16-12-2026 (#232: OREG31 by its name; #250: the DSP's DMA waits for the SCU DMA engine; 0.1.20: #142,
  *                  a Play or Seek position's codes by name; 0.1.21: cheviman/saturn-fullset#688, slaveBurstStep; 0.1.22: #272, a DMA run's step
  *                  takes three values; 0.1.23: #204, AIACK as written; #173, Get Hardware Info's answer by name;
@@ -152,8 +152,26 @@ public:
     // data (which ends by V-BLANK-IN at the latest, p.50). The console's (#104: sdk/tests/intback_session 0.1.0
     // through SAROO, 04-12-2026, IREG0 01H and IREG1 08H, the master at 26.87 MHz on its FRT at /128): the status's
     // interrupt 56-57 ticks after the COMREG write in all six cases, 267-272 us with the handler's entry in it.
-    //? One run of eight shown on the screen; with IREG1 00H (the status alone) not measured.
-    static constexpr double SMPC_TIME_INTBACK_STATUS_US = 270.0;
+    // Measured finer since (#270: sdk/tests/smpc_intback_when through SAROO, 13-12-2026, cheviman/saturn-fullset#744,
+    // the FRT at /8, IREG1 5AH, 30 shots a point): the request seen in IST 875-877 ticks after COMREG, 300 us before
+    // V-BLANK-IN and 600 us after it. The disc polls IST and reads the FRT, a path of 31 cycles on the native, the
+    // middle of what it read with the status's end at its own cycle (#171): 910-914 ticks against 7,257 cycles here,
+    // then 873-877 and 872-874 against 6,969. The middle of the console's range, 7,008 cycles, less it is 6,977
+    // cycles, 259.6 us. #104's figure holds it too, the handler's entry taken off (56 ticks of 128 cycles less ~160).
+    //? The native's pass of that poll is about 4 ticks, where the console's spread of 2 says 2 at most: the native
+    //? reads within 2 ticks of the console's figures, not inside them.
+    //? The status alone (IREG1 PEN 0) is not measured: it is taken to take the same.
+    static constexpr double SMPC_TIME_INTBACK_STATUS_US = 259.6;
+    // The SMPC starts an INTBACK's status later when its command lands on V-BLANK-IN: smpc_intback_when's request came
+    // 996-1012 ticks after a COMREG written as the disc saw V-BLANK-IN, 119-137 ticks (35-41 us) more than elsewhere
+    // in the field (#270), and spread over 16 ticks where the other points spread over 2. The SMPC is taken as busy
+    // from V-BLANK-IN for this long, an INTBACK issued in it starting its status when it ends: the native's disc
+    // writes COMREG 139-220 cycles after V-BLANK-IN, so the wait (960-1088 cycles) and that point give 1,204 cycles,
+    // 44.8 us, and the spread follows where the write lands, as on the console.
+    //? Only the three points were measured: how long the SMPC is busy, whether a command issued before V-BLANK-IN
+    //? and still running then waits too, and whether the other commands wait, are not; here the INTBACK's status
+    //? alone, issued in the span.
+    static constexpr double SMPC_VBLANK_IN_BUSY_US = 44.8;
     //? A batch of peripheral data is given 2000 SH-2 cycles (~75 us, htmlsaturn's figure for the whole INTBACK) from
     //? V-BLANK-OUT, where the collection begins (p.17, p.56, #104), or from the continue that asks for it after
     //? that; how long the console's SMPC takes to read a port isn't given. Also the time of a command that isn't in

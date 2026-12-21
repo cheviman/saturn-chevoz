@@ -9,9 +9,9 @@
  *                  SCU DSP hooks included (#251). The expected bytes and times are written from ST-169-R1's tables
  *                  and pages, not from what the emulator does. What the manual gives and the native doesn't do yet
  *                  is printed OPEN with its issue and is not a failure.
- *    Version:      0.2.8
+ *    Version:      0.2.9
  *    Created:      28-11-2026
- *    Modified:     21-12-2026 (0.2.7: #269, SETTIME's day of the week; 0.2.8: #171, a command's end with the scheduler running), 10-12-2026 (#232: OREG31 after SYSRES; #251: the hooks over SYSRES and the clock change)
+ *    Modified:     21-12-2026 (0.2.7: #269, SETTIME's day of the week; 0.2.8: #171, a command's end with the scheduler running; 0.2.9: #270, the INTBACK's status at smpc_intback_when's points), 10-12-2026 (#232: OREG31 after SYSRES; #251: the hooks over SYSRES and the clock change)
  *    Author:       Sebastian Toyos
  */
 #include "machine/machine.h"
@@ -71,10 +71,20 @@ namespace
 	constexpr int64_t TIME_40US = 40;
 	constexpr int64_t TIME_70US = 70;
 	constexpr int64_t TIME_100MS = 100000;
-	// INTBACK's status: p.17's "approximately 300 us"; on the console 56-57 ticks of 128 cycles at 26.87 MHz, 267-272
-	// us, the handler's entry in it (#104: sdk/tests/intback_session 0.1.0 through SAROO, 04-12-2026, IREG1 08H)
-	constexpr double TIME_INTBACK_STATUS_LOW_US = 266.8;
-	constexpr double TIME_INTBACK_STATUS_HIGH_US = 271.6;
+	// INTBACK's status: p.17's "approximately 300 us"; on the console the request 875-877 ticks of 8 cycles after COMREG
+	// away from V-BLANK-IN and 996-1012 when COMREG lands on it (#270: sdk/tests/smpc_intback_when through SAROO,
+	// 13-12-2026, the FRT at /8), less the disc's own path from COMREG to its FRT read, 31 cycles on the native
+	constexpr double CONSOLE_HZ = 26874100.0;      // the console's master in the 320 mode, NTSC (Table 1.1, p.3)
+	constexpr double WHEN_TICK_CYCLES = 8.0;       // the disc's FRT at /8
+	constexpr double WHEN_PATH_CYCLES = 31.0;
+	constexpr double TIME_INTBACK_STATUS_LOW_US = (875 * WHEN_TICK_CYCLES - WHEN_PATH_CYCLES) * 1e6 / CONSOLE_HZ;
+	constexpr double TIME_INTBACK_STATUS_HIGH_US = (877 * WHEN_TICK_CYCLES - WHEN_PATH_CYCLES) * 1e6 / CONSOLE_HZ;
+	constexpr double TIME_INTBACK_AT_VBLANK_IN_LOW_US = (996 * WHEN_TICK_CYCLES - WHEN_PATH_CYCLES) * 1e6 / CONSOLE_HZ;
+	constexpr double TIME_INTBACK_AT_VBLANK_IN_HIGH_US = (1012 * WHEN_TICK_CYCLES - WHEN_PATH_CYCLES) * 1e6 / CONSOLE_HZ;
+	// Where the disc's COMREG lands after V-BLANK-IN, the least and the most on the native (#270)
+	constexpr int64_t WHEN_AT_VBLANK_IN_CYCLES[] = { 139, 220 };
+	// The disc's other two points: 300 us before V-BLANK-IN and 600 us after it
+	constexpr double WHEN_BEFORE_US = 300.0, WHEN_AFTER_US = 600.0;
 	// BREAK in the peripheral phase: SF falls 6 ticks of 128 cycles after it on the console, +-1 tick (#104)
 	constexpr double TIME_BREAK_LOW_US = 23.8;
 	constexpr double TIME_BREAK_HIGH_US = 33.3;
@@ -1216,6 +1226,61 @@ int main()
 					else if((bus->readByte(SF) & 1) != 0) what = "SF 1 after the only batch";
 				}
 				check((std::string("INTBACK for peripherals alone, ") + c.name + " (#155)").c_str(), what);
+			}
+		}
+
+		// The INTBACK's status at the points sdk/tests/smpc_intback_when shot it on the console (#270): 300 us before
+		// V-BLANK-IN and 600 us after it, and on V-BLANK-IN, where the disc's COMREG lands 139-220 cycles after it on the
+		// native. Its interrupt within the console's figures, less the disc's own path, a cycle at a time with the
+		// SMPC's end dispatched as the machine does (#171). The control: the native before #270, 270 us wherever the
+		// command lands, fails all four.
+		{
+			constexpr uint8_t IREG1_WHEN = 0x5A;   // the disc's: both ports 255-byte, PEN, OPE (Janus's parameters)
+			struct Point { const char* name; int64_t fromVblankIn; bool beforeNext; double lowUs, highUs; };
+			const double hz = CONSOLE_HZ;
+			const Point points[] = {
+				{ "300 us before V-BLANK-IN", static_cast<int64_t>(std::ceil(WHEN_BEFORE_US * hz / 1e6)), true, TIME_INTBACK_STATUS_LOW_US, TIME_INTBACK_STATUS_HIGH_US },
+				{ "600 us after V-BLANK-IN", static_cast<int64_t>(std::ceil(WHEN_AFTER_US * hz / 1e6)), false, TIME_INTBACK_STATUS_LOW_US, TIME_INTBACK_STATUS_HIGH_US },
+				{ "on V-BLANK-IN, 139 cycles after it", WHEN_AT_VBLANK_IN_CYCLES[0], false, TIME_INTBACK_AT_VBLANK_IN_LOW_US, TIME_INTBACK_AT_VBLANK_IN_HIGH_US },
+				{ "on V-BLANK-IN, 220 cycles after it", WHEN_AT_VBLANK_IN_CYCLES[1], false, TIME_INTBACK_AT_VBLANK_IN_LOW_US, TIME_INTBACK_AT_VBLANK_IN_HIGH_US },
+			};
+			for(const Point& p : points)
+			{
+				auto bus = std::make_unique<saturn::SystemBus>();
+				saturn::Sh2 master(*bus, "master");
+				bus->cpuMaster = &master;
+				saturn::Scheduler plan{};
+				bus->connectScheduler(&plan);
+				padBus(bus);
+				const int64_t lines = bus->linesPerFrame;
+				const int64_t frame = lines * bus->cyclesPerLine;
+				// The frame from V-BLANK-IN, as Machine::runFrame has it
+				plan.cycle = 0;
+				plan.bootFrame(frame, static_cast<int32_t>(lines), static_cast<int32_t>(bus->linesVisibleTv()));
+				bus->vblankIn();
+				const int64_t at = p.beforeNext ? frame - p.fromVblankIn : p.fromVblankIn;
+				plan.cycle = at;
+				bus->scuRegs[SCU_IST_OFFSET] = 0;
+				bus->writeByte(IREG0, IREG0_STATUS);
+				bus->writeByte(IREG1, IREG1_WHEN);
+				bus->writeByte(IREG2, IREG2_INTBACK);
+				issue(*bus, CMD_INTBACK);
+				int64_t irqAt = -1;
+				for(int64_t t = at; t < at + SETTLE_CYCLES && irqAt < 0; t++)
+				{
+					plan.cycle = t + 1;
+					smpcDue(plan, *bus);
+					if(smpcIrq(*bus)) irqAt = t + 1;
+				}
+				std::string what;
+				if(irqAt < 0) what = "no status interrupt";
+				else
+				{
+					const double us = static_cast<double>(irqAt - at) * 1e6 / static_cast<double>(bus->clockHz());
+					if(us < p.lowUs || us > p.highUs)
+						what = std::to_string(us) + " us, the console's " + std::to_string(p.lowUs) + "-" + std::to_string(p.highUs);
+				}
+				check((std::string("INTBACK's status issued ") + p.name + " (#270)").c_str(), what);
 			}
 		}
 

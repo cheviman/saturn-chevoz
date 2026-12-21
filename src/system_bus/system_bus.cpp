@@ -1,9 +1,9 @@
 /**
  *    Name:         system_bus.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.3.28
+ *    Version:      0.3.29
  *    Created:      17-11-2026
- *    Modified:     21-12-2026 (0.3.26: #269, SETTIME's day of the week kept as sent; 0.3.27: #271, the SR's port modes after a batch; 0.3.28: #171, an SMPC command's end an event at its own cycle), 18-12-2026 (0.3.25: #297, V-Blank-OUT's interrupt in the blank's last line), 17-12-2026 (0.3.23: #280, a rise's IST bit stands until the SH-2 takes its request, as
+ *    Modified:     21-12-2026 (0.3.26: #269, SETTIME's day of the week kept as sent; 0.3.27: #271, the SR's port modes after a batch; 0.3.28: #171, an SMPC command's end an event at its own cycle; 0.3.29: #270, the INTBACK's status at the console's time, later on V-BLANK-IN), 18-12-2026 (0.3.25: #297, V-Blank-OUT's interrupt in the blank's last line), 17-12-2026 (0.3.23: #280, a rise's IST bit stands until the SH-2 takes its request, as
  *                  smpc_intback_when's console run; 0.3.24: main's 0.3.21 merged, #285, a Play's PEND 1.23 sector
  *                  periods after the step that ends it, as the console's own CD block), 16-12-2026 (#260: the 3D pad's format as the console sends it;
  *                  0.3.20: #280, the SCU's request to the
@@ -6719,7 +6719,18 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 				const auto itTime = SMPC_TIME_US.find(cmd);
 				double latency = SMPC_LATENCY_CMD;
 				// counted from this write, at its own cycle (#171; #155 and #104 did it for the INTBACK's status alone)
-				if(intbackStatus) latency = SMPC_TIME_INTBACK_STATUS_US * cyclesPerUs;
+				if(intbackStatus)
+				{
+					latency = SMPC_TIME_INTBACK_STATUS_US * cyclesPerUs;
+					// Issued while the SMPC is busy from V-BLANK-IN (the frame's start), the status starts when that
+					// ends (#270)
+					if(this->plan && this->plan->cyclesPerFrame > 0)
+					{
+						const double sinceVblankIn = static_cast<double>(this->plan->cycleAlive() - this->plan->frameStart);
+						const double busy = SMPC_VBLANK_IN_BUSY_US * cyclesPerUs;
+						if(sinceVblankIn >= 0 && sinceVblankIn < busy) latency += busy - sinceVblankIn;
+					}
+				}
 				else if(itTime != SMPC_TIME_US.end()) latency = itTime->second * cyclesPerUs;
 				this->_smpcPend(latency, cmd == SMPC_CMD_INTBACK, cmd == SMPC_CMD_INTBACK && this->intbackPeriphPending);
 			}
