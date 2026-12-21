@@ -1,9 +1,10 @@
 /**
  *    Name:         vdp1.h
  *    Description:  The Saturn's VDP1: sprite and polygon processor. A line-for-line port of htmlsaturn's vdp1.js.
- *    Version:      0.1.14
+ *    Version:      0.1.15
  *    Created:      16-11-2026
- *    Modified:     18-12-2026 (#207: the time of every part, from the second disc the console timed)
+ *    Modified:     21-12-2026 (#161: the manual erase, of the display bank in the next field),
+ *                  18-12-2026 (#207: the time of every part, from the second disc the console timed)
  *    Author:       Sebastian Toyos
  */
 
@@ -311,6 +312,10 @@ public:
     bool _changeDue;
     // FBCR as V-Blank-OUT took it: the change puts its EOS, DIE and DIL in force.
     uint16_t _changeFbcr;
+    // The manual erase (FCM 1, FCT 0) V-Blank-OUT took (latchChange), for the field this change begins (#161).
+    bool _eraseDue;
+    // The field now displayed erases its display bank: done when it ends, at the next change (plot).
+    bool _eraseField;
     bool lastSwap;
     uint32_t commandsDrawn;
 
@@ -423,6 +428,10 @@ public:
     // Framebuffer Ops
     // displayed: the bank a 1-cycle field displayed, erased whatever FBCR now says (#153).
     void _erase(bool displayed = false);
+    // The manual erase of the field that ends here, on the display bank (#161).
+    void _eraseDisplay();
+    // EWDR into the erase area (EWLR, EWRR) of one bank.
+    void _eraseFill(std::vector<uint8_t>& fb);
     void _buildEraseVBlank();
     bool _swapBanks();
     void _changeBanks(uint16_t fbcr);

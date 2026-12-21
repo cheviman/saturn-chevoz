@@ -1,9 +1,10 @@
 /**
  *    Name:         vdp1.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.14
+ *    Version:      0.1.15
  *    Created:      17-11-2026
- *    Modified:     18-12-2026 (#207: every part takes the time the console gives it)
+ *    Modified:     21-12-2026 (#161: the manual erase, of the display bank in the field after V-Blank-OUT takes it),
+ *                  18-12-2026 (#207: every part takes the time the console gives it)
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -133,6 +134,8 @@ Vdp1::Vdp1(SystemBus* bus)
 	  _eraseDisplayed(false),
 	  _changeDue(false),
 	  _changeFbcr(0),
+	  _eraseDue(false),
+	  _eraseField(false),
 	  lastSwap(false),
 	  commandsDrawn(0),
 	  drawStarted(-1),
@@ -323,6 +326,19 @@ void Vdp1::latchChange()   //!wip, 12-12-2026
 	this->_changeFbcr = static_cast<uint16_t>(this->_fbcr());
 	this->_changeDue = (this->_changeFbcr & 0x2) == 0 || this->bus->vdp1ChangeManual;
 	this->bus->vdp1ChangeManual = false;
+	// THE MANUAL ERASE (#161): FCM 1 and FCT 0, "Erase in next field" (ST-013-R3 4.2, p. 38's table), taken here with
+	// FCT, "updated at the time of a field change". What it erases is the display frame buffer, in that next field, and
+	// it changes nothing (p. 39, Erase (Manual Mode)); Table 4.3(a) (p. 39) has the frame buffer displayed in that
+	// field as "Display and erase/write", the other drawn. So the CPU's and the drawing's bank is not touched, and the
+	// bank displayed is erased as it is shown: the field shows it as it was, and it holds EWDR when the field ends.
+	// Taken as an edge, as FCT's change is: the FBCR write since the last V-Blank-OUT, with FCM 1 and FCT 0 still in it
+	// (Table 4.3(a)'s 20 frames/sec rows leave the setting blank in the field between the change and the erase, and
+	// that field erases nothing).
+	//? A field that finds FCM 1 and FCT 0 left in FBCR from an earlier write is read as not erasing: not measured.
+	//? Nor are EWDR, EWLR and EWRR's times: the erase reads them when its field ends (plot), as the drawing's does at
+	//? its start.
+	this->_eraseDue = (this->_changeFbcr & 0x3) == 0x2 && this->bus->vdp1EraseDisplayManual;
+	this->bus->vdp1EraseDisplayManual = false;
 }
 
 int64_t Vdp1::changeCycle()
@@ -356,6 +372,13 @@ void Vdp1::plot()   //!wip, 03-12-2026
     const int64_t nextChange = now + this->bus->plan->cyclesPerFrame;
     const bool change = this->_changeDue;
     this->_changeDue = false;
+    // The field that ends here was a manual erase's (latchChange): its display bank is erased before this change hands
+    // it to drawing, or goes on being displayed, erased (#161). Before #161 the erase waited for the next drawing's
+    // start and fell on the bank drawn.
+    const bool erasedDisplay = this->_eraseField;
+    if(erasedDisplay) this->_eraseDisplay();
+    this->_eraseField = this->_eraseDue;
+    this->_eraseDue = false;
     // VBE erases in the V blank that ends here: it is asked for before the change, so the erase is done for a drawing
     // this change starts, and one VBE cleared after the change doesn't erase again at the next.
     this->_buildEraseVBlank();
@@ -419,6 +442,7 @@ void Vdp1::plot()   //!wip, 03-12-2026
             this->walkTo(now);
         }
     }
+    if(erasedDisplay) this->lastErase = true;
     this->_refreshState();
 }
 
@@ -467,6 +491,10 @@ void Vdp1::_plotWhole()
         this->_setReg(0x12, this->_loprPending);    // LOPR <- COPR of the previous frame
     }
 
+    // The manual erase of the frame before, on the bank it displayed (#161, latchChange); this frame's is taken at its end.
+    if(this->_eraseField) this->_eraseDisplay();
+    this->_eraseField = false;
+
     this->lastPlot = this->_mustPlot();
     if(this->lastPlot)
     {
@@ -477,6 +505,8 @@ void Vdp1::_plotWhole()
 
     this->_buildEraseVBlank();     // Vdp2VBlankOUT: VBE arms the erase of the next frame
     this->_swapBanks();     // VIDSoftVdp1SwapFrameBuffer
+    this->_eraseField = (this->_fbcr() & 0x3) == 0x2 && this->bus->vdp1EraseDisplayManual;
+    this->bus->vdp1EraseDisplayManual = false;
     this->_refreshState();
 }
 
@@ -756,9 +786,20 @@ void Vdp1::_erase(bool displayed)
 
     // In worker mode the actual fill is done by the worker on ITS banks; here only
     // the request is consumed and the trace is left (lastErase), as always.
-    if(!this->workerMode)
+    if(!this->workerMode) this->_eraseFill(this->bus->vdp1Fb);
+    this->bus->vdp1EraseManual = false;
+    this->lastErase = true;
+}
+
+// The manual erase's (#161): the display bank, which the CPU can't reach (Figure 2.1's note 2, p. 18).
+void Vdp1::_eraseDisplay()
+{
+    if(!this->workerMode) this->_eraseFill(this->_fbDisplay);
+}
+
+void Vdp1::_eraseFill(std::vector<uint8_t>& fb)
+{
     {
-        auto& fb = this->bus->vdp1Fb;
         const uint16_t ewdr = this->_ewdr(), ewlr = this->_ewlr(), ewrr = this->_ewrr();
         const uint32_t x1 = (ewlr >> 6) & 0x1F8;      // ((EWLR >> 9) & 0x3F) * 8
         const uint32_t y1 = ewlr & 0x1FF;
@@ -811,8 +852,6 @@ void Vdp1::_erase(bool displayed)
             }
         }
     }
-    this->bus->vdp1EraseManual = false;
-    this->lastErase = true;
 }
 
 // VBE (TVMR bit 3): with manual bank change, the erase is requested by the VBlank.

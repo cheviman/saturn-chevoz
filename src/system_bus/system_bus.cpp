@@ -1,10 +1,11 @@
 /**
  *    Name:         system_bus.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.3.27
+ *    Version:      0.3.28
  *    Created:      17-11-2026
  *    Modified:     21-12-2026 (0.3.26: #256, a clock change hands the SCSP's samples not yet drained to the new engine;
- *                  0.3.27: #273, HCNT's layout in the line: the console's 870 and 872 at VCNT 226),
+ *                  0.3.27: #273, HCNT's layout in the line: the console's 870 and 872 at VCNT 226;
+ *                  0.3.28: #161, the manual erase's FBCR write taken at V-Blank-OUT),
  *                  18-12-2026 (0.3.25: #297, V-Blank-OUT's interrupt in the blank's last line), 17-12-2026 (0.3.23: #280, a rise's IST bit stands until the SH-2 takes its request, as
  *                  smpc_intback_when's console run; 0.3.24: main's 0.3.21 merged, #285, a Play's PEND 1.23 sector
  *                  periods after the step that ends it, as the console's own CD block), 16-12-2026 (#260: the 3D pad's format as the console sends it;
@@ -143,6 +144,7 @@ saturn::SystemBus::SystemBus() {
 	// here and not in vdp1.js because the one that sees the write is the bus.
 	vdp1ChangeManual = false;
 	vdp1EraseManual = false;
+	vdp1EraseDisplayManual = false;
 	// VDP1 PLOT request. Same pattern and same reason as the two above:
 	// starting a draw with PTM=01B is EDGE-triggered (drawing begins when the
 	// register is written); it is raised by the write hook
@@ -2677,6 +2679,7 @@ void SystemBus::_clockChangeReset()
 	this->vdp1Regs[VDP1_MODR_AT + 1] = VDP1_MODR_VERSION & 0xFF;
 	this->vdp1ChangeManual = fresh->vdp1ChangeManual;
 	this->vdp1EraseManual = fresh->vdp1EraseManual;
+	this->vdp1EraseDisplayManual = fresh->vdp1EraseDisplayManual;
 	this->vdp1PlotRequest = fresh->vdp1PlotRequest;
 	// VDP2: VRAM and colour RAM kept (above), the registers the power on's.
 	this->vdp2Regs = fresh->vdp2Regs;
@@ -6738,8 +6741,12 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 			if(off < 0x04 && off + size > 0x02)
 			{
 				uint32_t fbcr = (((static_cast<uint32_t>(this->vdp1Regs[0x02]) << 8) | this->vdp1Regs[0x03]) & 0x3);
+				// FCM 1 and FCT 0 is the manual erase: "erase in next field", of the display frame buffer, not the one
+				// drawn (ST-013-R3 4.2, pp. 38-39). Until #161 it armed vdp1EraseManual, which the next drawing's start
+				// spent on the drawing bank: a list started before the change wiped what the CPU had written into it
+				// (sdk/samples/blend's render callback). V-Blank-OUT takes it now (Vdp1::latchChange).
 				if(fbcr == 3)      this->vdp1ChangeManual  = true;
-				else if(fbcr == 2) this->vdp1EraseManual = true;
+				else if(fbcr == 2) this->vdp1EraseDisplayManual = true;
 			}
 			// TVMR hook (offset 0x00), for VBE: THIRD VDP1 register that is
 			// TRIGGER and not level, for the same reason as the two above. VBE
