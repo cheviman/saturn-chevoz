@@ -3,9 +3,9 @@
  *    Description:  The System Bus's part of the save state (#91): the memory, the MMIO registers, the CD block,
  *                  the SMPC, the SCSP, the input ports and the video timing, walked in one order for saving and
  *                  loading (machine/state_io.h).
- *    Version:      0.3.12
+ *    Version:      0.3.13
  *    Created:      29-11-2026
- *    Modified:     21-12-2026 (0.3.10: #161, vdp1EraseDisplayManual; 0.3.11: #269, rtcWeekdayOffset; 0.3.12: #171, SmpcPending's at), 17-12-2026 (0.3.8: #280, scuRisePassed; 0.3.9: main's 0.3.7 merged, the late PEND's wait, #285), 16-12-2026 (0.3.7: #280, scuHeld; 0.3.6: the drive's first Play lock and the auth's wait, #235,
+ *    Modified:     21-12-2026 (0.3.10: #161, vdp1EraseDisplayManual; 0.3.11: #269, rtcWeekdayOffset; 0.3.12: #171, SmpcPending's at; 0.3.13: #314, scuDmaEndKept), 17-12-2026 (0.3.8: #280, scuRisePassed; 0.3.9: main's 0.3.7 merged, the late PEND's wait, #285), 16-12-2026 (0.3.7: #280, scuHeld; 0.3.6: the drive's first Play lock and the auth's wait, #235,
  *                  #254), 09-12-2026
  *    Author:       Sebastian Toyos
  */
@@ -336,6 +336,7 @@ namespace saturn
 		s.io(scuTimer1MatchT0);   // #110, version 5; its pending 0 is in the scheduler's queue
 		s.io(scuHeld);   // #280, version 39: the sources taken since the last IMS write, in the masked ones' latch's place
 		s.io(scuRisePassed);   // #280, version 40: the sources passed at their rise and not taken, their IST bit standing
+		s.io(scuDmaEndKept);   // #314, version 48: the DMA ends that wait for their level's next transfer to stop
 		// A transfer in flight between two frames (#126), with where it is (#145): without it its end interrupt never
 		// comes in the loaded run, its data stops moving, and the engine would be free before it is.
 		s.ioEach(scuDmaRuns, walkScuDmaRun);

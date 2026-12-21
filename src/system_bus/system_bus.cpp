@@ -1,9 +1,9 @@
 /**
  *    Name:         system_bus.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.3.34
+ *    Version:      0.3.35
  *    Created:      17-11-2026
- *    Modified:     21-12-2026 (0.3.34: #299, the drive's second disc put in at the first CDOFF; 0.3.26: #256, a clock change hands the SCSP's samples not yet drained to the new engine;
+ *    Modified:     21-12-2026 (0.3.35: #314, a DMA end passed as it rises leaves IST, and one still waiting in the SH-2 when its level starts again comes back when the level stops; 0.3.34: #299, the drive's second disc put in at the first CDOFF; 0.3.26: #256, a clock change hands the SCSP's samples not yet drained to the new engine;
  *                  0.3.27: #273, HCNT's layout in the line: the console's 870 and 872 at VCNT 226;
  *                  0.3.28: #161, the manual erase's FBCR write taken at V-Blank-OUT; 0.3.29: #268, the A-bus's CS2 row in WAIT_AREAS, the console's CD block word read; 0.3.30: #269, SETTIME's day of the week kept as sent; 0.3.31: #271, the SR's port modes after a batch; 0.3.32: #171, an SMPC command's end an event at its own cycle; 0.3.33: #270, the INTBACK's status at the console's time, later on V-BLANK-IN; 0.3.34: #295, the cartridge's clock for the Action Replay's flash),
  *                  18-12-2026 (0.3.25: #297, V-Blank-OUT's interrupt in the blank's last line), 17-12-2026 (0.3.23: #280, a rise's IST bit stands until the SH-2 takes its request, as
@@ -244,6 +244,7 @@ saturn::SystemBus::SystemBus() {
     // The SCU's sources taken since the last IMS write, and those passed at their rise and not taken yet (#280).
     scuHeld = 0;
     scuRisePassed = 0;
+    scuDmaEndKept = 0;   // no level's end kept behind its next transfer (#314)
     cdHirqMask = 0x0000;   // which bits of the CD HIRQ fire the interrupt
     // Command requested and not yet answered, in time sectors (see the CD block
     // timing model above). -1 = none pending.
@@ -734,6 +735,10 @@ namespace
 	constexpr uint32_t SCU_WRAML_END = 0x00300000;
 	// The DMA-illegal interrupt: IST bit 12, level 3, vector 4CH (Table 2.1, p. 27)
 	constexpr int SCU_IST_DMA_ILLEGAL_BIT = 12;
+	// The levels' end interrupts, level 0 first: IST bit, interrupt level and vector (Table 2.1, p. 27)
+	struct ScuDmaEndSource { int bit; uint8_t level; uint8_t vector; };
+	constexpr ScuDmaEndSource SCU_DMA_END[3] = { { 11, 0x5, 0x4B }, { 10, 0x6, 0x4A }, { 9, 0x6, 0x49 } };
+	constexpr uint32_t SCU_IST_DMA_ENDS = 0xE00;   // the three of them, IST bits 11 to 9
 	constexpr uint8_t SCU_DMA_ILLEGAL_LEVEL = 0x3;
 	constexpr uint8_t SCU_DMA_ILLEGAL_VECTOR = 0x4C;
 	// What a DMA write takes, in cycles (#126; see the DMA section's head)
@@ -790,8 +795,19 @@ namespace
 //   dispatcher writes IMS as it enters and leaves (Janus's ic.h has its code), so a handler set through it is never
 //   held; one on the SH-2's own vector writes IMS for the next.
 // The 1s write to IST changes none of it: "dirnw" and "bkpnw", without it, read as "dir" and "bkeep".
-//? Only timer 0 was measured, and the SMPC's rise with SR's mask at 15. Every source goes the same way here: the
-//? request is the SCU's, not the source's.
+// - a DMA level's end, passed as it rises, leaves its bit at once, as a source passed at the unmasking write does:
+//   sdk/tests/dma_list's dma_stale 0.3.0 and 0.4.0 (cheviman/saturn-fullset#863, US Model 2, 21-12-2026) polled the
+//   bit with SR's mask at 15 and IMS unmasked after a 16-byte copy had stopped: 0 of 200 on each level, and 0 of 20
+//   with the end unmasked right before the copy (#314);
+// - an end the CPU hasn't taken when its level starts again isn't taken while the level runs, with SR's mask down
+//   too: it and the new transfer's end are both taken after the level stops (the same discs: 2 calls in 200 of 200 on
+//   each level, never with the level busy; #314).
+//? Where the SCU keeps that first end is not known. The least that gives those rows is here: the start takes the
+//? request back from the SH-2 (_scuDmaEndKeep), and the level's stop raises it again just before the new end
+//? (_scuDmaEnd), whose bit then stands behind it until the IMS write that passes it. One end is kept, however many
+//? times the level starts; an end masked in IMS stays in its bit as any source's: neither was measured.
+//? Of the other sources only timer 0 was measured, and the SMPC's rise with SR's mask at 15. They all go the same
+//? way here: the request is the SCU's, not the source's.
 //? Whether the hold is the taken source's alone or every source's, and whether an IMS write that leaves the source
 //? as it was ends it (here any IMS write does), is not measured: a disc taking timer 0 on its own vector, then
 //? writing IMS unchanged, or letting timer 1 rise unmasked, would tell.
@@ -813,11 +829,11 @@ bool saturn::SystemBus::_scuPassable(int bit, uint8_t vector)
 
 // Passes source `bit`'s request to the master SH-2 (#280). At the IMS write that unmasks it (atRise false) its IST bit
 // is 0 from here; at its rise the bit stands until the SH-2 takes the request (externalInterruptTaken) or a 0 written
-// to IST resets it ("THE SCU'S REQUEST TO THE CPU" above).
+// to IST resets it, but for a DMA level's end, 0 from here too (#314; "THE SCU'S REQUEST TO THE CPU" above).
 void saturn::SystemBus::_scuPass(int bit, uint8_t level, uint8_t vector, bool atRise)
 {
 	const uint32_t b = static_cast<uint32_t>(1) << bit;
-	if(atRise) this->scuRisePassed |= b;
+	if(atRise && (b & SCU_IST_DMA_ENDS) == 0) this->scuRisePassed |= b;
 	else
 	{
 		const uint32_t ist = static_cast<uint32_t>(this->_readRegBE(this->scuRegs.data(), SCU_IST, 4));
@@ -1410,6 +1426,7 @@ void SystemBus::_scuDmaAdvance(int64_t now)
 				// Refused: nothing is written and no end interrupt; the next transfer on standby begins now.
 				this->scuDmaRuns.erase(this->scuDmaRuns.begin());
 				if(!this->scuDmaRuns.empty() && this->scuDmaRuns.front().at < r.at) this->scuDmaRuns.front().at = r.at;
+				this->_scuDmaEndReturn(r.level);
 				this->_scuIrq(SCU_IST_DMA_ILLEGAL_BIT, SCU_DMA_ILLEGAL_LEVEL, SCU_DMA_ILLEGAL_VECTOR);
 				continue;
 			}
@@ -1493,17 +1510,20 @@ void SystemBus::_scuDma(int channel)
 	// Started by a write of the engine's own: it goes behind, and the engine's loop gets to it (_scuDmaAdvance).
 	if(this->scuDmaAdvancing)
 	{
+		this->_scuDmaEndKeep(channel);
 		this->scuDmaRuns.push_back(run);
 		return;
 	}
 	// A bus without the system clock (a test's rig) makes the transfer whole and ends it at once, as before.
 	if(!this->plan)
 	{
+		this->_scuDmaEndKeep(channel);
 		this->scuDmaRuns.push_back(run);
 		this->_scuDmaAdvance(INT64_MAX);
 		return;
 	}
 	this->_scuDmaAdvance(now);
+	this->_scuDmaEndKeep(channel);   // after the writes owed: a transfer of this level's that ends by now has ended
 	this->scuDmaRuns.push_back(run);
 	this->_scuDmaAdvance(now);
 	this->_scuDmaSchedule(now);
@@ -1543,9 +1563,26 @@ uint32_t SystemBus::_scuDsta()
 // End of DMA: the interrupt of its level (level 0 = bit 11, etc.).
 void SystemBus::_scuDmaEnd(int level)
 {
-	if(level == 0)      this->_scuIrq(11, 0x5, 0x4B);   // Level 0 DMA End
-	else if(level == 1) this->_scuIrq(10, 0x6, 0x4A);   // Level 1 DMA End
-	else               this->_scuIrq(9,  0x6, 0x49);   // Level 2 DMA End
+	this->_scuDmaEndReturn(level);
+	const ScuDmaEndSource& e = SCU_DMA_END[level];
+	this->_scuIrq(e.bit, e.level, e.vector);
+}
+
+// A level starts with the end of its last transfer still waiting in the SH-2, behind SR's mask: the request is taken
+// back and kept until the level stops (#314, "THE SCU'S REQUEST TO THE CPU" above).
+void SystemBus::_scuDmaEndKeep(int level)
+{
+	this->scuDmaEndKept |= this->_scuWithdraw(static_cast<uint32_t>(1) << SCU_DMA_END[level].bit);
+}
+
+// The level has stopped: the end kept at its start rises again, before the new transfer's (#314).
+void SystemBus::_scuDmaEndReturn(int level)
+{
+	const ScuDmaEndSource& e = SCU_DMA_END[level];
+	const uint32_t b = static_cast<uint32_t>(1) << e.bit;
+	if((this->scuDmaEndKept & b) == 0) return;
+	this->scuDmaEndKept &= ~b;
+	this->_scuIrq(e.bit, e.level, e.vector);
 }
 
 // The VDP1 reads its list from VRAM a table at a time on the clock (#146): the writes the engine owes up to `now` land
@@ -2702,6 +2739,7 @@ void SystemBus::_clockChangeReset()
 	this->scuTimer1MatchT0 = fresh->scuTimer1MatchT0;   // #110's line match, with the count it goes with
 	this->scuHeld = fresh->scuHeld;
 	this->scuRisePassed = fresh->scuRisePassed;
+	this->scuDmaEndKept = fresh->scuDmaEndKept;
 	this->scuDmaRuns.clear();   // the engine is free again: since #145 it is free when no run is left
 	this->scuDsp->reset();
 	// VDP1: its VRAM and the frame buffer kept (above; the displayed bank is the Vdp1 object's, which the machine

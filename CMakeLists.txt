@@ -1,8 +1,8 @@
 # Name:         CMakeLists.txt
 # Description:  The native debugging emulator: the core as a library, its tests, and the CD block's SH-1 board (#178).
-# Version:      0.8.20
+# Version:      0.8.21
 # Created:      16-11-2026
-# Modified:     21-12-2026 (0.8.20: #262, debug/video.cpp, debug_video and debug_video_samples; 0.8.19: #34, se_live.cpp and se_live_channel.cpp, and debug_se_live; 0.8.18: the headless's replay.cpp and test_replay, #261; 0.8.17: #299, cd_drive_disc; 0.8.16: #311, cd_read_file and CHEVOZ_ASAN; 0.8.15: #265, debug_write_back; 0.8.14: the headless's cpu_counts.cpp, #292 and #229; 0.8.13: test_sh2_counts, #229 and #292; 0.8.12: #241, scu_dsp_dma_program; 0.8.11: #240, scu_dsp_dma_zero_count; 0.8.10: #267, machine_slave_clock; 0.8.9: builds with no saturn-fullset beside it, its files copied in third_party/saturn-fullset
+# Modified:     21-12-2026 (0.8.21: #314, scu_dma_end_held; 0.8.20: #262, debug/video.cpp, debug_video and debug_video_samples; 0.8.19: #34, se_live.cpp and se_live_channel.cpp, and debug_se_live; 0.8.18: the headless's replay.cpp and test_replay, #261; 0.8.17: #299, cd_drive_disc; 0.8.16: #311, cd_read_file and CHEVOZ_ASAN; 0.8.15: #265, debug_write_back; 0.8.14: the headless's cpu_counts.cpp, #292 and #229; 0.8.13: test_sh2_counts, #229 and #292; 0.8.12: #241, scu_dsp_dma_program; 0.8.11: #240, scu_dsp_dma_zero_count; 0.8.10: #267, machine_slave_clock; 0.8.9: builds with no saturn-fullset beside it, its files copied in third_party/saturn-fullset
 #               and checked by fullset_copies; the stamp's paths from chevoz's root, #300),
 #               18-12-2026 (0.8.8: the patches go on copies in the build folder, the submodules stay clean, #294; 0.8.7: SDL's patch guards a lost device's uniform buffers, and Dear ImGui's patch, #293;
 #               0.8.6: SDL's patch applied at configure, cmake/patches.cmake, #293),
@@ -858,6 +858,10 @@ add_test(NAME scu_timers COMMAND test_scu_timers)
 add_executable(test_scu_dma_timing tests/scu/dma_timing.cpp)
 target_link_libraries(test_scu_dma_timing PRIVATE chevoz_core)
 add_test(NAME scu_dma_timing COMMAND test_scu_dma_timing)
+# A level's end held behind SR's mask (#314): the rows of the console's dma_stale 0.3.0 and 0.4.0.
+add_executable(test_scu_dma_end_held tests/scu/dma_end_held.cpp)
+target_link_libraries(test_scu_dma_end_held PRIVATE chevoz_core)
+add_test(NAME scu_dma_end_held COMMAND test_scu_dma_end_held)
 # The console's count of a level-2 DMA into sound RAM (#206): the master's adds from D2EN to the end interrupt, against
 # the console's figures (spec/sgl/records/pcm_console.txt), with its two controls.
 add_executable(test_scu_dma_sound_count tests/scu/dma_sound_count.cpp)
