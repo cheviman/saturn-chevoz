@@ -1,9 +1,10 @@
 /**
  *    Name:         system_bus.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.3.25
+ *    Version:      0.3.26
  *    Created:      17-11-2026
- *    Modified:     18-12-2026 (0.3.25: #297, V-Blank-OUT's interrupt in the blank's last line), 17-12-2026 (0.3.23: #280, a rise's IST bit stands until the SH-2 takes its request, as
+ *    Modified:     21-12-2026 (0.3.26: #256, a clock change hands the SCSP's samples not yet drained to the new engine),
+ *                  18-12-2026 (0.3.25: #297, V-Blank-OUT's interrupt in the blank's last line), 17-12-2026 (0.3.23: #280, a rise's IST bit stands until the SH-2 takes its request, as
  *                  smpc_intback_when's console run; 0.3.24: main's 0.3.21 merged, #285, a Play's PEND 1.23 sector
  *                  periods after the step that ends it, as the console's own CD block), 16-12-2026 (#260: the 3D pad's format as the console sends it;
  *                  0.3.20: #280, the SCU's request to the
@@ -2690,20 +2691,21 @@ void SystemBus::_clockChangeReset()
 	this->vcntLatch = fresh->vcntLatch;
 	// SCSP: its registers and its engine; the harness's hooks go over to the new engine. They are given the engine
 	// that calls them (#251): before, they kept the one they were attached to, and read it after it was deleted here.
-	// The sample count, --audio's index of the next sample (#61), goes on from the samples drained so far, as over a
-	// SYSRES (machine.cpp, systemReset); before #251 it started again at 0.
+	// The samples the old engine made since the frame's last drain go over to the new one with its count, --audio's
+	// index of the next sample (#61), as over a SYSRES (machine.cpp, systemReset): before #256 they went with it and
+	// the count went on from what was drained; before #251 it started again at 0.
 	this->scspRam = fresh->scspRam;
 	this->scsp = fresh->scsp;
 	auto keyHook = this->scspEngine->keyHook;
 	auto setHook = this->scspEngine->setHook;
 	auto endHook = this->scspEngine->endHook;
-	const uint64_t audioOut = this->scspEngine->pushed - static_cast<uint64_t>(this->scspEngine->samplesAvailable());
+	const ScspEngine::Output audioOut = this->scspEngine->takeOutput();
 	delete this->scspEngine;
 	this->scspEngine = new ScspEngine(this);
 	this->scspEngine->keyHook = keyHook;
 	this->scspEngine->setHook = setHook;
 	this->scspEngine->endHook = endHook;
-	this->scspEngine->pushed = audioOut;
+	this->scspEngine->putOutput(audioOut);
 	this->_buildPages();
 	// The CD block is retained, and its interrupt line with it: the SCU at power on sees it again.
 	this->_cdUpdateIrq();

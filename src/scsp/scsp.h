@@ -1,9 +1,9 @@
 /**
  *    Name:         scsp.h
  *    Description:  Sega Saturn SCSP (Sound Control and Synthesis Processor); a line-for-line port of htmlsaturn's scsp.js.
- *    Version:      0.4.4
+ *    Version:      0.4.5
  *    Created:      16-11-2026
- *    Modified:     10-12-2026 (#251: the hooks are given the engine)
+ *    Modified:     21-12-2026 (#256: the samples not drained go over to the next engine)
  *    Author:       Sebastian Toyos
  */
 
@@ -196,8 +196,17 @@ public:
     int count;
     // Samples pushed since power-on (#61): drained every frame, the index in --audio's WAV of the next sample. Not
     // cleared by reset(), which the headless calls before its first frame. A SYSRES or a clock change builds a new
-    // engine, which goes on from the samples drained by then (#251); those not drained go with the old one.
+    // engine: the old one's samples not yet drained go over to it with its count (takeOutput, putOutput; #256), so
+    // the WAV has them and the count goes on from them (#251).
     uint64_t pushed = 0;
+    // What an engine that goes hands the next one (#256): the samples made and not yet drained, oldest first, and
+    // the count of every sample made.
+    struct Output
+    {
+        std::vector<float> left;
+        std::vector<float> right;
+        uint64_t pushed = 0;
+    };
     // The three hooks are given the engine that calls them, and don't keep one of their own: a SYSRES builds the
     // engine anew and a clock change replaces it, and both carry the hooks over to the new one (#251). One that kept
     // the engine it was attached to went on reading the old one, freed, after a clock change.
@@ -299,6 +308,8 @@ public:
     void _push(float l, float r);
     int samplesAvailable();
     int readAudio(float* outputLeft, float* outputRight, int n);
+    Output takeOutput();
+    void putOutput(const Output& from);
 };
 
 } // namespace saturn

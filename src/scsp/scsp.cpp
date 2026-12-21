@@ -1,9 +1,9 @@
 /**
  *    Name:         scsp.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.4.3
+ *    Version:      0.4.4
  *    Created:      17-11-2026
- *    Modified:     10-12-2026 (#251: the hooks are given the engine)
+ *    Modified:     21-12-2026 (#256: the samples not drained go over to the next engine)
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -1569,6 +1569,28 @@ int ScspEngine::readAudio(float* outputLeft, float* outputRight, int n)
 		}
 	}
 	return delivered;
+}
+
+// Empties the ring into an Output for the engine that replaces this one (#256): a SYSRES or a clock change deletes
+// this engine, and the samples it made since the frame's drain are --audio's all the same.
+//ok, 21-12-2026
+ScspEngine::Output ScspEngine::takeOutput()
+{
+	Output out;
+	out.left.resize(this->count);
+	out.right.resize(this->count);
+	this->readAudio(out.left.data(), out.right.data(), this->count);
+	out.pushed = this->pushed;
+	return out;
+}
+
+// Puts the samples of the engine this one replaces in its ring, and goes on from its count (#256). On an empty ring,
+// so they come before any of its own: a new engine's, or one after reset(), which empties it.
+//ok, 21-12-2026
+void ScspEngine::putOutput(const Output& from)
+{
+	for(size_t i = 0; i < from.left.size(); i++) this->_push(from.left[i], from.right[i]);
+	this->pushed = from.pushed;
 }
 
 }
