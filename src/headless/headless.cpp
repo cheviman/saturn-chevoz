@@ -1,9 +1,9 @@
 /**
  *    Name:         headless.cpp
  *    Description:  Runs the native emulator without a window, frame by frame; a line-for-line port of htmlsaturn's headless.mjs.
- *    Version:      0.19.0
+ *    Version:      0.20.0
  *    Created:      17-11-2026
- *    Modified:     21-12-2026 (0.19.0: --record and --replay, and machine.h's fnv1a in place of this file's copy, #261; 0.18.1: --cart ar, #295; 0.18.0: --drive-disc, #299; 0.17.0: --sci-until-prefix and --sci-until-then, and --sci-until given more than
+ *    Modified:     21-12-2026 (0.20.0: --se-live, Saturn Explorer's live protocol, #34; 0.19.0: --record and --replay, and machine.h's fnv1a in place of this file's copy, #261; 0.18.1: --cart ar, #295; 0.18.0: --drive-disc, #299; 0.17.0: --sci-until-prefix and --sci-until-then, and --sci-until given more than
  *                  once, #257; 0.16.0: --counts, #292, and --profile, #229);
  *                  16-12-2026 (0.15.1: #280, scuHeld in the SCU line; 0.15.0: --drive console|ode, and CHEVOZ_DRIVE for
  *                  the run that doesn't give it, the MCP's too, #235);
@@ -38,6 +38,7 @@
 #include "headless/disc_folder.h"
 #include "headless/mcp.h"
 #include "debug/gdb_stub.h"
+#include "debug/se_live.h"
 
 #include <cstdlib>
 #include <iostream>
@@ -162,11 +163,51 @@ int main(int argc, char** argv)
 			catch(const debug::DebugError& e) { std::cerr << "HEADLESS: " << e.what() << std::endl; return 2; }
 			return debug::serveGdb(session, host, static_cast<uint16_t>(port), std::cerr);
 		}
+		// --se-live [endpoint] (#34): Saturn Explorer's live protocol on a named pipe (Windows) or a Unix socket, so its
+		// released client attaches unchanged (debug/se_live.h). "default" is the endpoint the client opens by itself.
+		if(argc >= 2 && std::string(argv[1]) == "--se-live")
+		{
+			debug::SeLiveOptions live;
+			debug::LoadOptions load;
+			int i = 2;
+			if(i < argc && std::string(argv[i]).rfind("--", 0) != 0)
+			{
+				if(std::string(argv[i]) != "default") live.endpoint = argv[i];
+				i++;
+			}
+			for(; i < argc; i++)
+			{
+				const std::string option = argv[i];
+				if(option == "--paused") { live.paused = true; continue; }
+				if(option == "--max-speed") { live.realtime = false; continue; }
+				if(i + 1 >= argc) { std::cerr << "HEADLESS: --se-live's " << option << " takes a value" << std::endl; return 2; }
+				const std::string value = argv[++i];
+				if(option == "--bios") load.bios = value;
+				else if(option == "--disc") load.disc = value;
+				else if(option == "--ip") load.ip = value;
+				else if(option == "--cart") load.cart = value;
+				else if(option == "--address") { load.hasAddress = true; load.address = static_cast<uint32_t>(std::strtoul(value.c_str(), nullptr, 16)); }
+				else if(option == "--frames") live.frames = std::strtoll(value.c_str(), nullptr, 10);
+				else if(option == "--frame-hashes") live.frameHashes = value;
+				else { std::cerr << "HEADLESS: --se-live takes --bios <file>, --disc <disc, folder or ELF>, --ip <IP.BIN>, --address <hex>, --cart <name>, --frames <n>, --frame-hashes <file>, --paused and --max-speed, not " << option << std::endl; return 2; }
+			}
+			debug::Session session;
+			try
+			{
+				const debug::DiscInfo info = session.load(load);
+				std::cerr << "SE-LIVE: loaded " << (info.title.empty() ? std::string("(no disc)") : info.title) << std::endl;
+			}
+			catch(const debug::DebugError& e) { std::cerr << "HEADLESS: " << e.what() << std::endl; return 2; }
+			// The session is paused after a load; the tap runs it unless --paused holds it for a client.
+			session.resume();
+			return debug::serveSeLive(session, live, std::cerr);
+		}
 		if(argc < 4)
 		{
 			std::cerr << "Usage: " << argv[0] << " <game folder, .cue or .chd> <frames> <bios file> [--trace [dumpFrame]] [--events=F0-F1] [--png <file>] [--input <file.json>] [--dump <dir>] [--audio <file.wav>] [--smem <8 hex digits>] [--smem-file <file>] [--cart none|backup-4m|backup-8m|backup-16m|backup-32m|ram-1m|ram-4m|ar] [--backup <file>] [--cart-backup <file>] [--unformatted] [--full-names] [--sci-out <file> [--sci-until <line> | --sci-until-prefix <start> [--sci-until-then <line>]...]...] [--mednafen-debug <file>] [--zones <file>] [--counts <file>] [--profile <frame>:<file>] [--vdp2-reads <file>] [--scsp-keys <file>] [--frame-hashes <file> [--compose-inline]] [--scu-dsp-trace <file>] [--scu-dsp-trace-max <lines>] [--scu-dsp-break <pc, hex>[:<word, hex>]] [--scu-dsp-from <frame>] [--save-state <frame>:<file>] [--load-state <file>] [--power-on-first <disc>:<frames>] [--cdblock-firmware <file>] [--drive console|ode] [--drive-disc <disc>] [--record <file>] [--replay <file>]" << std::endl;
 			std::cerr << "       " << argv[0] << " --mcp [--bios <file>] [--cart <name>] [--proposals <dir>] [--gh <full path of gh> --gh-repo <owner/name>]: speak the Model Context Protocol over stdio, the debugging contract's calls as its tools; propose_issue writes into --proposals and files with --gh only when both are given (#7)" << std::endl;
 			std::cerr << "       " << argv[0] << " --gdb <port> --bios <file> [--disc <disc, folder or ELF>] [--ip <IP.BIN>] [--address <hex>] [--cart <name>] [--host <IPv4>]: serve gdb's remote protocol on that TCP port (0: the system picks one, said on stderr), on 127.0.0.1 unless --host says otherwise; the SH-2s are threads 1 (master) and 2 (slave); monitor frame, run-to <frame> and hash (cheviman/saturn-fullset#688)" << std::endl;
+			std::cerr << "       " << argv[0] << " --se-live [<pipe name or socket path> | default] --bios <file> [--disc <disc, folder or ELF>] [--ip <IP.BIN>] [--address <hex>] [--cart <name>] [--frames <n>] [--frame-hashes <file>] [--paused] [--max-speed]: serve Saturn Explorer's live protocol (v25, its release v1.4) for its client to attach to, on \\\\.\\pipe\\SaturnExplorer (Windows) or /tmp/saturn_explorer.sock by default; frames at the machine's rate unless --max-speed; --frames ends after that many and says the hashes; --frame-hashes writes --frame-hashes' line with the state's hash after it (#34)" << std::endl;
 			std::cerr << "  --audio: the SCSP's output as a 32-bit float stereo WAV at 44,100 Hz, float so the samples keep the engine's bits (diag/audio-hash.mjs's hash, #21)" << std::endl;
 			std::cerr << "  --smem: the SMPC's 4 bytes of battery-backed memory at power-on, SMEM1 first as INTBACK returns them in OREG12-15 (ST-169-R1 p.41); without it they are 0, a console with no battery (p.44) (#33)" << std::endl;
 			std::cerr << "  --smem-file: the battery: SMEM at power-on comes from the file (4 bytes; a missing file is 0, a battery just put in), and after the last frame the file gets SMEM as the run left it, so what the BIOS or the program wrote with SETSMEM is there for the next run; --smem, if given too, replaces the file's bytes at power-on (#33)" << std::endl;

@@ -1,9 +1,9 @@
 /**
  *    Name:         debugger.cpp
  *    Description:  The debugging core of debug/debugger.h (#7) over the machine of machine/machine.h.
- *    Version:      0.3.5
+ *    Version:      0.3.6
  *    Created:      04-12-2026
- *    Modified:     21-12-2026 (0.3.1: #291, load keeps the BIOS and the program it put in; 0.3.2: #265, runBackToWrite: the
+ *    Modified:     21-12-2026 (0.3.6: #34, readMemory takes a page's run of memory at once; 0.3.1: #291, load keeps the BIOS and the program it put in; 0.3.2: #265, runBackToWrite: the
  *                  frame's hooks counted, a seek to one of them and the SH-2s' writes recorded in a replay; 0.3.3: #303, a disc's
  *                  1st-read program kept at load, a file past work RAM high's size not read; 0.3.4: #311, a 1st-read file CdReader::readFile refuses is no program; 0.3.5: #295, the Action Replay's flash and
  *                  Comms Link as a register region), 12-12-2026 (#233: a disc's file by the loader's own list, discFileOf; 0.2.0: #164, steps, breakpoints,
@@ -302,7 +302,8 @@ namespace debug
 		const uint32_t from = busAddress(address, length);
 		std::vector<uint8_t> out;
 		out.reserve(length);
-		for(size_t i = 0; i < length; i++)
+		size_t i = 0;
+		while(i < length)
 		{
 			const uint32_t at = from + static_cast<uint32_t>(i);
 			const Region* r = regionOf(map, at);
@@ -310,12 +311,25 @@ namespace debug
 			if(r->registers)
 			{
 				out.push_back(readRegister(*r, at));
+				i++;
 				continue;
 			}
-			// Memory: the bus's own page, so the mirrors are the ones a program sees.
+			// Memory: the bus's own page, so the mirrors are the ones a program sees. The bytes up to the end of the
+			// page or of the region are one run, the same page and region for each (#34: a snapshot of Saturn
+			// Explorer's reads 3.6 MB, and finding the region byte by byte took 80 ms of it).
 			const Page& page = bus.pages[at >> PAGE_SHIFT];
 			if(!page.buf) throw DebugError(noRegion(at));
-			out.push_back(page.buf[at & page.mask]);
+			const uint64_t pageEnd = (static_cast<uint64_t>(at >> PAGE_SHIFT) + 1) << PAGE_SHIFT;
+			const uint64_t regionEnd = static_cast<uint64_t>(r->start) + r->size;
+			const size_t run = static_cast<size_t>(std::min<uint64_t>(length - i, std::min(pageEnd, regionEnd) - at));
+			const uint32_t first = at & page.mask;
+			const size_t was = out.size();
+			out.resize(was + run);
+			if(static_cast<uint64_t>(first) + run <= static_cast<uint64_t>(page.mask) + 1)
+				std::memcpy(out.data() + was, page.buf + first, run);
+			else
+				for(size_t k = 0; k < run; k++) out[was + k] = page.buf[(at + k) & page.mask];
+			i += run;
 		}
 		return out;
 	}
