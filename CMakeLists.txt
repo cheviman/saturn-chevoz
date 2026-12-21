@@ -1,8 +1,8 @@
 # Name:         CMakeLists.txt
 # Description:  The native debugging emulator: the core as a library, its tests, and the CD block's SH-1 board (#178).
-# Version:      0.8.15
+# Version:      0.8.16
 # Created:      16-11-2026
-# Modified:     21-12-2026 (0.8.15: #265, debug_write_back; 0.8.14: the headless's cpu_counts.cpp, #292 and #229; 0.8.13: test_sh2_counts, #229 and #292; 0.8.12: #241, scu_dsp_dma_program; 0.8.11: #240, scu_dsp_dma_zero_count; 0.8.10: #267, machine_slave_clock; 0.8.9: builds with no saturn-fullset beside it, its files copied in third_party/saturn-fullset
+# Modified:     21-12-2026 (0.8.16: #262, debug/video.cpp and debug_video; 0.8.15: #265, debug_write_back; 0.8.14: the headless's cpu_counts.cpp, #292 and #229; 0.8.13: test_sh2_counts, #229 and #292; 0.8.12: #241, scu_dsp_dma_program; 0.8.11: #240, scu_dsp_dma_zero_count; 0.8.10: #267, machine_slave_clock; 0.8.9: builds with no saturn-fullset beside it, its files copied in third_party/saturn-fullset
 #               and checked by fullset_copies; the stamp's paths from chevoz's root, #300),
 #               18-12-2026 (0.8.8: the patches go on copies in the build folder, the submodules stay clean, #294; 0.8.7: SDL's patch guards a lost device's uniform buffers, and Dear ImGui's patch, #293;
 #               0.8.6: SDL's patch applied at configure, cmake/patches.cmake, #293),
@@ -140,7 +140,7 @@ endif()
 # The machine (#88): the chips wired as a console, the frame loop, the BIOS and the disc loader, moved out of the
 # headless so the window runs the same one. One loader, not two.
 add_library(chevoz_machine STATIC src/machine/machine.cpp src/machine/chd_disc.cpp src/machine/png.cpp
-	src/headless/disc_folder.cpp src/headless/audio_out.cpp src/debug/debugger.cpp src/debug/program.cpp
+	src/headless/disc_folder.cpp src/headless/audio_out.cpp src/debug/debugger.cpp src/debug/program.cpp src/debug/video.cpp
 	src/debug/proposal.cpp src/debug/symbols.cpp src/debug/gdb_stub.cpp src/debug/gdb_socket.cpp src/machine/json.cpp
 	src/vdp2_worker/vdp2_worker.cpp)
 find_package(Threads REQUIRED)
@@ -205,6 +205,13 @@ add_test(NAME debug_observe COMMAND test_debug_observe ${CMAKE_CURRENT_BINARY_DI
 add_executable(test_debug_peek tests/debug/peek.cpp)
 target_link_libraries(test_debug_peek PRIVATE chevoz_machine)
 add_test(NAME debug_peek COMMAND test_debug_peek ${CMAKE_CURRENT_BINARY_DIR}/debug-peek-test)
+
+# The video viewers (#262): a list and a VDP2 setup whose answers come from the manuals, each table's dots exactly its
+# command's, the cycle patterns as written (and A1/B1 ignored when not split, the control), and a run that called every
+# viewer at every frame equal to one that didn't.
+add_executable(test_debug_video tests/debug/video.cpp)
+target_link_libraries(test_debug_video PRIVATE chevoz_machine)
+add_test(NAME debug_video COMMAND test_debug_video ${CMAKE_CURRENT_BINARY_DIR}/debug-video-test)
 
 add_executable(test_debug_program tests/debug/program.cpp)
 target_link_libraries(test_debug_program PRIVATE chevoz_machine)

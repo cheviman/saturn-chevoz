@@ -1,9 +1,9 @@
 /**
  *    Name:         debugger.cpp
  *    Description:  The debugging core of debug/debugger.h (#7) over the machine of machine/machine.h.
- *    Version:      0.3.3
+ *    Version:      0.3.4
  *    Created:      04-12-2026
- *    Modified:     21-12-2026 (0.3.1: #291, load keeps the BIOS and the program it put in; 0.3.2: #265, runBackToWrite: the
+ *    Modified:     21-12-2026 (0.3.4: #262, frameIsHeld; 0.3.1: #291, load keeps the BIOS and the program it put in; 0.3.2: #265, runBackToWrite: the
  *                  frame's hooks counted, a seek to one of them and the SH-2s' writes recorded in a replay; 0.3.3: #303, a disc's
  *                  1st-read program kept at load, a file past work RAM high's size not read), 12-12-2026 (#233: a disc's file by the loader's own list, discFileOf; 0.2.0: #164, steps, breakpoints,
  *                  watchpoints, every processor's registers, input and save states, the frames on a thread of their own;
@@ -366,6 +366,8 @@ namespace debug
 		// A session's stop holds a frame where it stands (#164): set by Session as its last stop changes.
 		bool frameHeld = false;
 	}
+
+	bool frameIsHeld() { return frameHeld; }
 
 	Screenshot screenshot()
 	{
