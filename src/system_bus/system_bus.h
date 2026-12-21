@@ -205,9 +205,12 @@ public:
     // the console, #235); Auth Device to EFLS,
     // 268-283 fields (4.59 s at 275, their middle), of which the auth's own reads take what they take here, and the
     // rest is a wait before them (CD_AUTH_WAIT_CONSOLE_MS: 4470 ms gave the native's cd_auth 268 fields, the range's
-    // low end, and 7 fields more, 117 ms, put it at the middle). The Play after Auth Device took 66 and 65 fields
+    // low end, and 7 fields more, 117 ms, put it at the middle; since #284 the auth's seek to FAD 96 takes what
+    // cd_play measured, 16 sectors back from where cd_auth's read paused, 20 steps where it had one, so the wait is
+    // 127 ms less). The Play after Auth Device took 66 and 65 fields
     // for 16 sectors (0.1.0, 0.1.1), against 14-16 before it: the seek back from where the auth read is not
-    // modelled (#284), nor any seek's distance.
+    // modelled: //? where the console's auth leaves the pickup wasn't measured (cd_play's auth control, after its
+    // other cases on a CD-R, never saw EFLS, #284).
     // The ODE (the drive the native had until 15-12-2026, Sebas's decision of 25-07-2026: the CD block with an
     // optical drive emulator in the drive's place, no pickup): about 1 s to come up, one step of seek, no wait.
     static constexpr uint32_t CD_MS_PER_S = 1000;
@@ -215,7 +218,7 @@ public:
     static constexpr uint32_t CD_SPINUP_ODE_MS = 1000;
     static constexpr uint32_t CD_PLAY_LOCK_CONSOLE_MS = 143;
     static constexpr uint32_t CD_SEEK_ODE_STEPS = 1;
-    static constexpr uint32_t CD_AUTH_WAIT_CONSOLE_MS = 4590;
+    static constexpr uint32_t CD_AUTH_WAIT_CONSOLE_MS = 4463;
     // PEND comes late (#285): the console's own CD block raised it 12,457 and 12,465 FRT ticks (phi/32) after a play's
     // last CSCT (sdk/tests/cd_wait 0.2.0, END and PEND, 16-12-2026, SAROO 5253 CTRL 3000), its sector period 5,595
     // ticks (cd_wait 0.1.0 and 0.2.0); the native's drive finds the range's end one period after that CSCT, so the
@@ -227,6 +230,27 @@ public:
     static constexpr double CD_PEND_AFTER_LAST_CSCT_TICKS = 12461.0;   // the middle of 12,457 and 12,465
     static constexpr double CD_SECTOR_PERIOD_TICKS = 5595.0;
     static constexpr double CD_PEND_LATE_SECTORS = CD_PEND_AFTER_LAST_CSCT_TICKS / CD_SECTOR_PERIOD_TICKS - 1.0;
+    // Every other seek of the console's own drive (#284), measured by sdk/tests/cd_play 0.1.0 on a US Model 2 with a
+    // CD-R (16-12-2026): the time from a Play to its first sector, by how far its FAD is from the pickup's. A distance's
+    // figure is the middle (median) of every one the probe took at it: paused after a read at the disc's inner part,
+    // its middle and its outer part, forward and back, three times each. The cases at one distance differ by up to
+    // ~100 ms among themselves (95-195 ms at 150 sectors) while each case's three times mostly agree within a few:
+    // what a case waits depends on more than the distance (the disc's turn under the pickup, up to one revolution:
+    // ~60 ms at the inner part, ~120 ms at the outer one at 2x), and that is not modelled. //? Neither is the
+    // direction: back was slower than forward at the middle and faster at the inner part. Between two distances the
+    // figure is interpolated in a straight line, //? not measured; past the whole disc it stays the whole disc's.
+    // Measured on a CD-R only: a pressed disc's seek was not (cd_auth's first Play after the spin-up, the one figure
+    // on a pressed disc, took 143 ms where cd_play's CD-R took 278).
+    static constexpr uint32_t CD_SEEK_CONSOLE_POINTS = 7;
+    static constexpr uint32_t CD_SEEK_CONSOLE_SECTORS[CD_SEEK_CONSOLE_POINTS] =
+        {0, 16, 150, 1500, 15000, 50000, 225011};
+    static constexpr uint32_t CD_SEEK_CONSOLE_US[CD_SEEK_CONSOLE_POINTS] =
+        {114700, 136300, 131300, 224900, 371500, 359600, 701800};
+    // While the drive plays, a Play a few sectors ahead is reached by reading on to it: 16 sectors ahead, cd_play's
+    // three times were 113.3 ms, 17 sectors at 2x to the tenth. The drive reads on while that is sooner than a seek
+    // of that distance. //? Where the console stops reading on and seeks wasn't measured: 16 ahead read on, 14992
+    // ahead (322 ms) did not.
+    static constexpr uint32_t CD_US_PER_S = 1000000;
     static constexpr uint8_t CD_ST_RETRY = 0x08; // retrying a read
     static constexpr uint8_t CD_ST_ERROR = 0x09; // read error
     static constexpr uint8_t CD_ST_FATAL = 0x0A; // fatal error
@@ -842,6 +866,8 @@ public:
     int32_t _cdFilterBuffer(int32_t fnum, int32_t b);   // the partition that took the sector, 0xFF if none
     void _cdPositionFrom(uint32_t playStart);
     void _cdInitSeek(uint32_t dest, uint32_t end, uint8_t repeat, uint16_t irqEnd, bool noMovePickup);
+    int32_t _cdSeekSteps(uint32_t dest);
+    static int32_t _cdSeekConsoleSteps(uint32_t distance);
     void _cdInitScan(int8_t mode);
     bool _cdEndReached();
     void _cdVerifyResume();

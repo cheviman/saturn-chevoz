@@ -2959,6 +2959,49 @@ void SystemBus::_cdPositionFrom(uint32_t playStart)
 	}
 }
 
+// The console's drive's seek over `distance` sectors, in drive steps (#284): CD_SEEK_CONSOLE_US's figure at that
+// distance, in a straight line between the two measured around it. A seek of N steps gives its first sector about N + 1
+// steps after the Play, as the native's cd_play measures it.
+int32_t SystemBus::_cdSeekConsoleSteps(uint32_t distance)
+{
+	uint32_t us = CD_SEEK_CONSOLE_US[CD_SEEK_CONSOLE_POINTS - 1];
+	for(uint32_t i = 1; i < CD_SEEK_CONSOLE_POINTS; i++)
+	{
+		if(distance > CD_SEEK_CONSOLE_SECTORS[i]) continue;
+		const int64_t x0 = CD_SEEK_CONSOLE_SECTORS[i - 1], x1 = CD_SEEK_CONSOLE_SECTORS[i];
+		const int64_t y0 = CD_SEEK_CONSOLE_US[i - 1], y1 = CD_SEEK_CONSOLE_US[i];
+		us = static_cast<uint32_t>(y0 + (y1 - y0) * (static_cast<int64_t>(distance) - x0) / (x1 - x0));
+		break;
+	}
+	return static_cast<int32_t>(static_cast<uint64_t>(us) * CD_SECTORS_PER_SEC / CD_US_PER_S);
+}
+
+// The steps a seek to `dest` takes. The ODE (Sebas's decision of 25-07-2026): one, the phase alone. The console's own
+// drive: its first Play after the spin-up, from the pause it came to, took 127-160 ms before its first sector (cd_auth,
+// after CDON, #235), and any other seek takes what cd_play measured at its distance (#284, system_bus.h), or, while it
+// plays, the sectors up to a FAD ahead when reading on is sooner.
+int32_t SystemBus::_cdSeekSteps(uint32_t dest)
+{
+	auto& cd = *this->cd;
+	if(this->cdDriveOde) return CD_SEEK_ODE_STEPS;
+	const bool fromRest = cd.phase == "paused" || cd.phase == "stopped";
+	if(cd.playLockPending && fromRest) return CD_PLAY_LOCK_CONSOLE_MS * CD_SECTORS_PER_SEC / CD_MS_PER_S;
+	// //? Stopped, the pickup has no FAD and the motor is still: a Play from there wasn't measured.
+	if(cd.phase == "stopped") return CD_SEEK_ODE_STEPS;
+
+	// The FAD the seek ends on, as _cdPositionFrom will put it when the seek completes.
+	const CdPos from = cd.pos;
+	this->_cdPositionFrom(dest);
+	const uint32_t to = cd.pos.fad;
+	cd.pos = from;
+
+	const uint32_t distance = (to >= from.fad) ? to - from.fad : from.fad - to;
+	int32_t steps = _cdSeekConsoleSteps(distance);
+	if(cd.phase == "playing" && to >= from.fad && static_cast<int32_t>(distance) < steps)
+		steps = static_cast<int32_t>(distance);
+	return (steps < CD_SEEK_ODE_STEPS) ? CD_SEEK_ODE_STEPS : steps;
+}
+
 // Starts a seek towards `dest` playing until `end` (StartSeek).
 void SystemBus::_cdInitSeek(uint32_t dest, uint32_t end, uint8_t repeat, uint16_t irqEnd, bool noMovePickup)
 {
@@ -2993,14 +3036,11 @@ void SystemBus::_cdInitSeek(uint32_t dest, uint32_t end, uint8_t repeat, uint16_
 	// which is what the games poll, and it is what cured Sonic's crash when leaving
 	// a video (3 Plays in 2 frames; with the phase skipped its state machine
 	// walked a branch impossible on real hardware and clobbered R14).
-	// The console's drive (#235): its first Play after the spin-up, from the pause the drive came to, took 127-160 ms
-	// before its first sector (cd_auth, after CDON), as the steps of the seek here. //? Any other Play wasn't
-	// measured, and taken as the ODE's one step: given the same 143 ms from every pause, Virtua Cop and Virtua
-	// Fighter 2 hung and Daytona USA stopped on an illegal instruction (16-12-2026), and they run on the console;
-	// the Play after Auth Device took 65-66 fields on the console against 14-16: a seek's distance is #284.
-	const bool fromRest = cd.phase == "paused" || cd.phase == "stopped";
-	cd.seekRemaining = (!this->cdDriveOde && cd.playLockPending && fromRest) ?
-		CD_PLAY_LOCK_CONSOLE_MS * CD_SECTORS_PER_SEC / CD_MS_PER_S : CD_SEEK_ODE_STEPS;
+	// The console's drive: the seek's time by its distance (#235, #284; _cdSeekSteps).
+	cd.seekRemaining = this->_cdSeekSteps(dest);
+	if(this->traceEvents)   // --events (#29, #284): the seek, from the phase and the FAD it starts at, its steps
+		std::printf("ev seek %s fad=%06x dest=%06x end=%06x steps=%d mc=%lld\n", cd.phase.c_str(), cd.pos.fad, dest,
+			end, cd.seekRemaining, this->cpuMaster ? static_cast<long long>(this->cpuMaster->cycles) : 0LL);
 	cd.playLockPending = false;
 	cd.pos.status = CD_ST_BUSY;
 	cd.pos.repcount = 0;
