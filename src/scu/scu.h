@@ -1,9 +1,9 @@
 /**
  *    Name:         scu.h
  *    Description:  Sega Saturn SCU DSP (32-bit VLIW processor); a line-for-line port of htmlsaturn's scu.js.
- *    Version:      0.4.0
+ *    Version:      0.4.1
  *    Created:      16-11-2026
- *    Modified:     10-12-2026 (#251: the step hook is given the engine; #250: a DMA command waits for the SCU's DMA engine)
+ *    Modified:     21-12-2026 (#241: the DMA command decoded by its fields, and its load of program RAM)
  *    Author:       Sebastian Toyos
  */
 
@@ -179,17 +179,10 @@ public:
 
     // DMA helpers
     bool _isABus(std::uint32_t addr);
-    void _dspDma01(std::uint32_t inst);
-    void _dspDma02(std::uint32_t inst);
-    void _dspDma03(std::uint32_t inst);
-    void _dspDma04(std::uint32_t inst);
-    void _dspDma05(std::uint32_t inst);
-    void _dspDma06(std::uint32_t inst);
-    void _dspDma07(std::uint32_t inst);
-    void _dspDma08(std::uint32_t inst);
     std::uint32_t _readCounterMd(std::uint32_t inst);
     void _dmaToBus(std::uint32_t inst, std::uint32_t count);
     void _dmaFromBus(std::uint32_t inst, std::uint32_t count);
+    void _dmaToProgram(std::uint32_t inst, std::uint32_t count);
     std::uint32_t _dmaReadStep(std::uint32_t inst, std::uint32_t start);
 };
 
