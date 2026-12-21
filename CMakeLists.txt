@@ -421,6 +421,9 @@ add_test(NAME vdp2_display_off COMMAND test_vdp2_display_off)
 add_executable(test_vdp2_vcounter tests/vdp2/vcounter.cpp)
 target_link_libraries(test_vdp2_vcounter PRIVATE chevoz_core)
 add_test(NAME vdp2_vcounter COMMAND test_vdp2_vcounter)
+add_executable(test_vdp2_hcounter tests/vdp2/hcounter.cpp)
+target_link_libraries(test_vdp2_hcounter PRIVATE chevoz_core)
+add_test(NAME vdp2_hcounter COMMAND test_vdp2_hcounter)
 # The composition on its own thread (#162): the frame it hands over is composeOn()'s of the state submit() copied,
 # writes made after submit() never reach it, and the control, the same write made before, changes the hash.
 add_executable(test_vdp2_compose_thread tests/vdp2/compose_thread.cpp)

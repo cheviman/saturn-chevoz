@@ -1,9 +1,10 @@
 /**
  *    Name:         system_bus.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.3.26
+ *    Version:      0.3.27
  *    Created:      17-11-2026
- *    Modified:     21-12-2026 (0.3.26: #256, a clock change hands the SCSP's samples not yet drained to the new engine),
+ *    Modified:     21-12-2026 (0.3.26: #256, a clock change hands the SCSP's samples not yet drained to the new engine;
+ *                  0.3.27: #273, HCNT's layout in the line: the console's 870 and 872 at VCNT 226),
  *                  18-12-2026 (0.3.25: #297, V-Blank-OUT's interrupt in the blank's last line), 17-12-2026 (0.3.23: #280, a rise's IST bit stands until the SH-2 takes its request, as
  *                  smpc_intback_when's console run; 0.3.24: main's 0.3.21 merged, #285, a Play's PEND 1.23 sector
  *                  periods after the step that ends it, as the console's own CD block), 16-12-2026 (#260: the 3D pad's format as the console sends it;
@@ -5578,16 +5579,20 @@ void SystemBus::hblankTick()
 //   - HCNT: it IS SHIFTED ONE BIT. In normal resolution
 //     HCT9~HCT1 carry H8~H0 and HCT0 is invalid data, i.e. register = dot << 1.
 //     Mednafen copies the <<1 (md_vdp2.c:365-367). Yabause does not even implement it (it leaves a
-//     commented-out "HCNT = ?" and the register always at 0).
+//     commented-out "HCNT = ?" and the register always at 0). Which count the dot is: _hCounterOfDot (#273).
 //ok, 16-07-2026
 void SystemBus::_latchHv()
 {
+	// The line's dots by the TVMD's family (HRESO's bit 0), as latchFieldTiming sizes the line (#273: before, 427 in
+	// both families)
+	const bool family352 = !this->vdp2Regs.empty() && (this->_readRegBE(this->vdp2Regs.data(), 0x00, 2) & 0x1);
+	const double dots = static_cast<double>(family352 ? POINTS_PER_LINE_352 : POINTS_PER_LINE);
 	// With the master clock, the beam position comes from IT: it is the real position of the
 	// system and not that of one chip. Without it, the old path (cpuMaster.cycles).
 	if(this->plan)
 	{
 		this->vcntLatch = this->_vcntOfLine(this->_vCounterLine(this->plan->currentLine()));
-		this->hcntLatch = static_cast<uint16_t>((static_cast<uint32_t>(static_cast<int32_t>(std::floor(this->plan->fractionOfLine() * POINTS_PER_LINE))) << 1) & 0x3FF);
+		this->hcntLatch = this->_hCounterOfDot(static_cast<uint32_t>(std::floor(this->plan->fractionOfLine() * dots)));
 		return;
 	}
 	if(!this->cpuMaster) return;
@@ -5595,7 +5600,39 @@ void SystemBus::_latchHv()
 	uint32_t cyclesPerFrame = this->cyclesPerLine * this->linesPerFrame;
 	this->vcntLatch = this->_vcntOfLine(this->_vCounterLine(static_cast<int64_t>(std::floor(static_cast<double>(c % cyclesPerFrame) / static_cast<double>(this->cyclesPerLine)))));
 	double fracLine = static_cast<double>(c % this->cyclesPerLine) / static_cast<double>(this->cyclesPerLine);
-	this->hcntLatch = static_cast<uint16_t>((static_cast<uint32_t>(std::floor(fracLine * POINTS_PER_LINE)) << 1) & 0x3FF);
+	this->hcntLatch = this->_hCounterOfDot(static_cast<uint32_t>(std::floor(fracLine * dots)));
+}
+
+// WHAT THE H COUNTER HOLDS AT A DOT OF THE NATIVE'S LINE (#273). The native's line starts where the V counter steps
+// (the scheduler's line event, V-Blank-IN's on the blank's first line), and `dot` counts from there.
+// The console: cheviman/saturn-fullset#773's case c773 (14-12-2026) latched the counters from a level-2 DMA list in
+// the V blank and read VCNT 226 with HCNT 870 on one disc and 872 on the other: counts 435 and 436, past the 427 dots a
+// line has in 320 mode. So the counter is not the line's dots counted from the V counter's step, as the native had
+// it (870 was out of its reach: it read at most 852).
+// The layout is Mednafen's (src/ss/vdp2.cpp, HTimings and LatchHV; mednafen-git master, read 21-12-2026), which
+// gives that reading a place: the counter is the screen's horizontal coordinate (a window's H coordinate is the H
+// counter value on the screen, ST-058-R2 p. 369), 0 at the display's first dot; it counts on through the right
+// border, and at the H-sync, where the V counter steps, it holds HCOUNT_SYNC_AT plus what its 9 bits lack of the
+// line (HCOUNT_TOP less the line's dots), so it reads 0x1FF on the dot before the display's first, and 0 there. In
+// 320 mode the H-sync's first dot reads 0x1B0 (HCNT 864): the console's 870 and 872 are its dots 3 and 4, the
+// latch 12 to 19 cycles past the V counter's step. srg320's captures (docs/srg320-captures.md) put V-Blank-IN
+// about 35 dots after the H-blank's start; this layout puts the step 27 dots after the right border's start (0x140).
+//? Not measured on our console: the jump's place and size (the console gave one reading inside its range), the
+//? 352 family's (Mednafen's 0x177 and 0x39 are taken), and the hi-res and exclusive modes' bits (ST-058-R2 Table
+//? 2.3), which keep the family's dot shifted one bit, as before.
+//? The console latched there 2 lines and 3 or 4 dots past V-Blank-IN, the native about 315 cycles past it: what
+//? fills the console's 3,100 cycles more before SGL's list starts is #301.
+//? The native's TVSTAT HBLANK bit (the line's last fifth) and H-Blank-IN's interrupt (the line's start) are not on
+//? this layout, where the blank runs from the right border's start to the display's: #302.
+uint16_t SystemBus::_hCounterOfDot(uint32_t dot)
+{
+	const bool family352 = !this->vdp2Regs.empty() && (this->_readRegBE(this->vdp2Regs.data(), 0x00, 2) & 0x1);
+	const uint32_t dots = family352 ? POINTS_PER_LINE_352 : POINTS_PER_LINE;
+	const uint32_t syncAt = family352 ? HCOUNT_SYNC_AT_352 : HCOUNT_SYNC_AT;
+	dot %= dots;
+	// From the step to the display's first dot, the top of the counter's range; from there on, the screen's dots from 0
+	const uint32_t count = (dot < dots - syncAt) ? syncAt + dot + (HCOUNT_TOP - dots) : dot - (dots - syncAt);
+	return static_cast<uint16_t>((count << 1) & 0x3FF);
 }
 
 // THE V COUNTER COUNTS FROM THE DISPLAY'S FIRST LINE (#139). VCNT is the line on the TV screen: a window's vertical
