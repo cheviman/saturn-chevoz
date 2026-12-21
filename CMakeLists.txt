@@ -1,8 +1,8 @@
 # Name:         CMakeLists.txt
 # Description:  The native debugging emulator: the core as a library, its tests, and the CD block's SH-1 board (#178).
-# Version:      0.8.11
+# Version:      0.8.12
 # Created:      16-11-2026
-# Modified:     21-12-2026 (0.8.11: test_sh2_counts, #229 and #292; 0.8.10: #267, machine_slave_clock; 0.8.9: builds with no saturn-fullset beside it, its files copied in third_party/saturn-fullset
+# Modified:     21-12-2026 (0.8.12: the headless's cpu_counts.cpp, #292 and #229; 0.8.11: test_sh2_counts, #229 and #292; 0.8.10: #267, machine_slave_clock; 0.8.9: builds with no saturn-fullset beside it, its files copied in third_party/saturn-fullset
 #               and checked by fullset_copies; the stamp's paths from chevoz's root, #300),
 #               18-12-2026 (0.8.8: the patches go on copies in the build folder, the submodules stay clean, #294; 0.8.7: SDL's patch guards a lost device's uniform buffers, and Dear ImGui's patch, #293;
 #               0.8.6: SDL's patch applied at configure, cmake/patches.cmake, #293),
@@ -181,7 +181,7 @@ if(MSVC)
 	target_compile_definitions(satdsp_dis PRIVATE _CRT_SECURE_NO_WARNINGS)
 endif()
 
-add_executable(chevoz_headless src/headless/headless.cpp src/headless/frame_io.cpp src/headless/smem_io.cpp src/headless/sci_out.cpp src/headless/mednafen_debug.cpp src/headless/zones_out.cpp src/headless/vdp2_reads.cpp src/headless/scsp_keys.cpp src/headless/scu_dsp_out.cpp src/headless/mcp.cpp)
+add_executable(chevoz_headless src/headless/headless.cpp src/headless/frame_io.cpp src/headless/smem_io.cpp src/headless/sci_out.cpp src/headless/mednafen_debug.cpp src/headless/zones_out.cpp src/headless/cpu_counts.cpp src/headless/vdp2_reads.cpp src/headless/scsp_keys.cpp src/headless/scu_dsp_out.cpp src/headless/mcp.cpp)
 target_link_libraries(chevoz_headless PRIVATE chevoz_machine satdsp_dis)
 # --mcp reads its messages on a thread of its own (#7).
 find_package(Threads REQUIRED)
