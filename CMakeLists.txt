@@ -534,7 +534,7 @@ if(Python3_Interpreter_FOUND)
 		endif()
 	endif()
 	set(CHEVOZ_FULLSET_DIR "${_fullset_default}" CACHE PATH "A saturn-fullset tree to check the copies of third_party/saturn-fullset against (#300)")
-	add_test(NAME fullset_copies_check COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/build/fullset_copies.py
+	add_test(NAME fullset_copies_check COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/fullset/copies.py
 		${CMAKE_CURRENT_BINARY_DIR}/fullset-copies-test)
 	if(CHEVOZ_FULLSET_DIR)
 		add_test(NAME fullset_copies COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tools/fullset_copies.py
