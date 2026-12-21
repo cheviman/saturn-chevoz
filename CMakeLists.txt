@@ -1,8 +1,8 @@
 # Name:         CMakeLists.txt
 # Description:  The native debugging emulator: the core as a library, its tests, and the CD block's SH-1 board (#178).
-# Version:      0.8.10
+# Version:      0.8.11
 # Created:      16-11-2026
-# Modified:     21-12-2026 (0.8.10: #267, machine_slave_clock; 0.8.9: builds with no saturn-fullset beside it, its files copied in third_party/saturn-fullset
+# Modified:     21-12-2026 (0.8.11: #240, scu_dsp_dma_zero_count; 0.8.10: #267, machine_slave_clock; 0.8.9: builds with no saturn-fullset beside it, its files copied in third_party/saturn-fullset
 #               and checked by fullset_copies; the stamp's paths from chevoz's root, #300),
 #               18-12-2026 (0.8.8: the patches go on copies in the build folder, the submodules stay clean, #294; 0.8.7: SDL's patch guards a lost device's uniform buffers, and Dear ImGui's patch, #293;
 #               0.8.6: SDL's patch applied at configure, cmake/patches.cmake, #293),
@@ -748,6 +748,12 @@ add_test(NAME scu_dsp_dma_step COMMAND test_scu_dsp_dma_step)
 add_executable(test_scu_dsp_dma_read tests/scu/dma_read.cpp)
 target_link_libraries(test_scu_dsp_dma_read PRIVATE chevoz_core)
 add_test(NAME scu_dsp_dma_read COMMAND test_scu_dsp_dma_read)
+# The SCU DSP's DMA with an immediate count of 00H moves 100H long words, both directions (#240), as Sega's Technical
+# Bulletin #39 gives it: into data RAM the page is written again past 40H words. Its control is scu.cpp taking the
+# setting as it is again, which moves nothing and fails it.
+add_executable(test_scu_dsp_dma_zero_count tests/scu/dma_zero_count.cpp)
+target_link_libraries(test_scu_dsp_dma_zero_count PRIVATE chevoz_core)
+add_test(NAME scu_dsp_dma_zero_count COMMAND test_scu_dsp_dma_zero_count)
 # The SCU DSP's DMA waits for the SCU's DMA engine (#250): started while a level's transfer runs, it reads what the
 # level wrote and ends after it, T0 set and DSTA's DDWT meanwhile; with the engine free, or without the system clock,
 # it runs whole at its start. Before #250 it read the VRAM before the level wrote it, as the boot ROM 1.003's sound.

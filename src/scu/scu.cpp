@@ -1,9 +1,9 @@
 /**
  *    Name:         scu.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.2.0
+ *    Version:      0.2.1
  *    Created:      17-11-2026
- *    Modified:     10-12-2026 (#251: the step hook is given the engine; #250: a DMA command waits for the SCU's DMA engine)
+ *    Modified:     21-12-2026 (#240: a DSP DMA count of 00H moves 100H long words)
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -870,16 +870,32 @@ void ScuDspEngine::_dspDma06(std::uint32_t inst) { const std::uint32_t s = this-
 void ScuDspEngine::_dspDma07(std::uint32_t inst) { const std::uint32_t s = this->ra0; this->_dspDma03(inst); this->ra0 = s; }
 void ScuDspEngine::_dspDma08(std::uint32_t inst) { const std::uint32_t s = this->wa0; this->_dspDma04(inst); this->wa0 = s; }
 // ==== chunk scu_03 ====
-//ok, 09-12-2026 - DMA01: bus -> Data RAM, immediate count (imm)
-void ScuDspEngine::_dspDma01(std::uint32_t inst)
+// The immediate count is bits 7-0 (Figure 4.8, p. 131), in long words (p. 87)
+static constexpr std::uint32_t DSP_DMA_IMM_MASK = 0xFF;
+// Sega's Technical Bulletin #39 (6 May 1996, Figure 1, the DSP row): a setting of 01H-FFH moves that many words and
+// 00H moves 100H, the maximum, both directions alike ("DMA transfer for the DSP is done in word units (4 bytes)")
+static constexpr std::uint32_t DSP_DMA_IMM_ZERO_COUNT = 0x100;
+
+//ok, 21-12-2026 - the long words an immediate count moves (#240)
+// The native looped the setting's value times, so 00H moved nothing. Into data RAM the bulletin's example (6001000H
+// into RAM0 from 00H, count 00H) reads 256 long words and writes the page's 40H words four times over: "Access does
+// not move to another address during a DSP DMA", which is CT's 6-bit wrap in _dmaFromBus.
+static std::uint32_t dspDmaImmCount(std::uint32_t inst)
 {
-	this->_dmaFromBus(inst, inst & 0xFF);
+	const std::uint32_t setting = inst & DSP_DMA_IMM_MASK;
+	return setting == 0 ? DSP_DMA_IMM_ZERO_COUNT : setting;
 }
 
-//ok, 08-12-2026 - DMA02: Data RAM -> bus, immediate count (imm)
+//ok, 21-12-2026 - DMA01: bus -> Data RAM, immediate count (imm)
+void ScuDspEngine::_dspDma01(std::uint32_t inst)
+{
+	this->_dmaFromBus(inst, dspDmaImmCount(inst));
+}
+
+//ok, 21-12-2026 - DMA02: Data RAM -> bus, immediate count (imm)
 void ScuDspEngine::_dspDma02(std::uint32_t inst)
 {
-	this->_dmaToBus(inst, inst & 0xFF);
+	this->_dmaToBus(inst, dspDmaImmCount(inst));
 }
 
 //ok, 09-12-2026 - DMA03: bus -> Data RAM, indirect count (from MD)
@@ -1003,6 +1019,12 @@ void ScuDspEngine::_dmaToBus(std::uint32_t inst, std::uint32_t count)
 // DMA05..08: "hold" variants (they restore RA0/WA0 when done)
 
 // reads the count of an indirect DMA from Data RAM (with optional CT++)
+// The count is the whole 32-bit word (#240). //? What the pages give: p. 134 takes "[s] data ... as a transfer counter",
+//? and the list of commands (4.2) sets an immediate count into the transfer word number counter [TN0]; Technical
+//? Bulletin #39's DSP row gives only the immediate form, 00H-FFH with 00H as 100H, which is an 8-bit counter, and
+//? leaves the DSP's indirect column empty. No page gives TN0's width or says that [s] goes through it, so whether a
+//? word above FFH moves its low 8 bits (and 0 moves 100H) is not known: the word is kept as it is, and 0 moves
+//? nothing. The console decides (a count of 101H and one of 0 from data RAM).
 std::uint32_t ScuDspEngine::_readCounterMd(std::uint32_t inst)
 {
 	const std::uint32_t idx = inst & 0x7;
