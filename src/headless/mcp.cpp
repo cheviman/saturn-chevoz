@@ -2,10 +2,11 @@
  *    Name:         mcp.cpp
  *    Description:  The MCP face of the debugging contract (#7): chevoz_headless --mcp speaks the Model Context
  *                  Protocol over stdio, its tools the calls of debug/debugger.h.
- *    Version:      0.3.0
+ *    Version:      0.3.1
  *    Created:      04-12-2026
  *    Modified:     12-12-2026 (0.2.0: #164, step what, write_register, breakpoints and watchpoints, input, save_state and
- *                  load_state; 0.3.0: #6, step_back, history and run's frame hashes)
+ *                  load_state; 0.3.0: #6, step_back, history and run's frame hashes; 0.3.1, 21-12-2026: #266, load_state reads its
+ *                  file in one go)
  *    Author:       Sebastian Toyos
  */
 #include "headless/mcp.h"
@@ -19,6 +20,7 @@
 #include <cctype>
 #include <cerrno>
 #include <condition_variable>
+#include <cstdint>
 #include <cstdio>
 #include <climits>
 #include <cstring>
@@ -1188,10 +1190,31 @@ namespace
 		const Json* pf = saturn::jsonMember(args, "file");
 		if (!pf || pf->type != Json::STRING || pf->s.empty())
 			return toolError("load_state: file must be a path");
-		std::ifstream in(std::filesystem::u8path(pf->s), std::ios::binary);
-		if (!in)
+		// The file in one read of its size (#266). istreambuf_iterator took a character at a time: 140 ms of the 157
+		// that a 10 MB state of Sonic R took to load. MSVC's ifstream::read, even unbuffered, still took 18 ms of a
+		// 9.6 MB state that fread reads in 4 to 6 (21-12-2026). A file whose size is not what it was at the start (one
+		// written meanwhile) is refused, not loaded in part.
+		const std::filesystem::path path = std::filesystem::u8path(pf->s);
+#ifdef _WIN32
+		std::FILE* file = _wfopen(path.c_str(), L"rb");
+#else
+		std::FILE* file = std::fopen(path.c_str(), "rb");
+#endif
+		if (!file)
 			return toolError("load_state: cannot open " + pf->s);
-		const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+		std::error_code sizeError;
+		const uintmax_t size = std::filesystem::file_size(path, sizeError);
+		if (sizeError || size > SIZE_MAX)
+		{
+			std::fclose(file);
+			return toolError("load_state: cannot read the size of " + pf->s);
+		}
+		std::vector<uint8_t> bytes(static_cast<size_t>(size));
+		const size_t got = bytes.empty() ? 0 : std::fread(bytes.data(), 1, bytes.size(), file);
+		const bool whole = got == bytes.size() && std::fgetc(file) == EOF && !std::ferror(file);
+		std::fclose(file);
+		if (!whole)
+			return toolError("load_state: cannot read " + pf->s);
 		try
 		{
 			session.loadState(bytes);

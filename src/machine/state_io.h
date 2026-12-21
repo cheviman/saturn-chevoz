@@ -2,9 +2,9 @@
  *    Name:         state_io.h
  *    Description:  The save state's stream (#91): one function per chip walks its members in order, and the same
  *                  walk writes them or reads them back, so a member saved and a member loaded can't drift apart.
- *    Version:      0.2.1
+ *    Version:      0.2.2
  *    Created:      29-11-2026
- *    Modified:     12-12-2026 (0.2.1: #6, arrays of plain values copied in one go)
+ *    Modified:     21-12-2026 (0.2.2: #266, a load that reads the caller's bytes uncopied), 12-12-2026 (0.2.1: #6, arrays of plain values copied in one go)
  *    Author:       Sebastian Toyos
  */
 #pragma once
@@ -33,13 +33,20 @@ namespace saturn
 	class StateIo
 	{
 	public:
-		// Saving: the stream grows from empty. Loading: it is read from `bytes`.
+		// Saving: the stream grows from empty. Loading: it is read from a copy of `bytes`, or (#266) from `size` bytes at
+		// `bytes` that the caller keeps alive and unchanged while it walks: a 10 MB state's copy took 8 ms of a load.
 		StateIo() : loading(false) {}
-		explicit StateIo(const std::vector<uint8_t>& bytes) : loading(true), data(bytes) {}
+		explicit StateIo(const std::vector<uint8_t>& bytes) : loading(true), data(bytes), in(data.data()), inSize(data.size()) {}
+		StateIo(const uint8_t* bytes, size_t size) : loading(true), in(bytes), inSize(size) {}
+		StateIo(const StateIo&) = delete;
+		StateIo& operator=(const StateIo&) = delete;
 
 		const bool loading;
-		std::vector<uint8_t> data;
+		std::vector<uint8_t> data;      // saving: the stream; loading from a copy: the copy
 		size_t pos = 0;
+
+		// The bytes a load reads, all of them; saving, the stream so far.
+		size_t size() const { return loading ? inSize : data.size(); }
 
 		// Every byte of a T is its value: a float, or a type with no padding. A padded struct copied raw writes
 		// the host's uninitialized memory into the state: CdTrack (12 bytes, 7 of them its own) made two equal runs'
@@ -235,7 +242,7 @@ namespace saturn
 		// `bytesEach` at least: a cut or crafted state is refused before it allocates.
 		void fits(uint64_t n, size_t bytesEach = 1) const
 		{
-			if(n > (data.size() - pos) / bytesEach) throw StateError("the state names more elements than it holds");
+			if(n > (inSize - pos) / bytesEach) throw StateError("the state names more elements than it holds");
 		}
 
 		// The length the next walk is about to read, within [least, most], looked at without taking it.
@@ -243,8 +250,8 @@ namespace saturn
 		{
 			if(!loading) return;
 			uint64_t n = 0;
-			if(data.size() - pos < sizeof(n)) throw StateError("the state ends before its last section");
-			std::memcpy(&n, data.data() + pos, sizeof(n));
+			if(inSize - pos < sizeof(n)) throw StateError("the state ends before its last section");
+			std::memcpy(&n, in + pos, sizeof(n));
 			require(n >= least && n <= most, field);
 		}
 
@@ -264,12 +271,15 @@ namespace saturn
 				data.insert(data.end(), b, b + n);
 				return;
 			}
-			if(pos + n > data.size()) throw StateError("the state ends before its last section");
-			std::memcpy(p, data.data() + pos, n);
+			if(n > inSize - pos) throw StateError("the state ends before its last section");
+			std::memcpy(p, in + pos, n);
 			pos += n;
 		}
 
 		template<class T>
 		void rawVector(std::vector<T>& v) { if(!v.empty()) raw(v.data(), v.size() * sizeof(T)); }
+
+		const uint8_t* in = nullptr;    // loading: what is read
+		size_t inSize = 0;
 	};
 }
