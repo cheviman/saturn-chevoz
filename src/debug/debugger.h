@@ -9,9 +9,10 @@
  *                  #6: frame hashes and the step back, a frame or an instruction, from states kept every few frames.
  *                  #291: what load put in the machine, for an ELF's symbols to be checked against.
  *                  #265: back to the last write of an address.
- *    Version:      0.3.3
+ *                  #262: whether a stop holds the frame, for the video viewers (debug/video.h).
+ *    Version:      0.3.4
  *    Created:      04-12-2026
- *    Modified:     21-12-2026 (0.3.1: #291, the BIOS and the program loaded; 0.3.2: #265, runBackToWrite; 0.3.3: #303, a disc's
+ *    Modified:     21-12-2026 (0.3.4: #262, frameIsHeld; 0.3.1: #291, the BIOS and the program loaded; 0.3.2: #265, runBackToWrite; 0.3.3: #303, a disc's
  *                  1st-read program), 12-12-2026
  *    Author:       Sebastian Toyos
  */
@@ -106,6 +107,10 @@ namespace debug
 	// The frame composed from the chips as they stand, as the headless's --png composes it. Composing writes into the
 	// chips' output buffers, so the machine is saved and put back around it (saveState, loadState). Throws DebugError.
 	Screenshot screenshot();
+
+	// Whether a session's stop holds a frame where it stands (#164): the calls that compose a frame or redraw the VDP1's
+	// list refuse it (screenshot, frameHash, debug/video.h).
+	bool frameIsHeld();
 
 	// What a frame hash names (#6): the frame composed now, as --frame-hashes composes it, and the whole machine.
 	struct FrameHash

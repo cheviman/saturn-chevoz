@@ -3,7 +3,7 @@
  *    Description:  Ported from htmlsaturn (comments kept).
  *    Version:      0.1.16
  *    Created:      17-11-2026
- *    Modified:     21-12-2026 (#315: the V blank's erase stops at Table 4.5's dots; #161: the manual erase, of the display bank in the field after V-Blank-OUT takes it),
+ *    Modified:     21-12-2026 (0.1.16: #262, the walk's record for the video viewers; #315: the V blank's erase stops at Table 4.5's dots; #161: the manual erase, of the display bank in the field after V-Blank-OUT takes it),
  *                  18-12-2026 (#207: every part takes the time the console gives it)
  *    Author:       Sebastian Toyos
  */
@@ -244,6 +244,7 @@ void Vdp1::_fbWrite(std::vector<uint8_t>& buf, uint32_t i, uint16_t v)
 	const uint32_t o = i * 2;
 	buf[o] = (v >> 8) & 0xFF;
 	buf[o + 1] = v & 0xFF;
+	if(this->dotRecord && &buf == &this->bus->vdp1Fb) this->dotRecord->dots.push_back(i);   // #262: the viewers' redraw
 }
 
 // A color RAM entry as 8 bits a channel (0-255). The VDP2 reads palette sprites from the same color RAM as the
@@ -1109,6 +1110,7 @@ bool Vdp1::_drawCommands(double budget, int64_t until)
 		}
 		uint16_t ctrl = this->_r16(addr);
 		if(ctrl & 0x8000) break;                 // END bit: end of the list
+		const uint32_t tableAt = addr;   // #262: the table the viewers' record names
 		if(!(ctrl & 0x4000))                     // SKIP bit: if it is not set, it is drawn
 		{
 			uint32_t type = ctrl & 0x000F;
@@ -1158,6 +1160,7 @@ bool Vdp1::_drawCommands(double budget, int64_t until)
 					// The drawing FINISHED (badly): without CEF and without Draw End, but finished — if
 					// it stayed active, the next segment would resume it and walk it again.
 					// On the clock its COPR was set at its fetch, and drawEnded stays -1.
+					if(this->dotRecord) this->_recordTable(tableAt);
 					this->_activeDraw = false;
 					return true;
 			}
@@ -1178,6 +1181,7 @@ bool Vdp1::_drawCommands(double budget, int64_t until)
 				else addr = (addr + 0x20);
 				break;
 		}
+		if(this->dotRecord) this->_recordTable(tableAt);
 		// The table's fetch and what it drew (#157): the next fetch starts then.
 		if(timed) this->_advanceDraw(VDP1_TABLE_COST + this->_drawCost);
 	}
@@ -1208,6 +1212,14 @@ bool Vdp1::_drawCommands(double budget, int64_t until)
 	this->_activeDraw = false;
 	return true;
 }
+// #262: a table the walk fetched, with the dots it wrote since the one before and its time past the fetch.
+void Vdp1::_recordTable(uint32_t addr)
+{
+	this->dotRecord->tables.push_back(addr);
+	this->dotRecord->ends.push_back(this->dotRecord->dots.size());
+	this->dotRecord->costs.push_back(this->_drawCost);
+}
+
 // ==== chunk vdp1_03 ====
 uint32_t Vdp1::_commandCost(uint32_t type, const Command& cmd)
 {
@@ -1852,6 +1864,7 @@ void Vdp1::_putpixel8(const Command& cmd, uint32_t idx)
 	// with 8 bits a dot the lower 8 bits are written (Figure 6.17, p.99), of every opaque dot (#96)
 	if(!this->_pixOpaque) return;
 	this->bus->vdp1Fb[idx] = static_cast<uint8_t>(this->_pixel & 0xFF);
+	if(this->dotRecord) this->dotRecord->dots.push_back(idx);   // #262: the viewers' redraw
 }
 
 // Whether a line is longer than any between two vertices inside their range (VDP1_LINE_SPAN_MAX): it isn't

@@ -3,7 +3,7 @@
  *    Description:  The Saturn's VDP1: sprite and polygon processor. A line-for-line port of htmlsaturn's vdp1.js.
  *    Version:      0.1.16
  *    Created:      16-11-2026
- *    Modified:     21-12-2026 (#315: the V blank's erase stops at Table 4.5's dots; #161: the manual erase, of the display bank in the next field),
+ *    Modified:     21-12-2026 (0.1.16: #262, dotRecord, what a walk drew table by table; #315: the V blank's erase stops at Table 4.5's dots; #161: the manual erase, of the display bank in the next field),
  *                  18-12-2026 (#207: the time of every part, from the second disc the console timed)
  *    Author:       Sebastian Toyos
  */
@@ -198,6 +198,20 @@ public:
         bool shadowMsb;
         bool shadowNormal;
     };
+
+    // #262: what a walk of the list drew, table by table, for the debugging core's video viewers (debug/video.cpp),
+    // which redraw the list with it set and the machine put back after. Each table the walk fetches, in the walk's
+    // order (CALL and RETURN followed, SKIP tables too, the draw end left out): its address, the end of its dots in
+    // `dots` and its time past the fetch (_drawCost). `dots`: the frame buffer dots written (_fbWrite of the draw bank,
+    // _putpixel8), as indices of the bank's dots, in the order written. A dot the table read and left as it was (a
+    // shadow on a dot without its MSB) is not written. Null in a run: then nothing is kept and nothing changes.
+    struct DotRecord {
+        std::vector<uint32_t> tables;
+        std::vector<size_t> ends;
+        std::vector<int64_t> costs;
+        std::vector<uint32_t> dots;
+    };
+    DotRecord* dotRecord = nullptr;
 
     // --- Constructor / Destructor ---
     Vdp1(SystemBus* bus);
@@ -444,6 +458,8 @@ public:
     // (#146); INT64_MAX walks to the end and ends there, as a rig without the system clock does.
     bool _drawCommands(double budget = std::numeric_limits<double>::infinity(), int64_t until = INT64_MAX);
     uint32_t _commandCost(uint32_t type, const Command& cmd);
+    // #262: dotRecord's entry of the table at `addr`, which the walk has just drawn.
+    void _recordTable(uint32_t addr);
 
     // Command Handlers
     void _userClipping(const Command& cmd);

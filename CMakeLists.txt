@@ -1,8 +1,8 @@
 # Name:         CMakeLists.txt
 # Description:  The native debugging emulator: the core as a library, its tests, and the CD block's SH-1 board (#178).
-# Version:      0.8.19
+# Version:      0.8.20
 # Created:      16-11-2026
-# Modified:     21-12-2026 (0.8.19: #34, se_live.cpp and se_live_channel.cpp, and debug_se_live; 0.8.18: the headless's replay.cpp and test_replay, #261; 0.8.17: #299, cd_drive_disc; 0.8.16: #311, cd_read_file and CHEVOZ_ASAN; 0.8.15: #265, debug_write_back; 0.8.14: the headless's cpu_counts.cpp, #292 and #229; 0.8.13: test_sh2_counts, #229 and #292; 0.8.12: #241, scu_dsp_dma_program; 0.8.11: #240, scu_dsp_dma_zero_count; 0.8.10: #267, machine_slave_clock; 0.8.9: builds with no saturn-fullset beside it, its files copied in third_party/saturn-fullset
+# Modified:     21-12-2026 (0.8.20: #262, debug/video.cpp, debug_video and debug_video_samples; 0.8.19: #34, se_live.cpp and se_live_channel.cpp, and debug_se_live; 0.8.18: the headless's replay.cpp and test_replay, #261; 0.8.17: #299, cd_drive_disc; 0.8.16: #311, cd_read_file and CHEVOZ_ASAN; 0.8.15: #265, debug_write_back; 0.8.14: the headless's cpu_counts.cpp, #292 and #229; 0.8.13: test_sh2_counts, #229 and #292; 0.8.12: #241, scu_dsp_dma_program; 0.8.11: #240, scu_dsp_dma_zero_count; 0.8.10: #267, machine_slave_clock; 0.8.9: builds with no saturn-fullset beside it, its files copied in third_party/saturn-fullset
 #               and checked by fullset_copies; the stamp's paths from chevoz's root, #300),
 #               18-12-2026 (0.8.8: the patches go on copies in the build folder, the submodules stay clean, #294; 0.8.7: SDL's patch guards a lost device's uniform buffers, and Dear ImGui's patch, #293;
 #               0.8.6: SDL's patch applied at configure, cmake/patches.cmake, #293),
@@ -155,7 +155,7 @@ endif()
 add_library(chevoz_machine STATIC src/machine/machine.cpp src/machine/chd_disc.cpp src/machine/png.cpp
 	src/headless/disc_folder.cpp src/headless/audio_out.cpp src/debug/debugger.cpp src/debug/program.cpp
 	src/debug/proposal.cpp src/debug/symbols.cpp src/debug/gdb_stub.cpp src/debug/gdb_socket.cpp src/debug/se_live.cpp
-	src/debug/se_live_channel.cpp src/machine/json.cpp
+	src/debug/se_live_channel.cpp src/debug/video.cpp src/machine/json.cpp
 	src/vdp2_worker/vdp2_worker.cpp)
 find_package(Threads REQUIRED)
 target_link_libraries(chevoz_machine PUBLIC chevoz_core satdisc_iso Threads::Threads)
@@ -219,6 +219,13 @@ add_test(NAME debug_observe COMMAND test_debug_observe ${CMAKE_CURRENT_BINARY_DI
 add_executable(test_debug_peek tests/debug/peek.cpp)
 target_link_libraries(test_debug_peek PRIVATE chevoz_machine)
 add_test(NAME debug_peek COMMAND test_debug_peek ${CMAKE_CURRENT_BINARY_DIR}/debug-peek-test)
+
+# The video viewers (#262): a list and a VDP2 setup whose answers come from the manuals, each table's dots exactly its
+# command's, the cycle patterns as written (and A1/B1 ignored when not split, the control), and a run that called every
+# viewer at every frame equal to one that didn't.
+add_executable(test_debug_video tests/debug/video.cpp)
+target_link_libraries(test_debug_video PRIVATE chevoz_machine)
+add_test(NAME debug_video COMMAND test_debug_video ${CMAKE_CURRENT_BINARY_DIR}/debug-video-test)
 
 add_executable(test_debug_program tests/debug/program.cpp)
 target_link_libraries(test_debug_program PRIVATE chevoz_machine)
@@ -609,6 +616,15 @@ if(Python3_Interpreter_FOUND)
 	if(CHEVOZ_FULLSET_DIR)
 		add_test(NAME fullset_copies COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tools/fullset_copies.py
 			check ${CHEVOZ_FULLSET_DIR})
+	endif()
+	# The video viewers against the SDK samples' sources (#262): needs the saturn-fullset tree, its SDK build (the
+	# primitives and tiles samples and the primitives_<name> control discs) and a BIOS, none of which chevoz has.
+	set(CHEVOZ_SDK_BUILD_DIR "" CACHE PATH "saturn-fullset's SDK build, with samples/ and tests/game2d/, for video_samples (#262)")
+	set(CHEVOZ_TEST_BIOS "" CACHE FILEPATH "A Saturn BIOS for the tests that boot the SDK's discs (#262)")
+	if(CHEVOZ_FULLSET_DIR AND CHEVOZ_SDK_BUILD_DIR AND CHEVOZ_TEST_BIOS)
+		add_test(NAME debug_video_samples COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/debug/video_samples.py
+			$<TARGET_FILE:chevoz_headless> --fullset ${CHEVOZ_FULLSET_DIR} --sdk-build ${CHEVOZ_SDK_BUILD_DIR}
+			--bios ${CHEVOZ_TEST_BIOS} --work ${CMAKE_CURRENT_BINARY_DIR}/debug-video-samples-test)
 	endif()
 endif()
 

@@ -2,12 +2,13 @@
  *    Name:         mcp.cpp
  *    Description:  The MCP face of the debugging contract (#7): chevoz_headless --mcp speaks the Model Context
  *                  Protocol over stdio, its tools the calls of debug/debugger.h.
- *    Version:      0.3.5
+ *    Version:      0.3.6
  *    Created:      04-12-2026
  *    Modified:     12-12-2026 (0.2.0: #164, step what, write_register, breakpoints and watchpoints, input, save_state and
  *                  load_state; 0.3.0: #6, step_back, history and run's frame hashes; 0.3.1, 21-12-2026: #266, load_state reads its
  *                  file in one go; 0.3.2, 21-12-2026: #291, add_breakpoint by symbol or file:line, read_memory by symbol; 0.3.3,
- *                  21-12-2026: #265, run_back_to_write; 0.3.4, 21-12-2026: #303, an ELF given with a disc; 0.3.5, 21-12-2026: #295, load's cart ar)
+ *                  21-12-2026: #265, run_back_to_write; 0.3.4, 21-12-2026: #303, an ELF given with a disc; 0.3.5, 21-12-2026: #295, load's cart ar;
+ *                  0.3.6, 21-12-2026: #262, vdp1_list, vdp1_dots, vdp2_screens, vdp2_cycles and vram_map)
  *    Author:       Sebastian Toyos
  */
 #include "headless/mcp.h"
@@ -15,6 +16,7 @@
 #include "debug/debugger.h"
 #include "debug/proposal.h"
 #include "debug/symbols.h"
+#include "debug/video.h"
 #include "machine/json.h"
 
 #include <algorithm>
@@ -725,6 +727,270 @@ namespace
 			out.push_back({ address, static_cast<size_t>(length) });
 		}
 		return true;
+	}
+
+	// The video viewers (#262): debug/video.h's reads, each a JSON object. hex4 is a register's or a word's four digits.
+	std::string hex4(unsigned v)
+	{
+		char buf[8];
+		std::snprintf(buf, sizeof(buf), "%04X", v & 0xFFFFu);
+		return std::string(buf);
+	}
+
+	Json vdp1TableObject(const debug::Vdp1Table& t)
+	{
+		std::vector<Json> words;
+		for (uint16_t w : t.words)
+			words.push_back(saturn::jsonString(hex4(w)));
+		std::vector<Json> vertices;
+		for (size_t i = 0; i < t.x.size(); ++i)
+			vertices.push_back(saturn::jsonArray({ saturn::jsonNumber(static_cast<double>(t.x[i])),
+				saturn::jsonNumber(static_cast<double>(t.y[i])) }));
+		// A table with no dots has no box: null, not -1s.
+		Json box = saturn::jsonArray({ saturn::jsonNumber(static_cast<double>(t.left)),
+			saturn::jsonNumber(static_cast<double>(t.top)), saturn::jsonNumber(static_cast<double>(t.right)),
+			saturn::jsonNumber(static_cast<double>(t.bottom)) });
+		if (t.dots == 0)
+			box = Json();
+		return saturn::jsonObject({
+			{ "index", saturn::jsonNumber(static_cast<double>(t.index)) },
+			{ "address", saturn::jsonString(hexAddress(t.address)) },
+			{ "words", saturn::jsonArray(std::move(words)) },
+			{ "skip", saturn::jsonBool(t.skip) },
+			{ "jump", saturn::jsonString(t.jump) },
+			{ "command", saturn::jsonString(t.command) },
+			{ "zoomPoint", saturn::jsonNumber(static_cast<double>(t.zoomPoint)) },
+			{ "direction", saturn::jsonNumber(static_cast<double>(t.direction)) },
+			{ "link", saturn::jsonString(hexAddress(t.link)) },
+			{ "msbOn", saturn::jsonBool(t.msbOn) },
+			{ "highSpeedShrink", saturn::jsonBool(t.highSpeedShrink) },
+			{ "preClippingOff", saturn::jsonBool(t.preClippingOff) },
+			{ "mesh", saturn::jsonBool(t.mesh) },
+			{ "endCodeOff", saturn::jsonBool(t.endCodeOff) },
+			{ "transparentOff", saturn::jsonBool(t.transparentOff) },
+			{ "userClipping", saturn::jsonNumber(static_cast<double>(t.userClipping)) },
+			{ "colorMode", saturn::jsonNumber(static_cast<double>(t.colorMode)) },
+			{ "colorCalculation", saturn::jsonNumber(static_cast<double>(t.colorCalculation)) },
+			{ "color", saturn::jsonString(hex4(t.color)) },
+			{ "character", saturn::jsonString(hexAddress(t.character)) },
+			{ "characterWidth", saturn::jsonNumber(static_cast<double>(t.characterWidth)) },
+			{ "characterHeight", saturn::jsonNumber(static_cast<double>(t.characterHeight)) },
+			{ "vertices", saturn::jsonArray(std::move(vertices)) },
+			{ "gouraud", saturn::jsonString(hexAddress(t.gouraud)) },
+			{ "cycles", saturn::jsonNumber(t.cycles) },
+			{ "start", saturn::jsonNumber(t.start) },
+			{ "dots", saturn::jsonNumber(static_cast<double>(t.dots)) },
+			{ "box", box }
+		});
+	}
+
+	Json toolVdp1List()
+	{
+		auto list = debug::vdp1List();
+		std::vector<Json> tables;
+		for (const debug::Vdp1Table& t : list.tables)
+			tables.push_back(vdp1TableObject(t));
+		return toolOk(saturn::writeJson(saturn::jsonObject({
+			{ "tables", saturn::jsonArray(std::move(tables)) },
+			{ "ended", saturn::jsonString(list.ended) },
+			{ "end", saturn::jsonString(hexAddress(list.end)) },
+			{ "cycles", saturn::jsonNumber(list.cycles) },
+			{ "bankWidth", saturn::jsonNumber(static_cast<double>(list.bankWidth)) },
+			{ "bankHeight", saturn::jsonNumber(static_cast<double>(list.bankHeight)) },
+			{ "bits", saturn::jsonNumber(static_cast<double>(list.bits)) },
+			{ "doubleInterlace", saturn::jsonBool(list.doubleInterlace) }
+		})));
+	}
+
+	Json toolVdp1Dots(const Json& args)
+	{
+		const Json* arg = saturn::jsonMember(args, "index");
+		if (!arg)
+			return toolError("vdp1_dots: index is required");
+		int64_t index = 0;
+		std::string err;
+		if (!parseInt(*arg, "index", index, err))
+			return toolError("vdp1_dots: " + err);
+
+		std::vector<std::vector<uint32_t>> dots;
+		auto list = debug::vdp1List(&dots);
+		if (index < 0 || static_cast<size_t>(index) >= list.tables.size())
+			return toolError("vdp1_dots: index " + std::to_string(index) + " is past the " +
+				std::to_string(list.tables.size()) + " tables of the list");
+
+		// A dot is a bank index (y * bankWidth + x); the table writes its dots in the order it draws them, a dot again
+		// where its lines cross, so sort and drop the repeats before the runs, which are then stretches of consecutive x
+		// on one row.
+		const size_t bankWidth = static_cast<size_t>(list.bankWidth);
+		const std::vector<uint32_t>& table = dots[static_cast<size_t>(index)];
+		std::vector<uint32_t> seen;
+		const size_t written = table.size();
+		if (bankWidth > 0)
+		{
+			seen = table;
+			std::sort(seen.begin(), seen.end());
+			seen.erase(std::unique(seen.begin(), seen.end()), seen.end());
+		}
+		std::vector<Json> runs;
+		if (!seen.empty() && bankWidth > 0)
+		{
+			size_t i = 0;
+			while (i < seen.size())
+			{
+				const uint32_t y = seen[i] / static_cast<uint32_t>(bankWidth);
+				const uint32_t x0 = seen[i] % static_cast<uint32_t>(bankWidth);
+				size_t j = i;
+				while (j + 1 < seen.size() && seen[j + 1] == seen[j] + 1 && seen[j + 1] % bankWidth != 0)
+					++j;
+				runs.push_back(saturn::jsonArray({ saturn::jsonNumber(static_cast<double>(y)),
+					saturn::jsonNumber(static_cast<double>(x0)),
+					saturn::jsonNumber(static_cast<double>(seen[j] % static_cast<uint32_t>(bankWidth))) }));
+				i = j + 1;
+			}
+		}
+
+		int shotWidth = 0, shotHeight = 0;
+		auto png = debug::vdp1Highlight(static_cast<int>(index), shotWidth, shotHeight);
+		Json info = saturn::jsonObject({
+			{ "index", saturn::jsonNumber(static_cast<double>(index)) },
+			{ "table", vdp1TableObject(list.tables[static_cast<size_t>(index)]) },
+			{ "dots", saturn::jsonNumber(static_cast<double>(seen.size())) },
+			{ "written", saturn::jsonNumber(static_cast<double>(written)) },
+			{ "runs", saturn::jsonArray(std::move(runs)) },
+			{ "width", saturn::jsonNumber(static_cast<double>(shotWidth)) },
+			{ "height", saturn::jsonNumber(static_cast<double>(shotHeight)) }
+		});
+		Json image = saturn::jsonObject({
+			{ "type", saturn::jsonString("image") },
+			{ "data", saturn::jsonString(base64Encode(png)) },
+			{ "mimeType", saturn::jsonString("image/png") }
+		});
+		Json text = saturn::jsonObject({
+			{ "type", saturn::jsonString("text") },
+			{ "text", saturn::jsonString(saturn::writeJson(info)) }
+		});
+		return saturn::jsonObject({
+			{ "content", saturn::jsonArray({ image, text }) },
+			{ "isError", saturn::jsonBool(false) }
+		});
+	}
+
+	Json toolVdp2Screens()
+	{
+		auto state = debug::vdp2State();
+		std::vector<Json> screens;
+		for (const debug::Vdp2Screen& s : state.screens)
+		{
+			std::vector<Json> addresses;
+			for (uint32_t a : s.planeAddresses)
+				addresses.push_back(saturn::jsonString(hexAddress(a)));
+			screens.push_back(saturn::jsonObject({
+				{ "name", saturn::jsonString(s.name) },
+				{ "drawn", saturn::jsonBool(s.drawn) },
+				{ "bitmap", saturn::jsonBool(s.bitmap) },
+				{ "cellDots", saturn::jsonNumber(static_cast<double>(s.cellDots)) },
+				{ "colors", saturn::jsonNumber(static_cast<double>(s.colors)) },
+				{ "nameWords", saturn::jsonNumber(static_cast<double>(s.nameWords)) },
+				{ "planeWidth", saturn::jsonNumber(static_cast<double>(s.planeWidth)) },
+				{ "planeHeight", saturn::jsonNumber(static_cast<double>(s.planeHeight)) },
+				{ "planes", saturn::jsonNumber(static_cast<double>(s.planes)) },
+				{ "planeAddresses", saturn::jsonArray(std::move(addresses)) },
+				{ "planeBytes", saturn::jsonString(hexAddress(s.planeBytes)) },
+				{ "bitmapWidth", saturn::jsonNumber(static_cast<double>(s.bitmapWidth)) },
+				{ "bitmapHeight", saturn::jsonNumber(static_cast<double>(s.bitmapHeight)) },
+				{ "bitmapAddress", saturn::jsonString(hexAddress(s.bitmapAddress)) },
+				{ "scrollX", saturn::jsonNumber(s.scrollX) },
+				{ "scrollY", saturn::jsonNumber(s.scrollY) },
+				{ "zoomX", saturn::jsonNumber(s.zoomX) },
+				{ "zoomY", saturn::jsonNumber(s.zoomY) },
+				{ "priority", saturn::jsonNumber(static_cast<double>(s.priority)) },
+				{ "colorCalculation", saturn::jsonBool(s.colorCalculation) },
+				{ "ratio", saturn::jsonNumber(static_cast<double>(s.ratio)) },
+				{ "colorRamOffset", saturn::jsonNumber(static_cast<double>(s.colorRamOffset)) },
+				{ "transparentCode", saturn::jsonBool(s.transparentCode) },
+				{ "lineScroll", saturn::jsonBool(s.lineScroll) },
+				{ "verticalCellScroll", saturn::jsonBool(s.verticalCellScroll) },
+				{ "lineColor", saturn::jsonBool(s.lineColor) },
+				{ "shadow", saturn::jsonBool(s.shadow) },
+				{ "mosaicX", saturn::jsonNumber(static_cast<double>(s.mosaicX)) },
+				{ "mosaicY", saturn::jsonNumber(static_cast<double>(s.mosaicY)) },
+				{ "colorOffset", saturn::jsonArray({ saturn::jsonNumber(static_cast<double>(s.colorOffset[0])),
+					saturn::jsonNumber(static_cast<double>(s.colorOffset[1])),
+					saturn::jsonNumber(static_cast<double>(s.colorOffset[2])) }) }
+			}));
+		}
+		return toolOk(saturn::writeJson(saturn::jsonObject({
+			{ "displayOff", saturn::jsonBool(state.displayOff) },
+			{ "back", saturn::jsonArray({ saturn::jsonNumber(static_cast<double>(state.back[0])),
+				saturn::jsonNumber(static_cast<double>(state.back[1])),
+				saturn::jsonNumber(static_cast<double>(state.back[2])) }) },
+			{ "screens", saturn::jsonArray(std::move(screens)) }
+		})));
+	}
+
+	Json toolVdp2Cycles()
+	{
+		const debug::Vdp2Cycles& c = debug::vdp2State().cycles;
+		static const char* names[8] = { "CYCA0L", "CYCA0U", "CYCA1L", "CYCA1U", "CYCB0L", "CYCB0U", "CYCB1L", "CYCB1U" };
+		static const char* banks[4] = { "a0", "a1", "b0", "b1" };
+		const int timings = c.timings;
+
+		std::vector<std::pair<std::string, Json>> registerMembers;
+		for (int i = 0; i < 8; ++i)
+			registerMembers.push_back({ names[i], saturn::jsonString(hex4(c.registers[i])) });
+
+		std::vector<Json> bankObjects;
+		for (int b = 0; b < 4; ++b)
+		{
+			std::vector<Json> slots;
+			for (int k = 0; k < timings; ++k)
+				slots.push_back(saturn::jsonObject({
+					{ "timing", saturn::jsonNumber(static_cast<double>(k)) },
+					{ "value", saturn::jsonNumber(static_cast<double>(c.value[b][k])) },
+					{ "obeyed", saturn::jsonNumber(static_cast<double>(c.obeyed[b][k])) },
+					{ "name", saturn::jsonString(debug::cycleName(c.obeyed[b][k])) }
+				}));
+			bankObjects.push_back(saturn::jsonObject({
+				{ "bank", saturn::jsonString(banks[b]) },
+				{ "slots", saturn::jsonArray(std::move(slots)) }
+			}));
+		}
+
+		std::vector<Json> faults;
+		for (const std::string& f : c.faults)
+			faults.push_back(saturn::jsonString(f));
+
+		return toolOk(saturn::writeJson(saturn::jsonObject({
+			{ "ramctl", saturn::jsonString(hex4(c.ramctl)) },
+			{ "splitA", saturn::jsonBool(c.splitA) },
+			{ "splitB", saturn::jsonBool(c.splitB) },
+			{ "timings", saturn::jsonNumber(static_cast<double>(timings)) },
+			{ "registers", saturn::jsonObject(std::move(registerMembers)) },
+			{ "banks", saturn::jsonArray(std::move(bankObjects)) },
+			{ "faults", saturn::jsonArray(std::move(faults)) }
+		})));
+	}
+
+	Json toolVramMap(const Json& args)
+	{
+		const Json* arg = saturn::jsonMember(args, "memory");
+		if (!arg || arg->type != Json::STRING)
+			return toolError("vram_map: memory is required: vdp1-vram, vdp2-vram or cram");
+		const std::string memory = arg->s;
+
+		auto regions = debug::vramMap(memory);
+		std::vector<Json> out;
+		for (const debug::VramRegion& r : regions)
+			out.push_back(saturn::jsonObject({
+				{ "start", saturn::jsonString(hexAddress(r.start)) },
+				{ "end", saturn::jsonString(hexAddress(r.end)) },
+				{ "bytes", saturn::jsonNumber(static_cast<double>(r.end - r.start)) },
+				{ "what", saturn::jsonString(r.what) }
+			}));
+		return toolOk(saturn::writeJson(saturn::jsonObject({
+			{ "memory", saturn::jsonString(memory) },
+			{ "regions", saturn::jsonArray(std::move(out)) }
+		})));
 	}
 
 	Json toolPropose(const Json& args, const debug::Session& session, const McpOptions& options)
@@ -1467,6 +1733,8 @@ namespace
 		Json fileSchema = schema({ { "file", "string" } }, { "file" });
 		Json historySchema = schema({ { "interval", "integer" }, { "keep", "integer" } }, {});
 		Json writeBackSchema = schema({ { "address", "string" }, { "length", "integer" } }, { "address" });
+		Json vdp1DotsSchema = schema({ { "index", "integer" } }, { "index" });
+		Json vramSchema = schema({ { "memory", "string" } }, { "memory" });
 
 		Json tools = saturn::jsonArray();
 		auto addTool = [&](const char* name, const char* desc, const Json& schema)
@@ -1499,6 +1767,11 @@ namespace
 		addTool("save_state", "Save the whole machine into a new file, which must end in .state and not exist yet (the window's save state). Only between two frames: inside one held by a stop, step a frame first.", fileSchema);
 		addTool("load_state", "Load a save state saved with this build, disc and BIOS. A frame held by a stop is run to its end first.", fileSchema);
 		addTool("screenshot", "The frame as the console would output it now, as a PNG image. file: also write the PNG to this path, which must end in .png and not exist yet.", shotSchema);
+		addTool("vdp1_list", "VDP1's command list as the next draw walks it from VRAM 0, each table decoded (ST-013-R3 6): its 16 words, skip, jump (next, assign, call, return), command, the CMDPMOD fields, CMDCOLR, the character's address and size, the vertices as the command reads them, the Gouraud table, its VDP1 cycles and when it starts, and the frame buffer dots it writes and their box. ended: end (the draw end table, at end), invalid or limit (4000 tables, a loop). The list is drawn again into a copy: the machine is left as it was.", emptySchema);
+		addTool("vdp1_dots", "The dots one table of vdp1_list writes (index: its place in the list), as runs [y, x0, x1] of the drawn bank, and the frame as screenshot composes it with them in magenta and the rest dimmed, as a PNG. dots counts each dot once; written counts the writes, a dot again where the table's lines cross. The machine is left as it was.", vdp1DotsSchema);
+		addTool("vdp2_screens", "VDP2's screens as its registers set them now (ST-058-R2), the renderer's own decode: per screen, drawn (false when BGON enables it but the cycle pattern or the VRAM leaves it out), bitmap or cells, cell size, colours, pattern name words, plane size, the plane addresses and bytes, scroll, zoom, priority, colour calculation and ratio, colour RAM offset, transparency, line and vertical cell scroll, line colour, shadow, mosaic and colour offset; the back screen's colour. The machine is left as it was.", emptySchema);
+		addTool("vdp2_cycles", "VDP2's VRAM cycle pattern (CYCA0L-CYCB1U, ST-058-R2 3.6): the registers, RAMCTL's split of each bank, the timings a line has (8, or 4 in high resolution), and per bank and timing the value written and the access the VDP2 obeys (a bank not split takes A0's and B0's pattern; a bank a rotation screen takes reads for it), with its name; faults: each read a screen needs and doesn't get, and why. The machine is left as it was.", emptySchema);
+		addTool("vram_map", "What occupies a video memory now, as the chips will read it: memory: vdp1-vram (command tables, Gouraud and lookup tables, characters), vdp2-vram (pattern names, characters, bitmaps, the back screen and line colour tables) or cram (the palettes the screens use). Regions start, end (past the last byte), bytes and what. Not yet: who wrote each region last, sound RAM, the line and cell scroll, rotation and coefficient tables, sprites' colours.", vramSchema);
 		addTool("propose_issue", "Something is missing or fails (a function, a tool, an emulator feature): write it as an issue instead of working around it. title and milestone (one line each; milestones: Emulator, SDK, ...), needed: what was needed, where: where it came up (file, port, sample), done_when: how to tell it is done. The emulator's evidence goes with it: both SH-2s' registers and last PCs, a screenshot, and the memory ranges of dump. Written to a new folder (body.md and the files); file: true also files it with GitHub's CLI, when the server was started for it. cpu: whose own areas a dump reads.", proposeSchema);
 
 		return saturn::jsonObject({ { "tools", tools } });
@@ -1634,6 +1907,16 @@ namespace
 					return rpcResult(id, toolHistory(session, toolArgs));
 				if (pName->s == "run_back_to_write")
 					return rpcResult(id, toolRunBackToWrite(session, toolArgs));
+				if (pName->s == "vdp1_list")
+					return rpcResult(id, toolVdp1List());
+				if (pName->s == "vdp1_dots")
+					return rpcResult(id, toolVdp1Dots(toolArgs));
+				if (pName->s == "vdp2_screens")
+					return rpcResult(id, toolVdp2Screens());
+				if (pName->s == "vdp2_cycles")
+					return rpcResult(id, toolVdp2Cycles());
+				if (pName->s == "vram_map")
+					return rpcResult(id, toolVramMap(toolArgs));
 				if (pName->s == "propose_issue")
 					return rpcResult(id, toolPropose(toolArgs, session, options));
 				return rpcError(id, kInvalidParams, "unknown tool: " + pName->s);
