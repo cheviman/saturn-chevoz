@@ -13,9 +13,11 @@
  *                  watchpoints are set that never hit, a state is saved, and the run ends in the plain run's state, byte
  *                  for byte. Then each call's control: breakpoints and watchpoints where the program runs and stores,
  *                  registers written, input set, a state loaded. --control: a register written is found in the state.
- *    Version:      0.2.0
+ *                  #262: the video viewers are refused inside a held frame and called between two, and the run still
+ *                  ends in the plain run's state.
+ *    Version:      0.2.1
  *    Created:      04-12-2026
- *    Modified:     12-12-2026
+ *    Modified:     21-12-2026
  *    Author:       Sebastian Toyos
 """
 
@@ -40,7 +42,7 @@ WRAM_LOW, WRAM_HIGH, WRAM_BYTES = 0x00200000, 0x06000000, 0x100000
 DUMPED = [("vdp1-vram.bin", 0x05C00000), ("vdp2-vram.bin", 0x05E00000), ("cram.bin", 0x05F00000),
 	("sound-ram.bin", 0x05A00000), ("vdp2-regs.bin", 0x05F80000), ("backup.bin", 0x00180000)]
 TOOLS = {"load", "status", "run", "step", "resume", "pause", "memory_map", "read_memory", "write_memory",
-	"registers", "screenshot", "propose_issue"}
+	"registers", "screenshot", "propose_issue", "vdp1_list", "vdp1_dots", "vdp2_screens", "vdp2_cycles", "vram_map"}
 # The stand-in for gh: "<python> issue create ..." runs this script, which records what it was given.
 FAKE_GH = """import json, sys
 args = sys.argv[1:]
@@ -535,9 +537,21 @@ def check_debugging(headless, work, bios, disc, frames, synthetic, control):
 			os.remove(shot)
 		client.tool("screenshot", {"file": shot}, fails=True)
 		check(not os.path.exists(held) and not os.path.exists(shot), "inside a frame a stop holds, a state and a screenshot are refused")
+		client.tool("vdp1_list", fails=True)
 		state = client.data("run", {"frames": 1})
 		check(state["stop"]["kind"] == "frames" and not state["in_frame"] and state["frame"] == half + 1,
 			"run 1 ends the held frame", json.dumps(state))
+		# #262: every viewer, which redraws and decodes, between two frames; the end state below says they left it so.
+		tables = client.data("vdp1_list")["tables"]
+		if tables:
+			client.tool("vdp1_dots", {"index": 0})
+		client.tool("vdp1_dots", {"index": len(tables)}, fails=True)
+		client.data("vdp2_screens")
+		cycles = client.data("vdp2_cycles")
+		check(len(cycles["banks"]) == 4 and cycles["timings"] in (4, 8), "vdp2_cycles: four banks", json.dumps(cycles)[:200])
+		for memory in ("vdp1-vram", "vdp2-vram", "cram"):
+			client.data("vram_map", {"memory": memory})
+		client.tool("vram_map", {"memory": "sound-ram"}, fails=True)
 		middle = os.path.join(work, "middle.state")
 		saved(client, middle)
 		client.data("run", {"frames": frames - half - 1})
