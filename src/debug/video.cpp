@@ -1,9 +1,9 @@
 /**
  *    Name:         video.cpp
  *    Description:  The debugging core's video viewers of debug/video.h (#262) over the machine of machine/machine.h.
- *    Version:      0.1.0
+ *    Version:      0.1.1
  *    Created:      21-12-2026
- *    Modified:     21-12-2026
+ *    Modified:     21-12-2026 (0.1.1: NxCHCN's reserved codes map nothing)
  *    Author:       Sebastian Toyos
  */
 #include "debug/video.h"
@@ -260,6 +260,9 @@ namespace debug
 		// A character pattern's bits a dot by NxCHCN (p. 60), and the colours they name.
 		const int COLORS[5] = { 16, 256, 2048, 32768, 16770000 };
 		const int DOT_BITS[5] = { 4, 8, 16, 16, 32 };
+		// NxCHCN's codes 5-7 are reserved (p. 60): a register a program set to one maps nothing rather than reading
+		// past the table.
+		int dotBits(int colornumber) { return colornumber >= 0 && colornumber < 5 ? DOT_BITS[colornumber] : 0; }
 		constexpr int CELL_DOTS = 8;
 		// A page: 64 x 64 cells of 8 x 8 dots, or 32 x 32 of 16 x 16 (p. 63); a plane's bytes are its pages' names.
 		constexpr uint32_t PAGE_BYTES_1WORD_8 = 0x2000, PAGE_BYTES_1WORD_16 = 0x800;
@@ -428,7 +431,7 @@ namespace debug
 			std::sort(planes.begin(), planes.end());
 			planes.erase(std::unique(planes.begin(), planes.end()), planes.end());
 			const uint32_t nameBytes = static_cast<uint32_t>(l.patterndatasize) * 2;
-			const uint32_t cellBytes = static_cast<uint32_t>(CELL_DOTS * CELL_DOTS * DOT_BITS[l.colornumber] / 8 * l.patternwh * l.patternwh);
+			const uint32_t cellBytes = static_cast<uint32_t>(CELL_DOTS * CELL_DOTS * dotBits(l.colornumber) / 8 * l.patternwh * l.patternwh);
 			// A palette's colour RAM entries: 16 or 256 colours; 2048 take the whole of it from the offset; RGB none.
 			const int paletteEntries = l.colornumber == 0 ? 16 : l.colornumber == 1 ? 256 : l.colornumber == 2 ? 2048 : 0;
 			const uint32_t entryBytes = l.colorMode == 2 ? 4 : 2;
@@ -443,7 +446,7 @@ namespace debug
 					const int t2 = nameBytes == 4 ? word(bus.vdp2Vram, at + 2, VDP2_VRAM_BYTES) : 0;
 					const Vdp2::PatternName name = chip.patternName(l, nameBytes == 4, t1, t2);
 					const uint32_t c = name.character % VDP2_VRAM_BYTES;
-					characters.push_back({ c, std::min(c + cellBytes, VDP2_VRAM_BYTES) });
+					if(cellBytes) characters.push_back({ c, std::min(c + cellBytes, VDP2_VRAM_BYTES) });
 					if(paletteEntries)
 					{
 						const uint32_t p = (static_cast<uint32_t>(l.offsetCram + name.palette) * entryBytes) % CRAM_BYTES;
@@ -466,7 +469,7 @@ namespace debug
 			{
 				if(l->bitmap)
 				{
-					if(vram) add(*vram, l->charBase, static_cast<uint32_t>(l->cellw * l->cellh * DOT_BITS[l->colornumber] / 8),
+					if(vram) add(*vram, l->charBase, static_cast<uint32_t>(l->cellw * l->cellh * dotBits(l->colornumber) / 8),
 						VDP2_VRAM_BYTES, l->name + " bitmap");
 					const int entries = l->colornumber == 0 ? 16 : l->colornumber == 1 ? 256 : l->colornumber == 2 ? 2048 : 0;
 					const uint32_t entryBytes = l->colorMode == 2 ? 4 : 2;
