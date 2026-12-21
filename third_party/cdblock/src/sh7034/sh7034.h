@@ -114,8 +114,9 @@ class Sh7034
     // and the row's one (sections 8.2.5 and 8.5). In burst operation an access in the row of the
     // last one is a column cycle alone. As ordinary memory the cycle takes one or two states.
     // Without burst operation and in RAS up mode the precharge is charged each time, unconfirmed.
-    // A single address DMA cycle (single) takes WCR2's states in place of WCR1's, and a write at
-    // short pitch in burst operation a silent cycle more (Tables 8.5 and 8.6, p. 154).
+    // A single address DMA cycle (single) takes WCR2's states in place of WCR1's (Tables 8.5 and
+    // 8.6). At short pitch in burst operation a write takes a silent cycle more: a single address
+    // one each time, any other after an access in its row (p. 154).
     unsigned area1_states(uint32_t address, bool write, bool single = false);
     // A bus cycle outside area 1. In RAS up mode it closes the DRAM's row, in RAS down mode the
     // row stays open (section 8.5.5).
@@ -125,6 +126,15 @@ class Sh7034
             row_open = false;
     }
 
+    // The states from a DREQ to its unit's bus cycle. The manual gives two at the earliest
+    // (section 9.3.5, p. 208); srg320's captures of a console's CD block show DACK0 10 to 12
+    // samples at 40 MHz after DREQ0 falls, 5 to 6 states at 20 MHz, and SDACK1 13 after SDREQ1.
+    // The console wins: its least, 5, with the rest of the spread taken as the CPU's bus cycle
+    // under way, which the unit waits for (cpu_bus_until). //? Where DACK falls in the unit's
+    // cycle (taken as its first state), and how the 5 split into DREQ's sampling and the bus's
+    // arbitration. The board's DREQ0 words take it; DREQ1's units still move at the request
+    // (cheviman/saturn-chevoz#308).
+    static constexpr unsigned dreq_states = 5;
     // DMAC (section 9). One transfer unit on channel 0 or 1 at its DREQ input. In single address
     // mode from the device, word is the device's data. To the device, the unit's data is returned
     // in word. False when the channel is not enabled for an external request.

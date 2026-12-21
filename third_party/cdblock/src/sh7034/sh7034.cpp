@@ -203,9 +203,10 @@ unsigned Sh7034::area1_states(uint32_t address, bool write, bool single)
     const bool same = (control & dcr::BE) && row_open && !((row_address ^ address) >> shift);
     row_open = true;
     row_address = address;
-    // At short pitch in burst operation a single address DMA write has a silent cycle each time
-    // (p. 154). Not counted, unconfirmed: a silent cycle of a write after an access in its row.
-    const unsigned silent = single && write && !slow && (control & dcr::BE) ? 1 : 0;
+    // At short pitch in burst operation a write takes a silent cycle more: a single address DMA's
+    // each time, and the CPU's and a dual address DMA's after a read or a write in its row
+    // (p. 154, Figures 8.24 and 8.25).
+    const unsigned silent = write && !slow && (control & dcr::BE) && (single || same) ? 1 : 0;
     return silent + (same ? column : (control & dcr::TPC ? 2u : 1u) + 1 + column);
 }
 
