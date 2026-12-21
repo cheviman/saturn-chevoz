@@ -2,9 +2,10 @@
  *    Name:         sh2.cpp
  *    Description:  The SH-2, ported line for line from htmlsaturn's sh2.js (comments kept). Its instructions'
  *                  code is in sh2-ops.h, one handler each, which execute() dispatches to (cheviman/saturn-recomp#4).
- *    Version:      0.2.20
+ *    Version:      0.2.21
  *    Created:      16-11-2026
- *    Modified:     16-12-2026 (0.2.19: #164, accessHook; 0.2.20: #280, interruptWaiting)
+ *    Modified:     21-12-2026 (0.2.21: #229 and #292, counters); 16-12-2026 (0.2.19: #164, accessHook; 0.2.20: #280,
+ *                  interruptWaiting)
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2-ops.h"
@@ -1386,6 +1387,7 @@ uint16_t Sh2::readInstr(uint32_t addr)
 		? (this->cacheOwedHistory >> (CACHE_OWED_BITS * (CACHE_CONTENTION_DISTANCE - 1))) & CACHE_OWED_MASK : 0;
 	if(!this->cacheOn || (addr >> 29) != 0)
 	{
+		if(Sh2Counters* k = counters[this->slave]) k->fetchesUncached++;   // #292
 		// A fetch that reaches the bus costs this CPU the bus's time (#23): the cacheable partition with the cache
 		// off, or the cache-through one.
 		if((addr >> 29) <= 1) this->_busFetchAdd(addr, false);
@@ -1428,6 +1430,7 @@ uint16_t Sh2::readInstr(uint32_t addr)
 	int32_t way = this->_cacheFind(addr);
 	if(way < 0)
 	{
+		if(Sh2Counters* k = counters[this->slave]) k->fetchMissed(addr);   // #292, #229: at the address fetched
 		// ID: a miss reads the instruction and replaces nothing (CCR, p. 215; 8.4.5, p. 222).
 		if(this->cacheCcr & CCR_ID)
 		{
@@ -1927,6 +1930,7 @@ void Sh2::busSegmentEnd()
 // (_addressError) and the access goes on. Writes to the synchronous DRAM mode space never err (note 1).
 //ok, 22-11-2026 (#16)
 void (*Sh2::accessHook)(Sh2& c, uint32_t addr, uint32_t size, bool write, uint32_t value) = nullptr;
+Sh2Counters* Sh2::counters[2] = { nullptr, nullptr };
 
 uint8_t Sh2::readByte(uint32_t addr)  { if(accessHook) accessHook(*this, addr, 1, false, 0); if(this->aeNext) this->_aeNextAccess(); if(this->ubc.data) return static_cast<uint8_t>(this->_ubcRead(addr, 1)); if(accessErrs(addr, 1)) this->_addressError(addr, 1, "byte read", this->_aeLate(addr, 1, false)); if(this->isInternalReg(addr)){ if(this->_isInternalCounter(addr)) this->readInternalReg = true; return this->readInternal(addr, 1) & 0xFF; }   return static_cast<uint8_t>(this->_memRead(addr, 1)); }
 uint16_t Sh2::readWord(uint32_t addr)  { if(accessHook) accessHook(*this, addr, 2, false, 0); if(this->aeNext) this->_aeNextAccess(); if(this->ubc.data) return static_cast<uint16_t>(this->_ubcRead(addr, 2)); if(accessErrs(addr, 2)) this->_addressError(addr, 2, "word read", this->_aeLate(addr, 2, false)); if(this->isInternalReg(addr)){ if(this->_isInternalCounter(addr)) this->readInternalReg = true; return this->readInternal(addr, 2) & 0xFFFF; } return static_cast<uint16_t>(this->_memRead(addr, 2)); }
@@ -3117,20 +3121,26 @@ SH2_STEP_INLINE int32_t Sh2::_stepBegin(StepFrame& frame)
 		// the current exception handler finishes (4.8.3, p. 77).
 		this->_takeAddressErrors();
 	}
+	// The counters (#229, #292): the exception handling taken at this boundary goes to the address it landed on.
+	Sh2Counters* const k = counters[this->slave];
+	if(k && this->cycles != frame.cyclesStart) k->exception(this->pc, static_cast<uint64_t>(this->cycles - frame.cyclesStart));
 
 	if(this->halted)
+	{
+		if(k) k->idled(this->pc, static_cast<uint64_t>(this->cycles - frame.cyclesStart));
 		return 0;
+	}
 	// A sleeping CPU spends the cycle the FRT and the WDT just ran: its clock stays alive during SLEEP (peripheral
 	// modules keep operating while the CPU sleeps), and `cycles` is that clock. Returning without the cycle left
 	// the counter one behind the timers at every step a sleeping CPU took, i.e. at every FRT event a dry jump
 	// (runDry) stops on: -17 cycles over 80 fields of field_length 0.3.0 in 320 mode (#84). The same as an idle
 	// CPU below. //ok, 28-11-2026 (#84)
-	if(this->sleeping){ this->cycles++; return 1; }
+	if(this->sleeping){ this->cycles++; if(k) k->idled(this->pc, static_cast<uint64_t>(this->cycles - frame.cyclesStart)); return 1; }
 
 	// Idle skip: in a spin loop confirmed idle, spinning is a no-op (same state, no
 	// writes). The timers and IRQs already ran above, so the CPU spends the cycle
 	// without executing the loop. this.idle is cleared every chunk (stepsBlock) and when serving an IRQ.
-	if(this->idle){ this->cycles++; return 1; }
+	if(this->idle){ this->cycles++; if(k) k->idled(this->pc, static_cast<uint64_t>(this->cycles - frame.cyclesStart)); return 1; }
 
 	// The PC is recorded BEFORE the fetch: that way the second to last in the history is the
 	// instruction that jumped into nothing, and the last one the first opcode of zeros.
@@ -3163,6 +3173,8 @@ SH2_STEP_INLINE int32_t Sh2::_stepBegin(StepFrame& frame)
 			this->_wdtRun(cost - 1);
 			this->_rtcRun(cost - 1);
 		}
+		// The fetch's address error is exception handling, at the handler it lands on; the step runs no instruction.
+		if(k){ k->exception(this->pc, cost - k->stepGiven); k->idled(pcBefore, cost); }
 		return 1;
 	}
 	return -1;
@@ -3202,6 +3214,9 @@ SH2_STEP_INLINE void Sh2::_stepEnd(const StepFrame& frame, uint16_t op)
 	this->_frtRun(cost - 1);
 	this->_wdtRun(cost - 1);
 	this->_rtcRun(cost - 1);
+	// The counters (#229, #292): the step's cycles, less what its exception or its slot already took, are the
+	// instruction's.
+	if(Sh2Counters* k = counters[this->slave]) k->ran(frame.pcBefore, cost);
 
 	// Idle loop detection: if it was a short branch BACKWARD (delta <= 16 bytes, a
 	// loop of <= 8 instructions) and the complete architectural state was IDENTICAL to that of
@@ -3376,6 +3391,7 @@ int32_t Sh2::runDry(int32_t cyclesMax)
 	this->_wdtRun(k);
 	this->_rtcRun(k);
 	this->cycles += k;
+	if(Sh2Counters* counted = counters[this->slave]) counted->idled(this->pc, k);   // #229, #292
 	return k;
 }
 
@@ -3414,6 +3430,8 @@ void Sh2::jumpDelayed(uint32_t dest)
 	//? following interrupt gets accepted, so the PC stored points at the break (6.3.5 item 1, p. 122),
 	//? read as the address where the break is taken, not the slot's. The console is to say.
 	if(this->ubc.fetch && !(slotPc & 1) && slotPc < ONCHIP_PERIPHERAL_BASE) this->_ubcCycle(slotPc, 2, false, true, false, 0);
+	// The counters (#229, #292): what the bus holds the CPU for from the slot's fetch on is the slot's.
+	const uint32_t busWaitBefore = this->busWait;
 	const uint16_t slot = this->readInstr(this->pc);
 	this->pc = (this->pc + 2) & 0xFFFFFFFF;
 	// An instruction that rewrites the PC in a delay slot is an illegal slot instruction, like undefined
@@ -3434,6 +3452,9 @@ void Sh2::jumpDelayed(uint32_t dest)
 		// branch cost its slot's states less than on the console: cheviman/saturn-fullset#114's DT; NOP x4; BF/S; NOP loop, 8 cycles
 		// by the tables, measured 7 (#52). Undefined code is charged here as step() charges it outside a slot.
 		this->cycles += SH2_CYCLES[slot];
+		// The slot is an instruction at its own address, with its states and the whole cycles of the bus time it
+		// added; its branch keeps the hundredths, which _stepEnd carries with the step's.
+		if(Sh2Counters* k = counters[this->slave]) k->slot(slotPc, SH2_CYCLES[slot] + (this->busWait - busWaitBefore) / 100);
 	}
 	this->inSlot = false;
 	this->_aeCount(aePendingBefore);
