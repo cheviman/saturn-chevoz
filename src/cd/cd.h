@@ -1,9 +1,9 @@
 /**
  *    Name:         cd.h
  *    Description:  Sega Saturn disc image reader/parser; a line-for-line port of htmlsaturn's cd.js.
- *    Version:      0.1.1
+ *    Version:      0.1.2
  *    Created:      16-11-2026
- *    Modified:     23-11-2026
+ *    Modified:     21-12-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -16,6 +16,7 @@
 #include <functional>
 #include <memory>
 #include <map>
+#include <optional>
 
 namespace saturn
 {
@@ -96,7 +97,8 @@ public:
 	DirRecord* resolvePath(const std::string& path);
 	std::vector<DirRecord> listFiles(const std::string& path = "/");
 	DirRecord* findFile(const std::string& name);
-	std::vector<uint8_t> readFile(uint32_t lba, uint32_t size);
+	// nullopt when the file's sectors do not all lie in the image (#311)
+	std::optional<std::vector<uint8_t>> readFile(uint32_t lba, uint32_t size);
 
 public: // the nested types are used by the bus (the JS has no private)
 	// Internal structures
