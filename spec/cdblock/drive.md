@@ -1,6 +1,6 @@
 <!--
 	Name:         drive.md
-	Description:  The link between the SH-1 and the drive: frames, commands, reports, retries, timing (#466)
+	Description:  The link between the SH-1 and the drive: frames, commands, reports, retries, timing (#180)
 	Version:      0.1.0
 	Created:      05-12-2026
 	Modified:     05-12-2026

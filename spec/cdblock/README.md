@@ -1,18 +1,18 @@
 <!--
 	Name:         README.md
-	Description:  What spec/cdblock is: the CD block firmware's behaviour, as the host and the board see it (#466)
-	Version:      0.1.0
+	Description:  What spec/cdblock is: the CD block firmware's behaviour, as the host and the board see it (#180)
+	Version:      0.1.1
 	Created:      05-12-2026
-	Modified:     07-12-2026
+	Modified:     21-12-2026 (0.1.1: in saturn-chevoz, its paths and citations this repository's, #180)
 	Author:       Sebastian Toyos
 -->
 # spec/cdblock: the CD block's firmware, as behaviour
 
 What the CD block's firmware does, as the Saturn (the host) sees it through the CD block's registers and as the
 CD block's own board sees it: the drive, the interface chip, the buffer DRAM. Our firmware for the CD block's SH-1
-(#466) is written from this folder, as `sdk/` is written from `spec/sgl`: the implementation side reads this folder,
+(#180) is written from this folder, as saturn-fullset's `sdk/` is written from its `spec/sgl`: the implementation side reads this folder,
 the hardware manuals and the board's documented hardware, and never the sources cited here
-([`docs/cleanroom.md`](../../docs/cleanroom.md)). Nothing here is code: it gives answers, register values, flags,
+([saturn-fullset's `docs/cleanroom.md`](https://github.com/cheviman/saturn-fullset/blob/main/docs/cleanroom.md)). Nothing here is code: it gives answers, register values, flags,
 buffer effects, order and timing, in our words. Where the firmware is built one way and could be built another, the
 spec says only what is seen from outside.
 
@@ -27,7 +27,7 @@ spec says only what is seen from outside.
 | [`auth.md`](auth.md) | `E0` `E1` `E2`: the disc check and the MPEG card check, the state they keep, and the MPEG commands `90`-`AF` |
 | [`drive.md`](drive.md) | The link between the SH-1 and the drive: lines, frames, reports, commands, startup and the TOC read, seeks and reads, errors and retries, sector intake, timing |
 | [`board.md`](board.md) | The board as the firmware uses it: memory map, buffer DRAM, the interface chip's registers, the decoder, interrupts, DMA, the other SH-1 peripherals, the startup timeline, the serial monitor, R-W subcode |
-| [`native.md`](native.md) | Where the native's high-level CD block (`emu/src/system_bus/system_bus.cpp`) differs from the firmware, item by item, for the implementation side to fix |
+| [`native.md`](native.md) | Where the native's high-level CD block (`src/system_bus/system_bus.cpp`) differs from the firmware, item by item, for the implementation side to fix |
 
 Each command section has the same parts: Parameters (CR1-CR4 bit fields), Answer (CR1-CR4), HIRQ, Effects, Data
 transfer, Rejection and errors, Timing, Sources.
@@ -45,11 +45,11 @@ Every fact carries its source in brackets:
 
 - `[measured]`: measured by the spec side on the bench (below). The record of each measurement stays on the spec
   side.
-- `[LW:<guide>]`: LysergicWarp's documentation of the CD block (docs/research.md, "The CD block's SH-1"): the guide
+- `[LW:<guide>]`: LysergicWarp's documentation of the CD block (saturn-fullset's `docs/research.md`, "The CD block's SH-1"): the guide
   of that name, `[LW:board]` and `[LW:overview]` for its board page and its front page. Spec side only.
-- `[srg320:<file>]`: a logic analyser capture or a sheet of srg320's Saturn_hw (docs/research.md), taken on a
+- `[srg320:<file>]`: a logic analyser capture or a sheet of srg320's Saturn_hw (saturn-fullset's `docs/research.md`), taken on a
   console. Spec side only.
-- `[native]`: our emulator's code, at main 9b621fac. Only in `native.md` and the disagreements.
+- `[native]`: our emulator's code, at cheviman/saturn-fullset@1129befd. Only in `native.md` and the disagreements.
 
 When a guide and a measurement disagree, the measurement wins, and the sentence says so.
 
@@ -59,7 +59,7 @@ DRAM refresh and DMA bus cycles and ran 2 to 4% faster than a console where the 
 it is sent to, and reports once a sector period while the disc turns and every 16.6 ms otherwise. So a figure
 paced by the drive (seek, startup, report rate, scan) is the model drive's, and the text says so; the firmware's
 own times (command answers, its timers) are the firmware's. Every timing here is a `//?` for a console until a
-console run confirms it (#525).
+console run confirms it (#208).
 
 ## What is open
 

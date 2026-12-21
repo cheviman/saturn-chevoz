@@ -1,6 +1,6 @@
 <!--
 	Name:         board.md
-	Description:  The board as the firmware uses it: memory map, interface chip, decoder, DMA, startup (#466)
+	Description:  The board as the firmware uses it: memory map, interface chip, decoder, DMA, startup (#180)
 	Version:      0.1.0
 	Created:      05-12-2026
 	Modified:     05-12-2026

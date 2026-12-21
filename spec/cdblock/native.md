@@ -1,6 +1,6 @@
 <!--
 	Name:         native.md
-	Description:  Where the native's high-level CD block differs from the firmware, for the implementation side (#466)
+	Description:  Where the native's high-level CD block differs from the firmware, for the implementation side (#180)
 	Version:      0.1.0
 	Created:      05-12-2026
 	Modified:     05-12-2026
@@ -8,15 +8,15 @@
 -->
 # Where the native's CD block differs from the firmware
 
-The native emulates the CD block at the command level (`emu/src/system_bus/system_bus.cpp`, `_cdCommand` to
+The native emulates the CD block at the command level (`src/system_bus/system_bus.cpp`, `_cdCommand` to
 `_cdExecute` and the file system coroutine). Each item below is a behaviour of the firmware, what the native does
-instead, where (function and line at main 9b621fac), and the evidence. The behaviour is the reference: the native
-follows it when it is fixed, and #466's firmware does it by construction. Items are grouped by the file that
+instead, where (function and line at cheviman/saturn-fullset@1129befd), and the evidence. The behaviour is the reference: the native
+follows it when it is fixed, and #180's firmware does it by construction. Items are grouped by the file that
 describes the behaviour in full.
 
 ## interface: see [interface.md](interface.md)
 
-File: `emu/src/system_bus/system_bus.cpp` (lines as of this worktree) and `system_bus.h`. Each item:
+File: `src/system_bus/system_bus.cpp` (lines as of this worktree) and `system_bus.h`. Each item:
 the firmware's behaviour, what the native does instead, the evidence.
 
 ### Boot and the signature
@@ -135,7 +135,7 @@ the firmware's behaviour, what the native does instead, the evidence.
 ## play: see [play.md](play.md)
 
 Each item: the behaviour (from play.md), what the native does instead, where, and the evidence.
-File: emu/src/system_bus/system_bus.cpp. Line numbers are those of the worktree read on 05-12.
+File: src/system_bus/system_bus.cpp. Line numbers are those of the worktree read on 05-12.
 
 ### TOC and session info
 
@@ -242,7 +242,7 @@ File: emu/src/system_bus/system_bus.cpp. Line numbers are those of the worktree 
 
 ## buffer: see [buffer.md](buffer.md)
 
-The native is emu/src/system_bus/system_bus.cpp (lines as of this draft). Each item: the firmware's
+The native is src/system_bus/system_bus.cpp (lines as of this draft). Each item: the firmware's
 behaviour, what the native does instead, and the evidence.
 
 ### Model and delivery
@@ -324,7 +324,7 @@ behaviour, what the native does instead, and the evidence.
 
 ## files: see [files.md](files.md)
 
-Native = emu/src/system_bus/system_bus.cpp at worktree sdk-r6-build-086c11 (`_cdExecute` cases 0x70-0x75 at
+Native = src/system_bus/system_bus.cpp as of 05-12-2026 (`_cdExecute` cases 0x70-0x75 at
 ~3881-3999, the file system machine `_cdFlsCoroutine` ~6490, `_cdFlsStep` ~6637, `_cdReadRecord` ~2969,
 `_cdFlsBuildFilter` ~3003, `_cdFlsReset` ~2018). One item each: the firmware's behaviour, what the native
 does instead, the evidence.
@@ -410,7 +410,7 @@ record 0 of the table; table full at 254 files.
 
 ## auth: see [auth.md](auth.md)
 
-Native code: emu/src/system_bus/system_bus.cpp (worktree sdk-r6-build-086c11). Line numbers as of this draft.
+Native code: src/system_bus/system_bus.cpp (as of 05-12-2026). Line numbers as of this draft.
 
 1. 0xE0 subcode is not decoded.
    - Firmware: CR2's low byte is the subcode; 1 is the MPEG card request (rejected without a card), 2 and
@@ -499,9 +499,9 @@ Native code: emu/src/system_bus/system_bus.cpp (worktree sdk-r6-build-086c11). L
 
 Our native emulator's CD block is high level: it has no drive link, no frames, no reports and no
 drive commands. Its drive is a state machine stepped once per sector's worth of time
-(`_cdDriveStep`, `emu/src/system_bus/system_bus.cpp` 2742-2933). The items below compare what the
+(`_cdDriveStep`, `src/system_bus/system_bus.cpp` 2742-2933). The items below compare what the
 host can observe: host status sequences, timing in sectors, retries and flags. Line numbers are of
-`system_bus.cpp` in worktree sdk-r6-build-086c11.
+`system_bus.cpp` as of 05-12-2026.
 
 ### Seek and read timing
 
@@ -581,7 +581,7 @@ host can observe: host status sequences, timing in sectors, retries and flags. L
 Our native emulator models the CD block at a high level: no SH-1, no interface chip, no FIFO. What
 the host can compare is the A-bus window: which addresses reach which register, what a word or a
 longword access does, and how long it takes. Line numbers are of
-`emu/src/system_bus/system_bus.cpp` (and `system_bus.h`) in worktree sdk-r6-build-086c11.
+`src/system_bus/system_bus.cpp` (and `system_bus.h`) as of 05-12-2026.
 
 ### Disagreements
 

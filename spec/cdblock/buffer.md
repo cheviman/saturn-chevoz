@@ -1,6 +1,6 @@
 <!--
 	Name:         buffer.md
-	Description:  Sector buffer, filters, partitions and connections: commands 30-32 40-48 50-56 60-67 (#466)
+	Description:  Sector buffer, filters, partitions and connections: commands 30-32 40-48 50-56 60-67 (#180)
 	Version:      0.1.0
 	Created:      05-12-2026
 	Modified:     05-12-2026

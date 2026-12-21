@@ -1,6 +1,6 @@
 <!--
 	Name:         interface.md
-	Description:  The host interface: registers, handshake, status report, boot, commands 00 01 04 06 FF (#466)
+	Description:  The host interface: registers, handshake, status report, boot, commands 00 01 04 06 FF (#180)
 	Version:      0.1.0
 	Created:      05-12-2026
 	Modified:     05-12-2026

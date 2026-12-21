@@ -1,6 +1,6 @@
 <!--
 	Name:         play.md
-	Description:  Moving and describing the disc: commands 02 03 05 10 11 12 20, status and report (#466)
+	Description:  Moving and describing the disc: commands 02 03 05 10 11 12 20, status and report (#180)
 	Version:      0.1.0
 	Created:      05-12-2026
 	Modified:     05-12-2026
