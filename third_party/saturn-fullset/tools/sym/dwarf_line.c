@@ -2,9 +2,11 @@
  *    Name:         dwarf_line.c
  *    Description:  A reader for DWARF's line number programs (.debug_line, versions 2 to 5): every row
  *                  of every sequence, with the file's full path.
- *    Version:      0.2.1
+ *    Version:      0.2.2
  *    Created:      19-11-2026
- *    Modified:     21-12-2026 (0.2.1: cheviman/saturn-chevoz#309, each row's discriminator)
+ *    Modified:     21-12-2026 (0.2.2: cheviman/saturn-chevoz#309, each row's discriminator; 0.2.1: #916, path_absolute
+ *                  reads no byte past an empty name), 02-12-2026 (#398: each unit's file table, for the inlined calls'
+ *                  files)
  *    Author:       Sebastian Toyos
  */
 
@@ -216,8 +218,8 @@ static const char *section_string(const uint8_t *section, size_t size, uint32_t 
 static bool path_absolute(const char *name) {
 	if (name[0] == '/' || name[0] == '\\')
 		return true;
-	if (name[1] == ':' &&
-		((name[0] >= 'a' && name[0] <= 'z') || (name[0] >= 'A' && name[0] <= 'Z')))
+	// The letter first: for "" name[1] is past the string, and the name may be a section's last byte (#916).
+	if (((name[0] >= 'a' && name[0] <= 'z') || (name[0] >= 'A' && name[0] <= 'Z')) && name[1] == ':')
 		return true;
 	return false;
 }

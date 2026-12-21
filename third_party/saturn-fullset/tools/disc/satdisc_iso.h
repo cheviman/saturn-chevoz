@@ -2,11 +2,13 @@
  *    Name:         satdisc_iso.h
  *    Description:  The Saturn disc image's ISO 9660 builder, split out of satdisc (#70): a disc folder and its
  *                  IP.BIN as the image's 2048-byte sectors, written to a file (satdisc iso) or handed to a sink
- *                  (the emulator's disc folder, in memory). MIT, as the rest of tools/; emu/ (GPL v2 or later)
- *                  compiles it as it is, since the GPL takes MIT code.
- *    Version:      0.3.0
+ *                  (the emulator's disc folder, in memory); the audio tracks' files and the cue, satdisc's track
+ *                  and cue commands as functions, and a disc's kit made into its image (#918), so a host program
+ *                  (a game's disc maker) compiles the whole image step in. MIT, as the rest of tools/; emu/ (GPL v2
+ *                  or later) compiles it as it is, since the GPL takes MIT code.
+ *    Version:      0.4.0
  *    Created:      29-11-2026
- *    Modified:     30-11-2026
+ *    Modified:     21-12-2026 (0.4.0: satdisc_track_file, satdisc_cue_file and satdisc_kit_image, #918); 30-11-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -61,6 +63,55 @@ int satdisc_iso_write(const char *cd_dir, const char *ip_path, time_t date, Satd
 /* The same into the file out_path (UTF-8), created only once the tree has been accepted. */
 int satdisc_iso_file(const char *cd_dir, const char *ip_path, time_t date, SatdiscNames names,
 	const char *out_path, char *error, size_t error_size);
+
+/* An audio track's sector: 588 stereo samples of 16 bits, 2352 bytes (#177). */
+#define SATDISC_AUDIO_SECTOR_SIZE 2352
+/* A stereo sample of 16 bits: the unit an audio track's source is made of (#177). */
+#define SATDISC_AUDIO_FRAME_SIZE 4
+/* The pregap the cue gives every audio track: INDEX 00 at 00:00:00 and INDEX 01 at 00:02:00 of its file, 2 seconds
+   of 75 sectors, as libyaul's make-cue writes them (#177). */
+#define SATDISC_AUDIO_PREGAP_SECTORS 150
+/* A disc's tracks: 1 the image, 2 to 99 audio (a cue's TRACK 99), so 98 audio tracks at most (#177). */
+#define SATDISC_AUDIO_TRACKS_MAX 98
+
+/* Writes an audio track's file as the cue names it (satdisc track, #177): SATDISC_AUDIO_PREGAP_SECTORS sectors of
+   silence, then in_path (UTF-8) as it is, 16-bit stereo samples at 44,100 Hz, little-endian, left first, with no
+   header, then its last sector padded with silence, to out_path (UTF-8). A source that is empty or isn't whole
+   stereo samples is refused. Returns 0, or 1 with the reason in error; a file cut short is removed, since it would
+   play as a shorter track. */
+int satdisc_track_file(const char *in_path, const char *out_path, char *error, size_t error_size);
+
+/* Writes the cue (satdisc cue, #177) to cue_path (UTF-8), with LF line ends on every system: track 1 the image,
+   image_name, MODE1/2048; then the track_count files tracks[] (their names in the folder audio_name, beside the
+   cue), in that order, as tracks 2 on, each AUDIO with its pregap (INDEX 00 and INDEX 01, as
+   SATDISC_AUDIO_PREGAP_SECTORS says). The names are written as they are. Returns 0, or 1 with the reason in error. */
+int satdisc_cue_file(const char *cue_path, const char *image_name, const char *audio_name,
+	const char *const *tracks, int track_count, char *error, size_t error_size);
+
+/* A disc's kit (#918): what saturn_add_disc's <name>_kit target writes, for a game whose disc a player's tool
+   finishes on the player's computer with files of the player's own (its PLAYER_FILES). The folder holds:
+     cd/            the disc folder without the player's files, IP.BIN in its root (SATDISC_IP_NAME)
+     audio/         the audio tracks' sources, as AUDIO_TRACKS gives them, under the names SATDISC_KIT_NAME lists
+     SATDISC_KIT_NAME   what else the image step takes, one line each, LF or CRLF:
+                    "satdisc-kit <version>"   the first line; a version past SATDISC_KIT_VERSION is refused
+                    "names level1" or "names full"   the primary volume's names (SatdiscNames, ISO9660_FULL_NAMES)
+                    "player <name>"   a file of the root the player's tool adds, one line each
+                    "track <file>"    an audio track's source in audio/, one line each, in the tracks' order
+   A line of any other kind is refused, so a kit that carries something these sources don't know (a newer Janus's)
+   stops the image instead of giving another one. */
+#define SATDISC_KIT_NAME "image.txt"
+#define SATDISC_KIT_VERSION 1
+
+/* Builds the image of a kit as saturn_add_disc builds the disc's (step e): kit_dir's SATDISC_KIT_NAME read and
+   checked; every "player" file looked for in cd_dir (the kit's cd/ with the player's files added, or a copy of it
+   elsewhere; NULL for <kit_dir>/cd), and the build refused, naming it, when one isn't there; the image
+   <out_dir>/<name>.iso from cd_dir and its IP.BIN, dated `date` (satdisc_iso_date gives SOURCE_DATE_EPOCH or a
+   fallback), with the kit's names; each "track" written by satdisc_track_file to <out_dir>/<name>.audio/NN.bin, NN
+   01 on in the kit's order (the folder made when there are tracks); and the cue <out_dir>/<name>.cue naming
+   <name>.iso and those files. Paths and names UTF-8; out_dir must exist. Returns 0, or 1 with the reason in error.
+   Not reentrant, as satdisc_iso_write. */
+int satdisc_kit_image(const char *kit_dir, const char *cd_dir, time_t date, const char *out_dir, const char *name,
+	char *error, size_t error_size);
 
 #ifdef __cplusplus
 }

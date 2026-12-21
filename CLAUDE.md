@@ -68,6 +68,21 @@ ctest --test-dir build
 
 On Windows, from a Visual Studio developer prompt, with Visual Studio's CMake: an MSYS2 CMake can't drive MSVC.
 
+## THE HEAVY TESTS RUN ONCE, AT THE CLOSE OF THE WORK SESSION
+
+As saturn-fullset's CLAUDE.md (21-12-2026, Sebas: "hagamos que la prueba sea como cierre de la sesion de trabajo"):
+three round sessions each ran every SDK disc against the same reference headless, about two hours each, and held the
+heavy queue's three slots.
+
+- **A round session writes, commits and runs only short controls**: the one control each fix needs before its
+  commit, minutes long and without the heavy queue. It builds no SDK. Its report says what the close must check:
+  the discs or games, the frames, and the result each must give.
+- **A round's join merges, builds and runs `ctest`**, and stays local.
+- **The close of the work session runs the heavy tests once**, over everything the session joined: the build on the
+  three platforms, every SDK disc's hashes against the reference headless (the reference run once), the games A/B,
+  and each check the rounds asked for. What passes is pushed and its issues closed; what fails goes back to its
+  issue.
+
 ## WHERE THE STATE IS
 
 - **The work and what is pending: this repository's issues** (milestones Emulator and Hardware link). Every commit
@@ -79,8 +94,8 @@ On Windows, from a Visual Studio developer prompt, with Visual Studio's CMake: a
 ## COMMITS
 
 Commits and pushes don't wait for Sebas's go-ahead: a change is committed and pushed once it is verified (build,
-tests and the measurements its commit message states), one change at a time. What wasn't measured is said in the
-commit message. When saturn-fullset needs the change, its `emu/` submodule is moved to it in a commit of its own.
+tests and the measurements its commit message states), one change at a time. A round's commits are pushed after the
+close of the work session's tests. What wasn't measured is said in the commit message. When saturn-fullset needs the change, its `emu/` submodule is moved to it in a commit of its own.
 
 ## STYLE
 

@@ -3,10 +3,13 @@
  *    Description:  The Saturn disc image's ISO 9660 builder, split out of satdisc.c (#70) with its code as it was:
  *                  the folder's tree, its Level 1 and Joliet names, the layout and the sectors, now written to a
  *                  sink so the emulator can build the image in memory. Errors return to the caller instead of
- *                  ending the process. MIT, as the rest of tools/ (satdisc_iso.h).
- *    Version:      0.6.0
+ *                  ending the process. The audio tracks' files and the cue, moved from satdisc.c, and a disc's kit
+ *                  made into its image (#918), for a game's disc maker that compiles these sources in. MIT, as the
+ *                  rest of tools/ (satdisc_iso.h).
+ *    Version:      0.7.0
  *    Created:      17-11-2026
- *    Modified:     30-11-2026
+ *    Modified:     21-12-2026 (0.7.0: satdisc_track_file, satdisc_cue_file and satdisc_kit_image, #918; their first
+ *                  draft was the local worker's, reviewed); 30-11-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -18,9 +21,11 @@
 #include <stdint.h>
 #include <stdarg.h>
 #include <setjmp.h>
+#include <errno.h>
 
 #ifdef _WIN32
 #include <windows.h>
+#include <direct.h>
 #else
 #include <dirent.h>
 #include <sys/stat.h>
@@ -1038,4 +1043,387 @@ int satdisc_iso_file(const char *cd_dir, const char *ip_path, time_t date, Satdi
 		failed = 1;
 	}
 	return failed;
+}
+
+/* ---- The audio tracks, the cue and a disc's kit (#177, #918): satdisc's track and cue commands as functions, and
+ * the image step of saturn_add_disc made from a kit, for a host program that compiles these sources in ---- */
+
+/* The mode a file is opened with: wide on Windows, where _wfopen wants UTF-16, narrow elsewhere. */
+#ifdef _WIN32
+#define PLAIN_MODE_READ L"rb"
+#define PLAIN_MODE_WRITE L"wb"
+#else
+#define PLAIN_MODE_READ "rb"
+#define PLAIN_MODE_WRITE "wb"
+#endif
+
+/* UTF-8 to UTF-16 for the Windows API, as to_wide does but returning NULL instead of longjmp: the kit's functions
+ * run outside satdisc_iso_write's jmp_buf. */
+#ifdef _WIN32
+static wchar_t *plain_to_wide(const char *utf8) {
+	int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8, -1, NULL, 0);
+	if (n <= 0) return NULL;
+	wchar_t *w = (wchar_t *)malloc((size_t)n * sizeof(wchar_t));
+	if (!w) return NULL;
+	MultiByteToWideChar(CP_UTF8, 0, utf8, -1, w, n);
+	return w;
+}
+
+static FILE *plain_open(const char *path, const wchar_t *mode) {
+	wchar_t *w = plain_to_wide(path);
+	if (!w) return NULL;
+	FILE *f = _wfopen(w, mode);
+	free(w);
+	return f;
+}
+
+static int plain_is_file(const char *path) {
+	wchar_t *w = plain_to_wide(path);
+	if (!w) return 0;
+	DWORD attr = GetFileAttributesW(w);
+	free(w);
+	return attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+static int plain_make_dir(const char *path) {
+	wchar_t *w = plain_to_wide(path);
+	if (!w) return -1;
+	int r = _wmkdir(w);
+	free(w);
+	return r;
+}
+
+static void plain_remove(const char *path) {
+	wchar_t *w = plain_to_wide(path);
+	if (w) {
+		_wremove(w);
+		free(w);
+	}
+}
+#else
+static FILE *plain_open(const char *path, const char *mode) {
+	return fopen(path, mode);
+}
+
+static int plain_is_file(const char *path) {
+	struct stat st;
+	return stat(path, &st) == 0 && S_ISREG(st.st_mode);
+}
+
+static int plain_make_dir(const char *path) {
+	return mkdir(path, 0777);
+}
+
+static void plain_remove(const char *path) {
+	remove(path);
+}
+#endif
+
+/* Takes snprintf's result and refuses when the path did not fit: what says what was being built, for the message. */
+static int plain_fits(size_t size, int n, const char *what, char *error, size_t error_size) {
+	if (n < 0 || (size_t)n >= size) {
+		if (error && error_size) snprintf(error, error_size, "path too long: %s", what);
+		return -1;
+	}
+	return 0;
+}
+
+/* The pregap's INDEX 01 time: SATDISC_AUDIO_PREGAP_SECTORS sectors at 75 a second, as minutes:seconds:frames,
+ * written from the macro so the cue and the track's silence cannot drift apart (#177). */
+static void cue_pregap_time(char *buf, size_t size) {
+	int frames = SATDISC_AUDIO_PREGAP_SECTORS % 75;
+	int total = SATDISC_AUDIO_PREGAP_SECTORS / 75;
+	int seconds = total % 60;
+	int minutes = total / 60;
+	snprintf(buf, size, "%02d:%02d:%02d", minutes, seconds, frames);
+}
+
+/* An audio track's file as the cue names it: the pregap's silence, the audio as it is, and its last sector padded
+ * with silence (#177), as satdisc's track command wrote it. */
+int satdisc_track_file(const char *in_path, const char *out_path, char *error, size_t error_size) {
+	FILE *f_in = plain_open(in_path, PLAIN_MODE_READ);
+	if (!f_in) {
+		if (error && error_size) snprintf(error, error_size, "cannot open %s", in_path);
+		return 1;
+	}
+	fseek(f_in, 0, SEEK_END);
+	long size = ftell(f_in);
+	fseek(f_in, 0, SEEK_SET);
+	if (size < 0) {
+		fclose(f_in);
+		if (error && error_size) snprintf(error, error_size, "cannot read %s", in_path);
+		return 1;
+	}
+	if (size == 0) {
+		fclose(f_in);
+		if (error && error_size) snprintf(error, error_size, "%s: an audio track can't be empty", in_path);
+		return 1;
+	}
+	if (size % SATDISC_AUDIO_FRAME_SIZE) {
+		fclose(f_in);
+		if (error && error_size)
+			snprintf(error, error_size, "%s: not whole stereo samples of 16 bits", in_path);
+		return 1;
+	}
+	FILE *f_out = plain_open(out_path, PLAIN_MODE_WRITE);
+	if (!f_out) {
+		fclose(f_in);
+		if (error && error_size) snprintf(error, error_size, "cannot create %s", out_path);
+		return 1;
+	}
+	unsigned char buf[SATDISC_AUDIO_SECTOR_SIZE];
+	int failed = 0;
+	memset(buf, 0, sizeof(buf));
+	for (int i = 0; i < SATDISC_AUDIO_PREGAP_SECTORS; i++)
+		failed |= fwrite(buf, 1, sizeof(buf), f_out) != sizeof(buf);
+	size_t n;
+	long total = 0;
+	while ((n = fread(buf, 1, sizeof(buf), f_in)) > 0) {
+		failed |= fwrite(buf, 1, n, f_out) != n;
+		total += (long)n;
+	}
+	failed |= ferror(f_in) || total != size;
+	memset(buf, 0, sizeof(buf));
+	long pad = (SATDISC_AUDIO_SECTOR_SIZE - total % SATDISC_AUDIO_SECTOR_SIZE) % SATDISC_AUDIO_SECTOR_SIZE;
+	if (pad) failed |= fwrite(buf, 1, (size_t)pad, f_out) != (size_t)pad;
+	fclose(f_in);
+	failed |= fclose(f_out) != 0;
+	/* A track cut short would play as a shorter one: nothing is left behind. */
+	if (failed) {
+		plain_remove(out_path);
+		if (error && error_size) snprintf(error, error_size, "cannot write %s", out_path);
+		return 1;
+	}
+	return 0;
+}
+
+/* The cue as satdisc's cue command wrote it (#177): track 1 the image, then the audio files in their order, each
+ * with its pregap. LF line ends on every system, so the file is opened in binary mode. */
+int satdisc_cue_file(const char *cue_path, const char *image_name, const char *audio_name,
+	const char *const *tracks, int track_count, char *error, size_t error_size) {
+	if (track_count < 0 || track_count > SATDISC_AUDIO_TRACKS_MAX) {
+		if (error && error_size)
+			snprintf(error, error_size, "%d audio tracks; a disc holds tracks 1 to 99, so 98 at most",
+				track_count);
+		return 1;
+	}
+	FILE *f = plain_open(cue_path, PLAIN_MODE_WRITE);
+	if (!f) {
+		if (error && error_size) snprintf(error, error_size, "cannot create %s", cue_path);
+		return 1;
+	}
+	int failed = 0;
+	failed |= fprintf(f, "FILE \"%s\" BINARY\n", image_name) < 0;
+	failed |= fprintf(f, "  TRACK 01 MODE1/2048\n") < 0;
+	failed |= fprintf(f, "    INDEX 01 00:00:00\n") < 0;
+	char gap[16];
+	cue_pregap_time(gap, sizeof(gap));
+	for (int i = 0; i < track_count; i++) {
+		failed |= fprintf(f, "FILE \"%s/%s\" BINARY\n", audio_name, tracks[i]) < 0;
+		failed |= fprintf(f, "  TRACK %02d AUDIO\n", i + 2) < 0;
+		failed |= fprintf(f, "    INDEX 00 00:00:00\n") < 0;
+		failed |= fprintf(f, "    INDEX 01 %s\n", gap) < 0;
+	}
+	failed |= fclose(f) != 0;
+	if (failed) {
+		plain_remove(cue_path);
+		if (error && error_size) snprintf(error, error_size, "cannot write %s", cue_path);
+		return 1;
+	}
+	return 0;
+}
+
+/* One line of the kit: the key up to the first space, the value the rest of the line as it is, or NULL when the
+ * line holds no space. The line ends are already '\0', so the key is ended in place and the value points into the
+ * buffer that was read: no fixed-size copies of names. */
+static char *kit_split(char *line, char **value) {
+	char *sp = strchr(line, ' ');
+	if (!sp) return NULL;
+	*sp = '\0';
+	*value = sp + 1;
+	return line;
+}
+
+/* A kit's player or track name: no folder separator and not empty, since it is a name in the folder, not a path. */
+static int kit_plain_name(const char *name) {
+	return name[0] != '\0' && !strchr(name, '/') && !strchr(name, '\\');
+}
+
+/* A message of the kit's into the caller's error: its size is the caller's, so a long path or name cuts the message
+ * there and nothing else. GCC and Clang check its formats as printf's. */
+#if defined(__GNUC__)
+__attribute__((format(printf, 3, 4)))
+#endif
+static void kit_error(char *error, size_t error_size, const char *fmt, ...) {
+	if (!error || !error_size) return;
+	va_list args;
+	va_start(args, fmt);
+	vsnprintf(error, error_size, fmt, args);
+	va_end(args);
+}
+
+/* The kit's file is a few lines: one past this is not a kit of these sources. */
+#define KIT_FILE_MAX 65536
+/* The player's files one kit names: the disc's own limit, satdisc_iso.c's MAX_FILES. */
+#define KIT_PLAYERS_MAX MAX_FILES
+
+/* A disc's kit as saturn_add_disc's <name>_kit target writes it (#918): the image step, for a player's tool that
+ * finishes the disc with files of the player's own. */
+int satdisc_kit_image(const char *kit_dir, const char *cd_dir, time_t date, const char *out_dir, const char *name,
+	char *error, size_t error_size) {
+	char kit_path[SATDISC_ERROR_MAX], cd[SATDISC_ERROR_MAX], path[SATDISC_ERROR_MAX], ip[SATDISC_ERROR_MAX];
+	char iso[SATDISC_ERROR_MAX], audio_dir[SATDISC_ERROR_MAX], cue_path[SATDISC_ERROR_MAX];
+	char iso_name[SATDISC_ERROR_MAX], audio_name[SATDISC_ERROR_MAX];
+	unsigned char *buf = NULL;
+	char **players = NULL, **tracks = NULL;
+	int result = 1;
+
+	if (plain_fits(sizeof kit_path, snprintf(kit_path, sizeof kit_path, "%s/%s", kit_dir, SATDISC_KIT_NAME),
+		"the kit's file", error, error_size))
+		goto done;
+	FILE *f = plain_open(kit_path, PLAIN_MODE_READ);
+	if (!f) {
+		kit_error(error, error_size, "%s not found: not a disc kit (saturn_add_disc's %s_kit target writes it)",
+			kit_path, name);
+		goto done;
+	}
+	buf = (unsigned char *)malloc(KIT_FILE_MAX + 1);
+	players = (char **)malloc(KIT_PLAYERS_MAX * sizeof(char *));
+	tracks = (char **)malloc(SATDISC_AUDIO_TRACKS_MAX * sizeof(char *));
+	if (!buf || !players || !tracks) {
+		fclose(f);
+		kit_error(error, error_size, "out of memory");
+		goto done;
+	}
+	size_t n = fread(buf, 1, KIT_FILE_MAX + 1, f);
+	int read_failed = ferror(f);
+	fclose(f);
+	if (read_failed || n > KIT_FILE_MAX) {
+		kit_error(error, error_size, read_failed ? "cannot read %s" : "%s: too long for a kit's file", kit_path);
+		goto done;
+	}
+	buf[n] = '\0';
+
+	/* The lines in the order they come: the pointers are into buf, freed at the end. */
+	int player_count = 0, track_count = 0, have_names = 0, first = 1;
+	SatdiscNames names = SATDISC_NAMES_LEVEL1;
+	for (char *line = (char *)buf, *next; *line; line = next) {
+		char *nl = strchr(line, '\n');
+		next = nl ? nl + 1 : line + strlen(line);
+		if (nl) *nl = '\0';
+		size_t len = strlen(line);
+		/* CR LF too: a kit that went through an editor or git on Windows reads the same. */
+		if (len && line[len - 1] == '\r') line[--len] = '\0';
+		if (!len) continue;
+		char *value = NULL;
+		char *key = kit_split(line, &value);
+		if (first) {
+			/* The first line says which sources wrote the kit: an older version is read as it was written, a newer
+			   one would carry what these sources can't do. */
+			first = 0;
+			char *end = NULL;
+			long version = key && strcmp(key, "satdisc-kit") == 0 ? strtol(value, &end, 10) : 0;
+			if (!end || end == value || *end || version < 1 || version > SATDISC_KIT_VERSION) {
+				kit_error(error, error_size, "%s: not a kit of these sources (its first line is not satdisc-kit 1 to %d): "
+					"a newer Janus's kit needs its sources", kit_path, SATDISC_KIT_VERSION);
+				goto done;
+			}
+		} else if (key && strcmp(key, "names") == 0) {
+			if (have_names) {
+				kit_error(error, error_size, "%s: two names lines", kit_path);
+				goto done;
+			}
+			have_names = 1;
+			if (strcmp(value, "level1") == 0) {
+				names = SATDISC_NAMES_LEVEL1;
+			} else if (strcmp(value, "full") == 0) {
+				names = SATDISC_NAMES_FULL;
+			} else {
+				kit_error(error, error_size, "%s: names \"%s\" is not level1 or full", kit_path, value);
+				goto done;
+			}
+		} else if (key && strcmp(key, "player") == 0) {
+			if (!kit_plain_name(value) || player_count >= KIT_PLAYERS_MAX) {
+				kit_error(error, error_size, "%s: player \"%s\" is not a file of the disc folder's root, or one past %d",
+					kit_path, value, KIT_PLAYERS_MAX);
+				goto done;
+			}
+			players[player_count++] = value;
+		} else if (key && strcmp(key, "track") == 0) {
+			if (!kit_plain_name(value) || track_count >= SATDISC_AUDIO_TRACKS_MAX) {
+				kit_error(error, error_size, "%s: track \"%s\" is not a file of audio/, or one past %d", kit_path, value,
+					SATDISC_AUDIO_TRACKS_MAX);
+				goto done;
+			}
+			tracks[track_count++] = value;
+		} else {
+			kit_error(error, error_size, "%s: \"%s%s%s\": these sources don't know this line: a newer Janus's kit needs "
+				"its sources", kit_path, line, key ? " " : "", key ? value : "");
+			goto done;
+		}
+	}
+	if (first || !have_names) {
+		kit_error(error, error_size, first ? "%s: empty, not a disc kit" : "%s: no names line (level1 or full)",
+			kit_path);
+		goto done;
+	}
+
+	/* The disc folder: the kit's cd/, or the caller's copy of it, where the player's files have been added. */
+	if (plain_fits(sizeof cd, cd_dir ? snprintf(cd, sizeof cd, "%s", cd_dir) : snprintf(cd, sizeof cd, "%s/cd", kit_dir),
+		"the disc folder", error, error_size))
+		goto done;
+	/* Every file the player's tool adds has to be there: without one the disc would build and lack it, and the game
+	   fail later on the console. Nothing is written. */
+	for (int i = 0; i < player_count; i++) {
+		if (plain_fits(sizeof path, snprintf(path, sizeof path, "%s/%s", cd, players[i]), players[i], error,
+			error_size))
+			goto done;
+		if (!plain_is_file(path)) {
+			kit_error(error, error_size, "%s lacks %s, a file the player's tool adds (PLAYER_FILES): the image would not "
+				"be the game's", cd, players[i]);
+			goto done;
+		}
+	}
+
+	/* The names the cue gives the image and the tracks' folder, beside it as the build's are (#177). */
+	if (plain_fits(sizeof ip, snprintf(ip, sizeof ip, "%s/%s", cd, SATDISC_IP_NAME), "the disc folder's IP.BIN",
+			error, error_size) ||
+		plain_fits(sizeof iso_name, snprintf(iso_name, sizeof iso_name, "%s.iso", name), "the image's name", error,
+			error_size) ||
+		plain_fits(sizeof audio_name, snprintf(audio_name, sizeof audio_name, "%s.audio", name), "the audio folder's name",
+			error, error_size) ||
+		plain_fits(sizeof iso, snprintf(iso, sizeof iso, "%s/%s", out_dir, iso_name), "the image", error, error_size) ||
+		plain_fits(sizeof audio_dir, snprintf(audio_dir, sizeof audio_dir, "%s/%s", out_dir, audio_name),
+			"the audio folder", error, error_size) ||
+		plain_fits(sizeof cue_path, snprintf(cue_path, sizeof cue_path, "%s/%s.cue", out_dir, name), "the cue", error,
+			error_size))
+		goto done;
+	if (satdisc_iso_file(cd, ip, date, names, iso, error, error_size) != 0)
+		goto done;
+
+	/* The audio tracks in the kit's order, NN.bin from 01 as saturn_add_disc names them, and the cue that names them. */
+	char bin_bufs[SATDISC_AUDIO_TRACKS_MAX][8];
+	const char *bin_names[SATDISC_AUDIO_TRACKS_MAX];
+	if (track_count && plain_make_dir(audio_dir) != 0 && errno != EEXIST) {
+		kit_error(error, error_size, "cannot create %s", audio_dir);
+		goto done;
+	}
+	for (int i = 0; i < track_count; i++) {
+		char src[SATDISC_ERROR_MAX], dst[SATDISC_ERROR_MAX];
+		snprintf(bin_bufs[i], sizeof bin_bufs[i], "%02d.bin", i + 1);
+		bin_names[i] = bin_bufs[i];
+		if (plain_fits(sizeof src, snprintf(src, sizeof src, "%s/audio/%s", kit_dir, tracks[i]), tracks[i], error,
+				error_size) ||
+			plain_fits(sizeof dst, snprintf(dst, sizeof dst, "%s/%s", audio_dir, bin_names[i]), audio_dir, error,
+				error_size) ||
+			satdisc_track_file(src, dst, error, error_size) != 0)
+			goto done;
+	}
+	result = satdisc_cue_file(cue_path, iso_name, audio_name, bin_names, track_count, error, error_size);
+
+done:
+	free(buf);
+	free(players);
+	free(tracks);
+	return result;
 }

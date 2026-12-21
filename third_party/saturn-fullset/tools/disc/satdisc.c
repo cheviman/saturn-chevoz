@@ -1,10 +1,13 @@
 /**
  *    Name:         satdisc.c
- *    Description:  Portable Sega Saturn disc image builder (ISO 9660 + CUE): the command line, the audio tracks and
- *                  the cue; the image itself is satdisc_iso.c's (#70), which the emulator builds in memory too.
- *    Version:      0.5.1
+ *    Description:  Portable Sega Saturn disc image builder (ISO 9660 + CUE): the command line. The image is
+ *                  satdisc_iso.c's (#70), which the emulator builds in memory too, and so are the audio tracks' files
+ *                  and the cue's text (#918), which a game's disc maker compiles in: here, the arguments and the
+ *                  listing of the tracks' folder.
+ *    Version:      0.6.0
  *    Created:      17-11-2026
- *    Modified:     30-11-2026
+ *    Modified:     21-12-2026 (0.6.0: track and cue through satdisc_track_file and satdisc_cue_file, #918; the
+ *                  cue's paths and names UTF-8 on Windows too); 30-11-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -31,13 +34,6 @@
 
 static void die(const char *msg) {
 	fprintf(stderr, "satdisc: %s\n", msg);
-	exit(1);
-}
-
-static void die_fmt(const char *fmt, const char *arg) {
-	fprintf(stderr, "satdisc: ");
-	fprintf(stderr, fmt, arg);
-	fprintf(stderr, "\n");
 	exit(1);
 }
 
@@ -71,6 +67,14 @@ static void safe_snprintf(char *buf, size_t size, const char *fmt, ...) {
 	if (ret < 0 || (size_t)ret >= size) die("path too long");
 }
 
+/* The last part of a path, after its last '/' or '\\': the name the cue gives the image and the tracks' folder. */
+static const char *last_name(const char *path) {
+	const char *slash = strrchr(path, '/');
+	const char *back = strrchr(path, '\\');
+	if (back && (!slash || back > slash)) slash = back;
+	return slash ? slash + 1 : path;
+}
+
 /* A path of the command line as satdisc_iso.c takes it, UTF-8: on Windows argv comes in the ANSI code page. */
 static void arg_path(const char *arg, char *out, size_t size) {
 #ifdef _WIN32
@@ -80,48 +84,6 @@ static void arg_path(const char *arg, char *out, size_t size) {
 #else
 	safe_snprintf(out, size, "%s", arg);
 #endif
-}
-
-/* An audio track's sector: 588 stereo samples of 16 bits, 2352 bytes (#177). */
-#define AUDIO_SECTOR_SIZE 2352
-/* A stereo sample of 16 bits: the unit an audio file is made of (#177). */
-#define AUDIO_FRAME_SIZE 4
-/* The pregap the cue gives every audio track: INDEX 00 at 00:00:00 and INDEX 01 at 00:02:00 of its file,
- * 2 seconds of 75 sectors (the cue's lines below, as libyaul's make-cue writes them) (#177). */
-#define AUDIO_PREGAP_SECTORS 150
-
-/* Write an audio track's file for the cue: the pregap's silence, the audio as it is, and its last sector
- * padded with silence (#177). */
-static void write_track(const char *in_path, const char *out_path) {
-	FILE *f_in = fopen(in_path, "rb");
-	if (!f_in) die_fmt("cannot open %s", in_path);
-	fseek(f_in, 0, SEEK_END);
-	long size = ftell(f_in);
-	fseek(f_in, 0, SEEK_SET);
-	if (size < 0) { fclose(f_in); die_fmt("cannot read %s", in_path); }
-	if (size == 0) { fclose(f_in); die_fmt("%s: an audio track can't be empty", in_path); }
-	if (size % AUDIO_FRAME_SIZE) { fclose(f_in); die_fmt("%s: not whole stereo samples of 16 bits", in_path); }
-	FILE *f_out = fopen(out_path, "wb");
-	if (!f_out) { fclose(f_in); die_fmt("cannot create %s", out_path); }
-	unsigned char buf[AUDIO_SECTOR_SIZE];
-	int failed = 0;
-	memset(buf, 0, sizeof(buf));
-	for (int i = 0; i < AUDIO_PREGAP_SECTORS; i++)
-		failed |= fwrite(buf, 1, sizeof(buf), f_out) != sizeof(buf);
-	size_t n;
-	long total = 0;
-	while ((n = fread(buf, 1, sizeof(buf), f_in)) > 0) {
-		failed |= fwrite(buf, 1, n, f_out) != n;
-		total += (long)n;
-	}
-	failed |= ferror(f_in) || total != size;
-	memset(buf, 0, sizeof(buf));
-	long pad = (AUDIO_SECTOR_SIZE - total % AUDIO_SECTOR_SIZE) % AUDIO_SECTOR_SIZE;
-	if (pad) failed |= fwrite(buf, 1, (size_t)pad, f_out) != (size_t)pad;
-	fclose(f_in);
-	failed |= fclose(f_out) != 0;
-	/* A track cut short would play as a shorter one: nothing is left behind. */
-	if (failed) { remove(out_path); die_fmt("cannot write %s", out_path); }
 }
 
 int main(int argc, char *argv[]) {
@@ -137,7 +99,11 @@ int main(int argc, char *argv[]) {
 			fprintf(stderr, "Usage: satdisc track <audio> <track.bin>\n");
 			return 1;
 		}
-		write_track(argv[2], argv[3]);
+		char in_path[SATDISC_MAX_PATH], out_path[SATDISC_MAX_PATH], error[SATDISC_ERROR_MAX];
+		arg_path(argv[2], in_path, sizeof in_path);
+		arg_path(argv[3], out_path, sizeof out_path);
+		if (satdisc_track_file(in_path, out_path, error, sizeof error) != 0)
+			die(error);
 		return 0;
 	}
 
@@ -171,59 +137,45 @@ int main(int argc, char *argv[]) {
 			fprintf(stderr, "Usage: satdisc cue <audio-tracks-directory> <image.iso>\n");
 			return 1;
 		}
-		const char *audio_dir = argv[2];
-		const char *image_path = argv[3];
-
-		FILE *f_img = fopen(image_path, "rb");
+		FILE *f_img = fopen(argv[3], "rb");
 		if (!f_img) die("image not found");
 		fclose(f_img);
 
-		const char *base = strrchr(image_path, '/');
-		if (!base) base = strrchr(image_path, '\\');
-		if (base) base++;
-		else base = image_path;
-
-		const char *audio_base = strrchr(audio_dir, '/');
-		if (!audio_base) audio_base = strrchr(audio_dir, '\\');
-		if (audio_base) audio_base++;
-		else audio_base = audio_dir;
-
-		char cue_path[SATDISC_MAX_PATH];
+		/* UTF-8 from here on, as satdisc_cue_file takes the cue's path and writes the names (#918). */
+		char audio_dir[SATDISC_MAX_PATH], image_path[SATDISC_MAX_PATH], cue_path[SATDISC_MAX_PATH];
+		arg_path(argv[2], audio_dir, sizeof audio_dir);
+		arg_path(argv[3], image_path, sizeof image_path);
+		const char *base = last_name(image_path);
+		const char *audio_base = last_name(audio_dir);
 		size_t len = strlen(image_path);
-		if (len >= 4 && strcmp(image_path + len - 4, ".iso") == 0) {
-			memcpy(cue_path, image_path, len - 4);
-			strcpy(cue_path + len - 4, ".cue");
-		} else {
-			strcpy(cue_path, image_path);
-			strcat(cue_path, ".cue");
-		}
-
-		/* Binary mode so LF is the only line ending on every platform */
-		FILE *f_cue = fopen(cue_path, "wb");
-		if (!f_cue) die("cannot create cue file");
-
-		fprintf(f_cue, "FILE \"%s\" BINARY\n", base);
-		fprintf(f_cue, "  TRACK 01 MODE1/2048\n");
-		fprintf(f_cue, "    INDEX 01 00:00:00\n");
+		if (len >= 4 && strcmp(image_path + len - 4, ".iso") == 0)
+			safe_snprintf(cue_path, sizeof cue_path, "%.*s.cue", (int)(len - 4), image_path);
+		else
+			safe_snprintf(cue_path, sizeof cue_path, "%s.cue", image_path);
 
 		char **files = (char **)malloc(MAX_FILES * sizeof(char *));
 		if (!files) die("out of memory");
 		int count = 0;
 
 #ifdef _WIN32
-		WIN32_FIND_DATAA fd;
+		/* The folder's names through the UTF-16 API, as satdisc_iso.c lists a disc folder: a name outside the ANSI code
+		   page reaches the cue whole. */
 		char search_path[SATDISC_MAX_PATH];
+		wchar_t search_wide[SATDISC_MAX_PATH];
 		safe_snprintf(search_path, sizeof(search_path), "%s\\*", audio_dir);
-		HANDLE hFind = FindFirstFileA(search_path, &fd);
+		if (MultiByteToWideChar(CP_UTF8, 0, search_path, -1, search_wide, SATDISC_MAX_PATH) <= 0) die("path too long");
+		WIN32_FIND_DATAW fd;
+		HANDLE hFind = FindFirstFileW(search_wide, &fd);
 		if (hFind == INVALID_HANDLE_VALUE) die("cannot open audio directory");
 		do {
-			if (strcmp(fd.cFileName, ".") == 0 || strcmp(fd.cFileName, "..") == 0) continue;
 			if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
-
+			char name[SATDISC_MAX_PATH];
+			if (WideCharToMultiByte(CP_UTF8, 0, fd.cFileName, -1, name, (int)sizeof name, NULL, NULL) <= 0)
+				die("a name doesn't convert to UTF-8");
 			if (count >= MAX_FILES) die("too many files");
-			files[count] = satdisc_strdup(fd.cFileName);
+			files[count] = satdisc_strdup(name);
 			count++;
-		} while (FindNextFileA(hFind, &fd) != 0);
+		} while (FindNextFileW(hFind, &fd) != 0);
 		FindClose(hFind);
 #else
 		DIR *dir = opendir(audio_dir);
@@ -245,18 +197,12 @@ int main(int argc, char *argv[]) {
 #endif
 
 		qsort(files, (size_t)count, sizeof(char *), cmp_audio_files);
-
-		int track_no = 2;
-		for (int i = 0; i < count; i++) {
-			fprintf(f_cue, "FILE \"%s/%s\" BINARY\n", audio_base, files[i]);
-			fprintf(f_cue, "  TRACK %02d AUDIO\n", track_no);
-			fprintf(f_cue, "    INDEX 00 00:00:00\n");
-			fprintf(f_cue, "    INDEX 01 00:02:00\n");
-			track_no++;
+		char error[SATDISC_ERROR_MAX];
+		int failed = satdisc_cue_file(cue_path, base, audio_base, (const char *const *)files, count, error, sizeof error);
+		for (int i = 0; i < count; i++)
 			free(files[i]);
-		}
 		free(files);
-		fclose(f_cue);
+		if (failed) die(error);
 		return 0;
 	} else {
 		fprintf(stderr, "Unknown command: %s\n", argv[1]);
