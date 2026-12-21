@@ -1,9 +1,9 @@
 /**
  *    Name:         vdp1.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.15
+ *    Version:      0.1.16
  *    Created:      17-11-2026
- *    Modified:     21-12-2026 (#161: the manual erase, of the display bank in the field after V-Blank-OUT takes it),
+ *    Modified:     21-12-2026 (#315: the V blank's erase stops at Table 4.5's dots; #161: the manual erase, of the display bank in the field after V-Blank-OUT takes it),
  *                  18-12-2026 (#207: every part takes the time the console gives it)
  *    Author:       Sebastian Toyos
  */
@@ -774,6 +774,49 @@ bool Vdp1::_mustPlot()
     return (this->_ptmr() & 0x2) != 0 || request;
 }
 
+// THE ERASE IN THE V BLANK (#315). The erase and change with VBE, FBCR 11B ("Erase by V-blank and change in next
+// field", ST-013-R3 4.2, p. 39; VBE only with FCM 1 and FCT 1, 4.1, p. 36), erases in the V blank, and the blank has time
+// for (the raster's dots - 200) x (the field's rasters - the rasters displayed) dots, Table 4.4's figures (4.4, p. 49),
+// which Table 4.5 (p. 50) gives for each mode. An area takes (X3 - X1 + 1) x (Y3 - Y1 + 1) x 8 of them, X1 and X3 the
+// registers' values (p. 49): only within the blank's dots is the erase complete, and past them p. 49 has the program
+// fill what is left with polygons at the drawing's start. So the erase reaches the area's rows from its top until its
+// dots run out, and the rows below keep what was drawn there. Seen on the console (OutRunners Saturn, US Model 2,
+// 21-12-2026): at 320 x 224 NTSC the bottom ~15 % kept the frames before, which chevoz, erasing the whole area, drew clean.
+// The erase made in the display, the 1-cycle mode's (FBCR 000B) and the manual erase's (010B, #161), both with VBE 0,
+// runs while the frame buffer is displayed in the normal and high-resolution modes (4.4, p. 48) and reaches the whole
+// area, as before.
+//? How the erase ends inside a row is not in the manual: the dots left past the last whole row are taken as the next
+//? row's first ones, from X1 on, the order a raster runs.
+//? Table 4.5 is "when non-interlaced". With interlace its figure is kept, though two fields share a raster.
+//? Table 4.5 names 320 and 352 dots: 640 and 704 take their figures, since in 8 bits a write erases two dots and X counts
+//? in 16 (p. 47), so a row takes as many writes. Its two exclusive-monitor rows, 31KC 320 x 480 and HDTV 352 x 480, are
+//? taken for HRESO's 31KC and Hi-Vision modes at either width.
+//? NTSC with 256 lines (VRESO 10B is PAL's, ST-058-R2 p. 17) and VRESO 11B have no row: the whole area is erased.
+//? The rotation, enlargement and HDTV frame buffers can't be erased during the display at all (p. 48), so their 1-cycle
+//? and manual erases would be the blank's too: not done here (#318).
+//? Where in the blank the erase runs, and whether the drawing waits for it, isn't modelled: the erase is made whole
+//? when the native makes it (the change, or a drawing's start), as before.
+namespace
+{
+	// Table 4.5, "dots usable for the V blank erase, when non-interlaced" (ST-013-R3 4.4, p. 50).
+	constexpr uint32_t ERASE_VBLANK_NTSC_320_224 = 58812;
+	constexpr uint32_t ERASE_VBLANK_NTSC_320_240 = 34684;
+	constexpr uint32_t ERASE_VBLANK_NTSC_352_224 = 63180;
+	constexpr uint32_t ERASE_VBLANK_NTSC_352_240 = 37260;
+	constexpr uint32_t ERASE_VBLANK_PAL_320_224 = 134212;
+	constexpr uint32_t ERASE_VBLANK_PAL_320_240 = 110084;
+	constexpr uint32_t ERASE_VBLANK_PAL_320_256 = 85956;
+	constexpr uint32_t ERASE_VBLANK_PAL_352_224 = 144180;
+	constexpr uint32_t ERASE_VBLANK_PAL_352_240 = 118260;
+	constexpr uint32_t ERASE_VBLANK_PAL_352_256 = 92340;
+	constexpr uint32_t ERASE_VBLANK_31KC_320_480 = 29340;
+	constexpr uint32_t ERASE_VBLANK_HDTV_352_480 = 53136;
+	// No limit: the erase made in the display, and the modes Table 4.5 has no row for.
+	constexpr uint32_t ERASE_WHOLE_AREA = 0;
+	// The dots an area's row takes per unit of X3 - X1 + 1 (p. 49).
+	constexpr uint32_t ERASE_ROW_UNIT = 8;
+}
+
 // EraseFrameBuffer: paints with EWDR the rectangle (EWLR)-(EWRR) of the draw
 // bank. Literal port of VIDSoftVdp1EraseFrameBuffer (vidsoft.c):
 //    if(((regs->FBCR & 2) == 0) || manualerase) { ...erase...; manualerase = 0; }
@@ -784,20 +827,48 @@ void Vdp1::_erase(bool displayed)
 {
     if(!displayed && (this->_fbcr() & 0x2) != 0 && !this->bus->vdp1EraseManual) { this->lastErase = false; return; }
 
+    // With FCM 1 the erase here is the one VBE asks for, made in the V blank, and it reaches the dots the blank has
+    // time for (#315); the 1-cycle mode's, and the bank it displayed handed back, are made in the display.
+    const bool vblank = !displayed && (this->_fbcr() & 0x2) != 0;
     // In worker mode the actual fill is done by the worker on ITS banks; here only
     // the request is consumed and the trace is left (lastErase), as always.
-    if(!this->workerMode) this->_eraseFill(this->bus->vdp1Fb);
+    if(!this->workerMode) this->_eraseFill(this->bus->vdp1Fb, vblank ? this->_eraseVBlankDots() : ERASE_WHOLE_AREA);
     this->bus->vdp1EraseManual = false;
     this->lastErase = true;
 }
 
-// The manual erase's (#161): the display bank, which the CPU can't reach (Figure 2.1's note 2, p. 18).
+// The manual erase's (#161): the display bank, which the CPU can't reach (Figure 2.1's note 2, p. 18). It is made in the
+// field's display (FBCR 010B, VBE 0: 4.4, p. 48), so it reaches the whole area.
 void Vdp1::_eraseDisplay()
 {
-    if(!this->workerMode) this->_eraseFill(this->_fbDisplay);
+    if(!this->workerMode) this->_eraseFill(this->_fbDisplay, ERASE_WHOLE_AREA);
 }
 
-void Vdp1::_eraseFill(std::vector<uint8_t>& fb)
+// The dots the V blank's erase has time for in the display mode TVMD asks for (Table 4.5), or ERASE_WHOLE_AREA where the
+// table has no row.
+uint32_t Vdp1::_eraseVBlankDots()   //!wip, 21-12-2026
+{
+    const auto& r = this->bus->vdp2Regs;
+    if(r.size() < 2) return ERASE_WHOLE_AREA;
+    const uint32_t tvmd = (static_cast<uint32_t>(r[0x00]) << 8) | r[0x01];
+    // TVMD (ST-058-R2 pp. 16-17): HRESO in bits 2-0, its bit 0 the 352 and 704 dots' clock; VRESO in bits 5-4.
+    const uint32_t hreso = tvmd & 0x7, vreso = (tvmd >> 4) & 0x3;
+    const bool wide = (hreso & 0x1) != 0;
+    // HRESO 1xxB: the exclusive monitor, which ignores VRESO (p. 17): 31KC at 320 and 640, HDTV at 352 and 704.
+    if(hreso & 0x4) return wide ? ERASE_VBLANK_HDTV_352_480 : ERASE_VBLANK_31KC_320_480;
+    if(this->bus->isPal())
+    {
+        if(vreso == 0) return wide ? ERASE_VBLANK_PAL_352_224 : ERASE_VBLANK_PAL_320_224;
+        if(vreso == 1) return wide ? ERASE_VBLANK_PAL_352_240 : ERASE_VBLANK_PAL_320_240;
+        if(vreso == 2) return wide ? ERASE_VBLANK_PAL_352_256 : ERASE_VBLANK_PAL_320_256;
+        return ERASE_WHOLE_AREA;
+    }
+    if(vreso == 0) return wide ? ERASE_VBLANK_NTSC_352_224 : ERASE_VBLANK_NTSC_320_224;
+    if(vreso == 1) return wide ? ERASE_VBLANK_NTSC_352_240 : ERASE_VBLANK_NTSC_320_240;
+    return ERASE_WHOLE_AREA;
+}
+
+void Vdp1::_eraseFill(std::vector<uint8_t>& fb, uint32_t dots)
 {
     {
         const uint16_t ewdr = this->_ewdr(), ewlr = this->_ewlr(), ewrr = this->_ewrr();
@@ -805,6 +876,21 @@ void Vdp1::_eraseFill(std::vector<uint8_t>& fb)
         const uint32_t y1 = ewlr & 0x1FF;
         uint32_t h = (ewrr & 0x1FF) + 1;
         if(h > this->_fbHeight) h = this->_fbHeight;
+        // The V blank's erase (#315): the rows its dots reach, from the area's top, each taking (X3 - X1 + 1) x 8 of
+        // them with the registers' X1 and X3 (p. 49), and what is left of them in the row after the last whole one.
+        uint32_t rest = 0;
+        if(dots != ERASE_WHOLE_AREA)
+        {
+            const uint32_t regX1 = (ewlr >> 9) & 0x3F, regX3 = (ewrr >> 9) & 0x7F;
+            //? With X1 at or past X3 the manual has the erase cover one dot (p. 47), which _eraseFill doesn't write
+            //? either: a row is taken to cost one unit then.
+            const uint32_t perRow = (regX3 >= regX1 ? regX3 - regX1 + 1 : 1) * ERASE_ROW_UNIT;
+            if(h > y1 && dots / perRow < h - y1)
+            {
+                h = y1 + dots / perRow;
+                rest = dots % perRow;
+            }
+        }
 
         // The rectangle is painted with ONE repeated value over contiguous rows, so
         // the first row is written and the rest are block-copied with copyWithin.
@@ -819,22 +905,31 @@ void Vdp1::_eraseFill(std::vector<uint8_t>& fb)
             // of X1 1, X3 20 (dots 8 to 159) over 104 lines writes 15,808 words (sdk/tests/clock_change, #153).
             uint32_t w = ((ewrr >> 6) & 0x3F8);       // ((EWRR >> 9) & 0x7F) * 8
             if(w > this->_fbWidth) w = this->_fbWidth;
-            if(w > x1 && h > y1)
+            if(w > x1)
             {
                 const uint8_t hi = (ewdr >> 8) & 0xFF, lo = ewdr & 0xFF;
                 const uint32_t o0 = (y1 * this->_fbWidth + x1) * 2;
                 const uint32_t bytesWidth = (w - x1) * 2;
-                if(hi == lo) std::fill(fb.begin() + o0, fb.begin() + o0 + bytesWidth, hi);
-                else for(uint32_t o = o0; o < o0 + bytesWidth; o += 2){ fb[o] = hi; fb[o + 1] = lo; }
-                const uint32_t step = this->_fbWidth * 2;
-                for(uint32_t y = y1 + 1; y < h; y++)
+                const auto paint = [&fb, hi, lo](uint32_t from, uint32_t bytes)
                 {
-                    // copyWithin(target, start, end)
-                    // In JS: array.copyWithin(target, start, end)
-                    // In C++: std::copy_n(array.begin() + start, end - start, array.begin() + target)
-                    uint32_t target = o0 + (y - y1) * step;
-                    std::copy_n(fb.begin() + o0, bytesWidth, fb.begin() + target);
+                    if(hi == lo) std::fill(fb.begin() + from, fb.begin() + from + bytes, hi);
+                    else for(uint32_t o = from; o < from + bytes; o += 2){ fb[o] = hi; fb[o + 1] = lo; }
+                };
+                const uint32_t step = this->_fbWidth * 2;
+                if(h > y1)
+                {
+                    paint(o0, bytesWidth);
+                    for(uint32_t y = y1 + 1; y < h; y++)
+                    {
+                        // copyWithin(target, start, end)
+                        // In JS: array.copyWithin(target, start, end)
+                        // In C++: std::copy_n(array.begin() + start, end - start, array.begin() + target)
+                        uint32_t target = o0 + (y - y1) * step;
+                        std::copy_n(fb.begin() + o0, bytesWidth, fb.begin() + target);
+                    }
                 }
+                // The V blank's dots left past the last whole row (#315), a word each.
+                if(rest) paint(o0 + (h - y1) * step, std::min(rest * 2, bytesWidth));
             }
         }
         else
@@ -849,6 +944,12 @@ void Vdp1::_eraseFill(std::vector<uint8_t>& fb)
             {
                 const uint32_t o = y * this->_fbWidth;
                 if(w > x1) std::fill(fb.begin() + o + x1, fb.begin() + o + w, v);
+            }
+            // The V blank's dots left past the last whole row (#315): in 8 bits a write erases two dots (p. 47).
+            if(rest && w > x1)
+            {
+                const uint32_t o = h * this->_fbWidth + x1;
+                std::fill(fb.begin() + o, fb.begin() + o + std::min(rest * 2, w - x1), v);
             }
         }
     }
