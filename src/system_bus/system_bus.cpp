@@ -1,9 +1,9 @@
 /**
  *    Name:         system_bus.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.3.38
+ *    Version:      0.3.39
  *    Created:      17-11-2026
- *    Modified:     22-12-2026 (0.3.38: #329, VBE's level is the one it had at the first H-Blank-IN after V-Blank-IN; 0.3.37: #284, #253, the console drive's seek by its distance, its FAD and BUSY, and the same start again
+ *    Modified:     22-12-2026 (0.3.39: #329, the V blank's erase is made at V-Blank-OUT, comments; 0.3.38: #329, VBE's level is the one it had at the first H-Blank-IN after V-Blank-IN; 0.3.37: #284, #253, the console drive's seek by its distance, its FAD and BUSY, and the same start again
  *                  seeks; 0.3.36: #328, who writes sound RAM, told to a RingWatch), 21-12-2026 (0.3.35: #314, a DMA end passed as it rises leaves IST, and one still waiting in the SH-2 when its level starts again comes back when the level stops; 0.3.34: #299, the drive's second disc put in at the first CDOFF; 0.3.26: #256, a clock change hands the SCSP's samples not yet drained to the new engine;
  *                  0.3.27: #273, HCNT's layout in the line: the console's 870 and 872 at VCNT 226;
  *                  0.3.28: #161, the manual erase's FBCR write taken at V-Blank-OUT; 0.3.29: #268, the A-bus's CS2 row in WAIT_AREAS, the console's CD block word read; 0.3.30: #269, SETTIME's day of the week kept as sent; 0.3.31: #271, the SR's port modes after a batch; 0.3.32: #171, an SMPC command's end an event at its own cycle; 0.3.33: #270, the INTBACK's status at the console's time, later on V-BLANK-IN; 0.3.34: #295, the cartridge's clock for the Action Replay's flash),
@@ -6984,8 +6984,8 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 			uint32_t off = a & 0x1F;
 			// TVMR (offset 0x00), for VBE, bit 3: "erase with V blank". The VDP1 looks at its level once a blank, at the
 			// first H-Blank-IN after V-Blank-IN (#329, VDP1_VBE_TAKEN_AT), and the blank's erase goes by that. A write past
-			// that place keeps here the level it finds, for _buildEraseVBlank to read at the change, and its own counts for
-			// the next blank.
+			// that place keeps here the level it finds, for Vdp1::_eraseVBlank to read at V-Blank-OUT, and its own counts
+			// for the next blank.
 			// The level can't be read at the change alone, as Yabause's Vdp2VBlankOUT does: Street Fighter Alpha writes,
 			// every frame (measured 27-07-2026), TVMR 8 (VBE 1), reads EDSR 6 times (the wait), then TVMR 0, FBCR 3 and
 			// PTMR 1, so VBE is 0 again by the change; read there, it never erased and each frame was drawn over the last

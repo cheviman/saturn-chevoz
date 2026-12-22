@@ -1,9 +1,9 @@
 /**
  *    Name:         vdp1.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.18
+ *    Version:      0.1.19
  *    Created:      17-11-2026
- *    Modified:     22-12-2026 (0.1.18: #329, the V blank's erase goes by VBE as of the first H-Blank-IN after V-Blank-IN; 0.1.17: #315, the V blank's erase reaches the rows the console's does, past Table 4.5's),
+ *    Modified:     22-12-2026 (0.1.19: #329, the V blank's erase made at the blank's end, on the display bank, and no longer at the next drawing's start; 0.1.18: #329, the V blank's erase goes by VBE as of the first H-Blank-IN after V-Blank-IN; 0.1.17: #315, the V blank's erase reaches the rows the console's does, past Table 4.5's),
  *                  21-12-2026 (0.1.16: #262, the walk's record for the video viewers; #315: the V blank's erase stops where its dots run out; #161: the manual erase, of the display bank in the field after V-Blank-OUT takes it),
  *                  18-12-2026 (#207: every part takes the time the console gives it)
  *    Author:       Sebastian Toyos
@@ -328,6 +328,8 @@ void Vdp1::latchChange()   //!wip, 12-12-2026
 	this->_changeFbcr = static_cast<uint16_t>(this->_fbcr());
 	this->_changeDue = (this->_changeFbcr & 0x2) == 0 || this->bus->vdp1ChangeManual;
 	this->bus->vdp1ChangeManual = false;
+	// The blank that ends here made its erase, before the change (#329).
+	this->_eraseVBlank();
 	// THE MANUAL ERASE (#161): FCM 1 and FCT 0, "Erase in next field" (ST-013-R3 4.2, p. 38's table), taken here with
 	// FCT, "updated at the time of a field change". What it erases is the display frame buffer, in that next field, and
 	// it changes nothing (p. 39, Erase (Manual Mode)); Table 4.3(a) (p. 39) has the frame buffer displayed in that
@@ -337,8 +339,8 @@ void Vdp1::latchChange()   //!wip, 12-12-2026
 	// (Table 4.3(a)'s 20 frames/sec rows leave the setting blank in the field between the change and the erase, and
 	// that field erases nothing).
 	//? A field that finds FCM 1 and FCT 0 left in FBCR from an earlier write is read as not erasing: not measured.
-	//? Nor are EWDR, EWLR and EWRR's times: the erase reads them when its field ends (plot), as the drawing's does at
-	//? its start.
+	//? Nor are EWDR, EWLR and EWRR's times: the erase reads them when its field ends (plot), as the 1-cycle mode's does
+	//? at its drawing's start.
 	this->_eraseDue = (this->_changeFbcr & 0x3) == 0x2 && this->bus->vdp1EraseDisplayManual;
 	this->bus->vdp1EraseDisplayManual = false;
 }
@@ -381,9 +383,6 @@ void Vdp1::plot()   //!wip, 03-12-2026
     if(erasedDisplay) this->_eraseDisplay();
     this->_eraseField = this->_eraseDue;
     this->_eraseDue = false;
-    // VBE erases in the V blank that ends here: it is asked for before the change, so the erase is done for a drawing
-    // this change starts, and one VBE cleared after the change doesn't erase again at the next.
-    this->_buildEraseVBlank();
     if(change)
     {
         // A drawing that hasn't fetched its draw end command by the change is cut there: the drawing can't always
@@ -434,7 +433,6 @@ void Vdp1::plot()   //!wip, 03-12-2026
     }
     else
     {
-        this->lastErase = false;
         if(eraseHanded) this->_erase(true);
         // No change: the drawing goes on in the next field (manual mode; until a change is asked for, the
         // characters go into the back screen, 4.2, p. 39).
@@ -498,12 +496,12 @@ void Vdp1::_plotWhole()
     this->_eraseField = false;
 
     this->lastPlot = this->_mustPlot();
+    this->lastErase = false;
     if(this->lastPlot)
     {
         this->_erase();             // VIDSoftVdp1DrawStartBody -> EraseFrameBuffer
         this->_drawCommands();    // Vdp1DrawCommands on the draw bank
     }
-    else this->lastErase = false;
 
     this->_buildEraseVBlank();     // Vdp2VBlankOUT: VBE arms the erase of the next frame
     this->_swapBanks();     // VIDSoftVdp1SwapFrameBuffer
@@ -514,10 +512,10 @@ void Vdp1::_plotWhole()
 
 // PTM 01B written: "drawing begins when the register is written", and written again during a drawing, drawing
 // starts over from the head of the command table (ST-013-R3 4.3, p. 45). The drawing walks its list up to the next frame
-// change, past the next V-Blank-OUT (changeCycle), where the change may cut it (plot). The erase goes before it, as
-// plot() did before #146.
-//? The console erases the bank at the change (4.4); the native erases the bank it is about to draw into when the
-//? drawing starts, as it always did, so a second start in one field erases again.
+// change, past the next V-Blank-OUT (changeCycle), where the change may cut it (plot). The 1-cycle mode's erase goes
+// before it, as plot() did before #146; the V blank's is made by then (_eraseVBlank), and the start doesn't repeat it.
+//? In the 1-cycle mode the console erases the bank while it is displayed (4.4, p. 48); the native erases the bank it is
+//? about to draw into when the drawing starts, as it always did, so a second start in one field erases again.
 void Vdp1::trigger(int64_t now)   //!wip, 03-12-2026
 {
 	this->_cutDrawing(now);
@@ -802,8 +800,8 @@ bool Vdp1::_mustPlot()
 //? NTSC with 256 lines (VRESO 10B is PAL's, ST-058-R2 p. 17) and VRESO 11B have no row: the whole area is erased.
 //? The rotation, enlargement and HDTV frame buffers can't be erased during the display at all (p. 48), so their 1-cycle
 //? and manual erases would be the blank's too: not done here (#318).
-//? Where in the blank the erase runs, and whether the drawing waits for it, isn't modelled: the erase is made whole
-//? when the native makes it (the change, or a drawing's start), as before.
+//? Where in the blank the erase runs isn't modelled: it is made whole at the blank's end (_eraseVBlank). The bank is the
+//? displayed one until the change, so neither the CPU nor a drawing can see it half erased.
 namespace
 {
 	// The raster's dots at 320 and 352 (Table 4.4, ST-013-R3 4.4, p. 49), which 640 and 704 share.
@@ -827,13 +825,14 @@ namespace
 // bank. Literal port of VIDSoftVdp1EraseFrameBuffer (vidsoft.c):
 //    if(((regs->FBCR & 2) == 0) || manualerase) { ...erase...; manualerase = 0; }
 // FCM=0 is "1-cycle mode" and erases on every plot. With FCM=1 the erase is on the
-// EDGE and only happens if someone asked for it: the FBCR write with (val&3)==2,
-// or the VBE at the close of the previous frame (see _buildEraseVBlank).
+// EDGE and only happens if someone asked for it: on the system clock nobody does, the V
+// blank having made its own on the display bank (_eraseVBlank, #329). What asks is the VBE at
+// the close of a rig's frame (see _buildEraseVBlank), and the VDP1 worker's message.
 void Vdp1::_erase(bool displayed)
 {
-    if(!displayed && (this->_fbcr() & 0x2) != 0 && !this->bus->vdp1EraseManual) { this->lastErase = false; return; }
+    if(!displayed && (this->_fbcr() & 0x2) != 0 && !this->bus->vdp1EraseManual) return;
 
-    // With FCM 1 the erase here is the one VBE asks for, made in the V blank, and it reaches the dots the blank has
+    // With FCM 1 the erase here is the one VBE asked for, made in the V blank, and it reaches the dots the blank has
     // time for (#315); the 1-cycle mode's, and the bank it displayed handed back, are made in the display.
     const bool vblank = !displayed && (this->_fbcr() & 0x2) != 0;
     // In worker mode the actual fill is done by the worker on ITS banks; here only
@@ -958,14 +957,42 @@ void Vdp1::_eraseFill(std::vector<uint8_t>& fb, uint32_t dots)
 // VBE (TVMR bit 3): with manual bank change, the erase is requested by the VBlank.
 // Port of Vdp2VBlankOUT (vdp2.c), which evaluates it AFTER the frame's plot:
 //    if((Vdp1Regs->FBCR & 2) && (Vdp1Regs->TVMR & 8)) manualerase = 1;
-// That is: it arms the erase of the NEXT frame, not the current one.
-// VBE's level is the one it had at the first H-Blank-IN after V-Blank-IN (#329): the one the bus kept when TVMR was
-// written past it, or the register's when it wasn't. FCM is FBCR's at the change, taken anywhere in the blank (#212).
+// That is: it arms the erase of the NEXT frame, not the current one. Only for a rig with no system clock (_plotWhole),
+// whose frame has no blank to make it in: on the clock it is _eraseVBlank's.
 // ==== chunk vdp1_02 ====
 void Vdp1::_buildEraseVBlank()
 {
+	if((this->_fbcr() & 0x2) && (this->_tvmr() & 0x8)) this->bus->vdp1EraseManual = true;
+}
+
+// THE V BLANK'S ERASE, ON THE SYSTEM CLOCK (#329), at the blank's end (latchChange). It falls on the bank displayed until
+// then, and the change that follows hands that bank over erased (ST-013-R3 4.2, p. 39, the erase and change), so whoever
+// reads it from the change on finds EWDR in it, the CPU, a DMA or a save state, whether or not a drawing starts. Until
+// this, the blank only asked for it and the next drawing's start erased the bank drawn: saturn-fullset's vdp1_vbe_sweep,
+// which starts none, read every dot kept with VBE set on time (cheviman/saturn-fullset#977), and a drawing started
+// later wiped what the CPU had written into the bank since the change.
+// With no change to follow it is still the display bank's, and the next field shows it erased: the console's (saturn-
+// fullset's docs/decisions.md, #46 and #593, 08-12-2026: VBE left set at a blank with no change blanked the area on the
+// screen, and VBE 0 there left it). The old way left the display bank whole and erased the one being drawn.
+// VBE's level is the one it had at the first H-Blank-IN after V-Blank-IN: the one the bus kept when TVMR was written past
+// it, or the register's when it wasn't. FCM is FBCR's as V-Blank-OUT takes it, written anywhere in the blank (#212).
+// EWDR, EWLR and EWRR are the registers' at V-Blank-OUT, so a write from line 0 on is the next blank's.
+//? The manual gives the three the switch of the frame buffers as their time (System Register Settings Switch Timing,
+//? p. 35), which may mean a write in the blank waits for the erase after this one: not measured.
+//? The manual has VBE only with FCM 1 and FCT 1 (4.1, p. 36). The console's blanks with no change had FCT 1 still in
+//? FBCR, used up by the change before; VBE with FCT 0 isn't measured, and erases here as it did.
+void Vdp1::_eraseVBlank()   //!wip, 22-12-2026
+{
+	this->lastErase = false;
 	const bool vbe = this->bus->vdp1VbeTaken ? this->bus->vdp1VbeKept : (this->_tvmr() & 0x8) != 0;
-	if((this->_fbcr() & 0x2) && vbe) this->bus->vdp1EraseManual = true;
+	if((this->_changeFbcr & 0x2) == 0 || !vbe) return;
+	// In worker mode the banks are the worker's, and its frame has no blank either: it is asked for as before, for the
+	// message to carry (vdp1_worker's eraseManual) and the worker's next drawing to make.
+	//? The worker isn't in the build (#146): there the bank would still come back whole until a drawing starts.
+	if(this->workerMode) { this->bus->vdp1EraseManual = true; return; }
+	this->_configureGeometry();   // TVMR as the blank leaves it: _eraseFill goes by the bank's width and depth
+	this->_eraseFill(this->_fbDisplay, this->_eraseVBlankDots());
+	this->lastErase = true;
 }
 
 // SwapFrameBuffer: literal port of VIDSoftVdp1SwapFrameBuffer (vidsoft.c):

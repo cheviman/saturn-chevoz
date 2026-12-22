@@ -1,9 +1,9 @@
 /**
  *    Name:         vdp1.h
  *    Description:  The Saturn's VDP1: sprite and polygon processor. A line-for-line port of htmlsaturn's vdp1.js.
- *    Version:      0.1.17
+ *    Version:      0.1.18
  *    Created:      16-11-2026
- *    Modified:     22-12-2026 (0.1.17: #315, the V blank's erase reaches the rows the console's does),
+ *    Modified:     22-12-2026 (0.1.18: #329, _eraseVBlank, the V blank's erase on the display bank; 0.1.17: #315, the V blank's erase reaches the rows the console's does),
  *                  21-12-2026 (0.1.16: #262, dotRecord, what a walk drew table by table; #315: the V blank's erase stops where its dots run out; #161: the manual erase, of the display bank in the next field),
  *                  18-12-2026 (#207: the time of every part, from the second disc the console timed)
  *    Author:       Sebastian Toyos
@@ -320,6 +320,7 @@ public:
 
     // Diagnostics
     bool lastPlot;
+    // An erase was made since the last V-Blank-OUT, its own blank's among them (_eraseVBlank); in a rig, this frame's.
     bool lastErase;
     // The bank displayed since the last change is in a 1-cycle field: it is erased when it is handed back (#153).
     bool _eraseDisplayed;
@@ -449,7 +450,10 @@ public:
     // dots: how many the erase has time for (_eraseVBlankDots, #315), 0 for the whole area.
     void _eraseFill(std::vector<uint8_t>& fb, uint32_t dots);
     uint32_t _eraseVBlankDots();
+    // VBE's erase: a rig's, asked for at its frame's end, and the system clock's, made at V-Blank-OUT on the display bank
+    // (#329).
     void _buildEraseVBlank();
+    void _eraseVBlank();
     bool _swapBanks();
     void _changeBanks(uint16_t fbcr);
     void _refreshState();
