@@ -351,6 +351,12 @@ add_executable(test_sh2_fetch_pages tests/sh2/fetch_pages.cpp)
 target_link_libraries(test_sh2_fetch_pages PRIVATE chevoz_core)
 add_test(NAME sh2_fetch_pages COMMAND test_sh2_fetch_pages)
 
+# What an access costs the SH-2 in each memory (#189): a measuring disc's loops against its page on the console, high and
+# low work RAM, the 4 MB RAM cartridge and the VRAMs, through the cache and past it, and the table before as the control.
+add_executable(test_sh2_memory_costs tests/sh2/memory_costs.cpp)
+target_link_libraries(test_sh2_memory_costs PRIVATE chevoz_core)
+add_test(NAME sh2_memory_costs COMMAND test_sh2_memory_costs)
+
 # The SH-2 against htmlsaturn's SH-2 on every opcode. The case file is generated (48 MB, not in the
 # repo): node tests/sh2/export-differential.mjs <htmlsaturn> build/sh2-differential.txt
 add_executable(test_sh2_differential tests/sh2/differential.cpp)
