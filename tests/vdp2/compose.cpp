@@ -7,11 +7,13 @@
  *                  sprite, the sprite's offset and ratio, the extended color calculation with the sprite as the top,
  *                  second and third image). Built with -DCOMPOSE_BEFORE_294 against the core before #117 the
  *                  sprite is put over the VDP2's frame, as that core did, and the #117 scenes fail.
- *    Version:      0.1.4
+ *                  saturn-fullset#264: a save state of another resolution.
+ *    Version:      0.1.5
  *    Created:      28-11-2026
- *    Modified:     04-12-2026 (#117: the sprite among the images)
+ *    Modified:     22-12-2026 (a state of another resolution loaded, with the gradation's buffers), 04-12-2026 (#117: the sprite among the images)
  *    Author:       Sebastian Toyos
  */
+#include "machine/state_io.h"
 #include "system_bus/system_bus.h"
 #include "vdp1/vdp1.h"
 #include "vdp2/vdp2.h"
@@ -1098,6 +1100,63 @@ namespace
 	}
 }
 
+namespace
+{
+	// --- A save state of another resolution (saturn-fullset#264) with the gradation's buffers (#116) ---
+	// The load changes the VDP2's width and height, so the next render's _resize() finds nothing to change: the load
+	// itself has to give the gradation's buffers the new frame's size, or render() clears lines past their end.
+	constexpr uint16_t TV_320_DOUBLE = TV_320 | TVMD_LSMD_DOUBLE;   // 320x448, double-density interlace (p.16)
+	constexpr size_t OFFSET_CHANNELS = 3;   // _gradDots' bytes a dot: red, green and blue (vdp2.cpp's VDP2_OFFSET_CHANNELS)
+	constexpr uint8_t STALE_BYTE = 0xFF;   // what the buffers hold before the load: a render that read it would differ
+
+	// Loads into a VDP2 that has drawn `fromTvmd` the state of one that has drawn `toTvmd`. The same scene in both, so
+	// the frame after the load is the one of the VDP2 the state came from.
+	void checkLoadedState(const char* name, uint16_t fromTvmd, uint16_t toTvmd)
+	{
+		cases++;
+		Rig saved; gradationBitmap(saved, toTvmd, CCCTL_BOKEN | CCCTL_BOKN_NBG0);
+		Rig loaded; gradationBitmap(loaded, fromTvmd, CCCTL_BOKEN | CCCTL_BOKN_NBG0);
+		if(!saved.render() || !loaded.render()) { std::printf("%s: no picture\n", name); failed++; return; }
+		saturn::Vdp2& v = *loaded.vdp2;
+		if(v.width == saved.vdp2->width && v.height == saved.vdp2->height)
+		{
+			std::printf("%s: both frames are %dx%d, the case needs two sizes\n", name, v.width, v.height);
+			failed++;
+			return;
+		}
+		std::fill(v._gradDots.begin(), v._gradDots.end(), STALE_BYTE);
+		std::fill(v._gradOn.begin(), v._gradOn.end(), STALE_BYTE);
+
+		saturn::StateIo out;
+		saved.vdp2->serialize(out);
+		saturn::StateIo in(out.data);
+		v.serialize(in);
+		loaded.reg(TVMD, toTvmd);   // the registers are the bus's part of the state
+
+		// Checked before any render: with the old size, render() itself would write out of bounds.
+		const size_t dots = static_cast<size_t>(v.width) * v.height;
+		const size_t dotBytes = dots * OFFSET_CHANNELS;
+		if(v._gradOn.size() != dots || v._gradDots.size() != dotBytes)
+		{
+			std::printf("%s: %dx%d after the load, _gradOn has %zu entries (expected %zu), _gradDots %zu bytes (expected %zu)\n",
+				name, v.width, v.height, v._gradOn.size(), dots, v._gradDots.size(), dotBytes);
+			failed++;
+			return;
+		}
+		if(!saved.render() || !loaded.render()) { std::printf("%s: no picture after the load\n", name); failed++; return; }
+		if(v.fb != saved.vdp2->fb) { std::printf("%s: the frame after the load differs\n", name); failed++; return; }
+		std::printf("%s: same frame\n", name);
+	}
+
+	void casesLoadedState()
+	{
+		checkLoadedState("state_320x224_loads_640x224", TV_320, TV_640);
+		checkLoadedState("state_640x224_loads_320x224", TV_640, TV_320);
+		checkLoadedState("state_320x224_loads_320x448", TV_320, TV_320_DOUBLE);
+		checkLoadedState("state_320x448_loads_320x224", TV_320_DOUBLE, TV_320);
+	}
+}
+
 int main()
 {
 	casesBitmap();
@@ -1111,6 +1170,7 @@ int main()
 	casesGradation();
 	casesMsbShadow();
 	casesSpriteImage();
+	casesLoadedState();
 	std::printf("VDP2 composition: %d cases, %d differ\n", cases, failed);
 	return failed == 0 ? 0 : 1;
 }
