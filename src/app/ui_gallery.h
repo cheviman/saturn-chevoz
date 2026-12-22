@@ -4,9 +4,9 @@
  *                  game's details beside it and the pad's hints below, as Sebas's pen.dev frame "Gallery"
  *                  (local/ui.pen). Driven by the pad alone (Dear ImGui's gamepad navigation, an on-screen keyboard
  *                  for the search) as well as by the mouse and the keyboard.
- *    Version:      0.1.0
+ *    Version:      0.1.1
  *    Created:      29-11-2026
- *    Modified:     29-11-2026
+ *    Modified:     22-12-2026 (#137: the set up screen), 29-11-2026
  *    Author:       Sebastian Toyos
  */
 #pragma once
@@ -74,6 +74,39 @@ namespace app
 	// The discs a tab shows for a search, in the order the grid shows them: by title, Recent by last played (the
 	// most recent first, never played left out). Matches title, product number and file name, any case.
 	std::vector<const Disc*> galleryView(const GalleryModel& model, int tab, const std::string& search);
+
+	// The first screen of a run that can't show the gallery yet (#137): the BIOS, a folder of games and a single disc
+	// as three steps. It stays while the player sets them, in any order, and only its own buttons leave it.
+	struct SetupState
+	{
+		int target = -1;                 // the step the focus was last sent to (SetupTarget), -1 for none
+	};
+
+	enum SetupTarget { SETUP_BIOS, SETUP_GAMES, SETUP_GO };
+
+	struct SetupModel
+	{
+		std::string biosPath, biosName, biosNote;   // the note: what is known of a dump games don't boot on
+		char biosArea = 0;
+		std::vector<std::string> folders;
+		int discsFound = 0;
+		bool scanning = false;
+		std::string discPath;
+		bool padConnected = false;
+	};
+
+	struct SetupActions
+	{
+		bool chooseBios = false, chooseFolder = false, chooseDisc = false;
+		bool playDisc = false, openLibrary = false;
+		bool settings = false;
+	};
+
+	// Whether the first screen has the window: never over a game; once open it stays until the caller closes it
+	// (openLibrary); and it opens whenever there is no BIOS or no library folder, which the gallery needs.
+	inline bool setupShown(bool open, bool running, bool bios, bool library) { return !running && (open || !bios || !library); }
+
+	SetupActions drawSetup(App& app, SetupState& state, const SetupModel& model, float k);
 
 	// "14 h 05", "3 min", "0 min".
 	std::string playedText(int64_t seconds);

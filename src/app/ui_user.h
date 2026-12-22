@@ -1,6 +1,6 @@
 /**
  *    Name:         ui_user.h
- *    Description:  chevoz's user layer (#88): the menu bar, the start screen while no disc runs, and the notice.
+ *    Description:  chevoz's user layer (#88): the in-game bar, the starting state, the pause guide and the notice.
  *                  The gallery (#90) and the player's menus (#91) grow from here.
  *    Version:      0.1.0
  *    Created:      29-11-2026

@@ -2,9 +2,9 @@
  *    Name:         app.h
  *    Description:  What chevoz's window shares between its main loop and its interface layers (#88): the running
  *                  machine, the presentation settings and the requests the menus make of the main loop.
- *    Version:      0.2.3
+ *    Version:      0.2.4
  *    Created:      29-11-2026
- *    Modified:     18-12-2026 (0.2.3: gpuAdapter, the adapter in use, #293), 16-12-2026 (0.2.2: each port's pad state, the 3D pad's mode, #260)
+ *    Modified:     22-12-2026 (#137: the set up screen), 18-12-2026 (0.2.3: gpuAdapter, the adapter in use, #293), 16-12-2026 (0.2.2: each port's pad state, the 3D pad's mode, #260)
  *    Author:       Sebastian Toyos
  */
 #pragma once
@@ -65,8 +65,8 @@ namespace app
 		std::string useBios;         // a BIOS of the Settings page's list to choose (its path); empty for none
 		bool quit = false;
 		bool toggleFullscreen = false;
-		bool stop = false;           // end the run and go back to the start screen or the gallery
-		bool chooseLibrary = false;  // the start screen's "choose a library folder" (#90)
+		bool stop = false;           // end the run and go back to the first screen or the gallery
+		bool chooseLibrary = false;  // choose a library folder (#90)
 		bool openLogFolder = false;  // the system's file browser on the log's folder (#91)
 		bool applyWindowSize = false;
 		bool reopenAudio = false;    // the audio device or its latency changed
@@ -101,9 +101,9 @@ namespace app
 		bool guideOpen = false;
 		bool guideResumes = false;   // the game ran when the guide opened, so closing it resumes
 		int guideTab = 0;
-		bool menuBarVisible = true;  // the start screen's menu bar; in a game the bar floats and hides (ui_user.cpp)
-		// The gallery (#90) is the first screen once a library folder is chosen: main.cpp draws it, and the user
-		// layer then draws neither the start screen nor its menu bar (the gallery's top bar has their place).
+		// The first screen (ui_gallery.h's drawSetup, #137): open with no BIOS or no library folder, and until the
+		// player leaves it. The gallery (#90) is the screen otherwise while no game runs. main.cpp draws both.
+		bool setupOpen = false;
 		bool galleryShown = false;
 
 		// #91: the settings file, the log and the save states.

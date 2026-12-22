@@ -1,8 +1,8 @@
 # Name:         CMakeLists.txt
 # Description:  The native debugging emulator: the core as a library, its tests, and the CD block's SH-1 board (#178).
-# Version:      0.8.23
+# Version:      0.8.24
 # Created:      16-11-2026
-# Modified:     22-12-2026 (0.8.23: #328, scsp/ring_watch.cpp and machine_dsp_ring_watch), 21-12-2026 (0.8.22: #262, ui_video.cpp in the window's development layer, and test_app_video; 0.8.21: #314, scu_dma_end_held; 0.8.20: #262, debug/video.cpp, debug_video and debug_video_samples; 0.8.19: #34, se_live.cpp and se_live_channel.cpp, and debug_se_live; 0.8.18: the headless's replay.cpp and test_replay, #261; 0.8.17: #299, cd_drive_disc; 0.8.16: #311, cd_read_file and CHEVOZ_ASAN; 0.8.15: #265, debug_write_back; 0.8.14: the headless's cpu_counts.cpp, #292 and #229; 0.8.13: test_sh2_counts, #229 and #292; 0.8.12: #241, scu_dsp_dma_program; 0.8.11: #240, scu_dsp_dma_zero_count; 0.8.10: #267, machine_slave_clock; 0.8.9: builds with no saturn-fullset beside it, its files copied in third_party/saturn-fullset
+# Modified:     22-12-2026 (0.8.24: #137, test_app_setup; 0.8.23: #328, scsp/ring_watch.cpp and machine_dsp_ring_watch), 21-12-2026 (0.8.22: #262, ui_video.cpp in the window's development layer, and test_app_video; 0.8.21: #314, scu_dma_end_held; 0.8.20: #262, debug/video.cpp, debug_video and debug_video_samples; 0.8.19: #34, se_live.cpp and se_live_channel.cpp, and debug_se_live; 0.8.18: the headless's replay.cpp and test_replay, #261; 0.8.17: #299, cd_drive_disc; 0.8.16: #311, cd_read_file and CHEVOZ_ASAN; 0.8.15: #265, debug_write_back; 0.8.14: the headless's cpu_counts.cpp, #292 and #229; 0.8.13: test_sh2_counts, #229 and #292; 0.8.12: #241, scu_dsp_dma_program; 0.8.11: #240, scu_dsp_dma_zero_count; 0.8.10: #267, machine_slave_clock; 0.8.9: builds with no saturn-fullset beside it, its files copied in third_party/saturn-fullset
 #               and checked by fullset_copies; the stamp's paths from chevoz's root, #300),
 #               18-12-2026 (0.8.8: the patches go on copies in the build folder, the submodules stay clean, #294; 0.8.7: SDL's patch guards a lost device's uniform buffers, and Dear ImGui's patch, #293;
 #               0.8.6: SDL's patch applied at configure, cmake/patches.cmake, #293),
@@ -1060,6 +1060,12 @@ if(CHEVOZ_WINDOW)
 		${IMGUI_DIR}/backends/imgui_impl_null.cpp ${FONTS_CPP})
 	target_link_libraries(test_app_gallery PRIVATE chevoz_machine chevoz_imgui)
 	add_test(NAME app_gallery COMMAND test_app_gallery)
+	# The first screen (#137), the same way: its three steps by the pad and by the pointer, and when it is shown.
+	add_executable(test_app_setup tests/app/setup.cpp src/app/ui_gallery.cpp src/app/library.cpp src/app/ui_theme.cpp
+		src/app/settings.cpp src/app/log_file.cpp
+		${IMGUI_DIR}/backends/imgui_impl_null.cpp ${FONTS_CPP})
+	target_link_libraries(test_app_setup PRIVATE chevoz_machine chevoz_imgui)
+	add_test(NAME app_setup COMMAND test_app_setup)
 	# The pad's mapping per device (#91): SDL's names both ways, a device's choices through settings.ini; and the
 	# 3D pad and the Arcade Racer (#260) against the headless --input's fields, so frame_io.cpp is in it.
 	add_executable(test_app_pad_map tests/app/pad_map.cpp src/app/pad_input.cpp src/app/settings.cpp src/headless/frame_io.cpp)

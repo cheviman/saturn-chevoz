@@ -2,10 +2,10 @@
  *    Name:         main.cpp
  *    Description:  chevoz, the native emulator with a window (#88): SDL3 for the window, audio, gamepads and file
  *                  dialogs, SDL_GPU to present, Dear ImGui for the menus; the machine runs on its own thread. The
- *                  gallery (#90) is the first screen once a library folder is chosen.
- *    Version:      0.4.8
+ *                  gallery (#90) is the first screen once a library folder is chosen; before, the set up screen (#137).
+ *    Version:      0.5.0
  *    Created:      29-11-2026
- *    Modified:     18-12-2026 (0.4.8: the open stall after the new-window fallback, #293; 0.4.7: Direct3D 12's software
+ *    Modified:     22-12-2026 (#137: the set up screen), 18-12-2026 (0.4.8: the open stall after the new-window fallback, #293; 0.4.7: Direct3D 12's software
  *                  adapter, WARP, on request or when the GPU fails before the first frame, #293; 0.4.6: a lost GPU
  *                  device ends the window with a message, not a crash, #293),
  *                  17-12-2026 (0.4.5: the window opens without sound when SDL's audio can't start, cheviman/saturn-fullset#866),
@@ -325,7 +325,7 @@ namespace app
 	//   open <disc>           (the open dialog's answer, as File > Open disc gives it: the disc powers the machine on,
 	//                         the game going closed first, #130)
 	//   wait-game <frames>    (until the game going has run that many frames of its own)
-	//   expect selected <text>   expect running|settings|keyboard <0|1>   expect tab <n>   expect notice <text>
+	//   expect selected <text>   expect running|settings|keyboard|setup <0|1>   expect tab <n>   expect notice <text>
 	// "focus" matches the focused card's title, any case; "favourite" a disc's title marked favourite; "opened" and
 	// "cached" the library's discFilesOpened() and discsFromCache(). <file>.log gets each line with what the gallery
 	// showed; a failed expect writes FAIL and makes chevoz's exit code 3.
@@ -439,6 +439,7 @@ namespace app
 						if(disc.path == gallery.selectedPath && !value.empty()) ok = lowerText(disc.title).find(lowerText(value)) != std::string::npos;
 				}
 				else if(kind == "running") ok = core.started() == (value == "1");
+				else if(kind == "setup") ok = app.setupOpen == (value == "1");
 				else if(kind == "notice") ok = value.empty() ? app.notice.empty() : lowerText(app.notice).find(lowerText(value)) != std::string::npos;
 				else if(kind == "settings") ok = app.settingsPageOpen == (value == "1");
 				else if(kind == "keyboard") ok = gallery.keyboardOpen == (value == "1");
@@ -852,7 +853,8 @@ namespace app
 			Pictures pictures(device);
 			GalleryState gallery;
 			Playing playing;
-			// A disc asked for (the command line, the open dialog or the gallery): it waits here until there is a BIOS.
+			SetupState setup;
+			// A disc asked for (the command line, the open dialog or the gallery), started on the next turn of the loop.
 			std::string wanted = app.discPath;
 			bool padHeld = false;        // the press that started a game stays off the game until let go
 			const long long hashFrames = options.hashes.empty() ? 0 : options.frames;
@@ -1012,6 +1014,9 @@ namespace app
 						}
 						continue;   // the press was the binding's, not the interface's
 					}
+					// A press on the pad after the pointer moved: the pointer hides ImGui's nav cursor, and ImGui drops
+					// the pad's A while it is hidden, so changing from the mouse to the pad lost the first press.
+					if(event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) ImGui::SetNavCursorVisible(true);
 					// Home on the pad opens and closes the guide whatever has the focus, as a console's guide button.
 					// With the Settings page open, Home and Esc close the page first (back to the guide, if it was under it).
 					if(event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && event.gbutton.button == SDL_GAMEPAD_BUTTON_GUIDE)
@@ -1025,21 +1030,23 @@ namespace app
 						const bool alt = (event.key.mod & SDL_KMOD_ALT) != 0, ctrl = (event.key.mod & SDL_KMOD_CTRL) != 0;
 						if(key == SDLK_ESCAPE && app.settingsPageOpen) closeSettingsPage(app);
 						// In the gallery Esc belongs to its search; the guide is for a game.
-						else if(key == SDLK_ESCAPE && !app.galleryShown) toggleGuide(app);
+						else if(key == SDLK_ESCAPE && (core.started() || app.guideOpen)) toggleGuide(app);
 						else if(key == SDLK_RETURN && alt) app.requests.toggleFullscreen = true;
+						// Before the keyboard's check below: the gallery and the first screen hold ImGui's keyboard focus,
+						// so both keys were dead there, and with the old menu bar gone (#137) nothing else opens them.
+						else if(key == SDLK_O && ctrl && !app.guideOpen && !app.settingsPageOpen) app.requests.openDisc = true;
+#if CHEVOZ_DEV_LAYER
+						else if(key == SDLK_F12) app.devVisible = !app.devVisible;
+#endif
 						else if(!io.WantCaptureKeyboard && !app.guideOpen && !app.settingsPageOpen)
 						{
 							if(key == SDLK_SPACE && core.started()) core.setPaused(!core.paused());
 							else if(key == SDLK_F10 && core.started() && core.paused()) core.stepFrame();
-							else if(key == SDLK_O && ctrl) app.requests.openDisc = true;
 							// Quick save and quick load (#91), as other emulators put them on F2 and F4.
 							else if(key == SDLK_F2 && core.started() && !core.stateBusy())
 								core.saveState(stateSlotPath(app.settings.folder(), core.discProduct(), STATE_SLOT_QUICK), STATE_SLOT_QUICK);
 							else if(key == SDLK_F4 && core.started() && !core.stateBusy())
 								core.loadState(stateSlotPath(app.settings.folder(), core.discProduct(), STATE_SLOT_QUICK));
-#if CHEVOZ_DEV_LAYER
-							else if(key == SDLK_F12) app.devVisible = !app.devVisible;
-#endif
 						}
 					}
 				}
@@ -1093,14 +1100,19 @@ namespace app
 					chooseBios(app, app.requests.useBios, true);
 					app.requests.useBios.clear();
 				}
-				if(takePending(pendingDisc, path)) wanted = path;
+				// On the first screen a disc chosen is a step done, not a start: its button starts it (#137).
+				if(takePending(pendingDisc, path)) (app.setupOpen ? app.discPath : wanted) = path;
 				if(takePending(pendingFolder, path))
 				{
 					std::vector<std::string> folders = library.folders;
 					if(std::find(folders.begin(), folders.end(), path) == folders.end()) folders.push_back(path);
 					setLibraryFolders(app, folders);
 				}
-				if(!wanted.empty() && app.biosPath.empty()) app.discPath = wanted;   // the start screen names it
+				if(!wanted.empty() && app.biosPath.empty())
+				{
+					app.discPath = wanted;   // the command line's disc with no BIOS: the first screen names it
+					wanted.clear();
+				}
 				else if(!wanted.empty())
 				{
 					if(powerOnWith(app, library, pictures, presenter, frame, playing, wanted, hashFrames)) padHeld = true;
@@ -1148,7 +1160,8 @@ namespace app
 					if(!lockAspect && galleryW > 0 && !app.present.fullscreen) SDL_SetWindowSize(window, galleryW, galleryH);
 					aspectLocked = lockAspect;
 				}
-				app.galleryShown = !core.started() && !library.folders.empty();
+				app.setupOpen = setupShown(app.setupOpen, core.started(), !app.biosPath.empty(), !library.folders.empty());
+				app.galleryShown = !core.started() && !app.setupOpen;
 #if CHEVOZ_DEV_LAYER
 				if(scripted) script.step(app, library, &covers, gallery, core, uiFrame);
 				if(scripted && !script.disc.empty()) { wanted = script.disc; script.disc.clear(); }
@@ -1177,15 +1190,27 @@ namespace app
 					if(!actions.favourite.empty()) library.setFavourite(actions.favourite, !library.state(actions.favourite).favourite);
 					if(actions.settings) openSettingsPage(app, SECTION_LIBRARY);
 					if(actions.chooseFolder) app.requests.chooseLibrary = true;
-					if(!actions.start.empty())
-					{
-						wanted = actions.start;
-						if(app.biosPath.empty())
-						{
-							app.requests.openBios = true;
-							app.notice = "Choose a BIOS to play: chevoz carries none.";
-						}
-					}
+					if(!actions.start.empty()) wanted = actions.start;
+				}
+				else if(app.setupOpen && !app.guideOpen && !app.settingsPageOpen)
+				{
+					SetupModel model;
+					model.biosPath = app.biosPath;
+					model.biosName = app.biosName;
+					model.biosNote = app.biosNote;
+					model.biosArea = app.biosArea;
+					model.folders = library.folders;
+					model.discsFound = (int)library.discs().size();
+					model.scanning = library.scanning();
+					model.discPath = app.discPath;
+					model.padConnected = app.pads[0] || app.pads[1];
+					const SetupActions actions = drawSetup(app, setup, model, ImGui::GetFontSize() / theme::FONT_SIZE);
+					if(actions.chooseBios) app.requests.openBios = true;
+					if(actions.chooseFolder) app.requests.chooseLibrary = true;
+					if(actions.chooseDisc) app.requests.openDisc = true;
+					if(actions.settings) openSettingsPage(app, SECTION_BIOS);
+					if(actions.openLibrary) app.setupOpen = false;
+					if(actions.playDisc) wanted = app.discPath;
 				}
 				drawUserLayer(app);
 #if CHEVOZ_DEV_LAYER
@@ -1323,8 +1348,7 @@ namespace app
 						// The frame first, under the interface. The GPU only scales the frame the machine composed: the
 						// frame hash is taken before it (docs/decisions.md, #88). In a game the bar floats over the
 						// picture, so nothing is kept for it at the top.
-						const int top = (app.menuBarVisible && !core.started() && !app.galleryShown) ? (int)(ImGui::GetFrameHeight() * draw->FramebufferScale.y) : 0;
-						presenter.draw(cmd, swapchain, (int)width, (int)height, top, app.present, fcolor(theme::BG));
+						presenter.draw(cmd, swapchain, (int)width, (int)height, 0, app.present, fcolor(theme::BG));
 						ImGui_ImplSDLGPU3_PrepareDrawData(draw, cmd);
 						SDL_GPUColorTargetInfo target = {};
 						target.texture = swapchain;

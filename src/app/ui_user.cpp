@@ -1,10 +1,10 @@
 /**
  *    Name:         ui_user.cpp
- *    Description:  chevoz's user layer (#88): the menu bar, the start screen while no disc runs, the in-game bar, the
+ *    Description:  chevoz's user layer (#88): the in-game bar, the starting state, the notice, the
  *                  pause guide and the notice.
- *    Version:      0.2.3
+ *    Version:      0.3.0
  *    Created:      29-11-2026
- *    Modified:     14-12-2026
+ *    Modified:     22-12-2026 (#137: the set up screen), 14-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "app/ui_user.h"
@@ -33,21 +33,10 @@ namespace saturn
 {
 namespace app
 {
-	// The brand dot's radius in points (local/ui.pen, the start screen's accent mark).
-	constexpr float BRAND_DOT_RADIUS = 5.0f;
-	// The start screen's card width in points (local/ui.pen, the centred card on the start screen).
-	constexpr float START_CARD_WIDTH = 420.0f;
-	// The "Choose..." and "Open..." buttons' width in points (local/ui.pen, the start screen's action buttons).
-	constexpr float START_BTN_WIDTH = 110.0f;
 	// The notice's text wrap width in points (local/ui.pen, the bottom-centre notice).
 	constexpr float NOTICE_WRAP_WIDTH = 520.0f;
 	// The notice's distance above the viewport's bottom edge in points (local/ui.pen).
 	constexpr float NOTICE_BOTTOM_GAP = 24.0f;
-	// The primary button's hover alpha: 85% of full, so the accent recedes slightly under the cursor.
-	constexpr float BTN_HOVER_ALPHA = 0.85f;
-	// The vertical fraction of the work area where the start card begins (local/ui.pen).
-	constexpr float START_CARD_Y = 0.35f;
-
 	// The pause guide (local/ui.pen, "Pause guide (full screen)"): its width, corners and paddings in points, the
 	// scrim over the game, the title's size and the port ring's.
 	constexpr float GUIDE_WIDTH = 880.0f;
@@ -125,14 +114,6 @@ namespace app
 		ImGui::PopStyleVar();
 		if(primary) ImGui::PopStyleColor(4);
 		return pressed;
-	}
-
-	// A View menu item's change, written as the Settings page writes it: global, saved, applied.
-	static void viewSetting(App& app, const char* key, const char* value)
-	{
-		app.settings.set(key, value, false);
-		applySettings(app);
-		app.requests.saveSettings = true;
 	}
 
 	// A gamepad glyph and what it does, for the guide's hint strip: the letter in a circle as the design draws it, a
@@ -572,27 +553,18 @@ namespace app
 		const ImGuiStyle& style = ImGui::GetStyle();
 		const float button = ImGui::CalcTextSize(ICON_EXPAND).x + 2.0f * style.FramePadding.x;
 #if CHEVOZ_DEV_LAYER
-		const int rightButtons = 3;
+		const int rightButtons = 4;
 #else
 		const int rightButtons = 2;
 #endif
 		ImGui::SameLine(ImGui::GetWindowWidth() - rightButtons * (button + style.ItemSpacing.x) - style.WindowPadding.x);
 #if CHEVOZ_DEV_LAYER
 		if(barButton(ICON_BUG, "Development panels (F12)", app.devVisible)) app.devVisible = !app.devVisible;
+		if(barButton(ICON_LAYER_GROUP, "Video viewers", videoViewersShown())) videoViewersShown() = !videoViewersShown();
 #endif
 		if(barButton(ICON_GEAR, "Settings")) openSettingsPage(app, SECTION_VIDEO);
 		if(barButton(ICON_EXPAND, "Full screen (Alt+Enter)")) app.requests.toggleFullscreen = true;
 		ImGui::EndMainMenuBar();
-	}
-
-	// `text` cut to `width` with an ellipsis, so a long file name never runs under the button beside it.
-	static std::string fitted(const std::string& text, float width)
-	{
-		if(ImGui::CalcTextSize(text.c_str()).x <= width) return text;
-		static const char* const ELLIPSIS = "...";
-		std::string cut = text;
-		while(!cut.empty() && ImGui::CalcTextSize((cut + ELLIPSIS).c_str()).x > width) cut.pop_back();
-		return cut + ELLIPSIS;
 	}
 
 	void drawUserLayer(App& app)
@@ -600,192 +572,6 @@ namespace app
 		float k = ImGui::GetFontSize() / theme::FONT_SIZE;
 		const bool inGame = app.core && app.core->started();
 		if(inGame) drawGameBar(app);
-
-		// 1. The menu bar, on the start screen; in a game, drawGameBar's.
-		if(!inGame && !app.galleryShown && app.menuBarVisible && ImGui::BeginMainMenuBar())
-		{
-			// The brand: an accent dot, then "chevoz" in the bold font.
-			ImDrawList* dl = ImGui::GetWindowDrawList();
-			ImVec2 dotPos = ImGui::GetCursorScreenPos();
-			dotPos.x += BRAND_DOT_RADIUS * k;
-			dotPos.y += ImGui::GetTextLineHeight() * 0.5f;
-			dl->AddCircleFilled(dotPos, BRAND_DOT_RADIUS * k, theme::ACCENT);
-			ImGui::Dummy(ImVec2(BRAND_DOT_RADIUS * 2.0f * k, 0.0f));
-			ImGui::SameLine();
-			ImGui::PushFont(app.fonts.uiBold, 0.0f);
-			ImGui::TextUnformatted("chevoz");
-			ImGui::PopFont();
-			ImGui::Spacing();
-
-			// File menu.
-			if(ImGui::BeginMenu("File"))
-			{
-				if(ImGui::MenuItem(ICON_COMPACT_DISC "  Open disc...", "Ctrl+O"))
-					app.requests.openDisc = true;
-				if(ImGui::MenuItem(ICON_MICROCHIP "  Choose BIOS..."))
-					app.requests.openBios = true;
-				if(ImGui::MenuItem(ICON_GEAR "  Settings..."))
-					openSettingsPage(app, SECTION_VIDEO);
-				ImGui::Separator();
-				if(ImGui::MenuItem(ICON_POWER_OFF "  Quit", "Alt+F4"))
-					app.requests.quit = true;
-				ImGui::EndMenu();
-			}
-
-			// Emulation menu, enabled only when the core is running.
-			{
-				if(ImGui::BeginMenu("Emulation", app.core && app.core->started()))
-				{
-					bool paused = app.core->paused();
-					const char* pauseLabel = paused ? ICON_PLAY "  Resume" : ICON_PAUSE "  Pause";
-					if(ImGui::MenuItem(pauseLabel, "Space"))
-						app.core->setPaused(!paused);
-					if(ImGui::MenuItem(ICON_FORWARD_STEP "  Step one frame", "F10", false, paused))
-						app.core->stepFrame();
-					ImGui::EndMenu();
-				}
-			}
-
-			// View menu.
-			if(ImGui::BeginMenu("View"))
-			{
-				if(ImGui::MenuItem(ICON_DISPLAY "  Full screen", "Alt+Enter", app.present.fullscreen))
-					app.requests.toggleFullscreen = true;
-				// The same settings as the Settings page's Video section, so the file keeps them (#91).
-				bool integer = app.present.integerScale, stretch = app.present.aspect == ASPECT_STRETCH;
-				bool smooth = app.present.linearFilter, vsync = app.present.vsync;
-				if(ImGui::MenuItem("Integer scaling", "", &integer)) viewSetting(app, KEY_INTEGER_SCALE, integer ? "true" : "false");
-				if(ImGui::MenuItem("Stretch to fill", "", &stretch)) viewSetting(app, KEY_ASPECT, stretch ? "stretch" : "tv");
-				if(ImGui::MenuItem("Smooth filter", "", &smooth)) viewSetting(app, KEY_FILTER, smooth ? "linear" : "nearest");
-				if(ImGui::MenuItem("Vsync", "", &vsync)) viewSetting(app, KEY_VSYNC, vsync ? "true" : "false");
-				ImGui::EndMenu();
-			}
-
-#if CHEVOZ_DEV_LAYER
-			drawDevMenu(app);
-#endif
-
-			ImGui::EndMainMenuBar();
-		}
-
-		// 2. The start screen, when no disc runs and no library folder is chosen (then the gallery has its place).
-		if(!(app.core && app.core->started()) && !app.galleryShown)
-		{
-			ImVec2 workPos = ImGui::GetMainViewport()->WorkPos;
-			ImVec2 workSize = ImGui::GetMainViewport()->WorkSize;
-			ImGui::SetNextWindowPos(workPos);
-			ImGui::SetNextWindowSize(workSize);
-			ImGui::Begin("start_screen", nullptr,
-				ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
-				ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoBringToFrontOnFocus);
-
-			// Centre the card.
-			float cardW = START_CARD_WIDTH * k;
-			ImGui::SetCursorPosX((workSize.x - cardW) * 0.5f);
-			ImGui::SetCursorPosY(workSize.y * START_CARD_Y);
-
-			ImGui::PushStyleColor(ImGuiCol_ChildBg, theme::SURFACE);
-			ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, theme::ROUNDING);
-			ImGui::BeginChild("start_card", ImVec2(cardW, 0.0f), ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
-
-			ImGui::PushFont(app.fonts.uiBold, 0.0f);
-			ImGui::TextUnformatted("Play a disc");
-			ImGui::PopFont();
-			ImGui::Spacing();
-			ImGui::PushStyleColor(ImGuiCol_Text, theme::MUTED);
-			ImGui::TextWrapped("chevoz runs your own discs and your own BIOS: it carries neither.");
-			ImGui::PopStyleColor();
-			ImGui::Spacing();
-			ImGui::Spacing();
-
-			// Extract the file name (the part after the last '/' or '\\').
-			auto fileName = [](const std::string& path) -> std::string
-			{
-				size_t pos = path.find_last_of("/\\");
-				if(pos == std::string::npos)
-					return path;
-				return path.substr(pos + 1);
-			};
-
-			// The buttons sit at the card's right edge: the row's start and width, taken before the row's text.
-			const float rowX = ImGui::GetCursorPosX();
-			const float buttonX = rowX + ImGui::GetContentRegionAvail().x - START_BTN_WIDTH * k;
-
-			// Row 1: BIOS.
-			ImGui::PushStyleColor(ImGuiCol_Text, theme::MUTED);
-			ImGui::TextUnformatted(ICON_MICROCHIP "  BIOS");
-			ImGui::PopStyleColor();
-			ImGui::SameLine();
-			ImGui::PushFont(app.fonts.mono, 0.0f);
-			if(app.biosPath.empty())
-			{
-				ImGui::PushStyleColor(ImGuiCol_Text, theme::BAD);
-				ImGui::TextUnformatted("not chosen");
-				ImGui::PopStyleColor();
-			}
-			else
-			{
-				ImGui::PushStyleColor(ImGuiCol_Text, theme::DIM);
-				ImGui::TextUnformatted(fitted(fileName(app.biosPath), buttonX - ImGui::GetCursorPosX() - ImGui::GetStyle().ItemSpacing.x).c_str());
-				ImGui::PopStyleColor();
-			}
-			ImGui::PopFont();
-			ImGui::SameLine(buttonX);
-			if(ImGui::Button("Choose...", ImVec2(START_BTN_WIDTH * k, 0.0f)))
-				app.requests.openBios = true;
-			ImGui::Spacing();
-
-			// Row 2: Disc (primary button).
-			ImGui::PushStyleColor(ImGuiCol_Text, theme::MUTED);
-			ImGui::TextUnformatted(ICON_COMPACT_DISC "  Disc");
-			ImGui::PopStyleColor();
-			ImGui::SameLine();
-			ImGui::PushFont(app.fonts.mono, 0.0f);
-			if(app.discPath.empty())
-			{
-				ImGui::PushStyleColor(ImGuiCol_Text, theme::BAD);
-				ImGui::TextUnformatted("not chosen");
-				ImGui::PopStyleColor();
-			}
-			else
-			{
-				ImGui::PushStyleColor(ImGuiCol_Text, theme::DIM);
-				ImGui::TextUnformatted(fitted(fileName(app.discPath), buttonX - ImGui::GetCursorPosX() - ImGui::GetStyle().ItemSpacing.x).c_str());
-				ImGui::PopStyleColor();
-			}
-			ImGui::PopFont();
-			ImGui::SameLine(buttonX);
-			// The primary button: accent background, dark text, slightly transparent on hover.
-			ImVec4 accentF = ImGui::ColorConvertU32ToFloat4(theme::ACCENT);
-			accentF.w = BTN_HOVER_ALPHA;
-			ImGui::PushStyleColor(ImGuiCol_Button, theme::ACCENT);
-			ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImGui::ColorConvertFloat4ToU32(accentF));
-			ImGui::PushStyleColor(ImGuiCol_ButtonActive, theme::ACCENT);
-			ImGui::PushStyleColor(ImGuiCol_Text, theme::ON_ACCENT);
-			if(ImGui::Button("Open...", ImVec2(START_BTN_WIDTH * k, 0.0f)))
-				app.requests.openDisc = true;
-			ImGui::PopStyleColor(4);
-			ImGui::PushStyleColor(ImGuiCol_Text, theme::DIM);
-			ImGui::TextUnformatted("A .cue, .chd, .iso, .bin or .img, or a disc folder.");
-			ImGui::PopStyleColor();
-			ImGui::Spacing();
-
-			// Row 3: the library (#90): once a folder is chosen, the gallery is the first screen.
-			ImGui::PushStyleColor(ImGuiCol_Text, theme::MUTED);
-			ImGui::TextUnformatted(ICON_FOLDER_OPEN "  Library");
-			ImGui::PopStyleColor();
-			ImGui::SameLine(buttonX);
-			if(ImGui::Button("Folder...", ImVec2(START_BTN_WIDTH * k, 0.0f)))
-				app.requests.chooseLibrary = true;
-			ImGui::PushStyleColor(ImGuiCol_Text, theme::DIM);
-			ImGui::TextUnformatted("A folder of your discs: chevoz shows them as a gallery.");
-			ImGui::PopStyleColor();
-
-			ImGui::EndChild();
-			ImGui::PopStyleVar();
-			ImGui::PopStyleColor();
-			ImGui::End();
-		}
 
 		// The starting state, over the BIOS's black: a turning arc, the game's name and the frames run so far, which
 		// keep counting while the machine runs, so a hang shows as a number that stopped.

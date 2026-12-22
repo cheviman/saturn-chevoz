@@ -2,9 +2,9 @@
  *    Name:         ui_dev.cpp
  *    Description:  chevoz's development layer (#88's start of #92): the "Development" menu, the "Machine" panel and
  *                  the video viewers (#262, ui_video.h), built only with CHEVOZ_DEV_LAYER, drawn on top of the user layer.
- *    Version:      0.1.1
+ *    Version:      0.1.2
  *    Created:      29-11-2026
- *    Modified:     21-12-2026 (0.1.1: the video viewers, read on the core's thread between two frames, #262), 03-12-2026
+ *    Modified:     22-12-2026 (#137: the set up screen), 21-12-2026 (0.1.1: the video viewers, read on the core's thread between two frames, #262), 03-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "app/ui_dev.h"
@@ -39,15 +39,7 @@ namespace app
 	// The frame count the last read was asked at, so a paused run is read again once a step has moved it.
 	static int64_t videoAskedAt = -1;
 
-	void drawDevMenu(App& app)
-	{
-		if(ImGui::BeginMenu("Development"))
-		{
-			ImGui::MenuItem(ICON_BUG "  Development panels", "F12", &app.devVisible);
-			ImGui::MenuItem(ICON_LAYER_GROUP "  Video viewers", nullptr, &videoVisible);
-			ImGui::EndMenu();
-		}
-	}
+	bool& videoViewersShown() { return videoVisible; }
 
 	void drawDevLayer(App& app)
 	{

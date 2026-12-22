@@ -1,9 +1,9 @@
 /**
  *    Name:         gallery.cpp
  *    Description:  Drives the gallery (ui_gallery.h) with gamepad keys alone, headless, and checks what it shows.
- *    Version:      0.1.0
+ *    Version:      0.1.1
  *    Created:      29-11-2026
- *    Modified:     29-11-2026
+ *    Modified:     22-12-2026 (#137: the set up screen), 29-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "app/ui_gallery.h"
@@ -168,6 +168,8 @@ int main()
 		frame();
 	checkStr("1. focusedTitle", "ALPHA RACING", state.focusedTitle);
 	checkInt("1. shown", 7, state.shown);
+	// 1b. The pad's first press is A, before any move: it starts the focused card (it did nothing, 30-11-2026).
+	checkStr("1b. the first A starts the first card", discs[0].path, press(ImGuiKey_GamepadFaceDown).start);
 
 	// 2. DpadRight.
 	press(ImGuiKey_GamepadDpadRight);
@@ -278,7 +280,7 @@ int main()
 	m = click(24 + 1 * 178 + 80, cardY, false);
 	m = click(1000, 64 + 440 + 22, false);
 	checkStr("15. Play starts the selected BRAVO FIGHTER", "/games/bravo.cue", m.start);
-	m = click(1280 - 24 - 60 - 24 - 38 - 24 - 38 - 140, 32, false);
+	m = click(1280 - 24 - 84 - 24 - 38 - 24 - 38 - 140, 32, false);
 	checkInt("15. a click on the search opens the keyboard", 1, state.keyboardOpen ? 1 : 0);
 
 	// 16. Hovering: the pointer moved onto a card keeps it selected while it stands still, though the pad's focus
@@ -291,9 +293,9 @@ int main()
 	checkStr("16. the hovered card stays selected", discs[2].path, state.selectedPath);
 
 	// 17. The gallery asks for the Settings page (#91; main.cpp opens it): with Start, and with a click on the gear,
-	// the button left of the pad's text (about 60 points wide).
+	// the button left of the pad's outline (about 84 points wide).
 	checkInt("17. Start asks for the settings", 1, press(ImGuiKey_GamepadStart).settings ? 1 : 0);
-	m = click(1280 - 24 - 60 - 24 - 19, 32, false);
+	m = click(1280 - 24 - 84 - 24 - 19, 32, false);
 	checkInt("17. a click on the gear asks for the settings", 1, m.settings ? 1 : 0);
 
 	// 18. The gallery isn't drawn while the Settings page or a game covers it; when it comes back, ImGui gives its
