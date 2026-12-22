@@ -1,9 +1,9 @@
 /**
  *    Name:         system_bus.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.3.35
+ *    Version:      0.3.36
  *    Created:      17-11-2026
- *    Modified:     21-12-2026 (0.3.35: #314, a DMA end passed as it rises leaves IST, and one still waiting in the SH-2 when its level starts again comes back when the level stops; 0.3.34: #299, the drive's second disc put in at the first CDOFF; 0.3.26: #256, a clock change hands the SCSP's samples not yet drained to the new engine;
+ *    Modified:     22-12-2026 (0.3.36: #328, who writes sound RAM, told to a RingWatch), 21-12-2026 (0.3.35: #314, a DMA end passed as it rises leaves IST, and one still waiting in the SH-2 when its level starts again comes back when the level stops; 0.3.34: #299, the drive's second disc put in at the first CDOFF; 0.3.26: #256, a clock change hands the SCSP's samples not yet drained to the new engine;
  *                  0.3.27: #273, HCNT's layout in the line: the console's 870 and 872 at VCNT 226;
  *                  0.3.28: #161, the manual erase's FBCR write taken at V-Blank-OUT; 0.3.29: #268, the A-bus's CS2 row in WAIT_AREAS, the console's CD block word read; 0.3.30: #269, SETTIME's day of the week kept as sent; 0.3.31: #271, the SR's port modes after a batch; 0.3.32: #171, an SMPC command's end an event at its own cycle; 0.3.33: #270, the INTBACK's status at the console's time, later on V-BLANK-IN; 0.3.34: #295, the cartridge's clock for the Action Replay's flash),
  *                  18-12-2026 (0.3.25: #297, V-Blank-OUT's interrupt in the blank's last line), 17-12-2026 (0.3.23: #280, a rise's IST bit stands until the SH-2 takes its request, as
@@ -29,6 +29,7 @@
 #include "m68k/m68k.h"
 #include "m68k_core/m68k_core.h"
 #include "scheduler/scheduler.h"
+#include "scsp/ring_watch.h"
 #include "scsp/scsp.h"
 #include "scu/scu.h"
 #include "system_bus/system_bus.h"
@@ -1408,6 +1409,8 @@ void SystemBus::_scuDmaAdvance(int64_t now)
 {
 	if(this->scuDmaAdvancing) return;
 	this->scuDmaAdvancing = true;
+	const Initiator before = this->initiator;
+	this->initiator = Initiator::SCU_DMA;
 	while(!this->scuDmaRuns.empty())
 	{
 		ScuDmaRun r = this->scuDmaRuns.front();
@@ -1455,6 +1458,7 @@ void SystemBus::_scuDmaAdvance(int64_t now)
 		this->_scuDmaFinish(r);
 	}
 	this->scuDmaAdvancing = false;
+	this->initiator = before;
 	// A DSP DMA command waiting behind the engine's transfers (#250, scu.cpp's step) goes when the last has ended.
 	if(this->scuDmaRuns.empty() && this->scuDsp && this->scuDsp->dmaWaiting()) this->_scuDspRun();
 }
@@ -1474,8 +1478,11 @@ bool SystemBus::_scuDmaBusy()
 // waits for the SCU's DMA engine (#250; _scuDmaAdvance runs it again when the engine is free) or to the step cap.
 void SystemBus::_scuDspRun()
 {
+	const Initiator before = this->initiator;
+	this->initiator = Initiator::SCU_DSP;
 	// Step cap: a microprogram without END cannot hang the browser.
 	this->scuDsp->execute(0x10000);
+	this->initiator = before;
 	if(this->scuDsp->executing() && !this->scuDsp->dmaWaiting() && this->logging)
 		this->_registerUnknown("W", 0x05FE0080, 4);   // did not finish: to the radar
 }
@@ -2795,6 +2802,7 @@ void SystemBus::_clockChangeReset()
 	this->scspEngine->setHook = setHook;
 	this->scspEngine->endHook = endHook;
 	this->scspEngine->putOutput(audioOut);
+	if(this->ringWatch) this->ringWatch->restart();   // the DSP's program went with the registers (#328)
 	this->_buildPages();
 	// The CD block is retained, and its interrupt line with it: the SCU at power on sees it again.
 	this->_cdUpdateIrq();
@@ -4972,7 +4980,7 @@ void SystemBus::_scspDma()   //ok, 17-07-2026
 			// DGATE: initializes the SCSP's built-in control registers or any area
 			// of sound memory to 0; an erasing transfer (writing 0) with
 			// DGATE does not affect the data at the transfer source.
-			if(addr) { this->soundRam[a] = 0; this->soundRam[a + 1] = 0; }
+			if(addr) { this->soundRam[a] = 0; this->soundRam[a + 1] = 0; if(this->ringWatch) this->ringWatch->forget(a, 2); }
 			else this->scspWrite(r, 0, 2);
 		}
 		else if(addr)
@@ -4981,6 +4989,7 @@ void SystemBus::_scspDma()   //ok, 17-07-2026
 			uint32_t v = this->scspRead(r, 2);
 			this->soundRam[a] = (v >> 8) & 0xFF;
 			this->soundRam[a + 1] = v & 0xFF;
+			if(this->ringWatch) this->ringWatch->forget(a, 2);
 		}
 		else
 		{
@@ -5824,7 +5833,8 @@ void SystemBus::_buildPages()
 	set(0x00000000, 0x00080000, this->bootRom.data(),  0x7FFFF, true);   // Boot ROM (RO)
 	set(0x00180000, 0x00200000, this->backupRam.data(), 0xFFFF, false);  // Backup RAM
 	set(0x00200000, 0x00300000, this->wramLow.data(),  0xFFFFF, false);  // WRAM Low
-	set(0x05A00000, 0x05B00000, this->soundRam.data(), 0x7FFFF, false);  // Sound RAM
+	// Sound RAM. Read-only while it is watched (#328): the write goes past the fast path, to _watchedWrite.
+	set(0x05A00000, 0x05B00000, this->soundRam.data(), 0x7FFFF, this->ringWatch != nullptr);
 	set(0x05C00000, 0x05C80000, this->vdp1Vram.data(), 0x7FFFF, false);  // VDP1 VRAM
 	set(0x05C80000, 0x05D00000, this->vdp1Fb.data(),   0x3FFFF, false);  // VDP1 framebuffer
 	set(0x05E00000, 0x05E80000, this->vdp2Vram.data(), 0x7FFFF, false);  // VDP2 VRAM
@@ -6138,12 +6148,39 @@ uint32_t SystemBus::readLong(uint32_t addr)
 //? (another build or a fork), so the file's format is ours: the bytes, raw (docs/decisions.md, #62).
 static constexpr uint32_t MEDNAFEN_DEBUG_ADDR = 0x02100001;
 
+void SystemBus::watchRing(RingWatch* watch)
+{
+	this->ringWatch = watch;
+	if(watch) watch->restart();
+	this->_buildPages();
+}
+
+// A write to a read-only page while sound RAM is watched (#328): sound RAM's is made here, as the fast path makes it,
+// and told to the watch. The ROMs' is dropped, as without the watch.
+void SystemBus::_watchedWrite(uint32_t a, uint32_t value, int size)
+{
+	if(a < 0x05A00000 || a >= 0x05B00000) return;
+	for(int i = 0; i < size; i++) this->soundRam[(a + i) & 0x7FFFF] = (value >> (8 * (size - 1 - i))) & 0xFF;
+	RingWatch::Writer by;
+	by.who = this->initiator;
+	if(by.who == Initiator::SCU_DMA) by.level = static_cast<uint8_t>(this->scuDmaRuns.front().level);
+	else if(by.who == Initiator::MASTER || by.who == Initiator::SLAVE)
+	{
+		const Sh2& cpu = by.who == Initiator::MASTER ? *this->cpuMaster : *this->cpuSlave;
+		// Inside the instruction the PC is past it already: the last of the ring of PCs is its own (a delay slot's is
+		// its branch's). The ring is kept with Sh2::tracing, which chevoz_headless and a debugging session set.
+		by.pc = cpu.tracing ? static_cast<uint32_t>(cpu.histPc[(cpu.histIdx - 1) & 15]) : cpu.pc;
+	}
+	if(by.who == Initiator::NONE) this->ringWatch->forget(a, size);
+	else this->ringWatch->wrote(a, size, by);
+}
+
 void SystemBus::writeByte(uint32_t addr, uint8_t value)
 {
 	uint32_t a = addr & 0x07FFFFFF;
 	auto& e = this->pages[a >> 16];
 	// A read-only page (the ROM cart's, all of CS0) drops the write; the debug port still sees it (#62).
-	if(e.buf) { if(!e.ro) { uint32_t o = a & e.mask; e.buf[o] = value & 0xFF; if(e.cram && this->cramMirror) e.buf[o ^ 0x800] = value & 0xFF; if(e.backup) this->backupDirty = true; } else if(a == MEDNAFEN_DEBUG_ADDR && this->mednafenDebugOut) this->mednafenDebugOut(value); return; }
+	if(e.buf) { if(!e.ro) { uint32_t o = a & e.mask; e.buf[o] = value & 0xFF; if(e.cram && this->cramMirror) e.buf[o ^ 0x800] = value & 0xFF; if(e.backup) this->backupDirty = true; } else if(a == MEDNAFEN_DEBUG_ADDR && this->mednafenDebugOut) this->mednafenDebugOut(value); else if(this->ringWatch) this->_watchedWrite(a, value, 1); return; }
 	// The debug port (#62): seen, and the write goes on to the A-bus as it did without the option.
 	if(a == MEDNAFEN_DEBUG_ADDR && this->mednafenDebugOut) this->mednafenDebugOut(value);
 	this->_mmioWrite(a, value & 0xFF, 1);
@@ -6153,7 +6190,7 @@ void SystemBus::writeWord(uint32_t addr, uint16_t value)
 {
 	uint32_t a = addr & 0x07FFFFFF;
 	auto& e = this->pages[a >> 16];
-	if(e.buf) { if(!e.ro) { uint8_t* b = e.buf; uint32_t m = e.mask; uint32_t o = a & m; uint32_t o1 = (a + 1) & m; b[o] = (value >> 8) & 0xFF; b[o1] = value & 0xFF; if(e.cram && this->cramMirror) { b[o ^ 0x800] = (value >> 8) & 0xFF; b[o1 ^ 0x800] = value & 0xFF; } if(e.backup) this->backupDirty = true; } return; }
+	if(e.buf) { if(!e.ro) { uint8_t* b = e.buf; uint32_t m = e.mask; uint32_t o = a & m; uint32_t o1 = (a + 1) & m; b[o] = (value >> 8) & 0xFF; b[o1] = value & 0xFF; if(e.cram && this->cramMirror) { b[o ^ 0x800] = (value >> 8) & 0xFF; b[o1 ^ 0x800] = value & 0xFF; } if(e.backup) this->backupDirty = true; } else if(this->ringWatch) this->_watchedWrite(a, value, 2); return; }
 	this->_mmioWrite(a, value & 0xFFFF, 2);
 }
 
@@ -6161,7 +6198,7 @@ void SystemBus::writeLong(uint32_t addr, uint32_t value)
 {
 	uint32_t a = addr & 0x07FFFFFF;
 	auto& e = this->pages[a >> 16];
-	if(e.buf) { if(!e.ro) { uint8_t* b = e.buf; uint32_t m = e.mask; uint32_t o = a & m; uint32_t o1 = (a + 1) & m; uint32_t o2 = (a + 2) & m; uint32_t o3 = (a + 3) & m; b[o] = (value >> 24) & 0xFF; b[o1] = (value >> 16) & 0xFF; b[o2] = (value >> 8) & 0xFF; b[o3] = value & 0xFF; if(e.cram && this->cramMirror) { b[o ^ 0x800] = (value >> 24) & 0xFF; b[o1 ^ 0x800] = (value >> 16) & 0xFF; b[o2 ^ 0x800] = (value >> 8) & 0xFF; b[o3 ^ 0x800] = value & 0xFF; } if(e.backup) this->backupDirty = true; } return; }
+	if(e.buf) { if(!e.ro) { uint8_t* b = e.buf; uint32_t m = e.mask; uint32_t o = a & m; uint32_t o1 = (a + 1) & m; uint32_t o2 = (a + 2) & m; uint32_t o3 = (a + 3) & m; b[o] = (value >> 24) & 0xFF; b[o1] = (value >> 16) & 0xFF; b[o2] = (value >> 8) & 0xFF; b[o3] = value & 0xFF; if(e.cram && this->cramMirror) { b[o ^ 0x800] = (value >> 24) & 0xFF; b[o1 ^ 0x800] = (value >> 16) & 0xFF; b[o2 ^ 0x800] = (value >> 8) & 0xFF; b[o3 ^ 0x800] = value & 0xFF; } if(e.backup) this->backupDirty = true; } else if(this->ringWatch) this->_watchedWrite(a, value, 4); return; }
 	this->_mmioWrite(a, value, 4);
 }
 
@@ -6478,6 +6515,8 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 					&& this->doorbellBurstCycles < static_cast<int64_t>(this->linesPerFrame) * this->cyclesPerLine)
 				{
 					this->_doorbellInBurst = true;
+					const Initiator ringer = this->initiator;
+					this->initiator = Initiator::SLAVE;
 					Sh2* s = this->cpuSlave;
 					s->idle = false;
 					const int64_t before = s->cycles;
@@ -6489,6 +6528,7 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 						else s->step();
 					}
 					this->doorbellBurstCycles += s->cycles - before;
+					this->initiator = ringer;
 					this->_doorbellInBurst = false;
 				}
 			}

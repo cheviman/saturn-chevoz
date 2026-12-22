@@ -3,7 +3,8 @@
  *    Description:  Sega Saturn SCSP (Sound Control and Synthesis Processor); a line-for-line port of htmlsaturn's scsp.js.
  *    Version:      0.4.5
  *    Created:      16-11-2026
- *    Modified:     21-12-2026 (#256: the samples not drained go over to the next engine)
+ *    Modified:     22-12-2026 (#328: the DSP's pass with the ring's watch and without it),
+ *                  21-12-2026 (#256: the samples not drained go over to the next engine)
  *    Author:       Sebastian Toyos
  */
 
@@ -298,7 +299,9 @@ public:
     void _syncDsp();
     void _decodeDsp();
     void _analyzeStepsAlive();
-    void _executeDsp();
+    // WATCHED: each write is told to the bus's RingWatch (#328). A pass of its own, so the DSP, among the dearest parts
+    // of a frame, runs as it did when nobody asked for it.
+    template<bool WATCHED> void _executeDsp();
     void _mirrorEfreg();
     void receiveCdda(const uint8_t* sector);
     void _readCdda();

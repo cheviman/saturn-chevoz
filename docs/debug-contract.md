@@ -111,7 +111,11 @@ From htmlsaturn's probes, which find these without knowing which game it is:
 | `cpu-halted-or-asleep` | a CPU stops (halt, SLEEP with no wake-up, the slave never started) | `diag/health.mjs` |
 | `68k-dead` | the sound 68k jumps outside sound RAM or stops | `diag/68k-alive.mjs`, `68k-jump.mjs` |
 | `audio-underrun` | the SCSP or CD audio output runs dry | `scsp.js` |
+| `dsp-ring-overwrite` | the SCSP's DSP writes its ring buffer over sound RAM a CPU or the SCU's DMA wrote since its program or its ring were set | #328 |
 | `divergence` | the run departs from a reference run (another build, Sega's SGL against ours) at a given event | `diag/divergence-since.mjs` |
+
+The native emulator has `dsp-ring-overwrite` as `chevoz_headless --dsp-ring-notices` and `load`'s `dsp_ring_notices` (#328,
+`src/scsp/ring_watch.h`): off or logged, once for each program and ring; it doesn't stop the run.
 
 ### 5.3 Not modeled (the emulator is the one missing something)
 
@@ -198,6 +202,11 @@ None of them changes the emulated state: they act on how the frame is composed f
 - **`load` takes a program just built** besides a disc (#165): an ELF, or a bare binary with its `address`. It is put
   on a disc of its own (the SDK's `<name>.cd` beside it with its 1st-read file replaced, or an IP.BIN and the
   program), and the BIOS boots it as any disc: nothing of the boot is skipped.
+- **`load` with `dsp_ring_notices`** (#328) watches the SCSP's DSP write its ring over the program's sound RAM. What it
+  finds is in every answer that gives the status, as `dsp_ring_notices`: `frame`, `address`, `ring_start` and `ring_end`
+  in sound RAM's own addresses, `writer` (`master`, `slave`, `m68k`, `scu-dma`, `scu-dsp`), and the writer's `pc` or,
+  for the SCU's DMA, its `level`. It lasts until the next `load`. After a state loaded or a step back the notices given stay, none is given twice,
+  and what was written before that point is not known.
 - **`propose_issue` writes what is missing** (#7): a title, a milestone, what was needed, where it came up and its
   Done when, in a new folder with the evidence of the moment (both SH-2s' registers and last PCs, a screenshot, the
   memory ranges asked for). With `file`, and only in a server started with `--gh <full path of gh> --gh-repo <owner/name>`,

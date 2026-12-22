@@ -1,9 +1,9 @@
 /**
  *    Name:         debugger.cpp
  *    Description:  The debugging core of debug/debugger.h (#7) over the machine of machine/machine.h.
- *    Version:      0.3.7
+ *    Version:      0.4.0
  *    Created:      04-12-2026
- *    Modified:     21-12-2026 (0.3.7: #262, frameIsHeld; 0.3.6: #34, readMemory takes a page's run of memory at once; 0.3.1: #291, load keeps the BIOS and the program it put in; 0.3.2: #265, runBackToWrite: the
+ *    Modified:     22-12-2026 (0.4.0: #328, the DSP's ring notices), 21-12-2026 (0.3.7: #262, frameIsHeld; 0.3.6: #34, readMemory takes a page's run of memory at once; 0.3.1: #291, load keeps the BIOS and the program it put in; 0.3.2: #265, runBackToWrite: the
  *                  frame's hooks counted, a seek to one of them and the SH-2s' writes recorded in a replay; 0.3.3: #303, a disc's
  *                  1st-read program kept at load, a file past work RAM high's size not read; 0.3.4: #311, a 1st-read file CdReader::readFile refuses is no program; 0.3.5: #295, the Action Replay's flash and
  *                  Comms Link as a register region), 12-12-2026 (#233: a disc's file by the loader's own list, discFileOf; 0.2.0: #164, steps, breakpoints,
@@ -347,7 +347,11 @@ namespace debug
 			if(!r->writable || !bus.pages[at >> PAGE_SHIFT].buf)
 				throw DebugError("address " + hex8(at) + ": " + r->name + " is not writable");
 		}
+		// The debugger's, not the CPU's a stop may hold (#328).
+		const Initiator held = bus.initiator;
+		bus.initiator = Initiator::NONE;
 		for(size_t i = 0; i < bytes.size(); i++) bus.writeByte(from + static_cast<uint32_t>(i), bytes[i]);
+		bus.initiator = held;
 		if(!bytes.empty()) writeCount++;
 	}
 
@@ -962,6 +966,7 @@ namespace debug
 
 	Session::~Session()
 	{
+		if(ringWatch_) bus.watchRing(nullptr);
 		if(!core_) return;
 		try { if(loaded_ && last_.inFrame) finishFrame(); }
 		catch(...) {}
@@ -1108,6 +1113,9 @@ namespace debug
 		// chevoz_headless's order (headless.cpp), so a session's frames are its frames: the machine, the BIOS, the
 		// disc with its cartridge.
 		build();
+		// The bus is a new one, without the last load's watch (#328).
+		ringWatch_ = options.dspRingNotices ? std::make_unique<RingWatch>() : nullptr;
+		if(ringWatch_) bus.watchRing(ringWatch_.get());
 		applyBios(std::filesystem::u8path(options.bios).filename().u8string(), bios.data(), bios.size());
 		if(options.disc.empty()) chooseCartridge(nullptr);
 		else
@@ -1261,6 +1269,7 @@ namespace debug
 		finishFrame();
 		try { machine::loadState(bytes); }
 		catch(const StateError& e) { throw DebugError(std::string("state: ") + e.what()); }
+		if(ringWatch_) ringWatch_->restart();
 		fault_.clear();
 		last_ = Stop();
 		paused_ = true;
@@ -1362,6 +1371,7 @@ namespace debug
 		struct Replay { bool& on; ~Replay() { on = false; } } replay{ replaying_ };
 		try { machine::loadState(bytes); }
 		catch(const StateError& e) { throw DebugError(std::string("state: ") + e.what()); }
+		if(ringWatch_) ringWatch_->restart();
 		fault_.clear();
 		last_ = Stop();
 		frameHeld = false;

@@ -1,9 +1,9 @@
 /**
  *    Name:         system_bus.h
  *    Description:  Sega Saturn System Bus (memory map, MMIO, SCU, SMPC, CD Block, SCSP, VDP); a line-for-line port of htmlsaturn's bus.js.
- *    Version:      0.1.35
+ *    Version:      0.1.36
  *    Created:      16-11-2026
- *    Modified:     21-12-2026 (0.1.35: #314, scuDmaEndKept; 0.1.34: #299, cdDriveNext and _cdDriveSwap; 0.1.28: #273, HCOUNT_SYNC_AT and _hCounterOfDot; 0.1.29: #161, vdp1EraseDisplayManual; 0.1.30: #267, doorbellBurstCycles' comment: the burst's cycles are the slave's time; 0.1.31: #269, rtcWeekdayOffset; 0.1.32: #171, smpcEvent and SmpcPending's at; the INTBACK's times less intback_display's own path; 0.1.33: #270, SMPC_TIME_INTBACK_STATUS_US and SMPC_VBLANK_IN_BUSY_US), 18-12-2026 (0.1.27: #297, vblankOutInterrupt), 17-12-2026 (0.1.25: #280, scuRisePassed; 0.1.26: main's 0.1.24 merged, #285, CD_PEND_LATE_SECTORS and
+ *    Modified:     22-12-2026 (0.1.36: #328, ringWatch and initiator), 21-12-2026 (0.1.35: #314, scuDmaEndKept; 0.1.34: #299, cdDriveNext and _cdDriveSwap; 0.1.28: #273, HCOUNT_SYNC_AT and _hCounterOfDot; 0.1.29: #161, vdp1EraseDisplayManual; 0.1.30: #267, doorbellBurstCycles' comment: the burst's cycles are the slave's time; 0.1.31: #269, rtcWeekdayOffset; 0.1.32: #171, smpcEvent and SmpcPending's at; the INTBACK's times less intback_display's own path; 0.1.33: #270, SMPC_TIME_INTBACK_STATUS_US and SMPC_VBLANK_IN_BUSY_US), 18-12-2026 (0.1.27: #297, vblankOutInterrupt), 17-12-2026 (0.1.25: #280, scuRisePassed; 0.1.26: main's 0.1.24 merged, #285, CD_PEND_LATE_SECTORS and
  *                  pendLateRest), 16-12-2026 (#232: OREG31 by its name; #250: the DSP's DMA waits for the SCU DMA engine; 0.1.20: #142,
  *                  a Play or Seek position's codes by name; 0.1.21: cheviman/saturn-fullset#688, slaveBurstStep; 0.1.22: #272, a DMA run's step
  *                  takes three values; 0.1.23: #204, AIACK as written; #173, Get Hardware Info's answer by name;
@@ -47,6 +47,7 @@ class ScuDspEngine;
 class Vdp1;
 class Vdp2;
 class ScspEngine;
+class RingWatch;   // scsp/ring_watch.h (#328)
 class CdReader;
 class Cartridge;
 class M68k;
@@ -710,6 +711,15 @@ public:
     ScspState scsp;
     bool reset68k = false;
     ScspEngine* scspEngine = nullptr;
+    // The watch on the DSP's ring over what the program put in sound RAM (#328, scsp/ring_watch.h): the caller's, null
+    // when nobody asked. watchRing sets it, between the power-on and the first frame: a 68000 takes its writes' path
+    // as it is made, at the first SNDON (m68k.cpp). It isn't machine state; a SYSRES hands it to the new bus.
+    RingWatch* ringWatch = nullptr;
+    void watchRing(RingWatch* watch);
+    void _watchedWrite(uint32_t a, uint32_t value, int size);
+    // Who makes the accesses that reach the bus now, for ringWatch: the frame loop says which SH-2 it steps, and the
+    // SCU's DMA and its DSP say it's them for as long as they run, then put back who it was. NONE between two frames.
+    Initiator initiator = Initiator::NONE;
     
     // Cartridge
     Cartridge* cart = nullptr;

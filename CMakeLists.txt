@@ -1,8 +1,8 @@
 # Name:         CMakeLists.txt
 # Description:  The native debugging emulator: the core as a library, its tests, and the CD block's SH-1 board (#178).
-# Version:      0.8.22
+# Version:      0.8.23
 # Created:      16-11-2026
-# Modified:     21-12-2026 (0.8.22: #262, ui_video.cpp in the window's development layer, and test_app_video; 0.8.21: #314, scu_dma_end_held; 0.8.20: #262, debug/video.cpp, debug_video and debug_video_samples; 0.8.19: #34, se_live.cpp and se_live_channel.cpp, and debug_se_live; 0.8.18: the headless's replay.cpp and test_replay, #261; 0.8.17: #299, cd_drive_disc; 0.8.16: #311, cd_read_file and CHEVOZ_ASAN; 0.8.15: #265, debug_write_back; 0.8.14: the headless's cpu_counts.cpp, #292 and #229; 0.8.13: test_sh2_counts, #229 and #292; 0.8.12: #241, scu_dsp_dma_program; 0.8.11: #240, scu_dsp_dma_zero_count; 0.8.10: #267, machine_slave_clock; 0.8.9: builds with no saturn-fullset beside it, its files copied in third_party/saturn-fullset
+# Modified:     22-12-2026 (0.8.23: #328, scsp/ring_watch.cpp and machine_dsp_ring_watch), 21-12-2026 (0.8.22: #262, ui_video.cpp in the window's development layer, and test_app_video; 0.8.21: #314, scu_dma_end_held; 0.8.20: #262, debug/video.cpp, debug_video and debug_video_samples; 0.8.19: #34, se_live.cpp and se_live_channel.cpp, and debug_se_live; 0.8.18: the headless's replay.cpp and test_replay, #261; 0.8.17: #299, cd_drive_disc; 0.8.16: #311, cd_read_file and CHEVOZ_ASAN; 0.8.15: #265, debug_write_back; 0.8.14: the headless's cpu_counts.cpp, #292 and #229; 0.8.13: test_sh2_counts, #229 and #292; 0.8.12: #241, scu_dsp_dma_program; 0.8.11: #240, scu_dsp_dma_zero_count; 0.8.10: #267, machine_slave_clock; 0.8.9: builds with no saturn-fullset beside it, its files copied in third_party/saturn-fullset
 #               and checked by fullset_copies; the stamp's paths from chevoz's root, #300),
 #               18-12-2026 (0.8.8: the patches go on copies in the build folder, the submodules stay clean, #294; 0.8.7: SDL's patch guards a lost device's uniform buffers, and Dear ImGui's patch, #293;
 #               0.8.6: SDL's patch applied at configure, cmake/patches.cmake, #293),
@@ -93,6 +93,7 @@ add_library(chevoz_core
 	src/vdp1/vdp1.cpp
 	src/vdp2/vdp2.cpp
 	src/scsp/scsp.cpp
+	src/scsp/ring_watch.cpp
 	src/cd/cd.cpp
 	src/cd/cd_board.cpp
 	src/cart/cart.cpp
@@ -928,6 +929,12 @@ add_test(NAME machine_rtc_frame COMMAND test_machine_rtc_frame)
 add_executable(test_machine_scsp_sample_grain tests/machine/scsp_sample_grain.cpp)
 target_link_libraries(test_machine_scsp_sample_grain PRIVATE chevoz_machine)
 add_test(NAME machine_scsp_sample_grain COMMAND test_machine_scsp_sample_grain)
+# The notice of the SCSP's DSP writing its ring over what the program put in sound RAM (#328): SNDOFF and sound RAM
+# filled give one, with MPRO cleared first none; who wrote (an SH-2, the SCU's DMA and its DSP's, the 68000), the program
+# and the ring set again, a SYSRES; the state is the same with the watch and without it.
+add_executable(test_machine_dsp_ring_watch tests/machine/dsp_ring_watch.cpp)
+target_link_libraries(test_machine_dsp_ring_watch PRIVATE chevoz_machine)
+add_test(NAME machine_dsp_ring_watch COMMAND test_machine_dsp_ring_watch)
 
 # The time per frame of a crashed program (#122): both SH-2s in an exception loop, R15 walking down.
 add_executable(test_machine_exception_storm tests/machine/exception_storm.cpp)
