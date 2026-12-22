@@ -1,9 +1,9 @@
 /**
  *    Name:         headless.cpp
  *    Description:  Runs the native emulator without a window, frame by frame; a line-for-line port of htmlsaturn's headless.mjs.
- *    Version:      0.15.1
+ *    Version:      0.16.0
  *    Created:      17-11-2026
- *    Modified:     16-12-2026 (0.15.1: #280, scuHeld in the SCU line; 0.15.0: --drive console|ode, and CHEVOZ_DRIVE for
+ *    Modified:     22-12-2026 (0.16.0: --dsp-ring-notices, #328), 16-12-2026 (0.15.1: #280, scuHeld in the SCU line; 0.15.0: --drive console|ode, and CHEVOZ_DRIVE for
  *                  the run that doesn't give it, the MCP's too, #235);
  *                  12-12-2026 (0.14.0: --zones, cheviman/saturn-fullset#693; 0.13.0: --gdb, cheviman/saturn-fullset#688; 0.12.1: #251, the SCSP's hooks go over a SYSRES, and all three are let go at the end; after
  *                  0.12.0's --sci-until, cheviman/saturn-fullset#621)
@@ -18,6 +18,7 @@
 #include "m68k/m68k.h"
 #include "cd/cd.h"
 #include "cart/cart.h"
+#include "scsp/ring_watch.h"
 #include "scsp/scsp.h"
 #include "machine/machine.h"
 #include "machine/png.h"
@@ -169,7 +170,7 @@ int main(int argc, char** argv)
 		}
 		if(argc < 4)
 		{
-			std::cerr << "Usage: " << argv[0] << " <game folder, .cue or .chd> <frames> <bios file> [--trace [dumpFrame]] [--events=F0-F1] [--png <file>] [--input <file.json>] [--dump <dir>] [--audio <file.wav>] [--smem <8 hex digits>] [--smem-file <file>] [--cart none|backup-4m|backup-8m|backup-16m|backup-32m|ram-1m|ram-4m] [--backup <file>] [--cart-backup <file>] [--unformatted] [--full-names] [--sci-out <file> [--sci-until <line>]] [--mednafen-debug <file>] [--zones <file>] [--vdp2-reads <file>] [--scsp-keys <file>] [--frame-hashes <file> [--compose-inline]] [--scu-dsp-trace <file>] [--scu-dsp-trace-max <lines>] [--scu-dsp-break <pc, hex>[:<word, hex>]] [--scu-dsp-from <frame>] [--save-state <frame>:<file>] [--load-state <file>] [--power-on-first <disc>:<frames>] [--cdblock-firmware <file>] [--drive console|ode]" << std::endl;
+			std::cerr << "Usage: " << argv[0] << " <game folder, .cue or .chd> <frames> <bios file> [--trace [dumpFrame]] [--events=F0-F1] [--png <file>] [--input <file.json>] [--dump <dir>] [--audio <file.wav>] [--smem <8 hex digits>] [--smem-file <file>] [--cart none|backup-4m|backup-8m|backup-16m|backup-32m|ram-1m|ram-4m] [--backup <file>] [--cart-backup <file>] [--unformatted] [--full-names] [--sci-out <file> [--sci-until <line>]] [--mednafen-debug <file>] [--zones <file>] [--vdp2-reads <file>] [--scsp-keys <file>] [--dsp-ring-notices] [--frame-hashes <file> [--compose-inline]] [--scu-dsp-trace <file>] [--scu-dsp-trace-max <lines>] [--scu-dsp-break <pc, hex>[:<word, hex>]] [--scu-dsp-from <frame>] [--save-state <frame>:<file>] [--load-state <file>] [--power-on-first <disc>:<frames>] [--cdblock-firmware <file>] [--drive console|ode]" << std::endl;
 			std::cerr << "       " << argv[0] << " --mcp [--bios <file>] [--cart <name>] [--proposals <dir>] [--gh <full path of gh> --gh-repo <owner/name>]: speak the Model Context Protocol over stdio, the debugging contract's calls as its tools; propose_issue writes into --proposals and files with --gh only when both are given (#7)" << std::endl;
 			std::cerr << "       " << argv[0] << " --gdb <port> --bios <file> [--disc <disc, folder or ELF>] [--ip <IP.BIN>] [--address <hex>] [--cart <name>] [--host <IPv4>]: serve gdb's remote protocol on that TCP port (0: the system picks one, said on stderr), on 127.0.0.1 unless --host says otherwise; the SH-2s are threads 1 (master) and 2 (slave); monitor frame, run-to <frame> and hash (cheviman/saturn-fullset#688)" << std::endl;
 			std::cerr << "  --audio: the SCSP's output as a 32-bit float stereo WAV at 44,100 Hz, float so the samples keep the engine's bits (diag/audio-hash.mjs's hash, #21)" << std::endl;
@@ -190,6 +191,7 @@ int main(int argc, char** argv)
 			std::cerr << "  --power-on-first <disc>:<frames>: the same process first powers on with that disc and runs it that many frames, then powers on again for this run, which must print what a fresh process prints (#130)" << std::endl;
 			std::cerr << "  --load-state <file>: the run goes on from a state --save-state or chevoz wrote, with the same BIOS and disc; <frames> is then the frame it stops at" << std::endl;
 			std::cerr << "  --scsp-keys: every key on and off a slot takes, and every write of a sounding slot's pitch, level or place (cheviman/saturn-fullset#203), keyed on or in its release, and every release's end (cheviman/saturn-fullset#208), one text line \"<frame> <sample> <on|off|set|end> <slot> <the slot's 16 register words>\", sample being the index in --audio's WAV of the first sample after it (scsp_keys.h has the format) (#61)" << std::endl;
+			std::cerr << "  --dsp-ring-notices: a line on stderr when the SCSP's DSP writes its ring buffer over sound RAM that a CPU or the SCU's DMA wrote since the DSP's program (MPRO) or its RBP and RBL were set, once for each program and ring: the frame, the byte, who had written it and the ring; the run's end says how many there were (#328)" << std::endl;
 			return 2;
 		}
 
@@ -348,11 +350,14 @@ int main(int argc, char** argv)
 			std::cerr << "HEADLESS: --sci-until watches the SCI's characters --sci-out writes: give --sci-out too" << std::endl;
 			return 2;
 		}
+		// --dsp-ring-notices (#328): the DSP's ring written over what the program put in sound RAM (scsp/ring_watch.h).
+		bool dspRingNotices = false;
 		bool composeInline = false;
 		for(int i = 4; i < argc; i++)
 			if(std::string(argv[i]) == "--unformatted") unformattedBackup = true;
 			else if(std::string(argv[i]) == "--compose-inline") composeInline = true;
 			else if(std::string(argv[i]) == "--full-names") fullNamesDisc = true;
+			else if(std::string(argv[i]) == "--dsp-ring-notices") dspRingNotices = true;
 		if(!cartName.empty())
 		{
 			for(const CartOption& c : CART_OPTIONS)
@@ -576,6 +581,14 @@ int main(int argc, char** argv)
 			scuDspDebug.setFrom(static_cast<int>(scuDspFrom));
 			scuDspDebug.attach(*bus.scuDsp);
 		}
+		// The DSP's ring over the program's sound RAM (#328). A SYSRES hands the watch to the bus it builds.
+		std::unique_ptr<RingWatch> ringWatch;
+		if(dspRingNotices)
+		{
+			ringWatch = std::make_unique<RingWatch>();
+			ringWatch->onNotice = [](const RingWatch::Notice& n) { std::cerr << "HEADLESS: " << n.text() << std::endl; };
+			bus.watchRing(ringWatch.get());
+		}
 
 		std::ofstream frameHashes;
 		if(!frameHashesPath.empty())
@@ -630,6 +643,7 @@ int main(int argc, char** argv)
 				delete vdp2; delete vdp1;
 				return 2;
 			}
+			if(ringWatch) ringWatch->restart();   // nobody saw who wrote the state's bytes
 			out << "HEADLESS: state loaded at frame " << framesEmulated << std::endl;
 		}
 
@@ -848,6 +862,11 @@ int main(int argc, char** argv)
 				std::cout << "scu-dsp-break " << pcText << ": " << scuDspDebug.breakHits() << " hits, the first "
 					<< std::min<long>(scuDspDebug.breakHits(), SCU_DSP_BREAK_FILES) << " written" << std::endl;
 			}
+		}
+		if(ringWatch)
+		{
+			bus.watchRing(nullptr);   // the watch goes out of scope with this block
+			std::cerr << "HEADLESS: --dsp-ring-notices: " << ringWatch->notices().size() << " given" << std::endl;
 		}
 		if(!vdp2ReadsPath.empty() && !vdp2Reads.close()) { std::cerr << "HEADLESS: --vdp2-reads: can't write " << vdp2ReadsPath << std::endl; delete vdp2; delete vdp1; return 2; }
 		if(!scspKeysPath.empty())

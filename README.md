@@ -77,6 +77,20 @@ while it is released, is ignored by the chip and writes nothing. A `set` line is
 level or place (cheviman/saturn-fullset#203): keyed on, or released until its release ends (cheviman/saturn-fullset#208), which an `end` line marks. The sequence
 test of the sound driver (cheviman/saturn-fullset#107) checks every note against it.
 
+`--dsp-ring-notices` says on stderr when the SCSP's DSP writes its ring buffer over sound RAM that a CPU or the SCU's
+DMA wrote since the DSP's program (MPRO) or its RBP and RBL were set (#328), once for each program and ring, in a line like this one:
+
+```
+HEADLESS: frame 12: the SCSP's DSP wrote its ring buffer over sound RAM 0x3F2A4, written by the master SH-2 at PC 0x06004012 (ring 0x30000-0x3FFFF)
+```
+
+The boot ROM leaves the DSP a program whose ring is 0x30000 to 0x3FFFF, and SNDOFF stops the 68000 and not the DSP: a
+program that loads its samples there loses them unless it clears MPRO first. The addresses are sound RAM's own, from 0;
+an SH-2's PC is the instruction that wrote or that started its DMAC. The run's last line says how many there were. It
+changes nothing in the machine, and without it neither the DSP nor the writes to sound RAM do anything more
+(`src/scsp/ring_watch.h`; `ctest`'s `machine_dsp_ring_watch`). A driver that sets its program first and clears the ring
+after gets one too: a 0 written is a byte written. The native emulator only.
+
 The console's settings go in through the SMPC's SMEM, the 4 bytes of battery-backed memory the BIOS keeps
 the language and the rest in (#33): `--smem <8 hex digits>` gives them at power-on, SMEM1 first as INTBACK
 returns them, and `--smem-file <file>` is the battery, read at power-on (a missing file is 0) and written
@@ -158,6 +172,7 @@ and save states. `chevoz_headless --mcp` serves them as MCP tools over stdio (`l
 it. A step back, of a frame or of one processor's instruction, loads the nearest of the states kept every 60 frames and
 runs forward to the point (`tests/debug/rewind.py` measures it). Reading, shooting, stepping and breakpoints that never hit
 change nothing (`docs/decisions.md`). `screenshot` writes only a new `.png`, and `load` takes only a 512 KB BIOS.
+`load` with `dsp_ring_notices` true gives `--dsp-ring-notices`' in every answer that has the status (#328).
 To use it from Claude Code, with the paths of your build and BIOS:
 
 ```

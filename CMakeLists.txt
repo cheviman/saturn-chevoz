@@ -81,6 +81,7 @@ add_library(chevoz_core
 	src/vdp1/vdp1.cpp
 	src/vdp2/vdp2.cpp
 	src/scsp/scsp.cpp
+	src/scsp/ring_watch.cpp
 	src/cd/cd.cpp
 	src/cd/cd_board.cpp
 	src/cart/cart.cpp
@@ -795,6 +796,12 @@ add_test(NAME machine_rtc_frame COMMAND test_machine_rtc_frame)
 add_executable(test_machine_scsp_sample_grain tests/machine/scsp_sample_grain.cpp)
 target_link_libraries(test_machine_scsp_sample_grain PRIVATE chevoz_machine)
 add_test(NAME machine_scsp_sample_grain COMMAND test_machine_scsp_sample_grain)
+# The notice of the SCSP's DSP writing its ring over what the program put in sound RAM (#328): SNDOFF and sound RAM
+# filled give one, with MPRO cleared first none; who wrote (an SH-2, the SCU's DMA and its DSP's, the 68000), the program
+# and the ring set again, a SYSRES; the state is the same with the watch and without it.
+add_executable(test_machine_dsp_ring_watch tests/machine/dsp_ring_watch.cpp)
+target_link_libraries(test_machine_dsp_ring_watch PRIVATE chevoz_machine)
+add_test(NAME machine_dsp_ring_watch COMMAND test_machine_dsp_ring_watch)
 
 # The time per frame of a crashed program (#122): both SH-2s in an exception loop, R15 walking down.
 add_executable(test_machine_exception_storm tests/machine/exception_storm.cpp)

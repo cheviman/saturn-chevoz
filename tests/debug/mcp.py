@@ -13,9 +13,11 @@
  *                  watchpoints are set that never hit, a state is saved, and the run ends in the plain run's state, byte
  *                  for byte. Then each call's control: breakpoints and watchpoints where the program runs and stores,
  *                  registers written, input set, a state loaded. --control: a register written is found in the state.
- *    Version:      0.2.0
+ *                  #328: load's dsp_ring_notices and the command line's --dsp-ring-notices give the same one notice of a
+ *                  boot ROM that fills sound RAM under the SCSP's DSP, and none once MPRO is cleared first.
+ *    Version:      0.3.0
  *    Created:      04-12-2026
- *    Modified:     12-12-2026
+ *    Modified:     22-12-2026
  *    Author:       Sebastian Toyos
 """
 
@@ -77,6 +79,26 @@ DSP_NOP, DSP_END = 0x00000000, 0xF0000000        # END: 1111 in bits 31-28, bit 
 # NOP; NOP; END. The engine runs a program in one go when PPAF starts it (system_bus.cpp's _scuDspRun, HLE): the
 # slave's loop starts it again at every pass, so the DSP has instructions to step all the time.
 DSP_PROGRAM = [DSP_NOP, DSP_NOP, DSP_END]
+# #328: the SCSP's DSP, which writes its ring over sound RAM on its own. $400's long word: MEM4MB, and RBL 2 and RBP 0x18,
+# the ring the boot ROM leaves; MPRO's step 0 with MWT and NOFL, a word a sample (ST-077-R2, Figure 4.3).
+SCSP_RING, RING_BOOT = 0x25B00400, 0x02000118
+RING_START, RING_END = 0x30000, 0x3FFFF
+SCSP_MPRO_STEP_0, STEP_WRITES = 0x25B00804, 0x40000100
+SMPC_SNDOFF = 0x07                   # ST-169-R1, Tables 2.1-2.3, p. 12
+SOUND_RAM_LONGS, SOUND_FILL = 0x20000, 0xA5A5A5A5
+RING_FRAMES = 60                     # a second: the ring is 32,768 samples, three quarters of one
+
+
+def MOVL(m, n):
+	return 0x2002 | n << 8 | m << 4      # MOV.L Rm,@Rn
+
+
+def MOVB(m, n):
+	return 0x2000 | n << 8 | m << 4      # MOV.B Rm,@Rn
+
+
+def MOVI(imm, n):
+	return 0xE000 | n << 8 | imm         # MOV #imm,Rn
 
 
 def assemble(at, items):
@@ -112,9 +134,6 @@ def assemble(at, items):
 def setup_code():
 	"""What runs first on both SH-2s: the slave goes to its loop; the master loads the DSP's program, puts the
 	68000's loop in sound RAM and issues SNDON, sets the flag and issues SSHON, then goes to the counting loop."""
-	MOVL = lambda m, n: 0x2002 | n << 8 | m << 4          # MOV.L Rm,@Rn
-	MOVB = lambda m, n: 0x2000 | n << 8 | m << 4          # MOV.B Rm,@Rn
-	MOVI = lambda imm, n: 0xE000 | n << 8 | imm           # MOV #imm,Rn
 	return assemble(SETUP_AT, [
 		("lit", 1, SLAVE_FLAG), 0x6012,                   # MOV.L @R1,R0
 		0x2008, ("bt", "master"),                         # TST R0,R0; BT master
@@ -175,6 +194,24 @@ def boot_rom():
 	for i, word in enumerate(code):
 		struct.pack_into(">H", rom, CODE_AT + 2 * i, word)
 	return bytes(rom)
+
+
+def ring_rom(cleared):
+	"""A boot ROM that leaves the SCSP's DSP its program and its ring, issues SNDOFF and fills sound RAM (#328);
+	`cleared`: with the program taken out before the fill. With it, the PC of the fill's store."""
+	items = [("lit", 1, SCSP_MPRO_STEP_0), ("lit", 0, STEP_WRITES), MOVL(0, 1),
+		("lit", 2, SCSP_RING), ("lit", 0, RING_BOOT), MOVL(0, 2),
+		("lit", 2, SMPC_SF), ("lit", 3, SMPC_COMREG), MOVI(1, 0), MOVB(0, 2), MOVI(SMPC_SNDOFF, 0), MOVB(0, 3)]
+	if cleared:
+		items += [MOVI(0, 0), MOVL(0, 1)]
+	items += [("lit", 1, SOUND_RAM), ("lit", 0, SOUND_FILL), ("lit", 2, SOUND_RAM_LONGS),
+		("label", "fill"), MOVL(0, 1), 0x7104, 0x4210, ("bf", "fill"),      # ADD #4,R1; DT R2; BF fill
+		0xAFFE, 0x0009]                                                     # BRA to itself; NOP
+	rom = bytearray(ROM_BYTES)
+	struct.pack_into(">II", rom, 0, CODE_AT, RESET_SP)
+	code = assemble(CODE_AT, items)
+	rom[CODE_AT:CODE_AT + len(code)] = code
+	return bytes(rom), CODE_AT + 2 * items.index(("label", "fill"))
 
 
 def disc_folder(path):
@@ -675,6 +712,57 @@ def check_input(headless, work, bios, disc, frames, reference):
 	check(now != reference, "control: and not the state without it")
 
 
+def check_ring_notices(headless, work, disc):
+	"""#328: the DSP's ring over the program's sound RAM, told by load's dsp_ring_notices and by the command line."""
+	bios, store = {}, 0
+	for name, cleared in (("filled", False), ("cleared", True)):
+		image, at = ring_rom(cleared)
+		if not cleared:
+			store = at
+		bios[name] = os.path.join(work, "ring-%s.bin" % name)
+		with open(bios[name], "wb") as f:
+			f.write(image)
+
+	client = Client(headless, os.path.join(work, "mcp-ring.log"))
+	try:
+		loaded = client.data("load", {"bios": bios["filled"], "disc": disc, "dsp_ring_notices": True})
+		check(loaded["dsp_ring_notices"] == [], "dsp_ring_notices: none before the first frame", json.dumps(loaded))
+		ran = client.data("run", {"frames": RING_FRAMES, "hashes": True})
+		notices = client.data("status")["dsp_ring_notices"]
+		check(len(notices) == 1, "SNDOFF and sound RAM filled under the DSP's program: one notice", json.dumps(notices))
+		one = notices[0]
+		check(int(one["ring_start"], 16) == RING_START and int(one["ring_end"], 16) == RING_END and
+			RING_START <= int(one["address"], 16) <= RING_END and 0 <= one["frame"] < RING_FRAMES, "its ring, its byte and its frame", json.dumps(one))
+		check(one["writer"] == "master" and int(one["pc"], 16) == store, "written by the master's fill, at its store's PC", json.dumps(one))
+		check(client.read_memory(0x05A00000 + int(one["address"], 16), 1) != bytes([SOUND_FILL & 0xFF]), "and the byte is lost")
+		client.data("step_back", {"what": "frame"})
+		check(client.data("run", {"frames": 1})["frame"] == RING_FRAMES and client.data("status")["dsp_ring_notices"] == notices,
+			"a step back and the frame again give it no second time")
+		check("dsp_ring_notices" not in client.data("load", {"bios": bios["filled"], "disc": disc}), "a load without it: the status has none")
+		plain = client.data("run", {"frames": RING_FRAMES, "hashes": True})
+		check(len(plain["hashes"]) == RING_FRAMES and plain["hashes"] == ran["hashes"], "and every frame's picture and state are the same")
+		client.data("load", {"bios": bios["cleared"], "disc": disc, "dsp_ring_notices": True})
+		client.data("run", {"frames": RING_FRAMES})
+		check(client.data("status")["dsp_ring_notices"] == [], "MPRO cleared before the fill: none")
+		client.tool("load", {"bios": bios["filled"], "disc": disc, "dsp_ring_notices": 1}, fails=True)
+		check(True, "dsp_ring_notices is true or false")
+	finally:
+		client.close()
+
+	def said(name, *arguments):
+		command = [headless, disc, str(RING_FRAMES), bios[name]] + list(arguments)
+		err = subprocess.run(command, cwd=work, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, check=True).stderr
+		return [line for line in err.decode("utf-8", "replace").splitlines() if "ring" in line and line.startswith("HEADLESS: ")]
+
+	lines = said("filled", "--dsp-ring-notices")
+	check(lines == ["HEADLESS: frame %d: the SCSP's DSP wrote its ring buffer over sound RAM 0x%s, written by the master SH-2 at PC 0x%s "
+		"(ring 0x%05X-0x%05X)" % (one["frame"], one["address"], one["pc"], RING_START, RING_END), "HEADLESS: --dsp-ring-notices: 1 given"],
+		"--dsp-ring-notices says the same one on stderr", str(lines))
+	lines = said("cleared", "--dsp-ring-notices")
+	check(lines == ["HEADLESS: --dsp-ring-notices: 0 given"], "and with MPRO cleared none", str(lines))
+	check(said("filled") == [], "without the option nothing is said")
+
+
 def run(options):
 	headless = os.path.abspath(options.headless)
 	work = os.path.abspath(options.work)
@@ -801,6 +889,7 @@ def run(options):
 	check(code == 0, "the server ends when stdin does", "exit %d" % code)
 	if not options.control:
 		check_debugging(headless, work, bios, disc, frames, synthetic, False)
+		check_ring_notices(headless, work, disc)
 		check_filing(headless, work, bios, disc)
 
 

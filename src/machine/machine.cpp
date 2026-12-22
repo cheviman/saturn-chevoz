@@ -1,9 +1,9 @@
 /**
  *    Name:         machine.cpp
  *    Description:  The emulated console as one machine (machine.h), moved out of headless.cpp as it was (#88).
- *    Version:      0.4.16
+ *    Version:      0.4.17
  *    Created:      29-11-2026
- *    Modified:     18-12-2026 (0.4.16: #297, V-Blank-OUT's interrupt before its line 0), 13-12-2026 (#232: a SYSRES keeps OREG31, its code, for the boot ROM it starts; #251: and the SCSP's and SCU DSP's hooks;
+ *    Modified:     22-12-2026 (0.4.17: #328, which SH-2 runs, and the ring's watch over a SYSRES), 18-12-2026 (0.4.16: #297, V-Blank-OUT's interrupt before its line 0), 13-12-2026 (#232: a SYSRES keeps OREG31, its code, for the boot ROM it starts; #251: and the SCSP's and SCU DSP's hooks;
  *                  0.4.12: #233, a path that is neither a disc nor a folder is refused, not taken as its folder;
  *                  0.4.13: #164, the debugging core's frame hooks; 0.4.14: cheviman/saturn-fullset#688, the doorbell burst's slave steps
  *                  through them; 0.4.15: #212, the VDP1 change past V-Blank-OUT)
@@ -12,6 +12,7 @@
 
 #include "machine/machine.h"
 #include "machine/state_io.h"
+#include "scsp/ring_watch.h"
 #include "scsp/scsp.h"
 #include "scu/scu.h"
 #include "headless/disc_folder.h"
@@ -154,6 +155,7 @@ namespace machine
 		const bool slaveRuns = bus.smpcSlaveOn && cpuSlave;
 		// The beam's clock (#76): the segment starts at plan.cycle, and each CPU stands past it by what it already ran.
 		cpu->busSegmentBegin(slaveRuns ? cpuSlave.get() : nullptr, plan.cycle + masterAhead);
+		bus.initiator = Initiator::MASTER;
 		while(spentM < n - masterAhead && !cpu->halted)
 		{
 			// Dry jump (see SH2.runDry): 58-74% of the steps are idle-skip, i.e.
@@ -191,6 +193,7 @@ namespace machine
 		if(slaveRuns)
 		{
 			cpuSlave->busSegmentBegin(cpu.get(), plan.cycle + slaveAhead);
+			bus.initiator = Initiator::SLAVE;
 			const int64_t targetS = n - slaveAhead;
 			int64_t spentS = 0;
 			while(spentS < targetS && !cpuSlave->halted)
@@ -215,6 +218,7 @@ namespace machine
 		// An event the slave put inside the segment lands at its end: the master has run past it.
 		//? Up to a segment late, a line at most: the slave's SCU DMA starts are not cut for.
 		bus.segmentCut = false;
+		bus.initiator = Initiator::NONE;
 		return n;
 	}
 
@@ -331,6 +335,7 @@ namespace machine
 		const auto setHook = bus.scspEngine->setHook;
 		const auto endHook = bus.scspEngine->endHook;
 		const auto stepHook = bus.scuDsp->stepHook;
+		RingWatch* const ringWatch = bus.ringWatch;   // --dsp-ring-notices, or a debugging session's (#328)
 		// The SCSP's sample count is the index of --audio's next sample (#61), which --scsp-keys's lines carry: the new
 		// engine goes on from the samples drained so far. The ones the old engine made since the last drain go with it.
 		// (Before #251 the count started again at 0: 1.003's keys came ~3,700 samples early against its WAV.)
@@ -372,6 +377,7 @@ namespace machine
 		bus.scspEngine->setHook = setHook;
 		bus.scspEngine->endHook = endHook;
 		bus.scuDsp->stepHook = stepHook;
+		if(ringWatch) bus.watchRing(ringWatch);
 		bus.scspEngine->pushed = audioOut;
 
 		wireChips();
@@ -505,6 +511,7 @@ namespace machine
 	// active display (VBlank-OUT) and enters VBlank on reaching line 224.
 	void runFrame()
 	{
+		if(bus.ringWatch) bus.ringWatch->frame = framesEmulated;
 		reset68kIfPending();
 		// The field's lines and cycles, by region and HRESO (#60): a TVMD written in the frame takes effect at the
 		// next one.

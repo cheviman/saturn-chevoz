@@ -1,9 +1,10 @@
 /**
  *    Name:         scsp.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.4.3
+ *    Version:      0.4.4
  *    Created:      17-11-2026
- *    Modified:     10-12-2026 (#251: the hooks are given the engine)
+ *    Modified:     22-12-2026 (#328: the DSP's writes in its ring, and its program and ring set, told to the bus's RingWatch), 10-12-2026
+ *                  (#251: the hooks are given the engine)
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -12,6 +13,7 @@
 #include "m68k/m68k.h"
 #include "m68k_core/m68k_core.h"
 #include "scheduler/scheduler.h"
+#include "scsp/ring_watch.h"
 #include "scsp/scsp.h"
 #include "scu/scu.h"
 #include "system_bus/system_bus.h"
@@ -623,8 +625,19 @@ void ScspEngine::notifyWrite(int off, int size)
 	// the state stays written, but it cost 1,280 comparisons x ~260 blocks per frame
 	// -333,000 per frame- to detect something the bus already knows.
 	// The range is checked by OVERLAP: a long written at $6FE overwrites $700-$701.
-	if(off + size > 0x700 && off < 0xC00){ this->dspDirty = true; return; }
-	if(off >= 0x400) return;                 // rest of the common registers: not slots
+	if(off + size > 0x700 && off < 0xC00)
+	{
+		this->dspDirty = true;
+		// MPRO, the DSP's program, set: the ring's watch starts its record again (#328).
+		if(off + size > 0x800 && this->bus->ringWatch) this->bus->ringWatch->restart();
+		return;
+	}
+	if(off >= 0x400)                         // rest of the common registers: not slots
+	{
+		// $402, RBL and RBP: the ring set, the same (#328).
+		if(off + size > 0x402 && off < 0x404 && this->bus->ringWatch) this->bus->ringWatch->restart();
+		return;
+	}
 
 	int num = (off >> 5) & 0x1F;
 	this->_decodeSlot(num);
@@ -923,7 +936,7 @@ void ScspEngine::_analyzeStepsAlive()
 // in the previous sample) + EXTS (CDDA) + the sound RAM, and leaves the result in
 // EFREG, which is then mixed into the output with EFSDL/EFPAN.
 // --------------------------------------------------------------------------
-void ScspEngine::_executeDsp()
+template<bool WATCHED> void ScspEngine::_executeDsp()
 {
 	uint8_t* ram = this->ram;
 	int maskRing = (0x2000 << this->dspRbl) - 1;
@@ -1021,6 +1034,8 @@ void ScspEngine::_executeDsp()
 				int a = (this->dspRwAddr << 1) & SCSP_RAM_MASK;
 				ram[a] = (this->dspWriteValue >> 8) & 0xFF;
 				ram[a + 1] = this->dspWriteValue & 0xFF;
+				// In bytes: the ring's start and its length.
+				if constexpr(WATCHED) this->bus->ringWatch->dspWrote(a, baseRing << 1, (maskRing + 1) << 1, this->reg + 0x800);
 			}
 			this->dspWritePending = false;
 		}
@@ -1169,6 +1184,7 @@ void ScspEngine::_mirrorEfreg()
 		const bool activeDsp = this->activeDsp;
 		// It is only worth walking the effects bus if there is something that can sound through it.
 		const bool hasEffects = activeDsp || this->cddaRemaining > 0;
+		const bool ringWatched = this->bus->ringWatch != nullptr;   // #328
 
 		for(int m = 0; m < n; m++)
 		{
@@ -1188,7 +1204,8 @@ void ScspEngine::_mirrorEfreg()
 			// measured.
 			if(activeDsp)
 			{
-				this->_executeDsp();
+				if(ringWatched) this->_executeDsp<true>();
+				else this->_executeDsp<false>();
 				std::fill(this->dspMixs, this->dspMixs + 0x10, 0);
 			}
 

@@ -7,14 +7,16 @@
  *                  and of one line, breakpoints and watchpoints, every processor's registers read and written, input
  *                  and save states.
  *                  #6: frame hashes and the step back, a frame or an instruction, from states kept every few frames.
- *    Version:      0.3.0
+ *                  #328: the notices of the SCSP's DSP writing its ring over what the program put in sound RAM.
+ *    Version:      0.4.0
  *    Created:      04-12-2026
- *    Modified:     12-12-2026
+ *    Modified:     22-12-2026
  *    Author:       Sebastian Toyos
  */
 #pragma once
 
 #include "machine/machine.h"
+#include "scsp/ring_watch.h"
 
 #include <array>
 #include <memory>
@@ -125,6 +127,7 @@ namespace debug
 		bool hasAddress = false;    // `disc` is a bare binary
 		uint32_t address = 0;       // where it is loaded and starts
 		std::string cart;       // --cart's names (machine::CART_OPTIONS); "" is the one the disc asks for
+		bool dspRingNotices = false;    // watch the SCSP's DSP write its ring over the program's sound RAM (#328)
 	};
 
 	struct DiscInfo
@@ -273,6 +276,10 @@ namespace debug
 		// Why the machine can't run on, "" while it can: a chip threw in a frame. Only a load clears it.
 		const std::string& fault() const { return fault_; }
 		const DiscInfo& disc() const { return disc_; }
+		// The notices since the power-on of a load with dspRingNotices (#328, scsp/ring_watch.h); null without it. They
+		// stay over a state loaded and a step back, each with its frame, and none is given twice. Who wrote a byte before
+		// the state that was loaded isn't known, so what the DSP writes over it isn't told.
+		const std::vector<RingWatch::Notice>* dspRingNotices() const { return ringWatch_ ? &ringWatch_->notices() : nullptr; }
 
 		// Breakpoints and watchpoints: each gets an id, never reused in the session's life. Cost nothing the machine
 		// sees: a run with them that never hit is the run without them, byte for byte.
@@ -371,6 +378,7 @@ namespace debug
 		uint64_t inputsSet_ = 0;        // setInput's calls since the power-on
 		uint64_t historyInputs_ = 0;    // and as the history began
 		bool replaying_ = false;        // a step back's run: no state is taken
+		std::unique_ptr<RingWatch> ringWatch_;      // the bus's, while this machine is loaded (#328)
 		std::unique_ptr<Core> core_;
 	};
 }

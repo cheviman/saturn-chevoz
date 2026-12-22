@@ -2,9 +2,9 @@
  *    Name:         mcp.cpp
  *    Description:  The MCP face of the debugging contract (#7): chevoz_headless --mcp speaks the Model Context
  *                  Protocol over stdio, its tools the calls of debug/debugger.h.
- *    Version:      0.3.0
+ *    Version:      0.4.0
  *    Created:      04-12-2026
- *    Modified:     12-12-2026 (0.2.0: #164, step what, write_register, breakpoints and watchpoints, input, save_state and
+ *    Modified:     22-12-2026 (0.4.0: #328, load's dsp_ring_notices), 12-12-2026 (0.2.0: #164, step what, write_register, breakpoints and watchpoints, input, save_state and
  *                  load_state; 0.3.0: #6, step_back, history and run's frame hashes)
  *    Author:       Sebastian Toyos
  */
@@ -228,6 +228,30 @@ namespace
 		return out;
 	}
 
+	// #328: the DSP's writes in its ring over the program's sound RAM, one for each program and ring.
+	Json ringNoticesArray(const std::vector<RingWatch::Notice>& notices)
+	{
+		// By Initiator; a processor's name is debug::processorName's.
+		static const char* const WRITERS[] = { "none", "master", "slave", "m68k", "scu-dma", "scu-dsp" };
+		Json list = saturn::jsonArray();
+		for (const RingWatch::Notice& n : notices)
+		{
+			Json one = saturn::jsonObject({
+				{ "frame", saturn::jsonNumber(static_cast<double>(n.frame)) },
+				{ "address", saturn::jsonString(hexBits(n.address, 20)) },
+				{ "ring_start", saturn::jsonString(hexBits(n.ringStart, 20)) },
+				{ "ring_end", saturn::jsonString(hexBits(n.ringEnd, 20)) },
+				{ "writer", saturn::jsonString(WRITERS[static_cast<int>(n.writer.who)]) }
+			});
+			if (n.writer.who == Initiator::SCU_DMA)
+				one.members.push_back({ "level", saturn::jsonNumber(n.writer.level) });
+			else if (n.writer.who != Initiator::SCU_DSP)
+				one.members.push_back({ "pc", saturn::jsonString(hexAddress(n.writer.pc)) });
+			list.items.push_back(one);
+		}
+		return list;
+	}
+
 	Json statusObject(const debug::Session& session)
 	{
 		Json disc = saturn::jsonObject({
@@ -235,7 +259,7 @@ namespace
 			{ "product", saturn::jsonString(session.disc().product) },
 			{ "cartridge", saturn::jsonString(session.disc().cartridge) }
 		});
-		return saturn::jsonObject({
+		Json out = saturn::jsonObject({
 			{ "loaded", saturn::jsonBool(session.loaded()) },
 			{ "paused", saturn::jsonBool(session.paused()) },
 			{ "frame", saturn::jsonNumber(static_cast<double>(session.frame())) },
@@ -245,6 +269,9 @@ namespace
 			{ "in_frame", saturn::jsonBool(session.inFrame()) },
 			{ "stop", stopObject(session.lastStop()) }
 		});
+		if (const std::vector<RingWatch::Notice>* notices = session.dspRingNotices())
+			out.members.push_back({ "dsp_ring_notices", ringNoticesArray(*notices) });
+		return out;
 	}
 
 	Json registersObject(const debug::Registers& reg)
@@ -348,6 +375,12 @@ namespace
 			if (!parseAddress(*p, "address", opts.address, err))
 				return toolError("load: " + err);
 			opts.hasAddress = true;
+		}
+		if (const Json* p = saturn::jsonMember(args, "dsp_ring_notices"))
+		{
+			if (p->type != Json::BOOL)
+				return toolError("load: dsp_ring_notices must be true or false");
+			opts.dspRingNotices = p->b;
 		}
 		try
 		{
@@ -1212,7 +1245,8 @@ namespace
 				{ "disc", saturn::jsonObject({ { "type", saturn::jsonString("string") } }) },
 				{ "cart", saturn::jsonObject({ { "type", saturn::jsonString("string") } }) },
 				{ "address", saturn::jsonObject({ { "type", saturn::jsonString("string") } }) },
-				{ "ip", saturn::jsonObject({ { "type", saturn::jsonString("string") } }) }
+				{ "ip", saturn::jsonObject({ { "type", saturn::jsonString("string") } }) },
+				{ "dsp_ring_notices", saturn::jsonObject({ { "type", saturn::jsonString("boolean") } }) }
 			}) }
 		});
 		Json runSchema = saturn::jsonObject({
@@ -1314,7 +1348,7 @@ namespace
 				{ "inputSchema", schema }
 			}));
 		};
-		addTool("load", "Power on the Saturn with a BIOS and a disc, paused before the first frame. bios: path of the 512 KB BIOS file (optional when the server was started with --bios). disc: path of a game folder, a disc folder, .cue, .chd, .iso or .bin; or of a program just built, an ELF or a bare binary, which is put on a disc and booted by the BIOS as any disc (the SDK's <name>.cd folder beside it is used, with its first file replaced; else an IP.BIN in <name>.ip/ or beside it); without it the tray is empty. address: hex, where a bare binary is loaded and starts. ip: path of the IP.BIN, when there is none beside the program. cart: none, backup-4m, backup-8m, backup-16m, backup-32m, ram-1m or ram-4m; without it, what the disc asks for.", loadSchema);
+		addTool("load", "Power on the Saturn with a BIOS and a disc, paused before the first frame. bios: path of the 512 KB BIOS file (optional when the server was started with --bios). disc: path of a game folder, a disc folder, .cue, .chd, .iso or .bin; or of a program just built, an ELF or a bare binary, which is put on a disc and booted by the BIOS as any disc (the SDK's <name>.cd folder beside it is used, with its first file replaced; else an IP.BIN in <name>.ip/ or beside it); without it the tray is empty. address: hex, where a bare binary is loaded and starts. ip: path of the IP.BIN, when there is none beside the program. cart: none, backup-4m, backup-8m, backup-16m, backup-32m, ram-1m or ram-4m; without it, what the disc asks for. dsp_ring_notices: true watches the SCSP's DSP write its ring buffer over sound RAM that a CPU or the SCU's DMA wrote since the DSP's program (MPRO) or its RBP and RBL were set; what it finds, once for each program and ring, is in every answer that gives the status, as dsp_ring_notices: the frame, the byte and the ring in sound RAM's own addresses (05A00000 on the bus is 00000) and who had written the byte.", loadSchema);
 		addTool("status", "Loaded, paused, the frames run since power-on, the disc, the memory writes made and the fault that stopped the machine, if any.", emptySchema);
 		addTool("run", "Run a number of frames (60 a second on NTSC, up to 36000) and leave the machine paused. Answers when they have run. hashes: true answers each frame's hashes too (up to 3600 frames): picture, the FNV-1a 32 of the frame composed as --frame-hashes composes it, and state, of the whole save state; hashing changes nothing.", runSchema);
 		addTool("step", "With the machine paused, run one frame (what: frame, the default), until the next line begins (line: H-Blank-IN), or until one processor runs one instruction (what: master, slave, m68k or scu-dsp; the others run meanwhile, and a breakpoint or a watchpoint may stop first; limit: the frames that may end before, 60 by default). A stop inside a frame holds it there: the other tools read the machine at that point, and the next run or step goes on from it. Answers the status, with the stop.", stepSchema);

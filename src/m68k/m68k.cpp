@@ -1,9 +1,9 @@
 /**
  *    Name:         m68k.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.0
+ *    Version:      0.1.1
  *    Created:      17-11-2026
- *    Modified:     17-11-2026
+ *    Modified:     22-12-2026 (#328: its writes to sound RAM told to the bus's RingWatch)
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -12,6 +12,7 @@
 #include "m68k/m68k.h"
 #include "m68k_core/m68k_core.h"
 #include "scheduler/scheduler.h"
+#include "scsp/ring_watch.h"
 #include "scsp/scsp.h"
 #include "scu/scu.h"
 #include "system_bus/system_bus.h"
@@ -52,6 +53,23 @@ M68k::M68k(SystemBus* bus) : bus(bus)
 	this->memory.writeByte = [bus, &R, M](uint32_t a, uint32_t v) { if(a & 0x100000) bus->scspWrite(a, v, 1); else R[a & M] = v & 0xFF; };
 	this->memory.writeWord = [bus, &R, M](uint32_t a, uint32_t v) { if(a & 0x100000) bus->scspWrite(a, v, 2); else { R[a & M] = (v >> 8) & 0xFF; R[(a + 1) & M] = v & 0xFF; } };
 	this->memory.writeLong = [bus, &R, M](uint32_t a, uint32_t v) { if(a & 0x100000) bus->scspWrite(a, v, 4); else { R[a & M] = (v >> 24) & 0xFF; R[(a + 1) & M] = (v >> 16) & 0xFF; R[(a + 2) & M] = (v >> 8) & 0xFF; R[(a + 3) & M] = v & 0xFF; } };
+
+	// With the DSP's ring watched (#328) each write to sound RAM is told to the watch after it is made; without it, the
+	// writes are the ones above, which ask nothing. Chosen as the 68000 is made; the watch may be let go of after.
+	if(bus->ringWatch)
+	{
+		const auto told = [this, bus](std::function<void(uint32_t, uint32_t)> write, int size)
+		{
+			return [this, bus, write, size](uint32_t a, uint32_t v)
+			{
+				write(a, v);
+				if(!(a & 0x100000) && bus->ringWatch) bus->ringWatch->wrote(a, size, { Initiator::M68K, 0, this->cpu->fault.pc });
+			};
+		};
+		this->memory.writeByte = told(this->memory.writeByte, 1);
+		this->memory.writeWord = told(this->memory.writeWord, 2);
+		this->memory.writeLong = told(this->memory.writeLong, 4);
+	}
 
 	// The SCSP interrupts the 68k. We reuse EstyJs's "mfp" hook to
 	// hand it the SCSP's interrupt level (SCIPD & SCIEB via SCILV).
