@@ -17,9 +17,10 @@
  *
  *                  py tests/debug/video_samples.py <chevoz_headless> --fullset <saturn-fullset tree>
  *                      --sdk-build <its SDK build> --bios <BIOS> --work <folder>
- *    Version:      0.1.0
+ *    Version:      0.1.1
  *    Created:      21-12-2026
- *    Modified:     21-12-2026
+ *    Modified:     22-12-2026 (0.1.1: the clearing polygon begins at the row the V blank's erase leaves, 179; it was
+ *                  libgame2d's own 176 until cheviman/saturn-fullset#924)
  *    Author:       Sebastian Toyos
 """
 
@@ -36,6 +37,10 @@ import mcp
 
 FRAMES = 1180
 WIDTH, HEIGHT = 320, 224
+
+# The rows the erase in the V blank has time for, which libgame2d leaves to it: 58,812 dots at 320x224 on NTSC
+# (ST-013-R3 Table 4.5, p. 50), an area EWRR's X3 of 40 makes 328 dots wide ((X3 - X1 + 1) x 8, p. 47).
+ERASED_ROWS = 58812 // ((WIDTH // 8 + 1) * 8)
 
 
 def hexi(value):
@@ -238,7 +243,7 @@ def walk(client, calls, stop=None):
 		if take(kind, "the preamble") is None:
 			return fails, None
 
-	clear = {(x, y) for y in range(176, 224) for x in range(WIDTH)}
+	clear = {(x, y) for y in range(ERASED_ROWS, HEIGHT) for x in range(WIDTH)}
 	if take("polygon", "the frame's first polygon") is not None:
 		try:
 			got = table_dots(client, tables[ti - 1])
