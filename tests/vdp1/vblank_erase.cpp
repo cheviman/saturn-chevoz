@@ -1,22 +1,24 @@
 /**
  *    Name:         vblank_erase.cpp
- *    Description:  The VDP1's erase in the V blank against ST-013-R3 4.4 (#315), through the whole machine. The erase
- *                  and change of FBCR 11B with TVMR's VBE ("Erase by V-blank and change in next field", 4.2, p. 39)
- *                  erases only in the V blank, and the blank has time for the dots Table 4.5 (p. 50) gives for the
- *                  display mode: an area takes (X3 - X1 + 1) x (Y3 - Y1 + 1) x 8 of them (p. 49), from its top row
- *                  down, and what is left of a larger area keeps what was drawn there (p. 49: the program covers it
- *                  with a polygon). With the frame buffers filled by hand, an area as large as the screen, and a
- *                  drawing of nothing started by the change (PTM 10B), it checks the bank handed to drawing:
- *                  - NTSC 320 x 224: 58,812 dots, 179 rows of 328 and 100 dots of the 180th;
- *                  - NTSC 352 x 240: 37,260 dots, 103 rows of 360 and 180 dots of the 104th;
- *                  - PAL 320 x 240: 110,084 dots, more than the area's 78,720, so all of it (the region's control);
+ *    Description:  The VDP1's erase in the V blank against the console (#315), through the whole machine. The erase
+ *                  and change of FBCR 11B with TVMR's VBE ("Erase by V-blank and change in next field", ST-013-R3 4.2,
+ *                  p. 39) erases only in the V blank: an area takes (X3 - X1 + 1) x (Y3 - Y1 + 1) x 8 of its dots
+ *                  (4.4, p. 49), from its top row down, and what is left of a larger area keeps what was drawn there.
+ *                  How far it goes is the console's (saturn-fullset's docs/decisions.md, #381, a US console,
+ *                  08-12-2026), past the manual's Table 4.5: (the raster's dots - 60) x (the rasters not displayed - 1).
+ *                  With the frame buffers filled by hand, an area as large as the screen, and a drawing of nothing
+ *                  started by the change (PTM 10B), it checks the bank handed to drawing:
+ *                  - NTSC 320 x 224: the console's first row kept is 191; 190 rows of 328 and 304 dots of the next;
+ *                  - NTSC 352 x 224: 186, and row 185 from dot 268 (+-15) on; 185 rows of 360 and 280 dots;
+ *                  - NTSC 352 x 240: 108, and row 107 from dots 168 to 176 on; 107 rows and 200 dots;
+ *                  - PAL 320 x 240: more dots than the area's 78,720, so all of it (the region's control);
  *                  - the 1-cycle mode (FCM 0) erases during the display (4.4, p. 48, VBE 0), so all of the area at
  *                    NTSC 320 x 224 (the control of the erase that isn't the blank's).
- *                  The control: the native before #315 (fd10e27a) erases the whole area in the blank: the two NTSC
- *                  cases fail (2 failures), the PAL one and the 1-cycle one pass.
- *    Version:      0.1.0
+ *                  The controls: the native before #315 (fd10e27a) erases the whole area, and the one at da355734
+ *                  stops at Table 4.5's rows (179, 175 and 103): the three NTSC cases fail on both.
+ *    Version:      0.2.0
  *    Created:      21-12-2026
- *    Modified:     21-12-2026
+ *    Modified:     22-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "machine/machine.h"
@@ -51,7 +53,7 @@ namespace
 	// The VDP2's TVMD (ST-058-R2 pp. 16-17): DISP on, HRESO in bits 2-0 (0: 320, 1: 352), VRESO in bits 5-4 (0: 224
 	// lines, 1: 240).
 	constexpr uint32_t TVMD = 0x25F80000;
-	constexpr uint16_t TVMD_320_224 = 0x8000, TVMD_352_240 = 0x8011, TVMD_320_240 = 0x8010;
+	constexpr uint16_t TVMD_320_224 = 0x8000, TVMD_352_224 = 0x8001, TVMD_352_240 = 0x8011, TVMD_320_240 = 0x8010;
 
 	// The frame buffer's geometry at TVM 000 (TVMR's table, p. 36).
 	constexpr uint32_t FB_WIDTH = 512, FB_HEIGHT = 256;
@@ -182,9 +184,11 @@ int main()
 {
 	try
 	{
-		// Rows: Table 4.5's dots over (X3 - X1 + 1) x 8 a row; the rest: what is left of them.
-		run({"NTSC 320x224, erase in the V blank", false, TVMD_320_224, FBCR_CHANGE, 40, 223, 58812 / 328, 58812 % 328});
-		run({"NTSC 352x240, erase in the V blank", false, TVMD_352_240, FBCR_CHANGE, 44, 239, 37260 / 360, 37260 % 360});
+		// Rows: the blank's dots over (X3 - X1 + 1) x 8 a row; the rest: what is left of them. The dots, from the
+		// console's rows: 1648 x 38 (190.9 rows), 1760 x 38 (185.8) and 1760 x 22 (107.6).
+		run({"NTSC 320x224, erase in the V blank", false, TVMD_320_224, FBCR_CHANGE, 40, 223, 190, 304});
+		run({"NTSC 352x224, erase in the V blank", false, TVMD_352_224, FBCR_CHANGE, 44, 223, 185, 280});
+		run({"NTSC 352x240, erase in the V blank", false, TVMD_352_240, FBCR_CHANGE, 44, 239, 107, 200});
 		run({"PAL 320x240, erase in the V blank", true, TVMD_320_240, FBCR_CHANGE, 40, 239, 240, 0});
 		run({"NTSC 320x224, the 1-cycle mode", false, TVMD_320_224, FBCR_ONE_CYCLE, 40, 223, 224, 0});
 	}

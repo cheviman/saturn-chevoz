@@ -1,9 +1,10 @@
 /**
  *    Name:         vdp1.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.16
+ *    Version:      0.1.17
  *    Created:      17-11-2026
- *    Modified:     21-12-2026 (0.1.16: #262, the walk's record for the video viewers; #315: the V blank's erase stops at Table 4.5's dots; #161: the manual erase, of the display bank in the field after V-Blank-OUT takes it),
+ *    Modified:     22-12-2026 (0.1.17: #315, the V blank's erase reaches the rows the console's does, past Table 4.5's),
+ *                  21-12-2026 (0.1.16: #262, the walk's record for the video viewers; #315: the V blank's erase stops where its dots run out; #161: the manual erase, of the display bank in the field after V-Blank-OUT takes it),
  *                  18-12-2026 (#207: every part takes the time the console gives it)
  *    Author:       Sebastian Toyos
  */
@@ -776,22 +777,28 @@ bool Vdp1::_mustPlot()
 }
 
 // THE ERASE IN THE V BLANK (#315). The erase and change with VBE, FBCR 11B ("Erase by V-blank and change in next
-// field", ST-013-R3 4.2, p. 39; VBE only with FCM 1 and FCT 1, 4.1, p. 36), erases in the V blank, and the blank has time
-// for (the raster's dots - 200) x (the field's rasters - the rasters displayed) dots, Table 4.4's figures (4.4, p. 49),
-// which Table 4.5 (p. 50) gives for each mode. An area takes (X3 - X1 + 1) x (Y3 - Y1 + 1) x 8 of them, X1 and X3 the
-// registers' values (p. 49): only within the blank's dots is the erase complete, and past them p. 49 has the program
-// fill what is left with polygons at the drawing's start. So the erase reaches the area's rows from its top until its
-// dots run out, and the rows below keep what was drawn there. Seen on the console (OutRunners Saturn, US Model 2,
-// 21-12-2026): at 320 x 224 NTSC the bottom ~15 % kept the frames before, which chevoz, erasing the whole area, drew clean.
+// field", ST-013-R3 4.2, p. 39; VBE only with FCM 1 and FCT 1, 4.1, p. 36), erases in the V blank, which has time for so
+// many dots. An area takes (X3 - X1 + 1) x (Y3 - Y1 + 1) x 8 of them, X1 and X3 the registers' values (p. 49), and past
+// them p. 49 has the program fill what is left with polygons at the drawing's start. So the erase goes row by row from the
+// area's top, each from X1 on, until its dots run out, and what is below keeps what was drawn there.
+// How many dots: the console's, not the manual's. The manual has (the raster's dots - 200) x (the field's rasters - the
+// rasters displayed) (Table 4.4, p. 49; Table 4.5's figures, p. 50), the time it guarantees. The console goes on for some
+// ten rows more at 224 lines and four at 240: (the raster's dots - 60) x (the field's rasters - those displayed - 1).
+// Measured with saturn-fullset's mic3d_clear_erase0, 6 and 9 on a US console, 08-12-2026 (its docs/decisions.md, #381):
+//                 the first rows kept    this rule    Table 4.5
+//   320 x 224     191                    190.9        179.3
+//   352 x 224     186, the row above it from dot 268 (+-15) on    185.8 (280 dots of row 185)    175.5
+//   352 x 240     108, the same from dots 168 to 176 on    107.6 (200 dots of row 107)    103.5
+// and #111's batch there: 111.05 at 320 x 240 (110.5 here), and 640 and 704 as 320 and 352. OutRunners Saturn at
+// 320 x 224 (US Model 2, 21-12-2026) kept the bottom ~15 % of the screen: 33 rows of 224 by this rule, 45 by the table.
 // The erase made in the display, the 1-cycle mode's (FBCR 000B) and the manual erase's (010B, #161), both with VBE 0,
 // runs while the frame buffer is displayed in the normal and high-resolution modes (4.4, p. 48) and reaches the whole
 // area, as before.
-//? How the erase ends inside a row is not in the manual: the dots left past the last whole row are taken as the next
-//? row's first ones, from X1 on, the order a raster runs.
-//? Table 4.5 is "when non-interlaced". With interlace its figure is kept, though two fields share a raster.
-//? Table 4.5 names 320 and 352 dots: 640 and 704 take their figures, since in 8 bits a write erases two dots and X counts
-//? in 16 (p. 47), so a row takes as many writes. Its two exclusive-monitor rows, 31KC 320 x 480 and HDTV 352 x 480, are
-//? taken for HRESO's 31KC and Hi-Vision modes at either width.
+//? PAL isn't measured: the rule is taken with its 313 rasters. Every mode's whole screen fits there, by the table too.
+//? Interlace: the console's pictures fit one raster less in NTSC's 262 raster fields (#111's batch), and mode 7's 186 the
+//? whole 263. Which field each picture caught isn't known: the 263 rasters are kept.
+//? The exclusive monitor's two modes (31KC 320 x 480, HDTV 352 x 480) aren't measured: Table 4.5's figures, at either
+//? width of HRESO's.
 //? NTSC with 256 lines (VRESO 10B is PAL's, ST-058-R2 p. 17) and VRESO 11B have no row: the whole area is erased.
 //? The rotation, enlargement and HDTV frame buffers can't be erased during the display at all (p. 48), so their 1-cycle
 //? and manual erases would be the blank's too: not done here (#318).
@@ -799,19 +806,17 @@ bool Vdp1::_mustPlot()
 //? when the native makes it (the change, or a drawing's start), as before.
 namespace
 {
-	// Table 4.5, "dots usable for the V blank erase, when non-interlaced" (ST-013-R3 4.4, p. 50).
-	constexpr uint32_t ERASE_VBLANK_NTSC_320_224 = 58812;
-	constexpr uint32_t ERASE_VBLANK_NTSC_320_240 = 34684;
-	constexpr uint32_t ERASE_VBLANK_NTSC_352_224 = 63180;
-	constexpr uint32_t ERASE_VBLANK_NTSC_352_240 = 37260;
-	constexpr uint32_t ERASE_VBLANK_PAL_320_224 = 134212;
-	constexpr uint32_t ERASE_VBLANK_PAL_320_240 = 110084;
-	constexpr uint32_t ERASE_VBLANK_PAL_320_256 = 85956;
-	constexpr uint32_t ERASE_VBLANK_PAL_352_224 = 144180;
-	constexpr uint32_t ERASE_VBLANK_PAL_352_240 = 118260;
-	constexpr uint32_t ERASE_VBLANK_PAL_352_256 = 92340;
+	// The raster's dots at 320 and 352 (Table 4.4, ST-013-R3 4.4, p. 49), which 640 and 704 share.
+	constexpr uint32_t ERASE_RASTER_DOTS_320 = 1708;
+	constexpr uint32_t ERASE_RASTER_DOTS_352 = 1820;
+	// What the console's erase loses: dots of each raster (the manual's formula has 200) and rasters of the blank.
+	constexpr uint32_t ERASE_LOST_DOTS = 60;
+	constexpr uint32_t ERASE_LOST_RASTERS = 1;
+	// Table 4.5, "dots usable for the V blank erase, when non-interlaced" (p. 50), the exclusive monitor's two.
 	constexpr uint32_t ERASE_VBLANK_31KC_320_480 = 29340;
 	constexpr uint32_t ERASE_VBLANK_HDTV_352_480 = 53136;
+	// The rasters displayed by VRESO 00B, 01B and 10B (ST-058-R2 p. 17).
+	constexpr uint32_t ERASE_DISPLAYED[] = { 224, 240, 256 };
 	// No limit: the erase made in the display, and the modes Table 4.5 has no row for.
 	constexpr uint32_t ERASE_WHOLE_AREA = 0;
 	// The dots an area's row takes per unit of X3 - X1 + 1 (p. 49).
@@ -845,28 +850,22 @@ void Vdp1::_eraseDisplay()
     if(!this->workerMode) this->_eraseFill(this->_fbDisplay, ERASE_WHOLE_AREA);
 }
 
-// The dots the V blank's erase has time for in the display mode TVMD asks for (Table 4.5), or ERASE_WHOLE_AREA where the
-// table has no row.
-uint32_t Vdp1::_eraseVBlankDots()   //!wip, 21-12-2026
+// The dots the V blank's erase has time for in the display mode TVMD asks for, or ERASE_WHOLE_AREA in the modes with no
+// figure.
+uint32_t Vdp1::_eraseVBlankDots()   //ok, 22-12-2026
 {
     const auto& r = this->bus->vdp2Regs;
     if(r.size() < 2) return ERASE_WHOLE_AREA;
     const uint32_t tvmd = (static_cast<uint32_t>(r[0x00]) << 8) | r[0x01];
     // TVMD (ST-058-R2 pp. 16-17): HRESO in bits 2-0, its bit 0 the 352 and 704 dots' clock; VRESO in bits 5-4.
     const uint32_t hreso = tvmd & 0x7, vreso = (tvmd >> 4) & 0x3;
-    const bool wide = (hreso & 0x1) != 0;
+    const bool wide = (hreso & 0x1) != 0, pal = this->bus->isPal();
     // HRESO 1xxB: the exclusive monitor, which ignores VRESO (p. 17): 31KC at 320 and 640, HDTV at 352 and 704.
     if(hreso & 0x4) return wide ? ERASE_VBLANK_HDTV_352_480 : ERASE_VBLANK_31KC_320_480;
-    if(this->bus->isPal())
-    {
-        if(vreso == 0) return wide ? ERASE_VBLANK_PAL_352_224 : ERASE_VBLANK_PAL_320_224;
-        if(vreso == 1) return wide ? ERASE_VBLANK_PAL_352_240 : ERASE_VBLANK_PAL_320_240;
-        if(vreso == 2) return wide ? ERASE_VBLANK_PAL_352_256 : ERASE_VBLANK_PAL_320_256;
-        return ERASE_WHOLE_AREA;
-    }
-    if(vreso == 0) return wide ? ERASE_VBLANK_NTSC_352_224 : ERASE_VBLANK_NTSC_320_224;
-    if(vreso == 1) return wide ? ERASE_VBLANK_NTSC_352_240 : ERASE_VBLANK_NTSC_320_240;
-    return ERASE_WHOLE_AREA;
+    if(vreso > (pal ? 2u : 1u)) return ERASE_WHOLE_AREA;
+    const uint32_t rasters = pal ? SystemBus::FIELD_LINES_PAL : SystemBus::FIELD_LINES_NTSC;
+    return ((wide ? ERASE_RASTER_DOTS_352 : ERASE_RASTER_DOTS_320) - ERASE_LOST_DOTS)
+        * (rasters - ERASE_DISPLAYED[vreso] - ERASE_LOST_RASTERS);
 }
 
 void Vdp1::_eraseFill(std::vector<uint8_t>& fb, uint32_t dots)
