@@ -1,9 +1,10 @@
 /**
  *    Name:         vdp1.h
  *    Description:  The Saturn's VDP1: sprite and polygon processor. A line-for-line port of htmlsaturn's vdp1.js.
- *    Version:      0.1.16
+ *    Version:      0.1.17
  *    Created:      16-11-2026
- *    Modified:     21-12-2026 (0.1.16: #262, dotRecord, what a walk drew table by table; #315: the V blank's erase stops at Table 4.5's dots; #161: the manual erase, of the display bank in the next field),
+ *    Modified:     22-12-2026 (0.1.17: #315, the V blank's erase reaches the rows the console's does),
+ *                  21-12-2026 (0.1.16: #262, dotRecord, what a walk drew table by table; #315: the V blank's erase stops where its dots run out; #161: the manual erase, of the display bank in the next field),
  *                  18-12-2026 (#207: the time of every part, from the second disc the console timed)
  *    Author:       Sebastian Toyos
  */
@@ -445,7 +446,7 @@ public:
     // The manual erase of the field that ends here, on the display bank (#161).
     void _eraseDisplay();
     // EWDR into the erase area (EWLR, EWRR) of one bank.
-    // dots: how many the erase has time for (ST-013-R3 Table 4.5, #315), 0 for the whole area.
+    // dots: how many the erase has time for (_eraseVBlankDots, #315), 0 for the whole area.
     void _eraseFill(std::vector<uint8_t>& fb, uint32_t dots);
     uint32_t _eraseVBlankDots();
     void _buildEraseVBlank();

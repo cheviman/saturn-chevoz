@@ -530,7 +530,7 @@ add_executable(test_vdp1_manual_erase tests/vdp1/manual_erase.cpp)
 target_link_libraries(test_vdp1_manual_erase PRIVATE chevoz_machine)
 add_test(NAME vdp1_manual_erase COMMAND test_vdp1_manual_erase)
 
-# The erase in the V blank against ST-013-R3 4.4, Table 4.5 (#315): it reaches the dots the blank has time for, row by
+# The erase in the V blank against the console (#315): it reaches the dots the blank has time for, row by
 # row from the area's top; the 1-cycle mode's erase, made during the display, the whole area.
 add_executable(test_vdp1_vblank_erase tests/vdp1/vblank_erase.cpp)
 target_link_libraries(test_vdp1_vblank_erase PRIVATE chevoz_machine)
