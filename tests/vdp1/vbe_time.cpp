@@ -5,9 +5,10 @@
  *                  by the level VBE has at the first H-Blank-IN after V-Blank-IN, 0.75 of a line in: the manual's place
  *                  for it (p. 35) and the console's (OutRunners Saturn, 22-12-2026: written past it nothing was erased,
  *                  every frame drawn over the last). An SH-2 program, written here from the SH7604 manual's code tables,
- *                  stands for the BIOS: from V-Blank-IN it reads EDSR so many times, latches the H and V counters and
- *                  writes a register, for each write of a list the host leaves it. With the frame buffers filled by
- *                  hand and a drawing of nothing started by the change (PTM 10B), it checks the bank handed to drawing:
+ *                  stands for the BIOS: from V-Blank-IN it reads EDSR so many times, latches the H and V counters,
+ *                  writes a register and reads a word, for each write of a list the host leaves it. With the frame
+ *                  buffers filled by hand and a drawing of nothing started by the change (PTM 10B), it checks the bank
+ *                  handed to drawing:
  *                  - VBE set at each place of a sweep over the blank's first line and a half: erased when the write is
  *                    before 0.75 of the first line, as it was when it is past it, and the change made in both;
  *                  - VBE set past it and left set: that blank erases nothing, the next one does;
@@ -16,12 +17,22 @@
  *                  - FBCR written some twenty lines later, VBE set in time: changed and erased in that blank (#212);
  *                  - Street Fighter Alpha's sequence (VBE set, the wait on EDSR, VBE cleared, FBCR 3, PTMR 1), the wait
  *                    going past the place: each drawing starts on an erased bank.
+ *                  And when the erase is in the bank: from the change on, with no drawing to bring it (PTM 00B):
+ *                  - VBE and FBCR set in the display: in the field after the change the CPU reads EWDR in the area and
+ *                    what was there outside it, before any write to PTMR. EWDR written then, a word painted in the area
+ *                    and a drawing started (PTM 01B) leave the bank as it is, but for the word: one erase a blank,
+ *                    with the blank's EWDR;
+ *                  - the same with no VBE: the CPU reads what was there;
+ *                  - VBE set at a blank with no change: the bank on the screen is the one erased, as the console did
+ *                    (saturn-fullset's docs/decisions.md, #46 and #593, 08-12-2026), and the drawn one is left.
  *                  The controls: the native before #329 (c7227b02) asked for the erase at the write, so the sweep's places
  *                  past 0.75, the late set and the early clear fail; VBE read only at the change, as before 27-07-2026,
  *                  fails the places past 0.75 and the late set too, and the late clear and Street Fighter Alpha's sequence.
- *                  Both are worked out from the code, not run.
+ *                  The native with the first part of #329 only (37ef1373) made the erase at the next drawing's start: with
+ *                  VBE, the CPU's first read, the painted word and the rest of the bank fail, and so does the blank with no
+ *                  change. All three are worked out from the code, not run.
  *                  //? The place is 0.75 until the console's sweep (cheviman/saturn-fullset#977) gives the exact one.
- *    Version:      0.1.0
+ *    Version:      0.2.0
  *    Created:      22-12-2026
  *    Modified:     22-12-2026
  *    Author:       Sebastian Toyos
@@ -79,17 +90,29 @@ namespace
 	// How many lines later the case of FBCR writes it, and the lines of the blank it must fall between (it has 39).
 	constexpr double FBCR_LINES = 20;
 	constexpr double FBCR_FROM = 5, FBCR_UNTIL = 37;
+	// The case of the CPU's reads writes and reads in the display: how many lines from V-Blank-IN it waits (the blank has
+	// 39), and the display's lines it must fall between, past the change on line 0 and before the next blank at 224.
+	constexpr double DISPLAY_LINES = 120;
+	constexpr double DISPLAY_FROM = 20, DISPLAY_UNTIL = 180;
 
 	// The program's mailbox, in work RAM high through the cache-through area: how many writes to make (the host sets it
-	// at V-Blank-IN, the program clears it at the end), the list, three long words a write, and the counters at each.
+	// at V-Blank-IN, the program clears it at the end), the list, four long words a write, and what it saw at each.
 	constexpr uint32_t WRAM_H = 0x26000000;
 	constexpr uint32_t COUNT_AT = WRAM_H + 0xE00, LIST_AT = WRAM_H + 0xE10, SEEN_AT = WRAM_H + 0xF00;
-	constexpr uint32_t SEEN_BYTES = 8;                             // HCNT and VCNT, a long word each
+	constexpr uint32_t WRITE_BYTES = 16;
+	constexpr uint32_t SEEN_BYTES = 12;                            // HCNT, VCNT and the word read, a long word each
 
 	// The frame buffer's geometry at TVM 000 (TVMR's table, p. 36).
 	constexpr uint32_t FB_WIDTH = 512, FB_HEIGHT = 256;
-	// The values: EWDR, the bank drawn's and the bank displayed's, three a CPU would never mix up.
+	// The values: EWDR, the bank drawn's and the bank displayed's, three a CPU would never mix up; then the word the CPU
+	// paints and the EWDR it leaves for the next blank.
 	constexpr uint16_t ERASED = 0x8421, DRAWN = 0x1111, SHOWN = 0x2222;
+	constexpr uint16_t PAINTED = 0x4444, ERASED_NEXT = 0xFC1F;
+	// The frame buffer the CPU reads (Figure 2.1's memory map), and the dots it reads: one in the erase area's middle and
+	// one below it.
+	constexpr uint32_t VDP1_FB = 0x25C80000;
+	constexpr uint32_t DOT_X = 160, DOT_IN_Y = 50, DOT_OUT_Y = 150;
+	constexpr uint32_t DOT_IN = VDP1_FB + (DOT_IN_Y * FB_WIDTH + DOT_X) * 2, DOT_OUT = VDP1_FB + (DOT_OUT_Y * FB_WIDTH + DOT_X) * 2;
 
 	int failures = 0;
 
@@ -161,10 +184,13 @@ namespace
 		code.push_back(bf(waitAt - (here() + 2)));
 		code.push_back(movwLoad(8, 9));        // EXTEN: latches the counters
 		code.push_back(movwStore(5, 6));       // the write
+		code.push_back(movlLoadInc(2, 3));     // r2 = the word to read, and then what it holds
+		code.push_back(movwLoad(2, 2));
 		code.push_back(movwLoad(0, 10));
 		code.push_back(movwLoad(12, 11));
 		code.push_back(movlStoreAt(13, 0, 0));
 		code.push_back(movlStoreAt(13, 1, 12));
+		code.push_back(movlStoreAt(13, 2, 2));
 		code.push_back(addImm(13, SEEN_BYTES));
 		code.push_back(dt(14));
 		code.push_back(bf(writeAt - (here() + 2)));
@@ -236,7 +262,8 @@ namespace
 		return static_cast<double>(static_cast<int32_t>(vcnt) - static_cast<int32_t>(BLANK_FIRST_LINE)) + static_cast<double>(at) / dots;
 	}
 
-	struct Write { uint32_t reads; uint32_t address; uint16_t value; };   // the reads of EDSR before it, where and what
+	// The reads of EDSR before it, where and what; and the word read just after it, EDSR again when a case wants none.
+	struct Write { uint32_t reads; uint32_t address; uint16_t value; uint32_t look = EDSR; };
 
 	// A field with those writes made from its V-Blank-IN on (runFrame() goes from V-Blank-IN to V-Blank-IN), and the
 	// place of each.
@@ -248,7 +275,8 @@ namespace
 			bus.writeLong(at, w.reads);
 			bus.writeLong(at + 4, w.address);
 			bus.writeLong(at + 8, w.value);
-			at += 12;
+			bus.writeLong(at + 12, w.look);
+			at += WRITE_BYTES;
 		}
 		bus.writeLong(COUNT_AT, static_cast<uint32_t>(writes.size()));
 		runFrame();
@@ -257,6 +285,16 @@ namespace
 		for(uint32_t i = 0; i < writes.size(); i++)
 			places.push_back(placeOf(wram(SEEN_AT + i * SEEN_BYTES), wram(SEEN_AT + i * SEEN_BYTES + 4)));
 		return places;
+	}
+
+	// What the last field's program read after its write i.
+	uint16_t looked(uint32_t i) { return static_cast<uint16_t>(wram(SEEN_AT + i * SEEN_BYTES + 8)); }
+
+	std::string word(uint16_t v)
+	{
+		char s[8];
+		std::snprintf(s, sizeof s, "%04X", v);
+		return s;
 	}
 
 	// Both banks known and nothing asked for, at V-Blank-IN: a field with VBE 0 and no change, then the banks filled.
@@ -382,6 +420,58 @@ namespace
 		checkField(name, true);
 	}
 
+	// VCNT starts again at 0 with the display, so placeOf, which counts from the blank's first line, is negative there.
+	void checkDisplay(const std::string& name, double at)
+	{
+		const double line = at + BLANK_FIRST_LINE;
+		check(line > DISPLAY_FROM && line < DISPLAY_UNTIL, name + " on line " + lines(line) + " of the display");
+	}
+
+	// The erase as the CPU finds it, with no drawing started since the change.
+	void testCpuRead(bool vbe)
+	{
+		const std::string name = std::string(vbe ? "VBE" : "no VBE") + ", and the CPU reads the bank after the change";
+		if(linesPerRead <= 0) { check(false, name + ": the sweep gave no time for a read"); return; }
+		const uint32_t toDisplay = static_cast<uint32_t>(DISPLAY_LINES / linesPerRead);
+		clean();
+		bus.writeWord(PTMR, PTM_IDLE);
+		// The first field: VBE and the change asked for in the display, for the blank at its end.
+		const std::vector<double> asked = runField({ { toDisplay, TVMR, vbe ? TVMR_VBE : TVMR_16 }, { 1, FBCR, FBCR_CHANGE } });
+		checkDisplay(name + ": asked for", asked[0]);
+		check(holds(shown(), SHOWN, SHOWN) && holds(drawn(), DRAWN, DRAWN), name + ": nothing happens before the blank");
+		// The second: the change is made on its first line, and the reads come before the first write to PTMR.
+		const std::vector<double> at = runField({
+			{ toDisplay, TVMR, TVMR_16, DOT_IN },
+			{ 1, EWDR, ERASED_NEXT, DOT_OUT },
+			{ 1, DOT_IN, PAINTED },
+			{ 1, PTMR, PTM_ON_WRITE },
+			{ 1, PTMR, PTM_IDLE, DOT_IN } });
+		checkDisplay(name + ": read", at[0]);
+		check(looked(0) == (vbe ? ERASED : SHOWN), name + (vbe ? ": erased in the area (" : ": kept in the area (") + word(looked(0)) + ")");
+		check(looked(1) == SHOWN, name + ": kept outside it (" + word(looked(1)) + ")");
+		check(looked(4) == PAINTED, name + ": a drawing started then leaves what the CPU painted (" + word(looked(4)) + ")");
+		// The bank but for the painted word, as a save state would take it.
+		const size_t painted = (static_cast<size_t>(DOT_IN_Y) * FB_WIDTH + DOT_X) * 2;
+		std::vector<uint8_t> bank = drawn();
+		bank[painted] = bank[0];
+		bank[painted + 1] = bank[1];
+		check(holds(bank, vbe ? ERASED : SHOWN, SHOWN), name + ": the rest of the bank stays as the blank left it (" + what(bank) + ")");
+		check(holds(shown(), DRAWN, DRAWN), name + ": the bank drawn is displayed (" + what(shown()) + ")");
+		bus.writeWord(EWDR, ERASED);
+	}
+
+	// VBE at a blank with no change asked for: FBCR still has FCM 1 and FCT 1, used up by the change before.
+	void testNoChange()
+	{
+		const std::string name = "VBE at a blank with no change";
+		clean();
+		bus.writeWord(PTMR, PTM_IDLE);
+		bus.writeWord(TVMR, TVMR_VBE);
+		runFrame();
+		check(holds(shown(), ERASED, SHOWN), name + ": the bank displayed is erased (" + what(shown()) + ")");
+		check(holds(drawn(), DRAWN, DRAWN), name + ": the bank drawn is left (" + what(drawn()) + ")");
+	}
+
 	//? Where in the blank the game's own writes fall isn't here: only their order is known (27-07-2026). The wait goes past
 	//? the place VBE is looked at, as the erase the game asks for needs.
 	void testStreetFighterAlpha()
@@ -414,6 +504,9 @@ int main()
 			testClear(true);
 			testClear(false);
 			testLateChange();
+			testCpuRead(true);
+			testCpuRead(false);
+			testNoChange();
 			testStreetFighterAlpha();
 		}
 	}
