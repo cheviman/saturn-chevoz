@@ -2,9 +2,10 @@
  *    Name:         sh2.cpp
  *    Description:  The SH-2, ported line for line from htmlsaturn's sh2.js (comments kept). Its instructions'
  *                  code is in sh2-ops.h, one handler each, which execute() dispatches to (cheviman/saturn-recomp#4).
- *    Version:      0.2.22
+ *    Version:      0.2.23
  *    Created:      16-11-2026
- *    Modified:     21-12-2026 (0.2.22: #323, a module write's late error; 0.2.21: #229 and #292, counters); 16-12-2026
+ *    Modified:     22-12-2026 (0.2.23: #189, the comment on what a fetch and a line fill are charged);
+ *                  21-12-2026 (0.2.22: #323, a module write's late error; 0.2.21: #229 and #292, counters); 16-12-2026
  *                  (0.2.19: #164, accessHook; 0.2.20: #280, interruptWaiting)
  *    Author:       Sebastian Toyos
  */
@@ -1893,9 +1894,10 @@ void Sh2::_busWaitAdd(uint32_t addr, uint32_t size, bool write)
 }
 
 // An instruction fetch that reaches the bus (the cache off, or outside its partition): its own cost, as a read's
-// wait. fill: false for a fetch, true for an instruction cache miss's line fill.
-//? Measured from high work RAM only (the NOPs with the cache off, a data miss's fill): the table charges no other
-//? area's fetch.
+// wait. fill: false for a fetch, true for a cache miss's line fill, an instruction's or a load's: the line comes with
+// the same four longword reads (_cacheFill), so both cost the area's fill, measured on loads (#23, #189).
+//? With the cache off, measured from high work RAM only (the NOPs): the table charges no other area's fetch.
+//? The other SH-2 is taken to wait for the whole fill (busHeld), one access of it at most: not measured.
 void Sh2::_busFetchAdd(uint32_t addr, bool fill)
 {
 	const BusWaits* w = this->bus.waits;

@@ -4,7 +4,7 @@
  *                  an optional page table for the fast paths (a null page means MMIO), and what an SH-2 waits on each
  *                  page (#23), and what a chip that grants its accesses by slots adds to that (#76), and the
  *                  acknowledge of an external interrupt the SH-2 takes (#107), and who makes an access (#328).
- *    Version:      0.1.6
+ *    Version:      0.1.7
  *    Created:      16-11-2026
  *    Modified:     22-12-2026
  *    Author:       Sebastian Toyos
@@ -44,7 +44,7 @@ struct BusWaits
 	uint16_t write[3];	// a write's cycles past its state with the bus free: the CPU goes on while it finishes
 	uint16_t hold[3];	// the cycles the bus stays busy from a write's start: an access before then waits
 	uint16_t fetch;		// an instruction fetch's cycles past its state, with the cache off
-	uint16_t fill;		// an instruction cache miss's line fill, past what a hit costs
+	uint16_t fill;		// a cache miss's line fill, an instruction's or a load's, past what a hit costs
 	bool slots = false;	// the chip grants the access by its own slots: Bus::slotWait says what it adds (#76)
 	bool sdram = false;	// a write leaves the SH-2's write buffer as the bus starts it and the refresh is apart (#125)
 };

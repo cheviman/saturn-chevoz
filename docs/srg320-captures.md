@@ -1,6 +1,7 @@
 # srg320's logic-analyser captures, read against the native emulator
 
-Version 0.1.1, 05-12-2026 (created 05-12-2026). Sebastian Toyos.
+Version 0.1.2, 22-12-2026 (created 05-12-2026; 0.1.2: #189, the low work RAM line fill measured on our console).
+Sebastian Toyos.
 
 srg320 (the author of the Saturn core for MiSTer) published, in
 [srg320/Saturn_hw](https://github.com/srg320/Saturn_hw) (read at commit `ee329ee81be4`), screenshots of a
@@ -72,7 +73,7 @@ The full pulse table is the appendix. The sections below take the accesses one b
 | SCU direct DMA C-bus to B-bus | start immediate | first source read 14.2 MCLK after the start | disagree | #190, #123 |
 | SCU DMA from the A-bus | 1 cycle a unit, source free | one A-bus word every 25 to 29 samples, 15.8 to 17.7 MCLK a long to VDP1/VDP2 | disagree | #190, #123 |
 | Low work RAM word read / writes back to back | 8.38 / hold 7.34 | 6.95 MCLK a word | agree | |
-| Low work RAM line fill | 0 | 55.6 MCLK a line | disagree | #189 |
+| Low work RAM line fill | 57.0 since #189 (0 when this was read) | 55.6 MCLK a line | agree (2.5%) | #189 |
 | BIOS ROM read word / long | 9.32 / 17.50 | 7.8 / 15.6 MCLK | agree | |
 | Backup RAM read | nothing charged | 7.5 MCLK | disagree | #188 |
 | Slave SH-2 interrupt levels | the slave gets no interrupt | IRL changes at HBLANK, VBLANK-IN, VBLANK-OUT | no counterpart | #191 |
@@ -223,9 +224,10 @@ hold, the level priorities and the table entry reads are not modelled).
 
 - **Low work RAM read** (`LWRAM read`) is a cache line fill: the address wraps 34, 36, 38, 3A, 3C, 3E,
   30, 32; one word every 22.0 samples (**6.95 MCLK**); the 16-byte line takes 176 samples = **55.6 MCLK**.
-  A word read agrees with the native's 8.38 (with the access state). The native charges a low work RAM
-  line fill, and a fetch there, nothing: **disagree**. Control: cached loads a line apart in low work RAM
-  (and a loop running from it), timed by the FRT.
+  A word read agrees with the native's 8.38 (with the access state). When this was read the native charged
+  a low work RAM line fill, and a fetch there, nothing: **disagree**. The control, cached loads over low
+  work RAM's lines timed by the FRT on our console (21-12-2026), gives 57 a line, which the native charges
+  since #189. A loop running from it with the cache off is not measured, and its fetches charge nothing.
 - **Low work RAM word writes** (`LWRAM write`) back to back every 22.0 samples = **6.95 MCLK**; native
   hold 7.34: **agree** (5%).
 - **BIOS ROM read** (`ROM read`): word cycles of 25.0, 25.0 and 24.0 samples (**7.8 MCLK**); a long is two
@@ -307,7 +309,8 @@ label needs-console):
 2. #187: the native does not time SCSP register accesses: a write keeps the SCSP busy 16 to 20 MCLK, a read
    costs about 42.
 3. #188: backup RAM reads cost nothing in the native (7.5 MCLK in the capture).
-4. #189: a low work RAM line fill and a fetch from low work RAM cost nothing in the native (55.6 MCLK a line).
+4. #189: a low work RAM line fill cost nothing in the native (55.6 MCLK a line; 57 since our console's figure); a
+   fetch from low work RAM with the cache off still does.
 5. #190: SCU DMA: the source read, an SCSP destination, the start latency and the master's hold off the
    C-bus (with #123).
 6. #191: the slave SH-2 gets no interrupt in the native; its IRL moves at HBLANK, VBLANK-IN and VBLANK-OUT.

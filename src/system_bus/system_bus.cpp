@@ -1,9 +1,10 @@
 /**
  *    Name:         system_bus.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.3.37
+ *    Version:      0.3.38
  *    Created:      17-11-2026
- *    Modified:     22-12-2026 (0.3.37: #284, #253, the console drive's seek by its distance, its FAD and BUSY, and the same start again
+ *    Modified:     22-12-2026 (0.3.38: #189, the line fills outside high work RAM and the 4 MB RAM cartridge's accesses, the console's;
+ *                  0.3.37: #284, #253, the console drive's seek by its distance, its FAD and BUSY, and the same start again
  *                  seeks; 0.3.36: #328, who writes sound RAM, told to a RingWatch), 21-12-2026 (0.3.35: #314, a DMA end passed as it rises leaves IST, and one still waiting in the SH-2 when its level starts again comes back when the level stops; 0.3.34: #299, the drive's second disc put in at the first CDOFF; 0.3.26: #256, a clock change hands the SCSP's samples not yet drained to the new engine;
  *                  0.3.27: #273, HCNT's layout in the line: the console's 870 and 872 at VCNT 226;
  *                  0.3.28: #161, the manual erase's FBCR write taken at V-Blank-OUT; 0.3.29: #268, the A-bus's CS2 row in WAIT_AREAS, the console's CD block word read; 0.3.30: #269, SETTIME's day of the week kept as sent; 0.3.31: #271, the SR's port modes after a batch; 0.3.32: #171, an SMPC command's end an event at its own cycle; 0.3.33: #270, the INTBACK's status at the console's time, later on V-BLANK-IN; 0.3.34: #295, the cartridge's clock for the Action Replay's flash),
@@ -5970,11 +5971,26 @@ void SystemBus::_buildPages()
 //	fetch	an instruction fetch with the cache off, its state included: the NOPs kernel's 55.12 cycles an
 //		iteration less its 12 states, over its 11 fetches
 //	fill	a cache miss's line fill past its state, instruction or data: the sweep's 9.15 a load less its state
-//		and the cycle its access costs the fetch three instructions on (#75): 7.13 measures 9.15
+//		and the cycle its access costs the fetch three instructions on (#75): 7.13 measures 9.15. Low work RAM's
+//		and the two VRAMs' are #189's, below
 //? Byte and word writes take the longword's spaced figure: only the longword was spaced. Colour RAM's byte takes
 //? the word's. A register's other sizes take the one measured, and its writes nothing. Not measured, so charged
-//? nothing: backup RAM, the A-bus's CS0 and CS1 (the cartridge, #228), the SCSP's registers, fetches outside high
-//? work RAM, the SCU's DMA.
+//? nothing: backup RAM, the A-bus's CS0 and CS1 but for the 4 MB RAM cartridge (CART_RAM_4M_WAITS), the SCSP's
+//? registers, fetches with the cache off outside high work RAM, the SCU's DMA.
+// The line fills outside high work RAM (#189) are a measuring disc's memory page (US Model 2, a SAROO in the slot as the
+// 4 MB RAM cartridge, 21-12-2026): loads one after another over lines the cache doesn't hold, 128 turns of 16, less the
+// empty loop's cycles. Byte, word and longword loads meet a line every 16, 8 and 4, so each size gives the fill: the
+// figure less a hit's 1.5 there (its state and #75's half cycle), by the loads a line:
+//	low work RAM	5.1, 8.7, 15.7		57.6, 57.6, 56.8. A line on the bus takes 55.6 in srg320's capture of another
+//						console (docs/srg320-captures.md), so the figure is the machine's
+//	VDP1 VRAM	12.7, 23.9, 46.2	179.2, 179.2, 178.8
+//	VDP2 VRAM	11.7, 21.7, 41.9	163.2, 161.6, 161.6, the display off
+// The page's other rows, high work RAM's, the writes and the cache-through reads, are the ones the table already gave.
+// tests/sh2/memory_costs.cpp runs the page's loops and holds the native to all of them.
+//? The other areas' fills are not measured and charge nothing: the frame buffer, colour RAM, sound RAM, the BIOS ROM,
+//? the CD block. Those measured outside high work RAM, the cartridge's too, are 2 to 6 cycles under four longword reads
+//? of the area.
+//? A fill from VDP2 VRAM with the display on waits for no timing of the bank's (slotWait): not measured.
 // The A-bus's CS2 (SCU User's Manual Figure 1.3, p. 4: the CD block's registers and data port) is the drive disc's
 // probe (saturn-fullset #715's cd_read 0.2.0, US Model 2 with the SAROO, 21-12-2026, #268): 4,096 word reads of HIRQ
 // (0x25890008) with every interrupt masked took 11,600 FRT counts at phi/8 against the loop's 3,081 with a cached
@@ -6002,10 +6018,10 @@ struct WaitArea
 static const WaitArea WAIT_AREAS[] = {
 	//	since		until		read b, w, l		write b, w, l		hold b, w, l		fetch	fill
 	{ SDRAM_SINCE, SDRAM_UNTIL, { 829, 833, 830 },	{ 209, 209, 209 },	{ 410, 411, 410 },	492,	713 },	// high work RAM
-	{ 0x00200000, 0x00300000, { 836, 838, 1550 },	{ 205, 205, 205 },	{ 730, 734, 1461 },	0,	0 },	// low work RAM
-	{ 0x05C00000, 0x05C80000, { 4621, 4627, 4621 },	{ 206, 206, 206 },	{ 1112, 1112, 1220 },	0,	0 },	// VDP1 VRAM
+	{ 0x00200000, 0x00300000, { 836, 838, 1550 },	{ 205, 205, 205 },	{ 730, 734, 1461 },	0,	5700 },	// low work RAM
+	{ 0x05C00000, 0x05C80000, { 4621, 4627, 4621 },	{ 206, 206, 206 },	{ 1112, 1112, 1220 },	0,	17900 },	// VDP1 VRAM
 	{ 0x05C80000, 0x05D00000, { 4622, 4619, 4619 },	{ 206, 206, 206 },	{ 1113, 1112, 1212 },	0,	0 },	// VDP1 frame buffer
-	{ 0x05E00000, 0x05E80000, { 4093, 4090, 4097 },	{ 209, 209, 209 },	{ 537, 537, 607 },	0,	0 },	// VDP2 VRAM, display off
+	{ 0x05E00000, 0x05E80000, { 4093, 4090, 4097 },	{ 209, 209, 209 },	{ 537, 537, 607 },	0,	16200 },	// VDP2 VRAM, display off
 	{ 0x05F00000, 0x05F80000, { 4064, 4064, 4069 },	{ 203, 203, 203 },	{ 531, 531, 800 },	0,	0 },	// colour RAM
 	{ 0x05A00000, 0x05B00000, { 4948, 4936, 4943 },	{ 1524, 1524, 1524 },	{ 1901, 1902, 3430 },	0,	0 },	// sound RAM
 	{ 0x00000000, 0x00080000, { 935, 932, 1750 },	{ 100, 100, 100 },	{ 0, 0, 0 },		0,	0 },	// BIOS ROM
@@ -6015,6 +6031,23 @@ static const WaitArea WAIT_AREAS[] = {
 	{ 0x05F80000, 0x05F90000, { 4059, 4059, 4059 },	{ 100, 100, 100 },	{ 0, 0, 0 },		0,	0 },	// VDP2 registers
 	{ 0x05800000, 0x05900000, { 1765, 1765, 1765 },	{ 100, 100, 100 },	{ 0, 0, 0 },		0,	0 },	// A-bus CS2, the CD block
 };
+
+// The 4 MB RAM cartridge in the slot (#189), the same disc's page. A read past the cache costs 27.5, 27.4 and 27.5; a
+// write in a row 8.0, 8.0 and 16.2 through the cache and 16.1 past it, which are the holds less the four cycles of the
+// loop's end the bus works through (a quarter of a cycle a write); a load through the cache 8.1, 14.7 and 27.9, a fill
+// of 105.6 by each of the three.
+// These are the SAROO's: its FPGA answers CS0 from its own SDRAM and holds the A-bus's WAIT until it has. It is what
+// `--cart ram-4m`, and a disc whose serial asks for 4 MB, put in the slot, and not an option beside it: it is the one 4 MB
+// cartridge measured, the accesses cost next to nothing before it, which no cartridge's do, and a run that left the
+// option out would be wrong without saying so (a program with its data there drew its frame in 18 ms on the native and in
+// 24 on the console). When Sega's is measured it gets a name of its own beside this one.
+//? Sega's 4 MB cartridge may answer sooner: we have none. The 1 MB one (the SAROO serves that too) and the Action
+//? Replay's 4 MB are not measured and charge nothing still.
+//? Measured in address order. The SAROO keeps the 8-byte line it read last, so a read that jumps may cost more.
+//? The write with the bus free was not measured: low work RAM's, as every buffered write here is within 0.04 of it.
+//? The A-bus's wait settings are the program's (ASR0, #228): the figures are under Janus's, 33301FF0H.
+static const WaitArea CART_RAM_4M_WAITS =
+	{ 0x02400000, 0x02800000, { 2750, 2750, 2750 },	{ 205, 205, 205 },	{ 825, 825, 1640 },	0,	10560 };
 
 // The figures include the access's own state, which SH2_CYCLES already charges: a row's table entry is past it.
 #define STATE_HUNDREDTHS	100
@@ -6028,7 +6061,7 @@ static const WaitArea WAIT_AREAS[] = {
 void SystemBus::_buildWaits()
 {
 	this->waitTable.assign(0x800, BusWaits{ { 0, 0, 0 }, { 0, 0, 0 }, { 0, 0, 0 }, 0, 0 });
-	for(const WaitArea& a : WAIT_AREAS)
+	const auto charge = [this](const WaitArea& a)
 	{
 		BusWaits w;
 		w.sdram = a.since == SDRAM_SINCE;
@@ -6043,7 +6076,10 @@ void SystemBus::_buildWaits()
 		w.fill = a.fill;
 		for(uint32_t p = (a.since >> 16); p <= ((a.until - 1) >> 16); p++)
 			this->waitTable[p] = w;
-	}
+	};
+	for(const WaitArea& a : WAIT_AREAS) charge(a);
+	// The slot's: putCartridge builds the pages again, and this table with them.
+	if(this->cart && this->cart->type == Cartridge::RAM_4M) charge(CART_RAM_4M_WAITS);
 	for(uint32_t p = (VDP2_VRAM_SINCE >> 16); p <= ((VDP2_VRAM_UNTIL - 1) >> 16); p++)
 		this->waitTable[p].slots = true;
 	this->Bus::waits = this->waitTable.data();
