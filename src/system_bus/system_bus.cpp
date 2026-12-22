@@ -1,9 +1,9 @@
 /**
  *    Name:         system_bus.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.3.37
+ *    Version:      0.3.38
  *    Created:      17-11-2026
- *    Modified:     22-12-2026 (0.3.37: #284, #253, the console drive's seek by its distance, its FAD and BUSY, and the same start again
+ *    Modified:     22-12-2026 (0.3.38: #329, VBE's level is the one it had at the first H-Blank-IN after V-Blank-IN; 0.3.37: #284, #253, the console drive's seek by its distance, its FAD and BUSY, and the same start again
  *                  seeks; 0.3.36: #328, who writes sound RAM, told to a RingWatch), 21-12-2026 (0.3.35: #314, a DMA end passed as it rises leaves IST, and one still waiting in the SH-2 when its level starts again comes back when the level stops; 0.3.34: #299, the drive's second disc put in at the first CDOFF; 0.3.26: #256, a clock change hands the SCSP's samples not yet drained to the new engine;
  *                  0.3.27: #273, HCNT's layout in the line: the console's 870 and 872 at VCNT 226;
  *                  0.3.28: #161, the manual erase's FBCR write taken at V-Blank-OUT; 0.3.29: #268, the A-bus's CS2 row in WAIT_AREAS, the console's CD block word read; 0.3.30: #269, SETTIME's day of the week kept as sent; 0.3.31: #271, the SR's port modes after a batch; 0.3.32: #171, an SMPC command's end an event at its own cycle; 0.3.33: #270, the INTBACK's status at the console's time, later on V-BLANK-IN; 0.3.34: #295, the cartridge's clock for the Action Replay's flash),
@@ -2775,6 +2775,7 @@ void SystemBus::_clockChangeReset()
 	this->vdp1Regs[VDP1_MODR_AT + 1] = VDP1_MODR_VERSION & 0xFF;
 	this->vdp1ChangeManual = fresh->vdp1ChangeManual;
 	this->vdp1EraseManual = fresh->vdp1EraseManual;
+	this->vdp1VbeTaken = fresh->vdp1VbeTaken;   // the level goes with TVMR, 0 now (#329)
 	this->vdp1EraseDisplayManual = fresh->vdp1EraseDisplayManual;
 	this->vdp1PlotRequest = fresh->vdp1PlotRequest;
 	// VDP2: VRAM and colour RAM kept (above), the registers the power on's.
@@ -5374,6 +5375,9 @@ uint8_t SystemBus::scspLevel68k()
 void SystemBus::vblankIn()
 {
 	tvstat |= 0x0008;
+	// The VDP1 looks at VBE in the line that starts here (#329). Before the DMA channels below, whose lists may write TVMR.
+	this->vdp1VbeTaken = false;
+	if(this->plan) this->vdp1VbeAt = this->plan->cycle + static_cast<int64_t>(VDP1_VBE_TAKEN_AT * this->cyclesPerLine);
 	// An INTBACK's peripheral collection not completed by V-BLANK-IN is over (time over, ST-169-R1 p.50, #104); one
 	// whose collection hasn't begun (issued after V-BLANK-OUT) still waits for the next V-BLANK-OUT.
 	// An INTBACK's first batch has its time from the console (#155, #104: _intbackFirstBatch). One whose status came
@@ -6978,6 +6982,21 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 		if(a >= 0x05D00000 && a < 0x05D80000)
 		{
 			uint32_t off = a & 0x1F;
+			// TVMR (offset 0x00), for VBE, bit 3: "erase with V blank". The VDP1 looks at its level once a blank, at the
+			// first H-Blank-IN after V-Blank-IN (#329, VDP1_VBE_TAKEN_AT), and the blank's erase goes by that. A write past
+			// that place keeps here the level it finds, for _buildEraseVBlank to read at the change, and its own counts for
+			// the next blank.
+			// The level can't be read at the change alone, as Yabause's Vdp2VBlankOUT does: Street Fighter Alpha writes,
+			// every frame (measured 27-07-2026), TVMR 8 (VBE 1), reads EDSR 6 times (the wait), then TVMR 0, FBCR 3 and
+			// PTMR 1, so VBE is 0 again by the change; read there, it never erased and each frame was drawn over the last
+			// (20 plots, 20 swaps and 0 erases in 40 frames). From that day until #329 the write itself asked for the
+			// erase, wherever it came: OutRunners Saturn wrote VBE too late for the console, which showed every sprite's
+			// trail, and the native showed the same disc clean.
+			if(off < 0x02 && off + size > 0x00 && this->plan && !this->vdp1VbeTaken && this->plan->cycleAlive() >= this->vdp1VbeAt)
+			{
+				this->vdp1VbeTaken = true;
+				this->vdp1VbeKept = (this->vdp1Regs[0x01] & 0x8) != 0;
+			}
 			this->_writeRegBE(this->vdp1Regs.data(), off, value, size);
 			// FBCR hook (offset 0x02): the bank change is a TRIGGER, not a
 			// level. Replicates Vdp1WriteWord case 0x2 from vdp1.c:
@@ -6999,25 +7018,9 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 				if(fbcr == 3)      this->vdp1ChangeManual  = true;
 				else if(fbcr == 2) this->vdp1EraseDisplayManual = true;
 			}
-			// TVMR hook (offset 0x00), for VBE: THIRD VDP1 register that is
-			// TRIGGER and not level, for the same reason as the two above. VBE
-			// (TVMR bit 3) asks for "erase with V blank": the game sets it, WAITS for the
-			// VDP1 to finish -polling EDSR- and clears it; the erase happens in the V blank
-			// that goes by during that wait.
-			// HERE THE HARDWARE PROVES YABAUSE WRONG. vdp1.js._buildEraseVBlank() copies
-			// Vdp2VBlankOUT (vdp2.c): "if((FBCR & 2) && (TVMR & 8)) manualerase = 1",
-			// sampling the LEVEL of TVMR. It works for Yabause because it runs that point
-			// in the real V blank, interleaved with the CPU; we close the whole frame
-			// in one go, so by the time we sample it the pulse HAS ALREADY PASSED.
-			// Measured on SF Alpha (27-07-2026), its sequence every frame is:
-			//    TVMR=0x8 (VBE=1) -> 6 reads of EDSR (the wait) -> TVMR=0x0 -> FBCR=0x3 -> PTMR=0x1
-			// VBE lasts as long as the wait and drops BEFORE FBCR, so the sampling
-			// at the end finds it at 0: the erase was NEVER requested (measured: 20 plots,
-			// 20 swaps and 0 erases every 40 frames) and every frame was drawn on top of the
-			// previous one. That is the sprite trail you see in the game.
-			// The condition is the same as _buildEraseVBlank's (FCM set): the only thing
-			// that changes is WHEN it is checked, which is what the hardware defines.
-			if(off < 0x02 && off + size > 0x00)
+			// VBE without the clock (a test's rig: the whole frame closes in one go, with no H-Blank-IN to look at it): the
+			// write asks for the erase, with FCM set as _buildEraseVBlank has it.
+			if(off < 0x02 && off + size > 0x00 && !this->plan)
 			{
 				if((this->vdp1Regs[0x01] & 0x8) &&
 				   (((static_cast<uint32_t>(this->vdp1Regs[0x02]) << 8) | this->vdp1Regs[0x03]) & 0x2))

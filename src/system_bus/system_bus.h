@@ -1,9 +1,9 @@
 /**
  *    Name:         system_bus.h
  *    Description:  Sega Saturn System Bus (memory map, MMIO, SCU, SMPC, CD Block, SCSP, VDP); a line-for-line port of htmlsaturn's bus.js.
- *    Version:      0.1.37
+ *    Version:      0.1.38
  *    Created:      16-11-2026
- *    Modified:     22-12-2026 (0.1.37: #284, CD_SEEK_CONSOLE_US and the seek's report; 0.1.36: #328, ringWatch and initiator), 21-12-2026 (0.1.35: #314, scuDmaEndKept; 0.1.34: #299, cdDriveNext and _cdDriveSwap; 0.1.28: #273, HCOUNT_SYNC_AT and _hCounterOfDot; 0.1.29: #161, vdp1EraseDisplayManual; 0.1.30: #267, doorbellBurstCycles' comment: the burst's cycles are the slave's time; 0.1.31: #269, rtcWeekdayOffset; 0.1.32: #171, smpcEvent and SmpcPending's at; the INTBACK's times less intback_display's own path; 0.1.33: #270, SMPC_TIME_INTBACK_STATUS_US and SMPC_VBLANK_IN_BUSY_US), 18-12-2026 (0.1.27: #297, vblankOutInterrupt), 17-12-2026 (0.1.25: #280, scuRisePassed; 0.1.26: main's 0.1.24 merged, #285, CD_PEND_LATE_SECTORS and
+ *    Modified:     22-12-2026 (0.1.38: #329, VDP1_VBE_TAKEN_AT and VBE's level kept; 0.1.37: #284, CD_SEEK_CONSOLE_US and the seek's report; 0.1.36: #328, ringWatch and initiator), 21-12-2026 (0.1.35: #314, scuDmaEndKept; 0.1.34: #299, cdDriveNext and _cdDriveSwap; 0.1.28: #273, HCOUNT_SYNC_AT and _hCounterOfDot; 0.1.29: #161, vdp1EraseDisplayManual; 0.1.30: #267, doorbellBurstCycles' comment: the burst's cycles are the slave's time; 0.1.31: #269, rtcWeekdayOffset; 0.1.32: #171, smpcEvent and SmpcPending's at; the INTBACK's times less intback_display's own path; 0.1.33: #270, SMPC_TIME_INTBACK_STATUS_US and SMPC_VBLANK_IN_BUSY_US), 18-12-2026 (0.1.27: #297, vblankOutInterrupt), 17-12-2026 (0.1.25: #280, scuRisePassed; 0.1.26: main's 0.1.24 merged, #285, CD_PEND_LATE_SECTORS and
  *                  pendLateRest), 16-12-2026 (#232: OREG31 by its name; #250: the DSP's DMA waits for the SCU DMA engine; 0.1.20: #142,
  *                  a Play or Seek position's codes by name; 0.1.21: cheviman/saturn-fullset#688, slaveBurstStep; 0.1.22: #272, a DMA run's step
  *                  takes three values; 0.1.23: #204, AIACK as written; #173, Get Hardware Info's answer by name;
@@ -567,8 +567,26 @@ public:
     std::vector<uint8_t> vdp1Regs;
     
     bool vdp1ChangeManual = false;
-    // VBE's erase asked for (the TVMR hook, _buildEraseVBlank): the drawing's start erases the drawing bank.
+    // VBE's erase asked for (_buildEraseVBlank; the TVMR hook in a rig with no clock): the drawing's start erases the
+    // drawing bank.
     bool vdp1EraseManual = false;
+    // WHERE IN THE V BLANK THE VDP1 LOOKS AT VBE (#329): once, at the first H-Blank-IN after V-Blank-IN. ST-013-R3 gives
+    // VBE that place, a displayed line's end past V-Blank-IN's interrupt (System Register Settings Switch Timing, p. 35),
+    // and the console agrees (OutRunners Saturn, US Model 2, 22-12-2026; the places are the native's, with the console's
+    // memory costs): the build that wrote VBE at 0.67 of the line in the median, 13 % of its frames past 0.75, showed no
+    // trail, and the one that wrote it at 0.81, 94 % of them past 0.75, erased nothing. FBCR was taken in both, as
+    // anywhere in the blank (#212).
+    // As a part of the line from V-Blank-IN: 320 of its 427 dots. cyclesHblank (TVSTAT's HBLANK, 0.80) isn't it: the
+    // second build's writes fall on both sides of that place, and none erased.
+    //? The exact place waits for the console's sweep (cheviman/saturn-fullset#977): the two builds only put it between
+    //? their writes. In the 352 family the display's dots end at 0.77 of the line; no build of that width was run.
+    static constexpr double VDP1_VBE_TAKEN_AT = 0.75;
+    // The cycle of this blank's look, and the level VBE had at it once a TVMR write past it changes the register
+    // (vdp1VbeTaken); until one does, the register still holds it. Not in the save state: V-Blank-IN, where a frame
+    // starts, sets the cycle and drops the level.
+    int64_t vdp1VbeAt = 0;
+    bool vdp1VbeTaken = false;
+    bool vdp1VbeKept = false;
     // FBCR written with FCM 1 and FCT 0, the manual erase (#161): V-Blank-OUT takes it (Vdp1::latchChange).
     bool vdp1EraseDisplayManual = false;
     bool vdp1PlotRequest = false;

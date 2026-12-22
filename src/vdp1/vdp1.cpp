@@ -1,9 +1,9 @@
 /**
  *    Name:         vdp1.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.17
+ *    Version:      0.1.18
  *    Created:      17-11-2026
- *    Modified:     22-12-2026 (0.1.17: #315, the V blank's erase reaches the rows the console's does, past Table 4.5's),
+ *    Modified:     22-12-2026 (0.1.18: #329, the V blank's erase goes by VBE as of the first H-Blank-IN after V-Blank-IN; 0.1.17: #315, the V blank's erase reaches the rows the console's does, past Table 4.5's),
  *                  21-12-2026 (0.1.16: #262, the walk's record for the video viewers; #315: the V blank's erase stops where its dots run out; #161: the manual erase, of the display bank in the field after V-Blank-OUT takes it),
  *                  18-12-2026 (#207: every part takes the time the console gives it)
  *    Author:       Sebastian Toyos
@@ -959,10 +959,13 @@ void Vdp1::_eraseFill(std::vector<uint8_t>& fb, uint32_t dots)
 // Port of Vdp2VBlankOUT (vdp2.c), which evaluates it AFTER the frame's plot:
 //    if((Vdp1Regs->FBCR & 2) && (Vdp1Regs->TVMR & 8)) manualerase = 1;
 // That is: it arms the erase of the NEXT frame, not the current one.
+// VBE's level is the one it had at the first H-Blank-IN after V-Blank-IN (#329): the one the bus kept when TVMR was
+// written past it, or the register's when it wasn't. FCM is FBCR's at the change, taken anywhere in the blank (#212).
 // ==== chunk vdp1_02 ====
 void Vdp1::_buildEraseVBlank()
 {
-	if((this->_fbcr() & 0x2) && (this->_tvmr() & 0x8)) this->bus->vdp1EraseManual = true;
+	const bool vbe = this->bus->vdp1VbeTaken ? this->bus->vdp1VbeKept : (this->_tvmr() & 0x8) != 0;
+	if((this->_fbcr() & 0x2) && vbe) this->bus->vdp1EraseManual = true;
 }
 
 // SwapFrameBuffer: literal port of VIDSoftVdp1SwapFrameBuffer (vidsoft.c):
