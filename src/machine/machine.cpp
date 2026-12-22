@@ -1,9 +1,9 @@
 /**
  *    Name:         machine.cpp
  *    Description:  The emulated console as one machine (machine.h), moved out of headless.cpp as it was (#88).
- *    Version:      0.4.25
+ *    Version:      0.4.26
  *    Created:      29-11-2026
- *    Modified:     22-12-2026 (0.4.25: #328, which SH-2 runs, and the ring's watch over a SYSRES), 21-12-2026 (0.4.22: #299, the drive's second disc, kept across a SYSRES; readDisc out of loadDiscFromCue; 0.4.17: #256, a SYSRES hands the SCSP's samples not yet drained to the new engine;
+ *    Modified:     22-12-2026 (0.4.26: #304, FBCR taken at the change; 0.4.25: #328, which SH-2 runs, and the ring's watch over a SYSRES), 21-12-2026 (0.4.22: #299, the drive's second disc, kept across a SYSRES; readDisc out of loadDiscFromCue; 0.4.17: #256, a SYSRES hands the SCSP's samples not yet drained to the new engine;
  *                  0.4.18: #266, a state loaded where it is, uncopied, and saved into a stream reserved once; 0.4.19: #267, the doorbell burst's cycles come off the slave's part of the segment; 0.4.20: #269, a SYSRES keeps SETTIME's day of the week; 0.4.21: #171, EV_SMPC dispatched, a SYSRES's power-on at its cycle; 0.4.23: #295, the Action Replay's DRAM cleared and its flash's modes left at power-on; 0.4.24: #261, biosHash and fnv1a are machine.h's, a recording names the BIOS by them),
  *                  18-12-2026 (0.4.16: #297, V-Blank-OUT's interrupt before its line 0), 13-12-2026 (#232: a SYSRES keeps OREG31, its code, for the boot ROM it starts; #251: and the SCSP's and SCU DSP's hooks;
  *                  0.4.12: #233, a path that is neither a disc nor a folder is refused, not taken as its folder;
@@ -500,14 +500,13 @@ namespace machine
 				bus.vblankOutInterrupt();
 				break;
 			case EV_VBLANK_OUT:
-				// The vertical retrace ended: the active display comes back. The VDP1 takes here the change it makes on
-				// this line (EV_VDP1_CHANGE), with what its interrupt's handler wrote in FBCR a line before (#297).
-				if(biosLoaded) vdp1->latchChange();
+				// The vertical retrace ended: the active display comes back. The VDP1's change is a little into this line
+				// (EV_VDP1_CHANGE), with what the interrupt's handler wrote in FBCR a line before (#297).
 				bus.vblankOut();
 				break;
 			case EV_VDP1_CHANGE:
-				// The VDP1 changes its frame buffers, at the display's first H-Blank-IN (Vdp1::changeCycle, #212).
-				if(biosLoaded) vdp1->plot();
+				// The VDP1 takes what FBCR asks for and changes its frame buffers (Vdp1::changeCycle, #212, #304).
+				if(biosLoaded) { vdp1->latchChange(); vdp1->plot(); }
 				break;
 			case EV_SCU_DMA:
 				// An SCU DMA transfer's time is up: its end interrupt (#126).

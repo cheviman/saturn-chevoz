@@ -1,9 +1,9 @@
 /**
  *    Name:         vdp1.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.17
+ *    Version:      0.1.18
  *    Created:      17-11-2026
- *    Modified:     22-12-2026 (0.1.17: #315, the V blank's erase reaches the rows the console's does, past Table 4.5's),
+ *    Modified:     22-12-2026 (0.1.18: #304, the change on its measured cycle; 0.1.17: #315, the V blank's erase reaches the rows the console's does, past Table 4.5's),
  *                  21-12-2026 (0.1.16: #262, the walk's record for the video viewers; #315: the V blank's erase stops where its dots run out; #161: the manual erase, of the display bank in the field after V-Blank-OUT takes it),
  *                  18-12-2026 (#207: every part takes the time the console gives it)
  *    Author:       Sebastian Toyos
@@ -313,16 +313,20 @@ Vdp1::Command Vdp1::_readCommand(uint32_t addr)
 
 // WHEN THE FRAME BUFFERS CHANGE (#212). Measured on the console with sdk/tests/vdp1_change (10-12-2026, 152 trials,
 // docs/decisions.md): FCM and FCT written anywhere in the V blank change the frame buffers at that blank's V-Blank-OUT,
-// and written in the display, its line 0 included, at the next one. The change is seen before or after the first
-// H-Blank-IN past V-Blank-OUT (O+000 or O+001, TVSTAT's HBLANK read just before EDSR), so it is made at that
-// H-Blank-IN, and what it does is taken at V-Blank-OUT, before a write on line 0.
+// and written in the display, its line 0 included, at the next one (that write came after a read of EDSR, past the
+// cycle below). The change is seen before or after the first H-Blank-IN past V-Blank-OUT (O+000 or O+001, TVSTAT's
+// HBLANK read just before EDSR).
 // Before, it was made one line after V-Blank-IN (#146), the line ST-013-R3 gives for VBE (System Register Settings
 // Switch Timing, p. 35), so a write from the blank's third line on waited a field more than on the console.
 // FBCR is taken whole: its FCM, and the EOS, DIE and DIL the change puts in force. Janus writes the field's DIL in its
 // V-Blank-OUT handler, for the change after this one; read at the H-Blank-IN, that write reached this one, and each
 // field of double-density interlace was drawn with the other's lines (mic3d_clear_rows8).
 //? The console showed it for FCM and FCT; that the other bits go with them is the register taken once, not measured.
-//? Nor is the exact cycle it is taken at: no trial wrote between the blank's last line and line 0's VCNT.
+// The cycle (#304), on the console with sdk/tests/vdp1_change_irq (18-12-2026, #297): counted from V-Blank-OUT's
+// handler, FBCR written up to 1,744 cycles was that blank's change in 8 of 8, at 1,784 to 1,800 in 7 of 8 and from
+// 1,848 on in none; CEF read 0 from 1,824 to 1,904. So FBCR is taken and the change made at one point, some 180
+// cycles into line 0 (VDP1_CHANGE_CYCLES). Before, FBCR was taken at line 0's start and the change made at that
+// line's H-Blank-IN, some 1,200 cycles late.
 void Vdp1::latchChange()   //!wip, 12-12-2026
 {
 	this->_changeFbcr = static_cast<uint16_t>(this->_fbcr());
@@ -346,8 +350,7 @@ void Vdp1::latchChange()   //!wip, 12-12-2026
 int64_t Vdp1::changeCycle()
 {
 	Scheduler* plan = this->bus->plan;
-	// cyclesHblank: where in a line TVSTAT's HBLANK goes to 1.
-	return plan->cycleOfLine(plan->lines - plan->linesVisible) + this->bus->cyclesHblank;
+	return plan->cycleOfLine(plan->lines - plan->linesVisible) + VDP1_CHANGE_CYCLES;
 }
 
 // One VDP1 frame on the CONSOLE side: geometry, erase, plot of the command
@@ -363,8 +366,8 @@ void Vdp1::plot()   //!wip, 03-12-2026
     this->_cramMode = this->_readModeCram();
     if(!this->bus->plan) { this->_plotWhole(); return; }
 
-    // THE FRAME CHANGE, WITH THE DRAWING ON THE SYSTEM CLOCK (#146). plot() runs at the first H-Blank-IN past
-    // V-Blank-OUT (machine.cpp's EV_VDP1_CHANGE), where the console changes the frame buffers (1-cycle mode, or the
+    // THE FRAME CHANGE, WITH THE DRAWING ON THE SYSTEM CLOCK (#146). plot() runs some 180 cycles past
+    // V-Blank-OUT (machine.cpp's EV_VDP1_CHANGE, VDP1_CHANGE_CYCLES), where the console changes the frame buffers (1-cycle mode, or the
     // change FCT asked for): latchChange() has the measurement (#212).
     // A drawing started by PTMR's write (trigger) or by the change before (PTM 10B) has walked its list up to here, each
     // table at its fetch's cycle (walkTo), and its draw end comes as EV_VDP1_END on its cycle.
