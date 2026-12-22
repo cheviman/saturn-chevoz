@@ -6,21 +6,23 @@
  *                  command, waits for a line of the field by VCNT, writes FCM and FCT to FBCR (ST-013-R3 4.2, p. 38)
  *                  and polls EDSR until CEF goes to 0, which the change does (4.6, p. 52). It checks:
  *                  - written in the V blank, on any of its lines, the change comes at that blank's V-Blank-OUT, and
- *                    written in the display, line 0 included, at the next one;
+ *                    written in the display at the next one. Line 0 has both: the VDP1 takes FBCR some 180 cycles into
+ *                    it (sdk/tests/vdp1_change_irq on the console, 18-12-2026, #304), so this
+ *                    program's write, right as VCNT reads 0, is the blank's still, and vdp1_change's, which came after a
+ *                    read of EDSR, was the next one's;
  *                  - the change is seen with VBLANK at 0 and VCNT at 0 or 1, and BEF takes CEF's 1;
  *                  - with FCT never written no change comes;
- *                  - the change puts in force the DIL of the FBCR that V-Blank-OUT took (4.2, p. 43): written in the
- *                    1-cycle mode on line 0, before the change, it waits for the next one, as Janus's V-Blank-OUT
- *                    handler needs, and written in the blank it is that blank's. Taking DIL at the change instead
- *                    fails line 0's (//? the console has shown it for FCM and FCT, not for DIL).
+ *                  - the change puts in force the DIL of the FBCR it took (4.2, p. 43), in the 1-cycle mode: the
+ *                    blank's and line 0's first cycles are that blank's, line 1 the next one's (//? the console has
+ *                    shown it for FCM and FCT, not for DIL).
  *                  - written as V-Blank-OUT's interrupt handler starts, it is that blank's change too, the handler
  *                    running on the blank's last line (#297: the console's Janus callback read VCNT 511 there). With
  *                    the interrupt raised with line 0, as before #297, both fail.
  *                  The control: on the native that changed one line after V-Blank-IN (VDP1_CHANGE_LINE, a5a74ed9)
  *                  every change fails its line, and the blank's lines from 225 on their field too (15 failures).
- *    Version:      0.2.0
+ *    Version:      0.3.0
  *    Created:      12-12-2026
- *    Modified:     18-12-2026 (0.2.0: #297, the write from V-Blank-OUT's handler)
+ *    Modified:     18-12-2026 (0.3.0: the change taken 180 cycles into line 0, #304; 0.2.0: #297, the write from V-Blank-OUT's handler)
  *    Author:       Sebastian Toyos
  */
 #include "machine/machine.h"
@@ -66,6 +68,8 @@ namespace
 	// The displayed lines of that TVMD and the fields a case is run for: the write in the first or the
 	// second, the change in the one after at the latest.
 	constexpr int DISPLAY_LINES = 224;
+	// Whether a write as VCNT comes to this line is the change's of the blank it is in or has just left.
+	constexpr bool ofTheBlank(uint32_t line) { return line == 0 || line >= DISPLAY_LINES; }
 	constexpr int FIELDS = 4;
 	// The blank's last line as the native counts it, 263 lines a field on NTSC (the console's VCNT reads 511 there).
 	constexpr uint32_t BLANK_LAST_LINE = 262;
@@ -211,7 +215,7 @@ namespace
 	void testLine(uint32_t line)
 	{
 		const Outcome out = run(line, FBCR_FCM, FBCR_FCM_FCT);
-		const bool blank = line >= DISPLAY_LINES;
+		const bool blank = ofTheBlank(line);
 		const std::string name = "FCT written at VCNT " + std::to_string(line);
 		if(out.wrote < 0 || out.changed < 0) { check(false, name + ": no write or no change"); return; }
 		check(out.changed == out.wrote + (blank ? 0 : 1), name + ": the change is " + (blank ? "this blank's" : "the next blank's") +
@@ -236,7 +240,7 @@ namespace
 	void testDil(uint32_t line)
 	{
 		const Outcome out = run(line, FBCR_ONE_CYCLE, FBCR_ONE_CYCLE | FBCR_DIL);
-		const bool blank = line >= DISPLAY_LINES;
+		const bool blank = ofTheBlank(line);
 		check(out.wrote >= 0 && out.dil == out.wrote + (blank ? 0 : 1), "DIL written at VCNT " + std::to_string(line) +
 			", 1-cycle mode: in force from " + (blank ? "this blank's" : "the next blank's") + " change (written in field " +
 			std::to_string(out.wrote) + ", in force in " + std::to_string(out.dil) + ")");
@@ -247,13 +251,13 @@ int main()
 {
 	try
 	{
-		// The display's first line, two of its middle and its last; the blank's first three, two of its middle and its
+		// The display's first two lines, two of its middle and its last; the blank's first three, two of its middle and its
 		// last, as the native counts them (224 to 262: the console's VCNT jumps from 232 to 489, #212's comment).
-		for(const uint32_t line : { 0u, 8u, 100u, 223u, 224u, 225u, 226u, 240u, 255u, 262u }) testLine(line);
+		for(const uint32_t line : { 0u, 1u, 8u, 100u, 223u, 224u, 225u, 226u, 240u, 255u, 262u }) testLine(line);
 		testHandler();
 		const Outcome none = run(100, FBCR_FCM, FBCR_FCM);
 		check(none.wrote >= 0 && none.changed < 0, "FCT never written: no change in " + std::to_string(FIELDS) + " fields");
-		for(const uint32_t line : { 0u, 100u, 225u, 255u }) testDil(line);
+		for(const uint32_t line : { 0u, 1u, 100u, 225u, 255u }) testDil(line);
 	}
 	catch(const std::exception& e)
 	{
