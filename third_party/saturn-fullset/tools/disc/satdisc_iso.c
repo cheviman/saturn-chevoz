@@ -6,9 +6,10 @@
  *                  ending the process. The audio tracks' files and the cue, moved from satdisc.c, and a disc's kit
  *                  made into its image (#918), for a game's disc maker that compiles these sources in. MIT, as the
  *                  rest of tools/ (satdisc_iso.h).
- *    Version:      0.7.0
+ *    Version:      0.8.0
  *    Created:      17-11-2026
- *    Modified:     21-12-2026 (0.7.0: satdisc_track_file, satdisc_cue_file and satdisc_kit_image, #918; their first
+ *    Modified:     21-12-2026 (0.8.0: a WAV's samples for an audio track, not its header, #494);
+ *                  21-12-2026 (0.7.0: satdisc_track_file, satdisc_cue_file and satdisc_kit_image, #918; their first
  *                  draft was the local worker's, reviewed); 30-11-2026
  *    Author:       Sebastian Toyos
  */
@@ -1138,6 +1139,72 @@ static void cue_pregap_time(char *buf, size_t size) {
 	snprintf(buf, size, "%02d:%02d:%02d", minutes, seconds, frames);
 }
 
+/* A WAV's format tags (RIFF/WAVE): PCM, and WAVE_FORMAT_EXTENSIBLE, whose own tag is the first word of its
+ * sub-format, at byte 24 of the fmt chunk. */
+#define WAV_TAG_PCM 1
+#define WAV_TAG_EXTENSIBLE 0xFFFE
+#define WAV_FMT_SIZE 16
+#define WAV_FMT_EXTENSIBLE_SIZE 40
+#define WAV_FMT_SUBTAG 24
+/* The only samples a CD's audio sector holds (the Red Book's). */
+#define CD_AUDIO_CHANNELS 2
+#define CD_AUDIO_RATE 44100
+#define CD_AUDIO_BITS 16
+
+static unsigned get_le16(const unsigned char *p) {
+	return p[0] | (unsigned)p[1] << 8;
+}
+
+static uint32_t get_le32(const unsigned char *p) {
+	return get_le16(p) | (uint32_t)get_le16(p + 2) << 16;
+}
+
+/* Where a source's samples are (#494): the whole file, or a WAV's data chunk. A WAV was taken as raw samples whenever
+ * its size was a multiple of 4, and the track began with its header, played. Leaves f at the first sample and their
+ * bytes in *size, the file's size on entry. Returns 0, or 1 with the reason in error: a WAV that isn't CD audio, or
+ * that ends before its chunks do. */
+static int track_samples_find(FILE *f, const char *path, long *size, char *error, size_t error_size) {
+	unsigned char head[12];
+	size_t got = fread(head, 1, sizeof head, f);
+	if (got != sizeof head || memcmp(head, "RIFF", 4) != 0 || memcmp(head + 8, "WAVE", 4) != 0) {
+		fseek(f, 0, SEEK_SET);
+		return 0;
+	}
+	long at = (long)sizeof head;
+	int cd_audio = 0;
+	unsigned char chunk[8];
+	while (*size - at >= (long)sizeof chunk && fread(chunk, 1, sizeof chunk, f) == sizeof chunk) {
+		uint32_t bytes = get_le32(chunk + 4);
+		at += (long)sizeof chunk;
+		if (bytes > (uint32_t)(*size - at)) {
+			if (error && error_size) snprintf(error, error_size, "%s: a WAV cut short", path);
+			return 1;
+		}
+		if (memcmp(chunk, "fmt ", 4) == 0 && bytes >= WAV_FMT_SIZE) {
+			unsigned char fmt[WAV_FMT_EXTENSIBLE_SIZE] = { 0 };
+			size_t want = bytes < sizeof fmt ? bytes : sizeof fmt;
+			if (fread(fmt, 1, want, f) != want) break;
+			unsigned tag = get_le16(fmt);
+			if (tag == WAV_TAG_EXTENSIBLE) tag = get_le16(fmt + WAV_FMT_SUBTAG);
+			cd_audio = tag == WAV_TAG_PCM && get_le16(fmt + 2) == CD_AUDIO_CHANNELS &&
+				get_le32(fmt + 4) == CD_AUDIO_RATE && get_le16(fmt + 14) == CD_AUDIO_BITS;
+		} else if (memcmp(chunk, "data", 4) == 0) {
+			if (!cd_audio) {
+				if (error && error_size)
+					snprintf(error, error_size, "%s: a WAV that isn't CD audio (PCM, 2 channels, 44100 Hz, 16 bits)", path);
+				return 1;
+			}
+			*size = (long)bytes;
+			return 0;
+		}
+		/* A chunk of an odd size is followed by a byte of padding (RIFF). */
+		at += (long)bytes + (long)(bytes & 1);
+		if (fseek(f, at, SEEK_SET) != 0) break;
+	}
+	if (error && error_size) snprintf(error, error_size, "%s: a WAV with no samples", path);
+	return 1;
+}
+
 /* An audio track's file as the cue names it: the pregap's silence, the audio as it is, and its last sector padded
  * with silence (#177), as satdisc's track command wrote it. */
 int satdisc_track_file(const char *in_path, const char *out_path, char *error, size_t error_size) {
@@ -1152,6 +1219,10 @@ int satdisc_track_file(const char *in_path, const char *out_path, char *error, s
 	if (size < 0) {
 		fclose(f_in);
 		if (error && error_size) snprintf(error, error_size, "cannot read %s", in_path);
+		return 1;
+	}
+	if (track_samples_find(f_in, in_path, &size, error, error_size) != 0) {
+		fclose(f_in);
 		return 1;
 	}
 	if (size == 0) {
@@ -1178,7 +1249,9 @@ int satdisc_track_file(const char *in_path, const char *out_path, char *error, s
 		failed |= fwrite(buf, 1, sizeof(buf), f_out) != sizeof(buf);
 	size_t n;
 	long total = 0;
-	while ((n = fread(buf, 1, sizeof(buf), f_in)) > 0) {
+	/* Up to the samples' end, not the file's: a WAV may have more chunks after them. */
+	while (total < size && (n = fread(buf, 1, size - total < (long)sizeof(buf) ? (size_t)(size - total) : sizeof(buf),
+		f_in)) > 0) {
 		failed |= fwrite(buf, 1, n, f_out) != n;
 		total += (long)n;
 	}

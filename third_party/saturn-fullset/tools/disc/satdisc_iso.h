@@ -75,9 +75,9 @@ int satdisc_iso_file(const char *cd_dir, const char *ip_path, time_t date, Satdi
 #define SATDISC_AUDIO_TRACKS_MAX 98
 
 /* Writes an audio track's file as the cue names it (satdisc track, #177): SATDISC_AUDIO_PREGAP_SECTORS sectors of
-   silence, then in_path (UTF-8) as it is, 16-bit stereo samples at 44,100 Hz, little-endian, left first, with no
-   header, then its last sector padded with silence, to out_path (UTF-8). A source that is empty or isn't whole
-   stereo samples is refused. Returns 0, or 1 with the reason in error; a file cut short is removed, since it would
+   silence, then in_path's (UTF-8) samples, 16-bit stereo at 44,100 Hz, little-endian, left first, then its last
+   sector padded with silence, to out_path (UTF-8). The source is the samples alone, or a WAV that holds them (#494).
+   One that is empty, isn't whole stereo samples, or is a WAV of another format is refused. Returns 0, or 1 with the reason in error; a file cut short is removed, since it would
    play as a shorter track. */
 int satdisc_track_file(const char *in_path, const char *out_path, char *error, size_t error_size);
 
