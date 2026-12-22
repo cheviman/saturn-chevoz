@@ -2,10 +2,10 @@
  *    Name:         sh2.cpp
  *    Description:  The SH-2, ported line for line from htmlsaturn's sh2.js (comments kept). Its instructions'
  *                  code is in sh2-ops.h, one handler each, which execute() dispatches to (cheviman/saturn-recomp#4).
- *    Version:      0.2.21
+ *    Version:      0.2.22
  *    Created:      16-11-2026
- *    Modified:     21-12-2026 (0.2.21: #229 and #292, counters); 16-12-2026 (0.2.19: #164, accessHook; 0.2.20: #280,
- *                  interruptWaiting)
+ *    Modified:     21-12-2026 (0.2.22: #323, a module write's late error; 0.2.21: #229 and #292, counters); 16-12-2026
+ *                  (0.2.19: #164, accessHook; 0.2.20: #280, interruptWaiting)
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2-ops.h"
@@ -126,7 +126,18 @@ static const std::array<uint8_t, 65536> SH2_CYCLES = []()
 // console completes more instructions after the faulting one than the native did (#43's disc 0.2.0, US Model
 // 2 MK-80000A, SAROO 0.9; three ADD #1,R6 follow each trigger and R6 counts the ones that ran; docs/decisions.md):
 #define AE_LATE_ACCESS		1	// rows 08-14 and 16: a MOV whose read or write errs, R6 = 1
-#define AE_LATE_ONCHIP_WRITE	2	// row 15: MOV.B write to H'FFFFFFF0, in the on-chip modules, R6 = 2
+// A write whose size the on-chip modules don't take there (a byte from H'FFFFFF00, a longword below it): two late with
+// its PC's A1 set, three with A1 clear, in a slot or not (#323; #43's disc 0.6.3 on a US Model 2 with SAROO, folder
+// "K-161 sh2step63 db0e579", 21-12-2026):
+//   A1 set:    rows 15 (MOV.B to H'FFFFFFF0, at H'06004392), 46 (MOV.B to SAR0, at H'06004762) and 50 (MOV.B at
+//              H'060047EE, then a BRA whose slot's ADD ran): two
+//   A1 clear:  rows 47 (MOV.L to H'FFFFFE00, at H'06004798) and 51 (MOV.B in BRA's slot at H'06004810): three
+// A word at an odd address of the modules errs as one in RAM: row 45 (SAR0 + 1, at H'0600474A, A1 set) is one late, as
+// row 09.
+//? Why, not known. Not measured: a byte at A1 clear outside a slot, a longword at A1 set, a word or longword off its
+//? boundary in the modules at A1 clear (taken as in RAM).
+#define AE_LATE_ONCHIP_WRITE	2
+#define AE_LATE_ONCHIP_WRITE_FIRST	3	// the same, the write the first half of its fetch longword
 // One more completes when the faulting instruction's PC has A1 clear (the first half of its fetch longword) and
 // either it is a delay slot or the instruction after it makes a data access of its own, a write that errs or not; the
 // two don't add up (cheviman/saturn-fullset#364: sdk/tests/sh2_write_error 0.1.0 and 0.2.0 on a US console with SAROO,
@@ -167,9 +178,7 @@ static const std::array<uint8_t, 65536> SH2_CYCLES = []()
 //? The rule behind one and two is not measured. One fits the pipeline (F D E M, figure 5.7, p. 100): the error
 //? is seen at the faulting instruction's memory access, when the next instruction is already executing, and
 //? that is the "executing instruction" 4.3.2 lets complete. Why a write to the modules adds one more and why
-//? TAS.B adds none is not known. Taken as measured until the console says more: every write to the modules
-//? two (row 15 wrote a byte to RTCSR), every other access of an instruction one, one more in a delay slot (row
-//? 17 read), TAS.B none, a PC-relative read as the MOV it is. Disc 0.3.0 asks the rest (sdk/tests/sh2_exceptions).
+//? TAS.B adds none is not known. Taken as measured until the console says more: a PC-relative read as the MOV it is.
 // The cost of taking one of these exceptions.
 //? The manual gives the time of only one exception, TRAPA's 8 states (table 2.17, p. 41), which does the
 //? same work (stacks SR and PC, reads the vector, jumps without a delay slot): it is taken for the others.
@@ -620,13 +629,14 @@ void Sh2::requestInterrupt(int32_t level, int32_t vector)
 	// word write's one more by its place in its fetch longword (#81, AE_LATE_WORD_WRITE), and a delay slot's one
 	// more there (cheviman/saturn-fullset#364, AE_LATE_NEXT_ON_BUS). this->pc is past the instruction when
 	// its access is made, in a delay slot too (jumpDelayed), so the instruction is at pc - 2.
-	//? A module write or a word write in a slot at A1 clear: not measured, they keep their own count (#223).
-	//ok, 08-12-2026 (#44, #81, cheviman/saturn-fullset#364)
+	//? A word write in a slot at A1 clear: not measured, it keeps its own count (#223).
+	//ok, 21-12-2026 (#44, #81, #323, cheviman/saturn-fullset#364)
 	uint32_t Sh2::_aeLate(uint32_t addr, uint32_t size, bool write) const
 	{
 		if(!this->executing) return AE_LATE_NOW;
 		const bool firstHalf = ((this->pc - 2) & 2) == 0;
-		if(write && addr >= ONCHIP_PERIPHERAL_BASE) return AE_LATE_ONCHIP_WRITE;
+		const bool offBoundary = (addr & (size - 1)) != 0;   // errs for its address, as in RAM (#323, row 45)
+		if(write && addr >= ONCHIP_PERIPHERAL_BASE && !offBoundary) return firstHalf ? AE_LATE_ONCHIP_WRITE_FIRST : AE_LATE_ONCHIP_WRITE;
 		if(write && size == 2 && firstHalf) return AE_LATE_WORD_WRITE;
 		if(this->inSlot && firstHalf) return AE_LATE_ACCESS + AE_LATE_NEXT_ON_BUS;
 		return AE_LATE_ACCESS;

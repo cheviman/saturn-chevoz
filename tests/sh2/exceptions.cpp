@@ -13,9 +13,11 @@
  *                  #81 (the bytes at the address as given) beside them as the control, which fails every row.
  *                  Since cheviman/saturn-fullset#364 one more instruction completes after an access whose PC has A1 clear when it is a
  *                  delay slot's or the next instruction makes an access of its own (sh2.cpp's AE_LATE_NEXT_ON_BUS).
- *    Version:      0.4.2
+ *                  Since #323 a write to the on-chip modules is one, two or three late, as the console's rows 15
+ *                  and 45-51 of disc 0.6.3 (sh2.cpp's AE_LATE_ONCHIP_WRITE).
+ *    Version:      0.4.3
  *    Created:      22-11-2026
- *    Modified:     08-12-2026
+ *    Modified:     21-12-2026 (0.4.3: #323)
  *    Author:       Sebastian Toyos
  */
 #include "bus.h"
@@ -676,8 +678,40 @@ int main()
 	}
 	{
 		saturn::Sh2 cpu(bus, "master");
-		runOne(bus, cpu, OP_MOVB_STORE, ONCHIP_HIGH_BYTE, 4);
-		expectException("AE: byte write in H'FFFFFF00-H'FFFFFFFF, two instructions late", cpu, bus, VEC_CPU_ADDRESS_ERROR, CODE + 6);
+		// #43's disc 0.6.3 on the console, rows 15 (H'06004392) and 46 (H'06004762): R6 = 2.
+		runOneSecondHalf(bus, cpu, OP_MOVB_STORE, ONCHIP_HIGH_BYTE, 5);
+		expectException("AE: byte write in H'FFFFFF00-H'FFFFFFFF at A1 set, two late (rows 15, 46)", cpu, bus, VEC_CPU_ADDRESS_ERROR, CODE + 8);
+	}
+	{
+		//? The rule of rows 47 and 51 on a byte outside a slot: not measured as such (#323).
+		saturn::Sh2 cpu(bus, "master");
+		runOne(bus, cpu, OP_MOVB_STORE, ONCHIP_HIGH_BYTE, 5);
+		expectException("AE: byte write in H'FFFFFF00-H'FFFFFFFF at A1 clear, three late (#323)", cpu, bus, VEC_CPU_ADDRESS_ERROR, CODE + 8);
+	}
+	{
+		// Row 47, the write at H'06004798: R6 = 3.
+		saturn::Sh2 cpu(bus, "master");
+		runOne(bus, cpu, OP_MOVL_STORE, ONCHIP_LOW_LONG, 5);
+		expectException("AE: longword write in H'FFFFFE00-H'FFFFFEFF at A1 clear, three late (row 47)", cpu, bus, VEC_CPU_ADDRESS_ERROR, CODE + 8);
+	}
+	{
+		// Row 45, SAR0 + 1 written at H'0600474A: R6 = 1, as a word at an odd address of RAM (row 09).
+		constexpr uint32_t ONCHIP_SAR0_ODD = 0xFFFFFF81;
+		saturn::Sh2 cpu(bus, "master");
+		runOneSecondHalf(bus, cpu, OP_MOVW_STORE, ONCHIP_SAR0_ODD, 4);
+		expectException("AE: word write at an odd address of the modules at A1 set, one late (row 45)", cpu, bus, VEC_CPU_ADDRESS_ERROR, CODE + 6);
+	}
+	{
+		// Row 51, the write in BRA's slot at H'06004810: R6 = 3, the three at the target. OP_BRA_TARGET_AT_2 as below.
+		constexpr uint16_t OP_BRA_TARGET_AT_2 = 0xA07D;
+		saturn::Sh2 cpu(bus, "master");
+		setup(bus, cpu);
+		put16(bus, CODE, OP_NOP);
+		put16(bus, CODE + 2, OP_BRA_TARGET_AT_2);
+		put16(bus, CODE + 4, OP_MOVB_STORE);
+		cpu.r[1] = static_cast<int32_t>(ONCHIP_HIGH_BYTE);
+		steps(cpu, 6);
+		expectException("AE: byte write to the modules in a slot at A1 clear, three late (row 51)", cpu, bus, VEC_CPU_ADDRESS_ERROR, TARGET + 6);
 	}
 	{
 		saturn::Sh2 cpu(bus, "master");
