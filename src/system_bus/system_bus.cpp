@@ -1,9 +1,10 @@
 /**
  *    Name:         system_bus.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.3.36
+ *    Version:      0.3.37
  *    Created:      17-11-2026
- *    Modified:     22-12-2026 (0.3.36: #328, who writes sound RAM, told to a RingWatch), 21-12-2026 (0.3.35: #314, a DMA end passed as it rises leaves IST, and one still waiting in the SH-2 when its level starts again comes back when the level stops; 0.3.34: #299, the drive's second disc put in at the first CDOFF; 0.3.26: #256, a clock change hands the SCSP's samples not yet drained to the new engine;
+ *    Modified:     22-12-2026 (0.3.37: #284, #253, the console drive's seek by its distance, its FAD and BUSY, and the same start again
+ *                  seeks; 0.3.36: #328, who writes sound RAM, told to a RingWatch), 21-12-2026 (0.3.35: #314, a DMA end passed as it rises leaves IST, and one still waiting in the SH-2 when its level starts again comes back when the level stops; 0.3.34: #299, the drive's second disc put in at the first CDOFF; 0.3.26: #256, a clock change hands the SCSP's samples not yet drained to the new engine;
  *                  0.3.27: #273, HCNT's layout in the line: the console's 870 and 872 at VCNT 226;
  *                  0.3.28: #161, the manual erase's FBCR write taken at V-Blank-OUT; 0.3.29: #268, the A-bus's CS2 row in WAIT_AREAS, the console's CD block word read; 0.3.30: #269, SETTIME's day of the week kept as sent; 0.3.31: #271, the SR's port modes after a batch; 0.3.32: #171, an SMPC command's end an event at its own cycle; 0.3.33: #270, the INTBACK's status at the console's time, later on V-BLANK-IN; 0.3.34: #295, the cartridge's clock for the Action Replay's flash),
  *                  18-12-2026 (0.3.25: #297, V-Blank-OUT's interrupt in the blank's last line), 17-12-2026 (0.3.23: #280, a rise's IST bit stands until the SH-2 takes its request, as
@@ -2349,6 +2350,9 @@ void SystemBus::_cdStateInitial()
 	cd->playEndIrq = 0;                // HIRQ to fire on finishing (PEND / EFLS)
 	cd->pendLateRest = 0;              // the late PEND's wait (#285)
 	cd->seekRemaining = 0;             // drive steps the seek in progress still needs
+	cd->seekReportRest = 0;            // the seek's own FAD not reported yet (#284)
+	cd->seekBusyRest = 0;
+	cd->seekFromFad = 0;
 	cd->sectorsAfterSeek = 2;          // sectors read since the last seek (2 = already in steady state)
 	cd->playLockPending = false;       // the console's drive's first Play after its spin-up still to come (#235)
 	cd->playCmdStart = 0;              // last parameters of the Play command
@@ -3079,6 +3083,50 @@ void SystemBus::_cdPositionFrom(uint32_t playStart)
 	}
 }
 
+// The console's drive's seek over `distance` sectors, in drive steps (#284): CD_SEEK_CONSOLE_US's figure at that
+// distance, in a straight line between the two measured around it. A seek of N steps gives its first sector about N + 1
+// steps after the Play.
+int32_t SystemBus::_cdSeekConsoleSteps(uint32_t distance)
+{
+	uint32_t us = CD_SEEK_CONSOLE_US[CD_SEEK_CONSOLE_POINTS - 1];
+	for(uint32_t i = 1; i < CD_SEEK_CONSOLE_POINTS; i++)
+	{
+		if(distance > CD_SEEK_CONSOLE_SECTORS[i]) continue;
+		const int64_t x0 = CD_SEEK_CONSOLE_SECTORS[i - 1], x1 = CD_SEEK_CONSOLE_SECTORS[i];
+		const int64_t y0 = CD_SEEK_CONSOLE_US[i - 1], y1 = CD_SEEK_CONSOLE_US[i];
+		us = static_cast<uint32_t>(y0 + (y1 - y0) * (static_cast<int64_t>(distance) - x0) / (x1 - x0));
+		break;
+	}
+	return static_cast<int32_t>(static_cast<uint64_t>(us) * CD_SECTORS_PER_SEC / CD_US_PER_S);
+}
+
+// The steps a seek from cd.seekFromFad to `dest` takes. The ODE (Sebas's decision of 25-07-2026): one, the phase alone.
+// The console's own drive: its first Play after the spin-up, from the pause it came to, took 127-160 ms before its
+// first sector (cd_auth, after CDON, #235), and any other seek takes what was measured at its distance (#284,
+// system_bus.h), or, while it plays, the sectors up to a FAD ahead when reading on is sooner.
+int32_t SystemBus::_cdSeekSteps(uint32_t dest)
+{
+	auto& cd = *this->cd;
+	if(this->cdDriveOde) return CD_SEEK_ODE_STEPS;
+	const bool fromRest = cd.phase == "paused" || cd.phase == "stopped";
+	if(cd.playLockPending && fromRest) return CD_PLAY_LOCK_CONSOLE_MS * CD_SECTORS_PER_SEC / CD_MS_PER_S;
+	// //? Stopped, starting or with the tray open the pickup has no FAD: a Play from there wasn't measured.
+	if(cd.phase != "paused" && cd.phase != "playing" && cd.phase != "seeking") return CD_SEEK_ODE_STEPS;
+
+	// The FAD the seek ends on, as _cdPositionFrom will put it when the seek completes.
+	const CdPos held = cd.pos;
+	this->_cdPositionFrom(dest);
+	const uint32_t to = cd.pos.fad;
+	cd.pos = held;
+
+	const uint32_t from = cd.seekFromFad;
+	const uint32_t distance = (to >= from) ? to - from : from - to;
+	int32_t steps = _cdSeekConsoleSteps(distance);
+	if(cd.phase == "playing" && to >= from && static_cast<int32_t>(distance) < steps)
+		steps = static_cast<int32_t>(distance);
+	return (steps < CD_SEEK_ODE_STEPS) ? CD_SEEK_ODE_STEPS : steps;
+}
+
 // Starts a seek towards `dest` playing until `end` (StartSeek).
 void SystemBus::_cdInitSeek(uint32_t dest, uint32_t end, uint8_t repeat, uint16_t irqEnd, bool noMovePickup)
 {
@@ -3106,21 +3154,22 @@ void SystemBus::_cdInitSeek(uint32_t dest, uint32_t end, uint8_t repeat, uint16_
 	//   status visible, which is what the games poll. This is what cured Sonic's
 	//   crash when leaving a video (3 Plays in 2 frames: instantaneous, its
 	//   state machine walked a branch impossible on real hardware and clobbered R14).
-	// MECHANICAL SEEK = 0 (Sebas's decision, 25-07-2026). In the configuration we
-	// emulate -real CD block with a MODE-type ODE in place of the drive- the pickup does not
+	// The ODE's (--drive ode): MECHANICAL SEEK = 0 (Sebas's decision, 25-07-2026). With a
+	// real CD block and a MODE-type ODE in place of the drive the pickup does not
 	// exist: the data comes from flash. ONE step remains, which is not disc time but the
 	// PHASE: the CD block still goes through "seeking" and reports BUSY/SEEK status for one tick,
 	// which is what the games poll, and it is what cured Sonic's crash when leaving
 	// a video (3 Plays in 2 frames; with the phase skipped its state machine
 	// walked a branch impossible on real hardware and clobbered R14).
-	// The console's drive (#235): its first Play after the spin-up, from the pause the drive came to, took 127-160 ms
-	// before its first sector (cd_auth, after CDON), as the steps of the seek here. //? Any other Play wasn't
-	// measured, and taken as the ODE's one step: given the same 143 ms from every pause, Virtua Cop and Virtua
-	// Fighter 2 hung and Daytona USA stopped on an illegal instruction (16-12-2026), and they run on the console;
-	// the Play after Auth Device took 65-66 fields on the console against 14-16: a seek's distance is #284.
-	const bool fromRest = cd.phase == "paused" || cd.phase == "stopped";
-	cd.seekRemaining = (!this->cdDriveOde && cd.playLockPending && fromRest) ?
-		CD_PLAY_LOCK_CONSOLE_MS * CD_SECTORS_PER_SEC / CD_MS_PER_S : CD_SEEK_ODE_STEPS;
+	// The console's drive: the seek's time by its distance (#235, #284; _cdSeekSteps).
+	// //? A Play during a seek: where the pickup is by then wasn't measured, and is taken as where that seek began.
+	if(cd.phase != "seeking") cd.seekFromFad = cd.pos.fad;
+	cd.seekRemaining = this->_cdSeekSteps(dest);
+	cd.seekBusyRest = CD_SEEK_BUSY_STEPS;
+	cd.seekReportRest = CD_SEEK_REPORT_MS * CD_SECTORS_PER_SEC / CD_MS_PER_S;
+	if(this->traceEvents)   // --events (#29, #284): the seek, from the phase and the FAD it starts at, its steps
+		std::printf("ev seek %s fad=%06x dest=%06x end=%06x steps=%d mc=%lld\n", cd.phase.c_str(), cd.seekFromFad, dest,
+			end, cd.seekRemaining, this->cpuMaster ? static_cast<long long>(this->cpuMaster->cycles) : 0LL);
 	cd.playLockPending = false;
 	cd.pos.status = CD_ST_BUSY;
 	cd.pos.repcount = 0;
@@ -3210,6 +3259,16 @@ void SystemBus::cdTick(double sectors)
 		cd.pendLateRest -= sectors;
 		if(cd.pendLateRest <= 0) { cd.pendLateRest = 0; this->_cdIrq(CD_HIRQ_PENDING); }
 	}
+	// A seek's own FAD in the reports (CD_SEEK_REPORT_MS, #284). The status is the drive steps' (_cdDriveStep).
+	if(cd.seekReportRest > 0)
+	{
+		cd.seekReportRest -= sectors;
+		if(cd.seekReportRest <= 0)
+		{
+			cd.seekReportRest = 0;
+			if(cd.phase == "seeking") this->_cdPositionFrom(cd.playStart);
+		}
+	}
 	cd.accum += static_cast<double>(sectors);
 	if(cd.accum > 400) cd.accum = 400;   // ceiling in case the loop falls behind (turbo, tab in the background)
 	// Each drive step "costs" its duration in DATA sectors, which is the
@@ -3280,9 +3339,12 @@ void SystemBus::cdPeriodic()
 // Without this, CD music would play at TWICE the speed and overflow the SCSP's ring
 // buffer. On a pure data disc the cost is always 1 and the drive
 // behaves exactly as it did before this existed.
+// A seek's steps are the drive's reports, one every sector at 2x whatever the track (spec/cdblock/interface.md 4.3),
+// and since #284 the position is already the target's while they pass.
 //ok, 16-07-2026
 uint32_t SystemBus::_cdCostSector()
 {
+	if(this->cd->phase == "seeking") return 1;
 	return (this->cd->pos.ctrlAdr & 0x40) ? 1 : 2;
 }
 
@@ -3321,10 +3383,18 @@ void SystemBus::_cdDriveStep()
 
 	if(cd.phase == "seeking")
 	{
-		// The seek consumes its steps reporting SEEK before completing (see
+		// The seek consumes its steps reporting BUSY and then SEEK before completing (see
 		// _cdInitSeek). The last step positions and starts playing.
-		if(cd.seekRemaining > 1) { cd.seekRemaining--; cd.pos.status = CD_ST_SEEK; return; }
+		if(cd.seekRemaining > 1)
+		{
+			cd.seekRemaining--;
+			if(cd.seekBusyRest > 0) cd.seekBusyRest--;
+			else cd.pos.status = CD_ST_SEEK;
+			return;
+		}
 		cd.seekRemaining = 0;
+		cd.seekBusyRest = 0;
+		cd.seekReportRest = 0;
 		this->_cdPositionFrom(cd.playStart);
 		cd.currentSector = cd.pos.fad;
 		// THE PLAY STATUS DOES NOT COME OUT YET. Finishing moving the pickup is not
@@ -3875,23 +3945,21 @@ void SystemBus::_cdExecute()
 			uint32_t end    = ((cr[2] & 0xFF) << 16) | cr[3];
 			const uint8_t mode = (cr[2] >> 8) & 0xFF;
 
-			// The same start again while the drive still reads the play that started there (#142): the pickup stays
-			// where it is and the count runs from the sector it reads next, so the sectors already in the buffer are
-			// not delivered twice.
-			//? No manual describes the CD block: this is inferred from what a game needs on the console. Daytona
-			//? USA's loader sends Play FAD S count N, polls k sectors in the buffer, and sends Play FAD S count N-k
-			//? without deleting them; then it takes N sectors as one file. Restarting at S, as this block did,
-			//? delivered S..S+k-1 again after the k already there, the file came out shifted by k sectors and the
-			//? cars' textures were garbage; the console draws them. Ignoring the second Play fits Daytona too: the
-			//? two differ only when a sector lands between the poll and the Play (then one sector more here, which
-			//? the loader's Reset Selector clears before its next read, measured). This one is chosen because the
-			//? count the program sends means something under it. The status is left as it is (PLAY): what the
-			//? console reports to this Play is not known either. Checked against the console: #253.
+			// The same start again while the drive still reads the play that started there seeks back to it like any
+			// other Play: the console's own block (cd_replay 0.1.0 and 0.2.0, 16-12-2026, #253) answered BUSY with the
+			// FAD the pickup had reached, kept the sectors already in the buffer and read the new count from the
+			// start again. Daytona USA's loader sends such a Play when its poll sees a sector (Play FAD S count N, k
+			// sectors seen, Play FAD S count N-k, then N sectors taken as one file): on the console its load follows
+			// a seek of 12,766 sectors, over 250 ms, no poll sees one and that Play never goes out (0.2.0's FAR).
+			// The ODE keeps the rule the native had for both drives (#142): the pickup stays where it is and the
+			// count runs from the sector it reads next. //? It is no measured drive's: it makes up for the ODE's
+			// one-step seek, with which that poll does see a sector, and seeking back then shifted the file by k
+			// sectors (the cars' textures).
 			// A play whose count has all been read no longer reads, even before the drive's next step turns it to
 			// PAUSE: the same start then seeks back to it. libcodec's stream.c reads a broken frame again that way
 			// (Reset Selector, then Play from the frame's sector), and with this rule's first form got the sectors
 			// after the play's end instead (audio_stream's broken disc: read again 4 times, not 3; emu-r13's join).
-			if(cd.phase == "playing" && cd.scanMode < 0 && !this->_cdEndReached() && start != CD_POS_NO_CHANGE
+			if(this->cdDriveOde && cd.phase == "playing" && cd.scanMode < 0 && !this->_cdEndReached() && start != CD_POS_NO_CHANGE
 				&& end != CD_POS_NO_CHANGE && (start & CD_POS_FAD) && (end & CD_POS_FAD) && start == cd.playCmdStart)
 			{
 				cd.playCmdEnd = CD_POS_FAD | ((cd.currentSector + (end & CD_POS_FAD_MASK)) & CD_POS_FAD_MASK);

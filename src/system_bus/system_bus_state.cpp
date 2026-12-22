@@ -3,9 +3,9 @@
  *    Description:  The System Bus's part of the save state (#91): the memory, the MMIO registers, the CD block,
  *                  the SMPC, the SCSP, the input ports and the video timing, walked in one order for saving and
  *                  loading (machine/state_io.h).
- *    Version:      0.3.13
+ *    Version:      0.3.14
  *    Created:      29-11-2026
- *    Modified:     21-12-2026 (0.3.10: #161, vdp1EraseDisplayManual; 0.3.11: #269, rtcWeekdayOffset; 0.3.12: #171, SmpcPending's at; 0.3.13: #314, scuDmaEndKept), 17-12-2026 (0.3.8: #280, scuRisePassed; 0.3.9: main's 0.3.7 merged, the late PEND's wait, #285), 16-12-2026 (0.3.7: #280, scuHeld; 0.3.6: the drive's first Play lock and the auth's wait, #235,
+ *    Modified:     22-12-2026 (0.3.14: #284, the seek's report), 21-12-2026 (0.3.10: #161, vdp1EraseDisplayManual; 0.3.11: #269, rtcWeekdayOffset; 0.3.12: #171, SmpcPending's at; 0.3.13: #314, scuDmaEndKept), 17-12-2026 (0.3.8: #280, scuRisePassed; 0.3.9: main's 0.3.7 merged, the late PEND's wait, #285), 16-12-2026 (0.3.7: #280, scuHeld; 0.3.6: the drive's first Play lock and the auth's wait, #235,
  *                  #254), 09-12-2026
  *    Author:       Sebastian Toyos
  */
@@ -208,6 +208,9 @@ namespace saturn
 		s.io(v.playEndIrq);
 		s.io(v.pendLateRest);   // #285, version 41 (39 on main before round sdk01-r9 merged)
 		s.io(v.seekRemaining);
+		s.io(v.seekReportRest);   // #284, version 49, with the two after it
+		s.io(v.seekBusyRest);
+		s.io(v.seekFromFad);
 		s.io(v.sectorsAfterSeek);
 		s.io(v.playLockPending);   // #235, version 38
 		s.io(v.playCmdStart);
