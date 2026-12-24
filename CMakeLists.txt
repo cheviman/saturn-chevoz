@@ -1057,10 +1057,12 @@ if(CHEVOZ_WINDOW)
 		target_compile_options(chevoz_stb_image PRIVATE -w)
 	endif()
 
+	# The font files are sources of chevoz's too, though nothing compiles them: fonts.cpp is generated, so CMake's file
+	# API would not say what is inside it, and the package asks it whose licences the program needs (saturn-fullset#878).
 	add_executable(chevoz WIN32 src/app/main.cpp src/app/core_thread.cpp src/app/present.cpp src/app/pad_input.cpp
 	src/app/ui_theme.cpp src/app/ui_user.cpp src/app/ui_settings.cpp src/app/settings.cpp src/app/player_settings.cpp
 	src/app/state_slots.cpp src/app/log_file.cpp src/app/texture_cache.cpp src/app/library.cpp src/app/covers.cpp
-	src/app/pictures.cpp src/app/ui_gallery.cpp src/app/gpu_watch.cpp $<TARGET_OBJECTS:chevoz_stb_image> ${FONTS_CPP})
+	src/app/pictures.cpp src/app/ui_gallery.cpp src/app/gpu_watch.cpp $<TARGET_OBJECTS:chevoz_stb_image> ${FONTS_CPP} ${FONT_FILES})
 	target_include_directories(chevoz PRIVATE ${FULLSET_COPIES}/tools/third_party/stb)
 	target_link_libraries(chevoz PRIVATE chevoz_machine chevoz_imgui)
 	if(CHEVOZ_DEV_LAYER)
