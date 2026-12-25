@@ -259,6 +259,12 @@ saturn::Vdp1::ColorRGB Vdp1::_cramColor(uint32_t idx)
 	return {static_cast<double>(c[0]), static_cast<double>(c[1]), static_cast<double>(c[2])};
 }
 
+// The same entry's MSB, that Vdp2::cramMsb reads for the scroll screens too (#342).
+bool Vdp1::_cramMsb(uint32_t idx)
+{
+	return Vdp2::cramMsb(bus->cram, static_cast<int>(idx), static_cast<int>(_cramMode));
+}
+
 saturn::Vdp1::ColorRGB Vdp1::colorCram(uint32_t idx)
 {
 	return _cramColor(idx);
@@ -2302,17 +2308,19 @@ std::array<uint8_t, 8>& Vdp1::_readPrioritiesSprite(const std::vector<uint8_t>* 
 //   0: only when the priority number is less than or equal to the color calculation condition number
 //   1: only when the priority number matches the color calculation condition number
 //   2: only when the priority number is greater than or equal to the color calculation condition number
-//   3: only when the top bit of color data equals 1
+//   3: only when the top bit of color data equals 1: colorMsb, the color RAM's for a palette dot, whose most
+//      significant bit is the enable bit of the color calculation (ST-058-R2 3.4), and always 1 for an RGB dot (the
+//      SPCCCS table's note). It was the frame buffer word's in both, a priority or shadow bit in a palette dot (#342).
 // CAREFUL: what is compared is the priority ALREADY RESOLVED by PRISA-D, not the raw PR
 // bits of the word. The PR bits are an index; the priority is what is returned by the
 // register they index.
 //ok, 17-07-2026
-bool Vdp1::_ccApplies(uint32_t spcccs, uint32_t spccn, uint32_t prio, uint16_t pix)
+bool Vdp1::_ccApplies(uint32_t spcccs, uint32_t spccn, uint32_t prio, bool colorMsb)
 {
 	if(spcccs == 0) return prio <= spccn;
 	if(spcccs == 1) return prio == spccn;
 	if(spcccs == 2) return prio >= spccn;
-	return (pix & 0x8000) != 0;
+	return colorMsb;
 }
 
 
@@ -2414,7 +2422,7 @@ void Vdp1::publishSpriteLayer(std::vector<Vdp2SpriteDot>& dots)
 				d.b = static_cast<uint8_t>(((pix >> 10) & 0x1F) << VDP2_RGB555_TO_8);
 				d.priority = pris[0];
 				d.ratio = ccrs[0];
-				d.flags = static_cast<uint8_t>(VDP2_SPRITE_DOT_RGB | ((spccen && this->_ccApplies(spcccs, spccn, pris[0], pix)) ? VDP2_SPRITE_DOT_CC : 0));
+				d.flags = static_cast<uint8_t>(VDP2_SPRITE_DOT_RGB | ((spccen && this->_ccApplies(spcccs, spccn, pris[0], true)) ? VDP2_SPRITE_DOT_CC : 0));
 				continue;
 			}
 
@@ -2471,7 +2479,7 @@ void Vdp1::publishSpriteLayer(std::vector<Vdp2SpriteDot>& dots)
 			// Color calculation: spi.calcColor holds the CC bits, an INDEX into CCRSA-D just as the PR bits are into
 			// PRISA-D (p.206). It applies only if SPCCEN is set AND the condition chosen by SPCCCS holds (p.205).
 			d.ratio = ccrs[spi.calcColor];
-			d.flags = static_cast<uint8_t>(((spccen && this->_ccApplies(spcccs, spccn, prio, pix)) ? VDP2_SPRITE_DOT_CC : 0) |
+			d.flags = static_cast<uint8_t>(((spccen && this->_ccApplies(spcccs, spccn, prio, this->_cramMsb(offColor + spi.index))) ? VDP2_SPRITE_DOT_CC : 0) |
 				(msbShadow ? VDP2_SPRITE_DOT_SELF_SHADOW : 0));
 		}
 	}

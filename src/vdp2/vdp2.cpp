@@ -514,8 +514,14 @@ bool Vdp2::_specialCode(const LayerConfig& layer, int dot)
 //ok, 28-11-2026
 bool Vdp2::_cramMsb(int index, int mode)
 {
+	return cramMsb(this->bus->cram, index, mode);
+}
+
+// The same for whoever has the color RAM: the VDP1's palette sprites (#342).
+bool Vdp2::cramMsb(const std::vector<uint8_t>& cram, int index, int mode)
+{
 	const int o = (mode == 2) ? ((index * 4) & 0xFFF) : ((index * 2) & 0xFFF);
-	return (this->bus->cram[o] & VDP2_CRAM_WORD_MSB) != 0;
+	return (cram[o] & VDP2_CRAM_WORD_MSB) != 0;
 }
 
 // The frame from the images at each pixel (#97), on the current field's lines. At each pixel the top image is

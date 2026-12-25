@@ -401,6 +401,7 @@ public:
 
     // Color Helpers
     ColorRGB _cramColor(uint32_t idx);
+    bool _cramMsb(uint32_t idx);
     ColorRGB colorCram(uint32_t idx);
     ColorRGB colorOf(uint16_t w);
     uint16_t _color555(uint32_t r, uint32_t g, uint32_t b);
@@ -511,7 +512,7 @@ public:
     // VDP2 Interaction
     // regs2: the VDP2 registers, nullptr where the JS has none (the test bus)
     std::array<uint8_t, 8>& _readPrioritiesSprite(const std::vector<uint8_t>* regs2);
-    bool _ccApplies(uint32_t spcccs, uint32_t spccn, uint32_t prio, uint16_t pix);
+    bool _ccApplies(uint32_t spcccs, uint32_t spccn, uint32_t prio, bool colorMsb);
     std::array<uint8_t, 8>& _readRatiosSprite(const std::vector<uint8_t>* regs2);
     void _infoPixelSprite(uint32_t type, uint16_t pix, SpriteInfo& res);
 };
