@@ -101,6 +101,9 @@ namespace app
 		bool guideOpen = false;
 		bool guideResumes = false;   // the game ran when the guide opened, so closing it resumes
 		int guideTab = 0;
+		// The seconds the running game was played, this run's included, for the guide's head; -1 when not kept (a
+		// disc that isn't the library's).
+		int64_t playedSeconds = -1;
 		// The first screen (ui_gallery.h's drawSetup, #137): open with no BIOS or no library folder, and until the
 		// player leaves it. The gallery (#90) is the screen otherwise while no game runs. main.cpp draws both.
 		bool setupOpen = false;

@@ -108,8 +108,6 @@ namespace app
 
 	SetupActions drawSetup(App& app, SetupState& state, const SetupModel& model, float k);
 
-	// "14 h 05", "3 min", "0 min".
-	std::string playedText(int64_t seconds);
 	// "Today", "Yesterday", "3 days ago", the date for older, "Never".
 	std::string lastPlayedText(int64_t when, int64_t now);
 }

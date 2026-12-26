@@ -1102,6 +1102,7 @@ namespace app
 					wanted.clear();
 				}
 				if(playing.active && core.started() && !core.paused() && !core.finished()) playing.seconds += elapsed;
+				app.playedSeconds = playing.active ? library.state(playing.key).playedSeconds + static_cast<int64_t>(playing.seconds) : -1;
 				// The no-picture notice (#130): NO_PICTURE_FRAMES frames since power-on, every one of one colour. The
 				// check ends at the first frame with a picture, so the frame is scanned only while the screen is
 				// black. The region notice, when it is up, already says why the screen is black.

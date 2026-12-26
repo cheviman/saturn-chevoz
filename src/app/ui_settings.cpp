@@ -675,7 +675,9 @@ namespace app
 				selected ? theme::TEXT : theme::MUTED, SECTION_NAMES[i]);
 			ImGui::PopFont();
 			ImGui::PopID();
-			ImGui::Dummy(ImVec2(0.0f, NAV_ITEM_GAP * k - ImGui::GetStyle().ItemSpacing.y));
+			// The design's gap and no more: a Dummy added the theme's item spacing twice, and ten names ran past a
+			// 720-point window, the closing hint below them (#137, seen in a capture of the page).
+			ImGui::SetCursorScreenPos(ImVec2(lo.x, hi.y + NAV_ITEM_GAP * k));
 		}
 
 		// How to leave, at the bottom of the side bar.
@@ -926,7 +928,7 @@ namespace app
 			const PadKind kind = app.padMaps[port].kind;
 			int shown = 0;
 			for(int i = 0; i < PAD_KINDS; i++) if(PAD_KIND_LIST[i] == kind) shown = i;
-			line = "Connected \xC2\xB7 port " + std::to_string(port + 1) + " as a " + PAD_KIND_LABELS[shown];
+			line = "Connected \xC2\xB7 plugged into port " + std::to_string(port + 1) + " as a " + PAD_KIND_LABELS[shown];
 			if(kind == PAD_KIND_PAD3D) line += app.padStates[port].analog ? ", analog" : ", digital";
 		}
 		else
