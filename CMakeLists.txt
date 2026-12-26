@@ -198,7 +198,7 @@ if(MSVC)
 	target_compile_definitions(satdsp_dis PRIVATE _CRT_SECURE_NO_WARNINGS)
 endif()
 
-add_executable(chevoz_headless src/headless/headless.cpp src/headless/frame_io.cpp src/headless/replay.cpp src/headless/smem_io.cpp src/headless/sci_out.cpp src/headless/mednafen_debug.cpp src/headless/zones_out.cpp src/headless/cpu_counts.cpp src/headless/vdp2_reads.cpp src/headless/scsp_keys.cpp src/headless/scu_dsp_out.cpp src/headless/mcp.cpp src/headless/comms_link.cpp)
+add_executable(chevoz_headless src/headless/headless.cpp src/headless/frame_io.cpp src/headless/replay.cpp src/headless/smem_io.cpp src/headless/sci_out.cpp src/headless/mednafen_debug.cpp src/headless/zones_out.cpp src/headless/heaps_out.cpp src/headless/cpu_counts.cpp src/headless/vdp2_reads.cpp src/headless/scsp_keys.cpp src/headless/scu_dsp_out.cpp src/headless/mcp.cpp src/headless/comms_link.cpp)
 target_link_libraries(chevoz_headless PRIVATE chevoz_machine satdsp_dis)
 # --mcp reads its messages on a thread of its own (#7).
 find_package(Threads REQUIRED)
@@ -665,6 +665,14 @@ if(Python3_Interpreter_FOUND)
 		add_test(NAME debug_video_samples COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/debug/video_samples.py
 			$<TARGET_FILE:chevoz_headless> --fullset ${CHEVOZ_FULLSET_DIR} --sdk-build ${CHEVOZ_SDK_BUILD_DIR}
 			--bios ${CHEVOZ_TEST_BIOS} --work ${CMAKE_CURRENT_BINARY_DIR}/debug-video-samples-test)
+	endif()
+	# The heap reader against the program's own mm_stats (#263): saturn-fullset's sdk/tests/heaps_probe, built, and a
+	# BIOS, neither of which chevoz has.
+	set(CHEVOZ_HEAPS_PROBE "" CACHE PATH "The build folder of saturn-fullset's sdk/tests/heaps_probe, for debug_heaps_probe (#263)")
+	if(CHEVOZ_HEAPS_PROBE AND CHEVOZ_TEST_BIOS)
+		add_test(NAME debug_heaps_probe COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/debug/heaps_probe.py
+			$<TARGET_FILE:chevoz_headless> ${CHEVOZ_HEAPS_PROBE} ${CHEVOZ_TEST_BIOS}
+			${CMAKE_CURRENT_BINARY_DIR}/debug-heaps-probe-test)
 	endif()
 endif()
 
