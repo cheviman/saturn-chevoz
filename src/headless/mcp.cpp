@@ -1908,7 +1908,7 @@ namespace
 		return saturn::jsonObject({ { "tools", tools } });
 	}
 
-	Json handleRequest(const std::string& line, debug::Session& session, const McpOptions& options, const Alerts* alerts)
+	Json handleRequest(const std::string& line, debug::Session& session, const McpOptions& options)
 	{
 		Json msg;
 		try
@@ -2056,8 +2056,8 @@ namespace
 					return rpcResult(id, toolOk(saturn::heapsTool(session, toolArgs)));
 				if (pName->s == "alerts")
 				{
-					if (!alerts) throw debug::DebugError("the alerts are off: start the server with --alerts or --annotate <url>");
-					return rpcResult(id, toolOk(alerts->json()));
+					if (!options.running) throw debug::DebugError("the alerts are off: start the server with --alerts or --annotate <url>");
+					return rpcResult(id, toolOk(options.running->json()));
 				}
 				if (pName->s == "propose_issue")
 					return rpcResult(id, toolPropose(toolArgs, session, options));
@@ -2073,7 +2073,7 @@ namespace
 	}
 } // namespace
 
-int runMcp(const McpOptions& options)
+int runMcp(const McpOptions& given)
 {
 	// Redirect fd 1 to fd 2 so std::cout and printf go to stderr; stdout carries only the protocol.
 	std::fflush(stdout);
@@ -2098,9 +2098,11 @@ int runMcp(const McpOptions& options)
 		std::fflush(out);
 	};
 
+	McpOptions options = given;
 	// The alerts (#8) outlive the session, which feeds them.
 	std::unique_ptr<Alerts> alerts;
 	if (options.alerts.on) alerts = std::make_unique<Alerts>(options.alerts, false);
+	options.running = alerts.get();
 	debug::Session session;
 	if (alerts) session.setEventWatch(&alerts->watch());
 	session.setHistory(kHistoryInterval, static_cast<size_t>(kHistoryKeep));
@@ -2151,7 +2153,7 @@ int runMcp(const McpOptions& options)
 
 		if (!line.empty())
 		{
-			const Json response = handleRequest(line, session, options, alerts.get());
+			const Json response = handleRequest(line, session, options);
 			if (response.type != Json::NUL)
 				writeMessage(saturn::writeJson(response));
 			continue;
