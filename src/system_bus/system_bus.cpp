@@ -2169,7 +2169,18 @@ void SystemBus::_cdCommand()
         this->_cdUpdateIrq();          // assert the CD interrupt if appropriate
         return;
     }
+    // A SAROO carries these out and sets CMOK, and writes no answer (#333; tpunix/SAROO, saturn_cdc.c, 12-02-2026,
+    // read in cheviman/saturn-fullset#991): CR1-CR4 hold what the command before left, a WAIT of its among them.
+    const uint8_t code = (this->cdCmdCr[0] >> 8) & 0xFF;
+    const bool unanswered = this->cdDriveSaroo && (code == 0x30 || code == 0x40 || code == 0x42 || code == 0x44 ||
+        code == 0x46 || code == 0x48 || code == 0x52 || code == 0x60 || code == 0x75);
+    if(!unanswered) { this->_cdExecute(); return; }
+    uint8_t held[CD_REG_CR4 + 2 - CD_CR_FIRST];   // CR1 to CR4's 16 bits
+    std::memcpy(held, this->cdRegs.data() + CD_CR_FIRST, sizeof held);
+    const bool read = this->cd->resultsRead;
     this->_cdExecute();
+    std::memcpy(this->cdRegs.data() + CD_CR_FIRST, held, sizeof held);
+    this->cd->resultsRead = read;
 }
 
 bool SystemBus::_cdDecodes(uint32_t a)
@@ -3292,7 +3303,7 @@ void SystemBus::cdTick(double sectors)
 	// Each drive step "costs" its duration in DATA sectors, which is the
 	// unit in which the emulation loop passes us the time (150 per second).
 	double cost;
-	while(cd.accum >= (cost = static_cast<double>(this->_cdCostSector())))
+	while(cd.accum >= (cost = this->_cdStepCost()))
 	{
 		cd.accum -= cost;
 		this->_cdDriveStep();
@@ -3368,6 +3379,14 @@ uint32_t SystemBus::_cdCostSector()
 {
 	if(this->cd->phase == "seeking") return 1;
 	return (this->cd->pos.ctrlAdr & 0x40) ? 1 : 2;
+}
+
+double SystemBus::_cdStepCost()
+{
+	const uint32_t cost = this->_cdCostSector();
+	// Only the data sectors a play reads: the spin-up's and the seek's steps and audio keep their time.
+	if(this->cdDriveSaroo && this->cd->phase == "playing" && cost == 1) return 1 / CD_SAROO_DATA_SPEED;
+	return static_cast<double>(cost);
 }
 
 // One sector's worth of drive work. HLE version of Mednafen's Drive_Run: no

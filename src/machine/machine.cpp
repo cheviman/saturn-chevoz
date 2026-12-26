@@ -690,6 +690,7 @@ namespace machine
 	bool fullNamesDisc = false;
 	std::vector<uint8_t> cdblockFirmware;
 	bool cdDriveOde = false;
+	bool cdDriveSaroo = false;
 
 	// Reads a backup image (--backup, --cart-backup, #32) over `size` bytes at `dest`. A missing file is not an
 	// error: the run starts with the memory as the console leaves it and the file is written at the end. A file of
@@ -1327,6 +1328,7 @@ namespace machine
 
 		wireChips();
 		bus.cdDriveOde = cdDriveOde;
+		bus.cdDriveSaroo = cdDriveSaroo;
 		// The CD block (#179): the board with the caller's firmware, or the high-level one; the log says which.
 		if(!cdblockFirmware.empty())
 		{

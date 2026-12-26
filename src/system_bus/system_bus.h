@@ -643,6 +643,13 @@ public:
     // The CD drive the high-level block has (#235, #254): the console's own, with its measured times, the default
     // since 15-12-2026; or, when true, an ODE in its place, the native's drive until then (--drive ode).
     bool cdDriveOde = false;
+    // --drive saroo (#333): a SAROO in the block's place. Set with cdDriveOde: the seeks and the authentication are the
+    // ODE's, and on top of them nine commands leave CR1-CR4 as they were (_cdCommand) and data sectors come 7 times
+    // as fast (_cdStepCost).
+    bool cdDriveSaroo = false;
+    // 7 times a 2x drive, 1050 sectors a second: cheviman/saturn-fullset's runs (#34; 1 MB in 867 ms, #995).
+    //? How it varies with the file or the card isn't measured, nor audio's: CD-DA keeps its own 75 a second.
+    static constexpr double CD_SAROO_DATA_SPEED = 7;
     
     Sh2* cpuMaster = nullptr;
     Sh2* cpuSlave = nullptr;
@@ -986,6 +993,7 @@ public:
     void _cdReport();      // one report of the drive: Q subchannel, the periodic report and SCDQ (#331)
     double _cdReportPeriod();   // the time to the next one, in cdTick's sectors
     uint32_t _cdCostSector();
+    double _cdStepCost();   // the next step's time in cdTick's sectors, the SAROO's data sectors faster (#333)
     void _cdDriveStep();
     void _cdUpdateSubQ();
     uint32_t _cdFiFad(const uint8_t* table, uint32_t off);

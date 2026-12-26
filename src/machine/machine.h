@@ -102,6 +102,8 @@ namespace machine
 	// The high-level CD block's drive (#235, #254, --drive): false the console's own with its measured times, the
 	// default; true an ODE in its place, the drive before 15-12-2026. The caller's setting: build() gives it to the bus.
 	extern bool cdDriveOde;
+	// --drive saroo (#333): a SAROO in the block's place, with cdDriveOde true. The caller's setting, as cdDriveOde.
+	extern bool cdDriveSaroo;
 
 	// The debugging core's view inside a frame (#164): the frame loop calls these at the points a debugger stops at,
 	// so a stop needs no copy of the loop. Null when nobody debugs, and the caller's setting as scspSampleGrain: not

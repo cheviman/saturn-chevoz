@@ -669,6 +669,11 @@ add_executable(test_cd_seek tests/cd/seek.cpp)
 target_link_libraries(test_cd_seek PRIVATE chevoz_core)
 add_test(NAME cd_seek COMMAND test_cd_seek)
 
+# --drive saroo (#333): the nine commands the SAROO leaves unanswered and its data rate; the control is the ODE.
+add_executable(test_cd_saroo tests/cd/saroo.cpp)
+target_link_libraries(test_cd_saroo PRIVATE chevoz_core)
+add_test(NAME cd_saroo COMMAND test_cd_saroo)
+
 # The CD block's CR1-CR4 are two sets of latches (#80): what the host writes is not what it reads back, and a
 # periodic report the block writes between the host's CR3 and CR4 does not change the command the block takes. And
 # the rows of sdk/tests/cr_latches against the console's answers (#82), open until the console has answered.
