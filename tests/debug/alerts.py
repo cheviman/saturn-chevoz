@@ -34,9 +34,13 @@ WAIT = 30
 # The chips' registers, cache-through (SCU User's Manual, Figure 1.3).
 SMPC_SF = 0x20100063                    # ST-169-R1
 VDP1_EDSR = 0x25D00010                  # ST-013-R3 4
-VDP2_TVSTAT = 0x25F80004                # ST-058-R2 2
+VDP2_TVMD = 0x25F80000                  # ST-058-R2 2
+VDP2_TVSTAT = 0x25F80004
 FLAG = 0x26010000                       # work RAM high
 NOTHING = 0x25000000                    # A-bus: no device, 05000000 on the bus
+CCR = 0xFFFFFE92
+WALKED = 0x06020000                     # work RAM high, through the cache
+WALK_BLOCK, WALK_BLOCKS = 64, 2200
 
 
 class Asm:
@@ -152,6 +156,38 @@ def changing():
 	return a.rom()
 
 
+def crowded():
+	"""Waits on SF all of each frame but once, at V-blank, when it reads 140,800 bytes it reads no other way: more
+	(instruction, address) pairs in one frame than the 131,072 the watch once bounded its table at, forgetting the waits
+	with them. The cache is on (CCR's CE, SH7604 hardware manual 8.2) so the walk fits in a frame."""
+	a = Asm()
+	a.load(1, CCR)
+	a.op(0xE001)                        # MOV #1,R0
+	a.write(1, 0, 1)
+	a.load(1, VDP2_TVMD)                # DISP on: with the display off TVSTAT's VBLANK stays 1 (ST-058-R2)
+	a.load(0, 0x8000)
+	a.write(2, 0, 1)
+	a.load(5, SMPC_SF)
+	a.load(1, VDP2_TVSTAT)
+	a.label("wait")
+	a.read(1, 5, 2)
+	a.read(2, 1, 0)
+	a.op(0xC808)                        # TST #8,R0: VBLANK
+	a.op(0xE000)                        # MOV #0,R0: the passes are alike
+	a.branch(0x8900, "wait")
+	a.load(3, WALKED)
+	a.load(4, WALK_BLOCKS)
+	a.label("walk")
+	for _ in range(WALK_BLOCK):
+		a.op(0x6034)                    # MOV.B @R3+,R0
+	a.op(0x4410)                        # DT R4
+	a.branch(0x8B00, "walk")
+	a.op(0xE000)
+	a.op(0xE300)                        # MOV #0,R3
+	a.branch(0xA000, "wait")
+	return a.rom()
+
+
 def undefined():
 	a = Asm()
 	a.op(UNDEFINED)
@@ -220,7 +256,7 @@ def main():
 	cue = disc(work)
 	roms = {"sf": poll(SMPC_SF, 1, 1), "edsr": poll(VDP1_EDSR, 2, 2), "flag": poll(FLAG, 1, 1),
 		"counts-in-memory": counting(True), "counts-in-register": counting(False), "walks": walking(),
-		"changes": changing(), "undefined": undefined(), "nobody": nobody()}
+		"changes": changing(), "crowded": crowded(), "undefined": undefined(), "nobody": nobody()}
 	for name, rom in roms.items():
 		(work / f"{name}.bin").write_bytes(rom)
 	server = ThreadingHTTPServer(("127.0.0.1", 0), Stub)
@@ -255,6 +291,9 @@ def main():
 	for rom in ("counts-in-memory", "counts-in-register", "walks", "changes"):
 		alerts, log, _ = run(rom, watch, rom)
 		check(not alerts, f"{rom}: not a stuck wait", log)
+	alerts, log, _ = run("crowded", watch, "crowded")
+	check(len(alerts) == 1 and f"frame {WAIT}, stuck-wait: master waits on SMPC SF (20100063)" in alerts[0],
+		"a wait in frames of more than 131,072 distinct reads is named", log)
 	alerts, log, _ = run("undefined", ["--alerts"], "undefined")
 	check(len(alerts) == 1 and "illegal-opcode: master: undefined code FFFF at PC 00000200 (vector 4)" in alerts[0],
 		"an undefined instruction is told", log)

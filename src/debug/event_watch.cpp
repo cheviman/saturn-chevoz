@@ -36,9 +36,6 @@ namespace debug
 		// A read is the same pass of a loop as the one before when a frame has at least this many: the first has
 		// nothing to compare with, the second no pass before it.
 		constexpr uint32_t READS_LEAST = 3;
-		// The distinct (pc, address) a CPU's table may hold before the ones not read this frame go. //? A bound on
-		// memory only.
-		constexpr size_t POLLS_MOST = 1 << 17;
 
 		EventWatch* active = nullptr;
 
@@ -390,8 +387,9 @@ namespace debug
 		for(int i = 0; i < 2; i++)
 		{
 			Cpu& seen = cpus_[i];
-			struct Found { uint32_t pc, address; const Poll* poll; };
+			struct Found { uint32_t pc, address, size, value; };
 			std::vector<Found> found;
+			// What isn't read in a frame goes, so the table is bounded by a frame's reads.
 			for(auto it = seen.polls.begin(); it != seen.polls.end();)
 			{
 				Poll& p = it->second;
@@ -404,10 +402,9 @@ namespace debug
 					p.held = p.signature;
 				}
 				if(p.still == options_.waitFrames)
-					found.push_back({ static_cast<uint32_t>(it->first >> 32), static_cast<uint32_t>(it->first), &p });
+					found.push_back({ static_cast<uint32_t>(it->first >> 32), static_cast<uint32_t>(it->first), p.size, p.value });
 				++it;
 			}
-			if(seen.polls.size() > POLLS_MOST) seen.polls.clear();
 			Sh2* c = i ? machine::cpuSlave.get() : machine::cpu.get();
 			if(found.empty() || !c) continue;
 			// One event for the loop: a register before memory, then the lowest address; the rest are listed with it.
@@ -423,8 +420,8 @@ namespace debug
 			e.cpu = i ? "slave" : "master";
 			e.pc = f.pc;
 			e.address = f.address;
-			e.size = f.poll->size;
-			e.value = f.poll->value;
+			e.size = f.size;
+			e.value = f.value;
 			e.chip = name.chip;
 			e.reg = name.name;
 			e.summary = e.cpu + " waits on " + name.text() + ": it has read " + hex(e.value, e.size * 2) + " at PC " + hex(f.pc) +
