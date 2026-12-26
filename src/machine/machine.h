@@ -121,6 +121,9 @@ namespace machine
 		virtual void lineBegun(int32_t line) = 0;
 	};
 	extern FrameHooks* frameHooks;
+	// A second view inside a frame, for a reader that stays while a debugger arms and disarms frameHooks (#263,
+	// debug/heaps.h): only sh2Before is called, before each step() of either SH-2. It observes, as frameHooks.
+	extern FrameHooks* frameObserver;
 
 	const RegionInfo& currentRegion();
 	// Wires the chips as a console, before applyBios. A machine built before in this process is powered off first

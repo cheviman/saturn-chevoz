@@ -190,6 +190,30 @@ namespace debug
 		throw DebugError(file_.u8string() + ": no symbol named " + name);
 	}
 
+	std::vector<Symbols::Symbol> Symbols::functions() const
+	{
+		std::vector<Symbol> found;
+		for(uint32_t i = 0; i < tables_->elf.symbol_count; ++i)
+		{
+			const elf_symbol_t& sym = tables_->elf.symbols[i];
+			if(sym.shndx != ELF_SHN_UNDEF && sym.type == ELF_STT_FUNC)
+				found.push_back(Symbol{ sym.name, sym.value, sym.size });
+		}
+		return found;
+	}
+
+	std::vector<uint8_t> Symbols::loadedBytes(uint32_t address, size_t length) const
+	{
+		const uint32_t from = address & BUS_MASK;
+		for(const Segment& segment : tables_->segments)
+		{
+			const uint32_t at = segment.address & BUS_MASK;
+			if(from >= at && static_cast<uint64_t>(from - at) + length <= segment.bytes.size())
+				return std::vector<uint8_t>(segment.bytes.begin() + (from - at), segment.bytes.begin() + (from - at + length));
+		}
+		return {};
+	}
+
 	Symbols::Line Symbols::line(const std::string& file, uint32_t line) const
 	{
 		if(!tables_->hasLines)

@@ -156,11 +156,13 @@ endif()
 add_library(chevoz_machine STATIC src/machine/machine.cpp src/machine/chd_disc.cpp src/machine/png.cpp
 	src/headless/disc_folder.cpp src/headless/audio_out.cpp src/debug/debugger.cpp src/debug/program.cpp
 	src/debug/proposal.cpp src/debug/symbols.cpp src/debug/gdb_stub.cpp src/debug/gdb_socket.cpp src/debug/se_live.cpp
-	src/debug/se_live_channel.cpp src/debug/video.cpp src/machine/json.cpp
+	src/debug/se_live_channel.cpp src/debug/video.cpp src/debug/heaps.cpp src/machine/json.cpp
 	src/vdp2_worker/vdp2_worker.cpp)
 find_package(Threads REQUIRED)
 target_link_libraries(chevoz_machine PUBLIC chevoz_core satdisc_iso Threads::Threads)
 target_link_libraries(chevoz_machine PRIVATE satsym_read)
+# The heaps' layout the reader takes (#263, debug/heaps.cpp): Janus's mm/mm_layout.h.
+target_include_directories(chevoz_machine PRIVATE ${FULLSET_COPIES}/sdk/janus/libjanus/kernel/mm)
 # The gdb stub's socket (cheviman/saturn-fullset#688): Winsock on Windows (MSVC takes it from gdb_socket.cpp's pragma too; MinGW needs it named).
 if(WIN32)
 	target_link_libraries(chevoz_machine PUBLIC ws2_32)
@@ -216,6 +218,12 @@ enable_testing()
 add_executable(test_debug_observe tests/debug/observe.cpp)
 target_link_libraries(test_debug_observe PRIVATE chevoz_machine)
 add_test(NAME debug_observe COMMAND test_debug_observe ${CMAKE_CURRENT_BINARY_DIR}/debug-observe-test)
+# The heap reader (#263) on a synthetic boot ROM, with no SDK: figures and callers against the blocks laid out, and
+# the run with the reader is the run without it.
+add_executable(test_debug_heaps tests/debug/heaps.cpp)
+target_link_libraries(test_debug_heaps PRIVATE chevoz_machine)
+target_include_directories(test_debug_heaps PRIVATE ${FULLSET_COPIES}/sdk/janus/libjanus/kernel/mm)
+add_test(NAME debug_heaps COMMAND test_debug_heaps ${CMAKE_CURRENT_BINARY_DIR}/debug-heaps-test)
 # The reads the core used to refuse (#166): on-chip, cache arrays, the CD block, the registers made at the read.
 add_executable(test_debug_peek tests/debug/peek.cpp)
 target_link_libraries(test_debug_peek PRIVATE chevoz_machine)

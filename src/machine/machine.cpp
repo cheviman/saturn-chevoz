@@ -59,6 +59,7 @@ namespace machine
 	std::unique_ptr<Cartridge> cart;      // same for the cartridge (bus.putCartridge keeps a pointer)
 	int64_t framesEmulated = 0;
 	FrameHooks* frameHooks = nullptr;
+	FrameHooks* frameObserver = nullptr;
 
 	static const int32_t HISTORY_PC_SIZE = 64;
 	static std::vector<int32_t> pcHistory(HISTORY_PC_SIZE, 0);
@@ -117,6 +118,7 @@ namespace machine
 	// Returns the cycles the step took.
 	static int64_t slaveStep(Sh2& slave)
 	{
+		if(frameObserver) frameObserver->sh2Before(slave);
 		if(frameHooks) frameHooks->sh2Before(slave);
 		const int64_t before = slave.cycles;
 		const uint32_t pcBefore = slave.pc;
@@ -173,6 +175,7 @@ namespace machine
 				const int32_t jump = cpu->runDry(static_cast<int32_t>(n - masterAhead - spentM));
 				if(jump > 0){ spentM += jump; continue; }
 			}
+			if(frameObserver) frameObserver->sh2Before(*cpu);
 			if(frameHooks) frameHooks->sh2Before(*cpu);
 			pcHistory[historyPcWritten++ & (HISTORY_PC_SIZE - 1)] = static_cast<int32_t>(cpu->pc);
 			int64_t before = cpu->cycles;
