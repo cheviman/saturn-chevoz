@@ -1150,7 +1150,7 @@ if(CHEVOZ_WINDOW)
 			$<TARGET_FILE:chevoz> ${CMAKE_CURRENT_BINARY_DIR}/game-cart-test)
 	endif()
 	if(CHEVOZ_DEV_LAYER)
-		target_sources(chevoz PRIVATE src/app/ui_dev.cpp src/app/ui_video.cpp)
+		target_sources(chevoz PRIVATE src/app/ui_dev.cpp src/app/ui_video.cpp src/app/ui_debug.cpp)
 		target_compile_definitions(chevoz PRIVATE CHEVOZ_DEV_LAYER=1)
 	endif()
 
@@ -1230,6 +1230,15 @@ if(CHEVOZ_WINDOW)
 	target_compile_definitions(test_app_video PRIVATE "IMGUI_USER_CONFIG=\"app/imgui_test_config.h\"")
 	target_link_libraries(test_app_video PRIVATE chevoz_machine SDL3::SDL3-static)
 	add_test(NAME app_video COMMAND test_app_video)
+	# The "Debugger" panel (#92) on a running CoreThread and ImGui's null backends: its actions and what it shows.
+	add_executable(test_app_debug_panel tests/app/debug_panel.cpp src/app/ui_debug.cpp src/app/core_thread.cpp
+		src/app/state_slots.cpp src/app/log_file.cpp src/app/pad_input.cpp src/app/settings.cpp src/headless/replay.cpp
+		src/headless/frame_io.cpp ${IMGUI_DIR}/imgui.cpp ${IMGUI_DIR}/imgui_draw.cpp ${IMGUI_DIR}/imgui_tables.cpp
+		${IMGUI_DIR}/imgui_widgets.cpp ${IMGUI_DIR}/backends/imgui_impl_null.cpp)
+	target_include_directories(test_app_debug_panel PRIVATE src tests ${IMGUI_DIR} ${IMGUI_DIR}/backends)
+	target_compile_definitions(test_app_debug_panel PRIVATE "IMGUI_USER_CONFIG=\"app/imgui_test_config.h\"")
+	target_link_libraries(test_app_debug_panel PRIVATE chevoz_machine SDL3::SDL3-static)
+	add_test(NAME app_debug_panel COMMAND test_app_debug_panel ${CMAKE_CURRENT_BINARY_DIR})
 endif()
 
 # The CD block's conformance cases (#208), written from spec/cdblock, against the high-level block: the failures are
