@@ -70,6 +70,12 @@ class Interface
     void host_response(uint16_t cr[4]);
     // One response word, 0 for CR1 to 3 for CR4. Reading CR4 marks the response read.
     uint16_t host_response_word(unsigned index);
+    // The same word with no effect, and the word `ahead` words past the FIFO's next (cdblock.h).
+    uint16_t peek_response_word(unsigned index) const
+    {
+        return response[index];
+    }
+    bool peek_fifo(size_t ahead, uint16_t &word) const;
     uint16_t host_flags() const
     {
         return hirq;

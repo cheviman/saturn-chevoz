@@ -36,6 +36,8 @@ namespace
 	constexpr uint32_t HIRQ_MASK = 0x2589000C;
 	constexpr uint32_t CR[4] = { 0x25890018, 0x2589001C, 0x25890020, 0x25890024 };
 	constexpr uint32_t DATA_PORT = 0x25818000;
+	// The same as peekByte takes them, past the cache-through bits.
+	constexpr uint32_t PEEK_HIRQ = 0x05890008, PEEK_CR1 = 0x05890018, PEEK_DATA_PORT = 0x05818000;
 	// SCU IST (SCU User's Manual, 25FE00A4H) and its bit 16, external interrupt 0, the CD block's (_cdUpdateIrq).
 	constexpr uint32_t SCU_IST = 0x25FE00A4;
 	constexpr uint32_t IST_CD = 1u << saturn::SystemBus::SCU_IST_EXTERNAL_FIRST;
@@ -95,6 +97,24 @@ namespace
 		saturn::CdReader reader;
 		std::unique_ptr<saturn::SystemBus> bus;
 	};
+
+	// The debugger's reads (#231): the CD block's registers and its data port, as peekByte takes them (A-bus
+	// addresses). False when a byte is refused.
+	bool peekWord(saturn::SystemBus& bus, uint32_t at, uint16_t& word)
+	{
+		uint8_t high = 0, low = 0;
+		const char* why = nullptr;
+		if(!bus.peekByte(at, high, why) || !bus.peekByte(at + 1, low, why)) return false;
+		word = static_cast<uint16_t>(high << 8 | low);
+		return true;
+	}
+
+	std::vector<uint8_t> stateOf(saturn::SystemBus& bus)
+	{
+		saturn::StateIo s;
+		bus.serialize(s);
+		return s.data;
+	}
 
 	bool makeBench(Bench& b, const std::vector<uint8_t>& firmware, const std::vector<uint8_t>& image)
 	{
@@ -304,9 +324,43 @@ int main(int argc, char** argv)
 		// The transfer toward the host enabled (bit 2 of the chip's transfer control): DREQ1, its unit 5 states on.
 		cdblock_bus_write(board, 0x0a000002, 2, 0x0004);
 		check(cdblock_host_fifo(board, nullptr) == 0 && cdblock_host_fifo_due(board) != 0, "the transfer asked: the FIFO empty, a unit on its way");
+		uint16_t peeked = 0;
+		check(!peekWord(bus, PEEK_DATA_PORT, peeked), "a peek of a word DREQ1's unit has not read yet is refused");
+		bus.cdBoardRun(bus.clockHz() / SEGMENTS_A_SECOND);
+		check(peekWord(bus, PEEK_DATA_PORT, peeked) && peeked == 0x1234, "the unit ended: the data port's next word, 1234");
+		check(peekWord(bus, PEEK_DATA_PORT + 2, peeked) && peeked == 0x5678, "and the word after it, 5678");
+		check(peekWord(bus, PEEK_DATA_PORT, peeked) && peeked == 0x1234, "which left 1234 in the FIFO");
 		const uint16_t first = bus.readWord(DATA_PORT);
 		const uint16_t second = bus.readWord(DATA_PORT);
 		check(first == 0x1234 && second == 0x5678, "each read waits for its word: 1234 5678 (" + std::to_string(first) + " " + std::to_string(second) + ")");
+	}
+
+	// 6. A debugger reading at every segment changes nothing (#231): two boards given the same commands, one peeked at
+	// CR1-CR4, HIRQ and the data port after every segment, end with the same state, byte for byte. The control: a read
+	// of CR4 as the program makes it marks the response read, and the state differs.
+	{
+		Bench seen, unseen;
+		if(!makeBench(seen, firmware, image) || !makeBench(unseen, firmware, image)) { check(false, "the benches for the peek"); return 1; }
+		run(*seen.bus, ANSWER_WAIT);
+		run(*unseen.bus, ANSWER_WAIT);
+		command(*seen.bus, echo);
+		command(*unseen.bus, echo);
+		const int64_t segment = seen.bus->clockHz() / SEGMENTS_A_SECOND;
+		bool given = true;
+		uint16_t cr4 = 0;
+		for(int i = 0; i < 4; i++)
+		{
+			seen.bus->cdBoardRun(segment);
+			unseen.bus->cdBoardRun(segment);
+			uint16_t w = 0;
+			for(uint32_t at = 0; at < 4; at++) given = peekWord(*seen.bus, PEEK_CR1 + 4 * at, at == 3 ? cr4 : w) && given;
+			given = peekWord(*seen.bus, PEEK_HIRQ, w) && peekWord(*seen.bus, PEEK_DATA_PORT, w) && given;
+		}
+		check(given, "CR1-CR4, HIRQ and the data port are given with the board on");
+		check(stateOf(*seen.bus) == stateOf(*unseen.bus), "the peeked board's state is the unpeeked one's, byte for byte");
+		check(cr4 == static_cast<uint16_t>(~echo[3]), "the peeked CR4 is the firmware's answer");
+		check(unseen.bus->readWord(CR[3]) == cr4, "as the program reads it");
+		check(stateOf(*seen.bus) != stateOf(*unseen.bus), "a program's read of CR4 changes the state (control)");
 	}
 
 	std::printf(failures ? "FAIL %d\n" : "PASS\n", failures);

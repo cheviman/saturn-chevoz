@@ -52,6 +52,10 @@ public:
 	void writeRegister(uint32_t reg, uint16_t value, bool strobe);
 	// What a byte write merges with: the register as the host last wrote it (HIRQ: the flags).
 	uint16_t heldRegister(uint32_t reg) const;
+	// A register as a read would give it, with no effect (#231): CR4 stays unread and the data port keeps its word.
+	// `ahead` is the data port's word past the next one. False when that word has not been read off the board's memory
+	// yet, a read of it would wait for it.
+	bool peekRegister(uint32_t reg, size_t ahead, uint16_t& out) const;
 	// The host's interrupt flags and their mask: the CD block's interrupt is SCU external 0 while (flags & mask).
 	uint16_t hirq() const;
 	uint16_t hirqMask() const { return this->mask; }

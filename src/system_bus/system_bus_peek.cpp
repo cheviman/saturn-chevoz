@@ -59,15 +59,18 @@ namespace saturn
 			if(!dataPort && !SystemBus::_cdDecodes(a)) { out = 0; return true; }
 			const uint32_t reg = dataPort ? CD_REG_DTR : SystemBus::_cdRegister(a);
 			uint32_t word = 0;
-			if(this->cdBoard && !this->smpcCdHeld && reg == CD_REG_DTR)
+			if(this->cdBoard && !this->smpcCdHeld)
 			{
-				why = "the CD block board's data port (#179): its library has no read that takes no word from the FIFO";
-				return false;
-			}
-			if(this->cdBoard && !this->smpcCdHeld && reg == CD_REG_CR4)
-			{
-				why = "CR4 of the CD block board (#179): reading it marks the response read, and its library has no other read of it";
-				return false;
+				// The board's interface chip, with no effect on it (#231). The data port's word at +2 is the one after the
+				// next, as a long read takes them.
+				uint16_t v = 0;
+				if(!this->cdBoard->peekRegister(reg, (reg == CD_REG_DTR && (a & 2)) ? 1 : 0, v))
+				{
+					why = "the CD block board's data port (#179): the word DREQ1's unit brings has not been read yet";
+					return false;
+				}
+				out = byteOf(v, a, 2);
+				return true;
 			}
 			if(reg == CD_REG_DTR)
 			{

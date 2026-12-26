@@ -397,6 +397,19 @@ int cdblock_host_response_word(cdblock_board *b, unsigned word, uint16_t *value)
     });
 }
 
+int cdblock_host_peek_response_word(const cdblock_board *b, unsigned word, uint16_t *value)
+{
+    if (word > 3)
+        return -1;
+    *value = b->board->interface_chip().peek_response_word(word);
+    return 0;
+}
+
+int cdblock_host_peek_fifo(const cdblock_board *b, size_t ahead, uint16_t *value)
+{
+    return b->board->interface_chip().peek_fifo(ahead, *value) ? 1 : 0;
+}
+
 uint16_t cdblock_host_flags(cdblock_board *b)
 {
     return b->board->interface_chip().host_flags();

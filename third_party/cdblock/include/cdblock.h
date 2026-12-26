@@ -258,6 +258,11 @@ CDBLOCK_EXPORT void cdblock_clear_watches(cdblock_board *board);
  * - cdblock_host_response reads all four response words, and cdblock_host_response_word one of
  *   them, 0 to 3 for CR1..CR4. Reading CR4 marks the response read (bit 1 of 0x0a000004), which
  *   raises IRQ6 while enabled. The other words leave it unread.
+ * - cdblock_host_peek_response_word and cdblock_host_peek_fifo read for a debugger, without an
+ *   effect: the response is not marked read and no word leaves the FIFO. peek_fifo gives the word
+ *   `ahead` words past the next one, a unit's word still on the bus counted, and 0 for a word no
+ *   read would get with nothing on its way. It returns 1, or 0 when DREQ1's unit that brings the
+ *   word has not read it yet, so there is no word to give.
  * - cdblock_host_flags reads the host interrupt flags, and cdblock_host_clear_flags clears all but
  *   those in keep.
  * - cdblock_host_transfer is the host's side of a transfer on DMA channel 1, and returns the words
@@ -279,6 +284,8 @@ CDBLOCK_EXPORT void cdblock_clear_watches(cdblock_board *board);
 CDBLOCK_EXPORT int cdblock_host_command(cdblock_board *board, const uint16_t cr[4]);
 CDBLOCK_EXPORT int cdblock_host_response(cdblock_board *board, uint16_t cr[4]);
 CDBLOCK_EXPORT int cdblock_host_response_word(cdblock_board *board, unsigned word, uint16_t *value);
+CDBLOCK_EXPORT int cdblock_host_peek_response_word(const cdblock_board *board, unsigned word, uint16_t *value);
+CDBLOCK_EXPORT int cdblock_host_peek_fifo(const cdblock_board *board, size_t ahead, uint16_t *value);
 CDBLOCK_EXPORT uint16_t cdblock_host_flags(cdblock_board *board);
 CDBLOCK_EXPORT int cdblock_host_clear_flags(cdblock_board *board, uint16_t keep);
 CDBLOCK_EXPORT int cdblock_host_port_push(cdblock_board *board, const uint16_t *words, size_t count);

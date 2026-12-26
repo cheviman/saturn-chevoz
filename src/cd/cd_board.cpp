@@ -132,6 +132,23 @@ uint16_t CdBoard::readRegister(uint32_t reg)
 	return this->other[reg >> REG_INDEX_SHIFT];
 }
 
+bool CdBoard::peekRegister(uint32_t reg, size_t ahead, uint16_t& out) const
+{
+	if (reg == REG_DATA)
+	{
+		return cdblock_host_peek_fifo(this->b, ahead, &out) == 1;
+	}
+	if (reg >= REG_CR1 && reg <= REG_CR4 && (reg - REG_CR1) % REG_CR_STRIDE == 0)
+	{
+		out = 0;
+		cdblock_host_peek_response_word(this->b, (reg - REG_CR1) / REG_CR_STRIDE, &out);
+		return true;
+	}
+	// The rest read with no effect.
+	out = reg == REG_HIRQ ? hirq() : reg == REG_HIRQ_MASK ? this->mask : this->other[reg >> REG_INDEX_SHIFT];
+	return true;
+}
+
 void CdBoard::writeRegister(uint32_t reg, uint16_t value, bool strobe)
 {
 	if (reg == REG_DATA)
