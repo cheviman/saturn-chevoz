@@ -4818,6 +4818,10 @@ uint32_t SystemBus::scspRead(uint32_t off, int size)
 	// Every entry the read touches: a long at an entry's second word reaches the next one.
 	for(uint32_t o = off & ~3u; o < off + size; o += 4)
 		if(o >= 0xC00 && o < 0xEC0) this->_scspRefreshDsp(o);
+	//? EXTS, 0EE0H and 0EE2H (the CD's left and right sample), reads 0: nothing brings the engine's dspExts here.
+	//? ST-077-R2 5.2 (p. 107) says the CPUs can't access it, and Figure 4.7 (p. 33) has no bit there; yet Sega's sound
+	//? driver reads both for the CD's total volume (cheviman/saturn-fullset#1004), and what a console gives it hasn't
+	//? been measured (#340).
 	// Write-only bits read 0 (#114): the register keeps what was written, for the chip's own use, and only the read
 	// drops it (_scspReadMask).
 	const uint32_t v = this->_readRegBE(this->scspRam.data(), off, size);
