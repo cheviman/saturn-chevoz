@@ -933,6 +933,7 @@ public:
     // The CD block's register an access at `a` reaches, by A5-A2 (#82), and one 16-bit bus cycle to it.
     static uint32_t _cdRegister(uint32_t a);
     uint16_t _cdReadReg(uint32_t reg);
+    uint32_t _cdBoardWait(uint32_t area, uint32_t size, bool write, int64_t when);
     void _cdWriteReg(uint32_t reg, uint16_t value, bool strobe);
     void formatBackup();
     // Leaves the internal backup memory as nothing has formatted it yet (chevoz_headless --unformatted, #32).

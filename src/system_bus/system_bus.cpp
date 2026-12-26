@@ -722,6 +722,9 @@ namespace
 	// The A-bus's CS2 space (Figure 1.3, p. 4), where DxWA 000B or 010B is effective (p. 43)
 	constexpr uint32_t SCU_CS2_FIRST = 0x05800000;
 	constexpr uint32_t SCU_CS2_END = 0x05900000;
+	// In it, the CD block's registers and its data port's other address (_mmioReadDevice).
+	constexpr uint32_t CD_REGS_AT = 0x05890000, CD_REGS_END = 0x058A0000;
+	constexpr uint32_t CD_DTR_AT = 0x05818000, CD_DTR_END = 0x05818004;
 	// The C-bus's unit, a long word (Figure 2.1, p. 16)
 	constexpr uint32_t SCU_LONG = 4;
 	// DxWA 001B's 2 bytes (Table 3.3, p. 43): into work RAM-H the console writes each long word at its address rounded
@@ -998,6 +1001,7 @@ bool saturn::SystemBus::useCdBoard(const std::vector<uint8_t>& firmware, std::st
 {
 	this->cdBoard = CdBoard::create(firmware, error);
 	if(!this->cdBoard) return false;
+	this->_buildWaits();   // the block's pages are the board's to hold (slotWait)
 	this->cdBoard->audioOut = [this](const uint8_t* sector) { if(this->scspEngine) this->scspEngine->receiveCdda(sector); };
 	if(this->cdReader) this->cdBoard->mount(this->cdReader);
 	return true;
@@ -6097,6 +6101,10 @@ void SystemBus::_buildWaits()
 	if(this->cart && this->cart->type == Cartridge::RAM_4M) charge(CART_RAM_4M_WAITS);
 	for(uint32_t p = (VDP2_VRAM_SINCE >> 16); p <= ((VDP2_VRAM_UNTIL - 1) >> 16); p++)
 		this->waitTable[p].slots = true;
+	// The board's (#313): each access catches it up, and one the data port can't serve waits for it.
+	if(this->cdBoard)
+		for(uint32_t p = (SCU_CS2_FIRST >> 16); p <= ((SCU_CS2_END - 1) >> 16); p++)
+			this->waitTable[p].slots = true;
 	this->Bus::waits = this->waitTable.data();
 }
 
@@ -6175,6 +6183,26 @@ uint32_t SystemBus::_vdp2VramOpen(uint32_t bank, int64_t when)
 	return static_cast<uint32_t>(activeEnd - within);
 }
 
+// Bus::slotWait for the CD block's board (#313): the board runs to the access's own cycle, and a data port access the
+// FIFO can't serve holds the SH-2 until DREQ1's unit brings the word, or makes room for it, as AWAIT holds the A-bus
+// (#308). The board's HIRQ writes on the way raise the interrupt then.
+//? Only an SH-2's accesses come here. The SCU's DMA reads and writes the port with the board where the last segment or
+//? access left it, and waits no time: where each of its words falls in the board's time isn't modelled.
+uint32_t SystemBus::_cdBoardWait(uint32_t area, uint32_t size, bool write, int64_t when)
+{
+	if(!this->cdBoard || this->smpcCdHeld) return 0;
+	const bool registers = area >= CD_REGS_AT && area < CD_REGS_END && SystemBus::_cdDecodes(area);
+	const bool dataPort = (area >= CD_DTR_AT && area < CD_DTR_END) || (registers && SystemBus::_cdRegister(area) == CD_REG_DTR);
+	if(!dataPort && !registers) return 0;
+	// The access's cycle into the segment running: the board stands at the segment's start, or past it.
+	const int64_t start = (this->plan ? this->plan->cycle : 0) * 100;
+	const uint64_t offset = static_cast<uint64_t>(std::max<int64_t>(0, when - start)) / 100;
+	const int64_t served = this->cdBoard->access(offset, this->clockHz(), dataPort, write, size == 4 ? 2 : 1);
+	if(this->cdBoard->takeFlagWrites()) this->_cdUpdateIrq();
+	if(served < 0) return 0;
+	return static_cast<uint32_t>(std::max<int64_t>(0, served * 100 - (when - start)));
+}
+
 // Bus::slotWait for VDP2 VRAM: what the VDP2 holds the access for past its display-off figure. A read comes after the
 // writes still in the buffer and then waits for the bank (_vdp2VramOpen); a write goes into the buffer, holding the
 // CPU only while the buffer is full, and each of its words reaches VRAM when the bank lets it, one hold after the
@@ -6182,6 +6210,8 @@ uint32_t SystemBus::_vdp2VramOpen(uint32_t bank, int64_t when)
 //? Not modelled: the SCU's DMA and the VDP1 meeting these accesses; a byte write as a word's.
 uint32_t SystemBus::slotWait(uint32_t addr, uint32_t size, bool write, int64_t when)
 {
+	const uint32_t area = addr & 0x07FFFFFF;
+	if(area >= SCU_CS2_FIRST && area < SCU_CS2_END) return this->_cdBoardWait(area, size, write, when);
 	if(!this->plan || !this->vdp2 || this->vdp2Regs.empty()) return 0;
 	const uint32_t ramctl = this->_readRegBE(this->vdp2Regs.data(), VDP2_CPU_REG_RAMCTL, 2);
 	uint32_t bank = (addr & VDP2_VRAM_OFFSET_MASK) >> VDP2_VRAM_BANK_SHIFT;

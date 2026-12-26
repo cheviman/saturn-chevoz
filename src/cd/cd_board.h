@@ -61,8 +61,13 @@ public:
 	uint16_t hirqMask() const { return this->mask; }
 
 	// --- Time: the board's share of `cycles` of a clock of `hz`, run now. False once the board has failed (its
-	// error in failure()). ---
+	// error in failure()). Cycles a host access already ran the board over (access) are not run again. ---
 	bool advance(uint64_t cycles, uint64_t hz);
+	// A host access at `offset` cycles of `hz` into the segment running (#313): the board runs to that cycle first,
+	// and a data port access of `words` words the FIFO can't serve (`write`: full, else empty) runs it on to the
+	// units that serve it. The cycle of the segment at which it is served when the access waited for it, so the
+	// host is held until then; -1 when it did not wait.
+	int64_t access(uint64_t offset, uint64_t hz, bool dataPort, bool write, size_t words);
 	// True when the SH-1 wrote HIRQ since the last call: system_bus.cpp raises the interrupt then, as _cdIrq does.
 	bool takeFlagWrites();
 	const std::string& failure() const { return this->failed; }
@@ -101,6 +106,8 @@ private:
 	// conversion from the native's cycles.
 	uint64_t due = 0;
 	uint64_t remainder = 0;
+	// The cycles of the native's clock past the segment's start the board already ran for a host access (#313).
+	uint64_t ahead = 0;
 	bool holding = false;
 	std::string failed;
 
@@ -108,9 +115,12 @@ private:
 	void setDisc();
 	// The board run to `cycle` of its clock. False once it has failed.
 	bool runTo(uint64_t cycle);
+	// `cycles` of a clock of `hz` run now.
+	bool run(uint64_t cycles, uint64_t hz);
 	// A data port access held as AWAIT holds the A-bus: the board runs while DREQ1's units are on their way and the
-	// FIFO can't serve the access, empty for a read (write false), full for a write.
-	void awaitFifo(bool write);
+	// FIFO can't serve the access of `words` words, empty for a read (write false), full for a write. True when the
+	// board ran for it.
+	bool awaitFifo(bool write, size_t words);
 	static int sectorProvider(void* user, uint32_t frameAddress, uint8_t* raw);
 	static int audioSink(void* user, uint32_t frameAddress, const uint8_t* raw, int speed);
 };

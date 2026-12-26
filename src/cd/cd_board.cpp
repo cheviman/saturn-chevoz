@@ -109,7 +109,7 @@ uint16_t CdBoard::readRegister(uint32_t reg)
 		// An empty FIFO with a word on its way holds the read on AWAIT until the word is in (srg320's captures show
 		// AWAIT low inside a data port read). With nothing on its way the read gives 0 and takes nothing.
 		uint16_t word = 0;
-		awaitFifo(false);
+		awaitFifo(false, 1);
 		cdblock_host_transfer(this->b, 1, nullptr, &word);
 		return word;
 	}
@@ -155,7 +155,7 @@ void CdBoard::writeRegister(uint32_t reg, uint16_t value, bool strobe)
 	{
 		// A full FIFO that DREQ1's units are emptying holds the write on AWAIT as well; one that nothing empties
 		// drops the word.
-		awaitFifo(true);
+		awaitFifo(true, 1);
 		cdblock_host_transfer(this->b, 1, &value, nullptr);
 		return;
 	}
@@ -217,14 +217,20 @@ bool CdBoard::advance(uint64_t cycles, uint64_t hz)
 		return true;
 	}
 
+	const uint64_t give = cycles > this->ahead ? cycles - this->ahead : 0;
+	this->ahead = this->ahead > cycles ? this->ahead - cycles : 0;
+	return run(give, hz);
+}
+
+bool CdBoard::run(uint64_t cycles, uint64_t hz)
+{
 	this->remainder += cycles * CD_BOARD_SH1_HZ;
 	const uint64_t share = this->remainder / hz;
 	this->remainder %= hz;
 	this->due += share;
 
-	// The board runs its share of each scheduler segment at once, so a host access sees it as of the segment's end
-	// before (//?: a host access does not catch the board up to its own cycle); a run ends at an instruction's end,
-	// so `due` keeps the overshoot for the next segment.
+	// The board runs its share of each scheduler segment at once, or up to a host access's cycle (access); a run ends
+	// at an instruction's end, so `due` keeps the overshoot for the next one.
 	return runTo(this->due);
 }
 
@@ -252,28 +258,59 @@ bool CdBoard::runTo(uint64_t cycle)
 
 // The board runs, its SH-1 with it, to each change of the FIFO DREQ1's units make (cdblock_host_fifo_due) until the
 // access can be served or nothing more is on its way. The cycles run past `due` are the board's ahead of the next
-// segment, which runs that much less.
-//? The SH-2 is not held for them: the host's access does not know the board's cycle it falls at (advance's //?),
-//? so the wait AWAIT holds the A-bus for is not charged to the host (#313).
-void CdBoard::awaitFifo(bool write)
+// run, which runs that much less.
+bool CdBoard::awaitFifo(bool write, size_t words)
 {
+	bool ran = false;
 	if (!this->failed.empty() || this->holding)
 	{
-		return;
+		return ran;
 	}
 	for (;;)
 	{
 		const size_t held = cdblock_host_fifo(this->b, nullptr);
-		if (write ? held < CDBLOCK_FIFO_WORDS : held > 0)
+		if (write ? held + words <= CDBLOCK_FIFO_WORDS : held >= words)
 		{
-			return;
+			return ran;
 		}
 		const uint64_t at = cdblock_host_fifo_due(this->b);
 		if (at == 0 || !runTo(at))
 		{
-			return;
+			return ran;
 		}
+		ran = true;
 	}
+}
+
+//? A CPU that reaches the board at a cycle it has already run past (the slave, whose part of a segment comes after the
+//? master's) sees it as it stands there: the board does not run back.
+int64_t CdBoard::access(uint64_t offset, uint64_t hz, bool dataPort, bool write, size_t words)
+{
+	if (!this->failed.empty() || this->holding || hz == 0)
+	{
+		return -1;
+	}
+	if (offset > this->ahead)
+	{
+		if (!run(offset - this->ahead, hz))
+		{
+			return -1;
+		}
+		this->ahead = offset;
+	}
+	if (!dataPort || !awaitFifo(write, words))
+	{
+		return -1;
+	}
+	// The board stands at the unit that served the access: the native's clock is taken up to it.
+	const uint64_t now = cdblock_clock_cycles(this->b);
+	if (now > this->due)
+	{
+		const uint64_t more = ((now - this->due) * hz + CD_BOARD_SH1_HZ - 1) / CD_BOARD_SH1_HZ;
+		run(more, hz);
+		this->ahead += more;
+	}
+	return static_cast<int64_t>(this->ahead);
 }
 
 bool CdBoard::takeFlagWrites()
@@ -301,6 +338,7 @@ void CdBoard::release()
 	}
 	this->due = cdblock_clock_cycles(this->b);
 	this->remainder = 0;
+	this->ahead = 0;
 }
 
 void CdBoard::reset()
@@ -312,6 +350,7 @@ void CdBoard::reset()
 	}
 	this->due = cdblock_clock_cycles(this->b);
 	this->remainder = 0;
+	this->ahead = 0;
 }
 
 void CdBoard::setDisc()
@@ -408,6 +447,7 @@ void CdBoard::serialize(StateIo& s)
 	s.io(this->other);
 	s.io(this->due);
 	s.io(this->remainder);
+	s.io(this->ahead);
 	s.io(this->holding);
 	s.io(this->failed);
 

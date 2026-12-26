@@ -15,6 +15,7 @@
  *    Author:       Sebastian Toyos
  */
 #include "system_bus/system_bus.h"
+#include "sh2/sh2.h"
 #include "cd/cd.h"
 #include "cd/cd_board.h"
 #include "machine/state_io.h"
@@ -114,6 +115,26 @@ namespace
 		saturn::StateIo s;
 		bus.serialize(s);
 		return s.data;
+	}
+
+	// Channel 1 armed with two words of the board's buffer past the sector's, 1234 5678: SAR1, TCR1 2, CHCR1 (from
+	// memory to the FIFO with DACK, source incremented, burst, words, IE, DE: SH7032/SH7034 manual, section 9.2.4) and
+	// DMAOR's DME. Nothing moves until the transfer toward the host is enabled.
+	void setChannel1(cdblock_board* board)
+	{
+		const uint8_t bytes[4] = { 0x12, 0x34, 0x56, 0x78 };
+		cdblock_poke(board, 0x09010000, bytes, sizeof bytes);
+		cdblock_bus_write(board, 0x05ffff50, 4, 0x09010000);
+		cdblock_bus_write(board, 0x05ffff5a, 2, 2);
+		cdblock_bus_write(board, 0x05ffff5e, 2, 0x125d);
+		cdblock_bus_write(board, 0x05ffff48, 2, 0x0001);
+	}
+
+	// The same with the transfer enabled (bit 2 of the chip's transfer control): DREQ1, its unit 5 states on.
+	void armChannel1(cdblock_board* board)
+	{
+		setChannel1(board);
+		cdblock_bus_write(board, 0x0a000002, 2, 0x0004);
 	}
 
 	bool makeBench(Bench& b, const std::vector<uint8_t>& firmware, const std::vector<uint8_t>& image)
@@ -312,14 +333,7 @@ int main(int argc, char** argv)
 		saturn::SystemBus& bus = *b.bus;
 		run(bus, ANSWER_WAIT);
 		cdblock_board* board = bus.cdBoard->board();
-		const uint8_t bytes[4] = { 0x12, 0x34, 0x56, 0x78 };
-		cdblock_poke(board, 0x09010000, bytes, sizeof bytes);
-		// SAR1, TCR1 2, CHCR1: from memory to the FIFO with DACK, source incremented, burst, words, IE, DE (SH7032/SH7034
-		// manual, section 9.2.4), and DMAOR's DME.
-		cdblock_bus_write(board, 0x05ffff50, 4, 0x09010000);
-		cdblock_bus_write(board, 0x05ffff5a, 2, 2);
-		cdblock_bus_write(board, 0x05ffff5e, 2, 0x125d);
-		cdblock_bus_write(board, 0x05ffff48, 2, 0x0001);
+		setChannel1(board);
 		check(bus.readWord(DATA_PORT) == 0 && cdblock_host_fifo_due(board) == 0, "nothing on its way: an empty FIFO's read gives 0 (control)");
 		// The transfer toward the host enabled (bit 2 of the chip's transfer control): DREQ1, its unit 5 states on.
 		cdblock_bus_write(board, 0x0a000002, 2, 0x0004);
@@ -361,6 +375,56 @@ int main(int argc, char** argv)
 		check(cr4 == static_cast<uint16_t>(~echo[3]), "the peeked CR4 is the firmware's answer");
 		check(unseen.bus->readWord(CR[3]) == cr4, "as the program reads it");
 		check(stateOf(*seen.bus) != stateOf(*unseen.bus), "a program's read of CR4 changes the state (control)");
+	}
+
+	// 7. A host access catches the board up to its own cycle (#313): HIRQ read ANSWER_WAIT into a segment shows the
+	// answer the firmware gave meanwhile, and the segment's end runs only what is left: the board ends as one that
+	// ran the whole segment at once. The control: before the access, no answer.
+	{
+		Bench early, whole;
+		if(!makeBench(early, firmware, image) || !makeBench(whole, firmware, image)) { check(false, "the benches for the catch up"); return 1; }
+		run(*early.bus, ANSWER_WAIT);
+		run(*whole.bus, ANSWER_WAIT);
+		command(*early.bus, echo);
+		command(*whole.bus, echo);
+		const int64_t segment = static_cast<int64_t>(early.bus->clockHz() * ANSWER_WAIT) * 2;
+		check((early.bus->readWord(HIRQ) & HIRQ_ANSWER) == 0, "before the access: no answer (control)");
+		check(early.bus->slotWait(HIRQ, 2, false, segment / 2 * 100) == 0, "a register read is not held");
+		check((early.bus->readWord(HIRQ) & HIRQ_ANSWER) != 0, "the access ran the board to its cycle: the answer is there");
+		early.bus->cdBoardRun(segment);
+		whole.bus->cdBoardRun(segment);
+		check(stateOf(*early.bus) == stateOf(*whole.bus), "the segment's end then runs what is left: the same state as one run");
+	}
+
+	// 8. A read of the empty FIFO costs the SH-2 the board's cycles to the word (#313): MOV.W @R1,R0 (6011H) run from
+	// high work RAM with DREQ1's unit to come, against the same with the word already in. The unit takes the bus 5
+	// states after its request (#236), 6.7 cycles of the SH-2's 26.8741 MHz at the board's 20 MHz: at least 7 more.
+	{
+		int64_t cost[2] = { 0, 0 };
+		uint16_t got[2] = { 0, 0 };
+		for(int waits = 0; waits < 2; waits++)
+		{
+			Bench b;
+			if(!makeBench(b, firmware, image)) { check(false, "the bench for the hold"); return 1; }
+			saturn::SystemBus& bus = *b.bus;
+			run(bus, ANSWER_WAIT);
+			armChannel1(bus.cdBoard->board());
+			// The word already in: the board runs past the unit before the SH-2 reads.
+			if(!waits) bus.cdBoardRun(bus.clockHz() / SEGMENTS_A_SECOND);
+			saturn::Sh2 master(bus, "master");
+			bus.cpuMaster = &master;
+			constexpr uint32_t CODE = 0x06001000;
+			bus.writeWord(CODE, 0x6011);
+			master.pc = CODE;
+			master.r[1] = static_cast<int32_t>(DATA_PORT | 0x20000000);
+			master.busSegmentBegin(nullptr, 0);
+			const int64_t before = master.cycles;
+			master.step();
+			cost[waits] = master.cycles - before;
+			got[waits] = static_cast<uint16_t>(master.r[0]);
+		}
+		check(got[0] == 0x1234 && got[1] == 0x1234, "both read the word, 1234");
+		check(cost[1] - cost[0] >= 7, "the read of the empty FIFO costs the SH-2 " + std::to_string(cost[1] - cost[0]) + " more cycles, 7 or more");
 	}
 
 	std::printf(failures ? "FAIL %d\n" : "PASS\n", failures);
