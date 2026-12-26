@@ -15,8 +15,10 @@
  */
 
 #include "app/core_thread.h"
+#include "app/mcp_window.h"
 #include "app/log_file.h"
 #include "app/state_slots.h"
+#include "debug/debugger.h"
 #include "machine/machine.h"
 #include "test_discs.h"
 
@@ -281,6 +283,71 @@ int main(int argc, char** argv)
 		expect(errors == "chevoz: a test's error|", "std::cerr's line is an error of the emulator's (" + errors + ")");
 	}
 
+	// The debugging core on the window's machine (#92, piece 2): a panel's or the MCP's closures on the core thread,
+	// debug::Session's breakpoints, steps and runs through the window's own frames. The boot ROM loops at CODE_AT.
+	{
+		constexpr int K = 4;
+		const auto ask = [&](const std::function<void(saturn::debug::Session&)>& what) -> std::string
+		{
+			try { core.call(what).get(); }
+			catch(const std::exception& e) { return e.what(); }
+			return "";
+		};
+		const auto stateNow = [&](const std::string& path) -> std::vector<uint8_t>
+		{
+			core.saveState(path, 2);
+			std::vector<uint8_t> state;
+			std::string readError;
+			if(!(waitFor([&] { return core.takeStateResult(ok, message); }) && ok) || !readStateSlotState(path, state, readError)) return {};
+			return state;
+		};
+		const auto load = [&]
+		{
+			core.loadState(slot);
+			return waitFor([&] { return core.takeStateResult(ok, message); }) && ok;
+		};
+		// The control: K frames from the slot with no debugger.
+		expect(load(), "the state is loaded: " + message);
+		const int64_t from = core.frameCount();
+		for(int i = 0; i < K; i++)
+		{
+			const int64_t before = core.frameCount();
+			core.stepFrame();
+			expect(waitFor([&core, before] { return core.frameCount() == before + 1; }), "a frame runs");
+		}
+		const std::vector<uint8_t> plain = stateNow((folder / "plain2.state").string());
+
+		expect(load(), "the state is loaded again: " + message);
+		int point = 0;
+		std::string said = ask([&](saturn::debug::Session& s) { point = s.addBreakpoint(saturn::debug::Processor::Master, CODE_AT); });
+		expect(said.empty() && point > 0, "a breakpoint is set on the window's machine: " + said);
+		core.setPaused(false);
+		expect(waitFor([&core] { return core.heldInFrame(); }) && core.paused() && core.frameCount() == from,
+			"running, it stops at the breakpoint inside the next frame, the window paused");
+		uint32_t pc = 0;
+		bool held = false;
+		said = ask([&](saturn::debug::Session& s) { pc = saturn::debug::readRegisters(saturn::debug::Cpu::Master).pc; held = s.inFrame() && s.paused(); });
+		expect(said.empty() && pc == CODE_AT && held, "the registers are read where it stopped (pc " + std::to_string(pc) + ") " + said);
+		core.saveState((folder / "held.state").string(), 2);
+		expect(waitFor([&] { return core.takeStateResult(ok, message); }) && !ok && message.find("inside a frame") != std::string::npos,
+			"a state isn't saved inside a frame: " + message);
+		said = ask([&](saturn::debug::Session& s) { s.removeBreakpoint(point); s.step(saturn::debug::Processor::Master); });
+		expect(said.empty() && core.heldInFrame(), "one instruction is stepped: " + said);
+		said = ask([&](saturn::debug::Session& s) { s.stepLine(); });
+		expect(said.empty() && core.heldInFrame() && core.frameCount() == from, "one line is stepped: " + said);
+		said = ask([&](saturn::debug::Session& s) { s.run(K); });
+		expect(said.empty() && !core.heldInFrame() && core.paused() && waitFor([&] { return core.frameCount() == from + K; }),
+			"run " + std::to_string(K) + " ends the held frame and the rest, the window's own count: " + std::to_string(core.frameCount() - from) + " " + said);
+		const std::vector<uint8_t> debugged = stateNow((folder / "debugged.state").string());
+		expect(!plain.empty() && plain == debugged, "and the machine is the one of the run no debugger touched");
+		said = ask([](saturn::debug::Session& s) { saturn::debug::LoadOptions o; s.load(o); });
+		expect(said.find("window's machine") != std::string::npos, "control: the Session doesn't build the window's machine anew: " + said);
+		// Held at a breakpoint as the game closes: the frame runs to its end and the next game starts.
+		ask([&](saturn::debug::Session& s) { s.addBreakpoint(saturn::debug::Processor::Master, CODE_AT); });
+		core.setPaused(false);
+		expect(waitFor([&core] { return core.heldInFrame(); }), "held again");
+	}
+
 	// A save asked for as the game closes: the thread has ended, so nobody makes it; the next game must not either.
 	core.stop();
 	const std::string late = (folder / "late.state").string();
@@ -291,6 +358,73 @@ int main(int argc, char** argv)
 	expect(secondFrame >= STEPS, "the second disc's frames are handed over after the first's (" + std::to_string(secondFrame) + ")");
 	expect(!core.stateBusy() && !core.takeStateResult(ok, message) && !fs::exists(late), "the first game's save isn't made by the second");
 	core.stop();
+
+	// The MCP against the playing window (#92): the server's tools on the CoreThread's machine, polled as the
+	// interface's loop polls it, load started the way the window starts a disc.
+	{
+		std::vector<std::string> answers;
+		std::string asked;
+		McpWindow mcp([&](const std::string& line) { answers.push_back(line); }, [&](const std::string& disc) { asked = disc; });
+		int id = 0;
+		const auto tool = [&](const std::string& name, const std::string& args = "{}") -> std::string
+		{
+			const size_t before = answers.size();
+			mcp.push("{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(++id) + ",\"method\":\"tools/call\",\"params\":{\"name\":\"" + name + "\",\"arguments\":" + args + "}}");
+			waitFor([&]
+			{
+				mcp.poll(core);
+				if(!asked.empty())
+				{
+					core.stop();
+					core.start(bios, asked, 0, true, error);
+					asked.clear();
+				}
+				return answers.size() > before;
+			});
+			return answers.size() > before ? answers.back() : std::string();
+		};
+		const auto has = [](const std::string& answer, const std::string& part) { return answer.find(part) != std::string::npos; };
+		const auto good = [&](const std::string& answer) { return !answer.empty() && !has(answer, "\"isError\":true") && !has(answer, "\"error\":{"); };
+
+		std::string a = tool("status");
+		expect(has(a, "loaded\\\":false"), "with no game, status says nothing is loaded: " + a);
+		std::string disc;
+		for(const char c : second) disc += c == '\\' ? std::string("/") : std::string(1, c);
+		a = tool("load", "{\"disc\":\"" + disc + "\"}");
+		expect(good(a) && has(a, "paused\\\":true") && core.paused() && core.frameCount() == 0, "load starts the disc in the window, paused before the first frame: " + a);
+		a = tool("step");
+		expect(good(a) && waitFor([&core] { return core.frameCount() == 1; }) && core.takeFrame(shown), "step runs one frame, and the window has it: " + a);
+		a = tool("add_breakpoint", "{\"cpu\":\"master\",\"address\":\"00000100\"}");
+		expect(good(a), "a breakpoint on the master: " + a);
+		a = tool("resume");
+		expect(good(a) && waitFor([&core] { return core.heldInFrame(); }) && core.paused(), "resumed, the window's run stops at it: " + a);
+		a = tool("registers", "{\"cpu\":\"master\"}");
+		expect(good(a) && has(a, "00000100"), "the registers there: " + a);
+		a = tool("write_memory", "{\"address\":\"06000000\",\"hex\":\"a5\"}");
+		expect(good(a), "a byte is written in work RAM: " + a);
+		a = tool("read_memory", "{\"address\":\"06000000\",\"length\":1}");
+		expect(good(a) && has(a, "a5"), "and read back: " + a);
+		a = tool("screenshot");
+		expect(has(a, "\"isError\":true") && has(a, "holds the frame"), "control: no screenshot inside a held frame, as the headless says: " + a);
+		a = tool("disassemble", "{\"address\":\"00000100\",\"count\":1}");
+		expect(good(a) && has(a, "bra 0x00000100"), "the code at the PC: " + a);
+		a = tool("trace");
+		expect(good(a) && has(a, "bra 0x00000100"), "the trace: " + a.substr(0, 160));
+		a = tool("log");
+		expect(good(a) && has(a, "lines"), "the log: " + a.substr(0, 120));
+		a = tool("remove_point", "{\"id\":1}");
+		a = tool("run", "{\"frames\":3}");
+		expect(good(a) && !core.heldInFrame() && waitFor([&core] { return core.frameCount() == 4; }), "run ends the frame and runs on: " + a);
+		a = tool("screenshot");
+		expect(good(a) && has(a, "png"), "a screenshot between two frames: " + a.substr(0, 200));
+		a = tool("load", "{\"disc\":\"" + disc + "\",\"bios\":\"x\"}");
+		expect(has(a, "disc alone"), "control: load takes no BIOS from the client: " + a);
+		a = tool("step_back");
+		expect(has(a, "\"isError\":true") && has(a, "window's machine"), "control: no step back on the window's machine: " + a);
+		core.stop();
+		a = tool("registers");
+		expect(!a.empty(), "with the game closed, the server still answers: " + a.substr(0, 160));
+	}
 
 	if(failures) std::cerr << failures << " failed" << std::endl;
 	else std::cout << "core thread: every check passed" << std::endl;

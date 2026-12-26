@@ -1,8 +1,8 @@
 # Name:         CMakeLists.txt
 # Description:  The native debugging emulator: the core as a library, its tests, and the CD block's SH-1 board (#178).
-# Version:      0.8.29
+# Version:      0.8.30
 # Created:      16-11-2026
-# Modified:     26-12-2026 (0.8.29: #93, chevoz_libretro; 0.8.28: #224, scu_dsp_time; 0.8.27: #208, cd_conformance and cd_conformance_sections), 22-12-2026 (0.8.26: #329, vdp1_vbe_time; 0.8.25: #284, cd_seek; 0.8.24: #137, test_app_setup; 0.8.23: #328, scsp/ring_watch.cpp and machine_dsp_ring_watch), 21-12-2026 (0.8.22: #262, ui_video.cpp in the window's development layer, and test_app_video; 0.8.21: #314, scu_dma_end_held; 0.8.20: #262, debug/video.cpp, debug_video and debug_video_samples; 0.8.19: #34, se_live.cpp and se_live_channel.cpp, and debug_se_live; 0.8.18: the headless's replay.cpp and test_replay, #261; 0.8.17: #299, cd_drive_disc; 0.8.16: #311, cd_read_file and CHEVOZ_ASAN; 0.8.15: #265, debug_write_back; 0.8.14: the headless's cpu_counts.cpp, #292 and #229; 0.8.13: test_sh2_counts, #229 and #292; 0.8.12: #241, scu_dsp_dma_program; 0.8.11: #240, scu_dsp_dma_zero_count; 0.8.10: #267, machine_slave_clock; 0.8.9: builds with no saturn-fullset beside it, its files copied in third_party/saturn-fullset
+# Modified:     26-12-2026 (0.8.30: #307, machine_dual_bus; 0.8.29: #93, chevoz_libretro; 0.8.28: #224, scu_dsp_time; 0.8.27: #208, cd_conformance and cd_conformance_sections), 22-12-2026 (0.8.26: #329, vdp1_vbe_time; 0.8.25: #284, cd_seek; 0.8.24: #137, test_app_setup; 0.8.23: #328, scsp/ring_watch.cpp and machine_dsp_ring_watch), 21-12-2026 (0.8.22: #262, ui_video.cpp in the window's development layer, and test_app_video; 0.8.21: #314, scu_dma_end_held; 0.8.20: #262, debug/video.cpp, debug_video and debug_video_samples; 0.8.19: #34, se_live.cpp and se_live_channel.cpp, and debug_se_live; 0.8.18: the headless's replay.cpp and test_replay, #261; 0.8.17: #299, cd_drive_disc; 0.8.16: #311, cd_read_file and CHEVOZ_ASAN; 0.8.15: #265, debug_write_back; 0.8.14: the headless's cpu_counts.cpp, #292 and #229; 0.8.13: test_sh2_counts, #229 and #292; 0.8.12: #241, scu_dsp_dma_program; 0.8.11: #240, scu_dsp_dma_zero_count; 0.8.10: #267, machine_slave_clock; 0.8.9: builds with no saturn-fullset beside it, its files copied in third_party/saturn-fullset
 #               and checked by fullset_copies; the stamp's paths from chevoz's root, #300),
 #               18-12-2026 (0.8.8: the patches go on copies in the build folder, the submodules stay clean, #294; 0.8.7: SDL's patch guards a lost device's uniform buffers, and Dear ImGui's patch, #293;
 #               0.8.6: SDL's patch applied at configure, cmake/patches.cmake, #293),
@@ -156,7 +156,7 @@ endif()
 add_library(chevoz_machine STATIC src/machine/machine.cpp src/machine/chd_disc.cpp src/machine/png.cpp
 	src/headless/disc_folder.cpp src/headless/audio_out.cpp src/debug/debugger.cpp src/debug/program.cpp
 	src/debug/proposal.cpp src/debug/symbols.cpp src/debug/gdb_stub.cpp src/debug/gdb_socket.cpp src/debug/se_live.cpp
-	src/debug/se_live_channel.cpp src/debug/video.cpp src/debug/heaps.cpp src/machine/json.cpp
+	src/debug/se_live_channel.cpp src/debug/video.cpp src/debug/heaps.cpp src/debug/sh2_disasm.cpp src/machine/json.cpp
 	src/debug/event_watch.cpp src/debug/annotator.cpp
 	src/vdp2_worker/vdp2_worker.cpp)
 find_package(Threads REQUIRED)
@@ -623,6 +623,9 @@ if(Python3_Interpreter_FOUND)
 	# state of the run without a client (whose pictures are the plain headless's); the sections are --dump's and --trace's
 	# bytes; breakpoints, an instruction step, a watchpoint, a tracepoint, pokes and payloads past their ceilings keep the
 	# stream in step. The control: after a poke the state parts from the run without it.
+	# The run's one log (#92): a boot ROM's SCI line comes out of --log, the MCP's log and Saturn Explorer's block.
+	add_test(NAME debug_log COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/debug/log.py
+		$<TARGET_FILE:chevoz_headless> ${CMAKE_CURRENT_BINARY_DIR}/debug-log-test)
 	add_test(NAME debug_se_live COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/debug/se_live.py
 		$<TARGET_FILE:chevoz_headless> ${CMAKE_CURRENT_BINARY_DIR}/debug-se-live-test --frames 60)
 	# chevoz_headless --cart-flash (#316): a boot ROM programs a sector of the Action Replay's flash, the image written
@@ -803,6 +806,16 @@ file(TO_CMAKE_PATH "${SATURN_TOOLCHAIN}" SATURN_TOOLCHAIN)
 find_program(CHEVOZ_SH_AS sh2eb-elf-as HINTS ${SATURN_TOOLCHAIN}/bin NO_DEFAULT_PATH)
 find_program(CHEVOZ_SH_LD sh2eb-elf-ld HINTS ${SATURN_TOOLCHAIN}/bin NO_DEFAULT_PATH)
 find_program(CHEVOZ_SH_OBJCOPY sh2eb-elf-objcopy HINTS ${SATURN_TOOLCHAIN}/bin NO_DEFAULT_PATH)
+# The SH-2 disassembler (#92): its listing's notes, and every word against as and objdump.
+find_program(CHEVOZ_SH_OBJDUMP sh2eb-elf-objdump HINTS ${SATURN_TOOLCHAIN}/bin NO_DEFAULT_PATH)
+add_executable(test_sh2_disasm tests/debug/sh2_disasm.cpp)
+target_link_libraries(test_sh2_disasm PRIVATE chevoz_machine)
+add_test(NAME debug_sh2_listing COMMAND test_sh2_disasm)
+if(Python3_Interpreter_FOUND AND CHEVOZ_SH_AS AND CHEVOZ_SH_OBJCOPY AND CHEVOZ_SH_OBJDUMP)
+	add_test(NAME debug_sh2_disasm COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/debug/sh2_disasm.py
+		$<TARGET_FILE:test_sh2_disasm> ${CHEVOZ_SH_AS} ${CHEVOZ_SH_OBJCOPY} ${CHEVOZ_SH_OBJDUMP}
+		${CMAKE_CURRENT_BINARY_DIR}/sh2-disasm-test)
+endif()
 add_executable(test_cdblock_sh1_only tests/cdblock/sh1_only.cpp)
 target_link_libraries(test_cdblock_sh1_only PRIVATE cdblock)
 if(CHEVOZ_SH_AS AND CHEVOZ_SH_LD AND CHEVOZ_SH_OBJCOPY)
@@ -1060,6 +1073,10 @@ add_test(NAME machine_slave_clock COMMAND test_machine_slave_clock)
 add_executable(test_machine_slave_write_time tests/machine/slave_write_time.cpp)
 target_link_libraries(test_machine_slave_write_time PRIVATE chevoz_machine)
 add_test(NAME machine_slave_write_time COMMAND test_machine_slave_write_time)
+# The bus the two SH-2s share: the console's figures with both at once (#307).
+add_executable(test_machine_dual_bus tests/machine/dual_bus.cpp)
+target_link_libraries(test_machine_dual_bus PRIVATE chevoz_machine)
+add_test(NAME machine_dual_bus COMMAND test_machine_dual_bus)
 # The player's settings file (#91): written, read back after a restart, a game's value over the global one.
 add_executable(test_app_settings tests/app/settings.cpp src/app/settings.cpp)
 target_include_directories(test_app_settings PRIVATE src)
@@ -1158,16 +1175,17 @@ if(CHEVOZ_WINDOW)
 	add_executable(chevoz WIN32 src/app/main.cpp src/app/core_thread.cpp src/headless/replay.cpp src/headless/frame_io.cpp src/app/present.cpp src/app/pad_input.cpp
 	src/app/ui_theme.cpp src/app/ui_user.cpp src/app/ui_settings.cpp src/app/settings.cpp src/app/player_settings.cpp
 	src/app/state_slots.cpp src/app/log_file.cpp src/app/texture_cache.cpp src/app/library.cpp src/app/covers.cpp
-	src/app/pictures.cpp src/app/ui_gallery.cpp src/app/gpu_watch.cpp $<TARGET_OBJECTS:chevoz_stb_image> ${FONTS_CPP} ${FONT_FILES})
+	src/app/pictures.cpp src/app/ui_gallery.cpp src/app/gpu_watch.cpp
+	src/app/mcp_window.cpp src/headless/mcp.cpp src/headless/mcp_heaps.cpp src/headless/alerts_run.cpp $<TARGET_OBJECTS:chevoz_stb_image> ${FONTS_CPP} ${FONT_FILES})
 	target_include_directories(chevoz PRIVATE ${FULLSET_COPIES}/tools/third_party/stb)
-	target_link_libraries(chevoz PRIVATE chevoz_machine chevoz_imgui)
+	target_link_libraries(chevoz PRIVATE chevoz_machine chevoz_imgui satdsp_dis)
 	# A game's own cartridge (#91), by the window's program without a window: --frames with --data.
 	if(Python3_Interpreter_FOUND)
 		add_test(NAME app_game_cart COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/app/game_cart.py
 			$<TARGET_FILE:chevoz> ${CMAKE_CURRENT_BINARY_DIR}/game-cart-test)
 	endif()
 	if(CHEVOZ_DEV_LAYER)
-		target_sources(chevoz PRIVATE src/app/ui_dev.cpp src/app/ui_video.cpp)
+		target_sources(chevoz PRIVATE src/app/ui_dev.cpp src/app/ui_video.cpp src/app/ui_debug.cpp)
 		target_compile_definitions(chevoz PRIVATE CHEVOZ_DEV_LAYER=1)
 	endif()
 
@@ -1198,8 +1216,9 @@ if(CHEVOZ_WINDOW)
 	# The core thread without a window (#91, #130): a state of an earlier frame is shown once loaded, and a save asked
 	# for when a game closes isn't made by the next one.
 	add_executable(test_app_core_thread tests/app/core_thread.cpp src/app/core_thread.cpp src/app/state_slots.cpp
+		src/app/mcp_window.cpp src/headless/mcp.cpp src/headless/mcp_heaps.cpp src/headless/alerts_run.cpp
 		src/app/log_file.cpp src/app/pad_input.cpp src/app/settings.cpp src/headless/replay.cpp src/headless/frame_io.cpp)
-	target_link_libraries(test_app_core_thread PRIVATE chevoz_machine SDL3::SDL3-static)
+	target_link_libraries(test_app_core_thread PRIVATE chevoz_machine SDL3::SDL3-static satdsp_dis)
 	add_test(NAME app_core_thread COMMAND test_app_core_thread ${CMAKE_CURRENT_BINARY_DIR})
 	# The window's --record and --replay (#261): its core thread records a run whose picture follows the pad, and
 	# chevoz_headless replays the recording to the same frame hashes.
@@ -1246,6 +1265,15 @@ if(CHEVOZ_WINDOW)
 	target_compile_definitions(test_app_video PRIVATE "IMGUI_USER_CONFIG=\"app/imgui_test_config.h\"")
 	target_link_libraries(test_app_video PRIVATE chevoz_machine SDL3::SDL3-static)
 	add_test(NAME app_video COMMAND test_app_video)
+	# The "Debugger" panel (#92) on a running CoreThread and ImGui's null backends: its actions and what it shows.
+	add_executable(test_app_debug_panel tests/app/debug_panel.cpp src/app/ui_debug.cpp src/app/core_thread.cpp
+		src/app/state_slots.cpp src/app/log_file.cpp src/app/pad_input.cpp src/app/settings.cpp src/headless/replay.cpp
+		src/headless/frame_io.cpp ${IMGUI_DIR}/imgui.cpp ${IMGUI_DIR}/imgui_draw.cpp ${IMGUI_DIR}/imgui_tables.cpp
+		${IMGUI_DIR}/imgui_widgets.cpp ${IMGUI_DIR}/backends/imgui_impl_null.cpp)
+	target_include_directories(test_app_debug_panel PRIVATE src tests ${IMGUI_DIR} ${IMGUI_DIR}/backends)
+	target_compile_definitions(test_app_debug_panel PRIVATE "IMGUI_USER_CONFIG=\"app/imgui_test_config.h\"")
+	target_link_libraries(test_app_debug_panel PRIVATE chevoz_machine SDL3::SDL3-static)
+	add_test(NAME app_debug_panel COMMAND test_app_debug_panel ${CMAKE_CURRENT_BINARY_DIR})
 endif()
 
 # The CD block's conformance cases (#208), written from spec/cdblock, against the high-level block: the failures are

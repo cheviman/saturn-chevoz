@@ -34,6 +34,7 @@
 #include "scu/scu.h"
 #include "headless/smem_io.h"
 #include "headless/sci_out.h"
+#include "debug/sci_log.h"
 #include "headless/mednafen_debug.h"
 #include "headless/zones_out.h"
 #include "headless/heaps_out.h"
@@ -215,7 +216,7 @@ int main(int argc, char** argv)
 		}
 		if(argc < 4)
 		{
-			std::cerr << "Usage: " << argv[0] << " <game folder, .cue or .chd> <frames> <bios file> [--trace [dumpFrame]] [--events=F0-F1] [--png <file>] [--input <file.json>] [--dump <dir>] [--audio <file.wav>] [--smem <8 hex digits>] [--smem-file <file>] [--cart none|backup-4m|backup-8m|backup-16m|backup-32m|ram-1m|ram-4m|ar] [--backup <file>] [--cart-backup <file>] [--cart-flash <file>] [--comms-link <port>] [--unformatted] [--full-names] [--sci-out <file> [--sci-until <line> | --sci-until-prefix <start> [--sci-until-then <line>]...]...] [--mednafen-debug <file>] [--zones <file>] [--heaps <file> --heaps-elf <elf> [--heaps-video on]] [--counts <file>] [--profile <frame>:<file>] [--vdp2-reads <file>] [--scsp-keys <file>] [--dsp-ring-notices] [--alerts] [--alert-wait-frames <n>] [--annotate <url> [--annotate-code] [--annotate-no-image] [--annotate-model <name>] [--annotate-timeout <s>]] [--frame-hashes <file> [--compose-inline]] [--scu-dsp-trace <file>] [--scu-dsp-trace-max <lines>] [--scu-dsp-break <pc, hex>[:<word, hex>]] [--scu-dsp-from <frame>] [--save-state <frame>:<file>] [--load-state <file>] [--power-on-first <disc>:<frames>] [--cdblock-firmware <file>] [--drive console|ode|saroo] [--drive-disc <disc>] [--record <file>] [--replay <file>]" << std::endl;
+			std::cerr << "Usage: " << argv[0] << " <game folder, .cue or .chd> <frames> <bios file> [--trace [dumpFrame]] [--events=F0-F1] [--png <file>] [--input <file.json>] [--dump <dir>] [--audio <file.wav>] [--smem <8 hex digits>] [--smem-file <file>] [--cart none|backup-4m|backup-8m|backup-16m|backup-32m|ram-1m|ram-4m|ar] [--backup <file>] [--cart-backup <file>] [--cart-flash <file>] [--comms-link <port>] [--unformatted] [--full-names] [--sci-out <file> [--sci-until <line> | --sci-until-prefix <start> [--sci-until-then <line>]...]...] [--mednafen-debug <file>] [--zones <file>] [--heaps <file> --heaps-elf <elf> [--heaps-video on]] [--counts <file>] [--profile <frame>:<file>] [--vdp2-reads <file>] [--scsp-keys <file>] [--dsp-ring-notices] [--frame-hashes <file> [--compose-inline]] [--scu-dsp-trace <file>] [--scu-dsp-trace-max <lines>] [--scu-dsp-break <pc, hex>[:<word, hex>]] [--scu-dsp-from <frame>] [--save-state <frame>:<file>] [--load-state <file>] [--power-on-first <disc>:<frames>] [--cdblock-firmware <file>] [--drive console|ode|saroo] [--drive-disc <disc>] [--record <file>] [--replay <file>] [--log]" << std::endl;
 			std::cerr << "       " << argv[0] << " --mcp [--bios <file>] [--cart <name>] [--proposals <dir>] [--gh <full path of gh> --gh-repo <owner/name>] [--alerts] [--annotate <url> ...]: speak the Model Context Protocol over stdio, the debugging contract's calls as its tools; propose_issue writes into --proposals and files with --gh only when both are given (#7)" << std::endl;
 			std::cerr << "       " << argv[0] << " --gdb <port> --bios <file> [--disc <disc, folder or ELF>] [--ip <IP.BIN>] [--address <hex>] [--cart <name>] [--host <IPv4>]: serve gdb's remote protocol on that TCP port (0: the system picks one, said on stderr), on 127.0.0.1 unless --host says otherwise; the SH-2s are threads 1 (master) and 2 (slave); monitor frame, run-to <frame> and hash (cheviman/saturn-fullset#688)" << std::endl;
 			std::cerr << "       " << argv[0] << " --se-live [<pipe name or socket path> | default] --bios <file> [--disc <disc, folder or ELF>] [--ip <IP.BIN>] [--address <hex>] [--cart <name>] [--frames <n>] [--frame-hashes <file>] [--paused] [--max-speed]: serve Saturn Explorer's live protocol (v25, its release v1.4) for its client to attach to, on \\\\.\\pipe\\SaturnExplorer (Windows) or /tmp/saturn_explorer.sock by default; frames at the machine's rate unless --max-speed; --frames ends after that many and says the hashes; --frame-hashes writes --frame-hashes' line with the state's hash after it (#34)" << std::endl;
@@ -244,6 +245,7 @@ int main(int argc, char** argv)
 			std::cerr << "  --load-state <file>: the run goes on from a state --save-state or chevoz wrote, with the same BIOS and disc (and --drive-disc); <frames> is then the frame it stops at" << std::endl;
 			std::cerr << "  --drive console|ode|saroo: the high-level CD block's drive: the console's own with its measured times (the default), an ODE in its place (seeks and authentication at once), or a SAROO (the ODE's, and nine commands answered with CMOK only and data sectors at 7 times 2x) (#235, #254, #333)" << std::endl;
 			std::cerr << "  --drive-disc <disc>: a second disc (a folder, .cue, .chd, .iso, .bin or .img) the console's own drive holds from the program's first CDOFF on, as an audio CD in the drive of a console whose program booted from a SAROO: the CD block CDON releases finds it as it finds the disc at power on; once, a later CDOFF keeps it; a state saved with it loads only with the same second disc (#299, #312)" << std::endl;
+			std::cerr << "  --log: each line a program prints over an SH-2's SCI on stderr as it ends, \"sci master f=N: text\" (#92)" << std::endl;
 			std::cerr << "  --record <file>: the run's input written as it goes, one JSON line per frame whose input changed: the fields --input set and what the SMPC hands the program for each port, its peripheral IDs and data (ST-169-R1 figure 3.10), after a header with the disc, the BIOS, the emulator and the state the run started from (headless/replay.h has the format) (#261)" << std::endl;
 			std::cerr << "  --replay <file>: the input of a --record file fed back in its frames, through --input's fields, instead of --input's; every frame, the bytes the SMPC hands are checked against the recording's, and a difference is a FAIL; a recording made from a state needs the same --load-state (#261)" << std::endl;
 			std::cerr << "  --alerts: a line on stderr for each SH-2 that waits on an address nothing changes for --alert-wait-frames frames (300 by default), with its chip and register, for each undefined instruction and for each write no device takes, one for each PC and address, 32 at most; the program sees the same machine with or without it (#8)" << std::endl;
@@ -688,6 +690,12 @@ int main(int argc, char** argv)
 				else sciOut.waits().add(arg.line);
 			sciOut.attach(*cpu, *cpuSlave);
 		}
+		// --log (#92): each SH-2's SCI lines on stderr as they end, the same text every face's log has.
+		bool logLines = false;
+		for(int i = 4; i < argc; i++)
+			if(std::string(argv[i]) == "--log") logLines = true;
+		debug::SciLog sciLog;
+		if(logLines) sciLog.attach(*cpu, *cpuSlave, [](const std::string& line) { std::cerr << line << std::endl; });
 		// The Mednafen debug port (#62): the bus's own hook, which reset() doesn't touch.
 		MednafenDebugWriter mednafenDebug;
 		if(!mednafenDebugPath.empty())
@@ -949,6 +957,7 @@ int main(int argc, char** argv)
 			catch(...) { std::cerr << "DIAG frame " << f << ": unknown exception" << std::endl; throw; }
 			if(alerts) alerts->watch().frameEnd(framesEmulated);
 			if(!sciOutPath.empty()) sciOut.endFrame(*cpu, *cpuSlave);
+			if(logLines) debug::SciLog::flush();
 			if(cpuCounts.counting()) cpuCounts.endFrame(framesEmulated);
 			if(!zonesPath.empty()) zones.endFrame(f, plan.frameStart, *vdp1);
 			if(!heapsPath.empty()) heaps.endFrame(framesEmulated);

@@ -735,6 +735,24 @@ def check_points(client, bios, disc):
 		stop["access"] == "write" and stop["value"] == master["r"][0] and int(stop["pc"], 16) == MASTER_LOOP + 4,
 		"a write watchpoint stops the master after its store, with the address, the size and the value", json.dumps(stop))
 	client.data("remove_point", {"id": point})
+	# A condition on the value written (#92): the master stores its count, so it stops at the one asked for.
+	want = master["r"][0]
+	want = "%08X" % (int(want, 16) + 3)
+	point = client.data("add_watchpoint", {"address": "06000000", "length": 4, "cpu": "master", "value": want})["id"]
+	stop = client.data("run", {"frames": 1})["stop"]
+	check(stop["kind"] == "watchpoint" and stop["value"] == want, "a watchpoint with a value stops at that write alone", json.dumps(stop))
+	listed_point = client.data("list_points")["watchpoints"][0]
+	check(listed_point["value"] == want and listed_point["hits"] == 1, "and is listed with it", json.dumps(listed_point))
+	client.data("remove_point", {"id": point})
+	point = client.data("add_watchpoint", {"address": "06000000", "length": 4, "cpu": "master", "value": want, "differs": True})["id"]
+	stop = client.data("run", {"frames": 1})["stop"]
+	check(stop["kind"] == "watchpoint" and stop["value"] != want, "differs: it stops at a write of another value", json.dumps(stop))
+	client.data("remove_point", {"id": point})
+	# The code around the PC and the trace, over this test's own boot ROM.
+	code = client.data("disassemble", {"cpu": "master", "address": "%08X" % MASTER_LOOP, "count": 2})["lines"]
+	check(code[0]["text"] == "add #1,r0" and code[1]["text"] == "mov.l r0,@r2", "the master's loop is disassembled", json.dumps(code))
+	trace = client.data("trace", {"cpu": "master"})["lines"]
+	check(len(trace) == 16 and any(l["text"] == "add #1,r0" for l in trace), "the trace holds the loop's instructions", json.dumps(trace))
 	point = client.data("add_watchpoint", {"address": "06080000", "cpu": "master"})["id"]
 	check(client.data("run", {"frames": 1})["stop"]["kind"] == "frames", "the slave's stores don't stop a watchpoint of the master's")
 	client.data("remove_point", {"id": point})
