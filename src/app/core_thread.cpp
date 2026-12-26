@@ -17,6 +17,7 @@
 
 #include <cctype>
 #include <chrono>
+#include <set>
 #include <cstdio>
 #include <ctime>
 #include <filesystem>
@@ -91,6 +92,20 @@ namespace app
 			<< " sr=" << hex8(fnv1a(bus.soundRam.data(), bus.soundRam.size()))
 			<< " rt=" << bus.rtcMs;
 		return line.str();
+	}
+
+	const char* const CoreThread::LAYER_NAMES[CoreThread::LAYER_COUNT] = { "nbg0", "nbg1", "nbg2", "nbg3", "rbg0", "sprite" };
+
+	bool CoreThread::applyLayers()
+	{
+		const unsigned mask = layersApplied = layerMask.load();
+		std::set<std::string> off;
+		for(int i = 0; i < LAYER_COUNT; i++)
+			if(mask >> i & 1) off.insert(LAYER_NAMES[i]);
+		if(mask & 1) off.insert("rbg1");
+		if(vdp2->layersOff == off) return false;
+		vdp2->layersOff = std::move(off);
+		return true;
 	}
 
 	CoreThread::CoreThread(SDL_AudioStream* audio) : audio(audio) {}
@@ -569,11 +584,19 @@ namespace app
 				serveVideoRequest();
 				continue;
 			}
+			// The layer switches (#92), between two frames: paused, the frame in hand is composed again with them.
+			if(applyLayers() && pausedFlag && steps.load() == 0 && framesEmulated > 0)
+			{
+				Frame again;
+				std::string error;
+				if(!finish()) break;
+				if(composeFrame(again.displayOff, error)) publishFrame(*vdp2, framesEmulated, again.displayOff, again);
+			}
 			if(pausedFlag && steps.load() == 0)
 			{
 				soundPut = false;   // the queue drains while paused: nothing is late when it goes on
 				std::unique_lock<std::mutex> guard(lock);
-				wake.wait_for(guard, std::chrono::milliseconds(CORE_WAIT_MS), [this] { return quit || !pausedFlag || steps.load() > 0 || stateRequest.load() != STATE_NONE || videoRequest.load(); });
+				wake.wait_for(guard, std::chrono::milliseconds(CORE_WAIT_MS), [this] { return quit || !pausedFlag || steps.load() > 0 || stateRequest.load() != STATE_NONE || videoRequest.load() || layerMask.load() != layersApplied; });
 				continue;
 			}
 			if(!unpaced && !pausedFlag && SDL_GetAudioStreamQueued(audio) > audioLeadFrames.load() * CORE_AUDIO_FRAME_BYTES)

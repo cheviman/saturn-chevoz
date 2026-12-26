@@ -167,6 +167,14 @@ namespace app
 		void saveAtFrame(int64_t frame, const std::string& path) { saveFrame = frame; saveFramePath = path; }
 		void loadBeforeStart(const std::string& path) { loadFirstPath = path; }
 
+		// The development layer's VDP2 layer switches (#92), a bit per screen: NBG0 to NBG3, RBG0 and the sprite layer
+		// (LAYER_NAMES' order; NBG0's takes RBG1 with it, which is drawn in its place, ST-058-R2 p.224). Only the
+		// picture changes, never the machine. Paused, the frame in hand is composed again.
+		static const int LAYER_COUNT = 6;
+		static const char* const LAYER_NAMES[LAYER_COUNT];
+		void setLayersOff(unsigned mask) { layerMask = mask; wake.notify_all(); }
+		unsigned layersOff() const { return layerMask.load(); }
+
 		// The video viewers (#262): a read of the machine for VideoView, a request the core takes between two frames
 		// (paused or not), as a save state. takeVideo copies the newest read once; false when none is newer.
 		void requestVideo();
@@ -205,6 +213,10 @@ namespace app
 		void run();
 		void serveStateRequest(const Frame& shown);
 		void serveVideoRequest();
+		// The switches' layers on the VDP2 as it stands (a SYSRES builds another); true when that changed them.
+		bool applyLayers();
+		std::atomic<unsigned> layerMask{0};
+		unsigned layersApplied = 0;   // the core thread's
 		bool startRecording(std::string& error);
 		// A frame's input on the bus: the recording's while one replays, else the pads; written when recording.
 		// False with failureText when the replay's bytes differ.

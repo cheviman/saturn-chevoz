@@ -26,7 +26,7 @@ namespace app
 	constexpr float RATE_PLOT_MAX = 70.0f;
 	// The "Machine" panel's first-use size at a scale of 1 (a 1280x720 window), in points.
 	constexpr int MACHINE_W = 300;
-	constexpr int MACHINE_H = 220;
+	constexpr int MACHINE_H = 280;
 	// The rate plot's height at a scale of 1, in points.
 	constexpr int PLOT_H = 48;
 
@@ -111,6 +111,18 @@ namespace app
 			if(ImGui::Button(ICON_FORWARD_STEP "  Frame"))
 				app.core->stepFrame();
 			ImGui::EndDisabled();
+		}
+
+		// The VDP2's layers (#92): a box off takes that screen out of the picture; the machine runs the same.
+		{
+			static const char* const LABELS[CoreThread::LAYER_COUNT] = { "NBG0", "NBG1", "NBG2", "NBG3", "RBG0", "Sprites" };
+			unsigned off = app.core->layersOff();
+			for(int i = 0; i < CoreThread::LAYER_COUNT; i++)
+			{
+				bool shown = !(off >> i & 1);
+				if(i % 3) ImGui::SameLine();
+				if(ImGui::Checkbox(LABELS[i], &shown)) app.core->setLayersOff(off ^= 1u << i);
+			}
 		}
 
 		ImGui::Spacing();

@@ -5,15 +5,17 @@
  *                  is handed over to the window, and so are the frames after it; a disc started after another hands
  *                  its frames over too; a save asked for as a game closes isn't made by the next game. A file that is
  *                  no disc is refused with the reason (#233). The video viewers' read (#262) is made between two frames,
- *                  and a run read before every frame ends in the state of one nobody looked at.
- *    Version:      0.1.2
+ *                  and a run read before every frame ends in the state of one nobody looked at. The VDP2's layer switches
+ *                  (#92) change the picture and not the state, and recompose a paused frame.
+ *    Version:      0.1.3
  *    Created:      29-11-2026
- *    Modified:     21-12-2026 (0.1.2: the video viewers' read, #262), 10-12-2026
+ *    Modified:     26-12-2026 (0.1.3: the layer switches, #92), 21-12-2026 (0.1.2: the video viewers' read, #262)
  *    Author:       Sebastian Toyos
  */
 
 #include "app/core_thread.h"
 #include "app/state_slots.h"
+#include "machine/machine.h"
 #include "test_discs.h"
 
 #include <chrono>
@@ -177,6 +179,69 @@ int main(int argc, char** argv)
 		expect(!plain.empty() && plain == looked,
 			"a run read by the video viewers before every frame ends in the state of one nobody looked at");
 		expect(!further.empty() && further != plain, "control: a frame more is told apart");
+	}
+
+	// The development layer's layer switches (#92): NBG0 as a 16-color bitmap of dot 1, red, over a blue back screen
+	// (ST-058-R2: BGON, CHCTLA's N0BMEN, PRINA, the cycle patterns' code 4 for NBG0's bitmap, BKTA). Off, the back
+	// screen shows; the run ends in the same state either way, the switches being the window's.
+	{
+		const auto screen = []
+		{
+			using saturn::machine::bus;
+			bus.writeWord(0x25F80000, 0x8000);                                    // TVMD: the display on
+			for(uint32_t at = 0x25F80010; at < 0x25F80020; at += 2) bus.writeWord(at, 0x4444);
+			bus.writeWord(0x25F80028, 0x0002);                                    // CHCTLA: NBG0 bitmap, 512x256
+			bus.writeWord(0x25F800F8, 0x0007);                                    // PRINA: NBG0's priority
+			bus.writeWord(0x25F800AC, 0x0002);                                    // BKTA: VRAM 0x40000
+			bus.writeWord(0x25F800AE, 0x0000);
+			bus.writeWord(0x25E40000, 0x7C00);                                    // the back screen, blue
+			for(uint32_t at = 0x25E00000; at < 0x25E20000; at += 2) bus.writeWord(at, 0x1111);
+			bus.writeWord(0x25F00002, 0x001F);                                    // color 1, red
+			bus.writeWord(0x25F80020, 0x0001);                                    // BGON: NBG0
+		};
+		const auto run = [&](unsigned off, const std::string& path, Frame& picture) -> std::vector<uint8_t>
+		{
+			core.loadState(slot);
+			if(!(waitFor([&] { return core.takeStateResult(ok, message); }) && ok)) return {};
+			core.setLayersOff(off);
+			screen();   // the core thread is paused and writes nothing of the machine's
+			for(int i = 0; i < STEPS; i++)
+			{
+				const int64_t before = core.frameCount();
+				core.stepFrame();
+				if(!waitFor([&core, before] { return core.frameCount() == before + 1; })) return {};
+			}
+			core.takeFrame(picture);
+			// A state holds the frame's picture too: the switches go back on and the frame in hand is composed again, so
+			// what is left to differ is the machine's.
+			if(off)
+			{
+				Frame redrawn = picture;
+				core.setLayersOff(0);
+				if(!waitFor([&] { return core.takeFrame(redrawn); }) || redrawn.number != picture.number) return {};
+			}
+			core.saveState(path, 2);
+			if(!(waitFor([&] { return core.takeStateResult(ok, message); }) && ok)) return {};
+			std::vector<uint8_t> state;
+			std::string readError;
+			if(!readStateSlotState(path, state, readError)) return {};
+			return state;
+		};
+		const auto colour = [](const Frame& f) { return f.rgba.size() < 4 ? -1 : (f.rgba[0] > 200) * 4 + (f.rgba[1] > 200) * 2 + (f.rgba[2] > 200); };
+		Frame on, off, again;
+		const std::vector<uint8_t> shownState = run(0, (folder / "layers_on.state").string(), on);
+		const std::vector<uint8_t> hiddenState = run(63, (folder / "layers_off.state").string(), off);
+		expect(colour(on) == 4, "every switch on, NBG0's red (" + std::to_string(colour(on)) + ")");
+		expect(colour(off) == 1, "every switch off, the back screen's blue (" + std::to_string(colour(off)) + ")");
+		expect(!shownState.empty() && shownState == hiddenState, "the run with the layers off ends in the state of the one with them on");
+		// Paused, a switch composes the frame in hand again, with no frame run.
+		core.setLayersOff(63);
+		core.takeFrame(again);   // the newest so far: only a later one counts
+		expect(waitFor([&] { return core.takeFrame(again); }) && again.number == off.number && colour(again) == 1,
+			"paused, the switches off take the red out of frame " + std::to_string(off.number));
+		core.setLayersOff(0);
+		expect(waitFor([&] { return core.takeFrame(again); }) && again.number == off.number && colour(again) == 4,
+			"paused, the switches back on show the red again at frame " + std::to_string(off.number));
 	}
 
 	// A save asked for as the game closes: the thread has ended, so nobody makes it; the next game must not either.

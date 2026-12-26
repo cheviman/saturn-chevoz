@@ -1176,7 +1176,7 @@ int Vdp2::_testBothWindows(const WindowState& v, int x, int y)
 // ==== chunk vdp2_02 ====
 void Vdp2::onlyLayer(const std::string& name)
 {
-	this->layersOff = { "nbg0", "nbg1", "nbg2", "nbg3", "rbg0", "rbg1" };
+	this->layersOff = { "nbg0", "nbg1", "nbg2", "nbg3", "rbg0", "rbg1", "sprite" };
 	this->layersOff.erase(name);
 	this->ignorePriority = true;
 }
@@ -1337,14 +1337,16 @@ void Vdp2::render(Vdp2Config* cfg)
 			this->_renderNBG(layer);
 	}
 	// The sprite layer's dots among the screens' images (#117)
-	this->_spriteImages();
+	// The sprite layer off (layersOff, the debugging layers' switch, #92): none of its dots, shadows included.
+	const bool spritesOff = this->layersOff.count("sprite") != 0;
+	if(!spritesOff) this->_spriteImages();
 	// The frame from the images: the top image's color calculation with the images under it (#97)
 	this->_resolveImages(*cfg);
 	this->_layerTab.clear();
 	// After every layer's color calculation, the top image's color offset (#27).
 	this->_applyColorOffset();
 	// The sprite layer's shadows over the finished frame (#115, #117)
-	this->_spriteShadows();
+	if(!spritesOff) this->_spriteShadows();
 }
 
 // ---------------------------------------------------------------------------
