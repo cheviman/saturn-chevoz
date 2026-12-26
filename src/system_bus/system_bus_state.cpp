@@ -258,6 +258,10 @@ namespace saturn
 		s.require(v.phase68k >= 0 && v.phase68k < SystemBus::SCSP_M68K_CYCLES_PER_SAMPLE, "SCSP's 68000 clock in its sample");
 		s.io(v.stealFrac);
 		s.require(v.stealFrac >= 0.0 && v.stealFrac <= 1.0, "SCSP DMA's share of the 68000");
+		// $408's slot shown after a change of MSLC (#332).
+		s.io(v.caPrevSlot);
+		s.require(v.caPrevSlot < 32, "SCSP's monitored slot");
+		s.io(v.caChangeAt);
 	}
 
 	static void walkController(StateIo& s, Controller& v)

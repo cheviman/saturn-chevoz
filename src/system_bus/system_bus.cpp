@@ -1,9 +1,10 @@
 /**
  *    Name:         system_bus.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.3.40
+ *    Version:      0.3.41
  *    Created:      17-11-2026
- *    Modified:     22-12-2026 (0.3.40: #189, the line fills outside high work RAM and the 4 MB RAM cartridge's accesses, the console's;
+ *    Modified:     26-12-2026 (0.3.41: #337, the CPUs write TEMP and MEMS, their words' order; #332, a change of MSLC takes a while
+ *                  to show), 22-12-2026 (0.3.40: #189, the line fills outside high work RAM and the 4 MB RAM cartridge's accesses, the console's;
  *                  0.3.39: #329, the V blank's erase is made at V-Blank-OUT, comments; 0.3.38: #329, VBE's level is the one it had at the first H-Blank-IN after V-Blank-IN;
  *                  0.3.37: #284, #253, the console drive's seek by its distance, its FAD and BUSY, and the same start again
  *                  seeks; 0.3.36: #328, who writes sound RAM, told to a RingWatch), 21-12-2026 (0.3.35: #314, a DMA end passed as it rises leaves IST, and one still waiting in the SH-2 when its level starts again comes back when the level stops; 0.3.34: #299, the drive's second disc put in at the first CDOFF; 0.3.26: #256, a clock change hands the SCSP's samples not yet drained to the new engine;
@@ -344,6 +345,8 @@ saturn::SystemBus::SystemBus() {
     scsp.dmaFrac = 0.0;
     scsp.phase68k = 0;
     scsp.stealFrac = 0.0;
+    scsp.caPrevSlot = 0;
+    scsp.caChangeAt = -SCSP_MSLC_CYCLES;   // no change pending
     reset68k = false;      // the loop resets the 68k when the BIOS turns it on
 
     // SCSP audio engine: 32 PCM synthesis slots over scspRam + soundRam.
@@ -4812,7 +4815,13 @@ uint32_t SystemBus::scspRead(uint32_t off, int size)
 	// State of the MIDI FIFOs ($404), also dynamic.
 	if(off < 0x406 && off + size > 0x404) this->_scspRefreshMidi();
 	// DSP internal buffers ($C00-$EBF): TEMP, MEMS and MIXS.
-	if(off >= 0xC00 && off < 0xEC0) this->_scspRefreshDsp(off);
+	// Every entry the read touches: a long at an entry's second word reaches the next one.
+	for(uint32_t o = off & ~3u; o < off + size; o += 4)
+		if(o >= 0xC00 && o < 0xEC0) this->_scspRefreshDsp(o);
+	//? EXTS, 0EE0H and 0EE2H (the CD's left and right sample), reads 0: nothing brings the engine's dspExts here.
+	//? ST-077-R2 5.2 (p. 107) says the CPUs can't access it, and Figure 4.7 (p. 33) has no bit there; yet Sega's sound
+	//? driver reads both for the CD's total volume (cheviman/saturn-fullset#1004), and what a console gives it hasn't
+	//? been measured (#340).
 	// Write-only bits read 0 (#114): the register keeps what was written, for the chip's own use, and only the read
 	// drops it (_scspReadMask).
 	const uint32_t v = this->_readRegBE(this->scspRam.data(), off, size);
@@ -4863,6 +4872,8 @@ uint32_t SystemBus::_scspReadMask(uint32_t word)
 // -more than the whole rest of the chip put together- for something that none of the 10 games measured with
 // diag/scsp-fidelity.mjs ever reads. Resolved on read it costs zero when nobody
 // asks and it is exact when someone does.
+// Each entry is two words, the LOW bits at the lower address and bits 23-8 (MIXS 19-4) at the higher (ST-077-R2
+// p. 33, Figure 4.7). Before #337 the two were the other way round.
 void SystemBus::_scspRefreshDsp(uint32_t off)   //ok, 28-07-2026
 {
 	auto* m = this->scspEngine;
@@ -4872,23 +4883,32 @@ void SystemBus::_scspRefreshDsp(uint32_t off)   //ok, 28-07-2026
 	{
 		uint32_t i = (off - 0xC00) >> 2;                 // TEMP: 128 x 24 bits
 		uint32_t v = m->dspTemp[i] & 0xFFFFFF;
-		w(0xC00 + i * 4, (v >> 8) & 0xFFFF);          // TEMP[23:8]
-		w(0xC02 + i * 4, v & 0xFF);                   // TEMP[7:0]
+		w(0xC00 + i * 4, v & 0xFF);                   // TEMP[7:0]
+		w(0xC02 + i * 4, (v >> 8) & 0xFFFF);          // TEMP[23:8]
 	}
 	else if(off < 0xE80)
 	{
 		uint32_t i = (off - 0xE00) >> 2;                 // MEMS: 32 x 24 bits
 		uint32_t v = m->dspMems[i] & 0xFFFFFF;
-		w(0xE00 + i * 4, (v >> 8) & 0xFFFF);
-		w(0xE02 + i * 4, v & 0xFF);
+		w(0xE00 + i * 4, v & 0xFF);                   // MEMS[7:0]
+		w(0xE02 + i * 4, (v >> 8) & 0xFFFF);          // MEMS[23:8]
 	}
 	else
 	{
 		uint32_t i = (off - 0xE80) >> 2;                 // MIXS: 16 x 20 bits
 		uint32_t v = m->dspMixs[i] & 0xFFFFF;
-		w(0xE80 + i * 4, (v >> 4) & 0xFFFF);          // MIXS[19:4]
-		w(0xE82 + i * 4, v & 0xF);                    // MIXS[3:0]
+		w(0xE80 + i * 4, v & 0xF);                    // MIXS[3:0]
+		w(0xE82 + i * 4, (v >> 4) & 0xFFFF);          // MIXS[19:4]
 	}
+}
+
+// TEMP's or MEMS's entry at `off` (longword aligned, C00H-E7FH), from the registers back into the DSP.
+void SystemBus::_scspStoreDsp(uint32_t off)
+{
+	auto r = [this](uint32_t o) { return (static_cast<uint32_t>(this->scspRam[o]) << 8) | this->scspRam[o + 1]; };
+	const uint32_t v = (r(off + 2) << 8) | (r(off) & 0xFF);
+	if(off < 0xE00) this->scspEngine->dspTemp[(off - 0xC00) >> 2] = static_cast<int32_t>(v);
+	else this->scspEngine->dspMems[(off - 0xE00) >> 2] = static_cast<int32_t>(v);
 }
 
 // $404: MOFULL(12) MOEMP(11) MIOVF(10) MIFULL(9) MIEMP(8) + MIBUF[7:0].
@@ -4976,11 +4996,51 @@ uint32_t SystemBus::_scspTimWritten(uint32_t base, uint32_t off, uint32_t val, i
 static constexpr uint32_t SCSP_CA_SHIFT = 10 + 12;	// the phase's 10 fraction bits, then 4096 samples a unit (p. 89)
 static constexpr uint32_t SCSP_CA_MASK = 0xF;		// CA[3:0], bits 10-7 of $408 (p. 28)
 
+//
+// A CHANGE OF MSLC TAKES A WHILE TO SHOW (#332). sdk/tests/sound_ca 0.2.0 on the console (23-12-2026, US Model 2,
+// SAROO, cheviman/saturn-fullset#990) wrote MSLC with another playing slot just after a sample request and read $408
+// at once and again: 48 of 48, the first read gave the old slot's CA and the second, 0.29 samples later, the new
+// one's. So the 68000's reads give the slot before for SCSP_MSLC_CYCLES after its write, on its own clock.
+//? The delay is bounded, not measured: more than the write to the first read, and at most that plus the 74 cycles
+//? (0.29 samples) between the two reads. 74 itself is taken. Nor is it measured whether it goes by the place in the
+//? sample, or what the SH-2 sees: its reads and its writes take effect at once here.
+int64_t SystemBus::_scspSoundCycle() const
+{
+	return static_cast<int64_t>(this->scsp.sample) * SCSP_M68K_CYCLES_PER_SAMPLE + this->scsp.phase68k + this->scsp68kCycle;
+}
+
+// The slot whose CA and envelope $408 gives to whoever is reading now.
+uint32_t SystemBus::_scspMonitoredSlot() const
+{
+	if(this->scsp68kCycle >= 0)
+	{
+		const int64_t since = this->_scspSoundCycle() - this->scsp.caChangeAt;
+		if(since >= 0 && since < SCSP_MSLC_CYCLES) return this->scsp.caPrevSlot;
+	}
+	return (this->scspRam[0x408] >> 3) & 0x1F;
+}
+
+uint32_t SystemBus::scspRead68k(uint32_t off, int size, int64_t cycle)
+{
+	this->scsp68kCycle = cycle;
+	const uint32_t v = this->scspRead(off, size);
+	this->scsp68kCycle = -1;
+	return v;
+}
+
+void SystemBus::scspWrite68k(uint32_t off, uint32_t val, int size, int64_t cycle)
+{
+	this->scsp68kCycle = cycle;
+	this->scspWrite(off, val, size);
+	this->scsp68kCycle = -1;
+}
+
 void SystemBus::_scspRefreshCa()   //ok, 08-12-2026
 {
 	if(!this->scspEngine) return;
-	uint32_t mslc = (this->scspRam[0x408] >> 3) & 0x1F;
-	const ScspSlot& slot = this->scspEngine->slots[mslc];
+	// The word keeps the MSLC written, which the slot shown may not be yet.
+	const uint32_t mslc = (this->scspRam[0x408] >> 3) & 0x1F;
+	const ScspSlot& slot = this->scspEngine->slots[this->_scspMonitoredSlot()];
 	const bool released = slot.egOff && slot.ecurp == PHASE_RELEASE;
 	uint32_t ca = released ? 0 : (static_cast<uint32_t>(slot.fcnt) >> SCSP_CA_SHIFT) & SCSP_CA_MASK;
 	// The attenuation the engine plays with, 3FFH once the slot is off.
@@ -5165,7 +5225,26 @@ void SystemBus::scspWrite(uint32_t off, uint32_t val, int size)
 		}
 		return;
 	}
+	// TEMP and MEMS are written by the CPUs too (ST-077-R2 p. 107, #337), and the DSP keeps its own: each entry the
+	// write touches is brought from the DSP, written, and given back, so a byte or a word changes its own bits alone.
+	//? A write while a program runs: here it lands between two samples' programs (the 128 steps run at once), and
+	//? what the console does with one isn't measured.
+	const bool dsp = this->scspEngine && off < 0xE80 && off + size > 0xC00;
+	if(dsp)
+		for(uint32_t o = off & ~3u; o < off + size; o += 4)
+			if(o >= 0xC00 && o < 0xE80) this->_scspRefreshDsp(o);
+	const uint32_t mslcBefore = (this->scspRam[0x408] >> 3) & 0x1F;
+	const uint32_t monitored = this->_scspMonitoredSlot();
 	_writeRegBE(scspRam.data(), off, val, size);
+	// MSLC changed: the 68000's write starts the time the slot shown before is still read (#332, _scspMonitoredSlot).
+	if(((this->scspRam[0x408] >> 3) & 0x1F) != mslcBefore)
+	{
+		this->scsp.caPrevSlot = monitored;
+		this->scsp.caChangeAt = this->scsp68kCycle >= 0 ? this->_scspSoundCycle() : -SCSP_MSLC_CYCLES;
+	}
+	if(dsp)
+		for(uint32_t o = off & ~3u; o < off + size; o += 4)
+			if(o >= 0xC00 && o < 0xE80) this->_scspStoreDsp(o);
 	// TIMA/TIMB/TIMC: THE TIMER'S NEXT COUNT TAKES THE WRITTEN VALUE, AS THE CONSOLE DOES (#112). The manual says
 	// counting starts right after TIMA, TIMB and TIMC are written (ST-077-R2 p. 94), the request
 	// coming when the count reaches FFH, (255 - TIMx) counts after it (pp. 93-94, Tables 4.33-4.37). The console
