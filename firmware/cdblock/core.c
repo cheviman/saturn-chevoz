@@ -1,7 +1,7 @@
 /*
  * Name:         core.c
  * Description:  Boot, the command handshake, the status report and the commands of spec/cdblock/interface.md
- *               (00 01 FF), and the main loop (#180).
+ *               (00 01 04 FF; 06 is in transfer.c), and the main loop (#180).
  * Version:      0.1.0
  * Created:      26-12-2026
  * Modified:     26-12-2026
@@ -74,6 +74,41 @@ void cdfw_position_lost(uint8_t status)
 	cdfw.report.valid = 0;
 }
 
+static void reset_settings(void)
+{
+	cdfw.init_flags = 0;
+	cdfw.standby = 180;
+	cdfw.ecc = 0;
+	cdfw.retry = 0;
+}
+
+/* 04 (interface.md): the settings, and with bit 0 and not bit 7 the software reset. The drive's part (the pause,
+ * the standby timer) comes with the drive's requests. */
+static void initialize(const uint16_t cr[4])
+{
+	const uint8_t flags = (uint8_t)cr[0];
+	const int reset = (flags & 0x01) && !(flags & 0x80);
+	uint16_t words[4];
+	if (!(flags & 0x80))
+		cdfw.init_flags = flags;
+	if (cr[1] != 0xffff)
+		cdfw.standby = cr[1] ? cr[1] : 180;
+	if ((cr[3] >> 8) != 0xff)
+		cdfw.ecc = (uint8_t)(cr[3] >> 8);
+	if ((cr[3] & 0xff) != 0xff)
+		cdfw.retry = (uint8_t)cr[3];
+	cdfw_report_words(words, ST_BUSY);
+	cdfw_answer(words);
+	if (reset)
+	{
+		cdfw_xfer_close();
+		cdfw_buffer_reset();
+		cdfw.pending.command = 0;
+		reset_settings();
+		hal_hirq(HIRQ_INIT_RESET);
+	}
+}
+
 /* FF (interface.md): raw words, no status. We run no startup checks and sum no program, so subcode 1 answers the
  * values of a board that passed them with no MPEG card. */
 static void diagnostics(const uint16_t cr[4])
@@ -107,18 +142,42 @@ static void command(const uint16_t cr[4])
 		cdfw_answer(out);
 		break;
 	}
+	case 0x04:
+		initialize(cr);
+		break;
 	case 0xff:
 		diagnostics(cr);
 		break;
+	case 0x02:
+	case 0x06:
+	case 0x61: case 0x62: case 0x63: case 0x64: case 0x65: case 0x66: case 0x67:
+		cdfw_data_command(cr);
+		break;
+	case 0x30: case 0x31: case 0x32:
+	case 0x40: case 0x41: case 0x42: case 0x43: case 0x44: case 0x45: case 0x46: case 0x47: case 0x48:
+	case 0x50: case 0x51: case 0x52: case 0x53: case 0x54: case 0x55: case 0x56:
+	case 0x60:
+		cdfw_selector_command(cr);
+		break;
+	case 0x03:
+		cdfw_session_info(cr);
+		break;
 	default:
-		/* The codes interface.md 6.1 rejects, and the ones this firmware does not have yet (#180). REJECT says
-		 * the command was not taken, which is true of them all. */
+		/* The codes interface.md 6.1 rejects, and the ones this firmware does not have yet (#180): the drive's
+		 * requests, subcode, the file system and authentication. REJECT says the command was not
+		 * taken, which is true of them all. */
 		cdfw_reject();
 		break;
 	}
 }
 
-/* One command latch, read once per command (interface.md, section 2). */
+int cdfw_busy(void)
+{
+	return cdfw.pending.command != 0 || cdfw.job.kind != JOB_NONE || (cdfw.xfer.running && hal_xfer_block_done());
+}
+
+/* One command latch, read once per command (interface.md, section 2). A command is taken before the background
+ * work, so one sent before a setting was carried out finds it pending and answers WAIT (buffer.md). */
 void cdfw_step(void)
 {
 	cdfw_drive_poll();
@@ -127,10 +186,14 @@ void cdfw_step(void)
 		uint16_t cr[4];
 		hal_command_take(cr);
 		command(cr);
+		return;
 	}
+	cdfw_run_pending();
+	cdfw_xfer_step();
+	cdfw_job_step();
 }
 
-/* interface.md section 5 and board.md section 8: the buffer DRAM zeroed (what the DRAM test leaves), the state of a
+/* interface.md section 5 and board.md section 8: the buffer zeroed (what the DRAM test leaves), the state of a
  * fresh start, then HIRQ and the signature. Before the drive's first report the status is BUSY with no position.
  * //? The signature comes here as soon as the board is set up: Sega's firmware takes about 433 ms, most of it
  * //? self tests that this one does not run. */
@@ -148,6 +211,13 @@ void cdfw_boot(void)
 	cdfw.report.status = ST_BUSY;
 	cdfw.report.flags = 0;
 	cdfw.report.valid = 0;
+	cdfw.xfer.kind = XFER_NONE;
+	cdfw.xfer.running = 0;
+	cdfw.job.kind = JOB_NONE;
+	cdfw.job.result = 0;
+	cdfw.pending.command = 0;
+	reset_settings();
+	cdfw_buffer_reset();
 	cdfw_drive_init();
 	/* A command written before this is lost (board.md section 8). */
 	if (hal_command_pending())

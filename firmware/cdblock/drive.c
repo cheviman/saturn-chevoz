@@ -140,6 +140,40 @@ static void toc_report(const uint8_t *r)
 	send(CMD_SEEK, START_FAD, (uint8_t)((cdfw.report.ctrl_adr & 0x40) ? 2 : 1));
 }
 
+/* 03 (play.md): the whole disc for session 0, session 1's first track and start, all ones for any other or with
+ * no disc. This firmware reads one session. */
+void cdfw_session_info(const uint16_t cr[4])
+{
+	const cdfw_drive *d = &cdfw.drive;
+	const uint8_t status = cdfw.report.status, session = (uint8_t)cr[0];
+	uint16_t out[4] = { 0, 0, 0xffff, 0xffff };
+	const uint8_t *e;
+	uint32_t fad;
+
+	if (!d->disc_known && status != ST_OPEN && status != ST_NODISC)
+	{
+		cdfw_wait();
+		return;
+	}
+	out[0] = (uint16_t)(status << 8);
+	if (d->disc_known && session <= 1)
+	{
+		e = toc_entry(session ? d->first_track - 1u : 101);
+		fad = (uint32_t)e[1] << 16 | (uint32_t)e[2] << 8 | e[3];
+		if (session)
+		{
+			out[2] = (uint16_t)((uint32_t)d->first_track << 8 | (((fad - START_FAD) >> 16) & 0xff));
+			out[3] = (uint16_t)(fad - START_FAD);
+		}
+		else
+		{
+			out[2] = (uint16_t)(1u << 8 | ((fad >> 16) & 0xff));
+			out[3] = (uint16_t)fad;
+		}
+	}
+	cdfw_answer(out);
+}
+
 static void disc_gone(void)
 {
 	cdfw_drive *d = &cdfw.drive;

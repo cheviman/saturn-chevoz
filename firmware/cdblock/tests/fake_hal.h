@@ -1,0 +1,29 @@
+/*
+ * Name:         fake_hal.h
+ * Description:  The hardware layer's backend for the host tests (#180): the interface chip's registers, FIFO and DMA
+ *               channel 1 as spec/cdblock/board.md section 4 gives them, and a drive link the test feeds frames.
+ * Version:      0.1.0
+ * Created:      26-12-2026
+ * Modified:     26-12-2026
+ * Author:       Sebastian Toyos
+ */
+#ifndef CDFW_FAKE_HAL_H
+#define CDFW_FAKE_HAL_H
+
+#include <stdint.h>
+
+/* The host's side. */
+void fake_reset(void);
+void fake_command(const uint16_t cr[4]);
+int fake_command_waiting(void);
+void fake_response(uint16_t cr[4]);   /* reads all four: CR4 marks the answer read */
+uint16_t fake_hirq(void);
+void fake_hirq_clear(uint16_t keep);
+uint16_t fake_read_word(void);
+void fake_write_word(uint16_t word);
+/* The drive's side: one link frame carrying this report; the firmware takes it as it polls. */
+void fake_frame(const uint8_t report[11]);
+int fake_frame_over(void);
+const uint8_t *fake_sent(void);       /* the 13 bytes the firmware sent in the last frame */
+
+#endif

@@ -7,7 +7,12 @@
 # Modified:     26-12-2026
 # Author:       Sebastian Toyos
 
-set(CDFW_LOGIC core.c drive.c)
+set(CDFW_LOGIC core.c buffer.c commands.c transfer.c drive.c)
+
+# The firmware's logic on the host, with the fake hardware layer, beside the high-level CD block command by command.
+add_executable(test_cdfw_compare tests/compare.cpp tests/fake_hal.c ${CDFW_LOGIC})
+target_link_libraries(test_cdfw_compare PRIVATE chevoz_core)
+add_test(NAME cdfw_compare COMMAND test_cdfw_compare)
 
 find_program(CHEVOZ_SH_OBJDUMP sh2eb-elf-objdump HINTS ${SATURN_TOOLCHAIN}/bin NO_DEFAULT_PATH)
 if(NOT (CHEVOZ_SH_GCC AND CHEVOZ_SH_OBJCOPY AND CHEVOZ_SH_OBJDUMP AND CHEVOZ_SH_AS))

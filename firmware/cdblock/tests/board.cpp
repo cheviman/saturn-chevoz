@@ -1,8 +1,9 @@
 /**
  *    Name:         board.cpp
  *    Description:  Our CD block firmware's image (#180) on the SH-1 board in the native (#179): the host reads the
- *                  signature, the drive's startup ends paused on track 1 and commands are answered. The expected words
- *                  are spec/cdblock's (interface.md, drive.md).
+ *                  signature, the drive's startup ends paused on track 1, commands are answered, and the TOC and a
+ *                  sector put by the host come back through the data port, on the board's DMA and FIFO. The expected
+ *                  words are spec/cdblock's (interface.md, play.md, buffer.md).
  *    Version:      0.1.0
  *    Created:      26-12-2026
  *    Modified:     26-12-2026
@@ -25,6 +26,7 @@ namespace
 {
 	constexpr uint32_t HIRQ = 0x25890008;
 	constexpr uint32_t CR1 = 0x25890018, CR_STEP = 4;
+	constexpr uint32_t DATA_PORT = 0x25818000;
 	constexpr uint32_t IMAGE_SECTORS = 64;
 	constexpr uint32_t SEGMENTS_A_SECOND = 60 * 263;
 	// A command is answered within microseconds; the drive's startup takes its TOC reports and a seek.
@@ -88,6 +90,12 @@ namespace
 			check(got == want, what + ": " + show(got) + (got == want ? "" : ", want " + show(want)));
 		}
 
+		std::vector<uint16_t> read(size_t count)
+		{
+			std::vector<uint16_t> words;
+			while(words.size() < count) words.push_back(bus->readWord(DATA_PORT));
+			return words;
+		}
 	};
 }
 
@@ -124,6 +132,30 @@ int main(int argc, char** argv)
 	h.expect("01", h.command({ 0x0100, 0, 0, 0 }), { 0x0100, 0x0001, 0x0000, 0x0000 });
 	h.expect("07 rejected", h.command({ 0x0700, 0, 0, 0 }), { 0xff00, 0x4101, 0x0100, 0x0096 });
 
+	// The TOC of one data track from 150 (play.md, 0x02's table), lead-out after the image's sectors.
+	h.expect("02", h.command({ 0x0200, 0, 0, 0 }, 0x0003), { 0x4100, 0x00cc, 0, 0 });
+	const std::vector<uint16_t> toc = h.read(204);
+	check(toc[0] == 0x4100 && toc[1] == 0x0096, "track 1 at 150");
+	check(toc[2] == 0xffff && toc[197] == 0xffff, "no track 2 or 99");
+	check(toc[198] == 0x4101 && toc[200] == 0x4101, "first and last track 1");
+	check(toc[202] == 0x4100 && toc[203] == 150 + IMAGE_SECTORS, "the lead-out");
+	h.expect("06 after the TOC", h.command({ 0x0600, 0, 0, 0 }), { 0x0100, 0x00cc, 0, 0 });
+
+	// A sector put and got back: the channel from the host, then to it, with the FIFO.
+	h.expect("64", h.command({ 0x6400, 0, 0x0000, 1 }, 0x0003), { 0x4100, 0x4101, 0x0100, 0x0096 });
+	std::vector<uint16_t> data(1024);
+	for(size_t i = 0; i < data.size(); i++) data[i] = static_cast<uint16_t>(i * 257 + 1);
+	for(uint16_t word : data) h.bus->writeWord(DATA_PORT, word);
+	h.run(0.001);
+	h.expect("06 after the put", h.command({ 0x0600, 0, 0, 0 }, 0x0081), { 0x0100, 0x0400, 0, 0 });
+	h.expect("51", h.command({ 0x5100, 0, 0x0000, 0 }), { 0x0100, 0, 0, 1 });
+	h.expect("61", h.command({ 0x6100, 0, 0x0000, 1 }, 0x0003), { 0x4100, 0x4101, 0x0100, 0x0096 });
+	const std::vector<uint16_t> got = h.read(1024);
+	check(got == data, "the sector comes back as it went");
+	h.expect("06 after the get", h.command({ 0x0600, 0, 0, 0 }, 0x0081), { 0x0100, 0x0400, 0, 0 });
+
+	h.expect("04 reset", h.command({ 0x0401, 0xffff, 0, 0xffff }, 0x0bc1), { 0x0000, 0x4101, 0x0100, 0x0096 });
+	h.expect("50", h.command({ 0x5000, 0, 0, 0 }), { 0x0100, 200, 0x1800, 200 });
 	h.expect("ff", h.command({ 0xff00, 0, 0x1234, 0x5678 }), { 0x1234, 0x5678, 0x1234, 0x5678 });
 	check(h.bus->cdBoard && h.bus->cdBoard->failure().empty(), "the board has not failed: "
 	      + (h.bus->cdBoard ? h.bus->cdBoard->failure() : std::string("none")));
