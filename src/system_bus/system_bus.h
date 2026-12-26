@@ -338,6 +338,8 @@ public:
     static constexpr uint32_t CD_SECTORS_PER_SEC = 150;
     // The drive's report period with its tray open, in us (#331, spec/cdblock/interface.md 4.3: 332,520 cycles of the
     // bench's 20 MHz). With a disc in, the period is a sector's.
+    // FF 01's CR2 with no MPEG card: bits 7..4, the card's test, read FH (spec/cdblock/interface.md 0xFF).
+    static constexpr uint16_t CD_DIAG_NO_CARD = 0x00F0;
     static constexpr uint32_t CD_REPORT_OPEN_US = 16626;
     
     static constexpr double FRAC_ACTIVE_LINE = 0.80;

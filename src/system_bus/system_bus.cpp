@@ -3369,6 +3369,14 @@ static constexpr double CD_REPORT_BACKLOG = 400;
 // any split. The drive's report goes on its own count (#331), after the steps, so it holds where they left it.
 void SystemBus::cdTick(double sectors)
 {
+	// The pending command first, disc or none: the firmware answers every command without one (interface.md 4.3,
+	// native.md interface#19). It waited behind the disc's test, and with the tray empty it was answered only when a
+	// second command came.
+	if(this->cdCmdPending >= 0 && (!this->cdReader || !this->cd))
+	{
+		this->cdCmdPending -= sectors;
+		if(this->cdCmdPending < 0) this->_cdResolveCommand();
+	}
 	if(!this->cdReader || !this->cd) return;
 	CdState& cd = *this->cd;
 	// (The drive spin-up after inserting a disc is handled by _cdDriveStep, which is the
@@ -4799,6 +4807,13 @@ case 0x55:   // Exec FAD Search: searches for a sector by FAD within a partition
 				this->_cdRespStatus(false, 0);   // reports the status and fires CMOK
 				this->cd->fls.abort = true;
 				if(this->_cdFlsStep()) this->_cdIrq(CD_HIRQ_EFLS);
+				break;
+
+			case 0xFF:   // Diagnostics: raw words, no status byte (interface.md 0xFF, measured; #208)
+				// 0 echoes CR3 and CR4; 1 gives the startup check's words with no MPEG card and the program's sum, 0 on
+				// the firmware followed there (//? another firmware's is its own); the others zeros.
+				if((cr[0] & 0xFF) == 0) this->_cdResp(cr[2], cr[3], cr[2], cr[3]);
+				else this->_cdResp(0, (cr[0] & 0xFF) == 1 ? CD_DIAG_NO_CARD : 0, 0, 0);
 				break;
 
 			case 0xE0:   // Auth Device: authenticates the disc (copy protection)

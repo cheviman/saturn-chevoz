@@ -18,11 +18,11 @@ time-cmok-wait interface#5
 time-cmok-02 interface#5
 report-read-mark-is-clear-when-not-reading interface#8
 report-tray-open-has-no-position play#5 drive#7
-report-no-disc interface#19
-toc-no-disc interface#19
-play-with-no-disc interface#19
-auth-no-disc interface#19
-auth-tray-open-closes-the-gate interface#19
+report-no-disc interface#4
+toc-no-disc interface#4
+play-with-no-disc interface#4
+auth-no-disc interface#4
+auth-tray-open-closes-the-gate interface#4
 boot-signature interface#2
 boot-answers-before-the-first-report interface#1 play#1
 startup-to-pause-at-150 play#7
@@ -40,8 +40,6 @@ end-transfer-toc-10-words interface#15
 end-transfer-stopped-at-100-words interface#15
 end-transfer-nothing-read interface#15
 end-transfer-one-sector-whole interface#16
-diagnostics-echo interface#17
-diagnostics-results-and-zero interface#17
 transfer-open-answer-and-drdy interface#20
 flags-tray-by-hand-efls-after-dchg play#28
 session-info-first-track-at-300 play#4
