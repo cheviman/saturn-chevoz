@@ -5,10 +5,13 @@
  *                  (the same page), alone and through the sprite's color calculation (p.234-235). The mode 0 case is
  *                  the control: it passes with the old 5-bit read too, the mode 2 ones don't. Since #117 the sprite
  *                  is composed by the VDP2 among its images, over the back screen here (p.176).
- *    Version:      0.2.0
+ *                  And a palette dot whose color calculation goes by its color data's MSB takes color RAM's, not its
+ *                  own word's (#342; p.42 and p.205).
+ *    Version:      0.3.0
  *    Created:      02-12-2026
  *    Modified:     04-12-2026 (#117: composed through the VDP2; the ratio case with two equal 8-bit images is gone,
- *                  the back screen has 5 bits a channel)
+ *                  the back screen has 5 bits a channel);
+ *                  25-12-2026 (#342: the MSB)
  *    Author:       Sebastian Toyos
  */
 #include "system_bus/system_bus.h"
@@ -20,6 +23,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <memory>
+#include <string>
 #include <vector>
 
 namespace
@@ -37,6 +41,9 @@ namespace
 	// SPCTL: type 0 (bits 3-0), SPCCCS 0 (bits 13-12: priority <= condition number) and SPCCN 7 (bits 10-8), so the
 	// sprite's color calculation condition holds at any priority (p.205)
 	constexpr uint16_t SPCTL_TYPE0_SPCCN_7 = 0x0700;
+	// Type 1 (PR in bits 15-13, Figure 9.1) with SPCCCS 3, the color data's MSB
+	constexpr uint16_t SPCTL_TYPE1_MSB = 0x3001;
+	constexpr uint32_t PRISC = 0xF4;    // register 4 in bits 2-0: the one of a type 1 word with its MSB at 1 alone
 	constexpr uint16_t TV_320 = 0x8000; // DISP, 320x224 (p.16)
 	constexpr uint16_t CRMD_SHIFT = 12;
 	constexpr uint16_t CCCTL_SPCCEN = 0x40;   // sprite color calculation enable
@@ -55,6 +62,7 @@ namespace
 
 	struct Rig
 	{
+		uint16_t spctl = SPCTL_TYPE0_SPCCN_7, word = INDEX;
 		std::unique_ptr<saturn::SystemBus> bus = std::make_unique<saturn::SystemBus>();
 		std::unique_ptr<saturn::Vdp2> vdp2 = std::make_unique<saturn::Vdp2>(bus.get());
 		std::unique_ptr<saturn::Vdp1> vdp1 = std::make_unique<saturn::Vdp1>(bus.get());
@@ -79,15 +87,16 @@ namespace
 		{
 			vdp2Reg(TVMD, TV_320);
 			vdp2Reg(PRISA, PRISA_S0_1);
-			vdp2Reg(SPCTL, SPCTL_TYPE0_SPCCN_7);
+			vdp2Reg(PRISC, PRISA_S0_1);
+			vdp2Reg(SPCTL, spctl);
 			vdp2Reg(BKTAU, BKTAU_VALUE);
 			vdp2Reg(BKTAL, 0);
 			const uint16_t back = static_cast<uint16_t>((b5 << 10) | (g5 << 5) | r5);
 			bus->vdp2Vram[BACK_ADDR] = static_cast<uint8_t>(back >> 8);
 			bus->vdp2Vram[BACK_ADDR + 1] = static_cast<uint8_t>(back & 0xFF);
 			const size_t o = static_cast<size_t>(DOT_Y * BANK_W + DOT_X) * 2;
-			bus->vdp1Fb[o] = static_cast<uint8_t>(INDEX >> 8);
-			bus->vdp1Fb[o + 1] = static_cast<uint8_t>(INDEX & 0xFF);
+			bus->vdp1Fb[o] = static_cast<uint8_t>(word >> 8);
+			bus->vdp1Fb[o + 1] = static_cast<uint8_t>(word & 0xFF);
 			vdp1->_swapBanks();
 			vdp1->publishSpriteWindow();
 			vdp1->publishSpriteLayer(vdp2->spriteDots);
@@ -140,6 +149,21 @@ int main()
 		rig.vdp2Reg(CCCTL, CCCTL_SPCCEN | CCCTL_CCMD);
 		rig.colorLong(INDEX, {255, 129, 7});
 		check("mode 2, added to the back screen", rig.compose(1, 1, 12), {255, 137, 103});
+	}
+
+	// #342: the condition by the MSB, with the word's bit and color RAM's in their four ways, added to a back screen
+	// of 8, 8, 96: only color RAM's counts
+	for(int way = 0; way < 4; way++)
+	{
+		const bool inWord = (way & 1) != 0, inCram = (way & 2) != 0;
+		Rig rig;
+		rig.spctl = SPCTL_TYPE1_MSB;
+		rig.word = static_cast<uint16_t>(INDEX | (inWord ? 0x8000 : 0));
+		rig.vdp2Reg(CCCTL, CCCTL_SPCCEN | CCCTL_CCMD);
+		rig.colorWord(INDEX, 10, 11, 12);
+		if(inCram) rig.bus->cram[INDEX * 2] |= 0x80;
+		const std::string name = std::string("by the MSB: the word's ") + (inWord ? "1" : "0") + ", color RAM's " + (inCram ? "1" : "0");
+		check(name.c_str(), rig.compose(1, 1, 12), inCram ? Rgb{88, 96, 192} : Rgb{80, 88, 96});
 	}
 
 	std::printf("%d checks, %d failed\n", checks, failed);

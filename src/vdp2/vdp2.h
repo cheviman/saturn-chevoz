@@ -523,6 +523,7 @@ public:
     std::array<int, 3> colorFromCram(int index, int mode);
     // The same read over a color RAM given by the caller: the VDP1's compositor takes palette sprites with it (#121)
     static std::array<int, 3> colorOfCram(const std::vector<uint8_t>& cram, int index, int mode);
+    static bool cramMsb(const std::vector<uint8_t>& cram, int index, int mode);   // and with it (#342)
     void _fillField(std::vector<uint8_t>& buf, uint8_t value);
     void _putPixel(int i, int j, const std::array<int, 3>& rgb);
     void _putPixelLayer(int i, int j, const std::array<int, 3>& rgb, const LayerConfig& layer, bool makeCC);
