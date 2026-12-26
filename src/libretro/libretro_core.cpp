@@ -1,0 +1,426 @@
+/**
+ *    Name:         libretro_core.cpp
+ *    Description:  chevoz as a libretro core (#93): the machine of chevoz_headless and chevoz's window behind
+ *                  libretro.h, for RetroArch and the frontends built on libretro. The frontend owns the window, the
+ *                  sound, the input and the menus; this file gives it each frame as composed (the one --frame-hashes
+ *                  hashes), the SCSP's sound, and reads the pads. The MCP, gdb and Saturn Explorer's taps are not
+ *                  here: a frontend doesn't expect a core to open a socket.
+ *    Version:      0.1.0
+ *    Created:      26-12-2026
+ *    Modified:     26-12-2026
+ *    Author:       Sebastian Toyos
+ */
+
+#include "libretro/libretro.h"
+
+#include "app/bios_check.h"
+#include "app/region_check.h"
+#include "headless/audio_out.h"
+#include "machine/machine.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdarg>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace fs = std::filesystem;
+using namespace saturn;
+using namespace saturn::machine;
+
+namespace
+{
+	constexpr const char* CORE_NAME = "chevoz";
+	constexpr const char* CORE_VERSION = "0.1.0";
+	constexpr const char* CORE_EXTENSIONS = "cue|iso|bin|img|chd";
+	constexpr double AUDIO_RATE = WavFloatWriter::SAMPLE_RATE;
+	constexpr float AUDIO_FULL_SCALE = 32768.0f;   // the SCSP's 16-bit sample is the float times this
+	// The picture without interlace or hi-res, and its 4:3 screen; the largest one is the VDP2's (704x512).
+	constexpr unsigned BASE_WIDTH = 320, BASE_HEIGHT = 224;
+	constexpr float ASPECT = 4.0f / 3.0f;
+	// A path the frontend gives: longer than any of the three systems takes is refused unread.
+	constexpr size_t PATH_MAX_BYTES = 4096;
+	constexpr unsigned MESSAGE_FRAMES = 600;   // ten seconds on an NTSC field rate
+	constexpr unsigned PORTS = 2;
+
+	// The RetroPad's button for each bit of the two bytes the SATURN pad sends (ST-169-R1 table 3.10), from bit 7
+	// down: Right Left Down Up Start A C B, then R X Y Z L. The window's default map (#88): South A, East B, right
+	// shoulder C, West X, North Y, left shoulder Z, the triggers L and R.
+	constexpr unsigned FIRST_BYTE[8] = { RETRO_DEVICE_ID_JOYPAD_RIGHT, RETRO_DEVICE_ID_JOYPAD_LEFT,
+		RETRO_DEVICE_ID_JOYPAD_DOWN, RETRO_DEVICE_ID_JOYPAD_UP, RETRO_DEVICE_ID_JOYPAD_START, RETRO_DEVICE_ID_JOYPAD_B,
+		RETRO_DEVICE_ID_JOYPAD_R, RETRO_DEVICE_ID_JOYPAD_A };
+	constexpr unsigned SECOND_BYTE[5] = { RETRO_DEVICE_ID_JOYPAD_R2, RETRO_DEVICE_ID_JOYPAD_Y,
+		RETRO_DEVICE_ID_JOYPAD_X, RETRO_DEVICE_ID_JOYPAD_L, RETRO_DEVICE_ID_JOYPAD_L2 };
+
+	retro_environment_t environment = nullptr;
+	retro_video_refresh_t videoRefresh = nullptr;
+	retro_audio_sample_batch_t audioBatch = nullptr;
+	retro_input_poll_t inputPoll = nullptr;
+	retro_input_state_t inputState = nullptr;
+	retro_log_printf_t logPrint = nullptr;
+
+	// What the frontend plugged into each port: kept here because the bus is built anew at each load.
+	bool portPlugged[PORTS] = { true, true };
+
+	struct Content
+	{
+		bool loaded = false;
+		bool failed = false;               // the machine threw: no more frames
+		std::string discPath;              // as the frontend gave it (UTF-8)
+		std::string biosName;
+		std::vector<uint8_t> bios;
+		std::string region = "bios";
+		std::vector<uint32_t> picture;     // the frame as XRGB8888
+		unsigned width = BASE_WIDTH, height = BASE_HEIGHT;
+		AudioFrame sound;
+		std::vector<int16_t> samples;
+	};
+	Content content;
+
+	void say(retro_log_level level, const char* format, ...)
+	{
+		char text[1024];
+		va_list args;
+		va_start(args, format);
+		std::vsnprintf(text, sizeof text, format, args);
+		va_end(args);
+		if(logPrint) logPrint(level, "[%s] %s\n", CORE_NAME, text);
+		else std::fprintf(stderr, "[%s] %s\n", CORE_NAME, text);
+	}
+
+	// An error or a notice the player must see: the log and the frontend's screen.
+	void show(retro_log_level level, const std::string& text)
+	{
+		say(level, "%s", text.c_str());
+		retro_message message = { text.c_str(), MESSAGE_FRAMES };
+		if(environment) environment(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
+	}
+
+	std::string directory(unsigned which)
+	{
+		const char* path = nullptr;
+		if(!environment || !environment(which, &path) || !path) return std::string();
+		const void* end = std::memchr(path, 0, PATH_MAX_BYTES);
+		return end ? std::string(path) : std::string();
+	}
+
+	// The loader takes the host's narrow encoding, as argv gives it (the debugging core's load does the same); the
+	// frontend's paths are UTF-8. Throws for a name the host's encoding can't write.
+	//? On Windows a name outside the system's code page isn't loaded: the loader would need wide paths throughout.
+	std::string hostPath(const std::string& utf8)
+	{
+		return fs::u8path(utf8).string();
+	}
+
+	// The BIOS of `system` for the disc: among the dumps whose area the disc names, a measured one that draws first;
+	// without one, the first that draws. Empty path when the folder has none.
+	app::BiosFile chooseBios(const std::string& system, const std::string& discAreas)
+	{
+		app::BiosFile best;
+		int bestScore = -1;
+		for(const app::BiosFile& f : app::listBioses(system))
+		{
+			int score = 0;
+			if(discAreas.find(f.check.area) != std::string::npos) score += 4;
+			if(f.check.note.empty()) score += 2;
+			if(f.check.verdict == app::BiosVerdict::KNOWN) score += 1;
+			if(score > bestScore) { bestScore = score; best = f; }
+		}
+		return best;
+	}
+
+	bool readFile(const std::string& utf8, std::vector<uint8_t>& bytes)
+	{
+		std::ifstream in(fs::u8path(utf8), std::ios::binary);
+		if(!in.is_open()) return false;
+		bytes.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+		return true;
+	}
+
+	// The machine powered on with the content's BIOS and `disc`, in chevoz_headless's order, so its frames are the
+	// headless's. Throws as insertDisc does.
+	void powerOn(std::unique_ptr<CdReader> disc)
+	{
+		build();
+		applyBios(content.biosName, content.bios.data(), content.bios.size());
+		insertDisc(disc.get());
+		reader = std::move(disc);
+		applyRegion(content.region);
+		cpuSlave->tracing = true;
+		cpu->tracing = true;
+	}
+
+	bool load(const std::string& path)
+	{
+		const std::string system = directory(RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY);
+		std::unique_ptr<CdReader> disc = readDisc(hostPath(path));
+		const auto* info = disc->info();
+		const std::string areas = info ? info->region : std::string();
+		const app::BiosFile bios = system.empty() ? app::BiosFile() : chooseBios(system, areas);
+		if(bios.path.empty() || !readFile(bios.path, content.bios) || content.bios.size() != app::BIOS_SIZE)
+		{
+			show(RETRO_LOG_ERROR, "No Saturn BIOS: copy a 512 KB BIOS file into the frontend's system folder"
+				+ (system.empty() ? std::string(" (it gave none)") : ": " + system));
+			return false;
+		}
+		content.biosName = bios.file;
+		cartOverride = CART_BY_SERIAL;
+		powerOn(std::move(disc));
+		content.discPath = path;
+		say(RETRO_LOG_INFO, "BIOS %s (%s)", bios.file.c_str(), bios.check.name.c_str());
+		const std::string notice = app::regionNotice(info ? info->title : std::string(), areas,
+			app::consoleArea(content.region, bios.check.area), content.region == "bios");
+		if(!notice.empty()) show(RETRO_LOG_WARN, notice);
+		return true;
+	}
+
+	void unload()
+	{
+		// powerOff also ends the machine's threads, which must not outlive the library.
+		powerOff();
+		content = Content();
+	}
+
+	void readPads()
+	{
+		if(inputPoll) inputPoll();
+		for(unsigned port = 0; port < PORTS; port++)
+		{
+			Controller& pad = bus.ports[port];
+			pad.kind = portPlugged[port] ? CONTROLLER_PAD : CONTROLLER_NONE;
+			const auto pressed = [port](unsigned id)
+			{
+				return inputState && inputState(port, RETRO_DEVICE_JOYPAD, 0, id) != 0;
+			};
+			// 0 = pressed; the second byte's bits 2-0 are 1.
+			uint8_t first = 0xFF, second = 0xFF;
+			for(int i = 0; i < 8; i++) if(pressed(FIRST_BYTE[i])) first &= static_cast<uint8_t>(~(0x80 >> i));
+			for(int i = 0; i < 5; i++) if(pressed(SECOND_BYTE[i])) second &= static_cast<uint8_t>(~(0x80 >> i));
+			pad.a = portPlugged[port] ? first : 0xFF;
+			pad.b = portPlugged[port] ? second : 0xFF;
+		}
+	}
+
+	void geometry(retro_game_geometry& g)
+	{
+		g.base_width = content.width;
+		g.base_height = content.height;
+		g.max_width = VDP2_MAX_WIDTH;
+		g.max_height = VDP2_MAX_HEIGHT;
+		g.aspect_ratio = ASPECT;
+	}
+
+	// The frame composed as --frame-hashes composes it, its RGBA as XRGB8888 with the alpha in the unused byte.
+	void giveVideo()
+	{
+		bool displayOff = false;
+		std::string error;
+		if(!composeFrame(displayOff, error))
+		{
+			say(RETRO_LOG_ERROR, "VDP1 compose: %s", error.c_str());
+		}
+		else
+		{
+			const std::vector<uint8_t>& fb = vdp2->fb;
+			const unsigned width = static_cast<unsigned>(vdp2->width), height = static_cast<unsigned>(vdp2->height);
+			content.picture.resize(fb.size() / 4);
+			for(size_t i = 0; i < content.picture.size(); i++)
+				content.picture[i] = static_cast<uint32_t>(fb[i * 4 + 3]) << 24 | static_cast<uint32_t>(fb[i * 4]) << 16
+					| static_cast<uint32_t>(fb[i * 4 + 1]) << 8 | fb[i * 4 + 2];
+			if(width != content.width || height != content.height)
+			{
+				content.width = width;
+				content.height = height;
+				retro_game_geometry g;
+				geometry(g);
+				if(environment) environment(RETRO_ENVIRONMENT_SET_GEOMETRY, &g);
+			}
+		}
+		if(videoRefresh && content.picture.size() >= static_cast<size_t>(content.width) * content.height)
+			videoRefresh(content.picture.data(), content.width, content.height, content.width * sizeof(uint32_t));
+	}
+
+	void giveAudio()
+	{
+		drainAudio(bus.scspEngine, content.sound);
+		content.samples.resize(content.sound.left.size() * 2);
+		const auto sample = [](float v)
+		{
+			return static_cast<int16_t>(std::max(-32768.0f, std::min(32767.0f, std::round(v * AUDIO_FULL_SCALE))));
+		};
+		for(size_t i = 0; i < content.sound.left.size(); i++)
+		{
+			content.samples[i * 2] = sample(content.sound.left[i]);
+			content.samples[i * 2 + 1] = sample(content.sound.right[i]);
+		}
+		if(!audioBatch) return;
+		// A frontend may take part of a batch; one that takes nothing gets no retry.
+		for(size_t done = 0, frames = content.sound.left.size(); done < frames;)
+		{
+			const size_t taken = audioBatch(content.samples.data() + done * 2, frames - done);
+			if(!taken) break;
+			done += taken;
+		}
+	}
+}
+
+// Nothing thrown crosses into the frontend: a C caller can't catch it.
+
+RETRO_API unsigned retro_api_version(void) { return RETRO_API_VERSION; }
+
+RETRO_API void retro_set_environment(retro_environment_t cb)
+{
+	environment = cb;
+	retro_log_callback log = {};
+	logPrint = cb(RETRO_ENVIRONMENT_GET_LOG_INTERFACE, &log) ? log.log : nullptr;
+	bool noGame = false;
+	cb(RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME, &noGame);
+	static const retro_controller_description pads[] = { { "SATURN pad", RETRO_DEVICE_JOYPAD }, { "None", RETRO_DEVICE_NONE } };
+	static const retro_controller_info ports[PORTS + 1] = { { pads, 2 }, { pads, 2 }, { nullptr, 0 } };
+	cb(RETRO_ENVIRONMENT_SET_CONTROLLER_INFO, const_cast<retro_controller_info*>(ports));
+}
+
+RETRO_API void retro_set_video_refresh(retro_video_refresh_t cb) { videoRefresh = cb; }
+RETRO_API void retro_set_audio_sample(retro_audio_sample_t) {}   // the sound goes in batches
+RETRO_API void retro_set_audio_sample_batch(retro_audio_sample_batch_t cb) { audioBatch = cb; }
+RETRO_API void retro_set_input_poll(retro_input_poll_t cb) { inputPoll = cb; }
+RETRO_API void retro_set_input_state(retro_input_state_t cb) { inputState = cb; }
+
+RETRO_API void retro_init(void)
+{
+	for(bool& plugged : portPlugged) plugged = true;
+}
+
+RETRO_API void retro_deinit(void)
+{
+	try { unload(); }
+	catch(const std::exception& e) { say(RETRO_LOG_ERROR, "%s", e.what()); }
+}
+
+RETRO_API void retro_get_system_info(retro_system_info* info)
+{
+	std::memset(info, 0, sizeof(*info));
+	info->library_name = CORE_NAME;
+	info->library_version = CORE_VERSION;
+	info->valid_extensions = CORE_EXTENSIONS;
+	info->need_fullpath = true;   // the disc loader reads the files a cue names
+}
+
+RETRO_API void retro_get_system_av_info(retro_system_av_info* info)
+{
+	std::memset(info, 0, sizeof(*info));
+	geometry(info->geometry);
+	// The field's rate: the SH-2's clock over a field's cycles, by region and HRESO (59.83 or 49.92 Hz).
+	double fps = 60000.0 / 1001;
+	if(content.loaded)
+	{
+		bus.latchFieldTiming();
+		fps = static_cast<double>(bus.clockHz()) / (static_cast<double>(bus.linesPerFrame) * bus.cyclesPerLine);
+	}
+	info->timing.fps = fps;
+	info->timing.sample_rate = AUDIO_RATE;
+}
+
+RETRO_API void retro_set_controller_port_device(unsigned port, unsigned device)
+{
+	if(port < PORTS) portPlugged[port] = device != RETRO_DEVICE_NONE;
+}
+
+RETRO_API bool retro_load_game(const retro_game_info* game)
+{
+	try
+	{
+		if(content.loaded) unload();
+		if(!game || !game->path || !std::memchr(game->path, 0, PATH_MAX_BYTES))
+		{
+			show(RETRO_LOG_ERROR, "No disc: the core needs the path of a .cue, .chd, .iso, .bin or .img");
+			return false;
+		}
+		retro_pixel_format format = RETRO_PIXEL_FORMAT_XRGB8888;
+		if(!environment || !environment(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &format))
+		{
+			show(RETRO_LOG_ERROR, "The frontend takes no XRGB8888 video");
+			return false;
+		}
+		if(!load(game->path)) { unload(); return false; }
+		content.loaded = true;
+		return true;
+	}
+	catch(const std::exception& e)
+	{
+		show(RETRO_LOG_ERROR, std::string("The disc can't be loaded: ") + e.what());
+		unload();
+		return false;
+	}
+}
+
+RETRO_API bool retro_load_game_special(unsigned, const retro_game_info*, size_t) { return false; }
+
+RETRO_API void retro_unload_game(void)
+{
+	try { unload(); }
+	catch(const std::exception& e) { say(RETRO_LOG_ERROR, "%s", e.what()); }
+}
+
+// A power cycle: what the console's batteries keep (the backup memory, SMEM, the clock) goes on.
+RETRO_API void retro_reset(void)
+{
+	if(!content.loaded) return;
+	try
+	{
+		const auto backup = std::make_unique<decltype(bus.backupRam)>(bus.backupRam);
+		const auto smem = bus.smpcSmem;
+		const int64_t rtcMs = bus.rtcMs;
+		std::unique_ptr<CdReader> disc = std::move(reader);
+		powerOn(std::move(disc));
+		bus.backupRam = *backup;
+		bus.smpcSmem = smem;
+		bus.rtcMs = rtcMs;
+		content.failed = false;
+	}
+	catch(const std::exception& e)
+	{
+		show(RETRO_LOG_ERROR, std::string("Reset failed: ") + e.what());
+		content.failed = true;
+	}
+}
+
+RETRO_API void retro_run(void)
+{
+	if(!content.loaded || content.failed) return;
+	try
+	{
+		readPads();
+		runFrame();
+		giveVideo();
+		giveAudio();
+	}
+	catch(const std::exception& e)
+	{
+		show(RETRO_LOG_ERROR, std::string("The emulation stopped: ") + e.what());
+		content.failed = true;
+	}
+	catch(...)
+	{
+		show(RETRO_LOG_ERROR, "The emulation stopped");
+		content.failed = true;
+	}
+}
+
+RETRO_API size_t retro_serialize_size(void) { return 0; }
+RETRO_API bool retro_serialize(void*, size_t) { return false; }
+RETRO_API bool retro_unserialize(const void*, size_t) { return false; }
+
+RETRO_API void retro_cheat_reset(void) {}
+RETRO_API void retro_cheat_set(unsigned, bool, const char*) {}
+
+RETRO_API unsigned retro_get_region(void) { return content.loaded && bus.isPal() ? RETRO_REGION_PAL : RETRO_REGION_NTSC; }
+
+RETRO_API void* retro_get_memory_data(unsigned) { return nullptr; }
+RETRO_API size_t retro_get_memory_size(unsigned) { return 0; }
