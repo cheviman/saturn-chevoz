@@ -2,9 +2,9 @@
  *    Name:         core_thread.cpp
  *    Description:  The machine on its own thread for chevoz's window (#88): audio-led pacing, the frame handed over
  *                  composed, the pad applied before each frame.
- *    Version:      0.3.3
+ *    Version:      0.3.4
  *    Created:      29-11-2026
- *    Modified:     21-12-2026 (0.3.3: the video viewers' read between two frames, #262),
+ *    Modified:     26-12-2026 (0.3.4: the run's input recorded and replayed, #261), 21-12-2026 (0.3.3: the video viewers' read between two frames, #262),
  *                  16-12-2026 (0.3.2: the port's kind and axes, not only the pad's bytes, #260)
  *    Author:       Sebastian Toyos
  */
@@ -17,6 +17,7 @@
 
 #include <cctype>
 #include <chrono>
+#include <set>
 #include <cstdio>
 #include <ctime>
 #include <filesystem>
@@ -93,6 +94,43 @@ namespace app
 		return line.str();
 	}
 
+	const char* const CoreThread::LAYER_NAMES[CoreThread::LAYER_COUNT] = { "nbg0", "nbg1", "nbg2", "nbg3", "rbg0", "sprite" };
+
+	bool CoreThread::applyLayers()
+	{
+		const unsigned mask = layersApplied = layerMask.load();
+		std::set<std::string> off;
+		for(int i = 0; i < LAYER_COUNT; i++)
+			if(mask >> i & 1) off.insert(LAYER_NAMES[i]);
+		if(mask & 1) off.insert("rbg1");
+		if(vdp2->layersOff == off) return false;
+		vdp2->layersOff = std::move(off);
+		return true;
+	}
+
+	// A line with no end is cut here: a program that never sends one, or a link cable's bytes.
+	constexpr size_t SCI_LINE_MAX = 512;
+
+	void CoreThread::attachSci()
+	{
+		for(std::string& line : sciLine) line.clear();
+		cpu->sciOut = [this](const Sh2&, int64_t, uint8_t byte) { sciByte(0, byte); };
+		cpuSlave->sciOut = [this](const Sh2&, int64_t, uint8_t byte) { sciByte(1, byte); };
+	}
+
+	void CoreThread::sciByte(int which, uint8_t byte)
+	{
+		std::string& line = sciLine[which];
+		if(byte != '\n')
+		{
+			// Other control characters would break the file's one line per line; "\r" ends a line with "\n".
+			if(byte != '\r') line.push_back(byte < 0x20 && byte != '\t' ? '.' : static_cast<char>(byte));
+			if(line.size() < SCI_LINE_MAX) return;
+		}
+		std::clog << (which ? "sci slave" : "sci master") << " f=" << framesEmulated << ": " << line << std::endl;
+		line.clear();
+	}
+
 	CoreThread::CoreThread(SDL_AudioStream* audio) : audio(audio) {}
 
 	CoreThread::~CoreThread()
@@ -145,6 +183,7 @@ namespace app
 		}
 		cpuSlave->tracing = true;
 		cpu->tracing = true;
+		attachSci();
 		static_assert(CORE_CART_BY_SERIAL == machine::CART_BY_SERIAL, "core_thread.h's copy of CART_BY_SERIAL");
 		if(discMounted) discMounted(product);
 		// The callback chose the cartridge from the settings: the slot takes it before the first frame (#91).
@@ -186,12 +225,16 @@ namespace app
 		if(cart) cart->clearDirty();
 		backupDirtySince = -1;
 		// --load-state (#91): the run starts from the state, before the thread's first frame.
+		startStateBytes.clear();
+		startStatePath.clear();
 		if(!loadFirstPath.empty())
 		{
 			std::string message;
 			if(!loadStateFile(loadFirstPath, message)) { error = message; return false; }
+			startStatePath = loadFirstPath;
 			loadFirstPath.clear();   // one run's: the window's next game starts from its power-on
 		}
+		if(!startRecording(error)) return false;
 
 		maxFrames = frameCap;
 		unpaced = noPacing || audio == nullptr;
@@ -199,6 +242,87 @@ namespace app
 		done = false;
 		thread = std::thread(&CoreThread::run, this);
 		return true;
+	}
+
+	// --replay and --record (#261), with the machine as the first frame finds it (headless.cpp's order).
+	bool CoreThread::startRecording(std::string& error)
+	{
+		const std::string record = recordNextPath, replayPath = replayNextPath;
+		recordNextPath.clear();
+		replayNextPath.clear();
+		replaying = false;
+		replayStep = 0;
+		if(record.empty() && replayPath.empty()) return true;
+		// The headless hashes the state file it loads: the machine's bytes, not the window's slot file around them.
+		std::vector<uint8_t> state;
+		if(!startStatePath.empty() && !readStateSlotState(startStatePath, state, error)) return false;
+		if(!replayPath.empty())
+		{
+			try
+			{
+				replay = InputReplay();
+				replay.load(replayPath);
+			}
+			catch(const std::exception& e) { error = std::string("--replay ") + e.what(); return false; }
+			const std::string refused = recordingRefusal(replay.header(),
+				currentRecordingHeader(framesEmulated, startStatePath, state, ""));
+			if(!refused.empty()) { error = "--replay " + replayPath + ": " + refused; return false; }
+			replaying = true;
+			std::clog << "chevoz: replaying " << replayPath << std::endl;
+		}
+		if(!record.empty())
+		{
+			std::string beside;
+			if(!startStatePath.empty())
+			{
+				beside = record + ".state";
+				std::ofstream out(beside, std::ios::binary | std::ios::trunc);
+				out.write(reinterpret_cast<const char*>(state.data()), static_cast<std::streamsize>(state.size()));
+				if(!out) { error = "--record: can't write " + beside; return false; }
+			}
+			if(!recorder.open(record, currentRecordingHeader(framesEmulated, beside, state, ""), error))
+			{
+				error = "--record: " + error;
+				return false;
+			}
+			std::clog << "chevoz: recording the input to " << record << std::endl;
+		}
+		return true;
+	}
+
+	bool CoreThread::applyInput()
+	{
+		const int frame = static_cast<int>(framesEmulated);
+		if(replaying && replay.endFrame() >= 0 && frame >= replay.endFrame())
+		{
+			replaying = false;
+			std::clog << "chevoz: the replay ended at frame " << frame << ": the input is the player's again" << std::endl;
+		}
+		recorder.before(bus);
+		if(replaying)
+		{
+			const std::vector<InputStep>& steps = replay.steps();
+			while(replayStep < steps.size() && steps[replayStep].frame <= frame)
+				applyInputStep(bus, steps[replayStep++]);
+		}
+		else
+		{
+			std::lock_guard<std::mutex> guard(lock);
+			for(int port = 0; port < 2; port++) toController(pads[port], bus.ports[port]);
+		}
+		recorder.after(frame, bus);
+		if(!replaying) return true;
+		const std::string differs = replay.check(frame, bus);
+		if(differs.empty()) return true;
+		std::lock_guard<std::mutex> guard(lock);
+		failureText = "replay: " + differs;
+		return false;
+	}
+
+	void CoreThread::endRecording()
+	{
+		recorder.end(framesEmulated);
+		replaying = false;
 	}
 
 	void CoreThread::stop()
@@ -356,6 +480,12 @@ namespace app
 			if(request == STATE_SAVE) ok = saveStateFile(path, slot, shown, message);
 			else if(request == STATE_LOAD)
 			{
+				// A recording is one line of time: it ends where the state takes the run elsewhere, and a replay with it.
+				if(recorder.recording() || replaying)
+				{
+					std::clog << "chevoz: a state is loaded: the recording or replay ends at frame " << framesEmulated << std::endl;
+					endRecording();
+				}
 				ok = loadStateFile(path, message);
 				if(ok)
 				{
@@ -478,11 +608,19 @@ namespace app
 				serveVideoRequest();
 				continue;
 			}
+			// The layer switches (#92), between two frames: paused, the frame in hand is composed again with them.
+			if(applyLayers() && pausedFlag && steps.load() == 0 && framesEmulated > 0)
+			{
+				Frame again;
+				std::string error;
+				if(!finish()) break;
+				if(composeFrame(again.displayOff, error)) publishFrame(*vdp2, framesEmulated, again.displayOff, again);
+			}
 			if(pausedFlag && steps.load() == 0)
 			{
 				soundPut = false;   // the queue drains while paused: nothing is late when it goes on
 				std::unique_lock<std::mutex> guard(lock);
-				wake.wait_for(guard, std::chrono::milliseconds(CORE_WAIT_MS), [this] { return quit || !pausedFlag || steps.load() > 0 || stateRequest.load() != STATE_NONE || videoRequest.load(); });
+				wake.wait_for(guard, std::chrono::milliseconds(CORE_WAIT_MS), [this] { return quit || !pausedFlag || steps.load() > 0 || stateRequest.load() != STATE_NONE || videoRequest.load() || layerMask.load() != layersApplied; });
 				continue;
 			}
 			if(!unpaced && !pausedFlag && SDL_GetAudioStreamQueued(audio) > audioLeadFrames.load() * CORE_AUDIO_FRAME_BYTES)
@@ -492,11 +630,8 @@ namespace app
 			}
 			if(steps.load() > 0) steps--;
 
-			{
-				// The pads before the frame: the SMPC reads the ports at the INTBACK the frame's code asks for.
-				std::lock_guard<std::mutex> guard(lock);
-				for(int port = 0; port < 2; port++) toController(pads[port], bus.ports[port]);
-			}
+			// The input before the frame: the SMPC reads the ports at the INTBACK the frame's code asks for.
+			if(!applyInput()) break;
 			runFrame();
 
 			drainAudio(bus.scspEngine, sound);
@@ -514,6 +649,10 @@ namespace app
 				soundPut = true;
 				SDL_PutAudioStreamData(audio, interleaved.data(), (int)(interleaved.size() * sizeof(float)));
 			}
+
+			// The characters that finished by the frame's end (#144's flush).
+			cpu->sciFlush();
+			cpuSlave->sciFlush();
 
 			std::string error;
 			if(!composeFrameApart(composed, error))
@@ -562,6 +701,7 @@ namespace app
 			}
 		}
 		finish();
+		endRecording();
 		if(maxFrames > 0 && framesEmulated > 0) endStateText = traceFields();
 		writeBackups();
 		done = true;

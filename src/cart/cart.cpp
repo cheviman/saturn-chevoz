@@ -1,9 +1,9 @@
 /**
  *    Name:         cart.cpp
  *    Description:  Ported from htmlsaturn (comments kept); the Action Replay's flash and Comms Link (#295) are chevoz's.
- *    Version:      0.3.0
+ *    Version:      0.4.0
  *    Created:      17-11-2026
- *    Modified:     21-12-2026 (0.3.0: the Action Replay, #295), 29-11-2026
+ *    Modified:     26-12-2026 (0.4.0: the flash's image, #316, and the Comms Link's PC side, #317), 21-12-2026 (0.3.0: the Action Replay, #295), 29-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -296,6 +296,20 @@ At29c010aTime Cartridge::_now() const
 //? flash's 256 Kbyte twice in its block. What answers at 0x22200000-0x223FFFFF (A21 high) is not given: open bus.
 static uint32_t arBlock(uint32_t offset) { return (offset >> AR_BLOCK_SHIFT) & AR_BLOCK_MASK; }
 
+// The PC writes its next byte once its last one is answered (the flag clear): INPUT takes it and the flag goes to 1.
+// MacDonald's notes give the flag's two edges, the PC's write and the Saturn's, not the times between them.
+//? STB's and ACK's timings are not in the notes: the PC is taken as one that waits for the ACK and writes at once,
+//? the byte there at the Saturn's next read of STATUS or INPUT. So nothing is written over an unanswered byte, which
+//? a PC that doesn't wait could do on a card.
+void Cartridge::_linkPoll()
+{
+	if(this->linkByteReady || !this->linkFromPc) return;
+	uint8_t byte = 0;
+	if(!this->linkFromPc(byte)) return;
+	this->linkInput = byte;
+	this->linkByteReady = true;
+}
+
 uint8_t Cartridge::_arByteRead(uint32_t offset, const At29c010aTime& time)
 {
 	if(offset >= AR_DECODED_END) return 0xFF;
@@ -312,6 +326,9 @@ uint8_t Cartridge::_arByteRead(uint32_t offset, const At29c010aTime& time)
 	//? fewer lines (and the register repeats over its block) is not given. Every other byte of a register's block
 	//? is open bus.
 	if((offset & AR_REGISTER_OFFSET_MASK) != AR_REGISTER_OFFSET) return 0xFF;
+	// The PC writes on its own time: what it has sent is looked for at the reads that could see it. INPUT's too,
+	// since a program may read it without STATUS first (libjanus's arp_sync_nonblock).
+	if(block == AR_BLOCK_STATUS || block == AR_BLOCK_INPUT) this->_linkPoll();
 	// STATUS: bit 0 the card's flag, the other seven read 1 (MacDonald's notes, Comms Link details, as libjanus's
 	// arp.c and sdk/tests/arp's model have it: ARP_STATUS_BYTE_READY).
 	if(block == AR_BLOCK_STATUS) return static_cast<uint8_t>(AR_STATUS_ONES | (this->linkByteReady ? AR_STATUS_BYTE_READY : 0));
@@ -338,6 +355,7 @@ void Cartridge::_arByteWrite(uint32_t offset, uint8_t value, const At29c010aTime
 	{
 		this->linkOutput = value;
 		this->linkByteReady = false;
+		if(this->linkToPc) this->linkToPc(value);
 	}
 	//? A write to STATUS or INPUT is in neither of MacDonald's notes: dropped (libjanus's arp.c, #205, writes none).
 }
@@ -351,6 +369,26 @@ void Cartridge::powerOn()
 	this->linkByteReady = false;
 }
 
+std::vector<uint8_t> Cartridge::flashImage() const
+{
+	std::vector<uint8_t> image(this->flash.empty() ? 0 : AR_FLASH_IMAGE_BYTES);
+	// The lane of _arByteRead: the image's byte i is chip i & 1's byte i >> 1.
+	for(size_t i = 0; i < image.size(); i++) image[i] = this->flash[i & 1].array[i >> 1];
+	return image;
+}
+
+void Cartridge::setFlashImage(const std::vector<uint8_t>& image)
+{
+	if(this->flash.empty() || image.size() != AR_FLASH_IMAGE_BYTES) return;
+	for(size_t i = 0; i < image.size(); i++) this->flash[i & 1].array[i >> 1] = image[i];
+}
+
+void Cartridge::settleFlash()
+{
+	const At29c010aTime time = this->_now();
+	for(At29c010a& chip : this->flash) chip.settle(time);
+}
+
 uint8_t Cartridge::peekByte(uint32_t addr)
 {
 	// The flash's chip by its peek (a read toggles I/O6 in a program cycle, and may end one); the rest of the slot's
@@ -361,7 +399,12 @@ uint8_t Cartridge::peekByte(uint32_t addr)
 		const uint32_t offset = a - CART_CS0_START;
 		if(offset < AR_DECODED_END && arBlock(offset) == AR_BLOCK_FLASH) return this->flash[offset & 1].peek(offset >> 1, this->_now());
 	}
-	return static_cast<uint8_t>(this->_read(addr, 1));
+	// The debugger's read takes no byte from the PC: the link is set aside for it (#317).
+	std::function<bool(uint8_t&)> link;
+	link.swap(this->linkFromPc);
+	const uint8_t value = static_cast<uint8_t>(this->_read(addr, 1));
+	link.swap(this->linkFromPc);
+	return value;
 }
 
 // Translates a CS0 address to the offset inside the DRAM buffer.

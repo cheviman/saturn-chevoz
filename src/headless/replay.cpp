@@ -107,6 +107,20 @@ namespace saturn
 		return h;
 	}
 
+	std::string recordingRefusal(const RecordingHeader& made, const RecordingHeader& now)
+	{
+		if(made.product != now.product)
+			return "it is of the disc " + made.product + ", the disc mounted is " + now.product;
+		if(made.startFrame != now.startFrame)
+			return "it starts at frame " + std::to_string(made.startFrame)
+				+ (made.startState.empty() ? std::string(", from power-on") : ", from the state " + made.startState)
+				+ "; this run starts at frame " + std::to_string(now.startFrame);
+		if(made.startStateHash != now.startStateHash)
+			return made.startState.empty() ? std::string("it starts from power-on, this run from a state")
+				: "it starts from the state " + made.startState + " (" + made.startStateHash + "), this run from another";
+		return "";
+	}
+
 	std::string portReport(const SystemBus& bus, int port)
 	{
 		std::vector<uint8_t> bytes;

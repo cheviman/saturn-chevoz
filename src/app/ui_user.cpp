@@ -14,6 +14,7 @@
 #include "app/ui_settings.h"
 #include "app/state_slots.h"
 #include "app/texture_cache.h"
+#include "app/library.h"
 
 #include <imgui.h>
 
@@ -196,6 +197,44 @@ namespace app
 		if(app.slotSelected >= STATE_SLOTS) app.slotSelected = STATE_SLOTS - 1;
 	}
 
+	std::string pausedLine(int64_t frame, int64_t playedSeconds)
+	{
+		std::string number = std::to_string(frame);
+		for(int at = static_cast<int>(number.size()) - 3; at > 0; at -= 3) number.insert(static_cast<size_t>(at), 1, ',');
+		std::string line = "Paused \xC2\xB7 frame " + number;
+		if(playedSeconds >= 0) line += " \xC2\xB7 " + playedText(playedSeconds) + " played";
+		return line;
+	}
+
+	static std::tm localTime(std::time_t t)
+	{
+		std::tm tm{};
+#ifdef _WIN32
+		localtime_s(&tm, &t);
+#else
+		localtime_r(&t, &tm);
+#endif
+		return tm;
+	}
+
+	std::string slotDateText(int64_t when, int64_t now)
+	{
+		const std::tm then = localTime(static_cast<std::time_t>(when));
+		std::tm day = localTime(static_cast<std::time_t>(now));
+		const auto same = [&then](const std::tm& d) { return then.tm_year == d.tm_year && then.tm_yday == d.tm_yday; };
+		char clock[8], text[32];
+		std::strftime(clock, sizeof clock, "%H:%M", &then);
+		if(same(day)) return std::string("Today ") + clock;
+		// The day before, from noon: a day of 23 or 25 hours doesn't move it.
+		day.tm_hour = 12;
+		day.tm_mday -= 1;
+		day.tm_isdst = -1;
+		std::mktime(&day);
+		if(same(day)) return std::string("Yesterday ") + clock;
+		std::strftime(text, sizeof text, "%Y-%m-%d %H:%M", &then);
+		return text;
+	}
+
 	static void drawStatesTab(App& app, float k, float inner)
 	{
 		const bool running = app.core && app.core->started();
@@ -259,21 +298,8 @@ namespace app
 				name = nameBuf;
 			}
 			draw->AddText(ImGui::GetFont(), theme::FONT_SIZE * k, ImVec2(at.x + pad, textY), theme::TEXT, name);
-			char dateBuf[32];
-			if(info.exists)
-			{
-				std::time_t t = (std::time_t)info.savedAt;
-				std::tm tm{};
-#ifdef _WIN32
-				localtime_s(&tm, &t);
-#else
-				localtime_r(&t, &tm);
-#endif
-				strftime(dateBuf, sizeof(dateBuf), "%Y-%m-%d %H:%M", &tm);
-			}
-			else
-				snprintf(dateBuf, sizeof(dateBuf), "Empty");
-			draw->AddText(ImGui::GetFont(), theme::FONT_SIZE_SMALL * k, ImVec2(at.x + pad, textY + theme::FONT_SIZE * k), theme::DIM, dateBuf);
+			const std::string date = info.exists ? slotDateText(info.savedAt, static_cast<int64_t>(std::time(nullptr))) : "Empty";
+			draw->AddText(ImGui::GetFont(), theme::FONT_SIZE_SMALL * k, ImVec2(at.x + pad, textY + theme::FONT_SIZE * k), theme::DIM, date.c_str());
 			ImGui::PopID();
 		}
 		ImGui::EndChild();
@@ -283,12 +309,17 @@ namespace app
 		const bool selExists = (sel < (int)app.slots.size()) && app.slots[sel].exists;
 		const std::string path = stateSlotPath(app.settings.folder(), app.core->discProduct(), sel);
 
+		// The buttons name the slot they act on; X saves to it (the design's hint).
+		const std::string slotName = sel == STATE_SLOT_QUICK ? std::string("Quick") : "Slot " + std::to_string(sel);
+		const std::string loadLabel = ICON_ARROW_ROTATE_LEFT "  Load " + slotName + "###load";
+		const std::string saveLabel = ICON_FLOPPY_DISK "  " + (selExists ? "Save over " + slotName : std::string("Save here")) + "###save";
+		if(!busy && ImGui::IsKeyPressed(ImGuiKey_GamepadFaceLeft, false)) app.core->saveState(path, sel);
 		ImGui::BeginDisabled(busy || !selExists);
-		if(guideButton(ICON_ARROW_ROTATE_LEFT "  Load", true, k)) app.core->loadState(path);
+		if(guideButton(loadLabel.c_str(), true, k)) app.core->loadState(path);
 		ImGui::EndDisabled();
 		ImGui::SameLine();
 		ImGui::BeginDisabled(busy);
-		if(guideButton(ICON_FLOPPY_DISK "  Save here", false, k)) app.core->saveState(path, sel);
+		if(guideButton(saveLabel.c_str(), false, k)) app.core->saveState(path, sel);
 		ImGui::EndDisabled();
 		ImGui::SameLine();
 		ImGui::BeginDisabled(busy || !selExists);
@@ -402,12 +433,10 @@ namespace app
 		ImGui::PushFont(app.fonts.uiBold, GUIDE_TITLE_SIZE * k);
 		ImGui::TextUnformatted(running && !app.core->discTitle().empty() ? app.core->discTitle().c_str() : "chevoz");
 		ImGui::PopFont();
-		char line[GUIDE_TEXT_SIZE];
-		if(running) snprintf(line, sizeof line, "Paused  -  frame %lld", (long long)app.core->frameCount());
-		else snprintf(line, sizeof line, "No disc running");
+		const std::string line = running ? pausedLine(app.core->frameCount(), app.playedSeconds) : std::string("No disc running");
 		ImGui::PushFont(app.fonts.mono, 0.0f);
 		ImGui::PushStyleColor(ImGuiCol_Text, theme::DIM);
-		ImGui::TextUnformatted(line);
+		ImGui::TextUnformatted(line.c_str());
 		ImGui::PopStyleColor();
 		ImGui::PopFont();
 		ImGui::EndGroup();
@@ -504,6 +533,8 @@ namespace app
 		ImGui::SetCursorPos(ImVec2(padX, ImGui::GetCursorPosY() + padY * 0.5f));
 		guideHint(app, k, "A", theme::OK, "Select");
 		if(guideHint(app, k, "B", theme::BAD, "Back")) closeAsked = true;
+		// A click on it does nothing: the States tab's button beside says the same.
+		if(app.guideTab == GUIDE_STATES && running) guideHint(app, k, "X", theme::INFO, "Save here");
 		if(guideHint(app, k, ICON_HOUSE, theme::MUTED, "Resume")) closeAsked = true;
 		// The design's last word, at the strip's right.
 		static const char* const GUIDE_FOOT = "Home or Esc opens and closes this guide";

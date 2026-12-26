@@ -1,9 +1,9 @@
 /**
  *    Name:         cart.h
  *    Description:  Sega Saturn A-bus cartridge emulation (DRAM, Backup RAM, ROM); a line-for-line port of htmlsaturn's cart.js.
- *    Version:      0.3.0
+ *    Version:      0.4.0
  *    Created:      16-11-2026
- *    Modified:     21-12-2026 (0.3.0: the Action Replay, #295), 23-11-2026
+ *    Modified:     26-12-2026 (0.4.0: the flash's image, #316, and the Comms Link's PC side, #317), 21-12-2026 (0.3.0: the Action Replay, #295), 23-11-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -91,6 +91,9 @@ static constexpr uint8_t CART_CTG_UNMEASURED = 0x00;
 // flash at 0x22000000-0x2203FFFF mirrored every 256 Kbyte, the Comms Link's OUTPUT at 0x22080001, STATUS at
 // 0x22100001 and INPUT at 0x22180001, the DRAM at 0x22400000. The offsets are from CS0's start.
 static constexpr size_t AR_FLASH_CHIPS = 2;                   // two AT29C010A-12PC, one per byte lane
+// The flash's image (--cart-flash, #316): both chips interleaved as the bus sees them, the even byte chip 0.
+//? A dump of a cartridge is what says its file's byte order: none has been compared. The bus's is taken.
+static constexpr size_t AR_FLASH_IMAGE_BYTES = AR_FLASH_CHIPS * AT29C010A_SIZE;
 static constexpr uint32_t AR_DRAM_START = 0x02400000;
 static constexpr uint32_t AR_DECODED_END = 0x00200000;        // A21 high: nothing the notes give (cart.cpp's arBlock)
 static constexpr uint32_t AR_BLOCK_SHIFT = 19;                // A20-A19 pick the block
@@ -254,12 +257,26 @@ public:
     uint8_t linkInput;
     uint8_t linkOutput;
     bool linkByteReady;
+    // The PC side (#317), empty with nothing on the card's other end: linkFromPc gives the next byte the PC writes,
+    // false while it has none; linkToPc takes each byte the Saturn writes to OUTPUT. The host's wiring, as clock.
+    std::function<bool(uint8_t&)> linkFromPc;
+    std::function<void(uint8_t)> linkToPc;
     // The machine's clock, for the flash's times: SystemBus::putCartridge wires it. Without it the time stands at 0.
     std::function<At29c010aTime()> clock;
     // Power on (machine::powerOn): the flash keeps its array and its nonvolatile settings, not its mode.
     void powerOn();
+    // The flash's array as its image (AR_FLASH_IMAGE_BYTES bytes; empty without the chips), and an image put into the
+    // chips (that many bytes). SDP and the boot block lockouts are not part of it.
+    //? A cartridge keeps those too, and a dump of its array doesn't hold them: each run starts with both off.
+    std::vector<uint8_t> flashImage() const;
+    void setFlashImage(const std::vector<uint8_t>& image);
+    // Ends the flash's program cycles whose time has passed by the machine's clock. One still running is lost, as
+    // at29c010a.cpp's powerOn drops it.
+    void settleFlash();
 
 private:
+    // The PC's next write, taken into the card when the Saturn has answered the one before.
+    void _linkPoll();
     uint8_t _arByteRead(uint32_t offset, const At29c010aTime& time);
     void _arByteWrite(uint32_t offset, uint8_t value, const At29c010aTime& time);
     At29c010aTime _now() const;

@@ -1,0 +1,227 @@
+/*
+ * Name:         fake_hal.c
+ * Description:  See fake_hal.h (#180).
+ * Version:      0.1.0
+ * Created:      26-12-2026
+ * Modified:     26-12-2026
+ * Author:       Sebastian Toyos
+ */
+#include <string.h>
+#include "../hal.h"
+#include "fake_hal.h"
+
+#define FIFO_WORDS 6   /* board.md 4.4 */
+
+static uint32_t dram[0x80000 / 4];
+static uint16_t command[4], response[4], hirq, flags;
+static uint16_t fifo[FIFO_WORDS];
+static int fifo_n, enabled, from_host_now;
+static uint8_t *pointer;
+static uint16_t remaining;
+static uint8_t link_in[13], link_out[13], link_byte;
+static int link_at = 13, link_ready;
+
+static void pump(void)
+{
+	while (enabled && remaining)
+	{
+		if (from_host_now)
+		{
+			if (!fifo_n)
+				return;
+			pointer[0] = (uint8_t)(fifo[0] >> 8);
+			pointer[1] = (uint8_t)fifo[0];
+			memmove(fifo, fifo + 1, (size_t)--fifo_n * sizeof fifo[0]);
+		}
+		else
+		{
+			if (fifo_n == FIFO_WORDS)
+				return;
+			fifo[fifo_n++] = (uint16_t)(pointer[0] << 8 | pointer[1]);
+		}
+		pointer += 2;
+		remaining--;
+	}
+}
+
+void fake_reset(void)
+{
+	memset(dram, 0xa5, sizeof dram);
+	memset(command, 0, sizeof command);
+	memset(response, 0, sizeof response);
+	hirq = flags = 0;
+	fifo_n = enabled = 0;
+	remaining = 0;
+	link_at = 13;
+	link_ready = 0;
+}
+
+void fake_command(const uint16_t cr[4])
+{
+	memcpy(command, cr, sizeof command);
+	flags |= 1;
+}
+
+int fake_command_waiting(void)
+{
+	return flags & 1;
+}
+
+void fake_response(uint16_t cr[4])
+{
+	memcpy(cr, response, sizeof response);
+	flags |= 2;
+}
+
+uint16_t fake_hirq(void)
+{
+	return hirq;
+}
+
+void fake_hirq_clear(uint16_t keep)
+{
+	hirq &= keep;
+}
+
+uint16_t fake_read_word(void)
+{
+	uint16_t word;
+	if (!fifo_n)
+		return 0;
+	word = fifo[0];
+	memmove(fifo, fifo + 1, (size_t)--fifo_n * sizeof fifo[0]);
+	pump();
+	return word;
+}
+
+void fake_write_word(uint16_t word)
+{
+	if (fifo_n < FIFO_WORDS)
+		fifo[fifo_n++] = word;
+	pump();
+}
+
+void fake_frame(const uint8_t report[11])
+{
+	uint8_t sum = 0;
+	int i;
+	for (i = 0; i < 11; i++)
+	{
+		link_in[i] = report[i];
+		sum = (uint8_t)(sum + report[i]);
+	}
+	link_in[11] = (uint8_t)~sum;
+	link_in[12] = 0;
+	link_at = 0;
+}
+
+int fake_frame_over(void)
+{
+	return link_at == 13 && !link_ready;
+}
+
+const uint8_t *fake_sent(void)
+{
+	return link_out;
+}
+
+void hal_init(void)
+{
+}
+
+uint8_t *hal_dram(void)
+{
+	return (uint8_t *)dram;
+}
+
+int hal_command_pending(void)
+{
+	return flags & 1;
+}
+
+void hal_command_take(uint16_t cr[4])
+{
+	flags = 0;
+	memcpy(cr, command, sizeof command);
+}
+
+int hal_response_read(void)
+{
+	return flags & 2;
+}
+
+void hal_respond(const uint16_t cr[4])
+{
+	memcpy(response, cr, sizeof response);
+}
+
+void hal_hirq(uint16_t bits)
+{
+	hirq |= bits;
+}
+
+void hal_xfer_next(int from_host, uint8_t *p, uint16_t words)
+{
+	from_host_now = from_host;
+	pointer = p;
+	remaining = words;
+	pump();
+}
+
+void hal_xfer_begin(int from_host, uint8_t *p, uint16_t words)
+{
+	fifo_n = 0;
+	enabled = 1;
+	hal_xfer_next(from_host, p, words);
+}
+
+int hal_xfer_block_done(void)
+{
+	return !remaining;
+}
+
+void hal_xfer_drain(int from_host)
+{
+	(void)from_host;
+	enabled = 0;
+}
+
+uint16_t hal_xfer_end(int from_host)
+{
+	uint16_t left;
+	if (from_host)
+		pump();
+	left = remaining;
+	enabled = 0;
+	remaining = 0;
+	return left;
+}
+
+int hal_link_strobe(void)
+{
+	return link_at < 13;
+}
+
+int hal_link_first(void)
+{
+	return link_at == 0;
+}
+
+int hal_link_received(uint8_t *byte)
+{
+	if (!link_ready)
+		return 0;
+	link_ready = 0;
+	*byte = link_byte;
+	return 1;
+}
+
+void hal_link_send(uint8_t byte)
+{
+	if (link_at >= 13)
+		return;
+	link_out[link_at] = byte;
+	link_byte = link_in[link_at];
+	link_ready = 1;
+	link_at++;
+}

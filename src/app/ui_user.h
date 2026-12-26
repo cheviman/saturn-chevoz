@@ -11,6 +11,8 @@
 
 #include "app/app.h"
 
+#include <string>
+
 namespace saturn
 {
 namespace app
@@ -20,5 +22,10 @@ namespace app
 	void drawUserLayer(App& app);
 	// Opens the pause guide and pauses the game, or closes it and resumes the game if it ran when it opened.
 	void toggleGuide(App& app);
+	// The pause guide's words (local/ui.pen, "Pause guide (full screen)", #137). The head's line: the frame with its
+	// thousands, and the time this game was played when it is known (`playedSeconds` >= 0).
+	std::string pausedLine(int64_t frame, int64_t playedSeconds);
+	// A slot's time, local: "Today 21:40", "Yesterday 22:15", else "2026-12-01 10:00".
+	std::string slotDateText(int64_t when, int64_t now);
 }
 }

@@ -144,10 +144,22 @@ public:
     // The commands' execution times in microseconds: the minimum each command's page gives, its maximum being XXX
     // (ST-169-R1 p.22-46; Tables 2.1-2.3, p.12). They are the SMPC's firmware steps, so they are kept in time and
     // turned into SH-2 cycles at the clock in force when the command is issued (clockHz()).
-    static constexpr double SMPC_TIME_30_US = 30.0;     // MSHON SSHON SSHOFF SNDON SNDOFF NMIREQ RESENAB RESDISA (p.22-26, 32-34)
+    static constexpr double SMPC_TIME_30_US = 30.0;     // MSHON SSHON SSHOFF SNDON SNDOFF RESENAB RESDISA (p.22-26, 33-34)
     static constexpr double SMPC_TIME_40_US = 40.0;     // CDON CDOFF (p.27-28), SETSMEM (p.44)
     static constexpr double SMPC_TIME_SETTIME_US = 70.0;   // p.46
     static constexpr double SMPC_TIME_100MS_US = 100000.0;   // SYSRES CKCHG352 CKCHG320: "100 msec +" (p.29-31)
+    // Two times the console gave past the pages' minimums (#169: sdk/tests/clock_change through SAROO, 04-12-2026,
+    // the SH-2's FRT at phi/8 from the COMREG write to the NMI's handler), less the disc's own path, the 6 ticks
+    // (5-7) it read on the native with the NMI at the write.
+    // NMIREQ, in the 320 mode with no clock change before: 181 ticks, 52.1 us at 26.8741 MHz. SF still read busy.
+    static constexpr double SMPC_NMIREQ_NMI_US = 52.1;
+    //? How long after its NMI NMIREQ's SF falls isn't measured: it read busy right after the handler. 10 us here.
+    static constexpr double SMPC_NMIREQ_SF_AFTER_NMI_US = 10.0;
+    // CKCHG352 from the 320 mode: 362,140 and 362,162 ticks. Kept in the SH-2's cycles, what the FRT counted: the
+    // clock changes somewhere within the command (about 101 ms if at its start).
+    //? Where it changes isn't measured, nor CKCHG352 issued in the 352 mode or on PAL (the same cycles here), nor
+    //? CKCHG320's time (p.31's 100 ms at the clock in force at the write).
+    static constexpr double SMPC_CKCHG352_CYCLES = (362151 - 6) * 8;
     // INTBACK's status: the SMPC finishes reading the status some 300 us after the INTBACK command is issued, and an
     // SMPC interrupt request follows (p.17). The 320 ms of p.12 and p.36 is the INTBACK's maximum, with its peripheral
     // data (which ends by V-BLANK-IN at the latest, p.50). The console's (#104: sdk/tests/intback_session 0.1.0
@@ -203,6 +215,17 @@ public:
     // Optimized and issued later than that point (line 222): 380-381 ticks (452-454 us) after the COMREG write, less
     // the disc's path: 447.0 us.
     static constexpr double SMPC_PERIPH_OPTIMIZED_AT_ONCE_US = 447.0;
+    // An optimized INTBACK sent 300 us before V-BLANK-IN gets no interrupt (#287: sdk/tests/smpc_intback_when,
+    // smpc_intback_when_ope0 through SAROO, 16-12-2026, 30 of 30 in two runs): its collection, SMPC_PERIPH_OPTIMIZED_
+    // AT_ONCE_US long, can't end by V-BLANK-IN and is a time over (ST-169-R1 p.50). One sent 127 us before it, at line
+    // 222, was answered 453 us after the command (#155), so nearer than this to V-BLANK-IN it is answered.
+    //? Where between 127 and 300 us the console stops answering, and why line 222 is answered, is not measured: the
+    //? middle of the two is taken.
+    static constexpr double SMPC_PERIPH_ANSWERED_WITHIN_US = 213.5;
+    // The first collection after that time over isn't optimized: it begins at V-BLANK-OUT (p.55-56) and, on the same
+    // run, its answer came 13701-13679 us before the next V-BLANK-IN, this long after V-BLANK-OUT.
+    //? 0.23 ms more than #155's not optimized collection (SMPC_PERIPH_COLLECT_US): why is not known.
+    static constexpr double SMPC_PERIPH_AFTER_TIME_OVER_US = 535.6;
     static constexpr uint8_t SMPC_IREG1_OPE = 0x02;
     // The SR after the status of an INTBACK that asks for the peripherals too: 6FH on the console (#104,
     // intback_session's "end"), bit 7 at 0, NPE (bit 5) at 1 and the port modes (bits 3-0) at 11B; p.39 gives only
@@ -333,6 +356,11 @@ public:
     // line's 427 and 455 (POINTS_PER_LINE, POINTS_PER_LINE_352), the CPU and the VDP2 on the same clock.
     static constexpr uint32_t CYCLES_PER_DOT = 4;
     static constexpr uint32_t FIELD_LINES_NTSC = 263;
+    // In interlace NTSC's fields are 262.5 lines on average (#334): 477,750 cycles a field at 704x480, 262.5 of 1820,
+    // and 220,715 SCSP samples in 300 fields, on the console (US Model 2, 23-12-2026, sdk/tests/sgl_field, 600 fields
+    // with every interrupt masked). The native's fields are whole lines: FIELD_LINES_NTSC and this one in turn.
+    //? Whether the console's are 262 and 263 or both end in a half line isn't measured (the figure is a sum).
+    static constexpr uint32_t FIELD_LINES_NTSC_SHORT = FIELD_LINES_NTSC - 1;
     //? PAL is not measured (no PAL console at hand): 313 lines a field is htmlsaturn's. Four cycles a dot
     //? agrees with ST-169-R1's PAL clocks: 26.6875 MHz / 1708 and 28.4375 MHz / 1820 are PAL's 15,625 Hz line.
     static constexpr uint32_t FIELD_LINES_PAL = 313;
@@ -389,6 +417,7 @@ public:
     static const int BUS_LSMD_SHIFT;
     static const int BUS_LSMD_MASK;
     static const int BUS_LSMD_SINGLE;
+    bool _interlaced() const;   // TVMD's LSMD 10B or 11B
     static const uint16_t BUS_TVSTAT_ODD;
     static const uint16_t BUS_TVSTAT_VBLANK;
     
@@ -539,7 +568,13 @@ public:
         int32_t phase68k;
         // The share of this sample's 68000 cycles the internal DMA takes: dmaFrac as the sample started (scspRun).
         double stealFrac;
+        // $408 after a 68000's write that changed MSLC (#332): the slot still shown, and the sound clock's cycle of
+        // the write (samples x SCSP_M68K_CYCLES_PER_SAMPLE plus the 68000's cycles into the sample).
+        uint32_t caPrevSlot;
+        int64_t caChangeAt;
     };
+    // The 68000's cycles a change of MSLC takes to show: bounded by the console, not measured (#332).
+    static constexpr int64_t SCSP_MSLC_CYCLES = 74;
 
     // The 68000's cycles in one of the chip's samples: the sound CPU runs at 11.2896 MHz (ST-077-R2 p. 10, Table 2.1)
     // and the chip samples at 44.1 kHz (p. 9, section 2.1), 11,289,600 / 44,100 = 256.
@@ -734,6 +769,8 @@ public:
     bool intbackCollecting = false;
     // The SH-2 cycles from V-BLANK-OUT to the batch intbackAwaitVblankOut waits for; 0, SMPC_LATENCY_CMD (#155)
     double intbackVblankOutLatency = 0;
+    // An optimized collection was sent too late for V-BLANK-IN: the next optimized one isn't optimized (#287)
+    bool intbackTimeOver = false;
     std::optional<SmpcPending> smpcPending;   // the JS {remaining, irq} or null
     // IREG0's bit 7 the last continue left, or the INTBACK's own: to signal a continue from the SH-2 to the SMPC, flip
     // IREG bit 7 (ST-169-R1 p.50); -1 with no INTBACK open (#104)
@@ -840,6 +877,8 @@ public:
     // The SCU's interrupt acknowledge: the master SH-2 took the vector of one of its sources, whose IST bit goes (#107)
     void externalInterruptTaken(const Sh2& cpu, int32_t vector) override;
     uint32_t _vdp2VramOpen(uint32_t bank, int64_t when);
+    void _vdp2CpuMasks();
+    bool _vdp2BankAllCpu(uint32_t bank);
 
     // --- Methods ---
     SystemBus();
@@ -904,14 +943,23 @@ public:
     // DSTA as a read gives it (#134): the levels in operation and on standby, from scuDmaRuns, and the DSP's DMA on
     // standby (#250).
     uint32_t _scuDsta();
+    int64_t _writerCycle();
     // Whether the engine has a level's transfer in operation or on standby now: a DSP DMA command waits behind it (#250).
     bool _scuDmaBusy();
-    // Runs the SCU DSP's program from where it stands, to its end, to a DMA command that waits or to the step cap.
-    void _scuDspRun();
+    // The SCU DSP's program started or set free at `now` (#224): it runs on the system clock from there, its event at
+    // the next command seen outside it. With no system clock it runs whole, to its end or to a DMA command that waits.
+    void _scuDspRun(int64_t now);
+    void _scuDspAdvance(int64_t now);
+    void _scuDspSchedule();
+    // The program brought up to where the master stands, before a port or DSTA is read or written.
+    void _scuDspCatchUp();
+    bool scuDspAdvancing = false;
     // AIACK as a read gives it (#204): bit 0 as written, 0 once an A-bus request came, as the console reads it.
     uint32_t _scuAiack();
     // EV_SCU_DMA: the transfers whose time is up raise their end interrupt (#126).
     void scuDmaEvent();
+    // EV_SCU_DSP: the DSP's program is due at its next effect (#224).
+    void scuDspEvent();
     void _scuDmaPerEvent(int factor);
     void _intbackStatus();
     // Builds the peripheral data of the INTBACK in progress (fresh) or goes on with it, puts the next batch in
@@ -1015,11 +1063,18 @@ public:
     void _cdExecute();
     
     uint32_t scspRead(uint32_t off, int size);
+    // The sound CPU's accesses, `cycle` being its cycles past the sound clock's place (M68kCore::tot_cycles).
+    uint32_t scspRead68k(uint32_t off, int size, int64_t cycle);
+    void scspWrite68k(uint32_t off, uint32_t val, int size, int64_t cycle);
+    int64_t scsp68kCycle = -1;   // set during one of those; -1 for anyone else's access
+    int64_t _scspSoundCycle() const;
+    uint32_t _scspMonitoredSlot() const;
     // The debugging core's read of a register area (#166, system_bus_peek.cpp): the byte a program's read of bus
     // address `a` would give now, with what the read changes put back. False, with the reason, when there is no such
     // read.
     bool peekByte(uint32_t a, uint8_t& out, const char*& why);
     void _scspRefreshDsp(uint32_t off);
+    void _scspStoreDsp(uint32_t off);
     void _scspRefreshMidi();
     uint32_t _scspWordWritten(uint32_t base, uint32_t off, uint32_t val, int size);
     uint32_t _scspTimWritten(uint32_t base, uint32_t off, uint32_t val, int size);

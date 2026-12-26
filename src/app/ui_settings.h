@@ -29,5 +29,9 @@ namespace app
 	void closeSettingsPage(App& app);
 	// Draws the page when it is open; B on the pad or Esc closes it (Esc through main.cpp's key handling).
 	void drawSettingsPage(App& app);
+	// The Controllers section waiting for a press (app.padCapture): `event` of the port's pad, a button or an axis
+	// past half its throw, becomes the binding; Back cancels. True when the event was the binding's, so the interface
+	// doesn't take it too.
+	bool captureBinding(App& app, const SDL_Event& event);
 }
 }

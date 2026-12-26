@@ -32,16 +32,58 @@ namespace vdp2_worker
 	// The frame (machine::composeFrame): the VDP1's display bank read as the sprite layer's dots (#117), then the
 	// VDP2's frame, which composes those dots with its screens by priority and color calculation in one rule
 	// (Vdp2::_spriteImages, _resolveImages).
-	bool composeOn(Vdp2& vdp2, Vdp1& vdp1, bool& displayOff, std::string& error)
+	// The VDP1's display bank as the sprite's dots on the lines [first, end).
+	static bool publishDots(Vdp2& vdp2, Vdp1& vdp1, bool doubleDensity, int first, int end, std::string& error)
 	{
-		std::unique_ptr<Vdp2::Vdp2Config> cfg(vdp2.configFromRegisters());
-		vdp1.publishSpriteWindow();   // the VDP2 reads the sprite window from the VDP1's display bank (#27)
-		const bool doubleDensity = ((vdp2._r(TVMD_AT) >> TVMD_LSMD_SHIFT) & TVMD_LSMD_MASK) == TVMD_LSMD_DOUBLE;
 		// #68: in double-density interlace each field takes the VDP1 bank drawn for it
 		vdp1.weaveFields = doubleDensity;
-		try { vdp1.publishSpriteLayer(vdp2.spriteDots); }
+		try { vdp1.publishSpriteLayer(vdp2.spriteDots, first, end); }
 		catch(const std::exception& e) { vdp1.weaveFields = false; error = e.what(); return false; }
 		vdp1.weaveFields = false;
+		return true;
+	}
+
+	// #339: a frame in whose display the program wrote registers: each run of lines is composed with the registers
+	// its lines were given (Vdp2::latchRegisterLine), and the bank is left with the registers it has.
+	static bool composeByLines(Vdp2& vdp2, Vdp1& vdp1, bool& displayOff, std::string& error)
+	{
+		std::vector<uint8_t>& bank = vdp2.bus->vdp2Regs;
+		const std::vector<uint8_t> end = bank;
+		vdp1.publishSpriteWindow();
+		const std::vector<Vdp2::LineRegisters>& lines = vdp2.lineRegisters;
+		bool ok = true;
+		int fieldStart = 0;
+		for(size_t i = 0; ok && i < lines.size(); i++)
+		{
+			std::copy(lines[i].regs.begin(), lines[i].regs.end(), bank.begin() + VDP2_LINE_REGS_FIRST);
+			std::unique_ptr<Vdp2::Vdp2Config> cfg(vdp2.configFromRegisters());
+			vdp2.lineFirst = lines[i].line;
+			vdp2.lineEnd = i + 1 < lines.size() ? lines[i + 1].line : VDP2_MAX_HEIGHT;
+			ok = vdp2.lineFirst >= vdp2.height || publishDots(vdp2, vdp1, false, vdp2.lineFirst, vdp2.lineEnd, error);
+			if(ok && vdp2.lineFirst < vdp2.height) vdp2.render(cfg.get());
+			if(i == 0) fieldStart = vdp2._fieldStart;
+			displayOff = cfg->displayOff;
+		}
+		vdp2.lineFirst = 0;
+		vdp2.lineEnd = VDP2_MAX_HEIGHT;
+		vdp2._fieldStart = fieldStart;   // the frame's first line, as a frame composed whole leaves it
+		bank = end;
+		return ok;
+	}
+
+	bool composeOn(Vdp2& vdp2, Vdp1& vdp1, bool& displayOff, std::string& error)
+	{
+		const bool doubleDensity = ((vdp2._r(TVMD_AT) >> TVMD_LSMD_SHIFT) & TVMD_LSMD_MASK) == TVMD_LSMD_DOUBLE;
+		//? Double-density interlace is composed whole with the registers as they were left, as before #339: which
+		//? latch is which line of the two fields is not modelled (as the rotation tables, #26).
+		const std::vector<Vdp2::LineRegisters>& lines = vdp2.lineRegisters;
+		if(!doubleDensity && !lines.empty() && (lines.size() > 1 ||
+			!std::equal(lines[0].regs.begin(), lines[0].regs.end(), vdp2.bus->vdp2Regs.begin() + VDP2_LINE_REGS_FIRST)))
+			return composeByLines(vdp2, vdp1, displayOff, error);
+
+		std::unique_ptr<Vdp2::Vdp2Config> cfg(vdp2.configFromRegisters());
+		vdp1.publishSpriteWindow();   // the VDP2 reads the sprite window from the VDP1's display bank (#27)
+		if(!publishDots(vdp2, vdp1, doubleDensity, 0, VDP2_MAX_HEIGHT, error)) return false;
 		// Double-density interlace: render() draws one field a call (vdp2.cpp), so the picture gets both fields of
 		// these registers and memory, as the TV weaves them (#65); otherwise one call, as before.
 		if(doubleDensity)

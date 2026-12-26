@@ -65,7 +65,7 @@ bool _ubcChannel(int channel, uint32_t addr, uint32_t size, bool write, bool fet
 bool _ubcCycle(uint32_t addr, uint32_t size, bool write, bool fetch, bool peripheral, uint32_t value);
 void _ubcFetch(bool waits);
 uint32_t _ubcRead(uint32_t addr, uint32_t size);
-void _serveInterrupt(int32_t level, int32_t vector);
+void _serveInterrupt(int32_t level, int32_t vector, bool irl);
 void _serveNmi();
 bool _snapEqual();
 void _wdtIncrement();

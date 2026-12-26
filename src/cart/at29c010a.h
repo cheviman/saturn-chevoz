@@ -128,6 +128,9 @@ public:
 	// The byte read() would give now, with everything the read changes put back: the toggle bit, and a program cycle
 	// the read's time ended (its sector and the chip's state). The debugger's (#166).
 	uint8_t peek(uint32_t address, const At29c010aTime& time);
+	// Ends the load period and the program cycle whose time has passed, with no access: the array as the chip holds it
+	// at that time (the flash's image at the end of a run, #316). A cycle still running is left out.
+	void settle(const At29c010aTime& time) { this->_advance(time); }
 
 	// The save state's walk (#91).
 	void serialize(StateIo& s);

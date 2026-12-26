@@ -220,9 +220,14 @@ namespace machine
 	// 46: the Action Replay's two flash chips and its Comms Link registers (#295).
 	// 47: the CD block board's DREQ1 unit to come and the word on its way to the FIFO (#308; 46 on its branch).
 	// 48: the DMA ends kept while their level's next transfer runs (#314).
-	// 50: which disc is in the drive, the program's or --drive-disc's, and the second disc's name in the header (#312); the CD block board's cycles run ahead for
-	// a host access (#313); the time to the drive's next report (#331).
-	const uint32_t STATE_VERSION = 50;
+	// 49: the CD block's seek report (#284).
+	// 50: $408's slot shown while a change of MSLC takes effect (#332).
+	// 51: an optimized INTBACK's time over, kept for the next one (#287).
+	// 52: the SCU DSP's clock and its DMA's end, and its event, EV_SCU_DSP (#224).
+	// 53: the VDP2's registers by display line (#339).
+	// 54: which disc is in the drive, the program's or --drive-disc's, and the second disc's name in the header (#312);
+	//    the CD block board's cycles run ahead for a host access (#313); the time to the drive's next report (#331).
+	const uint32_t STATE_VERSION = 54;
 	std::vector<uint8_t> saveState();
 	void loadState(const std::vector<uint8_t>& bytes);
 	// The product number a state was saved with, without loading it ("" when the bytes aren't a state).

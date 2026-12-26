@@ -42,6 +42,10 @@ extern const std::array<int, 4> VDP2_VRESO_HEIGHT;
 // interlace. A state's frame buffers are bounded by them (#131).
 constexpr int VDP2_MAX_WIDTH = 704;
 constexpr int VDP2_MAX_HEIGHT = 512;
+// The registers composing reads are the bank's bytes from RAMCTL (0EH) to the end of the color offset registers
+// (120H, ST-058-R2): what is under 0EH is TVMD, the picture's geometry, and the counters and status (#339)
+constexpr size_t VDP2_LINE_REGS_FIRST = 0x0E;
+constexpr size_t VDP2_LINE_REGS_END = 0x120;
 
 // CCCTL (1800ECH, ST-058-R2 p.240): CCMD (bit 8) adds the top image and the second image, CCRTMD (bit 9) takes
 // the ratio from the second image's screen (p.235). Vdp2::ccModeOf reads them for the layers and the sprite.
@@ -500,6 +504,21 @@ public:
         LayerConfig::RotationParams p[2];
     };
     std::vector<RotationLatch> _rotLatch;
+    // #339: the registers as display line `line` and the lines below it were given them: one entry for line 0 and one
+    // for each line where a register differs from the line above's, so a program that writes none during the display
+    // has one. The frame is drawn at its end; composeOn() draws each entry's lines with its registers.
+    struct LineRegisters {
+        int line{};
+        std::array<uint8_t, VDP2_LINE_REGS_END - VDP2_LINE_REGS_FIRST> regs{};
+    };
+    std::vector<LineRegisters> lineRegisters;
+    // the VDP2 takes its registers for display line `line` (its HBlank-IN)
+    void latchRegisterLine(int line);
+    // The display lines render() draws, [lineFirst, lineEnd): all of them unless composeOn() draws the frame by
+    // the line registers' entries.
+    int lineFirst = 0;
+    int lineEnd = VDP2_MAX_HEIGHT;
+    int _drawEnd() const { return height < lineEnd ? height : lineEnd; }
     // the frame starts: no line read yet (VBlank-IN)
     void rotationFrameStart();
     // the VDP2 reads the rotation parameter tables for display line `line` (its HBlank-IN)
@@ -523,6 +542,7 @@ public:
     std::array<int, 3> colorFromCram(int index, int mode);
     // The same read over a color RAM given by the caller: the VDP1's compositor takes palette sprites with it (#121)
     static std::array<int, 3> colorOfCram(const std::vector<uint8_t>& cram, int index, int mode);
+    static bool cramMsb(const std::vector<uint8_t>& cram, int index, int mode);   // and with it (#342)
     void _fillField(std::vector<uint8_t>& buf, uint8_t value);
     void _putPixel(int i, int j, const std::array<int, 3>& rgb);
     void _putPixelLayer(int i, int j, const std::array<int, 3>& rgb, const LayerConfig& layer, bool makeCC);
