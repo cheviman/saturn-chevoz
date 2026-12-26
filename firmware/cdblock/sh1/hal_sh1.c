@@ -1,0 +1,213 @@
+/*
+ * Name:         hal_sh1.c
+ * Description:  The hardware layer on the SH-1 (#180): the interface chip (spec/cdblock/board.md section 4), DMA
+ *               channel 1, and the drive link on SCI0, ITU3's capture of COMREQ and PB2 (drive.md section 1).
+ *               On-chip register addresses: SH7032/SH7034 Hardware Manual (REJ09B0272), Tables A.1 and A.2, as
+ *               tests/cdblock/host_board.s names them for SCI0, ITU3, DMAC and PBDR; channel 1's registers follow
+ *               channel 0's by 10H.
+ *               //? Not set up here, and needed before this runs on a console: the bus state controller (the buffer
+ *               //? as DRAM with refresh, board.md section 2) and the pin function controller (PA7 to release the
+ *               //? interface chip, DREQ/DACK, the serial and capture pins). The board in the native needs neither,
+ *               //? and the manual's register values are not written from memory.
+ * Version:      0.1.0
+ * Created:      26-12-2026
+ * Modified:     26-12-2026
+ * Author:       Sebastian Toyos
+ */
+#include "../hal.h"
+
+#define REG8(a) (*(volatile uint8_t *)(a))
+#define REG16(a) (*(volatile uint16_t *)(a))
+#define REG32(a) (*(volatile uint32_t *)(a))
+
+/* The interface chip (board.md 4.1). */
+#define CHIP 0x0a000000u
+#define CHIP_DATA REG16(CHIP + 0x00)
+#define CHIP_TRANSFER REG16(CHIP + 0x02)
+#define CHIP_FLAGS REG16(CHIP + 0x04)
+#define CHIP_DECODER_FLAGS REG16(CHIP + 0x06)
+#define CHIP_ENABLE REG16(CHIP + 0x08)
+#define CHIP_DECODER_ENABLE REG16(CHIP + 0x0a)
+#define CHIP_0C REG16(CHIP + 0x0c)
+#define CHIP_CR(n) REG16(CHIP + 0x10 + 2 * (n))
+#define CHIP_DECODER_CONTROL REG16(CHIP + 0x1a)
+#define CHIP_HIRQ REG16(CHIP + 0x1e)
+#define FLAG_COMMAND 0x0001
+#define FLAG_RESPONSE_READ 0x0002
+#define TRANSFER_EMPTY 0x0004   /* reads 1 when the FIFO is empty (board.md 4.4) //? one console read agrees */
+
+/* DMAC channel 1. */
+#define DMAC_SAR1 REG32(0x05ffff50u)
+#define DMAC_DAR1 REG32(0x05ffff54u)
+#define DMAC_OR REG16(0x05ffff48u)
+#define DMAC_TCR1 REG16(0x05ffff5au)
+#define DMAC_CHCR1 REG16(0x05ffff5eu)
+#define CHCR_TE 0x0002
+/* Single address mode, DREQ1 low level, burst, words (board.md 4.4): RS 0010 memory to device with SM 01, RS 0011
+ * device to memory with DM 01; TM (bit 4), TS (bit 3), DE (bit 0) (SH7034 manual, CHCR). */
+#define CHCR_TO_HOST 0x1219
+#define CHCR_FROM_HOST 0x4319
+
+/* SCI0, ITU3 and port B. */
+#define SCI_SMR REG8(0x05fffec0u)
+#define SCI_BRR REG8(0x05fffec1u)
+#define SCI_SCR REG8(0x05fffec2u)
+#define SCI_TDR REG8(0x05fffec3u)
+#define SCI_SSR REG8(0x05fffec4u)
+#define SCI_RDR REG8(0x05fffec5u)
+#define ITU3_TIOR REG8(0x05ffff23u)
+#define ITU3_TSR REG8(0x05ffff25u)
+#define PBDR_LOW REG8(0x05ffffc3u)
+#define SSR_TDRE 0x80
+#define SSR_RDRF 0x40
+#define SSR_ORER 0x20
+#define TSR_IMFB 0x02
+#define PB_COMSYNC 0x04
+
+void hal_init(void)
+{
+	/* board.md section 8: the chip's registers reset. */
+	CHIP_TRANSFER = 2;
+	CHIP_TRANSFER = 8;
+	CHIP_ENABLE = 0;
+	CHIP_DECODER_ENABLE = 0;
+	CHIP_FLAGS = 0;
+	CHIP_DECODER_FLAGS = 0;
+	CHIP_DECODER_CONTROL = 0;
+	CHIP_0C = 3;
+	CHIP_ENABLE = FLAG_COMMAND;   /* IRQ6's priority stays 0: the command flag is polled */
+
+	DMAC_CHCR1 = 0;
+	DMAC_OR = 1;
+
+	/* 50,000 bit/s, clocked synchronous on the internal clock: a byte takes 32 * (BRR + 1) cycles = 3,200
+	 * (drive.md section 1). ITU3 sets IMFB at COMREQ's falling edge. */
+	SCI_SCR = 0;
+	SCI_SMR = 0x80;
+	SCI_BRR = 99;
+	SCI_SCR = 0x30;
+	ITU3_TIOR = 0x50;
+}
+
+uint8_t *hal_dram(void)
+{
+	return (uint8_t *)0x09000000u;
+}
+
+int hal_command_pending(void)
+{
+	return CHIP_FLAGS & FLAG_COMMAND;
+}
+
+void hal_command_take(uint16_t cr[4])
+{
+	CHIP_FLAGS = 0;
+	cr[3] = CHIP_CR(3);
+	cr[2] = CHIP_CR(2);
+	cr[1] = CHIP_CR(1);
+	cr[0] = CHIP_CR(0);
+}
+
+int hal_response_read(void)
+{
+	return CHIP_FLAGS & FLAG_RESPONSE_READ;
+}
+
+void hal_respond(const uint16_t cr[4])
+{
+	CHIP_CR(0) = cr[0];
+	CHIP_CR(1) = cr[1];
+	CHIP_CR(2) = cr[2];
+	CHIP_CR(3) = cr[3];
+}
+
+void hal_hirq(uint16_t bits)
+{
+	CHIP_HIRQ = bits;
+}
+
+/* TE read as 1 clears with the write of 0. */
+static void channel(int from_host, uint8_t *p, uint16_t words)
+{
+	(void)DMAC_CHCR1;
+	DMAC_CHCR1 = 0;
+	if (from_host)
+		DMAC_DAR1 = (uint32_t)p;
+	else
+		DMAC_SAR1 = (uint32_t)p;
+	DMAC_TCR1 = words;
+	DMAC_CHCR1 = from_host ? CHCR_FROM_HOST : CHCR_TO_HOST;
+}
+
+void hal_xfer_begin(int from_host, uint8_t *p, uint16_t words)
+{
+	CHIP_TRANSFER = from_host ? 3 : 2;
+	CHIP_TRANSFER = from_host ? 1 : 0;
+	channel(from_host, p, words);
+	CHIP_TRANSFER = from_host ? 5 : 4;
+}
+
+void hal_xfer_next(int from_host, uint8_t *p, uint16_t words)
+{
+	channel(from_host, p, words);
+}
+
+int hal_xfer_block_done(void)
+{
+	return DMAC_CHCR1 & CHCR_TE;
+}
+
+void hal_xfer_drain(int from_host)
+{
+	CHIP_TRANSFER = from_host ? 9 : 8;
+}
+
+uint16_t hal_xfer_end(int from_host)
+{
+	uint16_t left;
+	DMAC_CHCR1 = 0;
+	left = DMAC_TCR1;
+	if (from_host)
+	{
+		uint16_t *to = (uint16_t *)DMAC_DAR1;
+		while (left && !(CHIP_TRANSFER & TRANSFER_EMPTY))
+		{
+			*to++ = CHIP_DATA;
+			left--;
+		}
+	}
+	CHIP_TRANSFER = 8;
+	return left;
+}
+
+int hal_link_strobe(void)
+{
+	const uint8_t tsr = ITU3_TSR;
+	if (!(tsr & TSR_IMFB))
+		return 0;
+	ITU3_TSR = (uint8_t)(tsr & ~TSR_IMFB);
+	return 1;
+}
+
+int hal_link_first(void)
+{
+	return !(PBDR_LOW & PB_COMSYNC);
+}
+
+int hal_link_received(uint8_t *byte)
+{
+	const uint8_t ssr = SCI_SSR;
+	if (ssr & SSR_ORER)
+		SCI_SSR = (uint8_t)(ssr & ~SSR_ORER);
+	if (!(ssr & SSR_RDRF))
+		return 0;
+	*byte = SCI_RDR;
+	SCI_SSR = (uint8_t)(SCI_SSR & ~SSR_RDRF);
+	return 1;
+}
+
+void hal_link_send(uint8_t byte)
+{
+	SCI_TDR = byte;
+	SCI_SSR = (uint8_t)(SCI_SSR & ~SSR_TDRE);
+}

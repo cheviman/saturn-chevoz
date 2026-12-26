@@ -1,0 +1,176 @@
+/*
+ * Name:         cdfw.h
+ * Description:  Our firmware for the CD block's SH-1 (#180), written from spec/cdblock: its state and the parts of
+ *               its logic. Freestanding C: the same code runs on the SH-1 and in the host tests.
+ * Version:      0.1.0
+ * Created:      26-12-2026
+ * Modified:     26-12-2026
+ * Author:       Sebastian Toyos
+ */
+#ifndef CDFW_H
+#define CDFW_H
+
+#include <stdint.h>
+#include "hal.h"
+
+/* HIRQ (spec/cdblock/interface.md section 3). */
+#define HIRQ_CMOK 0x0001
+#define HIRQ_DRDY 0x0002
+#define HIRQ_BFUL 0x0008
+#define HIRQ_DCHG 0x0020
+#define HIRQ_ESEL 0x0040
+#define HIRQ_EHST 0x0080
+#define HIRQ_ECPY 0x0100
+#define HIRQ_EFLS 0x0200
+#define HIRQ_SCDQ 0x0400
+#define HIRQ_BOOT 0x0be1   /* at the signature (section 5) */
+#define HIRQ_INIT_RESET 0x0bc1   /* after 04 with its reset bit (section 3) */
+
+/* The status byte (section 4.1). */
+#define ST_BUSY 0x00
+#define ST_PAUSE 0x01
+#define ST_OPEN 0x06
+#define ST_NODISC 0x07
+#define ST_FATAL 0x0a
+#define ST_PERIODIC 0x20
+#define ST_DTREQ 0x40
+#define ST_WAIT 0x80
+#define ST_REJECT 0xff
+
+/* The buffer (spec/cdblock/buffer.md, "The model"). */
+#define SECTORS 200
+#define PARTITIONS 24
+#define FILTERS 24
+#define SECTOR_BYTES 2352
+#define NONE 0xff
+/* Our layout of the DRAM: the TOC the host gets first, the sector slots from 4 KB on. Nothing outside sees it
+ * (board.md section 3: the places are the firmware's choice). */
+#define DRAM_TOC 0x0000
+#define TOC_WORDS 204   /* 102 longs: 99 tracks, A0, A1, A2 (play.md, 0x02) */
+#define DRAM_SLOTS 0x1000
+
+typedef struct
+{
+	uint32_t start, count;
+	uint8_t mode, channel, file, submode_mask, submode, coding_mask, coding;
+	uint8_t true_out, false_out;
+} cdfw_filter;
+
+typedef struct
+{
+	uint8_t status;      /* the drive status, without the periodic, transfer and wait bits */
+	uint8_t flags;       /* CR1's low byte (section 4.2) */
+	uint8_t valid;       /* a position is known */
+	uint8_t ctrl_adr, track, index;
+	uint32_t fad;
+} cdfw_report;
+
+enum { XFER_NONE, XFER_GET, XFER_GET_DELETE, XFER_PUT, XFER_BLOCK };
+
+typedef struct
+{
+	uint8_t kind, filter, part, error, running;
+	uint8_t n, at, limit;    /* sectors listed, the one on the channel, the count that will be sent */
+	uint32_t moved;          /* words of the blocks the channel finished */
+	uint16_t block;          /* words of the block on the channel */
+	uint8_t list[SECTORS];   /* the sectors' slots, in order */
+} cdfw_xfer;
+
+typedef struct
+{
+	uint8_t kind, filter, part, result, taken;   /* result: 0, 1 cut short (67) */
+	uint8_t n, at;
+	uint8_t list[SECTORS];
+} cdfw_job;
+
+enum { JOB_NONE, JOB_COPY, JOB_MOVE };
+
+/* A selector setting or a delete, carried out after its answer (buffer.md, "The commands"). */
+typedef struct
+{
+	uint8_t command;   /* 0: none */
+	uint16_t cr[4];
+} cdfw_pending;
+
+typedef struct
+{
+	uint8_t frame[13], command[11];
+	uint8_t at, in_frame, sending, command_pending;
+	uint8_t reported;   /* the drive has sent a valid report */
+	uint8_t disc_known, toc_reading, seeking_start;
+	uint8_t info;       /* byte 7 of the last lead-in report (interface.md, 01) */
+	uint8_t first_track, last_track, seen;
+	uint32_t tracks_seen[4];
+} cdfw_drive;
+
+typedef struct
+{
+	cdfw_report report;
+	cdfw_drive drive;
+	/* Buffer: the slots of each partition and the free ones are lists through next[]. */
+	uint8_t next[SECTORS];
+	uint8_t head[PARTITIONS], tail[PARTITIONS], count[PARTITIONS];
+	uint8_t free_head, free_count, filed;   /* filed: sectors in partitions */
+	cdfw_filter filter[FILTERS];
+	uint8_t drive_conn, last_dest;
+	uint8_t get_length, put_length;
+	uint32_t actual_size;
+	uint16_t search_pos;
+	uint8_t search_part;
+	uint32_t search_fad;
+	/* 04's settings (interface.md, 04). */
+	uint8_t init_flags, ecc, retry;
+	uint16_t standby;
+	cdfw_xfer xfer;
+	cdfw_job job;
+	cdfw_pending pending;
+} cdfw_state;
+
+extern cdfw_state cdfw;
+
+/* core.c */
+void cdfw_boot(void);     /* from reset to the signature */
+void cdfw_step(void);     /* one turn of the main loop */
+int cdfw_busy(void);      /* background work is waiting */
+void cdfw_report_words(uint16_t cr[4], uint8_t status_byte);
+void cdfw_answer(const uint16_t cr[4]);             /* CR1-CR4, then CMOK */
+void cdfw_answer_status(uint8_t status_bits);       /* the cached report over the status bits */
+void cdfw_reject(void);
+void cdfw_wait(void);
+void cdfw_periodic(void);
+void cdfw_position_lost(uint8_t status);
+
+/* drive.c */
+void cdfw_drive_init(void);
+void cdfw_drive_poll(void);
+void cdfw_drive_report(const uint8_t *r);   /* the 11 bytes of a good report */
+void cdfw_session_info(const uint16_t cr[4]);   /* 03 */
+
+/* buffer.c */
+void cdfw_buffer_reset(void);
+uint8_t *cdfw_slot(uint8_t slot);
+uint8_t cdfw_alloc(void);
+void cdfw_free(uint8_t slot);
+void cdfw_append(uint8_t part, uint8_t slot);
+uint8_t cdfw_slot_at(uint8_t part, uint8_t pos);
+void cdfw_unlink(uint8_t part, uint8_t pos, uint8_t n);   /* out of the partition, not freed */
+int cdfw_route(uint8_t filter, const uint8_t *sector);    /* the partition, or -1 */
+void cdfw_file(uint8_t filter, uint8_t slot);
+void cdfw_disconnect_input(uint8_t filter);
+void cdfw_init_filter(uint8_t filter);
+uint32_t cdfw_header_fad(const uint8_t *sector);
+uint16_t cdfw_get_span(const uint8_t *sector, uint16_t *offset);   /* words a get sends */
+
+/* commands.c and transfer.c */
+int cdfw_range(uint8_t part, uint16_t pos, uint16_t count, uint8_t *first, uint8_t *n);
+void cdfw_selector_command(const uint16_t cr[4]);   /* 30-32, 40-56, 60 */
+void cdfw_run_pending(void);
+void cdfw_data_command(const uint16_t cr[4]);       /* 06, 61-67 */
+void cdfw_xfer_step(void);
+void cdfw_job_step(void);
+void cdfw_xfer_close(void);
+void cdfw_reader_taken(uint8_t part);   /* a get and a copy or move of this partition's sectors go on */
+void cdfw_cut_get(void);
+void cdfw_cut_job(void);
+
+#endif
