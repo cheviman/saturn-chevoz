@@ -3,7 +3,7 @@
  *    Description:  Our CD block firmware's image (#180) on the SH-1 board reading a disc: the disc check (E0, E1), a
  *                  play into the buffer through a filter, the file system (70-75), seek, scan, the tray and the Q.
  *                  The disc is an ISO 9660 image made here, with no Saturn header (the check ends with 2, which
- *                  lets sectors through), and then the same with one (3, which does not: auth.md).
+ *                  lets sectors through), and then the same with one (4: no ring is read, auth.c's rule).
  *    Version:      0.1.0
  *    Created:      26-12-2026
  *    Modified:     26-12-2026
@@ -190,13 +190,12 @@ int main(int argc, char** argv)
 		Disc h;
 		if(!h.load(firmware, headed)) return 1;
 		h.paused();
-		check(h.disc_check() == 3, "a Saturn header and no ring to read: 3");
+		check(h.disc_check() == 4, "a Saturn header in the first sector: an original disc's 4 (auth.c's rule)");
 		check(h.settles(0x01, DRIVE_WAIT), "paused after the check");
 		h.command({ 0x3000, 0, 0x0000, 0 }, 0x0040);
 		h.command({ 0x1080, 0x0098, 0x0080, 0x0004 });
 		check(h.until(PEND, DRIVE_WAIT), "PEND at the play's end");
-		check(h.command({ 0x3100, 0, 0, 0 })[2] == 0xff00, "31: the connection cleared by the dropped sectors");
-		check(h.command({ 0x5100, 0, 0x0000, 0 })[3] == 0, "nothing in the partition");
+		check(h.command({ 0x5100, 0, 0x0000, 0 })[3] == 4, "the four sectors in the partition");
 	}
 	std::printf("%s: %d failures\n", failures ? "FAIL" : "PASS", failures);
 	return failures ? 1 : 0;

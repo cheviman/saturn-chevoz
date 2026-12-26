@@ -159,6 +159,7 @@ typedef struct
 typedef struct
 {
 	uint8_t running, part, scanned, result, gate;
+	uint8_t maker_known, maker[8];   /* a SEGASYSTEM disc that passed; kept until the CD block resets */
 } cdfw_auth;
 
 typedef struct

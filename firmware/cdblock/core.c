@@ -240,7 +240,7 @@ void cdfw_boot(void)
 	cdfw.job.result = 0;
 	cdfw.pending.command = 0;
 	reset_settings();
-	cdfw.auth.running = cdfw.auth.result = cdfw.auth.gate = 0;
+	cdfw.auth.running = cdfw.auth.result = cdfw.auth.gate = cdfw.auth.maker_known = 0;
 	cdfw.intake = SECTORS;
 	cdfw.spare = SECTORS + 1;
 	cdfw_buffer_reset();
