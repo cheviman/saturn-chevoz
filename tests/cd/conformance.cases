@@ -1,0 +1,2746 @@
+# Name:         conformance.cases
+# Description:  The CD block's conformance cases (#208), written from spec/cdblock alone: interface.md, play.md,
+#               buffer.md, files.md and auth.md. Every expected value is the specification's, or computed from the
+#               generated images described below. Read by tests/cd/conformance.cpp (the native) and by
+#               tools/cdblock_sections.py (the coverage of the spec's sections).
+# Version:      0.1.0
+# Created:      26-12-2026
+# Modified:     26-12-2026
+# Author:       Sebastian Toyos
+#
+# FORMAT. One directive a line, '#' starts a comment line. Register words, data words and HIRQ masks are hexadecimal
+# without 0x; counts, FADs and cycles are decimal. Cycles are the CD block's 20 MHz clock (50 ns). In a pattern a
+# '.' is a nibble that is not compared; a whole '----' register is not accessed at all (reading CR4 marks the
+# answer read, interface.md 4.3).
+#
+#   case NAME .. end          one case, on a console just switched on
+#   section FILE:HEADING      the spec section it covers (one or more)
+#   disc NAME                 the image in the drive (default data); none for an empty drive
+#   start S                   ready: paused at frame 150 (default); auth: ready, then a disc check (E0) ended;
+#                             power: nothing waited; cdon: the CD block has just been released (SMPC CDOFF, CDON);
+#                             boot: cdon, then CMOK
+#   control fail|pass         a control of the runner: it must fail, or must pass
+#   cmd C1 C2 C3 C4           clear CMOK, write CR1-CR4, wait CMOK, read the answer
+#   cmdhold C1 C2 C3 C4       the same without reading the answer
+#   send C1 C2 C3 C4          write CR1-CR4 and go on
+#   send3 C1 C2 C3            write CR1-CR3 only
+#   sel C1 C2 C3 C4           clear ESEL, cmd, wait ESEL
+#   ans P1 P2 P3 P4           what the last cmd answered
+#   peek P1 P2 P3 P4          what CR1-CR4 read now
+#   waitreport P1 P2 P3 P4 [LIMIT]   until CR1-CR4 match
+#   hirq SET CLEAR            the HIRQ bits that read 1, and the ones that read 0
+#   clear MASK                write HIRQ, clearing those bits
+#   waithirq MASK [LIMIT]     until those HIRQ bits are all set
+#   within LO [HI]            the last time measured is in the spec's range: a cmd's from the CR4 write to CMOK, a
+#                             wait's from the last CMOK (or 'mark'); a measured figure, widened 4% (the bench ran 2
+#                             to 4% faster than a console)
+#   about LO [HI]             the same for a figure the spec gives with '~' or 'about', widened 10%
+#   mark                      the time origin of the next wait is now
+#   fromcmd                   the time origin of the next wait is the last command's CR4 write
+#   wait CYCLES
+#   mask V / maskis V         write and read the HIRQ mask register
+#   port dtr|mirror|long      how the data register is reached: 25818000, 25898000, or 32-bit accesses
+#   read N W...               N words from the data register; W*K repeats a pattern K times
+#   skip N                    N words read, not compared
+#   write N V                 N words of V written to the data register
+#   readsec FAD LEN           one disc sector's words at get length LEN, against the image
+#   put F FAD MODE FILE CHAN SUBMODE CODING   one sector through filter F, put length 3 (60, 64, the words, 06, EHST)
+#   readput FAD LEN MODE FILE CHAN SUBMODE CODING   the words of that put sector at get length LEN
+#   putn F FIRSTFAD COUNT     COUNT mode 1 sectors of consecutive FADs, one 64 of COUNT sectors, put length 3
+#   avoid MASK P1 P2 P3 P4 LIMIT   until HIRQ has MASK, CR1-CR4 never match the pattern
+#   open                      the tray opened by hand (the button)
+#   close DISC                the tray closed by hand on that image (or none)
+#
+# THE IMAGES (raw 2352-byte sectors; user data byte i of the sector at FAD f is (f * 7 + i) & ff unless it is part
+# of the file system below).
+#   data    track 1 mode 1, FAD 150..749, no Saturn header, an ISO 9660 file system; track 2 audio, index 0 at
+#           750..899, index 1 at 900..1199; track 3 audio 1200..1499; lead-out 1500.
+#   audio   two audio tracks, at 150 and at 4000; lead-out 9000 (the TOC example of play.md 0x02).
+#   late    one mode 1 track, index 0 at 150..299, index 1 at 300..599; lead-out 600.
+#   xa      one mode 2 track, FAD 150..449 (lead-out 450): form 1 with file = (f % 3), channel = (f % 2), submode
+#           08, coding 0; from 400 form 2 (submode 28).
+#   saturn  as data's track 1 (600 sectors) with a Saturn header in its first sector, maker "SEGA TP T-999   ",
+#           product "T-99999G"; no security ring.
+#   hdr15, hdr16   the same header in the 15th, or the 16th, sector instead.
+#
+# BIG's file ID 3 has an XA area (attributes 0800, number 9) signed "ZZ", not "XA".
+# data's file system (logical block = FAD - 150). PVD at 16. Root at 20, one sector, records by file ID:
+#   0 ".", 1 "..", 2 A.BIN block 30, 4196 bytes; 3 B.BIN block 35, 2048 bytes, ISO flags 81; 4 BIG directory
+#   block 100, 12288 bytes; 5 C.XA block 40, 8192 bytes, unit 1 gap 1, XA attributes 2d00, file number 1;
+#   6 XADIR block 22, XA attributes 8800, ISO flags 0; 7 XAFILE block 36, XA attributes 0800, ISO flags 02;
+#   8 EMPTY directory block 24; 9 SHORT directory block 26, length 3000; 10 I.BIN block 110, 12288 bytes, unit 2
+#   gap 1.
+#   XADIR and EMPTY hold "." and ".."; SHORT holds "." ".." and X1 in its first sector and X2 in its second.
+#   BIG holds 300 files, IDs 2..301, over 6 sectors: file ID n at block 200 + (n - 2), 2048 + (n - 2) bytes.
+
+# ---------------------------------------------------------------------------------------------- controls
+case control-status
+section interface:0x00 Get CD Status
+control pass
+cmd 0000 0000 0000 0000
+ans 01.0 4101 0100 0096
+end
+
+case control-wrong
+section interface:0x00 Get CD Status
+control fail
+cmd 0000 0000 0000 0000
+ans 03.0 4101 0100 1234
+end
+
+# ---------------------------------------------------------------------------------------------- interface.md
+case regs-write-and-read-are-separate
+section interface:1. Registers
+cmd 0000 1234 5678 9abc
+ans 01.0 4101 0100 0096
+end
+
+case regs-data-register-mirror
+section interface:1. Registers
+port mirror
+cmd 0200 0000 0000 0000
+waithirq 0002
+read 4 4100 0096 0100 0384
+end
+
+case regs-long-access-is-two-words
+section interface:1. Registers
+port long
+cmd 0200 0000 0000 0000
+waithirq 0002
+read 4 4100 0096 0100 0384
+end
+
+case send-cr1-cr3-do-nothing
+section interface:2. Sending a command
+clear 0001
+send3 0100 0000 0000
+wait 200000
+hirq 0000 0001
+end
+
+case send-back-to-back-runs-the-second
+section interface:2. Sending a command
+clear 0001
+send 0100 0000 0000 0000
+send 0000 0000 0000 0000
+waithirq 0001
+wait 2000
+peek 01.0 4101 0100 0096
+end
+
+case send-after-the-first-is-read-runs-both
+section interface:2. Sending a command
+clear 0001
+send 0100 0000 0000 0000
+wait 100
+send 0000 0000 0000 0000
+wait 2000
+peek 01.0 4101 0100 0096
+hirq 0001 0000
+end
+
+case time-cmok-ff
+section interface:2. Sending a command
+section interface:0xFF Diagnostics
+cmd ff00 0000 0000 0000
+within 136 144
+end
+
+case time-cmok-00
+section interface:2. Sending a command
+section interface:0x00 Get CD Status
+cmd 0000 0000 0000 0000
+within 180 192
+end
+
+case time-cmok-01
+section interface:2. Sending a command
+section interface:0x01 Get Hardware Info
+cmd 0100 0000 0000 0000
+within 177
+end
+
+case time-cmok-rejected-code
+section interface:2. Sending a command
+cmd 0700 0000 0000 0000
+within 212 223
+end
+
+case time-cmok-04
+section interface:2. Sending a command
+section interface:0x04 Initialize CD Block
+cmd 0400 ffff 0000 ffff
+within 212 219
+end
+
+case time-cmok-06-nothing-open
+section interface:2. Sending a command
+section interface:0x06 End Data Transfer
+cmd 0600 0000 0000 0000
+within 207
+end
+
+case time-cmok-wait
+section interface:2. Sending a command
+cmd 0200 0000 0000 0000
+cmd 0200 0000 0000 0000
+within 232 248
+end
+
+case time-cmok-02
+section interface:2. Sending a command
+section play:0x02 Get TOC
+cmd 0200 0000 0000 0000
+within 191 402
+end
+
+case hirq-boot-value
+section interface:3. HIRQ
+start boot
+hirq 0be1 f01e
+end
+
+case hirq-write-0-clears-write-1-keeps
+section interface:3. HIRQ
+start ready
+clear 0040
+hirq 0001 0040
+end
+
+case hirq-mask-reads-back
+section interface:3. HIRQ
+mask 0401
+maskis 0401
+end
+
+case hirq-scdq-at-every-report
+section interface:3. HIRQ
+section play:2. The periodic report
+clear 0400
+waithirq 0400 400000
+clear 0400
+waithirq 0400 400000
+end
+
+case status-drive-request-answers-busy
+section interface:4.1 CR1's high byte
+cmd 1180 02bc 0000 0000
+ans 00.0 4101 0100 0096
+waitreport 21.0 4101 0100 02bc 40000000
+end
+
+# every other case leaves CR1's bit 7 (and bits 6..4 of the low byte) open; this one and the next are about them
+case report-read-mark-is-clear-when-not-reading
+section interface:4.2 The report
+cmd 0000 0000 0000 0000
+ans 0100 4101 0100 0096
+end
+
+case report-periodic-bit
+section interface:4.2 The report
+section play:1. Words used below
+wait 400000
+peek 21.0 4101 0100 0096
+end
+
+case report-seek-shows-the-target
+section interface:4.2 The report
+cmd 1180 02bc 0000 0000
+waitreport 24.0 4101 0100 02bc 10000000
+end
+
+case report-stopped-has-no-position
+section interface:4.2 The report
+cmd 11ff ffff 0000 0000
+cmd 1100 0000 0000 0000
+waitreport 22ff ffff ffff ffff 40000000
+# interface.md says 00 answers 02ff..., play.md 0x11 that later answers carry 00ff...: the status nibble is left open
+cmd 0000 0000 0000 0000
+ans 0.ff ffff ffff ffff
+end
+
+case report-tray-open-has-no-position
+section interface:4.2 The report
+cmd 0500 0000 0000 0000
+waitreport 26ff ffff ffff ffff 40000000
+cmd 0000 0000 0000 0000
+ans 06ff ffff ffff ffff
+end
+
+case report-no-disc
+section interface:4.2 The report
+disc none
+start power
+# a command first: the report of an empty drive is what is looked at, not the signature's end (boot-signature)
+cmd 0000 0000 0000 0000
+waitreport 27ff ffff ffff ffff 100000000
+cmd 0000 0000 0000 0000
+ans 07ff ffff ffff ffff
+end
+
+case periodic-waits-for-cr4-to-be-read
+section interface:4.3 The periodic report
+cmdhold 0100 0000 0000 0000
+clear 0400
+wait 800000
+peek 0100 00.. 0000 ----
+hirq 0400 0000
+peek ---- ---- ---- ....
+wait 400000
+peek 21.0 4101 0100 0096
+end
+
+case periodic-never-carries-the-transfer-bit
+section interface:4.3 The periodic report
+cmd 0200 0000 0000 0000
+wait 400000
+peek 21.0 4101 0100 0096
+end
+
+case boot-registers-before-the-firmware
+section interface:1. Registers
+section interface:5. Boot
+start cdon
+peek 0000 0000 0000 0000
+hirq 0000 ffff
+end
+
+case boot-signature
+section interface:5. Boot
+start boot
+peek 0043 4442 4c4f ----
+wait 4000000
+peek 0043 4442 4c4f 434b
+wait 400000
+peek 2... .... .... ....
+end
+
+case boot-time
+section interface:5. Boot
+start cdon
+mark
+waithirq 0be1 20000000
+within 8661650
+end
+
+case boot-answers-before-the-first-report
+section interface:5. Boot
+section play:5. Startup after a disc goes in
+start boot
+cmd 0000 0000 0000 0000
+ans 00ff ffff ffff ffff
+cmd 0200 0000 0000 0000
+ans 80ff ffff ffff ffff
+cmd 0300 0000 0000 0000
+ans 80ff ffff ffff ffff
+end
+
+case startup-to-pause-at-150
+section interface:5. Boot
+section play:5. Startup after a disc goes in
+section play:3. Status transitions
+start boot
+# (the console took 3.12 s from the signature to the pause, cd_onoff: the limit is 5 s)
+# a command first: the startup's reports are what is looked at, not the signature's end (boot-signature)
+cmd 0000 0000 0000 0000
+clear 0220
+waitreport 20.0 4101 0100 0096 100000000
+waitreport 21.0 4101 0100 0096 100000000
+hirq 0000 0220
+end
+
+case reject-codes-07-to-2f
+section interface:6.1 The general rules
+cmd 0700 0000 0000 0000
+ans ff.0 4101 0100 0096
+cmd 0800 0000 0000 0000
+ans ff.0 4101 0100 0096
+cmd 0f00 0000 0000 0000
+ans ff.0 4101 0100 0096
+cmd 1300 0000 0000 0000
+ans ff.0 4101 0100 0096
+cmd 1f00 0000 0000 0000
+ans ff.0 4101 0100 0096
+cmd 2100 0000 0000 0000
+ans ff.0 4101 0100 0096
+cmd 2f00 0000 0000 0000
+ans ff.0 4101 0100 0096
+end
+
+case reject-codes-33-to-8f
+section interface:6.1 The general rules
+cmd 3300 0000 0000 0000
+ans ff.0 4101 0100 0096
+cmd 3f00 0000 0000 0000
+ans ff.0 4101 0100 0096
+cmd 4900 0000 0000 0000
+ans ff.0 4101 0100 0096
+cmd 4f00 0000 0000 0000
+ans ff.0 4101 0100 0096
+cmd 5700 0000 0000 0000
+ans ff.0 4101 0100 0096
+cmd 5f00 0000 0000 0000
+ans ff.0 4101 0100 0096
+cmd 6800 0000 0000 0000
+ans ff.0 4101 0100 0096
+cmd 6f00 0000 0000 0000
+ans ff.0 4101 0100 0096
+cmd 7600 0000 0000 0000
+ans ff.0 4101 0100 0096
+cmd 7f00 0000 0000 0000
+ans ff.0 4101 0100 0096
+cmd 8000 0000 0000 0000
+ans ff.0 4101 0100 0096
+cmd 8f00 0000 0000 0000
+ans ff.0 4101 0100 0096
+end
+
+case reject-codes-b0-to-fe
+section interface:6.1 The general rules
+cmd b000 0000 0000 0000
+ans ff.0 4101 0100 0096
+cmd bf00 0000 0000 0000
+ans ff.0 4101 0100 0096
+cmd c000 0000 0000 0000
+ans ff.0 4101 0100 0096
+cmd df00 0000 0000 0000
+ans ff.0 4101 0100 0096
+cmd e300 0000 0000 0000
+ans ff.0 4101 0100 0096
+cmd f000 0000 0000 0000
+ans ff.0 4101 0100 0096
+cmd fe00 0000 0000 0000
+ans ff.0 4101 0100 0096
+end
+
+case reject-fields-out-of-range
+section interface:6.1 The general rules
+cmd 1202 0000 0000 0000
+ans ff.0 4101 0100 0096
+cmd 6004 0000 0000 0000
+ans ff.0 4101 0100 0096
+cmd 2002 0000 0000 0000
+ans ff.0 4101 0100 0096
+cmd 4100 0000 1800 0000
+ans ff.0 4101 0100 0096
+cmd 5100 0000 1800 0000
+ans ff.0 4101 0100 0096
+end
+
+case refused-while-a-transfer-is-open
+section interface:6.2 Refused while something runs
+section play:7. Requests while a transfer is open
+cmd 0200 0000 0000 0000
+ans 4100 00cc 0000 0000
+waithirq 0002
+cmd 0200 0000 0000 0000
+ans 81.0 4101 0100 0096
+cmd 2000 0000 0000 0000
+ans 81.0 4101 0100 0096
+cmd 6100 0000 0000 0001
+ans 81.0 4101 0100 0096
+cmd 6300 0000 0000 0001
+ans 81.0 4101 0100 0096
+cmd 6400 0000 0000 0001
+ans 81.0 4101 0100 0096
+cmd 7300 0000 00ff ffff
+ans 81.0 4101 0100 0096
+cmd 0000 0000 0000 0000
+ans 01.0 4101 0100 0096
+cmd 0100 0000 0000 0000
+ans 0100 00.. 0000 ..00
+cmd 5000 0000 0000 0000
+ans 0100 00c8 1800 00c8
+end
+
+case refused-while-a-disc-check-runs
+section interface:6.2 Refused while something runs
+section auth:The busy rule
+cmd e000 0000 0000 0000
+cmd 0000 0000 0000 0000
+ans ffff ffff ffff ffff
+cmd 0100 0000 0000 0000
+ans ffff ffff ffff ffff
+cmd 0600 0000 0000 0000
+ans ffff ffff ffff ffff
+cmd ff00 0000 1234 5678
+ans ffff ffff ffff ffff
+cmd e100 0000 0000 0000
+ans ffff ffff ffff ffff
+cmd 5100 0000 0000 0000
+ans ffff ffff ffff ffff
+peek .... .... .... ....
+wait 200000
+peek 20ff ffff ffff ffff
+end
+
+case wait-and-reject-set-only-cmok
+section interface:6.3 Rejection and WAIT
+clear ffff
+cmd 6100 0000 0000 0001
+ans 81.0 4101 0100 0096
+hirq 0001 0042
+clear ffff
+cmd 4100 0000 1800 0000
+ans ff.0 4101 0100 0096
+hirq 0001 0042
+end
+
+case get-status-ignores-parameters
+section interface:0x00 Get CD Status
+clear ffff
+cmd 0000 1234 5678 9abc
+ans 01.0 4101 0100 0096
+hirq 0001 0042
+end
+
+case get-status-during-a-transfer
+section interface:0x00 Get CD Status
+cmd 0200 0000 0000 0000
+cmd 0000 0000 0000 0000
+ans 01.0 4101 0100 0096
+end
+
+case hardware-info-paused
+section interface:0x01 Get Hardware Info
+section auth:Command 0x01: what its MPEG fields reflect
+cmd 0100 0000 0000 0000
+ans 0100 0001 0000 ..00
+end
+
+case hardware-info-before-the-first-report
+section interface:0x01 Get Hardware Info
+start boot
+cmd 0100 0000 0000 0000
+ans 0000 0001 0000 ff00
+end
+
+case hardware-info-tray-open
+section interface:0x01 Get Hardware Info
+cmd 0500 0000 0000 0000
+waitreport 26.. .... .... .... 40000000
+cmd 0100 0000 0000 0000
+ans 0600 0001 0000 ..00
+end
+
+case init-answers-busy
+section interface:0x04 Initialize CD Block
+cmd 0400 ffff 0000 ffff
+ans 00.0 4101 0100 0096
+waitreport 21.0 4101 0100 0096 10000000
+end
+
+case init-reset-sets-its-hirq
+section interface:0x04 Initialize CD Block
+section interface:3. HIRQ
+clear ffff
+cmd 0401 ffff 0000 ffff
+waithirq 0bc0 2000000
+within 15527
+hirq 0bc0 0020
+end
+
+case init-reset-empties-the-buffer-and-selector
+section interface:0x04 Initialize CD Block
+put 0 500 1 0 0 0 0
+sel 3000 0000 0300 0000
+sel 4440 0000 0000 0000
+cmd 0401 ffff 0000 ffff
+waithirq 0bc0 2000000
+cmd 3100 0000 0000 0000
+ans 0... 0000 ff00 0000
+cmd 5000 0000 0000 0000
+ans 0... 00c8 1800 00c8
+cmd 4500 0000 0000 0000
+ans 0.00 0000 0000 0000
+end
+
+case init-reset-restores-sector-lengths
+section interface:0x04 Initialize CD Block
+sel 6003 0300 0000 0000
+cmd 0401 ffff 0000 ffff
+waithirq 0bc0 2000000
+cmd 6400 0000 0000 0001
+waithirq 0002
+write 1024 1111
+clear 0080
+cmd 0600 0000 0000 0000
+ans 0.00 0400 0000 0000
+waithirq 0080
+end
+
+case init-reset-closes-a-transfer
+section interface:0x04 Initialize CD Block
+cmd 0200 0000 0000 0000
+cmd 0401 ffff 0000 ffff
+waithirq 0bc0 2000000
+waitreport 21.0 4101 0100 0096 10000000
+cmd 0200 0000 0000 0000
+ans 4100 00cc 0000 0000
+end
+
+case init-standby-time
+section interface:0x04 Initialize CD Block
+section play:10. Standby
+cmd 0400 0002 0000 ffff
+waitreport 22.. 4101 0100 0096 80000000
+about 40140000
+end
+
+case init-reset-clears-the-standby-time
+section interface:0x04 Initialize CD Block
+cmd 0401 0002 0000 ffff
+wait 70000000
+peek 21.0 4101 0100 0096
+end
+
+case init-keep-flags-still-takes-standby
+section interface:0x04 Initialize CD Block
+cmd 0480 0001 0000 ffff
+wait 30000000
+peek 22.. 4101 0100 0096
+end
+
+case end-transfer-nothing-open
+section interface:0x06 End Data Transfer
+cmd 0600 0000 0000 0000
+ans 01ff ffff 0000 0000
+clear ffff
+cmd 0600 0000 0000 0000
+ans 01ff ffff 0000 0000
+wait 20000
+hirq 0001 0080
+end
+
+case end-transfer-toc-read-whole
+section interface:0x06 End Data Transfer
+cmd 0200 0000 0000 0000
+waithirq 0002
+skip 204
+clear 0080
+cmd 0600 0000 0000 0000
+ans 0100 00cc 0000 0000
+wait 20000
+hirq 0000 0080
+cmd 0600 0000 0000 0000
+ans 01ff ffff 0000 0000
+end
+
+case end-transfer-toc-10-words
+section interface:0x06 End Data Transfer
+cmd 0200 0000 0000 0000
+waithirq 0002
+skip 10
+cmd 0600 0000 0000 0000
+ans 0100 0010 0000 0000
+end
+
+case end-transfer-one-sector-whole
+section interface:0x06 End Data Transfer
+put 0 500 1 0 0 0 0
+sel 6000 ff00 0000 0000
+clear 0082
+cmd 6100 0000 0000 0001
+waithirq 0002
+skip 1024
+cmd 0600 0000 0000 0000
+ans 0100 0400 0000 0000
+waithirq 0080
+about 341
+end
+
+case end-transfer-stopped-at-100-words
+section interface:0x06 End Data Transfer
+section interface:7.2 Moving the words
+putn 0 500 2
+sel 6000 ff00 0000 0000
+clear 0002
+cmd 6100 0000 0000 0002
+waithirq 0002
+skip 100
+cmd 0600 0000 0000 0000
+ans 0100 006a 0000 0000
+end
+
+case end-transfer-nothing-read
+section interface:0x06 End Data Transfer
+put 0 500 1 0 0 0 0
+sel 6000 ff00 0000 0000
+clear 0002
+cmd 6100 0000 0000 0001
+waithirq 0002
+cmd 0600 0000 0000 0000
+ans 0100 0006 0000 0000
+end
+
+case end-transfer-put-past-its-sectors
+section interface:0x06 End Data Transfer
+section buffer:0x64 Put Sector Data
+sel 6000 0000 0000 0000
+clear 0082
+cmd 6400 0000 0000 0002
+waithirq 0002
+write 1030 2222
+cmd 0600 0000 0000 0000
+ans 0100 0406 0000 0000
+waithirq 0080
+cmd 5100 0000 0000 0000
+ans 0100 0000 0000 0002
+end
+
+case diagnostics-echo
+section interface:0xFF Diagnostics
+cmd ff00 0000 1234 5678
+ans 1234 5678 1234 5678
+end
+
+case diagnostics-results-and-zero
+section interface:0xFF Diagnostics
+cmd ff01 0000 0000 0000
+ans 0000 00f0 0000 0000
+cmd ff02 0000 0000 0000
+ans 0000 0000 0000 0000
+cmd ff80 0000 0000 0000
+ans 0000 0000 0000 0000
+end
+
+case transfer-open-answer-and-drdy
+section interface:7.1 Opening
+clear 0002
+cmd 0200 0000 0000 0000
+ans 4100 00cc 0000 0000
+waithirq 0002
+within 419 758
+end
+
+case transfer-words-in-order
+section interface:7.2 Moving the words
+put 0 500 1 0 0 0 0
+sel 6000 ff00 0000 0000
+clear 0002
+cmd 6100 0000 0000 0001
+waithirq 0002
+readput 500 0 1 0 0 0 0
+end
+
+case transfer-stays-open-until-06
+section interface:7.3 Ending
+cmd 0200 0000 0000 0000
+waithirq 0002
+skip 204
+cmd 0200 0000 0000 0000
+ans 81.0 4101 0100 0096
+cmd 0600 0000 0000 0000
+cmd 0200 0000 0000 0000
+ans 4100 00cc 0000 0000
+end
+
+# ---------------------------------------------------------------------------------------------- play.md
+case periodic-answer-replaced-by-the-next-report
+section play:2. The periodic report
+cmd 0100 0000 0000 0000
+ans 0100 00.. 0000 ..00
+wait 400000
+peek 21.0 4101 0100 0096
+end
+
+case periodic-rate-with-a-disc
+section play:2. The periodic report
+peek .... .... .... ....
+clear 0400
+waithirq 0400 800000
+peek .... .... .... ....
+mark
+clear 0400
+waithirq 0400 800000
+within 133333
+end
+
+case periodic-rate-tray-open
+section play:2. The periodic report
+cmd 0500 0000 0000 0000
+waitreport 26.. .... .... .... 40000000
+clear 0400
+waithirq 0400 800000
+peek .... .... .... ....
+mark
+clear 0400
+waithirq 0400 800000
+within 332520
+end
+
+case flags-dchg-and-efls-only-when-the-disc-goes
+section play:4. Interrupt flags in these commands
+clear 0220
+wait 2000000
+hirq 0000 0220
+cmd 0500 0000 0000 0000
+waithirq 0020
+hirq 0220 0000
+end
+
+case flags-tray-by-hand-efls-after-dchg
+section play:4. Interrupt flags in these commands
+clear 0220
+open
+waithirq 0020 2000000
+hirq 0020 0200
+waithirq 0200 2000000
+end
+
+case flags-no-csct-during-audio
+section play:4. Interrupt flags in these commands
+clear 0014
+cmd 1080 03e8 0080 000a
+waithirq 0010 40000000
+hirq 0010 0004
+end
+
+case toc-data-disc
+section play:0x02 Get TOC
+cmd 0200 0000 0000 0000
+ans 4100 00cc 0000 0000
+waithirq 0002
+read 204 4100 0096 0100 0384 0100 04b0 ffff*192 4101 0000 0103 0000 0100 05dc
+cmd 0600 0000 0000 0000
+end
+
+case toc-audio-disc
+section play:0x02 Get TOC
+disc audio
+cmd 0200 0000 0000 0000
+waithirq 0002
+read 204 0100 0096 0100 0fa0 ffff*194 0101 0000 0102 0000 0100 2328
+end
+
+case toc-no-disc
+section play:0x02 Get TOC
+disc none
+start power
+# a command first: the report of an empty drive is what is looked at, not the signature's end (boot-signature)
+cmd 0000 0000 0000 0000
+waitreport 27ff ffff ffff ffff 100000000
+cmd 0200 0000 0000 0000
+ans 4700 00cc 0000 0000
+waithirq 0002
+read 204 ffff*204
+end
+
+case session-info-one-session
+section play:0x03 Get Session Info
+cmd 0300 0000 0000 0000
+ans 0100 0000 0100 05dc
+cmd 0301 0000 0000 0000
+ans 0100 0000 0100 0000
+end
+
+case session-info-first-track-at-300
+section play:0x03 Get Session Info
+disc late
+cmd 0301 0000 0000 0000
+ans 0100 0000 0100 0096
+end
+
+case session-info-missing-session
+section play:0x03 Get Session Info
+cmd 0302 0000 0000 0000
+ans 0100 0000 ffff ffff
+cmd 0363 0000 0000 0000
+ans 0100 0000 ffff ffff
+cmd 03ff 0000 0000 0000
+ans 0100 0000 ffff ffff
+end
+
+case open-tray
+section play:0x05 Open Tray
+section play:3. Status transitions
+clear 0220
+cmd 0500 0000 0000 0000
+ans 00.0 4101 0100 0096
+waithirq 0220
+peek 20ff ffff ffff ffff
+waitreport 26ff ffff ffff ffff 40000000
+clear 0020
+cmd 0500 0000 0000 0000
+ans 00ff ffff ffff ffff
+wait 2000000
+hirq 0000 0020
+end
+
+case open-tray-forgets-the-toc
+section play:0x05 Open Tray
+cmd 0500 0000 0000 0000
+waitreport 26.. .... .... .... 40000000
+cmd 0300 0000 0000 0000
+ans 0600 0000 ffff ffff
+cmd 0200 0000 0000 0000
+waithirq 0002
+read 204 ffff*204
+end
+
+case play-answer-and-end
+section play:0x10 CD Play
+clear 0014
+cmd 1080 00c8 0080 000a
+ans 00.0 4101 0100 0096
+waithirq 0004 40000000
+waithirq 0010 40000000
+waitreport 21.0 4101 0100 00d2 2000000
+end
+
+case play-status-sequence
+section play:0x10 CD Play
+section play:3. Status transitions
+cmd 1080 012c 0080 001e
+peek 00.0 4101 0100 0096
+waitreport 24.. 4101 0100 012c 10000000
+waitreport 23.. 4101 0100 .... 20000000
+waitreport 21.0 4101 0100 014a 20000000
+end
+
+case play-reading-marks-bit-7
+section play:0x10 CD Play
+section play:1. Words used below
+cmd 1080 00c8 0080 0096
+waitreport 2380 4101 0100 .... 40000000
+end
+
+case play-a-track
+section play:0x10 CD Play
+clear 0010
+cmd 1000 0200 0000 0200
+waithirq 0010 200000000
+waitreport 21.0 0103 0100 04b0 2000000
+end
+
+case play-track-above-the-last
+section play:0x10 CD Play
+cmd 1000 0900 0000 0900
+waitreport 23.. 0103 0100 04.. 40000000
+end
+
+case play-default-range
+section play:0x10 CD Play
+cmd 1000 0000 0000 0000
+waitreport 23.. 4101 0100 00.. 40000000
+end
+
+case play-keep-current-range
+section play:0x10 CD Play
+clear 0010
+cmd 1080 00c8 0080 000a
+waithirq 0010 40000000
+wait 400000
+clear 0010
+cmd 10ff ffff 00ff ffff
+waithirq 0010 40000000
+waitreport 21.0 4101 0100 00d2 2000000
+end
+
+case play-repeat-once
+section play:0x10 CD Play
+clear 0010
+cmd 1080 00c8 0180 000a
+waitreport 2.81 4101 0100 00.. 40000000
+hirq 0000 0010
+waithirq 0010 40000000
+waitreport 21.1 4101 0100 00d2 2000000
+end
+
+case play-repeat-without-end
+section play:0x10 CD Play
+clear 0010
+cmd 1080 00c8 0f80 000a
+wait 80000000
+peek 2..e 4101 01.. ....
+hirq 0000 0010
+end
+
+case play-empty-range
+section play:0x10 CD Play
+clear 0010
+cmd 1000 0200 0000 0100
+waithirq 0010 40000000
+waitreport 21.0 0102 0100 0384 2000000
+end
+
+case play-fad-0-count-0
+section play:0x10 CD Play
+cmd 1180 02bc 0000 0000
+waitreport 21.0 4101 0100 02bc 40000000
+clear 0010
+cmd 1080 0000 0080 0000
+waithirq 0010 40000000
+waitreport 21.0 4101 0100 0096 2000000
+end
+
+case play-mixed-kinds-rejected
+section play:0x10 CD Play
+cmd 1080 00c8 0000 0200
+ans ff.0 4101 0100 0096
+end
+
+case play-into-the-lead-out
+section play:0x10 CD Play
+clear 0010
+cmd 1080 0578 0080 00c8
+waithirq 0010 100000000
+waitreport 21.0 01aa ..00 05dc 2000000
+end
+
+case play-from-past-the-lead-out
+section play:0x10 CD Play
+clear 0010
+cmd 1080 07d0 0080 000a
+waithirq 0010 40000000
+waitreport 21.0 01aa ..00 05dc 2000000
+end
+
+case play-data-into-the-audio-pregap
+section play:0x10 CD Play
+clear 0010
+cmd 1080 02e4 0080 00aa
+waithirq 0010 100000000
+waitreport 21.0 0102 0100 038e 2000000
+end
+
+case play-into-the-audio-pregap-never-reports-it
+section play:0x10 CD Play
+clear 0010
+cmd 1080 02bc 0080 0104
+avoid 0010 2... .... ..00 030. 200000000
+end
+
+case play-no-move-inside-the-range
+section play:0x10 CD Play
+cmd 1080 00c8 0080 012c
+waitreport 23.. 4101 0100 .... 40000000
+cmd 1080 0096 8080 01c2
+wait 800000
+peek 23.. 4101 0100 ....
+end
+
+case play-no-move-before-the-new-start
+section play:0x10 CD Play
+cmd 1080 00c8 0080 012c
+waitreport 23.. 4101 0100 .... 40000000
+clear 0010
+cmd 1080 0258 8080 000a
+waithirq 0010 2000000
+waitreport 21.0 4101 0100 00.. 2000000
+end
+
+case play-second-replaces-the-first
+section play:0x10 CD Play
+clear 0010
+cmd 1080 012c 0080 000a
+cmd 1080 0190 0080 000a
+waithirq 0010 40000000
+waitreport 21.0 4101 0100 019a 2000000
+end
+
+case play-with-the-tray-open-is-kept
+section play:0x10 CD Play
+section play:5. Startup after a disc goes in
+cmd 0500 0000 0000 0000
+waitreport 26.. .... .... .... 40000000
+cmd 1080 00c8 0080 000a
+waitreport 26.. .... .... .... 40000000
+close data
+clear 0010
+waithirq 0010 100000000
+waitreport 21.0 4101 0100 00d2 2000000
+end
+
+case play-with-no-disc
+section play:0x10 CD Play
+disc none
+start power
+# a command first: the report of an empty drive is what is looked at, not the signature's end (boot-signature)
+cmd 0000 0000 0000 0000
+waitreport 27ff ffff ffff ffff 100000000
+clear 0220
+cmd 1080 00c8 0080 000a
+ans 00ff ffff ffff ffff
+waithirq 0220 20000000
+waitreport 26ff ffff ffff ffff 40000000
+end
+
+case seek-to-a-fad
+section play:0x11 CD Seek
+section play:3. Status transitions
+cmd 1180 02bc 0000 0000
+ans 00.0 4101 0100 0096
+waitreport 24.. 4101 0100 02bc 10000000
+waitreport 21.0 4101 0100 02bc 40000000
+end
+
+case seek-fad-0-goes-to-150
+section play:0x11 CD Seek
+cmd 1180 02bc 0000 0000
+waitreport 21.0 4101 0100 02bc 40000000
+cmd 1180 0000 0000 0000
+waitreport 21.0 4101 0100 0096 40000000
+end
+
+case seek-past-the-lead-out
+section play:0x11 CD Seek
+section play:9. PEND and the play range
+clear 0010
+cmd 1180 07d0 0000 0000
+waitreport 21.0 01aa ..00 05dc 40000000
+hirq 0010 0000
+end
+
+case seek-to-a-track
+section play:0x11 CD Seek
+cmd 1100 0201 0000 0000
+waitreport 21.0 0102 0100 0384 40000000
+end
+
+case seek-to-index-0-of-audio-lands-on-1
+section play:0x11 CD Seek
+cmd 1100 0200 0000 0000
+waitreport 21.0 0102 0100 0384 40000000
+end
+
+case seek-track-above-the-last
+section play:0x11 CD Seek
+cmd 1100 0901 0000 0000
+waitreport 21.0 0103 0100 04b0 40000000
+end
+
+case seek-pause-while-playing
+section play:0x11 CD Seek
+section play:9. PEND and the play range
+cmd 1080 00c8 0080 012c
+waitreport 23.. 4101 0100 .... 40000000
+clear 0010
+cmd 11ff ffff 0000 0000
+waitreport 21.0 4101 0100 .... 10000000
+hirq 0000 0010
+end
+
+case seek-stop-and-back
+section play:0x11 CD Seek
+section play:9. PEND and the play range
+cmd 1180 02bc 0000 0000
+waitreport 21.0 4101 0100 02bc 40000000
+clear 0010
+cmd 1100 0000 0000 0000
+waitreport 22ff ffff ffff ffff 40000000
+hirq 0000 0010
+cmd 11ff ffff 0000 0000
+waitreport 21.0 4101 0100 0096 100000000
+end
+
+case pend-seek-inside-and-outside-the-range
+section play:9. PEND and the play range
+clear 0010
+cmd 1080 00c8 0080 0064
+waithirq 0010 40000000
+wait 400000
+clear 0010
+cmd 1180 00fa 0000 0000
+waitreport 21.0 4101 0100 00fa 40000000
+hirq 0000 0010
+cmd 1180 01f4 0000 0000
+waitreport 21.0 4101 0100 01f4 40000000
+hirq 0010 0000
+end
+
+case scan-direction-rejected
+section play:0x12 CD Scan
+cmd 1202 0000 0000 0000
+ans ff.0 4101 0100 0096
+cmd 12ff 0000 0000 0000
+ans ff.0 4101 0100 0096
+end
+
+case scan-forward-to-the-range-end
+section play:0x12 CD Scan
+section play:9. PEND and the play range
+cmd 1080 00c8 0080 0190
+waitreport 23.. 4101 0100 .... 40000000
+cmd 11ff ffff 0000 0000
+waitreport 21.0 4101 0100 .... 10000000
+clear 0010
+cmd 1200 0000 0000 0000
+ans 00.0 4101 0100 ....
+waitreport 25.0 4101 0100 .... 20000000
+waithirq 0010 100000000
+waitreport 21.. 4101 0100 .... 10000000
+end
+
+case scan-backward-to-the-range-start
+section play:0x12 CD Scan
+cmd 1080 00c8 0080 0190
+waitreport 23.. 4101 0100 .... 40000000
+wait 4000000
+cmd 11ff ffff 0000 0000
+waitreport 21.0 4101 0100 .... 10000000
+clear 0010
+cmd 1201 0000 0000 0000
+waitreport 25.0 4101 0100 .... 20000000
+waithirq 0010 100000000
+waitreport 21.. 4101 0100 .... 10000000
+end
+
+case subcode-q-paused
+section play:0x20 Get Subcode
+clear 0002
+cmd 2000 0000 0000 0000
+ans 4100 0005 0000 0000
+waithirq 0002
+read 5 4101 0100 0000 0000 0096
+cmd 0600 0000 0000 0000
+ans 0100 0005 0000 0000
+end
+
+case subcode-q-in-a-pregap
+section play:0x20 Get Subcode
+cmd 1180 0320 0000 0000
+waitreport 21.. .... .... 0320 40000000
+cmd 2000 0000 0000 0000
+waithirq 0002
+read 5 0102 0000 0063 0000 0320
+end
+
+case subcode-q-stopped
+section play:0x20 Get Subcode
+cmd 1100 0000 0000 0000
+waitreport 22ff ffff ffff ffff 40000000
+cmd 2000 0000 0000 0000
+waithirq 0002
+read 5 ffff*5
+end
+
+case subcode-rw-no-pack
+section play:0x20 Get Subcode
+cmd 2001 0000 0000 0000
+ans 8100 0000 0000 0000
+end
+
+case subcode-type-2-rejected
+section play:0x20 Get Subcode
+cmd 2002 0000 0000 0000
+ans ff.0 4101 0100 0096
+end
+
+case standby-3-seconds-and-back
+section play:10. Standby
+cmd 0400 0003 0000 ffff
+waitreport 22.. 4101 0100 0096 100000000
+about 60270000
+cmd 11ff ffff 0000 0000
+waitreport 21.0 4101 0100 0096 100000000
+end
+
+case standby-default-180-seconds
+section play:10. Standby
+cmd 1180 00c8 0000 0000
+waitreport 21.0 4101 0100 00c8 40000000
+mark
+waitreport 22.. 4101 0100 00c8 3800000000
+within 3600257008
+end
+
+case seek-then-toc-loses-the-seek
+section play:11. A request followed at once by 02 or 20
+cmd 1180 02bc 0000 0000
+cmd 0200 0000 0000 0000
+cmd 0600 0000 0000 0000
+wait 20000000
+peek 20.. 4101 0100 0096
+cmd 1180 012c 0000 0000
+waitreport 21.0 4101 0100 012c 40000000
+end
+
+case seek-then-session-info-runs
+section play:11. A request followed at once by 02 or 20
+cmd 1180 02bc 0000 0000
+cmd 0300 0000 0000 0000
+waitreport 21.0 4101 0100 02bc 40000000
+end
+
+case startup-first-track-after-150
+section play:5. Startup after a disc goes in
+disc late
+wait 400000
+peek 21.0 4101 0000 0096
+end
+
+# ---------------------------------------------------------------------------------------------- buffer.md
+case buffer-empty-200-free
+section buffer:The buffer
+section buffer:0x50 Get Buffer Size
+cmd 5000 0000 0000 0000
+ans 0100 00c8 1800 00c8
+end
+
+case buffer-full-sets-bful-once
+section buffer:The buffer
+section buffer:The full buffer and the drive
+clear 0008
+putn 0 500 199
+hirq 0000 0008
+put 0 699 1 0 0 0 0
+hirq 0008 0000
+cmd 5000 0000 0000 0000
+ans 0100 0000 1800 00c8
+cmd 6400 0000 0000 0001
+ans 81.0 4101 0100 0096
+clear 0080
+cmd 6200 0000 0000 0001
+waithirq 0080
+clear 0008
+put 0 700 1 0 0 0 0
+hirq 0008 0000
+end
+
+case partitions-reject-24
+section buffer:Filters and partitions
+cmd 4100 0000 1800 0000
+ans ff.0 4101 0100 0096
+cmd 4000 0000 1800 0000
+ans ff.0 4101 0100 0096
+cmd 4600 0000 1800 0000
+ans ff.0 4101 0100 0096
+cmd 4800 0000 1800 0000
+ans ff.0 4101 0100 0096
+cmd 5100 0000 1800 0000
+ans ff.0 4101 0100 0096
+cmd 5200 0000 1800 0001
+ans ff.0 4101 0100 0096
+cmd 5500 0000 1800 0096
+ans ff.0 4101 0100 0096
+cmd 6100 0000 1800 0001
+ans ff.0 4101 0100 0096
+cmd 6200 0000 1800 0001
+ans ff.0 4101 0100 0096
+cmd 6400 0000 1800 0001
+ans ff.0 4101 0100 0096
+cmd 6500 0000 1800 0001
+ans ff.0 4101 0100 0096
+cmd 6600 0000 1800 0001
+ans ff.0 4101 0100 0096
+end
+
+case selector-startup-state
+section buffer:Filters and partitions
+cmd 3100 0000 0000 0000
+ans 0100 0000 ff00 0000
+cmd 4700 0000 0500 0000
+ans 0100 05ff 0500 0000
+cmd 4500 0000 0500 0000
+ans 0100 0000 0500 0000
+cmd 4100 0000 0500 0000
+ans 0100 0000 0500 0000
+cmd 4300 0000 0500 0000
+ans 0100 0000 0500 0000
+end
+
+case one-source-per-filter-input
+section buffer:Filters and partitions
+sel 3000 0000 0100 0000
+sel 4602 ff01 0000 0000
+cmd 3100 0000 0000 0000
+ans 0100 0000 ff00 0000
+sel 3000 0000 0100 0000
+cmd 4700 0000 0000 0000
+ans 0100 00ff 0000 0000
+end
+
+case sector-goes-down-the-false-chain
+section buffer:How a sector travels
+sel 4400 0000 0000 0000
+sel 4440 0000 0000 0000
+sel 4000 01f4 0000 0001
+sel 4603 0001 0000 0000
+sel 4440 0000 0100 0000
+sel 4000 01f5 0100 0001
+sel 4603 01ff 0100 0000
+put 0 500 1 0 0 0 0
+put 0 501 1 0 0 0 0
+put 0 502 1 0 0 0 0
+cmd 5100 0000 0000 0000
+ans 0100 0000 0000 0001
+cmd 5100 0000 0100 0000
+ans 0100 0000 0000 0001
+cmd 5100 0000 0200 0000
+ans 0100 0000 0000 0000
+cmd 5000 0000 0000 0000
+ans 0100 00c6 1800 00c8
+end
+
+case filter-file-and-channel
+section buffer:What a filter tests
+sel 4203 0000 0001 0000
+sel 4403 0000 0000 0000
+put 0 500 2 1 3 8 0
+put 0 501 2 2 3 8 0
+put 0 502 2 1 4 8 0
+cmd 5100 0000 0000 0000
+ans 0100 0000 0000 0001
+cmd 5400 0000 0000 0000
+ans 0100 01f4 0103 0800
+end
+
+case filter-bit-4-inverts
+section buffer:What a filter tests
+sel 4203 0000 0001 0000
+sel 4413 0000 0000 0000
+put 0 500 2 1 3 8 0
+put 0 501 2 2 3 8 0
+put 0 502 2 1 4 8 0
+cmd 5100 0000 0000 0000
+ans 0100 0000 0000 0002
+end
+
+case filter-bit-4-alone-and-mode-0-20
+section buffer:What a filter tests
+sel 4410 0000 0000 0000
+put 0 500 2 2 3 8 0
+sel 4420 0000 0000 0000
+put 0 501 2 2 3 8 0
+cmd 5100 0000 0000 0000
+ans 0100 0000 0000 0002
+end
+
+case filter-submode-and-coding-masks
+section buffer:What a filter tests
+# channel 0, submode mask 20 value 20, coding mask ff value 05, mode bits 2 and 3
+sel 4200 20ff 0000 2005
+sel 440c 0000 0000 0000
+put 0 500 2 1 1 28 5
+put 0 501 2 1 1 08 5
+put 0 502 2 1 1 28 4
+cmd 5100 0000 0000 0000
+ans 0100 0000 0000 0001
+end
+
+case filter-mode-1-subheader-is-zero
+section buffer:What a filter tests
+sel 4200 0000 0000 0000
+sel 4403 0000 0000 0000
+put 0 500 1 7 7 7 7
+cmd 5100 0000 0000 0000
+ans 0100 0000 0000 0001
+end
+
+case filter-range-is-not-inverted
+section buffer:What a filter tests
+sel 4000 01f4 0000 0002
+sel 4450 0000 0000 0000
+put 0 499 1 0 0 0 0
+put 0 500 1 0 0 0 0
+put 0 501 1 0 0 0 0
+put 0 502 1 0 0 0 0
+cmd 5100 0000 0000 0000
+ans 0100 0000 0000 0002
+end
+
+case filter-range-count-0-passes-nothing
+section buffer:What a filter tests
+sel 4000 0000 0000 0000
+sel 4440 0000 0000 0000
+put 0 500 1 0 0 0 0
+cmd 5100 0000 0000 0000
+ans 0100 0000 0000 0000
+end
+
+case disc-sectors-reach-the-partition
+section buffer:Sectors from the disc
+section auth:The authenticated state
+start auth
+sel 3000 0000 0000 0000
+clear 0014
+cmd 1080 00c8 0080 0005
+waithirq 0004 100000000
+waithirq 0010 100000000
+cmd 5100 0000 0000 0000
+ans 0100 0000 0000 0005
+cmd 5400 0000 0000 0000
+ans 0100 00c8 0000 0000
+cmd 3200 0000 0000 0000
+ans 0100 0000 0000 0000
+sel 6000 ff00 0000 0000
+clear 0002
+cmd 6100 0000 0000 0001
+waithirq 0002
+readsec 200 0
+end
+
+case disc-sectors-dropped-before-the-check
+section buffer:Sectors from the disc
+section auth:The authenticated state
+sel 3000 0000 0000 0000
+clear 0014
+cmd 1080 00c8 0080 0005
+waithirq 0010 100000000
+hirq 0014 0000
+cmd 5100 0000 0000 0000
+ans 0100 0000 0000 0000
+cmd 3100 0000 0000 0000
+ans 0100 0000 ff00 0000
+end
+
+case disc-audio-fills-nothing
+section buffer:Sectors from the disc
+start auth
+sel 3000 0000 0000 0000
+clear 0014
+cmd 1080 03e8 0080 0005
+waithirq 0010 100000000
+hirq 0010 0004
+cmd 5000 0000 0000 0000
+ans 0100 00c8 1800 00c8
+end
+
+case full-buffer-pauses-the-drive-and-resumes
+section buffer:The full buffer and the drive
+start auth
+sel 3000 0000 0000 0000
+clear 0008
+cmd 1080 00c8 0080 00fa
+waithirq 0008 300000000
+wait 400000
+peek 21.. 4101 0100 ....
+cmd 5000 0000 0000 0000
+ans 0100 0000 1800 00c8
+clear 0018
+clear 0080
+cmd 6200 0000 0000 0032
+waithirq 0010 300000000
+cmd 5100 0000 0000 0000
+ans 0100 0000 0000 00c8
+sel 6000 ff00 0000 0000
+cmd 5400 00c7 0000 0000
+ans 0100 01c1 0000 0000
+end
+
+case sector-length-0-mode-1
+section buffer:Sector layout and sector lengths
+put 0 500 1 0 0 0 0
+sel 6000 ff00 0000 0000
+sel 5200 0000 0000 0001
+cmd 5300 0000 0000 0000
+ans 0100 0400 0000 0000
+clear 0002
+cmd 6100 0000 0000 0001
+waithirq 0002
+readput 500 0 1 0 0 0 0
+end
+
+case sector-length-0-form-2-and-form-1
+section buffer:Sector layout and sector lengths
+put 0 500 2 1 1 28 0
+put 0 501 2 1 1 08 0
+sel 6000 ff00 0000 0000
+sel 5200 0000 0000 0001
+cmd 5300 0000 0000 0000
+ans 0100 048a 0000 0000
+sel 5200 0001 0000 0001
+cmd 5300 0000 0000 0000
+ans 0100 0400 0000 0000
+end
+
+case sector-length-1-2-3
+section buffer:Sector layout and sector lengths
+put 0 500 1 0 0 0 0
+sel 6001 ff00 0000 0000
+sel 5200 0000 0000 0001
+cmd 5300 0000 0000 0000
+ans 0100 0490 0000 0000
+sel 6002 ff00 0000 0000
+sel 5200 0000 0000 0001
+cmd 5300 0000 0000 0000
+ans 0100 0492 0000 0000
+sel 6003 ff00 0000 0000
+sel 5200 0000 0000 0001
+cmd 5300 0000 0000 0000
+ans 0100 0498 0000 0000
+clear 0002
+cmd 6100 0000 0000 0001
+waithirq 0002
+readput 500 3 1 0 0 0 0
+end
+
+case put-clears-the-header
+section buffer:Sector layout and sector lengths
+sel 6000 0000 0000 0000
+clear 0002
+cmd 6400 0000 0000 0001
+waithirq 0002
+write 1024 3333
+cmd 0600 0000 0000 0000
+waithirq 0080
+cmd 5400 0000 0000 0000
+ans 0100 0000 0000 0000
+end
+
+case setting-commands-answer-the-status
+section buffer:The commands
+sel 4000 0100 0000 0010
+ans 01.0 4101 0100 0096
+end
+
+case setting-right-after-a-setting-waits
+section buffer:The commands
+cmd 4000 0100 0000 0010
+cmd 4400 0000 0000 0000
+ans 81.0 4101 0100 0096
+end
+
+case position-checks-wait
+section buffer:The commands
+cmd 5200 0000 0000 0001
+ans 81.0 4101 0100 0096
+put 0 500 1 0 0 0 0
+cmd 6100 0001 0000 0001
+ans 81.0 4101 0100 0096
+cmd 6100 0000 0000 0000
+ans 81.0 4101 0100 0096
+cmd 6200 0000 0000 0002
+ans 81.0 4101 0100 0096
+end
+
+case position-ffff-is-the-last
+section buffer:The commands
+putn 0 500 3
+clear 0080
+cmd 6200 ffff 0000 ffff
+waithirq 0080
+cmd 5100 0000 0000 0000
+ans 0100 0000 0000 0002
+cmd 6200 ffff 0000 0002
+ans 81.0 4101 0100 0096
+end
+
+case connect-drive
+section buffer:0x30 Set CD Device Connection
+clear 0040
+cmd 3000 0000 0700 0000
+ans 01.0 4101 0100 0096
+fromcmd
+waithirq 0040
+about 930 1240
+cmd 3100 0000 0000 0000
+ans 0100 0000 0700 0000
+cmd 3000 0000 1800 0000
+ans ff.0 4101 0100 0096
+sel 3000 0000 ff00 0000
+cmd 3100 0000 0000 0000
+ans 0100 0000 ff00 0000
+end
+
+case get-connection
+section buffer:0x31 Get CD Device Connection
+sel 3000 0000 1700 0000
+cmd 3100 0000 0000 0000
+ans 0100 0000 1700 0000
+about 185 310
+end
+
+case last-destination
+section buffer:0x32 Get Last Buffer Destination
+cmd 3200 0000 0000 0000
+ans 0100 0000 ff00 0000
+start auth
+sel 3000 0000 0000 0000
+sel 4601 05ff 0000 0000
+clear 0010
+cmd 1080 00c8 0080 0003
+waithirq 0010 100000000
+cmd 3200 0000 0000 0000
+ans 0100 0000 0500 0000
+end
+
+case filter-range-set-get
+section buffer:0x40 Set Filter Range
+section buffer:0x41 Get Filter Range
+sel 4012 3456 05ab cdef
+cmd 4100 0000 0500 0000
+ans 0112 3456 05ab cdef
+end
+
+case filter-subheader-set-get
+section buffer:0x42 Set Filter Subheader Conditions
+section buffer:0x43 Get Filter Subheader Conditions
+sel 4211 2233 0544 5566
+cmd 4300 0000 0500 0000
+ans 0111 2233 0544 5566
+end
+
+case filter-mode-set-get-init
+section buffer:0x44 Set Filter Mode
+section buffer:0x45 Get Filter Mode
+sel 4000 0100 0500 0010
+sel 4211 2233 0544 5566
+sel 4463 0000 0500 0000
+cmd 4500 0000 0500 0000
+ans 0163 0000 0500 0000
+sel 4481 0000 0500 0000
+cmd 4500 0000 0500 0000
+ans 0100 0000 0500 0000
+cmd 4100 0000 0500 0000
+ans 0100 0000 0500 0000
+cmd 4300 0000 0500 0000
+ans 0100 0000 0500 0000
+end
+
+case filter-connection-set-get
+section buffer:0x46 Set Filter Connection
+section buffer:0x47 Get Filter Connection
+sel 4603 0907 0500 0000
+cmd 4700 0000 0500 0000
+ans 0100 0907 0500 0000
+sel 4601 ff42 0500 0000
+cmd 4700 0000 0500 0000
+ans 0100 ff07 0500 0000
+sel 4600 0101 0500 0000
+cmd 4700 0000 0500 0000
+ans 0100 ff07 0500 0000
+cmd 4601 1800 0500 0000
+ans ff.0 4101 0100 0096
+end
+
+case reset-selector-one-partition
+section buffer:0x48 Reset Selector
+put 0 500 1 0 0 0 0
+put 1 501 1 0 0 0 0
+sel 4800 0000 0000 0000
+cmd 5100 0000 0000 0000
+ans 0100 0000 0000 0000
+cmd 5100 0000 0100 0000
+ans 0100 0000 0000 0001
+end
+
+case reset-selector-everything
+section buffer:0x48 Reset Selector
+put 0 500 1 0 0 0 0
+put 1 501 1 0 0 0 0
+sel 4440 0000 0300 0000
+sel 4603 0907 0300 0000
+sel 3000 0000 0200 0000
+sel 48fc 0000 3000 0000
+cmd 5000 0000 0000 0000
+ans 0100 00c8 1800 00c8
+cmd 3100 0000 0000 0000
+ans 0100 0000 ff00 0000
+cmd 4700 0000 0300 0000
+ans 0100 03ff 0300 0000
+cmd 4500 0000 0300 0000
+ans 0100 0000 0300 0000
+end
+
+case sector-number
+section buffer:0x51 Get Sector Number
+putn 3 500 4
+cmd 5100 0000 0300 0000
+ans 0100 0000 0000 0004
+end
+
+case actual-size
+section buffer:0x52 Calculate Actual Size
+section buffer:0x53 Get Actual Size
+cmd 5300 0000 0000 0000
+ans 0100 0000 0000 0000
+putn 0 500 3
+sel 6000 ff00 0000 0000
+sel 5200 0000 0000 ffff
+cmd 5300 0000 0000 0000
+ans 0100 0c00 0000 0000
+cmd 5200 0005 0000 0001
+ans 81.0 4101 0100 0096
+cmd 5300 0000 0000 0000
+ans 0100 0c00 0000 0000
+end
+
+case sector-info
+section buffer:0x54 Get Sector Info
+cmd 5400 0000 0000 0000
+ans 81.0 4101 0100 0096
+put 0 70000 2 5 6 28 9
+cmd 5400 0000 0000 0000
+ans 0101 1170 0506 2809
+cmd 5400 ffff 0000 0000
+ans 0101 1170 0506 2809
+end
+
+case fad-search
+section buffer:0x55 Execute FAD Search
+section buffer:0x56 Get FAD Search Results
+cmd 5600 0000 0000 0000
+ans 0100 0000 0000 0000
+put 0 510 1 0 0 0 0
+put 0 500 1 0 0 0 0
+put 0 530 1 0 0 0 0
+put 0 500 1 0 0 0 0
+sel 5500 0000 0000 01fe
+cmd 5600 0000 0000 0000
+ans 0100 0000 0000 01fe
+sel 5500 0000 0000 0209
+cmd 5600 0000 0000 0000
+ans 0100 0000 0000 01fe
+sel 5500 0000 0000 0064
+cmd 5600 0000 0000 0000
+ans 0100 ffff 0000 0000
+end
+
+case set-sector-length
+section buffer:0x60 Set Sector Length
+clear 0040
+cmd 6001 0200 0000 0000
+ans 01.0 4101 0100 0096
+hirq 0041 0000
+cmd 60ff 0400 0000 0000
+ans ff.0 4101 0100 0096
+put 0 500 1 0 0 0 0
+sel 6001 ff00 0000 0000
+cmd 6004 0000 0000 0000
+ans ff.0 4101 0100 0096
+sel 5200 0000 0000 0001
+cmd 5300 0000 0000 0000
+ans 0100 0490 0000 0000
+end
+
+case get-sector-data
+section buffer:0x61 Get Sector Data
+putn 0 500 2
+sel 6000 ff00 0000 0000
+clear 0082
+cmd 6100 0000 0000 ffff
+ans 41.0 4101 0100 0096
+fromcmd
+waithirq 0002
+about 1510 1640
+skip 2048
+cmd 0600 0000 0000 0000
+ans 0100 0800 0000 0000
+waithirq 0080
+cmd 5100 0000 0000 0000
+ans 0100 0000 0000 0002
+end
+
+case delete-sector-data
+section buffer:0x62 Delete Sector Data
+putn 0 500 4
+clear 0080
+cmd 6200 0001 0000 0002
+waithirq 0080
+cmd 5100 0000 0000 0000
+ans 0100 0000 0000 0002
+cmd 5400 0001 0000 0000
+ans 0100 01f7 0000 0000
+cmd 5000 0000 0000 0000
+ans 0100 00c6 1800 00c8
+end
+
+case get-then-delete
+section buffer:0x63 Get Then Delete Sector Data
+putn 0 500 2
+sel 6000 ff00 0000 0000
+clear 0082
+cmd 6300 0000 0000 0002
+ans 41.0 4101 0100 0096
+waithirq 0002
+cmd 5100 0000 0000 0000
+ans 0100 0000 0000 0000
+skip 10
+cmd 0600 0000 0000 0000
+waithirq 0080
+cmd 5000 0000 0000 0000
+ans 0100 00c8 1800 00c8
+end
+
+case put-checks
+section buffer:0x64 Put Sector Data
+cmd 6400 0000 0000 0000
+ans 81.0 4101 0100 0096
+cmd 6400 0000 0000 00c9
+ans 81.0 4101 0100 0096
+end
+
+case put-disconnects-the-drive
+section buffer:0x64 Put Sector Data
+section buffer:Filters and partitions
+sel 3000 0000 0000 0000
+put 0 500 1 0 0 0 0
+cmd 3100 0000 0000 0000
+ans 0100 0000 ff00 0000
+end
+
+case copy-sector-data
+section buffer:0x65 Copy Sector Data
+section buffer:0x67 Get Copy Error
+putn 0 500 3
+clear 0100
+cmd 6501 0000 0000 ffff
+ans 01.0 4101 0100 0096
+waithirq 0100
+cmd 6700 0000 0000 0000
+ans 0100 0000 0000 0000
+cmd 5100 0000 0000 0000
+ans 0100 0000 0000 0003
+cmd 5100 0000 0100 0000
+ans 0100 0000 0000 0003
+cmd 5000 0000 0000 0000
+ans 0100 00c2 1800 00c8
+end
+
+case copy-rejects
+section buffer:0x65 Copy Sector Data
+putn 0 500 1
+cmd 65ff 0000 0000 0001
+ans ff.0 4101 0100 0096
+cmd 6501 0000 1800 0001
+ans ff.0 4101 0100 0096
+cmd 6501 0001 0000 0001
+ans 81.0 4101 0100 0096
+end
+
+case move-sector-data
+section buffer:0x66 Move Sector Data
+putn 0 500 3
+clear 0100
+cmd 6601 0000 0000 ffff
+waithirq 0100
+cmd 5100 0000 0000 0000
+ans 0100 0000 0000 0000
+cmd 5100 0000 0100 0000
+ans 0100 0000 0000 0003
+cmd 5000 0000 0000 0000
+ans 0100 00c5 1800 00c8
+end
+
+case move-loses-what-no-filter-takes
+section buffer:0x66 Move Sector Data
+putn 0 500 3
+sel 4000 0000 0100 0000
+sel 4440 0000 0100 0000
+clear 0100
+cmd 6601 0000 0000 ffff
+waithirq 0100
+cmd 5000 0000 0000 0000
+ans 0100 00c8 1800 00c8
+end
+
+# ---------------------------------------------------------------------------------------------- files.md
+case fs-no-table-before-70
+section files:The file system state
+section files:0x72 Get File System Scope
+section files:0x70 Change Directory
+start auth
+cmd 7200 0000 0000 0000
+ans ff.. .... .... ....
+cmd 7100 0000 0000 0002
+ans ff.. .... .... ....
+cmd 7300 0000 0000 0000
+ans ff.. .... .... ....
+cmd 7400 0000 0000 0002
+ans ff.. .... .... ....
+cmd 7000 0000 0000 0002
+ans ff.. .... .... ....
+end
+
+case fs-root-and-scope
+section files:The volume descriptor and the root
+section files:The file system state
+section files:0x70 Change Directory
+section files:0x72 Get File System Scope
+start auth
+clear 0200
+cmd 7000 0000 00ff ffff
+ans 01.0 4101 0100 0096
+cmd 7200 0000 0000 0000
+ans ff.. .... .... ....
+waithirq 0200 100000000
+about 4770000
+cmd 7200 0000 0000 0000
+ans 0... 0009 0100 0002
+end
+
+case fs-root-known-is-read-directly
+section files:The volume descriptor and the root
+start auth
+clear 0200
+cmd 7000 0000 00ff ffff
+waithirq 0200 100000000
+wait 2000000
+clear 0200
+cmd 7000 0000 00ff ffff
+waithirq 0200 100000000
+about 2380000 2400000
+end
+
+case fs-records-of-the-root
+section files:The file table and the window
+section files:0x73 Get File Info
+start auth
+clear 0200
+cmd 7000 0000 00ff ffff
+waithirq 0200 100000000
+clear 0082
+cmd 7300 0000 00ff ffff
+ans 4... 0036 0000 0000
+waithirq 0002
+read 54 0000 00b4 0000 1064 0000 0000 0000 00b9 0000 0800 0000 0000 0000 00fa 0000 3000 0000 0002 0000 00be 0000 2000 0101 0128 0000 00ac 0000 0800 0000 0088 0000 00ba 0000 0800 0000 000a 0000 00ae 0000 0800 0000 0002 0000 00b0 0000 0bb8 0000 0002 0000 0104 0000 3000 0201 0000
+cmd 0600 0000 0000 0000
+ans 0... 0036 0000 0000
+wait 20000
+hirq 0000 0080
+end
+
+case fs-one-record
+section files:0x73 Get File Info
+start auth
+clear 0200
+cmd 7000 0000 00ff ffff
+waithirq 0200 100000000
+clear 0002
+cmd 7300 0000 0000 0000
+ans 4... 0006 0000 0000
+waithirq 0002
+read 6 0000 00aa 0000 0800 0000 0002
+cmd 0600 0000 0000 0000
+cmd 7300 0000 0000 000b
+ans ff.. .... .... ....
+end
+
+case fs-directory-rule
+section files:What counts as a directory
+section files:0x70 Change Directory
+start auth
+clear 0200
+cmd 7000 0000 00ff ffff
+waithirq 0200 100000000
+cmd 7000 0000 0000 0007
+ans ff.. .... .... ....
+cmd 7000 0000 0000 0002
+ans ff.. .... .... ....
+clear 0200
+cmd 7000 0000 0000 0006
+ans 01.. .... .... ....
+waithirq 0200 100000000
+cmd 7200 0000 0000 0000
+ans 0... 0000 0100 0000
+end
+
+case fs-directory-length-rounds-down
+section files:Directory sectors and records
+start auth
+clear 0200
+cmd 7000 0000 00ff ffff
+waithirq 0200 100000000
+clear 0200
+cmd 7000 0000 0000 0009
+waithirq 0200 100000000
+cmd 7200 0000 0000 0000
+ans 0... 0001 0100 0002
+end
+
+case fs-empty-and-parent
+section files:0x70 Change Directory
+start auth
+clear 0200
+cmd 7000 0000 00ff ffff
+waithirq 0200 100000000
+clear 0200
+cmd 7000 0000 0000 0008
+waithirq 0200 100000000
+cmd 7200 0000 0000 0000
+ans 0... 0000 0100 0000
+clear 0200
+cmd 7000 0000 0000 0001
+waithirq 0200 100000000
+cmd 7200 0000 0000 0000
+ans 0... 0009 0100 0002
+clear 0200
+cmd 7000 0000 0000 0000
+waithirq 0200 2000000
+cmd 7200 0000 0000 0000
+ans 0... 0009 0100 0002
+end
+
+case fs-window-of-a-big-directory
+section files:The file table and the window
+section files:0x71 Read Directory
+start auth
+clear 0200
+cmd 7000 0000 00ff ffff
+waithirq 0200 100000000
+clear 0200
+cmd 7000 0000 0000 0004
+waithirq 0200 100000000
+cmd 7200 0000 0000 0000
+ans 0... 00fe 0000 0002
+clear 0200
+cmd 7100 0000 0000 0064
+waithirq 0200 100000000
+cmd 7200 0000 0000 0000
+ans 0... 00ca 0100 0064
+clear 0200
+cmd 7100 0000 0000 0122
+waithirq 0200 100000000
+cmd 7200 0000 0000 0000
+ans 0... 000c 0100 0122
+clear 0200
+cmd 7100 0000 0000 012e
+waithirq 0200 100000000
+cmd 7200 0000 0000 0000
+ans 0... 000c 0100 0122
+clear 0200
+cmd 7100 0000 0000 0014
+waithirq 0200 100000000
+cmd 7200 0000 0000 0000
+ans 0... 00fe 0000 0014
+end
+
+case fs-record-of-the-window
+section files:0x71 Read Directory
+section files:0x73 Get File Info
+start auth
+clear 0200
+cmd 7000 0000 00ff ffff
+waithirq 0200 100000000
+clear 0200
+cmd 7000 0000 0000 0004
+waithirq 0200 100000000
+clear 0002
+cmd 7300 0000 0000 0064
+waithirq 0002
+read 6 0000 01c0 0000 0862 0000 0000
+end
+
+case fs-drive-paused-after-a-request
+section files:The reads and the filter
+start auth
+clear 0200
+cmd 7000 0000 00ff ffff
+waithirq 0200 100000000
+wait 4000000
+cmd 7200 0000 0000 0000
+ans 0100 .... .... ....
+end
+
+case fs-abort-a-directory-read
+section files:0x75 Abort File
+start auth
+clear 0200
+cmd 7000 0000 00ff ffff
+cmd 7500 0000 0000 0000
+waithirq 0200 2000000
+cmd 7200 0000 0000 0000
+ans ff.. .... .... ....
+end
+
+case fs-abort-idle
+section files:0x75 Abort File
+clear 0200
+cmd 7500 0000 0000 0000
+ans 01.0 4101 0100 0096
+waithirq 0200 2000000
+about 1900 2450
+end
+
+case fs-read-file
+section files:0x74 Read File
+section files:The reads and the filter
+start auth
+clear 0200
+cmd 7000 0000 00ff ffff
+waithirq 0200 100000000
+clear 0200
+cmd 7400 0000 0200 0002
+waithirq 0200 100000000
+cmd 3100 0000 0000 0000
+ans 0... 0000 0200 0000
+cmd 4500 0000 0200 0000
+ans 0141 0000 0200 0000
+cmd 4100 0000 0200 0000
+ans 0... 00b4 0200 0003
+cmd 4700 0000 0200 0000
+ans 0... 02ff 0200 0000
+cmd 5100 0000 0200 0000
+ans 0... 0000 0000 0003
+cmd 5400 0000 0200 0000
+ans 0... 00b4 0000 0000
+end
+
+case fs-read-file-offset-and-interleave
+section files:0x74 Read File
+start auth
+clear 0200
+cmd 7000 0000 00ff ffff
+waithirq 0200 100000000
+clear 0200
+cmd 7400 0003 0000 000a
+waithirq 0200 100000000
+cmd 4100 0000 0000 0000
+ans 0... 0108 0000 0003
+cmd 5100 0000 0000 0000
+ans 0... 0000 0000 0003
+cmd 7400 0006 0000 000a
+ans ff.. .... .... ....
+end
+
+case fs-directory-read-leaves-the-filter
+section files:The reads and the filter
+start auth
+clear 0200
+cmd 7000 0000 00ff ffff
+waithirq 0200 100000000
+clear 0200
+cmd 7000 0000 0300 0004
+waithirq 0200 100000000
+cmd 3100 0000 0000 0000
+ans 0... 0000 0300 0000
+cmd 4500 0000 0300 0000
+ans 0.40 0000 0300 0000
+cmd 4100 0000 0300 0000
+ans 0... 00fa 0300 0006
+cmd 5100 0000 0300 0000
+ans 0... 0000 0000 0000
+end
+
+# ---------------------------------------------------------------------------------------------- auth.md
+case auth-result-after-power-on
+section auth:0xE1 Get Authentication Result
+section auth:The authenticated state
+cmd e100 0000 0000 0000
+ans 0100 0000 0000 0000
+cmd e100 0001 0000 0000
+ans 0100 0000 0000 0000
+cmd e100 0002 0000 0000
+ans ff.0 4101 0100 0096
+end
+
+case auth-data-disc-without-header
+section auth:0xE0 Authenticate Device
+section auth:The disc check, as the host and the drive see it
+clear 0200
+cmd e000 0000 0000 0000
+ans 01.0 4101 0100 0096
+waithirq 0200 500000000
+about 4220000
+cmd e100 0000 0000 0000
+ans 0... 0002 0000 0000
+hirq 0004 0000
+end
+
+case auth-first-sector-mode-2
+section auth:The disc check, as the host and the drive see it
+disc xa
+clear 0200
+cmd e000 0000 0000 0000
+waithirq 0200 500000000
+about 2350000
+cmd e100 0000 0000 0000
+ans 0... 0002 0000 0000
+end
+
+case auth-audio-disc
+section auth:The disc check, as the host and the drive see it
+disc audio
+clear 0200
+cmd e000 0000 0000 0000
+fromcmd
+waithirq 0200 500000000
+within 893
+cmd e100 0000 0000 0000
+ans 0... 00.. 0000 0000
+end
+
+case auth-no-disc
+section auth:The disc check, as the host and the drive see it
+disc none
+start power
+# a command first: the report of an empty drive is what is looked at, not the signature's end (boot-signature)
+cmd 0000 0000 0000 0000
+waitreport 27ff ffff ffff ffff 100000000
+clear 0200
+cmd e000 0000 0000 0000
+ans 07ff ffff ffff ffff
+fromcmd
+waithirq 0200 500000000
+within 948
+cmd e100 0000 0000 0000
+ans 0700 0000 0000 0000
+end
+
+case auth-header-without-ring
+section auth:The disc check, as the host and the drive see it
+disc saturn
+clear 0200
+cmd e000 0000 0000 0000
+waithirq 0200 500000000
+cmd e100 0000 0000 0000
+ans 0... 0003 0000 0000
+end
+
+case auth-header-in-the-15th-sector
+section auth:The disc check, as the host and the drive see it
+disc hdr15
+clear 0200
+cmd e000 0000 0000 0000
+waithirq 0200 500000000
+cmd e100 0000 0000 0000
+ans 0... 0003 0000 0000
+end
+
+case auth-header-in-the-16th-sector
+section auth:The disc check, as the host and the drive see it
+disc hdr16
+clear 0200
+cmd e000 0000 0000 0000
+waithirq 0200 500000000
+cmd e100 0000 0000 0000
+ans 0... 0002 0000 0000
+end
+
+case auth-completion-disconnects-and-clears
+section auth:The disc check, as the host and the drive see it
+put 0 500 1 0 0 0 0
+sel 3000 0000 0500 0000
+sel 4000 1234 0000 0010
+sel 4440 0000 0000 0000
+clear 0200
+cmd e000 0000 0000 0000
+waithirq 0200 500000000
+cmd 3100 0000 0000 0000
+ans 0... 0000 ff00 0000
+cmd 4100 0000 0000 0000
+ans 0... 0000 0000 0000
+cmd 4500 0000 0000 0000
+ans 0.00 0000 0000 0000
+cmd 5100 0000 0000 0000
+ans 0... 0000 0000 0001
+waitreport 21.0 4101 0100 0096 40000000
+end
+
+case auth-refused-header-closes-the-gate
+section auth:The authenticated state
+disc saturn
+start auth
+sel 3000 0000 0000 0000
+clear 0010
+cmd 1080 00c8 0080 0005
+waithirq 0010 100000000
+cmd 5100 0000 0000 0000
+ans 0100 0000 0000 0000
+end
+
+case auth-tray-open-closes-the-gate
+section auth:The authenticated state
+section auth:0xE1 Get Authentication Result
+start auth
+open
+wait 2000000
+cmd e100 0000 0000 0000
+ans 0600 0000 0000 0000
+close data
+waitreport 21.0 4101 0100 0096 100000000
+sel 3000 0000 0000 0000
+clear 0010
+cmd 1080 00c8 0080 0005
+waithirq 0010 100000000
+cmd 5100 0000 0000 0000
+ans 0100 0000 0000 0000
+end
+
+case auth-kept-by-init-reset
+section auth:The authenticated state
+start auth
+cmd 0401 ffff 0000 ffff
+waithirq 0bc0 2000000
+waitreport 21.0 4101 0100 0096 40000000
+cmd e100 0000 0000 0000
+ans 0100 0002 0000 0000
+sel 3000 0000 0000 0000
+clear 0010
+cmd 1080 00c8 0080 0005
+waithirq 0010 100000000
+cmd 5100 0000 0000 0000
+ans 0100 0000 0000 0005
+end
+
+case auth-open-tray-during-the-check
+section auth:The busy rule
+section auth:0xE0 Authenticate Device
+clear 0220
+cmd e000 0000 0000 0000
+cmd 0500 0000 0000 0000
+ans 00ff ffff ffff ffff
+waithirq 0220 20000000
+cmd e100 0000 0000 0000
+ans 0... 0000 0000 0000
+end
+
+case auth-rejected-parameters
+section auth:0xE0 Authenticate Device
+section auth:0xE2 Get MPEG ROM
+cmd e000 0002 0000 0000
+ans ff.0 4101 0100 0096
+cmd e000 0000 1800 0000
+ans ff.0 4101 0100 0096
+cmd e000 0001 0000 0000
+ans ff.0 4101 0100 0096
+cmd e200 0000 0000 0001
+ans ff.0 4101 0100 0096
+end
+
+case mpeg-commands-rejected-without-a-card
+section auth:0x90-0xAF MPEG commands
+section interface:6.1 The general rules
+cmd 9000 0000 0000 0000
+ans ff.0 4101 0100 0096
+cmd 9300 0001 0000 0000
+ans ff.0 4101 0100 0096
+cmd 9f00 0000 0000 0000
+ans ff.0 4101 0100 0096
+cmd a000 0000 0000 0000
+ans ff.0 4101 0100 0096
+cmd af00 0000 0000 0000
+ans ff.0 4101 0100 0096
+end
+
+# ---------------------------------------------------------------------------------------------- more behaviours
+case send-replaced-command-does-not-run
+section interface:2. Sending a command
+clear 0001
+send 6003 0300 0000 0000
+send 0000 0000 0000 0000
+waithirq 0001
+wait 20000
+# the set of the get length to 3 was replaced: a get still sends 1024 words (put sets the put length alone)
+put 0 500 1 0 0 0 0
+sel 5200 0000 0000 0001
+cmd 5300 0000 0000 0000
+ans 0... 0400 0000 0000
+end
+
+case init-bit-7-never-resets
+section interface:0x04 Initialize CD Block
+putn 0 500 2
+cmd 0481 ffff 0000 ffff
+wait 2000000
+cmd 5100 0000 0000 0000
+ans 0... 0000 0000 0002
+end
+
+case init-reset-with-the-tray-open-keeps-the-status
+section interface:0x04 Initialize CD Block
+cmd 0500 0000 0000 0000
+wait 4000000
+cmd 0401 ffff 0000 ffff
+wait 4000000
+peek 26.. .... .... ....
+end
+
+case open-tray-again-raises-no-dchg
+section play:0x05 Open Tray
+cmd 0500 0000 0000 0000
+wait 4000000
+clear 0020
+cmd 0500 0000 0000 0000
+wait 4000000
+hirq 0000 0020
+end
+
+case play-repeat-seeks-again
+section play:0x10 CD Play
+section play:3. Status transitions
+cmd 1080 00c8 0180 001e
+waitreport 23.. 4101 0100 .... 40000000
+waitreport 24.1 .... .... .... 40000000
+end
+
+case play-repeat-7f-keeps-the-count
+section play:0x10 CD Play
+clear 0010
+cmd 1080 00c8 0280 000a
+waitreport 2.81 4101 0100 00.. 40000000
+cmd 10ff ffff 7fff ffff
+waithirq 0010 100000000
+waitreport 2102 4101 0100 00d2 2000000
+end
+
+case play-audio-pend-before-the-pause
+section play:0x10 CD Play
+clear 0010
+cmd 1080 03e8 0080 000a
+waithirq 0010 40000000
+peek 20.. .... .... ....
+end
+
+case scan-over-data-reads-0-in-the-low-byte
+section play:0x12 CD Scan
+section play:1. Words used below
+cmd 1080 00c8 0080 0190
+waitreport 23.. 4101 0100 .... 40000000
+cmd 1200 0000 0000 0000
+waitreport 2500 4101 0100 .... 20000000
+end
+
+case sector-length-0-mode-0-is-not-form-2
+section buffer:Sector layout and sector lengths
+sel 6000 0100 0000 0000
+clear 0002
+cmd 6400 0000 0000 0001
+waithirq 0002
+# put length 1, from byte 16: byte 18 (the second word) with bit 5 set, mode byte left 0
+write 1168 2828
+cmd 0600 0000 0000 0000
+waithirq 0080
+sel 6000 ff00 0000 0000
+clear 0002
+cmd 6100 0000 0000 0001
+waithirq 0002
+# 1162 words asked for: a form 2 sector would give them all
+skip 1162
+cmd 0600 0000 0000 0000
+ans 0... 0400 0000 0000
+end
+
+case put-clears-a-stale-header
+section buffer:Sector layout and sector lengths
+put 0 500 1 0 0 0 0
+clear 0080
+cmd 6200 0000 0000 0001
+waithirq 0080
+sel 6000 0000 0000 0000
+clear 0002
+cmd 6400 0000 0000 0001
+waithirq 0002
+write 1024 3333
+cmd 0600 0000 0000 0000
+waithirq 0080
+cmd 5400 0000 0000 0000
+ans 0... 0000 0000 0000
+end
+
+case full-buffer-bful-is-set-once
+section buffer:The full buffer and the drive
+start auth
+sel 3000 0000 0000 0000
+clear 0008
+cmd 1080 00c8 0080 00fa
+waithirq 0008 300000000
+clear 0008
+wait 20000000
+hirq 0000 0008
+end
+
+case reset-selector-bit-3-cuts-a-get
+section buffer:0x48 Reset Selector
+section interface:7.2 Moving the words
+putn 0 500 3
+sel 6000 ff00 0000 0000
+clear 0002
+cmd 6100 0000 0000 0003
+waithirq 0002
+sel 4808 0000 0000 0000
+skip 100
+cmd 0600 0000 0000 0000
+ans 0... ffff 0000 0000
+end
+
+case actual-size-at-length-0-cuts-a-get
+section buffer:0x52 Calculate Actual Size
+putn 0 500 3
+sel 6000 ff00 0000 0000
+clear 0002
+cmd 6100 0000 0000 0003
+waithirq 0002
+sel 5200 0000 0000 0003
+skip 100
+cmd 0600 0000 0000 0000
+ans 0... ffff 0000 0000
+end
+
+case actual-size-during-a-put
+section buffer:0x52 Calculate Actual Size
+putn 0 500 1
+clear 0002
+cmd 6400 0000 0100 0001
+waithirq 0002
+cmd 5200 0000 0000 0001
+ans 0... 4101 0100 0096
+end
+
+case delete-ahead-of-a-get-ends-it
+section buffer:0x62 Delete Sector Data
+putn 0 500 4
+sel 6000 ff00 0000 0000
+clear 0002
+cmd 6100 0000 0000 0004
+waithirq 0002
+skip 1024
+cmd 6200 0003 0000 0001
+skip 2048
+cmd 0600 0000 0000 0000
+ans 0... ffff 0000 0000
+end
+
+case copy-during-a-transfer
+section buffer:0x65 Copy Sector Data
+putn 0 500 1
+cmd 0200 0000 0000 0000
+cmd 6501 0000 0000 0001
+ans 0... 4101 0100 0096
+end
+
+case copy-runs-after-the-answer
+section buffer:0x65 Copy Sector Data
+section buffer:0x67 Get Copy Error
+putn 0 500 60
+clear 0100
+cmd 6501 0000 0000 ffff
+cmd 6700 0000 0000 0000
+ans 0.ff 0000 0000 0000
+waithirq 0100
+cmd 6700 0000 0000 0000
+ans 0.00 0000 0000 0000
+end
+
+case move-cut-short-loses-the-rest
+section buffer:0x66 Move Sector Data
+section buffer:0x67 Get Copy Error
+putn 0 500 60
+clear 0100
+cmd 6601 0000 0000 ffff
+sel 4808 0000 0000 0000
+waithirq 0100
+cmd 6700 0000 0000 0000
+ans 0.01 0000 0000 0000
+end
+
+case fs-root-again-during-a-directory-read
+section files:0x70 Change Directory
+start auth
+clear 0200
+cmd 7000 0000 00ff ffff
+waithirq 0200 100000000
+cmd 7000 0000 00ff ffff
+cmd 7000 0000 00ff ffff
+ans 0... 4101 .... ....
+end
+
+case fs-wait-during-a-directory-read
+section files:The file system state
+section files:0x72 Get File System Scope
+start auth
+clear 0200
+cmd 7000 0000 00ff ffff
+waithirq 0200 100000000
+cmd 7000 0000 00ff ffff
+wait 4000
+cmd 7200 0000 0000 0000
+ans 8... .... .... ....
+end
+
+case fs-second-command-replaces-the-first
+section files:The file system state
+start auth
+clear 0200
+cmd 7000 0000 00ff ffff
+waithirq 0200 100000000
+clear 0200
+cmd 7000 0000 0000 0004
+cmd 7300 0000 0000 0000
+wait 30000000
+hirq 0000 0200
+end
+
+case fs-xa-area-without-the-signature
+section files:The file table and the window
+start auth
+clear 0200
+cmd 7000 0000 00ff ffff
+waithirq 0200 100000000
+clear 0200
+cmd 7000 0000 0000 0004
+waithirq 0200 100000000
+clear 0002
+cmd 7300 0000 0000 0003
+waithirq 0002
+read 6 0000 015f 0000 0801 0000 0908
+end
+
+case fs-read-directory-0-reads-nothing
+section files:0x71 Read Directory
+start auth
+clear 0200
+cmd 7000 0000 00ff ffff
+waithirq 0200 100000000
+clear 0200
+cmd 7000 0000 0000 0004
+waithirq 0200 100000000
+clear 0200
+cmd 7100 0000 0000 0064
+waithirq 0200 100000000
+clear 0200
+cmd 7100 0000 0000 0000
+waithirq 0200 100000000
+within 750 2000
+cmd 7200 0000 0000 0000
+ans 0... 00ca 0100 0064
+end
+
+case fs-read-that-the-filter-starves-never-ends
+section files:0x74 Read File
+start auth
+clear 0200
+cmd 7000 0000 00ff ffff
+waithirq 0200 100000000
+clear 0200
+cmd 7400 0000 0000 0005
+wait 30000000
+hirq 0000 0200
+cmd 7500 0000 0000 0000
+waithirq 0200 2000000
+end
+
+case fs-abort-a-file-read-stops-the-drive
+section files:0x75 Abort File
+start auth
+clear 0200
+cmd 7000 0000 00ff ffff
+waithirq 0200 100000000
+clear 0200
+cmd 7400 0000 0000 0004
+cmd 7500 0000 0000 0000
+waithirq 0200 2000000
+wait 10000000
+peek 21.. .... .... ....
+cmd 7200 0000 0000 0000
+ans 0... 0009 0100 0002
+end
+
+case auth-before-the-drive-is-ready
+section auth:0xE0 Authenticate Device
+start boot
+clear 0200
+cmd e000 0000 0000 0000
+ans 00ff ffff ffff ffff
+waithirq 0200 2000000
+cmd e100 0000 0000 0000
+ans 0... 0000 0000 0000
+end
+
+# ---------------------------------------------------------------------------------------------- not covered
+nocase interface:4. The status byte and the report | the heading of 4.1 to 4.3
+nocase interface:6. Commands | the heading of the command sections
+nocase interface:7. Data transfers | the heading of 7.1 to 7.3
+nocase interface:8. Open questions | questions, no behaviour stated
+nocase play:6. Commands | the heading of the command sections
+nocase play:8. R-W timing | needs a disc image with R-W subcode packs, which the generated images don't carry
+nocase play:12. Errors and retries | needs a drive that fails a read or lands off target, which no image can make
+nocase play:13. Open questions | questions, no behaviour stated
+nocase buffer:The model | the heading of the model's sections
+nocase files:Commands | the heading of the command sections
+nocase files:Not covered or not settled | questions, no behaviour stated
+nocase auth:Commands | the heading of the command sections
+nocase auth:Firmware revisions | other revisions' version bytes; no behaviour of this one
