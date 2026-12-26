@@ -149,16 +149,6 @@ namespace app
 		return out;
 	}
 
-	std::string playedText(int64_t seconds)
-	{
-		char text[32];
-		const int64_t minutes = seconds / SECONDS_PER_MINUTE;
-		if(seconds >= SECONDS_PER_HOUR)
-			std::snprintf(text, sizeof text, "%lld h %02lld", (long long)(seconds / SECONDS_PER_HOUR), (long long)(minutes % 60));
-		else std::snprintf(text, sizeof text, "%lld min", (long long)minutes);
-		return text;
-	}
-
 	std::string lastPlayedText(int64_t when, int64_t now)
 	{
 		if(when <= 0) return "Never";

@@ -1089,12 +1089,17 @@ if(CHEVOZ_WINDOW)
 
 	# The font files are sources of chevoz's too, though nothing compiles them: fonts.cpp is generated, so CMake's file
 	# API would not say what is inside it, and the package asks it whose licences the program needs (saturn-fullset#878).
-	add_executable(chevoz WIN32 src/app/main.cpp src/app/core_thread.cpp src/app/present.cpp src/app/pad_input.cpp
+	add_executable(chevoz WIN32 src/app/main.cpp src/app/core_thread.cpp src/headless/replay.cpp src/headless/frame_io.cpp src/app/present.cpp src/app/pad_input.cpp
 	src/app/ui_theme.cpp src/app/ui_user.cpp src/app/ui_settings.cpp src/app/settings.cpp src/app/player_settings.cpp
 	src/app/state_slots.cpp src/app/log_file.cpp src/app/texture_cache.cpp src/app/library.cpp src/app/covers.cpp
 	src/app/pictures.cpp src/app/ui_gallery.cpp src/app/gpu_watch.cpp $<TARGET_OBJECTS:chevoz_stb_image> ${FONTS_CPP} ${FONT_FILES})
 	target_include_directories(chevoz PRIVATE ${FULLSET_COPIES}/tools/third_party/stb)
 	target_link_libraries(chevoz PRIVATE chevoz_machine chevoz_imgui)
+	# A game's own cartridge (#91), by the window's program without a window: --frames with --data.
+	if(Python3_Interpreter_FOUND)
+		add_test(NAME app_game_cart COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/app/game_cart.py
+			$<TARGET_FILE:chevoz> ${CMAKE_CURRENT_BINARY_DIR}/game-cart-test)
+	endif()
 	if(CHEVOZ_DEV_LAYER)
 		target_sources(chevoz PRIVATE src/app/ui_dev.cpp src/app/ui_video.cpp)
 		target_compile_definitions(chevoz PRIVATE CHEVOZ_DEV_LAYER=1)
@@ -1127,9 +1132,18 @@ if(CHEVOZ_WINDOW)
 	# The core thread without a window (#91, #130): a state of an earlier frame is shown once loaded, and a save asked
 	# for when a game closes isn't made by the next one.
 	add_executable(test_app_core_thread tests/app/core_thread.cpp src/app/core_thread.cpp src/app/state_slots.cpp
-		src/app/pad_input.cpp src/app/settings.cpp)
+		src/app/log_file.cpp src/app/pad_input.cpp src/app/settings.cpp src/headless/replay.cpp src/headless/frame_io.cpp)
 	target_link_libraries(test_app_core_thread PRIVATE chevoz_machine SDL3::SDL3-static)
 	add_test(NAME app_core_thread COMMAND test_app_core_thread ${CMAKE_CURRENT_BINARY_DIR})
+	# The window's --record and --replay (#261): its core thread records a run whose picture follows the pad, and
+	# chevoz_headless replays the recording to the same frame hashes.
+	add_executable(test_app_record_replay tests/app/record_replay.cpp src/app/core_thread.cpp src/headless/replay.cpp
+		src/headless/frame_io.cpp src/app/state_slots.cpp src/app/pad_input.cpp src/app/settings.cpp)
+	target_link_libraries(test_app_record_replay PRIVATE chevoz_machine SDL3::SDL3-static)
+	if(Python3_Interpreter_FOUND)
+		add_test(NAME app_record_replay COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/app/record_replay.py
+			$<TARGET_FILE:test_app_record_replay> $<TARGET_FILE:chevoz_headless> ${CMAKE_CURRENT_BINARY_DIR}/record-replay-test)
+	endif()
 	# What the window says before a disc boots (#130): the BIOS's area, the region notice, the one-colour frame
 	# and the no-picture notice, pure functions over synthetic headers and frames.
 	add_executable(test_app_bios_region tests/app/bios_region.cpp)
@@ -1138,7 +1152,7 @@ if(CHEVOZ_WINDOW)
 	add_test(NAME app_bios_region COMMAND test_app_bios_region ${CMAKE_CURRENT_BINARY_DIR})
 	# The Settings page driven by the pad alone (#91): the user layer on ImGui's null backends, with ImGui built
 	# again with assertions that fail in every build type (tests/app/imgui_test_config.h).
-	set(PAGE_TEST_SOURCES src/app/core_thread.cpp src/app/pad_input.cpp src/app/ui_theme.cpp src/app/ui_user.cpp
+	set(PAGE_TEST_SOURCES src/app/core_thread.cpp src/headless/replay.cpp src/headless/frame_io.cpp src/app/pad_input.cpp src/app/ui_theme.cpp src/app/ui_user.cpp
 		src/app/ui_settings.cpp src/app/settings.cpp src/app/player_settings.cpp src/app/state_slots.cpp src/app/log_file.cpp
 		src/app/texture_cache.cpp src/app/library.cpp src/app/covers.cpp ${FONTS_CPP})
 	add_executable(test_app_settings_page tests/app/settings_page.cpp ${PAGE_TEST_SOURCES}

@@ -23,6 +23,7 @@
 #include <imgui.h>
 #include <imgui_internal.h>
 #include <imgui_impl_null.h>
+#include <ctime>
 
 #include <chrono>
 #include <cstring>
@@ -213,6 +214,31 @@ int main(int argc, char** argv)
 	app.requests.stop = false;
 	press(app, ImGuiKey_GamepadFaceDown);
 	expect(app.requests.stop, "A on Stop asks the main loop to end the run");
+
+	// The States tab (#137): X saves to the selected slot, Quick at first, as its hint says.
+	app.settings.load((folder / "data").string());
+	app.guideTab = 1;
+	app.slotsStale = true;
+	for(int i = 0; i < SETTLE_FRAMES; i++) frame(app);
+	const std::string quick = stateSlotPath(app.settings.folder(), core.discProduct(), STATE_SLOT_QUICK);
+	expect(!fs::exists(quick), "no quick state yet");
+	press(app, ImGuiKey_GamepadFaceLeft);
+	bool saved = false;
+	std::string message;
+	expect(waitFor([&] { return core.takeStateResult(saved, message); }) && saved && fs::exists(quick), "X on the States tab saves the quick slot: " + message);
+
+	// The head's and the cards' words, as the design writes them. The times are local, so built from a local date.
+	expect(pausedLine(41288, 14 * 3600 + 5 * 60) == "Paused \xC2\xB7 frame 41,288 \xC2\xB7 14 h 05 played", "the head: " + pausedLine(41288, 14 * 3600 + 5 * 60));
+	expect(pausedLine(999, -1) == "Paused \xC2\xB7 frame 999", "no time played kept: " + pausedLine(999, -1));
+	const auto at = [](int day, int hour, int minute)
+	{
+		std::tm tm{};
+		tm.tm_year = 126; tm.tm_mon = 2; tm.tm_mday = day; tm.tm_hour = hour; tm.tm_min = minute; tm.tm_isdst = -1;
+		return static_cast<int64_t>(std::mktime(&tm));
+	};
+	expect(slotDateText(at(1, 21, 40), at(1, 23, 0)) == "Today 21:40", "today: " + slotDateText(at(1, 21, 40), at(1, 23, 0)));
+	expect(slotDateText(at(0, 22, 15), at(1, 0, 5)) == "Yesterday 22:15", "yesterday, across a month: " + slotDateText(at(0, 22, 15), at(1, 0, 5)));
+	expect(slotDateText(at(1, 10, 0), at(9, 10, 0)) == "2026-03-01 10:00", "older: " + slotDateText(at(1, 10, 0), at(9, 10, 0)));
 
 	// B closes the guide, and the game it paused goes on.
 	app.requests.stop = false;

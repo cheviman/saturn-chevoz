@@ -4,9 +4,10 @@
  *                  switch, and each section's groups of rows (toggles, segmented choices, pickers, sliders), as
  *                  the design's "Settings · Video" and "Settings · Controllers" (local/ui.pen) draw them. Every row
  *                  reads and writes settings.ini through player_settings.h's keys; the pad alone reaches all of it.
- *    Version:      0.2.3
+ *    Version:      0.2.4
  *    Created:      29-11-2026
- *    Modified:     21-12-2026 (0.2.3: the Action Replay in Expansion, #295), 18-12-2026 (0.2.2: the GPU adapter row and the one in use, #293), 16-12-2026 (0.2.1: the port's kind, SATURN pad, 3D Control Pad or Arcade Racer, #260)
+ *    Modified:     26-12-2026 (0.2.4: a folder list a gamepad walks, for the first BIOS or library folder, and the
+ *                  binding capture, taken from main.cpp so a test drives it, #91), 21-12-2026 (0.2.3: the Action Replay in Expansion, #295), 18-12-2026 (0.2.2: the GPU adapter row and the one in use, #293), 16-12-2026 (0.2.1: the port's kind, SATURN pad, 3D Control Pad or Arcade Racer, #260)
  *    Author:       Sebastian Toyos
  */
 #include "app/ui_settings.h"
@@ -28,6 +29,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -91,8 +93,39 @@ namespace app
 		float width;
 	};
 
+	// How far a stick or trigger must move to be taken as a binding: half its throw.
+	constexpr int CAPTURE_AXIS_THRESHOLD = 16384;
+
+	bool captureBinding(App& app, const SDL_Event& event)
+	{
+		SDL_Gamepad* capturing = app.padCapture >= 0 ? app.pads[app.controllersPort] : nullptr;
+		if(!capturing || (event.type != SDL_EVENT_GAMEPAD_BUTTON_DOWN && event.type != SDL_EVENT_GAMEPAD_AXIS_MOTION)
+			|| event.gdevice.which != SDL_GetGamepadID(capturing))
+			return false;
+		PadBinding bound;
+		if(event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && event.gbutton.button != SDL_GAMEPAD_BUTTON_GUIDE)
+			bound.button = event.gbutton.button;
+		else if(event.type == SDL_EVENT_GAMEPAD_AXIS_MOTION && (event.gaxis.value > CAPTURE_AXIS_THRESHOLD || event.gaxis.value < -CAPTURE_AXIS_THRESHOLD))
+		{
+			bound.axis = event.gaxis.axis;
+			bound.sign = event.gaxis.value > 0 ? 1 : -1;
+		}
+		// The wheel takes only an axis: a button other than Back leaves it waiting (#260).
+		if(app.padCapture == PB_WHEEL && bound.button >= 0 && bound.button != SDL_GAMEPAD_BUTTON_BACK) bound.button = -1;
+		if(bound.button == SDL_GAMEPAD_BUTTON_BACK) app.padCapture = -1;
+		else if(bound.button >= 0 || bound.axis >= 0)
+		{
+			savePadBinding(app.settings, padGuid(capturing), app.padCapture, bound);
+			app.padMaps[app.controllersPort] = loadPadMap(app.settings, padGuid(capturing));
+			app.requests.saveSettings = true;
+			app.padCapture = -1;
+		}
+		return true;   // the press was the binding's, not the interface's
+	}
+
 	void openSettingsPage(App& app, int section)
 	{
+		app.browse = App::BROWSE_NONE;
 		// A running game pauses under the guide while the page is open, and the page closes back onto the guide.
 		if(app.core && app.core->started() && !app.guideOpen) toggleGuide(app);
 		app.settingsPageOpen = true;
@@ -105,6 +138,7 @@ namespace app
 	{
 		app.settingsPageOpen = false;
 		app.padCapture = -1;
+		app.browse = App::BROWSE_NONE;
 	}
 
 	// ImGui's text at `size` design points in `font`, in `colour`.
@@ -439,11 +473,16 @@ namespace app
 		ImGui::SetNextItemWidth(SLIDER_WIDTH * k);
 		ImGui::SliderInt("##v", &v, low, high, format);
 		rowNoteItem(r);
-		// The slider moves by one; the setting by `step`.
-		v = std::clamp(low + static_cast<int>(std::lround(static_cast<double>(v - low) / step)) * step, low, high);
-		// The mouse ends an edit by letting go; the pad's left and right change the value without activating it.
-		if(ImGui::IsItemDeactivatedAfterEdit() || (v != before && !ImGui::IsItemActive()))
-			changed(p.app, key, std::to_string(v));
+		// The slider moves by one and the setting by `step`: a move short of a step is a whole one, or the pad's left and
+		// right, which move by one, would round back. Written as it moves: `v` is read from the settings every frame,
+		// so a value kept for the release was gone by then, and neither the pad nor a drag changed a slider (measured:
+		// tests/app/settings_page.cpp).
+		if(v != before)
+		{
+			int steps = static_cast<int>(std::lround(static_cast<double>(v - before) / step));
+			if(steps == 0) steps = v > before ? 1 : -1;
+			changed(p.app, key, std::to_string(std::clamp(before + steps * step, low, high)));
+		}
 		ImGui::PopStyleColor(3);
 		ImGui::PopStyleVar(3);
 		ImGui::PopFont();
@@ -531,8 +570,12 @@ namespace app
 	static void sectionLog(Page& p);
 
 
+	static void sectionBrowse(Page& p);
+	static void openBrowse(App& app, int what, const std::string& folder);
+
 	static void drawSection(Page& p)
 	{
+		if(p.app.browse != App::BROWSE_NONE) { sectionBrowse(p); return; }
 		switch(p.app.settingsSection)
 		{
 			case SECTION_VIDEO: sectionVideo(p); break;
@@ -609,6 +652,7 @@ namespace app
 			{
 				app.settingsSection = i;
 				app.padCapture = -1;
+				app.browse = App::BROWSE_NONE;
 			}
 			// Right or A goes into the section's rows. ImGui's own move only crosses to a row level with the name, so the
 			// pad entered two of the nine sections with rows (measured: tests/app/settings_page.cpp). SAROO has none.
@@ -631,7 +675,9 @@ namespace app
 				selected ? theme::TEXT : theme::MUTED, SECTION_NAMES[i]);
 			ImGui::PopFont();
 			ImGui::PopID();
-			ImGui::Dummy(ImVec2(0.0f, NAV_ITEM_GAP * k - ImGui::GetStyle().ItemSpacing.y));
+			// The design's gap and no more: a Dummy added the theme's item spacing twice, and ten names ran past a
+			// 720-point window, the closing hint below them (#137, seen in a capture of the page).
+			ImGui::SetCursorScreenPos(ImVec2(lo.x, hi.y + NAV_ITEM_GAP * k));
 		}
 
 		// How to leave, at the bottom of the side bar.
@@ -655,8 +701,14 @@ namespace app
 		static bool listWasOpen = false;
 		if(app.padCapture < 0 && !listWasOpen && ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false))
 		{
-			closeSettingsPage(app);
-			return;
+			// From the folder list, B goes back to the section that opened it.
+			if(app.browse == App::BROWSE_NONE)
+			{
+				closeSettingsPage(app);
+				return;
+			}
+			app.browse = App::BROWSE_NONE;
+			app.settingsRowsFocus = true;
 		}
 
 		ImGui::SetNextWindowPos(view->WorkPos);
@@ -876,7 +928,7 @@ namespace app
 			const PadKind kind = app.padMaps[port].kind;
 			int shown = 0;
 			for(int i = 0; i < PAD_KINDS; i++) if(PAD_KIND_LIST[i] == kind) shown = i;
-			line = "Connected \xC2\xB7 port " + std::to_string(port + 1) + " as a " + PAD_KIND_LABELS[shown];
+			line = "Connected \xC2\xB7 plugged into port " + std::to_string(port + 1) + " as a " + PAD_KIND_LABELS[shown];
 			if(kind == PAD_KIND_PAD3D) line += app.padStates[port].analog ? ", analog" : ", digital";
 		}
 		else
@@ -1052,6 +1104,11 @@ namespace app
 		if(!p.app.biosName.empty()) bios += "\n" + p.app.biosName;
 		groupBegin(p);
 		if(rowInfo(p, "BIOS", bios, "Choose...")) p.app.requests.openBios = true;
+		if(rowInfo(p, "Choose with the gamepad", "A list of folders here, in place of the system's window", "Browse"))
+		{
+			const size_t cut = p.app.biosPath.find_last_of("/\\");
+			openBrowse(p.app, App::BROWSE_BIOS, cut == std::string::npos ? std::string() : p.app.biosPath.substr(0, cut));
+		}
 		rowChoice(p, KEY_REGION, "bios", REGION_VALUES, REGION_NAMES, 5, "Region", "At the next start of a disc");
 		if(p.app.core && p.app.core->started()) rowInfo(p, "This run", p.app.core->regionName(), nullptr);
 		groupEnd(p);
@@ -1131,6 +1188,125 @@ namespace app
 		return path.substr(cut == std::string::npos ? 0 : cut + 1, last - (cut == std::string::npos ? 0 : cut + 1) + 1);
 	}
 
+	// The folder above, "" for the list of drives (above a drive's root on Windows; elsewhere "/" is the top).
+	static std::string folderAbove(const std::string& folder)
+	{
+		const std::filesystem::path path = std::filesystem::u8path(folder);
+		const std::filesystem::path above = path.parent_path();
+		if(!above.empty() && above != path) return above.u8string();
+#ifdef _WIN32
+		return std::string();
+#else
+		return folder;
+#endif
+	}
+
+	// The folders inside `folder`, by name; the drives there are for "".
+	static std::vector<std::string> foldersIn(const std::string& folder)
+	{
+		std::vector<std::string> found;
+		std::error_code ec;
+		if(folder.empty())
+		{
+			for(char letter = 'A'; letter <= 'Z'; letter++)
+			{
+				const std::string root = std::string(1, letter) + ":\\";
+				if(std::filesystem::is_directory(root, ec)) found.push_back(root);
+			}
+			return found;
+		}
+		for(std::filesystem::directory_iterator it(std::filesystem::u8path(folder), ec), end; !ec && it != end; it.increment(ec))
+		{
+			std::error_code fe;
+			const std::string name = it->path().filename().u8string();
+			if(it->is_directory(fe) && !fe && !name.empty() && name[0] != '.' && name[0] != '$') found.push_back(it->path().u8string());
+		}
+		std::sort(found.begin(), found.end());
+		return found;
+	}
+
+	static void browseTo(App& app, const std::string& folder)
+	{
+		app.browseFolder = folder;
+		app.settingsRowsFocus = true;   // the list changed under the focus: back to its first row
+	}
+
+	// Opens the list at `folder`, or the user's own when that isn't one.
+	static void openBrowse(App& app, int what, const std::string& folder)
+	{
+		std::error_code ec;
+		std::string at = folder;
+		if(at.empty() || !std::filesystem::is_directory(std::filesystem::u8path(at), ec))
+		{
+			const char* home = SDL_GetUserFolder(SDL_FOLDER_HOME);
+			at = home ? home : "";
+		}
+		while(at.size() > 3 && (at.back() == '/' || at.back() == '\\')) at.pop_back();
+		app.browse = what;
+		browseTo(app, at);
+	}
+
+	// The folder list a gamepad walks (#91): up, into a folder, and the BIOS to use or the folder to add.
+	static void sectionBrowse(Page& p)
+	{
+		App& app = p.app;
+		const bool bios = app.browse == App::BROWSE_BIOS;
+		sectionHead(p, bios ? "Choose the BIOS" : "Add a folder", "A chooses, B goes back.");
+		// Read when the folder changes, not every frame.
+		static std::string listedFor;
+		static int listedWhat = App::BROWSE_NONE;
+		static std::vector<std::string> folders;
+		static std::vector<BiosFile> files;
+		if(listedWhat != app.browse || listedFor != app.browseFolder)
+		{
+			listedWhat = app.browse;
+			listedFor = app.browseFolder;
+			folders = foldersIn(listedFor);
+			files = bios && !listedFor.empty() ? listBioses(listedFor) : std::vector<BiosFile>();
+		}
+		const std::string at = app.browseFolder;
+		std::string go;
+		bool move = false, done = false;
+		groupBegin(p);
+		if(rowInfo(p, "Here", at.empty() ? std::string("The drives") : at, at.empty() ? nullptr : "Up")) { go = folderAbove(at); move = true; }
+		if(!bios && !at.empty() && rowInfo(p, "This folder", "Its discs, and the folders' inside it", "Add"))
+		{
+			std::vector<std::string> library = app.library ? app.library->folders : libraryFolders(app.settings);
+			if(std::find(library.begin(), library.end(), at) == library.end()) library.push_back(at);
+			setLibraryFolders(app, library);
+			done = true;
+		}
+		for(size_t i = 0; i < files.size(); i++)
+		{
+			ImGui::PushID(static_cast<int>(i));
+			if(rowInfo(p, files[i].check.name.c_str(), files[i].file, "Use"))
+			{
+				app.requests.useBios = files[i].path;
+				done = true;
+			}
+			ImGui::PopID();
+		}
+		groupEnd(p);
+		if(!folders.empty())
+		{
+			groupBegin(p);
+			for(size_t i = 0; i < folders.size(); i++)
+			{
+				ImGui::PushID(static_cast<int>(i));
+				const std::string name = at.empty() ? folders[i] : folderName(folders[i]);
+				if(rowInfo(p, name.c_str(), std::string(), "Open")) { go = folders[i]; move = true; }
+				ImGui::PopID();
+			}
+			groupEnd(p);
+		}
+		if(move) browseTo(app, go);
+		if(done)
+		{
+			app.browse = App::BROWSE_NONE;
+			app.settingsRowsFocus = true;
+		}
+	}
+
 	static void sectionLibrary(Page& p)
 	{
 		App& app = p.app;
@@ -1148,6 +1324,8 @@ namespace app
 				ImGui::PopID();
 			}
 			if(rowInfo(p, "Add a folder", "The folders inside it are looked in too", "Choose...")) app.requests.chooseLibrary = true;
+			if(rowInfo(p, "Add with the gamepad", "A list of folders here, in place of the system's window", "Browse"))
+				openBrowse(app, App::BROWSE_LIBRARY, folders.empty() ? std::string() : folders.back());
 			const bool scanning = app.library->scanning();
 			const std::string discs = std::to_string(app.library->discs().size()) + (scanning ? " so far, looking..." : " found");
 			if(rowInfo(p, "Discs", discs, folders.empty() || scanning ? nullptr : "Look again")) app.library->scan();
