@@ -1,9 +1,9 @@
 /**
  *    Name:         vdp1.h
  *    Description:  The Saturn's VDP1: sprite and polygon processor. A line-for-line port of htmlsaturn's vdp1.js.
- *    Version:      0.1.18
+ *    Version:      0.1.19
  *    Created:      16-11-2026
- *    Modified:     22-12-2026 (0.1.18: #329, _eraseVBlank, the V blank's erase on the display bank; 0.1.17: #315, the V blank's erase reaches the rows the console's does),
+ *    Modified:     26-12-2026 (0.1.19: #318, in the rotation and HDTV modes every erase stops at the V blank's dots), 22-12-2026 (0.1.18: #329, _eraseVBlank, the V blank's erase on the display bank; 0.1.17: #315, the V blank's erase reaches the rows the console's does),
  *                  21-12-2026 (0.1.16: #262, dotRecord, what a walk drew table by table; #315: the V blank's erase stops where its dots run out; #161: the manual erase, of the display bank in the next field),
  *                  18-12-2026 (#207: the time of every part, from the second disc the console timed)
  *    Author:       Sebastian Toyos
@@ -451,6 +451,8 @@ public:
     // dots: how many the erase has time for (_eraseVBlankDots, #315), 0 for the whole area.
     void _eraseFill(std::vector<uint8_t>& fb, uint32_t dots);
     uint32_t _eraseVBlankDots();
+    // The same for the 1-cycle and manual erases: the whole area unless TVMR's mode has none in the display (#318).
+    uint32_t _eraseDisplayDots();
     // VBE's erase: a rig's, asked for at its frame's end, and the system clock's, made at V-Blank-OUT on the display bank
     // (#329).
     void _buildEraseVBlank();
