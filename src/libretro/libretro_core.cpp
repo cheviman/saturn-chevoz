@@ -685,7 +685,9 @@ RETRO_API void retro_reset(void)
 		const std::vector<uint8_t> cartMemory = cart && cart->bupram ? cart->buf : std::vector<uint8_t>();
 		std::unique_ptr<CdReader> disc = std::move(reader);
 		powerOn(std::move(disc));
+		// The tray is closed on the disc the drive held: the disk control says so.
 		content.ejected = false;
+		content.disc = discIndex(content.inDrive);
 		bus.backupRam = *backup;
 		if(cart && cart->bupram && cart->buf.size() == cartMemory.size()) std::copy(cartMemory.begin(), cartMemory.end(), cart->buf.begin());
 		bus.smpcSmem = smem;

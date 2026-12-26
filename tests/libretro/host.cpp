@@ -203,7 +203,7 @@ static int16_t inputState(unsigned port, unsigned device, unsigned, unsigned id)
 
 struct Core
 {
-#define DECLARE(name) decltype(&name) name = nullptr;
+#define DECLARE(name) decltype(&::name) name = nullptr;
 	CORE_FUNCTIONS(DECLARE)
 #undef DECLARE
 	void* library = nullptr;
@@ -615,6 +615,9 @@ static void content(Core& core, const Files& files, const std::string& chd)
 	expect(restore(core, withSecond) && disks.get_image_index() == 1 && !disks.get_eject_state(),
 		"a state brings its disc back into the drive");
 	expect(core.runTo(90, 110) == after, "and its frames");
+	expect(disks.set_eject_state(true) && disks.set_image_index(0), "another disc chosen with the tray open");
+	core.retro_reset();
+	expect(!disks.get_eject_state() && disks.get_image_index() == 1, "a reset closes the tray on the disc the drive held");
 	retro_game_info absent = {};
 	const std::string gone = (folder / "gone.iso").u8string();
 	absent.path = gone.c_str();
