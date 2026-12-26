@@ -45,7 +45,8 @@ static constexpr int EV_VDP1_END   = 6;   // the VDP1 fetches its list's draw en
 static constexpr int EV_VDP1_CHANGE = 7;  // the VDP1 changes its frame buffers, past V-Blank-OUT (#212)
 static constexpr int EV_VBLANK_OUT_IRQ = 8;   // V-Blank-OUT's interrupt, in the blank's last line (#297)
 static constexpr int EV_SMPC       = 9;   // an SMPC command's time ends: SF, its interrupt, its effect at the end (#171)
-static constexpr int EV_TYPES      = 10;
+static constexpr int EV_SCU_DSP    = 10;  // the SCU DSP's program ends a DMA command or END, or its DMA ends (#224)
+static constexpr int EV_TYPES      = 11;
 
 // Names for the events, indexed by type.
 extern const std::array<std::string, EV_TYPES> EV_NAMES;

@@ -1511,6 +1511,7 @@ int main()
 		bus.writeLong(SCU_PPAF_AT, 1u << saturn::PCP_LE);   // the program counter loaded with P = 0
 		bus.writeLong(SCU_PPD_AT, DSP_WORD_END);
 		bus.writeLong(SCU_PPAF_AT, (1u << saturn::PCP_EX) | (1u << saturn::PCP_LE));   // run from 0
+		runFrame();   // the DSP's command takes its two cycles (#224)
 		what.clear();
 		if(keys.size() != 1 || keys[0].first != 0 || keys[0].second != 1)
 			what = std::to_string(keys.size()) + " key calls, expected slot 0's key on";

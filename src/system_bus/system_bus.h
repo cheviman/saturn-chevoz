@@ -893,12 +893,20 @@ public:
     uint32_t _scuDsta();
     // Whether the engine has a level's transfer in operation or on standby now: a DSP DMA command waits behind it (#250).
     bool _scuDmaBusy();
-    // Runs the SCU DSP's program from where it stands, to its end, to a DMA command that waits or to the step cap.
-    void _scuDspRun();
+    // The SCU DSP's program started or set free at `now` (#224): it runs on the system clock from there, its event at
+    // the next command seen outside it. With no system clock it runs whole, to its end or to a DMA command that waits.
+    void _scuDspRun(int64_t now);
+    void _scuDspAdvance(int64_t now);
+    void _scuDspSchedule();
+    // The program brought up to where the master stands, before a port or DSTA is read or written.
+    void _scuDspCatchUp();
+    bool scuDspAdvancing = false;
     // AIACK as a read gives it (#204): bit 0 as written, 0 once an A-bus request came, as the console reads it.
     uint32_t _scuAiack();
     // EV_SCU_DMA: the transfers whose time is up raise their end interrupt (#126).
     void scuDmaEvent();
+    // EV_SCU_DSP: the DSP's program is due at its next effect (#224).
+    void scuDspEvent();
     void _scuDmaPerEvent(int factor);
     void _intbackStatus();
     // Builds the peripheral data of the INTBACK in progress (fresh) or goes on with it, puts the next batch in
