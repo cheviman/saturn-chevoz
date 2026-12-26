@@ -205,8 +205,12 @@ int main(int argc, char** argv)
 		{
 			core.loadState(slot);
 			if(!(waitFor([&] { return core.takeStateResult(ok, message); }) && ok)) return {};
+			// The machine is written first, the switches set after: a switch makes the core thread compose the frame in
+			// hand, and composing by lines (#339) puts each run of lines' registers in the bank and then puts back the
+			// ones it found, over what another thread wrote meanwhile. Only the core thread writes the machine in the
+			// window.
+			screen();   // the core thread is paused with nothing asked of it
 			core.setLayersOff(off);
-			screen();   // the core thread is paused and writes nothing of the machine's
 			for(int i = 0; i < STEPS; i++)
 			{
 				const int64_t before = core.frameCount();
@@ -237,8 +241,8 @@ int main(int argc, char** argv)
 		expect(colour(off) == 1, "every switch off, the back screen's blue (" + std::to_string(colour(off)) + ")");
 		expect(!shownState.empty() && shownState == hiddenState, "the run with the layers off ends in the state of the one with them on");
 		// Paused, a switch composes the frame in hand again, with no frame run.
-		core.setLayersOff(63);
 		core.takeFrame(again);   // the newest so far: only a later one counts
+		core.setLayersOff(63);
 		expect(waitFor([&] { return core.takeFrame(again); }) && again.number == off.number && colour(again) == 1,
 			"paused, the switches off take the red out of frame " + std::to_string(off.number));
 		core.setLayersOff(0);
