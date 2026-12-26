@@ -16,7 +16,6 @@ time-cmok-04 interface#5
 time-cmok-06-nothing-open interface#5
 time-cmok-wait interface#5
 time-cmok-02 interface#5
-report-read-mark-is-clear-when-not-reading interface#8
 report-no-disc interface#4
 toc-no-disc interface#4
 play-with-no-disc interface#4
@@ -41,7 +40,6 @@ flags-tray-by-hand-efls-after-dchg play#28
 open-tray play#5
 play-into-the-audio-pregap-never-reports-it play#15
 play-repeat-seeks-again play#11
-play-repeat-7f-keeps-the-count interface#8
 play-audio-pend-before-the-pause play#17
 play-with-the-tray-open-is-kept play#9
 seek-past-the-lead-out play#21

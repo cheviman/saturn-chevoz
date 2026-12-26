@@ -2816,8 +2816,11 @@ uint8_t SystemBus::_cdStatusBase(bool rejected, uint8_t mod)
 void SystemBus::_cdMakeReport(bool rejected, uint8_t mod)
 {
 	const CdPos& p = this->cd->pos;
+	// Bit 7 is set while data sectors are read: a paused drive reads 0 there. With no position the byte is FFH
+	// (spec/cdblock/interface.md 4.2 and play.md; native.md interface#8).
+	const bool mark = p.isCdrom && (this->cd->phase == "playing" || p.fad == 0xFFFFFF);
 	this->_cdWriteCr(
-		(this->_cdStatusBase(rejected, mod) << 8) | (p.isCdrom ? 0x80 : 0x00) | (p.repcount & 0x7F),
+		(this->_cdStatusBase(rejected, mod) << 8) | (mark ? 0x80 : 0x00) | (p.repcount & 0x7F),
 		(p.ctrlAdr << 8) | p.tno,
 		(p.idx << 8) | ((static_cast<uint32_t>(p.fad) >> 16) & 0xFF),
 		p.fad & 0xFFFF);
