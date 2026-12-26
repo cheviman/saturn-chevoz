@@ -891,6 +891,7 @@ public:
     // DSTA as a read gives it (#134): the levels in operation and on standby, from scuDmaRuns, and the DSP's DMA on
     // standby (#250).
     uint32_t _scuDsta();
+    int64_t _writerCycle();
     // Whether the engine has a level's transfer in operation or on standby now: a DSP DMA command waits behind it (#250).
     bool _scuDmaBusy();
     // Runs the SCU DSP's program from where it stands, to its end, to a DMA command that waits or to the step cap.

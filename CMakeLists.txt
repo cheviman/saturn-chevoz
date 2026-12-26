@@ -964,6 +964,10 @@ add_test(NAME machine_exception_storm COMMAND test_machine_exception_storm ${CMA
 add_executable(test_machine_slave_clock tests/machine/slave_clock.cpp)
 target_link_libraries(test_machine_slave_clock PRIVATE chevoz_machine)
 add_test(NAME machine_slave_clock COMMAND test_machine_slave_clock)
+# The slave's SMPC command and SCU DMA timed from its own write (#305).
+add_executable(test_machine_slave_write_time tests/machine/slave_write_time.cpp)
+target_link_libraries(test_machine_slave_write_time PRIVATE chevoz_machine)
+add_test(NAME machine_slave_write_time COMMAND test_machine_slave_write_time)
 # The player's settings file (#91): written, read back after a restart, a game's value over the global one.
 add_executable(test_app_settings tests/app/settings.cpp src/app/settings.cpp)
 target_include_directories(test_app_settings PRIVATE src)

@@ -475,19 +475,27 @@ void saturn::SystemBus::smpcEvent()
 	this->_smpcEnd();
 }
 
+// The system clock's cycle of the access being made, as the CPU that makes it stands (#305): the slave SH-2 runs its
+// share of a segment after the master's (stepsBlock), and cycleAlive follows the master, so what the slave started
+// (an SMPC command, an SCU DMA, the VDP1's drawing) was timed from the master's position, up to a segment late.
+// The slave's cycles + busClock is its place on that clock (#267); never before the segment's start, where the clock
+// stands (a slave just powered on has no place of its own yet). Only while the plan is connected.
+int64_t saturn::SystemBus::_writerCycle()
+{
+	if(this->initiator != Initiator::SLAVE || !this->cpuSlave) return this->plan->cycleAlive();
+	return std::max(this->plan->cycle, this->cpuSlave->cycles + this->cpuSlave->busClock);
+}
+
 // A command's time from now: an event at its own cycle with the system clock, as the SCU DMA's end (#126) and timer
 // 1's 0 (#110), so the master's segment is cut there (stepsBlock); without the clock smpcTick counts it down.
 // The SMPC ends its command at the first whole SH-2 cycle its time has passed by, as smpcTick did.
-//? A command the slave SH-2 issues is timed from where the master stands (cycleAlive follows the master): the
-//? slave runs its share of the segment after the master's, so the end lands up to a segment late, as an SCU DMA the
-//? slave starts (stepsBlock). #305
 //ok, 21-12-2026
 void saturn::SystemBus::_smpcPend(double latency, bool irq, bool busyAfter)
 {
 	SmpcPending p{ latency, irq, busyAfter, -1 };
 	if(this->plan)
 	{
-		p.at = this->plan->cycleAlive() + std::max<int64_t>(1, static_cast<int64_t>(std::ceil(latency)));
+		p.at = this->_writerCycle() + std::max<int64_t>(1, static_cast<int64_t>(std::ceil(latency)));
 		this->plan->scheduleIn(EV_SMPC, p.at);
 		this->segmentCut = true;
 	}
@@ -1514,7 +1522,7 @@ void SystemBus::_scuDma(int channel)
 
 	ScuDmaRun run{};
 	run.level = channel;
-	const int64_t now = this->plan ? this->plan->cycleAlive() : 0;
+	const int64_t now = this->plan ? this->_writerCycle() : 0;
 	run.at = now;
 	this->_scuDmaLatch(run);
 	// Started by a write of the engine's own: it goes behind, and the engine's loop gets to it (_scuDmaAdvance).
@@ -1555,7 +1563,7 @@ uint32_t SystemBus::_scuDsta()
 {
 	// A bus without the system clock ends a transfer at once (_scuDma): nothing is ever in operation.
 	if(!this->plan) return 0;
-	const int64_t now = this->plan->cycleAlive();
+	const int64_t now = this->_writerCycle();
 	uint32_t dsta = 0;
 	bool running = false;
 	for(size_t i = 0; i < this->scuDmaRuns.size(); i++)
@@ -1567,6 +1575,10 @@ uint32_t SystemBus::_scuDsta()
 		running = true;
 	}
 	if(this->scuDsp && this->scuDsp->dmaWaiting()) dsta |= SCU_DSTA_DDWT;
+	// A transfer in operation ends with the time alone, so the slave's loop polling it is not idle, as one reading an
+	// on-chip counter: its segment isn't cut at the end of what it started (#305), and jumped to the segment's end it
+	// saw its own 1 KB transfer stop up to 90 cycles late. The master's segments are cut at the engine's events.
+	if(running && this->initiator == Initiator::SLAVE && this->cpuSlave) this->cpuSlave->readInternalReg = true;
 	return dsta;
 }
 
@@ -7081,13 +7093,13 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 				{
 					this->_writeRegBE(this->vdp1Regs.data(), 0x14, 0, 2);   // COPR <- 0
 					// The drawing starts at the write (#146), and its end comes when its list's time is up.
-					if(this->vdp1 && this->plan) this->vdp1->trigger(this->plan->cycleAlive());
+					if(this->vdp1 && this->plan) this->vdp1->trigger(this->_writerCycle());
 					else this->vdp1PlotRequest = true;
 				}
 			}
 			// ENDR hook (offset 0x0C): a write ends the drawing in progress (ST-013-R3 4.5, p. 51; vdp1.cpp's forceEnd).
 			// Without the clock a drawing is never in progress when the CPU writes: plot() draws the whole list at once.
-			if(off < 0x0E && off + size > 0x0C && this->vdp1 && this->plan) this->vdp1->forceEnd(this->plan->cycleAlive());
+			if(off < 0x0E && off + size > 0x0C && this->vdp1 && this->plan) this->vdp1->forceEnd(this->_writerCycle());
 			return;
 		}
 		if(a >= 0x05FE0000 && a < 0x05FF0000)

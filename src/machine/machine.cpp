@@ -230,8 +230,10 @@ namespace machine
 			// A slave that doesn't run takes nothing from the master's bus.
 			if(cpuSlave) { cpuSlave->busHeldLast = 0; cpuSlave->busCountLast = 0; }
 		}
-		// An event the slave put inside the segment lands at its end: the master has run past it.
-		//? Up to a segment late, a line at most: the slave's SCU DMA starts are not cut for.
+		// The slave's SMPC command and SCU DMA are timed from its own write (#305, SystemBus::_writerCycle). An event
+		// of it that falls inside this segment, a short DMA's end, is dispatched at the segment's end: the master has
+		// run past it.
+		//? Its interrupt reaches the master up to a segment late then, a line at most; DSTA reads right before it.
 		bus.segmentCut = false;
 		bus.initiator = Initiator::NONE;
 		return n;
