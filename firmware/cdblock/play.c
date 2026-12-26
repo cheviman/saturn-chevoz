@@ -199,6 +199,16 @@ void cdfw_play_abort(void)
 	cdfw.report.flags = 0;
 }
 
+/* A file system request's end: the drive is paused where it is (files.md), with no PEND. */
+void cdfw_play_end_internal(void)
+{
+	/* The status stays as it was until the drive reports the pause. */
+	const uint8_t status = cdfw.report.status;
+	cdfw_play_pause();
+	cdfw.report.status = status;
+	PLAY->quiet = 1;
+}
+
 /* The startup's seek to the disc's start: the status stays BUSY until the drive holds it (drive.md section 5). */
 void cdfw_play_startup(void)
 {
@@ -375,6 +385,7 @@ static void do_scan(const uint16_t cr[4])
 
 static void run_request(const uint16_t cr[4])
 {
+	cdfw_fs_abort();
 	switch (cr[0] >> 8)
 	{
 	case 0x10:
@@ -412,7 +423,7 @@ void cdfw_play_initialize(void)
 
 static int internal(void)
 {
-	return cdfw.auth.running;
+	return cdfw.auth.running || cdfw.fs.request != FS_NONE;
 }
 
 static int ready(void)
@@ -453,7 +464,8 @@ void cdfw_play_command(const uint16_t cr[4])
 		if (status == ST_OPEN)
 			return;
 		cdfw_auth_cut();
-			stop_intake();
+		cdfw_fs_abort();
+		stop_intake();
 		PLAY->action = ACT_TRAY;
 		PLAY->kept_valid = 0;
 		cdfw_position_lost(ST_BUSY);
@@ -519,6 +531,7 @@ static void read_error(void)
 {
 	if (cdfw_auth_read_failed())
 		return;
+	cdfw_fs_abort();
 	stop_intake();
 	PLAY->action = ACT_ERROR;
 	cdfw.report.flags = 0;
@@ -782,6 +795,7 @@ static void take_sector(uint8_t filled, uint8_t status)
 			cdfw.spare = cdfw_alloc();   /* a free slot takes the filed one's place */
 			cdfw.last_dest = (uint8_t)part;
 			cdfw_append((uint8_t)part, filled);
+			cdfw_fs_delivered((uint8_t)part);
 		}
 	}
 	hal_hirq(HIRQ_CSCT);   /* after BFUL (buffer.md, "The full buffer") */

@@ -1,7 +1,7 @@
 /**
  *    Name:         board_disc.cpp
  *    Description:  Our CD block firmware's image (#180) on the SH-1 board reading a disc: the disc check (E0, E1), a
- *                  play into the buffer through a filter, seek, scan, the tray and the Q.
+ *                  play into the buffer through a filter, the file system (70-75), seek, scan, the tray and the Q.
  *                  The disc is an ISO 9660 image made here, with no Saturn header (the check ends with 2, which
  *                  lets sectors through), and then the same with one (3, which does not: auth.md).
  *    Version:      0.1.0
@@ -143,6 +143,21 @@ int main(int argc, char** argv)
 			check(h.same(h.fetch({ 0x6100, i, 0x0000, 1 }, 1024), plain, 2 + i, 2048),
 			      "sector " + std::to_string(i) + " is the image's");
 
+		// The root, its file and the file's sectors.
+		h.command({ 0x7000, 0, 0x00ff, 0xffff });
+		check(h.until(EFLS, DRIVE_WAIT), "EFLS for the root");
+		const Words scope = h.command({ 0x7200, 0, 0, 0 });
+		check(scope[1] == 1 && scope[2] == 0x0100 && scope[3] == 2, "72: one file from ID 2, the last: " + show(scope));
+		const std::vector<uint16_t> info = h.fetch({ 0x7300, 0, 0x0000, 2 }, 6);
+		check(info[0] == 0 && info[1] == FILE_LBA + 150 && info[2] == 0 && info[3] == FILE_BYTES && info[5] == 0,
+		      "73: the file's frame and length");
+		h.command({ 0x7400, 0, 0x0100, 2 });
+		check(h.until(EFLS, DRIVE_WAIT), "EFLS for the file");
+		check(h.command({ 0x5100, 0, 0x0100, 0 })[3] == 3, "three sectors of the file in partition 1");
+		for(uint16_t i = 0; i < 3; i++)
+			check(h.same(h.fetch({ 0x6100, i, 0x0100, 1 }, 1024), plain, FILE_LBA + i, 2048),
+			      "file sector " + std::to_string(i) + " is the image's");
+
 		// Seek, then the Q there.
 		h.command({ 0x1180, 0x00b0, 0, 0 });
 		check(h.settles(0x01, DRIVE_WAIT), "paused after a seek");
@@ -156,6 +171,7 @@ int main(int argc, char** argv)
 		check(h.until(DCHG | EFLS, DRIVE_WAIT), "DCHG and EFLS for the tray");
 		check(h.settles(0x06, DRIVE_WAIT), "tray open");
 		check((h.command({ 0xe100, 0, 0, 0 })[1] & 0xff) == 0, "no result with the tray open");
+		h.expect("72 with no table", h.command({ 0x7200, 0, 0, 0 }), { 0xffff, 0xffff, 0xffff, 0xffff });
 		check(h.bus->cdBoard && h.bus->cdBoard->failure().empty(), "the board has not failed");
 	}
 	{

@@ -110,6 +110,7 @@ static void initialize(const uint16_t cr[4])
 		cdfw_buffer_reset();
 		cdfw.pending.command = 0;
 		reset_settings();
+		cdfw_fs_abort();
 		cdfw_play_reset();
 		hal_hirq(HIRQ_INIT_RESET);
 	}
@@ -179,12 +180,15 @@ static void command(const uint16_t cr[4])
 	case 0x05: case 0x10: case 0x11: case 0x12:
 		cdfw_play_command(cr);
 		break;
+	case 0x70: case 0x71: case 0x72: case 0x73: case 0x74: case 0x75:
+		cdfw_fs_command(cr);
+		break;
 	case 0xe0: case 0xe1: case 0xe2:
 		cdfw_auth_command(cr);
 		break;
 	default:
 		/* The codes interface.md 6.1 rejects, the MPEG commands of a board with no card, and the ones this
-		 * firmware does not have yet (#180): the file system. REJECT says the command was not taken, which is true of them all. */
+		 * firmware does not have yet (#180). REJECT says the command was not taken, which is true of them all. */
 		cdfw_reject();
 		break;
 	}
@@ -249,6 +253,7 @@ void cdfw_boot(void)
 	cdfw.play.reading = cdfw.play.locking = cdfw.play.startup = cdfw.play.kept_valid = 0;
 	cdfw.play.quiet = cdfw.play.count = 0;
 	cdfw_play_reset();
+	cdfw_fs_forget();
 	cdfw_drive_init();
 	/* A command written before this is lost (board.md section 8). */
 	if (hal_command_pending())

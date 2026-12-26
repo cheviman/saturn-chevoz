@@ -128,6 +128,7 @@ void cdfw_auth_command(const uint16_t cr[4])
 		hal_hirq(HIRQ_EFLS);
 		return;
 	}
+	cdfw_fs_abort();
 	cdfw.auth.running = 1;
 	cdfw.auth.gate = 1;
 	cdfw.auth.part = part;

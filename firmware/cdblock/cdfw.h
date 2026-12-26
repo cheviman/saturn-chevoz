@@ -56,6 +56,7 @@
 #define DRAM_TOC 0x0000
 #define TOC_WORDS 204   /* 102 longs: 99 tracks, A0, A1, A2 (play.md, 0x02) */
 #define DRAM_SUBCODE 0x0400   /* 20's five words */
+#define DRAM_FILES 0x75000    /* past the slots: 256 file records of 12 bytes (board.md section 3) */
 #define DRAM_SLOTS 0x1000
 /* The buffer's slots and two more for the read under way: the one the drive's next sector is moved into and the one
  * that takes its place (board.md section 3). */
@@ -139,6 +140,19 @@ typedef struct
 	uint32_t rel;                                       /* the Q's time in the track */
 } cdfw_play;
 
+/* The file system's request under way and its table (files.c). */
+enum { FS_NONE, FS_DESCRIPTOR, FS_DIRECTORY, FS_FILE };
+
+typedef struct
+{
+	uint8_t request, filter, table, root_known, last;
+	uint8_t fresh, append, stored;   /* the directory read under way */
+	uint16_t count, offset, next_offset;
+	uint32_t first;                  /* the window's first ID */
+	uint32_t root_fad, root_sectors, dir_fad, dir_sectors;
+	uint32_t sector, id, want, next_sector, next_id, left;
+} cdfw_files;
+
 /* The disc's check (auth.c). */
 typedef struct
 {
@@ -150,6 +164,7 @@ typedef struct
 	cdfw_report report;
 	cdfw_play play;
 	cdfw_auth auth;
+	cdfw_files fs;
 	uint8_t intake, spare;   /* the slot of the drive's next sector, and the one after it */
 	cdfw_drive drive;
 	/* Buffer: the slots of each partition and the free ones are lists through next[]. */
@@ -209,6 +224,14 @@ void cdfw_play_report(const uint8_t *r);
 void cdfw_play_step(void);
 void cdfw_play_read(uint32_t from);
 void cdfw_play_return(uint32_t fad);
+void cdfw_play_end_internal(void);   /* a file system request's end: the drive paused */
+
+/* files.c */
+void cdfw_fs_command(const uint16_t cr[4]);   /* 70-75 */
+void cdfw_fs_delivered(uint8_t part);
+void cdfw_fs_forget(void);
+void cdfw_fs_abort(void);
+void cdfw_fs_drop(void);
 
 /* auth.c */
 void cdfw_auth_command(const uint16_t cr[4]);   /* E0, E1, E2 */

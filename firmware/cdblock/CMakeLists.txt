@@ -7,7 +7,7 @@
 # Modified:     26-12-2026
 # Author:       Sebastian Toyos
 
-set(CDFW_LOGIC core.c buffer.c commands.c transfer.c drive.c play.c auth.c)
+set(CDFW_LOGIC core.c buffer.c commands.c transfer.c drive.c play.c auth.c files.c)
 
 # The firmware's logic on the host, with the fake hardware layer, beside the high-level CD block command by command.
 add_executable(test_cdfw_compare tests/compare.cpp tests/fake_hal.c ${CDFW_LOGIC})

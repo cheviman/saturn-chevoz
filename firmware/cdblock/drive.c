@@ -209,6 +209,7 @@ static void disc_gone(void)
 		hal_hirq(HIRQ_DCHG | HIRQ_EFLS);
 	cdfw_play_abort();
 	cdfw_auth_abort();
+	cdfw_fs_forget();
 	forget_toc();
 	d->toc_reading = 0;
 	d->command_pending = 0;
@@ -242,6 +243,7 @@ void cdfw_drive_report(const uint8_t *r)
 		else if (low == 3)
 		{
 			cdfw_play_abort();
+			cdfw_fs_forget();
 			d->toc_reading = 0;
 			forget_toc();
 			cdfw_position_lost(ST_NODISC);
