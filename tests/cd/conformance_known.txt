@@ -1,0 +1,106 @@
+# Name:         conformance_known.txt
+# Description:  The conformance cases the high-level CD block fails (#208), each with its item of spec/cdblock/native.md
+#               (section#number). cd_conformance passes when its failures are exactly these: a fix takes its lines out.
+# Version:      0.1.0
+# Created:      26-12-2026
+# Modified:     26-12-2026
+# Author:       Sebastian Toyos
+
+send-after-the-first-is-read-runs-both interface#5
+send-replaced-command-does-not-run interface#6
+time-cmok-ff interface#5
+time-cmok-00 interface#5
+time-cmok-01 interface#5
+time-cmok-rejected-code interface#5
+time-cmok-04 interface#5
+time-cmok-06-nothing-open interface#5
+time-cmok-wait interface#5
+time-cmok-02 interface#5
+report-read-mark-is-clear-when-not-reading interface#8
+report-tray-open-has-no-position play#5 drive#7
+report-no-disc interface#19
+toc-no-disc interface#19
+play-with-no-disc interface#19
+auth-no-disc interface#19
+auth-tray-open-closes-the-gate interface#19
+boot-signature interface#2
+boot-answers-before-the-first-report interface#1 play#1
+startup-to-pause-at-150 play#7
+hardware-info-paused interface#9
+hardware-info-before-the-first-report interface#9
+hardware-info-tray-open interface#9
+init-reset-sets-its-hirq interface#12
+init-standby-time play#22
+standby-3-seconds-and-back play#22
+standby-default-180-seconds play#22
+init-keep-flags-still-takes-standby interface#10
+init-bit-7-never-resets interface#11
+init-reset-with-the-tray-open-keeps-the-status interface#14
+end-transfer-toc-10-words interface#15
+end-transfer-stopped-at-100-words interface#15
+end-transfer-nothing-read interface#15
+end-transfer-one-sector-whole interface#16
+diagnostics-echo interface#17
+diagnostics-results-and-zero interface#17
+transfer-open-answer-and-drdy interface#20
+periodic-rate-with-a-disc interface#7
+flags-tray-by-hand-efls-after-dchg play#28
+session-info-first-track-at-300 play#4
+open-tray play#5
+open-tray-again-raises-no-dchg play#6
+open-tray-forgets-the-toc play#2
+play-into-the-audio-pregap-never-reports-it play#15
+play-repeat-seeks-again play#11
+play-repeat-7f-keeps-the-count play#12
+play-audio-pend-before-the-pause play#17
+play-with-the-tray-open-is-kept play#9
+seek-past-the-lead-out play#21
+seek-stop-and-back play#19
+pend-seek-inside-and-outside-the-range play#18
+scan-forward-to-the-range-end play#30
+scan-backward-to-the-range-start play#30
+subcode-q-in-a-pregap play#29
+subcode-q-stopped play#24
+subcode-rw-no-pack play#23
+seek-then-toc-loses-the-seek play#27
+startup-first-track-after-150 play#8
+disc-sectors-dropped-before-the-check buffer#2
+full-buffer-pauses-the-drive-and-resumes drive#4
+full-buffer-bful-is-set-once buffer#3
+setting-right-after-a-setting-waits buffer#15
+put-clears-a-stale-header buffer#6
+reset-selector-bit-3-cuts-a-get buffer#7
+actual-size-at-length-0-cuts-a-get buffer#8
+actual-size-during-a-put buffer#9
+sector-length-0-mode-0-is-not-form-2 buffer#5
+sector-info buffer#10
+copy-during-a-transfer buffer#11
+copy-runs-after-the-answer buffer#12 buffer#13
+move-cut-short-loses-the-rest buffer#14
+delete-ahead-of-a-get-ends-it buffer#18
+connect-drive interface#5 buffer#16
+get-sector-data interface#5 buffer#16
+get-connection interface#5
+last-destination buffer#1 buffer#19
+fs-directory-length-rounds-down files#2
+fs-directory-rule files#3
+fs-xa-area-without-the-signature files#4
+fs-root-again-during-a-directory-read files#5
+fs-read-directory-0-reads-nothing files#6
+fs-read-file-offset-and-interleave files#8 files#9
+fs-read-that-the-filter-starves-never-ends files#10
+fs-second-command-replaces-the-first files#13
+fs-root-and-scope files#15 files#16
+fs-root-known-is-read-directly files#16
+fs-abort-idle files#16
+auth-rejected-parameters auth#1
+auth-before-the-drive-is-ready auth#2
+auth-header-without-ring auth#3
+auth-header-in-the-15th-sector auth#3
+auth-open-tray-during-the-check auth#5
+auth-result-after-power-on auth#7
+auth-refused-header-closes-the-gate auth#9
+auth-data-disc-without-header auth#14
+auth-first-sector-mode-2 auth#14
+auth-completion-disconnects-and-clears auth#15
+auth-audio-disc interface#5
