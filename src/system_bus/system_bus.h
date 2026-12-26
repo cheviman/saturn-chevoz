@@ -827,6 +827,8 @@ public:
     // The SCU's interrupt acknowledge: the master SH-2 took the vector of one of its sources, whose IST bit goes (#107)
     void externalInterruptTaken(const Sh2& cpu, int32_t vector) override;
     uint32_t _vdp2VramOpen(uint32_t bank, int64_t when);
+    void _vdp2CpuMasks();
+    bool _vdp2BankAllCpu(uint32_t bank);
 
     // --- Methods ---
     SystemBus();

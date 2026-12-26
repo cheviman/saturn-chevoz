@@ -6127,6 +6127,22 @@ void SystemBus::connectVdp2(Vdp2* v)
 	this->vdp2CpuSeen = UINT32_MAX;
 }
 
+// The CPU's timings of each bank, decoded again when a register write moved them.
+void SystemBus::_vdp2CpuMasks()
+{
+	if(this->vdp2CpuSeen == this->vdp2CpuGen) return;
+	const Vdp2::PatternsCycle pc = this->vdp2->_readPatternsCycle();
+	for(int b = 0; b < VDP2_BANKS; b++)
+	{
+		uint8_t mask = 0;
+		for(int k = 0; k < pc.timings; k++)
+			if(pc.cmd[b][k] == VDP2_CPU_ACCESS_CMD) mask |= static_cast<uint8_t>(1u << k);
+		this->vdp2CpuTimings[b] = mask;
+	}
+	this->vdp2TimingsPerCycle = static_cast<uint32_t>(pc.timings);
+	this->vdp2CpuSeen = this->vdp2CpuGen;
+}
+
 // How long the bank keeps the CPU out from `when` (hundredths of a cycle, on the system clock): nothing in the V blank
 // (the lines before VBlank-OUT) or with the display off; in a displayed line, until the next of its CPU timings, or
 // until the CPU's window at the line's end (VDP2_CPU_HBLANK_WINDOW) when it has none.
@@ -6145,19 +6161,7 @@ uint32_t SystemBus::_vdp2VramOpen(uint32_t bank, int64_t when)
 	const int64_t activeEnd = perLine - VDP2_CPU_HBLANK_WINDOW * 100;
 	if(within >= activeEnd) return 0;
 
-	if(this->vdp2CpuSeen != this->vdp2CpuGen)
-	{
-		const Vdp2::PatternsCycle pc = this->vdp2->_readPatternsCycle();
-		for(int b = 0; b < VDP2_BANKS; b++)
-		{
-			uint8_t mask = 0;
-			for(int k = 0; k < pc.timings; k++)
-				if(pc.cmd[b][k] == VDP2_CPU_ACCESS_CMD) mask |= static_cast<uint8_t>(1u << k);
-			this->vdp2CpuTimings[b] = mask;
-		}
-		this->vdp2TimingsPerCycle = static_cast<uint32_t>(pc.timings);
-		this->vdp2CpuSeen = this->vdp2CpuGen;
-	}
+	this->_vdp2CpuMasks();
 	const uint8_t cpu = this->vdp2CpuTimings[bank];
 	if(cpu && this->vdp2TimingsPerCycle)
 	{
@@ -6175,6 +6179,27 @@ uint32_t SystemBus::_vdp2VramOpen(uint32_t bank, int64_t when)
 		}
 	}
 	return static_cast<uint32_t>(activeEnd - within);
+}
+
+// What a bank whose cycle pattern gives the CPU every timing costs past the display-off figures with the display on
+// (#306): the console's 43.14 a longword read and 7.15 a longword write (US Model 2, SAROO, 21-12-2026,
+// sdk/tests/bus_timing 0.2.1, VDP2_VRAM_CPU_RL and _WL) less its 40.97 and 5.57 with the display off, in hundredths.
+// The manual has such a bank let the CPU in at once (ST-058-R2 pp. 35-36).
+//? What the extra time is isn't known: the figures are the access's, averaged over the kernel's run across lines and
+//? blanks, so they are charged wherever the beam is. Bytes and words aren't measured: a read takes the longword's,
+//? as the display-off reads of the three sizes are alike, and a write half a longword's, one VRAM word of its two.
+namespace
+{
+	constexpr uint32_t VDP2_ALL_CPU_READ_HUNDREDTHS = 4314 - 4097;
+	constexpr uint32_t VDP2_ALL_CPU_WRITE_HUNDREDTHS = 715 - 557;
+}
+
+bool SystemBus::_vdp2BankAllCpu(uint32_t bank)
+{
+	if(!(this->_readRegBE(this->vdp2Regs.data(), VDP2_CPU_REG_TVMD, 2) & VDP2_CPU_TVMD_DISP)) return false;
+	this->_vdp2CpuMasks();
+	const uint32_t all = (1u << this->vdp2TimingsPerCycle) - 1;
+	return this->vdp2TimingsPerCycle != 0 && (this->vdp2CpuTimings[bank] & all) == all;
 }
 
 // Bus::slotWait for VDP2 VRAM: what the VDP2 holds the access for past its display-off figure. A read comes after the
@@ -6199,7 +6224,8 @@ uint32_t SystemBus::slotWait(uint32_t addr, uint32_t size, bool write, int64_t w
 	if(!write)
 	{
 		const int64_t start = std::max(when, this->vdp2WriteLast);
-		return static_cast<uint32_t>(start - when) + this->_vdp2VramOpen(bank, start);
+		const uint32_t all = this->_vdp2BankAllCpu(bank) ? VDP2_ALL_CPU_READ_HUNDREDTHS : 0;
+		return static_cast<uint32_t>(start - when) + this->_vdp2VramOpen(bank, start) + all;
 	}
 	const uint32_t words = (size == 4) ? VDP2_LONG_WORDS : 1;
 	int64_t start = when;
@@ -6209,7 +6235,8 @@ uint32_t SystemBus::slotWait(uint32_t addr, uint32_t size, bool write, int64_t w
 		done.erase(done.begin());
 	}
 	const BusWaits& e = this->waitTable[(addr & 0x07FFFFFF) >> 16];
-	const int64_t perWord = e.hold[size >> 1] / words;
+	const int64_t perWord = e.hold[size >> 1] / words
+		+ (this->_vdp2BankAllCpu(bank) ? VDP2_ALL_CPU_WRITE_HUNDREDTHS / VDP2_LONG_WORDS : 0);
 	int64_t t = std::max(start, this->vdp2WriteLast);
 	for(uint32_t n = 0; n < words; n++)
 	{
