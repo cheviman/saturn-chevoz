@@ -165,6 +165,7 @@ namespace saturn
 		s.io(v.doAuth);
 		s.io(v.abort);
 		s.io(v.authDelay);   // #254, version 38
+		s.io(v.authHeld);    // #208, version 54
 		s.ioIndex(v.pnum, SystemBus::CD_PARTITIONS, "CD filesystem's partition");
 		s.io(v.pbuf);
 		s.ioIndex(v.pbufOffs, v.pbuf.size(), "CD filesystem's buffer position");

@@ -71,7 +71,6 @@ delete-ahead-of-a-get-ends-it buffer#18
 connect-drive interface#5 buffer#16
 get-sector-data interface#5 buffer#16
 get-connection interface#5
-last-destination buffer#1 buffer#19
 fs-root-again-during-a-directory-read files#5
 fs-read-directory-0-reads-nothing files#6
 fs-read-that-the-filter-starves-never-ends files#10
@@ -79,14 +78,10 @@ fs-second-command-replaces-the-first files#13
 fs-root-and-scope files#15 files#16
 fs-root-known-is-read-directly files#16
 fs-abort-idle files#16
-auth-rejected-parameters auth#1
 auth-before-the-drive-is-ready auth#2
 auth-header-without-ring auth#3
 auth-header-in-the-15th-sector auth#3
-auth-open-tray-during-the-check auth#5
-auth-result-after-power-on auth#7
 auth-refused-header-closes-the-gate auth#9
 auth-data-disc-without-header auth#14
 auth-first-sector-mode-2 auth#14
-auth-completion-disconnects-and-clears auth#15
 auth-audio-disc interface#5

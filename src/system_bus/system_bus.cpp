@@ -2765,6 +2765,23 @@ void SystemBus::_cdIrq(uint16_t bits)
 	if (this->cpuSlave) this->cpuSlave->idle = false;
 }
 
+// The tray opened by 05: the drive stops, the position and the TOC are forgotten and the authentication dropped.
+void SystemBus::_cdOpenTray()
+{
+	CdState& cd = *this->cd;
+	cd.phase = "bandeja";
+	cd.pos.status = CD_ST_OPEN;
+	// No position is known with the tray open: every byte of it reads FFH (native.md play#5, drive#7).
+	this->_cdNoPosition();
+	// Nor the TOC: 02 gives FFH in every byte and 03 FFFF FFFF until a disc is in again (native.md play#2).
+	cd.tocBuf.fill(0xFF);
+	cd.authType = 0x00;
+	cd.playEndIrq = 0;
+	cd.pendLateRest = 0;
+	cd.playRepeat = 0;
+	cd.scanMode = -1;
+}
+
 // The position when none is known, as a report gives it: CR1's low byte and the rest FFH.
 void SystemBus::_cdNoPosition()
 {
@@ -3162,7 +3179,8 @@ int32_t SystemBus::_cdFilterBuffer(int32_t fnum, int32_t b)
 		if(this->_cdTestFilter(cur, b))
 		{
 			int32_t dest = cd.filters[cur].connTrue;
-			if(dest != 0xFF) { cd.part[dest].push_back(b); return cur; }
+			// The partition, which 32 answers, and not the filter that took it (spec/cdblock/buffer.md 0x32, buffer#1).
+			if(dest != 0xFF) { cd.part[dest].push_back(b); return dest; }
 			cur = 0xFF;
 		}
 		else cur = cd.filters[cur].connFalse;
@@ -3973,6 +3991,15 @@ void SystemBus::_cdExecute()
 	// everything with 0xFFFF (and the usual CMOK). Faithful to Mednafen's cdb.cpp.
 	if(fls.active && fls.doAuth)
 	{
+		// 05 alone is taken: it opens the tray and ends the check (spec/cdblock/auth.md, native.md auth#5).
+		if(cmd == 0x05)
+		{
+			this->_cdFlsReset();
+			this->_cdOpenTray();
+			this->_cdResp(0x00FF, 0xFFFF, 0xFFFF, 0xFFFF);
+			this->_cdIrq(CD_HIRQ_DCHG | CD_HIRQ_EFLS);
+			return;
+		}
 		this->_cdResp(0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF);
 		return;
 	}
@@ -4057,17 +4084,7 @@ void SystemBus::_cdExecute()
 			// literally "closing the tray" and already signals DCHG on its own.
 			// 05 on an open tray changes nothing and raises no second DCHG (spec/cdblock/play.md, native.md play#6).
 			if(cd.phase == "bandeja") { this->_cdRespStatus(false, 0); break; }
-			cd.phase = "bandeja";
-			cd.pos.status = CD_ST_OPEN;
-			// No position is known with the tray open: every byte of it reads FFH (native.md play#5, drive#7).
-			this->_cdNoPosition();
-			// Nor the TOC: 02 gives FFH in every byte and 03 FFFF FFFF until a disc is in again (native.md play#2).
-			cd.tocBuf.fill(0xFF);
-			cd.authType = 0x00;
-			cd.playEndIrq = 0;
-			cd.pendLateRest = 0;
-			cd.playRepeat = 0;
-			cd.scanMode = -1;
+			this->_cdOpenTray();
 			this->_cdRespStatus(false, 0);
 			this->_cdIrq(CD_HIRQ_DCHG | CD_HIRQ_EFLS);
 			break;
@@ -4855,6 +4872,9 @@ case 0x55:   // Exec FAD Search: searches for a sector by FAD within a partition
 			case 0xE0:   // Auth Device: authenticates the disc (copy protection)
 			{
 				if(pnum >= CD_PARTITIONS) { this->_cdRespStatus(true, 0); break; }
+				// CR2's low byte is the subcode: 1 asks for the MPEG card, which isn't there, and 2 and above are
+				// rejected (spec/cdblock/auth.md, native.md auth#1).
+				if(cr[1] & 0xFF) { this->_cdRespStatus(true, 0); break; }
 				if(this->cd->fls.active)             { this->_cdRespStatus(false, CD_ST_WAIT); break; }
 				// THE DRIVE HAS TO BE READY. Authenticating is READING the first sector for
 				// real, and with the disc just inserted the motor is still getting up to
@@ -4878,6 +4898,7 @@ case 0x55:   // Exec FAD Search: searches for a sector by FAD within a partition
 				// Data disc: the filesystem machine authenticates it by reading the
 				// first sector for real through the drive (it fires EFLS when done).
 				this->cd->fls.pnum   = pnum;
+				this->cd->fls.authHeld = static_cast<uint32_t>(this->cd->part[pnum].size());
 				this->cd->fls.doAuth = true;
 				this->cd->fls.active = true;
 				// On the console's drive EFLS came 268-283 fields after the command (#254): the auth's reads begin
@@ -4888,7 +4909,10 @@ case 0x55:   // Exec FAD Search: searches for a sector by FAD within a partition
 
 			case 0xE1:   // Get Auth Status
 				if(this->cd->fls.active && this->cd->fls.doAuth) { this->_cdRespStatus(true, 0); break; }
-				this->_cdResp((this->_cdStatusBase(false, 0) << 8), this->cd->authType, 0, 0);
+				// Subcode 0 the disc's result; 1 the MPEG card's status words, zeros with none; others rejected
+				// (spec/cdblock/auth.md, native.md auth#7).
+				if((cr[1] & 0xFF) > 1) { this->_cdRespStatus(true, 0); break; }
+				this->_cdResp((this->_cdStatusBase(false, 0) << 8), (cr[1] & 0xFF) ? 0 : this->cd->authType, 0, 0);
 				break;
 
 			// --- MPEG card (Video CD Card): 0x90-0xAF and 0xE2 ---
@@ -7697,9 +7721,12 @@ bool SystemBus::_cdFlsTakeBuf()
 {
 	CdState& cd = *this->cd;
 	CdFls& fls = cd.fls;
-	if(cd.part[fls.pnum].empty()) return false;
-	const int32_t b = cd.part[fls.pnum].front();
-	cd.part[fls.pnum].erase(cd.part[fls.pnum].begin());
+	// A disc check reads behind the sectors the partition held: they stay there (spec/cdblock/auth.md, native.md
+	// auth#15).
+	const size_t at = fls.doAuth ? fls.authHeld : 0;
+	if(cd.part[fls.pnum].size() <= at) return false;
+	const int32_t b = cd.part[fls.pnum][at];
+	cd.part[fls.pnum].erase(cd.part[fls.pnum].begin() + static_cast<std::ptrdiff_t>(at));
 	const uint32_t base = static_cast<uint32_t>(b) * CD_SECTOR_SIZE;
 	// User data: +24 in mode2 sectors (they have a subheader), +16 in mode1 ones.
 	const uint32_t start = base + ((cd.data[base + 15] == 0x02) ? 24 : 16);
@@ -7871,7 +7898,8 @@ bool SystemBus::_cdFlsCoroutine()
 	}
 
 done:
-	this->_cdClearPartition(fls.pnum);
+	if(!fls.doAuth) this->_cdClearPartition(fls.pnum);
+	else cd.lastDest = 0xFF;   // no sector of the check's counts as one that reached a partition (buffer#19)
 	// Every request ends with the drive paused (spec/cdblock/files.md). A disc check sends it back to frame 150 above.
 	if(!fls.doAuth)
 	{

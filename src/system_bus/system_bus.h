@@ -483,6 +483,8 @@ public:
         bool doAuth;
         // Drive sectors Auth Device still waits before its reads, on the console's drive (#254); 0 on the ODE.
         uint32_t authDelay = 0;
+        // Sectors the check's partition held before it, which the check leaves there (#208).
+        uint32_t authHeld = 0;
         bool abort;
         int32_t pnum;
         std::array<uint8_t, 2048> pbuf;
@@ -1043,6 +1045,7 @@ public:
     void _cdVerifyResume();
     void cdTick(double sectors);   // a fraction of a sector per segment (the JS number)
     void cdPeriodic();     // once a field: a block CDON released coming up (#103)
+    void _cdOpenTray();    // the tray opened by 05
     void _cdNoPosition();  // FFH in every byte of the position: stopped, or the tray open
     void _cdReport();      // one report of the drive: Q subchannel, the periodic report and SCDQ (#331)
     double _cdReportPeriod();   // the time to the next one, in cdTick's sectors

@@ -226,7 +226,8 @@ namespace machine
 	// 52: the SCU DSP's clock and its DMA's end, and its event, EV_SCU_DSP (#224).
 	// 53: the VDP2's registers by display line (#339).
 	// 54: which disc is in the drive, the program's or --drive-disc's, and the second disc's name in the header (#312);
-	//    the CD block board's cycles run ahead for a host access (#313); the time to the drive's next report (#331).
+	//    the CD block board's cycles run ahead for a host access (#313); the time to the drive's next report (#331);
+	//    the sectors a disc check's partition held before it (#208).
 	const uint32_t STATE_VERSION = 54;
 	std::vector<uint8_t> saveState();
 	void loadState(const std::vector<uint8_t>& bytes);
