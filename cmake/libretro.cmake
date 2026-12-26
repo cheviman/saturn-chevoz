@@ -63,3 +63,16 @@ else()
 	endif()
 endif()
 configure_file(src/libretro/chevoz_libretro.info ${CMAKE_CURRENT_BINARY_DIR}/chevoz_libretro.info COPYONLY)
+
+# The core driven by a host of our own, which loads it as a frontend does and links nothing of the emulator: 1,200
+# frames with the same BIOS, disc and input give chevoz_headless's hashes and sound, with a press moved a frame as the
+# control; missing BIOS and bad discs are refused with a message. The disc and the boot ROM are written by the test.
+if(Python3_Interpreter_FOUND)
+	add_executable(test_libretro_host tests/libretro/host.cpp)
+	target_include_directories(test_libretro_host PRIVATE src tests third_party)
+	target_link_libraries(test_libretro_host PRIVATE ${CMAKE_DL_LIBS})
+	add_dependencies(test_libretro_host chevoz_libretro chevoz_headless)
+	add_test(NAME libretro_core COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/libretro/libretro.py
+		$<TARGET_FILE:test_libretro_host> $<TARGET_FILE:chevoz_libretro> $<TARGET_FILE:chevoz_headless>
+		${CMAKE_CURRENT_BINARY_DIR}/libretro-test)
+endif()

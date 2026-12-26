@@ -1,0 +1,462 @@
+/**
+ *    Name:         host.cpp
+ *    Description:  A libretro host of our own (#93): it loads chevoz_libretro as a frontend does (LoadLibrary or
+ *                  dlopen, nothing of the emulator linked) and drives it with a disc and a boot ROM the test writes
+ *                  (test_discs.h, test_rom.h): a program that shows both pads, a count of its loops and a byte of the
+ *                  backup memory as the back screen's color and plays a square wave, so no game and no Sega BIOS is
+ *                  needed. It writes each frame's hash, the sound and the input, which libretro.py compares with
+ *                  chevoz_headless's run of the same files; here, what a frontend does that the headless has no run
+ *                  to compare with. With a BIOS and a disc given, the frames are theirs.
+ *                    test_libretro_host <core> <work folder> [<bios> <disc>]
+ *    Version:      0.1.0
+ *    Created:      26-12-2026
+ *    Modified:     26-12-2026
+ *    Author:       Sebastian Toyos
+ */
+
+#include "libretro/libretro.h"
+
+#include "app/test_discs.h"
+#include "app/test_rom.h"
+
+#include <cstdarg>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <map>
+#include <string>
+#include <vector>
+
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <dlfcn.h>
+#endif
+
+namespace fs = std::filesystem;
+
+constexpr int FRAMES = 1200;
+constexpr uint32_t FNV_BASIS = 0x811C9DC5u, FNV_PRIME = 0x01000193u;   // --frame-hashes' FNV-1a 32
+constexpr unsigned PORTS = 2;
+
+static int failures = 0;
+
+static void expect(bool ok, const std::string& what)
+{
+	if(ok) return;
+	std::cerr << "FAIL " << what << std::endl;
+	failures++;
+}
+
+static uint32_t fnv1a(const uint8_t* data, size_t size)
+{
+	uint32_t h = FNV_BASIS;
+	for(size_t i = 0; i < size; i++) { h ^= data[i]; h *= FNV_PRIME; }
+	return h;
+}
+
+// ---------------------------------------------------------------------------- the player
+
+// What is held, by frame: the RetroPad's button, and the bit of the SATURN pad's bytes it must be (ST-169-R1 table
+// 3.10; 0 = the first byte, 1 = the second).
+struct Press { int from, to; unsigned port, id; int byte; uint8_t bit; };
+static const Press PRESSES[] = {
+	{ 30, 45, 0, RETRO_DEVICE_ID_JOYPAD_RIGHT, 0, 0x80 }, { 40, 50, 0, RETRO_DEVICE_ID_JOYPAD_R, 0, 0x02 },
+	{ 60, 61, 0, RETRO_DEVICE_ID_JOYPAD_START, 0, 0x08 }, { 100, 300, 1, RETRO_DEVICE_ID_JOYPAD_B, 0, 0x04 },
+	{ 320, 340, 0, RETRO_DEVICE_ID_JOYPAD_LEFT, 0, 0x40 }, { 350, 370, 0, RETRO_DEVICE_ID_JOYPAD_DOWN, 0, 0x20 },
+	{ 380, 400, 0, RETRO_DEVICE_ID_JOYPAD_UP, 0, 0x10 }, { 500, 700, 1, RETRO_DEVICE_ID_JOYPAD_R2, 1, 0x80 },
+	{ 600, 650, 0, RETRO_DEVICE_ID_JOYPAD_L2, 1, 0x08 }, { 800, 900, 0, RETRO_DEVICE_ID_JOYPAD_A, 0, 0x01 },
+	{ 850, 880, 0, RETRO_DEVICE_ID_JOYPAD_Y, 1, 0x40 }, { 870, 920, 0, RETRO_DEVICE_ID_JOYPAD_X, 1, 0x20 },
+	{ 910, 960, 1, RETRO_DEVICE_ID_JOYPAD_L, 1, 0x10 }, { 1000, 1100, 1, RETRO_DEVICE_ID_JOYPAD_A, 0, 0x01 },
+};
+
+static bool held(unsigned port, unsigned id, int frame)
+{
+	for(const Press& p : PRESSES)
+		if(p.port == port && p.id == id && frame >= p.from && frame < p.to) return true;
+	return false;
+}
+
+// The same input as chevoz_headless's --input: port 2's pad plugged in at frame 0, then each change of the bytes.
+static std::string inputJson()
+{
+	std::string out = "[{\"frame\":0,\"set\":{\"peripheral2\":\"pad\"}}";
+	int last[PORTS][2] = { { 0xFF, 0xFF }, { 0xFF, 0xFF } };
+	for(int f = 0; f < FRAMES; f++)
+		for(unsigned port = 0; port < PORTS; port++)
+			for(int byte = 0; byte < 2; byte++)
+			{
+				int value = 0xFF;
+				for(const Press& p : PRESSES)
+					if(p.port == port && p.byte == byte && f >= p.from && f < p.to) value &= ~p.bit;
+				if(value == last[port][byte]) continue;
+				last[port][byte] = value;
+				out += ",{\"frame\":" + std::to_string(f) + ",\"set\":{\"pad" + std::to_string(port + 1)
+					+ (byte ? "b" : "a") + "\":" + std::to_string(value) + "}}";
+			}
+	return out + "]\n";
+}
+
+// ---------------------------------------------------------------------------- the frontend
+
+struct Frontend
+{
+	std::string system, save;
+	std::map<std::string, std::string> options;
+	std::vector<std::string> messages;
+	std::vector<std::string> variables;   // the keys the core declared
+	int frame = 0;                        // what held() is asked about
+	uint32_t hash = 0;
+	unsigned width = 0, height = 0;
+	std::vector<int16_t> audio;
+	int videoCalls = 0;
+};
+static Frontend front;
+
+static void logPrint(retro_log_level level, const char* format, ...)
+{
+	char text[2048];
+	va_list args;
+	va_start(args, format);
+	std::vsnprintf(text, sizeof text, format, args);
+	va_end(args);
+	if(level >= RETRO_LOG_WARN) std::cerr << "core: " << text;
+}
+
+static bool environment(unsigned cmd, void* data)
+{
+	switch(cmd)
+	{
+	case RETRO_ENVIRONMENT_GET_LOG_INTERFACE: static_cast<retro_log_callback*>(data)->log = logPrint; return true;
+	case RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY: *static_cast<const char**>(data) = front.system.c_str(); return true;
+	case RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY: *static_cast<const char**>(data) = front.save.c_str(); return true;
+	case RETRO_ENVIRONMENT_SET_PIXEL_FORMAT: return *static_cast<const retro_pixel_format*>(data) == RETRO_PIXEL_FORMAT_XRGB8888;
+	case RETRO_ENVIRONMENT_SET_MESSAGE: front.messages.push_back(static_cast<const retro_message*>(data)->msg); return true;
+	case RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME:
+	case RETRO_ENVIRONMENT_SET_CONTROLLER_INFO:
+	case RETRO_ENVIRONMENT_SET_GEOMETRY:
+		return true;
+	default: return false;
+	}
+}
+
+// The frame back to the RGBA the core composed (the alpha rides in XRGB8888's unused byte), hashed as --frame-hashes.
+static void video(const void* data, unsigned width, unsigned height, size_t pitch)
+{
+	front.videoCalls++;
+	if(!data) return;
+	std::vector<uint8_t> rgba(static_cast<size_t>(width) * height * 4);
+	for(unsigned y = 0; y < height; y++)
+	{
+		const uint32_t* line = reinterpret_cast<const uint32_t*>(static_cast<const uint8_t*>(data) + y * pitch);
+		for(unsigned x = 0; x < width; x++)
+		{
+			uint8_t* to = &rgba[(static_cast<size_t>(y) * width + x) * 4];
+			to[0] = static_cast<uint8_t>(line[x] >> 16);
+			to[1] = static_cast<uint8_t>(line[x] >> 8);
+			to[2] = static_cast<uint8_t>(line[x]);
+			to[3] = static_cast<uint8_t>(line[x] >> 24);
+		}
+	}
+	front.hash = fnv1a(rgba.data(), rgba.size());
+	front.width = width;
+	front.height = height;
+}
+
+static size_t audioBatch(const int16_t* data, size_t frames)
+{
+	front.audio.insert(front.audio.end(), data, data + frames * 2);
+	return frames;
+}
+
+static void inputPoll() {}
+
+static int16_t inputState(unsigned port, unsigned device, unsigned, unsigned id)
+{
+	return device == RETRO_DEVICE_JOYPAD && held(port, id, front.frame) ? 1 : 0;
+}
+
+// ---------------------------------------------------------------------------- the core
+
+#define CORE_FUNCTIONS(F) \
+	F(retro_api_version) F(retro_set_environment) F(retro_set_video_refresh) F(retro_set_audio_sample) \
+	F(retro_set_audio_sample_batch) F(retro_set_input_poll) F(retro_set_input_state) F(retro_init) F(retro_deinit) \
+	F(retro_get_system_info) F(retro_get_system_av_info) F(retro_set_controller_port_device) F(retro_reset) \
+	F(retro_run) F(retro_serialize_size) F(retro_serialize) F(retro_unserialize) F(retro_load_game) \
+	F(retro_unload_game) F(retro_get_region) F(retro_get_memory_data) F(retro_get_memory_size)
+
+struct Core
+{
+#define DECLARE(name) decltype(&name) name = nullptr;
+	CORE_FUNCTIONS(DECLARE)
+#undef DECLARE
+	void* library = nullptr;
+
+	bool open(const std::string& path)
+	{
+#ifdef _WIN32
+		library = LoadLibraryW(fs::u8path(path).c_str());
+		const auto find = [this](const char* name) { return reinterpret_cast<void*>(GetProcAddress(static_cast<HMODULE>(library), name)); };
+#else
+		library = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
+		const auto find = [this](const char* name) { return dlsym(library, name); };
+#endif
+		if(!library) return false;
+		bool all = true;
+#define FIND(name) name = reinterpret_cast<decltype(name)>(find(#name)); all = all && name;
+		CORE_FUNCTIONS(FIND)
+#undef FIND
+		return all;
+	}
+
+	void close()
+	{
+		if(!library) return;
+#ifdef _WIN32
+		FreeLibrary(static_cast<HMODULE>(library));
+#else
+		dlclose(library);
+#endif
+		library = nullptr;
+	}
+
+	// A frontend's start: environment first, then init and the other callbacks.
+	void start()
+	{
+		retro_set_environment(environment);
+		retro_init();
+		retro_set_video_refresh(video);
+		retro_set_audio_sample_batch(audioBatch);
+		retro_set_input_poll(inputPoll);
+		retro_set_input_state(inputState);
+	}
+
+	bool load(const std::string& path)
+	{
+		retro_game_info game = {};
+		game.path = path.c_str();
+		if(!retro_load_game(&game)) return false;
+		for(unsigned port = 0; port < PORTS; port++) retro_set_controller_port_device(port, RETRO_DEVICE_JOYPAD);
+		return true;
+	}
+
+	// One frame with the input of frame `n` (0 the first): its hash.
+	uint32_t run(int n)
+	{
+		front.frame = n;
+		retro_run();
+		return front.hash;
+	}
+
+	std::vector<uint32_t> runTo(int from, int to)
+	{
+		std::vector<uint32_t> hashes;
+		for(int n = from; n < to; n++) hashes.push_back(run(n));
+		return hashes;
+	}
+};
+
+// ---------------------------------------------------------------------------- the boot ROM
+
+constexpr uint32_t BACKUP_AT = 0x00188001;   // a byte of the backup memory past what the format writes
+
+// Both pads, a count of loops and BACKUP_AT's byte at the start, mixed into the back screen's color; `tvmd` is the
+// display's mode. SCSP slot 0 loops a square wave (ST-077-R2: KYONEX, KYONB and a normal loop in the slot's first
+// word, AR and RR 31, DISDL 7, MVOL 15). The header's "BTR" and mark at 800H make it a BIOS by checkBios.
+static std::vector<uint8_t> bootRom(uint16_t tvmd)
+{
+	testrom::Program p;
+	std::memcpy(&p.rom[0x800], "BTR_1.000J", 10);
+	p.load(1, 0x20100079);   // DDR1
+	p.load(2, 0x2010007D);   // IOSEL
+	p.load(3, 0x20100075);   // PDR1
+	p.load(4, 0x25F80000);   // TVMD
+	p.load(5, 0x25E00000);   // VDP2 VRAM
+	p.load(14, 0x20100077);  // PDR2
+	p.load(7, tvmd);
+	p.movImm(0, 0x60); p.storeByte(0, 1);
+	p.load(1, 0x2010007B);   // DDR2
+	p.storeByte(0, 1);
+	p.movImm(0, 0x03); p.storeByte(0, 2);
+	p.storeWord(7, 4);
+	// The square wave: 32 samples up, 32 down, at sound RAM 1000H.
+	p.load(10, 0x25A01000);
+	for(const uint32_t level : { 0x30003000u, 0xD000D000u })
+	{
+		p.load(11, level);
+		for(int i = 0; i < 16; i++) { p.storeLong(11, 10); p.addImm(10, 4); }
+	}
+	const uint16_t slot[][2] = { { 0x02, 0x1000 }, { 0x04, 0 }, { 0x06, 0x40 }, { 0x08, 0x001F }, { 0x0A, 0x001F },
+		{ 0x0C, 0 }, { 0x0E, 0 }, { 0x10, 0 }, { 0x16, 0xE000 }, { 0x400, 0x000F }, { 0x00, 0x1820 } };
+	for(const auto& [offset, value] : slot)
+	{
+		p.load(10, 0x25B00000 + offset);
+		p.load(11, value);
+		p.storeWord(11, 10);
+	}
+	// The backup byte: read, shown (R13, shifted into the color's high bits) and written back one more.
+	p.load(12, BACKUP_AT);
+	p.op(0x60C0);                        // MOV.B @R12,R0
+	p.op(0x6D03);                        // MOV R0,R13
+	p.addImm(0, 1);
+	p.storeByte(0, 12);
+	p.op(0x4D08); p.op(0x4D08); p.op(0x4D00);   // R13 << 5
+	p.movImm(8, 0);
+	const uint32_t loop = p.at;
+	p.readPad(3, 6);
+	p.readPad(14, 9);
+	p.addImm(8, 1);
+	p.op(0x6083);                        // MOV R8,R0
+	p.op(0x4019); p.op(0x4009);          // SHLR8, SHLR2: a new value every thousand loops
+	p.op(0x4900);                        // SHLL R9
+	p.op(0x269A);                        // XOR R9,R6
+	p.op(0x260A);                        // XOR R0,R6
+	p.op(0x26DA);                        // XOR R13,R6
+	p.storeWord(6, 5);
+	p.branch(loop);
+	return p.rom;
+}
+
+// ---------------------------------------------------------------------------- the checks
+
+struct Files
+{
+	fs::path work;
+	std::string bios, disc;
+};
+
+static std::string frameLine(int n)
+{
+	char line[64];
+	std::snprintf(line, sizeof line, "%d %08x %ux%u\n", n + 1, static_cast<unsigned>(front.hash), front.width, front.height);
+	return line;
+}
+
+// FRAMES frames: the hashes, the sound and the input for libretro.py's run of chevoz_headless.
+static void frames(Core& core, const Files& files)
+{
+	core.start();
+	if(!core.load(files.disc)) { expect(false, "the disc loads"); return; }
+	front.audio.clear();
+	std::ofstream hashes(files.work / "core.hashes", std::ios::binary);
+	for(int n = 0; n < FRAMES; n++)
+	{
+		core.run(n);
+		hashes << frameLine(n);
+	}
+	std::ofstream audio(files.work / "core.audio", std::ios::binary);
+	audio.write(reinterpret_cast<const char*>(front.audio.data()), static_cast<std::streamsize>(front.audio.size() * 2));
+	retro_system_av_info av = {};
+	core.retro_get_system_av_info(&av);
+	expect(av.timing.sample_rate == 44100 && av.timing.fps > 49 && av.timing.fps < 61, "44.1 kHz and a field's rate");
+	core.retro_unload_game();
+	core.retro_deinit();
+	testdiscs::writeText(files.work / "input.json", inputJson());
+}
+
+// A load that must be refused: false, a message, and the next load working is checked by what runs after.
+static void refused(Core& core, const std::string& path, const std::string& word, const std::string& what)
+{
+	front.messages.clear();
+	const bool loaded = core.load(path);
+	expect(!loaded, what + " is refused");
+	bool said = false;
+	for(const std::string& m : front.messages) said = said || m.find(word) != std::string::npos;
+	expect(said, what + ": the message says \"" + word + "\" (" + (front.messages.empty() ? "none" : front.messages.back()) + ")");
+	if(loaded) core.retro_unload_game();
+}
+
+static void refusals(Core& core, const Files& files)
+{
+	core.start();
+	const std::string system = front.system;
+	front.system = (files.work / "empty-system").u8string();
+	fs::create_directories(fs::u8path(front.system));
+	refused(core, files.disc, "BIOS", "a system folder with no BIOS");
+	testdiscs::write(fs::u8path(front.system) / "short.bin", std::vector<uint8_t>(1000, 0));
+	testdiscs::write(fs::u8path(front.system) / "zeros.bin", std::vector<uint8_t>(testrom::ROM_BYTES, 0));
+	refused(core, files.disc, "BIOS", "files that are no BIOS");
+	front.system = system;
+	refused(core, (files.work / "none.cue").u8string(), "disc", "a disc that isn't there");
+	testdiscs::writeText(files.work / "bad.cue", "FILE \"absent.bin\" BINARY\n  TRACK 01 MODE1/2352\n    INDEX 01 00:00:00\n");
+	refused(core, (files.work / "bad.cue").u8string(), "disc", "a cue whose bin is missing");
+	testdiscs::writeText(files.work / "text.cue", "not a cue");
+	refused(core, (files.work / "text.cue").u8string(), "disc", "a cue with no tracks");
+	testdiscs::writeText(files.work / "bad.chd", "MComprHD and nothing");
+	refused(core, (files.work / "bad.chd").u8string(), "disc", "a cut CHD");
+	testdiscs::write(files.work / "empty.iso", {});
+	refused(core, (files.work / "empty.iso").u8string(), "disc", "an empty image");
+	refused(core, std::string(100000, 'a'), "disc", "a path longer than any file's");
+	expect(!core.retro_load_game(nullptr), "no game is refused");
+	core.retro_run();   // nothing loaded: nothing happens
+	expect(core.load(files.disc), "a good disc loads after the refusals");
+	const uint32_t first = core.run(0);
+	expect(first != 0, "and runs");
+	core.retro_unload_game();
+	core.retro_deinit();
+}
+
+// The picture follows the pads: the comparison with the headless means something.
+static void follows(Core& core, const Files& files)
+{
+	core.start();
+	if(!core.load(files.disc)) return;
+	const std::vector<uint32_t> with = core.runTo(0, 60);
+	core.retro_unload_game();
+	core.load(files.disc);
+	std::vector<uint32_t> without;
+	for(int n = 0; n < 60; n++) without.push_back(core.run(100000));   // nothing held
+	expect(with != without, "the picture follows the pad");
+	core.retro_unload_game();
+	core.retro_deinit();
+}
+
+int main(int argc, char** argv)
+{
+	if(argc != 3 && argc != 5)
+	{
+		std::cerr << "usage: " << argv[0] << " <core> <work folder> [<bios> <disc>]" << std::endl;
+		return 2;
+	}
+	const bool own = argc == 3;
+	Files files;
+	files.work = fs::u8path(argv[2]);
+	fs::remove_all(files.work);
+	const fs::path system = files.work / "system";
+	front.system = system.u8string();
+	front.save = (files.work / "save").u8string();
+	fs::create_directories(files.work / "save");
+	if(own)
+	{
+		files.bios = (system / "bios.bin").u8string();
+		files.disc = (files.work / "disc.iso").u8string();
+		testdiscs::write(fs::u8path(files.bios), bootRom(0x8000));
+		testdiscs::write(fs::u8path(files.disc), testdiscs::image(testdiscs::header("T-0001G", "FIRST"), testdiscs::SECTOR_USER, true));
+	}
+	else
+	{
+		fs::create_directories(system);
+		fs::copy_file(fs::u8path(argv[3]), system / fs::u8path(argv[3]).filename());
+		files.disc = argv[4];
+	}
+
+	Core core;
+	if(!core.open(argv[1])) { std::cerr << "FAIL the core doesn't load, or lacks a function: " << argv[1] << std::endl; return 1; }
+	expect(core.retro_api_version() == RETRO_API_VERSION, "libretro's API version");
+	retro_system_info info = {};
+	core.retro_get_system_info(&info);
+	expect(info.need_fullpath && std::string(info.valid_extensions).find("chd") != std::string::npos, "a path, with chd among the extensions");
+
+	frames(core, files);
+	if(own)
+	{
+		refusals(core, files);
+		follows(core, files);
+	}
+	core.close();
+	if(failures) return 1;
+	std::cout << "libretro host: ok" << std::endl;
+	return 0;
+}
