@@ -3389,6 +3389,7 @@ void SystemBus::_cdInitSeek(uint32_t dest, uint32_t end, uint8_t repeat, uint16_
 	cd.pendLateRest = 0;   // a new play or seek drops the late PEND of the one before (#285)
 	cd.endShown = false;
 	cd.audioPend = false;
+	if(irqEnd != CD_HIRQ_EFLS) cd.readLeft = 0;
 	// "Without moving the pickup" while already playing: only the
 	// range changes, there is no new seek. Unless a SCAN is in progress: then the
 	// pickup is jumping around, so there is no "do not move" that holds and it seeks
@@ -3446,6 +3447,7 @@ void SystemBus::_cdInitScan(int8_t mode)
 	cd.repetitionsDone = 0;
 	cd.playEndIrq = CD_HIRQ_PENDING;
 	cd.pendLateRest = 0;
+	cd.readLeft = 0;
 	cd.endShown = false;
 	cd.audioPend = false;
 	// Not playing, it first seeks to where it is (from a stop, to 150): status 4, then 5 (native.md play#30).
@@ -3750,6 +3752,13 @@ void SystemBus::_cdDriveStep()
 	// Was the end of the requested range reached?
 	if(this->_cdEndReached())
 	{
+		// A Read File ends when its count of sectors has reached the partition. With fewer through the filter at the
+		// range's end, the drive reads on and there is no EFLS (spec/cdblock/files.md 0x74, native.md files#10).
+		if(cd.playEndIrq == CD_HIRQ_EFLS && cd.readLeft > 0)
+		{
+			if(cd.pos.tno != 0xAA) { cd.playEnd = 0; return; }
+			cd.playEndIrq = 0;
+		}
 		if(cd.repetitionsDone >= cd.playRepeat)
 		{
 			// A play's end shows status 0 for a report before the pause (spec/cdblock/play.md 0x10, native.md play#17).
@@ -3883,6 +3892,7 @@ void SystemBus::_cdDriveStep()
 			std::array<uint8_t, 2352> sectorData = this->cdReader->readSectorRaw2352(cd.currentSector - 150);
 			std::copy(sectorData.begin(), sectorData.end(), cd.data.begin() + b * CD_SECTOR_SIZE);
 			cd.lastDest = this->_cdFilterBuffer(cd.driveConn, b);
+			if(cd.readLeft > 0 && cd.lastDest == cd.readPart) cd.readLeft--;
 		}
 		else cd.driveConn = 0xFF;   // dropped, and the drive's output disconnected: 30 again (native.md buffer#2)
 		this->_cdIrq(CD_HIRQ_CSCT);
@@ -4057,7 +4067,8 @@ uint16_t SystemBus::_cdDtReadWord()
 	if(dt.remaining == 0)
 	{
 		dt.currentIdx++;
-		if(dt.currentIdx < static_cast<int32_t>(dt.list.size())) this->_cdDtConfigureBuf(dt.list[dt.currentIdx]);
+		if(dt.cutAt >= 0 && dt.currentIdx > dt.cutAt) { dt.active = false; dt.cutAt = -1; }   // 62 cut the get
+		else if(dt.currentIdx < static_cast<int32_t>(dt.list.size())) this->_cdDtConfigureBuf(dt.list[dt.currentIdx]);
 	}
 	return val;
 }
@@ -4087,7 +4098,7 @@ void SystemBus::_cdWriteDtr(uint32_t value, int size)
 void SystemBus::_cdDtInit(const std::vector<int32_t>& list, int32_t words, bool freeAtEnd, uint32_t offWord)
 {
 	auto& dt = this->cd->dt;
-	dt.active = true; dt.writing = false;
+	dt.active = true; dt.writing = false; dt.cutAt = -1;
 	dt.list = list; dt.currentIdx = 0;
 	dt.offWord = offWord; dt.total = 0;
 	dt.freeAtEnd = freeAtEnd;
@@ -4103,7 +4114,7 @@ void SystemBus::_cdDtInit(const std::vector<int32_t>& list, int32_t words, bool 
 void SystemBus::_cdDtInitWrite(const std::vector<int32_t>& list, int32_t fnum)
 {
 	auto& dt = this->cd->dt;
-	dt.active = true; dt.writing = true;
+	dt.active = true; dt.writing = true; dt.cutAt = -1;
 	dt.list = list; dt.currentIdx = 0;
 	dt.total = 0; dt.freeAtEnd = false;
 	dt.fnum = fnum & 0xFF;
@@ -4825,6 +4836,15 @@ case 0x55:   // Exec FAD Search: searches for a sector by FAD within a partition
 
 				if(cmd == 0x62)   // delete only
 				{
+					// Deleting after the next sector an open get will send ends that get after that sector: 06 then
+					// answers FFFFFFH (spec/cdblock/buffer.md 0x62, native.md buffer#18).
+					auto& get = this->cd->dt;
+					const auto& part = this->cd->part[pnum];
+					if(get.active && !get.writing && get.currentIdx < static_cast<int32_t>(get.list.size()))
+					{
+						const auto next = std::find(part.begin(), part.end(), get.list[get.currentIdx]);
+						if(next != part.end() && offs > next - part.begin()) get.cutAt = get.currentIdx;
+					}
 					std::vector<int32_t> list(this->cd->part[pnum].begin() + static_cast<int32_t>(offs), this->cd->part[pnum].begin() + static_cast<int32_t>(offs) + static_cast<int32_t>(numsec));
 					this->cd->part[pnum].erase(this->cd->part[pnum].begin() + static_cast<int32_t>(offs), this->cd->part[pnum].begin() + static_cast<int32_t>(offs) + static_cast<int32_t>(numsec));
 					for(int32_t b : list) this->_cdBufFree(b);
@@ -4997,6 +5017,9 @@ case 0x55:   // Exec FAD Search: searches for a sector by FAD within a partition
 				if(this->cd->fls.active)                            { this->_cdRespStatus(false, CD_ST_WAIT); break; }
 				if(pnum >= CD_PARTITIONS || !this->cd->fileInfoValid) { this->_cdRespStatus(true, 0); break; }
 				this->_cdRespStatus(false, 0);
+				// ID 0, 1 or the window's first: nothing is read and the table stays, only EFLS (spec/cdblock/files.md
+				// 0x71, native.md files#6).
+				if(fileId < 2 || fileId == this->cd->fileInfoOffs) { this->_cdIrq(CD_HIRQ_EFLS); break; }
 				this->cd->fls.fioffs  = since;
 				this->cd->fls.fiaoffs = 0;        // 0 = the "." of the current directory (where we are)
 				this->cd->fls.pnum    = pnum;
@@ -5073,6 +5096,8 @@ case 0x55:   // Exec FAD Search: searches for a sector by FAD within a partition
 					CD_FMODE_FADR | CD_FMODE_FILE, this->cd->fileInfo[tOff + 10]);
 				this->_cdInitSeek(0x800000 | fadStart,
 					0x800000 | ((fadStart + secCount) & 0x7FFFFF), 0, CD_HIRQ_EFLS, false);
+				this->cd->readLeft = static_cast<int32_t>(secCount);
+				this->cd->readPart = pnum;
 				break;
 			}
 

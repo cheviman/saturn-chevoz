@@ -478,6 +478,7 @@ public:
         int32_t fnum;
         uint32_t offWord;
         uint32_t remaining;
+        int32_t cutAt = -1;   // the list's entry a 62 ahead of it left as the last one; -1 none (#208)
     };
 
     struct CdFls {
@@ -539,6 +540,8 @@ public:
         // The pause's standby (#208): 04's CR2 in seconds, and the sectors (cdTick's unit) the pause has lasted.
         bool endShown = false;    // the report of status 0 at a play's end has had its drive step (#208)
         bool audioPend = false;   // an audio play's PEND, at the first report after its end (#208)
+        int32_t readLeft = 0;     // the sectors a Read File still waits for in its partition (#208)
+        uint8_t readPart = 0xFF;
         uint16_t standbySeconds = 180;
         double pausedFor = 0;
         uint32_t playCmdStart;

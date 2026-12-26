@@ -30,12 +30,10 @@ seek-then-toc-loses-the-seek play#27
 setting-right-after-a-setting-waits buffer#15
 copy-runs-after-the-answer buffer#12 buffer#13
 move-cut-short-loses-the-rest buffer#14
-delete-ahead-of-a-get-ends-it buffer#18
 connect-drive interface#5 buffer#16
 get-sector-data interface#5 buffer#16
 get-connection interface#5
 fs-read-directory-0-reads-nothing files#6
-fs-read-that-the-filter-starves-never-ends files#10
 fs-second-command-replaces-the-first files#13
 fs-root-and-scope files#15 files#16
 fs-root-known-is-read-directly files#16
