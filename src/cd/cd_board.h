@@ -5,9 +5,9 @@
  *                  the board's place in the native: the host side of its interface chip as the A-bus reaches it,
  *                  its clock on the native's, its drive fed by the disc image (CdReader), its CD-DA out, and its
  *                  part of the save state.
- *    Version:      0.1.1
+ *    Version:      0.1.2
  *    Created:      06-12-2026
- *    Modified:     21-12-2026 (0.1.1: #308, a data port access waits for the FIFO as AWAIT holds the A-bus)
+ *    Modified:     26-12-2026 (0.1.2: #313, the SCU's DMA and the DMAC at the CD block board), 21-12-2026 (0.1.1: #308, a data port access waits for the FIFO as AWAIT holds the A-bus)
  *    Author:       Sebastian Toyos
  */
 
@@ -66,8 +66,10 @@ public:
 	// A host access at `offset` cycles of `hz` into the segment running (#313): the board runs to that cycle first,
 	// and a data port access of `words` words the FIFO can't serve (`write`: full, else empty) runs it on to the
 	// units that serve it. The cycle of the segment at which it is served when the access waited for it, so the
-	// host is held until then; -1 when it did not wait.
-	int64_t access(uint64_t offset, uint64_t hz, bool dataPort, bool write, size_t words);
+	// host is held until then; -1 when it did not wait. A host that waits no further than `limit` cycles into the
+	// segment (the SCU's DMA, which is brought that far) gets PENDING when the unit that serves it ends past it.
+	static constexpr int64_t PENDING = -2;
+	int64_t access(uint64_t offset, uint64_t hz, bool dataPort, bool write, size_t words, uint64_t limit = UINT64_MAX);
 	// True when the SH-1 wrote HIRQ since the last call: system_bus.cpp raises the interrupt then, as _cdIrq does.
 	bool takeFlagWrites();
 	const std::string& failure() const { return this->failed; }
@@ -118,9 +120,10 @@ private:
 	// `cycles` of a clock of `hz` run now.
 	bool run(uint64_t cycles, uint64_t hz);
 	// A data port access held as AWAIT holds the A-bus: the board runs while DREQ1's units are on their way and the
-	// FIFO can't serve the access of `words` words, empty for a read (write false), full for a write. True when the
-	// board ran for it.
-	bool awaitFifo(bool write, size_t words);
+	// FIFO can't serve the access of `words` words, empty for a read (write false), full for a write, and no further
+	// than the board's cycle `until`. 1 when the board ran for it, 0 when it did not, -1 when the next unit ends past
+	// `until`.
+	int awaitFifo(bool write, size_t words, uint64_t until = UINT64_MAX);
 	static int sectorProvider(void* user, uint32_t frameAddress, uint8_t* raw);
 	static int audioSink(void* user, uint32_t frameAddress, const uint8_t* raw, int speed);
 };

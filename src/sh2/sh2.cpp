@@ -2,9 +2,9 @@
  *    Name:         sh2.cpp
  *    Description:  The SH-2, ported line for line from htmlsaturn's sh2.js (comments kept). Its instructions'
  *                  code is in sh2-ops.h, one handler each, which execute() dispatches to (cheviman/saturn-recomp#4).
- *    Version:      0.2.23
+ *    Version:      0.2.24
  *    Created:      16-11-2026
- *    Modified:     22-12-2026 (0.2.23: #189, the comment on what a fetch and a line fill are charged);
+ *    Modified:     26-12-2026 (0.2.24: #313, the SCU's DMA and the DMAC at the CD block board), 22-12-2026 (0.2.23: #189, the comment on what a fetch and a line fill are charged);
  *                  21-12-2026 (0.2.22: #323, a module write's late error; 0.2.21: #229 and #292, counters); 16-12-2026
  *                  (0.2.19: #164, accessHook; 0.2.20: #280, interruptWaiting)
  *    Author:       Sebastian Toyos
@@ -2906,6 +2906,17 @@ uint32_t Sh2::_dmacValue(uint32_t off) const
 			uint32_t dar = this->dmac.dar[channel];
 			const uint32_t cnt = this->dmac.tcr[channel];
 			uint32_t left = 0;
+			// The CD block's board (#313): each of the transfer's accesses of it runs it to that access's cycle, and a
+			// data port access the FIFO can't serve holds the DMAC, and this CPU with it, until DREQ1's unit (Bus::slotWait).
+			//? The DMAC's own cycles are not modelled (above): the accesses fall at the instruction that started it, one
+			//? after another's wait. Whether the CPU goes on from its cache meanwhile (cycle steal) isn't either.
+			const auto boardWait = [this](uint32_t addr, uint32_t size, bool write)
+			{
+				const BusWaits* w = this->bus.waits;
+				if(!w || !w[(addr & 0x07FFFFFF) >> 16].board) return;
+				const int64_t now = this->cycles * 100 + this->busWait;
+				this->busWait += this->bus.slotWait(addr, static_cast<uint32_t>(size), write, now + this->busClock * 100);
+			};
 			for(uint32_t i = 0; i < cnt; i++)
 			{
 				// Table 4.6 holds for the DMAC as bus master too (16-byte transfers are longword accesses,
@@ -2913,6 +2924,8 @@ uint32_t Sh2::_dmacValue(uint32_t off) const
 				// count it; then AE is set and the DMAC stops (9.2.7, p. 243; p. 283) and the CPU takes the
 				// DMA address error, vector 10, at its next instruction boundary (#16).
 				const bool errs = accessErrs(sar, static_cast<uint32_t>(width)) || accessErrs(dar, static_cast<uint32_t>(width));
+				boardWait(sar, static_cast<uint32_t>(width), false);
+				boardWait(dar, static_cast<uint32_t>(width), true);
 				if(this->ubc.dma)
 				{
 					// The DMAC's read and write are peripheral cycles for the UBC (6.2.3, p. 112; #67), each a
