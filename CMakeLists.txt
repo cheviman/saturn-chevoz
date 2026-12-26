@@ -1074,6 +1074,11 @@ if(CHEVOZ_WINDOW)
 	src/app/pictures.cpp src/app/ui_gallery.cpp src/app/gpu_watch.cpp $<TARGET_OBJECTS:chevoz_stb_image> ${FONTS_CPP} ${FONT_FILES})
 	target_include_directories(chevoz PRIVATE ${FULLSET_COPIES}/tools/third_party/stb)
 	target_link_libraries(chevoz PRIVATE chevoz_machine chevoz_imgui)
+	# A game's own cartridge (#91), by the window's program without a window: --frames with --data.
+	if(Python3_Interpreter_FOUND)
+		add_test(NAME app_game_cart COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/app/game_cart.py
+			$<TARGET_FILE:chevoz> ${CMAKE_CURRENT_BINARY_DIR}/game-cart-test)
+	endif()
 	if(CHEVOZ_DEV_LAYER)
 		target_sources(chevoz PRIVATE src/app/ui_dev.cpp src/app/ui_video.cpp)
 		target_compile_definitions(chevoz PRIVATE CHEVOZ_DEV_LAYER=1)

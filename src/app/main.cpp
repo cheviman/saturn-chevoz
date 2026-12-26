@@ -81,8 +81,6 @@
 // Settings, Video, "Window size": multiples of the console's usual picture, 320x240 points.
 #define WINDOW_BASE_WIDTH  320
 #define WINDOW_BASE_HEIGHT 240
-// How far a stick or trigger must move to be taken as a binding: half its throw.
-#define PAD_AXIS_THRESHOLD 16384
 // The Saturn's two control ports.
 #define PAD_PORTS          2
 // The exit code of a window that could not go on: no GPU device at the start, or the device lost (#293).
@@ -997,32 +995,8 @@ namespace app
 								app.padStates[port] = PadPortState{};
 								if(app.controllersPort == port) app.padCapture = -1;
 							}
-					// The Controllers section waits for a press (#91): the next button, or an axis pushed past its threshold,
-					// of the port's pad is the Saturn button's new binding; Back cancels.
-					SDL_Gamepad* capturing = app.padCapture >= 0 ? app.pads[app.controllersPort] : nullptr;
-					if(capturing && (event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || event.type == SDL_EVENT_GAMEPAD_AXIS_MOTION)
-						&& event.gdevice.which == SDL_GetGamepadID(capturing))
-					{
-						PadBinding bound;
-						if(event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && event.gbutton.button != SDL_GAMEPAD_BUTTON_GUIDE)
-							bound.button = event.gbutton.button;
-						else if(event.type == SDL_EVENT_GAMEPAD_AXIS_MOTION && (event.gaxis.value > PAD_AXIS_THRESHOLD || event.gaxis.value < -PAD_AXIS_THRESHOLD))
-						{
-							bound.axis = event.gaxis.axis;
-							bound.sign = event.gaxis.value > 0 ? 1 : -1;
-						}
-						// The wheel takes only an axis: a button other than Back leaves it waiting (#260).
-						if(app.padCapture == PB_WHEEL && bound.button >= 0 && bound.button != SDL_GAMEPAD_BUTTON_BACK) bound.button = -1;
-						if(bound.button == SDL_GAMEPAD_BUTTON_BACK) app.padCapture = -1;
-						else if(bound.button >= 0 || bound.axis >= 0)
-						{
-							savePadBinding(app.settings, padGuid(capturing), app.padCapture, bound);
-							app.padMaps[app.controllersPort] = loadPadMap(app.settings, padGuid(capturing));
-							app.requests.saveSettings = true;
-							app.padCapture = -1;
-						}
-						continue;   // the press was the binding's, not the interface's
-					}
+					// The Controllers section waits for a press (#91, ui_settings.h).
+					if(captureBinding(app, event)) continue;
 					// A press on the pad after the pointer moved: the pointer hides ImGui's nav cursor, and ImGui drops
 					// the pad's A while it is hidden, so changing from the mouse to the pad lost the first press.
 					if(event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) ImGui::SetNavCursorVisible(true);

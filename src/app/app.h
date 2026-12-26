@@ -116,6 +116,11 @@ namespace app
 		bool settingsRowsFocus = false;   // the pad's focus goes to the section's first row (Right or A on its name)
 		bool settingsInRows = false;      // the focus was on a row in the last frame
 		bool settingsForGame = false;     // the page writes the running game's own values, not the global ones
+		// The page's own folder list (#91), for a gamepad, which can't drive the system's file window: what it chooses
+		// (BROWSE_NONE when closed) and the folder shown, "" for the list of drives.
+		enum Browse { BROWSE_NONE = 0, BROWSE_BIOS = 1, BROWSE_LIBRARY = 2 };
+		int browse = BROWSE_NONE;
+		std::string browseFolder;
 		int settingsSection = 0;          // a SettingsSection
 		std::string biosName;           // what checkBios called the BIOS file, for the BIOS section
 		char biosArea = 0;              // the console's area the BIOS gives ('J', 'U', 'E'; bios_check.h), for the region notice (#130)
