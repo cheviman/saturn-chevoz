@@ -135,6 +135,10 @@ from `spec/cdblock` alone. A copy carries only what the native builds and tests.
   the sector", a loop in the DRAM that loses alike in each of eight windows of a double speed sector, which fails
   with the sector's units at one instant. Not offered upstream yet.
 
+- Two reads for a debugger (chevoz #320): `cdblock_host_peek_response` gives the four response words without marking
+  CR4 read, and `cdblock_drive_disc_position` the drive's frame address: `src/board/interface.h`, `src/drive/disc.h`,
+  `src/api.cpp`, `include/cdblock.h`. Neither changes the board. Not offered upstream.
+
 ## Upstream's open issues
 
 What upstream's tracker says the board does not do yet, each with our issue, so that work on the board (#179) and

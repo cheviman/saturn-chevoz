@@ -578,8 +578,29 @@ namespace debug
 			o.push_back(static_cast<uint8_t>(s.fns >> 8));
 			for(uint32_t v : { s.start, s.loopStart, s.loopEnd, s.position }) put32(o, v);
 		}
-		// v15 CD block status (#320), v16 savestate blocks, v17 save slots: none (se_live.h).
-		for(int i = 0; i < 3; i++) put32(o, 0);
+		// v15: the CD block's drive (#320): current FAD, the play range's start and end FADs, and SeTypes.h's status
+		// (0 idle, 1 seek, 2 read, 3 play, 4 pause, 5 scan). A range given by track and index has no FAD here: 0.
+		const CdDrive drive = cdDrive();
+		put32(o, drive.present ? selive::CD_BYTES : 0);
+		if(drive.present)
+		{
+			const auto fad = [](uint32_t v) { return (v & 0x800000) ? v & 0x7FFFFF : 0u; };
+			uint32_t status = selive::CD_IDLE;
+			switch(drive.status)
+			{
+				case 0: case 4: case 8: status = selive::CD_SEEK; break;    // BUSY, SEEK, RETRY
+				case 1: status = selive::CD_PAUSE; break;
+				case 3: status = drive.audio ? selive::CD_PLAY : selive::CD_READ; break;
+				case 5: status = selive::CD_SCAN; break;
+				default: break;
+			}
+			put32(o, drive.fad == 0xFFFFFF ? 0 : drive.fad);
+			put32(o, fad(drive.playStart));
+			put32(o, fad(drive.playEnd));
+			put32(o, status);     // the status byte and three reserved
+		}
+		// v16 savestate blocks, v17 save slots: none (se_live.h).
+		for(int i = 0; i < 2; i++) put32(o, 0);
 	}
 
 	int serveSeLive(Session& session, const SeLiveOptions& options, std::ostream& log)

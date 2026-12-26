@@ -68,6 +68,11 @@ class Interface
     // The host side.
     void host_command(const uint16_t cr[4]);
     void host_response(uint16_t cr[4]);
+    // One response word as the SH-1 left it, for a debugger: marks nothing read (chevoz #320).
+    uint16_t peek_response(unsigned index) const
+    {
+        return response[index & 3];
+    }
     // One response word, 0 for CR1 to 3 for CR4. Reading CR4 marks the response read.
     uint16_t host_response_word(unsigned index);
     uint16_t host_flags() const

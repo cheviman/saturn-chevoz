@@ -1066,6 +1066,32 @@ namespace
 		return toolOk(saturn::writeJson(saturn::jsonObject({ { "slots", saturn::jsonArray(std::move(out)) } })));
 	}
 
+	// The CD block's drive (#320), as debug::cdDrive reads it.
+	Json toolCdDrive()
+	{
+		static const char* const STATUS[] = { "busy", "pause", "standby", "play", "seek", "scan", "open", "nodisc", "retry",
+			"error", "fatal" };
+		const debug::CdDrive d = debug::cdDrive();
+		const bool known = d.status >= 0 && d.status < static_cast<int>(std::size(STATUS));
+		// A range's end as the Play command gives it: a FAD (bit 23) or a track and index.
+		const auto place = [](uint32_t v)
+		{
+			if (v == 0x800000) return saturn::jsonObject({});
+			if (v & 0x800000) return saturn::jsonObject({ { "fad", saturn::jsonNumber(v & 0x7FFFFF) } });
+			return saturn::jsonObject({ { "track", saturn::jsonNumber(v >> 8 & 0xFF) }, { "index", saturn::jsonNumber(v & 0xFF) } });
+		};
+		return toolOk(saturn::writeJson(saturn::jsonObject({
+			{ "present", saturn::jsonBool(d.present) },
+			{ "model", saturn::jsonString(d.board ? "board" : "high-level") },
+			{ "status", saturn::jsonString(known ? STATUS[d.status] : "unknown") },
+			{ "status_code", saturn::jsonNumber(d.status) },
+			{ "fad", saturn::jsonNumber(d.fad) },
+			{ "audio", saturn::jsonBool(d.audio) },
+			{ "play_start", place(d.playStart) },
+			{ "play_end", place(d.playEnd) }
+		})));
+	}
+
 	Json toolPropose(const Json& args, const debug::Session& session, const McpOptions& options)
 	{
 		debug::Proposal proposal;
@@ -1842,6 +1868,7 @@ namespace
 		addTool("load_state", "Load a save state saved with this build, disc and BIOS. A frame held by a stop is run to its end first.", fileSchema);
 		addTool("screenshot", "The frame as the console would output it now, as a PNG image. file: also write the PNG to this path, which must end in .png and not exist yet.", shotSchema);
 		addTool("sound_slots", "The SCSP's 32 slots as the chip runs them (ST-077-R2): key_on (KYONB), sounding (false once the envelope is off), phase (attack, decay1, decay2, release), level (the envelope's attenuation, 0 loudest to 1023), position (the sample it plays, from SA; 0 once its release ended), and the registers: format, loop, octave, fns, start (byte address in sound RAM), loop_start, loop_end (samples), tl, disdl, dipan, efsdl, efpan, ar, d1r, d2r, rr, dl. Reading changes nothing.", emptySchema);
+		addTool("cd_drive", "The CD block's drive: present, model (high-level or board), status (busy, pause, standby, play, seek, scan, open, nodisc, retry, error, fatal; unknown after a rejected command), fad the pickup is at (16777215 with none), audio (that FAD is in an audio track), and the last Play command's range as play_start and play_end: {fad} (the end one past the last) or {track, index}, {} before any. Reading changes nothing: CR4 is not marked read.", emptySchema);
 		addTool("vdp1_list", "VDP1's command list as the next draw walks it from VRAM 0, each table decoded (ST-013-R3 6): its 16 words, skip, jump (next, assign, call, return), command, the CMDPMOD fields, CMDCOLR, the character's address and size, the vertices as the command reads them, the Gouraud table, its VDP1 cycles and when it starts, and the frame buffer dots it writes and their box. ended: end (the draw end table, at end), invalid or limit (4000 tables, a loop). The list is drawn again into a copy: the machine is left as it was.", emptySchema);
 		addTool("vdp1_dots", "The dots one table of vdp1_list writes (index: its place in the list), as runs [y, x0, x1] of the drawn bank, and the frame as screenshot composes it with them in magenta and the rest dimmed, as a PNG. dots counts each dot once; written counts the writes, a dot again where the table's lines cross. The machine is left as it was.", vdp1DotsSchema);
 		addTool("vdp2_screens", "VDP2's screens as its registers set them now (ST-058-R2), the renderer's own decode: per screen, drawn (false when BGON enables it but the cycle pattern or the VRAM leaves it out), bitmap or cells, cell size, colours, pattern name words, plane size, the plane addresses and bytes, scroll, zoom, priority, colour calculation and ratio, colour RAM offset, transparency, line and vertical cell scroll, line colour, shadow, mosaic and colour offset; the back screen's colour. The machine is left as it was.", emptySchema);
@@ -1984,6 +2011,8 @@ namespace
 					return rpcResult(id, toolRunBackToWrite(session, toolArgs));
 				if (pName->s == "sound_slots")
 					return rpcResult(id, toolSoundSlots());
+				if (pName->s == "cd_drive")
+					return rpcResult(id, toolCdDrive());
 				if (pName->s == "vdp1_list")
 					return rpcResult(id, toolVdp1List());
 				if (pName->s == "vdp1_dots")

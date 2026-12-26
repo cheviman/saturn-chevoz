@@ -123,6 +123,23 @@ namespace debug
 	// Read from the engine's own state and the registers' store: changes nothing. Throws DebugError with no machine.
 	std::array<SoundSlot, SOUND_SLOTS> soundSlots();
 
+	// The CD block's drive (#320), of whichever model runs: the high-level one or the board (#179).
+	struct CdDrive
+	{
+		bool present = false;       // false: no disc in a block that runs (none mounted, held by CDOFF, not up yet)
+		bool board = false;         // the board's, else the high-level block's
+		int status = -1;            // the status code a report carries (CR1's bits 11-8: 0 BUSY, 1 PAUSE, 2 STANDBY, 3 PLAY,
+		                            // 4 SEEK, 5 SCAN, ...), -1 when the response registers hold a rejection
+		uint32_t fad = 0xFFFFFF;    // the FAD the pickup is at, FFFFFFH when it has none
+		bool audio = false;         // that FAD is in an audio track
+		// The last Play command's range as its words give it: a FAD with bit 23 set (the end the FAD past the last),
+		// a track and index without it, 800000H before any.
+		uint32_t playStart = 0x800000, playEnd = 0x800000;
+	};
+	// Changes nothing: the board's response registers and drive are read without marking them. Throws DebugError with
+	// no machine.
+	CdDrive cdDrive();
+
 	// The ring of PCs each SH-2 keeps in a Session (Sh2::histPc, 16 of them), oldest first: how it got where it is.
 	// Zeros until that many instructions ran.
 	constexpr size_t PC_HISTORY = 16;

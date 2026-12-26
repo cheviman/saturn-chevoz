@@ -13,6 +13,8 @@
  */
 #include "debug/debugger.h"
 #include "debug/program.h"
+#include "cd/cd.h"
+#include "cd/cd_board.h"
 
 #include "headless/audio_out.h"
 #include "m68k_core/m68k_core.h"
@@ -80,6 +82,9 @@ namespace debug
 		// The VDP1's COPR, two bytes of its registers: reading it walks the drawing in progress (ST-013-R3, 4.8).
 		constexpr uint32_t COPR_END = VDP1_COPR + 2;
 
+		// The CD block's status byte: the code in its low nibble, FFH a rejected command; FAD 150 is the disc's 00:02:00.
+		constexpr int CD_STATUS_MASK = 0x0F, CD_REJECTED = 0xFF;
+		constexpr uint32_t CD_FIRST_FAD = 150;
 		constexpr uint32_t SLOT_REG_BYTES = 0x20;      // a slot's registers (ST-077-R2 p. 25, Figure 4.2)
 
 		uint64_t writeCount = 0;
@@ -419,6 +424,45 @@ namespace debug
 			slot.releaseRate = loop & 0x1F;
 			slot.decayLevel = loop >> 5 & 0x1F;
 		}
+		return out;
+	}
+
+	CdDrive cdDrive()
+	{
+		requireMachine();
+		CdDrive out;
+		out.board = static_cast<bool>(bus.cdBoard);
+		if(!bus.cdReader || bus.smpcCdHeld) return out;
+		if(bus.cdBoard)
+		{
+			uint16_t cr[4];
+			if(!bus.cdBoard->peekResponse(cr)) return out;
+			out.present = true;
+			if((cr[0] >> 8) != CD_REJECTED) out.status = cr[0] >> 8 & CD_STATUS_MASK;
+			uint32_t fad = 0;
+			if(bus.cdBoard->driveFrame(fad)) out.fad = fad;
+			out.playStart = bus.cdBoard->playStart();
+			out.playEnd = bus.cdBoard->playEnd();
+		}
+		else
+		{
+			if(!bus.cd) return out;
+			out.present = true;
+			out.status = bus.cd->pos.status & CD_STATUS_MASK;
+			out.fad = bus.cd->pos.fad;
+			if(bus.cd->playCmdStart || bus.cd->playCmdEnd)
+			{
+				out.playStart = bus.cd->playCmdStart;
+				out.playEnd = bus.cd->playCmdEnd;
+			}
+		}
+		// FAD 150 is the image's first sector.
+		if(out.fad != 0xFFFFFF && out.fad >= CD_FIRST_FAD)
+			for(const auto& t : bus.cdReader->tracks)
+			{
+				const uint32_t lba = out.fad - CD_FIRST_FAD;
+				if(lba >= t.lbaStart && lba - t.lbaStart < t.sectorsCount) out.audio = t.type == "audio";
+			}
 		return out;
 	}
 

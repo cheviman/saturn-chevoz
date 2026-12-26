@@ -608,6 +608,10 @@ if(Python3_Interpreter_FOUND)
 	# leaves the plain run's state.
 	add_test(NAME debug_sound_slots COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/debug/sound_slots.py
 		$<TARGET_FILE:chevoz_headless> ${CMAKE_CURRENT_BINARY_DIR}/debug-sound-slots-test)
+	# #320: the CD block drive as the debugging core reads it, through the MCP, against the block's periodic reports in
+	# CR1-CR4, on a boot ROM that plays a range. Reading at every frame leaves the plain run's state.
+	add_test(NAME debug_cd_drive COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/debug/cd_drive.py
+		$<TARGET_FILE:chevoz_headless> ${CMAKE_CURRENT_BINARY_DIR}/debug-cd-drive-test)
 	add_test(NAME cd_disc_folder COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/cd/disc_folder.py
 		$<TARGET_FILE:satdisc> $<TARGET_FILE:test_cd_disc_folder>)
 	# A path that is neither a disc nor a folder (#233): chevoz_headless exits with the reason instead of mounting the

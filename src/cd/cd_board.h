@@ -52,6 +52,16 @@ public:
 	void writeRegister(uint32_t reg, uint16_t value, bool strobe);
 	// What a byte write merges with: the register as the host last wrote it (HIRQ: the flags).
 	uint16_t heldRegister(uint32_t reg) const;
+	// --- For the debugging core (#320): reads that change nothing. ---
+	// CR1-CR4 as the SH-1 left them, CR4 not marked read; false when the library refuses.
+	bool peekResponse(uint16_t (&cr)[4]) const;
+	// The frame address the drive's pickup is at; false without the disc drive.
+	bool driveFrame(uint32_t& fad) const;
+	// The last Play Disc command's range, as its words give it: a FAD with bit 23 set (the end then the FAD past the
+	// last), or a track and index without it; 800000H before any.
+	uint32_t playStart() const { return this->lastPlayStart; }
+	uint32_t playEnd() const { return this->lastPlayEnd; }
+
 	// The host's interrupt flags and their mask: the CD block's interrupt is SCU external 0 while (flags & mask).
 	uint16_t hirq() const;
 	uint16_t hirqMask() const { return this->mask; }
@@ -91,6 +101,9 @@ private:
 	// CR1-CR3 as the host writes them, sent with CR4's write: the library takes the four words at once
 	// (cdblock_host_command).
 	std::array<uint16_t, 4> command = {};
+	// The range of the last Play Disc command sent (#320): the firmware keeps its own, which no register gives.
+	uint32_t lastPlayStart = 0x800000, lastPlayEnd = 0x800000;
+	void notePlay();
 	// The other host registers, by register number (_cdRegister's offset / 4).
 	std::array<uint16_t, 16> other = {};
 	// The board's clock: the cycle a run reaches next (an instruction can end past it), and the remainder of the

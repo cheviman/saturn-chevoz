@@ -10,9 +10,9 @@
  *                  step; and the control that the comparison sees a change: a poke makes the state hash part from the
  *                  run without it from that frame on. Last, INP's pad lands in the SMPC's port as the MCP face's
  *                  input does, whose bytes mcp.py checks against the cable's bit order.
- *    Version:      0.2.0
+ *    Version:      0.3.0
  *    Created:      21-12-2026
- *    Modified:     26-12-2026 (0.2.0: #319, the SCSP block), 21-12-2026 (0.1.1: INP's pad against the MCP face's input)
+ *    Modified:     26-12-2026 (0.3.0: #320, the CD block; 0.2.0: #319, the SCSP block), 21-12-2026 (0.1.1: INP's pad against the MCP face's input)
  *    Author:       Sebastian Toyos
 """
 
@@ -323,6 +323,11 @@ def run(options):
 	apart = [name for name, data in compared if mcp.without_computed(name, mine[name]) != mcp.without_computed(name, data)]
 	check(len(compared) == 7 and not apart, "every section at frame %d is --dump's and --trace's, in the hardware's order (%s)" %
 		(at, ", ".join(name for name, _ in compared)), ", ".join(apart))
+	# v15 (#320): the drive's record, FADs then SeTypes.h's status; this ROM plays nothing, so no range, and the drive
+	# is still starting (seek) or paused.
+	cd = struct.unpack("<3IB3x", r["cd"]) if len(r["cd"]) == CD_BLOCK_BYTES else None
+	check(cd is not None and cd[0] >= 150 and cd[1:3] == (0, 0) and cd[3] in (1, 4),
+		"the CD block's record: no play range, seek or pause (#320)", str(cd))
 	regs_ok = mcp.CODE_AT <= r["master"][22] < 2 * mcp.CODE_AT and r["master"][0] > 0
 	check(regs_ok, "the master's PC (the SH-2 section's last word) is in the counting loop", "%08X" % r["master"][22])
 
