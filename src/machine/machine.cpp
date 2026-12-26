@@ -490,7 +490,9 @@ namespace machine
 				// frame is drawn at its end, so each line's read is kept now. The frame starts at
 				// VBlank-IN, so the display lines are the last linesVisibleTv() ones. It goes before
 				// hblankIn(): what an HBlank-IN interrupt or DMA writes lands on the next line.
-				vdp2->latchRotationLine(line - (fieldLines - static_cast<int32_t>(bus.linesVisibleTv())));
+				const int32_t display = line - (fieldLines - static_cast<int32_t>(bus.linesVisibleTv()));
+				vdp2->latchRotationLine(display);
+				vdp2->latchRegisterLine(display);   // #339: and its registers, at the same point
 				bus.hblankIn(line);
 				if(frameHooks) frameHooks->lineBegun(line);
 				break;

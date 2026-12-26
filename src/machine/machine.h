@@ -218,7 +218,8 @@ namespace machine
 	// 46: the Action Replay's two flash chips and its Comms Link registers (#295).
 	// 47: the CD block board's DREQ1 unit to come and the word on its way to the FIFO (#308; 46 on its branch).
 	// 48: the DMA ends kept while their level's next transfer runs (#314).
-	const uint32_t STATE_VERSION = 49;
+	// 50: the VDP2's registers by display line (#339).
+	const uint32_t STATE_VERSION = 50;
 	std::vector<uint8_t> saveState();
 	void loadState(const std::vector<uint8_t>& bytes);
 	// The product number a state was saved with, without loading it ("" when the bytes aren't a state).
