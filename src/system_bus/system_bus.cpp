@@ -517,6 +517,13 @@ void saturn::SystemBus::_smpcEnd()
 		this->smpcSystemResetDue = true;
 		return;
 	}
+	// NMIREQ's NMI comes with SF still busy, which falls later (#169, SMPC_NMIREQ_NMI_US)
+	if(atEnd == SMPC_CMD_NMIREQ)
+	{
+		if(this->cpuMaster) this->cpuMaster->requestNmi();
+		this->_smpcPend(SMPC_NMIREQ_SF_AFTER_NMI_US * static_cast<double>(this->clockHz()) / 1e6, false, false);
+		return;
+	}
 	// SF ready: this DOES apply to every command, but an INTBACK whose peripheral data goes on after this interrupt
 	// keeps it busy: an SMPC interrupt request makes SF busy '1' (ST-169-R1 p.43), until
 	// the INTBACK ends (_intbackEnd, #104)
@@ -526,9 +533,7 @@ void saturn::SystemBus::_smpcEnd()
 	// 2.1) through the 100 ms or more of p.30-31.
 	//? Where within those 100 ms the clock change routine resets the chips is not stated: here at the end, with
 	//? the NMI, so nothing written in between survives it.
-	//? The console's NMI comes 362,140 and 362,162 FRT ticks at phi/8 after a CKCHG352 written in the 320 mode, about
-	//? 101 ms at the 352 mode's clock; the native's 100 ms at the clock in force at the write give 335,992. When the
-	//? clock changes within the command is #169's measurement (#153).
+	// CKCHG352's time is the console's (SMPC_CKCHG352_CYCLES, #169).
 	if(atEnd == SMPC_CMD_CKCHG352 || atEnd == SMPC_CMD_CKCHG320)
 	{
 		this->_clockChangeReset();
@@ -6604,12 +6609,12 @@ uint32_t SystemBus::_mmioReadDevice(uint32_t a, int size)
 static const std::map<uint32_t, double> SMPC_TIME_US = {
 	{SystemBus::SMPC_CMD_MSHON, SystemBus::SMPC_TIME_30_US}, {SystemBus::SMPC_CMD_SSHON, SystemBus::SMPC_TIME_30_US},
 	{SystemBus::SMPC_CMD_SSHOFF, SystemBus::SMPC_TIME_30_US}, {SystemBus::SMPC_CMD_SNDON, SystemBus::SMPC_TIME_30_US},
-	{SystemBus::SMPC_CMD_SNDOFF, SystemBus::SMPC_TIME_30_US}, {SystemBus::SMPC_CMD_NMIREQ, SystemBus::SMPC_TIME_30_US},
+	{SystemBus::SMPC_CMD_SNDOFF, SystemBus::SMPC_TIME_30_US},
 	{SystemBus::SMPC_CMD_RESENAB, SystemBus::SMPC_TIME_30_US}, {SystemBus::SMPC_CMD_RESDISA, SystemBus::SMPC_TIME_30_US},
 	{SystemBus::SMPC_CMD_CDON, SystemBus::SMPC_TIME_40_US}, {SystemBus::SMPC_CMD_CDOFF, SystemBus::SMPC_TIME_40_US},
 	{SystemBus::SMPC_CMD_SETSMEM, SystemBus::SMPC_TIME_40_US}, {SystemBus::SMPC_CMD_SETTIME, SystemBus::SMPC_TIME_SETTIME_US},
-	// "100 msec +": ~6 NTSC frames. All three reset the system clock or the whole console.
-	{SystemBus::SMPC_CMD_SYSRES, SystemBus::SMPC_TIME_100MS_US}, {SystemBus::SMPC_CMD_CKCHG352, SystemBus::SMPC_TIME_100MS_US},
+	// "100 msec +": ~6 NTSC frames. SYSRES and CKCHG320; CKCHG352's and NMIREQ's are the console's (below, #169).
+	{SystemBus::SMPC_CMD_SYSRES, SystemBus::SMPC_TIME_100MS_US},
 	{SystemBus::SMPC_CMD_CKCHG320, SystemBus::SMPC_TIME_100MS_US}
 };
 static constexpr double US_PER_S = 1e6;
@@ -6880,13 +6885,12 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 							this->smpcSmem[i] = this->smpc[0x01 + i * 2];
 						break;
 					case SMPC_CMD_NMIREQ:                         // NMIREQ: NMI on request, even after RESDISA (p.32)
-						//? Two console measurements the native doesn't follow yet (sdk/tests/clock_change, #153, #169):
-						//? with no clock change before, the NMI comes 181 FRT ticks at phi/8 after the COMREG write (about
-						//? 54 us) with SF still busy, not at the write; after CKCHG352 and CKCHG320 it doesn't come at
-						//? all. Why (the SMPC's NMI line left at its level, the command refused, or Janus's SSHOFF/SSHON
-						//? between) is #169's measurement: a guess here could stop a second clock change's NMI, which
-						//? the boot ROM's routine waits for.
-						if(this->cpuMaster) this->cpuMaster->requestNmi();
+						// The NMI comes with the command's time (_smpcEnd), with SF still busy (#169).
+						//? After CKCHG352 and CKCHG320 the console gave no NMI at all (sdk/tests/clock_change, #153):
+						//? the native gives it. Why (the SMPC's NMI line left at its level, the command refused, or
+						//? Janus's SSHOFF/SSHON between) is #169's measurement: a guess here could stop a second clock
+						//? change's NMI, which the boot ROM's routine waits for.
+						this->smpcAtEnd = cmd;
 						break;
 					case SMPC_CMD_RESENAB: this->smpcResetHab = true;  break;  // RESENAB: enables reset
 					case SMPC_CMD_RESDISA: this->smpcResetHab = false; break;  // RESDISA: disables it
@@ -7034,6 +7038,8 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 						if(sinceVblankIn >= 0 && sinceVblankIn < busy) latency += busy - sinceVblankIn;
 					}
 				}
+				else if(cmd == SMPC_CMD_NMIREQ) latency = SMPC_NMIREQ_NMI_US * cyclesPerUs;
+				else if(cmd == SMPC_CMD_CKCHG352) latency = SMPC_CKCHG352_CYCLES;
 				else if(itTime != SMPC_TIME_US.end()) latency = itTime->second * cyclesPerUs;
 				this->_smpcPend(latency, cmd == SMPC_CMD_INTBACK, cmd == SMPC_CMD_INTBACK && this->intbackPeriphPending);
 			}

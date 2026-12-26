@@ -72,6 +72,7 @@ namespace
 	constexpr int64_t TIME_40US = 40;
 	constexpr int64_t TIME_70US = 70;
 	constexpr int64_t TIME_100MS = 100000;
+	constexpr int64_t TIMED_APART = 0;   // the table's time for a command timed on its own
 	// INTBACK's status: p.17's "approximately 300 us"; on the console the request 875-877 ticks of 8 cycles after COMREG
 	// away from V-BLANK-IN and 996-1012 when COMREG lands on it (#270: sdk/tests/smpc_intback_when through SAROO,
 	// 13-12-2026, the FRT at /8), less the disc's own path from COMREG to its FRT read, 31 cycles on the native
@@ -135,6 +136,16 @@ namespace
 
 	// Longer than the longest command, 100 ms at the fastest clock (p.29-31; Table 1.1, p.3): a command is over
 	constexpr int64_t SETTLE_CYCLES = 3000000;
+	// The console's NMIs after a command, in FRT ticks at phi/8 from the COMREG write (#169: sdk/tests/clock_change
+	// through SAROO, 04-12-2026), less the disc's own path, the 5-7 ticks it read on the native when the NMI came at
+	// the write: NMIREQ's 181 with no clock change before, SF still busy; CKCHG352's 362,140 and 362,162 in the two
+	// runs, issued in the 320 mode.
+	constexpr int64_t FRT_PHI8 = 8;
+	constexpr int64_t DISC_PATH_LOW_TICKS = 5, DISC_PATH_HIGH_TICKS = 7;
+	constexpr int64_t NMIREQ_NMI_LOW = (181 - DISC_PATH_HIGH_TICKS) * FRT_PHI8;
+	constexpr int64_t NMIREQ_NMI_HIGH = (181 - DISC_PATH_LOW_TICKS) * FRT_PHI8;
+	constexpr int64_t CKCHG352_NMI_LOW = (362140 - DISC_PATH_HIGH_TICKS) * FRT_PHI8;
+	constexpr int64_t CKCHG352_NMI_HIGH = (362162 - DISC_PATH_LOW_TICKS) * FRT_PHI8;
 
 	// OREG8: CTG1 and CTG0 in bits 1-0, bits 7-2 0 (p.39); OREG9: the area code, 4H North America (p.40)
 	constexpr uint8_t OREG8_ZERO_BITS = 0xFC;
@@ -494,12 +505,12 @@ int main()
 		{"SNDOFF", CMD_SNDOFF, TIME_30US, 26},
 		{"CDON", CMD_CDON, TIME_40US, 27},
 		{"CDOFF", CMD_CDOFF, TIME_40US, 28},
-		{"NMIREQ", CMD_NMIREQ, TIME_30US, 32},
+		{"NMIREQ", CMD_NMIREQ, TIMED_APART, 32},
 		{"RESENAB", CMD_RESENAB, TIME_30US, 33},
 		{"RESDISA", CMD_RESDISA, TIME_30US, 34},
 		{"SETSMEM", CMD_SETSMEM, TIME_40US, 44},
 		{"SETTIME", CMD_SETTIME, TIME_70US, 46},
-		{"CKCHG352", CMD_CKCHG352, TIME_100MS, 30},
+		{"CKCHG352", CMD_CKCHG352, TIMED_APART, 30},
 	};
 
 	for(const auto& cmd : cmds)
@@ -525,10 +536,14 @@ int main()
 		snprintf(name, sizeof(name), "%s OREG31 (p.21)", cmd.name);
 		check(name, what);
 
-		// Timing (ST-169-R1 command page)
-		what = timing(*bus, cmd.us, CLOCK_NTSC_320_HZ);
-		snprintf(name, sizeof(name), "%s time (p.%d)", cmd.name, cmd.page);
-		check(name, what);
+		// Timing (ST-169-R1 command page), but for the two the console timed
+		if(cmd.us != TIMED_APART)
+		{
+			what = timing(*bus, cmd.us, CLOCK_NTSC_320_HZ);
+			snprintf(name, sizeof(name), "%s time (p.%d)", cmd.name, cmd.page);
+			check(name, what);
+		}
+		else bus->smpcTick(SETTLE_CYCLES);
 
 		// No interrupt (ST-169-R1 Tables 2.1-2.3, p.12)
 		what.clear();
@@ -657,7 +672,11 @@ int main()
 		bus->cpuMaster = &master;
 
 		issue(*bus, CMD_CKCHG352);
-		std::string what = timing(*bus, TIME_100MS, CLOCK_NTSC_320_HZ);
+		std::string what;
+		bus->smpcTick(CKCHG352_NMI_LOW - 1);
+		if(master.nmiPending || (bus->readByte(SF) & 1) != 1) what = "over before the console's NMI";
+		bus->smpcTick(CKCHG352_NMI_HIGH - CKCHG352_NMI_LOW + 1);
+		if(what.empty() && (!master.nmiPending || (bus->readByte(SF) & 1) != 0)) what = "no NMI at the console's time";
 		check("CKCHG352 time at 320 (p.30)", what);
 	}
 
@@ -692,6 +711,38 @@ int main()
 		issue(*bus, CMD_SSHON);
 		std::string what = timing(*bus, TIME_30US, CLOCK_PAL_320_HZ);
 		check("SSHON time on PAL (p.23)", what);
+	}
+
+	// NMIREQ's NMI comes with its time, SF still busy (#169): not at the write, and not at p.32's 30 us
+	{
+		auto bus = std::make_unique<saturn::SystemBus>();
+		saturn::Sh2 master(*bus, "master");
+		bus->cpuMaster = &master;
+		saturn::Scheduler plan{};
+		bus->connectScheduler(&plan);
+		plan.cycle = 0;
+		issue(*bus, CMD_NMIREQ);
+		std::string what;
+		if(master.nmiPending) what = "NMI at the COMREG write";
+		int64_t nmiAt = -1, readyAt = -1;
+		bool busyAtNmi = false;
+		for(int64_t t = 1; t <= 4 * NMIREQ_NMI_HIGH && readyAt < 0; t++)
+		{
+			plan.cycle = t;
+			smpcDue(plan, *bus);
+			if(nmiAt < 0 && master.nmiPending)
+			{
+				nmiAt = t;
+				busyAtNmi = (bus->readByte(SF) & 1) != 0;
+			}
+			if((bus->readByte(SF) & 1) == 0) readyAt = t;
+		}
+		if(what.empty() && (nmiAt < NMIREQ_NMI_LOW || nmiAt > NMIREQ_NMI_HIGH))
+			what = "NMI at cycle " + std::to_string(nmiAt) + ", the console's " + std::to_string(NMIREQ_NMI_LOW) + "-"
+				+ std::to_string(NMIREQ_NMI_HIGH);
+		check("NMIREQ's NMI comes at the console's time (#169)", what);
+		check("NMIREQ keeps SF busy at its NMI (#169)", busyAtNmi ? "" : "SF 0 at the NMI, or no NMI");
+		check("NMIREQ's SF falls after its NMI", readyAt > nmiAt && nmiAt >= 0 ? "" : "SF ready at cycle " + std::to_string(readyAt));
 	}
 
 	// 6. NMIREQ after RESDISA
@@ -1649,12 +1700,14 @@ int main()
 		bus->writeWord(VDP1_PTMR_AT, VDP1_PTMR_AUTO);
 		const uint32_t hz = bus->clockHz();
 		issue(*bus, code);
-		bus->smpcTick(cyclesOf(TIME_100MS, hz) - 1);
+		// CKCHG352's time is the console's (#169); CKCHG320's isn't measured: p.31's 100 ms
+		const int64_t before = (code == CMD_CKCHG352) ? CKCHG352_NMI_LOW - 1 : cyclesOf(TIME_100MS, hz) - 1;
+		bus->smpcTick(before);
 		std::string what = lsiMarked(*bus);
 		if(what.empty() && master.nmiPending) what = "NMI before the command's end";
 		check((name + "nothing reset and no NMI before its time").c_str(), what);
 
-		bus->smpcTick(1);
+		bus->smpcTick((code == CMD_CKCHG352) ? CKCHG352_NMI_HIGH - before : 1);
 		what.clear();
 		if(!master.nmiPending) what = "nmiPending false";
 		else if((bus->readByte(SF) & 1) != 0) what = "SF 1";

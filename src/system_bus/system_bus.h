@@ -144,10 +144,22 @@ public:
     // The commands' execution times in microseconds: the minimum each command's page gives, its maximum being XXX
     // (ST-169-R1 p.22-46; Tables 2.1-2.3, p.12). They are the SMPC's firmware steps, so they are kept in time and
     // turned into SH-2 cycles at the clock in force when the command is issued (clockHz()).
-    static constexpr double SMPC_TIME_30_US = 30.0;     // MSHON SSHON SSHOFF SNDON SNDOFF NMIREQ RESENAB RESDISA (p.22-26, 32-34)
+    static constexpr double SMPC_TIME_30_US = 30.0;     // MSHON SSHON SSHOFF SNDON SNDOFF RESENAB RESDISA (p.22-26, 33-34)
     static constexpr double SMPC_TIME_40_US = 40.0;     // CDON CDOFF (p.27-28), SETSMEM (p.44)
     static constexpr double SMPC_TIME_SETTIME_US = 70.0;   // p.46
     static constexpr double SMPC_TIME_100MS_US = 100000.0;   // SYSRES CKCHG352 CKCHG320: "100 msec +" (p.29-31)
+    // Two times the console gave past the pages' minimums (#169: sdk/tests/clock_change through SAROO, 04-12-2026,
+    // the SH-2's FRT at phi/8 from the COMREG write to the NMI's handler), less the disc's own path, the 6 ticks
+    // (5-7) it read on the native with the NMI at the write.
+    // NMIREQ, in the 320 mode with no clock change before: 181 ticks, 52.1 us at 26.8741 MHz. SF still read busy.
+    static constexpr double SMPC_NMIREQ_NMI_US = 52.1;
+    //? How long after its NMI NMIREQ's SF falls isn't measured: it read busy right after the handler. 10 us here.
+    static constexpr double SMPC_NMIREQ_SF_AFTER_NMI_US = 10.0;
+    // CKCHG352 from the 320 mode: 362,140 and 362,162 ticks. Kept in the SH-2's cycles, what the FRT counted: the
+    // clock changes somewhere within the command (about 101 ms if at its start).
+    //? Where it changes isn't measured, nor CKCHG352 issued in the 352 mode or on PAL (the same cycles here), nor
+    //? CKCHG320's time (p.31's 100 ms at the clock in force at the write).
+    static constexpr double SMPC_CKCHG352_CYCLES = (362151 - 6) * 8;
     // INTBACK's status: the SMPC finishes reading the status some 300 us after the INTBACK command is issued, and an
     // SMPC interrupt request follows (p.17). The 320 ms of p.12 and p.36 is the INTBACK's maximum, with its peripheral
     // data (which ends by V-BLANK-IN at the latest, p.50). The console's (#104: sdk/tests/intback_session 0.1.0
