@@ -78,12 +78,8 @@ connect-drive interface#5 buffer#16
 get-sector-data interface#5 buffer#16
 get-connection interface#5
 last-destination buffer#1 buffer#19
-fs-directory-length-rounds-down files#2
-fs-directory-rule files#3
-fs-xa-area-without-the-signature files#4
 fs-root-again-during-a-directory-read files#5
 fs-read-directory-0-reads-nothing files#6
-fs-read-file-offset-and-interleave files#8 files#9
 fs-read-that-the-filter-starves-never-ends files#10
 fs-second-command-replaces-the-first files#13
 fs-root-and-scope files#15 files#16

@@ -406,6 +406,9 @@ public:
     static constexpr uint32_t CD_FI_WORDS = 6;
     static constexpr uint32_t CD_FI_BUFVIRT = 0xF0; // "virtual buffer" code of the table in the DTR
     static constexpr uint8_t CD_FATTR_DIR = 0x02;
+    // The XA attributes' high byte as the table keeps it (bits 3..7), and its directory bit.
+    static constexpr uint8_t CD_FATTR_XA = 0xF8;
+    static constexpr uint8_t CD_FATTR_XA_DIR = 0x80;
     static constexpr uint8_t CD_FMODE_FILE = 0x01;
     static constexpr uint8_t CD_FMODE_FADR = 0x40; // filter by FAD range
     

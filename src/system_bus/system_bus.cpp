@@ -3765,11 +3765,11 @@ void SystemBus::_cdReadRecord(uint8_t* table, uint32_t off, const uint8_t* rec)
     table[off+8] = rec[26];              // interleave unit (file unit size)
     table[off+9] = rec[27];              // gap size
 
-    // XA system area of the record: "XA" as the signature at +6/+7.
+    // XA system area of the record: any bytes after the identifier and its pad. The "XA" signature is not looked at,
+    // and a short area still gives its bytes, past the record's end (spec/cdblock/files.md, native.md files#4).
     const uint32_t suOff = 33 + (static_cast<uint32_t>(idLen) | 1);      // the identifier is padded to even
     const int32_t suLen = static_cast<int32_t>(recLen) - static_cast<int32_t>(suOff);
-    if(suLen >= 14 && (static_cast<int32_t>(suOff) + suLen) <= 256 &&
-       rec[suOff+6] == 0x58 && rec[suOff+7] == 0x41)   // 'X','A'
+    if(suLen > 0 && suOff + 8 < 256)
     {
         attr |= rec[suOff+4] & 0xF8;
         fnum = rec[suOff+8];
@@ -4698,7 +4698,13 @@ case 0x55:   // Exec FAD Search: searches for a sector by FAD within a partition
 				{
 					if(!this->cd->fileInfoValid) reject = true;
 					else if(outsideOfWindow) reject = true;
-					else if(!(this->cd->fileInfo[fiaOffs * CD_FI_SIZE + 11] & CD_FATTR_DIR)) reject = true;
+					else
+					{
+						// A record with any of attribute bits 3..7 is a directory by bit 7 alone (XA), otherwise by the
+						// ISO's bit 1 (spec/cdblock/files.md, native.md files#3).
+						const uint8_t attr = this->cd->fileInfo[fiaOffs * CD_FI_SIZE + 11];
+						if(!(attr & ((attr & CD_FATTR_XA) ? CD_FATTR_XA_DIR : CD_FATTR_DIR))) reject = true;
+					}
 				}
 
 				if(this->cd->fls.active)       { this->_cdRespStatus(false, CD_ST_WAIT); break; }
@@ -4783,12 +4789,18 @@ case 0x55:   // Exec FAD Search: searches for a sector by FAD within a partition
 					this->_cdRespStatus(true, 0);
 					break;
 				}
+				const uint32_t tOff    = fiaOffs * CD_FI_SIZE;
+				const uint32_t sectors = static_cast<uint32_t>((this->_cdFiSize(this->cd->fileInfo.data(), tOff) + 2047) >> 11);
+				// An offset not below the file's sectors is rejected (spec/cdblock/files.md, native.md files#8).
+				if(offset >= sectors) { this->_cdRespStatus(true, 0); break; }
 				this->_cdRespStatus(false, 0);
 				this->_cdClearPartition(pnum);
 
-				const uint32_t tOff    = fiaOffs * CD_FI_SIZE;
-				const uint32_t fadStart  = (this->_cdFiFad(this->cd->fileInfo.data(), tOff) + offset) & 0xFFFFFF;
-				const uint32_t secCount = (static_cast<uint32_t>((this->_cdFiSize(this->cd->fileInfo.data(), tOff) + 2047) >> 11) - offset) >> 0;
+				// An interleaved file's offset counts its own sectors: each unit is followed by a gap (files#9).
+				const uint32_t unit = this->cd->fileInfo[tOff + 8], gap = this->cd->fileInfo[tOff + 9];
+				const uint32_t ahead = unit ? (offset / unit) * (unit + gap) + offset % unit : offset;
+				const uint32_t fadStart  = (this->_cdFiFad(this->cd->fileInfo.data(), tOff) + ahead) & 0xFFFFFF;
+				const uint32_t secCount = sectors - offset;
 
 				// The drive keeps dumping the file into partition `pnum`, filtering
 				// by FAD range (and by file number if it is XA).
@@ -7773,9 +7785,10 @@ bool SystemBus::_cdFlsCoroutine()
 		const uint32_t size = this->_cdFiSize(table, tOff);
 
 		this->_cdClearPartition(fls.pnum);
-		this->_cdFlsBuildFilter(fls.pnum, fad, (size + 2047) >> 11,
+		// A directory's sectors are its data length / 2048 rounded down (spec/cdblock/files.md, native.md files#2).
+		this->_cdFlsBuildFilter(fls.pnum, fad, size >> 11,
 			CD_FMODE_FADR, table[tOff + 10]);
-		fls.totalMax = size;
+		fls.totalMax = size & ~2047u;
 		this->_cdInitSeek(0x800000 | fad, 0, 0, 0, false);
 
 		fls.totalCount = 0;
@@ -7835,6 +7848,14 @@ bool SystemBus::_cdFlsCoroutine()
 
 done:
 	this->_cdClearPartition(fls.pnum);
+	// Every request ends with the drive paused (spec/cdblock/files.md). A disc check sends it back to frame 150 above.
+	if(!fls.doAuth)
+	{
+		cd.playEndIrq = 0;
+		cd.playEnd = 0x800000;
+		cd.phase = "paused";
+		cd.pos.status = CD_ST_PAUSE;
+	}
 	return true;
 }
 
