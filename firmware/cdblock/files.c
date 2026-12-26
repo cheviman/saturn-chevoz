@@ -51,8 +51,7 @@ void cdfw_fs_forget(void)
 static void end_request(void)
 {
 	FS->request = FS_NONE;
-	cdfw_play_end_internal();
-	hal_hirq(HIRQ_EFLS);
+	cdfw_play_end_internal();   /* EFLS with the drive's pause */
 }
 
 /* A request dropped by another drive request or by an error of the read: EFLS, and no table after a directory read.
@@ -129,7 +128,7 @@ static void read_all(uint32_t fad, uint32_t sectors, uint32_t want, int fresh)
 	if (!sectors)
 	{
 		FS->table = 1;
-		end_request();
+		hal_hirq(HIRQ_EFLS);
 		return;
 	}
 	read_directory(fad, 0, 0, want);
@@ -427,8 +426,6 @@ static void get_info(uint32_t id)
 	}
 	if (!words)
 		cdfw_reject();
-	else if (cdfw.xfer.kind)
-		cdfw_wait();
 	else
 		cdfw_get_block(DRAM_FILES + (id == ROOT_ID ? FIRST_FILE : (uint32_t)slot) * RECORD, (uint16_t)words,
 		               (uint16_t)words);
@@ -463,7 +460,7 @@ void cdfw_fs_command(const uint16_t cr[4])
 		change_directory(f, id);
 		return;
 	}
-	if (FS->request == FS_DIRECTORY)
+	if (FS->request == FS_DIRECTORY || (code == 0x73 && cdfw.xfer.kind))
 	{
 		cdfw_wait();
 		return;

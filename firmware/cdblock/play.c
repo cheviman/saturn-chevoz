@@ -207,6 +207,7 @@ void cdfw_play_end_internal(void)
 	cdfw_play_pause();
 	cdfw.report.status = status;
 	PLAY->quiet = 1;
+	PLAY->efls_due = 1;
 }
 
 /* The startup's seek to the disc's start: the status stays BUSY until the drive holds it (drive.md section 5). */
@@ -279,6 +280,8 @@ static void do_play(const uint16_t cr[4])
 	}
 	else if (repeat != 0x7f)
 		PLAY->count = 0;
+	if (from < 150)
+		from = 150;
 	PLAY->start = from;
 	PLAY->end = to;
 	PLAY->retries = 0;
@@ -407,6 +410,7 @@ void cdfw_play_pause(void)
 	stop_intake();
 	PLAY->action = ACT_PAUSE;
 	PLAY->quiet = 0;
+	PLAY->efls_due = 0;
 	PLAY->take_fad = (uint8_t)!reading;
 	cdfw.report.status = ST_BUSY;
 	cdfw.report.flags = PLAY->count;
@@ -455,6 +459,11 @@ void cdfw_play_command(const uint16_t cr[4])
 		return;
 	}
 	cdfw_report_words(words, ST_BUSY);
+	if (code == 0x05 && cdfw.auth.running)
+	{
+		words[0] = ST_BUSY << 8 | 0xff;
+		words[1] = words[2] = words[3] = 0xffff;
+	}
 	cdfw_answer(words);
 	/* Before the drive's first report the request is dropped (play.md section 5). */
 	if (!cdfw.drive.reported || status == ST_FATAL)
@@ -556,6 +565,9 @@ static void range_done(void)
 	PLAY->action = ACT_END;
 	cdfw.report.status = ST_BUSY;
 	cdfw.report.fad = range_end();
+	/* Audio's PEND comes with the end, a data read's with the pause (play.md, 0x10). */
+	if (!PLAY->data && !repeats_left())
+		hal_hirq(HIRQ_PEND);
 	cdfw_drive_send(CMD_PAUSE, 0, speed_of(track_of(PLAY->start)));
 }
 
@@ -694,7 +706,10 @@ void cdfw_play_report(const uint8_t *r)
 		PLAY->action = ACT_NONE;
 		cdfw.report.status = ST_PAUSE;
 		cdfw.report.flags = PLAY->count;
-		hal_hirq(HIRQ_PEND);
+		/* The frame after the last one played, in the track it belongs to. */
+		show_target(range_end());
+		if (PLAY->data)
+			hal_hirq(HIRQ_PEND);
 		break;
 	case ACT_PAUSE:
 		PLAY->action = ACT_NONE;
@@ -703,6 +718,9 @@ void cdfw_play_report(const uint8_t *r)
 		if (!PLAY->quiet)
 			pause_pend();
 		PLAY->quiet = 0;
+		if (PLAY->efls_due)
+			hal_hirq(HIRQ_EFLS);
+		PLAY->efls_due = 0;
 		break;
 	case ACT_FULL:
 		cdfw.report.status = ST_PAUSE;
