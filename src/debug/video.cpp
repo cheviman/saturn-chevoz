@@ -1,9 +1,9 @@
 /**
  *    Name:         video.cpp
  *    Description:  The debugging core's video viewers of debug/video.h (#262) over the machine of machine/machine.h.
- *    Version:      0.2.0
+ *    Version:      0.2.1
  *    Created:      21-12-2026
- *    Modified:     26-12-2026 (0.2.0: #322, the scroll and rotation tables and the sprites' colours), 21-12-2026 (0.1.1: NxCHCN's reserved codes map nothing)
+ *    Modified:     26-12-2026 (0.2.1: #344, the coefficient table in colour RAM; 0.2.0: #322, the scroll and rotation tables and the sprites' colours), 21-12-2026 (0.1.1: NxCHCN's reserved codes map nothing)
  *    Author:       Sebastian Toyos
  */
 #include "debug/video.h"
@@ -259,7 +259,6 @@ namespace debug
 		// LNCLEN (1800E8H, p. 172): a screen's line colour bit, LCEN of NBG0-RBG0 and the sprite's.
 		constexpr uint32_t REG_LNCLEN = 0xE8;
 		constexpr uint32_t REG_RPTAU = 0xBC, REG_RPTAL = 0xBE, ROTATION_TABLE_BYTES = 0x60;
-		constexpr uint16_t RAMCTL_CRKTE = 0x8000;
 		constexpr uint16_t LNCLEN_SCREENS = 0x3F;
 		// A character pattern's bits a dot by NxCHCN (p. 60), and the colours they name.
 		const int COLORS[5] = { 16, 256, 2048, 32768, 16770000 };
@@ -483,25 +482,30 @@ namespace debug
 		// A rotation parameter's table (60H bytes, ch. 6: A's at RPTA with bit 7 as 0, B's 80H past it) and, when its
 		// coefficients are on, the entries the screen's dots read: KTAOF and KAst plus delta KAst a line and delta KAx
 		// a dot, the extremes being at the screen's corners.
-		//? With RAMCTL's CRKTE the coefficient table is in colour RAM; the renderer doesn't read it there, so it is not
-		//? listed in either map. RPRCTL's per-line reads of KAst move the entries too: the frame-end read is taken.
-		void rotationMap(const std::string& name, const Vdp2::LayerConfig::RotationParams& p, std::vector<VramRegion>& out)
+		// With RAMCTL's CRKTE the coefficient table is in colour RAM's latter half (Vdp2::_readCoef) and listed there.
+		//? RPRCTL's per-line reads of KAst move the entries: the frame-end read is taken.
+		void rotationMap(const std::string& name, const Vdp2::LayerConfig::RotationParams& p, std::vector<VramRegion>* vram,
+			std::vector<VramRegion>* cram)
 		{
 			const std::string which = p.which == 0 ? "A" : "B";
 			const uint32_t rpta = (static_cast<uint32_t>(reg2(REG_RPTAU)) << 16 | reg2(REG_RPTAL)) << 1;
 			const uint32_t at = p.which == 0 ? (rpta & 0x7FF7C) : ((rpta & 0x7FFFC) | 0x80);
-			add(out, at, ROTATION_TABLE_BYTES, VDP2_VRAM_BYTES, name + " rotation parameter table " + which);
-			if(!p.coefenab || (reg2(REG_RAMCTL) & RAMCTL_CRKTE)) return;
+			if(vram) add(*vram, at, ROTATION_TABLE_BYTES, VDP2_VRAM_BYTES, name + " rotation parameter table " + which);
+			std::vector<VramRegion>* out = p.coefInCram ? cram : vram;
+			if(!p.coefenab || !out) return;
+			// where the table's addresses run: all VRAM, or colour RAM's latter half
+			const uint32_t base = p.coefInCram ? CRAM_BYTES / 2 : 0;
+			const uint32_t space = p.coefInCram ? CRAM_BYTES / 2 : VDP2_VRAM_BYTES;
 			const double down = p.deltaKAst * (vdp2->height - 1), across = p.deltaKAx * (vdp2->width - 1);
 			const int64_t first = static_cast<int64_t>(std::floor(std::min(0.0, down) + std::min(0.0, across)));
 			const int64_t last = static_cast<int64_t>(std::floor(std::max(0.0, down) + std::max(0.0, across)));
 			const int64_t size = p.coefdatasize;
-			const int64_t bytes = std::min<int64_t>((last - first + 1) * size, VDP2_VRAM_BYTES);
-			const uint32_t start = static_cast<uint32_t>(p.coeftbladdr + first * size) & (VDP2_VRAM_BYTES - 1);
+			const uint32_t bytes = static_cast<uint32_t>(std::min<int64_t>((last - first + 1) * size, space));
+			const uint32_t start = static_cast<uint32_t>(p.coeftbladdr + first * size) & (space - 1);
 			const std::string what = name + " coefficient table " + which;
-			add(out, start, static_cast<uint32_t>(bytes), VDP2_VRAM_BYTES, what);
-			// past VRAM's end the address wraps to its start
-			if(start + bytes > VDP2_VRAM_BYTES) add(out, 0, static_cast<uint32_t>(start + bytes - VDP2_VRAM_BYTES), VDP2_VRAM_BYTES, what);
+			add(*out, base + start, std::min(bytes, space - start), base + space, what);
+			// past the end the address wraps to the start
+			if(start + bytes > space) add(*out, base, start + bytes - space, base + space, what);
 		}
 
 		// The colour RAM entries the sprites' palette dots on screen read (#322; SPCTL and CRAOFB, ch. 9 and 10).
@@ -539,10 +543,10 @@ namespace debug
 				}
 				else cellScreenMap(*l, vram, cram);
 				if(vram) scrollTableMap(*l, *vram);
-				if(vram && l->type == "rbg")
+				if(l->type == "rbg")
 				{
-					rotationMap(l->name, l->rot, *vram);
-					if(l->rotMode) rotationMap(l->name, l->rot2, *vram);
+					rotationMap(l->name, l->rot, vram, cram);
+					if(l->rotMode) rotationMap(l->name, l->rot2, vram, cram);
 				}
 			}
 			const uint32_t lines = static_cast<uint32_t>(vdp2->height);

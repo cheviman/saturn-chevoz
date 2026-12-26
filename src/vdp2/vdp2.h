@@ -1,9 +1,9 @@
 /**
  *    Name:         vdp2.h
  *    Description:  Sega Saturn VDP2 background/layer processor and final video composition; a line-for-line port of htmlsaturn's vdp2.js.
- *    Version:      0.1.12
+ *    Version:      0.1.13
  *    Created:      16-11-2026
- *    Modified:     21-12-2026 (0.1.12: #262, patternName out of _pixelOfName, and the back and line screens' table
+ *    Modified:     26-12-2026 (0.1.13: #344, CRKTE), 21-12-2026 (0.1.12: #262, patternName out of _pixelOfName, and the back and line screens' table
  *                  addresses, for the video viewers), 04-12-2026 (#117: the sprite layer as one of the images)
  *    Author:       Sebastian Toyos
  */
@@ -79,9 +79,10 @@ constexpr uint32_t VDP2_REG_SDCTL = 0xE2;
 constexpr uint16_t VDP2_SDCTL_TPSDSL = 0x100;
 constexpr uint16_t VDP2_SPRITE_TRANSPARENT_SHADOW = 0x8000;
 
-// RAMCTL (18000EH, p.45): CRMD, bits 13-12, the color RAM mode; VRSIZE (180006H, p.296): VRAMSZ, bit 15, 8 Mbits of VRAM.
+// RAMCTL (18000EH, p.45): CRKTE, bit 15, the rotation's coefficient table is in color RAM; CRMD, bits 13-12, the color RAM mode; VRSIZE (180006H, p.296): VRAMSZ, bit 15, 8 Mbits of VRAM.
 // configFromRegisters() and _fitLineTables (#51) read them for the back screen and line color screen tables.
 constexpr uint32_t VDP2_REG_RAMCTL = 0x0E;
+constexpr uint16_t VDP2_RAMCTL_CRKTE = 0x8000;
 constexpr int VDP2_RAMCTL_CRMD_SHIFT = 12;
 constexpr int VDP2_RAMCTL_CRMD_MASK = 0x3;
 constexpr uint32_t VDP2_REG_VRSIZE = 0x06;
@@ -336,6 +337,7 @@ public:
             int coefdatasize{};
             uint32_t coeftbladdr{};
             int coefmode{};
+            bool coefInCram{};   // RAMCTL's CRKTE: the table is in color RAM
             // #26: which table (0 = parameter A, 1 = B), the screen-over pattern name (OVPNRA/OVPNRB),
             // whether the coefficient carries the line colour (RxKLCE), the coefficient table advance
             // of this line (the sum of the lines' delta KAst since KAst was last read) and the 7-bit
