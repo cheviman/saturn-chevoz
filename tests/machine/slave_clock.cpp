@@ -9,15 +9,17 @@
  *                  8,000 cycles or so; the slave counts in a loop that no idle detector takes for idle, writing the
  *                  count each pass, so every ring's burst runs it 400 steps inside the master's write.
  *                  Checks, from the frame after the slave's power-on: the slave's counter grew by the clock's growth
- *                  within DRIFT_BOUND, and so did the master's; at every write of the slave its cycles + busClock is
+ *                  within DRIFT_BOUND either way, and so did the master's (at each end of the run a counter stands up
+ *                  to DRIFT_BOUND past the clock, so the difference of the two is that much either way: with #307 the
+ *                  slave stood 563 past it at the first frame's end and on it at the last); at every write of the slave its cycles + busClock is
  *                  at or past where the last one stood. The control: the bursts ran (the bus counted their cycles
  *                  every frame) and the slave counted.
  *                  Before #267 the slave's counter ran each burst's cycles past the clock (2,588,268 in frames
  *                  3-59 here, about 45,000 a frame) and its cycles + busClock went back at its next segment (3,190
  *                  times, by up to 807 cycles).
- *    Version:      0.1.0
+ *    Version:      0.1.1
  *    Created:      21-12-2026
- *    Modified:     21-12-2026
+ *    Modified:     26-12-2026 (0.1.1: #307, the drift either way), 21-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "machine/machine.h"
@@ -159,9 +161,9 @@ int main(int argc, char** argv)
 	check(framesChecked > 0 && framesWithBurst == framesChecked, "control: the doorbell's bursts ran the slave in each of the " +
 		std::to_string(framesChecked) + " frames (" + std::to_string(framesWithBurst) + ")");
 	check(slaveWrites > 0 && !cpu->halted && !cpuSlave->halted, "control: the slave counted, " + std::to_string(slaveWrites) + " writes");
-	check(masterDrift >= 0 && masterDrift <= DRIFT_BOUND, "the master's counter grew by the clock's growth, " +
+	check(masterDrift >= -DRIFT_BOUND && masterDrift <= DRIFT_BOUND, "the master's counter grew by the clock's growth, " +
 		std::to_string(masterDrift) + " cycles past it, at most " + std::to_string(DRIFT_BOUND));
-	check(slaveDrift >= 0 && slaveDrift <= DRIFT_BOUND, "the slave's counter grew by the clock's growth, " +
+	check(slaveDrift >= -DRIFT_BOUND && slaveDrift <= DRIFT_BOUND, "the slave's counter grew by the clock's growth, " +
 		std::to_string(slaveDrift) + " cycles past it, at most " + std::to_string(DRIFT_BOUND));
 	check(wentBack == 0, "the slave's cycles + busClock never went back between its writes: " + std::to_string(wentBack) +
 		" times, by " + std::to_string(mostBack) + " cycles at most");

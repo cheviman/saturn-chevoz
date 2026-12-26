@@ -1,8 +1,8 @@
 # Name:         CMakeLists.txt
 # Description:  The native debugging emulator: the core as a library, its tests, and the CD block's SH-1 board (#178).
-# Version:      0.8.29
+# Version:      0.8.30
 # Created:      16-11-2026
-# Modified:     26-12-2026 (0.8.29: #93, chevoz_libretro; 0.8.28: #224, scu_dsp_time; 0.8.27: #208, cd_conformance and cd_conformance_sections), 22-12-2026 (0.8.26: #329, vdp1_vbe_time; 0.8.25: #284, cd_seek; 0.8.24: #137, test_app_setup; 0.8.23: #328, scsp/ring_watch.cpp and machine_dsp_ring_watch), 21-12-2026 (0.8.22: #262, ui_video.cpp in the window's development layer, and test_app_video; 0.8.21: #314, scu_dma_end_held; 0.8.20: #262, debug/video.cpp, debug_video and debug_video_samples; 0.8.19: #34, se_live.cpp and se_live_channel.cpp, and debug_se_live; 0.8.18: the headless's replay.cpp and test_replay, #261; 0.8.17: #299, cd_drive_disc; 0.8.16: #311, cd_read_file and CHEVOZ_ASAN; 0.8.15: #265, debug_write_back; 0.8.14: the headless's cpu_counts.cpp, #292 and #229; 0.8.13: test_sh2_counts, #229 and #292; 0.8.12: #241, scu_dsp_dma_program; 0.8.11: #240, scu_dsp_dma_zero_count; 0.8.10: #267, machine_slave_clock; 0.8.9: builds with no saturn-fullset beside it, its files copied in third_party/saturn-fullset
+# Modified:     26-12-2026 (0.8.30: #307, machine_dual_bus; 0.8.29: #93, chevoz_libretro; 0.8.28: #224, scu_dsp_time; 0.8.27: #208, cd_conformance and cd_conformance_sections), 22-12-2026 (0.8.26: #329, vdp1_vbe_time; 0.8.25: #284, cd_seek; 0.8.24: #137, test_app_setup; 0.8.23: #328, scsp/ring_watch.cpp and machine_dsp_ring_watch), 21-12-2026 (0.8.22: #262, ui_video.cpp in the window's development layer, and test_app_video; 0.8.21: #314, scu_dma_end_held; 0.8.20: #262, debug/video.cpp, debug_video and debug_video_samples; 0.8.19: #34, se_live.cpp and se_live_channel.cpp, and debug_se_live; 0.8.18: the headless's replay.cpp and test_replay, #261; 0.8.17: #299, cd_drive_disc; 0.8.16: #311, cd_read_file and CHEVOZ_ASAN; 0.8.15: #265, debug_write_back; 0.8.14: the headless's cpu_counts.cpp, #292 and #229; 0.8.13: test_sh2_counts, #229 and #292; 0.8.12: #241, scu_dsp_dma_program; 0.8.11: #240, scu_dsp_dma_zero_count; 0.8.10: #267, machine_slave_clock; 0.8.9: builds with no saturn-fullset beside it, its files copied in third_party/saturn-fullset
 #               and checked by fullset_copies; the stamp's paths from chevoz's root, #300),
 #               18-12-2026 (0.8.8: the patches go on copies in the build folder, the submodules stay clean, #294; 0.8.7: SDL's patch guards a lost device's uniform buffers, and Dear ImGui's patch, #293;
 #               0.8.6: SDL's patch applied at configure, cmake/patches.cmake, #293),
@@ -1055,6 +1055,10 @@ add_test(NAME machine_slave_clock COMMAND test_machine_slave_clock)
 add_executable(test_machine_slave_write_time tests/machine/slave_write_time.cpp)
 target_link_libraries(test_machine_slave_write_time PRIVATE chevoz_machine)
 add_test(NAME machine_slave_write_time COMMAND test_machine_slave_write_time)
+# The bus the two SH-2s share: the console's figures with both at once (#307).
+add_executable(test_machine_dual_bus tests/machine/dual_bus.cpp)
+target_link_libraries(test_machine_dual_bus PRIVATE chevoz_machine)
+add_test(NAME machine_dual_bus COMMAND test_machine_dual_bus)
 # The player's settings file (#91): written, read back after a restart, a game's value over the global one.
 add_executable(test_app_settings tests/app/settings.cpp src/app/settings.cpp)
 target_include_directories(test_app_settings PRIVATE src)
