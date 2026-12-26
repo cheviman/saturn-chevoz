@@ -12,6 +12,7 @@
 #include "machine/machine.h"
 #include "cd/cd.h"
 
+#include <cstdio>
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
@@ -517,6 +518,16 @@ namespace app
 	{
 		std::lock_guard<std::mutex> guard(lock);
 		return found;
+	}
+
+	std::string playedText(int64_t seconds)
+	{
+		char text[32];
+		const int64_t minutes = seconds / 60;
+		if(seconds >= 3600)
+			std::snprintf(text, sizeof text, "%lld h %02lld", (long long)(seconds / 3600), (long long)(minutes % 60));
+		else std::snprintf(text, sizeof text, "%lld min", (long long)minutes);
+		return text;
 	}
 }
 }

@@ -10,9 +10,9 @@
  *                  (the bad value is in the machine), and `--use NAME` runs a field on what it loaded, where an
  *                  AddressSanitizer build reports the access.
  *    Usage:        test_machine_state_corrupt DIR [--use NAME]
- *    Version:      0.1.3
+ *    Version:      0.1.4
  *    Created:      02-12-2026
- *    Modified:     10-12-2026 (#195: the SCSP's sound clock and DMA share; #172: the VDP1 walk's count at its limit)
+ *    Modified:     26-12-2026 (#319: the SCSP slot's loop mode and envelope segment), 10-12-2026 (#195: the SCSP's sound clock and DMA share; #172: the VDP1 walk's count at its limit)
  *    Author:       Sebastian Toyos
  */
 #include "machine/machine.h"
@@ -266,6 +266,9 @@ namespace
 		BAD("scsp attenuation", bus.scspEngine->slots[0].att, 0x400);
 		BAD("scsp attenuation negative", bus.scspEngine->slots[31].att, -1);
 		BAD("scsp attack accumulator", bus.scspEngine->slots[0].attackAcc, 0x7FFFFFFF);
+		BAD("scsp loop mode", bus.scspEngine->slots[0].lpctl, 4);
+		BAD("scsp loop mode negative", bus.scspEngine->slots[31].lpctl, -1);
+		BAD("scsp envelope segment", bus.scspEngine->slots[0].ecurp, 4);
 		BAD("scsp mdl", bus.scspEngine->slots[0].mdl, 16);
 		BAD("scsp isel", bus.scspEngine->slots[0].isel, 16);
 		BAD("scsp imxl", bus.scspEngine->slots[0].imxl, 32);

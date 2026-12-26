@@ -1,9 +1,9 @@
 <!--
 	Name:         native.md
 	Description:  Where the native's high-level CD block differs from the firmware, for the implementation side (#180)
-	Version:      0.1.1
+	Version:      0.1.2
 	Created:      05-12-2026
-	Modified:     26-12-2026 (0.1.1: the items the conformance suite found, #208)
+	Modified:     26-12-2026 (0.1.2: the items the native no longer differs in; 0.1.1: the items the conformance suite found, #208)
 	Author:       Sebastian Toyos
 -->
 # Where the native's CD block differs from the firmware
@@ -13,6 +13,21 @@ The native emulates the CD block at the command level (`src/system_bus/system_bu
 instead, where (function and line at cheviman/saturn-fullset@1129befd), and the evidence. The behaviour is the reference: the native
 follows it when it is fixed, and #180's firmware does it by construction. Items are grouped by the file that
 describes the behaviour in full.
+
+## Fixed in the native (#208, 26-12-2026)
+
+The items below describe the native as it was. These no longer differ, and their cases pass in `cd_conformance`:
+
+- interface 2, 7, 8, 11, 14, 17, 19;
+- play 2, 4, 6, 12, 19, 23, 24 (play 5: only the positions with the tray open);
+- buffer 1, 2, 3, 5 to 11, 19 (8: not for a get that deletes);
+- files 2, 3, 4, 5, 8, 9;
+- auth 1, 5, 7, 15.
+
+Found while fixing them: the native went on reading after a directory request, where the drive is paused
+(files.md). Fixed.
+
+The items still different are the ones `tests/cd/conformance_known.txt` lists, and those no case reaches.
 
 ## interface: see [interface.md](interface.md)
 

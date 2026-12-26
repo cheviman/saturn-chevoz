@@ -10,6 +10,12 @@
 #pragma once
 
 #include <fstream>
+#include "debug/log_stream.h"
+
+#include <deque>
+#include <functional>
+#include <vector>
+#include <cstdint>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -27,6 +33,12 @@ namespace app
 	// The run before this one's log, kept beside it: the run that crashed is the one before the report.
 	const char* const LOG_FILE_PREVIOUS = "chevoz.previous.log";
 
+	// The run's one log (debug/log_stream.h): std::cerr's lines are errors.
+	using debug::LogLevel;
+	using debug::LogLine;
+	using debug::LOG_SOURCES;
+	using debug::LOG_KEPT;
+
 	// A stream buffer that writes each line to the file, prefixed with the wall time "HH:MM:SS.mmm ", and passes
 	// every character on to the stream's own buffer unchanged. Lines from several threads don't mix: a line is
 	// written to the file whole, under a lock shared by every tee of one LogFile. The stream's own buffer is written
@@ -34,7 +46,9 @@ namespace app
 	class TeeBuf : public std::streambuf
 	{
 	public:
-		TeeBuf(std::streambuf* original, std::ofstream& file, std::mutex& lock) : original(original), file(file), lock(lock) {}
+		// `wrote` is called with each line written to the file, under `lock`.
+		TeeBuf(std::streambuf* original, std::ofstream& file, std::mutex& lock, std::function<void(const std::string&)> wrote)
+			: original(original), file(file), lock(lock), wrote(std::move(wrote)) {}
 		std::streambuf* passedTo() const { return original; }
 		// Writes every thread's pending piece of a line (one with no newline yet): LogFile::close's, so the last
 		// words of a run without a newline reach the file.
@@ -48,6 +62,7 @@ namespace app
 		std::streambuf* original;
 		std::ofstream& file;
 		std::mutex& lock;
+		std::function<void(const std::string&)> wrote;
 		// The characters since the last '\n', one string per thread: a line written in pieces ("a" << 3 << "\n")
 		// by two threads at once would otherwise mix their pieces. Guarded by `lock`.
 		std::map<std::thread::id, std::string> lines;
@@ -68,6 +83,8 @@ namespace app
 		bool isOpen() const { return file.is_open(); }
 		const std::string& path() const { return filePath; }
 		const std::string& folder() const { return folderPath; }
+		// The lines after number `after`, oldest first, of the last LOG_KEPT written since open().
+		std::vector<LogLine> linesAfter(uint64_t after) const { return debug::runLog().linesAfter(after); }
 	private:
 		std::ofstream file;
 		std::mutex lock;

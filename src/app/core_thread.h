@@ -3,21 +3,28 @@
  *    Description:  The machine on its own thread for chevoz's window (#88): it runs frames paced by the audio,
  *                  has each one composed on the composing thread (#162) and the newest handed to the interface,
  *                  which draws it on the GPU.
- *    Version:      0.3.4
+ *    Version:      0.3.5
  *    Created:      29-11-2026
- *    Modified:     21-12-2026 (0.3.4: the video viewers' read, VideoView, between two frames, #262),
+ *    Modified:     26-12-2026 (0.3.5: the run's input recorded and replayed, #261), 21-12-2026 (0.3.4: the video viewers' read, VideoView, between two frames, #262),
  *                  16-12-2026 (0.3.3: PadBytes carries the kind and the 3D pad's and wheel's axes, #260)
  *    Author:       Sebastian Toyos
  */
 #pragma once
 
+#include "debug/sci_log.h"
 #include "debug/video.h"
+#include "headless/audio_out.h"
+#include "headless/replay.h"
 
 #include <SDL3/SDL.h>
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
+#include <deque>
 #include <functional>
+#include <future>
+#include <memory>
 #include <cstdint>
 #include <mutex>
 #include <string>
@@ -26,6 +33,7 @@
 
 namespace saturn
 {
+namespace debug { class Session; }
 class Vdp2;
 
 namespace app
@@ -166,11 +174,24 @@ namespace app
 		void saveAtFrame(int64_t frame, const std::string& path) { saveFrame = frame; saveFramePath = path; }
 		void loadBeforeStart(const std::string& path) { loadFirstPath = path; }
 
+		// The development layer's VDP2 layer switches (#92), a bit per screen: NBG0 to NBG3, RBG0 and the sprite layer
+		// (LAYER_NAMES' order; NBG0's takes RBG1 with it, which is drawn in its place, ST-058-R2 p.224). Only the
+		// picture changes, never the machine. Paused, the frame in hand is composed again.
+		static const int LAYER_COUNT = 6;
+		static const char* const LAYER_NAMES[LAYER_COUNT];
+		void setLayersOff(unsigned mask) { layerMask = mask; wake.notify_all(); }
+		unsigned layersOff() const { return layerMask.load(); }
+
 		// The video viewers (#262): a read of the machine for VideoView, a request the core takes between two frames
 		// (paused or not), as a save state. takeVideo copies the newest read once; false when none is newer.
 		void requestVideo();
 		bool videoBusy() const { return videoRequest.load(); }
 		bool takeVideo(VideoView& out);
+
+		// The next start()'s input written to `record` as the run goes, or taken from `replay` instead of the pads
+		// (#261, headless/replay.h: chevoz_headless's file). One run's, as loadBeforeStart. Empty: neither.
+		void recordNext(const std::string& record) { recordNextPath = record; }
+		void replayNext(const std::string& from) { replayNextPath = from; }
 
 		// Backup RAM files (#91): the internal memory's and the cartridge's, read when the disc is mounted (a file
 		// that isn't there yet is not an error: the console's memory runs and the file is written later) and written
@@ -195,10 +216,68 @@ namespace app
 		// What the files said when the disc was mounted, for the menu ("loaded", "new", or why not).
 		std::string backupStatus() const;
 
+		// The debugging core on this machine (#92, piece 2; debug::Session, hosted). The machine stays this thread's:
+		// a panel or the MCP hands it a closure, which runs on the core's thread between two frames, or while a stop
+		// holds one, with the frame in hand composed. The future gives what the closure threw. Calling attaches the
+		// debugger; it goes with detachDebugger or the run. With none attached the frames run as without it.
+		std::future<void> call(std::function<void(debug::Session&)> ask);
+		void detachDebugger();
+		// A breakpoint, watchpoint or step holds the machine inside a frame.
+		bool heldInFrame() const { return held.load(); }
+		// The next start's run waits paused before its first frame (the MCP's load).
+		void startPaused() { pauseAtStart = true; }
+		bool startPending() const { return pauseAtStart; }     // no start() came since startPaused()
+		void cancelStartPaused() { pauseAtStart = false; }
+
 	private:
+		struct Debugger;    // the Session and its host (core_thread.cpp)
 		void run();
+		void serveDebugger();
+		void endDebugger();
+		// A frame's two halves: its input before it, and after it the sound, the composition, the files and the rate.
+		// False ends the run, failureText saying why.
+		bool frameBefore();
+		bool frameAfter();
+		bool finishFrame();     // the composing thread's frame in hand
+		std::unique_ptr<Debugger> debugger;     // the core thread's
+		std::vector<uint8_t> biosImage;
+		std::deque<std::pair<std::function<void(debug::Session&)>, std::promise<void>>> asks;    // guarded by lock
+		std::atomic<bool> askPending{false}, detachPending{false}, held{false};
+		bool frameFailed = false;
+		bool pauseAtStart = false;
+		bool serving = false;       // the core thread's: a closure of call() is being served
+		// The frame loop's, from one frame to the next.
+		struct Loop
+		{
+			std::vector<float> interleaved;
+			Frame made;
+			std::chrono::steady_clock::time_point rateStart;
+			int64_t rateFrames = 0;
+			int lowQueued = -1;      // the second's lowest queue, in bytes, -1 before a frame's sound
+			bool soundPut = false;
+		} loop;
+		AudioFrame sound;
 		void serveStateRequest(const Frame& shown);
 		void serveVideoRequest();
+		// The switches' layers on the VDP2 as it stands (a SYSRES builds another); true when that changed them.
+		bool applyLayers();
+		// Each SH-2's SCI lines (#92, #26, debug/sci_log.h) go to std::clog, and so to the log.
+		debug::SciLog sciLog;
+		std::atomic<unsigned> layerMask{0};
+		unsigned layersApplied = 0;   // the core thread's
+		bool startRecording(std::string& error);
+		// A frame's input on the bus: the recording's while one replays, else the pads; written when recording.
+		// False with failureText when the replay's bytes differ.
+		bool applyInput();
+		// The recording ends at the machine's frame and the replay stops: the run stops, or a state takes it elsewhere.
+		void endRecording();
+		std::string recordNextPath, replayNextPath;
+		std::vector<uint8_t> startStateBytes;   // the --load-state's, for the recording's header
+		std::string startStatePath;
+		InputRecorder recorder;
+		InputReplay replay;
+		bool replaying = false;
+		size_t replayStep = 0;
 		bool loadStateFile(const std::string& path, std::string& message);
 		// A composed frame (frame.fb) handed to the interface as the newest, on the thread that composed it.
 		void publishFrame(const Vdp2& frame, int64_t number, bool displayOff, Frame& made);

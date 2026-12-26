@@ -48,6 +48,15 @@ namespace debug
 		// The defined symbol (function, object or no type) named `name`, or else `_name` (gcc's SH targets put '_'
 		// before every C name: nm shows main as _main). Throws DebugError: none, or several at different addresses.
 		Symbol symbol(const std::string& name) const;
+		// The name of the function `address` is in (#321): the last function symbol at or before it whose size, when
+		// the ELF gives one, reaches it; the cache-through mirror counts as the same address. "" when none does.
+		std::string functionAt(uint32_t address) const;
+
+		// The ELF's defined functions, in its symbol table's order (#263: a caller's name).
+		std::vector<Symbol> functions() const;
+		// `length` bytes the loadable segments put at `address` (their physical address); empty when one segment
+		// doesn't hold them all.
+		std::vector<uint8_t> loadedBytes(uint32_t address, size_t length) const;
 
 		struct Line
 		{

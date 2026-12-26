@@ -1,9 +1,9 @@
 /**
  *    Name:         debugger.cpp
  *    Description:  The debugging core of debug/debugger.h (#7) over the machine of machine/machine.h.
- *    Version:      0.4.0
+ *    Version:      0.5.0
  *    Created:      04-12-2026
- *    Modified:     22-12-2026 (0.4.0: #328, the DSP's ring notices), 21-12-2026 (0.3.7: #262, frameIsHeld; 0.3.6: #34, readMemory takes a page's run of memory at once; 0.3.1: #291, load keeps the BIOS and the program it put in; 0.3.2: #265, runBackToWrite: the
+ *    Modified:     26-12-2026 (0.5.0: #319, soundSlots), 22-12-2026 (0.4.0: #328, the DSP's ring notices), 21-12-2026 (0.3.7: #262, frameIsHeld; 0.3.6: #34, readMemory takes a page's run of memory at once; 0.3.1: #291, load keeps the BIOS and the program it put in; 0.3.2: #265, runBackToWrite: the
  *                  frame's hooks counted, a seek to one of them and the SH-2s' writes recorded in a replay; 0.3.3: #303, a disc's
  *                  1st-read program kept at load, a file past work RAM high's size not read; 0.3.4: #311, a 1st-read file CdReader::readFile refuses is no program; 0.3.5: #295, the Action Replay's flash and
  *                  Comms Link as a register region), 12-12-2026 (#233: a disc's file by the loader's own list, discFileOf; 0.2.0: #164, steps, breakpoints,
@@ -12,7 +12,11 @@
  *    Author:       Sebastian Toyos
  */
 #include "debug/debugger.h"
+#include "debug/log_stream.h"
 #include "debug/program.h"
+#include "cd/cd.h"
+#include "cd/cd_board.h"
+#include "system_bus/write_record.h"
 
 #include "headless/audio_out.h"
 #include "m68k_core/m68k_core.h"
@@ -79,6 +83,11 @@ namespace debug
 		constexpr uint32_t ONCHIP_AT = 0xFFFFFE00, ONCHIP_BYTES = 0x200;
 		// The VDP1's COPR, two bytes of its registers: reading it walks the drawing in progress (ST-013-R3, 4.8).
 		constexpr uint32_t COPR_END = VDP1_COPR + 2;
+
+		// The CD block's status byte: the code in its low nibble, FFH a rejected command; FAD 150 is the disc's 00:02:00.
+		constexpr int CD_STATUS_MASK = 0x0F, CD_REJECTED = 0xFF;
+		constexpr uint32_t CD_FIRST_FAD = 150;
+		constexpr uint32_t SLOT_REG_BYTES = 0x20;      // a slot's registers (ST-077-R2 p. 25, Figure 4.2)
 
 		uint64_t writeCount = 0;
 
@@ -374,6 +383,88 @@ namespace debug
 		out.running = which == Cpu::Master || bus.smpcSlaveOn;
 		out.halted = c.halted;
 		out.sleeping = c.sleeping;
+		return out;
+	}
+
+	std::array<SoundSlot, SOUND_SLOTS> soundSlots()
+	{
+		requireMachine();
+		const ScspEngine* engine = bus.scspEngine;
+		if(!engine) throw DebugError("no SCSP");
+		std::array<SoundSlot, SOUND_SLOTS> out;
+		for(size_t i = 0; i < SOUND_SLOTS; i++)
+		{
+			const ScspSlot& s = engine->slots[i];
+			// The registers as written (ST-077-R2 p. 25, Figure 4.2: 20H bytes a slot, big-endian words).
+			const auto word = [&](uint32_t off) -> int
+			{
+				const size_t at = i * SLOT_REG_BYTES + off;
+				return bus.scspRam[at] << 8 | bus.scspRam[at + 1];
+			};
+			const int envelope = word(0x08), loop = word(0x0A), level = word(0x0C), sends = word(0x16);
+			SoundSlot& slot = out[i];
+			slot.keyOn = s.key != 0;
+			slot.sounding = !s.egOff;
+			slot.phase = s.ecurp & 3;
+			slot.level = static_cast<uint16_t>(s.egOff ? SCSP_ENV_MASK : s.att);
+			slot.position = s.egOff && s.ecurp == PHASE_RELEASE ? 0 : static_cast<uint32_t>(s.fcnt) >> SCSP_FREQ_LB;
+			slot.pcm8 = s.pcm8b != 0;
+			slot.loop = s.lpctl;
+			slot.octave = s.oct;
+			slot.fns = static_cast<uint32_t>(s.fns);
+			slot.start = static_cast<uint32_t>(s.sa);
+			slot.loopStart = static_cast<uint32_t>(word(0x04));
+			slot.loopEnd = static_cast<uint32_t>(word(0x06));
+			slot.totalLevel = level & 0xFF;
+			slot.directLevel = sends >> 13 & 7;
+			slot.directPan = sends >> 8 & 0x1F;
+			slot.effectLevel = sends >> 5 & 7;
+			slot.effectPan = sends & 0x1F;
+			slot.attackRate = envelope & 0x1F;
+			slot.decay1Rate = envelope >> 6 & 0x1F;
+			slot.decay2Rate = envelope >> 11 & 0x1F;
+			slot.releaseRate = loop & 0x1F;
+			slot.decayLevel = loop >> 5 & 0x1F;
+		}
+		return out;
+	}
+
+	CdDrive cdDrive()
+	{
+		requireMachine();
+		CdDrive out;
+		out.board = static_cast<bool>(bus.cdBoard);
+		if(!bus.cdReader || bus.smpcCdHeld) return out;
+		if(bus.cdBoard)
+		{
+			uint16_t cr[4];
+			if(!bus.cdBoard->peekResponse(cr)) return out;
+			out.present = true;
+			if((cr[0] >> 8) != CD_REJECTED) out.status = cr[0] >> 8 & CD_STATUS_MASK;
+			uint32_t fad = 0;
+			if(bus.cdBoard->driveFrame(fad)) out.fad = fad;
+			out.playStart = bus.cdBoard->playStart();
+			out.playEnd = bus.cdBoard->playEnd();
+		}
+		else
+		{
+			if(!bus.cd) return out;
+			out.present = true;
+			out.status = bus.cd->pos.status & CD_STATUS_MASK;
+			out.fad = bus.cd->pos.fad;
+			if(bus.cd->playCmdStart || bus.cd->playCmdEnd)
+			{
+				out.playStart = bus.cd->playCmdStart;
+				out.playEnd = bus.cd->playCmdEnd;
+			}
+		}
+		// FAD 150 is the image's first sector.
+		if(out.fad != 0xFFFFFF && out.fad >= CD_FIRST_FAD)
+			for(const auto& t : bus.cdReader->tracks)
+			{
+				const uint32_t lba = out.fad - CD_FIRST_FAD;
+				if(lba >= t.lbaStart && lba - t.lbaStart < t.sectorsCount) out.audio = t.type == "audio";
+			}
 		return out;
 	}
 
@@ -751,6 +842,7 @@ namespace debug
 				for(uint64_t& n : count) n = 0;
 				events = 0;
 				countsValid = counting;
+				for(const auto& held : s.heldInputs_) bus.ports[held.first] = held.second;
 				for(const InputChange& change : s.inputs_)
 					if(change.frame == framesEmulated) bus.ports[change.port] = change.controller;
 				const int64_t at = framesEmulated;
@@ -767,9 +859,14 @@ namespace debug
 					f.kind = StopKind::Fault;
 					return f;
 				}
-				// The SCSP's samples are taken every frame, as the window takes them: nobody listens here.
-				AudioFrame audio;
-				drainAudio(bus.scspEngine, audio);
+				// A hosted session's host does its own (Host::afterFrame).
+				if(!s.host_)
+				{
+					SciLog::flush();   // the log's lines of the frame (#92)
+					// The SCSP's samples are taken every frame, as the window takes them: nobody listens here.
+					AudioFrame audio;
+					drainAudio(bus.scspEngine, audio);
+				}
 				framesLeft--;
 			}
 			Stop done;
@@ -967,6 +1064,7 @@ namespace debug
 	Session::~Session()
 	{
 		if(ringWatch_) bus.watchRing(nullptr);
+		if(writeRecord_) bus.recordWrites(nullptr);
 		if(!core_) return;
 		try { if(loaded_ && last_.inFrame) finishFrame(); }
 		catch(...) {}
@@ -983,9 +1081,33 @@ namespace debug
 		if(!loaded_) throw DebugError("nothing is loaded: load first");
 	}
 
+	// A run. A hosted session's is made a frame at a time, between its host's two calls; a held frame's beforeFrame
+	// was made before it stopped.
+	Stop Session::go(int64_t frames, int stepWhat, bool line, bool unstopped, int seekWhat, uint64_t seekCount, uint64_t seekEvent)
+	{
+		if(!host_) return goOnce(frames, stepWhat, line, unstopped, seekWhat, seekCount, seekEvent);
+		requireLoaded();
+		Stop at = last_;
+		keepArmed_ = false;
+		for(int64_t done = 0; done < frames; done++)
+		{
+			if(!last_.inFrame && !host_->beforeFrame()) break;
+			at = goOnce(1, stepWhat, line, unstopped, seekWhat, seekCount, seekEvent);
+			keepArmed_ = true;
+			if(at.inFrame)
+			{
+				if(!unstopped) host_->setHostPaused(true);
+				break;
+			}
+			host_->afterFrame();
+		}
+		keepArmed_ = false;
+		return at;
+	}
+
 	// A run on the core thread. The chips' hooks are set for what this run can stop at, and only then: with no
 	// breakpoint, watchpoint or step to look for, a frame runs as it runs without a debugger, not even calling one.
-	Stop Session::go(int64_t frames, int stepWhat, bool line, bool unstopped, int seekWhat, uint64_t seekCount, uint64_t seekEvent)
+	Stop Session::goOnce(int64_t frames, int stepWhat, bool line, bool unstopped, int seekWhat, uint64_t seekCount, uint64_t seekEvent)
 	{
 		requireLoaded();
 		if(!core_) { core_ = std::make_unique<Core>(*this); }
@@ -1038,7 +1160,8 @@ namespace debug
 			if(last_.inFrame && c.counting != counting) c.countsValid = false;
 			c.counting = counting;
 			// Held before the 68000's or the DSP's instruction, that instruction is the step's: it runs as the core goes on.
-			c.stepArmed = last_.inFrame && stepWhat == static_cast<int>(last_.processor)
+			const bool armed = keepArmed_ && c.stepArmed;
+			c.stepArmed = armed || last_.inFrame && stepWhat == static_cast<int>(last_.processor)
 				&& (last_.processor == Processor::M68k || last_.processor == Processor::ScuDsp)
 				&& (last_.kind == StopKind::Step || last_.kind == StopKind::Breakpoint);
 			c.phase = Core::Phase::Go;
@@ -1064,8 +1187,26 @@ namespace debug
 		frameHeld = false;
 	}
 
+	void Session::attach(Host& host, const DiscInfo& disc, const std::vector<uint8_t>& bios)
+	{
+		if(!cpu || !cpuSlave || !vdp1 || !vdp2) throw DebugError("no machine to attach to");
+		host_ = &host;
+		disc_ = disc;
+		loadedBios_ = bios;
+		loaded_ = true;
+		last_ = Stop();
+		fault_.clear();
+		frameHeld = false;
+	}
+
+	void Session::requireOwnMachine(const char* what) const
+	{
+		if(host_) throw DebugError(std::string(what) + ": not on the window's machine, which runs its own input and discs");
+	}
+
 	DiscInfo Session::load(const LoadOptions& options)
 	{
+		requireOwnMachine("load");
 		int cartType = CART_BY_SERIAL;
 		if(!options.cart.empty())
 		{
@@ -1116,6 +1257,8 @@ namespace debug
 		// The bus is a new one, without the last load's watch (#328).
 		ringWatch_ = options.dspRingNotices ? std::make_unique<RingWatch>() : nullptr;
 		if(ringWatch_) bus.watchRing(ringWatch_.get());
+		writeRecord_ = options.recordWrites ? std::make_unique<WriteRecord>() : nullptr;
+		if(writeRecord_) bus.recordWrites(writeRecord_.get());
 		applyBios(std::filesystem::u8path(options.bios).filename().u8string(), bios.data(), bios.size());
 		if(options.disc.empty()) chooseCartridge(nullptr);
 		else
@@ -1145,18 +1288,20 @@ namespace debug
 			loadedProgramFile_ = options.disc;
 		}
 		loaded_ = true;
+		sciLog_.attach(*cpu, *cpuSlave, [](const std::string& line) { runLog().add(LogLevel::INFO, line); });
 		return disc_;
 	}
 
 	int64_t Session::frame() const { return loaded_ ? framesEmulated : 0; }
 
-	void Session::pause() { requireLoaded(); paused_ = true; }
+	void Session::pause() { requireLoaded(); paused_ = true; if(host_) host_->setHostPaused(true); }
 
 	void Session::resume()
 	{
 		requireLoaded();
 		if(!fault_.empty()) throw DebugError(fault_);
 		paused_ = false;
+		if(host_) host_->setHostPaused(false);
 	}
 
 	Stop Session::run(int64_t frames)
@@ -1164,6 +1309,7 @@ namespace debug
 		requireLoaded();
 		if(!fault_.empty()) throw DebugError(fault_);
 		paused_ = true;
+		if(host_) host_->setHostPaused(true);   // a run or a step leaves the machine paused
 		if(frames <= 0) return last_;
 		return go(frames, -1, false, false);
 	}
@@ -1173,6 +1319,7 @@ namespace debug
 		requireLoaded();
 		if(!fault_.empty()) throw DebugError(fault_);
 		if(limit < 1) throw DebugError("a step's limit is at least one frame");
+		if(host_) host_->setHostPaused(true);
 		return go(limit, static_cast<int>(p), false, false);
 	}
 
@@ -1180,12 +1327,15 @@ namespace debug
 	{
 		requireLoaded();
 		if(!fault_.empty()) throw DebugError(fault_);
+		if(host_) host_->setHostPaused(true);
 		// A line begins every 1,700-odd cycles; two frames' ends bound it should a SYSRES take the frame.
 		return go(2, -1, true, false);
 	}
 
 	bool Session::advance()
 	{
+		// Hosted, the host asks for each of its frames, and its pause is what go() sets.
+		if(host_) { go(1, -1, false, false); return true; }
 		if(!loaded_ || paused_) return false;
 		const Stop at = go(1, -1, false, false);
 		// A breakpoint or a watchpoint met while running leaves the session paused there.
@@ -1238,6 +1388,7 @@ namespace debug
 
 	void Session::setInput(int port, const Controller& controller)
 	{
+		if(host_ && (port == 0 || port == 1)) heldInputs_[port] = controller;
 		requireLoaded();
 		if(port < 0 || port >= SMPC_PORTS) throw DebugError("the SMPC has ports 0 and 1 (its ports 1 and 2)");
 		bus.ports[port] = controller;
@@ -1270,10 +1421,12 @@ namespace debug
 		try { machine::loadState(bytes); }
 		catch(const StateError& e) { throw DebugError(std::string("state: ") + e.what()); }
 		if(ringWatch_) ringWatch_->restart();
+		if(writeRecord_) writeRecord_->restart();
 		fault_.clear();
 		last_ = Stop();
 		paused_ = true;
 		clearHistory();
+		if(host_) { host_->setHostPaused(true); host_->stateLoaded(); }
 	}
 
 	// ============================================================================
@@ -1326,6 +1479,7 @@ namespace debug
 
 	void Session::setHistory(int64_t interval, size_t keep)
 	{
+		if(interval > 0) requireOwnMachine("history");
 		if(interval < 0) throw DebugError("the history's interval is a number of frames, 0 to turn it off");
 		if(interval > 0 && keep == 0) throw DebugError("the history keeps one state at least");
 		const bool wasOn = historyInterval_ > 0;
@@ -1372,6 +1526,7 @@ namespace debug
 		try { machine::loadState(bytes); }
 		catch(const StateError& e) { throw DebugError(std::string("state: ") + e.what()); }
 		if(ringWatch_) ringWatch_->restart();
+		if(writeRecord_) writeRecord_->restart();
 		fault_.clear();
 		last_ = Stop();
 		frameHeld = false;
@@ -1399,6 +1554,7 @@ namespace debug
 
 	Stop Session::stepBack(Processor p, int64_t limit)
 	{
+		requireOwnMachine("step_back");
 		requireLoaded();
 		if(historyInterval_ <= 0) throw DebugError("the history is off: setHistory turns it on (MCP: history)");
 		checkHistory();
@@ -1427,6 +1583,7 @@ namespace debug
 
 	Stop Session::runBackToWrite(uint32_t address, uint32_t length)
 	{
+		requireOwnMachine("run_back_to_write");
 		requireLoaded();
 		if(length == 0) throw DebugError("a write's range is at least 1 byte");
 		if(historyInterval_ <= 0) throw DebugError("the history is off: setHistory turns it on (MCP: history)");
@@ -1528,6 +1685,7 @@ namespace debug
 
 	Stop Session::stepBackFrame()
 	{
+		requireOwnMachine("step_back");
 		requireLoaded();
 		if(historyInterval_ <= 0) throw DebugError("the history is off: setHistory turns it on (MCP: history)");
 		checkHistory();

@@ -22,9 +22,15 @@
  *                  - HDTV 352 x 240, 1-cycle: Table 4.5's 53,136 dots, 147 rows and 216 dots;
  *                  - high resolution 8 (TVMR 001B), 1-cycle: neither mode, the whole area (their control).
  *                  Before #318 the 1-cycle and manual cases of these modes erased the whole area: they fail on cad81ca2.
+ *                  In 8 bits a dot X1 counts in 16 dots (pp. 46-47) and EWDR's upper byte is the even X dots', its lower
+ *                  byte the odd ones' (the register's figure) (#343), with X1 above 0 and two bytes that differ:
+ *                  - high resolution 8, 1-cycle, X1 1 X3 32: dots 16 to 511 of 256 rows;
+ *                  - rotation 8, VBE and 1-cycle, X1 2 X3 32 (248 words a row): 252 rows, and 256 dots from dot 32;
+ *                  - 16 bits, 1-cycle, X1 1 X3 40: dots 8 to 319 (their control).
+ *                  The 8-bit ones fail on 78106e16, which starts at X1 x 8 and writes the lower byte to every dot.
  *                  The controls: the native before #315 (fd10e27a) erases the whole area, and the one at da355734
  *                  stops at Table 4.5's rows (179, 175 and 103): the three NTSC cases fail on both.
- *    Version:      0.3.0
+ *    Version:      0.4.0
  *    Created:      21-12-2026
  *    Modified:     26-12-2026
  *    Author:       Sebastian Toyos
@@ -136,16 +142,26 @@ namespace
 		uint32_t rows, rest;
 		uint16_t tvmr = TVMR_16;
 		uint16_t ewdr = ERASED;
+		uint32_t x1 = 0;   // the register's X1; the rest of the last row counts from its dot
 	};
+
+	// What an erased dot holds: EWDR, and in 8 bits its upper byte at even X and its lower at odd X, twice as dot() reads.
+	uint16_t erasedDot(const Case& c, uint32_t x)
+	{
+		if(geometry(c.tvmr).bytes == 2) return c.ewdr;
+		return static_cast<uint16_t>(((x & 1) ? (c.ewdr & 0xFF) : (c.ewdr >> 8)) * 0x0101);
+	}
 
 	std::string where(const std::vector<uint8_t>& bank, const Case& c)
 	{
 		// The first dot down the area's first column that isn't EWDR, and the first one along the row past the rows.
 		const Geometry g = geometry(c.tvmr);
+		const uint32_t left = c.x1 * g.unit;
 		uint32_t y = 0;
-		while(y <= c.y3 && dot(bank, g, 0, y) == c.ewdr) y++;
-		uint32_t x = 0;
-		if(y <= c.y3) while(x < c.x3 * g.unit && dot(bank, g, x, y) == c.ewdr) x++;
+		while(y <= c.y3 && dot(bank, g, left, y) == erasedDot(c, left)) y++;
+		uint32_t x = left;
+		if(y <= c.y3) while(x < c.x3 * g.unit && dot(bank, g, x, y) == erasedDot(c, x)) x++;
+		x -= left;
 		char s[96];
 		std::snprintf(s, sizeof s, "erased up to row %u and %u dots of the next", static_cast<unsigned>(y), static_cast<unsigned>(x));
 		return s;
@@ -157,9 +173,10 @@ namespace
 		for(uint32_t y = 0; y < g.height; y++)
 			for(uint32_t x = 0; x < g.width; x++)
 			{
-				const bool in = x < c.x3 * g.unit && y <= c.y3;
-				const bool erased = in && (y < c.rows || (y == c.rows && x < c.rest));
-				if(dot(bank, g, x, y) != (erased ? c.ewdr : kept)) return false;
+				const uint32_t left = c.x1 * g.unit;
+				const bool in = x >= left && x < c.x3 * g.unit && y <= c.y3;
+				const bool erased = in && (y < c.rows || (y == c.rows && x - left < c.rest));
+				if(dot(bank, g, x, y) != (erased ? erasedDot(c, x) : kept)) return false;
 			}
 		return true;
 	}
@@ -191,7 +208,7 @@ namespace
 		bus.writeWord(TVMD, c.tvmd);
 		bus.writeWord(TVMR, c.tvmr);
 		bus.writeWord(EWDR, c.ewdr);
-		bus.writeWord(EWLR, 0);
+		bus.writeWord(EWLR, static_cast<uint16_t>(c.x1 << 9));
 		bus.writeWord(EWRR, static_cast<uint16_t>((c.x3 << 9) | c.y3));
 		bus.writeWord(PTMR, PTM_ON_CHANGE);
 		bus.writeWord(FBCR, FBCR_CHANGE);
@@ -239,6 +256,12 @@ int main()
 		run({"rotation 16, the 1-cycle mode", false, TVMD_320_224, FBCR_ONE_CYCLE, 40, 223, 190, 304, TVMR_ROTATION_16});
 		run({"HDTV 352x240, the 1-cycle mode", false, TVMD_HDTV_352, FBCR_ONE_CYCLE, 44, 239, 147, 216, TVMR_HDTV});
 		run({"high resolution 8, the 1-cycle mode", false, TVMD_320_224, FBCR_ONE_CYCLE, 32, 255, 256, 0, TVMR_HIRES_8, BYTES});
+		// X1 above 0, and in 8 bits EWDR's two bytes (#343).
+		constexpr uint16_t EVEN_ODD = 0x4182;
+		run({"high resolution 8, X1 1", false, TVMD_320_224, FBCR_ONE_CYCLE, 32, 255, 256, 0, TVMR_HIRES_8, EVEN_ODD, 1});
+		run({"rotation 8, X1 2, erase in the V blank", false, TVMD_320_224, FBCR_CHANGE, 32, 511, 252, 256, TVMR_ROTATION_8, EVEN_ODD, 2});
+		run({"rotation 8, X1 2, the 1-cycle mode", false, TVMD_320_224, FBCR_ONE_CYCLE, 32, 511, 252, 256, TVMR_ROTATION_8, EVEN_ODD, 2});
+		run({"16 bits, X1 1, the 1-cycle mode", false, TVMD_320_224, FBCR_ONE_CYCLE, 40, 223, 224, 0, TVMR_16, ERASED, 1});
 	}
 	catch(const std::exception& e)
 	{

@@ -21,6 +21,7 @@
 #include "app/gpu_watch.h"
 #include "app/icons.h"
 #include "app/library.h"
+#include "app/mcp_window.h"
 #include "app/pad_input.h"
 #include "app/pictures.h"
 #include "app/player_settings.h"
@@ -81,8 +82,6 @@
 // Settings, Video, "Window size": multiples of the console's usual picture, 320x240 points.
 #define WINDOW_BASE_WIDTH  320
 #define WINDOW_BASE_HEIGHT 240
-// How far a stick or trigger must move to be taken as a binding: half its throw.
-#define PAD_AXIS_THRESHOLD 16384
 // The Saturn's two control ports.
 #define PAD_PORTS          2
 // The exit code of a window that could not go on: no GPU device at the start, or the device lost (#293).
@@ -134,11 +133,17 @@ namespace app
 			"    cache, frames and covers (default: the user's data folder). Without a window, only its settings and\n"
 			"    backup memories, and neither without --data\n"
 			"  --dev: the development layer's panels from the start\n"
+			"  --mcp: chevoz_headless --mcp's server on stdin and stdout, on the window's machine (#92): load starts a disc as\n"
+			"    the player does, paused; the window closes when stdin does\n"
 			"  --rate-log: a line a second with the frame, the rate and the audio queued ahead (#143)\n"
 			"  --gpu-adapter <auto|hardware|warp>: Direct3D 12's adapter for this run, over Settings > Video (#293): auto, the\n"
 			"    GPU, and Windows' software renderer (WARP) when the GPU fails before the first frame; hardware, the GPU only;\n"
 			"    warp, the software renderer only\n"
 			"  --load-state without --frames: the window's first game starts from the state\n"
+			"  --record <file>: the first game's input written as it is played (the pads or the keyboard), frame by frame,\n"
+			"    in chevoz_headless --record's format; chevoz_headless --replay plays it back (#261). From a --load-state,\n"
+			"    the state is written beside it too, as \"<file>.state\", for the headless's --load-state\n"
+			"  --replay <file>: the first game's input is the recording's, the player's once it ends\n"
 			"  --frames, --frame-hashes: no window; run n frames as fast as the machine goes and write each frame as\n"
 			"    \"<frame> <FNV-1a 32 of the RGBA, 8 hex digits> <width>x<height>\", chevoz_headless --frame-hashes's line.\n"
 			"    Several discs power the machine on one after another in this process, each into the --frame-hashes after it.\n"
@@ -219,13 +224,30 @@ namespace app
 		});
 	}
 
+	// What main() read from the command line beyond the App's fields.
+	struct Options
+	{
+		std::vector<std::string> libraries;
+		std::string data;
+		std::string hashes;
+		long long frames = 0;
+		std::string padScript;
+		std::string loadState;   // the window's first run starts from it (#143)
+		std::string record, replayInput;   // --record, --replay: the first game's input written, or fed back (#261)
+		bool rateLog = false;    // --rate-log (#143)
+		long long loseGpuAt = 0; // --lose-gpu (#293): the interface frame the device is removed in; 0, never
+		std::string loseGpuWhen; // --lose-gpu's start, draw or late
+		std::string gpuAdapter;  // --gpu-adapter (#293): auto, hardware or warp over the setting; empty, the setting's
+		FILE* mcp = nullptr;     // --mcp (#92): where the protocol is written
+	};
+
 	// The hash check of #88: the same machine and the same composition as the window, without a window, so its
 	// lines compare with chevoz_headless --frame-hashes's. The discs power the machine on in turn on one CoreThread,
 	// as the window starts one game after another (#130), so a disc's lines here compare with its own in a fresh
 	// process.
 	static int runHashes(App& app, const std::vector<std::string>& discs, long long frames,
 		const std::vector<std::string>& outs, const std::string& endStatePath, long long saveFrame,
-		const std::string& savePath, const std::string& loadPath)
+		const std::string& savePath, const std::string& loadPath, const Options& options)
 	{
 		if(!SDL_Init(0)) { std::fprintf(stderr, "chevoz: SDL_Init: %s\n", SDL_GetError()); return 1; }
 		std::ofstream endStates;
@@ -239,6 +261,8 @@ namespace app
 		if(!app.settings.folder().empty()) configureCore(app, core);
 		if(saveFrame > 0) core.saveAtFrame(saveFrame, savePath);
 		if(!loadPath.empty()) core.loadBeforeStart(loadPath);
+		core.recordNext(options.record);
+		core.replayNext(options.replayInput);
 		for(size_t i = 0; i < discs.size(); i++)
 		{
 			app.settings.setGame("");   // the disc before's own settings aren't this one's
@@ -253,21 +277,6 @@ namespace app
 		SDL_Quit();
 		return 0;
 	}
-
-	// What main() read from the command line beyond the App's fields.
-	struct Options
-	{
-		std::vector<std::string> libraries;
-		std::string data;
-		std::string hashes;
-		long long frames = 0;
-		std::string padScript;
-		std::string loadState;   // the window's first run starts from it (#143)
-		bool rateLog = false;    // --rate-log (#143)
-		long long loseGpuAt = 0; // --lose-gpu (#293): the interface frame the device is removed in; 0, never
-		std::string loseGpuWhen; // --lose-gpu's start, draw or late
-		std::string gpuAdapter;  // --gpu-adapter (#293): auto, hardware or warp over the setting; empty, the setting's
-	};
 
 #if CHEVOZ_DEV_LAYER
 	// --lose-gpu's probe (#293): the device removed at the point of the frame `when` names.
@@ -830,6 +839,8 @@ namespace app
 			core.setAudioLead(app.audio.latencyFrames);
 			core.setRateLog(options.rateLog);
 			if(!options.loadState.empty()) core.loadBeforeStart(options.loadState);
+			core.recordNext(options.record);
+			core.replayNext(options.replayInput);
 			Presenter presenter(device);
 			TextureCache thumbs(device);
 			app.thumbs = &thumbs;
@@ -856,6 +867,16 @@ namespace app
 			SetupState setup;
 			// A disc asked for (the command line, the open dialog or the gallery), started on the next turn of the loop.
 			std::string wanted = app.discPath;
+			// --mcp (#92): the client's lines are read on a thread of their own and served once an interface frame.
+			std::unique_ptr<McpWindow> mcp;
+			std::unique_ptr<McpLines> mcpLines;
+			if(options.mcp)
+			{
+				mcp = std::make_unique<McpWindow>([out = options.mcp](const std::string& line)
+					{ std::fwrite(line.data(), 1, line.size(), out); std::fputc('\n', out); std::fflush(out); },
+					[&wanted](const std::string& disc) { wanted = disc; });
+				mcpLines = std::make_unique<McpLines>();
+			}
 			bool padHeld = false;        // the press that started a game stays off the game until let go
 			const long long hashFrames = options.hashes.empty() ? 0 : options.frames;
 			uint64_t uiFrame = 0;
@@ -988,32 +1009,8 @@ namespace app
 								app.padStates[port] = PadPortState{};
 								if(app.controllersPort == port) app.padCapture = -1;
 							}
-					// The Controllers section waits for a press (#91): the next button, or an axis pushed past its threshold,
-					// of the port's pad is the Saturn button's new binding; Back cancels.
-					SDL_Gamepad* capturing = app.padCapture >= 0 ? app.pads[app.controllersPort] : nullptr;
-					if(capturing && (event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || event.type == SDL_EVENT_GAMEPAD_AXIS_MOTION)
-						&& event.gdevice.which == SDL_GetGamepadID(capturing))
-					{
-						PadBinding bound;
-						if(event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && event.gbutton.button != SDL_GAMEPAD_BUTTON_GUIDE)
-							bound.button = event.gbutton.button;
-						else if(event.type == SDL_EVENT_GAMEPAD_AXIS_MOTION && (event.gaxis.value > PAD_AXIS_THRESHOLD || event.gaxis.value < -PAD_AXIS_THRESHOLD))
-						{
-							bound.axis = event.gaxis.axis;
-							bound.sign = event.gaxis.value > 0 ? 1 : -1;
-						}
-						// The wheel takes only an axis: a button other than Back leaves it waiting (#260).
-						if(app.padCapture == PB_WHEEL && bound.button >= 0 && bound.button != SDL_GAMEPAD_BUTTON_BACK) bound.button = -1;
-						if(bound.button == SDL_GAMEPAD_BUTTON_BACK) app.padCapture = -1;
-						else if(bound.button >= 0 || bound.axis >= 0)
-						{
-							savePadBinding(app.settings, padGuid(capturing), app.padCapture, bound);
-							app.padMaps[app.controllersPort] = loadPadMap(app.settings, padGuid(capturing));
-							app.requests.saveSettings = true;
-							app.padCapture = -1;
-						}
-						continue;   // the press was the binding's, not the interface's
-					}
+					// The Controllers section waits for a press (#91, ui_settings.h).
+					if(captureBinding(app, event)) continue;
 					// A press on the pad after the pointer moved: the pointer hides ImGui's nav cursor, and ImGui drops
 					// the pad's A while it is hidden, so changing from the mouse to the pad lost the first press.
 					if(event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) ImGui::SetNavCursorVisible(true);
@@ -1061,7 +1058,14 @@ namespace app
 					app.requests.quit = true;
 				}
 				if(done || app.requests.quit) break;
-				if(SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED) { SDL_Delay(MINIMISED_WAIT_MS); continue; }
+				// The MCP is served with the window minimised too. The client closing its end closes the window.
+				if(mcp)
+				{
+					std::string line;
+					while(mcpLines->take(line, false)) mcp->push(std::move(line));
+					if(!mcp->poll(core) && mcpLines->ended()) app.requests.quit = true;
+				}
+				if(wanted.empty() && (SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED)) { SDL_Delay(MINIMISED_WAIT_MS); continue; }
 				const Uint64 ticks = SDL_GetTicks();
 				const double elapsed = (double)(ticks - lastTicks) / MS_PER_SECOND;
 				lastTicks = ticks;
@@ -1119,6 +1123,7 @@ namespace app
 					wanted.clear();
 				}
 				if(playing.active && core.started() && !core.paused() && !core.finished()) playing.seconds += elapsed;
+				app.playedSeconds = playing.active ? library.state(playing.key).playedSeconds + static_cast<int64_t>(playing.seconds) : -1;
 				// The no-picture notice (#130): NO_PICTURE_FRAMES frames since power-on, every one of one colour. The
 				// check ends at the first frame with a picture, so the frame is scanned only while the screen is
 				// black. The region notice, when it is up, already says why the screen is black.
@@ -1462,6 +1467,8 @@ int main(int argc, char** argv)
 		else if(arg == "--library" && hasValue) options.libraries.push_back(argv[++i]);
 		else if(arg == "--data" && hasValue) options.data = argv[++i];
 		else if(arg == "--rate-log") options.rateLog = true;
+		else if(arg == "--record" && hasValue) options.record = argv[++i];
+		else if(arg == "--replay" && hasValue) options.replayInput = argv[++i];
 		else if(arg == "--gpu-adapter" && hasValue)
 		{
 			options.gpuAdapter = argv[++i];
@@ -1478,6 +1485,11 @@ int main(int argc, char** argv)
 			if(options.loseGpuAt <= 0 || (options.loseGpuWhen != "start" && options.loseGpuWhen != "draw" && options.loseGpuWhen != "late")) { usage(argv[0]); return 2; }
 		}
 #endif
+		else if(arg == "--mcp")
+		{
+			options.mcp = saturn::mcpTakeStdout();
+			if(!options.mcp) { std::fprintf(stderr, "chevoz: --mcp: stdout can't be taken\n"); return 2; }
+		}
 		else if(arg == "--dev")
 		{
 #if CHEVOZ_DEV_LAYER
@@ -1499,6 +1511,8 @@ int main(int argc, char** argv)
 			if(hashes.size() != discs.size() || app.biosPath.empty()) { usage(argv[0]); return 2; }
 			// A state is one disc's: with several, which one it would be isn't said.
 			if(discs.size() > 1 && (!saveState.empty() || !loadState.empty())) { usage(argv[0]); return 2; }
+			// A recording is one disc's too (#261).
+			if(discs.size() > 1 && (!options.record.empty() || !options.replayInput.empty())) { usage(argv[0]); return 2; }
 			long long saveFrame = 0;
 			std::string savePath;
 			if(!saveState.empty())
@@ -1513,7 +1527,7 @@ int main(int argc, char** argv)
 				std::fprintf(stderr, "chevoz: --data: can't read %s\n", app.settings.path().c_str());
 				return 2;
 			}
-			return runHashes(app, discs, options.frames, hashes, endState, saveFrame, savePath, loadState);
+			return runHashes(app, discs, options.frames, hashes, endState, saveFrame, savePath, loadState, options);
 		}
 		if(hashes.size() > 1 || !endState.empty() || !saveState.empty() || !loadState.empty()) { usage(argv[0]); return 2; }
 		options.hashes = hashes[0];

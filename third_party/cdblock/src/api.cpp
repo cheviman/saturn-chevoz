@@ -397,6 +397,19 @@ int cdblock_host_response_word(cdblock_board *b, unsigned word, uint16_t *value)
     });
 }
 
+int cdblock_host_peek_response_word(const cdblock_board *b, unsigned word, uint16_t *value)
+{
+    if (word > 3)
+        return -1;
+    *value = b->board->interface_chip().peek_response_word(word);
+    return 0;
+}
+
+int cdblock_host_peek_fifo(const cdblock_board *b, size_t ahead, uint16_t *value)
+{
+    return b->board->interface_chip().peek_fifo(ahead, *value) ? 1 : 0;
+}
+
 uint16_t cdblock_host_flags(cdblock_board *b)
 {
     return b->board->interface_chip().host_flags();
@@ -654,6 +667,15 @@ int cdblock_drive_disc_present(cdblock_board *b, int present)
     if (!disc->tray_opened())
         return fail(b, "the tray is closed, and the disc goes in or out only while it is open");
     disc->set_disc(present != 0);
+    return 0;
+}
+
+int cdblock_drive_disc_position(cdblock_board *b, uint32_t *frame_address)
+{
+    auto *disc = dynamic_cast<cdblock::DiscDrive *>(&b->board->drive());
+    if (!disc)
+        return fail(b, "the drive is not the disc drive");
+    *frame_address = disc->frame();
     return 0;
 }
 

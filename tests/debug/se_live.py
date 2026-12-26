@@ -10,9 +10,9 @@
  *                  step; and the control that the comparison sees a change: a poke makes the state hash part from the
  *                  run without it from that frame on. Last, INP's pad lands in the SMPC's port as the MCP face's
  *                  input does, whose bytes mcp.py checks against the cable's bit order.
- *    Version:      0.1.1
+ *    Version:      0.3.0
  *    Created:      21-12-2026
- *    Modified:     21-12-2026 (0.1.1: INP's pad against the MCP face's input)
+ *    Modified:     26-12-2026 (0.3.0: #320, the CD block; 0.2.0: #319, the SCSP block), 21-12-2026 (0.1.1: INP's pad against the MCP face's input)
  *    Author:       Sebastian Toyos
 """
 
@@ -151,6 +151,9 @@ class Live:
 		if n not in (0, SCSP_BLOCK_BYTES):
 			raise mcp.Failure("SCSP block of %d bytes" % n)
 		r["scsp"] = self.read(n)
+		# v14's records, 36 bytes a slot: key on, sounding, segment, format, loop, octave, TL, DISDL, DIPAN, EFSDL,
+		# EFPAN, AR, D1R, D2R, RR, DL, then level and FNS (u16), SA, LSA, LEA and position (u32).
+		r["slots"] = [struct.unpack("<5Bb10B2H4I", r["scsp"][at:at + 36]) for at in range(0, n, 36)]
 		n = self.u32()
 		if n not in (0, CD_BLOCK_BYTES):
 			raise mcp.Failure("CD block of %d bytes" % n)
@@ -283,6 +286,8 @@ def run(options):
 	first = c.request("GET")
 	check(first["paused"] == 1 and first["frame"] == 0 and list(first["lengths"]) == LENGTHS, "held at frame 0, every section served whole",
 		"%s %s" % (first["frame"], first["lengths"]))
+	check(len(first["slots"]) == 32 and all(s[1] == 0 and s[2] == 3 and s[16] == 0x3FF and s[21] == 0 for s in first["slots"]),
+		"the SCSP block's 32 slots, all off at power on (#319)")
 	check(first["caps"] == CAPS and first["seq"] == 0 and first["keymap"] == tuple([-1] * 26), "capabilities, no halt yet, no keyboard bound")
 	check(any("protocol v25" in line for line in first["log"]), "the log block says what is served", str(first["log"]))
 	c.request("RUN")
@@ -318,6 +323,11 @@ def run(options):
 	apart = [name for name, data in compared if mcp.without_computed(name, mine[name]) != mcp.without_computed(name, data)]
 	check(len(compared) == 7 and not apart, "every section at frame %d is --dump's and --trace's, in the hardware's order (%s)" %
 		(at, ", ".join(name for name, _ in compared)), ", ".join(apart))
+	# v15 (#320): the drive's record, FADs then SeTypes.h's status; this ROM plays nothing, so no range, and the drive
+	# is still starting (seek) or paused.
+	cd = struct.unpack("<3IB3x", r["cd"]) if len(r["cd"]) == CD_BLOCK_BYTES else None
+	check(cd is not None and cd[0] >= 150 and cd[1:3] == (0, 0) and cd[3] in (1, 4),
+		"the CD block's record: no play range, seek or pause (#320)", str(cd))
 	regs_ok = mcp.CODE_AT <= r["master"][22] < 2 * mcp.CODE_AT and r["master"][0] > 0
 	check(regs_ok, "the master's PC (the SH-2 section's last word) is in the counting loop", "%08X" % r["master"][22])
 

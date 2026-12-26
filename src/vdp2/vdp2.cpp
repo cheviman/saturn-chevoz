@@ -1,9 +1,9 @@
 /**
  *    Name:         vdp2.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.16
+ *    Version:      0.1.17
  *    Created:      17-11-2026
- *    Modified:     21-12-2026 (0.1.16: #262, patternName split out of _pixelOfName; the back and line screens' table
+ *    Modified:     26-12-2026 (0.1.17: #344, the coefficient table in color RAM with CRKTE), 21-12-2026 (0.1.16: #262, patternName split out of _pixelOfName; the back and line screens' table
  *                  addresses kept), 10-12-2026 (#259 asks whether the console's OR is per cell)
  *    Author:       Sebastian Toyos
  */
@@ -1177,7 +1177,7 @@ int Vdp2::_testBothWindows(const WindowState& v, int x, int y)
 // ==== chunk vdp2_02 ====
 void Vdp2::onlyLayer(const std::string& name)
 {
-	this->layersOff = { "nbg0", "nbg1", "nbg2", "nbg3", "rbg0", "rbg1" };
+	this->layersOff = { "nbg0", "nbg1", "nbg2", "nbg3", "rbg0", "rbg1", "sprite" };
 	this->layersOff.erase(name);
 	this->ignorePriority = true;
 }
@@ -1339,14 +1339,16 @@ void Vdp2::render(Vdp2Config* cfg)
 			this->_renderNBG(layer);
 	}
 	// The sprite layer's dots among the screens' images (#117)
-	this->_spriteImages();
+	// The sprite layer off (layersOff, the debugging layers' switch, #92): none of its dots, shadows included.
+	const bool spritesOff = this->layersOff.count("sprite") != 0;
+	if(!spritesOff) this->_spriteImages();
 	// The frame from the images: the top image's color calculation with the images under it (#97)
 	this->_resolveImages(*cfg);
 	this->_layerTab.clear();
 	// After every layer's color calculation, the top image's color offset (#27).
 	this->_applyColorOffset();
 	// The sprite layer's shadows over the finished frame (#115, #117)
-	this->_spriteShadows();
+	if(!spritesOff) this->_spriteShadows();
 }
 
 // ---------------------------------------------------------------------------
@@ -2585,6 +2587,9 @@ Vdp2::LayerConfig Vdp2::_configRBG1(int colorMode, bool vramBig)
 // the coefficient data is used
 #define VDP2_KTCTL_KLCE 0x10
 #define VDP2_KTCTL_B_SHIFT 8
+// the coefficient table's place in color RAM with CRKTE: the latter half, 100800H-100FFFH (6.4, p.163)
+#define VDP2_CRAM_COEF_BASE 0x800
+#define VDP2_CRAM_COEF_MASK 0x7FF
 // the screen-over pattern names OVPNRA (1800B8H) and OVPNRB (1800BAH) (section 4.10, p.115)
 #define VDP2_REG_OVPNRA 0xB8
 #define VDP2_REG_OVPNRB 0xBA
@@ -2676,6 +2681,7 @@ Vdp2::LayerConfig::RotationParams Vdp2::_readTableRotation(int which)
 		i = this->_vl(addr); rot.deltaKAst = sx(static_cast<int32_t>(i), 0x03FFFFC0, 0x02000000) / 65536.0; addr += 4;
 		i = this->_vl(addr); rot.deltaKAx = sx(static_cast<int32_t>(i), 0x03FFFFC0, 0x02000000) / 65536.0; addr += 4;
 		const uint16_t ktaof = this->_r(0xB6);
+		rot.coefInCram = (this->_r(VDP2_REG_RAMCTL) & VDP2_RAMCTL_CRKTE) != 0;
 		if(which == 0)
 		{
 			rot.coefdatasize = (ktctl & 0x2) ? 2 : 4;
@@ -3113,13 +3119,30 @@ void Vdp2::_readCoef(LayerConfig::RotationParams& rot, int idx)
 	int msb;
 	double val;   // the coefficient, a fraction (v / 4 ... v / 65536)
 
+	// CRKTE (RAMCTL bit 15): the table is in the latter half of color RAM, 100800H-100FFFH, and of the address
+	// that KAst, delta KAst and delta KAx make only the integer part's lower 10 bits count (ST-058-R2 6.4, p.163),
+	// so KTAOF, which adds multiples of 10000H, places nothing there. A 1-word entry is then one of the half's
+	// 1,024 words. Color RAM is read at the frame's end, as for the colors (#339).
+	//? 1,024 entries of 2 words don't fit in the half: entry n is taken at (n x 4) within it, so entries
+	//? 512-1023 read 0-511 again.
+	//? The manual asks for color RAM mode 1 (p.149); in modes 0 and 2 the same bytes of the CPU's view are read.
+	//? It also says a table read per line must be in VRAM (p.163): with CRKTE at 1 one is read from color RAM too.
+	const auto word = [this, &rot](uint32_t a) -> uint16_t {
+		if(!rot.coefInCram) return this->_vw(a);
+		const uint8_t* b = this->bus->cram.data() + (VDP2_CRAM_COEF_BASE | (a & VDP2_CRAM_COEF_MASK));
+		return static_cast<uint16_t>(b[0] << 8 | b[1]);
+	};
+	const auto longword = [&word](uint32_t a) -> int32_t {
+		return static_cast<int32_t>(static_cast<uint32_t>(word(a)) << 16 | word(a + 2));
+	};
+
 	if(rot.coefmode == 3)
 	{
 		// Mode 3: the coefficient offsets Xp instead of scaling kx/ky.
 		if(rot.coefdatasize == 2)
 		{
 			addr &= 0x7FFFE;
-			const int i = this->_vw(addr);
+			const int i = word(addr);
 			msb = (i >> 15) & 0x1;
 			int v = i & 0x7FFF; if(v & 0x4000) v -= 0x8000;
 			val = v / 4.0;
@@ -3127,7 +3150,7 @@ void Vdp2::_readCoef(LayerConfig::RotationParams& rot, int idx)
 		else
 		{
 			addr &= 0x7FFFC;
-			const int i = static_cast<int32_t>(this->_vl(addr));
+			const int i = longword(addr);
 			msb = (static_cast<uint32_t>(i) >> 31) & 0x1;
 			int v = i & 0x007FFFFF; if(v & 0x00800000) v -= 0x01000000;
 			val = v / 256.0;
@@ -3141,7 +3164,7 @@ void Vdp2::_readCoef(LayerConfig::RotationParams& rot, int idx)
 	if(rot.coefdatasize == 2)
 	{
 		addr &= 0x7FFFE;
-		const int i = this->_vw(addr);
+		const int i = word(addr);
 		msb = (i >> 15) & 0x1;
 		int v = i & 0x7FFF; if(v & 0x4000) v -= 0x8000;
 		val = v / 1024.0;
@@ -3149,7 +3172,7 @@ void Vdp2::_readCoef(LayerConfig::RotationParams& rot, int idx)
 	else
 	{
 		addr &= 0x7FFFC;
-		const int i = static_cast<int32_t>(this->_vl(addr));
+		const int i = longword(addr);
 		msb = (static_cast<uint32_t>(i) >> 31) & 0x1;
 		int v = i & 0x00FFFFFF; if(v & 0x00800000) v -= 0x01000000;
 		val = v / 65536.0;

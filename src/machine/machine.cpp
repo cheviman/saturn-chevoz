@@ -1,9 +1,9 @@
 /**
  *    Name:         machine.cpp
  *    Description:  The emulated console as one machine (machine.h), moved out of headless.cpp as it was (#88).
- *    Version:      0.4.25
+ *    Version:      0.4.27
  *    Created:      29-11-2026
- *    Modified:     22-12-2026 (0.4.25: #328, which SH-2 runs, and the ring's watch over a SYSRES), 21-12-2026 (0.4.22: #299, the drive's second disc, kept across a SYSRES; readDisc out of loadDiscFromCue; 0.4.17: #256, a SYSRES hands the SCSP's samples not yet drained to the new engine;
+ *    Modified:     26-12-2026 (0.4.27: #307, no average shares to clear for a stopped slave; 0.4.26: #93, insertDisc, insideFolder for the libretro core's .m3u, a disc taken out stays out over a SYSRES, and an image with no sector refused), 22-12-2026 (0.4.25: #328, which SH-2 runs, and the ring's watch over a SYSRES), 21-12-2026 (0.4.22: #299, the drive's second disc, kept across a SYSRES; readDisc out of loadDiscFromCue; 0.4.17: #256, a SYSRES hands the SCSP's samples not yet drained to the new engine;
  *                  0.4.18: #266, a state loaded where it is, uncopied, and saved into a stream reserved once; 0.4.19: #267, the doorbell burst's cycles come off the slave's part of the segment; 0.4.20: #269, a SYSRES keeps SETTIME's day of the week; 0.4.21: #171, EV_SMPC dispatched, a SYSRES's power-on at its cycle; 0.4.23: #295, the Action Replay's DRAM cleared and its flash's modes left at power-on; 0.4.24: #261, biosHash and fnv1a are machine.h's, a recording names the BIOS by them),
  *                  18-12-2026 (0.4.16: #297, V-Blank-OUT's interrupt before its line 0), 13-12-2026 (#232: a SYSRES keeps OREG31, its code, for the boot ROM it starts; #251: and the SCSP's and SCU DSP's hooks;
  *                  0.4.12: #233, a path that is neither a disc nor a folder is refused, not taken as its folder;
@@ -15,6 +15,7 @@
 #include "machine/machine.h"
 #include "machine/state_io.h"
 #include "scsp/ring_watch.h"
+#include "system_bus/write_record.h"
 #include "scsp/scsp.h"
 #include "scu/scu.h"
 #include "headless/disc_folder.h"
@@ -59,6 +60,7 @@ namespace machine
 	std::unique_ptr<Cartridge> cart;      // same for the cartridge (bus.putCartridge keeps a pointer)
 	int64_t framesEmulated = 0;
 	FrameHooks* frameHooks = nullptr;
+	FrameHooks* frameObserver = nullptr;
 
 	static const int32_t HISTORY_PC_SIZE = 64;
 	static std::vector<int32_t> pcHistory(HISTORY_PC_SIZE, 0);
@@ -117,6 +119,7 @@ namespace machine
 	// Returns the cycles the step took.
 	static int64_t slaveStep(Sh2& slave)
 	{
+		if(frameObserver) frameObserver->sh2Before(slave);
 		if(frameHooks) frameHooks->sh2Before(slave);
 		const int64_t before = slave.cycles;
 		const uint32_t pcBefore = slave.pc;
@@ -152,8 +155,8 @@ namespace machine
 		// asleep (SLEEP, it consumes no cycles) and the reset.
 		// Each CPU runs the segment less what it already ran of it (#60): its cycles and the clock's stay one count.
 		int64_t spentM = 0;
-		// The bus the two SH-2 share (#23): each one's accesses wait for the other's bus time, the master's for the
-		// slave's last segment, the slave's for the master's segment just run.
+		// The bus the two SH-2 share (#23, #307): the master records its cycles, the slave takes its own against them
+		// and what it holds the master waits for (Sh2::busSegmentBegin).
 		//? A dry jump (runDry) charges no bus time: a CPU spinning on a cache-through flag takes the bus from the
 		//? other on the console, and not here.
 		const bool slaveRuns = bus.smpcSlaveOn && cpuSlave;
@@ -173,6 +176,7 @@ namespace machine
 				const int32_t jump = cpu->runDry(static_cast<int32_t>(n - masterAhead - spentM));
 				if(jump > 0){ spentM += jump; continue; }
 			}
+			if(frameObserver) frameObserver->sh2Before(*cpu);
 			if(frameHooks) frameHooks->sh2Before(*cpu);
 			pcHistory[historyPcWritten++ & (HISTORY_PC_SIZE - 1)] = static_cast<int32_t>(cpu->pc);
 			int64_t before = cpu->cycles;
@@ -227,11 +231,11 @@ namespace machine
 		else
 		{
 			slaveAhead = 0;
-			// A slave that doesn't run takes nothing from the master's bus.
-			if(cpuSlave) { cpuSlave->busHeldLast = 0; cpuSlave->busCountLast = 0; }
 		}
-		// An event the slave put inside the segment lands at its end: the master has run past it.
-		//? Up to a segment late, a line at most: the slave's SCU DMA starts are not cut for.
+		// The slave's SMPC command and SCU DMA are timed from its own write (#305, SystemBus::_writerCycle). An event
+		// of it that falls inside this segment, a short DMA's end, is dispatched at the segment's end: the master has
+		// run past it.
+		//? Its interrupt reaches the master up to a segment late then, a line at most; DSTA reads right before it.
 		bus.segmentCut = false;
 		bus.initiator = Initiator::NONE;
 		return n;
@@ -331,6 +335,7 @@ namespace machine
 		// and the second disc still waiting for that CDOFF if it hasn't come.
 		CdReader* const inDrive = driveDisc && bus.cdReader == driveDisc.get() ? driveDisc.get() : reader.get();
 		CdReader* const driveNext = bus.cdDriveNext;
+		const bool noDisc = !bus.cdReader;   // taken out (SystemBus::ejectDisc, #93): it stays out
 		const auto backupRam = std::make_unique<decltype(bus.backupRam)>(bus.backupRam);
 		const bool backupDirty = bus.backupDirty;
 		const auto smem = bus.smpcSmem;
@@ -356,6 +361,7 @@ namespace machine
 		const auto endHook = bus.scspEngine->endHook;
 		const auto stepHook = bus.scuDsp->stepHook;
 		RingWatch* const ringWatch = bus.ringWatch;   // --dsp-ring-notices, or a debugging session's (#328)
+		WriteRecord* const writeRecord = bus.writeRecord;   // a debugging session's (#321)
 		// The SCSP's samples made since the frame's last drain, and its count, the index of --audio's next sample
 		// (#61) that --scsp-keys's lines carry: the new engine starts with them, after the reset() below that empties
 		// its ring. Before #256 they went with the old engine, up to a frame's worth cut from the WAV, and the count
@@ -400,6 +406,7 @@ namespace machine
 		bus.scspEngine->endHook = endHook;
 		bus.scuDsp->stepHook = stepHook;
 		if(ringWatch) bus.watchRing(ringWatch);
+		if(writeRecord) bus.recordWrites(writeRecord);
 
 		wireChips();
 		reset();
@@ -417,7 +424,7 @@ namespace machine
 			cart->powerOn();   // the Action Replay's flash leaves its modes, keeps its array (#295)
 			bus.putCartridge(cart.get());
 		}
-		if(inDrive) bus.mountDisc(inDrive);
+		if(inDrive && !noDisc) bus.mountDisc(inDrive);
 		bus.cdDriveNext = driveNext;
 	}
 
@@ -696,6 +703,7 @@ namespace machine
 	bool fullNamesDisc = false;
 	std::vector<uint8_t> cdblockFirmware;
 	bool cdDriveOde = false;
+	bool cdDriveSaroo = false;
 
 	// Reads a backup image (--backup, --cart-backup, #32) over `size` bytes at `dest`. A missing file is not an
 	// error: the run starts with the memory as the console leaves it and the file is written at the end. A file of
@@ -735,7 +743,7 @@ namespace machine
 	// leading / or \) or one with ".." is not followed, only its base name is looked for. The gallery reads every cue
 	// of a library by itself (#90), and a FILE naming \\host\share\x.bin would have Windows contact that host and
 	// send it the user's credentials.
-	static bool insideFolder(const fs::path& n)
+	bool insideFolder(const fs::path& n)
 	{
 		if(n.has_root_name() || n.has_root_directory()) return false;
 		for(const fs::path& part : n)
@@ -825,11 +833,16 @@ namespace machine
 		bus.putCartridge(cart.get());
 	}
 
+	void insertDisc(CdReader* disc)
+	{
+		if(!bus.mountDisc(disc)) throw DiscError("Could not mount the disc (image without readable tracks)");
+		chooseCartridge(disc);
+	}
+
 	std::unique_ptr<CdReader> loadDiscFromCue(const std::string& path)
 	{
 		std::unique_ptr<CdReader> disc = readDisc(path);
-		if(!bus.mountDisc(disc.get())) throw DiscError("Could not mount the disc (image without readable tracks)");
-		chooseCartridge(disc.get());
+		insertDisc(disc.get());
 		return disc;
 	}
 
@@ -1011,7 +1024,10 @@ namespace machine
 		}
 
 		// mountDisc's own refusal (SystemBus::mountDisc), said before the disc is mounted
-		if(!ok || reader->tracks.empty())
+		// An image with no whole sector has a track and nothing in it: no disc (#93, an empty .iso loaded and ran).
+		bool sectors = false;
+		for(const CdReader::Track& track : reader->tracks) sectors = sectors || track.sectorsCount > 0;
+		if(!ok || !sectors)
 		{
 			{ std::ostringstream message; message << "Could not mount the disc (image without readable tracks)"; throw DiscError(message.str()); }
 		}
@@ -1120,6 +1136,32 @@ namespace machine
 	// saveState's last size: how much its next stream reserves (#266). Atomic: the history saves on the core thread.
 	static std::atomic<size_t> stateBytesHint{ 0 };
 
+	// What names the second disc (#312): an audio CD has no product number, so its tracks' table names it, with the
+	// product number when it has one. "" without --drive-disc.
+	//? Two discs with the same tracks, sector for sector in length, are not told apart: hashing the image's bytes would
+	//? cost every save its size.
+	static std::string driveDiscName()
+	{
+		if(!driveDisc) return std::string();
+		std::vector<uint8_t> table;
+		const auto put = [&table](uint64_t v)
+		{
+			for(int shift = 0; shift < 64; shift += 8) table.push_back(static_cast<uint8_t>(v >> shift));
+		};
+		for(const CdReader::Track& t : driveDisc->tracks)
+		{
+			put(t.number);
+			put(t.type == "audio" ? 1 : 0);
+			put(t.sectorSize);
+			put(t.lbaStart);
+			put(t.sectorsCount);
+		}
+		char hash[9];
+		std::snprintf(hash, sizeof hash, "%08X", fnv1a(table.data(), table.size()));
+		const auto* info = driveDisc->info();
+		return (info ? info->productNumber + " " : std::string()) + std::to_string(driveDisc->tracks.size()) + " tracks " + hash;
+	}
+
 	// The header: what the state needs mounted to mean anything. Saving writes this machine's; loading compares.
 	static void walkHeader(StateIo& s)
 	{
@@ -1130,6 +1172,8 @@ namespace machine
 		s.io(version);
 		s.io(product);
 		s.io(bios);
+		std::string drive = driveDiscName();
+		s.io(drive);
 		if(!s.loading) return;
 		if(version != STATE_VERSION)
 			throw StateError("the state is version " + std::to_string(version) + ", this build reads " + std::to_string(STATE_VERSION));
@@ -1137,6 +1181,9 @@ namespace machine
 			throw StateError("the state is of the disc " + product + ", the disc mounted is " + discProduct());
 		if(bios != biosHash())
 			throw StateError("the state was saved with another BIOS");
+		if(drive != driveDiscName())
+			throw StateError("the state's second disc (--drive-disc) is " + (drive.empty() ? std::string("none") : drive)
+				+ ", this run's is " + (driveDisc ? driveDiscName() : std::string("none")));
 	}
 
 	// This file's statics, then every chip. The order is the file's: a change to it is a new STATE_VERSION.
@@ -1155,6 +1202,15 @@ namespace machine
 		s.ioFixed(pcHistory, "master PC history");
 		s.io(historyPcWritten);   // any value: masked to the ring where it is used
 		plan.serialize(s);
+		// Which disc the drive holds (#312): wiring the bus keeps, so a load puts it back before the bus's part, the
+		// CD block's board among it.
+		bool swapped = driveDisc && !bus.cdDriveNext;
+		s.io(swapped);
+		if(s.loading)
+		{
+			s.require(!swapped || driveDisc, "second disc in the drive");
+			if(driveDisc) bus.wireDrive(swapped ? driveDisc.get() : reader.get(), swapped ? nullptr : driveDisc.get());
+		}
 		bus.serialize(s);
 		cpu->serialize(s);
 		cpuSlave->serialize(s);
@@ -1293,6 +1349,7 @@ namespace machine
 
 		wireChips();
 		bus.cdDriveOde = cdDriveOde;
+		bus.cdDriveSaroo = cdDriveSaroo;
 		// The CD block (#179): the board with the caller's firmware, or the high-level one; the log says which.
 		if(!cdblockFirmware.empty())
 		{

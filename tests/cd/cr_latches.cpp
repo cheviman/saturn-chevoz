@@ -244,7 +244,7 @@ namespace
 				bus.writeWord(CR1, COMMAND_GET_HWINFO << STATUS_SHIFT);
 				bus.writeWord(CR2, 0);
 				bus.writeWord(CR3, 0);
-				bus.cdPeriodic();
+				bus.cdTick(SECTOR_TIME);	// the drive's report, once a sector (#331)
 				bus.writeWord(CR4, 0);
 				bus.cdTick(SECTOR_TIME);
 				const uint8_t status = static_cast<uint8_t>(bus.readWord(CR1) >> STATUS_SHIFT);
@@ -363,7 +363,7 @@ int main()
 			bus->writeWord(CR3, 0);
 
 			// Periodic report lands in the response latches
-			bus->cdPeriodic();
+			bus->cdTick(SECTOR_TIME);
 
 			// Read CR1 only to check the periodic flag
 			uint16_t cr1_periodic = bus->readWord(CR1);

@@ -131,6 +131,15 @@ Not GPL: BSD-3, compatible with distribution inside a GPL program.
   `MAME-NOTICE.txt`. Its `LICENSE`, `CREDITS.md` and `MAME-NOTICE.txt` are kept beside it; `VENDORED.md` says what
   was copied, what was left out and the one local change. Not linked into chevoz yet (#179).
 
+## libretro API header (#93)
+
+Not GPL: MIT, compatible with distribution inside a GPL program.
+
+- **libretro.h** (`third_party/libretro`): the API between `chevoz_libretro` and a libretro frontend. From
+  https://github.com/libretro/libretro-common, `include/libretro.h` at commit
+  `0dba3604873f41c37cd166dfb700a335743cc343`, unchanged. MIT, Copyright (C) 2010-2024 The RetroArch team: the notice
+  in the header, copied to `third_party/libretro/LICENSE`. Nothing of RetroArch is used.
+
 ## saturn-fullset — the disc image builder, the DSP disassembler and the build's stamp (#300)
 
 - Files: `third_party/saturn-fullset/` (satdisc's image builder and `satdisc`, satdsp's disassembler,

@@ -1,9 +1,9 @@
 /**
  *    Name:         system_bus.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.3.41
+ *    Version:      0.3.42
  *    Created:      17-11-2026
- *    Modified:     26-12-2026 (0.3.41: #337, the CPUs write TEMP and MEMS, their words' order; #332, a change of MSLC takes a while
+ *    Modified:     26-12-2026 (0.3.42: #313, the SCU's DMA and the DMAC at the CD block board), 26-12-2026 (0.3.41: #337, the CPUs write TEMP and MEMS, their words' order; #332, a change of MSLC takes a while
  *                  to show), 22-12-2026 (0.3.40: #189, the line fills outside high work RAM and the 4 MB RAM cartridge's accesses, the console's;
  *                  0.3.39: #329, the V blank's erase is made at V-Blank-OUT, comments; 0.3.38: #329, VBE's level is the one it had at the first H-Blank-IN after V-Blank-IN;
  *                  0.3.37: #284, #253, the console drive's seek by its distance, its FAD and BUSY, and the same start again
@@ -34,6 +34,7 @@
 #include "m68k_core/m68k_core.h"
 #include "scheduler/scheduler.h"
 #include "scsp/ring_watch.h"
+#include "system_bus/write_record.h"
 #include "scsp/scsp.h"
 #include "scu/scu.h"
 #include "system_bus/system_bus.h"
@@ -411,6 +412,11 @@ void saturn::SystemBus::loadBios(const uint8_t* bytes, size_t size, const std::s
 {
 	size_t copyLen = std::min(size, static_cast<size_t>(bootRom.size()));
 	std::memcpy(bootRom.data(), bytes, copyLen);
+	// chevoz's own boot ROM (firmware/bootrom, #335) signs itself after its reset vectors: a run on it must say so.
+	static constexpr char OWN_ROM[] = "CHEVOZ BOOT ROM";
+	static constexpr size_t OWN_ROM_AT = 0x10;
+	if(size >= OWN_ROM_AT + sizeof OWN_ROM && std::memcmp(bytes + OWN_ROM_AT, OWN_ROM, sizeof OWN_ROM) == 0)
+		std::clog << "BIOS: " << name << " is chevoz's own boot ROM for the checks, not the console's BIOS" << std::endl;
 	this->_detectAreaBios(name);
 }
 
@@ -479,19 +485,27 @@ void saturn::SystemBus::smpcEvent()
 	this->_smpcEnd();
 }
 
+// The system clock's cycle of the access being made, as the CPU that makes it stands (#305): the slave SH-2 runs its
+// share of a segment after the master's (stepsBlock), and cycleAlive follows the master, so what the slave started
+// (an SMPC command, an SCU DMA, the VDP1's drawing) was timed from the master's position, up to a segment late.
+// The slave's cycles + busClock is its place on that clock (#267); never before the segment's start, where the clock
+// stands (a slave just powered on has no place of its own yet). Only while the plan is connected.
+int64_t saturn::SystemBus::_writerCycle()
+{
+	if(this->initiator != Initiator::SLAVE || !this->cpuSlave) return this->plan->cycleAlive();
+	return std::max(this->plan->cycle, this->cpuSlave->cycles + this->cpuSlave->busClock);
+}
+
 // A command's time from now: an event at its own cycle with the system clock, as the SCU DMA's end (#126) and timer
 // 1's 0 (#110), so the master's segment is cut there (stepsBlock); without the clock smpcTick counts it down.
 // The SMPC ends its command at the first whole SH-2 cycle its time has passed by, as smpcTick did.
-//? A command the slave SH-2 issues is timed from where the master stands (cycleAlive follows the master): the
-//? slave runs its share of the segment after the master's, so the end lands up to a segment late, as an SCU DMA the
-//? slave starts (stepsBlock). #305
 //ok, 21-12-2026
 void saturn::SystemBus::_smpcPend(double latency, bool irq, bool busyAfter)
 {
 	SmpcPending p{ latency, irq, busyAfter, -1 };
 	if(this->plan)
 	{
-		p.at = this->plan->cycleAlive() + std::max<int64_t>(1, static_cast<int64_t>(std::ceil(latency)));
+		p.at = this->_writerCycle() + std::max<int64_t>(1, static_cast<int64_t>(std::ceil(latency)));
 		this->plan->scheduleIn(EV_SMPC, p.at);
 		this->segmentCut = true;
 	}
@@ -732,6 +746,9 @@ namespace
 	// The A-bus's CS2 space (Figure 1.3, p. 4), where DxWA 000B or 010B is effective (p. 43)
 	constexpr uint32_t SCU_CS2_FIRST = 0x05800000;
 	constexpr uint32_t SCU_CS2_END = 0x05900000;
+	// In it, the CD block's registers and its data port's other address (_mmioReadDevice).
+	constexpr uint32_t CD_REGS_AT = 0x05890000, CD_REGS_END = 0x058A0000;
+	constexpr uint32_t CD_DTR_AT = 0x05818000, CD_DTR_END = 0x05818004;
 	// The C-bus's unit, a long word (Figure 2.1, p. 16)
 	constexpr uint32_t SCU_LONG = 4;
 	// DxWA 001B's 2 bytes (Table 3.3, p. 43): into work RAM-H the console writes each long word at its address rounded
@@ -1008,6 +1025,7 @@ bool saturn::SystemBus::useCdBoard(const std::vector<uint8_t>& firmware, std::st
 {
 	this->cdBoard = CdBoard::create(firmware, error);
 	if(!this->cdBoard) return false;
+	this->_buildWaits();   // the block's pages are the board's to hold (slotWait)
 	this->cdBoard->audioOut = [this](const uint8_t* sector) { if(this->scspEngine) this->scspEngine->receiveCdda(sector); };
 	if(this->cdReader) this->cdBoard->mount(this->cdReader);
 	return true;
@@ -1018,6 +1036,10 @@ bool saturn::SystemBus::useCdBoard(const std::vector<uint8_t>& firmware, std::st
 void saturn::SystemBus::cdBoardRun(int64_t cycles)
 {
 	if(!this->cdBoard || cycles <= 0) return;
+	// The SCU's DMA goes first through the segment the board is about to run (#313): its words at the data port run the
+	// board to their own cycles, and what is left of the segment runs after them.
+	if(this->plan && std::any_of(this->scuDmaRuns.begin(), this->scuDmaRuns.end(), [this](const ScuDmaRun& r) { return this->_scuDmaOnPort(r); }))
+		this->scuDmaCatchUp(this->plan->cycle + cycles);
 	if(!this->cdBoard->advance(static_cast<uint64_t>(cycles), this->clockHz()) && !this->cdBoardFailureShown)
 	{
 		this->cdBoardFailureShown = true;
@@ -1454,6 +1476,10 @@ void SystemBus::_scuDmaAdvance(int64_t now)
 			{
 				const int64_t cost = this->_scuDmaStepCycles(r);
 				if(now != INT64_MAX && r.at + cost > now) { waits = true; break; }
+				if(this->cdBoard && now != INT64_MAX)
+				{
+					if(!this->_scuDmaBoardStep(r, now) || r.at + cost > now) { waits = true; break; }
+				}
 				this->_scuDmaStep(r);
 				r.at += cost;
 			}
@@ -1575,7 +1601,7 @@ void SystemBus::_scuDma(int channel)
 
 	ScuDmaRun run{};
 	run.level = channel;
-	const int64_t now = this->plan ? this->plan->cycleAlive() : 0;
+	const int64_t now = this->plan ? this->_writerCycle() : 0;
 	run.at = now;
 	this->_scuDmaLatch(run);
 	// Started by a write of the engine's own: it goes behind, and the engine's loop gets to it (_scuDmaAdvance).
@@ -1618,19 +1644,25 @@ uint32_t SystemBus::_scuDsta()
 	// A bus without the system clock ends a transfer at once (_scuDma): nothing is ever in operation.
 	if(!this->plan) return 0;
 	this->_scuDspCatchUp();
-	const int64_t now = this->plan->cycleAlive();
+	const int64_t now = this->_writerCycle();
 	uint32_t dsta = 0;
 	bool running = false;
 	for(size_t i = 0; i < this->scuDmaRuns.size(); i++)
 	{
 		const ScuDmaRun& run = this->scuDmaRuns[i];
 		// A held transfer (_scuDmaHold) stays in operation, its time spent or not.
-		if(i == 0 && run.begun && run.lastEntry && !run.held && run.at + this->_scuDmaStretchLeft(run) <= now) continue;
+		// Nor is one through the board's data port stopped before its end: the FIFO can hold it past its time (#313).
+		if(i == 0 && run.begun && run.lastEntry && !run.held && !this->_scuDmaOnPort(run)
+			&& run.at + this->_scuDmaStretchLeft(run) <= now) continue;
 		dsta |= (running ? SCU_DSTA_D0WT : SCU_DSTA_D0MV) << (SCU_DSTA_LEVEL_SHIFT * run.level);
 		running = true;
 	}
 	if(this->scuDsp && this->scuDsp->dmaWaiting()) dsta |= SCU_DSTA_DDWT;
 	if(this->scuDsp && this->scuDsp->dmaEnd != 0) dsta |= SCU_DSTA_DDMV;
+	// A transfer in operation ends with the time alone, so the slave's loop polling it is not idle, as one reading an
+	// on-chip counter: its segment isn't cut at the end of what it started (#305), and jumped to the segment's end it
+	// saw its own 1 KB transfer stop up to 90 cycles late. The master's segments are cut at the engine's events.
+	if(running && this->initiator == Initiator::SLAVE && this->cpuSlave) this->cpuSlave->readInternalReg = true;
 	return dsta;
 }
 
@@ -2250,7 +2282,18 @@ void SystemBus::_cdCommand()
         this->_cdUpdateIrq();          // assert the CD interrupt if appropriate
         return;
     }
+    // A SAROO carries these out and sets CMOK, and writes no answer (#333; tpunix/SAROO, saturn_cdc.c, 12-02-2026,
+    // read in cheviman/saturn-fullset#991): CR1-CR4 hold what the command before left, a WAIT of its among them.
+    const uint8_t code = (this->cdCmdCr[0] >> 8) & 0xFF;
+    const bool unanswered = this->cdDriveSaroo && (code == 0x30 || code == 0x40 || code == 0x42 || code == 0x44 ||
+        code == 0x46 || code == 0x48 || code == 0x52 || code == 0x60 || code == 0x75);
+    if(!unanswered) { this->_cdExecute(); return; }
+    uint8_t held[CD_REG_CR4 + 2 - CD_CR_FIRST];   // CR1 to CR4's 16 bits
+    std::memcpy(held, this->cdRegs.data() + CD_CR_FIRST, sizeof held);
+    const bool read = this->cd->resultsRead;
     this->_cdExecute();
+    std::memcpy(this->cdRegs.data() + CD_CR_FIRST, held, sizeof held);
+    this->cd->resultsRead = read;
 }
 
 bool SystemBus::_cdDecodes(uint32_t a)
@@ -2484,7 +2527,7 @@ void SystemBus::_cdStateInitial()
 	cd->putSecLen = 0;
 	cd->computedSize = 0;              // result of Calc Actual Size, in 16-bit WORDS
 
-	cd->resultsRead = true;            // the game already read CR4 -> it can report
+	cd->resultsRead = !this->cdSignaturePresent;   // a report waits for the host's CR4 read, the signature too
 
 	// --- TOC and subchannel ---
 	cd->toc = CdToc();
@@ -2738,6 +2781,44 @@ void SystemBus::_cdIrq(uint16_t bits)
 	if (this->cpuSlave) this->cpuSlave->idle = false;
 }
 
+// The tray opened by 05: the drive stops, the position and the TOC are forgotten and the authentication dropped.
+void SystemBus::_cdOpenTray()
+{
+	CdState& cd = *this->cd;
+	cd.phase = "bandeja";
+	cd.pos.status = CD_ST_OPEN;
+	// No position is known with the tray open: every byte of it reads FFH (native.md play#5, drive#7).
+	this->_cdNoPosition();
+	// Nor the TOC: 02 gives FFH in every byte and 03 FFFF FFFF until a disc is in again (native.md play#2).
+	cd.tocBuf.fill(0xFF);
+	cd.authType = 0x00;
+	cd.playEndIrq = 0;
+	cd.pendLateRest = 0;
+	cd.playRepeat = 0;
+	cd.scanMode = -1;
+}
+
+// Ends an open get from partition `pnum`, or from any with -1: 06 then answers FFFFFFH. What it was going to free
+// is freed.
+void SystemBus::_cdCutGet(int32_t pnum)
+{
+	CdState& cd = *this->cd;
+	auto& dt = cd.dt;
+	if(!dt.active || dt.writing || dt.list.empty() || dt.list[0] < 0 || dt.list[0] >= static_cast<int32_t>(CD_BUFFERS)) return;
+	if(pnum >= 0 && std::find(cd.part[pnum].begin(), cd.part[pnum].end(), dt.list[0]) == cd.part[pnum].end()) return;
+	dt.active = false;
+	if(dt.freeAtEnd) for(const auto& b : dt.list) this->_cdBufFree(b);
+}
+
+// The position when none is known, as a report gives it: CR1's low byte and the rest FFH.
+void SystemBus::_cdNoPosition()
+{
+	CdPos& p = this->cd->pos;
+	p.isCdrom = true; p.repcount = 0x7F;
+	p.fad = 0xFFFFFF; p.relFad = 0xFFFFFF;
+	p.ctrlAdr = 0xFF; p.idx = 0xFF; p.tno = 0xFF;
+}
+
 // Base status that goes in the high byte of CR1 (Mednafen's MakeBaseStatus).
 uint8_t SystemBus::_cdStatusBase(bool rejected, uint8_t mod)
 {
@@ -2751,8 +2832,11 @@ uint8_t SystemBus::_cdStatusBase(bool rejected, uint8_t mod)
 void SystemBus::_cdMakeReport(bool rejected, uint8_t mod)
 {
 	const CdPos& p = this->cd->pos;
+	// Bit 7 is set while data sectors are read: a paused drive reads 0 there. With no position the byte is FFH
+	// (spec/cdblock/interface.md 4.2 and play.md; native.md interface#8).
+	const bool mark = p.isCdrom && (this->cd->phase == "playing" || p.fad == 0xFFFFFF);
 	this->_cdWriteCr(
-		(this->_cdStatusBase(rejected, mod) << 8) | (p.isCdrom ? 0x80 : 0x00) | (p.repcount & 0x7F),
+		(this->_cdStatusBase(rejected, mod) << 8) | (mark ? 0x80 : 0x00) | (p.repcount & 0x7F),
 		(p.ctrlAdr << 8) | p.tno,
 		(p.idx << 8) | ((static_cast<uint32_t>(p.fad) >> 16) & 0xFF),
 		p.fad & 0xFFFF);
@@ -2781,6 +2865,7 @@ void SystemBus::_cdPresentSignature()
 {
 	this->_cdWriteCr(0x0043, 0x4442, 0x4C4F, 0x434B);   // "\0CDBLOCK"
 	this->cdSignaturePresent = true;
+	if(this->cd) this->cd->resultsRead = false;
 }
 
 // CD block reset through the console's Reset button: the block's firmware
@@ -2954,6 +3039,16 @@ void SystemBus::_cdDriveSwap()
 	this->mountDisc(next);
 }
 
+// The drive's wiring as a state loads it (#312): the disc it holds and the one waiting for CDOFF. No DCHG and no
+// spin-up: what the block had seen of the disc is in the state, which the caller loads after.
+void SystemBus::wireDrive(CdReader* inDrive, CdReader* next)
+{
+	this->cdReader = inDrive;
+	this->cdDriveNext = next;
+	// The board reads its sectors from the reader mount gave it; the state's board bytes come after.
+	if(this->cdBoard && inDrive) this->cdBoard->mount(inDrive);
+}
+
 // CDON: "Turns on CD" (ST-169-R1 p.27, #103). A block held in reset comes up as at power on, after a while: on the
 // console (cd_onoff 0.1.0, 04-12-2026, no disc) CR1-CR4 and HIRQ read 0 right after CDON, and CD_BOOT_FIELDS later
 // the signature "CDBLOCK" with HIRQ 0BE1, the constructor's; filter 0's range read 0 and the sector the disc had put
@@ -3116,7 +3211,8 @@ int32_t SystemBus::_cdFilterBuffer(int32_t fnum, int32_t b)
 		if(this->_cdTestFilter(cur, b))
 		{
 			int32_t dest = cd.filters[cur].connTrue;
-			if(dest != 0xFF) { cd.part[dest].push_back(b); return cur; }
+			// The partition, which 32 answers, and not the filter that took it (spec/cdblock/buffer.md 0x32, buffer#1).
+			if(dest != 0xFF) { cd.part[dest].push_back(b); return dest; }
 			cur = 0xFF;
 		}
 		else cur = cd.filters[cur].connFalse;
@@ -3320,17 +3416,26 @@ void SystemBus::_cdVerifyResume()
 
 // ------------------------- the drive -----------------------
 
+// The reports a long tick (turbo, a test's second) can owe, as the drive steps' ceiling.
+static constexpr double CD_REPORT_BACKLOG = 400;
+
 // Advances the CD drive. The emulation loop calls it once per frame with
 // the number of sectors that fit in that time (150 sectors/second).
 //ok, 16-07-2026
 // Sector delivery. It can be called MANY times per frame (once per interleave
 // chunk, so the sectors land spread out as on real HW: one every
 // ~6.67ms and not 2-3 together at the edge of the frame); the fractional accumulator absorbs
-// any split. The periodic block goes separately, in cdPeriodic(), ONCE per
-// frame: running it per chunk sped it up ~30x and broke the boot (periodic report
-// overwriting responses before the game reads them).
+// any split. The drive's report goes on its own count (#331), after the steps, so it holds where they left it.
 void SystemBus::cdTick(double sectors)
 {
+	// The pending command first, disc or none: the firmware answers every command without one (interface.md 4.3,
+	// native.md interface#19). It waited behind the disc's test, and with the tray empty it was answered only when a
+	// second command came.
+	if(this->cdCmdPending >= 0 && (!this->cdReader || !this->cd))
+	{
+		this->cdCmdPending -= sectors;
+		if(this->cdCmdPending < 0) this->_cdResolveCommand();
+	}
 	if(!this->cdReader || !this->cd) return;
 	CdState& cd = *this->cd;
 	// (The drive spin-up after inserting a disc is handled by _cdDriveStep, which is the
@@ -3363,7 +3468,7 @@ void SystemBus::cdTick(double sectors)
 	// Each drive step "costs" its duration in DATA sectors, which is the
 	// unit in which the emulation loop passes us the time (150 per second).
 	double cost;
-	while(cd.accum >= (cost = static_cast<double>(this->_cdCostSector())))
+	while(cd.accum >= (cost = this->_cdStepCost()))
 	{
 		cd.accum -= cost;
 		this->_cdDriveStep();
@@ -3371,42 +3476,52 @@ void SystemBus::cdTick(double sectors)
 		// When it finishes it signals with EFLS, which is what the BIOS waits for to continue.
 		if(this->_cdFlsStep()) this->_cdIrq(CD_HIRQ_EFLS);
 	}
+	// The drive's reports (#331): one and one SCDQ a period, whatever the field does.
+	cd.reportRest -= sectors;
+	if(cd.reportRest < -CD_REPORT_BACKLOG) cd.reportRest = -CD_REPORT_BACKLOG;   // as the steps' ceiling above
+	while(cd.reportRest <= 0)
+	{
+		this->_cdReport();
+		cd.reportRest += this->_cdReportPeriod();
+	}
 }
 
-// PERIODIC block of the CD block, at 60 Hz (once per frame, separate from cdTick
-// so the per-chunk sector split does not speed it up).
+// The drive's frame on its link: a sector's time with a disc in, playing, seeking, paused or spinning up (console,
+// cd_seek 0.3.0, 22-12-2026: SCDQ about once a sector period, 30 in a 13 field pause; spec/cdblock/interface.md 4.3,
+// 133,333 cycles of 20 MHz), 16.626 ms with the tray open. An audio sector's lasts two, 1/75 s.
+//? Audio's (1x) isn't measured. Nor is a real drive's with a disc turning: the bench's figure is a model of it.
+//? The console's reports came unevenly in a seek's first 50 to 120 ms (cd_seek): they are kept even here.
+//? With no disc the native's block is not up to report (cdTick's guard).
+double SystemBus::_cdReportPeriod()
+{
+	if(this->cd->phase == "bandeja") return static_cast<double>(CD_REPORT_OPEN_US) * CD_SECTORS_PER_SEC / CD_US_PER_S;
+	if(this->cd->phase == "playing") return static_cast<double>(this->_cdCostSector());
+	return 1;
+}
+
+// Once a field: the wait of a block a CDON released, which comes up CD_BOOT_FIELDS fields later (#103).
 void SystemBus::cdPeriodic()
 {
-	// A block a CDON released comes up CD_BOOT_FIELDS fields later (#103); that field it raises nothing more: the
-	// console read HIRQ 0BE1 with the signature, SCDQ came after.
-	if(this->cdBootFields > 0)
-	{
-		if(--this->cdBootFields == 0) this->_cdBootEnd();
-		return;
-	}
-	if(!this->cdReader || !this->cd) return;
+	if(this->cdBootFields > 0 && --this->cdBootFields == 0) this->_cdBootEnd();
+}
+
+// What the block does with each report of the drive (#331): the Q subchannel refreshed, the periodic report into
+// CR1-CR4 if the host has read the answer before (CR4), and SCDQ either way (spec/cdblock/interface.md 4.3; the
+// console counts an SCDQ a sector period, cd_seek 0.3.0). Until then it was once a field, as Mednafen's flat 60 Hz.
+void SystemBus::_cdReport()
+{
 	CdState& cd = *this->cd;
-	// (it was the final block of cdTick; same content, same 60 Hz cadence)
-	// The hardware refreshes the Q subchannel and, if the game already read the previous
-	// response, leaves a periodic position report in CR1-CR4.
-	//
-	// That this comes out at ~60 Hz (once per frame) and not at 150 Hz is NOT a bug,
-	// even though the Q subchannel is "part of every sector": in Mednafen the report, the
-	// subQ refresh and SCDQ are ONE SINGLE block hanging off its own
-	// timer (PeriodicIdleCounter), independent of the sector loop, with a
-	// fixed reload of 187065 clocks on a 44100*256 Hz clock = 60.351 Hz.
-	// That is: Mednafen does it at a flat 60 Hz, same as us.
-	// Yabause does it differently (Cs2SetTiming: 20000 -> 150 Hz playing at 2x,
-	// 40000 -> 75 Hz on audio/1x, 50000 -> 60 Hz stopped), so the two sources
-	// contradict each other; but Yabause also moves the WHOLE block, not just SCDQ.
-	// Splitting SCDQ off the report to send it at 150 Hz would be a third thing that
-	// NEITHER of the two does. Measured as well: forcing SCDQ always on does not
-	// change anything in the games tested. Reviewed on 16-07-2026: leave it as it is.
 	this->_cdUpdateSubQ();
 	// Until the first command arrives, CR1-CR4 hold the "CDBLOCK" signature and the
 	// report must NOT overwrite it: the BIOS polls it for hundreds of frames (its
 	// intro) before looking at it, and if we overwrite it it never detects the CD block.
-	if(this->cdSignaturePresent) { this->_cdIrq(CD_HIRQ_SCDQ); return; }
+	// The first report after that read replaces it, command or not (spec/cdblock/interface.md 5, native.md
+	// interface#2).
+	if(this->cdSignaturePresent)
+	{
+		if(!cd.resultsRead) { this->_cdIrq(CD_HIRQ_SCDQ); return; }
+		this->cdSignaturePresent = false;
+	}
 	if(cd.resultsRead)
 	{
 		// While authenticating there is no position to report: the block answers all 0xFF.
@@ -3435,6 +3550,14 @@ uint32_t SystemBus::_cdCostSector()
 {
 	if(this->cd->phase == "seeking") return 1;
 	return (this->cd->pos.ctrlAdr & 0x40) ? 1 : 2;
+}
+
+double SystemBus::_cdStepCost()
+{
+	const uint32_t cost = this->_cdCostSector();
+	// Only the data sectors a play reads: the spin-up's and the seek's steps and audio keep their time.
+	if(this->cdDriveSaroo && this->cd->phase == "playing" && cost == 1) return 1 / CD_SAROO_DATA_SPEED;
+	return static_cast<double>(cost);
 }
 
 // One sector's worth of drive work. HLE version of Mednafen's Drive_Run: no
@@ -3539,9 +3662,9 @@ void SystemBus::_cdDriveStep()
 	// 200 buffers taken up with data. Mednafen cdb.c is explicit about the condition:
 	//     else if((SubQBuf_Safe[0] & 0x40) && !FreeBufferCount)  -> pause
 	// Before, this paused on both and left the music muted with the buffers full.
+	// BFUL was raised by what filled the buffer, once a fill (spec/cdblock/buffer.md, native.md buffer#3).
 	if(isData && cd.free.size() == 0)
 	{
-		this->_cdIrq(CD_HIRQ_BFUL);
 		cd.pos.status = CD_ST_PAUSE;
 		cd.phase = "paused";
 		return;
@@ -3622,6 +3745,7 @@ void SystemBus::_cdDriveStep()
 			std::copy(sectorData.begin(), sectorData.end(), cd.data.begin() + b * CD_SECTOR_SIZE);
 			cd.lastDest = this->_cdFilterBuffer(cd.driveConn, b);
 		}
+		else cd.driveConn = 0xFF;   // dropped, and the drive's output disconnected: 30 again (native.md buffer#2)
 		this->_cdIrq(CD_HIRQ_CSCT);
 		if(cd.free.size() == 0) this->_cdIrq(CD_HIRQ_BFUL);
 	}
@@ -3659,7 +3783,7 @@ void SystemBus::_cdUpdateSubQ()
     auto& q = this->cd->subQ;
     q[0] = p.ctrlAdr; q[1] = p.tno; q[2] = p.idx;
     q[3] = (static_cast<uint32_t>(p.relFad) >> 16) & 0xFF; q[4] = (static_cast<uint32_t>(p.relFad) >> 8) & 0xFF; q[5] = p.relFad & 0xFF;
-    q[6] = 0;
+    q[6] = (p.fad == 0xFFFFFF) ? 0xFF : 0;   // no position: all five words read FFFFH (native.md play#24)
     q[7] = (static_cast<uint32_t>(p.fad) >> 16) & 0xFF; q[8] = (static_cast<uint32_t>(p.fad) >> 8) & 0xFF; q[9] = p.fad & 0xFF;
 }
 
@@ -3707,11 +3831,11 @@ void SystemBus::_cdReadRecord(uint8_t* table, uint32_t off, const uint8_t* rec)
     table[off+8] = rec[26];              // interleave unit (file unit size)
     table[off+9] = rec[27];              // gap size
 
-    // XA system area of the record: "XA" as the signature at +6/+7.
+    // XA system area of the record: any bytes after the identifier and its pad. The "XA" signature is not looked at,
+    // and a short area still gives its bytes, past the record's end (spec/cdblock/files.md, native.md files#4).
     const uint32_t suOff = 33 + (static_cast<uint32_t>(idLen) | 1);      // the identifier is padded to even
     const int32_t suLen = static_cast<int32_t>(recLen) - static_cast<int32_t>(suOff);
-    if(suLen >= 14 && (static_cast<int32_t>(suOff) + suLen) <= 256 &&
-       rec[suOff+6] == 0x58 && rec[suOff+7] == 0x41)   // 'X','A'
+    if(suLen > 0 && suOff + 8 < 256)
     {
         attr |= rec[suOff+4] & 0xF8;
         fnum = rec[suOff+8];
@@ -3759,7 +3883,8 @@ void SystemBus::_cdDtConfigureBuf(int32_t b)
 	else                                                                       // 2048
 	{
 		if(d[base + 15] == 0x01) { dt.offWord = 8; dt.remaining = 1024; }  // mode1
-		else if(d[base + 16 + 2] & 0x20) { dt.offWord = 12; dt.remaining = 1162; }  // mode2 form2
+		// Form 2 only with mode byte 2: any other gives 2048 bytes from byte 24, as 52 counts them (buffer#5).
+		else if(d[base + 15] == 0x02 && (d[base + 16 + 2] & 0x20)) { dt.offWord = 12; dt.remaining = 1162; }
 		else { dt.offWord = 12; dt.remaining = 1024; }                      // mode2 form1
 	}
 }
@@ -3906,6 +4031,15 @@ void SystemBus::_cdExecute()
 	// everything with 0xFFFF (and the usual CMOK). Faithful to Mednafen's cdb.cpp.
 	if(fls.active && fls.doAuth)
 	{
+		// 05 alone is taken: it opens the tray and ends the check (spec/cdblock/auth.md, native.md auth#5).
+		if(cmd == 0x05)
+		{
+			this->_cdFlsReset();
+			this->_cdOpenTray();
+			this->_cdResp(0x00FF, 0xFFFF, 0xFFFF, 0xFFFF);
+			this->_cdIrq(CD_HIRQ_DCHG | CD_HIRQ_EFLS);
+			return;
+		}
 		this->_cdResp(0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF);
 		return;
 	}
@@ -3952,14 +4086,20 @@ void SystemBus::_cdExecute()
 			const uint8_t session = cr[0] & 0xFF;
 			uint32_t fad; uint8_t rsw;
 			if(session == 0)      { fad = 150 + cd.toc.tracks[100].lba; rsw = 0x01; }  // whole disc
-			else if(session == 1) { fad = 0; rsw = session; }
+			// Session 1: the first track, and its start less the 150 frames before the program area (spec/cdblock/play.md
+			// 0x03, native.md play#4: 0100 0096 for a track at 300).
+			else if(session == 1) { rsw = static_cast<uint8_t>(cd.toc.first); fad = cd.toc.tracks[cd.toc.first].lba; }
 			else                  { fad = 0xFFFFFF; rsw = 0xFF; }                      // does not exist
+			if(cd.phase == "bandeja") { fad = 0xFFFFFF; rsw = 0xFF; }   // the TOC is forgotten
 			this->_cdResp((this->_cdStatusBase(false, 0) << 8), 0,
 				(rsw << 8) | ((fad >> 16) & 0xFF), fad & 0xFFFF);
 			break;
 		}
 
 		case 0x04:   // Initialize CD System
+			// With the tray open or the drive still coming up (status 6 or 0) it only answers, and the status stays
+			// (spec/cdblock/interface.md 0x04, native.md interface#14).
+			if(cd.phase == "bandeja" || cd.phase == "starting") { this->_cdRespStatus(false, 0); break; }
 			cd.playEndIrq = 0;
 			cd.pendLateRest = 0;
 			cd.playEnd = 0x800000;
@@ -3967,7 +4107,7 @@ void SystemBus::_cdExecute()
 			cd.pos.status = CD_ST_BUSY;
 			cd.phase = "paused";
 			this->_cdRespStatus(false, 0);
-			if(cr[0] & 0x01)   // bit0 = CD block software reset
+			if((cr[0] & 0x81) == 0x01)   // bit0 = CD block software reset; with bit 7 it never resets (interface#11)
 			{
 				this->_cdSoftReset();
 				this->_cdIrq(CD_HIRQ_MPED | CD_HIRQ_EFLS | CD_HIRQ_ECPY |
@@ -3985,13 +4125,9 @@ void SystemBus::_cdExecute()
 			//
 			// The tray stays open until a disc is mounted: mountDisc() is
 			// literally "closing the tray" and already signals DCHG on its own.
-			cd.phase = "bandeja";
-			cd.pos.status = CD_ST_OPEN;
-			cd.authType = 0x00;
-			cd.playEndIrq = 0;
-			cd.pendLateRest = 0;
-			cd.playRepeat = 0;
-			cd.scanMode = -1;
+			// 05 on an open tray changes nothing and raises no second DCHG (spec/cdblock/play.md, native.md play#6).
+			if(cd.phase == "bandeja") { this->_cdRespStatus(false, 0); break; }
+			this->_cdOpenTray();
 			this->_cdRespStatus(false, 0);
 			this->_cdIrq(CD_HIRQ_DCHG | CD_HIRQ_EFLS);
 			break;
@@ -4076,7 +4212,10 @@ void SystemBus::_cdExecute()
 			if(!(mode & 0x70)) cd.playCmdRep = mode & 0x0F;   // number of repetitions
 			cd.pos.status = CD_ST_BUSY;
 			this->_cdRespStatus(false, 0);
+			const auto done = cd.repetitionsDone;
 			this->_cdInitSeek(start, end, cd.playCmdRep, CD_HIRQ_PENDING, (mode & 0x80) != 0);
+			// Repeat 7FH keeps the count already made (spec/cdblock/play.md, native.md play#12).
+			if((mode & 0x7F) == 0x7F) cd.repetitionsDone = done;
 			break;
 		}
 
@@ -4088,16 +4227,18 @@ void SystemBus::_cdExecute()
 			if(dest == 0)   // 0 = stop the motor
 			{
 				auto& p = cd.pos;
-				p.isCdrom = true; p.repcount = 0x7F; p.status = CD_ST_BUSY;
-				p.fad = 0xFFFFFF; p.relFad = 0xFFFFFF;
-				p.ctrlAdr = 0xFF; p.idx = 0xFF; p.tno = 0xFF;
+				p.status = CD_ST_BUSY;
+				this->_cdNoPosition();
 				cd.phase = "stopped";
 			}
 			else if(dest == 0xFFFFFF)   // pause on the current sector
 			{
 				// It cancels a late PEND still waiting (#285, cd_wait 0.1.0's EMPTY).
 				cd.playEndIrq = 0; cd.pendLateRest = 0; cd.playEnd = 0x800000; cd.playRepeat = 0;
-				cd.phase = "paused";
+				// From a stop there is no current sector: it seeks to frame 150 and pauses there (spec/cdblock/play.md
+				// 0x11, native.md play#19).
+				if(cd.phase == "stopped") this->_cdInitSeek(0x800000 | 150, 0x800000, 0, 0, false);
+				else cd.phase = "paused";
 			}
 			else this->_cdInitSeek(dest, 0x800000, 0, 0, false);
 			break;
@@ -4130,6 +4271,13 @@ case 0x12:   // Scan: fast forward (0) / rewind (1)
 				{
 					this->_cdResp((this->_cdStatusBase(false, CD_ST_DTREQ) << 8), 0x05, 0, 0);
 					this->_cdDtInit({0xFE}, 0x05, false);
+				}
+				else if(cd.phase != "playing")
+				{
+					// No pack is ready while the drive reads none: WAIT with zero words (spec/cdblock/play.md 0x20,
+					// native.md play#23).
+					this->_cdResp((this->_cdStatusBase(false, CD_ST_WAIT) << 8), 0, 0, 0);
+					break;
 				}
 				else             // R-W subchannel: 12 words (not decoded yet)
 				{
@@ -4285,6 +4433,7 @@ case 0x12:   // Scan: fast forward (0) / rewind (1)
 					break;
 				}
 				this->_cdRespStatus(false, 0);
+				if(flags & 0x08) this->_cdCutGet(-1);   // every partition's reader (spec/cdblock/buffer.md, buffer#7)
 				for(int32_t i = 0; i < CD_PARTITIONS; i++)
 				{
 					if(flags & 0x04) this->_cdClearPartition(i);            // partition data
@@ -4333,14 +4482,17 @@ case 0x12:   // Scan: fast forward (0) / rewind (1)
 				if(offs == 0xFFFF) offs = total - 1;         // 0xFFFF = the last sector
 				if(numsec == 0xFFFF) numsec = total - offs;  // 0xFFFF = until the end
 
-				// With a write in progress (or parameters out of range) it asks to retry.
-				if((cd.dt.active && cd.dt.writing) || numsec <= 0 || offs < 0 ||
+				// With parameters out of range it asks to retry.
+				// Accepted while a transfer is open, a put's too (spec/cdblock/buffer.md 0x52, buffer#9).
+				if(numsec <= 0 || offs < 0 ||
 				   (offs + numsec) > total)
 				{
 					this->_cdRespStatus(false, CD_ST_WAIT);
 					break;
 				}
 				this->_cdRespStatus(false, 0);
+				// At get length 2048 it takes the partition's reader: an open get from it ends (buffer#8).
+				if(cd.getSecLen == 0) this->_cdCutGet(pnum);
 
 				uint32_t accum = 0;
 				for(uint32_t i = 0; i < numsec; i++)
@@ -4394,11 +4546,11 @@ case 0x12:   // Scan: fast forward (0) / rewind (1)
 				if(pnum >= CD_PARTITIONS) { this->_cdRespStatus(true, 0); break; }
 				const int64_t offs = cr[1];   // a JS number: -1 when the partition is empty
 				const int64_t total = static_cast<int64_t>(cd.part[pnum].size());
-				// An EMPTY partition rejects even if the offset is 0xFFFF: with no sectors there is no
+				// An EMPTY partition answers WAIT even if the offset is 0xFFFF: with no sectors there is no
 				// "last" to return (over there it is the standalone Partitions[pnum].Count == 0).
 				if(total == 0 || (offs != 0xFFFF && offs >= total))
 				{
-					this->_cdRespStatus(true, 0);
+					this->_cdRespStatus(false, CD_ST_WAIT);   // an empty partition, or past its end (buffer#10)
 					break;
 				}
 				const int32_t b = cd.part[pnum][(offs == 0xFFFF) ? (total - 1) : offs];
@@ -4430,7 +4582,7 @@ case 0x55:   // Exec FAD Search: searches for a sector by FAD within a partition
 				const int32_t total = static_cast<int32_t>(this->cd->part[pnum].size());
 				if(total == 0 || (offs != 0xFFFF && offs >= static_cast<uint32_t>(total)))
 				{
-					this->_cdRespStatus(true, 0);
+					this->_cdRespStatus(false, CD_ST_WAIT);   // an empty partition, or past its end (buffer#10)
 					break;
 				}
 				auto& fs = this->cd->fadSearch;
@@ -4558,6 +4710,9 @@ case 0x55:   // Exec FAD Search: searches for a sector by FAD within a partition
 				// Transfer.
 				std::vector<int32_t> list;
 				for(uint32_t i = 0; i < numsec; i++) list.push_back(this->_cdBufAlloc());
+				// Bytes 0 to 23, the header and subheader, are cleared before the host's words (spec/cdblock/buffer.md,
+				// native.md buffer#6): a put shorter than 2352 leaves them zero, not the last sector's.
+				for(const int32_t b : list) std::memset(this->cd->data.data() + b * CD_SECTOR_SIZE, 0, CD_HEADER_BYTES);
 				this->_cdDtInitWrite(list, static_cast<int32_t>(fnum));
 				this->_cdIrq(CD_HIRQ_DRDY);
 				break;
@@ -4584,7 +4739,8 @@ case 0x55:   // Exec FAD Search: searches for a sector by FAD within a partition
 				int64_t numsec = cr[3];
 				if(offs == 0xFFFF) offs = total - 1;         // 0xFFFF = the last sector
 				if(numsec == 0xFFFF) numsec = total - offs;  // 0xFFFF = until the end
-				if(this->cd->dt.active || numsec <= 0 || (numsec > this->cd->free.size() && !isMove) ||
+				// Accepted while a transfer is open (spec/cdblock/buffer.md 0x65, native.md buffer#11).
+				if(numsec <= 0 || (numsec > this->cd->free.size() && !isMove) ||
 				   offs < 0 || (static_cast<int64_t>(offs) + static_cast<int64_t>(numsec)) > static_cast<int64_t>(total))
 				{
 					this->_cdRespStatus(false, CD_ST_WAIT);
@@ -4640,9 +4796,18 @@ case 0x55:   // Exec FAD Search: searches for a sector by FAD within a partition
 				{
 					if(!this->cd->fileInfoValid) reject = true;
 					else if(outsideOfWindow) reject = true;
-					else if(!(this->cd->fileInfo[fiaOffs * CD_FI_SIZE + 11] & CD_FATTR_DIR)) reject = true;
+					else
+					{
+						// A record with any of attribute bits 3..7 is a directory by bit 7 alone (XA), otherwise by the
+						// ISO's bit 1 (spec/cdblock/files.md, native.md files#3).
+						const uint8_t attr = this->cd->fileInfo[fiaOffs * CD_FI_SIZE + 11];
+						if(!(attr & ((attr & CD_FATTR_XA) ? CD_FATTR_XA_DIR : CD_FATTR_DIR))) reject = true;
+					}
 				}
 
+				// The root asked for again during a directory read is accepted and replaces it (spec/cdblock/files.md
+				// 0x70, native.md files#5).
+				if(this->cd->fls.active && fileId == 0xFFFFFF && !reject) this->_cdFlsReset();
 				if(this->cd->fls.active)       { this->_cdRespStatus(false, CD_ST_WAIT); break; }
 				if(reject)         { this->_cdRespStatus(true, 0); break; }
 				if(fileId == 0)     // "." = the current directory: nothing to do
@@ -4725,12 +4890,18 @@ case 0x55:   // Exec FAD Search: searches for a sector by FAD within a partition
 					this->_cdRespStatus(true, 0);
 					break;
 				}
+				const uint32_t tOff    = fiaOffs * CD_FI_SIZE;
+				const uint32_t sectors = static_cast<uint32_t>((this->_cdFiSize(this->cd->fileInfo.data(), tOff) + 2047) >> 11);
+				// An offset not below the file's sectors is rejected (spec/cdblock/files.md, native.md files#8).
+				if(offset >= sectors) { this->_cdRespStatus(true, 0); break; }
 				this->_cdRespStatus(false, 0);
 				this->_cdClearPartition(pnum);
 
-				const uint32_t tOff    = fiaOffs * CD_FI_SIZE;
-				const uint32_t fadStart  = (this->_cdFiFad(this->cd->fileInfo.data(), tOff) + offset) & 0xFFFFFF;
-				const uint32_t secCount = (static_cast<uint32_t>((this->_cdFiSize(this->cd->fileInfo.data(), tOff) + 2047) >> 11) - offset) >> 0;
+				// An interleaved file's offset counts its own sectors: each unit is followed by a gap (files#9).
+				const uint32_t unit = this->cd->fileInfo[tOff + 8], gap = this->cd->fileInfo[tOff + 9];
+				const uint32_t ahead = unit ? (offset / unit) * (unit + gap) + offset % unit : offset;
+				const uint32_t fadStart  = (this->_cdFiFad(this->cd->fileInfo.data(), tOff) + ahead) & 0xFFFFFF;
+				const uint32_t secCount = sectors - offset;
 
 				// The drive keeps dumping the file into partition `pnum`, filtering
 				// by FAD range (and by file number if it is XA).
@@ -4751,9 +4922,19 @@ case 0x55:   // Exec FAD Search: searches for a sector by FAD within a partition
 				if(this->_cdFlsStep()) this->_cdIrq(CD_HIRQ_EFLS);
 				break;
 
+			case 0xFF:   // Diagnostics: raw words, no status byte (interface.md 0xFF, measured; #208)
+				// 0 echoes CR3 and CR4; 1 gives the startup check's words with no MPEG card and the program's sum, 0 on
+				// the firmware followed there (//? another firmware's is its own); the others zeros.
+				if((cr[0] & 0xFF) == 0) this->_cdResp(cr[2], cr[3], cr[2], cr[3]);
+				else this->_cdResp(0, (cr[0] & 0xFF) == 1 ? CD_DIAG_NO_CARD : 0, 0, 0);
+				break;
+
 			case 0xE0:   // Auth Device: authenticates the disc (copy protection)
 			{
 				if(pnum >= CD_PARTITIONS) { this->_cdRespStatus(true, 0); break; }
+				// CR2's low byte is the subcode: 1 asks for the MPEG card, which isn't there, and 2 and above are
+				// rejected (spec/cdblock/auth.md, native.md auth#1).
+				if(cr[1] & 0xFF) { this->_cdRespStatus(true, 0); break; }
 				if(this->cd->fls.active)             { this->_cdRespStatus(false, CD_ST_WAIT); break; }
 				// THE DRIVE HAS TO BE READY. Authenticating is READING the first sector for
 				// real, and with the disc just inserted the motor is still getting up to
@@ -4777,6 +4958,7 @@ case 0x55:   // Exec FAD Search: searches for a sector by FAD within a partition
 				// Data disc: the filesystem machine authenticates it by reading the
 				// first sector for real through the drive (it fires EFLS when done).
 				this->cd->fls.pnum   = pnum;
+				this->cd->fls.authHeld = static_cast<uint32_t>(this->cd->part[pnum].size());
 				this->cd->fls.doAuth = true;
 				this->cd->fls.active = true;
 				// On the console's drive EFLS came 268-283 fields after the command (#254): the auth's reads begin
@@ -4787,7 +4969,10 @@ case 0x55:   // Exec FAD Search: searches for a sector by FAD within a partition
 
 			case 0xE1:   // Get Auth Status
 				if(this->cd->fls.active && this->cd->fls.doAuth) { this->_cdRespStatus(true, 0); break; }
-				this->_cdResp((this->_cdStatusBase(false, 0) << 8), this->cd->authType, 0, 0);
+				// Subcode 0 the disc's result; 1 the MPEG card's status words, zeros with none; others rejected
+				// (spec/cdblock/auth.md, native.md auth#7).
+				if((cr[1] & 0xFF) > 1) { this->_cdRespStatus(true, 0); break; }
+				this->_cdResp((this->_cdStatusBase(false, 0) << 8), (cr[1] & 0xFF) ? 0 : this->cd->authType, 0, 0);
 				break;
 
 			// --- MPEG card (Video CD Card): 0x90-0xAF and 0xE2 ---
@@ -6081,11 +6266,12 @@ void SystemBus::_buildPages()
 	set(0x00180000, 0x00200000, this->backupRam.data(), 0xFFFF, false);  // Backup RAM
 	set(0x00200000, 0x00300000, this->wramLow.data(),  0xFFFFF, false);  // WRAM Low
 	// Sound RAM. Read-only while it is watched (#328): the write goes past the fast path, to _watchedWrite.
-	set(0x05A00000, 0x05B00000, this->soundRam.data(), 0x7FFFF, this->ringWatch != nullptr);
-	set(0x05C00000, 0x05C80000, this->vdp1Vram.data(), 0x7FFFF, false);  // VDP1 VRAM
+	set(0x05A00000, 0x05B00000, this->soundRam.data(), 0x7FFFF, this->ringWatch != nullptr || this->writeRecord != nullptr);
+	const bool recorded = this->writeRecord != nullptr;   // #321: their writes go to _watchedWrite
+	set(0x05C00000, 0x05C80000, this->vdp1Vram.data(), 0x7FFFF, recorded);  // VDP1 VRAM
 	set(0x05C80000, 0x05D00000, this->vdp1Fb.data(),   0x3FFFF, false);  // VDP1 framebuffer
-	set(0x05E00000, 0x05E80000, this->vdp2Vram.data(), 0x7FFFF, false);  // VDP2 VRAM
-	set(0x05F00000, 0x05F80000, this->cram.data(),     0xFFF,   false);  // Color RAM
+	set(0x05E00000, 0x05E80000, this->vdp2Vram.data(), 0x7FFFF, recorded);  // VDP2 VRAM
+	set(0x05F00000, 0x05F80000, this->cram.data(),     0xFFF,   recorded);  // Color RAM
 	set(0x06000000, 0x08000000, this->wramHigh.data(), 0xFFFFF, false);  // WRAM High (1MB mirror)
 
 	// Mark the Backup RAM pages: their writes set backupDirty so
@@ -6260,6 +6446,10 @@ void SystemBus::_buildWaits()
 	if(this->cart && this->cart->type == Cartridge::RAM_4M) charge(CART_RAM_4M_WAITS);
 	for(uint32_t p = (VDP2_VRAM_SINCE >> 16); p <= ((VDP2_VRAM_UNTIL - 1) >> 16); p++)
 		this->waitTable[p].slots = true;
+	// The board's (#313): each access catches it up, and one the data port can't serve waits for it.
+	if(this->cdBoard)
+		for(uint32_t p = (SCU_CS2_FIRST >> 16); p <= ((SCU_CS2_END - 1) >> 16); p++)
+			this->waitTable[p].slots = this->waitTable[p].board = true;
 	this->Bus::waits = this->waitTable.data();
 }
 
@@ -6288,6 +6478,22 @@ void SystemBus::connectVdp2(Vdp2* v)
 	this->vdp2CpuSeen = UINT32_MAX;
 }
 
+// The CPU's timings of each bank, decoded again when a register write moved them.
+void SystemBus::_vdp2CpuMasks()
+{
+	if(this->vdp2CpuSeen == this->vdp2CpuGen) return;
+	const Vdp2::PatternsCycle pc = this->vdp2->_readPatternsCycle();
+	for(int b = 0; b < VDP2_BANKS; b++)
+	{
+		uint8_t mask = 0;
+		for(int k = 0; k < pc.timings; k++)
+			if(pc.cmd[b][k] == VDP2_CPU_ACCESS_CMD) mask |= static_cast<uint8_t>(1u << k);
+		this->vdp2CpuTimings[b] = mask;
+	}
+	this->vdp2TimingsPerCycle = static_cast<uint32_t>(pc.timings);
+	this->vdp2CpuSeen = this->vdp2CpuGen;
+}
+
 // How long the bank keeps the CPU out from `when` (hundredths of a cycle, on the system clock): nothing in the V blank
 // (the lines before VBlank-OUT) or with the display off; in a displayed line, until the next of its CPU timings, or
 // until the CPU's window at the line's end (VDP2_CPU_HBLANK_WINDOW) when it has none.
@@ -6306,19 +6512,7 @@ uint32_t SystemBus::_vdp2VramOpen(uint32_t bank, int64_t when)
 	const int64_t activeEnd = perLine - VDP2_CPU_HBLANK_WINDOW * 100;
 	if(within >= activeEnd) return 0;
 
-	if(this->vdp2CpuSeen != this->vdp2CpuGen)
-	{
-		const Vdp2::PatternsCycle pc = this->vdp2->_readPatternsCycle();
-		for(int b = 0; b < VDP2_BANKS; b++)
-		{
-			uint8_t mask = 0;
-			for(int k = 0; k < pc.timings; k++)
-				if(pc.cmd[b][k] == VDP2_CPU_ACCESS_CMD) mask |= static_cast<uint8_t>(1u << k);
-			this->vdp2CpuTimings[b] = mask;
-		}
-		this->vdp2TimingsPerCycle = static_cast<uint32_t>(pc.timings);
-		this->vdp2CpuSeen = this->vdp2CpuGen;
-	}
+	this->_vdp2CpuMasks();
 	const uint8_t cpu = this->vdp2CpuTimings[bank];
 	if(cpu && this->vdp2TimingsPerCycle)
 	{
@@ -6338,6 +6532,95 @@ uint32_t SystemBus::_vdp2VramOpen(uint32_t bank, int64_t when)
 	return static_cast<uint32_t>(activeEnd - within);
 }
 
+// What a bank whose cycle pattern gives the CPU every timing costs past the display-off figures with the display on
+// (#306): the console's 43.14 a longword read and 7.15 a longword write (US Model 2, SAROO, 21-12-2026,
+// sdk/tests/bus_timing 0.2.1, VDP2_VRAM_CPU_RL and _WL) less its 40.97 and 5.57 with the display off, in hundredths.
+// The manual has such a bank let the CPU in at once (ST-058-R2 pp. 35-36).
+//? What the extra time is isn't known: the figures are the access's, averaged over the kernel's run across lines and
+//? blanks, so they are charged wherever the beam is. Bytes and words aren't measured: a read takes the longword's,
+//? as the display-off reads of the three sizes are alike, and a write half a longword's, one VRAM word of its two.
+namespace
+{
+	constexpr uint32_t VDP2_ALL_CPU_READ_HUNDREDTHS = 4314 - 4097;
+	constexpr uint32_t VDP2_ALL_CPU_WRITE_HUNDREDTHS = 715 - 557;
+}
+
+bool SystemBus::_vdp2BankAllCpu(uint32_t bank)
+{
+	if(!(this->_readRegBE(this->vdp2Regs.data(), VDP2_CPU_REG_TVMD, 2) & VDP2_CPU_TVMD_DISP)) return false;
+	this->_vdp2CpuMasks();
+	const uint32_t all = (1u << this->vdp2TimingsPerCycle) - 1;
+	return this->vdp2TimingsPerCycle != 0 && (this->vdp2CpuTimings[bank] & all) == all;
+}
+
+// The data port: its A-bus address, and its register among the CD block's (CR's window).
+bool SystemBus::_cdDataPort(uint32_t address)
+{
+	const uint32_t area = address & 0x07FFFFFF;
+	if(area >= CD_DTR_AT && area < CD_DTR_END) return true;
+	return area >= CD_REGS_AT && area < CD_REGS_END && SystemBus::_cdDecodes(area) && SystemBus::_cdRegister(area) == CD_REG_DTR;
+}
+
+// Whether a transfer's words may go through the board's data port. An indirect table's entries are read when reached,
+// so any of them may.
+bool SystemBus::_scuDmaOnPort(const ScuDmaRun& r) const
+{
+	return this->cdBoard && ((r.mode & SCU_DXMD_MOD) || SystemBus::_cdDataPort(r.srcStart) || SystemBus::_cdDataPort(r.dst));
+}
+
+// The transfer's next step against the board's data port (#313): the board runs to the step's own cycle, r.at, and a
+// FIFO that can't serve it (empty for a read, full for a write) holds the transfer until DREQ1's unit that serves it,
+// as AWAIT holds the A-bus cycle: r.at moves to that unit's cycle. `now` is how far the engine is being brought: a unit
+// ending past it leaves the step waiting at `now`, and false. With nothing on its way the step goes at once, as a
+// CPU's access does (CdBoard::awaitFifo).
+//? Whether the SCU gives the A-bus or the engine up while AWAIT is low isn't known: read here as one A-bus cycle that
+//? AWAIT lengthens, so the engine keeps both. The CPUs aren't held for it: item 08's hold of the CPUs off a DMA's buses
+//? isn't modelled. With nothing on its way an empty FIFO gives 0 to the engine as to a CPU; not measured.
+bool SystemBus::_scuDmaBoardStep(ScuDmaRun& r, int64_t now)
+{
+	const bool read = SystemBus::_cdDataPort(r.src), write = SystemBus::_cdDataPort(r.dst);
+	if((!read && !write) || this->smpcCdHeld) return true;
+	// The engine reads its source a long word whatever is left (_scuDmaStep); what it writes is what is left.
+	const size_t written = (std::min(r.cnt - r.done, SCU_LONG) + 1) / 2;
+	const int64_t start = this->plan->cycle;
+	for(const bool writes : { false, true })
+	{
+		if(!(writes ? write : read)) continue;
+		const int64_t served = this->cdBoard->access(static_cast<uint64_t>(std::max<int64_t>(0, r.at - start)),
+			this->clockHz(), true, writes, writes ? written : SCU_LONG / 2, static_cast<uint64_t>(std::max<int64_t>(0, now - start)));
+		if(this->cdBoard->takeFlagWrites()) this->_cdUpdateIrq();
+		if(served == CdBoard::PENDING)
+		{
+			r.at = std::max(r.at, now);
+			return false;
+		}
+		if(served >= 0) r.at = std::max(r.at, start + served);
+	}
+	return true;
+}
+
+// Bus::slotWait for the CD block's board (#313): the board runs to the access's own cycle, and a data port access the
+// FIFO can't serve holds the SH-2 until DREQ1's unit brings the word, or makes room for it, as AWAIT holds the A-bus
+// (#308). The board's HIRQ writes on the way raise the interrupt then.
+// An SH-2's accesses come here, its own and its DMAC's (Sh2::_dmaTransfer); the SCU's DMA has its own way in
+// (_scuDmaBoardStep).
+//? The SCU DSP's DMA reads and writes the port with the board where the last segment or access left it, and waits no
+//? time.
+uint32_t SystemBus::_cdBoardWait(uint32_t area, uint32_t size, bool write, int64_t when)
+{
+	if(!this->cdBoard || this->smpcCdHeld) return 0;
+	const bool registers = area >= CD_REGS_AT && area < CD_REGS_END && SystemBus::_cdDecodes(area);
+	const bool dataPort = SystemBus::_cdDataPort(area);
+	if(!dataPort && !registers) return 0;
+	// The access's cycle into the segment running: the board stands at the segment's start, or past it.
+	const int64_t start = (this->plan ? this->plan->cycle : 0) * 100;
+	const uint64_t offset = static_cast<uint64_t>(std::max<int64_t>(0, when - start)) / 100;
+	const int64_t served = this->cdBoard->access(offset, this->clockHz(), dataPort, write, size == 4 ? 2 : 1);
+	if(this->cdBoard->takeFlagWrites()) this->_cdUpdateIrq();
+	if(served < 0) return 0;
+	return static_cast<uint32_t>(std::max<int64_t>(0, served * 100 - (when - start)));
+}
+
 // Bus::slotWait for VDP2 VRAM: what the VDP2 holds the access for past its display-off figure. A read comes after the
 // writes still in the buffer and then waits for the bank (_vdp2VramOpen); a write goes into the buffer, holding the
 // CPU only while the buffer is full, and each of its words reaches VRAM when the bank lets it, one hold after the
@@ -6345,6 +6628,8 @@ uint32_t SystemBus::_vdp2VramOpen(uint32_t bank, int64_t when)
 //? Not modelled: the SCU's DMA and the VDP1 meeting these accesses; a byte write as a word's.
 uint32_t SystemBus::slotWait(uint32_t addr, uint32_t size, bool write, int64_t when)
 {
+	const uint32_t area = addr & 0x07FFFFFF;
+	if(area >= SCU_CS2_FIRST && area < SCU_CS2_END) return this->_cdBoardWait(area, size, write, when);
 	if(!this->plan || !this->vdp2 || this->vdp2Regs.empty()) return 0;
 	const uint32_t ramctl = this->_readRegBE(this->vdp2Regs.data(), VDP2_CPU_REG_RAMCTL, 2);
 	uint32_t bank = (addr & VDP2_VRAM_OFFSET_MASK) >> VDP2_VRAM_BANK_SHIFT;
@@ -6360,7 +6645,8 @@ uint32_t SystemBus::slotWait(uint32_t addr, uint32_t size, bool write, int64_t w
 	if(!write)
 	{
 		const int64_t start = std::max(when, this->vdp2WriteLast);
-		return static_cast<uint32_t>(start - when) + this->_vdp2VramOpen(bank, start);
+		const uint32_t all = this->_vdp2BankAllCpu(bank) ? VDP2_ALL_CPU_READ_HUNDREDTHS : 0;
+		return static_cast<uint32_t>(start - when) + this->_vdp2VramOpen(bank, start) + all;
 	}
 	const uint32_t words = (size == 4) ? VDP2_LONG_WORDS : 1;
 	int64_t start = when;
@@ -6370,7 +6656,8 @@ uint32_t SystemBus::slotWait(uint32_t addr, uint32_t size, bool write, int64_t w
 		done.erase(done.begin());
 	}
 	const BusWaits& e = this->waitTable[(addr & 0x07FFFFFF) >> 16];
-	const int64_t perWord = e.hold[size >> 1] / words;
+	const int64_t perWord = e.hold[size >> 1] / words
+		+ (this->_vdp2BankAllCpu(bank) ? VDP2_ALL_CPU_WRITE_HUNDREDTHS / VDP2_LONG_WORDS : 0);
 	int64_t t = std::max(start, this->vdp2WriteLast);
 	for(uint32_t n = 0; n < words; n++)
 	{
@@ -6437,22 +6724,61 @@ void SystemBus::watchRing(RingWatch* watch)
 	this->_buildPages();
 }
 
-// A write to a read-only page while sound RAM is watched (#328): sound RAM's is made here, as the fast path makes it,
-// and told to the watch. The ROMs' is dropped, as without the watch.
-void SystemBus::_watchedWrite(uint32_t a, uint32_t value, int size)
+void SystemBus::recordWrites(WriteRecord* record)
 {
-	if(a < 0x05A00000 || a >= 0x05B00000) return;
-	for(int i = 0; i < size; i++) this->soundRam[(a + i) & 0x7FFFF] = (value >> (8 * (size - 1 - i))) & 0xFF;
-	RingWatch::Writer by;
-	by.who = this->initiator;
-	if(by.who == Initiator::SCU_DMA) by.level = static_cast<uint8_t>(this->scuDmaRuns.front().level);
-	else if(by.who == Initiator::MASTER || by.who == Initiator::SLAVE)
+	this->writeRecord = record;
+	if(record) record->restart();
+	this->_buildPages();
+}
+
+// Who makes the bus's write now: the SCU DMA's level, or a CPU's instruction.
+void SystemBus::_writerNow(uint8_t& level, uint32_t& pc) const
+{
+	level = 0;
+	pc = 0;
+	if(this->initiator == Initiator::SCU_DMA)
 	{
-		const Sh2& cpu = by.who == Initiator::MASTER ? *this->cpuMaster : *this->cpuSlave;
+		level = static_cast<uint8_t>(this->scuDmaRuns.front().level);
+		if(this->writeRecord) pc = this->writeRecord->dmaStarter[level];
+	}
+	else if(this->initiator == Initiator::MASTER || this->initiator == Initiator::SLAVE)
+	{
+		const Sh2& cpu = this->initiator == Initiator::MASTER ? *this->cpuMaster : *this->cpuSlave;
 		// Inside the instruction the PC is past it already: the last of the ring of PCs is its own (a delay slot's is
 		// its branch's). The ring is kept with Sh2::tracing, which chevoz_headless and a debugging session set.
-		by.pc = cpu.tracing ? static_cast<uint32_t>(cpu.histPc[(cpu.histIdx - 1) & 15]) : cpu.pc;
+		pc = cpu.tracing ? static_cast<uint32_t>(cpu.histPc[(cpu.histIdx - 1) & 15]) : cpu.pc;
 	}
+}
+
+// A write to a read-only page while sound RAM is watched (#328) or the memories' writes are recorded (#321): those
+// memories' is made here, as the fast path makes it, and told. The ROMs' is dropped, as without either.
+void SystemBus::_watchedWrite(uint32_t a, uint32_t value, int size)
+{
+	WriteRecord::Memory memory;
+	if(a >= 0x05A00000 && a < 0x05B00000) memory = WriteRecord::SOUND_RAM;
+	else if(!this->writeRecord) return;
+	else if(a >= 0x05C00000 && a < 0x05C80000) memory = WriteRecord::VDP1_VRAM;
+	else if(a >= 0x05E00000 && a < 0x05E80000) memory = WriteRecord::VDP2_VRAM;
+	else if(a >= 0x05F00000 && a < 0x05F80000) memory = WriteRecord::CRAM;
+	else return;
+	const Page& e = this->pages[a >> 16];
+	RingWatch::Writer by;
+	by.who = this->initiator;
+	this->_writerNow(by.level, by.pc);
+	for(int i = 0; i < size; i++)
+	{
+		const uint32_t o = (a + i) & e.mask;
+		const uint8_t byte = (value >> (8 * (size - 1 - i))) & 0xFF;
+		e.buf[o] = byte;
+		const bool mirrored = e.cram && this->cramMirror;
+		if(mirrored) e.buf[o ^ 0x800] = byte;
+		if(this->writeRecord)
+		{
+			this->writeRecord->wrote(memory, o, by);
+			if(mirrored) this->writeRecord->wrote(memory, o ^ 0x800, by);
+		}
+	}
+	if(memory != WriteRecord::SOUND_RAM || !this->ringWatch) return;
 	if(by.who == Initiator::NONE) this->ringWatch->forget(a, size);
 	else this->ringWatch->wrote(a, size, by);
 }
@@ -6462,7 +6788,7 @@ void SystemBus::writeByte(uint32_t addr, uint8_t value)
 	uint32_t a = addr & 0x07FFFFFF;
 	auto& e = this->pages[a >> 16];
 	// A read-only page (the ROM cart's, all of CS0) drops the write; the debug port still sees it (#62).
-	if(e.buf) { if(!e.ro) { uint32_t o = a & e.mask; e.buf[o] = value & 0xFF; if(e.cram && this->cramMirror) e.buf[o ^ 0x800] = value & 0xFF; if(e.backup) this->backupDirty = true; } else if(a == MEDNAFEN_DEBUG_ADDR && this->mednafenDebugOut) this->mednafenDebugOut(value); else if(this->ringWatch) this->_watchedWrite(a, value, 1); return; }
+	if(e.buf) { if(!e.ro) { uint32_t o = a & e.mask; e.buf[o] = value & 0xFF; if(e.cram && this->cramMirror) e.buf[o ^ 0x800] = value & 0xFF; if(e.backup) this->backupDirty = true; } else if(a == MEDNAFEN_DEBUG_ADDR && this->mednafenDebugOut) this->mednafenDebugOut(value); else if(this->ringWatch || this->writeRecord) this->_watchedWrite(a, value, 1); return; }
 	// The debug port (#62): seen, and the write goes on to the A-bus as it did without the option.
 	if(a == MEDNAFEN_DEBUG_ADDR && this->mednafenDebugOut) this->mednafenDebugOut(value);
 	this->_mmioWrite(a, value & 0xFF, 1);
@@ -6472,7 +6798,7 @@ void SystemBus::writeWord(uint32_t addr, uint16_t value)
 {
 	uint32_t a = addr & 0x07FFFFFF;
 	auto& e = this->pages[a >> 16];
-	if(e.buf) { if(!e.ro) { uint8_t* b = e.buf; uint32_t m = e.mask; uint32_t o = a & m; uint32_t o1 = (a + 1) & m; b[o] = (value >> 8) & 0xFF; b[o1] = value & 0xFF; if(e.cram && this->cramMirror) { b[o ^ 0x800] = (value >> 8) & 0xFF; b[o1 ^ 0x800] = value & 0xFF; } if(e.backup) this->backupDirty = true; } else if(this->ringWatch) this->_watchedWrite(a, value, 2); return; }
+	if(e.buf) { if(!e.ro) { uint8_t* b = e.buf; uint32_t m = e.mask; uint32_t o = a & m; uint32_t o1 = (a + 1) & m; b[o] = (value >> 8) & 0xFF; b[o1] = value & 0xFF; if(e.cram && this->cramMirror) { b[o ^ 0x800] = (value >> 8) & 0xFF; b[o1 ^ 0x800] = value & 0xFF; } if(e.backup) this->backupDirty = true; } else if(this->ringWatch || this->writeRecord) this->_watchedWrite(a, value, 2); return; }
 	this->_mmioWrite(a, value & 0xFFFF, 2);
 }
 
@@ -6480,7 +6806,7 @@ void SystemBus::writeLong(uint32_t addr, uint32_t value)
 {
 	uint32_t a = addr & 0x07FFFFFF;
 	auto& e = this->pages[a >> 16];
-	if(e.buf) { if(!e.ro) { uint8_t* b = e.buf; uint32_t m = e.mask; uint32_t o = a & m; uint32_t o1 = (a + 1) & m; uint32_t o2 = (a + 2) & m; uint32_t o3 = (a + 3) & m; b[o] = (value >> 24) & 0xFF; b[o1] = (value >> 16) & 0xFF; b[o2] = (value >> 8) & 0xFF; b[o3] = value & 0xFF; if(e.cram && this->cramMirror) { b[o ^ 0x800] = (value >> 24) & 0xFF; b[o1 ^ 0x800] = (value >> 16) & 0xFF; b[o2 ^ 0x800] = (value >> 8) & 0xFF; b[o3 ^ 0x800] = value & 0xFF; } if(e.backup) this->backupDirty = true; } else if(this->ringWatch) this->_watchedWrite(a, value, 4); return; }
+	if(e.buf) { if(!e.ro) { uint8_t* b = e.buf; uint32_t m = e.mask; uint32_t o = a & m; uint32_t o1 = (a + 1) & m; uint32_t o2 = (a + 2) & m; uint32_t o3 = (a + 3) & m; b[o] = (value >> 24) & 0xFF; b[o1] = (value >> 16) & 0xFF; b[o2] = (value >> 8) & 0xFF; b[o3] = value & 0xFF; if(e.cram && this->cramMirror) { b[o ^ 0x800] = (value >> 24) & 0xFF; b[o1 ^ 0x800] = (value >> 16) & 0xFF; b[o2 ^ 0x800] = (value >> 8) & 0xFF; b[o3 ^ 0x800] = value & 0xFF; } if(e.backup) this->backupDirty = true; } else if(this->ringWatch || this->writeRecord) this->_watchedWrite(a, value, 4); return; }
 	this->_mmioWrite(a, value, 4);
 }
 
@@ -7258,13 +7584,13 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 				{
 					this->_writeRegBE(this->vdp1Regs.data(), 0x14, 0, 2);   // COPR <- 0
 					// The drawing starts at the write (#146), and its end comes when its list's time is up.
-					if(this->vdp1 && this->plan) this->vdp1->trigger(this->plan->cycleAlive());
+					if(this->vdp1 && this->plan) this->vdp1->trigger(this->_writerCycle());
 					else this->vdp1PlotRequest = true;
 				}
 			}
 			// ENDR hook (offset 0x0C): a write ends the drawing in progress (ST-013-R3 4.5, p. 51; vdp1.cpp's forceEnd).
 			// Without the clock a drawing is never in progress when the CPU writes: plot() draws the whole list at once.
-			if(off < 0x0E && off + size > 0x0C && this->vdp1 && this->plan) this->vdp1->forceEnd(this->plan->cycleAlive());
+			if(off < 0x0E && off + size > 0x0C && this->vdp1 && this->plan) this->vdp1->forceEnd(this->_writerCycle());
 			return;
 		}
 		if(a >= 0x05FE0000 && a < 0x05FF0000)
@@ -7331,7 +7657,7 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 				this->scuDsp->writeRegister(off, value);
 				// Started, or set free of a wait: its next command starts now. One already running keeps its pace.
 				if(off == 0x80 && this->scuDsp->executing() && !ran)
-					this->_scuDspRun(this->plan ? this->plan->cycleAlive() : 0);
+					this->_scuDspRun(this->plan ? this->_writerCycle() : 0);
 				else this->_scuDspSchedule();
 				return;
 			}
@@ -7343,6 +7669,12 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 			{
 				const uint32_t enOff = static_cast<uint32_t>(c) * SCU_DMA_LEVEL_STRIDE + SCU_DXEN;
 				if(off < enOff || off >= enOff + 4) continue;
+				// #321: whose enable a later transfer of this level is.
+				if(this->writeRecord && (this->initiator == Initiator::MASTER || this->initiator == Initiator::SLAVE))
+				{
+					uint8_t level = 0;
+					this->_writerNow(level, this->writeRecord->dmaStarter[c]);
+				}
 				const uint32_t en = static_cast<uint32_t>(this->_readRegBE(this->scuRegs.data(), enOff, 4));
 				const uint32_t md = static_cast<uint32_t>(this->_readRegBE(this->scuRegs.data(), enOff - SCU_DXEN + SCU_DXMD, 4));
 				if((en & SCU_DXEN_EN) && (en & SCU_DXEN_GO) && static_cast<int>(md & SCU_DXMD_FT_MASK) == SCU_FACTOR_GO)
@@ -7543,9 +7875,12 @@ bool SystemBus::_cdFlsTakeBuf()
 {
 	CdState& cd = *this->cd;
 	CdFls& fls = cd.fls;
-	if(cd.part[fls.pnum].empty()) return false;
-	const int32_t b = cd.part[fls.pnum].front();
-	cd.part[fls.pnum].erase(cd.part[fls.pnum].begin());
+	// A disc check reads behind the sectors the partition held: they stay there (spec/cdblock/auth.md, native.md
+	// auth#15).
+	const size_t at = fls.doAuth ? fls.authHeld : 0;
+	if(cd.part[fls.pnum].size() <= at) return false;
+	const int32_t b = cd.part[fls.pnum][at];
+	cd.part[fls.pnum].erase(cd.part[fls.pnum].begin() + static_cast<std::ptrdiff_t>(at));
 	const uint32_t base = static_cast<uint32_t>(b) * CD_SECTOR_SIZE;
 	// User data: +24 in mode2 sectors (they have a subheader), +16 in mode1 ones.
 	const uint32_t start = base + ((cd.data[base + 15] == 0x02) ? 24 : 16);
@@ -7655,9 +7990,10 @@ bool SystemBus::_cdFlsCoroutine()
 		const uint32_t size = this->_cdFiSize(table, tOff);
 
 		this->_cdClearPartition(fls.pnum);
-		this->_cdFlsBuildFilter(fls.pnum, fad, (size + 2047) >> 11,
+		// A directory's sectors are its data length / 2048 rounded down (spec/cdblock/files.md, native.md files#2).
+		this->_cdFlsBuildFilter(fls.pnum, fad, size >> 11,
 			CD_FMODE_FADR, table[tOff + 10]);
-		fls.totalMax = size;
+		fls.totalMax = size & ~2047u;
 		this->_cdInitSeek(0x800000 | fad, 0, 0, 0, false);
 
 		fls.totalCount = 0;
@@ -7716,7 +8052,16 @@ bool SystemBus::_cdFlsCoroutine()
 	}
 
 done:
-	this->_cdClearPartition(fls.pnum);
+	if(!fls.doAuth) this->_cdClearPartition(fls.pnum);
+	else cd.lastDest = 0xFF;   // no sector of the check's counts as one that reached a partition (buffer#19)
+	// Every request ends with the drive paused (spec/cdblock/files.md). A disc check sends it back to frame 150 above.
+	if(!fls.doAuth)
+	{
+		cd.playEndIrq = 0;
+		cd.playEnd = 0x800000;
+		cd.phase = "paused";
+		cd.pos.status = CD_ST_PAUSE;
+	}
 	return true;
 }
 

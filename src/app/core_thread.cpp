@@ -2,14 +2,15 @@
  *    Name:         core_thread.cpp
  *    Description:  The machine on its own thread for chevoz's window (#88): audio-led pacing, the frame handed over
  *                  composed, the pad applied before each frame.
- *    Version:      0.3.3
+ *    Version:      0.3.4
  *    Created:      29-11-2026
- *    Modified:     21-12-2026 (0.3.3: the video viewers' read between two frames, #262),
+ *    Modified:     26-12-2026 (0.3.4: the run's input recorded and replayed, #261), 21-12-2026 (0.3.3: the video viewers' read between two frames, #262),
  *                  16-12-2026 (0.3.2: the port's kind and axes, not only the pad's bytes, #260)
  *    Author:       Sebastian Toyos
  */
 
 #include "app/core_thread.h"
+#include "debug/debugger.h"
 #include "app/pad_input.h"
 #include "app/state_slots.h"
 #include "machine/machine.h"
@@ -17,6 +18,7 @@
 
 #include <cctype>
 #include <chrono>
+#include <set>
 #include <cstdio>
 #include <ctime>
 #include <filesystem>
@@ -93,7 +95,100 @@ namespace app
 		return line.str();
 	}
 
+	const char* const CoreThread::LAYER_NAMES[CoreThread::LAYER_COUNT] = { "nbg0", "nbg1", "nbg2", "nbg3", "rbg0", "sprite" };
+
+	bool CoreThread::applyLayers()
+	{
+		const unsigned mask = layersApplied = layerMask.load();
+		std::set<std::string> off;
+		for(int i = 0; i < LAYER_COUNT; i++)
+			if(mask >> i & 1) off.insert(LAYER_NAMES[i]);
+		if(mask & 1) off.insert("rbg1");
+		if(vdp2->layersOff == off) return false;
+		vdp2->layersOff = std::move(off);
+		return true;
+	}
+
+	struct CoreThread::Debugger : debug::Host
+	{
+		explicit Debugger(CoreThread& core) : core(core) {}
+		// A long run asked of the core ends when the game is closed.
+		bool beforeFrame() override { return !core.quit && core.frameBefore(); }
+		void afterFrame() override { if(!core.frameAfter()) core.frameFailed = true; }
+		void stateLoaded() override
+		{
+			if(core.recorder.recording() || core.replaying) core.endRecording();
+			if(core.audio) SDL_ClearAudioStream(core.audio);
+			core.loop.soundPut = false;
+			Frame made;
+			std::string error;
+			if(composeFrame(made.displayOff, error)) core.publishFrame(*vdp2, framesEmulated, made.displayOff, made);
+			core.frames = framesEmulated;
+		}
+		bool hostPaused() const override { return core.paused(); }
+		void setHostPaused(bool on) override { core.setPaused(on); }
+		CoreThread& core;
+		debug::Session session;     // goes first: it ends a held frame through the host
+	};
+
 	CoreThread::CoreThread(SDL_AudioStream* audio) : audio(audio) {}
+
+	std::future<void> CoreThread::call(std::function<void(debug::Session&)> ask)
+	{
+		std::promise<void> answer;
+		std::future<void> answered = answer.get_future();
+		std::lock_guard<std::mutex> guard(lock);
+		if(!started() || done.load())
+		{
+			answer.set_exception(std::make_exception_ptr(debug::DebugError("no game is running")));
+			return answered;
+		}
+		asks.emplace_back(std::move(ask), std::move(answer));
+		askPending = true;
+		wake.notify_all();
+		return answered;
+	}
+
+	void CoreThread::detachDebugger()
+	{
+		detachPending = true;
+		wake.notify_all();
+	}
+
+	// The closures asked for, on the core thread with the frame in hand composed. The first one attaches the debugger.
+	void CoreThread::serveDebugger()
+	{
+		std::deque<std::pair<std::function<void(debug::Session&)>, std::promise<void>>> now;
+		{
+			std::lock_guard<std::mutex> guard(lock);
+			now.swap(asks);
+			askPending = false;
+		}
+		for(auto& [ask, answer] : now)
+		{
+			try
+			{
+				if(!debugger)
+				{
+					auto made = std::make_unique<Debugger>(*this);
+					made->session.attach(*made, {title, product, cart ? std::string(cart->name) : std::string()}, biosImage);
+					debugger = std::move(made);
+				}
+				serving = true;
+				ask(debugger->session);
+				answer.set_value();
+			}
+			catch(...) { answer.set_exception(std::current_exception()); }
+			serving = false;
+			held = debugger && debugger->session.inFrame();
+		}
+	}
+
+	void CoreThread::endDebugger()
+	{
+		debugger.reset();   // a held frame runs to its end first
+		held = false;
+	}
 
 	CoreThread::~CoreThread()
 	{
@@ -117,7 +212,10 @@ namespace app
 		frames = 0;
 		fps = 0.0;
 		steps = 0;
-		pausedFlag = false;
+		pausedFlag = pauseAtStart;
+		pauseAtStart = false;
+		held = askPending = detachPending = false;
+		frameFailed = false;
 		{
 			std::lock_guard<std::mutex> guard(lock);
 			newest = Frame{};
@@ -136,6 +234,7 @@ namespace app
 		hasRun = true;
 		build();
 		applyBios(fs::path(biosPath).filename().string(), biosBytes.data(), biosBytes.size());
+		biosImage = biosBytes;
 		try { reader = loadDiscFromCue(discPath); }
 		catch(const DiscError& e) { error = e.what(); return false; }
 		if(const auto* info = reader->info())
@@ -145,6 +244,7 @@ namespace app
 		}
 		cpuSlave->tracing = true;
 		cpu->tracing = true;
+		sciLog.attach(*cpu, *cpuSlave, [](const std::string& line) { std::clog << line << std::endl; });
 		static_assert(CORE_CART_BY_SERIAL == machine::CART_BY_SERIAL, "core_thread.h's copy of CART_BY_SERIAL");
 		if(discMounted) discMounted(product);
 		// The callback chose the cartridge from the settings: the slot takes it before the first frame (#91).
@@ -186,12 +286,16 @@ namespace app
 		if(cart) cart->clearDirty();
 		backupDirtySince = -1;
 		// --load-state (#91): the run starts from the state, before the thread's first frame.
+		startStateBytes.clear();
+		startStatePath.clear();
 		if(!loadFirstPath.empty())
 		{
 			std::string message;
 			if(!loadStateFile(loadFirstPath, message)) { error = message; return false; }
+			startStatePath = loadFirstPath;
 			loadFirstPath.clear();   // one run's: the window's next game starts from its power-on
 		}
+		if(!startRecording(error)) return false;
 
 		maxFrames = frameCap;
 		unpaced = noPacing || audio == nullptr;
@@ -199,6 +303,87 @@ namespace app
 		done = false;
 		thread = std::thread(&CoreThread::run, this);
 		return true;
+	}
+
+	// --replay and --record (#261), with the machine as the first frame finds it (headless.cpp's order).
+	bool CoreThread::startRecording(std::string& error)
+	{
+		const std::string record = recordNextPath, replayPath = replayNextPath;
+		recordNextPath.clear();
+		replayNextPath.clear();
+		replaying = false;
+		replayStep = 0;
+		if(record.empty() && replayPath.empty()) return true;
+		// The headless hashes the state file it loads: the machine's bytes, not the window's slot file around them.
+		std::vector<uint8_t> state;
+		if(!startStatePath.empty() && !readStateSlotState(startStatePath, state, error)) return false;
+		if(!replayPath.empty())
+		{
+			try
+			{
+				replay = InputReplay();
+				replay.load(replayPath);
+			}
+			catch(const std::exception& e) { error = std::string("--replay ") + e.what(); return false; }
+			const std::string refused = recordingRefusal(replay.header(),
+				currentRecordingHeader(framesEmulated, startStatePath, state, ""));
+			if(!refused.empty()) { error = "--replay " + replayPath + ": " + refused; return false; }
+			replaying = true;
+			std::clog << "chevoz: replaying " << replayPath << std::endl;
+		}
+		if(!record.empty())
+		{
+			std::string beside;
+			if(!startStatePath.empty())
+			{
+				beside = record + ".state";
+				std::ofstream out(beside, std::ios::binary | std::ios::trunc);
+				out.write(reinterpret_cast<const char*>(state.data()), static_cast<std::streamsize>(state.size()));
+				if(!out) { error = "--record: can't write " + beside; return false; }
+			}
+			if(!recorder.open(record, currentRecordingHeader(framesEmulated, beside, state, ""), error))
+			{
+				error = "--record: " + error;
+				return false;
+			}
+			std::clog << "chevoz: recording the input to " << record << std::endl;
+		}
+		return true;
+	}
+
+	bool CoreThread::applyInput()
+	{
+		const int frame = static_cast<int>(framesEmulated);
+		if(replaying && replay.endFrame() >= 0 && frame >= replay.endFrame())
+		{
+			replaying = false;
+			std::clog << "chevoz: the replay ended at frame " << frame << ": the input is the player's again" << std::endl;
+		}
+		recorder.before(bus);
+		if(replaying)
+		{
+			const std::vector<InputStep>& steps = replay.steps();
+			while(replayStep < steps.size() && steps[replayStep].frame <= frame)
+				applyInputStep(bus, steps[replayStep++]);
+		}
+		else
+		{
+			std::lock_guard<std::mutex> guard(lock);
+			for(int port = 0; port < 2; port++) toController(pads[port], bus.ports[port]);
+		}
+		recorder.after(frame, bus);
+		if(!replaying) return true;
+		const std::string differs = replay.check(frame, bus);
+		if(differs.empty()) return true;
+		std::lock_guard<std::mutex> guard(lock);
+		failureText = "replay: " + differs;
+		return false;
+	}
+
+	void CoreThread::endRecording()
+	{
+		recorder.end(framesEmulated);
+		replaying = false;
 	}
 
 	void CoreThread::stop()
@@ -353,9 +538,16 @@ namespace app
 		// A failure of the host (no memory, a file system error) is the request's result, not the end of the run.
 		try
 		{
-			if(request == STATE_SAVE) ok = saveStateFile(path, slot, shown, message);
+			if(held) message = "the machine is held inside a frame: resume or step first";
+			else if(request == STATE_SAVE) ok = saveStateFile(path, slot, shown, message);
 			else if(request == STATE_LOAD)
 			{
+				// A recording is one line of time: it ends where the state takes the run elsewhere, and a replay with it.
+				if(recorder.recording() || replaying)
+				{
+					std::clog << "chevoz: a state is loaded: the recording or replay ends at frame " << framesEmulated << std::endl;
+					endRecording();
+				}
 				ok = loadStateFile(path, message);
 				if(ok)
 				{
@@ -421,19 +613,46 @@ namespace app
 		return failureText;
 	}
 
-	void CoreThread::run()
+	bool CoreThread::finishFrame()
 	{
-		AudioFrame sound;
-		std::vector<float> interleaved;
-		Frame made;
-		auto rateStart = std::chrono::steady_clock::now();
-		int64_t rateFrames = 0;
-		int lowQueued = -1;      // the second's lowest queue, in bytes, -1 before a frame's sound
-		bool soundPut = false;
-		leadLowMs = -1.0;
-		audioDry = 0;
+		std::string error;
+		if(finishFrames(error)) return true;
+		std::lock_guard<std::mutex> guard(lock);
+		failureText = "VDP1 compose: " + error;
+		return false;
+	}
+
+	bool CoreThread::frameBefore()
+	{
+		// The input before the frame: the SMPC reads the ports at the INTBACK the frame's code asks for.
+		if(applyInput()) return true;
+		frameFailed = true;
+		return false;
+	}
+
+	bool CoreThread::frameAfter()
+	{
+			drainAudio(bus.scspEngine, sound);
+			if(audio && !unpaced)
+			{
+				loop.interleaved.resize(sound.left.size() * CORE_AUDIO_CHANNELS);
+				for(size_t i = 0; i < sound.left.size(); i++)
+				{
+					loop.interleaved[i * 2] = sound.left[i];
+					loop.interleaved[i * 2 + 1] = sound.right[i];
+				}
+				const int queued = SDL_GetAudioStreamQueued(audio);
+				if(loop.lowQueued < 0 || queued < loop.lowQueued) loop.lowQueued = queued;
+				if(loop.soundPut && queued == 0) audioDry++;
+				loop.soundPut = true;
+				// A run a debugger asked for goes as fast as the machine does: past the lead its sound isn't kept, so
+				// none of it plays seconds later.
+				if(!serving || queued <= audioLeadFrames.load() * CORE_AUDIO_FRAME_BYTES)
+					SDL_PutAudioStreamData(audio, loop.interleaved.data(), (int)(loop.interleaved.size() * sizeof(float)));
+			}
+
 		// Each frame on the composing thread (#162), in order: `made` is that thread's until finishFrames().
-		const vdp2_worker::FrameDone composed = [this, &made](const Vdp2& frame, int64_t number, bool displayOff)
+		const vdp2_worker::FrameDone composed = [this, &made = loop.made](const Vdp2& frame, int64_t number, bool displayOff)
 		{
 			publishFrame(frame, number, displayOff, made);
 			if(maxFrames > 0)
@@ -445,82 +664,12 @@ namespace app
 			// sees frame N counted takes frame N or a later one, as with the composition in line.
 			frames = number;
 		};
-		// The frame in hand composed and handed over; false, the failure kept, when a composition threw.
-		const auto finish = [this]
-		{
-			std::string error;
-			if(finishFrames(error)) return true;
-			std::lock_guard<std::mutex> guard(lock);
-			failureText = "VDP1 compose: " + error;
-			return false;
-		};
-
-		while(!quit && (maxFrames <= 0 || framesEmulated < maxFrames))
-		{
-			// A save or a load goes between two frames, paused or not (#91).
-			if(stateRequest.load() != STATE_NONE)
-			{
-				if(!finish()) break;
-				Frame shown;
-				{
-					std::lock_guard<std::mutex> guard(lock);
-					shown = newest;
-				}
-				serveStateRequest(shown);
-				soundPut = false;   // a load drops the queued sound: the next frame's empty queue is no gap
-				continue;
-			}
-			// The video viewers' read goes between two frames too (#262), once the frame in hand is composed: the read
-			// redraws on the chips and puts them back, so no composition may be reading them meanwhile.
-			if(videoRequest.load())
-			{
-				if(!finish()) break;
-				serveVideoRequest();
-				continue;
-			}
-			if(pausedFlag && steps.load() == 0)
-			{
-				soundPut = false;   // the queue drains while paused: nothing is late when it goes on
-				std::unique_lock<std::mutex> guard(lock);
-				wake.wait_for(guard, std::chrono::milliseconds(CORE_WAIT_MS), [this] { return quit || !pausedFlag || steps.load() > 0 || stateRequest.load() != STATE_NONE || videoRequest.load(); });
-				continue;
-			}
-			if(!unpaced && !pausedFlag && SDL_GetAudioStreamQueued(audio) > audioLeadFrames.load() * CORE_AUDIO_FRAME_BYTES)
-			{
-				SDL_Delay(CORE_WAIT_MS);
-				continue;
-			}
-			if(steps.load() > 0) steps--;
-
-			{
-				// The pads before the frame: the SMPC reads the ports at the INTBACK the frame's code asks for.
-				std::lock_guard<std::mutex> guard(lock);
-				for(int port = 0; port < 2; port++) toController(pads[port], bus.ports[port]);
-			}
-			runFrame();
-
-			drainAudio(bus.scspEngine, sound);
-			if(audio && !unpaced)
-			{
-				interleaved.resize(sound.left.size() * CORE_AUDIO_CHANNELS);
-				for(size_t i = 0; i < sound.left.size(); i++)
-				{
-					interleaved[i * 2] = sound.left[i];
-					interleaved[i * 2 + 1] = sound.right[i];
-				}
-				const int queued = SDL_GetAudioStreamQueued(audio);
-				if(lowQueued < 0 || queued < lowQueued) lowQueued = queued;
-				if(soundPut && queued == 0) audioDry++;
-				soundPut = true;
-				SDL_PutAudioStreamData(audio, interleaved.data(), (int)(interleaved.size() * sizeof(float)));
-			}
-
 			std::string error;
 			if(!composeFrameApart(composed, error))
 			{
 				std::lock_guard<std::mutex> guard(lock);
 				failureText = "VDP1 compose: " + error;
-				break;
+				return false;
 			}
 			// The backup memories, once a game wrote them and BACKUP_WRITE_FRAMES passed (#91).
 			if(bus.backupDirty || (cart && cart->dirty))
@@ -531,7 +680,7 @@ namespace app
 			// --save-state (#91): the state after frame N and its composition, where chevoz_headless saves it.
 			if(framesEmulated == saveFrame)
 			{
-				if(!finish()) break;
+				if(!finishFrame()) return false;
 				std::string message;
 				Frame shown;
 				{
@@ -542,29 +691,119 @@ namespace app
 				{
 					std::lock_guard<std::mutex> guard(lock);
 					failureText = "--save-state: " + message;
-					break;
+					return false;
 				}
 			}
 
-			rateFrames++;
+			loop.rateFrames++;
 			const auto now = std::chrono::steady_clock::now();
-			const double seconds = std::chrono::duration<double>(now - rateStart).count();
+			const double seconds = std::chrono::duration<double>(now - loop.rateStart).count();
 			if(seconds >= 1.0)
 			{
-				fps = rateFrames / seconds;
-				leadLowMs = lowQueued < 0 ? -1.0 : lowQueued * CORE_MS_PER_SECOND / CORE_AUDIO_BYTES_PER_SECOND;
-				lowQueued = -1;
+				fps = loop.rateFrames / seconds;
+				leadLowMs = loop.lowQueued < 0 ? -1.0 : loop.lowQueued * CORE_MS_PER_SECOND / CORE_AUDIO_BYTES_PER_SECOND;
+				loop.lowQueued = -1;
 				if(rateLog)
 					std::clog << "chevoz: rate frame " << framesEmulated << " fps " << fps.load() << " audio lead "
 						<< leadLowMs.load() << " ms dry " << audioDry.load() << std::endl;
-				rateFrames = 0;
-				rateStart = now;
+				loop.rateFrames = 0;
+				loop.rateStart = now;
 			}
+			return true;
+	}
+
+	void CoreThread::run()
+	{
+		loop = Loop();
+		loop.rateStart = std::chrono::steady_clock::now();
+		leadLowMs = -1.0;
+		audioDry = 0;
+
+		while(!quit && (maxFrames <= 0 || framesEmulated < maxFrames))
+		{
+			if(detachPending.exchange(false)) endDebugger();
+			if(askPending.load())
+			{
+				if(!finishFrame()) break;
+				serveDebugger();
+				if(frameFailed) break;
+				continue;
+			}
+			// A save or a load goes between two frames, paused or not (#91).
+			if(stateRequest.load() != STATE_NONE)
+			{
+				if(!finishFrame()) break;
+				Frame shown;
+				{
+					std::lock_guard<std::mutex> guard(lock);
+					shown = newest;
+				}
+				serveStateRequest(shown);
+				loop.soundPut = false;   // a load drops the queued sound: the next frame's empty queue is no gap
+				continue;
+			}
+			// The video viewers' read goes between two frames too (#262), once the frame in hand is composed: the read
+			// redraws on the chips and puts them back, so no composition may be reading them meanwhile.
+			if(videoRequest.load())
+			{
+				if(!finishFrame()) break;
+				serveVideoRequest();
+				continue;
+			}
+			// The layer switches (#92), between two frames: paused, the frame in hand is composed again with them.
+			if(!held && applyLayers() && pausedFlag && steps.load() == 0 && framesEmulated > 0)
+			{
+				Frame again;
+				std::string error;
+				if(!finishFrame()) break;
+				if(composeFrame(again.displayOff, error)) publishFrame(*vdp2, framesEmulated, again.displayOff, again);
+			}
+			if(pausedFlag && steps.load() == 0)
+			{
+				loop.soundPut = false;   // the queue drains while paused: nothing is late when it goes on
+				std::unique_lock<std::mutex> guard(lock);
+				wake.wait_for(guard, std::chrono::milliseconds(CORE_WAIT_MS), [this] { return quit || !pausedFlag || steps.load() > 0 || stateRequest.load() != STATE_NONE || videoRequest.load() || (!held && layerMask.load() != layersApplied) || askPending.load() || detachPending.load(); });
+				continue;
+			}
+			if(!unpaced && !pausedFlag && SDL_GetAudioStreamQueued(audio) > audioLeadFrames.load() * CORE_AUDIO_FRAME_BYTES)
+			{
+				SDL_Delay(CORE_WAIT_MS);
+				continue;
+			}
+			if(steps.load() > 0) steps--;
+
+			// With a debugger attached the frame is the Session's, which makes the two halves here (Debugger) and
+			// stops inside it at a breakpoint; a frame held goes on to its end.
+			if(debugger)
+			{
+				try { debugger->session.advance(); }
+				catch(const debug::DebugError& e)
+				{
+					std::lock_guard<std::mutex> guard(lock);
+					failureText = e.what();
+					break;
+				}
+				held = debugger->session.inFrame();
+				if(frameFailed) break;
+				continue;
+			}
+			if(!frameBefore()) break;
+			runFrame();
+			// The characters that finished by the frame's end (#144's flush).
+			debug::SciLog::flush();
+			if(!frameAfter()) break;
 		}
-		finish();
+		endDebugger();
+		finishFrame();
+		{
+			std::lock_guard<std::mutex> guard(lock);
+			for(auto& ask : asks) ask.second.set_exception(std::make_exception_ptr(debug::DebugError("no game is running")));
+			asks.clear();
+			done = true;
+		}
+		endRecording();
 		if(maxFrames > 0 && framesEmulated > 0) endStateText = traceFields();
 		writeBackups();
-		done = true;
 	}
 }
 }

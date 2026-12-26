@@ -90,6 +90,7 @@ void TeeBuf::putLine(std::string& line)
 	if(!line.empty() && line.back() == '\r') line.pop_back();
 	file << logTimestamp() << line << '\n';
 	file.flush();
+	wrote(line);
 	line.clear();
 }
 
@@ -121,9 +122,10 @@ bool LogFile::open(const std::string& dataFolder, std::string& error)
 		error = "cannot open the log file: " + filePath;
 		return false;
 	}
-	cerrTee = std::make_unique<TeeBuf>(std::cerr.rdbuf(), file, lock);
+	debug::runLog().clear();
+	cerrTee = std::make_unique<TeeBuf>(std::cerr.rdbuf(), file, lock, [this](const std::string& line) { debug::runLog().add(LogLevel::ERROR, line); });
 	std::cerr.rdbuf(cerrTee.get());
-	clogTee = std::make_unique<TeeBuf>(std::clog.rdbuf(), file, lock);
+	clogTee = std::make_unique<TeeBuf>(std::clog.rdbuf(), file, lock, [this](const std::string& line) { debug::runLog().add(LogLevel::INFO, line); });
 	std::clog.rdbuf(clogTee.get());
 	return true;
 }
@@ -134,6 +136,7 @@ void LogFile::write(const std::string& text)
 	std::lock_guard<std::mutex> g(lock);
 	file << logTimestamp() << text << '\n';
 	file.flush();
+	debug::runLog().add(LogLevel::INFO, text);
 }
 
 void LogFile::close()

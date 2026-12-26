@@ -6,19 +6,25 @@
  *                  Settings over the same folder (a restart). Every section is drawn once with ImGui's assertions
  *                  on (imgui_test_config.h). In the Library section the pad removes a folder and turns the covers'
  *                  downloads on, and library.ini, where #90 first kept them, is taken over once (#90).
- *    Version:      0.2.0
+ *                  Every other item of the page is set too, over a running game with a virtual pad on port 1, and read
+ *                  back after a restart: the sound, the controller's kind and bindings, backup RAM, region and BIOS,
+ *                  cartridge, the folder list that stands for the system's file window, and a game's own value,
+ *                  which shows for that game only.
+ *    Version:      0.3.0
  *    Created:      29-11-2026
- *    Modified:     29-11-2026
+ *    Modified:     26-12-2026 (0.3.0: every item, and the per-game override through the page, #91), 29-11-2026
  *    Author:       Sebastian Toyos
  */
 
 #include "app/app.h"
 #include "app/covers.h"
+#include "app/pad_input.h"
 #include "app/library.h"
 #include "app/player_settings.h"
 #include "app/ui_settings.h"
 #include "app/ui_theme.h"
 #include "app/ui_user.h"
+#include "test_discs.h"
 
 #include <imgui.h>
 #include <imgui_internal.h>
@@ -210,8 +216,8 @@ static void libraryCheck(App& app, const fs::path& folder)
 		+ std::to_string(library.folders.size()) + " left)");
 	expect(fs::exists(games), "its files stay on the disk");
 
-	// Down from the folder left: "Add a folder" (its A only asks for the dialog, which the main loop opens), "Look
-	// again", then the downloads' switch, a whole row: wider than any button, so it is known before A is pressed.
+	// Down from the folder left: "Add a folder" (its A only asks for the dialog, which the main loop opens), the
+	// gamepad's "Browse", "Look again", then the downloads' switch, a whole row: wider than any button, so it is known before A is pressed.
 	press(app, ImGuiKey_GamepadDpadLeft);
 	press(app, ImGuiKey_GamepadDpadRight);
 	expect(focused().Min.y == first.Min.y, "Right on Library's name is back on its first row (" + where(focused()) + ")");
@@ -222,8 +228,9 @@ static void libraryCheck(App& app, const fs::path& folder)
 	app.requests.chooseLibrary = false;
 	press(app, ImGuiKey_GamepadDpadDown);
 	press(app, ImGuiKey_GamepadDpadDown);
+	press(app, ImGuiKey_GamepadDpadDown);
 	const ImRect toggle = focused();
-	expect(toggle.GetWidth() >= SWITCH_WIDTH, "two rows down, the downloads' switch (" + where(toggle) + ")");
+	expect(toggle.GetWidth() >= SWITCH_WIDTH, "three rows down, the downloads' switch (" + where(toggle) + ")");
 	expect(!library.downloads, "downloads are off until then");
 	// The library is one for every game: even with the page writing a game's values, the switch writes the global one.
 	app.settings.setGame("T-1234G");
@@ -237,6 +244,267 @@ static void libraryCheck(App& app, const fs::path& folder)
 		"the folder left and the downloads survive a restart");
 	app.library = nullptr;
 	app.covers = nullptr;
+}
+
+// A boot ROM that only loops (core_thread.cpp's), so a game can run under the page.
+static std::vector<uint8_t> loopingRom()
+{
+	std::vector<uint8_t> rom(0x80000, 0);
+	auto word = [&rom](uint32_t at, uint16_t v) { rom[at] = static_cast<uint8_t>(v >> 8); rom[at + 1] = static_cast<uint8_t>(v); };
+	word(2, 0x0100);                        // the reset PC, 00000100H
+	word(4, 0x0610);                        // the reset SP, 06100000H
+	word(0x100, 0xAFFE);                    // BRA itself (SH7604 manual, table 2.16)
+	word(0x102, 0x0009);                    // its delay slot
+	return rom;
+}
+
+// A Saturn BIOS to list: 512 KB with the header's "BTR" at 800H (bios_check.h).
+static std::vector<uint8_t> listedBios()
+{
+	std::vector<uint8_t> rom(0x80000, 0);
+	const char* head = "BTR_1.000     U";
+	for(size_t i = 0; head[i]; i++) rom[0x800 + i] = static_cast<uint8_t>(head[i]);
+	return rom;
+}
+
+// The page on `section`, the pad's focus on its first row.
+static void enter(App& app, int section)
+{
+	closeSettingsPage(app);
+	for(int i = 0; i < SETTLE_FRAMES; i++) frame(app);
+	openSettingsPage(app, section);
+	for(int i = 0; i < SETTLE_FRAMES; i++) frame(app);
+	press(app, ImGuiKey_GamepadDpadRight);
+}
+
+static void down(App& app, int rows)
+{
+	for(int i = 0; i < rows; i++) press(app, ImGuiKey_GamepadDpadDown);
+}
+
+// A segmented row that has the focus: the segment to the right chosen, or to the left when the focus is on the last.
+static void chooseOther(App& app, const char* key, const char* fallback)
+{
+	const std::string before = app.settings.get(key, fallback);
+	press(app, ImGuiKey_GamepadDpadRight);
+	press(app, ImGuiKey_GamepadFaceDown);
+	if(app.settings.get(key, fallback) == before)
+	{
+		press(app, ImGuiKey_GamepadDpadLeft);
+		press(app, ImGuiKey_GamepadFaceDown);
+	}
+	expect(app.settings.get(key, fallback) != before, std::string("the pad changes ") + key + " from " + before
+		+ " (focus " + where(focused()) + ")");
+}
+
+// A slider that has the focus: A takes it, left moves it, A lets it go.
+static void slideDown(App& app, const char* key, int fallback)
+{
+	const int before = app.settings.getInt(key, fallback);
+	press(app, ImGuiKey_GamepadFaceDown);
+	for(int i = 0; i < 3; i++) press(app, ImGuiKey_GamepadDpadLeft);
+	press(app, ImGuiKey_GamepadFaceDown);
+	expect(app.settings.getInt(key, fallback) < before, std::string("A and left move ") + key + " down from "
+		+ std::to_string(before) + " (" + std::to_string(app.settings.getInt(key, fallback)) + ")");
+	expect(app.settingsPageOpen && app.settingsSection >= 0, "and the page stays open");
+}
+
+// A pad event as SDL gives it, to the Controllers section's waiting binding.
+static bool pressHost(App& app, SDL_JoystickID id, SDL_GamepadButton button)
+{
+	SDL_Event event = {};
+	event.type = SDL_EVENT_GAMEPAD_BUTTON_DOWN;
+	event.gbutton.which = id;
+	event.gbutton.button = static_cast<uint8_t>(button);
+	return captureBinding(app, event);
+}
+
+// Every item the other checks don't set, from the pad alone, read back by a second Settings (#91).
+static void everyItemCheck(App& app, const fs::path& folder)
+{
+	const fs::path games = folder / "items";
+	const std::string bios = (games / "bios.bin").string(), disc = (games / "game.iso").string();
+	testdiscs::write(bios, loopingRom());
+	testdiscs::write(disc, testdiscs::image(testdiscs::header("T-0001G", "FIRST"), testdiscs::SECTOR_USER, true));
+	CoreThread core(nullptr);
+	app.core = &core;
+	std::string error;
+	expect(core.start((bios), disc, 0, true, error), "a game runs under the page: " + error);
+	core.setPaused(true);
+
+	SDL_SetHint(SDL_HINT_AUDIO_DRIVER, "dummy");
+	expect(SDL_InitSubSystem(SDL_INIT_AUDIO) && SDL_InitSubSystem(SDL_INIT_GAMEPAD), "SDL's audio and gamepads start");
+	SDL_VirtualJoystickDesc desc;
+	SDL_INIT_INTERFACE(&desc);
+	desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+	desc.naxes = SDL_GAMEPAD_AXIS_COUNT;
+	desc.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
+	desc.name = "test pad";
+	const SDL_JoystickID id = SDL_AttachVirtualJoystick(&desc);
+	app.pads[0] = id ? SDL_OpenGamepad(id) : nullptr;
+	expect(app.pads[0] != nullptr, "a virtual pad is port 1's");
+
+	// Video: the filter, then the vsync group (the four rows above are main()'s).
+	enter(app, SECTION_VIDEO);
+	down(app, 4);
+	chooseOther(app, KEY_FILTER, "nearest");
+	down(app, 1);
+	press(app, ImGuiKey_GamepadFaceDown);
+	expect(!app.settings.getBool(KEY_VSYNC, true), "A on the Vsync row turns it off");
+	down(app, 1);
+	chooseOther(app, KEY_GPU_BACKEND, "auto");
+#ifdef _WIN32
+	down(app, 1);
+	chooseOther(app, KEY_GPU_ADAPTER, "auto");
+#endif
+
+	// Audio: the device's picker (A opens it, down, A), volume and latency.
+	enter(app, SECTION_AUDIO);
+	const std::string device = app.settings.get(KEY_AUDIO_DEVICE, "");
+	press(app, ImGuiKey_GamepadFaceDown);
+	press(app, ImGuiKey_GamepadDpadDown);
+	press(app, ImGuiKey_GamepadFaceDown);
+	expect(app.settings.get(KEY_AUDIO_DEVICE, "") != device, "the Device picker chooses one ("
+		+ app.settings.get(KEY_AUDIO_DEVICE, "") + ")");
+	down(app, 1);
+	slideDown(app, KEY_VOLUME, VOLUME_MAX);
+	down(app, 1);
+	slideDown(app, KEY_LATENCY, 3);
+
+	if(app.pads[0])
+	{
+		const std::string guid = padGuid(app.pads[0]);
+		app.padMaps[0] = loadPadMap(app.settings, guid);
+		// Controllers: the port switch is the first thing, the device's kind under it, the bindings under that.
+		enter(app, SECTION_CONTROLLERS);
+		press(app, ImGuiKey_GamepadDpadRight);
+		press(app, ImGuiKey_GamepadFaceDown);
+		expect(app.controllersPort == 1, "right and A: port 2 (" + where(focused()) + ")");
+		press(app, ImGuiKey_GamepadDpadLeft);
+		press(app, ImGuiKey_GamepadFaceDown);
+		expect(app.controllersPort == 0, "left and A: port 1 again");
+		down(app, 1);
+		press(app, ImGuiKey_GamepadDpadRight);
+		press(app, ImGuiKey_GamepadFaceDown);
+		expect(app.padMaps[0].kind != PAD_KIND_PAD, "the pad chooses the device's kind (" + where(focused()) + ")");
+		const PadKind kind = app.padMaps[0].kind;
+		down(app, 1);
+		for(int i = 0; i < 3; i++) press(app, ImGuiKey_GamepadDpadLeft);
+		if(app.settingsInRows == false) press(app, ImGuiKey_GamepadDpadRight);
+		press(app, ImGuiKey_GamepadFaceDown);
+		expect(app.padCapture >= 0, "A on a binding's row waits for a press (" + where(focused()) + ")");
+		const int binding = app.padCapture;
+		if(binding >= 0)
+		{
+			expect(pressHost(app, id, SDL_GAMEPAD_BUTTON_NORTH) && app.padCapture < 0, "the next press is the binding");
+			expect(loadPadMap(app.settings, guid).bind[binding].button == SDL_GAMEPAD_BUTTON_NORTH, "and is saved for the device");
+		}
+		Settings pads;
+		expect(app.settings.save() && pads.load(folder.string()) && loadPadMap(pads, guid).kind == kind
+			&& (binding < 0 || loadPadMap(pads, guid).bind[binding].button == SDL_GAMEPAD_BUTTON_NORTH),
+			"the kind and the binding survive a restart");
+	}
+
+	// Backup RAM and Expansion: one choice each. BIOS and region: the region, its third row.
+	enter(app, SECTION_BACKUP);
+	chooseOther(app, KEY_BACKUP_MODE, "per-game");
+	enter(app, SECTION_EXPANSION);
+	chooseOther(app, KEY_CART, CART_BY_DISC);
+	enter(app, SECTION_BIOS);
+	down(app, 2);
+	chooseOther(app, KEY_REGION, "bios");
+	enter(app, SECTION_LOG);
+	app.requests.openLogFolder = false;
+	press(app, ImGuiKey_GamepadFaceDown);
+	expect(app.requests.openLogFolder, "A in Log asks for the log's folder");
+	app.requests.openLogFolder = false;
+
+	// The first BIOS without the system's file window: "Browse", up a folder, into the other one, "Use".
+	const fs::path bioses = games / "tree" / "bioses", other = games / "tree" / "other";
+	fs::create_directories(other);
+	testdiscs::write(bioses / "sega.bin", listedBios());
+	const std::string chosen = app.biosPath;
+	app.biosPath = (other / "gone.bin").string();
+	enter(app, SECTION_BIOS);
+	down(app, 1);
+	press(app, ImGuiKey_GamepadFaceDown);
+	expect(app.browse == App::BROWSE_BIOS && fs::path(app.browseFolder) == other, "Browse lists the BIOS's folder (" + app.browseFolder + ")");
+	press(app, ImGuiKey_GamepadFaceDown);
+	expect(fs::path(app.browseFolder) == games / "tree", "A on Up goes up (" + app.browseFolder + ")");
+	down(app, 1);
+	press(app, ImGuiKey_GamepadFaceDown);
+	expect(fs::path(app.browseFolder) == bioses, "the first folder's Open goes into it (" + app.browseFolder + ")");
+	down(app, 1);
+	app.requests.useBios.clear();
+	press(app, ImGuiKey_GamepadFaceDown);
+	expect(app.browse == App::BROWSE_NONE && fs::u8path(app.requests.useBios) == bioses / "sega.bin",
+		"Use asks for that BIOS (" + app.requests.useBios + ")");
+	app.requests.useBios.clear();
+	app.biosPath = chosen;
+	// B in the list goes back to the section, not out of the page.
+	enter(app, SECTION_BIOS);
+	down(app, 1);
+	press(app, ImGuiKey_GamepadFaceDown);
+	press(app, ImGuiKey_GamepadFaceRight);
+	expect(app.settingsPageOpen && app.browse == App::BROWSE_NONE, "B leaves the list and stays on the page");
+
+	// And a library folder, with no library to hand: rows Add a folder (the system's), then Browse.
+	Library library((games / "library").string() + "/");
+	app.library = &library;
+	setLibraryFolders(app, { other.string() });
+	waitScan(library);
+	enter(app, SECTION_LIBRARY);
+	down(app, 2);
+	press(app, ImGuiKey_GamepadFaceDown);
+	expect(app.browse == App::BROWSE_LIBRARY, "Browse in Library lists folders (" + where(focused()) + ")");
+	press(app, ImGuiKey_GamepadFaceDown);   // Up
+	down(app, 1);
+	press(app, ImGuiKey_GamepadFaceDown);   // "This folder", Add
+	waitScan(library);
+	const std::vector<std::string> added = libraryFolders(app.settings);
+	expect(added.size() == 2 && fs::u8path(added[1]) == games / "tree", "Add puts the folder shown in the library ("
+		+ std::to_string(added.size()) + ")");
+	app.library = nullptr;
+
+	// A game's own value: with the scope on the running game, the Vsync row writes that game's section only.
+	closeSettingsPage(app);
+	for(int i = 0; i < SETTLE_FRAMES; i++) frame(app);
+	app.settings.setGame("T-0001G");
+	openSettingsPage(app, SECTION_VIDEO);
+	for(int i = 0; i < SETTLE_FRAMES; i++) frame(app);
+	// The scope switch is above the sections' names: up from Video's, right to the game's segment, A.
+	press(app, ImGuiKey_GamepadDpadUp);
+	press(app, ImGuiKey_GamepadDpadRight);
+	press(app, ImGuiKey_GamepadFaceDown);
+	expect(app.settingsForGame, "the pad puts the page on the game's own values (" + where(focused()) + ")");
+	press(app, ImGuiKey_GamepadDpadDown);
+	press(app, ImGuiKey_GamepadDpadRight);
+	down(app, 5);
+	press(app, ImGuiKey_GamepadFaceDown);
+	expect(app.settings.gameOverrides(KEY_VSYNC) && app.settings.getBool(KEY_VSYNC, false),
+		"A on Vsync there turns it on for this game (" + where(focused()) + ")");
+
+	expect(app.settings.save(), "settings.ini is written");
+	Settings again;
+	expect(again.load(folder.string()), "and read back");
+	expect(!again.getBool(KEY_VSYNC, true), "another game, and none, keep vsync off");
+	again.setGame("T-0002G");
+	expect(!again.getBool(KEY_VSYNC, true) && !again.gameOverrides(KEY_VSYNC), "another game sees the global value");
+	again.setGame("T-0001G");
+	expect(again.getBool(KEY_VSYNC, false) && again.gameOverrides(KEY_VSYNC), "the game has its own");
+	again.setGame("");
+	for(const char* key : { KEY_FILTER, KEY_GPU_BACKEND, KEY_AUDIO_DEVICE, KEY_VOLUME, KEY_LATENCY, KEY_BACKUP_MODE, KEY_CART, KEY_REGION })
+		expect(!again.get(key, "").empty() && again.get(key, "") == app.settings.get(key, "unset"), std::string(key) + " survives a restart");
+
+	app.settingsForGame = false;
+	app.settings.setGame("");
+	closeSettingsPage(app);
+	if(app.pads[0]) SDL_CloseGamepad(app.pads[0]);
+	app.pads[0] = nullptr;
+	SDL_DetachVirtualJoystick(id);
+	SDL_Quit();
+	core.stop();
+	app.core = nullptr;
 }
 
 int main(int argc, char** argv)
@@ -311,6 +579,7 @@ int main(int argc, char** argv)
 	expect(again.get(KEY_ASPECT, "tv") == app.settings.get(KEY_ASPECT, "tv"), "Aspect survives the restart");
 
 	libraryCheck(app, folder);
+	everyItemCheck(app, folder);
 	importCheck(folder / "import");
 
 	ImGui_ImplNull_Shutdown();

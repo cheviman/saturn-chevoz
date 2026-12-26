@@ -2,9 +2,10 @@
  *    Name:         replay.h
  *    Description:  A run's input recorded and played back (#261): what --input can set, frame by frame, and what the
  *                  SMPC hands the program for it, every port with its peripheral IDs.
- *    Version:      0.1.0
+ *    Version:      0.2.0
  *    Created:      21-12-2026
- *    Modified:     21-12-2026
+ *    Modified:     26-12-2026 (0.2.0: the window records and replays too; recordingRefusal, one rule for both, #261),
+ *                  21-12-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -38,9 +39,11 @@ namespace saturn
 	//? chevoz has no release number yet: the emulator is named by its STATE_VERSION and by the FNV-1a 32 of the
 	//? sources stamp beside the program (chevoz_headless.sources, cheviman/saturn-fullset#748), the files it was
 	//? built from; null when there is none.
-	//? The window (#261's other part) records and replays the same file: it is not wired yet, and so a recording of
-	//? a player at the window doesn't exist yet. What this file reads is the bus, not the headless's options, so the
-	//? window's frame loop takes InputRecorder and InputReplay as they are.
+	// The window (--record, --replay; app/core_thread.cpp) records and replays the same file from its frame loop. A
+	// recording it starts from a --load-state has beside it the state as chevoz_headless reads it ("<file>.state"):
+	// the window's slot file carries a header and a thumbnail the headless doesn't read.
+	//? The header doesn't carry what else the run started with: the backup memories' files, the cartridge and the
+	//? region the window's settings chose. A replay needs the same ones (--backup, --cart-backup, --cart).
 	struct RecordingHeader
 	{
 		uint32_t stateVersion = 0;
@@ -56,6 +59,10 @@ namespace saturn
 	// `stateBytes` when it was loaded from a state. `sourcesStamp` is the stamp file's path ("" for none).
 	RecordingHeader currentRecordingHeader(int64_t startFrame, const std::string& statePath,
 		const std::vector<uint8_t>& stateBytes, const std::string& sourcesStamp);
+
+	// Why a recording can't be replayed by a run whose header would be `now`: another disc, another start frame or
+	// another start state. "" when it can.
+	std::string recordingRefusal(const RecordingHeader& made, const RecordingHeader& now);
 
 	// What the SMPC hands the program for a port, as a recording writes it: the bytes in hex, spaced ("F1 02 FF FF").
 	std::string portReport(const SystemBus& bus, int port);

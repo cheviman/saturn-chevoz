@@ -199,6 +199,14 @@ None of them changes the emulated state: they act on how the frame is composed f
   leaves the machine as it was: what such a read would consume or clear stays (#166). The SH-2s' cache arrays and
   on-chip modules are each CPU's own, chosen by `cpu`. A register with no read free of effects is refused with the
   reason.
+- **`vram_map` says who wrote each region** (#321) when `load` asked for it (`record_writes`, off by default): the
+  master, the slave, the 68000 or an SCU DMA level, with the program's function (or the PC), and `sound-ram` lists the
+  runs each wrote. It only observes. Not recorded: what the SCSP's DSP writes in its ring.
+- **`cd_drive` gives the CD block's drive** (#320, `debug::cdDrive`), of either model: status, the FAD the pickup is
+  at, whether that is audio, and the last Play command's range. The board's response registers and drive are read
+  without marking CR4 read.
+- **`sound_slots` gives the SCSP's 32 slots as the chip runs them** (#319, `debug::soundSlots`): the envelope's segment
+  and level and the sample each plays, which no register holds, beside the registers. Reading changes nothing.
 - **`load` takes a program just built** besides a disc (#165): an ELF, or a bare binary with its `address`. It is put
   on a disc of its own (the SDK's `<name>.cd` beside it with its 1st-read file replaced, or an IP.BIN and the
   program), and the BIOS boots it as any disc: nothing of the boot is skipped.
@@ -207,6 +215,17 @@ None of them changes the emulated state: they act on how the frame is composed f
   in sound RAM's own addresses, `writer` (`master`, `slave`, `m68k`, `scu-dma`, `scu-dsp`), and the writer's `pc` or,
   for the SCU's DMA, its `level`. It lasts until the next `load`. After a state loaded or a step back the notices given stay, none is given twice,
   and what was written before that point is not known.
+- **`log` gives the run's one log** (#92, `debug/log_stream.h`): each SH-2's SCI lines, what a program prints
+  (cheviman/saturn-fullset#26), as `sci master f=N: text`, with the emulator's own lines in the window; each with its
+  number, frame, level and source, oldest first, the last 2000. `after` reads on from a number, `source` keeps one.
+  The same lines are in the window's "Log" panel and file, in Saturn Explorer's log block, and on
+  `chevoz_headless --log`'s stderr.
+- **The window serves the same tools** (#92): `chevoz --mcp`, on the machine the player is playing
+  (`app/mcp_window.h`, `debug::Session` hosted on the window's core thread). Its differences from the headless:
+  `load` takes `disc` alone and starts it as the player does, paused (the BIOS, cartridge and region are the
+  window's settings); runs and steps make the window's frames, with its pads until `input` sets a port; no history,
+  so no `step_back` or `run_back_to_write`; past the audio lead a run's sound isn't kept. The window closes when
+  stdin does.
 - **`propose_issue` writes what is missing** (#7): a title, a milestone, what was needed, where it came up and its
   Done when, in a new folder with the evidence of the moment (both SH-2s' registers and last PCs, a screenshot, the
   memory ranges asked for). With `file`, and only in a server started with `--gh <full path of gh> --gh-repo <owner/name>`,
@@ -232,6 +251,11 @@ None of them changes the emulated state: they act on how the frame is composed f
   that can stop, which is how a point inside a frame is found again. A write, an input set now or a state loaded
   begins the history again. **`run`** with `hashes` gives each frame's picture hash (`--frame-hashes`' number) and the
   whole state's.
+- **`heaps`** (#263) reads the program's heaps from outside it, by its ELF's symbols and Janus's `mm/mm_layout.h`:
+  per heap (high and low work RAM, the RAM cartridge) the used and free bytes, the largest free block and the block
+  counts, and each block in use with the function that asked for it (seen at the allocator's entry and return, from
+  the first call on). With `video`, the bytes of VDP1 VRAM, VDP2 VRAM and colour RAM the chips read. `file` writes
+  the record as JSON. The headless's `--heaps` writes the same record for a run.
 
 ### The gdb stub (`chevoz_headless --gdb <port>`, cheviman/saturn-fullset#688)
 
@@ -263,8 +287,8 @@ None of them changes the emulated state: they act on how the frame is composed f
   host order), the tap builds it from the hardware-order reads; the core stays at the hardware level.
 - **Served:** pause, run, frame steps, instruction steps of the halted SH-2, execution breakpoints on both SH-2s, data
   watchpoints, tracepoints with their repeat policy, pokes through `writeMemory` (what section 6 marks W), the pad on
-  either port, the log block. **Left out, as empty blocks:** the shadow call stack, the host keyboard map, the SCSP's
-  decoded voices (#319), the CD drive's position (#320), the rewind stream and save slots (LST and ELS answer failed).
+  either port, the log block, the SCSP's 32 voices (#319), the CD drive's position, play range and status (#320).
+  **Left out, as empty blocks:** the shadow call stack, the host keyboard map, the rewind stream and save slots (LST and ELS answer failed).
   `src/debug/se_live.h` lists them.
 
 ## 11. htmlsaturn's hooks the port keeps

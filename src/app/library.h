@@ -65,6 +65,9 @@ namespace app
 		int64_t lastPlayed = 0;      // seconds since 1970-01-01 UTC; 0 = never
 	};
 
+	// "14 h 05", "3 min", "0 min".
+	std::string playedText(int64_t seconds);
+
 	class Library
 	{
 	public:

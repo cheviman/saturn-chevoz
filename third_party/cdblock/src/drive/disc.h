@@ -280,6 +280,11 @@ class DiscDrive final : public Drive
         return at;
     }
     void act(DrivePort &port) override;
+    // Where the pickup is, for a debugger (chevoz #320).
+    uint32_t frame() const
+    {
+        return position;
+    }
     // Whether the tray is open, as the caller left it or command 0c did.
     bool tray_opened() const
     {

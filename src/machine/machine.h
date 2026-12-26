@@ -2,9 +2,9 @@
  *    Name:         machine.h
  *    Description:  The emulated console as one machine: its chips, the frame loop, the BIOS and the disc loader, shared
  *                  by chevoz_headless and chevoz's window (#88: one loader, not two).
- *    Version:      0.4.30
+ *    Version:      0.4.33
  *    Created:      29-11-2026
- *    Modified:     22-12-2026 (0.4.30: #284, STATE_VERSION 49), 21-12-2026 (0.4.25: #299, driveDisc, readDisc and putDriveDisc; 0.4.22: #161, STATE_VERSION 43; 0.4.23: #269, STATE_VERSION 44; 0.4.24: #171, STATE_VERSION 45;
+ *    Modified:     26-12-2026 (0.4.33: #307, STATE_VERSION 58; 0.4.32: #344, STATE_VERSION 57; 0.4.31: #93, insertDisc), 22-12-2026 (0.4.30: #284, STATE_VERSION 49), 21-12-2026 (0.4.25: #299, driveDisc, readDisc and putDriveDisc; 0.4.22: #161, STATE_VERSION 43; 0.4.23: #269, STATE_VERSION 44; 0.4.24: #171, STATE_VERSION 45;
  *                  0.4.26: #295, the Action Replay, --cart ar and STATE_VERSION 46; 0.4.27: #261, fnv1a and biosHash; 0.4.28: #308, STATE_VERSION 47; 0.4.29: #314, STATE_VERSION 48), 18-12-2026 (#297, STATE_VERSION 42), 17-12-2026 (0.4.20: #280, STATE_VERSION 40; 0.4.21: main's #285 merged, STATE_VERSION 41),
  *                  16-12-2026 (#285's 39 on main; 0.4.19: #280, STATE_VERSION 39; 0.4.18: cdDriveOde and STATE_VERSION 38, #235, #254),
  *                  12-12-2026 (#195: STATE_VERSION 32; #182, #183: 33 and 34; #244, #245: 35; #246-#248: 36;
@@ -25,6 +25,7 @@
 #include "cart/cart.h"
 
 #include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -102,6 +103,8 @@ namespace machine
 	// The high-level CD block's drive (#235, #254, --drive): false the console's own with its measured times, the
 	// default; true an ODE in its place, the drive before 15-12-2026. The caller's setting: build() gives it to the bus.
 	extern bool cdDriveOde;
+	// --drive saroo (#333): a SAROO in the block's place, with cdDriveOde true. The caller's setting, as cdDriveOde.
+	extern bool cdDriveSaroo;
 
 	// The debugging core's view inside a frame (#164): the frame loop calls these at the points a debugger stops at,
 	// so a stop needs no copy of the loop. Null when nobody debugs, and the caller's setting as scspSampleGrain: not
@@ -119,6 +122,9 @@ namespace machine
 		virtual void lineBegun(int32_t line) = 0;
 	};
 	extern FrameHooks* frameHooks;
+	// A second view inside a frame, for a reader that stays while a debugger arms and disarms frameHooks (#263,
+	// debug/heaps.h): only sh2Before is called, before each step() of either SH-2. It observes, as frameHooks.
+	extern FrameHooks* frameObserver;
 
 	const RegionInfo& currentRegion();
 	// Wires the chips as a console, before applyBios. A machine built before in this process is powered off first
@@ -140,9 +146,15 @@ namespace machine
 	// none of them (#233). The debugging core's load (#165) takes its files by the same list.
 	enum class DiscFile { NONE, CUE, CHD, IMAGE };
 	DiscFile discFileOf(const std::string& path);
+	// Whether a path a disc's list names (a cue's FILE, an .m3u's line, #93) stays inside the list's folder: not rooted
+	// (a drive, a UNC \\host\share, a leading / or \) and with no "..".
+	bool insideFolder(const std::filesystem::path& name);
 	// A folder, a disc folder or a loose .cue/.chd/.iso/.bin/.img, mounted on the bus with its cartridge. Throws DiscError,
 	// also for a path that is neither (#233): a file of another kind, or nothing there.
 	std::unique_ptr<CdReader> loadDiscFromCue(const std::string& path);
+	// loadDiscFromCue's second half, for a disc readDisc read before the machine was built (#93: the libretro core
+	// picks the BIOS by the disc's area): mounted, with its cartridge. Throws DiscError.
+	void insertDisc(CdReader* disc);
 	// The same disc read as loadDiscFromCue reads it, neither mounted nor given its cartridge. Throws DiscError as it.
 	std::unique_ptr<CdReader> readDisc(const std::string& path);
 	// The disc the console's own drive is to hold from the program's first CDOFF on (#299): read as readDisc reads it,
@@ -223,7 +235,13 @@ namespace machine
 	// 51: an optimized INTBACK's time over, kept for the next one (#287).
 	// 52: the SCU DSP's clock and its DMA's end, and its event, EV_SCU_DSP (#224).
 	// 53: the VDP2's registers by display line (#339).
-	const uint32_t STATE_VERSION = 53;
+	// 54: which disc is in the drive, the program's or --drive-disc's, and the second disc's name in the header (#312); the
+	// CD block board's cycles run ahead for a host access (#313); the time to the drive's next report (#331).
+	// 55: the CD block board's last Play command's range, for the debugger (#320).
+	// 56: the sectors a disc check's partition held before it (#208).
+	// 57: RAMCTL's CRKTE in each line's rotation parameters (#344).
+	// 58: the master's bus cycles the slave has not reached yet, in place of the average shares (#307).
+	const uint32_t STATE_VERSION = 58;
 	std::vector<uint8_t> saveState();
 	void loadState(const std::vector<uint8_t>& bytes);
 	// The product number a state was saved with, without loading it ("" when the bytes aren't a state).

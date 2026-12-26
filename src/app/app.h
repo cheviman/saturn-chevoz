@@ -101,6 +101,9 @@ namespace app
 		bool guideOpen = false;
 		bool guideResumes = false;   // the game ran when the guide opened, so closing it resumes
 		int guideTab = 0;
+		// The seconds the running game was played, this run's included, for the guide's head; -1 when not kept (a
+		// disc that isn't the library's).
+		int64_t playedSeconds = -1;
 		// The first screen (ui_gallery.h's drawSetup, #137): open with no BIOS or no library folder, and until the
 		// player leaves it. The gallery (#90) is the screen otherwise while no game runs. main.cpp draws both.
 		bool setupOpen = false;
@@ -116,6 +119,11 @@ namespace app
 		bool settingsRowsFocus = false;   // the pad's focus goes to the section's first row (Right or A on its name)
 		bool settingsInRows = false;      // the focus was on a row in the last frame
 		bool settingsForGame = false;     // the page writes the running game's own values, not the global ones
+		// The page's own folder list (#91), for a gamepad, which can't drive the system's file window: what it chooses
+		// (BROWSE_NONE when closed) and the folder shown, "" for the list of drives.
+		enum Browse { BROWSE_NONE = 0, BROWSE_BIOS = 1, BROWSE_LIBRARY = 2 };
+		int browse = BROWSE_NONE;
+		std::string browseFolder;
 		int settingsSection = 0;          // a SettingsSection
 		std::string biosName;           // what checkBios called the BIOS file, for the BIOS section
 		char biosArea = 0;              // the console's area the BIOS gives ('J', 'U', 'E'; bios_check.h), for the region notice (#130)

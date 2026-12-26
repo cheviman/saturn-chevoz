@@ -5,15 +5,21 @@
  *                  is handed over to the window, and so are the frames after it; a disc started after another hands
  *                  its frames over too; a save asked for as a game closes isn't made by the next game. A file that is
  *                  no disc is refused with the reason (#233). The video viewers' read (#262) is made between two frames,
- *                  and a run read before every frame ends in the state of one nobody looked at.
- *    Version:      0.1.2
+ *                  and a run read before every frame ends in the state of one nobody looked at. The VDP2's layer switches
+ *                  (#92) change the picture and not the state, and recompose a paused frame, and a program's SCI
+ *                  lines reach the run's log with their source.
+ *    Version:      0.1.3
  *    Created:      29-11-2026
- *    Modified:     21-12-2026 (0.1.2: the video viewers' read, #262), 10-12-2026
+ *    Modified:     26-12-2026 (0.1.3: the layer switches, #92), 21-12-2026 (0.1.2: the video viewers' read, #262)
  *    Author:       Sebastian Toyos
  */
 
 #include "app/core_thread.h"
+#include "app/mcp_window.h"
+#include "app/log_file.h"
 #include "app/state_slots.h"
+#include "debug/debugger.h"
+#include "machine/machine.h"
 #include "test_discs.h"
 
 #include <chrono>
@@ -179,6 +185,169 @@ int main(int argc, char** argv)
 		expect(!further.empty() && further != plain, "control: a frame more is told apart");
 	}
 
+	// The development layer's layer switches (#92): NBG0 as a 16-color bitmap of dot 1, red, over a blue back screen
+	// (ST-058-R2: BGON, CHCTLA's N0BMEN, PRINA, the cycle patterns' code 4 for NBG0's bitmap, BKTA). Off, the back
+	// screen shows; the run ends in the same state either way, the switches being the window's.
+	{
+		const auto screen = []
+		{
+			using saturn::machine::bus;
+			bus.writeWord(0x25F80000, 0x8000);                                    // TVMD: the display on
+			for(uint32_t at = 0x25F80010; at < 0x25F80020; at += 2) bus.writeWord(at, 0x4444);
+			bus.writeWord(0x25F80028, 0x0002);                                    // CHCTLA: NBG0 bitmap, 512x256
+			bus.writeWord(0x25F800F8, 0x0007);                                    // PRINA: NBG0's priority
+			bus.writeWord(0x25F800AC, 0x0002);                                    // BKTA: VRAM 0x40000
+			bus.writeWord(0x25F800AE, 0x0000);
+			bus.writeWord(0x25E40000, 0x7C00);                                    // the back screen, blue
+			for(uint32_t at = 0x25E00000; at < 0x25E20000; at += 2) bus.writeWord(at, 0x1111);
+			bus.writeWord(0x25F00002, 0x001F);                                    // color 1, red
+			bus.writeWord(0x25F80020, 0x0001);                                    // BGON: NBG0
+		};
+		const auto run = [&](unsigned off, const std::string& path, Frame& picture) -> std::vector<uint8_t>
+		{
+			core.loadState(slot);
+			if(!(waitFor([&] { return core.takeStateResult(ok, message); }) && ok)) return {};
+			// The machine is written first, the switches set after: a switch makes the core thread compose the frame in
+			// hand, and composing by lines (#339) puts each run of lines' registers in the bank and then puts back the
+			// ones it found, over what another thread wrote meanwhile. Only the core thread writes the machine in the
+			// window.
+			screen();   // the core thread is paused with nothing asked of it
+			core.setLayersOff(off);
+			for(int i = 0; i < STEPS; i++)
+			{
+				const int64_t before = core.frameCount();
+				core.stepFrame();
+				if(!waitFor([&core, before] { return core.frameCount() == before + 1; })) return {};
+			}
+			core.takeFrame(picture);
+			// A state holds the frame's picture too: the switches go back on and the frame in hand is composed again, so
+			// what is left to differ is the machine's.
+			if(off)
+			{
+				Frame redrawn = picture;
+				core.setLayersOff(0);
+				if(!waitFor([&] { return core.takeFrame(redrawn); }) || redrawn.number != picture.number) return {};
+			}
+			core.saveState(path, 2);
+			if(!(waitFor([&] { return core.takeStateResult(ok, message); }) && ok)) return {};
+			std::vector<uint8_t> state;
+			std::string readError;
+			if(!readStateSlotState(path, state, readError)) return {};
+			return state;
+		};
+		const auto colour = [](const Frame& f) { return f.rgba.size() < 4 ? -1 : (f.rgba[0] > 200) * 4 + (f.rgba[1] > 200) * 2 + (f.rgba[2] > 200); };
+		Frame on, off, again;
+		const std::vector<uint8_t> shownState = run(0, (folder / "layers_on.state").string(), on);
+		const std::vector<uint8_t> hiddenState = run(63, (folder / "layers_off.state").string(), off);
+		expect(colour(on) == 4, "every switch on, NBG0's red (" + std::to_string(colour(on)) + ")");
+		expect(colour(off) == 1, "every switch off, the back screen's blue (" + std::to_string(colour(off)) + ")");
+		expect(!shownState.empty() && shownState == hiddenState, "the run with the layers off ends in the state of the one with them on");
+		// Paused, a switch composes the frame in hand again, with no frame run.
+		core.takeFrame(again);   // the newest so far: only a later one counts
+		core.setLayersOff(63);
+		expect(waitFor([&] { return core.takeFrame(again); }) && again.number == off.number && colour(again) == 1,
+			"paused, the switches off take the red out of frame " + std::to_string(off.number));
+		core.setLayersOff(0);
+		expect(waitFor([&] { return core.takeFrame(again); }) && again.number == off.number && colour(again) == 4,
+			"paused, the switches back on show the red again at frame " + std::to_string(off.number));
+	}
+
+	// The run's log (#92): a program's SCI lines come with their source. The master's SCI is set as a program sets it,
+	// at 9600 bit/s 8N1 (SH7604 manual, 13.2 and table 13.3): TE, then each character into TDR and TDRE cleared.
+	{
+		LogFile log;
+		expect(log.open(folder.string(), error), "a log opens: " + error);
+		core.loadState(slot);
+		expect(waitFor([&] { return core.takeStateResult(ok, message); }) && ok, "the state is loaded: " + message);
+		saturn::Sh2& master = *saturn::machine::cpu;
+		master.writeByte(0xFFFFFE01, 22);     // BRR
+		master.writeByte(0xFFFFFE02, 0x20);   // SCR: TE
+		for(const char c : std::string("hi\n"))
+		{
+			master.writeByte(0xFFFFFE03, static_cast<uint8_t>(c));
+			master.writeByte(0xFFFFFE04, master.readByte(0xFFFFFE04) & ~0x80);
+			const int64_t before = core.frameCount();
+			core.stepFrame();
+			expect(waitFor([&core, before] { return core.frameCount() == before + 1; }), "a frame sends the character");
+		}
+		std::cerr << "a test's error" << std::endl;
+		std::string sci, errors;
+		for(const LogLine& line : log.linesAfter(0))
+		{
+			if(line.source == "sci master" && line.level == LogLevel::INFO) sci += line.text + "|";
+			if(line.level == LogLevel::ERROR) errors += line.source + ": " + line.text + "|";
+		}
+		log.close();
+		const std::string want = "sci master f=" + std::to_string(saved + 2) + ": hi|";
+		expect(sci == want, "the master's line, from its source (" + sci + " wanted " + want + ")");
+		expect(errors == "chevoz: a test's error|", "std::cerr's line is an error of the emulator's (" + errors + ")");
+	}
+
+	// The debugging core on the window's machine (#92, piece 2): a panel's or the MCP's closures on the core thread,
+	// debug::Session's breakpoints, steps and runs through the window's own frames. The boot ROM loops at CODE_AT.
+	{
+		constexpr int K = 4;
+		const auto ask = [&](const std::function<void(saturn::debug::Session&)>& what) -> std::string
+		{
+			try { core.call(what).get(); }
+			catch(const std::exception& e) { return e.what(); }
+			return "";
+		};
+		const auto stateNow = [&](const std::string& path) -> std::vector<uint8_t>
+		{
+			core.saveState(path, 2);
+			std::vector<uint8_t> state;
+			std::string readError;
+			if(!(waitFor([&] { return core.takeStateResult(ok, message); }) && ok) || !readStateSlotState(path, state, readError)) return {};
+			return state;
+		};
+		const auto load = [&]
+		{
+			core.loadState(slot);
+			return waitFor([&] { return core.takeStateResult(ok, message); }) && ok;
+		};
+		// The control: K frames from the slot with no debugger.
+		expect(load(), "the state is loaded: " + message);
+		const int64_t from = core.frameCount();
+		for(int i = 0; i < K; i++)
+		{
+			const int64_t before = core.frameCount();
+			core.stepFrame();
+			expect(waitFor([&core, before] { return core.frameCount() == before + 1; }), "a frame runs");
+		}
+		const std::vector<uint8_t> plain = stateNow((folder / "plain2.state").string());
+
+		expect(load(), "the state is loaded again: " + message);
+		int point = 0;
+		std::string said = ask([&](saturn::debug::Session& s) { point = s.addBreakpoint(saturn::debug::Processor::Master, CODE_AT); });
+		expect(said.empty() && point > 0, "a breakpoint is set on the window's machine: " + said);
+		core.setPaused(false);
+		expect(waitFor([&core] { return core.heldInFrame(); }) && core.paused() && core.frameCount() == from,
+			"running, it stops at the breakpoint inside the next frame, the window paused");
+		uint32_t pc = 0;
+		bool held = false;
+		said = ask([&](saturn::debug::Session& s) { pc = saturn::debug::readRegisters(saturn::debug::Cpu::Master).pc; held = s.inFrame() && s.paused(); });
+		expect(said.empty() && pc == CODE_AT && held, "the registers are read where it stopped (pc " + std::to_string(pc) + ") " + said);
+		core.saveState((folder / "held.state").string(), 2);
+		expect(waitFor([&] { return core.takeStateResult(ok, message); }) && !ok && message.find("inside a frame") != std::string::npos,
+			"a state isn't saved inside a frame: " + message);
+		said = ask([&](saturn::debug::Session& s) { s.removeBreakpoint(point); s.step(saturn::debug::Processor::Master); });
+		expect(said.empty() && core.heldInFrame(), "one instruction is stepped: " + said);
+		said = ask([&](saturn::debug::Session& s) { s.stepLine(); });
+		expect(said.empty() && core.heldInFrame() && core.frameCount() == from, "one line is stepped: " + said);
+		said = ask([&](saturn::debug::Session& s) { s.run(K); });
+		expect(said.empty() && !core.heldInFrame() && core.paused() && waitFor([&] { return core.frameCount() == from + K; }),
+			"run " + std::to_string(K) + " ends the held frame and the rest, the window's own count: " + std::to_string(core.frameCount() - from) + " " + said);
+		const std::vector<uint8_t> debugged = stateNow((folder / "debugged.state").string());
+		expect(!plain.empty() && plain == debugged, "and the machine is the one of the run no debugger touched");
+		said = ask([](saturn::debug::Session& s) { saturn::debug::LoadOptions o; s.load(o); });
+		expect(said.find("window's machine") != std::string::npos, "control: the Session doesn't build the window's machine anew: " + said);
+		// Held at a breakpoint as the game closes: the frame runs to its end and the next game starts.
+		ask([&](saturn::debug::Session& s) { s.addBreakpoint(saturn::debug::Processor::Master, CODE_AT); });
+		core.setPaused(false);
+		expect(waitFor([&core] { return core.heldInFrame(); }), "held again");
+	}
+
 	// A save asked for as the game closes: the thread has ended, so nobody makes it; the next game must not either.
 	core.stop();
 	const std::string late = (folder / "late.state").string();
@@ -189,6 +358,69 @@ int main(int argc, char** argv)
 	expect(secondFrame >= STEPS, "the second disc's frames are handed over after the first's (" + std::to_string(secondFrame) + ")");
 	expect(!core.stateBusy() && !core.takeStateResult(ok, message) && !fs::exists(late), "the first game's save isn't made by the second");
 	core.stop();
+
+	// The MCP against the playing window (#92): the server's tools on the CoreThread's machine, polled as the
+	// interface's loop polls it, load started the way the window starts a disc.
+	{
+		std::vector<std::string> answers;
+		std::string asked;
+		McpWindow mcp([&](const std::string& line) { answers.push_back(line); }, [&](const std::string& disc) { asked = disc; });
+		int id = 0;
+		const auto tool = [&](const std::string& name, const std::string& args = "{}") -> std::string
+		{
+			const size_t before = answers.size();
+			mcp.push("{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(++id) + ",\"method\":\"tools/call\",\"params\":{\"name\":\"" + name + "\",\"arguments\":" + args + "}}");
+			waitFor([&]
+			{
+				mcp.poll(core);
+				if(!asked.empty())
+				{
+					core.stop();
+					core.start(bios, asked, 0, true, error);
+					asked.clear();
+				}
+				return answers.size() > before;
+			});
+			return answers.size() > before ? answers.back() : std::string();
+		};
+		const auto has = [](const std::string& answer, const std::string& part) { return answer.find(part) != std::string::npos; };
+		const auto good = [&](const std::string& answer) { return !answer.empty() && !has(answer, "\"isError\":true") && !has(answer, "\"error\":{"); };
+
+		std::string a = tool("status");
+		expect(has(a, "loaded\\\":false"), "with no game, status says nothing is loaded: " + a);
+		std::string disc;
+		for(const char c : second) disc += c == '\\' ? std::string("/") : std::string(1, c);
+		a = tool("load", "{\"disc\":\"" + disc + "\"}");
+		expect(good(a) && has(a, "paused\\\":true") && core.paused() && core.frameCount() == 0, "load starts the disc in the window, paused before the first frame: " + a);
+		a = tool("step");
+		expect(good(a) && waitFor([&core] { return core.frameCount() == 1; }) && core.takeFrame(shown), "step runs one frame, and the window has it: " + a);
+		a = tool("add_breakpoint", "{\"cpu\":\"master\",\"address\":\"00000100\"}");
+		expect(good(a), "a breakpoint on the master: " + a);
+		a = tool("resume");
+		expect(good(a) && waitFor([&core] { return core.heldInFrame(); }) && core.paused(), "resumed, the window's run stops at it: " + a);
+		a = tool("registers", "{\"cpu\":\"master\"}");
+		expect(good(a) && has(a, "00000100"), "the registers there: " + a);
+		a = tool("write_memory", "{\"address\":\"06000000\",\"hex\":\"a5\"}");
+		expect(good(a), "a byte is written in work RAM: " + a);
+		a = tool("read_memory", "{\"address\":\"06000000\",\"length\":1}");
+		expect(good(a) && has(a, "a5"), "and read back: " + a);
+		a = tool("screenshot");
+		expect(has(a, "\"isError\":true") && has(a, "holds the frame"), "control: no screenshot inside a held frame, as the headless says: " + a);
+		a = tool("log");
+		expect(good(a) && has(a, "lines"), "the log: " + a.substr(0, 120));
+		a = tool("remove_point", "{\"id\":1}");
+		a = tool("run", "{\"frames\":3}");
+		expect(good(a) && !core.heldInFrame() && waitFor([&core] { return core.frameCount() == 4; }), "run ends the frame and runs on: " + a);
+		a = tool("screenshot");
+		expect(good(a) && has(a, "png"), "a screenshot between two frames: " + a.substr(0, 200));
+		a = tool("load", "{\"disc\":\"" + disc + "\",\"bios\":\"x\"}");
+		expect(has(a, "disc alone"), "control: load takes no BIOS from the client: " + a);
+		a = tool("step_back");
+		expect(has(a, "\"isError\":true") && has(a, "window's machine"), "control: no step back on the window's machine: " + a);
+		core.stop();
+		a = tool("registers");
+		expect(!a.empty(), "with the game closed, the server still answers: " + a.substr(0, 160));
+	}
 
 	if(failures) std::cerr << failures << " failed" << std::endl;
 	else std::cout << "core thread: every check passed" << std::endl;

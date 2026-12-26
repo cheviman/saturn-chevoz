@@ -1,9 +1,9 @@
 /**
  *    Name:         cd_board.cpp
  *    Description:  The CD block run low level (#179): see cd_board.h.
- *    Version:      0.1.1
+ *    Version:      0.1.2
  *    Created:      06-12-2026
- *    Modified:     21-12-2026 (0.1.1: #308, a data port access waits for the FIFO as AWAIT holds the A-bus)
+ *    Modified:     26-12-2026 (0.1.2: #313, the SCU's DMA and the DMAC at the CD block board), 21-12-2026 (0.1.1: #308, a data port access waits for the FIFO as AWAIT holds the A-bus)
  *    Author:       Sebastian Toyos
  */
 
@@ -115,7 +115,7 @@ uint16_t CdBoard::readRegister(uint32_t reg)
 		// An empty FIFO with a word on its way holds the read on AWAIT until the word is in (srg320's captures show
 		// AWAIT low inside a data port read). With nothing on its way the read gives 0 and takes nothing.
 		uint16_t word = 0;
-		awaitFifo(false);
+		awaitFifo(false, 1);
 		cdblock_host_transfer(this->b, 1, nullptr, &word);
 		return word;
 	}
@@ -138,13 +138,30 @@ uint16_t CdBoard::readRegister(uint32_t reg)
 	return this->other[reg >> REG_INDEX_SHIFT];
 }
 
+bool CdBoard::peekRegister(uint32_t reg, size_t ahead, uint16_t& out) const
+{
+	if (reg == REG_DATA)
+	{
+		return cdblock_host_peek_fifo(this->b, ahead, &out) == 1;
+	}
+	if (reg >= REG_CR1 && reg <= REG_CR4 && (reg - REG_CR1) % REG_CR_STRIDE == 0)
+	{
+		out = 0;
+		cdblock_host_peek_response_word(this->b, (reg - REG_CR1) / REG_CR_STRIDE, &out);
+		return true;
+	}
+	// The rest read with no effect.
+	out = reg == REG_HIRQ ? hirq() : reg == REG_HIRQ_MASK ? this->mask : this->other[reg >> REG_INDEX_SHIFT];
+	return true;
+}
+
 void CdBoard::writeRegister(uint32_t reg, uint16_t value, bool strobe)
 {
 	if (reg == REG_DATA)
 	{
 		// A full FIFO that DREQ1's units are emptying holds the write on AWAIT as well; one that nothing empties
 		// drops the word.
-		awaitFifo(true);
+		awaitFifo(true, 1);
 		cdblock_host_transfer(this->b, 1, &value, nullptr);
 		return;
 	}
@@ -168,10 +185,54 @@ void CdBoard::writeRegister(uint32_t reg, uint16_t value, bool strobe)
 		{
 			//? The library takes the four words at once, so the SH-1 can't see CR1-CR3 before CR4's write.
 			cdblock_host_command(this->b, this->command.data());
+			notePlay();
 		}
 		return;
 	}
 	this->other[reg >> REG_INDEX_SHIFT] = value;
+}
+
+// Play Disc (10H): the start in CR1's low byte and CR2, the end in CR3's low byte and CR4, bit 23 a FAD and FFFFFFH
+// "as the last time"; with both FADs the end is a count of sectors (system_bus.cpp's command 10H).
+void CdBoard::notePlay()
+{
+	if ((this->command[0] >> 8) != 0x10)
+	{
+		return;
+	}
+	uint32_t start = static_cast<uint32_t>(this->command[0] & 0xFF) << 16 | this->command[1];
+	uint32_t end = static_cast<uint32_t>(this->command[2] & 0xFF) << 16 | this->command[3];
+	if (start == 0xFFFFFF)
+	{
+		start = this->lastPlayStart;
+	}
+	if (end == 0xFFFFFF)
+	{
+		end = this->lastPlayEnd;
+	}
+	else if ((start & 0x800000) && (end & 0x800000))
+	{
+		end = 0x800000 | ((start + end) & 0x7FFFFF);
+	}
+	this->lastPlayStart = start;
+	this->lastPlayEnd = end;
+}
+
+bool CdBoard::peekResponse(uint16_t (&cr)[4]) const
+{
+	for (unsigned i = 0; i < 4; i++)
+	{
+		if (cdblock_host_peek_response_word(this->b, i, &cr[i]) != 0)
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
+bool CdBoard::driveFrame(uint32_t& fad) const
+{
+	return cdblock_drive_disc_position(this->b, &fad) == 0;
 }
 
 uint16_t CdBoard::heldRegister(uint32_t reg) const
@@ -206,14 +267,20 @@ bool CdBoard::advance(uint64_t cycles, uint64_t hz)
 		return true;
 	}
 
+	const uint64_t give = cycles > this->ahead ? cycles - this->ahead : 0;
+	this->ahead = this->ahead > cycles ? this->ahead - cycles : 0;
+	return run(give, hz);
+}
+
+bool CdBoard::run(uint64_t cycles, uint64_t hz)
+{
 	this->remainder += cycles * CD_BOARD_SH1_HZ;
 	const uint64_t share = this->remainder / hz;
 	this->remainder %= hz;
 	this->due += share;
 
-	// The board runs its share of each scheduler segment at once, so a host access sees it as of the segment's end
-	// before (//?: a host access does not catch the board up to its own cycle); a run ends at an instruction's end,
-	// so `due` keeps the overshoot for the next segment.
+	// The board runs its share of each scheduler segment at once, or up to a host access's cycle (access); a run ends
+	// at an instruction's end, so `due` keeps the overshoot for the next one.
 	return runTo(this->due);
 }
 
@@ -240,29 +307,28 @@ bool CdBoard::runTo(uint64_t cycle)
 }
 
 // The board runs, its SH-1 with it, to each change of the FIFO DREQ1's units make (cdblock_host_fifo_due) until the
-// access can be served or nothing more is on its way. While the transfer is open (transfer control bit 2, the
-// firmware's enable) something is: between two sectors channel 1 is stopped until its end interrupt has armed it for
-// the next, and the chip holds AWAIT longer while it has no word to give (spec/cdblock/board.md 4.6), so the board
-// runs on until the firmware brings the next word. The cycles run past `due` are the board's ahead of the next
-// segment, which runs that much less.
+// access can be served, nothing more is on its way or the next change is past `until`. While the transfer is open
+// (transfer control bit 2, the firmware's enable) something is: between two sectors channel 1 is stopped until its end
+// interrupt has armed it for the next, and the chip holds AWAIT longer while it has no word to give
+// (spec/cdblock/board.md 4.6), so the board runs on until the firmware brings the next word. The cycles run past `due`
+// are the board's ahead of the next run, which runs that much less.
 //? How long AWAIT can hold a data port access is not measured: AWAIT_LIMIT is a bound for firmware that never arms
 //? the channel again, not a figure of the chip.
-//? The SH-2 is not held for them: the host's access does not know the board's cycle it falls at (advance's //?),
-//? so the wait AWAIT holds the A-bus for is not charged to the host (#313).
-void CdBoard::awaitFifo(bool write)
+int CdBoard::awaitFifo(bool write, size_t words, uint64_t until)
 {
+	int ran = 0;
 	if (!this->failed.empty() || this->holding)
 	{
-		return;
+		return ran;
 	}
 	const uint64_t from = cdblock_clock_cycles(this->b);
 	for (;;)
 	{
 		uint16_t control = 0;
 		const size_t held = cdblock_host_fifo(this->b, &control);
-		if (write ? held < CDBLOCK_FIFO_WORDS : held > 0)
+		if (write ? held + words <= CDBLOCK_FIFO_WORDS : held >= words)
 		{
-			return;
+			return ran;
 		}
 		uint64_t at = cdblock_host_fifo_due(this->b);
 		if (at == 0)
@@ -271,15 +337,67 @@ void CdBoard::awaitFifo(bool write)
 			const bool open = (control & CONTROL_ENABLE) != 0 && ((control & CONTROL_FROM_HOST) != 0) == write;
 			if (!open || now - from >= AWAIT_LIMIT)
 			{
-				return;
+				return ran;
 			}
 			at = now + AWAIT_STEP;
 		}
+		if (at > until)
+		{
+			return -1;
+		}
 		if (!runTo(at))
 		{
-			return;
+			return ran;
 		}
+		ran = 1;
 	}
+}
+
+//? A CPU that reaches the board at a cycle it has already run past (the slave, whose part of a segment comes after the
+//? master's) sees it as it stands there: the board does not run back.
+int64_t CdBoard::access(uint64_t offset, uint64_t hz, bool dataPort, bool write, size_t words, uint64_t limit)
+{
+	if (!this->failed.empty() || this->holding || hz == 0)
+	{
+		return -1;
+	}
+	if (offset > this->ahead)
+	{
+		if (!run(offset - this->ahead, hz))
+		{
+			return -1;
+		}
+		this->ahead = offset;
+	}
+	if (!dataPort)
+	{
+		return -1;
+	}
+	// The board's cycle at `limit`: the one it stands at when a run or a wait already took it past.
+	uint64_t until = UINT64_MAX;
+	if (limit != UINT64_MAX)
+	{
+		until = limit > this->ahead ? this->due + (this->remainder + (limit - this->ahead) * CD_BOARD_SH1_HZ) / hz
+			: cdblock_clock_cycles(this->b);
+	}
+	const int waited = awaitFifo(write, words, until);
+	if (waited < 0)
+	{
+		return PENDING;
+	}
+	if (waited == 0)
+	{
+		return -1;
+	}
+	// The board stands at the unit that served the access: the native's clock is taken up to it.
+	const uint64_t now = cdblock_clock_cycles(this->b);
+	if (now > this->due)
+	{
+		const uint64_t more = ((now - this->due) * hz + CD_BOARD_SH1_HZ - 1) / CD_BOARD_SH1_HZ;
+		run(more, hz);
+		this->ahead += more;
+	}
+	return static_cast<int64_t>(this->ahead);
 }
 
 bool CdBoard::takeFlagWrites()
@@ -301,16 +419,19 @@ void CdBoard::hold()
 void CdBoard::release()
 {
 	this->holding = false;
+	this->lastPlayStart = this->lastPlayEnd = 0x800000;
 	if (cdblock_reset(this->b) != 0)
 	{
 		fail();
 	}
 	this->due = cdblock_clock_cycles(this->b);
 	this->remainder = 0;
+	this->ahead = 0;
 }
 
 void CdBoard::reset()
 {
+	this->lastPlayStart = this->lastPlayEnd = 0x800000;
 	// The clock counts from reset (cdblock.h: cdblock_clock_cycles "cycles since reset"), so due restarts from it.
 	if (cdblock_reset(this->b) != 0)
 	{
@@ -318,6 +439,7 @@ void CdBoard::reset()
 	}
 	this->due = cdblock_clock_cycles(this->b);
 	this->remainder = 0;
+	this->ahead = 0;
 }
 
 void CdBoard::setDisc()
@@ -411,9 +533,12 @@ void CdBoard::serialize(StateIo& s)
 	s.tag("cd board");
 	s.io(this->mask);
 	s.io(this->command);
+	s.io(this->lastPlayStart);
+	s.io(this->lastPlayEnd);
 	s.io(this->other);
 	s.io(this->due);
 	s.io(this->remainder);
+	s.io(this->ahead);
 	s.io(this->holding);
 	s.io(this->failed);
 

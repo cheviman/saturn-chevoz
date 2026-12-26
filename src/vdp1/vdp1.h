@@ -436,6 +436,9 @@ public:
     // CCRSA-CCRSD and SDCTL, for the VDP2 to compose among its images (Vdp2::spriteDots, before Vdp2::render)
     // The lines [first, end): a frame composed by parts (#339) has the other lines' dots left as they are.
     void publishSpriteLayer(std::vector<Vdp2SpriteDot>& dots, int first = 0, int end = 1 << 30);
+    // #322, for the debugger's colour RAM map: sets used[i] for each colour RAM entry i the display bank's palette
+    // dots under the screen read, decoded as publishSpriteLayer decodes them. used.size() is a power of two.
+    void spriteColorEntries(std::vector<bool>& used);
 
     // Configuration
     void _configureGeometry();
