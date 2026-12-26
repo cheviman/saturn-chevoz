@@ -19,6 +19,9 @@ import os
 import subprocess
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import mcp
+
 FRAMES = 1100
 # mm_stats_type_t's numbers as the program prints them.
 HEAPS = {1: "high", 2: "low", 3: "cart"}
@@ -100,6 +103,28 @@ def callers(live):
 	return sorted((b["heap"], b["size"], b["caller"]) for b in live)
 
 
+def through_mcp(headless, discs, bios, work, record, stop):
+	"""The MCP's heaps tool over the same run: its rows and blocks are the record's."""
+	disc = os.path.join(discs, "heaps_probe.cue")
+	client = mcp.Client(headless, os.path.join(work, "heaps_mcp.log"))
+	try:
+		client.tool("load", {"bios": bios, "disc": disc, "cart": "ram-4m"})
+		elf = os.path.join(discs, "heaps_probe.elf")
+		client.data("heaps", {"elf": elf})
+		done = 0
+		while done < stop - 1:
+			step = min(100, stop - 1 - done)
+			client.data("heaps", {"elf": elf, "frames": step})
+			done += step
+		answer = client.data("heaps", {"elf": elf, "frames": 1})
+		row = answer["frames"][-1]
+		if row != record["frames"][-1] or answer["live"] != record["live"]:
+			raise Failure("MCP: heaps gives %s %s, the headless's record %s %s" % (row, answer["live"], record["frames"][-1], record["live"]))
+		print("ok   the MCP's heaps gives the record's row and blocks")
+	finally:
+		client.close()
+
+
 def main(argv):
 	if len(argv) != 5:
 		print(__doc__)
@@ -125,7 +150,8 @@ def main(argv):
 		run(headless, os.path.join(discs, "heaps_probe.cue"), bios, stop,
 			["--heaps", record, "--heaps-elf", os.path.join(discs, "heaps_probe.elf")])
 		with open(record, encoding="utf-8") as f:
-			got = callers(json.load(f)["live"])
+			step5 = json.load(f)
+		got = callers(step5["live"])
 		want = sorted([
 			("high", 300, "heaps_second"),       # calloc(3, 100)
 			("high", 500, "heaps_second"),       # memalign(64, 500)
@@ -140,6 +166,7 @@ def main(argv):
 			raise Failure("the blocks alive after step 5:\n  want %s\n  got  %s" % (want, got))
 		print("ok   the eight blocks alive after step 5, each with its caller")
 
+		through_mcp(headless, discs, bios, work, step5, stop)
 	except Failure as e:
 		print("FAIL %s" % e)
 		return 1
