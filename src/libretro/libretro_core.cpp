@@ -52,6 +52,8 @@ namespace
 	constexpr size_t PATH_MAX_BYTES = 4096;
 	constexpr unsigned MESSAGE_FRAMES = 600;   // ten seconds on an NTSC field rate
 	constexpr unsigned PORTS = 2;
+	// Frames after a game's first write to the cartridge's backup memory before its file is written, as the window.
+	constexpr int64_t BACKUP_WRITE_FRAMES = 60;
 	// The state the frontend keeps: this header, the machine's state (machine::saveState) and zeros to the declared size.
 	struct StateHeader
 	{
@@ -102,6 +104,8 @@ namespace
 		std::string inDrive;               // the file machine::reader was read from
 		bool ejected = false;
 		size_t stateBytes = 0;             // what retro_serialize_size declared
+		std::string cartFile;              // the cartridge's backup memory, in the frontend's save folder; "" none
+		int64_t cartDirtySince = -1;
 		std::string biosName;
 		std::vector<uint8_t> bios;
 		std::string region = "bios";
@@ -347,6 +351,38 @@ namespace
 		return true;
 	}
 
+	// The internal backup memory is the frontend's to keep (RETRO_MEMORY_SAVE_RAM); a backup cartridge's is a file of
+	// its own beside it, <content>.cart.bkr, the window's format. No save folder, no file. Throws DiscError.
+	void readCartBackup(const std::string& path)
+	{
+		content.cartFile.clear();
+		content.cartDirtySince = -1;
+		const std::string folder = directory(RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY);
+		if(!cart || !cart->bupram) return;
+		if(folder.empty())
+		{
+			show(RETRO_LOG_WARN, "No save folder: the backup cartridge's memory won't be kept");
+			return;
+		}
+		const fs::path file = fs::u8path(folder) / (fs::u8path(path).stem().u8string() + ".cart.bkr");
+		content.cartFile = file.u8string();
+		bool loaded = false;
+		std::string error;
+		// A file of another size is another cartridge's: refused, so it isn't written over.
+		if(!readBackupImage(hostPath(content.cartFile), cart->buf.data(), cart->buf.size(), loaded, error)) throw DiscError(error);
+		cart->clearDirty();
+	}
+
+	void writeCartBackup()
+	{
+		content.cartDirtySince = -1;
+		if(content.cartFile.empty() || !cart || !cart->bupram || !cart->dirty) return;
+		std::error_code made;
+		fs::create_directories(fs::u8path(content.cartFile).parent_path(), made);
+		if(writeBackupImage(hostPath(content.cartFile), cart->bufferRaw(), cart->buf.size())) cart->clearDirty();
+		else show(RETRO_LOG_ERROR, "Can't write the cartridge's backup memory to " + content.cartFile);
+	}
+
 	// The machine powered on with the content's BIOS and `disc`, in chevoz_headless's order, so its frames are the
 	// headless's. Throws as insertDisc does.
 	void powerOn(std::unique_ptr<CdReader> disc)
@@ -379,6 +415,7 @@ namespace
 		powerOn(std::move(disc));
 		content.discs = discs;
 		content.inDrive = discs[0];
+		readCartBackup(path);
 		content.stateBytes = declaredStateBytes();
 		say(RETRO_LOG_INFO, "BIOS %s (%s)", bios.file.c_str(), bios.check.name.c_str());
 		const std::string notice = app::regionNotice(info ? info->title : std::string(), areas,
@@ -389,6 +426,7 @@ namespace
 
 	void unload()
 	{
+		if(content.loaded) writeCartBackup();
 		// powerOff also ends the machine's threads, which must not outlive the library.
 		powerOff();
 		content = Content();
@@ -587,10 +625,13 @@ RETRO_API void retro_reset(void)
 		const auto backup = std::make_unique<decltype(bus.backupRam)>(bus.backupRam);
 		const auto smem = bus.smpcSmem;
 		const int64_t rtcMs = bus.rtcMs;
+		writeCartBackup();
+		const std::vector<uint8_t> cartMemory = cart && cart->bupram ? cart->buf : std::vector<uint8_t>();
 		std::unique_ptr<CdReader> disc = std::move(reader);
 		powerOn(std::move(disc));
 		content.ejected = false;
 		bus.backupRam = *backup;
+		if(cart && cart->bupram && cart->buf.size() == cartMemory.size()) std::copy(cartMemory.begin(), cartMemory.end(), cart->buf.begin());
 		bus.smpcSmem = smem;
 		bus.rtcMs = rtcMs;
 		content.failed = false;
@@ -611,6 +652,11 @@ RETRO_API void retro_run(void)
 		runFrame();
 		giveVideo();
 		giveAudio();
+		if(cart && cart->dirty)
+		{
+			if(content.cartDirtySince < 0) content.cartDirtySince = framesEmulated;
+			else if(framesEmulated - content.cartDirtySince >= BACKUP_WRITE_FRAMES) writeCartBackup();
+		}
 	}
 	catch(const std::exception& e)
 	{
@@ -650,5 +696,14 @@ RETRO_API void retro_cheat_set(unsigned, bool, const char*) {}
 
 RETRO_API unsigned retro_get_region(void) { return content.loaded && bus.isPal() ? RETRO_REGION_PAL : RETRO_REGION_NTSC; }
 
-RETRO_API void* retro_get_memory_data(unsigned) { return nullptr; }
-RETRO_API size_t retro_get_memory_size(unsigned) { return 0; }
+// The internal backup memory, 64 KB as the bus holds it: the frontend loads its file into it after retro_load_game
+// and saves it from there.
+RETRO_API void* retro_get_memory_data(unsigned id)
+{
+	return content.loaded && id == RETRO_MEMORY_SAVE_RAM ? bus.backupRam.data() : nullptr;
+}
+
+RETRO_API size_t retro_get_memory_size(unsigned id)
+{
+	return content.loaded && id == RETRO_MEMORY_SAVE_RAM ? bus.backupRam.size() : 0;
+}

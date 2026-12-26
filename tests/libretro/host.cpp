@@ -616,6 +616,37 @@ static void content(Core& core, const Files& files, const std::string& chd)
 	core.retro_deinit();
 }
 
+// The program adds one to a byte of the backup memory at each power on and shows what it read: the frontend's copy
+// of RETRO_MEMORY_SAVE_RAM, given back after a load, is what the console then reads.
+static void saveRam(Core& core, const Files& files)
+{
+	constexpr size_t AT = BACKUP_AT & 0xFFFF;   // the backup memory's 64 KB, as the bus holds them
+	core.start();
+	if(!core.load(files.disc)) return;
+	const auto memory = [&core] { return static_cast<uint8_t*>(core.retro_get_memory_data(RETRO_MEMORY_SAVE_RAM)); };
+	const size_t size = core.retro_get_memory_size(RETRO_MEMORY_SAVE_RAM);
+	expect(memory() && size == 0x10000, "64 KB of save RAM");
+	if(!memory() || size != 0x10000) return;
+	const uint8_t formatted = memory()[AT];
+	const std::vector<uint32_t> fresh = core.runTo(0, 10);
+	expect(memory()[AT] == static_cast<uint8_t>(formatted + 1), "the program's write is in the save RAM");
+	const std::vector<uint8_t> kept(memory(), memory() + size);
+	core.retro_unload_game();
+	expect(!core.retro_get_memory_data(RETRO_MEMORY_SAVE_RAM) && !core.retro_get_memory_size(RETRO_MEMORY_SAVE_RAM),
+		"no save RAM with no content");
+	if(!core.load(files.disc)) return;
+	expect(memory()[AT] == formatted, "a load starts from the formatted memory");
+	std::memcpy(memory(), kept.data(), kept.size());
+	const std::vector<uint32_t> restored = core.runTo(0, 10);
+	expect(memory()[AT] == static_cast<uint8_t>(formatted + 2), "the console reads the restored memory");
+	expect(restored != fresh, "and shows it");
+	core.retro_reset();
+	core.runTo(0, 10);
+	expect(memory()[AT] == static_cast<uint8_t>(formatted + 3), "a reset keeps the backup memory");
+	core.retro_unload_game();
+	core.retro_deinit();
+}
+
 // The picture follows the pads: the comparison with the headless means something.
 static void follows(Core& core, const Files& files)
 {
@@ -676,6 +707,7 @@ int main(int argc, char** argv)
 		content(core, files, chd);
 		states(core, files);
 		largest(core, files);
+		saveRam(core, files);
 	}
 	core.close();
 	if(failures) return 1;
