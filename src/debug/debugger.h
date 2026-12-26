@@ -23,6 +23,7 @@
 #include "machine/machine.h"
 #include "debug/program.h"
 #include "debug/sci_log.h"
+#include "debug/sh2_disasm.h"
 #include "scsp/ring_watch.h"
 
 #include <array>
@@ -149,6 +150,13 @@ namespace debug
 	constexpr size_t PC_HISTORY = 16;
 	std::array<uint32_t, PC_HISTORY> pcHistory(Cpu cpu);
 
+	// `count` instructions from `from` as `cpu` reads them (#92, sh2_disasm.h): the list ends where nothing can be read
+	// without changing the machine. With `symbols`, the functions' names.
+	class Symbols;
+	std::vector<Sh2Line> disassemble(Cpu cpu, uint32_t from, size_t count, const Symbols* symbols);
+	// The trace: the instructions at the CPU's last PCs (pcHistory), oldest first, those that ran.
+	std::vector<Sh2Line> trace(Cpu cpu, const Symbols* symbols);
+
 	struct Screenshot
 	{
 		int width = 0, height = 0;
@@ -246,6 +254,16 @@ namespace debug
 	// one Z packet covers both threads. Addresses as a breakpoint's. A fetch is not a data access.
 	//? The 68000's accesses and the DMAs' (SCU, SH-2 DMAC, the CD block's) are not watched yet.
 	enum class Access { Read = 1, Write = 2, Any = 3 };
+	// A write watchpoint's condition (#92): it stops only for a write whose value, as the access wrote it at its own
+	// size, is `value` under `mask` (or isn't, with `differs`).
+	struct WatchCondition
+	{
+		bool set = false;
+		uint32_t value = 0;
+		uint32_t mask = 0xFFFFFFFF;
+		bool differs = false;
+		bool met(uint32_t written) const { return !set || ((written & mask) == (value & mask)) != differs; }
+	};
 	struct Watchpoint
 	{
 		int id = 0;
@@ -254,6 +272,7 @@ namespace debug
 		Access access = Access::Write;
 		unsigned processors = (1u << static_cast<int>(Processor::Master)) | (1u << static_cast<int>(Processor::Slave));
 		uint64_t hits = 0;
+		WatchCondition condition;
 	};
 
 	// Why a run came back. A stop inside a frame leaves the frame there: the calls read the machine at that point, and
@@ -366,7 +385,8 @@ namespace debug
 		// Breakpoints and watchpoints: each gets an id, never reused in the session's life. Cost nothing the machine
 		// sees: a run with them that never hit is the run without them, byte for byte.
 		int addBreakpoint(Processor p, uint32_t address);
-		int addWatchpoint(uint32_t address, uint32_t length, Access access, unsigned processors);
+		// A condition goes with access Write alone. Throws DebugError.
+		int addWatchpoint(uint32_t address, uint32_t length, Access access, unsigned processors, const WatchCondition& condition = {});
 		// False when there was none with that id.
 		bool removeBreakpoint(int id);
 		bool removeWatchpoint(int id);

@@ -406,6 +406,10 @@ int main(int argc, char** argv)
 		expect(good(a) && has(a, "a5"), "and read back: " + a);
 		a = tool("screenshot");
 		expect(has(a, "\"isError\":true") && has(a, "holds the frame"), "control: no screenshot inside a held frame, as the headless says: " + a);
+		a = tool("disassemble", "{\"address\":\"00000100\",\"count\":1}");
+		expect(good(a) && has(a, "bra 0x00000100"), "the code at the PC: " + a);
+		a = tool("trace");
+		expect(good(a) && has(a, "bra 0x00000100"), "the trace: " + a.substr(0, 160));
 		a = tool("log");
 		expect(good(a) && has(a, "lines"), "the log: " + a.substr(0, 120));
 		a = tool("remove_point", "{\"id\":1}");

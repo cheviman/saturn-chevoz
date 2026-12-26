@@ -20,6 +20,9 @@ namespace saturn::app
 	constexpr int DEBUG_W = 560;
 	constexpr int DEBUG_H = 520;
 	constexpr int MEMORY_ROW = 16;
+	// The code shown: this many instructions, this many of them before the PC (2 bytes each).
+	constexpr int CODE_LINES = 16;
+	constexpr int CODE_BEFORE = 6;
 
 	static uint32_t hexOf(const char* text) { return (uint32_t)std::strtoul(text, nullptr, 16); }
 
@@ -47,8 +50,10 @@ namespace saturn::app
 		state.askedHeld = core.heldInFrame();
 		state.askedFrame = core.frameCount();
 		state.asked = core.call([action, value, out = state.answer, processor = (debug::Processor)state.processor,
-			at = hexOf(state.memoryAt)](debug::Session& session)
+			at = hexOf(state.memoryAt), watched = std::string(state.watchValue), elf = std::string(state.elf),
+			symbols = state.shown.symbols](debug::Session& session)
 		{
+			out->symbols = symbols;
 			try
 			{
 				switch(action)
@@ -59,7 +64,16 @@ namespace saturn::app
 				case DebugAction::StepFrame: session.run(1); break;
 				case DebugAction::AddBreak: session.addBreakpoint(processor, value); break;
 				case DebugAction::AddWatch:
-					session.addWatchpoint(value, 1, debug::Access::Write, 1u << (int)debug::Processor::Master | 1u << (int)debug::Processor::Slave);
+				{
+					debug::WatchCondition condition;
+					condition.set = !watched.empty();
+					condition.value = hexOf(watched.c_str());
+					session.addWatchpoint(value, 1, debug::Access::Write, 1u << (int)debug::Processor::Master | 1u << (int)debug::Processor::Slave,
+						condition);
+					break;
+				}
+				case DebugAction::LoadElf:
+					out->symbols = std::make_shared<const debug::Symbols>(std::filesystem::u8path(elf));
 					break;
 				case DebugAction::Remove:
 					if(!session.removeBreakpoint((int)value)) session.removeWatchpoint((int)value);
@@ -76,6 +90,14 @@ namespace saturn::app
 				try { out->registers[p] = debug::readRegisterFile((debug::Processor)p); }
 				catch(const debug::DebugError&) {}   // not there yet: the 68000 before SNDON
 			}
+			const debug::Cpu cpu = processor == debug::Processor::Slave ? debug::Cpu::Slave : debug::Cpu::Master;
+			try
+			{
+				if(out->symbols) out->symbols->checkLoaded(session.loadedBios(), session.loadedProgram());
+			}
+			catch(const debug::DebugError& e) { out->symbols.reset(); if(out->error.empty()) out->error = e.what(); }
+			out->code = debug::disassemble(cpu, debug::readRegisters(cpu).pc - 2 * CODE_BEFORE, CODE_LINES, out->symbols.get());
+			out->trace = debug::trace(cpu, out->symbols.get());
 			out->memoryAt = at;
 			try { out->memory = debug::readMemory(at, DEBUG_MEMORY_BYTES); }
 			catch(const debug::DebugError& e) { if(out->error.empty()) out->error = e.what(); }
@@ -150,6 +172,26 @@ namespace saturn::app
 			}
 		}
 
+		const auto listing = [](const std::vector<debug::Sh2Line>& lines, uint32_t pc)
+		{
+			for(const debug::Sh2Line& line : lines)
+				ImGui::Text("%s %08X  %04X  %-28s %s", line.pc == pc ? ">" : " ", line.pc, line.word, line.code.text.c_str(), line.note.c_str());
+		};
+		// The 68000's and the DSP's have no disassembler here: the master's code stands beside their registers.
+		const int sh2 = state.processor == (int)debug::Processor::Slave ? 1 : 0;
+		const uint32_t pc = s.registers[sh2].size() > 16 ? (uint32_t)s.registers[sh2][16] : 0;
+		if(ImGui::CollapsingHeader(sh2 ? "Code (slave)###code" : "Code (master)###code", ImGuiTreeNodeFlags_DefaultOpen))
+		{
+			ImGui::SetNextItemWidth(260 * k);
+			ImGui::InputText("##elf", state.elf, sizeof state.elf);
+			ImGui::SameLine();
+			if(ImGui::Button("Load ELF") && state.elf[0]) askDebug(*core, state, DebugAction::LoadElf);
+			if(!s.code.empty() && !s.code[0].name.empty()) ImGui::Text("in %s", s.code[0].name.c_str());
+			listing(s.code, pc);
+		}
+		if(ImGui::CollapsingHeader("Trace"))
+			listing(s.trace, pc);
+
 		if(ImGui::CollapsingHeader("Breakpoints", ImGuiTreeNodeFlags_DefaultOpen))
 		{
 			ImGui::SetNextItemWidth(90 * k);
@@ -158,6 +200,9 @@ namespace saturn::app
 			if(ImGui::Button("Break at") && state.breakAt[0]) askDebug(*core, state, DebugAction::AddBreak, hexOf(state.breakAt));
 			ImGui::SameLine();
 			if(ImGui::Button("Watch writes") && state.breakAt[0]) askDebug(*core, state, DebugAction::AddWatch, hexOf(state.breakAt));
+			ImGui::SameLine();
+			ImGui::SetNextItemWidth(90 * k);
+			ImGui::InputText("value", state.watchValue, sizeof state.watchValue, ImGuiInputTextFlags_CharsHexadecimal);
 			const auto remove = [&](int id)
 			{
 				ImGui::SameLine();
@@ -172,7 +217,9 @@ namespace saturn::app
 			}
 			for(const debug::Watchpoint& w : s.watchpoints)
 			{
-				ImGui::Text("%d  watch %08X  hits %llu", w.id, w.address, (unsigned long long)w.hits);
+				char when[16] = "";
+				if(w.condition.set) std::snprintf(when, sizeof when, " = %X", w.condition.value);
+				ImGui::Text("%d  watch %08X%s  hits %llu", w.id, w.address, when, (unsigned long long)w.hits);
 				remove(w.id);
 			}
 		}
