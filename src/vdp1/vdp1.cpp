@@ -1,9 +1,9 @@
 /**
  *    Name:         vdp1.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.19
+ *    Version:      0.1.20
  *    Created:      17-11-2026
- *    Modified:     22-12-2026 (0.1.19: #329, the V blank's erase made at the blank's end, on the display bank, and no longer at the next drawing's start; 0.1.18: #329, the V blank's erase goes by VBE as of the first H-Blank-IN after V-Blank-IN; 0.1.17: #315, the V blank's erase reaches the rows the console's does, past Table 4.5's),
+ *    Modified:     26-12-2026 (0.1.20: #318, in the rotation and HDTV modes every erase stops at the V blank's dots), 22-12-2026 (0.1.19: #329, the V blank's erase made at the blank's end, on the display bank, and no longer at the next drawing's start; 0.1.18: #329, the V blank's erase goes by VBE as of the first H-Blank-IN after V-Blank-IN; 0.1.17: #315, the V blank's erase reaches the rows the console's does, past Table 4.5's),
  *                  21-12-2026 (0.1.16: #262, the walk's record for the video viewers; #315: the V blank's erase stops where its dots run out; #161: the manual erase, of the display bank in the field after V-Blank-OUT takes it),
  *                  18-12-2026 (#207: every part takes the time the console gives it)
  *    Author:       Sebastian Toyos
@@ -798,8 +798,12 @@ bool Vdp1::_mustPlot()
 //? The exclusive monitor's two modes (31KC 320 x 480, HDTV 352 x 480) aren't measured: Table 4.5's figures, at either
 //? width of HRESO's.
 //? NTSC with 256 lines (VRESO 10B is PAL's, ST-058-R2 p. 17) and VRESO 11B have no row: the whole area is erased.
-//? The rotation, enlargement and HDTV frame buffers can't be erased during the display at all (p. 48), so their 1-cycle
-//? and manual erases would be the blank's too: not done here (#318).
+// In the rotation and HDTV modes (TVMR's TVM bits 1 and 2, Table 4.2, p. 37) there is no erase in the display: "erase/write
+// cannot be performed on the frame buffer during display" there (p. 48), so the 1-cycle and the manual erases are the
+// blank's too and stop at the same dots (#318). p. 48 also names the enlarged or reduced frame buffer: it is read so by
+// the VDP2's rotation data, which only the rotation modes take (p. 15), so the rotation bit has it.
+//? The console's figures above are VBE's erase in non-rotated modes; that rotation and the 1-cycle and manual erases
+//? share them isn't measured.
 //? Where in the blank the erase runs isn't modelled: it is made whole at the blank's end (_eraseVBlank). The bank is the
 //? displayed one until the change, so neither the CPU nor a drawing can see it half erased.
 namespace
@@ -815,6 +819,8 @@ namespace
 	constexpr uint32_t ERASE_VBLANK_HDTV_352_480 = 53136;
 	// The rasters displayed by VRESO 00B, 01B and 10B (ST-058-R2 p. 17).
 	constexpr uint32_t ERASE_DISPLAYED[] = { 224, 240, 256 };
+	// TVMR's rotation and HDTV bits (Table 4.2, p. 37): the modes with no erase in the display.
+	constexpr uint16_t TVMR_BLANK_ERASE_ONLY = 0x6;
 	// No limit: the erase made in the display, and the modes Table 4.5 has no row for.
 	constexpr uint32_t ERASE_WHOLE_AREA = 0;
 	// The dots an area's row takes per unit of X3 - X1 + 1 (p. 49).
@@ -833,20 +839,27 @@ void Vdp1::_erase(bool displayed)
     if(!displayed && (this->_fbcr() & 0x2) != 0 && !this->bus->vdp1EraseManual) return;
 
     // With FCM 1 the erase here is the one VBE asked for, made in the V blank, and it reaches the dots the blank has
-    // time for (#315); the 1-cycle mode's, and the bank it displayed handed back, are made in the display.
+    // time for (#315); the 1-cycle mode's, and the bank it displayed handed back, are made in the display, but for the
+    // rotation and HDTV modes (#318).
     const bool vblank = !displayed && (this->_fbcr() & 0x2) != 0;
     // In worker mode the actual fill is done by the worker on ITS banks; here only
     // the request is consumed and the trace is left (lastErase), as always.
-    if(!this->workerMode) this->_eraseFill(this->bus->vdp1Fb, vblank ? this->_eraseVBlankDots() : ERASE_WHOLE_AREA);
+    if(!this->workerMode) this->_eraseFill(this->bus->vdp1Fb, vblank ? this->_eraseVBlankDots() : this->_eraseDisplayDots());
     this->bus->vdp1EraseManual = false;
     this->lastErase = true;
 }
 
 // The manual erase's (#161): the display bank, which the CPU can't reach (Figure 2.1's note 2, p. 18). It is made in the
-// field's display (FBCR 010B, VBE 0: 4.4, p. 48), so it reaches the whole area.
+// field's display (FBCR 010B, VBE 0: 4.4, p. 48), so it reaches the whole area, but for the rotation and HDTV modes.
 void Vdp1::_eraseDisplay()
 {
-    if(!this->workerMode) this->_eraseFill(this->_fbDisplay, ERASE_WHOLE_AREA);
+    if(!this->workerMode) this->_eraseFill(this->_fbDisplay, this->_eraseDisplayDots());
+}
+
+// The dots of an erase that the normal and high-resolution modes make in the display (#318).
+uint32_t Vdp1::_eraseDisplayDots()
+{
+    return (this->_tvmr() & TVMR_BLANK_ERASE_ONLY) ? this->_eraseVBlankDots() : ERASE_WHOLE_AREA;
 }
 
 // The dots the V blank's erase has time for in the display mode TVMD asks for, or ERASE_WHOLE_AREA in the modes with no
