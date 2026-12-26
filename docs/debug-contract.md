@@ -220,6 +220,12 @@ None of them changes the emulated state: they act on how the frame is composed f
   number, frame, level and source, oldest first, the last 2000. `after` reads on from a number, `source` keeps one.
   The same lines are in the window's "Log" panel and file, in Saturn Explorer's log block, and on
   `chevoz_headless --log`'s stderr.
+- **The window serves the same tools** (#92): `chevoz --mcp`, on the machine the player is playing
+  (`app/mcp_window.h`, `debug::Session` hosted on the window's core thread). Its differences from the headless:
+  `load` takes `disc` alone and starts it as the player does, paused (the BIOS, cartridge and region are the
+  window's settings); runs and steps make the window's frames, with its pads until `input` sets a port; no history,
+  so no `step_back` or `run_back_to_write`; past the audio lead a run's sound isn't kept. The window closes when
+  stdin does.
 - **`propose_issue` writes what is missing** (#7): a title, a milestone, what was needed, where it came up and its
   Done when, in a new folder with the evidence of the moment (both SH-2s' registers and last PCs, a screenshot, the
   memory ranges asked for). With `file`, and only in a server started with `--gh <full path of gh> --gh-repo <owner/name>`,

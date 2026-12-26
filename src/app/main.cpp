@@ -21,6 +21,7 @@
 #include "app/gpu_watch.h"
 #include "app/icons.h"
 #include "app/library.h"
+#include "app/mcp_window.h"
 #include "app/pad_input.h"
 #include "app/pictures.h"
 #include "app/player_settings.h"
@@ -132,6 +133,8 @@ namespace app
 			"    cache, frames and covers (default: the user's data folder). Without a window, only its settings and\n"
 			"    backup memories, and neither without --data\n"
 			"  --dev: the development layer's panels from the start\n"
+			"  --mcp: chevoz_headless --mcp's server on stdin and stdout, on the window's machine (#92): load starts a disc as\n"
+			"    the player does, paused; the window closes when stdin does\n"
 			"  --rate-log: a line a second with the frame, the rate and the audio queued ahead (#143)\n"
 			"  --gpu-adapter <auto|hardware|warp>: Direct3D 12's adapter for this run, over Settings > Video (#293): auto, the\n"
 			"    GPU, and Windows' software renderer (WARP) when the GPU fails before the first frame; hardware, the GPU only;\n"
@@ -235,6 +238,7 @@ namespace app
 		long long loseGpuAt = 0; // --lose-gpu (#293): the interface frame the device is removed in; 0, never
 		std::string loseGpuWhen; // --lose-gpu's start, draw or late
 		std::string gpuAdapter;  // --gpu-adapter (#293): auto, hardware or warp over the setting; empty, the setting's
+		FILE* mcp = nullptr;     // --mcp (#92): where the protocol is written
 	};
 
 	// The hash check of #88: the same machine and the same composition as the window, without a window, so its
@@ -863,6 +867,16 @@ namespace app
 			SetupState setup;
 			// A disc asked for (the command line, the open dialog or the gallery), started on the next turn of the loop.
 			std::string wanted = app.discPath;
+			// --mcp (#92): the client's lines are read on a thread of their own and served once an interface frame.
+			std::unique_ptr<McpWindow> mcp;
+			std::unique_ptr<McpLines> mcpLines;
+			if(options.mcp)
+			{
+				mcp = std::make_unique<McpWindow>([out = options.mcp](const std::string& line)
+					{ std::fwrite(line.data(), 1, line.size(), out); std::fputc('\n', out); std::fflush(out); },
+					[&wanted](const std::string& disc) { wanted = disc; });
+				mcpLines = std::make_unique<McpLines>();
+			}
 			bool padHeld = false;        // the press that started a game stays off the game until let go
 			const long long hashFrames = options.hashes.empty() ? 0 : options.frames;
 			uint64_t uiFrame = 0;
@@ -1044,7 +1058,14 @@ namespace app
 					app.requests.quit = true;
 				}
 				if(done || app.requests.quit) break;
-				if(SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED) { SDL_Delay(MINIMISED_WAIT_MS); continue; }
+				// The MCP is served with the window minimised too. The client closing its end closes the window.
+				if(mcp)
+				{
+					std::string line;
+					while(mcpLines->take(line, false)) mcp->push(std::move(line));
+					if(!mcp->poll(core) && mcpLines->ended()) app.requests.quit = true;
+				}
+				if(wanted.empty() && (SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED)) { SDL_Delay(MINIMISED_WAIT_MS); continue; }
 				const Uint64 ticks = SDL_GetTicks();
 				const double elapsed = (double)(ticks - lastTicks) / MS_PER_SECOND;
 				lastTicks = ticks;
@@ -1464,6 +1485,11 @@ int main(int argc, char** argv)
 			if(options.loseGpuAt <= 0 || (options.loseGpuWhen != "start" && options.loseGpuWhen != "draw" && options.loseGpuWhen != "late")) { usage(argv[0]); return 2; }
 		}
 #endif
+		else if(arg == "--mcp")
+		{
+			options.mcp = saturn::mcpTakeStdout();
+			if(!options.mcp) { std::fprintf(stderr, "chevoz: --mcp: stdout can't be taken\n"); return 2; }
+		}
 		else if(arg == "--dev")
 		{
 #if CHEVOZ_DEV_LAYER

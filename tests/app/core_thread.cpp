@@ -15,6 +15,7 @@
  */
 
 #include "app/core_thread.h"
+#include "app/mcp_window.h"
 #include "app/log_file.h"
 #include "app/state_slots.h"
 #include "debug/debugger.h"
@@ -357,6 +358,69 @@ int main(int argc, char** argv)
 	expect(secondFrame >= STEPS, "the second disc's frames are handed over after the first's (" + std::to_string(secondFrame) + ")");
 	expect(!core.stateBusy() && !core.takeStateResult(ok, message) && !fs::exists(late), "the first game's save isn't made by the second");
 	core.stop();
+
+	// The MCP against the playing window (#92): the server's tools on the CoreThread's machine, polled as the
+	// interface's loop polls it, load started the way the window starts a disc.
+	{
+		std::vector<std::string> answers;
+		std::string asked;
+		McpWindow mcp([&](const std::string& line) { answers.push_back(line); }, [&](const std::string& disc) { asked = disc; });
+		int id = 0;
+		const auto tool = [&](const std::string& name, const std::string& args = "{}") -> std::string
+		{
+			const size_t before = answers.size();
+			mcp.push("{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(++id) + ",\"method\":\"tools/call\",\"params\":{\"name\":\"" + name + "\",\"arguments\":" + args + "}}");
+			waitFor([&]
+			{
+				mcp.poll(core);
+				if(!asked.empty())
+				{
+					core.stop();
+					core.start(bios, asked, 0, true, error);
+					asked.clear();
+				}
+				return answers.size() > before;
+			});
+			return answers.size() > before ? answers.back() : std::string();
+		};
+		const auto has = [](const std::string& answer, const std::string& part) { return answer.find(part) != std::string::npos; };
+		const auto good = [&](const std::string& answer) { return !answer.empty() && !has(answer, "\"isError\":true") && !has(answer, "\"error\":{"); };
+
+		std::string a = tool("status");
+		expect(has(a, "loaded\\\":false"), "with no game, status says nothing is loaded: " + a);
+		std::string disc;
+		for(const char c : second) disc += c == '\\' ? std::string("/") : std::string(1, c);
+		a = tool("load", "{\"disc\":\"" + disc + "\"}");
+		expect(good(a) && has(a, "paused\\\":true") && core.paused() && core.frameCount() == 0, "load starts the disc in the window, paused before the first frame: " + a);
+		a = tool("step");
+		expect(good(a) && waitFor([&core] { return core.frameCount() == 1; }) && core.takeFrame(shown), "step runs one frame, and the window has it: " + a);
+		a = tool("add_breakpoint", "{\"cpu\":\"master\",\"address\":\"00000100\"}");
+		expect(good(a), "a breakpoint on the master: " + a);
+		a = tool("resume");
+		expect(good(a) && waitFor([&core] { return core.heldInFrame(); }) && core.paused(), "resumed, the window's run stops at it: " + a);
+		a = tool("registers", "{\"cpu\":\"master\"}");
+		expect(good(a) && has(a, "00000100"), "the registers there: " + a);
+		a = tool("write_memory", "{\"address\":\"06000000\",\"hex\":\"a5\"}");
+		expect(good(a), "a byte is written in work RAM: " + a);
+		a = tool("read_memory", "{\"address\":\"06000000\",\"length\":1}");
+		expect(good(a) && has(a, "a5"), "and read back: " + a);
+		a = tool("screenshot");
+		expect(has(a, "\"isError\":true") && has(a, "holds the frame"), "control: no screenshot inside a held frame, as the headless says: " + a);
+		a = tool("log");
+		expect(good(a) && has(a, "lines"), "the log: " + a.substr(0, 120));
+		a = tool("remove_point", "{\"id\":1}");
+		a = tool("run", "{\"frames\":3}");
+		expect(good(a) && !core.heldInFrame() && waitFor([&core] { return core.frameCount() == 4; }), "run ends the frame and runs on: " + a);
+		a = tool("screenshot");
+		expect(good(a) && has(a, "png"), "a screenshot between two frames: " + a.substr(0, 200));
+		a = tool("load", "{\"disc\":\"" + disc + "\",\"bios\":\"x\"}");
+		expect(has(a, "disc alone"), "control: load takes no BIOS from the client: " + a);
+		a = tool("step_back");
+		expect(has(a, "\"isError\":true") && has(a, "window's machine"), "control: no step back on the window's machine: " + a);
+		core.stop();
+		a = tool("registers");
+		expect(!a.empty(), "with the game closed, the server still answers: " + a.substr(0, 160));
+	}
 
 	if(failures) std::cerr << failures << " failed" << std::endl;
 	else std::cout << "core thread: every check passed" << std::endl;

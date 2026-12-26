@@ -1140,9 +1140,10 @@ if(CHEVOZ_WINDOW)
 	add_executable(chevoz WIN32 src/app/main.cpp src/app/core_thread.cpp src/headless/replay.cpp src/headless/frame_io.cpp src/app/present.cpp src/app/pad_input.cpp
 	src/app/ui_theme.cpp src/app/ui_user.cpp src/app/ui_settings.cpp src/app/settings.cpp src/app/player_settings.cpp
 	src/app/state_slots.cpp src/app/log_file.cpp src/app/texture_cache.cpp src/app/library.cpp src/app/covers.cpp
-	src/app/pictures.cpp src/app/ui_gallery.cpp src/app/gpu_watch.cpp $<TARGET_OBJECTS:chevoz_stb_image> ${FONTS_CPP} ${FONT_FILES})
+	src/app/pictures.cpp src/app/ui_gallery.cpp src/app/gpu_watch.cpp
+	src/app/mcp_window.cpp src/headless/mcp.cpp $<TARGET_OBJECTS:chevoz_stb_image> ${FONTS_CPP} ${FONT_FILES})
 	target_include_directories(chevoz PRIVATE ${FULLSET_COPIES}/tools/third_party/stb)
-	target_link_libraries(chevoz PRIVATE chevoz_machine chevoz_imgui)
+	target_link_libraries(chevoz PRIVATE chevoz_machine chevoz_imgui satdsp_dis)
 	# A game's own cartridge (#91), by the window's program without a window: --frames with --data.
 	if(Python3_Interpreter_FOUND)
 		add_test(NAME app_game_cart COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/app/game_cart.py
@@ -1180,8 +1181,9 @@ if(CHEVOZ_WINDOW)
 	# The core thread without a window (#91, #130): a state of an earlier frame is shown once loaded, and a save asked
 	# for when a game closes isn't made by the next one.
 	add_executable(test_app_core_thread tests/app/core_thread.cpp src/app/core_thread.cpp src/app/state_slots.cpp
+		src/app/mcp_window.cpp src/headless/mcp.cpp
 		src/app/log_file.cpp src/app/pad_input.cpp src/app/settings.cpp src/headless/replay.cpp src/headless/frame_io.cpp)
-	target_link_libraries(test_app_core_thread PRIVATE chevoz_machine SDL3::SDL3-static)
+	target_link_libraries(test_app_core_thread PRIVATE chevoz_machine SDL3::SDL3-static satdsp_dis)
 	add_test(NAME app_core_thread COMMAND test_app_core_thread ${CMAKE_CURRENT_BINARY_DIR})
 	# The window's --record and --replay (#261): its core thread records a run whose picture follows the pad, and
 	# chevoz_headless replays the recording to the same frame hashes.

@@ -224,6 +224,10 @@ namespace app
 		void detachDebugger();
 		// A breakpoint, watchpoint or step holds the machine inside a frame.
 		bool heldInFrame() const { return held.load(); }
+		// The next start's run waits paused before its first frame (the MCP's load).
+		void startPaused() { pauseAtStart = true; }
+		bool startPending() const { return pauseAtStart; }     // no start() came since startPaused()
+		void cancelStartPaused() { pauseAtStart = false; }
 
 	private:
 		struct Debugger;    // the Session and its host (core_thread.cpp)
@@ -240,6 +244,8 @@ namespace app
 		std::deque<std::pair<std::function<void(debug::Session&)>, std::promise<void>>> asks;    // guarded by lock
 		std::atomic<bool> askPending{false}, detachPending{false}, held{false};
 		bool frameFailed = false;
+		bool pauseAtStart = false;
+		bool serving = false;       // the core thread's: a closure of call() is being served
 		// The frame loop's, from one frame to the next.
 		struct Loop
 		{

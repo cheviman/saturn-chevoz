@@ -112,7 +112,8 @@ namespace app
 	struct CoreThread::Debugger : debug::Host
 	{
 		explicit Debugger(CoreThread& core) : core(core) {}
-		bool beforeFrame() override { return core.frameBefore(); }
+		// A long run asked of the core ends when the game is closed.
+		bool beforeFrame() override { return !core.quit && core.frameBefore(); }
 		void afterFrame() override { if(!core.frameAfter()) core.frameFailed = true; }
 		void stateLoaded() override
 		{
@@ -173,10 +174,12 @@ namespace app
 					made->session.attach(*made, {title, product, cart ? std::string(cart->name) : std::string()}, biosImage);
 					debugger = std::move(made);
 				}
+				serving = true;
 				ask(debugger->session);
 				answer.set_value();
 			}
 			catch(...) { answer.set_exception(std::current_exception()); }
+			serving = false;
 			held = debugger && debugger->session.inFrame();
 		}
 	}
@@ -209,7 +212,8 @@ namespace app
 		frames = 0;
 		fps = 0.0;
 		steps = 0;
-		pausedFlag = false;
+		pausedFlag = pauseAtStart;
+		pauseAtStart = false;
 		held = askPending = detachPending = false;
 		frameFailed = false;
 		{
@@ -641,7 +645,10 @@ namespace app
 				if(loop.lowQueued < 0 || queued < loop.lowQueued) loop.lowQueued = queued;
 				if(loop.soundPut && queued == 0) audioDry++;
 				loop.soundPut = true;
-				SDL_PutAudioStreamData(audio, loop.interleaved.data(), (int)(loop.interleaved.size() * sizeof(float)));
+				// A run a debugger asked for goes as fast as the machine does: past the lead its sound isn't kept, so
+				// none of it plays seconds later.
+				if(!serving || queued <= audioLeadFrames.load() * CORE_AUDIO_FRAME_BYTES)
+					SDL_PutAudioStreamData(audio, loop.interleaved.data(), (int)(loop.interleaved.size() * sizeof(float)));
 			}
 
 		// Each frame on the composing thread (#162), in order: `made` is that thread's until finishFrames().

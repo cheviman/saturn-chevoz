@@ -2103,21 +2103,75 @@ namespace
 	}
 } // namespace
 
-int runMcp(const McpOptions& options)
+std::string mcpAnswer(const std::string& line, debug::Session& session, const McpOptions& options)
+{
+	const Json response = handleRequest(line, session, options);
+	return response.type != Json::NUL ? saturn::writeJson(response) : std::string();
+}
+
+FILE* mcpTakeStdout()
 {
 	// Redirect fd 1 to fd 2 so std::cout and printf go to stderr; stdout carries only the protocol.
 	std::fflush(stdout);
 #ifdef _WIN32
 	const int savedStdout = _dup(1);
 	if (savedStdout < 0 || _dup2(2, 1) < 0)
-		return 1;
-	FILE* out = _fdopen(savedStdout, "wb");
+		return nullptr;
+	return _fdopen(savedStdout, "wb");
 #else
 	const int savedStdout = dup(1);
 	if (savedStdout < 0 || dup2(2, 1) < 0)
-		return 1;
-	FILE* out = fdopen(savedStdout, "wb");
+		return nullptr;
+	return fdopen(savedStdout, "wb");
 #endif
+}
+
+McpLines::McpLines() : state(std::make_shared<State>())
+{
+	std::thread([held = state]()
+	{
+		std::string line;
+		while (std::getline(std::cin, line))
+		{
+			if (!line.empty() && line.back() == '\r')
+				line.pop_back();
+			if (line.empty())
+				continue;
+			{
+				std::lock_guard<std::mutex> lock(held->lock);
+				held->lines.push_back(std::move(line));
+			}
+			held->wake.notify_one();
+		}
+		{
+			std::lock_guard<std::mutex> lock(held->lock);
+			held->ended = true;
+		}
+		held->wake.notify_one();
+	}).detach();
+}
+
+bool McpLines::take(std::string& line, bool wait)
+{
+	std::unique_lock<std::mutex> lock(state->lock);
+	if (wait)
+		state->wake.wait(lock, [&]() { return !state->lines.empty() || state->ended; });
+	if (state->lines.empty())
+		return false;
+	line = std::move(state->lines.front());
+	state->lines.pop_front();
+	return true;
+}
+
+bool McpLines::ended() const
+{
+	std::lock_guard<std::mutex> lock(state->lock);
+	return state->ended && state->lines.empty();
+}
+
+int runMcp(const McpOptions& options)
+{
+	FILE* out = mcpTakeStdout();
 	if (!out)
 		return 1;
 
@@ -2131,55 +2185,20 @@ int runMcp(const McpOptions& options)
 	debug::Session session;
 	session.setHistory(kHistoryInterval, static_cast<size_t>(kHistoryKeep));
 
-	std::mutex mtx;
-	std::condition_variable cv;
-	std::deque<std::string> queue;
-	bool ended = false;
-
-	std::thread reader([&]()
-	{
-		std::string line;
-		while (std::getline(std::cin, line))
-		{
-			if (!line.empty() && line.back() == '\r')
-				line.pop_back();
-			if (line.empty())
-				continue;
-			{
-				std::lock_guard<std::mutex> lock(mtx);
-				queue.push_back(std::move(line));
-			}
-			cv.notify_one();
-		}
-		{
-			std::lock_guard<std::mutex> lock(mtx);
-			ended = true;
-		}
-		cv.notify_one();
-	});
+	McpLines lines;
 
 	// One thread owns the machine: a message is served between two frames, so what a tool reads is a frame's end.
 	for (;;)
 	{
 		std::string line;
-		{
-			std::unique_lock<std::mutex> lock(mtx);
-			if (!(session.loaded() && !session.paused()))
-				cv.wait(lock, [&]() { return !queue.empty() || ended; });
-			if (!queue.empty())
-			{
-				line = std::move(queue.front());
-				queue.pop_front();
-			}
-			else if (ended)
-				break;
-		}
+		if (!lines.take(line, !(session.loaded() && !session.paused())) && lines.ended())
+			break;
 
 		if (!line.empty())
 		{
-			const Json response = handleRequest(line, session, options);
-			if (response.type != Json::NUL)
-				writeMessage(saturn::writeJson(response));
+			const std::string response = mcpAnswer(line, session, options);
+			if (!response.empty())
+				writeMessage(response);
 			continue;
 		}
 		try
@@ -2193,7 +2212,6 @@ int runMcp(const McpOptions& options)
 		}
 	}
 
-	reader.join();
 	std::fclose(out);
 	return 0;
 }
