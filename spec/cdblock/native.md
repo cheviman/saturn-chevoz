@@ -19,7 +19,7 @@ describes the behaviour in full.
 The items below describe the native as it was. These no longer differ, and their cases pass in `cd_conformance`:
 
 - interface 1, 2, 4, 7, 8, 11, 14, 17, 19;
-- play 1, 2, 4, 5, 6, 7, 9, 10, 12, 19, 23, 24, 28;
+- play 1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 15, 17, 18, 19, 21, 22, 23, 24, 28, 29, 30; interface 10;
 - buffer 1, 2, 3, 5 to 11, 19 (8: not for a get that deletes);
 - files 2, 3, 4, 5, 8, 9;
 - auth 1, 2, 5, 7, 15.

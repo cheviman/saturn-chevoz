@@ -117,6 +117,7 @@ public: // the nested types are used by the bus (the JS has no private)
 		std::string type; // 'data' | 'audio'
 		uint32_t sectorSize;
 		uint32_t lbaStart;
+		uint32_t lbaPregap;   // INDEX 00's LBA; lbaStart when the track has none
 		size_t offsetFile;
 		FileBytes bytes; // shared with the other tracks of its file, never copied (#42)
 		uint32_t sectorsCount;

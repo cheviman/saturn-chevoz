@@ -26,16 +26,7 @@ end-transfer-stopped-at-100-words interface#15
 end-transfer-nothing-read interface#15
 end-transfer-one-sector-whole interface#16
 transfer-open-answer-and-drdy interface#20
-play-into-the-audio-pregap-never-reports-it play#15
-play-repeat-seeks-again play#11
-play-audio-pend-before-the-pause play#17
-seek-past-the-lead-out play#21
-pend-seek-inside-and-outside-the-range play#18
-scan-forward-to-the-range-end play#30
-scan-backward-to-the-range-start play#30
-subcode-q-in-a-pregap play#29
 seek-then-toc-loses-the-seek play#27
-startup-first-track-after-150 play#8
 setting-right-after-a-setting-waits buffer#15
 copy-runs-after-the-answer buffer#12 buffer#13
 move-cut-short-loses-the-rest buffer#14

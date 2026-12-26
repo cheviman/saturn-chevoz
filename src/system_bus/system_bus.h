@@ -537,6 +537,8 @@ public:
         bool hasKept = false;         // a drive request taken before the disc was read, kept for after (#208)
         std::array<uint16_t, 4> kept = {};
         // The pause's standby (#208): 04's CR2 in seconds, and the sectors (cdTick's unit) the pause has lasted.
+        bool endShown = false;    // the report of status 0 at a play's end has had its drive step (#208)
+        bool audioPend = false;   // an audio play's PEND, at the first report after its end (#208)
         uint16_t standbySeconds = 180;
         double pausedFor = 0;
         uint32_t playCmdStart;
@@ -1072,6 +1074,7 @@ public:
     void _cdEnsureDrive();   // a block that is up with no disc has its drive all the same (#208)
     bool _cdKeepRequest(const uint16_t* cr);   // a drive request with no disc read: dropped, kept or opening the tray
     void _cdRunKept();
+    bool _cdOutsidePlayRange() const;
     void _cdReport();      // one report of the drive: Q subchannel, the periodic report and SCDQ (#331)
     double _cdReportPeriod();   // the time to the next one, in cdTick's sectors
     uint32_t _cdCostSector();

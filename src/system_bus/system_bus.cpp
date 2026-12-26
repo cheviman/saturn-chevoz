@@ -3302,6 +3302,19 @@ void SystemBus::_cdPositionFrom(uint32_t playStart)
 		p.fad = fad;
 		p.relFad = fad - (150 + t.tracks[tt].lba);
 		p.ctrlAdr = (t.tracks[tt].control << 4) | t.tracks[tt].adr;
+		// A pregap's Q is the next track's, index 0, the relative time counting down to 0 at the last frame before its
+		// start; so is what comes before the first track (spec/cdblock/play.md 0x20, native.md play#8, #29).
+		if(this->cdReader)
+		{
+			for(const CdReader::Track& next : this->cdReader->tracks)
+			{
+				if(next.number < 1 || next.number > 99 || fad < 150 + next.lbaPregap || fad >= 150 + next.lbaStart) continue;
+				p.tno = next.number;
+				p.idx = 0;
+				p.relFad = 150 + next.lbaStart - fad - 1;
+				p.ctrlAdr = (t.tracks[next.number].control << 4) | t.tracks[next.number].adr;
+			}
+		}
 	}
 	else
 	{
@@ -3374,6 +3387,8 @@ void SystemBus::_cdInitSeek(uint32_t dest, uint32_t end, uint8_t repeat, uint16_
 	cd.playRepeat = repeat;
 	cd.playEndIrq = irqEnd;
 	cd.pendLateRest = 0;   // a new play or seek drops the late PEND of the one before (#285)
+	cd.endShown = false;
+	cd.audioPend = false;
 	// "Without moving the pickup" while already playing: only the
 	// range changes, there is no new seek. Unless a SCAN is in progress: then the
 	// pickup is jumping around, so there is no "do not move" that holds and it seeks
@@ -3424,13 +3439,41 @@ void SystemBus::_cdInitScan(int8_t mode)
 	cd.scanMode = mode;
 	cd.scanCount = 0;
 	cd.pos.status = CD_ST_BUSY;
+	// A scan ends at the last Play's range, with PEND (spec/cdblock/play.md 0x12, section 9).
+	cd.playStart = cd.playCmdStart;
+	cd.playEnd = cd.playCmdEnd;
 	cd.playRepeat = 0;
-	// If the drive was not already playing, it first has to reach the sector
-	// (over there: if(DrivePhase != DRIVEPHASE_PLAY) DrivePhase = DRIVEPHASE_SEEK_START2).
-	if(cd.phase != "playing") cd.phase = "seeking";
+	cd.repetitionsDone = 0;
+	cd.playEndIrq = CD_HIRQ_PENDING;
+	cd.pendLateRest = 0;
+	cd.endShown = false;
+	cd.audioPend = false;
+	// Not playing, it first seeks to where it is (from a stop, to 150): status 4, then 5 (native.md play#30).
+	if(cd.phase != "playing")
+	{
+		cd.currentSector = cd.pos.fad == 0xFFFFFF ? 150 : cd.pos.fad;
+		cd.seekRemaining = CD_SEEK_BUSY_STEPS + 2;
+		cd.seekBusyRest = CD_SEEK_BUSY_STEPS;
+		cd.seekReportRest = 0;
+		cd.phase = "seeking";
+	}
 }
 
 // Did the pickup reach the end of the requested range? (Mednafen's CheckEndMet).
+// Whether the pickup is outside the range of the last Play, which a seek doesn't change: a pause there sets PEND
+// (spec/cdblock/play.md section 9, native.md play#18, #21). With no range given, only the lead-out is outside.
+bool SystemBus::_cdOutsidePlayRange() const
+{
+	const CdState& cd = *this->cd;
+	const CdPos& p = cd.pos;
+	if(p.tno == 0xAA) return true;
+	const uint32_t start = cd.playCmdStart, end = cd.playCmdEnd;
+	if(start & 0x800000) { if(p.fad < (start & 0x7FFFFF)) return true; }
+	else if(start != 0 && p.tno < ((start >> 8) & 0xFF)) return true;
+	if(end & 0x800000) return p.fad > (end & 0x7FFFFF);
+	return end != 0 && p.tno > ((end >> 8) & 0xFF) && p.idx != 0;
+}
+
 bool SystemBus::_cdEndReached()
 {
 	const CdState& cd = *this->cd;
@@ -3445,7 +3488,8 @@ bool SystemBus::_cdEndReached()
 		{
 			const uint8_t trackEnd  = std::min(static_cast<uint8_t>(t.last), std::max(static_cast<uint8_t>(t.first), static_cast<uint8_t>((cd.playEnd >> 8) & 0xFF)));
 			const uint8_t endIndex = std::min(static_cast<uint8_t>(99), std::max(static_cast<uint8_t>(1), static_cast<uint8_t>(cd.playEnd & 0xFF)));
-			end = end || (p.tno > trackEnd) || (p.tno == trackEnd && p.idx > endIndex);
+			// A track's range ends where the next one starts, at its index 1: its pregap is still inside (play.md 0x10).
+			end = end || (p.tno > trackEnd && p.idx != 0) || (p.tno > trackEnd + 1) || (p.tno == trackEnd && p.idx > endIndex);
 		}
 	}
 	// If the pickup went before the start of the range, that is an end too.
@@ -3604,6 +3648,7 @@ void SystemBus::_cdReport()
 		else
 			this->_cdMakeReport(false, CD_ST_PERIODIC);
 	}
+	if(cd.audioPend) { cd.audioPend = false; this->_cdIrq(CD_HIRQ_PENDING); }
 	this->_cdIrq(CD_HIRQ_SCDQ);
 }
 
@@ -3685,7 +3730,7 @@ void SystemBus::_cdDriveStep()
 		cd.seekRemaining = 0;
 		cd.seekBusyRest = 0;
 		cd.seekReportRest = 0;
-		this->_cdPositionFrom(cd.playStart);
+		this->_cdPositionFrom(cd.scanMode >= 0 ? 0x800000 | cd.currentSector : cd.playStart);
 		cd.currentSector = cd.pos.fad;
 		// THE PLAY STATUS DOES NOT COME OUT YET. Finishing moving the pickup is not
 		// reading: the PLL still has to lock and the right sector has to pass
@@ -3707,19 +3752,35 @@ void SystemBus::_cdDriveStep()
 	{
 		if(cd.repetitionsDone >= cd.playRepeat)
 		{
+			// A play's end shows status 0 for a report before the pause (spec/cdblock/play.md 0x10, native.md play#17).
+			// An audio play's PEND comes at that report; a data read's keeps the console's time (#285).
+			if(cd.playEndIrq == CD_HIRQ_PENDING && !cd.endShown)
+			{
+				cd.endShown = true;
+				cd.pos.status = CD_ST_BUSY;
+				if(cd.pos.ctrlAdr & 0x40) cd.pendLateRest = CD_PEND_LATE_SECTORS;
+				else cd.audioPend = true;
+				return;
+			}
+			const bool play = cd.endShown;
+			cd.endShown = false;
 			cd.pos.status = CD_ST_PAUSE;
 			cd.phase = "paused";
 			// End-of-playback interrupt (PEND in Play Disc), PEND itself CD_PEND_LATE_SECTORS later (#285).
-			if(cd.playEndIrq == CD_HIRQ_PENDING) cd.pendLateRest = CD_PEND_LATE_SECTORS;
-			else if(cd.playEndIrq) this->_cdIrq(cd.playEndIrq);
+			if(!play)
+			{
+				if(cd.playEndIrq) this->_cdIrq(cd.playEndIrq);
+				else if(this->_cdOutsidePlayRange()) this->_cdIrq(CD_HIRQ_PENDING);   // a seek's pause
+			}
 			cd.playEndIrq = 0;
 		}
 		else
 		{
-			if(cd.repetitionsDone < 0xE) cd.repetitionsDone++;
-			cd.pos.repcount = cd.repetitionsDone & 0xF;
-			this->_cdPositionFrom(cd.playStart);
-			cd.currentSector = cd.pos.fad;
+			// Each repeat is a new seek to the start: status 0, 4, 3 again (play.md 0x10, native.md play#11).
+			const int32_t done = cd.repetitionsDone < 0xE ? cd.repetitionsDone + 1 : cd.repetitionsDone;
+			this->_cdInitSeek(cd.playStart, cd.playEnd, cd.playRepeat, cd.playEndIrq, false);
+			cd.repetitionsDone = done;
+			cd.pos.repcount = done & 0xF;
 		}
 		return;
 	}
@@ -3853,6 +3914,13 @@ void SystemBus::_cdDriveStep()
 	cd.pos.repcount = cd.repetitionsDone & 0xF;
 	cd.currentSector++;
 	this->_cdPositionFrom(0x800000 | cd.currentSector);
+	// Into a pregap of the other kind of track, the play jumps to the track's index 1: its frames are never read
+	// (play.md 0x10, "Past the lead-out" and the pregap, native.md play#15).
+	if(cd.pos.idx == 0 && ((cd.pos.ctrlAdr & 0x40) != 0) != isData)
+	{
+		cd.currentSector = 150 + cd.toc.tracks[cd.pos.tno].lba;
+		this->_cdPositionFrom(0x800000 | cd.currentSector);
+	}
 }
 // ==== chunk system_bus_08 ====
 void SystemBus::_cdUpdateSubQ()
