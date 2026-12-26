@@ -31,10 +31,22 @@
 #define CHIP_0C REG16(CHIP + 0x0c)
 #define CHIP_CR(n) REG16(CHIP + 0x10 + 2 * (n))
 #define CHIP_DECODER_CONTROL REG16(CHIP + 0x1a)
+#define CHIP_DECODER_STATUS REG16(CHIP + 0x1c)
 #define CHIP_HIRQ REG16(CHIP + 0x1e)
 #define FLAG_COMMAND 0x0001
 #define FLAG_RESPONSE_READ 0x0002
 #define TRANSFER_EMPTY 0x0004   /* reads 1 when the FIFO is empty (board.md 4.4) //? one console read agrees */
+
+#define FLAG_HEADER 0x0010
+#define DECODER_SET_UP 0x0040   /* set by the drive's setup and kept (board.md 4.5) */
+
+/* DMAC channel 0: single address from the chip to memory, DREQ0 falling edge, cycle steal, words (board.md 4.5 and
+ * tests/cdblock/host_board.s). */
+#define DMAC_DAR0 REG32(0x05ffff44u)
+#define DMAC_TCR0 REG16(0x05ffff4au)
+#define DMAC_CHCR0 REG16(0x05ffff4eu)
+#define CHCR_SECTOR 0x4309
+#define SECTOR_WORDS 1170
 
 /* DMAC channel 1. */
 #define DMAC_SAR1 REG32(0x05ffff50u)
@@ -77,8 +89,10 @@ void hal_init(void)
 	CHIP_0C = 3;
 	CHIP_ENABLE = FLAG_COMMAND;   /* IRQ6's priority stays 0: the command flag is polled */
 
+	DMAC_CHCR0 = 0;
 	DMAC_CHCR1 = 0;
 	DMAC_OR = 1;
+	CHIP_DECODER_CONTROL = DECODER_SET_UP;
 
 	/* 50,000 bit/s, clocked synchronous on the internal clock: a byte takes 32 * (BRR + 1) cycles = 3,200
 	 * (drive.md section 1). ITU3 sets IMFB at COMREQ's falling edge. */
@@ -178,6 +192,46 @@ uint16_t hal_xfer_end(int from_host)
 	}
 	CHIP_TRANSFER = 8;
 	return left;
+}
+
+/* Writing the register without bit 7 closes DREQ0 until the next header (board.md 4.5). */
+void hal_decoder_mode(int mode)
+{
+	CHIP_DECODER_CONTROL = (uint16_t)(DECODER_SET_UP | mode);
+}
+
+int hal_header_seen(void)
+{
+	if (!(CHIP_DECODER_FLAGS & FLAG_HEADER))
+		return 0;
+	CHIP_DECODER_FLAGS = (uint16_t)~FLAG_HEADER;
+	return 1;
+}
+
+void hal_sector_arm(uint8_t *p)
+{
+	(void)DMAC_CHCR0;
+	DMAC_CHCR0 = 0;
+	DMAC_DAR0 = (uint32_t)p;
+	DMAC_TCR0 = SECTOR_WORDS;
+	hal_decoder_mode(7);
+	DMAC_CHCR0 = CHCR_SECTOR;
+}
+
+int hal_sector_done(void)
+{
+	return DMAC_CHCR0 & CHCR_TE;
+}
+
+uint8_t hal_sector_status(void)
+{
+	return (uint8_t)CHIP_DECODER_STATUS;
+}
+
+void hal_sector_stop(void)
+{
+	(void)DMAC_CHCR0;
+	DMAC_CHCR0 = 0;
 }
 
 int hal_link_strobe(void)

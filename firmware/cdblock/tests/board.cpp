@@ -9,95 +9,7 @@
  *    Modified:     26-12-2026
  *    Author:       Sebastian Toyos
  */
-#include "system_bus/system_bus.h"
-#include "cd/cd.h"
-#include "cd/cd_board.h"
-
-#include <array>
-#include <cstdint>
-#include <cstdio>
-#include <fstream>
-#include <iterator>
-#include <memory>
-#include <string>
-#include <vector>
-
-namespace
-{
-	constexpr uint32_t HIRQ = 0x25890008;
-	constexpr uint32_t CR1 = 0x25890018, CR_STEP = 4;
-	constexpr uint32_t DATA_PORT = 0x25818000;
-	constexpr uint32_t IMAGE_SECTORS = 64;
-	constexpr uint32_t SEGMENTS_A_SECOND = 60 * 263;
-	// A command is answered within microseconds; the drive's startup takes its TOC reports and a seek.
-	constexpr double COMMAND_WAIT = 0.01, BOOT_WAIT = 1.0, DRIVE_WAIT = 3.0;
-
-	int failures = 0;
-	void check(bool ok, const std::string& what)
-	{
-		std::printf("%s %s\n", ok ? "PASS" : "FAIL", what.c_str());
-		if(!ok) failures++;
-	}
-
-	using Words = std::array<uint16_t, 4>;
-
-	std::string show(const Words& w)
-	{
-		char text[32];
-		std::snprintf(text, sizeof text, "%04X %04X %04X %04X", w[0], w[1], w[2], w[3]);
-		return text;
-	}
-
-	struct Host
-	{
-		saturn::CdReader reader;
-		std::unique_ptr<saturn::SystemBus> bus = std::make_unique<saturn::SystemBus>();
-
-		void run(double seconds)
-		{
-			const int64_t segment = bus->clockHz() / SEGMENTS_A_SECOND;
-			for(double t = 0; t < seconds; t += 1.0 / SEGMENTS_A_SECOND) bus->cdBoardRun(segment);
-		}
-
-		bool until(uint16_t flags, double seconds)
-		{
-			const int64_t segment = bus->clockHz() / SEGMENTS_A_SECOND;
-			for(double t = 0; t < seconds && (bus->readWord(HIRQ) & flags) != flags; t += 1.0 / SEGMENTS_A_SECOND)
-				bus->cdBoardRun(segment);
-			return (bus->readWord(HIRQ) & flags) == flags;
-		}
-
-		Words answer()
-		{
-			Words w;
-			for(uint32_t i = 0; i < 4; i++) w[i] = bus->readWord(CR1 + CR_STEP * i);
-			return w;
-		}
-
-		// HIRQ cleared, CR1-CR4 written, CMOK waited for and then `flags`.
-		Words command(const Words& w, uint16_t flags = 0x0001)
-		{
-			bus->writeWord(HIRQ, 0);
-			for(uint32_t i = 0; i < 4; i++) bus->writeWord(CR1 + CR_STEP * i, w[i]);
-			check(until(0x0001, COMMAND_WAIT), "CMOK for " + show(w));
-			const Words a = answer();
-			check(until(flags, COMMAND_WAIT), "HIRQ for " + show(w));
-			return a;
-		}
-
-		void expect(const std::string& what, const Words& got, const Words& want)
-		{
-			check(got == want, what + ": " + show(got) + (got == want ? "" : ", want " + show(want)));
-		}
-
-		std::vector<uint16_t> read(size_t count)
-		{
-			std::vector<uint16_t> words;
-			while(words.size() < count) words.push_back(bus->readWord(DATA_PORT));
-			return words;
-		}
-	};
-}
+#include "board_host.h"
 
 int main(int argc, char** argv)
 {
@@ -155,6 +67,7 @@ int main(int argc, char** argv)
 	h.expect("06 after the get", h.command({ 0x0600, 0, 0, 0 }, 0x0081), { 0x0100, 0x0400, 0, 0 });
 
 	h.expect("04 reset", h.command({ 0x0401, 0xffff, 0, 0xffff }, 0x0bc1), { 0x0000, 0x4101, 0x0100, 0x0096 });
+	h.run(0.2);   // the drive's pause after the reset: the status reads 0 until it reports it
 	h.expect("50", h.command({ 0x5000, 0, 0, 0 }), { 0x0100, 200, 0x1800, 200 });
 	h.expect("ff", h.command({ 0xff00, 0, 0x1234, 0x5678 }), { 0x1234, 0x5678, 0x1234, 0x5678 });
 	check(h.bus->cdBoard && h.bus->cdBoard->failure().empty(), "the board has not failed: "

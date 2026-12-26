@@ -293,11 +293,11 @@ namespace
 		check(s.firmware(c(0x03ff)).cr == c(0x0100, 0x0000, 0xffff, 0xffff), "03 of session 255");
 		check(buffer_whole(), "the buffer's lists after the out-of-range numbers");
 
-		// A TOC read again is not held until it is whole: 02 and 03 wait (play.md, 0x02 and 0x03). The drive finds no
-		// disc, then one again.
-		s.frame(report(0x83, 0, 0, 0, 0));
-		check(!cdfw.drive.disc_known, "no disc is known with no disc");
-		check(s.firmware(c(0x0300)).cr == c(0x0700, 0x0000, 0xffff, 0xffff), "03 with no disc");
+		// A TOC read again is not held until it is whole: 02 and 03 wait (play.md, 0x02 and 0x03). The tray opens,
+		// then closes on a disc.
+		s.frame(report(0x80, 0, 0, 0, 0));
+		check(!cdfw.drive.disc_known, "no disc is known with the tray open");
+		check(s.firmware(c(0x0300)).cr == c(0x0600, 0x0000, 0xffff, 0xffff), "03 with the tray open");
 		s.frame(report(0x46, 0x41, 1, 1, START));
 		check(cdfw.drive.toc_reading && !cdfw.drive.disc_known, "the TOC is read again, and no disc is known yet");
 		for(int code : { 0x0200, 0x0300, 0x0301 })
@@ -305,6 +305,16 @@ namespace
 			const Words got = s.firmware(c(static_cast<uint16_t>(code))).cr;
 			check(got == c(0x80ff, 0xffff, 0xffff, 0xffff), "command " + std::to_string(code) + " waits while the TOC is read again");
 		}
+		// "No disc" from a drive that held one and paused on it is fatal (drive.md section 3).
+		boot();
+		entry(0xa0, 0x01);
+		entry(0xa1, 0x01);
+		entry(0xa2, 0x00);
+		s.frame(report(0x04, 0x41, 0, 0x01, START));
+		for(int i = 0; i < 4; i++) s.frame(report(0x46, 0x41, 1, 1, START));
+		check(cdfw.report.status == ST_PAUSE, "paused after the startup's seek");
+		s.frame(report(0x83, 0, 0, 0, 0));
+		check(cdfw.report.status == ST_FATAL, "no disc under a pause is fatal");
 	}
 }
 
@@ -555,6 +565,7 @@ int main()
 	// 04 with the reset bit: settings and buffer back to the start (interface.md, 0x04); native.md items 10-13.
 	s.fw("04 reset", c(0x0401, 0xffff, 0, 0xffff), c(0x0000, 0x4101, 0x0100, 0x0096), HIRQ_CMOK | HIRQ_INIT_RESET);
 	s.bus->cd->pos.status = 0x01;   // the native's 04 sets BUSY and pauses on its own time
+	for(int i = 0; i < 4; i++) s.frame(report(0x46, 0x41, 1, 1, START));   // and so does ours: the drive's pause
 	s.same("50 after the reset", c(0x5000));
 	s.same("31 after the reset", c(0x3100));
 

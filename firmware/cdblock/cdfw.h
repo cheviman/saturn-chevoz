@@ -16,7 +16,9 @@
 /* HIRQ (spec/cdblock/interface.md section 3). */
 #define HIRQ_CMOK 0x0001
 #define HIRQ_DRDY 0x0002
+#define HIRQ_CSCT 0x0004
 #define HIRQ_BFUL 0x0008
+#define HIRQ_PEND 0x0010
 #define HIRQ_DCHG 0x0020
 #define HIRQ_ESEL 0x0040
 #define HIRQ_EHST 0x0080
@@ -29,8 +31,14 @@
 /* The status byte (section 4.1). */
 #define ST_BUSY 0x00
 #define ST_PAUSE 0x01
+#define ST_STANDBY 0x02
+#define ST_PLAY 0x03
+#define ST_SEEK 0x04
+#define ST_SCAN 0x05
 #define ST_OPEN 0x06
 #define ST_NODISC 0x07
+#define ST_RETRY 0x08
+#define ST_ERROR 0x09
 #define ST_FATAL 0x0a
 #define ST_PERIODIC 0x20
 #define ST_DTREQ 0x40
@@ -47,7 +55,11 @@
  * (board.md section 3: the places are the firmware's choice). */
 #define DRAM_TOC 0x0000
 #define TOC_WORDS 204   /* 102 longs: 99 tracks, A0, A1, A2 (play.md, 0x02) */
+#define DRAM_SUBCODE 0x0400   /* 20's five words */
 #define DRAM_SLOTS 0x1000
+/* The buffer's slots and two more for the read under way: the one the drive's next sector is moved into and the one
+ * that takes its place (board.md section 3). */
+#define SLOTS (SECTORS + 2)
 
 typedef struct
 {
@@ -74,6 +86,8 @@ typedef struct
 	uint32_t moved;          /* words of the blocks the channel finished */
 	uint16_t block;          /* words of the block on the channel */
 	uint8_t list[SECTORS];   /* the sectors' slots, in order */
+	uint32_t block_at;                 /* XFER_BLOCK: where in the DRAM */
+	uint16_t block_words;
 } cdfw_xfer;
 
 typedef struct
@@ -94,8 +108,9 @@ typedef struct
 
 typedef struct
 {
-	uint8_t frame[13], command[11];
+	uint8_t frame[13], command[11], out[11];   /* out: the command of the frame under way */
 	uint8_t at, in_frame, sending, command_pending;
+	uint8_t ready, report[11];   /* a good report not yet acted on */
 	uint8_t reported;   /* the drive has sent a valid report */
 	uint8_t disc_known, toc_reading, seeking_start;
 	uint8_t info;       /* byte 7 of the last lead-in report (interface.md, 01) */
@@ -103,12 +118,42 @@ typedef struct
 	uint32_t tracks_seen[4];
 } cdfw_drive;
 
+/* What the drive is doing for the host or the firmware (play.c). */
+enum
+{
+	ACT_NONE, ACT_STOPPED, ACT_SEEK, ACT_PLAY, ACT_END, ACT_PAUSE, ACT_FULL, ACT_SCAN_SEEK, ACT_SCAN, ACT_ERROR,
+	ACT_TRAY
+};
+
+typedef struct
+{
+	uint8_t action;
+	uint8_t data, reading, locking, headers, arrived;   /* a read: its track's kind, the decoder's lock */
+	uint8_t startup, settled, quiet, take_fad, scan_direction;
+	uint8_t count, max, retries;                        /* repeats made and asked, reads again */
+	uint8_t want_track, want_index;                     /* a target by the Q */
+	uint8_t kept_valid;
+	uint16_t kept[4];                                   /* a request made before the disc's start was reached */
+	uint16_t reports;
+	uint32_t start, end, next, target;                  /* the play range (end not included), the frame needed */
+	uint32_t rel;                                       /* the Q's time in the track */
+} cdfw_play;
+
+/* The disc's check (auth.c). */
+typedef struct
+{
+	uint8_t running, part, scanned, result, gate;
+} cdfw_auth;
+
 typedef struct
 {
 	cdfw_report report;
+	cdfw_play play;
+	cdfw_auth auth;
+	uint8_t intake, spare;   /* the slot of the drive's next sector, and the one after it */
 	cdfw_drive drive;
 	/* Buffer: the slots of each partition and the free ones are lists through next[]. */
-	uint8_t next[SECTORS];
+	uint8_t next[SLOTS];
 	uint8_t head[PARTITIONS], tail[PARTITIONS], count[PARTITIONS];
 	uint8_t free_head, free_count, filed;   /* filed: sectors in partitions */
 	cdfw_filter filter[FILTERS];
@@ -142,9 +187,35 @@ void cdfw_position_lost(uint8_t status);
 
 /* drive.c */
 void cdfw_drive_init(void);
-void cdfw_drive_poll(void);
+void cdfw_drive_poll(void);   /* the link, then what a whole frame brought */
+/* The link's byte exchange alone, which changes no state the host or the sectors see: long paths call it, as a strobe
+ * left more than its byte's margin costs the frame (drive.md section 1). */
+void cdfw_link_poll(void);
 void cdfw_drive_report(const uint8_t *r);   /* the 11 bytes of a good report */
 void cdfw_session_info(const uint16_t cr[4]);   /* 03 */
+uint32_t cdfw_toc(uint32_t i);   /* the host's TOC, a longword */
+void cdfw_drive_send(uint8_t code, uint32_t value, uint8_t speed);
+void cdfw_drive_send_index(uint8_t code, uint32_t start, uint32_t index, uint32_t next_start, uint32_t track,
+                           uint8_t speed);
+
+/* play.c */
+void cdfw_play_reset(void);     /* the range and the repeats */
+void cdfw_play_abort(void);     /* the disc went */
+void cdfw_play_startup(void);   /* the TOC is whole: the seek to the disc's start */
+void cdfw_play_command(const uint16_t cr[4]);   /* 05, 10, 11, 12 */
+void cdfw_play_pause(void);
+void cdfw_play_initialize(void);
+void cdfw_play_report(const uint8_t *r);
+void cdfw_play_step(void);
+void cdfw_play_read(uint32_t from);
+void cdfw_play_return(uint32_t fad);
+
+/* auth.c */
+void cdfw_auth_command(const uint16_t cr[4]);   /* E0, E1, E2 */
+void cdfw_auth_sector(const uint8_t *sector);
+int cdfw_auth_read_failed(void);
+void cdfw_auth_cut(void);
+void cdfw_auth_abort(void);
 
 /* buffer.c */
 void cdfw_buffer_reset(void);
@@ -169,7 +240,9 @@ void cdfw_data_command(const uint16_t cr[4]);       /* 06, 61-67 */
 void cdfw_xfer_step(void);
 void cdfw_job_step(void);
 void cdfw_xfer_close(void);
-void cdfw_reader_taken(uint8_t part);   /* a get and a copy or move of this partition's sectors go on */
+void cdfw_reader_taken(uint8_t part);
+void cdfw_empty_partition(uint8_t part);
+void cdfw_get_block(uint32_t at, uint16_t words, uint16_t said);   /* a transfer of DRAM words to the host */   /* a get and a copy or move of this partition's sectors go on */
 void cdfw_cut_get(void);
 void cdfw_cut_job(void);
 
