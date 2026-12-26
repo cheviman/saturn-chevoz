@@ -313,6 +313,9 @@ public:
     static constexpr uint32_t CD_PARTITIONS = 0x18;
     static constexpr uint32_t CD_SECTOR_SIZE = 2352;
     static constexpr uint32_t CD_SECTORS_PER_SEC = 150;
+    // The drive's report period with its tray open, in us (#331, spec/cdblock/interface.md 4.3: 332,520 cycles of the
+    // bench's 20 MHz). With a disc in, the period is a sector's.
+    static constexpr uint32_t CD_REPORT_OPEN_US = 16626;
     
     static constexpr double FRAC_ACTIVE_LINE = 0.80;
     static constexpr uint32_t POINTS_PER_LINE = 0x1AB;
@@ -483,6 +486,7 @@ public:
         int32_t seekRemaining;
         double seekReportRest;   // sectors left before a seek's own FAD is the one reported, 0 when it is (#284)
         int32_t seekBusyRest;    // drive steps the seek in progress still reports BUSY (#284)
+        double reportRest = 1;   // cdTick's sectors left before the drive's next report (#331)
         uint32_t seekFromFad;    // where the pickup was when the seek in progress began (#284)
         uint32_t sectorsAfterSeek;
         // The console's drive's first Play after its spin-up (#235): the one cd_auth measured, set when the drive
@@ -978,7 +982,9 @@ public:
     bool _cdEndReached();
     void _cdVerifyResume();
     void cdTick(double sectors);   // a fraction of a sector per segment (the JS number)
-    void cdPeriodic();
+    void cdPeriodic();     // once a field: a block CDON released coming up (#103)
+    void _cdReport();      // one report of the drive: Q subchannel, the periodic report and SCDQ (#331)
+    double _cdReportPeriod();   // the time to the next one, in cdTick's sectors
     uint32_t _cdCostSector();
     void _cdDriveStep();
     void _cdUpdateSubQ();

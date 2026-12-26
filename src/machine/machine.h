@@ -219,7 +219,7 @@ namespace machine
 	// 47: the CD block board's DREQ1 unit to come and the word on its way to the FIFO (#308; 46 on its branch).
 	// 48: the DMA ends kept while their level's next transfer runs (#314).
 	// 50: which disc is in the drive, the program's or --drive-disc's, and the second disc's name in the header (#312); the CD block board's cycles run ahead for
-	// a host access (#313).
+	// a host access (#313); the time to the drive's next report (#331).
 	const uint32_t STATE_VERSION = 50;
 	std::vector<uint8_t> saveState();
 	void loadState(const std::vector<uint8_t>& bytes);

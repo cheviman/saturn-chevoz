@@ -3248,15 +3248,16 @@ void SystemBus::_cdVerifyResume()
 
 // ------------------------- the drive -----------------------
 
+// The reports a long tick (turbo, a test's second) can owe, as the drive steps' ceiling.
+static constexpr double CD_REPORT_BACKLOG = 400;
+
 // Advances the CD drive. The emulation loop calls it once per frame with
 // the number of sectors that fit in that time (150 sectors/second).
 //ok, 16-07-2026
 // Sector delivery. It can be called MANY times per frame (once per interleave
 // chunk, so the sectors land spread out as on real HW: one every
 // ~6.67ms and not 2-3 together at the edge of the frame); the fractional accumulator absorbs
-// any split. The periodic block goes separately, in cdPeriodic(), ONCE per
-// frame: running it per chunk sped it up ~30x and broke the boot (periodic report
-// overwriting responses before the game reads them).
+// any split. The drive's report goes on its own count (#331), after the steps, so it holds where they left it.
 void SystemBus::cdTick(double sectors)
 {
 	if(!this->cdReader || !this->cd) return;
@@ -3299,37 +3300,41 @@ void SystemBus::cdTick(double sectors)
 		// When it finishes it signals with EFLS, which is what the BIOS waits for to continue.
 		if(this->_cdFlsStep()) this->_cdIrq(CD_HIRQ_EFLS);
 	}
+	// The drive's reports (#331): one and one SCDQ a period, whatever the field does.
+	cd.reportRest -= sectors;
+	if(cd.reportRest < -CD_REPORT_BACKLOG) cd.reportRest = -CD_REPORT_BACKLOG;   // as the steps' ceiling above
+	while(cd.reportRest <= 0)
+	{
+		this->_cdReport();
+		cd.reportRest += this->_cdReportPeriod();
+	}
 }
 
-// PERIODIC block of the CD block, at 60 Hz (once per frame, separate from cdTick
-// so the per-chunk sector split does not speed it up).
+// The drive's frame on its link: a sector's time with a disc in, playing, seeking, paused or spinning up (console,
+// cd_seek 0.3.0, 22-12-2026: SCDQ about once a sector period, 30 in a 13 field pause; spec/cdblock/interface.md 4.3,
+// 133,333 cycles of 20 MHz), 16.626 ms with the tray open. An audio sector's lasts two, 1/75 s.
+//? Audio's (1x) isn't measured. Nor is a real drive's with a disc turning: the bench's figure is a model of it.
+//? The console's reports came unevenly in a seek's first 50 to 120 ms (cd_seek): they are kept even here.
+//? With no disc the native's block is not up to report (cdTick's guard).
+double SystemBus::_cdReportPeriod()
+{
+	if(this->cd->phase == "bandeja") return static_cast<double>(CD_REPORT_OPEN_US) * CD_SECTORS_PER_SEC / CD_US_PER_S;
+	if(this->cd->phase == "playing") return static_cast<double>(this->_cdCostSector());
+	return 1;
+}
+
+// Once a field: the wait of a block a CDON released, which comes up CD_BOOT_FIELDS fields later (#103).
 void SystemBus::cdPeriodic()
 {
-	// A block a CDON released comes up CD_BOOT_FIELDS fields later (#103); that field it raises nothing more: the
-	// console read HIRQ 0BE1 with the signature, SCDQ came after.
-	if(this->cdBootFields > 0)
-	{
-		if(--this->cdBootFields == 0) this->_cdBootEnd();
-		return;
-	}
-	if(!this->cdReader || !this->cd) return;
+	if(this->cdBootFields > 0 && --this->cdBootFields == 0) this->_cdBootEnd();
+}
+
+// What the block does with each report of the drive (#331): the Q subchannel refreshed, the periodic report into
+// CR1-CR4 if the host has read the answer before (CR4), and SCDQ either way (spec/cdblock/interface.md 4.3; the
+// console counts an SCDQ a sector period, cd_seek 0.3.0). Until then it was once a field, as Mednafen's flat 60 Hz.
+void SystemBus::_cdReport()
+{
 	CdState& cd = *this->cd;
-	// (it was the final block of cdTick; same content, same 60 Hz cadence)
-	// The hardware refreshes the Q subchannel and, if the game already read the previous
-	// response, leaves a periodic position report in CR1-CR4.
-	//
-	// That this comes out at ~60 Hz (once per frame) and not at 150 Hz is NOT a bug,
-	// even though the Q subchannel is "part of every sector": in Mednafen the report, the
-	// subQ refresh and SCDQ are ONE SINGLE block hanging off its own
-	// timer (PeriodicIdleCounter), independent of the sector loop, with a
-	// fixed reload of 187065 clocks on a 44100*256 Hz clock = 60.351 Hz.
-	// That is: Mednafen does it at a flat 60 Hz, same as us.
-	// Yabause does it differently (Cs2SetTiming: 20000 -> 150 Hz playing at 2x,
-	// 40000 -> 75 Hz on audio/1x, 50000 -> 60 Hz stopped), so the two sources
-	// contradict each other; but Yabause also moves the WHOLE block, not just SCDQ.
-	// Splitting SCDQ off the report to send it at 150 Hz would be a third thing that
-	// NEITHER of the two does. Measured as well: forcing SCDQ always on does not
-	// change anything in the games tested. Reviewed on 16-07-2026: leave it as it is.
 	this->_cdUpdateSubQ();
 	// Until the first command arrives, CR1-CR4 hold the "CDBLOCK" signature and the
 	// report must NOT overwrite it: the BIOS polls it for hundreds of frames (its
