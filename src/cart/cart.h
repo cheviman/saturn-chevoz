@@ -3,7 +3,7 @@
  *    Description:  Sega Saturn A-bus cartridge emulation (DRAM, Backup RAM, ROM); a line-for-line port of htmlsaturn's cart.js.
  *    Version:      0.4.0
  *    Created:      16-11-2026
- *    Modified:     26-12-2026 (0.4.0: the flash's image, #316), 21-12-2026 (0.3.0: the Action Replay, #295), 23-11-2026
+ *    Modified:     26-12-2026 (0.4.0: the flash's image, #316, and the Comms Link's PC side, #317), 21-12-2026 (0.3.0: the Action Replay, #295), 23-11-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -257,6 +257,10 @@ public:
     uint8_t linkInput;
     uint8_t linkOutput;
     bool linkByteReady;
+    // The PC side (#317), empty with nothing on the card's other end: linkFromPc gives the next byte the PC writes,
+    // false while it has none; linkToPc takes each byte the Saturn writes to OUTPUT. The host's wiring, as clock.
+    std::function<bool(uint8_t&)> linkFromPc;
+    std::function<void(uint8_t)> linkToPc;
     // The machine's clock, for the flash's times: SystemBus::putCartridge wires it. Without it the time stands at 0.
     std::function<At29c010aTime()> clock;
     // Power on (machine::powerOn): the flash keeps its array and its nonvolatile settings, not its mode.
@@ -271,6 +275,8 @@ public:
     void settleFlash();
 
 private:
+    // The PC's next write, taken into the card when the Saturn has answered the one before.
+    void _linkPoll();
     uint8_t _arByteRead(uint32_t offset, const At29c010aTime& time);
     void _arByteWrite(uint32_t offset, uint8_t value, const At29c010aTime& time);
     At29c010aTime _now() const;

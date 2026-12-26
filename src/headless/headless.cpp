@@ -1,9 +1,9 @@
 /**
  *    Name:         headless.cpp
  *    Description:  Runs the native emulator without a window, frame by frame; a line-for-line port of htmlsaturn's headless.mjs.
- *    Version:      0.22.0
+ *    Version:      0.23.0
  *    Created:      17-11-2026
- *    Modified:     26-12-2026 (0.22.0: --cart-flash, #316), 22-12-2026 (0.21.0: --dsp-ring-notices, #328), 21-12-2026 (0.20.0: --se-live, Saturn Explorer's live protocol, #34; 0.19.0: --record and --replay, and machine.h's fnv1a in place of this file's copy, #261; 0.18.1: --cart ar, #295; 0.18.0: --drive-disc, #299; 0.17.0: --sci-until-prefix and --sci-until-then, and --sci-until given more than
+ *    Modified:     26-12-2026 (0.23.0: --comms-link, #317; 0.22.0: --cart-flash, #316), 22-12-2026 (0.21.0: --dsp-ring-notices, #328), 21-12-2026 (0.20.0: --se-live, Saturn Explorer's live protocol, #34; 0.19.0: --record and --replay, and machine.h's fnv1a in place of this file's copy, #261; 0.18.1: --cart ar, #295; 0.18.0: --drive-disc, #299; 0.17.0: --sci-until-prefix and --sci-until-then, and --sci-until given more than
  *                  once, #257; 0.16.0: --counts, #292, and --profile, #229);
  *                  16-12-2026 (0.15.1: #280, scuHeld in the SCU line; 0.15.0: --drive console|ode, and CHEVOZ_DRIVE for
  *                  the run that doesn't give it, the MCP's too, #235);
@@ -24,6 +24,7 @@
 #include "scsp/scsp.h"
 #include "machine/machine.h"
 #include "machine/png.h"
+#include "headless/comms_link.h"
 #include "headless/frame_io.h"
 #include "headless/replay.h"
 #include "headless/audio_out.h"
@@ -205,7 +206,7 @@ int main(int argc, char** argv)
 		}
 		if(argc < 4)
 		{
-			std::cerr << "Usage: " << argv[0] << " <game folder, .cue or .chd> <frames> <bios file> [--trace [dumpFrame]] [--events=F0-F1] [--png <file>] [--input <file.json>] [--dump <dir>] [--audio <file.wav>] [--smem <8 hex digits>] [--smem-file <file>] [--cart none|backup-4m|backup-8m|backup-16m|backup-32m|ram-1m|ram-4m|ar] [--backup <file>] [--cart-backup <file>] [--cart-flash <file>] [--unformatted] [--full-names] [--sci-out <file> [--sci-until <line> | --sci-until-prefix <start> [--sci-until-then <line>]...]...] [--mednafen-debug <file>] [--zones <file>] [--counts <file>] [--profile <frame>:<file>] [--vdp2-reads <file>] [--scsp-keys <file>] [--dsp-ring-notices] [--frame-hashes <file> [--compose-inline]] [--scu-dsp-trace <file>] [--scu-dsp-trace-max <lines>] [--scu-dsp-break <pc, hex>[:<word, hex>]] [--scu-dsp-from <frame>] [--save-state <frame>:<file>] [--load-state <file>] [--power-on-first <disc>:<frames>] [--cdblock-firmware <file>] [--drive console|ode] [--drive-disc <disc>] [--record <file>] [--replay <file>]" << std::endl;
+			std::cerr << "Usage: " << argv[0] << " <game folder, .cue or .chd> <frames> <bios file> [--trace [dumpFrame]] [--events=F0-F1] [--png <file>] [--input <file.json>] [--dump <dir>] [--audio <file.wav>] [--smem <8 hex digits>] [--smem-file <file>] [--cart none|backup-4m|backup-8m|backup-16m|backup-32m|ram-1m|ram-4m|ar] [--backup <file>] [--cart-backup <file>] [--cart-flash <file>] [--comms-link <port>] [--unformatted] [--full-names] [--sci-out <file> [--sci-until <line> | --sci-until-prefix <start> [--sci-until-then <line>]...]...] [--mednafen-debug <file>] [--zones <file>] [--counts <file>] [--profile <frame>:<file>] [--vdp2-reads <file>] [--scsp-keys <file>] [--dsp-ring-notices] [--frame-hashes <file> [--compose-inline]] [--scu-dsp-trace <file>] [--scu-dsp-trace-max <lines>] [--scu-dsp-break <pc, hex>[:<word, hex>]] [--scu-dsp-from <frame>] [--save-state <frame>:<file>] [--load-state <file>] [--power-on-first <disc>:<frames>] [--cdblock-firmware <file>] [--drive console|ode] [--drive-disc <disc>] [--record <file>] [--replay <file>]" << std::endl;
 			std::cerr << "       " << argv[0] << " --mcp [--bios <file>] [--cart <name>] [--proposals <dir>] [--gh <full path of gh> --gh-repo <owner/name>]: speak the Model Context Protocol over stdio, the debugging contract's calls as its tools; propose_issue writes into --proposals and files with --gh only when both are given (#7)" << std::endl;
 			std::cerr << "       " << argv[0] << " --gdb <port> --bios <file> [--disc <disc, folder or ELF>] [--ip <IP.BIN>] [--address <hex>] [--cart <name>] [--host <IPv4>]: serve gdb's remote protocol on that TCP port (0: the system picks one, said on stderr), on 127.0.0.1 unless --host says otherwise; the SH-2s are threads 1 (master) and 2 (slave); monitor frame, run-to <frame> and hash (cheviman/saturn-fullset#688)" << std::endl;
 			std::cerr << "       " << argv[0] << " --se-live [<pipe name or socket path> | default] --bios <file> [--disc <disc, folder or ELF>] [--ip <IP.BIN>] [--address <hex>] [--cart <name>] [--frames <n>] [--frame-hashes <file>] [--paused] [--max-speed]: serve Saturn Explorer's live protocol (v25, its release v1.4) for its client to attach to, on \\\\.\\pipe\\SaturnExplorer (Windows) or /tmp/saturn_explorer.sock by default; frames at the machine's rate unless --max-speed; --frames ends after that many and says the hashes; --frame-hashes writes --frame-hashes' line with the state's hash after it (#34)" << std::endl;
@@ -215,6 +216,7 @@ int main(int argc, char** argv)
 			std::cerr << "  --cart: that backup cartridge in the slot instead of the one the disc's serial asks for (#32); none: the slot empty (#38); ram-1m, ram-4m: a RAM cartridge, its DRAM in --dump's cart-dram.bin (cheviman/saturn-fullset#388); ar: the Action Replay, its two AT29C010A flash chips (erased), its Comms Link and its 4 MB of DRAM in cart-dram.bin (#295)" << std::endl;
 			std::cerr << "  --backup, --cart-backup: the internal and the cartridge's backup memory, loaded from the image at power-on when the file exists and written to it at the end (#32)" << std::endl;
 			std::cerr << "  --cart-flash: with --cart ar, the Action Replay's 256 KB of flash (the even byte chip 0), loaded from the image at power-on when the file exists and written to it at the end when a program cycle changed it (#316)" << std::endl;
+			std::cerr << "  --comms-link: with --cart ar, the PC side of the Comms Link on TCP 127.0.0.1:<port> (0: the system picks one, said on stderr), which the run waits for before it starts: each byte the PC program sends is one the PC writes to the card, the next one after the Saturn answers, and each byte the Saturn writes to OUTPUT is sent to it; when its bytes arrive is the host's time, so two runs needn't be equal (#317)" << std::endl;
 			std::cerr << "  --unformatted: both backup memories start as nothing has formatted them, so formatting them is the BIOS's own work (#32)" << std::endl;
 			std::cerr << "  --full-names: a disc folder's image takes full ISO 9660 names in its primary volume, as satdisc iso --full-names writes it (saturn_add_disc's ISO9660_FULL_NAMES); without it, Level 1 (cheviman/saturn-fullset#248)" << std::endl;
 			std::cerr << "  --sci-out: each character the SH-2s' SCI shifts out, one text line \"<frame> <master|slave> <cycle> <byte>\": the cycle its last stop bit ended on that CPU's counter (--trace's mc=/sc=), the byte in hex; text, so a diff or a grep reads it and one file keeps both CPUs apart (#31)" << std::endl;
@@ -289,7 +291,7 @@ int main(int argc, char** argv)
 		// (headless/replay.h). They are read and written around --input's steps, so --record records a scripted
 		// --input run as well as a replay, and a replay feeds the bus through the same fields --input sets.
 		std::string recordPath, replayPath;
-		std::string inputPath, dumpDir, audioPath, smemArg, smemPath, cartName, backupPath, cartBackupPath, cartFlashPath, sciOutPath, mednafenDebugPath, zonesPath, vdp2ReadsPath, scspKeysPath, frameHashesPath, saveStateArg, loadStatePath;
+		std::string inputPath, dumpDir, audioPath, smemArg, smemPath, cartName, backupPath, cartBackupPath, cartFlashPath, commsLinkArg, sciOutPath, mednafenDebugPath, zonesPath, vdp2ReadsPath, scspKeysPath, frameHashesPath, saveStateArg, loadStatePath;
 		// --power-on-first <disc>:<frames> (#130): before this run, the same process powers the machine on with another
 		// disc and the same BIOS and runs it that many frames, quietly; then this run powers on (machine::build takes
 		// that machine apart) and runs as it does in a fresh process. What it prints must be a fresh process's, byte for
@@ -322,6 +324,7 @@ int main(int argc, char** argv)
 			else if(std::string(argv[i]) == "--backup") backupPath = argv[i + 1];
 			else if(std::string(argv[i]) == "--cart-backup") cartBackupPath = argv[i + 1];
 			else if(std::string(argv[i]) == "--cart-flash") cartFlashPath = argv[i + 1];
+			else if(std::string(argv[i]) == "--comms-link") commsLinkArg = argv[i + 1];
 			else if(std::string(argv[i]) == "--smem") smemArg = argv[i + 1];
 			else if(std::string(argv[i]) == "--smem-file") smemPath = argv[i + 1];
 			else if(std::string(argv[i]) == "--sci-out") sciOutPath = argv[i + 1];
@@ -452,7 +455,7 @@ int main(int argc, char** argv)
 		// A run that writes the frame, the dump, a backup image, the SCI's output, the profiling zones (cheviman/saturn-fullset#693), the VDP2's reads or the SCSP's keys wants the state at exactly frame N, as frame.mjs
 		// runs it: no hang detection, no wall clock, and stdout keeps only frame.mjs's lines (input, dump, FAIL).
 		const bool frameMode = !pngPath.empty() || !inputPath.empty() || !dumpDir.empty() || !audioPath.empty()
-			|| !backupPath.empty() || !cartBackupPath.empty() || !cartFlashPath.empty() || !sciOutPath.empty() || !zonesPath.empty() || !vdp2ReadsPath.empty() || !scspKeysPath.empty() || !frameHashesPath.empty() || !scuDspTracePath.empty()
+			|| !backupPath.empty() || !cartBackupPath.empty() || !cartFlashPath.empty() || !commsLinkArg.empty() || !sciOutPath.empty() || !zonesPath.empty() || !vdp2ReadsPath.empty() || !scspKeysPath.empty() || !frameHashesPath.empty() || !scuDspTracePath.empty()
 			|| !saveStateArg.empty() || !loadStatePath.empty() || !countsPath.empty() || !profileArg.empty()
 			|| !recordPath.empty() || !replayPath.empty();
 		if(frameMode && maxFrames < 1) { std::cerr << "HEADLESS: <frames> must be a positive integer" << std::endl; return 2; }
@@ -608,6 +611,36 @@ int main(int argc, char** argv)
 			}
 		}
 		if(cart) out << "HEADLESS: cartridge = " << cart->name << " (id " << hexStr(cart->id, 2) << ")" << (unformattedBackup ? ", unformatted" : "") << std::endl;
+
+		// --comms-link (#317): the PC program connects before the first frame, so what it sends at once is there from it.
+		CommsLink commsLink;
+		if(!commsLinkArg.empty())
+		{
+			char* end = nullptr;
+			const long port = std::strtol(commsLinkArg.c_str(), &end, 10);
+			if(*end != 0 || port < 0 || port > 0xFFFF)
+			{
+				std::cerr << "HEADLESS: --comms-link " << commsLinkArg << ": not a port" << std::endl;
+				delete vdp2; delete vdp1;
+				return 2;
+			}
+			if(!(cart && cart->type == Cartridge::ACTION_REPLAY))
+			{
+				std::cerr << "HEADLESS: --comms-link: the slot has no Comms Link (--cart ar)" << std::endl;
+				delete vdp2; delete vdp1;
+				return 2;
+			}
+			const bool listening = commsLink.listen(static_cast<uint16_t>(port));
+			if(listening) std::cerr << "HEADLESS: comms link: listening on 127.0.0.1:" << commsLink.port() << std::endl;
+			if(!listening || !commsLink.accept())
+			{
+				std::cerr << "HEADLESS: --comms-link: " << commsLink.error() << std::endl;
+				delete vdp2; delete vdp1;
+				return 2;
+			}
+			cart->linkFromPc = [&commsLink](uint8_t& byte) { return commsLink.fromPc(byte); };
+			cart->linkToPc = [&commsLink](uint8_t byte) { commsLink.toPc(byte); };
+		}
 
 		// Slave tracing from now on: when X-Men stops the slave (halted), its histPc
 		// keeps the last 16 PCs BEFORE dying (where it jumped into nowhere from).
@@ -1134,6 +1167,8 @@ int main(int argc, char** argv)
 				out << "HEADLESS: cartridge flash written -> " << cartFlashPath << std::endl;
 			}
 		}
+		// The link goes with this block: the cartridge, which outlives it, lets go of it.
+		if(cart) { cart->linkFromPc = nullptr; cart->linkToPc = nullptr; }
 		const int pngResult = pngPath.empty() ? 0 : writeFramePng(pngPath);
 		if(traceMode || frameMode) { delete vdp2; delete vdp1; return pngResult; }
 
