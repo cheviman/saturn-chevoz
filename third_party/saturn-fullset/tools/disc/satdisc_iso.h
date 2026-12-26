@@ -6,9 +6,10 @@
  *                  and cue commands as functions, and a disc's kit made into its image (#918), so a host program
  *                  (a game's disc maker) compiles the whole image step in. MIT, as the rest of tools/; emu/ (GPL v2
  *                  or later) compiles it as it is, since the GPL takes MIT code.
- *    Version:      0.4.0
+ *    Version:      0.5.0
  *    Created:      29-11-2026
- *    Modified:     21-12-2026 (0.4.0: satdisc_track_file, satdisc_cue_file and satdisc_kit_image, #918); 30-11-2026
+ *    Modified:     24-12-2026 (0.5.0: SatdiscOrder, the files laid out in the order the game reads them, #912);
+ *                  21-12-2026 (0.4.0: satdisc_track_file, satdisc_cue_file and satdisc_kit_image, #918); 30-11-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -47,6 +48,16 @@ typedef enum SatdiscNames {
 	SATDISC_NAMES_FULL = 1
 } SatdiscNames;
 
+/* The order the files' sectors go in (#912): these first, in this order, and then the rest folder by folder in the
+   directories' order, as with none (NULL). A path is the file's in the disc folder, from its root, with '/' and as it
+   is written there ("MAP/LEVEL1.BIN"); one that isn't a file of the disc, or comes twice, is refused. The program, the
+   root's first file record, which the BIOS reads first, stays before them all unless the order names it. The
+   directories aren't changed: their records are always in ECMA-119 9.3's order. */
+typedef struct SatdiscOrder {
+	const char *const *paths;
+	int count;
+} SatdiscOrder;
+
 /* The date the image's volume descriptors and directory records carry: SOURCE_DATE_EPOCH when it is set
    (reproducible-builds.org), read as a 64-bit count of seconds, otherwise `fallback`. Returns 0 with the date in
    *date, or 1 with the reason in error (error_size bytes, SATDISC_ERROR_MAX is enough) when SOURCE_DATE_EPOCH is set
@@ -63,6 +74,12 @@ int satdisc_iso_write(const char *cd_dir, const char *ip_path, time_t date, Satd
 /* The same into the file out_path (UTF-8), created only once the tree has been accepted. */
 int satdisc_iso_file(const char *cd_dir, const char *ip_path, time_t date, SatdiscNames names,
 	const char *out_path, char *error, size_t error_size);
+
+/* Both with the files' order (#912). */
+int satdisc_iso_write_ordered(const char *cd_dir, const char *ip_path, time_t date, SatdiscNames names,
+	const SatdiscOrder *order, const SatdiscSink *sink, char *error, size_t error_size);
+int satdisc_iso_file_ordered(const char *cd_dir, const char *ip_path, time_t date, SatdiscNames names,
+	const SatdiscOrder *order, const char *out_path, char *error, size_t error_size);
 
 /* An audio track's sector: 588 stereo samples of 16 bits, 2352 bytes (#177). */
 #define SATDISC_AUDIO_SECTOR_SIZE 2352
@@ -95,6 +112,8 @@ int satdisc_cue_file(const char *cue_path, const char *image_name, const char *a
      SATDISC_KIT_NAME   what else the image step takes, one line each, LF or CRLF:
                     "satdisc-kit <version>"   the first line; a version past SATDISC_KIT_VERSION is refused
                     "names level1" or "names full"   the primary volume's names (SatdiscNames, ISO9660_FULL_NAMES)
+                    "order <path>"    a file of the disc folder, one line each, in SatdiscOrder's order (#912); sources
+                                      from before it refuse the kit, as they do any line they don't know
                     "player <name>"   a file of the root the player's tool adds, one line each
                     "track <file>"    an audio track's source in audio/, one line each, in the tracks' order
    A line of any other kind is refused, so a kit that carries something these sources don't know (a newer Janus's)
