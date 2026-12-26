@@ -36,8 +36,8 @@ static uint8_t *block_of(uint16_t *words)
 	uint16_t offset;
 	if (x->kind == XFER_BLOCK)
 	{
-		*words = TOC_WORDS;
-		return hal_dram() + DRAM_TOC;
+		*words = x->block_words;
+		return hal_dram() + x->block_at;
 	}
 	s = cdfw_slot(x->list[x->at]);
 	*words = x->kind == XFER_PUT ? put_span(&offset) : cdfw_get_span(s, &offset);
@@ -141,7 +141,7 @@ void cdfw_job_step(void)
 				{
 					/* The drive's strobes go on while a sector is copied. */
 					if (!(i & 0x3f))
-						cdfw_drive_poll();
+						cdfw_link_poll();
 					dst[i] = src[i];
 				}
 				cdfw_append((uint8_t)part, to);
@@ -231,26 +231,73 @@ static void get(uint8_t part, uint8_t first, uint8_t n, int delete_after)
 	start();
 }
 
-/* 02 (play.md): the TOC's 102 longs. Accepted with the tray open or no disc, when they are all ones. */
-static void get_toc(void)
+/* A transfer of words in the DRAM to the host: the TOC, file records, the Q. The answer's CR2 is `said`. */
+void cdfw_get_block(uint32_t at, uint16_t words, uint16_t said)
 {
 	cdfw_xfer *x = &cdfw.xfer;
-	uint16_t cr[4] = { 0, TOC_WORDS, 0, 0 };
-	const uint8_t status = cdfw.report.status;
-	if (x->kind || (!cdfw.drive.disc_known && status != ST_OPEN && status != ST_NODISC))
-	{
-		cdfw_wait();
-		return;
-	}
+	uint16_t cr[4] = { 0, 0, 0, 0 };
 	x->kind = XFER_BLOCK;
 	x->part = NONE;
 	x->error = 0;
 	x->moved = 0;
 	x->at = 0;
 	x->n = x->limit = 1;
-	cr[0] = (uint16_t)((ST_DTREQ | status) << 8);
+	x->block_at = at;
+	x->block_words = words;
+	cr[0] = (uint16_t)((ST_DTREQ | cdfw.report.status) << 8);
+	cr[1] = said;
 	cdfw_answer(cr);
 	start();
+}
+
+/* 02 (play.md): the TOC's 102 longs. Accepted with the tray open or no disc, when they are all ones. */
+static void get_toc(void)
+{
+	const uint8_t status = cdfw.report.status;
+	if (cdfw.xfer.kind || ((!cdfw.drive.disc_known || cdfw.play.startup) && status != ST_OPEN && status != ST_NODISC))
+		cdfw_wait();
+	else
+		cdfw_get_block(DRAM_TOC, TOC_WORDS, TOC_WORDS);
+}
+
+/* 20 (play.md): the Q as five words. R-W packs are not collected (//? the decoder's subcode interrupt is not set up),
+ * so there is never one to give. */
+static void get_subcode(uint8_t type)
+{
+	uint8_t *q = hal_dram() + DRAM_SUBCODE;
+	const uint8_t status = cdfw.report.status;
+	int i;
+
+	if (type > 1)
+		cdfw_reject();
+	else if (cdfw.xfer.kind)
+		cdfw_wait();
+	else if (type == 1)
+	{
+		const uint16_t none[4] = { (uint16_t)((ST_WAIT | status) << 8), 0, 0, 0 };
+		cdfw_answer(none);
+	}
+	else
+	{
+		if (!cdfw.report.valid)
+			for (i = 0; i < 10; i++)
+				q[i] = 0xff;
+		else
+		{
+			const uint32_t rel = cdfw.play.rel, fad = cdfw.report.fad;
+			q[0] = cdfw.report.ctrl_adr;
+			q[1] = cdfw.report.track;
+			q[2] = cdfw.report.index;
+			q[3] = (uint8_t)(rel >> 16);
+			q[4] = (uint8_t)(rel >> 8);
+			q[5] = (uint8_t)rel;
+			q[6] = 0;
+			q[7] = (uint8_t)(fad >> 16);
+			q[8] = (uint8_t)(fad >> 8);
+			q[9] = (uint8_t)fad;
+		}
+		cdfw_get_block(DRAM_SUBCODE, 5, 5);
+	}
 }
 
 static void put(uint8_t filter, uint8_t n)
@@ -359,6 +406,9 @@ void cdfw_data_command(const uint16_t cr[4])
 		break;
 	case 0x06:
 		end_transfer();
+		break;
+	case 0x20:
+		get_subcode((uint8_t)cr[0]);
 		break;
 	case 0x61:
 	case 0x63:
