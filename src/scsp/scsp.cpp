@@ -409,6 +409,9 @@ void saturn::ScspEngine::_decodeSlot(int num)
 		s->fsft = 23 - ((w8 >> 11) & 0xF);
 	else
 		s->fsft = ((w8 >> 11) & 7) ^ 7;
+	//? Under OCT 0 the shift (fsft 8 and up) drops FNS's low bits, one at OCT -1, two at -2 and so on: OCT -2 with FNS
+	//? 823 sounds at about 620.4 Hz, not the 621.43 Hz that all of FNS gives. ST-077-R2 p. 73 gives the pitch with all
+	//? of FNS and doesn't say whether the chip's step keeps those bits, and the console hasn't been measured (#336).
 	s->finc = ((0x400 + (w8 & 0x3FF)) << 7) >> s->fsft;
 	s->oct = ((w8 >> 11) & 0x7) - ((w8 >> 11) & 0x8);   // a 4-bit two's complement (p. 73)
 	s->fns = w8 & 0x3FF;
