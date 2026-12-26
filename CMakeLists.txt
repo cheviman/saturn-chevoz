@@ -295,6 +295,10 @@ add_test(NAME sh2_status_flags COMMAND test_sh2_status_flags)
 add_executable(test_sh2_irq_level tests/sh2/irq_level.cpp)
 target_link_libraries(test_sh2_irq_level PRIVATE chevoz_core)
 add_test(NAME sh2_irq_level COMMAND test_sh2_irq_level)
+# What accepting an interrupt or the NMI costs (#310), table 5.8.
+add_executable(test_sh2_irq_cost tests/sh2/irq_cost.cpp)
+target_link_libraries(test_sh2_irq_cost PRIVATE chevoz_core)
+add_test(NAME sh2_irq_cost COMMAND test_sh2_irq_cost)
 
 # The SH-2 division unit's overflow (#205): a quotient outside signed 32 bits overflows, the minus side down to -2^32
 # included, and so does a division of two negative numbers whose quotient is the maximum value with a remainder, from

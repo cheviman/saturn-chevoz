@@ -183,8 +183,17 @@ static const std::array<uint8_t, 65536> SH2_CYCLES = []()
 // The cost of taking one of these exceptions.
 //? The manual gives the time of only one exception, TRAPA's 8 states (table 2.17, p. 41), which does the
 //? same work (stacks SR and PC, reads the vector, jumps without a delay slot): it is taken for the others.
-//? Not measured; the interrupts' entry (_serveInterrupt) still costs nothing, as in htmlsaturn.
+//? Not measured.
 #define SH2_EXCEPTION_CYCLES	8
+// What accepting an interrupt or the NMI costs (#310): the SH7604 hardware manual's table 5.8 (section 5.5, p. 100),
+// the interrupt response's total with its m1-m3 (the SR's save, the PC's, the vector's read) at a state each: the NMI
+// and an on-chip module 7 + 3, the IRL pins 10 + 3. What the bus holds those accesses for past their state is charged
+// apart, as any access's; m4, the handler's first fetch, is that instruction's.
+//? All of it is charged at the acceptance. In the manual's figure 5.7 the priority's compare (2 states of the total,
+//? 5 of the IRL's) goes by while the interrupted program still runs, so a running CPU loses that much less on the
+//? console. Not modelled, and none of it measured on the console yet.
+#define SH2_NMI_MODULE_CYCLES	10
+#define SH2_IRL_CYCLES		13
 // DMAOR bit 2, AE: an address error stopped the DMAC (section 9.2.7, p. 243).
 #define DMAOR_AE		0x4
 // DMAOR's flags, AE and NMIF (bit 1): bits 1 and 2 of the DMAOR can only receive a 0 after a read that returned 1,
@@ -529,10 +538,11 @@ void Sh2::requestInterrupt(int32_t level, int32_t vector)
 		this->writeLong(static_cast<uint32_t>(this->r[15]), static_cast<uint32_t>(this->pc));
 		this->sr = (this->sr & ~0xF0) | 0xF0;
 		this->pc = this->readLong(static_cast<uint32_t>(this->vbr + 11 * 4));
+		this->cycles += SH2_NMI_MODULE_CYCLES;
 	}
 
 	// Handles an interrupt: pushes SR and PC, raises IMASK to the level, jumps to the vector.
-	void Sh2::_serveInterrupt(int32_t level, int32_t vector)
+	void Sh2::_serveInterrupt(int32_t level, int32_t vector, bool irl)
 	{
 		if(this->traceEvents)
 			std::printf("ev irq l=%d v=%02x m=%08x mc=%lld\n", level, vector, this->pc, static_cast<long long>(this->cycles));
@@ -544,6 +554,7 @@ void Sh2::requestInterrupt(int32_t level, int32_t vector)
 		this->writeLong(static_cast<uint32_t>(this->r[15]), static_cast<uint32_t>(this->pc));
 		this->sr = (this->sr & ~0xF0) | ((level & 0xF) << 4);
 		this->pc = this->readLong(static_cast<uint32_t>(this->vbr + vector * 4));
+		this->cycles += irl ? SH2_IRL_CYCLES : SH2_NMI_MODULE_CYCLES;
 	}
 
 	// Takes an address error or an illegal instruction exception (#16): SR is stacked, then the PC the
@@ -2709,7 +2720,7 @@ uint8_t Sh2::peekByte(uint32_t addr, uint8_t& temp) const
 			for(size_t i = 0; i < this->irqPending.size(); i++)
 				if(this->irqPending[i].source == IRQ_BREAK) { this->irqPending.erase(this->irqPending.begin() + i); break; }
 			this->_irqMaxRecalc();
-			this->_serveInterrupt(UBC_LEVEL, VEC_USER_BREAK);
+			this->_serveInterrupt(UBC_LEVEL, VEC_USER_BREAK, false);
 		}
 	}
 
@@ -3126,7 +3137,7 @@ SH2_STEP_INLINE int32_t Sh2::_stepBegin(StepFrame& frame)
 				}
 				// An external one's vector comes from the chip that asked, which takes it as its acknowledge (#107)
 				if(irq.source == IRQ_EXTERNAL) this->bus.externalInterruptTaken(*this, irq.vector);
-				this->_serveInterrupt(irq.level, irq.vector);
+				this->_serveInterrupt(irq.level, irq.vector, irq.source == IRQ_EXTERNAL);
 			}
 		}
 		// An interrupt stacked with SP off a multiple of four: its address error starts the moment
