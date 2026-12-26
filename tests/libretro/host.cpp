@@ -19,6 +19,7 @@
 #include "app/test_discs.h"
 #include "app/test_rom.h"
 
+#include <chrono>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
@@ -267,10 +268,12 @@ constexpr uint32_t BACKUP_AT = 0x00188001;   // a byte of the backup memory past
 // Both pads, a count of loops and BACKUP_AT's byte at the start, mixed into the back screen's color; `tvmd` is the
 // display's mode. SCSP slot 0 loops a square wave (ST-077-R2: KYONEX, KYONB and a normal loop in the slot's first
 // word, AR and RR 31, DISDL 7, MVOL 15). The header's "BTR" and mark at 800H make it a BIOS by checkBios.
-static std::vector<uint8_t> bootRom(uint16_t tvmd)
+// `area` is the mark at 809H: 'J', or 'U', which in a file named "(E)" is a European console's (bios_check.h).
+static std::vector<uint8_t> bootRom(uint16_t tvmd, char area = 'J')
 {
 	testrom::Program p;
-	std::memcpy(&p.rom[0x800], "BTR_1.000J", 10);
+	std::memcpy(&p.rom[0x800], "BTR_1.000", 9);
+	p.rom[0x809] = static_cast<uint8_t>(area);
 	p.load(1, 0x20100079);   // DDR1
 	p.load(2, 0x2010007D);   // IOSEL
 	p.load(3, 0x20100075);   // PDR1
@@ -400,6 +403,153 @@ static void refusals(Core& core, const Files& files)
 	core.retro_deinit();
 }
 
+// A frame run at `n`, its hash and its sound.
+struct Shot
+{
+	uint32_t hash;
+	std::vector<int16_t> sound;
+	bool operator==(const Shot& o) const { return hash == o.hash && sound == o.sound; }
+};
+
+static Shot shoot(Core& core, int n)
+{
+	front.audio.clear();
+	const uint32_t hash = core.run(n);
+	return { hash, front.audio };
+}
+
+static std::vector<uint8_t> save(Core& core)
+{
+	std::vector<uint8_t> state(core.retro_serialize_size());
+	if(state.empty() || !core.retro_serialize(state.data(), state.size())) state.clear();
+	return state;
+}
+
+static bool restore(Core& core, const std::vector<uint8_t>& state)
+{
+	return core.retro_unserialize(state.data(), state.size());
+}
+
+// A state saved at STATE_AT gives, loaded, the frames of the run that didn't stop, also after the content was
+// closed and loaded again; a run-ahead of one frame leaves the run's frames and state as they were and shows the
+// next frame while the input holds; bytes that are no state are refused and the run goes on.
+static void states(Core& core, const Files& files)
+{
+	constexpr int STATE_AT = 200, END = 320;
+	core.start();
+	if(!core.load(files.disc)) return;
+	std::vector<Shot> plain;
+	std::vector<uint8_t> at;
+	for(int n = 0; n < END; n++)
+	{
+		if(n == STATE_AT) at = save(core);
+		plain.push_back(shoot(core, n));
+	}
+	const std::vector<uint8_t> end = save(core);
+	const size_t size = core.retro_serialize_size();
+	expect(!at.empty() && !end.empty() && at.size() == size && end.size() == size, "a state of the declared size, the same at both");
+
+	const auto again = [&](const std::string& what)
+	{
+		expect(restore(core, at), what + ": the state loads");
+		bool same = true;
+		for(int n = STATE_AT; n < END; n++) same = shoot(core, n) == plain[n] && same;
+		expect(same, what + ": the frames and the sound of the run that didn't stop");
+		expect(save(core) == end, what + ": and its state");
+	};
+	again("in the same run");
+	core.retro_unload_game();
+	if(!core.load(files.disc)) return;
+	expect(core.retro_serialize_size() == size, "the same content declares the same size");
+	again("after the content is closed and loaded again");
+
+	// The control: the state run a frame further is told apart.
+	restore(core, at);
+	shoot(core, STATE_AT);
+	expect(save(core) != at, "control: a frame more is another state");
+
+	// Run-ahead of one frame, as a frontend does it: the real frame, the state kept, the next frame shown, back.
+	core.retro_unload_game();
+	if(!core.load(files.disc)) return;
+	bool real = true, ahead = true;
+	int compared = 0;
+	for(int n = 0; n < END; n++)
+	{
+		real = shoot(core, n) == plain[n] && real;
+		const std::vector<uint8_t> kept = save(core);
+		const Shot shown = shoot(core, n);   // the input of this frame, held into the next
+		bool holds = n + 1 < END;
+		for(unsigned port = 0; port < PORTS; port++)
+			for(unsigned id = 0; id <= RETRO_DEVICE_ID_JOYPAD_R3; id++) holds = holds && held(port, id, n) == held(port, id, n + 1);
+		if(holds) { ahead = shown.hash == plain[n + 1].hash && ahead; compared++; }
+		restore(core, kept);
+	}
+	// What run-ahead costs a frame besides the frames themselves: one save and one load.
+	const auto start = std::chrono::steady_clock::now();
+	const std::vector<uint8_t> timed = save(core);
+	const auto saved = std::chrono::steady_clock::now();
+	restore(core, timed);
+	const auto loaded = std::chrono::steady_clock::now();
+	std::cout << "state of " << timed.size() << " bytes: saved in " << std::chrono::duration<double, std::milli>(saved - start).count()
+		<< " ms, loaded in " << std::chrono::duration<double, std::milli>(loaded - saved).count() << " ms" << std::endl;
+	expect(real, "run-ahead: the run's frames and sound as without it");
+	expect(save(core) == end, "run-ahead: the run's state as without it");
+	expect(ahead && compared > END / 2, "run-ahead: the frame shown is the next one");
+
+	// Bytes that are no state of this core. Each is refused and leaves the run where it was.
+	const auto reject = [&](std::vector<uint8_t> bytes, const std::string& what)
+	{
+		expect(!core.retro_unserialize(bytes.data(), bytes.size()), what + " is refused");
+		expect(save(core) == end, what + ": the machine is as it was");
+	};
+	reject(std::vector<uint8_t>(at.begin(), at.begin() + 10), "a state cut inside its header");
+	reject(std::vector<uint8_t>(at.begin(), at.begin() + 5000), "a cut state");
+	std::vector<uint8_t> bad = at;
+	bad[0] ^= 0xFF;
+	reject(bad, "another magic");
+	bad = at;
+	std::memset(&bad[20], 0xFF, 4);    // the header's length
+	reject(bad, "a length past the end");
+	bad = at;
+	std::memset(&bad[24], 0, 4096);    // the machine's state's own header
+	reject(bad, "a state with its machine's header zeroed");
+	bad = at;
+	std::memset(&bad[12], 0x7F, 4);    // the disc in the drive
+	reject(bad, "a disc the content doesn't have");
+	std::vector<uint8_t> tiny(1000);
+	expect(!core.retro_serialize(tiny.data(), tiny.size()), "no state into too small a buffer");
+	core.retro_unload_game();
+	expect(core.retro_serialize_size() == 0 && !core.retro_unserialize(at.data(), at.size()), "no state with no content");
+	core.retro_deinit();
+}
+
+// At the largest picture (704 x 512: PAL, 256 lines in double density interlace, TVMD 80E3H, ST-058-R2) the state
+// still fits the size declared at load.
+static void largest(Core& core, const Files& files)
+{
+	const fs::path system = files.work / "system-large";
+	testdiscs::write(system / "large (E).bin", bootRom(0x80E3, 'U'));
+	const std::string before = front.system;
+	front.system = system.u8string();
+	core.start();
+	if(core.load(files.disc))
+	{
+		const size_t declared = core.retro_serialize_size();
+		core.runTo(0, 10);
+		std::vector<uint8_t> state(declared);
+		expect(core.retro_serialize(state.data(), state.size()), "the state of the largest picture fits");
+		uint32_t length = 0;
+		std::memcpy(&length, &state[20], sizeof length);   // the header's length of the machine's state
+		std::cout << "largest picture " << front.width << "x" << front.height << ": a state of " << length << " bytes, "
+			<< declared << " declared" << std::endl;
+		expect(core.retro_unserialize(state.data(), state.size()), "and loads");
+		core.retro_unload_game();
+	}
+	else expect(false, "the large ROM loads");
+	core.retro_deinit();
+	front.system = before;
+}
+
 // Every kind of disc file loads and runs the same frames, the program not reading the disc; an .m3u's discs are
 // changed through the disk control, a disc taken out and put in; a path with an accent loads.
 static void content(Core& core, const Files& files, const std::string& chd)
@@ -435,6 +585,12 @@ static void content(Core& core, const Files& files, const std::string& chd)
 	core.runTo(30, 60);
 	expect(disks.set_image_index(1) && disks.set_eject_state(false) && disks.get_image_index() == 1, "the second disc goes in");
 	core.runTo(60, 90);
+	const std::vector<uint8_t> withSecond = save(core);
+	const std::vector<uint32_t> after = core.runTo(90, 110);
+	expect(disks.set_eject_state(true) && disks.set_image_index(0) && disks.set_eject_state(false), "back to the first");
+	expect(restore(core, withSecond) && disks.get_image_index() == 1 && !disks.get_eject_state(),
+		"a state brings its disc back into the drive");
+	expect(core.runTo(90, 110) == after, "and its frames");
 	retro_game_info absent = {};
 	const std::string gone = (folder / "gone.iso").u8string();
 	absent.path = gone.c_str();
@@ -518,6 +674,8 @@ int main(int argc, char** argv)
 		refusals(core, files);
 		follows(core, files);
 		content(core, files, chd);
+		states(core, files);
+		largest(core, files);
 	}
 	core.close();
 	if(failures) return 1;

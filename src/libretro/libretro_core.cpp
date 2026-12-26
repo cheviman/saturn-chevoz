@@ -52,6 +52,27 @@ namespace
 	constexpr size_t PATH_MAX_BYTES = 4096;
 	constexpr unsigned MESSAGE_FRAMES = 600;   // ten seconds on an NTSC field rate
 	constexpr unsigned PORTS = 2;
+	// The state the frontend keeps: this header, the machine's state (machine::saveState) and zeros to the declared size.
+	struct StateHeader
+	{
+		char magic[4];
+		uint32_t version;
+		uint32_t disc;        // the disk control's index
+		uint32_t inDrive;     // the disc the machine's reader holds, an index of the content's discs
+		uint32_t ejected;
+		uint32_t length;      // of the machine's state
+	};
+	constexpr char STATE_MAGIC[4] = { 'C', 'H', 'L', 'R' };
+	constexpr uint32_t STATE_HEADER_VERSION = 1;
+	// The size is declared once a content is loaded and may not grow, while the machine's state grows with the picture:
+	// every buffer Vdp2::serialize and Vdp1::serialize size by the frame's dots, at the VDP2's largest, in bytes a dot:
+	// fb, _alpha, priorities, shadowOk, _offsetTop, fbBeforeOffset, _images, _lncOfPixel, _gradDots, _gradOn,
+	// spriteShown, _fb32 and the VDP1's output.
+	constexpr size_t STATE_BYTES_A_DOT = 4 + 1 + 1 + 1 + 3 * sizeof(int16_t) + 4 + VDP2_COMPOSE_DEPTH * 8 + 3 + 3 + 1 + 1
+		+ sizeof(uint32_t) + 4;
+	// And what else grows while a game runs: the per-line latches of up to 512 lines, the sprite window's mask (a byte
+	// a dot, 704 x 512), the sound CPU from SNDON on and the chips' queues.
+	constexpr size_t STATE_SLACK = 2 * 1024 * 1024;
 
 	// The RetroPad's button for each bit of the two bytes the SATURN pad sends (ST-169-R1 table 3.10), from bit 7
 	// down: Right Left Down Up Start A C B, then R X Y Z L. The window's default map (#88): South A, East B, right
@@ -80,6 +101,7 @@ namespace
 		unsigned disc = 0;                 // the one the frontend chose; discs.size() is none
 		std::string inDrive;               // the file machine::reader was read from
 		bool ejected = false;
+		size_t stateBytes = 0;             // what retro_serialize_size declared
 		std::string biosName;
 		std::vector<uint8_t> bios;
 		std::string region = "bios";
@@ -190,6 +212,82 @@ namespace
 		return discs;
 	}
 
+	uint32_t discIndex(const std::string& path)
+	{
+		const auto at = std::find(content.discs.begin(), content.discs.end(), path);
+		return static_cast<uint32_t>(at - content.discs.begin());
+	}
+
+	size_t declaredStateBytes()
+	{
+		const size_t most = static_cast<size_t>(VDP2_MAX_WIDTH) * VDP2_MAX_HEIGHT;
+		const size_t now = std::min(most, static_cast<size_t>(vdp2->width) * vdp2->height);
+		return sizeof(StateHeader) + saveState().size() + (most - now) * STATE_BYTES_A_DOT + STATE_SLACK;
+	}
+
+	bool serialize(uint8_t* data, size_t size)
+	{
+		const std::vector<uint8_t> state = saveState();
+		if(size < sizeof(StateHeader) || state.size() > size - sizeof(StateHeader))
+		{
+			say(RETRO_LOG_ERROR, "the state needs %zu bytes, the frontend gives %zu", state.size() + sizeof(StateHeader), size);
+			return false;
+		}
+		StateHeader header = {};
+		std::memcpy(header.magic, STATE_MAGIC, sizeof header.magic);
+		header.version = STATE_HEADER_VERSION;
+		header.disc = content.disc;
+		header.inDrive = discIndex(content.inDrive);
+		header.ejected = content.ejected;
+		header.length = static_cast<uint32_t>(state.size());
+		std::memcpy(data, &header, sizeof header);
+		std::memcpy(data + sizeof header, state.data(), state.size());
+		std::memset(data + sizeof header + state.size(), 0, size - sizeof header - state.size());
+		return true;
+	}
+
+	// The bytes are anybody's: the header is checked here, the machine's state by machine::loadState, which throws
+	// with the machine as it was; the drive goes back to what it held.
+	bool unserialize(const uint8_t* data, size_t size)
+	{
+		StateHeader header;
+		if(size < sizeof header) return false;
+		std::memcpy(&header, data, sizeof header);
+		if(std::memcmp(header.magic, STATE_MAGIC, sizeof header.magic) || header.version != STATE_HEADER_VERSION
+			|| header.length > size - sizeof header || header.disc > content.discs.size() || header.ejected > 1
+			|| header.inDrive >= content.discs.size())
+		{
+			show(RETRO_LOG_ERROR, "This is not a state of this core's version and content");
+			return false;
+		}
+		const std::vector<uint8_t> state(data + sizeof header, data + sizeof header + header.length);
+		CdReader* const wired = bus.cdReader;
+		const std::string& path = content.discs[header.inDrive];
+		std::unique_ptr<CdReader> other;
+		try
+		{
+			// Another disc of the list: read, and the reader swapped, since the state names its disc by it.
+			if(path != content.inDrive)
+			{
+				other = readDisc(hostPath(path));
+				reader.swap(other);
+			}
+			bus.wireDrive(header.ejected ? nullptr : reader.get(), nullptr);
+			loadState(state);
+		}
+		catch(const std::exception& e)
+		{
+			if(other) reader.swap(other);
+			bus.wireDrive(wired, nullptr);
+			show(RETRO_LOG_ERROR, std::string("The state can't be loaded: ") + e.what());
+			return false;
+		}
+		content.inDrive = path;
+		content.disc = header.disc;
+		content.ejected = header.ejected != 0;
+		return true;
+	}
+
 	// The disc `path` into the drive of the powered machine. Throws DiscError, and the drive keeps what it had.
 	void putInDrive(const std::string& path)
 	{
@@ -281,6 +379,7 @@ namespace
 		powerOn(std::move(disc));
 		content.discs = discs;
 		content.inDrive = discs[0];
+		content.stateBytes = declaredStateBytes();
 		say(RETRO_LOG_INFO, "BIOS %s (%s)", bios.file.c_str(), bios.check.name.c_str());
 		const std::string notice = app::regionNotice(info ? info->title : std::string(), areas,
 			app::consoleArea(content.region, bios.check.area), content.region == "bios");
@@ -525,9 +624,26 @@ RETRO_API void retro_run(void)
 	}
 }
 
-RETRO_API size_t retro_serialize_size(void) { return 0; }
-RETRO_API bool retro_serialize(void*, size_t) { return false; }
-RETRO_API bool retro_unserialize(const void*, size_t) { return false; }
+RETRO_API size_t retro_serialize_size(void) { return content.loaded ? content.stateBytes : 0; }
+
+RETRO_API bool retro_serialize(void* data, size_t size)
+{
+	if(!content.loaded || !data) return false;
+	try { return serialize(static_cast<uint8_t*>(data), size); }
+	catch(const std::exception& e) { say(RETRO_LOG_ERROR, "save state: %s", e.what()); return false; }
+}
+
+RETRO_API bool retro_unserialize(const void* data, size_t size)
+{
+	if(!content.loaded || !data) return false;
+	try
+	{
+		if(!unserialize(static_cast<const uint8_t*>(data), size)) return false;
+		content.failed = false;
+		return true;
+	}
+	catch(const std::exception& e) { say(RETRO_LOG_ERROR, "load state: %s", e.what()); return false; }
+}
 
 RETRO_API void retro_cheat_reset(void) {}
 RETRO_API void retro_cheat_set(unsigned, bool, const char*) {}
