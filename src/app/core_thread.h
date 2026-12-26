@@ -13,13 +13,18 @@
 
 #include "debug/sci_log.h"
 #include "debug/video.h"
+#include "headless/audio_out.h"
 #include "headless/replay.h"
 
 #include <SDL3/SDL.h>
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
+#include <deque>
 #include <functional>
+#include <future>
+#include <memory>
 #include <cstdint>
 #include <mutex>
 #include <string>
@@ -28,6 +33,7 @@
 
 namespace saturn
 {
+namespace debug { class Session; }
 class Vdp2;
 
 namespace app
@@ -210,8 +216,41 @@ namespace app
 		// What the files said when the disc was mounted, for the menu ("loaded", "new", or why not).
 		std::string backupStatus() const;
 
+		// The debugging core on this machine (#92, piece 2; debug::Session, hosted). The machine stays this thread's:
+		// a panel or the MCP hands it a closure, which runs on the core's thread between two frames, or while a stop
+		// holds one, with the frame in hand composed. The future gives what the closure threw. Calling attaches the
+		// debugger; it goes with detachDebugger or the run. With none attached the frames run as without it.
+		std::future<void> call(std::function<void(debug::Session&)> ask);
+		void detachDebugger();
+		// A breakpoint, watchpoint or step holds the machine inside a frame.
+		bool heldInFrame() const { return held.load(); }
+
 	private:
+		struct Debugger;    // the Session and its host (core_thread.cpp)
 		void run();
+		void serveDebugger();
+		void endDebugger();
+		// A frame's two halves: its input before it, and after it the sound, the composition, the files and the rate.
+		// False ends the run, failureText saying why.
+		bool frameBefore();
+		bool frameAfter();
+		bool finishFrame();     // the composing thread's frame in hand
+		std::unique_ptr<Debugger> debugger;     // the core thread's
+		std::vector<uint8_t> biosImage;
+		std::deque<std::pair<std::function<void(debug::Session&)>, std::promise<void>>> asks;    // guarded by lock
+		std::atomic<bool> askPending{false}, detachPending{false}, held{false};
+		bool frameFailed = false;
+		// The frame loop's, from one frame to the next.
+		struct Loop
+		{
+			std::vector<float> interleaved;
+			Frame made;
+			std::chrono::steady_clock::time_point rateStart;
+			int64_t rateFrames = 0;
+			int lowQueued = -1;      // the second's lowest queue, in bytes, -1 before a frame's sound
+			bool soundPut = false;
+		} loop;
+		AudioFrame sound;
 		void serveStateRequest(const Frame& shown);
 		void serveVideoRequest();
 		// The switches' layers on the VDP2 as it stands (a SYSRES builds another); true when that changed them.

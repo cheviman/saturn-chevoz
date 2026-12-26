@@ -17,6 +17,7 @@
 #include "app/core_thread.h"
 #include "app/log_file.h"
 #include "app/state_slots.h"
+#include "debug/debugger.h"
 #include "machine/machine.h"
 #include "test_discs.h"
 
@@ -279,6 +280,71 @@ int main(int argc, char** argv)
 		const std::string want = "sci master f=" + std::to_string(saved + 2) + ": hi|";
 		expect(sci == want, "the master's line, from its source (" + sci + " wanted " + want + ")");
 		expect(errors == "chevoz: a test's error|", "std::cerr's line is an error of the emulator's (" + errors + ")");
+	}
+
+	// The debugging core on the window's machine (#92, piece 2): a panel's or the MCP's closures on the core thread,
+	// debug::Session's breakpoints, steps and runs through the window's own frames. The boot ROM loops at CODE_AT.
+	{
+		constexpr int K = 4;
+		const auto ask = [&](const std::function<void(saturn::debug::Session&)>& what) -> std::string
+		{
+			try { core.call(what).get(); }
+			catch(const std::exception& e) { return e.what(); }
+			return "";
+		};
+		const auto stateNow = [&](const std::string& path) -> std::vector<uint8_t>
+		{
+			core.saveState(path, 2);
+			std::vector<uint8_t> state;
+			std::string readError;
+			if(!(waitFor([&] { return core.takeStateResult(ok, message); }) && ok) || !readStateSlotState(path, state, readError)) return {};
+			return state;
+		};
+		const auto load = [&]
+		{
+			core.loadState(slot);
+			return waitFor([&] { return core.takeStateResult(ok, message); }) && ok;
+		};
+		// The control: K frames from the slot with no debugger.
+		expect(load(), "the state is loaded: " + message);
+		const int64_t from = core.frameCount();
+		for(int i = 0; i < K; i++)
+		{
+			const int64_t before = core.frameCount();
+			core.stepFrame();
+			expect(waitFor([&core, before] { return core.frameCount() == before + 1; }), "a frame runs");
+		}
+		const std::vector<uint8_t> plain = stateNow((folder / "plain2.state").string());
+
+		expect(load(), "the state is loaded again: " + message);
+		int point = 0;
+		std::string said = ask([&](saturn::debug::Session& s) { point = s.addBreakpoint(saturn::debug::Processor::Master, CODE_AT); });
+		expect(said.empty() && point > 0, "a breakpoint is set on the window's machine: " + said);
+		core.setPaused(false);
+		expect(waitFor([&core] { return core.heldInFrame(); }) && core.paused() && core.frameCount() == from,
+			"running, it stops at the breakpoint inside the next frame, the window paused");
+		uint32_t pc = 0;
+		bool held = false;
+		said = ask([&](saturn::debug::Session& s) { pc = saturn::debug::readRegisters(saturn::debug::Cpu::Master).pc; held = s.inFrame() && s.paused(); });
+		expect(said.empty() && pc == CODE_AT && held, "the registers are read where it stopped (pc " + std::to_string(pc) + ") " + said);
+		core.saveState((folder / "held.state").string(), 2);
+		expect(waitFor([&] { return core.takeStateResult(ok, message); }) && !ok && message.find("inside a frame") != std::string::npos,
+			"a state isn't saved inside a frame: " + message);
+		said = ask([&](saturn::debug::Session& s) { s.removeBreakpoint(point); s.step(saturn::debug::Processor::Master); });
+		expect(said.empty() && core.heldInFrame(), "one instruction is stepped: " + said);
+		said = ask([&](saturn::debug::Session& s) { s.stepLine(); });
+		expect(said.empty() && core.heldInFrame() && core.frameCount() == from, "one line is stepped: " + said);
+		said = ask([&](saturn::debug::Session& s) { s.run(K); });
+		expect(said.empty() && !core.heldInFrame() && core.paused() && waitFor([&] { return core.frameCount() == from + K; }),
+			"run " + std::to_string(K) + " ends the held frame and the rest, the window's own count: " + std::to_string(core.frameCount() - from) + " " + said);
+		const std::vector<uint8_t> debugged = stateNow((folder / "debugged.state").string());
+		expect(!plain.empty() && plain == debugged, "and the machine is the one of the run no debugger touched");
+		said = ask([](saturn::debug::Session& s) { saturn::debug::LoadOptions o; s.load(o); });
+		expect(said.find("window's machine") != std::string::npos, "control: the Session doesn't build the window's machine anew: " + said);
+		// Held at a breakpoint as the game closes: the frame runs to its end and the next game starts.
+		ask([&](saturn::debug::Session& s) { s.addBreakpoint(saturn::debug::Processor::Master, CODE_AT); });
+		core.setPaused(false);
+		expect(waitFor([&core] { return core.heldInFrame(); }), "held again");
 	}
 
 	// A save asked for as the game closes: the thread has ended, so nobody makes it; the next game must not either.
