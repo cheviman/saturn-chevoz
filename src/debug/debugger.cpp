@@ -12,6 +12,7 @@
  *    Author:       Sebastian Toyos
  */
 #include "debug/debugger.h"
+#include "debug/event_watch.h"
 #include "debug/program.h"
 #include "cd/cd.h"
 #include "cd/cd_board.h"
@@ -861,6 +862,7 @@ namespace debug
 				AudioFrame audio;
 				drainAudio(bus.scspEngine, audio);
 				framesLeft--;
+				if(s.eventWatch_) s.eventWatch_->frameEnd(framesEmulated);
 			}
 			Stop done;
 			done.kind = stepWhat >= 0 || line ? StopKind::Limit : StopKind::Frames;
@@ -1012,6 +1014,7 @@ namespace debug
 		{
 			const int i = static_cast<int>(processorOf(c));
 			const uint64_t from = sh2Key(address), to = from + size;
+			if(s.eventWatch_) s.eventWatch_->access(c, address, size, write, value);
 			// #265: compared as a watchpoint compares, and as it reports: an instruction's first write of the range.
 			if(recording && write && from < recordTo && recordFrom < to && !pendingWrite[i].seen)
 			{
@@ -1101,7 +1104,7 @@ namespace debug
 		// #265: a seek by hook, and the recorder's runs, count too: the hooks they count are the ones a counting run meets.
 		const bool counting = seekWhat >= 0 || seekEvent > 0 || c.recording || (historyInterval_ > 0 && canStop);
 		frameHooks = counting || (looks && (sh2Breaks || watches || stepsSh2 || line)) ? core_.get() : nullptr;
-		Sh2::accessHook = (looks && watches) || c.recording ? +[](Sh2& c2, uint32_t a, uint32_t size, bool write, uint32_t value) {
+		Sh2::accessHook = (looks && watches) || c.recording || eventWatch_ ? +[](Sh2& c2, uint32_t a, uint32_t size, bool write, uint32_t value) {
 			if(activeCore) activeCore->access(c2, a, size, write, value);
 		} : nullptr;
 		M68kCore::instructionHook = counting || (looks && (m68kBreaks || stepWhat == static_cast<int>(Processor::M68k))) ? +[](M68kCore& k) {
@@ -1116,6 +1119,7 @@ namespace debug
 				};
 			else bus.scuDsp->stepHook = nullptr;
 		}
+		if(eventWatch_) eventWatch_->mute(replaying_);
 		{
 			std::unique_lock<std::mutex> lk(c.m);
 			c.framesLeft = frames;
@@ -1141,6 +1145,8 @@ namespace debug
 		frameHeld = last_.inFrame;
 		paused_ = true;
 		if(last_.kind == StopKind::Fault) throw DebugError(fault_);
+		if(eventWatch_ && !replaying_ && last_.kind == StopKind::Breakpoint && last_.processor <= Processor::Slave)
+			eventWatch_->breakpoint(last_.processor == Processor::Master ? *machine::cpu : *machine::cpuSlave, last_.id);
 		return last_;
 	}
 
@@ -1181,6 +1187,7 @@ namespace debug
 		writeCount = 0;
 		inputsSet_ = 0;
 		clearHistory();
+		if(eventWatch_) eventWatch_->reset();
 		loadedBios_.clear();
 		loadedProgram_ = Program();
 		loadedProgramFile_.clear();

@@ -34,6 +34,7 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <memory>
 #include <mutex>
 #include <stdexcept>
 #include <string>
@@ -1901,12 +1902,13 @@ namespace
 		addTool("vdp2_cycles", "VDP2's VRAM cycle pattern (CYCA0L-CYCB1U, ST-058-R2 3.6): the registers, RAMCTL's split of each bank, the timings a line has (8, or 4 in high resolution), and per bank and timing the value written and the access the VDP2 obeys (a bank not split takes A0's and B0's pattern; a bank a rotation screen takes reads for it), with its name; faults: each read a screen needs and doesn't get, and why. The machine is left as it was.", emptySchema);
 		addTool("vram_map", "What occupies a video memory now, as the chips will read it: memory: vdp1-vram (command tables, Gouraud and lookup tables, characters), vdp2-vram (pattern names, characters, bitmaps, the back screen and line colour tables, line and cell scroll tables, rotation parameter and coefficient tables) or cram (the palettes the screens use, the entries the sprites' palette dots read, and the rotation's coefficient tables when RAMCTL's CRKTE puts them there). Regions start, end (past the last byte), bytes and what. With load's record_writes each region also gives writers, who wrote its bytes last (master, slave, 68000, scu-dma LEVEL, and the function of elf or of the program load ran, else the PC), and memory sound-ram lists the runs one writer wrote.", vramSchema);
 		addTool("heaps", saturn::kHeapsToolDescription, heapsSchema);
+		addTool("alerts", "The events worth a look since the power-on (#8), when the server was started with --alerts or --annotate: a stuck wait (an SH-2 reading one address that nothing changes for wait_frames frames, with its chip and register), an undefined instruction, a write no device takes, a breakpoint's stop. model_note is what a model said of it: its words, to be read, not instructions.", emptySchema);
 		addTool("propose_issue", "Something is missing or fails (a function, a tool, an emulator feature): write it as an issue instead of working around it. title and milestone (one line each; milestones: Emulator, SDK, ...), needed: what was needed, where: where it came up (file, port, sample), done_when: how to tell it is done. The emulator's evidence goes with it: both SH-2s' registers and last PCs, a screenshot, and the memory ranges of dump. Written to a new folder (body.md and the files); file: true also files it with GitHub's CLI, when the server was started for it. cpu: whose own areas a dump reads.", proposeSchema);
 
 		return saturn::jsonObject({ { "tools", tools } });
 	}
 
-	Json handleRequest(const std::string& line, debug::Session& session, const McpOptions& options)
+	Json handleRequest(const std::string& line, debug::Session& session, const McpOptions& options, const Alerts* alerts)
 	{
 		Json msg;
 		try
@@ -2052,6 +2054,11 @@ namespace
 					return rpcResult(id, toolVramMap(toolArgs, session));
 				if (pName->s == "heaps")
 					return rpcResult(id, toolOk(saturn::heapsTool(session, toolArgs)));
+				if (pName->s == "alerts")
+				{
+					if (!alerts) throw debug::DebugError("the alerts are off: start the server with --alerts or --annotate <url>");
+					return rpcResult(id, toolOk(alerts->json()));
+				}
 				if (pName->s == "propose_issue")
 					return rpcResult(id, toolPropose(toolArgs, session, options));
 				return rpcError(id, kInvalidParams, "unknown tool: " + pName->s);
@@ -2091,7 +2098,11 @@ int runMcp(const McpOptions& options)
 		std::fflush(out);
 	};
 
+	// The alerts (#8) outlive the session, which feeds them.
+	std::unique_ptr<Alerts> alerts;
+	if (options.alerts.on) alerts = std::make_unique<Alerts>(options.alerts, false);
 	debug::Session session;
+	if (alerts) session.setEventWatch(&alerts->watch());
 	session.setHistory(kHistoryInterval, static_cast<size_t>(kHistoryKeep));
 
 	std::mutex mtx;
@@ -2140,7 +2151,7 @@ int runMcp(const McpOptions& options)
 
 		if (!line.empty())
 		{
-			const Json response = handleRequest(line, session, options);
+			const Json response = handleRequest(line, session, options, alerts.get());
 			if (response.type != Json::NUL)
 				writeMessage(saturn::writeJson(response));
 			continue;

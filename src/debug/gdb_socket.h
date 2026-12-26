@@ -33,6 +33,9 @@ namespace debug
 		uint16_t port() const { return port_; }
 		// Blocks until a client connects, then stops listening: the stub serves one client.
 		bool accept();
+		// Connects to host:port (host a numeric IPv4 address) instead of listening, within `timeoutMs`; send() and
+		// receive() then speak to that server, and a send it doesn't take in that time fails. debug/annotator.h's.
+		bool connect(const std::string& host, uint16_t port, int timeoutMs);
 		// Sends every byte. False when the client is gone.
 		bool send(const std::string& bytes);
 		// Waits up to `timeoutMs` (0: doesn't wait, -1: forever) for bytes from the client and appends what came to

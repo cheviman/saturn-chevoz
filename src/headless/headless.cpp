@@ -24,6 +24,7 @@
 #include "scsp/scsp.h"
 #include "machine/machine.h"
 #include "machine/png.h"
+#include "headless/alerts_run.h"
 #include "headless/comms_link.h"
 #include "headless/frame_io.h"
 #include "headless/replay.h"
@@ -123,6 +124,7 @@ int main(int argc, char** argv)
 		if(argc >= 2 && std::string(argv[1]) == "--mcp")
 		{
 			McpOptions mcp;
+			std::string alertError;
 			for(int i = 2; i < argc; i += 2)
 			{
 				const std::string option = argv[i];
@@ -131,7 +133,12 @@ int main(int argc, char** argv)
 				else if(i + 1 < argc && option == "--proposals") mcp.proposals = argv[i + 1];
 				else if(i + 1 < argc && option == "--gh") mcp.gh = argv[i + 1];
 				else if(i + 1 < argc && option == "--gh-repo") mcp.ghRepo = argv[i + 1];
-				else { std::cerr << "HEADLESS: --mcp takes --bios <file>, --cart <name>, --proposals <dir>, --gh <program> and --gh-repo <owner/name>, not " << option << std::endl; return 2; }
+				else if(int at = i; takeAlertOption(argc, argv, at, mcp.alerts, alertError))
+				{
+					if(!alertError.empty()) { std::cerr << "HEADLESS: " << alertError << std::endl; return 2; }
+					if(at == i) i--;    // a flag with no value: the next option is one on, not two
+				}
+				else { std::cerr << "HEADLESS: --mcp takes --bios <file>, --cart <name>, --proposals <dir>, --gh <program>, --gh-repo <owner/name> and the alerts' options (--alerts, --annotate), not " << option << std::endl; return 2; }
 			}
 			return runMcp(mcp);
 		}
@@ -208,8 +215,8 @@ int main(int argc, char** argv)
 		}
 		if(argc < 4)
 		{
-			std::cerr << "Usage: " << argv[0] << " <game folder, .cue or .chd> <frames> <bios file> [--trace [dumpFrame]] [--events=F0-F1] [--png <file>] [--input <file.json>] [--dump <dir>] [--audio <file.wav>] [--smem <8 hex digits>] [--smem-file <file>] [--cart none|backup-4m|backup-8m|backup-16m|backup-32m|ram-1m|ram-4m|ar] [--backup <file>] [--cart-backup <file>] [--cart-flash <file>] [--comms-link <port>] [--unformatted] [--full-names] [--sci-out <file> [--sci-until <line> | --sci-until-prefix <start> [--sci-until-then <line>]...]...] [--mednafen-debug <file>] [--zones <file>] [--heaps <file> --heaps-elf <elf> [--heaps-video on]] [--counts <file>] [--profile <frame>:<file>] [--vdp2-reads <file>] [--scsp-keys <file>] [--dsp-ring-notices] [--frame-hashes <file> [--compose-inline]] [--scu-dsp-trace <file>] [--scu-dsp-trace-max <lines>] [--scu-dsp-break <pc, hex>[:<word, hex>]] [--scu-dsp-from <frame>] [--save-state <frame>:<file>] [--load-state <file>] [--power-on-first <disc>:<frames>] [--cdblock-firmware <file>] [--drive console|ode|saroo] [--drive-disc <disc>] [--record <file>] [--replay <file>]" << std::endl;
-			std::cerr << "       " << argv[0] << " --mcp [--bios <file>] [--cart <name>] [--proposals <dir>] [--gh <full path of gh> --gh-repo <owner/name>]: speak the Model Context Protocol over stdio, the debugging contract's calls as its tools; propose_issue writes into --proposals and files with --gh only when both are given (#7)" << std::endl;
+			std::cerr << "Usage: " << argv[0] << " <game folder, .cue or .chd> <frames> <bios file> [--trace [dumpFrame]] [--events=F0-F1] [--png <file>] [--input <file.json>] [--dump <dir>] [--audio <file.wav>] [--smem <8 hex digits>] [--smem-file <file>] [--cart none|backup-4m|backup-8m|backup-16m|backup-32m|ram-1m|ram-4m|ar] [--backup <file>] [--cart-backup <file>] [--cart-flash <file>] [--comms-link <port>] [--unformatted] [--full-names] [--sci-out <file> [--sci-until <line> | --sci-until-prefix <start> [--sci-until-then <line>]...]...] [--mednafen-debug <file>] [--zones <file>] [--heaps <file> --heaps-elf <elf> [--heaps-video on]] [--counts <file>] [--profile <frame>:<file>] [--vdp2-reads <file>] [--scsp-keys <file>] [--dsp-ring-notices] [--alerts] [--alert-wait-frames <n>] [--annotate <url> [--annotate-code] [--annotate-no-image] [--annotate-model <name>] [--annotate-timeout <s>]] [--frame-hashes <file> [--compose-inline]] [--scu-dsp-trace <file>] [--scu-dsp-trace-max <lines>] [--scu-dsp-break <pc, hex>[:<word, hex>]] [--scu-dsp-from <frame>] [--save-state <frame>:<file>] [--load-state <file>] [--power-on-first <disc>:<frames>] [--cdblock-firmware <file>] [--drive console|ode|saroo] [--drive-disc <disc>] [--record <file>] [--replay <file>]" << std::endl;
+			std::cerr << "       " << argv[0] << " --mcp [--bios <file>] [--cart <name>] [--proposals <dir>] [--gh <full path of gh> --gh-repo <owner/name>] [--alerts] [--annotate <url> ...]: speak the Model Context Protocol over stdio, the debugging contract's calls as its tools; propose_issue writes into --proposals and files with --gh only when both are given (#7)" << std::endl;
 			std::cerr << "       " << argv[0] << " --gdb <port> --bios <file> [--disc <disc, folder or ELF>] [--ip <IP.BIN>] [--address <hex>] [--cart <name>] [--host <IPv4>]: serve gdb's remote protocol on that TCP port (0: the system picks one, said on stderr), on 127.0.0.1 unless --host says otherwise; the SH-2s are threads 1 (master) and 2 (slave); monitor frame, run-to <frame> and hash (cheviman/saturn-fullset#688)" << std::endl;
 			std::cerr << "       " << argv[0] << " --se-live [<pipe name or socket path> | default] --bios <file> [--disc <disc, folder or ELF>] [--ip <IP.BIN>] [--address <hex>] [--cart <name>] [--frames <n>] [--frame-hashes <file>] [--paused] [--max-speed]: serve Saturn Explorer's live protocol (v25, its release v1.4) for its client to attach to, on \\\\.\\pipe\\SaturnExplorer (Windows) or /tmp/saturn_explorer.sock by default; frames at the machine's rate unless --max-speed; --frames ends after that many and says the hashes; --frame-hashes writes --frame-hashes' line with the state's hash after it (#34)" << std::endl;
 			std::cerr << "  --audio: the SCSP's output as a 32-bit float stereo WAV at 44,100 Hz, float so the samples keep the engine's bits (diag/audio-hash.mjs's hash, #21)" << std::endl;
@@ -239,6 +246,8 @@ int main(int argc, char** argv)
 			std::cerr << "  --drive-disc <disc>: a second disc (a folder, .cue, .chd, .iso, .bin or .img) the console's own drive holds from the program's first CDOFF on, as an audio CD in the drive of a console whose program booted from a SAROO: the CD block CDON releases finds it as it finds the disc at power on; once, a later CDOFF keeps it; a state saved with it loads only with the same second disc (#299, #312)" << std::endl;
 			std::cerr << "  --record <file>: the run's input written as it goes, one JSON line per frame whose input changed: the fields --input set and what the SMPC hands the program for each port, its peripheral IDs and data (ST-169-R1 figure 3.10), after a header with the disc, the BIOS, the emulator and the state the run started from (headless/replay.h has the format) (#261)" << std::endl;
 			std::cerr << "  --replay <file>: the input of a --record file fed back in its frames, through --input's fields, instead of --input's; every frame, the bytes the SMPC hands are checked against the recording's, and a difference is a FAIL; a recording made from a state needs the same --load-state (#261)" << std::endl;
+			std::cerr << "  --alerts: a line on stderr for each SH-2 that waits on an address nothing changes for --alert-wait-frames frames (300 by default), with its chip and register, for each undefined instruction and for each write no device takes, one for each PC and address, 32 at most; the program sees the same machine with or without it (#8)" << std::endl;
+			std::cerr << "  --annotate <url>: with --alerts, each event's context sent to an OpenAI-style server on this machine (http://127.0.0.1:<port>[/v1/chat/completions]; no other host is taken) and its answer printed, never run; --annotate-timeout seconds for each (120), --annotate-model its \"model\", --annotate-no-image without the screenshot. --annotate-code adds the instructions around the PC: with a commercial game loaded that is the game's own code (#8)" << std::endl;
 			std::cerr << "  --scsp-keys: every key on and off a slot takes, and every write of a sounding slot's pitch, level or place (cheviman/saturn-fullset#203), keyed on or in its release, and every release's end (cheviman/saturn-fullset#208), one text line \"<frame> <sample> <on|off|set|end> <slot> <the slot's 16 register words>\", sample being the index in --audio's WAV of the first sample after it (scsp_keys.h has the format) (#61)" << std::endl;
 			std::cerr << "  --dsp-ring-notices: a line on stderr when the SCSP's DSP writes its ring buffer over sound RAM that a CPU or the SCU's DMA wrote since the DSP's program (MPRO) or its RBP and RBL were set, once for each program and ring: the frame, the byte, who had written it and the ring; the run's end says how many there were (#328)" << std::endl;
 			return 2;
@@ -438,12 +447,17 @@ int main(int argc, char** argv)
 		}
 		// --dsp-ring-notices (#328): the DSP's ring written over what the program put in sound RAM (scsp/ring_watch.h).
 		bool dspRingNotices = false;
+		AlertsOptions alertsOptions;    // --alerts, --annotate (#8)
 		bool composeInline = false;
 		for(int i = 4; i < argc; i++)
 			if(std::string(argv[i]) == "--unformatted") unformattedBackup = true;
 			else if(std::string(argv[i]) == "--compose-inline") composeInline = true;
 			else if(std::string(argv[i]) == "--full-names") fullNamesDisc = true;
 			else if(std::string(argv[i]) == "--dsp-ring-notices") dspRingNotices = true;
+			else if(std::string error; takeAlertOption(argc, argv, i, alertsOptions, error))
+			{
+				if(!error.empty()) { std::cerr << "HEADLESS: " << error << std::endl; return 2; }
+			}
 		if(!cartName.empty())
 		{
 			for(const CartOption& c : CART_OPTIONS)
@@ -881,6 +895,10 @@ int main(int argc, char** argv)
 		}
 		if(cpuCounts.counting()) cpuCounts.attach();
 
+		// The events worth a look (#8), and a model's notes on them when --annotate names one: they observe.
+		std::unique_ptr<Alerts> alerts;
+		if(alertsOptions.on) alerts = std::make_unique<Alerts>(alertsOptions, true);
+
 		// --- Run frames, instrumenting the boot and detecting the hang ---
 		bool tvmdSawDisp = false;
 		int64_t cyclesPeak = 0;
@@ -929,6 +947,7 @@ int main(int argc, char** argv)
 			catch(const M68kCore::Exception23& e) { std::cerr << "DIAG frame " << f << ": Exception23 " << e.num << std::endl; throw; }
 			catch(const std::exception& e) { std::cerr << "DIAG frame " << f << ": " << e.what() << std::endl; throw; }
 			catch(...) { std::cerr << "DIAG frame " << f << ": unknown exception" << std::endl; throw; }
+			if(alerts) alerts->watch().frameEnd(framesEmulated);
 			if(!sciOutPath.empty()) sciOut.endFrame(*cpu, *cpuSlave);
 			if(cpuCounts.counting()) cpuCounts.endFrame(framesEmulated);
 			if(!zonesPath.empty()) zones.endFrame(f, plan.frameStart, *vdp1);
