@@ -208,16 +208,11 @@ void cdfw_step(void)
 	{
 		uint16_t cr[4];
 		hal_command_take(cr);
-		cdfw_link_poll();
 		command(cr);
-		cdfw_link_poll();
 		return;
 	}
 	cdfw_play_step();
-	cdfw_link_poll();
 	cdfw_run_pending();
-	cdfw_link_poll();
-	cdfw_xfer_step();
 	cdfw_job_step();
 }
 
@@ -255,6 +250,7 @@ void cdfw_boot(void)
 	cdfw_play_reset();
 	cdfw_fs_forget();
 	cdfw_drive_init();
+	hal_irq_start();
 	/* A command written before this is lost (board.md section 8). */
 	if (hal_command_pending())
 		hal_command_take(cr);

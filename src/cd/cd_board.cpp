@@ -27,6 +27,12 @@ namespace
 
 	// system_bus.cpp, _cdRegister: A5-A2 pick one of sixteen 16-bit registers, so the register number is reg >> 2.
 	static constexpr uint32_t REG_DATA = 0x00;
+	// Transfer control (board.md 4.4).
+	static constexpr uint16_t CONTROL_FROM_HOST = 0x0001;
+	static constexpr uint16_t CONTROL_ENABLE = 0x0004;
+	// awaitFifo's step and bound in SH-1 cycles: 1 us and 100 us.
+	static constexpr uint64_t AWAIT_STEP = 20;
+	static constexpr uint64_t AWAIT_LIMIT = 2000;
 	static constexpr uint32_t REG_HIRQ = 0x08;
 	static constexpr uint32_t REG_HIRQ_MASK = 0x0C;
 	static constexpr uint32_t REG_CR1 = 0x18;
@@ -234,8 +240,13 @@ bool CdBoard::runTo(uint64_t cycle)
 }
 
 // The board runs, its SH-1 with it, to each change of the FIFO DREQ1's units make (cdblock_host_fifo_due) until the
-// access can be served or nothing more is on its way. The cycles run past `due` are the board's ahead of the next
+// access can be served or nothing more is on its way. While the transfer is open (transfer control bit 2, the
+// firmware's enable) something is: between two sectors channel 1 is stopped until its end interrupt has armed it for
+// the next, and the chip holds AWAIT longer while it has no word to give (spec/cdblock/board.md 4.6), so the board
+// runs on until the firmware brings the next word. The cycles run past `due` are the board's ahead of the next
 // segment, which runs that much less.
+//? How long AWAIT can hold a data port access is not measured: AWAIT_LIMIT is a bound for firmware that never arms
+//? the channel again, not a figure of the chip.
 //? The SH-2 is not held for them: the host's access does not know the board's cycle it falls at (advance's //?),
 //? so the wait AWAIT holds the A-bus for is not charged to the host (#313).
 void CdBoard::awaitFifo(bool write)
@@ -244,15 +255,27 @@ void CdBoard::awaitFifo(bool write)
 	{
 		return;
 	}
+	const uint64_t from = cdblock_clock_cycles(this->b);
 	for (;;)
 	{
-		const size_t held = cdblock_host_fifo(this->b, nullptr);
+		uint16_t control = 0;
+		const size_t held = cdblock_host_fifo(this->b, &control);
 		if (write ? held < CDBLOCK_FIFO_WORDS : held > 0)
 		{
 			return;
 		}
-		const uint64_t at = cdblock_host_fifo_due(this->b);
-		if (at == 0 || !runTo(at))
+		uint64_t at = cdblock_host_fifo_due(this->b);
+		if (at == 0)
+		{
+			const uint64_t now = cdblock_clock_cycles(this->b);
+			const bool open = (control & CONTROL_ENABLE) != 0 && ((control & CONTROL_FROM_HOST) != 0) == write;
+			if (!open || now - from >= AWAIT_LIMIT)
+			{
+				return;
+			}
+			at = now + AWAIT_STEP;
+		}
+		if (!runTo(at))
 		{
 			return;
 		}

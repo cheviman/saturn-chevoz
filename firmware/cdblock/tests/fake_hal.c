@@ -7,7 +7,7 @@
  * Author:       Sebastian Toyos
  */
 #include <string.h>
-#include "../hal.h"
+#include "../cdfw.h"
 #include "fake_hal.h"
 
 #define FIFO_WORDS 6   /* board.md 4.4 */
@@ -285,4 +285,27 @@ void hal_sector_stop(void)
 {
 	sector_to = 0;
 	sector_done = 0;
+}
+
+void hal_irq_start(void)
+{
+}
+
+uint32_t hal_irq_off(void)
+{
+	return 0;
+}
+
+void hal_irq_restore(uint32_t was)
+{
+	(void)was;
+}
+
+/* The handlers, in place of the SH-1's interrupts. */
+void hal_events(void)
+{
+	cdfw_isr_byte();
+	cdfw_isr_strobe();
+	if (enabled)
+		cdfw_isr_xfer();
 }

@@ -89,6 +89,8 @@ typedef struct
 	uint8_t list[SECTORS];   /* the sectors' slots, in order */
 	uint32_t block_at;                 /* XFER_BLOCK: where in the DRAM */
 	uint16_t block_words;
+	uint8_t *next;           /* the sector after it, worked out ahead */
+	uint16_t next_words;
 } cdfw_xfer;
 
 typedef struct
@@ -110,7 +112,7 @@ typedef struct
 typedef struct
 {
 	uint8_t frame[13], command[11], out[11];   /* out: the command of the frame under way */
-	uint8_t at, in_frame, sending, command_pending;
+	uint8_t at, got, in_frame, sending, command_pending;
 	uint8_t ready, report[11];   /* a good report not yet acted on */
 	uint8_t reported;   /* the drive has sent a valid report */
 	uint8_t disc_known, toc_reading, seeking_start;
@@ -202,10 +204,11 @@ void cdfw_position_lost(uint8_t status);
 
 /* drive.c */
 void cdfw_drive_init(void);
-void cdfw_drive_poll(void);   /* the link, then what a whole frame brought */
-/* The link's byte exchange alone, which changes no state the host or the sectors see: long paths call it, as a strobe
- * left more than its byte's margin costs the frame (drive.md section 1). */
-void cdfw_link_poll(void);
+void cdfw_drive_poll(void);   /* what a whole frame brought */
+/* The interrupt handlers (hal.h, hal_irq_start). */
+void cdfw_isr_strobe(void);
+void cdfw_isr_byte(void);
+void cdfw_isr_xfer(void);
 void cdfw_drive_report(const uint8_t *r);   /* the 11 bytes of a good report */
 void cdfw_session_info(const uint16_t cr[4]);   /* 03 */
 uint32_t cdfw_toc(uint32_t i);   /* the host's TOC, a longword */
@@ -260,7 +263,6 @@ int cdfw_range(uint8_t part, uint16_t pos, uint16_t count, uint8_t *first, uint8
 void cdfw_selector_command(const uint16_t cr[4]);   /* 30-32, 40-56, 60 */
 void cdfw_run_pending(void);
 void cdfw_data_command(const uint16_t cr[4]);       /* 06, 61-67 */
-void cdfw_xfer_step(void);
 void cdfw_job_step(void);
 void cdfw_xfer_close(void);
 void cdfw_reader_taken(uint8_t part);

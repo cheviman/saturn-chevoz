@@ -29,7 +29,7 @@ static uint16_t put_span(uint16_t *offset)
 	}
 }
 
-static uint8_t *block_of(uint16_t *words)
+static uint8_t *block_of(int at, uint16_t *words)
 {
 	cdfw_xfer *x = &cdfw.xfer;
 	uint8_t *s;
@@ -39,9 +39,21 @@ static uint8_t *block_of(uint16_t *words)
 		*words = x->block_words;
 		return hal_dram() + x->block_at;
 	}
-	s = cdfw_slot(x->list[x->at]);
+	s = cdfw_slot(x->list[at]);
 	*words = x->kind == XFER_PUT ? put_span(&offset) : cdfw_get_span(s, &offset);
 	return s + offset;
+}
+
+/* The sector after the one the channel is on, worked out ahead: the end's handler has only to write it. */
+static void look_ahead(void)
+{
+	cdfw_xfer *x = &cdfw.xfer;
+	if (x->at + 1 < x->limit)
+	{
+		uint16_t words;
+		x->next = block_of(x->at + 1, &words);
+		x->next_words = words;
+	}
 }
 
 /* The answer is out: the channel is armed on the first sector, then DRDY (interface.md, 7.1). */
@@ -49,32 +61,39 @@ static void start(void)
 {
 	cdfw_xfer *x = &cdfw.xfer;
 	uint16_t words;
-	uint8_t *p = block_of(&words);
+	uint8_t *p = block_of(x->at, &words);
+	uint32_t was;
 	x->block = words;
+	look_ahead();
+	was = hal_irq_off();
 	x->running = 1;
 	hal_xfer_begin(x->kind == XFER_PUT, p, words);
+	hal_irq_restore(was);
 	hal_hirq(HIRQ_DRDY);
 }
 
-/* The channel finished a sector: the next, or the transfer's end. The data commands stay refused until 06. */
-void cdfw_xfer_step(void)
+/* DMA channel 1's end: the next sector at once, as the host goes on reading what the FIFO holds, or the transfer's
+ * end. The data commands stay refused until 06. */
+void cdfw_isr_xfer(void)
 {
 	cdfw_xfer *x = &cdfw.xfer;
-	uint16_t words;
-	uint8_t *p;
+	const int from_host = x->kind == XFER_PUT;
 	if (!x->running || !hal_xfer_block_done())
 		return;
-	x->moved += x->block;
-	x->block = 0;
-	if (++x->at >= x->limit)
+	if (x->at + 1 >= x->limit)
 	{
+		x->moved += x->block;
+		x->block = 0;
+		x->at++;
 		x->running = 0;
-		hal_xfer_drain(x->kind == XFER_PUT);
+		hal_xfer_drain(from_host);
 		return;
 	}
-	p = block_of(&words);
-	x->block = words;
-	hal_xfer_next(x->kind == XFER_PUT, p, words);
+	hal_xfer_next(from_host, x->next, x->next_words);
+	x->moved += x->block;
+	x->block = x->next_words;
+	x->at++;
+	look_ahead();
 }
 
 /* The get sends the sector it is on and the one after, then nothing, and 06 answers ffffff (buffer.md, 0x61). */
@@ -83,9 +102,13 @@ void cdfw_cut_get(void)
 	cdfw_xfer *x = &cdfw.xfer;
 	if (x->kind != XFER_GET && x->kind != XFER_GET_DELETE)
 		return;
-	if (x->limit > x->at + 2)
-		x->limit = (uint8_t)(x->at + 2);
-	x->error = 1;
+	{
+		const uint32_t was = hal_irq_off();
+		if (x->limit > x->at + 2)
+			x->limit = (uint8_t)(x->at + 2);
+		x->error = 1;
+		hal_irq_restore(was);
+	}
 }
 
 /* A move cut short frees what it had not filed (buffer.md, 0x66). */
@@ -139,9 +162,6 @@ void cdfw_job_step(void)
 				dst = cdfw_slot(to);
 				for (i = 0; i < SECTOR_BYTES; i++)
 				{
-					/* The drive's strobes go on while a sector is copied. */
-					if (!(i & 0x3f))
-						cdfw_link_poll();
 					dst[i] = src[i];
 				}
 				cdfw_append((uint8_t)part, to);
@@ -157,10 +177,14 @@ void cdfw_job_step(void)
 void cdfw_xfer_close(void)
 {
 	cdfw_xfer *x = &cdfw.xfer;
-	if (x->kind != XFER_NONE)
-		hal_xfer_end(x->kind == XFER_PUT);
-	x->kind = XFER_NONE;
-	x->running = 0;
+	{
+		const uint32_t was = hal_irq_off();
+		if (x->kind != XFER_NONE)
+			hal_xfer_end(x->kind == XFER_PUT);
+		x->kind = XFER_NONE;
+		x->running = 0;
+		hal_irq_restore(was);
+	}
 	cdfw.job.kind = JOB_NONE;
 	cdfw.job.result = 0;
 }
@@ -177,6 +201,7 @@ static void end_transfer(void)
 
 	if (kind != XFER_NONE)
 	{
+		const uint32_t was = hal_irq_off();
 		const uint16_t left = hal_xfer_end(kind == XFER_PUT);
 		words = x->moved;
 		if (x->running)
@@ -185,6 +210,7 @@ static void end_transfer(void)
 			words = 0xffffff;
 		x->running = 0;
 		x->kind = XFER_NONE;
+		hal_irq_restore(was);
 	}
 	cr[0] = (uint16_t)(cdfw.report.status << 8 | ((words >> 16) & 0xff));
 	cr[1] = (uint16_t)words;

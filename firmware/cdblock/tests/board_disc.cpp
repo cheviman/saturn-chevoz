@@ -143,6 +143,18 @@ int main(int argc, char** argv)
 			check(h.same(h.fetch({ 0x6100, i, 0x0000, 1 }, 1024), plain, 2 + i, 2048),
 			      "sector " + std::to_string(i) + " is the image's");
 
+		// Sixteen sectors in one 63, read as fast as the port gives them: DMA channel 1's end interrupt arms each
+		// next one while the FIFO holds the last words (#180).
+		h.command({ 0x6200, 0, 0x0000, 0xffff }, EHST);
+		h.command({ 0x1080, 0x0098, 0x0080, 0x0010 });
+		check(h.until(PEND, DRIVE_WAIT), "PEND at the second play's end");
+		check(h.settles(0x01, DRIVE_WAIT), "paused at the second end");
+		h.command({ 0x6300, 0, 0x0000, 0x0010 }, DRDY);
+		const std::vector<uint16_t> all = h.read(16 * 1024);
+		check(h.same(all, plain, 2, 16 * 2048), "63: sixteen sectors, every word in order");
+		const Words ended = h.command({ 0x0600, 0, 0, 0 });
+		check((ended[0] & 0xff) == 0 && ended[1] == 0x4000, "06 reports their 0x4000 words: " + show(ended));
+
 		// The root, its file and the file's sectors.
 		h.command({ 0x7000, 0, 0x00ff, 0xffff });
 		check(h.until(EFLS, DRIVE_WAIT), "EFLS for the root");

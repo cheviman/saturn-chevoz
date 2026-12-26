@@ -76,7 +76,8 @@ static uint32_t track_number(uint8_t b)
 	return (b >> 4) <= 9 && (b & 0x0f) <= 9 ? bcd(b) : 0;
 }
 
-void cdfw_drive_send(uint8_t code, uint32_t value, uint8_t speed)
+/* The frame's handlers read the command: it is written with them held off. */
+static void set_command(uint8_t code, uint32_t value, uint8_t speed)
 {
 	cdfw_drive *d = &cdfw.drive;
 	int i;
@@ -90,17 +91,26 @@ void cdfw_drive_send(uint8_t code, uint32_t value, uint8_t speed)
 	d->command_pending = 1;
 }
 
+void cdfw_drive_send(uint8_t code, uint32_t value, uint8_t speed)
+{
+	const uint32_t was = hal_irq_off();
+	set_command(code, value, speed);
+	hal_irq_restore(was);
+}
+
 /* The full form of a track and index target (drive.md section 4). */
 void cdfw_drive_send_index(uint8_t code, uint32_t start, uint32_t index, uint32_t next_start, uint32_t track,
                            uint8_t speed)
 {
 	cdfw_drive *d = &cdfw.drive;
-	cdfw_drive_send(code, start, speed);
+	const uint32_t was = hal_irq_off();
+	set_command(code, start, speed);
 	d->command[4] = (uint8_t)index;
 	d->command[5] = (uint8_t)(next_start >> 16);
 	d->command[6] = (uint8_t)(next_start >> 8);
 	d->command[7] = (uint8_t)next_start;
 	d->command[8] = (uint8_t)track;
+	hal_irq_restore(was);
 }
 
 static void read_toc(void)
@@ -114,7 +124,7 @@ static void read_toc(void)
 void cdfw_drive_init(void)
 {
 	cdfw_drive *d = &cdfw.drive;
-	d->at = d->in_frame = d->sending = d->command_pending = d->ready = 0;
+	d->at = d->got = d->in_frame = d->sending = d->command_pending = d->ready = 0;
 	d->reported = d->toc_reading = 0;
 	d->info = 0xff;
 	forget_toc();
@@ -307,27 +317,27 @@ static void frame_end(void)
 
 /* Each strobe starts one transfer; the byte of the transfer before is collected then, the frame's last when it
  * ends (drive.md sections 1 and 2). */
-void cdfw_link_poll(void)
+void cdfw_isr_byte(void)
 {
 	cdfw_drive *d = &cdfw.drive;
 	uint8_t byte;
-	const int strobe = hal_link_strobe();
+	if (!hal_link_received(&byte) || !d->in_frame || d->got >= LINK_BYTES)
+		return;
+	d->frame[d->got++] = byte;
+	if (d->got == LINK_BYTES)
+		frame_end();
+}
 
-	if (d->in_frame && d->at == LINK_BYTES)
-	{
-		if (hal_link_received(&byte))
-		{
-			d->frame[LINK_BYTES - 1] = byte;
-			frame_end();
-		}
-		/* A last byte that never came must not hold the link: the next frame's strobe goes on. */
-	}
-	if (!strobe)
+void cdfw_isr_strobe(void)
+{
+	cdfw_drive *d = &cdfw.drive;
+	uint8_t byte;
+
+	if (!hal_link_strobe())
 		return;
 	if (hal_link_first())
 	{
 		/* The byte first, the bookkeeping after: the margin over a byte's time is some 40 us (drive.md section 1). */
-		(void)hal_link_received(&byte);   /* nothing of the frame before is left to read as this one's */
 		hal_link_send(d->command_pending ? d->command[0] : 0);
 		/* A frame cut short (a strobe not answered in time) reached the drive with no checksum: its command goes
 		 * again, after this one. */
@@ -339,6 +349,7 @@ void cdfw_link_poll(void)
 			d->command_pending = 2;   /* from the next frame: this one's first byte is out */
 		}
 		d->at = 1;
+		d->got = 0;
 		d->in_frame = 1;
 		/* The frame takes the command as it is now: one decided while the frame runs goes in the next. */
 		d->sending = d->command_pending == 1;
@@ -353,13 +364,11 @@ void cdfw_link_poll(void)
 			d->command_pending = 1;
 		return;
 	}
-	if (!d->in_frame)
+	if (!d->in_frame || d->at >= LINK_BYTES)
 	{
 		hal_link_send(0);
 		return;
 	}
-	if (d->at && d->at < LINK_BYTES && hal_link_received(&byte))
-		d->frame[d->at - 1] = byte;
 	if (d->at < 11)
 		byte = d->sending ? d->out[d->at] : 0;
 	else if (d->at == 11)
@@ -376,13 +385,20 @@ void cdfw_link_poll(void)
 void cdfw_drive_poll(void)
 {
 	cdfw_drive *d = &cdfw.drive;
-	cdfw_link_poll();
-	if (d->ready)
-	{
-		const int carried = d->ready == 2;
-		d->ready = 0;
-		if (!carried)
-			cdfw_drive_report(d->report);
-		cdfw_periodic();
-	}
+	uint8_t report[11];
+	uint32_t was;
+	int ready, i;
+
+	hal_events();
+	was = hal_irq_off();
+	ready = d->ready;
+	d->ready = 0;
+	for (i = 0; i < 11; i++)
+		report[i] = d->report[i];
+	hal_irq_restore(was);
+	if (!ready)
+		return;
+	if (ready != 2)
+		cdfw_drive_report(report);
+	cdfw_periodic();
 }
