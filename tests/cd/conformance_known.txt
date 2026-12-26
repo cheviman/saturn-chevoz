@@ -17,7 +17,6 @@ time-cmok-06-nothing-open interface#5
 time-cmok-wait interface#5
 time-cmok-02 interface#5
 report-read-mark-is-clear-when-not-reading interface#8
-report-tray-open-has-no-position play#5 drive#7
 report-no-disc interface#4
 toc-no-disc interface#4
 play-with-no-disc interface#4
@@ -42,10 +41,7 @@ end-transfer-nothing-read interface#15
 end-transfer-one-sector-whole interface#16
 transfer-open-answer-and-drdy interface#20
 flags-tray-by-hand-efls-after-dchg play#28
-session-info-first-track-at-300 play#4
 open-tray play#5
-open-tray-again-raises-no-dchg play#6
-open-tray-forgets-the-toc play#2
 play-into-the-audio-pregap-never-reports-it play#15
 play-repeat-seeks-again play#11
 play-repeat-7f-keeps-the-count play#12
@@ -57,8 +53,6 @@ pend-seek-inside-and-outside-the-range play#18
 scan-forward-to-the-range-end play#30
 scan-backward-to-the-range-start play#30
 subcode-q-in-a-pregap play#29
-subcode-q-stopped play#24
-subcode-rw-no-pack play#23
 seek-then-toc-loses-the-seek play#27
 startup-first-track-after-150 play#8
 disc-sectors-dropped-before-the-check buffer#2

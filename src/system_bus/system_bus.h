@@ -1043,6 +1043,7 @@ public:
     void _cdVerifyResume();
     void cdTick(double sectors);   // a fraction of a sector per segment (the JS number)
     void cdPeriodic();     // once a field: a block CDON released coming up (#103)
+    void _cdNoPosition();  // FFH in every byte of the position: stopped, or the tray open
     void _cdReport();      // one report of the drive: Q subchannel, the periodic report and SCDQ (#331)
     double _cdReportPeriod();   // the time to the next one, in cdTick's sectors
     uint32_t _cdCostSector();

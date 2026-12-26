@@ -2765,6 +2765,15 @@ void SystemBus::_cdIrq(uint16_t bits)
 	if (this->cpuSlave) this->cpuSlave->idle = false;
 }
 
+// The position when none is known, as a report gives it: CR1's low byte and the rest FFH.
+void SystemBus::_cdNoPosition()
+{
+	CdPos& p = this->cd->pos;
+	p.isCdrom = true; p.repcount = 0x7F;
+	p.fad = 0xFFFFFF; p.relFad = 0xFFFFFF;
+	p.ctrlAdr = 0xFF; p.idx = 0xFF; p.tno = 0xFF;
+}
+
 // Base status that goes in the high byte of CR1 (Mednafen's MakeBaseStatus).
 uint8_t SystemBus::_cdStatusBase(bool rejected, uint8_t mod)
 {
@@ -3717,7 +3726,7 @@ void SystemBus::_cdUpdateSubQ()
     auto& q = this->cd->subQ;
     q[0] = p.ctrlAdr; q[1] = p.tno; q[2] = p.idx;
     q[3] = (static_cast<uint32_t>(p.relFad) >> 16) & 0xFF; q[4] = (static_cast<uint32_t>(p.relFad) >> 8) & 0xFF; q[5] = p.relFad & 0xFF;
-    q[6] = 0;
+    q[6] = (p.fad == 0xFFFFFF) ? 0xFF : 0;   // no position: all five words read FFFFH (native.md play#24)
     q[7] = (static_cast<uint32_t>(p.fad) >> 16) & 0xFF; q[8] = (static_cast<uint32_t>(p.fad) >> 8) & 0xFF; q[9] = p.fad & 0xFF;
 }
 
@@ -4010,8 +4019,11 @@ void SystemBus::_cdExecute()
 			const uint8_t session = cr[0] & 0xFF;
 			uint32_t fad; uint8_t rsw;
 			if(session == 0)      { fad = 150 + cd.toc.tracks[100].lba; rsw = 0x01; }  // whole disc
-			else if(session == 1) { fad = 0; rsw = session; }
+			// Session 1: the first track, and its start less the 150 frames before the program area (spec/cdblock/play.md
+			// 0x03, native.md play#4: 0100 0096 for a track at 300).
+			else if(session == 1) { rsw = static_cast<uint8_t>(cd.toc.first); fad = cd.toc.tracks[cd.toc.first].lba; }
 			else                  { fad = 0xFFFFFF; rsw = 0xFF; }                      // does not exist
+			if(cd.phase == "bandeja") { fad = 0xFFFFFF; rsw = 0xFF; }   // the TOC is forgotten
 			this->_cdResp((this->_cdStatusBase(false, 0) << 8), 0,
 				(rsw << 8) | ((fad >> 16) & 0xFF), fad & 0xFFFF);
 			break;
@@ -4043,8 +4055,14 @@ void SystemBus::_cdExecute()
 			//
 			// The tray stays open until a disc is mounted: mountDisc() is
 			// literally "closing the tray" and already signals DCHG on its own.
+			// 05 on an open tray changes nothing and raises no second DCHG (spec/cdblock/play.md, native.md play#6).
+			if(cd.phase == "bandeja") { this->_cdRespStatus(false, 0); break; }
 			cd.phase = "bandeja";
 			cd.pos.status = CD_ST_OPEN;
+			// No position is known with the tray open: every byte of it reads FFH (native.md play#5, drive#7).
+			this->_cdNoPosition();
+			// Nor the TOC: 02 gives FFH in every byte and 03 FFFF FFFF until a disc is in again (native.md play#2).
+			cd.tocBuf.fill(0xFF);
 			cd.authType = 0x00;
 			cd.playEndIrq = 0;
 			cd.pendLateRest = 0;
@@ -4146,9 +4164,8 @@ void SystemBus::_cdExecute()
 			if(dest == 0)   // 0 = stop the motor
 			{
 				auto& p = cd.pos;
-				p.isCdrom = true; p.repcount = 0x7F; p.status = CD_ST_BUSY;
-				p.fad = 0xFFFFFF; p.relFad = 0xFFFFFF;
-				p.ctrlAdr = 0xFF; p.idx = 0xFF; p.tno = 0xFF;
+				p.status = CD_ST_BUSY;
+				this->_cdNoPosition();
 				cd.phase = "stopped";
 			}
 			else if(dest == 0xFFFFFF)   // pause on the current sector
@@ -4188,6 +4205,13 @@ case 0x12:   // Scan: fast forward (0) / rewind (1)
 				{
 					this->_cdResp((this->_cdStatusBase(false, CD_ST_DTREQ) << 8), 0x05, 0, 0);
 					this->_cdDtInit({0xFE}, 0x05, false);
+				}
+				else if(cd.phase != "playing")
+				{
+					// No pack is ready while the drive reads none: WAIT with zero words (spec/cdblock/play.md 0x20,
+					// native.md play#23).
+					this->_cdResp((this->_cdStatusBase(false, CD_ST_WAIT) << 8), 0, 0, 0);
+					break;
 				}
 				else             // R-W subchannel: 12 words (not decoded yet)
 				{
