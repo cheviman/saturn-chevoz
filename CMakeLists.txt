@@ -1138,6 +1138,11 @@ if(CHEVOZ_WINDOW)
 	add_test(NAME app_video COMMAND test_app_video)
 endif()
 
+# The CD block's conformance cases (#208), written from spec/cdblock, against the high-level block: the failures are
+# exactly those of conformance_known.txt, each with its item of spec/cdblock/native.md.
+add_executable(test_cd_conformance tests/cd/conformance.cpp)
+target_link_libraries(test_cd_conformance PRIVATE chevoz_core)
+
 # Every section of spec/cdblock's command files has a case, or says why not.
 if(Python3_Interpreter_FOUND)
 	add_test(NAME cd_conformance_sections COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tools/cdblock_sections.py)
