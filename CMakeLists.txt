@@ -820,6 +820,9 @@ else()
 	message(STATUS "Python 3, or sh2eb-elf-gcc, -objcopy, -nm or -gdb not in ${SATURN_TOOLCHAIN}/bin: debug_symbols not registered")
 endif()
 
+# Our firmware for the CD block's SH-1 (#180): after the SH toolchain's programs are found.
+add_subdirectory(firmware/cdblock)
+
 # The SCU DSP's DMAs: the hold ones (DMA05-08), with DMA01-04 and no DMA as the control, against htmlsaturn's
 # bus accesses, Data RAM and registers (#10). The case file is generated (not in the repo):
 # node tests/scu/export-dma.mjs <htmlsaturn> build/scu-dsp-dma.txt
