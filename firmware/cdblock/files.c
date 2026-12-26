@@ -51,7 +51,9 @@ void cdfw_fs_forget(void)
 static void end_request(void)
 {
 	FS->request = FS_NONE;
-	cdfw_play_end_internal();   /* EFLS with the drive's pause */
+	cdfw_play_end_internal();
+	/* //? The console's EFLS may come with the drive's pause, not before it: waiting for the pause's report lost it. */
+	hal_hirq(HIRQ_EFLS);
 }
 
 /* A request dropped by another drive request or by an error of the read: EFLS, and no table after a directory read.

@@ -207,7 +207,6 @@ void cdfw_play_end_internal(void)
 	cdfw_play_pause();
 	cdfw.report.status = status;
 	PLAY->quiet = 1;
-	PLAY->efls_due = 1;
 }
 
 /* The startup's seek to the disc's start: the status stays BUSY until the drive holds it (drive.md section 5). */
@@ -410,7 +409,6 @@ void cdfw_play_pause(void)
 	stop_intake();
 	PLAY->action = ACT_PAUSE;
 	PLAY->quiet = 0;
-	PLAY->efls_due = 0;
 	PLAY->take_fad = (uint8_t)!reading;
 	cdfw.report.status = ST_BUSY;
 	cdfw.report.flags = PLAY->count;
@@ -718,9 +716,6 @@ void cdfw_play_report(const uint8_t *r)
 		if (!PLAY->quiet)
 			pause_pend();
 		PLAY->quiet = 0;
-		if (PLAY->efls_due)
-			hal_hirq(HIRQ_EFLS);
-		PLAY->efls_due = 0;
 		break;
 	case ACT_FULL:
 		cdfw.report.status = ST_PAUSE;
