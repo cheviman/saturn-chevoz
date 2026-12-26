@@ -372,7 +372,7 @@ void Vdp1::plot()   //!wip, 03-12-2026
     // table at its fetch's cycle (walkTo), and its draw end comes as EV_VDP1_END on its cycle.
     const int64_t now = this->bus->plan->cycleAlive();
     //? The next field is taken as long as this one: a TVMD written in it that changes the field's lines or dots
-    //? (machine.cpp latches them at the next frame's start) moves where its walk stops by the difference.
+    //? (machine.cpp latches them at the next frame's start), or an interlaced field, a line off this one (#334), moves where its walk stops by the difference.
     const int64_t nextChange = now + this->bus->plan->cyclesPerFrame;
     const bool change = this->_changeDue;
     this->_changeDue = false;

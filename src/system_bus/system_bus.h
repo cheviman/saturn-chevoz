@@ -330,6 +330,11 @@ public:
     // line's 427 and 455 (POINTS_PER_LINE, POINTS_PER_LINE_352), the CPU and the VDP2 on the same clock.
     static constexpr uint32_t CYCLES_PER_DOT = 4;
     static constexpr uint32_t FIELD_LINES_NTSC = 263;
+    // In interlace NTSC's fields are 262.5 lines on average (#334): 477,750 cycles a field at 704x480, 262.5 of 1820,
+    // and 220,715 SCSP samples in 300 fields, on the console (US Model 2, 23-12-2026, sdk/tests/sgl_field, 600 fields
+    // with every interrupt masked). The native's fields are whole lines: FIELD_LINES_NTSC and this one in turn.
+    //? Whether the console's are 262 and 263 or both end in a half line isn't measured (the figure is a sum).
+    static constexpr uint32_t FIELD_LINES_NTSC_SHORT = FIELD_LINES_NTSC - 1;
     //? PAL is not measured (no PAL console at hand): 313 lines a field is htmlsaturn's. Four cycles a dot
     //? agrees with ST-169-R1's PAL clocks: 26.6875 MHz / 1708 and 28.4375 MHz / 1820 are PAL's 15,625 Hz line.
     static constexpr uint32_t FIELD_LINES_PAL = 313;
@@ -386,6 +391,7 @@ public:
     static const int BUS_LSMD_SHIFT;
     static const int BUS_LSMD_MASK;
     static const int BUS_LSMD_SINGLE;
+    bool _interlaced() const;   // TVMD's LSMD 10B or 11B
     static const uint16_t BUS_TVSTAT_ODD;
     static const uint16_t BUS_TVSTAT_VBLANK;
     

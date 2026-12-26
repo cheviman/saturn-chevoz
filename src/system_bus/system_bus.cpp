@@ -5406,7 +5406,7 @@ void SystemBus::vblankOut()
 	// always 1 (ST-058-R2 p. 22, "Scan Field Flag"; #70).
 	//? Whether ODD changes at VBLANK-OUT or at VBLANK-IN, and which field comes first, is not measured: here at
 	//? VBLANK-OUT, the field after an odd one even.
-	if(!this->vdp2Regs.empty() && (((this->vdp2Regs[BUS_TVMD_LOW] >> BUS_LSMD_SHIFT) & BUS_LSMD_MASK) >= BUS_LSMD_SINGLE))
+	if(this->_interlaced())
 		tvstat ^= BUS_TVSTAT_ODD;
 	else
 		tvstat |= BUS_TVSTAT_ODD;
@@ -5662,14 +5662,25 @@ uint32_t SystemBus::linesVisibleTv()
 // 352 family (HRESO odd), as _scuTimer1Tick counts them. The line is the VDP2's, so HRESO decides it, not the
 // clock CKCHG chose: the CPU and the VDP2 run on that clock alike.
 //? A program with one family's HRESO and the other's clock is not measured: here the line follows HRESO.
-//? Not modelled: the exclusive monitor's lines (HRESO 1xx) and interlace's fields, here the TV's progressive
-//? field.
+// In NTSC interlace the fields alternate a line short (#334, FIELD_LINES_NTSC_SHORT), by TVSTAT's ODD as it stands
+// when the field starts, at V-Blank-IN: the V blank after an odd field, and the display after it, are the short one.
+//? Which of the two fields is the short one isn't measured. Nor is single-density interlace: taken as double
+//? density's, the same TV sync. PAL interlace isn't either: 313 lines, as non-interlaced.
+//? Not modelled: the exclusive monitor's lines (HRESO 1xx).
 void SystemBus::latchFieldTiming()
 {
 	const bool family352 = !this->vdp2Regs.empty() && (this->_readRegBE(this->vdp2Regs.data(), 0x00, 2) & 0x1);
 	this->cyclesPerLine = CYCLES_PER_DOT * (family352 ? POINTS_PER_LINE_352 : POINTS_PER_LINE);
 	this->cyclesHblank = static_cast<uint32_t>(std::round(static_cast<double>(this->cyclesPerLine) * FRAC_ACTIVE_LINE));
 	this->linesPerFrame = this->isPal() ? FIELD_LINES_PAL : FIELD_LINES_NTSC;
+	if(!this->isPal() && this->_interlaced() && (this->tvstat & BUS_TVSTAT_ODD))
+		this->linesPerFrame = FIELD_LINES_NTSC_SHORT;
+}
+
+bool SystemBus::_interlaced() const
+{
+	return !this->vdp2Regs.empty()
+		&& ((this->vdp2Regs[BUS_TVMD_LOW] >> BUS_LSMD_SHIFT) & BUS_LSMD_MASK) >= BUS_LSMD_SINGLE;
 }
 
 // The system clock by region and by the last CKCHG320/CKCHG352 (smpcDotsel), ST-169-R1 p. 3, Table 1.1 (#60).

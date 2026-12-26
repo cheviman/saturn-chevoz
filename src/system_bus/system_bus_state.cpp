@@ -389,12 +389,14 @@ namespace saturn
 		walkScspState(s, scsp);
 		s.io(reset68k);
 		s.io(tvstat);
-		// latchFieldTiming's only values: the line's 427 or 455 dots, NTSC's or PAL's field.
+		// latchFieldTiming's only values: the line's 427 or 455 dots; NTSC's field, its short one in interlace (#334)
+		// or PAL's.
 		s.io(cyclesPerLine);
 		s.require(cyclesPerLine == CYCLES_PER_DOT * POINTS_PER_LINE || cyclesPerLine == CYCLES_PER_DOT * POINTS_PER_LINE_352, "line's cycles");
 		s.io(cyclesHblank);
 		s.io(linesPerFrame);
-		s.require(linesPerFrame == FIELD_LINES_NTSC || linesPerFrame == FIELD_LINES_PAL, "field's lines");
+		s.require(linesPerFrame == FIELD_LINES_NTSC || linesPerFrame == FIELD_LINES_NTSC_SHORT
+			|| linesPerFrame == FIELD_LINES_PAL, "field's lines");
 		s.io(hblankLastLine);
 		s.io(hcntLatch);
 		s.io(vcntLatch);
