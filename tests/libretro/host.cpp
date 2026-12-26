@@ -107,7 +107,7 @@ struct Frontend
 	std::string system, save;
 	std::map<std::string, std::string> options;
 	std::vector<std::string> messages;
-	std::vector<std::string> variables;   // the keys the core declared
+	std::map<std::string, std::string> variables;   // what the core declared
 	int frame = 0;                        // what held() is asked about
 	uint32_t hash = 0;
 	unsigned width = 0, height = 0;
@@ -134,6 +134,17 @@ static bool environment(unsigned cmd, void* data)
 	case RETRO_ENVIRONMENT_GET_LOG_INTERFACE: static_cast<retro_log_callback*>(data)->log = logPrint; return true;
 	case RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY: *static_cast<const char**>(data) = front.system.c_str(); return true;
 	case RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY: *static_cast<const char**>(data) = front.save.c_str(); return true;
+	case RETRO_ENVIRONMENT_SET_VARIABLES:
+		front.variables.clear();
+		for(const retro_variable* v = static_cast<const retro_variable*>(data); v->key; v++) front.variables[v->key] = v->value;
+		return true;
+	case RETRO_ENVIRONMENT_GET_VARIABLE:
+	{
+		retro_variable* v = static_cast<retro_variable*>(data);
+		const auto found = front.options.find(v->key);
+		v->value = found == front.options.end() ? nullptr : found->second.c_str();
+		return v->value != nullptr;
+	}
 	case RETRO_ENVIRONMENT_SET_DISK_CONTROL_INTERFACE: front.disks = *static_cast<const retro_disk_control_callback*>(data); return true;
 	case RETRO_ENVIRONMENT_SET_PIXEL_FORMAT: return *static_cast<const retro_pixel_format*>(data) == RETRO_PIXEL_FORMAT_XRGB8888;
 	case RETRO_ENVIRONMENT_SET_MESSAGE: front.messages.push_back(static_cast<const retro_message*>(data)->msg); return true;
@@ -264,12 +275,14 @@ struct Core
 // ---------------------------------------------------------------------------- the boot ROM
 
 constexpr uint32_t BACKUP_AT = 0x00188001;   // a byte of the backup memory past what the format writes
+constexpr uint32_t CART_ID_AT = 0x24FFFFFF;       // the cartridge's ID, the last byte of CS1
+constexpr uint32_t CART_BACKUP_AT = 0x24001001;   // a backup cartridge's byte past its signature
 
 // Both pads, a count of loops and BACKUP_AT's byte at the start, mixed into the back screen's color; `tvmd` is the
 // display's mode. SCSP slot 0 loops a square wave (ST-077-R2: KYONEX, KYONB and a normal loop in the slot's first
 // word, AR and RR 31, DISDL 7, MVOL 15). The header's "BTR" and mark at 800H make it a BIOS by checkBios.
 // `area` is the mark at 809H: 'J', or 'U', which in a file named "(E)" is a European console's (bios_check.h).
-static std::vector<uint8_t> bootRom(uint16_t tvmd, char area = 'J')
+static std::vector<uint8_t> bootRom(uint16_t tvmd, char area = 'J', uint32_t tint = 0)
 {
 	testrom::Program p;
 	std::memcpy(&p.rom[0x800], "BTR_1.000", 9);
@@ -307,6 +320,17 @@ static std::vector<uint8_t> bootRom(uint16_t tvmd, char area = 'J')
 	p.op(0x6D03);                        // MOV R0,R13
 	p.addImm(0, 1);
 	p.storeByte(0, 12);
+	// The cartridge: its ID byte, and a byte of a backup cartridge's memory read, shown and written back one more.
+	p.load(12, CART_ID_AT);
+	p.op(0x60C0);                        // MOV.B @R12,R0
+	p.op(0x2D0A);                        // XOR R0,R13
+	p.load(12, CART_BACKUP_AT);
+	p.op(0x60C0);
+	p.op(0x2D0A);
+	p.addImm(0, 1);
+	p.storeByte(0, 12);
+	p.load(11, tint);
+	p.op(0x2DBA);                        // XOR R11,R13
 	p.op(0x4D08); p.op(0x4D08); p.op(0x4D00);   // R13 << 5
 	p.movImm(8, 0);
 	const uint32_t loop = p.at;
@@ -647,6 +671,63 @@ static void saveRam(Core& core, const Files& files)
 	core.retro_deinit();
 }
 
+// The core's options: the BIOS named, the region, the cartridge; a backup cartridge's memory is kept in the save
+// folder and read back.
+static void options(Core& core, const Files& files)
+{
+	testdiscs::write(fs::u8path(front.system) / "other.bin", bootRom(0x8000, 'J', 0x15));
+	const auto picture = [&](const std::string& key, const std::string& value)
+	{
+		front.options.clear();
+		if(!key.empty()) front.options[key] = value;
+		std::vector<uint32_t> hashes;
+		if(core.load(files.disc))
+		{
+			hashes = core.runTo(0, 10);
+			core.retro_unload_game();
+		}
+		else expect(false, "the disc loads with " + key + " " + value);
+		return hashes;
+	};
+	core.start();
+	expect(front.variables.count("chevoz_region") && front.variables.count("chevoz_cartridge")
+		&& front.variables["chevoz_bios"].find("auto|bios.bin|other.bin") != std::string::npos,
+		"the options are declared, with the system folder's BIOSes (" + front.variables["chevoz_bios"] + ")");
+
+	const std::vector<uint32_t> plain = picture("", "");
+	expect(picture("chevoz_bios", "bios.bin") == plain, "the BIOS named is the one taken");
+	expect(picture("chevoz_bios", "other.bin") != plain, "and another one gives its own picture");
+	front.messages.clear();
+	expect(picture("chevoz_bios", "gone.bin") == plain && !front.messages.empty(), "a BIOS that isn't there: another, with a message");
+
+	for(const auto& [region, pal] : { std::pair<const char*, bool>{ "europe", true }, { "japan", false } })
+	{
+		front.options.clear();
+		front.options["chevoz_region"] = region;
+		if(!core.load(files.disc)) continue;
+		retro_system_av_info av = {};
+		core.retro_get_system_av_info(&av);
+		expect(core.retro_get_region() == (pal ? RETRO_REGION_PAL : RETRO_REGION_NTSC) && (pal ? av.timing.fps < 51 : av.timing.fps > 59),
+			std::string("region ") + region);
+		core.retro_unload_game();
+	}
+
+	expect(picture("chevoz_cartridge", "none") == plain, "this disc's serial asks for no cartridge");
+	expect(picture("chevoz_cartridge", "ram-1m") != plain, "a RAM cartridge is seen");
+	const fs::path file = fs::u8path(front.save) / "disc.cart.bkr";
+	expect(!fs::exists(file), "no cartridge file without a backup cartridge");
+	const std::vector<uint32_t> first = picture("chevoz_cartridge", "backup-4m");
+	expect(fs::exists(file) && fs::file_size(file) > 0, "a backup cartridge's memory is written to the save folder");
+	expect(picture("chevoz_cartridge", "backup-4m") != first, "and read back: the program reads what it wrote");
+	front.messages.clear();
+	front.options["chevoz_cartridge"] = "backup-8m";
+	expect(!core.load(files.disc) && !front.messages.empty(), "a file of another cartridge's size is refused, not written over");
+	front.options.clear();
+	fs::remove(file);
+	fs::remove(fs::u8path(front.system) / "other.bin");
+	core.retro_deinit();
+}
+
 // The picture follows the pads: the comparison with the headless means something.
 static void follows(Core& core, const Files& files)
 {
@@ -708,6 +789,7 @@ int main(int argc, char** argv)
 		states(core, files);
 		largest(core, files);
 		saveRam(core, files);
+		options(core, files);
 	}
 	core.close();
 	if(failures) return 1;

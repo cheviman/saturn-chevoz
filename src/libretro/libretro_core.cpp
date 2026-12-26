@@ -52,7 +52,16 @@ namespace
 	constexpr size_t PATH_MAX_BYTES = 4096;
 	constexpr unsigned MESSAGE_FRAMES = 600;   // ten seconds on an NTSC field rate
 	constexpr unsigned PORTS = 2;
-	// Frames after a game's first write to the cartridge's backup memory before its file is written, as the window.
+	// The core's options (libretro's variables: the name's text, then the values, the first one the default). Region:
+	// the window's setting (#91). Cartridge: what --cart takes, "auto" the one the disc's serial asks for. The Action
+	// Replay isn't offered: its flash needs an image the core has no place for. All of them apply at the next load.
+	constexpr const char* OPTION_REGION = "chevoz_region";
+	constexpr const char* OPTION_CARTRIDGE = "chevoz_cartridge";
+	constexpr const char* OPTION_BIOS = "chevoz_bios";
+	constexpr const char* AUTO = "auto";
+	constexpr size_t BIOS_VALUES_MAX = 64;
+	// Every this many frames the cartridge's backup memory is compared with what its file holds, and written when a
+	// game changed it (a second, as the window waits).
 	constexpr int64_t BACKUP_WRITE_FRAMES = 60;
 	// The state the frontend keeps: this header, the machine's state (machine::saveState) and zeros to the declared size.
 	struct StateHeader
@@ -105,7 +114,7 @@ namespace
 		bool ejected = false;
 		size_t stateBytes = 0;             // what retro_serialize_size declared
 		std::string cartFile;              // the cartridge's backup memory, in the frontend's save folder; "" none
-		int64_t cartDirtySince = -1;
+		std::vector<uint8_t> cartSaved;    // the memory as it was read or last written
 		std::string biosName;
 		std::vector<uint8_t> bios;
 		std::string region = "bios";
@@ -356,7 +365,6 @@ namespace
 	void readCartBackup(const std::string& path)
 	{
 		content.cartFile.clear();
-		content.cartDirtySince = -1;
 		const std::string folder = directory(RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY);
 		if(!cart || !cart->bupram) return;
 		if(folder.empty())
@@ -370,16 +378,16 @@ namespace
 		std::string error;
 		// A file of another size is another cartridge's: refused, so it isn't written over.
 		if(!readBackupImage(hostPath(content.cartFile), cart->buf.data(), cart->buf.size(), loaded, error)) throw DiscError(error);
-		cart->clearDirty();
+		content.cartSaved = cart->buf;
 	}
 
+	// By its bytes, not Cartridge::dirty: the SH-2's writes through the bus's page table don't set it.
 	void writeCartBackup()
 	{
-		content.cartDirtySince = -1;
-		if(content.cartFile.empty() || !cart || !cart->bupram || !cart->dirty) return;
+		if(content.cartFile.empty() || !cart || !cart->bupram || cart->buf == content.cartSaved) return;
 		std::error_code made;
 		fs::create_directories(fs::u8path(content.cartFile).parent_path(), made);
-		if(writeBackupImage(hostPath(content.cartFile), cart->bufferRaw(), cart->buf.size())) cart->clearDirty();
+		if(writeBackupImage(hostPath(content.cartFile), cart->bufferRaw(), cart->buf.size())) content.cartSaved = cart->buf;
 		else show(RETRO_LOG_ERROR, "Can't write the cartridge's backup memory to " + content.cartFile);
 	}
 
@@ -396,6 +404,48 @@ namespace
 		cpu->tracing = true;
 	}
 
+	std::string option(const char* key, const char* fallback)
+	{
+		retro_variable variable = { key, nullptr };
+		if(!environment || !environment(RETRO_ENVIRONMENT_GET_VARIABLE, &variable) || !variable.value) return fallback;
+		return std::memchr(variable.value, 0, PATH_MAX_BYTES) ? std::string(variable.value) : std::string(fallback);
+	}
+
+	// The variables, with the BIOSes the system folder holds now. The strings are kept: a frontend may read them later.
+	void declareOptions()
+	{
+		static std::string bios, cartridge;
+		bios = std::string("BIOS (next load); ") + AUTO;
+		const std::string system = directory(RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY);
+		size_t listed = 0;
+		if(!system.empty())
+			for(const app::BiosFile& f : app::listBioses(system))
+				// '|' separates the values.
+				if(f.file.find('|') == std::string::npos && listed++ < BIOS_VALUES_MAX) bios += "|" + f.file;
+		cartridge = std::string("Cartridge (next load); ") + AUTO;
+		for(const CartOption& c : CART_OPTIONS)
+			if(c.type != Cartridge::ACTION_REPLAY) cartridge += std::string("|") + c.name;
+		const retro_variable variables[] = {
+			{ OPTION_REGION, "Region (next load); bios|disc|japan|north-america|europe" },
+			{ OPTION_CARTRIDGE, cartridge.c_str() },
+			{ OPTION_BIOS, bios.c_str() },
+			{ nullptr, nullptr } };
+		environment(RETRO_ENVIRONMENT_SET_VARIABLES, const_cast<retro_variable*>(variables));
+	}
+
+	// The BIOS the option names, among the system folder's; else the one chosen for the disc.
+	app::BiosFile optionBios(const std::string& system, const std::string& discAreas)
+	{
+		const std::string wanted = option(OPTION_BIOS, AUTO);
+		if(wanted != AUTO)
+		{
+			for(const app::BiosFile& f : app::listBioses(system))
+				if(f.file == wanted) return f;
+			show(RETRO_LOG_WARN, "The BIOS " + wanted + " is not in the system folder: another is taken");
+		}
+		return chooseBios(system, discAreas);
+	}
+
 	bool load(const std::string& path)
 	{
 		const std::string system = directory(RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY);
@@ -403,7 +453,7 @@ namespace
 		std::unique_ptr<CdReader> disc = readDisc(hostPath(discs[0]));
 		const auto* info = disc->info();
 		const std::string areas = info ? info->region : std::string();
-		const app::BiosFile bios = system.empty() ? app::BiosFile() : chooseBios(system, areas);
+		const app::BiosFile bios = system.empty() ? app::BiosFile() : optionBios(system, areas);
 		if(bios.path.empty() || !readFile(bios.path, content.bios) || content.bios.size() != app::BIOS_SIZE)
 		{
 			show(RETRO_LOG_ERROR, "No Saturn BIOS: copy a 512 KB BIOS file into the frontend's system folder"
@@ -411,7 +461,11 @@ namespace
 			return false;
 		}
 		content.biosName = bios.file;
+		content.region = option(OPTION_REGION, "bios");
 		cartOverride = CART_BY_SERIAL;
+		const std::string wantedCart = option(OPTION_CARTRIDGE, AUTO);
+		for(const CartOption& c : CART_OPTIONS)
+			if(wantedCart == c.name && c.type != Cartridge::ACTION_REPLAY) cartOverride = c.type;
 		powerOn(std::move(disc));
 		content.discs = discs;
 		content.inDrive = discs[0];
@@ -526,6 +580,8 @@ RETRO_API void retro_set_environment(retro_environment_t cb)
 	logPrint = cb(RETRO_ENVIRONMENT_GET_LOG_INTERFACE, &log) ? log.log : nullptr;
 	bool noGame = false;
 	cb(RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME, &noGame);
+	try { declareOptions(); }
+	catch(const std::exception& e) { say(RETRO_LOG_WARN, "core options: %s", e.what()); }
 	static const retro_controller_description pads[] = { { "SATURN pad", RETRO_DEVICE_JOYPAD }, { "None", RETRO_DEVICE_NONE } };
 	static const retro_controller_info ports[PORTS + 1] = { { pads, 2 }, { pads, 2 }, { nullptr, 0 } };
 	cb(RETRO_ENVIRONMENT_SET_CONTROLLER_INFO, const_cast<retro_controller_info*>(ports));
@@ -652,11 +708,7 @@ RETRO_API void retro_run(void)
 		runFrame();
 		giveVideo();
 		giveAudio();
-		if(cart && cart->dirty)
-		{
-			if(content.cartDirtySince < 0) content.cartDirtySince = framesEmulated;
-			else if(framesEmulated - content.cartDirtySince >= BACKUP_WRITE_FRAMES) writeCartBackup();
-		}
+		if(framesEmulated % BACKUP_WRITE_FRAMES == 0) writeCartBackup();
 	}
 	catch(const std::exception& e)
 	{
