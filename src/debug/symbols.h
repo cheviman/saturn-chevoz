@@ -52,6 +52,12 @@ namespace debug
 		// the ELF gives one, reaches it; the cache-through mirror counts as the same address. "" when none does.
 		std::string functionAt(uint32_t address) const;
 
+		// The ELF's defined functions, in its symbol table's order (#263: a caller's name).
+		std::vector<Symbol> functions() const;
+		// `length` bytes the loadable segments put at `address` (their physical address); empty when one segment
+		// doesn't hold them all.
+		std::vector<uint8_t> loadedBytes(uint32_t address, size_t length) const;
+
 		struct Line
 		{
 			std::string file;       // the path as the line table has it

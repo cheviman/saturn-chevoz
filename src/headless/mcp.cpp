@@ -14,6 +14,7 @@
 #include "headless/mcp.h"
 
 #include "debug/debugger.h"
+#include "headless/mcp_heaps.h"
 #include "debug/proposal.h"
 #include "debug/symbols.h"
 #include "debug/video.h"
@@ -1859,6 +1860,7 @@ namespace
 		Json writeBackSchema = schema({ { "address", "string" }, { "length", "integer" } }, { "address" });
 		Json vdp1DotsSchema = schema({ { "index", "integer" } }, { "index" });
 		Json vramSchema = schema({ { "memory", "string" }, { "elf", "string" } }, { "memory" });
+		Json heapsSchema = schema({ { "elf", "string" }, { "frames", "integer" }, { "file", "string" }, { "video", "boolean" } }, {});
 
 		Json tools = saturn::jsonArray();
 		auto addTool = [&](const char* name, const char* desc, const Json& schema)
@@ -1898,6 +1900,7 @@ namespace
 		addTool("vdp2_screens", "VDP2's screens as its registers set them now (ST-058-R2), the renderer's own decode: per screen, drawn (false when BGON enables it but the cycle pattern or the VRAM leaves it out), bitmap or cells, cell size, colours, pattern name words, plane size, the plane addresses and bytes, scroll, zoom, priority, colour calculation and ratio, colour RAM offset, transparency, line and vertical cell scroll, line colour, shadow, mosaic and colour offset; the back screen's colour. The machine is left as it was.", emptySchema);
 		addTool("vdp2_cycles", "VDP2's VRAM cycle pattern (CYCA0L-CYCB1U, ST-058-R2 3.6): the registers, RAMCTL's split of each bank, the timings a line has (8, or 4 in high resolution), and per bank and timing the value written and the access the VDP2 obeys (a bank not split takes A0's and B0's pattern; a bank a rotation screen takes reads for it), with its name; faults: each read a screen needs and doesn't get, and why. The machine is left as it was.", emptySchema);
 		addTool("vram_map", "What occupies a video memory now, as the chips will read it: memory: vdp1-vram (command tables, Gouraud and lookup tables, characters), vdp2-vram (pattern names, characters, bitmaps, the back screen and line colour tables, line and cell scroll tables, rotation parameter and coefficient tables) or cram (the palettes the screens use, and the entries the sprites' palette dots read). Regions start, end (past the last byte), bytes and what. With load's record_writes each region also gives writers, who wrote its bytes last (master, slave, 68000, scu-dma LEVEL, and the function of elf or of the program load ran, else the PC), and memory sound-ram lists the runs one writer wrote.", vramSchema);
+		addTool("heaps", saturn::kHeapsToolDescription, heapsSchema);
 		addTool("propose_issue", "Something is missing or fails (a function, a tool, an emulator feature): write it as an issue instead of working around it. title and milestone (one line each; milestones: Emulator, SDK, ...), needed: what was needed, where: where it came up (file, port, sample), done_when: how to tell it is done. The emulator's evidence goes with it: both SH-2s' registers and last PCs, a screenshot, and the memory ranges of dump. Written to a new folder (body.md and the files); file: true also files it with GitHub's CLI, when the server was started for it. cpu: whose own areas a dump reads.", proposeSchema);
 
 		return saturn::jsonObject({ { "tools", tools } });
@@ -2047,6 +2050,8 @@ namespace
 					return rpcResult(id, toolVdp2Cycles());
 				if (pName->s == "vram_map")
 					return rpcResult(id, toolVramMap(toolArgs, session));
+				if (pName->s == "heaps")
+					return rpcResult(id, toolOk(saturn::heapsTool(session, toolArgs)));
 				if (pName->s == "propose_issue")
 					return rpcResult(id, toolPropose(toolArgs, session, options));
 				return rpcError(id, kInvalidParams, "unknown tool: " + pName->s);

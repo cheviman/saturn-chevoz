@@ -240,6 +240,11 @@ None of them changes the emulated state: they act on how the frame is composed f
   that can stop, which is how a point inside a frame is found again. A write, an input set now or a state loaded
   begins the history again. **`run`** with `hashes` gives each frame's picture hash (`--frame-hashes`' number) and the
   whole state's.
+- **`heaps`** (#263) reads the program's heaps from outside it, by its ELF's symbols and Janus's `mm/mm_layout.h`:
+  per heap (high and low work RAM, the RAM cartridge) the used and free bytes, the largest free block and the block
+  counts, and each block in use with the function that asked for it (seen at the allocator's entry and return, from
+  the first call on). With `video`, the bytes of VDP1 VRAM, VDP2 VRAM and colour RAM the chips read. `file` writes
+  the record as JSON. The headless's `--heaps` writes the same record for a run.
 
 ### The gdb stub (`chevoz_headless --gdb <port>`, cheviman/saturn-fullset#688)
 
