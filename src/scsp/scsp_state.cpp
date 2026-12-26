@@ -2,9 +2,9 @@
  *    Name:         scsp_state.cpp
  *    Description:  The SCSP's part of the save state (#91): the slots, the DSP's registers and the ring buffer,
  *                  walked in one order for saving and loading (machine/state_io.h).
- *    Version:      0.2.0
+ *    Version:      0.2.1
  *    Created:      29-11-2026
- *    Modified:     02-12-2026
+ *    Modified:     26-12-2026 (0.2.1: #319, the slot's loop mode and envelope segment checked)
  *    Author:       Sebastian Toyos
  */
 
@@ -18,6 +18,9 @@
 #define STATE_SLOT_SHIFTS	(MUTE_LEVEL + 1)
 #define STATE_SLOT_LFO_WAVES	4
 #define STATE_SLOT_LFO_POSITIONS	256
+// LPCTL, 2 bits ($00 b6:5), and the envelope's segment, 2 bits ($408's SGC): what names them indexes by them (#319).
+#define STATE_SLOT_LOOPS	4
+#define STATE_SLOT_PHASES	4
 // The least lfofms a sensitivity decodes to is 8, and the vibrato shifts by lfofms - 7 (_decodeLfo).
 #define STATE_SLOT_LFOFMS_LEAST	7
 // fsft: 0-7, or 23 less a 4-bit OCT (the $10 decode): the phase step and the vibrato shift by it.
@@ -39,6 +42,8 @@ namespace saturn
 			s.require(v.num == i, "SCSP slot number");
 			s.require(v.att >= 0 && v.att <= SCSP_ENV_MASK, "SCSP slot attenuation");
 			s.require(v.attackAcc >= 0 && v.attackAcc < STATE_SLOT_ATTACK_ACC, "SCSP slot attack accumulator");
+			s.require(v.lpctl >= 0 && v.lpctl < STATE_SLOT_LOOPS, "SCSP slot loop mode");
+			s.require(v.ecurp >= 0 && v.ecurp < STATE_SLOT_PHASES, "SCSP slot envelope segment");
 			s.require(v.mdl >= 0 && v.mdl < STATE_SLOT_FIELD4, "SCSP slot MDL");
 			s.require(v.isel >= 0 && v.isel < STATE_SLOT_FIELD4, "SCSP slot ISEL");
 			s.require(v.imxl >= 0 && v.imxl < STATE_SLOT_SHIFTS, "SCSP slot IMXL");
