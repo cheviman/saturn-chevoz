@@ -1770,7 +1770,7 @@ namespace
 		Json writeBackSchema = schema({ { "address", "string" }, { "length", "integer" } }, { "address" });
 		Json vdp1DotsSchema = schema({ { "index", "integer" } }, { "index" });
 		Json vramSchema = schema({ { "memory", "string" } }, { "memory" });
-		Json heapsSchema = schema({ { "elf", "string" }, { "frames", "integer" }, { "file", "string" } }, {});
+		Json heapsSchema = schema({ { "elf", "string" }, { "frames", "integer" }, { "file", "string" }, { "video", "boolean" } }, {});
 
 		Json tools = saturn::jsonArray();
 		auto addTool = [&](const char* name, const char* desc, const Json& schema)

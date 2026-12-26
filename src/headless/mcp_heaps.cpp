@@ -23,7 +23,8 @@ const char* const kHeapsToolDescription =
 	"free bytes, the largest free block and the blocks, and each block in use with the function that asked for it. The "
 	"first call starts watching: blocks asked for before it have no caller, so call it before running. elf: the program's "
 	"ELF, when load's disc was not it. frames: run that many frames first, a row of figures for each. file: also write the "
-	"record (every row since watching began, and the blocks) to this new .json file.";
+	"record (every row since watching began, and the blocks) to this new .json file. video: each row also gives the bytes of "
+	"VDP1 VRAM, VDP2 VRAM and colour RAM the chips read (vram_map).";
 
 namespace
 {
@@ -49,14 +50,16 @@ std::string heapsTool(debug::Session& session, const Json& args)
 	const Json* framesArg = jsonMember(args, "frames");
 	const int64_t frames = framesArg && framesArg->type == Json::NUMBER ? static_cast<int64_t>(framesArg->n) : 0;
 	if(frames < 0 || frames > 36000) throw debug::DebugError("heaps: frames: 0 to 36000");
+	const Json* videoArg = jsonMember(args, "video");
+	const bool video = videoArg && videoArg->type == Json::BOOL && videoArg->b;
 	const size_t before = tracker->frames().size();
 	for(int64_t i = 0; i < frames; i++)
 	{
 		const debug::Stop stop = session.run(1);
 		if(stop.inFrame) break;
-		tracker->sample(session.frame());
+		tracker->sample(session.frame(), video);
 	}
-	if(!session.inFrame()) tracker->sample(session.frame());
+	if(!session.inFrame()) tracker->sample(session.frame(), video);
 
 	const Json* fileArg = jsonMember(args, "file");
 	if(fileArg && fileArg->type == Json::STRING)

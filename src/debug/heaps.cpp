@@ -10,6 +10,7 @@
 
 #include "debug/debugger.h"
 #include "debug/symbols.h"
+#include "debug/video.h"
 #include "machine/json.h"
 
 #include "mm_layout.h"
@@ -72,6 +73,23 @@ namespace debug
 			for(const HeapLayout::Allocator& a : layout.allocators)
 				if(holds(a.address, a.code)) return true;
 			return false;
+		}
+
+		const char* const VIDEO_MEMORIES[3] = { "vdp1-vram", "vdp2-vram", "cram" };
+		const char* const VIDEO_NAMES[3] = { "vdp1Vram", "vdp2Vram", "cram" };
+
+		// The bytes of a memory in its map's ranges: in address order, and two readers of a byte give two ranges.
+		int64_t bytesRead(const std::vector<VramRegion>& regions)
+		{
+			int64_t bytes = 0;
+			uint32_t reached = 0;
+			for(const VramRegion& r : regions)
+			{
+				const uint32_t from = std::max(r.start, reached);
+				if(r.end > from) bytes += r.end - from;
+				reached = std::max(reached, r.end);
+			}
+			return bytes;
 		}
 
 		bool findSymbol(const Symbols& symbols, const char* name, Symbols::Symbol& out)
@@ -249,7 +267,7 @@ namespace debug
 			}
 	}
 
-	const HeapTracker::Frame& HeapTracker::sample(int64_t frame)
+	const HeapTracker::Frame& HeapTracker::sample(int64_t frame, bool video)
 	{
 		Frame f;
 		f.frame = frame;
@@ -263,6 +281,9 @@ namespace debug
 			f.usedBlocks[heap] = r.usedBlocks;
 			f.freeBlocks[heap] = r.freeBlocks;
 		}
+		if(video)
+			for(int m = 0; m < 3; m++)
+				f.video[m] = bytesRead(vramMap(VIDEO_MEMORIES[m]));
 		if(!frames_.empty() && frames_.back().frame == frame) frames_.back() = f;
 		else frames_.push_back(f);
 		return frames_.back();
@@ -308,6 +329,8 @@ namespace debug
 					+ ",\"largestFree\":" + std::to_string(f.largestFree[heap]) + ",\"usedBlocks\":" + std::to_string(f.usedBlocks[heap])
 					+ ",\"freeBlocks\":" + std::to_string(f.freeBlocks[heap]) + "}";
 			}
+			for(int m = 0; m < 3; m++)
+				if(f.video[m] >= 0) out += std::string(",\"") + VIDEO_NAMES[m] + "\":" + std::to_string(f.video[m]);
 			out += "}";
 		}
 		out += "\n],\"live\":[";

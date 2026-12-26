@@ -23,7 +23,8 @@ class HeapsWriter
 public:
 	// Reads the ELF and watches the machine from now on. False, with `error`: the ELF has no heaps to read, or the
 	// file can't be written.
-	bool open(const std::string& path, const std::string& elf, std::string& error);
+	// `video`: the video memories' bytes too, every frame (--heaps-video).
+	bool open(const std::string& path, const std::string& elf, bool video, std::string& error);
 	void endFrame(int64_t frame);
 	// Writes the record. False, with `error`: it can't be written, or no heap was ever in memory (the ELF isn't
 	// the program that ran, or it was never loaded).
@@ -33,6 +34,7 @@ public:
 
 private:
 	std::string _path, _summary;
+	bool _video = false;
 	std::unique_ptr<debug::HeapTracker> _tracker;
 };
 

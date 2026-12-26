@@ -17,9 +17,10 @@
 namespace saturn
 {
 
-bool HeapsWriter::open(const std::string& path, const std::string& elf, std::string& error)
+bool HeapsWriter::open(const std::string& path, const std::string& elf, bool video, std::string& error)
 {
 	this->_path = path;
+	this->_video = video;
 	try
 	{
 		const debug::Symbols symbols(std::filesystem::u8path(elf));
@@ -31,7 +32,7 @@ bool HeapsWriter::open(const std::string& path, const std::string& elf, std::str
 
 void HeapsWriter::endFrame(int64_t frame)
 {
-	if(this->_tracker) this->_tracker->sample(frame);
+	if(this->_tracker) this->_tracker->sample(frame, this->_video);
 }
 
 bool HeapsWriter::close(std::string& error)

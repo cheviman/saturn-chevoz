@@ -103,8 +103,18 @@ def callers(live):
 	return sorted((b["heap"], b["size"], b["caller"]) for b in live)
 
 
+def union(regions):
+	"""The bytes of vram_map's ranges, a byte read twice counted once."""
+	bytes_, reached = 0, 0
+	for start, end in sorted((int(r["start"], 16), int(r["end"], 16)) for r in regions):
+		bytes_ += max(0, end - max(start, reached))
+		reached = max(reached, end)
+	return bytes_
+
+
 def through_mcp(headless, discs, bios, work, record, stop):
-	"""The MCP's heaps tool over the same run: its rows and blocks are the record's."""
+	"""The MCP's heaps tool over the same run: its rows and blocks are the record's, and its video figures are what
+	vram_map (#262) gives at that point."""
 	disc = os.path.join(discs, "heaps_probe.cue")
 	client = mcp.Client(headless, os.path.join(work, "heaps_mcp.log"))
 	try:
@@ -116,11 +126,15 @@ def through_mcp(headless, discs, bios, work, record, stop):
 			step = min(100, stop - 1 - done)
 			client.data("heaps", {"elf": elf, "frames": step})
 			done += step
-		answer = client.data("heaps", {"elf": elf, "frames": 1})
+		answer = client.data("heaps", {"elf": elf, "frames": 1, "video": True})
 		row = answer["frames"][-1]
+		for memory, name in (("vdp1-vram", "vdp1Vram"), ("vdp2-vram", "vdp2Vram"), ("cram", "cram")):
+			want = union(client.data("vram_map", {"memory": memory})["regions"])
+			if row.pop(name) != want:
+				raise Failure("MCP: %s in use is not vram_map's %d bytes" % (name, want))
 		if row != record["frames"][-1] or answer["live"] != record["live"]:
 			raise Failure("MCP: heaps gives %s %s, the headless's record %s %s" % (row, answer["live"], record["frames"][-1], record["live"]))
-		print("ok   the MCP's heaps gives the record's row and blocks")
+		print("ok   the MCP's heaps gives the record's row and blocks, and vram_map's bytes in use")
 	finally:
 		client.close()
 
@@ -166,6 +180,18 @@ def main(argv):
 			raise Failure("the blocks alive after step 5:\n  want %s\n  got  %s" % (want, got))
 		print("ok   the eight blocks alive after step 5, each with its caller")
 
+		# The video memories every frame (the disc shows only the back screen, so little is read): the same hashes, so the maps' save and restore leave the machine as it was.
+		video, hashes = os.path.join(work, "video.json"), os.path.join(work, "video.hashes")
+		run(headless, os.path.join(discs, "heaps_probe.cue"), bios, stop, ["--frame-hashes", hashes, "--heaps", video,
+			"--heaps-elf", os.path.join(discs, "heaps_probe.elf"), "--heaps-video", "on"])
+		with open(hashes, "rb") as a, open(os.path.join(work, "heaps_probe.bare"), "rb") as b:
+			if a.read().splitlines() != b.read().splitlines()[:stop]:
+				raise Failure("--heaps-video: the frame hashes differ")
+		with open(video, encoding="utf-8") as f:
+			last = json.load(f)["frames"][-1]
+		if last["vdp2Vram"] <= 0:
+			raise Failure("--heaps-video: nothing read with the display on: %s" % last)
+		print("ok   --heaps-video: the hashes are the same; VDP1 VRAM %(vdp1Vram)d, VDP2 VRAM %(vdp2Vram)d, colour RAM %(cram)d bytes" % last)
 		through_mcp(headless, discs, bios, work, step5, stop)
 	except Failure as e:
 		print("FAIL %s" % e)

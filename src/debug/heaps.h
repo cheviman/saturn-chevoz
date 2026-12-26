@@ -104,9 +104,13 @@ namespace debug
 			std::array<bool, HEAPS> present{};
 			std::array<uint64_t, HEAPS> used{}, free{}, largestFree{};
 			std::array<uint32_t, HEAPS> usedBlocks{}, freeBlocks{};
+			// The bytes of VDP1 VRAM, VDP2 VRAM and colour RAM the chips read, by debug::vramMap (#262); -1: not asked.
+			//? Sound RAM waits on cheviman/saturn-chevoz#321.
+			std::array<int64_t, 3> video{ -1, -1, -1 };
 		};
 		// After a frame has ended: its figures, kept in frames(); the same frame again takes the last row's place.
-		const Frame& sample(int64_t frame);
+		// `video`: the video memories too, which saves and restores the machine for each (debug/video.h).
+		const Frame& sample(int64_t frame, bool video = false);
 		const std::vector<Frame>& frames() const { return frames_; }
 		// The blocks in use now, each with its caller.
 		std::vector<LiveBlock> live() const;
