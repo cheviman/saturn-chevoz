@@ -218,10 +218,11 @@ namespace machine
 	// 46: the Action Replay's two flash chips and its Comms Link registers (#295).
 	// 47: the CD block board's DREQ1 unit to come and the word on its way to the FIFO (#308; 46 on its branch).
 	// 48: the DMA ends kept while their level's next transfer runs (#314).
-// 49: the CD block's seek report (#284).
+	// 49: the CD block's seek report (#284).
 	// 50: $408's slot shown while a change of MSLC takes effect (#332).
 	// 51: an optimized INTBACK's time over, kept for the next one (#287).
-	const uint32_t STATE_VERSION = 51;
+	// 52: the SCU DSP's clock and its DMA's end, and its event, EV_SCU_DSP (#224).
+	const uint32_t STATE_VERSION = 52;
 	std::vector<uint8_t> saveState();
 	void loadState(const std::vector<uint8_t>& bytes);
 	// The product number a state was saved with, without loading it ("" when the bytes aren't a state).

@@ -513,6 +513,10 @@ namespace machine
 				// An SCU DMA transfer's time is up: its end interrupt (#126).
 				bus.scuDmaEvent();
 				break;
+			case EV_SCU_DSP:
+				// The SCU DSP's program reaches a DMA command or its END, or its DMA ends (#224).
+				bus.scuDspEvent();
+				break;
 			case EV_SCU_TIMER1:
 				// Timer 1's count reached 0, on its dot (#110); the clock stands at it (runFrame, #150).
 				bus.scuTimer1Zero();

@@ -2,9 +2,9 @@
  *    Name:         scu_state.cpp
  *    Description:  The SCU DSP's part of the save state (#91): the program RAM, data RAM, registers and flags,
  *                  walked in one order for saving and loading (machine/state_io.h).
- *    Version:      0.2.0
+ *    Version:      0.3.0
  *    Created:      29-11-2026
- *    Modified:     02-12-2026
+ *    Modified:     26-12-2026 (#224: the program's clock and its DMA's end)
  *    Author:       Sebastian Toyos
  */
 
@@ -40,6 +40,9 @@ namespace saturn
 		s.io(incFlg);
 		s.io(ra0);
 		s.io(wa0);
+		s.io(at);       // #224, version 50, with dmaEnd
+		s.io(dmaEnd);
+		s.require(dmaEnd >= 0, "SCU DSP DMA end");
 		// readLong, writeLong, onFinish: wiring (the bus connects them at reset).
 	}
 }

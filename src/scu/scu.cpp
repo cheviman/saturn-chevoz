@@ -108,6 +108,10 @@ void ScuDspEngine::reset()
 	//? What they hold after a reset on the console is not known: 0 here, so the emulator is deterministic.
 	this->ra0 = 0;
 	this->wa0 = 0;
+
+	this->at = 0;
+	this->dmaEnd = 0;
+	this->dmaCycles = 0;
 }
 
 bool ScuDspEngine::_bit(int b)
@@ -148,11 +152,11 @@ bool ScuDspEngine::flagT0() const
 	return (static_cast<uint32_t>(this->pcp) >> PCP_T0) & 1;
 }
 
-// T0 is set only by a DMA command waiting for the SCU's DMA engine (step): the native makes a DMA whole in its
-// command and clears T0 at its end, so a running program with T0 at 1 is one on standby (#250).
+// T0 is set by a DMA of the DSP's in flight, which has its end's cycle (dmaEnd, #224), and by a DMA command waiting for
+// the SCU's DMA engine (step), which has none: a running program with T0 at 1 and no end is one on standby (#250).
 bool ScuDspEngine::dmaWaiting() const
 {
-	return this->executing() && this->flagT0();
+	return this->executing() && this->flagT0() && this->dmaEnd == 0;
 }
 
 void ScuDspEngine::writeRegister(std::uint32_t offset, std::uint32_t value)
@@ -232,10 +236,11 @@ void ScuDspEngine::_writeControl(std::uint32_t val)
 	// program and hung after its first one. A write of 1 leaves E as it was.
 	//? whether a write of 1 sets E: the SCU User's Manual's entry for E (3.3, p. 52) is missing from our copy
 	const std::uint32_t keptE = (val & (1u << PCP_E)) != 0 ? (this->pcp & (1u << PCP_E)) : 0u;
-	// T0 is not kept (#250): a write ends a DMA command's wait for the SCU's DMA engine, and the program goes on from
-	// where the write leaves it; a run still at the command waits again (system_bus.cpp runs it after the write).
+	// A DMA command's wait for the SCU's DMA engine ends with a write (#250): T0 is not kept then, the program goes on
+	// from where the write leaves it, and a run still at the command waits again (system_bus.cpp runs it after the write).
+	// T0 of a DMA in flight stays: it is read only (p. 51) and the transfer goes on.
 	//? What the console does with a DMA command on standby when the port is written is not known.
-	const std::uint32_t kept = 0x00F80000u & ~(1u << PCP_T0);
+	const std::uint32_t kept = this->dmaEnd != 0 ? 0x00F80000u : 0x00F80000u & ~(1u << PCP_T0);
 	this->pcp = static_cast<uint32_t>((this->pcp & kept) | keptE | (val & 0x060380FF));
 
 	if (this->_bit(PCP_LE))
@@ -401,9 +406,98 @@ void ScuDspEngine::execute(int maxSteps)
 	}
 }
 
+// The other commands' bits 31-28: END and ENDI 1111 (Figure 4.12, p. 156); LPS 1110 with bit 27 (Figure 4.11, p. 153)
+static constexpr std::uint32_t DSP_CMD_END = 0xF;
+static constexpr std::uint32_t DSP_LPS_MASK = 0xF8000000u;
+static constexpr std::uint32_t DSP_LPS = 0xE8000000u;
+
 // A DMA command: bits 31-30 11 (the other commands) and 29-28 00 (SCU User's Manual 4.5, Figures 4.8-4.9, p. 132)
 static constexpr std::uint32_t DSP_CMD_SHIFT = 28;
 static constexpr std::uint32_t DSP_CMD_DMA = 0xC;
+
+// The T0 of a DMA in flight falls at its end (Table 4.6, p. 87)
+static void dspDmaEnded(ScuDspEngine& e, std::int64_t now)
+{
+	if (e.dmaEnd != 0 && e.dmaEnd <= now)
+	{
+		e.dmaEnd = 0;
+		e._setBit(PCP_T0, false);
+	}
+}
+
+// What the command at the PC takes. LPS "repeats the next step" LOP + 1 times (p. 155): it is one command, and only the
+// repeated one is run again. The native comes back through LPS for each repeat, so those passes take no time and the
+// last one, with LOP at 0, is the one counted.
+static std::int64_t dspCommandCycles(const ScuDspEngine& e)
+{
+	return (e.programRam[e.pc] & DSP_LPS_MASK) == DSP_LPS && e.lop != 0 ? 0 : DSP_STEP_CYCLES;
+}
+
+//ok, 26-12-2026 - one command on the clock, if it has ended by `now` (#224)
+// A DMA command with the DSP's own DMA still in flight waits for its end.
+//? No page says what a second DMA command does while T0 is set: one channel (1.1: four in all, levels 2-0 and the
+//? DSP's), so it waits.
+bool ScuDspEngine::_clockedStep(std::int64_t now)
+{
+	if (!this->executing())
+		return false;
+	dspDmaEnded(*this, this->at);
+	if (this->dmaEnd != 0 && (this->programRam[this->pc] >> DSP_CMD_SHIFT) == DSP_CMD_DMA)
+	{
+		if (this->dmaEnd > now)
+			return false;
+		this->at = this->dmaEnd;
+		dspDmaEnded(*this, this->at);
+	}
+	const std::int64_t cost = dspCommandCycles(*this);
+	if (this->at + cost > now)
+		return false;
+	this->dmaCycles = 0;
+	this->step();
+	// Waiting for the SCU's DMA engine: the command has not run, and no time of the DSP's passes (#250).
+	if (this->dmaWaiting())
+		return false;
+	this->at += cost;
+	if (this->dmaCycles != 0)
+	{
+		this->_setBit(PCP_T0, true);
+		this->dmaEnd = this->at + this->dmaCycles;
+	}
+	return true;
+}
+
+// A program with no END runs on, its PC going round the program RAM, until the CPU stops it: nothing caps it.
+void ScuDspEngine::advance(std::int64_t now)
+{
+	while (this->_clockedStep(now))
+	{
+	}
+	dspDmaEnded(*this, now);
+}
+
+// A copy of the engine runs ahead to the next command that is seen outside it: up to there the program depends on
+// nothing outside (the CPU's writes to the ports set the time again), so the cycle is exact.
+std::int64_t ScuDspEngine::nextEffect(int maxSteps) const
+{
+	const std::int64_t dma = this->dmaEnd != 0 ? this->dmaEnd : INT64_MAX;
+	if (!this->executing() || this->dmaWaiting())
+		return dma;
+	ScuDspEngine ahead = *this;
+	ahead.stepHook = nullptr;
+	for (int n = 0; n < maxSteps; n++)
+	{
+		const std::uint32_t kind = ahead.programRam[ahead.pc] >> DSP_CMD_SHIFT;
+		if (kind == DSP_CMD_DMA)
+		{
+			const std::int64_t start = ahead.dmaEnd > ahead.at ? ahead.dmaEnd : ahead.at;
+			return std::min(dma, start + DSP_STEP_CYCLES);
+		}
+		if (kind == DSP_CMD_END)
+			return std::min(dma, ahead.at + DSP_STEP_CYCLES);
+		ahead._clockedStep(INT64_MAX);
+	}
+	return std::min(dma, ahead.at);
+}
 
 //ok, 28-11-2026 - executes exactly one VLIW instruction of the microprogram (the ALU only for operation commands, #20)
 void ScuDspEngine::step()
@@ -420,12 +514,11 @@ void ScuDspEngine::step()
 	// it: it starts a level 0 of 64 KB from work RAM-H into VDP1 VRAM, and 64 cycles later a DSP program whose DMA
 	// copies that VRAM into sound RAM, the buffer its power-on sound loops; made at once, the copy read the VRAM
 	// before the level wrote it and the sound's first lap, 1.88 to 3.01 s, was silent, where Mednafen plays it.
-	// The command is issued and waits: T0 is set at a DMA's start and reset at its end (Table 4.6, p. 87), and the
-	// program stays at the command. The observer sees it once, when it runs.
+	// The command is issued and waits: T0 is set, and the program stays at the command. The observer sees
+	// it once, when it runs.
 	//? Where the DSP's channel stands among the levels' priorities (2 over 1 over 0, 3.2, p. 41) is not given: the
 	//? engine's order is #126's //?. On the console the DSP runs on while its DMA waits (a JMP T0 loop); here it stops
-	//? at the command, its run has no time of its own (HLE). The console decides (a level 0 into VRAM and a DSP DMA
-	//? reading it back at once).
+	//? at the command (#255). The console decides (a level 0 into VRAM and a DSP DMA reading it back at once).
 	if ((instruction >> DSP_CMD_SHIFT) == DSP_CMD_DMA && this->dmaBusy && this->dmaBusy())
 	{
 		this->_setBit(PCP_T0, true);
@@ -843,6 +936,10 @@ static std::uint32_t dspDmaImmCount(std::uint32_t inst)
 	return setting == 0 ? DSP_DMA_IMM_ZERO_COUNT : setting;
 }
 
+static bool isDspDmaBBus(std::uint32_t addr);
+// A long word to the B-bus is two 16-bit writes
+static constexpr std::int64_t DSP_DMA_BBUS_WRITES = 2;
+
 // The DMA command's fields (SCU User's Manual, Figures 4.8 and 4.9, p. 131): H in bit 14, the count's form in 13 (0
 // an immediate in 7-0, 1 a data RAM in 2-0), the direction in 12 (0 D0 to the DSP, 1 the DSP to D0) and the RAM in
 // 10-8. Bit 10 is program RAM (pp. 134, 136, 138: "PRG selects program RAM", bits 9-8 then 00).
@@ -877,6 +974,12 @@ void ScuDspEngine::_executeDma(std::uint32_t inst)
 		return;
 
 	const std::uint32_t count = dspDmaBit(inst, DSP_DMA_FROM_RAM_BIT) ? this->_readCounterMd(inst) : dspDmaImmCount(inst);
+	// Its time (#224): a cycle each write, the SCU DMA's best case (system_bus.cpp, #126), two for a long word to the
+	// B-bus, whose writes are 16 bits (pp. 133, 135).
+	//? Not measured for the DSP's channel, neither way: the source's reads are not counted, sound RAM's 13.47 cycles a
+	//? write (#206) was measured on level 2 only, and the data moves whole at the command, T0 held for its time (#210).
+	const bool toBBus = toBus && isDspDmaBBus(this->wa0 << 2);
+	this->dmaCycles = static_cast<std::int64_t>(count) * (toBBus ? DSP_DMA_BBUS_WRITES : 1);
 	const std::uint32_t startRa0 = this->ra0;
 	const std::uint32_t startWa0 = this->wa0;
 	if (toBus)
@@ -991,9 +1094,10 @@ static constexpr std::uint32_t DSP_PRG_MASK = 0xFF;
 //? words it wraps, as data RAM's page does (Technical Bulletin #39).
 //? The PC: the DMA doesn't change it (no page says it does), and the program goes on from the command after the DMA.
 //? On the console the DSP runs on while its DMA moves words (Table 4.6: T0 until the end signal; the JMP T0 loops)
-//? and the command after the DMA is already fetched (p. 85: pre-fetched commands are executed); here the DMA ends
-//? before the next command is fetched (scu.h: the DSP's DMA has no time of its own). A load over the commands the
-//? loader runs next is where the two could differ. The console decides (a load at the loader's own addresses).
+//? and the command after the DMA is already fetched (p. 85: pre-fetched commands are executed); here the words move
+//? whole at the command, before the next one is fetched (T0 alone is held for the transfer's time, #224). A load over
+//? the commands the loader runs next is where the two could differ. The console decides (a load at the loader's own
+//? addresses).
 void ScuDspEngine::_dmaToProgram(std::uint32_t inst, std::uint32_t count)
 {
 	const std::uint32_t step = this->_dmaReadStep(inst, this->ra0 << 2);

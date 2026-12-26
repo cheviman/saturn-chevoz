@@ -716,6 +716,7 @@ namespace
 	// The DSP's DMA standby flag, DDWT: item 12 of Figure 3.13, bit 1 (the levels' standby flags are the higher bit of
 	// each pair, the operation flag DDMV bit 0)
 	constexpr uint32_t SCU_DSTA_DDWT = 1u << 1;
+	constexpr uint32_t SCU_DSTA_DDMV = 1u << 0;
 	// The indirect table: three long words a transfer, the byte number, the write address and the read address,
 	// with bit 31 of the last read address set (the bulletin, item 25; the manual's Figure 2.8, p. 23, is the
 	// earlier four-word table "with the read and write addresses reversed", which item 25 replaces)
@@ -1471,8 +1472,10 @@ void SystemBus::_scuDmaAdvance(int64_t now)
 	}
 	this->scuDmaAdvancing = false;
 	this->initiator = before;
-	// A DSP DMA command waiting behind the engine's transfers (#250, scu.cpp's step) goes when the last has ended.
-	if(this->scuDmaRuns.empty() && this->scuDsp && this->scuDsp->dmaWaiting()) this->_scuDspRun();
+	// A DSP DMA command waiting behind the engine's transfers (#250, scu.cpp's step) goes when the last has ended. The
+	// DSP asking from inside its own run (_scuDmaBusy) goes on by itself.
+	if(this->scuDmaRuns.empty() && this->scuDsp && this->scuDsp->dmaWaiting() && !this->scuDspAdvancing)
+		this->_scuDspRun(this->plan ? std::min(now, this->plan->cycleAlive()) : 0);
 }
 
 // Whether the engine has a level's transfer in operation or on standby now (#250): a DSP DMA command waits behind it.
@@ -1486,17 +1489,66 @@ bool SystemBus::_scuDmaBusy()
 	return !this->scuDmaRuns.empty();
 }
 
-// The SCU DSP's program from where it stands. HLE, without cycle timing: it runs to its end, to a DMA command that
-// waits for the SCU's DMA engine (#250; _scuDmaAdvance runs it again when the engine is free) or to the step cap.
-void SystemBus::_scuDspRun()
+// How far ahead the DSP's next effect is looked for, in commands: a host grain, not the hardware's. A program further
+// from it than this has its event there, and looks again.
+static constexpr int SCU_DSP_LOOK_AHEAD = 512;
+
+// The SCU DSP's program up to `now`, a command every two SH-2 cycles (#224, scu.cpp's advance).
+void SystemBus::_scuDspAdvance(int64_t now)
 {
+	if(this->scuDspAdvancing) return;
+	this->scuDspAdvancing = true;
 	const Initiator before = this->initiator;
 	this->initiator = Initiator::SCU_DSP;
-	// Step cap: a microprogram without END cannot hang the browser.
-	this->scuDsp->execute(0x10000);
+	this->scuDsp->advance(now);
 	this->initiator = before;
-	if(this->scuDsp->executing() && !this->scuDsp->dmaWaiting() && this->logging)
-		this->_registerUnknown("W", 0x05FE0080, 4);   // did not finish: to the radar
+	this->scuDspAdvancing = false;
+}
+
+void SystemBus::_scuDspCatchUp()
+{
+	if(this->plan && this->scuDsp) this->_scuDspAdvance(this->plan->cycleAlive());
+}
+
+// The DSP's event at its next effect: a DMA command or an END land on their cycle, and T0 falls on its own.
+void SystemBus::_scuDspSchedule()
+{
+	if(!this->plan || this->scuDspAdvancing) return;
+	const int64_t due = this->scuDsp->nextEffect(SCU_DSP_LOOK_AHEAD);
+	if(due == INT64_MAX)
+	{
+		this->plan->cancel(EV_SCU_DSP);
+		return;
+	}
+	this->plan->scheduleIn(EV_SCU_DSP, due);
+	this->segmentCut = true;
+}
+
+// The program started by a PPAF write, or its DMA command set free by the SCU's DMA engine, at `now`.
+void SystemBus::_scuDspRun(int64_t now)
+{
+	if(!this->plan)
+	{
+		// A test's rig with no system clock: whole, capped, so a program with no END returns.
+		const Initiator before = this->initiator;
+		this->initiator = Initiator::SCU_DSP;
+		this->scuDsp->execute(0x10000);
+		this->initiator = before;
+		return;
+	}
+	// A command set free of its wait is no longer on standby: T0 reads 0 until it runs, at its own time (it finds the
+	// engine busy again otherwise, and waits again).
+	if(this->scuDsp->dmaWaiting()) this->scuDsp->_setBit(PCP_T0, false);
+	this->scuDsp->at = std::max(this->scuDsp->at, now);
+	this->_scuDspAdvance(now);
+	this->_scuDspSchedule();
+}
+
+void SystemBus::scuDspEvent()
+{
+	if(!this->plan) return;
+	this->_scuDspAdvance(this->plan->cycle);
+	this->_scuDspSchedule();
 }
 
 // The next time the engine must move: the front stretch's end, or SCU_DMA_SLICE_CYCLES on, whichever comes first, so
@@ -1556,14 +1608,16 @@ void SystemBus::_scuDma(int channel)
 // A transfer whose last write is made by now has stopped, though its end interrupt is raised by this cycle's event.
 // The read moves nothing: the engine is brought up to date at every stretch's end (_scuDmaSchedule), so only the
 // front transfer's last stretch can have ended since.
-// The DSP's DMA command waiting behind the engine's transfers (#250) is on standby: DDWT, bit 1.
+// The DSP's DMA command waiting behind the engine's transfers (#250) is on standby: DDWT, bit 1. Its DMA in flight is
+// in operation: DDMV, bit 0 (#224). //? Neither bit has been read on the console (#277).
 //? Not modelled: D0BK and D1BK (bits 16, 17: a level interrupted by a higher one; the engine runs the levels in the
 //? order they started, the priorities are #126's //?), DACSA, DACSB and DACSD (bits 20 to 22: the bus being
-//? accessed) and the DSP's DDMV (bit 0: the DSP's DMA is made whole when it runs, scu.cpp).
+//? accessed).
 uint32_t SystemBus::_scuDsta()
 {
 	// A bus without the system clock ends a transfer at once (_scuDma): nothing is ever in operation.
 	if(!this->plan) return 0;
+	this->_scuDspCatchUp();
 	const int64_t now = this->plan->cycleAlive();
 	uint32_t dsta = 0;
 	bool running = false;
@@ -1576,6 +1630,7 @@ uint32_t SystemBus::_scuDsta()
 		running = true;
 	}
 	if(this->scuDsp && this->scuDsp->dmaWaiting()) dsta |= SCU_DSTA_DDWT;
+	if(this->scuDsp && this->scuDsp->dmaEnd != 0) dsta |= SCU_DSTA_DDMV;
 	return dsta;
 }
 
@@ -2785,6 +2840,7 @@ void SystemBus::_clockChangeReset()
 	this->scuDmaEndKept = fresh->scuDmaEndKept;
 	this->scuDmaRuns.clear();   // the engine is free again: since #145 it is free when no run is left
 	this->scuDsp->reset();
+	if(this->plan) this->plan->cancel(EV_SCU_DSP);
 	// VDP1: its VRAM and the frame buffer kept (above; the displayed bank is the Vdp1 object's, which the machine
 	// carries over), the registers the power on's but for the erase's, which keep what they held. TVMR and FBCR at 0.
 	// The status registers and PTMR are the power on's, and a bank change, erase or draw asked for before the reset is
@@ -6595,7 +6651,10 @@ uint32_t SystemBus::_mmioReadDevice(uint32_t a, int size)
 		// are answered by the DSP, not by the register RAM. The BIOS reads 0x80 in a loop
 		// waiting for the EX bit to go off when the microprogram ends.
 		if(this->scuDsp && size == 4 && (offScu == 0x80 || offScu == 0x8C))
+		{
+			this->_scuDspCatchUp();
 			return this->scuDsp->readRegister(offScu);
+		}
 		// DSTA is the DMA engine's state, not what was written there (#134): a read of any of its bytes takes it,
 		// and changes nothing of the machine's state (scuDmaRuns is what a save state keeps, #91).
 		if(offScu >= SCU_DSTA && offScu + size <= SCU_DSTA + SCU_DSTA_BYTES)
@@ -7262,15 +7321,18 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 				return;
 			}
 			// SCU DSP (0x80-0x8C): control, microprogram load and data RAM.
-			// When the Program Control Port is written with the EX bit started, the DSP
-			// has to run: the BIOS sits in a busy-wait on EX and does not advance
-			// until the program ends (END instruction). It is executed right away:
-			// HLE, without cycle timing (the SCU DMAs take their time since #126, see _scuDma),
-			// up to a DMA command that waits behind the SCU DMA's transfers (#250, _scuDspRun).
+			// A Program Control Port write with EX starts the program, which runs on the system clock (#224,
+			// _scuDspRun); the BIOS waits for EX to fall, at its END. The program is brought up to the write first, and
+			// its event set again after it: the write may stop it, move its PC or end a DMA command's wait (#250).
 			if(this->scuDsp && size == 4 && off >= 0x80 && off <= 0x8C)
 			{
+				this->_scuDspCatchUp();
+				const bool ran = this->scuDsp->executing() && !this->scuDsp->dmaWaiting();
 				this->scuDsp->writeRegister(off, value);
-				if(off == 0x80 && this->scuDsp->executing()) this->_scuDspRun();
+				// Started, or set free of a wait: its next command starts now. One already running keeps its pace.
+				if(off == 0x80 && this->scuDsp->executing() && !ran)
+					this->_scuDspRun(this->plan ? this->plan->cycleAlive() : 0);
+				else this->_scuDspSchedule();
 				return;
 			}
 			this->_writeRegBE(this->scuRegs.data(), off, value, size);

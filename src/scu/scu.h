@@ -1,9 +1,9 @@
 /**
  *    Name:         scu.h
  *    Description:  Sega Saturn SCU DSP (32-bit VLIW processor); a line-for-line port of htmlsaturn's scu.js.
- *    Version:      0.4.1
+ *    Version:      0.5.0
  *    Created:      16-11-2026
- *    Modified:     21-12-2026 (#241: the DMA command decoded by its fields, and its load of program RAM)
+ *    Modified:     26-12-2026 (#224: the program and its DMA take their time on the system clock), 21-12-2026 (#241: the DMA command decoded by its fields, and its load of program RAM)
  *    Author:       Sebastian Toyos
  */
 
@@ -38,6 +38,10 @@ static constexpr int PCP_S  = 22; // Sign
 static constexpr int PCP_T0 = 23; // D0 bus use / DMA execute flag
 static constexpr int PCP_EP = 25; // Temporary stop (pause)
 static constexpr int PCP_PR = 26; // Pause cancel
+
+// One step, in SH-2 cycles: "DSP operates at half the frequency of the main CPU. As a result, one step takes about 70
+// nsec" (SCU User's Manual, ST-097-R5, the hardware overview's chapter 1).
+static constexpr std::int64_t DSP_STEP_CYCLES = 2;
 
 class ScuDspEngine {
 public:
@@ -128,6 +132,20 @@ public:
     // 32-bit integer holding the WA0 register (written by _writeD1/_writeLoadImm).
     std::uint32_t wa0;
 
+    // The program's time on the system clock (#224), in SH-2 cycles. `at`: where the next command starts. `dmaEnd`:
+    // where the DSP's DMA in flight ends and T0 falls (0: none). `dmaCycles`: what the DMA command just executed takes,
+    // read by the clocked run at once (not state).
+    std::int64_t at = 0;
+    std::int64_t dmaEnd = 0;
+    std::int64_t dmaCycles = 0;
+
+    // The program up to `now`, a command every DSP_STEP_CYCLES (#224): the commands that have ended by then, the DMA's
+    // T0 falling at its end. It stops at a DMA command that waits for the SCU's DMA engine (#250).
+    void advance(std::int64_t now);
+    // The next cycle at which the program does something seen outside it, having run nothing: a DMA command or an END
+    // ends, or a DMA in flight ends. At most `maxSteps` commands ahead. INT64_MAX: nothing to come.
+    std::int64_t nextEffect(int maxSteps) const;
+
     ScuDspEngine();
 
     void connectBus(std::function<std::uint32_t(std::uint32_t)> readLong, std::function<void(std::uint32_t, std::uint32_t)> writeLong,
@@ -163,7 +181,8 @@ public:
     void _writeD1(std::uint32_t num, std::uint32_t val);
     void _writeLoadImm(std::uint32_t num, std::uint32_t val);
 
-    // Execution
+    // Execution. execute() runs with no time, as on a bus with no system clock (a test's rig).
+    bool _clockedStep(std::int64_t now);
     void execute(int maxSteps);
     void step();
 
