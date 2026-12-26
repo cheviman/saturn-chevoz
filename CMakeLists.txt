@@ -610,6 +610,9 @@ if(Python3_Interpreter_FOUND)
 	# state of the run without a client (whose pictures are the plain headless's); the sections are --dump's and --trace's
 	# bytes; breakpoints, an instruction step, a watchpoint, a tracepoint, pokes and payloads past their ceilings keep the
 	# stream in step. The control: after a poke the state parts from the run without it.
+	# The run's one log (#92): a boot ROM's SCI line comes out of --log, the MCP's log and Saturn Explorer's block.
+	add_test(NAME debug_log COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/debug/log.py
+		$<TARGET_FILE:chevoz_headless> ${CMAKE_CURRENT_BINARY_DIR}/debug-log-test)
 	add_test(NAME debug_se_live COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/debug/se_live.py
 		$<TARGET_FILE:chevoz_headless> ${CMAKE_CURRENT_BINARY_DIR}/debug-se-live-test --frames 60)
 	# chevoz_headless --cart-flash (#316): a boot ROM programs a sector of the Action Replay's flash, the image written

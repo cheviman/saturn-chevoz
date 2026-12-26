@@ -12,6 +12,7 @@
  *    Author:       Sebastian Toyos
  */
 #include "debug/debugger.h"
+#include "debug/log_stream.h"
 #include "debug/program.h"
 #include "cd/cd.h"
 #include "cd/cd_board.h"
@@ -857,6 +858,7 @@ namespace debug
 					f.kind = StopKind::Fault;
 					return f;
 				}
+				SciLog::flush();   // the log's lines of the frame (#92)
 				// The SCSP's samples are taken every frame, as the window takes them: nobody listens here.
 				AudioFrame audio;
 				drainAudio(bus.scspEngine, audio);
@@ -1238,6 +1240,7 @@ namespace debug
 			loadedProgramFile_ = options.disc;
 		}
 		loaded_ = true;
+		sciLog_.attach(*cpu, *cpuSlave, [](const std::string& line) { runLog().add(LogLevel::INFO, line); });
 		return disc_;
 	}
 

@@ -22,6 +22,7 @@
 
 #include "machine/machine.h"
 #include "debug/program.h"
+#include "debug/sci_log.h"
 #include "scsp/ring_watch.h"
 
 #include <array>
@@ -458,6 +459,7 @@ namespace debug
 		std::unique_ptr<RingWatch> ringWatch_;      // the bus's, while this machine is loaded (#328)
 		std::unique_ptr<WriteRecord> writeRecord_;  // the same, for the maps' writers (#321)
 		std::unique_ptr<Core> core_;
+		SciLog sciLog_;          // the SH-2s' SCI lines into runLog() (#92)
 		std::vector<uint8_t> loadedBios_;
 		Program loadedProgram_;
 		std::string loadedProgramFile_;     // UTF-8, as load's `disc` gave it; "" without a program

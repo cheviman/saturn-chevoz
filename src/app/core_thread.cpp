@@ -108,29 +108,6 @@ namespace app
 		return true;
 	}
 
-	// A line with no end is cut here: a program that never sends one, or a link cable's bytes.
-	constexpr size_t SCI_LINE_MAX = 512;
-
-	void CoreThread::attachSci()
-	{
-		for(std::string& line : sciLine) line.clear();
-		cpu->sciOut = [this](const Sh2&, int64_t, uint8_t byte) { sciByte(0, byte); };
-		cpuSlave->sciOut = [this](const Sh2&, int64_t, uint8_t byte) { sciByte(1, byte); };
-	}
-
-	void CoreThread::sciByte(int which, uint8_t byte)
-	{
-		std::string& line = sciLine[which];
-		if(byte != '\n')
-		{
-			// Other control characters would break the file's one line per line; "\r" ends a line with "\n".
-			if(byte != '\r') line.push_back(byte < 0x20 && byte != '\t' ? '.' : static_cast<char>(byte));
-			if(line.size() < SCI_LINE_MAX) return;
-		}
-		std::clog << (which ? "sci slave" : "sci master") << " f=" << framesEmulated << ": " << line << std::endl;
-		line.clear();
-	}
-
 	CoreThread::CoreThread(SDL_AudioStream* audio) : audio(audio) {}
 
 	CoreThread::~CoreThread()
@@ -183,7 +160,7 @@ namespace app
 		}
 		cpuSlave->tracing = true;
 		cpu->tracing = true;
-		attachSci();
+		sciLog.attach(*cpu, *cpuSlave, [](const std::string& line) { std::clog << line << std::endl; });
 		static_assert(CORE_CART_BY_SERIAL == machine::CART_BY_SERIAL, "core_thread.h's copy of CART_BY_SERIAL");
 		if(discMounted) discMounted(product);
 		// The callback chose the cartridge from the settings: the slot takes it before the first frame (#91).
@@ -651,8 +628,7 @@ namespace app
 			}
 
 			// The characters that finished by the frame's end (#144's flush).
-			cpu->sciFlush();
-			cpuSlave->sciFlush();
+			debug::SciLog::flush();
 
 			std::string error;
 			if(!composeFrameApart(composed, error))

@@ -11,6 +11,7 @@
  */
 #pragma once
 
+#include "debug/sci_log.h"
 #include "debug/video.h"
 #include "headless/replay.h"
 
@@ -215,11 +216,8 @@ namespace app
 		void serveVideoRequest();
 		// The switches' layers on the VDP2 as it stands (a SYSRES builds another); true when that changed them.
 		bool applyLayers();
-		// Each SH-2's SCI characters (#92, #26) go to std::clog a line at a time, "sci master f=N: text", and so to
-		// the log. It only reads the machine (Sh2::sciOut, sciFlush).
-		void attachSci();
-		void sciByte(int which, uint8_t byte);
-		std::string sciLine[2];
+		// Each SH-2's SCI lines (#92, #26, debug/sci_log.h) go to std::clog, and so to the log.
+		debug::SciLog sciLog;
 		std::atomic<unsigned> layerMask{0};
 		unsigned layersApplied = 0;   // the core thread's
 		bool startRecording(std::string& error);

@@ -215,6 +215,11 @@ None of them changes the emulated state: they act on how the frame is composed f
   in sound RAM's own addresses, `writer` (`master`, `slave`, `m68k`, `scu-dma`, `scu-dsp`), and the writer's `pc` or,
   for the SCU's DMA, its `level`. It lasts until the next `load`. After a state loaded or a step back the notices given stay, none is given twice,
   and what was written before that point is not known.
+- **`log` gives the run's one log** (#92, `debug/log_stream.h`): each SH-2's SCI lines, what a program prints
+  (cheviman/saturn-fullset#26), as `sci master f=N: text`, with the emulator's own lines in the window; each with its
+  number, frame, level and source, oldest first, the last 2000. `after` reads on from a number, `source` keeps one.
+  The same lines are in the window's "Log" panel and file, in Saturn Explorer's log block, and on
+  `chevoz_headless --log`'s stderr.
 - **`propose_issue` writes what is missing** (#7): a title, a milestone, what was needed, where it came up and its
   Done when, in a new folder with the evidence of the moment (both SH-2s' registers and last PCs, a screenshot, the
   memory ranges asked for). With `file`, and only in a server started with `--gh <full path of gh> --gh-repo <owner/name>`,

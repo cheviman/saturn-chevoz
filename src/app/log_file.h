@@ -10,6 +10,8 @@
 #pragma once
 
 #include <fstream>
+#include "debug/log_stream.h"
+
 #include <deque>
 #include <functional>
 #include <vector>
@@ -31,18 +33,11 @@ namespace app
 	// The run before this one's log, kept beside it: the run that crashed is the one before the report.
 	const char* const LOG_FILE_PREVIOUS = "chevoz.previous.log";
 
-	// One line of the run's log as the development layer's panel reads it (#92).
-	enum class LogLevel { INFO, ERROR };
-	struct LogLine
-	{
-		uint64_t number;      // 1 for the run's first line; it only grows
-		LogLevel level;       // std::cerr's lines are errors
-		std::string source;   // one of LOG_SOURCES, from how the line starts
-		std::string text;     // as in the file, without the time
-	};
-	// The sources a line can have: the emulator's own lines, SDL's, and each SH-2's SCI (#26, a program's own log).
-	const char* const LOG_SOURCES[] = { "chevoz", "sdl", "sci master", "sci slave" };
-	const size_t LOG_KEPT = 2000;   // lines held for the panel; the file has them all
+	// The run's one log (debug/log_stream.h): std::cerr's lines are errors.
+	using debug::LogLevel;
+	using debug::LogLine;
+	using debug::LOG_SOURCES;
+	using debug::LOG_KEPT;
 
 	// A stream buffer that writes each line to the file, prefixed with the wall time "HH:MM:SS.mmm ", and passes
 	// every character on to the stream's own buffer unchanged. Lines from several threads don't mix: a line is
@@ -89,13 +84,10 @@ namespace app
 		const std::string& path() const { return filePath; }
 		const std::string& folder() const { return folderPath; }
 		// The lines after number `after`, oldest first, of the last LOG_KEPT written since open().
-		std::vector<LogLine> linesAfter(uint64_t after);
+		std::vector<LogLine> linesAfter(uint64_t after) const { return debug::runLog().linesAfter(after); }
 	private:
 		std::ofstream file;
 		std::mutex lock;
-		void keep(LogLevel level, const std::string& text);   // called with `lock` held
-		std::deque<LogLine> kept;                             // guarded by `lock`
-		uint64_t count = 0;
 		std::unique_ptr<TeeBuf> cerrTee, clogTee;
 		std::string filePath, folderPath;
 	};
