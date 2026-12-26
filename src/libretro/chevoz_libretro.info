@@ -1,0 +1,35 @@
+# The core's description for libretro's frontends (#93), in the format of libretro-core-info. Kept beside the core's
+# source; submitting it to libretro's list is Sebas's call.
+display_name = "Sega - Saturn (chevoz)"
+authors = "Sebastian Toyos"
+supported_extensions = "cue|iso|bin|img|chd|m3u"
+corename = "chevoz"
+categories = "Emulator"
+license = "GPLv2+"
+display_version = "0.1.0"
+
+manufacturer = "Sega"
+systemname = "Saturn"
+systemid = "sega_saturn"
+database = "Sega - Saturn"
+
+supports_no_game = "false"
+savestate = "true"
+savestate_features = "deterministic"
+cheats = "false"
+input_descriptors = "true"
+memory_descriptors = "false"
+libretro_saves = "true"
+core_options = "true"
+hw_render = "false"
+needs_fullpath = "true"
+disk_control = "true"
+is_experimental = "true"
+
+firmware_count = 1
+firmware0_desc = "A Saturn BIOS, any file name (512 KB)"
+firmware0_path = "sega_101.bin"
+firmware0_opt = "true"
+notes = "chevoz takes every 512 KB Saturn BIOS in the system folder, whatever its name, and picks the one for the disc's area."
+
+description = "Low-level Sega Saturn emulator, the judge of the saturn-fullset SDK."
