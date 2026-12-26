@@ -803,6 +803,29 @@ if(Python3_Interpreter_FOUND AND CHEVOZ_SH_GCC AND CHEVOZ_SH_OBJCOPY AND CHEVOZ_
 else()
 	message(STATUS "Python 3, or sh2eb-elf-gcc, -objcopy or -gdb not in ${SATURN_TOOLCHAIN}/bin: debug_gdb not registered")
 endif()
+# chevoz's own boot ROM (#335, firmware/bootrom): for the checks that must run with no console BIOS, built when the
+# toolchain's gcc is there, and used only by a run that names its file as the BIOS. bootrom boots a disc made by the
+# test on it and runs a program that calls its services; the controls, a disc with no IP.BIN header and one with no
+# file, stop with the reason on the SCI.
+if(CHEVOZ_SH_GCC AND CHEVOZ_SH_OBJCOPY)
+	set(_bootrom_dir ${CMAKE_CURRENT_SOURCE_DIR}/firmware/bootrom)
+	set(_bootrom ${CMAKE_CURRENT_BINARY_DIR}/chevoz-bootrom)
+	add_custom_command(OUTPUT ${_bootrom}.bin
+		COMMAND ${CHEVOZ_SH_GCC} -m2 -mb -Os -ffreestanding -fno-tree-loop-distribute-patterns -nostdlib -Wall -Wextra
+			-T ${_bootrom_dir}/bootrom.ld ${_bootrom_dir}/start.S ${_bootrom_dir}/boot.c -lgcc -o ${_bootrom}.elf
+		COMMAND ${CHEVOZ_SH_OBJCOPY} -O binary ${_bootrom}.elf ${_bootrom}.bin
+		DEPENDS ${_bootrom_dir}/bootrom.ld ${_bootrom_dir}/bootrom.h ${_bootrom_dir}/start.S ${_bootrom_dir}/boot.c
+		COMMENT "Building chevoz's boot ROM for the checks")
+	add_custom_target(bootrom ALL DEPENDS ${_bootrom}.bin)
+	if(Python3_Interpreter_FOUND)
+		add_test(NAME bootrom COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/machine/bootrom.py
+			$<TARGET_FILE:chevoz_headless> ${_bootrom}.bin ${CHEVOZ_SH_GCC} ${CHEVOZ_SH_OBJCOPY}
+			${CMAKE_CURRENT_BINARY_DIR}/bootrom-test)
+	endif()
+else()
+	message(STATUS "sh2eb-elf-gcc or -objcopy not in ${SATURN_TOOLCHAIN}/bin: the boot ROM is not built, bootrom not registered")
+endif()
+
 # The MCP's breakpoints and reads by symbol and file:line (#291): target.c built as gdb.py builds it, every symbol nm lists
 # and every line gdb's info line answers set as a breakpoint, a line's and a symbol's breakpoint hit where they say;
 # the controls: the -DCONTROL build's ELF and the ELF rebuilt since load are refused.

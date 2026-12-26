@@ -407,6 +407,11 @@ void saturn::SystemBus::loadBios(const uint8_t* bytes, size_t size, const std::s
 {
 	size_t copyLen = std::min(size, static_cast<size_t>(bootRom.size()));
 	std::memcpy(bootRom.data(), bytes, copyLen);
+	// chevoz's own boot ROM (firmware/bootrom, #335) signs itself after its reset vectors: a run on it must say so.
+	static constexpr char OWN_ROM[] = "CHEVOZ BOOT ROM";
+	static constexpr size_t OWN_ROM_AT = 0x10;
+	if(size >= OWN_ROM_AT + sizeof OWN_ROM && std::memcmp(bytes + OWN_ROM_AT, OWN_ROM, sizeof OWN_ROM) == 0)
+		std::clog << "BIOS: " << name << " is chevoz's own boot ROM for the checks, not the console's BIOS" << std::endl;
 	this->_detectAreaBios(name);
 }
 
