@@ -4,9 +4,9 @@
  *                  satdisc_iso.c's (#70), which the emulator builds in memory too, and so are the audio tracks' files
  *                  and the cue's text (#918), which a game's disc maker compiles in: here, the arguments and the
  *                  listing of the tracks' folder.
- *    Version:      0.6.0
+ *    Version:      0.7.0
  *    Created:      17-11-2026
- *    Modified:     21-12-2026 (0.6.0: track and cue through satdisc_track_file and satdisc_cue_file, #918; the
+ *    Modified:     24-12-2026 (0.7.0: iso --order, #912); 21-12-2026 (0.6.0: track and cue through satdisc_track_file and satdisc_cue_file, #918; the
  *                  cue's paths and names UTF-8 on Windows too); 30-11-2026
  *    Author:       Sebastian Toyos
  */
@@ -86,9 +86,34 @@ static void arg_path(const char *arg, char *out, size_t size) {
 #endif
 }
 
+#define ISO_USAGE "satdisc iso [--full-names] [--order <list.txt>] <cd-directory> <IP.BIN> <output-directory> <name>\n"
+
+/* The files' order (#912): a text file, UTF-8, a file of the disc a line, LF or CRLF. The lines stay in the buffer,
+   which lasts as long as the program. */
+static SatdiscOrder order_read(const char *path) {
+	FILE *f = fopen(path, "rb");
+	if (!f) die("cannot open the files' order");
+	if (fseek(f, 0, SEEK_END) != 0) die("cannot read the files' order");
+	long size = ftell(f);
+	rewind(f);
+	char *text = size >= 0 ? (char *)malloc((size_t)size + 1) : NULL;
+	const char **paths = (const char **)malloc(MAX_FILES * sizeof *paths);
+	if (!text || !paths) die("out of memory");
+	if (fread(text, 1, (size_t)size, f) != (size_t)size) die("cannot read the files' order");
+	fclose(f);
+	text[size] = 0;
+	int count = 0;
+	for (char *line = strtok(text, "\r\n"); line; line = strtok(NULL, "\r\n")) {
+		if (count >= MAX_FILES) die("too many files in the files' order");
+		paths[count++] = line;
+	}
+	SatdiscOrder order = { paths, count };
+	return order;
+}
+
 int main(int argc, char *argv[]) {
 	if (argc < 2) {
-		fprintf(stderr, "Usage: satdisc iso [--full-names] <cd-directory> <IP.BIN> <output-directory> <name>\n");
+		fprintf(stderr, "Usage: " ISO_USAGE);
 		fprintf(stderr, "       satdisc cue <audio-tracks-directory> <image.iso>\n");
 		fprintf(stderr, "       satdisc track <audio> <track.bin>\n");
 		return 1;
@@ -112,8 +137,14 @@ int main(int argc, char *argv[]) {
 		int arg = 2;
 		const int full = argc > arg && strcmp(argv[arg], "--full-names") == 0;
 		if (full) arg++;
+		/* --order (#912): the files' sectors in the order the game reads them. */
+		SatdiscOrder order = { NULL, 0 };
+		if (argc > arg + 1 && strcmp(argv[arg], "--order") == 0) {
+			order = order_read(argv[arg + 1]);
+			arg += 2;
+		}
 		if (argc != arg + 4) {
-			fprintf(stderr, "Usage: satdisc iso [--full-names] <cd-directory> <IP.BIN> <output-directory> <name>\n");
+			fprintf(stderr, "Usage: " ISO_USAGE);
 			return 1;
 		}
 		char cd_dir[SATDISC_MAX_PATH], ip_path[SATDISC_MAX_PATH], out_dir[SATDISC_MAX_PATH], name[SATDISC_MAX_PATH];
@@ -127,7 +158,7 @@ int main(int argc, char *argv[]) {
 		time_t date;
 		if (satdisc_iso_date(time(NULL), &date, error, sizeof error) != 0)
 			die(error);
-		if (satdisc_iso_file(cd_dir, ip_path, date, full ? SATDISC_NAMES_FULL : SATDISC_NAMES_LEVEL1,
+		if (satdisc_iso_file_ordered(cd_dir, ip_path, date, full ? SATDISC_NAMES_FULL : SATDISC_NAMES_LEVEL1, &order,
 			out_path, error, sizeof error) != 0)
 			die(error);
 		return 0;

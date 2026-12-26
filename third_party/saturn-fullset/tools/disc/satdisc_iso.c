@@ -6,9 +6,11 @@
  *                  ending the process. The audio tracks' files and the cue, moved from satdisc.c, and a disc's kit
  *                  made into its image (#918), for a game's disc maker that compiles these sources in. MIT, as the
  *                  rest of tools/ (satdisc_iso.h).
- *    Version:      0.8.0
+ *    Version:      0.9.0
  *    Created:      17-11-2026
- *    Modified:     21-12-2026 (0.8.0: a WAV's samples for an audio track, not its header, #494);
+ *    Modified:     24-12-2026 (0.9.0: the files in the order the game reads them, and a root file that would be read
+ *                  as the program refused, #912);
+ *                  21-12-2026 (0.8.0: a WAV's samples for an audio track, not its header, #494);
  *                  21-12-2026 (0.7.0: satdisc_track_file, satdisc_cue_file and satdisc_kit_image, #918; their first
  *                  draft was the local worker's, reviewed); 30-11-2026
  *    Author:       Sebastian Toyos
@@ -284,6 +286,9 @@ static void safe_snprintf(char *buf, size_t size, const char *fmt, ...) {
 /* A full name's folder: 30 d-characters, as xorriso 1.5.6 cuts them (measured, #248); ECMA-119 7.6.3 allows 31. */
 #define ISO_FULL_DIR_CHARS 30
 
+/* The SDK's program in the disc's root (saturn_add_disc, step d), as its record names it. */
+#define PROGRAM_ISO_NAME "A.BIN;1"
+
 /* Joliet's longest name: 64 characters (the Joliet specification, Microsoft, 1995). */
 #define JOLIET_NAME_MAX 64
 /* ECMA-119 6.8.2.1: a directory hierarchy is at most 8 levels deep, the root's included. */
@@ -299,6 +304,7 @@ typedef struct {
 	int joliet_len;                                 /* in bytes */
 	int needs_joliet;                               /* the name isn't its Level 1 name */
 	int is_dir;
+	int placed;                                     /* a file that has its place in file_order (#912) */
 	int parent;                                     /* the folder that holds it; the root is its own */
 	int depth;                                      /* a folder's level: the root is 1 */
 	uint32_t size;                                  /* a file's bytes */
@@ -324,6 +330,10 @@ static int full_names;
 static int pt_order[MAX_FILES];   /* the folders in the primary path tables' order */
 static int jpt_order[MAX_FILES];  /* and in the Joliet path tables' */
 static int folder_count;
+/* The files in the order of their sectors (#912), and the caller's order, NULL for none. */
+static int file_order[MAX_FILES];
+static int file_count;
+static const SatdiscOrder *disc_order;
 
 /* What a build holds, freed by build_free whether it ends or fails. */
 static unsigned char *ip_data;
@@ -607,6 +617,61 @@ static void tree_sort(void) {
 	if (nodes[0].child_count > 0 && nodes[nodes[0].children[0]].is_dir)
 		fail("the folder %s comes before every file of the disc's root in ISO 9660 order, where the BIOS reads "
 			"the first file (A.BIN): rename it", nodes[nodes[0].children[0]].name);
+	/* So is a file before the SDK's program (#912): a name that starts with a digit sorts before A.BIN. A disc whose
+	   program has another name has no A.BIN. */
+	for (int i = 1; i < nodes[0].child_count; i++)
+		if (strcmp(nodes[nodes[0].children[i]].iso, PROGRAM_ISO_NAME) == 0)
+			fail("%s comes before A.BIN in the disc's root, in ISO 9660 order, and the BIOS would read it as the program: "
+				"rename it, or put it in a folder", nodes[nodes[0].children[0]].name);
+}
+
+/* The file of the disc a path of the order names, or -1. */
+static int node_find(const char *path) {
+	int at = 0;
+	while (at >= 0) {
+		const char *end = strchr(path, '/');
+		size_t len = end ? (size_t)(end - path) : strlen(path);
+		int found = -1;
+		for (int i = 0; i < nodes[at].child_count && found < 0; i++) {
+			const Node *n = &nodes[nodes[at].first_child + i];
+			if (strncmp(n->name, path, len) == 0 && n->name[len] == 0 && n->is_dir == (end != NULL))
+				found = nodes[at].first_child + i;
+		}
+		if (!end) return found;
+		at = found;
+		path = end + 1;
+	}
+	return -1;
+}
+
+/* The files in the order their sectors go in: the program, the order's and the rest (satdisc_iso.h, SatdiscOrder). An
+   extent is 0 until its file is laid out, so it says here which ones have a place. */
+static void files_order(int folders) {
+	file_count = 0;
+	if (disc_order) {
+		static int listed[MAX_FILES];
+		const int program = nodes[0].child_count > 0 ? nodes[0].children[0] : -1;
+		int program_listed = program < 0;
+		if (disc_order->count > MAX_FILES) fail("the files' order names more files than a disc holds");
+		for (int i = 0; i < disc_order->count; i++) {
+			listed[i] = node_find(disc_order->paths[i]);
+			if (listed[i] < 0)
+				fail("the files' order names %s, which is not a file of the disc", disc_order->paths[i]);
+			program_listed |= listed[i] == program;
+			for (int j = 0; j < i; j++)
+				if (listed[j] == listed[i]) fail("the files' order names %s twice", disc_order->paths[i]);
+		}
+		if (!program_listed) file_order[file_count++] = program;
+		for (int i = 0; i < disc_order->count; i++) file_order[file_count++] = listed[i];
+		for (int i = 0; i < file_count; i++) nodes[file_order[i]].placed = 1;
+	}
+	for (int k = 0; k < folders; k++) {
+		const Node *d = &nodes[pt_order[k]];
+		for (int i = 0; i < d->child_count; i++) {
+			const Node *n = &nodes[d->children[i]];
+			if (!n->is_dir && !n->placed) file_order[file_count++] = d->children[i];
+		}
+	}
 }
 
 /* The folders in path table order (ECMA-119 6.9.1): by level, then by parent's number, then by
@@ -818,7 +883,8 @@ static void build(const char *cd_dir, const char *ip_path, time_t date) {
 
 	/* The layout: the system area, the volume descriptors (the PVD, the Joliet SVD when there is one, the
 	   terminator), the path tables, the directories and the files, each folder's files in its directory's
-	   order. A disc of 8.3 names in one folder gets the sectors it had before: PVD 16, terminator 17, path
+	   order, or the caller's first (files_order, #912).
+	   A disc of 8.3 names in one folder gets the sectors it had before: PVD 16, terminator 17, path
 	   tables 18 and 19, root directory from 20, then the files. */
 	path_table_order(0);
 	uint32_t pt_size = path_table_bytes(0);
@@ -849,15 +915,12 @@ static void build(const char *cd_dir, const char *ip_path, time_t date) {
 			s += d->jdir_bytes / SECTOR_SIZE;
 		}
 	}
-	for (int k = 0; k < folders; k++) {
-		const Node *d = &nodes[pt_order[k]];
-		for (int i = 0; i < d->child_count; i++) {
-			Node *n = &nodes[d->children[i]];
-			if (n->is_dir) continue;
-			n->extent = s;
-			uint32_t file_sectors = (n->size + SECTOR_SIZE - 1) / SECTOR_SIZE;
-			s += file_sectors ? file_sectors : 1;
-		}
+	files_order(folders);
+	for (int k = 0; k < file_count; k++) {
+		Node *n = &nodes[file_order[k]];
+		n->extent = s;
+		uint32_t file_sectors = (n->size + SECTOR_SIZE - 1) / SECTOR_SIZE;
+		s += file_sectors ? file_sectors : 1;
 	}
 	uint32_t total_sectors = s;
 
@@ -971,40 +1034,37 @@ static void build(const char *cd_dir, const char *ip_path, time_t date) {
 	/* File data: each file starts on a new sector, zero-padded; an empty one takes a sector */
 	file_buf = (unsigned char *)malloc(SECTOR_SIZE);
 	if (!file_buf) fail("out of memory");
-	for (int k = 0; k < folders; k++) {
-		const Node *d = &nodes[pt_order[k]];
-		for (int i = 0; i < d->child_count; i++) {
-			const Node *n = &nodes[d->children[i]];
-			if (n->is_dir) continue;
-			char full_path[SATDISC_MAX_PATH];
-			node_path(d->children[i], cd_dir, full_path, sizeof full_path);
-			file_in = open_rb(full_path);
-			if (!file_in) fail("cannot open %s", full_path);
+	for (int k = 0; k < file_count; k++) {
+		const Node *n = &nodes[file_order[k]];
+		char full_path[SATDISC_MAX_PATH];
+		node_path(file_order[k], cd_dir, full_path, sizeof full_path);
+		file_in = open_rb(full_path);
+		if (!file_in) fail("cannot open %s", full_path);
 
-			size_t remaining = n->size;
-			while (remaining > 0) {
-				size_t to_read = (remaining < SECTOR_SIZE) ? remaining : SECTOR_SIZE;
-				if (fread(file_buf, 1, to_read, file_in) != to_read)
-					fail("read error: %s", full_path);
-				if (to_read < SECTOR_SIZE)
-					memset(file_buf + to_read, 0, SECTOR_SIZE - to_read);
-				out_write(file_buf, SECTOR_SIZE);
-				remaining -= to_read;
-			}
-			if (n->size == 0) {
-				memset(file_buf, 0, SECTOR_SIZE);
-				out_write(file_buf, SECTOR_SIZE);
-			}
-			fclose(file_in);
-			file_in = NULL;
+		size_t remaining = n->size;
+		while (remaining > 0) {
+			size_t to_read = (remaining < SECTOR_SIZE) ? remaining : SECTOR_SIZE;
+			if (fread(file_buf, 1, to_read, file_in) != to_read)
+				fail("read error: %s", full_path);
+			if (to_read < SECTOR_SIZE)
+				memset(file_buf + to_read, 0, SECTOR_SIZE - to_read);
+			out_write(file_buf, SECTOR_SIZE);
+			remaining -= to_read;
 		}
+		if (n->size == 0) {
+			memset(file_buf, 0, SECTOR_SIZE);
+			out_write(file_buf, SECTOR_SIZE);
+		}
+		fclose(file_in);
+		file_in = NULL;
 	}
 	if (out_error) fail("%s", out_error);
 }
 
-int satdisc_iso_write(const char *cd_dir, const char *ip_path, time_t date, SatdiscNames names,
-	const SatdiscSink *sink, char *error, size_t error_size) {
+int satdisc_iso_write_ordered(const char *cd_dir, const char *ip_path, time_t date, SatdiscNames names,
+	const SatdiscOrder *order, const SatdiscSink *sink, char *error, size_t error_size) {
 	full_names = names == SATDISC_NAMES_FULL;
+	disc_order = order && order->count ? order : NULL;
 	out_sink = sink;
 	out_error = NULL;
 	/* No local is written between the setjmp and a longjmp back to it, so none can be clobbered (C11 7.13.2.1). */
@@ -1016,6 +1076,11 @@ int satdisc_iso_write(const char *cd_dir, const char *ip_path, time_t date, Satd
 	build(cd_dir, ip_path, date);
 	build_free();
 	return 0;
+}
+
+int satdisc_iso_write(const char *cd_dir, const char *ip_path, time_t date, SatdiscNames names,
+	const SatdiscSink *sink, char *error, size_t error_size) {
+	return satdisc_iso_write_ordered(cd_dir, ip_path, date, names, NULL, sink, error, error_size);
 }
 
 /* ---- The file sink: the file is created at the first write, once the tree has been accepted ---- */
@@ -1034,16 +1099,21 @@ static const char *file_sink_write(void *context, const void *data, size_t size)
 	return fwrite(data, 1, size, fs->f) == size ? NULL : "cannot write the image";
 }
 
-int satdisc_iso_file(const char *cd_dir, const char *ip_path, time_t date, SatdiscNames names,
-	const char *out_path, char *error, size_t error_size) {
+int satdisc_iso_file_ordered(const char *cd_dir, const char *ip_path, time_t date, SatdiscNames names,
+	const SatdiscOrder *order, const char *out_path, char *error, size_t error_size) {
 	FileSink fs = { out_path, NULL };
 	SatdiscSink sink = { file_sink_write, &fs };
-	int failed = satdisc_iso_write(cd_dir, ip_path, date, names, &sink, error, error_size);
+	int failed = satdisc_iso_write_ordered(cd_dir, ip_path, date, names, order, &sink, error, error_size);
 	if (fs.f && fclose(fs.f) != 0 && !failed) {
 		if (error && error_size) snprintf(error, error_size, "cannot write the image");
 		failed = 1;
 	}
 	return failed;
+}
+
+int satdisc_iso_file(const char *cd_dir, const char *ip_path, time_t date, SatdiscNames names,
+	const char *out_path, char *error, size_t error_size) {
+	return satdisc_iso_file_ordered(cd_dir, ip_path, date, names, NULL, out_path, error, error_size);
 }
 
 /* ---- The audio tracks, the cue and a disc's kit (#177, #918): satdisc's track and cue commands as functions, and
@@ -1348,7 +1418,7 @@ int satdisc_kit_image(const char *kit_dir, const char *cd_dir, time_t date, cons
 	char iso[SATDISC_ERROR_MAX], audio_dir[SATDISC_ERROR_MAX], cue_path[SATDISC_ERROR_MAX];
 	char iso_name[SATDISC_ERROR_MAX], audio_name[SATDISC_ERROR_MAX];
 	unsigned char *buf = NULL;
-	char **players = NULL, **tracks = NULL;
+	char **players = NULL, **tracks = NULL, **order = NULL;
 	int result = 1;
 
 	if (plain_fits(sizeof kit_path, snprintf(kit_path, sizeof kit_path, "%s/%s", kit_dir, SATDISC_KIT_NAME),
@@ -1363,7 +1433,8 @@ int satdisc_kit_image(const char *kit_dir, const char *cd_dir, time_t date, cons
 	buf = (unsigned char *)malloc(KIT_FILE_MAX + 1);
 	players = (char **)malloc(KIT_PLAYERS_MAX * sizeof(char *));
 	tracks = (char **)malloc(SATDISC_AUDIO_TRACKS_MAX * sizeof(char *));
-	if (!buf || !players || !tracks) {
+	order = (char **)malloc(MAX_FILES * sizeof(char *));
+	if (!buf || !players || !tracks || !order) {
 		fclose(f);
 		kit_error(error, error_size, "out of memory");
 		goto done;
@@ -1378,7 +1449,7 @@ int satdisc_kit_image(const char *kit_dir, const char *cd_dir, time_t date, cons
 	buf[n] = '\0';
 
 	/* The lines in the order they come: the pointers are into buf, freed at the end. */
-	int player_count = 0, track_count = 0, have_names = 0, first = 1;
+	int player_count = 0, track_count = 0, order_count = 0, have_names = 0, first = 1;
 	SatdiscNames names = SATDISC_NAMES_LEVEL1;
 	for (char *line = (char *)buf, *next; *line; line = next) {
 		char *nl = strchr(line, '\n');
@@ -1415,6 +1486,13 @@ int satdisc_kit_image(const char *kit_dir, const char *cd_dir, time_t date, cons
 				kit_error(error, error_size, "%s: names \"%s\" is not level1 or full", kit_path, value);
 				goto done;
 			}
+		} else if (key && strcmp(key, "order") == 0) {
+			/* A path of the disc folder: whether it is a file there, the image says. */
+			if (order_count >= MAX_FILES) {
+				kit_error(error, error_size, "%s: more than %d order lines", kit_path, MAX_FILES);
+				goto done;
+			}
+			order[order_count++] = value;
 		} else if (key && strcmp(key, "player") == 0) {
 			if (!kit_plain_name(value) || player_count >= KIT_PLAYERS_MAX) {
 				kit_error(error, error_size, "%s: player \"%s\" is not a file of the disc folder's root, or one past %d",
@@ -1471,7 +1549,8 @@ int satdisc_kit_image(const char *kit_dir, const char *cd_dir, time_t date, cons
 		plain_fits(sizeof cue_path, snprintf(cue_path, sizeof cue_path, "%s/%s.cue", out_dir, name), "the cue", error,
 			error_size))
 		goto done;
-	if (satdisc_iso_file(cd, ip, date, names, iso, error, error_size) != 0)
+	SatdiscOrder files = { (const char *const *)order, order_count };
+	if (satdisc_iso_file_ordered(cd, ip, date, names, &files, iso, error, error_size) != 0)
 		goto done;
 
 	/* The audio tracks in the kit's order, NN.bin from 01 as saturn_add_disc names them, and the cue that names them. */
@@ -1497,6 +1576,7 @@ int satdisc_kit_image(const char *kit_dir, const char *cd_dir, time_t date, cons
 done:
 	free(buf);
 	free(players);
+	free(order);
 	free(tracks);
 	return result;
 }

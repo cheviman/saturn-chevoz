@@ -113,6 +113,15 @@ loads what run 1 wrote in run 2, and checks the controls against images it compu
 py tests/compare/backup_images.py build/chevoz_headless <bios> <roms dir> <work dir>
 ```
 
+`--cart ar` puts the Action Replay in the slot, and `--cart-flash <file>` loads its 256 KB of flash from the
+image at power-on when the file exists, the even byte chip 0, and writes it back when a program cycle changed it
+(#316). The byte order against a cartridge's dump is not checked.
+
+`--comms-link <port>` puts a PC program on the Action Replay's Comms Link (#317): the run listens on TCP
+127.0.0.1 (port 0: the system picks one, said on stderr) and waits for it to connect. Each byte the program sends is
+one the PC writes to the card, given at INPUT once the Saturn has answered the one before; each byte the Saturn writes
+to OUTPUT is sent to the program.
+
 The window and `--frame-hashes` compose each frame on a thread apart from the core (#162, `src/vdp2_worker`): the
 thread gets a copy of what the composition reads at the frame's end, so the frames, the trace and the save state are
 the ones of composing in line, which `chevoz_headless --compose-inline` still does, for measuring the thread.

@@ -1,9 +1,9 @@
 /**
  *    Name:         vdp1.h
  *    Description:  The Saturn's VDP1: sprite and polygon processor. A line-for-line port of htmlsaturn's vdp1.js.
- *    Version:      0.1.18
+ *    Version:      0.1.19
  *    Created:      16-11-2026
- *    Modified:     22-12-2026 (0.1.18: #329, _eraseVBlank, the V blank's erase on the display bank; 0.1.17: #315, the V blank's erase reaches the rows the console's does),
+ *    Modified:     26-12-2026 (0.1.19: #318, in the rotation and HDTV modes every erase stops at the V blank's dots), 22-12-2026 (0.1.18: #329, _eraseVBlank, the V blank's erase on the display bank; 0.1.17: #315, the V blank's erase reaches the rows the console's does),
  *                  21-12-2026 (0.1.16: #262, dotRecord, what a walk drew table by table; #315: the V blank's erase stops where its dots run out; #161: the manual erase, of the display bank in the next field),
  *                  18-12-2026 (#207: the time of every part, from the second disc the console timed)
  *    Author:       Sebastian Toyos
@@ -401,6 +401,7 @@ public:
 
     // Color Helpers
     ColorRGB _cramColor(uint32_t idx);
+    bool _cramMsb(uint32_t idx);
     ColorRGB colorCram(uint32_t idx);
     ColorRGB colorOf(uint16_t w);
     uint16_t _color555(uint32_t r, uint32_t g, uint32_t b);
@@ -433,7 +434,8 @@ public:
     void configureOutput();
     // #117: the sprite layer's dot under each screen pixel, decoded from the display bank by SPCTL, PRISA-PRISD,
     // CCRSA-CCRSD and SDCTL, for the VDP2 to compose among its images (Vdp2::spriteDots, before Vdp2::render)
-    void publishSpriteLayer(std::vector<Vdp2SpriteDot>& dots);
+    // The lines [first, end): a frame composed by parts (#339) has the other lines' dots left as they are.
+    void publishSpriteLayer(std::vector<Vdp2SpriteDot>& dots, int first = 0, int end = 1 << 30);
 
     // Configuration
     void _configureGeometry();
@@ -450,6 +452,8 @@ public:
     // dots: how many the erase has time for (_eraseVBlankDots, #315), 0 for the whole area.
     void _eraseFill(std::vector<uint8_t>& fb, uint32_t dots);
     uint32_t _eraseVBlankDots();
+    // The same for the 1-cycle and manual erases: the whole area unless TVMR's mode has none in the display (#318).
+    uint32_t _eraseDisplayDots();
     // VBE's erase: a rig's, asked for at its frame's end, and the system clock's, made at V-Blank-OUT on the display bank
     // (#329).
     void _buildEraseVBlank();
@@ -511,7 +515,7 @@ public:
     // VDP2 Interaction
     // regs2: the VDP2 registers, nullptr where the JS has none (the test bus)
     std::array<uint8_t, 8>& _readPrioritiesSprite(const std::vector<uint8_t>* regs2);
-    bool _ccApplies(uint32_t spcccs, uint32_t spccn, uint32_t prio, uint16_t pix);
+    bool _ccApplies(uint32_t spcccs, uint32_t spccn, uint32_t prio, bool colorMsb);
     std::array<uint8_t, 8>& _readRatiosSprite(const std::vector<uint8_t>* regs2);
     void _infoPixelSprite(uint32_t type, uint16_t pix, SpriteInfo& res);
 };

@@ -1,9 +1,9 @@
 /**
  *    Name:         vdp1.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.19
+ *    Version:      0.1.20
  *    Created:      17-11-2026
- *    Modified:     22-12-2026 (0.1.19: #329, the V blank's erase made at the blank's end, on the display bank, and no longer at the next drawing's start; 0.1.18: #329, the V blank's erase goes by VBE as of the first H-Blank-IN after V-Blank-IN; 0.1.17: #315, the V blank's erase reaches the rows the console's does, past Table 4.5's),
+ *    Modified:     26-12-2026 (0.1.20: #318, in the rotation and HDTV modes every erase stops at the V blank's dots), 22-12-2026 (0.1.19: #329, the V blank's erase made at the blank's end, on the display bank, and no longer at the next drawing's start; 0.1.18: #329, the V blank's erase goes by VBE as of the first H-Blank-IN after V-Blank-IN; 0.1.17: #315, the V blank's erase reaches the rows the console's does, past Table 4.5's),
  *                  21-12-2026 (0.1.16: #262, the walk's record for the video viewers; #315: the V blank's erase stops where its dots run out; #161: the manual erase, of the display bank in the field after V-Blank-OUT takes it),
  *                  18-12-2026 (#207: every part takes the time the console gives it)
  *    Author:       Sebastian Toyos
@@ -259,6 +259,12 @@ saturn::Vdp1::ColorRGB Vdp1::_cramColor(uint32_t idx)
 	return {static_cast<double>(c[0]), static_cast<double>(c[1]), static_cast<double>(c[2])};
 }
 
+// The same entry's MSB, that Vdp2::cramMsb reads for the scroll screens too (#342).
+bool Vdp1::_cramMsb(uint32_t idx)
+{
+	return Vdp2::cramMsb(bus->cram, static_cast<int>(idx), static_cast<int>(_cramMode));
+}
+
 saturn::Vdp1::ColorRGB Vdp1::colorCram(uint32_t idx)
 {
 	return _cramColor(idx);
@@ -372,7 +378,7 @@ void Vdp1::plot()   //!wip, 03-12-2026
     // table at its fetch's cycle (walkTo), and its draw end comes as EV_VDP1_END on its cycle.
     const int64_t now = this->bus->plan->cycleAlive();
     //? The next field is taken as long as this one: a TVMD written in it that changes the field's lines or dots
-    //? (machine.cpp latches them at the next frame's start) moves where its walk stops by the difference.
+    //? (machine.cpp latches them at the next frame's start), or an interlaced field, a line off this one (#334), moves where its walk stops by the difference.
     const int64_t nextChange = now + this->bus->plan->cyclesPerFrame;
     const bool change = this->_changeDue;
     this->_changeDue = false;
@@ -798,8 +804,12 @@ bool Vdp1::_mustPlot()
 //? The exclusive monitor's two modes (31KC 320 x 480, HDTV 352 x 480) aren't measured: Table 4.5's figures, at either
 //? width of HRESO's.
 //? NTSC with 256 lines (VRESO 10B is PAL's, ST-058-R2 p. 17) and VRESO 11B have no row: the whole area is erased.
-//? The rotation, enlargement and HDTV frame buffers can't be erased during the display at all (p. 48), so their 1-cycle
-//? and manual erases would be the blank's too: not done here (#318).
+// In the rotation and HDTV modes (TVMR's TVM bits 1 and 2, Table 4.2, p. 37) there is no erase in the display: "erase/write
+// cannot be performed on the frame buffer during display" there (p. 48), so the 1-cycle and the manual erases are the
+// blank's too and stop at the same dots (#318). p. 48 also names the enlarged or reduced frame buffer: it is read so by
+// the VDP2's rotation data, which only the rotation modes take (p. 15), so the rotation bit has it.
+//? The console's figures above are VBE's erase in non-rotated modes; that rotation and the 1-cycle and manual erases
+//? share them isn't measured.
 //? Where in the blank the erase runs isn't modelled: it is made whole at the blank's end (_eraseVBlank). The bank is the
 //? displayed one until the change, so neither the CPU nor a drawing can see it half erased.
 namespace
@@ -815,6 +825,8 @@ namespace
 	constexpr uint32_t ERASE_VBLANK_HDTV_352_480 = 53136;
 	// The rasters displayed by VRESO 00B, 01B and 10B (ST-058-R2 p. 17).
 	constexpr uint32_t ERASE_DISPLAYED[] = { 224, 240, 256 };
+	// TVMR's rotation and HDTV bits (Table 4.2, p. 37): the modes with no erase in the display.
+	constexpr uint16_t TVMR_BLANK_ERASE_ONLY = 0x6;
 	// No limit: the erase made in the display, and the modes Table 4.5 has no row for.
 	constexpr uint32_t ERASE_WHOLE_AREA = 0;
 	// The dots an area's row takes per unit of X3 - X1 + 1 (p. 49).
@@ -833,20 +845,27 @@ void Vdp1::_erase(bool displayed)
     if(!displayed && (this->_fbcr() & 0x2) != 0 && !this->bus->vdp1EraseManual) return;
 
     // With FCM 1 the erase here is the one VBE asked for, made in the V blank, and it reaches the dots the blank has
-    // time for (#315); the 1-cycle mode's, and the bank it displayed handed back, are made in the display.
+    // time for (#315); the 1-cycle mode's, and the bank it displayed handed back, are made in the display, but for the
+    // rotation and HDTV modes (#318).
     const bool vblank = !displayed && (this->_fbcr() & 0x2) != 0;
     // In worker mode the actual fill is done by the worker on ITS banks; here only
     // the request is consumed and the trace is left (lastErase), as always.
-    if(!this->workerMode) this->_eraseFill(this->bus->vdp1Fb, vblank ? this->_eraseVBlankDots() : ERASE_WHOLE_AREA);
+    if(!this->workerMode) this->_eraseFill(this->bus->vdp1Fb, vblank ? this->_eraseVBlankDots() : this->_eraseDisplayDots());
     this->bus->vdp1EraseManual = false;
     this->lastErase = true;
 }
 
 // The manual erase's (#161): the display bank, which the CPU can't reach (Figure 2.1's note 2, p. 18). It is made in the
-// field's display (FBCR 010B, VBE 0: 4.4, p. 48), so it reaches the whole area.
+// field's display (FBCR 010B, VBE 0: 4.4, p. 48), so it reaches the whole area, but for the rotation and HDTV modes.
 void Vdp1::_eraseDisplay()
 {
-    if(!this->workerMode) this->_eraseFill(this->_fbDisplay, ERASE_WHOLE_AREA);
+    if(!this->workerMode) this->_eraseFill(this->_fbDisplay, this->_eraseDisplayDots());
+}
+
+// The dots of an erase that the normal and high-resolution modes make in the display (#318).
+uint32_t Vdp1::_eraseDisplayDots()
+{
+    return (this->_tvmr() & TVMR_BLANK_ERASE_ONLY) ? this->_eraseVBlankDots() : ERASE_WHOLE_AREA;
 }
 
 // The dots the V blank's erase has time for in the display mode TVMD asks for, or ERASE_WHOLE_AREA in the modes with no
@@ -2302,17 +2321,19 @@ std::array<uint8_t, 8>& Vdp1::_readPrioritiesSprite(const std::vector<uint8_t>* 
 //   0: only when the priority number is less than or equal to the color calculation condition number
 //   1: only when the priority number matches the color calculation condition number
 //   2: only when the priority number is greater than or equal to the color calculation condition number
-//   3: only when the top bit of color data equals 1
+//   3: only when the top bit of color data equals 1: colorMsb, the color RAM's for a palette dot, whose most
+//      significant bit is the enable bit of the color calculation (ST-058-R2 3.4), and always 1 for an RGB dot (the
+//      SPCCCS table's note). It was the frame buffer word's in both, a priority or shadow bit in a palette dot (#342).
 // CAREFUL: what is compared is the priority ALREADY RESOLVED by PRISA-D, not the raw PR
 // bits of the word. The PR bits are an index; the priority is what is returned by the
 // register they index.
 //ok, 17-07-2026
-bool Vdp1::_ccApplies(uint32_t spcccs, uint32_t spccn, uint32_t prio, uint16_t pix)
+bool Vdp1::_ccApplies(uint32_t spcccs, uint32_t spccn, uint32_t prio, bool colorMsb)
 {
 	if(spcccs == 0) return prio <= spccn;
 	if(spcccs == 1) return prio == spccn;
 	if(spcccs == 2) return prio >= spccn;
-	return (pix & 0x8000) != 0;
+	return colorMsb;
 }
 
 
@@ -2353,12 +2374,15 @@ std::array<uint8_t, 8>& Vdp1::_readRatiosSprite(const std::vector<uint8_t>* regs
 //? without depending on the VDP2 config.
 // ---------------------------------------------------------------------------
 //ok, 04-12-2026
-void Vdp1::publishSpriteLayer(std::vector<Vdp2SpriteDot>& dots)
+void Vdp1::publishSpriteLayer(std::vector<Vdp2SpriteDot>& dots, int first, int end)
 {
 	this->_configureGeometry();
 	this->_cramMode = this->_readModeCram();
 	this->_configureResolutionTv();
-	dots.assign(static_cast<size_t>(this->width) * this->height, Vdp2SpriteDot());
+	const size_t all = static_cast<size_t>(this->width) * this->height;
+	const uint32_t stop = std::min<uint32_t>(this->height, static_cast<uint32_t>(end));
+	if(first == 0 || dots.size() != all) dots.assign(all, Vdp2SpriteDot());
+	else std::fill(dots.begin() + static_cast<std::ptrdiff_t>(first) * this->width, dots.begin() + static_cast<std::ptrdiff_t>(stop) * this->width, Vdp2SpriteDot());
 	const auto& src = this->_fbDisplay;
 	const std::vector<uint8_t>* regs2 = this->bus->vdp2Regs.empty() ? nullptr : &this->bus->vdp2Regs;
 	const auto rw = [regs2](uint32_t a, uint16_t none) -> uint16_t {
@@ -2389,7 +2413,7 @@ void Vdp1::publishSpriteLayer(std::vector<Vdp2SpriteDot>& dots)
 		((this->_fbcrSwitch & FBCR_DIE) != 0) && (this->bus->vdp1Fb.size() == src.size());
 	const uint32_t displayField = ((this->_fbcrDisplay & FBCR_DIL) != 0) ? 1 : 0;
 
-	for(uint32_t y = 0; y < this->height; y++)
+	for(uint32_t y = static_cast<uint32_t>(first); y < stop; y++)
 	{
 		const uint32_t rowFb = (dupY ? (y >> 1) : y) * this->_fbWidth;
 		const std::vector<uint8_t>& bank = (weave && ((y & 1) != displayField)) ? this->bus->vdp1Fb : src;
@@ -2414,7 +2438,7 @@ void Vdp1::publishSpriteLayer(std::vector<Vdp2SpriteDot>& dots)
 				d.b = static_cast<uint8_t>(((pix >> 10) & 0x1F) << VDP2_RGB555_TO_8);
 				d.priority = pris[0];
 				d.ratio = ccrs[0];
-				d.flags = static_cast<uint8_t>(VDP2_SPRITE_DOT_RGB | ((spccen && this->_ccApplies(spcccs, spccn, pris[0], pix)) ? VDP2_SPRITE_DOT_CC : 0));
+				d.flags = static_cast<uint8_t>(VDP2_SPRITE_DOT_RGB | ((spccen && this->_ccApplies(spcccs, spccn, pris[0], true)) ? VDP2_SPRITE_DOT_CC : 0));
 				continue;
 			}
 
@@ -2471,7 +2495,7 @@ void Vdp1::publishSpriteLayer(std::vector<Vdp2SpriteDot>& dots)
 			// Color calculation: spi.calcColor holds the CC bits, an INDEX into CCRSA-D just as the PR bits are into
 			// PRISA-D (p.206). It applies only if SPCCEN is set AND the condition chosen by SPCCCS holds (p.205).
 			d.ratio = ccrs[spi.calcColor];
-			d.flags = static_cast<uint8_t>(((spccen && this->_ccApplies(spcccs, spccn, prio, pix)) ? VDP2_SPRITE_DOT_CC : 0) |
+			d.flags = static_cast<uint8_t>(((spccen && this->_ccApplies(spcccs, spccn, prio, this->_cramMsb(offColor + spi.index))) ? VDP2_SPRITE_DOT_CC : 0) |
 				(msbShadow ? VDP2_SPRITE_DOT_SELF_SHADOW : 0));
 		}
 	}

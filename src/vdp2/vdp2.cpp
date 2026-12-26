@@ -213,6 +213,7 @@ void Vdp2::copyComposeInput(const Vdp2& from)
 {
 	this->_resize(from.width, from.height);
 	this->_rotLatch = from._rotLatch;
+	this->lineRegisters = from.lineRegisters;
 	this->layersOff = from.layersOff;
 	this->ignorePriority = from.ignorePriority;
 	this->bandStart = from.bandStart;
@@ -297,8 +298,8 @@ std::array<int, 3> Vdp2::colorOfCram(const std::vector<uint8_t>& cram, int index
 // before; with step 2 it respects the lines of the other field, which are the previous frame's.
 void Vdp2::_fillField(std::vector<uint8_t>& buf, uint8_t value)
 {
-    if(this->_fieldStep == 1){ std::fill(buf.begin(), buf.end(), value); return; }
-    for(int j = this->_fieldStart; j < this->height; j += 2)
+    if(this->_fieldStep == 1 && this->_fieldStart == 0 && this->_drawEnd() == this->height){ std::fill(buf.begin(), buf.end(), value); return; }
+    for(int j = this->_fieldStart; j < this->_drawEnd(); j += this->_fieldStep)
     {
         int o = j * this->width;
         std::fill(buf.begin() + o, buf.begin() + o + this->width, value);
@@ -441,7 +442,7 @@ const Vdp2::LayerConfig& Vdp2::_layerOf(const ComposeEntry& e) const
 void Vdp2::_spriteImages()
 {
 	if(this->spriteDots.size() != static_cast<size_t>(this->width) * this->height) return;
-	for(int j = this->_fieldStart; j < this->height; j += this->_fieldStep)
+	for(int j = this->_fieldStart; j < this->_drawEnd(); j += this->_fieldStep)
 	{
 		for(int i = 0; i < this->width; i++)
 		{
@@ -480,7 +481,7 @@ void Vdp2::_spriteImages()
 void Vdp2::_spriteShadows()
 {
 	if(this->spriteDots.size() != static_cast<size_t>(this->width) * this->height) return;
-	for(int j = this->_fieldStart; j < this->height; j += this->_fieldStep)
+	for(int j = this->_fieldStart; j < this->_drawEnd(); j += this->_fieldStep)
 	{
 		for(int i = 0; i < this->width; i++)
 		{
@@ -514,8 +515,14 @@ bool Vdp2::_specialCode(const LayerConfig& layer, int dot)
 //ok, 28-11-2026
 bool Vdp2::_cramMsb(int index, int mode)
 {
+	return cramMsb(this->bus->cram, index, mode);
+}
+
+// The same for whoever has the color RAM: the VDP1's palette sprites (#342).
+bool Vdp2::cramMsb(const std::vector<uint8_t>& cram, int index, int mode)
+{
 	const int o = (mode == 2) ? ((index * 4) & 0xFFF) : ((index * 2) & 0xFFF);
-	return (this->bus->cram[o] & VDP2_CRAM_WORD_MSB) != 0;
+	return (cram[o] & VDP2_CRAM_WORD_MSB) != 0;
 }
 
 // The frame from the images at each pixel (#97), on the current field's lines. At each pixel the top image is
@@ -595,7 +602,7 @@ void Vdp2::_resolveImages(const Vdp2Config& cfg)
 		return c;
 	};
 
-	for(int j = this->_fieldStart; j < this->height; j += this->_fieldStep)
+	for(int j = this->_fieldStart; j < this->_drawEnd(); j += this->_fieldStep)
 	{
 		for(int i = 0; i < this->width; i++)
 		{
@@ -759,7 +766,7 @@ void Vdp2::colorCalc(int ccMode, int alphaTop, int alphaSecond, const std::array
 //ok, 28-11-2026
 void Vdp2::_applyColorOffset()
 {
-	for(int j = this->_fieldStart; j < this->height; j += this->_fieldStep)
+	for(int j = this->_fieldStart; j < this->_drawEnd(); j += this->_fieldStep)
 	{
 		const size_t p0 = static_cast<size_t>(j) * this->width;
 		for(int i = 0; i < this->width; i++)
@@ -1001,7 +1008,7 @@ void Vdp2::_windowSpriteLayer()
 		this->_fillField(this->spriteShown, this->_testBothWindows(win, 0, 0) ? 1 : 0);
 		return;
 	}
-	for(int j = this->_fieldStart; j < this->height; j += this->_fieldStep)
+	for(int j = this->_fieldStart; j < this->_drawEnd(); j += this->_fieldStep)
 	{
 		if(win.lineFlags) this->_clipOfLine(win, j);
 		uint8_t* row = this->spriteShown.data() + static_cast<size_t>(j) * this->width;
@@ -1021,7 +1028,7 @@ void Vdp2::_windowSpriteLayer()
 void Vdp2::_lineColorSpriteLayer()
 {
 	const bool on = this->_lnc && (this->_r(0xE8) & VDP2_LNCLEN_SPLCEN);
-	for(int j = this->_fieldStart; j < this->height; j += this->_fieldStep)
+	for(int j = this->_fieldStart; j < this->_drawEnd(); j += this->_fieldStep)
 	{
 		uint8_t* e = this->spriteLineColor.data() + static_cast<size_t>(j) * VDP2_SPRITE_LNC_BYTES;
 		const LineScreen* lsp = on ? &this->_lnc->lncl : nullptr;
@@ -1253,10 +1260,11 @@ void Vdp2::render(Vdp2Config* cfg)
 	// bandStep = 1 (the default value) is the usual walk: bit-identical output.
 	this->_fieldStart = fieldStart + this->bandStart * fieldStep;
 	this->_fieldStep = fieldStep * this->bandStep;
+	while(this->_fieldStart < this->lineFirst) this->_fieldStart += this->_fieldStep;   // #339
 
 	// The back screen is the lowest image at every pixel of the field's lines (#97): one color, or one per line
 	// (BKTAU bit 15, p.176). The other field's lines keep the previous frame's, as the CRT does.
-	for(int j = this->_fieldStart; j < this->height; j += this->_fieldStep)
+	for(int j = this->_fieldStart; j < this->_drawEnd(); j += this->_fieldStep)
 	{
 		const std::array<int, 3>& c = cfg->bs.lines.empty() ? bd : cfg->bs.lines[j];
 		ComposeEntry back;
@@ -2689,6 +2697,23 @@ Vdp2::LayerConfig::RotationParams Vdp2::_readTableRotation(int which)
 void Vdp2::rotationFrameStart()
 {
 	for(RotationLatch& lt : this->_rotLatch) lt.valid = false;
+	this->lineRegisters.clear();
+}
+
+// #339. The registers display line `line` is drawn with: the bank as it is at that line's HBlank-IN, the point the
+// rotation tables are read at too, so what a program writes from timer 0 or an HBlank-IN interrupt shows from the
+// next line. Kept only when it differs from the line above's.
+//? When the chip takes each register isn't in ST-058-R2 one by one, nor measured: some may be taken only at the V
+//? blank, or later in the line than here. All of them are taken line by line, TVMD apart (the frame's end).
+//? Writes to color RAM and VRAM during the display still change the whole frame: composing reads them at its end.
+void Vdp2::latchRegisterLine(int line)
+{
+	if(line < 0 || (line > 0 && this->lineRegisters.empty())) return;
+	const uint8_t* now = this->bus->vdp2Regs.data() + VDP2_LINE_REGS_FIRST;
+	if(line == 0) this->lineRegisters.clear();
+	else if(!std::memcmp(this->lineRegisters.back().regs.data(), now, VDP2_LINE_REGS_END - VDP2_LINE_REGS_FIRST)) return;
+	this->lineRegisters.push_back({line, {}});
+	std::memcpy(this->lineRegisters.back().regs.data(), now, VDP2_LINE_REGS_END - VDP2_LINE_REGS_FIRST);
 }
 
 // #26. The VDP2 reads the rotation parameter tables for display line `line`: both tables and RPRCTL,
@@ -2775,7 +2800,7 @@ void Vdp2::_renderNBG(const LayerConfig& layer)
 	const bool ccFixed = this->_noWindows(winCC) ? (this->_testBothWindows(winCC, 0, 0) != 0) : false;
 	if(winFixed == 0) return;                   // the whole layer is clipped
 
-	for(int j = this->_fieldStart; j < this->height; j += this->_fieldStep)
+	for(int j = this->_fieldStart; j < this->_drawEnd(); j += this->_fieldStep)
 	{
 		const int jm = (mzy > 1) ? (static_cast<int>(std::floor(static_cast<double>(j) / mzy)) * mzy) : j;
 
@@ -2915,7 +2940,7 @@ void Vdp2::_renderRBG(const LayerConfig& layer)
 	// the line colour a pixel takes from its coefficient (#26), alive across _putPixelLayer()
 	std::array<int, 3> lcPixel;
 
-	for(int j = this->_fieldStart; j < this->height; j += this->_fieldStep)
+	for(int j = this->_fieldStart; j < this->_drawEnd(); j += this->_fieldStep)
 	{
 		if(perLine)
 		{

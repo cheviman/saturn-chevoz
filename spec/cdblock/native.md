@@ -1,9 +1,9 @@
 <!--
 	Name:         native.md
 	Description:  Where the native's high-level CD block differs from the firmware, for the implementation side (#180)
-	Version:      0.1.0
+	Version:      0.1.1
 	Created:      05-12-2026
-	Modified:     05-12-2026
+	Modified:     26-12-2026 (0.1.1: the items the conformance suite found, #208)
 	Author:       Sebastian Toyos
 -->
 # Where the native's CD block differs from the firmware
@@ -121,6 +121,14 @@ the firmware's behaviour, what the native does instead, the evidence.
     card request runs; 05 is taken (answer `00ff ffff ffff ffff`), opens the tray and ends the check
     with result 0, DCHG and EFLS. The native rejects everything while `fls.active && fls.doAuth`
     (line 3186), 05 included. [measured] [native]
+
+### Found by the conformance suite (#208, 26-12-2026)
+
+19. **With no disc a command is never answered.** The firmware answers every command without a disc. The
+    native's command is resolved from `cdTick`, which returns before it when no disc is mounted (also after
+    `ejectDisc`): no CMOK until a second command comes and resolves the first. [native, `cd_conformance`]
+20. **DRDY with the answer of 02.** The firmware sets DRDY some 419 cycles after CMOK; the native sets it with
+    the answer. [measured] [native]
 
 ### Agreements checked (no item)
 
@@ -240,6 +248,15 @@ File: src/system_bus/system_bus.cpp. Line numbers are those of the worktree read
     is a decision for the implementation side; a host that waits for a report is safe on both.
     [measured]
 
+### Found by the conformance suite (#208, 26-12-2026)
+
+28. **A tray opened by hand raises DCHG, and EFLS one report later.** The native raises both at once. [measured]
+    [native]
+29. **The Q of a pregap is the next track's, index 0.** At FAD 800, before an audio track at 900, the native's
+    20 answers the previous track (control 0x41, track 1). [measured] [native]
+30. **12 from a pause seeks, then scans (status 4, 5).** The native never shows status 5: it pauses again at
+    the play range's start, forward and backward. A scan from a play does show 5. [measured] [native]
+
 ## buffer: see [buffer.md](buffer.md)
 
 The native is src/system_bus/system_bus.cpp (lines as of this draft). Each item: the firmware's
@@ -309,6 +326,8 @@ behaviour, what the native does instead, and the evidence.
     that sector (`06` answers `ffffff`); deleting from the next sector on does not stop it, and the
     deleted sectors are still sent. The native keeps its own list of buffers for the transfer
     (`_cdDtInit`, line 3095) and sends every listed buffer whatever `62` removed. [measured]
+
+19. **32 answers `ff` before any sector.** The native answers 0. [measured] [native, `cd_conformance`, #208]
 
 ### Where they agree (worth keeping)
 
@@ -494,6 +513,14 @@ Native code: src/system_bus/system_bus.cpp (as of 05-12-2026). Line numbers as o
     (3184-3190); E0 partition above 23 rejected (4003); audio first track gives 1 at once with EFLS (4016-4022);
     after the check the drive is disconnected and sent back to frame 150 (6535-6536); E1 layout CR1 = status,
     CR2 = result, CR3 = CR4 = 0 (4034). [measured, native]
+
+### Found by the conformance suite (#208, 26-12-2026)
+
+14. **The disc check's time.** On a disc without a Saturn header the firmware's check ends about 4.22 M cycles
+    after E0 (2.35 M on a mode 2 first sector), with the bench's model drive. The native takes about 92 M (4.6 s):
+    it waits `CD_AUTH_WAIT_CONSOLE_MS`, fitted to the console's 268 to 283 fields (cd_auth, #254).
+    //? The console's figure is the drive's: the cases hold the bench's until the spec side decides.
+15. **Partition p keeps the sectors it held before E0.** The native empties it. [measured] [native]
 
 ## drive: see [drive.md](drive.md)
 

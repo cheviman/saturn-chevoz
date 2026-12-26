@@ -14,11 +14,19 @@
  *                  - PAL 320 x 240: more dots than the area's 78,720, so all of it (the region's control);
  *                  - the 1-cycle mode (FCM 0) erases during the display (4.4, p. 48, VBE 0), so all of the area at
  *                    NTSC 320 x 224 (the control of the erase that isn't the blank's).
+ *                  In the rotation and HDTV modes (TVMR bits 1 and 2) nothing can be erased during the display (p. 48),
+ *                  so the 1-cycle and the manual erases are the V blank's and reach the same dots (#318):
+ *                  - rotation 8, NTSC 320 x 224, a 512 x 512 area (264 words a row, p. 49): 237 rows and 112 dots, in
+ *                    the VBE, 1-cycle and manual erases;
+ *                  - rotation 16, 320 x 224, 1-cycle: 190 rows and 304 dots;
+ *                  - HDTV 352 x 240, 1-cycle: Table 4.5's 53,136 dots, 147 rows and 216 dots;
+ *                  - high resolution 8 (TVMR 001B), 1-cycle: neither mode, the whole area (their control).
+ *                  Before #318 the 1-cycle and manual cases of these modes erased the whole area: they fail on cad81ca2.
  *                  The controls: the native before #315 (fd10e27a) erases the whole area, and the one at da355734
  *                  stops at Table 4.5's rows (179, 175 and 103): the three NTSC cases fail on both.
- *    Version:      0.2.0
+ *    Version:      0.3.0
  *    Created:      21-12-2026
- *    Modified:     22-12-2026
+ *    Modified:     26-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "machine/machine.h"
@@ -47,16 +55,30 @@ namespace
 	constexpr uint32_t EWDR = VDP1_REGS + 0x6, EWLR = VDP1_REGS + 0x8, EWRR = VDP1_REGS + 0xA;
 	// TVM 000: 16 bits a dot, 512 x 256 (4.1, p. 36); VBE, bit 3: erase in the V blank, with FCM 1 and FCT 1 (p. 36).
 	constexpr uint16_t TVMR_16 = 0x0, TVMR_VBE = 0x8;
+	// TVM 001, 010, 011 and 100: high resolution 8, rotation 16, rotation 8 and HDTV (4.1, Table 4.2, p. 37).
+	constexpr uint16_t TVMR_HIRES_8 = 0x1, TVMR_ROTATION_16 = 0x2, TVMR_ROTATION_8 = 0x3, TVMR_HDTV = 0x4;
 	constexpr uint16_t FBCR_ONE_CYCLE = 0x0, FBCR_CHANGE = 0x3;   // FCM 0; FCM 1 with FCT 1 (4.2, p. 38)
+	constexpr uint16_t FBCR_MANUAL_ERASE = 0x2;                   // FCM 1 with FCT 0: erase in next field (p. 38)
 	constexpr uint16_t PTM_ON_CHANGE = 0x2;                       // PTM 10B: drawing starts with the change (4.3, p. 45)
 	constexpr uint16_t CMD_END = 0x8000;                          // CMDCTRL's END bit (7.1, p. 110)
 	// The VDP2's TVMD (ST-058-R2 pp. 16-17): DISP on, HRESO in bits 2-0 (0: 320, 1: 352), VRESO in bits 5-4 (0: 224
 	// lines, 1: 240).
 	constexpr uint32_t TVMD = 0x25F80000;
 	constexpr uint16_t TVMD_320_224 = 0x8000, TVMD_352_224 = 0x8001, TVMD_352_240 = 0x8011, TVMD_320_240 = 0x8010;
+	// HRESO 101B: HDTV, 352 dots (p. 17).
+	constexpr uint16_t TVMD_HDTV_352 = 0x8005;
 
-	// The frame buffer's geometry at TVM 000 (TVMR's table, p. 36).
-	constexpr uint32_t FB_WIDTH = 512, FB_HEIGHT = 256;
+	// The frame buffer's geometry by TVM (Table 4.2, p. 37): 512 x 256 words, or 1024 x 256 bytes in high resolution 8
+	// and 512 x 512 in rotation 8. X1 and X3 count in 8 dots of 16 bits and 16 of 8 bits (p. 46).
+	struct Geometry
+	{
+		uint32_t width, height, bytes, unit;
+	};
+	Geometry geometry(uint16_t tvmr)
+	{
+		if(!(tvmr & 0x1)) return {512, 256, 2, 8};
+		return (tvmr & 0x2) ? Geometry{512, 512, 1, 16} : Geometry{1024, 256, 1, 16};
+	}
 	// The values: EWDR, the bank drawn's and the bank displayed's, three a CPU would never mix up.
 	constexpr uint16_t ERASED = 0x8421, DRAWN = 0x1111, SHOWN = 0x2222;
 
@@ -88,10 +110,12 @@ namespace
 		for(size_t i = 0; i + 1 < bank.size(); i += 2) { bank[i] = static_cast<uint8_t>(v >> 8); bank[i + 1] = static_cast<uint8_t>(v); }
 	}
 
-	uint16_t dot(const std::vector<uint8_t>& bank, uint32_t x, uint32_t y)
+	// A dot as a word: an 8-bit one twice, so it compares with the words above, whose two bytes are alike in the 8-bit
+	// cases.
+	uint16_t dot(const std::vector<uint8_t>& bank, const Geometry& g, uint32_t x, uint32_t y)
 	{
-		const size_t at = (static_cast<size_t>(y) * FB_WIDTH + x) * 2;
-		return static_cast<uint16_t>((bank[at] << 8) | bank[at + 1]);
+		const size_t at = (static_cast<size_t>(y) * g.width + x) * g.bytes;
+		return static_cast<uint16_t>((bank[at] << 8) | bank[at + g.bytes - 1]);
 	}
 
 	// The drawing bank is the CPU's (bus.vdp1Fb), the display bank the VDP1's own (Figure 2.1's note 2, p. 18).
@@ -100,7 +124,8 @@ namespace
 
 	// One case: the erase area from dot 0 of line 0 to the end of dot X3 * 8 - 1 (p. 47) and line Y3, and the dots the
 	// erase must reach in it from the top: `rows` whole rows, then `rest` dots of the next. The bank handed to drawing
-	// must hold EWDR there and SHOWN everywhere else, and the bank displayed must hold DRAWN.
+	// must hold EWDR there and SHOWN everywhere else, and the bank displayed must hold DRAWN. The manual erase changes
+	// nothing and erases the bank displayed, so for it the two checks are that bank's and the drawn one's.
 	struct Case
 	{
 		std::string name;
@@ -109,37 +134,42 @@ namespace
 		uint16_t fbcr;     // the change asked for: the erase and change, with VBE, or the 1-cycle mode
 		uint32_t x3, y3;
 		uint32_t rows, rest;
+		uint16_t tvmr = TVMR_16;
+		uint16_t ewdr = ERASED;
 	};
 
 	std::string where(const std::vector<uint8_t>& bank, const Case& c)
 	{
 		// The first dot down the area's first column that isn't EWDR, and the first one along the row past the rows.
+		const Geometry g = geometry(c.tvmr);
 		uint32_t y = 0;
-		while(y <= c.y3 && dot(bank, 0, y) == ERASED) y++;
+		while(y <= c.y3 && dot(bank, g, 0, y) == c.ewdr) y++;
 		uint32_t x = 0;
-		if(y <= c.y3) while(x < c.x3 * 8 && dot(bank, x, y) == ERASED) x++;
+		if(y <= c.y3) while(x < c.x3 * g.unit && dot(bank, g, x, y) == c.ewdr) x++;
 		char s[96];
 		std::snprintf(s, sizeof s, "erased up to row %u and %u dots of the next", static_cast<unsigned>(y), static_cast<unsigned>(x));
 		return s;
 	}
 
-	bool erasedAsAsked(const std::vector<uint8_t>& bank, const Case& c)
+	bool erasedAsAsked(const std::vector<uint8_t>& bank, const Case& c, uint16_t kept)
 	{
-		for(uint32_t y = 0; y < FB_HEIGHT; y++)
-			for(uint32_t x = 0; x < FB_WIDTH; x++)
+		const Geometry g = geometry(c.tvmr);
+		for(uint32_t y = 0; y < g.height; y++)
+			for(uint32_t x = 0; x < g.width; x++)
 			{
-				const bool in = x < c.x3 * 8 && y <= c.y3;
+				const bool in = x < c.x3 * g.unit && y <= c.y3;
 				const bool erased = in && (y < c.rows || (y == c.rows && x < c.rest));
-				if(dot(bank, x, y) != (erased ? ERASED : SHOWN)) return false;
+				if(dot(bank, g, x, y) != (erased ? c.ewdr : kept)) return false;
 			}
 		return true;
 	}
 
-	bool holdsAll(const std::vector<uint8_t>& bank, uint16_t v)
+	bool holdsAll(const std::vector<uint8_t>& bank, const Case& c, uint16_t v)
 	{
-		for(uint32_t y = 0; y < FB_HEIGHT; y++)
-			for(uint32_t x = 0; x < FB_WIDTH; x++)
-				if(dot(bank, x, y) != v) return false;
+		const Geometry g = geometry(c.tvmr);
+		for(uint32_t y = 0; y < g.height; y++)
+			for(uint32_t x = 0; x < g.width; x++)
+				if(dot(bank, g, x, y) != v) return false;
 		return true;
 	}
 
@@ -159,8 +189,8 @@ namespace
 		runFrame();
 		// Manual mode, its change asked for and no erase (VBE 0): the frames after it leave both banks as filled.
 		bus.writeWord(TVMD, c.tvmd);
-		bus.writeWord(TVMR, TVMR_16);
-		bus.writeWord(EWDR, ERASED);
+		bus.writeWord(TVMR, c.tvmr);
+		bus.writeWord(EWDR, c.ewdr);
 		bus.writeWord(EWLR, 0);
 		bus.writeWord(EWRR, static_cast<uint16_t>((c.x3 << 9) | c.y3));
 		bus.writeWord(PTMR, PTM_ON_CHANGE);
@@ -170,13 +200,23 @@ namespace
 		fill(drawn(), DRAWN);
 		fill(shown(), SHOWN);
 		// runFrame() ends at V-Blank-IN: VBE and FBCR written here are written right after it, as p. 38 asks.
-		if(c.fbcr == FBCR_CHANGE) bus.writeWord(TVMR, TVMR_16 | TVMR_VBE);
+		if(c.fbcr == FBCR_CHANGE) bus.writeWord(TVMR, c.tvmr | TVMR_VBE);
 		bus.writeWord(FBCR, c.fbcr);
 		runFrame();
-		check(holdsAll(shown(), DRAWN), c.name + ": the change displays the bank drawn");
-		check(erasedAsAsked(drawn(), c), c.name + ": the bank handed to drawing is erased " +
-			(c.rows > c.y3 ? std::string("over the whole area") : "over " + std::to_string(c.rows) + " rows and " +
-				std::to_string(c.rest) + " dots") + " (" + where(drawn(), c) + ")");
+		const std::string over = c.rows > c.y3 ? std::string("over the whole area") : "over " + std::to_string(c.rows) +
+			" rows and " + std::to_string(c.rest) + " dots";
+		if(c.fbcr == FBCR_MANUAL_ERASE)
+		{
+			// The field this V-Blank-OUT starts erases the bank it displays (p. 38's table).
+			runFrame();
+			check(holdsAll(drawn(), c, DRAWN), c.name + ": the bank drawn is left");
+			check(erasedAsAsked(shown(), c, SHOWN), c.name + ": the bank displayed is erased " + over + " (" +
+				where(shown(), c) + ")");
+			return;
+		}
+		check(holdsAll(shown(), c, DRAWN), c.name + ": the change displays the bank drawn");
+		check(erasedAsAsked(drawn(), c, SHOWN), c.name + ": the bank handed to drawing is erased " + over + " (" +
+			where(drawn(), c) + ")");
 	}
 }
 
@@ -191,6 +231,14 @@ int main()
 		run({"NTSC 352x240, erase in the V blank", false, TVMD_352_240, FBCR_CHANGE, 44, 239, 107, 200});
 		run({"PAL 320x240, erase in the V blank", true, TVMD_320_240, FBCR_CHANGE, 40, 239, 240, 0});
 		run({"NTSC 320x224, the 1-cycle mode", false, TVMD_320_224, FBCR_ONE_CYCLE, 40, 223, 224, 0});
+		// The rotation and HDTV modes (#318). 320 x 224's 62,624 dots over 264 a row and over 328; HDTV's 53,136 over 360.
+		constexpr uint16_t BYTES = 0x8181;
+		run({"rotation 8, erase in the V blank", false, TVMD_320_224, FBCR_CHANGE, 32, 511, 237, 112, TVMR_ROTATION_8, BYTES});
+		run({"rotation 8, the 1-cycle mode", false, TVMD_320_224, FBCR_ONE_CYCLE, 32, 511, 237, 112, TVMR_ROTATION_8, BYTES});
+		run({"rotation 8, the manual erase", false, TVMD_320_224, FBCR_MANUAL_ERASE, 32, 511, 237, 112, TVMR_ROTATION_8, BYTES});
+		run({"rotation 16, the 1-cycle mode", false, TVMD_320_224, FBCR_ONE_CYCLE, 40, 223, 190, 304, TVMR_ROTATION_16});
+		run({"HDTV 352x240, the 1-cycle mode", false, TVMD_HDTV_352, FBCR_ONE_CYCLE, 44, 239, 147, 216, TVMR_HDTV});
+		run({"high resolution 8, the 1-cycle mode", false, TVMD_320_224, FBCR_ONE_CYCLE, 32, 255, 256, 0, TVMR_HIRES_8, BYTES});
 	}
 	catch(const std::exception& e)
 	{

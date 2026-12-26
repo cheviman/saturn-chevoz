@@ -1,8 +1,8 @@
 # Name:         CMakeLists.txt
 # Description:  The native debugging emulator: the core as a library, its tests, and the CD block's SH-1 board (#178).
-# Version:      0.8.26
+# Version:      0.8.28
 # Created:      16-11-2026
-# Modified:     22-12-2026 (0.8.26: #329, vdp1_vbe_time; 0.8.25: #284, cd_seek; 0.8.24: #137, test_app_setup; 0.8.23: #328, scsp/ring_watch.cpp and machine_dsp_ring_watch), 21-12-2026 (0.8.22: #262, ui_video.cpp in the window's development layer, and test_app_video; 0.8.21: #314, scu_dma_end_held; 0.8.20: #262, debug/video.cpp, debug_video and debug_video_samples; 0.8.19: #34, se_live.cpp and se_live_channel.cpp, and debug_se_live; 0.8.18: the headless's replay.cpp and test_replay, #261; 0.8.17: #299, cd_drive_disc; 0.8.16: #311, cd_read_file and CHEVOZ_ASAN; 0.8.15: #265, debug_write_back; 0.8.14: the headless's cpu_counts.cpp, #292 and #229; 0.8.13: test_sh2_counts, #229 and #292; 0.8.12: #241, scu_dsp_dma_program; 0.8.11: #240, scu_dsp_dma_zero_count; 0.8.10: #267, machine_slave_clock; 0.8.9: builds with no saturn-fullset beside it, its files copied in third_party/saturn-fullset
+# Modified:     26-12-2026 (0.8.28: #224, scu_dsp_time; 0.8.27: #208, cd_conformance and cd_conformance_sections), 22-12-2026 (0.8.26: #329, vdp1_vbe_time; 0.8.25: #284, cd_seek; 0.8.24: #137, test_app_setup; 0.8.23: #328, scsp/ring_watch.cpp and machine_dsp_ring_watch), 21-12-2026 (0.8.22: #262, ui_video.cpp in the window's development layer, and test_app_video; 0.8.21: #314, scu_dma_end_held; 0.8.20: #262, debug/video.cpp, debug_video and debug_video_samples; 0.8.19: #34, se_live.cpp and se_live_channel.cpp, and debug_se_live; 0.8.18: the headless's replay.cpp and test_replay, #261; 0.8.17: #299, cd_drive_disc; 0.8.16: #311, cd_read_file and CHEVOZ_ASAN; 0.8.15: #265, debug_write_back; 0.8.14: the headless's cpu_counts.cpp, #292 and #229; 0.8.13: test_sh2_counts, #229 and #292; 0.8.12: #241, scu_dsp_dma_program; 0.8.11: #240, scu_dsp_dma_zero_count; 0.8.10: #267, machine_slave_clock; 0.8.9: builds with no saturn-fullset beside it, its files copied in third_party/saturn-fullset
 #               and checked by fullset_copies; the stamp's paths from chevoz's root, #300),
 #               18-12-2026 (0.8.8: the patches go on copies in the build folder, the submodules stay clean, #294; 0.8.7: SDL's patch guards a lost device's uniform buffers, and Dear ImGui's patch, #293;
 #               0.8.6: SDL's patch applied at configure, cmake/patches.cmake, #293),
@@ -196,7 +196,7 @@ if(MSVC)
 	target_compile_definitions(satdsp_dis PRIVATE _CRT_SECURE_NO_WARNINGS)
 endif()
 
-add_executable(chevoz_headless src/headless/headless.cpp src/headless/frame_io.cpp src/headless/replay.cpp src/headless/smem_io.cpp src/headless/sci_out.cpp src/headless/mednafen_debug.cpp src/headless/zones_out.cpp src/headless/cpu_counts.cpp src/headless/vdp2_reads.cpp src/headless/scsp_keys.cpp src/headless/scu_dsp_out.cpp src/headless/mcp.cpp)
+add_executable(chevoz_headless src/headless/headless.cpp src/headless/frame_io.cpp src/headless/replay.cpp src/headless/smem_io.cpp src/headless/sci_out.cpp src/headless/mednafen_debug.cpp src/headless/zones_out.cpp src/headless/cpu_counts.cpp src/headless/vdp2_reads.cpp src/headless/scsp_keys.cpp src/headless/scu_dsp_out.cpp src/headless/mcp.cpp src/headless/comms_link.cpp)
 target_link_libraries(chevoz_headless PRIVATE chevoz_machine satdsp_dis)
 # --mcp reads its messages on a thread of its own (#7).
 find_package(Threads REQUIRED)
@@ -449,6 +449,11 @@ add_test(NAME vdp2_sprite_layer COMMAND test_vdp2_sprite_layer)
 add_executable(test_vdp2_line_tables tests/vdp2/line_tables.cpp)
 target_link_libraries(test_vdp2_line_tables PRIVATE chevoz_core)
 add_test(NAME vdp2_line_tables COMMAND test_vdp2_line_tables)
+# The VDP2's registers written during the display (#339): an SH-2 program writes five of them from the SCU's timer 0,
+# and the frame splits on that line; the controls and the composing thread.
+add_executable(test_vdp2_line_registers tests/vdp2/line_registers.cpp)
+target_link_libraries(test_vdp2_line_registers PRIVATE chevoz_machine)
+add_test(NAME vdp2_line_registers COMMAND test_vdp2_line_registers)
 
 # chevoz's game library (#90): discs made by the test, their IP.BIN read through machine::peekDisc, the cache that
 # keeps a second start from opening any disc, and the state kept per game. No window: library.cpp needs no SDL.
@@ -603,6 +608,15 @@ if(Python3_Interpreter_FOUND)
 	# stream in step. The control: after a poke the state parts from the run without it.
 	add_test(NAME debug_se_live COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/debug/se_live.py
 		$<TARGET_FILE:chevoz_headless> ${CMAKE_CURRENT_BINARY_DIR}/debug-se-live-test --frames 60)
+	# chevoz_headless --cart-flash (#316): a boot ROM programs a sector of the Action Replay's flash, the image written
+	# holds it (the even byte chip 0), a second run loads it and reads it back; the control, without the option, reads 0xFF.
+	add_test(NAME cart_flash_image COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/cart/flash_image.py
+		$<TARGET_FILE:chevoz_headless> ${CMAKE_CURRENT_BINARY_DIR}/cart-flash-image-test)
+	# chevoz_headless --comms-link (#317): this test is the PC program on the Action Replay's Comms Link, over TCP on
+	# 127.0.0.1, with a boot ROM that does arp_byte_xchg's accesses; the controls, nothing sent and no option, wait on
+	# STATUS.
+	add_test(NAME cart_comms_link COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/cart/comms_link.py
+		$<TARGET_FILE:chevoz_headless> ${CMAKE_CURRENT_BINARY_DIR}/cart-comms-link-test)
 	add_test(NAME cd_disc_folder COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/cd/disc_folder.py
 		$<TARGET_FILE:satdisc> $<TARGET_FILE:test_cd_disc_folder>)
 	# A path that is neither a disc nor a folder (#233): chevoz_headless exits with the reason instead of mounting the
@@ -866,6 +880,11 @@ add_test(NAME scu_dsp_dma_program COMMAND test_scu_dsp_dma_program)
 add_executable(test_scu_dsp_dma_wait tests/scu/dsp_dma_wait.cpp)
 target_link_libraries(test_scu_dsp_dma_wait PRIVATE chevoz_core)
 add_test(NAME scu_dsp_dma_wait COMMAND test_scu_dsp_dma_wait)
+# The SCU DSP's program on the system clock (#224): a command every two SH-2 cycles, its DMA's T0, the end
+# interrupt on END's cycle and a program with no END. Its control is the native before #224, which ran it whole.
+add_executable(test_scu_dsp_time tests/scu/dsp_time.cpp)
+target_link_libraries(test_scu_dsp_time PRIVATE chevoz_core)
+add_test(NAME scu_dsp_time COMMAND test_scu_dsp_time)
 
 # The SCU's DMA levels 0-2, its interrupt controller and its timers 0 and 1, against the SCU User's Manual (third
 # version) and Sega's SCU bulletin (items 01-36) and Technical Bulletin cheviman/saturn-fullset#39 (#98): each case names its page or item.
@@ -1139,4 +1158,15 @@ if(CHEVOZ_WINDOW)
 	target_compile_definitions(test_app_video PRIVATE "IMGUI_USER_CONFIG=\"app/imgui_test_config.h\"")
 	target_link_libraries(test_app_video PRIVATE chevoz_machine SDL3::SDL3-static)
 	add_test(NAME app_video COMMAND test_app_video)
+endif()
+
+# The CD block's conformance cases (#208), written from spec/cdblock, against the high-level block: the failures are
+# exactly those of conformance_known.txt, each with its item of spec/cdblock/native.md.
+add_executable(test_cd_conformance tests/cd/conformance.cpp)
+target_link_libraries(test_cd_conformance PRIVATE chevoz_core)
+add_test(NAME cd_conformance COMMAND test_cd_conformance ${CMAKE_CURRENT_SOURCE_DIR}/tests/cd/conformance.cases
+	${CMAKE_CURRENT_SOURCE_DIR}/tests/cd/conformance_known.txt)
+# Every section of spec/cdblock's command files has a case, or says why not.
+if(Python3_Interpreter_FOUND)
+	add_test(NAME cd_conformance_sections COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tools/cdblock_sections.py)
 endif()

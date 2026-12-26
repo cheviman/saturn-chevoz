@@ -1,9 +1,10 @@
 /**
  *    Name:         system_bus.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.3.40
+ *    Version:      0.3.41
  *    Created:      17-11-2026
- *    Modified:     22-12-2026 (0.3.40: #189, the line fills outside high work RAM and the 4 MB RAM cartridge's accesses, the console's;
+ *    Modified:     26-12-2026 (0.3.41: #337, the CPUs write TEMP and MEMS, their words' order; #332, a change of MSLC takes a while
+ *                  to show), 22-12-2026 (0.3.40: #189, the line fills outside high work RAM and the 4 MB RAM cartridge's accesses, the console's;
  *                  0.3.39: #329, the V blank's erase is made at V-Blank-OUT, comments; 0.3.38: #329, VBE's level is the one it had at the first H-Blank-IN after V-Blank-IN;
  *                  0.3.37: #284, #253, the console drive's seek by its distance, its FAD and BUSY, and the same start again
  *                  seeks; 0.3.36: #328, who writes sound RAM, told to a RingWatch), 21-12-2026 (0.3.35: #314, a DMA end passed as it rises leaves IST, and one still waiting in the SH-2 when its level starts again comes back when the level stops; 0.3.34: #299, the drive's second disc put in at the first CDOFF; 0.3.26: #256, a clock change hands the SCSP's samples not yet drained to the new engine;
@@ -290,6 +291,7 @@ saturn::SystemBus::SystemBus() {
     intbackAwaitVblankOut = false;
     intbackCollecting = false;
     intbackVblankOutLatency = 0;
+    intbackTimeOver = false;
     // States the BIOS turns on/off by command and queries in the status.
     smpcSlaveOn = false;     // second SH-2
     smpcDotsel = 0;          // 0 = 320 pixels wide, 1 = 352 (CKCHG320/352)
@@ -344,6 +346,8 @@ saturn::SystemBus::SystemBus() {
     scsp.dmaFrac = 0.0;
     scsp.phase68k = 0;
     scsp.stealFrac = 0.0;
+    scsp.caPrevSlot = 0;
+    scsp.caChangeAt = -SCSP_MSLC_CYCLES;   // no change pending
     reset68k = false;      // the loop resets the 68k when the BIOS turns it on
 
     // SCSP audio engine: 32 PCM synthesis slots over scspRam + soundRam.
@@ -516,6 +520,13 @@ void saturn::SystemBus::_smpcEnd()
 		this->smpcSystemResetDue = true;
 		return;
 	}
+	// NMIREQ's NMI comes with SF still busy, which falls later (#169, SMPC_NMIREQ_NMI_US)
+	if(atEnd == SMPC_CMD_NMIREQ)
+	{
+		if(this->cpuMaster) this->cpuMaster->requestNmi();
+		this->_smpcPend(SMPC_NMIREQ_SF_AFTER_NMI_US * static_cast<double>(this->clockHz()) / 1e6, false, false);
+		return;
+	}
 	// SF ready: this DOES apply to every command, but an INTBACK whose peripheral data goes on after this interrupt
 	// keeps it busy: an SMPC interrupt request makes SF busy '1' (ST-169-R1 p.43), until
 	// the INTBACK ends (_intbackEnd, #104)
@@ -525,9 +536,7 @@ void saturn::SystemBus::_smpcEnd()
 	// 2.1) through the 100 ms or more of p.30-31.
 	//? Where within those 100 ms the clock change routine resets the chips is not stated: here at the end, with
 	//? the NMI, so nothing written in between survives it.
-	//? The console's NMI comes 362,140 and 362,162 FRT ticks at phi/8 after a CKCHG352 written in the 320 mode, about
-	//? 101 ms at the 352 mode's clock; the native's 100 ms at the clock in force at the write give 335,992. When the
-	//? clock changes within the command is #169's measurement (#153).
+	// CKCHG352's time is the console's (SMPC_CKCHG352_CYCLES, #169).
 	if(atEnd == SMPC_CMD_CKCHG352 || atEnd == SMPC_CMD_CKCHG320)
 	{
 		this->_clockChangeReset();
@@ -707,6 +716,7 @@ namespace
 	// The DSP's DMA standby flag, DDWT: item 12 of Figure 3.13, bit 1 (the levels' standby flags are the higher bit of
 	// each pair, the operation flag DDMV bit 0)
 	constexpr uint32_t SCU_DSTA_DDWT = 1u << 1;
+	constexpr uint32_t SCU_DSTA_DDMV = 1u << 0;
 	// The indirect table: three long words a transfer, the byte number, the write address and the read address,
 	// with bit 31 of the last read address set (the bulletin, item 25; the manual's Figure 2.8, p. 23, is the
 	// earlier four-word table "with the read and write addresses reversed", which item 25 replaces)
@@ -1462,8 +1472,10 @@ void SystemBus::_scuDmaAdvance(int64_t now)
 	}
 	this->scuDmaAdvancing = false;
 	this->initiator = before;
-	// A DSP DMA command waiting behind the engine's transfers (#250, scu.cpp's step) goes when the last has ended.
-	if(this->scuDmaRuns.empty() && this->scuDsp && this->scuDsp->dmaWaiting()) this->_scuDspRun();
+	// A DSP DMA command waiting behind the engine's transfers (#250, scu.cpp's step) goes when the last has ended. The
+	// DSP asking from inside its own run (_scuDmaBusy) goes on by itself.
+	if(this->scuDmaRuns.empty() && this->scuDsp && this->scuDsp->dmaWaiting() && !this->scuDspAdvancing)
+		this->_scuDspRun(this->plan ? std::min(now, this->plan->cycleAlive()) : 0);
 }
 
 // Whether the engine has a level's transfer in operation or on standby now (#250): a DSP DMA command waits behind it.
@@ -1477,17 +1489,66 @@ bool SystemBus::_scuDmaBusy()
 	return !this->scuDmaRuns.empty();
 }
 
-// The SCU DSP's program from where it stands. HLE, without cycle timing: it runs to its end, to a DMA command that
-// waits for the SCU's DMA engine (#250; _scuDmaAdvance runs it again when the engine is free) or to the step cap.
-void SystemBus::_scuDspRun()
+// How far ahead the DSP's next effect is looked for, in commands: a host grain, not the hardware's. A program further
+// from it than this has its event there, and looks again.
+static constexpr int SCU_DSP_LOOK_AHEAD = 512;
+
+// The SCU DSP's program up to `now`, a command every two SH-2 cycles (#224, scu.cpp's advance).
+void SystemBus::_scuDspAdvance(int64_t now)
 {
+	if(this->scuDspAdvancing) return;
+	this->scuDspAdvancing = true;
 	const Initiator before = this->initiator;
 	this->initiator = Initiator::SCU_DSP;
-	// Step cap: a microprogram without END cannot hang the browser.
-	this->scuDsp->execute(0x10000);
+	this->scuDsp->advance(now);
 	this->initiator = before;
-	if(this->scuDsp->executing() && !this->scuDsp->dmaWaiting() && this->logging)
-		this->_registerUnknown("W", 0x05FE0080, 4);   // did not finish: to the radar
+	this->scuDspAdvancing = false;
+}
+
+void SystemBus::_scuDspCatchUp()
+{
+	if(this->plan && this->scuDsp) this->_scuDspAdvance(this->plan->cycleAlive());
+}
+
+// The DSP's event at its next effect: a DMA command or an END land on their cycle, and T0 falls on its own.
+void SystemBus::_scuDspSchedule()
+{
+	if(!this->plan || this->scuDspAdvancing) return;
+	const int64_t due = this->scuDsp->nextEffect(SCU_DSP_LOOK_AHEAD);
+	if(due == INT64_MAX)
+	{
+		this->plan->cancel(EV_SCU_DSP);
+		return;
+	}
+	this->plan->scheduleIn(EV_SCU_DSP, due);
+	this->segmentCut = true;
+}
+
+// The program started by a PPAF write, or its DMA command set free by the SCU's DMA engine, at `now`.
+void SystemBus::_scuDspRun(int64_t now)
+{
+	if(!this->plan)
+	{
+		// A test's rig with no system clock: whole, capped, so a program with no END returns.
+		const Initiator before = this->initiator;
+		this->initiator = Initiator::SCU_DSP;
+		this->scuDsp->execute(0x10000);
+		this->initiator = before;
+		return;
+	}
+	// A command set free of its wait is no longer on standby: T0 reads 0 until it runs, at its own time (it finds the
+	// engine busy again otherwise, and waits again).
+	if(this->scuDsp->dmaWaiting()) this->scuDsp->_setBit(PCP_T0, false);
+	this->scuDsp->at = std::max(this->scuDsp->at, now);
+	this->_scuDspAdvance(now);
+	this->_scuDspSchedule();
+}
+
+void SystemBus::scuDspEvent()
+{
+	if(!this->plan) return;
+	this->_scuDspAdvance(this->plan->cycle);
+	this->_scuDspSchedule();
 }
 
 // The next time the engine must move: the front stretch's end, or SCU_DMA_SLICE_CYCLES on, whichever comes first, so
@@ -1547,14 +1608,16 @@ void SystemBus::_scuDma(int channel)
 // A transfer whose last write is made by now has stopped, though its end interrupt is raised by this cycle's event.
 // The read moves nothing: the engine is brought up to date at every stretch's end (_scuDmaSchedule), so only the
 // front transfer's last stretch can have ended since.
-// The DSP's DMA command waiting behind the engine's transfers (#250) is on standby: DDWT, bit 1.
+// The DSP's DMA command waiting behind the engine's transfers (#250) is on standby: DDWT, bit 1. Its DMA in flight is
+// in operation: DDMV, bit 0 (#224). //? Neither bit has been read on the console (#277).
 //? Not modelled: D0BK and D1BK (bits 16, 17: a level interrupted by a higher one; the engine runs the levels in the
 //? order they started, the priorities are #126's //?), DACSA, DACSB and DACSD (bits 20 to 22: the bus being
-//? accessed) and the DSP's DDMV (bit 0: the DSP's DMA is made whole when it runs, scu.cpp).
+//? accessed).
 uint32_t SystemBus::_scuDsta()
 {
 	// A bus without the system clock ends a transfer at once (_scuDma): nothing is ever in operation.
 	if(!this->plan) return 0;
+	this->_scuDspCatchUp();
 	const int64_t now = this->plan->cycleAlive();
 	uint32_t dsta = 0;
 	bool running = false;
@@ -1567,6 +1630,7 @@ uint32_t SystemBus::_scuDsta()
 		running = true;
 	}
 	if(this->scuDsp && this->scuDsp->dmaWaiting()) dsta |= SCU_DSTA_DDWT;
+	if(this->scuDsp && this->scuDsp->dmaEnd != 0) dsta |= SCU_DSTA_DDMV;
 	return dsta;
 }
 
@@ -1923,8 +1987,14 @@ void SystemBus::_intbackEnd()
 //   is nearer than that. #104's console run gives a continue the same point: in V-BLANK 2 lines after the status
 //   (the batch at VCNT 207 of the next field), at line ~109 of the display, and after an INTBACK issued at line 16
 //   (both at VCNT 206); not V-BLANK-OUT, which the native gave it before.
+// - OPE 0 sent from the collection's time down to SMPC_PERIPH_ANSWERED_WITHIN_US before V-BLANK-IN: no batch and no
+//   interrupt, V-BLANK-IN ends it (time over, p.50); the next OPE 0 one is not optimized, and begins at V-BLANK-OUT
+//   (p.55-56; #287).
 //? The manual's optimization measures the first collection and places the next ones (p.56); the console gave every
-//? INTBACK the optimized point, the first of the disc's included, so the native has no first unoptimized one.
+//? INTBACK of intback_display the optimized point, the first of the disc's included, so the native has no first
+//? unoptimized one. Only the time over above is taken as one that is followed by an unoptimized collection: one that
+//? ends a collection with no continue is not measured. Nor is what an OPE 1 INTBACK in between does, or an
+//? unoptimized collection asked for in the display: here each waits for the next OPE 0's V-BLANK-OUT.
 //? Issued 16 lines into V-BLANK (the window), 7 of #155's 8 runs were not measured one by one: the latest answered
 //? at the optimized point (VCNT 207) and the earliest about 90 lines before it. Not modelled.
 //? Only a pad on port 1 and nothing on port 2 measured: a port's collection time by kind and count of peripherals
@@ -1960,6 +2030,21 @@ void SystemBus::_intbackFirstBatch(double cyclesPerUs)
 		const double toVblankIn = static_cast<double>(this->plan->frameStart
 			+ this->plan->cyclesPerFrame - this->plan->cycleAlive());
 		latency = std::max(atOnce, toVblankIn - SMPC_PERIPH_OPTIMIZED_MARGIN_US * cyclesPerUs);
+		// Too late for the collection to end by V-BLANK-IN, which ends it (#287)
+		if(toVblankIn < atOnce && toVblankIn >= SMPC_PERIPH_ANSWERED_WITHIN_US * cyclesPerUs)
+		{
+			this->intbackCollecting = true;
+			this->intbackTimeOver = true;
+			return;
+		}
+	}
+	if(this->intbackTimeOver)
+	{
+		this->intbackTimeOver = false;
+		this->intbackVblankOutLatency = SMPC_PERIPH_AFTER_TIME_OVER_US * cyclesPerUs;
+		this->intbackCollecting = false;
+		this->intbackAwaitVblankOut = true;
+		return;
 	}
 	this->intbackCollecting = true;
 	this->_intbackBatch(latency);
@@ -2755,6 +2840,7 @@ void SystemBus::_clockChangeReset()
 	this->scuDmaEndKept = fresh->scuDmaEndKept;
 	this->scuDmaRuns.clear();   // the engine is free again: since #145 it is free when no run is left
 	this->scuDsp->reset();
+	if(this->plan) this->plan->cancel(EV_SCU_DSP);
 	// VDP1: its VRAM and the frame buffer kept (above; the displayed bank is the Vdp1 object's, which the machine
 	// carries over), the registers the power on's but for the erase's, which keep what they held. TVMR and FBCR at 0.
 	// The status registers and PTMR are the power on's, and a bank change, erase or draw asked for before the reset is
@@ -4812,7 +4898,13 @@ uint32_t SystemBus::scspRead(uint32_t off, int size)
 	// State of the MIDI FIFOs ($404), also dynamic.
 	if(off < 0x406 && off + size > 0x404) this->_scspRefreshMidi();
 	// DSP internal buffers ($C00-$EBF): TEMP, MEMS and MIXS.
-	if(off >= 0xC00 && off < 0xEC0) this->_scspRefreshDsp(off);
+	// Every entry the read touches: a long at an entry's second word reaches the next one.
+	for(uint32_t o = off & ~3u; o < off + size; o += 4)
+		if(o >= 0xC00 && o < 0xEC0) this->_scspRefreshDsp(o);
+	//? EXTS, 0EE0H and 0EE2H (the CD's left and right sample), reads 0: nothing brings the engine's dspExts here.
+	//? ST-077-R2 5.2 (p. 107) says the CPUs can't access it, and Figure 4.7 (p. 33) has no bit there; yet Sega's sound
+	//? driver reads both for the CD's total volume (cheviman/saturn-fullset#1004), and what a console gives it hasn't
+	//? been measured (#340).
 	// Write-only bits read 0 (#114): the register keeps what was written, for the chip's own use, and only the read
 	// drops it (_scspReadMask).
 	const uint32_t v = this->_readRegBE(this->scspRam.data(), off, size);
@@ -4863,6 +4955,8 @@ uint32_t SystemBus::_scspReadMask(uint32_t word)
 // -more than the whole rest of the chip put together- for something that none of the 10 games measured with
 // diag/scsp-fidelity.mjs ever reads. Resolved on read it costs zero when nobody
 // asks and it is exact when someone does.
+// Each entry is two words, the LOW bits at the lower address and bits 23-8 (MIXS 19-4) at the higher (ST-077-R2
+// p. 33, Figure 4.7). Before #337 the two were the other way round.
 void SystemBus::_scspRefreshDsp(uint32_t off)   //ok, 28-07-2026
 {
 	auto* m = this->scspEngine;
@@ -4872,23 +4966,32 @@ void SystemBus::_scspRefreshDsp(uint32_t off)   //ok, 28-07-2026
 	{
 		uint32_t i = (off - 0xC00) >> 2;                 // TEMP: 128 x 24 bits
 		uint32_t v = m->dspTemp[i] & 0xFFFFFF;
-		w(0xC00 + i * 4, (v >> 8) & 0xFFFF);          // TEMP[23:8]
-		w(0xC02 + i * 4, v & 0xFF);                   // TEMP[7:0]
+		w(0xC00 + i * 4, v & 0xFF);                   // TEMP[7:0]
+		w(0xC02 + i * 4, (v >> 8) & 0xFFFF);          // TEMP[23:8]
 	}
 	else if(off < 0xE80)
 	{
 		uint32_t i = (off - 0xE00) >> 2;                 // MEMS: 32 x 24 bits
 		uint32_t v = m->dspMems[i] & 0xFFFFFF;
-		w(0xE00 + i * 4, (v >> 8) & 0xFFFF);
-		w(0xE02 + i * 4, v & 0xFF);
+		w(0xE00 + i * 4, v & 0xFF);                   // MEMS[7:0]
+		w(0xE02 + i * 4, (v >> 8) & 0xFFFF);          // MEMS[23:8]
 	}
 	else
 	{
 		uint32_t i = (off - 0xE80) >> 2;                 // MIXS: 16 x 20 bits
 		uint32_t v = m->dspMixs[i] & 0xFFFFF;
-		w(0xE80 + i * 4, (v >> 4) & 0xFFFF);          // MIXS[19:4]
-		w(0xE82 + i * 4, v & 0xF);                    // MIXS[3:0]
+		w(0xE80 + i * 4, v & 0xF);                    // MIXS[3:0]
+		w(0xE82 + i * 4, (v >> 4) & 0xFFFF);          // MIXS[19:4]
 	}
+}
+
+// TEMP's or MEMS's entry at `off` (longword aligned, C00H-E7FH), from the registers back into the DSP.
+void SystemBus::_scspStoreDsp(uint32_t off)
+{
+	auto r = [this](uint32_t o) { return (static_cast<uint32_t>(this->scspRam[o]) << 8) | this->scspRam[o + 1]; };
+	const uint32_t v = (r(off + 2) << 8) | (r(off) & 0xFF);
+	if(off < 0xE00) this->scspEngine->dspTemp[(off - 0xC00) >> 2] = static_cast<int32_t>(v);
+	else this->scspEngine->dspMems[(off - 0xE00) >> 2] = static_cast<int32_t>(v);
 }
 
 // $404: MOFULL(12) MOEMP(11) MIOVF(10) MIFULL(9) MIEMP(8) + MIBUF[7:0].
@@ -4976,11 +5079,51 @@ uint32_t SystemBus::_scspTimWritten(uint32_t base, uint32_t off, uint32_t val, i
 static constexpr uint32_t SCSP_CA_SHIFT = 10 + 12;	// the phase's 10 fraction bits, then 4096 samples a unit (p. 89)
 static constexpr uint32_t SCSP_CA_MASK = 0xF;		// CA[3:0], bits 10-7 of $408 (p. 28)
 
+//
+// A CHANGE OF MSLC TAKES A WHILE TO SHOW (#332). sdk/tests/sound_ca 0.2.0 on the console (23-12-2026, US Model 2,
+// SAROO, cheviman/saturn-fullset#990) wrote MSLC with another playing slot just after a sample request and read $408
+// at once and again: 48 of 48, the first read gave the old slot's CA and the second, 0.29 samples later, the new
+// one's. So the 68000's reads give the slot before for SCSP_MSLC_CYCLES after its write, on its own clock.
+//? The delay is bounded, not measured: more than the write to the first read, and at most that plus the 74 cycles
+//? (0.29 samples) between the two reads. 74 itself is taken. Nor is it measured whether it goes by the place in the
+//? sample, or what the SH-2 sees: its reads and its writes take effect at once here.
+int64_t SystemBus::_scspSoundCycle() const
+{
+	return static_cast<int64_t>(this->scsp.sample) * SCSP_M68K_CYCLES_PER_SAMPLE + this->scsp.phase68k + this->scsp68kCycle;
+}
+
+// The slot whose CA and envelope $408 gives to whoever is reading now.
+uint32_t SystemBus::_scspMonitoredSlot() const
+{
+	if(this->scsp68kCycle >= 0)
+	{
+		const int64_t since = this->_scspSoundCycle() - this->scsp.caChangeAt;
+		if(since >= 0 && since < SCSP_MSLC_CYCLES) return this->scsp.caPrevSlot;
+	}
+	return (this->scspRam[0x408] >> 3) & 0x1F;
+}
+
+uint32_t SystemBus::scspRead68k(uint32_t off, int size, int64_t cycle)
+{
+	this->scsp68kCycle = cycle;
+	const uint32_t v = this->scspRead(off, size);
+	this->scsp68kCycle = -1;
+	return v;
+}
+
+void SystemBus::scspWrite68k(uint32_t off, uint32_t val, int size, int64_t cycle)
+{
+	this->scsp68kCycle = cycle;
+	this->scspWrite(off, val, size);
+	this->scsp68kCycle = -1;
+}
+
 void SystemBus::_scspRefreshCa()   //ok, 08-12-2026
 {
 	if(!this->scspEngine) return;
-	uint32_t mslc = (this->scspRam[0x408] >> 3) & 0x1F;
-	const ScspSlot& slot = this->scspEngine->slots[mslc];
+	// The word keeps the MSLC written, which the slot shown may not be yet.
+	const uint32_t mslc = (this->scspRam[0x408] >> 3) & 0x1F;
+	const ScspSlot& slot = this->scspEngine->slots[this->_scspMonitoredSlot()];
 	const bool released = slot.egOff && slot.ecurp == PHASE_RELEASE;
 	uint32_t ca = released ? 0 : (static_cast<uint32_t>(slot.fcnt) >> SCSP_CA_SHIFT) & SCSP_CA_MASK;
 	// The attenuation the engine plays with, 3FFH once the slot is off.
@@ -5165,7 +5308,26 @@ void SystemBus::scspWrite(uint32_t off, uint32_t val, int size)
 		}
 		return;
 	}
+	// TEMP and MEMS are written by the CPUs too (ST-077-R2 p. 107, #337), and the DSP keeps its own: each entry the
+	// write touches is brought from the DSP, written, and given back, so a byte or a word changes its own bits alone.
+	//? A write while a program runs: here it lands between two samples' programs (the 128 steps run at once), and
+	//? what the console does with one isn't measured.
+	const bool dsp = this->scspEngine && off < 0xE80 && off + size > 0xC00;
+	if(dsp)
+		for(uint32_t o = off & ~3u; o < off + size; o += 4)
+			if(o >= 0xC00 && o < 0xE80) this->_scspRefreshDsp(o);
+	const uint32_t mslcBefore = (this->scspRam[0x408] >> 3) & 0x1F;
+	const uint32_t monitored = this->_scspMonitoredSlot();
 	_writeRegBE(scspRam.data(), off, val, size);
+	// MSLC changed: the 68000's write starts the time the slot shown before is still read (#332, _scspMonitoredSlot).
+	if(((this->scspRam[0x408] >> 3) & 0x1F) != mslcBefore)
+	{
+		this->scsp.caPrevSlot = monitored;
+		this->scsp.caChangeAt = this->scsp68kCycle >= 0 ? this->_scspSoundCycle() : -SCSP_MSLC_CYCLES;
+	}
+	if(dsp)
+		for(uint32_t o = off & ~3u; o < off + size; o += 4)
+			if(o >= 0xC00 && o < 0xE80) this->_scspStoreDsp(o);
 	// TIMA/TIMB/TIMC: THE TIMER'S NEXT COUNT TAKES THE WRITTEN VALUE, AS THE CONSOLE DOES (#112). The manual says
 	// counting starts right after TIMA, TIMB and TIMC are written (ST-077-R2 p. 94), the request
 	// coming when the count reaches FFH, (255 - TIMx) counts after it (pp. 93-94, Tables 4.33-4.37). The console
@@ -5406,7 +5568,7 @@ void SystemBus::vblankOut()
 	// always 1 (ST-058-R2 p. 22, "Scan Field Flag"; #70).
 	//? Whether ODD changes at VBLANK-OUT or at VBLANK-IN, and which field comes first, is not measured: here at
 	//? VBLANK-OUT, the field after an odd one even.
-	if(!this->vdp2Regs.empty() && (((this->vdp2Regs[BUS_TVMD_LOW] >> BUS_LSMD_SHIFT) & BUS_LSMD_MASK) >= BUS_LSMD_SINGLE))
+	if(this->_interlaced())
 		tvstat ^= BUS_TVSTAT_ODD;
 	else
 		tvstat |= BUS_TVSTAT_ODD;
@@ -5662,14 +5824,25 @@ uint32_t SystemBus::linesVisibleTv()
 // 352 family (HRESO odd), as _scuTimer1Tick counts them. The line is the VDP2's, so HRESO decides it, not the
 // clock CKCHG chose: the CPU and the VDP2 run on that clock alike.
 //? A program with one family's HRESO and the other's clock is not measured: here the line follows HRESO.
-//? Not modelled: the exclusive monitor's lines (HRESO 1xx) and interlace's fields, here the TV's progressive
-//? field.
+// In NTSC interlace the fields alternate a line short (#334, FIELD_LINES_NTSC_SHORT), by TVSTAT's ODD as it stands
+// when the field starts, at V-Blank-IN: the V blank after an odd field, and the display after it, are the short one.
+//? Which of the two fields is the short one isn't measured. Nor is single-density interlace: taken as double
+//? density's, the same TV sync. PAL interlace isn't either: 313 lines, as non-interlaced.
+//? Not modelled: the exclusive monitor's lines (HRESO 1xx).
 void SystemBus::latchFieldTiming()
 {
 	const bool family352 = !this->vdp2Regs.empty() && (this->_readRegBE(this->vdp2Regs.data(), 0x00, 2) & 0x1);
 	this->cyclesPerLine = CYCLES_PER_DOT * (family352 ? POINTS_PER_LINE_352 : POINTS_PER_LINE);
 	this->cyclesHblank = static_cast<uint32_t>(std::round(static_cast<double>(this->cyclesPerLine) * FRAC_ACTIVE_LINE));
 	this->linesPerFrame = this->isPal() ? FIELD_LINES_PAL : FIELD_LINES_NTSC;
+	if(!this->isPal() && this->_interlaced() && (this->tvstat & BUS_TVSTAT_ODD))
+		this->linesPerFrame = FIELD_LINES_NTSC_SHORT;
+}
+
+bool SystemBus::_interlaced() const
+{
+	return !this->vdp2Regs.empty()
+		&& ((this->vdp2Regs[BUS_TVMD_LOW] >> BUS_LSMD_SHIFT) & BUS_LSMD_MASK) >= BUS_LSMD_SINGLE;
 }
 
 // The system clock by region and by the last CKCHG320/CKCHG352 (smpcDotsel), ST-169-R1 p. 3, Table 1.1 (#60).
@@ -6478,7 +6651,10 @@ uint32_t SystemBus::_mmioReadDevice(uint32_t a, int size)
 		// are answered by the DSP, not by the register RAM. The BIOS reads 0x80 in a loop
 		// waiting for the EX bit to go off when the microprogram ends.
 		if(this->scuDsp && size == 4 && (offScu == 0x80 || offScu == 0x8C))
+		{
+			this->_scuDspCatchUp();
 			return this->scuDsp->readRegister(offScu);
+		}
 		// DSTA is the DMA engine's state, not what was written there (#134): a read of any of its bytes takes it,
 		// and changes nothing of the machine's state (scuDmaRuns is what a save state keeps, #91).
 		if(offScu >= SCU_DSTA && offScu + size <= SCU_DSTA + SCU_DSTA_BYTES)
@@ -6571,12 +6747,12 @@ uint32_t SystemBus::_mmioReadDevice(uint32_t a, int size)
 static const std::map<uint32_t, double> SMPC_TIME_US = {
 	{SystemBus::SMPC_CMD_MSHON, SystemBus::SMPC_TIME_30_US}, {SystemBus::SMPC_CMD_SSHON, SystemBus::SMPC_TIME_30_US},
 	{SystemBus::SMPC_CMD_SSHOFF, SystemBus::SMPC_TIME_30_US}, {SystemBus::SMPC_CMD_SNDON, SystemBus::SMPC_TIME_30_US},
-	{SystemBus::SMPC_CMD_SNDOFF, SystemBus::SMPC_TIME_30_US}, {SystemBus::SMPC_CMD_NMIREQ, SystemBus::SMPC_TIME_30_US},
+	{SystemBus::SMPC_CMD_SNDOFF, SystemBus::SMPC_TIME_30_US},
 	{SystemBus::SMPC_CMD_RESENAB, SystemBus::SMPC_TIME_30_US}, {SystemBus::SMPC_CMD_RESDISA, SystemBus::SMPC_TIME_30_US},
 	{SystemBus::SMPC_CMD_CDON, SystemBus::SMPC_TIME_40_US}, {SystemBus::SMPC_CMD_CDOFF, SystemBus::SMPC_TIME_40_US},
 	{SystemBus::SMPC_CMD_SETSMEM, SystemBus::SMPC_TIME_40_US}, {SystemBus::SMPC_CMD_SETTIME, SystemBus::SMPC_TIME_SETTIME_US},
-	// "100 msec +": ~6 NTSC frames. All three reset the system clock or the whole console.
-	{SystemBus::SMPC_CMD_SYSRES, SystemBus::SMPC_TIME_100MS_US}, {SystemBus::SMPC_CMD_CKCHG352, SystemBus::SMPC_TIME_100MS_US},
+	// "100 msec +": ~6 NTSC frames. SYSRES and CKCHG320; CKCHG352's and NMIREQ's are the console's (below, #169).
+	{SystemBus::SMPC_CMD_SYSRES, SystemBus::SMPC_TIME_100MS_US},
 	{SystemBus::SMPC_CMD_CKCHG320, SystemBus::SMPC_TIME_100MS_US}
 };
 static constexpr double US_PER_S = 1e6;
@@ -6847,13 +7023,12 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 							this->smpcSmem[i] = this->smpc[0x01 + i * 2];
 						break;
 					case SMPC_CMD_NMIREQ:                         // NMIREQ: NMI on request, even after RESDISA (p.32)
-						//? Two console measurements the native doesn't follow yet (sdk/tests/clock_change, #153, #169):
-						//? with no clock change before, the NMI comes 181 FRT ticks at phi/8 after the COMREG write (about
-						//? 54 us) with SF still busy, not at the write; after CKCHG352 and CKCHG320 it doesn't come at
-						//? all. Why (the SMPC's NMI line left at its level, the command refused, or Janus's SSHOFF/SSHON
-						//? between) is #169's measurement: a guess here could stop a second clock change's NMI, which
-						//? the boot ROM's routine waits for.
-						if(this->cpuMaster) this->cpuMaster->requestNmi();
+						// The NMI comes with the command's time (_smpcEnd), with SF still busy (#169).
+						//? After CKCHG352 and CKCHG320 the console gave no NMI at all (sdk/tests/clock_change, #153):
+						//? the native gives it. Why (the SMPC's NMI line left at its level, the command refused, or
+						//? Janus's SSHOFF/SSHON between) is #169's measurement: a guess here could stop a second clock
+						//? change's NMI, which the boot ROM's routine waits for.
+						this->smpcAtEnd = cmd;
 						break;
 					case SMPC_CMD_RESENAB: this->smpcResetHab = true;  break;  // RESENAB: enables reset
 					case SMPC_CMD_RESDISA: this->smpcResetHab = false; break;  // RESDISA: disables it
@@ -7001,6 +7176,8 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 						if(sinceVblankIn >= 0 && sinceVblankIn < busy) latency += busy - sinceVblankIn;
 					}
 				}
+				else if(cmd == SMPC_CMD_NMIREQ) latency = SMPC_NMIREQ_NMI_US * cyclesPerUs;
+				else if(cmd == SMPC_CMD_CKCHG352) latency = SMPC_CKCHG352_CYCLES;
 				else if(itTime != SMPC_TIME_US.end()) latency = itTime->second * cyclesPerUs;
 				this->_smpcPend(latency, cmd == SMPC_CMD_INTBACK, cmd == SMPC_CMD_INTBACK && this->intbackPeriphPending);
 			}
@@ -7144,15 +7321,18 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 				return;
 			}
 			// SCU DSP (0x80-0x8C): control, microprogram load and data RAM.
-			// When the Program Control Port is written with the EX bit started, the DSP
-			// has to run: the BIOS sits in a busy-wait on EX and does not advance
-			// until the program ends (END instruction). It is executed right away:
-			// HLE, without cycle timing (the SCU DMAs take their time since #126, see _scuDma),
-			// up to a DMA command that waits behind the SCU DMA's transfers (#250, _scuDspRun).
+			// A Program Control Port write with EX starts the program, which runs on the system clock (#224,
+			// _scuDspRun); the BIOS waits for EX to fall, at its END. The program is brought up to the write first, and
+			// its event set again after it: the write may stop it, move its PC or end a DMA command's wait (#250).
 			if(this->scuDsp && size == 4 && off >= 0x80 && off <= 0x8C)
 			{
+				this->_scuDspCatchUp();
+				const bool ran = this->scuDsp->executing() && !this->scuDsp->dmaWaiting();
 				this->scuDsp->writeRegister(off, value);
-				if(off == 0x80 && this->scuDsp->executing()) this->_scuDspRun();
+				// Started, or set free of a wait: its next command starts now. One already running keeps its pace.
+				if(off == 0x80 && this->scuDsp->executing() && !ran)
+					this->_scuDspRun(this->plan ? this->plan->cycleAlive() : 0);
+				else this->_scuDspSchedule();
 				return;
 			}
 			this->_writeRegBE(this->scuRegs.data(), off, value, size);

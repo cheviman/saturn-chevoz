@@ -11,12 +11,15 @@
  *                  on the console and their cases now say so.
  *                  0.3.0: $408's CA as sound_ca 0.1.0 read it on the console (08-12-2026, cheviman/saturn-fullset#403, #203): a slot keyed
  *                  off reads CA 0 once its release has ended, and 0 again right after its next key on.
- *    Version:      0.3.0
+ *                  0.4.0: the DSP's TEMP, MEMS and MIXS from the CPUs (#337, ST-077-R2 p. 33 and 107), and CA right after
+ *                  MSLC changes (#332, sound_ca 0.2.0 on the console).
+ *    Version:      0.4.0
  *    Created:      02-12-2026
- *    Modified:     08-12-2026
+ *    Modified:     26-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "scsp_harness.h"
+#include "m68k/m68k.h"
 
 using namespace scsp_test;
 
@@ -432,6 +435,151 @@ static void run_console_ca_key_off_on()
 	reportValue("console_408_ca_one_unit_on", readCa(b) == 1, readCa(b), 1);
 }
 
+// MSLC changed from one playing slot to another by the 68000, and CA read at once (#332). The console (sdk/tests/
+// sound_ca 0.2.0, 23-12-2026, US Model 2, SAROO): 48 times of 48 the first read gave the old slot's CA and the next,
+// 0.29 samples later, the new slot's; none went back. The 68000 here runs the loop the probe's mslc_reads compiles to
+// (m68k-elf-gcc 14.3.0 -O2).
+static constexpr int CA_OTHER_SLOT = 2;
+static constexpr uint32_t MSLC_PROG_AT = 0x1000, MSLC_WORDS_AT = 0x4000, MSLC_STACK = 0x8000;
+static constexpr int MSLC_READS = 64;
+
+static void run_console_408_ca_after_mslc()
+{
+	Rig r;
+	SystemBus* b = r.bus.get();
+	ScspEngine* e = r.e;
+	ram16Fill(e, WAVE_BASE, CA_UNITS * CA_UNIT, CA_SAMPLE_VALUE);
+	SlotSetup c;
+	c.lea = CA_UNITS * CA_UNIT - 1;
+	setupSlot(e, CA_SLOT, c);
+	setupSlot(e, CA_OTHER_SLOT, c);
+	keyOn(e, CA_SLOT);
+	e->advance(CA_PLAYED * CA_UNIT + 16);
+	keyMask(e, (1u << CA_SLOT) | (1u << CA_OTHER_SLOT));   // the one plays on at CA 2, the other starts at CA 0
+	e->advance(1);
+	write16(b, REG_MSLC, static_cast<uint16_t>(CA_SLOT << MSLC_SHIFT));
+
+	const uint16_t word = static_cast<uint16_t>(CA_OTHER_SLOT << MSLC_SHIFT);
+	const std::vector<uint16_t> code = {
+		0x303C, word,                                   // MOVE.W #word,D0
+		0x33C0, 0x0010, REG_MSLC,                       // MOVE.W D0,$00100408
+		0x41F9, 0x0000, MSLC_WORDS_AT,                  // LEA words,A0
+		0x3039, 0x0010, REG_MSLC,                       // loop: MOVE.W $00100408,D0
+		0x30C0,                                         //       MOVE.W D0,(A0)+
+		0xB1FC, 0x0000, MSLC_WORDS_AT + 2 * MSLC_READS, //       CMPA.L #end,A0
+		0x66F0,                                         //       BNE.S loop
+		0x4E72, 0x2700,                                 // STOP #$2700
+	};
+	auto put = [b](uint32_t at, uint32_t v) {
+		b->soundRam[at] = static_cast<uint8_t>(v >> 8);
+		b->soundRam[at + 1] = static_cast<uint8_t>(v);
+	};
+	put(0, 0); put(2, MSLC_STACK); put(4, 0); put(6, MSLC_PROG_AT);
+	for(size_t i = 0; i < code.size(); i++) put(MSLC_PROG_AT + 2 * i, code[i]);
+	M68k cpu(b);
+	cpu.reset();
+	b->scspRun(32 * SystemBus::SCSP_M68K_CYCLES_PER_SAMPLE, [&cpu](int32_t n) { cpu.run(n); });
+
+	auto ca = [b](int i) { return (((b->soundRam[MSLC_WORDS_AT + 2 * i] << 8) | b->soundRam[MSLC_WORDS_AT + 2 * i + 1]) & MASK_CA) >> CA_SHIFT; };
+	reportValue("console_408_ca_mslc_first_read_old", ca(0) == CA_PLAYED, ca(0), CA_PLAYED);
+	reportValue("console_408_ca_mslc_second_read_new", ca(1) == 0, ca(1), 0);
+	int back = 0;
+	for(int i = 1; i < MSLC_READS; i++) back += ca(i) != 0;
+	reportValue("console_408_ca_mslc_never_back", back == 0, back, 0);
+}
+
+// The DSP's buffers from the CPUs (#337): TEMP at C00H, MEMS at E00H, MIXS at E80H, R/W (p. 107). Each entry is two
+// words, the LOW bits at the lower address and bits 23-8 (MIXS 19-4) at the higher (p. 33, Figure 4.7).
+static constexpr int REG_DSP_COEF = 0x700, REG_DSP_MPRO = 0x800, REG_TEMP = 0xC00, REG_MEMS = 0xE00, REG_MIXS = 0xE80, REG_EFREG = 0xEC0;
+static constexpr int TEMP_WORDS = 128, MEMS_WORDS = 32;
+static constexpr uint32_t DSP_X = 0x123456;                        // 24 bits, every nibble different
+static constexpr uint32_t DSP_MINUS_X = (0u - DSP_X) & 0xFFFFFF;   // what COEF -1 makes of it
+// Instruction fields (p. 32, Figure 4.6), by 16-bit word: w0 bits 63-48, w1 47-32, w2 31-16.
+static constexpr uint16_t W0_TWT = 1 << 7;
+static constexpr uint16_t W1_XSEL = 1 << 15, W1_YSEL_COEF = 1 << 13, W1_IRA_SHIFT = 6;
+static constexpr uint16_t W2_ZERO = 1 << 1, W2_EWT = 1 << 12;
+static constexpr uint16_t COEF_MINUS_ONE = 0x1000 << 3;            // 13 bits, left-aligned: -4096
+
+// A 24-bit value as the long over its two words has it.
+static uint32_t dspLong(uint32_t v)
+{
+	return ((v & 0xFF) << 16) | (v >> 8);
+}
+
+static void writeLong(SystemBus* b, bool sh2, int off, uint32_t v)
+{
+	if(sh2) b->writeLong(SCSP_SH2_BASE + off, v);
+	else b->scspWrite(off, v, 4);
+}
+
+static uint32_t readLong(SystemBus* b, bool sh2, int off)
+{
+	return sh2 ? b->readLong(SCSP_SH2_BASE + off) : b->scspRead(off, 4);
+}
+
+static void expectHex(const std::string& name, uint32_t got, uint32_t expected)
+{
+	char g[16], x[16];
+	std::snprintf(g, sizeof(g), "%06X", got);
+	std::snprintf(x, sizeof(x), "%06X", expected);
+	report(name.c_str(), got == expected, g, x);
+}
+
+// Every TEMP and MEMS entry, a value each, written by one CPU and read back by it.
+static void run_dsp_buffers_read_back_p107(bool sh2)
+{
+	Rig r;
+	SystemBus* b = r.bus.get();
+	const std::string who = sh2 ? "_sh2" : "_68k";
+	auto value = [](int i) { return (0x010203u * (i + 1)) & 0xFFFFFF; };
+	for(int i = 0; i < TEMP_WORDS; i++) writeLong(b, sh2, REG_TEMP + i * 4, dspLong(value(i)));
+	for(int i = 0; i < MEMS_WORDS; i++) writeLong(b, sh2, REG_MEMS + i * 4, dspLong(value(i + TEMP_WORDS)));
+	int bad = 0;
+	for(int i = 0; i < TEMP_WORDS; i++) bad += readLong(b, sh2, REG_TEMP + i * 4) != dspLong(value(i));
+	expectHex("temp_reads_back_p107" + who, bad, 0);
+	bad = 0;
+	for(int i = 0; i < MEMS_WORDS; i++) bad += readLong(b, sh2, REG_MEMS + i * 4) != dspLong(value(i + TEMP_WORDS));
+	expectHex("mems_reads_back_p107" + who, bad, 0);
+	// A byte changes its eight bits alone: C01H is TEMP[7:0], C02H is TEMP[23:16].
+	writeLong(b, sh2, REG_TEMP, dspLong(DSP_X));
+	if(sh2) b->writeByte(SCSP_SH2_BASE + REG_TEMP + 1, 0xAB);
+	else b->scspWrite(REG_TEMP + 1, 0xAB, 1);
+	expectHex("temp_byte_low_p33" + who, readLong(b, sh2, REG_TEMP), dspLong(0x1234AB));
+}
+
+// A program that takes TEMP or MEMS, negates it (X x COEF -1, B zeroed) and leaves it in TEMP and EFREG 0.
+static void run_dsp_sees_cpu_write_p107(bool sh2, bool mems)
+{
+	Rig r;
+	SystemBus* b = r.bus.get();
+	const std::string name = std::string(mems ? "mems" : "temp") + (sh2 ? "_sh2" : "_68k");
+	b->scspWrite(REG_DSP_COEF, COEF_MINUS_ONE, 2);
+	const int source = mems ? 5 : 0;
+	// Step 0: SFT = -X (X: MEMS 5, or the TEMP word at TRA 0).
+	b->scspWrite(REG_DSP_MPRO + 2, mems ? (W1_XSEL | W1_YSEL_COEF | (source << W1_IRA_SHIFT)) : W1_YSEL_COEF, 2);
+	b->scspWrite(REG_DSP_MPRO + 4, W2_ZERO, 2);
+	// Step 1: SFT into TEMP (TWA 0) and EFREG 0.
+	b->scspWrite(REG_DSP_MPRO + 8, W0_TWT, 2);
+	b->scspWrite(REG_DSP_MPRO + 12, W2_EWT, 2);
+	// TEMP is a ring that moves each sample: every word holds X, so the one read at TRA 0 does.
+	if(mems) writeLong(b, sh2, REG_MEMS + source * 4, dspLong(DSP_X));
+	else for(int i = 0; i < TEMP_WORDS; i++) writeLong(b, sh2, REG_TEMP + i * 4, dspLong(DSP_X));
+	r.e->advance(1);
+	expectHex("dsp_efreg_from_" + name, b->scspRead(REG_EFREG, 2), DSP_MINUS_X >> 8);
+	int found = 0;
+	for(int i = 0; i < TEMP_WORDS; i++) found += readLong(b, sh2, REG_TEMP + i * 4) == dspLong(DSP_MINUS_X);
+	expectHex("dsp_temp_from_" + name, found, 1);
+}
+
+// MIXS, 20 bits: bits 3-0 at the lower address, 19-4 at the higher.
+static void run_mixs_word_order_p33()
+{
+	Rig r;
+	r.e->dspMixs[0] = 0x12345;
+	expectHex("mixs_low_word_p33", r.bus->scspRead(REG_MIXS, 2), 0x5);
+	expectHex("mixs_high_word_p33", r.bus->scspRead(REG_MIXS + 2, 2), 0x1234);
+}
+
 static void run_readback()
 {
 	run_write_only_dac18b_mvol_p88();
@@ -455,6 +603,14 @@ static void run_readback()
 	run_byte_read_tima_p94();
 	run_console_table();
 	run_console_ca_key_off_on();
+	for(const bool sh2 : { true, false })
+	{
+		run_dsp_buffers_read_back_p107(sh2);
+		run_dsp_sees_cpu_write_p107(sh2, false);
+		run_dsp_sees_cpu_write_p107(sh2, true);
+	}
+	run_mixs_word_order_p33();
+	run_console_408_ca_after_mslc();
 }
 
 } // namespace readback_cases

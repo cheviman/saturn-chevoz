@@ -7,11 +7,13 @@
  *                  87) and DSTA shows the DSP's DMA on standby. The boot ROM 1.003 copies a level 0's VRAM into
  *                  sound RAM this way, 64 cycles after the level's start, and its power-on sound's first lap was
  *                  silent while the DSP's DMA read the VRAM before the level wrote it. Controls: with the engine
- *                  free, and on a bus without the system clock, the program runs whole at its start, as before; a
- *                  state saved while the DSP waits ends the same way loaded.
- *    Version:      0.1.0
+ *                  free, the program ends in its own time, and on a bus without the system clock it runs whole at its
+ *                  start; a state saved while the DSP waits ends the same way loaded. Since #224 a command takes two
+ *                  SH-2 cycles (SCU User's Manual, chapter 1): the DMA command is reached after the three before it,
+ *                  and ENDI comes a command after the DMA's.
+ *    Version:      0.2.0
  *    Created:      10-12-2026
- *    Modified:     10-12-2026
+ *    Modified:     26-12-2026 (#224)
  *    Author:       Sebastian Toyos
  */
 #include "system_bus/system_bus.h"
@@ -37,7 +39,7 @@ namespace
 	constexpr uint32_t EN_GO = 0x101;        // enable and start (Figure 3.9, p. 45)
 	// The DMA status register (Figure 3.13, pp. 48-49): level 0 in operation, the DSP's DMA on standby
 	constexpr uint32_t OFF_DSTA = 0x7C;
-	constexpr uint32_t DSTA_D0MV = 1u << 4, DSTA_DDWT = 1u << 1;
+	constexpr uint32_t DSTA_D0MV = 1u << 4, DSTA_DDWT = 1u << 1, DSTA_DDMV = 1u << 0;
 	// The DSP's ports (3.3, pp. 50-54): program control, program RAM data, data RAM address and data
 	constexpr uint32_t OFF_PPAF = 0x80, OFF_PPD = 0x84, OFF_PDA = 0x88, OFF_PDD = 0x8C;
 	constexpr uint32_t PPAF_LE = 1u << saturn::PCP_LE;    // load the P field (0) into the program counter
@@ -64,6 +66,9 @@ namespace
 	constexpr uint32_t DSP_PROGRAM[] = {0x00001C00, 0x00003604, 0x00001D00, 0xC0010100 | DSP_LONGS, 0xF8000000};
 	constexpr uint32_t DSP_READ_AT = 0x25C00000; // VDP1 VRAM through the cache-through mirror, as the boot ROM's
 	constexpr uint32_t LONG_SHIFT = 2;           // RA0 counts long words (p. 87)
+	constexpr int64_t STEP = 2;                  // a command's SH-2 cycles (chapter 1)
+	constexpr int64_t AT_DMA = 4 * STEP;         // the DMA is the program's fourth command
+	constexpr int64_t WHOLE = 5 * STEP;          // and ENDI its fifth
 
 	struct Rig
 	{
@@ -109,7 +114,10 @@ namespace
 				plan.cycle = plan.nextCycle();
 				int ev;
 				while((ev = plan.takeExpired()) != -1)
+				{
 					if(ev == saturn::EV_SCU_DMA) bus->scuDmaEvent();
+					if(ev == saturn::EV_SCU_DSP) bus->scuDspEvent();
+				}
 			}
 			plan.cycle = cycle;
 		}
@@ -161,26 +169,32 @@ int main()
 		Rig r;
 		r.level0();
 		r.dsp();
+		r.runTo(AT_DMA);
 		const uint32_t ppaf = r.ppaf(), dsta = r.dsta();
 		report("dsp_dma_waits_for_level", (ppaf & PPAF_EX) && (ppaf & PPAF_T0) && dsta == (DSTA_D0MV | DSTA_DDWT),
 			"after the start PPAF " + hex(ppaf) + " (EX and T0 expected), DSTA " + hex(dsta) + " (expected "
 			+ hex(DSTA_D0MV | DSTA_DDWT) + ")");
-		r.runTo(LEVEL_END - 1);
+		// The DMA command goes at the level's end, and ENDI after it
+		r.runTo(LEVEL_END + 2 * STEP - 1);
 		const bool early = r.ist(IST_BIT_DSP) || !r.bus->scuDsp->executing();
-		r.runTo(LEVEL_END);
-		report("dsp_ends_with_level", !early && r.ist(IST_BIT_L0) && r.ist(IST_BIT_DSP) && !r.bus->scuDsp->executing()
-			&& r.dsta() == 0, "the DSP ended before the level's end, or not at it (IST " + hex(r.bus->readLong(SCU_BASE + OFF_IST))
+		r.runTo(LEVEL_END + 2 * STEP);
+		const uint32_t ist = r.bus->readLong(SCU_BASE + OFF_IST);
+		const bool ended = !r.bus->scuDsp->executing();
+		report("dsp_ends_with_level", !early && r.ist(IST_BIT_L0) && r.ist(IST_BIT_DSP) && ended
+			// Its DMA of 16 long words goes on past ENDI: DDMV
+			&& r.dsta() == DSTA_DDMV, "the DSP ended before two commands past the level's end, or not at them (IST " + hex(ist)
 			+ ", DSTA " + hex(r.dsta()) + ")");
 		const std::string got = r.read(PATTERN);
 		report("dsp_dma_reads_level_data", got.empty(), got);
 	}
-	// Control: with the engine free the program runs whole at its start and reads what VRAM holds
+	// Control: with the engine free the program ends after its five commands, having read what VRAM holds
 	{
 		Rig r;
 		r.dsp();
+		r.runTo(WHOLE);
 		const std::string got = r.read(OLD);
 		report("dsp_free_engine_runs_at_once", !r.bus->scuDsp->executing() && r.ist(IST_BIT_DSP) && got.empty(),
-			got.empty() ? "the DSP did not end at its start" : got);
+			got.empty() ? "the DSP did not end in its five commands" : got);
 	}
 	// Control: a bus without the system clock makes the level whole at its start, so the DSP reads its data at once
 	{
@@ -212,7 +226,8 @@ int main()
 			+ std::to_string(in.data.size()) + " bytes");
 		report("state_dsp_waits", loaded.bus->scuDsp->dmaWaiting() && loaded.dsta() == (DSTA_D0MV | DSTA_DDWT),
 			"loaded: waiting " + std::to_string(loaded.bus->scuDsp->dmaWaiting()) + ", DSTA " + hex(loaded.dsta()));
-		loaded.runTo(LEVEL_END);
+		loaded.runTo(LEVEL_END + 2 * STEP);
+		// Read without a port or DSTA, which would bring the program up by themselves: its event did it
 		const std::string got = loaded.read(PATTERN);
 		report("state_dsp_ends_with_level", !loaded.bus->scuDsp->executing() && loaded.ist(IST_BIT_DSP) && got.empty(),
 			got.empty() ? "the loaded DSP did not end at the level's end" : got);

@@ -76,6 +76,13 @@ namespace saturn
 		for(auto& p : v.p) walkRotationParams(s, p);
 	}
 
+	// #339: a line past the picture's tallest is none of composeOn's.
+	static void walkLineRegisters(StateIo& s, Vdp2::LineRegisters& v)
+	{
+		s.ioIndex(v.line, VDP2_MAX_HEIGHT, "VDP2 registers' line");
+		s.io(v.regs);
+	}
+
 	void Vdp2::serialize(StateIo& s)
 	{
 		s.tag("vdp2");
@@ -116,6 +123,7 @@ namespace saturn
 		s.ioMax(_fb32, static_cast<size_t>(VDP2_MAX_WIDTH) * VDP2_MAX_HEIGHT, "VDP2 32-bit view");
 		// latchRotationLine grows it to the display line it reads.
 		s.ioEachMax(_rotLatch, walkRotationLatch, VDP2_MAX_HEIGHT, "VDP2 rotation latches");
+		s.ioEachMax(lineRegisters, walkLineRegisters, VDP2_MAX_HEIGHT, "VDP2 registers by line");
 		// bus: wiring (machine::reset connects the bus again).
 		// spriteDots, _spriteLayer: cache (composeFrame publishes the dots from the VDP1's banks and render builds the
 		// sprite's config from the registers before every frame, #117).
