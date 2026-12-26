@@ -48,6 +48,7 @@ class Vdp1;
 class Vdp2;
 class ScspEngine;
 class RingWatch;   // scsp/ring_watch.h (#328)
+class WriteRecord; // system_bus/write_record.h (#321)
 class CdReader;
 class Cartridge;
 class M68k;
@@ -824,6 +825,12 @@ public:
     // as it is made, at the first SNDON (m68k.cpp). It isn't machine state; a SYSRES hands it to the new bus.
     RingWatch* ringWatch = nullptr;
     void watchRing(RingWatch* watch);
+    // #321: who wrote each byte of the video and sound memories; nullptr when nobody asked. As ringWatch: it isn't
+    // machine state, and a SYSRES hands it to the new bus.
+    WriteRecord* writeRecord = nullptr;
+    void recordWrites(WriteRecord* record);
+    // The writer the bus sees now.
+    void _writerNow(uint8_t& level, uint32_t& pc) const;
     void _watchedWrite(uint32_t a, uint32_t value, int size);
     // Who makes the accesses that reach the bus now, for ringWatch: the frame loop says which SH-2 it steps, and the
     // SCU's DMA and its DSP say it's them for as long as they run, then put back who it was. NONE between two frames.

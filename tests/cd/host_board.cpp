@@ -9,9 +9,9 @@
  *                  writes lost) until CDON restarts it, and a data port read of an empty FIFO waits for the word
  *                  DREQ1's unit brings, as the A-bus waits on AWAIT (#308). The expected words are the test image's own bytes and the
  *                  firmware's own protocol (host_board.s), not what the emulator gives.
- *    Version:      0.1.2
+ *    Version:      0.2.0
  *    Created:      06-12-2026
- *    Modified:     26-12-2026 (0.1.2: #313, the SCU's DMA and the DMAC at the CD block board), 21-12-2026 (0.1.1: #308, the data port read that waits for DREQ1's word)
+ *    Modified:     26-12-2026 (0.2.0: #320, the debugger's reads; 0.1.2: #313, the SCU's DMA and the DMAC at the CD block board), 21-12-2026 (0.1.1: #308, the data port read that waits for DREQ1's word)
  *    Author:       Sebastian Toyos
  */
 #include "system_bus/system_bus.h"
@@ -549,6 +549,46 @@ int main(int argc, char** argv)
 		}
 		check(whole[0] && whole[1], "the DMAC's two words arrive in order, waited for or not");
 		check(cost[1] - cost[0] >= 7, "the DMAC from the empty FIFO holds the SH-2 " + std::to_string(cost[1] - cost[0]) + " more cycles, 7 or more");
+	}
+
+	// 11. The debugging core's reads (#320): the response registers without marking CR4 read, the drive's frame and the
+	// last Play command's range, the board's state the same after them; the range kept by a state.
+	{
+		Bench b;
+		if(!makeBench(b, firmware, image)) { check(false, "the bench for the debugger's reads"); return 1; }
+		saturn::SystemBus& bus = *b.bus;
+		saturn::CdBoard& board = *bus.cdBoard;
+		check(board.playStart() == 0x800000 && board.playEnd() == 0x800000, "no Play command yet: no range");
+		run(bus, ANSWER_WAIT);
+		command(bus, read);
+		check(runUntil(bus, HIRQ_SECTOR, SECTOR_WAIT), "a sector read for the drive to be past it");
+		saturn::StateIo before;
+		bus.serialize(before);
+		uint16_t cr[4] = {};
+		uint32_t frame = 0;
+		check(board.peekResponse(cr) && board.driveFrame(frame), "the response and the drive's frame are read");
+		saturn::StateIo after;
+		bus.serialize(after);
+		check(before.data == after.data, "and the board's state is byte for byte the same");
+		const uint32_t fad = LBA_READ + FAD_OFFSET;
+		check(frame >= fad && frame <= fad + FRAMES_A_SECOND, "the drive is at the sector read or just past it: " + std::to_string(frame));
+		bool same = true;
+		for(int i = 0; i < 4; i++) same = same && bus.readWord(CR[i]) == cr[i];   // the host's read, CR4 marked by it
+		check(same, "the four words are the ones the host reads");
+		const uint16_t play[4] = { 0x1080, 0x00A6, 0x0080, 0x00C8 }, again[4] = { 0x10FF, 0xFFFF, 0x00FF, 0xFFFF };
+		command(bus, play);
+		check(board.playStart() == 0x8000A6 && board.playEnd() == 0x80016E, "Play FAD A6H, C8H sectors: the range ends at 16EH");
+		command(bus, again);
+		check(board.playStart() == 0x8000A6 && board.playEnd() == 0x80016E, "FFFFFFH keeps the last range");
+		saturn::StateIo kept;
+		bus.serialize(kept);
+		Bench c;
+		if(!makeBench(c, firmware, image)) { check(false, "the bench for the range's state"); return 1; }
+		saturn::StateIo in(kept.data);
+		c.bus->serialize(in);
+		check(c.bus->cdBoard->playStart() == 0x8000A6 && c.bus->cdBoard->playEnd() == 0x80016E, "a state keeps the range");
+		bus.cdBoard->reset();
+		check(board.playStart() == 0x800000 && board.playEnd() == 0x800000, "a reset forgets it");
 	}
 
 	std::printf(failures ? "FAIL %d\n" : "PASS\n", failures);

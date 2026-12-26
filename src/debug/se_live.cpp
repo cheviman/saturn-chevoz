@@ -2,9 +2,9 @@
  *    Name:         se_live.cpp
  *    Description:  Saturn Explorer's live tap (#34): its protocol (version 25) over a debug::Session, and the loop that
  *                  serves it on se_live_channel's stream. se_live.h says what is served and what is left out.
- *    Version:      0.1.0
+ *    Version:      0.2.0
  *    Created:      21-12-2026
- *    Modified:     21-12-2026
+ *    Modified:     26-12-2026 (0.2.0: #319, the v14 voices)
  *    Author:       Sebastian Toyos
  */
 
@@ -564,8 +564,43 @@ namespace debug
 		const std::vector<uint8_t> sound = read(SOUND_RAM_AT, selive::SOUND_RAM_BYTES, "sound RAM");
 		put32(o, static_cast<uint32_t>(sound.size()));
 		o.insert(o.end(), sound.begin(), sound.end());
-		// v14 SCSP voices (#319), v15 CD block status (#320), v16 savestate blocks, v17 save slots: none (se_live.h).
-		for(int i = 0; i < 4; i++) put32(o, 0);
+		// v14: the SCSP's slots (#319).
+		put32(o, selive::SLOT_BYTES * static_cast<uint32_t>(SOUND_SLOTS));
+		for(const SoundSlot& s : soundSlots())
+		{
+			for(int v : { s.keyOn ? 1 : 0, s.sounding ? 1 : 0, s.phase, s.pcm8 ? 1 : 0, s.loop, s.octave, s.totalLevel,
+					s.directLevel, s.directPan, s.effectLevel, s.effectPan, s.attackRate, s.decay1Rate, s.decay2Rate,
+					s.releaseRate, s.decayLevel })
+				o.push_back(static_cast<uint8_t>(v));
+			o.push_back(static_cast<uint8_t>(s.level));
+			o.push_back(static_cast<uint8_t>(s.level >> 8));
+			o.push_back(static_cast<uint8_t>(s.fns));
+			o.push_back(static_cast<uint8_t>(s.fns >> 8));
+			for(uint32_t v : { s.start, s.loopStart, s.loopEnd, s.position }) put32(o, v);
+		}
+		// v15: the CD block's drive (#320): current FAD, the play range's start and end FADs, and SeTypes.h's status
+		// (0 idle, 1 seek, 2 read, 3 play, 4 pause, 5 scan). A range given by track and index has no FAD here: 0.
+		const CdDrive drive = cdDrive();
+		put32(o, drive.present ? selive::CD_BYTES : 0);
+		if(drive.present)
+		{
+			const auto fad = [](uint32_t v) { return (v & 0x800000) ? v & 0x7FFFFF : 0u; };
+			uint32_t status = selive::CD_IDLE;
+			switch(drive.status)
+			{
+				case 0: case 4: case 8: status = selive::CD_SEEK; break;    // BUSY, SEEK, RETRY
+				case 1: status = selive::CD_PAUSE; break;
+				case 3: status = drive.audio ? selive::CD_PLAY : selive::CD_READ; break;
+				case 5: status = selive::CD_SCAN; break;
+				default: break;
+			}
+			put32(o, drive.fad == 0xFFFFFF ? 0 : drive.fad);
+			put32(o, fad(drive.playStart));
+			put32(o, fad(drive.playEnd));
+			put32(o, status);     // the status byte and three reserved
+		}
+		// v16 savestate blocks, v17 save slots: none (se_live.h).
+		for(int i = 0; i < 2; i++) put32(o, 0);
 	}
 
 	int serveSeLive(Session& session, const SeLiveOptions& options, std::ostream& log)

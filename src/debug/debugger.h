@@ -10,10 +10,11 @@
  *                  #291: what load put in the machine, for an ELF's symbols to be checked against.
  *                  #265: back to the last write of an address.
  *                  #262: whether a stop holds the frame, for the video viewers (debug/video.h).
+ *                  #319: the SCSP's slots as the chip runs them.
  *                  #328: the notices of the SCSP's DSP writing its ring over what the program put in sound RAM.
- *    Version:      0.4.0
+ *    Version:      0.5.0
  *    Created:      04-12-2026
- *    Modified:     22-12-2026 (0.4.0: #328, dspRingNotices), 21-12-2026 (0.3.4: #262, frameIsHeld; 0.3.1: #291, the BIOS and the program loaded; 0.3.2: #265, runBackToWrite; 0.3.3: #303, a disc's
+ *    Modified:     26-12-2026 (0.5.0: #319, soundSlots), 22-12-2026 (0.4.0: #328, dspRingNotices), 21-12-2026 (0.3.4: #262, frameIsHeld; 0.3.1: #291, the BIOS and the program loaded; 0.3.2: #265, runBackToWrite; 0.3.3: #303, a disc's
  *                  1st-read program), 12-12-2026
  *    Author:       Sebastian Toyos
  */
@@ -47,6 +48,8 @@
 // Work RAM is read as the memory holds it: a line an SH-2's cache still has from before a DMA is not shown.
 namespace saturn
 {
+class WriteRecord;
+
 namespace debug
 {
 	// What a call can't do, with the reason a face shows as it is.
@@ -95,6 +98,50 @@ namespace debug
 	};
 	Registers readRegisters(Cpu cpu);
 
+	// One of the SCSP's 32 slots as the chip runs it (#319): what its registers say of it and what no register holds,
+	// the envelope's segment and level and where the phase is. Position, segment and level are what $408 gives for the
+	// slot MSLC names (system_bus.cpp's _scspRefreshCa: CA is position / 4096, the segment, level / 32).
+	struct SoundSlot
+	{
+		bool keyOn = false;         // KYONB ($00 b11)
+		bool sounding = false;      // the sound generator runs it: false once its envelope is off (released to 3FFH, or
+		                            // a one-pass sample past LEA)
+		int phase = 3;              // the envelope's segment, $408's SGC: 0 attack, 1 decay 1, 2 decay 2, 3 release
+		uint16_t level = 0x3FF;     // the envelope's attenuation, 0 (the loudest) to 3FFH; 3FFH once it is off
+		uint32_t position = 0;      // the sample it plays, counted from SA; 0 once its release ended ($408's CA)
+		bool pcm8 = false;          // PCM8B
+		int loop = 0;               // LPCTL: 0 none, 1 forward, 2 reverse, 3 alternating
+		int octave = 0;             // OCT, -8 to 7
+		uint32_t fns = 0;           // FNS
+		uint32_t start = 0;         // SA, a byte address in sound RAM
+		uint32_t loopStart = 0;     // LSA, in samples from SA
+		uint32_t loopEnd = 0;       // LEA, the same
+		int totalLevel = 0;         // TL as written
+		int directLevel = 0, directPan = 0;     // DISDL, DIPAN
+		int effectLevel = 0, effectPan = 0;     // EFSDL, EFPAN
+		int attackRate = 0, decay1Rate = 0, decay2Rate = 0, releaseRate = 0, decayLevel = 0;   // AR, D1R, D2R, RR, DL
+	};
+	constexpr size_t SOUND_SLOTS = 32;
+	// Read from the engine's own state and the registers' store: changes nothing. Throws DebugError with no machine.
+	std::array<SoundSlot, SOUND_SLOTS> soundSlots();
+
+	// The CD block's drive (#320), of whichever model runs: the high-level one or the board (#179).
+	struct CdDrive
+	{
+		bool present = false;       // false: no disc in a block that runs (none mounted, held by CDOFF, not up yet)
+		bool board = false;         // the board's, else the high-level block's
+		int status = -1;            // the status code a report carries (CR1's bits 11-8: 0 BUSY, 1 PAUSE, 2 STANDBY, 3 PLAY,
+		                            // 4 SEEK, 5 SCAN, ...), -1 when the response registers hold a rejection
+		uint32_t fad = 0xFFFFFF;    // the FAD the pickup is at, FFFFFFH when it has none
+		bool audio = false;         // that FAD is in an audio track
+		// The last Play command's range as its words give it: a FAD with bit 23 set (the end the FAD past the last),
+		// a track and index without it, 800000H before any.
+		uint32_t playStart = 0x800000, playEnd = 0x800000;
+	};
+	// Changes nothing: the board's response registers and drive are read without marking them. Throws DebugError with
+	// no machine.
+	CdDrive cdDrive();
+
 	// The ring of PCs each SH-2 keeps in a Session (Sh2::histPc, 16 of them), oldest first: how it got where it is.
 	// Zeros until that many instructions ran.
 	constexpr size_t PC_HISTORY = 16;
@@ -137,6 +184,7 @@ namespace debug
 		uint32_t address = 0;       // where it is loaded and starts
 		std::string cart;       // --cart's names (machine::CART_OPTIONS); "" is the one the disc asks for
 		bool dspRingNotices = false;    // watch the SCSP's DSP write its ring over the program's sound RAM (#328)
+		bool recordWrites = false;      // keep who wrote each byte of the video and sound memories, for vramMap (#321)
 	};
 
 	struct DiscInfo
@@ -408,6 +456,7 @@ namespace debug
 		uint64_t historyInputs_ = 0;    // and as the history began
 		bool replaying_ = false;        // a step back's run: no state is taken
 		std::unique_ptr<RingWatch> ringWatch_;      // the bus's, while this machine is loaded (#328)
+		std::unique_ptr<WriteRecord> writeRecord_;  // the same, for the maps' writers (#321)
 		std::unique_ptr<Core> core_;
 		std::vector<uint8_t> loadedBios_;
 		Program loadedProgram_;

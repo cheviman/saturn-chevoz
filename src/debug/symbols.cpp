@@ -155,6 +155,20 @@ namespace debug
 		}
 	}
 
+	std::string Symbols::functionAt(uint32_t address) const
+	{
+		constexpr uint32_t BUS = 0x07FFFFFF;
+		const elf_symbol_t* best = nullptr;
+		for(uint32_t i = 0; i < tables_->elf.symbol_count; ++i)
+		{
+			const elf_symbol_t& sym = tables_->elf.symbols[i];
+			if(sym.shndx == ELF_SHN_UNDEF || sym.type != ELF_STT_FUNC || (sym.value & BUS) > (address & BUS)) continue;
+			if(sym.size != 0 && (address & BUS) >= (sym.value & BUS) + sym.size) continue;
+			if(!best || (sym.value & BUS) > (best->value & BUS)) best = &sym;
+		}
+		return best ? best->name : std::string();
+	}
+
 	Symbols::Symbol Symbols::symbol(const std::string& name) const
 	{
 		// The name as given first; only when no symbol has it, with gcc's '_' before it.

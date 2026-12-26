@@ -179,10 +179,54 @@ void CdBoard::writeRegister(uint32_t reg, uint16_t value, bool strobe)
 		{
 			//? The library takes the four words at once, so the SH-1 can't see CR1-CR3 before CR4's write.
 			cdblock_host_command(this->b, this->command.data());
+			notePlay();
 		}
 		return;
 	}
 	this->other[reg >> REG_INDEX_SHIFT] = value;
+}
+
+// Play Disc (10H): the start in CR1's low byte and CR2, the end in CR3's low byte and CR4, bit 23 a FAD and FFFFFFH
+// "as the last time"; with both FADs the end is a count of sectors (system_bus.cpp's command 10H).
+void CdBoard::notePlay()
+{
+	if ((this->command[0] >> 8) != 0x10)
+	{
+		return;
+	}
+	uint32_t start = static_cast<uint32_t>(this->command[0] & 0xFF) << 16 | this->command[1];
+	uint32_t end = static_cast<uint32_t>(this->command[2] & 0xFF) << 16 | this->command[3];
+	if (start == 0xFFFFFF)
+	{
+		start = this->lastPlayStart;
+	}
+	if (end == 0xFFFFFF)
+	{
+		end = this->lastPlayEnd;
+	}
+	else if ((start & 0x800000) && (end & 0x800000))
+	{
+		end = 0x800000 | ((start + end) & 0x7FFFFF);
+	}
+	this->lastPlayStart = start;
+	this->lastPlayEnd = end;
+}
+
+bool CdBoard::peekResponse(uint16_t (&cr)[4]) const
+{
+	for (unsigned i = 0; i < 4; i++)
+	{
+		if (cdblock_host_peek_response_word(this->b, i, &cr[i]) != 0)
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
+bool CdBoard::driveFrame(uint32_t& fad) const
+{
+	return cdblock_drive_disc_position(this->b, &fad) == 0;
 }
 
 uint16_t CdBoard::heldRegister(uint32_t reg) const
@@ -356,6 +400,7 @@ void CdBoard::hold()
 void CdBoard::release()
 {
 	this->holding = false;
+	this->lastPlayStart = this->lastPlayEnd = 0x800000;
 	if (cdblock_reset(this->b) != 0)
 	{
 		fail();
@@ -367,6 +412,7 @@ void CdBoard::release()
 
 void CdBoard::reset()
 {
+	this->lastPlayStart = this->lastPlayEnd = 0x800000;
 	// The clock counts from reset (cdblock.h: cdblock_clock_cycles "cycles since reset"), so due restarts from it.
 	if (cdblock_reset(this->b) != 0)
 	{
@@ -468,6 +514,8 @@ void CdBoard::serialize(StateIo& s)
 	s.tag("cd board");
 	s.io(this->mask);
 	s.io(this->command);
+	s.io(this->lastPlayStart);
+	s.io(this->lastPlayEnd);
 	s.io(this->other);
 	s.io(this->due);
 	s.io(this->remainder);

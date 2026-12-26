@@ -4,9 +4,9 @@
  *                  VDP1's command list as its walk reads it, each table decoded with the dots it writes and its time;
  *                  VDP2's screens as it obeys their registers, its cycle patterns bank by bank; and the VRAM each of
  *                  them reads. The MCP's tools and the window's development layer (#266) show the same data.
- *    Version:      0.1.0
+ *    Version:      0.2.0
  *    Created:      21-12-2026
- *    Modified:     21-12-2026
+ *    Modified:     26-12-2026 (0.2.0: #322), 21-12-2026
  *    Author:       Sebastian Toyos
  */
 #pragma once
@@ -14,6 +14,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -156,12 +157,23 @@ namespace debug
 		uint32_t start = 0;         // from the memory's first byte
 		uint32_t end = 0;           // past its last
 		std::string what;           // e.g. "vdp1 table 3 command", "nbg0 pattern names plane 0", "nbg1 characters"
+		std::vector<std::string> writers;   // who wrote its bytes last, with load's recordWrites; empty without it
 	};
 	// memory: "vdp1-vram", "vdp2-vram" or "cram". The ranges in address order; two readers of one byte give two
 	// ranges. What VDP1 VRAM holds is what the walk read (tables, characters, lookup tables, Gouraud tables); VDP2
 	// VRAM's, what the screens shown read (pattern names, characters, bitmaps, the back screen's and line tables);
 	// colour RAM's, the palettes the screens' pattern names and the sprites' colour banks pick.
-	//? What wrote each range last (the program's symbol) needs the writes recorded as the program runs: not yet, #321.
-	std::vector<VramRegion> vramMap(const std::string& memory);
+	// Also (#322): the line scroll and vertical cell scroll tables, the rotation screens' parameter and coefficient
+	// tables, and in colour RAM the entries the sprites' palette dots on screen read.
+		// Writers (#321) need load's recordWrites; `namer` names one (without it: "master 06004012"). "sound-ram" is a map
+	// of them alone, nothing in it being described by a register: the runs of bytes one writer wrote, what "written".
+	struct VramWriter
+	{
+		std::string who;            // "master", "slave", "68000", "scu-dma", "scu-dsp"
+		int level = -1;             // the SCU DMA's
+		uint32_t pc = 0;            // the instruction: an SH-2's (for scu-dma, the one that enabled the level), the 68000's
+	};
+	using WriterNamer = std::function<std::string(const VramWriter&)>;
+	std::vector<VramRegion> vramMap(const std::string& memory, const WriterNamer& namer = nullptr);
 }
 }

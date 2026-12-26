@@ -539,6 +539,8 @@ CDBLOCK_EXPORT int cdblock_drive_disc_subcode_provider(cdblock_board *board, cdb
 CDBLOCK_EXPORT int cdblock_drive_disc_tray(cdblock_board *board, int open);
 CDBLOCK_EXPORT int cdblock_drive_disc_present(cdblock_board *board, int present);
 CDBLOCK_EXPORT int cdblock_drive_disc_state(cdblock_board *board);
+/* The frame address the drive's pickup is at, for a debugger. Changes nothing. */
+CDBLOCK_EXPORT int cdblock_drive_disc_position(cdblock_board *board, uint32_t *frame_address);
 
 /* CD audio, the interface chip's digital audio output to the main board.
  * - sink, NULL for none, is called once for each audio sector the disc drive plays, with user, the

@@ -15,11 +15,12 @@
  *                  registers written, input set, a state loaded. --control: a register written is found in the state.
  *                  #262: the video viewers are refused inside a held frame and called between two, and the run still
  *                  ends in the plain run's state.
+ *                  #264: a second boot ROM's slave is stopped in jobs its doorbell starts, inside the master's write.
  *                  #328: load's dsp_ring_notices and the command line's --dsp-ring-notices give the same one notice of a
  *                  boot ROM that fills sound RAM under the SCSP's DSP, and none once MPRO is cleared first.
- *    Version:      0.3.0
+ *    Version:      0.3.1
  *    Created:      04-12-2026
- *    Modified:     22-12-2026
+ *    Modified:     26-12-2026
  *    Author:       Sebastian Toyos
 """
 
@@ -621,6 +622,97 @@ def check_debugging(headless, work, bios, disc, frames, synthetic, control):
 	check(code == 0, "the #164 server ends when stdin does", "exit %d" % code)
 	if synthetic:
 		check_input(headless, work, bios, disc, frames, reference)
+		check_doorbell(headless, work, frames)
+
+
+# #264: a boot ROM whose slave waits for its doorbell (FTCSR's ICF) and runs a job each time, as Janus's jobs run:
+# the emulator runs that job from inside the master's write to the doorbell (system_bus.cpp's doorbell burst).
+FTCSR = 0xFFFFFE11                   # the FRT's control/status register (SH7604 manual, 11.2.5); ICF is bit 7
+DOORBELL = 0x21000000                # a word written here raises the slave's input capture (tests/debug/gdb/target.c)
+RING_PASSES = 0x400                  # passes of the master's delay loop between two rings: the job has long ended
+DOORBELL_JOBS = 10
+
+
+def doorbell_rom():
+	"""The master starts the slave and rings it for ever; the slave counts a job per ring in R2 and stores the count.
+	Returns the ROM, the job's first instruction's address and the address of the master's ringing store."""
+	master = [
+		("lit", 1, SLAVE_FLAG), 0x6012,                   # MOV.L @R1,R0
+		0x2008, ("bt", "master"),                         # TST R0,R0; BT master
+		("lit", 2, SLAVE_AT), 0x422B, 0x0009,             # JMP @R2; NOP
+		("label", "master"),
+		("lit", 1, SMPC_SF), ("lit", 2, SMPC_COMREG), ("lit", 3, SLAVE_FLAG), ("lit", 7, DOORBELL),
+		("lit", 8, RING_PASSES),
+		MOVI(1, 0), MOVL(0, 3), MOVB(0, 1), MOVI(SMPC_SSHON, 0), MOVB(0, 2),
+		("label", "ring"), 0x6683,                        # MOV R8,R6
+		("label", "spin"), 0x4610, ("bf", "spin"),        # DT R6; BF spin
+		0x2701,                                           # MOV.W R0,@R7: the doorbell
+	]
+	store = SETUP_AT + 2 * (len([item for item in master if not (isinstance(item, tuple) and item[0] == "label")]) - 1)
+	ring = SETUP_AT + 2 * len([item for item in master[:master.index(("label", "ring"))]
+		if not (isinstance(item, tuple) and item[0] == "label")])
+	master += [0xA000 | ((ring - (store + 2) - 4) // 2 & 0xFFF), 0x0009]     # BRA ring; NOP
+	wait, job = SLAVE_AT + 2 * 3, SLAVE_AT + 2 * 8
+	slave = [("lit", 1, FTCSR), ("lit", 9, SLAVE_COUNT), MOVI(0, 2),
+		("label", "wait"), 0x6010, 0xC880, ("bt", "wait"),   # MOV.B @R1,R0; TST #0x80,R0; BT wait
+		MOVI(0, 0), MOVB(0, 1),                           # ICF written 0 after being read 1
+		0x7201, 0x2922,                                   # the job: ADD #1,R2; MOV.L R2,@R9
+		0xA000 | ((wait - (job + 4) - 4) // 2 & 0xFFF), 0x0009]             # BRA wait; NOP
+	rom = bytearray(ROM_BYTES)
+	struct.pack_into(">II", rom, 0, SETUP_AT, RESET_SP)
+	for at, items in ((SETUP_AT, master), (SLAVE_AT, slave)):
+		code = assemble(at, items)
+		assert at != SETUP_AT or at + len(code) <= SLAVE_AT
+		rom[at:at + len(code)] = code
+	return bytes(rom), job, store
+
+
+def check_doorbell(headless, work, frames):
+	"""#264: a breakpoint and a watchpoint stop the slave in a job the doorbell burst runs, the frame held inside the
+	master's write; a run stopped there ten times, and one with a breakpoint never met, end in the plain run's state."""
+	rom, job, store = doorbell_rom()
+	disc = os.path.join(work, "doorbell-disc")
+	disc_folder(disc)
+	bios = os.path.join(work, "doorbell-rom.bin")
+	with open(bios, "wb") as f:
+		f.write(rom)
+	reference = plain_state(headless, work, bios, disc, frames, "doorbell-plain")
+
+	def never(client):
+		client.data("add_breakpoint", {"cpu": "slave", "address": "06000001"})
+	check(plain_state(headless, work, bios, disc, frames, "doorbell-never", never) == reference,
+		"a breakpoint on an address the slave never runs stops nothing: the run ends in the plain run's state")
+
+	client = Client(headless, os.path.join(work, "mcp-doorbell.log"))
+	try:
+		client.data("load", {"bios": bios, "disc": disc})
+		point = client.data("add_breakpoint", {"cpu": "slave", "address": "%X" % job})["id"]
+		stops = []
+		for k in range(DOORBELL_JOBS):
+			state = client.data("run", {"frames": 1})
+			stop = state["stop"]
+			slave = client.data("registers", {"cpu": "slave"})["slave"]
+			master = client.data("registers", {"cpu": "master"})["master"]
+			stops.append((stop["kind"], stop.get("processor"), int(stop.get("pc", "0"), 16), state["in_frame"],
+				int(slave["r"][2], 16), int(master["pc"], 16)))
+		expected = [("breakpoint", "slave", job, True, k, store + 2) for k in range(DOORBELL_JOBS)]
+		check(stops == expected, "the slave stops at its job's first instruction ten times, jobs 0 to 9 done, "
+			"the master still in its write to the doorbell", str(stops))
+		check(client.data("list_points")["breakpoints"][0]["hits"] == DOORBELL_JOBS, "and counts ten stops")
+		client.data("remove_point", {"id": point})
+		point = client.data("add_watchpoint", {"address": "%08X" % SLAVE_COUNT, "length": 4, "cpu": "slave"})["id"]
+		stop = client.data("run", {"frames": 1})["stop"]
+		master = client.data("registers", {"cpu": "master"})["master"]
+		check(stop["kind"] == "watchpoint" and stop["processor"] == "slave" and int(stop["pc"], 16) == job + 4 and
+			int(stop["value"], 16) == DOORBELL_JOBS and int(master["pc"], 16) == store + 2,
+			"a watchpoint on what the job writes stops it inside the job", json.dumps(stop))
+		client.data("remove_point", {"id": point})
+		client.data("run", {"frames": frames - client.data("status")["frame"]})
+		done = client.data("status")["frame"]
+		check(done == frames and saved(client, os.path.join(work, "doorbell-stopped.state")) == reference,
+			"stopped in eleven jobs and run on, the plain run's state, byte for byte", str(done))
+	finally:
+		client.close()
 
 
 def check_points(client, bios, disc):

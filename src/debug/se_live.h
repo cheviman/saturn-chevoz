@@ -4,9 +4,9 @@
  *                  serves Saturn Explorer's live protocol, so its released client attaches to chevoz unchanged, beside
  *                  the MCP and the gdb stub. Every read goes through the debugging core's reads, which leave the machine
  *                  as it was: a run with a client attached and polling gives the frames of the run without it.
- *    Version:      0.1.0
+ *    Version:      0.2.0
  *    Created:      21-12-2026
- *    Modified:     21-12-2026
+ *    Modified:     26-12-2026 (0.2.0: #319, the SCSP's voices)
  *    Author:       Sebastian Toyos
  */
 #pragma once
@@ -37,8 +37,6 @@
 // made-up value:
 //  - the shadow call stack (v9): the core records none;
 //  - the host keyboard map (v10): the headless has no keyboard (every button unbound);
-//? - the decoded SCSP voices (v14) and the CD block's read position (v15): the debugging core has no call for them yet
-//?   (#319, #320);
 //  - the savestate rewind stream (v16) and the emulator's save slots (v17): the capability bits say so.
 // The capability word (control block +52) says what is served: the frame gate, execution breakpoints, data
 // watchpoints, instruction steps, tracepoints. Not the VDP poke bit: it covers CRAM and the VDP1 frame buffer together,
@@ -62,6 +60,9 @@ namespace debug
 		constexpr uint32_t CONTROL_BYTES = 56;
 		constexpr uint32_t SH2_BYTES = 92;              // one CPU: 23 u32
 		constexpr uint32_t SOUND_RAM_BYTES = 0x80000;
+		constexpr uint32_t SLOT_BYTES = 36;             // v14: one SCSP slot's record
+		constexpr uint32_t CD_BYTES = 16;               // v15: the CD drive's record
+		constexpr uint32_t CD_IDLE = 0, CD_SEEK = 1, CD_READ = 2, CD_PLAY = 3, CD_PAUSE = 4, CD_SCAN = 5;
 		constexpr uint32_t EVENT_BYTES = 104;           // id, cpu, frame, 23 registers
 		constexpr uint32_t EVENTS_MOST = 64;            // per reply
 		constexpr uint32_t LOG_LINES_MOST = 32;         // per reply

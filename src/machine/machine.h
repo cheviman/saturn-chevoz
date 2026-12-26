@@ -227,7 +227,8 @@ namespace machine
 	// 53: the VDP2's registers by display line (#339).
 	// 54: which disc is in the drive, the program's or --drive-disc's, and the second disc's name in the header (#312); the
 	// CD block board's cycles run ahead for a host access (#313); the time to the drive's next report (#331).
-	const uint32_t STATE_VERSION = 54;
+	// 55: the CD block board's last Play command's range, for the debugger (#320).
+	const uint32_t STATE_VERSION = 55;
 	std::vector<uint8_t> saveState();
 	void loadState(const std::vector<uint8_t>& bytes);
 	// The product number a state was saved with, without loading it ("" when the bytes aren't a state).

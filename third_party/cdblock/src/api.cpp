@@ -670,6 +670,15 @@ int cdblock_drive_disc_present(cdblock_board *b, int present)
     return 0;
 }
 
+int cdblock_drive_disc_position(cdblock_board *b, uint32_t *frame_address)
+{
+    auto *disc = dynamic_cast<cdblock::DiscDrive *>(&b->board->drive());
+    if (!disc)
+        return fail(b, "the drive is not the disc drive");
+    *frame_address = disc->frame();
+    return 0;
+}
+
 int cdblock_drive_disc_state(cdblock_board *b)
 {
     auto *disc = dynamic_cast<cdblock::DiscDrive *>(&b->board->drive());
