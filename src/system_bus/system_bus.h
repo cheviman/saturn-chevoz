@@ -144,10 +144,22 @@ public:
     // The commands' execution times in microseconds: the minimum each command's page gives, its maximum being XXX
     // (ST-169-R1 p.22-46; Tables 2.1-2.3, p.12). They are the SMPC's firmware steps, so they are kept in time and
     // turned into SH-2 cycles at the clock in force when the command is issued (clockHz()).
-    static constexpr double SMPC_TIME_30_US = 30.0;     // MSHON SSHON SSHOFF SNDON SNDOFF NMIREQ RESENAB RESDISA (p.22-26, 32-34)
+    static constexpr double SMPC_TIME_30_US = 30.0;     // MSHON SSHON SSHOFF SNDON SNDOFF RESENAB RESDISA (p.22-26, 33-34)
     static constexpr double SMPC_TIME_40_US = 40.0;     // CDON CDOFF (p.27-28), SETSMEM (p.44)
     static constexpr double SMPC_TIME_SETTIME_US = 70.0;   // p.46
     static constexpr double SMPC_TIME_100MS_US = 100000.0;   // SYSRES CKCHG352 CKCHG320: "100 msec +" (p.29-31)
+    // Two times the console gave past the pages' minimums (#169: sdk/tests/clock_change through SAROO, 04-12-2026,
+    // the SH-2's FRT at phi/8 from the COMREG write to the NMI's handler), less the disc's own path, the 6 ticks
+    // (5-7) it read on the native with the NMI at the write.
+    // NMIREQ, in the 320 mode with no clock change before: 181 ticks, 52.1 us at 26.8741 MHz. SF still read busy.
+    static constexpr double SMPC_NMIREQ_NMI_US = 52.1;
+    //? How long after its NMI NMIREQ's SF falls isn't measured: it read busy right after the handler. 10 us here.
+    static constexpr double SMPC_NMIREQ_SF_AFTER_NMI_US = 10.0;
+    // CKCHG352 from the 320 mode: 362,140 and 362,162 ticks. Kept in the SH-2's cycles, what the FRT counted: the
+    // clock changes somewhere within the command (about 101 ms if at its start).
+    //? Where it changes isn't measured, nor CKCHG352 issued in the 352 mode or on PAL (the same cycles here), nor
+    //? CKCHG320's time (p.31's 100 ms at the clock in force at the write).
+    static constexpr double SMPC_CKCHG352_CYCLES = (362151 - 6) * 8;
     // INTBACK's status: the SMPC finishes reading the status some 300 us after the INTBACK command is issued, and an
     // SMPC interrupt request follows (p.17). The 320 ms of p.12 and p.36 is the INTBACK's maximum, with its peripheral
     // data (which ends by V-BLANK-IN at the latest, p.50). The console's (#104: sdk/tests/intback_session 0.1.0
@@ -203,6 +215,17 @@ public:
     // Optimized and issued later than that point (line 222): 380-381 ticks (452-454 us) after the COMREG write, less
     // the disc's path: 447.0 us.
     static constexpr double SMPC_PERIPH_OPTIMIZED_AT_ONCE_US = 447.0;
+    // An optimized INTBACK sent 300 us before V-BLANK-IN gets no interrupt (#287: sdk/tests/smpc_intback_when,
+    // smpc_intback_when_ope0 through SAROO, 16-12-2026, 30 of 30 in two runs): its collection, SMPC_PERIPH_OPTIMIZED_
+    // AT_ONCE_US long, can't end by V-BLANK-IN and is a time over (ST-169-R1 p.50). One sent 127 us before it, at line
+    // 222, was answered 453 us after the command (#155), so nearer than this to V-BLANK-IN it is answered.
+    //? Where between 127 and 300 us the console stops answering, and why line 222 is answered, is not measured: the
+    //? middle of the two is taken.
+    static constexpr double SMPC_PERIPH_ANSWERED_WITHIN_US = 213.5;
+    // The first collection after that time over isn't optimized: it begins at V-BLANK-OUT (p.55-56) and, on the same
+    // run, its answer came 13701-13679 us before the next V-BLANK-IN, this long after V-BLANK-OUT.
+    //? 0.23 ms more than #155's not optimized collection (SMPC_PERIPH_COLLECT_US): why is not known.
+    static constexpr double SMPC_PERIPH_AFTER_TIME_OVER_US = 535.6;
     static constexpr uint8_t SMPC_IREG1_OPE = 0x02;
     // The SR after the status of an INTBACK that asks for the peripherals too: 6FH on the console (#104,
     // intback_session's "end"), bit 7 at 0, NPE (bit 5) at 1 and the port modes (bits 3-0) at 11B; p.39 gives only
@@ -330,6 +353,11 @@ public:
     // line's 427 and 455 (POINTS_PER_LINE, POINTS_PER_LINE_352), the CPU and the VDP2 on the same clock.
     static constexpr uint32_t CYCLES_PER_DOT = 4;
     static constexpr uint32_t FIELD_LINES_NTSC = 263;
+    // In interlace NTSC's fields are 262.5 lines on average (#334): 477,750 cycles a field at 704x480, 262.5 of 1820,
+    // and 220,715 SCSP samples in 300 fields, on the console (US Model 2, 23-12-2026, sdk/tests/sgl_field, 600 fields
+    // with every interrupt masked). The native's fields are whole lines: FIELD_LINES_NTSC and this one in turn.
+    //? Whether the console's are 262 and 263 or both end in a half line isn't measured (the figure is a sum).
+    static constexpr uint32_t FIELD_LINES_NTSC_SHORT = FIELD_LINES_NTSC - 1;
     //? PAL is not measured (no PAL console at hand): 313 lines a field is htmlsaturn's. Four cycles a dot
     //? agrees with ST-169-R1's PAL clocks: 26.6875 MHz / 1708 and 28.4375 MHz / 1820 are PAL's 15,625 Hz line.
     static constexpr uint32_t FIELD_LINES_PAL = 313;
@@ -386,6 +414,7 @@ public:
     static const int BUS_LSMD_SHIFT;
     static const int BUS_LSMD_MASK;
     static const int BUS_LSMD_SINGLE;
+    bool _interlaced() const;   // TVMD's LSMD 10B or 11B
     static const uint16_t BUS_TVSTAT_ODD;
     static const uint16_t BUS_TVSTAT_VBLANK;
     
@@ -727,6 +756,8 @@ public:
     bool intbackCollecting = false;
     // The SH-2 cycles from V-BLANK-OUT to the batch intbackAwaitVblankOut waits for; 0, SMPC_LATENCY_CMD (#155)
     double intbackVblankOutLatency = 0;
+    // An optimized collection was sent too late for V-BLANK-IN: the next optimized one isn't optimized (#287)
+    bool intbackTimeOver = false;
     std::optional<SmpcPending> smpcPending;   // the JS {remaining, irq} or null
     // IREG0's bit 7 the last continue left, or the INTBACK's own: to signal a continue from the SH-2 to the SMPC, flip
     // IREG bit 7 (ST-169-R1 p.50); -1 with no INTBACK open (#104)
