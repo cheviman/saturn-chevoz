@@ -618,6 +618,9 @@ if(Python3_Interpreter_FOUND)
 	# state of the run without a client (whose pictures are the plain headless's); the sections are --dump's and --trace's
 	# bytes; breakpoints, an instruction step, a watchpoint, a tracepoint, pokes and payloads past their ceilings keep the
 	# stream in step. The control: after a poke the state parts from the run without it.
+	# The run's one log (#92): a boot ROM's SCI line comes out of --log, the MCP's log and Saturn Explorer's block.
+	add_test(NAME debug_log COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/debug/log.py
+		$<TARGET_FILE:chevoz_headless> ${CMAKE_CURRENT_BINARY_DIR}/debug-log-test)
 	add_test(NAME debug_se_live COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/debug/se_live.py
 		$<TARGET_FILE:chevoz_headless> ${CMAKE_CURRENT_BINARY_DIR}/debug-se-live-test --frames 60)
 	# chevoz_headless --cart-flash (#316): a boot ROM programs a sector of the Action Replay's flash, the image written
@@ -1157,16 +1160,17 @@ if(CHEVOZ_WINDOW)
 	add_executable(chevoz WIN32 src/app/main.cpp src/app/core_thread.cpp src/headless/replay.cpp src/headless/frame_io.cpp src/app/present.cpp src/app/pad_input.cpp
 	src/app/ui_theme.cpp src/app/ui_user.cpp src/app/ui_settings.cpp src/app/settings.cpp src/app/player_settings.cpp
 	src/app/state_slots.cpp src/app/log_file.cpp src/app/texture_cache.cpp src/app/library.cpp src/app/covers.cpp
-	src/app/pictures.cpp src/app/ui_gallery.cpp src/app/gpu_watch.cpp $<TARGET_OBJECTS:chevoz_stb_image> ${FONTS_CPP} ${FONT_FILES})
+	src/app/pictures.cpp src/app/ui_gallery.cpp src/app/gpu_watch.cpp
+	src/app/mcp_window.cpp src/headless/mcp.cpp $<TARGET_OBJECTS:chevoz_stb_image> ${FONTS_CPP} ${FONT_FILES})
 	target_include_directories(chevoz PRIVATE ${FULLSET_COPIES}/tools/third_party/stb)
-	target_link_libraries(chevoz PRIVATE chevoz_machine chevoz_imgui)
+	target_link_libraries(chevoz PRIVATE chevoz_machine chevoz_imgui satdsp_dis)
 	# A game's own cartridge (#91), by the window's program without a window: --frames with --data.
 	if(Python3_Interpreter_FOUND)
 		add_test(NAME app_game_cart COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/app/game_cart.py
 			$<TARGET_FILE:chevoz> ${CMAKE_CURRENT_BINARY_DIR}/game-cart-test)
 	endif()
 	if(CHEVOZ_DEV_LAYER)
-		target_sources(chevoz PRIVATE src/app/ui_dev.cpp src/app/ui_video.cpp)
+		target_sources(chevoz PRIVATE src/app/ui_dev.cpp src/app/ui_video.cpp src/app/ui_debug.cpp)
 		target_compile_definitions(chevoz PRIVATE CHEVOZ_DEV_LAYER=1)
 	endif()
 
@@ -1197,8 +1201,9 @@ if(CHEVOZ_WINDOW)
 	# The core thread without a window (#91, #130): a state of an earlier frame is shown once loaded, and a save asked
 	# for when a game closes isn't made by the next one.
 	add_executable(test_app_core_thread tests/app/core_thread.cpp src/app/core_thread.cpp src/app/state_slots.cpp
+		src/app/mcp_window.cpp src/headless/mcp.cpp
 		src/app/log_file.cpp src/app/pad_input.cpp src/app/settings.cpp src/headless/replay.cpp src/headless/frame_io.cpp)
-	target_link_libraries(test_app_core_thread PRIVATE chevoz_machine SDL3::SDL3-static)
+	target_link_libraries(test_app_core_thread PRIVATE chevoz_machine SDL3::SDL3-static satdsp_dis)
 	add_test(NAME app_core_thread COMMAND test_app_core_thread ${CMAKE_CURRENT_BINARY_DIR})
 	# The window's --record and --replay (#261): its core thread records a run whose picture follows the pad, and
 	# chevoz_headless replays the recording to the same frame hashes.
@@ -1245,6 +1250,15 @@ if(CHEVOZ_WINDOW)
 	target_compile_definitions(test_app_video PRIVATE "IMGUI_USER_CONFIG=\"app/imgui_test_config.h\"")
 	target_link_libraries(test_app_video PRIVATE chevoz_machine SDL3::SDL3-static)
 	add_test(NAME app_video COMMAND test_app_video)
+	# The "Debugger" panel (#92) on a running CoreThread and ImGui's null backends: its actions and what it shows.
+	add_executable(test_app_debug_panel tests/app/debug_panel.cpp src/app/ui_debug.cpp src/app/core_thread.cpp
+		src/app/state_slots.cpp src/app/log_file.cpp src/app/pad_input.cpp src/app/settings.cpp src/headless/replay.cpp
+		src/headless/frame_io.cpp ${IMGUI_DIR}/imgui.cpp ${IMGUI_DIR}/imgui_draw.cpp ${IMGUI_DIR}/imgui_tables.cpp
+		${IMGUI_DIR}/imgui_widgets.cpp ${IMGUI_DIR}/backends/imgui_impl_null.cpp)
+	target_include_directories(test_app_debug_panel PRIVATE src tests ${IMGUI_DIR} ${IMGUI_DIR}/backends)
+	target_compile_definitions(test_app_debug_panel PRIVATE "IMGUI_USER_CONFIG=\"app/imgui_test_config.h\"")
+	target_link_libraries(test_app_debug_panel PRIVATE chevoz_machine SDL3::SDL3-static)
+	add_test(NAME app_debug_panel COMMAND test_app_debug_panel ${CMAKE_CURRENT_BINARY_DIR})
 endif()
 
 # The CD block's conformance cases (#208), written from spec/cdblock, against the high-level block: the failures are

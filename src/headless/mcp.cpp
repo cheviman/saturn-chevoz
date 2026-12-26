@@ -15,6 +15,7 @@
 
 #include "debug/debugger.h"
 #include "headless/mcp_heaps.h"
+#include "debug/log_stream.h"
 #include "debug/proposal.h"
 #include "debug/symbols.h"
 #include "debug/video.h"
@@ -1213,6 +1214,44 @@ namespace
 		return out;
 	}
 
+	// The run's one log (#92, debug/log_stream.h).
+	Json toolLog(const Json& args)
+	{
+		int64_t after = 0;
+		std::string source;
+		if (const Json* p = saturn::jsonMember(args, "after"))
+		{
+			std::string err;
+			if (!parseInt(*p, "after", after, err))
+				return toolError("log: " + err);
+		}
+		if (const Json* p = saturn::jsonMember(args, "source"))
+		{
+			if (p->type != Json::STRING)
+				return toolError("log: source must be a string");
+			source = p->s;
+		}
+		Json lines = saturn::jsonArray();
+		uint64_t last = after < 0 ? 0 : static_cast<uint64_t>(after);
+		for (const debug::LogLine& line : debug::runLog().linesAfter(last))
+		{
+			last = line.number;
+			if (!source.empty() && line.source != source)
+				continue;
+			lines.items.push_back(saturn::jsonObject({
+				{ "line", saturn::jsonNumber(static_cast<double>(line.number)) },
+				{ "frame", saturn::jsonNumber(static_cast<double>(line.frame)) },
+				{ "level", saturn::jsonString(line.level == debug::LogLevel::ERROR ? "error" : "info") },
+				{ "source", saturn::jsonString(line.source) },
+				{ "text", saturn::jsonString(line.text) }
+			}));
+		}
+		return toolOk(saturn::writeJson(saturn::jsonObject({
+			{ "last", saturn::jsonNumber(static_cast<double>(last)) },
+			{ "lines", lines }
+		})));
+	}
+
 	Json toolStepWhat(debug::Session& session, const Json& args)
 	{
 		std::string what = "frame";
@@ -1872,6 +1911,7 @@ namespace
 			}));
 		};
 		addTool("load", "Power on the Saturn with a BIOS and a disc, paused before the first frame. bios: path of the 512 KB BIOS file (optional when the server was started with --bios). disc: path of a game folder, a disc folder, .cue, .chd, .iso or .bin; or of a program just built, an ELF or a bare binary, which is put on a disc and booted by the BIOS as any disc (the SDK's <name>.cd folder beside it is used, with its first file replaced; else an IP.BIN in <name>.ip/ or beside it); without it the tray is empty. address: hex, where a bare binary is loaded and starts. ip: path of the IP.BIN, when there is none beside the program. cart: none, backup-4m, backup-8m, backup-16m, backup-32m, ram-1m, ram-4m or ar; without it, what the disc asks for. dsp_ring_notices: true watches the SCSP's DSP write its ring buffer over sound RAM that a CPU or the SCU's DMA wrote since the DSP's program (MPRO) or its RBP and RBL were set; what it finds, once for each program and ring, is in every answer that gives the status, as dsp_ring_notices: the frame, the byte and the ring in sound RAM's own addresses (05A00000 on the bus is 00000) and who had written the byte. record_writes: true keeps who wrote each byte of VDP1 VRAM, VDP2 VRAM, colour RAM and sound RAM last, for vram_map (it only observes).", loadSchema);
+		addTool("log", "The run's log: each SH-2's SCI lines (\"sci master f=N: text\", what a program prints) and the emulator's own, oldest first, the last 2000. after: only the lines past that number (the answer's last, to read on). source: chevoz, sdl, sci master or sci slave.", schema({ { "after", "integer" }, { "source", "string" } }, {}));
 		addTool("status", "Loaded, paused, the frames run since power-on, the disc, the memory writes made and the fault that stopped the machine, if any.", emptySchema);
 		addTool("run", "Run a number of frames (60 a second on NTSC, up to 36000) and leave the machine paused. Answers when they have run. hashes: true answers each frame's hashes too (up to 3600 frames): picture, the FNV-1a 32 of the frame composed as --frame-hashes composes it, and state, of the whole save state; hashing changes nothing.", runSchema);
 		addTool("step", "With the machine paused, run one frame (what: frame, the default), until the next line begins (line: H-Blank-IN), or until one processor runs one instruction (what: master, slave, m68k or scu-dsp; the others run meanwhile, and a breakpoint or a watchpoint may stop first; limit: the frames that may end before, 60 by default). A stop inside a frame holds it there: the other tools read the machine at that point, and the next run or step goes on from it. Answers the status, with the stop.", stepSchema);
@@ -2052,6 +2092,8 @@ namespace
 					return rpcResult(id, toolVramMap(toolArgs, session));
 				if (pName->s == "heaps")
 					return rpcResult(id, toolOk(saturn::heapsTool(session, toolArgs)));
+				if (pName->s == "log")
+					return rpcResult(id, toolLog(toolArgs));
 				if (pName->s == "propose_issue")
 					return rpcResult(id, toolPropose(toolArgs, session, options));
 				return rpcError(id, kInvalidParams, "unknown tool: " + pName->s);
@@ -2066,21 +2108,75 @@ namespace
 	}
 } // namespace
 
-int runMcp(const McpOptions& options)
+std::string mcpAnswer(const std::string& line, debug::Session& session, const McpOptions& options)
+{
+	const Json response = handleRequest(line, session, options);
+	return response.type != Json::NUL ? saturn::writeJson(response) : std::string();
+}
+
+FILE* mcpTakeStdout()
 {
 	// Redirect fd 1 to fd 2 so std::cout and printf go to stderr; stdout carries only the protocol.
 	std::fflush(stdout);
 #ifdef _WIN32
 	const int savedStdout = _dup(1);
 	if (savedStdout < 0 || _dup2(2, 1) < 0)
-		return 1;
-	FILE* out = _fdopen(savedStdout, "wb");
+		return nullptr;
+	return _fdopen(savedStdout, "wb");
 #else
 	const int savedStdout = dup(1);
 	if (savedStdout < 0 || dup2(2, 1) < 0)
-		return 1;
-	FILE* out = fdopen(savedStdout, "wb");
+		return nullptr;
+	return fdopen(savedStdout, "wb");
 #endif
+}
+
+McpLines::McpLines() : state(std::make_shared<State>())
+{
+	std::thread([held = state]()
+	{
+		std::string line;
+		while (std::getline(std::cin, line))
+		{
+			if (!line.empty() && line.back() == '\r')
+				line.pop_back();
+			if (line.empty())
+				continue;
+			{
+				std::lock_guard<std::mutex> lock(held->lock);
+				held->lines.push_back(std::move(line));
+			}
+			held->wake.notify_one();
+		}
+		{
+			std::lock_guard<std::mutex> lock(held->lock);
+			held->ended = true;
+		}
+		held->wake.notify_one();
+	}).detach();
+}
+
+bool McpLines::take(std::string& line, bool wait)
+{
+	std::unique_lock<std::mutex> lock(state->lock);
+	if (wait)
+		state->wake.wait(lock, [&]() { return !state->lines.empty() || state->ended; });
+	if (state->lines.empty())
+		return false;
+	line = std::move(state->lines.front());
+	state->lines.pop_front();
+	return true;
+}
+
+bool McpLines::ended() const
+{
+	std::lock_guard<std::mutex> lock(state->lock);
+	return state->ended && state->lines.empty();
+}
+
+int runMcp(const McpOptions& options)
+{
+	FILE* out = mcpTakeStdout();
 	if (!out)
 		return 1;
 
@@ -2094,55 +2190,20 @@ int runMcp(const McpOptions& options)
 	debug::Session session;
 	session.setHistory(kHistoryInterval, static_cast<size_t>(kHistoryKeep));
 
-	std::mutex mtx;
-	std::condition_variable cv;
-	std::deque<std::string> queue;
-	bool ended = false;
-
-	std::thread reader([&]()
-	{
-		std::string line;
-		while (std::getline(std::cin, line))
-		{
-			if (!line.empty() && line.back() == '\r')
-				line.pop_back();
-			if (line.empty())
-				continue;
-			{
-				std::lock_guard<std::mutex> lock(mtx);
-				queue.push_back(std::move(line));
-			}
-			cv.notify_one();
-		}
-		{
-			std::lock_guard<std::mutex> lock(mtx);
-			ended = true;
-		}
-		cv.notify_one();
-	});
+	McpLines lines;
 
 	// One thread owns the machine: a message is served between two frames, so what a tool reads is a frame's end.
 	for (;;)
 	{
 		std::string line;
-		{
-			std::unique_lock<std::mutex> lock(mtx);
-			if (!(session.loaded() && !session.paused()))
-				cv.wait(lock, [&]() { return !queue.empty() || ended; });
-			if (!queue.empty())
-			{
-				line = std::move(queue.front());
-				queue.pop_front();
-			}
-			else if (ended)
-				break;
-		}
+		if (!lines.take(line, !(session.loaded() && !session.paused())) && lines.ended())
+			break;
 
 		if (!line.empty())
 		{
-			const Json response = handleRequest(line, session, options);
-			if (response.type != Json::NUL)
-				writeMessage(saturn::writeJson(response));
+			const std::string response = mcpAnswer(line, session, options);
+			if (!response.empty())
+				writeMessage(response);
 			continue;
 		}
 		try
@@ -2156,7 +2217,6 @@ int runMcp(const McpOptions& options)
 		}
 	}
 
-	reader.join();
 	std::fclose(out);
 	return 0;
 }

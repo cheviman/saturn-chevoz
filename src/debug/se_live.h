@@ -152,6 +152,7 @@ namespace debug
 		uint64_t eventsDropped_ = 0;
 		size_t skip_ = 0;               // payload bytes past a verb's ceiling, read and dropped as they come
 		std::map<std::string, bool> refused_;   // the reads refused, logged once each
+		uint64_t logRead_ = 0;          // the run's log (log_stream.h) as far as it went into `lines`
 	};
 
 	struct SeLiveOptions

@@ -11,6 +11,7 @@
 #include "app/ui_theme.h"
 #include "app/icons.h"
 #include "app/ui_video.h"
+#include "app/ui_debug.h"
 
 #include <imgui.h>
 #include <deque>
@@ -45,6 +46,10 @@ namespace app
 
 	bool& videoViewersShown() { return videoVisible; }
 
+	// The "Debugger" panel (#92) and what it shows.
+	static bool debuggerVisible = false;
+	static DebugPanelState debugPanel;
+
 	void drawDevLayer(App& app)
 	{
 		// The panels' size follows the display's content scale, like the fonts (ui_theme.h).
@@ -65,6 +70,13 @@ namespace app
 		ImGui::End();
 		theme::popDark();
 		drawLog(app, k);
+		if(debuggerVisible)
+		{
+			theme::pushDark();
+			drawDebugPanel(debugPanel, app.core && app.core->started() && !app.core->finished() ? app.core : nullptr,
+				app.fonts.mono, k, &debuggerVisible);
+			theme::popDark();
+		}
 	}
 
 	// The run's one log (#92): the lines of the log file, filtered by level and source.
@@ -161,6 +173,8 @@ namespace app
 				app.core->stepFrame();
 			ImGui::EndDisabled();
 		}
+
+		if(ImGui::Button("Debugger")) debuggerVisible = !debuggerVisible;
 
 		// The VDP2's layers (#92): a box off takes that screen out of the picture; the machine runs the same.
 		{

@@ -9,6 +9,7 @@
  */
 
 #include "debug/se_live.h"
+#include "debug/log_stream.h"
 #include "debug/se_live_channel.h"
 
 #include <algorithm>
@@ -550,7 +551,13 @@ namespace debug
 		put32(o, 0);
 		// v10: the host keyboard's bindings: none (a negative scancode is an unbound button).
 		for(uint32_t i = 0; i < selive::KEYMAP_ENTRIES; i++) put32(o, 0xFFFFFFFFu);
-		// v11: log lines, NUL-padded.
+		// v11: log lines, NUL-padded: the tap's own and the run's (#92).
+		for(const LogLine& line : runLog().linesAfter(logRead_))
+		{
+			logRead_ = line.number;
+			lines.push_back(line.text);
+		}
+		while(lines.size() > LINES_HELD) lines.pop_front();
 		const uint32_t count = static_cast<uint32_t>(std::min<size_t>(lines.size(), selive::LOG_LINES_MOST));
 		put32(o, count);
 		for(uint32_t i = 0; i < count; i++)

@@ -22,6 +22,7 @@
 
 #include "machine/machine.h"
 #include "debug/program.h"
+#include "debug/sci_log.h"
 #include "scsp/ring_watch.h"
 
 #include <array>
@@ -30,6 +31,7 @@
 #include <cstdint>
 #include <deque>
 #include <future>
+#include <map>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -291,6 +293,19 @@ namespace debug
 		Controller controller;
 	};
 
+	// The face whose loop runs the machine when a Session is attached to it (#92, the window's CoreThread): the
+	// Session's runs make its frames through these, so a panel's and the MCP's steps are the face's own frames. All are
+	// called on the thread that calls the Session.
+	struct Host
+	{
+		virtual ~Host() = default;
+		virtual bool beforeFrame() = 0;     // the frame's input; false: don't run it, the run ends there
+		virtual void afterFrame() = 0;      // a frame ended: its sound, picture and files
+		virtual void stateLoaded() = 0;     // loadState put another state in the machine
+		virtual bool hostPaused() const = 0;
+		virtual void setHostPaused(bool on) = 0;    // the face's pause is the only one
+	};
+
 	// The machine run by calls. One per process, as the machine (machine.h). Its frames run on a thread of its own,
 	// so a stop inside a frame (a step, a breakpoint) can hold the frame where it stands and hand the machine to the
 	// calls: the frame goes on from there when a run is asked for again. Only one of the two threads touches the
@@ -308,8 +323,12 @@ namespace debug
 		// is run to its end first, with nothing stopping it. Breakpoints, watchpoints and inputs stay.
 		// Throws DebugError; the session is then not loaded.
 		DiscInfo load(const LoadOptions& options);
+		// Hosted (#92): takes the machine as `host` built and runs it, powering nothing on; `bios` is the BIOS's bytes.
+		// load, setHistory and the steps back are then refused: the host's input isn't the Session's to replay. An input
+		// set now stays over the host's own until the Session goes.
+		void attach(Host& host, const DiscInfo& disc, const std::vector<uint8_t>& bios);
 		bool loaded() const { return loaded_; }
-		bool paused() const { return paused_; }
+		bool paused() const { return host_ ? host_->hostPaused() : paused_; }
 		// What the last load put in the machine (#291), what an ELF's symbols are checked against (debug/symbols.h):
 		// the BIOS's bytes, and the program with its file when `disc` was one (nullptr and "" when it wasn't). A disc's
 		// own program (#303) is its 1st-read file at the IP.BIN's 1st read address, with no file: an ELF is named to it.
@@ -413,6 +432,12 @@ namespace debug
 
 	private:
 		void requireLoaded() const;
+		void requireOwnMachine(const char* what) const;
+		Host* host_ = nullptr;
+		std::map<int, Controller> heldInputs_;      // hosted: the inputs set now, by port
+		bool keepArmed_ = false;                    // hosted: a step's run goes on into another frame
+		Stop goOnce(int64_t frames, int stepWhat, bool line, bool unstopped, int seekWhat, uint64_t seekCount,
+			uint64_t seekEvent);
 		// seekWhat >= 0: a run to the point where that processor's count in the frame reaches seekCount (an SH-2:
 		// right after its instruction of that number; the 68000 or the DSP: at its hook before the instruction of that
 		// number), with nothing else stopping it. seekEvent > 0 (#265): a run to the hook at which the frame's count of
@@ -458,6 +483,7 @@ namespace debug
 		std::unique_ptr<RingWatch> ringWatch_;      // the bus's, while this machine is loaded (#328)
 		std::unique_ptr<WriteRecord> writeRecord_;  // the same, for the maps' writers (#321)
 		std::unique_ptr<Core> core_;
+		SciLog sciLog_;          // the SH-2s' SCI lines into runLog() (#92)
 		std::vector<uint8_t> loadedBios_;
 		Program loadedProgram_;
 		std::string loadedProgramFile_;     // UTF-8, as load's `disc` gave it; "" without a program
