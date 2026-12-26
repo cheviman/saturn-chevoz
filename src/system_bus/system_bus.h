@@ -340,6 +340,7 @@ public:
     // bench's 20 MHz). With a disc in, the period is a sector's.
     // FF 01's CR2 with no MPEG card: bits 7..4, the card's test, read FH (spec/cdblock/interface.md 0xFF).
     static constexpr uint16_t CD_DIAG_NO_CARD = 0x00F0;
+    static constexpr uint32_t CD_HEADER_BYTES = 24;   // a mode 2 sector's sync, header and subheader
     static constexpr uint32_t CD_REPORT_OPEN_US = 16626;
     
     static constexpr double FRAC_ACTIVE_LINE = 0.80;
@@ -1046,6 +1047,7 @@ public:
     void cdTick(double sectors);   // a fraction of a sector per segment (the JS number)
     void cdPeriodic();     // once a field: a block CDON released coming up (#103)
     void _cdOpenTray();    // the tray opened by 05
+    void _cdCutGet(int32_t pnum);   // an open get loses its reader (48 bit 3, 52)
     void _cdNoPosition();  // FFH in every byte of the position: stopped, or the tray open
     void _cdReport();      // one report of the drive: Q subchannel, the periodic report and SCDQ (#331)
     double _cdReportPeriod();   // the time to the next one, in cdTick's sectors

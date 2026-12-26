@@ -55,16 +55,7 @@ scan-backward-to-the-range-start play#30
 subcode-q-in-a-pregap play#29
 seek-then-toc-loses-the-seek play#27
 startup-first-track-after-150 play#8
-disc-sectors-dropped-before-the-check buffer#2
-full-buffer-bful-is-set-once buffer#3
 setting-right-after-a-setting-waits buffer#15
-put-clears-a-stale-header buffer#6
-reset-selector-bit-3-cuts-a-get buffer#7
-actual-size-at-length-0-cuts-a-get buffer#8
-actual-size-during-a-put buffer#9
-sector-length-0-mode-0-is-not-form-2 buffer#5
-sector-info buffer#10
-copy-during-a-transfer buffer#11
 copy-runs-after-the-answer buffer#12 buffer#13
 move-cut-short-loses-the-rest buffer#14
 delete-ahead-of-a-get-ends-it buffer#18

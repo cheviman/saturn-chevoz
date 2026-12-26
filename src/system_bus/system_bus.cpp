@@ -2782,6 +2782,18 @@ void SystemBus::_cdOpenTray()
 	cd.scanMode = -1;
 }
 
+// Ends an open get from partition `pnum`, or from any with -1: 06 then answers FFFFFFH. What it was going to free
+// is freed.
+void SystemBus::_cdCutGet(int32_t pnum)
+{
+	CdState& cd = *this->cd;
+	auto& dt = cd.dt;
+	if(!dt.active || dt.writing || dt.list.empty() || dt.list[0] < 0 || dt.list[0] >= static_cast<int32_t>(CD_BUFFERS)) return;
+	if(pnum >= 0 && std::find(cd.part[pnum].begin(), cd.part[pnum].end(), dt.list[0]) == cd.part[pnum].end()) return;
+	dt.active = false;
+	if(dt.freeAtEnd) for(const auto& b : dt.list) this->_cdBufFree(b);
+}
+
 // The position when none is known, as a report gives it: CR1's low byte and the rest FFH.
 void SystemBus::_cdNoPosition()
 {
@@ -3624,9 +3636,9 @@ void SystemBus::_cdDriveStep()
 	// 200 buffers taken up with data. Mednafen cdb.c is explicit about the condition:
 	//     else if((SubQBuf_Safe[0] & 0x40) && !FreeBufferCount)  -> pause
 	// Before, this paused on both and left the music muted with the buffers full.
+	// BFUL was raised by what filled the buffer, once a fill (spec/cdblock/buffer.md, native.md buffer#3).
 	if(isData && cd.free.size() == 0)
 	{
-		this->_cdIrq(CD_HIRQ_BFUL);
 		cd.pos.status = CD_ST_PAUSE;
 		cd.phase = "paused";
 		return;
@@ -3707,6 +3719,7 @@ void SystemBus::_cdDriveStep()
 			std::copy(sectorData.begin(), sectorData.end(), cd.data.begin() + b * CD_SECTOR_SIZE);
 			cd.lastDest = this->_cdFilterBuffer(cd.driveConn, b);
 		}
+		else cd.driveConn = 0xFF;   // dropped, and the drive's output disconnected: 30 again (native.md buffer#2)
 		this->_cdIrq(CD_HIRQ_CSCT);
 		if(cd.free.size() == 0) this->_cdIrq(CD_HIRQ_BFUL);
 	}
@@ -3844,7 +3857,8 @@ void SystemBus::_cdDtConfigureBuf(int32_t b)
 	else                                                                       // 2048
 	{
 		if(d[base + 15] == 0x01) { dt.offWord = 8; dt.remaining = 1024; }  // mode1
-		else if(d[base + 16 + 2] & 0x20) { dt.offWord = 12; dt.remaining = 1162; }  // mode2 form2
+		// Form 2 only with mode byte 2: any other gives 2048 bytes from byte 24, as 52 counts them (buffer#5).
+		else if(d[base + 15] == 0x02 && (d[base + 16 + 2] & 0x20)) { dt.offWord = 12; dt.remaining = 1162; }
 		else { dt.offWord = 12; dt.remaining = 1024; }                      // mode2 form1
 	}
 }
@@ -4384,6 +4398,7 @@ case 0x12:   // Scan: fast forward (0) / rewind (1)
 					break;
 				}
 				this->_cdRespStatus(false, 0);
+				if(flags & 0x08) this->_cdCutGet(-1);   // every partition's reader (spec/cdblock/buffer.md, buffer#7)
 				for(int32_t i = 0; i < CD_PARTITIONS; i++)
 				{
 					if(flags & 0x04) this->_cdClearPartition(i);            // partition data
@@ -4432,14 +4447,17 @@ case 0x12:   // Scan: fast forward (0) / rewind (1)
 				if(offs == 0xFFFF) offs = total - 1;         // 0xFFFF = the last sector
 				if(numsec == 0xFFFF) numsec = total - offs;  // 0xFFFF = until the end
 
-				// With a write in progress (or parameters out of range) it asks to retry.
-				if((cd.dt.active && cd.dt.writing) || numsec <= 0 || offs < 0 ||
+				// With parameters out of range it asks to retry.
+				// Accepted while a transfer is open, a put's too (spec/cdblock/buffer.md 0x52, buffer#9).
+				if(numsec <= 0 || offs < 0 ||
 				   (offs + numsec) > total)
 				{
 					this->_cdRespStatus(false, CD_ST_WAIT);
 					break;
 				}
 				this->_cdRespStatus(false, 0);
+				// At get length 2048 it takes the partition's reader: an open get from it ends (buffer#8).
+				if(cd.getSecLen == 0) this->_cdCutGet(pnum);
 
 				uint32_t accum = 0;
 				for(uint32_t i = 0; i < numsec; i++)
@@ -4493,11 +4511,11 @@ case 0x12:   // Scan: fast forward (0) / rewind (1)
 				if(pnum >= CD_PARTITIONS) { this->_cdRespStatus(true, 0); break; }
 				const int64_t offs = cr[1];   // a JS number: -1 when the partition is empty
 				const int64_t total = static_cast<int64_t>(cd.part[pnum].size());
-				// An EMPTY partition rejects even if the offset is 0xFFFF: with no sectors there is no
+				// An EMPTY partition answers WAIT even if the offset is 0xFFFF: with no sectors there is no
 				// "last" to return (over there it is the standalone Partitions[pnum].Count == 0).
 				if(total == 0 || (offs != 0xFFFF && offs >= total))
 				{
-					this->_cdRespStatus(true, 0);
+					this->_cdRespStatus(false, CD_ST_WAIT);   // an empty partition, or past its end (buffer#10)
 					break;
 				}
 				const int32_t b = cd.part[pnum][(offs == 0xFFFF) ? (total - 1) : offs];
@@ -4529,7 +4547,7 @@ case 0x55:   // Exec FAD Search: searches for a sector by FAD within a partition
 				const int32_t total = static_cast<int32_t>(this->cd->part[pnum].size());
 				if(total == 0 || (offs != 0xFFFF && offs >= static_cast<uint32_t>(total)))
 				{
-					this->_cdRespStatus(true, 0);
+					this->_cdRespStatus(false, CD_ST_WAIT);   // an empty partition, or past its end (buffer#10)
 					break;
 				}
 				auto& fs = this->cd->fadSearch;
@@ -4657,6 +4675,9 @@ case 0x55:   // Exec FAD Search: searches for a sector by FAD within a partition
 				// Transfer.
 				std::vector<int32_t> list;
 				for(uint32_t i = 0; i < numsec; i++) list.push_back(this->_cdBufAlloc());
+				// Bytes 0 to 23, the header and subheader, are cleared before the host's words (spec/cdblock/buffer.md,
+				// native.md buffer#6): a put shorter than 2352 leaves them zero, not the last sector's.
+				for(const int32_t b : list) std::memset(this->cd->data.data() + b * CD_SECTOR_SIZE, 0, CD_HEADER_BYTES);
 				this->_cdDtInitWrite(list, static_cast<int32_t>(fnum));
 				this->_cdIrq(CD_HIRQ_DRDY);
 				break;
@@ -4683,7 +4704,8 @@ case 0x55:   // Exec FAD Search: searches for a sector by FAD within a partition
 				int64_t numsec = cr[3];
 				if(offs == 0xFFFF) offs = total - 1;         // 0xFFFF = the last sector
 				if(numsec == 0xFFFF) numsec = total - offs;  // 0xFFFF = until the end
-				if(this->cd->dt.active || numsec <= 0 || (numsec > this->cd->free.size() && !isMove) ||
+				// Accepted while a transfer is open (spec/cdblock/buffer.md 0x65, native.md buffer#11).
+				if(numsec <= 0 || (numsec > this->cd->free.size() && !isMove) ||
 				   offs < 0 || (static_cast<int64_t>(offs) + static_cast<int64_t>(numsec)) > static_cast<int64_t>(total))
 				{
 					this->_cdRespStatus(false, CD_ST_WAIT);
