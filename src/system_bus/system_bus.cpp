@@ -2527,7 +2527,7 @@ void SystemBus::_cdStateInitial()
 	cd->putSecLen = 0;
 	cd->computedSize = 0;              // result of Calc Actual Size, in 16-bit WORDS
 
-	cd->resultsRead = true;            // the game already read CR4 -> it can report
+	cd->resultsRead = !this->cdSignaturePresent;   // a report waits for the host's CR4 read, the signature too
 
 	// --- TOC and subchannel ---
 	cd->toc = CdToc();
@@ -2781,6 +2781,44 @@ void SystemBus::_cdIrq(uint16_t bits)
 	if (this->cpuSlave) this->cpuSlave->idle = false;
 }
 
+// The tray opened by 05: the drive stops, the position and the TOC are forgotten and the authentication dropped.
+void SystemBus::_cdOpenTray()
+{
+	CdState& cd = *this->cd;
+	cd.phase = "bandeja";
+	cd.pos.status = CD_ST_OPEN;
+	// No position is known with the tray open: every byte of it reads FFH (native.md play#5, drive#7).
+	this->_cdNoPosition();
+	// Nor the TOC: 02 gives FFH in every byte and 03 FFFF FFFF until a disc is in again (native.md play#2).
+	cd.tocBuf.fill(0xFF);
+	cd.authType = 0x00;
+	cd.playEndIrq = 0;
+	cd.pendLateRest = 0;
+	cd.playRepeat = 0;
+	cd.scanMode = -1;
+}
+
+// Ends an open get from partition `pnum`, or from any with -1: 06 then answers FFFFFFH. What it was going to free
+// is freed.
+void SystemBus::_cdCutGet(int32_t pnum)
+{
+	CdState& cd = *this->cd;
+	auto& dt = cd.dt;
+	if(!dt.active || dt.writing || dt.list.empty() || dt.list[0] < 0 || dt.list[0] >= static_cast<int32_t>(CD_BUFFERS)) return;
+	if(pnum >= 0 && std::find(cd.part[pnum].begin(), cd.part[pnum].end(), dt.list[0]) == cd.part[pnum].end()) return;
+	dt.active = false;
+	if(dt.freeAtEnd) for(const auto& b : dt.list) this->_cdBufFree(b);
+}
+
+// The position when none is known, as a report gives it: CR1's low byte and the rest FFH.
+void SystemBus::_cdNoPosition()
+{
+	CdPos& p = this->cd->pos;
+	p.isCdrom = true; p.repcount = 0x7F;
+	p.fad = 0xFFFFFF; p.relFad = 0xFFFFFF;
+	p.ctrlAdr = 0xFF; p.idx = 0xFF; p.tno = 0xFF;
+}
+
 // Base status that goes in the high byte of CR1 (Mednafen's MakeBaseStatus).
 uint8_t SystemBus::_cdStatusBase(bool rejected, uint8_t mod)
 {
@@ -2794,8 +2832,11 @@ uint8_t SystemBus::_cdStatusBase(bool rejected, uint8_t mod)
 void SystemBus::_cdMakeReport(bool rejected, uint8_t mod)
 {
 	const CdPos& p = this->cd->pos;
+	// Bit 7 is set while data sectors are read: a paused drive reads 0 there. With no position the byte is FFH
+	// (spec/cdblock/interface.md 4.2 and play.md; native.md interface#8).
+	const bool mark = p.isCdrom && (this->cd->phase == "playing" || p.fad == 0xFFFFFF);
 	this->_cdWriteCr(
-		(this->_cdStatusBase(rejected, mod) << 8) | (p.isCdrom ? 0x80 : 0x00) | (p.repcount & 0x7F),
+		(this->_cdStatusBase(rejected, mod) << 8) | (mark ? 0x80 : 0x00) | (p.repcount & 0x7F),
 		(p.ctrlAdr << 8) | p.tno,
 		(p.idx << 8) | ((static_cast<uint32_t>(p.fad) >> 16) & 0xFF),
 		p.fad & 0xFFFF);
@@ -2824,6 +2865,7 @@ void SystemBus::_cdPresentSignature()
 {
 	this->_cdWriteCr(0x0043, 0x4442, 0x4C4F, 0x434B);   // "\0CDBLOCK"
 	this->cdSignaturePresent = true;
+	if(this->cd) this->cd->resultsRead = false;
 }
 
 // CD block reset through the console's Reset button: the block's firmware
@@ -3169,7 +3211,8 @@ int32_t SystemBus::_cdFilterBuffer(int32_t fnum, int32_t b)
 		if(this->_cdTestFilter(cur, b))
 		{
 			int32_t dest = cd.filters[cur].connTrue;
-			if(dest != 0xFF) { cd.part[dest].push_back(b); return cur; }
+			// The partition, which 32 answers, and not the filter that took it (spec/cdblock/buffer.md 0x32, buffer#1).
+			if(dest != 0xFF) { cd.part[dest].push_back(b); return dest; }
 			cur = 0xFF;
 		}
 		else cur = cd.filters[cur].connFalse;
@@ -3385,6 +3428,14 @@ static constexpr double CD_REPORT_BACKLOG = 400;
 // any split. The drive's report goes on its own count (#331), after the steps, so it holds where they left it.
 void SystemBus::cdTick(double sectors)
 {
+	// The pending command first, disc or none: the firmware answers every command without one (interface.md 4.3,
+	// native.md interface#19). It waited behind the disc's test, and with the tray empty it was answered only when a
+	// second command came.
+	if(this->cdCmdPending >= 0 && (!this->cdReader || !this->cd))
+	{
+		this->cdCmdPending -= sectors;
+		if(this->cdCmdPending < 0) this->_cdResolveCommand();
+	}
 	if(!this->cdReader || !this->cd) return;
 	CdState& cd = *this->cd;
 	// (The drive spin-up after inserting a disc is handled by _cdDriveStep, which is the
@@ -3464,7 +3515,13 @@ void SystemBus::_cdReport()
 	// Until the first command arrives, CR1-CR4 hold the "CDBLOCK" signature and the
 	// report must NOT overwrite it: the BIOS polls it for hundreds of frames (its
 	// intro) before looking at it, and if we overwrite it it never detects the CD block.
-	if(this->cdSignaturePresent) { this->_cdIrq(CD_HIRQ_SCDQ); return; }
+	// The first report after that read replaces it, command or not (spec/cdblock/interface.md 5, native.md
+	// interface#2).
+	if(this->cdSignaturePresent)
+	{
+		if(!cd.resultsRead) { this->_cdIrq(CD_HIRQ_SCDQ); return; }
+		this->cdSignaturePresent = false;
+	}
 	if(cd.resultsRead)
 	{
 		// While authenticating there is no position to report: the block answers all 0xFF.
@@ -3605,9 +3662,9 @@ void SystemBus::_cdDriveStep()
 	// 200 buffers taken up with data. Mednafen cdb.c is explicit about the condition:
 	//     else if((SubQBuf_Safe[0] & 0x40) && !FreeBufferCount)  -> pause
 	// Before, this paused on both and left the music muted with the buffers full.
+	// BFUL was raised by what filled the buffer, once a fill (spec/cdblock/buffer.md, native.md buffer#3).
 	if(isData && cd.free.size() == 0)
 	{
-		this->_cdIrq(CD_HIRQ_BFUL);
 		cd.pos.status = CD_ST_PAUSE;
 		cd.phase = "paused";
 		return;
@@ -3688,6 +3745,7 @@ void SystemBus::_cdDriveStep()
 			std::copy(sectorData.begin(), sectorData.end(), cd.data.begin() + b * CD_SECTOR_SIZE);
 			cd.lastDest = this->_cdFilterBuffer(cd.driveConn, b);
 		}
+		else cd.driveConn = 0xFF;   // dropped, and the drive's output disconnected: 30 again (native.md buffer#2)
 		this->_cdIrq(CD_HIRQ_CSCT);
 		if(cd.free.size() == 0) this->_cdIrq(CD_HIRQ_BFUL);
 	}
@@ -3725,7 +3783,7 @@ void SystemBus::_cdUpdateSubQ()
     auto& q = this->cd->subQ;
     q[0] = p.ctrlAdr; q[1] = p.tno; q[2] = p.idx;
     q[3] = (static_cast<uint32_t>(p.relFad) >> 16) & 0xFF; q[4] = (static_cast<uint32_t>(p.relFad) >> 8) & 0xFF; q[5] = p.relFad & 0xFF;
-    q[6] = 0;
+    q[6] = (p.fad == 0xFFFFFF) ? 0xFF : 0;   // no position: all five words read FFFFH (native.md play#24)
     q[7] = (static_cast<uint32_t>(p.fad) >> 16) & 0xFF; q[8] = (static_cast<uint32_t>(p.fad) >> 8) & 0xFF; q[9] = p.fad & 0xFF;
 }
 
@@ -3773,11 +3831,11 @@ void SystemBus::_cdReadRecord(uint8_t* table, uint32_t off, const uint8_t* rec)
     table[off+8] = rec[26];              // interleave unit (file unit size)
     table[off+9] = rec[27];              // gap size
 
-    // XA system area of the record: "XA" as the signature at +6/+7.
+    // XA system area of the record: any bytes after the identifier and its pad. The "XA" signature is not looked at,
+    // and a short area still gives its bytes, past the record's end (spec/cdblock/files.md, native.md files#4).
     const uint32_t suOff = 33 + (static_cast<uint32_t>(idLen) | 1);      // the identifier is padded to even
     const int32_t suLen = static_cast<int32_t>(recLen) - static_cast<int32_t>(suOff);
-    if(suLen >= 14 && (static_cast<int32_t>(suOff) + suLen) <= 256 &&
-       rec[suOff+6] == 0x58 && rec[suOff+7] == 0x41)   // 'X','A'
+    if(suLen > 0 && suOff + 8 < 256)
     {
         attr |= rec[suOff+4] & 0xF8;
         fnum = rec[suOff+8];
@@ -3825,7 +3883,8 @@ void SystemBus::_cdDtConfigureBuf(int32_t b)
 	else                                                                       // 2048
 	{
 		if(d[base + 15] == 0x01) { dt.offWord = 8; dt.remaining = 1024; }  // mode1
-		else if(d[base + 16 + 2] & 0x20) { dt.offWord = 12; dt.remaining = 1162; }  // mode2 form2
+		// Form 2 only with mode byte 2: any other gives 2048 bytes from byte 24, as 52 counts them (buffer#5).
+		else if(d[base + 15] == 0x02 && (d[base + 16 + 2] & 0x20)) { dt.offWord = 12; dt.remaining = 1162; }
 		else { dt.offWord = 12; dt.remaining = 1024; }                      // mode2 form1
 	}
 }
@@ -3972,6 +4031,15 @@ void SystemBus::_cdExecute()
 	// everything with 0xFFFF (and the usual CMOK). Faithful to Mednafen's cdb.cpp.
 	if(fls.active && fls.doAuth)
 	{
+		// 05 alone is taken: it opens the tray and ends the check (spec/cdblock/auth.md, native.md auth#5).
+		if(cmd == 0x05)
+		{
+			this->_cdFlsReset();
+			this->_cdOpenTray();
+			this->_cdResp(0x00FF, 0xFFFF, 0xFFFF, 0xFFFF);
+			this->_cdIrq(CD_HIRQ_DCHG | CD_HIRQ_EFLS);
+			return;
+		}
 		this->_cdResp(0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF);
 		return;
 	}
@@ -4018,14 +4086,20 @@ void SystemBus::_cdExecute()
 			const uint8_t session = cr[0] & 0xFF;
 			uint32_t fad; uint8_t rsw;
 			if(session == 0)      { fad = 150 + cd.toc.tracks[100].lba; rsw = 0x01; }  // whole disc
-			else if(session == 1) { fad = 0; rsw = session; }
+			// Session 1: the first track, and its start less the 150 frames before the program area (spec/cdblock/play.md
+			// 0x03, native.md play#4: 0100 0096 for a track at 300).
+			else if(session == 1) { rsw = static_cast<uint8_t>(cd.toc.first); fad = cd.toc.tracks[cd.toc.first].lba; }
 			else                  { fad = 0xFFFFFF; rsw = 0xFF; }                      // does not exist
+			if(cd.phase == "bandeja") { fad = 0xFFFFFF; rsw = 0xFF; }   // the TOC is forgotten
 			this->_cdResp((this->_cdStatusBase(false, 0) << 8), 0,
 				(rsw << 8) | ((fad >> 16) & 0xFF), fad & 0xFFFF);
 			break;
 		}
 
 		case 0x04:   // Initialize CD System
+			// With the tray open or the drive still coming up (status 6 or 0) it only answers, and the status stays
+			// (spec/cdblock/interface.md 0x04, native.md interface#14).
+			if(cd.phase == "bandeja" || cd.phase == "starting") { this->_cdRespStatus(false, 0); break; }
 			cd.playEndIrq = 0;
 			cd.pendLateRest = 0;
 			cd.playEnd = 0x800000;
@@ -4033,7 +4107,7 @@ void SystemBus::_cdExecute()
 			cd.pos.status = CD_ST_BUSY;
 			cd.phase = "paused";
 			this->_cdRespStatus(false, 0);
-			if(cr[0] & 0x01)   // bit0 = CD block software reset
+			if((cr[0] & 0x81) == 0x01)   // bit0 = CD block software reset; with bit 7 it never resets (interface#11)
 			{
 				this->_cdSoftReset();
 				this->_cdIrq(CD_HIRQ_MPED | CD_HIRQ_EFLS | CD_HIRQ_ECPY |
@@ -4051,13 +4125,9 @@ void SystemBus::_cdExecute()
 			//
 			// The tray stays open until a disc is mounted: mountDisc() is
 			// literally "closing the tray" and already signals DCHG on its own.
-			cd.phase = "bandeja";
-			cd.pos.status = CD_ST_OPEN;
-			cd.authType = 0x00;
-			cd.playEndIrq = 0;
-			cd.pendLateRest = 0;
-			cd.playRepeat = 0;
-			cd.scanMode = -1;
+			// 05 on an open tray changes nothing and raises no second DCHG (spec/cdblock/play.md, native.md play#6).
+			if(cd.phase == "bandeja") { this->_cdRespStatus(false, 0); break; }
+			this->_cdOpenTray();
 			this->_cdRespStatus(false, 0);
 			this->_cdIrq(CD_HIRQ_DCHG | CD_HIRQ_EFLS);
 			break;
@@ -4142,7 +4212,10 @@ void SystemBus::_cdExecute()
 			if(!(mode & 0x70)) cd.playCmdRep = mode & 0x0F;   // number of repetitions
 			cd.pos.status = CD_ST_BUSY;
 			this->_cdRespStatus(false, 0);
+			const auto done = cd.repetitionsDone;
 			this->_cdInitSeek(start, end, cd.playCmdRep, CD_HIRQ_PENDING, (mode & 0x80) != 0);
+			// Repeat 7FH keeps the count already made (spec/cdblock/play.md, native.md play#12).
+			if((mode & 0x7F) == 0x7F) cd.repetitionsDone = done;
 			break;
 		}
 
@@ -4154,16 +4227,18 @@ void SystemBus::_cdExecute()
 			if(dest == 0)   // 0 = stop the motor
 			{
 				auto& p = cd.pos;
-				p.isCdrom = true; p.repcount = 0x7F; p.status = CD_ST_BUSY;
-				p.fad = 0xFFFFFF; p.relFad = 0xFFFFFF;
-				p.ctrlAdr = 0xFF; p.idx = 0xFF; p.tno = 0xFF;
+				p.status = CD_ST_BUSY;
+				this->_cdNoPosition();
 				cd.phase = "stopped";
 			}
 			else if(dest == 0xFFFFFF)   // pause on the current sector
 			{
 				// It cancels a late PEND still waiting (#285, cd_wait 0.1.0's EMPTY).
 				cd.playEndIrq = 0; cd.pendLateRest = 0; cd.playEnd = 0x800000; cd.playRepeat = 0;
-				cd.phase = "paused";
+				// From a stop there is no current sector: it seeks to frame 150 and pauses there (spec/cdblock/play.md
+				// 0x11, native.md play#19).
+				if(cd.phase == "stopped") this->_cdInitSeek(0x800000 | 150, 0x800000, 0, 0, false);
+				else cd.phase = "paused";
 			}
 			else this->_cdInitSeek(dest, 0x800000, 0, 0, false);
 			break;
@@ -4196,6 +4271,13 @@ case 0x12:   // Scan: fast forward (0) / rewind (1)
 				{
 					this->_cdResp((this->_cdStatusBase(false, CD_ST_DTREQ) << 8), 0x05, 0, 0);
 					this->_cdDtInit({0xFE}, 0x05, false);
+				}
+				else if(cd.phase != "playing")
+				{
+					// No pack is ready while the drive reads none: WAIT with zero words (spec/cdblock/play.md 0x20,
+					// native.md play#23).
+					this->_cdResp((this->_cdStatusBase(false, CD_ST_WAIT) << 8), 0, 0, 0);
+					break;
 				}
 				else             // R-W subchannel: 12 words (not decoded yet)
 				{
@@ -4351,6 +4433,7 @@ case 0x12:   // Scan: fast forward (0) / rewind (1)
 					break;
 				}
 				this->_cdRespStatus(false, 0);
+				if(flags & 0x08) this->_cdCutGet(-1);   // every partition's reader (spec/cdblock/buffer.md, buffer#7)
 				for(int32_t i = 0; i < CD_PARTITIONS; i++)
 				{
 					if(flags & 0x04) this->_cdClearPartition(i);            // partition data
@@ -4399,14 +4482,17 @@ case 0x12:   // Scan: fast forward (0) / rewind (1)
 				if(offs == 0xFFFF) offs = total - 1;         // 0xFFFF = the last sector
 				if(numsec == 0xFFFF) numsec = total - offs;  // 0xFFFF = until the end
 
-				// With a write in progress (or parameters out of range) it asks to retry.
-				if((cd.dt.active && cd.dt.writing) || numsec <= 0 || offs < 0 ||
+				// With parameters out of range it asks to retry.
+				// Accepted while a transfer is open, a put's too (spec/cdblock/buffer.md 0x52, buffer#9).
+				if(numsec <= 0 || offs < 0 ||
 				   (offs + numsec) > total)
 				{
 					this->_cdRespStatus(false, CD_ST_WAIT);
 					break;
 				}
 				this->_cdRespStatus(false, 0);
+				// At get length 2048 it takes the partition's reader: an open get from it ends (buffer#8).
+				if(cd.getSecLen == 0) this->_cdCutGet(pnum);
 
 				uint32_t accum = 0;
 				for(uint32_t i = 0; i < numsec; i++)
@@ -4460,11 +4546,11 @@ case 0x12:   // Scan: fast forward (0) / rewind (1)
 				if(pnum >= CD_PARTITIONS) { this->_cdRespStatus(true, 0); break; }
 				const int64_t offs = cr[1];   // a JS number: -1 when the partition is empty
 				const int64_t total = static_cast<int64_t>(cd.part[pnum].size());
-				// An EMPTY partition rejects even if the offset is 0xFFFF: with no sectors there is no
+				// An EMPTY partition answers WAIT even if the offset is 0xFFFF: with no sectors there is no
 				// "last" to return (over there it is the standalone Partitions[pnum].Count == 0).
 				if(total == 0 || (offs != 0xFFFF && offs >= total))
 				{
-					this->_cdRespStatus(true, 0);
+					this->_cdRespStatus(false, CD_ST_WAIT);   // an empty partition, or past its end (buffer#10)
 					break;
 				}
 				const int32_t b = cd.part[pnum][(offs == 0xFFFF) ? (total - 1) : offs];
@@ -4496,7 +4582,7 @@ case 0x55:   // Exec FAD Search: searches for a sector by FAD within a partition
 				const int32_t total = static_cast<int32_t>(this->cd->part[pnum].size());
 				if(total == 0 || (offs != 0xFFFF && offs >= static_cast<uint32_t>(total)))
 				{
-					this->_cdRespStatus(true, 0);
+					this->_cdRespStatus(false, CD_ST_WAIT);   // an empty partition, or past its end (buffer#10)
 					break;
 				}
 				auto& fs = this->cd->fadSearch;
@@ -4624,6 +4710,9 @@ case 0x55:   // Exec FAD Search: searches for a sector by FAD within a partition
 				// Transfer.
 				std::vector<int32_t> list;
 				for(uint32_t i = 0; i < numsec; i++) list.push_back(this->_cdBufAlloc());
+				// Bytes 0 to 23, the header and subheader, are cleared before the host's words (spec/cdblock/buffer.md,
+				// native.md buffer#6): a put shorter than 2352 leaves them zero, not the last sector's.
+				for(const int32_t b : list) std::memset(this->cd->data.data() + b * CD_SECTOR_SIZE, 0, CD_HEADER_BYTES);
 				this->_cdDtInitWrite(list, static_cast<int32_t>(fnum));
 				this->_cdIrq(CD_HIRQ_DRDY);
 				break;
@@ -4650,7 +4739,8 @@ case 0x55:   // Exec FAD Search: searches for a sector by FAD within a partition
 				int64_t numsec = cr[3];
 				if(offs == 0xFFFF) offs = total - 1;         // 0xFFFF = the last sector
 				if(numsec == 0xFFFF) numsec = total - offs;  // 0xFFFF = until the end
-				if(this->cd->dt.active || numsec <= 0 || (numsec > this->cd->free.size() && !isMove) ||
+				// Accepted while a transfer is open (spec/cdblock/buffer.md 0x65, native.md buffer#11).
+				if(numsec <= 0 || (numsec > this->cd->free.size() && !isMove) ||
 				   offs < 0 || (static_cast<int64_t>(offs) + static_cast<int64_t>(numsec)) > static_cast<int64_t>(total))
 				{
 					this->_cdRespStatus(false, CD_ST_WAIT);
@@ -4706,9 +4796,18 @@ case 0x55:   // Exec FAD Search: searches for a sector by FAD within a partition
 				{
 					if(!this->cd->fileInfoValid) reject = true;
 					else if(outsideOfWindow) reject = true;
-					else if(!(this->cd->fileInfo[fiaOffs * CD_FI_SIZE + 11] & CD_FATTR_DIR)) reject = true;
+					else
+					{
+						// A record with any of attribute bits 3..7 is a directory by bit 7 alone (XA), otherwise by the
+						// ISO's bit 1 (spec/cdblock/files.md, native.md files#3).
+						const uint8_t attr = this->cd->fileInfo[fiaOffs * CD_FI_SIZE + 11];
+						if(!(attr & ((attr & CD_FATTR_XA) ? CD_FATTR_XA_DIR : CD_FATTR_DIR))) reject = true;
+					}
 				}
 
+				// The root asked for again during a directory read is accepted and replaces it (spec/cdblock/files.md
+				// 0x70, native.md files#5).
+				if(this->cd->fls.active && fileId == 0xFFFFFF && !reject) this->_cdFlsReset();
 				if(this->cd->fls.active)       { this->_cdRespStatus(false, CD_ST_WAIT); break; }
 				if(reject)         { this->_cdRespStatus(true, 0); break; }
 				if(fileId == 0)     // "." = the current directory: nothing to do
@@ -4791,12 +4890,18 @@ case 0x55:   // Exec FAD Search: searches for a sector by FAD within a partition
 					this->_cdRespStatus(true, 0);
 					break;
 				}
+				const uint32_t tOff    = fiaOffs * CD_FI_SIZE;
+				const uint32_t sectors = static_cast<uint32_t>((this->_cdFiSize(this->cd->fileInfo.data(), tOff) + 2047) >> 11);
+				// An offset not below the file's sectors is rejected (spec/cdblock/files.md, native.md files#8).
+				if(offset >= sectors) { this->_cdRespStatus(true, 0); break; }
 				this->_cdRespStatus(false, 0);
 				this->_cdClearPartition(pnum);
 
-				const uint32_t tOff    = fiaOffs * CD_FI_SIZE;
-				const uint32_t fadStart  = (this->_cdFiFad(this->cd->fileInfo.data(), tOff) + offset) & 0xFFFFFF;
-				const uint32_t secCount = (static_cast<uint32_t>((this->_cdFiSize(this->cd->fileInfo.data(), tOff) + 2047) >> 11) - offset) >> 0;
+				// An interleaved file's offset counts its own sectors: each unit is followed by a gap (files#9).
+				const uint32_t unit = this->cd->fileInfo[tOff + 8], gap = this->cd->fileInfo[tOff + 9];
+				const uint32_t ahead = unit ? (offset / unit) * (unit + gap) + offset % unit : offset;
+				const uint32_t fadStart  = (this->_cdFiFad(this->cd->fileInfo.data(), tOff) + ahead) & 0xFFFFFF;
+				const uint32_t secCount = sectors - offset;
 
 				// The drive keeps dumping the file into partition `pnum`, filtering
 				// by FAD range (and by file number if it is XA).
@@ -4817,9 +4922,19 @@ case 0x55:   // Exec FAD Search: searches for a sector by FAD within a partition
 				if(this->_cdFlsStep()) this->_cdIrq(CD_HIRQ_EFLS);
 				break;
 
+			case 0xFF:   // Diagnostics: raw words, no status byte (interface.md 0xFF, measured; #208)
+				// 0 echoes CR3 and CR4; 1 gives the startup check's words with no MPEG card and the program's sum, 0 on
+				// the firmware followed there (//? another firmware's is its own); the others zeros.
+				if((cr[0] & 0xFF) == 0) this->_cdResp(cr[2], cr[3], cr[2], cr[3]);
+				else this->_cdResp(0, (cr[0] & 0xFF) == 1 ? CD_DIAG_NO_CARD : 0, 0, 0);
+				break;
+
 			case 0xE0:   // Auth Device: authenticates the disc (copy protection)
 			{
 				if(pnum >= CD_PARTITIONS) { this->_cdRespStatus(true, 0); break; }
+				// CR2's low byte is the subcode: 1 asks for the MPEG card, which isn't there, and 2 and above are
+				// rejected (spec/cdblock/auth.md, native.md auth#1).
+				if(cr[1] & 0xFF) { this->_cdRespStatus(true, 0); break; }
 				if(this->cd->fls.active)             { this->_cdRespStatus(false, CD_ST_WAIT); break; }
 				// THE DRIVE HAS TO BE READY. Authenticating is READING the first sector for
 				// real, and with the disc just inserted the motor is still getting up to
@@ -4843,6 +4958,7 @@ case 0x55:   // Exec FAD Search: searches for a sector by FAD within a partition
 				// Data disc: the filesystem machine authenticates it by reading the
 				// first sector for real through the drive (it fires EFLS when done).
 				this->cd->fls.pnum   = pnum;
+				this->cd->fls.authHeld = static_cast<uint32_t>(this->cd->part[pnum].size());
 				this->cd->fls.doAuth = true;
 				this->cd->fls.active = true;
 				// On the console's drive EFLS came 268-283 fields after the command (#254): the auth's reads begin
@@ -4853,7 +4969,10 @@ case 0x55:   // Exec FAD Search: searches for a sector by FAD within a partition
 
 			case 0xE1:   // Get Auth Status
 				if(this->cd->fls.active && this->cd->fls.doAuth) { this->_cdRespStatus(true, 0); break; }
-				this->_cdResp((this->_cdStatusBase(false, 0) << 8), this->cd->authType, 0, 0);
+				// Subcode 0 the disc's result; 1 the MPEG card's status words, zeros with none; others rejected
+				// (spec/cdblock/auth.md, native.md auth#7).
+				if((cr[1] & 0xFF) > 1) { this->_cdRespStatus(true, 0); break; }
+				this->_cdResp((this->_cdStatusBase(false, 0) << 8), (cr[1] & 0xFF) ? 0 : this->cd->authType, 0, 0);
 				break;
 
 			// --- MPEG card (Video CD Card): 0x90-0xAF and 0xE2 ---
@@ -7756,9 +7875,12 @@ bool SystemBus::_cdFlsTakeBuf()
 {
 	CdState& cd = *this->cd;
 	CdFls& fls = cd.fls;
-	if(cd.part[fls.pnum].empty()) return false;
-	const int32_t b = cd.part[fls.pnum].front();
-	cd.part[fls.pnum].erase(cd.part[fls.pnum].begin());
+	// A disc check reads behind the sectors the partition held: they stay there (spec/cdblock/auth.md, native.md
+	// auth#15).
+	const size_t at = fls.doAuth ? fls.authHeld : 0;
+	if(cd.part[fls.pnum].size() <= at) return false;
+	const int32_t b = cd.part[fls.pnum][at];
+	cd.part[fls.pnum].erase(cd.part[fls.pnum].begin() + static_cast<std::ptrdiff_t>(at));
 	const uint32_t base = static_cast<uint32_t>(b) * CD_SECTOR_SIZE;
 	// User data: +24 in mode2 sectors (they have a subheader), +16 in mode1 ones.
 	const uint32_t start = base + ((cd.data[base + 15] == 0x02) ? 24 : 16);
@@ -7868,9 +7990,10 @@ bool SystemBus::_cdFlsCoroutine()
 		const uint32_t size = this->_cdFiSize(table, tOff);
 
 		this->_cdClearPartition(fls.pnum);
-		this->_cdFlsBuildFilter(fls.pnum, fad, (size + 2047) >> 11,
+		// A directory's sectors are its data length / 2048 rounded down (spec/cdblock/files.md, native.md files#2).
+		this->_cdFlsBuildFilter(fls.pnum, fad, size >> 11,
 			CD_FMODE_FADR, table[tOff + 10]);
-		fls.totalMax = size;
+		fls.totalMax = size & ~2047u;
 		this->_cdInitSeek(0x800000 | fad, 0, 0, 0, false);
 
 		fls.totalCount = 0;
@@ -7929,7 +8052,16 @@ bool SystemBus::_cdFlsCoroutine()
 	}
 
 done:
-	this->_cdClearPartition(fls.pnum);
+	if(!fls.doAuth) this->_cdClearPartition(fls.pnum);
+	else cd.lastDest = 0xFF;   // no sector of the check's counts as one that reached a partition (buffer#19)
+	// Every request ends with the drive paused (spec/cdblock/files.md). A disc check sends it back to frame 150 above.
+	if(!fls.doAuth)
+	{
+		cd.playEndIrq = 0;
+		cd.playEnd = 0x800000;
+		cd.phase = "paused";
+		cd.pos.status = CD_ST_PAUSE;
+	}
 	return true;
 }
 
