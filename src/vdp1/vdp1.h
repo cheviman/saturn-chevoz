@@ -434,7 +434,8 @@ public:
     void configureOutput();
     // #117: the sprite layer's dot under each screen pixel, decoded from the display bank by SPCTL, PRISA-PRISD,
     // CCRSA-CCRSD and SDCTL, for the VDP2 to compose among its images (Vdp2::spriteDots, before Vdp2::render)
-    void publishSpriteLayer(std::vector<Vdp2SpriteDot>& dots);
+    // The lines [first, end): a frame composed by parts (#339) has the other lines' dots left as they are.
+    void publishSpriteLayer(std::vector<Vdp2SpriteDot>& dots, int first = 0, int end = 1 << 30);
 
     // Configuration
     void _configureGeometry();

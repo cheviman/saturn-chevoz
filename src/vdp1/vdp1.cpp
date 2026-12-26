@@ -2374,12 +2374,15 @@ std::array<uint8_t, 8>& Vdp1::_readRatiosSprite(const std::vector<uint8_t>* regs
 //? without depending on the VDP2 config.
 // ---------------------------------------------------------------------------
 //ok, 04-12-2026
-void Vdp1::publishSpriteLayer(std::vector<Vdp2SpriteDot>& dots)
+void Vdp1::publishSpriteLayer(std::vector<Vdp2SpriteDot>& dots, int first, int end)
 {
 	this->_configureGeometry();
 	this->_cramMode = this->_readModeCram();
 	this->_configureResolutionTv();
-	dots.assign(static_cast<size_t>(this->width) * this->height, Vdp2SpriteDot());
+	const size_t all = static_cast<size_t>(this->width) * this->height;
+	const uint32_t stop = std::min<uint32_t>(this->height, static_cast<uint32_t>(end));
+	if(first == 0 || dots.size() != all) dots.assign(all, Vdp2SpriteDot());
+	else std::fill(dots.begin() + static_cast<std::ptrdiff_t>(first) * this->width, dots.begin() + static_cast<std::ptrdiff_t>(stop) * this->width, Vdp2SpriteDot());
 	const auto& src = this->_fbDisplay;
 	const std::vector<uint8_t>* regs2 = this->bus->vdp2Regs.empty() ? nullptr : &this->bus->vdp2Regs;
 	const auto rw = [regs2](uint32_t a, uint16_t none) -> uint16_t {
@@ -2410,7 +2413,7 @@ void Vdp1::publishSpriteLayer(std::vector<Vdp2SpriteDot>& dots)
 		((this->_fbcrSwitch & FBCR_DIE) != 0) && (this->bus->vdp1Fb.size() == src.size());
 	const uint32_t displayField = ((this->_fbcrDisplay & FBCR_DIL) != 0) ? 1 : 0;
 
-	for(uint32_t y = 0; y < this->height; y++)
+	for(uint32_t y = static_cast<uint32_t>(first); y < stop; y++)
 	{
 		const uint32_t rowFb = (dupY ? (y >> 1) : y) * this->_fbWidth;
 		const std::vector<uint8_t>& bank = (weave && ((y & 1) != displayField)) ? this->bus->vdp1Fb : src;

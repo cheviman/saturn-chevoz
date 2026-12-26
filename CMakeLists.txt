@@ -449,6 +449,11 @@ add_test(NAME vdp2_sprite_layer COMMAND test_vdp2_sprite_layer)
 add_executable(test_vdp2_line_tables tests/vdp2/line_tables.cpp)
 target_link_libraries(test_vdp2_line_tables PRIVATE chevoz_core)
 add_test(NAME vdp2_line_tables COMMAND test_vdp2_line_tables)
+# The VDP2's registers written during the display (#339): an SH-2 program writes five of them from the SCU's timer 0,
+# and the frame splits on that line; the controls and the composing thread.
+add_executable(test_vdp2_line_registers tests/vdp2/line_registers.cpp)
+target_link_libraries(test_vdp2_line_registers PRIVATE chevoz_machine)
+add_test(NAME vdp2_line_registers COMMAND test_vdp2_line_registers)
 
 # chevoz's game library (#90): discs made by the test, their IP.BIN read through machine::peekDisc, the cache that
 # keeps a second start from opening any disc, and the state kept per game. No window: library.cpp needs no SDL.
