@@ -1,9 +1,9 @@
 /**
  *    Name:         vdp1.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.20
+ *    Version:      0.1.21
  *    Created:      17-11-2026
- *    Modified:     26-12-2026 (0.1.20: #318, in the rotation and HDTV modes every erase stops at the V blank's dots), 22-12-2026 (0.1.19: #329, the V blank's erase made at the blank's end, on the display bank, and no longer at the next drawing's start; 0.1.18: #329, the V blank's erase goes by VBE as of the first H-Blank-IN after V-Blank-IN; 0.1.17: #315, the V blank's erase reaches the rows the console's does, past Table 4.5's),
+ *    Modified:     26-12-2026 (0.1.21: #343, the erase at 8 bits a dot: X1 in 16 dots and EWDR's two bytes; 0.1.20: #318, in the rotation and HDTV modes every erase stops at the V blank's dots), 22-12-2026 (0.1.19: #329, the V blank's erase made at the blank's end, on the display bank, and no longer at the next drawing's start; 0.1.18: #329, the V blank's erase goes by VBE as of the first H-Blank-IN after V-Blank-IN; 0.1.17: #315, the V blank's erase reaches the rows the console's does, past Table 4.5's),
  *                  21-12-2026 (0.1.16: #262, the walk's record for the video viewers; #315: the V blank's erase stops where its dots run out; #161: the manual erase, of the display bank in the field after V-Blank-OUT takes it),
  *                  18-12-2026 (#207: every part takes the time the console gives it)
  *    Author:       Sebastian Toyos
@@ -890,7 +890,8 @@ void Vdp1::_eraseFill(std::vector<uint8_t>& fb, uint32_t dots)
 {
     {
         const uint16_t ewdr = this->_ewdr(), ewlr = this->_ewlr(), ewrr = this->_ewrr();
-        const uint32_t x1 = (ewlr >> 6) & 0x1F8;      // ((EWLR >> 9) & 0x3F) * 8
+        // X1 counts in 8 dots at 16 bits a dot and in 16 at 8 (ST-013-R3 pp. 46-47), as X3 does below (#343).
+        const uint32_t x1 = ((ewlr >> 9) & 0x3F) * (this->_fbBpp == 2 ? 8 : 16);
         const uint32_t y1 = ewlr & 0x1FF;
         uint32_t h = (ewrr & 0x1FF) + 1;
         if(h > this->_fbHeight) h = this->_fbHeight;
@@ -916,6 +917,14 @@ void Vdp1::_eraseFill(std::vector<uint8_t>& fb, uint32_t dots)
         // calls per erase, and since the VBE fix (27-07-2026) SF Alpha erases
         // on EVERY frame, not once in a while. Bit-identical by construction: the
         // exact same bytes are written in the same memory order.
+        // EWDR's two bytes: a word's at 16 bits a dot; at 8, the upper byte is the even X dots' and the lower the odd
+        // ones' (the register's figure, ST-013-R3 4.4) (#343). X1 is even either way, so a pair starts at its dot.
+        const uint8_t hi = (ewdr >> 8) & 0xFF, lo = ewdr & 0xFF;
+        const auto paint = [&fb, hi, lo](uint32_t from, uint32_t bytes)
+        {
+            if(hi == lo) std::fill(fb.begin() + from, fb.begin() + from + bytes, hi);
+            else for(uint32_t o = from; o < from + bytes; o += 2){ fb[o] = hi; fb[o + 1] = lo; }
+        };
         if(this->_fbBpp == 2)
         {
             // The lower right's X3 is defined in ST-013-R3, 4.4, p. 47 as the register setting multiplied by 8,
@@ -925,14 +934,8 @@ void Vdp1::_eraseFill(std::vector<uint8_t>& fb, uint32_t dots)
             if(w > this->_fbWidth) w = this->_fbWidth;
             if(w > x1)
             {
-                const uint8_t hi = (ewdr >> 8) & 0xFF, lo = ewdr & 0xFF;
                 const uint32_t o0 = (y1 * this->_fbWidth + x1) * 2;
                 const uint32_t bytesWidth = (w - x1) * 2;
-                const auto paint = [&fb, hi, lo](uint32_t from, uint32_t bytes)
-                {
-                    if(hi == lo) std::fill(fb.begin() + from, fb.begin() + from + bytes, hi);
-                    else for(uint32_t o = from; o < from + bytes; o += 2){ fb[o] = hi; fb[o + 1] = lo; }
-                };
                 const uint32_t step = this->_fbWidth * 2;
                 if(h > y1)
                 {
@@ -957,17 +960,12 @@ void Vdp1::_eraseFill(std::vector<uint8_t>& fb, uint32_t dots)
             //? clamp it to the bank width, which is equivalent and does not overflow rows.
             uint32_t w = (ewrr >> 9) * 16;
             if(w > this->_fbWidth) w = this->_fbWidth;
-            const uint8_t v = ewdr & 0xFF;
             for(uint32_t y = y1; y < h; y++)
-            {
-                const uint32_t o = y * this->_fbWidth;
-                if(w > x1) std::fill(fb.begin() + o + x1, fb.begin() + o + w, v);
-            }
+                if(w > x1) paint(y * this->_fbWidth + x1, w - x1);
             // The V blank's dots left past the last whole row (#315): in 8 bits a write erases two dots (p. 47).
             if(rest && w > x1)
             {
-                const uint32_t o = h * this->_fbWidth + x1;
-                std::fill(fb.begin() + o, fb.begin() + o + std::min(rest * 2, w - x1), v);
+                paint(h * this->_fbWidth + x1, std::min(rest * 2, w - x1));
             }
         }
     }
