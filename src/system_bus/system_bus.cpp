@@ -2511,7 +2511,7 @@ void SystemBus::_cdStateInitial()
 	cd->putSecLen = 0;
 	cd->computedSize = 0;              // result of Calc Actual Size, in 16-bit WORDS
 
-	cd->resultsRead = true;            // the game already read CR4 -> it can report
+	cd->resultsRead = !this->cdSignaturePresent;   // a report waits for the host's CR4 read, the signature too
 
 	// --- TOC and subchannel ---
 	cd->toc = CdToc();
@@ -2846,6 +2846,7 @@ void SystemBus::_cdPresentSignature()
 {
 	this->_cdWriteCr(0x0043, 0x4442, 0x4C4F, 0x434B);   // "\0CDBLOCK"
 	this->cdSignaturePresent = true;
+	if(this->cd) this->cd->resultsRead = false;
 }
 
 // CD block reset through the console's Reset button: the block's firmware
@@ -3495,7 +3496,13 @@ void SystemBus::_cdReport()
 	// Until the first command arrives, CR1-CR4 hold the "CDBLOCK" signature and the
 	// report must NOT overwrite it: the BIOS polls it for hundreds of frames (its
 	// intro) before looking at it, and if we overwrite it it never detects the CD block.
-	if(this->cdSignaturePresent) { this->_cdIrq(CD_HIRQ_SCDQ); return; }
+	// The first report after that read replaces it, command or not (spec/cdblock/interface.md 5, native.md
+	// interface#2).
+	if(this->cdSignaturePresent)
+	{
+		if(!cd.resultsRead) { this->_cdIrq(CD_HIRQ_SCDQ); return; }
+		this->cdSignaturePresent = false;
+	}
 	if(cd.resultsRead)
 	{
 		// While authenticating there is no position to report: the block answers all 0xFF.
@@ -4071,6 +4078,9 @@ void SystemBus::_cdExecute()
 		}
 
 		case 0x04:   // Initialize CD System
+			// With the tray open or the drive still coming up (status 6 or 0) it only answers, and the status stays
+			// (spec/cdblock/interface.md 0x04, native.md interface#14).
+			if(cd.phase == "bandeja" || cd.phase == "starting") { this->_cdRespStatus(false, 0); break; }
 			cd.playEndIrq = 0;
 			cd.pendLateRest = 0;
 			cd.playEnd = 0x800000;
@@ -4078,7 +4088,7 @@ void SystemBus::_cdExecute()
 			cd.pos.status = CD_ST_BUSY;
 			cd.phase = "paused";
 			this->_cdRespStatus(false, 0);
-			if(cr[0] & 0x01)   // bit0 = CD block software reset
+			if((cr[0] & 0x81) == 0x01)   // bit0 = CD block software reset; with bit 7 it never resets (interface#11)
 			{
 				this->_cdSoftReset();
 				this->_cdIrq(CD_HIRQ_MPED | CD_HIRQ_EFLS | CD_HIRQ_ECPY |
@@ -4183,7 +4193,10 @@ void SystemBus::_cdExecute()
 			if(!(mode & 0x70)) cd.playCmdRep = mode & 0x0F;   // number of repetitions
 			cd.pos.status = CD_ST_BUSY;
 			this->_cdRespStatus(false, 0);
+			const auto done = cd.repetitionsDone;
 			this->_cdInitSeek(start, end, cd.playCmdRep, CD_HIRQ_PENDING, (mode & 0x80) != 0);
+			// Repeat 7FH keeps the count already made (spec/cdblock/play.md, native.md play#12).
+			if((mode & 0x7F) == 0x7F) cd.repetitionsDone = done;
 			break;
 		}
 
@@ -4203,7 +4216,10 @@ void SystemBus::_cdExecute()
 			{
 				// It cancels a late PEND still waiting (#285, cd_wait 0.1.0's EMPTY).
 				cd.playEndIrq = 0; cd.pendLateRest = 0; cd.playEnd = 0x800000; cd.playRepeat = 0;
-				cd.phase = "paused";
+				// From a stop there is no current sector: it seeks to frame 150 and pauses there (spec/cdblock/play.md
+				// 0x11, native.md play#19).
+				if(cd.phase == "stopped") this->_cdInitSeek(0x800000 | 150, 0x800000, 0, 0, false);
+				else cd.phase = "paused";
 			}
 			else this->_cdInitSeek(dest, 0x800000, 0, 0, false);
 			break;
@@ -4770,6 +4786,9 @@ case 0x55:   // Exec FAD Search: searches for a sector by FAD within a partition
 					}
 				}
 
+				// The root asked for again during a directory read is accepted and replaces it (spec/cdblock/files.md
+				// 0x70, native.md files#5).
+				if(this->cd->fls.active && fileId == 0xFFFFFF && !reject) this->_cdFlsReset();
 				if(this->cd->fls.active)       { this->_cdRespStatus(false, CD_ST_WAIT); break; }
 				if(reject)         { this->_cdRespStatus(true, 0); break; }
 				if(fileId == 0)     // "." = the current directory: nothing to do

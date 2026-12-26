@@ -22,7 +22,6 @@ toc-no-disc interface#4
 play-with-no-disc interface#4
 auth-no-disc interface#4
 auth-tray-open-closes-the-gate interface#4
-boot-signature interface#2
 boot-answers-before-the-first-report interface#1 play#1
 startup-to-pause-at-150 play#7
 hardware-info-paused interface#9
@@ -33,8 +32,6 @@ init-standby-time play#22
 standby-3-seconds-and-back play#22
 standby-default-180-seconds play#22
 init-keep-flags-still-takes-standby interface#10
-init-bit-7-never-resets interface#11
-init-reset-with-the-tray-open-keeps-the-status interface#14
 end-transfer-toc-10-words interface#15
 end-transfer-stopped-at-100-words interface#15
 end-transfer-nothing-read interface#15
@@ -44,11 +41,10 @@ flags-tray-by-hand-efls-after-dchg play#28
 open-tray play#5
 play-into-the-audio-pregap-never-reports-it play#15
 play-repeat-seeks-again play#11
-play-repeat-7f-keeps-the-count play#12
+play-repeat-7f-keeps-the-count interface#8
 play-audio-pend-before-the-pause play#17
 play-with-the-tray-open-is-kept play#9
 seek-past-the-lead-out play#21
-seek-stop-and-back play#19
 pend-seek-inside-and-outside-the-range play#18
 scan-forward-to-the-range-end play#30
 scan-backward-to-the-range-start play#30
@@ -62,7 +58,6 @@ delete-ahead-of-a-get-ends-it buffer#18
 connect-drive interface#5 buffer#16
 get-sector-data interface#5 buffer#16
 get-connection interface#5
-fs-root-again-during-a-directory-read files#5
 fs-read-directory-0-reads-nothing files#6
 fs-read-that-the-filter-starves-never-ends files#10
 fs-second-command-replaces-the-first files#13
