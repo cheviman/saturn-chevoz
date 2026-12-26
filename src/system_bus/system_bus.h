@@ -536,6 +536,9 @@ public:
         bool startReported = false;   // the drive's first report since it started has come (#208)
         bool hasKept = false;         // a drive request taken before the disc was read, kept for after (#208)
         std::array<uint16_t, 4> kept = {};
+        // The pause's standby (#208): 04's CR2 in seconds, and the sectors (cdTick's unit) the pause has lasted.
+        uint16_t standbySeconds = 180;
+        double pausedFor = 0;
         uint32_t playCmdStart;
         uint32_t playCmdEnd;
         uint8_t playCmdRep;

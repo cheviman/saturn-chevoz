@@ -21,10 +21,6 @@ hardware-info-paused interface#9
 hardware-info-before-the-first-report interface#9
 hardware-info-tray-open interface#9
 init-reset-sets-its-hirq interface#12
-init-standby-time play#22
-standby-3-seconds-and-back play#22
-standby-default-180-seconds play#22
-init-keep-flags-still-takes-standby interface#10
 end-transfer-toc-10-words interface#15
 end-transfer-stopped-at-100-words interface#15
 end-transfer-nothing-read interface#15

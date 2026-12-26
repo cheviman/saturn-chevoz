@@ -3345,7 +3345,7 @@ int32_t SystemBus::_cdSeekSteps(uint32_t dest)
 {
 	auto& cd = *this->cd;
 	if(this->cdDriveOde) return CD_SEEK_ODE_STEPS;
-	const bool fromRest = cd.phase == "paused" || cd.phase == "stopped";
+	const bool fromRest = cd.phase == "paused" || cd.phase == "stopped" || cd.phase == "standby";
 	if(cd.playLockPending && fromRest) return CD_PLAY_LOCK_CONSOLE_MS * CD_SECTORS_PER_SEC / CD_MS_PER_S;
 	// //? Stopped, starting or with the tray open the pickup has no FAD: a Play from there wasn't measured.
 	if(cd.phase != "paused" && cd.phase != "playing" && cd.phase != "seeking") return CD_SEEK_ODE_STEPS;
@@ -3524,6 +3524,18 @@ void SystemBus::cdTick(double sectors)
 		// When it finishes it signals with EFLS, which is what the BIOS waits for to continue.
 		if(this->_cdFlsStep()) this->_cdIrq(CD_HIRQ_EFLS);
 	}
+	// A pause that lasts the standby time stops the disc: status 2 with the position kept (spec/cdblock/play.md
+	// section 10; 180 s unless 04 says other).
+	if(cd.phase == "paused" && cd.pos.status == CD_ST_PAUSE && !cd.fls.active)
+	{
+		cd.pausedFor += sectors;
+		if(cd.pausedFor >= static_cast<double>(cd.standbySeconds) * CD_SECTORS_PER_SEC)
+		{
+			cd.phase = "standby";
+			cd.pos.status = CD_ST_STANDBY;
+		}
+	}
+	else cd.pausedFor = 0;
 	// The drive's reports (#331): one and one SCDQ a period, whatever the field does.
 	cd.reportRest -= sectors;
 	if(cd.reportRest < -CD_REPORT_BACKLOG) cd.reportRest = -CD_REPORT_BACKLOG;   // as the steps' ceiling above
@@ -3629,7 +3641,7 @@ void SystemBus::_cdDriveStep()
 {
 	CdState& cd = *this->cd;
 
-	if(cd.phase == "stopped") { cd.pos.status = CD_ST_STANDBY; return; }
+	if(cd.phase == "stopped" || cd.phase == "standby") { cd.pos.status = CD_ST_STANDBY; return; }
 
 	// STARTING: disc just inserted. The motor has to reach speed, the PLL
 	// lock and the TOC be read; until then the block answers BUSY. It is the
@@ -4164,6 +4176,9 @@ void SystemBus::_cdExecute()
 		}
 
 		case 0x04:   // Initialize CD System
+			// CR2 is the standby time, taken with bit 7 too: 0 is 180 s, FFFFH keeps the one before
+			// (spec/cdblock/interface.md 0x04, native.md interface#10).
+			if(cr[1] != 0xFFFF) cd.standbySeconds = cr[1] ? cr[1] : 180;
 			// With the tray open or the drive still coming up (status 6 or 0) it only answers, and the status stays
 			// (spec/cdblock/interface.md 0x04, native.md interface#14).
 			if(cd.phase == "bandeja" || cd.phase == "starting" || cd.phase == "nodisc") { this->_cdRespStatus(false, 0); break; }
@@ -4177,6 +4192,7 @@ void SystemBus::_cdExecute()
 			if((cr[0] & 0x81) == 0x01)   // bit0 = CD block software reset; with bit 7 it never resets (interface#11)
 			{
 				this->_cdSoftReset();
+				cd.standbySeconds = 180;   // the reset clears the settings, the one in this command too
 				this->_cdIrq(CD_HIRQ_MPED | CD_HIRQ_EFLS | CD_HIRQ_ECPY |
 				            CD_HIRQ_EHST | CD_HIRQ_ESEL | CD_HIRQ_CMOK);
 			}
@@ -4315,6 +4331,8 @@ void SystemBus::_cdExecute()
 				// From a stop there is no current sector: it seeks to frame 150 and pauses there (spec/cdblock/play.md
 				// 0x11, native.md play#19).
 				if(cd.phase == "stopped") this->_cdInitSeek(0x800000 | 150, 0x800000, 0, 0, false);
+				// From standby, a seek back to the position it kept (play.md section 10).
+				else if(cd.phase == "standby") this->_cdInitSeek(0x800000 | cd.pos.fad, 0x800000, 0, 0, false);
 				else cd.phase = "paused";
 			}
 			else this->_cdInitSeek(dest, 0x800000, 0, 0, false);

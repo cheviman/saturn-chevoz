@@ -232,7 +232,8 @@ namespace machine
 	// CD block board's cycles run ahead for a host access (#313); the time to the drive's next report (#331).
 	// 55: the CD block board's last Play command's range, for the debugger (#320).
 	// 56: the sectors a disc check's partition held before it (#208).
-	// 57: the CD drive's tray opening, its first report and the request it keeps for after the disc is read (#208).
+	// 57: the CD drive's tray opening, its first report and the request it keeps for after the disc is read,
+	// and the pause's standby time (#208).
 	const uint32_t STATE_VERSION = 57;
 	std::vector<uint8_t> saveState();
 	void loadState(const std::vector<uint8_t>& bytes);

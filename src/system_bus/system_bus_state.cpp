@@ -219,6 +219,8 @@ namespace saturn
 		s.io(v.startReported);
 		s.io(v.hasKept);
 		s.io(v.kept);
+		s.io(v.standbySeconds);
+		s.io(v.pausedFor);
 		s.io(v.playCmdStart);
 		s.io(v.playCmdEnd);
 		s.io(v.playCmdRep);
