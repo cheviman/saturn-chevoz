@@ -188,6 +188,124 @@ namespace
 	}
 
 	Words c(uint16_t a, uint16_t b = 0, uint16_t d = 0, uint16_t e = 0) { return { a, b, d, e }; }
+
+	// Every slot is in the free list or in one partition, once, and the counts say so.
+	bool buffer_whole()
+	{
+		std::vector<int> seen(SECTORS, 0);
+		int free_n = 0, filed = 0;
+		for(uint8_t slot = cdfw.free_head; slot != NONE && free_n <= SECTORS; slot = cdfw.next[slot])
+		{
+			if(slot >= SECTORS) return false;
+			seen[slot]++;
+			free_n++;
+		}
+		for(int part = 0; part < PARTITIONS; part++)
+		{
+			int n = 0;
+			for(uint8_t slot = cdfw.head[part]; slot != NONE && n <= SECTORS; slot = cdfw.next[slot])
+			{
+				if(slot >= SECTORS) return false;
+				seen[slot]++;
+				n++;
+			}
+			if(n != cdfw.count[part]) return false;
+			filed += n;
+		}
+		for(int one : seen)
+			if(one != 1) return false;
+		return free_n == cdfw.free_count && filed == cdfw.filed;
+	}
+
+	// Numbers out of range, from the lead-in and from the host: none may be taken, or reach past a table.
+	void out_of_range(Sides& s)
+	{
+		const auto boot = [&]()
+		{
+			fake_reset();
+			cdfw_boot();
+			s.frame(report(0x46, 0x41, 1, 1, START));
+			s.frame(report(0x46, 0x41, 1, 1, START));
+		};
+		const auto entry = [&](uint8_t point, uint8_t number)
+		{
+			std::array<uint8_t, 11> r = report(0x04, 0x41, 0, point, START);
+			r[8] = number;
+			s.frame(r);
+		};
+
+		// A0 and A1 carry a track number in BCD, 01 to 99 (drive.md, "Reading the TOC"): anything else is ignored.
+		for(int bad : { 0x00, 0x0a, 0x1a, 0xa0, 0xd0, 0xff })
+		{
+			boot();
+			entry(0xa0, static_cast<uint8_t>(bad));
+			entry(0xa1, static_cast<uint8_t>(bad));
+			entry(0xa2, 0x00);
+			check(cdfw.drive.first_track == 0 && cdfw.drive.last_track == 0,
+			      "A0 and A1 of " + std::to_string(bad) + " are not stored");
+			check(s.firmware(c(0x0200)).cr[0] == 0x80ff, "no TOC from A0 and A1 of " + std::to_string(bad));
+		}
+		// A bad entry after a good one changes nothing: the TOC completes, with track 1 first and last.
+		boot();
+		entry(0xa0, 0x01);
+		entry(0xa1, 0x01);
+		entry(0xa0, 0xd0);
+		entry(0xa1, 0xff);
+		entry(0x1a, 0x00);   // a track point that is not BCD
+		entry(0xa2, 0x00);
+		s.frame(report(0x04, 0x41, 0, 0x01, START));
+		check(cdfw.drive.disc_known && cdfw.drive.first_track == 1 && cdfw.drive.last_track == 1,
+		      "bad entries after good ones are ignored");
+
+		for(int i = 0; i < 3; i++) s.frame(report(0x46, 0x41, 1, 1, START));   // the seek to the start settles
+
+		// The host's filter, partition, position, count and session numbers (buffer.md, "The commands").
+		s.firmware(c(0x48fc));
+		s.firmware(c(0x6000, 0x0000));
+		s.firmware(c(0x6400, 0, 0x0000, 2));
+		s.firmware(c(0x0600));
+		const auto status = [&](const Words& cr) { return s.firmware(cr).cr[0] >> 8; };
+		for(int n : { 24, 128, 255 })
+			for(int code : { 0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x47, 0x51, 0x52, 0x54, 0x55, 0x61, 0x62, 0x63, 0x64, 0x65, 0x66 })
+			{
+				const bool byFirst = code == 0x65 || code == 0x66;   // their source partition; the filter in CR1
+				check(status(c(static_cast<uint16_t>(code << 8), 0, static_cast<uint16_t>(n << 8), 1)) == 0xff,
+				      "code " + std::to_string(code) + " with number " + std::to_string(n) + " is rejected");
+				if(byFirst)
+					check(status(c(static_cast<uint16_t>(code << 8 | n), 0, 0x0000, 1)) == 0xff,
+					      "copy or move into filter " + std::to_string(n) + " is rejected");
+			}
+		check(status(c(0x3000, 0, 0x1800)) == 0xff, "30 to filter 24 is rejected");
+		check(status(c(0x4601, 0xfe00, 0x0000)) == 0xff, "46 to partition 254 is rejected");
+		check(status(c(0x4602, 0x00fe, 0x0000)) == 0xff, "46 to filter 254 is rejected");
+		check(status(c(0x4800, 0, 0xff00)) == 0xff, "48 of partition 255 is rejected");
+		for(int pos : { 2, 200, 0x100, 0x8000, 0xfffe })
+			for(int code : { 0x52, 0x54, 0x55, 0x61, 0x62, 0x63, 0x65, 0x66 })
+				check(status(c(static_cast<uint16_t>(code << 8), static_cast<uint16_t>(pos), 0x0000, 1)) == 0x81,
+				      "code " + std::to_string(code) + " at position " + std::to_string(pos) + " waits");
+		for(int count : { 0, 3, 201, 0x100, 0x102, 0xfffe })
+			for(int code : { 0x52, 0x61, 0x62, 0x63, 0x65, 0x66 })
+				check(status(c(static_cast<uint16_t>(code << 8), 0, 0x0000, static_cast<uint16_t>(count))) == 0x81,
+				      "code " + std::to_string(code) + " of " + std::to_string(count) + " sectors waits");
+		for(int count : { 0, 199, 201, 0x101, 0xffff })
+			check(status(c(0x6400, 0, 0x0000, static_cast<uint16_t>(count))) == 0x81,
+			      "a put of " + std::to_string(count) + " sectors waits");
+		check(s.firmware(c(0x03ff)).cr == c(0x0100, 0x0000, 0xffff, 0xffff), "03 of session 255");
+		check(buffer_whole(), "the buffer's lists after the out-of-range numbers");
+
+		// A TOC read again is not held until it is whole: 02 and 03 wait (play.md, 0x02 and 0x03). The drive finds no
+		// disc, then one again.
+		s.frame(report(0x83, 0, 0, 0, 0));
+		check(!cdfw.drive.disc_known, "no disc is known with no disc");
+		check(s.firmware(c(0x0300)).cr == c(0x0700, 0x0000, 0xffff, 0xffff), "03 with no disc");
+		s.frame(report(0x46, 0x41, 1, 1, START));
+		check(cdfw.drive.toc_reading && !cdfw.drive.disc_known, "the TOC is read again, and no disc is known yet");
+		for(int code : { 0x0200, 0x0300, 0x0301 })
+		{
+			const Words got = s.firmware(c(static_cast<uint16_t>(code))).cr;
+			check(got == c(0x80ff, 0xffff, 0xffff, 0xffff), "command " + std::to_string(code) + " waits while the TOC is read again");
+		}
+	}
 }
 
 int main()
@@ -439,6 +557,8 @@ int main()
 	s.bus->cd->pos.status = 0x01;   // the native's 04 sets BUSY and pauses on its own time
 	s.same("50 after the reset", c(0x5000));
 	s.same("31 after the reset", c(0x3100));
+
+	out_of_range(s);
 
 	std::printf("%s: %d of %d checks\n", failures ? "FAIL" : "PASS", checks - failures, checks);
 	return failures ? 1 : 0;

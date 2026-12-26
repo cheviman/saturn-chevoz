@@ -27,30 +27,49 @@ static uint32_t bcd(uint8_t b)
 
 /* The host's TOC (02): 99 tracks, then A0, A1 and A2, a longword each, control/ADR in the top byte. All ones
  * where there is no track (spec/cdblock/play.md, 0x02). */
+/* Null for an index outside the table. */
 static uint8_t *toc_entry(uint32_t i)
 {
-	return hal_dram() + DRAM_TOC + i * 4;
+	return i < TOC_WORDS / 2 ? hal_dram() + DRAM_TOC + i * 4 : 0;
+}
+
+/* The entry's longword; all ones, as where there is no track, for an index outside the table. */
+static uint32_t toc_get(uint32_t i)
+{
+	const uint8_t *e = toc_entry(i);
+	return e ? (uint32_t)e[0] << 24 | (uint32_t)e[1] << 16 | (uint32_t)e[2] << 8 | e[3] : 0xffffffffu;
 }
 
 static void toc_set(uint32_t i, uint8_t ctrl_adr, uint32_t value)
 {
 	uint8_t *e = toc_entry(i);
+	if (!e)
+		return;
 	e[0] = ctrl_adr;
 	e[1] = (uint8_t)(value >> 16);
 	e[2] = (uint8_t)(value >> 8);
 	e[3] = (uint8_t)value;
 }
 
+/* The TOC and the disc being known are one thing: 02 and 03 read the table only while disc_known says it is
+ * whole, so it is forgotten here and nowhere else. */
 static void forget_toc(void)
 {
 	cdfw_drive *d = &cdfw.drive;
 	uint32_t i;
 	for (i = 0; i < 102 * 4; i++)
 		hal_dram()[DRAM_TOC + i] = 0xff;
+	d->disc_known = 0;
 	d->seen = 0;
 	d->first_track = d->last_track = 0;
 	for (i = 0; i < 4; i++)
 		d->tracks_seen[i] = 0;
+}
+
+/* A track number as the lead-in carries it: BCD, 01 to 99; 0 for anything else. */
+static uint32_t track_number(uint8_t b)
+{
+	return (b >> 4) <= 9 && (b & 0x0f) <= 9 ? bcd(b) : 0;
 }
 
 static void send(uint8_t code, uint32_t value, uint8_t speed)
@@ -80,7 +99,7 @@ void cdfw_drive_init(void)
 {
 	cdfw_drive *d = &cdfw.drive;
 	d->at = d->in_frame = d->sending = d->command_pending = 0;
-	d->reported = d->disc_known = d->toc_reading = d->seeking_start = 0;
+	d->reported = d->toc_reading = d->seeking_start = 0;
 	d->info = 0xff;
 	forget_toc();
 }
@@ -96,16 +115,18 @@ static void toc_report(const uint8_t *r)
 	d->info = r[7];
 	if ((r[1] & 0x0f) != 1)
 		return;
+	if ((point == 0xa0 || point == 0xa1) && !track_number(r[8]))
+		return;
 	if (point == 0xa0)
 	{
-		d->first_track = (uint8_t)bcd(r[8]);
+		d->first_track = (uint8_t)track_number(r[8]);
 		/* The first track's number in the longword's second byte, the disc type in its third (play.md, 0x02). */
 		toc_set(99, r[1], (uint32_t)d->first_track << 16 | (uint32_t)r[9] << 8);
 		d->seen |= SEEN_A0;
 	}
 	else if (point == 0xa1)
 	{
-		d->last_track = (uint8_t)bcd(r[8]);
+		d->last_track = (uint8_t)track_number(r[8]);
 		toc_set(100, r[1], (uint32_t)d->last_track << 16);
 		d->seen |= SEEN_A1;
 	}
@@ -116,8 +137,8 @@ static void toc_report(const uint8_t *r)
 	}
 	else
 	{
-		n = bcd(point);
-		if (n < 1 || n > 99)
+		n = track_number(point);
+		if (!n)
 			return;
 		toc_set(n - 1, r[1], fad);
 		d->tracks_seen[n >> 5] |= 1u << (n & 31);
@@ -131,7 +152,7 @@ static void toc_report(const uint8_t *r)
 	d->toc_reading = 0;
 	d->seeking_start = 1;
 	d->disc_known = 1;
-	cdfw.report.ctrl_adr = toc_entry(d->first_track - 1u)[0];
+	cdfw.report.ctrl_adr = (uint8_t)(toc_get(d->first_track - 1u) >> 24);
 	cdfw.report.track = 1;
 	cdfw.report.index = 1;
 	cdfw.report.fad = START_FAD;
@@ -147,7 +168,6 @@ void cdfw_session_info(const uint16_t cr[4])
 	const cdfw_drive *d = &cdfw.drive;
 	const uint8_t status = cdfw.report.status, session = (uint8_t)cr[0];
 	uint16_t out[4] = { 0, 0, 0xffff, 0xffff };
-	const uint8_t *e;
 	uint32_t fad;
 
 	if (!d->disc_known && status != ST_OPEN && status != ST_NODISC)
@@ -158,8 +178,7 @@ void cdfw_session_info(const uint16_t cr[4])
 	out[0] = (uint16_t)(status << 8);
 	if (d->disc_known && session <= 1)
 	{
-		e = toc_entry(session ? d->first_track - 1u : 101);
-		fad = (uint32_t)e[1] << 16 | (uint32_t)e[2] << 8 | e[3];
+		fad = toc_get(session ? d->first_track - 1u : 101) & 0xffffff;
 		if (session)
 		{
 			out[2] = (uint16_t)((uint32_t)d->first_track << 8 | (((fad - START_FAD) >> 16) & 0xff));
@@ -180,7 +199,7 @@ static void disc_gone(void)
 	if (cdfw.report.status != ST_OPEN && d->disc_known)
 		hal_hirq(HIRQ_DCHG | HIRQ_EFLS);
 	forget_toc();
-	d->disc_known = d->toc_reading = d->seeking_start = 0;
+	d->toc_reading = d->seeking_start = 0;
 	d->command_pending = 0;
 	cdfw_position_lost(ST_OPEN);
 }
@@ -200,6 +219,7 @@ void cdfw_drive_report(const uint8_t *r)
 		else if (low == 3)
 		{
 			d->toc_reading = d->seeking_start = 0;
+			forget_toc();
 			cdfw_position_lost(ST_NODISC);
 		}
 		else if (low == 1 && first)
