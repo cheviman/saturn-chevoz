@@ -203,6 +203,17 @@ public:
     // Optimized and issued later than that point (line 222): 380-381 ticks (452-454 us) after the COMREG write, less
     // the disc's path: 447.0 us.
     static constexpr double SMPC_PERIPH_OPTIMIZED_AT_ONCE_US = 447.0;
+    // An optimized INTBACK sent 300 us before V-BLANK-IN gets no interrupt (#287: sdk/tests/smpc_intback_when,
+    // smpc_intback_when_ope0 through SAROO, 16-12-2026, 30 of 30 in two runs): its collection, SMPC_PERIPH_OPTIMIZED_
+    // AT_ONCE_US long, can't end by V-BLANK-IN and is a time over (ST-169-R1 p.50). One sent 127 us before it, at line
+    // 222, was answered 453 us after the command (#155), so nearer than this to V-BLANK-IN it is answered.
+    //? Where between 127 and 300 us the console stops answering, and why line 222 is answered, is not measured: the
+    //? middle of the two is taken.
+    static constexpr double SMPC_PERIPH_ANSWERED_WITHIN_US = 213.5;
+    // The first collection after that time over isn't optimized: it begins at V-BLANK-OUT (p.55-56) and, on the same
+    // run, its answer came 13701-13679 us before the next V-BLANK-IN, this long after V-BLANK-OUT.
+    //? 0.23 ms more than #155's not optimized collection (SMPC_PERIPH_COLLECT_US): why is not known.
+    static constexpr double SMPC_PERIPH_AFTER_TIME_OVER_US = 535.6;
     static constexpr uint8_t SMPC_IREG1_OPE = 0x02;
     // The SR after the status of an INTBACK that asks for the peripherals too: 6FH on the console (#104,
     // intback_session's "end"), bit 7 at 0, NPE (bit 5) at 1 and the port modes (bits 3-0) at 11B; p.39 gives only
@@ -727,6 +738,8 @@ public:
     bool intbackCollecting = false;
     // The SH-2 cycles from V-BLANK-OUT to the batch intbackAwaitVblankOut waits for; 0, SMPC_LATENCY_CMD (#155)
     double intbackVblankOutLatency = 0;
+    // An optimized collection was sent too late for V-BLANK-IN: the next optimized one isn't optimized (#287)
+    bool intbackTimeOver = false;
     std::optional<SmpcPending> smpcPending;   // the JS {remaining, irq} or null
     // IREG0's bit 7 the last continue left, or the INTBACK's own: to signal a continue from the SH-2 to the SMPC, flip
     // IREG bit 7 (ST-169-R1 p.50); -1 with no INTBACK open (#104)

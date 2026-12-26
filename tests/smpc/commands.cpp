@@ -1230,6 +1230,96 @@ int main()
 			}
 		}
 
+		// An optimized INTBACK around V-BLANK-IN, shot after shot on one console (#287: sdk/tests/smpc_intback_when,
+		// smpc_intback_when_ope0 through SAROO, 16-12-2026, 30 shots a point): 300 us before V-BLANK-IN, no interrupt in
+		// two fields, again and again; the shot after those, on V-BLANK-IN or 600 us after it, is collected without
+		// optimization, answered 13701-13679 us before the next V-BLANK-IN; the one after that is optimized again (#155's
+		// range). The control: the native before #287 answered the first and gave every other one the optimized point.
+		{
+			struct Shot
+			{
+				const char* name;
+				double us;        // the point, from V-BLANK-IN: negative before the next one
+				bool answered;
+				double lowUs, highUs;   // the answer, us before the V-BLANK-IN that follows the command
+			};
+			constexpr double ON_VBLANK_IN_US = 139.0 / 26.8741;
+			const Shot shots[] = {
+				{ "300 us before V-BLANK-IN", -300.0, false, 0, 0 },
+				{ "300 us before V-BLANK-IN, after a time over", -300.0, false, 0, 0 },
+				{ "on V-BLANK-IN after a time over", ON_VBLANK_IN_US, true, 13679.0, 13701.5 },
+				{ "on V-BLANK-IN after an answered one", ON_VBLANK_IN_US, true, 931.0, 1150.3 },
+				{ "300 us before V-BLANK-IN again", -300.0, false, 0, 0 },
+				{ "600 us after V-BLANK-IN after a time over", 600.0, true, 13679.0, 13701.5 },
+				{ "600 us after V-BLANK-IN after an answered one", 600.0, true, 931.0, 1150.3 },
+			};
+			auto bus = std::make_unique<saturn::SystemBus>();
+			saturn::Sh2 master(*bus, "master");
+			bus->cpuMaster = &master;
+			saturn::Scheduler plan{};
+			bus->connectScheduler(&plan);
+			padBus(bus);
+			const int64_t perLine = bus->cyclesPerLine;
+			const int64_t lines = bus->linesPerFrame;
+			const int64_t visible = bus->linesVisibleTv();
+			const int64_t frame = lines * perLine;
+			const int64_t vblankOutAt = (lines - visible) * perLine;
+			const double hz = static_cast<double>(bus->clockHz());
+			int64_t start = 0, t = 0;
+			// The next field, from V-BLANK-IN, as Machine::runFrame has it
+			auto field = [&](int64_t from)
+			{
+				start = t = from;
+				plan.cycle = from;
+				plan.bootFrame(frame, static_cast<int32_t>(lines), static_cast<int32_t>(visible));
+				bus->vblankIn();
+			};
+			auto tick = [&]()
+			{
+				t++;
+				if(t == start + frame) { field(t); return; }
+				if(t == start + vblankOutAt) bus->vblankOut();
+				plan.cycle = t;
+				smpcDue(plan, *bus);
+			};
+			field(0);
+			for(const Shot& s : shots)
+			{
+				const int64_t point = static_cast<int64_t>(std::llround(s.us * hz / 1e6));
+				const int64_t at = start + (point < 0 ? frame + point : point);
+				while(t < at) tick();
+				const int64_t deadline = start + frame;
+				bus->scuRegs[SCU_IST_OFFSET] = 0;
+				bus->writeByte(IREG0, 0x00);
+				bus->writeByte(IREG1, IREG1_PEN);
+				bus->writeByte(IREG2, IREG2_INTBACK);
+				issue(*bus, CMD_INTBACK);
+				int64_t irqAt = -1;
+				while(t < at + 2 * frame && irqAt < 0)
+				{
+					tick();
+					if(smpcIrq(*bus)) irqAt = t;
+				}
+				std::string what;
+				if(!s.answered)
+				{
+					if(irqAt >= 0) what = "an interrupt " + std::to_string(static_cast<double>(irqAt - at) * 1e6 / hz) + " us after the command";
+					else if((bus->readByte(SF) & 1) != 0) what = "SF 1 two fields later";
+				}
+				else if(irqAt < 0) what = "no interrupt in two fields";
+				else
+				{
+					const double us = static_cast<double>(deadline - irqAt) * 1e6 / hz;
+					if(us < s.lowUs || us > s.highUs)
+						what = std::to_string(us) + " us before V-BLANK-IN, the console's " + std::to_string(s.lowUs) + "-" + std::to_string(s.highUs);
+					else if(bus->readByte(SR) != SR_PERIPHERAL_LAST) what = "SR 0x" + hex(bus->readByte(SR)) + ", expected 0x" + hex(SR_PERIPHERAL_LAST);
+				}
+				check((std::string("INTBACK for peripherals alone, OPE 0, ") + s.name + " (#287)").c_str(), what);
+				const int64_t next = start + frame;   // each shot in a field of its own
+				while(t < next) tick();
+			}
+		}
+
 		// The INTBACK's status at the points sdk/tests/smpc_intback_when shot it on the console (#270): 300 us before
 		// V-BLANK-IN and 600 us after it, and on V-BLANK-IN, where the disc's COMREG lands 139-220 cycles after it on the
 		// native. Its interrupt within the console's figures, less the disc's own path, a cycle at a time with the

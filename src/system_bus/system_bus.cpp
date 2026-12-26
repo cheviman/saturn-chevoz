@@ -290,6 +290,7 @@ saturn::SystemBus::SystemBus() {
     intbackAwaitVblankOut = false;
     intbackCollecting = false;
     intbackVblankOutLatency = 0;
+    intbackTimeOver = false;
     // States the BIOS turns on/off by command and queries in the status.
     smpcSlaveOn = false;     // second SH-2
     smpcDotsel = 0;          // 0 = 320 pixels wide, 1 = 352 (CKCHG320/352)
@@ -1923,8 +1924,14 @@ void SystemBus::_intbackEnd()
 //   is nearer than that. #104's console run gives a continue the same point: in V-BLANK 2 lines after the status
 //   (the batch at VCNT 207 of the next field), at line ~109 of the display, and after an INTBACK issued at line 16
 //   (both at VCNT 206); not V-BLANK-OUT, which the native gave it before.
+// - OPE 0 sent from the collection's time down to SMPC_PERIPH_ANSWERED_WITHIN_US before V-BLANK-IN: no batch and no
+//   interrupt, V-BLANK-IN ends it (time over, p.50); the next OPE 0 one is not optimized, and begins at V-BLANK-OUT
+//   (p.55-56; #287).
 //? The manual's optimization measures the first collection and places the next ones (p.56); the console gave every
-//? INTBACK the optimized point, the first of the disc's included, so the native has no first unoptimized one.
+//? INTBACK of intback_display the optimized point, the first of the disc's included, so the native has no first
+//? unoptimized one. Only the time over above is taken as one that is followed by an unoptimized collection: one that
+//? ends a collection with no continue is not measured. Nor is what an OPE 1 INTBACK in between does, or an
+//? unoptimized collection asked for in the display: here each waits for the next OPE 0's V-BLANK-OUT.
 //? Issued 16 lines into V-BLANK (the window), 7 of #155's 8 runs were not measured one by one: the latest answered
 //? at the optimized point (VCNT 207) and the earliest about 90 lines before it. Not modelled.
 //? Only a pad on port 1 and nothing on port 2 measured: a port's collection time by kind and count of peripherals
@@ -1960,6 +1967,21 @@ void SystemBus::_intbackFirstBatch(double cyclesPerUs)
 		const double toVblankIn = static_cast<double>(this->plan->frameStart
 			+ this->plan->cyclesPerFrame - this->plan->cycleAlive());
 		latency = std::max(atOnce, toVblankIn - SMPC_PERIPH_OPTIMIZED_MARGIN_US * cyclesPerUs);
+		// Too late for the collection to end by V-BLANK-IN, which ends it (#287)
+		if(toVblankIn < atOnce && toVblankIn >= SMPC_PERIPH_ANSWERED_WITHIN_US * cyclesPerUs)
+		{
+			this->intbackCollecting = true;
+			this->intbackTimeOver = true;
+			return;
+		}
+	}
+	if(this->intbackTimeOver)
+	{
+		this->intbackTimeOver = false;
+		this->intbackVblankOutLatency = SMPC_PERIPH_AFTER_TIME_OVER_US * cyclesPerUs;
+		this->intbackCollecting = false;
+		this->intbackAwaitVblankOut = true;
+		return;
 	}
 	this->intbackCollecting = true;
 	this->_intbackBatch(latency);

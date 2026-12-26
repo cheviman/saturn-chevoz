@@ -372,6 +372,7 @@ namespace saturn
 		s.io(intbackAwaitVblankOut);
 		s.io(intbackCollecting);
 		s.io(intbackVblankOutLatency);   // #155, version 19
+		s.io(intbackTimeOver);   // #287, version 50
 		s.io(smpcSlaveOn);
 		s.io(smpcDotsel);
 		s.io(smpcResetHab);
