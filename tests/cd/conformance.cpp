@@ -325,6 +325,9 @@ namespace
 		return true;
 	}
 
+	// The SH-1 board's firmware image (--firmware): the same cases against it instead of the high-level block.
+	std::vector<uint8_t> boardFirmware;
+
 	struct Console
 	{
 		std::unique_ptr<saturn::SystemBus> bus = std::make_unique<saturn::SystemBus>();
@@ -339,7 +342,12 @@ namespace
 		bool longHeld = false;
 		uint16_t longLow = 0;
 
-		explicit Console(std::map<std::string, Image>& images_) : images(images_) { this->bus->cpuMaster = &this->master; }
+		explicit Console(std::map<std::string, Image>& images_) : images(images_)
+		{
+			this->bus->cpuMaster = &this->master;
+			std::string error;
+			if(!boardFirmware.empty() && !this->bus->useCdBoard(boardFirmware, error)) throw Abort{ "the board: " + error };
+		}
 
 		Image& imageOf(const std::string& name)
 		{
@@ -351,6 +359,8 @@ namespace
 		void insert(const std::string& name)
 		{
 			this->disc = name;
+			// The board's drive starts with a disc of its own.
+			if(name == "none" && !boardFirmware.empty()) this->bus->ejectDisc();
 			if(name == "none") return;
 			Image& img = this->imageOf(name);
 			this->readers.push_back(std::make_unique<saturn::CdReader>());
@@ -364,8 +374,9 @@ namespace
 			this->sh2Rest += static_cast<double>(cycles) * static_cast<double>(this->bus->clockHz()) / CD_HZ;
 			const int64_t sh2 = static_cast<int64_t>(this->sh2Rest);
 			this->sh2Rest -= static_cast<double>(sh2);
-			this->bus->cdTick(static_cast<double>(cycles) * SECTORS_PER_SECOND / CD_HZ);
 			this->bus->smpcTick(sh2);
+			if(!boardFirmware.empty()) { this->bus->cdBoardRun(sh2); return; }
+			this->bus->cdTick(static_cast<double>(cycles) * SECTORS_PER_SECOND / CD_HZ);
 			while(this->now >= this->nextField) { this->bus->cdPeriodic(); this->nextField += FIELD_CYCLES; }
 		}
 
@@ -671,6 +682,12 @@ int main(int argc, char** argv)
 	for(int i = 1; i < argc; i++)
 	{
 		if(!std::strcmp(argv[i], "--only") && i + 1 < argc) only = argv[++i];
+		else if(!std::strcmp(argv[i], "--firmware") && i + 1 < argc)
+		{
+			std::ifstream in(argv[++i], std::ios::binary);
+			boardFirmware.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+			if(boardFirmware.empty()) { std::printf("conformance: the firmware would not load\n"); return 2; }
+		}
 		else if(!casesPath) casesPath = argv[i];
 		else knownPath = argv[i];
 	}
