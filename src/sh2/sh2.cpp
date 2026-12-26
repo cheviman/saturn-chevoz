@@ -2,9 +2,10 @@
  *    Name:         sh2.cpp
  *    Description:  The SH-2, ported line for line from htmlsaturn's sh2.js (comments kept). Its instructions'
  *                  code is in sh2-ops.h, one handler each, which execute() dispatches to (cheviman/saturn-recomp#4).
- *    Version:      0.2.23
+ *    Version:      0.2.24
  *    Created:      16-11-2026
- *    Modified:     22-12-2026 (0.2.23: #189, the comment on what a fetch and a line fill are charged);
+ *    Modified:     26-12-2026 (0.2.24: #307, the slave takes the bus from the master's recorded cycles);
+ *                  22-12-2026 (0.2.23: #189, the comment on what a fetch and a line fill are charged);
  *                  21-12-2026 (0.2.22: #323, a module write's late error; 0.2.21: #229 and #292, counters); 16-12-2026
  *                  (0.2.19: #164, accessHook; 0.2.20: #280, interruptWaiting)
  *    Author:       Sebastian Toyos
@@ -69,6 +70,12 @@ static const std::array<uint8_t, 65536> SH2_CYCLES = []()
 // cost 11.05 cycles a NOP on the console against the master's 6.38 (sdk/tests/bus_timing 0.2.0, S_NOPS_CT and
 // NOPS_CT): (11.05 - 6.38) * 8 cycles over the 11 fetches of the kernel's iteration, 3.40 a fetch.
 #define SH2_SLAVE_FETCH_REQUEST	340
+// From the end of a slave's access to the start of the master's, when the master waits for the bus (#307): the slave
+// negates BREQ half a cycle after the clock rise that ends its access, the master samples it at a clock fall and its
+// cycle starts from the next rise at the earliest (SH7604 manual 7.10.1 and 7.10.2, pp. 203-206, figure 7.48).
+//? The least the protocol gives, not measured alone. The master's hand-over to a waiting slave is taken to be inside
+//? the slave's measured request (SH2_SLAVE_BUS_REQUEST), which overlaps the master's cycle.
+#define SH2_BUS_HAND_BACK	100
 // A longword write to the associative purge partition costs 1.50 a write on the console from the cache and 6.89 from
 // the cache-through partition against its NOPs' 6.38 (#124, bus_timing's PURGE_WL and PURGE_WL_CT): the half cycle is
 // #75's, the fetch three instructions after meeting the purge in the cache, which readInstr charges a fetch from the
@@ -775,6 +782,7 @@ void Sh2::requestInterrupt(int32_t level, int32_t vector)
 		// arrays are not initialized by a reset (8.5.1, p. 226): the lines stay as they were.
 		this->cacheCcr = 0; this->cacheOn = false; this->ccrDelay = 0; this->icLastLine = -1;
 		this->busWait = 0; this->busCarry = 0; this->busFree = 0; this->writeBufFree = 0;   // the cycle counter starts again (#23)
+		this->busHolds.clear(); this->busRan.clear(); this->busRanDone = 0;
 		// And the fetch page shortcut: between the reset and now the memory map could have
 		// changed (a new BIOS, a cartridge), and its buffer would be left hanging from the old one.
 		this->invalidateFetch();
@@ -1842,7 +1850,7 @@ void Sh2::_memWrite(uint32_t addr, uint32_t value, uint32_t size)
 // A hit costs more than its state when its access meets a fetch in the cache, and a write too: readInstr charges it
 // (#75).
 //
-// It first waits for the bus, and for the other SH-2's share of the last segment (busContention). The bus state
+// It first waits for the bus, the other SH-2's cycle on it included (_busGrant). The bus state
 // controller provides a single-level write buffer (SH7604 manual 7.11.2, pp. 210-211): a write is done for the CPU once
 // the buffer takes it, so it waits only for the buffer (writeBufFree), while any read operation must fully complete
 // before proceeding, including any prior writes (busFree). A read then holds the CPU its figure; a write
@@ -1860,8 +1868,8 @@ void Sh2::_memWrite(uint32_t addr, uint32_t value, uint32_t size)
 //? (Trwl and Tap, figure 7.18). Spaced stores outside SDRAM have no console figure with one or two NOPs between.
 // A chip that grants its accesses by slots (VDP2 VRAM, #76) adds what it holds the access for, by the beam
 // (Bus::slotWait): a read waits for it, a write only when the chip's buffer is full.
-//? The other SH-2 is not made to wait for that time (busHeld): the pair against a VDP2 VRAM access with the display
-//? on is not measured, and against one with the display off the model already holds the bus too long (#78).
+//? The other SH-2 is not made to wait for that time: the pair against a VDP2 VRAM access with the display on is not
+//? measured, and against one with the display off the model already holds the bus too long (#78).
 void Sh2::_busWaitAdd(uint32_t addr, uint32_t size, bool write)
 {
 	const BusWaits* w = this->bus.waits;
@@ -1874,7 +1882,9 @@ void Sh2::_busWaitAdd(uint32_t addr, uint32_t size, bool write)
 	// operation ends, 7.11.2, p. 211); a write only until the write buffer is free.
 	const int64_t ready = write ? this->writeBufFree : this->busFree;
 	const uint32_t stall = (ready > now) ? static_cast<uint32_t>(ready - now) : 0;
-	uint32_t wait = stall + this->busContention;
+	uint32_t wait = stall;
+	// now on the system clock, which the two SH-2 share.
+	const int64_t base = this->busClock * 100;
 	if(write)
 	{
 		// The write figure is the spaced write's (bus_timing), whose store meets the fetch three instructions on:
@@ -1890,25 +1900,30 @@ void Sh2::_busWaitAdd(uint32_t addr, uint32_t size, bool write)
 		int64_t start = std::max(now + wait, this->busFree);
 		if(e.sdram) start = this->_refreshed(start);
 		if(e.slots) start += this->bus.slotWait(addr, size, true, start + this->busClock * 100);
+		if(this->slave) start = this->_busSlave(start + base, e.hold[i]) - base;
+		if(this->busRecords) this->_busRecord(start + base, e.hold[i], now + base, true);
 		this->busFree = start + e.hold[i];
 		this->writeBufFree = e.sdram ? start : this->busFree;
-		this->busHeld += e.hold[i];
 	}
 	else
 	{
 		if(e.slots) wait += this->bus.slotWait(addr, size, false, now + this->busClock * 100 + wait);
-		const uint32_t cost = e.read[i] + this->busArbitration;
-		this->busWait += wait + cost;
-		this->busHeld += e.read[i] + 100;
+		// The access has the bus for its figure and its state.
+		if(this->slave)
+		{
+			const int64_t want = now + base + wait + this->busArbitration;
+			wait += static_cast<uint32_t>(this->_busSlave(want, e.read[i] + 100) - want);
+		}
+		if(this->busRecords) this->_busRecord(now + base + wait, e.read[i] + 100, now + base, false);
+		this->busWait += wait + e.read[i] + this->busArbitration;
 	}
-	this->busCount++;
 }
 
 // An instruction fetch that reaches the bus (the cache off, or outside its partition): its own cost, as a read's
 // wait. fill: false for a fetch, true for a cache miss's line fill, an instruction's or a load's: the line comes with
 // the same four longword reads (_cacheFill), so both cost the area's fill, measured on loads (#23, #189).
 //? With the cache off, measured from high work RAM only (the NOPs): the table charges no other area's fetch.
-//? The other SH-2 is taken to wait for the whole fill (busHeld), one access of it at most: not measured.
+//? The fill has the bus from its grant to its end (the manual's 7.10: no release inside a line fill).
 void Sh2::_busFetchAdd(uint32_t addr, bool fill)
 {
 	const BusWaits* w = this->bus.waits;
@@ -1920,33 +1935,126 @@ void Sh2::_busFetchAdd(uint32_t addr, bool fill)
 	const uint32_t request = fill ? 0 : this->busFetchArbitration;
 	const int64_t now = this->cycles * 100 + this->busWait;
 	const uint32_t stall = (this->busFree > now) ? static_cast<uint32_t>(this->busFree - now) : 0;
-	this->busWait += stall + this->busContention + cost + request;
-	this->busHeld += cost + 100;
-	this->busCount++;
+	const int64_t base = this->busClock * 100;
+	uint32_t wait = stall;
+	if(this->slave)
+	{
+		const int64_t want = now + base + wait + request;
+		wait += static_cast<uint32_t>(this->_busSlave(want, cost + 100) - want);
+	}
+	if(this->busRecords) this->_busRecord(now + base + wait, cost + 100, now + base, false);
+	this->busWait += wait + cost + request;
 }
 
-// The segment's bookkeeping for the other SH-2's share (#23), called by the scheduler around each CPU's run. Each
-// access of this CPU waits for the other's bus time of its last segment spread over this CPU's accesses of its own
-// last one, at most one of the other's accesses (they alternate when both keep at it); a slave makes part of its
-// bus request meanwhile, so its wait is less its arbitration. other: nullptr when this CPU is alone.
-//? Both writing, and against a B-bus access, the console differs by 17% and 14% (#78).
-void Sh2::busSegmentBegin(const Sh2* other, int64_t clock)
+// The master's cycle on the bus. A write before it that left idle bus behind it is what a push can be taken up by:
+// after a read or a fetch the CPU had stalled, and all it does later moves with it.
+void Sh2::_busRecord(int64_t start, uint32_t hold, int64_t request, bool buffered)
+{
+	uint32_t absorb = 0;
+	if(!this->busHolds.empty() && this->busHolds.back().buffered && request > this->busHolds.back().end)
+		absorb = static_cast<uint32_t>(request - this->busHolds.back().end);
+	this->busHolds.push_back({ start, start + hold, absorb, buffered ? 1u : 0u });
+}
+
+// The slave is past the master's cycle at busCursor: on to the next one.
+void Sh2::_busPass()
+{
+	std::vector<BusHold>& h = this->busOther->busHolds;
+	BusHold& e = h[this->busCursor++];
+	e.start += this->busPush;
+	e.end += this->busPush;
+	if(this->busCursor < h.size()) this->busPush = std::max<int64_t>(0, this->busPush - h[this->busCursor].absorb);
+}
+
+// The slave wants the bus at `want` for `hold`: when it gets it. A master's cycle running then ends first; one that
+// would start before the slave lets go starts when it does.
+int64_t Sh2::_busGrant(int64_t want, uint32_t hold)
+{
+	const std::vector<BusHold>& h = this->busOther->busHolds;
+	while(this->busCursor < h.size() && h[this->busCursor].end + this->busPush <= want) this->_busPass();
+	// The master's cycle goes first when it is running, or when it waited out the slave's last one: a slave releases
+	// the bus as each access ends (7.10, p. 201), however soon it wants it again.
+	if(this->busCursor < h.size() && (this->busOwed || h[this->busCursor].start + this->busPush < want))
+	{
+		want = std::max(want, h[this->busCursor].end + this->busPush);
+		this->_busPass();
+	}
+	this->busOwed = false;
+	this->busDone = want + hold + SH2_BUS_HAND_BACK;
+	if(this->busCursor < h.size() && h[this->busCursor].start + this->busPush < this->busDone)
+	{
+		this->busPush = this->busDone - h[this->busCursor].start;
+		this->busOwed = true;
+	}
+	return want;
+}
+
+// A slave's access. Outside its own segment it runs ahead of the master, in the doorbell's burst
+// (cheviman/saturn-fullset#688): it takes the bus as asked and is kept, for the master's cycles of that time to wait
+// for it once they are recorded.
+int64_t Sh2::_busSlave(int64_t want, uint32_t hold)
+{
+	if(this->busOther) return this->_busGrant(want, hold);
+	if(this->busRan.size() < BUS_HOLDS_MOST) this->busRan.push_back({ want, want + hold, 0, 0 });
+	return want;
+}
+
+// Called by the scheduler around each CPU's run. other: the master's segment takes the slave that runs after it, the
+// slave's takes the master; nullptr when this CPU is alone.
+//? Against a B-bus access (VDP2 VRAM with the display off) the console differs from the model by 11% (#78): the
+//? master is held off the bus for the slave's whole figure, and when the C-bus is let go inside it is not measured.
+void Sh2::busSegmentBegin(Sh2* other, int64_t clock)
 {
 	this->busClock = clock - this->cycles;
-	this->busHeld = 0;
-	this->busCount = 0;
-	this->busContention = 0;
-	if(!other || other->busCountLast == 0) return;
-	const uint64_t mean = other->busHeldLast / other->busCountLast;
-	const uint64_t spread = other->busHeldLast / (this->busCountLast ? this->busCountLast : 1);
-	const uint64_t share = (spread < mean) ? spread : mean;
-	this->busContention = (share > this->busArbitration) ? static_cast<uint32_t>(share - this->busArbitration) : 0;
+	if(!this->slave)
+	{
+		this->busRecords = other != nullptr;
+		if(!other) this->busHolds.clear();
+		return;
+	}
+	this->busOther = other;
+	if(!other) return;
+	this->busCursor = 0;
+	this->busPush = 0;
+	this->busDone = 0;
+	this->busOwed = false;
+	// The accesses it made ahead of the master, while the master has a cycle recorded for them to meet. Past the last
+	// one, those over by where the master stands meet none, and the rest wait for the cycles of its next segment, which
+	// come after what these pushed it.
+	const int64_t master = (other->cycles + other->busClock) * 100 + other->busWait;
+	size_t ran = this->busRanDone;
+	for(; ran < this->busRan.size(); ran++)
+	{
+		const BusHold& a = this->busRan[ran];
+		if(this->busCursor < other->busHolds.size()) this->_busGrant(a.start, static_cast<uint32_t>(a.end - a.start));
+		else if(a.end + SH2_BUS_HAND_BACK > master) break;
+	}
+	// A master that walks the doorbell's addresses keeps the slave far ahead, tens of thousands of accesses waiting
+	// (tests/machine/exception_storm): dropping them from the front each segment cost 70 ms a frame.
+	if(ran * 2 >= this->busRan.size())
+	{
+		this->busRan.erase(this->busRan.begin(), this->busRan.begin() + static_cast<ptrdiff_t>(ran));
+		ran = 0;
+	}
+	this->busRanDone = ran;
 }
 
 void Sh2::busSegmentEnd()
 {
-	this->busHeldLast = this->busHeld;
-	this->busCountLast = this->busCount;
+	this->busRecords = false;
+	if(!this->busOther) return;
+	Sh2& m = *this->busOther;
+	// The master's cycles over by where the slave stands are done with; what it has not reached stays for its next
+	// segment, at its pushed times.
+	const int64_t at = (this->cycles + this->busClock) * 100 + this->busWait;
+	while(this->busCursor < m.busHolds.size() && m.busHolds[this->busCursor].end + this->busPush <= at) this->_busPass();
+	const size_t reached = this->busCursor;
+	while(this->busCursor < m.busHolds.size()) this->_busPass();
+	m.busHolds.erase(m.busHolds.begin(), m.busHolds.begin() + static_cast<ptrdiff_t>(reached));
+	// The master waited as long as its last cycle was pushed, and the bus is the slave's until it lets go.
+	m.busWait += static_cast<uint32_t>(this->busPush);
+	if(this->busDone) m.busFree = std::max(m.busFree, this->busDone - m.busClock * 100);
+	this->busOther = nullptr;
 }
 
 // Each access first checks table 4.6 (p. 71, accessErrs): the error waits for the instruction's end

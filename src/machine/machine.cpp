@@ -1,9 +1,9 @@
 /**
  *    Name:         machine.cpp
  *    Description:  The emulated console as one machine (machine.h), moved out of headless.cpp as it was (#88).
- *    Version:      0.4.25
+ *    Version:      0.4.26
  *    Created:      29-11-2026
- *    Modified:     22-12-2026 (0.4.25: #328, which SH-2 runs, and the ring's watch over a SYSRES), 21-12-2026 (0.4.22: #299, the drive's second disc, kept across a SYSRES; readDisc out of loadDiscFromCue; 0.4.17: #256, a SYSRES hands the SCSP's samples not yet drained to the new engine;
+ *    Modified:     26-12-2026 (0.4.26: #307, no average shares to clear for a stopped slave), 22-12-2026 (0.4.25: #328, which SH-2 runs, and the ring's watch over a SYSRES), 21-12-2026 (0.4.22: #299, the drive's second disc, kept across a SYSRES; readDisc out of loadDiscFromCue; 0.4.17: #256, a SYSRES hands the SCSP's samples not yet drained to the new engine;
  *                  0.4.18: #266, a state loaded where it is, uncopied, and saved into a stream reserved once; 0.4.19: #267, the doorbell burst's cycles come off the slave's part of the segment; 0.4.20: #269, a SYSRES keeps SETTIME's day of the week; 0.4.21: #171, EV_SMPC dispatched, a SYSRES's power-on at its cycle; 0.4.23: #295, the Action Replay's DRAM cleared and its flash's modes left at power-on; 0.4.24: #261, biosHash and fnv1a are machine.h's, a recording names the BIOS by them),
  *                  18-12-2026 (0.4.16: #297, V-Blank-OUT's interrupt before its line 0), 13-12-2026 (#232: a SYSRES keeps OREG31, its code, for the boot ROM it starts; #251: and the SCSP's and SCU DSP's hooks;
  *                  0.4.12: #233, a path that is neither a disc nor a folder is refused, not taken as its folder;
@@ -152,8 +152,8 @@ namespace machine
 		// asleep (SLEEP, it consumes no cycles) and the reset.
 		// Each CPU runs the segment less what it already ran of it (#60): its cycles and the clock's stay one count.
 		int64_t spentM = 0;
-		// The bus the two SH-2 share (#23): each one's accesses wait for the other's bus time, the master's for the
-		// slave's last segment, the slave's for the master's segment just run.
+		// The bus the two SH-2 share (#23, #307): the master records its cycles, the slave takes its own against them
+		// and what it holds the master waits for (Sh2::busSegmentBegin).
 		//? A dry jump (runDry) charges no bus time: a CPU spinning on a cache-through flag takes the bus from the
 		//? other on the console, and not here.
 		const bool slaveRuns = bus.smpcSlaveOn && cpuSlave;
@@ -227,8 +227,6 @@ namespace machine
 		else
 		{
 			slaveAhead = 0;
-			// A slave that doesn't run takes nothing from the master's bus.
-			if(cpuSlave) { cpuSlave->busHeldLast = 0; cpuSlave->busCountLast = 0; }
 		}
 		// The slave's SMPC command and SCU DMA are timed from its own write (#305, SystemBus::_writerCycle). An event
 		// of it that falls inside this segment, a short DMA's end, is dispatched at the segment's end: the master has

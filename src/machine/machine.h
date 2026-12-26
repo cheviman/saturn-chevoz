@@ -2,9 +2,9 @@
  *    Name:         machine.h
  *    Description:  The emulated console as one machine: its chips, the frame loop, the BIOS and the disc loader, shared
  *                  by chevoz_headless and chevoz's window (#88: one loader, not two).
- *    Version:      0.4.30
+ *    Version:      0.4.31
  *    Created:      29-11-2026
- *    Modified:     22-12-2026 (0.4.30: #284, STATE_VERSION 49), 21-12-2026 (0.4.25: #299, driveDisc, readDisc and putDriveDisc; 0.4.22: #161, STATE_VERSION 43; 0.4.23: #269, STATE_VERSION 44; 0.4.24: #171, STATE_VERSION 45;
+ *    Modified:     26-12-2026 (0.4.31: #307, STATE_VERSION 54), 22-12-2026 (0.4.30: #284, STATE_VERSION 49), 21-12-2026 (0.4.25: #299, driveDisc, readDisc and putDriveDisc; 0.4.22: #161, STATE_VERSION 43; 0.4.23: #269, STATE_VERSION 44; 0.4.24: #171, STATE_VERSION 45;
  *                  0.4.26: #295, the Action Replay, --cart ar and STATE_VERSION 46; 0.4.27: #261, fnv1a and biosHash; 0.4.28: #308, STATE_VERSION 47; 0.4.29: #314, STATE_VERSION 48), 18-12-2026 (#297, STATE_VERSION 42), 17-12-2026 (0.4.20: #280, STATE_VERSION 40; 0.4.21: main's #285 merged, STATE_VERSION 41),
  *                  16-12-2026 (#285's 39 on main; 0.4.19: #280, STATE_VERSION 39; 0.4.18: cdDriveOde and STATE_VERSION 38, #235, #254),
  *                  12-12-2026 (#195: STATE_VERSION 32; #182, #183: 33 and 34; #244, #245: 35; #246-#248: 36;
@@ -223,7 +223,8 @@ namespace machine
 	// 51: an optimized INTBACK's time over, kept for the next one (#287).
 	// 52: the SCU DSP's clock and its DMA's end, and its event, EV_SCU_DSP (#224).
 	// 53: the VDP2's registers by display line (#339).
-	const uint32_t STATE_VERSION = 53;
+	// 54: the master's bus cycles the slave has not reached yet, in place of the average shares (#307).
+	const uint32_t STATE_VERSION = 54;
 	std::vector<uint8_t> saveState();
 	void loadState(const std::vector<uint8_t>& bytes);
 	// The product number a state was saved with, without loading it ("" when the bytes aren't a state).
