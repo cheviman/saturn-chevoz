@@ -295,6 +295,10 @@ add_test(NAME sh2_status_flags COMMAND test_sh2_status_flags)
 add_executable(test_sh2_irq_level tests/sh2/irq_level.cpp)
 target_link_libraries(test_sh2_irq_level PRIVATE chevoz_core)
 add_test(NAME sh2_irq_level COMMAND test_sh2_irq_level)
+# What accepting an interrupt or the NMI costs (#310), table 5.8.
+add_executable(test_sh2_irq_cost tests/sh2/irq_cost.cpp)
+target_link_libraries(test_sh2_irq_cost PRIVATE chevoz_core)
+add_test(NAME sh2_irq_cost COMMAND test_sh2_irq_cost)
 
 # The SH-2 division unit's overflow (#205): a quotient outside signed 32 bits overflows, the minus side down to -2^32
 # included, and so does a division of two negative numbers whose quotient is the maximum value with a remainder, from
@@ -986,6 +990,10 @@ add_test(NAME machine_exception_storm COMMAND test_machine_exception_storm ${CMA
 add_executable(test_machine_slave_clock tests/machine/slave_clock.cpp)
 target_link_libraries(test_machine_slave_clock PRIVATE chevoz_machine)
 add_test(NAME machine_slave_clock COMMAND test_machine_slave_clock)
+# The slave's SMPC command and SCU DMA timed from its own write (#305).
+add_executable(test_machine_slave_write_time tests/machine/slave_write_time.cpp)
+target_link_libraries(test_machine_slave_write_time PRIVATE chevoz_machine)
+add_test(NAME machine_slave_write_time COMMAND test_machine_slave_write_time)
 # The player's settings file (#91): written, read back after a restart, a game's value over the global one.
 add_executable(test_app_settings tests/app/settings.cpp src/app/settings.cpp)
 target_include_directories(test_app_settings PRIVATE src)

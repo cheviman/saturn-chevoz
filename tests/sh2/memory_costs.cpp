@@ -11,15 +11,20 @@
  *                  The control is the table as it was before #189, the line fills outside high work RAM and the
  *                  cartridge at nothing: the 21 figures they are in must miss the console and the other 39 must not,
  *                  so the loops tell one table from the other and nothing else changed.
- *    Version:      0.1.0
+ *                  Last, VDP2 VRAM with the display on and a bank whose cycle pattern gives the CPU every timing
+ *                  (#306): a longword read and write cost what the console's cost past the display off's
+ *                  (sdk/tests/bus_timing: 43.14 and 40.97, 7.15 and 5.57), within 1%, and nothing with it off.
+ *    Version:      0.2.0
  *    Created:      22-12-2026
- *    Modified:     22-12-2026
+ *    Modified:     26-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "bus.h"
 #include "cart/cart.h"
+#include "scheduler/scheduler.h"
 #include "sh2/sh2.h"
 #include "system_bus/system_bus.h"
+#include "vdp2/vdp2.h"
 
 #include <cmath>
 #include <cstddef>
@@ -239,6 +244,44 @@ void fetches(saturn::SystemBus& bus, bool before)
 	}
 }
 
+// VDP2 VRAM's figures with the display on and every timing of its banks the CPU's (#306), against the display off's.
+void vdp2AllCpu()
+{
+	// The VDP2's registers through the bus (ST-058-R2): TVMD, whose bit 15 is DISP (p. 14), and the cycle patterns
+	// CYCA0L to CYCB1U (p. 40, Table 3.5: access command 1110 is the CPU's).
+	constexpr uint32_t TVMD = 0x25F80000, CYCA0L = 0x25F80010, CYCLE_WORDS = 8;
+	constexpr uint16_t TVMD_DISP = 0x8000, ALL_CPU = 0xEEEE;
+	// An NTSC field's SH-2 cycles and lines (#197's console figures, 320 mode).
+	constexpr int64_t FIELD_CYCLES = 449204;
+	constexpr int32_t FIELD_LINES = 263, LINES_SHOWN = 224;
+	constexpr uint32_t ADDRESS = 0x25E00000;
+	// The console's cycles a longword: the display off and the pattern that gives the CPU every timing.
+	const struct { int figure; double off, on; } CONSOLE[] = { { 2, 40.97, 43.14 }, { 5, 5.57, 7.15 } };
+
+	// A bus of its own each run: the VDP2's write buffer keeps its times, and each run's CPU starts at cycle 0.
+	const auto run = [&](uint16_t tvmd, int figure)
+	{
+		auto bus = std::make_unique<saturn::SystemBus>();
+		saturn::Scheduler plan;
+		bus->connectScheduler(&plan);
+		saturn::Vdp2 vdp2(bus.get());
+		bus->connectVdp2(&vdp2);
+		plan.bootFrame(FIELD_CYCLES, FIELD_LINES, LINES_SHOWN);
+		for(uint32_t i = 0; i < CYCLE_WORDS; ++i)
+			bus->writeWord(CYCA0L + 2 * i, ALL_CPU);
+		bus->writeWord(TVMD, tvmd);
+		return figureOf(*bus, ADDRESS, figure);
+	};
+	for(const auto& c : CONSOLE)
+	{
+		const double off = run(0, c.figure);
+		const double on = run(TVMD_DISP, c.figure);
+		check(std::abs((on - off) - (c.on - c.off)) <= c.on / 100, std::string("VDP2 VRAM, every timing the CPU's: ") +
+			FIGURES[c.figure] + " " + cycles(off) + " with the display off, " + cycles(on) + " with it on; the console's "
+			+ cycles(c.off) + " and " + cycles(c.on));
+	}
+}
+
 }
 
 int main()
@@ -271,6 +314,8 @@ int main()
 	bus->putCartridge(nullptr);
 	const double empty = figureOf(*bus, cartridge.address | CACHE_THROUGH, 2);
 	check(empty < cartridge.through[2] - TOLERANCE, "the slot empty: a read still costs " + cycles(empty) + " cycles");
+
+	vdp2AllCpu();
 
 	std::printf("sh2_memory_costs: %d checks, %d failed\n", checks, failures);
 	return failures ? 1 : 0;

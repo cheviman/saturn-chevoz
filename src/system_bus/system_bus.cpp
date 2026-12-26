@@ -479,19 +479,27 @@ void saturn::SystemBus::smpcEvent()
 	this->_smpcEnd();
 }
 
+// The system clock's cycle of the access being made, as the CPU that makes it stands (#305): the slave SH-2 runs its
+// share of a segment after the master's (stepsBlock), and cycleAlive follows the master, so what the slave started
+// (an SMPC command, an SCU DMA, the VDP1's drawing) was timed from the master's position, up to a segment late.
+// The slave's cycles + busClock is its place on that clock (#267); never before the segment's start, where the clock
+// stands (a slave just powered on has no place of its own yet). Only while the plan is connected.
+int64_t saturn::SystemBus::_writerCycle()
+{
+	if(this->initiator != Initiator::SLAVE || !this->cpuSlave) return this->plan->cycleAlive();
+	return std::max(this->plan->cycle, this->cpuSlave->cycles + this->cpuSlave->busClock);
+}
+
 // A command's time from now: an event at its own cycle with the system clock, as the SCU DMA's end (#126) and timer
 // 1's 0 (#110), so the master's segment is cut there (stepsBlock); without the clock smpcTick counts it down.
 // The SMPC ends its command at the first whole SH-2 cycle its time has passed by, as smpcTick did.
-//? A command the slave SH-2 issues is timed from where the master stands (cycleAlive follows the master): the
-//? slave runs its share of the segment after the master's, so the end lands up to a segment late, as an SCU DMA the
-//? slave starts (stepsBlock). #305
 //ok, 21-12-2026
 void saturn::SystemBus::_smpcPend(double latency, bool irq, bool busyAfter)
 {
 	SmpcPending p{ latency, irq, busyAfter, -1 };
 	if(this->plan)
 	{
-		p.at = this->plan->cycleAlive() + std::max<int64_t>(1, static_cast<int64_t>(std::ceil(latency)));
+		p.at = this->_writerCycle() + std::max<int64_t>(1, static_cast<int64_t>(std::ceil(latency)));
 		this->plan->scheduleIn(EV_SMPC, p.at);
 		this->segmentCut = true;
 	}
@@ -1575,7 +1583,7 @@ void SystemBus::_scuDma(int channel)
 
 	ScuDmaRun run{};
 	run.level = channel;
-	const int64_t now = this->plan ? this->plan->cycleAlive() : 0;
+	const int64_t now = this->plan ? this->_writerCycle() : 0;
 	run.at = now;
 	this->_scuDmaLatch(run);
 	// Started by a write of the engine's own: it goes behind, and the engine's loop gets to it (_scuDmaAdvance).
@@ -1618,7 +1626,7 @@ uint32_t SystemBus::_scuDsta()
 	// A bus without the system clock ends a transfer at once (_scuDma): nothing is ever in operation.
 	if(!this->plan) return 0;
 	this->_scuDspCatchUp();
-	const int64_t now = this->plan->cycleAlive();
+	const int64_t now = this->_writerCycle();
 	uint32_t dsta = 0;
 	bool running = false;
 	for(size_t i = 0; i < this->scuDmaRuns.size(); i++)
@@ -1631,6 +1639,10 @@ uint32_t SystemBus::_scuDsta()
 	}
 	if(this->scuDsp && this->scuDsp->dmaWaiting()) dsta |= SCU_DSTA_DDWT;
 	if(this->scuDsp && this->scuDsp->dmaEnd != 0) dsta |= SCU_DSTA_DDMV;
+	// A transfer in operation ends with the time alone, so the slave's loop polling it is not idle, as one reading an
+	// on-chip counter: its segment isn't cut at the end of what it started (#305), and jumped to the segment's end it
+	// saw its own 1 KB transfer stop up to 90 cycles late. The master's segments are cut at the engine's events.
+	if(running && this->initiator == Initiator::SLAVE && this->cpuSlave) this->cpuSlave->readInternalReg = true;
 	return dsta;
 }
 
@@ -6288,6 +6300,22 @@ void SystemBus::connectVdp2(Vdp2* v)
 	this->vdp2CpuSeen = UINT32_MAX;
 }
 
+// The CPU's timings of each bank, decoded again when a register write moved them.
+void SystemBus::_vdp2CpuMasks()
+{
+	if(this->vdp2CpuSeen == this->vdp2CpuGen) return;
+	const Vdp2::PatternsCycle pc = this->vdp2->_readPatternsCycle();
+	for(int b = 0; b < VDP2_BANKS; b++)
+	{
+		uint8_t mask = 0;
+		for(int k = 0; k < pc.timings; k++)
+			if(pc.cmd[b][k] == VDP2_CPU_ACCESS_CMD) mask |= static_cast<uint8_t>(1u << k);
+		this->vdp2CpuTimings[b] = mask;
+	}
+	this->vdp2TimingsPerCycle = static_cast<uint32_t>(pc.timings);
+	this->vdp2CpuSeen = this->vdp2CpuGen;
+}
+
 // How long the bank keeps the CPU out from `when` (hundredths of a cycle, on the system clock): nothing in the V blank
 // (the lines before VBlank-OUT) or with the display off; in a displayed line, until the next of its CPU timings, or
 // until the CPU's window at the line's end (VDP2_CPU_HBLANK_WINDOW) when it has none.
@@ -6306,19 +6334,7 @@ uint32_t SystemBus::_vdp2VramOpen(uint32_t bank, int64_t when)
 	const int64_t activeEnd = perLine - VDP2_CPU_HBLANK_WINDOW * 100;
 	if(within >= activeEnd) return 0;
 
-	if(this->vdp2CpuSeen != this->vdp2CpuGen)
-	{
-		const Vdp2::PatternsCycle pc = this->vdp2->_readPatternsCycle();
-		for(int b = 0; b < VDP2_BANKS; b++)
-		{
-			uint8_t mask = 0;
-			for(int k = 0; k < pc.timings; k++)
-				if(pc.cmd[b][k] == VDP2_CPU_ACCESS_CMD) mask |= static_cast<uint8_t>(1u << k);
-			this->vdp2CpuTimings[b] = mask;
-		}
-		this->vdp2TimingsPerCycle = static_cast<uint32_t>(pc.timings);
-		this->vdp2CpuSeen = this->vdp2CpuGen;
-	}
+	this->_vdp2CpuMasks();
 	const uint8_t cpu = this->vdp2CpuTimings[bank];
 	if(cpu && this->vdp2TimingsPerCycle)
 	{
@@ -6336,6 +6352,27 @@ uint32_t SystemBus::_vdp2VramOpen(uint32_t bank, int64_t when)
 		}
 	}
 	return static_cast<uint32_t>(activeEnd - within);
+}
+
+// What a bank whose cycle pattern gives the CPU every timing costs past the display-off figures with the display on
+// (#306): the console's 43.14 a longword read and 7.15 a longword write (US Model 2, SAROO, 21-12-2026,
+// sdk/tests/bus_timing 0.2.1, VDP2_VRAM_CPU_RL and _WL) less its 40.97 and 5.57 with the display off, in hundredths.
+// The manual has such a bank let the CPU in at once (ST-058-R2 pp. 35-36).
+//? What the extra time is isn't known: the figures are the access's, averaged over the kernel's run across lines and
+//? blanks, so they are charged wherever the beam is. Bytes and words aren't measured: a read takes the longword's,
+//? as the display-off reads of the three sizes are alike, and a write half a longword's, one VRAM word of its two.
+namespace
+{
+	constexpr uint32_t VDP2_ALL_CPU_READ_HUNDREDTHS = 4314 - 4097;
+	constexpr uint32_t VDP2_ALL_CPU_WRITE_HUNDREDTHS = 715 - 557;
+}
+
+bool SystemBus::_vdp2BankAllCpu(uint32_t bank)
+{
+	if(!(this->_readRegBE(this->vdp2Regs.data(), VDP2_CPU_REG_TVMD, 2) & VDP2_CPU_TVMD_DISP)) return false;
+	this->_vdp2CpuMasks();
+	const uint32_t all = (1u << this->vdp2TimingsPerCycle) - 1;
+	return this->vdp2TimingsPerCycle != 0 && (this->vdp2CpuTimings[bank] & all) == all;
 }
 
 // Bus::slotWait for VDP2 VRAM: what the VDP2 holds the access for past its display-off figure. A read comes after the
@@ -6360,7 +6397,8 @@ uint32_t SystemBus::slotWait(uint32_t addr, uint32_t size, bool write, int64_t w
 	if(!write)
 	{
 		const int64_t start = std::max(when, this->vdp2WriteLast);
-		return static_cast<uint32_t>(start - when) + this->_vdp2VramOpen(bank, start);
+		const uint32_t all = this->_vdp2BankAllCpu(bank) ? VDP2_ALL_CPU_READ_HUNDREDTHS : 0;
+		return static_cast<uint32_t>(start - when) + this->_vdp2VramOpen(bank, start) + all;
 	}
 	const uint32_t words = (size == 4) ? VDP2_LONG_WORDS : 1;
 	int64_t start = when;
@@ -6370,7 +6408,8 @@ uint32_t SystemBus::slotWait(uint32_t addr, uint32_t size, bool write, int64_t w
 		done.erase(done.begin());
 	}
 	const BusWaits& e = this->waitTable[(addr & 0x07FFFFFF) >> 16];
-	const int64_t perWord = e.hold[size >> 1] / words;
+	const int64_t perWord = e.hold[size >> 1] / words
+		+ (this->_vdp2BankAllCpu(bank) ? VDP2_ALL_CPU_WRITE_HUNDREDTHS / VDP2_LONG_WORDS : 0);
 	int64_t t = std::max(start, this->vdp2WriteLast);
 	for(uint32_t n = 0; n < words; n++)
 	{
@@ -7258,13 +7297,13 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 				{
 					this->_writeRegBE(this->vdp1Regs.data(), 0x14, 0, 2);   // COPR <- 0
 					// The drawing starts at the write (#146), and its end comes when its list's time is up.
-					if(this->vdp1 && this->plan) this->vdp1->trigger(this->plan->cycleAlive());
+					if(this->vdp1 && this->plan) this->vdp1->trigger(this->_writerCycle());
 					else this->vdp1PlotRequest = true;
 				}
 			}
 			// ENDR hook (offset 0x0C): a write ends the drawing in progress (ST-013-R3 4.5, p. 51; vdp1.cpp's forceEnd).
 			// Without the clock a drawing is never in progress when the CPU writes: plot() draws the whole list at once.
-			if(off < 0x0E && off + size > 0x0C && this->vdp1 && this->plan) this->vdp1->forceEnd(this->plan->cycleAlive());
+			if(off < 0x0E && off + size > 0x0C && this->vdp1 && this->plan) this->vdp1->forceEnd(this->_writerCycle());
 			return;
 		}
 		if(a >= 0x05FE0000 && a < 0x05FF0000)
@@ -7331,7 +7370,7 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 				this->scuDsp->writeRegister(off, value);
 				// Started, or set free of a wait: its next command starts now. One already running keeps its pace.
 				if(off == 0x80 && this->scuDsp->executing() && !ran)
-					this->_scuDspRun(this->plan ? this->plan->cycleAlive() : 0);
+					this->_scuDspRun(this->plan ? this->_writerCycle() : 0);
 				else this->_scuDspSchedule();
 				return;
 			}

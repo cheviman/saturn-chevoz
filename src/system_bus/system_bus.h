@@ -864,6 +864,8 @@ public:
     // The SCU's interrupt acknowledge: the master SH-2 took the vector of one of its sources, whose IST bit goes (#107)
     void externalInterruptTaken(const Sh2& cpu, int32_t vector) override;
     uint32_t _vdp2VramOpen(uint32_t bank, int64_t when);
+    void _vdp2CpuMasks();
+    bool _vdp2BankAllCpu(uint32_t bank);
 
     // --- Methods ---
     SystemBus();
@@ -928,6 +930,7 @@ public:
     // DSTA as a read gives it (#134): the levels in operation and on standby, from scuDmaRuns, and the DSP's DMA on
     // standby (#250).
     uint32_t _scuDsta();
+    int64_t _writerCycle();
     // Whether the engine has a level's transfer in operation or on standby now: a DSP DMA command waits behind it (#250).
     bool _scuDmaBusy();
     // The SCU DSP's program started or set free at `now` (#224): it runs on the system clock from there, its event at
