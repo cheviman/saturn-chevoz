@@ -74,5 +74,5 @@ if(Python3_Interpreter_FOUND)
 	add_dependencies(test_libretro_host chevoz_libretro chevoz_headless)
 	add_test(NAME libretro_core COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/libretro/libretro.py
 		$<TARGET_FILE:test_libretro_host> $<TARGET_FILE:chevoz_libretro> $<TARGET_FILE:chevoz_headless>
-		${CMAKE_CURRENT_BINARY_DIR}/libretro-test)
+		${CMAKE_CURRENT_BINARY_DIR}/libretro-test ${CMAKE_CURRENT_SOURCE_DIR}/tests/cd/chd_fixture.chd)
 endif()

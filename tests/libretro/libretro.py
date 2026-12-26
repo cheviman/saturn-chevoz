@@ -2,7 +2,7 @@
 """chevoz_libretro against chevoz_headless (#93): test_libretro_host drives the core as a frontend and writes its frame
 hashes, its sound and the input it gave; chevoz_headless runs the same BIOS, disc and input, and must give the same
 lines and the same sound. The control moves one press a frame later: other frames from it on.
-  libretro.py <test_libretro_host> <chevoz_libretro> <chevoz_headless> <work folder> [<bios> <disc>]"""
+  libretro.py <test_libretro_host> <chevoz_libretro> <chevoz_headless> <work folder> <chd> [<bios> <disc>]"""
 import array
 import json
 import pathlib
@@ -34,8 +34,9 @@ def to_int16(wav):
 
 def main():
 	host, core, program, work = sys.argv[1], sys.argv[2], sys.argv[3], pathlib.Path(sys.argv[4]).resolve()
-	given = [str(pathlib.Path(p).resolve()) for p in sys.argv[5:7]]
-	if subprocess.run([host, core, str(work)] + given).returncode != 0:
+	chd = str(pathlib.Path(sys.argv[5]).resolve())
+	given = [str(pathlib.Path(p).resolve()) for p in sys.argv[6:8]]
+	if subprocess.run([host, core, str(work), chd] + given).returncode != 0:
 		return 1
 	bios = work / "system" / (pathlib.Path(given[0]).name if given else "bios.bin")
 	disc = pathlib.Path(given[1]) if given else work / "disc.iso"

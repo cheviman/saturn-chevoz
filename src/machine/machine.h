@@ -25,6 +25,7 @@
 #include "cart/cart.h"
 
 #include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -142,6 +143,9 @@ namespace machine
 	// none of them (#233). The debugging core's load (#165) takes its files by the same list.
 	enum class DiscFile { NONE, CUE, CHD, IMAGE };
 	DiscFile discFileOf(const std::string& path);
+	// Whether a path a disc's list names (a cue's FILE, an .m3u's line, #93) stays inside the list's folder: not rooted
+	// (a drive, a UNC \\host\share, a leading / or \) and with no "..".
+	bool insideFolder(const std::filesystem::path& name);
 	// A folder, a disc folder or a loose .cue/.chd/.iso/.bin/.img, mounted on the bus with its cartridge. Throws DiscError,
 	// also for a path that is neither (#233): a file of another kind, or nothing there.
 	std::unique_ptr<CdReader> loadDiscFromCue(const std::string& path);

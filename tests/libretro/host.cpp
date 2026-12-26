@@ -7,7 +7,7 @@
  *                  needed. It writes each frame's hash, the sound and the input, which libretro.py compares with
  *                  chevoz_headless's run of the same files; here, what a frontend does that the headless has no run
  *                  to compare with. With a BIOS and a disc given, the frames are theirs.
- *                    test_libretro_host <core> <work folder> [<bios> <disc>]
+ *                    test_libretro_host <core> <work folder> <chd> [<bios> <disc>]
  *    Version:      0.1.0
  *    Created:      26-12-2026
  *    Modified:     26-12-2026
@@ -112,6 +112,7 @@ struct Frontend
 	unsigned width = 0, height = 0;
 	std::vector<int16_t> audio;
 	int videoCalls = 0;
+	retro_disk_control_callback disks = {};
 };
 static Frontend front;
 
@@ -132,6 +133,7 @@ static bool environment(unsigned cmd, void* data)
 	case RETRO_ENVIRONMENT_GET_LOG_INTERFACE: static_cast<retro_log_callback*>(data)->log = logPrint; return true;
 	case RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY: *static_cast<const char**>(data) = front.system.c_str(); return true;
 	case RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY: *static_cast<const char**>(data) = front.save.c_str(); return true;
+	case RETRO_ENVIRONMENT_SET_DISK_CONTROL_INTERFACE: front.disks = *static_cast<const retro_disk_control_callback*>(data); return true;
 	case RETRO_ENVIRONMENT_SET_PIXEL_FORMAT: return *static_cast<const retro_pixel_format*>(data) == RETRO_PIXEL_FORMAT_XRGB8888;
 	case RETRO_ENVIRONMENT_SET_MESSAGE: front.messages.push_back(static_cast<const retro_message*>(data)->msg); return true;
 	case RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME:
@@ -398,6 +400,66 @@ static void refusals(Core& core, const Files& files)
 	core.retro_deinit();
 }
 
+// Every kind of disc file loads and runs the same frames, the program not reading the disc; an .m3u's discs are
+// changed through the disk control, a disc taken out and put in; a path with an accent loads.
+static void content(Core& core, const Files& files, const std::string& chd)
+{
+	const fs::path folder = files.work / fs::u8path("discos \xC3\xB1");
+	const std::vector<uint8_t> head = testdiscs::header("T-0001G", "FIRST");
+	const std::vector<uint8_t> raw = testdiscs::image(head, testdiscs::SECTOR_RAW, true);
+	testdiscs::write(folder / "game.bin", raw);
+	testdiscs::write(folder / "game.img", raw);
+	testdiscs::write(folder / "game.iso", testdiscs::image(head, testdiscs::SECTOR_USER, true));
+	testdiscs::writeText(folder / "game.cue", "FILE \"game.bin\" BINARY\n  TRACK 01 MODE1/2352\n    INDEX 01 00:00:00\n");
+	fs::copy_file(fs::u8path(chd), folder / "game.chd");
+	testdiscs::writeText(folder / "two.m3u", "\xEF\xBB\xBF# two discs\r\ngame.cue\r\ngame.iso\r\n");
+
+	core.start();
+	std::vector<uint32_t> first;
+	for(const char* name : { "game.iso", "game.cue", "game.bin", "game.img", "game.chd", "two.m3u" })
+	{
+		if(!core.load((folder / name).u8string())) { expect(false, std::string(name) + " loads"); continue; }
+		const std::vector<uint32_t> hashes = core.runTo(0, 60);
+		if(first.empty()) first = hashes;
+		expect(hashes == first, std::string(name) + " runs as the .iso");
+		core.retro_unload_game();
+	}
+
+	const retro_disk_control_callback& disks = front.disks;
+	expect(disks.set_eject_state && core.load((folder / "two.m3u").u8string()), "the list loads, with disk control");
+	if(!disks.set_eject_state) return;
+	expect(disks.get_num_images() == 2 && disks.get_image_index() == 0 && !disks.get_eject_state(), "two discs, the first in");
+	expect(!disks.set_image_index(1), "no disc is changed with the tray closed");
+	core.runTo(0, 30);
+	expect(disks.set_eject_state(true) && disks.get_eject_state(), "the tray opens");
+	core.runTo(30, 60);
+	expect(disks.set_image_index(1) && disks.set_eject_state(false) && disks.get_image_index() == 1, "the second disc goes in");
+	core.runTo(60, 90);
+	retro_game_info absent = {};
+	const std::string gone = (folder / "gone.iso").u8string();
+	absent.path = gone.c_str();
+	front.messages.clear();
+	expect(disks.set_eject_state(true) && disks.replace_image_index(1, &absent) && !disks.set_eject_state(false)
+		&& disks.get_eject_state() && !front.messages.empty(), "a disc that isn't there leaves the tray open, with a message");
+	expect(disks.set_image_index(0) && disks.set_eject_state(false), "the first disc goes back");
+	expect(disks.replace_image_index(0, nullptr) == false, "no image is removed with the tray closed");
+	core.runTo(90, 120);
+	core.retro_unload_game();
+	core.retro_deinit();
+
+	const std::pair<const char*, std::string> lists[] = {
+		{ "outside.m3u", "../disc.iso\n" }, { "rooted.m3u", "//server/share/game.iso\n" }, { "empty.m3u", "# nothing\n" },
+		{ "missing.m3u", "game.iso\nnone.iso\n" }, { "nested.m3u", "two.m3u\n" }, { "huge.m3u", std::string(100000, '#') },
+	};
+	core.start();
+	for(const auto& [name, text] : lists)
+	{
+		testdiscs::writeText(folder / name, text);
+		refused(core, (folder / name).u8string(), "disc", name);
+	}
+	core.retro_deinit();
+}
+
 // The picture follows the pads: the comparison with the headless means something.
 static void follows(Core& core, const Files& files)
 {
@@ -415,12 +477,13 @@ static void follows(Core& core, const Files& files)
 
 int main(int argc, char** argv)
 {
-	if(argc != 3 && argc != 5)
+	if(argc != 4 && argc != 6)
 	{
-		std::cerr << "usage: " << argv[0] << " <core> <work folder> [<bios> <disc>]" << std::endl;
+		std::cerr << "usage: " << argv[0] << " <core> <work folder> <chd> [<bios> <disc>]" << std::endl;
 		return 2;
 	}
-	const bool own = argc == 3;
+	const bool own = argc == 4;
+	const std::string chd = argv[3];
 	Files files;
 	files.work = fs::u8path(argv[2]);
 	fs::remove_all(files.work);
@@ -438,8 +501,8 @@ int main(int argc, char** argv)
 	else
 	{
 		fs::create_directories(system);
-		fs::copy_file(fs::u8path(argv[3]), system / fs::u8path(argv[3]).filename());
-		files.disc = argv[4];
+		fs::copy_file(fs::u8path(argv[4]), system / fs::u8path(argv[4]).filename());
+		files.disc = argv[5];
 	}
 
 	Core core;
@@ -454,6 +517,7 @@ int main(int argc, char** argv)
 	{
 		refusals(core, files);
 		follows(core, files);
+		content(core, files, chd);
 	}
 	core.close();
 	if(failures) return 1;

@@ -27,6 +27,7 @@
 #include <fstream>
 #include <iterator>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -38,7 +39,10 @@ namespace
 {
 	constexpr const char* CORE_NAME = "chevoz";
 	constexpr const char* CORE_VERSION = "0.1.0";
-	constexpr const char* CORE_EXTENSIONS = "cue|iso|bin|img|chd";
+	constexpr const char* CORE_EXTENSIONS = "cue|iso|bin|img|chd|m3u";
+	// An .m3u is a short list: a larger file, or more discs, is not one.
+	constexpr size_t M3U_MAX_BYTES = 0x10000;
+	constexpr size_t M3U_MAX_DISCS = 99;
 	constexpr double AUDIO_RATE = WavFloatWriter::SAMPLE_RATE;
 	constexpr float AUDIO_FULL_SCALE = 32768.0f;   // the SCSP's 16-bit sample is the float times this
 	// The picture without interlace or hi-res, and its 4:3 screen; the largest one is the VDP2's (704x512).
@@ -72,7 +76,10 @@ namespace
 	{
 		bool loaded = false;
 		bool failed = false;               // the machine threw: no more frames
-		std::string discPath;              // as the frontend gave it (UTF-8)
+		std::vector<std::string> discs;    // the content's discs, an .m3u's lines or the one file (UTF-8)
+		unsigned disc = 0;                 // the one the frontend chose; discs.size() is none
+		std::string inDrive;               // the file machine::reader was read from
+		bool ejected = false;
 		std::string biosName;
 		std::vector<uint8_t> bios;
 		std::string region = "bios";
@@ -143,6 +150,105 @@ namespace
 		return true;
 	}
 
+	bool isM3u(const std::string& path)
+	{
+		std::string extension = fs::u8path(path).extension().u8string();
+		for(char& c : extension) if(c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+		return extension == ".m3u";
+	}
+
+	// The discs an .m3u lists, one a line, '#' a comment: files inside its own folder, as a cue's FILE (a list made
+	// by someone else must not name a network share or climb out). Throws DiscError.
+	std::vector<std::string> readM3u(const std::string& path)
+	{
+		const fs::path file = fs::u8path(path);
+		std::ifstream in(file, std::ios::binary);
+		if(!in.is_open()) throw DiscError("can't read " + path);
+		std::string text(M3U_MAX_BYTES + 1, '\0');
+		in.read(&text[0], static_cast<std::streamsize>(text.size()));
+		text.resize(static_cast<size_t>(in.gcount()));
+		if(text.size() > M3U_MAX_BYTES) throw DiscError(path + ": too large for an .m3u");
+		if(text.compare(0, 3, "\xEF\xBB\xBF") == 0) text.erase(0, 3);
+		std::vector<std::string> discs;
+		std::istringstream lines(text);
+		for(std::string line; std::getline(lines, line);)
+		{
+			const size_t from = line.find_first_not_of(" \t\r"), to = line.find_last_not_of(" \t\r");
+			if(from == std::string::npos || line[from] == '#') continue;
+			line = line.substr(from, to - from + 1);
+			if(line.find('\0') != std::string::npos) throw DiscError(path + ": not a text list");
+			const fs::path name = fs::u8path(line);
+			if(!insideFolder(name) || discFileOf(name.extension().u8string().insert(0, "d")) == DiscFile::NONE)
+				throw DiscError(path + ": \"" + line + "\" is not a disc image inside the list's folder");
+			const fs::path disc = file.parent_path() / name;
+			std::error_code missing;
+			if(!fs::is_regular_file(disc, missing)) throw DiscError(path + ": the disc \"" + line + "\" is not there");
+			if(discs.size() == M3U_MAX_DISCS) throw DiscError(path + ": more discs than a game has");
+			discs.push_back(disc.u8string());
+		}
+		if(discs.empty()) throw DiscError(path + ": the list names no disc");
+		return discs;
+	}
+
+	// The disc `path` into the drive of the powered machine. Throws DiscError, and the drive keeps what it had.
+	void putInDrive(const std::string& path)
+	{
+		std::unique_ptr<CdReader> next;
+		if(path != content.inDrive) next = readDisc(hostPath(path));
+		if(!bus.mountDisc(next ? next.get() : reader.get())) throw DiscError("Could not mount the disc");
+		if(next) reader = std::move(next);
+		content.inDrive = path;
+	}
+
+	// The frontend's disk control: the tray opened, another disc chosen, the tray closed on it.
+	//? The console's tray and what the CD block says while it opens aren't modelled or measured: the disc is taken
+	//? out and put in at once, as SystemBus::ejectDisc and mountDisc do it.
+	bool setEjected(bool ejected)
+	{
+		if(!content.loaded) return false;
+		if(ejected == content.ejected) return true;
+		try
+		{
+			if(ejected) bus.ejectDisc();
+			else if(content.disc < content.discs.size()) putInDrive(content.discs[content.disc]);
+			content.ejected = ejected;
+			return true;
+		}
+		catch(const std::exception& e)
+		{
+			show(RETRO_LOG_ERROR, std::string("The disc can't be loaded: ") + e.what());
+			return false;
+		}
+	}
+	bool getEjected() { return content.ejected; }
+	unsigned getImageIndex() { return content.disc; }
+	unsigned getImageCount() { return static_cast<unsigned>(content.discs.size()); }
+	bool setImageIndex(unsigned index)
+	{
+		if(!content.ejected) return false;
+		content.disc = std::min(index, getImageCount());
+		return true;
+	}
+	bool addImageIndex()
+	{
+		if(!content.loaded || content.discs.size() >= M3U_MAX_DISCS) return false;
+		content.discs.emplace_back();
+		return true;
+	}
+	bool replaceImageIndex(unsigned index, const retro_game_info* info)
+	{
+		if(!content.ejected || index >= content.discs.size()) return false;
+		if(!info)
+		{
+			content.discs.erase(content.discs.begin() + index);
+			if(content.disc > index) content.disc--;
+			return true;
+		}
+		if(!info->path || !std::memchr(info->path, 0, PATH_MAX_BYTES)) return false;
+		content.discs[index] = info->path;
+		return true;
+	}
+
 	// The machine powered on with the content's BIOS and `disc`, in chevoz_headless's order, so its frames are the
 	// headless's. Throws as insertDisc does.
 	void powerOn(std::unique_ptr<CdReader> disc)
@@ -159,7 +265,8 @@ namespace
 	bool load(const std::string& path)
 	{
 		const std::string system = directory(RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY);
-		std::unique_ptr<CdReader> disc = readDisc(hostPath(path));
+		const std::vector<std::string> discs = isM3u(path) ? readM3u(path) : std::vector<std::string>{ path };
+		std::unique_ptr<CdReader> disc = readDisc(hostPath(discs[0]));
 		const auto* info = disc->info();
 		const std::string areas = info ? info->region : std::string();
 		const app::BiosFile bios = system.empty() ? app::BiosFile() : chooseBios(system, areas);
@@ -172,7 +279,8 @@ namespace
 		content.biosName = bios.file;
 		cartOverride = CART_BY_SERIAL;
 		powerOn(std::move(disc));
-		content.discPath = path;
+		content.discs = discs;
+		content.inDrive = discs[0];
 		say(RETRO_LOG_INFO, "BIOS %s (%s)", bios.file.c_str(), bios.check.name.c_str());
 		const std::string notice = app::regionNotice(info ? info->title : std::string(), areas,
 			app::consoleArea(content.region, bios.check.area), content.region == "bios");
@@ -284,6 +392,9 @@ RETRO_API void retro_set_environment(retro_environment_t cb)
 	static const retro_controller_description pads[] = { { "SATURN pad", RETRO_DEVICE_JOYPAD }, { "None", RETRO_DEVICE_NONE } };
 	static const retro_controller_info ports[PORTS + 1] = { { pads, 2 }, { pads, 2 }, { nullptr, 0 } };
 	cb(RETRO_ENVIRONMENT_SET_CONTROLLER_INFO, const_cast<retro_controller_info*>(ports));
+	static const retro_disk_control_callback disks = { setEjected, getEjected, getImageIndex, setImageIndex,
+		getImageCount, replaceImageIndex, addImageIndex };
+	cb(RETRO_ENVIRONMENT_SET_DISK_CONTROL_INTERFACE, const_cast<retro_disk_control_callback*>(&disks));
 }
 
 RETRO_API void retro_set_video_refresh(retro_video_refresh_t cb) { videoRefresh = cb; }
@@ -339,7 +450,7 @@ RETRO_API bool retro_load_game(const retro_game_info* game)
 		if(content.loaded) unload();
 		if(!game || !game->path || !std::memchr(game->path, 0, PATH_MAX_BYTES))
 		{
-			show(RETRO_LOG_ERROR, "No disc: the core needs the path of a .cue, .chd, .iso, .bin or .img");
+			show(RETRO_LOG_ERROR, "No disc: the core needs the path of a .cue, .chd, .iso, .bin, .img or .m3u");
 			return false;
 		}
 		retro_pixel_format format = RETRO_PIXEL_FORMAT_XRGB8888;
@@ -379,6 +490,7 @@ RETRO_API void retro_reset(void)
 		const int64_t rtcMs = bus.rtcMs;
 		std::unique_ptr<CdReader> disc = std::move(reader);
 		powerOn(std::move(disc));
+		content.ejected = false;
 		bus.backupRam = *backup;
 		bus.smpcSmem = smem;
 		bus.rtcMs = rtcMs;

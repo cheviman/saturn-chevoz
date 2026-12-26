@@ -3,7 +3,7 @@
  *    Description:  The emulated console as one machine (machine.h), moved out of headless.cpp as it was (#88).
  *    Version:      0.4.26
  *    Created:      29-11-2026
- *    Modified:     26-12-2026 (0.4.26: #93, insertDisc, and an image with no sector refused), 22-12-2026 (0.4.25: #328, which SH-2 runs, and the ring's watch over a SYSRES), 21-12-2026 (0.4.22: #299, the drive's second disc, kept across a SYSRES; readDisc out of loadDiscFromCue; 0.4.17: #256, a SYSRES hands the SCSP's samples not yet drained to the new engine;
+ *    Modified:     26-12-2026 (0.4.26: #93, insertDisc, insideFolder for the libretro core's .m3u, a disc taken out stays out over a SYSRES, and an image with no sector refused), 22-12-2026 (0.4.25: #328, which SH-2 runs, and the ring's watch over a SYSRES), 21-12-2026 (0.4.22: #299, the drive's second disc, kept across a SYSRES; readDisc out of loadDiscFromCue; 0.4.17: #256, a SYSRES hands the SCSP's samples not yet drained to the new engine;
  *                  0.4.18: #266, a state loaded where it is, uncopied, and saved into a stream reserved once; 0.4.19: #267, the doorbell burst's cycles come off the slave's part of the segment; 0.4.20: #269, a SYSRES keeps SETTIME's day of the week; 0.4.21: #171, EV_SMPC dispatched, a SYSRES's power-on at its cycle; 0.4.23: #295, the Action Replay's DRAM cleared and its flash's modes left at power-on; 0.4.24: #261, biosHash and fnv1a are machine.h's, a recording names the BIOS by them),
  *                  18-12-2026 (0.4.16: #297, V-Blank-OUT's interrupt before its line 0), 13-12-2026 (#232: a SYSRES keeps OREG31, its code, for the boot ROM it starts; #251: and the SCSP's and SCU DSP's hooks;
  *                  0.4.12: #233, a path that is neither a disc nor a folder is refused, not taken as its folder;
@@ -333,6 +333,7 @@ namespace machine
 		// and the second disc still waiting for that CDOFF if it hasn't come.
 		CdReader* const inDrive = driveDisc && bus.cdReader == driveDisc.get() ? driveDisc.get() : reader.get();
 		CdReader* const driveNext = bus.cdDriveNext;
+		const bool noDisc = !bus.cdReader;   // taken out (SystemBus::ejectDisc, #93): it stays out
 		const auto backupRam = std::make_unique<decltype(bus.backupRam)>(bus.backupRam);
 		const bool backupDirty = bus.backupDirty;
 		const auto smem = bus.smpcSmem;
@@ -419,7 +420,7 @@ namespace machine
 			cart->powerOn();   // the Action Replay's flash leaves its modes, keeps its array (#295)
 			bus.putCartridge(cart.get());
 		}
-		if(inDrive) bus.mountDisc(inDrive);
+		if(inDrive && !noDisc) bus.mountDisc(inDrive);
 		bus.cdDriveNext = driveNext;
 	}
 
@@ -738,7 +739,7 @@ namespace machine
 	// leading / or \) or one with ".." is not followed, only its base name is looked for. The gallery reads every cue
 	// of a library by itself (#90), and a FILE naming \\host\share\x.bin would have Windows contact that host and
 	// send it the user's credentials.
-	static bool insideFolder(const fs::path& n)
+	bool insideFolder(const fs::path& n)
 	{
 		if(n.has_root_name() || n.has_root_directory()) return false;
 		for(const fs::path& part : n)

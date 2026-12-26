@@ -2,7 +2,7 @@
 # source; submitting it to libretro's list is Sebas's call.
 display_name = "Sega - Saturn (chevoz)"
 authors = "Sebastian Toyos"
-supported_extensions = "cue|iso|bin|img|chd"
+supported_extensions = "cue|iso|bin|img|chd|m3u"
 corename = "chevoz"
 categories = "Emulator"
 license = "GPLv2+"
