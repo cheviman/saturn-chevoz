@@ -1,9 +1,9 @@
 /**
  *    Name:         cart.cpp
  *    Description:  Ported from htmlsaturn (comments kept); the Action Replay's flash and Comms Link (#295) are chevoz's.
- *    Version:      0.3.0
+ *    Version:      0.4.0
  *    Created:      17-11-2026
- *    Modified:     21-12-2026 (0.3.0: the Action Replay, #295), 29-11-2026
+ *    Modified:     26-12-2026 (0.4.0: the flash's image, #316), 21-12-2026 (0.3.0: the Action Replay, #295), 29-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -349,6 +349,26 @@ void Cartridge::powerOn()
 	this->linkInput = 0;
 	this->linkOutput = 0;
 	this->linkByteReady = false;
+}
+
+std::vector<uint8_t> Cartridge::flashImage() const
+{
+	std::vector<uint8_t> image(this->flash.empty() ? 0 : AR_FLASH_IMAGE_BYTES);
+	// The lane of _arByteRead: the image's byte i is chip i & 1's byte i >> 1.
+	for(size_t i = 0; i < image.size(); i++) image[i] = this->flash[i & 1].array[i >> 1];
+	return image;
+}
+
+void Cartridge::setFlashImage(const std::vector<uint8_t>& image)
+{
+	if(this->flash.empty() || image.size() != AR_FLASH_IMAGE_BYTES) return;
+	for(size_t i = 0; i < image.size(); i++) this->flash[i & 1].array[i >> 1] = image[i];
+}
+
+void Cartridge::settleFlash()
+{
+	const At29c010aTime time = this->_now();
+	for(At29c010a& chip : this->flash) chip.settle(time);
 }
 
 uint8_t Cartridge::peekByte(uint32_t addr)

@@ -113,6 +113,10 @@ loads what run 1 wrote in run 2, and checks the controls against images it compu
 py tests/compare/backup_images.py build/chevoz_headless <bios> <roms dir> <work dir>
 ```
 
+`--cart ar` puts the Action Replay in the slot, and `--cart-flash <file>` loads its 256 KB of flash from the
+image at power-on when the file exists, the even byte chip 0, and writes it back when a program cycle changed it
+(#316). The byte order against a cartridge's dump is not checked.
+
 The window and `--frame-hashes` compose each frame on a thread apart from the core (#162, `src/vdp2_worker`): the
 thread gets a copy of what the composition reads at the frame's end, so the frames, the trace and the save state are
 the ones of composing in line, which `chevoz_headless --compose-inline` still does, for measuring the thread.
