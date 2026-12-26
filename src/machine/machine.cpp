@@ -15,6 +15,7 @@
 #include "machine/machine.h"
 #include "machine/state_io.h"
 #include "scsp/ring_watch.h"
+#include "system_bus/write_record.h"
 #include "scsp/scsp.h"
 #include "scu/scu.h"
 #include "headless/disc_folder.h"
@@ -356,6 +357,7 @@ namespace machine
 		const auto endHook = bus.scspEngine->endHook;
 		const auto stepHook = bus.scuDsp->stepHook;
 		RingWatch* const ringWatch = bus.ringWatch;   // --dsp-ring-notices, or a debugging session's (#328)
+		WriteRecord* const writeRecord = bus.writeRecord;   // a debugging session's (#321)
 		// The SCSP's samples made since the frame's last drain, and its count, the index of --audio's next sample
 		// (#61) that --scsp-keys's lines carry: the new engine starts with them, after the reset() below that empties
 		// its ring. Before #256 they went with the old engine, up to a frame's worth cut from the WAV, and the count
@@ -400,6 +402,7 @@ namespace machine
 		bus.scspEngine->endHook = endHook;
 		bus.scuDsp->stepHook = stepHook;
 		if(ringWatch) bus.watchRing(ringWatch);
+		if(writeRecord) bus.recordWrites(writeRecord);
 
 		wireChips();
 		reset();

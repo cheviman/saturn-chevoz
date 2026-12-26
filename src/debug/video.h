@@ -14,6 +14,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -156,6 +157,7 @@ namespace debug
 		uint32_t start = 0;         // from the memory's first byte
 		uint32_t end = 0;           // past its last
 		std::string what;           // e.g. "vdp1 table 3 command", "nbg0 pattern names plane 0", "nbg1 characters"
+		std::vector<std::string> writers;   // who wrote its bytes last, with load's recordWrites; empty without it
 	};
 	// memory: "vdp1-vram", "vdp2-vram" or "cram". The ranges in address order; two readers of one byte give two
 	// ranges. What VDP1 VRAM holds is what the walk read (tables, characters, lookup tables, Gouraud tables); VDP2
@@ -163,7 +165,15 @@ namespace debug
 	// colour RAM's, the palettes the screens' pattern names and the sprites' colour banks pick.
 	// Also (#322): the line scroll and vertical cell scroll tables, the rotation screens' parameter and coefficient
 	// tables, and in colour RAM the entries the sprites' palette dots on screen read.
-	//? What wrote each range last (the program's symbol) needs the writes recorded as the program runs: not yet, #321.
-	std::vector<VramRegion> vramMap(const std::string& memory);
+		// Writers (#321) need load's recordWrites; `namer` names one (without it: "master 06004012"). "sound-ram" is a map
+	// of them alone, nothing in it being described by a register: the runs of bytes one writer wrote, what "written".
+	struct VramWriter
+	{
+		std::string who;            // "master", "slave", "68000", "scu-dma", "scu-dsp"
+		int level = -1;             // the SCU DMA's
+		uint32_t pc = 0;            // the instruction: an SH-2's (for scu-dma, the one that enabled the level), the 68000's
+	};
+	using WriterNamer = std::function<std::string(const VramWriter&)>;
+	std::vector<VramRegion> vramMap(const std::string& memory, const WriterNamer& namer = nullptr);
 }
 }

@@ -33,6 +33,7 @@
 #include "m68k_core/m68k_core.h"
 #include "scheduler/scheduler.h"
 #include "scsp/ring_watch.h"
+#include "system_bus/write_record.h"
 #include "scsp/scsp.h"
 #include "scu/scu.h"
 #include "system_bus/system_bus.h"
@@ -5908,11 +5909,12 @@ void SystemBus::_buildPages()
 	set(0x00180000, 0x00200000, this->backupRam.data(), 0xFFFF, false);  // Backup RAM
 	set(0x00200000, 0x00300000, this->wramLow.data(),  0xFFFFF, false);  // WRAM Low
 	// Sound RAM. Read-only while it is watched (#328): the write goes past the fast path, to _watchedWrite.
-	set(0x05A00000, 0x05B00000, this->soundRam.data(), 0x7FFFF, this->ringWatch != nullptr);
-	set(0x05C00000, 0x05C80000, this->vdp1Vram.data(), 0x7FFFF, false);  // VDP1 VRAM
+	set(0x05A00000, 0x05B00000, this->soundRam.data(), 0x7FFFF, this->ringWatch != nullptr || this->writeRecord != nullptr);
+	const bool recorded = this->writeRecord != nullptr;   // #321: their writes go to _watchedWrite
+	set(0x05C00000, 0x05C80000, this->vdp1Vram.data(), 0x7FFFF, recorded);  // VDP1 VRAM
 	set(0x05C80000, 0x05D00000, this->vdp1Fb.data(),   0x3FFFF, false);  // VDP1 framebuffer
-	set(0x05E00000, 0x05E80000, this->vdp2Vram.data(), 0x7FFFF, false);  // VDP2 VRAM
-	set(0x05F00000, 0x05F80000, this->cram.data(),     0xFFF,   false);  // Color RAM
+	set(0x05E00000, 0x05E80000, this->vdp2Vram.data(), 0x7FFFF, recorded);  // VDP2 VRAM
+	set(0x05F00000, 0x05F80000, this->cram.data(),     0xFFF,   recorded);  // Color RAM
 	set(0x06000000, 0x08000000, this->wramHigh.data(), 0xFFFFF, false);  // WRAM High (1MB mirror)
 
 	// Mark the Backup RAM pages: their writes set backupDirty so
@@ -6264,22 +6266,61 @@ void SystemBus::watchRing(RingWatch* watch)
 	this->_buildPages();
 }
 
-// A write to a read-only page while sound RAM is watched (#328): sound RAM's is made here, as the fast path makes it,
-// and told to the watch. The ROMs' is dropped, as without the watch.
-void SystemBus::_watchedWrite(uint32_t a, uint32_t value, int size)
+void SystemBus::recordWrites(WriteRecord* record)
 {
-	if(a < 0x05A00000 || a >= 0x05B00000) return;
-	for(int i = 0; i < size; i++) this->soundRam[(a + i) & 0x7FFFF] = (value >> (8 * (size - 1 - i))) & 0xFF;
-	RingWatch::Writer by;
-	by.who = this->initiator;
-	if(by.who == Initiator::SCU_DMA) by.level = static_cast<uint8_t>(this->scuDmaRuns.front().level);
-	else if(by.who == Initiator::MASTER || by.who == Initiator::SLAVE)
+	this->writeRecord = record;
+	if(record) record->restart();
+	this->_buildPages();
+}
+
+// Who makes the bus's write now: the SCU DMA's level, or a CPU's instruction.
+void SystemBus::_writerNow(uint8_t& level, uint32_t& pc) const
+{
+	level = 0;
+	pc = 0;
+	if(this->initiator == Initiator::SCU_DMA)
 	{
-		const Sh2& cpu = by.who == Initiator::MASTER ? *this->cpuMaster : *this->cpuSlave;
+		level = static_cast<uint8_t>(this->scuDmaRuns.front().level);
+		if(this->writeRecord) pc = this->writeRecord->dmaStarter[level];
+	}
+	else if(this->initiator == Initiator::MASTER || this->initiator == Initiator::SLAVE)
+	{
+		const Sh2& cpu = this->initiator == Initiator::MASTER ? *this->cpuMaster : *this->cpuSlave;
 		// Inside the instruction the PC is past it already: the last of the ring of PCs is its own (a delay slot's is
 		// its branch's). The ring is kept with Sh2::tracing, which chevoz_headless and a debugging session set.
-		by.pc = cpu.tracing ? static_cast<uint32_t>(cpu.histPc[(cpu.histIdx - 1) & 15]) : cpu.pc;
+		pc = cpu.tracing ? static_cast<uint32_t>(cpu.histPc[(cpu.histIdx - 1) & 15]) : cpu.pc;
 	}
+}
+
+// A write to a read-only page while sound RAM is watched (#328) or the memories' writes are recorded (#321): those
+// memories' is made here, as the fast path makes it, and told. The ROMs' is dropped, as without either.
+void SystemBus::_watchedWrite(uint32_t a, uint32_t value, int size)
+{
+	WriteRecord::Memory memory;
+	if(a >= 0x05A00000 && a < 0x05B00000) memory = WriteRecord::SOUND_RAM;
+	else if(!this->writeRecord) return;
+	else if(a >= 0x05C00000 && a < 0x05C80000) memory = WriteRecord::VDP1_VRAM;
+	else if(a >= 0x05E00000 && a < 0x05E80000) memory = WriteRecord::VDP2_VRAM;
+	else if(a >= 0x05F00000 && a < 0x05F80000) memory = WriteRecord::CRAM;
+	else return;
+	const Page& e = this->pages[a >> 16];
+	RingWatch::Writer by;
+	by.who = this->initiator;
+	this->_writerNow(by.level, by.pc);
+	for(int i = 0; i < size; i++)
+	{
+		const uint32_t o = (a + i) & e.mask;
+		const uint8_t byte = (value >> (8 * (size - 1 - i))) & 0xFF;
+		e.buf[o] = byte;
+		const bool mirrored = e.cram && this->cramMirror;
+		if(mirrored) e.buf[o ^ 0x800] = byte;
+		if(this->writeRecord)
+		{
+			this->writeRecord->wrote(memory, o, by);
+			if(mirrored) this->writeRecord->wrote(memory, o ^ 0x800, by);
+		}
+	}
+	if(memory != WriteRecord::SOUND_RAM || !this->ringWatch) return;
 	if(by.who == Initiator::NONE) this->ringWatch->forget(a, size);
 	else this->ringWatch->wrote(a, size, by);
 }
@@ -6289,7 +6330,7 @@ void SystemBus::writeByte(uint32_t addr, uint8_t value)
 	uint32_t a = addr & 0x07FFFFFF;
 	auto& e = this->pages[a >> 16];
 	// A read-only page (the ROM cart's, all of CS0) drops the write; the debug port still sees it (#62).
-	if(e.buf) { if(!e.ro) { uint32_t o = a & e.mask; e.buf[o] = value & 0xFF; if(e.cram && this->cramMirror) e.buf[o ^ 0x800] = value & 0xFF; if(e.backup) this->backupDirty = true; } else if(a == MEDNAFEN_DEBUG_ADDR && this->mednafenDebugOut) this->mednafenDebugOut(value); else if(this->ringWatch) this->_watchedWrite(a, value, 1); return; }
+	if(e.buf) { if(!e.ro) { uint32_t o = a & e.mask; e.buf[o] = value & 0xFF; if(e.cram && this->cramMirror) e.buf[o ^ 0x800] = value & 0xFF; if(e.backup) this->backupDirty = true; } else if(a == MEDNAFEN_DEBUG_ADDR && this->mednafenDebugOut) this->mednafenDebugOut(value); else if(this->ringWatch || this->writeRecord) this->_watchedWrite(a, value, 1); return; }
 	// The debug port (#62): seen, and the write goes on to the A-bus as it did without the option.
 	if(a == MEDNAFEN_DEBUG_ADDR && this->mednafenDebugOut) this->mednafenDebugOut(value);
 	this->_mmioWrite(a, value & 0xFF, 1);
@@ -6299,7 +6340,7 @@ void SystemBus::writeWord(uint32_t addr, uint16_t value)
 {
 	uint32_t a = addr & 0x07FFFFFF;
 	auto& e = this->pages[a >> 16];
-	if(e.buf) { if(!e.ro) { uint8_t* b = e.buf; uint32_t m = e.mask; uint32_t o = a & m; uint32_t o1 = (a + 1) & m; b[o] = (value >> 8) & 0xFF; b[o1] = value & 0xFF; if(e.cram && this->cramMirror) { b[o ^ 0x800] = (value >> 8) & 0xFF; b[o1 ^ 0x800] = value & 0xFF; } if(e.backup) this->backupDirty = true; } else if(this->ringWatch) this->_watchedWrite(a, value, 2); return; }
+	if(e.buf) { if(!e.ro) { uint8_t* b = e.buf; uint32_t m = e.mask; uint32_t o = a & m; uint32_t o1 = (a + 1) & m; b[o] = (value >> 8) & 0xFF; b[o1] = value & 0xFF; if(e.cram && this->cramMirror) { b[o ^ 0x800] = (value >> 8) & 0xFF; b[o1 ^ 0x800] = value & 0xFF; } if(e.backup) this->backupDirty = true; } else if(this->ringWatch || this->writeRecord) this->_watchedWrite(a, value, 2); return; }
 	this->_mmioWrite(a, value & 0xFFFF, 2);
 }
 
@@ -6307,7 +6348,7 @@ void SystemBus::writeLong(uint32_t addr, uint32_t value)
 {
 	uint32_t a = addr & 0x07FFFFFF;
 	auto& e = this->pages[a >> 16];
-	if(e.buf) { if(!e.ro) { uint8_t* b = e.buf; uint32_t m = e.mask; uint32_t o = a & m; uint32_t o1 = (a + 1) & m; uint32_t o2 = (a + 2) & m; uint32_t o3 = (a + 3) & m; b[o] = (value >> 24) & 0xFF; b[o1] = (value >> 16) & 0xFF; b[o2] = (value >> 8) & 0xFF; b[o3] = value & 0xFF; if(e.cram && this->cramMirror) { b[o ^ 0x800] = (value >> 24) & 0xFF; b[o1 ^ 0x800] = (value >> 16) & 0xFF; b[o2 ^ 0x800] = (value >> 8) & 0xFF; b[o3 ^ 0x800] = value & 0xFF; } if(e.backup) this->backupDirty = true; } else if(this->ringWatch) this->_watchedWrite(a, value, 4); return; }
+	if(e.buf) { if(!e.ro) { uint8_t* b = e.buf; uint32_t m = e.mask; uint32_t o = a & m; uint32_t o1 = (a + 1) & m; uint32_t o2 = (a + 2) & m; uint32_t o3 = (a + 3) & m; b[o] = (value >> 24) & 0xFF; b[o1] = (value >> 16) & 0xFF; b[o2] = (value >> 8) & 0xFF; b[o3] = value & 0xFF; if(e.cram && this->cramMirror) { b[o ^ 0x800] = (value >> 24) & 0xFF; b[o1 ^ 0x800] = (value >> 16) & 0xFF; b[o2 ^ 0x800] = (value >> 8) & 0xFF; b[o3 ^ 0x800] = value & 0xFF; } if(e.backup) this->backupDirty = true; } else if(this->ringWatch || this->writeRecord) this->_watchedWrite(a, value, 4); return; }
 	this->_mmioWrite(a, value, 4);
 }
 
@@ -7163,6 +7204,12 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 			{
 				const uint32_t enOff = static_cast<uint32_t>(c) * SCU_DMA_LEVEL_STRIDE + SCU_DXEN;
 				if(off < enOff || off >= enOff + 4) continue;
+				// #321: whose enable a later transfer of this level is.
+				if(this->writeRecord && (this->initiator == Initiator::MASTER || this->initiator == Initiator::SLAVE))
+				{
+					uint8_t level = 0;
+					this->_writerNow(level, this->writeRecord->dmaStarter[c]);
+				}
 				const uint32_t en = static_cast<uint32_t>(this->_readRegBE(this->scuRegs.data(), enOff, 4));
 				const uint32_t md = static_cast<uint32_t>(this->_readRegBE(this->scuRegs.data(), enOff - SCU_DXEN + SCU_DXMD, 4));
 				if((en & SCU_DXEN_EN) && (en & SCU_DXEN_GO) && static_cast<int>(md & SCU_DXMD_FT_MASK) == SCU_FACTOR_GO)

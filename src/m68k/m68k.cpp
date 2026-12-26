@@ -13,6 +13,7 @@
 #include "m68k_core/m68k_core.h"
 #include "scheduler/scheduler.h"
 #include "scsp/ring_watch.h"
+#include "system_bus/write_record.h"
 #include "scsp/scsp.h"
 #include "scu/scu.h"
 #include "system_bus/system_bus.h"
@@ -56,14 +57,18 @@ M68k::M68k(SystemBus* bus) : bus(bus)
 
 	// With the DSP's ring watched (#328) each write to sound RAM is told to the watch after it is made; without it, the
 	// writes are the ones above, which ask nothing. Chosen as the 68000 is made; the watch may be let go of after.
-	if(bus->ringWatch)
+	if(bus->ringWatch || bus->writeRecord)
 	{
 		const auto told = [this, bus](std::function<void(uint32_t, uint32_t)> write, int size)
 		{
 			return [this, bus, write, size](uint32_t a, uint32_t v)
 			{
 				write(a, v);
-				if(!(a & 0x100000) && bus->ringWatch) bus->ringWatch->wrote(a, size, { Initiator::M68K, 0, this->cpu->fault.pc });
+				if(a & 0x100000) return;
+				const RingWatch::Writer by = { Initiator::M68K, 0, this->cpu->fault.pc };
+				if(bus->ringWatch) bus->ringWatch->wrote(a, size, by);
+				if(bus->writeRecord)
+					for(int i = 0; i < size; i++) bus->writeRecord->wrote(WriteRecord::SOUND_RAM, (a + i) & 0x7FFFF, by);
 			};
 		};
 		this->memory.writeByte = told(this->memory.writeByte, 1);

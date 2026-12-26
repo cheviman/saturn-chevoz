@@ -15,6 +15,7 @@
 #include "debug/program.h"
 #include "cd/cd.h"
 #include "cd/cd_board.h"
+#include "system_bus/write_record.h"
 
 #include "headless/audio_out.h"
 #include "m68k_core/m68k_core.h"
@@ -1056,6 +1057,7 @@ namespace debug
 	Session::~Session()
 	{
 		if(ringWatch_) bus.watchRing(nullptr);
+		if(writeRecord_) bus.recordWrites(nullptr);
 		if(!core_) return;
 		try { if(loaded_ && last_.inFrame) finishFrame(); }
 		catch(...) {}
@@ -1205,6 +1207,8 @@ namespace debug
 		// The bus is a new one, without the last load's watch (#328).
 		ringWatch_ = options.dspRingNotices ? std::make_unique<RingWatch>() : nullptr;
 		if(ringWatch_) bus.watchRing(ringWatch_.get());
+		writeRecord_ = options.recordWrites ? std::make_unique<WriteRecord>() : nullptr;
+		if(writeRecord_) bus.recordWrites(writeRecord_.get());
 		applyBios(std::filesystem::u8path(options.bios).filename().u8string(), bios.data(), bios.size());
 		if(options.disc.empty()) chooseCartridge(nullptr);
 		else
@@ -1359,6 +1363,7 @@ namespace debug
 		try { machine::loadState(bytes); }
 		catch(const StateError& e) { throw DebugError(std::string("state: ") + e.what()); }
 		if(ringWatch_) ringWatch_->restart();
+		if(writeRecord_) writeRecord_->restart();
 		fault_.clear();
 		last_ = Stop();
 		paused_ = true;
@@ -1461,6 +1466,7 @@ namespace debug
 		try { machine::loadState(bytes); }
 		catch(const StateError& e) { throw DebugError(std::string("state: ") + e.what()); }
 		if(ringWatch_) ringWatch_->restart();
+		if(writeRecord_) writeRecord_->restart();
 		fault_.clear();
 		last_ = Stop();
 		frameHeld = false;

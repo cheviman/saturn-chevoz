@@ -2,9 +2,9 @@
  *    Name:         mcp.cpp
  *    Description:  The MCP face of the debugging contract (#7): chevoz_headless --mcp speaks the Model Context
  *                  Protocol over stdio, its tools the calls of debug/debugger.h.
- *    Version:      0.5.0
+ *    Version:      0.6.0
  *    Created:      04-12-2026
- *    Modified:     26-12-2026 (0.5.0: #319, sound_slots), 22-12-2026 (0.4.0: #328, load's dsp_ring_notices), 12-12-2026 (0.2.0: #164, step what, write_register, breakpoints and watchpoints, input, save_state and
+ *    Modified:     26-12-2026 (0.6.0: #320, cd_drive; #321, record_writes; 0.5.0: #319, sound_slots), 22-12-2026 (0.4.0: #328, load's dsp_ring_notices), 12-12-2026 (0.2.0: #164, step what, write_register, breakpoints and watchpoints, input, save_state and
  *                  load_state; 0.3.0: #6, step_back, history and run's frame hashes; 0.3.1, 21-12-2026: #266, load_state reads its
  *                  file in one go; 0.3.2, 21-12-2026: #291, add_breakpoint by symbol or file:line, read_memory by symbol; 0.3.3,
  *                  21-12-2026: #265, run_back_to_write; 0.3.4, 21-12-2026: #303, an ELF given with a disc; 0.3.5, 21-12-2026: #295, load's cart ar;
@@ -387,6 +387,12 @@ namespace
 			if (p->type != Json::BOOL)
 				return toolError("load: dsp_ring_notices must be true or false");
 			opts.dspRingNotices = p->b;
+		}
+		if (const Json* p = saturn::jsonMember(args, "record_writes"))
+		{
+			if (p->type != Json::BOOL)
+				return toolError("load: record_writes must be true or false");
+			opts.recordWrites = p->b;
 		}
 		try
 		{
@@ -1004,22 +1010,39 @@ namespace
 		})));
 	}
 
-	Json toolVramMap(const Json& args)
+	Json toolVramMap(const Json& args, const debug::Session& session)
 	{
 		const Json* arg = saturn::jsonMember(args, "memory");
 		if (!arg || arg->type != Json::STRING)
-			return toolError("vram_map: memory is required: vdp1-vram, vdp2-vram or cram");
+			return toolError("vram_map: memory is required: vdp1-vram, vdp2-vram, cram or sound-ram");
 		const std::string memory = arg->s;
 
-		auto regions = debug::vramMap(memory);
+		// Writers are named by the program's functions when there is an ELF: `elf`, or the program load ran. An
+		// SH-2's PC only: the 68000's address is another space's.
+		const debug::Symbols* symbols = nullptr;
+		if (saturn::jsonMember(args, "elf") || !session.loadedProgramFile().empty())
+			symbols = &symbolsFor(session, args);
+		const debug::WriterNamer namer = [symbols](const debug::VramWriter& w)
+		{
+			std::string name = w.who + (w.level >= 0 ? " " + std::to_string(w.level) : "");
+			const std::string function = symbols && w.who != "68000" ? symbols->functionAt(w.pc) : std::string();
+			return name + " " + (function.empty() ? hexAddress(w.pc) : function);
+		};
+		auto regions = debug::vramMap(memory, namer);
 		std::vector<Json> out;
 		for (const debug::VramRegion& r : regions)
+		{
+			std::vector<Json> writers;
+			for (const std::string& w : r.writers)
+				writers.push_back(saturn::jsonString(w));
 			out.push_back(saturn::jsonObject({
 				{ "start", saturn::jsonString(hexAddress(r.start)) },
 				{ "end", saturn::jsonString(hexAddress(r.end)) },
 				{ "bytes", saturn::jsonNumber(static_cast<double>(r.end - r.start)) },
-				{ "what", saturn::jsonString(r.what) }
+				{ "what", saturn::jsonString(r.what) },
+				{ "writers", saturn::jsonArray(std::move(writers)) }
 			}));
+		}
 		return toolOk(saturn::writeJson(saturn::jsonObject({
 			{ "memory", saturn::jsonString(memory) },
 			{ "regions", saturn::jsonArray(std::move(out)) }
@@ -1738,7 +1761,8 @@ namespace
 				{ "cart", saturn::jsonObject({ { "type", saturn::jsonString("string") } }) },
 				{ "address", saturn::jsonObject({ { "type", saturn::jsonString("string") } }) },
 				{ "ip", saturn::jsonObject({ { "type", saturn::jsonString("string") } }) },
-				{ "dsp_ring_notices", saturn::jsonObject({ { "type", saturn::jsonString("boolean") } }) }
+				{ "dsp_ring_notices", saturn::jsonObject({ { "type", saturn::jsonString("boolean") } }) },
+				{ "record_writes", saturn::jsonObject({ { "type", saturn::jsonString("boolean") } }) }
 			}) }
 		});
 		Json runSchema = saturn::jsonObject({
@@ -1834,7 +1858,7 @@ namespace
 		Json historySchema = schema({ { "interval", "integer" }, { "keep", "integer" } }, {});
 		Json writeBackSchema = schema({ { "address", "string" }, { "length", "integer" } }, { "address" });
 		Json vdp1DotsSchema = schema({ { "index", "integer" } }, { "index" });
-		Json vramSchema = schema({ { "memory", "string" } }, { "memory" });
+		Json vramSchema = schema({ { "memory", "string" }, { "elf", "string" } }, { "memory" });
 
 		Json tools = saturn::jsonArray();
 		auto addTool = [&](const char* name, const char* desc, const Json& schema)
@@ -1845,7 +1869,7 @@ namespace
 				{ "inputSchema", schema }
 			}));
 		};
-		addTool("load", "Power on the Saturn with a BIOS and a disc, paused before the first frame. bios: path of the 512 KB BIOS file (optional when the server was started with --bios). disc: path of a game folder, a disc folder, .cue, .chd, .iso or .bin; or of a program just built, an ELF or a bare binary, which is put on a disc and booted by the BIOS as any disc (the SDK's <name>.cd folder beside it is used, with its first file replaced; else an IP.BIN in <name>.ip/ or beside it); without it the tray is empty. address: hex, where a bare binary is loaded and starts. ip: path of the IP.BIN, when there is none beside the program. cart: none, backup-4m, backup-8m, backup-16m, backup-32m, ram-1m, ram-4m or ar; without it, what the disc asks for. dsp_ring_notices: true watches the SCSP's DSP write its ring buffer over sound RAM that a CPU or the SCU's DMA wrote since the DSP's program (MPRO) or its RBP and RBL were set; what it finds, once for each program and ring, is in every answer that gives the status, as dsp_ring_notices: the frame, the byte and the ring in sound RAM's own addresses (05A00000 on the bus is 00000) and who had written the byte.", loadSchema);
+		addTool("load", "Power on the Saturn with a BIOS and a disc, paused before the first frame. bios: path of the 512 KB BIOS file (optional when the server was started with --bios). disc: path of a game folder, a disc folder, .cue, .chd, .iso or .bin; or of a program just built, an ELF or a bare binary, which is put on a disc and booted by the BIOS as any disc (the SDK's <name>.cd folder beside it is used, with its first file replaced; else an IP.BIN in <name>.ip/ or beside it); without it the tray is empty. address: hex, where a bare binary is loaded and starts. ip: path of the IP.BIN, when there is none beside the program. cart: none, backup-4m, backup-8m, backup-16m, backup-32m, ram-1m, ram-4m or ar; without it, what the disc asks for. dsp_ring_notices: true watches the SCSP's DSP write its ring buffer over sound RAM that a CPU or the SCU's DMA wrote since the DSP's program (MPRO) or its RBP and RBL were set; what it finds, once for each program and ring, is in every answer that gives the status, as dsp_ring_notices: the frame, the byte and the ring in sound RAM's own addresses (05A00000 on the bus is 00000) and who had written the byte. record_writes: true keeps who wrote each byte of VDP1 VRAM, VDP2 VRAM, colour RAM and sound RAM last, for vram_map (it only observes).", loadSchema);
 		addTool("status", "Loaded, paused, the frames run since power-on, the disc, the memory writes made and the fault that stopped the machine, if any.", emptySchema);
 		addTool("run", "Run a number of frames (60 a second on NTSC, up to 36000) and leave the machine paused. Answers when they have run. hashes: true answers each frame's hashes too (up to 3600 frames): picture, the FNV-1a 32 of the frame composed as --frame-hashes composes it, and state, of the whole save state; hashing changes nothing.", runSchema);
 		addTool("step", "With the machine paused, run one frame (what: frame, the default), until the next line begins (line: H-Blank-IN), or until one processor runs one instruction (what: master, slave, m68k or scu-dsp; the others run meanwhile, and a breakpoint or a watchpoint may stop first; limit: the frames that may end before, 60 by default). A stop inside a frame holds it there: the other tools read the machine at that point, and the next run or step goes on from it. Answers the status, with the stop.", stepSchema);
@@ -1873,7 +1897,7 @@ namespace
 		addTool("vdp1_dots", "The dots one table of vdp1_list writes (index: its place in the list), as runs [y, x0, x1] of the drawn bank, and the frame as screenshot composes it with them in magenta and the rest dimmed, as a PNG. dots counts each dot once; written counts the writes, a dot again where the table's lines cross. The machine is left as it was.", vdp1DotsSchema);
 		addTool("vdp2_screens", "VDP2's screens as its registers set them now (ST-058-R2), the renderer's own decode: per screen, drawn (false when BGON enables it but the cycle pattern or the VRAM leaves it out), bitmap or cells, cell size, colours, pattern name words, plane size, the plane addresses and bytes, scroll, zoom, priority, colour calculation and ratio, colour RAM offset, transparency, line and vertical cell scroll, line colour, shadow, mosaic and colour offset; the back screen's colour. The machine is left as it was.", emptySchema);
 		addTool("vdp2_cycles", "VDP2's VRAM cycle pattern (CYCA0L-CYCB1U, ST-058-R2 3.6): the registers, RAMCTL's split of each bank, the timings a line has (8, or 4 in high resolution), and per bank and timing the value written and the access the VDP2 obeys (a bank not split takes A0's and B0's pattern; a bank a rotation screen takes reads for it), with its name; faults: each read a screen needs and doesn't get, and why. The machine is left as it was.", emptySchema);
-		addTool("vram_map", "What occupies a video memory now, as the chips will read it: memory: vdp1-vram (command tables, Gouraud and lookup tables, characters), vdp2-vram (pattern names, characters, bitmaps, the back screen and line colour tables, line and cell scroll tables, rotation parameter and coefficient tables) or cram (the palettes the screens use, and the entries the sprites' palette dots read). Regions start, end (past the last byte), bytes and what. Not yet: who wrote each region last, sound RAM.", vramSchema);
+		addTool("vram_map", "What occupies a video memory now, as the chips will read it: memory: vdp1-vram (command tables, Gouraud and lookup tables, characters), vdp2-vram (pattern names, characters, bitmaps, the back screen and line colour tables, line and cell scroll tables, rotation parameter and coefficient tables) or cram (the palettes the screens use, and the entries the sprites' palette dots read). Regions start, end (past the last byte), bytes and what. With load's record_writes each region also gives writers, who wrote its bytes last (master, slave, 68000, scu-dma LEVEL, and the function of elf or of the program load ran, else the PC), and memory sound-ram lists the runs one writer wrote.", vramSchema);
 		addTool("propose_issue", "Something is missing or fails (a function, a tool, an emulator feature): write it as an issue instead of working around it. title and milestone (one line each; milestones: Emulator, SDK, ...), needed: what was needed, where: where it came up (file, port, sample), done_when: how to tell it is done. The emulator's evidence goes with it: both SH-2s' registers and last PCs, a screenshot, and the memory ranges of dump. Written to a new folder (body.md and the files); file: true also files it with GitHub's CLI, when the server was started for it. cpu: whose own areas a dump reads.", proposeSchema);
 
 		return saturn::jsonObject({ { "tools", tools } });
@@ -2022,7 +2046,7 @@ namespace
 				if (pName->s == "vdp2_cycles")
 					return rpcResult(id, toolVdp2Cycles());
 				if (pName->s == "vram_map")
-					return rpcResult(id, toolVramMap(toolArgs));
+					return rpcResult(id, toolVramMap(toolArgs, session));
 				if (pName->s == "propose_issue")
 					return rpcResult(id, toolPropose(toolArgs, session, options));
 				return rpcError(id, kInvalidParams, "unknown tool: " + pName->s);

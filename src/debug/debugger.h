@@ -48,6 +48,8 @@
 // Work RAM is read as the memory holds it: a line an SH-2's cache still has from before a DMA is not shown.
 namespace saturn
 {
+class WriteRecord;
+
 namespace debug
 {
 	// What a call can't do, with the reason a face shows as it is.
@@ -182,6 +184,7 @@ namespace debug
 		uint32_t address = 0;       // where it is loaded and starts
 		std::string cart;       // --cart's names (machine::CART_OPTIONS); "" is the one the disc asks for
 		bool dspRingNotices = false;    // watch the SCSP's DSP write its ring over the program's sound RAM (#328)
+		bool recordWrites = false;      // keep who wrote each byte of the video and sound memories, for vramMap (#321)
 	};
 
 	struct DiscInfo
@@ -453,6 +456,7 @@ namespace debug
 		uint64_t historyInputs_ = 0;    // and as the history began
 		bool replaying_ = false;        // a step back's run: no state is taken
 		std::unique_ptr<RingWatch> ringWatch_;      // the bus's, while this machine is loaded (#328)
+		std::unique_ptr<WriteRecord> writeRecord_;  // the same, for the maps' writers (#321)
 		std::unique_ptr<Core> core_;
 		std::vector<uint8_t> loadedBios_;
 		Program loadedProgram_;

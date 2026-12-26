@@ -7,6 +7,7 @@
  *    Author:       Sebastian Toyos
  */
 #include "debug/video.h"
+#include "system_bus/write_record.h"
 #include "debug/debugger.h"
 
 #include "machine/machine.h"
@@ -15,6 +16,7 @@
 #include "vdp2/vdp2.h"
 
 #include <algorithm>
+#include <map>
 #include <memory>
 #include <utility>
 
@@ -385,7 +387,7 @@ namespace debug
 			start %= size;
 			const uint32_t end = start + bytes > size ? size : start + bytes;
 			//? A range that wraps past the memory's end (the chips wrap their reads) is cut at the end.
-			out.push_back({ start, end, what });
+			out.push_back({ start, end, what, {} });
 		}
 
 		// Ranges of one reader joined where they touch or overlap.
@@ -397,7 +399,7 @@ namespace debug
 				uint32_t start = ranges[i].first, end = ranges[i].second;
 				size_t j = i + 1;
 				while(j < ranges.size() && ranges[j].first <= end) { end = std::max(end, ranges[j].second); j++; }
-				out.push_back({ start, end, what });
+				out.push_back({ start, end, what, {} });
 				i = j;
 			}
 		}
@@ -559,14 +561,71 @@ namespace debug
 		}
 	}
 
-	std::vector<VramRegion> vramMap(const std::string& memory)
+	namespace
+	{
+		// The record's writer of a byte as the face's; its name is kept for the next byte of the same one.
+		class Names
+		{
+		public:
+			explicit Names(const WriterNamer& namer) : namer_(namer) {}
+			const std::string& of(const WriteRecord::Writer& w)
+			{
+				const uint64_t key = static_cast<uint64_t>(w.who) << 40 | static_cast<uint64_t>(w.level) << 32 | w.pc;
+				const auto found = names_.find(key);
+				if(found != names_.end()) return found->second;
+				static const char* const WHO[] = { "", "master", "slave", "68000", "scu-dma", "scu-dsp" };
+				VramWriter v;
+				v.who = WHO[static_cast<int>(w.who)];
+				if(w.who == Initiator::SCU_DMA) v.level = w.level;
+				v.pc = w.pc;
+				std::string name;
+				if(namer_) name = namer_(v);
+				else
+				{
+					char pc[16];
+					std::snprintf(pc, sizeof(pc), " %08X", static_cast<unsigned>(v.pc));
+					name = v.who + (v.level >= 0 ? " " + std::to_string(v.level) : "") + pc;
+				}
+				return names_.emplace(key, name).first->second;
+			}
+		private:
+			const WriterNamer& namer_;
+			std::map<uint64_t, std::string> names_;
+		};
+	}
+
+	std::vector<VramRegion> vramMap(const std::string& memory, const WriterNamer& namer)
 	{
 		requireVideo("a VRAM map");
 		std::vector<VramRegion> out;
 		if(memory == "vdp1-vram") vdp1Map(out);
 		else if(memory == "vdp2-vram") vdp2Map(&out, nullptr);
 		else if(memory == "cram") vdp2Map(nullptr, &out);
-		else throw DebugError("no VRAM map of " + memory + ": vdp1-vram, vdp2-vram or cram");
+		else if(memory != "sound-ram" || !bus.writeRecord)
+			throw DebugError("no VRAM map of " + memory + ": vdp1-vram, vdp2-vram, cram, or sound-ram with the writes recorded");
+		if(bus.writeRecord)
+		{
+			const WriteRecord::Memory m = memory == "vdp1-vram" ? WriteRecord::VDP1_VRAM : memory == "vdp2-vram" ? WriteRecord::VDP2_VRAM :
+				memory == "cram" ? WriteRecord::CRAM : WriteRecord::SOUND_RAM;
+			const std::vector<WriteRecord::Writer>& bytes = bus.writeRecord->of(m);
+			Names names(namer);
+			if(m == WriteRecord::SOUND_RAM)
+				for(uint32_t at = 0; at < bytes.size(); at++)
+				{
+					if(bytes[at].who == Initiator::NONE) continue;
+					const std::string& name = names.of(bytes[at]);
+					if(out.empty() || out.back().end != at || out.back().writers[0] != name) out.push_back({ at, at, "written", { name } });
+					out.back().end = at + 1;
+				}
+			else
+				for(VramRegion& r : out)
+					for(uint32_t at = r.start; at < r.end; at++)
+					{
+						if(bytes[at].who == Initiator::NONE) continue;
+						const std::string& name = names.of(bytes[at]);
+						if(std::find(r.writers.begin(), r.writers.end(), name) == r.writers.end()) r.writers.push_back(name);
+					}
+		}
 		std::stable_sort(out.begin(), out.end(), [](const VramRegion& a, const VramRegion& b) { return a.start < b.start; });
 		return out;
 	}

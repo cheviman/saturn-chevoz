@@ -199,6 +199,9 @@ None of them changes the emulated state: they act on how the frame is composed f
   leaves the machine as it was: what such a read would consume or clear stays (#166). The SH-2s' cache arrays and
   on-chip modules are each CPU's own, chosen by `cpu`. A register with no read free of effects is refused with the
   reason.
+- **`vram_map` says who wrote each region** (#321) when `load` asked for it (`record_writes`, off by default): the
+  master, the slave, the 68000 or an SCU DMA level, with the program's function (or the PC), and `sound-ram` lists the
+  runs each wrote. It only observes. Not recorded: what the SCSP's DSP writes in its ring.
 - **`cd_drive` gives the CD block's drive** (#320, `debug::cdDrive`), of either model: status, the FAD the pickup is
   at, whether that is audio, and the last Play command's range. The board's response registers and drive are read
   without marking CR4 read.
