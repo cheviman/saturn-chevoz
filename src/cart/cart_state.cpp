@@ -28,6 +28,7 @@ namespace saturn
 		s.io(linkOutput);
 		s.io(linkByteReady);
 		// type, name, id, ctg, kind, window: config (set at construction from the disc's serial, #91).
-		// dram, bupram, rom: wiring (aliases into buf, rebuilt by reset or loadBuffer); clock: wiring (putCartridge).
+		// dram, bupram, rom: wiring (aliases into buf, rebuilt by reset or loadBuffer); clock: wiring (putCartridge);
+		// linkFromPc, linkToPc: the host's PC side (--comms-link), its bytes in flight not the machine's.
 	}
 }
