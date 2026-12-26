@@ -6,7 +6,8 @@
  *                  its frames over too; a save asked for as a game closes isn't made by the next game. A file that is
  *                  no disc is refused with the reason (#233). The video viewers' read (#262) is made between two frames,
  *                  and a run read before every frame ends in the state of one nobody looked at. The VDP2's layer switches
- *                  (#92) change the picture and not the state, and recompose a paused frame.
+ *                  (#92) change the picture and not the state, and recompose a paused frame, and a program's SCI
+ *                  lines reach the run's log with their source.
  *    Version:      0.1.3
  *    Created:      29-11-2026
  *    Modified:     26-12-2026 (0.1.3: the layer switches, #92), 21-12-2026 (0.1.2: the video viewers' read, #262)
@@ -14,6 +15,7 @@
  */
 
 #include "app/core_thread.h"
+#include "app/log_file.h"
 #include "app/state_slots.h"
 #include "machine/machine.h"
 #include "test_discs.h"
@@ -242,6 +244,37 @@ int main(int argc, char** argv)
 		core.setLayersOff(0);
 		expect(waitFor([&] { return core.takeFrame(again); }) && again.number == off.number && colour(again) == 4,
 			"paused, the switches back on show the red again at frame " + std::to_string(off.number));
+	}
+
+	// The run's log (#92): a program's SCI lines come with their source. The master's SCI is set as a program sets it,
+	// at 9600 bit/s 8N1 (SH7604 manual, 13.2 and table 13.3): TE, then each character into TDR and TDRE cleared.
+	{
+		LogFile log;
+		expect(log.open(folder.string(), error), "a log opens: " + error);
+		core.loadState(slot);
+		expect(waitFor([&] { return core.takeStateResult(ok, message); }) && ok, "the state is loaded: " + message);
+		saturn::Sh2& master = *saturn::machine::cpu;
+		master.writeByte(0xFFFFFE01, 22);     // BRR
+		master.writeByte(0xFFFFFE02, 0x20);   // SCR: TE
+		for(const char c : std::string("hi\n"))
+		{
+			master.writeByte(0xFFFFFE03, static_cast<uint8_t>(c));
+			master.writeByte(0xFFFFFE04, master.readByte(0xFFFFFE04) & ~0x80);
+			const int64_t before = core.frameCount();
+			core.stepFrame();
+			expect(waitFor([&core, before] { return core.frameCount() == before + 1; }), "a frame sends the character");
+		}
+		std::cerr << "a test's error" << std::endl;
+		std::string sci, errors;
+		for(const LogLine& line : log.linesAfter(0))
+		{
+			if(line.source == "sci master" && line.level == LogLevel::INFO) sci += line.text + "|";
+			if(line.level == LogLevel::ERROR) errors += line.source + ": " + line.text + "|";
+		}
+		log.close();
+		const std::string want = "sci master f=" + std::to_string(saved + 2) + ": hi|";
+		expect(sci == want, "the master's line, from its source (" + sci + " wanted " + want + ")");
+		expect(errors == "chevoz: a test's error|", "std::cerr's line is an error of the emulator's (" + errors + ")");
 	}
 
 	// A save asked for as the game closes: the thread has ended, so nobody makes it; the next game must not either.

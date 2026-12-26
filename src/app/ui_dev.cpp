@@ -27,11 +27,15 @@ namespace app
 	// The "Machine" panel's first-use size at a scale of 1 (a 1280x720 window), in points.
 	constexpr int MACHINE_W = 300;
 	constexpr int MACHINE_H = 280;
+	// The "Log" panel's first-use size at a scale of 1, at the window's bottom left.
+	constexpr int LOG_W = 620;
+	constexpr int LOG_H = 200;
 	// The rate plot's height at a scale of 1, in points.
 	constexpr int PLOT_H = 48;
 
 	static void drawMachine(App& app, float k, bool open);
 	static void drawVideo(App& app, float k);
+	static void drawLog(App& app, float k);
 
 	// The video viewers' window and what it shows (#262): one machine, one window.
 	static bool videoVisible = false;
@@ -58,6 +62,51 @@ namespace app
 		theme::pushDark();
 		const bool open = ImGui::Begin("Machine", &app.devVisible, ImGuiWindowFlags_NoCollapse);
 		drawMachine(app, k, open);
+		ImGui::End();
+		theme::popDark();
+		drawLog(app, k);
+	}
+
+	// The run's one log (#92): the lines of the log file, filtered by level and source.
+	static void drawLog(App& app, float k)
+	{
+		static std::deque<LogLine> lines;
+		static bool hidden[std::size(LOG_SOURCES)] = {};
+		static bool errorsOnly = false;
+		for(LogLine& line : app.log.linesAfter(lines.empty() ? 0 : lines.back().number))
+			lines.push_back(std::move(line));
+		while(lines.size() > LOG_KEPT) lines.pop_front();
+
+		ImGui::SetNextWindowPos(ImVec2(0, ImGui::GetIO().DisplaySize.y - LOG_H * k), ImGuiCond_FirstUseEver);
+		ImGui::SetNextWindowSize(ImVec2(LOG_W * k, LOG_H * k), ImGuiCond_FirstUseEver);
+		theme::pushDark();
+		if(ImGui::Begin("Log", nullptr, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoFocusOnAppearing))
+		{
+			ImGui::Checkbox("Errors only", &errorsOnly);
+			for(size_t i = 0; i < std::size(LOG_SOURCES); i++)
+			{
+				bool shown = !hidden[i];
+				ImGui::SameLine();
+				if(ImGui::Checkbox(LOG_SOURCES[i], &shown)) hidden[i] = !shown;
+			}
+			ImGui::BeginChild("lines", ImVec2(0, 0), ImGuiChildFlags_Borders, ImGuiWindowFlags_HorizontalScrollbar);
+			ImGui::PushFont(app.fonts.mono);
+			const bool atEnd = ImGui::GetScrollY() >= ImGui::GetScrollMaxY();
+			for(const LogLine& line : lines)
+			{
+				if(errorsOnly && line.level != LogLevel::ERROR) continue;
+				bool skip = false;
+				for(size_t i = 0; i < std::size(LOG_SOURCES); i++)
+					if(hidden[i] && line.source == LOG_SOURCES[i]) skip = true;
+				if(skip) continue;
+				if(line.level == LogLevel::ERROR) ImGui::PushStyleColor(ImGuiCol_Text, theme::dark::BAD);
+				ImGui::TextUnformatted(line.text.c_str());
+				if(line.level == LogLevel::ERROR) ImGui::PopStyleColor();
+			}
+			if(atEnd) ImGui::SetScrollHereY(1.0f);
+			ImGui::PopFont();
+			ImGui::EndChild();
+		}
 		ImGui::End();
 		theme::popDark();
 	}

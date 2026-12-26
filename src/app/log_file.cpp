@@ -90,6 +90,7 @@ void TeeBuf::putLine(std::string& line)
 	if(!line.empty() && line.back() == '\r') line.pop_back();
 	file << logTimestamp() << line << '\n';
 	file.flush();
+	wrote(line);
 	line.clear();
 }
 
@@ -121,9 +122,10 @@ bool LogFile::open(const std::string& dataFolder, std::string& error)
 		error = "cannot open the log file: " + filePath;
 		return false;
 	}
-	cerrTee = std::make_unique<TeeBuf>(std::cerr.rdbuf(), file, lock);
+	kept.clear();
+	cerrTee = std::make_unique<TeeBuf>(std::cerr.rdbuf(), file, lock, [this](const std::string& line) { keep(LogLevel::ERROR, line); });
 	std::cerr.rdbuf(cerrTee.get());
-	clogTee = std::make_unique<TeeBuf>(std::clog.rdbuf(), file, lock);
+	clogTee = std::make_unique<TeeBuf>(std::clog.rdbuf(), file, lock, [this](const std::string& line) { keep(LogLevel::INFO, line); });
 	std::clog.rdbuf(clogTee.get());
 	return true;
 }
@@ -134,6 +136,26 @@ void LogFile::write(const std::string& text)
 	std::lock_guard<std::mutex> g(lock);
 	file << logTimestamp() << text << '\n';
 	file.flush();
+	keep(LogLevel::INFO, text);
+}
+
+void LogFile::keep(LogLevel level, const std::string& text)
+{
+	const char* source = LOG_SOURCES[0];
+	if(text.rfind("SDL: ", 0) == 0) source = LOG_SOURCES[1];
+	for(const char* named : { LOG_SOURCES[2], LOG_SOURCES[3] })
+		if(text.rfind(named, 0) == 0) source = named;
+	kept.push_back({ ++count, level, source, text });
+	if(kept.size() > LOG_KEPT) kept.pop_front();
+}
+
+std::vector<LogLine> LogFile::linesAfter(uint64_t after)
+{
+	std::lock_guard<std::mutex> g(lock);
+	std::vector<LogLine> out;
+	for(const LogLine& line : kept)
+		if(line.number > after) out.push_back(line);
+	return out;
 }
 
 void LogFile::close()
