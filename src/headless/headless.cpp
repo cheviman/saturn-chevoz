@@ -810,16 +810,7 @@ int main(int argc, char** argv)
 		{
 			const RecordingHeader& made = replay.header();
 			const RecordingHeader now = currentRecordingHeader(framesEmulated, loadStatePath, stateBytes, sourcesStamp);
-			std::string refused;
-			if(made.product != now.product)
-				refused = "it is of the disc " + made.product + ", the disc mounted is " + now.product;
-			else if(made.startFrame != now.startFrame)
-				refused = "it starts at frame " + std::to_string(made.startFrame)
-					+ (made.startState.empty() ? std::string(", from power-on") : ", from the state " + made.startState)
-					+ "; this run starts at frame " + std::to_string(now.startFrame);
-			else if(made.startStateHash != now.startStateHash)
-				refused = made.startState.empty() ? std::string("it starts from power-on, this run from a state")
-					: "it starts from the state " + made.startState + " (" + made.startStateHash + "), this run from another";
+			const std::string refused = recordingRefusal(made, now);
 			if(!refused.empty())
 			{
 				std::cerr << "HEADLESS: --replay " << replayPath << ": " << refused << std::endl;
