@@ -934,6 +934,10 @@ add_test(NAME cart_action_replay COMMAND test_cart_action_replay)
 add_executable(test_machine_state_corrupt tests/machine/state_corrupt.cpp)
 target_link_libraries(test_machine_state_corrupt PRIVATE chevoz_machine)
 add_test(NAME machine_state_corrupt COMMAND test_machine_state_corrupt ${CMAKE_CURRENT_BINARY_DIR})
+# The drive's second disc in the save state (#312): which disc is in, which one it is.
+add_executable(test_machine_state_drive_disc tests/machine/state_drive_disc.cpp)
+target_link_libraries(test_machine_state_drive_disc PRIVATE chevoz_machine)
+add_test(NAME machine_state_drive_disc COMMAND test_machine_state_drive_disc ${CMAKE_CURRENT_BINARY_DIR})
 # The scheduler's events at their own cycle (#150): an SH-2 program stands for the BIOS and sets an SCU DMA level on
 # V-Blank-IN, V-Blank-OUT and timer 0; each transfer's first write starts on its event's cycle.
 add_executable(test_machine_event_cycle tests/machine/event_cycle.cpp)

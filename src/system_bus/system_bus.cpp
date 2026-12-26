@@ -2868,6 +2868,16 @@ void SystemBus::_cdDriveSwap()
 	this->mountDisc(next);
 }
 
+// The drive's wiring as a state loads it (#312): the disc it holds and the one waiting for CDOFF. No DCHG and no
+// spin-up: what the block had seen of the disc is in the state, which the caller loads after.
+void SystemBus::wireDrive(CdReader* inDrive, CdReader* next)
+{
+	this->cdReader = inDrive;
+	this->cdDriveNext = next;
+	// The board reads its sectors from the reader mount gave it; the state's board bytes come after.
+	if(this->cdBoard && inDrive) this->cdBoard->mount(inDrive);
+}
+
 // CDON: "Turns on CD" (ST-169-R1 p.27, #103). A block held in reset comes up as at power on, after a while: on the
 // console (cd_onoff 0.1.0, 04-12-2026, no disc) CR1-CR4 and HIRQ read 0 right after CDON, and CD_BOOT_FIELDS later
 // the signature "CDBLOCK" with HIRQ 0BE1, the constructor's; filter 0's range read 0 and the sector the disc had put

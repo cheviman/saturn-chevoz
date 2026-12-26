@@ -228,8 +228,8 @@ int main(int argc, char** argv)
 			std::cerr << "  --compose-inline: --frame-hashes composes each frame on the core's own thread instead of the composing thread: the same lines, for measuring the thread (#162)" << std::endl;
 			std::cerr << "  --save-state <frame>:<file>: the whole machine written to <file> once <frame> frames have run (#91)" << std::endl;
 			std::cerr << "  --power-on-first <disc>:<frames>: the same process first powers on with that disc and runs it that many frames, then powers on again for this run, which must print what a fresh process prints (#130)" << std::endl;
-			std::cerr << "  --load-state <file>: the run goes on from a state --save-state or chevoz wrote, with the same BIOS and disc; <frames> is then the frame it stops at" << std::endl;
-			std::cerr << "  --drive-disc <disc>: a second disc (a folder, .cue, .chd, .iso, .bin or .img) the console's own drive holds from the program's first CDOFF on, as an audio CD in the drive of a console whose program booted from a SAROO: the CD block CDON releases finds it as it finds the disc at power on; once, a later CDOFF keeps it; not with --load-state (#312) (#299)" << std::endl;
+			std::cerr << "  --load-state <file>: the run goes on from a state --save-state or chevoz wrote, with the same BIOS and disc (and --drive-disc); <frames> is then the frame it stops at" << std::endl;
+			std::cerr << "  --drive-disc <disc>: a second disc (a folder, .cue, .chd, .iso, .bin or .img) the console's own drive holds from the program's first CDOFF on, as an audio CD in the drive of a console whose program booted from a SAROO: the CD block CDON releases finds it as it finds the disc at power on; once, a later CDOFF keeps it; a state saved with it loads only with the same second disc (#299, #312)" << std::endl;
 			std::cerr << "  --record <file>: the run's input written as it goes, one JSON line per frame whose input changed: the fields --input set and what the SMPC hands the program for each port, its peripheral IDs and data (ST-169-R1 figure 3.10), after a header with the disc, the BIOS, the emulator and the state the run started from (headless/replay.h has the format) (#261)" << std::endl;
 			std::cerr << "  --replay <file>: the input of a --record file fed back in its frames, through --input's fields, instead of --input's; every frame, the bytes the SMPC hands are checked against the recording's, and a difference is a FAIL; a recording made from a state needs the same --load-state (#261)" << std::endl;
 			std::cerr << "  --scsp-keys: every key on and off a slot takes, and every write of a sounding slot's pitch, level or place (cheviman/saturn-fullset#203), keyed on or in its release, and every release's end (cheviman/saturn-fullset#208), one text line \"<frame> <sample> <on|off|set|end> <slot> <the slot's 16 register words>\", sample being the index in --audio's WAV of the first sample after it (scsp_keys.h has the format) (#61)" << std::endl;
@@ -345,12 +345,6 @@ int main(int argc, char** argv)
 			else if(std::string(argv[i]) == "--drive-disc") driveDiscPath = argv[i + 1];
 			else if(std::string(argv[i]) == "--record") recordPath = argv[i + 1];
 			else if(std::string(argv[i]) == "--replay") replayPath = argv[i + 1];
-		}
-		//? #312: a state doesn't hold which disc is in the drive, so one loaded with --drive-disc could be another machine.
-		if(!driveDiscPath.empty() && !loadStatePath.empty())
-		{
-			std::cerr << "HEADLESS: --drive-disc: not with --load-state, a state doesn't hold which disc is in the drive (#312)" << std::endl;
-			return 2;
 		}
 		if(driveArg != "console" && driveArg != "ode")
 		{

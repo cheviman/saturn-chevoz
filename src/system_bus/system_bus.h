@@ -629,6 +629,8 @@ public:
     // CDOFF puts it in the drive (_cdDriveSwap), and the block CDON releases finds it as it finds the disc at power on.
     // Null: the drive keeps its disc. Wiring, as cdReader: the machine owns the disc.
     CdReader* cdDriveNext = nullptr;
+    // Both, as a save state says they were (#312): the machine calls it before the bus's part of the state.
+    void wireDrive(CdReader* inDrive, CdReader* next);
     std::unique_ptr<CdState> cd;
     // The CD block run low level on its SH-1 board (#179), when a firmware file was given (useCdBoard): the
     // registers, the data port, the interrupt, the disc and the SMPC's CDOFF/CDON go to it, and the high-level CD
