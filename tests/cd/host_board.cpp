@@ -9,18 +9,20 @@
  *                  writes lost) until CDON restarts it, and a data port read of an empty FIFO waits for the word
  *                  DREQ1's unit brings, as the A-bus waits on AWAIT (#308). The expected words are the test image's own bytes and the
  *                  firmware's own protocol (host_board.s), not what the emulator gives.
- *    Version:      0.1.1
+ *    Version:      0.1.2
  *    Created:      06-12-2026
- *    Modified:     21-12-2026 (0.1.1: #308, the data port read that waits for DREQ1's word)
+ *    Modified:     26-12-2026 (0.1.2: #313, the SCU's DMA and the DMAC at the CD block board), 21-12-2026 (0.1.1: #308, the data port read that waits for DREQ1's word)
  *    Author:       Sebastian Toyos
  */
 #include "system_bus/system_bus.h"
 #include "sh2/sh2.h"
 #include "cd/cd.h"
 #include "cd/cd_board.h"
+#include "scheduler/scheduler.h"
 #include "machine/state_io.h"
 #include "cdblock.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <fstream>
@@ -108,6 +110,67 @@ namespace
 		if(!bus.peekByte(at, high, why) || !bus.peekByte(at + 1, low, why)) return false;
 		word = static_cast<uint16_t>(high << 8 | low);
 		return true;
+	}
+
+	// SCU registers of level 0 (Table 3.1, p. 40): read, write, count, add, enable and mode; IST bit 11 its end.
+	constexpr uint32_t SCU_D0R = 0x25FE0000, SCU_D0W = 0x25FE0004, SCU_D0C = 0x25FE0008, SCU_D0AD = 0x25FE000C;
+	constexpr uint32_t SCU_D0EN = 0x25FE0010, SCU_D0MD = 0x25FE0014, SCU_IMS = 0x25FE00A0;
+	constexpr uint32_t IST_DMA0 = 1u << 11;
+	constexpr uint32_t DMA_DST = 0x06002000;
+
+	// Channel 1 armed as setChannel1, with `words` words of the board's buffer, word n holding 1000H + n, and the
+	// transfer toward the host enabled: the FIFO empty, DREQ1's first unit on its way.
+	void armChannel1Words(cdblock_board* board, uint32_t words)
+	{
+		std::vector<uint8_t> bytes;
+		for(uint32_t n = 0; n < words; n++) { bytes.push_back(static_cast<uint8_t>((0x1000 + n) >> 8)); bytes.push_back(static_cast<uint8_t>(n)); }
+		cdblock_poke(board, 0x09010000, bytes.data(), bytes.size());
+		cdblock_bus_write(board, 0x05ffff50, 4, 0x09010000);
+		cdblock_bus_write(board, 0x05ffff5a, 2, words);
+		cdblock_bus_write(board, 0x05ffff5e, 2, 0x125d);
+		cdblock_bus_write(board, 0x05ffff48, 2, 0x0001);
+		cdblock_bus_write(board, 0x0a000002, 2, 0x0004);
+	}
+
+	bool gotWords(saturn::SystemBus& bus, uint32_t words)
+	{
+		for(uint32_t n = 0; n < words; n++)
+			if(bus.readWord(DMA_DST + 2 * n) != static_cast<uint16_t>(0x1000 + n)) return false;
+		return true;
+	}
+
+	// Level 0, direct, from the data port into work RAM-H, `words` words: DxRA 0 (the port is one address, the
+	// bulletin's item 16) and DxWA 010B (4 bytes). Runs the board and the SCU DMA's events as a frame does, a segment
+	// to the next event, and returns the cycle of the end interrupt, -1 if none in a field.
+	int64_t scuDmaEnd(Bench& b, uint32_t words, bool inFirst)
+	{
+		saturn::SystemBus& bus = *b.bus;
+		static saturn::Scheduler plan;
+		plan = saturn::Scheduler{};
+		bus.connectScheduler(&plan);
+		if(inFirst) bus.cdBoardRun(bus.clockHz() / SEGMENTS_A_SECOND);
+		bus.writeLong(SCU_IMS, 0);
+		bus.writeLong(SCU_IST, 0);
+		bus.writeLong(SCU_D0R, DATA_PORT);
+		bus.writeLong(SCU_D0W, DMA_DST);
+		bus.writeLong(SCU_D0C, words * 2);
+		bus.writeLong(SCU_D0AD, 0x002);
+		bus.writeLong(SCU_D0MD, 0x7);
+		bus.writeLong(SCU_D0EN, 0x101);
+		const int64_t line = bus.clockHz() / SEGMENTS_A_SECOND;
+		int64_t end = -1;
+		while(end < 0 && plan.cycle < 263 * line)
+		{
+			const int64_t segment = std::min(line, plan.nextCycle() - plan.cycle);
+			bus.cdBoardRun(segment);
+			plan.cycle += std::max<int64_t>(0, segment);
+			int ev;
+			while((ev = plan.takeExpired()) != -1)
+				if(ev == saturn::EV_SCU_DMA) bus.scuDmaEvent();
+			if(bus.readLong(SCU_IST) & IST_DMA0) end = plan.cycle;
+		}
+		bus.connectScheduler(nullptr);
+		return end;
 	}
 
 	std::vector<uint8_t> stateOf(saturn::SystemBus& bus)
@@ -425,6 +488,67 @@ int main(int argc, char** argv)
 		}
 		check(got[0] == 0x1234 && got[1] == 0x1234, "both read the word, 1234");
 		check(cost[1] - cost[0] >= 7, "the read of the empty FIFO costs the SH-2 " + std::to_string(cost[1] - cost[0]) + " more cycles, 7 or more");
+	}
+
+	// 9. The SCU's DMA reads the data port at each word's own cycle and waits for DREQ1's unit (#313): from an empty
+	// FIFO, one long word ends the board's cycles later than with the words already in (the unit's 5 states after its
+	// request, #236, as in 8: 7 SH-2 cycles or more); 64 words arrive whole and in order.
+	for(const uint32_t words : { 2u, 64u })
+	{
+		int64_t end[2] = { -1, -1 };
+		bool whole[2] = { false, false };
+		for(int waits = 0; waits < 2; waits++)
+		{
+			Bench b;
+			if(!makeBench(b, firmware, image)) { check(false, "the bench for the SCU's DMA"); return 1; }
+			run(*b.bus, ANSWER_WAIT);
+			armChannel1Words(b.bus->cdBoard->board(), words);
+			// Only the FIFO's depth of words can be in before the transfer starts: the control is the 2-word one.
+			end[waits] = scuDmaEnd(b, words, !waits && words == 2);
+			whole[waits] = gotWords(*b.bus, words);
+		}
+		const std::string what = "SCU DMA of " + std::to_string(words) + " words";
+		check(whole[1], what + " from an empty FIFO: whole and in order");
+		if(words == 2)
+			check(whole[0] && end[0] >= 0 && end[1] - end[0] >= 7,
+				what + " ends " + std::to_string(end[1] - end[0]) + " cycles later than with the words in, 7 or more");
+		else
+			// A unit a word, its 5 states at least (#236): a long word is not in before 7 SH-2 cycles.
+			check(end[1] >= 7 * static_cast<int64_t>(words) / 2, what + " ends at cycle " + std::to_string(end[1]) + ", as the board brings them");
+	}
+
+	// 10. The SH-2's DMAC the same, and the SH-2 is held with it (#313): MOV.L R0,@R1 writes CHCR0 (DM 01, SM 00, TS
+	// word, AR, DE) with DMAOR's DME set, so the two words move inside the instruction.
+	{
+		int64_t cost[2] = { 0, 0 };
+		bool whole[2] = { false, false };
+		for(int waits = 0; waits < 2; waits++)
+		{
+			Bench b;
+			if(!makeBench(b, firmware, image)) { check(false, "the bench for the DMAC"); return 1; }
+			saturn::SystemBus& bus = *b.bus;
+			run(bus, ANSWER_WAIT);
+			armChannel1Words(bus.cdBoard->board(), 2);
+			if(!waits) bus.cdBoardRun(bus.clockHz() / SEGMENTS_A_SECOND);
+			saturn::Sh2 master(bus, "master");
+			bus.cpuMaster = &master;
+			constexpr uint32_t CODE = 0x06001000;
+			bus.writeWord(CODE, 0x2102);
+			master.pc = CODE;
+			master.writeLong(0xFFFFFF80, DATA_PORT);   // SAR0
+			master.writeLong(0xFFFFFF84, DMA_DST);     // DAR0
+			master.writeLong(0xFFFFFF88, 2);           // TCR0
+			master.writeLong(0xFFFFFFB0, 1);           // DMAOR: DME
+			master.r[0] = 0x4601;
+			master.r[1] = static_cast<int32_t>(0xFFFFFF8C);   // CHCR0
+			master.busSegmentBegin(nullptr, 0);
+			const int64_t before = master.cycles;
+			master.step();
+			cost[waits] = master.cycles - before;
+			whole[waits] = gotWords(bus, 2);
+		}
+		check(whole[0] && whole[1], "the DMAC's two words arrive in order, waited for or not");
+		check(cost[1] - cost[0] >= 7, "the DMAC from the empty FIFO holds the SH-2 " + std::to_string(cost[1] - cost[0]) + " more cycles, 7 or more");
 	}
 
 	std::printf(failures ? "FAIL %d\n" : "PASS\n", failures);

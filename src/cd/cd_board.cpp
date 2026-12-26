@@ -1,9 +1,9 @@
 /**
  *    Name:         cd_board.cpp
  *    Description:  The CD block run low level (#179): see cd_board.h.
- *    Version:      0.1.1
+ *    Version:      0.1.2
  *    Created:      06-12-2026
- *    Modified:     21-12-2026 (0.1.1: #308, a data port access waits for the FIFO as AWAIT holds the A-bus)
+ *    Modified:     26-12-2026 (0.1.2: #313, the SCU's DMA and the DMAC at the CD block board), 21-12-2026 (0.1.1: #308, a data port access waits for the FIFO as AWAIT holds the A-bus)
  *    Author:       Sebastian Toyos
  */
 
@@ -257,11 +257,11 @@ bool CdBoard::runTo(uint64_t cycle)
 }
 
 // The board runs, its SH-1 with it, to each change of the FIFO DREQ1's units make (cdblock_host_fifo_due) until the
-// access can be served or nothing more is on its way. The cycles run past `due` are the board's ahead of the next
-// run, which runs that much less.
-bool CdBoard::awaitFifo(bool write, size_t words)
+// access can be served, nothing more is on its way or the next change is past `until`. The cycles run past `due`
+// are the board's ahead of the next run, which runs that much less.
+int CdBoard::awaitFifo(bool write, size_t words, uint64_t until)
 {
-	bool ran = false;
+	int ran = 0;
 	if (!this->failed.empty() || this->holding)
 	{
 		return ran;
@@ -274,17 +274,25 @@ bool CdBoard::awaitFifo(bool write, size_t words)
 			return ran;
 		}
 		const uint64_t at = cdblock_host_fifo_due(this->b);
-		if (at == 0 || !runTo(at))
+		if (at == 0)
 		{
 			return ran;
 		}
-		ran = true;
+		if (at > until)
+		{
+			return -1;
+		}
+		if (!runTo(at))
+		{
+			return ran;
+		}
+		ran = 1;
 	}
 }
 
 //? A CPU that reaches the board at a cycle it has already run past (the slave, whose part of a segment comes after the
 //? master's) sees it as it stands there: the board does not run back.
-int64_t CdBoard::access(uint64_t offset, uint64_t hz, bool dataPort, bool write, size_t words)
+int64_t CdBoard::access(uint64_t offset, uint64_t hz, bool dataPort, bool write, size_t words, uint64_t limit)
 {
 	if (!this->failed.empty() || this->holding || hz == 0)
 	{
@@ -298,7 +306,23 @@ int64_t CdBoard::access(uint64_t offset, uint64_t hz, bool dataPort, bool write,
 		}
 		this->ahead = offset;
 	}
-	if (!dataPort || !awaitFifo(write, words))
+	if (!dataPort)
+	{
+		return -1;
+	}
+	// The board's cycle at `limit`: the one it stands at when a run or a wait already took it past.
+	uint64_t until = UINT64_MAX;
+	if (limit != UINT64_MAX)
+	{
+		until = limit > this->ahead ? this->due + (this->remainder + (limit - this->ahead) * CD_BOARD_SH1_HZ) / hz
+			: cdblock_clock_cycles(this->b);
+	}
+	const int waited = awaitFifo(write, words, until);
+	if (waited < 0)
+	{
+		return PENDING;
+	}
+	if (waited == 0)
 	{
 		return -1;
 	}

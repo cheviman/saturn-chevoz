@@ -1,9 +1,9 @@
 /**
  *    Name:         system_bus.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.3.41
+ *    Version:      0.3.42
  *    Created:      17-11-2026
- *    Modified:     26-12-2026 (0.3.41: #337, the CPUs write TEMP and MEMS, their words' order; #332, a change of MSLC takes a while
+ *    Modified:     26-12-2026 (0.3.42: #313, the SCU's DMA and the DMAC at the CD block board), 26-12-2026 (0.3.41: #337, the CPUs write TEMP and MEMS, their words' order; #332, a change of MSLC takes a while
  *                  to show), 22-12-2026 (0.3.40: #189, the line fills outside high work RAM and the 4 MB RAM cartridge's accesses, the console's;
  *                  0.3.39: #329, the V blank's erase is made at V-Blank-OUT, comments; 0.3.38: #329, VBE's level is the one it had at the first H-Blank-IN after V-Blank-IN;
  *                  0.3.37: #284, #253, the console drive's seek by its distance, its FAD and BUSY, and the same start again
@@ -1030,6 +1030,10 @@ bool saturn::SystemBus::useCdBoard(const std::vector<uint8_t>& firmware, std::st
 void saturn::SystemBus::cdBoardRun(int64_t cycles)
 {
 	if(!this->cdBoard || cycles <= 0) return;
+	// The SCU's DMA goes first through the segment the board is about to run (#313): its words at the data port run the
+	// board to their own cycles, and what is left of the segment runs after them.
+	if(this->plan && std::any_of(this->scuDmaRuns.begin(), this->scuDmaRuns.end(), [this](const ScuDmaRun& r) { return this->_scuDmaOnPort(r); }))
+		this->scuDmaCatchUp(this->plan->cycle + cycles);
 	if(!this->cdBoard->advance(static_cast<uint64_t>(cycles), this->clockHz()) && !this->cdBoardFailureShown)
 	{
 		this->cdBoardFailureShown = true;
@@ -1466,6 +1470,10 @@ void SystemBus::_scuDmaAdvance(int64_t now)
 			{
 				const int64_t cost = this->_scuDmaStepCycles(r);
 				if(now != INT64_MAX && r.at + cost > now) { waits = true; break; }
+				if(this->cdBoard && now != INT64_MAX)
+				{
+					if(!this->_scuDmaBoardStep(r, now) || r.at + cost > now) { waits = true; break; }
+				}
 				this->_scuDmaStep(r);
 				r.at += cost;
 			}
@@ -1637,7 +1645,9 @@ uint32_t SystemBus::_scuDsta()
 	{
 		const ScuDmaRun& run = this->scuDmaRuns[i];
 		// A held transfer (_scuDmaHold) stays in operation, its time spent or not.
-		if(i == 0 && run.begun && run.lastEntry && !run.held && run.at + this->_scuDmaStretchLeft(run) <= now) continue;
+		// Nor is one through the board's data port stopped before its end: the FIFO can hold it past its time (#313).
+		if(i == 0 && run.begun && run.lastEntry && !run.held && !this->_scuDmaOnPort(run)
+			&& run.at + this->_scuDmaStretchLeft(run) <= now) continue;
 		dsta |= (running ? SCU_DSTA_D0WT : SCU_DSTA_D0MV) << (SCU_DSTA_LEVEL_SHIFT * run.level);
 		running = true;
 	}
@@ -6313,7 +6323,7 @@ void SystemBus::_buildWaits()
 	// The board's (#313): each access catches it up, and one the data port can't serve waits for it.
 	if(this->cdBoard)
 		for(uint32_t p = (SCU_CS2_FIRST >> 16); p <= ((SCU_CS2_END - 1) >> 16); p++)
-			this->waitTable[p].slots = true;
+			this->waitTable[p].slots = this->waitTable[p].board = true;
 	this->Bus::waits = this->waitTable.data();
 }
 
@@ -6417,16 +6427,64 @@ bool SystemBus::_vdp2BankAllCpu(uint32_t bank)
 	return this->vdp2TimingsPerCycle != 0 && (this->vdp2CpuTimings[bank] & all) == all;
 }
 
+// The data port: its A-bus address, and its register among the CD block's (CR's window).
+bool SystemBus::_cdDataPort(uint32_t address)
+{
+	const uint32_t area = address & 0x07FFFFFF;
+	if(area >= CD_DTR_AT && area < CD_DTR_END) return true;
+	return area >= CD_REGS_AT && area < CD_REGS_END && SystemBus::_cdDecodes(area) && SystemBus::_cdRegister(area) == CD_REG_DTR;
+}
+
+// Whether a transfer's words may go through the board's data port. An indirect table's entries are read when reached,
+// so any of them may.
+bool SystemBus::_scuDmaOnPort(const ScuDmaRun& r) const
+{
+	return this->cdBoard && ((r.mode & SCU_DXMD_MOD) || SystemBus::_cdDataPort(r.srcStart) || SystemBus::_cdDataPort(r.dst));
+}
+
+// The transfer's next step against the board's data port (#313): the board runs to the step's own cycle, r.at, and a
+// FIFO that can't serve it (empty for a read, full for a write) holds the transfer until DREQ1's unit that serves it,
+// as AWAIT holds the A-bus cycle: r.at moves to that unit's cycle. `now` is how far the engine is being brought: a unit
+// ending past it leaves the step waiting at `now`, and false. With nothing on its way the step goes at once, as a
+// CPU's access does (CdBoard::awaitFifo).
+//? Whether the SCU gives the A-bus or the engine up while AWAIT is low isn't known: read here as one A-bus cycle that
+//? AWAIT lengthens, so the engine keeps both. The CPUs aren't held for it: item 08's hold of the CPUs off a DMA's buses
+//? isn't modelled. With nothing on its way an empty FIFO gives 0 to the engine as to a CPU; not measured.
+bool SystemBus::_scuDmaBoardStep(ScuDmaRun& r, int64_t now)
+{
+	const bool read = SystemBus::_cdDataPort(r.src), write = SystemBus::_cdDataPort(r.dst);
+	if((!read && !write) || this->smpcCdHeld) return true;
+	// The engine reads its source a long word whatever is left (_scuDmaStep); what it writes is what is left.
+	const size_t written = (std::min(r.cnt - r.done, SCU_LONG) + 1) / 2;
+	const int64_t start = this->plan->cycle;
+	for(const bool writes : { false, true })
+	{
+		if(!(writes ? write : read)) continue;
+		const int64_t served = this->cdBoard->access(static_cast<uint64_t>(std::max<int64_t>(0, r.at - start)),
+			this->clockHz(), true, writes, writes ? written : SCU_LONG / 2, static_cast<uint64_t>(std::max<int64_t>(0, now - start)));
+		if(this->cdBoard->takeFlagWrites()) this->_cdUpdateIrq();
+		if(served == CdBoard::PENDING)
+		{
+			r.at = std::max(r.at, now);
+			return false;
+		}
+		if(served >= 0) r.at = std::max(r.at, start + served);
+	}
+	return true;
+}
+
 // Bus::slotWait for the CD block's board (#313): the board runs to the access's own cycle, and a data port access the
 // FIFO can't serve holds the SH-2 until DREQ1's unit brings the word, or makes room for it, as AWAIT holds the A-bus
 // (#308). The board's HIRQ writes on the way raise the interrupt then.
-//? Only an SH-2's accesses come here. The SCU's DMA reads and writes the port with the board where the last segment or
-//? access left it, and waits no time: where each of its words falls in the board's time isn't modelled.
+// An SH-2's accesses come here, its own and its DMAC's (Sh2::_dmaTransfer); the SCU's DMA has its own way in
+// (_scuDmaBoardStep).
+//? The SCU DSP's DMA reads and writes the port with the board where the last segment or access left it, and waits no
+//? time.
 uint32_t SystemBus::_cdBoardWait(uint32_t area, uint32_t size, bool write, int64_t when)
 {
 	if(!this->cdBoard || this->smpcCdHeld) return 0;
 	const bool registers = area >= CD_REGS_AT && area < CD_REGS_END && SystemBus::_cdDecodes(area);
-	const bool dataPort = (area >= CD_DTR_AT && area < CD_DTR_END) || (registers && SystemBus::_cdRegister(area) == CD_REG_DTR);
+	const bool dataPort = SystemBus::_cdDataPort(area);
 	if(!dataPort && !registers) return 0;
 	// The access's cycle into the segment running: the board stands at the segment's start, or past it.
 	const int64_t start = (this->plan ? this->plan->cycle : 0) * 100;
