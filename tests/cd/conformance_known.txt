@@ -16,13 +16,7 @@ time-cmok-04 interface#5
 time-cmok-06-nothing-open interface#5
 time-cmok-wait interface#5
 time-cmok-02 interface#5
-report-no-disc interface#4
-toc-no-disc interface#4
-play-with-no-disc interface#4
-auth-no-disc interface#4
-auth-tray-open-closes-the-gate interface#4
-boot-answers-before-the-first-report interface#1 play#1
-startup-to-pause-at-150 play#7
+auth-no-disc interface#5
 hardware-info-paused interface#9
 hardware-info-before-the-first-report interface#9
 hardware-info-tray-open interface#9
@@ -36,12 +30,9 @@ end-transfer-stopped-at-100-words interface#15
 end-transfer-nothing-read interface#15
 end-transfer-one-sector-whole interface#16
 transfer-open-answer-and-drdy interface#20
-flags-tray-by-hand-efls-after-dchg play#28
-open-tray play#5
 play-into-the-audio-pregap-never-reports-it play#15
 play-repeat-seeks-again play#11
 play-audio-pend-before-the-pause play#17
-play-with-the-tray-open-is-kept play#9
 seek-past-the-lead-out play#21
 pend-seek-inside-and-outside-the-range play#18
 scan-forward-to-the-range-end play#30
@@ -62,7 +53,6 @@ fs-second-command-replaces-the-first files#13
 fs-root-and-scope files#15 files#16
 fs-root-known-is-read-directly files#16
 fs-abort-idle files#16
-auth-before-the-drive-is-ready auth#2
 auth-header-without-ring auth#3
 auth-header-in-the-15th-sector auth#3
 auth-refused-header-closes-the-gate auth#9

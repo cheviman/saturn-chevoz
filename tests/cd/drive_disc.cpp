@@ -70,6 +70,7 @@ namespace
 	// Red Book: a disc's first sector is FAD 150, 00:02:00; the lead-out follows the last sector.
 	constexpr uint32_t FAD_FIRST = 150;
 	constexpr uint32_t FAD_A_LEADOUT = FAD_FIRST + DATA_SECTORS;      // 214
+	constexpr int STARTUP_SECONDS = 4;
 	constexpr uint32_t SECTORS_A_SECOND = 75;                         // a CD's frames a second, at 1x
 	constexpr uint32_t FAD_B_TRACK2 = FAD_FIRST + 2 * SECTORS_A_SECOND; // 300, 00:02:00 into the file
 	constexpr uint32_t FAD_B_LEADOUT = FAD_FIRST + AUDIO_SECTORS;     // 450
@@ -117,6 +118,9 @@ namespace
 	// the 204 words of the data port, big-endian.
 	std::array<uint8_t, TOC_BYTES> getToc(saturn::SystemBus& bus)
 	{
+		// The drive reads the disc first: until it holds the TOC, 02 answers WAIT (spec/cdblock/play.md section 5).
+		// The console's took 3.12 s (#235).
+		for(int i = 0; i < STARTUP_SECONDS; i++) bus.cdTick(SECOND_OF_SECTORS);
 		bus.writeWord(CD_CR1_AT, CMD_GET_TOC);
 		bus.writeWord(CD_CR1_AT + CD_CR_STEP, 0);
 		bus.writeWord(CD_CR1_AT + CD_CR_STEP * 2, 0);

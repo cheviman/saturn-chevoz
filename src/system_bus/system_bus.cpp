@@ -2254,34 +2254,9 @@ void SystemBus::_cdCommand()
     // block switches to normal operation (CR1-CR4 = responses and periodic report).
     this->cdSignaturePresent = false;
 
-    // NO DISC: historical behavior (NODISC). The BIOS boot depends
-    // on this answering exactly like this. Everything new goes behind the if.
-    if(!this->cdReader)
-    {
-        // Which command was requested. It has to be looked at BEFORE CR1 is overwritten with NODISC.
-        uint8_t cmd = (this->cdCmdCr[0] >> 8) & 0xFF;
-        auto w = [this](uint32_t off, uint16_t v) { this->_writeRegBE(this->cdRegs.data(), off, v & 0xFFFF, 2); };
-        w(0x18, 0x0700);   // CR1: (status 0x07 NODISC << 8) | is_cdrom<<7 | repcount
-        w(0x1C, 0xFFFF);   // CR2: (ctrl_adr << 8) | tno  (no track)
-        w(0x20, 0xFFFF);   // CR3: (idx << 8) | (fad >> 16)
-        w(0x24, 0xFFFF);   // CR4: fad  (invalid position with no disc)
-        this->cdHirq |= 0x0001 | 0x0002;   // CMOK (command ok) | DRDY (drive ready)
-
-        // Abort File (0x75) CANCELS the filesystem operation in progress. With no disc
-        // there is nothing to cancel, so it finishes on the spot: the hardware considers it
-        // finished anyway and raises EFLS ("filesystem finished"). In Mednafen
-        // (cdb.c) Abort File only sets FLS.Abort, and the COMMAND COPROCESSOR
-        // -which runs on the clock, disc or no disc- is the one that fires EFLS.
-        // Here that path does not exist without a disc: this stub answers and returns without
-        // going through _cdExecute(), so the Abort File got lost and EFLS NEVER came
-        // back. The BIOS sends Abort File in its "checking disc format" routine and
-        // then POLLS EFLS, so the boot WITH NO DISC kept spinning
-        // forever: BGON=0 (no layer on) and a black screen.
-        if(cmd == 0x75) this->cdHirq |= CD_HIRQ_EFLS;
-
-        this->_cdUpdateIrq();          // assert the CD interrupt if appropriate
-        return;
-    }
+    // With no disc the commands are the same ones: the drive is in a state of its own (spec/cdblock/play.md).
+    this->_cdEnsureDrive();
+    if(!this->cd) return;
     // A SAROO carries these out and sets CMOK, and writes no answer (#333; tpunix/SAROO, saturn_cdc.c, 12-02-2026,
     // read in cheviman/saturn-fullset#991): CR1-CR4 hold what the command before left, a WAIT of its among them.
     const uint8_t code = (this->cdCmdCr[0] >> 8) & 0xFF;
@@ -2397,8 +2372,20 @@ bool SystemBus::mountDisc(CdReader* reader)
     if(this->cdBoard) { this->cdBoard->mount(reader); return true; }
     // A block CDOFF holds in reset sees the disc when CDON releases it (_cdRelease, #103).
     if(this->smpcCdHeld || this->cdBootFields > 0) return true;
-    this->cd = std::make_unique<CdState>();
-    this->_cdStateInitial();
+    // A tray closed by hand keeps the block's buffers, filters and settings, and raises no DCHG (spec/cdblock/play.md
+    // section 5, no DCHG and no EFLS at any step). What the opening still had to show is shown.
+    const bool closed = this->cd && (this->cd->phase == "bandeja" || this->cd->phase == "nodisc");
+    if(closed)
+    {
+        if(this->cd->trayReports >= 3) this->_cdIrq(CD_HIRQ_DCHG);
+        if(this->cd->trayReports >= 2) this->_cdIrq(CD_HIRQ_EFLS);
+        this->cd->trayReports = 0;
+    }
+    else
+    {
+        this->cd = std::make_unique<CdState>();
+        this->_cdStateInitial();
+    }
     this->_cdBuildToc();
     this->_cdTranslateToc();
     // DISC JUST INSERTED: THE DRIVE IS BUSY, NOT READY (27-07-2026).
@@ -2428,22 +2415,83 @@ bool SystemBus::mountDisc(CdReader* reader)
     // transition above, no figure. //? The console's power on with a disc wasn't measured: it's taken as after CDON.
     this->cdBootRest = static_cast<int32_t>((this->cdDriveOde ? CD_SPINUP_ODE_MS : CD_SPINUP_CONSOLE_MS) *
         CD_SECTORS_PER_SEC / CD_MS_PER_S);
-    this->_cdPositionFrom(0x800000 | 150);
-    this->cd->currentSector = this->cd->pos.fad;
-    // DCHG is signaled RIGHT AWAY -the disc changed at this instant, the hardware knows that
-    // immediately- but EFLS (end of filesystem operation) only when it is ready.
-    this->_cdIrq(CD_HIRQ_DCHG);
+    // No position until the drive's first report (spec/cdblock/play.md section 5).
+    this->cd->startReported = false;
+    this->_cdNoPosition();
+    this->cd->currentSector = 150;
+    if(!closed) this->_cdIrq(CD_HIRQ_DCHG);
     return true;
 }
 // ==== chunk system_bus_05 ====
+// The tray opened by hand. The block keeps its buffers, filters and settings; DCHG comes at the drive's next report
+// and EFLS at the one after (spec/cdblock/play.md, native.md play#28).
 void SystemBus::ejectDisc()
 {
 	cdReader = nullptr;
-	cd = nullptr;
-	if(cdBoard) { cdBoard->eject(); return; }   // the board's drive (#179)
+	if(cdBoard) { cd = nullptr; cdBoard->eject(); return; }   // the board's drive (#179)
 	if(smpcCdHeld || cdBootFields > 0) return;   // held, or not up yet: nothing to report (#103)
-	_writeRegBE(cdRegs.data(), 0x18, 0x0700, 2);   // CR1 = NODISC
-	_cdIrq(CD_HIRQ_DCHG | CD_HIRQ_EFLS);
+	_cdEnsureDrive();
+	if(cd->phase == "bandeja") return;
+	_cdOpenTray();
+	cd->trayReports = 3;
+}
+
+void SystemBus::_cdEnsureDrive()
+{
+	if(cd || cdBoard || cdReader || smpcCdHeld || cdBootFields > 0) return;
+	_cdStateInitial();
+	_cdBuildToc();
+	_cdTranslateToc();
+	cd->tocBuf.fill(0xFF);
+	//? The drive's search for a disc, status 0 for 3.26 s in the bench (a model after a JVC drive), isn't modelled:
+	//? no console figure.
+	cd->phase = "nodisc";
+	cd->pos.status = CD_ST_NODISC;
+	_cdNoPosition();
+}
+
+// A drive request (10, 11, 12) the drive can't run now (spec/cdblock/play.md, sections 5 and 0x10). With no disc it
+// is answered and the tray opens. Before the drive's first report it is dropped; with the tray open or the disc still
+// being read it is kept, and runs after the pause at 150.
+bool SystemBus::_cdKeepRequest(const uint16_t* cr)
+{
+	CdState& cd = *this->cd;
+	if(cd.phase != "nodisc" && cd.phase != "bandeja" && cd.phase != "starting") return false;
+	const uint8_t status = cd.pos.status;
+	cd.pos.status = CD_ST_BUSY;
+	this->_cdRespStatus(false, 0);
+	cd.pos.status = status;
+	if(cd.phase == "nodisc")
+	{
+		this->_cdOpenTray();
+		cd.trayReports = 4;
+	}
+	else if(cd.phase == "bandeja" || cd.startReported)
+	{
+		std::copy(cr, cr + 4, cd.kept.begin());
+		cd.hasKept = true;
+	}
+	return true;
+}
+
+// The kept request, run once the disc is read: the host has its answer already, so CR1-CR4, CMOK and whatever
+// command is on its way stay as they are.
+void SystemBus::_cdRunKept()
+{
+	CdState& cd = *this->cd;
+	cd.hasKept = false;
+	uint8_t regs[CD_REG_CR4 + 2 - CD_CR_FIRST];
+	std::memcpy(regs, this->cdRegs.data() + CD_CR_FIRST, sizeof regs);
+	const bool read = cd.resultsRead;
+	const uint16_t cmok = this->cdHirq & 0x0001;
+	const auto cr = this->cdCmdCr;
+	for(size_t i = 0; i < 4; i++) this->cdCmdCr[i] = cd.kept[i];
+	this->_cdExecute();
+	this->cdCmdCr = cr;
+	std::memcpy(this->cdRegs.data() + CD_CR_FIRST, regs, sizeof regs);
+	cd.resultsRead = read;
+	this->cdHirq = (this->cdHirq & ~0x0001) | cmok;
+	this->_cdUpdateIrq();
 }
 
 // Internal state of the CD block with a disc mounted.
@@ -2786,7 +2834,12 @@ void SystemBus::_cdOpenTray()
 {
 	CdState& cd = *this->cd;
 	cd.phase = "bandeja";
-	cd.pos.status = CD_ST_OPEN;
+	cd.pos.status = CD_ST_BUSY;   // 0 until the report that says OPEN (spec/cdblock/play.md section 3)
+	cd.hasKept = false;
+	// The file system's state is reset: what EFLS tells the host (play.md section 4).
+	this->_cdFlsReset();
+	cd.fileInfoValid = false;
+	cd.rootDirValid = false;
 	// No position is known with the tray open: every byte of it reads FFH (native.md play#5, drive#7).
 	this->_cdNoPosition();
 	// Nor the TOC: 02 gives FFH in every byte and 03 FFFF FFFF until a disc is in again (native.md play#2).
@@ -2814,7 +2867,7 @@ void SystemBus::_cdCutGet(int32_t pnum)
 void SystemBus::_cdNoPosition()
 {
 	CdPos& p = this->cd->pos;
-	p.isCdrom = true; p.repcount = 0x7F;
+	p.isCdrom = true;
 	p.fad = 0xFFFFFF; p.relFad = 0xFFFFFF;
 	p.ctrlAdr = 0xFF; p.idx = 0xFF; p.tno = 0xFF;
 }
@@ -2823,7 +2876,6 @@ void SystemBus::_cdNoPosition()
 uint8_t SystemBus::_cdStatusBase(bool rejected, uint8_t mod)
 {
 	if (rejected) return CD_ST_REJECTED;
-	if (!this->cdReader) return CD_ST_NODISC;
 	return (this->cd->pos.status | mod) & 0xFF;
 }
 
@@ -2836,7 +2888,7 @@ void SystemBus::_cdMakeReport(bool rejected, uint8_t mod)
 	// (spec/cdblock/interface.md 4.2 and play.md; native.md interface#8).
 	const bool mark = p.isCdrom && (this->cd->phase == "playing" || p.fad == 0xFFFFFF);
 	this->_cdWriteCr(
-		(this->_cdStatusBase(rejected, mod) << 8) | (mark ? 0x80 : 0x00) | (p.repcount & 0x7F),
+		(this->_cdStatusBase(rejected, mod) << 8) | (p.fad == 0xFFFFFF ? 0xFF : (mark ? 0x80 : 0x00) | (p.repcount & 0x7F)),
 		(p.ctrlAdr << 8) | p.tno,
 		(p.idx << 8) | ((static_cast<uint32_t>(p.fad) >> 16) & 0xFF),
 		p.fad & 0xFFFF);
@@ -3431,12 +3483,8 @@ void SystemBus::cdTick(double sectors)
 	// The pending command first, disc or none: the firmware answers every command without one (interface.md 4.3,
 	// native.md interface#19). It waited behind the disc's test, and with the tray empty it was answered only when a
 	// second command came.
-	if(this->cdCmdPending >= 0 && (!this->cdReader || !this->cd))
-	{
-		this->cdCmdPending -= sectors;
-		if(this->cdCmdPending < 0) this->_cdResolveCommand();
-	}
-	if(!this->cdReader || !this->cd) return;
+	this->_cdEnsureDrive();
+	if(!this->cd) return;
 	CdState& cd = *this->cd;
 	// (The drive spin-up after inserting a disc is handled by _cdDriveStep, which is the
 	// drive's state machine: see the "starting" phase.)
@@ -3491,10 +3539,10 @@ void SystemBus::cdTick(double sectors)
 // 133,333 cycles of 20 MHz), 16.626 ms with the tray open. An audio sector's lasts two, 1/75 s.
 //? Audio's (1x) isn't measured. Nor is a real drive's with a disc turning: the bench's figure is a model of it.
 //? The console's reports came unevenly in a seek's first 50 to 120 ms (cd_seek): they are kept even here.
-//? With no disc the native's block is not up to report (cdTick's guard).
+// With no disc, as with the tray open, 16.626 ms (spec/cdblock/interface.md 4.3).
 double SystemBus::_cdReportPeriod()
 {
-	if(this->cd->phase == "bandeja") return static_cast<double>(CD_REPORT_OPEN_US) * CD_SECTORS_PER_SEC / CD_US_PER_S;
+	if(this->cd->phase == "bandeja" || this->cd->phase == "nodisc") return static_cast<double>(CD_REPORT_OPEN_US) * CD_SECTORS_PER_SEC / CD_US_PER_S;
 	if(this->cd->phase == "playing") return static_cast<double>(this->_cdCostSector());
 	return 1;
 }
@@ -3511,6 +3559,20 @@ void SystemBus::cdPeriodic()
 void SystemBus::_cdReport()
 {
 	CdState& cd = *this->cd;
+	// The tray's opening, a step a report (spec/cdblock/play.md sections 3 and 4).
+	switch(cd.trayReports)
+	{
+		case 4: this->_cdIrq(CD_HIRQ_DCHG | CD_HIRQ_EFLS); cd.trayReports = 1; break;
+		case 3: this->_cdIrq(CD_HIRQ_DCHG); cd.trayReports = 2; break;
+		case 2: this->_cdIrq(CD_HIRQ_EFLS); cd.trayReports = 1; break;
+		case 1: cd.pos.status = CD_ST_OPEN; cd.trayReports = 0; break;
+	}
+	if(cd.phase == "starting" && !cd.startReported)
+	{
+		cd.startReported = true;
+		this->_cdPositionFrom(0x800000 | 150);
+		cd.currentSector = cd.pos.fad;
+	}
 	this->_cdUpdateSubQ();
 	// Until the first command arrives, CR1-CR4 hold the "CDBLOCK" signature and the
 	// report must NOT overwrite it: the BIOS polls it for hundreds of frames (its
@@ -3548,7 +3610,8 @@ void SystemBus::_cdReport()
 //ok, 16-07-2026
 uint32_t SystemBus::_cdCostSector()
 {
-	if(this->cd->phase == "seeking") return 1;
+	// The startup's steps too: its time is the console's (#235), whatever track the disc starts with.
+	if(this->cd->phase == "seeking" || this->cd->phase == "starting") return 1;
 	return (this->cd->pos.ctrlAdr & 0x40) ? 1 : 2;
 }
 
@@ -3583,15 +3646,18 @@ void SystemBus::_cdDriveStep()
 		cd.phase = "paused";
 		cd.pos.status = CD_ST_PAUSE;
 		cd.playLockPending = true;
-		// Only now has the operation finished: EFLS is what the software takes as
-		// "the block can work now".
-		this->_cdIrq(CD_HIRQ_EFLS);
+		cd.startReported = true;
+		this->_cdPositionFrom(0x800000 | 150);
+		cd.currentSector = cd.pos.fad;
+		// No DCHG and no EFLS at any step of the startup (spec/cdblock/play.md section 5).
+		if(cd.hasKept) this->_cdRunKept();
 		return;
 	}
 
 	// Tray open (command 0x05): the drive neither spins nor reads. It leaves this state when
 	// a disc is mounted again, which is "closing the tray".
-	if(cd.phase == "bandeja") { cd.pos.status = CD_ST_OPEN; return; }
+	if(cd.phase == "bandeja") { cd.pos.status = cd.trayReports ? CD_ST_BUSY : CD_ST_OPEN; return; }
+	if(cd.phase == "nodisc") { cd.pos.status = CD_ST_NODISC; return; }
 
 	if(cd.phase == "seeking")
 	{
@@ -4034,10 +4100,9 @@ void SystemBus::_cdExecute()
 		// 05 alone is taken: it opens the tray and ends the check (spec/cdblock/auth.md, native.md auth#5).
 		if(cmd == 0x05)
 		{
-			this->_cdFlsReset();
 			this->_cdOpenTray();
+			cd.trayReports = 4;
 			this->_cdResp(0x00FF, 0xFFFF, 0xFFFF, 0xFFFF);
-			this->_cdIrq(CD_HIRQ_DCHG | CD_HIRQ_EFLS);
 			return;
 		}
 		this->_cdResp(0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF);
@@ -4075,7 +4140,8 @@ void SystemBus::_cdExecute()
 		}
 
 		case 0x02:   // Get TOC: delivers the 408 bytes of the TOC through the DTR
-			if(cd.dt.active) { this->_cdRespStatus(false, CD_ST_WAIT); break; }
+			// WAIT while no TOC is held yet (spec/cdblock/play.md section 5).
+			if(cd.dt.active || cd.phase == "starting") { this->_cdRespStatus(false, CD_ST_WAIT); break; }
 			this->_cdResp((this->_cdStatusBase(false, CD_ST_DTREQ) << 8), 0xCC, 0, 0);
 			this->_cdDtInit({0xFF}, 0xCC, false);
 			this->_cdIrq(CD_HIRQ_DRDY);
@@ -4083,6 +4149,7 @@ void SystemBus::_cdExecute()
 
 		case 0x03:   // Get Session Info
 		{
+			if(cd.phase == "starting") { this->_cdRespStatus(false, CD_ST_WAIT); break; }
 			const uint8_t session = cr[0] & 0xFF;
 			uint32_t fad; uint8_t rsw;
 			if(session == 0)      { fad = 150 + cd.toc.tracks[100].lba; rsw = 0x01; }  // whole disc
@@ -4090,7 +4157,7 @@ void SystemBus::_cdExecute()
 			// 0x03, native.md play#4: 0100 0096 for a track at 300).
 			else if(session == 1) { rsw = static_cast<uint8_t>(cd.toc.first); fad = cd.toc.tracks[cd.toc.first].lba; }
 			else                  { fad = 0xFFFFFF; rsw = 0xFF; }                      // does not exist
-			if(cd.phase == "bandeja") { fad = 0xFFFFFF; rsw = 0xFF; }   // the TOC is forgotten
+			if(cd.phase == "bandeja" || cd.phase == "nodisc") { fad = 0xFFFFFF; rsw = 0xFF; }   // no TOC
 			this->_cdResp((this->_cdStatusBase(false, 0) << 8), 0,
 				(rsw << 8) | ((fad >> 16) & 0xFF), fad & 0xFFFF);
 			break;
@@ -4099,7 +4166,7 @@ void SystemBus::_cdExecute()
 		case 0x04:   // Initialize CD System
 			// With the tray open or the drive still coming up (status 6 or 0) it only answers, and the status stays
 			// (spec/cdblock/interface.md 0x04, native.md interface#14).
-			if(cd.phase == "bandeja" || cd.phase == "starting") { this->_cdRespStatus(false, 0); break; }
+			if(cd.phase == "bandeja" || cd.phase == "starting" || cd.phase == "nodisc") { this->_cdRespStatus(false, 0); break; }
 			cd.playEndIrq = 0;
 			cd.pendLateRest = 0;
 			cd.playEnd = 0x800000;
@@ -4126,11 +4193,19 @@ void SystemBus::_cdExecute()
 			// The tray stays open until a disc is mounted: mountDisc() is
 			// literally "closing the tray" and already signals DCHG on its own.
 			// 05 on an open tray changes nothing and raises no second DCHG (spec/cdblock/play.md, native.md play#6).
-			if(cd.phase == "bandeja") { this->_cdRespStatus(false, 0); break; }
-			this->_cdOpenTray();
+		{
+			// The answer is status 0 over the position before, open tray or not; DCHG and EFLS come with the next
+			// report (spec/cdblock/play.md 0x05). Before the drive's first report it is dropped.
+			const bool open = cd.phase == "bandeja";
+			const uint8_t status = cd.pos.status;
+			cd.pos.status = CD_ST_BUSY;
 			this->_cdRespStatus(false, 0);
-			this->_cdIrq(CD_HIRQ_DCHG | CD_HIRQ_EFLS);
+			cd.pos.status = status;
+			if(open || (cd.phase == "starting" && !cd.startReported)) break;
+			this->_cdOpenTray();
+			cd.trayReports = 4;
 			break;
+		}
 
 		case 0x06:   // End Data Transfer: closes the transfer in progress
 		{
@@ -4166,6 +4241,7 @@ void SystemBus::_cdExecute()
 
 		case 0x10:   // Play Disc
 		{
+			if(this->_cdKeepRequest(cr)) break;
 			uint32_t start = ((cr[0] & 0xFF) << 16) | cr[1];
 			uint32_t end    = ((cr[2] & 0xFF) << 16) | cr[3];
 			const uint8_t mode = (cr[2] >> 8) & 0xFF;
@@ -4221,6 +4297,7 @@ void SystemBus::_cdExecute()
 
 		case 0x11:   // Seek Disc
 		{
+			if(this->_cdKeepRequest(cr)) break;
 			cd.pos.status = CD_ST_BUSY;
 			this->_cdRespStatus(false, 0);
 			const uint32_t dest = ((cr[0] & 0xFF) << 16) | cr[1];
@@ -4256,6 +4333,7 @@ case 0x12:   // Scan: fast forward (0) / rewind (1)
 				// it is scanning.
 				const uint32_t addr = cr[0] & 0xFF;
 				if(addr >= 0x02) { this->_cdRespStatus(true, 0); break; }
+				if(this->_cdKeepRequest(cr)) break;
 				cd.pos.status = CD_ST_BUSY;
 				this->_cdRespStatus(false, 0);
 				this->_cdInitScan(static_cast<int8_t>(addr));
@@ -4936,17 +5014,16 @@ case 0x55:   // Exec FAD Search: searches for a sector by FAD within a partition
 				// rejected (spec/cdblock/auth.md, native.md auth#1).
 				if(cr[1] & 0xFF) { this->_cdRespStatus(true, 0); break; }
 				if(this->cd->fls.active)             { this->_cdRespStatus(false, CD_ST_WAIT); break; }
-				// THE DRIVE HAS TO BE READY. Authenticating is READING the first sector for
-				// real, and with the disc just inserted the motor is still getting up to
-				// speed ("starting" phase, see mountDisc). Accepting the command there
-				// starts the filesystem machine on a drive that cannot read.
-				// Measured with diag/dchg-sequence.mjs: on a hot disc change the
-				// BIOS launches Auth at frame 432 with the drive spinning up, it does not complete,
-				// and it RETRIES the whole sequence (33 + 44 polling GetStatus lost);
-				// only the second attempt, with the drive paused, authenticates (authType
-				// 0x00 -> 0x04). Answering WAIT to the first one, the BIOS waits and authenticates
-				// ONCE, which is what it does with the disc inserted from boot.
-				if(this->cd->phase == "starting") { this->_cdRespStatus(false, CD_ST_WAIT); break; }
+				// A drive that is not ready (before the TOC is read, tray open, no disc) ends the check at once with
+				// result 0, EFLS and nothing sent to the drive (spec/cdblock/auth.md, "The disc check", step 1; EFLS 948
+				// cycles after E0 with no disc). Until #208 it answered WAIT while the drive started.
+				if(this->cd->phase == "starting" || this->cd->phase == "bandeja" || this->cd->phase == "nodisc")
+				{
+					this->_cdRespStatus(false, 0);
+					this->cd->authType = 0x00;
+					this->_cdIrq(CD_HIRQ_EFLS);
+					break;
+				}
 				this->_cdRespStatus(false, 0);
 				if(!(this->cd->toc.tracks[1].control & 0x4))
 				{
