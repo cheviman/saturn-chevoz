@@ -15,6 +15,7 @@
 #include "debug/event_watch.h"
 
 #include "debug/debugger.h"
+#include "debug/sh2_disasm.h"
 #include "machine/machine.h"
 #include "sh2/sh2.h"
 #include "system_bus/system_bus.h"
@@ -120,34 +121,13 @@ namespace debug
 			return true;
 		}
 
-		// MOV.W and MOV.L @(disp,PC),Rn (SH7604 hardware manual, MOV (immediate data)): does the one at `pc` read
-		// `address`?
+		// Is the instruction at `pc` a PC-relative load of `address` (a literal, which never changes)?
 		bool literalLoad(Sh2& c, uint32_t pc, uint32_t address)
 		{
 			uint32_t op = 0;
 			if(!peek(c, pc, 2, op)) return false;
-			if((op & 0xF000) == 0xD000) return ((pc & ~3u) + 4 + (op & 0xFF) * 4) == address;
-			if((op & 0xF000) == 0x9000) return (pc + 4 + (op & 0xFF) * 2) == address;
-			return false;
-		}
-
-		// The instruction's mnemonic as sh2-ops.def writes it, with its operands' letters.
-		const char* mnemonicOf(uint16_t op)
-		{
-			struct Row { const char* code; const char* mnemonic; };
-			static constexpr Row ROWS[] = {
-#define SH2_OP(handler, code, states, mnemonic) { code, mnemonic },
-#include "sh2/sh2-ops.def"
-#undef SH2_OP
-			};
-			for(const Row& r : ROWS)
-			{
-				bool fits = true;
-				for(int i = 0; i < 16 && fits; i++)
-					if(r.code[i] == '0' || r.code[i] == '1') fits = ((op >> (15 - i)) & 1) == (r.code[i] - '0');
-				if(fits) return r.mnemonic;
-			}
-			return "(undefined)";
+			const Sh2Code code = sh2Disassemble(static_cast<uint16_t>(op), pc);
+			return code.literal && code.address == address;
 		}
 
 		void registersText(std::string& out, const char* name, const Sh2& c)
@@ -336,13 +316,13 @@ namespace debug
 			out += "\n";
 			if(options_.code)
 			{
-				out += "\nInstructions around PC " + hex(event.pc) + " (address, code, mnemonic):\n";
+				out += "\nInstructions around PC " + hex(event.pc) + " (address, code, instruction):\n";
 				for(uint32_t at = event.pc - CODE_AROUND * 2; at != event.pc + (CODE_AROUND + 1) * 2; at += 2)
 				{
 					uint32_t op = 0;
 					if(peek(*c, at, 2, op))
 						out += std::string(at == event.pc ? "> " : "  ") + hex(at) + " " + hex(op, 4) + " " +
-							mnemonicOf(static_cast<uint16_t>(op)) + "\n";
+							sh2Disassemble(static_cast<uint16_t>(op), at).text + "\n";
 				}
 			}
 		}

@@ -14,6 +14,7 @@ Author:       Sebastian Toyos
 Usage: alerts.py <chevoz_headless> <work folder>
 """
 
+import re
 import json
 import socket
 import struct
@@ -336,7 +337,7 @@ def main():
 	Stub.mode, Stub.got = "good", []
 	run("sf", watch + ["--annotate", url, "--annotate-code", "--annotate-no-image"], "coded")
 	context = text_of(Stub.got[0]) if Stub.got else ""
-	check("Instructions around" in context and "MOV.B @Rm,Rn" in context and isinstance(Stub.got[0][1]["messages"][1]["content"], str),
+	check("Instructions around" in context and re.search(r" mov\.b @r\d+,r\d+", context) and isinstance(Stub.got[0][1]["messages"][1]["content"], str),
 		"--annotate-code gives the instructions, --annotate-no-image no screen", context)
 	for bad in ("http://example.com/", "http://127.0.0.1.example.com:80", "http://10.0.0.1:8090", "https://127.0.0.1",
 			"http://user@127.0.0.1", "http://127.0.0.1@example.com"):
