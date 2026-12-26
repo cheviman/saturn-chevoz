@@ -102,6 +102,8 @@ namespace machine
 	// The high-level CD block's drive (#235, #254, --drive): false the console's own with its measured times, the
 	// default; true an ODE in its place, the drive before 15-12-2026. The caller's setting: build() gives it to the bus.
 	extern bool cdDriveOde;
+	// --drive saroo (#333): a SAROO in the block's place, with cdDriveOde true. The caller's setting, as cdDriveOde.
+	extern bool cdDriveSaroo;
 
 	// The debugging core's view inside a frame (#164): the frame loop calls these at the points a debugger stops at,
 	// so a stop needs no copy of the loop. Null when nobody debugs, and the caller's setting as scspSampleGrain: not
@@ -223,7 +225,9 @@ namespace machine
 	// 51: an optimized INTBACK's time over, kept for the next one (#287).
 	// 52: the SCU DSP's clock and its DMA's end, and its event, EV_SCU_DSP (#224).
 	// 53: the VDP2's registers by display line (#339).
-	const uint32_t STATE_VERSION = 53;
+	// 54: which disc is in the drive, the program's or --drive-disc's, and the second disc's name in the header (#312); the
+	// CD block board's cycles run ahead for a host access (#313); the time to the drive's next report (#331).
+	const uint32_t STATE_VERSION = 54;
 	std::vector<uint8_t> saveState();
 	void loadState(const std::vector<uint8_t>& bytes);
 	// The product number a state was saved with, without loading it ("" when the bytes aren't a state).

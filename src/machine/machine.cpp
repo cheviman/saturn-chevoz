@@ -698,6 +698,7 @@ namespace machine
 	bool fullNamesDisc = false;
 	std::vector<uint8_t> cdblockFirmware;
 	bool cdDriveOde = false;
+	bool cdDriveSaroo = false;
 
 	// Reads a backup image (--backup, --cart-backup, #32) over `size` bytes at `dest`. A missing file is not an
 	// error: the run starts with the memory as the console leaves it and the file is written at the end. A file of
@@ -1122,6 +1123,32 @@ namespace machine
 	// saveState's last size: how much its next stream reserves (#266). Atomic: the history saves on the core thread.
 	static std::atomic<size_t> stateBytesHint{ 0 };
 
+	// What names the second disc (#312): an audio CD has no product number, so its tracks' table names it, with the
+	// product number when it has one. "" without --drive-disc.
+	//? Two discs with the same tracks, sector for sector in length, are not told apart: hashing the image's bytes would
+	//? cost every save its size.
+	static std::string driveDiscName()
+	{
+		if(!driveDisc) return std::string();
+		std::vector<uint8_t> table;
+		const auto put = [&table](uint64_t v)
+		{
+			for(int shift = 0; shift < 64; shift += 8) table.push_back(static_cast<uint8_t>(v >> shift));
+		};
+		for(const CdReader::Track& t : driveDisc->tracks)
+		{
+			put(t.number);
+			put(t.type == "audio" ? 1 : 0);
+			put(t.sectorSize);
+			put(t.lbaStart);
+			put(t.sectorsCount);
+		}
+		char hash[9];
+		std::snprintf(hash, sizeof hash, "%08X", fnv1a(table.data(), table.size()));
+		const auto* info = driveDisc->info();
+		return (info ? info->productNumber + " " : std::string()) + std::to_string(driveDisc->tracks.size()) + " tracks " + hash;
+	}
+
 	// The header: what the state needs mounted to mean anything. Saving writes this machine's; loading compares.
 	static void walkHeader(StateIo& s)
 	{
@@ -1132,6 +1159,8 @@ namespace machine
 		s.io(version);
 		s.io(product);
 		s.io(bios);
+		std::string drive = driveDiscName();
+		s.io(drive);
 		if(!s.loading) return;
 		if(version != STATE_VERSION)
 			throw StateError("the state is version " + std::to_string(version) + ", this build reads " + std::to_string(STATE_VERSION));
@@ -1139,6 +1168,9 @@ namespace machine
 			throw StateError("the state is of the disc " + product + ", the disc mounted is " + discProduct());
 		if(bios != biosHash())
 			throw StateError("the state was saved with another BIOS");
+		if(drive != driveDiscName())
+			throw StateError("the state's second disc (--drive-disc) is " + (drive.empty() ? std::string("none") : drive)
+				+ ", this run's is " + (driveDisc ? driveDiscName() : std::string("none")));
 	}
 
 	// This file's statics, then every chip. The order is the file's: a change to it is a new STATE_VERSION.
@@ -1157,6 +1189,15 @@ namespace machine
 		s.ioFixed(pcHistory, "master PC history");
 		s.io(historyPcWritten);   // any value: masked to the ring where it is used
 		plan.serialize(s);
+		// Which disc the drive holds (#312): wiring the bus keeps, so a load puts it back before the bus's part, the
+		// CD block's board among it.
+		bool swapped = driveDisc && !bus.cdDriveNext;
+		s.io(swapped);
+		if(s.loading)
+		{
+			s.require(!swapped || driveDisc, "second disc in the drive");
+			if(driveDisc) bus.wireDrive(swapped ? driveDisc.get() : reader.get(), swapped ? nullptr : driveDisc.get());
+		}
 		bus.serialize(s);
 		cpu->serialize(s);
 		cpuSlave->serialize(s);
@@ -1295,6 +1336,7 @@ namespace machine
 
 		wireChips();
 		bus.cdDriveOde = cdDriveOde;
+		bus.cdDriveSaroo = cdDriveSaroo;
 		// The CD block (#179): the board with the caller's firmware, or the high-level one; the log says which.
 		if(!cdblockFirmware.empty())
 		{

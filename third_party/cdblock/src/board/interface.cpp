@@ -193,6 +193,24 @@ uint16_t Interface::host_response_word(unsigned index)
     return response[index];
 }
 
+bool Interface::peek_fifo(size_t ahead, uint16_t &word) const
+{
+    if (ahead < port.size())
+    {
+        word = port[ahead];
+        return true;
+    }
+    if (arrives_at && ahead == port.size())
+    {
+        word = arriving;
+        return true;
+    }
+    if (arrives_at || unit_due)
+        return false;
+    word = 0;
+    return true;
+}
+
 void Interface::host_clear_flags(uint16_t keep)
 {
     hirq &= keep;

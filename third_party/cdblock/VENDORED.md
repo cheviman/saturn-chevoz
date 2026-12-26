@@ -135,6 +135,10 @@ from `spec/cdblock` alone. A copy carries only what the native builds and tests.
   the sector", a loop in the DRAM that loses alike in each of eight windows of a double speed sector, which fails
   with the sector's units at one instant. Not offered upstream yet.
 
+- Reads with no effect for a debugger (cheviman/saturn-chevoz#231): `include/cdblock.h`, `src/api.cpp` and
+  `src/board/interface.{h,cpp}` add `cdblock_host_peek_response_word` and `cdblock_host_peek_fifo`, which leave CR4
+  unread and the FIFO as it is. `emu/tests/cd/host_board.cpp` has the test. Not offered upstream yet.
+
 ## Upstream's open issues
 
 What upstream's tracker says the board does not do yet, each with our issue, so that work on the board (#179) and

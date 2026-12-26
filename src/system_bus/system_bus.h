@@ -336,6 +336,9 @@ public:
     static constexpr uint32_t CD_PARTITIONS = 0x18;
     static constexpr uint32_t CD_SECTOR_SIZE = 2352;
     static constexpr uint32_t CD_SECTORS_PER_SEC = 150;
+    // The drive's report period with its tray open, in us (#331, spec/cdblock/interface.md 4.3: 332,520 cycles of the
+    // bench's 20 MHz). With a disc in, the period is a sector's.
+    static constexpr uint32_t CD_REPORT_OPEN_US = 16626;
     
     static constexpr double FRAC_ACTIVE_LINE = 0.80;
     static constexpr uint32_t POINTS_PER_LINE = 0x1AB;
@@ -512,6 +515,7 @@ public:
         int32_t seekRemaining;
         double seekReportRest;   // sectors left before a seek's own FAD is the one reported, 0 when it is (#284)
         int32_t seekBusyRest;    // drive steps the seek in progress still reports BUSY (#284)
+        double reportRest = 1;   // cdTick's sectors left before the drive's next report (#331)
         uint32_t seekFromFad;    // where the pickup was when the seek in progress began (#284)
         uint32_t sectorsAfterSeek;
         // The console's drive's first Play after its spin-up (#235): the one cd_auth measured, set when the drive
@@ -664,6 +668,8 @@ public:
     // CDOFF puts it in the drive (_cdDriveSwap), and the block CDON releases finds it as it finds the disc at power on.
     // Null: the drive keeps its disc. Wiring, as cdReader: the machine owns the disc.
     CdReader* cdDriveNext = nullptr;
+    // Both, as a save state says they were (#312): the machine calls it before the bus's part of the state.
+    void wireDrive(CdReader* inDrive, CdReader* next);
     std::unique_ptr<CdState> cd;
     // The CD block run low level on its SH-1 board (#179), when a firmware file was given (useCdBoard): the
     // registers, the data port, the interrupt, the disc and the SMPC's CDOFF/CDON go to it, and the high-level CD
@@ -672,6 +678,13 @@ public:
     // The CD drive the high-level block has (#235, #254): the console's own, with its measured times, the default
     // since 15-12-2026; or, when true, an ODE in its place, the native's drive until then (--drive ode).
     bool cdDriveOde = false;
+    // --drive saroo (#333): a SAROO in the block's place. Set with cdDriveOde: the seeks and the authentication are the
+    // ODE's, and on top of them nine commands leave CR1-CR4 as they were (_cdCommand) and data sectors come 7 times
+    // as fast (_cdStepCost).
+    bool cdDriveSaroo = false;
+    // 7 times a 2x drive, 1050 sectors a second: cheviman/saturn-fullset's runs (#34; 1 MB in 867 ms, #995).
+    //? How it varies with the file or the card isn't measured, nor audio's: CD-DA keeps its own 75 a second.
+    static constexpr double CD_SAROO_DATA_SPEED = 7;
     
     Sh2* cpuMaster = nullptr;
     Sh2* cpuSlave = nullptr;
@@ -979,6 +992,7 @@ public:
     // The CD block's register an access at `a` reaches, by A5-A2 (#82), and one 16-bit bus cycle to it.
     static uint32_t _cdRegister(uint32_t a);
     uint16_t _cdReadReg(uint32_t reg);
+    uint32_t _cdBoardWait(uint32_t area, uint32_t size, bool write, int64_t when);
     void _cdWriteReg(uint32_t reg, uint16_t value, bool strobe);
     void formatBackup();
     // Leaves the internal backup memory as nothing has formatted it yet (chevoz_headless --unformatted, #32).
@@ -1023,8 +1037,11 @@ public:
     bool _cdEndReached();
     void _cdVerifyResume();
     void cdTick(double sectors);   // a fraction of a sector per segment (the JS number)
-    void cdPeriodic();
+    void cdPeriodic();     // once a field: a block CDON released coming up (#103)
+    void _cdReport();      // one report of the drive: Q subchannel, the periodic report and SCDQ (#331)
+    double _cdReportPeriod();   // the time to the next one, in cdTick's sectors
     uint32_t _cdCostSector();
+    double _cdStepCost();   // the next step's time in cdTick's sectors, the SAROO's data sectors faster (#333)
     void _cdDriveStep();
     void _cdUpdateSubQ();
     uint32_t _cdFiFad(const uint8_t* table, uint32_t off);

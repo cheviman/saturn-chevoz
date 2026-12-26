@@ -211,6 +211,7 @@ namespace saturn
 		s.io(v.seekReportRest);   // #284, version 49, with the two after it
 		s.io(v.seekBusyRest);
 		s.io(v.seekFromFad);
+		s.io(v.reportRest);   // #331, version 50
 		s.io(v.sectorsAfterSeek);
 		s.io(v.playLockPending);   // #235, version 38
 		s.io(v.playCmdStart);
