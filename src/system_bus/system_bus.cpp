@@ -4812,7 +4812,9 @@ uint32_t SystemBus::scspRead(uint32_t off, int size)
 	// State of the MIDI FIFOs ($404), also dynamic.
 	if(off < 0x406 && off + size > 0x404) this->_scspRefreshMidi();
 	// DSP internal buffers ($C00-$EBF): TEMP, MEMS and MIXS.
-	if(off >= 0xC00 && off < 0xEC0) this->_scspRefreshDsp(off);
+	// Every entry the read touches: a long at an entry's second word reaches the next one.
+	for(uint32_t o = off & ~3u; o < off + size; o += 4)
+		if(o >= 0xC00 && o < 0xEC0) this->_scspRefreshDsp(o);
 	// Write-only bits read 0 (#114): the register keeps what was written, for the chip's own use, and only the read
 	// drops it (_scspReadMask).
 	const uint32_t v = this->_readRegBE(this->scspRam.data(), off, size);
@@ -4863,6 +4865,8 @@ uint32_t SystemBus::_scspReadMask(uint32_t word)
 // -more than the whole rest of the chip put together- for something that none of the 10 games measured with
 // diag/scsp-fidelity.mjs ever reads. Resolved on read it costs zero when nobody
 // asks and it is exact when someone does.
+// Each entry is two words, the LOW bits at the lower address and bits 23-8 (MIXS 19-4) at the higher (ST-077-R2
+// p. 33, Figure 4.7). Before #337 the two were the other way round.
 void SystemBus::_scspRefreshDsp(uint32_t off)   //ok, 28-07-2026
 {
 	auto* m = this->scspEngine;
@@ -4872,23 +4876,32 @@ void SystemBus::_scspRefreshDsp(uint32_t off)   //ok, 28-07-2026
 	{
 		uint32_t i = (off - 0xC00) >> 2;                 // TEMP: 128 x 24 bits
 		uint32_t v = m->dspTemp[i] & 0xFFFFFF;
-		w(0xC00 + i * 4, (v >> 8) & 0xFFFF);          // TEMP[23:8]
-		w(0xC02 + i * 4, v & 0xFF);                   // TEMP[7:0]
+		w(0xC00 + i * 4, v & 0xFF);                   // TEMP[7:0]
+		w(0xC02 + i * 4, (v >> 8) & 0xFFFF);          // TEMP[23:8]
 	}
 	else if(off < 0xE80)
 	{
 		uint32_t i = (off - 0xE00) >> 2;                 // MEMS: 32 x 24 bits
 		uint32_t v = m->dspMems[i] & 0xFFFFFF;
-		w(0xE00 + i * 4, (v >> 8) & 0xFFFF);
-		w(0xE02 + i * 4, v & 0xFF);
+		w(0xE00 + i * 4, v & 0xFF);                   // MEMS[7:0]
+		w(0xE02 + i * 4, (v >> 8) & 0xFFFF);          // MEMS[23:8]
 	}
 	else
 	{
 		uint32_t i = (off - 0xE80) >> 2;                 // MIXS: 16 x 20 bits
 		uint32_t v = m->dspMixs[i] & 0xFFFFF;
-		w(0xE80 + i * 4, (v >> 4) & 0xFFFF);          // MIXS[19:4]
-		w(0xE82 + i * 4, v & 0xF);                    // MIXS[3:0]
+		w(0xE80 + i * 4, v & 0xF);                    // MIXS[3:0]
+		w(0xE82 + i * 4, (v >> 4) & 0xFFFF);          // MIXS[19:4]
 	}
+}
+
+// TEMP's or MEMS's entry at `off` (longword aligned, C00H-E7FH), from the registers back into the DSP.
+void SystemBus::_scspStoreDsp(uint32_t off)
+{
+	auto r = [this](uint32_t o) { return (static_cast<uint32_t>(this->scspRam[o]) << 8) | this->scspRam[o + 1]; };
+	const uint32_t v = (r(off + 2) << 8) | (r(off) & 0xFF);
+	if(off < 0xE00) this->scspEngine->dspTemp[(off - 0xC00) >> 2] = static_cast<int32_t>(v);
+	else this->scspEngine->dspMems[(off - 0xE00) >> 2] = static_cast<int32_t>(v);
 }
 
 // $404: MOFULL(12) MOEMP(11) MIOVF(10) MIFULL(9) MIEMP(8) + MIBUF[7:0].
@@ -5165,7 +5178,18 @@ void SystemBus::scspWrite(uint32_t off, uint32_t val, int size)
 		}
 		return;
 	}
+	// TEMP and MEMS are written by the CPUs too (ST-077-R2 p. 107, #337), and the DSP keeps its own: each entry the
+	// write touches is brought from the DSP, written, and given back, so a byte or a word changes its own bits alone.
+	//? A write while a program runs: here it lands between two samples' programs (the 128 steps run at once), and
+	//? what the console does with one isn't measured.
+	const bool dsp = this->scspEngine && off < 0xE80 && off + size > 0xC00;
+	if(dsp)
+		for(uint32_t o = off & ~3u; o < off + size; o += 4)
+			if(o >= 0xC00 && o < 0xE80) this->_scspRefreshDsp(o);
 	_writeRegBE(scspRam.data(), off, val, size);
+	if(dsp)
+		for(uint32_t o = off & ~3u; o < off + size; o += 4)
+			if(o >= 0xC00 && o < 0xE80) this->_scspStoreDsp(o);
 	// TIMA/TIMB/TIMC: THE TIMER'S NEXT COUNT TAKES THE WRITTEN VALUE, AS THE CONSOLE DOES (#112). The manual says
 	// counting starts right after TIMA, TIMB and TIMC are written (ST-077-R2 p. 94), the request
 	// coming when the count reaches FFH, (255 - TIMx) counts after it (pp. 93-94, Tables 4.33-4.37). The console

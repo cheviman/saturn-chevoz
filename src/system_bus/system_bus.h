@@ -1003,6 +1003,7 @@ public:
     // read.
     bool peekByte(uint32_t a, uint8_t& out, const char*& why);
     void _scspRefreshDsp(uint32_t off);
+    void _scspStoreDsp(uint32_t off);
     void _scspRefreshMidi();
     uint32_t _scspWordWritten(uint32_t base, uint32_t off, uint32_t val, int size);
     uint32_t _scspTimWritten(uint32_t base, uint32_t off, uint32_t val, int size);
