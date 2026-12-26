@@ -10,10 +10,11 @@
  *                  #291: what load put in the machine, for an ELF's symbols to be checked against.
  *                  #265: back to the last write of an address.
  *                  #262: whether a stop holds the frame, for the video viewers (debug/video.h).
+ *                  #319: the SCSP's slots as the chip runs them.
  *                  #328: the notices of the SCSP's DSP writing its ring over what the program put in sound RAM.
- *    Version:      0.4.0
+ *    Version:      0.5.0
  *    Created:      04-12-2026
- *    Modified:     22-12-2026 (0.4.0: #328, dspRingNotices), 21-12-2026 (0.3.4: #262, frameIsHeld; 0.3.1: #291, the BIOS and the program loaded; 0.3.2: #265, runBackToWrite; 0.3.3: #303, a disc's
+ *    Modified:     26-12-2026 (0.5.0: #319, soundSlots), 22-12-2026 (0.4.0: #328, dspRingNotices), 21-12-2026 (0.3.4: #262, frameIsHeld; 0.3.1: #291, the BIOS and the program loaded; 0.3.2: #265, runBackToWrite; 0.3.3: #303, a disc's
  *                  1st-read program), 12-12-2026
  *    Author:       Sebastian Toyos
  */
@@ -94,6 +95,33 @@ namespace debug
 		bool sleeping;
 	};
 	Registers readRegisters(Cpu cpu);
+
+	// One of the SCSP's 32 slots as the chip runs it (#319): what its registers say of it and what no register holds,
+	// the envelope's segment and level and where the phase is. Position, segment and level are what $408 gives for the
+	// slot MSLC names (system_bus.cpp's _scspRefreshCa: CA is position / 4096, the segment, level / 32).
+	struct SoundSlot
+	{
+		bool keyOn = false;         // KYONB ($00 b11)
+		bool sounding = false;      // the sound generator runs it: false once its envelope is off (released to 3FFH, or
+		                            // a one-pass sample past LEA)
+		int phase = 3;              // the envelope's segment, $408's SGC: 0 attack, 1 decay 1, 2 decay 2, 3 release
+		uint16_t level = 0x3FF;     // the envelope's attenuation, 0 (the loudest) to 3FFH; 3FFH once it is off
+		uint32_t position = 0;      // the sample it plays, counted from SA; 0 once its release ended ($408's CA)
+		bool pcm8 = false;          // PCM8B
+		int loop = 0;               // LPCTL: 0 none, 1 forward, 2 reverse, 3 alternating
+		int octave = 0;             // OCT, -8 to 7
+		uint32_t fns = 0;           // FNS
+		uint32_t start = 0;         // SA, a byte address in sound RAM
+		uint32_t loopStart = 0;     // LSA, in samples from SA
+		uint32_t loopEnd = 0;       // LEA, the same
+		int totalLevel = 0;         // TL as written
+		int directLevel = 0, directPan = 0;     // DISDL, DIPAN
+		int effectLevel = 0, effectPan = 0;     // EFSDL, EFPAN
+		int attackRate = 0, decay1Rate = 0, decay2Rate = 0, releaseRate = 0, decayLevel = 0;   // AR, D1R, D2R, RR, DL
+	};
+	constexpr size_t SOUND_SLOTS = 32;
+	// Read from the engine's own state and the registers' store: changes nothing. Throws DebugError with no machine.
+	std::array<SoundSlot, SOUND_SLOTS> soundSlots();
 
 	// The ring of PCs each SH-2 keeps in a Session (Sh2::histPc, 16 of them), oldest first: how it got where it is.
 	// Zeros until that many instructions ran.

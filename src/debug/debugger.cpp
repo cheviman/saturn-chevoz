@@ -1,9 +1,9 @@
 /**
  *    Name:         debugger.cpp
  *    Description:  The debugging core of debug/debugger.h (#7) over the machine of machine/machine.h.
- *    Version:      0.4.0
+ *    Version:      0.5.0
  *    Created:      04-12-2026
- *    Modified:     22-12-2026 (0.4.0: #328, the DSP's ring notices), 21-12-2026 (0.3.7: #262, frameIsHeld; 0.3.6: #34, readMemory takes a page's run of memory at once; 0.3.1: #291, load keeps the BIOS and the program it put in; 0.3.2: #265, runBackToWrite: the
+ *    Modified:     26-12-2026 (0.5.0: #319, soundSlots), 22-12-2026 (0.4.0: #328, the DSP's ring notices), 21-12-2026 (0.3.7: #262, frameIsHeld; 0.3.6: #34, readMemory takes a page's run of memory at once; 0.3.1: #291, load keeps the BIOS and the program it put in; 0.3.2: #265, runBackToWrite: the
  *                  frame's hooks counted, a seek to one of them and the SH-2s' writes recorded in a replay; 0.3.3: #303, a disc's
  *                  1st-read program kept at load, a file past work RAM high's size not read; 0.3.4: #311, a 1st-read file CdReader::readFile refuses is no program; 0.3.5: #295, the Action Replay's flash and
  *                  Comms Link as a register region), 12-12-2026 (#233: a disc's file by the loader's own list, discFileOf; 0.2.0: #164, steps, breakpoints,
@@ -79,6 +79,8 @@ namespace debug
 		constexpr uint32_t ONCHIP_AT = 0xFFFFFE00, ONCHIP_BYTES = 0x200;
 		// The VDP1's COPR, two bytes of its registers: reading it walks the drawing in progress (ST-013-R3, 4.8).
 		constexpr uint32_t COPR_END = VDP1_COPR + 2;
+
+		constexpr uint32_t SLOT_REG_BYTES = 0x20;      // a slot's registers (ST-077-R2 p. 25, Figure 4.2)
 
 		uint64_t writeCount = 0;
 
@@ -374,6 +376,49 @@ namespace debug
 		out.running = which == Cpu::Master || bus.smpcSlaveOn;
 		out.halted = c.halted;
 		out.sleeping = c.sleeping;
+		return out;
+	}
+
+	std::array<SoundSlot, SOUND_SLOTS> soundSlots()
+	{
+		requireMachine();
+		const ScspEngine* engine = bus.scspEngine;
+		if(!engine) throw DebugError("no SCSP");
+		std::array<SoundSlot, SOUND_SLOTS> out;
+		for(size_t i = 0; i < SOUND_SLOTS; i++)
+		{
+			const ScspSlot& s = engine->slots[i];
+			// The registers as written (ST-077-R2 p. 25, Figure 4.2: 20H bytes a slot, big-endian words).
+			const auto word = [&](uint32_t off) -> int
+			{
+				const size_t at = i * SLOT_REG_BYTES + off;
+				return bus.scspRam[at] << 8 | bus.scspRam[at + 1];
+			};
+			const int envelope = word(0x08), loop = word(0x0A), level = word(0x0C), sends = word(0x16);
+			SoundSlot& slot = out[i];
+			slot.keyOn = s.key != 0;
+			slot.sounding = !s.egOff;
+			slot.phase = s.ecurp & 3;
+			slot.level = static_cast<uint16_t>(s.egOff ? SCSP_ENV_MASK : s.att);
+			slot.position = s.egOff && s.ecurp == PHASE_RELEASE ? 0 : static_cast<uint32_t>(s.fcnt) >> SCSP_FREQ_LB;
+			slot.pcm8 = s.pcm8b != 0;
+			slot.loop = s.lpctl;
+			slot.octave = s.oct;
+			slot.fns = static_cast<uint32_t>(s.fns);
+			slot.start = static_cast<uint32_t>(s.sa);
+			slot.loopStart = static_cast<uint32_t>(word(0x04));
+			slot.loopEnd = static_cast<uint32_t>(word(0x06));
+			slot.totalLevel = level & 0xFF;
+			slot.directLevel = sends >> 13 & 7;
+			slot.directPan = sends >> 8 & 0x1F;
+			slot.effectLevel = sends >> 5 & 7;
+			slot.effectPan = sends & 0x1F;
+			slot.attackRate = envelope & 0x1F;
+			slot.decay1Rate = envelope >> 6 & 0x1F;
+			slot.decay2Rate = envelope >> 11 & 0x1F;
+			slot.releaseRate = loop & 0x1F;
+			slot.decayLevel = loop >> 5 & 0x1F;
+		}
 		return out;
 	}
 

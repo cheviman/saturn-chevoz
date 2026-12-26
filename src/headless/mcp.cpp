@@ -2,9 +2,9 @@
  *    Name:         mcp.cpp
  *    Description:  The MCP face of the debugging contract (#7): chevoz_headless --mcp speaks the Model Context
  *                  Protocol over stdio, its tools the calls of debug/debugger.h.
- *    Version:      0.4.0
+ *    Version:      0.5.0
  *    Created:      04-12-2026
- *    Modified:     22-12-2026 (0.4.0: #328, load's dsp_ring_notices), 12-12-2026 (0.2.0: #164, step what, write_register, breakpoints and watchpoints, input, save_state and
+ *    Modified:     26-12-2026 (0.5.0: #319, sound_slots), 22-12-2026 (0.4.0: #328, load's dsp_ring_notices), 12-12-2026 (0.2.0: #164, step what, write_register, breakpoints and watchpoints, input, save_state and
  *                  load_state; 0.3.0: #6, step_back, history and run's frame hashes; 0.3.1, 21-12-2026: #266, load_state reads its
  *                  file in one go; 0.3.2, 21-12-2026: #291, add_breakpoint by symbol or file:line, read_memory by symbol; 0.3.3,
  *                  21-12-2026: #265, run_back_to_write; 0.3.4, 21-12-2026: #303, an ELF given with a disc; 0.3.5, 21-12-2026: #295, load's cart ar;
@@ -1026,6 +1026,46 @@ namespace
 		})));
 	}
 
+	// The SCSP's 32 slots (#319), as debug::soundSlots reads them.
+	Json toolSoundSlots()
+	{
+		static const char* const PHASES[] = { "attack", "decay1", "decay2", "release" };
+		static const char* const LOOPS[] = { "none", "forward", "reverse", "alternating" };
+		const auto number = [](double n) { return saturn::jsonNumber(n); };
+		std::vector<Json> out;
+		const auto slots = debug::soundSlots();
+		for (size_t i = 0; i < slots.size(); i++)
+		{
+			const debug::SoundSlot& s = slots[i];
+			out.push_back(saturn::jsonObject({
+				{ "slot", number(static_cast<double>(i)) },
+				{ "key_on", saturn::jsonBool(s.keyOn) },
+				{ "sounding", saturn::jsonBool(s.sounding) },
+				{ "phase", saturn::jsonString(PHASES[s.phase]) },
+				{ "level", number(s.level) },
+				{ "position", number(s.position) },
+				{ "format", saturn::jsonString(s.pcm8 ? "pcm8" : "pcm16") },
+				{ "loop", saturn::jsonString(LOOPS[s.loop]) },
+				{ "octave", number(s.octave) },
+				{ "fns", number(s.fns) },
+				{ "start", saturn::jsonString(hexAddress(s.start)) },
+				{ "loop_start", number(s.loopStart) },
+				{ "loop_end", number(s.loopEnd) },
+				{ "tl", number(s.totalLevel) },
+				{ "disdl", number(s.directLevel) },
+				{ "dipan", number(s.directPan) },
+				{ "efsdl", number(s.effectLevel) },
+				{ "efpan", number(s.effectPan) },
+				{ "ar", number(s.attackRate) },
+				{ "d1r", number(s.decay1Rate) },
+				{ "d2r", number(s.decay2Rate) },
+				{ "rr", number(s.releaseRate) },
+				{ "dl", number(s.decayLevel) }
+			}));
+		}
+		return toolOk(saturn::writeJson(saturn::jsonObject({ { "slots", saturn::jsonArray(std::move(out)) } })));
+	}
+
 	Json toolPropose(const Json& args, const debug::Session& session, const McpOptions& options)
 	{
 		debug::Proposal proposal;
@@ -1801,6 +1841,7 @@ namespace
 		addTool("save_state", "Save the whole machine into a new file, which must end in .state and not exist yet (the window's save state). Only between two frames: inside one held by a stop, step a frame first.", fileSchema);
 		addTool("load_state", "Load a save state saved with this build, disc and BIOS. A frame held by a stop is run to its end first.", fileSchema);
 		addTool("screenshot", "The frame as the console would output it now, as a PNG image. file: also write the PNG to this path, which must end in .png and not exist yet.", shotSchema);
+		addTool("sound_slots", "The SCSP's 32 slots as the chip runs them (ST-077-R2): key_on (KYONB), sounding (false once the envelope is off), phase (attack, decay1, decay2, release), level (the envelope's attenuation, 0 loudest to 1023), position (the sample it plays, from SA; 0 once its release ended), and the registers: format, loop, octave, fns, start (byte address in sound RAM), loop_start, loop_end (samples), tl, disdl, dipan, efsdl, efpan, ar, d1r, d2r, rr, dl. Reading changes nothing.", emptySchema);
 		addTool("vdp1_list", "VDP1's command list as the next draw walks it from VRAM 0, each table decoded (ST-013-R3 6): its 16 words, skip, jump (next, assign, call, return), command, the CMDPMOD fields, CMDCOLR, the character's address and size, the vertices as the command reads them, the Gouraud table, its VDP1 cycles and when it starts, and the frame buffer dots it writes and their box. ended: end (the draw end table, at end), invalid or limit (4000 tables, a loop). The list is drawn again into a copy: the machine is left as it was.", emptySchema);
 		addTool("vdp1_dots", "The dots one table of vdp1_list writes (index: its place in the list), as runs [y, x0, x1] of the drawn bank, and the frame as screenshot composes it with them in magenta and the rest dimmed, as a PNG. dots counts each dot once; written counts the writes, a dot again where the table's lines cross. The machine is left as it was.", vdp1DotsSchema);
 		addTool("vdp2_screens", "VDP2's screens as its registers set them now (ST-058-R2), the renderer's own decode: per screen, drawn (false when BGON enables it but the cycle pattern or the VRAM leaves it out), bitmap or cells, cell size, colours, pattern name words, plane size, the plane addresses and bytes, scroll, zoom, priority, colour calculation and ratio, colour RAM offset, transparency, line and vertical cell scroll, line colour, shadow, mosaic and colour offset; the back screen's colour. The machine is left as it was.", emptySchema);
@@ -1941,6 +1982,8 @@ namespace
 					return rpcResult(id, toolHistory(session, toolArgs));
 				if (pName->s == "run_back_to_write")
 					return rpcResult(id, toolRunBackToWrite(session, toolArgs));
+				if (pName->s == "sound_slots")
+					return rpcResult(id, toolSoundSlots());
 				if (pName->s == "vdp1_list")
 					return rpcResult(id, toolVdp1List());
 				if (pName->s == "vdp1_dots")

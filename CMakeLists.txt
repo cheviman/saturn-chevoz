@@ -603,6 +603,11 @@ if(Python3_Interpreter_FOUND)
 	# stream in step. The control: after a poke the state parts from the run without it.
 	add_test(NAME debug_se_live COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/debug/se_live.py
 		$<TARGET_FILE:chevoz_headless> ${CMAKE_CURRENT_BINARY_DIR}/debug-se-live-test --frames 60)
+	# #319: the SCSP's slots as the chip runs them, through the MCP, on a boot ROM that keys one on and off: its level
+	# against the console's envelope rates and its position, segment and level against $408's. Reading at every frame
+	# leaves the plain run's state.
+	add_test(NAME debug_sound_slots COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/debug/sound_slots.py
+		$<TARGET_FILE:chevoz_headless> ${CMAKE_CURRENT_BINARY_DIR}/debug-sound-slots-test)
 	add_test(NAME cd_disc_folder COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/cd/disc_folder.py
 		$<TARGET_FILE:satdisc> $<TARGET_FILE:test_cd_disc_folder>)
 	# A path that is neither a disc nor a folder (#233): chevoz_headless exits with the reason instead of mounting the

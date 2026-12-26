@@ -199,6 +199,8 @@ None of them changes the emulated state: they act on how the frame is composed f
   leaves the machine as it was: what such a read would consume or clear stays (#166). The SH-2s' cache arrays and
   on-chip modules are each CPU's own, chosen by `cpu`. A register with no read free of effects is refused with the
   reason.
+- **`sound_slots` gives the SCSP's 32 slots as the chip runs them** (#319, `debug::soundSlots`): the envelope's segment
+  and level and the sample each plays, which no register holds, beside the registers. Reading changes nothing.
 - **`load` takes a program just built** besides a disc (#165): an ELF, or a bare binary with its `address`. It is put
   on a disc of its own (the SDK's `<name>.cd` beside it with its 1st-read file replaced, or an IP.BIN and the
   program), and the BIOS boots it as any disc: nothing of the boot is skipped.
@@ -263,8 +265,8 @@ None of them changes the emulated state: they act on how the frame is composed f
   host order), the tap builds it from the hardware-order reads; the core stays at the hardware level.
 - **Served:** pause, run, frame steps, instruction steps of the halted SH-2, execution breakpoints on both SH-2s, data
   watchpoints, tracepoints with their repeat policy, pokes through `writeMemory` (what section 6 marks W), the pad on
-  either port, the log block. **Left out, as empty blocks:** the shadow call stack, the host keyboard map, the SCSP's
-  decoded voices (#319), the CD drive's position (#320), the rewind stream and save slots (LST and ELS answer failed).
+  either port, the log block, the SCSP's 32 voices (#319). **Left out, as empty blocks:** the shadow call stack, the
+  host keyboard map, the CD drive's position (#320), the rewind stream and save slots (LST and ELS answer failed).
   `src/debug/se_live.h` lists them.
 
 ## 11. htmlsaturn's hooks the port keeps
