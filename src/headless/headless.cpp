@@ -36,6 +36,7 @@
 #include "debug/sci_log.h"
 #include "headless/mednafen_debug.h"
 #include "headless/zones_out.h"
+#include "headless/heaps_out.h"
 #include "headless/cpu_counts.h"
 #include "headless/vdp2_reads.h"
 #include "headless/disc_folder.h"
@@ -208,7 +209,7 @@ int main(int argc, char** argv)
 		}
 		if(argc < 4)
 		{
-			std::cerr << "Usage: " << argv[0] << " <game folder, .cue or .chd> <frames> <bios file> [--trace [dumpFrame]] [--events=F0-F1] [--png <file>] [--input <file.json>] [--dump <dir>] [--audio <file.wav>] [--smem <8 hex digits>] [--smem-file <file>] [--cart none|backup-4m|backup-8m|backup-16m|backup-32m|ram-1m|ram-4m|ar] [--backup <file>] [--cart-backup <file>] [--cart-flash <file>] [--comms-link <port>] [--unformatted] [--full-names] [--sci-out <file> [--sci-until <line> | --sci-until-prefix <start> [--sci-until-then <line>]...]...] [--mednafen-debug <file>] [--zones <file>] [--counts <file>] [--profile <frame>:<file>] [--vdp2-reads <file>] [--scsp-keys <file>] [--dsp-ring-notices] [--frame-hashes <file> [--compose-inline]] [--scu-dsp-trace <file>] [--scu-dsp-trace-max <lines>] [--scu-dsp-break <pc, hex>[:<word, hex>]] [--scu-dsp-from <frame>] [--save-state <frame>:<file>] [--load-state <file>] [--power-on-first <disc>:<frames>] [--cdblock-firmware <file>] [--drive console|ode|saroo] [--drive-disc <disc>] [--record <file>] [--replay <file>] [--log]" << std::endl;
+			std::cerr << "Usage: " << argv[0] << " <game folder, .cue or .chd> <frames> <bios file> [--trace [dumpFrame]] [--events=F0-F1] [--png <file>] [--input <file.json>] [--dump <dir>] [--audio <file.wav>] [--smem <8 hex digits>] [--smem-file <file>] [--cart none|backup-4m|backup-8m|backup-16m|backup-32m|ram-1m|ram-4m|ar] [--backup <file>] [--cart-backup <file>] [--cart-flash <file>] [--comms-link <port>] [--unformatted] [--full-names] [--sci-out <file> [--sci-until <line> | --sci-until-prefix <start> [--sci-until-then <line>]...]...] [--mednafen-debug <file>] [--zones <file>] [--heaps <file> --heaps-elf <elf> [--heaps-video on]] [--counts <file>] [--profile <frame>:<file>] [--vdp2-reads <file>] [--scsp-keys <file>] [--dsp-ring-notices] [--frame-hashes <file> [--compose-inline]] [--scu-dsp-trace <file>] [--scu-dsp-trace-max <lines>] [--scu-dsp-break <pc, hex>[:<word, hex>]] [--scu-dsp-from <frame>] [--save-state <frame>:<file>] [--load-state <file>] [--power-on-first <disc>:<frames>] [--cdblock-firmware <file>] [--drive console|ode|saroo] [--drive-disc <disc>] [--record <file>] [--replay <file>] [--log]" << std::endl;
 			std::cerr << "       " << argv[0] << " --mcp [--bios <file>] [--cart <name>] [--proposals <dir>] [--gh <full path of gh> --gh-repo <owner/name>]: speak the Model Context Protocol over stdio, the debugging contract's calls as its tools; propose_issue writes into --proposals and files with --gh only when both are given (#7)" << std::endl;
 			std::cerr << "       " << argv[0] << " --gdb <port> --bios <file> [--disc <disc, folder or ELF>] [--ip <IP.BIN>] [--address <hex>] [--cart <name>] [--host <IPv4>]: serve gdb's remote protocol on that TCP port (0: the system picks one, said on stderr), on 127.0.0.1 unless --host says otherwise; the SH-2s are threads 1 (master) and 2 (slave); monitor frame, run-to <frame> and hash (cheviman/saturn-fullset#688)" << std::endl;
 			std::cerr << "       " << argv[0] << " --se-live [<pipe name or socket path> | default] --bios <file> [--disc <disc, folder or ELF>] [--ip <IP.BIN>] [--address <hex>] [--cart <name>] [--frames <n>] [--frame-hashes <file>] [--paused] [--max-speed]: serve Saturn Explorer's live protocol (v25, its release v1.4) for its client to attach to, on \\\\.\\pipe\\SaturnExplorer (Windows) or /tmp/saturn_explorer.sock by default; frames at the machine's rate unless --max-speed; --frames ends after that many and says the hashes; --frame-hashes writes --frame-hashes' line with the state's hash after it (#34)" << std::endl;
@@ -226,6 +227,7 @@ int main(int argc, char** argv)
 			std::cerr << "  --sci-until-prefix: as --sci-until, for a line that begins with that text (one that ends on the values it measured); --sci-until-then: the line the CPU must send right after the last --sci-until or --sci-until-prefix's (Unity's summary, then OK); each --sci-until or --sci-until-prefix is a wait of its own, and the run stops at the end of the frame in which the last of them came (each CPU's own last line); a line ends one wait at most, so a wait given twice needs its line twice (#257)" << std::endl;
 			std::cerr << "  --mednafen-debug: every byte the SH-2s write to CS0's 0x02100001 (0x22100001), where libjanus's DBGIO_DEV_MEDNAFEN_DEBUG device puts its text, raw and in order; the program sees the same bus with or without it (#62)" << std::endl;
 			std::cerr << "  --zones: the program's profiling zones (Janus's <sys/profile.h>, built with PROFILE), each one's length in cycles of the SH-2 that ran it, as a Perfetto (Chrome trace JSON) file with V-blank in and the VDP1's drawings on the same timeline; the program sees the same bus with or without it (cheviman/saturn-fullset#693)" << std::endl;
+			std::cerr << "  --heaps with --heaps-elf: the heaps of the program whose ELF is given (Janus's, mm/mm_layout.h), after every frame their used and free bytes, largest free block and block counts, and at the end each block in use with the function that asked for it, as JSON; the run is the same with or without it; --heaps-video on adds each frame's bytes of VDP1 VRAM, VDP2 VRAM and colour RAM that the chips read, as vram_map counts them, which is much slower (#263)" << std::endl;
 			std::cerr << "  --counts: every frame, each SH-2's instructions, cycles, instruction cache misses, fetches the cache wasn't asked for, idle cycles and exception handling's cycles, two text lines \"<frame> <master|slave> ...\" (cpu_counts.h has the format); the frame is --frame-hashes's number; the program sees the same bus with or without it (#292)" << std::endl;
 			std::cerr << "  --profile <frame>:<file>: the cycles each SH-2 spent at each PC in that frame (--frame-hashes's number), the fetch, the cache misses and the bus's waits counted at the instruction they hold, one line \"<master|slave> <pc> <instructions> <cycles> <fetch-misses> <idle> <exceptions>\" each; tools/profile_symbols.py sums them by symbol from the ELF; the program sees the same bus with or without it (#229)" << std::endl;
 			std::cerr << "  --vdp2-reads: after every frame, each screen the VDP2's cycle patterns or ZMCTL leave without the VRAM reads it needs, one text line \"<frame> <screen> <read> <drawn|left-out> <detail>\" (ST-058-R2 Tables 3.2-3.4, 5.2 and p. 61; vdp2_reads.h has the format) (#25, #55)" << std::endl;
@@ -295,7 +297,7 @@ int main(int argc, char** argv)
 		// (headless/replay.h). They are read and written around --input's steps, so --record records a scripted
 		// --input run as well as a replay, and a replay feeds the bus through the same fields --input sets.
 		std::string recordPath, replayPath;
-		std::string inputPath, dumpDir, audioPath, smemArg, smemPath, cartName, backupPath, cartBackupPath, cartFlashPath, commsLinkArg, sciOutPath, mednafenDebugPath, zonesPath, vdp2ReadsPath, scspKeysPath, frameHashesPath, saveStateArg, loadStatePath;
+		std::string inputPath, dumpDir, audioPath, smemArg, smemPath, cartName, backupPath, cartBackupPath, cartFlashPath, commsLinkArg, sciOutPath, mednafenDebugPath, zonesPath, vdp2ReadsPath, scspKeysPath, frameHashesPath, saveStateArg, loadStatePath, heapsPath, heapsElfPath, heapsVideoArg;
 		// --power-on-first <disc>:<frames> (#130): before this run, the same process powers the machine on with another
 		// disc and the same BIOS and runs it that many frames, quietly; then this run powers on (machine::build takes
 		// that machine apart) and runs as it does in a fresh process. What it prints must be a fresh process's, byte for
@@ -337,6 +339,9 @@ int main(int argc, char** argv)
 			else if(std::string(argv[i]) == "--sci-until-then") sciUntil.push_back({true, {argv[i + 1], false}});
 			else if(std::string(argv[i]) == "--mednafen-debug") mednafenDebugPath = argv[i + 1];
 			else if(std::string(argv[i]) == "--zones") zonesPath = argv[i + 1];
+			else if(std::string(argv[i]) == "--heaps") heapsPath = argv[i + 1];
+			else if(std::string(argv[i]) == "--heaps-elf") heapsElfPath = argv[i + 1];
+			else if(std::string(argv[i]) == "--heaps-video") heapsVideoArg = argv[i + 1];
 			else if(std::string(argv[i]) == "--vdp2-reads") vdp2ReadsPath = argv[i + 1];
 			else if(std::string(argv[i]) == "--scsp-keys") scspKeysPath = argv[i + 1];
 			else if(std::string(argv[i]) == "--frame-hashes") frameHashesPath = argv[i + 1];
@@ -456,7 +461,7 @@ int main(int argc, char** argv)
 		const bool frameMode = !pngPath.empty() || !inputPath.empty() || !dumpDir.empty() || !audioPath.empty()
 			|| !backupPath.empty() || !cartBackupPath.empty() || !cartFlashPath.empty() || !commsLinkArg.empty() || !sciOutPath.empty() || !zonesPath.empty() || !vdp2ReadsPath.empty() || !scspKeysPath.empty() || !frameHashesPath.empty() || !scuDspTracePath.empty()
 			|| !saveStateArg.empty() || !loadStatePath.empty() || !countsPath.empty() || !profileArg.empty()
-			|| !recordPath.empty() || !replayPath.empty();
+			|| !recordPath.empty() || !replayPath.empty() || !heapsPath.empty();
 		if(frameMode && maxFrames < 1) { std::cerr << "HEADLESS: <frames> must be a positive integer" << std::endl; return 2; }
 		std::vector<InputStep> inputSteps;
 		if(!inputPath.empty())
@@ -701,6 +706,21 @@ int main(int argc, char** argv)
 			}
 			zones.attach(bus, *cpu, *cpuSlave);
 		}
+		// The program's heaps (#263): machine::frameObserver, a pointer of its own, which reset() doesn't touch.
+		HeapsWriter heaps;
+		if(!heapsPath.empty() || !heapsElfPath.empty())
+		{
+			std::string error;
+			if(heapsPath.empty() || heapsElfPath.empty()) error = "--heaps and --heaps-elf go together";
+			else if(!heapsVideoArg.empty() && heapsVideoArg != "on" && heapsVideoArg != "off") error = "--heaps-video is on or off";
+			else heaps.open(heapsPath, heapsElfPath, heapsVideoArg == "on", error);
+			if(!error.empty())
+			{
+				std::cerr << "HEADLESS: --heaps: " << error << std::endl;
+				delete vdp2; delete vdp1;
+				return 2;
+			}
+		}
 		// The VDP2's missing reads (#25).
 		Vdp2ReadsWriter vdp2Reads;
 		if(!vdp2ReadsPath.empty() && !vdp2Reads.open(vdp2ReadsPath))
@@ -921,6 +941,7 @@ int main(int argc, char** argv)
 			if(logLines) debug::SciLog::flush();
 			if(cpuCounts.counting()) cpuCounts.endFrame(framesEmulated);
 			if(!zonesPath.empty()) zones.endFrame(f, plan.frameStart, *vdp1);
+			if(!heapsPath.empty()) heaps.endFrame(framesEmulated);
 			if(!vdp2ReadsPath.empty()) vdp2Reads.endFrame(f, *vdp2);
 			if(traceMode || !audioPath.empty() || !frameHashesPath.empty())
 			{
@@ -1137,6 +1158,12 @@ int main(int argc, char** argv)
 		{
 			if(!zones.close()) { std::cerr << "HEADLESS: --zones: can't write " << zonesPath << std::endl; delete vdp2; delete vdp1; return 2; }
 			out << "HEADLESS: --zones: " << zones.zones() << " zones" << (zones.mismatched() ? ", " + std::to_string(zones.mismatched()) + " ends that closed no open zone left out" : std::string()) << " -> " << zonesPath << std::endl;
+		}
+		if(!heapsPath.empty())
+		{
+			std::string error;
+			if(!heaps.close(error)) { std::cerr << "HEADLESS: --heaps: " << error << std::endl; delete vdp2; delete vdp1; return 2; }
+			out << "HEADLESS: --heaps: " << heaps.summary() << std::endl;
 		}
 		if(!mednafenDebugPath.empty() && !mednafenDebug.close(bus)) { std::cerr << "HEADLESS: --mednafen-debug: can't write " << mednafenDebugPath << std::endl; delete vdp2; delete vdp1; return 2; }
 		if(!sciOutPath.empty() && !sciOut.close()) { std::cerr << "HEADLESS: --sci-out: can't write " << sciOutPath << std::endl; delete vdp2; delete vdp1; return 2; }

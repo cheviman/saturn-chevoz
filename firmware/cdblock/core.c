@@ -63,6 +63,12 @@ void cdfw_periodic(void)
 	if (hal_response_read())
 	{
 		cdfw_report_words(cr, (uint8_t)(cdfw.report.status | ST_PERIODIC));
+		if (cdfw.auth.running)
+		{
+			/* A disc check: busy, no position (auth.md, "The busy rule"). */
+			cr[0] = ST_PERIODIC << 8 | 0xff;
+			cr[1] = cr[2] = cr[3] = 0xffff;
+		}
 		hal_respond(cr);
 	}
 	hal_hirq(HIRQ_SCDQ);
@@ -82,8 +88,7 @@ static void reset_settings(void)
 	cdfw.retry = 0;
 }
 
-/* 04 (interface.md): the settings, and with bit 0 and not bit 7 the software reset. The drive's part (the pause,
- * the standby timer) comes with the drive's requests. */
+/* 04 (interface.md): the settings, with bit 0 and not bit 7 the software reset, and the drive paused. */
 static void initialize(const uint16_t cr[4])
 {
 	const uint8_t flags = (uint8_t)cr[0];
@@ -105,8 +110,11 @@ static void initialize(const uint16_t cr[4])
 		cdfw_buffer_reset();
 		cdfw.pending.command = 0;
 		reset_settings();
+		cdfw_fs_abort();
+		cdfw_play_reset();
 		hal_hirq(HIRQ_INIT_RESET);
 	}
+	cdfw_play_initialize();
 }
 
 /* FF (interface.md): raw words, no status. We run no startup checks and sum no program, so subcode 1 answers the
@@ -127,6 +135,12 @@ static void diagnostics(const uint16_t cr[4])
 static void command(const uint16_t cr[4])
 {
 	const uint8_t code = (uint8_t)(cr[0] >> 8);
+	if (cdfw.auth.running && code != 0x05)
+	{
+		static const uint16_t busy[4] = { 0xffff, 0xffff, 0xffff, 0xffff };
+		cdfw_answer(busy);
+		return;
+	}
 	switch (code)
 	{
 	case 0x00:
@@ -150,6 +164,7 @@ static void command(const uint16_t cr[4])
 		break;
 	case 0x02:
 	case 0x06:
+	case 0x20:
 	case 0x61: case 0x62: case 0x63: case 0x64: case 0x65: case 0x66: case 0x67:
 		cdfw_data_command(cr);
 		break;
@@ -162,10 +177,18 @@ static void command(const uint16_t cr[4])
 	case 0x03:
 		cdfw_session_info(cr);
 		break;
+	case 0x05: case 0x10: case 0x11: case 0x12:
+		cdfw_play_command(cr);
+		break;
+	case 0x70: case 0x71: case 0x72: case 0x73: case 0x74: case 0x75:
+		cdfw_fs_command(cr);
+		break;
+	case 0xe0: case 0xe1: case 0xe2:
+		cdfw_auth_command(cr);
+		break;
 	default:
-		/* The codes interface.md 6.1 rejects, and the ones this firmware does not have yet (#180): the drive's
-		 * requests, subcode, the file system and authentication. REJECT says the command was not
-		 * taken, which is true of them all. */
+		/* The codes interface.md 6.1 rejects, the MPEG commands of a board with no card, and the ones this
+		 * firmware does not have yet (#180). REJECT says the command was not taken, which is true of them all. */
 		cdfw_reject();
 		break;
 	}
@@ -185,10 +208,15 @@ void cdfw_step(void)
 	{
 		uint16_t cr[4];
 		hal_command_take(cr);
+		cdfw_link_poll();
 		command(cr);
+		cdfw_link_poll();
 		return;
 	}
+	cdfw_play_step();
+	cdfw_link_poll();
 	cdfw_run_pending();
+	cdfw_link_poll();
 	cdfw_xfer_step();
 	cdfw_job_step();
 }
@@ -217,7 +245,15 @@ void cdfw_boot(void)
 	cdfw.job.result = 0;
 	cdfw.pending.command = 0;
 	reset_settings();
+	cdfw.auth.running = cdfw.auth.result = cdfw.auth.gate = 0;
+	cdfw.intake = SECTORS;
+	cdfw.spare = SECTORS + 1;
 	cdfw_buffer_reset();
+	cdfw.play.action = ACT_NONE;
+	cdfw.play.reading = cdfw.play.locking = cdfw.play.startup = cdfw.play.kept_valid = 0;
+	cdfw.play.quiet = cdfw.play.count = 0;
+	cdfw_play_reset();
+	cdfw_fs_forget();
 	cdfw_drive_init();
 	/* A command written before this is lost (board.md section 8). */
 	if (hal_command_pending())

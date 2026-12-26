@@ -13,9 +13,9 @@
  *                  - vramMap: the tables, the sprite's character and the screens' pattern names where they were put.
  *                  - Observing changes nothing: the frame hashes and the state of a run that called every viewer at
  *                    every frame equal those of a run that didn't.
- *    Version:      0.2.0
+ *    Version:      0.2.1
  *    Created:      21-12-2026
- *    Modified:     26-12-2026 (0.2.0: #322, the tables other registers place), 21-12-2026
+ *    Modified:     26-12-2026 (0.2.1: #344, the coefficient table in colour RAM), 26-12-2026 (0.2.0: #322, the tables other registers place), 21-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "debug/debugger.h"
@@ -397,7 +397,7 @@ int main(int argc, char* argv[])
 		{ VDP2_REGS + 0xA0, 0x0002 }, { VDP2_REGS + 0xA2, 0xC000 }, { VDP2_REGS + 0xB0, 0 }, { VDP2_REGS + 0xB4, 0x0001 },
 		{ VDP2_REGS + 0xB6, 0x0001 }, { VDP2_REGS + 0xBC, 0x0001 }, { VDP2_REGS + 0xBE, 0x8000 }, { VDP2_REGS + BGON, 0x0013 } };
 	// The map of a machine booted with `changed` over tableRegs.
-	auto tablesWith = [&](const std::vector<Write>& changed) {
+	auto tablesWith = [&](const std::vector<Write>& changed, const std::string& memory = "vdp2-vram") {
 		std::vector<Write> regs = tableRegs;
 		regs.insert(regs.end(), changed.begin(), changed.end());
 		Session t;
@@ -408,7 +408,7 @@ int main(int argc, char* argv[])
 		longAt(0x30000 + 0x54, 0);
 		longAt(0x30000 + 0x58, 0x00010000);
 		longAt(0x30000 + 0x5C, 0);
-		return vramMap("vdp2-vram");
+		return vramMap(memory);
 	};
 	auto tables = tablesWith({});
 	check(hasRegion(tables, 0x58000, 0x58000 + 224 * 8, "nbg0 line scroll table"), "vramMap: nbg0's line scroll table, 8 bytes a line");
@@ -429,6 +429,13 @@ int main(int argc, char* argv[])
 	tables = tablesWith({ { VDP2_REGS + 0x9A, 0 }, { VDP2_REGS + 0xB4, 0 }, { VDP2_REGS + BGON, 0x0003 } });
 	check(std::none_of(tables.begin(), tables.end(), [](const VramRegion& r) { return r.what.find("table") != std::string::npos; }),
 		"control: the registers off, no table is listed");
+	// #344: with RAMCTL's CRKTE (bit 15; colour RAM mode 1) the table is in colour RAM's latter half (6.4, p.163):
+	// KTAOF places nothing there, so the 224 entries of 4 bytes from KAst 0 are 800H-B80H.
+	tables = tablesWith({ { VDP2_REGS + 0x0E, 0x9000 } }, "cram");
+	check(hasRegion(tables, 0x800, 0x800 + 224 * 4, "rbg0 coefficient table A"), "vramMap cram: the coefficient table with CRKTE");
+	tables = tablesWith({ { VDP2_REGS + 0x0E, 0x9000 } });
+	check(std::none_of(tables.begin(), tables.end(), [](const VramRegion& r) { return r.what.find("coefficient table") != std::string::npos; }),
+		"vramMap vdp2-vram: no coefficient table with CRKTE");
 	// The sprites' colour RAM: table 3's polygon drawn with the palette word 0123H, type 0 (11 bits of colour code),
 	// SPCAOS 2 (+200H): entry 323H, at 646H in colour RAM mode 0.
 	auto spriteEntry = [&](uint16_t craofb, uint32_t at) {

@@ -3,9 +3,9 @@
  *    Description:  The VDP2's part of the save state (#91): the frame's buffers, the composition's images, the
  *                  sprite layer's line color and the rotation's latches, walked in one order for saving and loading
  *                  (machine/state_io.h).
- *    Version:      0.2.0
+ *    Version:      0.2.1
  *    Created:      29-11-2026
- *    Modified:     04-12-2026 (#117: the sprite layer among the VDP2's images)
+ *    Modified:     26-12-2026 (0.2.1: #344), 04-12-2026 (#117: the sprite layer among the VDP2's images)
  *    Author:       Sebastian Toyos
  */
 
@@ -58,6 +58,7 @@ namespace saturn
 		s.io(v.coefdatasize);
 		s.io(v.coeftbladdr);
 		s.io(v.coefmode);
+		s.io(v.coefInCram);
 		s.ioIndex(v.which, STATE_VDP2_ROTATIONS, "VDP2 rotation parameter");
 		s.io(v.overPattern);
 		s.io(v.klce);

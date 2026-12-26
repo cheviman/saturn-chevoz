@@ -3,8 +3,8 @@
  * Description:  The drive link (spec/cdblock/drive.md sections 1-3) and the drive's startup (section 5): the TOC of
  *               a disc of one session and the seek to its start. It keeps the cached report and raises the
  *               periodic one (#180).
- *               Not here yet: the host's drive requests (play, seek, scan, stop, tray), sector intake, the standby
- *               timer and discs of several sessions.
+ *               The host's requests and the sectors are in play.c.
+ *               Not here: discs of several sessions.
  * Version:      0.1.0
  * Created:      26-12-2026
  * Modified:     26-12-2026
@@ -14,7 +14,6 @@
 
 #define LINK_BYTES 13
 #define CMD_READ_TOC 0x03
-#define CMD_SEEK 0x09
 #define SEEN_A0 1
 #define SEEN_A1 2
 #define SEEN_A2 4
@@ -38,6 +37,11 @@ static uint32_t toc_get(uint32_t i)
 {
 	const uint8_t *e = toc_entry(i);
 	return e ? (uint32_t)e[0] << 24 | (uint32_t)e[1] << 16 | (uint32_t)e[2] << 8 | e[3] : 0xffffffffu;
+}
+
+uint32_t cdfw_toc(uint32_t i)
+{
+	return toc_get(i);
 }
 
 static void toc_set(uint32_t i, uint8_t ctrl_adr, uint32_t value)
@@ -72,7 +76,7 @@ static uint32_t track_number(uint8_t b)
 	return (b >> 4) <= 9 && (b & 0x0f) <= 9 ? bcd(b) : 0;
 }
 
-static void send(uint8_t code, uint32_t value, uint8_t speed)
+void cdfw_drive_send(uint8_t code, uint32_t value, uint8_t speed)
 {
 	cdfw_drive *d = &cdfw.drive;
 	int i;
@@ -86,20 +90,32 @@ static void send(uint8_t code, uint32_t value, uint8_t speed)
 	d->command_pending = 1;
 }
 
+/* The full form of a track and index target (drive.md section 4). */
+void cdfw_drive_send_index(uint8_t code, uint32_t start, uint32_t index, uint32_t next_start, uint32_t track,
+                           uint8_t speed)
+{
+	cdfw_drive *d = &cdfw.drive;
+	cdfw_drive_send(code, start, speed);
+	d->command[4] = (uint8_t)index;
+	d->command[5] = (uint8_t)(next_start >> 16);
+	d->command[6] = (uint8_t)(next_start >> 8);
+	d->command[7] = (uint8_t)next_start;
+	d->command[8] = (uint8_t)track;
+}
+
 static void read_toc(void)
 {
 	forget_toc();
 	cdfw.drive.toc_reading = 1;
-	cdfw.drive.seeking_start = 0;
 	/* 03's byte 1 is the session (drive.md section 4). */
-	send(CMD_READ_TOC, 1u << 16, 2);
+	cdfw_drive_send(CMD_READ_TOC, 1u << 16, 2);
 }
 
 void cdfw_drive_init(void)
 {
 	cdfw_drive *d = &cdfw.drive;
-	d->at = d->in_frame = d->sending = d->command_pending = 0;
-	d->reported = d->toc_reading = d->seeking_start = 0;
+	d->at = d->in_frame = d->sending = d->command_pending = d->ready = 0;
+	d->reported = d->toc_reading = 0;
 	d->info = 0xff;
 	forget_toc();
 }
@@ -148,17 +164,10 @@ static void toc_report(const uint8_t *r)
 	for (n = d->first_track; n <= d->last_track; n++)
 		if (!(d->tracks_seen[n >> 5] & (1u << (n & 31))))
 			return;
-	/* Complete: seek to the disc's start. The report shows the target while the drive seeks (interface.md, 4.2). */
+	/* Complete: seek to the disc's start. */
 	d->toc_reading = 0;
-	d->seeking_start = 1;
 	d->disc_known = 1;
-	cdfw.report.ctrl_adr = (uint8_t)(toc_get(d->first_track - 1u) >> 24);
-	cdfw.report.track = 1;
-	cdfw.report.index = 1;
-	cdfw.report.fad = START_FAD;
-	cdfw.report.valid = 1;
-	/* Byte 10 by the track's type: 2 on a data track, 1 on an audio one (drive.md section 4). */
-	send(CMD_SEEK, START_FAD, (uint8_t)((cdfw.report.ctrl_adr & 0x40) ? 2 : 1));
+	cdfw_play_startup();
 }
 
 /* 03 (play.md): the whole disc for session 0, session 1's first track and start, all ones for any other or with
@@ -170,7 +179,7 @@ void cdfw_session_info(const uint16_t cr[4])
 	uint16_t out[4] = { 0, 0, 0xffff, 0xffff };
 	uint32_t fad;
 
-	if (!d->disc_known && status != ST_OPEN && status != ST_NODISC)
+	if ((!d->disc_known || cdfw.play.startup) && status != ST_OPEN && status != ST_NODISC)
 	{
 		cdfw_wait();
 		return;
@@ -198,10 +207,21 @@ static void disc_gone(void)
 	cdfw_drive *d = &cdfw.drive;
 	if (cdfw.report.status != ST_OPEN && d->disc_known)
 		hal_hirq(HIRQ_DCHG | HIRQ_EFLS);
+	cdfw_play_abort();
+	cdfw_auth_abort();
+	cdfw_fs_forget();
 	forget_toc();
-	d->toc_reading = d->seeking_start = 0;
+	d->toc_reading = 0;
 	d->command_pending = 0;
 	cdfw_position_lost(ST_OPEN);
+}
+
+/* A drive that holds a disc and moves over it or pauses on it (drive.md section 3). */
+static int moving(void)
+{
+	const uint8_t s = cdfw.report.status;
+	return s == ST_PAUSE || s == ST_STANDBY || s == ST_PLAY || s == ST_SEEK || s == ST_SCAN || s == ST_RETRY
+	       || s == ST_ERROR;
 }
 
 void cdfw_drive_report(const uint8_t *r)
@@ -214,11 +234,17 @@ void cdfw_drive_report(const uint8_t *r)
 	if (code == 8)
 	{
 		/* Tray or disc (drive.md section 3). */
-		if (low >= 8)
+		if (low >= 8 || (low == 3 && moving()))
+		{
+			cdfw_play_abort();
+			cdfw_auth_abort();
 			cdfw_position_lost(ST_FATAL);
+		}
 		else if (low == 3)
 		{
-			d->toc_reading = d->seeking_start = 0;
+			cdfw_play_abort();
+			cdfw_fs_forget();
+			d->toc_reading = 0;
 			forget_toc();
 			cdfw_position_lost(ST_NODISC);
 		}
@@ -229,7 +255,8 @@ void cdfw_drive_report(const uint8_t *r)
 	}
 	else if (cdfw.report.status == ST_FATAL)
 		return;
-	else if (first || cdfw.report.status == ST_OPEN || cdfw.report.status == ST_NODISC)
+	else if (first || cdfw.report.status == ST_OPEN || cdfw.report.status == ST_NODISC
+	         || (!d->disc_known && !d->toc_reading && !d->command_pending))
 	{
 		/* A disc to read: the first report, or the tray closed. */
 		cdfw_position_lost(ST_BUSY);
@@ -240,26 +267,9 @@ void cdfw_drive_report(const uint8_t *r)
 		if (code == 0 && (r[0] & 0x04) && r[2] == 0)
 			toc_report(r);
 	}
-	else if (code == 1 && cdfw.report.status == ST_PAUSE)
-		/* Stopped under a pause: fatal (drive.md section 3). */
-		cdfw_position_lost(ST_FATAL);
-	else if (code == 4 && (r[0] & 0x04))
-	{
-		/* The first paused report settles the seek to the start; the next at the target is the position held
-		 * (drive.md, "The seek to the start"). */
-		if (d->seeking_start == 1)
-		{
-			d->seeking_start = 2;
-			return;
-		}
-		cdfw.report.status = ST_PAUSE;
-		cdfw.report.ctrl_adr = r[1];
-		cdfw.report.track = r[2];
-		cdfw.report.index = r[3];
-		cdfw.report.fad = bcd(r[8]) * 4500 + bcd(r[9]) * 75 + bcd(r[10]);
-		cdfw.report.valid = 1;
-		d->seeking_start = 0;
-	}
+	else if (!d->command_pending)
+		/* A report from before the command still to be sent says nothing of it. */
+		cdfw_play_report(r);
 }
 
 /* 11 bytes and their inverted sum (drive.md section 2). */
@@ -277,25 +287,31 @@ static void frame_end(void)
 	cdfw_drive *d = &cdfw.drive;
 	const int good = checksum(d->frame) == d->frame[11];
 	const int carried = d->sending;
+	int i;
 	d->in_frame = 0;
-	/* The drive's last byte other than 00 has the command sent again. */
-	if (carried && d->frame[12] == 0)
-		d->command_pending = 0;
+	/* The drive's last byte other than 00 has the command sent again, unless another was decided since. */
+	if (carried && d->frame[12] != 0 && !d->command_pending)
+	{
+		for (i = 0; i < 11; i++)
+			d->command[i] = d->out[i];
+		d->command_pending = 1;
+	}
 	d->sending = 0;
 	if (!good)
 		return;
-	/* The report of the frame that carries a command is from before it. */
-	if (!carried)
-		cdfw_drive_report(d->frame);
-	cdfw_periodic();
+	/* The report of the frame that carries a command is from before it: its status byte is left out. */
+	for (i = 0; i < 11; i++)
+		d->report[i] = d->frame[i];
+	d->ready = (uint8_t)(carried ? 2 : 1);
 }
 
 /* Each strobe starts one transfer; the byte of the transfer before is collected then, the frame's last when it
  * ends (drive.md sections 1 and 2). */
-void cdfw_drive_poll(void)
+void cdfw_link_poll(void)
 {
 	cdfw_drive *d = &cdfw.drive;
 	uint8_t byte;
+	const int strobe = hal_link_strobe();
 
 	if (d->in_frame && d->at == LINK_BYTES)
 	{
@@ -304,32 +320,69 @@ void cdfw_drive_poll(void)
 			d->frame[LINK_BYTES - 1] = byte;
 			frame_end();
 		}
-		return;
+		/* A last byte that never came must not hold the link: the next frame's strobe goes on. */
 	}
-	if (!hal_link_strobe())
+	if (!strobe)
 		return;
-	if (d->in_frame && d->at && hal_link_received(&byte))
-		d->frame[d->at - 1] = byte;
 	if (hal_link_first())
 	{
-		d->at = 0;
+		/* The byte first, the bookkeeping after: the margin over a byte's time is some 40 us (drive.md section 1). */
+		(void)hal_link_received(&byte);   /* nothing of the frame before is left to read as this one's */
+		hal_link_send(d->command_pending ? d->command[0] : 0);
+		/* A frame cut short (a strobe not answered in time) reached the drive with no checksum: its command goes
+		 * again, after this one. */
+		if (d->in_frame && d->sending && !d->command_pending)
+		{
+			int i;
+			for (i = 0; i < 11; i++)
+				d->command[i] = d->out[i];
+			d->command_pending = 2;   /* from the next frame: this one's first byte is out */
+		}
+		d->at = 1;
 		d->in_frame = 1;
-		d->sending = d->command_pending;
+		/* The frame takes the command as it is now: one decided while the frame runs goes in the next. */
+		d->sending = d->command_pending == 1;
+		if (d->sending)
+		{
+			int i;
+			for (i = 0; i < 11; i++)
+				d->out[i] = d->command[i];
+			d->command_pending = 0;
+		}
+		else if (d->command_pending)
+			d->command_pending = 1;
+		return;
 	}
 	if (!d->in_frame)
 	{
 		hal_link_send(0);
 		return;
 	}
+	if (d->at && d->at < LINK_BYTES && hal_link_received(&byte))
+		d->frame[d->at - 1] = byte;
 	if (d->at < 11)
-		byte = d->sending ? d->command[d->at] : 0;
+		byte = d->sending ? d->out[d->at] : 0;
 	else if (d->at == 11)
 	{
 		static const uint8_t null[11] = { 0 };
-		byte = checksum(d->sending ? d->command : null);
+		byte = checksum(d->sending ? d->out : null);
 	}
 	else
 		byte = checksum(d->frame) == d->frame[11] ? 0 : 1;
 	hal_link_send(byte);
 	d->at++;
+}
+
+void cdfw_drive_poll(void)
+{
+	cdfw_drive *d = &cdfw.drive;
+	cdfw_link_poll();
+	if (d->ready)
+	{
+		const int carried = d->ready == 2;
+		d->ready = 0;
+		if (!carried)
+			cdfw_drive_report(d->report);
+		cdfw_periodic();
+	}
 }

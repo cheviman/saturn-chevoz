@@ -165,6 +165,7 @@ namespace saturn
 		s.io(v.doAuth);
 		s.io(v.abort);
 		s.io(v.authDelay);   // #254, version 38
+		s.io(v.authHeld);    // #208, version 56
 		s.ioIndex(v.pnum, SystemBus::CD_PARTITIONS, "CD filesystem's partition");
 		s.io(v.pbuf);
 		s.ioIndex(v.pbufOffs, v.pbuf.size(), "CD filesystem's buffer position");
@@ -211,7 +212,7 @@ namespace saturn
 		s.io(v.seekReportRest);   // #284, version 49, with the two after it
 		s.io(v.seekBusyRest);
 		s.io(v.seekFromFad);
-		s.io(v.reportRest);   // #331, version 50
+		s.io(v.reportRest);   // #331, version 54
 		s.io(v.sectorsAfterSeek);
 		s.io(v.playLockPending);   // #235, version 38
 		s.io(v.playCmdStart);

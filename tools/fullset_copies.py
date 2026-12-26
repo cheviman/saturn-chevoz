@@ -43,6 +43,7 @@ FILES = [
 	"sdk/tests/vdp1_timing/vdp1_timing_test.h",     # tests/vdp1/draw_time.cpp
 	"sdk/tests/vdp1_timing/vdp1_timing_parts.h",
 	"sdk/samples/asset/make_expected.py",           # tests/compare/frame_png.py's PNG reader
+	"sdk/janus/libjanus/kernel/mm/mm_layout.h",     # debug/heaps.cpp: the heaps' layout (#263)
 ]
 
 

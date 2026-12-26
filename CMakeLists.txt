@@ -1,8 +1,8 @@
 # Name:         CMakeLists.txt
 # Description:  The native debugging emulator: the core as a library, its tests, and the CD block's SH-1 board (#178).
-# Version:      0.8.28
+# Version:      0.8.30
 # Created:      16-11-2026
-# Modified:     26-12-2026 (0.8.28: #224, scu_dsp_time; 0.8.27: #208, cd_conformance and cd_conformance_sections), 22-12-2026 (0.8.26: #329, vdp1_vbe_time; 0.8.25: #284, cd_seek; 0.8.24: #137, test_app_setup; 0.8.23: #328, scsp/ring_watch.cpp and machine_dsp_ring_watch), 21-12-2026 (0.8.22: #262, ui_video.cpp in the window's development layer, and test_app_video; 0.8.21: #314, scu_dma_end_held; 0.8.20: #262, debug/video.cpp, debug_video and debug_video_samples; 0.8.19: #34, se_live.cpp and se_live_channel.cpp, and debug_se_live; 0.8.18: the headless's replay.cpp and test_replay, #261; 0.8.17: #299, cd_drive_disc; 0.8.16: #311, cd_read_file and CHEVOZ_ASAN; 0.8.15: #265, debug_write_back; 0.8.14: the headless's cpu_counts.cpp, #292 and #229; 0.8.13: test_sh2_counts, #229 and #292; 0.8.12: #241, scu_dsp_dma_program; 0.8.11: #240, scu_dsp_dma_zero_count; 0.8.10: #267, machine_slave_clock; 0.8.9: builds with no saturn-fullset beside it, its files copied in third_party/saturn-fullset
+# Modified:     26-12-2026 (0.8.30: #307, machine_dual_bus; 0.8.29: #93, chevoz_libretro; 0.8.28: #224, scu_dsp_time; 0.8.27: #208, cd_conformance and cd_conformance_sections), 22-12-2026 (0.8.26: #329, vdp1_vbe_time; 0.8.25: #284, cd_seek; 0.8.24: #137, test_app_setup; 0.8.23: #328, scsp/ring_watch.cpp and machine_dsp_ring_watch), 21-12-2026 (0.8.22: #262, ui_video.cpp in the window's development layer, and test_app_video; 0.8.21: #314, scu_dma_end_held; 0.8.20: #262, debug/video.cpp, debug_video and debug_video_samples; 0.8.19: #34, se_live.cpp and se_live_channel.cpp, and debug_se_live; 0.8.18: the headless's replay.cpp and test_replay, #261; 0.8.17: #299, cd_drive_disc; 0.8.16: #311, cd_read_file and CHEVOZ_ASAN; 0.8.15: #265, debug_write_back; 0.8.14: the headless's cpu_counts.cpp, #292 and #229; 0.8.13: test_sh2_counts, #229 and #292; 0.8.12: #241, scu_dsp_dma_program; 0.8.11: #240, scu_dsp_dma_zero_count; 0.8.10: #267, machine_slave_clock; 0.8.9: builds with no saturn-fullset beside it, its files copied in third_party/saturn-fullset
 #               and checked by fullset_copies; the stamp's paths from chevoz's root, #300),
 #               18-12-2026 (0.8.8: the patches go on copies in the build folder, the submodules stay clean, #294; 0.8.7: SDL's patch guards a lost device's uniform buffers, and Dear ImGui's patch, #293;
 #               0.8.6: SDL's patch applied at configure, cmake/patches.cmake, #293),
@@ -156,11 +156,13 @@ endif()
 add_library(chevoz_machine STATIC src/machine/machine.cpp src/machine/chd_disc.cpp src/machine/png.cpp
 	src/headless/disc_folder.cpp src/headless/audio_out.cpp src/debug/debugger.cpp src/debug/program.cpp
 	src/debug/proposal.cpp src/debug/symbols.cpp src/debug/gdb_stub.cpp src/debug/gdb_socket.cpp src/debug/se_live.cpp
-	src/debug/se_live_channel.cpp src/debug/video.cpp src/machine/json.cpp
+	src/debug/se_live_channel.cpp src/debug/video.cpp src/debug/heaps.cpp src/machine/json.cpp
 	src/vdp2_worker/vdp2_worker.cpp)
 find_package(Threads REQUIRED)
 target_link_libraries(chevoz_machine PUBLIC chevoz_core satdisc_iso Threads::Threads)
 target_link_libraries(chevoz_machine PRIVATE satsym_read)
+# The heaps' layout the reader takes (#263, debug/heaps.cpp): Janus's mm/mm_layout.h.
+target_include_directories(chevoz_machine PRIVATE ${FULLSET_COPIES}/sdk/janus/libjanus/kernel/mm)
 # The gdb stub's socket (cheviman/saturn-fullset#688): Winsock on Windows (MSVC takes it from gdb_socket.cpp's pragma too; MinGW needs it named).
 if(WIN32)
 	target_link_libraries(chevoz_machine PUBLIC ws2_32)
@@ -196,7 +198,7 @@ if(MSVC)
 	target_compile_definitions(satdsp_dis PRIVATE _CRT_SECURE_NO_WARNINGS)
 endif()
 
-add_executable(chevoz_headless src/headless/headless.cpp src/headless/frame_io.cpp src/headless/replay.cpp src/headless/smem_io.cpp src/headless/sci_out.cpp src/headless/mednafen_debug.cpp src/headless/zones_out.cpp src/headless/cpu_counts.cpp src/headless/vdp2_reads.cpp src/headless/scsp_keys.cpp src/headless/scu_dsp_out.cpp src/headless/mcp.cpp src/headless/comms_link.cpp)
+add_executable(chevoz_headless src/headless/headless.cpp src/headless/frame_io.cpp src/headless/replay.cpp src/headless/smem_io.cpp src/headless/sci_out.cpp src/headless/mednafen_debug.cpp src/headless/zones_out.cpp src/headless/heaps_out.cpp src/headless/cpu_counts.cpp src/headless/vdp2_reads.cpp src/headless/scsp_keys.cpp src/headless/scu_dsp_out.cpp src/headless/mcp.cpp src/headless/mcp_heaps.cpp src/headless/comms_link.cpp)
 target_link_libraries(chevoz_headless PRIVATE chevoz_machine satdsp_dis)
 # --mcp reads its messages on a thread of its own (#7).
 find_package(Threads REQUIRED)
@@ -216,6 +218,12 @@ enable_testing()
 add_executable(test_debug_observe tests/debug/observe.cpp)
 target_link_libraries(test_debug_observe PRIVATE chevoz_machine)
 add_test(NAME debug_observe COMMAND test_debug_observe ${CMAKE_CURRENT_BINARY_DIR}/debug-observe-test)
+# The heap reader (#263) on a synthetic boot ROM, with no SDK: figures and callers against the blocks laid out, and
+# the run with the reader is the run without it.
+add_executable(test_debug_heaps tests/debug/heaps.cpp)
+target_link_libraries(test_debug_heaps PRIVATE chevoz_machine)
+target_include_directories(test_debug_heaps PRIVATE ${FULLSET_COPIES}/sdk/janus/libjanus/kernel/mm)
+add_test(NAME debug_heaps COMMAND test_debug_heaps ${CMAKE_CURRENT_BINARY_DIR}/debug-heaps-test)
 # The reads the core used to refuse (#166): on-chip, cache arrays, the CD block, the registers made at the read.
 add_executable(test_debug_peek tests/debug/peek.cpp)
 target_link_libraries(test_debug_peek PRIVATE chevoz_machine)
@@ -674,6 +682,14 @@ if(Python3_Interpreter_FOUND)
 			$<TARGET_FILE:chevoz_headless> --fullset ${CHEVOZ_FULLSET_DIR} --sdk-build ${CHEVOZ_SDK_BUILD_DIR}
 			--bios ${CHEVOZ_TEST_BIOS} --work ${CMAKE_CURRENT_BINARY_DIR}/debug-video-samples-test)
 	endif()
+	# The heap reader against the program's own mm_stats (#263): saturn-fullset's sdk/tests/heaps_probe, built, and a
+	# BIOS, neither of which chevoz has.
+	set(CHEVOZ_HEAPS_PROBE "" CACHE PATH "The build folder of saturn-fullset's sdk/tests/heaps_probe, for debug_heaps_probe (#263)")
+	if(CHEVOZ_HEAPS_PROBE AND CHEVOZ_TEST_BIOS)
+		add_test(NAME debug_heaps_probe COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/debug/heaps_probe.py
+			$<TARGET_FILE:chevoz_headless> ${CHEVOZ_HEAPS_PROBE} ${CHEVOZ_TEST_BIOS}
+			${CMAKE_CURRENT_BINARY_DIR}/debug-heaps-probe-test)
+	endif()
 endif()
 
 # A CD CHD against the .cue/.bin it was made from (#89): chd_fixture.chd (chdman 0.205 from what chd_fixture.py
@@ -1042,6 +1058,10 @@ add_test(NAME machine_slave_clock COMMAND test_machine_slave_clock)
 add_executable(test_machine_slave_write_time tests/machine/slave_write_time.cpp)
 target_link_libraries(test_machine_slave_write_time PRIVATE chevoz_machine)
 add_test(NAME machine_slave_write_time COMMAND test_machine_slave_write_time)
+# The bus the two SH-2s share: the console's figures with both at once (#307).
+add_executable(test_machine_dual_bus tests/machine/dual_bus.cpp)
+target_link_libraries(test_machine_dual_bus PRIVATE chevoz_machine)
+add_test(NAME machine_dual_bus COMMAND test_machine_dual_bus)
 # The player's settings file (#91): written, read back after a restart, a game's value over the global one.
 add_executable(test_app_settings tests/app/settings.cpp src/app/settings.cpp)
 target_include_directories(test_app_settings PRIVATE src)
@@ -1141,7 +1161,7 @@ if(CHEVOZ_WINDOW)
 	src/app/ui_theme.cpp src/app/ui_user.cpp src/app/ui_settings.cpp src/app/settings.cpp src/app/player_settings.cpp
 	src/app/state_slots.cpp src/app/log_file.cpp src/app/texture_cache.cpp src/app/library.cpp src/app/covers.cpp
 	src/app/pictures.cpp src/app/ui_gallery.cpp src/app/gpu_watch.cpp
-	src/app/mcp_window.cpp src/headless/mcp.cpp $<TARGET_OBJECTS:chevoz_stb_image> ${FONTS_CPP} ${FONT_FILES})
+	src/app/mcp_window.cpp src/headless/mcp.cpp src/headless/mcp_heaps.cpp $<TARGET_OBJECTS:chevoz_stb_image> ${FONTS_CPP} ${FONT_FILES})
 	target_include_directories(chevoz PRIVATE ${FULLSET_COPIES}/tools/third_party/stb)
 	target_link_libraries(chevoz PRIVATE chevoz_machine chevoz_imgui satdsp_dis)
 	# A game's own cartridge (#91), by the window's program without a window: --frames with --data.
@@ -1181,7 +1201,7 @@ if(CHEVOZ_WINDOW)
 	# The core thread without a window (#91, #130): a state of an earlier frame is shown once loaded, and a save asked
 	# for when a game closes isn't made by the next one.
 	add_executable(test_app_core_thread tests/app/core_thread.cpp src/app/core_thread.cpp src/app/state_slots.cpp
-		src/app/mcp_window.cpp src/headless/mcp.cpp
+		src/app/mcp_window.cpp src/headless/mcp.cpp src/headless/mcp_heaps.cpp
 		src/app/log_file.cpp src/app/pad_input.cpp src/app/settings.cpp src/headless/replay.cpp src/headless/frame_io.cpp)
 	target_link_libraries(test_app_core_thread PRIVATE chevoz_machine SDL3::SDL3-static satdsp_dis)
 	add_test(NAME app_core_thread COMMAND test_app_core_thread ${CMAKE_CURRENT_BINARY_DIR})
@@ -1250,4 +1270,12 @@ add_test(NAME cd_conformance COMMAND test_cd_conformance ${CMAKE_CURRENT_SOURCE_
 # Every section of spec/cdblock's command files has a case, or says why not.
 if(Python3_Interpreter_FOUND)
 	add_test(NAME cd_conformance_sections COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tools/cdblock_sections.py)
+endif()
+
+# chevoz as a libretro core (#93): the same machine behind libretro.h (third_party/libretro, MIT), for RetroArch and
+# the frontends built on libretro. chevoz_libretro.dll, .so or .dylib, with its .info beside it: libretro's names take
+# no "lib" prefix.
+option(CHEVOZ_LIBRETRO "Build chevoz_libretro, the libretro core" ON)
+if(CHEVOZ_LIBRETRO)
+	include(cmake/libretro.cmake)
 endif()

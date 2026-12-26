@@ -106,7 +106,7 @@ static void search(uint8_t part, uint16_t pos, uint32_t target)
 	cdfw.search_fad = best;
 }
 
-static void empty(uint8_t part)
+void cdfw_empty_partition(uint8_t part)
 {
 	uint8_t slot = cdfw.head[part];
 	cdfw_unlink(part, 0, cdfw.count[part]);
@@ -123,12 +123,12 @@ static void reset_selector(uint8_t flags, uint8_t part)
 	int i;
 	if (!flags)
 	{
-		empty(part);
+		cdfw_empty_partition(part);
 		return;
 	}
 	if (flags & 0x04)
 		for (i = 0; i < PARTITIONS; i++)
-			empty((uint8_t)i);
+			cdfw_empty_partition((uint8_t)i);
 	if (flags & 0x08)
 	{
 		cdfw_cut_get();
