@@ -4,9 +4,9 @@
  *                  VDP1's command list as its walk reads it, each table decoded with the dots it writes and its time;
  *                  VDP2's screens as it obeys their registers, its cycle patterns bank by bank; and the VRAM each of
  *                  them reads. The MCP's tools and the window's development layer (#266) show the same data.
- *    Version:      0.1.0
+ *    Version:      0.2.0
  *    Created:      21-12-2026
- *    Modified:     21-12-2026
+ *    Modified:     26-12-2026 (0.2.0: #322), 21-12-2026
  *    Author:       Sebastian Toyos
  */
 #pragma once
@@ -161,6 +161,8 @@ namespace debug
 	// ranges. What VDP1 VRAM holds is what the walk read (tables, characters, lookup tables, Gouraud tables); VDP2
 	// VRAM's, what the screens shown read (pattern names, characters, bitmaps, the back screen's and line tables);
 	// colour RAM's, the palettes the screens' pattern names and the sprites' colour banks pick.
+	// Also (#322): the line scroll and vertical cell scroll tables, the rotation screens' parameter and coefficient
+	// tables, and in colour RAM the entries the sprites' palette dots on screen read.
 	//? What wrote each range last (the program's symbol) needs the writes recorded as the program runs: not yet, #321.
 	std::vector<VramRegion> vramMap(const std::string& memory);
 }

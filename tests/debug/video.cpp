@@ -13,9 +13,9 @@
  *                  - vramMap: the tables, the sprite's character and the screens' pattern names where they were put.
  *                  - Observing changes nothing: the frame hashes and the state of a run that called every viewer at
  *                    every frame equal those of a run that didn't.
- *    Version:      0.1.0
+ *    Version:      0.2.0
  *    Created:      21-12-2026
- *    Modified:     21-12-2026
+ *    Modified:     26-12-2026 (0.2.0: #322, the tables other registers place), 21-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "debug/debugger.h"
@@ -44,6 +44,7 @@ namespace
 	constexpr uint32_t VDP1_REGS = 0x25D00000;
 	constexpr uint32_t VDP2_REGS = 0x25F80000;
 	constexpr uint32_t VDP1_VRAM = 0x25C00000;
+	constexpr uint32_t VDP2_VRAM = 0x25E00000;
 	// VDP1 (ST-013-R3 4.1-4.4, pp. 36-47): TVMR 0 (16 bits a dot, no rotation), FBCR 0 (1-cycle mode), PTMR 2 (a drawing
 	// at every frame change), EWDR 0, the erase area (0,0)-(320,224): EWRR's X3 = 320 / 8 at bits 15-9, Y3 = 223.
 	constexpr uint32_t TVMR = 0x0, FBCR = 0x2, PTMR = 0x4, EWDR = 0x6, EWLR = 0x8, EWRR = 0xA;
@@ -159,7 +160,7 @@ namespace
 
 	struct Write { uint32_t at; uint16_t value; };
 
-	std::vector<uint8_t> makeRom(bool split)
+	std::vector<uint8_t> makeRom(bool split, const std::vector<Write>& extra = {})
 	{
 		std::vector<Write> writes = {
 			{ VDP1_REGS + TVMR, 0 }, { VDP1_REGS + FBCR, 0 }, { VDP1_REGS + EWDR, 0 }, { VDP1_REGS + EWLR, 0 },
@@ -172,6 +173,7 @@ namespace
 		};
 		for(int r = 0; r < 8; r++) writes.push_back({ VDP2_REGS + CYCA0L + 2 * static_cast<uint32_t>(r), CYCLES[r] });
 
+		writes.insert(writes.end(), extra.begin(), extra.end());   // written last: they stand
 		std::vector<uint8_t> rom(ROM_BYTES, 0);
 		putLong(rom, 0, CODE_AT);
 		putLong(rom, 4, RESET_SP);
@@ -232,10 +234,10 @@ namespace
 		return t;
 	}
 
-	bool load(Session& s, const std::string& work, bool split)
+	bool load(Session& s, const std::string& work, bool split, const std::vector<Write>& extra = {})
 	{
 		const std::string path = work + (split ? "/video-rom.bin" : "/video-rom-unsplit.bin");
-		const std::vector<uint8_t> rom = makeRom(split);
+		const std::vector<uint8_t> rom = makeRom(split, extra);
 		std::filesystem::create_directories(work);
 		std::ofstream f(path, std::ios::binary);
 		f.write(reinterpret_cast<const char*>(rom.data()), static_cast<std::streamsize>(rom.size()));
@@ -384,6 +386,61 @@ int main(int argc, char* argv[])
 		hasRegion(vdp2Map, 6 * 2 * PAGE_1WORD, 7 * 2 * PAGE_1WORD, "nbg1 pattern names") &&
 		hasRegion(vdp2Map, 0, 32, "nbg0 characters") && hasRegion(vdp2Map, 0, 64, "nbg1 characters"),
 		"vramMap vdp2-vram: each plane's pattern names; the zero names' character 0, 32 and 64 bytes");
+	// ---- #322: the tables other registers place (ST-058-R2), set up here: LSTA0 and VCSTA (ch. 5; the address is
+	// the register pair's bits 18-1 as VRAM words), RPTA and KTAOF (ch. 6), SPCTL and CRAOFB (ch. 9, 10) ----
+	// NBG0: line scroll X and Y every line at 58000H (8 bytes a line, 224 lines) and vertical cell scroll at 50000H
+	// (a long a column: 40 and the partly shown one). RBG0, parameter A: its table at 30000H (60H bytes);
+	// coefficients of 2 words from KTAOF 1 (10000H entries of 4 bytes: 40000H), KAst 0, delta KAst 1.0, delta KAx 0:
+	// an entry a line.
+	const std::vector<Write> tableRegs = {
+		{ VDP2_REGS + 0x9A, 0x0007 }, { VDP2_REGS + 0x9C, 0x0002 }, { VDP2_REGS + 0x9E, 0x8000 },
+		{ VDP2_REGS + 0xA0, 0x0002 }, { VDP2_REGS + 0xA2, 0xC000 }, { VDP2_REGS + 0xB0, 0 }, { VDP2_REGS + 0xB4, 0x0001 },
+		{ VDP2_REGS + 0xB6, 0x0001 }, { VDP2_REGS + 0xBC, 0x0001 }, { VDP2_REGS + 0xBE, 0x8000 }, { VDP2_REGS + BGON, 0x0013 } };
+	// The map of a machine booted with `changed` over tableRegs.
+	auto tablesWith = [&](const std::vector<Write>& changed) {
+		std::vector<Write> regs = tableRegs;
+		regs.insert(regs.end(), changed.begin(), changed.end());
+		Session t;
+		if(!load(t, work, true, regs)) return std::vector<VramRegion>();
+		t.run(3);
+		auto longAt = [](uint32_t at, uint32_t v) { writeMemory(VDP2_VRAM + at, { static_cast<uint8_t>(v >> 24),
+			static_cast<uint8_t>(v >> 16), static_cast<uint8_t>(v >> 8), static_cast<uint8_t>(v) }); };
+		longAt(0x30000 + 0x54, 0);
+		longAt(0x30000 + 0x58, 0x00010000);
+		longAt(0x30000 + 0x5C, 0);
+		return vramMap("vdp2-vram");
+	};
+	auto tables = tablesWith({});
+	check(hasRegion(tables, 0x58000, 0x58000 + 224 * 8, "nbg0 line scroll table"), "vramMap: nbg0's line scroll table, 8 bytes a line");
+	check(hasRegion(tables, 0x50000, 0x50000 + 41 * 4, "nbg0 vertical cell scroll table"), "vramMap: the vertical cell scroll table, a long a column");
+	check(hasRegion(tables, 0x30000, 0x30060, "rbg0 rotation parameter table A"), "vramMap: the rotation parameter table");
+	check(hasRegion(tables, 0x40000, 0x40000 + 224 * 4, "rbg0 coefficient table A"), "vramMap: the coefficient table, an entry a line");
+	// Controls: each start register moved by one unit moves its region, and the line interval shortens the table.
+	tables = tablesWith({ { VDP2_REGS + 0xA2, 0xC002 }, { VDP2_REGS + 0x9E, 0x8002 } });
+	check(hasRegion(tables, 0x58004, 0x58004 + 224 * 8, "nbg0 line scroll table") &&
+		hasRegion(tables, 0x50004, 0x50004 + 41 * 4, "nbg0 vertical cell scroll table"),
+		"control: LSTA0 and VCSTA moved by one unit move their tables 4 bytes");
+	tables = tablesWith({ { VDP2_REGS + 0x9A, 0x0017 }, { VDP2_REGS + 0xB6, 0x0002 }, { VDP2_REGS + 0xBE, 0x8002 } });
+	check(hasRegion(tables, 0x58000, 0x58000 + 112 * 8, "nbg0 line scroll table"), "control: a line interval of 2 halves the table");
+	check(hasRegion(tables, 0x30004, 0x30064, "rbg0 rotation parameter table A"), "control: RPTA moved by one unit moves it 4 bytes");
+	// (the table moved by 4 bytes reads its delta KAst as KAst: the entries' start is KTAOF's 80000H, which wraps to 0)
+	check(std::any_of(tables.begin(), tables.end(), [](const VramRegion& r) { return r.what == "rbg0 coefficient table A" && r.start < 0x10000; }),
+		"control: KTAOF moved by one moves the coefficient table");
+	tables = tablesWith({ { VDP2_REGS + 0x9A, 0 }, { VDP2_REGS + 0xB4, 0 }, { VDP2_REGS + BGON, 0x0003 } });
+	check(std::none_of(tables.begin(), tables.end(), [](const VramRegion& r) { return r.what.find("table") != std::string::npos; }),
+		"control: the registers off, no table is listed");
+	// The sprites' colour RAM: table 3's polygon drawn with the palette word 0123H, type 0 (11 bits of colour code),
+	// SPCAOS 2 (+200H): entry 323H, at 646H in colour RAM mode 0.
+	auto spriteEntry = [&](uint16_t craofb, uint32_t at) {
+		Session t;
+		if(!load(t, work, true, { { VDP2_REGS + 0xE0, 0 }, { VDP2_REGS + 0xE6, craofb } })) return false;
+		writeList(0);
+		writeMemory(VDP1_VRAM + 0x060 + 6, { 0x01, 0x23 });
+		t.run(3);
+		return hasRegion(vramMap("cram"), at, at + 2, "sprite colours");
+	};
+	check(spriteEntry(0x0020, 0x646), "vramMap cram: the sprite's palette dot through CRAOFB");
+	check(spriteEntry(0x0000, 0x246), "control: SPCAOS 0 moves it to 246H");
 	threw = false;
 	try { vramMap("sound-ram"); } catch(const DebugError&) { threw = true; }
 	check(threw, "vramMap refuses a memory it has no readers for");

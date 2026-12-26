@@ -1,9 +1,9 @@
 /**
  *    Name:         video.cpp
  *    Description:  The debugging core's video viewers of debug/video.h (#262) over the machine of machine/machine.h.
- *    Version:      0.1.1
+ *    Version:      0.2.0
  *    Created:      21-12-2026
- *    Modified:     21-12-2026 (0.1.1: NxCHCN's reserved codes map nothing)
+ *    Modified:     26-12-2026 (0.2.0: #322, the scroll and rotation tables and the sprites' colours), 21-12-2026 (0.1.1: NxCHCN's reserved codes map nothing)
  *    Author:       Sebastian Toyos
  */
 #include "debug/video.h"
@@ -256,6 +256,8 @@ namespace debug
 		constexpr int CYCLE_REGISTERS = 8, CYCLE_FIELDS = 4, CYCLE_FIELD_BITS = 4, CYCLE_FIELD_MASK = 0xF;
 		// LNCLEN (1800E8H, p. 172): a screen's line colour bit, LCEN of NBG0-RBG0 and the sprite's.
 		constexpr uint32_t REG_LNCLEN = 0xE8;
+		constexpr uint32_t REG_RPTAU = 0xBC, REG_RPTAL = 0xBE, ROTATION_TABLE_BYTES = 0x60;
+		constexpr uint16_t RAMCTL_CRKTE = 0x8000;
 		constexpr uint16_t LNCLEN_SCREENS = 0x3F;
 		// A character pattern's bits a dot by NxCHCN (p. 60), and the colours they name.
 		const int COLORS[5] = { 16, 256, 2048, 32768, 16770000 };
@@ -458,6 +460,62 @@ namespace debug
 			if(cram) addJoined(*cram, palettes, l.name + " palettes");
 		}
 
+		// The tables a screen's scroll and rotation registers place (#322), as the renderer reads them.
+		// ST-058-R2 ch. 5: a line scroll entry is a long for each of X, Y and zoom that is on, one entry every 1, 2, 4
+		// or 8 lines; the vertical cell scroll table a long a cell column (the partly shown one too), the two NBGs'
+		// interleaved.
+		void scrollTableMap(const Vdp2::LayerConfig& l, std::vector<VramRegion>& out)
+		{
+			const uint32_t lines = static_cast<uint32_t>(vdp2->height);
+			if(l.lineScroll && l.lineInc > 0)
+			{
+				const uint32_t each = ((l.lineScroll & 1) + ((l.lineScroll >> 1) & 1) + ((l.lineScroll >> 2) & 1)) * 4;
+				const uint32_t entries = (lines + static_cast<uint32_t>(l.lineInc) - 1) / static_cast<uint32_t>(l.lineInc);
+				add(out, l.lineScrollTbl, entries * each, VDP2_VRAM_BYTES, l.name + " line scroll table");
+			}
+			if(l.vcsc)
+				add(out, l.vcscBase, static_cast<uint32_t>((vdp2->width >> 3) + 1) * static_cast<uint32_t>(l.vcscStep), VDP2_VRAM_BYTES,
+					l.name + " vertical cell scroll table");
+		}
+
+		// A rotation parameter's table (60H bytes, ch. 6: A's at RPTA with bit 7 as 0, B's 80H past it) and, when its
+		// coefficients are on, the entries the screen's dots read: KTAOF and KAst plus delta KAst a line and delta KAx
+		// a dot, the extremes being at the screen's corners.
+		//? With RAMCTL's CRKTE the coefficient table is in colour RAM; the renderer doesn't read it there, so it is not
+		//? listed in either map. RPRCTL's per-line reads of KAst move the entries too: the frame-end read is taken.
+		void rotationMap(const std::string& name, const Vdp2::LayerConfig::RotationParams& p, std::vector<VramRegion>& out)
+		{
+			const std::string which = p.which == 0 ? "A" : "B";
+			const uint32_t rpta = (static_cast<uint32_t>(reg2(REG_RPTAU)) << 16 | reg2(REG_RPTAL)) << 1;
+			const uint32_t at = p.which == 0 ? (rpta & 0x7FF7C) : ((rpta & 0x7FFFC) | 0x80);
+			add(out, at, ROTATION_TABLE_BYTES, VDP2_VRAM_BYTES, name + " rotation parameter table " + which);
+			if(!p.coefenab || (reg2(REG_RAMCTL) & RAMCTL_CRKTE)) return;
+			const double down = p.deltaKAst * (vdp2->height - 1), across = p.deltaKAx * (vdp2->width - 1);
+			const int64_t first = static_cast<int64_t>(std::floor(std::min(0.0, down) + std::min(0.0, across)));
+			const int64_t last = static_cast<int64_t>(std::floor(std::max(0.0, down) + std::max(0.0, across)));
+			const int64_t size = p.coefdatasize;
+			const int64_t bytes = std::min<int64_t>((last - first + 1) * size, VDP2_VRAM_BYTES);
+			const uint32_t start = static_cast<uint32_t>(p.coeftbladdr + first * size) & (VDP2_VRAM_BYTES - 1);
+			const std::string what = name + " coefficient table " + which;
+			add(out, start, static_cast<uint32_t>(bytes), VDP2_VRAM_BYTES, what);
+			// past VRAM's end the address wraps to its start
+			if(start + bytes > VDP2_VRAM_BYTES) add(out, 0, static_cast<uint32_t>(start + bytes - VDP2_VRAM_BYTES), VDP2_VRAM_BYTES, what);
+		}
+
+		// The colour RAM entries the sprites' palette dots on screen read (#322; SPCTL and CRAOFB, ch. 9 and 10).
+		void spriteColorMap(uint32_t entryBytes, std::vector<VramRegion>& out)
+		{
+			std::vector<bool> used(CRAM_BYTES / entryBytes);
+			{
+				PutBack putBack;
+				vdp1->spriteColorEntries(used);
+			}
+			std::vector<std::pair<uint32_t, uint32_t>> ranges;
+			for(uint32_t i = 0; i < used.size(); i++)
+				if(used[i]) ranges.push_back({ i * entryBytes, (i + 1) * entryBytes });
+			addJoined(out, ranges, "sprite colours");
+		}
+
 		void vdp2Map(std::vector<VramRegion>* vram, std::vector<VramRegion>* cram)
 		{
 			const Decoded d = decodeVdp2();
@@ -478,6 +536,12 @@ namespace debug
 							CRAM_BYTES, l->name + " palette");
 				}
 				else cellScreenMap(*l, vram, cram);
+				if(vram) scrollTableMap(*l, *vram);
+				if(vram && l->type == "rbg")
+				{
+					rotationMap(l->name, l->rot, *vram);
+					if(l->rotMode) rotationMap(l->name, l->rot2, *vram);
+				}
 			}
 			const uint32_t lines = static_cast<uint32_t>(vdp2->height);
 			if(vram)
@@ -490,8 +554,8 @@ namespace debug
 					add(*vram, ls.address, ls.lines.empty() ? LINE_ENTRY_BYTES : LINE_ENTRY_BYTES * lines, VDP2_VRAM_BYTES, "line colour screen");
 				}
 			}
-			//? Not yet in the map: the line scroll and vertical cell scroll tables, the rotation parameter and coefficient
-			//? tables, and the sprites' colour RAM (it goes through the sprite type, SPCTL): #322.
+			// Colour RAM mode 2 has longs, the others words (RAMCTL's CRMD).
+			if(cram) spriteColorMap(((reg2(REG_RAMCTL) >> 12) & 3) == 2 ? 4 : 2, *cram);
 		}
 	}
 

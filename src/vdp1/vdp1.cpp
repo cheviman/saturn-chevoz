@@ -2481,6 +2481,35 @@ void Vdp1::publishSpriteLayer(std::vector<Vdp2SpriteDot>& dots)
 // Each type splits the framebuffer word differently between shadow bit,
 // priority, color calculation and color index. It writes into "res" so as not to
 // allocate an object per pixel.
+// An RGB dot reads no colour RAM, nor does a shadow (publishSpriteLayer's rules, without the window's cases: a
+// dot the window hides still counts). The caller puts the chip back: the geometry is configured here.
+void Vdp1::spriteColorEntries(std::vector<bool>& used)
+{
+	this->_configureGeometry();
+	this->_configureResolutionTv();
+	const std::vector<uint8_t>& regs = this->bus->vdp2Regs;
+	if(regs.empty()) return;
+	const auto rw = [&regs](uint32_t a) { return static_cast<uint16_t>((regs[a] << 8) | regs[a + 1]); };
+	const uint16_t spctl = rw(VDP2_REG_SPCTL);
+	const uint32_t type = spctl & VDP2_SPCTL_TYPE_MASK;
+	const bool rgbMode = (spctl & VDP2_SPCTL_SPCLMD) != 0;
+	const uint32_t offColor = (rw(VDP2_REG_CRAOFB) & VDP2_CRAOFB_SPCAOS_MASK) << VDP2_CRAOFB_SPCAOS_TO_INDEX;
+	const bool bpp16 = this->_fbBpp == 2;
+	const uint32_t columns = std::min<uint32_t>(this->width, this->_fbWidth);
+	const uint32_t rows = std::min<uint32_t>(this->height, this->_fbHeight);
+	SpriteInfo spi{};
+	for(uint32_t y = 0; y < rows; y++)
+		for(uint32_t x = 0; x < columns; x++)
+		{
+			const uint32_t at = y * this->_fbWidth + x;
+			const uint16_t pix = bpp16 ? this->_fbRead(this->_fbDisplay, at) : this->_fbDisplay[at];
+			if(pix == 0 || (bpp16 && (pix & 0x8000) && rgbMode)) continue;
+			this->_infoPixelSprite(type, pix, spi);
+			if(spi.shadowNormal) continue;
+			used[(offColor + spi.index) & (used.size() - 1)] = true;
+		}
+}
+
 void Vdp1::_infoPixelSprite(uint32_t type, uint16_t pix, SpriteInfo& res)
 {
 	res.priority = 0; res.calcColor = 0; res.shadowMsb = false; res.shadowNormal = false;
