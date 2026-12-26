@@ -11,12 +11,15 @@
  *                  on the console and their cases now say so.
  *                  0.3.0: $408's CA as sound_ca 0.1.0 read it on the console (08-12-2026, cheviman/saturn-fullset#403, #203): a slot keyed
  *                  off reads CA 0 once its release has ended, and 0 again right after its next key on.
- *    Version:      0.3.0
+ *                  0.4.0: the DSP's TEMP, MEMS and MIXS from the CPUs (#337, ST-077-R2 p. 33 and 107), and CA right after
+ *                  MSLC changes (#332, sound_ca 0.2.0 on the console).
+ *    Version:      0.4.0
  *    Created:      02-12-2026
- *    Modified:     08-12-2026
+ *    Modified:     26-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "scsp_harness.h"
+#include "m68k/m68k.h"
 
 using namespace scsp_test;
 
@@ -432,6 +435,59 @@ static void run_console_ca_key_off_on()
 	reportValue("console_408_ca_one_unit_on", readCa(b) == 1, readCa(b), 1);
 }
 
+// MSLC changed from one playing slot to another by the 68000, and CA read at once (#332). The console (sdk/tests/
+// sound_ca 0.2.0, 23-12-2026, US Model 2, SAROO): 48 times of 48 the first read gave the old slot's CA and the next,
+// 0.29 samples later, the new slot's; none went back. The 68000 here runs the loop the probe's mslc_reads compiles to
+// (m68k-elf-gcc 14.3.0 -O2).
+static constexpr int CA_OTHER_SLOT = 2;
+static constexpr uint32_t MSLC_PROG_AT = 0x1000, MSLC_WORDS_AT = 0x4000, MSLC_STACK = 0x8000;
+static constexpr int MSLC_READS = 64;
+
+static void run_console_408_ca_after_mslc()
+{
+	Rig r;
+	SystemBus* b = r.bus.get();
+	ScspEngine* e = r.e;
+	ram16Fill(e, WAVE_BASE, CA_UNITS * CA_UNIT, CA_SAMPLE_VALUE);
+	SlotSetup c;
+	c.lea = CA_UNITS * CA_UNIT - 1;
+	setupSlot(e, CA_SLOT, c);
+	setupSlot(e, CA_OTHER_SLOT, c);
+	keyOn(e, CA_SLOT);
+	e->advance(CA_PLAYED * CA_UNIT + 16);
+	keyMask(e, (1u << CA_SLOT) | (1u << CA_OTHER_SLOT));   // the one plays on at CA 2, the other starts at CA 0
+	e->advance(1);
+	write16(b, REG_MSLC, static_cast<uint16_t>(CA_SLOT << MSLC_SHIFT));
+
+	const uint16_t word = static_cast<uint16_t>(CA_OTHER_SLOT << MSLC_SHIFT);
+	const std::vector<uint16_t> code = {
+		0x303C, word,                                   // MOVE.W #word,D0
+		0x33C0, 0x0010, REG_MSLC,                       // MOVE.W D0,$00100408
+		0x41F9, 0x0000, MSLC_WORDS_AT,                  // LEA words,A0
+		0x3039, 0x0010, REG_MSLC,                       // loop: MOVE.W $00100408,D0
+		0x30C0,                                         //       MOVE.W D0,(A0)+
+		0xB1FC, 0x0000, MSLC_WORDS_AT + 2 * MSLC_READS, //       CMPA.L #end,A0
+		0x66F0,                                         //       BNE.S loop
+		0x4E72, 0x2700,                                 // STOP #$2700
+	};
+	auto put = [b](uint32_t at, uint32_t v) {
+		b->soundRam[at] = static_cast<uint8_t>(v >> 8);
+		b->soundRam[at + 1] = static_cast<uint8_t>(v);
+	};
+	put(0, 0); put(2, MSLC_STACK); put(4, 0); put(6, MSLC_PROG_AT);
+	for(size_t i = 0; i < code.size(); i++) put(MSLC_PROG_AT + 2 * i, code[i]);
+	M68k cpu(b);
+	cpu.reset();
+	b->scspRun(32 * SystemBus::SCSP_M68K_CYCLES_PER_SAMPLE, [&cpu](int32_t n) { cpu.run(n); });
+
+	auto ca = [b](int i) { return (((b->soundRam[MSLC_WORDS_AT + 2 * i] << 8) | b->soundRam[MSLC_WORDS_AT + 2 * i + 1]) & MASK_CA) >> CA_SHIFT; };
+	reportValue("console_408_ca_mslc_first_read_old", ca(0) == CA_PLAYED, ca(0), CA_PLAYED);
+	reportValue("console_408_ca_mslc_second_read_new", ca(1) == 0, ca(1), 0);
+	int back = 0;
+	for(int i = 1; i < MSLC_READS; i++) back += ca(i) != 0;
+	reportValue("console_408_ca_mslc_never_back", back == 0, back, 0);
+}
+
 // The DSP's buffers from the CPUs (#337): TEMP at C00H, MEMS at E00H, MIXS at E80H, R/W (p. 107). Each entry is two
 // words, the LOW bits at the lower address and bits 23-8 (MIXS 19-4) at the higher (p. 33, Figure 4.7).
 static constexpr int REG_DSP_COEF = 0x700, REG_DSP_MPRO = 0x800, REG_TEMP = 0xC00, REG_MEMS = 0xE00, REG_MIXS = 0xE80, REG_EFREG = 0xEC0;
@@ -554,6 +610,7 @@ static void run_readback()
 		run_dsp_sees_cpu_write_p107(sh2, true);
 	}
 	run_mixs_word_order_p33();
+	run_console_408_ca_after_mslc();
 }
 
 } // namespace readback_cases

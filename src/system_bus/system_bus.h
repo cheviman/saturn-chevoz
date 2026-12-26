@@ -535,7 +535,13 @@ public:
         int32_t phase68k;
         // The share of this sample's 68000 cycles the internal DMA takes: dmaFrac as the sample started (scspRun).
         double stealFrac;
+        // $408 after a 68000's write that changed MSLC (#332): the slot still shown, and the sound clock's cycle of
+        // the write (samples x SCSP_M68K_CYCLES_PER_SAMPLE plus the 68000's cycles into the sample).
+        uint32_t caPrevSlot;
+        int64_t caChangeAt;
     };
+    // The 68000's cycles a change of MSLC takes to show: bounded by the console, not measured (#332).
+    static constexpr int64_t SCSP_MSLC_CYCLES = 74;
 
     // The 68000's cycles in one of the chip's samples: the sound CPU runs at 11.2896 MHz (ST-077-R2 p. 10, Table 2.1)
     // and the chip samples at 44.1 kHz (p. 9, section 2.1), 11,289,600 / 44,100 = 256.
@@ -998,6 +1004,12 @@ public:
     void _cdExecute();
     
     uint32_t scspRead(uint32_t off, int size);
+    // The sound CPU's accesses, `cycle` being its cycles past the sound clock's place (M68kCore::tot_cycles).
+    uint32_t scspRead68k(uint32_t off, int size, int64_t cycle);
+    void scspWrite68k(uint32_t off, uint32_t val, int size, int64_t cycle);
+    int64_t scsp68kCycle = -1;   // set during one of those; -1 for anyone else's access
+    int64_t _scspSoundCycle() const;
+    uint32_t _scspMonitoredSlot() const;
     // The debugging core's read of a register area (#166, system_bus_peek.cpp): the byte a program's read of bus
     // address `a` would give now, with what the read changes put back. False, with the reason, when there is no such
     // read.

@@ -1,9 +1,10 @@
 /**
  *    Name:         system_bus.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.3.40
+ *    Version:      0.3.41
  *    Created:      17-11-2026
- *    Modified:     22-12-2026 (0.3.40: #189, the line fills outside high work RAM and the 4 MB RAM cartridge's accesses, the console's;
+ *    Modified:     26-12-2026 (0.3.41: #337, the CPUs write TEMP and MEMS, their words' order; #332, a change of MSLC takes a while
+ *                  to show), 22-12-2026 (0.3.40: #189, the line fills outside high work RAM and the 4 MB RAM cartridge's accesses, the console's;
  *                  0.3.39: #329, the V blank's erase is made at V-Blank-OUT, comments; 0.3.38: #329, VBE's level is the one it had at the first H-Blank-IN after V-Blank-IN;
  *                  0.3.37: #284, #253, the console drive's seek by its distance, its FAD and BUSY, and the same start again
  *                  seeks; 0.3.36: #328, who writes sound RAM, told to a RingWatch), 21-12-2026 (0.3.35: #314, a DMA end passed as it rises leaves IST, and one still waiting in the SH-2 when its level starts again comes back when the level stops; 0.3.34: #299, the drive's second disc put in at the first CDOFF; 0.3.26: #256, a clock change hands the SCSP's samples not yet drained to the new engine;
@@ -344,6 +345,8 @@ saturn::SystemBus::SystemBus() {
     scsp.dmaFrac = 0.0;
     scsp.phase68k = 0;
     scsp.stealFrac = 0.0;
+    scsp.caPrevSlot = 0;
+    scsp.caChangeAt = -SCSP_MSLC_CYCLES;   // no change pending
     reset68k = false;      // the loop resets the 68k when the BIOS turns it on
 
     // SCSP audio engine: 32 PCM synthesis slots over scspRam + soundRam.
@@ -4989,11 +4992,51 @@ uint32_t SystemBus::_scspTimWritten(uint32_t base, uint32_t off, uint32_t val, i
 static constexpr uint32_t SCSP_CA_SHIFT = 10 + 12;	// the phase's 10 fraction bits, then 4096 samples a unit (p. 89)
 static constexpr uint32_t SCSP_CA_MASK = 0xF;		// CA[3:0], bits 10-7 of $408 (p. 28)
 
+//
+// A CHANGE OF MSLC TAKES A WHILE TO SHOW (#332). sdk/tests/sound_ca 0.2.0 on the console (23-12-2026, US Model 2,
+// SAROO, cheviman/saturn-fullset#990) wrote MSLC with another playing slot just after a sample request and read $408
+// at once and again: 48 of 48, the first read gave the old slot's CA and the second, 0.29 samples later, the new
+// one's. So the 68000's reads give the slot before for SCSP_MSLC_CYCLES after its write, on its own clock.
+//? The delay is bounded, not measured: more than the write to the first read, and at most that plus the 74 cycles
+//? (0.29 samples) between the two reads. 74 itself is taken. Nor is it measured whether it goes by the place in the
+//? sample, or what the SH-2 sees: its reads and its writes take effect at once here.
+int64_t SystemBus::_scspSoundCycle() const
+{
+	return static_cast<int64_t>(this->scsp.sample) * SCSP_M68K_CYCLES_PER_SAMPLE + this->scsp.phase68k + this->scsp68kCycle;
+}
+
+// The slot whose CA and envelope $408 gives to whoever is reading now.
+uint32_t SystemBus::_scspMonitoredSlot() const
+{
+	if(this->scsp68kCycle >= 0)
+	{
+		const int64_t since = this->_scspSoundCycle() - this->scsp.caChangeAt;
+		if(since >= 0 && since < SCSP_MSLC_CYCLES) return this->scsp.caPrevSlot;
+	}
+	return (this->scspRam[0x408] >> 3) & 0x1F;
+}
+
+uint32_t SystemBus::scspRead68k(uint32_t off, int size, int64_t cycle)
+{
+	this->scsp68kCycle = cycle;
+	const uint32_t v = this->scspRead(off, size);
+	this->scsp68kCycle = -1;
+	return v;
+}
+
+void SystemBus::scspWrite68k(uint32_t off, uint32_t val, int size, int64_t cycle)
+{
+	this->scsp68kCycle = cycle;
+	this->scspWrite(off, val, size);
+	this->scsp68kCycle = -1;
+}
+
 void SystemBus::_scspRefreshCa()   //ok, 08-12-2026
 {
 	if(!this->scspEngine) return;
-	uint32_t mslc = (this->scspRam[0x408] >> 3) & 0x1F;
-	const ScspSlot& slot = this->scspEngine->slots[mslc];
+	// The word keeps the MSLC written, which the slot shown may not be yet.
+	const uint32_t mslc = (this->scspRam[0x408] >> 3) & 0x1F;
+	const ScspSlot& slot = this->scspEngine->slots[this->_scspMonitoredSlot()];
 	const bool released = slot.egOff && slot.ecurp == PHASE_RELEASE;
 	uint32_t ca = released ? 0 : (static_cast<uint32_t>(slot.fcnt) >> SCSP_CA_SHIFT) & SCSP_CA_MASK;
 	// The attenuation the engine plays with, 3FFH once the slot is off.
@@ -5186,7 +5229,15 @@ void SystemBus::scspWrite(uint32_t off, uint32_t val, int size)
 	if(dsp)
 		for(uint32_t o = off & ~3u; o < off + size; o += 4)
 			if(o >= 0xC00 && o < 0xE80) this->_scspRefreshDsp(o);
+	const uint32_t mslcBefore = (this->scspRam[0x408] >> 3) & 0x1F;
+	const uint32_t monitored = this->_scspMonitoredSlot();
 	_writeRegBE(scspRam.data(), off, val, size);
+	// MSLC changed: the 68000's write starts the time the slot shown before is still read (#332, _scspMonitoredSlot).
+	if(((this->scspRam[0x408] >> 3) & 0x1F) != mslcBefore)
+	{
+		this->scsp.caPrevSlot = monitored;
+		this->scsp.caChangeAt = this->scsp68kCycle >= 0 ? this->_scspSoundCycle() : -SCSP_MSLC_CYCLES;
+	}
 	if(dsp)
 		for(uint32_t o = off & ~3u; o < off + size; o += 4)
 			if(o >= 0xC00 && o < 0xE80) this->_scspStoreDsp(o);
