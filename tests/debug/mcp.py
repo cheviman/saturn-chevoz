@@ -247,7 +247,8 @@ class Client:
 
 	def __init__(self, headless, log, options=(), cwd=None):
 		self.log = open(log, "wb")
-		self.process = subprocess.Popen([headless, "--mcp"] + list(options), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+		program = [headless] if isinstance(headless, str) else list(headless)
+		self.process = subprocess.Popen(program + ["--mcp"] + list(options), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
 			stderr=self.log, cwd=cwd)
 		self.lines = queue.Queue()
 		self.id = 0
