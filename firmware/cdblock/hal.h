@@ -50,6 +50,15 @@ int hal_sector_done(void);
 uint8_t hal_sector_status(void);   /* the decoder's status of the sector moved */
 void hal_sector_stop(void);
 
+/* The interrupts: DMA channel 1's end, COMREQ's strobe and the link's received byte call cdfw_isr_xfer,
+ * cdfw_isr_strobe and cdfw_isr_byte (cdfw.h). Started once the state is set up. */
+void hal_irq_start(void);
+/* Interrupts held off around state the handlers share; restore takes what off returned. */
+uint32_t hal_irq_off(void);
+void hal_irq_restore(uint32_t was);
+/* A hosted backend calls the handlers from here, once a turn of the main loop; on the SH-1 this is nothing. */
+void hal_events(void);
+
 /* The drive link (drive.md sections 1 and 2). */
 int hal_link_strobe(void);        /* a falling edge of COMREQ since the last call */
 int hal_link_first(void);         /* COMSYNC low: this strobe starts a frame */

@@ -2,13 +2,9 @@
  * Name:         auth.c
  * Description:  The disc check the host asks with E0 and its result, E1 (spec/cdblock/auth.md) (#180): the ready and
  *               data track tests, the header read and its scan, and the delivery gate.
- *               //? The check itself (four ring seeks, three ring reads) needs the seeks' positions and the pattern
- *               //? expected of the ring, which the specification leaves out: they come from a real console and a
- *               //? pressed disc. Without them no disc can be told to carry the ring, so a disc with a Saturn header
- *               //? ends with result 3, which closes the gate, as a disc with no ring does. The SEGASYSTEM shortcut
- *               //? follows a disc that passed, so it never applies. No MPEG card: E0 subcode 1 and E2 are rejected.
- *               //? The 20 s limit is not kept (no timer set up): a header area that cannot be read ends by the read's
- *               //? own limits.
+ *               The ring itself cannot be read (RING_RESULT_OF_AN_ORIGINAL below). No MPEG card: E0 subcode 1
+ *               and E2 are rejected. //? The 20 s limit is not kept (no timer set up): a header area that cannot be
+ *               read ends by the read's own limits.
  * Version:      0.1.0
  * Created:      26-12-2026
  * Modified:     26-12-2026
@@ -19,11 +15,28 @@
 #define HEADER_FRAMES 15
 #define START_FAD 150
 
+/* //? NO RING IS READ. A disc image holds none, and the four ring seeks' positions and the pattern the three ring
+ * //? reads are compared with are not in the specification (auth.md, steps 7 to 9): they come from a real console
+ * //? reading a pressed disc. In their place is the emulator's rule, not the console's, the one the high-level block
+ * //? keeps (src/system_bus/system_bus.cpp, authWait): a disc whose first sector has the system identifier gets an
+ * //? original disc's result, any other that reaches this step the result of a disc with no ring. */
+#define RING_RESULT_OF_AN_ORIGINAL 4
+#define RESULT_NO_RING 3
+
 static void finish(uint8_t result, int gate)
 {
 	cdfw.auth.running = 0;
 	cdfw.auth.result = result;
 	cdfw.auth.gate = (uint8_t)gate;
+}
+
+static int same(const uint8_t *a, const char *b, int n)
+{
+	int i;
+	for (i = 0; i < n; i++)
+		if (a[i] != (uint8_t)b[i])
+			return 0;
+	return 1;
 }
 
 /* The check over: filter p's range and mode cleared, no connection, the drive back to 00:02:00 (step 11). */
@@ -38,24 +51,38 @@ static void complete(uint8_t result, int gate)
 	hal_hirq(HIRQ_EFLS);
 }
 
+/* The header found (auth.md, steps 6 to 9): data bytes 0x10..0x17 are the maker, 0x20..0x29 the product number. */
+static void judge(const uint8_t *data)
+{
+	uint8_t result;
+	int i;
+
+	/* The remembered maker: accepted from the header alone. //? The console takes about 3.5 s more. */
+	if (cdfw.auth.maker_known && same(data + 0x10, (const char *)cdfw.auth.maker, 8))
+	{
+		complete(RING_RESULT_OF_AN_ORIGINAL, 1);
+		return;
+	}
+	result = cdfw.auth.scanned ? RESULT_NO_RING : RING_RESULT_OF_AN_ORIGINAL;
+	if (result == RING_RESULT_OF_AN_ORIGINAL && same(data + 0x20, "SEGASYSTEM", 10))
+	{
+		cdfw.auth.maker_known = 1;
+		for (i = 0; i < 8; i++)
+			cdfw.auth.maker[i] = data[0x10 + i];
+	}
+	complete(result, result == RING_RESULT_OF_AN_ORIGINAL);
+}
+
 void cdfw_auth_sector(const uint8_t *s)
 {
 	static const char header[] = "SEGA SEGASATURN ";
-	int i;
 
 	if (s[15] != 1)
-	{
 		complete(2, 1);
-		return;
-	}
-	for (i = 0; i < 16; i++)
-		if (s[16 + i] != (uint8_t)header[i])
-		{
-			if (++cdfw.auth.scanned >= HEADER_FRAMES)
-				complete(2, 1);
-			return;
-		}
-	complete(3, 0);
+	else if (same(s + 16, header, 16))
+		judge(s + 16);
+	else if (++cdfw.auth.scanned >= HEADER_FRAMES)
+		complete(2, 1);
 }
 
 /* A sector of the header area that cannot be read counts as scanned and the read is asked from the next frame.
@@ -104,7 +131,7 @@ void cdfw_auth_command(const uint16_t cr[4])
 		}
 		out[0] = (uint16_t)(status << 8);
 		if (!sub)
-			out[1] = cdfw.auth.result;
+			out[1] = (uint16_t)(cdfw.auth.maker_known << 8 | cdfw.auth.result);
 		cdfw_answer(out);
 		return;
 	}

@@ -559,7 +559,6 @@ static void read_again(uint32_t back)
 static void range_done(void)
 {
 	stop_intake();
-	cdfw_link_poll();
 	PLAY->action = ACT_END;
 	cdfw.report.status = ST_BUSY;
 	cdfw.report.fad = range_end();
@@ -732,7 +731,6 @@ static void take_sector(uint8_t filled, uint8_t status)
 	uint8_t mask = 0x20;
 	int form2 = 0, bad, host;
 
-	cdfw_link_poll();
 	if (fad < PLAY->next)
 		return;
 	if (fad > PLAY->next)
@@ -795,7 +793,6 @@ static void take_sector(uint8_t filled, uint8_t status)
 	}
 	/* Whether this read is the host's play, before the file system takes the sector. */
 	host = !internal();
-	cdfw_link_poll();
 	if (!cdfw.auth.gate)
 		/* Before the disc's check every sector is dropped and the connection cleared (buffer.md). */
 		cdfw.drive_conn = NONE;
@@ -812,7 +809,6 @@ static void take_sector(uint8_t filled, uint8_t status)
 		}
 	}
 	hal_hirq(HIRQ_CSCT);   /* after BFUL (buffer.md, "The full buffer") */
-	cdfw_link_poll();
 	if (PLAY->action != ACT_PLAY)
 		return;
 	if (host && PLAY->next >= range_end())
@@ -849,7 +845,6 @@ void cdfw_play_step(void)
 		cdfw.intake = cdfw.spare;
 		cdfw.spare = filled;
 		hal_sector_arm(cdfw_slot(cdfw.intake) + 12);
-		cdfw_link_poll();
 		take_sector(filled, status);
 	}
 }

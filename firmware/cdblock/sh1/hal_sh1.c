@@ -1,7 +1,10 @@
 /*
  * Name:         hal_sh1.c
  * Description:  The hardware layer on the SH-1 (#180): the interface chip (spec/cdblock/board.md section 4), DMA
- *               channel 1, and the drive link on SCI0, ITU3's capture of COMREQ and PB2 (drive.md section 1).
+ *               channel 1, and the drive link on SCI0, ITU3's capture of COMREQ and PB2 (drive.md section 1), with
+ *               channel 1's end, the strobe and the received byte as interrupts.
+ *               The interrupt controller's registers, levels' nibbles and vectors are as third_party/cdblock's SH7034
+ *               model has them (src/sh7034/registers.h, its Table 5.3). //? Not read against the manual's text.
  *               On-chip register addresses: SH7032/SH7034 Hardware Manual (REJ09B0272), Tables A.1 and A.2, as
  *               tests/cdblock/host_board.s names them for SCI0, ITU3, DMAC and PBDR; channel 1's registers follow
  *               channel 0's by 10H.
@@ -14,7 +17,7 @@
  * Modified:     26-12-2026
  * Author:       Sebastian Toyos
  */
-#include "../hal.h"
+#include "../cdfw.h"
 
 #define REG8(a) (*(volatile uint8_t *)(a))
 #define REG16(a) (*(volatile uint16_t *)(a))
@@ -57,8 +60,8 @@
 #define CHCR_TE 0x0002
 /* Single address mode, DREQ1 low level, burst, words (board.md 4.4): RS 0010 memory to device with SM 01, RS 0011
  * device to memory with DM 01; TM (bit 4), TS (bit 3), DE (bit 0) (SH7034 manual, CHCR). */
-#define CHCR_TO_HOST 0x1219
-#define CHCR_FROM_HOST 0x4319
+#define CHCR_TO_HOST 0x121d
+#define CHCR_FROM_HOST 0x431d
 
 /* SCI0, ITU3 and port B. */
 #define SCI_SMR REG8(0x05fffec0u)
@@ -75,6 +78,56 @@
 #define SSR_ORER 0x20
 #define TSR_IMFB 0x02
 #define PB_COMSYNC 0x04
+#define ITU3_TIER REG8(0x05ffff24u)
+#define TIER_IMIEB 0x02
+#define INTC_IPRC REG16(0x05ffff88u)   /* DMAC0 and DMAC1 in bits 15-12 */
+#define INTC_IPRD REG16(0x05ffff8au)   /* ITU3 in bits 11-8, SCI0 in bits 3-0 */
+#define SCR_RIE 0x40
+
+/* The levels of spec/cdblock/board.md section 5: the DMA channels at 8, so that a host reading is not held behind the
+ * link's, which are at 6, both, as they share the frame's state. */
+__attribute__((interrupt_handler)) void cdfw_vector_dma1(void)
+{
+	cdfw_isr_xfer();
+}
+
+__attribute__((interrupt_handler)) void cdfw_vector_strobe(void)
+{
+	cdfw_isr_strobe();
+}
+
+__attribute__((interrupt_handler)) void cdfw_vector_serial(void)
+{
+	cdfw_isr_byte();
+}
+
+void hal_irq_start(void)
+{
+	const uint32_t open = 0;
+	INTC_IPRC = 0x8000;
+	INTC_IPRD = 0x0606;
+	SCI_SCR = (uint8_t)(SCI_SCR | SCR_RIE);
+	ITU3_TIER = TIER_IMIEB;
+	__asm__ volatile("ldc %0, sr" : : "r"(open) : "memory");
+}
+
+uint32_t hal_irq_off(void)
+{
+	uint32_t was;
+	const uint32_t masked = 0xf0;
+	__asm__ volatile("stc sr, %0" : "=r"(was) : : "memory");
+	__asm__ volatile("ldc %0, sr" : : "r"(masked) : "memory");
+	return was;
+}
+
+void hal_irq_restore(uint32_t was)
+{
+	__asm__ volatile("ldc %0, sr" : : "r"(was) : "memory");
+}
+
+void hal_events(void)
+{
+}
 
 void hal_init(void)
 {
@@ -173,6 +226,9 @@ int hal_xfer_block_done(void)
 
 void hal_xfer_drain(int from_host)
 {
+	/* The end's interrupt stands while TE does: TE read, then the channel off. */
+	(void)DMAC_CHCR1;
+	DMAC_CHCR1 = 0;
 	CHIP_TRANSFER = from_host ? 9 : 8;
 }
 
