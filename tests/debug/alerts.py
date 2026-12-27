@@ -42,6 +42,9 @@ VDP2_TVSTAT = 0x25F80004
 FLAG = 0x26010000                       # work RAM high
 NOTHING = 0x25000000                    # A-bus: no device, 05000000 on the bus
 CCR = 0xFFFFFE92
+SMPC_COMREG = 0x2010001F                # ST-169-R1: SSHON is command 02H
+BCR1 = 0xFFFFFFE0                       # SH7604 hardware manual 7.2: bit 15 is 1 on the slave
+FTCSR = 0xFFFFFE11                      # SH7604 hardware manual 11.2: bit 7 is ICF
 WALKED = 0x06020000                     # work RAM high, through the cache
 WALK_BLOCK, WALK_BLOCKS = 64, 2200
 
@@ -191,6 +194,32 @@ def crowded():
 	return a.rom()
 
 
+def slave_polls(address):
+	"""The master switches the slave SH-2 on and counts for ever; the slave waits for bit 7 of the byte at `address`."""
+	a = Asm()
+	a.load(1, BCR1)
+	a.read(4, 1, 0)
+	a.load(2, 0x8000)
+	a.op(0x2028)                        # TST R2,R0
+	a.branch(0x8B00, "slave")           # BF: bit 15 set
+	a.load(1, SMPC_SF)
+	a.op(0xE001)                        # MOV #1,R0
+	a.write(1, 0, 1)
+	a.load(1, SMPC_COMREG)
+	a.op(0xE002)                        # MOV #2,R0: SSHON
+	a.write(1, 0, 1)
+	a.label("count")
+	a.op(0x7301)                        # ADD #1,R3
+	a.branch(0xA000, "count")
+	a.label("slave")
+	a.load(1, address)
+	a.label("loop")
+	a.read(1, 1, 0)
+	a.op(0xC880)                        # TST #H'80,R0
+	a.branch(0x8900, "loop")
+	return a.rom()
+
+
 def undefined():
 	a = Asm()
 	a.op(UNDEFINED)
@@ -259,7 +288,8 @@ def main():
 	cue = disc(work)
 	roms = {"sf": poll(SMPC_SF, 1, 1), "edsr": poll(VDP1_EDSR, 2, 2), "flag": poll(FLAG, 1, 1),
 		"counts-in-memory": counting(True), "counts-in-register": counting(False), "walks": walking(),
-		"changes": changing(), "crowded": crowded(), "undefined": undefined(), "nobody": nobody()}
+		"changes": changing(), "crowded": crowded(), "slave-parked": slave_polls(FTCSR), "slave-flag": slave_polls(FLAG),
+		"master-capture": poll(FTCSR, 1, 0x80), "undefined": undefined(), "nobody": nobody()}
 	for name, rom in roms.items():
 		(work / f"{name}.bin").write_bytes(rom)
 	server = ThreadingHTTPServer(("127.0.0.1", 0), Stub)
@@ -297,6 +327,16 @@ def main():
 	alerts, log, _ = run("crowded", watch, "crowded")
 	check(len(alerts) == 1 and f"chevoz f={WAIT}: alert 1, stuck-wait: master waits on SMPC SF (20100063)" in alerts[0],
 		"a wait in frames of more than 131,072 distinct reads is named", log)
+	# A slave waiting for the master's input capture (FTCSR's ICF) is waiting for work: not told. The controls: the same
+	# slave waiting on memory, and the master waiting on its own ICF.
+	alerts, log, _ = run("slave-parked", watch, "slave-parked", 100)
+	check(not alerts, "a slave parked on its ICF waits for work: not told", log)
+	alerts, log, _ = run("slave-flag", watch, "slave-flag", 100)
+	check(len(alerts) == 1 and "stuck-wait: slave waits on work RAM high (26010000)" in alerts[0],
+		"control: the slave's wait on memory is told", log)
+	alerts, log, _ = run("master-capture", watch, "master-capture", 100)
+	check(len(alerts) == 1 and "stuck-wait: master waits on SH-2 on-chip FRT FTCSR (FFFFFE11)" in alerts[0],
+		"control: the master's wait on its ICF is told", log)
 	alerts, log, _ = run("undefined", ["--alerts"], "undefined")
 	check(len(alerts) == 1 and "illegal-opcode: master: undefined code FFFF at PC 00000200 (vector 4)" in alerts[0],
 		"an undefined instruction is told", log)

@@ -37,6 +37,9 @@ namespace debug
 		// A read is the same pass of a loop as the one before when a frame has at least this many: the first has
 		// nothing to compare with, the second no pass before it.
 		constexpr uint32_t READS_LEAST = 3;
+		// The FRT's control/status register and its input capture flag (SH7604 hardware manual 11.2, FTCSR).
+		constexpr uint32_t FTCSR = 0xFFFFFE11;
+		constexpr uint32_t FTCSR_ICF = 0x80;
 
 		EventWatch* active = nullptr;
 
@@ -387,6 +390,11 @@ namespace debug
 			}
 			Sh2* c = i ? machine::cpuSlave.get() : machine::cpu.get();
 			if(found.empty() || !c) continue;
+			// The slave SH-2 reading its own FTCSR with ICF clear waits for work: a word write to the slave's input capture
+			// area sets it (system_bus.cpp, _mmioWriteDevice), and programs park the slave there on purpose. The interrupt
+			// mask changes nothing: the loop reads the flag. The whole loop is left out, whatever else it reads.
+			if(i && std::any_of(found.begin(), found.end(), [](const Found& f) {
+				return f.address == FTCSR && f.size == 1 && !(f.value & FTCSR_ICF); })) continue;
 			// One event for the loop: a register before memory, then the lowest address; the rest are listed with it.
 			std::sort(found.begin(), found.end(), [](const Found& a, const Found& b) {
 				const bool ra = nameAddress(a.address).registers, rb = nameAddress(b.address).registers;

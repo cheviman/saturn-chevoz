@@ -125,8 +125,11 @@ measured on the console (the CD block's Auth Device, 268-283 fields). The event 
 the memory. It also tells each undefined instruction of an SH-2 (`illegal-opcode`) and each write no device takes
 (`unknown-mmio`), one for each PC and address, 32 at most. It doesn't stop the run. An alert is a line of the run's one
 log (§10), from the emulator's source: stderr with `--log`, the window's Log panel, the MCP's `log` and `alerts`, and
-Saturn Explorer's log section (which cuts a line at 95 bytes). A wait is not a fault by itself: a
-slave with no work waits too.
+Saturn Explorer's log section (which cuts a line at 95 bytes). A wait is not a fault by itself, and one is
+left out as no fault: the slave SH-2 reading its own FRT's FTCSR (FFFFFE11) with ICF (bit 7) clear is waiting for
+work, which the master gives by writing to the slave's input capture area; programs park the slave there on purpose.
+The slave's interrupt mask changes nothing, and the whole loop is left out, whatever else it reads. The master's wait
+on its own FTCSR (for the slave to finish) is told, and so is the slave's on anything else.
 //? Not looked at: the 68000's and the SCU DSP's waits, and a loop on a stale cached line of an address another master
 //? writes (the value compared is the memory's).
 
