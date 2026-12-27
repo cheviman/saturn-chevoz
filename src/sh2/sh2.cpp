@@ -2,9 +2,9 @@
  *    Name:         sh2.cpp
  *    Description:  The SH-2, ported line for line from htmlsaturn's sh2.js (comments kept). Its instructions'
  *                  code is in sh2-ops.h, one handler each, which execute() dispatches to (cheviman/saturn-recomp#4).
- *    Version:      0.2.28
+ *    Version:      0.2.29
  *    Created:      16-11-2026
- *    Modified:     27-12-2026 (0.2.28: #352, the DMAC started by the SCI's RXI and TXI), 26-12-2026 (0.2.27: #348, the SCI's receiver; 0.2.26: #347, each CCR write that waits lands; 0.2.25: #307, the slave takes the bus from the master's recorded cycles; 0.2.24: #313, the SCU's DMA and the DMAC at the CD block board), 22-12-2026 (0.2.23: #189, the comment on what a fetch and a line fill are charged);
+ *    Modified:     27-12-2026 (0.2.29: #143, the timers' count inline on every instruction; 0.2.28: #352, the DMAC started by the SCI's RXI and TXI), 26-12-2026 (0.2.27: #348, the SCI's receiver; 0.2.26: #347, each CCR write that waits lands; 0.2.25: #307, the slave takes the bus from the master's recorded cycles; 0.2.24: #313, the SCU's DMA and the DMAC at the CD block board), 22-12-2026 (0.2.23: #189, the comment on what a fetch and a line fill are charged);
  *                  21-12-2026 (0.2.22: #323, a module write's late error; 0.2.21: #229 and #292, counters); 16-12-2026
  *                  (0.2.19: #164, accessHook; 0.2.20: #280, interruptWaiting)
  *    Author:       Sebastian Toyos
@@ -870,10 +870,20 @@ void Sh2::inputCapture()
 		this->frt.period = 1 << this->frt.shift;
 	}
 
+// Inline on every instruction's path: the timers' count, two calls each a step (out of line they made Daytona's race
+// about 13 % dearer, MSVC's /O2; #143), and step()'s three parts, which go into step() inline, so the interpreter's step
+// is one function as it was before cheviman/saturn-recomp#4; stepBegin, stepFetch and stepEnd are the same parts out of
+// line, for a translated instruction (sh2-block.h).
+#if defined(_MSC_VER)
+#define SH2_STEP_INLINE __forceinline
+#else
+#define SH2_STEP_INLINE inline __attribute__((always_inline))
+#endif
+
 	// Runs the FRT for the given cycles using the CACHED prescaler. The common path
 	// (total < period) is just adding to the remainder: no reading TCR or recalculating the shift.
 	// The slow path (>= period, i.e. a tick) is identical to the original.
-	void Sh2::_frtRun(uint32_t cycles)
+	SH2_STEP_INLINE void Sh2::_frtRun(uint32_t cycles)
 	{
 		auto& f = this->frt;
 		if(!f.active) return;
@@ -994,7 +1004,7 @@ static const uint32_t WDT_SHIFT[8] = { 1, 6, 7, 8, 9, 10, 12, 13 };
 	}
 
 	// Runs the WDT for the given cycles with the CACHED prescaler (same scheme as the FRT).
-	void Sh2::_wdtRun(uint32_t cycles)
+	SH2_STEP_INLINE void Sh2::_wdtRun(uint32_t cycles)
 	{
 		auto& w = this->wdt;
 		if(!w.active) return;
@@ -1178,7 +1188,7 @@ static const uint32_t WDT_SHIFT[8] = { 1, 6, 7, 8, 9, 10, 12, 13 };
 	}
 
 	// Runs the refresh timer for the given CPU cycles, with the cached prescaler (the FRT's scheme).
-	void Sh2::_rtcRun(uint32_t elapsed)
+	SH2_STEP_INLINE void Sh2::_rtcRun(uint32_t elapsed)
 	{
 		auto& t = this->rtc;
 		if(!t.active) return;
@@ -3504,14 +3514,6 @@ uint32_t Sh2::_dmacValue(uint32_t off) const
 		this->_divide((static_cast<uint64_t>(this->divu.dvdnth) << 32) | static_cast<uint32_t>(low));
 	}
 // ---- from fix_g.cpp.txt ----
-// step()'s three parts go into step() inline, so the interpreter's step is one function as it was before cheviman/saturn-recomp#4;
-// stepBegin, stepFetch and stepEnd are the same parts out of line, for a translated instruction (sh2-block.h).
-#if defined(_MSC_VER)
-#define SH2_STEP_INLINE __forceinline
-#else
-#define SH2_STEP_INLINE inline __attribute__((always_inline))
-#endif
-
 // step()'s work before the fetch: the timers' first cycle, the address errors that wait, the NMI and the interrupts,
 // a halted, sleeping or idle CPU, and a fetch that errs. -1 when an instruction is to be fetched at the PC, else
 // what step() returns.
@@ -3558,7 +3560,7 @@ SH2_STEP_INLINE int32_t Sh2::_stepBegin(StepFrame& frame)
 	if(held && (this->nmiPending || this->irqLevelMax > static_cast<int32_t>((this->sr >> 4) & 0xF))) this->idle = false;
 	if(!frame.aeWaits)
 	{
-		this->_takeAddressErrors();
+		if(this->aeCpu || this->aeDma) this->_takeAddressErrors();
 
 		// The NMI goes FIRST and IMASK does not filter it: it is the only one that can bring the
 		// CPU out of a SLEEP done with IMASK at 15 (see requestNmi).
@@ -3597,7 +3599,7 @@ SH2_STEP_INLINE int32_t Sh2::_stepBegin(StepFrame& frame)
 		}
 		// An interrupt stacked with SP off a multiple of four: its address error starts the moment
 		// the current exception handler finishes (4.8.3, p. 77).
-		this->_takeAddressErrors();
+		if(this->aeCpu || this->aeDma) this->_takeAddressErrors();
 	}
 	// The counters (#229, #292): the exception handling taken at this boundary goes to the address it landed on.
 	Sh2Counters* const k = counters[this->slave];
@@ -3643,7 +3645,7 @@ SH2_STEP_INLINE int32_t Sh2::_stepBegin(StepFrame& frame)
 		this->_addressError(pcBefore, 2, "instruction fetch", AE_LATE_NOW);
 		this->aeLate = 0;
 		this->aeNext = false;
-		this->_takeAddressErrors();
+		if(this->aeCpu || this->aeDma) this->_takeAddressErrors();
 		const uint32_t cost = (uint32_t)(this->cycles - frame.cyclesStart);
 		if(cost > 1)
 		{
