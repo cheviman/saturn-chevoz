@@ -15,14 +15,16 @@ Description:  What two builds of chevoz show differently on the same run, once t
               boot that starts later.
 Usage:        frame_align.py <headless A> <headless B> <disc> <bios> <hashes A> <hashes B> <out folder>
               The hashes are each build's --frame-hashes file of that disc and BIOS (and --input script). Each capture
-              is checked against its line. Needs Pillow.
-Version:      0.1.0
+              is checked against its line. A build whose MCP keeps files inside one folder (--files, #357) needs the disc,
+              the BIOS and the out folder on one drive. Needs Pillow.
+Version:      0.1.1
 Created:      26-12-2026
 Modified:     27-12-2026
 Author:       Sebastian Toyos
 """
 import argparse
 import json
+import os
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -112,12 +114,24 @@ def fnv(data):
 	return f"{h:08x}"
 
 
+def files_option(exe, args, folder):
+	"""A build whose MCP keeps a client's files inside one folder (#357) is given the one that holds the disc, the BIOS
+	and the pictures; an older build doesn't know the option."""
+	usage = subprocess.run([exe, "--help"], capture_output=True, text=True)
+	if "--files" not in usage.stdout + usage.stderr:
+		return []
+	try:
+		return ["--files", os.path.commonpath([os.path.abspath(p) for p in (args.disc, args.bios, folder)])]
+	except ValueError:
+		raise SystemExit("the disc, the BIOS and the out folder have to be on one drive: the MCP's files stay in one folder")
+
+
 def capture(exe, args, frames, hashes, folder, check):
 	"""Screenshots of those frames of one build's run, as {frame: file}; one emulator process. The frames in `check` are
 	held to their --frame-hashes line (hashing a picture here costs more than the frame does)."""
 	folder.mkdir(parents=True, exist_ok=True)
 	flags = getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
-	emu = subprocess.Popen([exe, "--mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+	emu = subprocess.Popen([exe, "--mcp", *files_option(exe, args, folder)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
 		creationflags=flags)
 	count = 0
 
