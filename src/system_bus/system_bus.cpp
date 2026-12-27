@@ -1,9 +1,9 @@
 /**
  *    Name:         system_bus.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.3.42
+ *    Version:      0.3.43
  *    Created:      17-11-2026
- *    Modified:     26-12-2026 (0.3.42: #313, the SCU's DMA and the DMAC at the CD block board), 26-12-2026 (0.3.41: #337, the CPUs write TEMP and MEMS, their words' order; #332, a change of MSLC takes a while
+ *    Modified:     26-12-2026 (0.3.43: #333, a SAROO's command answers), 26-12-2026 (0.3.42: #313, the SCU's DMA and the DMAC at the CD block board), 26-12-2026 (0.3.41: #337, the CPUs write TEMP and MEMS, their words' order; #332, a change of MSLC takes a while
  *                  to show), 22-12-2026 (0.3.40: #189, the line fills outside high work RAM and the 4 MB RAM cartridge's accesses, the console's;
  *                  0.3.39: #329, the V blank's erase is made at V-Blank-OUT, comments; 0.3.38: #329, VBE's level is the one it had at the first H-Blank-IN after V-Blank-IN;
  *                  0.3.37: #284, #253, the console drive's seek by its distance, its FAD and BUSY, and the same start again
@@ -3694,7 +3694,7 @@ double SystemBus::_cdStepCost()
 {
 	const uint32_t cost = this->_cdCostSector();
 	// Only the data sectors a play reads: the spin-up's and the seek's steps and audio keep their time.
-	if(this->cdDriveSaroo && this->cd->phase == "playing" && cost == 1) return 1 / CD_SAROO_DATA_SPEED;
+	if(this->cdDriveSaroo && this->cd->phase == "playing" && cost == 1) return 1 / CD_SAROO_SPEED;
 	return static_cast<double>(cost);
 }
 
@@ -8007,7 +8007,9 @@ void SystemBus::_cdCommandRequest()
 	for(uint32_t i = 0; i < 4; i++) this->cdCmdCr[i] = this->_readRegBE(this->cdHostCr.data(), i * 4, 2);
 	this->cdHirq &= ~CD_HIRQ_CMOK;   // busy
 	this->_cdUpdateIrq();
-	this->cdCmdPending = CD_CMD_LATENCY;
+	// A SAROO's microcontroller answers in the block's place, sooner (CD_SAROO_SPEED): a read spends commands on every
+	// sector, and with the block's wait a disc's 1 MB took 2.2 times the console's (#333).
+	this->cdCmdPending = this->cdDriveSaroo ? CD_CMD_LATENCY / CD_SAROO_SPEED : CD_CMD_LATENCY;
 }
 
 // Runs the pending command with the parameters captured when it was accepted.
