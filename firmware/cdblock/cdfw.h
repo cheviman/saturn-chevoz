@@ -132,7 +132,7 @@ typedef struct
 {
 	uint8_t action;
 	uint8_t data, reading, locking, headers, arrived;   /* a read: its track's kind, the decoder's lock */
-	uint8_t startup, settled, quiet, efls_next, take_fad, scan_direction;
+	uint8_t startup, settled, quiet, efls_next, at_end, take_fad, scan_direction;
 	uint8_t count, max, retries;                        /* repeats made and asked, reads again */
 	uint8_t want_track, want_index;                     /* a target by the Q */
 	uint8_t kept_valid;

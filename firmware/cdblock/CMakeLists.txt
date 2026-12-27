@@ -63,15 +63,21 @@ add_executable(test_cdfw_compare_disc tests/compare_disc.cpp)
 target_link_libraries(test_cdfw_compare_disc PRIVATE chevoz_core)
 add_test(NAME cdfw_compare_disc COMMAND test_cdfw_compare_disc ${CMAKE_CURRENT_BINARY_DIR}/cdblock_fw.bin)
 # The conformance cases on the board (tests/cd/conformance.cases), failing exactly as the firmware's known list: a
-# short set here, all of them (about 10 minutes) with `ctest -C slow -L slow`.
+# short set here, in two halves so that neither nears a minute on a loaded machine, and all of them (10 to 20
+# minutes) with `ctest -C slow -L slow`.
 set(CDFW_CASES ${PROJECT_SOURCE_DIR}/tests/cd/conformance.cases)
 set(CDFW_KNOWN ${PROJECT_SOURCE_DIR}/tests/cd/conformance_known_firmware.txt)
-set(CDFW_SHORT)
-foreach(case report-seek-shows-the-target report-stopped-has-no-position report-tray-open-has-no-position toc-data-disc toc-audio-disc get-connection play-data-into-the-audio-pregap subcode-q-in-a-pregap seek-then-toc-loses-the-seek report-no-disc toc-no-disc play-with-no-disc init-standby-time flags-tray-by-hand-efls-after-dchg fs-second-command-replaces-the-first auth-header-without-ring)
-	list(APPEND CDFW_SHORT --only ${case})
-endforeach()
-add_test(NAME cdfw_conformance COMMAND test_cd_conformance ${CDFW_CASES} ${CDFW_KNOWN}
-	--firmware ${CMAKE_CURRENT_BINARY_DIR}/cdblock_fw.bin ${CDFW_SHORT})
+function(cdfw_conformance_test name)
+	set(only)
+	foreach(case ${ARGN})
+		list(APPEND only --only ${case})
+	endforeach()
+	add_test(NAME ${name} COMMAND test_cd_conformance ${CDFW_CASES} ${CDFW_KNOWN}
+		--firmware ${CMAKE_CURRENT_BINARY_DIR}/cdblock_fw.bin ${only})
+	set_tests_properties(${name} PROPERTIES TIMEOUT 600)
+endfunction()
+cdfw_conformance_test(cdfw_conformance_drive report-seek-shows-the-target report-stopped-has-no-position report-tray-open-has-no-position toc-data-disc toc-audio-disc get-connection play-data-into-the-audio-pregap subcode-q-in-a-pregap seek-then-toc-loses-the-seek report-no-disc toc-no-disc play-with-no-disc)
+cdfw_conformance_test(cdfw_conformance_state init-standby-time flags-tray-by-hand-efls-after-dchg fs-second-command-replaces-the-first auth-header-without-ring)
 add_test(NAME cdfw_conformance_all COMMAND test_cd_conformance ${CDFW_CASES} ${CDFW_KNOWN}
 	--firmware ${CMAKE_CURRENT_BINARY_DIR}/cdblock_fw.bin CONFIGURATIONS slow)
 set_tests_properties(cdfw_conformance_all PROPERTIES LABELS slow TIMEOUT 3600)

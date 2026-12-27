@@ -104,6 +104,7 @@ static void stop_intake(void)
 {
 	PLAY->reading = 0;
 	PLAY->locking = 0;
+	PLAY->at_end = 0;
 	hal_sector_stop();
 	hal_decoder_mode(0);
 }
@@ -642,6 +643,11 @@ static void playing(const uint8_t *r)
 			PLAY->headers = 0;
 		}
 	}
+	if (PLAY->at_end)
+	{
+		range_done();
+		return;
+	}
 	if (r[0] & 0x04)
 	{
 		take_q(r, !PLAY->data);
@@ -870,7 +876,13 @@ static void take_sector(uint8_t filled, uint8_t status)
 	if (PLAY->action != ACT_PLAY)
 		return;
 	if (host && PLAY->next >= range_end())
-		range_done();
+	{
+		/* The end is found as the drive passes it, a sector period on: until then the status is still PLAY, and the
+		 * PEND that follows the pause comes about as late as the console's (play.md 0x10; cd_wait on the console,
+		 * 12,461 FRT ticks after the last CSCT). */
+		hal_sector_stop();
+		PLAY->at_end = 1;
+	}
 	else if (!cdfw.free_count)
 		full();
 }
