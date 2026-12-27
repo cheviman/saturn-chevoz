@@ -1,9 +1,9 @@
 /**
  *    Name:         scu.h
  *    Description:  Sega Saturn SCU DSP (32-bit VLIW processor); a line-for-line port of htmlsaturn's scu.js.
- *    Version:      0.5.0
+ *    Version:      0.5.1
  *    Created:      16-11-2026
- *    Modified:     26-12-2026 (#224: the program and its DMA take their time on the system clock), 21-12-2026 (#241: the DMA command decoded by its fields, and its load of program RAM)
+ *    Modified:     27-12-2026 (#353: the data RAM address counts across its pages), 26-12-2026 (#224: the program and its DMA take their time on the system clock), 21-12-2026 (#241: the DMA command decoded by its fields, and its load of program RAM)
  *    Author:       Sebastian Toyos
  */
 
@@ -174,6 +174,7 @@ public:
     void _writeControl(std::uint32_t val);
     void _writeProgram(std::uint32_t val);
     void _writeDataDataRam(std::uint32_t val);
+    void _countDataRamAddress();
     std::uint32_t _readDataDataRam();
 
     // Operand read/write handlers
