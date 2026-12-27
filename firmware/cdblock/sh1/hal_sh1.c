@@ -48,7 +48,7 @@
 #define DMAC_DAR0 REG32(0x05ffff44u)
 #define DMAC_TCR0 REG16(0x05ffff4au)
 #define DMAC_CHCR0 REG16(0x05ffff4eu)
-#define CHCR_SECTOR 0x4309
+#define CHCR_SECTOR 0x430d    /* with its end's interrupt */
 #define SECTOR_WORDS 1170
 
 /* DMAC channel 1. */
@@ -94,6 +94,11 @@
 
 /* The levels of spec/cdblock/board.md section 5: the DMA channels at 8, so that a host reading is not held behind the
  * link's, which are at 6, both, as they share the frame's state. */
+__attribute__((interrupt_handler)) void cdfw_vector_dma0(void)
+{
+	cdfw_isr_sector();
+}
+
 __attribute__((interrupt_handler)) void cdfw_vector_dma1(void)
 {
 	cdfw_isr_xfer();

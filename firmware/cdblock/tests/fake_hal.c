@@ -308,6 +308,8 @@ void hal_events(void)
 	cdfw_isr_strobe();
 	if (enabled)
 		cdfw_isr_xfer();
+	if (sector_done)
+		cdfw_isr_sector();
 }
 
 /* No time passes in the host tests. */

@@ -12,9 +12,11 @@
 	.long	stack_top		! 1: power-on reset SP
 	.long	start			! 2: manual reset PC
 	.long	stack_top		! 3: manual reset SP
-	.rept	70			! 4-73: exceptions, traps and interrupts not used
+	.rept	68			! 4-71: exceptions, traps and interrupts not used
 	.long	fault
 	.endr
+	.long	_cdfw_vector_dma0	! 72: DEI0
+	.long	fault			! 73
 	.long	_cdfw_vector_dma1	! 74: DEI1
 	.rept	18			! 75-92
 	.long	fault
