@@ -47,6 +47,7 @@ public:
 		Initiator who = Initiator::NONE;
 		uint8_t level = 0;      // the SCU's DMA: its level, 0 to 2
 		uint32_t pc = 0;        // a CPU: the instruction that wrote, or that started its DMAC's transfer
+		uint32_t ret = 0;       // an SH-2's PR at that moment (#321): where that function returns to, if it called nothing
 	};
 
 	struct Notice

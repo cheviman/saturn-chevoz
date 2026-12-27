@@ -33,6 +33,7 @@ public:
 	WriteRecord() { restart(); }
 	// The PC that enabled each SCU DMA level.
 	std::array<uint32_t, 3> dmaStarter = {};
+	std::array<uint32_t, 3> dmaStarterReturn = {};     // and its PR then
 
 	void wrote(Memory m, uint32_t offset, const Writer& by)
 	{
@@ -45,6 +46,7 @@ public:
 		const size_t sizes[MEMORIES] = { 0x80000, 0x80000, 0x1000, 0x80000 };
 		for(int m = 0; m < MEMORIES; m++) bytes[m].assign(sizes[m], Writer());
 		dmaStarter = {};
+		dmaStarterReturn = {};
 	}
 
 private:

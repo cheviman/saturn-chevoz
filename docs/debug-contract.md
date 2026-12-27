@@ -231,6 +231,10 @@ None of them changes the emulated state: they act on how the frame is composed f
   load reads, the function a branch goes to) and `function` when there is an ELF. `disassemble` starts six
   instructions before the PC unless `address` says where; `trace` is the last 16 PCs, oldest first. In the window's
   server the ELF is checked against the BIOS and the disc's 1st-read file.
+- **A writer in `vram_map` is named as the source names it** (#321): the functions the compiler inlined at the
+  writing instruction, innermost first, then the symbol's (`_sprites_set in _main`); and `from` the caller, where the
+  SH-2's PR says the function returns to, when that is another function (`_memcpy from _ponesound_load_driver in
+  _main`). A function that has called another since has no caller to tell. With no ELF, the address alone.
 - **`propose_issue` writes what is missing** (#7): a title, a milestone, what was needed, where it came up and its
   Done when, in a new folder with the evidence of the moment (both SH-2s' registers and last PCs, a screenshot, the
   memory ranges asked for). With `file`, and only in a server started with `--gh <full path of gh> --gh-repo <owner/name>`,

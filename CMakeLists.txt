@@ -142,7 +142,7 @@ endif()
 # satsym's ELF and .debug_line readers (#291): the debugging core's symbols and file:line, with the reader the SDK's
 # crash screen and Janus use, not a second one.
 set(SATSYM_DIR ${FULLSET_COPIES}/tools/sym)
-add_library(satsym_read STATIC ${SATSYM_DIR}/elf.c ${SATSYM_DIR}/dwarf_line.c)
+add_library(satsym_read STATIC ${SATSYM_DIR}/elf.c ${SATSYM_DIR}/dwarf_line.c ${SATSYM_DIR}/dwarf_info.c)
 set_target_properties(satsym_read PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
 target_include_directories(satsym_read PUBLIC ${SATSYM_DIR})
 if(MSVC)
@@ -853,6 +853,11 @@ endif()
 # with all those stops resumed equal to the run's without them. Needs the toolchain's gcc and gdb besides binutils.
 find_program(CHEVOZ_SH_GCC sh2eb-elf-gcc HINTS ${SATURN_TOOLCHAIN}/bin NO_DEFAULT_PATH)
 find_program(CHEVOZ_SH_GDB sh2eb-elf-gdb HINTS ${SATURN_TOOLCHAIN}/bin NO_DEFAULT_PATH)
+# vram_map's writers by the source's functions (#321), on a program built here with what it inlines.
+if(Python3_Interpreter_FOUND AND CHEVOZ_SH_GCC AND CHEVOZ_SH_OBJCOPY)
+	add_test(NAME debug_who COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/debug/who.py
+		$<TARGET_FILE:chevoz_headless> ${CHEVOZ_SH_GCC} ${CHEVOZ_SH_OBJCOPY} ${CMAKE_CURRENT_BINARY_DIR}/debug-who-test)
+endif()
 if(Python3_Interpreter_FOUND AND CHEVOZ_SH_GCC AND CHEVOZ_SH_OBJCOPY AND CHEVOZ_SH_GDB)
 	add_test(NAME debug_gdb COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/debug/gdb.py
 		$<TARGET_FILE:chevoz_headless> ${CHEVOZ_SH_GCC} ${CHEVOZ_SH_OBJCOPY} ${CHEVOZ_SH_GDB} ${CMAKE_CURRENT_BINARY_DIR}/debug-gdb-test)

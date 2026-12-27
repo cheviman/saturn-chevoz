@@ -6732,14 +6732,19 @@ void SystemBus::recordWrites(WriteRecord* record)
 }
 
 // Who makes the bus's write now: the SCU DMA's level, or a CPU's instruction.
-void SystemBus::_writerNow(uint8_t& level, uint32_t& pc) const
+void SystemBus::_writerNow(uint8_t& level, uint32_t& pc, uint32_t& ret) const
 {
 	level = 0;
 	pc = 0;
+	ret = 0;
 	if(this->initiator == Initiator::SCU_DMA)
 	{
 		level = static_cast<uint8_t>(this->scuDmaRuns.front().level);
-		if(this->writeRecord) pc = this->writeRecord->dmaStarter[level];
+		if(this->writeRecord)
+		{
+			pc = this->writeRecord->dmaStarter[level];
+			ret = this->writeRecord->dmaStarterReturn[level];
+		}
 	}
 	else if(this->initiator == Initiator::MASTER || this->initiator == Initiator::SLAVE)
 	{
@@ -6747,6 +6752,7 @@ void SystemBus::_writerNow(uint8_t& level, uint32_t& pc) const
 		// Inside the instruction the PC is past it already: the last of the ring of PCs is its own (a delay slot's is
 		// its branch's). The ring is kept with Sh2::tracing, which chevoz_headless and a debugging session set.
 		pc = cpu.tracing ? static_cast<uint32_t>(cpu.histPc[(cpu.histIdx - 1) & 15]) : cpu.pc;
+		ret = static_cast<uint32_t>(cpu.pr);
 	}
 }
 
@@ -6764,7 +6770,7 @@ void SystemBus::_watchedWrite(uint32_t a, uint32_t value, int size)
 	const Page& e = this->pages[a >> 16];
 	RingWatch::Writer by;
 	by.who = this->initiator;
-	this->_writerNow(by.level, by.pc);
+	this->_writerNow(by.level, by.pc, by.ret);
 	for(int i = 0; i < size; i++)
 	{
 		const uint32_t o = (a + i) & e.mask;
@@ -7673,7 +7679,7 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 				if(this->writeRecord && (this->initiator == Initiator::MASTER || this->initiator == Initiator::SLAVE))
 				{
 					uint8_t level = 0;
-					this->_writerNow(level, this->writeRecord->dmaStarter[c]);
+					this->_writerNow(level, this->writeRecord->dmaStarter[c], this->writeRecord->dmaStarterReturn[c]);
 				}
 				const uint32_t en = static_cast<uint32_t>(this->_readRegBE(this->scuRegs.data(), enOff, 4));
 				const uint32_t md = static_cast<uint32_t>(this->_readRegBE(this->scuRegs.data(), enOff - SCU_DXEN + SCU_DXMD, 4));

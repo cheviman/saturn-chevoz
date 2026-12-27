@@ -838,7 +838,7 @@ public:
     WriteRecord* writeRecord = nullptr;
     void recordWrites(WriteRecord* record);
     // The writer the bus sees now.
-    void _writerNow(uint8_t& level, uint32_t& pc) const;
+    void _writerNow(uint8_t& level, uint32_t& pc, uint32_t& ret) const;
     void _watchedWrite(uint32_t a, uint32_t value, int size);
     // Who makes the accesses that reach the bus now, for ringWatch: the frame loop says which SH-2 it steps, and the
     // SCU's DMA and its DSP say it's them for as long as they run, then put back who it was. NONE between two frames.
