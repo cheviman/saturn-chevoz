@@ -189,6 +189,8 @@ None of them changes the emulated state: they act on how the frame is composed f
 - **VDP1**: textures off (**wireframe**: the edges of each command), Gouraud off, half-transparency
   and mesh off, a single command type only (sprites, polygons, lines), the clipping rectangles and the
   local origin drawn on top, each command highlighted when hovered in the list.
+  Built in the window (#92): textures, Gouraud, mesh and half transparency, as view-only switches: the frame's
+  list, as VRAM holds it, is drawn again without them for the screen and the chips are put back. The rest is not.
 - **VDP2**: priorities shown as colors, color calculation off, windows drawn, the rotation's
   coefficient table shown.
 - **Timing**: interlace off for viewing, VDP1 drawn in one go.

@@ -201,6 +201,15 @@ namespace app
 				if(i % 3) ImGui::SameLine();
 				if(ImGui::Checkbox(LABELS[i], &shown)) app.core->setLayersOff(off ^= 1u << i);
 			}
+			// The VDP1's (#92): a box off redraws its list without that, for the screen only.
+			static const char* const VDP1[] = { "Textures", "Gouraud", "Mesh", "Half transparency" };
+			unsigned without = app.core->vdp1Off();
+			for(int i = 0; i < 4; i++)
+			{
+				bool shown = !(without >> i & 1);
+				if(i % 2) ImGui::SameLine();
+				if(ImGui::Checkbox(VDP1[i], &shown)) app.core->setVdp1Off(without ^= 1u << i);
+			}
 		}
 
 		ImGui::Spacing();

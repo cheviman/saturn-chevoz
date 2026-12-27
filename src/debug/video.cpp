@@ -207,6 +207,22 @@ namespace debug
 		return out;
 	}
 
+	void withVdp1Off(unsigned off, const std::function<void()>& compose)
+	{
+		if(!off) { compose(); return; }
+		requireVideo("the VDP1 without its textures");
+		PutBack putBack;
+		vdp1->_configureGeometry();
+		vdp1->_cramMode = vdp1->_readModeCram();
+		vdp1->workerMode = false;
+		vdp1->_activeDraw = false;
+		vdp1->_erase();
+		vdp1->viewOff = off;
+		vdp1->_drawCommands();
+		vdp1->_fbDisplay.assign(bus.vdp1Fb.begin(), bus.vdp1Fb.end());
+		compose();
+	}
+
 	std::vector<uint8_t> vdp1Highlight(int index, int& width, int& height)
 	{
 		requireVideo("a VDP1 table's dots");

@@ -181,6 +181,11 @@ namespace app
 		static const char* const LAYER_NAMES[LAYER_COUNT];
 		void setLayersOff(unsigned mask) { layerMask = mask; wake.notify_all(); }
 		unsigned layersOff() const { return layerMask.load(); }
+		// The VDP1's switches (#92), Vdp1::VIEW_*: the frame on the screen is composed from the list drawn again
+		// without that (debug::withVdp1Off); the machine runs the same. The save and put back it takes make a frame
+		// slower while any is on.
+		void setVdp1Off(unsigned mask) { vdp1Mask = mask; wake.notify_all(); }
+		unsigned vdp1Off() const { return vdp1Mask.load(); }
 
 		// The video viewers (#262): a read of the machine for VideoView, a request the core takes between two frames
 		// (paused or not), as a save state. takeVideo copies the newest read once; false when none is newer.
@@ -283,6 +288,10 @@ namespace app
 		debug::SciLog sciLog;
 		std::atomic<unsigned> layerMask{0};
 		unsigned layersApplied = 0;   // the core thread's
+		std::atomic<unsigned> vdp1Mask{0};
+		unsigned vdp1Applied = 0;     // the core thread's
+		// The frame composed now as the switches show it, into `made` and published. On the core thread.
+		bool publishShown(Frame& made, std::string& error);
 		bool startRecording(std::string& error);
 		// A frame's input on the bus: the recording's while one replays, else the pads; written when recording.
 		// False with failureText when the replay's bytes differ.

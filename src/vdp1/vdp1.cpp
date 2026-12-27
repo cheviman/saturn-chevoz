@@ -48,6 +48,7 @@
 #define PMOD_COLOR_MODE_MASK	0x7
 #define COLOR_MODE_LOOKUP	1
 #define PMOD_GOURAUD	0x0004
+#define PMOD_MESH_BIT	0x0100
 // CMDCTRL's command, bits 3-0 (7.1): a polygon; 0-3 are sprites; 5-7 polylines and lines.
 #define CTRL_COMMAND	0x000F
 #define COMMAND_POLYGON	0x4
@@ -1173,6 +1174,12 @@ bool Vdp1::_drawCommands(double budget, int64_t until)
 		{
 			uint32_t type = ctrl & 0x000F;
 			Command cmd = this->_readCommand(addr);
+			if(this->viewOff)
+			{
+				if(this->viewOff & VIEW_NO_GOURAUD) cmd.pmod &= static_cast<uint16_t>(~PMOD_GOURAUD);
+				if(this->viewOff & VIEW_NO_MESH) cmd.pmod &= static_cast<uint16_t>(~PMOD_MESH_BIT);
+				if((this->viewOff & VIEW_NO_HALF) && (cmd.pmod & 3) == 3) cmd.pmod &= static_cast<uint16_t>(~3);
+			}
 			// pxFrame keeps the area estimate: it serves as an order of magnitude for the
 			// probes, and in worker mode it is the only thing available. It does NOT drive the budget.
 			this->pxFrame += this->_commandCost(type, cmd);
@@ -2206,6 +2213,21 @@ int64_t Vdp1::_lineCost(const Command& cmd) const
 void Vdp1::_drawQuad(const Command& cmd, int32_t tlx, int32_t tly, int32_t blx, int32_t bly, int32_t trx, int32_t try_, int32_t brx, int32_t bry)
 {
 	this->_drawCost += this->_partCost(cmd);
+
+	// The viewer's wireframe: the part's edges as lines in white, under its own user clipping.
+	if(this->viewOff & VIEW_NO_TEXTURE)
+	{
+		Command line = cmd;
+		line.ctrl = static_cast<uint16_t>((cmd.ctrl & ~0x000F) | 0x0006);
+		line.pmod = static_cast<uint16_t>((cmd.pmod & PMOD_USER_MODE) | 0x00C0);     // SPD and end codes off
+		line.colr = 0xFFFF;
+		const ColorRGB none{ 16, 16, 16 };
+		this->_lineGouraud(line, tlx, tly, trx, try_, none, none);
+		this->_lineGouraud(line, trx, try_, brx, bry, none, none);
+		this->_lineGouraud(line, blx, bly, brx, bry, none, none);
+		this->_lineGouraud(line, tlx, tly, blx, bly, none, none);
+		return;
+	}
 
 	// Wholly outside the system clipping area: nothing is drawn. With pre-clipping on, each of its lines costs
 	// VDP1_LINE_OUTSIDE_COST; with it off the lines are walked dot by dot (below), drawing nothing.

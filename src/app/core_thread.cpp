@@ -106,9 +106,26 @@ namespace app
 		for(int i = 0; i < LAYER_COUNT; i++)
 			if(mask >> i & 1) off.insert(LAYER_NAMES[i]);
 		if(mask & 1) off.insert("rbg1");
-		if(vdp2->layersOff == off) return false;
+		const bool vdp1Changed = vdp1Applied != vdp1Mask.load();
+		vdp1Applied = vdp1Mask.load();
+		if(vdp2->layersOff == off) return vdp1Changed;
 		vdp2->layersOff = std::move(off);
 		return true;
+	}
+
+	bool CoreThread::publishShown(Frame& made, std::string& error)
+	{
+		bool composed = false;
+		try
+		{
+			debug::withVdp1Off(vdp1Mask.load(), [&]
+			{
+				composed = composeFrame(made.displayOff, error);
+				if(composed) publishFrame(*vdp2, framesEmulated, made.displayOff, made);
+			});
+		}
+		catch(const debug::DebugError& e) { error = e.what(); return false; }
+		return composed;
 	}
 
 	struct CoreThread::Debugger : debug::Host
@@ -128,7 +145,7 @@ namespace app
 			core.loop.soundPut = false;
 			Frame made;
 			std::string error;
-			if(composeFrame(made.displayOff, error)) core.publishFrame(*vdp2, framesEmulated, made.displayOff, made);
+			core.publishShown(made, error);
 			core.frames = framesEmulated;
 		}
 		bool hostPaused() const override { return core.paused(); }
@@ -569,7 +586,7 @@ namespace app
 					if(audio) SDL_ClearAudioStream(audio);
 					Frame made;
 					std::string error;
-					if(composeFrame(made.displayOff, error)) publishFrame(*vdp2, framesEmulated, made.displayOff, made);
+					publishShown(made, error);
 				}
 			}
 		}
@@ -678,7 +695,22 @@ namespace app
 			frames = number;
 		};
 			std::string error;
-			if(!composeFrameApart(composed, error))
+			bool shown = true;
+			if(vdp1Mask.load())
+			{
+				// The VDP1's switches compose here: the redraw is put back before the run goes on.
+				if(!finishFrame()) return false;
+				shown = publishShown(loop.made, error);
+				if(shown && maxFrames > 0)
+				{
+					std::lock_guard<std::mutex> guard(lock);
+					hashes.push_back({newest.number, newest.hash, newest.width, newest.height});
+				}
+				if(shown) frames = framesEmulated;
+			}
+			else
+				shown = composeFrameApart(composed, error);
+			if(!shown)
 			{
 				std::lock_guard<std::mutex> guard(lock);
 				failureText = "VDP1 compose: " + error;
@@ -774,13 +806,13 @@ namespace app
 				Frame again;
 				std::string error;
 				if(!finishFrame()) break;
-				if(composeFrame(again.displayOff, error)) publishFrame(*vdp2, framesEmulated, again.displayOff, again);
+				publishShown(again, error);
 			}
 			if(pausedFlag && steps.load() == 0)
 			{
 				loop.soundPut = false;   // the queue drains while paused: nothing is late when it goes on
 				std::unique_lock<std::mutex> guard(lock);
-				wake.wait_for(guard, std::chrono::milliseconds(CORE_WAIT_MS), [this] { return quit || !pausedFlag || steps.load() > 0 || stateRequest.load() != STATE_NONE || videoRequest.load() || (!held && layerMask.load() != layersApplied) || askPending.load() || detachPending.load(); });
+				wake.wait_for(guard, std::chrono::milliseconds(CORE_WAIT_MS), [this] { return quit || !pausedFlag || steps.load() > 0 || stateRequest.load() != STATE_NONE || videoRequest.load() || (!held && (layerMask.load() != layersApplied || vdp1Mask.load() != vdp1Applied)) || askPending.load() || detachPending.load(); });
 				continue;
 			}
 			if(!unpaced && !pausedFlag && SDL_GetAudioStreamQueued(audio) > audioLeadFrames.load() * CORE_AUDIO_FRAME_BYTES)

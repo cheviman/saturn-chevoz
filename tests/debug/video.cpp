@@ -20,6 +20,7 @@
  */
 #include "debug/debugger.h"
 #include "debug/video.h"
+#include "vdp1/vdp1.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -481,6 +482,29 @@ int main(int argc, char* argv[])
 	if(!load(control, work, true)) return 1;
 	writeList(1);
 	check(run(control, FRAMES, false) != plainRun, "control: a list moved by one dot gives other frame hashes");
+
+	// ---- the viewer's switches (#92) ----
+	// Sprites in front of the planes, their RGB dots read as colours (SPCTL bit 5 and PRISA, ST-058-R2 ch. 9).
+	Session layered;
+	if(!load(layered, work, true, { { VDP2_REGS + 0xE0, 0x0020 }, { VDP2_REGS + 0xF0, 0x0707 } })) return 1;
+	writeList(0);
+	writeMemory(VDP1_VRAM + 0x60 + 4, { 0x01, 0x00 });   // the first polygon meshed (CMDPMOD bit 8, p. 79)
+	layered.run(3);
+	{
+		const Screenshot sprites = screenshot();
+		check(sprites.png != shot.png, "control: the sprite layer is on the screen");
+		const auto before = frameHash();
+		std::vector<uint8_t> wire, all, none;
+		withVdp1Off(saturn::Vdp1::VIEW_NO_TEXTURE, [&] { wire = screenshot().png; });
+		withVdp1Off(saturn::Vdp1::VIEW_NO_GOURAUD | saturn::Vdp1::VIEW_NO_MESH | saturn::Vdp1::VIEW_NO_HALF, [&] { all = screenshot().png; });
+		withVdp1Off(0, [&] { none = screenshot().png; });
+		check(wire != sprites.png, "the wireframe is another picture than the frame's");
+		check(all != sprites.png, "without Gouraud, mesh and half transparency it is another picture too");
+		check(none == sprites.png, "control: with nothing off the picture is the frame's");
+		const auto after = frameHash();
+		check(after.state == before.state && after.picture == before.picture && screenshot().png == sprites.png,
+			"the switches change nothing in the machine");
+	}
 
 	std::printf(failures ? "FAILED: %d\n" : "all passed\n", failures);
 	return failures ? 1 : 0;
