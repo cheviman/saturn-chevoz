@@ -235,6 +235,7 @@ namespace app
 		std::string& error)
 	{
 		if(started()) { error = "the machine is already running a disc"; return false; }
+		startFailure.clear();
 		std::ifstream biosFile(biosPath, std::ios::binary);
 		if(!biosFile.is_open()) { error = "can't read the BIOS file " + biosPath; return false; }
 		std::vector<uint8_t> biosBytes((std::istreambuf_iterator<char>(biosFile)), std::istreambuf_iterator<char>());
@@ -273,8 +274,8 @@ namespace app
 		applyBios(utf8Of(pathFromUtf8(biosPath).filename()), biosBytes.data(), biosBytes.size());
 		biosImage = biosBytes;
 		// The window's paths are UTF-8: argv's (SDL_main), a dialog's, a drop's, the library's, the MCP's (#356).
-		try { reader = loadDiscFromCue(pathFromUtf8(discPath)); }
-		catch(const DiscError& e) { error = e.what(); return false; }
+		try { reader = loadDiscFromCue(pathFromUtf8(discPath), std::exchange(startFolder, {})); }
+		catch(const DiscError& e) { error = startFailure = e.what(); return false; }
 		if(const auto* info = reader->info())
 		{
 			title = info->title;

@@ -52,8 +52,9 @@ namespace debug
 	// Writes into the empty folder `folder` the disc folder that boots `program`, whose file is `file`. With
 	// <file's stem>.cd beside it (the SDK's disc folder, saturn_add_disc's), that folder with its 1st-read file
 	// replaced; else the program and an IP.BIN: `ip` when given, else <stem>.ip/IP.BIN or IP.BIN beside the file.
-	// The IP.BIN's 1st read address is the program's. Throws DebugError.
+	// The IP.BIN's 1st read address is the program's. With `within` (#357, a program an MCP client named), what is read
+	// from beside the program, and `ip`, is inside that folder, asked just before (headless/mcp_files.h). Throws DebugError.
 	void writeProgramFolder(const std::filesystem::path& file, const Program& program, const std::filesystem::path& ip,
-		const std::filesystem::path& folder);
+		const std::filesystem::path& folder, const std::filesystem::path& within = {});
 }
 }

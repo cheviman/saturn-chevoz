@@ -30,6 +30,13 @@ namespace saturn
 	// that ends in a dot or a space), the same on every platform. The file may not be there; its folder must be.
 	std::filesystem::path mcpPathWithin(const std::filesystem::path& folder, const std::string& path, std::string& why);
 
+	// What a load opens because of a path the client named (a cue's FILE, a folder's image, a file beside a program) is
+	// held to the same rule, asked just before each open. An empty `folder` holds nothing back: the user's own loads.
+	// False with the reason, which names the file.
+	bool mcpAllows(const std::filesystem::path& folder, const std::filesystem::path& file, std::string& why);
+	// The same for a folder that is read or copied whole, and everything in it.
+	bool mcpAllowsTree(const std::filesystem::path& folder, const std::filesystem::path& tree, std::string& why);
+
 	// Every path in a tool call's arguments (load's bios, disc, cdblock_firmware and ip; elf; the file of screenshot,
 	// save_state, load_state and heaps), replaced by the one inside `folder`. False with the reason when one isn't
 	// taken, or isn't a file or a folder (a pipe or a device never ends). An empty string names no file and stays.

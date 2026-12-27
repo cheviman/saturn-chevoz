@@ -170,6 +170,36 @@ namespace saturn
 		return out;
 	}
 
+	bool mcpAllows(const fs::path& folder, const fs::path& file, std::string& why)
+	{
+		if(folder.empty()) return true;
+		const std::string text = utf8Of(file);
+		// A name UTF-8 can't say (an unpaired surrogate) would be looked at as another one.
+		if(pathFromUtf8(text) != file)
+		{
+			why = text + " isn't taken: its name can't be written in UTF-8";
+			return false;
+		}
+		const fs::path in = mcpPathWithin(folder, text, why);
+		if(in.empty()) return false;
+		if(kindOf(in) != Kind::OTHER) return true;
+		why = text + " isn't a file or a folder";
+		return false;
+	}
+
+	bool mcpAllowsTree(const fs::path& folder, const fs::path& tree, std::string& why)
+	{
+		if(folder.empty()) return true;
+		if(!mcpAllows(folder, tree, why)) return false;
+		// Every entry before the iterator goes into it, so no link is gone through.
+		std::error_code ec;
+		for(fs::recursive_directory_iterator it(tree, ec), end; !ec && it != end; it.increment(ec))
+			if(!mcpAllows(folder, it->path(), why)) return false;
+		if(!ec) return true;
+		why = utf8Of(tree) + " can't be listed: " + systemText(ec);
+		return false;
+	}
+
 	bool mcpCheckPaths(const std::string& tool, Json& arguments, const fs::path& folder, std::string& why)
 	{
 		for(auto& [key, value] : arguments.members)

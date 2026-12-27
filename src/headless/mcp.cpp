@@ -351,9 +351,11 @@ namespace
 		});
 	}
 
-	Json toolLoad(debug::Session& session, const Json& args, const std::string& defaultBios, const std::string& defaultCart)
+	Json toolLoad(debug::Session& session, const Json& args, const std::string& defaultBios, const std::string& defaultCart,
+		const std::filesystem::path& files)
 	{
 		debug::LoadOptions opts;
+		opts.within = files;   // #357: what the disc opens, too
 		opts.bios = defaultBios;
 		opts.cart = defaultCart;
 		if (const Json* p = saturn::jsonMember(args, "bios"))
@@ -2182,7 +2184,7 @@ namespace
 			try
 			{
 				if (pName->s == "load")
-					return rpcResult(id, toolLoad(session, toolArgs, options.bios, options.cart));
+					return rpcResult(id, toolLoad(session, toolArgs, options.bios, options.cart, options.files));
 				if (pName->s == "status")
 					return rpcResult(id, toolStatus(session));
 				if (pName->s == "run")

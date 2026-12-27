@@ -20,6 +20,7 @@
 #include "scsp/scsp.h"
 #include "scu/scu.h"
 #include "headless/disc_folder.h"
+#include "headless/mcp_files.h"
 #include "machine/chd_disc.h"
 
 #include <iostream>
@@ -887,9 +888,9 @@ namespace machine
 		sayDisc("disc mounted: ", disc);
 	}
 
-	std::unique_ptr<CdReader> loadDiscFromCue(const fs::path& path)
+	std::unique_ptr<CdReader> loadDiscFromCue(const fs::path& path, const fs::path& within)
 	{
-		std::unique_ptr<CdReader> disc = readDisc(path);
+		std::unique_ptr<CdReader> disc = readDisc(path, within);
 		insertDisc(disc.get());
 		return disc;
 	}
@@ -902,8 +903,14 @@ namespace machine
 		driveDisc = std::move(disc);
 	}
 
-	std::unique_ptr<CdReader> readDisc(const fs::path& path)
+	std::unique_ptr<CdReader> readDisc(const fs::path& path, const fs::path& within)
 	{
+		// #357: before each open of this disc's files.
+		const auto held = [&within](const fs::path& file)
+		{
+			std::string why;
+			if(!mcpAllows(within, file, why)) throw DiscError(why);
+		};
 		// ACCEPTS A FOLDER, A DISC FOLDER (#15) OR A LOOSE FILE (.cue/.chd/.iso/.bin/.img, CHD since #89). It used to be folders only:
 		// a game saved as "X-Men vs. Street Fighter (Japan).cue" + its .bin next to it
 		// threw "ENOTDIR: not a directory" and NO probe could mount it (26-07-2026,
@@ -956,6 +963,7 @@ namespace machine
 			for(const auto& f : files)
 			{
 				if(discFileOf(f) != DiscFile::CUE) continue;
+				held(folder / f);
 				std::ifstream cueFile(folder / f, std::ios::binary);
 				std::stringstream buffer;
 				buffer << cueFile.rdbuf();
@@ -997,6 +1005,7 @@ namespace machine
 		if(fs::is_directory(path, listError) && isDiscFolder(names))
 		{
 			std::string error;
+			if(!mcpAllowsTree(within, folder, error)) throw DiscError(error);   // satdisc walks it whole, links and all
 			CdBin image = buildDiscFolderImage(folder, fullNamesDisc, error);
 			if(!image)
 			{
@@ -1006,6 +1015,7 @@ namespace machine
 		}
 		else if(!cueName.empty())
 		{
+			held(folder / cueName);
 			std::ifstream cueFile(folder / cueName);
 			if(!cueFile.is_open())
 			{
@@ -1024,6 +1034,7 @@ namespace machine
 				{
 					{ std::ostringstream message; message << "The .bin the cue asks for is missing: " << n; throw DiscError(message.str()); }
 				}
+				held(real);
 				std::ifstream binFile(real, std::ios::binary);
 				if(!binFile.is_open())
 				{
@@ -1039,6 +1050,7 @@ namespace machine
 			// A CHD (#89) becomes the cue and the bins it was made from, and is mounted as they are: one loader of
 			// tracks, the cue's, so the CD block gets from the CHD the sector the .bin gives. Every hunk is read
 			// here, before the machine runs: a damaged one stops the load with its DiscError.
+			held(folder / chdName);
 			ChdAsCue chd = readChdAsCue(folder / chdName);
 			ok = reader->loadCue(chd.textCue, chd.bins);
 		}
@@ -1058,6 +1070,7 @@ namespace machine
 			{
 				{ std::ostringstream message; message << "The folder has no .cue or .iso/.bin/.img: " << utf8Of(folder); throw DiscError(message.str()); }
 			}
+			held(folder / loose);
 			std::ifstream imgFile(folder / loose, std::ios::binary);
 			if(!imgFile.is_open())
 			{

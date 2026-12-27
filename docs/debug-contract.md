@@ -304,8 +304,10 @@ of it goes into the repository). The emulator's own log never has them.
   space, the same on every system (`janus run --mcp --port`'s rule, cheviman/saturn-fullset#900). It holds for `load`'s
   `bios`, `disc`, `cdblock_firmware` and `ip`, every `elf`, and the `file` of `screenshot`, `save_state`, `load_state`
   and `heaps`; what is written is a new file, created exclusively. The server's own options (`--bios`, `--proposals`,
-  `--gh`) are the user's. What a file inside names is not looked at this way (a cue's `FILE`s, kept inside its folder
-  by the loader; a link inside a disc's folder or a program's `<name>.cd`).
+  `--gh`) are the user's. The same rule holds for what `load` opens because of a path, asked just before each
+  open: a cue's `FILE`s, the image or cue a folder or a loose image leads to, a disc folder with everything in it, and
+  a program's `<name>.cd`, `<name>.ip/IP.BIN` and `IP.BIN` beside it. A link made between the check and the open is
+  still followed.
 - **The window serves the same tools** (#92): `chevoz --mcp`, on the machine the player is playing
   (`app/mcp_window.h`, `debug::Session` hosted on the window's core thread). Its differences from the headless:
   `load` takes `disc` alone and starts it as the player does, paused (the BIOS, cartridge and region are the

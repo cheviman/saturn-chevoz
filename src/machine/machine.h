@@ -155,12 +155,14 @@ namespace machine
 	bool insideFolder(const std::filesystem::path& name);
 	// A folder, a disc folder or a loose .cue/.chd/.iso/.bin/.img, mounted on the bus with its cartridge. Throws DiscError,
 	// also for a path that is neither (#233): a file of another kind, or nothing there.
-	std::unique_ptr<CdReader> loadDiscFromCue(const std::filesystem::path& path);
+	// With `within` (#357, a disc an MCP client named), every file the loader opens for it is inside that folder, asked
+	// just before the open (headless/mcp_files.h); a DiscError names the one that isn't.
+	std::unique_ptr<CdReader> loadDiscFromCue(const std::filesystem::path& path, const std::filesystem::path& within = {});
 	// loadDiscFromCue's second half, for a disc readDisc read before the machine was built (#93: the libretro core
 	// picks the BIOS by the disc's area): mounted, with its cartridge. Throws DiscError.
 	void insertDisc(CdReader* disc);
 	// The same disc read as loadDiscFromCue reads it, neither mounted nor given its cartridge. Throws DiscError as it.
-	std::unique_ptr<CdReader> readDisc(const std::filesystem::path& path);
+	std::unique_ptr<CdReader> readDisc(const std::filesystem::path& path, const std::filesystem::path& within = {});
 	// The disc the console's own drive is to hold from the program's first CDOFF on (#299): read as readDisc reads it,
 	// kept in driveDisc and given to the bus (SystemBus::cdDriveNext). After build, as loadDiscFromCue. For a program
 	// that booted from another disc and plays one in the drive, as a SAROO boots it from its SD card while the console's

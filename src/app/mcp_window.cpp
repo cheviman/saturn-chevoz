@@ -71,7 +71,12 @@ namespace saturn::app
 			loading = false;
 			const bool none = core.startPending();
 			core.cancelStartPaused();
-			if(none || !running) { error("load: the disc didn't start (the window says why)"); return !lines.empty(); }
+			if(none || !running)
+			{
+				const std::string& why = core.startError();
+				error("load: " + (why.empty() ? std::string("the disc didn't start (the window says why)") : why));
+				return !lines.empty();
+			}
 			// Answered as status, under the load's id.
 			current = writeJson(jsonObject({ { "jsonrpc", jsonString("2.0") }, { "id", idOf(parsed(current)) },
 				{ "method", jsonString("tools/call") }, { "params", jsonObject({ { "name", jsonString("status") } }) } }));
@@ -96,7 +101,7 @@ namespace saturn::app
 					error("load: " + why);
 				else
 				{
-					core.startPaused();
+					core.startPaused(options.files);
 					load(jsonMember(checked, "disc")->s);
 					loading = true;
 				}

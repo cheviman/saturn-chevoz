@@ -57,6 +57,116 @@ def remove_link(path):
 		os.rmdir(path) if os.name == "nt" else os.unlink(path)
 
 
+def joined(at, target, link):
+	"""`target` seen at `at`: through a link, or, the control, copied there. False when this user can't make the link."""
+	if not link:
+		(shutil.copytree if target.is_dir() else shutil.copyfile)(target, at)
+		return True
+	try:
+		at.symlink_to(target, target_is_directory=target.is_dir())
+	except OSError:
+		if os.name != "nt":
+			raise
+		if not target.is_dir():
+			return False
+		subprocess.run(["cmd", "/c", "mklink", "/J", str(at), str(target)], check=True, capture_output=True)
+	return True
+
+
+def check_opened(headless, logs, top):
+	"""What a load opens because of the path named: a cue's FILE, a folder's image, what is beside a program. The same
+	layout with copies loads (the control); through a link out of the folder it is refused, the file named. Returns how
+	many cases needed a link to a file and this user couldn't make one."""
+	project, outside = top / "opened" / "project", top / "opened" / "outside"
+	project.mkdir(parents=True)
+	outside.mkdir()
+	image = (b"SEGA SEGASATURN " + bytes(2032)) * 24
+	cue = 'FILE "%s" BINARY\n  TRACK 01 MODE1/2048\n    INDEX 01 00:00:00\n'
+	(outside / "bios.bin").write_bytes(mcp.boot_rom())
+	shutil.copyfile(outside / "bios.bin", project / "bios.bin")
+	(outside / "sub").mkdir()
+	(outside / "sub" / "track.iso").write_bytes(image)
+	mcp.disc_folder(str(outside / "disc"))
+	(outside / "ip").mkdir()
+	shutil.copyfile(outside / "disc" / "IP.BIN", outside / "ip" / "IP.BIN")
+	(outside / "image.iso").write_bytes(image)
+	(outside / "track.iso").write_bytes(image)
+	(outside / "play.cue").write_text(cue % "own.iso")
+	shutil.copyfile(Path(__file__).resolve().parent.parent / "cd" / "chd_fixture.chd", outside / "disc.chd")
+
+	def program(folder):
+		(folder / "game.bin").write_bytes(b"\x00\x09\x00\x09")
+		return "game.bin"
+
+	def cue_folder(folder, at, link):
+		(folder / "play.cue").write_text(cue % "sub/track.iso")
+		return joined(folder / "sub", outside / "sub", link), "play.cue"
+
+	def disc_tree(folder, at, link):
+		mcp.disc_folder(str(folder / "disc"))
+		return joined(folder / "disc" / "extra", outside / "sub", link), "disc"
+
+	def disc_tree_file(folder, at, link):
+		mcp.disc_folder(str(folder / "disc"))
+		return joined(folder / "disc" / "Z.BIN", outside / "image.iso", link), "disc"
+
+	def program_cd(folder, at, link):
+		name = program(folder)
+		return joined(folder / "game.cd", outside / "disc", link), name
+
+	def program_ip_folder(folder, at, link):
+		name = program(folder)
+		return joined(folder / "game.ip", outside / "ip", link), name
+
+	def program_ip_file(folder, at, link):
+		name = program(folder)
+		return joined(folder / "IP.BIN", outside / "ip" / "IP.BIN", link), name
+
+	def folder_cue(folder, at, link):
+		(folder / "own.iso").write_bytes(image)
+		return joined(folder / "play.cue", outside / "play.cue", link), "."
+
+	def folder_image(folder, at, link):
+		return joined(folder / "disc.iso", outside / "image.iso", link), "."
+
+	def folder_chd(folder, at, link):
+		return joined(folder / "disc.chd", outside / "disc.chd", link), "."
+
+	def loose_beside_cue(folder, at, link):
+		(folder / "own.iso").write_bytes(image)
+		return joined(folder / "play.cue", outside / "play.cue", link), "own.iso"
+
+	def cue_file(folder, at, link):
+		(folder / "play.cue").write_text(cue % "track.iso")
+		return joined(folder / "track.iso", outside / "track.iso", link), "play.cue"
+
+	agent = Agent(headless, logs / "opened.log", project, "--files", str(project))
+	skipped = 0
+	for make in (cue_folder, disc_tree, disc_tree_file, program_cd, program_ip_folder, program_ip_file, folder_cue,
+			folder_image, folder_chd, loose_beside_cue, cue_file):
+		for link in (False, True):
+			at = f"{make.__name__}-{'link' if link else 'copy'}"
+			folder = project / at
+			folder.mkdir()
+			made, name = make(folder, at, link)
+			if not made:
+				skipped += 1
+				continue
+			arguments = {"bios": "bios.bin", "disc": at if name == "." else f"{at}/{name}"}
+			if name == "game.bin":
+				arguments["address"] = "06004000"
+			error, text = agent.call("load", arguments)
+			if link:
+				check(error and "a link is on the way" in text and at in text, f"{make.__name__}: opened through a link: {text[:400]}")
+			else:
+				check(not error, f"{make.__name__}: the control, with copies: {text[:400]}")
+	agent.close()
+	for path in list((top / "opened" / "project").rglob("*")):
+		if path.is_symlink() or (os.name == "nt" and path.is_dir() and os.lstat(path).st_file_attributes & 0x400):
+			remove_link(path)
+	return skipped
+
+
 def main():
 	headless = os.path.abspath(sys.argv[1])
 	work = Path(sys.argv[2]).resolve()
@@ -193,8 +303,9 @@ def main():
 		capture_output=True, timeout=60)
 	check(done.returncode == 2 and b"no such folder" in done.stderr, f"--files without its folder: {done.returncode} {done.stderr[-300:]}")
 
+	skipped = check_opened(headless, logs, top)
 	remove_link(build / "out")
-	links = "" if linked else " (no links to files: this user can't make one; a junction was tried)"
+	links = "" if linked and not skipped else f" (no links to files: this user can't make one; junctions were tried, {skipped} cases skipped)"
 	print("mcp_files: " + (f"{len(failures)} failures" if failures else "all checks pass") + links)
 	return 1 if failures else 0
 
