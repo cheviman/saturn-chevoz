@@ -2,12 +2,13 @@
  *    Name:         saroo.cpp
  *    Description:  --drive saroo (#333): a SAROO in the CD block's place. The nine commands its firmware carries out
  *                  with CMOK and no answer (tpunix/SAROO, saturn_cdc.c, 12-02-2026, as cheviman/saturn-fullset#991
- *                  reads it) leave CR1-CR4 as the command before left them, and a play's data sectors come 7 times as
- *                  fast as a 2x drive's (saturn-fullset#34's runs). The control of both is the ODE: the nine are
- *                  answered, and the sectors come at 150 a second.
- *    Version:      0.1.0
+ *                  reads it) leave CR1-CR4 as the command before left them; a play's data sectors come 7 times as
+ *                  fast as a 2x drive's (saturn-fullset#34's runs), and a command's answer 7 times as soon (#995's
+ *                  reads, CD_SAROO_SPEED). The control of each is the ODE: the nine are answered, the sectors come at
+ *                  150 a second and an answer takes CD_CMD_LATENCY.
+ *    Version:      0.2.0
  *    Created:      26-12-2026
- *    Modified:     26-12-2026
+ *    Modified:     26-12-2026 (0.2.0: the command's answer time)
  *    Author:       Sebastian Toyos
  */
 #include "system_bus/system_bus.h"
@@ -28,6 +29,7 @@ namespace
 	constexpr uint32_t CD_CR_STEP = 4;
 	constexpr uint16_t HIRQ_CMOK = 0x0001;
 	constexpr double TICK = 0.01;                    // cdTick's unit is a sector at 2x, 1/150 s
+	constexpr double ANSWER_TICK = 0.0001;
 	constexpr uint32_t FAD_FIRST = 150;
 	constexpr int32_t AUTH_SATURN = 4;
 	constexpr size_t DISC_SECTORS = 200;
@@ -76,6 +78,15 @@ namespace
 			Crs got;
 			for(uint32_t i = 0; i < 4; i++) got[i] = this->bus->readWord(CD_CR1_AT + CD_CR_STEP * i);
 			return got;
+		}
+
+		// cdTick's sectors a command waits for its answer.
+		double answerTime()
+		{
+			for(uint32_t i = 0; i < 4; i++) this->bus->writeWord(CD_CR1_AT + CD_CR_STEP * i, 0);
+			double units = 0;
+			for(; this->bus->cdCmdPending >= 0 && units < 1; units += ANSWER_TICK) this->bus->cdTick(ANSWER_TICK);
+			return units;
 		}
 
 		// cdTick's sectors from the 10th sector in partition 0 to the 90th of a play, or -1.
@@ -134,6 +145,14 @@ int main()
 		Drive d(reader, true);
 		const Crs before = d.command(hardwareInfo);
 		check(d.command({ 0x5000, 0, 0, 0 }) != before, "50h Get Buffer Size is answered on the SAROO");
+	}
+
+	{
+		// The answer's wait: 0.05 of a sector on the ODE (the control), a seventh of it on the SAROO.
+		Drive ode(reader, false), saroo(reader, true);
+		const double a = ode.answerTime(), b = saroo.answerTime();
+		check(a > 0.049 && a < 0.052, "the ODE answers a command in " + std::to_string(a) + " sector times, 0.05 (control)");
+		check(b > 0.0069 && b < 0.0075, "the SAROO answers in " + std::to_string(b) + ", 0.05 / 7");
 	}
 
 	// 80 sectors: 80 units at 2x, 80 / 7 on the SAROO.
