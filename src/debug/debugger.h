@@ -192,6 +192,7 @@ namespace debug
 		std::string ip;         // a program's IP.BIN, when none is beside it
 		bool hasAddress = false;    // `disc` is a bare binary
 		uint32_t address = 0;       // where it is loaded and starts
+		std::string cdblockFirmware;    // a CD block firmware image: the block runs on its SH-1 board (#179); "" high level
 		std::string cart;       // --cart's names (machine::CART_OPTIONS); "" is the one the disc asks for
 		bool dspRingNotices = false;    // watch the SCSP's DSP write its ring over the program's sound RAM (#328)
 		bool recordWrites = false;      // keep who wrote each byte of the video and sound memories, for vramMap (#321)

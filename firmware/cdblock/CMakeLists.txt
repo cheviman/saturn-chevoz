@@ -58,3 +58,9 @@ add_executable(test_cdfw_board_disc tests/board_disc.cpp)
 target_link_libraries(test_cdfw_board_disc PRIVATE chevoz_core)
 add_dependencies(test_cdfw_board_disc cdblock_fw_image)
 add_test(NAME cdfw_board_disc COMMAND test_cdfw_board_disc ${CMAKE_CURRENT_BINARY_DIR}/cdblock_fw.bin)
+# #320 on the board: the debugger's cd_drive against the firmware's periodic reports.
+if(Python3_Interpreter_FOUND)
+	add_test(NAME debug_cd_drive_board COMMAND Python3::Interpreter ${PROJECT_SOURCE_DIR}/tests/debug/cd_drive.py
+		$<TARGET_FILE:chevoz_headless> ${CMAKE_CURRENT_BINARY_DIR}/debug-cd-drive-board-test
+		--firmware ${CMAKE_CURRENT_BINARY_DIR}/cdblock_fw.bin)
+endif()
