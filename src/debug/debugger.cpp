@@ -368,6 +368,7 @@ namespace debug
 		bus.initiator = Initiator::NONE;
 		for(size_t i = 0; i < bytes.size(); i++) bus.writeByte(from + static_cast<uint32_t>(i), bytes[i]);
 		bus.initiator = held;
+		bus.beamForget(from, static_cast<uint32_t>(bytes.size()));   // #359: seen in the whole frame
 		if(!bytes.empty()) writeCount++;
 	}
 
