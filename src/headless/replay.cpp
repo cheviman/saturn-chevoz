@@ -1,9 +1,9 @@
 /**
  *    Name:         replay.cpp
  *    Description:  A run's input recorded and played back (#261): replay.h has the file's format.
- *    Version:      0.1.0
+ *    Version:      0.2.0
  *    Created:      21-12-2026
- *    Modified:     21-12-2026
+ *    Modified:     26-12-2026 (0.2.0: the header's "machine", #261), 21-12-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -11,6 +11,7 @@
 
 #include "system_bus/system_bus.h"
 #include "machine/machine.h"
+#include "cart/cart.h"
 #include "machine/json.h"
 
 #include <cmath>
@@ -31,6 +32,11 @@ namespace saturn
 			std::string s(8, '0');
 			for(int i = 7; i >= 0; i--, v >>= 4) s[i] = DIGITS[v & 0xF];
 			return s;
+		}
+
+		std::string hashOf(const uint8_t* bytes, size_t size)
+		{
+			return hex8(machine::fnv1a(bytes, size));
 		}
 
 		std::string portName(int port)
@@ -104,6 +110,17 @@ namespace saturn
 			h.startState = statePath;
 			h.startStateHash = hex8(machine::fnv1a(stateBytes.data(), stateBytes.size()));
 		}
+		const Cartridge* slot = machine::cart.get();
+		for(const machine::CartOption& c : machine::CART_OPTIONS)
+			if(c.type == (slot ? slot->type : Cartridge::NONE)) h.cart = c.name;
+		h.region = hex8(machine::bus.areaCode).substr(6);
+		h.backup = hashOf(machine::bus.backupRam.data(), machine::bus.backupRam.size());
+		if(slot && slot->bupram) h.cartBackup = hashOf(slot->bufferRaw(), slot->buf.size());
+		else if(slot && !slot->flash.empty())
+		{
+			const std::vector<uint8_t> flash = slot->flashImage();
+			h.cartBackup = hashOf(flash.data(), flash.size());
+		}
 		return h;
 	}
 
@@ -118,6 +135,15 @@ namespace saturn
 		if(made.startStateHash != now.startStateHash)
 			return made.startState.empty() ? std::string("it starts from power-on, this run from a state")
 				: "it starts from the state " + made.startState + " (" + made.startStateHash + "), this run from another";
+		if(made.cart.empty()) return "";
+		if(made.cart != now.cart)
+			return "it was recorded with the cartridge " + made.cart + " in the slot, this run has " + now.cart + " (--cart)";
+		if(made.region != now.region)
+			return "it was recorded with the region code " + made.region + ", this run's is " + now.region;
+		if(made.backup != now.backup)
+			return "it starts with another internal backup memory than this run's (--backup)";
+		if(made.cartBackup != now.cartBackup)
+			return "it starts with another cartridge backup memory or flash than this run's (--cart-backup, --cart-flash)";
 		return "";
 	}
 
@@ -146,7 +172,7 @@ namespace saturn
 			start.emplace_back("state", jsonString(h.startState));
 			start.emplace_back("stateHash", jsonString(h.startStateHash));
 		}
-		const Json header = jsonObject({
+		std::vector<std::pair<std::string, Json>> head = {
 			{ "recording", jsonString(RECORDING) },
 			{ "format", jsonNumber(FORMAT) },
 			{ "emulator", jsonObject({ { "stateVersion", jsonNumber(h.stateVersion) },
@@ -154,8 +180,12 @@ namespace saturn
 			{ "bios", jsonString(h.bios) },
 			{ "disc", jsonObject({ { "product", jsonString(h.product) }, { "version", jsonString(h.version) },
 				{ "date", jsonString(h.date) }, { "title", jsonString(h.title) } }) },
-			{ "start", jsonObject(std::move(start)) } });
-		file << writeJson(header) << '\n';
+			{ "start", jsonObject(std::move(start)) } };
+		if(!h.cart.empty())   // a header made by hand, for no machine, has none
+			head.emplace_back("machine", jsonObject({ { "cart", jsonString(h.cart) }, { "region", jsonString(h.region) },
+				{ "backup", jsonString(h.backup) },
+				{ "cartBackup", h.cartBackup.empty() ? Json{} : jsonString(h.cartBackup) } }));
+		file << writeJson(jsonObject(std::move(head))) << '\n';
 		file.flush();
 		return true;
 	}
@@ -240,6 +270,15 @@ namespace saturn
 				head.startFrame = integer(start, "frame", where);
 				head.startState = textOf(start, "state", where);
 				head.startStateHash = textOf(start, "stateHash", where);
+				head.cart = head.region = head.backup = head.cartBackup = "";
+				if(jsonMember(line, "machine") != nullptr)
+				{
+					const Json& was = member(line, "machine", Json::OBJECT, where);
+					head.cart = textOf(was, "cart", where);
+					head.region = textOf(was, "region", where);
+					head.backup = textOf(was, "backup", where);
+					head.cartBackup = textOf(was, "cartBackup", where);
+				}
 				header = true;
 				continue;
 			}
