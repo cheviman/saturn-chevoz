@@ -743,6 +743,9 @@ namespace
 	constexpr uint32_t SCU_BBUS_FIRST = 0x05A00000;
 	constexpr uint32_t SCU_BBUS_END = 0x05FC0000;
 	constexpr uint32_t SCU_BBUS_UNIT = 2;
+	// VDP1 VRAM, 80000H bytes of the B-bus (ST-013-R3 5.4; SCU manual, Figure 1.3, p. 4)
+	constexpr uint32_t SCU_VDP1_VRAM_FIRST = 0x05C00000;
+	constexpr uint32_t SCU_VDP1_VRAM_END = 0x05C80000;
 	// The A-bus's CS2 space (Figure 1.3, p. 4), where DxWA 000B or 010B is effective (p. 43)
 	constexpr uint32_t SCU_CS2_FIRST = 0x05800000;
 	constexpr uint32_t SCU_CS2_END = 0x05900000;
@@ -1698,6 +1701,19 @@ void SystemBus::scuDmaCatchUp(int64_t now)
 	if(!this->plan || this->scuDmaAdvancing || this->scuDmaRuns.empty()) return;
 	this->_scuDmaAdvance(now);
 	this->_scuDmaSchedule(now);
+}
+
+bool SystemBus::scuDmaVdp1VramBurst(int64_t& from, int64_t& to) const
+{
+	if(this->scuDmaRuns.empty()) return false;
+	const ScuDmaRun& r = this->scuDmaRuns.front();
+	if(!r.begun || r.held || r.dst < SCU_VDP1_VRAM_FIRST || r.dst >= SCU_VDP1_VRAM_END) return false;
+	ScuDmaRun whole = r;
+	whole.done = 0;
+	const int64_t left = this->_scuDmaStretchLeft(r);
+	from = r.at - (this->_scuDmaStretchLeft(whole) - left);
+	to = r.at + left;
+	return true;
 }
 
 // EV_SCU_DMA (#126, #145): the engine moves to this cycle, every transfer that has made its last write raises its end

@@ -964,6 +964,9 @@ public:
     void _scuDmaAdvance(int64_t now);
     // The engine's writes up to `now` made, for a chip that reads what it writes (the VDP1's walk, #146).
     void scuDmaCatchUp(int64_t now);
+    // Whether the engine, brought up to now (scuDmaCatchUp), is in a burst of writes into VDP1 VRAM: its cycles, from
+    // the stretch's first write to the end of its last. The VDP1 reads no table in it.
+    bool scuDmaVdp1VramBurst(int64_t& from, int64_t& to) const;
     void _scuDmaSchedule(int64_t now);
     void _scuDma(int channel);
     void _scuDmaEnd(int level);
