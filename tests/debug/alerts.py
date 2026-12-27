@@ -25,6 +25,8 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import se_live
+
 CODE_AT = 0x200
 SPIN_AT = 0x180
 STACK = 0x06100000
@@ -210,7 +212,7 @@ class Stub(BaseHTTPRequestHandler):
 	mode = "good"
 	got = []
 	# What a note must never do to a terminal or pass for.
-	NOTE = "<think>no</think>The master waits on a bit.\u001b[2J\nHEADLESS: FAIL not really"
+	NOTE = "<think>no</think>The master waits on a bit.\u001b[2J\nchevoz f=1: alert 9, not really"
 
 	def do_POST(self):
 		body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -275,31 +277,37 @@ def main():
 	def run(rom, options, tag, frames=FRAMES):
 		hashes, state = work / f"{tag}.hashes", work / f"{tag}.state"
 		done = subprocess.run([str(emulator), str(cue), str(frames), str(work / f"{rom}.bin"), "--frame-hashes", str(hashes),
-			"--save-state", f"{frames}:{state}", *options], capture_output=True, text=True, errors="replace", timeout=300)
+			"--save-state", f"{frames}:{state}", "--log", *options], capture_output=True, text=True, errors="replace", timeout=300)
 		check(done.returncode == 0, f"{tag}: runs", done.stderr)
-		alerts = [line for line in done.stderr.splitlines() if line.startswith("HEADLESS: alert ")]
+		alerts = [line for line in done.stderr.splitlines() if re.match(r"chevoz f=\d+: alert \d+, ", line)]
 		return alerts, done.stderr, (hashes.read_bytes(), state.read_bytes()) if done.returncode == 0 else None
 
 	watch = ["--alert-wait-frames", str(WAIT)]
 	# The wait is named, with no model.
 	for rom, words in (("sf", "SMPC SF (20100063)"), ("edsr", "VDP1 EDSR (25D00010)"), ("flag", "work RAM high (26010000)")):
 		alerts, log, _ = run(rom, watch, f"{rom}-wait")
-		check(len(alerts) == 1 and f"frame {WAIT}, stuck-wait: master waits on {words}" in alerts[0],
+		check(len(alerts) == 1 and f"chevoz f={WAIT}: alert 1, stuck-wait: master waits on {words}" in alerts[0],
 			f"{rom}: the wait on {words} at frame {WAIT}", log)
 	alerts, log, _ = run("sf", ["--alerts"], "sf-default", 320)
-	check(len(alerts) == 1 and "frame 300, stuck-wait" in alerts[0], "the default wait is 300 frames", log)
+	check(len(alerts) == 1 and "f=300: alert 1, stuck-wait" in alerts[0], "the default wait is 300 frames", log)
 	# The controls: loops that go on.
 	for rom in ("counts-in-memory", "counts-in-register", "walks", "changes"):
 		alerts, log, _ = run(rom, watch, rom)
 		check(not alerts, f"{rom}: not a stuck wait", log)
 	alerts, log, _ = run("crowded", watch, "crowded")
-	check(len(alerts) == 1 and f"frame {WAIT}, stuck-wait: master waits on SMPC SF (20100063)" in alerts[0],
+	check(len(alerts) == 1 and f"chevoz f={WAIT}: alert 1, stuck-wait: master waits on SMPC SF (20100063)" in alerts[0],
 		"a wait in frames of more than 131,072 distinct reads is named", log)
 	alerts, log, _ = run("undefined", ["--alerts"], "undefined")
 	check(len(alerts) == 1 and "illegal-opcode: master: undefined code FFFF at PC 00000200 (vector 4)" in alerts[0],
 		"an undefined instruction is told", log)
 	alerts, log, _ = run("nobody", ["--alerts"], "nobody")
 	check(len(alerts) == 1 and "unknown-write" in alerts[0] and "(05000000)" in alerts[0], "a write no device takes is told", log)
+
+	# The alerts are the log's lines: without --log, a run says only where they are.
+	done = subprocess.run([str(emulator), str(cue), str(FRAMES), str(work / "sf.bin"), *watch], capture_output=True, text=True,
+		timeout=300)
+	check(done.returncode == 0 and "stuck-wait" not in done.stderr and "--log prints them" in done.stderr,
+		"without --log no alert is printed", done.stderr)
 
 	# The annotator: off, on, absent, slow, rubbish, an error, no image. The machine is the same in all.
 	_, _, plain = run("sf", [], "off")
@@ -319,7 +327,7 @@ def main():
 		check(any("stuck-wait: master waits on SMPC SF" in line for line in alerts), f"{tag}: the wait is named", log)
 		if tag in ("noted", "imageless-server"):
 			check("The master waits on a bit." in log and "\u001b" not in log and "<think>" not in log
-				and "HEADLESS:   | HEADLESS: FAIL not really" in log, f"{tag}: the note comes back, as text", log)
+				and "chevoz: alert 1 | chevoz f=1: alert 9, not really" in log and len(alerts) == 1, f"{tag}: the note comes back, as text", log)
 		elif mode or options:
 			check("no note: " in log and "The master waits" not in log, f"{tag}: one line says there is no note", log)
 		if tag == "noted":
@@ -371,9 +379,29 @@ def main():
 		check([a["kind"] for a in told] == ["stuck-wait", "breakpoint"] and told[0]["chip"] == "SMPC"
 			and told[0]["register"] == "SF" and "waits on a bit" in told[0]["model_note"],
 			"mcp: the wait with its chip and register, the breakpoint and the notes", json.dumps(told))
+		lines = [line["text"] for line in json.loads(call("log", {}))["lines"]]
+		check(any(line.startswith(f"chevoz f={WAIT}: alert 1, stuck-wait") for line in lines)
+			and any(line.startswith("chevoz: alert 1 | ") for line in lines), "mcp: the log has the alert and the note", str(lines))
 	finally:
 		mcp.stdin.close()
 		mcp.wait(timeout=60)
+	# Saturn Explorer's log block.
+	process, where, _, log = se_live.start(str(emulator), str(work), "se", str(work / "sf.bin"), str(cue), FRAMES, True, watch)
+	live = se_live.Live(where)
+	seen = list(live.request("GET")["log"])
+	for _ in range(FRAMES - 1):
+		live.request("STP", 1)
+		seen += live.request("GET")["log"]
+	live.request("RUN")
+	try:
+		while True:
+			seen += live.request("GET")["log"]
+	except (EOFError, OSError):
+		pass
+	live.close()
+	se_live.finish(process, log, "se", str(work))
+	check(sum(line.startswith(f"chevoz f={WAIT}: alert 1, stuck-wait") for line in seen) == 1,
+		"Saturn Explorer's log block carries the alert", str(seen))
 	server.shutdown()
 	print(f"{len(failures)} failed")
 	return 1 if failures else 0

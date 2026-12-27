@@ -13,6 +13,7 @@
 #include "debug/event_watch.h"
 #include "machine/json.h"
 
+#include <functional>
 #include <memory>
 #include <string>
 
@@ -27,6 +28,9 @@ namespace saturn
 		bool imageless = false;
 	};
 
+	// Where the alerts' lines go (#92's log).
+	using AlertLine = std::function<void(const std::string&)>;
+
 	// Takes argv[i] when it is one of the alerts' options, moving i past its value. False when it isn't one; true
 	// with `error` set when its value is missing or wrong.
 	bool takeAlertOption(int argc, char** argv, int& i, AlertsOptions& options, std::string& error);
@@ -35,7 +39,9 @@ namespace saturn
 	{
 	public:
 		// `ownHook`: no debugging session drives the frames, so the SH-2s' access hook is taken here.
-		Alerts(const AlertsOptions& options, bool ownHook);
+		// `write` takes each line of an alert or of a note; without it they go to debug::runLog(), which every face
+		// reads. A note's lines come from the annotator's thread.
+		Alerts(const AlertsOptions& options, bool ownHook, AlertLine write = AlertLine());
 		// Waits for the notes still due, the request's time limit at most.
 		~Alerts();
 
@@ -45,6 +51,7 @@ namespace saturn
 
 	private:
 		AlertsOptions options_;
+		AlertLine write_;       // before annotator_: its thread writes until it goes
 		std::unique_ptr<debug::Annotator> annotator_;
 		std::unique_ptr<debug::EventWatch> watch_;
 	};

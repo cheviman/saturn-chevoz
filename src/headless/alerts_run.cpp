@@ -9,8 +9,8 @@
 #include "headless/alerts_run.h"
 
 #include "debug/debugger.h"
+#include "debug/log_stream.h"
 
-#include <cstdio>
 #include <cstdlib>
 
 namespace saturn
@@ -26,16 +26,20 @@ namespace saturn
 			return true;
 		}
 
-		// A note's lines, each marked as the model's: none can pass for one of the emulator's.
-		std::string quoted(const std::string& text)
+		// A note's lines, each a log line marked as the model's: none can pass for one of the emulator's.
+		void writeNote(const AlertLine& write, const debug::Note& note)
 		{
-			std::string out = "HEADLESS:   | ";
-			for(char c : text)
+			const std::string alert = "chevoz: alert " + std::to_string(note.event);
+			if(!note.ok) { write(alert + ": no note: " + note.text); return; }
+			write(alert + ", the model's note (its words, not the emulator's):");
+			size_t from = 0;
+			for(;;)
 			{
-				out += c;
-				if(c == '\n') out += "HEADLESS:   | ";
+				const size_t end = note.text.find('\n', from);
+				write(alert + " | " + note.text.substr(from, end == std::string::npos ? end : end - from));
+				if(end == std::string::npos) break;
+				from = end + 1;
 			}
-			return out + "\n";
 		}
 	}
 
@@ -64,8 +68,9 @@ namespace saturn
 		return true;
 	}
 
-	Alerts::Alerts(const AlertsOptions& options, bool ownHook) : options_(options)
+	Alerts::Alerts(const AlertsOptions& options, bool ownHook, AlertLine write) : options_(options), write_(std::move(write))
 	{
+		if(!write_) write_ = [](const std::string& line) { debug::runLog().add(debug::LogLevel::INFO, line); };
 		if(!options_.url.empty())
 		{
 			debug::Annotator::Options a;
@@ -73,20 +78,14 @@ namespace saturn
 			if(!debug::parseEndpoint(options_.url, a.endpoint, why)) throw debug::DebugError(why);
 			a.model = options_.model;
 			a.timeoutSeconds = options_.timeoutSeconds;
-			annotator_ = std::make_unique<debug::Annotator>(a, [](const debug::Note& n) {
-				const std::string head = "HEADLESS: alert " + std::to_string(n.event) +
-					(n.ok ? ": the model's note (its words, not the emulator's):\n" : ": no note: " + n.text + "\n");
-				const std::string all = head + (n.ok ? quoted(n.text) : std::string());
-				std::fputs(all.c_str(), stderr);
-			});
+			annotator_ = std::make_unique<debug::Annotator>(a, [this](const debug::Note& n) { writeNote(write_, n); });
 		}
 		debug::EventWatch::Options w = options_.watch;
 		w.context = annotator_ != nullptr;
 		w.screenshot = annotator_ && !options_.imageless;
 		watch_ = std::make_unique<debug::EventWatch>(w);
 		watch_->onEvent = [this](const debug::Event& e) {
-			std::fprintf(stderr, "HEADLESS: alert %d, frame %lld, %s: %s\n", e.number, static_cast<long long>(e.frame),
-				e.kind.c_str(), e.summary.c_str());
+			write_("chevoz f=" + std::to_string(e.frame) + ": alert " + std::to_string(e.number) + ", " + e.kind + ": " + e.summary);
 			if(annotator_) annotator_->submit(e.number, e.context, e.png);
 		};
 		if(ownHook) watch_->hookAccesses();
@@ -100,8 +99,8 @@ namespace saturn
 		annotator_->finish(options_.timeoutSeconds);
 		const size_t noted = annotator_->notes().size();
 		if(noted < met)
-			std::fprintf(stderr, "HEADLESS: no note for %u alert(s): the run ended and waited %d s\n",
-				static_cast<unsigned>(met - noted), options_.timeoutSeconds);
+			write_("chevoz: no note for " + std::to_string(met - noted) + " alert(s): the run ended and waited " +
+				std::to_string(options_.timeoutSeconds) + " s");
 	}
 
 	std::string Alerts::json() const

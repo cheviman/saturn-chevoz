@@ -123,7 +123,9 @@ instruction reading one address that gives the same value for 300 frames (`--ale
 a register or in memory, walks an array or sees its value change is not one. 300 is past the longest wait of a device
 measured on the console (the CD block's Auth Device, 268-283 fields). The event names the chip and the register, or
 the memory. It also tells each undefined instruction of an SH-2 (`illegal-opcode`) and each write no device takes
-(`unknown-mmio`), one for each PC and address, 32 at most. It doesn't stop the run. A wait is not a fault by itself: a
+(`unknown-mmio`), one for each PC and address, 32 at most. It doesn't stop the run. An alert is a line of the run's one
+log (§10), from the emulator's source: stderr with `--log`, the window's Log panel, the MCP's `log` and `alerts`, and
+Saturn Explorer's log section (which cuts a line at 95 bytes). A wait is not a fault by itself: a
 slave with no work waits too.
 //? Not looked at: the 68000's and the SCU DSP's waits, and a loop on a stale cached line of an address another master
 //? writes (the value compared is the memory's).
@@ -209,14 +211,14 @@ None of them changes the emulated state: they act on how the frame is composed f
 Off unless the caller names a server: an OpenAI-style `/v1/chat/completions` on this machine (`http://127.x.y.z` or
 `http://localhost`; any other host is refused, so no context leaves the PC). Each alert is sent from a thread of its
 own with a time limit (`--annotate-timeout`, 120 s), so the frames never wait; the run's end waits that long at most.
-The answer is printed on stderr, each line marked as the model's, and given by the MCP's `alerts`. It is text: nothing
+The answer goes to the run's log, each line marked as the model's, and is given by the MCP's `alerts`. It is text: nothing
 in it is run or obeyed. A server that is absent, slow or answers rubbish costs one line.
 
 What is sent: the alert's line, both SH-2s' registers, the last PCs, the last 64 data accesses (address, register, value
 written) and the screen as a PNG (`--annotate-no-image` leaves it out; a server that refuses it is asked again without).
 **With a commercial game loaded, its screen, registers and data are in it.** The instructions around the PC are the
 game's own code and are not sent unless `--annotate-code` says so (with a game, only to a model on this PC, and nothing
-of it goes into the repository). The emulator's own log never prints them.
+of it goes into the repository). The emulator's own log never has them.
 
 ### The MCP's tools (`chevoz_headless --mcp`)
 
