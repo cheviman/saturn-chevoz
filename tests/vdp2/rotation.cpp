@@ -13,9 +13,11 @@
  *                  on a console, #258), with 320 x 224 as the control, one per dot and per line.
  *                  #344: the same coefficient table in VRAM and, with RAMCTL's CRKTE, in colour RAM gives the same
  *                  picture, the one its entries say; on the VDP2 before it the colour RAM half of each pair fails.
- *    Version:      0.3.0
+ *                  #194: with no VRAM bank for the coefficients a table is read per line, delta KAx moving nothing (p.163);
+ *                  on the VDP2 before it the two _nobank cases fail.
+ *    Version:      0.4.0
  *    Created:      22-11-2026
- *    Modified:     26-12-2026 (0.3.0: #199; 0.2.0: #344), 22-11-2026
+ *    Modified:     26-12-2026 (0.4.0: #194; 0.3.0: #199; 0.2.0: #344), 22-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "system_bus/system_bus.h"
@@ -85,6 +87,8 @@ namespace
 	// latter half of colour RAM, 100800H-100FFFH (6.4, p.163); parameter B's KTCTL bits and RPTA + 80H (ch. 6)
 	constexpr uint16_t RAMCTL_CRKTE_MODE1 = 0x9000;
 	constexpr uint16_t RAMCTL_MODE1 = 0x1000;
+	// RDBS = 01, the coefficient table's bank (p.149): RDBSA0 in bits 1-0, RDBSB0 in bits 5-4
+	constexpr uint16_t RDBS_COEF_A = 0x0001, RDBS_COEF_B = 0x0010;
 	constexpr uint32_t CRAM_COEF = 0x800;
 	constexpr int KTCTL_B_SHIFT = 8;
 	constexpr uint32_t ROT_B_TABLE = 0x80;
@@ -502,10 +506,13 @@ namespace
 	// Parameter A or B, 1 or 2-word coefficients, one a line or one a dot, the table in VRAM or in colour RAM. KTAOF
 	// is 1 for both: it moves the VRAM table and, above the 10 bits that count, leaves the colour RAM one. KAst has
 	// bits above those 10 too, and the 1-word per-line table runs past entry 1023, back to 0.
-	void caseCoefficients(int param, int size, bool perDot, bool inCram)
+	void caseCoefficients(int param, int size, bool perDot, bool inCram, bool bank = true)
 	{
 		Scene s = makeScene();
-		reg(s.bus, REG_RAMCTL, inCram ? RAMCTL_CRKTE_MODE1 : RAMCTL_MODE1);
+		// a table read per dot from VRAM needs its bank given to the coefficients (p.163); VRAM is not split here:
+		// the 1-word table at 0x20000 is in VRAM-A, the 2-word one at 0x40000 in VRAM-B
+		const uint16_t rdbs = static_cast<uint16_t>(perDot && bank ? (size == 2 ? RDBS_COEF_A : RDBS_COEF_B) : 0);
+		reg(s.bus, REG_RAMCTL, inCram ? RAMCTL_CRKTE_MODE1 : static_cast<uint16_t>(RAMCTL_MODE1 | rdbs));
 		const uint32_t table = ROT_TABLE + (param ? ROT_B_TABLE : 0);
 		for(const uint32_t at : { ROT_DYST, ROT_DX, ROT_A, ROT_E, ROT_KX, ROT_KY })
 			w32(s.bus, table + at, ONE);
@@ -544,8 +551,12 @@ namespace
 		std::unique_ptr<saturn::Vdp2::Vdp2Config> cfg(s.vdp2->configFromRegisters());
 		s.vdp2->render(cfg.get());
 		const std::string name = std::string("coef_") + (inCram ? "cram" : "vram") + (param ? "_b" : "_a") +
-			(size == 4 ? "_2word" : "_1word") + (perDot ? "_dot" : "_line");
-		check(name, s.vdp2.get(), [perDot, block](int x, int y) -> int { return coefIndex(x, perDot ? x : y, block); });
+			(size == 4 ? "_2word" : "_1word") + (perDot ? "_dot" : "_line") + (bank ? "" : "_nobank");
+		// with no bank for the coefficients the table is read per line: every dot takes its line's entry, here the
+		// first one (delta KAst 0), delta KAx moving nothing (#194)
+		check(name, s.vdp2.get(), [perDot, bank, block](int x, int y) -> int {
+			return coefIndex(x, perDot ? (bank ? x : 0) : y, block);
+		});
 	}
 
 	// #344 with #26: CRKTE is read with each line's parameters. The lines above SPLIT_LINE take VRAM's table (kx 1.0),
@@ -611,6 +622,7 @@ namespace
 		constexpr uint16_t COEF_1WORD_CLEAR = 0x8000;   // bit 15 (Figure 6.7, p.165)
 		Scene s = makeScene();
 		w32(s.bus, ROT_TABLE + ROT_DKAX, ONE);
+		reg(s.bus, REG_RAMCTL, RDBS_COEF_A);   // read per dot from VRAM-A (p.163)
 		reg(s.bus, REG_KTAOF, KTAOF_1);
 		reg(s.bus, REG_KTCTL, KTCTL_RAKTE | KTCTL_RAKDBS);
 		for(int i = 0; i < 704; i++)
@@ -659,6 +671,8 @@ int main()
 			for(const bool perDot : { false, true })
 				for(const bool inCram : { false, true })
 					caseCoefficients(param, size, perDot, inCram);
+	for(const int size : { 4, 2 })
+		caseCoefficients(0, size, true, false, false);
 	caseCrkteByLine();
 	caseScreenover1();
 	caseScreenover0Control();

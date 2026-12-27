@@ -1,9 +1,9 @@
 /**
  *    Name:         vdp2.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.17
+ *    Version:      0.1.18
  *    Created:      17-11-2026
- *    Modified:     26-12-2026 (0.1.17: #344, the coefficient table in color RAM with CRKTE), 21-12-2026 (0.1.16: #262, patternName split out of _pixelOfName; the back and line screens' table
+ *    Modified:     26-12-2026 (0.1.18: #194, a table read per line takes no delta KAx; 0.1.17: #344, the coefficient table in color RAM with CRKTE), 21-12-2026 (0.1.16: #262, patternName split out of _pixelOfName; the back and line screens' table
  *                  addresses kept), 10-12-2026 (#259 asks whether the console's OR is per cell)
  *    Author:       Sebastian Toyos
  */
@@ -1639,6 +1639,7 @@ void Vdp2::_readVerticalCellScroll(LayerConfig& layer, bool isNbg0)
 #define CYC_RAMCTL_VRBMD	0x200	// bit 9: VRAM-B split in B0 and B1 (p. 29)
 #define CYC_RAMCTL_RDBS_BITS	2	// RDBSxx: 2 bits a bank, A0 in bits 1-0, A1 3-2, B0 5-4, B1 7-6 (p. 149)
 #define CYC_RAMCTL_RDBS_MASK	0x3	// 00: not RBG0 RAM; 01, 10, 11: RBG0's coefficients, pattern names, characters (p. 149)
+#define VDP2_RDBS_COEFFICIENT	0x1
 // BGON
 #define CYC_BGON_R0ON		0x10	// bit 4: RBG0 displayed (p. 48)
 #define CYC_BGON_R1ON		0x20	// bit 5: RBG1 displayed, in NBG0's place (p. 48)
@@ -2682,7 +2683,21 @@ Vdp2::LayerConfig::RotationParams Vdp2::_readTableRotation(int which)
 		i = this->_vl(addr); rot.deltaKAst = sx(static_cast<int32_t>(i), 0x03FFFFC0, 0x02000000) / 65536.0; addr += 4;
 		i = this->_vl(addr); rot.deltaKAx = sx(static_cast<int32_t>(i), 0x03FFFFC0, 0x02000000) / 65536.0; addr += 4;
 		const uint16_t ktaof = this->_r(0xB6);
-		rot.coefInCram = (this->_r(VDP2_REG_RAMCTL) & VDP2_RAMCTL_CRKTE) != 0;
+		const uint16_t ramctl = this->_r(VDP2_REG_RAMCTL);
+		rot.coefInCram = (ramctl & VDP2_RAMCTL_CRKTE) != 0;
+		// A table read per dot is in colour RAM or in a bank RDBS gives to the coefficients (ST-058-R2 6.4, p.163:
+		// "at least 1 bank" must be selected; p.149: with no dot reads there is no need to). With neither it is read
+		// per line, and delta KAx moves nothing: Sonic R leaves -410 there with no coefficient bank (#194).
+		//? The manual doesn't say in words what such a delta KAx does; not measured on a console.
+		bool coefBank = false;
+		for(int b = 0; b < CYC_BANKS; b++)
+		{
+			const bool second = b == CYC_BANK_A1 || b == CYC_BANK_B1;
+			const int split = (b == CYC_BANK_A0 || b == CYC_BANK_A1) ? CYC_RAMCTL_VRAMD : CYC_RAMCTL_VRBMD;
+			if(second && !(ramctl & split)) continue;   // the A1 / B1 bits are ignored (p. 40)
+			coefBank |= ((ramctl >> (b * CYC_RAMCTL_RDBS_BITS)) & CYC_RAMCTL_RDBS_MASK) == VDP2_RDBS_COEFFICIENT;
+		}
+		if(!coefBank && !rot.coefInCram) rot.deltaKAx = 0;
 		if(which == 0)
 		{
 			rot.coefdatasize = (ktctl & 0x2) ? 2 : 4;
