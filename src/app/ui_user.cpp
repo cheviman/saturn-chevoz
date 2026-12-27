@@ -2,9 +2,9 @@
  *    Name:         ui_user.cpp
  *    Description:  chevoz's user layer (#88): the in-game bar, the starting state, the notice, the
  *                  pause guide and the notice.
- *    Version:      0.3.0
+ *    Version:      0.3.1
  *    Created:      29-11-2026
- *    Modified:     22-12-2026 (#137: the set up screen), 14-12-2026
+ *    Modified:     27-12-2026 (0.3.1: the in-game bar keeps its strip in a window, #366), 22-12-2026 (#137: the set up screen), 14-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "app/ui_user.h"
@@ -560,14 +560,15 @@ namespace app
 		return pressed;
 	}
 
-	// How long the in-game bar stays after the pointer last moved: long enough to reach it, short enough that the
-	// picture is whole again while playing.
+	// Full screen: how long the in-game bar stays after the pointer last moved, long enough to reach it, short enough
+	// that the picture is whole again while playing.
 	constexpr double GAME_BAR_IDLE_SECONDS = 2.0;
 
 	// The bar while a game runs: only play or pause and stop on the left, the development layer and full screen
 	// on the right, as icons (Sebas, 29-11-2026: "cuando esta en juego, minimo, solo full screen, stop, play, dev").
-	// It floats over the picture and shows while the pointer moves, rests on it or the game is paused, in a window
-	// and in full screen alike. Everything else is in the pause guide (Home or Esc).
+	// In a window it is always there, in the strip gameBarHeight() keeps for it above the picture. In full screen it
+	// floats over the picture and shows while the pointer moves, rests on it or the game is paused. Everything else is
+	// in the pause guide (Home or Esc).
 	static void drawGameBar(App& app)
 	{
 		static double lastMoved = 0.0;
@@ -576,7 +577,7 @@ namespace app
 		const bool pointerMoved = io.MouseDelta.x != 0.0f || io.MouseDelta.y != 0.0f;
 		const bool pointerOnBar = io.MousePos.y >= 0.0f && io.MousePos.y < ImGui::GetFrameHeight() * 2.0f;
 		if(pointerMoved || pointerOnBar || app.core->paused()) lastMoved = now;
-		if(now - lastMoved > GAME_BAR_IDLE_SECONDS) return;
+		if(app.present.fullscreen && now - lastMoved > GAME_BAR_IDLE_SECONDS) return;
 		if(!ImGui::BeginMainMenuBar()) return;
 		const bool paused = app.core->paused();
 		if(barButton(paused ? ICON_PLAY : ICON_PAUSE, paused ? "Play (Space)" : "Pause (Space)")) app.core->setPaused(!paused);
@@ -596,6 +597,12 @@ namespace app
 		if(barButton(ICON_GEAR, "Settings")) openSettingsPage(app, SECTION_VIDEO);
 		if(barButton(ICON_EXPAND, "Full screen (Alt+Enter)")) app.requests.toggleFullscreen = true;
 		ImGui::EndMainMenuBar();
+	}
+
+	float gameBarHeight(const App& app)
+	{
+		const bool strip = app.core && app.core->started() && !app.present.fullscreen;
+		return strip ? ImGui::GetFrameHeight() : 0.0f;
 	}
 
 	void drawUserLayer(App& app)

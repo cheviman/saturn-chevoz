@@ -42,8 +42,9 @@ namespace app
 	struct Presentation
 	{
 		// The picture reaches the window's edges (Sebas, 29-11-2026: "no dejes margen de la pantalla con el output"):
-		// the window keeps 4:3 while a game runs, the in-game bar floats over the picture, and whole multiples are
-		// an option, not the default, since they leave a border.
+		// in a window the in-game bar has its own strip and the window keeps 4:3 for the picture below it (Sebas,
+		// 27-12-2026, of the bar floating over it: "la barra de play y pausa pisa contenido de la pantalla"); in full
+		// screen the bar floats and hides. Whole multiples are an option, not the default, since they leave a border.
 		bool integerScale = false;   // whole multiples of the frame's size only
 		bool linearFilter = false;   // false: nearest
 		bool fullscreen = false;

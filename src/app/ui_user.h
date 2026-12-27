@@ -20,6 +20,9 @@ namespace app
 	// Draws the user layer for this ImGui frame. Never draws anything of the development layer: a build without
 	// CHEVOZ_DEV_LAYER has only this.
 	void drawUserLayer(App& app);
+	// The strip a window keeps above the picture for the in-game bar, in ImGui's units (the window's own): the bar's
+	// height while a game runs in a window, 0 in full screen, where the bar floats, and with no game.
+	float gameBarHeight(const App& app);
 	// Opens the pause guide and pauses the game, or closes it and resumes the game if it ran when it opened.
 	void toggleGuide(App& app);
 	// The pause guide's words (local/ui.pen, "Pause guide (full screen)", #137). The head's line: the frame with its

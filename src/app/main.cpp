@@ -3,9 +3,9 @@
  *    Description:  chevoz, the native emulator with a window (#88): SDL3 for the window, audio, gamepads and file
  *                  dialogs, SDL_GPU to present, Dear ImGui for the menus; the machine runs on its own thread. The
  *                  gallery (#90) is the first screen once a library folder is chosen; before, the set up screen (#137).
- *    Version:      0.5.2
+ *    Version:      0.5.3
  *    Created:      29-11-2026
- *    Modified:     27-12-2026 (0.5.2: paths taken as UTF-8, #356), 26-12-2026 (0.5.1: --sci-port, #348), 22-12-2026 (#137: the set up screen), 18-12-2026 (0.4.8: the open stall after the new-window fallback, #293; 0.4.7: Direct3D 12's software
+ *    Modified:     27-12-2026 (0.5.3: the in-game bar's strip above the picture, #366), 27-12-2026 (0.5.2: paths taken as UTF-8, #356), 26-12-2026 (0.5.1: --sci-port, #348), 22-12-2026 (#137: the set up screen), 18-12-2026 (0.4.8: the open stall after the new-window fallback, #293; 0.4.7: Direct3D 12's software
  *                  adapter, WARP, on request or when the GPU fails before the first frame, #293; 0.4.6: a lost GPU
  *                  device ends the window with a message, not a crash, #293),
  *                  17-12-2026 (0.4.5: the window opens without sound when SDL's audio can't start, cheviman/saturn-fullset#866),
@@ -876,6 +876,9 @@ namespace app
 			Pending pendingDisc, pendingBios, pendingFolder;
 			bool aspectLocked = false;
 			int galleryW = 0, galleryH = 0;   // the window's size before a game narrowed it to 4:3
+			float barStrip = 0.0f;            // the in-game bar's strip above the picture, as of the last frame drawn
+			int aspectW = 0;                  // the window's width and strip its aspect was last set for
+			float aspectStrip = 0.0f;
 
 			// The library (#90): its folders from the settings, or the command line's for this run and the next.
 			Library library(dataFolder.empty() ? std::string() : dataFolder + "/");
@@ -1175,8 +1178,8 @@ namespace app
 				app.starting = core.started() && !core.finished() && !playing.pictureSeen;
 				if(app.starting) app.startingFrames = playing.framesSeen;
 
-				// While a game runs in a window, the window keeps the picture's 4:3, so the picture touches every edge;
-				// the start screen and full screen are free.
+				// While a game runs in a window, the window keeps 4:3 for the picture under the bar's strip, so the
+				// picture touches every edge left; the start screen and full screen are free.
 				const bool lockAspect = core.started() && !app.present.fullscreen;
 				if(lockAspect != aspectLocked)
 				{
@@ -1189,11 +1192,27 @@ namespace app
 					{
 						galleryW = w;
 						galleryH = h;
-						SDL_SetWindowSize(window, (int)(h * PICTURE_ASPECT + 0.5f), h);
+						SDL_SetWindowSize(window, (int)((h - barStrip) * PICTURE_ASPECT + 0.5f), h);
+						aspectW = 0;
 					}
-					SDL_SetWindowAspectRatio(window, lockAspect ? PICTURE_ASPECT : 0.0f, lockAspect ? PICTURE_ASPECT : 0.0f);
+					else SDL_SetWindowAspectRatio(window, 0.0f, 0.0f);
 					if(!lockAspect && galleryW > 0 && !app.present.fullscreen) SDL_SetWindowSize(window, galleryW, galleryH);
 					aspectLocked = lockAspect;
+				}
+				// The strip doesn't grow with the window, so the window's aspect depends on its width and is set again
+				// when that changes: a drag keeps the aspect it began with, and its end takes the few lines of
+				// difference off the height. A maximised window's size isn't the one it goes back to.
+				if(aspectLocked && !(SDL_GetWindowFlags(window) & SDL_WINDOW_MAXIMIZED))
+				{
+					int w = 0, h = 0;
+					SDL_GetWindowSize(window, &w, &h);
+					if(w > 0 && (w != aspectW || barStrip != aspectStrip))
+					{
+						const float aspect = (float)w / (float)(int)(w / PICTURE_ASPECT + barStrip + 0.5f);
+						SDL_SetWindowAspectRatio(window, aspect, aspect);
+						aspectW = w;
+						aspectStrip = barStrip;
+					}
 				}
 				app.setupOpen = setupShown(app.setupOpen, core.started(), !app.biosPath.empty(), !library.folders.empty());
 				app.galleryShown = !core.started() && !app.setupOpen;
@@ -1248,6 +1267,7 @@ namespace app
 					if(actions.playDisc) wanted = app.discPath;
 				}
 				drawUserLayer(app);
+				barStrip = gameBarHeight(app);
 #if CHEVOZ_DEV_LAYER
 				drawDevLayer(app);
 #endif
@@ -1381,9 +1401,10 @@ namespace app
 						loseGpuProbe(options, watch, uiFrame, "late");
 #endif
 						// The frame first, under the interface. The GPU only scales the frame the machine composed: the
-						// frame hash is taken before it (docs/decisions.md, #88). In a game the bar floats over the
-						// picture, so nothing is kept for it at the top.
-						presenter.draw(cmd, swapchain, (int)width, (int)height, 0, app.present, fcolor(theme::BG));
+						// frame hash is taken before it (docs/decisions.md, #88). In a window the picture starts below
+						// the in-game bar's strip; the swapchain is in pixels, the strip in the window's units.
+						const int top = (int)(barStrip * (float)height / draw->DisplaySize.y + 0.5f);
+						presenter.draw(cmd, swapchain, (int)width, (int)height, top, app.present, fcolor(theme::BG));
 						ImGui_ImplSDLGPU3_PrepareDrawData(draw, cmd);
 						SDL_GPUColorTargetInfo target = {};
 						target.texture = swapchain;
