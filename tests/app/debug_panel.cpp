@@ -110,6 +110,16 @@ int main(int argc, char** argv)
 	std::strcpy(panel.memoryAt, "FFFF0000");
 	expect(does(DebugAction::Read) && panel.shown.memory.empty() && !panel.shown.error.empty(), "control: a range that can't be read says why");
 	expect(does(DebugAction::AddWatch, 0x06000000) && panel.shown.watchpoints.size() == 1, "a watchpoint is listed");
+	// The code around the PC and the trace, over this test's own ROM.
+	expect(does(DebugAction::Read) && panel.shown.code.size() == 16 && !panel.shown.trace.empty(), "the code and the trace are listed");
+	bool nop = false;
+	for(const auto& line : panel.shown.code) nop |= line.pc == CODE_AT + 2 && line.code.text == "bra 0x00000100";
+	expect(nop, "the loop's branch is in it");
+	std::strcpy(panel.watchValue, "5A");
+	expect(does(DebugAction::AddWatch, 0x06000010) && panel.shown.watchpoints.size() == 2 && panel.shown.watchpoints[1].condition.set
+		&& panel.shown.watchpoints[1].condition.value == 0x5A, "a watchpoint with a value");
+	std::strcpy(panel.elf, "no-such.elf");
+	expect(does(DebugAction::LoadElf) && !panel.shown.symbols && !panel.shown.error.empty(), "control: an ELF that isn't there says why");
 	panel.processor = 2;    // the 68000, before SNDON
 	draw(&core);
 	core.stop();

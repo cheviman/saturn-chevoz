@@ -156,7 +156,7 @@ endif()
 add_library(chevoz_machine STATIC src/machine/machine.cpp src/machine/chd_disc.cpp src/machine/png.cpp
 	src/headless/disc_folder.cpp src/headless/audio_out.cpp src/debug/debugger.cpp src/debug/program.cpp
 	src/debug/proposal.cpp src/debug/symbols.cpp src/debug/gdb_stub.cpp src/debug/gdb_socket.cpp src/debug/se_live.cpp
-	src/debug/se_live_channel.cpp src/debug/video.cpp src/debug/heaps.cpp src/machine/json.cpp
+	src/debug/se_live_channel.cpp src/debug/video.cpp src/debug/heaps.cpp src/debug/sh2_disasm.cpp src/machine/json.cpp
 	src/vdp2_worker/vdp2_worker.cpp)
 find_package(Threads REQUIRED)
 target_link_libraries(chevoz_machine PUBLIC chevoz_core satdisc_iso Threads::Threads)
@@ -801,6 +801,16 @@ file(TO_CMAKE_PATH "${SATURN_TOOLCHAIN}" SATURN_TOOLCHAIN)
 find_program(CHEVOZ_SH_AS sh2eb-elf-as HINTS ${SATURN_TOOLCHAIN}/bin NO_DEFAULT_PATH)
 find_program(CHEVOZ_SH_LD sh2eb-elf-ld HINTS ${SATURN_TOOLCHAIN}/bin NO_DEFAULT_PATH)
 find_program(CHEVOZ_SH_OBJCOPY sh2eb-elf-objcopy HINTS ${SATURN_TOOLCHAIN}/bin NO_DEFAULT_PATH)
+# The SH-2 disassembler (#92): its listing's notes, and every word against as and objdump.
+find_program(CHEVOZ_SH_OBJDUMP sh2eb-elf-objdump HINTS ${SATURN_TOOLCHAIN}/bin NO_DEFAULT_PATH)
+add_executable(test_sh2_disasm tests/debug/sh2_disasm.cpp)
+target_link_libraries(test_sh2_disasm PRIVATE chevoz_machine)
+add_test(NAME debug_sh2_listing COMMAND test_sh2_disasm)
+if(Python3_Interpreter_FOUND AND CHEVOZ_SH_AS AND CHEVOZ_SH_OBJCOPY AND CHEVOZ_SH_OBJDUMP)
+	add_test(NAME debug_sh2_disasm COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/debug/sh2_disasm.py
+		$<TARGET_FILE:test_sh2_disasm> ${CHEVOZ_SH_AS} ${CHEVOZ_SH_OBJCOPY} ${CHEVOZ_SH_OBJDUMP}
+		${CMAKE_CURRENT_BINARY_DIR}/sh2-disasm-test)
+endif()
 add_executable(test_cdblock_sh1_only tests/cdblock/sh1_only.cpp)
 target_link_libraries(test_cdblock_sh1_only PRIVATE cdblock)
 if(CHEVOZ_SH_AS AND CHEVOZ_SH_LD AND CHEVOZ_SH_OBJCOPY)

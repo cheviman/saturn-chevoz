@@ -12,6 +12,7 @@
  *    Author:       Sebastian Toyos
  */
 #include "debug/debugger.h"
+#include "debug/symbols.h"
 #include "debug/log_stream.h"
 #include "debug/program.h"
 #include "cd/cd.h"
@@ -476,6 +477,35 @@ namespace debug
 		std::array<uint32_t, PC_HISTORY> out{};
 		for(size_t i = 0; i < PC_HISTORY; i++) out[i] = static_cast<uint32_t>(c.histPc[(static_cast<size_t>(c.histIdx) + i) % PC_HISTORY]);
 		return out;
+	}
+
+	std::vector<Sh2Line> disassemble(Cpu cpu, uint32_t from, size_t count, const Symbols* symbols)
+	{
+		requireMachine();
+		const auto read = [cpu](uint32_t at, uint16_t& word)
+		{
+			try
+			{
+				const std::vector<uint8_t> bytes = readMemory(at, 2, cpu);
+				word = static_cast<uint16_t>(bytes[0] << 8 | bytes[1]);
+				return true;
+			}
+			catch(const DebugError&) { return false; }
+		};
+		std::function<std::string(uint32_t)> name;
+		if(symbols) name = [symbols](uint32_t at) { return symbols->functionAt(at); };
+		return sh2Listing(from, count, read, name);
+	}
+
+	std::vector<Sh2Line> trace(Cpu cpu, const Symbols* symbols)
+	{
+		std::vector<Sh2Line> lines;
+		for(const uint32_t pc : pcHistory(cpu))
+		{
+			if(!pc) continue;    // the ring's place not written yet
+			for(Sh2Line& line : disassemble(cpu, pc, 1, symbols)) lines.push_back(std::move(line));
+		}
+		return lines;
 	}
 
 	namespace
@@ -1036,6 +1066,7 @@ namespace debug
 			{
 				if(!(w.processors & (1u << i)) || !(static_cast<int>(w.access) & (write ? 2 : 1))) continue;
 				if(from >= static_cast<uint64_t>(w.address) + w.length || w.address >= to) continue;
+				if(!w.condition.met(value)) continue;
 				w.hits++;
 				Stop& at = watchStop[i];
 				at = Stop();
@@ -1193,6 +1224,13 @@ namespace debug
 		host_ = &host;
 		disc_ = disc;
 		loadedBios_ = bios;
+		// The disc's own program (#303), so a face's ELF is checked against what the disc loaded.
+		if(reader)
+		{
+			try { hasFirstRead_ = firstReadOf(*reader, loadedProgram_); }
+			catch(const std::exception&) { hasFirstRead_ = false; }
+			if(!hasFirstRead_) loadedProgram_ = Program();
+		}
 		loaded_ = true;
 		last_ = Stop();
 		fault_.clear();
@@ -1353,8 +1391,9 @@ namespace debug
 		return b.id;
 	}
 
-	int Session::addWatchpoint(uint32_t address, uint32_t length, Access access, unsigned processors)
+	int Session::addWatchpoint(uint32_t address, uint32_t length, Access access, unsigned processors, const WatchCondition& condition)
 	{
+		if(condition.set && access != Access::Write) throw DebugError("a watchpoint's condition is on the value written: access must be write");
 		const unsigned sh2s = (1u << static_cast<int>(Processor::Master)) | (1u << static_cast<int>(Processor::Slave));
 		if(length == 0) throw DebugError("a watchpoint's length is at least 1 byte");
 		if(processors == 0 || (processors & ~sh2s)) throw DebugError("a watchpoint watches the SH-2s' accesses: master, slave or both");
@@ -1364,6 +1403,7 @@ namespace debug
 		w.length = length;
 		w.access = access;
 		w.processors = processors;
+		w.condition = condition;
 		watchpoints_.push_back(w);
 		return w.id;
 	}

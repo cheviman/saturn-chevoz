@@ -7,11 +7,15 @@
  *                  every pixel comes from the registers and the manual, not from a run. Built against the VDP2
  *                  before #26 (the two latch calls as no-ops) the three cases and the RPRCTL 0 control fail: that
  *                  build read the table once, at the frame's end, after the change.
+ *                  #199: the Hcnt and Vcnt of a 704-dot and of a double-density screen, one per two dots and one per
+ *                  field line, in the coordinates and in the coefficient table's address. The expected values are
+ *                  Mednafen 1.29's recorded rule (ST-058-R2 p.146 names the counters and not their unit; not measured
+ *                  on a console, #258), with 320 x 224 as the control, one per dot and per line.
  *                  #344: the same coefficient table in VRAM and, with RAMCTL's CRKTE, in colour RAM gives the same
  *                  picture, the one its entries say; on the VDP2 before it the colour RAM half of each pair fails.
- *    Version:      0.2.0
+ *    Version:      0.3.0
  *    Created:      22-11-2026
- *    Modified:     26-12-2026 (0.2.0: #344), 22-11-2026
+ *    Modified:     26-12-2026 (0.3.0: #199; 0.2.0: #344), 22-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "system_bus/system_bus.h"
@@ -55,6 +59,8 @@ namespace
 
 	// register values of the scene, with the bits they set
 	constexpr uint16_t TVMD_320X224 = 0x8000;        // DISP on, HRESO 0, VRESO 0 (p.16)
+	constexpr uint16_t TVMD_704 = 0x0003;            // HRESO 011: 704 dots (p.16)
+	constexpr uint16_t TVMD_DOUBLE_DENSITY = 0x00C0; // LSMD 11 (p.16)
 	constexpr uint16_t CHCTLB_R0_256 = 0x1000;       // R0CHCN = 1: 256 colours, 8x8 cells (p.60)
 	constexpr uint16_t MAP_PLANES_AT_1 = 0x0101;     // both planes of a map register at map value 1: 0x4000
 	constexpr uint16_t PLSZ_RAOVR_PATTERN = 0x0400;  // RAOVR (bits 11-10) = 01: OVPNRA's pattern outside (p.81)
@@ -291,7 +297,8 @@ namespace
 
 	bool gAllPass = true;
 
-	void check(const std::string& name, saturn::Vdp2* vdp2, const std::function<int(int, int)>& expectFn)
+	void check(const std::string& name, saturn::Vdp2* vdp2, const std::function<int(int, int)>& expectFn,
+		int width = FRAME_W, int height = FRAME_H)
 	{
 		int total = 0;
 		int diff = 0;
@@ -299,9 +306,9 @@ namespace
 		int gotR = 0, gotG = 0, gotB = 0;
 		int wantR = 0, wantG = 0, wantB = 0;
 
-		for(int y = 0; y < FRAME_H; y++)
+		for(int y = 0; y < height; y++)
 		{
-			for(int x = 0; x < FRAME_W; x++)
+			for(int x = 0; x < width; x++)
 			{
 				total++;
 				int wantIdx = expectFn(x, y);
@@ -572,6 +579,77 @@ namespace
 		});
 	}
 
+	// #199: the frame of a screen mode; a double-density one is rasterized a field per render()
+	void renderMode(Scene& s, uint16_t tvmd)
+	{
+		reg(s.bus, REG_TVMD, static_cast<uint16_t>(TVMD_320X224 | tvmd));
+		std::unique_ptr<saturn::Vdp2::Vdp2Config> cfg(s.vdp2->configFromRegisters());
+		s.vdp2->render(cfg.get());
+		if(tvmd & TVMD_DOUBLE_DENSITY)
+			s.vdp2->render(cfg.get());
+	}
+
+	// cases 8-11: B = 4.0 and delta Yst = 2.0 add 8 x Vcnt to X, so the column pattern shows both counters:
+	// X = Hcnt + 8 x Vcnt
+	void caseCounters(const char* name, uint16_t tvmd, int hcntShift, int vcntShift)
+	{
+		Scene s = makeScene();
+		w32(s.bus, ROT_TABLE + ROT_B, 4 * ONE);
+		w32(s.bus, ROT_TABLE + ROT_DYST, 2 * ONE);
+		renderMode(s, tvmd);
+		check(name, s.vdp2.get(), [=](int x, int y) -> int {
+			const int planeX = (x >> hcntShift) + 8 * (y >> vcntShift);
+			return (((planeX >> 3) & 1) == 0) ? IDX_EVEN : IDX_ODD;
+		}, (tvmd & TVMD_704) ? 704 : FRAME_W, FRAME_H << ((tvmd & TVMD_DOUBLE_DENSITY) ? 1 : 0));
+	}
+
+	// cases 12-13: 1-word coefficients, delta KAst 0 and delta KAx 1.0: entries from 128 on have the transparent
+	// bit, so the back screen (black) starts where the address reaches 128
+	void caseCoefficientDots(const char* name, uint16_t tvmd, int hcntShift)
+	{
+		constexpr int FIRST_CLEAR = 128;
+		constexpr uint16_t COEF_1WORD_CLEAR = 0x8000;   // bit 15 (Figure 6.7, p.165)
+		Scene s = makeScene();
+		w32(s.bus, ROT_TABLE + ROT_DKAX, ONE);
+		reg(s.bus, REG_KTAOF, KTAOF_1);
+		reg(s.bus, REG_KTCTL, KTCTL_RAKTE | KTCTL_RAKDBS);
+		for(int i = 0; i < 704; i++)
+			w16(s.bus, COEF_TABLE_1WORD + static_cast<uint32_t>(i) * 2,
+				i < FIRST_CLEAR ? ONE_1WORD : COEF_1WORD_CLEAR);
+		renderMode(s, tvmd);
+		check(name, s.vdp2.get(), [=](int x, int) -> int {
+			if((x >> hcntShift) >= FIRST_CLEAR) return IDX_BLACK;
+			return ((((x >> hcntShift) >> 3) & 1) == 0) ? IDX_EVEN : IDX_ODD;
+		}, (tvmd & TVMD_704) ? 704 : FRAME_W);
+	}
+
+	// cases 14-15: delta KAst 1.0, a 2-word coefficient per table line whose line colour is its number: the
+	// layer black, each line shows the line colour of its Vcnt
+	void caseCoefficientLines(const char* name, uint16_t tvmd, int vcntShift)
+	{
+		Scene s = makeScene();
+		for(int i = 0; i < CELL_BYTES; i++)
+		{
+			s.bus->vdp2Vram[CHAR_EVEN * CHAR_UNIT + i] = IDX_BLACK;
+			s.bus->vdp2Vram[CHAR_ODD * CHAR_UNIT + i] = IDX_BLACK;
+		}
+		w32(s.bus, ROT_TABLE + ROT_DKAST, ONE);
+		reg(s.bus, REG_KTAOF, KTAOF_1);
+		reg(s.bus, REG_KTCTL, KTCTL_RAKTE | KTCTL_RAKLCE);
+		for(int j = 0; j < 2 * FRAME_H; j++)
+			w32(s.bus, COEF_TABLE + static_cast<uint32_t>(j) * 4,
+				((static_cast<uint32_t>(j) & COEF_LC_MASK) << COEF_LC_SHIFT) | COEF_KX_KY_ONE);
+		reg(s.bus, REG_LNCLEN, LNCLEN_R0LCEN);
+		reg(s.bus, REG_LCTAU, static_cast<uint16_t>((LNCL_TABLE >> 1) >> 16));
+		reg(s.bus, REG_LCTAL, static_cast<uint16_t>((LNCL_TABLE >> 1) & 0xFFFF));
+		w16(s.bus, LNCL_TABLE, LNCL_CRAM);
+		reg(s.bus, REG_CCCTL, CCCTL_ADD_R0);
+		renderMode(s, tvmd);
+		check(name, s.vdp2.get(), [=](int, int y) -> int {
+			return static_cast<int>((LNCL_CRAM & LNCL_HIGH_MASK) | (static_cast<uint32_t>(y >> vcntShift) & COEF_LC_MASK));
+		}, FRAME_W, FRAME_H << ((tvmd & TVMD_DOUBLE_DENSITY) ? 1 : 0));
+	}
+
 } // anonymous namespace
 
 int main()
@@ -598,6 +676,16 @@ int main()
 	caseLineColour("coef_linecolour_1word_control", KTCTL_RAKTE | KTCTL_RAKDBS | KTCTL_RAKLCE, [](int, int) -> int {
 		return LNCL_CRAM;
 	});
+
+	// #199: the counters by screen mode, 320 x 224 the control
+	caseCounters("counters_320_control", 0, 0, 0);
+	caseCounters("counters_704", TVMD_704, 1, 0);
+	caseCounters("counters_double_density", TVMD_DOUBLE_DENSITY, 0, 1);
+	caseCounters("counters_704_double_density", TVMD_704 | TVMD_DOUBLE_DENSITY, 1, 1);
+	caseCoefficientDots("coef_dots_320_control", 0, 0);
+	caseCoefficientDots("coef_dots_704", TVMD_704, 1);
+	caseCoefficientLines("coef_lines_320_control", 0, 0);
+	caseCoefficientLines("coef_lines_double_density", TVMD_DOUBLE_DENSITY, 1);
 
 	return gAllPass ? 0 : 1;
 }
