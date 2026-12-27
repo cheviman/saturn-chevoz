@@ -1,9 +1,9 @@
 /**
  *    Name:         system_bus.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.3.43
+ *    Version:      0.3.44
  *    Created:      17-11-2026
- *    Modified:     26-12-2026 (0.3.43: #333, a SAROO's command answers), 26-12-2026 (0.3.42: #313, the SCU's DMA and the DMAC at the CD block board), 26-12-2026 (0.3.41: #337, the CPUs write TEMP and MEMS, their words' order; #332, a change of MSLC takes a while
+ *    Modified:     27-12-2026 (0.3.44: #351, the 3-line handshake in SH-2 direct mode), 26-12-2026 (0.3.43: #333, a SAROO's command answers), 26-12-2026 (0.3.42: #313, the SCU's DMA and the DMAC at the CD block board), 26-12-2026 (0.3.41: #337, the CPUs write TEMP and MEMS, their words' order; #332, a change of MSLC takes a while
  *                  to show), 22-12-2026 (0.3.40: #189, the line fills outside high work RAM and the 4 MB RAM cartridge's accesses, the console's;
  *                  0.3.39: #329, the V blank's erase is made at V-Blank-OUT, comments; 0.3.38: #329, VBE's level is the one it had at the first H-Blank-IN after V-Blank-IN;
  *                  0.3.37: #284, #253, the console drive's seek by its distance, its FAD and BUSY, and the same start again
@@ -1899,6 +1899,9 @@ namespace
 	constexpr uint8_t PORT_LINES = 0x7F;
 	constexpr int LINE_TH = 6, LINE_TR = 5;          // the pad's direct-mode select lines (table 3.36)
 	constexpr uint8_t PAD_DIRECT_HIGH = 0x70;        // what the pad drives on bits 6-4 while it gives a nibble
+	// A 3-line handshake peripheral's lines (tables 3.22, 3.37): TL bit 4, R L D U bits 3-0; TH and TR are the
+	// console's, read 1 when it doesn't drive them
+	constexpr uint8_t HANDSHAKE_PULL_UPS = 0x60, HANDSHAKE_TL = 0x10, HANDSHAKE_IDLE_NIBBLE = 0x1;
 	// The Stunner's lines (Stunner bulletin, "Reading Buttons"): bit 6 the external latch, bit 5 start, bit 4
 	// trigger, bits 3-0 undefined.
 	//? Neither button's level is stated: they are taken as 0 when pressed, as every pad's lines on this port
@@ -2215,9 +2218,59 @@ uint8_t SystemBus::_nibblePadDirect(const Controller& c, bool th, bool tr)
     }
 }
 
+// The peripherals the program reads with the 3-line handshake, their data framed as the SATURN analog joystick's
+// (ST-169-R1 table 3.37, p.98) and keyboard's (table 3.38, p.100), both Mega Drive ID 5H (p.89).
+//? The manual predates the Arcade Racer, the 3D Control Pad and the six-axis Mission Stick and names none: their
+//? SATURN peripheral IDs (ID_WHEEL, ID_PAD3D, ID_MISSION6) are read in the analog joystick's frame.
+static bool isHandshake(ControllerKind kind)
+{
+	return kind == CONTROLLER_WHEEL || kind == CONTROLLER_PAD3D || kind == CONTROLLER_MISSION
+		|| kind == CONTROLLER_MISSION6 || kind == CONTROLLER_KEYBOARD;
+}
+
+// R L D U after `changes` changes of TR with TH low (tables 3.37 and 3.38): 0001 while TH has just fallen (the Mega
+// Drive ID's TH=0 half), then the SATURN peripheral ID and the data the SMPC would give (_reportController), a
+// nibble at each change, high first, then 0000 and 0001.
+//? The tables end there, with TH going back up: what a further change of TR gets isn't said. 0000 and 0001 go on in
+//? turn, so TL keeps answering.
+//? The data is taken at each read, not once when TH falls: when a peripheral samples itself isn't in the manual.
+uint8_t SystemBus::_handshakeNibble(const Controller& c, uint32_t changes)
+{
+	if(changes == 0) return HANDSHAKE_IDLE_NIBBLE;
+	std::vector<uint8_t> report;
+	_reportController(c, report);
+	const size_t i = changes - 1;
+	if(i < report.size() * 2) return (i & 1) ? report[i / 2] & 0x0F : report[i / 2] >> 4;
+	return (i & 1) ? HANDSHAKE_IDLE_NIBBLE : 0x0;
+}
+
+uint8_t SystemBus::_portLevels(int port) const
+{
+	const uint8_t pdr = this->smpc[port ? SMPC_PDR2 : SMPC_PDR1];
+	const uint8_t ddr = this->smpc[port ? SMPC_DDR2 : SMPC_DDR1];
+	return (pdr | ~ddr) & PORT_LINES;
+}
+
+// TH low selects a 3-line handshake peripheral and each change of TR asks it for the next nibble (ST-169-R1 p.87);
+// TH high ends the reading, wherever it was (table 3.37's "End").
+//? A port in SMPC control mode (IOSEL 0) is the SMPC's, and what it leaves on TH between its own readings isn't
+//? documented: the peripheral is taken as deselected there.
+//? TH and TR changed by one write: a TH that falls starts the reading with TL at TR's level, no nibble skipped.
+void SystemBus::_portWritten(int port)
+{
+	PortHandshake& h = this->portHandshakes[port];
+	const uint8_t lines = this->_portLevels(port);
+	const bool tr = (lines >> LINE_TR) & 1;
+	if(!((this->smpc[SMPC_IOSEL] >> port) & 1) || ((lines >> LINE_TH) & 1)) { h = PortHandshake{}; return; }
+	if(!h.selected) { h.selected = true; h.tr = tr; h.changes = 0; return; }
+	if(tr != h.tr) { h.tr = tr; h.changes++; }
+}
+
 // PDR1/PDR2 (p.7): an output line reads what was written, an input line what the device drives. Only a port in
-// SH-2 direct mode (IOSEL) has a device on its lines here; the SATURN pad and the Stunner are modelled.
-//? The other controllers' direct-mode protocols (tables 3.25-3.39) are not: their lines read 1, as nothing.
+// SH-2 direct mode (IOSEL) has a device on its lines here: the SATURN pad, the 3-line handshake peripherals
+// (isHandshake) and the Stunner.
+//? The Mega Drive pads, the mouse and the 6P multitap (tables 3.25, 3.26, 3.29 and 3.39) are not modelled: their
+//? lines read 1, as nothing.
 uint8_t SystemBus::_readPdr(int port)
 {
     const uint8_t pdrWritten = this->smpc[port ? SMPC_PDR2 : SMPC_PDR1] & PORT_LINES;
@@ -2230,8 +2283,19 @@ uint8_t SystemBus::_readPdr(int port)
         {
             // What the bus "shows": outputs = written value, inputs = pull-up. From
             // there come the TH/TR the pad sees to choose the phase.
-            const uint8_t handled = (pdrWritten | (~ddr & PORT_LINES)) & PORT_LINES;
+            const uint8_t handled = this->_portLevels(port);
             device = PAD_DIRECT_HIGH | _nibblePadDirect(c, (handled >> LINE_TH) & 1, (handled >> LINE_TR) & 1);
+        }
+        else if(isHandshake(c.kind))
+        {
+            // TL answers TR once the nibble is on the lines (p.87); with TH high the lines are idle, TL 1 and 0001
+            // (tables 3.37 and 3.38, "1st data"), and TH and TR are only pulled up.
+            //? TR low with TH high is in neither table: still idle, as the peripheral isn't selected.
+            //? How long the peripheral takes to answer isn't in the manual: at once.
+            const PortHandshake& h = this->portHandshakes[port];
+            device = static_cast<uint8_t>(HANDSHAKE_PULL_UPS
+                | ((!h.selected || h.tr) ? HANDSHAKE_TL : 0)
+                | (h.selected ? _handshakeNibble(c, h.changes) : HANDSHAKE_IDLE_NIBBLE));
         }
         else if(c.kind == CONTROLLER_GUN)
             device = GUN_LATCH_LINE | (c.gunStart ? 0 : GUN_START) | (c.gunTrigger ? 0 : GUN_TRIGGER) | GUN_ID_LINES;
@@ -7361,6 +7425,10 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 		{
 			uint32_t off = a & 0x7F;
 			this->smpc[off] = value & 0xFF;
+
+			if(off == SMPC_PDR1 || off == SMPC_DDR1) this->_portWritten(0);
+			else if(off == SMPC_PDR2 || off == SMPC_DDR2) this->_portWritten(1);
+			else if(off == SMPC_IOSEL) { this->_portWritten(0); this->_portWritten(1); }
 
 			// IREG0 (0x01): after an INTBACK that returned status with peripherals
 			// pending, the BIOS writes "continue" here (or "break" with bit6). On
