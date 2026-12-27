@@ -31,9 +31,9 @@ namespace debug
 		std::string source;   // one of LOG_SOURCES, from how the line starts
 		std::string text;
 	};
-	// The sources a line can have: the emulator's own lines, SDL's, and each SH-2's SCI (#26, a program's own log).
-	//? The contract's alerts, MMIO radar, CD block and loader have no lines yet.
-	const char* const LOG_SOURCES[] = { "chevoz", "sdl", "sci master", "sci slave" };
+	// The sources a line can have: the emulator's own lines (alerts among them), SDL's, each SH-2's SCI (#26, a
+	// program's own log) and those a run turns on (debug/log_taps.h).
+	const char* const LOG_SOURCES[] = { "chevoz", "sdl", "sci master", "sci slave", "mmio", "cdblock", "loader" };
 	const size_t LOG_KEPT = 2000;   // lines held
 
 	class LogStream
@@ -43,8 +43,8 @@ namespace debug
 		{
 			const char* source = LOG_SOURCES[0];
 			if(text.rfind("SDL: ", 0) == 0) source = LOG_SOURCES[1];
-			for(const char* named : { LOG_SOURCES[2], LOG_SOURCES[3] })
-				if(text.rfind(named, 0) == 0) source = named;
+			for(const char* named : { LOG_SOURCES[2], LOG_SOURCES[3], LOG_SOURCES[4], LOG_SOURCES[5], LOG_SOURCES[6] })
+				if(text.rfind(std::string(named) + " ", 0) == 0) source = named;
 			int64_t frame = -1;
 			const size_t at = text.find(" f=");
 			if(at != std::string::npos && at == std::string(source).size()) frame = std::strtoll(text.c_str() + at + 3, nullptr, 10);

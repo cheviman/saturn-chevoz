@@ -15,6 +15,7 @@
 
 #include "debug/debugger.h"
 #include "debug/log_stream.h"
+#include "debug/log_taps.h"
 #include "headless/mcp_heaps.h"
 #include "debug/proposal.h"
 #include "debug/symbols.h"
@@ -1292,6 +1293,16 @@ namespace
 	{
 		int64_t after = 0;
 		std::string source;
+		// tap, on: turns one of the sources that are off until asked for (debug/log_taps.h) on or off.
+		const Json* tap = saturn::jsonMember(args, "tap");
+		const Json* on = saturn::jsonMember(args, "on");
+		if (tap || on)
+		{
+			if (!tap || !on || tap->type != Json::STRING || on->type != Json::BOOL)
+				return toolError("log: tap (mmio, cdblock or loader) and on (true or false) go together");
+			try { debug::setLogTap(tap->s, on->b); }
+			catch (const std::invalid_argument& e) { return toolError(std::string("log: ") + e.what()); }
+		}
 		if (const Json* p = saturn::jsonMember(args, "after"))
 		{
 			std::string err;
@@ -2028,7 +2039,7 @@ namespace
 		addTool("load", "Power on the Saturn with a BIOS and a disc, paused before the first frame. bios: path of the 512 KB BIOS file (optional when the server was started with --bios). disc: path of a game folder, a disc folder, .cue, .chd, .iso or .bin; or of a program just built, an ELF or a bare binary, which is put on a disc and booted by the BIOS as any disc (the SDK's <name>.cd folder beside it is used, with its first file replaced; else an IP.BIN in <name>.ip/ or beside it); without it the tray is empty. address: hex, where a bare binary is loaded and starts. ip: path of the IP.BIN, when there is none beside the program. cart: none, backup-4m, backup-8m, backup-16m, backup-32m, ram-1m, ram-4m or ar; without it, what the disc asks for. dsp_ring_notices: true watches the SCSP's DSP write its ring buffer over sound RAM that a CPU or the SCU's DMA wrote since the DSP's program (MPRO) or its RBP and RBL were set; what it finds, once for each program and ring, is in every answer that gives the status, as dsp_ring_notices: the frame, the byte and the ring in sound RAM's own addresses (05A00000 on the bus is 00000) and who had written the byte. record_writes: true keeps who wrote each byte of VDP1 VRAM, VDP2 VRAM, colour RAM and sound RAM last, for vram_map (it only observes).", loadSchema);
 		addTool("disassemble", "An SH-2's instructions as GNU as writes them: cpu (master by default, or slave), address (hex; six instructions before the PC by default), count (1 to 1000, 16 by default). A branch and a PC-relative operand give the address they name; note gives a literal's value and the function there; function the one the instruction is in. elf: as read_memory's. Reading changes nothing.", schema({ { "cpu", "string" }, { "address", "string" }, { "count", "integer" }, { "elf", "string" } }, {}));
 		addTool("trace", "The trace: the instructions at an SH-2's last 16 PCs, oldest first, how it got where it is. cpu: master (default) or slave. elf: as read_memory's. Lines as disassemble's.", schema({ { "cpu", "string" }, { "elf", "string" } }, {}));
-		addTool("log", "The run's log: each SH-2's SCI lines (\"sci master f=N: text\", what a program prints) and the emulator's own, oldest first, the last 2000. after: only the lines past that number (the answer's last, to read on). source: chevoz, sdl, sci master or sci slave.", schema({ { "after", "integer" }, { "source", "string" } }, {}));
+		addTool("log", "The run's log: each SH-2's SCI lines (\"sci master f=N: text\", what a program prints) and the emulator's own, oldest first, the last 2000. after: only the lines past that number (the answer's last, to read on). source: chevoz, sdl, sci master, sci slave, mmio, cdblock or loader. tap with on turns mmio (the first access to each address the emulator doesn't consume), cdblock (the CD block's commands) or loader (what is put in the machine) on or off: they are off until then.", schema({ { "after", "integer" }, { "source", "string" }, { "tap", "string" }, { "on", "boolean" } }, {}));
 		addTool("status", "Loaded, paused, the frames run since power-on, the disc, the memory writes made and the fault that stopped the machine, if any.", emptySchema);
 		addTool("run", "Run a number of frames (60 a second on NTSC, up to 36000) and leave the machine paused. Answers when they have run. hashes: true answers each frame's hashes too (up to 3600 frames): picture, the FNV-1a 32 of the frame composed as --frame-hashes composes it, and state, of the whole save state; hashing changes nothing.", runSchema);
 		addTool("step", "With the machine paused, run one frame (what: frame, the default), until the next line begins (line: H-Blank-IN), or until one processor runs one instruction (what: master, slave, m68k or scu-dsp; the others run meanwhile, and a breakpoint or a watchpoint may stop first; limit: the frames that may end before, 60 by default). A stop inside a frame holds it there: the other tools read the machine at that point, and the next run or step goes on from it. Answers the status, with the stop.", stepSchema);

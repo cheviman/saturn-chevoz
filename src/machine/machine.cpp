@@ -666,9 +666,22 @@ namespace machine
 		if(bus.scspEngine) bus.scspEngine->reset();
 	}
 
+	std::atomic<void (*)(const std::string&)> loaderHook{ nullptr };
+
+	// The disc's line: its IP.BIN's title and product, and the cartridge chosen for it.
+	static void sayDisc(const char* where, CdReader* disc)
+	{
+		const auto heard = loaderHook.load();
+		if(!heard) return;
+		const auto* info = disc ? disc->info() : nullptr;
+		const std::string title = info && !info->title.empty() ? info->title + " (" + info->productNumber + ")" : "no header";
+		heard(std::string(where) + (disc ? title : "no disc") + (cart ? ", with a cartridge" : ", no cartridge"));
+	}
+
 	// applyBios() from index.html, without the UI.
 	void applyBios(const std::string& name, const uint8_t* data, size_t size)
 	{
+		if(const auto heard = loaderHook.load()) heard("BIOS " + name + ", " + std::to_string(size) + " bytes");
 		bus.loadBios(data, size, name);
 		biosLoaded = true;
 		reset();
@@ -837,6 +850,7 @@ namespace machine
 	{
 		if(!bus.mountDisc(disc)) throw DiscError("Could not mount the disc (image without readable tracks)");
 		chooseCartridge(disc);
+		sayDisc("disc mounted: ", disc);
 	}
 
 	std::unique_ptr<CdReader> loadDiscFromCue(const std::string& path)
@@ -849,6 +863,7 @@ namespace machine
 	void putDriveDisc(const std::string& path)
 	{
 		std::unique_ptr<CdReader> disc = readDisc(path);
+		sayDisc("disc put in the drive: ", disc.get());
 		bus.cdDriveNext = disc.get();
 		driveDisc = std::move(disc);
 	}

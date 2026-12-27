@@ -44,6 +44,7 @@
 #include "headless/mcp.h"
 #include "debug/gdb_stub.h"
 #include "debug/log_stream.h"
+#include "debug/log_taps.h"
 #include "debug/se_live.h"
 
 #include <cstdlib>
@@ -108,6 +109,30 @@ namespace
 
 int main(int argc, char** argv)
 {
+	// --log-source <mmio|cdblock|loader> (#92), with any mode, taken out before the mode reads its options: its lines
+	// go to stderr and to the run's log, which --se-live's log block reads; under --mcp to that log alone.
+	{
+		bool mcp = false;
+		for(int i = 1; i < argc; i++)
+			if(std::string(argv[i]) == "--mcp") mcp = true;
+		int kept = 1;
+		for(int i = 1; i < argc; i++)
+		{
+			if(std::string(argv[i]) != "--log-source") { argv[kept++] = argv[i]; continue; }
+			try
+			{
+				debug::setLogTap(i + 1 < argc ? argv[++i] : "", true);
+			}
+			catch(const std::invalid_argument& e) { std::cerr << "HEADLESS: --log-source: " << e.what() << std::endl; return 2; }
+			if(!mcp) debug::setLogTapWriter([](const std::string& line)
+			{
+				std::cerr << line << std::endl;
+				debug::runLog().add(debug::LogLevel::INFO, line);
+			});
+		}
+		argc = kept;
+		argv[argc] = nullptr;
+	}
 	// CHEVOZ_DRIVE=console|ode|saroo (#235, #333): the drive of a run that gives no --drive, and of the MCP's machines, which take
 	// no run options. The repository's tests set it to ode through sdk/tests/framecheck.py until their counts of
 	// frames take the console drive's later boot (#283); without it, the console's own drive.
@@ -265,6 +290,7 @@ int main(int argc, char** argv)
 			std::cerr << "  --log: each line a program prints over an SH-2's SCI on stderr as it ends, \"sci master f=N: text\" (#92), and the alerts' lines (#8)" << std::endl;
 			std::cerr << "  --record <file>: the run's input written as it goes, one JSON line per frame whose input changed: the fields --input set and what the SMPC hands the program for each port, its peripheral IDs and data (ST-169-R1 figure 3.10), after a header with the disc, the BIOS, the emulator and the state the run started from (headless/replay.h has the format) (#261)" << std::endl;
 			std::cerr << "  --replay <file>: the input of a --record file fed back in its frames, through --input's fields, instead of --input's; every frame, the bytes the SMPC hands are checked against the recording's, and a difference is a FAIL; a recording made from a state needs the same --load-state (#261)" << std::endl;
+			std::cerr << "  --log-source mmio|cdblock|loader (once each, any mode): that source's lines on stderr as they happen (off without it): the radar's first access to each address the emulator doesn't consume, the CD block's commands, and what the loader puts in the machine (#92)" << std::endl;
 			std::cerr << "  --alerts: a line of the run's log (--log, the MCP's log, Saturn Explorer's) for each SH-2 that waits on an address nothing changes for --alert-wait-frames frames (300 by default), with its chip and register, for each undefined instruction and for each write no device takes, one for each PC and address, 32 at most; the program sees the same machine with or without it (#8)" << std::endl;
 			std::cerr << "  --alert <kind>=off|log|stop: what is done with a kind of alert (stuck-wait, illegal-opcode, unknown-write, address-error, watchdog-reset; log by default), and --alerts on; stop ends the run at that frame's end (a debugging session pauses) and writes a dump of the machine into --alert-dump's folder, alert-dumps by default (#92)" << std::endl;
 			std::cerr << "  --annotate <url>: with --alerts, each event's context sent to an OpenAI-style server on this machine (http://127.0.0.1:<port>[/v1/chat/completions]; no other host is taken) and its answer written to the log, never run; --annotate-timeout seconds for each (120), --annotate-model its \"model\", --annotate-no-image without the screenshot. --annotate-code adds the instructions around the PC: with a commercial game loaded that is the game's own code (#8)" << std::endl;

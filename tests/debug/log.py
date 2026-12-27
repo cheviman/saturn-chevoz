@@ -45,6 +45,64 @@ def sci_rom():
 	return bytes(rom)
 
 
+def taps_rom():
+	"""One write where no device is (05000000 on the bus) and the CD block's Get Status (CR1-CR4 0, the fourth write
+	sends it); then loops."""
+	writes = [(0x25000000, 0), (0x25890018, 0), (0x2589001C, 0), (0x25890020, 0), (0x25890024, 0)]
+	code, literals = [], []
+	for address, value in writes:
+		code += [None, 0xE000 | value, 0x2101]      # MOV.L lit,R1; MOV #value,R0; MOV.W R0,@R1
+		literals.append((len(code) - 3, address))
+	code += [0xAFFE, 0x0009]
+	rom = bytearray(mcp.ROM_BYTES)
+	struct.pack_into(">II", rom, 0, 0x100, mcp.RESET_SP)
+	pool = 0x100 + (2 * len(code) + 3 & ~3)
+	for n, (at, address) in enumerate(literals):
+		pc = 0x100 + 2 * at
+		code[at] = 0xD100 | (pool + 4 * n - ((pc + 4) & ~3)) // 4
+		struct.pack_into(">I", rom, pool + 4 * n, address)
+	for i, word in enumerate(code):
+		struct.pack_into(">H", rom, 0x100 + 2 * i, word)
+	return bytes(rom)
+
+
+def taps(headless, work, disc):
+	"""The sources that are off until asked for (debug/log_taps.h): the same lines on stderr and through the MCP."""
+	bios = os.path.join(work, "taps-rom.bin")
+	with open(bios, "wb") as f:
+		f.write(taps_rom())
+	names = ["mmio", "cdblock", "loader"]
+
+	def run(name, options):
+		hashes = os.path.join(work, name + ".txt")
+		done = subprocess.run([headless, disc, str(FRAMES), bios, "--frame-hashes", hashes] + options, capture_output=True, check=True)
+		lines = [l for l in done.stderr.decode("utf-8", "replace").splitlines() if l.split(" ")[0] in names]
+		with open(hashes, "rb") as f:
+			return lines, f.read()
+
+	on, with_taps = run("taps-on", [o for n in names for o in ("--log-source", n)])
+	off, without = run("taps-off", [])
+	mcp.check(not off, "control: without --log-source none of its lines", str(off))
+	mcp.check(with_taps == without, "and the frames' hashes are the same with the three on")
+	mcp.check(any(re.fullmatch(r"mmio f=\d+: write of 2 bytes at [0-9A-F]{8}, not implemented \(the first time\)", l) for l in on),
+		"the radar says the write no device takes", str(on))
+	mcp.check(any(re.fullmatch(r"cdblock f=\d+: command CR1-CR4 0000 0000 0000 0000", l) for l in on), "the CD block's command is said", str(on))
+	mcp.check(any(l.startswith("loader f=0: BIOS ") for l in on) and any(l.startswith("loader f=0: disc mounted: ") for l in on),
+		"the loader says the BIOS and the disc", str(on))
+
+	client = mcp.Client(headless, os.path.join(work, "mcp-taps.log"))
+	client.request("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "log", "version": "1"}})
+	for name in names:
+		client.data("log", {"tap": name, "on": True})
+	client.data("load", {"bios": bios, "disc": disc})
+	client.data("run", {"frames": FRAMES})
+	answer = client.data("log")
+	said = [l["text"] for l in answer["lines"] if l["source"] in names]
+	mcp.check(sorted(said) == sorted(on), "the MCP's log has the headless's lines, each with its source", str(said) + " / " + str(on))
+	client.process.stdin.close()
+	client.process.wait(timeout=60)
+
+
 def plain(headless, work, disc, bios, name, options):
 	hashes = os.path.join(work, name + ".txt")
 	done = subprocess.run([headless, disc, str(FRAMES), bios, "--frame-hashes", hashes] + options, capture_output=True, check=True)
@@ -98,6 +156,7 @@ def main():
 	live.close()
 	se_live.finish(process, log, "se", work)
 	mcp.check(seen.count(line) == 1, "Saturn Explorer's log block carries the same line once", str(seen))
+	taps(headless, work, disc)
 	print("log: all checks passed")
 	return 0
 

@@ -13,6 +13,7 @@
 #include "app/ui_video.h"
 #include "app/ui_debug.h"
 #include "app/ui_heaps.h"
+#include "debug/log_taps.h"
 
 #include <imgui.h>
 #include <deque>
@@ -113,6 +114,16 @@ namespace app
 				bool shown = !hidden[i];
 				ImGui::SameLine();
 				if(ImGui::Checkbox(LOG_SOURCES[i], &shown)) hidden[i] = !shown;
+			}
+			// The sources that are off until asked for (debug/log_taps.h): a box on writes them from here on.
+			ImGui::TextUnformatted("Record");
+			for(const char* tap : debug::LOG_TAPS)
+			{
+				bool on = debug::logTap(tap);
+				ImGui::SameLine();
+				ImGui::PushID("record");
+				if(ImGui::Checkbox(tap, &on)) debug::setLogTap(tap, on);
+				ImGui::PopID();
 			}
 			ImGui::BeginChild("lines", ImVec2(0, 0), ImGuiChildFlags_Borders, ImGuiWindowFlags_HorizontalScrollbar);
 			ImGui::PushFont(app.fonts.mono);

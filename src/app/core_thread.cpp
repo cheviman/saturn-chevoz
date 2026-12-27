@@ -12,6 +12,7 @@
 #include "app/core_thread.h"
 #include "debug/debugger.h"
 #include "debug/event_watch.h"
+#include "debug/log_taps.h"
 #include "app/pad_input.h"
 #include "app/state_slots.h"
 #include "machine/machine.h"
@@ -154,7 +155,11 @@ namespace app
 		debug::Session session;     // goes first: it ends a held frame through the host
 	};
 
-	CoreThread::CoreThread(SDL_AudioStream* audio) : audio(audio) {}
+	CoreThread::CoreThread(SDL_AudioStream* audio) : audio(audio)
+	{
+		// The log sources a run turns on (#92) write to std::clog, which the log file and so the panel take.
+		debug::setLogTapWriter([](const std::string& line) { std::clog << line << std::endl; });
+	}
 
 	std::future<void> CoreThread::call(std::function<void(debug::Session&)> ask)
 	{
