@@ -30,7 +30,14 @@
  *                  The 8-bit ones fail on 78106e16, which starts at X1 x 8 and writes the lower byte to every dot.
  *                  The controls: the native before #315 (fd10e27a) erases the whole area, and the one at da355734
  *                  stops at Table 4.5's rows (179, 175 and 103): the three NTSC cases fail on both.
- *    Version:      0.4.0
+ *                  And with what the 1-cycle mode erases the bank a field displayed, handed back at the next change: EWDR
+ *                  and the area in force at the change that displayed it (they change "with the switching of the frame
+ *                  buffer", System Register Settings Switch Timing, p. 35). Written in the V blank after that field,
+ *                  when its erase in the display is over, they are the next switch's, and so is FBCR 11B written
+ *                  there: the bank is erased all the same (Daytona USA's race, the native's black first picture). On
+ *                  8d5077f7 the erase took the registers of the change it was handed back at, or was left out: the
+ *                  three cases fail.
+ *    Version:      0.5.0
  *    Created:      21-12-2026
  *    Modified:     26-12-2026
  *    Author:       Sebastian Toyos
@@ -235,12 +242,47 @@ namespace
 		check(erasedAsAsked(drawn(), c, SHOWN), c.name + ": the bank handed to drawing is erased " + over + " (" +
 			where(drawn(), c) + ")");
 	}
+
+	// Manual mode to the 1-cycle mode, then what the second change hands to drawing: the bank the first one displayed,
+	// with the EWDR and area of the first. `ptm` and `fbcr` are what the V blank between the two leaves written.
+	void handedBack(const std::string& name, uint16_t ptm, uint16_t fbcr)
+	{
+		build();
+		const std::vector<uint8_t> rom = romIdle();
+		applyBios("vblank_erase.bin", rom.data(), rom.size());
+		bus.vdp1Vram[0] = static_cast<uint8_t>(CMD_END >> 8);
+		bus.vdp1Vram[1] = static_cast<uint8_t>(CMD_END & 0xFF);
+		runFrame();
+		bus.writeWord(TVMD, TVMD_320_224);
+		bus.writeWord(TVMR, TVMR_16);
+		bus.writeWord(PTMR, ptm);
+		bus.writeWord(FBCR, FBCR_CHANGE);
+		runFrame();
+		runFrame();
+		bus.writeWord(EWDR, ERASED);
+		bus.writeWord(EWLR, 0);
+		bus.writeWord(EWRR, static_cast<uint16_t>((40 << 9) | 223));
+		bus.writeWord(FBCR, FBCR_ONE_CYCLE);
+		runFrame();
+		fill(shown(), SHOWN);
+		// The field is over (V-Blank-IN): another colour and a narrower area, for the next one.
+		bus.writeWord(EWDR, DRAWN);
+		bus.writeWord(EWRR, static_cast<uint16_t>((20 << 9) | 99));
+		bus.writeWord(FBCR, fbcr);
+		runFrame();
+		const Case c{name, false, TVMD_320_224, fbcr, 40, 223, 224, 0};
+		check(erasedAsAsked(drawn(), c, SHOWN), name + ": the bank handed back holds the first EWDR over the first area (" +
+			where(drawn(), c) + ")");
+	}
 }
 
 int main()
 {
 	try
 	{
+		handedBack("1-cycle, a drawing at each change", PTM_ON_CHANGE, FBCR_ONE_CYCLE);
+		handedBack("1-cycle, no drawing", 0, FBCR_ONE_CYCLE);
+		handedBack("1-cycle, FBCR 11B written in the blank", PTM_ON_CHANGE, FBCR_CHANGE);
 		// Rows: the blank's dots over (X3 - X1 + 1) x 8 a row; the rest: what is left of them. The dots, from the
 		// console's rows: 1648 x 38 (190.9 rows), 1760 x 38 (185.8) and 1760 x 22 (107.6).
 		run({"NTSC 320x224, erase in the V blank", false, TVMD_320_224, FBCR_CHANGE, 40, 223, 190, 304});

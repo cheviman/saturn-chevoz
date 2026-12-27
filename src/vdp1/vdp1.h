@@ -1,9 +1,9 @@
 /**
  *    Name:         vdp1.h
  *    Description:  The Saturn's VDP1: sprite and polygon processor. A line-for-line port of htmlsaturn's vdp1.js.
- *    Version:      0.1.20
+ *    Version:      0.1.21
  *    Created:      16-11-2026
- *    Modified:     26-12-2026 (0.1.20: #304, VDP1_CHANGE_CYCLES; 0.1.19: #318, in the rotation and HDTV modes every erase stops at the V blank's dots), 22-12-2026 (0.1.18: #329, _eraseVBlank, the V blank's erase on the display bank; 0.1.17: #315, the V blank's erase reaches the rows the console's does),
+ *    Modified:     27-12-2026 (0.1.21: _eraseShown, the erase registers of the last change), 26-12-2026 (0.1.20: #304, VDP1_CHANGE_CYCLES; 0.1.19: #318, in the rotation and HDTV modes every erase stops at the V blank's dots), 22-12-2026 (0.1.18: #329, _eraseVBlank, the V blank's erase on the display bank; 0.1.17: #315, the V blank's erase reaches the rows the console's does),
  *                  21-12-2026 (0.1.16: #262, dotRecord, what a walk drew table by table; #315: the V blank's erase stops where its dots run out; #161: the manual erase, of the display bank in the next field),
  *                  18-12-2026 (#207: the time of every part, from the second disc the console timed)
  *    Author:       Sebastian Toyos
@@ -329,6 +329,12 @@ public:
     bool lastErase;
     // The bank displayed since the last change is in a 1-cycle field: it is erased when it is handed back (#153).
     bool _eraseDisplayed;
+    // EWDR, EWLR and EWRR as they were at the last change: what the 1-cycle erase of the bank it displayed goes by.
+    struct EraseRegs
+    {
+        uint16_t ewdr, ewlr, ewrr;
+    };
+    EraseRegs _eraseShown;
     // The change latchChange took, which plot makes (#212).
     bool _changeDue;
     // FBCR as V-Blank-OUT took it: the change puts its EOS, DIE and DIL in force.
@@ -461,7 +467,8 @@ public:
     void _eraseDisplay();
     // EWDR into the erase area (EWLR, EWRR) of one bank.
     // dots: how many the erase has time for (_eraseVBlankDots, #315), 0 for the whole area.
-    void _eraseFill(std::vector<uint8_t>& fb, uint32_t dots);
+    void _eraseFill(std::vector<uint8_t>& fb, uint32_t dots, const EraseRegs& regs);
+    EraseRegs _eraseRegsNow();
     uint32_t _eraseVBlankDots();
     // The same for the 1-cycle and manual erases: the whole area unless TVMR's mode has none in the display (#318).
     uint32_t _eraseDisplayDots();
