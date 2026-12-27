@@ -25,6 +25,8 @@
 
 #include <chrono>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <functional>
 #include <iostream>
 #include <string>
@@ -333,7 +335,9 @@ int main(int argc, char** argv)
 		saturn::Sh2& master = *saturn::machine::cpu;
 		master.writeByte(0xFFFFFE01, 22);     // BRR
 		master.writeByte(0xFFFFFE02, 0x20);   // SCR: TE
-		for(const char c : std::string("hi\n"))
+		// Lines as sdk/tests/log sends them (cheviman/saturn-fullset#26), with what a face could change on the way.
+		const std::string said[] = { "error: level 1", "warn: \"q\" \\ 100% %s", "info: a\ttab caf\xC3\xA9" };
+		for(const char c : said[0] + "\n" + said[1] + "\n" + said[2] + "\n")
 		{
 			master.writeByte(0xFFFFFE03, static_cast<uint8_t>(c));
 			master.writeByte(0xFFFFFE04, master.readByte(0xFFFFFE04) & ~0x80);
@@ -349,8 +353,21 @@ int main(int argc, char** argv)
 			if(line.level == LogLevel::ERROR) errors += line.source + ": " + line.text + "|";
 		}
 		log.close();
-		const std::string want = "sci master f=" + std::to_string(saved + 2) + ": hi|";
-		expect(sci == want, "the master's line, from its source (" + sci + " wanted " + want + ")");
+		// The panel draws these lines; the file has each after its time, byte for byte.
+		std::ifstream written(folder / "logs" / "chevoz.log", std::ios::binary);
+		const std::string file((std::istreambuf_iterator<char>(written)), std::istreambuf_iterator<char>());
+		size_t from = 0;
+		for(const std::string& text : said)
+		{
+			const size_t at = sci.find(": " + text + "|", from);
+			expect(at != std::string::npos, "the panel has the master's line " + text + " (" + sci + ")");
+			if(at == std::string::npos) break;
+			const size_t start = sci.rfind("sci master f=", at);
+			const std::string line = sci.substr(start, at + 2 + text.size() - start);
+			expect(file.find(" " + line + "\n") != std::string::npos || file.find(" " + line + "\r\n") != std::string::npos,
+				"and the log file the same bytes: " + line);
+			from = at + 1;
+		}
 		expect(errors == "chevoz: a test's error|", "std::cerr's line is an error of the emulator's (" + errors + ")");
 	}
 

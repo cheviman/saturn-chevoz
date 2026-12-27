@@ -19,8 +19,12 @@ import sys
 import mcp
 import se_live
 
-TEXT = b"hi from sci\n"
-FRAMES = 5
+# Lines as sdk/tests/log sends them (cheviman/saturn-fullset#26: libjanus's "level: text"), with what a face could
+# change on the way: quotes, backslashes, a percent sign, a tab, UTF-8 and a line of the 127 bytes a log line may take.
+LINES = ["error: first error, level 1", 'warn: "quotes" \\ back\\slash, 100% %s %n', "info: a\ttab and caf\u00e9",
+	"debug: " + "0123456789" * 12]
+TEXT = ("\n".join(LINES) + "\n").encode("utf-8")
+FRAMES = 24          # 9600 bit/s 8N1 sends 16 bytes a frame
 
 
 def sci_rom():
@@ -106,7 +110,7 @@ def taps(headless, work, disc):
 def plain(headless, work, disc, bios, name, options):
 	hashes = os.path.join(work, name + ".txt")
 	done = subprocess.run([headless, disc, str(FRAMES), bios, "--frame-hashes", hashes] + options, capture_output=True, check=True)
-	lines = [line for line in done.stderr.decode("utf-8", "replace").splitlines() if line.startswith("sci ")]
+	lines = [line for line in done.stderr.replace(b"\r\n", b"\n").split(b"\n") if line.startswith(b"sci ")]
 	with open(hashes, "rb") as f:
 		return lines, f.read()
 
@@ -122,9 +126,10 @@ def main():
 
 	logged, with_log = plain(headless, work, disc, bios, "logged", ["--log"])
 	silent, without = plain(headless, work, disc, bios, "silent", [])
-	mcp.check(len(logged) == 1 and re.fullmatch(r"sci master f=\d+: hi from sci", logged[0]) is not None,
-		"--log prints the program's line on stderr, from the master", str(logged))
-	line = logged[0]
+	texts = [re.fullmatch(rb"sci master f=\d+: (.*)", l, re.DOTALL) for l in logged]
+	mcp.check(len(logged) == len(LINES) and all(texts) and [m.group(1) for m in texts] == [l.encode("utf-8") for l in LINES],
+		"--log prints the program's lines on stderr, from the master, byte for byte", str(logged))
+	wanted = [l.decode("utf-8") for l in logged]
 	mcp.check(not silent, "control: without --log, no line", str(silent))
 	mcp.check(with_log == without, "and the frames' hashes are the same with it and without")
 
@@ -134,8 +139,8 @@ def main():
 	client.data("run", {"frames": FRAMES})
 	answer = client.data("log")
 	sci = [l for l in answer["lines"] if l["source"] == "sci master"]
-	mcp.check(len(sci) == 1 and sci[0]["text"] == line and sci[0]["level"] == "info" and line.startswith("sci master f=%d:" % sci[0]["frame"]),
-		"the MCP's log has the same line, with its source, level and frame", str(answer))
+	mcp.check([l["text"] for l in sci] == wanted and all(l["level"] == "info" and l["text"].startswith("sci master f=%d:" % l["frame"]) for l in sci),
+		"the MCP's log has the same lines, with their source, level and frame", str(answer))
 	mcp.check(client.data("log", {"after": answer["last"]})["lines"] == [], "read on from the last line: nothing new")
 	mcp.check(client.data("log", {"source": "sci slave"})["lines"] == [], "control: the slave sent nothing")
 	client.process.stdin.close()
@@ -155,7 +160,9 @@ def main():
 		pass
 	live.close()
 	se_live.finish(process, log, "se", work)
-	mcp.check(seen.count(line) == 1, "Saturn Explorer's log block carries the same line once", str(seen))
+	# The protocol's log block holds 96 bytes a line, NUL-ended: a longer one is cut there.
+	cut = [l.encode("utf-8")[:se_live.LOG_LINE_BYTES - 1].decode("utf-8", "replace") for l in wanted]
+	mcp.check([l for l in seen if l.startswith("sci ")] == cut, "Saturn Explorer's log block carries the same lines once, to its 95 bytes", str(seen))
 	taps(headless, work, disc)
 	print("log: all checks passed")
 	return 0
