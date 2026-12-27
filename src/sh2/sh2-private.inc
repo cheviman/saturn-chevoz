@@ -60,6 +60,13 @@ uint8_t _sciEnded(const std::function<void(int index, int64_t end, uint8_t byte)
 uint8_t _sciTdr() const;
 void _sciRecalc();
 void _ssrSet(uint8_t flags);
+bool _sciMaySend() const;
+void _sciDueRecalc();
+// What the receiver's last sample leaves (#348): RDR, SSR and SCR (MPIE).
+struct SciReceived { uint8_t rdr, ssr, scr; };
+void _sciRxSchedule(int64_t from);
+SciReceived _sciSample() const;
+void _sciReceive();
 void _takeAddressErrors();
 void _ubcRecalc();
 bool _ubcChannel(int channel, uint32_t addr, uint32_t size, bool write, bool fetch, bool peripheral, uint32_t value) const;
