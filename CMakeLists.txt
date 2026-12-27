@@ -547,6 +547,11 @@ add_test(NAME vdp1_draw_time COMMAND test_vdp1_draw_time)
 add_executable(test_vdp1_change_time tests/vdp1/change_time.cpp)
 target_link_libraries(test_vdp1_change_time PRIVATE chevoz_machine)
 add_test(NAME vdp1_change_time COMMAND test_vdp1_change_time)
+# The VDP1 reads no table while an SCU DMA's burst writes its VRAM (ST-013-R3, "access", p. vi): a list started
+# inside its own DMA, linked out of order, is the new one; the CPU's single writes are the control.
+add_executable(test_vdp1_dma_fetch tests/vdp1/dma_fetch.cpp)
+target_link_libraries(test_vdp1_dma_fetch PRIVATE chevoz_machine)
+add_test(NAME vdp1_dma_fetch COMMAND test_vdp1_dma_fetch)
 
 # The manual erase and change against ST-013-R3 4.2, pp. 38-39 (#161): the erase is the display bank's, in the field
 # after V-Blank-OUT takes it, and the bank drawn keeps what the CPU wrote; the native before #161 is the control.
