@@ -22,6 +22,8 @@
 
 namespace saturn
 {
+class WriteRecord;
+
 namespace debug
 {
 	class Symbols;
@@ -85,7 +87,7 @@ namespace debug
 	};
 
 	// Watches a run: each allocator's entry and return through machine::frameObserver (who asked for what), and each
-	// frame's figures (sample). One at a time.
+	// frame's figures (sample). Several may watch (the window's panel and its MCP).
 	class HeapTracker : public machine::FrameHooks
 	{
 	public:
@@ -93,6 +95,10 @@ namespace debug
 		~HeapTracker() override;
 		HeapTracker(const HeapTracker&) = delete;
 		HeapTracker& operator=(const HeapTracker&) = delete;
+
+		// Puts a write record on the bus when it has none, for Frame::soundRam: from here on, and gone with the last
+		// tracker that asked. It only observes the bus's writes.
+		void watchSoundRam();
 
 		void sh2Before(Sh2& c) override;
 		void sh2After(Sh2&, bool) override {}
@@ -105,13 +111,18 @@ namespace debug
 			std::array<uint64_t, HEAPS> used{}, free{}, largestFree{};
 			std::array<uint32_t, HEAPS> usedBlocks{}, freeBlocks{};
 			// The bytes of VDP1 VRAM, VDP2 VRAM and colour RAM the chips read, by debug::vramMap (#262); -1: not asked.
-			//? Sound RAM waits on cheviman/saturn-chevoz#321.
 			std::array<int64_t, 3> video{ -1, -1, -1 };
+			// The bytes of sound RAM written since the bus's write record began (#321), by either 68000, SH-2 or DMA:
+			// what is in use, as far as anyone can see from outside the program. -1: no record.
+			//? What the SCSP's DSP writes in its ring is not recorded (system_bus/write_record.h).
+			int64_t soundRam = -1;
 		};
 		// After a frame has ended: its figures, kept in frames(); the same frame again takes the last row's place.
 		// `video`: the video memories too, which saves and restores the machine for each (debug/video.h).
 		const Frame& sample(int64_t frame, bool video = false);
 		const std::vector<Frame>& frames() const { return frames_; }
+		// Drops the rows: for a reader that takes them as they come and runs for as long as the game does.
+		void forgetFrames() { frames_.clear(); }
 		// The blocks in use now, each with its caller.
 		std::vector<LiveBlock> live() const;
 		// The run's record: the frames' figures from `from` on and the live blocks, as JSON.
@@ -135,6 +146,7 @@ namespace debug
 		std::vector<Pending> pending_[2];          // master, slave
 		std::map<uint32_t, Asked> asked_;          // by the block's address
 		std::vector<Frame> frames_;
+		std::shared_ptr<WriteRecord> record_;      // the trackers', shared; null: not asked
 	};
 }
 }

@@ -25,6 +25,7 @@ bool HeapsWriter::open(const std::string& path, const std::string& elf, bool vid
 	{
 		const debug::Symbols symbols(std::filesystem::u8path(elf));
 		this->_tracker = std::make_unique<debug::HeapTracker>(debug::heapLayout(symbols));
+		if(video) this->_tracker->watchSoundRam();
 	}
 	catch(const std::exception& e) { error = e.what(); return false; }
 	return true;

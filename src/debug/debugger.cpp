@@ -1461,7 +1461,7 @@ namespace debug
 		try { machine::loadState(bytes); }
 		catch(const StateError& e) { throw DebugError(std::string("state: ") + e.what()); }
 		if(ringWatch_) ringWatch_->restart();
-		if(writeRecord_) writeRecord_->restart();
+		if(machine::bus.writeRecord) machine::bus.writeRecord->restart();     // the load's, or a tracker's (#263)
 		fault_.clear();
 		last_ = Stop();
 		paused_ = true;
@@ -1566,7 +1566,7 @@ namespace debug
 		try { machine::loadState(bytes); }
 		catch(const StateError& e) { throw DebugError(std::string("state: ") + e.what()); }
 		if(ringWatch_) ringWatch_->restart();
-		if(writeRecord_) writeRecord_->restart();
+		if(machine::bus.writeRecord) machine::bus.writeRecord->restart();     // the load's, or a tracker's (#263)
 		fault_.clear();
 		last_ = Stop();
 		frameHeld = false;
