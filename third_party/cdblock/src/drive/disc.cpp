@@ -701,11 +701,25 @@ void DiscDrive::obey(DrivePort &port, const std::vector<uint8_t> &bytes, uint64_
 
 void DiscDrive::seek(uint32_t frame_address, Mode arrive, uint64_t now)
 {
+    // What the pickup was doing, before this seek ends it.
+    const bool was_reading = reading();
     target = std::min(frame_address, last_frame_address);
     arrival = arrive;
     seeking = true;
     subcode_at = 0;
-    seek_until = now + config.seek_cycles;
+    const bool located = mode == Mode::Paused || mode == Mode::Playing || mode == Mode::Scanning || mode == Mode::Ring;
+    const uint64_t took =
+        seek_provider ? seek_provider({position, target, located, was_reading, arrive == Mode::Ring,
+                                       arrive == Mode::Playing, period()})
+                      : 0;
+    if (!took)
+    {
+        seek_until = now + config.seek_cycles;
+        return;
+    }
+    // A play's time is to its target's sector, landing_frames and one sector period after it arrives.
+    const uint64_t lead = arrive == Mode::Playing ? (uint64_t(config.landing_frames) + 1) * period() : 0;
+    seek_until = now + (took > lead ? took - lead : 0);
 }
 
 DiscDrive::IndexSearch DiscDrive::index_frame(uint32_t frame_address, uint32_t bound, unsigned track, unsigned index)

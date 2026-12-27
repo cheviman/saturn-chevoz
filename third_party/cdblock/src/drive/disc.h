@@ -196,6 +196,15 @@ struct RingAnswer
 // Called as the drive obeys a ring seek, with its target frame address and Yabause's answer to
 // change. Nonzero fails the board.
 using RingProvider = std::function<int(uint32_t frame_address, RingAnswer &answer)>;
+// A seek the drive starts: cdblock.h, cdblock_seek.
+struct Seek
+{
+    uint32_t from, to;
+    bool located, reading, ring, play;
+    uint64_t sector_cycles;
+};
+// The cycles the seek takes, or 0 for the configured ones: cdblock.h, cdblock_seek_provider.
+using SeekProvider = std::function<uint64_t(const Seek &seek)>;
 // Called as the drive reads a sector, with its frame address and the 2352 raw bytes it would read
 // there to change. Nonzero fails the board.
 using SectorProvider = std::function<int(uint32_t frame_address, uint8_t *raw)>;
@@ -337,6 +346,11 @@ class DiscDrive final : public Drive
     {
         ring_provider = std::move(provider);
     }
+    // The seeks' times from provider, seek_cycles for an empty one.
+    void set_seek_provider(SeekProvider provider)
+    {
+        seek_provider = std::move(provider);
+    }
     // The sectors read from provider, the disc's own for an empty one.
     void set_sector_provider(SectorProvider provider)
     {
@@ -398,6 +412,7 @@ class DiscDrive final : public Drive
     unsigned unsearched = 0;
     uint64_t search_until = 0;
     RingProvider ring_provider;
+    SeekProvider seek_provider;
     SectorProvider sector_provider;
     SubcodeProvider subcode_provider;
     RingAnswer ring_answer{};

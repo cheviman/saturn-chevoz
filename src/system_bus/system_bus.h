@@ -1,9 +1,9 @@
 /**
  *    Name:         system_bus.h
  *    Description:  Sega Saturn System Bus (memory map, MMIO, SCU, SMPC, CD Block, SCSP, VDP); a line-for-line port of htmlsaturn's bus.js.
- *    Version:      0.1.41
+ *    Version:      0.1.42
  *    Created:      16-11-2026
- *    Modified:     26-12-2026 (0.1.41: #333, CD_SAROO_SPEED), 26-12-2026 (0.1.40: #313, the SCU's DMA and the DMAC at the CD block board), 22-12-2026 (0.1.39: #329, vdp1EraseManual is a rig's; 0.1.38: #329, VDP1_VBE_TAKEN_AT and VBE's level kept; 0.1.37: #284, CD_SEEK_CONSOLE_US and the seek's report; 0.1.36: #328, ringWatch and initiator), 21-12-2026 (0.1.35: #314, scuDmaEndKept; 0.1.34: #299, cdDriveNext and _cdDriveSwap; 0.1.28: #273, HCOUNT_SYNC_AT and _hCounterOfDot; 0.1.29: #161, vdp1EraseDisplayManual; 0.1.30: #267, doorbellBurstCycles' comment: the burst's cycles are the slave's time; 0.1.31: #269, rtcWeekdayOffset; 0.1.32: #171, smpcEvent and SmpcPending's at; the INTBACK's times less intback_display's own path; 0.1.33: #270, SMPC_TIME_INTBACK_STATUS_US and SMPC_VBLANK_IN_BUSY_US), 18-12-2026 (0.1.27: #297, vblankOutInterrupt), 17-12-2026 (0.1.25: #280, scuRisePassed; 0.1.26: main's 0.1.24 merged, #285, CD_PEND_LATE_SECTORS and
+ *    Modified:     27-12-2026 (0.1.42: #354, the seek table and the auth's wait in cd/cd_drive_times.h), 26-12-2026 (0.1.41: #333, CD_SAROO_SPEED), 26-12-2026 (0.1.40: #313, the SCU's DMA and the DMAC at the CD block board), 22-12-2026 (0.1.39: #329, vdp1EraseManual is a rig's; 0.1.38: #329, VDP1_VBE_TAKEN_AT and VBE's level kept; 0.1.37: #284, CD_SEEK_CONSOLE_US and the seek's report; 0.1.36: #328, ringWatch and initiator), 21-12-2026 (0.1.35: #314, scuDmaEndKept; 0.1.34: #299, cdDriveNext and _cdDriveSwap; 0.1.28: #273, HCOUNT_SYNC_AT and _hCounterOfDot; 0.1.29: #161, vdp1EraseDisplayManual; 0.1.30: #267, doorbellBurstCycles' comment: the burst's cycles are the slave's time; 0.1.31: #269, rtcWeekdayOffset; 0.1.32: #171, smpcEvent and SmpcPending's at; the INTBACK's times less intback_display's own path; 0.1.33: #270, SMPC_TIME_INTBACK_STATUS_US and SMPC_VBLANK_IN_BUSY_US), 18-12-2026 (0.1.27: #297, vblankOutInterrupt), 17-12-2026 (0.1.25: #280, scuRisePassed; 0.1.26: main's 0.1.24 merged, #285, CD_PEND_LATE_SECTORS and
  *                  pendLateRest), 16-12-2026 (#232: OREG31 by its name; #250: the DSP's DMA waits for the SCU DMA engine; 0.1.20: #142,
  *                  a Play or Seek position's codes by name; 0.1.21: cheviman/saturn-fullset#688, slaveBurstStep; 0.1.22: #272, a DMA run's step
  *                  takes three values; 0.1.23: #204, AIACK as written; #173, Get Hardware Info's answer by name;
@@ -24,6 +24,7 @@
 
 #include "bus.h"
 #include "cd/cd_board.h"
+#include "cd/cd_drive_times.h"
 
 // The write buffer, 16-bit words (the VDP2's bus to a bank), a longword two. ST-058-R2 p. 36: no write access wait
 // cycle is entered when the two word write access happens at least twice, read as: some writes don't wait; the
@@ -256,13 +257,9 @@ public:
     // that is 16 sectors at 2x (107 ms) and 127-160 ms before the first one (143, their middle; the first Play after
     // the spin-up only, the one measured: given to every Play from a pause it hung Virtua Cop and VF2, which run on
     // the console, #235); Auth Device to EFLS,
-    // 268-283 fields (4.59 s at 275, their middle), of which the auth's own reads take what they take here, and the
-    // rest is a wait before them (CD_AUTH_WAIT_CONSOLE_MS: 4470 ms gave the native's cd_auth 268 fields, the range's
-    // low end, and 7 fields more, 117 ms, put it at the middle; since #284 the auth's seek to FAD 96 takes its time
-    // by distance, 16 sectors back from where cd_auth's read paused, 19 steps where it had one, so the wait is 127 ms
-    // less). The Play after Auth Device took 66 and 65 fields for 16 sectors (0.1.0, 0.1.1; cd_play 0.1.2: 942 ms to
-    // its first sector), against 14-16 before it: //? where the console's auth leaves the pickup wasn't measured, so
-    // that seek back isn't modelled.
+    // the wait CD_AUTH_WAIT_CONSOLE_MS (cd_drive_times.h). The Play after Auth Device took 66 and 65 fields for 16
+    // sectors (0.1.0, 0.1.1; cd_play 0.1.2: 942 ms to its first sector), against 14-16 before it: //? where the
+    // console's auth leaves the pickup wasn't measured, so that seek back isn't modelled.
     // The ODE (the drive the native had until 15-12-2026, Sebas's decision of 25-07-2026: the CD block with an
     // optical drive emulator in the drive's place, no pickup): about 1 s to come up, one step of seek, no wait.
     static constexpr uint32_t CD_MS_PER_S = 1000;
@@ -270,7 +267,6 @@ public:
     static constexpr uint32_t CD_SPINUP_ODE_MS = 1000;
     static constexpr uint32_t CD_PLAY_LOCK_CONSOLE_MS = 143;
     static constexpr uint32_t CD_SEEK_ODE_STEPS = 1;
-    static constexpr uint32_t CD_AUTH_WAIT_CONSOLE_MS = 4463;
     // PEND comes late (#285): the console's own CD block raised it 12,457 and 12,465 FRT ticks (phi/32) after a play's
     // last CSCT (sdk/tests/cd_wait 0.2.0, END and PEND, 16-12-2026, SAROO 5253 CTRL 3000), its sector period 5,595
     // ticks (cd_wait 0.1.0 and 0.2.0); the native's drive finds the range's end one period after that CSCT, so the
@@ -282,24 +278,8 @@ public:
     static constexpr double CD_PEND_AFTER_LAST_CSCT_TICKS = 12461.0;   // the middle of 12,457 and 12,465
     static constexpr double CD_SECTOR_PERIOD_TICKS = 5595.0;
     static constexpr double CD_PEND_LATE_SECTORS = CD_PEND_AFTER_LAST_CSCT_TICKS / CD_SECTOR_PERIOD_TICKS - 1.0;
-    // Every other seek of the console's own drive (#284): the time from a Play to its first sector, by how far its FAD
-    // is from the pickup's, the median of every time taken at that distance, forward and back.
-    //  - 0 to 2097 sectors: sdk/tests/cd_play 0.1.2 on a US Model 2 with Daytona USA's pressed disc (16-12-2026): 9
-    //    times at 0, 6 at 150, 1500 and 2097, 3 at 265, and one more at 265 (155 ms) by cd_seek 0.3.0 (22-12-2026).
-    //  - 2813: cd_seek 0.3.0, one time.
-    //  - 15000 and on: cd_play 0.1.0 with a CD-R (16-12-2026). //? Not measured on a pressed disc, whose data track
-    //    was too short. At 150 and 1500 the CD-R's medians were 131 and 225 ms against the pressed disc's 136 and 182.
-    // The times at one distance differ by up to ~70 ms between cases while each case's three mostly agree within
-    // ~10: what a case waits depends on more than the distance (the disc's turn under the pickup, up to one
-    // revolution, ~60 ms at the inner part and ~120 ms at the outer one at 2x), and that is not modelled. //? Neither
-    // is the direction (1500 back took 195-201 ms, forward 158-170). Between two distances the figure goes in a
-    // straight line, //? not measured; past the last it stays the last's. Left out: the seeks from a pause at the data
-    // track's end (536-624 ms, after Plays there that never gave a sector), //? why they take longer is not known.
-    static constexpr uint32_t CD_SEEK_CONSOLE_POINTS = 9;
-    static constexpr uint32_t CD_SEEK_CONSOLE_SECTORS[CD_SEEK_CONSOLE_POINTS] =
-        {0, 150, 265, 1500, 2097, 2813, 15000, 50000, 225011};
-    static constexpr uint32_t CD_SEEK_CONSOLE_US[CD_SEEK_CONSOLE_POINTS] =
-        {131100, 136000, 167000, 182400, 184500, 185000, 371500, 359600, 701800};
+    // Every other seek of the console's own drive takes its time by distance (#284): CD_SEEK_CONSOLE_US, in
+    // cd_drive_times.h, with the board's (#354).
     // While the drive plays, a Play a few sectors ahead is reached by reading on to it: 16 sectors ahead, cd_play's
     // three times were 114.1 ms (113.3 on the CD-R), 17 sectors at 2x. The drive reads on while that is sooner than a
     // seek of that distance. //? Where the console stops reading on and seeks wasn't measured: 16 ahead read on, 14992
