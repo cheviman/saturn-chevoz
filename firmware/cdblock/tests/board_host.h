@@ -56,10 +56,8 @@ namespace
 		bool high = false;
 		double field = 0;
 
-		long long segments = 0;
 		void segment()
 		{
-			segments++;
 			const int64_t cycles = bus->clockHz() / SEGMENTS_A_SECOND;
 			bus->smpcTick(cycles);
 			if(!high) { bus->cdBoardRun(cycles); return; }
