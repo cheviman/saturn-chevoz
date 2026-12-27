@@ -43,6 +43,7 @@ saturn [options] <disc.cue | disc.iso | program.elf | program.bin>
 | `--hash` | print the state and frame hash at exit (the CI criterion) |
 | `--gdb <port>` | open the gdb remote protocol on a TCP port |
 | `--mcp` | speak MCP over stdio |
+| `--files <folder>` | `--mcp`'s: the folder the files a client names are in |
 | `--link <addr>` | connect the emulated link cable or our cartridge's network to another emulator |
 | `--user` | the full-fledged emulator for playing: library, controller mapping, full screen, save states; the contract stays underneath, hidden |
 
@@ -296,6 +297,17 @@ of it goes into the repository). The emulator's own log never has them.
   number, frame, level and source, oldest first, the last 2000. `after` reads on from a number, `source` keeps one.
   The same lines are in the window's "Log" panel and file, in Saturn Explorer's log block, and on
   `chevoz_headless --log`'s stderr.
+- **The files a client names are inside one folder** (#357), the client being an agent that may have read text that
+  isn't the user's: the current folder when it holds a `CMakeLists.txt`, or `--files <folder>`, else no file is taken.
+  A path is relative to that folder or absolute under it; refused are `..`, a link on the way or at the end (on
+  Windows any reparse point), network and device paths, file streams, device names and names ending in a dot or a
+  space, the same on every system (`janus run --mcp --port`'s rule, cheviman/saturn-fullset#900). It holds for `load`'s
+  `bios`, `disc`, `cdblock_firmware` and `ip`, every `elf`, and the `file` of `screenshot`, `save_state`, `load_state`
+  and `heaps`; what is written is a new file, created exclusively. The server's own options (`--bios`, `--proposals`,
+  `--gh`) are the user's. The same rule holds for what `load` opens because of a path, asked just before each
+  open: a cue's `FILE`s, the image or cue a folder or a loose image leads to, a disc folder with everything in it, and
+  a program's `<name>.cd`, `<name>.ip/IP.BIN` and `IP.BIN` beside it. A link made between the check and the open is
+  still followed.
 - **The window serves the same tools** (#92): `chevoz --mcp`, on the machine the player is playing
   (`app/mcp_window.h`, `debug::Session` hosted on the window's core thread). Its differences from the headless:
   `load` takes `disc` alone and starts it as the player does, paused (the BIOS, cartridge and region are the

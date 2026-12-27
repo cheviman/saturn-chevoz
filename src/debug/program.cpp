@@ -7,6 +7,8 @@
  *    Author:       Sebastian Toyos
  */
 #include "debug/program.h"
+#include "headless/mcp_files.h"
+#include "machine/host_text.h"
 
 #include "debug/debugger.h"
 
@@ -15,6 +17,7 @@
 #include <cstring>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <system_error>
 
 namespace saturn
@@ -169,7 +172,7 @@ namespace debug
 	}
 
 	void writeProgramFolder(const std::filesystem::path& file, const Program& program, const std::filesystem::path& ip,
-		const std::filesystem::path& folder)
+		const std::filesystem::path& folder, const std::filesystem::path& within)
 	{
 		const fs::path beside = file.parent_path().empty() ? fs::path(".") : file.parent_path();
 		const std::string stem = file.stem().u8string();
@@ -177,22 +180,30 @@ namespace debug
 		std::error_code ec;
 		fs::path first = folder / FIRST_FILE;
 		fs::path ipFrom = ip;
+		std::string why;
 		if(fs::is_directory(disc, ec))
 		{
+			if(!mcpAllowsTree(within, disc, why)) throw DebugError(why);   // the copy goes through links
 			fs::copy(disc, folder, fs::copy_options::recursive | fs::copy_options::overwrite_existing, ec);
-			if(ec) throw DebugError("can't copy the disc folder " + disc.u8string() + ": " + ec.message());
+			if(ec) throw DebugError("can't copy the disc folder " + disc.u8string() + ": " + systemText(ec));
 			// The 1st-read file is the root's first by name, IP.BIN apart (the system area, not a file of the root).
-			std::vector<std::string> names;
+			std::map<std::string, fs::path> names;   // by utf8Of, in order (#356: a listing's name never throws)
 			for(fs::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec))
-				if(it->is_regular_file(ec) && it->path().filename().u8string() != IP_NAME) names.push_back(it->path().filename().u8string());
-			if(!names.empty()) first = folder / fs::u8path(*std::min_element(names.begin(), names.end()));
+				if(it->is_regular_file(ec) && utf8Of(it->path().filename()) != IP_NAME) names[utf8Of(it->path().filename())] = it->path();
+			if(!names.empty()) first = names.begin()->second;
 			if(ipFrom.empty()) ipFrom = folder / IP_NAME;
 		}
+		if(!ip.empty() && !mcpAllows(within, ip, why)) throw DebugError(why);
 		if(ipFrom.empty())
 		{
 			const fs::path candidates[] = { beside / fs::u8path(stem + ".ip") / IP_NAME, beside / IP_NAME };
 			for(const fs::path& c : candidates)
-				if(fs::is_regular_file(c, ec)) { ipFrom = c; break; }
+				if(fs::is_regular_file(c, ec))
+				{
+					if(!mcpAllows(within, c, why)) throw DebugError(why);
+					ipFrom = c;
+					break;
+				}
 			if(ipFrom.empty())
 				throw DebugError(file.u8string() + ": no IP.BIN: neither " + stem + ".cd, " + stem
 					+ ".ip/IP.BIN nor IP.BIN beside it; give its path as `ip`");

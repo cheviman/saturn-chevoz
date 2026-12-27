@@ -12,6 +12,7 @@
  */
 
 #include "libretro/libretro.h"
+#include "machine/host_text.h"
 
 #include "app/bios_check.h"
 #include "app/region_check.h"
@@ -152,14 +153,6 @@ namespace
 		return end ? std::string(path) : std::string();
 	}
 
-	// The loader takes the host's narrow encoding, as argv gives it (the debugging core's load does the same); the
-	// frontend's paths are UTF-8. Throws for a name the host's encoding can't write.
-	//? On Windows a name outside the system's code page isn't loaded: the loader would need wide paths throughout.
-	std::string hostPath(const std::string& utf8)
-	{
-		return fs::u8path(utf8).string();
-	}
-
 	// The BIOS of `system` for the disc: among the dumps whose area the disc names, a measured one that draws first;
 	// without one, the first that draws. Empty path when the folder has none.
 	app::BiosFile chooseBios(const std::string& system, const std::string& discAreas)
@@ -213,7 +206,7 @@ namespace
 			line = line.substr(from, to - from + 1);
 			if(line.find('\0') != std::string::npos) throw DiscError(path + ": not a text list");
 			const fs::path name = fs::u8path(line);
-			if(!insideFolder(name) || discFileOf(name.extension().u8string().insert(0, "d")) == DiscFile::NONE)
+			if(!insideFolder(name) || discFileOf(fs::path("d") += name.extension()) == DiscFile::NONE)
 				throw DiscError(path + ": \"" + line + "\" is not a disc image inside the list's folder");
 			const fs::path disc = file.parent_path() / name;
 			std::error_code missing;
@@ -282,7 +275,7 @@ namespace
 			// Another disc of the list: read, and the reader swapped, since the state names its disc by it.
 			if(path != content.inDrive)
 			{
-				other = readDisc(hostPath(path));
+				other = readDisc(pathFromUtf8(path));
 				reader.swap(other);
 			}
 			bus.wireDrive(header.ejected ? nullptr : reader.get(), nullptr);
@@ -305,7 +298,7 @@ namespace
 	void putInDrive(const std::string& path)
 	{
 		std::unique_ptr<CdReader> next;
-		if(path != content.inDrive) next = readDisc(hostPath(path));
+		if(path != content.inDrive) next = readDisc(pathFromUtf8(path));
 		if(!bus.mountDisc(next ? next.get() : reader.get())) throw DiscError("Could not mount the disc");
 		if(next) reader = std::move(next);
 		content.inDrive = path;
@@ -377,7 +370,7 @@ namespace
 		bool loaded = false;
 		std::string error;
 		// A file of another size is another cartridge's: refused, so it isn't written over.
-		if(!readBackupImage(hostPath(content.cartFile), cart->buf.data(), cart->buf.size(), loaded, error)) throw DiscError(error);
+		if(!readBackupImage(pathFromUtf8(content.cartFile), cart->buf.data(), cart->buf.size(), loaded, error)) throw DiscError(error);
 		content.cartSaved = cart->buf;
 	}
 
@@ -387,7 +380,7 @@ namespace
 		if(content.cartFile.empty() || !cart || !cart->bupram || cart->buf == content.cartSaved) return;
 		std::error_code made;
 		fs::create_directories(fs::u8path(content.cartFile).parent_path(), made);
-		if(writeBackupImage(hostPath(content.cartFile), cart->bufferRaw(), cart->buf.size())) content.cartSaved = cart->buf;
+		if(writeBackupImage(pathFromUtf8(content.cartFile), cart->bufferRaw(), cart->buf.size())) content.cartSaved = cart->buf;
 		else show(RETRO_LOG_ERROR, "Can't write the cartridge's backup memory to " + content.cartFile);
 	}
 
@@ -451,7 +444,7 @@ namespace
 	{
 		const std::string system = directory(RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY);
 		const std::vector<std::string> discs = isM3u(path) ? readM3u(path) : std::vector<std::string>{ path };
-		std::unique_ptr<CdReader> disc = readDisc(hostPath(discs[0]));
+		std::unique_ptr<CdReader> disc = readDisc(pathFromUtf8(discs[0]));
 		const auto* info = disc->info();
 		const std::string areas = info ? info->region : std::string();
 		const app::BiosFile bios = system.empty() ? app::BiosFile() : optionBios(system, areas);

@@ -22,6 +22,8 @@
 #include "app/icons.h"
 #include "app/library.h"
 #include "app/mcp_window.h"
+#include "machine/host_text.h"
+#include "headless/mcp_files.h"
 #include "headless/alerts_run.h"
 #include "app/pad_input.h"
 #include "app/pictures.h"
@@ -139,6 +141,8 @@ namespace app
 			"    are lines of the log\n"
 			"  --mcp: chevoz_headless --mcp's server on stdin and stdout, on the window's machine (#92): load starts a disc as\n"
 			"    the player does, paused; the window closes when stdin does\n"
+			"  --files <folder>: --mcp's: the folder the client's files are in; without it, the current folder when it holds a\n"
+			"    CMakeLists.txt, and else none (#357)\n"
 			"  --rate-log: a line a second with the frame, the rate and the audio queued ahead (#143)\n"
 			"  --gpu-adapter <auto|hardware|warp>: Direct3D 12's adapter for this run, over Settings > Video (#293): auto, the\n"
 			"    GPU, and Windows' software renderer (WARP) when the GPU fails before the first frame; hardware, the GPU only;\n"
@@ -243,6 +247,7 @@ namespace app
 		std::string loseGpuWhen; // --lose-gpu's start, draw or late
 		std::string gpuAdapter;  // --gpu-adapter (#293): auto, hardware or warp over the setting; empty, the setting's
 		FILE* mcp = nullptr;     // --mcp (#92): where the protocol is written
+		std::filesystem::path files;   // --mcp's: the folder the client's files are in (#357)
 		saturn::AlertsOptions alerts;   // --alerts, --annotate (#8)
 		saturn::debug::SciPort* sciPort = nullptr;   // --sci-port (#348), listening
 	};
@@ -899,6 +904,7 @@ namespace app
 					{ std::fwrite(line.data(), 1, line.size(), out); std::fputc('\n', out); std::fflush(out); },
 					[&wanted](const std::string& disc) { wanted = disc; });
 				mcp->setAlerts(alerts.get());
+				mcp->setFiles(options.files);
 				mcpLines = std::make_unique<McpLines>();
 			}
 			bool padHeld = false;        // the press that started a game stays off the game until let go
@@ -1478,6 +1484,7 @@ int main(int argc, char** argv)
 	Options options;
 	std::vector<std::string> discs, hashes;
 	std::string endState, saveState, loadState, sciPortSpec;
+	std::string filesGiven;   // --files
 	saturn::debug::SciPort sciPort;   // --sci-port (#348): it outlives every run of the core
 	for(int i = 1; i < argc; i++)
 	{
@@ -1516,6 +1523,7 @@ int main(int argc, char** argv)
 		{
 			if(!error.empty()) { std::fprintf(stderr, "chevoz: %s\n", error.c_str()); return 2; }
 		}
+		else if(arg == "--files" && hasValue) filesGiven = argv[++i];
 		else if(arg == "--mcp")
 		{
 			options.mcp = saturn::mcpTakeStdout();
@@ -1531,6 +1539,12 @@ int main(int argc, char** argv)
 #endif
 		}
 		else { usage(argv[0]); return 2; }
+	}
+	if(!filesGiven.empty() && !options.mcp) { usage(argv[0]); return 2; }
+	if(options.mcp && !saturn::mcpFilesFolder(saturn::pathFromUtf8(filesGiven), options.files))
+	{
+		std::fprintf(stderr, "chevoz: --files %s: no such folder\n", filesGiven.c_str());
+		return 2;
 	}
 	if(!sciPortSpec.empty())
 	{

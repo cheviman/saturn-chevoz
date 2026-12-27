@@ -154,8 +154,8 @@ endif()
 # side of the frame-by-frame comparison against the JS.
 # The machine (#88): the chips wired as a console, the frame loop, the BIOS and the disc loader, moved out of the
 # headless so the window runs the same one. One loader, not two.
-add_library(chevoz_machine STATIC src/machine/machine.cpp src/machine/chd_disc.cpp src/machine/png.cpp
-	src/headless/disc_folder.cpp src/headless/audio_out.cpp src/debug/debugger.cpp src/debug/program.cpp
+add_library(chevoz_machine STATIC src/machine/machine.cpp src/machine/host_text.cpp src/machine/chd_disc.cpp src/machine/png.cpp
+	src/headless/disc_folder.cpp src/headless/mcp_files.cpp src/headless/audio_out.cpp src/debug/debugger.cpp src/debug/program.cpp
 	src/debug/proposal.cpp src/debug/symbols.cpp src/debug/gdb_stub.cpp src/debug/gdb_socket.cpp src/debug/se_live.cpp
 	src/debug/se_live_channel.cpp src/debug/video.cpp src/debug/heaps.cpp src/debug/sh2_disasm.cpp src/machine/json.cpp
 	src/debug/event_watch.cpp src/debug/annotator.cpp src/debug/log_taps.cpp src/debug/sci_serial.cpp
@@ -482,6 +482,12 @@ add_executable(test_app_library tests/app/library.cpp src/app/library.cpp)
 target_link_libraries(test_app_library PRIVATE chevoz_machine)
 add_test(NAME app_library COMMAND test_app_library ${CMAKE_CURRENT_BINARY_DIR}/library-test)
 
+# #356: discs beside and named with characters no code page has, by the loader and the peek.
+add_executable(test_disc_names tests/machine/disc_names.cpp)
+target_link_libraries(test_disc_names PRIVATE chevoz_machine)
+add_test(NAME disc_names COMMAND test_disc_names ${CMAKE_CURRENT_BINARY_DIR}/disc-names-test
+	${CMAKE_CURRENT_SOURCE_DIR}/tests/cd/chd_fixture.chd)
+
 # The VDP2's composition against frames worked out by hand from ST-058-R2 (#97): bitmaps of NBG0 and NBG1, NBG2
 # and NBG3, priority numbers and special priority, color calculation between the top and second images only, its
 # add and ratio modes, line color insertion, the extended and the special color calculation, the transparent code
@@ -596,8 +602,9 @@ endif()
 # A disc folder's virtual disc against satdisc's image of it (#15): the image built in memory and every sector the
 # CD reader serves from it are the .iso satdisc writes with the same SOURCE_DATE_EPOCH. disc_folder.py makes the
 # folders and runs satdisc, built here from tools/ as it is so the test needs no other build.
-add_executable(test_cd_disc_folder tests/cd/disc_folder.cpp src/headless/disc_folder.cpp)
+add_executable(test_cd_disc_folder tests/cd/disc_folder.cpp src/headless/disc_folder.cpp src/machine/host_text.cpp)
 target_link_libraries(test_cd_disc_folder PRIVATE chevoz_core satdisc_iso)
+target_include_directories(test_cd_disc_folder PRIVATE src)
 add_executable(satdisc ${SATDISC_DIR}/satdisc.c)
 target_link_libraries(satdisc PRIVATE satdisc_iso)
 set_target_properties(satdisc PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
@@ -612,6 +619,9 @@ if(Python3_Interpreter_FOUND)
 		$<TARGET_FILE:chevoz_headless> ${CMAKE_CURRENT_BINARY_DIR}/debug-mcp-test)
 	add_test(NAME debug_mcp_control COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/debug/mcp.py
 		$<TARGET_FILE:chevoz_headless> ${CMAKE_CURRENT_BINARY_DIR}/debug-mcp-control --control)
+	# #357: the files an MCP client names stay inside the project's folder, or --files'.
+	add_test(NAME debug_mcp_files COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/debug/mcp_files.py
+		$<TARGET_FILE:chevoz_headless> ${CMAKE_CURRENT_BINARY_DIR}/debug-mcp-files-test)
 	# #8: the events worth a look and a stub annotator's notes, on boot ROMs of the script's own: the waits named, the
 	# loops that go on left alone, the machine the same with the annotator off, on, absent and slow.
 	add_test(NAME debug_alerts COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/debug/alerts.py
@@ -1300,7 +1310,7 @@ if(CHEVOZ_WINDOW)
 	endif()
 	# What the window says before a disc boots (#130): the BIOS's area, the region notice, the one-colour frame
 	# and the no-picture notice, pure functions over synthetic headers and frames.
-	add_executable(test_app_bios_region tests/app/bios_region.cpp)
+	add_executable(test_app_bios_region tests/app/bios_region.cpp src/machine/host_text.cpp)
 	target_include_directories(test_app_bios_region PRIVATE src)
 	target_link_libraries(test_app_bios_region PRIVATE SDL3::SDL3-static)
 	add_test(NAME app_bios_region COMMAND test_app_bios_region ${CMAKE_CURRENT_BINARY_DIR})

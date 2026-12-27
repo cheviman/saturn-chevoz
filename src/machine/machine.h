@@ -145,28 +145,30 @@ namespace machine
 	void runFrame();
 	void reset();
 	void applyBios(const std::string& name, const uint8_t* data, size_t size);
-	bool readBackupImage(const std::string& path, uint8_t* dest, size_t size, bool& loaded, std::string& error);
-	bool writeBackupImage(const std::string& path, const uint8_t* data, size_t size);
+	bool readBackupImage(const std::filesystem::path& path, uint8_t* dest, size_t size, bool& loaded, std::string& error);
+	bool writeBackupImage(const std::filesystem::path& path, const uint8_t* data, size_t size);
 	// What a loose file is to the loader, by its extension in any case: a cue, a CHD, an image (.iso, .bin or .img), or
 	// none of them (#233). The debugging core's load (#165) takes its files by the same list.
 	enum class DiscFile { NONE, CUE, CHD, IMAGE };
-	DiscFile discFileOf(const std::string& path);
+	DiscFile discFileOf(const std::filesystem::path& path);
 	// Whether a path a disc's list names (a cue's FILE, an .m3u's line, #93) stays inside the list's folder: not rooted
 	// (a drive, a UNC \\host\share, a leading / or \) and with no "..".
 	bool insideFolder(const std::filesystem::path& name);
 	// A folder, a disc folder or a loose .cue/.chd/.iso/.bin/.img, mounted on the bus with its cartridge. Throws DiscError,
 	// also for a path that is neither (#233): a file of another kind, or nothing there.
-	std::unique_ptr<CdReader> loadDiscFromCue(const std::string& path);
+	// With `within` (#357, a disc an MCP client named), every file the loader opens for it is inside that folder, asked
+	// just before the open (headless/mcp_files.h); a DiscError names the one that isn't.
+	std::unique_ptr<CdReader> loadDiscFromCue(const std::filesystem::path& path, const std::filesystem::path& within = {});
 	// loadDiscFromCue's second half, for a disc readDisc read before the machine was built (#93: the libretro core
 	// picks the BIOS by the disc's area): mounted, with its cartridge. Throws DiscError.
 	void insertDisc(CdReader* disc);
 	// The same disc read as loadDiscFromCue reads it, neither mounted nor given its cartridge. Throws DiscError as it.
-	std::unique_ptr<CdReader> readDisc(const std::string& path);
+	std::unique_ptr<CdReader> readDisc(const std::filesystem::path& path, const std::filesystem::path& within = {});
 	// The disc the console's own drive is to hold from the program's first CDOFF on (#299): read as readDisc reads it,
 	// kept in driveDisc and given to the bus (SystemBus::cdDriveNext). After build, as loadDiscFromCue. For a program
 	// that booted from another disc and plays one in the drive, as a SAROO boots it from its SD card while the console's
 	// drive holds an audio CD (cheviman/saturn-fullset#902). Throws DiscError as readDisc.
-	void putDriveDisc(const std::string& path);
+	void putDriveDisc(const std::filesystem::path& path);
 	// What the gallery (#90) reads of a disc without mounting it: track 1's first PEEK_SECTORS sectors, enough for
 	// the IP.BIN in sector 0 (CdReader::info()) and the ISO 9660 volume descriptor in sector 16 (rootDir), at the
 	// largest sector a track has (raw, 2352 bytes).
@@ -175,12 +177,12 @@ namespace machine
 	struct DiscPeek
 	{
 		std::unique_ptr<CdReader> reader;   // the head of track 1, loaded as a loose image
-		std::string trackFile;              // the file holding track 1: the cue's first FILE, or the image itself
+		std::string trackFile;              // the file holding track 1: the cue's first FILE, or the image itself (utf8Of)
 		std::vector<std::string> files;     // every FILE of a cue, resolved as the loader resolves them; empty for an image
 		int filesOpened = 0;                // the cue and the track file: what a scan that peeks opens
 	};
 	// A .cue or a loose .iso/.bin/.img. Throws DiscError when a file is missing or can't be opened.
-	DiscPeek peekDisc(const std::string& path);
+	DiscPeek peekDisc(const std::filesystem::path& path);
 	// Puts a cartridge in the slot: cartOverride's, or the one `disc`'s serial asks for. loadDiscFromCue calls it; the
 	// window calls it again once the game's own settings are known, before the first frame (#91).
 	void chooseCartridge(CdReader* disc);

@@ -43,6 +43,8 @@
 #include "headless/vdp2_reads.h"
 #include "headless/disc_folder.h"
 #include "headless/mcp.h"
+#include "headless/mcp_files.h"
+#include "machine/host_text.h"
 #include "debug/gdb_stub.h"
 #include "debug/log_stream.h"
 #include "debug/log_taps.h"
@@ -176,22 +178,25 @@ int main(int argc, char** argv)
 		if(argc >= 2 && std::string(argv[1]) == "--mcp")
 		{
 			McpOptions mcp;
+			fs::path files;
 			std::string alertError;
 			for(int i = 2; i < argc; i += 2)
 			{
 				const std::string option = argv[i];
-				if(i + 1 < argc && option == "--bios") mcp.bios = argv[i + 1];
+				if(i + 1 < argc && option == "--bios") mcp.bios = utf8Of(fs::path(argv[i + 1]));   // the MCP's paths are UTF-8 (#356)
 				else if(i + 1 < argc && option == "--cart") mcp.cart = argv[i + 1];
 				else if(i + 1 < argc && option == "--proposals") mcp.proposals = argv[i + 1];
 				else if(i + 1 < argc && option == "--gh") mcp.gh = argv[i + 1];
 				else if(i + 1 < argc && option == "--gh-repo") mcp.ghRepo = argv[i + 1];
+				else if(i + 1 < argc && option == "--files") files = argv[i + 1];
 				else if(int at = i; takeAlertOption(argc, argv, at, mcp.alerts, alertError))
 				{
 					if(!alertError.empty()) { std::cerr << "HEADLESS: " << alertError << std::endl; return 2; }
 					if(at == i) i--;    // a flag with no value: the next option is one on, not two
 				}
-				else { std::cerr << "HEADLESS: --mcp takes --bios <file>, --cart <name>, --proposals <dir>, --gh <program>, --gh-repo <owner/name> and the alerts' options (--alerts, --annotate), not " << option << std::endl; return 2; }
+				else { std::cerr << "HEADLESS: --mcp takes --bios <file>, --cart <name>, --proposals <dir>, --gh <program>, --gh-repo <owner/name>, --files <folder> and the alerts' options (--alerts, --annotate), not " << option << std::endl; return 2; }
 			}
+			if(!mcpFilesFolder(files, mcp.files)) { std::cerr << "HEADLESS: --files " << utf8Of(files) << ": no such folder" << std::endl; return 2; }
 			return runMcp(mcp);
 		}
 		// --gdb <port> (cheviman/saturn-fullset#688): gdb's remote serial protocol on a TCP port, the SH-2s as threads 1 and 2
@@ -284,7 +289,7 @@ int main(int argc, char** argv)
 		if(argc < 4)
 		{
 			std::cerr << "Usage: " << argv[0] << " <game folder, .cue or .chd> <frames> <bios file> [--trace [dumpFrame]] [--events=F0-F1] [--png <file>] [--input <file.json>] [--dump <dir>] [--audio <file.wav>] [--smem <8 hex digits>] [--smem-file <file>] [--cart none|backup-4m|backup-8m|backup-16m|backup-32m|ram-1m|ram-4m|ar|netlink] [--backup <file>] [--cart-backup <file>] [--cart-flash <file>] [--comms-link <port>] [--modem-line <port> [--modem-rate <bit/s>] [--modem-lag <ms>]] [--unformatted] [--full-names] [--sci-in <file> | --sci-port master:<port>[,slave:<port>] | --sci-link listen:<port>|connect:<port>] [--sci-out <file> [--sci-until <line> | --sci-until-prefix <start> [--sci-until-then <line>]...]...] [--mednafen-debug <file>] [--zones <file>] [--heaps <file> --heaps-elf <elf> [--heaps-video on]] [--counts <file>] [--profile <frame>:<file>] [--vdp2-reads <file>] [--scsp-keys <file>] [--dsp-ring-notices] [--frame-hashes <file> [--compose-inline]] [--scu-dsp-trace <file>] [--scu-dsp-trace-max <lines>] [--scu-dsp-break <pc, hex>[:<word, hex>]] [--scu-dsp-from <frame>] [--save-state <frame>:<file>] [--load-state <file>] [--power-on-first <disc>:<frames>] [--cdblock-firmware <file>] [--drive console|ode|saroo] [--drive-disc <disc>] [--record <file>] [--replay <file>] [--log]" << std::endl;
-			std::cerr << "       " << argv[0] << " --mcp [--bios <file>] [--cart <name>] [--proposals <dir>] [--gh <full path of gh> --gh-repo <owner/name>] [--alerts] [--annotate <url> ...]: speak the Model Context Protocol over stdio, the debugging contract's calls as its tools; propose_issue writes into --proposals and files with --gh only when both are given (#7)" << std::endl;
+			std::cerr << "       " << argv[0] << " --mcp [--bios <file>] [--cart <name>] [--files <folder>] [--proposals <dir>] [--gh <full path of gh> --gh-repo <owner/name>] [--alerts] [--annotate <url> ...]: speak the Model Context Protocol over stdio, the debugging contract's calls as its tools; propose_issue writes into --proposals and files with --gh only when both are given (#7); the files a client names are inside --files, or the current folder when it holds a CMakeLists.txt (#357)" << std::endl;
 			std::cerr << "       " << argv[0] << " --gdb <port> --bios <file> [--disc <disc, folder or ELF>] [--ip <IP.BIN>] [--address <hex>] [--cart <name>] [--host <IPv4>]: serve gdb's remote protocol on that TCP port (0: the system picks one, said on stderr), on 127.0.0.1 unless --host says otherwise; the SH-2s are threads 1 (master) and 2 (slave); monitor frame, run-to <frame> and hash (cheviman/saturn-fullset#688)" << std::endl;
 			std::cerr << "       " << argv[0] << " --se-live [<pipe name or socket path> | default] --bios <file> [--disc <disc, folder or ELF>] [--ip <IP.BIN>] [--address <hex>] [--cart <name>] [--frames <n>] [--frame-hashes <file>] [--paused] [--max-speed] [--log] [--alerts] [--annotate <url> ...]: serve Saturn Explorer's live protocol (v25, its release v1.4) for its client to attach to, on \\\\.\\pipe\\SaturnExplorer (Windows) or /tmp/saturn_explorer.sock by default; frames at the machine's rate unless --max-speed; --frames ends after that many and says the hashes; --frame-hashes writes --frame-hashes' line with the state's hash after it (#34)" << std::endl;
 			std::cerr << "  --audio: the SCSP's output as a 32-bit float stereo WAV at 44,100 Hz, float so the samples keep the engine's bits (diag/audio-hash.mjs's hash, #21)" << std::endl;

@@ -9,6 +9,7 @@
  *    Author:       Sebastian Toyos
  */
 #include "app/library.h"
+#include "machine/host_text.h"
 #include "machine/machine.h"
 #include "cd/cd.h"
 
@@ -35,7 +36,7 @@ namespace app
 	static const char* STATE_NAME = "library-state.tsv";
 	static const char* FRAMES_DIR = "frames";
 	static const char* COVERS_DIR = "covers";
-	static const char* CACHE_VERSION = "saturn-library-cache 1";
+	static const char* CACHE_VERSION = "saturn-library-cache 2";   // 2: the disc paths in UTF-8 (#356)
 	static const char* KEY_SEP = "|";
 	static const char* FILE_SEP = "\x1f";
 	static const char* PICTURE_PNG = ".png";
@@ -285,12 +286,14 @@ namespace app
 		// root it is already in, a linked file, two roots of which one holds the other) is one disc, and the listing,
 		// the cache and a cue's files all name it the same way (#282). A path that can't be resolved keeps its
 		// absolute form, as before.
+		// Every path of a disc here is UTF-8 (utf8Of, #356): a name the ANSI code page can't write is listed like any
+		// other. The users' pictures are the exception: stbi_load takes the code page's bytes.
 		auto realKey = [](const fs::path& path)
 		{
 			std::error_code kec;
 			const fs::path absolute = fs::absolute(path, kec);
 			const fs::path real = fs::weakly_canonical(absolute, kec);
-			return (kec ? absolute : real).lexically_normal().string();
+			return utf8Of((kec ? absolute : real).lexically_normal());
 		};
 		// The folders the walk has gone into, by their real path. Links to folders are followed (the user's games
 		// linked into a library folder, #282), and a folder already entered is not entered again: a link to an
@@ -300,9 +303,9 @@ namespace app
 		for(const std::string& root : roots)
 		{
 			if(quit) break;
-			if(!entered.insert(realKey(root)).second) continue;
+			if(!entered.insert(realKey(pathFromUtf8(root))).second) continue;
 			std::error_code ec;
-			fs::recursive_directory_iterator it(root,
+			fs::recursive_directory_iterator it(pathFromUtf8(root),
 				fs::directory_options::skip_permission_denied | fs::directory_options::follow_directory_symlink, ec);
 			if(ec) continue;
 			fs::recursive_directory_iterator end;
@@ -332,28 +335,32 @@ namespace app
 					}
 					listing[normal] = {sz, mt};
 
-					std::string ext = p.extension().string();
+					std::string ext = utf8Of(p.extension());
 					for(char& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-					std::string stem = p.stem().string();
+					std::string stem = utf8Of(p.stem());
 					std::string stemLower = stem;
 					for(char& c : stemLower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-					std::string parent = p.parent_path().lexically_normal().string();
+					std::string parent = utf8Of(p.parent_path().lexically_normal());
 
 					if(ext == PICTURE_PNG || ext == PICTURE_JPG || ext == PICTURE_JPEG)
 					{
-						picturesBeside[{parent, stemLower}] = p.string();
-						std::string parentName = p.parent_path().filename().string();
+						// A picture the code page can't name can't be read, and is left out.
+						std::string narrow;
+						try { narrow = p.string(); }
+						catch(const std::exception&) {}
+						if(!narrow.empty()) picturesBeside[{parent, stemLower}] = narrow;
+						std::string parentName = utf8Of(p.parent_path().filename());
 						std::string parentNameLower = parentName;
 						for(char& c : parentNameLower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-						if(parentNameLower == COVER_DIR_NAME)
-							picturesCovers[stemLower] = p.string();
+						if(parentNameLower == COVER_DIR_NAME && !narrow.empty())
+							picturesCovers[stemLower] = narrow;
 					}
 					else if(seen)
 						;
 					else if(ext == EXT_CUE)
-						cues.push_back(p.string());
+						cues.push_back(utf8Of(p));
 					else if(ext == EXT_ISO || ext == EXT_BIN || ext == EXT_IMG || ext == EXT_CHD)
-						images.push_back(p.string());
+						images.push_back(utf8Of(p));
 				}
 				it.increment(fec);
 				if(fec) break;
@@ -373,7 +380,7 @@ namespace app
 		};
 		auto process = [&](const std::string& path)
 		{
-			const std::string normal = realKey(path);
+			const std::string normal = realKey(pathFromUtf8(path));
 			CacheEntry entry{};
 			bool known = false;
 			auto it = cache.find(normal);
@@ -383,7 +390,7 @@ namespace app
 				bool trackOk = true;
 				if(!it->second.trackFile.empty() && it->second.trackFile != path)
 				{
-					auto tit = listing.find(realKey(it->second.trackFile));
+					auto tit = listing.find(realKey(pathFromUtf8(it->second.trackFile)));
 					trackOk = tit != listing.end() && tit->second.size == it->second.trackSize && tit->second.mtime == it->second.trackMtime;
 				}
 				if(trackOk)
@@ -398,11 +405,11 @@ namespace app
 				if(lit != listing.end()) { entry.size = lit->second.size; entry.mtime = lit->second.mtime; }
 				try
 				{
-					machine::DiscPeek peek = machine::peekDisc(path);
+					machine::DiscPeek peek = machine::peekDisc(pathFromUtf8(path));
 					opened += peek.filesOpened;
 					entry.trackFile = peek.trackFile;
 					entry.files = peek.files;
-					auto tit = listing.find(realKey(peek.trackFile));
+					auto tit = listing.find(realKey(pathFromUtf8(peek.trackFile)));
 					if(tit != listing.end()) { entry.trackSize = tit->second.size; entry.trackMtime = tit->second.mtime; }
 					const CdReader::HeaderGame* h = peek.reader ? peek.reader->info() : nullptr;
 					if(h && peek.reader->rootDir)
@@ -425,7 +432,7 @@ namespace app
 					return;
 				}
 			}
-			for(const std::string& f : entry.files) referenced.insert(realKey(f));
+			for(const std::string& f : entry.files) referenced.insert(realKey(pathFromUtf8(f)));
 			cachePaths.push_back(normal);
 			cacheEntries.push_back(entry);
 			if(!entry.saturn) return;
@@ -447,10 +454,10 @@ namespace app
 			d.maker = entry.maker;
 			d.title = entry.title;
 			// The user's picture: named as the disc, beside it, or in a covers folder.
-			const fs::path discPath(path);
-			std::string stemLower = discPath.stem().string();
+			const fs::path discPath = pathFromUtf8(path);
+			std::string stemLower = utf8Of(discPath.stem());
 			for(char& c : stemLower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-			auto pit = picturesBeside.find({discPath.parent_path().lexically_normal().string(), stemLower});
+			auto pit = picturesBeside.find({utf8Of(discPath.parent_path().lexically_normal()), stemLower});
 			if(pit != picturesBeside.end()) d.userPicture = pit->second;
 			else
 			{
@@ -475,7 +482,7 @@ namespace app
 		for(const std::string& img : images)
 		{
 			if(quit) break;
-			if(referenced.count(realKey(img)) == 0) process(img);
+			if(referenced.count(realKey(pathFromUtf8(img))) == 0) process(img);
 		}
 
 		// g. Write cache

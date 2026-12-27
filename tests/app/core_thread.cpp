@@ -29,6 +29,7 @@
 #include <iterator>
 #include <functional>
 #include <iostream>
+#include <cstdlib>
 #include <string>
 #include <thread>
 #include <vector>
@@ -450,6 +451,7 @@ int main(int argc, char** argv)
 		std::vector<std::string> answers;
 		std::string asked;
 		McpWindow mcp([&](const std::string& line) { answers.push_back(line); }, [&](const std::string& disc) { asked = disc; });
+		mcp.setFiles(folder);
 		int id = 0;
 		const auto tool = [&](const std::string& name, const std::string& args = "{}") -> std::string
 		{
@@ -473,6 +475,26 @@ int main(int argc, char** argv)
 
 		std::string a = tool("status");
 		expect(has(a, "loaded\\\":false"), "with no game, status says nothing is loaded: " + a);
+		// What the disc's cue names is held to the folder too: through a link out of it, refused by the window's loader.
+		{
+			const fs::path held = folder / "held", away = folder / "away";
+			std::error_code made;
+			fs::remove_all(held, made);
+			fs::create_directories(held, made);
+			testdiscs::write(away / "track.iso", testdiscs::image(testdiscs::header("T-0009G", "AWAY"), testdiscs::SECTOR_USER, true));
+			testdiscs::writeText(held / "play.cue", "FILE \"sub/track.iso\" BINARY\r\n  TRACK 01 MODE1/2048\r\n    INDEX 01 00:00:00\r\n");
+#ifdef _WIN32
+			const std::string junction = "mklink /J \"" + (held / "sub").string() + "\" \"" + away.string() + "\" >nul";
+			expect(std::system(junction.c_str()) == 0, "a junction is made");
+#else
+			fs::create_directory_symlink(away, held / "sub", made);
+#endif
+			std::string out = tool("load", "{\"disc\":\"held/play.cue\"}");
+			expect(has(out, "a link is on the way") && has(out, "track.iso") && !core.started(), "a cue's FILE through a link isn't opened: " + out);
+			fs::remove(held / "sub", made);
+		}
+		a = tool("load", "{\"disc\":\"../outside.cue\"}");
+		expect(has(a, "isn't taken") && asked.empty() && !core.started(), "a disc outside the files folder isn't given to the window: " + a);
 		std::string disc;
 		for(const char c : second) disc += c == '\\' ? std::string("/") : std::string(1, c);
 		a = tool("load", "{\"disc\":\"" + disc + "\"}");

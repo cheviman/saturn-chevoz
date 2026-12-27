@@ -206,6 +206,26 @@ int main(int argc, char** argv)
 		check(mounted((mixed / "gone.iso").string()).rfind("error: ", 0) == 0, "an image that isn't there is an error, not another disc");
 	}
 	{
+		// #356: names no code page has: the library's folder, a disc's .bin, and files beside a disc. The scan lists
+		// them, and what it lists is what a run mounts.
+		const std::string odd = "\xEF\x80\xBE";   // U+F03E
+		const fs::path root = work / fs::u8path("games5 \xC3\xA9" + odd);
+		write(root / fs::u8path(odd + ".bin"), image(header("T-0007G", "ODD"), SECTOR_RAW, true));
+		writeText(root / "odd.cue", "FILE \"" + odd + ".bin\" BINARY\r\n  TRACK 01 MODE1/2352\r\n    INDEX 01 00:00:00\r\n");
+		writeText(root / fs::u8path("2" + odd + "&1"), "");
+		writeText(root / fs::u8path(odd + ".png"), "");
+		Library library((work / "data5").string() + "/");
+		library.folders = { root.u8string() };
+		const std::vector<Disc> discs = scanned(library);
+		check(discs.size() == 1 && discs[0].title == "ODD", "a library with names no code page has");
+		if(discs.size() == 1)
+		{
+			saturn::machine::build();
+			try { saturn::machine::reader = saturn::machine::loadDiscFromCue(fs::u8path(discs[0].path)); }
+			catch(const saturn::machine::DiscError& e) { std::printf("  %s\n", e.what()); check(false, "and its disc mounts"); }
+		}
+	}
+	{
 		// Links (#282): the user's games linked into a library folder, as #279's run on macOS did. A folder linked into
 		// the root is walked; a link to the root itself (an ancestor) ends there; a second link to the same folder adds
 		// nothing. Without the right to make a link (Windows without developer mode), the case says so and isn't run.

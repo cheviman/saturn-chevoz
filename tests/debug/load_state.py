@@ -29,7 +29,7 @@ disc = None
 
 def start(headless, name):
 	"""A connected machine whose stdout goes to work/name.log."""
-	c = mcp.Client(headless, os.path.join(work, name + ".log"))
+	c = mcp.Client(headless, os.path.join(work, name + ".log"), ["--files", os.path.commonpath([work, bios, disc])])
 	c.request("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
 		"clientInfo": {"name": "load_state.py", "version": "0.1.0"}})
 	return c

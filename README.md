@@ -253,7 +253,11 @@ it. A step back, of a frame or of one processor's instruction, loads the nearest
 runs forward to the point (`tests/debug/rewind.py` measures it). Reading, shooting, stepping and breakpoints that never hit
 change nothing (`docs/decisions.md`). `screenshot` writes only a new `.png`, and `load` takes only a 512 KB BIOS.
 `load` with `dsp_ring_notices` true gives `--dsp-ring-notices`' in every answer that has the status (#328).
-To use it from Claude Code, with the paths of your build and BIOS:
+Every file a call names (`load`'s `bios`, `disc`, `cdblock_firmware` and `ip`, any `elf`, the `file` of `screenshot`,
+`save_state`, `load_state` and `heaps`) is inside one folder (#357): the current one when it holds a `CMakeLists.txt`, or
+`--files <folder>`; with neither, a call takes no file. `--bios` and the other options are yours and go anywhere.
+To use it from Claude Code, with the paths of your build and BIOS (started in your project's folder, or with
+`--files`):
 
 ```
 claude mcp add chevoz -- <path to chevoz_headless> --mcp --bios <bios file>

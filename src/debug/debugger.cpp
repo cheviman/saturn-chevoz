@@ -12,6 +12,8 @@
  *    Author:       Sebastian Toyos
  */
 #include "debug/debugger.h"
+#include "headless/mcp_files.h"
+#include "machine/host_text.h"
 #include "debug/event_watch.h"
 #include "debug/symbols.h"
 #include "debug/log_stream.h"
@@ -183,7 +185,7 @@ namespace debug
 			{
 				std::error_code ec;
 				const fs::path root = fs::temp_directory_path(ec);
-				if(ec) throw DebugError("no temporary folder: " + ec.message());
+				if(ec) throw DebugError("no temporary folder: " + systemText(ec));
 				const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
 				for(int i = 0; i < 100; i++)
 				{
@@ -246,6 +248,8 @@ namespace debug
 				if(options.hasAddress) throw DebugError(options.disc + ": no such file");
 				return false;
 			}
+			std::string why;
+			if(!mcpAllows(options.within, path, why)) throw DebugError(why);
 			if(isElf(path))
 			{
 				if(options.hasAddress) throw DebugError(options.disc + ": an ELF says where it goes: no `address`");
@@ -260,7 +264,7 @@ namespace debug
 			std::string ext = path.extension().u8string();
 			std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
 			// The loader's own list (#233): it refuses any other file too, but here the reason names a program's ways in.
-			const DiscFile kind = discFileOf(path.filename().u8string());   // the name alone: only its extension counts
+			const DiscFile kind = discFileOf(path.filename());   // the name alone: only its extension counts
 			if(kind == DiscFile::NONE)
 				throw DebugError(options.disc + ": neither a disc (.cue, .chd, .iso, .bin, .img or a folder), nor an ELF; a bare "
 					"binary needs its load `address`");
@@ -1308,7 +1312,7 @@ namespace debug
 			if(isProgram)
 			{
 				programFolder = std::make_unique<TempFolder>();
-				writeProgramFolder(given, program, std::filesystem::u8path(options.ip), programFolder->path);
+				writeProgramFolder(given, program, std::filesystem::u8path(options.ip), programFolder->path, options.within);
 			}
 		}
 		else if(options.hasAddress) throw DebugError("`address` goes with a bare binary in `disc`");
@@ -1333,8 +1337,8 @@ namespace debug
 		if(options.disc.empty()) chooseCartridge(nullptr);
 		else
 		{
-			// The path arrives as UTF-8 (a JSON message's); the loader takes the host's narrow encoding, as argv gives it.
-			try { reader = loadDiscFromCue((programFolder ? programFolder->path : given).string()); }
+			// A program's disc is the temporary one just written, from files already held to `within`.
+			try { reader = programFolder ? loadDiscFromCue(programFolder->path) : loadDiscFromCue(given, options.within); }
 			catch(const DiscError& e) { throw DebugError(e.what()); }
 			catch(const std::exception& e) { throw DebugError("disc " + options.disc + ": " + e.what()); }
 			const auto* info = reader->info();

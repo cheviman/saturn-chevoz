@@ -252,6 +252,9 @@ class Client:
 	def __init__(self, headless, log, options=(), cwd=None):
 		self.log = open(log, "wb")
 		program = [headless] if isinstance(headless, str) else list(headless)
+		# The files a call names are inside one folder (#357): the log's, where the tests write theirs.
+		if "--files" not in options and cwd is None:
+			options = ["--files", os.path.dirname(os.path.abspath(log))] + list(options)
 		self.process = subprocess.Popen(program + ["--mcp"] + list(options), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
 			stderr=self.log, cwd=cwd)
 		self.lines = queue.Queue()
@@ -429,7 +432,7 @@ def check_filing(headless, work, bios, disc):
 	with open(os.path.join(where, "issue"), "w", encoding="utf-8") as f:
 		f.write(FAKE_GH)
 	client = Client(headless, os.path.join(work, "mcp-gh.log"),
-		["--proposals", "out", "--gh", sys.executable, "--gh-repo", "owner/name"], where)
+		["--files", work, "--proposals", "out", "--gh", sys.executable, "--gh-repo", "owner/name"], where)
 	try:
 		client.data("load", {"bios": bios, "disc": disc})
 		client.data("run", {"frames": 2})
@@ -906,6 +909,33 @@ def check_ring_notices(headless, work, disc):
 	check(said("filled") == [], "without the option nothing is said")
 
 
+def check_names(headless, work, bios):
+	"""#356: the disc's folder, its .bin and the server's --bios with names no code page has or that are outside ASCII,
+	and a message that carries a cue's bytes in a code page: every line is UTF-8 (Client.answer decodes strictly)."""
+	where = os.path.join(work, "names \u00e9")
+	odd = os.path.join(where, "\uf03e")
+	shutil.rmtree(where, ignore_errors=True)
+	os.makedirs(odd)
+	with open(os.path.join(odd, "\uf03e.bin"), "wb") as f:
+		f.write((b"SEGA SEGASATURN " + bytes(2032)) * 24)
+	cue = "  TRACK 01 MODE1/2048\n    INDEX 01 00:00:00\n"
+	with open(os.path.join(odd, "play.cue"), "wb") as f:
+		f.write(('FILE "\uf03e.bin" BINARY\n' + cue).encode("utf-8"))
+	with open(os.path.join(where, "page.cue"), "wb") as f:
+		f.write(b'FILE "caf\xe9.bin" BINARY\n' + cue.encode("ascii"))
+	own_bios = os.path.join(where, "bios.bin")
+	shutil.copyfile(bios, own_bios)
+	client = Client(headless, os.path.join(work, "mcp-names.log"), ["--bios", own_bios])
+	try:
+		state = client.data("load", {"disc": os.path.join(odd, "play.cue")})
+		check(state["loaded"], "a disc and a --bios with names outside ASCII load", json.dumps(state))
+		check(client.data("load", {"disc": odd})["loaded"], "and its folder")
+		text = client.tool("load", {"disc": os.path.join(where, "page.cue")}, fails=True)["content"][0]["text"]
+		check("caf" in text, "a cue's missing file is named, in UTF-8", text)
+	finally:
+		client.close()
+
+
 def run(options):
 	headless = os.path.abspath(options.headless)
 	work = os.path.abspath(options.work)
@@ -924,7 +954,9 @@ def run(options):
 
 	proposals = os.path.join(work, "proposals")
 	shutil.rmtree(proposals, ignore_errors=True)
-	client = Client(headless, os.path.join(work, "mcp.log"), ["--proposals", proposals])
+	# With --bios and --disc, a game's files too.
+	files = work if synthetic else os.path.commonpath([work, bios, disc])
+	client = Client(headless, os.path.join(work, "mcp.log"), ["--files", files, "--proposals", proposals])
 	try:
 		hello = client.request("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
 			"clientInfo": {"name": "mcp.py", "version": "0.1.0"}})["result"]
@@ -1033,6 +1065,7 @@ def run(options):
 	if not options.control:
 		check_debugging(headless, work, bios, disc, frames, synthetic, False)
 		check_ring_notices(headless, work, disc)
+		check_names(headless, work, bios)
 		check_filing(headless, work, bios, disc)
 
 

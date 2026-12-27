@@ -9,6 +9,7 @@
 #include "app/mcp_window.h"
 
 #include "debug/debugger.h"
+#include "headless/mcp_files.h"
 #include "machine/json.h"
 
 #include <chrono>
@@ -70,7 +71,12 @@ namespace saturn::app
 			loading = false;
 			const bool none = core.startPending();
 			core.cancelStartPaused();
-			if(none || !running) { error("load: the disc didn't start (the window says why)"); return !lines.empty(); }
+			if(none || !running)
+			{
+				const std::string& why = core.startError();
+				error("load: " + (why.empty() ? std::string("the disc didn't start (the window says why)") : why));
+				return !lines.empty();
+			}
 			// Answered as status, under the load's id.
 			current = writeJson(jsonObject({ { "jsonrpc", jsonString("2.0") }, { "id", idOf(parsed(current)) },
 				{ "method", jsonString("tools/call") }, { "params", jsonObject({ { "name", jsonString("status") } }) } }));
@@ -88,12 +94,15 @@ namespace saturn::app
 			{
 				const Json* args = jsonMember(*params, "arguments");
 				const Json* disc = args ? jsonMember(*args, "disc") : nullptr;
+				std::string why;
 				if(!disc || disc->s.empty() || args->members.size() != 1)
 					error("load: the window takes disc alone: its BIOS, cartridge and region are its settings'");
+				else if(Json checked = *args; !mcpCheckPaths("load", checked, options.files, why))
+					error("load: " + why);
 				else
 				{
-					core.startPaused();
-					load(disc->s);
+					core.startPaused(options.files);
+					load(jsonMember(checked, "disc")->s);
 					loading = true;
 				}
 				return true;

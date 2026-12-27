@@ -11,6 +11,8 @@
  */
 #pragma once
 
+#include "machine/host_text.h"
+
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
@@ -135,8 +137,8 @@ namespace app
 			std::ifstream in(it->path(), std::ios::binary);
 			const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
 			BiosFile f;
-			f.path = it->path().u8string();
-			f.file = it->path().filename().u8string();
+			f.path = utf8Of(it->path());
+			f.file = utf8Of(it->path().filename());
 			f.check = checkBios(bytes.data(), bytes.size(), f.file);
 			if(f.check.verdict != BiosVerdict::NOT_A_BIOS) found.push_back(f);
 		}

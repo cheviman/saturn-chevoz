@@ -447,7 +447,7 @@ def main():
 
 	# The MCP: the alerts tool, the note in it, and a breakpoint's stop.
 	Stub.mode, Stub.got = "good", []
-	mcp = subprocess.Popen([str(emulator), "--mcp", "--bios", str(work / "sf.bin"), "--alert-wait-frames", str(WAIT), "--annotate",
+	mcp = subprocess.Popen([str(emulator), "--mcp", "--files", str(work), "--bios", str(work / "sf.bin"), "--alert-wait-frames", str(WAIT), "--annotate",
 		url, "--alert-dump", str(work / "mcp-dumps")], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, encoding="utf-8")
 
 	def call(name, arguments):

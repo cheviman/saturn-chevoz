@@ -78,7 +78,9 @@ def run(options):
 	else:
 		reference = mcp.plain_state(options.headless, work, bios, disc, FRAMES, "cd-plain")
 
-	client = mcp.Client(options.headless, os.path.join(work, "mcp-cd.log"))
+	# The firmware is the build's, outside the work folder: the server's files are in the folder that holds both (#357).
+	files = os.path.commonpath([work] + ([os.path.abspath(options.firmware)] if options.firmware else []))
+	client = mcp.Client(options.headless, os.path.join(work, "mcp-cd.log"), ["--files", files])
 	try:
 		listed = {t["name"] for t in client.request("tools/list")["result"]["tools"]}
 		check("cd_drive" in listed, "tools/list has cd_drive")

@@ -20,6 +20,7 @@
 #include "debug/proposal.h"
 #include "debug/symbols.h"
 #include "debug/video.h"
+#include "headless/mcp_files.h"
 #include "machine/json.h"
 
 #include <algorithm>
@@ -350,9 +351,11 @@ namespace
 		});
 	}
 
-	Json toolLoad(debug::Session& session, const Json& args, const std::string& defaultBios, const std::string& defaultCart)
+	Json toolLoad(debug::Session& session, const Json& args, const std::string& defaultBios, const std::string& defaultCart,
+		const std::filesystem::path& files)
 	{
 		debug::LoadOptions opts;
+		opts.within = files;   // #357: what the disc opens, too
 		opts.bios = defaultBios;
 		opts.cart = defaultCart;
 		if (const Json* p = saturn::jsonMember(args, "bios"))
@@ -765,13 +768,10 @@ namespace
 			auto shot = debug::screenshot();
 			if (!file.empty())
 			{
-				std::ofstream out(std::filesystem::u8path(file), std::ios::binary);
-				if (!out)
-					return toolError("screenshot: cannot open " + file + " for writing");
-				out.write(reinterpret_cast<const char*>(shot.png.data()), static_cast<std::streamsize>(shot.png.size()));
-				out.flush();
-				if (!out)
-					return toolError("screenshot: cannot write " + file);
+				// Looked at again by the write itself: a file made since the check above is not written over.
+				const int written = saturn::writeNewFile(std::filesystem::u8path(file), shot.png.data(), shot.png.size());
+				if (written != 0)
+					return toolError(written > 0 ? "screenshot: file already exists: " + file : "screenshot: cannot write " + file);
 			}
 			Json info = saturn::jsonObject({
 				{ "width", saturn::jsonNumber(static_cast<double>(shot.width)) },
@@ -1875,13 +1875,9 @@ namespace
 		try
 		{
 			const std::vector<uint8_t> bytes = session.saveState();
-			std::ofstream out(path, std::ios::binary);
-			if (!out)
-				return toolError("save_state: cannot open " + pf->s + " for writing");
-			out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
-			out.flush();
-			if (!out)
-				return toolError("save_state: cannot write " + pf->s);
+			const int written = saturn::writeNewFile(path, bytes.data(), bytes.size());
+			if (written != 0)
+				return toolError(written > 0 ? "save_state: file already exists: " + pf->s : "save_state: cannot write " + pf->s);
 			return toolOk(saturn::writeJson(saturn::jsonObject({
 				{ "file", saturn::jsonString(pf->s) },
 				{ "bytes", saturn::jsonNumber(static_cast<double>(bytes.size())) },
@@ -2161,7 +2157,7 @@ namespace
 					{ "name", saturn::jsonString(kServerName) },
 					{ "version", saturn::jsonString(kServerVersion) }
 				}) },
-				{ "instructions", saturn::jsonString("A Saturn emulator debugging interface. Load a disc and control the machine frame by frame, read and write memory and registers, and take screenshots.") }
+				{ "instructions", saturn::jsonString("A Saturn emulator debugging interface. Load a disc and control the machine frame by frame, read and write memory and registers, and take screenshots. Every path you give is inside one folder, the project's or --files': relative to it, or absolute under it, with no \"..\" and no link on the way; a file written is a new one.") }
 			});
 			return rpcResult(id, result);
 		}
@@ -2180,10 +2176,15 @@ namespace
 			const Json* pArgs = saturn::jsonMember(args, "arguments");
 			Json toolArgs = (pArgs && pArgs->type == Json::OBJECT) ? *pArgs : saturn::jsonObject();
 
+			// #357: every path the client gave, inside the files folder, before a tool sees it.
+			std::string why;
+			if (!saturn::mcpCheckPaths(pName->s, toolArgs, options.files, why))
+				return rpcResult(id, toolError(pName->s + ": " + why));
+
 			try
 			{
 				if (pName->s == "load")
-					return rpcResult(id, toolLoad(session, toolArgs, options.bios, options.cart));
+					return rpcResult(id, toolLoad(session, toolArgs, options.bios, options.cart, options.files));
 				if (pName->s == "status")
 					return rpcResult(id, toolStatus(session));
 				if (pName->s == "run")

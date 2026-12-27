@@ -8,6 +8,8 @@
  */
 #include "machine/json.h"
 
+#include "machine/host_text.h"
+
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -317,8 +319,9 @@ namespace saturn
 
 		void writeText(std::string& out, const std::string& s)
 		{
+			// JSON is UTF-8 (RFC 8259, 8.1), whatever the text came from (#356: a system's message, a cue's bytes).
 			out += '"';
-			for (const char c : s)
+			for (const char c : utf8Clean(s))
 			{
 				if (c == '"' || c == '\\') { out += '\\'; out += c; }
 				else if (c == '\n') out += "\\n";

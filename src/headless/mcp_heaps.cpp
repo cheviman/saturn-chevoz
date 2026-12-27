@@ -10,9 +10,10 @@
 
 #include "debug/heaps.h"
 #include "debug/symbols.h"
+#include "headless/mcp_files.h"
+#include "machine/host_text.h"
 
 #include <filesystem>
-#include <fstream>
 #include <memory>
 
 namespace saturn
@@ -69,10 +70,10 @@ std::string heapsTool(debug::Session& session, const Json& args)
 		const std::filesystem::path path = std::filesystem::u8path(fileArg->s);
 		if(path.extension() != ".json" || std::filesystem::exists(path))
 			throw debug::DebugError("heaps: file must end in .json and not exist yet");
-		std::ofstream file(path, std::ios::binary);
-		file << tracker->json();
-		file.close();
-		if(file.fail()) throw debug::DebugError("heaps: can't write " + fileArg->s);
+		const std::string record = utf8Clean(tracker->json());   // a symbol's bytes may be anything (#356)
+		const int written = writeNewFile(path, record.data(), record.size());
+		if(written != 0)
+			throw debug::DebugError(written > 0 ? "heaps: file must end in .json and not exist yet" : "heaps: can't write " + fileArg->s);
 	}
 
 	// The rows this call made, one at least.

@@ -28,6 +28,7 @@
 #include <memory>
 #include <cstdint>
 #include <mutex>
+#include <filesystem>
 #include <string>
 #include <thread>
 #include <vector>
@@ -245,12 +246,15 @@ namespace app
 		// A breakpoint, watchpoint or step holds the machine inside a frame.
 		bool heldInFrame() const { return held.load(); }
 		// The next start's run waits paused before its first frame (the MCP's load).
-		void startPaused() { pauseAtStart = true; }
+		// `within` (#357): that start's disc is one an MCP client named, its files held to this folder.
+		void startPaused(const std::filesystem::path& within = {}) { pauseAtStart = true; startFolder = within; }
+		// Why the last start()'s disc didn't load; empty when it did.
+		const std::string& startError() const { return startFailure; }
 		// --sci-port (#348, debug/sci_serial.h): the listening port every start()'s SH-2s are wired to; `port` outlives
 		// the runs. Set before start().
 		void setSciPort(debug::SciPort* port) { sciPort = port; }
 		bool startPending() const { return pauseAtStart; }     // no start() came since startPaused()
-		void cancelStartPaused() { pauseAtStart = false; }
+		void cancelStartPaused() { pauseAtStart = false; startFolder.clear(); }
 
 	private:
 		struct Debugger;    // the Session and its host (core_thread.cpp)
@@ -272,6 +276,8 @@ namespace app
 		std::atomic<bool> askPending{false}, detachPending{false}, held{false};
 		bool frameFailed = false;
 		bool pauseAtStart = false;
+		std::filesystem::path startFolder;   // startPaused()'s `within`, for the next start()
+		std::string startFailure;
 		bool serving = false;       // the core thread's: a closure of call() is being served
 		// The frame loop's, from one frame to the next.
 		struct Loop
