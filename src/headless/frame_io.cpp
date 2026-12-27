@@ -3,9 +3,9 @@
  *    Description:  What sdk/tests/frame.mjs does around htmlsaturn's frame, for the native headless (#36): the
  *                  input steps of --input and the chips' memories of --dump, with both backup memories (#32) and
  *                  a RAM cartridge's DRAM (cheviman/saturn-fullset#388).
- *    Version:      0.3.1
+ *    Version:      0.3.2
  *    Created:      22-11-2026
- *    Modified:     27-12-2026 (0.3.1: paths taken as UTF-8, #356), 21-12-2026 (0.3.0: each field read back, a step from parsed JSON and to it, for the recordings of
+ *    Modified:     27-12-2026 (0.3.2: arguments and paths as UTF-8, #356), 27-12-2026 (0.3.1: paths taken as UTF-8, #356), 21-12-2026 (0.3.0: each field read back, a step from parsed JSON and to it, for the recordings of
  *                  #261); 04-12-2026
  *    Author:       Sebastian Toyos
  */
@@ -204,7 +204,7 @@ namespace saturn
 
 	std::vector<InputStep> readInputSteps(const std::string& path, int frames)
 	{
-		std::ifstream file(path, std::ios::binary);
+		std::ifstream file(pathFromUtf8(path), std::ios::binary);
 		if (!file)
 			throw std::runtime_error(path + ": can't read");
 

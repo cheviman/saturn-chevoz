@@ -3,12 +3,13 @@
  *    Description:  chevoz_headless --zones <file> (cheviman/saturn-fullset#693): the program's profiling zones (Janus's <sys/profile.h>),
  *                  each one's start and end cycle on the SH-2 that ran it, written as a Perfetto (Chrome trace JSON)
  *                  file with V-blank-in and the VDP1's drawings on the same timeline.
- *    Version:      0.1.1
+ *    Version:      0.1.2
  *    Created:      12-12-2026
- *    Modified:     21-12-2026 (0.1.1: #267, events placed by cycles + busClock, the per-frame anchors gone), 12-12-2026
+ *    Modified:     27-12-2026 (0.1.2: arguments and paths as UTF-8, #356), 21-12-2026 (0.1.1: #267, events placed by cycles + busClock, the per-frame anchors gone), 12-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "headless/zones_out.h"
+#include "machine/host_text.h"
 
 #include <cstdio>
 #include <iostream>
@@ -58,7 +59,7 @@ namespace
 bool ZonesWriter::open(const std::string& path)
 {
 	// Binary: no "\r\n" on Windows, so the file is the same byte for byte on every platform.
-	this->_file.open(path, std::ios::binary);
+	this->_file.open(pathFromUtf8(path), std::ios::binary);
 	return this->_file.is_open();
 }
 

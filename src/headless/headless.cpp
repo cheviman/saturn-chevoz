@@ -1,9 +1,9 @@
 /**
  *    Name:         headless.cpp
  *    Description:  Runs the native emulator without a window, frame by frame; a line-for-line port of htmlsaturn's headless.mjs.
- *    Version:      0.24.0
+ *    Version:      0.24.1
  *    Created:      17-11-2026
- *    Modified:     26-12-2026 (0.24.0: --sci-in, --sci-port and --sci-link, #348; 0.23.0: --comms-link, #317; 0.22.0: --cart-flash, #316), 22-12-2026 (0.21.0: --dsp-ring-notices, #328), 21-12-2026 (0.20.0: --se-live, Saturn Explorer's live protocol, #34; 0.19.0: --record and --replay, and machine.h's fnv1a in place of this file's copy, #261; 0.18.1: --cart ar, #295; 0.18.0: --drive-disc, #299; 0.17.0: --sci-until-prefix and --sci-until-then, and --sci-until given more than
+ *    Modified:     27-12-2026 (0.24.1: arguments and paths as UTF-8, #356), 26-12-2026 (0.24.0: --sci-in, --sci-port and --sci-link, #348; 0.23.0: --comms-link, #317; 0.22.0: --cart-flash, #316), 22-12-2026 (0.21.0: --dsp-ring-notices, #328), 21-12-2026 (0.20.0: --se-live, Saturn Explorer's live protocol, #34; 0.19.0: --record and --replay, and machine.h's fnv1a in place of this file's copy, #261; 0.18.1: --cart ar, #295; 0.18.0: --drive-disc, #299; 0.17.0: --sci-until-prefix and --sci-until-then, and --sci-until given more than
  *                  once, #257; 0.16.0: --counts, #292, and --profile, #229);
  *                  16-12-2026 (0.15.1: #280, scuHeld in the SCU line; 0.15.0: --drive console|ode, and CHEVOZ_DRIVE for
  *                  the run that doesn't give it, the MCP's too, #235);
@@ -119,6 +119,13 @@ static void printLogLine(const std::string& line)
 
 int main(int argc, char** argv)
 {
+	// Every argument as UTF-8 from here on (#356): each path below goes through pathFromUtf8.
+	std::vector<std::string> arguments = hostArgs(argc, argv);
+	std::vector<char*> argumentPointers;
+	for(std::string& argument : arguments) argumentPointers.push_back(argument.data());
+	argumentPointers.push_back(nullptr);
+	argc = static_cast<int>(arguments.size());
+	argv = argumentPointers.data();
 	// --log-source <mmio|cdblock|loader> (#92), with any mode, taken out before the mode reads its options: its lines
 	// go to stderr and to the run's log, which --se-live's log block reads; under --mcp to that log alone.
 	{
@@ -183,12 +190,12 @@ int main(int argc, char** argv)
 			for(int i = 2; i < argc; i += 2)
 			{
 				const std::string option = argv[i];
-				if(i + 1 < argc && option == "--bios") mcp.bios = utf8Of(fs::path(argv[i + 1]));   // the MCP's paths are UTF-8 (#356)
+				if(i + 1 < argc && option == "--bios") mcp.bios = argv[i + 1];
 				else if(i + 1 < argc && option == "--cart") mcp.cart = argv[i + 1];
 				else if(i + 1 < argc && option == "--proposals") mcp.proposals = argv[i + 1];
 				else if(i + 1 < argc && option == "--gh") mcp.gh = argv[i + 1];
 				else if(i + 1 < argc && option == "--gh-repo") mcp.ghRepo = argv[i + 1];
-				else if(i + 1 < argc && option == "--files") files = argv[i + 1];
+				else if(i + 1 < argc && option == "--files") files = pathFromUtf8(argv[i + 1]);
 				else if(int at = i; takeAlertOption(argc, argv, at, mcp.alerts, alertError))
 				{
 					if(!alertError.empty()) { std::cerr << "HEADLESS: " << alertError << std::endl; return 2; }
@@ -581,17 +588,17 @@ int main(int argc, char** argv)
 		}
 		std::ostream& out = (traceMode || frameMode) ? std::clog : std::cout;
 
-		out << "HEADLESS: BIOS = " << fs::path(biosPath).filename().string() << std::endl;
+		out << "HEADLESS: BIOS = " << utf8Of(pathFromUtf8(biosPath).filename()) << std::endl;
 		out << "HEADLESS: game = " << gamePath << std::endl;
 		out << "HEADLESS: frame cap = " << maxFrames << std::endl;
 		out << "HEADLESS: drive = " << driveArg << std::endl;
 		if(cdblockFirmwarePath.empty()) out << "HEADLESS: CD block = high level (no --cdblock-firmware)" << std::endl;
 		else
 		{
-			std::ifstream firmwareFile(cdblockFirmwarePath, std::ios::binary);
+			std::ifstream firmwareFile(pathFromUtf8(cdblockFirmwarePath), std::ios::binary);
 			if(firmwareFile.is_open()) cdblockFirmware.assign(std::istreambuf_iterator<char>(firmwareFile), std::istreambuf_iterator<char>());
 			if(cdblockFirmware.empty()) out << "HEADLESS: CD block = high level: --cdblock-firmware " << cdblockFirmwarePath << " can't be read" << std::endl;
-			else out << "HEADLESS: CD block = SH-1 board, firmware " << fs::path(cdblockFirmwarePath).filename().string() << std::endl;
+			else out << "HEADLESS: CD block = SH-1 board, firmware " << utf8Of(pathFromUtf8(cdblockFirmwarePath).filename()) << std::endl;
 		}
 
 		if(!powerOnFirstArg.empty())
@@ -605,15 +612,15 @@ int main(int argc, char** argv)
 				return 2;
 			}
 			const std::string firstDisc = powerOnFirstArg.substr(0, colon);
-			std::ifstream firstBios(biosPath, std::ios::binary);
+			std::ifstream firstBios(pathFromUtf8(biosPath), std::ios::binary);
 			if(!firstBios.is_open()) { std::cerr << "HEADLESS: failed to open BIOS file: " << biosPath << std::endl; return 2; }
 			std::vector<uint8_t> firstBiosBytes((std::istreambuf_iterator<char>(firstBios)), std::istreambuf_iterator<char>());
 			// The order below, as a run's: wired, the BIOS, SMEM, the disc and its cartridge, the CPUs' tracing; the
 			// audio drained every frame, as --trace drains it.
 			build();
-			applyBios(fs::path(biosPath).filename().string(), firstBiosBytes.data(), firstBiosBytes.size());
+			applyBios(utf8Of(pathFromUtf8(biosPath).filename()), firstBiosBytes.data(), firstBiosBytes.size());
 			bus.smpcSmem = smemPowerOn;
-			try { reader = loadDiscFromCue(firstDisc); }
+			try { reader = loadDiscFromCue(pathFromUtf8(firstDisc)); }
 			catch(const DiscError& e) { std::cerr << "HEADLESS: --power-on-first: " << e.what() << std::endl; return 2; }
 			cpuSlave->tracing = true;
 			cpu->tracing = true;
@@ -629,14 +636,14 @@ int main(int argc, char** argv)
 		build();   // the regions and the chips wired as a console (machine::build, #88); a second one powers off first (#130)
 
 		// --- Boot: BIOS, disc, reset (same order as the browser) ---
-		std::ifstream biosFile(biosPath, std::ios::binary);
+		std::ifstream biosFile(pathFromUtf8(biosPath), std::ios::binary);
 		if(!biosFile.is_open())
 		{
 			std::cerr << "HEADLESS: failed to open BIOS file: " << biosPath << std::endl;
 			return 2;   // a load error, as frame.mjs's (#36)
 		}
 		std::vector<uint8_t> biosBytes((std::istreambuf_iterator<char>(biosFile)), std::istreambuf_iterator<char>());
-		applyBios(fs::path(biosPath).filename().string(), biosBytes.data(), biosBytes.size());
+		applyBios(utf8Of(pathFromUtf8(biosPath).filename()), biosBytes.data(), biosBytes.size());
 		// SMEM at power-on (#33): the bus's constructor left it at 0, a console with no battery; nothing before the
 		// first frame writes it, so this is what the BIOS's first INTBACK reads.
 		bus.smpcSmem = smemPowerOn;
@@ -646,7 +653,7 @@ int main(int argc, char** argv)
 
 		out << "HEADLESS: detected region = " << currentRegion().name << " (esPal=" << (bus.isPal() ? "true" : "false") << ")" << std::endl;
 
-		try { reader = loadDiscFromCue(gamePath); }
+		try { reader = loadDiscFromCue(pathFromUtf8(gamePath)); }
 		catch(const DiscError& e) { std::cerr << "HEADLESS: " << e.what() << std::endl; exit(1); }
 		const auto* info = reader->info();
 		std::string regions;
@@ -664,7 +671,7 @@ int main(int argc, char** argv)
 		}
 		if(!driveDiscPath.empty())
 		{
-			try { putDriveDisc(driveDiscPath); }
+			try { putDriveDisc(pathFromUtf8(driveDiscPath)); }
 			catch(const DiscError& e) { std::cerr << "HEADLESS: --drive-disc: " << e.what() << std::endl; exit(1); }
 			out << "HEADLESS: drive disc from the first CDOFF -> " << driveDiscPath << " | tracks: " << driveDisc->tracks.size() << std::endl;
 		}
@@ -692,7 +699,7 @@ int main(int argc, char** argv)
 			if(!cartFlashPath.empty())
 			{
 				flashAtStart = cart->flashImage();
-				if(!readBackupImage(cartFlashPath, flashAtStart.data(), flashAtStart.size(), loaded, error))
+				if(!readBackupImage(pathFromUtf8(cartFlashPath), flashAtStart.data(), flashAtStart.size(), loaded, error))
 				{
 					std::cerr << "HEADLESS: --cart-flash: " << error << std::endl;
 					delete vdp2; delete vdp1;
@@ -703,7 +710,7 @@ int main(int argc, char** argv)
 			}
 			if(!backupPath.empty())
 			{
-				if(!readBackupImage(backupPath, bus.backupRam.data(), bus.backupRam.size(), loaded, error))
+				if(!readBackupImage(pathFromUtf8(backupPath), bus.backupRam.data(), bus.backupRam.size(), loaded, error))
 				{
 					std::cerr << "HEADLESS: --backup: " << error << std::endl;
 					delete vdp2; delete vdp1;
@@ -713,7 +720,7 @@ int main(int argc, char** argv)
 			}
 			if(!cartBackupPath.empty())
 			{
-				if(!readBackupImage(cartBackupPath, cart->buf.data(), cart->buf.size(), loaded, error))
+				if(!readBackupImage(pathFromUtf8(cartBackupPath), cart->buf.data(), cart->buf.size(), loaded, error))
 				{
 					std::cerr << "HEADLESS: --cart-backup: " << error << std::endl;
 					delete vdp2; delete vdp1;
@@ -918,7 +925,7 @@ int main(int argc, char** argv)
 		std::ofstream frameHashes;
 		if(!frameHashesPath.empty())
 		{
-			frameHashes.open(frameHashesPath, std::ios::binary);
+			frameHashes.open(pathFromUtf8(frameHashesPath), std::ios::binary);
 			if(!frameHashes.is_open())
 			{
 				std::cerr << "HEADLESS: --frame-hashes: can't write " << frameHashesPath << std::endl;
@@ -956,7 +963,7 @@ int main(int argc, char** argv)
 		std::vector<uint8_t> stateBytes;
 		if(!loadStatePath.empty())
 		{
-			std::ifstream stateFile(loadStatePath, std::ios::binary);
+			std::ifstream stateFile(pathFromUtf8(loadStatePath), std::ios::binary);
 			stateBytes.assign(std::istreambuf_iterator<char>(stateFile), std::istreambuf_iterator<char>());
 			try
 			{
@@ -977,7 +984,7 @@ int main(int argc, char** argv)
 		// frame it starts at, after --load-state. A replay must start where its recording did, from the same state:
 		// the input of frame N means nothing to another machine. The emulator and the BIOS that made it are only
 		// said: a recording replayed on another build is what a project's test does, and its hashes judge it.
-		const std::string sourcesStamp = (fs::path(argv[0]).parent_path() / "chevoz_headless.sources").string();
+		const std::string sourcesStamp = utf8Of(pathFromUtf8(argv[0]).parent_path() / "chevoz_headless.sources");
 		if(!replayPath.empty())
 		{
 			const RecordingHeader& made = replay.header();
@@ -1143,7 +1150,7 @@ int main(int argc, char** argv)
 				std::string composeError;
 				if(!finishFrames(composeError)) { std::cout << "FAIL VDP1 compose: " << composeError << std::endl; return 1; }
 				const std::vector<uint8_t> state = saveState();
-				std::ofstream stateFile(saveStatePath, std::ios::binary);
+				std::ofstream stateFile(pathFromUtf8(saveStatePath), std::ios::binary);
 				stateFile.write(reinterpret_cast<const char*>(state.data()), static_cast<std::streamsize>(state.size()));
 				if(!stateFile) { std::cerr << "HEADLESS: --save-state: can't write " << saveStatePath << std::endl; return 2; }
 			}
@@ -1348,9 +1355,9 @@ int main(int argc, char** argv)
 			out << "HEADLESS: SMEM at the end = " << smemText(bus.smpcSmem) << " -> " << smemPath << std::endl;
 		}
 		// The backup memories back to their images (#32), after the last frame as the dump takes them.
-		if(!backupPath.empty() && !writeBackupImage(backupPath, bus.backupRam.data(), bus.backupRam.size()))
+		if(!backupPath.empty() && !writeBackupImage(pathFromUtf8(backupPath), bus.backupRam.data(), bus.backupRam.size()))
 			{ std::cerr << "HEADLESS: --backup: can't write " << backupPath << std::endl; delete vdp2; delete vdp1; return 2; }
-		if(!cartBackupPath.empty() && !writeBackupImage(cartBackupPath, cart->bufferRaw(), cart->buf.size()))
+		if(!cartBackupPath.empty() && !writeBackupImage(pathFromUtf8(cartBackupPath), cart->bufferRaw(), cart->buf.size()))
 			{ std::cerr << "HEADLESS: --cart-backup: can't write " << cartBackupPath << std::endl; delete vdp2; delete vdp1; return 2; }
 		if(!cartFlashPath.empty())
 		{
@@ -1358,7 +1365,7 @@ int main(int argc, char** argv)
 			const std::vector<uint8_t> flashNow = cart->flashImage();
 			if(flashNow != flashAtStart)
 			{
-				if(!writeBackupImage(cartFlashPath, flashNow.data(), flashNow.size()))
+				if(!writeBackupImage(pathFromUtf8(cartFlashPath), flashNow.data(), flashNow.size()))
 					{ std::cerr << "HEADLESS: --cart-flash: can't write " << cartFlashPath << std::endl; delete vdp2; delete vdp1; return 2; }
 				out << "HEADLESS: cartridge flash written -> " << cartFlashPath << std::endl;
 			}

@@ -2,13 +2,14 @@
  *    Name:         se_live.cpp
  *    Description:  Saturn Explorer's live tap (#34): its protocol (version 25) over a debug::Session, and the loop that
  *                  serves it on se_live_channel's stream. se_live.h says what is served and what is left out.
- *    Version:      0.2.0
+ *    Version:      0.2.1
  *    Created:      21-12-2026
- *    Modified:     26-12-2026 (0.2.0: #319, the v14 voices)
+ *    Modified:     27-12-2026 (0.2.1: arguments and paths as UTF-8, #356), 26-12-2026 (0.2.0: #319, the v14 voices)
  *    Author:       Sebastian Toyos
  */
 
 #include "debug/se_live.h"
+#include "machine/host_text.h"
 #include "debug/log_stream.h"
 #include "debug/se_live_channel.h"
 
@@ -620,7 +621,7 @@ namespace debug
 		std::ofstream hashes;
 		if(!options.frameHashes.empty())
 		{
-			hashes.open(options.frameHashes, std::ios::binary | std::ios::trunc);
+			hashes.open(pathFromUtf8(options.frameHashes), std::ios::binary | std::ios::trunc);
 			if(!hashes) { log << "SE-LIVE: can't write " << options.frameHashes << std::endl; return 2; }
 		}
 		SeLiveTap tap(session);

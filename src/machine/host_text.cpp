@@ -1,9 +1,9 @@
 /**
  *    Name:         host_text.cpp
  *    Description:  machine/host_text.h (#356).
- *    Version:      0.1.0
+ *    Version:      0.1.1
  *    Created:      27-12-2026
- *    Modified:     27-12-2026
+ *    Modified:     27-12-2026 (0.1.1: arguments and paths as UTF-8, #356), 27-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "machine/host_text.h"
@@ -14,6 +14,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include <shellapi.h>
 #endif
 
 namespace saturn
@@ -116,6 +117,21 @@ namespace saturn
 #else
 		return std::filesystem::path(text);
 #endif
+	}
+
+	std::vector<std::string> hostArgs(int argc, char** argv)
+	{
+#ifdef _WIN32
+		int count = 0;
+		if(wchar_t** wide = CommandLineToArgvW(GetCommandLineW(), &count))
+		{
+			std::vector<std::string> args;
+			for(int i = 0; i < count; i++) args.push_back(utf8Of(std::filesystem::path(wide[i])));
+			LocalFree(wide);
+			return args;
+		}
+#endif
+		return std::vector<std::string>(argv, argv + argc);
 	}
 
 	std::string systemText(const std::error_code& error)

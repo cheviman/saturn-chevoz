@@ -1,12 +1,13 @@
 /**
  *    Name:         cpu_counts.cpp
  *    Description:  chevoz_headless --counts (#292) and --profile (#229): cpu_counts.h has the formats.
- *    Version:      0.1.0
+ *    Version:      0.1.1
  *    Created:      21-12-2026
- *    Modified:     21-12-2026
+ *    Modified:     27-12-2026 (0.1.1: arguments and paths as UTF-8, #356), 21-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "headless/cpu_counts.h"
+#include "machine/host_text.h"
 
 #include "sh2/sh2.h"
 
@@ -48,7 +49,7 @@ namespace
 
 bool CpuCountsWriter::openCounts(const std::string& path)
 {
-	_counts.open(path, std::ios::binary);
+	_counts.open(pathFromUtf8(path), std::ios::binary);
 	if(!_counts.is_open()) return false;
 	_counts << "# chevoz_headless --counts (cpu_counts.h): <frame> <master|slave> <instructions> <cycles> <fetch-misses> <uncached-fetches> <idle> <exceptions>\n";
 	return true;
@@ -66,7 +67,7 @@ bool CpuCountsWriter::setProfile(const std::string& argument, std::string& error
 	}
 	_profileFrame = frame;
 	_profilePath = argument.substr(colon + 1);
-	_profile.open(_profilePath, std::ios::binary);
+	_profile.open(pathFromUtf8(_profilePath), std::ios::binary);
 	if(!_profile.is_open())
 	{
 		error = "can't write " + _profilePath;

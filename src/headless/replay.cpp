@@ -1,9 +1,9 @@
 /**
  *    Name:         replay.cpp
  *    Description:  A run's input recorded and played back (#261): replay.h has the file's format.
- *    Version:      0.2.1
+ *    Version:      0.2.2
  *    Created:      21-12-2026
- *    Modified:     27-12-2026 (0.2.1: paths taken as UTF-8, #356), 26-12-2026 (0.2.0: the header's "machine", #261), 21-12-2026
+ *    Modified:     27-12-2026 (0.2.2: arguments and paths as UTF-8, #356), 27-12-2026 (0.2.1: paths taken as UTF-8, #356), 26-12-2026 (0.2.0: the header's "machine", #261), 21-12-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -90,7 +90,7 @@ namespace saturn
 		h.stateVersion = machine::STATE_VERSION;
 		if(!sourcesStamp.empty())
 		{
-			std::ifstream stamp(sourcesStamp, std::ios::binary);
+			std::ifstream stamp(pathFromUtf8(sourcesStamp), std::ios::binary);
 			if(stamp)
 			{
 				const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(stamp)), std::istreambuf_iterator<char>());

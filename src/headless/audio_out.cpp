@@ -2,13 +2,14 @@
  *    Name:         audio_out.cpp
  *    Description:  The SCSP's output out of the native headless (#21): the frame's drain of the engine's ring, the
  *                  hash of diag/audio-hash.mjs and the 32-bit float WAV of --audio.
- *    Version:      0.1.0
+ *    Version:      0.1.1
  *    Created:      22-11-2026
- *    Modified:     22-11-2026
+ *    Modified:     27-12-2026 (0.1.1: arguments and paths as UTF-8, #356), 22-11-2026
  *    Author:       Sebastian Toyos
  */
 
 #include "headless/audio_out.h"
+#include "machine/host_text.h"
 #include "scsp/scsp.h"
 
 #include <cstring>
@@ -65,7 +66,11 @@ namespace saturn
 
 	bool WavFloatWriter::open(const std::string& path)
 	{
+#ifdef _WIN32
+		file = _wfopen(pathFromUtf8(path).c_str(), L"wb");
+#else
 		file = std::fopen(path.c_str(), "wb");
+#endif
 		if(!file) return false;
 		// The sizes go as 0 and are patched at close(), when the frames are known.
 		std::fwrite("RIFF", 1, 4, file); put32(0); std::fwrite("WAVE", 1, 4, file);

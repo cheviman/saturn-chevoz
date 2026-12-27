@@ -2,13 +2,14 @@
  *    Name:         se_live_channel.cpp
  *    Description:  Saturn Explorer's live tap's stream (#34): a named pipe on Windows, a Unix domain socket on Linux and
  *                  macOS.
- *    Version:      0.1.1
+ *    Version:      0.1.2
  *    Created:      21-12-2026
- *    Modified:     21-12-2026 (0.1.1: #34, the pipe is the user's alone, as the socket's 0600)
+ *    Modified:     27-12-2026 (0.1.2: arguments and paths as UTF-8, #356), 21-12-2026 (0.1.1: #34, the pipe is the user's alone, as the socket's 0600)
  *    Author:       Sebastian Toyos
  */
 
 #include "debug/se_live_channel.h"
+#include "machine/host_text.h"
 
 #include <cstring>
 
@@ -129,7 +130,7 @@ namespace debug
 			return false;
 		}
 		SECURITY_ATTRIBUTES attributes = { sizeof(attributes), descriptor, FALSE };
-		HANDLE h = CreateNamedPipeA(endpoint.c_str(), PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
+		HANDLE h = CreateNamedPipeW(pathFromUtf8(endpoint).c_str(), PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
 			PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1, PIPE_BUFFER, PIPE_BUFFER, 0, &attributes);
 		LocalFree(descriptor);
 		if(h == INVALID_HANDLE_VALUE) { error_ = lastError(("can't serve " + endpoint).c_str()); return false; }

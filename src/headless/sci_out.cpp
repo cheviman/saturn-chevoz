@@ -3,13 +3,14 @@
  *    Description:  chevoz_headless --sci-out <file> (#31): every character the SH-2s' SCI shifts out, with
  *                  the frame, the CPU and the cycle its last stop bit ended, one text line each; --sci-until <line>
  *                  (cheviman/saturn-fullset#621) and its kin (#257): the frame in which the program's last lines came.
- *    Version:      0.3.0
+ *    Version:      0.3.1
  *    Created:      22-11-2026
- *    Modified:     21-12-2026 (0.3.0: a line's start, several waits and lines in a row, #257),
+ *    Modified:     27-12-2026 (0.3.1: arguments and paths as UTF-8, #356), 21-12-2026 (0.3.0: a line's start, several waits and lines in a row, #257),
  *                  09-12-2026 (0.2.0: SciLineWatch and --sci-until, cheviman/saturn-fullset#621)
  *    Author:       Sebastian Toyos
  */
 #include "headless/sci_out.h"
+#include "machine/host_text.h"
 
 #include <cstdio>
 
@@ -63,7 +64,7 @@ bool SciLineWatch::feed(uint8_t byte)
 
 bool SciOutWriter::open(const std::string& path)
 {
-	_file.open(path, std::ios::binary | std::ios::trunc);   // binary: "\n" on every platform, so files compare byte for byte
+	_file.open(pathFromUtf8(path), std::ios::binary | std::ios::trunc);   // binary: "\n" on every platform, so files compare byte for byte
 	return _file.is_open();
 }
 

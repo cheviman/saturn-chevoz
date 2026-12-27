@@ -1,12 +1,13 @@
 /**
  *    Name:         scu_dsp_out.cpp
  *    Description:  The SCU DSP's face of the debugging contract in chevoz_headless (cheviman/saturn-fullset#49): see scu_dsp_out.h.
- *    Version:      0.1.1
+ *    Version:      0.1.2
  *    Created:      29-11-2026
- *    Modified:     10-12-2026 (#251: the step reads the engine its hook is given)
+ *    Modified:     27-12-2026 (0.1.2: arguments and paths as UTF-8, #356), 10-12-2026 (#251: the step reads the engine its hook is given)
  *    Author:       Sebastian Toyos
  */
 #include "headless/scu_dsp_out.h"
+#include "machine/host_text.h"
 
 #include "scu/scu.h"
 
@@ -47,8 +48,9 @@ static void putWord(std::vector<char>& bytes, std::uint32_t word)
 
 static void writeFile(const std::string& dir, const std::string& name, const char* data, size_t size)
 {
-	const std::string path = (std::filesystem::path(dir) / name).string();
-	std::ofstream file(path, std::ios::binary | std::ios::trunc);   // binary: the same bytes on every platform
+	const std::filesystem::path at = pathFromUtf8(dir) / name;
+	const std::string path = utf8Of(at);
+	std::ofstream file(at, std::ios::binary | std::ios::trunc);   // binary: the same bytes on every platform
 	if(!file)
 		throw std::runtime_error("can't write " + path);
 	file.write(data, static_cast<std::streamsize>(size));
@@ -58,7 +60,7 @@ static void writeFile(const std::string& dir, const std::string& name, const cha
 
 std::string writeScuDspState(const ScuDspEngine& dsp, const std::string& dir, const std::string& stem, int frame)
 {
-	std::filesystem::create_directories(dir);
+	std::filesystem::create_directories(pathFromUtf8(dir));
 
 	// The program control port as a read gives it (scu.cpp's readRegister), without the read: a read clears V.
 	const std::uint32_t ppaf = dsp.pcp & 0x00FD00FFu;
@@ -115,7 +117,7 @@ std::string writeScuDspState(const ScuDspEngine& dsp, const std::string& dir, co
 
 bool ScuDspDebug::openTrace(const std::string& path, long maxLines)
 {
-	_trace.open(path, std::ios::binary | std::ios::trunc);   // binary: "\n" on every platform
+	_trace.open(pathFromUtf8(path), std::ios::binary | std::ios::trunc);   // binary: "\n" on every platform
 	_traceMax = maxLines;
 	return _trace.is_open();
 }
