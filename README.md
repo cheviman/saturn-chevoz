@@ -127,6 +127,9 @@ py tests/compare/backup_images.py build/chevoz_headless <bios> <roms dir> <work 
 image at power-on when the file exists, the even byte chip 0, and writes it back when a program cycle changed it
 (#316). The byte order against a cartridge's dump is not checked.
 
+`--backup-keep` loads those three images and never writes them, so a check that starts from a given memory starts
+from it every time (#358). Without it, a run that changes an image says so on stderr.
+
 `--comms-link <port>` puts a PC program on the Action Replay's Comms Link (#317): the run listens on TCP
 127.0.0.1 (port 0: the system picks one, said on stderr) and waits for it to connect. Each byte the program sends is
 one the PC writes to the card, given at INPUT once the Saturn has answered the one before; each byte the Saturn writes

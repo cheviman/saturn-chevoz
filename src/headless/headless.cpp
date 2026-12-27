@@ -1,9 +1,9 @@
 /**
  *    Name:         headless.cpp
  *    Description:  Runs the native emulator without a window, frame by frame; a line-for-line port of htmlsaturn's headless.mjs.
- *    Version:      0.25.1
+ *    Version:      0.26.0
  *    Created:      17-11-2026
- *    Modified:     27-12-2026 (0.25.1: arguments and paths as UTF-8, #356), 27-12-2026 (0.25.0: --modem-line, --modem-rate and --modem-lag, #355), 26-12-2026 (0.24.0: --sci-in, --sci-port and --sci-link, #348; 0.23.0: --comms-link, #317; 0.22.0: --cart-flash, #316), 22-12-2026 (0.21.0: --dsp-ring-notices, #328), 21-12-2026 (0.20.0: --se-live, Saturn Explorer's live protocol, #34; 0.19.0: --record and --replay, and machine.h's fnv1a in place of this file's copy, #261; 0.18.1: --cart ar, #295; 0.18.0: --drive-disc, #299; 0.17.0: --sci-until-prefix and --sci-until-then, and --sci-until given more than
+ *    Modified:     27-12-2026 (0.26.0: --backup-keep, and a changed backup image said on stderr, #358), 27-12-2026 (0.25.1: arguments and paths as UTF-8, #356), 27-12-2026 (0.25.0: --modem-line, --modem-rate and --modem-lag, #355), 26-12-2026 (0.24.0: --sci-in, --sci-port and --sci-link, #348; 0.23.0: --comms-link, #317; 0.22.0: --cart-flash, #316), 22-12-2026 (0.21.0: --dsp-ring-notices, #328), 21-12-2026 (0.20.0: --se-live, Saturn Explorer's live protocol, #34; 0.19.0: --record and --replay, and machine.h's fnv1a in place of this file's copy, #261; 0.18.1: --cart ar, #295; 0.18.0: --drive-disc, #299; 0.17.0: --sci-until-prefix and --sci-until-then, and --sci-until given more than
  *                  once, #257; 0.16.0: --counts, #292, and --profile, #229);
  *                  16-12-2026 (0.15.1: #280, scuHeld in the SCU line; 0.15.0: --drive console|ode, and CHEVOZ_DRIVE for
  *                  the run that doesn't give it, the MCP's too, #235);
@@ -295,7 +295,7 @@ int main(int argc, char** argv)
 		}
 		if(argc < 4)
 		{
-			std::cerr << "Usage: " << argv[0] << " <game folder, .cue or .chd> <frames> <bios file> [--trace [dumpFrame]] [--events=F0-F1] [--png <file>] [--input <file.json>] [--dump <dir>] [--audio <file.wav>] [--smem <8 hex digits>] [--smem-file <file>] [--cart none|backup-4m|backup-8m|backup-16m|backup-32m|ram-1m|ram-4m|ar|netlink] [--backup <file>] [--cart-backup <file>] [--cart-flash <file>] [--comms-link <port>] [--modem-line <port> [--modem-rate <bit/s>] [--modem-lag <ms>]] [--unformatted] [--full-names] [--sci-in <file> | --sci-port master:<port>[,slave:<port>] | --sci-link listen:<port>|connect:<port>] [--sci-out <file> [--sci-until <line> | --sci-until-prefix <start> [--sci-until-then <line>]...]...] [--mednafen-debug <file>] [--zones <file>] [--heaps <file> --heaps-elf <elf> [--heaps-video on]] [--counts <file>] [--profile <frame>:<file>] [--vdp2-reads <file>] [--scsp-keys <file>] [--dsp-ring-notices] [--frame-hashes <file> [--compose-inline]] [--scu-dsp-trace <file>] [--scu-dsp-trace-max <lines>] [--scu-dsp-break <pc, hex>[:<word, hex>]] [--scu-dsp-from <frame>] [--save-state <frame>:<file>] [--load-state <file>] [--power-on-first <disc>:<frames>] [--cdblock-firmware <file>] [--drive console|ode|saroo] [--drive-disc <disc>] [--record <file>] [--replay <file>] [--log]" << std::endl;
+			std::cerr << "Usage: " << argv[0] << " <game folder, .cue or .chd> <frames> <bios file> [--trace [dumpFrame]] [--events=F0-F1] [--png <file>] [--input <file.json>] [--dump <dir>] [--audio <file.wav>] [--smem <8 hex digits>] [--smem-file <file>] [--cart none|backup-4m|backup-8m|backup-16m|backup-32m|ram-1m|ram-4m|ar|netlink] [--backup <file>] [--cart-backup <file>] [--cart-flash <file>] [--backup-keep] [--comms-link <port>] [--modem-line <port> [--modem-rate <bit/s>] [--modem-lag <ms>]] [--unformatted] [--full-names] [--sci-in <file> | --sci-port master:<port>[,slave:<port>] | --sci-link listen:<port>|connect:<port>] [--sci-out <file> [--sci-until <line> | --sci-until-prefix <start> [--sci-until-then <line>]...]...] [--mednafen-debug <file>] [--zones <file>] [--heaps <file> --heaps-elf <elf> [--heaps-video on]] [--counts <file>] [--profile <frame>:<file>] [--vdp2-reads <file>] [--scsp-keys <file>] [--dsp-ring-notices] [--frame-hashes <file> [--compose-inline]] [--scu-dsp-trace <file>] [--scu-dsp-trace-max <lines>] [--scu-dsp-break <pc, hex>[:<word, hex>]] [--scu-dsp-from <frame>] [--save-state <frame>:<file>] [--load-state <file>] [--power-on-first <disc>:<frames>] [--cdblock-firmware <file>] [--drive console|ode|saroo] [--drive-disc <disc>] [--record <file>] [--replay <file>] [--log]" << std::endl;
 			std::cerr << "       " << argv[0] << " --mcp [--bios <file>] [--cart <name>] [--files <folder>] [--proposals <dir>] [--gh <full path of gh> --gh-repo <owner/name>] [--alerts] [--annotate <url> ...]: speak the Model Context Protocol over stdio, the debugging contract's calls as its tools; propose_issue writes into --proposals and files with --gh only when both are given (#7); the files a client names are inside --files, or the current folder when it holds a CMakeLists.txt (#357)" << std::endl;
 			std::cerr << "       " << argv[0] << " --gdb <port> --bios <file> [--disc <disc, folder or ELF>] [--ip <IP.BIN>] [--address <hex>] [--cart <name>] [--host <IPv4>]: serve gdb's remote protocol on that TCP port (0: the system picks one, said on stderr), on 127.0.0.1 unless --host says otherwise; the SH-2s are threads 1 (master) and 2 (slave); monitor frame, run-to <frame> and hash (cheviman/saturn-fullset#688)" << std::endl;
 			std::cerr << "       " << argv[0] << " --se-live [<pipe name or socket path> | default] --bios <file> [--disc <disc, folder or ELF>] [--ip <IP.BIN>] [--address <hex>] [--cart <name>] [--frames <n>] [--frame-hashes <file>] [--paused] [--max-speed] [--log] [--alerts] [--annotate <url> ...]: serve Saturn Explorer's live protocol (v25, its release v1.4) for its client to attach to, on \\\\.\\pipe\\SaturnExplorer (Windows) or /tmp/saturn_explorer.sock by default; frames at the machine's rate unless --max-speed; --frames ends after that many and says the hashes; --frame-hashes writes --frame-hashes' line with the state's hash after it (#34)" << std::endl;
@@ -303,7 +303,8 @@ int main(int argc, char** argv)
 			std::cerr << "  --smem: the SMPC's 4 bytes of battery-backed memory at power-on, SMEM1 first as INTBACK returns them in OREG12-15 (ST-169-R1 p.41); without it they are 0, a console with no battery (p.44) (#33)" << std::endl;
 			std::cerr << "  --smem-file: the battery: SMEM at power-on comes from the file (4 bytes; a missing file is 0, a battery just put in), and after the last frame the file gets SMEM as the run left it, so what the BIOS or the program wrote with SETSMEM is there for the next run; --smem, if given too, replaces the file's bytes at power-on (#33)" << std::endl;
 			std::cerr << "  --cart: that backup cartridge in the slot instead of the one the disc's serial asks for (#32); none: the slot empty (#38); ram-1m, ram-4m: a RAM cartridge, its DRAM in --dump's cart-dram.bin (cheviman/saturn-fullset#388); ar: the Action Replay, its two AT29C010A flash chips (erased), its Comms Link and its 4 MB of DRAM in cart-dram.bin (#295); netlink: the NetLink modem, its 16550 UART at 0x25895001 once the SMPC's command 0x0A powers it (#355)" << std::endl;
-			std::cerr << "  --backup, --cart-backup: the internal and the cartridge's backup memory, loaded from the image at power-on when the file exists and written to it at the end (#32)" << std::endl;
+			std::cerr << "  --backup, --cart-backup: the internal and the cartridge's backup memory, loaded from the image at power-on when the file exists and written to it at the end (#32); an image that changed is said on stderr (#358)" << std::endl;
+			std::cerr << "  --backup-keep: the images of --backup, --cart-backup and --cart-flash are loaded and never written, so the next run starts from the same memories (#358)" << std::endl;
 			std::cerr << "  --cart-flash: with --cart ar, the Action Replay's 256 KB of flash (the even byte chip 0), loaded from the image at power-on when the file exists and written to it at the end when a program cycle changed it (#316)" << std::endl;
 			std::cerr << "  --comms-link: with --cart ar, the PC side of the Comms Link on TCP 127.0.0.1:<port> (0: the system picks one, said on stderr), which the run waits for before it starts: each byte the PC program sends is one the PC writes to the card, the next one after the Saturn answers, and each byte the Saturn writes to OUTPUT is sent to it; when its bytes arrive is the host's time, so two runs needn't be equal (#317)" << std::endl;
 			std::cerr << "  --modem-line: with --cart netlink, the modem's phone line: a number dialled is answered by the PC program listening on TCP 127.0.0.1:<port> (nothing listening: NO CARRIER), and the call's bytes are that connection's; --modem-rate: the line's rate in bit/s (28800), a byte taking 10 bit times; --modem-lag: its delay in each direction, in ms (0). The bytes go at these times in the machine's time, but when the PC's arrive is the host's, so two runs needn't be equal. Without --modem-line there is no line: NO DIALTONE (#355)" << std::endl;
@@ -544,8 +545,11 @@ int main(int argc, char** argv)
 		bool dspRingNotices = false;
 		AlertsOptions alertsOptions;    // --alerts, --annotate (#8)
 		bool composeInline = false;
+		// --backup-keep (#358): the backup images are a run's starting point and stay as they are.
+		bool backupKeep = false;
 		for(int i = 4; i < argc; i++)
 			if(std::string(argv[i]) == "--unformatted") unformattedBackup = true;
+			else if(std::string(argv[i]) == "--backup-keep") backupKeep = true;
 			else if(std::string(argv[i]) == "--compose-inline") composeInline = true;
 			else if(std::string(argv[i]) == "--full-names") fullNamesDisc = true;
 			else if(std::string(argv[i]) == "--dsp-ring-notices") dspRingNotices = true;
@@ -697,6 +701,9 @@ int main(int argc, char** argv)
 		}
 		// The flash as this run found it: the image is written only when a program cycle left it different (#316).
 		std::vector<uint8_t> flashAtStart;
+		// What a run without an image to load says, and what one that loads it says after its name.
+		const std::string atTheEnd = backupKeep ? "kept: not written" : "written at the end";
+		const std::string keptNote = backupKeep ? " (kept: not written)" : "";
 		{
 			std::string error;
 			bool loaded = false;
@@ -710,7 +717,7 @@ int main(int argc, char** argv)
 					return 2;
 				}
 				cart->setFlashImage(flashAtStart);
-				out << "HEADLESS: cartridge flash = " << (loaded ? cartFlashPath : "(no image yet: erased, written at the end if programmed)") << std::endl;
+				out << "HEADLESS: cartridge flash = " << (loaded ? cartFlashPath + keptNote : "(no image yet: erased, " + atTheEnd + (backupKeep ? ")" : " if programmed)")) << std::endl;
 			}
 			if(!backupPath.empty())
 			{
@@ -720,7 +727,7 @@ int main(int argc, char** argv)
 					delete vdp2; delete vdp1;
 					return 2;
 				}
-				out << "HEADLESS: internal backup memory = " << (loaded ? backupPath : "(no image yet: the console's, written at the end)") << std::endl;
+				out << "HEADLESS: internal backup memory = " << (loaded ? backupPath + keptNote : "(no image yet: the console's, " + atTheEnd + ")") << std::endl;
 			}
 			if(!cartBackupPath.empty())
 			{
@@ -730,7 +737,7 @@ int main(int argc, char** argv)
 					delete vdp2; delete vdp1;
 					return 2;
 				}
-				out << "HEADLESS: cartridge backup memory = " << (loaded ? cartBackupPath : "(no image yet: the cartridge's, written at the end)") << std::endl;
+				out << "HEADLESS: cartridge backup memory = " << (loaded ? cartBackupPath + keptNote : "(no image yet: the cartridge's, " + atTheEnd + ")") << std::endl;
 			}
 		}
 		if(cart) out << "HEADLESS: cartridge = " << cart->name << " (id " << hexStr(cart->id, 2) << ")" << (unformattedBackup ? ", unformatted" : "") << std::endl;
@@ -1389,20 +1396,38 @@ int main(int argc, char** argv)
 			catch(const std::exception& e) { std::cerr << "HEADLESS: --smem-file: " << e.what() << std::endl; delete vdp2; delete vdp1; return 2; }
 			out << "HEADLESS: SMEM at the end = " << smemText(bus.smpcSmem) << " -> " << smemPath << std::endl;
 		}
-		// The backup memories back to their images (#32), after the last frame as the dump takes them.
-		if(!backupPath.empty() && !writeBackupImage(pathFromUtf8(backupPath), bus.backupRam.data(), bus.backupRam.size()))
-			{ std::cerr << "HEADLESS: --backup: can't write " << backupPath << std::endl; delete vdp2; delete vdp1; return 2; }
-		if(!cartBackupPath.empty() && !writeBackupImage(pathFromUtf8(cartBackupPath), cart->bufferRaw(), cart->buf.size()))
-			{ std::cerr << "HEADLESS: --cart-backup: can't write " << cartBackupPath << std::endl; delete vdp2; delete vdp1; return 2; }
-		if(!cartFlashPath.empty())
+		// The backup memories back to their images (#32), after the last frame as the dump takes them, unless
+		// --backup-keep. An image whose bytes this changes is said on stderr (#358): a second run from it isn't the first.
+		const auto writeImage = [](const char* option, const std::string& file, const uint8_t* data, size_t size)
 		{
-			cart->settleFlash();
-			const std::vector<uint8_t> flashNow = cart->flashImage();
-			if(flashNow != flashAtStart)
+			const fs::path path = pathFromUtf8(file);
+			std::ifstream before(path, std::ios::binary);
+			const bool existed = before.is_open();
+			const std::vector<uint8_t> held((std::istreambuf_iterator<char>(before)), std::istreambuf_iterator<char>());
+			before.close();
+			if(!writeBackupImage(path, data, size))
 			{
-				if(!writeBackupImage(pathFromUtf8(cartFlashPath), flashNow.data(), flashNow.size()))
-					{ std::cerr << "HEADLESS: --cart-flash: can't write " << cartFlashPath << std::endl; delete vdp2; delete vdp1; return 2; }
-				out << "HEADLESS: cartridge flash written -> " << cartFlashPath << std::endl;
+				std::cerr << "HEADLESS: " << option << ": can't write " << file << std::endl;
+				return false;
+			}
+			if(existed && (held.size() != size || !std::equal(held.begin(), held.end(), data)))
+				std::cerr << "HEADLESS: " << option << ": the image was written and changed: " << file << " (--backup-keep leaves it)" << std::endl;
+			return true;
+		};
+		if(!backupKeep)
+		{
+			if((!backupPath.empty() && !writeImage("--backup", backupPath, bus.backupRam.data(), bus.backupRam.size()))
+				|| (!cartBackupPath.empty() && !writeImage("--cart-backup", cartBackupPath, cart->bufferRaw(), cart->buf.size())))
+				{ delete vdp2; delete vdp1; return 2; }
+			if(!cartFlashPath.empty())
+			{
+				cart->settleFlash();
+				const std::vector<uint8_t> flashNow = cart->flashImage();
+				if(flashNow != flashAtStart)
+				{
+					if(!writeImage("--cart-flash", cartFlashPath, flashNow.data(), flashNow.size())) { delete vdp2; delete vdp1; return 2; }
+					out << "HEADLESS: cartridge flash written -> " << cartFlashPath << std::endl;
+				}
 			}
 		}
 		// The link goes with this block: the cartridge, which outlives it, lets go of it.
