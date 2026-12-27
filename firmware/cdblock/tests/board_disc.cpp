@@ -58,7 +58,7 @@ namespace
 		uint16_t disc_check()
 		{
 			command({ 0xe000, 0, 0, 0 });
-			check(until(EFLS, DRIVE_WAIT), "EFLS for E0");
+			check(until(EFLS, CHECK_WAIT), "EFLS for E0");
 			return command({ 0xe100, 0, 0, 0 })[1];
 		}
 

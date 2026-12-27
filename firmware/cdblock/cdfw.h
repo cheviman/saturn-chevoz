@@ -126,7 +126,7 @@ typedef struct
 enum
 {
 	ACT_NONE, ACT_STOPPED, ACT_SEEK, ACT_PLAY, ACT_END, ACT_PAUSE, ACT_FULL, ACT_SCAN_SEEK, ACT_SCAN, ACT_ERROR,
-	ACT_TRAY, ACT_STANDBY
+	ACT_TRAY, ACT_STANDBY, ACT_RING
 };
 
 typedef struct
@@ -165,6 +165,7 @@ typedef struct
 {
 	uint8_t running, part, scanned, result, gate;
 	uint8_t maker_known, maker[8];   /* a SEGASYSTEM disc that passed; kept until the CD block resets */
+	uint8_t ringing;   /* the result to give when the ring seek is answered, 0 none sent */
 } cdfw_auth;
 
 typedef struct
@@ -238,6 +239,7 @@ void cdfw_play_report(const uint8_t *r);
 void cdfw_play_step(void);
 void cdfw_play_read(uint32_t from);
 void cdfw_play_return(uint32_t fad);
+void cdfw_play_ring(uint32_t fad);         /* the disc check's ring seek, drive command 02 */
 void cdfw_play_end_internal(void);   /* a file system request's end: the drive paused */
 
 /* files.c */
@@ -251,6 +253,7 @@ void cdfw_fs_step(void);
 /* auth.c */
 void cdfw_auth_command(const uint16_t cr[4]);   /* E0, E1, E2 */
 void cdfw_auth_sector(const uint8_t *sector);
+void cdfw_auth_ring(void);                 /* the drive answered the ring seek */
 int cdfw_auth_read_failed(void);
 void cdfw_auth_cut(void);
 void cdfw_auth_abort(void);

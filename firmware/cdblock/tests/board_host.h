@@ -30,6 +30,8 @@ namespace
 	constexpr uint32_t SEGMENTS_A_SECOND = 60 * 263;
 	// A command is answered within microseconds; the drive's startup takes its TOC reports and a seek.
 	constexpr double COMMAND_WAIT = 0.01, BOOT_WAIT = 1.0, DRIVE_WAIT = 3.0;
+	// E0 on a Saturn disc ends with the ring seek, the console's 4.5 s on the board's drive (#354).
+	constexpr double CHECK_WAIT = 6.0;
 
 	int failures = 0;
 	void check(bool ok, const std::string& what)

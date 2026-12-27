@@ -21,6 +21,7 @@
 #define CMD_STANDBY_READ_TOC 0x03
 #define CMD_STANDBY 0x05
 #define CMD_TRAY 0x0c
+#define CMD_RING_SEEK 0x02
 
 #define LIMIT_REPORTS 150   /* reports without reaching the target (drive.md section 6) */
 #define LIMIT_MISSING 16    /* reads again for a missing sector (section 7) */
@@ -244,6 +245,15 @@ void cdfw_play_read(uint32_t from)
 	show_target(from);
 	begin_read(from);
 	PLAY->want_track = 0;
+}
+
+/* The disc check's special seek (auth.md step 7): the drive leaves the header read for it with no pause between,
+ * and answers with report code 11. */
+void cdfw_play_ring(uint32_t fad)
+{
+	stop_intake();
+	PLAY->action = ACT_RING;
+	cdfw_drive_send(CMD_RING_SEEK, fad, 2);
 }
 
 /* The check's end: the drive back to a pause at `fad`, with no PEND (auth.md, "Completion"). */
@@ -753,6 +763,12 @@ void cdfw_play_report(const uint8_t *r)
 			PLAY->take_fad = 0;
 			cdfw_drive_send(CMD_PAUSE, 0, 2);
 		}
+		return;
+	}
+	if (code == 11 && PLAY->action == ACT_RING)
+	{
+		PLAY->action = ACT_NONE;
+		cdfw_auth_ring();
 		return;
 	}
 	if (code != 4 || !(r[0] & 0x04))
