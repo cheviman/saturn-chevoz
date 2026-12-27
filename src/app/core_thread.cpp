@@ -4,7 +4,7 @@
  *                  composed, the pad applied before each frame.
  *    Version:      0.3.7
  *    Created:      29-11-2026
- *    Modified:     27-12-2026 (0.3.7: paths taken as UTF-8, #356), 27-12-2026 (0.3.6: a question is answered once the held frame is up to date, #92), 26-12-2026 (0.3.5: --sci-port, #348; 0.3.4: the run's input recorded and replayed, #261), 21-12-2026 (0.3.3: the video viewers' read between two frames, #262),
+ *    Modified:     27-12-2026 (0.3.7: paths taken as UTF-8, #356; the lead is not read from the first sound after a start, a pause or a load, #143), 27-12-2026 (0.3.6: a question is answered once the held frame is up to date, #92), 26-12-2026 (0.3.5: --sci-port, #348; 0.3.4: the run's input recorded and replayed, #261), 21-12-2026 (0.3.3: the video viewers' read between two frames, #262),
  *                  16-12-2026 (0.3.2: the port's kind and axes, not only the pad's bytes, #260)
  *    Author:       Sebastian Toyos
  */
@@ -687,7 +687,8 @@ namespace app
 					loop.interleaved[i * 2 + 1] = sound.right[i];
 				}
 				const int queued = SDL_GetAudioStreamQueued(audio);
-				if(loop.lowQueued < 0 || queued < loop.lowQueued) loop.lowQueued = queued;
+				// The first sound after a start, a pause or a load finds the queue empty by design: neither a gap nor a lead.
+				if(loop.soundPut && (loop.lowQueued < 0 || queued < loop.lowQueued)) loop.lowQueued = queued;
 				if(loop.soundPut && queued == 0) audioDry++;
 				loop.soundPut = true;
 				// A run a debugger asked for goes as fast as the machine does: past the lead its sound isn't kept, so
