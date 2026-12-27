@@ -24,7 +24,8 @@ const char* const kHeapsToolDescription =
 	"first call starts watching: blocks asked for before it have no caller, so call it before running. elf: the program's "
 	"ELF, when load's disc was not it. frames: run that many frames first, a row of figures for each. file: also write the "
 	"record (every row since watching began, and the blocks) to this new .json file. video: each row also gives the bytes of "
-	"VDP1 VRAM, VDP2 VRAM and colour RAM the chips read (vram_map).";
+	"VDP1 VRAM, VDP2 VRAM and colour RAM the chips read (vram_map), and of sound RAM written since the write record began "
+	"(load's record_writes, or the first call with video: soundRam).";
 
 namespace
 {
@@ -52,6 +53,7 @@ std::string heapsTool(debug::Session& session, const Json& args)
 	if(frames < 0 || frames > 36000) throw debug::DebugError("heaps: frames: 0 to 36000");
 	const Json* videoArg = jsonMember(args, "video");
 	const bool video = videoArg && videoArg->type == Json::BOOL && videoArg->b;
+	if(video) tracker->watchSoundRam();
 	const size_t before = tracker->frames().size();
 	for(int64_t i = 0; i < frames; i++)
 	{

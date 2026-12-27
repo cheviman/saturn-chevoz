@@ -13,6 +13,7 @@
 extern "C" {
 #include "elf.h"
 #include "dwarf_line.h"
+#include "dwarf_info.h"
 }
 
 #include <algorithm>
@@ -69,10 +70,12 @@ namespace debug
 		elf_t elf = {};
 		dwarf_line_t lines = {};
 		bool hasLines = false;
+		dwarf_info_t info = {};
 		std::vector<Segment> segments;
 		// Here, not in ~Symbols: a constructor that throws half way frees what it read too (both are safe on empty).
 		~Tables()
 		{
+			dwarf_info_free(&info);
 			dwarf_line_free(&lines);
 			elf_free(&elf);
 		}
@@ -98,7 +101,47 @@ namespace debug
 				throw DebugError(file_.u8string() + ": " + error);
 		}
 
+		// The inlined calls, for inlinedAt. An ELF whose records can't be read still has its symbols and lines.
+		if(tables_->hasLines)
+		{
+			dwarf_info_sections_t sections = {};
+			const auto take = [&](const char* name, const uint8_t*& data, size_t& size)
+			{
+				const elf_section_t* found = elf_section_find(&tables_->elf, name);
+				if(found != NULL && found->data != NULL) { data = found->data; size = found->size; }
+			};
+			take(".debug_info", sections.info, sections.info_size);
+			take(".debug_abbrev", sections.abbrev, sections.abbrev_size);
+			take(".debug_str", sections.str, sections.str_size);
+			take(".debug_line_str", sections.line_str, sections.line_str_size);
+			take(".debug_str_offsets", sections.str_offsets, sections.str_offsets_size);
+			take(".debug_addr", sections.addr, sections.addr_size);
+			take(".debug_ranges", sections.ranges, sections.ranges_size);
+			take(".debug_rnglists", sections.rnglists, sections.rnglists_size);
+			if(!dwarf_info_read(&tables_->info, &sections, &tables_->lines, error, sizeof error))
+				dwarf_info_free(&tables_->info);
+		}
+
 		tables_->segments = readElfSegments(file_);
+	}
+
+	std::vector<std::string> Symbols::inlinedAt(uint32_t address) const
+	{
+		const dwarf_info_t& info = tables_->info;
+		const uint32_t at = address & BUS_MASK;
+		// A call's parent comes before it, so the last one that holds the address is the innermost.
+		uint32_t innermost = DWARF_INFO_NONE;
+		for(uint32_t i = 0; i < info.inline_count; ++i)
+		{
+			const dwarf_info_inline_t& call = info.inlines[i];
+			for(uint32_t r = call.range_first; r < call.range_first + call.range_count; ++r)
+				if(at >= (info.ranges[r].low & BUS_MASK) && at < (info.ranges[r].low & BUS_MASK) + (info.ranges[r].high - info.ranges[r].low))
+					innermost = i;
+		}
+		std::vector<std::string> names;
+		for(uint32_t i = innermost; i != DWARF_INFO_NONE; i = info.inlines[i].parent)
+			if(info.inlines[i].name != NULL) names.push_back(std::string("_") + info.inlines[i].name);
+		return names;
 	}
 
 	Symbols::~Symbols() = default;

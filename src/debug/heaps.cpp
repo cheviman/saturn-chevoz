@@ -12,6 +12,7 @@
 #include "debug/symbols.h"
 #include "debug/video.h"
 #include "machine/json.h"
+#include "system_bus/write_record.h"
 
 #include "mm_layout.h"
 
@@ -191,25 +192,41 @@ namespace debug
 
 	namespace
 	{
-		HeapTracker* watching = nullptr;
+		std::vector<HeapTracker*> watching;
+		// The machine has one observer: this one hands each instruction to every tracker.
+		struct Each : machine::FrameHooks
+		{
+			void sh2Before(Sh2& c) override { for(HeapTracker* t : watching) t->sh2Before(c); }
+			void sh2After(Sh2&, bool) override {}
+			void lineBegun(int32_t) override {}
+		} each;
+		std::weak_ptr<WriteRecord> shared;
 	}
 
 	HeapTracker::HeapTracker(HeapLayout layout) : layout_(std::move(layout))
 	{
 		std::sort(layout_.functions.begin(), layout_.functions.end(),
 			[](const HeapLayout::Function& a, const HeapLayout::Function& b) { return a.address < b.address; });
-		if(watching) throw DebugError("a heap reader is already watching the machine");
-		watching = this;
-		machine::frameObserver = this;
+		watching.push_back(this);
+		machine::frameObserver = &each;
 	}
 
 	HeapTracker::~HeapTracker()
 	{
-		if(watching == this)
+		watching.erase(std::remove(watching.begin(), watching.end(), this), watching.end());
+		if(watching.empty()) machine::frameObserver = nullptr;
+		if(record_ && record_.use_count() == 1 && machine::bus.writeRecord == record_.get()) machine::bus.recordWrites(nullptr);
+	}
+
+	void HeapTracker::watchSoundRam()
+	{
+		if(!record_) record_ = shared.lock();
+		if(!record_)
 		{
-			watching = nullptr;
-			machine::frameObserver = nullptr;
+			record_ = std::make_shared<WriteRecord>();
+			shared = record_;
 		}
+		if(!machine::bus.writeRecord) machine::bus.recordWrites(record_.get());
 	}
 
 	std::string HeapTracker::functionAt(uint32_t pc) const
@@ -284,6 +301,13 @@ namespace debug
 		if(video)
 			for(int m = 0; m < 3; m++)
 				f.video[m] = bytesRead(vramMap(VIDEO_MEMORIES[m]));
+		if(record_ && !machine::bus.writeRecord) machine::bus.recordWrites(record_.get());    // a load took it off
+		if(machine::bus.writeRecord)
+		{
+			const std::vector<WriteRecord::Writer>& bytes = machine::bus.writeRecord->of(WriteRecord::SOUND_RAM);
+			f.soundRam = static_cast<int64_t>(std::count_if(bytes.begin(), bytes.end(),
+				[](const WriteRecord::Writer& w) { return w.who != Initiator::NONE; }));
+		}
 		if(!frames_.empty() && frames_.back().frame == frame) frames_.back() = f;
 		else frames_.push_back(f);
 		return frames_.back();
@@ -331,6 +355,7 @@ namespace debug
 			}
 			for(int m = 0; m < 3; m++)
 				if(f.video[m] >= 0) out += std::string(",\"") + VIDEO_NAMES[m] + "\":" + std::to_string(f.video[m]);
+			if(f.soundRam >= 0) out += ",\"soundRam\":" + std::to_string(f.soundRam);
 			out += "}";
 		}
 		out += "\n],\"live\":[";

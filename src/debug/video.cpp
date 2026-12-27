@@ -574,7 +574,7 @@ namespace debug
 			explicit Names(const WriterNamer& namer) : namer_(namer) {}
 			const std::string& of(const WriteRecord::Writer& w)
 			{
-				const uint64_t key = static_cast<uint64_t>(w.who) << 40 | static_cast<uint64_t>(w.level) << 32 | w.pc;
+				const auto key = std::make_pair(static_cast<uint64_t>(w.who) << 40 | static_cast<uint64_t>(w.level) << 32 | w.pc, w.ret);
 				const auto found = names_.find(key);
 				if(found != names_.end()) return found->second;
 				static const char* const WHO[] = { "", "master", "slave", "68000", "scu-dma", "scu-dsp" };
@@ -582,6 +582,7 @@ namespace debug
 				v.who = WHO[static_cast<int>(w.who)];
 				if(w.who == Initiator::SCU_DMA) v.level = w.level;
 				v.pc = w.pc;
+				v.ret = w.ret;
 				std::string name;
 				if(namer_) name = namer_(v);
 				else
@@ -594,7 +595,7 @@ namespace debug
 			}
 		private:
 			const WriterNamer& namer_;
-			std::map<uint64_t, std::string> names_;
+			std::map<std::pair<uint64_t, uint32_t>, std::string> names_;
 		};
 	}
 

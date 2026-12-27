@@ -225,6 +225,17 @@ namespace app
 		// The alerts (#8, debug/event_watch.h) for the next start's run, which is then watched from its first frame by
 		// a debugger attached for that; `watch` outlives the run. Null: none, and nothing is attached for it.
 		void setEventWatch(debug::EventWatch* watch) { eventWatch = watch; }
+		// Something that reads the machine after every frame, on the core's thread (#263's panel). Set and read only
+		// from that thread, inside a call()'s closure, which owns nothing of it: the run's end drops it there.
+		struct FrameWatch
+		{
+			virtual ~FrameWatch() = default;
+			virtual void frameEnded(int64_t frame) = 0;
+			virtual bool readsChips() const { return false; }     // waits for the frame's composition first
+		};
+		void setFrameWatch(std::shared_ptr<FrameWatch> watch) { watcher = std::move(watch); watched = watcher != nullptr; }
+		const std::shared_ptr<FrameWatch>& frameWatch() const { return watcher; }
+		bool framesWatched() const { return watched.load(); }
 		// A breakpoint, watchpoint or step holds the machine inside a frame.
 		bool heldInFrame() const { return held.load(); }
 		// The next start's run waits paused before its first frame (the MCP's load).
@@ -245,6 +256,8 @@ namespace app
 		bool finishFrame();     // the composing thread's frame in hand
 		std::unique_ptr<Debugger> debugger;     // the core thread's
 		debug::EventWatch* eventWatch = nullptr;
+		std::shared_ptr<FrameWatch> watcher;    // the core thread's
+		std::atomic<bool> watched{false};
 		std::vector<uint8_t> biosImage;
 		std::deque<std::pair<std::function<void(debug::Session&)>, std::promise<void>>> asks;    // guarded by lock
 		std::atomic<bool> askPending{false}, detachPending{false}, held{false};

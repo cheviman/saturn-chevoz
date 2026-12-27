@@ -51,6 +51,9 @@ namespace debug
 		// The name of the function `address` is in (#321): the last function symbol at or before it whose size, when
 		// the ELF gives one, reaches it; the cache-through mirror counts as the same address. "" when none does.
 		std::string functionAt(uint32_t address) const;
+		// The functions GCC inlined whose code holds `address` (.debug_info, satsym's dwarf_info.c), the innermost
+		// first, each as its symbol would be named ('_' before it). Empty: none, or the ELF has no such records.
+		std::vector<std::string> inlinedAt(uint32_t address) const;
 
 		// The ELF's defined functions, in its symbol table's order (#263: a caller's name).
 		std::vector<Symbol> functions() const;
