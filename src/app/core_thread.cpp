@@ -2,9 +2,9 @@
  *    Name:         core_thread.cpp
  *    Description:  The machine on its own thread for chevoz's window (#88): audio-led pacing, the frame handed over
  *                  composed, the pad applied before each frame.
- *    Version:      0.3.5
+ *    Version:      0.3.6
  *    Created:      29-11-2026
- *    Modified:     26-12-2026 (0.3.5: --sci-port, #348; 0.3.4: the run's input recorded and replayed, #261), 21-12-2026 (0.3.3: the video viewers' read between two frames, #262),
+ *    Modified:     27-12-2026 (0.3.6: a question is answered once the held frame is up to date, #92), 26-12-2026 (0.3.5: --sci-port, #348; 0.3.4: the run's input recorded and replayed, #261), 21-12-2026 (0.3.3: the video viewers' read between two frames, #262),
  *                  16-12-2026 (0.3.2: the port's kind and axes, not only the pad's bytes, #260)
  *    Author:       Sebastian Toyos
  */
@@ -203,16 +203,19 @@ namespace app
 		}
 		for(auto& [ask, answer] : now)
 		{
+			std::exception_ptr failed;
 			try
 			{
 				attachDebugger();
 				serving = true;
 				ask(debugger->session);
-				answer.set_value();
 			}
-			catch(...) { answer.set_exception(std::current_exception()); }
+			catch(...) { failed = std::current_exception(); }
+			// The answer goes last: who asked reads heldInFrame() as soon as it comes, and must not find the one of before.
 			serving = false;
 			held = debugger && debugger->session.inFrame();
+			if(failed) answer.set_exception(failed);
+			else answer.set_value();
 		}
 	}
 
