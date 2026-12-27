@@ -110,6 +110,7 @@ namespace saturn
 		s.io(lastPlot);
 		s.io(lastErase);
 		s.io(_eraseDisplayed);
+		s.io(_eraseShown.ewdr); s.io(_eraseShown.ewlr); s.io(_eraseShown.ewrr);
 		s.io(_changeDue); s.io(_changeFbcr);
 		s.io(_eraseDue); s.io(_eraseField);
 		s.io(lastSwap);

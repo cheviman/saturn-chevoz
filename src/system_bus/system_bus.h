@@ -229,11 +229,13 @@ public:
     static constexpr double SMPC_PERIPH_OPTIMIZED_AT_ONCE_US = 447.0;
     // An optimized INTBACK sent 300 us before V-BLANK-IN gets no interrupt (#287: sdk/tests/smpc_intback_when,
     // smpc_intback_when_ope0 through SAROO, 16-12-2026, 30 of 30 in two runs): its collection, SMPC_PERIPH_OPTIMIZED_
-    // AT_ONCE_US long, can't end by V-BLANK-IN and is a time over (ST-169-R1 p.50). One sent 127 us before it, at line
-    // 222, was answered 453 us after the command (#155), so nearer than this to V-BLANK-IN it is answered.
-    //? Where between 127 and 300 us the console stops answering, and why line 222 is answered, is not measured: the
-    //? middle of the two is taken.
-    static constexpr double SMPC_PERIPH_ANSWERED_WITHIN_US = 213.5;
+    // AT_ONCE_US long, can't end by V-BLANK-IN and is a time over (ST-169-R1 p.50). intback_display's line 222
+    // was answered 453 us after the command (#155), so nearer than this to V-BLANK-IN it is answered. That shot goes
+    // out 218-220 us before V-BLANK-IN, not the 127 us of a line 222: the disc counts lines of 53 ticks (a field's
+    // over 263, cut to a whole tick) and a line is 53.4, on the console too.
+    //? Where between 220 and 300 us the console stops answering, and why one sent at 220 is answered, is not
+    //? measured: the middle of the two is taken.
+    static constexpr double SMPC_PERIPH_ANSWERED_WITHIN_US = 260.0;
     // The first collection after that time over isn't optimized: it begins at V-BLANK-OUT (p.55-56) and, on the same
     // run, its answer came 13701-13679 us before the next V-BLANK-IN, this long after V-BLANK-OUT.
     //? 0.23 ms more than #155's not optimized collection (SMPC_PERIPH_COLLECT_US): why is not known.
