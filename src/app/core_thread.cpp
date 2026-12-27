@@ -2,9 +2,9 @@
  *    Name:         core_thread.cpp
  *    Description:  The machine on its own thread for chevoz's window (#88): audio-led pacing, the frame handed over
  *                  composed, the pad applied before each frame.
- *    Version:      0.3.6
+ *    Version:      0.3.7
  *    Created:      29-11-2026
- *    Modified:     27-12-2026 (0.3.6: a question is answered once the held frame is up to date, #92), 26-12-2026 (0.3.5: --sci-port, #348; 0.3.4: the run's input recorded and replayed, #261), 21-12-2026 (0.3.3: the video viewers' read between two frames, #262),
+ *    Modified:     27-12-2026 (0.3.7: paths taken as UTF-8, #356), 27-12-2026 (0.3.6: a question is answered once the held frame is up to date, #92), 26-12-2026 (0.3.5: --sci-port, #348; 0.3.4: the run's input recorded and replayed, #261), 21-12-2026 (0.3.3: the video viewers' read between two frames, #262),
  *                  16-12-2026 (0.3.2: the port's kind and axes, not only the pad's bytes, #260)
  *    Author:       Sebastian Toyos
  */
@@ -236,7 +236,7 @@ namespace app
 	{
 		if(started()) { error = "the machine is already running a disc"; return false; }
 		startFailure.clear();
-		std::ifstream biosFile(biosPath, std::ios::binary);
+		std::ifstream biosFile(pathFromUtf8(biosPath), std::ios::binary);
 		if(!biosFile.is_open()) { error = "can't read the BIOS file " + biosPath; return false; }
 		std::vector<uint8_t> biosBytes((std::istreambuf_iterator<char>(biosFile)), std::istreambuf_iterator<char>());
 
@@ -304,22 +304,22 @@ namespace app
 			for(char& c : name) if(!std::isalnum(static_cast<unsigned char>(c)) && c != '-' && c != '_' && c != '.') c = '_';
 			if(name.empty()) name = "_";
 			std::error_code made;
-			fs::create_directories(backupFolder, made);
-			backupPath = (fs::path(backupFolder) / (name + ".internal.bkr")).string();
-			cartBackupPath = (fs::path(backupFolder) / (name + ".cart.bkr")).string();
+			fs::create_directories(pathFromUtf8(backupFolder), made);
+			backupPath = utf8Of(pathFromUtf8(backupFolder) / (name + ".internal.bkr"));
+			cartBackupPath = utf8Of(pathFromUtf8(backupFolder) / (name + ".cart.bkr"));
 		}
 		if(!backupPath.empty())
 		{
 			bool loaded = false;
 			std::string why;
-			if(!readBackupImage(backupPath, bus.backupRam.data(), bus.backupRam.size(), loaded, why)) { error = why; return false; }
+			if(!readBackupImage(pathFromUtf8(backupPath), bus.backupRam.data(), bus.backupRam.size(), loaded, why)) { error = why; return false; }
 			backupText = loaded ? "internal: loaded" : "internal: new";
 		}
 		if(!cartBackupPath.empty() && cart && cart->bupram)
 		{
 			bool loaded = false;
 			std::string why;
-			if(!readBackupImage(cartBackupPath, cart->buf.data(), cart->buf.size(), loaded, why)) { error = why; return false; }
+			if(!readBackupImage(pathFromUtf8(cartBackupPath), cart->buf.data(), cart->buf.size(), loaded, why)) { error = why; return false; }
 			backupText += std::string(backupText.empty() ? "" : ", ") + (loaded ? "cartridge: loaded" : "cartridge: new");
 		}
 		bus.backupDirty = false;
@@ -377,7 +377,7 @@ namespace app
 			if(!startStatePath.empty())
 			{
 				beside = record + ".state";
-				std::ofstream out(beside, std::ios::binary | std::ios::trunc);
+				std::ofstream out(pathFromUtf8(beside), std::ios::binary | std::ios::trunc);
 				out.write(reinterpret_cast<const char*>(state.data()), static_cast<std::streamsize>(state.size()));
 				if(!out) { error = "--record: can't write " + beside; return false; }
 			}
@@ -638,12 +638,12 @@ namespace app
 		std::string text;
 		if(!backupPath.empty() && bus.backupDirty)
 		{
-			if(writeBackupImage(backupPath, bus.backupRam.data(), bus.backupRam.size())) bus.backupDirty = false;
+			if(writeBackupImage(pathFromUtf8(backupPath), bus.backupRam.data(), bus.backupRam.size())) bus.backupDirty = false;
 			else std::cerr << "chevoz: can't write the backup memory to " << backupPath << std::endl;
 		}
 		if(!cartBackupPath.empty() && cart && cart->bupram && cart->dirty)
 		{
-			if(writeBackupImage(cartBackupPath, cart->bufferRaw(), cart->buf.size())) cart->clearDirty();
+			if(writeBackupImage(pathFromUtf8(cartBackupPath), cart->bufferRaw(), cart->buf.size())) cart->clearDirty();
 			else std::cerr << "chevoz: can't write the cartridge's backup memory to " << cartBackupPath << std::endl;
 		}
 		backupDirtySince = -1;

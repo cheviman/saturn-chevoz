@@ -3,9 +3,9 @@
  *    Description:  chevoz, the native emulator with a window (#88): SDL3 for the window, audio, gamepads and file
  *                  dialogs, SDL_GPU to present, Dear ImGui for the menus; the machine runs on its own thread. The
  *                  gallery (#90) is the first screen once a library folder is chosen; before, the set up screen (#137).
- *    Version:      0.5.1
+ *    Version:      0.5.2
  *    Created:      29-11-2026
- *    Modified:     26-12-2026 (0.5.1: --sci-port, #348), 22-12-2026 (#137: the set up screen), 18-12-2026 (0.4.8: the open stall after the new-window fallback, #293; 0.4.7: Direct3D 12's software
+ *    Modified:     27-12-2026 (0.5.2: paths taken as UTF-8, #356), 26-12-2026 (0.5.1: --sci-port, #348), 22-12-2026 (#137: the set up screen), 18-12-2026 (0.4.8: the open stall after the new-window fallback, #293; 0.4.7: Direct3D 12's software
  *                  adapter, WARP, on request or when the GPU fails before the first frame, #293; 0.4.6: a lost GPU
  *                  device ends the window with a message, not a crash, #293),
  *                  17-12-2026 (0.4.5: the window opens without sound when SDL's audio can't start, cheviman/saturn-fullset#866),
@@ -202,7 +202,7 @@ namespace app
 	// The frame hashes of a capped run, one line a frame, as chevoz_headless --frame-hashes writes them.
 	static bool writeHashes(const CoreThread& core, const std::string& out)
 	{
-		std::ofstream file(out, std::ios::binary);
+		std::ofstream file(pathFromUtf8(out), std::ios::binary);
 		if(!file.is_open()) { std::fprintf(stderr, "chevoz: --frame-hashes: can't write %s\n", out.c_str()); return false; }
 		char line[64];
 		for(const FrameHash& h : core.frameHashes())
@@ -275,7 +275,7 @@ namespace app
 		std::ofstream endStates;
 		if(!endStatePath.empty())
 		{
-			endStates.open(endStatePath, std::ios::binary);
+			endStates.open(pathFromUtf8(endStatePath), std::ios::binary);
 			if(!endStates.is_open()) { std::fprintf(stderr, "chevoz: --end-state: can't write %s\n", endStatePath.c_str()); SDL_Quit(); return 1; }
 		}
 		std::unique_ptr<saturn::Alerts> alerts;     // outlives the core's thread, which feeds it
@@ -368,7 +368,7 @@ namespace app
 	public:
 		bool open(const std::string& path)
 		{
-			std::ifstream in(path);
+			std::ifstream in(pathFromUtf8(path));
 			if(!in.is_open()) return false;
 			std::string line;
 			while(std::getline(in, line))
@@ -378,7 +378,7 @@ namespace app
 				if(start == std::string::npos || line[start] == '#') continue;
 				lines.push_back(line.substr(start));
 			}
-			log.open(path + ".log", std::ios::binary);
+			log.open(pathFromUtf8(path + ".log"), std::ios::binary);
 			// SDL drops a pad's events while the window isn't focused (its default): a scripted run on a machine in use
 			// lost a press that way (measured), so the script's pad works in the background. Only here: a real pad
 			// stays tied to the focused window.
@@ -679,7 +679,7 @@ namespace app
 	// in the settings, one given with --bios is this run's.
 	static void chooseBios(App& app, const std::string& path, bool remember)
 	{
-		std::ifstream file(path, std::ios::binary);
+		std::ifstream file(pathFromUtf8(path), std::ios::binary);
 		std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
 		const BiosCheck check = checkBios(bytes.data(), bytes.size(), path);
 		if(!file.is_open() || check.verdict == BiosVerdict::NOT_A_BIOS)
@@ -748,7 +748,7 @@ namespace app
 		if(!dataFolder.empty())
 		{
 			std::error_code made;
-			std::filesystem::create_directories(dataFolder, made);
+			std::filesystem::create_directories(pathFromUtf8(dataFolder), made);
 		}
 		else if(char* pref = SDL_GetPrefPath(PREF_ORG, PREF_APP))
 		{

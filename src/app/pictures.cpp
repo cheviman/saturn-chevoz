@@ -2,16 +2,20 @@
  *    Name:         pictures.cpp
  *    Description:  The gallery's pictures as GPU textures (#90): decoded by stb_image on a thread, uploaded in the
  *                  frame's copy pass as present.cpp uploads the machine's frame.
- *    Version:      0.1.1
+ *    Version:      0.1.2
  *    Created:      29-11-2026
- *    Modified:     18-12-2026 (0.1.1: moveTo, the GPU device replaced at the start, #293), 29-11-2026
+ *    Modified:     27-12-2026 (0.1.2: paths taken as UTF-8, #356), 18-12-2026 (0.1.1: moveTo, the GPU device replaced at the start, #293), 29-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "app/pictures.h"
+#include "machine/host_text.h"
 
 #include "stb_image.h"
 
+#include <climits>
 #include <cstring>
+#include <fstream>
+#include <iterator>
 
 namespace saturn
 {
@@ -78,6 +82,21 @@ namespace app
 		device = next;
 	}
 
+	bool decodePicture(const std::string& path, std::vector<uint8_t>& rgba, int& width, int& height)
+	{
+		// Read here and decoded from memory: stb_image's own file read takes the code page's bytes (#356).
+		std::ifstream in(pathFromUtf8(path), std::ios::binary);
+		const std::vector<uint8_t> file((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+		if(file.empty() || file.size() > INT_MAX) return false;
+		int n = 0;
+		stbi_uc* pixels = stbi_load_from_memory(file.data(), (int)file.size(), &width, &height, &n, PICTURE_CHANNELS);
+		if(!pixels) return false;
+		const bool ok = width > 0 && height > 0;
+		if(ok) rgba.assign(pixels, pixels + (size_t)width * height * PICTURE_CHANNELS);
+		stbi_image_free(pixels);
+		return ok;
+	}
+
 	void Pictures::decode()
 	{
 		for(;;)
@@ -90,20 +109,20 @@ namespace app
 				path = queue.front();
 				queue.pop_front();
 			}
-			int w = 0, h = 0, n = 0;
-			stbi_uc* pixels = stbi_load(path.c_str(), &w, &h, &n, PICTURE_CHANNELS);
+			int w = 0, h = 0;
+			std::vector<uint8_t> pixels;
+			const bool decoded = decodePicture(path, pixels, w, h);
 			std::lock_guard<std::mutex> guard(lock);
 			auto it = entries.find(path);
-			if(it == entries.end()) { if(pixels) stbi_image_free(pixels); continue; }
-			if(!pixels || w <= 0 || h <= 0) it->second.state = Entry::FAILED;
+			if(it == entries.end()) continue;
+			if(!decoded) it->second.state = Entry::FAILED;
 			else
 			{
-				it->second.rgba.assign(pixels, pixels + (size_t)w * h * PICTURE_CHANNELS);
+				it->second.rgba = std::move(pixels);
 				it->second.width = w;
 				it->second.height = h;
 				it->second.state = Entry::DECODED;
 			}
-			if(pixels) stbi_image_free(pixels);
 		}
 	}
 

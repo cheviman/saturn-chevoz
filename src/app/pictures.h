@@ -2,9 +2,9 @@
  *    Name:         pictures.h
  *    Description:  The gallery's pictures as GPU textures (#90): each image file decoded once by stb_image on a
  *                  thread of its own and uploaded to an SDL_GPU texture that Dear ImGui draws.
- *    Version:      0.1.1
+ *    Version:      0.1.2
  *    Created:      29-11-2026
- *    Modified:     18-12-2026 (0.1.1: moveTo, the GPU device replaced at the start, #293), 29-11-2026
+ *    Modified:     27-12-2026 (0.1.2: paths taken as UTF-8, #356), 18-12-2026 (0.1.1: moveTo, the GPU device replaced at the start, #293), 29-11-2026
  *    Author:       Sebastian Toyos
  */
 #pragma once
@@ -24,6 +24,10 @@ namespace saturn
 {
 namespace app
 {
+	// A picture file's RGBA pixels, row after row; false when it can't be read or decoded. `path` is UTF-8, which
+	// stb_image's own file read would take as the code page's (#356).
+	bool decodePicture(const std::string& path, std::vector<uint8_t>& rgba, int& width, int& height);
+
 	class Pictures
 	{
 	public:

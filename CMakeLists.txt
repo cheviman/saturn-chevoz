@@ -1,8 +1,8 @@
 # Name:         CMakeLists.txt
 # Description:  The native debugging emulator: the core as a library, its tests, and the CD block's SH-1 board (#178).
-# Version:      0.8.35
+# Version:      0.8.36
 # Created:      16-11-2026
-# Modified:     27-12-2026 (0.8.35: #354, cd_board_ring and cd_board_seek; 0.8.34: #353, scu_dsp_data_port; 0.8.33: #352, headless_sci_dma), 26-12-2026 (0.8.32: #348, sci_serial.cpp, sh2_sci_rx and headless_sci_echo, _port and _link; 0.8.31: #347, machine_ccr_flush; 0.8.30: #307, machine_dual_bus; 0.8.29: #93, chevoz_libretro; 0.8.28: #224, scu_dsp_time; 0.8.27: #208, cd_conformance and cd_conformance_sections), 22-12-2026 (0.8.26: #329, vdp1_vbe_time; 0.8.25: #284, cd_seek; 0.8.24: #137, test_app_setup; 0.8.23: #328, scsp/ring_watch.cpp and machine_dsp_ring_watch), 21-12-2026 (0.8.22: #262, ui_video.cpp in the window's development layer, and test_app_video; 0.8.21: #314, scu_dma_end_held; 0.8.20: #262, debug/video.cpp, debug_video and debug_video_samples; 0.8.19: #34, se_live.cpp and se_live_channel.cpp, and debug_se_live; 0.8.18: the headless's replay.cpp and test_replay, #261; 0.8.17: #299, cd_drive_disc; 0.8.16: #311, cd_read_file and CHEVOZ_ASAN; 0.8.15: #265, debug_write_back; 0.8.14: the headless's cpu_counts.cpp, #292 and #229; 0.8.13: test_sh2_counts, #229 and #292; 0.8.12: #241, scu_dsp_dma_program; 0.8.11: #240, scu_dsp_dma_zero_count; 0.8.10: #267, machine_slave_clock; 0.8.9: builds with no saturn-fullset beside it, its files copied in third_party/saturn-fullset
+# Modified:     27-12-2026 (0.8.36: test_app_host_names and app_host_names_window, #356), 27-12-2026 (0.8.35: #354, cd_board_ring and cd_board_seek; 0.8.34: #353, scu_dsp_data_port; 0.8.33: #352, headless_sci_dma), 26-12-2026 (0.8.32: #348, sci_serial.cpp, sh2_sci_rx and headless_sci_echo, _port and _link; 0.8.31: #347, machine_ccr_flush; 0.8.30: #307, machine_dual_bus; 0.8.29: #93, chevoz_libretro; 0.8.28: #224, scu_dsp_time; 0.8.27: #208, cd_conformance and cd_conformance_sections), 22-12-2026 (0.8.26: #329, vdp1_vbe_time; 0.8.25: #284, cd_seek; 0.8.24: #137, test_app_setup; 0.8.23: #328, scsp/ring_watch.cpp and machine_dsp_ring_watch), 21-12-2026 (0.8.22: #262, ui_video.cpp in the window's development layer, and test_app_video; 0.8.21: #314, scu_dma_end_held; 0.8.20: #262, debug/video.cpp, debug_video and debug_video_samples; 0.8.19: #34, se_live.cpp and se_live_channel.cpp, and debug_se_live; 0.8.18: the headless's replay.cpp and test_replay, #261; 0.8.17: #299, cd_drive_disc; 0.8.16: #311, cd_read_file and CHEVOZ_ASAN; 0.8.15: #265, debug_write_back; 0.8.14: the headless's cpu_counts.cpp, #292 and #229; 0.8.13: test_sh2_counts, #229 and #292; 0.8.12: #241, scu_dsp_dma_program; 0.8.11: #240, scu_dsp_dma_zero_count; 0.8.10: #267, machine_slave_clock; 0.8.9: builds with no saturn-fullset beside it, its files copied in third_party/saturn-fullset
 #               and checked by fullset_copies; the stamp's paths from chevoz's root, #300),
 #               18-12-2026 (0.8.8: the patches go on copies in the build folder, the submodules stay clean, #294; 0.8.7: SDL's patch guards a lost device's uniform buffers, and Dear ImGui's patch, #293;
 #               0.8.6: SDL's patch applied at configure, cmake/patches.cmake, #293),
@@ -1151,15 +1151,15 @@ add_executable(test_machine_ccr_flush tests/machine/ccr_flush.cpp)
 target_link_libraries(test_machine_ccr_flush PRIVATE chevoz_machine)
 add_test(NAME machine_ccr_flush COMMAND test_machine_ccr_flush)
 # The player's settings file (#91): written, read back after a restart, a game's value over the global one.
-add_executable(test_app_settings tests/app/settings.cpp src/app/settings.cpp)
+add_executable(test_app_settings tests/app/settings.cpp src/app/settings.cpp src/machine/host_text.cpp)
 target_include_directories(test_app_settings PRIVATE src)
 add_test(NAME app_settings COMMAND test_app_settings ${CMAKE_CURRENT_BINARY_DIR})
 # The save state's slot files: date, frame, thumbnail and state read back, a foreign or cut file an empty slot.
-add_executable(test_app_state_slots tests/app/state_slots.cpp src/app/state_slots.cpp)
+add_executable(test_app_state_slots tests/app/state_slots.cpp src/app/state_slots.cpp src/machine/host_text.cpp)
 target_include_directories(test_app_state_slots PRIVATE src)
 add_test(NAME app_state_slots COMMAND test_app_state_slots ${CMAKE_CURRENT_BINARY_DIR})
 # The log file: std::cerr and std::clog line by line with the time, two threads' lines whole, the run before's kept.
-add_executable(test_app_log_file tests/app/log_file.cpp src/app/log_file.cpp)
+add_executable(test_app_log_file tests/app/log_file.cpp src/app/log_file.cpp src/machine/host_text.cpp)
 target_include_directories(test_app_log_file PRIVATE src)
 find_package(Threads REQUIRED)
 target_link_libraries(test_app_log_file PRIVATE Threads::Threads)
@@ -1252,6 +1252,11 @@ if(CHEVOZ_WINDOW)
 	src/app/mcp_window.cpp src/headless/mcp.cpp src/headless/mcp_heaps.cpp src/headless/alerts_run.cpp $<TARGET_OBJECTS:chevoz_stb_image> ${FONTS_CPP} ${FONT_FILES})
 	target_include_directories(chevoz PRIVATE ${FULLSET_COPIES}/tools/third_party/stb)
 	target_link_libraries(chevoz PRIVATE chevoz_machine chevoz_imgui satdsp_dis)
+	# The window's program on files under a folder named with letters no one code page writes (#356).
+	if(Python3_Interpreter_FOUND)
+		add_test(NAME app_host_names_window COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/app/host_names.py
+			$<TARGET_FILE:chevoz> ${CMAKE_CURRENT_BINARY_DIR}/host-names-window-test)
+	endif()
 	# A game's own cartridge (#91), by the window's program without a window: --frames with --data.
 	if(Python3_Interpreter_FOUND)
 		add_test(NAME app_game_cart COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/app/game_cart.py
@@ -1302,6 +1307,13 @@ if(CHEVOZ_WINDOW)
 		add_test(NAME app_record_replay COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/app/record_replay.py
 			$<TARGET_FILE:test_app_record_replay> $<TARGET_FILE:chevoz_headless> ${CMAKE_CURRENT_BINARY_DIR}/record-replay-test)
 	endif()
+	# The host's own files under a folder named with letters no one code page writes (#356).
+	add_executable(test_app_host_names tests/app/host_names.cpp src/app/core_thread.cpp src/app/state_slots.cpp
+		src/app/pad_input.cpp src/app/settings.cpp src/app/log_file.cpp src/headless/replay.cpp src/headless/frame_io.cpp
+		src/app/covers.cpp src/app/library.cpp src/app/pictures.cpp $<TARGET_OBJECTS:chevoz_stb_image>)
+	target_include_directories(test_app_host_names PRIVATE ${FULLSET_COPIES}/tools/third_party/stb)
+	target_link_libraries(test_app_host_names PRIVATE chevoz_machine SDL3::SDL3-static chevoz_imgui)
+	add_test(NAME app_host_names COMMAND test_app_host_names ${CMAKE_CURRENT_BINARY_DIR}/host-names-test)
 	# What the window says before a disc boots (#130): the BIOS's area, the region notice, the one-colour frame
 	# and the no-picture notice, pure functions over synthetic headers and frames.
 	add_executable(test_app_bios_region tests/app/bios_region.cpp src/machine/host_text.cpp)

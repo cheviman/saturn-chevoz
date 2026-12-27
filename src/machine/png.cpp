@@ -2,12 +2,13 @@
  *    Name:         png.cpp
  *    Description:  The frame as a PNG, moved from the headless (#35) so chevoz's gallery (#90) writes a game's last
  *                  frame with the same writer; its CRC-32 is also the one the Redump DAT's crc field is.
- *    Version:      0.2.0
+ *    Version:      0.2.1
  *    Created:      29-11-2026
- *    Modified:     04-12-2026
+ *    Modified:     27-12-2026 (0.2.1: paths taken as UTF-8, #356), 04-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "machine/png.h"
+#include "machine/host_text.h"
 
 #include <algorithm>
 #include <fstream>
@@ -101,7 +102,7 @@ namespace machine
 	bool writePng(const std::string& path, int w, int h, const std::vector<uint8_t>& rgba)
 	{
 		const std::vector<uint8_t> file = encodePng(w, h, rgba);
-		std::ofstream f(path, std::ios::binary);
+		std::ofstream f(pathFromUtf8(path), std::ios::binary);
 		f.write(reinterpret_cast<const char*>(file.data()), static_cast<std::streamsize>(file.size()));
 		return static_cast<bool>(f);
 	}

@@ -5,9 +5,9 @@
  *                  on-screen keyboard and the settings panel. Every size below is the frame's, in points at a scale
  *                  of 1 (a 1280x720 window). And the first screen of a run with no BIOS or no library (#137), which
  *                  has no frame in the file: it is made of the gallery's bars, buttons, sizes and colours.
- *    Version:      0.2.0
+ *    Version:      0.2.1
  *    Created:      29-11-2026
- *    Modified:     22-12-2026 (#137: the set up screen), 30-11-2026
+ *    Modified:     27-12-2026 (0.2.1: paths taken as UTF-8, #356), 22-12-2026 (#137: the set up screen), 30-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "app/ui_gallery.h"
@@ -222,7 +222,7 @@ namespace app
 		{
 		case PictureSource::USER:
 		{
-			const bool covers = lower(std::filesystem::path(d.userPicture).parent_path().filename().string()) == "covers";
+			const bool covers = lower(utf8Of(pathFromUtf8(d.userPicture).parent_path().filename())) == "covers";
 			return covers ? "Your picture \xC2\xB7 covers folder" : "Your picture \xC2\xB7 beside the disc";
 		}
 		case PictureSource::FRAME: return "The game's last screen";

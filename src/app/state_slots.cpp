@@ -2,12 +2,13 @@
  *    Name:         state_slots.cpp
  *    Description:  The save state's slot files (#91): the path of a slot, the file's layout, and its read, write
  *                  and delete.
- *    Version:      0.1.0
+ *    Version:      0.1.1
  *    Created:      29-11-2026
- *    Modified:     29-11-2026
+ *    Modified:     27-12-2026 (0.1.1: paths taken as UTF-8, #356), 29-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "app/state_slots.h"
+#include "machine/host_text.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -42,7 +43,8 @@ namespace app
 	std::string stateSlotPath(const std::string& dataFolder, const std::string& product, int slot)
 	{
 		const std::string name = (slot == STATE_SLOT_QUICK) ? "quick.state" : ("slot" + std::to_string(slot) + ".state");
-		return (fs::path(dataFolder) / STATES_FOLDER / safeProduct(product) / name).string();
+		// UTF-8 in and out, as every path of the window's (#356); the functions below take it back.
+		return utf8Of(pathFromUtf8(dataFolder) / STATES_FOLDER / safeProduct(product) / name);
 	}
 
 	void makeThumbnail(const std::vector<uint8_t>& rgba, int width, int height,
@@ -193,10 +195,10 @@ namespace app
 	bool writeStateSlot(const std::string& path, const StateSlot& info, const std::vector<uint8_t>& state,
 		std::string& error)
 	{
-		const std::string tmpPath = path + ".tmp";
+		const fs::path file = pathFromUtf8(path), tmpPath = pathFromUtf8(path + ".tmp");
 
 		std::error_code ec;
-		fs::path parent = fs::path(path).parent_path();
+		const fs::path parent = file.parent_path();
 		if(!parent.empty())
 			fs::create_directories(parent, ec);
 
@@ -235,11 +237,11 @@ namespace app
 			return false;
 		}
 
-		fs::rename(tmpPath, path, ec);
+		fs::rename(tmpPath, file, ec);
 		if(ec)
 		{
-			fs::remove(path, ec);
-			fs::rename(tmpPath, path, ec);
+			fs::remove(file, ec);
+			fs::rename(tmpPath, file, ec);
 		}
 		if(ec)
 		{
@@ -257,7 +259,7 @@ namespace app
 		result.slot = slot;
 		result.exists = false;
 
-		std::ifstream in(path, std::ios::binary);
+		std::ifstream in(pathFromUtf8(path), std::ios::binary);
 		if(!in)
 			return result;
 
@@ -298,7 +300,7 @@ namespace app
 	{
 		state.clear();
 
-		std::ifstream in(path, std::ios::binary);
+		std::ifstream in(pathFromUtf8(path), std::ios::binary);
 		if(!in)
 		{
 			error = "can't open the slot's file";
@@ -370,8 +372,9 @@ namespace app
 	bool deleteStateSlot(const std::string& path)
 	{
 		std::error_code ec;
-		fs::remove(path, ec);
-		return !fs::exists(path, ec);
+		const fs::path file = pathFromUtf8(path);
+		fs::remove(file, ec);
+		return !fs::exists(file, ec);
 	}
 }
 }

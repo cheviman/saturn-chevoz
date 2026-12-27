@@ -1,9 +1,9 @@
 /**
  *    Name:         replay.cpp
  *    Description:  A run's input recorded and played back (#261): replay.h has the file's format.
- *    Version:      0.2.0
+ *    Version:      0.2.1
  *    Created:      21-12-2026
- *    Modified:     26-12-2026 (0.2.0: the header's "machine", #261), 21-12-2026
+ *    Modified:     27-12-2026 (0.2.1: paths taken as UTF-8, #356), 26-12-2026 (0.2.0: the header's "machine", #261), 21-12-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -13,6 +13,7 @@
 #include "machine/machine.h"
 #include "cart/cart.h"
 #include "machine/json.h"
+#include "machine/host_text.h"
 
 #include <cmath>
 #include <limits>
@@ -164,7 +165,7 @@ namespace saturn
 
 	bool InputRecorder::open(const std::string& path, const RecordingHeader& h, std::string& error)
 	{
-		file.open(path, std::ios::binary | std::ios::trunc);
+		file.open(pathFromUtf8(path), std::ios::binary | std::ios::trunc);
 		if(!file.is_open()) { error = "can't write " + path; return false; }
 		std::vector<std::pair<std::string, Json>> start = { { "frame", jsonNumber(static_cast<double>(h.startFrame)) } };
 		if(!h.startState.empty())
@@ -236,7 +237,7 @@ namespace saturn
 
 	void InputReplay::load(const std::string& path)
 	{
-		std::ifstream file(path, std::ios::binary);
+		std::ifstream file(pathFromUtf8(path), std::ios::binary);
 		if(!file) throw std::runtime_error(path + ": can't read");
 		std::string lineText;
 		int number = 0;
