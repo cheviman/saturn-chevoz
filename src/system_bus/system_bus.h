@@ -511,6 +511,17 @@ public:
         double takeRest = 0;   // sectors left in which a Change or Read Directory can still be replaced (#180)
     };
 
+    // A copy or move under way, a sector at a time after its command's answer (spec/cdblock/buffer.md 0x65, #180).
+    struct CdCopy {
+        bool active = false;
+        bool move = false;
+        std::vector<int32_t> list;   // the source's buffers; a move's are in no partition until filed
+        uint32_t next = 0;
+        uint8_t src = 0, dst = 0;    // the source partition and the destination filter
+        uint8_t error = 0;           // what 67 answers when none runs: 1 after one cut short
+        double rest = 0;             // sectors left before the next one is filed
+    };
+
     struct CdState {
         int32_t repetitionsDone = 0; // CD-DA repeats played (cd.repetitionsDone)
         std::vector<uint8_t> data; // CD_BUFFERS * CD_SECTOR_SIZE
@@ -565,7 +576,9 @@ public:
         CdDt dt;
         // HIRQ bits the firmware raises some time after the command's answer (#180): sectors left for each bit, 0 none.
         std::array<double, 16> lateRest = {};
+        double settingRest = 0;   // sectors left before the last setting or search is carried out: one more waits
         bool requestFresh = false;   // a 10 or 11 since the drive's last report: 02 or 20 now loses it
+        CdCopy copy;
         uint8_t getSecLen;
         uint8_t putSecLen;
         uint32_t computedSize;
@@ -1067,6 +1080,8 @@ public:
     void _cdIrqLate(uint16_t bits, double cycles);
     double _cdCommandCycles(const std::array<uint32_t, 4>& cr) const;
     void _cdLateStep(double sectors);
+    void _cdCopyFile();
+    void _cdCopyCut();
     uint8_t _cdStatusBase(bool rejected, uint8_t mod);
     void _cdMakeReport(bool rejected, uint8_t mod);
     void _cdWriteCr(uint16_t r0, uint16_t r1, uint16_t r2, uint16_t r3);

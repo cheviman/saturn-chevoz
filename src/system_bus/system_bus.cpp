@@ -3,7 +3,7 @@
  *    Description:  Ported from htmlsaturn (comments kept).
  *    Version:      0.3.46
  *    Created:      17-11-2026
- *    Modified:     27-12-2026 (0.3.46: #180, the CD block's command times, late flags of the file system, the disc check and Initialize, a replaced command, a 10 or 11 lost to 02 or 20), 27-12-2026 (0.3.45: #354, the seek table in cd/cd_drive_times.h and the board's drive's --drive ode), 27-12-2026 (0.3.44: #351, the 3-line handshake in SH-2 direct mode), 26-12-2026 (0.3.43: #333, a SAROO's command answers), 26-12-2026 (0.3.42: #313, the SCU's DMA and the DMAC at the CD block board), 26-12-2026 (0.3.41: #337, the CPUs write TEMP and MEMS, their words' order; #332, a change of MSLC takes a while
+ *    Modified:     27-12-2026 (0.3.46: #180, the CD block's command times, late flags of the file system, the disc check and Initialize, a replaced command, a 10 or 11 lost to 02 or 20, DRDY, ESEL, EHST and the copy after the answer), 27-12-2026 (0.3.45: #354, the seek table in cd/cd_drive_times.h and the board's drive's --drive ode), 27-12-2026 (0.3.44: #351, the 3-line handshake in SH-2 direct mode), 26-12-2026 (0.3.43: #333, a SAROO's command answers), 26-12-2026 (0.3.42: #313, the SCU's DMA and the DMAC at the CD block board), 26-12-2026 (0.3.41: #337, the CPUs write TEMP and MEMS, their words' order; #332, a change of MSLC takes a while
  *                  to show), 22-12-2026 (0.3.40: #189, the line fills outside high work RAM and the 4 MB RAM cartridge's accesses, the console's;
  *                  0.3.39: #329, the V blank's erase is made at V-Blank-OUT, comments; 0.3.38: #329, VBE's level is the one it had at the first H-Blank-IN after V-Blank-IN;
  *                  0.3.37: #284, #253, the console drive's seek by its distance, its FAD and BUSY, and the same start again
@@ -2747,7 +2747,9 @@ void SystemBus::_cdSoftReset()
 	cd->lastDest = 0xFF;
 	// Nothing the commands before had left to happen.
 	cd->lateRest = {};
+	cd->settingRest = 0;
 	cd->requestFresh = false;
+	cd->copy = CdCopy();
 	cd->dt.active = false;
 	cd->dt.writing = false;
 	cd->dt.list = {};
@@ -2980,7 +2982,7 @@ double SystemBus::_cdCommandCycles(const std::array<uint32_t, 4>& cr) const
 	}
 }
 
-// The late flags and the file system's take-up, by the time cdTick gives.
+// The late flags, the setting under way, the file system's take-up and the copy, by the time cdTick gives.
 void SystemBus::_cdLateStep(double sectors)
 {
 	CdState& cd = *this->cd;
@@ -2991,8 +2993,54 @@ void SystemBus::_cdLateStep(double sectors)
 		cd.lateRest[i] -= sectors;
 		if(cd.lateRest[i] <= 0) { cd.lateRest[i] = 0; bits |= static_cast<uint16_t>(1u << i); }
 	}
+	if(cd.settingRest > 0) cd.settingRest -= sectors;
 	if(cd.fls.takeRest > 0) cd.fls.takeRest -= sectors;
 	if(bits) this->_cdIrq(bits);
+	if(!cd.copy.active) return;
+	cd.copy.rest -= sectors;
+	while(cd.copy.active && cd.copy.rest <= 0) this->_cdCopyFile();
+}
+
+// The next sector of a copy or move through the destination's filter; ECPY after the last. A copy takes ~11,000
+// cycles a sector and a move ~450 (spec/cdblock/buffer.md 0x65, 0x66).
+void SystemBus::_cdCopyFile()
+{
+	CdState& cd = *this->cd;
+	CdCopy& job = cd.copy;
+	const int32_t b = job.list[job.next];
+	int32_t bd = b;
+	if(!job.move)
+	{
+		if(cd.free.empty()) { this->_cdCopyCut(); return; }   //? a buffer filled meanwhile: not measured
+		bd = this->_cdBufAlloc();
+		std::copy(cd.data.begin() + b * CD_SECTOR_SIZE, cd.data.begin() + (b + 1) * CD_SECTOR_SIZE,
+			cd.data.begin() + bd * CD_SECTOR_SIZE);
+	}
+	this->_cdFilterBuffer(job.dst, bd);
+	job.next++;
+	job.rest += (job.move ? 450.0 : 11000.0) / CD_CYCLES_PER_SECTOR;
+	if(cd.free.empty()) this->_cdIrq(CD_HIRQ_BFUL);
+	if(job.next >= job.list.size())
+	{
+		job.active = false;
+		job.list.clear();
+		this->_cdIrq(CD_HIRQ_ECPY);
+	}
+}
+
+// The source's reader or the destination's input taken by something else: 67 answers 1, what was filed stays and a
+// move's other sectors are freed (spec/cdblock/buffer.md 0x65, 0x66, native.md buffer#13 and #14).
+void SystemBus::_cdCopyCut()
+{
+	CdCopy& job = this->cd->copy;
+	if(!job.active) return;
+	if(job.move)
+		for(size_t i = job.next; i < job.list.size(); i++) this->_cdBufFree(job.list[i]);
+	job.active = false;
+	job.list.clear();
+	job.error = 1;
+	this->_cdIrq(CD_HIRQ_ECPY);
+	this->_cdVerifyResume();
 }
 
 // The tray opened by 05: the drive stops, the position and the TOC are forgotten and the authentication dropped.
@@ -4370,6 +4418,18 @@ void SystemBus::_cdExecute()
 	// What a later command of this one's finds: the figures of spec/cdblock count from the CR4 write or from CMOK.
 	const double took = this->_cdCommandCycles(this->cdCmdCr);
 	const auto fromCommand = [&](uint16_t bits, double cycles) { this->_cdIrqLate(bits, cycles - took); };
+	// A setting or search, carried out after its answer: ESEL then, and another one meanwhile waits
+	// (spec/cdblock/buffer.md "The commands", native.md buffer#15 and #16).
+	const auto setting = [&](double cycles)
+	{
+		fromCommand(CD_HIRQ_ESEL, cycles);
+		if(!this->cdDriveSaroo) cd.settingRest = (cycles - took) / CD_CYCLES_PER_SECTOR;
+	};
+	if(cd.settingRest > 0 && (cmd == 0x40 || cmd == 0x42 || cmd == 0x44 || cmd == 0x46 || cmd == 0x48 || cmd == 0x52 || cmd == 0x55))
+	{
+		this->_cdRespStatus(false, CD_ST_WAIT);
+		return;
+	}
 	// A 02 or 20 type 0 before the report that follows a 10 or 11 loses it: the drive gets no command and the status
 	// stays 0 with the old position (spec/cdblock/play.md 11, native.md play#27; the firmware's own quirk).
 	if(cd.requestFresh && !this->cdDriveSaroo && (cmd == 0x02 || (cmd == 0x20 && !(cr[0] & 0xFF))))
@@ -4428,7 +4488,7 @@ void SystemBus::_cdExecute()
 			if(cd.dt.active || cd.phase == "starting") { this->_cdRespStatus(false, CD_ST_WAIT); break; }
 			this->_cdResp((this->_cdStatusBase(false, CD_ST_DTREQ) << 8), 0xCC, 0, 0);
 			this->_cdDtInit({0xFF}, 0xCC, false);
-			this->_cdIrq(CD_HIRQ_DRDY);
+			this->_cdIrqLate(CD_HIRQ_DRDY, 590);   // 422..758 after CMOK (play.md 0x02)
 			break;
 
 		case 0x03:   // Get Session Info
@@ -4516,13 +4576,13 @@ void SystemBus::_cdExecute()
 				this->_cdDisconnectInput(dt.fnum);
 				for(const auto& b : dt.list) this->_cdFilterBuffer(dt.fnum, b);
 				if(cd.free.size() == 0) this->_cdIrq(CD_HIRQ_BFUL);
-				this->_cdIrq(CD_HIRQ_EHST);
+				this->_cdIrqLate(CD_HIRQ_EHST, 745);   // after CMOK, one sector (interface.md 0x06)
 				this->_cdVerifyResume();
 				break;
 			}
 			if(dt.freeAtEnd) for(const auto& b : dt.list) this->_cdBufFree(b);
 			// EHST only after moving data out of a partition (not from the TOC/subchannel).
-			if(dt.list.size() > 0 && dt.list[0] < static_cast<int32_t>(CD_BUFFERS)) this->_cdIrq(CD_HIRQ_EHST);
+			if(dt.list.size() > 0 && dt.list[0] < static_cast<int32_t>(CD_BUFFERS)) this->_cdIrqLate(CD_HIRQ_EHST, 341);
 			this->_cdVerifyResume();
 			break;
 		}
@@ -4655,15 +4715,16 @@ case 0x12:   // Scan: fast forward (0) / rewind (1)
 					cd.subRW.fill(0xFF);
 					this->_cdDtInit({0xFD}, 0x0C, false);
 				}
-				this->_cdIrq(CD_HIRQ_DRDY);
+				this->_cdIrqLate(CD_HIRQ_DRDY, 613);   // after CMOK (play.md 0x20)
 				break;
 			}
 
 			case 0x30:   // Set CD Device Connection: which filter the drive feeds into
 				if(pnum >= CD_PARTITIONS && pnum != 0xFF) { this->_cdRespStatus(true, 0); break; }
+				if(pnum == cd.copy.dst) this->_cdCopyCut();
 				this->_cdSetConnectionDrive(pnum);
 				this->_cdRespStatus(false, 0);
-				this->_cdIrq(CD_HIRQ_ESEL);
+				fromCommand(CD_HIRQ_ESEL, 1085);   // ESEL 930..1240 (buffer.md 0x30)
 				break;
 
 			case 0x31:   // Get CD Device Connection
@@ -4681,7 +4742,7 @@ case 0x12:   // Scan: fast forward (0) / rewind (1)
 				f.fad   = static_cast<uint32_t>(((cr[0] & 0xFF) << 16) | cr[1]);
 				f.range = static_cast<uint32_t>(((cr[2] & 0xFF) << 16) | cr[3]);
 				this->_cdRespStatus(false, 0);
-				this->_cdIrq(CD_HIRQ_ESEL);
+				setting(675);
 				break;
 			}
 
@@ -4728,7 +4789,7 @@ case 0x12:   // Scan: fast forward (0) / rewind (1)
 				f.submode     = (cr[3] >> 8) & 0xFF;   // CR4 bits 15-8 = Submode Value
 				f.cinfo       = cr[3] & 0xFF;          // CR4 bits 7-0  = Coding Info Value
 				this->_cdRespStatus(false, 0);
-				this->_cdIrq(CD_HIRQ_ESEL);
+				setting(730);
 				break;
 			}
 
@@ -4749,7 +4810,7 @@ case 0x12:   // Scan: fast forward (0) / rewind (1)
 				cd.filters[pnum].mode = cr[0] & 0xFF;
 				if(cr[0] & 0x80) this->_cdResetCondFilter(pnum);   // bit7 = clear conditions
 				this->_cdRespStatus(false, 0);
-				this->_cdIrq(CD_HIRQ_ESEL);
+				setting(785);
 				break;
 
 			case 0x45:   // Get Filter Mode
@@ -4771,13 +4832,14 @@ case 0x12:   // Scan: fast forward (0) / rewind (1)
 					break;
 				}
 				if(flags & 0x1) cd.filters[pnum].connTrue = static_cast<int32_t>(connTrue);
+				if((flags & 0x2) && static_cast<int32_t>(connFalse) == cd.copy.dst) this->_cdCopyCut();
 				if(flags & 0x2)
 				{
 					this->_cdDisconnectInput(static_cast<int32_t>(connFalse));
 					cd.filters[pnum].connFalse = static_cast<int32_t>(connFalse);
 				}
 				this->_cdRespStatus(false, 0);
-				this->_cdIrq(CD_HIRQ_ESEL);
+				setting((flags & 0x3) ? 970 : 740);   // ~740 with flags 0 to ~1200
 				break;
 			}
 
@@ -4798,12 +4860,13 @@ case 0x12:   // Scan: fast forward (0) / rewind (1)
 					if(pnum >= CD_PARTITIONS) { this->_cdRespStatus(true, 0); break; }
 					this->_cdClearPartition(pnum);
 					this->_cdRespStatus(false, 0);
-					this->_cdIrq(CD_HIRQ_ESEL);
+					setting(655);
 					this->_cdVerifyResume();
 					break;
 				}
 				this->_cdRespStatus(false, 0);
 				if(flags & 0x08) this->_cdCutGet(-1);   // every partition's reader (spec/cdblock/buffer.md, buffer#7)
+				if(flags & 0x28) this->_cdCopyCut();    // a copy's or move's reader, or its filter's input
 				for(int32_t i = 0; i < CD_PARTITIONS; i++)
 				{
 					if(flags & 0x04) this->_cdClearPartition(i);            // partition data
@@ -4816,7 +4879,9 @@ case 0x12:   // Scan: fast forward (0) / rewind (1)
 					if(flags & 0x40) cd.filters[i].connTrue  = i;            // true outputs
 					if(flags & 0x80) cd.filters[i].connFalse = 0xFF;         // false outputs
 				}
-				this->_cdIrq(CD_HIRQ_ESEL);
+				// ESEL by what there was to do (buffer.md 0x48, "Timing"): the slowest of the bits set.
+				setting(flags == 0xFC ? 9750 : (flags & 0xA8) ? 3200 : (flags & 0x04) ? 1500 : (flags & 0x10) ? 950
+					: (flags & 0x40) ? 860 : 655);
 				this->_cdVerifyResume();
 				break;
 			}
@@ -4863,6 +4928,7 @@ case 0x12:   // Scan: fast forward (0) / rewind (1)
 				this->_cdRespStatus(false, 0);
 				// At get length 2048 it takes the partition's reader: an open get from it ends (buffer#8).
 				if(cd.getSecLen == 0) this->_cdCutGet(pnum);
+				if(cd.getSecLen == 0 && pnum == cd.copy.src) this->_cdCopyCut();
 
 				uint32_t accum = 0;
 				for(uint32_t i = 0; i < numsec; i++)
@@ -4884,7 +4950,7 @@ case 0x12:   // Scan: fast forward (0) / rewind (1)
 					}
 				}
 				cd.computedSize = accum;
-				this->_cdIrq(CD_HIRQ_ESEL);
+				setting(cd.getSecLen ? 800 : 1000 + 120.0 * static_cast<double>(numsec - 1));
 				break;
 			}
 
@@ -4974,10 +5040,8 @@ case 0x55:   // Exec FAD Search: searches for a sector by FAD within a partition
 					}
 				}
 				this->_cdRespStatus(false, 0);
-				//? Over there the search "costs" 300 cycles (CMD_EAT_CLOCKS(300)) and ESEL comes out
-				//? only afterwards. This port is HLE and does not time the commands: ESEL
-				//? comes out on the spot, same as in 0x52.
-				this->_cdIrq(CD_HIRQ_ESEL);
+				// ESEL ~1360..1590 cycles for five sectors (spec/cdblock/buffer.md 0x55).
+				setting(1475);
 				break;
 			}
 
@@ -5029,6 +5093,7 @@ case 0x55:   // Exec FAD Search: searches for a sector by FAD within a partition
 					break;
 				}
 
+				if(pnum == this->cd->copy.src) this->_cdCopyCut();   // its partition's reader taken
 				if(cmd == 0x62)   // delete only
 				{
 					// Deleting after the next sector an open get will send ends that get after that sector: 06 then
@@ -5044,7 +5109,7 @@ case 0x55:   // Exec FAD Search: searches for a sector by FAD within a partition
 					this->cd->part[pnum].erase(this->cd->part[pnum].begin() + static_cast<int32_t>(offs), this->cd->part[pnum].begin() + static_cast<int32_t>(offs) + static_cast<int32_t>(numsec));
 					for(int32_t b : list) this->_cdBufFree(b);
 					this->_cdRespStatus(false, 0);
-					this->_cdIrq(CD_HIRQ_EHST);
+					fromCommand(CD_HIRQ_EHST, 1300);   // 1230..1370 (buffer.md 0x62)
 					this->_cdVerifyResume();
 					break;
 				}
@@ -5063,7 +5128,7 @@ case 0x55:   // Exec FAD Search: searches for a sector by FAD within a partition
 				}
 				this->_cdRespStatus(false, CD_ST_DTREQ);
 				this->_cdDtInit(list, -1, cmd == 0x63);
-				this->_cdIrq(CD_HIRQ_DRDY);
+				fromCommand(CD_HIRQ_DRDY, cmd == 0x63 ? 1775 : 1575);   // buffer.md 0x61, 0x63
 				break;
 			}
 
@@ -5082,6 +5147,7 @@ case 0x55:   // Exec FAD Search: searches for a sector by FAD within a partition
 					this->_cdRespStatus(false, CD_ST_WAIT);
 					break;
 				}
+				if(fnum == this->cd->copy.dst) this->_cdCopyCut();
 				this->_cdDisconnectInput(static_cast<int32_t>(fnum));
 				this->_cdRespStatus(false, CD_ST_DTREQ);
 				// The buffers are reserved RIGHT AWAY (the hardware has to have them before
@@ -5093,7 +5159,7 @@ case 0x55:   // Exec FAD Search: searches for a sector by FAD within a partition
 				// native.md buffer#6): a put shorter than 2352 leaves them zero, not the last sector's.
 				for(const int32_t b : list) std::memset(this->cd->data.data() + b * CD_SECTOR_SIZE, 0, CD_HEADER_BYTES);
 				this->_cdDtInitWrite(list, static_cast<int32_t>(fnum));
-				this->_cdIrq(CD_HIRQ_DRDY);
+				fromCommand(CD_HIRQ_DRDY, 1620);   // 1510..1730 (buffer.md 0x64)
 				break;
 			}
 
@@ -5119,7 +5185,8 @@ case 0x55:   // Exec FAD Search: searches for a sector by FAD within a partition
 				if(offs == 0xFFFF) offs = total - 1;         // 0xFFFF = the last sector
 				if(numsec == 0xFFFF) numsec = total - offs;  // 0xFFFF = until the end
 				// Accepted while a transfer is open (spec/cdblock/buffer.md 0x65, native.md buffer#11).
-				if(numsec <= 0 || (numsec > this->cd->free.size() && !isMove) ||
+				// One at a time: another one while it runs waits (buffer.md "The commands").
+				if(this->cd->copy.active || numsec <= 0 || (numsec > this->cd->free.size() && !isMove) ||
 				   offs < 0 || (static_cast<int64_t>(offs) + static_cast<int64_t>(numsec)) > static_cast<int64_t>(total))
 				{
 					this->_cdRespStatus(false, CD_ST_WAIT);
@@ -5128,42 +5195,29 @@ case 0x55:   // Exec FAD Search: searches for a sector by FAD within a partition
 				this->_cdDisconnectInput(static_cast<int32_t>(dstFnum));
 				// The list is taken out BEFORE touching anything: in the Move, filtering a buffer
 				// can push it into the source partition and shift the indices.
-				std::vector<int32_t> origin;
-				if(isMove)
-				{
-					origin.assign(this->cd->part[srcPnum].begin() + static_cast<int32_t>(offs), this->cd->part[srcPnum].begin() + static_cast<int32_t>(offs) + static_cast<int32_t>(numsec));
-					this->cd->part[srcPnum].erase(this->cd->part[srcPnum].begin() + static_cast<int32_t>(offs), this->cd->part[srcPnum].begin() + static_cast<int32_t>(offs) + static_cast<int32_t>(numsec));
-				}
-				else
-				{
-					origin.assign(this->cd->part[srcPnum].begin() + static_cast<int32_t>(offs), this->cd->part[srcPnum].begin() + static_cast<int32_t>(offs) + static_cast<int32_t>(numsec));
-				}
-				for(int32_t b : origin)
-				{
-					int32_t bd = b;
-					if(!isMove)   // copy: new buffer with the same bytes
-					{
-						bd = this->_cdBufAlloc();
-						std::copy(this->cd->data.begin() + b * CD_SECTOR_SIZE,
-						           this->cd->data.begin() + (b + 1) * CD_SECTOR_SIZE,
-						           this->cd->data.begin() + bd * CD_SECTOR_SIZE);
-					}
-					this->_cdFilterBuffer(static_cast<int32_t>(dstFnum), bd);
-				}
+				CdCopy& job = this->cd->copy;
+				const auto first = this->cd->part[srcPnum].begin() + static_cast<int32_t>(offs);
+				job.list.assign(first, first + static_cast<int32_t>(numsec));
+				if(isMove) this->cd->part[srcPnum].erase(first, first + static_cast<int32_t>(numsec));
+				job.active = true;
+				job.move = isMove;
+				job.next = 0;
+				job.src = static_cast<uint8_t>(srcPnum);
+				job.dst = static_cast<uint8_t>(dstFnum);
+				job.error = 0;
+				// After the answer, sector by sector: ECPY ~12,300 cycles for a copy of one and ~2,300 for a move
+				// (spec/cdblock/buffer.md 0x65, 0x66, native.md buffer#12).
+				job.rest = ((isMove ? 2300.0 : 12300.0) - took) / CD_CYCLES_PER_SECTOR;
 				this->_cdRespStatus(false, 0);
-				if(this->cd->free.empty()) this->_cdIrq(CD_HIRQ_BFUL);
-				this->_cdIrq(CD_HIRQ_ECPY);
+				if(this->cdDriveSaroo) while(job.active) this->_cdCopyFile();
 				break;
 			}
 
-			case 0x67:   // Get Copy Error: no sector copy/move errors
-				// Yabause's Cs2GetCopyError: CR2-CR4 at zero (it is not a position
-				// report like the generic status).
-				//? It returns a fixed "no errors", same as Mednafen ("TODO: Implement if
-				//? we ever implement proper asynch copy/moving"): our Copy/Move
-				//? above is synchronous -it finishes within the same command- so there is
-				//? no way for an error to be left halfway to report.
-				this->_cdResp((this->_cdStatusBase(false, 0) << 8), 0, 0, 0);
+			case 0x67:   // Get Copy Error
+				// FFH while a copy or move waits or runs, 1 after one was cut short, else 0, until the next one
+				// (spec/cdblock/buffer.md 0x67, native.md buffer#13). CR2-CR4 are zero, not a position report.
+				this->_cdResp((this->_cdStatusBase(false, 0) << 8) | (this->cd->copy.active ? 0xFF : this->cd->copy.error),
+					0, 0, 0);
 				break;
 
 			case 0x70:   // Change Directory: the CD block steps into a subdirectory

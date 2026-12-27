@@ -251,7 +251,7 @@ namespace machine
 	// 61: the SCI receiver's character (#348).
 	// 62: a 3-line handshake peripheral's place in a direct-mode reading (#351).
 	// 63: the VDP1's EWDR, EWLR and EWRR as of its last change.
-	// 64: the CD block's flags still to come and the command's age (#180).
+	// 64: the CD block's flags still to come, its copy under way and the command's age (#180).
 	const uint32_t STATE_VERSION = 64;
 	std::vector<uint8_t> saveState();
 	void loadState(const std::vector<uint8_t>& bytes);

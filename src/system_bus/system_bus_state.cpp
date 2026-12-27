@@ -160,6 +160,21 @@ namespace saturn
 		s.require(end <= cdBufferWords(cd, dt.list[dt.currentIdx], dt.writing), "CD transfer's words");
 	}
 
+	static void walkCdCopy(StateIo& s, SystemBus::CdCopy& v)
+	{
+		s.io(v.active);
+		s.io(v.move);
+		s.ioMax(v.list, SystemBus::CD_BUFFERS, "CD copy's buffers");
+		for(int32_t b : v.list) s.require(b >= 0 && b < static_cast<int32_t>(SystemBus::CD_BUFFERS), "CD copy's buffer");
+		s.io(v.next);
+		s.require(!v.active || v.next < v.list.size(), "CD copy's place");
+		s.io(v.src);
+		s.io(v.dst);
+		s.require(!v.active || (v.src < SystemBus::CD_PARTITIONS && v.dst < SystemBus::CD_PARTITIONS), "CD copy's partitions");
+		s.io(v.error);
+		s.io(v.rest);
+	}
+
 	static void walkCdFls(StateIo& s, SystemBus::CdFls& v)
 	{
 		s.io(v.active);
@@ -238,8 +253,10 @@ namespace saturn
 		s.io(v.fadSearch.spos);
 		s.io(v.authType);
 		walkCdDt(s, v.dt);
-		s.io(v.lateRest);   // #180, version 64, with the one after it
+		s.io(v.lateRest);   // #180, version 64, with the three after it
+		s.io(v.settingRest);
 		s.io(v.requestFresh);
+		walkCdCopy(s, v.copy);
 		s.io(v.getSecLen);
 		s.io(v.putSecLen);
 		s.io(v.computedSize);

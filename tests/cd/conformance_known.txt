@@ -3,7 +3,7 @@
 #               (section#number). cd_conformance passes when its failures are exactly these: a fix takes its lines out.
 # Version:      0.2.0
 # Created:      26-12-2026
-# Modified:     27-12-2026 (0.2.0: #180, the 18 cases the block now passes; why each one left stays)
+# Modified:     27-12-2026 (0.2.0: #180, the 25 cases the block now passes; why each one left stays)
 # Author:       Sebastian Toyos
 
 # 01's CR2 is 0001H in the specification (the firmware of the board's model). The console's own CD block answers
@@ -26,13 +26,3 @@ auth-first-sector-mode-2 auth#14
 auth-header-without-ring auth#3
 auth-header-in-the-15th-sector auth#3
 auth-refused-header-closes-the-gate auth#9
-# Flags raised after the answer (DRDY, ESEL, EHST), WAIT for a setting sent before the one before was carried out, and
-# a copy or move that runs after its answer. The block does them at once: firmware/cdblock's cdfw_compare reads this
-# block right after CMOK, so it has to wait for them there before the block can take its time.
-end-transfer-one-sector-whole interface#16
-transfer-open-answer-and-drdy interface#20
-setting-right-after-a-setting-waits buffer#15
-copy-runs-after-the-answer buffer#12 buffer#13
-move-cut-short-loses-the-rest buffer#14
-connect-drive buffer#16
-get-sector-data buffer#16
