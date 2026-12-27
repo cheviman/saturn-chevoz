@@ -2,9 +2,9 @@
  *    Name:         covers.cpp
  *    Description:  The gallery's covers downloaded on request (#90): the search for a disc's Redump name in the
  *                  DAT and the fetch of its box art, off by default, behind the "find covers" button.
- *    Version:      0.1.0
+ *    Version:      0.1.1
  *    Created:      29-11-2026
- *    Modified:     29-11-2026
+ *    Modified:     27-12-2026 (0.1.1: paths taken as UTF-8, #356), 29-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "app/covers.h"
@@ -82,12 +82,13 @@ namespace app
 		if(code != 0)
 		{
 			std::error_code ec;
-			fs::remove(part, ec);
+			fs::remove(pathFromUtf8(part), ec);
 			return false;
 		}
 		std::error_code ec;
-		if(fs::exists(path)) fs::remove(path, ec);
-		fs::rename(part, path, ec);
+		const fs::path file = pathFromUtf8(path);
+		if(fs::exists(file)) fs::remove(file, ec);
+		fs::rename(pathFromUtf8(part), file, ec);
 		return !ec;
 	}
 
@@ -166,7 +167,7 @@ namespace app
 		struct Guard { Covers* c; ~Guard() { c->busy = false; } } guard{this};
 
 		const std::string dat = library.dataDir + DAT_FILE_NAME;
-		if(!fs::exists(dat))
+		if(!fs::exists(pathFromUtf8(dat)))
 		{
 			say("Fetching the Redump DAT...");
 			if(!fetch(datUrl, dat))
@@ -175,7 +176,7 @@ namespace app
 				return;
 			}
 		}
-		std::ifstream f(dat, std::ios::binary);
+		std::ifstream f(pathFromUtf8(dat), std::ios::binary);
 		std::string datText((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
 		try { search(discs, datText); }
 		catch(const std::exception&) { say("The Redump DAT could not be read: delete redump-saturn.dat to fetch it again."); return; }

@@ -2,13 +2,14 @@
  *    Name:         smem_io.cpp
  *    Description:  The SMPC's SMEM out of and into the native headless (#33): --smem's text and the
  *                  --smem-file battery.
- *    Version:      0.1.0
+ *    Version:      0.1.1
  *    Created:      22-11-2026
- *    Modified:     22-11-2026
+ *    Modified:     27-12-2026 (0.1.1: arguments and paths as UTF-8, #356), 22-11-2026
  *    Author:       Sebastian Toyos
  */
 
 #include "headless/smem_io.h"
+#include "machine/host_text.h"
 
 #include <cctype>
 #include <filesystem>
@@ -54,12 +55,12 @@ namespace saturn
 		Smem smem{};
 		// Only a file that isn't there is an empty battery; one that is there and can't be opened is an error.
 		std::error_code ec;
-		if(!std::filesystem::exists(path, ec) && !ec)
+		if(!std::filesystem::exists(pathFromUtf8(path), ec) && !ec)
 		{
 			if(existed) *existed = false;
 			return smem;
 		}
-		std::ifstream file(path, std::ios::binary);
+		std::ifstream file(pathFromUtf8(path), std::ios::binary);
 		if(!file.is_open()) throw std::runtime_error("can't read " + path);
 		const std::vector<char> bytes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
 		if(bytes.size() != smem.size())
@@ -71,7 +72,7 @@ namespace saturn
 
 	void writeSmemFile(const std::string& path, const Smem& smem)
 	{
-		std::ofstream file(path, std::ios::binary | std::ios::trunc);
+		std::ofstream file(pathFromUtf8(path), std::ios::binary | std::ios::trunc);
 		if(!file.is_open()) throw std::runtime_error("can't write " + path);
 		file.write(reinterpret_cast<const char*>(smem.data()), static_cast<std::streamsize>(smem.size()));
 		if(!file) throw std::runtime_error("can't write " + path);

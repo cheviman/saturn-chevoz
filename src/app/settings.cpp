@@ -1,12 +1,13 @@
 /**
  *    Name:         settings.cpp
  *    Description:  The player's settings (#91): read, write and query the INI file.
- *    Version:      0.1.0
+ *    Version:      0.1.1
  *    Created:      29-11-2026
- *    Modified:     29-11-2026
+ *    Modified:     27-12-2026 (0.1.1: paths taken as UTF-8, #356), 29-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "app/settings.h"
+#include "machine/host_text.h"
 
 #include <cctype>
 #include <cstdlib>
@@ -41,13 +42,15 @@ namespace app
 		if(folder.empty())
 			return true;
 
-		filePath = (fs::path(folder) / SETTINGS_FILE).string();
+		// The folder and the file's path are UTF-8 (#356).
+		const fs::path file = pathFromUtf8(folder) / SETTINGS_FILE;
+		filePath = utf8Of(file);
 
 		std::error_code ec;
-		if(!fs::exists(filePath, ec) || ec)
+		if(!fs::exists(file, ec) || ec)
 			return true;
 
-		std::ifstream in(filePath, std::ios::binary);
+		std::ifstream in(file, std::ios::binary);
 		if(!in)
 			return false;
 
@@ -87,11 +90,12 @@ namespace app
 			return false;
 
 		std::error_code ec;
-		fs::path parent = fs::path(filePath).parent_path();
+		const fs::path file = pathFromUtf8(filePath), written = pathFromUtf8(filePath + ".tmp");
+		const fs::path parent = file.parent_path();
 		if(!parent.empty())
 			fs::create_directories(parent, ec);
 
-		std::ofstream out(filePath + ".tmp", std::ios::binary);
+		std::ofstream out(written, std::ios::binary);
 		if(!out)
 			return false;
 
@@ -111,8 +115,8 @@ namespace app
 		if(out.fail())
 			return false;
 
-		fs::remove(filePath, ec);
-		fs::rename(filePath + ".tmp", filePath, ec);
+		fs::remove(file, ec);
+		fs::rename(written, file, ec);
 		return !ec;
 	}
 

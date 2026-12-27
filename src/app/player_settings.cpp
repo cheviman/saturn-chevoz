@@ -2,11 +2,12 @@
  *    Name:         player_settings.cpp
  *    Description:  The player's settings by name: settings.ini's keys into the application (#91); the Settings
  *                  page (ui_settings.cpp) reads and writes them.
- *    Version:      0.2.1
+ *    Version:      0.2.2
  *    Created:      29-11-2026
- *    Modified:     18-12-2026 (0.2.1: video.gpu_adapter, #293), 29-11-2026
+ *    Modified:     27-12-2026 (0.2.2: paths taken as UTF-8, #356), 18-12-2026 (0.2.1: video.gpu_adapter, #293), 29-11-2026
  *    Author:       Sebastian Toyos
  */
+#include "machine/host_text.h"
 #include "app/player_settings.h"
 #include "app/library.h"
 
@@ -101,7 +102,7 @@ namespace app
 	bool importLibraryIni(Settings& settings)
 	{
 		if(settings.folder().empty() || !settings.get(KEY_DOWNLOADS, "").empty() || !libraryFolders(settings).empty()) return false;
-		std::ifstream in(std::filesystem::path(settings.folder()) / LIBRARY_INI);
+		std::ifstream in(pathFromUtf8(settings.folder()) / LIBRARY_INI);
 		if(!in.is_open()) return false;
 		std::vector<std::string> folders;
 		std::string downloads = "false", line;

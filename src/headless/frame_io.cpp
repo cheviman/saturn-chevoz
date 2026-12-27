@@ -3,9 +3,9 @@
  *    Description:  What sdk/tests/frame.mjs does around htmlsaturn's frame, for the native headless (#36): the
  *                  input steps of --input and the chips' memories of --dump, with both backup memories (#32) and
  *                  a RAM cartridge's DRAM (cheviman/saturn-fullset#388).
- *    Version:      0.3.0
+ *    Version:      0.3.2
  *    Created:      22-11-2026
- *    Modified:     21-12-2026 (0.3.0: each field read back, a step from parsed JSON and to it, for the recordings of
+ *    Modified:     27-12-2026 (0.3.2: arguments and paths as UTF-8, #356), 27-12-2026 (0.3.1: paths taken as UTF-8, #356), 21-12-2026 (0.3.0: each field read back, a step from parsed JSON and to it, for the recordings of
  *                  #261); 04-12-2026
  *    Author:       Sebastian Toyos
  */
@@ -16,6 +16,7 @@
 #include "scsp/scsp.h"
 #include "cart/cart.h"
 #include "machine/json.h"
+#include "machine/host_text.h"
 
 #include <fstream>
 #include <sstream>
@@ -203,7 +204,7 @@ namespace saturn
 
 	std::vector<InputStep> readInputSteps(const std::string& path, int frames)
 	{
-		std::ifstream file(path, std::ios::binary);
+		std::ifstream file(pathFromUtf8(path), std::ios::binary);
 		if (!file)
 			throw std::runtime_error(path + ": can't read");
 
@@ -394,14 +395,15 @@ namespace saturn
 
 	std::string writeDump(SystemBus& bus, const std::string& dir)
 	{
-		std::filesystem::create_directories(dir);
+		const std::filesystem::path folder = pathFromUtf8(dir);
+		std::filesystem::create_directories(folder);
 
 		auto writeBin = [&](const std::string& name, const void* data, size_t size)
 		{
-			std::string path = (std::filesystem::path(dir) / name).string();
-			std::ofstream file(path, std::ios::binary);
+			const std::filesystem::path at = folder / name;
+			std::ofstream file(at, std::ios::binary);
 			if (!file)
-				throw std::runtime_error("can't write " + path);
+				throw std::runtime_error("can't write " + utf8Of(at));
 			file.write(static_cast<const char*>(data), size);
 		};
 
@@ -439,10 +441,10 @@ namespace saturn
 			}
 			oss << "\n]";   // JSON.stringify(slots, null, 1) closes the list on its own line
 
-			std::string path = (std::filesystem::path(dir) / "scsp-slots.json").string();
-			std::ofstream file(path, std::ios::binary);
+			const std::filesystem::path at = folder / "scsp-slots.json";
+			std::ofstream file(at, std::ios::binary);
 			if (!file)
-				throw std::runtime_error("can't write " + path);
+				throw std::runtime_error("can't write " + utf8Of(at));
 			file << oss.str();
 
 			result += " scsp-slots.json";

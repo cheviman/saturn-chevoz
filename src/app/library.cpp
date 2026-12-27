@@ -3,9 +3,9 @@
  *    Description:  chevoz's game library (#90): the folders the user picked, scanned in the background for discs
  *                  identified by their IP.BIN, cached so a second start opens no disc, and what the user did with
  *                  each game (favourite, time played, last played).
- *    Version:      0.2.0
+ *    Version:      0.2.1
  *    Created:      29-11-2026
- *    Modified:     16-12-2026 (0.2.0: folders linked into a root are walked, each folder and file once by its real path, #282)
+ *    Modified:     27-12-2026 (0.2.1: paths taken as UTF-8, #356), 16-12-2026 (0.2.0: folders linked into a root are walked, each folder and file once by its real path, #282)
  *    Author:       Sebastian Toyos
  */
 #include "app/library.h"
@@ -84,8 +84,8 @@ namespace app
 	Library::Library(const std::string& dataDir) : dataDir(dataDir)
 	{
 		std::error_code ec;
-		fs::create_directories(fs::path(dataDir) / FRAMES_DIR, ec);
-		fs::create_directories(fs::path(dataDir) / COVERS_DIR, ec);
+		fs::create_directories(pathFromUtf8(dataDir) / FRAMES_DIR, ec);
+		fs::create_directories(pathFromUtf8(dataDir) / COVERS_DIR, ec);
 		loadState();
 	}
 
@@ -97,7 +97,7 @@ namespace app
 
 	void Library::loadState()
 	{
-		std::ifstream f(fs::path(dataDir) / STATE_NAME);
+		std::ifstream f(pathFromUtf8(dataDir) / STATE_NAME);
 		if(!f) return;
 		std::string line;
 		while(std::getline(f, line))
@@ -123,7 +123,7 @@ namespace app
 
 	bool Library::saveState() const
 	{
-		std::ofstream f(fs::path(dataDir) / STATE_NAME, std::ios::trunc);
+		std::ofstream f(pathFromUtf8(dataDir) / STATE_NAME, std::ios::trunc);
 		if(!f) return false;
 		for(const auto& [key, st] : states)
 			f << key << "\t" << (st.favourite ? "1" : "0") << "\t" << st.playedSeconds << "\t" << st.lastPlayed << "\n";
@@ -229,7 +229,7 @@ namespace app
 		};
 		std::map<std::string, CacheEntry> cache;
 		{
-			std::ifstream f(fs::path(dataDir) / CACHE_NAME);
+			std::ifstream f(pathFromUtf8(dataDir) / CACHE_NAME);
 			if(f)
 			{
 				std::string line;
@@ -287,7 +287,7 @@ namespace app
 		// the cache and a cue's files all name it the same way (#282). A path that can't be resolved keeps its
 		// absolute form, as before.
 		// Every path of a disc here is UTF-8 (utf8Of, #356): a name the ANSI code page can't write is listed like any
-		// other. The users' pictures are the exception: stbi_load takes the code page's bytes.
+		// other.
 		auto realKey = [](const fs::path& path)
 		{
 			std::error_code kec;
@@ -344,16 +344,13 @@ namespace app
 
 					if(ext == PICTURE_PNG || ext == PICTURE_JPG || ext == PICTURE_JPEG)
 					{
-						// A picture the code page can't name can't be read, and is left out.
-						std::string narrow;
-						try { narrow = p.string(); }
-						catch(const std::exception&) {}
-						if(!narrow.empty()) picturesBeside[{parent, stemLower}] = narrow;
+						const std::string picture = utf8Of(p);
+						picturesBeside[{parent, stemLower}] = picture;
 						std::string parentName = utf8Of(p.parent_path().filename());
 						std::string parentNameLower = parentName;
 						for(char& c : parentNameLower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-						if(parentNameLower == COVER_DIR_NAME && !narrow.empty())
-							picturesCovers[stemLower] = narrow;
+						if(parentNameLower == COVER_DIR_NAME)
+							picturesCovers[stemLower] = picture;
 					}
 					else if(seen)
 						;
@@ -468,8 +465,8 @@ namespace app
 			d.framePicture = dataDir + FRAMES_DIR + "/" + fk + PNG_EXT;
 			d.coverPicture = dataDir + COVERS_DIR + "/" + fk + PNG_EXT;
 			std::error_code ec;
-			d.frameExists = fs::exists(d.framePicture, ec);
-			d.coverExists = fs::exists(d.coverPicture, ec);
+			d.frameExists = fs::exists(pathFromUtf8(d.framePicture), ec);
+			d.coverExists = fs::exists(pathFromUtf8(d.coverPicture), ec);
 			std::lock_guard<std::mutex> guard(lock);
 			auto pos = std::upper_bound(found.begin(), found.end(), d, titleBefore);
 			found.insert(pos, d);
@@ -488,7 +485,8 @@ namespace app
 		// g. Write cache
 		if(!quit)
 		{
-			std::string tmp = (fs::path(dataDir) / CACHE_NAME).string() + ".tmp";
+			fs::path tmp = pathFromUtf8(dataDir) / CACHE_NAME;
+			tmp += ".tmp";
 			std::ofstream f(tmp, std::ios::trunc);
 			if(f)
 			{
@@ -516,7 +514,7 @@ namespace app
 				}
 				f.close();
 				std::error_code ec;
-				fs::rename(tmp, fs::path(dataDir) / CACHE_NAME, ec);
+				fs::rename(tmp, pathFromUtf8(dataDir) / CACHE_NAME, ec);
 			}
 		}
 	}

@@ -2,9 +2,9 @@
  *    Name:         mcp.cpp
  *    Description:  The MCP face of the debugging contract (#7): chevoz_headless --mcp speaks the Model Context
  *                  Protocol over stdio, its tools the calls of debug/debugger.h.
- *    Version:      0.6.0
+ *    Version:      0.6.1
  *    Created:      04-12-2026
- *    Modified:     26-12-2026 (0.6.0: #320, cd_drive; #321, record_writes; 0.5.0: #319, sound_slots), 22-12-2026 (0.4.0: #328, load's dsp_ring_notices), 12-12-2026 (0.2.0: #164, step what, write_register, breakpoints and watchpoints, input, save_state and
+ *    Modified:     27-12-2026 (0.6.1: arguments and paths as UTF-8, #356), 26-12-2026 (0.6.0: #320, cd_drive; #321, record_writes; 0.5.0: #319, sound_slots), 22-12-2026 (0.4.0: #328, load's dsp_ring_notices), 12-12-2026 (0.2.0: #164, step what, write_register, breakpoints and watchpoints, input, save_state and
  *                  load_state; 0.3.0: #6, step_back, history and run's frame hashes; 0.3.1, 21-12-2026: #266, load_state reads its
  *                  file in one go; 0.3.2, 21-12-2026: #291, add_breakpoint by symbol or file:line, read_memory by symbol; 0.3.3,
  *                  21-12-2026: #265, run_back_to_write; 0.3.4, 21-12-2026: #303, an ELF given with a disc; 0.3.5, 21-12-2026: #295, load's cart ar;
@@ -12,6 +12,7 @@
  *    Author:       Sebastian Toyos
  */
 #include "headless/mcp.h"
+#include "machine/host_text.h"
 
 #include "debug/debugger.h"
 #include "debug/log_stream.h"
@@ -1233,7 +1234,7 @@ namespace
 		debug::WrittenProposal written;
 		try
 		{
-			written = debug::writeProposal(proposal, session, std::filesystem::path(options.proposals));
+			written = debug::writeProposal(proposal, session, pathFromUtf8(options.proposals));
 		}
 		catch(const std::exception& e)
 		{
@@ -1254,8 +1255,8 @@ namespace
 					"<owner/name>); the proposal is in " + written.folder.u8string());
 			try
 			{
-				const std::string issue = debug::fileProposal(proposal, written, std::filesystem::path(options.gh),
-					std::filesystem::path(options.ghRepo));
+				const std::string issue = debug::fileProposal(proposal, written, pathFromUtf8(options.gh),
+					pathFromUtf8(options.ghRepo));
 				result.members.back().second = saturn::jsonBool(true);
 				result.members.push_back({ "issue", saturn::jsonString(issue) });
 			}

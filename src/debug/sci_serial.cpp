@@ -1,13 +1,14 @@
 /**
  *    Name:         sci_serial.cpp
  *    Description:  The PC side of the console's serial port (#348; sci_serial.h).
- *    Version:      0.1.0
+ *    Version:      0.1.1
  *    Created:      26-12-2026
- *    Modified:     26-12-2026
+ *    Modified:     27-12-2026 (0.1.1: arguments and paths as UTF-8, #356), 26-12-2026
  *    Author:       Sebastian Toyos
  */
 
 #include "debug/sci_serial.h"
+#include "machine/host_text.h"
 
 #include <algorithm>
 #include <chrono>
@@ -40,7 +41,7 @@ static bool number(const std::string& text, long long& value, int base = 10)
 
 bool SciFileIn::load(const std::string& path, std::string& error)
 {
-	std::ifstream file(path);
+	std::ifstream file(pathFromUtf8(path));
 	if(!file.is_open()) { error = path + ": can't be read"; return false; }
 	std::string text;
 	for(int row = 1; std::getline(file, text); row++)

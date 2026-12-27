@@ -2,13 +2,14 @@
  *    Name:         log_file.cpp
  *    Description:  chevoz's log file (#91): what std::cerr and std::clog say is written to a file with a time
  *                  prefix, line by line, without mixing lines from several threads.
- *    Version:      0.1.1
+ *    Version:      0.1.2
  *    Created:      29-11-2026
- *    Modified:     29-11-2026
+ *    Modified:     27-12-2026 (0.1.2: paths taken as UTF-8, #356), 29-11-2026
  *    Author:       Sebastian Toyos
  */
 
 #include "app/log_file.h"
+#include "machine/host_text.h"
 
 #include <chrono>
 #include <cstdio>
@@ -101,22 +102,24 @@ bool LogFile::open(const std::string& dataFolder, std::string& error)
 		error = "no data folder to write the log in";
 		return false;
 	}
-	folderPath = (fs::path(dataFolder) / LOG_FOLDER).string();
+	// Every path here is UTF-8, as the window's data folder is (#356).
+	folderPath = utf8Of(pathFromUtf8(dataFolder) / LOG_FOLDER);
 	std::error_code ec;
-	fs::create_directories(folderPath, ec);
+	fs::create_directories(pathFromUtf8(folderPath), ec);
 	if(ec)
 	{
-		error = "cannot create the log folder: " + ec.message();
+		error = "cannot create the log folder: " + systemText(ec);
 		return false;
 	}
-	filePath = (fs::path(folderPath) / LOG_FILE).string();
-	if(fs::exists(filePath, ec))
+	const fs::path current = pathFromUtf8(folderPath) / LOG_FILE;
+	filePath = utf8Of(current);
+	if(fs::exists(current, ec))
 	{
-		const fs::path previous = fs::path(folderPath) / LOG_FILE_PREVIOUS;
+		const fs::path previous = pathFromUtf8(folderPath) / LOG_FILE_PREVIOUS;
 		fs::remove(previous, ec);
-		fs::rename(filePath, previous, ec);
+		fs::rename(current, previous, ec);
 	}
-	file.open(filePath, std::ios::binary | std::ios::trunc);
+	file.open(current, std::ios::binary | std::ios::trunc);
 	if(!file.is_open())
 	{
 		error = "cannot open the log file: " + filePath;

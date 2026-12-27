@@ -1,9 +1,9 @@
 /**
  *    Name:         alerts_run.cpp
  *    Description:  headless/alerts_run.h (#8).
- *    Version:      0.1.0
+ *    Version:      0.1.1
  *    Created:      26-12-2026
- *    Modified:     26-12-2026
+ *    Modified:     27-12-2026 (0.1.1: paths taken as UTF-8, #356), 26-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "headless/alerts_run.h"
@@ -141,7 +141,7 @@ namespace saturn
 		const std::string alert = "chevoz: alert " + std::to_string(e.number);
 		try
 		{
-			writeDump(machine::bus, folder.string());
+			writeDump(machine::bus, utf8Of(folder));
 			const auto put = [&folder](const char* name, const void* data, size_t size)
 			{
 				std::ofstream file(folder / name, std::ios::binary);

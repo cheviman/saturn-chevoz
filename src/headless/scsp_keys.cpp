@@ -3,12 +3,13 @@
  *    Description:  chevoz_headless --scsp-keys <file> (#61): every key on and key off the SCSP's slots take, and
  *                  every write of a sounding slot's pitch, level or place (cheviman/saturn-fullset#203), and every release's end (cheviman/saturn-fullset#208),
  *                  with the frame, the sample it took effect at and the slot's registers, one text line each.
- *    Version:      0.3.1
+ *    Version:      0.3.2
  *    Created:      25-11-2026
- *    Modified:     10-12-2026 (#251: each line reads the engine its hook is given)
+ *    Modified:     27-12-2026 (0.3.2: arguments and paths as UTF-8, #356), 10-12-2026 (#251: each line reads the engine its hook is given)
  *    Author:       Sebastian Toyos
  */
 #include "headless/scsp_keys.h"
+#include "machine/host_text.h"
 
 #include "scsp/scsp.h"
 
@@ -23,7 +24,7 @@ static constexpr int SLOT_WORDS = SLOT_BYTES / 2;
 
 bool ScspKeysWriter::open(const std::string& path)
 {
-	_file.open(path, std::ios::binary | std::ios::trunc);   // binary: "\n" on every platform, so files compare byte for byte
+	_file.open(pathFromUtf8(path), std::ios::binary | std::ios::trunc);   // binary: "\n" on every platform, so files compare byte for byte
 	return _file.is_open();
 }
 
