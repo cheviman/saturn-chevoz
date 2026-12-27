@@ -10,9 +10,9 @@
  *                  more must differ. A client of its own sends the protocol's Ctrl-C during a continue, which gdb in
  *                  batch mode can't. With --bios, --sample and --sample-disc, the same on an SDK program through the
  *                  BIOS: Janus's cpu-dual example, its slave's ten ICI jobs each stopped at and each write watched.
- *    Version:      0.2.0
+ *    Version:      0.2.1
  *    Created:      12-12-2026
- *    Modified:     13-12-2026 (cheviman/saturn-fullset#688: the slave's job started by the doorbell; the SDK program's session)
+ *    Modified:     27-12-2026 (gdb waits longer for a reply on a loaded machine), 13-12-2026 (cheviman/saturn-fullset#688: the slave's job started by the doorbell; the SDK program's session)
  *    Author:       Sebastian Toyos
 """
 
@@ -27,6 +27,9 @@ import time
 
 # The frame both runs end at to be compared: past every stop the session makes (they are all in the first frames).
 RUN_TO = 120
+# How long gdb waits for each reply: its own 2 s runs out on a loaded machine, it asks again, and every later reply
+# goes to the wrong packet (macOS, 27-12-2026: the first hash came twice).
+GDB_WAIT_SECONDS = 60
 # The values target.c gives: `local` at its first two lines, `magic_global`'s initialiser, what the write puts.
 LOCAL_FIRST, LOCAL_SECOND = 0x1234, 0x1235
 MAGIC_GLOBAL = 0x5A7E2026
@@ -130,7 +133,7 @@ class Stub:
 
 def run_gdb(gdb, elf, port, commands, log_path):
 	cmd = [gdb, "-nx", "-batch", "-ex", "set pagination off", "-ex", "set confirm off",
-			"-ex", "set width 0", "-ex", "target remote 127.0.0.1:%d" % port]
+			"-ex", "set width 0", "-ex", "set remotetimeout %d" % GDB_WAIT_SECONDS, "-ex", "target remote 127.0.0.1:%d" % port]
 	for c in commands:
 		cmd += ["-ex", c]
 	cmd.append(elf)   # gdb reads the symbols from it
@@ -191,7 +194,8 @@ SESSION = [
 # it are the two SH-2s.
 LONG_RUN_TO = 600
 PLAIN = ["monitor run-to %d" % RUN_TO, "monitor hash", "monitor run-to %d" % (RUN_TO + 1), "monitor hash",
-	"set remotetimeout 1", "monitor run-to %d" % LONG_RUN_TO, "maint flush register-cache", "info threads", "kill"]
+	"set remotetimeout 1", "monitor run-to %d" % LONG_RUN_TO,
+	"set remotetimeout %d" % GDB_WAIT_SECONDS, "maint flush register-cache", "info threads", "kill"]
 
 
 def packet(payload):

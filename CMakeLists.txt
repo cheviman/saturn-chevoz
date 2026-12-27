@@ -885,6 +885,8 @@ endif()
 if(Python3_Interpreter_FOUND AND CHEVOZ_SH_GCC AND CHEVOZ_SH_OBJCOPY AND CHEVOZ_SH_GDB)
 	add_test(NAME debug_gdb COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/debug/gdb.py
 		$<TARGET_FILE:chevoz_headless> ${CHEVOZ_SH_GCC} ${CHEVOZ_SH_OBJCOPY} ${CHEVOZ_SH_GDB} ${CMAKE_CURRENT_BINARY_DIR}/debug-gdb-test)
+	# Alone: one of its checks sets gdb's remotetimeout to 1 s, which other tests' load can outlast.
+	set_tests_properties(debug_gdb PROPERTIES RUN_SERIAL TRUE)
 else()
 	message(STATUS "Python 3, or sh2eb-elf-gcc, -objcopy or -gdb not in ${SATURN_TOOLCHAIN}/bin: debug_gdb not registered")
 endif()
