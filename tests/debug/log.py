@@ -132,6 +132,11 @@ def main():
 	wanted = [l.decode("utf-8") for l in logged]
 	mcp.check(not silent, "control: without --log, no line", str(silent))
 	mcp.check(with_log == without, "and the frames' hashes are the same with it and without")
+	only, _ = plain(headless, work, disc, bios, "slave", ["--log", "--log-chip", "slave"])
+	mcp.check(not only, "--log-chip slave prints none of the master's", str(only))
+	last = int(re.match(rb"sci master f=(\d+)", logged[-1]).group(1))
+	only, _ = plain(headless, work, disc, bios, "last", ["--log", "--log-chip", "master", "--log-frames", "%d-%d" % (last, last)])
+	mcp.check(only == logged[-1:], "--log-frames prints those of its frames", str(only))
 
 	client = mcp.Client(headless, os.path.join(work, "mcp.log"))
 	client.request("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "log", "version": "1"}})
@@ -143,6 +148,12 @@ def main():
 		"the MCP's log has the same lines, with their source, level and frame", str(answer))
 	mcp.check(client.data("log", {"after": answer["last"]})["lines"] == [], "read on from the last line: nothing new")
 	mcp.check(client.data("log", {"source": "sci slave"})["lines"] == [], "control: the slave sent nothing")
+	of = lambda args: [l["text"] for l in client.data("log", args)["lines"]]
+	mcp.check(of({"chip": "master"}) == wanted and of({"chip": "slave"}) == [] and of({"chip": "VDP2"}) == [],
+		"by chip: the lines that name it", str(of({"chip": "master"})))
+	last = sci[-1]["frame"]
+	mcp.check(of({"from_frame": last}) == wanted[-1:] and of({"to_frame": last - 1}) == wanted[:-1] and of({"from_frame": last + 1}) == [],
+		"by frame: from and to", str(of({"from_frame": last})))
 	client.process.stdin.close()
 	client.process.wait(timeout=60)
 

@@ -15,6 +15,7 @@
 #include <stdexcept>
 #include <utility>
 
+#include "debug/event_watch.h"
 #include "debug/log_stream.h"
 #include "machine/machine.h"
 
@@ -43,9 +44,10 @@ namespace
 			std::lock_guard<std::mutex> g(radarLock);
 			if(!radarSaid.insert({ type, a }).second) return;
 		}
-		char text[96];
-		std::snprintf(text, sizeof(text), "%s of %d bytes at %08X, not implemented (the first time)",
-			type == "W" ? "write" : "read", size, static_cast<unsigned>(a));
+		char text[128];
+		const std::string chip = nameAddress(a).chip;    // for the log's filter by chip
+		std::snprintf(text, sizeof(text), "%s of %d bytes at %08X, not implemented (the first time)%s%s",
+			type == "W" ? "write" : "read", size, static_cast<unsigned>(a), chip.empty() ? "" : ", ", chip.c_str());
 		say(LOG_TAPS[0], text);
 	}
 
