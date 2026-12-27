@@ -1129,6 +1129,7 @@ int Vdp2::_testBothWindows(const WindowState& v, int x, int y)
 		//? paths on the HW (Yabause: Rbg0PutHiresPixel, and the vertical scroll "seems to be
 		//? ignored in hi res", vidsoft.c:958). It is rasterized with the normal path at the real
 		//? width, which is much closer than giving a quarter of the screen.
+		// The rotation screen's own dot count, half the width here, is _renderRBG's (#199).
 
 		int height = VDP2_VRESO_HEIGHT[(tvmd >> 4) & 0x3];
 		// LSMD (bits 7-6) = interlace mode. In DOUBLE-DENSITY (11B) the frame has
@@ -2943,6 +2944,17 @@ void Vdp2::_renderRBG(const LayerConfig& layer)
 	// interlace) every line takes the frame-end read, as before
 	std::vector<LayerConfig::RotationParams> rows[2];
 	const bool perLine = this->_rotationRows(rows);
+	// The Hcnt and Vcnt of the rotation coordinates and of the coefficient table's address (p.146: X = kx (Xsp + dX x
+	// Hcnt) + Xp, Xsp = A (Xst + delta Xst x Vcnt ...)): at 640 and 704 dots one Hcnt covers two dots, each shown twice,
+	// and in double-density interlace Vcnt is the field's line, the same coordinates in both fields.
+	//? ST-058-R2 calls them "HV counter value" (p.146) and no more. The rule is what Mednafen 1.29 records of Jo
+	//? Engine's "demo - fighters" at 704x480 (#199): every dot of RBG0 doubled across, the engine writing dX and delta
+	//? Yst as 2.0 for it. Not measured on a console (cheviman/saturn-chevoz#258), nor the exclusive monitor's hi-res
+	//? modes, left at one count per dot.
+	const int tvmd = this->_r(0x00);
+	const bool exclusive = (tvmd & VDP2_TVMD_HRESO_EXCLUSIVE) != 0;
+	const int hcntShift = (!exclusive && (tvmd & VDP2_TVMD_HRESO_MASK) > VDP2_TVMD_HRESO_NORMAL_LAST) ? 1 : 0;
+	const int vcntShift = (!exclusive && ((tvmd >> VDP2_TVMD_LSMD_SHIFT) & VDP2_TVMD_LSMD_MASK) == VDP2_TVMD_LSMD_DOUBLE_DENSITY) ? 1 : 0;
 	// the line colour a pixel takes from its coefficient (#26), alive across _putPixelLayer()
 	std::array<int, 3> lcPixel;
 
@@ -2957,12 +2969,12 @@ void Vdp2::_renderRBG(const LayerConfig& layer)
 		else
 		{
 			// the coefficient table's advance down to line j (_coefOfPixel), the frame-end read's
-			p.KAacc = p.deltaKAst * j;
-			p2.KAacc = p2.deltaKAst * j;
+			p.KAacc = p.deltaKAst * (j >> vcntShift);
+			p2.KAacc = p2.deltaKAst * (j >> vcntShift);
 		}
-		RotationLine lin = this->_lineRotation(p, j);
+		RotationLine lin = this->_lineRotation(p, j >> vcntShift);
 		RotationLine lin2;
-		if(hasP2) lin2 = this->_lineRotation(p2, j);
+		if(hasP2) lin2 = this->_lineRotation(p2, j >> vcntShift);
 
 		if(win.lineFlags) this->_clipOfLine(win, j);
 		if(winCC.lineFlags) this->_clipOfLine(winCC, j);
@@ -2974,8 +2986,9 @@ void Vdp2::_renderRBG(const LayerConfig& layer)
 
 			// Read each parameter's coefficients for this pixel (leaves the
 			// msb in rot.msb, which is what decides the A/B switch with RPMD 2).
-			this->_coefOfPixel(p, i, j);
-			if(hasP2) this->_coefOfPixel(p2, i, j);
+			const int hcnt = i >> hcntShift;
+			this->_coefOfPixel(p, hcnt, j);
+			if(hasP2) this->_coefOfPixel(p2, hcnt, j);
 
 			// Pick the parameter. With RPMD 0/1 and RPMD 2 the msb of A's
 			// coefficient decides; with RPMD 3, the rotation parameter window.
@@ -2999,8 +3012,8 @@ void Vdp2::_renderRBG(const LayerConfig& layer)
 				cur = &p; curPre = &pre; curLin = &lin; tbl = &layer.planetbl;
 			}
 
-			int x = static_cast<int>(std::floor(cur->kx * (curLin->Xsp + curPre->dX * i) + cur->Xp));
-			int y = static_cast<int>(std::floor(cur->ky * (curLin->Ysp + curPre->dY * i) + cur->Yp));
+			int x = static_cast<int>(std::floor(cur->kx * (curLin->Xsp + curPre->dX * hcnt) + cur->Xp));
+			int y = static_cast<int>(std::floor(cur->ky * (curLin->Ysp + curPre->dY * hcnt) + cur->Yp));
 
 			// screen-over (PLSZ RxOVR, p.81 and p.115): 0 = repeat (mask), 1 = outside the plane the
 			// character pattern of OVPNRA/OVPNRB is repeated, 2/3 = transparent outside.

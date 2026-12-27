@@ -91,6 +91,7 @@ void CdReader::buildTrack(uint32_t number, const std::string& type, uint32_t sec
 	track.type = type;
 	track.sectorSize = sectorSize;
 	track.lbaStart = lbaStart;
+	track.lbaPregap = lbaStart;
 	track.offsetFile = offsetFile;
 	track.bytes.file = file; // the file's bytes are shared, as cd.js keeps the same Uint8Array (#42)
 	const size_t bytesLen = track.bytes.size();
@@ -182,6 +183,7 @@ bool CdReader::loadCue(const std::string& textCue, const CdBinMap& mapOfBins)
 		std::string trackType = "data";
 		uint32_t sizeSectorTrack = 2352;
 		std::vector<Track> pending;           // tracks before resolving fad_end
+		int64_t index0 = -1;                  // the current track's INDEX 00, in its file's frames
 
 		auto msfAFad = [](uint8_t m, uint8_t s, uint8_t f) -> uint32_t {
 			return (m * 4500) + (s * 75) + f;
@@ -256,6 +258,7 @@ bool CdReader::loadCue(const std::string& textCue, const CdBinMap& mapOfBins)
 				if(parts.size() > 1)
 				{
 					numTrack = std::stoi(parts[1]);
+					index0 = -1;
 				}
 				std::string mode = (parts.size() > 2) ? parts[2] : "";
 				for(char& c : mode) c = toupper(c);
@@ -294,6 +297,7 @@ bool CdReader::loadCue(const std::string& textCue, const CdBinMap& mapOfBins)
 				{
 					int idx = std::stoi(parts[1]);
 					Msf t = this->parseMsf(parts[2]);
+					if(idx == 0) index0 = msfAFad(t.minute, t.second, t.frame);
 					if(idx == 1 && currentBin)
 					{
 						uint32_t fadMsf = msfAFad(t.minute, t.second, t.frame);
@@ -307,6 +311,7 @@ bool CdReader::loadCue(const std::string& textCue, const CdBinMap& mapOfBins)
 						p.type = trackType;
 						p.sectorSize = sizeSectorTrack;
 						p.lbaStart = fadStart - 150;             // we work in LBA
+						p.lbaPregap = index0 < 0 ? p.lbaStart : p.lbaStart - (fadMsf - static_cast<uint32_t>(index0));
 						p.offsetFile = offset;
 						p.bytes.file = currentBin; // shared, not copied (#42)
 						pending.push_back(p);
@@ -322,6 +327,7 @@ bool CdReader::loadCue(const std::string& textCue, const CdBinMap& mapOfBins)
 		for(const auto& p : pending)
 		{
 			this->buildTrack(p.number, p.type, p.sectorSize, p.lbaStart, p.offsetFile, p.bytes.file);
+			this->tracks.back().lbaPregap = p.lbaPregap;
 		}
 
 		// buildTrack stretches each track to the END OF ITS FILE. In a split cue that

@@ -129,6 +129,7 @@ namespace saturn
 		s.io(v.fnum);
 		s.io(v.offWord);
 		s.io(v.remaining);
+		s.io(v.cutAt);
 	}
 
 	// The words of a transfer's buffer `b`: a sector buffer's, or one of the virtual ones a read takes; 0 for a code
@@ -215,6 +216,16 @@ namespace saturn
 		s.io(v.reportRest);   // #331, version 54
 		s.io(v.sectorsAfterSeek);
 		s.io(v.playLockPending);   // #235, version 38
+		s.io(v.trayReports);   // #208, version 57, with the three after it
+		s.io(v.startReported);
+		s.io(v.hasKept);
+		s.io(v.kept);
+		s.io(v.endShown);
+		s.io(v.audioPend);
+		s.io(v.readLeft);
+		s.io(v.readPart);
+		s.io(v.standbySeconds);
+		s.io(v.pausedFor);
 		s.io(v.playCmdStart);
 		s.io(v.playCmdEnd);
 		s.io(v.playCmdRep);

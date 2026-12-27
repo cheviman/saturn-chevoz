@@ -18,11 +18,15 @@ describes the behaviour in full.
 
 The items below describe the native as it was. These no longer differ, and their cases pass in `cd_conformance`:
 
-- interface 2, 7, 8, 11, 14, 17, 19;
-- play 2, 4, 6, 12, 19, 23, 24 (play 5: only the positions with the tray open);
-- buffer 1, 2, 3, 5 to 11, 19 (8: not for a get that deletes);
-- files 2, 3, 4, 5, 8, 9;
-- auth 1, 5, 7, 15.
+- interface 1, 2, 4, 7, 8, 11, 14, 17, 19;
+- play 1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 15, 17, 18, 19, 21, 22, 23, 24, 28, 29, 30; interface 10;
+- buffer 1, 2, 3, 5 to 11, 18, 19 (8: not for a get that deletes);
+- files 2, 3, 4, 5, 8, 9, 10; 6 for ID 0, 1 and the window's first, which read nothing (its EFLS comes with CMOK;
+  the bench's 750 to 2,000 cycles aren't modelled), any other ID still reading the directory again;
+- auth 1, 2, 5, 7, 15.
+
+The drive's search for a disc in an empty, closed tray (status 0, 3.26 s in the bench's model) isn't modelled: the
+empty drive reads 7 from the start.
 
 Found while fixing them: the native went on reading after a directory request, where the drive is paused
 (files.md). Fixed.
