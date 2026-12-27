@@ -85,7 +85,7 @@ uint64_t runUntil(saturn::Sh2& cpu, uint32_t stopPc, uint32_t maxSteps)
 }
 
 // A machine with the cache on: the NOPs of the prelude at 0x06003000, run from there until cacheOn lands.
-// The cache is off after reset (CCR 0); a CCR write lands some instructions later (Sh2::ccrDelay, #154), so NOPs run
+// The cache is off after reset (CCR 0); a CCR write lands some instructions later (Sh2::ccrPending, #154), so NOPs run
 // until it has.
 struct Machine
 {

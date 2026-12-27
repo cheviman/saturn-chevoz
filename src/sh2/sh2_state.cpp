@@ -2,9 +2,9 @@
  *    Name:         sh2_state.cpp
  *    Description:  The SH-2's part of the save state (#91): the registers, the bus timing, the interrupts, the cache
  *                  and the on-chip modules, walked in one order for saving and loading (machine/state_io.h).
- *    Version:      0.2.5
+ *    Version:      0.2.6
  *    Created:      29-11-2026
- *    Modified:     26-12-2026 (0.2.5: #307, the bus record), 08-12-2026
+ *    Modified:     26-12-2026 (0.2.6: #347, the CCR writes that wait; 0.2.5: #307, the bus record), 08-12-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -76,9 +76,14 @@ namespace saturn
 		s.io(cacheLru);
 		s.io(cacheOn);
 		s.io(cacheCcr);
-		s.io(ccrDelay);
+		s.ioCount(ccrPending, CCR_PENDING, "SH-2 CCR writes waiting");
+		for(CcrPending& w : ccrQueue)
+		{
+			s.io(w.value);
+			s.io(w.hits);
+			s.io(w.left);
+		}
 		s.io(ccrLong);
-		s.io(ccrHits);
 		s.io(cacheThroughRead);
 		s.io(icLastLine);
 		s.io(cacheOwedHistory);

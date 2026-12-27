@@ -55,7 +55,7 @@ constexpr uint32_t CACHE_THROUGH = 0x20000000;
 // Where the loop runs, in high work RAM through the cache: two bytes past a longword's start, where a load that hits
 // costs the 1.5 cycles it cost in the disc's page on the native (#75: half the loads meet a fetch).
 constexpr uint32_t LOOP = 0x06004002;
-// The NOPs the cache is turned on under: a CCR write lands some instructions later (Sh2::ccrDelay, #154).
+// The NOPs the cache is turned on under: a CCR write lands some instructions later (Sh2::ccrPending, #154).
 constexpr uint32_t PRELUDE = 0x06003000;
 constexpr int PRELUDE_NOPS = 64;
 
