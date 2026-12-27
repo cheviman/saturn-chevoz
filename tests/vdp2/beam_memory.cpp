@@ -5,13 +5,15 @@
  *                  reaches line 105 the other set. The frame must be, from line 0 to 104, the frame of the program that
  *                  only ever writes the first values, and from line 105 on that of the one that only writes the second:
  *                  what is written below the beam shows, what is written behind it doesn't, until the next frame.
- *                  Written so: two rows of a bitmap, one above and one below that line, by the CPU and by the SCU's DMA;
- *                  a colour of colour RAM; two entries of the line scroll table; two coefficients of RBG0's table.
+ *                  Written so: two rows of a bitmap, one above and one below that line, by the CPU, by the SCU's DMA and
+ *                  by the SCU DSP's; a colour of colour RAM; two entries of the line scroll table, of the back screen's,
+ *                  of the line colour screen's and of window 0's; one entry of the vertical cell scroll table; two
+ *                  coefficients of RBG0's table.
  *                  Controls: each write changes the picture both above and below the line, so a frame composed with
  *                  one memory can't pass; written in the V blank they are whole in the frame. The composing thread
  *                  (#162), a state saved after the frame and loaded (#91) and a second composing give the same frame,
  *                  and a debugger's write is seen on every line.
- *    Version:      0.1.0
+ *    Version:      0.2.0
  *    Created:      27-12-2026
  *    Modified:     27-12-2026
  *    Author:       Sebastian Toyos
@@ -46,17 +48,30 @@ namespace
 	constexpr uint32_t DMA_DIRECT = 0x07;  // direct mode, started by its enable bit
 	constexpr uint32_t DMA_GO = 0x101;
 
+	// The SCU DSP's ports (SCU User's Manual 3.3, pp. 50-54): program control (bit 15 loads the program counter,
+	// bit 16 runs), program RAM data, data RAM address (bank in bits 7-6) and data.
+	constexpr uint32_t PPAF = 0x25FE0080, PPD = 0x25FE0084, PDA = 0x25FE0088, PDD = 0x25FE008C;
+	constexpr uint32_t PPAF_LOAD = 1u << 15, PPAF_RUN = PPAF_LOAD | (1u << 16);
+	// Its commands (4.5): MVI imm,WA0 (WA0 counts long words); MOV 0,CT1; DMA MC1,D0,4 with add 001B, which writes
+	// the B-bus's 16-bit words one after the other (p. 133); END.
+	constexpr uint32_t DSP_MVI_WA0 = 0x9C000000, DSP_CLEAR_CT1 = 0x00001D00, DSP_DMA_OUT = 0xC0009104, DSP_END = 0xF0000000;
+	constexpr uint32_t DSP_BANK1 = 0x40;
+	constexpr uint32_t BUS_VRAM = 0x05E00000;
+
 	// VDP2 registers, VRAM and colour RAM, ST-058-R2
 	constexpr uint32_t VDP2 = 0x25F80000, VRAM = 0x25E00000, CRAM = 0x25F00000;
 	constexpr uint32_t TVMD = 0x00, RAMCTL = 0x0E, CYCA0L = 0x10, BGON = 0x20, CHCTLA = 0x28, CHCTLB = 0x2A,
 		SCRCTL = 0x9A, LSTA0U = 0xA0, LSTA0L = 0xA2, BKTAU = 0xAC, BKTAL = 0xAE, KTCTL = 0xB4, KTAOF = 0xB6,
-		RPTAU = 0xBC, RPTAL = 0xBE, PRINA = 0xF8, PRIR = 0xFC;
+		RPTAU = 0xBC, RPTAL = 0xBE, VCSTAU = 0x9C, VCSTAL = 0x9E, LCTAU = 0xA8, LCTAL = 0xAA, WPSY0 = 0xC2, WPEY0 = 0xC6,
+		WCTLA = 0xD0, LWTA0U = 0xD8, LWTA0L = 0xDA, LNCLEN = 0xE8, CCCTL = 0xEC, PRINA = 0xF8, PRIR = 0xFC, CCRNA = 0x108;
 
 	constexpr int WIDTH = 320, HEIGHT = 224;
 	constexpr size_t RGBA = 4;
 	constexpr uint32_t LINE = 105;
 	constexpr uint32_t ROW_BYTES = 512;                  // a 512-wide bitmap of 256 colours
 	constexpr uint32_t LINE_SCROLL_AT = 0x20000, ROTATION_AT = 0x50000, COEFFICIENTS_AT = 0x40000, BACK_AT = 0x60000;
+	constexpr uint32_t WINDOW_AT = 0x68000, LINE_COLOUR_AT = 0x70000, CELL_SCROLL_AT = 0x78000;
+	constexpr uint32_t CELL = 5;                         // the cell column whose vertical scroll is written
 	constexpr uint32_t SOURCE = 0x06080000;              // the DMA's bytes, in work RAM-H
 
 	int failures = 0;
@@ -112,7 +127,8 @@ namespace
 	};
 
 	// What the program writes in the V blank (set 0) or from line 105 on (set 1).
-	enum Item { CPU_ROWS = 1, DMA_ROWS = 2, COLOUR = 4, SCROLL = 8, COEFFICIENT = 16 };
+	enum Item { CPU_ROWS = 1, DMA_ROWS = 2, COLOUR = 4, SCROLL = 8, COEFFICIENT = 16, DSP_ROWS = 32, BACK = 64, LINE_COLOUR = 128, WINDOW = 256,
+		CELL_SCROLL = 512 };
 	constexpr int NBG_ITEMS = CPU_ROWS | DMA_ROWS | COLOUR | SCROLL;
 	constexpr int DOTS = 16;   // dots of a row the CPU and the DMA write
 
@@ -138,6 +154,27 @@ namespace
 		if(items & COLOUR) p.word(CRAM + 3 * 2, set ? 0x7C00 : 0x03E0);   // the stripes' colour 3: blue, green
 		if(items & SCROLL)
 			for(const uint32_t line : { 60u, 160u }) p.longw(VRAM + LINE_SCROLL_AT + 4 * line, set ? 0x00050000u : 0u);
+		if(items & DSP_ROWS)
+		{
+			p.longw(PPAF, PPAF_LOAD);
+			for(const uint32_t row : { 50u, 190u })
+			{
+				p.longw(PPD, DSP_MVI_WA0 | ((BUS_VRAM + row * ROW_BYTES) >> 2));
+				p.longw(PPD, DSP_CLEAR_CT1);
+				p.longw(PPD, DSP_DMA_OUT);
+			}
+			p.longw(PPD, DSP_END);
+			p.longw(PDA, DSP_BANK1);
+			for(int i = 0; i < DOTS / 4; i++) p.longw(PDD, set ? 0x0B0B0B0Bu : 0x02020202u);
+			p.longw(PPAF, PPAF_RUN);
+		}
+		if(items & BACK)   // blue, green
+			for(const uint32_t line : { 60u, 160u }) p.word(VRAM + BACK_AT + 2 * line, set ? 0x7C00 : 0x03E0);
+		if(items & LINE_COLOUR)   // colour RAM addresses: a red, the stripes' colour 3
+			for(const uint32_t line : { 60u, 160u }) p.word(VRAM + LINE_COLOUR_AT + 2 * line, set ? 3 : 12);
+		if(items & WINDOW)   // start and end of window 0 on a line, in half dots
+			for(const uint32_t line : { 60u, 160u }) p.longw(VRAM + WINDOW_AT + 4 * line, set ? 0x00C80190u : 0x000000C8u);
+		if(items & CELL_SCROLL) p.longw(VRAM + CELL_SCROLL_AT + 4 * CELL, set ? 0x00080000u : 0u);
 		if(items & COEFFICIENT)   // kx and ky of one line, 16.16: 1 and 2
 			for(const uint32_t line : { 70u, 170u }) p.longw(VRAM + COEFFICIENTS_AT + 4 * line, set ? 0x00020000u : 0x00010000u);
 	}
@@ -180,10 +217,11 @@ namespace
 		put16(v, at + 2, static_cast<uint16_t>(w));
 	}
 
-	// A 320x224 screen of one 256 color 512x256 bitmap of slanted stripes: NBG0 with line scroll, or RBG0 with a
-	// rotation table that changes nothing and a coefficient a line. Both start with set 0.
-	void scene(bool rotation)
+	// A 320x224 screen of the back screen alone, or of one 256 color 512x256 bitmap of slanted stripes: NBG0 with line scroll, or RBG0 with a
+	// rotation table that changes nothing and a coefficient a line. The case's table is on. All start with set 0.
+	void scene(int items)
 	{
+		const bool rotation = (items & COEFFICIENT) != 0;
 		const auto reg = [](uint32_t r, uint16_t v) { bus.writeWord(VDP2 + r, v); };
 		reg(TVMD, 0x8000);
 		reg(RAMCTL, 0x1000);           // CRMD 1: 2048 colors of 5 bits a channel
@@ -215,11 +253,41 @@ namespace
 		else
 		{
 			reg(CHCTLA, 0x0012);       // N0BMEN, N0CHCN 1 (256 colors)
-			reg(SCRCTL, 0x0002);       // N0LSCX
+			reg(SCRCTL, (items & CELL_SCROLL) ? 0x0001 : 0x0002);   // N0VCSC, or N0LSCX
 			reg(LSTA0U, static_cast<uint16_t>((LINE_SCROLL_AT / 2) >> 16));
 			reg(LSTA0L, static_cast<uint16_t>(LINE_SCROLL_AT / 2));
 			reg(PRINA, 0x0007);
 			reg(BGON, 0x0101);         // N0ON, N0TPON
+		}
+		if(items & CELL_SCROLL)
+		{
+			reg(CYCA0L, 0x44CF);       // and NBG0's vertical cell scroll table (Table 3.3)
+			reg(VCSTAU, static_cast<uint16_t>((CELL_SCROLL_AT / 2) >> 16));
+			reg(VCSTAL, static_cast<uint16_t>(CELL_SCROLL_AT / 2));
+		}
+		if(items & BACK)
+		{
+			reg(BGON, 0);              // the back screen alone
+			reg(BKTAU, 0x8003);        // BKCLMD: a colour a line
+			for(uint32_t line = 0; line < HEIGHT; line++) put16(bus.vdp2Vram, BACK_AT + 2 * line, 0x03E0);
+		}
+		if(items & LINE_COLOUR)
+		{
+			reg(LNCLEN, 0x0001);       // the line colour screen under NBG0
+			reg(CCCTL, 0x0001);        // N0CCEN: NBG0 is mixed with it
+			reg(CCRNA, 0x0010);
+			reg(LCTAU, static_cast<uint16_t>(0x8000 | ((LINE_COLOUR_AT / 2) >> 16)));   // LCCLMD: a colour a line
+			reg(LCTAL, static_cast<uint16_t>(LINE_COLOUR_AT / 2));
+			for(uint32_t line = 0; line < HEIGHT; line++) put16(bus.vdp2Vram, LINE_COLOUR_AT + 2 * line, 12);
+		}
+		if(items & WINDOW)
+		{
+			reg(WCTLA, 0x0003);        // NBG0: window 0
+			reg(WPSY0, 0);
+			reg(WPEY0, HEIGHT - 1);
+			reg(LWTA0U, static_cast<uint16_t>(0x8000 | ((WINDOW_AT / 2) >> 16)));       // W0LWE: a line table
+			reg(LWTA0L, static_cast<uint16_t>(WINDOW_AT / 2));
+			for(uint32_t line = 0; line < HEIGHT; line++) put32(bus.vdp2Vram, WINDOW_AT + 4 * line, 0x000000C8u);
 		}
 		for(int y = 0; y < 256; y++)
 			for(int x = 0; x < 512; x++)
@@ -255,7 +323,7 @@ namespace
 	{
 		const std::vector<uint8_t> program = rom(items, blank, display);
 		start(program);
-		scene((items & COEFFICIENT) != 0);
+		scene(items);
 		for(int f = 0; f < 3; f++) runFrame();
 		Frame out;
 		out.logged = !bus.beamLog.empty();
@@ -294,6 +362,11 @@ int main()
 			{ SCROLL, "the line scroll table" },
 			{ NBG_ITEMS, "all four together" },
 			{ COEFFICIENT, "the coefficient table" },
+			{ DSP_ROWS, "VRAM by the SCU DSP's DMA" },
+			{ BACK, "the back screen table" },
+			{ LINE_COLOUR, "the line colour screen table" },
+			{ WINDOW, "the window line table" },
+			{ CELL_SCROLL, "the vertical cell scroll table" },
 		};
 		for(const Case& c : cases)
 		{
@@ -314,7 +387,7 @@ int main()
 
 		// A debugger's write after the frame shows on every line: the dot of a row the program writes twice.
 		start(rom(CPU_ROWS, 0, 1));
-		scene(false);
+		scene(CPU_ROWS);
 		for(int f = 0; f < 3; f++) runFrame();
 		const std::vector<uint8_t> before = composed();
 		bus.writeByte(VRAM + 20 * ROW_BYTES, 12);
