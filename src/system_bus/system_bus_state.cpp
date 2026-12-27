@@ -461,7 +461,7 @@ namespace saturn
 		s.require(vdp2TimingsPerCycle == 4 || vdp2TimingsPerCycle == 8, "VDP2 access timings a cycle");
 		s.ioMax(vdp2WriteDone, VDP2_WRITE_BUFFER_WORDS, "VDP2 write buffer");
 		s.io(vdp2WriteLast);
-		// #359, version 66: what the display lines had of VRAM and colour RAM. A frame's end keeps it for composing
+		// #359, version 67: what the display lines had of VRAM and colour RAM. A frame's end keeps it for composing
 		// that frame; a state saved under the display also goes on logging.
 		s.ioMax(beamLog, BEAM_MAX, "VDP2 writes under the display");
 		s.io(beamOn);
