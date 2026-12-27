@@ -1203,8 +1203,8 @@ int main()
 		// which answered every one 2000 cycles after the command or V-BLANK-OUT, fails the five.
 		// The disc read the FRT in its interrupt handler: the ranges counted from the command are the SMPC's less that
 		// path, 162-164 cycles on the native (#171, system_bus.h's SMPC_PERIPH_*).
+		constexpr double DISC_PATH_US = 163.0 / 26.8741;
 		{
-			constexpr double DISC_PATH_US = 163.0 / 26.8741;
 			struct Case
 			{
 				const char* name;
@@ -1295,11 +1295,16 @@ int main()
 				double lowUs, highUs;   // the answer, us before the V-BLANK-IN that follows the command
 			};
 			constexpr double ON_VBLANK_IN_US = 139.0 / 26.8741;
+			// intback_display's "line 222" goes out this far before V-BLANK-IN (its lines are cut to 53 ticks), and the
+			// console answered it 452.5-453.7 us after the command with the disc's path (#155): past V-BLANK-IN.
+			constexpr double LINE_222_US = -220.0;
+			constexpr double LINE_222_US_TO_IRQ = -LINE_222_US - (453.1 - DISC_PATH_US);
 			const Shot shots[] = {
 				{ "300 us before V-BLANK-IN", -300.0, false, 0, 0 },
 				{ "300 us before V-BLANK-IN, after a time over", -300.0, false, 0, 0 },
 				{ "on V-BLANK-IN after a time over", ON_VBLANK_IN_US, true, 13679.0, 13701.5 },
 				{ "on V-BLANK-IN after an answered one", ON_VBLANK_IN_US, true, 931.0, 1150.3 },
+				{ "220 us before V-BLANK-IN, intback_display's line 222", LINE_222_US, true, LINE_222_US_TO_IRQ - 0.7, LINE_222_US_TO_IRQ + 0.7 },
 				{ "300 us before V-BLANK-IN again", -300.0, false, 0, 0 },
 				{ "600 us after V-BLANK-IN after a time over", 600.0, true, 13679.0, 13701.5 },
 				{ "600 us after V-BLANK-IN after an answered one", 600.0, true, 931.0, 1150.3 },
