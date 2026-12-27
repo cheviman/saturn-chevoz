@@ -606,6 +606,23 @@ int cdblock_drive_disc_ring_provider(cdblock_board *b, cdblock_ring_provider pro
     return 0;
 }
 
+int cdblock_drive_disc_seek_provider(cdblock_board *b, cdblock_seek_provider provider, void *user)
+{
+    auto *disc = dynamic_cast<cdblock::DiscDrive *>(&b->board->drive());
+    if (!disc)
+        return fail(b, "the drive is not the disc drive");
+    if (!provider)
+    {
+        disc->set_seek_provider(nullptr);
+        return 0;
+    }
+    disc->set_seek_provider([provider, user](const cdblock::Seek &s) {
+        const cdblock_seek given{s.from, s.to, s.located, s.reading, s.ring, s.play, s.sector_cycles};
+        return provider(user, &given);
+    });
+    return 0;
+}
+
 int cdblock_drive_disc_sector_provider(cdblock_board *b, cdblock_sector_provider provider, void *user)
 {
     auto *disc = dynamic_cast<cdblock::DiscDrive *>(&b->board->drive());

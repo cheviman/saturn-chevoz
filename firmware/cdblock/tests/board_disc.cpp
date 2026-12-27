@@ -55,10 +55,12 @@ namespace
 			check(settles(0x01, DRIVE_WAIT), "paused after the startup");
 		}
 
-		uint16_t disc_check()
+		// `least`: the seconds the check may not end before.
+		uint16_t disc_check(double least = 0)
 		{
 			command({ 0xe000, 0, 0, 0 });
-			check(until(EFLS, DRIVE_WAIT), "EFLS for E0");
+			if(least > 0) check(!until(EFLS, least), "E0 still running before the console's time");
+			check(until(EFLS, CHECK_WAIT - least), "EFLS for E0");
 			return command({ 0xe100, 0, 0, 0 })[1];
 		}
 
@@ -154,7 +156,8 @@ int main(int argc, char** argv)
 		Disc h;
 		if(!h.load(firmware, headed)) return 1;
 		h.paused();
-		check(h.disc_check() == 4, "a Saturn header in the first sector: an original disc's 4 (auth.c's rule)");
+		// The console took 4.59 s from E0 to EFLS (#354).
+		check(h.disc_check(4.4) == 4, "a Saturn header in the first sector: an original disc's 4 (auth.c's rule)");
 		check(h.settles(0x01, DRIVE_WAIT), "paused after the check");
 		h.command({ 0x3000, 0, 0x0000, 0 }, 0x0040);
 		h.command({ 0x1080, 0x0098, 0x0080, 0x0004 });

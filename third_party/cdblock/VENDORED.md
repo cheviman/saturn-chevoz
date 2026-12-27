@@ -141,6 +141,13 @@ from `spec/cdblock` alone. A copy carries only what the native builds and tests.
 - A read for a debugger (chevoz #320): `cdblock_drive_disc_position`, the drive's frame address: `src/drive/disc.h`,
   `src/api.cpp`, `include/cdblock.h`. It doesn't change the board. Not offered upstream.
 
+- Seek times from the caller (chevoz #354): `include/cdblock.h` and `src/api.cpp` add
+  `cdblock_drive_disc_seek_provider`, and `src/drive/{disc.h,disc.cpp}` ask it as the drive starts a seek, play or
+  ring seek, for the cycles until a play's target sector, or a seek's arrival; 0, or no provider, keeps
+  `seek_cycles`, so the library's defaults and its other tests are unchanged. The state is unchanged: the provider
+  is the caller's, as the ring provider. `tests/emulator/drive.cpp` has "disc drive seek provider". The times
+  themselves are the native's (`src/cd/cd_drive_times.h`), given by `src/cd/cd_board.cpp`. Not offered upstream yet.
+
 ## Upstream's open issues
 
 What upstream's tracker says the board does not do yet, each with our issue, so that work on the board (#179) and

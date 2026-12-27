@@ -1,9 +1,9 @@
 /**
  *    Name:         system_bus.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.3.44
+ *    Version:      0.3.45
  *    Created:      17-11-2026
- *    Modified:     27-12-2026 (0.3.44: #351, the 3-line handshake in SH-2 direct mode), 26-12-2026 (0.3.43: #333, a SAROO's command answers), 26-12-2026 (0.3.42: #313, the SCU's DMA and the DMAC at the CD block board), 26-12-2026 (0.3.41: #337, the CPUs write TEMP and MEMS, their words' order; #332, a change of MSLC takes a while
+ *    Modified:     27-12-2026 (0.3.45: #354, the seek table in cd/cd_drive_times.h and the board's drive's --drive ode), 27-12-2026 (0.3.44: #351, the 3-line handshake in SH-2 direct mode), 26-12-2026 (0.3.43: #333, a SAROO's command answers), 26-12-2026 (0.3.42: #313, the SCU's DMA and the DMAC at the CD block board), 26-12-2026 (0.3.41: #337, the CPUs write TEMP and MEMS, their words' order; #332, a change of MSLC takes a while
  *                  to show), 22-12-2026 (0.3.40: #189, the line fills outside high work RAM and the 4 MB RAM cartridge's accesses, the console's;
  *                  0.3.39: #329, the V blank's erase is made at V-Blank-OUT, comments; 0.3.38: #329, VBE's level is the one it had at the first H-Blank-IN after V-Blank-IN;
  *                  0.3.37: #284, #253, the console drive's seek by its distance, its FAD and BUSY, and the same start again
@@ -1028,6 +1028,7 @@ bool saturn::SystemBus::useCdBoard(const std::vector<uint8_t>& firmware, std::st
 {
 	this->cdBoard = CdBoard::create(firmware, error);
 	if(!this->cdBoard) return false;
+	this->cdBoard->driveOde = &this->cdDriveOde;
 	this->_buildWaits();   // the block's pages are the board's to hold (slotWait)
 	this->cdBoard->audioOut = [this](const uint8_t* sector) { if(this->scspEngine) this->scspEngine->receiveCdda(sector); };
 	if(this->cdReader) this->cdBoard->mount(this->cdReader);
@@ -3422,15 +3423,7 @@ void SystemBus::_cdPositionFrom(uint32_t playStart)
 // steps after the Play.
 int32_t SystemBus::_cdSeekConsoleSteps(uint32_t distance)
 {
-	uint32_t us = CD_SEEK_CONSOLE_US[CD_SEEK_CONSOLE_POINTS - 1];
-	for(uint32_t i = 1; i < CD_SEEK_CONSOLE_POINTS; i++)
-	{
-		if(distance > CD_SEEK_CONSOLE_SECTORS[i]) continue;
-		const int64_t x0 = CD_SEEK_CONSOLE_SECTORS[i - 1], x1 = CD_SEEK_CONSOLE_SECTORS[i];
-		const int64_t y0 = CD_SEEK_CONSOLE_US[i - 1], y1 = CD_SEEK_CONSOLE_US[i];
-		us = static_cast<uint32_t>(y0 + (y1 - y0) * (static_cast<int64_t>(distance) - x0) / (x1 - x0));
-		break;
-	}
+	const uint32_t us = cdSeekConsoleUs(distance);
 	return static_cast<int32_t>(static_cast<uint64_t>(us) * CD_SECTORS_PER_SEC / CD_US_PER_S);
 }
 

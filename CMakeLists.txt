@@ -1,8 +1,8 @@
 # Name:         CMakeLists.txt
 # Description:  The native debugging emulator: the core as a library, its tests, and the CD block's SH-1 board (#178).
-# Version:      0.8.34
+# Version:      0.8.35
 # Created:      16-11-2026
-# Modified:     27-12-2026 (0.8.34: #353, scu_dsp_data_port; 0.8.33: #352, headless_sci_dma), 26-12-2026 (0.8.32: #348, sci_serial.cpp, sh2_sci_rx and headless_sci_echo, _port and _link; 0.8.31: #347, machine_ccr_flush; 0.8.30: #307, machine_dual_bus; 0.8.29: #93, chevoz_libretro; 0.8.28: #224, scu_dsp_time; 0.8.27: #208, cd_conformance and cd_conformance_sections), 22-12-2026 (0.8.26: #329, vdp1_vbe_time; 0.8.25: #284, cd_seek; 0.8.24: #137, test_app_setup; 0.8.23: #328, scsp/ring_watch.cpp and machine_dsp_ring_watch), 21-12-2026 (0.8.22: #262, ui_video.cpp in the window's development layer, and test_app_video; 0.8.21: #314, scu_dma_end_held; 0.8.20: #262, debug/video.cpp, debug_video and debug_video_samples; 0.8.19: #34, se_live.cpp and se_live_channel.cpp, and debug_se_live; 0.8.18: the headless's replay.cpp and test_replay, #261; 0.8.17: #299, cd_drive_disc; 0.8.16: #311, cd_read_file and CHEVOZ_ASAN; 0.8.15: #265, debug_write_back; 0.8.14: the headless's cpu_counts.cpp, #292 and #229; 0.8.13: test_sh2_counts, #229 and #292; 0.8.12: #241, scu_dsp_dma_program; 0.8.11: #240, scu_dsp_dma_zero_count; 0.8.10: #267, machine_slave_clock; 0.8.9: builds with no saturn-fullset beside it, its files copied in third_party/saturn-fullset
+# Modified:     27-12-2026 (0.8.35: #354, cd_board_ring and cd_board_seek; 0.8.34: #353, scu_dsp_data_port; 0.8.33: #352, headless_sci_dma), 26-12-2026 (0.8.32: #348, sci_serial.cpp, sh2_sci_rx and headless_sci_echo, _port and _link; 0.8.31: #347, machine_ccr_flush; 0.8.30: #307, machine_dual_bus; 0.8.29: #93, chevoz_libretro; 0.8.28: #224, scu_dsp_time; 0.8.27: #208, cd_conformance and cd_conformance_sections), 22-12-2026 (0.8.26: #329, vdp1_vbe_time; 0.8.25: #284, cd_seek; 0.8.24: #137, test_app_setup; 0.8.23: #328, scsp/ring_watch.cpp and machine_dsp_ring_watch), 21-12-2026 (0.8.22: #262, ui_video.cpp in the window's development layer, and test_app_video; 0.8.21: #314, scu_dma_end_held; 0.8.20: #262, debug/video.cpp, debug_video and debug_video_samples; 0.8.19: #34, se_live.cpp and se_live_channel.cpp, and debug_se_live; 0.8.18: the headless's replay.cpp and test_replay, #261; 0.8.17: #299, cd_drive_disc; 0.8.16: #311, cd_read_file and CHEVOZ_ASAN; 0.8.15: #265, debug_write_back; 0.8.14: the headless's cpu_counts.cpp, #292 and #229; 0.8.13: test_sh2_counts, #229 and #292; 0.8.12: #241, scu_dsp_dma_program; 0.8.11: #240, scu_dsp_dma_zero_count; 0.8.10: #267, machine_slave_clock; 0.8.9: builds with no saturn-fullset beside it, its files copied in third_party/saturn-fullset
 #               and checked by fullset_copies; the stamp's paths from chevoz's root, #300),
 #               18-12-2026 (0.8.8: the patches go on copies in the build folder, the submodules stay clean, #294; 0.8.7: SDL's patch guards a lost device's uniform buffers, and Dear ImGui's patch, #293;
 #               0.8.6: SDL's patch applied at configure, cmake/patches.cmake, #293),
@@ -936,6 +936,22 @@ endif()
 
 # Our firmware for the CD block's SH-1 (#180): after the SH toolchain's programs are found.
 add_subdirectory(firmware/cdblock)
+
+# The SH-1 board's drive takes the console's times (#354): the ring check's seek at the drive link, and, with the
+# toolchain that builds our firmware, the seeks as the host sees them. Their controls are the ODE (one step, no wait),
+# whose times come out far under, so they must fail.
+add_executable(test_cd_board_seek tests/cd/board_seek.cpp)
+target_link_libraries(test_cd_board_seek PRIVATE chevoz_core)
+add_test(NAME cd_board_ring COMMAND test_cd_board_seek --ring)
+add_test(NAME cd_board_ring_control COMMAND test_cd_board_seek --ring --ode)
+set_tests_properties(cd_board_ring_control PROPERTIES WILL_FAIL TRUE)
+if(TARGET cdblock_fw_image)
+	add_dependencies(test_cd_board_seek cdblock_fw_image)
+	add_test(NAME cd_board_seek COMMAND test_cd_board_seek ${CMAKE_CURRENT_BINARY_DIR}/firmware/cdblock/cdblock_fw.bin)
+	add_test(NAME cd_board_seek_control COMMAND test_cd_board_seek
+		${CMAKE_CURRENT_BINARY_DIR}/firmware/cdblock/cdblock_fw.bin --ode)
+	set_tests_properties(cd_board_seek_control PROPERTIES WILL_FAIL TRUE)
+endif()
 
 # The SCU DSP's DMAs: the hold ones (DMA05-08), with DMA01-04 and no DMA as the control, against htmlsaturn's
 # bus accesses, Data RAM and registers (#10). The case file is generated (not in the repo):

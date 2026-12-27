@@ -298,19 +298,10 @@ void cdfw_drive_report(const uint8_t *r)
 }
 
 /* 11 bytes and their inverted sum (drive.md section 2). */
-static uint8_t checksum(const uint8_t *p)
-{
-	uint8_t sum = 0;
-	int i;
-	for (i = 0; i < 11; i++)
-		sum = (uint8_t)(sum + p[i]);
-	return (uint8_t)~sum;
-}
-
 static void frame_end(void)
 {
 	cdfw_drive *d = &cdfw.drive;
-	const int good = checksum(d->frame) == d->frame[11];
+	const int good = (uint8_t)~d->rx_sum == d->frame[11];
 	const int carried = d->sending;
 	int i;
 	d->in_frame = 0;
@@ -338,6 +329,9 @@ void cdfw_isr_byte(void)
 	uint8_t byte;
 	if (!hal_link_received(&byte) || !d->in_frame || d->got >= LINK_BYTES)
 		return;
+	/* The checksum is summed as the bytes pass: the strobe that answers it has no time for a loop. */
+	if (d->got < 11)
+		d->rx_sum = (uint8_t)(d->rx_sum + byte);
 	d->frame[d->got++] = byte;
 	if (d->got == LINK_BYTES)
 		frame_end();
@@ -365,6 +359,8 @@ void cdfw_isr_strobe(void)
 		}
 		d->at = 1;
 		d->got = 0;
+		d->tx_sum = 0;
+		d->rx_sum = 0;
 		d->in_frame = 1;
 		/* The frame takes the command as it is now: one decided while the frame runs goes in the next. */
 		d->sending = d->command_pending == 1;
@@ -377,6 +373,8 @@ void cdfw_isr_strobe(void)
 		}
 		else if (d->command_pending)
 			d->command_pending = 1;
+		if (d->sending)
+			d->tx_sum = d->out[0];
 		return;
 	}
 	if (!d->in_frame || d->at >= LINK_BYTES)
@@ -384,15 +382,17 @@ void cdfw_isr_strobe(void)
 		hal_link_send(0);
 		return;
 	}
+	/* A byte takes 160 us of the 200 us between strobes, and one still shifting at the next is lost, with the whole
+	 * command when it is the checksum: it and the answer are ready, not computed here. */
 	if (d->at < 11)
-		byte = d->sending ? d->out[d->at] : 0;
-	else if (d->at == 11)
 	{
-		static const uint8_t null[11] = { 0 };
-		byte = checksum(d->sending ? d->out : null);
+		byte = d->sending ? d->out[d->at] : 0;
+		d->tx_sum = (uint8_t)(d->tx_sum + byte);
 	}
+	else if (d->at == 11)
+		byte = (uint8_t)~d->tx_sum;
 	else
-		byte = checksum(d->frame) == d->frame[11] ? 0 : 1;
+		byte = (uint8_t)~d->rx_sum == d->frame[11] ? 0 : 1;
 	hal_link_send(byte);
 	d->at++;
 }

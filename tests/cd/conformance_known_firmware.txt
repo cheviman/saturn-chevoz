@@ -5,9 +5,11 @@
 #                          delay is put in to match
 #                 no-ring  the case wants a disc without a security ring, and the board's drive is given none for any
 #                          image: what it reads there is the model's
+#                 drive    the case's figure is paced by the bench's drive, 1/15 s a seek (files.md, "Timings"), and
+#                          the board's drive takes the console's time (#354): with 66.7 ms a seek the case passes
 # Version:      0.1.0
 # Created:      26-12-2026
-# Modified:     26-12-2026
+# Modified:     27-12-2026
 # Author:       Sebastian Toyos
 
 time-cmok-ff time
@@ -30,3 +32,6 @@ auth-no-disc time
 fs-read-directory-0-reads-nothing time
 auth-header-without-ring no-ring
 auth-refused-header-closes-the-gate no-ring
+fs-root-known-is-read-directly drive
+auth-first-sector-mode-2 drive
+fs-root-and-scope drive

@@ -1172,6 +1172,75 @@ void disc_drive_ring_provider()
     CHECK(b.run(1) == CDBLOCK_EXIT_ERROR && contains(b.error(), "reset"));
 }
 
+// A seek provider that records each seek and answers with the cycles given it.
+struct Seeks
+{
+    std::vector<cdblock_seek> seen;
+    uint64_t cycles = 0;
+};
+
+uint64_t time_seeks(void *user, const cdblock_seek *seek)
+{
+    auto &seeks = *static_cast<Seeks *>(user);
+    seeks.seen.push_back(*seek);
+    return seeks.cycles;
+}
+
+void disc_drive_seek_provider()
+{
+    Program p;
+    p.loop();
+    Board b(p, &clocked);
+    Seeks seeks;
+    CHECK(cdblock_drive_disc_seek_provider(b, time_seeks, &seeks) == -1 && contains(b.error(), "not the disc drive"));
+    cdblock_drive_config config;
+    cdblock_drive_config_defaults(&config);
+    config.seek_cycles = 0;
+    Peer peer(b, &config);
+    CHECK(cdblock_drive_disc_seek_provider(b, time_seeks, &seeks) == 0);
+    // A seek arrives the provider's cycles after the drive obeys it, seeking until then.
+    seeks.cycles = 6 * double_speed;
+    peer.stage(0x09, 1000, 2);
+    peer.link_frame();
+    uint64_t sent = cdblock_clock_cycles(b);
+    int seeking = 0;
+    std::vector<uint8_t> r = peer.link_frame();
+    for (; r[0] == 0x22 && seeking < 20; ++seeking)
+        r = peer.link_frame();
+    CHECK(r == q(0x46, 1000) && peer.strobes.front() >= sent + seeks.cycles &&
+          peer.strobes.front() < sent + seeks.cycles + double_speed);
+    CHECK(seeks.seen.size() == 1 && seeks.seen[0].from == 150 && seeks.seen[0].to == 1000 && seeks.seen[0].located &&
+          !seeks.seen[0].reading && !seeks.seen[0].ring && !seeks.seen[0].play &&
+          seeks.seen[0].sector_cycles == double_speed);
+    // A play's cycles end as its target's sector is handed over: it arrives landing_frames and a
+    // sector sooner.
+    seeks.cycles = 12 * double_speed;
+    peer.stage(0x06, 2000, 2);
+    peer.link_frame();
+    sent = cdblock_clock_cycles(b);
+    r = peer.link_frame();
+    for (int i = 0; r[0] == 0x22 && i < 30; ++i)
+        r = peer.link_frame();
+    CHECK(r == q(0x36, 1996) && peer.strobes.front() >= sent + seeks.cycles - 5 * double_speed &&
+          peer.strobes.front() < sent + seeks.cycles - 4 * double_speed);
+    for (int i = 0; i < 5; ++i)
+        peer.link_frame();
+    const auto sectors = b.log(CDBLOCK_LOG_DRIVE_SECTOR);
+    CHECK(!sectors.empty() && sectors.back().address == 2000);
+    // A play while the drive reads says so; a ring seek too.
+    peer.stage(0x06, 2100, 2);
+    peer.link_frame();
+    CHECK(seeks.seen.size() == 3 && seeks.seen[2].reading && seeks.seen[2].play && seeks.seen[2].from > 2000);
+    peer.stage(0x02, 299'319, 2);
+    peer.link_frame();
+    CHECK(seeks.seen.size() == 4 && seeks.seen[3].ring && !seeks.seen[3].reading);
+    // NULL gives seek_cycles again.
+    CHECK(cdblock_drive_disc_seek_provider(b, nullptr, nullptr) == 0);
+    peer.stage(0x09, 500, 2);
+    peer.link_frame();
+    CHECK(peer.link_frame() == q(0x46, 500) && seeks.seen.size() == 4);
+}
+
 // A sector provider that records each frame address it is asked for and the sector it is given, and
 // marks the sector with the address's low byte after the header and 5a at its end, or returns stop when
 // it is set.
@@ -2716,6 +2785,7 @@ const std::vector<Test> drive_tests = {
     {"disc drive seek and read", disc_drive_seek_and_read},
     {"disc drive commands", disc_drive_commands},
     {"disc drive ring seek provider", disc_drive_ring_provider},
+    {"disc drive seek provider", disc_drive_seek_provider},
     {"disc drive sector provider", disc_drive_sector_provider},
     {"disc drive subcode stream", disc_drive_subcode},
     {"disc drive reports of the disc's Q", disc_drive_q},

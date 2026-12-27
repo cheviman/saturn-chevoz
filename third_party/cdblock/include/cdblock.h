@@ -423,6 +423,25 @@ typedef struct cdblock_ring_answer
 } cdblock_ring_answer;
 typedef int (*cdblock_ring_provider)(void *user, uint32_t frame_address, cdblock_ring_answer *answer);
 CDBLOCK_EXPORT int cdblock_drive_disc_ring_provider(cdblock_board *board, cdblock_ring_provider provider, void *user);
+/* The times of the drive's seeks, from the caller, NULL for the configured seek_cycles (chevoz #354).
+ * - As the drive obeys a seek, play or ring seek (and when a read that lost its place seeks it
+ *   again), provider is called with user and the seek. It returns the cycles from then until, for a
+ *   play, the drive hands the sector at the target to the decoder input, and, for a seek or a ring
+ *   seek, the drive arrives. 0 keeps seek_cycles.
+ * - A play arrives landing_frames short of its target and reads on into it, so the drive arrives
+ *   that many sector periods and one more sooner, at once at the soonest.
+ * - from is where the pickup is, meaningful with located (paused, reading or scanning; not after a
+ *   TOC read or stopped). A seek cut short by another leaves it where the first began. reading says
+ *   the drive was handing sectors on. sector_cycles is the sector period at the command's speed.
+ * - As the ring provider does, it must not change the board and goes with the drive. */
+typedef struct cdblock_seek
+{
+    uint32_t from, to;
+    int located, reading, ring, play;
+    uint64_t sector_cycles;
+} cdblock_seek;
+typedef uint64_t (*cdblock_seek_provider)(void *user, const cdblock_seek *seek);
+CDBLOCK_EXPORT int cdblock_drive_disc_seek_provider(cdblock_board *board, cdblock_seek_provider provider, void *user);
 /* The sectors the drive reads, from the caller, NULL for the disc's own.
  * - As the drive reads each sector it hands over, past the lead-out too, provider is called with
  *   user, the frame address and raw, which it may change. raw holds the 2352 bytes the drive would

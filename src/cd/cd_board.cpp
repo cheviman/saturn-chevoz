@@ -1,14 +1,15 @@
 /**
  *    Name:         cd_board.cpp
  *    Description:  The CD block run low level (#179): see cd_board.h.
- *    Version:      0.1.2
+ *    Version:      0.1.3
  *    Created:      06-12-2026
- *    Modified:     26-12-2026 (0.1.2: #313, the SCU's DMA and the DMAC at the CD block board), 21-12-2026 (0.1.1: #308, a data port access waits for the FIFO as AWAIT holds the A-bus)
+ *    Modified:     27-12-2026 (0.1.3: #354, the drive takes the console's times), 26-12-2026 (0.1.2: #313, the SCU's DMA and the DMAC at the CD block board), 21-12-2026 (0.1.1: #308, a data port access waits for the FIFO as AWAIT holds the A-bus)
  *    Author:       Sebastian Toyos
  */
 
 #include "cd/cd_board.h"
 #include "cd/cd.h"
+#include "cd/cd_drive_times.h"
 #include "machine/state_io.h"
 #include "cdblock.h"
 
@@ -81,6 +82,7 @@ std::unique_ptr<CdBoard> CdBoard::create(const std::vector<uint8_t>& firmware, s
 	board->b = made;
 	cdblock_log_kinds(made, HOST_FLAGS_KIND);
 	cdblock_drive_select_disc(made, nullptr);
+	cdblock_drive_disc_seek_provider(made, &CdBoard::seekProvider, board.get());
 	cdblock_set_audio_sink(made, &CdBoard::audioSink, board.get());
 	return board;
 }
@@ -508,6 +510,48 @@ void CdBoard::eject()
 	cdblock_drive_disc_present(this->b, 0);
 	this->reader = nullptr;
 	//? The lid stays open until a disc is mounted: the native's ejectDisc has no lid of its own.
+}
+
+// The console's drive's times for the board's (#354). CD_SEEK_CONSOLE_US is from a Play to its first sector, by the
+// distance, which both blocks count in whole sector periods (_cdSeekConsoleSteps): the high-level one gives the first
+// sector one period after the count. Here the drive's part of it is that count less two periods: the link frame that
+// carries the command to the drive, which is under way or next as the host writes it, and the period the sector's
+// words take to come in. While it reads, a target ahead is reached by reading on to it when that is sooner, as the
+// high-level block does (_cdSeekSteps).
+//? A seek by track, and a Seek with no sector after it, take the figure of their distance: only Plays by FAD were
+//? measured. A ring seek cut short leaves the pickup where it started, as any seek (cdblock.h): the console wasn't
+//? measured, nor where it leaves the pickup after the check.
+//? With these times Virtua Fighter 2 (Japan) does not boot on our firmware: a Play from a pause, 290 sectors ahead,
+//? is read past its end with no Pause (08H) ever sent to the drive, and the block stays BUSY. It boots with that seek
+//? one sector period shorter or longer, so it is a race that the time exposes, not a figure to tune here (#354).
+//? Not modelled: the longer first Play after the spin-up (CD_PLAY_LOCK_CONSOLE_MS), and a seek from stopped or from a
+//? TOC read, which keep the library's seek_cycles.
+uint64_t CdBoard::seekProvider(void* user, const cdblock_seek* seek)
+{
+	const CdBoard* self = static_cast<const CdBoard*>(user);
+	// The ODE: one step and no wait, as the high-level block (CD_SEEK_ODE_STEPS). 1 is the drive's next sector period.
+	if (self->driveOde && *self->driveOde)
+	{
+		return 1;
+	}
+	constexpr uint64_t CYCLES_A_US = CD_BOARD_SH1_HZ / 1000000;
+	// The check's ring lies past the lead-out, and the console's wait is for the whole check: no distance's figure.
+	//? How the console's 4.59 s are split between the ring's seek and the rest wasn't measured: all on the ring seek.
+	if (seek->ring)
+	{
+		return CD_AUTH_WAIT_CONSOLE_MS * 1000ULL * CYCLES_A_US;
+	}
+	if (!seek->located)
+	{
+		return 0;
+	}
+	const uint32_t distance = seek->to >= seek->from ? seek->to - seek->from : seek->from - seek->to;
+	uint64_t periods = cdSeekConsoleUs(distance) * CYCLES_A_US / seek->sector_cycles;
+	if (seek->reading && seek->to >= seek->from)
+	{
+		periods = std::min<uint64_t>(periods, distance);
+	}
+	return periods > 2 ? (periods - 2) * seek->sector_cycles : 1;
 }
 
 int CdBoard::sectorProvider(void* user, uint32_t frameAddress, uint8_t* raw)

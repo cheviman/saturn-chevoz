@@ -2,7 +2,7 @@
  * Name:         auth.c
  * Description:  The disc check the host asks with E0 and its result, E1 (spec/cdblock/auth.md) (#180): the ready and
  *               data track tests, the header read and its scan, and the delivery gate.
- *               The ring itself cannot be read (RING_RESULT_OF_AN_ORIGINAL below). No MPEG card: E0 subcode 1
+ *               One ring seek is sent, the ring itself is not read (RING_RESULT_OF_AN_ORIGINAL below). No MPEG card: E0 subcode 1
  *               and E2 are rejected. //? The 20 s limit is not kept (no timer set up): a header area that cannot be
  *               read ends by the read's own limits.
  * Version:      0.1.0
@@ -15,13 +15,17 @@
 #define HEADER_FRAMES 15
 #define START_FAD 150
 
-/* //? NO RING IS READ. A disc image holds none, and the four ring seeks' positions and the pattern the three ring
- * //? reads are compared with are not in the specification (auth.md, steps 7 to 9): they come from a real console
- * //? reading a pressed disc. In their place is the emulator's rule, not the console's, the one the high-level block
+/* //? ONE RING SEEK AND NO RING READ. The console makes four ring seeks, scores their answers and reads the ring
+ * //? three times (auth.md, steps 7 to 9); their targets and the ring's pattern are not in the specification. A
+ * //? console's drive link during an E0 gives the four targets and answers, and the ring of a pressed disc the
+ * //? pattern. One seek is sent so that the check takes the drive's time for it (4.5 s from E0 on the console; the
+ * //? board's drive puts all of it on a ring seek, #354), to a place in the ring's band (LBA 297,700 to 328,300),
+ * //? which is not the console's target, and its answer is not scored. In the answer's place is the emulator's rule, not the console's, the one the high-level block
  * //? keeps (src/system_bus/system_bus.cpp, authWait): a disc whose first sector has the system identifier gets an
  * //? original disc's result, any other that reaches this step the result of a disc with no ring. */
 #define RING_RESULT_OF_AN_ORIGINAL 4
 #define RESULT_NO_RING 3
+#define RING_FAD (313000 + 150)   /* //? the middle of the band, see above */
 
 static void finish(uint8_t result, int gate)
 {
@@ -70,13 +74,26 @@ static void judge(const uint8_t *data)
 		for (i = 0; i < 8; i++)
 			cdfw.auth.maker[i] = data[0x10 + i];
 	}
-	complete(result, result == RING_RESULT_OF_AN_ORIGINAL);
+	cdfw.drive_conn = NONE;
+	cdfw.auth.ringing = result;
+	cdfw_play_ring(RING_FAD);
+}
+
+/* The ring seek's answer ends the check. */
+void cdfw_auth_ring(void)
+{
+	const uint8_t result = cdfw.auth.ringing;
+	cdfw.auth.ringing = 0;
+	if (cdfw.auth.running)
+		complete(result, result == RING_RESULT_OF_AN_ORIGINAL);
 }
 
 void cdfw_auth_sector(const uint8_t *s)
 {
 	static const char header[] = "SEGA SEGASATURN ";
 
+	if (cdfw.auth.ringing)
+		return;
 	if (s[15] != 1)
 		complete(2, 1);
 	else if (same(s + 16, header, 16))
@@ -160,5 +177,6 @@ void cdfw_auth_command(const uint16_t cr[4])
 	cdfw.auth.gate = 1;
 	cdfw.auth.part = part;
 	cdfw.auth.scanned = 0;
+	cdfw.auth.ringing = 0;
 	cdfw_play_read(START_FAD);
 }
