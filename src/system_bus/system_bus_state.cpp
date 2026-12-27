@@ -160,6 +160,12 @@ namespace saturn
 		s.require(end <= cdBufferWords(cd, dt.list[dt.currentIdx], dt.writing), "CD transfer's words");
 	}
 
+	static void walkCdLate(StateIo& s, SystemBus::CdLate& v)
+	{
+		s.io(v.rest);
+		s.io(v.bits);
+	}
+
 	static void walkCdCopy(StateIo& s, SystemBus::CdCopy& v)
 	{
 		s.io(v.active);
@@ -253,8 +259,9 @@ namespace saturn
 		s.io(v.fadSearch.spos);
 		s.io(v.authType);
 		walkCdDt(s, v.dt);
-		s.io(v.lateRest);   // #180, version 64, with the three after it
+		s.ioEachMax(v.late, walkCdLate, SystemBus::CD_LATE_MOST, "CD flags to come");   // #180, version 66
 		s.io(v.settingRest);
+		s.io(v.dataRest);   // #180, version 66
 		s.io(v.requestFresh);
 		walkCdCopy(s, v.copy);
 		s.io(v.getSecLen);

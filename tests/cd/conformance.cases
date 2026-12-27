@@ -1588,6 +1588,30 @@ sel 4000 0100 0000 0010
 ans 01.0 4101 0100 0096
 end
 
+# ESEL of the reset with FCH, 9700..9800 cycles (0x48): a 30 behind it takes nothing from it, and has its own after.
+case connect-behind-a-reset-keeps-both-esel
+section buffer:0x30 Set CD Device Connection
+section buffer:0x48 Reset Selector
+clear 0040
+cmd 48fc 0000 0000 0000
+fromcmd
+send 3000 0000 0000 0000
+waithirq 0040
+about 9700 9800
+clear 0040
+waithirq 0040 100000
+end
+
+case delete-right-after-a-delete-waits
+section buffer:The commands
+section buffer:0x62 Delete Sector Data
+putn 0 500 3
+sel 6000 ff00 0000 0000
+cmd 6200 0000 0000 0001
+cmd 6200 0000 0000 0001
+ans 81.0 4101 0100 0096
+end
+
 case setting-right-after-a-setting-waits
 section buffer:The commands
 cmd 4000 0100 0000 0010

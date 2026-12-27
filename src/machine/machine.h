@@ -256,7 +256,8 @@ namespace machine
 	// 63: the VDP1's EWDR, EWLR and EWRR as of its last change.
 	// 64: the NetLink modem, its event EV_NETLINK and its SCU source (#355).
 	// 65: the CD block's flags still to come, its copy under way and the command's age (#180).
-	const uint32_t STATE_VERSION = 65;
+	// 66: the CD block's pending flags, each with its time, and its last 61 to 64 under way (#180).
+	const uint32_t STATE_VERSION = 66;
 	std::vector<uint8_t> saveState();
 	void loadState(const std::vector<uint8_t>& bytes);
 	// The product number a state was saved with, without loading it ("" when the bytes aren't a state).

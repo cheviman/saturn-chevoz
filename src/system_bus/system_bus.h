@@ -512,6 +512,14 @@ public:
         double takeRest = 0;   // sectors left in which a Change or Read Directory can still be replaced (#180)
     };
 
+    // HIRQ bits the firmware raises some time after the command's answer (#180), and the sectors left before it does.
+    struct CdLate {
+        double rest = 0;
+        uint16_t bits = 0;
+    };
+    // The most kept: far above what a host's commands leave pending, a bound for a loaded state.
+    static constexpr size_t CD_LATE_MOST = 128;
+
     // A copy or move under way, a sector at a time after its command's answer (spec/cdblock/buffer.md 0x65, #180).
     struct CdCopy {
         bool active = false;
@@ -575,9 +583,10 @@ public:
         } fadSearch;
         uint8_t authType;
         CdDt dt;
-        // HIRQ bits the firmware raises some time after the command's answer (#180): sectors left for each bit, 0 none.
-        std::array<double, 16> lateRest = {};
-        double settingRest = 0;   // sectors left before the last setting or search is carried out: one more waits
+        // The flags still to come, in the order they were asked for (#180): two of one bit can be pending, and each rises.
+        std::vector<CdLate> late;
+        double settingRest = 0;   // sectors left before the settings and searches taken are carried out: one more waits
+        double dataRest = 0;      // the same for the last 61 to 64
         bool requestFresh = false;   // a 10 or 11 since the drive's last report: 02 or 20 now loses it
         CdCopy copy;
         uint8_t getSecLen;
@@ -1128,9 +1137,7 @@ public:
     // Whether a command taken still has something to come: a late flag, a setting under way or a copy (#180).
     bool cdPending() const
     {
-        for(const double rest : cd->lateRest)
-            if(rest > 0) return true;
-        return cd->settingRest > 0 || cd->copy.active;
+        return !cd->late.empty() || cd->settingRest > 0 || cd->dataRest > 0 || cd->copy.active;
     }
     void cdPeriodic();     // once a field: a block CDON released coming up (#103)
     void _cdOpenTray();    // the tray opened by 05

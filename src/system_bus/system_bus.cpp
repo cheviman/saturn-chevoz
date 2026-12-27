@@ -2794,8 +2794,9 @@ void SystemBus::_cdSoftReset()
 	cd->driveConn = 0xFF;
 	cd->lastDest = 0xFF;
 	// Nothing the commands before had left to happen.
-	cd->lateRest = {};
+	cd->late.clear();
 	cd->settingRest = 0;
+	cd->dataRest = 0;
 	cd->requestFresh = false;
 	cd->copy = CdCopy();
 	cd->dt.active = false;
@@ -2973,8 +2974,11 @@ void SystemBus::_cdIrq(uint16_t bits)
 void SystemBus::_cdIrqLate(uint16_t bits, double cycles)
 {
 	if(this->cdDriveSaroo || cycles <= 0) { this->_cdIrq(bits); return; }
-	for(int i = 0; i < 16; i++)
-		if(bits & (1u << i)) this->cd->lateRest[i] = cycles / CD_CYCLES_PER_SECTOR;
+	// The firmware only ever sets flags (spec/cdblock/interface.md 2): one asked for while the same one is pending
+	// takes nothing from it, and each rises at its own time.
+	std::vector<CdLate>& late = this->cd->late;
+	if(late.size() < CD_LATE_MOST) late.push_back({ cycles / CD_CYCLES_PER_SECTOR, bits });
+	else late.back().bits |= bits;
 }
 
 // The block's cycles from the CR4 write to CMOK for the command in `cr`, from an idle firmware
@@ -3035,13 +3039,14 @@ void SystemBus::_cdLateStep(double sectors)
 {
 	CdState& cd = *this->cd;
 	uint16_t bits = 0;
-	for(int i = 0; i < 16; i++)
+	for(CdLate& flag : cd.late)
 	{
-		if(cd.lateRest[i] <= 0) continue;
-		cd.lateRest[i] -= sectors;
-		if(cd.lateRest[i] <= 0) { cd.lateRest[i] = 0; bits |= static_cast<uint16_t>(1u << i); }
+		flag.rest -= sectors;
+		if(flag.rest <= 0) bits |= flag.bits;
 	}
+	cd.late.erase(std::remove_if(cd.late.begin(), cd.late.end(), [](const CdLate& flag) { return flag.rest <= 0; }), cd.late.end());
 	if(cd.settingRest > 0) cd.settingRest -= sectors;
+	if(cd.dataRest > 0) cd.dataRest -= sectors;
 	if(cd.fls.takeRest > 0) cd.fls.takeRest -= sectors;
 	if(bits) this->_cdIrq(bits);
 	if(!cd.copy.active) return;
@@ -4478,6 +4483,18 @@ void SystemBus::_cdExecute()
 		this->_cdRespStatus(false, CD_ST_WAIT);
 		return;
 	}
+	// So are 61 to 64 among themselves, 62 right after 62 as well (buffer.md "The commands").
+	//? When the firmware takes one up, for this and for the settings, isn't given: here it waits until its flag.
+	if(cd.dataRest > 0 && cmd >= 0x61 && cmd <= 0x64)
+	{
+		this->_cdRespStatus(false, CD_ST_WAIT);
+		return;
+	}
+	const auto data = [&](uint16_t bit, double cycles)
+	{
+		fromCommand(bit, cycles);
+		if(!this->cdDriveSaroo) cd.dataRest = (cycles - took) / CD_CYCLES_PER_SECTOR;
+	};
 	// A 02 or 20 type 0 before the report that follows a 10 or 11 loses it: the drive gets no command and the status
 	// stays 0 with the old position (spec/cdblock/play.md 11, native.md play#27; the firmware's own quirk).
 	if(cd.requestFresh && !this->cdDriveSaroo && (cmd == 0x02 || (cmd == 0x20 && !(cr[0] & 0xFF))))
@@ -4772,7 +4789,15 @@ case 0x12:   // Scan: fast forward (0) / rewind (1)
 				if(pnum == cd.copy.dst) this->_cdCopyCut();
 				this->_cdSetConnectionDrive(pnum);
 				this->_cdRespStatus(false, 0);
-				fromCommand(CD_HIRQ_ESEL, 1085);   // ESEL 930..1240 (buffer.md 0x30)
+				// ESEL 930..1240 (buffer.md 0x30). 30 isn't among those that answer WAIT: behind a setting still under
+				// way it takes its turn, as they are carried out one at a time, and its ESEL comes after that one's.
+				//? That 30 queues, and doesn't run beside the other, isn't said.
+				if(cd.settingRest > 0)
+				{
+					cd.settingRest += (1085 - took) / CD_CYCLES_PER_SECTOR;
+					this->_cdIrqLate(CD_HIRQ_ESEL, cd.settingRest * CD_CYCLES_PER_SECTOR);
+				}
+				else fromCommand(CD_HIRQ_ESEL, 1085);
 				break;
 
 			case 0x31:   // Get CD Device Connection
@@ -5157,7 +5182,7 @@ case 0x55:   // Exec FAD Search: searches for a sector by FAD within a partition
 					this->cd->part[pnum].erase(this->cd->part[pnum].begin() + static_cast<int32_t>(offs), this->cd->part[pnum].begin() + static_cast<int32_t>(offs) + static_cast<int32_t>(numsec));
 					for(int32_t b : list) this->_cdBufFree(b);
 					this->_cdRespStatus(false, 0);
-					fromCommand(CD_HIRQ_EHST, 1300);   // 1230..1370 (buffer.md 0x62)
+					data(CD_HIRQ_EHST, 1300);   // 1230..1370 (buffer.md 0x62)
 					this->_cdVerifyResume();
 					break;
 				}
@@ -5176,7 +5201,7 @@ case 0x55:   // Exec FAD Search: searches for a sector by FAD within a partition
 				}
 				this->_cdRespStatus(false, CD_ST_DTREQ);
 				this->_cdDtInit(list, -1, cmd == 0x63);
-				fromCommand(CD_HIRQ_DRDY, cmd == 0x63 ? 1775 : 1575);   // buffer.md 0x61, 0x63
+				data(CD_HIRQ_DRDY, cmd == 0x63 ? 1775 : 1575);   // buffer.md 0x61, 0x63
 				break;
 			}
 
@@ -5207,7 +5232,7 @@ case 0x55:   // Exec FAD Search: searches for a sector by FAD within a partition
 				// native.md buffer#6): a put shorter than 2352 leaves them zero, not the last sector's.
 				for(const int32_t b : list) std::memset(this->cd->data.data() + b * CD_SECTOR_SIZE, 0, CD_HEADER_BYTES);
 				this->_cdDtInitWrite(list, static_cast<int32_t>(fnum));
-				fromCommand(CD_HIRQ_DRDY, 1620);   // 1510..1730 (buffer.md 0x64)
+				data(CD_HIRQ_DRDY, 1620);   // 1510..1730 (buffer.md 0x64)
 				break;
 			}
 
