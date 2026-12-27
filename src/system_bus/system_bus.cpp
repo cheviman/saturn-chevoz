@@ -1,9 +1,9 @@
 /**
  *    Name:         system_bus.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.3.45
+ *    Version:      0.3.46
  *    Created:      17-11-2026
- *    Modified:     27-12-2026 (0.3.45: #354, the seek table in cd/cd_drive_times.h and the board's drive's --drive ode), 27-12-2026 (0.3.44: #351, the 3-line handshake in SH-2 direct mode), 26-12-2026 (0.3.43: #333, a SAROO's command answers), 26-12-2026 (0.3.42: #313, the SCU's DMA and the DMAC at the CD block board), 26-12-2026 (0.3.41: #337, the CPUs write TEMP and MEMS, their words' order; #332, a change of MSLC takes a while
+ *    Modified:     27-12-2026 (0.3.46: #180, the CD block's command times, late flags of the file system, the disc check and Initialize, a replaced command, a 10 or 11 lost to 02 or 20), 27-12-2026 (0.3.45: #354, the seek table in cd/cd_drive_times.h and the board's drive's --drive ode), 27-12-2026 (0.3.44: #351, the 3-line handshake in SH-2 direct mode), 26-12-2026 (0.3.43: #333, a SAROO's command answers), 26-12-2026 (0.3.42: #313, the SCU's DMA and the DMAC at the CD block board), 26-12-2026 (0.3.41: #337, the CPUs write TEMP and MEMS, their words' order; #332, a change of MSLC takes a while
  *                  to show), 22-12-2026 (0.3.40: #189, the line fills outside high work RAM and the 4 MB RAM cartridge's accesses, the console's;
  *                  0.3.39: #329, the V blank's erase is made at V-Blank-OUT, comments; 0.3.38: #329, VBE's level is the one it had at the first H-Blank-IN after V-Blank-IN;
  *                  0.3.37: #284, #253, the console drive's seek by its distance, its FAD and BUSY, and the same start again
@@ -2745,6 +2745,9 @@ void SystemBus::_cdSoftReset()
 	cd->fadSearch.pnum = 0;
 	cd->driveConn = 0xFF;
 	cd->lastDest = 0xFF;
+	// Nothing the commands before had left to happen.
+	cd->lateRest = {};
+	cd->requestFresh = false;
 	cd->dt.active = false;
 	cd->dt.writing = false;
 	cd->dt.list = {};
@@ -2783,6 +2786,7 @@ void SystemBus::_cdFlsReset()
 	f->doAuth = false;
 	f->authDelay = 0;
 	f->abort = false;
+	f->takeRest = 0;
 	f->gen = false;
 	// The JS drops its generator (gen = null) and the next operation starts from the top; the
 	// C++ state machine has to be put back to its start by hand. Without it the Change Directory
@@ -2912,6 +2916,83 @@ void SystemBus::_cdIrq(uint16_t bits)
 	// out of the skip on the next step, as it should.
 	if (this->cpuMaster) this->cpuMaster->idle = false;
 	if (this->cpuSlave) this->cpuSlave->idle = false;
+}
+
+// Flags the firmware raises after its answer (#180). A SAROO answers in the block's place, its times unmeasured: at
+// once, as before.
+void SystemBus::_cdIrqLate(uint16_t bits, double cycles)
+{
+	if(this->cdDriveSaroo || cycles <= 0) { this->_cdIrq(bits); return; }
+	for(int i = 0; i < 16; i++)
+		if(bits & (1u << i)) this->cd->lateRest[i] = cycles / CD_CYCLES_PER_SECTOR;
+}
+
+// The block's cycles from the CR4 write to CMOK for the command in `cr`, from an idle firmware
+// (spec/cdblock/interface.md 2 and the Timing of each command in buffer.md, play.md and files.md; the middle of a
+// range). //? 48, 52, 55, 65, 66 and E0, E1 have none: the middle of the whole span, 136..370.
+double SystemBus::_cdCommandCycles(const std::array<uint32_t, 4>& cr) const
+{
+	const uint8_t cmd = (cr[0] >> 8) & 0xFF;
+	const bool open = this->cd && this->cd->dt.active;
+	if(this->cd && this->cd->fls.active && this->cd->fls.doAuth) return 155;   // refused while a disc check runs
+	if(open && (cmd == 0x02 || cmd == 0x20 || cmd == 0x61 || cmd == 0x63 || cmd == 0x64 || cmd == 0x73)) return 240;   // WAIT
+	switch(cmd)
+	{
+		case 0xFF: return 140;
+		case 0x00: return 186;
+		case 0x01: return 177;
+		case 0x02: return 201;
+		case 0x03: return 360;
+		case 0x04: return 216;
+		case 0x05: return 300;
+		case 0x06: return open ? 238 : 207;
+		case 0x10: return 330;
+		case 0x11: case 0x12: return 315;
+		case 0x20: return 323;
+		case 0x30: return 375;
+		case 0x31: return 248;
+		case 0x32: return 262;
+		case 0x40: case 0x42: case 0x44: return 245;
+		case 0x41: return 280;
+		case 0x43: return 292;
+		case 0x45: return 335;
+		case 0x46: return 325;
+		case 0x47: return 302;
+		case 0x50: return 305;
+		case 0x51: return 265;
+		case 0x53: return 242;
+		case 0x54: return 525;
+		case 0x56: return 255;
+		case 0x60: return 315;
+		case 0x61: return 368;
+		case 0x62: return 355;
+		case 0x63: return 495;
+		case 0x64: return 331;
+		case 0x67: return 245;
+		case 0x70: return 405;
+		case 0x71: return 360;
+		case 0x72: return 325;
+		case 0x73: return 395;
+		case 0x74: return 450;
+		case 0x75: return 280;
+		case 0x07: case 0x80: case 0xE3: case 0x90: return 217;   // rejected codes
+		default: return 253;
+	}
+}
+
+// The late flags and the file system's take-up, by the time cdTick gives.
+void SystemBus::_cdLateStep(double sectors)
+{
+	CdState& cd = *this->cd;
+	uint16_t bits = 0;
+	for(int i = 0; i < 16; i++)
+	{
+		if(cd.lateRest[i] <= 0) continue;
+		cd.lateRest[i] -= sectors;
+		if(cd.lateRest[i] <= 0) { cd.lateRest[i] = 0; bits |= static_cast<uint16_t>(1u << i); }
+	}
+	if(cd.fls.takeRest > 0) cd.fls.takeRest -= sectors;
+	if(bits) this->_cdIrq(bits);
 }
 
 // The tray opened by 05: the drive stops, the position and the TOC are forgotten and the authentication dropped.
@@ -3132,6 +3213,8 @@ void SystemBus::_cdRegistersPowerOn(const SystemBus& fresh)
 	this->cdHirqMask = fresh.cdHirqMask;
 	this->cdCmdPending = fresh.cdCmdPending;
 	this->cdCmdCr = fresh.cdCmdCr;
+	this->cdCmdWaited = fresh.cdCmdWaited;
+	this->cdCmdAt = fresh.cdCmdAt;
 	this->cdSignaturePresent = fresh.cdSignaturePresent;
 	this->cdBootRest = fresh.cdBootRest;
 }
@@ -3609,6 +3692,8 @@ void SystemBus::cdTick(double sectors)
 	this->_cdEnsureDrive();
 	if(!this->cd) return;
 	CdState& cd = *this->cd;
+	// What earlier commands left to happen, before this one's answer.
+	this->_cdLateStep(sectors);
 	// (The drive spin-up after inserting a disc is handled by _cdDriveStep, which is the
 	// drive's state machine: see the "starting" phase.)
 	// The pending command is resolved HERE, once its time has passed. It goes before moving the
@@ -3616,6 +3701,7 @@ void SystemBus::cdTick(double sectors)
 	if(this->cdCmdPending >= 0)
 	{
 		this->cdCmdPending -= sectors;
+		this->cdCmdWaited += sectors;
 		if(this->cdCmdPending < 0) this->_cdResolveCommand();
 	}
 	// The late PEND (CD_PEND_LATE_SECTORS, #285), counted in the same time as the drive.
@@ -3694,6 +3780,7 @@ void SystemBus::cdPeriodic()
 void SystemBus::_cdReport()
 {
 	CdState& cd = *this->cd;
+	cd.requestFresh = false;
 	// The tray's opening, a step a report (spec/cdblock/play.md sections 3 and 4).
 	switch(cd.trayReports)
 	{
@@ -3766,6 +3853,8 @@ void SystemBus::_cdDriveStep()
 	CdState& cd = *this->cd;
 
 	if(cd.phase == "stopped" || cd.phase == "standby") { cd.pos.status = CD_ST_STANDBY; return; }
+	// A request lost to a 02 or 20 behind it: status 0 until the next one (spec/cdblock/play.md 11).
+	if(cd.phase == "lost") { cd.pos.status = CD_ST_BUSY; return; }
 
 	// STARTING: disc just inserted. The motor has to reach speed, the PLL
 	// lock and the TOC be read; until then the block answers BUSY. It is the
@@ -4278,6 +4367,32 @@ void SystemBus::_cdExecute()
 		return;
 	}
 
+	// What a later command of this one's finds: the figures of spec/cdblock count from the CR4 write or from CMOK.
+	const double took = this->_cdCommandCycles(this->cdCmdCr);
+	const auto fromCommand = [&](uint16_t bits, double cycles) { this->_cdIrqLate(bits, cycles - took); };
+	// A 02 or 20 type 0 before the report that follows a 10 or 11 loses it: the drive gets no command and the status
+	// stays 0 with the old position (spec/cdblock/play.md 11, native.md play#27; the firmware's own quirk).
+	if(cd.requestFresh && !this->cdDriveSaroo && (cmd == 0x02 || (cmd == 0x20 && !(cr[0] & 0xFF))))
+	{
+		cd.requestFresh = false;
+		if(cd.phase == "seeking")
+		{
+			this->_cdPositionFrom(0x800000 | cd.seekFromFad);
+			cd.seekRemaining = 0;
+			cd.seekBusyRest = 0;
+			cd.seekReportRest = 0;
+		}
+		cd.playEndIrq = 0;
+		cd.playEnd = 0x800000;
+		cd.phase = "lost";
+		cd.pos.status = CD_ST_BUSY;
+	}
+	// A Change or Read Directory not taken up yet: the state is still the one before, and a command that posts work of
+	// its own takes its place (spec/cdblock/files.md, "The file system state", native.md files#13).
+	const bool untaken = fls.active && !fls.doAuth && fls.genStep == 0 && fls.takeRest > 0;
+	const bool fsBusy = fls.active && !untaken;
+	const auto dropUntaken = [&] { if(untaken) this->_cdFlsReset(); };
+
 	// File id / offset of the filesystem commands (0x70-0x74).
 	const uint32_t fileId  = (((cr[2] & 0xFF) << 16) | cr[3]) & 0xFFFFFFFF;
 	// Index inside the file info table: ids 0 and 1 are "." and ".."; from 2
@@ -4350,8 +4465,8 @@ void SystemBus::_cdExecute()
 			{
 				this->_cdSoftReset();
 				cd.standbySeconds = 180;   // the reset clears the settings, the one in this command too
-				this->_cdIrq(CD_HIRQ_MPED | CD_HIRQ_EFLS | CD_HIRQ_ECPY |
-				            CD_HIRQ_EHST | CD_HIRQ_ESEL | CD_HIRQ_CMOK);
+				// The reset's flags come 15,527 cycles after the answer's CMOK (interface.md 0x04, native.md interface#12).
+				this->_cdIrqLate(CD_HIRQ_MPED | CD_HIRQ_EFLS | CD_HIRQ_ECPY | CD_HIRQ_EHST | CD_HIRQ_ESEL, 15527);
 			}
 			break;
 
@@ -4465,6 +4580,7 @@ void SystemBus::_cdExecute()
 			this->_cdInitSeek(start, end, cd.playCmdRep, CD_HIRQ_PENDING, (mode & 0x80) != 0);
 			// Repeat 7FH keeps the count already made (spec/cdblock/play.md, native.md play#12).
 			if((mode & 0x7F) == 0x7F) cd.repetitionsDone = done;
+			cd.requestFresh = true;
 			break;
 		}
 
@@ -4493,6 +4609,7 @@ void SystemBus::_cdExecute()
 				else cd.phase = "paused";
 			}
 			else this->_cdInitSeek(dest, 0x800000, 0, 0, false);
+			cd.requestFresh = true;
 			break;
 		}
 // ==== chunk system_bus_10 ====
@@ -5069,13 +5186,14 @@ case 0x55:   // Exec FAD Search: searches for a sector by FAD within a partition
 
 				// The root asked for again during a directory read is accepted and replaces it (spec/cdblock/files.md
 				// 0x70, native.md files#5).
-				if(this->cd->fls.active && fileId == 0xFFFFFF && !reject) this->_cdFlsReset();
-				if(this->cd->fls.active)       { this->_cdRespStatus(false, CD_ST_WAIT); break; }
+				if(fsBusy && fileId == 0xFFFFFF && !reject) this->_cdFlsReset();
+				if(fsBusy && !(fileId == 0xFFFFFF && !reject)) { this->_cdRespStatus(false, CD_ST_WAIT); break; }
 				if(reject)         { this->_cdRespStatus(true, 0); break; }
+				dropUntaken();
 				if(fileId == 0)     // "." = the current directory: nothing to do
 				{
 					this->_cdRespStatus(false, 0);
-					this->_cdIrq(CD_HIRQ_EFLS);
+					this->_cdIrqLate(CD_HIRQ_EFLS, 1950);   // ~1,900..2,000 cycles (files.md 0x70)
 					break;
 				}
 				this->_cdRespStatus(false, 0);
@@ -5084,6 +5202,7 @@ case 0x55:   // Exec FAD Search: searches for a sector by FAD within a partition
 				this->cd->fls.pnum    = pnum;
 				this->cd->fls.doAuth  = false;
 				this->cd->fls.active  = true;
+				this->cd->fls.takeRest = CD_FS_TAKE_CYCLES / CD_CYCLES_PER_SECTOR;
 				break;
 			}
 
@@ -5092,22 +5211,25 @@ case 0x55:   // Exec FAD Search: searches for a sector by FAD within a partition
 				// The table window starts at the requested file id (minimum 2: the
 				// entries 0 and 1 are always "." and "..").
 				const uint32_t since = (fileId < 2) ? 2 : fileId;
-				if(this->cd->fls.active)                            { this->_cdRespStatus(false, CD_ST_WAIT); break; }
+				if(fsBusy)                                          { this->_cdRespStatus(false, CD_ST_WAIT); break; }
 				if(pnum >= CD_PARTITIONS || !this->cd->fileInfoValid) { this->_cdRespStatus(true, 0); break; }
+				dropUntaken();
 				this->_cdRespStatus(false, 0);
 				// ID 0, 1 or the window's first: nothing is read and the table stays, only EFLS (spec/cdblock/files.md
 				// 0x71, native.md files#6).
-				if(fileId < 2 || fileId == this->cd->fileInfoOffs) { this->_cdIrq(CD_HIRQ_EFLS); break; }
+				if(fileId < 2 || fileId == this->cd->fileInfoOffs) { this->_cdIrqLate(CD_HIRQ_EFLS, 1375); break; }   // 750..2,000
 				this->cd->fls.fioffs  = since;
 				this->cd->fls.fiaoffs = 0;        // 0 = the "." of the current directory (where we are)
 				this->cd->fls.pnum    = pnum;
 				this->cd->fls.doAuth  = false;
 				this->cd->fls.active  = true;
+				this->cd->fls.takeRest = CD_FS_TAKE_CYCLES / CD_CYCLES_PER_SECTOR;
 				break;
 			}
 
 			case 0x72:   // Get File System Scope: which table window was left loaded
-				if(this->cd->fls.active)        { this->_cdRespStatus(false, CD_ST_WAIT); break; }
+				// While the volume descriptor is read the state is still "no table": reject (files.md, native.md files#15).
+				if(fsBusy && (cd.rootDirValid || cd.fileInfoValid)) { this->_cdRespStatus(false, CD_ST_WAIT); break; }
 				if(!this->cd->fileInfoValid) { this->_cdRespStatus(true, 0); break; }
 				// CR2 = how many files there are; CR3 high = 1 if NO more were left outside;
 				// CR3 low + CR4 = the file id of the first entry of the window.
@@ -5124,8 +5246,9 @@ case 0x55:   // Exec FAD Search: searches for a sector by FAD within a partition
 					(fileId != 0xFFFFFF && outsideOfWindow) ||
 					(fileId == 0xFFFFFF && !this->cd->fileInfoCount);
 
-				if(this->cd->fls.active || this->cd->dt.active) { this->_cdRespStatus(false, CD_ST_WAIT); break; }
+				if(fsBusy || this->cd->dt.active) { this->_cdRespStatus(false, CD_ST_WAIT); break; }
 				if(reject)                   { this->_cdRespStatus(true, 0); break; }
+				dropUntaken();
 
 				uint32_t offPal, words;
 				if(fileId == 0xFFFFFF)
@@ -5141,7 +5264,7 @@ case 0x55:   // Exec FAD Search: searches for a sector by FAD within a partition
 				this->_cdResp((this->_cdStatusBase(false, CD_ST_DTREQ) << 8), words, 0, 0);
 				std::vector<int32_t> fiBufVirtList = {CD_FI_BUFVIRT};
 				this->_cdDtInit(fiBufVirtList, static_cast<int32_t>(words), false, offPal);
-				this->_cdIrq(CD_HIRQ_DRDY);
+				this->_cdIrqLate(CD_HIRQ_DRDY, 1170);   // 640..1,700 after the answer (files.md 0x73)
 				break;
 			}
 
@@ -5149,7 +5272,7 @@ case 0x55:   // Exec FAD Search: searches for a sector by FAD within a partition
 			{
 				// The offset comes in SECTORS from the start of the file.
 				const uint32_t offset = (static_cast<uint32_t>(((cr[0] & 0xFF) << 16) | cr[1]) >> 0);
-				if(this->cd->fls.active) { this->_cdRespStatus(false, CD_ST_WAIT); break; }
+				if(fsBusy) { this->_cdRespStatus(false, CD_ST_WAIT); break; }
 				if(pnum >= CD_PARTITIONS || !this->cd->fileInfoValid || outsideOfWindow)
 				{
 					this->_cdRespStatus(true, 0);
@@ -5159,6 +5282,7 @@ case 0x55:   // Exec FAD Search: searches for a sector by FAD within a partition
 				const uint32_t sectors = static_cast<uint32_t>((this->_cdFiSize(this->cd->fileInfo.data(), tOff) + 2047) >> 11);
 				// An offset not below the file's sectors is rejected (spec/cdblock/files.md, native.md files#8).
 				if(offset >= sectors) { this->_cdRespStatus(true, 0); break; }
+				dropUntaken();
 				this->_cdRespStatus(false, 0);
 				this->_cdClearPartition(pnum);
 
@@ -5185,8 +5309,13 @@ case 0x55:   // Exec FAD Search: searches for a sector by FAD within a partition
 				// tears down whatever it was doing; we run it on the spot so as not to
 				// delay the notice by a whole frame.
 				this->_cdRespStatus(false, 0);   // reports the status and fires CMOK
-				this->cd->fls.abort = true;
-				if(this->_cdFlsStep()) this->_cdIrq(CD_HIRQ_EFLS);
+				dropUntaken();
+				{
+					// EFLS ~1,900..2,450 cycles after an idle 75, ~960..1,400 during a read (files.md 0x75).
+					const bool reading = fsBusy || (cd.playEndIrq == CD_HIRQ_EFLS && cd.phase != "paused");
+					this->cd->fls.abort = true;
+					if(this->_cdFlsStep()) this->_cdIrqLate(CD_HIRQ_EFLS, reading ? 1180 : 2175);
+				}
 				break;
 
 			case 0xFF:   // Diagnostics: raw words, no status byte (interface.md 0xFF, measured; #208)
@@ -5210,7 +5339,7 @@ case 0x55:   // Exec FAD Search: searches for a sector by FAD within a partition
 				{
 					this->_cdRespStatus(false, 0);
 					this->cd->authType = 0x00;
-					this->_cdIrq(CD_HIRQ_EFLS);
+					fromCommand(CD_HIRQ_EFLS, 948);
 					break;
 				}
 				this->_cdRespStatus(false, 0);
@@ -5218,7 +5347,7 @@ case 0x55:   // Exec FAD Search: searches for a sector by FAD within a partition
 				{
 					// Audio CD: there is nothing to authenticate.
 					this->cd->authType = 0x01;
-					this->_cdIrq(CD_HIRQ_EFLS);
+					fromCommand(CD_HIRQ_EFLS, 893);   // auth.md, "The disc check", step 2
 					break;
 				}
 				// Data disc: the filesystem machine authenticates it by reading the
@@ -8070,7 +8199,11 @@ void SystemBus::_cdCommandRequest()
 	if(this->cdCmdPending >= 0)
 	{
 		if(alertHook) alertHook("cd-command-overlap", 0x05890024, 2, "a CD block command written before the one before it was answered");
-		this->_cdResolveCommand();
+		// Not read yet by the firmware: the new one takes its place and it never runs (interface.md 2).
+		const double waited = this->plan
+			? static_cast<double>(this->_writerCycle() - this->cdCmdAt) * CD_CLOCK_HZ / this->clockHz()
+			: this->cdCmdWaited * CD_CYCLES_PER_SECTOR;
+		if(this->cdDriveSaroo || waited >= CD_CMD_TAKEN_CYCLES) this->_cdResolveCommand();
 	}
 	// THE REQUEST IS CAPTURED HERE. The SH-1 reads CR1-CR4 at the moment it accepts the
 	// command; after that the host can write whatever it wants, it no longer changes what was
@@ -8082,7 +8215,11 @@ void SystemBus::_cdCommandRequest()
 	this->_cdUpdateIrq();
 	// A SAROO's microcontroller answers in the block's place, sooner (CD_SAROO_SPEED): a read spends commands on every
 	// sector, and with the block's wait a disc's 1 MB took 2.2 times the console's (#333).
-	this->cdCmdPending = this->cdDriveSaroo ? CD_CMD_LATENCY / CD_SAROO_SPEED : CD_CMD_LATENCY;
+	this->_cdEnsureDrive();
+	this->cdCmdPending = this->cdDriveSaroo ? CD_SAROO_BASE_LATENCY / CD_SAROO_SPEED
+		: this->_cdCommandCycles(this->cdCmdCr) / CD_CYCLES_PER_SECTOR;
+	this->cdCmdWaited = 0;
+	this->cdCmdAt = this->plan ? this->_writerCycle() : 0;
 }
 
 // Runs the pending command with the parameters captured when it was accepted.

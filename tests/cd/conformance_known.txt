@@ -1,46 +1,38 @@
 # Name:         conformance_known.txt
 # Description:  The conformance cases the high-level CD block fails (#208), each with its item of spec/cdblock/native.md
 #               (section#number). cd_conformance passes when its failures are exactly these: a fix takes its lines out.
-# Version:      0.1.0
+# Version:      0.2.0
 # Created:      26-12-2026
-# Modified:     26-12-2026
+# Modified:     27-12-2026 (0.2.0: #180, the 18 cases the block now passes; why each one left stays)
 # Author:       Sebastian Toyos
 
-send-after-the-first-is-read-runs-both interface#5
-send-replaced-command-does-not-run interface#6
-time-cmok-ff interface#5
-time-cmok-00 interface#5
-time-cmok-01 interface#5
-time-cmok-rejected-code interface#5
-time-cmok-04 interface#5
-time-cmok-06-nothing-open interface#5
-time-cmok-wait interface#5
-time-cmok-02 interface#5
-auth-no-disc interface#5
+# 01's CR2 is 0001H in the specification (the firmware of the board's model). The console's own CD block answers
+# 0002H, with CR4 0700H with a disc and FF00H with none (sdk/tests/cd_auth on a US Model 2, #173): the console wins.
 hardware-info-paused interface#9
 hardware-info-before-the-first-report interface#9
 hardware-info-tray-open interface#9
-init-reset-sets-its-hirq interface#12
+# 06 counts 6 words more than the host read: the depth of the model's FIFO. A console's isn't known (buffer.md 0x61).
 end-transfer-toc-10-words interface#15
 end-transfer-stopped-at-100-words interface#15
 end-transfer-nothing-read interface#15
-end-transfer-one-sector-whole interface#16
-transfer-open-answer-and-drdy interface#20
-seek-then-toc-loses-the-seek play#27
-setting-right-after-a-setting-waits buffer#15
-copy-runs-after-the-answer buffer#12 buffer#13
-move-cut-short-loses-the-rest buffer#14
-connect-drive interface#5 buffer#16
-get-sector-data interface#5 buffer#16
-get-connection interface#5
-fs-read-directory-0-reads-nothing files#6
-fs-second-command-replaces-the-first files#13
-fs-root-and-scope files#15 files#16
+# EFLS after 70 and after a disc check is the drive's time, the model drive's in the specification (4.77 and 2.39 M
+# cycles, 4.22 and 2.35 M). The native's drive takes the console's seeks and disc check (cd_seek, cd_auth; #254, #284).
+fs-root-and-scope files#16
 fs-root-known-is-read-directly files#16
-fs-abort-idle files#16
+auth-data-disc-without-header auth#14
+auth-first-sector-mode-2 auth#14
+# A Saturn header with no security ring gives 3. A disc image carries no ring, and the native takes its disc as a
+# pressed one, which the console answered with 4 (cd_auth): telling a copy apart needs the ring's data (auth.md).
 auth-header-without-ring auth#3
 auth-header-in-the-15th-sector auth#3
 auth-refused-header-closes-the-gate auth#9
-auth-data-disc-without-header auth#14
-auth-first-sector-mode-2 auth#14
-auth-audio-disc interface#5
+# Flags raised after the answer (DRDY, ESEL, EHST), WAIT for a setting sent before the one before was carried out, and
+# a copy or move that runs after its answer. The block does them at once: firmware/cdblock's cdfw_compare reads this
+# block right after CMOK, so it has to wait for them there before the block can take its time.
+end-transfer-one-sector-whole interface#16
+transfer-open-answer-and-drdy interface#20
+setting-right-after-a-setting-waits buffer#15
+copy-runs-after-the-answer buffer#12 buffer#13
+move-cut-short-loses-the-rest buffer#14
+connect-drive buffer#16
+get-sector-data buffer#16

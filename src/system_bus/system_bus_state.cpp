@@ -179,6 +179,7 @@ namespace saturn
 		s.io(v.genStep);
 		s.io(v.readI);
 		s.io(v.gen);
+		s.io(v.takeRest);   // #180, version 64
 	}
 
 	static void walkCdState(StateIo& s, SystemBus::CdState& v)
@@ -237,6 +238,8 @@ namespace saturn
 		s.io(v.fadSearch.spos);
 		s.io(v.authType);
 		walkCdDt(s, v.dt);
+		s.io(v.lateRest);   // #180, version 64, with the one after it
+		s.io(v.requestFresh);
 		s.io(v.getSecLen);
 		s.io(v.putSecLen);
 		s.io(v.computedSize);
@@ -363,6 +366,8 @@ namespace saturn
 		s.io(cdHirqMask);
 		s.io(cdCmdPending);
 		s.io(cdCmdCr);
+		s.io(cdCmdWaited);   // #180, version 64, with the one after it
+		s.io(cdCmdAt);
 		// The CD block's SH-1 board (#179, version 27). A state of one CD block does not load into the other: the
 		// firmware is the caller's (--cdblock-firmware), not the state's.
 		bool hasBoard = cdBoard != nullptr;

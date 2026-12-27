@@ -367,7 +367,20 @@ public:
     static constexpr uint32_t CLOCK_PAL_320_HZ = 26687500;
     static constexpr uint32_t CLOCK_PAL_352_HZ = 28437500;
     
-    static constexpr double CD_CMD_LATENCY = 0.05;
+    // The CD block's firmware takes each command and answers in some hundred cycles of its 20 MHz clock
+    // (spec/cdblock/interface.md 2 and each command's Timing, measured on the board's model, which runs 2 to 4% fast
+    // of a console): _cdCommandCycles has them. Until #180 the block took 0.05 of a sector, 333 us, for every one.
+    //? No console has timed a command's answer.
+    static constexpr double CD_CLOCK_HZ = 20000000;
+    static constexpr double CD_CYCLES_PER_SECTOR = CD_CLOCK_HZ / 150;   // cdTick's unit in the block's cycles
+    // A command written before the firmware has read the one before replaces it (interface.md 2, "up to ~52 cycles").
+    //? Between 52 and 77 cycles the firmware ran the second twice; here both run once, as from 77 on.
+    static constexpr double CD_CMD_TAKEN_CYCLES = 52;
+    // A file system command is taken up after its answer and before ~1,000 cycles; a second one sent before that
+    // replaces it (spec/cdblock/files.md, "The file system state"). //? Where in that: a few hundred, 500 here.
+    static constexpr double CD_FS_TAKE_CYCLES = 500;
+    // The answer's wait as it was, which a SAROO's is a seventh of (CD_SAROO_SPEED).
+    static constexpr double CD_SAROO_BASE_LATENCY = 0.05;
     // CR1's offset in the CD block's registers (0x25890018): CR1-CR4 are 16-bit, 4 bytes apart, to 0x27 (#80).
     static constexpr uint32_t CD_CR_FIRST = 0x18;
     // The block picks its 16-bit register by A5-A2 and ignores A1 (SAROO's tech.txt; the console, #82: a word read at
@@ -495,6 +508,7 @@ public:
         int32_t genStep = 0;
         uint32_t readI = 0; // bytes a suspended _cdFlsRead had read
         bool gen = false;
+        double takeRest = 0;   // sectors left in which a Change or Read Directory can still be replaced (#180)
     };
 
     struct CdState {
@@ -549,6 +563,9 @@ public:
         } fadSearch;
         uint8_t authType;
         CdDt dt;
+        // HIRQ bits the firmware raises some time after the command's answer (#180): sectors left for each bit, 0 none.
+        std::array<double, 16> lateRest = {};
+        bool requestFresh = false;   // a 10 or 11 since the drive's last report: 02 or 20 now loses it
         uint8_t getSecLen;
         uint8_t putSecLen;
         uint32_t computedSize;
@@ -699,10 +716,10 @@ public:
     bool cdDriveSaroo = false;
     // 7 times a 2x drive, 1050 sectors a second: cheviman/saturn-fullset's runs (#34; 1 MB in 867 ms, #995).
     //? How it varies with the file or the card isn't measured, nor audio's: CD-DA keeps its own 75 a second.
-    //? A command's answer time on a SAROO isn't measured: it is taken as CD_CMD_LATENCY over the same 7, the one reading
+    //? A command's answer time on a SAROO isn't measured: it is taken as CD_SAROO_BASE_LATENCY over the same 7, the one reading
     //? under which saturn-fullset's audio_stream disc two does what the console did (#995: its 1 MB read 867 ms with one
     //? underrun before the fix, 1,371 ms with none after; here 914 and 1,552). At the block's own firmware's 13 us it
-    //? read 811 and 1,335 ms and lost the underrun; at CD_CMD_LATENCY, 1,500 and 2,968. A disc that times a command to
+    //? read 811 and 1,335 ms and lost the underrun; at CD_SAROO_BASE_LATENCY, 1,500 and 2,968. A disc that times a command to
     //? its CMOK with the FRT on a console with a SAROO would settle it.
     static constexpr double CD_SAROO_SPEED = 7;
     
@@ -758,7 +775,9 @@ public:
     // the segment there (headless.cpp's stepsBlock) and clears it.
     bool segmentCut = false;
     uint16_t cdHirqMask = 0x0000;
-    double cdCmdPending = -1;   // sectors still to wait; CD_CMD_LATENCY is 0.05
+    double cdCmdPending = -1;   // sectors still to wait; _cdCommandCycles has how many
+    double cdCmdWaited = 0;     // sectors cdTick has given it
+    int64_t cdCmdAt = 0;        // the SH-2 cycle it was written at, with the system clock
     std::array<uint32_t, 4> cdCmdCr = {0, 0, 0, 0};
     
     // Input State (#18): what is plugged into each port, and into each connector of a port's 6P multitap
@@ -1044,6 +1063,10 @@ public:
     void _cdBuildToc();
     void _cdTranslateToc();
     void _cdIrq(uint16_t bits);
+    // The bits, that many of the block's cycles from now.
+    void _cdIrqLate(uint16_t bits, double cycles);
+    double _cdCommandCycles(const std::array<uint32_t, 4>& cr) const;
+    void _cdLateStep(double sectors);
     uint8_t _cdStatusBase(bool rejected, uint8_t mod);
     void _cdMakeReport(bool rejected, uint8_t mod);
     void _cdWriteCr(uint16_t r0, uint16_t r1, uint16_t r2, uint16_t r3);

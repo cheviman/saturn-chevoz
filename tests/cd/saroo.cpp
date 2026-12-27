@@ -3,12 +3,12 @@
  *    Description:  --drive saroo (#333): a SAROO in the CD block's place. The nine commands its firmware carries out
  *                  with CMOK and no answer (tpunix/SAROO, saturn_cdc.c, 12-02-2026, as cheviman/saturn-fullset#991
  *                  reads it) leave CR1-CR4 as the command before left them; a play's data sectors come 7 times as
- *                  fast as a 2x drive's (saturn-fullset#34's runs), and a command's answer 7 times as soon (#995's
- *                  reads, CD_SAROO_SPEED). The control of each is the ODE: the nine are answered, the sectors come at
- *                  150 a second and an answer takes CD_CMD_LATENCY.
- *    Version:      0.2.0
+ *                  fast as a 2x drive's (saturn-fullset#34's runs), and a command's answer in 0.05 / 7 of a sector
+ *                  (#995's reads, CD_SAROO_SPEED). The control of each is the ODE: the nine are answered, the sectors
+ *                  come at 150 a second and an answer takes the block's own time.
+ *    Version:      0.2.1
  *    Created:      26-12-2026
- *    Modified:     26-12-2026 (0.2.0: the command's answer time)
+ *    Modified:     27-12-2026 (0.2.1: #180, the block's own answer time), 26-12-2026 (0.2.0: the command's answer time)
  *    Author:       Sebastian Toyos
  */
 #include "system_bus/system_bus.h"
@@ -148,10 +148,11 @@ int main()
 	}
 
 	{
-		// The answer's wait: 0.05 of a sector on the ODE (the control), a seventh of it on the SAROO.
+		// The answer's wait: the block's own on the ODE (the control), Get CD Status's 186 cycles of 20 MHz
+		// (spec/cdblock/interface.md 2), 0.0014 of a sector; on the SAROO 0.05 / 7, as its reads fit the console (#333).
 		Drive ode(reader, false), saroo(reader, true);
 		const double a = ode.answerTime(), b = saroo.answerTime();
-		check(a > 0.049 && a < 0.052, "the ODE answers a command in " + std::to_string(a) + " sector times, 0.05 (control)");
+		check(a > 0.00135 && a < 0.00155, "the ODE answers a command in " + std::to_string(a) + " sector times, 0.0014 (control)");
 		check(b > 0.0069 && b < 0.0075, "the SAROO answers in " + std::to_string(b) + ", 0.05 / 7");
 	}
 
