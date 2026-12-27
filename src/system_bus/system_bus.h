@@ -585,7 +585,7 @@ public:
         CdDt dt;
         // The flags still to come, in the order they were asked for (#180): two of one bit can be pending, and each rises.
         std::vector<CdLate> late;
-        double settingRest = 0;   // sectors left before the settings and searches taken are carried out: one more waits
+        double settingRest = 0;   // sectors left before the settings and searches taken are carried out: one more queues (#365)
         double dataRest = 0;      // the same for the last 61 to 64
         bool requestFresh = false;   // a 10 or 11 since the drive's last report: 02 or 20 now loses it
         CdCopy copy;

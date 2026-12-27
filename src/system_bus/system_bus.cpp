@@ -3,7 +3,7 @@
  *    Description:  Ported from htmlsaturn (comments kept).
  *    Version:      0.3.46
  *    Created:      17-11-2026
- *    Modified:     27-12-2026 (#359: beamLineBegins and the VDP2 memory writes under the display), 27-12-2026 (0.3.46: #180, the CD block's command times, late flags of the file system, the disc check and Initialize, a replaced command, a 10 or 11 lost to 02 or 20, DRDY, ESEL, EHST and the copy after the answer), 27-12-2026 (#355: the NetLink modem's UART, SMPC 0AH/0BH and interrupt), 27-12-2026 (0.3.45: #354, the seek table in cd/cd_drive_times.h and the board's drive's --drive ode), 27-12-2026 (0.3.44: #351, the 3-line handshake in SH-2 direct mode), 26-12-2026 (0.3.43: #333, a SAROO's command answers), 26-12-2026 (0.3.42: #313, the SCU's DMA and the DMAC at the CD block board), 26-12-2026 (0.3.41: #337, the CPUs write TEMP and MEMS, their words' order; #332, a change of MSLC takes a while
+ *    Modified:     27-12-2026 (#365: a CD setting behind another is taken), 27-12-2026 (#359: beamLineBegins and the VDP2 memory writes under the display), 27-12-2026 (0.3.46: #180, the CD block's command times, late flags of the file system, the disc check and Initialize, a replaced command, a 10 or 11 lost to 02 or 20, DRDY, ESEL, EHST and the copy after the answer), 27-12-2026 (#355: the NetLink modem's UART, SMPC 0AH/0BH and interrupt), 27-12-2026 (0.3.45: #354, the seek table in cd/cd_drive_times.h and the board's drive's --drive ode), 27-12-2026 (0.3.44: #351, the 3-line handshake in SH-2 direct mode), 26-12-2026 (0.3.43: #333, a SAROO's command answers), 26-12-2026 (0.3.42: #313, the SCU's DMA and the DMAC at the CD block board), 26-12-2026 (0.3.41: #337, the CPUs write TEMP and MEMS, their words' order; #332, a change of MSLC takes a while
  *                  to show), 22-12-2026 (0.3.40: #189, the line fills outside high work RAM and the 4 MB RAM cartridge's accesses, the console's;
  *                  0.3.39: #329, the V blank's erase is made at V-Blank-OUT, comments; 0.3.38: #329, VBE's level is the one it had at the first H-Blank-IN after V-Blank-IN;
  *                  0.3.37: #284, #253, the console drive's seek by its distance, its FAD and BUSY, and the same start again
@@ -4473,20 +4473,27 @@ void SystemBus::_cdExecute()
 	// What a later command of this one's finds: the figures of spec/cdblock count from the CR4 write or from CMOK.
 	const double took = this->_cdCommandCycles(this->cdCmdCr);
 	const auto fromCommand = [&](uint16_t bits, double cycles) { this->_cdIrqLate(bits, cycles - took); };
-	// A setting or search, carried out after its answer: ESEL then, and another one meanwhile waits
-	// (spec/cdblock/buffer.md "The commands", native.md buffer#15 and #16).
+	// A setting or search, carried out after its answer: ESEL then, and one sent meanwhile takes its turn behind it.
+	// The specification has 40 to 48, 52 and 55 answer WAIT there (spec/cdblock/buffer.md "The commands", native.md
+	// buffer#15 and #16, on the board's model), and a console contradicts it: 48 with FCH, 60 and 48 with 0, sent with
+	// no wait between them by a library that takes WAIT for an error, read their files on a US Model 2's own drive
+	// (cheviman/saturn-fullset#821 and #997, CD-R, 15 to 23-12-2026). The console wins (#365).
+	//? What it does with the second one isn't measured: its answer may come later, or its work may be shorter than
+	//? the model's. That it queues is this block's choice, and nobody has seen its ESEL's time.
 	const auto setting = [&](double cycles)
 	{
+		if(cd.settingRest > 0)
+		{
+			cd.settingRest += (cycles - took) / CD_CYCLES_PER_SECTOR;
+			this->_cdIrqLate(CD_HIRQ_ESEL, cd.settingRest * CD_CYCLES_PER_SECTOR);
+			return;
+		}
 		fromCommand(CD_HIRQ_ESEL, cycles);
 		if(!this->cdDriveSaroo) cd.settingRest = (cycles - took) / CD_CYCLES_PER_SECTOR;
 	};
-	if(cd.settingRest > 0 && (cmd == 0x40 || cmd == 0x42 || cmd == 0x44 || cmd == 0x46 || cmd == 0x48 || cmd == 0x52 || cmd == 0x55))
-	{
-		this->_cdRespStatus(false, CD_ST_WAIT);
-		return;
-	}
-	// So are 61 to 64 among themselves, 62 right after 62 as well (buffer.md "The commands").
-	//? When the firmware takes one up, for this and for the settings, isn't given: here it waits until its flag.
+	// 61 to 64 answer WAIT among themselves, 62 right after 62 as well (buffer.md "The commands"); 63's is the console's
+	// too (cheviman/saturn-fullset#821).
+	//? When the firmware takes one up isn't given: here it waits until its flag.
 	if(cd.dataRest > 0 && cmd >= 0x61 && cmd <= 0x64)
 	{
 		this->_cdRespStatus(false, CD_ST_WAIT);
@@ -4791,8 +4798,8 @@ case 0x12:   // Scan: fast forward (0) / rewind (1)
 				if(pnum == cd.copy.dst) this->_cdCopyCut();
 				this->_cdSetConnectionDrive(pnum);
 				this->_cdRespStatus(false, 0);
-				// ESEL 930..1240 (buffer.md 0x30). 30 isn't among those that answer WAIT: behind a setting still under
-				// way it takes its turn, as they are carried out one at a time, and its ESEL comes after that one's.
+				// ESEL 930..1240 (buffer.md 0x30). Behind a setting still under way it takes its turn, as they are
+				// carried out one at a time, and its ESEL comes after that one's.
 				//? That 30 queues, and doesn't run beside the other, isn't said.
 				if(cd.settingRest > 0)
 				{

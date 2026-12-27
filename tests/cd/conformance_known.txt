@@ -1,9 +1,9 @@
 # Name:         conformance_known.txt
 # Description:  The conformance cases the high-level CD block fails (#208), each with its item of spec/cdblock/native.md
 #               (section#number). cd_conformance passes when its failures are exactly these: a fix takes its lines out.
-# Version:      0.2.0
+# Version:      0.2.1
 # Created:      26-12-2026
-# Modified:     27-12-2026 (0.2.0: #180, the 25 cases the block now passes; why each one left stays)
+# Modified:     27-12-2026 (0.2.1: #365, a setting behind a setting), 27-12-2026 (0.2.0: #180, the 25 cases the block now passes; why each one left stays)
 # Author:       Sebastian Toyos
 
 # 01's CR2 is 0001H in the specification (the firmware of the board's model). The console's own CD block answers
@@ -15,6 +15,10 @@ hardware-info-tray-open interface#9
 end-transfer-toc-10-words interface#15
 end-transfer-stopped-at-100-words interface#15
 end-transfer-nothing-read interface#15
+# A setting sent behind another answers WAIT in the specification (the firmware of the board's model). A console's own
+# drive read the files of a library that sends them so and takes WAIT for an error (cheviman/saturn-fullset#821, #997;
+# CD-R, 15 to 23-12-2026): the console wins (#365).
+setting-right-after-a-setting-waits buffer#15
 # EFLS after 70 and after a disc check is the drive's time, the model drive's in the specification (4.77 and 2.39 M
 # cycles, 4.22 and 2.35 M). The native's drive takes the console's seeks and disc check (cd_seek, cd_auth; #254, #284).
 fs-root-and-scope files#16
