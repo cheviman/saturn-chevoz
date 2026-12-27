@@ -255,6 +255,9 @@ of it goes into the repository). The emulator's own log never has them.
   window's settings); runs and steps make the window's frames, with its pads until `input` sets a port; no history,
   so no `step_back` or `run_back_to_write`; past the audio lead a run's sound isn't kept. The window closes when
   stdin does.
+  `alerts` is the window's own: `chevoz --alerts` or `--annotate <url>` (§5, §10) watches every game the window
+  runs from its first frame, with a debugger attached for that, client or none; without them nothing is attached
+  and nothing is added to a frame. Closing the window waits for the notes still due.
 - **`disassemble` and `trace` give an SH-2's code** (#92, `debug/sh2_disasm.h`, decoding by the table the core
   dispatches on): each line its `address`, `word` and `text` in GNU as's syntax, with `note` (the value a PC-relative
   load reads, the function a branch goes to) and `function` when there is an ELF. `disassemble` starts six
