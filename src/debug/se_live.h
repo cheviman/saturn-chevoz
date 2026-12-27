@@ -66,6 +66,7 @@ namespace debug
 		constexpr uint32_t EVENT_BYTES = 104;           // id, cpu, frame, 23 registers
 		constexpr uint32_t EVENTS_MOST = 64;            // per reply
 		constexpr uint32_t LOG_LINES_MOST = 32;         // per reply
+		// The protocol's record (SE_LIVE_LOG_LINE_LEN, SeLiveProtocol.h v1.4, NUL-terminated): a longer line is cut at 95.
 		constexpr uint32_t LOG_LINE_BYTES = 96;
 		constexpr uint32_t KEYMAP_ENTRIES = 2 * 13;     // two ports, 13 buttons, an int32 each
 		constexpr uint32_t BREAKPOINT_DESC_BYTES = 12;

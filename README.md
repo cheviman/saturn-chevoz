@@ -170,6 +170,38 @@ a program whose CPUs race to their ends gives each CPU's last line. A line compl
 given twice (both CPUs end on the same line) needs that line twice. With more than one wait, or a start, the log
 says each wait's frame and then which ended the run.
 
+The SH-2s' SCI receives too (#348), by section 13 of the SH7604 manual: RDRF, ORER, FER and PER with RXI and ERI,
+each character at the rate SMR and BRR give. Nothing is received unless something is put on the line, by one of:
+
+- `--sci-in <file>`: the bytes and when each comes, in `--sci-out`'s lines, `<frame> <master|slave> <cycle> <byte>`:
+  the cycle on that CPU's counter at which the character's last stop bit ends, and the frame that cycle falls in, or
+  any earlier one (a line is looked at from the frame before its own, and it is the cycle that says when it comes; a
+  CPU's reset takes no line of an earlier frame back). A character is sent as the receiver is set up
+  to take it; `bit=<cycles>`, `format=<7|8><N|E|O><1|2>`, `mpb=1` and `stop=0` after the byte send it otherwise,
+  for a test of the errors. A run repeats exactly.
+- `--sci-port master:<port>[,slave:<port>]`, in the headless and the window: a TCP port on 127.0.0.1 per SH-2, raw
+  bytes both ways (0: the system picks one, said on stderr as `SCI: master listening on 127.0.0.1:<port>`). The
+  machine never waits for the PC program: a byte it sends goes on the line when the line is free, at the receiver's
+  own format, and is lost if the receiver is off; a byte of TxD reaches it at the frame's end. With no client, or
+  once it has gone, the run is the one without the option, and another client may come.
+- `--sci-link listen:<port>` in one `chevoz_headless` and `--sci-link connect:<port>` in another joins them, each
+  SH-2's TxD to the other's same SH-2's RxD. They run in step a scanline at a time, each waiting for the other, and
+  a character arrives one line after it was sent, so a run repeats exactly. What a shorter time than a line decides
+  can't be shown: an answer to a character within its line, or two lines driven against each other. The clocked
+  synchronous mode isn't joined, SCK not being carried, and which mode the console's link cable uses isn't known
+  here; nor which SH-2's SCI reaches the rear connector.
+
+The clocked synchronous mode receives from `--sci-in`: with the external clock at the sender's bit time, with the
+internal one at BRR's, each bit read mid way. The clock a receive-only SCI puts on SCK isn't modeled.
+
+A DMAC channel with AR = 0 and DRCR at RXI or TXI moves one byte a request, from RDR or to TDR (#352; 9.2.6, 9.3 and
+13.4), when RIE or TIE is set: the transfer clears RDRF or TDRE, and the CPU doesn't take that interrupt. The DMAC's
+own bus cycles and latency aren't modeled, as for its other transfers.
+
+`ctest`'s `sh2_sci_rx` checks the receiver and those requests against the manual; `headless_sci_echo`,
+`headless_sci_port`, `headless_sci_link` and `headless_sci_dma` (registered when the toolchain has gcc) run a program
+of our own.
+
 `--mednafen-debug <file>` writes every byte the SH-2s write to CS0's 0x02100001 (0x22100001 cache-through), raw
 and in order: the text libjanus's `DBGIO_DEV_MEDNAFEN_DEBUG` device and libyaul-examples' gamemath send there a
 byte at a time (#62). Only byte writes at that address; the write still goes to the A-bus, so the program sees the

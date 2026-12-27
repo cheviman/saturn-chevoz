@@ -247,7 +247,8 @@ class Client:
 
 	def __init__(self, headless, log, options=(), cwd=None):
 		self.log = open(log, "wb")
-		self.process = subprocess.Popen([headless, "--mcp"] + list(options), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+		program = [headless] if isinstance(headless, str) else list(headless)
+		self.process = subprocess.Popen(program + ["--mcp"] + list(options), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
 			stderr=self.log, cwd=cwd)
 		self.lines = queue.Queue()
 		self.id = 0
@@ -747,6 +748,20 @@ def check_points(client, bios, disc):
 	point = client.data("add_watchpoint", {"address": "06000000", "length": 4, "cpu": "master", "value": want, "differs": True})["id"]
 	stop = client.data("run", {"frames": 1})["stop"]
 	check(stop["kind"] == "watchpoint" and stop["value"] != want, "differs: it stops at a write of another value", json.dumps(stop))
+	client.data("remove_point", {"id": point})
+	# Stop on the nth (#92): the third store of the master's count from here, and the fourth pass of its loop.
+	before = int(client.data("registers", {"cpu": "master"})["master"]["r"][0], 16)
+	point = client.data("add_watchpoint", {"address": "06000000", "length": 4, "cpu": "master", "nth": 3})["id"]
+	stop = client.data("run", {"frames": 1})["stop"]
+	listed_point = client.data("list_points")["watchpoints"][0]
+	check(stop["kind"] == "watchpoint" and int(stop["value"], 16) == before + 3 and listed_point["hits"] == 3 and listed_point["nth"] == 3,
+		"a watchpoint of nth 3 stops at the third write", "%s %s %X" % (json.dumps(stop), json.dumps(listed_point), before))
+	client.data("remove_point", {"id": point})
+	point = client.data("add_breakpoint", {"cpu": "master", "address": "%X" % MASTER_LOOP, "nth": 4})["id"]
+	stop = client.data("run", {"frames": 1})["stop"]
+	listed_point = client.data("list_points")["breakpoints"][0]
+	check(stop["kind"] == "breakpoint" and listed_point["hits"] == 4 and listed_point["nth"] == 4,
+		"a breakpoint of nth 4 stops at the fourth time", "%s %s" % (json.dumps(stop), json.dumps(listed_point)))
 	client.data("remove_point", {"id": point})
 	# The code around the PC and the trace, over this test's own boot ROM.
 	code = client.data("disassemble", {"cpu": "master", "address": "%08X" % MASTER_LOOP, "count": 2})["lines"]

@@ -16,9 +16,12 @@
 
 #include "debug/debugger.h"
 #include "debug/sh2_disasm.h"
+#include "m68k/m68k.h"
+#include "m68k_core/m68k_core.h"
 #include "machine/machine.h"
 #include "sh2/sh2.h"
 #include "system_bus/system_bus.h"
+#include "vdp1/vdp1.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -48,6 +51,19 @@ namespace debug
 			char text[9];
 			std::snprintf(text, sizeof text, "%0*X", digits, v);
 			return text;
+		}
+
+		// VDP2's registers (ST-058-R2 2): TVMD, BGON, VRSIZE, the line screen's and the back screen's tables (LCTA,
+		// BKTA, ch. 7) and the rotation parameters' (RPTA, ch. 6); LNCLEN says whether the line screen shows.
+		constexpr uint32_t TVMD_AT = 0x00, VRSIZE_AT = 0x06, BGON_AT = 0x20, LNCLEN_AT = 0xE8, LCTA_AT = 0xA8, BKTA_AT = 0xAC,
+			RPTA_AT = 0xBC;
+		constexpr uint32_t VRAM_4MBIT = 0x80000;
+		constexpr uint32_t SOUND_RAM_BYTES_ = 0x80000;
+		constexpr int VDP1_TABLES = 0x80000 / 0x20;
+
+		uint16_t wordAt(const std::vector<uint8_t>& bytes, uint32_t at)
+		{
+			return static_cast<uint16_t>(bytes[at] << 8 | bytes[at + 1]);
 		}
 
 		uint64_t mix(uint64_t v)
@@ -148,6 +164,27 @@ namespace debug
 		return (chip.empty() ? std::string("unmapped") : chip) + (name.empty() ? "" : " " + name) + " (" + hex(address) + ")";
 	}
 
+	const std::vector<std::string>& alertKinds()
+	{
+		static const std::vector<std::string> kinds = { "stuck-wait", "illegal-opcode", "unknown-write", "address-error", "watchdog-reset",
+			"vdp1-bad-command", "vdp1-overload", "dma-vdp1-list", "vram-out-of-range", "scu-dsp-undefined", "dma-bad-transfer",
+			"rom-write", "sound-ram-overrun", "cd-command-overlap", "cd-buffer-full", "unknown-command", "cpu-halted-or-asleep",
+			"68k-dead", "pulse" };
+		return kinds;
+	}
+
+	const char* alertModeName(AlertMode mode)
+	{
+		return mode == AlertMode::Off ? "off" : mode == AlertMode::Log ? "log" : "stop";
+	}
+
+	bool parseAlertMode(const std::string& text, AlertMode& mode)
+	{
+		for(AlertMode m : { AlertMode::Off, AlertMode::Log, AlertMode::Stop })
+			if(text == alertModeName(m)) { mode = m; return true; }
+		return false;
+	}
+
 	AddressName nameAddress(uint32_t address)
 	{
 		AddressName out;
@@ -179,6 +216,12 @@ namespace debug
 			if(active) active->illegal(c, op, address, vector);
 		};
 		SystemBus::unknownWriteHook = +[](uint32_t address, int size) { if(active) active->unknownWrite(address, size); };
+		Sh2::addressErrorHook = +[](Sh2& c, uint32_t address, uint32_t size) { if(active) active->addressError(c, address, size); };
+		Sh2::watchdogHook = +[](Sh2& c) { if(active) active->watchdogReset(c); };
+		SystemBus::alertHook = +[](const char* kind, uint32_t a, uint32_t size, const char* what) {
+			if(active) active->machine(kind, a, size, what);
+		};
+		M68kCore::illegalHook = +[](uint32_t pc, uint16_t op) { if(active) active->illegal68k(pc, op); };
 	}
 
 	EventWatch::~EventWatch()
@@ -187,6 +230,10 @@ namespace debug
 		active = nullptr;
 		Sh2::illegalHook = nullptr;
 		SystemBus::unknownWriteHook = nullptr;
+		Sh2::addressErrorHook = nullptr;
+		Sh2::watchdogHook = nullptr;
+		SystemBus::alertHook = nullptr;
+		M68kCore::illegalHook = nullptr;
 		Sh2::accessHook = nullptr;
 	}
 
@@ -283,6 +330,212 @@ namespace debug
 		raise(std::move(e), c);
 	}
 
+	void EventWatch::addressError(Sh2& c, uint32_t address, uint32_t size)
+	{
+		if(muted_) return;
+		Event e;
+		e.kind = "address-error";
+		e.cpu = c.slave ? "slave" : "master";
+		e.pc = c.pc - 2;
+		e.address = address;
+		e.size = size;
+		const AddressName name = nameAddress(address);
+		e.chip = name.chip;
+		e.reg = name.name;
+		e.summary = e.cpu + ": address error, " + std::to_string(size) + " byte(s) at " + name.text() + ", PC " + hex(e.pc);
+		raise(std::move(e), &c);
+	}
+
+	void EventWatch::watchdogReset(Sh2& c)
+	{
+		if(muted_) return;
+		Event e;
+		e.kind = "watchdog-reset";
+		e.cpu = c.slave ? "slave" : "master";
+		e.pc = c.pc;
+		e.summary = e.cpu + ": the watchdog overflowed with RSTE set and resets the SH-2, PC " + hex(c.pc);
+		raise(std::move(e), &c);
+	}
+
+	AlertMode EventWatch::mode(const std::string& kind) const
+	{
+		const auto at = options_.modes.find(kind);
+		if(at != options_.modes.end()) return at->second;
+		// A program pulses a register on purpose (Sonic 3D Blast's PRINB, 5 to 0 to 5): off until asked for.
+		return kind == "pulse" ? AlertMode::Off : AlertMode::Log;
+	}
+
+	void EventWatch::illegal68k(uint32_t pc, uint16_t opcode)
+	{
+		if(muted_) return;
+		Event e;
+		e.kind = "illegal-opcode";
+		e.cpu = "68000";
+		e.pc = pc;
+		e.value = opcode;
+		e.summary = "68000: undefined code " + hex(opcode, 4) + " at PC " + hex(pc);
+		raise(std::move(e), nullptr);
+	}
+
+	void EventWatch::machine(const char* kind, uint32_t address, uint32_t size, const char* what)
+	{
+		if(muted_) return;
+		const std::string name = kind;
+		if(name == "register-write") { pulse(address, size); return; }
+		if(name == "dma-write") { dmaOverList(address, size, what); return; }
+		Event e;
+		e.kind = name;
+		e.address = address;
+		e.size = size;
+		// Who did it: the device for what is its own doing, else whoever had the bus.
+		Sh2* c = nullptr;
+		if(name.rfind("vdp1-", 0) == 0) e.cpu = "vdp1";
+		else if(name == "cd-buffer-full") e.cpu = "cd";
+		else if(name == "scu-dsp-undefined") e.cpu = "scu-dsp";
+		else if(name == "sound-ram-overrun") e.cpu = "sound";
+		else
+		{
+			c = bus.initiator == Initiator::MASTER ? machine::cpu.get()
+				: bus.initiator == Initiator::SLAVE ? machine::cpuSlave.get() : nullptr;
+			e.cpu = c ? (c->slave ? "slave" : "master") : "dma";
+			e.pc = c ? c->pc - 2 : 0;
+		}
+		e.summary = e.cpu + ": " + what;
+		if(name == "sound-ram-overrun") e.summary += ", at " + hex(address) + " of sound's own";
+		else if(address)
+		{
+			const AddressName at = nameAddress(address);
+			e.chip = at.chip;
+			e.reg = at.name;
+			e.summary += ", at " + at.text();
+		}
+		if(c) e.summary += ", PC " + hex(e.pc);
+		if(raisedOf_[name] >= EVENTS_OF_A_KIND) return;
+		const int before = raised_;
+		raise(std::move(e), c);
+		if(raised_ != before) raisedOf_[name]++;
+	}
+
+	// A VDP register written and put back within one frame.
+	void EventWatch::pulse(uint32_t address, uint32_t size)
+	{
+		if(mode("pulse") == AlertMode::Off) return;
+		const bool vdp2 = address >= 0x05F80000;
+		const uint32_t base = vdp2 ? 0x05F80000 : 0x05D00000;
+		const std::vector<uint8_t>& now = vdp2 ? bus.vdp2Regs : bus.vdp1Regs;
+		const std::vector<uint8_t>& before = held_[vdp2];
+		if(before.size() != now.size()) return;   // the first frame: nothing to go back to
+		for(uint32_t at = (address - base) & ~1u; at < address - base + size && at + 1 < now.size(); at += 2)
+		{
+			if(wordAt(now, at) != wordAt(before, at)) { written_[base + at] = true; continue; }
+			const auto changed = written_.find(base + at);
+			if(changed == written_.end() || !changed->second) continue;
+			changed->second = false;
+			Sh2* c = bus.initiator == Initiator::SLAVE ? machine::cpuSlave.get() : machine::cpu.get();
+			Event e;
+			e.kind = "pulse";
+			e.cpu = c && c->slave ? "slave" : "master";
+			e.pc = c ? c->pc - 2 : 0;
+			e.address = base + at;
+			const AddressName named = nameAddress(e.address);
+			e.chip = named.chip;
+			e.reg = named.name;
+			e.summary = e.cpu + ": " + named.text() + " written and put back within a frame, PC " + hex(e.pc);
+			raise(std::move(e), c);
+		}
+	}
+
+	// A DMA into the tables a drawing in progress has still to read: the list followed from where the walk is, by
+	// CMDCTRL's jumps (ST-013-R3 3), to its end.
+	//? Only the command tables: not the characters and Gouraud tables they name.
+	void EventWatch::dmaOverList(uint32_t address, uint32_t size, const char* by)
+	{
+		if(mode("dma-vdp1-list") == AlertMode::Off || !vdp1 || !vdp1->_activeDraw || size == 0) return;
+		const std::vector<uint8_t>& vram = bus.vdp1Vram;
+		const uint32_t first = address - 0x05C00000, end = first + size;
+		uint32_t at = vdp1->_drawAddr & 0x7FFFF;
+		int32_t back = vdp1->_drawReturn;
+		for(int n = 0; n < VDP1_TABLES && at + 0x20 <= vram.size(); n++)
+		{
+			const uint16_t ctrl = wordAt(vram, at);
+			if(first < at + 0x20 && end > at)
+			{
+				Event e;
+				e.kind = "dma-vdp1-list";
+				e.cpu = "dma";
+				e.address = 0x05C00000 + at;
+				e.size = size;
+				e.summary = std::string("a ") + by + " writes " + std::to_string(size) + " bytes at " + nameAddress(address).text() +
+					" over a VDP1 command table the drawing in progress has still to read, " + hex(0x05C00000 + at);
+				e.chip = "VDP1 VRAM";
+				raise(std::move(e), nullptr);
+				return;
+			}
+			if(ctrl & 0x8000) return;
+			const uint32_t link = (wordAt(vram, at + 2) * 8u) & 0x7FFFF;
+			switch((ctrl >> 12) & 3)
+			{
+				case 0: at += 0x20; break;
+				case 1: at = link; break;
+				case 2: if(back < 0) back = static_cast<int32_t>(at + 0x20); at = link; break;
+				default: if(back >= 0) { at = static_cast<uint32_t>(back); back = -1; } else at += 0x20; break;
+			}
+		}
+	}
+
+	void EventWatch::frameState()
+	{
+		const auto raiseFor = [this](const char* kind, const char* cpu, Sh2* c, uint32_t address, const std::string& what)
+		{
+			Event e;
+			e.kind = kind;
+			e.cpu = cpu;
+			e.pc = c ? c->pc : 0;
+			e.address = address;
+			e.summary = std::string(cpu) + ": " + what;
+			raise(std::move(e), c);
+		};
+		// An SH-2 stopped for good, or asleep for the stuck wait's frames with not one access: no interrupt came.
+		for(int i = 0; i < 2; i++)
+		{
+			Sh2* c = i ? machine::cpuSlave.get() : machine::cpu.get();
+			if(!c || (i && !bus.smpcSlaveOn)) continue;
+			Cpu& seen = cpus_[i];
+			seen.asleep = c->sleeping && seen.count == seen.countAtFrame ? seen.asleep + 1 : 0;
+			seen.countAtFrame = seen.count;
+			const char* who = i ? "slave" : "master";
+			if(c->halted) raiseFor("cpu-halted-or-asleep", who, c, 0, "the SH-2 is halted, PC " + hex(c->pc));
+			else if(seen.asleep == options_.waitFrames)
+				raiseFor("cpu-halted-or-asleep", who, c, 0, "asleep for " + std::to_string(options_.waitFrames) + " frames with no interrupt, PC " + hex(c->pc));
+		}
+		// The sound 68000 stopped or run off its RAM.
+		if(bus.smpcSoundOn && machine::m68k && machine::m68k->cpu)
+		{
+			const uint32_t pc = machine::m68k->cpu->regs.pc & 0xFFFFFF;
+			if(machine::m68k->halted) raiseFor("68k-dead", "68000", nullptr, 0, "halted by a double bus fault, PC " + hex(pc));
+			else if(pc >= SOUND_RAM_BYTES_) raiseFor("68k-dead", "68000", nullptr, 0, "runs outside sound RAM, PC " + hex(pc));
+		}
+		else if(machine::m68kDied) raiseFor("68k-dead", "68000", nullptr, 0, "the emulator's 68000 failed and was let go");
+		// The tables the VDP2 reads by an address of their own, past a 4 Mbit VRAM (VRSIZE's bit 15 at 0): with the
+		// display on. Planes, characters and coefficients get theirs from data, fetch by fetch, and aren't looked at.
+		const std::vector<uint8_t>& regs = bus.vdp2Regs;
+		if((wordAt(regs, TVMD_AT) & 0x8000) && !(wordAt(regs, VRSIZE_AT) & 0x8000))
+		{
+			const auto table = [&](uint32_t reg, const char* what)
+			{
+				const uint32_t at = ((wordAt(regs, reg) & 7u) << 16 | wordAt(regs, reg + 2)) * 2u;
+				if(at >= VRAM_4MBIT) raiseFor("vram-out-of-range", "vdp2", nullptr, 0x05E00000 + at,
+					std::string(what) + " starts past the 4 Mbit VRAM, at " + hex(0x05E00000 + at));
+			};
+			table(BKTA_AT, "the back screen's table");
+			if(wordAt(regs, LNCLEN_AT)) table(LCTA_AT, "the line screen's table");
+			if(wordAt(regs, BGON_AT) & 0x0030) table(RPTA_AT, "the rotation parameters' table");
+		}
+		held_[0] = bus.vdp1Regs;
+		held_[1] = bus.vdp2Regs;
+		written_.clear();
+	}
+
 	void EventWatch::breakpoint(Sh2& c, int id)
 	{
 		if(muted_) return;
@@ -298,11 +551,12 @@ namespace debug
 	// One event for each kind, CPU, PC and address of a power-on.
 	void EventWatch::raise(Event event, Sh2* c)
 	{
+		if(mode(event.kind) == AlertMode::Off) return;
 		if(events_.size() + pending_.size() >= EVENTS_MOST) return;
 		if(!told_.emplace(event.kind, c ? c->slave : 2, event.pc, event.address).second) return;
 		event.number = ++raised_;
 		event.frame = frame_ + 1;
-		if(options_.context) gather(event, c);
+		if(options_.context || mode(event.kind) == AlertMode::Stop) gather(event, c);
 		pending_.push_back(std::move(event));
 	}
 
@@ -346,7 +600,7 @@ namespace debug
 		due.swap(pending_);
 		for(Event& e : due)
 		{
-			if(options_.screenshot)
+			if(options_.screenshot || mode(e.kind) == AlertMode::Stop)
 			{
 				// Composed with the composing thread's frame done; refused inside a held frame, and then there is none.
 				try
@@ -357,6 +611,7 @@ namespace debug
 				catch(const std::exception&) {}
 			}
 			events_.push_back(e);
+			if(mode(e.kind) == AlertMode::Stop) stopDue_ = e.number;
 			if(onEvent) onEvent(events_.back());
 		}
 	}
@@ -422,6 +677,8 @@ namespace debug
 			raise(std::move(e), c);
 			frame_ = before;
 		}
+		frame_ = frame - 1;       // raise() names the frame that just ran
+		frameState();
 		frame_ = frame;
 		deliver();
 	}
@@ -439,7 +696,11 @@ namespace debug
 		recentCount_ = 0;
 		frame_ = 0;
 		raised_ = 0;
+		stopDue_ = 0;
 		told_.clear();
+		written_.clear();
+		raisedOf_.clear();
+		for(std::vector<uint8_t>& regs : held_) regs.clear();
 		events_.clear();
 		pending_.clear();
 	}

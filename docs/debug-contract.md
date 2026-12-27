@@ -117,6 +117,48 @@ From htmlsaturn's probes, which find these without knowing which game it is:
 The native emulator has `dsp-ring-overwrite` as `chevoz_headless --dsp-ring-notices` and `load`'s `dsp_ring_notices` (#328,
 `src/scsp/ring_watch.h`): off or logged, once for each program and ring; it doesn't stop the run.
 
+The native emulator sets each kind below to off, log or stop: `--alert <kind>=<mode>`, the MCP's `alerts` with `kind`
+and `mode`, or the window's Debugger panel (#92). Stop ends the run at that frame's end, pausing a debugging session,
+and writes a folder under `--alert-dump`'s (`alert.txt`, `screen.png`, the chips' memories and both work RAMs). Every
+kind is `log` by default but `pulse`, which a program does on purpose. A condition the machine meets is told four
+times a kind at most.
+
+| kind | raised when |
+|---|---|
+| `stuck-wait` | below |
+| `illegal-opcode` | an SH-2's or the 68000's code no instruction has |
+| `address-error` | an SH-2's, by its own access (a DMAC's is `dma-bad-transfer`) |
+| `watchdog-reset` | as above |
+| `unknown-write` | `unknown-mmio`, for writes alone (reads: `--log-source mmio`) |
+| `vdp1-bad-command` | a command of type CH-FH ends the list, or a list loops past the VRAM's tables |
+| `vdp1-overload` | the frame buffer changes with the list's end not fetched |
+| `dma-vdp1-list` | an SCU or SH-2 DMA starts into a command table the drawing in progress has still to read (#2) |
+| `vram-out-of-range` | the back screen's, the line screen's or the rotation parameters' table starts past a 4 Mbit VRAM |
+| `scu-dsp-undefined` | an ALU operation, a load or jump condition or a command there is none of |
+| `dma-bad-transfer` | an SCU DMA the engine refuses (DMA-illegal, or an indirect entry's hold), a DMAC address error |
+| `rom-write` | a write to the boot ROM, or to EDSR, LOPR, COPR, MODR, TVSTAT, HCNT or VCNT |
+| `sound-ram-overrun` | the 68000 or the SCSP's DSP addresses past the 512 KB |
+| `cd-command-overlap` | a CD block command written before the one before it was answered |
+| `cd-buffer-full` | HIRQ's BFUL rises |
+| `unknown-command` | an SMPC or CD block command outside the emulated table |
+| `cpu-halted-or-asleep` | an SH-2 halted, or asleep for the stuck wait's frames with no data access |
+| `68k-dead` | the sound 68000 halted, or running past sound RAM |
+| `pulse` | a VDP1 or VDP2 register written and put back within a frame |
+
+Left out, each for what isn't known or isn't an event of one run:
+
+- `vdp2-bad-pattern`: which cycle patterns the chip cannot serve is a set of timing rules this emulator does not
+  model and nobody has measured; an alert would be a guess.
+- #2's VRAM access out of the drawing window: neither #2 nor the manuals define an access that is not allowed (the
+  chips make the CPU wait).
+- `self-modifying-code`: it needs a mark on each cache line of whether the CPU fetched from it, on the fetch's path.
+- `audio-underrun`: the host's audio device running dry, not the machine.
+- `dsp-ring-overwrite`: exists apart (`--dsp-ring-notices`), logged once, with no stop.
+- `divergence`: needs a reference run; `--frame-hashes` compares two.
+- `orphan`: a property of the emulator's source.
+- The planes', characters' and coefficients' addresses past VRAM, the zero or unaligned DMA count (both legal to the
+  SCU) and a ROM cartridge's writes (none is emulated).
+
 The native emulator has `stuck-wait` for the SH-2s as `chevoz_headless --alerts` (#8, `src/debug/event_watch.h`): one
 instruction reading one address that gives the same value for 300 frames (`--alert-wait-frames`), in passes all alike
 (the same registers at each read, the same accesses and the same values written between two). So a loop that counts, in
@@ -183,6 +225,8 @@ None of them changes the emulated state: they act on how the frame is composed f
 - **VDP1**: textures off (**wireframe**: the edges of each command), Gouraud off, half-transparency
   and mesh off, a single command type only (sprites, polygons, lines), the clipping rectangles and the
   local origin drawn on top, each command highlighted when hovered in the list.
+  Built in the window (#92): textures, Gouraud, mesh and half transparency, as view-only switches: the frame's
+  list, as VRAM holds it, is drawn again without them for the screen and the chips are put back. The rest is not.
 - **VDP2**: priorities shown as colors, color calculation off, windows drawn, the rotation's
   coefficient table shown.
 - **Timing**: interlace off for viewing, VDP1 drawn in one go.
@@ -281,7 +325,8 @@ of it goes into the repository). The emulator's own log never has them.
   last stop. `save_state` and `screenshot` are refused inside a held frame; `run 1` ends it.
 - **`add_breakpoint`, `add_watchpoint`, `remove_point`, `list_points`** (#164): an execution breakpoint per processor;
   a watchpoint on an SH-2's data accesses (read, write or both) over an address range, on either SH-2 or both. An
-  SH-2's cached and cache-through addresses are one. Set and never hit, they change nothing in the run.
+  SH-2's cached and cache-through addresses are one. Each counts the times it was reached, and with `nth` stops from
+  the nth on. Set and never hit, they change nothing in the run.
 - **`registers` and `write_register` serve the 68000 and the SCU DSP too** (#164), each in a fixed order
   (`debug::registerLayout`): gdb's for the SH-2 and the 68000.
 - **`input`** sets a controller on an SMPC port, now or before a given frame (#164); **`save_state` and `load_state`**

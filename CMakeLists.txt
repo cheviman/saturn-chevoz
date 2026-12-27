@@ -1,8 +1,8 @@
 # Name:         CMakeLists.txt
 # Description:  The native debugging emulator: the core as a library, its tests, and the CD block's SH-1 board (#178).
-# Version:      0.8.31
+# Version:      0.8.34
 # Created:      16-11-2026
-# Modified:     27-12-2026 (0.8.31: #354, cd_board_ring and cd_board_seek), 26-12-2026 (0.8.30: #307, machine_dual_bus; 0.8.29: #93, chevoz_libretro; 0.8.28: #224, scu_dsp_time; 0.8.27: #208, cd_conformance and cd_conformance_sections), 22-12-2026 (0.8.26: #329, vdp1_vbe_time; 0.8.25: #284, cd_seek; 0.8.24: #137, test_app_setup; 0.8.23: #328, scsp/ring_watch.cpp and machine_dsp_ring_watch), 21-12-2026 (0.8.22: #262, ui_video.cpp in the window's development layer, and test_app_video; 0.8.21: #314, scu_dma_end_held; 0.8.20: #262, debug/video.cpp, debug_video and debug_video_samples; 0.8.19: #34, se_live.cpp and se_live_channel.cpp, and debug_se_live; 0.8.18: the headless's replay.cpp and test_replay, #261; 0.8.17: #299, cd_drive_disc; 0.8.16: #311, cd_read_file and CHEVOZ_ASAN; 0.8.15: #265, debug_write_back; 0.8.14: the headless's cpu_counts.cpp, #292 and #229; 0.8.13: test_sh2_counts, #229 and #292; 0.8.12: #241, scu_dsp_dma_program; 0.8.11: #240, scu_dsp_dma_zero_count; 0.8.10: #267, machine_slave_clock; 0.8.9: builds with no saturn-fullset beside it, its files copied in third_party/saturn-fullset
+# Modified:     27-12-2026 (0.8.34: #354, cd_board_ring and cd_board_seek; 0.8.33: #352, headless_sci_dma), 26-12-2026 (0.8.32: #348, sci_serial.cpp, sh2_sci_rx and headless_sci_echo, _port and _link; 0.8.31: #347, machine_ccr_flush; 0.8.30: #307, machine_dual_bus; 0.8.29: #93, chevoz_libretro; 0.8.28: #224, scu_dsp_time; 0.8.27: #208, cd_conformance and cd_conformance_sections), 22-12-2026 (0.8.26: #329, vdp1_vbe_time; 0.8.25: #284, cd_seek; 0.8.24: #137, test_app_setup; 0.8.23: #328, scsp/ring_watch.cpp and machine_dsp_ring_watch), 21-12-2026 (0.8.22: #262, ui_video.cpp in the window's development layer, and test_app_video; 0.8.21: #314, scu_dma_end_held; 0.8.20: #262, debug/video.cpp, debug_video and debug_video_samples; 0.8.19: #34, se_live.cpp and se_live_channel.cpp, and debug_se_live; 0.8.18: the headless's replay.cpp and test_replay, #261; 0.8.17: #299, cd_drive_disc; 0.8.16: #311, cd_read_file and CHEVOZ_ASAN; 0.8.15: #265, debug_write_back; 0.8.14: the headless's cpu_counts.cpp, #292 and #229; 0.8.13: test_sh2_counts, #229 and #292; 0.8.12: #241, scu_dsp_dma_program; 0.8.11: #240, scu_dsp_dma_zero_count; 0.8.10: #267, machine_slave_clock; 0.8.9: builds with no saturn-fullset beside it, its files copied in third_party/saturn-fullset
 #               and checked by fullset_copies; the stamp's paths from chevoz's root, #300),
 #               18-12-2026 (0.8.8: the patches go on copies in the build folder, the submodules stay clean, #294; 0.8.7: SDL's patch guards a lost device's uniform buffers, and Dear ImGui's patch, #293;
 #               0.8.6: SDL's patch applied at configure, cmake/patches.cmake, #293),
@@ -157,7 +157,7 @@ add_library(chevoz_machine STATIC src/machine/machine.cpp src/machine/chd_disc.c
 	src/headless/disc_folder.cpp src/headless/audio_out.cpp src/debug/debugger.cpp src/debug/program.cpp
 	src/debug/proposal.cpp src/debug/symbols.cpp src/debug/gdb_stub.cpp src/debug/gdb_socket.cpp src/debug/se_live.cpp
 	src/debug/se_live_channel.cpp src/debug/video.cpp src/debug/heaps.cpp src/debug/sh2_disasm.cpp src/machine/json.cpp
-	src/debug/event_watch.cpp src/debug/annotator.cpp
+	src/debug/event_watch.cpp src/debug/annotator.cpp src/debug/log_taps.cpp src/debug/sci_serial.cpp
 	src/vdp2_worker/vdp2_worker.cpp)
 find_package(Threads REQUIRED)
 target_link_libraries(chevoz_machine PUBLIC chevoz_core satdisc_iso Threads::Threads)
@@ -251,6 +251,10 @@ add_test(NAME sh2_oracle COMMAND test_sh2_oracle ${CMAKE_CURRENT_SOURCE_DIR}/tes
 add_executable(test_sh2_sci tests/sh2/sci.cpp)
 target_link_libraries(test_sh2_sci PRIVATE chevoz_core)
 add_test(NAME sh2_sci COMMAND test_sh2_sci)
+# The SCI's receiver (#348): characters on RxD, each cycle and flag from the manual's section 13.
+add_executable(test_sh2_sci_rx tests/sh2/sci_rx.cpp)
+target_link_libraries(test_sh2_sci_rx PRIVATE chevoz_core)
+add_test(NAME sh2_sci_rx COMMAND test_sh2_sci_rx)
 
 # chevoz_headless --sci-until's rule (cheviman/saturn-fullset#621): the line a CPU's characters must hold to stop the run, fed bytes alone.
 add_executable(test_headless_sci_until tests/headless/sci_until.cpp src/headless/sci_out.cpp)
@@ -467,6 +471,9 @@ add_test(NAME vdp2_line_tables COMMAND test_vdp2_line_tables)
 add_executable(test_vdp2_line_registers tests/vdp2/line_registers.cpp)
 target_link_libraries(test_vdp2_line_registers PRIVATE chevoz_machine)
 add_test(NAME vdp2_line_registers COMMAND test_vdp2_line_registers)
+# And as a run shows it: a boot ROM of the same picture through --png and --frame-hashes (#339).
+add_test(NAME vdp2_line_registers_run COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/vdp2/line_registers.py
+	$<TARGET_FILE:chevoz_headless> ${CMAKE_CURRENT_BINARY_DIR}/vdp2_line_registers_run)
 
 # chevoz's game library (#90): discs made by the test, their IP.BIN read through machine::peekDisc, the cache that
 # keeps a second start from opening any disc, and the state kept per game. No window: library.cpp needs no SDL.
@@ -608,6 +615,9 @@ if(Python3_Interpreter_FOUND)
 	# loops that go on left alone, the machine the same with the annotator off, on, absent and slow.
 	add_test(NAME debug_alerts COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/debug/alerts.py
 		$<TARGET_FILE:chevoz_headless> ${CMAKE_CURRENT_BINARY_DIR}/debug-alerts-test)
+	# #92: each kind of alert raised by a boot ROM of the script's own, and not by the one nearest to it.
+	add_test(NAME debug_alert_kinds COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/debug/alert_kinds.py
+		$<TARGET_FILE:chevoz_headless> ${CMAKE_CURRENT_BINARY_DIR}/debug-alert-kinds-test)
 	# #6: a state saved at a frame gives, loaded into the same machine, a fresh one and held inside a frame, the frames
 	# of the run that never stopped; a step back of one instruction of each processor and of one frame lands where the
 	# step came from; a rewind over a scheduled button replays it. The control: a state with the scheduler's clock left
@@ -901,6 +911,17 @@ else()
 	message(STATUS "sh2eb-elf-gcc or -objcopy not in ${SATURN_TOOLCHAIN}/bin: the boot ROM is not built, bootrom not registered")
 endif()
 
+# The SCI's other end (#348): tests/headless/sci/program.c built as a boot ROM, echoing a file's bytes (--sci-in) and
+# this PC's over TCP (--sci-port), and two headless joined (--sci-link).
+if(Python3_Interpreter_FOUND AND CHEVOZ_SH_GCC AND CHEVOZ_SH_OBJCOPY)
+	foreach(_sci echo port link dma)
+		add_test(NAME headless_sci_${_sci} COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/headless/sci_${_sci}.py
+			$<TARGET_FILE:chevoz_headless> ${CHEVOZ_SH_GCC} ${CHEVOZ_SH_OBJCOPY} ${CMAKE_CURRENT_BINARY_DIR}/sci-${_sci}-test)
+	endforeach()
+else()
+	message(STATUS "Python 3, or sh2eb-elf-gcc or -objcopy not in ${SATURN_TOOLCHAIN}/bin: headless_sci_echo, _port, _link and _dma not registered")
+endif()
+
 # The MCP's breakpoints and reads by symbol and file:line (#291): target.c built as gdb.py builds it, every symbol nm lists
 # and every line gdb's info line answers set as a breakpoint, a line's and a symbol's breakpoint hit where they say;
 # the controls: the -DCONTROL build's ELF and the ELF rebuilt since load are refused.
@@ -1107,6 +1128,11 @@ add_test(NAME machine_slave_write_time COMMAND test_machine_slave_write_time)
 add_executable(test_machine_dual_bus tests/machine/dual_bus.cpp)
 target_link_libraries(test_machine_dual_bus PRIVATE chevoz_machine)
 add_test(NAME machine_dual_bus COMMAND test_machine_dual_bus)
+
+# CCR writes one after the other each land, the purge among them (#347).
+add_executable(test_machine_ccr_flush tests/machine/ccr_flush.cpp)
+target_link_libraries(test_machine_ccr_flush PRIVATE chevoz_machine)
+add_test(NAME machine_ccr_flush COMMAND test_machine_ccr_flush)
 # The player's settings file (#91): written, read back after a restart, a game's value over the global one.
 add_executable(test_app_settings tests/app/settings.cpp src/app/settings.cpp)
 target_include_directories(test_app_settings PRIVATE src)

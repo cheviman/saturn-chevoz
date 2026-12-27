@@ -13,6 +13,7 @@
 
 #include "app/core_thread.h"
 #include "debug/debugger.h"
+#include "debug/event_watch.h"
 #include "debug/symbols.h"
 
 #include <future>
@@ -35,6 +36,8 @@ namespace saturn::app
 		std::vector<debug::Watchpoint> watchpoints;
 		std::vector<debug::Sh2Line> code;       // around the PC of the SH-2 looked at
 		std::vector<debug::Sh2Line> trace;      // its last PCs
+		// The alerts' modes, debug::alertKinds()'s order; empty: the run has no watch (--alerts).
+		std::vector<debug::AlertMode> alerts;
 		// The ELF's names, kept while its bytes are what the machine loaded.
 		std::shared_ptr<const debug::Symbols> symbols;
 		uint32_t memoryAt = 0;
@@ -49,6 +52,7 @@ namespace saturn::app
 		int processor = 0;                  // debug::Processor: whose registers, steps and breakpoints
 		char breakAt[9] = "";
 		char watchValue[9] = "";            // "": the watchpoint stops at any write
+		char stopAt[6] = "";                // the hit a new break or watch stops from; "": the first
 		char elf[512] = "";                 // the program's ELF, for its names
 		char memoryAt[9] = "06000000";
 		std::future<void> asked;
@@ -59,7 +63,8 @@ namespace saturn::app
 
 	// What the panel asks of the Session, then the machine is read again. `value`: the address of AddBreak and
 	// AddWatch, the id of Remove. LoadElf reads the ELF the state names.
-	enum class DebugAction { Read, StepInstruction, StepLine, StepFrame, AddBreak, AddWatch, Remove, LoadElf };
+	// SetAlert's `value`: the kind's index times 3, plus the mode.
+	enum class DebugAction { Read, StepInstruction, StepLine, StepFrame, AddBreak, AddWatch, Remove, LoadElf, SetAlert };
 
 	// Hands the action to the core thread; false while the last one isn't answered.
 	bool askDebug(CoreThread& core, DebugPanelState& state, DebugAction action, uint32_t value = 0);

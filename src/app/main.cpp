@@ -3,9 +3,9 @@
  *    Description:  chevoz, the native emulator with a window (#88): SDL3 for the window, audio, gamepads and file
  *                  dialogs, SDL_GPU to present, Dear ImGui for the menus; the machine runs on its own thread. The
  *                  gallery (#90) is the first screen once a library folder is chosen; before, the set up screen (#137).
- *    Version:      0.5.0
+ *    Version:      0.5.1
  *    Created:      29-11-2026
- *    Modified:     22-12-2026 (#137: the set up screen), 18-12-2026 (0.4.8: the open stall after the new-window fallback, #293; 0.4.7: Direct3D 12's software
+ *    Modified:     26-12-2026 (0.5.1: --sci-port, #348), 22-12-2026 (#137: the set up screen), 18-12-2026 (0.4.8: the open stall after the new-window fallback, #293; 0.4.7: Direct3D 12's software
  *                  adapter, WARP, on request or when the GPU fails before the first frame, #293; 0.4.6: a lost GPU
  *                  device ends the window with a message, not a crash, #293),
  *                  17-12-2026 (0.4.5: the window opens without sound when SDL's audio can't start, cheviman/saturn-fullset#866),
@@ -134,6 +134,7 @@ namespace app
 			"    cache, frames and covers (default: the user's data folder). Without a window, only its settings and\n"
 			"    backup memories, and neither without --data\n"
 			"  --dev: the development layer's panels from the start\n"
+			"  --sci-port master:<port>[,slave:<port>]: chevoz_headless's (#348): each SH-2's SCI on a TCP port of 127.0.0.1\n"
 			"  --alerts, --annotate <url> and their options: chevoz_headless's (#8), for the games the window runs; the alerts\n"
 			"    are lines of the log\n"
 			"  --mcp: chevoz_headless --mcp's server on stdin and stdout, on the window's machine (#92): load starts a disc as\n"
@@ -243,6 +244,7 @@ namespace app
 		std::string gpuAdapter;  // --gpu-adapter (#293): auto, hardware or warp over the setting; empty, the setting's
 		FILE* mcp = nullptr;     // --mcp (#92): where the protocol is written
 		saturn::AlertsOptions alerts;   // --alerts, --annotate (#8)
+		saturn::debug::SciPort* sciPort = nullptr;   // --sci-port (#348), listening
 	};
 
 	// The alerts of the core's runs (#8), null when the command line didn't ask. Their lines go where the programs' do:
@@ -274,6 +276,7 @@ namespace app
 		std::unique_ptr<saturn::Alerts> alerts;     // outlives the core's thread, which feeds it
 		CoreThread core(nullptr);
 		alerts = watchRuns(core, options);
+		core.setSciPort(options.sciPort);
 		// --data (#91): that folder's settings.ini and backup memories, as the window uses its own.
 		if(!app.settings.folder().empty()) configureCore(app, core);
 		if(saveFrame > 0) core.saveAtFrame(saveFrame, savePath);
@@ -854,6 +857,7 @@ namespace app
 		{
 			CoreThread core(sound);
 			alerts = watchRuns(core, options);
+			core.setSciPort(options.sciPort);
 			app.core = &core;
 			core.setAudioLead(app.audio.latencyFrames);
 			core.setRateLog(options.rateLog);
@@ -1473,7 +1477,8 @@ int main(int argc, char** argv)
 	App app;
 	Options options;
 	std::vector<std::string> discs, hashes;
-	std::string endState, saveState, loadState;
+	std::string endState, saveState, loadState, sciPortSpec;
+	saturn::debug::SciPort sciPort;   // --sci-port (#348): it outlives every run of the core
 	for(int i = 1; i < argc; i++)
 	{
 		const std::string arg = argv[i];
@@ -1488,6 +1493,7 @@ int main(int argc, char** argv)
 		else if(arg == "--library" && hasValue) options.libraries.push_back(argv[++i]);
 		else if(arg == "--data" && hasValue) options.data = argv[++i];
 		else if(arg == "--rate-log") options.rateLog = true;
+		else if(arg == "--sci-port" && hasValue) sciPortSpec = argv[++i];
 		else if(arg == "--record" && hasValue) options.record = argv[++i];
 		else if(arg == "--replay" && hasValue) options.replayInput = argv[++i];
 		else if(arg == "--gpu-adapter" && hasValue)
@@ -1525,6 +1531,14 @@ int main(int argc, char** argv)
 #endif
 		}
 		else { usage(argv[0]); return 2; }
+	}
+	if(!sciPortSpec.empty())
+	{
+		std::string error;
+		if(!sciPort.listen(sciPortSpec, error)) { std::fprintf(stderr, "chevoz: --sci-port %s\n", error.c_str()); return 2; }
+		options.sciPort = &sciPort;
+		for(int i = 0; i < 2; i++)
+			if(sciPort.listening(i)) std::fprintf(stderr, "SCI: %s listening on 127.0.0.1:%u\n", i ? "slave" : "master", sciPort.port(i));
 	}
 	if(!hashes.empty() || options.frames > 0 || !endState.empty())
 	{

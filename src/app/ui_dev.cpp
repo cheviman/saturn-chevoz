@@ -13,6 +13,8 @@
 #include "app/ui_video.h"
 #include "app/ui_debug.h"
 #include "app/ui_heaps.h"
+#include "debug/log_stream.h"
+#include "debug/log_taps.h"
 
 #include <imgui.h>
 #include <deque>
@@ -98,6 +100,8 @@ namespace app
 		static std::deque<LogLine> lines;
 		static bool hidden[std::size(LOG_SOURCES)] = {};
 		static bool errorsOnly = false;
+		static int chip = 0;                    // 0 any, else LOG_CHIPS' index and one
+		static int frames[2] = { 0, 0 };        // first and last; 0: any
 		for(LogLine& line : app.log.linesAfter(lines.empty() ? 0 : lines.back().number))
 			lines.push_back(std::move(line));
 		while(lines.size() > LOG_KEPT) lines.pop_front();
@@ -114,12 +118,34 @@ namespace app
 				ImGui::SameLine();
 				if(ImGui::Checkbox(LOG_SOURCES[i], &shown)) hidden[i] = !shown;
 			}
+			// The sources that are off until asked for (debug/log_taps.h): a box on writes them from here on.
+			ImGui::TextUnformatted("Record");
+			for(const char* tap : debug::LOG_TAPS)
+			{
+				bool on = debug::logTap(tap);
+				ImGui::SameLine();
+				ImGui::PushID("record");
+				if(ImGui::Checkbox(tap, &on)) debug::setLogTap(tap, on);
+				ImGui::PopID();
+			}
+			// By chip and by frames (debug::LogFilter).
+			ImGui::SetNextItemWidth(110 * k);
+			std::string chips("any chip", 9);
+			for(const char* name : debug::LOG_CHIPS) chips.append(name).push_back('\0');
+			ImGui::Combo("##chip", &chip, chips.c_str());
+			ImGui::SameLine();
+			ImGui::SetNextItemWidth(160 * k);
+			ImGui::InputInt2("frames (0: any)", frames);
+			debug::LogFilter filter;
+			if(chip > 0) filter.chip = debug::LOG_CHIPS[chip - 1];
+			if(frames[0] > 0) filter.from = frames[0];
+			if(frames[1] > 0) filter.to = frames[1];
 			ImGui::BeginChild("lines", ImVec2(0, 0), ImGuiChildFlags_Borders, ImGuiWindowFlags_HorizontalScrollbar);
 			ImGui::PushFont(app.fonts.mono);
 			const bool atEnd = ImGui::GetScrollY() >= ImGui::GetScrollMaxY();
 			for(const LogLine& line : lines)
 			{
-				if(errorsOnly && line.level != LogLevel::ERROR) continue;
+				if((errorsOnly && line.level != LogLevel::ERROR) || !filter.passes(line)) continue;
 				bool skip = false;
 				for(size_t i = 0; i < std::size(LOG_SOURCES); i++)
 					if(hidden[i] && line.source == LOG_SOURCES[i]) skip = true;
@@ -200,6 +226,15 @@ namespace app
 				bool shown = !(off >> i & 1);
 				if(i % 3) ImGui::SameLine();
 				if(ImGui::Checkbox(LABELS[i], &shown)) app.core->setLayersOff(off ^= 1u << i);
+			}
+			// The VDP1's (#92): a box off redraws its list without that, for the screen only.
+			static const char* const VDP1[] = { "Textures", "Gouraud", "Mesh", "Half transparency" };
+			unsigned without = app.core->vdp1Off();
+			for(int i = 0; i < 4; i++)
+			{
+				bool shown = !(without >> i & 1);
+				if(i % 2) ImGui::SameLine();
+				if(ImGui::Checkbox(VDP1[i], &shown)) app.core->setVdp1Off(without ^= 1u << i);
 			}
 		}
 

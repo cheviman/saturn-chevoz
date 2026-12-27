@@ -2,9 +2,11 @@
  *    Name:         replay.h
  *    Description:  A run's input recorded and played back (#261): what --input can set, frame by frame, and what the
  *                  SMPC hands the program for it, every port with its peripheral IDs.
- *    Version:      0.2.0
+ *    Version:      0.3.0
  *    Created:      21-12-2026
- *    Modified:     26-12-2026 (0.2.0: the window records and replays too; recordingRefusal, one rule for both, #261),
+ *    Modified:     26-12-2026 (0.3.0: the header says what else the run started with, the cartridge, the region and
+ *                  the backup memories, #261),
+ *                  26-12-2026 (0.2.0: the window records and replays too; recordingRefusal, one rule for both, #261),
  *                  21-12-2026
  *    Author:       Sebastian Toyos
  */
@@ -27,7 +29,11 @@ namespace saturn
 	// it: a crash comes as its own recording.
 	//  1. The header: {"recording": "chevoz input", "format": 1, "emulator": {"stateVersion": 45, "sources": "..."},
 	//     "bios": "<FNV-1a 32>", "disc": {"product", "version", "date", "title"}, "start": {"frame": F[, "state":
-	//     "<file>", "stateHash": "<FNV-1a 32>"]}}.
+	//     "<file>", "stateHash": "<FNV-1a 32>"]}, "machine": {"cart": "<--cart's name>", "region": "<the SMPC's area
+	//     code, 2 hex digits>", "backup": "<FNV-1a 32>", "cartBackup": "<FNV-1a 32>" or null}}. "machine" is what else
+	//     the run started with: the cartridge in the slot, the region, and the bytes of the internal backup memory and
+	//     of the cartridge's backup memory or flash at its first frame. A recording without it (made before it was
+	//     written) is read as before and nothing of it is checked.
 	//  2. A line for each frame whose input changed the bus: {"frame": F, "set": {...}, "smpc": {"port1": "F1 02 FF
 	//     FF", "port2": "F0"}}. "set" is an --input step, the fields that changed before frame F ran, and replaying
 	//     sets them through --input's own fields (frame_io.h), so there is one way in for the input, not two. "smpc"
@@ -42,8 +48,9 @@ namespace saturn
 	// The window (--record, --replay; app/core_thread.cpp) records and replays the same file from its frame loop. A
 	// recording it starts from a --load-state has beside it the state as chevoz_headless reads it ("<file>.state"):
 	// the window's slot file carries a header and a thumbnail the headless doesn't read.
-	//? The header doesn't carry what else the run started with: the backup memories' files, the cartridge and the
-	//? region the window's settings chose. A replay needs the same ones (--backup, --cart-backup, --cart).
+	// The headless puts in the slot the recording's cartridge and takes its region when --cart says nothing; the
+	// backup memories' files are the player's to give (--backup, --cart-backup, --cart-flash), and the replay is
+	// refused when their bytes aren't the recording's.
 	struct RecordingHeader
 	{
 		uint32_t stateVersion = 0;
@@ -53,6 +60,11 @@ namespace saturn
 		int64_t startFrame = 0;
 		std::string startState;       // the --load-state file the run started from, as given; "" from power-on
 		std::string startStateHash;   // its bytes' FNV-1a 32
+		// The "machine" object; cart is "" in a recording without it.
+		std::string cart;             // machine::CART_OPTIONS' name
+		std::string region;           // the SMPC's area code, 2 hex digits
+		std::string backup;           // the internal backup memory's FNV-1a 32
+		std::string cartBackup;       // the cartridge's backup memory's or flash's, "" for neither
 	};
 
 	// The header for the machine as it is now (its BIOS, its disc), started at `startFrame`; `statePath` and its
@@ -61,7 +73,8 @@ namespace saturn
 		const std::vector<uint8_t>& stateBytes, const std::string& sourcesStamp);
 
 	// Why a recording can't be replayed by a run whose header would be `now`: another disc, another start frame or
-	// another start state. "" when it can.
+	// another start state, or, when the recording has "machine", another cartridge, region or backup memory at the
+	// start. "" when it can.
 	std::string recordingRefusal(const RecordingHeader& made, const RecordingHeader& now);
 
 	// What the SMPC hands the program for a port, as a recording writes it: the bytes in hex, spaced ("F1 02 FF FF").

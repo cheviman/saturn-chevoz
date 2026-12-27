@@ -1,9 +1,9 @@
 /**
  *    Name:         system_bus.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.3.44
+ *    Version:      0.3.45
  *    Created:      17-11-2026
- *    Modified:     27-12-2026 (0.3.44: #354, the seek table in cd/cd_drive_times.h and the board's drive's --drive ode), 26-12-2026 (0.3.43: #333, a SAROO's command answers), 26-12-2026 (0.3.42: #313, the SCU's DMA and the DMAC at the CD block board), 26-12-2026 (0.3.41: #337, the CPUs write TEMP and MEMS, their words' order; #332, a change of MSLC takes a while
+ *    Modified:     27-12-2026 (0.3.45: #354, the seek table in cd/cd_drive_times.h and the board's drive's --drive ode), 27-12-2026 (0.3.44: #351, the 3-line handshake in SH-2 direct mode), 26-12-2026 (0.3.43: #333, a SAROO's command answers), 26-12-2026 (0.3.42: #313, the SCU's DMA and the DMAC at the CD block board), 26-12-2026 (0.3.41: #337, the CPUs write TEMP and MEMS, their words' order; #332, a change of MSLC takes a while
  *                  to show), 22-12-2026 (0.3.40: #189, the line fills outside high work RAM and the 4 MB RAM cartridge's accesses, the console's;
  *                  0.3.39: #329, the V blank's erase is made at V-Blank-OUT, comments; 0.3.38: #329, VBE's level is the one it had at the first H-Blank-IN after V-Blank-IN;
  *                  0.3.37: #284, #253, the console drive's seek by its distance, its FAD and BUSY, and the same start again
@@ -1302,6 +1302,7 @@ void SystemBus::_scuDmaStep(ScuDmaRun& r)
 // where the stretch starts.
 void SystemBus::_scuDmaStretch(ScuDmaRun& r, uint32_t src, uint32_t dst, uint32_t cnt)
 {
+	if(alertHook && dst >= 0x05C00000 && dst < 0x05C80000) alertHook("dma-write", dst, cnt, "SCU DMA");
 	r.src = src;
 	r.dst = dst;
 	r.cnt = cnt;
@@ -1346,6 +1347,7 @@ void SystemBus::_scuDmaEntry(ScuDmaRun& r)
 void SystemBus::_scuDmaHold(ScuDmaRun& r)
 {
 	r.held = 1;
+	if(alertHook) alertHook("dma-bad-transfer", r.dst, r.cnt, "an indirect SCU DMA entry between areas the engine refuses: the engine and the master are held");
 	if(this->cpuMaster) this->cpuMaster->halted = true;
 }
 
@@ -1465,6 +1467,7 @@ void SystemBus::_scuDmaAdvance(int64_t now)
 			}
 			if(this->_scuDmaIllegal(r))
 			{
+				if(alertHook) alertHook("dma-bad-transfer", r.dst, r.cnt, "an SCU DMA between areas the engine refuses (the DMA-illegal interrupt)");
 				// Refused: nothing is written and no end interrupt; the next transfer on standby begins now.
 				this->scuDmaRuns.erase(this->scuDmaRuns.begin());
 				if(!this->scuDmaRuns.empty() && this->scuDmaRuns.front().at < r.at) this->scuDmaRuns.front().at = r.at;
@@ -1900,6 +1903,9 @@ namespace
 	constexpr uint8_t PORT_LINES = 0x7F;
 	constexpr int LINE_TH = 6, LINE_TR = 5;          // the pad's direct-mode select lines (table 3.36)
 	constexpr uint8_t PAD_DIRECT_HIGH = 0x70;        // what the pad drives on bits 6-4 while it gives a nibble
+	// A 3-line handshake peripheral's lines (tables 3.22, 3.37): TL bit 4, R L D U bits 3-0; TH and TR are the
+	// console's, read 1 when it doesn't drive them
+	constexpr uint8_t HANDSHAKE_PULL_UPS = 0x60, HANDSHAKE_TL = 0x10, HANDSHAKE_IDLE_NIBBLE = 0x1;
 	// The Stunner's lines (Stunner bulletin, "Reading Buttons"): bit 6 the external latch, bit 5 start, bit 4
 	// trigger, bits 3-0 undefined.
 	//? Neither button's level is stated: they are taken as 0 when pressed, as every pad's lines on this port
@@ -2216,9 +2222,59 @@ uint8_t SystemBus::_nibblePadDirect(const Controller& c, bool th, bool tr)
     }
 }
 
+// The peripherals the program reads with the 3-line handshake, their data framed as the SATURN analog joystick's
+// (ST-169-R1 table 3.37, p.98) and keyboard's (table 3.38, p.100), both Mega Drive ID 5H (p.89).
+//? The manual predates the Arcade Racer, the 3D Control Pad and the six-axis Mission Stick and names none: their
+//? SATURN peripheral IDs (ID_WHEEL, ID_PAD3D, ID_MISSION6) are read in the analog joystick's frame.
+static bool isHandshake(ControllerKind kind)
+{
+	return kind == CONTROLLER_WHEEL || kind == CONTROLLER_PAD3D || kind == CONTROLLER_MISSION
+		|| kind == CONTROLLER_MISSION6 || kind == CONTROLLER_KEYBOARD;
+}
+
+// R L D U after `changes` changes of TR with TH low (tables 3.37 and 3.38): 0001 while TH has just fallen (the Mega
+// Drive ID's TH=0 half), then the SATURN peripheral ID and the data the SMPC would give (_reportController), a
+// nibble at each change, high first, then 0000 and 0001.
+//? The tables end there, with TH going back up: what a further change of TR gets isn't said. 0000 and 0001 go on in
+//? turn, so TL keeps answering.
+//? The data is taken at each read, not once when TH falls: when a peripheral samples itself isn't in the manual.
+uint8_t SystemBus::_handshakeNibble(const Controller& c, uint32_t changes)
+{
+	if(changes == 0) return HANDSHAKE_IDLE_NIBBLE;
+	std::vector<uint8_t> report;
+	_reportController(c, report);
+	const size_t i = changes - 1;
+	if(i < report.size() * 2) return (i & 1) ? report[i / 2] & 0x0F : report[i / 2] >> 4;
+	return (i & 1) ? HANDSHAKE_IDLE_NIBBLE : 0x0;
+}
+
+uint8_t SystemBus::_portLevels(int port) const
+{
+	const uint8_t pdr = this->smpc[port ? SMPC_PDR2 : SMPC_PDR1];
+	const uint8_t ddr = this->smpc[port ? SMPC_DDR2 : SMPC_DDR1];
+	return (pdr | ~ddr) & PORT_LINES;
+}
+
+// TH low selects a 3-line handshake peripheral and each change of TR asks it for the next nibble (ST-169-R1 p.87);
+// TH high ends the reading, wherever it was (table 3.37's "End").
+//? A port in SMPC control mode (IOSEL 0) is the SMPC's, and what it leaves on TH between its own readings isn't
+//? documented: the peripheral is taken as deselected there.
+//? TH and TR changed by one write: a TH that falls starts the reading with TL at TR's level, no nibble skipped.
+void SystemBus::_portWritten(int port)
+{
+	PortHandshake& h = this->portHandshakes[port];
+	const uint8_t lines = this->_portLevels(port);
+	const bool tr = (lines >> LINE_TR) & 1;
+	if(!((this->smpc[SMPC_IOSEL] >> port) & 1) || ((lines >> LINE_TH) & 1)) { h = PortHandshake{}; return; }
+	if(!h.selected) { h.selected = true; h.tr = tr; h.changes = 0; return; }
+	if(tr != h.tr) { h.tr = tr; h.changes++; }
+}
+
 // PDR1/PDR2 (p.7): an output line reads what was written, an input line what the device drives. Only a port in
-// SH-2 direct mode (IOSEL) has a device on its lines here; the SATURN pad and the Stunner are modelled.
-//? The other controllers' direct-mode protocols (tables 3.25-3.39) are not: their lines read 1, as nothing.
+// SH-2 direct mode (IOSEL) has a device on its lines here: the SATURN pad, the 3-line handshake peripherals
+// (isHandshake) and the Stunner.
+//? The Mega Drive pads, the mouse and the 6P multitap (tables 3.25, 3.26, 3.29 and 3.39) are not modelled: their
+//? lines read 1, as nothing.
 uint8_t SystemBus::_readPdr(int port)
 {
     const uint8_t pdrWritten = this->smpc[port ? SMPC_PDR2 : SMPC_PDR1] & PORT_LINES;
@@ -2231,8 +2287,19 @@ uint8_t SystemBus::_readPdr(int port)
         {
             // What the bus "shows": outputs = written value, inputs = pull-up. From
             // there come the TH/TR the pad sees to choose the phase.
-            const uint8_t handled = (pdrWritten | (~ddr & PORT_LINES)) & PORT_LINES;
+            const uint8_t handled = this->_portLevels(port);
             device = PAD_DIRECT_HIGH | _nibblePadDirect(c, (handled >> LINE_TH) & 1, (handled >> LINE_TR) & 1);
+        }
+        else if(isHandshake(c.kind))
+        {
+            // TL answers TR once the nibble is on the lines (p.87); with TH high the lines are idle, TL 1 and 0001
+            // (tables 3.37 and 3.38, "1st data"), and TH and TR are only pulled up.
+            //? TR low with TH high is in neither table: still idle, as the peripheral isn't selected.
+            //? How long the peripheral takes to answer isn't in the manual: at once.
+            const PortHandshake& h = this->portHandshakes[port];
+            device = static_cast<uint8_t>(HANDSHAKE_PULL_UPS
+                | ((!h.selected || h.tr) ? HANDSHAKE_TL : 0)
+                | (h.selected ? _handshakeNibble(c, h.changes) : HANDSHAKE_IDLE_NIBBLE));
         }
         else if(c.kind == CONTROLLER_GUN)
             device = GUN_LATCH_LINE | (c.gunStart ? 0 : GUN_START) | (c.gunTrigger ? 0 : GUN_TRIGGER) | GUN_ID_LINES;
@@ -2832,6 +2899,7 @@ void SystemBus::_cdTranslateToc()
 void SystemBus::_cdIrq(uint16_t bits)
 {
 	if(this->traceEvents) this->_traceMmio('i', 0x05890008, 2, bits);   // --events: HIRQ bits the CD block raises
+	if(alertHook && (bits & CD_HIRQ_BFUL) && !(this->cdHirq & CD_HIRQ_BFUL)) alertHook("cd-buffer-full", 0x05890008, 2, "the CD block's buffer is full (BFUL)");
 	this->cdHirq |= (bits & 0xFFFF);
 	this->_cdUpdateIrq();
 	// Wake the pollers RIGHT NOW: a CD event (sector delivered, transfer
@@ -4186,6 +4254,7 @@ void SystemBus::_cdExecute()
 	const uint16_t cr[4] = { static_cast<uint16_t>(this->cdCmdCr[0]), static_cast<uint16_t>(this->cdCmdCr[1]),
 		             static_cast<uint16_t>(this->cdCmdCr[2]), static_cast<uint16_t>(this->cdCmdCr[3]) };
 	const uint8_t cmd = (cr[0] >> 8) & 0xFF;
+	if(const auto heard = cdCommandHook.load(std::memory_order_relaxed)) heard(cr);
 	// Many commands carry the filter/partition number in the high byte of CR3.
 	const uint8_t pnum = (cr[2] >> 8) & 0xFF;
 	auto& fls = cd.fls;
@@ -5202,6 +5271,7 @@ case 0x55:   // Exec FAD Search: searches for a sector by FAD within a partition
 				// could not run what it was asked. It still fires CMOK — not answering it
 				// would hang the game waiting for the end-of-command interrupt.
 				// It also stays on the "what is missing" radar.
+				if(alertHook) alertHook("unknown-command", 0x05890018, 2, "a CD block command there is none of");
 				if(this->logging)
 				{
 					char buf[8];
@@ -6991,7 +7061,7 @@ void SystemBus::writeByte(uint32_t addr, uint8_t value)
 	uint32_t a = addr & 0x07FFFFFF;
 	auto& e = this->pages[a >> 16];
 	// A read-only page (the ROM cart's, all of CS0) drops the write; the debug port still sees it (#62).
-	if(e.buf) { if(!e.ro) { uint32_t o = a & e.mask; e.buf[o] = value & 0xFF; if(e.cram && this->cramMirror) e.buf[o ^ 0x800] = value & 0xFF; if(e.backup) this->backupDirty = true; } else if(a == MEDNAFEN_DEBUG_ADDR && this->mednafenDebugOut) this->mednafenDebugOut(value); else if(this->ringWatch || this->writeRecord) this->_watchedWrite(a, value, 1); return; }
+	if(e.buf) { if(!e.ro) { uint32_t o = a & e.mask; e.buf[o] = value & 0xFF; if(e.cram && this->cramMirror) e.buf[o ^ 0x800] = value & 0xFF; if(e.backup) this->backupDirty = true; } else if(a == MEDNAFEN_DEBUG_ADDR && this->mednafenDebugOut) this->mednafenDebugOut(value); else { if(alertHook) this->_romWrite(a, 1); if(this->ringWatch || this->writeRecord) this->_watchedWrite(a, value, 1); } return; }
 	// The debug port (#62): seen, and the write goes on to the A-bus as it did without the option.
 	if(a == MEDNAFEN_DEBUG_ADDR && this->mednafenDebugOut) this->mednafenDebugOut(value);
 	this->_mmioWrite(a, value & 0xFF, 1);
@@ -7001,7 +7071,7 @@ void SystemBus::writeWord(uint32_t addr, uint16_t value)
 {
 	uint32_t a = addr & 0x07FFFFFF;
 	auto& e = this->pages[a >> 16];
-	if(e.buf) { if(!e.ro) { uint8_t* b = e.buf; uint32_t m = e.mask; uint32_t o = a & m; uint32_t o1 = (a + 1) & m; b[o] = (value >> 8) & 0xFF; b[o1] = value & 0xFF; if(e.cram && this->cramMirror) { b[o ^ 0x800] = (value >> 8) & 0xFF; b[o1 ^ 0x800] = value & 0xFF; } if(e.backup) this->backupDirty = true; } else if(this->ringWatch || this->writeRecord) this->_watchedWrite(a, value, 2); return; }
+	if(e.buf) { if(!e.ro) { uint8_t* b = e.buf; uint32_t m = e.mask; uint32_t o = a & m; uint32_t o1 = (a + 1) & m; b[o] = (value >> 8) & 0xFF; b[o1] = value & 0xFF; if(e.cram && this->cramMirror) { b[o ^ 0x800] = (value >> 8) & 0xFF; b[o1 ^ 0x800] = value & 0xFF; } if(e.backup) this->backupDirty = true; } else { if(alertHook) this->_romWrite(a, 2); if(this->ringWatch || this->writeRecord) this->_watchedWrite(a, value, 2); } return; }
 	this->_mmioWrite(a, value & 0xFFFF, 2);
 }
 
@@ -7009,7 +7079,7 @@ void SystemBus::writeLong(uint32_t addr, uint32_t value)
 {
 	uint32_t a = addr & 0x07FFFFFF;
 	auto& e = this->pages[a >> 16];
-	if(e.buf) { if(!e.ro) { uint8_t* b = e.buf; uint32_t m = e.mask; uint32_t o = a & m; uint32_t o1 = (a + 1) & m; uint32_t o2 = (a + 2) & m; uint32_t o3 = (a + 3) & m; b[o] = (value >> 24) & 0xFF; b[o1] = (value >> 16) & 0xFF; b[o2] = (value >> 8) & 0xFF; b[o3] = value & 0xFF; if(e.cram && this->cramMirror) { b[o ^ 0x800] = (value >> 24) & 0xFF; b[o1 ^ 0x800] = (value >> 16) & 0xFF; b[o2 ^ 0x800] = (value >> 8) & 0xFF; b[o3 ^ 0x800] = value & 0xFF; } if(e.backup) this->backupDirty = true; } else if(this->ringWatch || this->writeRecord) this->_watchedWrite(a, value, 4); return; }
+	if(e.buf) { if(!e.ro) { uint8_t* b = e.buf; uint32_t m = e.mask; uint32_t o = a & m; uint32_t o1 = (a + 1) & m; uint32_t o2 = (a + 2) & m; uint32_t o3 = (a + 3) & m; b[o] = (value >> 24) & 0xFF; b[o1] = (value >> 16) & 0xFF; b[o2] = (value >> 8) & 0xFF; b[o3] = value & 0xFF; if(e.cram && this->cramMirror) { b[o ^ 0x800] = (value >> 24) & 0xFF; b[o1 ^ 0x800] = (value >> 16) & 0xFF; b[o2 ^ 0x800] = (value >> 8) & 0xFF; b[o3 ^ 0x800] = value & 0xFF; } if(e.backup) this->backupDirty = true; } else { if(alertHook) this->_romWrite(a, 4); if(this->ringWatch || this->writeRecord) this->_watchedWrite(a, value, 4); } return; }
 	this->_mmioWrite(a, value, 4);
 }
 
@@ -7027,6 +7097,7 @@ uint32_t SystemBus::_mmioRead(uint32_t a, int size)
 void SystemBus::_mmioWrite(uint32_t a, uint32_t value, int size)
 {
 	this->_mmioWriteDevice(a, value, size);
+	if(alertHook) this->_alertRegisterWrite(a, size);
 	if(this->traceEvents) this->_traceMmio('w', a, size, value);
 }
 
@@ -7354,6 +7425,10 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 			uint32_t off = a & 0x7F;
 			this->smpc[off] = value & 0xFF;
 
+			if(off == SMPC_PDR1 || off == SMPC_DDR1) this->_portWritten(0);
+			else if(off == SMPC_PDR2 || off == SMPC_DDR2) this->_portWritten(1);
+			else if(off == SMPC_IOSEL) { this->_portWritten(0); this->_portWritten(1); }
+
 			// IREG0 (0x01): after an INTBACK that returned status with peripherals
 			// pending, the BIOS writes "continue" here (or "break" with bit6). On
 			// continue we deliver PHASE 2: the pad overwrites OREG0+, with the SR
@@ -7666,6 +7741,7 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 					//? the radar) breaks nothing: both games work. If the source ever turns up,
 					//? the piece goes here.
 					default:
+						if(alertHook) alertHook("unknown-command", 0x2010001F, 1, "an SMPC command outside the emulated table");
 						if(this->logging) this->_registerUnknown("W", 0x2010001F, 1);
 						break;
 				}
@@ -7991,7 +8067,11 @@ void SystemBus::_cdCommandRequest()
 {
 	// One at a time: if another one was unanswered, the firmware finishes it before accepting
 	// this one. It runs with ITS parameters, not with the ones just written.
-	if(this->cdCmdPending >= 0) this->_cdResolveCommand();
+	if(this->cdCmdPending >= 0)
+	{
+		if(alertHook) alertHook("cd-command-overlap", 0x05890024, 2, "a CD block command written before the one before it was answered");
+		this->_cdResolveCommand();
+	}
 	// THE REQUEST IS CAPTURED HERE. The SH-1 reads CR1-CR4 at the moment it accepts the
 	// command; after that the host can write whatever it wants, it no longer changes what was
 	// requested. Without this capture, a command arriving while another one was pending
@@ -8031,9 +8111,33 @@ void SystemBus::_cdResolveCommand()
 // The radar loses nothing: the total per address is the same.
 void (*SystemBus::unknownWriteHook)(uint32_t a, int size) = nullptr;
 
+namespace
+{
+	// The boot ROM's area, and the registers a program can only read (ST-013-R3 4.6-4.9: EDSR, LOPR, COPR, MODR;
+	// ST-058-R2 2: TVSTAT, HCNT, VCNT). No ROM cartridge is emulated.
+	constexpr uint32_t BOOT_ROM_END = 0x00100000;
+	struct BusRange { uint32_t at, end; };
+	constexpr BusRange READ_ONLY[] = { { 0x05D00010, 0x05D00018 }, { 0x05F80004, 0x05F80006 }, { 0x05F80008, 0x05F8000C } };
+}
+
+void SystemBus::_romWrite(uint32_t a, int size)
+{
+	if(a < BOOT_ROM_END) alertHook("rom-write", a, size, "a write to the boot ROM");
+}
+
+void SystemBus::_alertRegisterWrite(uint32_t a, int size)
+{
+	for(const BusRange& r : READ_ONLY)
+		if(a < r.end && a + size > r.at) alertHook("rom-write", a, size, "a write to a read-only register");
+	if((a >= 0x05D00000 && a < 0x05D00018) || (a >= 0x05F80000 && a < 0x05F80120)) alertHook("register-write", a, size, "");
+}
+std::atomic<void (*)(const std::string&, uint32_t, int)> SystemBus::radarHook{ nullptr };
+std::atomic<void (*)(const uint16_t[4])> SystemBus::cdCommandHook{ nullptr };
+
 void SystemBus::_registerUnknown(const std::string& type, uint32_t a, int size)
 {
 	if(unknownWriteHook && type == "W") unknownWriteHook(a, size);
+	if(const auto radar = radarHook.load(std::memory_order_relaxed)) radar(type, a, size);
 	if(!this->logging) return;
 	a = static_cast<uint32_t>(a);
 	if(a == this->_descAddr && type == this->_descType){ this->_descN++; return; }

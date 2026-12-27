@@ -25,6 +25,8 @@
 
 #include <chrono>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <functional>
 #include <iostream>
 #include <string>
@@ -267,6 +269,60 @@ int main(int argc, char** argv)
 		core.setLayersOff(0);
 		expect(waitFor([&] { return core.takeFrame(again); }) && again.number == off.number && colour(again) == 4,
 			"paused, the switches back on show the red again at frame " + std::to_string(off.number));
+		// The VDP1's switches: a green polygon over the whole screen (ST-013-R3: the clipping, local and polygon tables,
+		// PTMR 2 draws each frame; SPCTL bit 5 and PRISA put its RGB dots in front). Without textures and fill only its
+		// white edges are left, the machine running the same.
+		const auto polygon = []
+		{
+			using saturn::machine::bus;
+			const uint16_t tables[4][12] = { { 0x0009, 0, 0, 0, 0, 0, 0, 0, 0, 0, 319, 223 }, { 0x000A },
+				{ 0x0004, 0, 0x00C0, 0x83E0, 0, 0, 0, 0, 319, 0, 319, 223 }, { 0x8000 } };
+			for(int t = 0; t < 4; t++)
+				for(int w = 0; w < 12; w++) bus.writeWord(0x25C00000 + t * 32 + w * 2, tables[t][w]);
+			for(int w = 12; w < 16; w++) bus.writeWord(0x25C00040 + w * 2, w == 13 ? 223 : 0);     // the polygon's D
+			bus.writeWord(0x25D00006, 0);
+			bus.writeWord(0x25D00008, 0);
+			bus.writeWord(0x25D0000A, (320 / 8) << 9 | 223);
+			bus.writeWord(0x25D00004, 2);
+			bus.writeWord(0x25F800E0, 0x0020);
+			bus.writeWord(0x25F800F0, 0x0007);
+		};
+		const auto drawn = [&](unsigned without, const std::string& path, Frame& picture) -> std::vector<uint8_t>
+		{
+			core.loadState(slot);
+			if(!(waitFor([&] { return core.takeStateResult(ok, message); }) && ok)) return {};
+			screen();
+			polygon();
+			core.setVdp1Off(without);
+			for(int i = 0; i < 3; i++)
+			{
+				const int64_t before = core.frameCount();
+				core.stepFrame();
+				if(!waitFor([&core, before] { return core.frameCount() == before + 1; })) return {};
+			}
+			core.takeFrame(picture);
+			if(without)
+			{
+				Frame redrawn = picture;
+				core.setVdp1Off(0);
+				if(!waitFor([&] { return core.takeFrame(redrawn); })) return {};
+			}
+			core.saveState(path, 2);
+			if(!(waitFor([&] { return core.takeStateResult(ok, message); }) && ok)) return {};
+			std::vector<uint8_t> state;
+			std::string readError;
+			if(!readStateSlotState(path, state, readError)) return {};
+			return state;
+		};
+		Frame filled, wire;
+		const std::vector<uint8_t> filledState = drawn(0, (folder / "vdp1_on.state").string(), filled);
+		const std::vector<uint8_t> wireState = drawn(1, (folder / "vdp1_wire.state").string(), wire);
+		const auto middle = [](const Frame& f) { const size_t at = (static_cast<size_t>(f.height) / 2 * f.width + f.width / 2) * 4;
+			return f.rgba.size() <= at ? -1 : (f.rgba[at] > 200) * 4 + (f.rgba[at + 1] > 200) * 2 + (f.rgba[at + 2] > 200); };
+		expect(middle(filled) == 2 && colour(filled) == 2, "the polygon fills the screen (" + std::to_string(middle(filled)) + ")");
+		expect(middle(wire) == 4 && colour(wire) == 7, "without textures its white edges alone are over NBG0's red (" +
+			std::to_string(middle(wire)) + " " + std::to_string(colour(wire)) + ")");
+		expect(!filledState.empty() && filledState == wireState, "the run with the VDP1's switch off ends in the state of the one with it on");
 	}
 
 	// The run's log (#92): a program's SCI lines come with their source. The master's SCI is set as a program sets it,
@@ -279,7 +335,9 @@ int main(int argc, char** argv)
 		saturn::Sh2& master = *saturn::machine::cpu;
 		master.writeByte(0xFFFFFE01, 22);     // BRR
 		master.writeByte(0xFFFFFE02, 0x20);   // SCR: TE
-		for(const char c : std::string("hi\n"))
+		// Lines as sdk/tests/log sends them (cheviman/saturn-fullset#26), with what a face could change on the way.
+		const std::string said[] = { "error: level 1", "warn: \"q\" \\ 100% %s", "info: a\ttab caf\xC3\xA9" };
+		for(const char c : said[0] + "\n" + said[1] + "\n" + said[2] + "\n")
 		{
 			master.writeByte(0xFFFFFE03, static_cast<uint8_t>(c));
 			master.writeByte(0xFFFFFE04, master.readByte(0xFFFFFE04) & ~0x80);
@@ -295,8 +353,21 @@ int main(int argc, char** argv)
 			if(line.level == LogLevel::ERROR) errors += line.source + ": " + line.text + "|";
 		}
 		log.close();
-		const std::string want = "sci master f=" + std::to_string(saved + 2) + ": hi|";
-		expect(sci == want, "the master's line, from its source (" + sci + " wanted " + want + ")");
+		// The panel draws these lines; the file has each after its time, byte for byte.
+		std::ifstream written(folder / "logs" / "chevoz.log", std::ios::binary);
+		const std::string file((std::istreambuf_iterator<char>(written)), std::istreambuf_iterator<char>());
+		size_t from = 0;
+		for(const std::string& text : said)
+		{
+			const size_t at = sci.find(": " + text + "|", from);
+			expect(at != std::string::npos, "the panel has the master's line " + text + " (" + sci + ")");
+			if(at == std::string::npos) break;
+			const size_t start = sci.rfind("sci master f=", at);
+			const std::string line = sci.substr(start, at + 2 + text.size() - start);
+			expect(file.find(" " + line + "\n") != std::string::npos || file.find(" " + line + "\r\n") != std::string::npos,
+				"and the log file the same bytes: " + line);
+			from = at + 1;
+		}
 		expect(errors == "chevoz: a test's error|", "std::cerr's line is an error of the emulator's (" + errors + ")");
 	}
 

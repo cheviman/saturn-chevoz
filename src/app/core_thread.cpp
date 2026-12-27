@@ -2,9 +2,9 @@
  *    Name:         core_thread.cpp
  *    Description:  The machine on its own thread for chevoz's window (#88): audio-led pacing, the frame handed over
  *                  composed, the pad applied before each frame.
- *    Version:      0.3.4
+ *    Version:      0.3.5
  *    Created:      29-11-2026
- *    Modified:     26-12-2026 (0.3.4: the run's input recorded and replayed, #261), 21-12-2026 (0.3.3: the video viewers' read between two frames, #262),
+ *    Modified:     26-12-2026 (0.3.5: --sci-port, #348; 0.3.4: the run's input recorded and replayed, #261), 21-12-2026 (0.3.3: the video viewers' read between two frames, #262),
  *                  16-12-2026 (0.3.2: the port's kind and axes, not only the pad's bytes, #260)
  *    Author:       Sebastian Toyos
  */
@@ -12,6 +12,7 @@
 #include "app/core_thread.h"
 #include "debug/debugger.h"
 #include "debug/event_watch.h"
+#include "debug/log_taps.h"
 #include "app/pad_input.h"
 #include "app/state_slots.h"
 #include "machine/machine.h"
@@ -106,9 +107,26 @@ namespace app
 		for(int i = 0; i < LAYER_COUNT; i++)
 			if(mask >> i & 1) off.insert(LAYER_NAMES[i]);
 		if(mask & 1) off.insert("rbg1");
-		if(vdp2->layersOff == off) return false;
+		const bool vdp1Changed = vdp1Applied != vdp1Mask.load();
+		vdp1Applied = vdp1Mask.load();
+		if(vdp2->layersOff == off) return vdp1Changed;
 		vdp2->layersOff = std::move(off);
 		return true;
+	}
+
+	bool CoreThread::publishShown(Frame& made, std::string& error)
+	{
+		bool composed = false;
+		try
+		{
+			debug::withVdp1Off(vdp1Mask.load(), [&]
+			{
+				composed = composeFrame(made.displayOff, error);
+				if(composed) publishFrame(*vdp2, framesEmulated, made.displayOff, made);
+			});
+		}
+		catch(const debug::DebugError& e) { error = e.what(); return false; }
+		return composed;
 	}
 
 	struct CoreThread::Debugger : debug::Host
@@ -128,7 +146,7 @@ namespace app
 			core.loop.soundPut = false;
 			Frame made;
 			std::string error;
-			if(composeFrame(made.displayOff, error)) core.publishFrame(*vdp2, framesEmulated, made.displayOff, made);
+			core.publishShown(made, error);
 			core.frames = framesEmulated;
 		}
 		bool hostPaused() const override { return core.paused(); }
@@ -137,7 +155,11 @@ namespace app
 		debug::Session session;     // goes first: it ends a held frame through the host
 	};
 
-	CoreThread::CoreThread(SDL_AudioStream* audio) : audio(audio) {}
+	CoreThread::CoreThread(SDL_AudioStream* audio) : audio(audio)
+	{
+		// The log sources a run turns on (#92) write to std::clog, which the log file and so the panel take.
+		debug::setLogTapWriter([](const std::string& line) { std::clog << line << std::endl; });
+	}
 
 	std::future<void> CoreThread::call(std::function<void(debug::Session&)> ask)
 	{
@@ -256,6 +278,7 @@ namespace app
 		cpuSlave->tracing = true;
 		cpu->tracing = true;
 		sciLog.attach(*cpu, *cpuSlave, [](const std::string& line) { std::clog << line << std::endl; });
+		if(sciPort) sciPort->attach(*cpu, *cpuSlave);
 		static_assert(CORE_CART_BY_SERIAL == machine::CART_BY_SERIAL, "core_thread.h's copy of CART_BY_SERIAL");
 		if(discMounted) discMounted(product);
 		// The callback chose the cartridge from the settings: the slot takes it before the first frame (#91).
@@ -569,7 +592,7 @@ namespace app
 					if(audio) SDL_ClearAudioStream(audio);
 					Frame made;
 					std::string error;
-					if(composeFrame(made.displayOff, error)) publishFrame(*vdp2, framesEmulated, made.displayOff, made);
+					publishShown(made, error);
 				}
 			}
 		}
@@ -637,7 +660,9 @@ namespace app
 
 	bool CoreThread::frameBefore()
 	{
-		// The input before the frame: the SMPC reads the ports at the INTBACK the frame's code asks for.
+		// The input before the frame: the SMPC reads the ports at the INTBACK the frame's code asks for. And the
+		// PC's bytes on the SH-2s' RxD (--sci-port, #348).
+		if(sciPort) sciPort->beginFrame(*cpu, *cpuSlave);
 		if(applyInput()) return true;
 		frameFailed = true;
 		return false;
@@ -645,6 +670,7 @@ namespace app
 
 	bool CoreThread::frameAfter()
 	{
+		if(sciPort) sciPort->endFrame(*cpu, *cpuSlave);   // TxD's bytes to the PC (#348)
 			drainAudio(bus.scspEngine, sound);
 			if(audio && !unpaced)
 			{
@@ -678,7 +704,22 @@ namespace app
 			frames = number;
 		};
 			std::string error;
-			if(!composeFrameApart(composed, error))
+			bool shown = true;
+			if(vdp1Mask.load())
+			{
+				// The VDP1's switches compose here: the redraw is put back before the run goes on.
+				if(!finishFrame()) return false;
+				shown = publishShown(loop.made, error);
+				if(shown && maxFrames > 0)
+				{
+					std::lock_guard<std::mutex> guard(lock);
+					hashes.push_back({newest.number, newest.hash, newest.width, newest.height});
+				}
+				if(shown) frames = framesEmulated;
+			}
+			else
+				shown = composeFrameApart(composed, error);
+			if(!shown)
 			{
 				std::lock_guard<std::mutex> guard(lock);
 				failureText = "VDP1 compose: " + error;
@@ -774,13 +815,13 @@ namespace app
 				Frame again;
 				std::string error;
 				if(!finishFrame()) break;
-				if(composeFrame(again.displayOff, error)) publishFrame(*vdp2, framesEmulated, again.displayOff, again);
+				publishShown(again, error);
 			}
 			if(pausedFlag && steps.load() == 0)
 			{
 				loop.soundPut = false;   // the queue drains while paused: nothing is late when it goes on
 				std::unique_lock<std::mutex> guard(lock);
-				wake.wait_for(guard, std::chrono::milliseconds(CORE_WAIT_MS), [this] { return quit || !pausedFlag || steps.load() > 0 || stateRequest.load() != STATE_NONE || videoRequest.load() || (!held && layerMask.load() != layersApplied) || askPending.load() || detachPending.load(); });
+				wake.wait_for(guard, std::chrono::milliseconds(CORE_WAIT_MS), [this] { return quit || !pausedFlag || steps.load() > 0 || stateRequest.load() != STATE_NONE || videoRequest.load() || (!held && (layerMask.load() != layersApplied || vdp1Mask.load() != vdp1Applied)) || askPending.load() || detachPending.load(); });
 				continue;
 			}
 			if(!unpaced && !pausedFlag && SDL_GetAudioStreamQueued(audio) > audioLeadFrames.load() * CORE_AUDIO_FRAME_BYTES)

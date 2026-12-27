@@ -1,9 +1,9 @@
 /**
  *    Name:         vdp1.h
  *    Description:  The Saturn's VDP1: sprite and polygon processor. A line-for-line port of htmlsaturn's vdp1.js.
- *    Version:      0.1.19
+ *    Version:      0.1.20
  *    Created:      16-11-2026
- *    Modified:     26-12-2026 (0.1.19: #318, in the rotation and HDTV modes every erase stops at the V blank's dots), 22-12-2026 (0.1.18: #329, _eraseVBlank, the V blank's erase on the display bank; 0.1.17: #315, the V blank's erase reaches the rows the console's does),
+ *    Modified:     26-12-2026 (0.1.20: #304, VDP1_CHANGE_CYCLES; 0.1.19: #318, in the rotation and HDTV modes every erase stops at the V blank's dots), 22-12-2026 (0.1.18: #329, _eraseVBlank, the V blank's erase on the display bank; 0.1.17: #315, the V blank's erase reaches the rows the console's does),
  *                  21-12-2026 (0.1.16: #262, dotRecord, what a walk drew table by table; #315: the V blank's erase stops where its dots run out; #161: the manual erase, of the display bank in the next field),
  *                  18-12-2026 (#207: the time of every part, from the second disc the console timed)
  *    Author:       Sebastian Toyos
@@ -213,6 +213,11 @@ public:
         std::vector<uint32_t> dots;
     };
     DotRecord* dotRecord = nullptr;
+    // What a viewer's redraw leaves out (#92, docs/debug-contract.md section 8; debug::withVdp1Off sets it around its
+    // own walk and nothing else does): texture and fill, so that sprites and polygons are their four edges in white;
+    // Gouraud (CMDPMOD bit 2); the mesh (bit 8); and half transparency (colour calculation 3 and 7). 0 in a run.
+    static constexpr unsigned VIEW_NO_TEXTURE = 1, VIEW_NO_GOURAUD = 2, VIEW_NO_MESH = 4, VIEW_NO_HALF = 8;
+    unsigned viewOff = 0;
 
     // --- Constructor / Destructor ---
     Vdp1(SystemBus* bus);
@@ -324,7 +329,7 @@ public:
     bool lastErase;
     // The bank displayed since the last change is in a 1-cycle field: it is erased when it is handed back (#153).
     bool _eraseDisplayed;
-    // The change V-Blank-OUT took (latchChange), which the display's first H-Blank-IN makes (#212).
+    // The change latchChange took, which plot makes (#212).
     bool _changeDue;
     // FBCR as V-Blank-OUT took it: the change puts its EOS, DIE and DIL in force.
     uint16_t _changeFbcr;
@@ -356,7 +361,7 @@ public:
     // The drawing catches up with `now`: every table whose fetch starts by then is read and drawn, COPR at the last.
     void walkTo(int64_t now);
     void _beginDrawing(int64_t now);
-    void _cutDrawing(int64_t now);
+    void _cutDrawing(int64_t now, bool atChange = false);
     void _plotWhole();
 
     // State of the drawing IN PROGRESS
@@ -413,9 +418,12 @@ public:
 
     // Main Cycle
     void plot();
-    // V-Blank-OUT: what FBCR asks for is taken, for the change of this line (#212).
+    // What FBCR asks for is taken, right before the change (#212, #304).
     void latchChange();
-    // The system cycle of this field's frame buffer change: the first H-Blank-IN past V-Blank-OUT (#212).
+    // The system cycle of this field's frame buffer change (#212), and how far it is into the display's line 0: what
+    // makes sdk/tests/vdp1_change_irq's page the console's (#304; latchChange has the figures).
+    //? Measured with lines of 320 dots; that a line of 352 has it at the same cycle isn't.
+    static constexpr int64_t VDP1_CHANGE_CYCLES = 180;
     int64_t changeCycle();
     // The bank geometry the worker sends along (the JS object {width, height, bpp, interlaced})
     struct GeoBank {

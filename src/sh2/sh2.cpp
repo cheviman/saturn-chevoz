@@ -2,9 +2,9 @@
  *    Name:         sh2.cpp
  *    Description:  The SH-2, ported line for line from htmlsaturn's sh2.js (comments kept). Its instructions'
  *                  code is in sh2-ops.h, one handler each, which execute() dispatches to (cheviman/saturn-recomp#4).
- *    Version:      0.2.25
+ *    Version:      0.2.28
  *    Created:      16-11-2026
- *    Modified:     26-12-2026 (0.2.25: #307, the slave takes the bus from the master's recorded cycles; 0.2.24: #313, the SCU's DMA and the DMAC at the CD block board), 22-12-2026 (0.2.23: #189, the comment on what a fetch and a line fill are charged);
+ *    Modified:     27-12-2026 (0.2.28: #352, the DMAC started by the SCI's RXI and TXI), 26-12-2026 (0.2.27: #348, the SCI's receiver; 0.2.26: #347, each CCR write that waits lands; 0.2.25: #307, the slave takes the bus from the master's recorded cycles; 0.2.24: #313, the SCU's DMA and the DMAC at the CD block board), 22-12-2026 (0.2.23: #189, the comment on what a fetch and a line fill are charged);
  *                  21-12-2026 (0.2.22: #323, a module write's late error; 0.2.21: #229 and #292, counters); 16-12-2026
  *                  (0.2.19: #164, accessHook; 0.2.20: #280, interruptWaiting)
  *    Author:       Sebastian Toyos
@@ -305,6 +305,15 @@ static const std::array<uint8_t, 65536> SH2_CYCLES = []()
 #define FRT_OCF			0x0C	// OCFA and OCFB: one OCI line (table 5.4)
 #define FRT_OVF			0x02
 #define CHCR_IE			0x4	// CHCR bit 2: the transfer end interrupt (9.2.4, p. 240)
+// The SCI's requests to the DMAC (#352): CHCR's AR (bit 9), TS (bits 11-10, 0 a byte) and DE (bit 0) (9.2.4,
+// pp. 237-241), DRCR's RS1-RS0 (9.2.6, p. 242), and RDR's and TDR's addresses (table 13.2, p. 335).
+#define CHCR_AR			0x200
+#define CHCR_TS			0xC00
+#define CHCR_DE			0x1
+#define DRCR_RXI		1
+#define DRCR_TXI		2
+#define SCI_RDR_ADDRESS		0xFFFFFE05u
+#define SCI_TDR_ADDRESS		0xFFFFFE03u
 #define DVCR_OVF		0x1	// DVCR bit 0 (10.2.3, p. 290)
 #define DVCR_OVFIE		0x2	// DVCR bit 1
 // With OVFIE at 0 an overflow leaves DVDNTL the maximum value to the plus side, the minimum to the minus side (10.3.3,
@@ -493,9 +502,10 @@ Sh2::Sh2(Bus& bus, const char* name)
 
 	// SCI (serial port). Its registers live in internalRegs (0x00-0x05); here goes the
 	// state of the TRANSMITTER, which is what the raw bank cannot represent.
-	//? Only transmission is modeled. Reception (RDRF, ORER, FER, PER) stays in the
-	//? raw bank: on a stock Saturn there is nothing connected that answers, so there is
-	//? no data to verify when those flags should be raised.
+	//? A stock Saturn has nothing on RxD: the receiver runs only with something connected (sciIn, #348).
+	this->sci.rxStart = 0;
+	this->sci.rxDue = 0;
+	this->sciDue = INT64_MAX;
 	this->sci.tsrUntil = 0;    // CPU cycle at which TSR finishes shifting out the character (0 = free)
 	this->sci.cyclesChar = 0;  // character length in cycles (see _sciRecalc)
 	this->sci.tsr = 0;         // the character in TSR (#31): only read once a load has set it
@@ -609,6 +619,7 @@ void Sh2::requestInterrupt(int32_t level, int32_t vector)
 		this->aeLate = late;
 		this->aePc = at;
 		this->aeNext = this->executing && !this->inSlot && (at & 2) == 0 && late == AE_LATE_ACCESS;
+		if(addressErrorHook) addressErrorHook(*this, addr, size);
 		// The same error at the same PC as the last one is counted without its head (#71).
 		if(this->alertAddressError != Alert::Off && !this->_warnAgain(what, size, addr, 0) && !this->_warnCapped(what))
 		{
@@ -743,6 +754,8 @@ void Sh2::requestInterrupt(int32_t level, int32_t vector)
 		// the previous counter would stay in the future forever — the transmitter would never
 		// start again. It is measurement trap cheviman/saturn-link#2, now on the emulator side.
 		this->sci.tsrUntil = 0; this->_sciRecalc();
+		this->sci.rxStart = 0; this->sci.rxDue = 0;   // RSR's character goes with it
+		this->sciDue = INT64_MAX;
 		this->sciFlushed = 0;   // what it counted went with TSR (#144)
 		this->sci.flagsRead = 0;
 		// --- FRT ---
@@ -779,7 +792,7 @@ void Sh2::requestInterrupt(int32_t level, int32_t vector)
 		this->_frtRecalc(); this->_wdtRecalc(); this->_rtcRecalc();
 		// The cache: CCR is H'00 after a reset (table 8.1, p. 214), the cache off and no CCR write pending. The
 		// arrays are not initialized by a reset (8.5.1, p. 226): the lines stay as they were.
-		this->cacheCcr = 0; this->cacheOn = false; this->ccrDelay = 0; this->icLastLine = -1;
+		this->cacheCcr = 0; this->cacheOn = false; this->ccrPending = 0; this->icLastLine = -1;
 		this->busWait = 0; this->busCarry = 0; this->busFree = 0; this->writeBufFree = 0;   // the cycle counter starts again (#23)
 		this->busHolds.clear(); this->busRan.clear(); this->busRanDone = 0;
 		// And the fetch page shortcut: between the reset and now the memory map could have
@@ -1046,6 +1059,7 @@ static const uint32_t WDT_SHIFT[8] = { 1, 6, 7, 8, 9, 10, 12, 13 };
 		// Thanks to that the software can read
 		// WOVF=1 at boot and know it was woken by the watchdog and not by the reset button.
 		uint32_t rstcsr = b[0x83];
+		if(watchdogHook) watchdogHook(*this);
 		this->reset();
 		this->internalRegs[0x83] = rstcsr;
 	}
@@ -1408,7 +1422,7 @@ uint16_t Sh2::readInstr(uint32_t addr)
 	this->cacheOwedHistory = (this->cacheOwedHistory << CACHE_OWED_BITS) | this->cacheOwedThis;
 	this->cacheOwedThis = 0;
 	// A CCR write not landed yet: a fetch that starts another longword counts (CCR_LAND_HIT_LONGWORDS).
-	if(this->ccrDelay != 0 && (addr & ~CACHE_LONGWORD_MASK) != this->ccrLong) this->_ccrFetch(addr);
+	if(this->ccrPending != 0 && (addr & ~CACHE_LONGWORD_MASK) != this->ccrLong) this->_ccrFetch(addr);
 	const bool sequential = addr == this->lastFetchAddr + CACHE_FETCH_STEP;
 	this->lastFetchAddr = addr;
 	// A fetch that starts a longword in sequence meets the memory access of three instructions before (#75).
@@ -1679,30 +1693,47 @@ void Sh2::_addressArrayWrite(uint32_t addr, uint32_t value, uint32_t size)
 }
 
 // A write to CCR (writeInternal): the reserved bit reads 0 (p. 214) and the write lands with the fetches after it
-// (CCR_LAND_HIT_LONGWORDS). The last fetch is the writing instruction's (or its delay slot's).
+// (CCR_LAND_HIT_LONGWORDS), in the order written. The last fetch is the writing instruction's (or its delay slot's).
+// A write made before an earlier one has landed waits behind it and takes its own time: a flush's CCR off, purge and
+// restore, one after the other, purge (#347: with one pending write, the restore took the purge's place and a stack
+// line stayed stale, so an RTE returned to what the line held).
+//? #154's record (ccr_way 0.1.0) has one write at a time: how two closer than a longword land isn't measured.
+//? The console's row for it: a line read and then changed through the cache-through area; CCR = 0, CCR = 0x10 and
+//? CCR = 1 in three MOV.B with nothing between, from the cache; eight NOPs; the line read: the new value.
 void Sh2::_ccrWrite()
 {
 	this->internalRegs[CCR_OFF] &= static_cast<uint8_t>(~CCR_RESERVED);
-	this->ccrDelay = CCR_LAND_CAP;
+	static_assert(CCR_PENDING == CCR_LAND_CAP, "one write an instruction, and each lands within the cap");
+	// Writes made with no instruction run between them (a test's) fill the queue: the oldest has landed.
+	if(this->ccrPending == CCR_PENDING) this->_ccrLand();
+	this->ccrQueue[this->ccrPending++] = { static_cast<uint8_t>(this->internalRegs[CCR_OFF]), 0, CCR_LAND_CAP };
 	this->ccrLong = this->lastFetchAddr & ~CACHE_LONGWORD_MASK;
-	this->ccrHits = 0;
 }
 
-// A fetch of another longword while a CCR write waits: one that reaches the bus (the cache off as CCR stands, or the
-// cache-through partition) lands it, a cache hit counts towards CCR_LAND_HIT_LONGWORDS (#154). Called before the
-// fetch is made, so the instruction it fetches runs with the write landed.
+// A fetch of another longword while CCR writes wait: one that reaches the bus (the cache off as CCR stands, or the
+// cache-through partition) lands them, a cache hit counts towards each one's CCR_LAND_HIT_LONGWORDS (#154). Called
+// before the fetch is made, so the instruction it fetches runs with what lands here.
 void Sh2::_ccrFetch(uint32_t addr)
 {
 	this->ccrLong = addr & ~CACHE_LONGWORD_MASK;
-	if(!this->cacheOn || (addr >> 29) != 0 || ++this->ccrHits >= CCR_LAND_HIT_LONGWORDS) this->_ccrChange();
+	for(uint32_t k = 0; k < this->ccrPending; k++) this->ccrQueue[k].hits++;
+	while(this->ccrPending != 0 && (!this->cacheOn || (addr >> 29) != 0 || this->ccrQueue[0].hits >= CCR_LAND_HIT_LONGWORDS))
+		this->_ccrLand();
 }
 
-// A write to CCR lands: CE, ID, OD, TW and the way take effect, and CP purges the whole cache: the valid bits and
-// the LRU information go to 0 (8.4.6, p. 224), and the bit reads 0 again (p. 214).
+// Every write that waits lands: a read of CCR.
 void Sh2::_ccrChange()
 {
-	this->ccrDelay = 0;
-	const uint8_t ccr = static_cast<uint8_t>(this->internalRegs[CCR_OFF]);
+	while(this->ccrPending != 0) this->_ccrLand();
+}
+
+// The oldest write that waits lands: CE, ID, OD, TW and the way take effect, and CP purges the whole cache: the valid
+// bits and the LRU information go to 0 (8.4.6, p. 224), and the bit reads 0 again (p. 214).
+void Sh2::_ccrLand()
+{
+	const uint8_t ccr = this->ccrQueue[0].value;
+	for(uint32_t k = 1; k < this->ccrPending; k++) this->ccrQueue[k - 1] = this->ccrQueue[k];
+	this->ccrPending--;
 	this->cacheCcr = static_cast<uint8_t>(ccr & ~CCR_CP);
 	this->cacheOn = (ccr & CCR_CE) != 0;
 	if(ccr & CCR_CP)
@@ -1710,7 +1741,7 @@ void Sh2::_ccrChange()
 		for(uint32_t& t : this->cacheTags) t &= ~CACHE_TAG_VALID;
 		this->cacheLru.fill(0);
 		this->icLastLine = -1;
-		this->internalRegs[CCR_OFF] = static_cast<uint8_t>(ccr & ~CCR_CP);
+		this->internalRegs[CCR_OFF] &= static_cast<uint8_t>(~CCR_CP);
 	}
 }
 
@@ -2061,6 +2092,8 @@ void Sh2::busSegmentEnd()
 //ok, 22-11-2026 (#16)
 void (*Sh2::accessHook)(Sh2& c, uint32_t addr, uint32_t size, bool write, uint32_t value) = nullptr;
 void (*Sh2::illegalHook)(Sh2& c, uint16_t op, uint32_t address, uint32_t vector) = nullptr;
+void (*Sh2::addressErrorHook)(Sh2& c, uint32_t address, uint32_t size) = nullptr;
+void (*Sh2::watchdogHook)(Sh2& c) = nullptr;
 Sh2Counters* Sh2::counters[2] = { nullptr, nullptr };
 
 uint8_t Sh2::readByte(uint32_t addr)  { if(accessHook) accessHook(*this, addr, 1, false, 0); if(this->aeNext) this->_aeNextAccess(); if(this->ubc.data) return static_cast<uint8_t>(this->_ubcRead(addr, 1)); if(accessErrs(addr, 1)) this->_addressError(addr, 1, "byte read", this->_aeLate(addr, 1, false)); if(this->isInternalReg(addr)){ if(this->_isInternalCounter(addr)) this->readInternalReg = true; return this->readInternal(addr, 1) & 0xFF; }   return static_cast<uint8_t>(this->_memRead(addr, 1)); }
@@ -2083,11 +2116,24 @@ void Sh2::writeLong(uint32_t addr, uint32_t value) { if(accessHook) accessHook(*
 #define SCI_SCR		0x02	// serial control register
 #define SCI_TDR		0x03	// transmit data register
 #define SCI_SSR		0x04	// serial status register
+#define SCI_RDR		0x05	// receive data register, read only
 #define SMR_CA		0x80	// C/A: 1 = clocked synchronous mode
 #define SMR_CHR		0x40	// CHR: 1 = 7-bit data in asynchronous mode
 #define SCR_TIE		0x80	// TIE: the transmit-data-empty interrupt (TXI) enabled
 #define SCR_TE		0x20	// TE: transmitter enabled
 #define SCR_TEIE	0x04	// TEIE: the transmit-end interrupt (TEI) enabled
+#define SCR_RE		0x10	// RE: receiver enabled
+#define SCR_MPIE	0x08	// MPIE: characters with a multiprocessor bit of 0 are passed over (13.3.3)
+#define SCR_CKE1	0x02	// CKE1: the clock comes in on SCK (table 13.10)
+#define SMR_PE		0x20	// parity on
+#define SMR_OE		0x10	// odd parity in place of even
+#define SMR_STOP	0x08	// two stop bits
+#define SMR_MP		0x04	// multiprocessor format (table 13.11)
+#define SMR_CKS		0x03
+#define SSR_ORER	0x20
+#define SSR_FER		0x10
+#define SSR_PER		0x08
+#define SSR_MPB		0x02	// the multiprocessor bit received, read only
 #define SSR_TDRE	0x80	// TDRE: TDR holds no valid data
 #define SSR_TEND	0x04	// TEND: the transmission ended
 #define SSR_MPBT	0x01	// MPBT: the multiprocessor bit to send, read/write
@@ -2189,8 +2235,13 @@ void Sh2::_sciPutToDay()
 {
 	Sci& s = this->sci;
 	uint8_t* b = this->internalRegs.data();
-	while(s.tsrUntil != 0 && this->cycles >= s.tsrUntil)   // 0: transmitter stopped; future: still going out
+	// The transmitter's events and the receiver's in the order of their cycles; each one that isn't pending is 0.
+	while(true)
 	{
+		const bool tx = s.tsrUntil != 0 && this->cycles >= s.tsrUntil;   // 0: transmitter stopped; future: still going out
+		const bool rx = s.rxDue != 0 && this->cycles >= s.rxDue;
+		if(rx && (!tx || s.rxDue < s.tsrUntil)) { this->_sciReceive(); continue; }
+		if(!tx) break;
 		const int64_t end = s.tsrUntil;
 		s.tsrUntil = 0;                           // TSR became free
 		// The character left TxD whole: it goes out, unless sciFlush gave it already.
@@ -2198,14 +2249,190 @@ void Sh2::_sciPutToDay()
 		else if(this->sciOut) this->sciOut(*this, end, s.tsr);
 		// With TDRE at 0 there is valid data waiting in TDR: it is loaded and the next one starts.
 		// With TDRE at 1 there is nothing to send, and only then is TEND raised.
-		if(!(b[SCI_SSR] & SSR_TDRE) && (b[SCI_SCR] & SCR_TE)) this->_sciLoadTsr(end);
+		if(!(b[SCI_SSR] & SSR_TDRE) && this->_sciMaySend()) this->_sciLoadTsr(end);
 		else
 		{
 			const uint32_t before = this->_sciAsks();
 			b[SCI_SSR] |= SSR_TEND;               // TEND: the transmission finished
 			this->_sciLines(before);
 		}
+		this->_dmaSci();                              // TDR freed by the load asks the DMAC (#352)
 	}
+	this->_sciDueRecalc();
+}
+
+void Sh2::_sciDueRecalc()
+{
+	const Sci& s = this->sci;
+	const int64_t tx = s.tsrUntil != 0 ? s.tsrUntil : INT64_MAX;
+	const int64_t rx = s.rxDue != 0 ? s.rxDue : INT64_MAX;
+	this->sciDue = std::min(tx, rx);
+}
+
+// Whether TSR may take TDR: TE, and in clocked synchronous mode no receive error flag standing (13.5, "Receive Error
+// Flags and Transmitter Operation", p. 381).
+bool Sh2::_sciMaySend() const
+{
+	const uint8_t* b = this->internalRegs.data();
+	if(!(b[SCI_SCR] & SCR_TE)) return false;
+	return !((b[SCI_SMR] & SMR_CA) && (b[SCI_SSR] & SSR_ERRORS));
+}
+
+// SMR's format (13.2.5) with BRR's and CKS's bit time (_sciRecalc's formula). With MP the parity settings are
+// ignored (13.3.3, "Communication Formats", p. 365); in clocked mode the data are eight bits with nothing else.
+SciFormat Sh2::sciFormat() const
+{
+	const uint8_t* b = this->internalRegs.data();
+	const uint8_t smr = b[SCI_SMR];
+	SciFormat f;
+	f.clocked = (smr & SMR_CA) != 0;
+	f.bit = static_cast<int64_t>(f.clocked ? 16 : 128) * (1 << (2 * (smr & SMR_CKS))) * (b[0x01] + 1);
+	if(f.clocked) return f;
+	f.data = (smr & SMR_CHR) ? 7 : 8;
+	f.multi = (smr & SMR_MP) != 0;
+	if(!f.multi && (smr & SMR_PE)) f.parity = (smr & SMR_OE) ? SciFormat::ODD : SciFormat::EVEN;
+	f.stop = (smr & SMR_STOP) ? 2 : 1;
+	return f;
+}
+
+// THE RECEIVER (#348; SH7604 hardware manual 13.3.2 and 13.5). It waits for the line to fall from mark to the start
+// bit, then reads each bit in the middle of its own bit time, on the rising edge of the eighth of the sixteen base
+// clock pulses (figure 13.21, p. 382), and at the sample of the first stop bit it checks and moves RSR to RDR. It is
+// resolved as the transmitter is, by the cycle: rxDue is that sample's, found ahead on the line.
+//? The edge is taken where the line falls, not on the 16x base clock: up to a sixteenth of a bit early.
+//? The manual says nothing of a start bit that reads 1 at its middle (a glitch, or a slower sender): it is taken
+//? as a start bit whatever it reads.
+//? In clocked mode each character on the line carries its own clock pulses, and the receiver reads each bit at its
+//? rising edge, mid bit (figure 13.14, p. 372); with the internal clock the bit time is the receiver's own. Who
+//? starts the internal clock of a receive-only SCI, and the clock it puts out on SCK, are not modeled.
+//? With the external clock in asynchronous mode (CKE1) the bit time is the sender's: the clock is its own.
+void Sh2::_sciRxSchedule(int64_t from)
+{
+	Sci& s = this->sci;
+	const uint8_t* b = this->internalRegs.data();
+	s.rxStart = 0;
+	s.rxDue = 0;
+	// "Serial receiving cannot continue while ORER [FER, PER] is set to 1" (13.2.7, pp. 343-344).
+	if(this->sciIn == nullptr || !(b[SCI_SCR] & SCR_RE) || (b[SCI_SSR] & SSR_ERRORS)) return;
+	const SciFormat own = this->sciFormat();
+	const bool external = (b[SCI_SCR] & SCR_CKE1) != 0;
+	int64_t after = from;
+	SciChar c;
+	while(this->sciIn->next(after, own, c))
+	{
+		int64_t edge = -1;
+		if(own.clocked)
+		{
+			if(c.start >= from) edge = c.start;   // joined half way, a character is not received
+		}
+		else
+		{
+			// The line's falls in this character: its start, and each 1 followed by a 0.
+			bool high = true;
+			for(int k = 0; k < c.count && edge < 0; k++)
+			{
+				const bool level = (c.bits >> k) & 1;
+				const int64_t at = c.start + k * c.bit;
+				if(high && !level && at >= from) edge = at;
+				high = level;
+			}
+		}
+		if(edge >= 0)
+		{
+			const int64_t bit = external ? c.bit : own.bit;
+			s.rxStart = edge;
+			s.rxDue = edge + (own.checked() - 1) * bit + bit / 2;
+			return;
+		}
+		after = c.end();
+	}
+}
+
+// The character whose last sample is at rxDue, as RSR holds it and what SSR makes of it. Changes nothing.
+Sh2::SciReceived Sh2::_sciSample() const
+{
+	const uint8_t* b = this->internalRegs.data();
+	const SciFormat own = this->sciFormat();
+	const int n = own.checked();
+	// The bit time the schedule took, an odd one (a sender's, by the external clock) included.
+	const int64_t bit = ((this->sci.rxDue - this->sci.rxStart) * 2 + 2 * n - 2) / (2 * n - 1);
+	uint32_t samples = 0;
+	int64_t after = this->sci.rxStart;
+	SciChar c;
+	bool have = this->sciIn != nullptr && this->sciIn->next(after, own, c);
+	for(int k = 0; k < n; k++)
+	{
+		const int64_t at = this->sci.rxStart + k * bit + bit / 2;
+		while(have && c.end() <= at) { after = c.end(); have = this->sciIn->next(after, own, c); }
+		if(!have || c.level(at)) samples |= 1u << k;
+	}
+
+	SciReceived r;
+	r.rdr = b[SCI_RDR];
+	r.ssr = b[SCI_SSR];
+	r.scr = b[SCI_SCR];
+	if(this->sciIn == nullptr) return r;   // the line was taken away (a state loaded with nothing connected)
+	uint8_t data;
+	bool fer = false, per = false;
+	if(own.clocked) data = static_cast<uint8_t>(samples);
+	else
+	{
+		data = static_cast<uint8_t>((samples >> 1) & (own.data == 7 ? 0x7F : 0xFF));
+		const bool ninth = (samples >> (1 + own.data)) & 1;
+		fer = !((samples >> (n - 1)) & 1);
+		if(own.multi)
+		{
+			// MPIE: until a character with the multiprocessor bit comes, nothing is moved to RDR and no error or
+			// flag is taken; that one clears MPIE and is received as any other (13.2.6, pp. 340-341).
+			if((r.scr & SCR_MPIE) && !ninth) return r;
+			r.scr &= static_cast<uint8_t>(~SCR_MPIE);
+			r.ssr = static_cast<uint8_t>((r.ssr & ~SSR_MPB) | (ninth ? SSR_MPB : 0));
+		}
+		else if(own.parity != SciFormat::NONE)
+		{
+			unsigned ones = ninth ? 1 : 0;
+			for(int i = 0; i < own.data; i++) ones += (data >> i) & 1;
+			per = (ones & 1) != (own.parity == SciFormat::ODD ? 1u : 0u);
+		}
+	}
+	// Table 13.14 (p. 381): with RDRF still set the character is lost, its framing and parity errors flagged too;
+	// else it goes to RDR, and RDRF is set only with no error.
+	//? A 7-bit character is put in RDR with its bit 7 at 0: the manual doesn't say what that bit reads.
+	const bool overrun = (r.ssr & SSR_RDRF) != 0;
+	if(fer) r.ssr |= SSR_FER;
+	if(per) r.ssr |= SSR_PER;
+	if(overrun) r.ssr |= SSR_ORER;
+	else
+	{
+		r.rdr = data;
+		if(!fer && !per) r.ssr |= SSR_RDRF;
+	}
+	return r;
+}
+
+void Sh2::_sciReceive()
+{
+	uint8_t* b = this->internalRegs.data();
+	const int64_t at = this->sci.rxDue;
+	const SciReceived r = this->_sciSample();
+	b[SCI_RDR] = r.rdr;
+	b[SCI_SCR] = r.scr;
+	// The flags that go up have not been read as 1 yet (#140).
+	this->_ssrSet(static_cast<uint8_t>(r.ssr & ~b[SCI_SSR] & SSR_FLAGS));
+	b[SCI_SSR] = r.ssr;
+	this->_sciRxSchedule(at);
+	this->_dmaSci();        // RXI as the DMAC's request (#352), before the CPU's line is looked at
+	this->_onchipLines();   // RXI and ERI
+	// A CPU in a proven idle loop, polling SSR, must run it again.
+	this->idle = false;
+}
+
+void Sh2::sciRxRefresh()
+{
+	// Nothing else is brought up to date: the transmitter's end is the step's to take (#144).
+	// A character under way is kept; one only found ahead is looked for again, with what the line holds now.
+	if(this->sci.rxDue == 0 || this->sci.rxStart > this->cycles) this->_sciRxSchedule(this->cycles);
+	this->_sciDueRecalc();
 }
 
 // Which of the transmitter's interrupts are asked for now (#138): TXI fires when SSR's TDRE bit becomes 1
@@ -2250,7 +2477,7 @@ void Sh2::sciFlush()
 uint8_t Sh2::_sciEnded(const std::function<void(int index, int64_t end, uint8_t byte)>& each) const
 {
 	const uint8_t* b = this->internalRegs.data();
-	bool next = !(b[SCI_SSR] & SSR_TDRE) && (b[SCI_SCR] & SCR_TE);
+	bool next = !(b[SCI_SSR] & SSR_TDRE) && this->_sciMaySend();
 	int64_t end = this->sci.tsrUntil;
 	uint8_t byte = this->sci.tsr;
 	uint8_t count = 0;
@@ -2286,6 +2513,8 @@ void Sh2::_sciLoadTsr(int64_t start)
 	this->_sciLines(before);                  // TXI, "at this time" (13.3.2, step 2, p. 359)
 	this->sci.tsr = this->_sciTdr();
 	this->sci.tsrUntil = start + this->sci.cyclesChar;
+	this->_sciDueRecalc();
+	if(this->sciLine) this->sciLine(*this, this->sciFormat().make(this->sci.tsr, (b[SCI_SSR] & SSR_MPBT) != 0, start));
 }
 
 // The SCI raises SSR's flags. One that was 0 has not been read as 1 yet, whatever was read before (#140, as FTCSR's
@@ -2312,7 +2541,7 @@ void Sh2::_ssrSet(uint8_t flags)
 // n=0, N=11 with 0.00% error, and 14.7456e6 / (128 x 12) = 9600 exactly.
 //
 // Bits per character (SMR):
-//   asynchronous: 1 start + 8 or 7 data (CHR) + parity if PE + 1 or 2 stop (STOP)
+//   asynchronous: 1 start + 8 or 7 data (CHR) + the multiprocessor bit with MP, else parity if PE + 1 or 2 stop
 //   synchronous:  8, with no start or stop (no stop bits are added)
 void Sh2::_sciRecalc()
 {
@@ -2321,7 +2550,9 @@ void Sh2::_sciRecalc()
 	bool sync = (smr & 0x80) != 0;
 	uint32_t cyclesPerBit = (sync ? 16 : 128) * static_cast<uint32_t>(std::pow(4, n)) * (brr + 1);
 	uint32_t bits = sync ? 8
-		: 1 + ((smr & 0x40) ? 7 : 8) + ((smr & 0x20) ? 1 : 0) + ((smr & 0x08) ? 2 : 1);
+		: 1 + ((smr & 0x40) ? 7 : 8) + ((smr & (SMR_PE | SMR_MP)) ? 1 : 0) + ((smr & 0x08) ? 2 : 1);
+	//? With SCK as an input (CKE1) the transmitter is still timed by BRR, not by the clock on the pin (13.2.6,
+	// p. 340); the receiver takes the sender's (#348).
 	this->sci.cyclesChar = cyclesPerBit * bits;
 }
 // ---- from fix_e.cpp.txt ----
@@ -2348,7 +2579,7 @@ uint32_t Sh2::readInternal(uint32_t addr, uint32_t size)
 		}
 		if(off == FRT_FRCL || off == FRT_FICRL) return this->frt.temp;
 		// A read of CCR waits for a write to it that hasn't landed (7.11.2, pp. 210-211; CCR_LAND_HIT_LONGWORDS).
-		if(this->ccrDelay != 0 && off <= CCR_OFF && off + size > CCR_OFF) this->_ccrChange();
+		if(this->ccrPending != 0 && off <= CCR_OFF && off + size > CCR_OFF) this->_ccrChange();
 		// SSR: it is the only point through which the transmitter is observed. See _sciPutToDay. The flags it shows at 1
 		// are the ones a 0 can clear (13.2.7, p. 342; #140).
 		if(off == SCI_SSR)
@@ -2356,6 +2587,7 @@ uint32_t Sh2::readInternal(uint32_t addr, uint32_t size)
 			this->_sciPutToDay();
 			this->sci.flagsRead |= this->internalRegs[SCI_SSR] & SSR_FLAGS;
 		}
+		if(off == SCI_RDR) this->_sciPutToDay();
 		// WTCSR's OVF and RSTCSR's WOVF read at 1: the read their clear asks for (12.2.2, 12.2.3; #140).
 		if(off <= WDT_WTCSR && off + size > WDT_WTCSR && (this->internalRegs[WDT_WTCSR] & WTCSR_OVF))
 			this->wdt.ovfRead = true;
@@ -2364,6 +2596,7 @@ uint32_t Sh2::readInternal(uint32_t addr, uint32_t size)
 		// The DMAC is resolved BEFORE the switch: its registers are NOT mirrored and the
 		// DIVU's & ~0x20 would clobber them (VCRDMA0, at 0x1A0, would fall on SAR0, at 0x180).
 		if(off >= 0x180 && off <= 0x1B3) return this->_readDmac(off, size);
+		if((off == 0x71 || off == 0x72) && size == 1) return this->dmac.drcr[off - 0x71];   // DRCR (#352)
 		// BCR1: also before the switch (the & ~0x20 would send it to 0x1C0). The real
 		// register is the LOW 16 bits of the long at 0x1E0, so the long is read at 0x1E0
 		// and the word at 0x1E2 (Yabause: "real BCR1 register is located at 0x1E2-0x1E3;
@@ -2443,11 +2676,14 @@ uint8_t Sh2::peekByte(uint32_t addr, uint8_t& temp) const
 	if(off == FRT_OCRH || off == FRT_OCRL) return static_cast<uint8_t>(this->_readOcr(off));
 	// A read of CCR waits for a write that is landing (7.11.2), which also leaves CP at 0.
 	if(off == CCR_OFF) return static_cast<uint8_t>(b[CCR_OFF] & ~CCR_CP);
+	// The receiver's character, if its last sample is past: what _sciReceive would leave, on a copy.
+	const bool received = this->sci.rxDue != 0 && this->cycles >= this->sci.rxDue;
+	if(off == SCI_RDR && received) return this->_sciSample().rdr;
 	if(off == SCI_SSR)
 	{
 		// _sciPutToDay's end of the character in TSR, on a copy: TDR's, if written, is loaded (TDRE up, TEND down) and
 		// may have ended too; else TEND.
-		uint8_t ssr = b[SCI_SSR];
+		uint8_t ssr = received ? this->_sciSample().ssr : b[SCI_SSR];
 		if(this->sci.tsrUntil != 0 && this->cycles >= this->sci.tsrUntil)
 		{
 			if(!(ssr & SSR_TDRE) && (b[SCI_SCR] & SCR_TE))
@@ -2460,6 +2696,7 @@ uint8_t Sh2::peekByte(uint32_t addr, uint8_t& temp) const
 		return ssr;
 	}
 	if(off >= 0x180 && off <= 0x1B3) return byteOf(this->_dmacValue(off));
+	if(off == 0x71 || off == 0x72) return static_cast<uint8_t>(this->dmac.drcr[off - 0x71]);
 	if(off >= 0x1E0 && off <= 0x1E3) return byteOf(this->bcr1);
 	if(off == 0xE0 || off == 0xE1)
 	{
@@ -2507,7 +2744,9 @@ uint8_t Sh2::peekByte(uint32_t addr, uint8_t& temp) const
 			return;
 		}
 		if(off == FRT_FICRH || off == FRT_FICRL) return;
-		if(off >= 0x180 && off <= 0x1B3) { this->_writeDmac(off, value, size); return; }
+		// DRCR0 and DRCR1 are the DMAC's too, a byte each (9.2.6, p. 242). Until #352 their write was kept here and never
+		// reached the channel.
+		if((off >= 0x180 && off <= 0x1B3) || ((off == 0x71 || off == 0x72) && size == 1)) { this->_writeDmac(off, value, size); return; }
 		// BCR1: only written as a LONG (Yabause has no word case). The high 16 bits
 		// of the value are the write key 0xA55A and are discarded; bit 15
 		// (MASTER) CANNOT be overwritten: the chip sets it. The BIOS writes 0xA55A03F1.
@@ -2561,7 +2800,8 @@ uint8_t Sh2::peekByte(uint32_t addr, uint8_t& temp) const
 		// Every write to the SCI first brings the transmitter up to this cycle (#31): a character that
 		// already ended is out before TE goes off (it is not aborted), and TSR is free for a TDRE that
 		// is cleared after the end even if nobody read SSR in between.
-		if(off <= SCI_SSR) this->_sciPutToDay();
+		if(off <= SCI_RDR) this->_sciPutToDay();
+		if(off == SCI_RDR && size == 1) return;   // read only (13.2.2, p. 335)
 		if(off == 0x04 && size == 1)
 		{
 			auto& b = this->internalRegs;
@@ -2588,6 +2828,8 @@ uint8_t Sh2::peekByte(uint32_t addr, uint8_t& temp) const
 			if(!(b[SCI_SCR] & SCR_TE)) clears &= static_cast<uint8_t>(~SSR_TDRE);
 			b[SCI_SSR] = static_cast<uint8_t>((old & ~clears & ~SSR_MPBT) | (value & SSR_MPBT));
 			this->sci.flagsRead &= static_cast<uint8_t>(~clears);
+			// The last error flag cleared: the receiver waits for a start bit again, from now.
+			if((old & SSR_ERRORS) && !(b[SCI_SSR] & SSR_ERRORS)) { this->_sciRxSchedule(this->cycles); this->_sciDueRecalc(); }
 			// Before the load below, which sets TDRE again. RDRF's and the errors' lines (RXI, ERI) too: no transmitter
 			// state shows them.
 			this->_onchipLines();
@@ -2596,8 +2838,11 @@ uint8_t Sh2::peekByte(uint32_t addr, uint8_t& temp) const
 			// If TSR is still busy with the previous character, TDRE stays at 0 and it is raised by
 			// _sciPutToDay when the character time is up: THAT is the real pace of
 			// the burst, and it is what did not exist before.
-			if((b[0x02] & 0x20) && !(b[0x04] & 0x80) && this->sci.tsrUntil == 0)
+			if(!(b[0x04] & 0x80) && this->sci.tsrUntil == 0 && this->_sciMaySend())
+			{
 				this->_sciLoadTsr(this->cycles);
+				this->_dmaSci();
+			}
 			return;
 		}
 		const int32_t v = static_cast<int32_t>(value);
@@ -2619,14 +2864,21 @@ uint8_t Sh2::peekByte(uint32_t addr, uint8_t& temp) const
 		{
 			auto& b = this->internalRegs;
 			const bool teBefore = (b[0x02] & 0x20) != 0;
+			const bool reBefore = (b[SCI_SCR] & SCR_RE) != 0;
 			if(size == 1) b[off] = value & 0xFF;
 			else { b[off] = (value >> 8) & 0xFF; b[(off + 1) & 0x1FF] = value & 0xFF; }
 			if(off <= 0x01) this->_sciRecalc();
 			// TDRE is set to 1 when the TE bit in SCR is cleared to 0: turning off
 			// the transmitter leaves it empty and stops TSR.
 			if(teBefore && !(b[0x02] & 0x20)){ this->_ssrSet(SSR_TDRE | SSR_TEND); this->sci.tsrUntil = 0; }
+			// RE off drops the character under way, the flags staying (13.2.6, p. 340); RE on, or a new format, looks
+			// at the line again from now.
+			const bool re = (b[SCI_SCR] & SCR_RE) != 0;
+			if(!re || !reBefore || off <= 0x01 || this->sci.rxStart > this->cycles) this->_sciRxSchedule(this->cycles);
+			this->_sciDueRecalc();
 			// RIE's lines (RXI, ERI) as well as the transmitter's (#94).
 			this->_onchipLines();
+			this->_dmaSci();   // TIE or RIE may raise the DMAC's request (#352)
 			return;
 		}
 		auto& b = this->internalRegs;
@@ -2888,6 +3140,14 @@ uint32_t Sh2::_dmacValue(uint32_t off) const
 	// on the whole register so as not to lose the rest of the bits.
 	void Sh2::_writeDmac(uint32_t off, uint32_t value, uint32_t size)
 	{
+		// DRCR0/DRCR1: which source the transfer request comes from (see _dmaExecute). 8 bits, RS1-RS0 the two low
+		// ones, the rest reserved (9.2.6, p. 242).
+		if(off == 0x71 || off == 0x72)
+		{
+			this->dmac.drcr[off - 0x71] = value & 0x3;
+			this->_dmaSci();
+			return;
+		}
 		uint32_t v = value;
 		if(size != 4)
 		{
@@ -2922,14 +3182,9 @@ uint32_t Sh2::_dmacValue(uint32_t off) const
 				if(clearTe) this->dmac.teRead[channel] = false;
 				this->_onchipLines();   // TE and IE are the channel's line (#94)
 				if((this->dmac.dmaor & 7) == 1 && (chcr & 0x3) == 1) this->_dmaExecute();
+				this->_dmaSci();
 				return;
 			}
-			// DRCR0/DRCR1: which source the transfer request comes from (see _dmaExecute).
-			// They are 8-bit R/W, bits 7-2 reserved, bits 1-0 = RS1/RS0.
-			case 0x71:
-			case 0x72:
-				this->dmac.drcr[off - 0x71] = value & 0x3;
-				return;
 			// DMAOR: enabling the DMAC (DME) starts the channels that were already armed. AE and NMIF are only
 			// cleared, by a 0 written after they were read as 1 (table 9.2, p. 235, note 2; #140): no write raises them.
 			case 0x1B0:
@@ -2939,6 +3194,7 @@ uint32_t Sh2::_dmacValue(uint32_t off) const
 				this->dmac.dmaor = (v & 0xF & ~static_cast<uint32_t>(DMAOR_FLAGS)) | (old & DMAOR_FLAGS & ~static_cast<uint32_t>(clears));
 				this->dmac.dmaorRead &= static_cast<uint8_t>(~clears);
 				if((this->dmac.dmaor & 7) == 1) this->_dmaExecute();
+				this->_dmaSci();
 				return;
 			}
 		}
@@ -2952,10 +3208,10 @@ uint32_t Sh2::_dmacValue(uint32_t off) const
 	// source / the on-chip SCI module.
 	// With AR=0 the request has to be brought by the source DRCR selects:
 	// RS1/RS0 = 00 DREQ (external pin), 01 SCI RXI, 10 SCI TXI, 11 prohibited.
-	//? On the Saturn the SCI is not used (no game touches it) and there is no record of the DREQ pin being
-	//? wired, same as the FRT's FTCI: that is why a channel with AR=0 is started by NOBODY here.
-	//? If some day a game shows up that arms with AR=0 and expects it to transfer, the missing
-	//? piece is whoever asserts DREQ, and it goes in that place — not by loosening this gate.
+	// The SCI's two requests start such a channel a byte at a time, in _dmaSci (#352), not here.
+	//? There is no record of the DREQ pin being wired on the Saturn, same as the FRT's FTCI: a channel that selects
+	//? it is started by NOBODY. If some day a program expects it to transfer, the missing piece is whoever asserts
+	//? DREQ, and it goes in that place — not by loosening this gate.
 	// Before, it ALWAYS started with DE=1, i.e. treating everything as auto-request. Measured on
 	// 28-07-2026 over 6 games and 1,500 frames: **all 4,025 armed channels have AR=1**
 	// (sfa 292, sonic 629, vc 3,006, touring 76, rally 22; daytona does not use the on-chip DMAC),
@@ -2973,12 +3229,8 @@ uint32_t Sh2::_dmacValue(uint32_t off) const
 	// The THREE request sources that would remain with AR=0 (DRCR) and why none of them fires:
 	//   RS=00 external DREQ  -> there is no record of the pin being wired on the Saturn (same case as
 	//                          the FRT's FTCI).
-	//   RS=01 SCI RXI        -> **impossible, and now measured**: the 7 games that use the SCI
-	//                          ask for `SCR=0x12`, i.e. RE=1 with CKE=2 (EXTERNAL clock). Without a cable
-	//                          there is no clock, no reception, and RXI is never generated.
-	//   RS=10 SCI TXI        -> this one COULD happen (the transmitter works since 28-07), but
-	//                          no game arms a channel with AR=0: measured over 6 games and 1,500
-	//                          frames, **all 4,025 armed channels have AR=1**.
+	//   RS=01 SCI RXI, 10 TXI -> _dmaSci (#348's receiver, #352). The 7 games that use the SCI arm no channel with
+	//                          AR=0: all 4,025 armed channels of 6 of them over 1,500 frames had AR=1.
 	//? What is still missing from this chip is not the gate but the TIME: the transfer runs
 	//? entirely inside the CHCR write, with zero latency. It is the "the hardware
 	//? TAKES TIME" pattern unresolved here, but there is no measured symptom that can be attributed to it.
@@ -2995,9 +3247,66 @@ uint32_t Sh2::_dmacValue(uint32_t off) const
 	// DMATransfer: moves a channel's block and, when done, SETS TE (bit 1) in
 	// CHCR. That bit is the one games poll ("spin while CHCR & 3 == 1"), so
 	// without setting it they are left waiting forever.
-	void Sh2::_dmaTransfer(int channel)
+	// THE SCI's REQUESTS (#352; SH7604 hardware manual). DRCR's RS1-RS0 = 01 selects RXI and 10 TXI (9.2.6, p. 242)
+	// for a channel with AR = 0 (table 9.3, p. 247). The request is the SCI's interrupt signal, so RIE or TIE must be
+	// set (9.3.2, p. 249), and it moves one byte, from RDR or to TDR in dual address mode (table 9.6, p. 248; cycle
+	// steal only, table 9.8 note 3, p. 257). The DMAC's read of RDR clears RDRF and its write of TDR clears TDRE, with
+	// no read of SSR (13.4, p. 380).
+	//? The manual says the signal goes to the CPU as well, and has the program keep it under I3-I0 (9.3.2, p. 249).
+	//? Here the DMAC's transfer is made at the cycle the flag rises, with no time of its own, so the CPU never finds
+	//? the request standing. What a CPU that accepts it sees on the console, while the transfer is under way, is not
+	//? modelled.
+	//? A flag that already stands when the channel is enabled is taken then: table 9.6 calls the request "edge", and
+	//? the manual doesn't say whether one raised before is kept.
+	//? Settings the manual rules out move nothing here, the console's answer to them unknown: a size other than byte
+	//? (table 9.8 note 4), a source other than RDR for RXI or a destination other than TDR for TXI (note 2), TXI with
+	//? the transmitter off (TDRE stays at 1). CHCR's DS, DL and TA aren't looked at (the note in 9.2.6 asks DS = 1,
+	//? DL = 0).
+	bool Sh2::_dmaSciAsks(int channel) const
 	{
 		const uint32_t chcr = this->dmac.chcr[channel];
+		// DE = 1, TE = 0, TS = byte, AR = 0; DME = 1, AE = 0, NMIF = 0.
+		if((chcr & (CHCR_AR | CHCR_TS | CHCR_TE | CHCR_DE)) != CHCR_DE || (this->dmac.dmaor & 7) != 1) return false;
+		const uint8_t* b = this->internalRegs.data();
+		const uint8_t scr = b[SCI_SCR], ssr = b[SCI_SSR];
+		switch(this->dmac.drcr[channel])
+		{
+			case DRCR_RXI:
+				return (scr & SCR_RIE) && (ssr & SSR_RDRF) && this->dmac.sar[channel] == SCI_RDR_ADDRESS;
+			case DRCR_TXI:
+				return (scr & SCR_TIE) && (scr & SCR_TE) && (ssr & SSR_TDRE) && this->dmac.dar[channel] == SCI_TDR_ADDRESS;
+		}
+		return false;
+	}
+
+	// Serves the requests that stand, channel 0 first (the fixed priority, 9.3.3, p. 249).
+	//? Round-robin (DMAOR's PR) between the two channels is not modelled for them.
+	// It ends: an RXI transfer takes RDRF down, and a TXI one leaves TDRE at 0 once TSR is busy.
+	void Sh2::_dmaSci()
+	{
+		while(true)
+		{
+			const int channel = this->_dmaSciAsks(0) ? 0 : this->_dmaSciAsks(1) ? 1 : -1;
+			if(channel < 0) return;
+			this->_dmaTransfer(channel, true);
+			this->_onchipLines();   // the flag's line is down, and the channel's may be up
+			this->idle = false;     // memory or SSR changed under a proven idle loop
+		}
+	}
+
+	void Sh2::_dmaTransfer(int channel, bool sciRequest)
+	{
+		const uint32_t chcr = this->dmac.chcr[channel];
+		if(this->bus.alertHook && !(chcr & 0x2))
+		{
+			const uint32_t to = this->dmac.dar[channel] & 0x07FFFFFF;
+			if(to >= 0x05C00000 && to < 0x05C80000)
+			{
+				// TS (CHCR bits 11-10, p. 232): 1, 2 and 4 bytes a count, 16 as four counts of 4.
+				const uint32_t ts = (chcr >> 10) & 3;
+				this->bus.alertHook("dma-write", to, this->dmac.tcr[channel] * (ts == 0 ? 1u : ts == 1 ? 2u : 4u), "SH-2 DMAC");
+			}
+		}
 		if(!(chcr & 0x2))   // TE off: there is transfer left to do
 		{
 			// SM (bits 13-12) and DM (bits 15-14): 0 = fixed, 1 = increment, 2 = decrement.
@@ -3014,6 +3323,11 @@ uint32_t Sh2::_dmacValue(uint32_t off) const
 			uint32_t dar = this->dmac.dar[channel];
 			const uint32_t cnt = this->dmac.tcr[channel];
 			uint32_t left = 0;
+			// A request of the SCI's moves one unit (#352); TCR 0 stands for 16,777,216 (9.2.3, p. 236).
+			const uint32_t units = sciRequest ? 1 : cnt;
+			if(sciRequest) left = (cnt - 1) & 0x00FFFFFF;
+			const bool fromRdr = sciRequest && this->dmac.drcr[channel] == DRCR_RXI;
+			const bool toTdr = sciRequest && !fromRdr;
 			// The CD block's board (#313): each of the transfer's accesses of it runs it to that access's cycle, and a
 			// data port access the FIFO can't serve holds the DMAC, and this CPU with it, until DREQ1's unit (Bus::slotWait).
 			//? The DMAC's own cycles are not modelled (above): the accesses fall at the instruction that started it, one
@@ -3025,7 +3339,7 @@ uint32_t Sh2::_dmacValue(uint32_t off) const
 				const int64_t now = this->cycles * 100 + this->busWait;
 				this->busWait += this->bus.slotWait(addr, static_cast<uint32_t>(size), write, now + this->busClock * 100);
 			};
-			for(uint32_t i = 0; i < cnt; i++)
+			for(uint32_t i = 0; i < units; i++)
 			{
 				// Table 4.6 holds for the DMAC as bus master too (16-byte transfers are longword accesses,
 				// note 2). The transfer with the error is still made, read and write, and SAR, DAR and TCR
@@ -3034,7 +3348,25 @@ uint32_t Sh2::_dmacValue(uint32_t off) const
 				const bool errs = accessErrs(sar, static_cast<uint32_t>(width)) || accessErrs(dar, static_cast<uint32_t>(width));
 				boardWait(sar, static_cast<uint32_t>(width), false);
 				boardWait(dar, static_cast<uint32_t>(width), true);
-				if(this->ubc.dma)
+				if(sciRequest)
+				{
+					// RDR and TDR are on the chip, not on the bus (#352).
+					uint8_t* b = this->internalRegs.data();
+					const uint8_t v = fromRdr ? b[SCI_RDR] : this->bus.readByte(sar);
+					if(this->ubc.dma)
+					{
+						this->_ubcCycle(sar, 1, false, false, true, v);
+						this->_ubcCycle(dar, 1, true, false, true, v);
+					}
+					const uint8_t flag = fromRdr ? SSR_RDRF : SSR_TDRE;
+					if(!toTdr) this->bus.writeByte(dar, v);
+					else b[SCI_TDR] = v;
+					b[SCI_SSR] &= static_cast<uint8_t>(~flag);
+					this->sci.flagsRead &= static_cast<uint8_t>(~flag);
+					// TSR free takes TDR at once, as when the CPU clears TDRE.
+					if(toTdr && this->sci.tsrUntil == 0 && this->_sciMaySend()) this->_sciLoadTsr(this->cycles);
+				}
+				else if(this->ubc.dma)
 				{
 					// The DMAC's read and write are peripheral cycles for the UBC (6.2.3, p. 112; #67), each a
 					// data access of the transfer's size (the size the CPU/DMAC data access operand
@@ -3057,6 +3389,7 @@ uint32_t Sh2::_dmacValue(uint32_t off) const
 					if(!(this->dmac.dmaor & DMAOR_AE)) this->dmac.dmaorRead &= static_cast<uint8_t>(~DMAOR_AE);   // raised: not read (#140)
 					this->dmac.dmaor |= DMAOR_AE;
 					this->aeDma = true;
+					if(this->bus.alertHook) this->bus.alertHook("dma-bad-transfer", sar - incSrc, width, "an SH-2 DMAC address error");
 					if(this->alertAddressError != Alert::Off)
 					{
 						char head[128];
@@ -3204,8 +3537,9 @@ SH2_STEP_INLINE int32_t Sh2::_stepBegin(StepFrame& frame)
 	// The BSC's refresh timer (#77) is one more on-chip module, and its CMI can wake the CPU as well.
 	this->_rtcRun(1);
 	// The SCI's character that ended by now, so its interrupt is asked at its own cycle (#138) and not when the
-	// program next reads SSR. With nothing going out it is one comparison with 0.
-	if(this->sci.tsrUntil != 0 && this->cycles >= this->sci.tsrUntil) this->_sciPutToDay();
+	// program next reads SSR. The receiver's samples (#348) are in the same figure: one comparison for both, against
+	// INT64_MAX with nothing going out or coming in.
+	if(this->cycles >= this->sciDue) this->_sciPutToDay();
 	// The exceptions taken from here on count with the instruction for the timers (below, `cost`).
 	frame.cyclesStart = this->cycles;
 
@@ -3338,7 +3672,11 @@ SH2_STEP_INLINE void Sh2::_stepEnd(const StepFrame& frame, uint16_t op)
 {
 	this->_aeCount(frame.aeWaits);
 	// A CCR write with no fetch of another longword after it lands after CCR_LAND_CAP instructions.
-	if(this->ccrDelay != 0 && --this->ccrDelay == 0) this->_ccrChange();
+	if(this->ccrPending != 0)
+	{
+		for(uint32_t k = 0; k < this->ccrPending; k++) this->ccrQueue[k].left--;
+		while(this->ccrPending != 0 && this->ccrQueue[0].left == 0) this->_ccrLand();
+	}
 	// REAL cost of the instruction (see SH2_CYCLES above), not a fixed 1. The
 	// conditionals that branch add their extra from group8(), so here the table is read
 	// AFTER executing: if it were added before, group8's += would be overwritten.
@@ -3516,12 +3854,15 @@ int32_t Sh2::runDry(int32_t cyclesMax)
 	// past the end up to the chunk's, so the program wrote its next character late. It is brought up
 	// to date first: the state depends only on the cycle (_sciPutToDay), and a character that ended
 	// with nobody polling would otherwise stop every jump until somebody read SSR.
+	// The receiver's sample (#348) is such an event too.
+	const bool wasIdle = this->idle;
 	this->_sciPutToDay();
+	if(wasIdle && !this->idle) return 0;   // a character came in: the loop runs again
 	// An end it just found may have asked for an interrupt (#138), and that is step()'s.
 	if(this->irqLevelMax > ((int32_t)((this->sr >> 4) & 0xF))) return 0;
-	if(this->sci.tsrUntil != 0)
+	if(this->sciDue != INT64_MAX)
 	{
-		const int64_t until = this->sci.tsrUntil - this->cycles - 1;   // > 0 after _sciPutToDay, or 0
+		const int64_t until = this->sciDue - this->cycles - 1;   // > 0 after _sciPutToDay, or 0
 		if(until < static_cast<int64_t>(k)) k = static_cast<uint32_t>(until);
 	}
 

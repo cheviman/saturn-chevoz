@@ -29,7 +29,7 @@ namespace saturn::app
 		McpWindow(std::function<void(const std::string&)> write, std::function<void(const std::string& disc)> load);
 		~McpWindow();
 		// The alerts the window was started with (#8), for the alerts tool; null without them.
-		void setAlerts(const Alerts* alerts) { options.running = alerts; }
+		void setAlerts(Alerts* alerts) { options.running = alerts; }
 		// A line the client sent.
 		void push(std::string line) { lines.push_back(std::move(line)); }
 		// Once an interface frame: the answer that is ready is written and the next message is handed to the core.

@@ -1,9 +1,9 @@
 /**
  *    Name:         vdp1.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.21
+ *    Version:      0.1.22
  *    Created:      17-11-2026
- *    Modified:     26-12-2026 (0.1.21: #343, the erase at 8 bits a dot: X1 in 16 dots and EWDR's two bytes; 0.1.20: #318, in the rotation and HDTV modes every erase stops at the V blank's dots), 22-12-2026 (0.1.19: #329, the V blank's erase made at the blank's end, on the display bank, and no longer at the next drawing's start; 0.1.18: #329, the V blank's erase goes by VBE as of the first H-Blank-IN after V-Blank-IN; 0.1.17: #315, the V blank's erase reaches the rows the console's does, past Table 4.5's),
+ *    Modified:     26-12-2026 (0.1.22: #304, the change on its measured cycle; 0.1.21: #343, the erase at 8 bits a dot: X1 in 16 dots and EWDR's two bytes; 0.1.20: #318, in the rotation and HDTV modes every erase stops at the V blank's dots), 22-12-2026 (0.1.19: #329, the V blank's erase made at the blank's end, on the display bank, and no longer at the next drawing's start; 0.1.18: #329, the V blank's erase goes by VBE as of the first H-Blank-IN after V-Blank-IN; 0.1.17: #315, the V blank's erase reaches the rows the console's does, past Table 4.5's),
  *                  21-12-2026 (0.1.16: #262, the walk's record for the video viewers; #315: the V blank's erase stops where its dots run out; #161: the manual erase, of the display bank in the field after V-Blank-OUT takes it),
  *                  18-12-2026 (#207: every part takes the time the console gives it)
  *    Author:       Sebastian Toyos
@@ -48,6 +48,7 @@
 #define PMOD_COLOR_MODE_MASK	0x7
 #define COLOR_MODE_LOOKUP	1
 #define PMOD_GOURAUD	0x0004
+#define PMOD_MESH_BIT	0x0100
 // CMDCTRL's command, bits 3-0 (7.1): a polygon; 0-3 are sprites; 5-7 polylines and lines.
 #define CTRL_COMMAND	0x000F
 #define COMMAND_POLYGON	0x4
@@ -319,16 +320,20 @@ Vdp1::Command Vdp1::_readCommand(uint32_t addr)
 
 // WHEN THE FRAME BUFFERS CHANGE (#212). Measured on the console with sdk/tests/vdp1_change (10-12-2026, 152 trials,
 // docs/decisions.md): FCM and FCT written anywhere in the V blank change the frame buffers at that blank's V-Blank-OUT,
-// and written in the display, its line 0 included, at the next one. The change is seen before or after the first
-// H-Blank-IN past V-Blank-OUT (O+000 or O+001, TVSTAT's HBLANK read just before EDSR), so it is made at that
-// H-Blank-IN, and what it does is taken at V-Blank-OUT, before a write on line 0.
+// and written in the display, its line 0 included, at the next one (that write came after a read of EDSR, past the
+// cycle below). The change is seen before or after the first H-Blank-IN past V-Blank-OUT (O+000 or O+001, TVSTAT's
+// HBLANK read just before EDSR).
 // Before, it was made one line after V-Blank-IN (#146), the line ST-013-R3 gives for VBE (System Register Settings
 // Switch Timing, p. 35), so a write from the blank's third line on waited a field more than on the console.
 // FBCR is taken whole: its FCM, and the EOS, DIE and DIL the change puts in force. Janus writes the field's DIL in its
 // V-Blank-OUT handler, for the change after this one; read at the H-Blank-IN, that write reached this one, and each
 // field of double-density interlace was drawn with the other's lines (mic3d_clear_rows8).
 //? The console showed it for FCM and FCT; that the other bits go with them is the register taken once, not measured.
-//? Nor is the exact cycle it is taken at: no trial wrote between the blank's last line and line 0's VCNT.
+// The cycle (#304), on the console with sdk/tests/vdp1_change_irq (18-12-2026, #297): counted from V-Blank-OUT's
+// handler, FBCR written up to 1,744 cycles was that blank's change in 8 of 8, at 1,784 to 1,800 in 7 of 8 and from
+// 1,848 on in none; CEF read 0 from 1,824 to 1,904. So FBCR is taken and the change made at one point, some 180
+// cycles into line 0 (VDP1_CHANGE_CYCLES). Before, FBCR was taken at line 0's start and the change made at that
+// line's H-Blank-IN, some 1,200 cycles late.
 void Vdp1::latchChange()   //!wip, 12-12-2026
 {
 	this->_changeFbcr = static_cast<uint16_t>(this->_fbcr());
@@ -354,8 +359,7 @@ void Vdp1::latchChange()   //!wip, 12-12-2026
 int64_t Vdp1::changeCycle()
 {
 	Scheduler* plan = this->bus->plan;
-	// cyclesHblank: where in a line TVSTAT's HBLANK goes to 1.
-	return plan->cycleOfLine(plan->lines - plan->linesVisible) + this->bus->cyclesHblank;
+	return plan->cycleOfLine(plan->lines - plan->linesVisible) + VDP1_CHANGE_CYCLES;
 }
 
 // One VDP1 frame on the CONSOLE side: geometry, erase, plot of the command
@@ -371,8 +375,8 @@ void Vdp1::plot()   //!wip, 03-12-2026
     this->_cramMode = this->_readModeCram();
     if(!this->bus->plan) { this->_plotWhole(); return; }
 
-    // THE FRAME CHANGE, WITH THE DRAWING ON THE SYSTEM CLOCK (#146). plot() runs at the first H-Blank-IN past
-    // V-Blank-OUT (machine.cpp's EV_VDP1_CHANGE), where the console changes the frame buffers (1-cycle mode, or the
+    // THE FRAME CHANGE, WITH THE DRAWING ON THE SYSTEM CLOCK (#146). plot() runs some 180 cycles past
+    // V-Blank-OUT (machine.cpp's EV_VDP1_CHANGE, VDP1_CHANGE_CYCLES), where the console changes the frame buffers (1-cycle mode, or the
     // change FCT asked for): latchChange() has the measurement (#212).
     // A drawing started by PTMR's write (trigger) or by the change before (PTM 10B) has walked its list up to here, each
     // table at its fetch's cycle (walkTo), and its draw end comes as EV_VDP1_END on its cycle.
@@ -397,7 +401,7 @@ void Vdp1::plot()   //!wip, 03-12-2026
         // (Step 9, 3.1, p. 29: framing restarts the drawing).
         //? Whether the console stops the drawing at the change or lets it run on into the bank now displayed is not
         //? in the manual in so many words and not measured: the BEF text is read as the drawing ending there.
-        this->_cutDrawing(now);
+        this->_cutDrawing(now, true);
         // BEF <- CEF and CEF <- 0 "when the frame buffer is changed", LOPR <- COPR with them (4.6, 4.7, p. 52-54).
         this->_setReg(VDP1_EDSR, this->_reg(VDP1_EDSR) >> 1);
         this->_setReg(VDP1_LOPR, this->_reg(VDP1_COPR));
@@ -554,10 +558,12 @@ void Vdp1::_beginDrawing(int64_t now)
 
 // The drawing in progress ends at `now` without its draw end: a frame change, a new start or ENDR. COPR keeps the
 // table it was at (4.8, p. 55); CEF stays 0 and no interrupt comes.
-void Vdp1::_cutDrawing(int64_t now)
+void Vdp1::_cutDrawing(int64_t now, bool atChange)
 {
 	if(!this->_activeDraw) return;
 	this->walkTo(now);   // the tables fetched before the cut are drawn
+	if(atChange && SystemBus::alertHook && this->_activeDraw && (this->_drawEndAt < 0 || this->_drawEndAt > now))
+		SystemBus::alertHook("vdp1-overload", 0x05C00000 + this->_drawAddr, 32, "the VDP1's list was not drawn by the frame's change");
 	this->bus->plan->cancel(EV_VDP1_END);
 	this->_drawEndAt = -1;
 	this->_activeDraw = false;
@@ -1137,6 +1143,7 @@ bool Vdp1::_drawCommands(double budget, int64_t until)
 		// mode left it past any limit (#172).
 		if(timed && guard >= VDP1_VRAM_TABLES)
 		{
+			if(SystemBus::alertHook) SystemBus::alertHook("vdp1-bad-command", 0x05C00000 + addr, 32, "a VDP1 command list that loops");
 			this->_drawAddr = addr; this->_drawGuard = guard; this->_drawReturn = addrReturn;
 			this->_drawAt = this->_drawUntil;
 			return false;
@@ -1173,6 +1180,12 @@ bool Vdp1::_drawCommands(double budget, int64_t until)
 		{
 			uint32_t type = ctrl & 0x000F;
 			Command cmd = this->_readCommand(addr);
+			if(this->viewOff)
+			{
+				if(this->viewOff & VIEW_NO_GOURAUD) cmd.pmod &= static_cast<uint16_t>(~PMOD_GOURAUD);
+				if(this->viewOff & VIEW_NO_MESH) cmd.pmod &= static_cast<uint16_t>(~PMOD_MESH_BIT);
+				if((this->viewOff & VIEW_NO_HALF) && (cmd.pmod & 3) == 3) cmd.pmod &= static_cast<uint16_t>(~3);
+			}
 			// pxFrame keeps the area estimate: it serves as an order of magnitude for the
 			// probes, and in worker mode it is the only thing available. It does NOT drive the budget.
 			this->pxFrame += this->_commandCost(type, cmd);
@@ -1218,6 +1231,7 @@ bool Vdp1::_drawCommands(double budget, int64_t until)
 					// The drawing FINISHED (badly): without CEF and without Draw End, but finished — if
 					// it stayed active, the next segment would resume it and walk it again.
 					// On the clock its COPR was set at its fetch, and drawEnded stays -1.
+					if(SystemBus::alertHook) SystemBus::alertHook("vdp1-bad-command", 0x05C00000 + tableAt, 32, "a VDP1 command of an undefined type ends its list");
 					if(this->dotRecord) this->_recordTable(tableAt);
 					this->_activeDraw = false;
 					return true;
@@ -2206,6 +2220,21 @@ int64_t Vdp1::_lineCost(const Command& cmd) const
 void Vdp1::_drawQuad(const Command& cmd, int32_t tlx, int32_t tly, int32_t blx, int32_t bly, int32_t trx, int32_t try_, int32_t brx, int32_t bry)
 {
 	this->_drawCost += this->_partCost(cmd);
+
+	// The viewer's wireframe: the part's edges as lines in white, under its own user clipping.
+	if(this->viewOff & VIEW_NO_TEXTURE)
+	{
+		Command line = cmd;
+		line.ctrl = static_cast<uint16_t>((cmd.ctrl & ~0x000F) | 0x0006);
+		line.pmod = static_cast<uint16_t>((cmd.pmod & PMOD_USER_MODE) | 0x00C0);     // SPD and end codes off
+		line.colr = 0xFFFF;
+		const ColorRGB none{ 16, 16, 16 };
+		this->_lineGouraud(line, tlx, tly, trx, try_, none, none);
+		this->_lineGouraud(line, trx, try_, brx, bry, none, none);
+		this->_lineGouraud(line, blx, bly, brx, bry, none, none);
+		this->_lineGouraud(line, tlx, tly, blx, bly, none, none);
+		return;
+	}
 
 	// Wholly outside the system clipping area: nothing is drawn. With pre-clipping on, each of its lines costs
 	// VDP1_LINE_OUTSIDE_COST; with it off the lines are walked dot by dot (below), drawing nothing.

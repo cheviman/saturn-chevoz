@@ -1,9 +1,9 @@
 /**
  *    Name:         machine.cpp
  *    Description:  The emulated console as one machine (machine.h), moved out of headless.cpp as it was (#88).
- *    Version:      0.4.27
+ *    Version:      0.4.29
  *    Created:      29-11-2026
- *    Modified:     26-12-2026 (0.4.27: #307, no average shares to clear for a stopped slave; 0.4.26: #93, insertDisc, insideFolder for the libretro core's .m3u, a disc taken out stays out over a SYSRES, and an image with no sector refused), 22-12-2026 (0.4.25: #328, which SH-2 runs, and the ring's watch over a SYSRES), 21-12-2026 (0.4.22: #299, the drive's second disc, kept across a SYSRES; readDisc out of loadDiscFromCue; 0.4.17: #256, a SYSRES hands the SCSP's samples not yet drained to the new engine;
+ *    Modified:     26-12-2026 (0.4.29: #348, a SYSRES keeps the SCI's lines; 0.4.28: #304, FBCR taken at the change; 0.4.27: #307, no average shares to clear for a stopped slave; 0.4.26: #93, insertDisc, insideFolder for the libretro core's .m3u, a disc taken out stays out over a SYSRES, and an image with no sector refused), 22-12-2026 (0.4.25: #328, which SH-2 runs, and the ring's watch over a SYSRES), 21-12-2026 (0.4.22: #299, the drive's second disc, kept across a SYSRES; readDisc out of loadDiscFromCue; 0.4.17: #256, a SYSRES hands the SCSP's samples not yet drained to the new engine;
  *                  0.4.18: #266, a state loaded where it is, uncopied, and saved into a stream reserved once; 0.4.19: #267, the doorbell burst's cycles come off the slave's part of the segment; 0.4.20: #269, a SYSRES keeps SETTIME's day of the week; 0.4.21: #171, EV_SMPC dispatched, a SYSRES's power-on at its cycle; 0.4.23: #295, the Action Replay's DRAM cleared and its flash's modes left at power-on; 0.4.24: #261, biosHash and fnv1a are machine.h's, a recording names the BIOS by them),
  *                  18-12-2026 (0.4.16: #297, V-Blank-OUT's interrupt before its line 0), 13-12-2026 (#232: a SYSRES keeps OREG31, its code, for the boot ROM it starts; #251: and the SCSP's and SCU DSP's hooks;
  *                  0.4.12: #233, a path that is neither a disc nor a folder is refused, not taken as its folder;
@@ -353,6 +353,11 @@ namespace machine
 		const bool slaveTrace = cpuSlave->traceEvents, slaveTracing = cpuSlave->tracing;
 		const auto sciOut = cpu->sciOut;
 		const auto slaveSciOut = cpuSlave->sciOut;
+		// And what is wired to their SCI (#348).
+		SciLineIn* const sciIn = cpu->sciIn;
+		SciLineIn* const slaveSciIn = cpuSlave->sciIn;
+		const auto sciLine = cpu->sciLine;
+		const auto slaveSciLine = cpuSlave->sciLine;
 		// The SCSP's and the SCU DSP's hooks (--scsp-keys, --scu-dsp-trace, --scu-dsp-break) are the harness's too: the
 		// bus is built anew with both engines, so they go over to the new ones. Each is given the engine that calls it,
 		// so none reads the old one (#251: before, everything after 1.003's SYSRES at power-on went unlogged).
@@ -417,6 +422,10 @@ namespace machine
 		cpuSlave->traceEvents = slaveTrace;
 		cpuSlave->tracing = slaveTracing;
 		cpuSlave->sciOut = slaveSciOut;
+		cpu->sciIn = sciIn;
+		cpuSlave->sciIn = slaveSciIn;
+		cpu->sciLine = sciLine;
+		cpuSlave->sciLine = slaveSciLine;
 		if(cart)
 		{
 			if(cart->type == Cartridge::RAM_1M || cart->type == Cartridge::RAM_4M || cart->type == Cartridge::ACTION_REPLAY)
@@ -509,14 +518,13 @@ namespace machine
 				bus.vblankOutInterrupt();
 				break;
 			case EV_VBLANK_OUT:
-				// The vertical retrace ended: the active display comes back. The VDP1 takes here the change it makes on
-				// this line (EV_VDP1_CHANGE), with what its interrupt's handler wrote in FBCR a line before (#297).
-				if(biosLoaded) vdp1->latchChange();
+				// The vertical retrace ended: the active display comes back. The VDP1's change is a little into this line
+				// (EV_VDP1_CHANGE), with what the interrupt's handler wrote in FBCR a line before (#297).
 				bus.vblankOut();
 				break;
 			case EV_VDP1_CHANGE:
-				// The VDP1 changes its frame buffers, at the display's first H-Blank-IN (Vdp1::changeCycle, #212).
-				if(biosLoaded) vdp1->plot();
+				// The VDP1 takes what FBCR asks for and changes its frame buffers (Vdp1::changeCycle, #212, #304).
+				if(biosLoaded) { vdp1->latchChange(); vdp1->plot(); }
 				break;
 			case EV_SCU_DMA:
 				// An SCU DMA transfer's time is up: its end interrupt (#126).
@@ -666,9 +674,22 @@ namespace machine
 		if(bus.scspEngine) bus.scspEngine->reset();
 	}
 
+	std::atomic<void (*)(const std::string&)> loaderHook{ nullptr };
+
+	// The disc's line: its IP.BIN's title and product, and the cartridge chosen for it.
+	static void sayDisc(const char* where, CdReader* disc)
+	{
+		const auto heard = loaderHook.load();
+		if(!heard) return;
+		const auto* info = disc ? disc->info() : nullptr;
+		const std::string title = info && !info->title.empty() ? info->title + " (" + info->productNumber + ")" : "no header";
+		heard(std::string(where) + (disc ? title : "no disc") + (cart ? ", with a cartridge" : ", no cartridge"));
+	}
+
 	// applyBios() from index.html, without the UI.
 	void applyBios(const std::string& name, const uint8_t* data, size_t size)
 	{
+		if(const auto heard = loaderHook.load()) heard("BIOS " + name + ", " + std::to_string(size) + " bytes");
 		bus.loadBios(data, size, name);
 		biosLoaded = true;
 		reset();
@@ -837,6 +858,7 @@ namespace machine
 	{
 		if(!bus.mountDisc(disc)) throw DiscError("Could not mount the disc (image without readable tracks)");
 		chooseCartridge(disc);
+		sayDisc("disc mounted: ", disc);
 	}
 
 	std::unique_ptr<CdReader> loadDiscFromCue(const std::string& path)
@@ -849,6 +871,7 @@ namespace machine
 	void putDriveDisc(const std::string& path)
 	{
 		std::unique_ptr<CdReader> disc = readDisc(path);
+		sayDisc("disc put in the drive: ", disc.get());
 		bus.cdDriveNext = disc.get();
 		driveDisc = std::move(disc);
 	}

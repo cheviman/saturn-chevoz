@@ -29,7 +29,7 @@ namespace saturn
 		std::string proposals = "proposals";    // the folder propose_issue writes into
 		std::string gh, ghRepo;                 // GitHub's CLI and owner/name: both, or propose_issue files nothing
 		AlertsOptions alerts;                   // --alerts, --annotate (#8): the alerts tool's
-		const Alerts* running = nullptr;        // runMcp sets it when they are on
+		Alerts* running = nullptr;              // runMcp sets it when they are on
 	};
 	// Serves MCP on stdin and stdout until stdin ends; returns the exit code. What the emulator prints goes to
 	// stderr: stdout carries only the protocol.

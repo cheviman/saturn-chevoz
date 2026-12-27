@@ -9,6 +9,14 @@
 #include "headless/alerts_run.h"
 
 #include "debug/debugger.h"
+#include "headless/frame_io.h"
+#include "machine/machine.h"
+
+#include <algorithm>
+#include <filesystem>
+#include <fstream>
+
+#include "debug/debugger.h"
 #include "debug/log_stream.h"
 
 #include <cstdlib>
@@ -49,6 +57,25 @@ namespace saturn
 		if(option == "--alerts") { options.on = true; return true; }
 		if(option == "--annotate-code") { options.watch.code = true; return true; }
 		if(option == "--annotate-no-image") { options.imageless = true; return true; }
+		if(option == "--alert" || option == "--alert-dump")
+		{
+			if(i + 1 >= argc) { error = option + " takes a value"; return true; }
+			const std::string value = argv[++i];
+			options.on = true;
+			if(option == "--alert-dump") { options.dumpDir = value; return true; }
+			const size_t at = value.find('=');
+			const std::string kind = value.substr(0, at);
+			const auto& kinds = debug::alertKinds();
+			debug::AlertMode mode;
+			if(at == std::string::npos || std::find(kinds.begin(), kinds.end(), kind) == kinds.end()
+				|| !debug::parseAlertMode(value.substr(at + 1), mode))
+			{
+				error = "--alert " + value + ": <kind>=off|log|stop, the kinds being";
+				for(const std::string& k : kinds) error += " " + k;
+			}
+			else options.watch.modes[kind] = mode;
+			return true;
+		}
 		if(option != "--alert-wait-frames" && option != "--annotate" && option != "--annotate-model" && option != "--annotate-timeout")
 			return false;
 		if(i + 1 >= argc) { error = option + " takes a value"; return true; }
@@ -86,6 +113,7 @@ namespace saturn
 		watch_ = std::make_unique<debug::EventWatch>(w);
 		watch_->onEvent = [this](const debug::Event& e) {
 			write_("chevoz f=" + std::to_string(e.frame) + ": alert " + std::to_string(e.number) + ", " + e.kind + ": " + e.summary);
+			if(watch_->mode(e.kind) == debug::AlertMode::Stop) write_(dump(e));
 			if(annotator_) annotator_->submit(e.number, e.context, e.png);
 		};
 		if(ownHook) watch_->hookAccesses();
@@ -101,6 +129,40 @@ namespace saturn
 		if(noted < met)
 			write_("chevoz: no note for " + std::to_string(met - noted) + " alert(s): the run ended and waited " +
 				std::to_string(options_.timeoutSeconds) + " s");
+	}
+
+	// A stop's dump (docs/debug-contract.md section 7), one folder for each: the alert with the registers and the last
+	// PCs, the screen, the chips' memories as --dump writes them and both work RAMs. Returns the log's line.
+	std::string Alerts::dump(const debug::Event& e)
+	{
+		const std::filesystem::path folder = std::filesystem::u8path(options_.dumpDir) /
+			("alert-" + std::to_string(e.number) + "-" + e.kind + "-f" + std::to_string(e.frame));
+		const std::string alert = "chevoz: alert " + std::to_string(e.number);
+		try
+		{
+			writeDump(machine::bus, folder.string());
+			const auto put = [&folder](const char* name, const void* data, size_t size)
+			{
+				std::ofstream file(folder / name, std::ios::binary);
+				file.write(static_cast<const char*>(data), static_cast<std::streamsize>(size));
+				if(!file) throw std::runtime_error(std::string("can't write ") + name);
+			};
+			put("alert.txt", e.context.data(), e.context.size());
+			put("wram-high.bin", machine::bus.wramHigh.data(), machine::bus.wramHigh.size());
+			put("wram-low.bin", machine::bus.wramLow.data(), machine::bus.wramLow.size());
+			if(!e.png.empty()) put("screen.png", e.png.data(), e.png.size());
+		}
+		catch(const std::exception& x) { return alert + ": its dump failed: " + x.what(); }
+		return alert + ": stopped, dumped to " + folder.u8string();
+	}
+
+	void Alerts::setMode(const std::string& kind, const std::string& mode)
+	{
+		const auto& kinds = debug::alertKinds();
+		debug::AlertMode parsed;
+		if(std::find(kinds.begin(), kinds.end(), kind) == kinds.end()) throw debug::DebugError("alerts: no kind " + kind);
+		if(!debug::parseAlertMode(mode, parsed)) throw debug::DebugError("alerts: mode is off, log or stop");
+		watch_->setMode(kind, parsed);
 	}
 
 	std::string Alerts::json() const
@@ -121,7 +183,11 @@ namespace saturn
 				}
 			events.items.push_back(std::move(one));
 		}
+		Json modes = jsonObject({});
+		for(const std::string& kind : debug::alertKinds())
+			modes.members.emplace_back(kind, jsonString(debug::alertModeName(watch_->mode(kind))));
 		return writeJson(jsonObject({ { "wait_frames", jsonNumber(watch_->waitFrames()) }, { "annotator", jsonBool(annotator_ != nullptr) },
+			{ "modes", modes },
 			{ "alerts", events } }));
 	}
 }

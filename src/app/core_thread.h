@@ -3,15 +3,16 @@
  *    Description:  The machine on its own thread for chevoz's window (#88): it runs frames paced by the audio,
  *                  has each one composed on the composing thread (#162) and the newest handed to the interface,
  *                  which draws it on the GPU.
- *    Version:      0.3.5
+ *    Version:      0.3.6
  *    Created:      29-11-2026
- *    Modified:     26-12-2026 (0.3.5: the run's input recorded and replayed, #261), 21-12-2026 (0.3.4: the video viewers' read, VideoView, between two frames, #262),
+ *    Modified:     26-12-2026 (0.3.6: --sci-port, #348; 0.3.5: the run's input recorded and replayed, #261), 21-12-2026 (0.3.4: the video viewers' read, VideoView, between two frames, #262),
  *                  16-12-2026 (0.3.3: PadBytes carries the kind and the 3D pad's and wheel's axes, #260)
  *    Author:       Sebastian Toyos
  */
 #pragma once
 
 #include "debug/sci_log.h"
+#include "debug/sci_serial.h"
 #include "debug/video.h"
 #include "headless/audio_out.h"
 #include "headless/replay.h"
@@ -181,6 +182,11 @@ namespace app
 		static const char* const LAYER_NAMES[LAYER_COUNT];
 		void setLayersOff(unsigned mask) { layerMask = mask; wake.notify_all(); }
 		unsigned layersOff() const { return layerMask.load(); }
+		// The VDP1's switches (#92), Vdp1::VIEW_*: the frame on the screen is composed from the list drawn again
+		// without that (debug::withVdp1Off); the machine runs the same. The save and put back it takes make a frame
+		// slower while any is on.
+		void setVdp1Off(unsigned mask) { vdp1Mask = mask; wake.notify_all(); }
+		unsigned vdp1Off() const { return vdp1Mask.load(); }
 
 		// The video viewers (#262): a read of the machine for VideoView, a request the core takes between two frames
 		// (paused or not), as a save state. takeVideo copies the newest read once; false when none is newer.
@@ -240,6 +246,9 @@ namespace app
 		bool heldInFrame() const { return held.load(); }
 		// The next start's run waits paused before its first frame (the MCP's load).
 		void startPaused() { pauseAtStart = true; }
+		// --sci-port (#348, debug/sci_serial.h): the listening port every start()'s SH-2s are wired to; `port` outlives
+		// the runs. Set before start().
+		void setSciPort(debug::SciPort* port) { sciPort = port; }
 		bool startPending() const { return pauseAtStart; }     // no start() came since startPaused()
 		void cancelStartPaused() { pauseAtStart = false; }
 
@@ -281,8 +290,13 @@ namespace app
 		bool applyLayers();
 		// Each SH-2's SCI lines (#92, #26, debug/sci_log.h) go to std::clog, and so to the log.
 		debug::SciLog sciLog;
+		debug::SciPort* sciPort = nullptr;
 		std::atomic<unsigned> layerMask{0};
 		unsigned layersApplied = 0;   // the core thread's
+		std::atomic<unsigned> vdp1Mask{0};
+		unsigned vdp1Applied = 0;     // the core thread's
+		// The frame composed now as the switches show it, into `made` and published. On the core thread.
+		bool publishShown(Frame& made, std::string& error);
 		bool startRecording(std::string& error);
 		// A frame's input on the bus: the recording's while one replays, else the pads; written when recording.
 		// False with failureText when the replay's bytes differ.
