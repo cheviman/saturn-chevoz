@@ -964,6 +964,9 @@ public:
     void _scuDmaAdvance(int64_t now);
     // The engine's writes up to `now` made, for a chip that reads what it writes (the VDP1's walk, #146).
     void scuDmaCatchUp(int64_t now);
+    // Whether the engine, brought up to now (scuDmaCatchUp), is in a burst of writes into VDP1 VRAM: its cycles, from
+    // the stretch's first write to the end of its last. The VDP1 reads no table in it.
+    bool scuDmaVdp1VramBurst(int64_t& from, int64_t& to) const;
     void _scuDmaSchedule(int64_t now);
     void _scuDma(int channel);
     void _scuDmaEnd(int level);
@@ -1200,6 +1203,9 @@ public:
     void _cdCommandRequest();
     void _cdResolveCommand();
     void _registerUnknown(const std::string& type, uint32_t a, int size);
+    // The debugging core's write nobody takes (#8, debug/event_watch.h), whether `logging` is on or not: the map above
+    // is in the save state, so turning it on isn't observing. Null when nobody looks.
+    static void (*unknownWriteHook)(uint32_t a, int size);
     void _descDump();
     std::map<std::string, int32_t>& mmioUnknown(); // the JS getter: flushes the accumulator first
     

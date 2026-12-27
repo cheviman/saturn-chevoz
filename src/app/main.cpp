@@ -22,6 +22,7 @@
 #include "app/icons.h"
 #include "app/library.h"
 #include "app/mcp_window.h"
+#include "headless/alerts_run.h"
 #include "app/pad_input.h"
 #include "app/pictures.h"
 #include "app/player_settings.h"
@@ -133,6 +134,8 @@ namespace app
 			"    cache, frames and covers (default: the user's data folder). Without a window, only its settings and\n"
 			"    backup memories, and neither without --data\n"
 			"  --dev: the development layer's panels from the start\n"
+			"  --alerts, --annotate <url> and their options: chevoz_headless's (#8), for the games the window runs; the alerts\n"
+			"    are lines of the log\n"
 			"  --mcp: chevoz_headless --mcp's server on stdin and stdout, on the window's machine (#92): load starts a disc as\n"
 			"    the player does, paused; the window closes when stdin does\n"
 			"  --rate-log: a line a second with the frame, the rate and the audio queued ahead (#143)\n"
@@ -239,7 +242,19 @@ namespace app
 		std::string loseGpuWhen; // --lose-gpu's start, draw or late
 		std::string gpuAdapter;  // --gpu-adapter (#293): auto, hardware or warp over the setting; empty, the setting's
 		FILE* mcp = nullptr;     // --mcp (#92): where the protocol is written
+		saturn::AlertsOptions alerts;   // --alerts, --annotate (#8)
 	};
+
+	// The alerts of the core's runs (#8), null when the command line didn't ask. Their lines go where the programs' do:
+	// std::clog, which the window's log takes.
+	static std::unique_ptr<saturn::Alerts> watchRuns(CoreThread& core, const Options& options)
+	{
+		if(!options.alerts.on) return nullptr;
+		auto alerts = std::make_unique<saturn::Alerts>(options.alerts, false,
+			[](const std::string& line) { std::clog << line << std::endl; });
+		core.setEventWatch(&alerts->watch());
+		return alerts;
+	}
 
 	// The hash check of #88: the same machine and the same composition as the window, without a window, so its
 	// lines compare with chevoz_headless --frame-hashes's. The discs power the machine on in turn on one CoreThread,
@@ -256,7 +271,9 @@ namespace app
 			endStates.open(endStatePath, std::ios::binary);
 			if(!endStates.is_open()) { std::fprintf(stderr, "chevoz: --end-state: can't write %s\n", endStatePath.c_str()); SDL_Quit(); return 1; }
 		}
+		std::unique_ptr<saturn::Alerts> alerts;     // outlives the core's thread, which feeds it
 		CoreThread core(nullptr);
+		alerts = watchRuns(core, options);
 		// --data (#91): that folder's settings.ini and backup memories, as the window uses its own.
 		if(!app.settings.folder().empty()) configureCore(app, core);
 		if(saveFrame > 0) core.saveAtFrame(saveFrame, savePath);
@@ -833,8 +850,10 @@ namespace app
 		ImGui_ImplSDLGPU3_Init(&init);
 
 		int exitCode = 0;
+		std::unique_ptr<saturn::Alerts> alerts;     // outlives the core's thread, which feeds it
 		{
 			CoreThread core(sound);
+			alerts = watchRuns(core, options);
 			app.core = &core;
 			core.setAudioLead(app.audio.latencyFrames);
 			core.setRateLog(options.rateLog);
@@ -875,6 +894,7 @@ namespace app
 				mcp = std::make_unique<McpWindow>([out = options.mcp](const std::string& line)
 					{ std::fwrite(line.data(), 1, line.size(), out); std::fputc('\n', out); std::fflush(out); },
 					[&wanted](const std::string& disc) { wanted = disc; });
+				mcp->setAlerts(alerts.get());
 				mcpLines = std::make_unique<McpLines>();
 			}
 			bool padHeld = false;        // the press that started a game stays off the game until let go
@@ -1439,6 +1459,7 @@ namespace app
 		}
 		SDL_DestroyWindow(window);
 		SDL_SetLogOutputFunction(SDL_GetDefaultLogOutputFunction(), nullptr);
+		alerts.reset();     // the notes still due are the log's too
 		app.log.close();
 		SDL_Quit();
 		return exitCode;
@@ -1485,6 +1506,10 @@ int main(int argc, char** argv)
 			if(options.loseGpuAt <= 0 || (options.loseGpuWhen != "start" && options.loseGpuWhen != "draw" && options.loseGpuWhen != "late")) { usage(argv[0]); return 2; }
 		}
 #endif
+		else if(std::string error; saturn::takeAlertOption(argc, argv, i, options.alerts, error))
+		{
+			if(!error.empty()) { std::fprintf(stderr, "chevoz: %s\n", error.c_str()); return 2; }
+		}
 		else if(arg == "--mcp")
 		{
 			options.mcp = saturn::mcpTakeStdout();

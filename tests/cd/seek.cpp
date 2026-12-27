@@ -3,7 +3,7 @@
  *    Description:  A seek of the console's drive (#284): the status and the FAD the CD block reports during it, the time to
  *                  the first sector by the distance, and a Play of the same start while the drive reads (#253). What is
  *                  expected is the console's: cd_seek 0.3.0's two cases (22-12-2026), cd_play 0.1.2's times and cd_replay's
- *                  rule (16-12-2026), US Model 2, Daytona USA's pressed disc.
+ *                  rule (16-12-2026), US Model 2, Daytona USA's pressed disc. And SCDQ's rate, one a sector period (#331).
  *    Version:      0.1.0
  *    Created:      22-12-2026
  *    Modified:     22-12-2026
@@ -22,6 +22,8 @@ namespace
 {
 	constexpr uint32_t CD_CR1_AT = 0x25890018;       // CR1-CR4, four bytes apart
 	constexpr uint32_t CD_CR_STEP = 4;
+	constexpr uint32_t CD_HIRQ_AT = 0x25890008;      // HIRQ: a 0 written clears a bit
+	constexpr uint16_t HIRQ_SCDQ = 0x0400;
 	constexpr double SECTORS_PER_MS = 0.15;          // cdTick's unit is a sector at 2x, 1/150 s
 	constexpr double TICK_MS = 0.02;                 // under a command's 0.05 sectors (0.33 ms), so times hold to it
 
@@ -148,6 +150,21 @@ int main()
 	seek(reader, "B265", 0x0C88, 0x0B7F, 43, 148, 177);
 	seek(reader, "F2813", 0x00AD, 0x0BAA, 6, 178, 194);
 
+	{
+		// #331: one SCDQ a sector period with a disc in, 6.667 ms (spec/cdblock/interface.md 4.3; the console counted
+		// 30 in a pause of 13 fields and 67 in one of 30, cd_seek 0.3.0). 500 ms paused, HIRQ's SCDQ cleared as each
+		// is seen: 75. A library that serves its stream on SCDQ takes a sector a period: raised once a field, as before
+		// #331 (29 or 30 here), X-Men vs. Street Fighter fell behind its stream and left for the CD player.
+		Drive d(reader, 0x0C88, false);
+		int raised = 0;
+		d.bus->writeWord(CD_HIRQ_AT, static_cast<uint16_t>(~HIRQ_SCDQ));
+		while(d.ms < 500)
+		{
+			d.wait(d.ms + 1);
+			if(d.bus->readWord(CD_HIRQ_AT) & HIRQ_SCDQ) { raised++; d.bus->writeWord(CD_HIRQ_AT, static_cast<uint16_t>(~HIRQ_SCDQ)); }
+		}
+		within("pause", "SCDQs in 500 ms:", raised, 74, 76);
+	}
 	{
 		// #253: the second Play of the same start is answered with the FAD the pickup had reached, seeks back to its
 		// start and keeps the sectors already held.

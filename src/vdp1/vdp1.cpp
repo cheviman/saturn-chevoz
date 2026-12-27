@@ -614,8 +614,20 @@ void Vdp1::walkTo(int64_t now)
 		// and this walk then goes on from its state.
 		this->bus->scuDmaCatchUp(now);
 		if(!this->_activeDraw || this->_drawEndAt >= 0) return;
-		const int64_t until = std::min(now + 1, this->_drawUntil);
+		// A table's fetch is a read of VRAM, and the DMA's burst is writes into it: "accesses are arbitrated, with writes
+		// normally given priority over reads", and a DMA's burst runs continuously (ST-013-R3, "access", p. vi), so the
+		// fetches in the burst wait for its end. Virtua Cop starts its drawing at the change with its slave's DMA of the
+		// list 2,787 cycles in, linked out of order: read beside the burst, the second table was still the last frame's.
+		//? The engine writes a unit a cycle (#126, not measured), so the burst leaves no cycle for a read; a slower one
+		//? would leave some. The manual gives no time past the burst: the fetch is made at its end. Nor does it set the
+		//? reads apart, so a part's pattern and colour reads wait too on the console: here only a table's fetch does, the
+		//? table being drawn when the burst starts isn't lengthened, and the CPUs' accesses take nothing from it.
+		int64_t from = 0, to = 0;
+		const bool burst = this->bus->scuDmaVdp1VramBurst(from, to);
+		int64_t until = std::min(now + 1, this->_drawUntil);
+		if(burst) until = std::min(until, from);
 		if(this->_drawAt < until) this->_drawCommands(std::numeric_limits<double>::infinity(), until);
+		if(burst && this->_drawAt >= from && this->_drawAt < to) { this->_drawAt = to; this->_drawFrac = 0; }
 	}
 	if(this->_activeDraw && this->_drawEndAt < 0 && this->_drawAt < this->_drawUntil)
 	{

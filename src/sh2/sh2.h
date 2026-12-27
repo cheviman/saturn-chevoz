@@ -96,6 +96,10 @@ public:
 #include "sh2/sh2-ops.def"
 #undef SH2_OP
 
+	// The debugging core's illegal-opcode event (#8, debug/event_watch.h): each undefined instruction, whatever
+	// alertIllegal says. Null when nobody looks. Static and observing, as accessHook.
+	static void (*illegalHook)(Sh2& c, uint16_t op, uint32_t address, uint32_t vector);
+
 	// --- SR flags ---
 	bool flagT() const;
 	void setFlagT(bool v);

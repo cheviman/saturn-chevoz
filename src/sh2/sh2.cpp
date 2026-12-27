@@ -2060,6 +2060,7 @@ void Sh2::busSegmentEnd()
 // (_addressError) and the access goes on. Writes to the synchronous DRAM mode space never err (note 1).
 //ok, 22-11-2026 (#16)
 void (*Sh2::accessHook)(Sh2& c, uint32_t addr, uint32_t size, bool write, uint32_t value) = nullptr;
+void (*Sh2::illegalHook)(Sh2& c, uint16_t op, uint32_t address, uint32_t vector) = nullptr;
 Sh2Counters* Sh2::counters[2] = { nullptr, nullptr };
 
 uint8_t Sh2::readByte(uint32_t addr)  { if(accessHook) accessHook(*this, addr, 1, false, 0); if(this->aeNext) this->_aeNextAccess(); if(this->ubc.data) return static_cast<uint8_t>(this->_ubcRead(addr, 1)); if(accessErrs(addr, 1)) this->_addressError(addr, 1, "byte read", this->_aeLate(addr, 1, false)); if(this->isInternalReg(addr)){ if(this->_isInternalCounter(addr)) this->readInternalReg = true; return this->readInternal(addr, 1) & 0xFF; }   return static_cast<uint8_t>(this->_memRead(addr, 1)); }
@@ -4223,6 +4224,7 @@ void Sh2::illegal(uint32_t op)
 // Takes a general (4) or slot (6) illegal instruction exception, after the illegal-opcode alert.
 void Sh2::_illegal(uint16_t op, uint32_t addr, uint32_t vector, uint32_t savedPc)
 {
+	if(illegalHook) illegalHook(*this, op, addr, vector);
 	// The same code at the same address and PC as the last alert is counted without its head (#71).
 	static constexpr char ILLEGAL_HEAD[] = "%s: 0x%04X at 0x%08X (vector %u)";
 	if(this->alertIllegal != Alert::Off && !this->_warnAgain(ILLEGAL_HEAD, op, addr, vector) && !this->_warnCapped(ILLEGAL_HEAD))

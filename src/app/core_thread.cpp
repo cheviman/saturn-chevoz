@@ -11,6 +11,7 @@
 
 #include "app/core_thread.h"
 #include "debug/debugger.h"
+#include "debug/event_watch.h"
 #include "app/pad_input.h"
 #include "app/state_slots.h"
 #include "machine/machine.h"
@@ -114,7 +115,11 @@ namespace app
 		explicit Debugger(CoreThread& core) : core(core) {}
 		// A long run asked of the core ends when the game is closed.
 		bool beforeFrame() override { return !core.quit && core.frameBefore(); }
-		void afterFrame() override { if(!core.frameAfter()) core.frameFailed = true; }
+		void afterFrame() override
+		{
+			debug::SciLog::flush();     // as a frame run without a debugger ends (#144)
+			if(!core.frameAfter()) core.frameFailed = true;
+		}
 		void stateLoaded() override
 		{
 			if(core.recorder.recording() || core.replaying) core.endRecording();
@@ -155,6 +160,15 @@ namespace app
 		wake.notify_all();
 	}
 
+	void CoreThread::attachDebugger()
+	{
+		if(debugger) return;
+		auto made = std::make_unique<Debugger>(*this);
+		made->session.attach(*made, {title, product, cart ? std::string(cart->name) : std::string()}, biosImage);
+		if(eventWatch) made->session.setEventWatch(eventWatch);
+		debugger = std::move(made);
+	}
+
 	// The closures asked for, on the core thread with the frame in hand composed. The first one attaches the debugger.
 	void CoreThread::serveDebugger()
 	{
@@ -168,12 +182,7 @@ namespace app
 		{
 			try
 			{
-				if(!debugger)
-				{
-					auto made = std::make_unique<Debugger>(*this);
-					made->session.attach(*made, {title, product, cart ? std::string(cart->name) : std::string()}, biosImage);
-					debugger = std::move(made);
-				}
+				attachDebugger();
 				serving = true;
 				ask(debugger->session);
 				answer.set_value();
@@ -233,6 +242,7 @@ namespace app
 		// disc mounted, tracing on.
 		hasRun = true;
 		build();
+		if(eventWatch) eventWatch->reset();     // this power-on's alerts
 		applyBios(fs::path(biosPath).filename().string(), biosBytes.data(), biosBytes.size());
 		biosImage = biosBytes;
 		try { reader = loadDiscFromCue(discPath); }
@@ -772,6 +782,18 @@ namespace app
 			}
 			if(steps.load() > 0) steps--;
 
+			// A watched run (#8) has its debugger from the first frame, and again after a detach.
+			if(eventWatch && !debugger)
+			{
+				if(!finishFrame()) break;
+				try { attachDebugger(); }
+				catch(const debug::DebugError& e)
+				{
+					std::lock_guard<std::mutex> guard(lock);
+					failureText = e.what();
+					break;
+				}
+			}
 			// With a debugger attached the frame is the Session's, which makes the two halves here (Debugger) and
 			// stops inside it at a breakpoint; a frame held goes on to its end.
 			if(debugger)
