@@ -476,6 +476,11 @@ add_test(NAME vdp2_line_tables COMMAND test_vdp2_line_tables)
 add_executable(test_vdp2_line_registers tests/vdp2/line_registers.cpp)
 target_link_libraries(test_vdp2_line_registers PRIVATE chevoz_machine)
 add_test(NAME vdp2_line_registers COMMAND test_vdp2_line_registers)
+# The VDP2 memory each display line had (#359): an SH-2 program writes VRAM, colour RAM, the line scroll and the
+# coefficient tables from the SCU's timer 0, and the lines above keep the old values.
+add_executable(test_vdp2_beam_memory tests/vdp2/beam_memory.cpp)
+target_link_libraries(test_vdp2_beam_memory PRIVATE chevoz_machine)
+add_test(NAME vdp2_beam_memory COMMAND test_vdp2_beam_memory)
 # And as a run shows it: a boot ROM of the same picture through --png and --frame-hashes (#339).
 add_test(NAME vdp2_line_registers_run COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/vdp2/line_registers.py
 	$<TARGET_FILE:chevoz_headless> ${CMAKE_CURRENT_BINARY_DIR}/vdp2_line_registers_run)
