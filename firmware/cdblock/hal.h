@@ -61,6 +61,9 @@ void hal_events(void);
 
 /* 1 once for each 10 ms gone by. */
 int hal_tick(void);
+/* A free count of 0.4 us, from 0 to HAL_COUNTS - 1 and round. */
+#define HAL_COUNTS 25000
+uint16_t hal_now(void);
 
 /* The drive link (drive.md sections 1 and 2). */
 int hal_link_strobe(void);        /* a falling edge of COMREQ since the last call */

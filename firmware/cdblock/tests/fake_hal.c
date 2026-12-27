@@ -315,3 +315,11 @@ int hal_tick(void)
 {
 	return 0;
 }
+
+/* Each look finds 40 us gone by. */
+uint16_t hal_now(void)
+{
+	static uint16_t now;
+	now = (uint16_t)((now + 100) % HAL_COUNTS);
+	return now;
+}

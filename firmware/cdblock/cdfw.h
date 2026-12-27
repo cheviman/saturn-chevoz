@@ -150,6 +150,9 @@ typedef struct
 {
 	uint8_t request, filter, table, root_known, last;
 	uint8_t fresh, append, stored;   /* the directory read under way */
+	uint8_t posted, posted_filter;   /* a 70 answered and not yet taken up */
+	uint16_t posted_at;
+	uint32_t posted_fad, posted_sectors;
 	uint16_t count, offset, next_offset;
 	uint32_t first;                  /* the window's first ID */
 	uint32_t root_fad, root_sectors, dir_fad, dir_sectors;
@@ -241,6 +244,7 @@ void cdfw_fs_delivered(uint8_t part);
 void cdfw_fs_forget(void);
 void cdfw_fs_abort(void);
 void cdfw_fs_drop(void);
+void cdfw_fs_step(void);
 
 /* auth.c */
 void cdfw_auth_command(const uint16_t cr[4]);   /* E0, E1, E2 */

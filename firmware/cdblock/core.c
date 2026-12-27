@@ -213,6 +213,7 @@ void cdfw_step(void)
 		return;
 	}
 	cdfw_play_step();
+	cdfw_fs_step();
 	cdfw_standby_step();
 	cdfw_run_pending();
 	cdfw_job_step();

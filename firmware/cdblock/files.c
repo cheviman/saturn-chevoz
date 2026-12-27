@@ -40,6 +40,7 @@ static void put32(uint8_t *p, uint32_t v)
 /* No table and no root: a disc went, or a reset of the CD block. */
 void cdfw_fs_forget(void)
 {
+	FS->posted = 0;
 	FS->request = FS_NONE;
 	FS->table = 0;
 	FS->root_known = 0;
@@ -60,6 +61,7 @@ static void end_request(void)
  * //? The specification does not say what a host's play or seek does to a file request under way. */
 void cdfw_fs_abort(void)
 {
+	FS->posted = 0;
 	if (FS->request == FS_NONE)
 		return;
 	if (FS->request != FS_FILE)
@@ -288,6 +290,42 @@ static int is_directory(const uint8_t *r)
 	return (r[11] & 0xf8) ? (r[11] & 0x80) != 0 : (r[11] & 0x02) != 0;
 }
 
+/* A command is seen by the state once it is taken up, a few hundred cycles after its answer: one sent in that gap
+ * is checked against the old state, and replaces this one if it posts work of its own (files.md, measured with 0x70).
+ * //? The gap's length: under 1,000 cycles on the bench; ours is 500 of the block's 20 MHz, 63 counts. */
+#define TAKE_UP_COUNTS 63
+enum { POSTED_NONE, POSTED_ROOT, POSTED_DIRECTORY };
+
+static void post(uint8_t what, uint8_t f, uint32_t fad, uint32_t sectors)
+{
+	FS->posted = what;
+	FS->posted_filter = f;
+	FS->posted_fad = fad;
+	FS->posted_sectors = sectors;
+	FS->posted_at = hal_now();
+}
+
+void cdfw_fs_step(void)
+{
+	const uint8_t what = FS->posted;
+	if (what == POSTED_NONE || (hal_now() + HAL_COUNTS - FS->posted_at) % HAL_COUNTS < TAKE_UP_COUNTS)
+		return;
+	FS->posted = POSTED_NONE;
+	cdfw_fs_drop();
+	route_to(FS->posted_filter);
+	FS->append = 0;
+	if (what == POSTED_DIRECTORY)
+		read_all(FS->posted_fad, FS->posted_sectors, FIRST_FILE, 1);
+	else
+	{
+		FS->table = 0;
+		if (FS->root_known)
+			read_all(FS->root_fad, FS->root_sectors, FIRST_FILE, 1);
+		else
+			read_descriptor();
+	}
+}
+
 static void change_directory(uint8_t f, uint32_t id)
 {
 	const uint8_t *r;
@@ -296,14 +334,7 @@ static void change_directory(uint8_t f, uint32_t id)
 	if (id == ROOT_ID)
 	{
 		cdfw_answer_status(0);
-		cdfw_fs_drop();
-		route_to(f);
-		FS->table = 0;
-		FS->append = 0;
-		if (FS->root_known)
-			read_all(FS->root_fad, FS->root_sectors, FIRST_FILE, 1);
-		else
-			read_descriptor();
+		post(POSTED_ROOT, f, 0, 0);
 		return;
 	}
 	if (FS->request == FS_DIRECTORY)
@@ -324,10 +355,7 @@ static void change_directory(uint8_t f, uint32_t id)
 		return;
 	}
 	r = record((uint32_t)slot);
-	cdfw_fs_drop();
-	route_to(f);
-	FS->append = 0;
-	read_all(be32(r), be32(r + 4) / SECTOR_DATA, FIRST_FILE, 1);
+	post(POSTED_DIRECTORY, f, be32(r), be32(r + 4) / SECTOR_DATA);
 }
 
 static void read_window(uint8_t f, uint32_t id)
@@ -335,6 +363,7 @@ static void read_window(uint8_t f, uint32_t id)
 	const uint32_t dir_fad = be32(record(0)), sectors = be32(record(0) + 4) / SECTOR_DATA;
 	uint32_t i, shift;
 
+	FS->posted = POSTED_NONE;
 	cdfw_answer_status(0);
 	if (id < FIRST_FILE || id == FS->first)
 	{
@@ -398,6 +427,7 @@ static void read_file(uint8_t f, uint32_t offset, uint32_t id)
 		cdfw_reject();
 		return;
 	}
+	FS->posted = POSTED_NONE;
 	cdfw_answer_status(0);
 	unit = r[8];
 	start = be32(r);
@@ -429,8 +459,11 @@ static void get_info(uint32_t id)
 	if (!words)
 		cdfw_reject();
 	else
+	{
+		FS->posted = POSTED_NONE;
 		cdfw_get_block(DRAM_FILES + (id == ROOT_ID ? FIRST_FILE : (uint32_t)slot) * RECORD, (uint16_t)words,
 		               (uint16_t)words);
+	}
 }
 
 void cdfw_fs_command(const uint16_t cr[4])
@@ -441,6 +474,7 @@ void cdfw_fs_command(const uint16_t cr[4])
 
 	if (code == 0x75)
 	{
+		FS->posted = POSTED_NONE;
 		cdfw_answer_status(0);
 		if (FS->request == FS_NONE)
 			hal_hirq(HIRQ_EFLS);
