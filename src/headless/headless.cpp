@@ -293,7 +293,7 @@ int main(int argc, char** argv)
 			std::cerr << "  --drive-disc <disc>: a second disc (a folder, .cue, .chd, .iso, .bin or .img) the console's own drive holds from the program's first CDOFF on, as an audio CD in the drive of a console whose program booted from a SAROO: the CD block CDON releases finds it as it finds the disc at power on; once, a later CDOFF keeps it; a state saved with it loads only with the same second disc (#299, #312)" << std::endl;
 			std::cerr << "  --log: each line a program prints over an SH-2's SCI on stderr as it ends, \"sci master f=N: text\" (#92), and the alerts' lines (#8)" << std::endl;
 			std::cerr << "  --record <file>: the run's input written as it goes, one JSON line per frame whose input changed: the fields --input set and what the SMPC hands the program for each port, its peripheral IDs and data (ST-169-R1 figure 3.10), after a header with the disc, the BIOS, the emulator and the state the run started from (headless/replay.h has the format) (#261)" << std::endl;
-			std::cerr << "  --replay <file>: the input of a --record file fed back in its frames, through --input's fields, instead of --input's; every frame, the bytes the SMPC hands are checked against the recording's, and a difference is a FAIL; a recording made from a state needs the same --load-state (#261)" << std::endl;
+			std::cerr << "  --replay <file>: the input of a --record file fed back in its frames, through --input's fields, instead of --input's; every frame, the bytes the SMPC hands are checked against the recording's, and a difference is a FAIL; a recording made from a state needs the same --load-state, and one made with other backup memories the same images (--backup, --cart-backup, --cart-flash); its cartridge and region are taken from it when --cart says nothing (#261)" << std::endl;
 			std::cerr << "  --log-source mmio|cdblock|loader (once each, any mode): that source's lines on stderr as they happen (off without it): the radar's first access to each address the emulator doesn't consume, the CD block's commands, and what the loader puts in the machine (#92)" << std::endl;
 			std::cerr << "  --alerts: a line of the run's log (--log, the MCP's log, Saturn Explorer's) for each SH-2 that waits on an address nothing changes for --alert-wait-frames frames (300 by default), with its chip and register, for each undefined instruction and for each write no device takes, one for each PC and address, 32 at most; the program sees the same machine with or without it (#8)" << std::endl;
 			std::cerr << "  --alert <kind>=off|log|stop: what is done with a kind of alert (stuck-wait, illegal-opcode, unknown-write, address-error, watchdog-reset; log by default), and --alerts on; stop ends the run at that frame's end (a debugging session pauses) and writes a dump of the machine into --alert-dump's folder, alert-dumps by default (#92)" << std::endl;
@@ -544,6 +544,10 @@ int main(int argc, char** argv)
 			try { replay.load(replayPath); }
 			catch(const std::exception& e) { std::cerr << "HEADLESS: --replay " << e.what() << std::endl; return 2; }
 			inputSteps = replay.steps();
+			// The recording's cartridge, when --cart says none (replay.h's "machine").
+			if(cartName.empty())
+				for(const CartOption& c : CART_OPTIONS)
+					if(replay.header().cart == c.name) cartOverride = c.type;
 		}
 		std::ostream& out = (traceMode || frameMode) ? std::clog : std::cout;
 
@@ -620,6 +624,14 @@ int main(int argc, char** argv)
 		out << "HEADLESS: disc mounted -> " << ((info && !info->title.empty()) ? info->title : "(no header)")
 			<< " | " << ((info && !info->productNumber.empty()) ? info->productNumber : "-")
 			<< " | tracks: " << reader->tracks.size() << " | disc region: " << (regions.empty() ? "-" : regions) << std::endl;
+		// The region the recording's run had, where the window's settings can choose one (applyRegion's three codes).
+		if(!replayPath.empty() && !replay.header().region.empty())
+		{
+			const long code = std::strtol(replay.header().region.c_str(), nullptr, 16);
+			const std::string mode = code == SystemBus::SMPC_AREA_JAPAN ? "japan" : code == SystemBus::SMPC_AREA_NA ? "north-america"
+				: code == SystemBus::SMPC_AREA_EU_PAL ? "europe" : "";
+			if(code != bus.areaCode && !mode.empty()) out << "HEADLESS: --replay: the recording's region, " << applyRegion(mode) << std::endl;
+		}
 		if(!driveDiscPath.empty())
 		{
 			try { putDriveDisc(driveDiscPath); }
