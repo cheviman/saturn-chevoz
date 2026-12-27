@@ -8,6 +8,7 @@
  *    Author:       Sebastian Toyos
  */
 #include "app/covers.h"
+#include "machine/host_text.h"
 #include "machine/png.h"
 
 #include <SDL3/SDL.h>
@@ -190,7 +191,7 @@ namespace app
 			if(quit.load()) break;
 			if(!disc.userPicture.empty() || disc.coverExists) continue;
 			std::error_code ec;
-			const uint64_t size = fs::file_size(disc.trackFile, ec);
+			const uint64_t size = fs::file_size(pathFromUtf8(disc.trackFile), ec);
 			if(ec) continue;
 
 			// A cheap check: does the DAT have any first rom of this size?
@@ -230,7 +231,7 @@ namespace app
 			if(!hasSize) continue;
 
 			say("Reading " + disc.title + "...");
-			std::ifstream in(disc.trackFile, std::ios::binary);
+			std::ifstream in(pathFromUtf8(disc.trackFile), std::ios::binary);
 			uint32_t crc = 0xFFFFFFFFu;
 			std::vector<uint8_t> buf(CRC_CHUNK_SIZE);
 			while(in && !quit.load())

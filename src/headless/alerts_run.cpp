@@ -7,6 +7,7 @@
  *    Author:       Sebastian Toyos
  */
 #include "headless/alerts_run.h"
+#include "machine/host_text.h"
 
 #include "debug/debugger.h"
 #include "headless/frame_io.h"
@@ -135,7 +136,7 @@ namespace saturn
 	// PCs, the screen, the chips' memories as --dump writes them and both work RAMs. Returns the log's line.
 	std::string Alerts::dump(const debug::Event& e)
 	{
-		const std::filesystem::path folder = std::filesystem::u8path(options_.dumpDir) /
+		const std::filesystem::path folder = pathFromUtf8(options_.dumpDir) /
 			("alert-" + std::to_string(e.number) + "-" + e.kind + "-f" + std::to_string(e.frame));
 		const std::string alert = "chevoz: alert " + std::to_string(e.number);
 		try
@@ -153,7 +154,7 @@ namespace saturn
 			if(!e.png.empty()) put("screen.png", e.png.data(), e.png.size());
 		}
 		catch(const std::exception& x) { return alert + ": its dump failed: " + x.what(); }
-		return alert + ": stopped, dumped to " + folder.u8string();
+		return alert + ": stopped, dumped to " + utf8Of(folder);
 	}
 
 	void Alerts::setMode(const std::string& kind, const std::string& mode)

@@ -9,6 +9,8 @@
 
 #include "headless/disc_folder.h"
 
+#include "machine/host_text.h"
+
 #include "satdisc_iso.h"
 
 #include <algorithm>
@@ -33,8 +35,8 @@ namespace saturn
 	CdBin buildDiscFolderImage(const std::filesystem::path& folder, bool fullNames, std::string& error)
 	{
 		// satdisc_iso.c takes UTF-8 paths on every system (on Windows it opens them as UTF-16).
-		const std::string folderUtf8 = folder.u8string();
-		const std::string ipUtf8 = (folder / SATDISC_IP_NAME).u8string();
+		const std::string folderUtf8 = utf8Of(folder);
+		const std::string ipUtf8 = utf8Of(folder / SATDISC_IP_NAME);
 		auto image = std::make_shared<std::vector<uint8_t>>();
 		SatdiscSink sink = { appendToImage, image.get() };
 		char message[SATDISC_ERROR_MAX] = {};

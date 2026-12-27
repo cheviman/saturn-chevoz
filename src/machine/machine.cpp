@@ -13,6 +13,7 @@
  */
 
 #include "machine/machine.h"
+#include "machine/host_text.h"
 #include "machine/state_io.h"
 #include "scsp/ring_watch.h"
 #include "system_bus/write_record.h"
@@ -700,14 +701,14 @@ namespace machine
 	// the extension in lower case: the JS tests it with /\.cue$/i
 	static std::string lowerExt(const fs::path& p)
 	{
-		std::string e = p.extension().string();
+		std::string e = utf8Of(p.extension());
 		for(auto& c : e) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
 		return e;
 	}
 
-	DiscFile discFileOf(const std::string& path)
+	DiscFile discFileOf(const fs::path& path)
 	{
-		const std::string ext = lowerExt(fs::path(path));
+		const std::string ext = lowerExt(path);
 		if(ext == ".cue") return DiscFile::CUE;
 		if(ext == ".chd") return DiscFile::CHD;
 		if(ext == ".iso" || ext == ".bin" || ext == ".img") return DiscFile::IMAGE;
@@ -729,17 +730,17 @@ namespace machine
 	// Reads a backup image (--backup, --cart-backup, #32) over `size` bytes at `dest`. A missing file is not an
 	// error: the run starts with the memory as the console leaves it and the file is written at the end. A file of
 	// another size is: half an image loaded would be a memory no run wrote. Returns false with the reason in `error`.
-	bool readBackupImage(const std::string& path, uint8_t* dest, size_t size, bool& loaded, std::string& error)
+	bool readBackupImage(const fs::path& path, uint8_t* dest, size_t size, bool& loaded, std::string& error)
 	{
 		loaded = false;
 		std::error_code ec;
 		if(!fs::exists(path, ec)) return true;
 		std::ifstream file(path, std::ios::binary);
-		if(!file.is_open()) { error = "can't read " + path; return false; }
+		if(!file.is_open()) { error = "can't read " + utf8Of(path); return false; }
 		std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
 		if(bytes.size() != size)
 		{
-			error = path + " has " + std::to_string(bytes.size()) + " bytes, the memory " + std::to_string(size);
+			error = utf8Of(path) + " has " + std::to_string(bytes.size()) + " bytes, the memory " + std::to_string(size);
 			return false;
 		}
 		std::copy(bytes.begin(), bytes.end(), dest);
@@ -748,7 +749,7 @@ namespace machine
 	}
 
 	// Writes a backup memory back to its image at the end of the run (#32), the bytes as the bus holds them.
-	bool writeBackupImage(const std::string& path, const uint8_t* data, size_t size)
+	bool writeBackupImage(const fs::path& path, const uint8_t* data, size_t size)
 	{
 		std::ofstream file(path, std::ios::binary);
 		if(!file.is_open()) return false;
@@ -772,25 +773,51 @@ namespace machine
 		return true;
 	}
 
-	static fs::path resolveCueFile(const fs::path& folder, const std::map<std::string, std::string>& available, const std::string& n)
+	static std::string lowerAscii(std::string s)
 	{
-		std::error_code ec;
-		if(insideFolder(fs::path(n)) && fs::is_regular_file(folder / fs::path(n), ec)) return folder / fs::path(n);
-		std::string lowerN = fs::path(n).filename().string();
-		for(auto& c : lowerN) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-		for(const auto& [k, v] : available)
+		for(auto& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+		return s;
+	}
+
+	// The folder's listing for resolveCueFile: utf8Of of each name, to the name itself (#356: a name the ANSI code page
+	// can't write is listed like any other). False with the system's reason in `error`.
+	static bool listFolder(const fs::path& folder, std::map<std::string, fs::path>& available, std::vector<fs::path>* order,
+		std::error_code& error)
+	{
+		for(fs::directory_iterator it(folder, error), end; !error && it != end; it.increment(error))
 		{
-			std::string lowerK = k;
-			for(auto& c : lowerK) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-			if(lowerK == lowerN) return folder / v;
+			const fs::path name = it->path().filename();
+			available[utf8Of(name)] = name;
+			if(order) order->push_back(name);
+		}
+		return !error;
+	}
+
+	static fs::path resolveCueFile(const fs::path& folder, const std::map<std::string, fs::path>& available, const std::string& n)
+	{
+		// The cue's bytes name the file in UTF-8, or else in the code page: the first that finds one.
+		std::vector<fs::path> names;
+		if(isUtf8(n)) names.push_back(pathFromUtf8(n));
+#ifdef _WIN32
+		try { names.push_back(fs::path(n)); }
+		catch(const std::exception&) {}
+#endif
+		if(names.empty()) names.push_back(pathFromUtf8(n));
+		std::error_code ec;
+		for(const fs::path& name : names)
+			if(insideFolder(name) && fs::is_regular_file(folder / name, ec)) return folder / name;
+		for(const fs::path& name : names)
+		{
+			const std::string lowerN = lowerAscii(utf8Of(name.filename()));
+			for(const auto& [k, v] : available)
+				if(lowerAscii(k) == lowerN) return folder / v;
 		}
 		return {};
 	}
 
-	DiscPeek peekDisc(const std::string& path)
+	DiscPeek peekDisc(const fs::path& file)
 	{
 		DiscPeek peek;
-		const fs::path file = path;
 		fs::path track = file;
 		if(lowerExt(file) == ".chd")
 		{
@@ -799,45 +826,44 @@ namespace machine
 			// track 1's first hunks would make a library's first scan of CHDs fast; readChdAsCue reads them all.
 			ChdAsCue chd = readChdAsCue(file);
 			peek.filesOpened++;
-			peek.trackFile = file.string();   // an image: files stays empty, as for an .iso
+			peek.trackFile = utf8Of(file);   // an image: files stays empty, as for an .iso
 			peek.reader = std::make_unique<CdReader>();
-			if(!peek.reader->loadCue(chd.textCue, chd.bins)) throw DiscError("the CHD has no readable tracks: " + file.string());
+			if(!peek.reader->loadCue(chd.textCue, chd.bins)) throw DiscError("the CHD has no readable tracks: " + utf8Of(file));
 			return peek;
 		}
 		if(lowerExt(file) == ".cue")
 		{
 			std::ifstream cueFile(file, std::ios::binary);
-			if(!cueFile.is_open()) throw DiscError("failed to open cue file: " + file.string());
+			if(!cueFile.is_open()) throw DiscError("failed to open cue file: " + utf8Of(file));
 			peek.filesOpened++;
 			std::stringstream buffer;
 			buffer << cueFile.rdbuf();
 			fs::path folder = file.parent_path();
 			if(folder.empty()) folder = ".";
-			std::map<std::string, std::string> available;
+			std::map<std::string, fs::path> available;
 			std::error_code listError;
-			for(fs::directory_iterator it(folder, listError), end; !listError && it != end; it.increment(listError))
-				available[it->path().filename().string()] = it->path().filename().string();
+			listFolder(folder, available, nullptr, listError);   // unlisted, the FILEs are found by their own names
 			track.clear();
 			for(const auto& n : CdReader::filesOfCue(buffer.str()))
 			{
 				const fs::path real = resolveCueFile(folder, available, n);
 				if(real.empty()) throw DiscError("The .bin the cue asks for is missing: " + n);
 				if(track.empty()) track = real;
-				peek.files.push_back(real.string());
+				peek.files.push_back(utf8Of(real));
 			}
-			if(track.empty()) throw DiscError("the cue names no file: " + file.string());
+			if(track.empty()) throw DiscError("the cue names no file: " + utf8Of(file));
 		}
-		peek.trackFile = track.string();
+		peek.trackFile = utf8Of(track);
 		// Track 1 from byte 0 of its file, as loadImage takes a loose image: a Saturn disc's first track is its data
 		// track, INDEX 01 at 00:00:00 of its FILE.
 		std::ifstream image(track, std::ios::binary);
-		if(!image.is_open()) throw DiscError("failed to open image file: " + track.string());
+		if(!image.is_open()) throw DiscError("failed to open image file: " + utf8Of(track));
 		peek.filesOpened++;
 		std::vector<uint8_t> head(PEEK_SECTORS * PEEK_SECTOR_MAX);
 		image.read(reinterpret_cast<char*>(head.data()), static_cast<std::streamsize>(head.size()));
 		head.resize(static_cast<size_t>(image.gcount()));
 		peek.reader = std::make_unique<CdReader>();
-		peek.reader->loadImage(std::make_shared<const std::vector<uint8_t>>(std::move(head)), track.filename().string());
+		peek.reader->loadImage(std::make_shared<const std::vector<uint8_t>>(std::move(head)), utf8Of(track.filename()));
 		return peek;
 	}
 
@@ -861,14 +887,14 @@ namespace machine
 		sayDisc("disc mounted: ", disc);
 	}
 
-	std::unique_ptr<CdReader> loadDiscFromCue(const std::string& path)
+	std::unique_ptr<CdReader> loadDiscFromCue(const fs::path& path)
 	{
 		std::unique_ptr<CdReader> disc = readDisc(path);
 		insertDisc(disc.get());
 		return disc;
 	}
 
-	void putDriveDisc(const std::string& path)
+	void putDriveDisc(const fs::path& path)
 	{
 		std::unique_ptr<CdReader> disc = readDisc(path);
 		sayDisc("disc put in the drive: ", disc.get());
@@ -876,7 +902,7 @@ namespace machine
 		driveDisc = std::move(disc);
 	}
 
-	std::unique_ptr<CdReader> readDisc(const std::string& path)
+	std::unique_ptr<CdReader> readDisc(const fs::path& path)
 	{
 		// ACCEPTS A FOLDER, A DISC FOLDER (#15) OR A LOOSE FILE (.cue/.chd/.iso/.bin/.img, CHD since #89). It used to be folders only:
 		// a game saved as "X-Men vs. Street Fighter (Japan).cue" + its .bin next to it
@@ -891,49 +917,42 @@ namespace machine
 		const fs::file_status status = fs::status(path, statusError);
 		if(kind == DiscFile::NONE && !fs::is_directory(status))
 		{
-			if(status.type() == fs::file_type::not_found) throw DiscError(path + ": no such file or folder");
-			if(!fs::exists(status)) throw DiscError("can't read " + path + ": " + statusError.message());
-			throw DiscError(path + ": neither a disc image (.cue, .chd, .iso, .bin or .img) nor a folder");
+			if(status.type() == fs::file_type::not_found) throw DiscError(utf8Of(path) + ": no such file or folder");
+			if(!fs::exists(status)) throw DiscError("can't read " + utf8Of(path) + ": " + systemText(statusError));
+			throw DiscError(utf8Of(path) + ": neither a disc image (.cue, .chd, .iso, .bin or .img) nor a folder");
 		}
 		fs::path folder = path;
 		std::error_code listError;
 		// An error here (the path doesn't exist, no permission) reads as "not a folder": the listing below says it.
-		if(!fs::is_directory(path, listError)) folder = fs::path(path).parent_path();
+		if(!fs::is_directory(path, listError)) folder = path.parent_path();
 		// A bare name ("X.cue", run from its folder) has an empty parent, and listing "" throws a filesystem_error
 		// nothing caught: the run ended in a fail-fast (0xC0000409 on Windows) with no message (#85). Its folder is
 		// the current one, as "./X.cue" gives and as headless.mjs's dirname() returns.
 		if(folder.empty()) folder = ".";
 
 		// Listed with error codes: a folder the emulator can't list is a message and exit 1, not an exception.
-		std::vector<std::string> files;
-		for(fs::directory_iterator it(folder, listError), end; !listError && it != end; it.increment(listError))
-			files.push_back(it->path().filename().string());
-		if(listError)
-		{
-			{ std::ostringstream message; message << "can't list the disc's folder " << folder.string() << ": " << listError.message(); throw DiscError(message.str()); }
-		}
-
-		// Map name->name for resolveCueFile, resolving each .bin relative to the game's folder.
-		std::map<std::string, std::string> available;
-		for(const auto& n : files) available[n] = n; // case sensitive map for now, JS uses lower
+		std::vector<fs::path> files;
+		std::map<std::string, fs::path> available;   // for resolveCueFile, each .bin relative to the game's folder
+		if(!listFolder(folder, available, &files, listError))
+			throw DiscError("can't list the disc's folder " + utf8Of(folder) + ": " + systemText(listError));
 
 		// If we were given a specific .cue, .chd or loose image, IT IS THAT ONE. If we were given a folder, its first
 		// .cue is, and without one its first .chd (#89): a folder holding both a game's .cue/.bin and its CHD mounts
 		// the .cue/.bin, the image the CHD was made from.
-		std::string cueName;
-		std::string chdName;
-		std::string looseName;
-		const bool givenFile = path != folder.string();
+		fs::path cueName;
+		fs::path chdName;
+		fs::path looseName;
+		const bool givenFile = path.native() != folder.native();
 		const DiscFile givenKind = givenFile ? kind : DiscFile::NONE;
 		if(givenKind == DiscFile::CUE)
-			cueName = fs::path(path).filename().string();
+			cueName = path.filename();
 		else if(givenKind == DiscFile::CHD)
-			chdName = fs::path(path).filename().string();
+			chdName = path.filename();
 		else if(givenKind == DiscFile::IMAGE)
 		{
 			// The image given, not the folder's first cue or image, which ran another game than the one the gallery
 			// was asked for (#90; tests/app/library.cpp). A track of a cue is that cue's disc, its audio included.
-			looseName = fs::path(path).filename().string();
+			looseName = path.filename();
 			for(const auto& f : files)
 			{
 				if(discFileOf(f) != DiscFile::CUE) continue;
@@ -973,22 +992,24 @@ namespace machine
 		// its A.BIN is a .bin, which the loose-image search below would take as an image. The folder becomes the image
 		// satdisc would write from it, in memory, and the CD block reads it sector by sector as any image: no file is
 		// served above the sector.
-		if(fs::is_directory(path, listError) && isDiscFolder(files))
+		std::vector<std::string> names;
+		for(const auto& f : files) names.push_back(utf8Of(f));
+		if(fs::is_directory(path, listError) && isDiscFolder(names))
 		{
 			std::string error;
 			CdBin image = buildDiscFolderImage(folder, fullNamesDisc, error);
 			if(!image)
 			{
-				{ std::ostringstream message; message << "the disc folder " << folder.string() << " can't be a disc: " << error; throw DiscError(message.str()); }
+				{ std::ostringstream message; message << "the disc folder " << utf8Of(folder) << " can't be a disc: " << error; throw DiscError(message.str()); }
 			}
-			ok = reader->loadImage(image, folder.filename().string());
+			ok = reader->loadImage(image, utf8Of(folder.filename()));
 		}
 		else if(!cueName.empty())
 		{
 			std::ifstream cueFile(folder / cueName);
 			if(!cueFile.is_open())
 			{
-				{ std::ostringstream message; message << "failed to open cue file: " << cueName; throw DiscError(message.str()); }
+				{ std::ostringstream message; message << "failed to open cue file: " << utf8Of(cueName); throw DiscError(message.str()); }
 			}
 			std::stringstream buffer;
 			buffer << cueFile.rdbuf();
@@ -1006,7 +1027,7 @@ namespace machine
 				std::ifstream binFile(real, std::ios::binary);
 				if(!binFile.is_open())
 				{
-					{ std::ostringstream message; message << "failed to open bin file: " << real.string(); throw DiscError(message.str()); }
+					{ std::ostringstream message; message << "failed to open bin file: " << utf8Of(real); throw DiscError(message.str()); }
 				}
 				std::vector<uint8_t> data((std::istreambuf_iterator<char>(binFile)), std::istreambuf_iterator<char>());
 				mapOfBins[n] = std::make_shared<const std::vector<uint8_t>>(std::move(data)); // held once, the tracks share it (#42)
@@ -1024,7 +1045,7 @@ namespace machine
 		else
 		{
 			// No cue or CHD: the loose image given, or the folder's first .iso/.bin/.img.
-			std::string loose = looseName;
+			fs::path loose = looseName;
 			if(loose.empty()) for(const auto& f : files)
 			{
 				if(discFileOf(f) == DiscFile::IMAGE)
@@ -1035,15 +1056,15 @@ namespace machine
 			}
 			if(loose.empty())
 			{
-				{ std::ostringstream message; message << "The folder has no .cue or .iso/.bin/.img: " << folder.string(); throw DiscError(message.str()); }
+				{ std::ostringstream message; message << "The folder has no .cue or .iso/.bin/.img: " << utf8Of(folder); throw DiscError(message.str()); }
 			}
 			std::ifstream imgFile(folder / loose, std::ios::binary);
 			if(!imgFile.is_open())
 			{
-				{ std::ostringstream message; message << "failed to open image file: " << loose; throw DiscError(message.str()); }
+				{ std::ostringstream message; message << "failed to open image file: " << utf8Of(loose); throw DiscError(message.str()); }
 			}
 			std::vector<uint8_t> data((std::istreambuf_iterator<char>(imgFile)), std::istreambuf_iterator<char>());
-			ok = reader->loadImage(std::make_shared<const std::vector<uint8_t>>(std::move(data)), loose); // no copy (#42)
+			ok = reader->loadImage(std::make_shared<const std::vector<uint8_t>>(std::move(data)), utf8Of(loose)); // no copy (#42)
 		}
 
 		// mountDisc's own refusal (SystemBus::mountDisc), said before the disc is mounted

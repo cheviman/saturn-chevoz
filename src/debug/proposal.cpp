@@ -7,6 +7,7 @@
  *    Author:       Sebastian Toyos
  */
 #include "debug/proposal.h"
+#include "machine/host_text.h"
 
 #include "machine/json.h"
 
@@ -90,14 +91,14 @@ namespace
 	{
 		std::error_code error;
 		std::filesystem::create_directories(into, error);
-		if(error) throw DebugError("proposal: can't make " + into.u8string() + ": " + error.message());
+		if(error) throw DebugError("proposal: can't make " + into.u8string() + ": " + systemText(error));
 		for(int i = 1; i <= FOLDER_TRIES; i++)
 		{
 			const std::filesystem::path folder = into / (i == 1 ? slug : slug + "-" + std::to_string(i));
 			if(std::filesystem::exists(folder, error)) continue;
 			// False when another one made it first.
 			if(std::filesystem::create_directory(folder, error)) return folder;
-			if(error) throw DebugError("proposal: can't make " + folder.u8string() + ": " + error.message());
+			if(error) throw DebugError("proposal: can't make " + folder.u8string() + ": " + systemText(error));
 		}
 		throw DebugError("proposal: no free folder for " + slug + " in " + into.u8string());
 	}

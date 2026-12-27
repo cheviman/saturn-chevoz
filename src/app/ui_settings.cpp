@@ -11,6 +11,7 @@
  *    Author:       Sebastian Toyos
  */
 #include "app/ui_settings.h"
+#include "machine/host_text.h"
 #include "app/ui_theme.h"
 #include "app/ui_user.h"
 #include "app/bios_check.h"
@@ -1218,8 +1219,8 @@ namespace app
 		for(std::filesystem::directory_iterator it(std::filesystem::u8path(folder), ec), end; !ec && it != end; it.increment(ec))
 		{
 			std::error_code fe;
-			const std::string name = it->path().filename().u8string();
-			if(it->is_directory(fe) && !fe && !name.empty() && name[0] != '.' && name[0] != '$') found.push_back(it->path().u8string());
+			const std::string name = utf8Of(it->path().filename());
+			if(it->is_directory(fe) && !fe && !name.empty() && name[0] != '.' && name[0] != '$') found.push_back(utf8Of(it->path()));
 		}
 		std::sort(found.begin(), found.end());
 		return found;

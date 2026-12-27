@@ -7,6 +7,7 @@
  *    Author:       Sebastian Toyos
  */
 #include "debug/program.h"
+#include "machine/host_text.h"
 
 #include "debug/debugger.h"
 
@@ -15,6 +16,7 @@
 #include <cstring>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <system_error>
 
 namespace saturn
@@ -180,12 +182,12 @@ namespace debug
 		if(fs::is_directory(disc, ec))
 		{
 			fs::copy(disc, folder, fs::copy_options::recursive | fs::copy_options::overwrite_existing, ec);
-			if(ec) throw DebugError("can't copy the disc folder " + disc.u8string() + ": " + ec.message());
+			if(ec) throw DebugError("can't copy the disc folder " + disc.u8string() + ": " + systemText(ec));
 			// The 1st-read file is the root's first by name, IP.BIN apart (the system area, not a file of the root).
-			std::vector<std::string> names;
+			std::map<std::string, fs::path> names;   // by utf8Of, in order (#356: a listing's name never throws)
 			for(fs::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec))
-				if(it->is_regular_file(ec) && it->path().filename().u8string() != IP_NAME) names.push_back(it->path().filename().u8string());
-			if(!names.empty()) first = folder / fs::u8path(*std::min_element(names.begin(), names.end()));
+				if(it->is_regular_file(ec) && utf8Of(it->path().filename()) != IP_NAME) names[utf8Of(it->path().filename())] = it->path();
+			if(!names.empty()) first = names.begin()->second;
 			if(ipFrom.empty()) ipFrom = folder / IP_NAME;
 		}
 		if(ipFrom.empty())

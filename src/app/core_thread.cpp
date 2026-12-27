@@ -10,6 +10,7 @@
  */
 
 #include "app/core_thread.h"
+#include "machine/host_text.h"
 #include "debug/debugger.h"
 #include "debug/event_watch.h"
 #include "debug/log_taps.h"
@@ -269,9 +270,10 @@ namespace app
 		hasRun = true;
 		build();
 		if(eventWatch) eventWatch->reset();     // this power-on's alerts
-		applyBios(fs::path(biosPath).filename().string(), biosBytes.data(), biosBytes.size());
+		applyBios(utf8Of(pathFromUtf8(biosPath).filename()), biosBytes.data(), biosBytes.size());
 		biosImage = biosBytes;
-		try { reader = loadDiscFromCue(discPath); }
+		// The window's paths are UTF-8: argv's (SDL_main), a dialog's, a drop's, the library's, the MCP's (#356).
+		try { reader = loadDiscFromCue(pathFromUtf8(discPath)); }
 		catch(const DiscError& e) { error = e.what(); return false; }
 		if(const auto* info = reader->info())
 		{

@@ -11,6 +11,7 @@
  *    Author:       Sebastian Toyos
  */
 #include "app/ui_gallery.h"
+#include "machine/host_text.h"
 #include "app/icons.h"
 #include "app/region_check.h"
 #include "app/ui_theme.h"
@@ -137,7 +138,7 @@ namespace app
 			if(tab == TAB_TEST && !d.testDisc()) continue;
 			if(!needle.empty())
 			{
-				const std::string name = std::filesystem::path(d.path).filename().string();
+				const std::string name = utf8Of(pathFromUtf8(d.path).filename());
 				if(lower(d.title).find(needle) == std::string::npos && lower(d.product).find(needle) == std::string::npos
 					&& lower(name).find(needle) == std::string::npos) continue;
 			}

@@ -12,6 +12,7 @@
  *    Author:       Sebastian Toyos
  */
 #include "debug/debugger.h"
+#include "machine/host_text.h"
 #include "debug/event_watch.h"
 #include "debug/symbols.h"
 #include "debug/log_stream.h"
@@ -183,7 +184,7 @@ namespace debug
 			{
 				std::error_code ec;
 				const fs::path root = fs::temp_directory_path(ec);
-				if(ec) throw DebugError("no temporary folder: " + ec.message());
+				if(ec) throw DebugError("no temporary folder: " + systemText(ec));
 				const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
 				for(int i = 0; i < 100; i++)
 				{
@@ -260,7 +261,7 @@ namespace debug
 			std::string ext = path.extension().u8string();
 			std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
 			// The loader's own list (#233): it refuses any other file too, but here the reason names a program's ways in.
-			const DiscFile kind = discFileOf(path.filename().u8string());   // the name alone: only its extension counts
+			const DiscFile kind = discFileOf(path.filename());   // the name alone: only its extension counts
 			if(kind == DiscFile::NONE)
 				throw DebugError(options.disc + ": neither a disc (.cue, .chd, .iso, .bin, .img or a folder), nor an ELF; a bare "
 					"binary needs its load `address`");
@@ -1333,8 +1334,7 @@ namespace debug
 		if(options.disc.empty()) chooseCartridge(nullptr);
 		else
 		{
-			// The path arrives as UTF-8 (a JSON message's); the loader takes the host's narrow encoding, as argv gives it.
-			try { reader = loadDiscFromCue((programFolder ? programFolder->path : given).string()); }
+			try { reader = loadDiscFromCue(programFolder ? programFolder->path : given); }
 			catch(const DiscError& e) { throw DebugError(e.what()); }
 			catch(const std::exception& e) { throw DebugError("disc " + options.disc + ": " + e.what()); }
 			const auto* info = reader->info();

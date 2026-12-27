@@ -43,6 +43,7 @@
 #include "headless/vdp2_reads.h"
 #include "headless/disc_folder.h"
 #include "headless/mcp.h"
+#include "machine/host_text.h"
 #include "debug/gdb_stub.h"
 #include "debug/log_stream.h"
 #include "debug/log_taps.h"
@@ -180,7 +181,7 @@ int main(int argc, char** argv)
 			for(int i = 2; i < argc; i += 2)
 			{
 				const std::string option = argv[i];
-				if(i + 1 < argc && option == "--bios") mcp.bios = argv[i + 1];
+				if(i + 1 < argc && option == "--bios") mcp.bios = utf8Of(fs::path(argv[i + 1]));   // the MCP's paths are UTF-8 (#356)
 				else if(i + 1 < argc && option == "--cart") mcp.cart = argv[i + 1];
 				else if(i + 1 < argc && option == "--proposals") mcp.proposals = argv[i + 1];
 				else if(i + 1 < argc && option == "--gh") mcp.gh = argv[i + 1];

@@ -8,6 +8,7 @@
  */
 
 #include "machine/chd_disc.h"
+#include "machine/host_text.h"
 #include "machine/machine.h"
 
 #include <libchdr/chd.h>
@@ -159,7 +160,7 @@ namespace
 
 ChdAsCue readChdAsCue(const std::filesystem::path& path)
 {
-	const std::string name = path.string();
+	const std::string name = utf8Of(path);
 	auto file = openRead(path);
 	if(!file) throw DiscError("can't open the CHD " + name);
 

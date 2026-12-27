@@ -7,6 +7,7 @@
  *    Author:       Sebastian Toyos
  */
 #include "headless/heaps_out.h"
+#include "machine/host_text.h"
 
 #include "debug/symbols.h"
 
@@ -23,7 +24,7 @@ bool HeapsWriter::open(const std::string& path, const std::string& elf, bool vid
 	this->_video = video;
 	try
 	{
-		const debug::Symbols symbols(std::filesystem::u8path(elf));
+		const debug::Symbols symbols(pathFromUtf8(elf));
 		this->_tracker = std::make_unique<debug::HeapTracker>(debug::heapLayout(symbols));
 		if(video) this->_tracker->watchSoundRam();
 	}
@@ -42,7 +43,7 @@ bool HeapsWriter::close(std::string& error)
 	const auto& frames = this->_tracker->frames();
 	const bool seen = std::any_of(frames.begin(), frames.end(), [](const debug::HeapTracker::Frame& f)
 		{ return std::find(f.present.begin(), f.present.end(), true) != f.present.end(); });
-	std::ofstream file(std::filesystem::u8path(this->_path), std::ios::binary | std::ios::trunc);
+	std::ofstream file(pathFromUtf8(this->_path), std::ios::binary | std::ios::trunc);
 	file << this->_tracker->json();
 	file.close();
 	if(file.fail()) { error = "can't write " + this->_path; return false; }
