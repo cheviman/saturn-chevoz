@@ -5,10 +5,10 @@
  *                  hardware manual, section 13: the bit time of BRR's formula (13.2.8), a bit read in its middle
  *                  (figure 13.21, p. 382), RDR and the flags at the first stop bit's sample (13.3.2), tables 13.12 and
  *                  13.14 for the errors, 13.3.3 for the multiprocessor bit, 13.3.4 for the clocked mode. Each error
- *                  case has its control, the same with nothing wrong.
- *    Version:      0.1.0
+ *                  case has its control, the same with nothing wrong. The DMAC started by RXI and TXI (#352): 9.2.6, 13.4.
+ *    Version:      0.1.1
  *    Created:      26-12-2026
- *    Modified:     26-12-2026
+ *    Modified:     27-12-2026 (0.1.1: #352)
  *    Author:       Sebastian Toyos
  */
 #include "bus.h"
@@ -344,6 +344,99 @@ void stateAndPeek()
 	check((ssr & SSR_RDRF) && rdr == 0x41 && was.data == is.data, "peek_sees_it_and_changes_nothing", hex(ssr) + " " + hex(rdr));
 }
 
+// THE DMAC's REQUESTS (#352): channel 0 sends on TXI, channel 1 receives on RXI (9.2.6, p. 242; 13.4, p. 380).
+constexpr uint32_t DRCR0 = 0xFFFFFE71, DRCR1 = 0xFFFFFE72, SAR0 = 0xFFFFFF80, DAR0 = 0xFFFFFF84, TCR0 = 0xFFFFFF88,
+	CHCR0 = 0xFFFFFF8C, SAR1 = 0xFFFFFF90, DAR1 = 0xFFFFFF94, TCR1 = 0xFFFFFF98, CHCR1 = 0xFFFFFF9C, DMAOR = 0xFFFFFFB0;
+constexpr uint8_t SCR_TIE = 0x80;
+constexpr uint32_t TO = 0x4000, FROM = 0x5000;
+
+void arm(Rig& r, uint8_t drcr, uint32_t chcr, uint32_t source = RDR)
+{
+	r.cpu->writeByte(DRCR1, drcr);
+	r.cpu->writeLong(SAR1, source);
+	r.cpu->writeLong(DAR1, TO);
+	r.cpu->writeLong(TCR1, 2);
+	r.cpu->writeLong(CHCR1, chcr);
+	r.cpu->writeLong(DMAOR, 1);
+}
+
+void dmaReceive()
+{
+	const SciFormat f = format();
+	Rig r(SCR_RE | SCR_RIE);
+	g_bus.ram.fill(0);
+	r.cpu->writeWord(IPRB, SCI_LEVEL << 12);
+	arm(r, 1, 0x4001);
+	for(int i = 0; i < 3; i++) r.put(f.make(static_cast<uint8_t>(0x41 + i), false, START + i * 10 * BIT));
+	r.at(SAMPLE_8N1 - 1);
+	check(g_bus.ram[TO] == 0, "dma_nothing_before_the_sample", hex(g_bus.ram[TO]));
+	const uint8_t first = r.at(SAMPLE_8N1);
+	r.cpu->sciRxRefresh();
+	r.cpu->step();
+	check(g_bus.ram[TO] == 0x41 && !(first & SSR_ORER) && r.cpu->readLong(TCR1) == 1 && r.cpu->readLong(DAR1) == TO + 1,
+		"dma_takes_rdr_one_byte_a_request", hex(g_bus.ram[TO]));
+	check(!(r.cpu->readByte(SSR) & SSR_RDRF) && r.cpu->irqLevelMax <= 0, "dma_clears_rdrf_and_the_cpu_is_not_asked", "");
+	r.cpu->cycles = SAMPLE_8N1 + 10 * BIT;
+	r.cpu->step();
+	check(g_bus.ram[TO + 1] == 0x42 && (r.cpu->readLong(CHCR1) & 2) && r.cpu->readLong(TCR1) == 0, "dma_te_after_the_count", "");
+	r.cpu->cycles = SAMPLE_8N1 + 20 * BIT;
+	r.cpu->step();
+	check((r.cpu->readByte(SSR) & SSR_RDRF) && r.cpu->readByte(RDR) == 0x43 && g_bus.ram[TO + 2] == 0,
+		"dma_done_leaves_rxi_to_the_cpu", "");
+
+	check(r.cpu->readByte(DRCR1) == 1, "dma_drcr_reads_back", "");
+
+	// The controls: the request not selected, a word's size, a source that isn't RDR.
+	const struct { const char* name; uint8_t drcr; uint32_t chcr, source; } none[] = {
+		{ "control_dreq_selected_moves_nothing", 0, 0x4001, RDR }, { "dma_word_size_moves_nothing", 1, 0x4401, RDR },
+		{ "dma_source_not_rdr_moves_nothing", 1, 0x4001, TDR } };
+	for(const auto& c : none)
+	{
+		Rig n(SCR_RE | SCR_RIE);
+		g_bus.ram.fill(0);
+		arm(n, c.drcr, c.chcr, c.source);
+		n.put(f.make(0x41, false, START));
+		n.cpu->cycles = SAMPLE_8N1;
+		n.cpu->step();
+		check(g_bus.ram[TO] == 0 && (n.cpu->readByte(SSR) & SSR_RDRF) && n.cpu->readLong(TCR1) == 2, c.name, "");
+	}
+
+	// A byte already waiting when the channel is enabled is taken then.
+	Rig late(SCR_RE | SCR_RIE);
+	g_bus.ram.fill(0);
+	late.put(f.make(0x45, false, START));
+	late.at(SAMPLE_8N1);
+	late.cpu->step();
+	arm(late, 1, 0x4001);
+	check(g_bus.ram[TO] == 0x45 && !(late.cpu->readByte(SSR) & SSR_RDRF), "dma_takes_a_standing_request", "");
+}
+
+void dmaSend()
+{
+	for(int selected = 1; selected >= 0; selected--)
+	{
+		Rig r(0);
+		std::string out;
+		r.cpu->sciOut = [&out](const saturn::Sh2&, int64_t, uint8_t byte) { out += static_cast<char>(byte); };
+		g_bus.ram.fill(0);
+		for(int i = 0; i < 3; i++) g_bus.ram[FROM + i] = static_cast<uint8_t>('A' + i);
+		r.cpu->writeByte(DRCR0, selected ? 2 : 0);
+		r.cpu->writeLong(SAR0, FROM);
+		r.cpu->writeLong(DAR0, TDR);
+		r.cpu->writeLong(TCR0, 3);
+		r.cpu->writeLong(CHCR0, 0x1001);
+		r.cpu->writeLong(DMAOR, 1);
+		r.cpu->writeByte(SCR, SCR_TE | SCR_TIE);
+		// A goes to TSR at once and B waits in TDR; C follows when A has gone, 10 bits later.
+		const uint32_t atOnce = r.cpu->readLong(TCR0);
+		for(int k = 1; k <= 4; k++) { r.cpu->cycles = k * 10 * BIT; r.cpu->step(); }
+		if(selected)
+			check(atOnce == 1 && out == "ABC" && (r.cpu->readLong(CHCR0) & 2), "dma_sends_by_txi", out);
+		else
+			check(atOnce == 3 && out.empty(), "control_txi_not_selected_sends_nothing", out);
+	}
+}
+
 }
 
 int main()
@@ -357,6 +450,8 @@ int main()
 	multiprocessor();
 	clocked();
 	stateAndPeek();
+	dmaReceive();
+	dmaSend();
 	std::printf("%d failures\n", g_fail);
 	return g_fail == 0 ? 0 : 1;
 }

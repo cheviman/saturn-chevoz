@@ -6,8 +6,10 @@
  *                  ENQ is answered ACK, for a PC program to know the receiver is on; '#' is echoed and then nothing is
  *                  read for a while, with the interrupts masked, so the bytes behind it overrun. -DPARITY: even parity.
  *                  -DBLOCK=<side> (0 or 1), for two emulators joined: each CPU sends a block of its own while it takes
- *                  the other's, then sends what it took.
- *    Version:      0.1.0
+ *                  the other's, then sends what it took. -DDMA (#352): after '>' (answered '+') the DMAC takes a block of
+ *                  DMA_BYTES on RXI and sends it back on TXI; then "r<n>t<n>", the RXI and TXI the CPU took, 0 and 1.
+ *                  -DNO_REQUEST with it: DRCR left at DREQ, which nobody asserts, so no block comes back.
+ *    Version:      0.1.1
  *    Created:      26-12-2026
  *    Modified:     26-12-2026
  *    Author:       Sebastian Toyos
@@ -23,6 +25,7 @@
 #define RDR (*(volatile uint8_t*)0xFFFFFE05u)
 #define IPRB (*(volatile uint16_t*)0xFFFFFE60u)
 #define VCRA (*(volatile uint16_t*)0xFFFFFE62u)
+#define SCR_TIE 0x80
 #define SCR_RIE 0x40
 #define SCR_TE 0x20
 #define SCR_RE 0x10
@@ -37,6 +40,25 @@
 #define SCI_LEVEL 12
 #define ERI_VECTOR 0x40
 #define RXI_VECTOR 0x41
+#define TXI_VECTOR 0x42
+// VCRB (5.3.5) and the DMAC (SH7604 hardware manual, table 9.2): channel 0 sends, channel 1 receives.
+#define VCRB (*(volatile uint16_t*)0xFFFFFE64u)
+#define DRCR0 (*(volatile uint8_t*)0xFFFFFE71u)
+#define DRCR1 (*(volatile uint8_t*)0xFFFFFE72u)
+#define SAR0 (*(volatile uint32_t*)0xFFFFFF80u)
+#define DAR0 (*(volatile uint32_t*)0xFFFFFF84u)
+#define TCR0 (*(volatile uint32_t*)0xFFFFFF88u)
+#define CHCR0 (*(volatile uint32_t*)0xFFFFFF8Cu)
+#define SAR1 (*(volatile uint32_t*)0xFFFFFF90u)
+#define DAR1 (*(volatile uint32_t*)0xFFFFFF94u)
+#define TCR1 (*(volatile uint32_t*)0xFFFFFF98u)
+#define CHCR1 (*(volatile uint32_t*)0xFFFFFF9Cu)
+#define DMAOR (*(volatile uint32_t*)0xFFFFFFB0u)
+#define CHCR_TE 0x2u
+// Byte, the memory side up, the other fixed, AR = 0, DS = 1 (the note in 9.2.6), DE = 1.
+#define CHCR_SEND 0x1041u
+#define CHCR_RECEIVE 0x4041u
+#define DMA_BYTES 200
 // SSHON (ST-169-R1, table 2.3, p. 12) by the SMPC's COMREG, cache-through.
 #define SMPC_COMREG (*(volatile uint8_t*)0x2010001Fu)
 #define SMPC_SF (*(volatile uint8_t*)0x20100063u)
@@ -50,12 +72,13 @@ extern uint32_t bss_start[], bss_end[];
 void start(void);
 void eri(void) __attribute__((interrupt_handler));
 void rxi(void) __attribute__((interrupt_handler));
+void txi(void) __attribute__((interrupt_handler));
 
 // Both SH-2s take the same reset vector (SH7604 hardware manual, table 4.4). ERI's and RXI's vectors are the ones
 // VCRA gives; VBR is 0 from the reset.
-__attribute__((section(".vectors"), used)) const uintptr_t vectors[RXI_VECTOR + 1] = {
+__attribute__((section(".vectors"), used)) const uintptr_t vectors[TXI_VECTOR + 1] = {
 	(uintptr_t)start, 0x06100000u, (uintptr_t)start, 0x06100000u,
-	[ERI_VECTOR] = (uintptr_t)eri, [RXI_VECTOR] = (uintptr_t)rxi,
+	[ERI_VECTOR] = (uintptr_t)eri, [RXI_VECTOR] = (uintptr_t)rxi, [TXI_VECTOR] = (uintptr_t)txi,
 };
 
 // The slave takes its own stack: BCR1's MASTER bit, 15 of the word at H'FFFFFFE2, is 1 on it (7.2.1).
@@ -106,10 +129,15 @@ static uint8_t take_byte(void)
 	return byte;
 }
 
+// The interrupts the CPU takes in the DMAC's test (#352).
+static volatile unsigned taken_rxi[2], taken_txi[2];
+
+void txi(void) { SCR = SCR_TE | SCR_RE; taken_txi[self()]++; }
 void eri(void) { take_errors(SSR, &rings[self()]); }
 void rxi(void)
 {
 	(void)SSR;
+	taken_rxi[self()]++;
 	push(&rings[self()], take_byte());
 }
 
@@ -134,7 +162,50 @@ static void open_sci(uint8_t scr)
 	SCR = scr;
 }
 
-#ifdef BLOCK
+#ifdef DMA
+static uint8_t poll_byte(void)
+{
+	while(!(SSR & SSR_RDRF)) {}
+	return take_byte();
+}
+
+static void serve(int cpu)
+{
+	// Uncached: the DMAC writes it behind the cache's back.
+	const uintptr_t buffer = 0x26080000u + (uintptr_t)cpu * 0x1000u;
+	IPRB = SCI_LEVEL << 12;
+	VCRA = ERI_VECTOR << 8 | RXI_VECTOR;
+	VCRB = TXI_VECTOR << 8;
+	open_sci(SCR_TE | SCR_RE);
+	for(uint8_t byte = poll_byte(); byte != '>'; byte = poll_byte())
+		if(byte == ENQ) send(ACK);
+	set_mask(0);
+	DMAOR = 1;
+#ifndef NO_REQUEST
+	DRCR1 = 1;   // RXI
+	DRCR0 = 2;   // TXI
+#endif
+	SAR1 = 0xFFFFFE05u;
+	DAR1 = buffer;
+	TCR1 = DMA_BYTES;
+	CHCR1 = CHCR_RECEIVE;
+	SCR = SCR_TE | SCR_RE | SCR_RIE;
+	send('+');
+	while(!(CHCR1 & CHCR_TE)) {}
+	while(!(SSR & SSR_TDRE)) {}
+	SAR0 = buffer;
+	DAR0 = 0xFFFFFE03u;
+	TCR0 = DMA_BYTES;
+	CHCR0 = CHCR_SEND;
+	SCR = SCR_TE | SCR_RE | SCR_TIE;   // TDRE stands: the request is up
+	while(!(CHCR0 & CHCR_TE) || !taken_txi[cpu]) {}
+	send('r');
+	send((uint8_t)('0' + taken_rxi[cpu]));
+	send('t');
+	send((uint8_t)('0' + taken_txi[cpu]));
+	for(;;) {}
+}
+#elif defined(BLOCK)
 // The block CPU `cpu` of side `side` sends: four different texts.
 static uint8_t block_byte(int side, int cpu, int i) { return (uint8_t)(i * 7 + side * 64 + cpu * 128 + 1); }
 
