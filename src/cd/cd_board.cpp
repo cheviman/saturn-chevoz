@@ -521,6 +521,9 @@ void CdBoard::eject()
 //? A seek by track, and a Seek with no sector after it, take the figure of their distance: only Plays by FAD were
 //? measured. A ring seek cut short leaves the pickup where it started, as any seek (cdblock.h): the console wasn't
 //? measured, nor where it leaves the pickup after the check.
+//? With these times Virtua Fighter 2 (Japan) does not boot on our firmware: a Play from a pause, 290 sectors ahead,
+//? is read past its end with no Pause (08H) ever sent to the drive, and the block stays BUSY. It boots with that seek
+//? one sector period shorter or longer, so it is a race that the time exposes, not a figure to tune here (#354).
 //? Not modelled: the longer first Play after the spin-up (CD_PLAY_LOCK_CONSOLE_MS), and a seek from stopped or from a
 //? TOC read, which keep the library's seek_cycles.
 uint64_t CdBoard::seekProvider(void* user, const cdblock_seek* seek)
