@@ -1,9 +1,9 @@
 /**
  *    Name:         vdp1.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.22
+ *    Version:      0.1.23
  *    Created:      17-11-2026
- *    Modified:     26-12-2026 (0.1.22: #304, the change on its measured cycle; 0.1.21: #343, the erase at 8 bits a dot: X1 in 16 dots and EWDR's two bytes; 0.1.20: #318, in the rotation and HDTV modes every erase stops at the V blank's dots), 22-12-2026 (0.1.19: #329, the V blank's erase made at the blank's end, on the display bank, and no longer at the next drawing's start; 0.1.18: #329, the V blank's erase goes by VBE as of the first H-Blank-IN after V-Blank-IN; 0.1.17: #315, the V blank's erase reaches the rows the console's does, past Table 4.5's),
+ *    Modified:     27-12-2026 (0.1.23: the 1-cycle erase goes by the EWDR, EWLR and EWRR of the change that displayed the bank); 26-12-2026 (0.1.22: #304, the change on its measured cycle; 0.1.21: #343, the erase at 8 bits a dot: X1 in 16 dots and EWDR's two bytes; 0.1.20: #318, in the rotation and HDTV modes every erase stops at the V blank's dots), 22-12-2026 (0.1.19: #329, the V blank's erase made at the blank's end, on the display bank, and no longer at the next drawing's start; 0.1.18: #329, the V blank's erase goes by VBE as of the first H-Blank-IN after V-Blank-IN; 0.1.17: #315, the V blank's erase reaches the rows the console's does, past Table 4.5's),
  *                  21-12-2026 (0.1.16: #262, the walk's record for the video viewers; #315: the V blank's erase stops where its dots run out; #161: the manual erase, of the display bank in the field after V-Blank-OUT takes it),
  *                  18-12-2026 (#207: every part takes the time the console gives it)
  *    Author:       Sebastian Toyos
@@ -134,6 +134,7 @@ Vdp1::Vdp1(SystemBus* bus)
 	  lastPlot(false),
 	  lastErase(false),
 	  _eraseDisplayed(false),
+	  _eraseShown{0, 0, 0},
 	  _changeDue(false),
 	  _changeFbcr(0),
 	  _eraseDue(false),
@@ -426,24 +427,35 @@ void Vdp1::plot()   //!wip, 03-12-2026
     // console with sdk/tests/clock_change (#153, 04-12-2026): PTMR at 00B, the bank the CPU sees reads EWDR inside the
     // erase area from the second field of the 1-cycle mode on, and the first field after FCM goes from 1 to 0 hands it
     // a bank not yet erased. A bank displayed in a 1-cycle field is erased by the time it is handed back to drawing,
-    // so it is erased here, when it is handed back; a drawing started now erases it as it always did (_erase below).
+    // so it is erased here, when it is handed back, whether or not a drawing starts now.
+    // With the EWDR, EWLR and EWRR of the change that put it on the screen, whatever the registers and FBCR say by now:
+    // the three change "with the switching of the frame buffer" (System Register Settings Switch Timing, p. 35), and
+    // that field's erase is made while it is displayed. Daytona USA's race writes EWDR 8000H over 320 dots before one
+    // 1-cycle change and EWDR 0 over 352 and FBCR 11B some 100 to 250 cycles after it: taken at the handing back, the
+    // bank shown before that change got the black meant for the one after it, and showed it 300 fields later.
+    //? Not measured: whether a write made in the display, or in line 0 past the change, reaches the lines still to erase.
     //? Where in the field the console erases (behind the beam, as the manual's figure has it) is not measured: what
     //? the displayed picture shows of it is the composed bank's, not erased while it is shown.
-    const bool eraseHanded = this->_eraseDisplayed && change && !start;
+    const bool eraseHanded = this->_eraseDisplayed && change;
     if(change) this->_changeBanks(this->_changeFbcr);
     else this->lastSwap = false;
-    if(change) this->_eraseDisplayed = (this->_changeFbcr & 0x2) == 0;
+    if(eraseHanded) this->_erase(true);
+    if(change)
+    {
+        this->_eraseDisplayed = (this->_changeFbcr & 0x2) == 0;
+        this->_eraseShown = this->_eraseRegsNow();
+    }
     if(start)
     {
         this->_cutDrawing(now);
-        this->_erase();
+        // The first field of the 1-cycle mode hands a bank that no field has erased; it is erased at the start, as before.
+        if(!eraseHanded) this->_erase();
         this->_beginDrawing(now);
         this->_drawUntil = nextChange;
         this->walkTo(now);
     }
     else
     {
-        if(eraseHanded) this->_erase(true);
         // No change: the drawing goes on in the next field (manual mode; until a change is asked for, the
         // characters go into the back screen, 4.2, p. 39).
         if(this->_activeDraw && this->_drawEndAt < 0)
@@ -868,7 +880,8 @@ void Vdp1::_erase(bool displayed)
     const bool vblank = !displayed && (this->_fbcr() & 0x2) != 0;
     // In worker mode the actual fill is done by the worker on ITS banks; here only
     // the request is consumed and the trace is left (lastErase), as always.
-    if(!this->workerMode) this->_eraseFill(this->bus->vdp1Fb, vblank ? this->_eraseVBlankDots() : this->_eraseDisplayDots());
+    if(!this->workerMode) this->_eraseFill(this->bus->vdp1Fb, vblank ? this->_eraseVBlankDots() : this->_eraseDisplayDots(),
+                                           displayed ? this->_eraseShown : this->_eraseRegsNow());
     this->bus->vdp1EraseManual = false;
     this->lastErase = true;
 }
@@ -877,7 +890,7 @@ void Vdp1::_erase(bool displayed)
 // field's display (FBCR 010B, VBE 0: 4.4, p. 48), so it reaches the whole area, but for the rotation and HDTV modes.
 void Vdp1::_eraseDisplay()
 {
-    if(!this->workerMode) this->_eraseFill(this->_fbDisplay, this->_eraseDisplayDots());
+    if(!this->workerMode) this->_eraseFill(this->_fbDisplay, this->_eraseDisplayDots(), this->_eraseRegsNow());
 }
 
 // The dots of an erase that the normal and high-resolution modes make in the display (#318).
@@ -904,10 +917,15 @@ uint32_t Vdp1::_eraseVBlankDots()   //ok, 22-12-2026
         * (rasters - ERASE_DISPLAYED[vreso] - ERASE_LOST_RASTERS);
 }
 
-void Vdp1::_eraseFill(std::vector<uint8_t>& fb, uint32_t dots)
+Vdp1::EraseRegs Vdp1::_eraseRegsNow()
+{
+    return {this->_ewdr(), this->_ewlr(), this->_ewrr()};
+}
+
+void Vdp1::_eraseFill(std::vector<uint8_t>& fb, uint32_t dots, const EraseRegs& regs)
 {
     {
-        const uint16_t ewdr = this->_ewdr(), ewlr = this->_ewlr(), ewrr = this->_ewrr();
+        const uint16_t ewdr = regs.ewdr, ewlr = regs.ewlr, ewrr = regs.ewrr;
         // X1 counts in 8 dots at 16 bits a dot and in 16 at 8 (ST-013-R3 pp. 46-47), as X3 does below (#343).
         const uint32_t x1 = ((ewlr >> 9) & 0x3F) * (this->_fbBpp == 2 ? 8 : 16);
         const uint32_t y1 = ewlr & 0x1FF;
@@ -1026,7 +1044,7 @@ void Vdp1::_eraseVBlank()   //!wip, 22-12-2026
 	//? The worker isn't in the build (#146): there the bank would still come back whole until a drawing starts.
 	if(this->workerMode) { this->bus->vdp1EraseManual = true; return; }
 	this->_configureGeometry();   // TVMR as the blank leaves it: _eraseFill goes by the bank's width and depth
-	this->_eraseFill(this->_fbDisplay, this->_eraseVBlankDots());
+	this->_eraseFill(this->_fbDisplay, this->_eraseVBlankDots(), this->_eraseRegsNow());
 	this->lastErase = true;
 }
 
