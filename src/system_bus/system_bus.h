@@ -1114,6 +1114,13 @@ public:
     bool _cdEndReached();
     void _cdVerifyResume();
     void cdTick(double sectors);   // a fraction of a sector per segment (the JS number)
+    // Whether a command taken still has something to come: a late flag, a setting under way or a copy (#180).
+    bool cdPending() const
+    {
+        for(const double rest : cd->lateRest)
+            if(rest > 0) return true;
+        return cd->settingRest > 0 || cd->copy.active;
+    }
     void cdPeriodic();     // once a field: a block CDON released coming up (#103)
     void _cdOpenTray();    // the tray opened by 05
     void _cdCutGet(int32_t pnum);   // an open get loses its reader (48 bit 3, 52)

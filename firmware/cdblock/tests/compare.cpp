@@ -8,7 +8,7 @@
  *                  spec/cdblock/native.md or the section it comes from.
  *    Version:      0.1.0
  *    Created:      26-12-2026
- *    Modified:     26-12-2026
+ *    Modified:     27-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "system_bus/system_bus.h"
@@ -85,6 +85,9 @@ namespace
 			bus->writeWord(HIRQ, 0);
 			for(uint32_t i = 0; i < 4; i++) bus->writeWord(CR1 + CR_STEP * i, cr[i]);
 			for(int i = 0; i < TURNS && bus->cdCmdPending >= 0; i++) bus->cdTick(0.01);
+			// Its DRDY, ESEL, EHST and copies come after CMOK, as the firmware's idle() lets them on this side.
+			for(int i = 0; i < TURNS && bus->cdPending(); i++) bus->cdTick(0.01);
+			if(bus->cdPending()) check(false, "the high-level block still has a flag or a copy to come after its command");
 			Result r;
 			for(uint32_t i = 0; i < 4; i++) r.cr[i] = bus->readWord(CR1 + CR_STEP * i);
 			// Its CR1 carries the CD-ROM flag in bit 7 of the low byte, which the firmware's report reads 0 after a
