@@ -8258,13 +8258,20 @@ bool SystemBus::_cdFlsCoroutine()
 	case 1:
 	authWait:
 	{
-		if(!this->_cdFlsTakeBuf()) return false;
-		cd.authType = 0x00;
-
+		// The header is looked for in up to 15 sectors from frame 150, ending at the first that isn't mode 1
+		// (spec/cdblock/auth.md, "The disc check", step 3, native.md auth#3).
+		//? The ring check that follows it isn't made: an image carries no ring, and its disc is taken as pressed.
 		const char* magic = "SEGA SEGASATURN ";
-		bool ok = true;
-		for(int i = 0; i < 16; i++)
-			if(fls.pbuf[i] != static_cast<uint8_t>(magic[i])) { ok = false; break; }
+		bool ok = false;
+		for(;;)
+		{
+			if(cd.part[fls.pnum].size() <= fls.authHeld) return false;
+			const bool mode1 = cd.data[cd.part[fls.pnum][fls.authHeld] * CD_SECTOR_SIZE + 15] == 0x01;
+			this->_cdFlsTakeBuf();
+			fls.pbufOffs = 0;
+			ok = std::memcmp(fls.pbuf.data(), magic, 16) == 0;
+			if(ok || !mode1 || ++fls.totalCount >= 15) break;
+		}
 		cd.authType = ok ? 0x04 : 0x02;   // 4 = valid Saturn disc, 2 = non-Saturn data
 
 		this->_cdSetConnectionDrive(0xFF);
