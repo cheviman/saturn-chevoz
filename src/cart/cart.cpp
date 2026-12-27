@@ -3,7 +3,7 @@
  *    Description:  Ported from htmlsaturn (comments kept); the Action Replay's flash and Comms Link (#295) are chevoz's.
  *    Version:      0.4.0
  *    Created:      17-11-2026
- *    Modified:     26-12-2026 (0.4.0: the flash's image, #316, and the Comms Link's PC side, #317), 21-12-2026 (0.3.0: the Action Replay, #295), 29-11-2026
+ *    Modified:     27-12-2026 (#355: 0.5.0: the NetLink), 26-12-2026 (0.4.0: the flash's image, #316, and the Comms Link's PC side, #317), 21-12-2026 (0.3.0: the Action Replay, #295), 29-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -71,6 +71,10 @@ const CartSpec CART_SPECS[10] =
 	{ "RAM cart 1 MB (8 Mbit DRAM)", 0x5A, CART_CTG_UNMEASURED, 0x100000, "dram", 0 },
 	{ "RAM cart 4 MB (32 Mbit DRAM)", 0x5C, CART_CTG_UNMEASURED, 0x400000, "dram", 0 },
 
+	// --- NetLink modem (#355): Yabause's CART_NETLINK, index 8 ---
+	//? What its ID byte reads is in no source: the empty slot's 0xFF.
+	{ "NetLink modem", 0xFF, CART_CTG_UNMEASURED, 0, nullptr, 0 },
+
 	// --- ROM cart (KOF'95, Ultraman) ---
 	// Yabause sets cartid=0xFF with the comment "I have no idea what the real
 	// id is", and Mednafen (rom.c) simply registers no ID handler: so
@@ -110,6 +114,7 @@ Cartridge::Cartridge(int type)
 
 	// The Action Replay's two flash chips (#295), and the Comms Link with nothing on its other end.
 	if(type == Cartridge::ACTION_REPLAY) this->flash.resize(AR_FLASH_CHIPS);
+	if(type == Cartridge::NETLINK) this->netlink = std::make_unique<NetLink>();
 	this->linkInput = 0;
 	this->linkOutput = 0;
 	this->linkByteReady = false;
@@ -367,6 +372,7 @@ void Cartridge::powerOn()
 	this->linkInput = 0;
 	this->linkOutput = 0;
 	this->linkByteReady = false;
+	if(this->netlink) this->netlink->reset();
 }
 
 std::vector<uint8_t> Cartridge::flashImage() const

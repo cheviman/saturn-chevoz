@@ -3,7 +3,7 @@
  *    Description:  Sega Saturn A-bus cartridge emulation (DRAM, Backup RAM, ROM); a line-for-line port of htmlsaturn's cart.js.
  *    Version:      0.4.0
  *    Created:      16-11-2026
- *    Modified:     26-12-2026 (0.4.0: the flash's image, #316, and the Comms Link's PC side, #317), 21-12-2026 (0.3.0: the Action Replay, #295), 23-11-2026
+ *    Modified:     27-12-2026 (#355: 0.5.0: the NetLink), 26-12-2026 (0.4.0: the flash's image, #316, and the Comms Link's PC side, #317), 21-12-2026 (0.3.0: the Action Replay, #295), 23-11-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -15,8 +15,10 @@
 #include <string>
 #include <array>
 #include <functional>
+#include <memory>
 
 #include "cart/at29c010a.h"
+#include "cart/netlink.h"
 
 namespace saturn {
 
@@ -134,6 +136,7 @@ public:
     static constexpr int BACKUP_4M   = 5;   // CART_BACKUPRAM32MBIT  (32 Mbit -> 4 MB usable)
     static constexpr int RAM_1M      = 6;   // CART_DRAM8MBIT
     static constexpr int RAM_4M      = 7;   // CART_DRAM32MBIT
+    static constexpr int NETLINK     = 8;   // CART_NETLINK (#355)
     static constexpr int ROM_16M     = 9;   // CART_ROM16MBIT
 
     // type: one of the constants above. Without an argument -> no cartridge.
@@ -261,6 +264,9 @@ public:
     // false while it has none; linkToPc takes each byte the Saturn writes to OUTPUT. The host's wiring, as clock.
     std::function<bool(uint8_t&)> linkFromPc;
     std::function<void(uint8_t)> linkToPc;
+    // The NetLink modem (#355, netlink.h); null in the other cartridges. The bus reaches it at its own address in the
+    // A-bus's CS2, not in the slot's CS0 and CS1, which this cartridge leaves open.
+    std::unique_ptr<NetLink> netlink;
     // The machine's clock, for the flash's times: SystemBus::putCartridge wires it. Without it the time stands at 0.
     std::function<At29c010aTime()> clock;
     // Power on (machine::powerOn): the flash keeps its array and its nonvolatile settings, not its mode.

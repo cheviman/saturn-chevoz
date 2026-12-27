@@ -2,7 +2,7 @@
 # Description:  The native debugging emulator: the core as a library, its tests, and the CD block's SH-1 board (#178).
 # Version:      0.8.35
 # Created:      16-11-2026
-# Modified:     27-12-2026 (0.8.35: #354, cd_board_ring and cd_board_seek; 0.8.34: #353, scu_dsp_data_port; 0.8.33: #352, headless_sci_dma), 26-12-2026 (0.8.32: #348, sci_serial.cpp, sh2_sci_rx and headless_sci_echo, _port and _link; 0.8.31: #347, machine_ccr_flush; 0.8.30: #307, machine_dual_bus; 0.8.29: #93, chevoz_libretro; 0.8.28: #224, scu_dsp_time; 0.8.27: #208, cd_conformance and cd_conformance_sections), 22-12-2026 (0.8.26: #329, vdp1_vbe_time; 0.8.25: #284, cd_seek; 0.8.24: #137, test_app_setup; 0.8.23: #328, scsp/ring_watch.cpp and machine_dsp_ring_watch), 21-12-2026 (0.8.22: #262, ui_video.cpp in the window's development layer, and test_app_video; 0.8.21: #314, scu_dma_end_held; 0.8.20: #262, debug/video.cpp, debug_video and debug_video_samples; 0.8.19: #34, se_live.cpp and se_live_channel.cpp, and debug_se_live; 0.8.18: the headless's replay.cpp and test_replay, #261; 0.8.17: #299, cd_drive_disc; 0.8.16: #311, cd_read_file and CHEVOZ_ASAN; 0.8.15: #265, debug_write_back; 0.8.14: the headless's cpu_counts.cpp, #292 and #229; 0.8.13: test_sh2_counts, #229 and #292; 0.8.12: #241, scu_dsp_dma_program; 0.8.11: #240, scu_dsp_dma_zero_count; 0.8.10: #267, machine_slave_clock; 0.8.9: builds with no saturn-fullset beside it, its files copied in third_party/saturn-fullset
+# Modified:     27-12-2026 (0.8.36: #355, netlink.cpp and cart_netlink; 0.8.35: #354, cd_board_ring and cd_board_seek; 0.8.34: #353, scu_dsp_data_port; 0.8.33: #352, headless_sci_dma), 26-12-2026 (0.8.32: #348, sci_serial.cpp, sh2_sci_rx and headless_sci_echo, _port and _link; 0.8.31: #347, machine_ccr_flush; 0.8.30: #307, machine_dual_bus; 0.8.29: #93, chevoz_libretro; 0.8.28: #224, scu_dsp_time; 0.8.27: #208, cd_conformance and cd_conformance_sections), 22-12-2026 (0.8.26: #329, vdp1_vbe_time; 0.8.25: #284, cd_seek; 0.8.24: #137, test_app_setup; 0.8.23: #328, scsp/ring_watch.cpp and machine_dsp_ring_watch), 21-12-2026 (0.8.22: #262, ui_video.cpp in the window's development layer, and test_app_video; 0.8.21: #314, scu_dma_end_held; 0.8.20: #262, debug/video.cpp, debug_video and debug_video_samples; 0.8.19: #34, se_live.cpp and se_live_channel.cpp, and debug_se_live; 0.8.18: the headless's replay.cpp and test_replay, #261; 0.8.17: #299, cd_drive_disc; 0.8.16: #311, cd_read_file and CHEVOZ_ASAN; 0.8.15: #265, debug_write_back; 0.8.14: the headless's cpu_counts.cpp, #292 and #229; 0.8.13: test_sh2_counts, #229 and #292; 0.8.12: #241, scu_dsp_dma_program; 0.8.11: #240, scu_dsp_dma_zero_count; 0.8.10: #267, machine_slave_clock; 0.8.9: builds with no saturn-fullset beside it, its files copied in third_party/saturn-fullset
 #               and checked by fullset_copies; the stamp's paths from chevoz's root, #300),
 #               18-12-2026 (0.8.8: the patches go on copies in the build folder, the submodules stay clean, #294; 0.8.7: SDL's patch guards a lost device's uniform buffers, and Dear ImGui's patch, #293;
 #               0.8.6: SDL's patch applied at configure, cmake/patches.cmake, #293),
@@ -98,6 +98,7 @@ add_library(chevoz_core
 	src/cd/cd_board.cpp
 	src/cart/cart.cpp
 	src/cart/at29c010a.cpp
+	src/cart/netlink.cpp
 	src/m68k/m68k.cpp
 	src/m68k_core/m68k_core.cpp
 	src/system_bus/system_bus.cpp
@@ -652,6 +653,11 @@ if(Python3_Interpreter_FOUND)
 	# STATUS.
 	add_test(NAME cart_comms_link COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/cart/comms_link.py
 		$<TARGET_FILE:chevoz_headless> ${CMAKE_CURRENT_BINARY_DIR}/cart-comms-link-test)
+	# chevoz_headless --cart netlink --modem-line (#355): this test answers the call of a boot ROM that dials it, on
+	# 127.0.0.1: the carrier, the bytes, 8N1's byte rate, the lag, the interrupt and the hang up; the controls, an empty
+	# slot, no line, a port nobody listens on and a state loaded with no line.
+	add_test(NAME cart_netlink COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/cart/netlink.py
+		$<TARGET_FILE:chevoz_headless> ${CMAKE_CURRENT_BINARY_DIR}/cart-netlink-test)
 	# #319: the SCSP's slots as the chip runs them, through the MCP, on a boot ROM that keys one on and off: its level
 	# against the console's envelope rates and its position, segment and level against $408's. Reading at every frame
 	# leaves the plain run's state.

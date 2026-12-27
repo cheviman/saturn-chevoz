@@ -20,7 +20,7 @@
  *                  boot ROM that fills sound RAM under the SCSP's DSP, and none once MPRO is cleared first.
  *    Version:      0.3.1
  *    Created:      04-12-2026
- *    Modified:     26-12-2026
+ *    Modified:     27-12-2026 (#355: assemble takes bra and bsr), 26-12-2026
  *    Author:       Sebastian Toyos
 """
 
@@ -106,7 +106,8 @@ def MOVI(imm, n):
 
 def assemble(at, items):
 	"""SH-2 code at `at`: 16-bit opcodes, ("lit", n, value) for MOV.L @(disp,PC),Rn of a literal in the pool after the
-	code, ("label", name) and ("bt"|"bf", name) for a conditional branch (SH7604 manual, tables 2.12-2.16)."""
+	code, ("label", name), ("bt"|"bf", name) for a conditional branch and ("bra"|"bsr", name), whose delay slot is
+	the next item (SH7604 manual, tables 2.12-2.16)."""
 	labels, address = {}, at
 	for item in items:
 		if isinstance(item, tuple) and item[0] == "label":
@@ -126,6 +127,9 @@ def assemble(at, items):
 		elif item[0] in ("bt", "bf"):
 			disp = (labels[item[1]] - (address + 4)) // 2
 			words.append((0x8900 if item[0] == "bt" else 0x8B00) | (disp & 0xFF))
+		elif item[0] in ("bra", "bsr"):
+			disp = (labels[item[1]] - (address + 4)) // 2
+			words.append((0xA000 if item[0] == "bra" else 0xB000) | (disp & 0xFFF))
 		else:
 			continue
 		address += 2

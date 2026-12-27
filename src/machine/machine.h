@@ -4,7 +4,7 @@
  *                  by chevoz_headless and chevoz's window (#88: one loader, not two).
  *    Version:      0.4.38
  *    Created:      29-11-2026
- *    Modified:     27-12-2026 (0.4.38: STATE_VERSION 63, the VDP1's erase registers as of the last change; 0.4.37: #351, STATE_VERSION 62), 26-12-2026 (0.4.36: #348, STATE_VERSION 61; 0.4.35: #347, STATE_VERSION 60; 0.4.34: #208, STATE_VERSION 59; 0.4.33: #307, STATE_VERSION 58; 0.4.32: #344, STATE_VERSION 57; 0.4.31: #93, insertDisc), 22-12-2026 (0.4.30: #284, STATE_VERSION 49), 21-12-2026 (0.4.25: #299, driveDisc, readDisc and putDriveDisc; 0.4.22: #161, STATE_VERSION 43; 0.4.23: #269, STATE_VERSION 44; 0.4.24: #171, STATE_VERSION 45;
+ *    Modified:     27-12-2026 (#355: --cart netlink and STATE_VERSION 64), 27-12-2026 (0.4.38: STATE_VERSION 63, the VDP1's erase registers as of the last change; 0.4.37: #351, STATE_VERSION 62), 26-12-2026 (0.4.36: #348, STATE_VERSION 61; 0.4.35: #347, STATE_VERSION 60; 0.4.34: #208, STATE_VERSION 59; 0.4.33: #307, STATE_VERSION 58; 0.4.32: #344, STATE_VERSION 57; 0.4.31: #93, insertDisc), 22-12-2026 (0.4.30: #284, STATE_VERSION 49), 21-12-2026 (0.4.25: #299, driveDisc, readDisc and putDriveDisc; 0.4.22: #161, STATE_VERSION 43; 0.4.23: #269, STATE_VERSION 44; 0.4.24: #171, STATE_VERSION 45;
  *                  0.4.26: #295, the Action Replay, --cart ar and STATE_VERSION 46; 0.4.27: #261, fnv1a and biosHash; 0.4.28: #308, STATE_VERSION 47; 0.4.29: #314, STATE_VERSION 48), 18-12-2026 (#297, STATE_VERSION 42), 17-12-2026 (0.4.20: #280, STATE_VERSION 40; 0.4.21: main's #285 merged, STATE_VERSION 41),
  *                  16-12-2026 (#285's 39 on main; 0.4.19: #280, STATE_VERSION 39; 0.4.18: cdDriveOde and STATE_VERSION 38, #235, #254),
  *                  12-12-2026 (#195: STATE_VERSION 32; #182, #183: 33 and 34; #244, #245: 35; #246-#248: 36;
@@ -71,6 +71,7 @@ namespace machine
 		{ "ram-1m", Cartridge::RAM_1M },
 		{ "ram-4m", Cartridge::RAM_4M },
 		{ "ar", Cartridge::ACTION_REPLAY },
+		{ "netlink", Cartridge::NETLINK },
 	};
 	const int CART_BY_SERIAL = -1;
 
@@ -251,8 +252,9 @@ namespace machine
 	// 61: the SCI receiver's character (#348).
 	// 62: a 3-line handshake peripheral's place in a direct-mode reading (#351).
 	// 63: the VDP1's EWDR, EWLR and EWRR as of its last change.
-	// 64: the CD block's flags still to come, its copy under way and the command's age (#180).
-	const uint32_t STATE_VERSION = 64;
+	// 64: the NetLink modem, its event EV_NETLINK and its SCU source (#355).
+	// 65: the CD block's flags still to come, its copy under way and the command's age (#180).
+	const uint32_t STATE_VERSION = 65;
 	std::vector<uint8_t> saveState();
 	void loadState(const std::vector<uint8_t>& bytes);
 	// The product number a state was saved with, without loading it ("" when the bytes aren't a state).

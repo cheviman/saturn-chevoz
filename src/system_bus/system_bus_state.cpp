@@ -423,6 +423,7 @@ namespace saturn
 		s.io(smpcResetHab);
 		s.io(smpcSoundOn);
 		s.io(smpcCdOn);
+		s.io(netlinkDue);   // EV_NETLINK's cycle (#355)
 		s.io(smpcCdHeld);
 		s.io(cdBootFields);   // #103, version 19
 		s.io(smpcAtEnd);

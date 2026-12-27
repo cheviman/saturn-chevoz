@@ -423,8 +423,9 @@ namespace
 				// '|' separates the values.
 				if(f.file.find('|') == std::string::npos && listed++ < BIOS_VALUES_MAX) bios += "|" + f.file;
 		cartridge = std::string("Cartridge (next load); ") + AUTO;
+		// Without the Action Replay, whose flash has no file here, and the NetLink, which has no line.
 		for(const CartOption& c : CART_OPTIONS)
-			if(c.type != Cartridge::ACTION_REPLAY) cartridge += std::string("|") + c.name;
+			if(c.type != Cartridge::ACTION_REPLAY && c.type != Cartridge::NETLINK) cartridge += std::string("|") + c.name;
 		const retro_variable variables[] = {
 			{ OPTION_REGION, "Region (next load); bios|disc|japan|north-america|europe" },
 			{ OPTION_CARTRIDGE, cartridge.c_str() },
@@ -465,7 +466,7 @@ namespace
 		cartOverride = CART_BY_SERIAL;
 		const std::string wantedCart = option(OPTION_CARTRIDGE, AUTO);
 		for(const CartOption& c : CART_OPTIONS)
-			if(wantedCart == c.name && c.type != Cartridge::ACTION_REPLAY) cartOverride = c.type;
+			if(wantedCart == c.name && c.type != Cartridge::ACTION_REPLAY && c.type != Cartridge::NETLINK) cartOverride = c.type;
 		powerOn(std::move(disc));
 		content.discs = discs;
 		content.inDrive = discs[0];
