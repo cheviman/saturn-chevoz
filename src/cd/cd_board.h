@@ -92,6 +92,8 @@ public:
 
 	// --- The drive: a disc in, or none. The reader stays the caller's and must outlive the board or the next mount.
 	void mount(CdReader* reader);
+	// No disc with the tray closed, for a board that has not run yet.
+	void emptyTray();
 	void eject();
 	// CD-DA: each audio sector the drive plays, 2352 bytes of 16-bit little-endian stereo samples (cdblock.h,
 	// cdblock_audio_sink), as the high-level CD block hands its sectors to ScspEngine::receiveCdda.
@@ -138,6 +140,7 @@ private:
 	// `until`.
 	int awaitFifo(bool write, size_t words, uint64_t until = UINT64_MAX);
 	static int sectorProvider(void* user, uint32_t frameAddress, uint8_t* raw);
+	static int subcodeProvider(void* user, uint32_t frameAddress, uint8_t symbols[96]);
 	static int audioSink(void* user, uint32_t frameAddress, const uint8_t* raw, int speed);
 };
 

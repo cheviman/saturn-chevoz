@@ -83,6 +83,14 @@
 #define INTC_IPRC REG16(0x05ffff88u)   /* DMAC0 and DMAC1 in bits 15-12 */
 #define INTC_IPRD REG16(0x05ffff8au)   /* ITU3 in bits 11-8, SCI0 in bits 3-0 */
 #define SCR_RIE 0x40
+/* ITU channel 0, the 10 ms of hal_tick: phi/8 is 2.5 MHz, so GRA at 24999 clears the counter every 25000 counts.
+ * //? Registers and bits as third_party/cdblock's SH7034 model has them. */
+#define ITU_TSTR REG8(0x05ffff00u)
+#define ITU0_TCR REG8(0x05ffff04u)
+#define ITU0_TSR REG8(0x05ffff07u)
+#define ITU0_GRA REG16(0x05ffff0au)
+#define TCR_CLEAR_ON_GRA_PHI_8 0x23
+#define TICK_COUNTS 25000
 
 /* The levels of spec/cdblock/board.md section 5: the DMA channels at 8, so that a host reading is not held behind the
  * link's, which are at 6, both, as they share the frame's state. */
@@ -154,6 +162,18 @@ void hal_init(void)
 	SCI_BRR = 99;
 	SCI_SCR = 0x30;
 	ITU3_TIOR = 0x50;
+	ITU0_TCR = TCR_CLEAR_ON_GRA_PHI_8;
+	ITU0_GRA = TICK_COUNTS - 1;
+	ITU_TSTR = (uint8_t)(ITU_TSTR | 0x01);
+}
+
+int hal_tick(void)
+{
+	const uint8_t tsr = ITU0_TSR;
+	if (!(tsr & 0x01))
+		return 0;
+	ITU0_TSR = (uint8_t)(tsr & ~0x01);
+	return 1;
 }
 
 uint8_t *hal_dram(void)

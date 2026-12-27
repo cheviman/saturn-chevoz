@@ -14,6 +14,7 @@
 #include "system_bus/system_bus.h"
 #include "sh2/sh2.h"
 #include "cd/cd.h"
+#include "cd/cd_board.h"
 
 #include <algorithm>
 #include <array>
@@ -360,7 +361,7 @@ namespace
 		{
 			this->disc = name;
 			// The board's drive starts with a disc of its own.
-			if(name == "none" && !boardFirmware.empty()) this->bus->ejectDisc();
+			if(name == "none" && !boardFirmware.empty()) this->bus->cdBoard->emptyTray();
 			if(name == "none") return;
 			Image& img = this->imageOf(name);
 			this->readers.push_back(std::make_unique<saturn::CdReader>());
@@ -678,10 +679,10 @@ int main(int argc, char** argv)
 {
 	const char* casesPath = nullptr;
 	const char* knownPath = nullptr;
-	std::string only;
+	std::set<std::string> only;     // --only, once for each case
 	for(int i = 1; i < argc; i++)
 	{
-		if(!std::strcmp(argv[i], "--only") && i + 1 < argc) only = argv[++i];
+		if(!std::strcmp(argv[i], "--only") && i + 1 < argc) only.insert(argv[++i]);
 		else if(!std::strcmp(argv[i], "--firmware") && i + 1 < argc)
 		{
 			std::ifstream in(argv[++i], std::ios::binary);
@@ -717,7 +718,7 @@ int main(int argc, char** argv)
 	for(const Case& c : cases)
 	{
 		if(!names.insert(c.name).second) { std::printf("conformance: two cases named %s\n", c.name.c_str()); return 2; }
-		if(!only.empty() && c.name != only) continue;
+		if(!only.empty() && !only.count(c.name)) continue;
 		const std::string fails = run(c, images);
 		const bool ok = fails.empty();
 		if(!c.control.empty())

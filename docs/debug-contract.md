@@ -236,7 +236,7 @@ of it goes into the repository). The emulator's own log never has them.
   runs each wrote. It only observes. Not recorded: what the SCSP's DSP writes in its ring.
 - **`cd_drive` gives the CD block's drive** (#320, `debug::cdDrive`), of either model: status, the FAD the pickup is
   at, whether that is audio, and the last Play command's range. The board's response registers and drive are read
-  without marking CR4 read.
+  without marking CR4 read. `load`'s `cdblock_firmware` runs the block on its SH-1 board with that 64 KB image.
 - **`sound_slots` gives the SCSP's 32 slots as the chip runs them** (#319, `debug::soundSlots`): the envelope's segment
   and level and the sample each plays, which no register holds, beside the registers. Reading changes nothing.
 - **`load` takes a program just built** besides a disc (#165): an ELF, or a bare binary with its `address`. It is put
