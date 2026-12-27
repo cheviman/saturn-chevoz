@@ -14,6 +14,7 @@
 #include "app/pad_input.h"
 #include "app/state_slots.h"
 #include "machine/machine.h"
+#include "system_bus/write_record.h"
 #include "headless/audio_out.h"
 
 #include <cctype>
@@ -515,6 +516,8 @@ namespace app
 		if(!readStateSlotState(path, bytes, message)) return false;
 		try { machine::loadState(bytes); }
 		catch(const StateError& e) { message = e.what(); return false; }
+		// Who wrote what is there now, nobody saw (#321, #263's sound RAM).
+		if(machine::bus.writeRecord) machine::bus.writeRecord->restart();
 		frames = framesEmulated;
 		message = "loaded at frame " + std::to_string(framesEmulated);
 		return true;
@@ -671,6 +674,11 @@ namespace app
 				failureText = "VDP1 compose: " + error;
 				return false;
 			}
+			if(watcher)
+			{
+				if(watcher->readsChips() && !finishFrame()) return false;
+				watcher->frameEnded(framesEmulated);
+			}
 			// The backup memories, once a game wrote them and BACKUP_WRITE_FRAMES passed (#91).
 			if(bus.backupDirty || (cart && cart->dirty))
 			{
@@ -795,6 +803,7 @@ namespace app
 		}
 		endDebugger();
 		finishFrame();
+		setFrameWatch(nullptr);
 		{
 			std::lock_guard<std::mutex> guard(lock);
 			for(auto& ask : asks) ask.second.set_exception(std::make_exception_ptr(debug::DebugError("no game is running")));

@@ -12,6 +12,7 @@
 #include "app/icons.h"
 #include "app/ui_video.h"
 #include "app/ui_debug.h"
+#include "app/ui_heaps.h"
 
 #include <imgui.h>
 #include <deque>
@@ -49,12 +50,18 @@ namespace app
 	// The "Debugger" panel (#92) and what it shows.
 	static bool debuggerVisible = false;
 	static DebugPanelState debugPanel;
+	// The "Heaps" panel (#263) and what it shows.
+	static bool heapsVisible = false;
+	static HeapsPanelState heapsPanel;
 
 	void drawDevLayer(App& app)
 	{
 		// The panels' size follows the display's content scale, like the fonts (ui_theme.h).
 		const float k = ImGui::GetFontSize() / theme::FONT_SIZE;
 		drawVideo(app, k);
+		CoreThread* running = app.core && app.core->started() && !app.core->finished() ? app.core : nullptr;
+		// Closed, or the layer hidden: the heaps' reader comes off the machine.
+		if((!app.devVisible || !heapsVisible) && heapsPanel.watched) closeHeaps(running, heapsPanel);
 		if(!app.devVisible)
 			return;
 
@@ -70,6 +77,12 @@ namespace app
 		ImGui::End();
 		theme::popDark();
 		drawLog(app, k);
+		if(heapsVisible)
+		{
+			theme::pushDark();
+			drawHeapsPanel(heapsPanel, running, k, &heapsVisible);
+			theme::popDark();
+		}
 		if(debuggerVisible)
 		{
 			theme::pushDark();
@@ -175,6 +188,8 @@ namespace app
 		}
 
 		if(ImGui::Button("Debugger")) debuggerVisible = !debuggerVisible;
+		ImGui::SameLine();
+		if(ImGui::Button("Heaps")) heapsVisible = !heapsVisible;
 
 		// The VDP2's layers (#92): a box off takes that screen out of the picture; the machine runs the same.
 		{

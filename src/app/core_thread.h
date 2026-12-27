@@ -222,6 +222,17 @@ namespace app
 		// debugger; it goes with detachDebugger or the run. With none attached the frames run as without it.
 		std::future<void> call(std::function<void(debug::Session&)> ask);
 		void detachDebugger();
+		// Something that reads the machine after every frame, on the core's thread (#263's panel). Set and read only
+		// from that thread, inside a call()'s closure, which owns nothing of it: the run's end drops it there.
+		struct FrameWatch
+		{
+			virtual ~FrameWatch() = default;
+			virtual void frameEnded(int64_t frame) = 0;
+			virtual bool readsChips() const { return false; }     // waits for the frame's composition first
+		};
+		void setFrameWatch(std::shared_ptr<FrameWatch> watch) { watcher = std::move(watch); watched = watcher != nullptr; }
+		const std::shared_ptr<FrameWatch>& frameWatch() const { return watcher; }
+		bool framesWatched() const { return watched.load(); }
 		// A breakpoint, watchpoint or step holds the machine inside a frame.
 		bool heldInFrame() const { return held.load(); }
 		// The next start's run waits paused before its first frame (the MCP's load).
@@ -240,6 +251,8 @@ namespace app
 		bool frameAfter();
 		bool finishFrame();     // the composing thread's frame in hand
 		std::unique_ptr<Debugger> debugger;     // the core thread's
+		std::shared_ptr<FrameWatch> watcher;    // the core thread's
+		std::atomic<bool> watched{false};
 		std::vector<uint8_t> biosImage;
 		std::deque<std::pair<std::function<void(debug::Session&)>, std::promise<void>>> asks;    // guarded by lock
 		std::atomic<bool> askPending{false}, detachPending{false}, held{false};
