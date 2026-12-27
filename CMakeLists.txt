@@ -467,6 +467,9 @@ add_test(NAME vdp2_line_tables COMMAND test_vdp2_line_tables)
 add_executable(test_vdp2_line_registers tests/vdp2/line_registers.cpp)
 target_link_libraries(test_vdp2_line_registers PRIVATE chevoz_machine)
 add_test(NAME vdp2_line_registers COMMAND test_vdp2_line_registers)
+# And as a run shows it: a boot ROM of the same picture through --png and --frame-hashes (#339).
+add_test(NAME vdp2_line_registers_run COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/vdp2/line_registers.py
+	$<TARGET_FILE:chevoz_headless> ${CMAKE_CURRENT_BINARY_DIR}/vdp2_line_registers_run)
 
 # chevoz's game library (#90): discs made by the test, their IP.BIN read through machine::peekDisc, the cache that
 # keeps a second start from opening any disc, and the state kept per game. No window: library.cpp needs no SDL.
