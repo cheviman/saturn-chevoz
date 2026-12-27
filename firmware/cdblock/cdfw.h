@@ -113,6 +113,7 @@ typedef struct
 {
 	uint8_t frame[13], command[11], out[11];   /* out: the command of the frame under way */
 	uint8_t at, got, in_frame, sending, command_pending;
+	uint8_t tx_sum, rx_sum;      /* the 8-bit sums of the frame's bytes so far, out and in */
 	uint8_t ready, report[11];   /* a good report not yet acted on */
 	uint8_t reported;   /* the drive has sent a valid report */
 	uint8_t disc_known, toc_reading, seeking_start;

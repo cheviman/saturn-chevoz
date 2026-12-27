@@ -65,6 +65,12 @@ add_test(NAME cdfw_board_disc COMMAND test_cdfw_board_disc ${CMAKE_CURRENT_BINAR
 add_executable(test_cdfw_compare_disc tests/compare_disc.cpp)
 target_link_libraries(test_cdfw_compare_disc PRIVATE chevoz_core)
 add_test(NAME cdfw_compare_disc COMMAND test_cdfw_compare_disc ${CMAKE_CURRENT_BINARY_DIR}/cdblock_fw.bin)
+# A data play's end with the drive's times: the seek swept over two sector periods.
+add_executable(test_cdfw_play_end tests/play_end.cpp)
+target_link_libraries(test_cdfw_play_end PRIVATE cdblock)
+add_dependencies(test_cdfw_play_end cdblock_fw_image)
+add_test(NAME cdfw_play_end COMMAND test_cdfw_play_end ${CMAKE_CURRENT_BINARY_DIR}/cdblock_fw.bin)
+set_tests_properties(cdfw_play_end PROPERTIES TIMEOUT 600)
 # The conformance cases on the board (tests/cd/conformance.cases), failing exactly as the firmware's known list: a
 # short set here, in two halves so that neither nears a minute on a loaded machine, and all of them (10 to 20
 # minutes) with `ctest -C slow -L slow`.
