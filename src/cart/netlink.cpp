@@ -1,7 +1,7 @@
 /**
  *    Name:         netlink.cpp
  *    Description:  The NetLink modem in the cartridge slot (#355; netlink.h names the sources).
- *    Version:      0.1.0
+ *    Version:      0.1.1
  *    Created:      27-12-2026
  *    Modified:     27-12-2026
  *    Author:       Sebastian Toyos
@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace saturn
 {
@@ -49,6 +50,11 @@ static constexpr size_t LINE_AHEAD = 4096;
 //? and stop bits, and V.42bis packs them: neither is modelled, so a console's rate with them isn't this one.
 static constexpr int64_t LINE_BITS_PER_BYTE = 10;
 static constexpr int64_t MS_PER_SECOND = 1000;
+// The fastest clock the console runs at (NTSC's 352 mode, SystemBus::CLOCK_NTSC_352_HZ): the longest a time can be in
+// cycles.
+static constexpr int64_t MAX_CLOCK_HZ = 28636400;
+// A character's most half bits (start, 8 data, parity, 2 stop) and the largest divisor.
+static constexpr int64_t MAX_CHAR_HALF_BITS = 24, MAX_DIVISOR = 0xFFFF, MAX_S_VALUE = 0xFF;
 
 void NetLink::reset()
 {
@@ -363,6 +369,15 @@ void NetLink::_command(const std::string& line, int64_t at)
 	else this->_say("ERROR", RESULT_ERROR, at);
 }
 
+// A byte the line has carried by `at` is ready a lag later, never before the one ahead of it: the clock's rate (the
+// console's clock change) or the lag (a state loaded into a run with another) may have shrunk since that one.
+void NetLink::_toLine(Timed& queue, int64_t at, uint8_t byte)
+{
+	int64_t ready = at + this->_ms(this->lagMs);
+	if(!queue.empty()) ready = std::max(ready, queue.back().first);
+	queue.push_back({ ready, byte });
+}
+
 // A character the UART has sent.
 void NetLink::_fromDte(uint8_t byte, int64_t at)
 {
@@ -377,7 +392,7 @@ void NetLink::_fromDte(uint8_t byte, int64_t at)
 		this->escapeAt = this->escapeCount == ESCAPE_CHARS ? at + this->_ms(this->s[S_GUARD] * GUARD_UNIT_MS) : -1;
 		this->lastDteByte = at;
 		this->lineTxFree = std::max(this->lineTxFree, at) + this->_lineCycles();
-		this->toPeer.push_back({ this->lineTxFree + this->_ms(this->lagMs), byte });
+		this->_toLine(this->toPeer, this->lineTxFree, byte);
 		return;
 	}
 	if(this->mode == DIALING)
@@ -435,6 +450,9 @@ void NetLink::run(int64_t now, uint32_t hz)
 {
 	this->clockRate = hz;
 	if(!this->on) return;
+	// EV_NETLINK runs the modem at each look at the line, so the next one is never long past: a state that says
+	// otherwise (its clock behind the machine's) would be caught up a byte time at a step, for as long as it is behind.
+	if(this->pollAt >= 0 && this->pollAt < now - MAX_CLOCK_HZ) this->pollAt = now;
 	while(true)
 	{
 		int64_t t = this->nextEvent();
@@ -500,7 +518,7 @@ void NetLink::run(int64_t now, uint32_t hz)
 			for(char c : bytes)
 			{
 				this->lineRxFree = std::max(this->lineRxFree, t) + this->_lineCycles();
-				this->fromPeer.push_back({ this->lineRxFree + this->_ms(this->lagMs), static_cast<uint8_t>(c) });
+				this->_toLine(this->fromPeer, this->lineRxFree, static_cast<uint8_t>(c));
 			}
 		}
 		if(this->mode == ONLINE && !this->fromPeer.empty() && this->fromPeer.front().first <= t)
@@ -535,7 +553,8 @@ void NetLink::run(int64_t now, uint32_t hz)
 			this->_hangUp();
 			this->_say("NO CARRIER", RESULT_NO_CARRIER, t);
 		}
-		else if(due(this->lostAt)) this->lostAt = this->fromPeer.back().first;
+		else if(due(this->lostAt))
+			this->lostAt = std::max({ t + 1, this->fromPeer.front().first, this->fromPeer.back().first });
 		this->_updateMsr();
 		this->_updateInterrupt();
 	}
@@ -651,7 +670,7 @@ void NetLink::serialize(StateIo& io)
 	io.io(this->ier); io.io(this->fcr); io.io(this->lcr); io.io(this->mcr); io.io(this->scr); io.io(this->dll); io.io(this->dlm);
 	io.io(this->overrun); io.io(this->threPending); io.io(this->rxTimedOut);
 	io.io(this->msr);
-	io.io(this->rxFifo); io.io(this->txFifo);
+	io.ioMax(this->rxFifo, FIFO_BYTES, "modem's receive FIFO"); io.ioMax(this->txFifo, FIFO_BYTES, "modem's send FIFO");
 	io.io(this->txShift); io.io(this->rxShift);
 	io.io(this->txEnd); io.io(this->rxEnd); io.io(this->rxFreeAt); io.io(this->rxTimeoutAt);
 	io.io(this->intrLevel); io.io(this->intrRose);
@@ -660,12 +679,79 @@ void NetLink::serialize(StateIo& io)
 	io.io(this->echo); io.io(this->verbose); io.io(this->quiet); io.io(this->resultSet); io.io(this->dcdMode);
 	io.io(this->dtrMode); io.io(this->flow); io.io(this->connectMode); io.io(this->lastS);
 	io.io(this->commandLine); io.io(this->lastCommand);
-	io.io(this->toDte); io.io(this->toPeer); io.io(this->fromPeer);
+	io.io(this->toDte); io.io(this->toPeer);
+	io.ioMax(this->fromPeer, LINE_AHEAD - 1 + LINE_RECEIVE_MAX, "modem's bytes from the line");
 	io.io(this->lineTxFree); io.io(this->lineRxFree);
 	io.io(this->dialAt); io.io(this->pollAt); io.io(this->escapeAt); io.io(this->dtrDropAt); io.io(this->lostAt);
 	io.io(this->lastDteByte);
 	io.io(this->escapeCount);
 	io.io(this->clockAt); io.io(this->clockRate);
+	if(io.loading) this->_checkLoaded(io);
+}
+
+// A state is a file players pass around (#131): what it loads must be something this code can have saved. Each limit is
+// the code's own, at the fastest clock, the slowest line and the longest lag, so a state saved under any of them loads.
+// The S registers and ATX, ATW, AT&D and AT&K take any byte. The bytes waiting for the UART and those going to the
+// line have no limit: a program that lowers RTS, or writes faster than the line, fills them as far as it goes on.
+void NetLink::_checkLoaded(StateIo& io) const
+{
+	io.require(this->ier <= IER_MASK, "modem's IER");
+	io.require((this->fcr & ~(FCR_ENABLE | FCR_TRIGGER)) == 0 && (this->_fifoOn() || this->fcr == 0), "modem's FCR");
+	io.require(this->mcr <= MCR_MASK, "modem's MCR");
+	const size_t fifo = this->_fifoOn() ? FIFO_BYTES : 1;
+	io.require(this->rxFifo.size() <= fifo, "modem's receive FIFO");
+	io.require(this->txFifo.size() <= fifo, "modem's send FIFO");
+	io.require(this->mode <= ONLINE_COMMAND, "modem's mode");
+	io.require(this->echo <= 1, "modem's ATE");
+	io.require(this->verbose <= 1, "modem's ATV");
+	io.require(this->quiet <= 1, "modem's ATQ");
+	io.require(this->dcdMode <= 1, "modem's AT&C");
+	io.require(this->commandLine.size() <= COMMAND_MAX, "modem's command line");
+	io.require(this->lastCommand.size() + 2 <= COMMAND_MAX, "modem's last command");
+	io.require(this->escapeCount <= ESCAPE_CHARS, "modem's escape count");
+	io.require(this->clockRate <= MAX_CLOCK_HZ && (!this->on || this->clockRate != 0), "modem's clock rate");
+
+	// Times. No sum of a clock in range and a distance below overflows.
+	const int64_t now = this->clockAt;
+	io.require(now >= 0 && now <= std::numeric_limits<int64_t>::max() / 4, "modem's clock");
+	const auto ms = [](int64_t n) { return MAX_CLOCK_HZ * n / MS_PER_SECOND; };
+	const int64_t character = MAX_CLOCK_HZ * MAX_CHAR_HALF_BITS * MAX_DIVISOR / (2 * BAUD_AT_DIVISOR_1) + 1;
+	const int64_t lineByte = MAX_CLOCK_HZ * LINE_BITS_PER_BYTE / MIN_LINE_RATE + 1;
+	const int64_t lag = ms(MAX_LAG_MS);
+	// The line can be busy ahead of the clock by the bytes it still holds: what one look at it found, and no more
+	// than LINE_AHEAD before that look; toward the far end, every byte not yet sent.
+	const int64_t farIn = static_cast<int64_t>(LINE_AHEAD + LINE_RECEIVE_MAX) * lineByte + lag;
+	const int64_t farOut = static_cast<int64_t>(this->toPeer.size() + 1) * lineByte + lag;
+	// A timer is off (-1) or between the clock and the furthest the code sets it.
+	const auto timer = [&io, now](int64_t at, int64_t most, const char* field)
+	{
+		io.require(at == -1 || (at >= now && at - now <= most), field);
+	};
+	timer(this->txEnd, character, "modem's send time");
+	timer(this->rxEnd, character, "modem's receive time");
+	timer(this->rxTimeoutAt, TIMEOUT_CHARS * character, "modem's time-out");
+	timer(this->dialAt, 2 * lag, "modem's dial time");
+	timer(this->pollAt, lineByte, "modem's line look");
+	timer(this->escapeAt, ms(MAX_S_VALUE * GUARD_UNIT_MS), "modem's escape time");
+	timer(this->dtrDropAt, ms(MAX_S_VALUE * DTR_UNIT_MS), "modem's DTR time");
+	timer(this->lostAt, farIn, "modem's carrier loss");
+	io.require(this->rxFreeAt >= 0 && this->rxFreeAt <= now, "modem's receiver time");
+	io.require(this->lastDteByte >= 0 && this->lastDteByte <= now, "modem's last byte time");
+	io.require(this->lineTxFree >= 0 && this->lineTxFree <= now + farOut, "modem's line time out");
+	io.require(this->lineRxFree >= 0 && this->lineRxFree <= now + farIn, "modem's line time in");
+	// The queues are queues: their times don't go back.
+	const auto ordered = [&io](const Timed& queue, int64_t most, const char* field)
+	{
+		int64_t last = 0;
+		for(const auto& byte : queue)
+		{
+			io.require(byte.first >= last && byte.first <= most, field);
+			last = byte.first;
+		}
+	};
+	ordered(this->toDte, now, "modem's bytes for the UART");
+	ordered(this->toPeer, now + farOut, "modem's bytes to the line");
+	ordered(this->fromPeer, now + farIn, "modem's bytes from the line");
 }
 
 } // namespace saturn

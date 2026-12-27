@@ -779,8 +779,8 @@ int main(int argc, char** argv)
 			std::string wrong;
 			if(!(cart && cart->netlink)) wrong = "the slot has no modem (--cart netlink)";
 			else if(!number(modemLineArg, 1, 0xFFFF, port)) wrong = "--modem-line takes the port of the PC program that answers";
-			else if(!modemRateArg.empty() && !number(modemRateArg, 300, NetLink::MAX_LINE_RATE, rate)) wrong = "--modem-rate takes 300 to 28800 bit/s";
-			else if(!modemLagArg.empty() && !number(modemLagArg, 0, 10000, lag)) wrong = "--modem-lag takes 0 to 10000 ms";
+			else if(!modemRateArg.empty() && !number(modemRateArg, NetLink::MIN_LINE_RATE, NetLink::MAX_LINE_RATE, rate)) wrong = "--modem-rate takes 300 to 28800 bit/s";
+			else if(!modemLagArg.empty() && !number(modemLagArg, 0, NetLink::MAX_LAG_MS, lag)) wrong = "--modem-lag takes 0 to 10000 ms";
 			if(!wrong.empty())
 			{
 				std::cerr << "HEADLESS: --modem-line: " << wrong << std::endl;
