@@ -9,13 +9,16 @@
  *                  - Work RAM-H: item 16, only 1: one long word (the add the assembler takes when it is omitted,
  *                    pp. 132, 134). 2 moves one long word too, measured on the console (cheviman/saturn-fullset#49, transform.dsp), with an
  *                    immediate count: the other form isn't measured and has no add 2 on p. 134, so no case.
+ *                  - Work RAM-H at 011B (4): the SCU's read add is effective only for the A-bus's CS2 space
+ *                    (p. 43) and pp. 134 and 136 give the read bit 15 alone, so one long word; X-Men vs. Street
+ *                    Fighter's palette blocks, 400H bytes read for 400H written, are read with it (#353).
  *                  - B-bus: item 27, the add must be 010B (2): one long word.
  *                  The other add numbers aren't known (scu.cpp, _dmaReadStep): no case.
  *                  The control: the same test against scu.cpp stepping add / 2 off the A-bus again (the native
  *                  before #213) must fail: work RAM-H at add 1 reads one address three times.
- *    Version:      0.1.0
+ *    Version:      0.2.0
  *    Created:      09-12-2026
- *    Modified:     09-12-2026
+ *    Modified:     27-12-2026 (0.2.0: work RAM-H at add 4, #353)
  *    Author:       Sebastian Toyos
  */
 #include "scu/scu.h"
@@ -43,8 +46,8 @@ namespace
 	constexpr std::uint32_t HOLD = 1u << 14;
 	constexpr std::uint32_t COUNT_FROM_RAM = 1u << 13;
 	constexpr int BANK_SHIFT = 8;
-	// the add field's values (pp. 132, 134): 000 add 0, 001 add 1, 010 add 2
-	constexpr std::uint32_t ADD_0 = 0x0, ADD_1 = 0x1, ADD_2 = 0x2;
+	// the add field's values (pp. 132, 134): 000 add 0, 001 add 1, 010 add 2, 011 add 4
+	constexpr std::uint32_t ADD_0 = 0x0, ADD_1 = 0x1, ADD_2 = 0x2, ADD_4 = 0x3;
 	// END (p. 157)
 	constexpr std::uint32_t END = 0xF0000000u;
 
@@ -151,6 +154,8 @@ int main()
 	// work RAM-H: add 1, the omitted add (item 16, p. 134), and add 2, measured on the console with an immediate count
 	addCases(cases, "wramh", WRAMH, ADD_1, 1, true);
 	addCases(cases, "wramh", WRAMH, ADD_2, 1, false);
+	// add 4: bit 15 set, and the read add has no effect off CS2 (p. 43) (#353)
+	addCases(cases, "wramh", WRAMH, ADD_4, 1, true);
 	// the A-bus: add 1 one long word (item 16, p. 134); add 0 none (item 16 allows it in the I/O area only)
 	addCases(cases, "abus", ABUS_CS0, ADD_1, 1, true);
 	addCases(cases, "abus_io", ABUS_IO, ADD_1, 1, true);

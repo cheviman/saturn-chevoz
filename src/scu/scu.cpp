@@ -1,9 +1,9 @@
 /**
  *    Name:         scu.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.2.2
+ *    Version:      0.2.3
  *    Created:      17-11-2026
- *    Modified:     21-12-2026 (#240: a DSP DMA count of 00H moves 100H long words; #241: the DMA to program RAM)
+ *    Modified:     27-12-2026 (#353: the data RAM port counts across its pages, and the DSP DMA reads work RAM-H a long word at any add), 21-12-2026 (#240: a DSP DMA count of 00H moves 100H long words; #241: the DMA to program RAM)
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -264,8 +264,20 @@ void ScuDspEngine::_writeDataDataRam(std::uint32_t val)
 	if (!this->executing())
 	{
 		this->md[this->dataRamPage][this->dataRamReadAddress & 0x3F] = static_cast<std::uint32_t>(val);
-		this->dataRamReadAddress = (this->dataRamReadAddress + 1) & 0x3F; //? the HW uses u8 without a mask
+		this->_countDataRamAddress();
 	}
+}
+
+// The address port's RA7-0 is one address: bits 7-6 the page, 5-0 the word in it (SCU User's Manual, Figure 3.16 and
+// Table 3.5, p. 53; RA7-0 in the register map), and it counts up 1 on each access to the data port (p. 54; Figure
+// 2.20, p. 37), so it goes on from the end of a page into the next. X-Men vs. Street Fighter writes 256 words from
+// address 0: with the count held in its page, page 1 was never written, and its palettes, which the program makes
+// with that table, came out black (#353).
+//? What follows 0FFH isn't on a page: taken to be 00H, as an 8-bit address.
+void ScuDspEngine::_countDataRamAddress()
+{
+	this->dataRamReadAddress = (this->dataRamReadAddress + 1) & 0x3F;
+	if(this->dataRamReadAddress == 0) this->dataRamPage = (this->dataRamPage + 1) & 3;
 }
 
 //ok, 15-07-2026 - read of Data RAM through the Data Ram Data Port
@@ -274,7 +286,7 @@ std::uint32_t ScuDspEngine::_readDataDataRam()
 	if (!this->executing())
 	{
 		const std::uint32_t v = this->md[this->dataRamPage][this->dataRamReadAddress & 0x3F];
-		this->dataRamReadAddress = (this->dataRamReadAddress + 1) & 0x3F; //? the HW uses u8 without a mask
+		this->_countDataRamAddress();
 		return static_cast<std::uint32_t>(v);
 	}
 	return 0;
@@ -1050,10 +1062,17 @@ static bool isDspDmaBBus(std::uint32_t addr)
 // So:
 // - A-bus: add 0 stays, any other add moves one long word. //? Add 0 outside the I/O area (item 16) and 2-64 there
 //   aren't allowed, and aren't known.
-// - Work RAM-H: add 1 moves one long word (item 16, p. 134), not the same one again: the native stepped add / 2, so
-//   the omitted add (1) re-read one address. Add 2 moves one too, measured on the console (cheviman/saturn-fullset#49,
-//   sdk/tests/jobs/transform.dsp). MAME's scudsp.cpp keeps RA0 with add 1; an emulator isn't a source, item 16 is.
-//   //? Add 0 and 4-64 there aren't known: add / 2 long words, htmlsaturn's, is kept.
+// - Work RAM-H: any add but 0 moves one long word. The SCU's read add "is effective only for the CS2 space of the
+//   A-Bus, everything else should set 1B" (p. 43, DxRA: one bit, 0 or 4 bytes), the DSP's DMA is a channel of that
+//   controller (the bulletin's item 20), and the read forms of pp. 134 and 136 have the add in bit 15 alone (p. 132, the immediate count's, lists 0-64 as
+//   the writes' pages do; p. 43 is taken, which the console bears out at add 2). Add 1:
+//   item 16 too. Add 2: measured on the console (cheviman/saturn-fullset#49, sdk/tests/jobs/transform.dsp). Add 4:
+//   X-Men vs. Street Fighter reads its palette blocks, 400H bytes of source for 400H written, with it: stepping
+//   add / 2 long words read every other pair and ran into the next block (#353). The native before #213 stepped
+//   add / 2, so the omitted add (1) re-read one address; MAME's scudsp.cpp keeps RA0 with add 1, and an emulator
+//   isn't a source.
+//   //? Add 8-64 weren't seen or measured: one long word, by the same text. Add 0 isn't allowed there and isn't
+//   //? known: it stays (add / 2, htmlsaturn's).
 // - B-bus: add 2 moves one long word (item 27). //? What the other adds do there isn't known: add / 2 long words is
 //   kept, so add 1 reads one address again.
 // The console decides every //? here.
@@ -1062,7 +1081,7 @@ std::uint32_t ScuDspEngine::_dmaReadStep(std::uint32_t inst, std::uint32_t start
 	const std::uint32_t add = this->_addDma(inst);
 	if (this->_isABus(start))
 		return add == 0 ? 0 : DSP_DMA_ONE_LONG;
-	if (add == DSP_DMA_ADD_ONE && !isDspDmaBBus(start))
+	if (add != 0 && !isDspDmaBBus(start))
 		return DSP_DMA_ONE_LONG;
 	return add >> 1;
 }
