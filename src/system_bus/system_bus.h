@@ -53,6 +53,7 @@ class RingWatch;   // scsp/ring_watch.h (#328)
 class WriteRecord; // system_bus/write_record.h (#321)
 class CdReader;
 class Cartridge;
+class NetLink;
 class M68k;
 class M68kCore;
 
@@ -938,6 +939,14 @@ public:
     uint32_t _scuWithdraw(uint32_t bits);
     void vdp1EndDraw();
     void _cdUpdateIrq();
+    // The NetLink modem in the slot (#355), or null.
+    NetLink* _netlink() const;
+    // An access outside the CD block's decode: the modem's registers (0 for any other, as an empty slot).
+    uint32_t _netlinkRead(uint32_t a, int size);
+    void _netlinkWrite(uint32_t a, uint32_t value, int size);
+    // Its interrupt, if its line rose, and EV_NETLINK at its next step.
+    void _netlinkSync();
+    int64_t netlinkDue = -1;   // EV_NETLINK's cycle as scheduled; -1: none
     // The board (#179): made from a firmware image before the disc is mounted; false with the library's reason.
     bool useCdBoard(const std::vector<uint8_t>& firmware, std::string& error);
     // Its share of `cycles` SH-2 cycles at clockHz(), run now; then the SCU interrupt if the SH-1 wrote HIRQ.
@@ -988,6 +997,8 @@ public:
     uint32_t _scuAiack();
     // EV_SCU_DMA: the transfers whose time is up raise their end interrupt (#126).
     void scuDmaEvent();
+    // EV_NETLINK: the modem's next step is due (#355).
+    void netlinkEvent();
     // EV_SCU_DSP: the DSP's program is due at its next effect (#224).
     void scuDspEvent();
     void _scuDmaPerEvent(int factor);

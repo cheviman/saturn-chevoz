@@ -3,7 +3,7 @@
  *    Description:  Ported from htmlsaturn (comments kept).
  *    Version:      0.3.45
  *    Created:      17-11-2026
- *    Modified:     27-12-2026 (0.3.45: #354, the seek table in cd/cd_drive_times.h and the board's drive's --drive ode), 27-12-2026 (0.3.44: #351, the 3-line handshake in SH-2 direct mode), 26-12-2026 (0.3.43: #333, a SAROO's command answers), 26-12-2026 (0.3.42: #313, the SCU's DMA and the DMAC at the CD block board), 26-12-2026 (0.3.41: #337, the CPUs write TEMP and MEMS, their words' order; #332, a change of MSLC takes a while
+ *    Modified:     27-12-2026 (#355: the NetLink modem's UART, SMPC 0AH/0BH and interrupt), 27-12-2026 (0.3.45: #354, the seek table in cd/cd_drive_times.h and the board's drive's --drive ode), 27-12-2026 (0.3.44: #351, the 3-line handshake in SH-2 direct mode), 26-12-2026 (0.3.43: #333, a SAROO's command answers), 26-12-2026 (0.3.42: #313, the SCU's DMA and the DMAC at the CD block board), 26-12-2026 (0.3.41: #337, the CPUs write TEMP and MEMS, their words' order; #332, a change of MSLC takes a while
  *                  to show), 22-12-2026 (0.3.40: #189, the line fills outside high work RAM and the 4 MB RAM cartridge's accesses, the console's;
  *                  0.3.39: #329, the V blank's erase is made at V-Blank-OUT, comments; 0.3.38: #329, VBE's level is the one it had at the first H-Blank-IN after V-Blank-IN;
  *                  0.3.37: #284, #253, the console drive's seek by its distance, its FAD and BUSY, and the same start again
@@ -237,7 +237,9 @@ saturn::SystemBus::SystemBus() {
         { 11, 0x5, 0x4B },   // Level 0 DMA End
         { 12, 0x3, 0x4C },   // illegal DMA
         { 13, 0x2, 0x4D },   // Sprite Draw End (VDP1)
-        { 16, 0x7, 0x50 }    // CD block (A-bus external 0)
+        { 16, 0x7, 0x50 },   // CD block (A-bus external 0)
+        // The NetLink modem (#355), A-bus external 12 (netlink.h).
+        { NETLINK_IST_BIT, NETLINK_LEVEL, NETLINK_VECTOR }
     };
     // Line counter for SCU Timer 0: reset at VBlank-OUT and incremented on
     // every HBlank-IN (ScuSendVBlankOUT/ScuSendHBlankIN in Yabause, scu.c).
@@ -1021,6 +1023,52 @@ void saturn::SystemBus::_cdUpdateIrq()
 	const uint16_t asserted = this->cdBoard ? (this->cdBoard->hirq() & this->cdBoard->hirqMask()) : (this->cdHirq & this->cdHirqMask);
 	if (asserted)
 		this->_scuIrq(16, 0x7, 0x50);
+}
+
+NetLink* SystemBus::_netlink() const { return this->cart ? this->cart->netlink.get() : nullptr; }
+
+// The NetLink modem's UART (#355): a byte at one of its eight addresses, while the slot holds it and it has power.
+//? Only the byte accesses the sources make are taken; a word or longword there reads as an empty slot.
+uint32_t SystemBus::_netlinkRead(uint32_t a, int size)
+{
+	NetLink* modem = this->_netlink();
+	if(!modem || !modem->powered() || size != 1 || (a & ~NETLINK_UART_SPAN_MASK) != NETLINK_UART_AT) return 0;
+	const int reg = static_cast<int>((a & NETLINK_UART_SPAN_MASK) >> NETLINK_UART_STRIDE_SHIFT);
+	const uint8_t value = modem->read(reg, this->plan ? this->_writerCycle() : 0, this->clockHz());
+	this->_netlinkSync();
+	return value;
+}
+
+void SystemBus::_netlinkWrite(uint32_t a, uint32_t value, int size)
+{
+	NetLink* modem = this->_netlink();
+	if(!modem || !modem->powered() || size != 1 || (a & ~NETLINK_UART_SPAN_MASK) != NETLINK_UART_AT) return;
+	const int reg = static_cast<int>((a & NETLINK_UART_SPAN_MASK) >> NETLINK_UART_STRIDE_SHIFT);
+	modem->write(reg, static_cast<uint8_t>(value), this->plan ? this->_writerCycle() : 0, this->clockHz());
+	this->_netlinkSync();
+}
+
+void SystemBus::netlinkEvent()
+{
+	NetLink* modem = this->_netlink();
+	this->netlinkDue = -1;
+	if(!modem || !this->plan) return;
+	modem->run(this->plan->cycle, this->clockHz());
+	this->_netlinkSync();
+}
+
+void SystemBus::_netlinkSync()
+{
+	NetLink* modem = this->_netlink();
+	if(modem->takeInterrupt()) this->_scuIrq(NETLINK_IST_BIT, NETLINK_LEVEL, NETLINK_VECTOR);
+	if(!this->plan) return;
+	int64_t due = modem->nextEvent();
+	if(due >= 0) due = std::max(due, this->plan->cycle + 1);
+	if(due == this->netlinkDue) return;
+	this->netlinkDue = due;
+	if(due < 0) { this->plan->cancel(EV_NETLINK); return; }
+	this->plan->scheduleIn(EV_NETLINK, due);
+	this->segmentCut = true;
 }
 
 // The board (#179), made from its firmware. CD-DA goes to the SCSP's external input as the high-level block's does.
@@ -6942,6 +6990,7 @@ uint32_t SystemBus::slotWait(uint32_t addr, uint32_t size, bool write, int64_t w
 void SystemBus::putCartridge(Cartridge* cart)
 {
 	this->cart = cart;
+	this->netlinkDue = -1;
 	// The Action Replay's flash times its program cycle (#295): the machine's cycle as the access sees it, and the
 	// cycles of a second at the clock in force.
 	if(cart) cart->clock = [this]() { return At29c010aTime{ this->plan ? this->plan->cycleAlive() : 0, this->clockHz() }; };
@@ -7278,7 +7327,7 @@ uint32_t SystemBus::_mmioReadDevice(uint32_t a, int size)
 	{
 		// The block does NOT answer across the whole 64 KB: see _cdDecodes. What falls
 		// outside is the A-Bus CARTRIDGE area, and without a cartridge nobody answers.
-		if(!SystemBus::_cdDecodes(a)) return 0;
+		if(!SystemBus::_cdDecodes(a)) return this->_netlinkRead(a, size);
 		// The register A5-A2 pick, whatever A1-A0 hold, a misaligned access too (the SH-2's address error lets its
 		// cycle go on: Sh2::_addressError): see _cdRegister.
 		const uint32_t reg = SystemBus::_cdRegister(a);
@@ -7727,19 +7776,18 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 					// was accepted, answered SF=0 and did nothing — no error and no log, which
 					// is the blind spot the MMIO radar exists to eliminate.
 					// Checked against the complete SMPC command list (Tables 2.1-2.3, p.12): every one has its case.
-					//? ★ TWO COMMANDS THAT NO SOURCE WE HAVE DOCUMENTS: 0x0A and 0x0B.
-					//? Measured with diag/smpc-commands.mjs over the 10 games, 2,000 frames:
-					//? they are issued by **Sega Rally and Daytona CCE** (which are the same engine),
-					//? 2 times each and at boot, from `0x0603300e`, `0x06033062`
-					//? (high WRAM) and `0x00280fd2` (low WRAM) — that is, the game, not the BIOS.
-					//? They are NOT among the 16 documented commands nor in the
-					//? third-party sources that were consulted. The suspicion, BECAUSE OF THE GAME THAT ISSUES THEM and
-					//? because those same games probe the communications port via SCI, is
-					//? that they are NetLink on/off — but **it is an unverified suspicion and nothing
-					//? is implemented based on it**.
-					//? What we do today (fall to the default: lower SF, do nothing, and tell
-					//? the radar) breaks nothing: both games work. If the source ever turns up,
-					//? the piece goes here.
+					// NetLink on and off (#355): not among ST-169-R1's commands; netlink.h names the sources. Sega Rally
+					// and Daytona CCE issue them at boot (diag/smpc-commands.mjs, 10 games). The modem in the slot gets
+					// its power; with none, nothing happens.
+					//? Their time is not known: the latency of a command not in SMPC_TIME_US.
+					case NETLINK_SMPC_ON:
+					case NETLINK_SMPC_OFF:
+						if(NetLink* modem = this->_netlink())
+						{
+							modem->power(cmd == NETLINK_SMPC_ON, this->plan ? this->_writerCycle() : 0, this->clockHz());
+							this->_netlinkSync();
+						}
+						break;
 					default:
 						if(alertHook) alertHook("unknown-command", 0x2010001F, 1, "an SMPC command outside the emulated table");
 						if(this->logging) this->_registerUnknown("W", 0x2010001F, 1);
@@ -7968,7 +8016,7 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 			// is lost (see _cdDecodes). Without this guard the Netlink wrote inside
 			// CR1-CR4 and, at reg 9 (0x25895025 -> off 0x24), would have fired a
 			// CD block command nobody asked for.
-			if(!SystemBus::_cdDecodes(a)) return;
+			if(!SystemBus::_cdDecodes(a)) { this->_netlinkWrite(a, value, size); return; }
 			// The register A5-A2 pick, a misaligned access too: the console's block took a command from a word write
 			// at 0x25890025 and a longword at 0x25890027, each an SH-2 address error (cr_latches 0.1.0, #82).
 			const uint32_t reg = SystemBus::_cdRegister(a);
@@ -8034,6 +8082,8 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 			if(this->cart->dirty) this->backupDirty = true;
 			return;
 		}
+		// The NetLink's strobe after each access (#355): nothing is known to happen.
+		if(a == NETLINK_ACCESS_STROBE_AT && this->_netlink()) return;
 		this->_registerUnknown("W", a, size);
 	}
 // ==== chunk system_bus_17 ====

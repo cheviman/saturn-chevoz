@@ -132,6 +132,14 @@ image at power-on when the file exists, the even byte chip 0, and writes it back
 one the PC writes to the card, given at INPUT once the Saturn has answered the one before; each byte the Saturn writes
 to OUTPUT is sent to the program.
 
+`--cart netlink` puts the NetLink modem in the slot (#355): a 16550 UART at 0x25895001 that the SMPC's command 0x0A
+powers, with a modem behind it that takes Hayes AT commands. `--modem-line <port>` is its phone line: whatever number
+is dialled is answered by the PC program listening on TCP 127.0.0.1:<port>, and the call's bytes are that
+connection's. `--modem-rate <bit/s>` (28800) and `--modem-lag <ms>` (0, each way) set the line, a byte taking 10 bit
+times. Without `--modem-line` there is no line (NO DIALTONE). The registers, the power command and the AT table come
+from third parties' open code, named in `src/cart/netlink.h`; Sega publishes no manual, and none of it is measured
+here on a console. A save state taken in a call, loaded with no line, gives NO CARRIER.
+
 The window and `--frame-hashes` compose each frame on a thread apart from the core (#162, `src/vdp2_worker`): the
 thread gets a copy of what the composition reads at the frame's end, so the frames, the trace and the save state are
 the ones of composing in line, which `chevoz_headless --compose-inline` still does, for measuring the thread.

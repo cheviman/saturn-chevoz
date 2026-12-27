@@ -2,9 +2,9 @@
  *    Name:         cart_state.cpp
  *    Description:  The cartridge's part of the save state (#91): the buffer and the dirty flag, the Action Replay's
  *                  flash chips and Comms Link (#295), walked in one order for saving and loading (machine/state_io.h).
- *    Version:      0.3.0
+ *    Version:      0.4.0
  *    Created:      29-11-2026
- *    Modified:     21-12-2026 (0.3.0: the Action Replay, #295, STATE_VERSION 46), 02-12-2026
+ *    Modified:     27-12-2026 (0.4.0: the NetLink, #355, STATE_VERSION 64), 21-12-2026 (0.3.0: the Action Replay, #295, STATE_VERSION 46), 02-12-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -27,6 +27,7 @@ namespace saturn
 		s.io(linkInput);
 		s.io(linkOutput);
 		s.io(linkByteReady);
+		if(netlink) netlink->serialize(s);   // the NetLink's (#355), none in the other cartridges
 		// type, name, id, ctg, kind, window: config (set at construction from the disc's serial, #91).
 		// dram, bupram, rom: wiring (aliases into buf, rebuilt by reset or loadBuffer); clock: wiring (putCartridge);
 		// linkFromPc, linkToPc: the host's PC side (--comms-link), its bytes in flight not the machine's.

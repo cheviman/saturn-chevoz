@@ -530,6 +530,10 @@ namespace machine
 				// An SCU DMA transfer's time is up: its end interrupt (#126).
 				bus.scuDmaEvent();
 				break;
+			case EV_NETLINK:
+				// The NetLink modem's next character, byte on the line or timer (#355).
+				bus.netlinkEvent();
+				break;
 			case EV_SCU_DSP:
 				// The SCU DSP's program reaches a DMA command or its END, or its DMA ends (#224).
 				bus.scuDspEvent();
