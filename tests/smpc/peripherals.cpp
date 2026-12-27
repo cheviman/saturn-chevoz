@@ -2,13 +2,15 @@
  *    Name:         peripherals.cpp
  *    Description:  The SMPC's peripheral ports (#18): each controller's INTBACK bytes on port 1, on port 2 and
  *                  through a SATURN 6P multitap, the batches of OREG0-31 with PDL, NPE and the port modes, the 0-byte port mode,
- *                  and the Stunner's lines in SH-2 direct mode and its H/V latch. The expected bytes are written
+ *                  the Stunner's lines in SH-2 direct mode and its H/V latch, and the 3-line handshake peripherals
+ *                  and the pad read in that mode. The expected bytes are written
  *                  from ST-169-R1's tables and Sega's peripheral bulletins, not from what the emulator does.
- *    Version:      0.1.2
+ *    Version:      0.1.3
  *    Created:      25-11-2026
- *    Modified:     21-12-2026 (0.1.2: #271, the SR's port modes), 02-12-2026
+ *    Modified:     27-12-2026 (0.1.3: #351, the handshake in direct mode), 21-12-2026 (0.1.2: #271, the SR's port modes), 02-12-2026
  *    Author:       Sebastian Toyos
  */
+#include "machine/state_io.h"
 #include "system_bus/system_bus.h"
 
 #include <cstdint>
@@ -162,6 +164,58 @@ namespace
 	}
 
 	int checks = 0, failed = 0;
+
+	// SH-2 direct mode, as a program takes a port (ST-169-R1 figure 3.22, p.75): PDR with TH and TR at 1, DDR with
+	// those two as outputs, IOSEL. Bit 6 is TH, bit 5 TR, bit 4 TL, bits 3-0 R L D U (table 3.22, p.86).
+	constexpr uint8_t TH = 0x40, TR = 0x20, TL_AND_NIBBLE = 0x1F;
+
+	void directOpen(saturn::SystemBus& bus, int port)
+	{
+		bus.writeByte(port ? PDR2 : PDR1, TH | TR);
+		bus.writeByte(port ? DDR2 : DDR1, TH | TR);
+		bus.writeByte(IOSEL, static_cast<uint8_t>(1 << port));
+	}
+
+	// Writes TH and TR and reads TL and R L D U; the two driven lines have to read as written (p.7)
+	uint8_t directStep(saturn::SystemBus& bus, int port, uint8_t lines)
+	{
+		bus.writeByte(port ? PDR2 : PDR1, lines);
+		const uint8_t pins = bus.readByte(port ? PDR2 : PDR1);
+		return (pins & (TH | TR)) == lines ? static_cast<uint8_t>(pins & TL_AND_NIBBLE) : 0xFF;
+	}
+
+	// A whole reading (tables 3.37 and 3.38): the idle lines, TH low, a change of TR for each nibble after that, and TH
+	// back up. Each value is TL in bit 4 and R L D U. `expected` has one value more than it has nibbles at each end:
+	// the idle lines first and last.
+	std::vector<uint8_t> directRead(saturn::SystemBus& bus, int port, size_t values)
+	{
+		std::vector<uint8_t> got;
+		directOpen(bus, port);
+		got.push_back(directStep(bus, port, TH | TR));   // idle
+		got.push_back(directStep(bus, port, TR));        // TH low: the Mega Drive ID's second half
+		uint8_t tr = TR;
+		while(got.size() + 1 < values)
+		{
+			tr ^= TR;
+			got.push_back(directStep(bus, port, tr));
+		}
+		got.push_back(directStep(bus, port, TH | TR));   // the end
+		return got;
+	}
+
+	// The reading the tables give for a peripheral whose SATURN ID and data are `report` (the ID's nibbles, type then
+	// size, then each byte's high and low), ending in 0000 and 0001; TL follows TR, down on the first change
+	std::vector<uint8_t> directExpected(const std::vector<uint8_t>& report)
+	{
+		std::vector<uint8_t> nibbles;
+		for(uint8_t b : report) { nibbles.push_back(b >> 4); nibbles.push_back(b & 0x0F); }
+		nibbles.push_back(0x0);
+		nibbles.push_back(0x1);
+		std::vector<uint8_t> expected = { 0x11, 0x11 };
+		for(size_t i = 0; i < nibbles.size(); i++) expected.push_back(static_cast<uint8_t>(((i & 1) ? 0x10 : 0x00) | nibbles[i]));
+		expected.push_back(0x11);
+		return expected;
+	}
 
 
 	void check(const char* name, const std::string& what)
@@ -856,6 +910,116 @@ int main()
 					check("Stunner latch control: EXLTEN clear", "");
 				}
 			}
+		}
+	}
+
+	// 8. A 3-line handshake peripheral in SH-2 direct mode (#351): the idle lines, TL's answer to TR, the SATURN ID and
+	// the data (ST-169-R1 tables 3.37 and 3.38, pp.98-101). The bytes are written here from each format's table, and
+	// the SMPC's own reading of the same peripheral has to give the same ones.
+	{
+		struct Case { const char* name; saturn::Controller c; std::vector<uint8_t> report; };
+		std::vector<Case> cases;
+		auto add = [&](const char* name, saturn::ControllerKind kind, std::vector<uint8_t> report) -> saturn::Controller&
+		{
+			cases.push_back({ name, saturn::Controller{kind}, report });
+			return cases.back().c;
+		};
+		{
+			// Arcade Racer bulletin, table 1: ID 13H, the buttons, 1 X Y Z 1111, the wheel
+			saturn::Controller& c = add("wheel", saturn::CONTROLLER_WHEEL, { 0x13, 0xEF, 0xDF, 0x30 });
+			c.a = 0xEF; c.b = 0xDF; c.wheel = 0x30;
+		}
+		{
+			// ID 16H, the two button bytes, AX AY AR AL (the console's SMPC reading, #260)
+			saturn::Controller& c = add("3D pad", saturn::CONTROLLER_PAD3D, { 0x16, 0x7F, 0x8F, 0x12, 0x34, 0x56, 0x78 });
+			c.a = 0x7F; c.b = 0x8F; c.ax = 0x12; c.ay = 0x34; c.ar = 0x56; c.al = 0x78;
+		}
+		{
+			// Mission Stick bulletin, table 1.1: ID 15H, the buttons, R X Y Z L 111, AX AY AZ
+			saturn::Controller& c = add("mission stick", saturn::CONTROLLER_MISSION, { 0x15, 0xFB, 0x7F, 0x9A, 0xBC, 0xDE });
+			c.a = 0xFB; c.b = 0x7F; c.ax = 0x9A; c.ay = 0xBC; c.az = 0xDE;
+		}
+		{
+			// Mission Stick bulletin, table 2.1: ID 19H, both sticks
+			saturn::Controller& c = add("mission stick, six axes", saturn::CONTROLLER_MISSION6,
+				{ 0x19, 0xFD, 0xBF, 0x11, 0x22, 0x33, 0xFF, 0x44, 0x55, 0x66 });
+			c.a = 0xFD; c.b = 0xBF; c.ax = 0x11; c.ay = 0x22; c.az = 0x33; c.bx = 0x44; c.by = 0x55; c.bz = 0x66;
+		}
+		{
+			// ST-169-R1 table 3.20: ID 34H, the buttons, R X Y Z L 000, the locks and Make, the key number
+			saturn::Controller& c = add("keyboard", saturn::CONTROLLER_KEYBOARD, { 0x34, 0xF7, 0xF8, 0x4E, 0x5A });
+			c.a = 0xF7; c.b = 0xFF; c.capsLock = true; c.keyMake = true; c.key = 0x5A;
+		}
+
+		for(const Case& k : cases)
+		{
+			const std::vector<uint8_t> expected = directExpected(k.report);
+			for(int port = 0; port < 2; port++)
+			{
+				auto bus = std::make_unique<saturn::SystemBus>();
+				bus->ports[0].kind = saturn::CONTROLLER_NONE;
+				bus->ports[port] = k.c;
+				// Twice: TH going up ends a reading, and the next one starts over
+				for(int round = 0; round < 2; round++)
+				{
+					const std::string name = std::string("direct: ") + k.name + ", port " + std::to_string(port + 1) + (round ? ", again" : "");
+					check(name.c_str(), compareStreams(directRead(*bus, port, expected.size()), expected));
+				}
+				// The SMPC's own reading after it, its bytes the same ones (IREG1: the other port in 0-byte mode)
+				bus->writeByte(IOSEL, IOSEL_OFF);
+				std::vector<uint8_t> smpc = { STATUS_DIRECT };
+				smpc.insert(smpc.end(), k.report.begin(), k.report.end());
+				const uint8_t ireg1 = IREG1_PEN | (port ? IREG1_P1_0BYTE : IREG1_P2_0BYTE);
+				check((std::string("direct: ") + k.name + ", the SMPC's bytes").c_str(), compareStreams(collect(*bus, ireg1, nullptr), smpc));
+			}
+
+			// The control: nothing on the port answers, and reads 1 on every line
+			auto none = std::make_unique<saturn::SystemBus>();
+			none->ports[0].kind = saturn::CONTROLLER_NONE;
+			const std::vector<uint8_t> got = directRead(*none, 0, expected.size());
+			check((std::string("direct: ") + k.name + ", control, nothing answers").c_str(),
+				compareStreams(got, expected).empty() ? "an empty port passed the reading" : "");
+			check((std::string("direct: ") + k.name + ", control, lines at 1").c_str(),
+				got[0] == 0x1F && got[2] == 0x1F ? "" : "got 0x" + hex(got[0]) + " and 0x" + hex(got[2]) + ", expected 0x1F");
+		}
+
+		// A reading in progress: TH up ends it anywhere, the port given to the SMPC ends it, and a save state keeps it
+		{
+			const saturn::Controller wheel = cases[0].c;
+			auto bus = std::make_unique<saturn::SystemBus>();
+			bus->ports[0] = wheel;
+			directOpen(*bus, 0);
+			directStep(*bus, 0, TR);
+			directStep(*bus, 0, 0);
+			check("direct: a second write with no change of TR asks for nothing",
+				compareStreams({ directStep(*bus, 0, 0), directStep(*bus, 0, TR), directStep(*bus, 0, 0) }, { 0x01, 0x13, 0x0E }));
+
+			saturn::StateIo saved;
+			bus->serialize(saved);
+			auto loaded = std::make_unique<saturn::SystemBus>();
+			saturn::StateIo in(saved.data);
+			loaded->serialize(in);
+			check("direct: a loaded state goes on with the reading", compareStreams({ directStep(*loaded, 0, TR), directStep(*loaded, 0, 0) }, { 0x1F, 0x0D }));
+
+			check("direct: TH up in the middle gives the idle lines", compareStreams({ directStep(*bus, 0, TH), directStep(*bus, 0, TH | TR) }, { 0x11, 0x11 }));
+			check("direct: and the next reading starts over", compareStreams({ directStep(*bus, 0, TR), directStep(*bus, 0, 0) }, { 0x11, 0x01 }));
+			bus->writeByte(IOSEL, IOSEL_OFF);
+			check("direct: lines at 1 in SMPC control mode", compareStreams({ static_cast<uint8_t>(bus->readByte(PDR1) & TL_AND_NIBBLE) }, { 0x1F }));
+			bus->writeByte(IOSEL, IOSEL_PORT1);
+			check("direct: the port taken back starts over", compareStreams({ directStep(*bus, 0, 0), directStep(*bus, 0, TR) }, { 0x01, 0x11 }));
+		}
+
+		// The SATURN pad by TH and TR (table 3.36, p.97): TL 1; (1,1) L 1 0 0; (0,1) Right Left Down Up; (1,0) Start A C B;
+		// (0,0) R X Y Z
+		{
+			auto bus = std::make_unique<saturn::SystemBus>();
+			bus->ports[0].kind = saturn::CONTROLLER_PAD;
+			bus->ports[0].a = 0xB5;
+			bus->ports[0].b = 0x37;
+			directOpen(*bus, 0);
+			check("direct: pad by TH and TR", compareStreams(
+				{ directStep(*bus, 0, TH | TR), directStep(*bus, 0, TR), directStep(*bus, 0, TH), directStep(*bus, 0, 0) },
+				{ 0x14, 0x1B, 0x15, 0x13 }));
 		}
 	}
 
