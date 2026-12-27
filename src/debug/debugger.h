@@ -55,6 +55,7 @@ class WriteRecord;
 
 namespace debug
 {
+	class EventWatch;       // debug/event_watch.h (#8)
 	// What a call can't do, with the reason a face shows as it is.
 	struct DebugError : std::runtime_error
 	{
@@ -447,6 +448,10 @@ namespace debug
 		//? block's) are not watched yet.
 		Stop runBackToWrite(uint32_t address, uint32_t length = 1);
 
+		// #8: the session feeds `watch` the frames it runs (not a step back's replays), its breakpoints' stops and its
+		// power-ons. It observes; null takes it off. The caller keeps it alive while set.
+		void setEventWatch(EventWatch* watch) { eventWatch_ = watch; }
+
 		// The thread the frames run on (debugger.cpp), the chips' hooks with it.
 		struct Core;
 
@@ -503,6 +508,7 @@ namespace debug
 		std::unique_ptr<RingWatch> ringWatch_;      // the bus's, while this machine is loaded (#328)
 		std::unique_ptr<WriteRecord> writeRecord_;  // the same, for the maps' writers (#321)
 		std::unique_ptr<Core> core_;
+		EventWatch* eventWatch_ = nullptr;
 		SciLog sciLog_;          // the SH-2s' SCI lines into runLog() (#92)
 		std::vector<uint8_t> loadedBios_;
 		Program loadedProgram_;

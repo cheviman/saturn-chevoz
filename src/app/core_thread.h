@@ -33,7 +33,7 @@
 
 namespace saturn
 {
-namespace debug { class Session; }
+namespace debug { class Session; class EventWatch; }
 class Vdp2;
 
 namespace app
@@ -222,6 +222,9 @@ namespace app
 		// debugger; it goes with detachDebugger or the run. With none attached the frames run as without it.
 		std::future<void> call(std::function<void(debug::Session&)> ask);
 		void detachDebugger();
+		// The alerts (#8, debug/event_watch.h) for the next start's run, which is then watched from its first frame by
+		// a debugger attached for that; `watch` outlives the run. Null: none, and nothing is attached for it.
+		void setEventWatch(debug::EventWatch* watch) { eventWatch = watch; }
 		// A breakpoint, watchpoint or step holds the machine inside a frame.
 		bool heldInFrame() const { return held.load(); }
 		// The next start's run waits paused before its first frame (the MCP's load).
@@ -232,6 +235,7 @@ namespace app
 	private:
 		struct Debugger;    // the Session and its host (core_thread.cpp)
 		void run();
+		void attachDebugger();
 		void serveDebugger();
 		void endDebugger();
 		// A frame's two halves: its input before it, and after it the sound, the composition, the files and the rate.
@@ -240,6 +244,7 @@ namespace app
 		bool frameAfter();
 		bool finishFrame();     // the composing thread's frame in hand
 		std::unique_ptr<Debugger> debugger;     // the core thread's
+		debug::EventWatch* eventWatch = nullptr;
 		std::vector<uint8_t> biosImage;
 		std::deque<std::pair<std::function<void(debug::Session&)>, std::promise<void>>> asks;    // guarded by lock
 		std::atomic<bool> askPending{false}, detachPending{false}, held{false};

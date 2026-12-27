@@ -196,11 +196,11 @@ def hardware(r):
 		"vdp2-regs.bin": bytes(regs), "wl": swapped(r["wram_low"], 2), "wh": swapped(r["wram_high"], 2)}
 
 
-def start(headless, work, tag, bios, disc, frames, paused):
+def start(headless, work, tag, bios, disc, frames, paused, options=()):
 	where = endpoint(tag)
 	hashes = os.path.join(work, tag + "-hashes.txt")
 	arguments = [headless, "--se-live", where, "--bios", bios, "--disc", disc, "--frames", str(frames), "--max-speed",
-		"--frame-hashes", hashes] + (["--paused"] if paused else [])
+		"--frame-hashes", hashes] + (["--paused"] if paused else []) + list(options)
 	log = open(os.path.join(work, tag + ".log"), "wb")
 	process = subprocess.Popen(arguments, stdout=log, stderr=subprocess.STDOUT)
 	return process, where, hashes, log

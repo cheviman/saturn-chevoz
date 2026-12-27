@@ -224,6 +224,50 @@ bool GdbSocket::accept()
 	return true;
 }
 
+bool GdbSocket::connect(const std::string& host, uint16_t port, int timeoutMs)
+{
+	error_.clear();
+	close();
+	struct sockaddr_in addr;
+	std::memset(&addr, 0, sizeof(addr));
+	addr.sin_family = AF_INET;
+	if(::inet_pton(AF_INET, host.c_str(), &addr.sin_addr) != 1)
+	{
+		error_ = "not a numeric IPv4 address: " + host;
+		return false;
+	}
+	addr.sin_port = htons(port);
+	intptr_t s = static_cast<intptr_t>(::socket(AF_INET, SOCK_STREAM, 0));
+#ifdef _WIN32
+	if(s == static_cast<intptr_t>(INVALID_SOCKET)) { error_ = lastError("socket"); return false; }
+	const DWORD limit = static_cast<DWORD>(timeoutMs);
+	::setsockopt(static_cast<SOCKET>(s), SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&limit), sizeof(limit));
+	const bool connected = ::connect(static_cast<SOCKET>(s), reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr)) == 0;
+#else
+	if(s == -1) { error_ = lastError("socket"); return false; }
+	struct timeval limit;
+	limit.tv_sec = timeoutMs / 1000;
+	limit.tv_usec = (timeoutMs % 1000) * 1000;
+	::setsockopt(static_cast<int>(s), SOL_SOCKET, SO_SNDTIMEO, &limit, sizeof(limit));
+#ifdef SO_NOSIGPIPE
+	{
+		int yes = 1;
+		::setsockopt(static_cast<int>(s), SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof(yes));
+	}
+#endif
+	const bool connected = ::connect(static_cast<int>(s), reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr)) == 0;
+#endif
+	if(!connected)
+	{
+		error_ = lastError("connect");
+		closeSocket(s);
+		return false;
+	}
+	client_ = s;
+	port_ = port;
+	return true;
+}
+
 bool GdbSocket::send(const std::string& bytes)
 {
 	if(client_ == -1)

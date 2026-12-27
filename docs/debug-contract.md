@@ -117,6 +117,22 @@ From htmlsaturn's probes, which find these without knowing which game it is:
 The native emulator has `dsp-ring-overwrite` as `chevoz_headless --dsp-ring-notices` and `load`'s `dsp_ring_notices` (#328,
 `src/scsp/ring_watch.h`): off or logged, once for each program and ring; it doesn't stop the run.
 
+The native emulator has `stuck-wait` for the SH-2s as `chevoz_headless --alerts` (#8, `src/debug/event_watch.h`): one
+instruction reading one address that gives the same value for 300 frames (`--alert-wait-frames`), in passes all alike
+(the same registers at each read, the same accesses and the same values written between two). So a loop that counts, in
+a register or in memory, walks an array or sees its value change is not one. 300 is past the longest wait of a device
+measured on the console (the CD block's Auth Device, 268-283 fields). The event names the chip and the register, or
+the memory. It also tells each undefined instruction of an SH-2 (`illegal-opcode`) and each write no device takes
+(`unknown-mmio`), one for each PC and address, 32 at most. It doesn't stop the run. An alert is a line of the run's one
+log (§10), from the emulator's source: stderr with `--log`, the window's Log panel, the MCP's `log` and `alerts`, and
+Saturn Explorer's log section (which cuts a line at 95 bytes). A wait is not a fault by itself, and one is
+left out as no fault: the slave SH-2 reading its own FRT's FTCSR (FFFFFE11) with ICF (bit 7) clear is waiting for
+work, which the master gives by writing to the slave's input capture area; programs park the slave there on purpose.
+The slave's interrupt mask changes nothing, and the whole loop is left out, whatever else it reads. The master's wait
+on its own FTCSR (for the slave to finish) is told, and so is the slave's on anything else.
+//? Not looked at: the 68000's and the SCU DSP's waits, and a loop on a stale cached line of an address another master
+//? writes (the value compared is the memory's).
+
 ### 5.3 Not modeled (the emulator is the one missing something)
 
 | alert | condition | from |
@@ -190,11 +206,27 @@ None of them changes the emulated state: they act on how the frame is composed f
 | gdb remote (`--gdb`) | execution control, breakpoints and memory on the SH-2s, so any gdb client (VS Code included) debugs the C source |
 | Saturn Explorer's live tap (`--se-live`, #34) | its panels on the running machine: VRAMs, CRAM, registers, work and sound RAM, the SH-2s, breakpoints, tracepoints, pokes and the pad |
 | VS Code extension (cheviman/saturn-fullset#45) | the panels inside the editor |
-| a model (#8) | the alerts' context, read only |
+| a model (#8) | the alerts' context, read only (below) |
 | the real console, over the link | the subset the console can answer (memory, registers through a stub, breakpoints by trap) with the same calls |
+
+### A model's notes on the alerts (`--annotate <url>`, #8)
+
+Off unless the caller names a server: an OpenAI-style `/v1/chat/completions` on this machine (`http://127.x.y.z` or
+`http://localhost`; any other host is refused, so no context leaves the PC). Each alert is sent from a thread of its
+own with a time limit (`--annotate-timeout`, 120 s), so the frames never wait; the run's end waits that long at most.
+The answer goes to the run's log, each line marked as the model's, and is given by the MCP's `alerts`. It is text: nothing
+in it is run or obeyed. A server that is absent, slow or answers rubbish costs one line.
+
+What is sent: the alert's line, both SH-2s' registers, the last PCs, the last 64 data accesses (address, register, value
+written) and the screen as a PNG (`--annotate-no-image` leaves it out; a server that refuses it is asked again without).
+**With a commercial game loaded, its screen, registers and data are in it.** The instructions around the PC are the
+game's own code and are not sent unless `--annotate-code` says so (with a game, only to a model on this PC, and nothing
+of it goes into the repository). The emulator's own log never has them.
 
 ### The MCP's tools (`chevoz_headless --mcp`)
 
+- **`alerts`** (#8) lists the alerts since the power-on, each with a model's note when one was asked. The server is
+  started with `--alerts` or `--annotate <url>`; a client can't set the address. A breakpoint's stop is one too.
 - **`read_memory` gives what a program's read gives** at that point, registers computed at the read included, and
   leaves the machine as it was: what such a read would consume or clear stays (#166). The SH-2s' cache arrays and
   on-chip modules are each CPU's own, chosen by `cpu`. A register with no read free of effects is refused with the
@@ -226,6 +258,9 @@ None of them changes the emulated state: they act on how the frame is composed f
   window's settings); runs and steps make the window's frames, with its pads until `input` sets a port; no history,
   so no `step_back` or `run_back_to_write`; past the audio lead a run's sound isn't kept. The window closes when
   stdin does.
+  `alerts` is the window's own: `chevoz --alerts` or `--annotate <url>` (§5, §10) watches every game the window
+  runs from its first frame, with a debugger attached for that, client or none; without them nothing is attached
+  and nothing is added to a frame. Closing the window waits for the notes still due.
 - **`disassemble` and `trace` give an SH-2's code** (#92, `debug/sh2_disasm.h`, decoding by the table the core
   dispatches on): each line its `address`, `word` and `text` in GNU as's syntax, with `note` (the value a PC-relative
   load reads, the function a branch goes to) and `function` when there is an ELF. `disassemble` starts six

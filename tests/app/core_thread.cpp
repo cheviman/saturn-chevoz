@@ -19,6 +19,7 @@
 #include "app/log_file.h"
 #include "app/state_slots.h"
 #include "debug/debugger.h"
+#include "debug/event_watch.h"
 #include "machine/machine.h"
 #include "test_discs.h"
 
@@ -73,6 +74,22 @@ static std::vector<uint8_t> bootRom()
 	longword(4, RESET_SP);
 	word(CODE_AT, BRA_SELF);
 	word(CODE_AT + 2, NOP);
+	return rom;
+}
+
+// A boot ROM that waits on SMPC's SF (20100063), which stays as nothing was sent: mov.l @(disp,pc),r1 then
+// mov.b @r1,r0 in a loop (SH7604 hardware manual, the two MOVs and BRA).
+static std::vector<uint8_t> waitingRom()
+{
+	std::vector<uint8_t> rom = bootRom();
+	const uint16_t code[] = { 0xD101, 0x6010, 0xAFFD, NOP };
+	for(size_t i = 0; i < 4; i++)
+	{
+		rom[CODE_AT + i * 2] = static_cast<uint8_t>(code[i] >> 8);
+		rom[CODE_AT + i * 2 + 1] = static_cast<uint8_t>(code[i]);
+	}
+	const uint8_t literal[] = { 0x20, 0x10, 0x00, 0x63 };
+	for(size_t i = 0; i < 4; i++) rom[CODE_AT + 8 + i] = literal[i];
 	return rom;
 }
 
@@ -424,6 +441,32 @@ int main(int argc, char** argv)
 		core.stop();
 		a = tool("registers");
 		expect(!a.empty(), "with the game closed, the server still answers: " + a.substr(0, 160));
+	}
+
+	// A watched run (#8): the alerts of the window's machine, from its first frame, with no client; the machine ends
+	// as one nobody watched. The control is the same run unwatched, which has no debugger attached for it.
+	{
+		const std::string waiting = (folder / "waiting.bin").string();
+		testdiscs::write(waiting, waitingRom());
+		saturn::debug::EventWatch::Options options;
+		options.waitFrames = 3;
+		saturn::debug::EventWatch watch(options);
+		std::string ends[2], hashes[2];
+		for(int watched = 0; watched < 2; watched++)
+		{
+			core.setEventWatch(watched ? &watch : nullptr);
+			expect(core.start(waiting, first, 10, true, error), "the waiting ROM starts: " + error);
+			expect(waitFor([&core] { return core.finished(); }), "its frames run");
+			core.stop();
+			ends[watched] = core.endState();
+			for(const auto& frame : core.frameHashes()) hashes[watched] += std::to_string(frame.number) + ":" + std::to_string(frame.hash) + " ";
+			expect(watch.events().size() == static_cast<size_t>(watched),
+				watched ? "the wait is told" : "control: an unwatched run tells nothing");
+		}
+		expect(!watch.events().empty() && watch.events()[0].kind == "stuck-wait" && watch.events()[0].address == 0x20100063,
+			"and it is SF's, on the window's machine");
+		expect(ends[0] == ends[1] && hashes[0] == hashes[1] && !hashes[0].empty(), "watched or not, the same frames and end state");
+		core.setEventWatch(nullptr);
 	}
 
 	if(failures) std::cerr << failures << " failed" << std::endl;

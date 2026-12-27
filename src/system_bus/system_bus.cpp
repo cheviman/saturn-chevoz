@@ -8028,8 +8028,11 @@ void SystemBus::_cdResolveCommand()
 // Now the repetition only increments a counter; the key is built when the
 // address CHANGES, or when someone reads the radar (the mmioUnknown getter flushes first).
 // The radar loses nothing: the total per address is the same.
+void (*SystemBus::unknownWriteHook)(uint32_t a, int size) = nullptr;
+
 void SystemBus::_registerUnknown(const std::string& type, uint32_t a, int size)
 {
+	if(unknownWriteHook && type == "W") unknownWriteHook(a, size);
 	if(!this->logging) return;
 	a = static_cast<uint32_t>(a);
 	if(a == this->_descAddr && type == this->_descType){ this->_descN++; return; }
