@@ -2,7 +2,7 @@
  *    Name:         netlink.h
  *    Description:  The NetLink modem in the cartridge slot (#355): a 16550 UART on the A-bus and, behind it, a modem
  *                  that takes Hayes AT commands and carries the call's bytes to the line the host gives it.
- *    Version:      0.1.0
+ *    Version:      0.1.1
  *    Created:      27-12-2026
  *    Modified:     27-12-2026
  *    Author:       Sebastian Toyos
@@ -20,6 +20,7 @@
 
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <deque>
 #include <functional>
@@ -51,6 +52,11 @@ class NetLink
 public:
 	// The fastest the modem goes (V.34; joengine's ATI0).
 	static constexpr uint32_t MAX_LINE_RATE = 28800;
+	// The slowest line and the longest lag the host may set, and the most one lineReceive may append (the socket's
+	// receive takes 4096): a state's times and queues are checked against them.
+	static constexpr uint32_t MIN_LINE_RATE = 300;
+	static constexpr uint32_t MAX_LAG_MS = 10000;
+	static constexpr size_t LINE_RECEIVE_MAX = 4096;
 
 	// The line, the host's wiring: dial gives whether the far end answered; receive appends what has come, without
 	// waiting, and gives false once the far end has gone. Without dial there is no phone line at all.
@@ -83,6 +89,7 @@ public:
 	void serialize(StateIo& s);
 
 private:
+	friend struct NetLinkFields;       // tests/cart/netlink_state.cpp sets what a state is made of
 	// Modem states. ONLINE_COMMAND: back in command mode by +++ with the call still up.
 	static constexpr uint8_t COMMAND = 0, DIALING = 1, ONLINE = 2, ONLINE_COMMAND = 3;
 	static constexpr int S_REGISTERS = 256;
@@ -136,6 +143,8 @@ private:
 	void _online(int64_t at);
 	void _sayConnect(int64_t at);
 	void _hangUp();
+	void _toLine(Timed& queue, int64_t at, uint8_t byte);
+	void _checkLoaded(StateIo& s) const;
 };
 
 } // namespace saturn
