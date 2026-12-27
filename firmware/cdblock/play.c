@@ -19,6 +19,7 @@
 #define CMD_SCAN 0x0a
 #define CMD_STOP 0x04
 #define CMD_STANDBY_READ_TOC 0x03
+#define CMD_STANDBY 0x05
 #define CMD_TRAY 0x0c
 
 #define LIMIT_REPORTS 150   /* reports without reaching the target (drive.md section 6) */
@@ -410,6 +411,15 @@ void cdfw_play_pause(void)
 	PLAY->action = ACT_PAUSE;
 	PLAY->quiet = 0;
 	PLAY->take_fad = (uint8_t)!reading;
+	if (cdfw.report.status == ST_STANDBY && cdfw.report.fad != 0xffffff)
+	{
+		/* From standby: a seek to the kept position (play.md, 0x11). */
+		cdfw.report.status = ST_BUSY;
+		cdfw.report.flags = PLAY->count;
+		PLAY->quiet = 0;
+		seek_to(cdfw.report.fad, ACT_SEEK);
+		return;
+	}
 	cdfw.report.status = ST_BUSY;
 	cdfw.report.flags = PLAY->count;
 	cdfw_drive_send(CMD_PAUSE, 0, speed_of(track_of(cdfw.report.fad)));
@@ -426,6 +436,29 @@ void cdfw_play_initialize(void)
 static int internal(void)
 {
 	return cdfw.auth.running || cdfw.fs.request != FS_NONE;
+}
+
+/* Each pause starts the standby time, anything else stops it; at its end the drive is put in standby with the
+ * position kept (play.md section 10, drive.md "Standby timer"). */
+void cdfw_standby_step(void)
+{
+	const int ticked = hal_tick();
+	if (cdfw.report.status != ST_PAUSE || PLAY->action != ACT_NONE || internal())
+	{
+		cdfw.standby_left = 0;
+		return;
+	}
+	if (!cdfw.standby_left)
+	{
+		cdfw.standby_left = (uint32_t)cdfw.standby * 100 + 1;   /* the tick under way is not a whole one */
+		return;
+	}
+	if (ticked && !--cdfw.standby_left)
+	{
+		PLAY->action = ACT_STANDBY;
+		cdfw.report.status = ST_BUSY;   /* one report before STANDBY */
+		cdfw_drive_send(CMD_STANDBY, 0, 0);
+	}
 }
 
 static int ready(void)
@@ -637,6 +670,11 @@ void cdfw_play_report(const uint8_t *r)
 	{
 		if (PLAY->action == ACT_STOPPED)
 			cdfw_position_lost(ST_STANDBY);
+		else if (PLAY->action == ACT_STANDBY)
+		{
+			PLAY->action = ACT_NONE;
+			cdfw.report.status = ST_STANDBY;
+		}
 		else if (cdfw.report.status == ST_PAUSE || cdfw.report.status == ST_PLAY || cdfw.report.status == ST_SEEK
 		         || cdfw.report.status == ST_SCAN)
 		{

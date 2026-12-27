@@ -489,6 +489,13 @@ void CdBoard::mount(CdReader* r)
 	cdblock_drive_disc_tray(this->b, 0);
 }
 
+void CdBoard::emptyTray()
+{
+	cdblock_drive_disc_sector_provider(this->b, nullptr, nullptr);
+	cdblock_drive_disc_present(this->b, 0);
+	this->reader = nullptr;
+}
+
 void CdBoard::eject()
 {
 	cdblock_drive_disc_sector_provider(this->b, nullptr, nullptr);

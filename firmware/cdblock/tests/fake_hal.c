@@ -309,3 +309,9 @@ void hal_events(void)
 	if (enabled)
 		cdfw_isr_xfer();
 }
+
+/* No time passes in the host tests. */
+int hal_tick(void)
+{
+	return 0;
+}

@@ -212,6 +212,7 @@ void cdfw_step(void)
 		return;
 	}
 	cdfw_play_step();
+	cdfw_standby_step();
 	cdfw_run_pending();
 	cdfw_job_step();
 }
@@ -247,6 +248,7 @@ void cdfw_boot(void)
 	cdfw.play.action = ACT_NONE;
 	cdfw.play.reading = cdfw.play.locking = cdfw.play.startup = cdfw.play.kept_valid = 0;
 	cdfw.play.quiet = cdfw.play.count = 0;
+	cdfw.standby_left = 0;
 	cdfw_play_reset();
 	cdfw_fs_forget();
 	cdfw_drive_init();

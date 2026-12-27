@@ -125,7 +125,7 @@ typedef struct
 enum
 {
 	ACT_NONE, ACT_STOPPED, ACT_SEEK, ACT_PLAY, ACT_END, ACT_PAUSE, ACT_FULL, ACT_SCAN_SEEK, ACT_SCAN, ACT_ERROR,
-	ACT_TRAY
+	ACT_TRAY, ACT_STANDBY
 };
 
 typedef struct
@@ -184,6 +184,7 @@ typedef struct
 	/* 04's settings (interface.md, 04). */
 	uint8_t init_flags, ecc, retry;
 	uint16_t standby;
+	uint32_t standby_left;   /* 10 ms ticks to the standby; 0 with the timer not running */
 	cdfw_xfer xfer;
 	cdfw_job job;
 	cdfw_pending pending;
@@ -224,6 +225,8 @@ void cdfw_play_startup(void);   /* the TOC is whole: the seek to the disc's star
 void cdfw_play_command(const uint16_t cr[4]);   /* 05, 10, 11, 12 */
 void cdfw_play_pause(void);
 void cdfw_play_initialize(void);
+/* The standby timer (play.md section 10), once a turn of the main loop. */
+void cdfw_standby_step(void);
 void cdfw_play_report(const uint8_t *r);
 void cdfw_play_step(void);
 void cdfw_play_read(uint32_t from);

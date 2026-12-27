@@ -14,6 +14,7 @@
 #include "system_bus/system_bus.h"
 #include "sh2/sh2.h"
 #include "cd/cd.h"
+#include "cd/cd_board.h"
 
 #include <algorithm>
 #include <array>
@@ -360,7 +361,7 @@ namespace
 		{
 			this->disc = name;
 			// The board's drive starts with a disc of its own.
-			if(name == "none" && !boardFirmware.empty()) this->bus->ejectDisc();
+			if(name == "none" && !boardFirmware.empty()) this->bus->cdBoard->emptyTray();
 			if(name == "none") return;
 			Image& img = this->imageOf(name);
 			this->readers.push_back(std::make_unique<saturn::CdReader>());
