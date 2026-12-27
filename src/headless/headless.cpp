@@ -1,9 +1,9 @@
 /**
  *    Name:         headless.cpp
  *    Description:  Runs the native emulator without a window, frame by frame; a line-for-line port of htmlsaturn's headless.mjs.
- *    Version:      0.23.0
+ *    Version:      0.24.0
  *    Created:      17-11-2026
- *    Modified:     26-12-2026 (0.23.0: --comms-link, #317; 0.22.0: --cart-flash, #316), 22-12-2026 (0.21.0: --dsp-ring-notices, #328), 21-12-2026 (0.20.0: --se-live, Saturn Explorer's live protocol, #34; 0.19.0: --record and --replay, and machine.h's fnv1a in place of this file's copy, #261; 0.18.1: --cart ar, #295; 0.18.0: --drive-disc, #299; 0.17.0: --sci-until-prefix and --sci-until-then, and --sci-until given more than
+ *    Modified:     26-12-2026 (0.24.0: --sci-in, --sci-port and --sci-link, #348; 0.23.0: --comms-link, #317; 0.22.0: --cart-flash, #316), 22-12-2026 (0.21.0: --dsp-ring-notices, #328), 21-12-2026 (0.20.0: --se-live, Saturn Explorer's live protocol, #34; 0.19.0: --record and --replay, and machine.h's fnv1a in place of this file's copy, #261; 0.18.1: --cart ar, #295; 0.18.0: --drive-disc, #299; 0.17.0: --sci-until-prefix and --sci-until-then, and --sci-until given more than
  *                  once, #257; 0.16.0: --counts, #292, and --profile, #229);
  *                  16-12-2026 (0.15.1: #280, scuHeld in the SCU line; 0.15.0: --drive console|ode, and CHEVOZ_DRIVE for
  *                  the run that doesn't give it, the MCP's too, #235);
@@ -35,6 +35,7 @@
 #include "headless/smem_io.h"
 #include "headless/sci_out.h"
 #include "debug/sci_log.h"
+#include "debug/sci_serial.h"
 #include "headless/mednafen_debug.h"
 #include "headless/zones_out.h"
 #include "headless/heaps_out.h"
@@ -233,7 +234,7 @@ int main(int argc, char** argv)
 		}
 		if(argc < 4)
 		{
-			std::cerr << "Usage: " << argv[0] << " <game folder, .cue or .chd> <frames> <bios file> [--trace [dumpFrame]] [--events=F0-F1] [--png <file>] [--input <file.json>] [--dump <dir>] [--audio <file.wav>] [--smem <8 hex digits>] [--smem-file <file>] [--cart none|backup-4m|backup-8m|backup-16m|backup-32m|ram-1m|ram-4m|ar] [--backup <file>] [--cart-backup <file>] [--cart-flash <file>] [--comms-link <port>] [--unformatted] [--full-names] [--sci-out <file> [--sci-until <line> | --sci-until-prefix <start> [--sci-until-then <line>]...]...] [--mednafen-debug <file>] [--zones <file>] [--heaps <file> --heaps-elf <elf> [--heaps-video on]] [--counts <file>] [--profile <frame>:<file>] [--vdp2-reads <file>] [--scsp-keys <file>] [--dsp-ring-notices] [--frame-hashes <file> [--compose-inline]] [--scu-dsp-trace <file>] [--scu-dsp-trace-max <lines>] [--scu-dsp-break <pc, hex>[:<word, hex>]] [--scu-dsp-from <frame>] [--save-state <frame>:<file>] [--load-state <file>] [--power-on-first <disc>:<frames>] [--cdblock-firmware <file>] [--drive console|ode|saroo] [--drive-disc <disc>] [--record <file>] [--replay <file>] [--log]" << std::endl;
+			std::cerr << "Usage: " << argv[0] << " <game folder, .cue or .chd> <frames> <bios file> [--trace [dumpFrame]] [--events=F0-F1] [--png <file>] [--input <file.json>] [--dump <dir>] [--audio <file.wav>] [--smem <8 hex digits>] [--smem-file <file>] [--cart none|backup-4m|backup-8m|backup-16m|backup-32m|ram-1m|ram-4m|ar] [--backup <file>] [--cart-backup <file>] [--cart-flash <file>] [--comms-link <port>] [--unformatted] [--full-names] [--sci-in <file> | --sci-port master:<port>[,slave:<port>] | --sci-link listen:<port>|connect:<port>] [--sci-out <file> [--sci-until <line> | --sci-until-prefix <start> [--sci-until-then <line>]...]...] [--mednafen-debug <file>] [--zones <file>] [--heaps <file> --heaps-elf <elf> [--heaps-video on]] [--counts <file>] [--profile <frame>:<file>] [--vdp2-reads <file>] [--scsp-keys <file>] [--dsp-ring-notices] [--frame-hashes <file> [--compose-inline]] [--scu-dsp-trace <file>] [--scu-dsp-trace-max <lines>] [--scu-dsp-break <pc, hex>[:<word, hex>]] [--scu-dsp-from <frame>] [--save-state <frame>:<file>] [--load-state <file>] [--power-on-first <disc>:<frames>] [--cdblock-firmware <file>] [--drive console|ode|saroo] [--drive-disc <disc>] [--record <file>] [--replay <file>] [--log]" << std::endl;
 			std::cerr << "       " << argv[0] << " --mcp [--bios <file>] [--cart <name>] [--proposals <dir>] [--gh <full path of gh> --gh-repo <owner/name>] [--alerts] [--annotate <url> ...]: speak the Model Context Protocol over stdio, the debugging contract's calls as its tools; propose_issue writes into --proposals and files with --gh only when both are given (#7)" << std::endl;
 			std::cerr << "       " << argv[0] << " --gdb <port> --bios <file> [--disc <disc, folder or ELF>] [--ip <IP.BIN>] [--address <hex>] [--cart <name>] [--host <IPv4>]: serve gdb's remote protocol on that TCP port (0: the system picks one, said on stderr), on 127.0.0.1 unless --host says otherwise; the SH-2s are threads 1 (master) and 2 (slave); monitor frame, run-to <frame> and hash (cheviman/saturn-fullset#688)" << std::endl;
 			std::cerr << "       " << argv[0] << " --se-live [<pipe name or socket path> | default] --bios <file> [--disc <disc, folder or ELF>] [--ip <IP.BIN>] [--address <hex>] [--cart <name>] [--frames <n>] [--frame-hashes <file>] [--paused] [--max-speed] [--log] [--alerts] [--annotate <url> ...]: serve Saturn Explorer's live protocol (v25, its release v1.4) for its client to attach to, on \\\\.\\pipe\\SaturnExplorer (Windows) or /tmp/saturn_explorer.sock by default; frames at the machine's rate unless --max-speed; --frames ends after that many and says the hashes; --frame-hashes writes --frame-hashes' line with the state's hash after it (#34)" << std::endl;
@@ -247,6 +248,9 @@ int main(int argc, char** argv)
 			std::cerr << "  --unformatted: both backup memories start as nothing has formatted them, so formatting them is the BIOS's own work (#32)" << std::endl;
 			std::cerr << "  --full-names: a disc folder's image takes full ISO 9660 names in its primary volume, as satdisc iso --full-names writes it (saturn_add_disc's ISO9660_FULL_NAMES); without it, Level 1 (cheviman/saturn-fullset#248)" << std::endl;
 			std::cerr << "  --sci-out: each character the SH-2s' SCI shifts out, one text line \"<frame> <master|slave> <cycle> <byte>\": the cycle its last stop bit ended on that CPU's counter (--trace's mc=/sc=), the byte in hex; text, so a diff or a grep reads it and one file keeps both CPUs apart (#31)" << std::endl;
+			std::cerr << "  --sci-in: the characters on the SH-2s' RxD, in --sci-out's lines \"<frame> <master|slave> <cycle> <byte> [bit=<cycles>] [format=<7|8><N|E|O><1|2>] [mpb=1] [stop=0]\" (#348)" << std::endl;
+			std::cerr << "  --sci-port: each SH-2's SCI on a TCP port of 127.0.0.1, raw bytes both ways (0: the system picks one, said on stderr); the run never waits for the client (#348)" << std::endl;
+			std::cerr << "  --sci-link: two chevoz_headless joined, TxD to RxD, a scanline behind: one gives listen:<port>, the other connect:<port> (#348)" << std::endl;
 			std::cerr << "  --sci-until: with --sci-out, the run stops at the end of the frame in which either SH-2's SCI first sends that line, ended by \"\\n\" (a \"\\r\" before it ends it too): the same run cut sooner, every character of that frame in the file; <frames> stays the cap, and a line on stderr says which stopped it (cheviman/saturn-fullset#621)" << std::endl;
 			std::cerr << "  --sci-until-prefix: as --sci-until, for a line that begins with that text (one that ends on the values it measured); --sci-until-then: the line the CPU must send right after the last --sci-until or --sci-until-prefix's (Unity's summary, then OK); each --sci-until or --sci-until-prefix is a wait of its own, and the run stops at the end of the frame in which the last of them came (each CPU's own last line); a line ends one wait at most, so a wait given twice needs its line twice (#257)" << std::endl;
 			std::cerr << "  --mednafen-debug: every byte the SH-2s write to CS0's 0x02100001 (0x22100001), where libjanus's DBGIO_DEV_MEDNAFEN_DEBUG device puts its text, raw and in order; the program sees the same bus with or without it (#62)" << std::endl;
@@ -323,7 +327,7 @@ int main(int argc, char** argv)
 		// (headless/replay.h). They are read and written around --input's steps, so --record records a scripted
 		// --input run as well as a replay, and a replay feeds the bus through the same fields --input sets.
 		std::string recordPath, replayPath;
-		std::string inputPath, dumpDir, audioPath, smemArg, smemPath, cartName, backupPath, cartBackupPath, cartFlashPath, commsLinkArg, sciOutPath, mednafenDebugPath, zonesPath, vdp2ReadsPath, scspKeysPath, frameHashesPath, saveStateArg, loadStatePath, heapsPath, heapsElfPath, heapsVideoArg;
+		std::string inputPath, dumpDir, audioPath, smemArg, smemPath, cartName, backupPath, cartBackupPath, cartFlashPath, commsLinkArg, sciOutPath, sciInPath, sciPortArg, sciLinkArg, mednafenDebugPath, zonesPath, vdp2ReadsPath, scspKeysPath, frameHashesPath, saveStateArg, loadStatePath, heapsPath, heapsElfPath, heapsVideoArg;
 		// --power-on-first <disc>:<frames> (#130): before this run, the same process powers the machine on with another
 		// disc and the same BIOS and runs it that many frames, quietly; then this run powers on (machine::build takes
 		// that machine apart) and runs as it does in a fresh process. What it prints must be a fresh process's, byte for
@@ -360,6 +364,9 @@ int main(int argc, char** argv)
 			else if(std::string(argv[i]) == "--smem") smemArg = argv[i + 1];
 			else if(std::string(argv[i]) == "--smem-file") smemPath = argv[i + 1];
 			else if(std::string(argv[i]) == "--sci-out") sciOutPath = argv[i + 1];
+			else if(std::string(argv[i]) == "--sci-in") sciInPath = argv[i + 1];
+			else if(std::string(argv[i]) == "--sci-port") sciPortArg = argv[i + 1];
+			else if(std::string(argv[i]) == "--sci-link") sciLinkArg = argv[i + 1];
 			else if(std::string(argv[i]) == "--sci-until") sciUntil.push_back({false, {argv[i + 1], false}});
 			else if(std::string(argv[i]) == "--sci-until-prefix") sciUntil.push_back({false, {argv[i + 1], true}});
 			else if(std::string(argv[i]) == "--sci-until-then") sciUntil.push_back({true, {argv[i + 1], false}});
@@ -436,7 +443,8 @@ int main(int argc, char** argv)
 		// with a cold SMEM would be taken for one that started with the bytes asked for.
 		if(std::string(argv[argc - 1]) == "--smem" || std::string(argv[argc - 1]) == "--smem-file"
 			|| std::string(argv[argc - 1]) == "--sci-until" || std::string(argv[argc - 1]) == "--sci-until-prefix"
-			|| std::string(argv[argc - 1]) == "--sci-until-then")
+			|| std::string(argv[argc - 1]) == "--sci-until-then"
+			|| std::string(argv[argc - 1]) == "--sci-in" || std::string(argv[argc - 1]) == "--sci-port" || std::string(argv[argc - 1]) == "--sci-link")
 		{
 			std::cerr << "HEADLESS: " << argv[argc - 1] << " needs a value" << std::endl;
 			return 2;
@@ -490,7 +498,7 @@ int main(int argc, char** argv)
 		// A run that writes the frame, the dump, a backup image, the SCI's output, the profiling zones (cheviman/saturn-fullset#693), the VDP2's reads or the SCSP's keys wants the state at exactly frame N, as frame.mjs
 		// runs it: no hang detection, no wall clock, and stdout keeps only frame.mjs's lines (input, dump, FAIL).
 		const bool frameMode = !pngPath.empty() || !inputPath.empty() || !dumpDir.empty() || !audioPath.empty()
-			|| !backupPath.empty() || !cartBackupPath.empty() || !cartFlashPath.empty() || !commsLinkArg.empty() || !sciOutPath.empty() || !zonesPath.empty() || !vdp2ReadsPath.empty() || !scspKeysPath.empty() || !frameHashesPath.empty() || !scuDspTracePath.empty()
+			|| !backupPath.empty() || !cartBackupPath.empty() || !cartFlashPath.empty() || !commsLinkArg.empty() || !sciOutPath.empty() || !sciInPath.empty() || !sciPortArg.empty() || !sciLinkArg.empty() || !zonesPath.empty() || !vdp2ReadsPath.empty() || !scspKeysPath.empty() || !frameHashesPath.empty() || !scuDspTracePath.empty()
 			|| !saveStateArg.empty() || !loadStatePath.empty() || !countsPath.empty() || !profileArg.empty()
 			|| !recordPath.empty() || !replayPath.empty() || !heapsPath.empty();
 		if(frameMode && maxFrames < 1) { std::cerr << "HEADLESS: <frames> must be a positive integer" << std::endl; return 2; }
@@ -706,6 +714,45 @@ int main(int argc, char** argv)
 				if(arg.then) sciOut.waits().addThen(arg.line);
 				else sciOut.waits().add(arg.line);
 			sciOut.attach(*cpu, *cpuSlave);
+		}
+		// --sci-in, --sci-port, --sci-link (#348): what drives the SH-2s' RxD (debug/sci_serial.h). One of the three.
+		debug::SciFileIn sciFile;
+		debug::SciPort sciPort;
+		debug::SciLink sciLink;
+		{
+			std::string error;
+			if(!sciInPath.empty() + !sciPortArg.empty() + !sciLinkArg.empty() > 1) error = "--sci-in, --sci-port and --sci-link each drive RxD: give one";
+			else if(!sciInPath.empty())
+			{
+				if(sciFile.load(sciInPath, error)) sciFile.attach(*cpu, *cpuSlave);
+				else error = "--sci-in " + error;
+			}
+			else if(!sciPortArg.empty())
+			{
+				if(sciPort.listen(sciPortArg, error))
+				{
+					sciPort.attach(*cpu, *cpuSlave);
+					for(int i = 0; i < 2; i++)
+						if(sciPort.listening(i)) std::cerr << "SCI: " << (i ? "slave" : "master") << " listening on 127.0.0.1:" << sciPort.port(i) << std::endl;
+				}
+				else error = "--sci-port " + error;
+			}
+			else if(!sciLinkArg.empty())
+			{
+				if(sciLink.open(sciLinkArg, error))
+				{
+					if(sciLink.listens()) std::cerr << "SCI: link listening on 127.0.0.1:" << sciLink.port() << std::endl;
+					if(sciLink.join(error)) sciLink.attach(*cpu, *cpuSlave);
+					else error = "--sci-link " + error;
+				}
+				else error = "--sci-link " + error;
+			}
+			if(!error.empty())
+			{
+				std::cerr << "HEADLESS: " << error << std::endl;
+				delete vdp2; delete vdp1;
+				return 2;
+			}
 		}
 		// --log (#92): each SH-2's SCI lines on stderr as they end, the same text every face's log has.
 		bool logLines = false;
@@ -972,6 +1019,8 @@ int main(int argc, char** argv)
 				if(!differs.empty()) { std::cout << "FAIL replay: " << differs << std::endl; recorder.end(framesEmulated); return 1; }
 			}
 			sciOut.setFrame(f);
+			if(!sciInPath.empty()) sciFile.beginFrame(f, *cpu, *cpuSlave);
+			if(!sciPortArg.empty()) sciPort.beginFrame(*cpu, *cpuSlave);
 			scspKeys.setFrame(f);
 			scuDspDebug.setFrame(f);
 			if(cpuCounts.counting()) cpuCounts.beginFrame(framesEmulated + 1);
@@ -983,6 +1032,7 @@ int main(int argc, char** argv)
 			if(alerts) alerts->watch().frameEnd(framesEmulated);
 			if(!sciOutPath.empty()) sciOut.endFrame(*cpu, *cpuSlave);
 			if(logLines) debug::SciLog::flush();
+			if(!sciPortArg.empty()) sciPort.endFrame(*cpu, *cpuSlave);
 			if(cpuCounts.counting()) cpuCounts.endFrame(framesEmulated);
 			if(!zonesPath.empty()) zones.endFrame(f, plan.frameStart, *vdp1);
 			if(!heapsPath.empty()) heaps.endFrame(framesEmulated);

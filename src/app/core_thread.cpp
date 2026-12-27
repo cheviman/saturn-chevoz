@@ -2,9 +2,9 @@
  *    Name:         core_thread.cpp
  *    Description:  The machine on its own thread for chevoz's window (#88): audio-led pacing, the frame handed over
  *                  composed, the pad applied before each frame.
- *    Version:      0.3.4
+ *    Version:      0.3.5
  *    Created:      29-11-2026
- *    Modified:     26-12-2026 (0.3.4: the run's input recorded and replayed, #261), 21-12-2026 (0.3.3: the video viewers' read between two frames, #262),
+ *    Modified:     26-12-2026 (0.3.5: --sci-port, #348; 0.3.4: the run's input recorded and replayed, #261), 21-12-2026 (0.3.3: the video viewers' read between two frames, #262),
  *                  16-12-2026 (0.3.2: the port's kind and axes, not only the pad's bytes, #260)
  *    Author:       Sebastian Toyos
  */
@@ -256,6 +256,7 @@ namespace app
 		cpuSlave->tracing = true;
 		cpu->tracing = true;
 		sciLog.attach(*cpu, *cpuSlave, [](const std::string& line) { std::clog << line << std::endl; });
+		if(sciPort) sciPort->attach(*cpu, *cpuSlave);
 		static_assert(CORE_CART_BY_SERIAL == machine::CART_BY_SERIAL, "core_thread.h's copy of CART_BY_SERIAL");
 		if(discMounted) discMounted(product);
 		// The callback chose the cartridge from the settings: the slot takes it before the first frame (#91).
@@ -637,7 +638,9 @@ namespace app
 
 	bool CoreThread::frameBefore()
 	{
-		// The input before the frame: the SMPC reads the ports at the INTBACK the frame's code asks for.
+		// The input before the frame: the SMPC reads the ports at the INTBACK the frame's code asks for. And the
+		// PC's bytes on the SH-2s' RxD (--sci-port, #348).
+		if(sciPort) sciPort->beginFrame(*cpu, *cpuSlave);
 		if(applyInput()) return true;
 		frameFailed = true;
 		return false;
@@ -645,6 +648,7 @@ namespace app
 
 	bool CoreThread::frameAfter()
 	{
+		if(sciPort) sciPort->endFrame(*cpu, *cpuSlave);   // TxD's bytes to the PC (#348)
 			drainAudio(bus.scspEngine, sound);
 			if(audio && !unpaced)
 			{

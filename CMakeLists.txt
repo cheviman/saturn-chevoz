@@ -2,7 +2,7 @@
 # Description:  The native debugging emulator: the core as a library, its tests, and the CD block's SH-1 board (#178).
 # Version:      0.8.31
 # Created:      16-11-2026
-# Modified:     26-12-2026 (0.8.31: #348, sh2_sci_rx), 26-12-2026 (0.8.30: #307, machine_dual_bus; 0.8.29: #93, chevoz_libretro; 0.8.28: #224, scu_dsp_time; 0.8.27: #208, cd_conformance and cd_conformance_sections), 22-12-2026 (0.8.26: #329, vdp1_vbe_time; 0.8.25: #284, cd_seek; 0.8.24: #137, test_app_setup; 0.8.23: #328, scsp/ring_watch.cpp and machine_dsp_ring_watch), 21-12-2026 (0.8.22: #262, ui_video.cpp in the window's development layer, and test_app_video; 0.8.21: #314, scu_dma_end_held; 0.8.20: #262, debug/video.cpp, debug_video and debug_video_samples; 0.8.19: #34, se_live.cpp and se_live_channel.cpp, and debug_se_live; 0.8.18: the headless's replay.cpp and test_replay, #261; 0.8.17: #299, cd_drive_disc; 0.8.16: #311, cd_read_file and CHEVOZ_ASAN; 0.8.15: #265, debug_write_back; 0.8.14: the headless's cpu_counts.cpp, #292 and #229; 0.8.13: test_sh2_counts, #229 and #292; 0.8.12: #241, scu_dsp_dma_program; 0.8.11: #240, scu_dsp_dma_zero_count; 0.8.10: #267, machine_slave_clock; 0.8.9: builds with no saturn-fullset beside it, its files copied in third_party/saturn-fullset
+# Modified:     26-12-2026 (0.8.31: #348, sci_serial.cpp, sh2_sci_rx and headless_sci_echo, _port and _link), 26-12-2026 (0.8.30: #307, machine_dual_bus; 0.8.29: #93, chevoz_libretro; 0.8.28: #224, scu_dsp_time; 0.8.27: #208, cd_conformance and cd_conformance_sections), 22-12-2026 (0.8.26: #329, vdp1_vbe_time; 0.8.25: #284, cd_seek; 0.8.24: #137, test_app_setup; 0.8.23: #328, scsp/ring_watch.cpp and machine_dsp_ring_watch), 21-12-2026 (0.8.22: #262, ui_video.cpp in the window's development layer, and test_app_video; 0.8.21: #314, scu_dma_end_held; 0.8.20: #262, debug/video.cpp, debug_video and debug_video_samples; 0.8.19: #34, se_live.cpp and se_live_channel.cpp, and debug_se_live; 0.8.18: the headless's replay.cpp and test_replay, #261; 0.8.17: #299, cd_drive_disc; 0.8.16: #311, cd_read_file and CHEVOZ_ASAN; 0.8.15: #265, debug_write_back; 0.8.14: the headless's cpu_counts.cpp, #292 and #229; 0.8.13: test_sh2_counts, #229 and #292; 0.8.12: #241, scu_dsp_dma_program; 0.8.11: #240, scu_dsp_dma_zero_count; 0.8.10: #267, machine_slave_clock; 0.8.9: builds with no saturn-fullset beside it, its files copied in third_party/saturn-fullset
 #               and checked by fullset_copies; the stamp's paths from chevoz's root, #300),
 #               18-12-2026 (0.8.8: the patches go on copies in the build folder, the submodules stay clean, #294; 0.8.7: SDL's patch guards a lost device's uniform buffers, and Dear ImGui's patch, #293;
 #               0.8.6: SDL's patch applied at configure, cmake/patches.cmake, #293),
@@ -157,7 +157,7 @@ add_library(chevoz_machine STATIC src/machine/machine.cpp src/machine/chd_disc.c
 	src/headless/disc_folder.cpp src/headless/audio_out.cpp src/debug/debugger.cpp src/debug/program.cpp
 	src/debug/proposal.cpp src/debug/symbols.cpp src/debug/gdb_stub.cpp src/debug/gdb_socket.cpp src/debug/se_live.cpp
 	src/debug/se_live_channel.cpp src/debug/video.cpp src/debug/heaps.cpp src/debug/sh2_disasm.cpp src/machine/json.cpp
-	src/debug/event_watch.cpp src/debug/annotator.cpp
+	src/debug/event_watch.cpp src/debug/annotator.cpp src/debug/sci_serial.cpp
 	src/vdp2_worker/vdp2_worker.cpp)
 find_package(Threads REQUIRED)
 target_link_libraries(chevoz_machine PUBLIC chevoz_core satdisc_iso Threads::Threads)
@@ -903,6 +903,17 @@ if(CHEVOZ_SH_GCC AND CHEVOZ_SH_OBJCOPY)
 	endif()
 else()
 	message(STATUS "sh2eb-elf-gcc or -objcopy not in ${SATURN_TOOLCHAIN}/bin: the boot ROM is not built, bootrom not registered")
+endif()
+
+# The SCI's other end (#348): tests/headless/sci/program.c built as a boot ROM, echoing a file's bytes (--sci-in) and
+# this PC's over TCP (--sci-port), and two headless joined (--sci-link).
+if(Python3_Interpreter_FOUND AND CHEVOZ_SH_GCC AND CHEVOZ_SH_OBJCOPY)
+	foreach(_sci echo port link)
+		add_test(NAME headless_sci_${_sci} COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/headless/sci_${_sci}.py
+			$<TARGET_FILE:chevoz_headless> ${CHEVOZ_SH_GCC} ${CHEVOZ_SH_OBJCOPY} ${CMAKE_CURRENT_BINARY_DIR}/sci-${_sci}-test)
+	endforeach()
+else()
+	message(STATUS "Python 3, or sh2eb-elf-gcc or -objcopy not in ${SATURN_TOOLCHAIN}/bin: headless_sci_echo, _port and _link not registered")
 endif()
 
 # The MCP's breakpoints and reads by symbol and file:line (#291): target.c built as gdb.py builds it, every symbol nm lists

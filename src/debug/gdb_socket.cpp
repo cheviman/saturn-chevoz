@@ -1,9 +1,9 @@
 /**
  *    Name:         gdb_socket.cpp
  *    Description:  The gdb remote stub's TCP socket (cheviman/saturn-fullset#688): Winsock on Windows, BSD sockets on Linux and macOS.
- *    Version:      0.1.0
+ *    Version:      0.1.1
  *    Created:      12-12-2026
- *    Modified:     12-12-2026
+ *    Modified:     26-12-2026 (0.1.1: #348, a client taken and written to without waiting), 12-12-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -36,6 +36,7 @@
 #include <arpa/inet.h>
 #include <sys/select.h>
 #include <unistd.h>
+#include <fcntl.h>
 #include <cerrno>
 
 #endif
@@ -222,6 +223,62 @@ bool GdbSocket::accept()
 	listener_ = -1;
 	client_ = c;
 	return true;
+}
+
+bool GdbSocket::pollAccept()
+{
+	if(listener_ == -1 || client_ != -1) return false;
+	fd_set waiting;
+	FD_ZERO(&waiting);
+	struct timeval now = { 0, 0 };
+#ifdef _WIN32
+	FD_SET(static_cast<SOCKET>(listener_), &waiting);
+	if(::select(0, &waiting, nullptr, nullptr, &now) != 1) return false;
+	const SOCKET c = ::accept(static_cast<SOCKET>(listener_), nullptr, nullptr);
+	if(c == INVALID_SOCKET) return false;
+	u_long yes = 1;
+	::ioctlsocket(c, FIONBIO, &yes);
+#else
+	FD_SET(static_cast<int>(listener_), &waiting);
+	if(::select(static_cast<int>(listener_) + 1, &waiting, nullptr, nullptr, &now) != 1) return false;
+	const int c = ::accept(static_cast<int>(listener_), nullptr, nullptr);
+	if(c == -1) return false;
+	::fcntl(c, F_SETFL, ::fcntl(c, F_GETFL, 0) | O_NONBLOCK);
+#ifdef SO_NOSIGPIPE
+	{
+		int on = 1;
+		::setsockopt(c, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof(on));
+	}
+#endif
+#endif
+	client_ = static_cast<intptr_t>(c);
+	return true;
+}
+
+int GdbSocket::sendSome(const char* bytes, size_t size)
+{
+	if(client_ == -1) return -1;
+#ifdef _WIN32
+	const int n = ::send(static_cast<SOCKET>(client_), bytes, static_cast<int>(size), 0);
+	if(n >= 0) return n;
+	if(::WSAGetLastError() == WSAEWOULDBLOCK) return 0;
+#else
+#ifdef MSG_NOSIGNAL
+	const int n = static_cast<int>(::send(static_cast<int>(client_), bytes, size, MSG_NOSIGNAL));
+#else
+	const int n = static_cast<int>(::send(static_cast<int>(client_), bytes, size, 0));
+#endif
+	if(n >= 0) return n;
+	if(errno == EAGAIN || errno == EWOULDBLOCK) return 0;
+#endif
+	error_ = lastError("send");
+	return -1;
+}
+
+void GdbSocket::dropClient()
+{
+	closeSocket(client_);
+	client_ = -1;
 }
 
 bool GdbSocket::connect(const std::string& host, uint16_t port, int timeoutMs)
