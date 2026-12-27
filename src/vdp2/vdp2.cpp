@@ -1,9 +1,9 @@
 /**
  *    Name:         vdp2.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.16
+ *    Version:      0.1.17
  *    Created:      17-11-2026
- *    Modified:     21-12-2026 (0.1.16: #262, patternName split out of _pixelOfName; the back and line screens' table
+ *    Modified:     26-12-2026 (0.1.17: #344, the coefficient table in color RAM with CRKTE), 21-12-2026 (0.1.16: #262, patternName split out of _pixelOfName; the back and line screens' table
  *                  addresses kept), 10-12-2026 (#259 asks whether the console's OR is per cell)
  *    Author:       Sebastian Toyos
  */
@@ -1129,6 +1129,7 @@ int Vdp2::_testBothWindows(const WindowState& v, int x, int y)
 		//? paths on the HW (Yabause: Rbg0PutHiresPixel, and the vertical scroll "seems to be
 		//? ignored in hi res", vidsoft.c:958). It is rasterized with the normal path at the real
 		//? width, which is much closer than giving a quarter of the screen.
+		// The rotation screen's own dot count, half the width here, is _renderRBG's (#199).
 
 		int height = VDP2_VRESO_HEIGHT[(tvmd >> 4) & 0x3];
 		// LSMD (bits 7-6) = interlace mode. In DOUBLE-DENSITY (11B) the frame has
@@ -2587,6 +2588,9 @@ Vdp2::LayerConfig Vdp2::_configRBG1(int colorMode, bool vramBig)
 // the coefficient data is used
 #define VDP2_KTCTL_KLCE 0x10
 #define VDP2_KTCTL_B_SHIFT 8
+// the coefficient table's place in color RAM with CRKTE: the latter half, 100800H-100FFFH (6.4, p.163)
+#define VDP2_CRAM_COEF_BASE 0x800
+#define VDP2_CRAM_COEF_MASK 0x7FF
 // the screen-over pattern names OVPNRA (1800B8H) and OVPNRB (1800BAH) (section 4.10, p.115)
 #define VDP2_REG_OVPNRA 0xB8
 #define VDP2_REG_OVPNRB 0xBA
@@ -2678,6 +2682,7 @@ Vdp2::LayerConfig::RotationParams Vdp2::_readTableRotation(int which)
 		i = this->_vl(addr); rot.deltaKAst = sx(static_cast<int32_t>(i), 0x03FFFFC0, 0x02000000) / 65536.0; addr += 4;
 		i = this->_vl(addr); rot.deltaKAx = sx(static_cast<int32_t>(i), 0x03FFFFC0, 0x02000000) / 65536.0; addr += 4;
 		const uint16_t ktaof = this->_r(0xB6);
+		rot.coefInCram = (this->_r(VDP2_REG_RAMCTL) & VDP2_RAMCTL_CRKTE) != 0;
 		if(which == 0)
 		{
 			rot.coefdatasize = (ktctl & 0x2) ? 2 : 4;
@@ -2939,6 +2944,17 @@ void Vdp2::_renderRBG(const LayerConfig& layer)
 	// interlace) every line takes the frame-end read, as before
 	std::vector<LayerConfig::RotationParams> rows[2];
 	const bool perLine = this->_rotationRows(rows);
+	// The Hcnt and Vcnt of the rotation coordinates and of the coefficient table's address (p.146: X = kx (Xsp + dX x
+	// Hcnt) + Xp, Xsp = A (Xst + delta Xst x Vcnt ...)): at 640 and 704 dots one Hcnt covers two dots, each shown twice,
+	// and in double-density interlace Vcnt is the field's line, the same coordinates in both fields.
+	//? ST-058-R2 calls them "HV counter value" (p.146) and no more. The rule is what Mednafen 1.29 records of Jo
+	//? Engine's "demo - fighters" at 704x480 (#199): every dot of RBG0 doubled across, the engine writing dX and delta
+	//? Yst as 2.0 for it. Not measured on a console (cheviman/saturn-chevoz#258), nor the exclusive monitor's hi-res
+	//? modes, left at one count per dot.
+	const int tvmd = this->_r(0x00);
+	const bool exclusive = (tvmd & VDP2_TVMD_HRESO_EXCLUSIVE) != 0;
+	const int hcntShift = (!exclusive && (tvmd & VDP2_TVMD_HRESO_MASK) > VDP2_TVMD_HRESO_NORMAL_LAST) ? 1 : 0;
+	const int vcntShift = (!exclusive && ((tvmd >> VDP2_TVMD_LSMD_SHIFT) & VDP2_TVMD_LSMD_MASK) == VDP2_TVMD_LSMD_DOUBLE_DENSITY) ? 1 : 0;
 	// the line colour a pixel takes from its coefficient (#26), alive across _putPixelLayer()
 	std::array<int, 3> lcPixel;
 
@@ -2953,12 +2969,12 @@ void Vdp2::_renderRBG(const LayerConfig& layer)
 		else
 		{
 			// the coefficient table's advance down to line j (_coefOfPixel), the frame-end read's
-			p.KAacc = p.deltaKAst * j;
-			p2.KAacc = p2.deltaKAst * j;
+			p.KAacc = p.deltaKAst * (j >> vcntShift);
+			p2.KAacc = p2.deltaKAst * (j >> vcntShift);
 		}
-		RotationLine lin = this->_lineRotation(p, j);
+		RotationLine lin = this->_lineRotation(p, j >> vcntShift);
 		RotationLine lin2;
-		if(hasP2) lin2 = this->_lineRotation(p2, j);
+		if(hasP2) lin2 = this->_lineRotation(p2, j >> vcntShift);
 
 		if(win.lineFlags) this->_clipOfLine(win, j);
 		if(winCC.lineFlags) this->_clipOfLine(winCC, j);
@@ -2970,8 +2986,9 @@ void Vdp2::_renderRBG(const LayerConfig& layer)
 
 			// Read each parameter's coefficients for this pixel (leaves the
 			// msb in rot.msb, which is what decides the A/B switch with RPMD 2).
-			this->_coefOfPixel(p, i, j);
-			if(hasP2) this->_coefOfPixel(p2, i, j);
+			const int hcnt = i >> hcntShift;
+			this->_coefOfPixel(p, hcnt, j);
+			if(hasP2) this->_coefOfPixel(p2, hcnt, j);
 
 			// Pick the parameter. With RPMD 0/1 and RPMD 2 the msb of A's
 			// coefficient decides; with RPMD 3, the rotation parameter window.
@@ -2995,8 +3012,8 @@ void Vdp2::_renderRBG(const LayerConfig& layer)
 				cur = &p; curPre = &pre; curLin = &lin; tbl = &layer.planetbl;
 			}
 
-			int x = static_cast<int>(std::floor(cur->kx * (curLin->Xsp + curPre->dX * i) + cur->Xp));
-			int y = static_cast<int>(std::floor(cur->ky * (curLin->Ysp + curPre->dY * i) + cur->Yp));
+			int x = static_cast<int>(std::floor(cur->kx * (curLin->Xsp + curPre->dX * hcnt) + cur->Xp));
+			int y = static_cast<int>(std::floor(cur->ky * (curLin->Ysp + curPre->dY * hcnt) + cur->Yp));
 
 			// screen-over (PLSZ RxOVR, p.81 and p.115): 0 = repeat (mask), 1 = outside the plane the
 			// character pattern of OVPNRA/OVPNRB is repeated, 2/3 = transparent outside.
@@ -3115,13 +3132,30 @@ void Vdp2::_readCoef(LayerConfig::RotationParams& rot, int idx)
 	int msb;
 	double val;   // the coefficient, a fraction (v / 4 ... v / 65536)
 
+	// CRKTE (RAMCTL bit 15): the table is in the latter half of color RAM, 100800H-100FFFH, and of the address
+	// that KAst, delta KAst and delta KAx make only the integer part's lower 10 bits count (ST-058-R2 6.4, p.163),
+	// so KTAOF, which adds multiples of 10000H, places nothing there. A 1-word entry is then one of the half's
+	// 1,024 words. Color RAM is read at the frame's end, as for the colors (#339).
+	//? 1,024 entries of 2 words don't fit in the half: entry n is taken at (n x 4) within it, so entries
+	//? 512-1023 read 0-511 again.
+	//? The manual asks for color RAM mode 1 (p.149); in modes 0 and 2 the same bytes of the CPU's view are read.
+	//? It also says a table read per line must be in VRAM (p.163): with CRKTE at 1 one is read from color RAM too.
+	const auto word = [this, &rot](uint32_t a) -> uint16_t {
+		if(!rot.coefInCram) return this->_vw(a);
+		const uint8_t* b = this->bus->cram.data() + (VDP2_CRAM_COEF_BASE | (a & VDP2_CRAM_COEF_MASK));
+		return static_cast<uint16_t>(b[0] << 8 | b[1]);
+	};
+	const auto longword = [&word](uint32_t a) -> int32_t {
+		return static_cast<int32_t>(static_cast<uint32_t>(word(a)) << 16 | word(a + 2));
+	};
+
 	if(rot.coefmode == 3)
 	{
 		// Mode 3: the coefficient offsets Xp instead of scaling kx/ky.
 		if(rot.coefdatasize == 2)
 		{
 			addr &= 0x7FFFE;
-			const int i = this->_vw(addr);
+			const int i = word(addr);
 			msb = (i >> 15) & 0x1;
 			int v = i & 0x7FFF; if(v & 0x4000) v -= 0x8000;
 			val = v / 4.0;
@@ -3129,7 +3163,7 @@ void Vdp2::_readCoef(LayerConfig::RotationParams& rot, int idx)
 		else
 		{
 			addr &= 0x7FFFC;
-			const int i = static_cast<int32_t>(this->_vl(addr));
+			const int i = longword(addr);
 			msb = (static_cast<uint32_t>(i) >> 31) & 0x1;
 			int v = i & 0x007FFFFF; if(v & 0x00800000) v -= 0x01000000;
 			val = v / 256.0;
@@ -3143,7 +3177,7 @@ void Vdp2::_readCoef(LayerConfig::RotationParams& rot, int idx)
 	if(rot.coefdatasize == 2)
 	{
 		addr &= 0x7FFFE;
-		const int i = this->_vw(addr);
+		const int i = word(addr);
 		msb = (i >> 15) & 0x1;
 		int v = i & 0x7FFF; if(v & 0x4000) v -= 0x8000;
 		val = v / 1024.0;
@@ -3151,7 +3185,7 @@ void Vdp2::_readCoef(LayerConfig::RotationParams& rot, int idx)
 	else
 	{
 		addr &= 0x7FFFC;
-		const int i = static_cast<int32_t>(this->_vl(addr));
+		const int i = longword(addr);
 		msb = (static_cast<uint32_t>(i) >> 31) & 0x1;
 		int v = i & 0x00FFFFFF; if(v & 0x00800000) v -= 0x01000000;
 		val = v / 65536.0;

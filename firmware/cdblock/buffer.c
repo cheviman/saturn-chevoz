@@ -26,9 +26,14 @@ void cdfw_init_filter(uint8_t n)
 void cdfw_buffer_reset(void)
 {
 	int i;
-	for (i = 0; i < SECTORS; i++)
-		cdfw.next[i] = (uint8_t)(i + 1 < SECTORS ? i + 1 : NONE);
-	cdfw.free_head = 0;
+	/* Every slot but the two the read holds. */
+	cdfw.free_head = NONE;
+	for (i = SLOTS - 1; i >= 0; i--)
+		if (i != cdfw.intake && i != cdfw.spare)
+		{
+			cdfw.next[i] = cdfw.free_head;
+			cdfw.free_head = (uint8_t)i;
+		}
 	cdfw.free_count = SECTORS;
 	cdfw.filed = 0;
 	for (i = 0; i < PARTITIONS; i++)

@@ -20,6 +20,8 @@ static uint8_t *pointer;
 static uint16_t remaining;
 static uint8_t link_in[13], link_out[13], link_byte;
 static int link_at = 13, link_ready;
+static uint8_t *sector_to, sector_status;
+static int sector_done, header_seen, decoder_mode;
 
 static void pump(void)
 {
@@ -54,6 +56,8 @@ void fake_reset(void)
 	remaining = 0;
 	link_at = 13;
 	link_ready = 0;
+	sector_to = 0;
+	sector_done = header_seen = decoder_mode = 0;
 }
 
 void fake_command(const uint16_t cr[4])
@@ -224,4 +228,61 @@ void hal_link_send(uint8_t byte)
 	link_byte = link_in[link_at];
 	link_ready = 1;
 	link_at++;
+}
+
+void fake_sector(const uint8_t *bytes, uint8_t status)
+{
+	header_seen = 1;
+	if (sector_to && !sector_done)
+	{
+		memcpy(sector_to, bytes, 2340);
+		sector_status = status;
+		sector_done = 1;
+	}
+}
+
+int fake_sector_armed(void)
+{
+	return sector_to && !sector_done;
+}
+
+int fake_decoder_mode(void)
+{
+	return decoder_mode;
+}
+
+void hal_decoder_mode(int mode)
+{
+	decoder_mode = mode;
+}
+
+int hal_header_seen(void)
+{
+	const int seen = header_seen;
+	header_seen = 0;
+	return seen;
+}
+
+/* The read moves 2340 bytes from the header on. */
+void hal_sector_arm(uint8_t *p)
+{
+	sector_to = p;
+	sector_done = 0;
+	decoder_mode = 7;
+}
+
+int hal_sector_done(void)
+{
+	return sector_done;
+}
+
+uint8_t hal_sector_status(void)
+{
+	return sector_status;
+}
+
+void hal_sector_stop(void)
+{
+	sector_to = 0;
+	sector_done = 0;
 }

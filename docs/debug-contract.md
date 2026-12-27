@@ -215,6 +215,22 @@ None of them changes the emulated state: they act on how the frame is composed f
   in sound RAM's own addresses, `writer` (`master`, `slave`, `m68k`, `scu-dma`, `scu-dsp`), and the writer's `pc` or,
   for the SCU's DMA, its `level`. It lasts until the next `load`. After a state loaded or a step back the notices given stay, none is given twice,
   and what was written before that point is not known.
+- **`log` gives the run's one log** (#92, `debug/log_stream.h`): each SH-2's SCI lines, what a program prints
+  (cheviman/saturn-fullset#26), as `sci master f=N: text`, with the emulator's own lines in the window; each with its
+  number, frame, level and source, oldest first, the last 2000. `after` reads on from a number, `source` keeps one.
+  The same lines are in the window's "Log" panel and file, in Saturn Explorer's log block, and on
+  `chevoz_headless --log`'s stderr.
+- **The window serves the same tools** (#92): `chevoz --mcp`, on the machine the player is playing
+  (`app/mcp_window.h`, `debug::Session` hosted on the window's core thread). Its differences from the headless:
+  `load` takes `disc` alone and starts it as the player does, paused (the BIOS, cartridge and region are the
+  window's settings); runs and steps make the window's frames, with its pads until `input` sets a port; no history,
+  so no `step_back` or `run_back_to_write`; past the audio lead a run's sound isn't kept. The window closes when
+  stdin does.
+- **`disassemble` and `trace` give an SH-2's code** (#92, `debug/sh2_disasm.h`, decoding by the table the core
+  dispatches on): each line its `address`, `word` and `text` in GNU as's syntax, with `note` (the value a PC-relative
+  load reads, the function a branch goes to) and `function` when there is an ELF. `disassemble` starts six
+  instructions before the PC unless `address` says where; `trace` is the last 16 PCs, oldest first. In the window's
+  server the ELF is checked against the BIOS and the disc's 1st-read file.
 - **`propose_issue` writes what is missing** (#7): a title, a milestone, what was needed, where it came up and its
   Done when, in a new folder with the evidence of the moment (both SH-2s' registers and last PCs, a screenshot, the
   memory ranges asked for). With `file`, and only in a server started with `--gh <full path of gh> --gh-repo <owner/name>`,

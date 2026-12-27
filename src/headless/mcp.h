@@ -9,10 +9,17 @@
  */
 #pragma once
 
+#include <cstdio>
+#include <deque>
+#include <memory>
+#include <mutex>
+#include <condition_variable>
 #include <string>
 
 namespace saturn
 {
+	namespace debug { class Session; }
+
 	// What the server is started with.
 	struct McpOptions
 	{
@@ -23,4 +30,28 @@ namespace saturn
 	// Serves MCP on stdin and stdout until stdin ends; returns the exit code. What the emulator prints goes to
 	// stderr: stdout carries only the protocol.
 	int runMcp(const McpOptions& options);
+
+	// What both servers are made of, this one and the window's (#92, app/mcp_window.h).
+	// The response to one message, as a line of JSON; "" for a notification, which is never answered.
+	std::string mcpAnswer(const std::string& line, debug::Session& session, const McpOptions& options);
+	// Stdout for the protocol alone: what the emulator prints goes to stderr from here on. Null when it can't be.
+	FILE* mcpTakeStdout();
+	// stdin's lines, read on a thread of its own. The thread lives on until stdin ends, the object or not.
+	class McpLines
+	{
+	public:
+		McpLines();
+		// The next line, waiting for it if `wait`; false with none.
+		bool take(std::string& line, bool wait);
+		bool ended() const;     // stdin ended and every line was taken
+	private:
+		struct State
+		{
+			std::mutex lock;
+			std::condition_variable wake;
+			std::deque<std::string> lines;
+			bool ended = false;
+		};
+		std::shared_ptr<State> state;
+	};
 }

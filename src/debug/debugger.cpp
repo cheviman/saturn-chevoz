@@ -12,6 +12,8 @@
  *    Author:       Sebastian Toyos
  */
 #include "debug/debugger.h"
+#include "debug/symbols.h"
+#include "debug/log_stream.h"
 #include "debug/program.h"
 #include "cd/cd.h"
 #include "cd/cd_board.h"
@@ -477,6 +479,35 @@ namespace debug
 		return out;
 	}
 
+	std::vector<Sh2Line> disassemble(Cpu cpu, uint32_t from, size_t count, const Symbols* symbols)
+	{
+		requireMachine();
+		const auto read = [cpu](uint32_t at, uint16_t& word)
+		{
+			try
+			{
+				const std::vector<uint8_t> bytes = readMemory(at, 2, cpu);
+				word = static_cast<uint16_t>(bytes[0] << 8 | bytes[1]);
+				return true;
+			}
+			catch(const DebugError&) { return false; }
+		};
+		std::function<std::string(uint32_t)> name;
+		if(symbols) name = [symbols](uint32_t at) { return symbols->functionAt(at); };
+		return sh2Listing(from, count, read, name);
+	}
+
+	std::vector<Sh2Line> trace(Cpu cpu, const Symbols* symbols)
+	{
+		std::vector<Sh2Line> lines;
+		for(const uint32_t pc : pcHistory(cpu))
+		{
+			if(!pc) continue;    // the ring's place not written yet
+			for(Sh2Line& line : disassemble(cpu, pc, 1, symbols)) lines.push_back(std::move(line));
+		}
+		return lines;
+	}
+
 	namespace
 	{
 		// A session's stop holds a frame where it stands (#164): set by Session as its last stop changes.
@@ -841,6 +872,7 @@ namespace debug
 				for(uint64_t& n : count) n = 0;
 				events = 0;
 				countsValid = counting;
+				for(const auto& held : s.heldInputs_) bus.ports[held.first] = held.second;
 				for(const InputChange& change : s.inputs_)
 					if(change.frame == framesEmulated) bus.ports[change.port] = change.controller;
 				const int64_t at = framesEmulated;
@@ -857,9 +889,14 @@ namespace debug
 					f.kind = StopKind::Fault;
 					return f;
 				}
-				// The SCSP's samples are taken every frame, as the window takes them: nobody listens here.
-				AudioFrame audio;
-				drainAudio(bus.scspEngine, audio);
+				// A hosted session's host does its own (Host::afterFrame).
+				if(!s.host_)
+				{
+					SciLog::flush();   // the log's lines of the frame (#92)
+					// The SCSP's samples are taken every frame, as the window takes them: nobody listens here.
+					AudioFrame audio;
+					drainAudio(bus.scspEngine, audio);
+				}
 				framesLeft--;
 			}
 			Stop done;
@@ -1029,6 +1066,7 @@ namespace debug
 			{
 				if(!(w.processors & (1u << i)) || !(static_cast<int>(w.access) & (write ? 2 : 1))) continue;
 				if(from >= static_cast<uint64_t>(w.address) + w.length || w.address >= to) continue;
+				if(!w.condition.met(value)) continue;
 				w.hits++;
 				Stop& at = watchStop[i];
 				at = Stop();
@@ -1074,9 +1112,33 @@ namespace debug
 		if(!loaded_) throw DebugError("nothing is loaded: load first");
 	}
 
+	// A run. A hosted session's is made a frame at a time, between its host's two calls; a held frame's beforeFrame
+	// was made before it stopped.
+	Stop Session::go(int64_t frames, int stepWhat, bool line, bool unstopped, int seekWhat, uint64_t seekCount, uint64_t seekEvent)
+	{
+		if(!host_) return goOnce(frames, stepWhat, line, unstopped, seekWhat, seekCount, seekEvent);
+		requireLoaded();
+		Stop at = last_;
+		keepArmed_ = false;
+		for(int64_t done = 0; done < frames; done++)
+		{
+			if(!last_.inFrame && !host_->beforeFrame()) break;
+			at = goOnce(1, stepWhat, line, unstopped, seekWhat, seekCount, seekEvent);
+			keepArmed_ = true;
+			if(at.inFrame)
+			{
+				if(!unstopped) host_->setHostPaused(true);
+				break;
+			}
+			host_->afterFrame();
+		}
+		keepArmed_ = false;
+		return at;
+	}
+
 	// A run on the core thread. The chips' hooks are set for what this run can stop at, and only then: with no
 	// breakpoint, watchpoint or step to look for, a frame runs as it runs without a debugger, not even calling one.
-	Stop Session::go(int64_t frames, int stepWhat, bool line, bool unstopped, int seekWhat, uint64_t seekCount, uint64_t seekEvent)
+	Stop Session::goOnce(int64_t frames, int stepWhat, bool line, bool unstopped, int seekWhat, uint64_t seekCount, uint64_t seekEvent)
 	{
 		requireLoaded();
 		if(!core_) { core_ = std::make_unique<Core>(*this); }
@@ -1129,7 +1191,8 @@ namespace debug
 			if(last_.inFrame && c.counting != counting) c.countsValid = false;
 			c.counting = counting;
 			// Held before the 68000's or the DSP's instruction, that instruction is the step's: it runs as the core goes on.
-			c.stepArmed = last_.inFrame && stepWhat == static_cast<int>(last_.processor)
+			const bool armed = keepArmed_ && c.stepArmed;
+			c.stepArmed = armed || last_.inFrame && stepWhat == static_cast<int>(last_.processor)
 				&& (last_.processor == Processor::M68k || last_.processor == Processor::ScuDsp)
 				&& (last_.kind == StopKind::Step || last_.kind == StopKind::Breakpoint);
 			c.phase = Core::Phase::Go;
@@ -1155,8 +1218,33 @@ namespace debug
 		frameHeld = false;
 	}
 
+	void Session::attach(Host& host, const DiscInfo& disc, const std::vector<uint8_t>& bios)
+	{
+		if(!cpu || !cpuSlave || !vdp1 || !vdp2) throw DebugError("no machine to attach to");
+		host_ = &host;
+		disc_ = disc;
+		loadedBios_ = bios;
+		// The disc's own program (#303), so a face's ELF is checked against what the disc loaded.
+		if(reader)
+		{
+			try { hasFirstRead_ = firstReadOf(*reader, loadedProgram_); }
+			catch(const std::exception&) { hasFirstRead_ = false; }
+			if(!hasFirstRead_) loadedProgram_ = Program();
+		}
+		loaded_ = true;
+		last_ = Stop();
+		fault_.clear();
+		frameHeld = false;
+	}
+
+	void Session::requireOwnMachine(const char* what) const
+	{
+		if(host_) throw DebugError(std::string(what) + ": not on the window's machine, which runs its own input and discs");
+	}
+
 	DiscInfo Session::load(const LoadOptions& options)
 	{
+		requireOwnMachine("load");
 		int cartType = CART_BY_SERIAL;
 		if(!options.cart.empty())
 		{
@@ -1238,18 +1326,20 @@ namespace debug
 			loadedProgramFile_ = options.disc;
 		}
 		loaded_ = true;
+		sciLog_.attach(*cpu, *cpuSlave, [](const std::string& line) { runLog().add(LogLevel::INFO, line); });
 		return disc_;
 	}
 
 	int64_t Session::frame() const { return loaded_ ? framesEmulated : 0; }
 
-	void Session::pause() { requireLoaded(); paused_ = true; }
+	void Session::pause() { requireLoaded(); paused_ = true; if(host_) host_->setHostPaused(true); }
 
 	void Session::resume()
 	{
 		requireLoaded();
 		if(!fault_.empty()) throw DebugError(fault_);
 		paused_ = false;
+		if(host_) host_->setHostPaused(false);
 	}
 
 	Stop Session::run(int64_t frames)
@@ -1257,6 +1347,7 @@ namespace debug
 		requireLoaded();
 		if(!fault_.empty()) throw DebugError(fault_);
 		paused_ = true;
+		if(host_) host_->setHostPaused(true);   // a run or a step leaves the machine paused
 		if(frames <= 0) return last_;
 		return go(frames, -1, false, false);
 	}
@@ -1266,6 +1357,7 @@ namespace debug
 		requireLoaded();
 		if(!fault_.empty()) throw DebugError(fault_);
 		if(limit < 1) throw DebugError("a step's limit is at least one frame");
+		if(host_) host_->setHostPaused(true);
 		return go(limit, static_cast<int>(p), false, false);
 	}
 
@@ -1273,12 +1365,15 @@ namespace debug
 	{
 		requireLoaded();
 		if(!fault_.empty()) throw DebugError(fault_);
+		if(host_) host_->setHostPaused(true);
 		// A line begins every 1,700-odd cycles; two frames' ends bound it should a SYSRES take the frame.
 		return go(2, -1, true, false);
 	}
 
 	bool Session::advance()
 	{
+		// Hosted, the host asks for each of its frames, and its pause is what go() sets.
+		if(host_) { go(1, -1, false, false); return true; }
 		if(!loaded_ || paused_) return false;
 		const Stop at = go(1, -1, false, false);
 		// A breakpoint or a watchpoint met while running leaves the session paused there.
@@ -1296,8 +1391,9 @@ namespace debug
 		return b.id;
 	}
 
-	int Session::addWatchpoint(uint32_t address, uint32_t length, Access access, unsigned processors)
+	int Session::addWatchpoint(uint32_t address, uint32_t length, Access access, unsigned processors, const WatchCondition& condition)
 	{
+		if(condition.set && access != Access::Write) throw DebugError("a watchpoint's condition is on the value written: access must be write");
 		const unsigned sh2s = (1u << static_cast<int>(Processor::Master)) | (1u << static_cast<int>(Processor::Slave));
 		if(length == 0) throw DebugError("a watchpoint's length is at least 1 byte");
 		if(processors == 0 || (processors & ~sh2s)) throw DebugError("a watchpoint watches the SH-2s' accesses: master, slave or both");
@@ -1307,6 +1403,7 @@ namespace debug
 		w.length = length;
 		w.access = access;
 		w.processors = processors;
+		w.condition = condition;
 		watchpoints_.push_back(w);
 		return w.id;
 	}
@@ -1331,6 +1428,7 @@ namespace debug
 
 	void Session::setInput(int port, const Controller& controller)
 	{
+		if(host_ && (port == 0 || port == 1)) heldInputs_[port] = controller;
 		requireLoaded();
 		if(port < 0 || port >= SMPC_PORTS) throw DebugError("the SMPC has ports 0 and 1 (its ports 1 and 2)");
 		bus.ports[port] = controller;
@@ -1368,6 +1466,7 @@ namespace debug
 		last_ = Stop();
 		paused_ = true;
 		clearHistory();
+		if(host_) { host_->setHostPaused(true); host_->stateLoaded(); }
 	}
 
 	// ============================================================================
@@ -1420,6 +1519,7 @@ namespace debug
 
 	void Session::setHistory(int64_t interval, size_t keep)
 	{
+		if(interval > 0) requireOwnMachine("history");
 		if(interval < 0) throw DebugError("the history's interval is a number of frames, 0 to turn it off");
 		if(interval > 0 && keep == 0) throw DebugError("the history keeps one state at least");
 		const bool wasOn = historyInterval_ > 0;
@@ -1494,6 +1594,7 @@ namespace debug
 
 	Stop Session::stepBack(Processor p, int64_t limit)
 	{
+		requireOwnMachine("step_back");
 		requireLoaded();
 		if(historyInterval_ <= 0) throw DebugError("the history is off: setHistory turns it on (MCP: history)");
 		checkHistory();
@@ -1522,6 +1623,7 @@ namespace debug
 
 	Stop Session::runBackToWrite(uint32_t address, uint32_t length)
 	{
+		requireOwnMachine("run_back_to_write");
 		requireLoaded();
 		if(length == 0) throw DebugError("a write's range is at least 1 byte");
 		if(historyInterval_ <= 0) throw DebugError("the history is off: setHistory turns it on (MCP: history)");
@@ -1623,6 +1725,7 @@ namespace debug
 
 	Stop Session::stepBackFrame()
 	{
+		requireOwnMachine("step_back");
 		requireLoaded();
 		if(historyInterval_ <= 0) throw DebugError("the history is off: setHistory turns it on (MCP: history)");
 		checkHistory();

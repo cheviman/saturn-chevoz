@@ -1,0 +1,110 @@
+"""
+ *    Name:         log.py
+ *    Description:  The run's one log (#92): a boot ROM written here sends "hi from sci" over the master's SCI (SH7604
+ *                  manual, 13.2 and table 13.3: 9600 bit/s 8N1), and the same line comes out of chevoz_headless --log's
+ *                  stderr, of the MCP's log and of Saturn Explorer's log block. Controls: a run without --log prints
+ *                  no line, and the run with it gives the frame hashes of the run without.
+ *    Version:      0.1.0
+ *    Created:      26-12-2026
+ *    Modified:     26-12-2026
+ *    Author:       Sebastian Toyos
+"""
+
+import os
+import re
+import struct
+import subprocess
+import sys
+
+import mcp
+import se_live
+
+TEXT = b"hi from sci\n"
+FRAMES = 5
+
+
+def sci_rom():
+	"""Sets the SCI's BRR and TE, then each character into TDR once TDRE is 1, TDRE cleared; then loops."""
+	code = [0xD10A,          # MOV.L lit,R1: the SCI's registers
+		0xE016, 0x8011,      # BRR = 22
+		0xE020, 0x8012,      # SCR = TE
+		0xD209,              # MOV.L lit,R2: the text
+		0x6324,              # loop: MOV.B @R2+,R3
+		0x2338, 0x8909,      # TST R3,R3; BT done
+		0x8414, 0xC880, 0x89FC,      # wait: SSR's TDRE
+		0x6033, 0x8013,      # TDR = R3
+		0x8414, 0xC97F, 0x8014,      # TDRE cleared
+		0xAFF3, 0x0009,      # BRA loop
+		0xAFFE, 0x0009]      # done: BRA itself
+	rom = bytearray(mcp.ROM_BYTES)
+	struct.pack_into(">II", rom, 0, 0x100, mcp.RESET_SP)
+	for i, word in enumerate(code):
+		struct.pack_into(">H", rom, 0x100 + 2 * i, word)
+	struct.pack_into(">II", rom, 0x12C, 0xFFFFFE00, 0x140)
+	rom[0x140:0x140 + len(TEXT) + 1] = TEXT + b"\0"
+	return bytes(rom)
+
+
+def plain(headless, work, disc, bios, name, options):
+	hashes = os.path.join(work, name + ".txt")
+	done = subprocess.run([headless, disc, str(FRAMES), bios, "--frame-hashes", hashes] + options, capture_output=True, check=True)
+	lines = [line for line in done.stderr.decode("utf-8", "replace").splitlines() if line.startswith("sci ")]
+	with open(hashes, "rb") as f:
+		return lines, f.read()
+
+
+def main():
+	headless, work = sys.argv[1], os.path.abspath(sys.argv[2])
+	os.makedirs(work, exist_ok=True)
+	bios = os.path.join(work, "sci-rom.bin")
+	with open(bios, "wb") as f:
+		f.write(sci_rom())
+	disc = os.path.join(work, "empty.cd")
+	mcp.disc_folder(disc)
+
+	logged, with_log = plain(headless, work, disc, bios, "logged", ["--log"])
+	silent, without = plain(headless, work, disc, bios, "silent", [])
+	mcp.check(len(logged) == 1 and re.fullmatch(r"sci master f=\d+: hi from sci", logged[0]) is not None,
+		"--log prints the program's line on stderr, from the master", str(logged))
+	line = logged[0]
+	mcp.check(not silent, "control: without --log, no line", str(silent))
+	mcp.check(with_log == without, "and the frames' hashes are the same with it and without")
+
+	client = mcp.Client(headless, os.path.join(work, "mcp.log"))
+	client.request("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "log", "version": "1"}})
+	client.data("load", {"bios": bios, "disc": disc})
+	client.data("run", {"frames": FRAMES})
+	answer = client.data("log")
+	sci = [l for l in answer["lines"] if l["source"] == "sci master"]
+	mcp.check(len(sci) == 1 and sci[0]["text"] == line and sci[0]["level"] == "info" and line.startswith("sci master f=%d:" % sci[0]["frame"]),
+		"the MCP's log has the same line, with its source, level and frame", str(answer))
+	mcp.check(client.data("log", {"after": answer["last"]})["lines"] == [], "read on from the last line: nothing new")
+	mcp.check(client.data("log", {"source": "sci slave"})["lines"] == [], "control: the slave sent nothing")
+	client.process.stdin.close()
+	client.process.wait(timeout=60)
+
+	process, where, _, log = se_live.start(headless, work, "se", bios, disc, FRAMES, True)
+	live = se_live.Live(where)
+	seen = list(live.request("GET")["log"])
+	for _ in range(FRAMES - 1):
+		live.request("STP", 1)
+		seen += live.request("GET")["log"]
+	live.request("RUN")
+	try:
+		while True:
+			seen += live.request("GET")["log"]
+	except (EOFError, OSError):
+		pass
+	live.close()
+	se_live.finish(process, log, "se", work)
+	mcp.check(seen.count(line) == 1, "Saturn Explorer's log block carries the same line once", str(seen))
+	print("log: all checks passed")
+	return 0
+
+
+if __name__ == "__main__":
+	try:
+		sys.exit(main())
+	except mcp.Failure as e:
+		print("FAIL " + str(e))
+		sys.exit(1)

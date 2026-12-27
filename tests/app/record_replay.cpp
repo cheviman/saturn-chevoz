@@ -7,15 +7,16 @@
  *                  record_replay.py replays it in chevoz_headless. Here: the window replays its own recording to the
  *                  same frames with a player's pad held down, which the replay ignores, and a recording of another
  *                  disc is refused.
- *    Version:      0.1.0
+ *    Version:      0.1.1
  *    Created:      26-12-2026
- *    Modified:     26-12-2026
+ *    Modified:     26-12-2026 (0.1.1: the boot ROM written with test_rom.h, shared with the libretro host, #93)
  *    Author:       Sebastian Toyos
  */
 
 #include "app/core_thread.h"
 #include "app/state_slots.h"
 #include "test_discs.h"
+#include "test_rom.h"
 
 #include <chrono>
 #include <cstdio>
@@ -31,9 +32,6 @@
 namespace fs = std::filesystem;
 using namespace saturn::app;
 
-constexpr size_t ROM_BYTES = 0x80000;   // the boot ROM's 512 KB
-constexpr uint32_t CODE_AT = 0x100;
-constexpr uint32_t RESET_SP = 0x06100000;
 constexpr int FRAMES = 90;              // the recorded run's
 constexpr int STATE_AT = 20;            // the second recording starts from the state saved after this frame
 constexpr auto DEADLINE = std::chrono::seconds(120);
@@ -58,55 +56,26 @@ static bool waitFor(const std::function<bool()>& ready)
 	return true;
 }
 
-// The program: the SATURN pad read in SH-2 direct mode (ST-169-R1 p.7-9: DDR1 0x60 for TH and TR out, IOSEL, the
-// four TH/TR selects of PDR1), its four nibbles put together as an RGB555 word at the start of VDP2 VRAM, where the
-// back screen's color is after reset (BKTA 0, ST-058-R2 ch. 7), with the display on (TVMD bit 15). Instructions:
-// SH7604 manual, section 6.
+// The program (test_rom.h): the SATURN pad read in SH-2 direct mode (ST-169-R1 p.7-9: DDR1 0x60 for TH and TR
+// out, IOSEL), its four nibbles put together as an RGB555 word at the start of VDP2 VRAM, where the back screen's
+// color is after reset (BKTA 0, ST-058-R2 ch. 7), with the display on (TVMD bit 15).
 static std::vector<uint8_t> bootRom()
 {
-	std::vector<uint8_t> rom(ROM_BYTES, 0);
-	uint32_t at = CODE_AT, pool = CODE_AT + 0x100;
-	auto word = [&rom](uint32_t a, uint16_t v) { rom[a] = static_cast<uint8_t>(v >> 8); rom[a + 1] = static_cast<uint8_t>(v); };
-	auto longword = [&word](uint32_t a, uint32_t v) { word(a, static_cast<uint16_t>(v >> 16)); word(a + 2, static_cast<uint16_t>(v)); };
-	auto op = [&](uint16_t v) { word(at, v); at += 2; };
-	// MOV.L @(disp,PC),Rn with its constant in a pool: disp counts longs from (PC+4) with the low two bits clear.
-	auto load = [&](int n, uint32_t value)
-	{
-		longword(pool, value);
-		op(static_cast<uint16_t>(0xD000 | n << 8 | (pool - ((at + 4) & ~3u)) / 4));
-		pool += 4;
-	};
-	auto movImm = [&](int n, int imm) { op(static_cast<uint16_t>(0xE000 | n << 8 | (imm & 0xFF))); };
-	auto storeByte = [&](int m, int n) { op(static_cast<uint16_t>(0x2000 | n << 8 | m << 4)); };
-	auto storeWord = [&](int m, int n) { op(static_cast<uint16_t>(0x2001 | n << 8 | m << 4)); };
-	longword(0, CODE_AT);
-	longword(4, RESET_SP);
-	load(1, 0x20100079);   // DDR1
-	load(2, 0x2010007D);   // IOSEL
-	load(3, 0x20100075);   // PDR1
-	load(4, 0x25F80000);   // TVMD
-	load(5, 0x25E00000);   // VDP2 VRAM
-	load(7, 0x00008000);
-	movImm(0, 0x60); storeByte(0, 1);
-	movImm(0, 0x01); storeByte(0, 2);
-	storeWord(7, 4);
-	const uint32_t loop = at;
-	for(int select = 0; select < 4; select++)
-	{
-		movImm(0, select << 5);
-		storeByte(0, 3);
-		op(0x6030);                               // MOV.B @R3,R0
-		op(0xC90F);                               // AND #15,R0
-		if(select >= 2) op(0x4018);               // SHLL8 R0
-		if(select & 1) { op(0x4008); op(0x4008); } // SHLL2 R0, twice
-		if(select == 0) op(0x6603);               // MOV R0,R6
-		else op(0x260B);                          // OR R0,R6
-	}
-	storeWord(6, 5);
-	const int back = (static_cast<int>(loop) - static_cast<int>(at + 4)) / 2;
-	op(static_cast<uint16_t>(0xA000 | (back & 0xFFF)));   // BRA loop
-	op(0x0009);                                           // its delay slot, NOP
-	return rom;
+	testrom::Program p;
+	p.load(1, 0x20100079);   // DDR1
+	p.load(2, 0x2010007D);   // IOSEL
+	p.load(3, 0x20100075);   // PDR1
+	p.load(4, 0x25F80000);   // TVMD
+	p.load(5, 0x25E00000);   // VDP2 VRAM
+	p.load(7, 0x00008000);
+	p.movImm(0, 0x60); p.storeByte(0, 1);
+	p.movImm(0, 0x01); p.storeByte(0, 2);
+	p.storeWord(7, 4);
+	const uint32_t loop = p.at;
+	p.readPad(3, 6);
+	p.storeWord(6, 5);
+	p.branch(loop);
+	return p.rom;
 }
 
 // What the player does, by the frame the machine is at: presses on port 1, and a 3D pad plugged in port 2.

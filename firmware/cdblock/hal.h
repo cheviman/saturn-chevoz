@@ -1,7 +1,7 @@
 /*
  * Name:         hal.h
  * Description:  The thin hardware layer under our CD block firmware (#180): what the logic asks of the board (the
- *               interface chip of spec/cdblock/board.md section 4, the buffer DRAM, DMA channel 1 and the drive
+ *               interface chip of spec/cdblock/board.md section 4, the buffer DRAM, DMA channels 0 and 1 and the drive
  *               link of spec/cdblock/drive.md section 1). Two backends: sh1/hal_sh1.c for the SH-1 and
  *               tests/fake_hal.c for the host tests.
  * Version:      0.1.0
@@ -39,6 +39,16 @@ void hal_xfer_drain(int from_host);
 /* The host ended the transfer: a put's words still in the FIFO are stored after the channel's, and the channel
  * stops. Returns the words the channel had not moved, less those stored here. */
 uint16_t hal_xfer_end(int from_host);
+
+/* The CD-ROM decoder and DMA channel 0 (board.md section 4.5). */
+/* Decoder control: 0 stopped, 2 waiting for steady headers, 7 taking sectors. */
+void hal_decoder_mode(int mode);
+int hal_header_seen(void);   /* a sector header since the last call */
+/* The next sector, from its header on (1170 words), goes to p. */
+void hal_sector_arm(uint8_t *p);
+int hal_sector_done(void);
+uint8_t hal_sector_status(void);   /* the decoder's status of the sector moved */
+void hal_sector_stop(void);
 
 /* The drive link (drive.md sections 1 and 2). */
 int hal_link_strobe(void);        /* a falling edge of COMREQ since the last call */

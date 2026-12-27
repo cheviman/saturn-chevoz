@@ -40,7 +40,7 @@ namespace
 	constexpr uint32_t GO_AT = 0x06008004;      // the test writes non-zero to let it read
 	constexpr uint32_t DONE_AT = 0x06008008;    // the program writes 1 when the reads are stored
 	constexpr size_t ISO_SECTORS = 32, ISO_SECTOR_BYTES = 2048;
-	constexpr int SETUP_FRAMES = 30, READ_FRAMES = 4;
+	constexpr int SETUP_FRAMES = 300, READ_FRAMES = 4;
 
 	// A setup entry: {address, kind, value}. Kind 1, 2 and 4 write a byte, word or longword; POLL waits until the
 	// word at address has any of value's bits; TOUCH reads the word and keeps nothing.
@@ -68,6 +68,9 @@ namespace
 		{0x25B00002, 2, 0x1234},                                            // slot 0's SA low
 		{0x25FE0088, 4, 0}, {0x25FE008C, 4, 0x13572468}, {0x25FE0088, 4, 0},   // the SCU DSP's data RAM, address 0
 		{0x25890008, 2, 0xFFFC},                                            // HIRQ: clear CMOK and DRDY
+		// The drive reads the disc first: 02 answers WAIT until it holds the TOC (spec/cdblock/play.md section 5). CR4's
+		// read lets the reports replace the signature, and CR1 then reads status 1, PAUSE.
+		{0x25890024, KIND_TOUCH, 0}, {0x25890018, KIND_POLL, 0x0100},
 		{0x25890018, 2, 0x0200}, {0x2589001C, 2, 0}, {0x25890020, 2, 0}, {0x25890024, 2, 0},   // Get TOC
 		{0x25890008, KIND_POLL, 0x0002},                                    // DRDY: the TOC waits at the data port
 		{0x25F80002, KIND_TOUCH, 0},                                        // EXTEN: latches HCNT and VCNT

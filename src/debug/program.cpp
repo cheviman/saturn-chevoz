@@ -82,7 +82,7 @@ namespace debug
 			if(p.image.empty()) throw DebugError(file.u8string() + ": nothing to load");
 			if(!((from >= WRAM_HIGH_FIRST && end <= WRAM_HIGH_END) || (from >= WRAM_LOW_AT && end <= WRAM_LOW_END)))
 			{
-				char text[96];
+				char text[128];
 				std::snprintf(text, sizeof text, ": %zu bytes at %08X are not in work RAM past the IP.BIN (06004000-060FFFFF"
 					" or 00200000-002FFFFF)", p.image.size(), p.address);
 				throw DebugError(file.u8string() + text);

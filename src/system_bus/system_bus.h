@@ -478,6 +478,7 @@ public:
         int32_t fnum;
         uint32_t offWord;
         uint32_t remaining;
+        int32_t cutAt = -1;   // the list's entry a 62 ahead of it left as the last one; -1 none (#208)
     };
 
     struct CdFls {
@@ -530,6 +531,19 @@ public:
         // The console's drive's first Play after its spin-up (#235): the one cd_auth measured, set when the drive
         // first comes to its pause and spent by the next seek.
         bool playLockPending;
+        // The tray's opening still to show, a drive report at a time (#208): 4 by 05 (DCHG and EFLS at the next
+        // report), 3 by hand (DCHG), 2 by hand (EFLS), 1 the report that turns the status to OPEN.
+        uint8_t trayReports = 0;
+        bool startReported = false;   // the drive's first report since it started has come (#208)
+        bool hasKept = false;         // a drive request taken before the disc was read, kept for after (#208)
+        std::array<uint16_t, 4> kept = {};
+        // The pause's standby (#208): 04's CR2 in seconds, and the sectors (cdTick's unit) the pause has lasted.
+        bool endShown = false;    // the report of status 0 at a play's end has had its drive step (#208)
+        bool audioPend = false;   // an audio play's PEND, at the first report after its end (#208)
+        int32_t readLeft = 0;     // the sectors a Read File still waits for in its partition (#208)
+        uint8_t readPart = 0xFF;
+        uint16_t standbySeconds = 180;
+        double pausedFor = 0;
         uint32_t playCmdStart;
         uint32_t playCmdEnd;
         uint8_t playCmdRep;
@@ -1063,6 +1077,10 @@ public:
     void _cdOpenTray();    // the tray opened by 05
     void _cdCutGet(int32_t pnum);   // an open get loses its reader (48 bit 3, 52)
     void _cdNoPosition();  // FFH in every byte of the position: stopped, or the tray open
+    void _cdEnsureDrive();   // a block that is up with no disc has its drive all the same (#208)
+    bool _cdKeepRequest(const uint16_t* cr);   // a drive request with no disc read: dropped, kept or opening the tray
+    void _cdRunKept();
+    bool _cdOutsidePlayRange() const;
     void _cdReport();      // one report of the drive: Q subchannel, the periodic report and SCDQ (#331)
     double _cdReportPeriod();   // the time to the next one, in cdTick's sectors
     uint32_t _cdCostSector();

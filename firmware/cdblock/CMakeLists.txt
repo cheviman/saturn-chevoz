@@ -7,7 +7,7 @@
 # Modified:     26-12-2026
 # Author:       Sebastian Toyos
 
-set(CDFW_LOGIC core.c buffer.c commands.c transfer.c drive.c)
+set(CDFW_LOGIC core.c buffer.c commands.c transfer.c drive.c play.c auth.c files.c)
 
 # The firmware's logic on the host, with the fake hardware layer, beside the high-level CD block command by command.
 add_executable(test_cdfw_compare tests/compare.cpp tests/fake_hal.c ${CDFW_LOGIC})
@@ -30,7 +30,7 @@ set(_script ${CMAKE_CURRENT_SOURCE_DIR}/sh1/cdblock.ld)
 function(cdfw_image name isa)
 	set(_out ${CMAKE_CURRENT_BINARY_DIR}/${name})
 	add_custom_command(OUTPUT ${_out}.bin ${_out}.elf
-		COMMAND ${CHEVOZ_SH_GCC} ${isa} -Os -Wall -Wextra -Werror -ffreestanding -fno-jump-tables -fno-builtin
+		COMMAND ${CHEVOZ_SH_GCC} ${isa} -O2 -Wall -Wextra -Werror -ffreestanding -fno-jump-tables -fno-builtin
 			-fno-tree-loop-distribute-patterns -nostdlib -T ${_script} -o ${_out}.elf ${_sources} -lgcc
 		COMMAND ${CHEVOZ_SH_OBJCOPY} -O binary --gap-fill 0xff --pad-to 0x10000 -R .bss ${_out}.elf ${_out}.bin
 		DEPENDS ${_sources} ${_script} ${CMAKE_CURRENT_SOURCE_DIR}/cdfw.h ${CMAKE_CURRENT_SOURCE_DIR}/hal.h
@@ -53,3 +53,8 @@ add_executable(test_cdfw_board tests/board.cpp)
 target_link_libraries(test_cdfw_board PRIVATE chevoz_core)
 add_dependencies(test_cdfw_board cdblock_fw_image)
 add_test(NAME cdfw_board COMMAND test_cdfw_board ${CMAKE_CURRENT_BINARY_DIR}/cdblock_fw.bin)
+# The image reading a disc on the board: the check, a play, the file system, the tray.
+add_executable(test_cdfw_board_disc tests/board_disc.cpp)
+target_link_libraries(test_cdfw_board_disc PRIVATE chevoz_core)
+add_dependencies(test_cdfw_board_disc cdblock_fw_image)
+add_test(NAME cdfw_board_disc COMMAND test_cdfw_board_disc ${CMAKE_CURRENT_BINARY_DIR}/cdblock_fw.bin)

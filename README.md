@@ -25,6 +25,16 @@ talks to the emulator through the MCP or gdb stay MIT.
 | SCU DSP DMAs (DMA01-08; A-Bus and WRAM-H; address steps 1 and 2) | ported from htmlsaturn, but where the SCU manual and bulletin say otherwise: the data RAM to bus step (#197) and a work RAM-H read at add 1, one long word a step (#213) | the bus accesses, Data RAM and registers against htmlsaturn's: **25 / 25** programs compared, 8 left out (#10); the manual's rules: `tests/scu/dma_step.cpp` and `dma_read.cpp` |
 | SCU DMA levels 0-2: their time | a transfer ends, and raises its end interrupt, when it has made its writes, one a cycle (the best case; the SCU manual p. 43, Figure 2.1 p. 16), and a level started while another runs waits on standby (p. 47; the SCU bulletin, item 22) (#128) | `tests/scu/dma_timing.cpp` against those pages |
 
+## The libretro core
+
+The build also makes `chevoz_libretro.dll`, `.so` or `.dylib` with `chevoz_libretro.info` beside it (#93,
+`CHEVOZ_LIBRETRO`, on by default): the same machine for RetroArch and the frontends built on libretro. Copy a 512 KB
+Saturn BIOS, under any name, into the frontend's system folder; the core takes the one for the disc's area. It loads
+`.cue`, `.iso`, `.bin`, `.img`, `.chd` and `.m3u` (multi-disc, changed with the frontend's disk control), with two
+digital pads (RetroPad B, A, R, Y, X, L, L2, R2 are the Saturn's A, B, C, X, Y, Z, L, R), save states, the backup
+memory in the frontend's saves and, for a backup cartridge, in `<content>.cart.bkr` beside it. Core options: region,
+cartridge and BIOS. No MCP, gdb or other sockets. ctest `libretro_core` drives it with a host of its own.
+
 ## Building and testing
 
 The same three commands on every platform:

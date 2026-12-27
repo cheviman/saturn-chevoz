@@ -1494,6 +1494,8 @@ clear 0014
 cmd 1080 03e8 0080 0005
 waithirq 0010 100000000
 hirq 0010 0004
+# an audio play's PEND comes while the status is still 0, a report or two before the pause (play.md 0x10)
+waitreport 21.. .... .... .... 10000000
 cmd 5000 0000 0000 0000
 ans 0100 00c8 1800 00c8
 end

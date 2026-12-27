@@ -26,4 +26,10 @@ void fake_frame(const uint8_t report[11]);
 int fake_frame_over(void);
 const uint8_t *fake_sent(void);       /* the 13 bytes the firmware sent in the last frame */
 
+/* A sector at the decoder, from its header on (2340 bytes), with its status: the header pulse, and the move into
+ * the slot if the channel was armed before it. */
+void fake_sector(const uint8_t *bytes, uint8_t status);
+int fake_sector_armed(void);
+int fake_decoder_mode(void);
+
 #endif
