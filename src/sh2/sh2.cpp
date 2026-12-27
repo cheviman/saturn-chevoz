@@ -2,9 +2,9 @@
  *    Name:         sh2.cpp
  *    Description:  The SH-2, ported line for line from htmlsaturn's sh2.js (comments kept). Its instructions'
  *                  code is in sh2-ops.h, one handler each, which execute() dispatches to (cheviman/saturn-recomp#4).
- *    Version:      0.2.27
+ *    Version:      0.2.28
  *    Created:      16-11-2026
- *    Modified:     26-12-2026 (0.2.27: #348, the SCI's receiver; 0.2.26: #347, each CCR write that waits lands; 0.2.25: #307, the slave takes the bus from the master's recorded cycles; 0.2.24: #313, the SCU's DMA and the DMAC at the CD block board), 22-12-2026 (0.2.23: #189, the comment on what a fetch and a line fill are charged);
+ *    Modified:     27-12-2026 (0.2.28: #352, the DMAC started by the SCI's RXI and TXI), 26-12-2026 (0.2.27: #348, the SCI's receiver; 0.2.26: #347, each CCR write that waits lands; 0.2.25: #307, the slave takes the bus from the master's recorded cycles; 0.2.24: #313, the SCU's DMA and the DMAC at the CD block board), 22-12-2026 (0.2.23: #189, the comment on what a fetch and a line fill are charged);
  *                  21-12-2026 (0.2.22: #323, a module write's late error; 0.2.21: #229 and #292, counters); 16-12-2026
  *                  (0.2.19: #164, accessHook; 0.2.20: #280, interruptWaiting)
  *    Author:       Sebastian Toyos
@@ -305,6 +305,15 @@ static const std::array<uint8_t, 65536> SH2_CYCLES = []()
 #define FRT_OCF			0x0C	// OCFA and OCFB: one OCI line (table 5.4)
 #define FRT_OVF			0x02
 #define CHCR_IE			0x4	// CHCR bit 2: the transfer end interrupt (9.2.4, p. 240)
+// The SCI's requests to the DMAC (#352): CHCR's AR (bit 9), TS (bits 11-10, 0 a byte) and DE (bit 0) (9.2.4,
+// pp. 237-241), DRCR's RS1-RS0 (9.2.6, p. 242), and RDR's and TDR's addresses (table 13.2, p. 335).
+#define CHCR_AR			0x200
+#define CHCR_TS			0xC00
+#define CHCR_DE			0x1
+#define DRCR_RXI		1
+#define DRCR_TXI		2
+#define SCI_RDR_ADDRESS		0xFFFFFE05u
+#define SCI_TDR_ADDRESS		0xFFFFFE03u
 #define DVCR_OVF		0x1	// DVCR bit 0 (10.2.3, p. 290)
 #define DVCR_OVFIE		0x2	// DVCR bit 1
 // With OVFIE at 0 an overflow leaves DVDNTL the maximum value to the plus side, the minimum to the minus side (10.3.3,
@@ -2247,6 +2256,7 @@ void Sh2::_sciPutToDay()
 			b[SCI_SSR] |= SSR_TEND;               // TEND: the transmission finished
 			this->_sciLines(before);
 		}
+		this->_dmaSci();                              // TDR freed by the load asks the DMAC (#352)
 	}
 	this->_sciDueRecalc();
 }
@@ -2411,6 +2421,7 @@ void Sh2::_sciReceive()
 	this->_ssrSet(static_cast<uint8_t>(r.ssr & ~b[SCI_SSR] & SSR_FLAGS));
 	b[SCI_SSR] = r.ssr;
 	this->_sciRxSchedule(at);
+	this->_dmaSci();        // RXI as the DMAC's request (#352), before the CPU's line is looked at
 	this->_onchipLines();   // RXI and ERI
 	// A CPU in a proven idle loop, polling SSR, must run it again.
 	this->idle = false;
@@ -2585,6 +2596,7 @@ uint32_t Sh2::readInternal(uint32_t addr, uint32_t size)
 		// The DMAC is resolved BEFORE the switch: its registers are NOT mirrored and the
 		// DIVU's & ~0x20 would clobber them (VCRDMA0, at 0x1A0, would fall on SAR0, at 0x180).
 		if(off >= 0x180 && off <= 0x1B3) return this->_readDmac(off, size);
+		if((off == 0x71 || off == 0x72) && size == 1) return this->dmac.drcr[off - 0x71];   // DRCR (#352)
 		// BCR1: also before the switch (the & ~0x20 would send it to 0x1C0). The real
 		// register is the LOW 16 bits of the long at 0x1E0, so the long is read at 0x1E0
 		// and the word at 0x1E2 (Yabause: "real BCR1 register is located at 0x1E2-0x1E3;
@@ -2684,6 +2696,7 @@ uint8_t Sh2::peekByte(uint32_t addr, uint8_t& temp) const
 		return ssr;
 	}
 	if(off >= 0x180 && off <= 0x1B3) return byteOf(this->_dmacValue(off));
+	if(off == 0x71 || off == 0x72) return static_cast<uint8_t>(this->dmac.drcr[off - 0x71]);
 	if(off >= 0x1E0 && off <= 0x1E3) return byteOf(this->bcr1);
 	if(off == 0xE0 || off == 0xE1)
 	{
@@ -2731,7 +2744,9 @@ uint8_t Sh2::peekByte(uint32_t addr, uint8_t& temp) const
 			return;
 		}
 		if(off == FRT_FICRH || off == FRT_FICRL) return;
-		if(off >= 0x180 && off <= 0x1B3) { this->_writeDmac(off, value, size); return; }
+		// DRCR0 and DRCR1 are the DMAC's too, a byte each (9.2.6, p. 242). Until #352 their write was kept here and never
+		// reached the channel.
+		if((off >= 0x180 && off <= 0x1B3) || ((off == 0x71 || off == 0x72) && size == 1)) { this->_writeDmac(off, value, size); return; }
 		// BCR1: only written as a LONG (Yabause has no word case). The high 16 bits
 		// of the value are the write key 0xA55A and are discarded; bit 15
 		// (MASTER) CANNOT be overwritten: the chip sets it. The BIOS writes 0xA55A03F1.
@@ -2824,7 +2839,10 @@ uint8_t Sh2::peekByte(uint32_t addr, uint8_t& temp) const
 			// _sciPutToDay when the character time is up: THAT is the real pace of
 			// the burst, and it is what did not exist before.
 			if(!(b[0x04] & 0x80) && this->sci.tsrUntil == 0 && this->_sciMaySend())
+			{
 				this->_sciLoadTsr(this->cycles);
+				this->_dmaSci();
+			}
 			return;
 		}
 		const int32_t v = static_cast<int32_t>(value);
@@ -2860,6 +2878,7 @@ uint8_t Sh2::peekByte(uint32_t addr, uint8_t& temp) const
 			this->_sciDueRecalc();
 			// RIE's lines (RXI, ERI) as well as the transmitter's (#94).
 			this->_onchipLines();
+			this->_dmaSci();   // TIE or RIE may raise the DMAC's request (#352)
 			return;
 		}
 		auto& b = this->internalRegs;
@@ -3121,6 +3140,14 @@ uint32_t Sh2::_dmacValue(uint32_t off) const
 	// on the whole register so as not to lose the rest of the bits.
 	void Sh2::_writeDmac(uint32_t off, uint32_t value, uint32_t size)
 	{
+		// DRCR0/DRCR1: which source the transfer request comes from (see _dmaExecute). 8 bits, RS1-RS0 the two low
+		// ones, the rest reserved (9.2.6, p. 242).
+		if(off == 0x71 || off == 0x72)
+		{
+			this->dmac.drcr[off - 0x71] = value & 0x3;
+			this->_dmaSci();
+			return;
+		}
 		uint32_t v = value;
 		if(size != 4)
 		{
@@ -3155,14 +3182,9 @@ uint32_t Sh2::_dmacValue(uint32_t off) const
 				if(clearTe) this->dmac.teRead[channel] = false;
 				this->_onchipLines();   // TE and IE are the channel's line (#94)
 				if((this->dmac.dmaor & 7) == 1 && (chcr & 0x3) == 1) this->_dmaExecute();
+				this->_dmaSci();
 				return;
 			}
-			// DRCR0/DRCR1: which source the transfer request comes from (see _dmaExecute).
-			// They are 8-bit R/W, bits 7-2 reserved, bits 1-0 = RS1/RS0.
-			case 0x71:
-			case 0x72:
-				this->dmac.drcr[off - 0x71] = value & 0x3;
-				return;
 			// DMAOR: enabling the DMAC (DME) starts the channels that were already armed. AE and NMIF are only
 			// cleared, by a 0 written after they were read as 1 (table 9.2, p. 235, note 2; #140): no write raises them.
 			case 0x1B0:
@@ -3172,6 +3194,7 @@ uint32_t Sh2::_dmacValue(uint32_t off) const
 				this->dmac.dmaor = (v & 0xF & ~static_cast<uint32_t>(DMAOR_FLAGS)) | (old & DMAOR_FLAGS & ~static_cast<uint32_t>(clears));
 				this->dmac.dmaorRead &= static_cast<uint8_t>(~clears);
 				if((this->dmac.dmaor & 7) == 1) this->_dmaExecute();
+				this->_dmaSci();
 				return;
 			}
 		}
@@ -3185,10 +3208,10 @@ uint32_t Sh2::_dmacValue(uint32_t off) const
 	// source / the on-chip SCI module.
 	// With AR=0 the request has to be brought by the source DRCR selects:
 	// RS1/RS0 = 00 DREQ (external pin), 01 SCI RXI, 10 SCI TXI, 11 prohibited.
-	//? On the Saturn the SCI is not used (no game touches it) and there is no record of the DREQ pin being
-	//? wired, same as the FRT's FTCI: that is why a channel with AR=0 is started by NOBODY here.
-	//? If some day a game shows up that arms with AR=0 and expects it to transfer, the missing
-	//? piece is whoever asserts DREQ, and it goes in that place — not by loosening this gate.
+	// The SCI's two requests start such a channel a byte at a time, in _dmaSci (#352), not here.
+	//? There is no record of the DREQ pin being wired on the Saturn, same as the FRT's FTCI: a channel that selects
+	//? it is started by NOBODY. If some day a program expects it to transfer, the missing piece is whoever asserts
+	//? DREQ, and it goes in that place — not by loosening this gate.
 	// Before, it ALWAYS started with DE=1, i.e. treating everything as auto-request. Measured on
 	// 28-07-2026 over 6 games and 1,500 frames: **all 4,025 armed channels have AR=1**
 	// (sfa 292, sonic 629, vc 3,006, touring 76, rally 22; daytona does not use the on-chip DMAC),
@@ -3206,12 +3229,8 @@ uint32_t Sh2::_dmacValue(uint32_t off) const
 	// The THREE request sources that would remain with AR=0 (DRCR) and why none of them fires:
 	//   RS=00 external DREQ  -> there is no record of the pin being wired on the Saturn (same case as
 	//                          the FRT's FTCI).
-	//   RS=01 SCI RXI        -> **impossible, and now measured**: the 7 games that use the SCI
-	//                          ask for `SCR=0x12`, i.e. RE=1 with CKE=2 (EXTERNAL clock). Without a cable
-	//                          there is no clock, no reception, and RXI is never generated.
-	//   RS=10 SCI TXI        -> this one COULD happen (the transmitter works since 28-07), but
-	//                          no game arms a channel with AR=0: measured over 6 games and 1,500
-	//                          frames, **all 4,025 armed channels have AR=1**.
+	//   RS=01 SCI RXI, 10 TXI -> _dmaSci (#348's receiver, #352). The 7 games that use the SCI arm no channel with
+	//                          AR=0: all 4,025 armed channels of 6 of them over 1,500 frames had AR=1.
 	//? What is still missing from this chip is not the gate but the TIME: the transfer runs
 	//? entirely inside the CHCR write, with zero latency. It is the "the hardware
 	//? TAKES TIME" pattern unresolved here, but there is no measured symptom that can be attributed to it.
@@ -3228,7 +3247,54 @@ uint32_t Sh2::_dmacValue(uint32_t off) const
 	// DMATransfer: moves a channel's block and, when done, SETS TE (bit 1) in
 	// CHCR. That bit is the one games poll ("spin while CHCR & 3 == 1"), so
 	// without setting it they are left waiting forever.
-	void Sh2::_dmaTransfer(int channel)
+	// THE SCI's REQUESTS (#352; SH7604 hardware manual). DRCR's RS1-RS0 = 01 selects RXI and 10 TXI (9.2.6, p. 242)
+	// for a channel with AR = 0 (table 9.3, p. 247). The request is the SCI's interrupt signal, so RIE or TIE must be
+	// set (9.3.2, p. 249), and it moves one byte, from RDR or to TDR in dual address mode (table 9.6, p. 248; cycle
+	// steal only, table 9.8 note 3, p. 257). The DMAC's read of RDR clears RDRF and its write of TDR clears TDRE, with
+	// no read of SSR (13.4, p. 380).
+	//? The manual says the signal goes to the CPU as well, and has the program keep it under I3-I0 (9.3.2, p. 249).
+	//? Here the DMAC's transfer is made at the cycle the flag rises, with no time of its own, so the CPU never finds
+	//? the request standing. What a CPU that accepts it sees on the console, while the transfer is under way, is not
+	//? modelled.
+	//? A flag that already stands when the channel is enabled is taken then: table 9.6 calls the request "edge", and
+	//? the manual doesn't say whether one raised before is kept.
+	//? Settings the manual rules out move nothing here, the console's answer to them unknown: a size other than byte
+	//? (table 9.8 note 4), a source other than RDR for RXI or a destination other than TDR for TXI (note 2), TXI with
+	//? the transmitter off (TDRE stays at 1). CHCR's DS, DL and TA aren't looked at (the note in 9.2.6 asks DS = 1,
+	//? DL = 0).
+	bool Sh2::_dmaSciAsks(int channel) const
+	{
+		const uint32_t chcr = this->dmac.chcr[channel];
+		// DE = 1, TE = 0, TS = byte, AR = 0; DME = 1, AE = 0, NMIF = 0.
+		if((chcr & (CHCR_AR | CHCR_TS | CHCR_TE | CHCR_DE)) != CHCR_DE || (this->dmac.dmaor & 7) != 1) return false;
+		const uint8_t* b = this->internalRegs.data();
+		const uint8_t scr = b[SCI_SCR], ssr = b[SCI_SSR];
+		switch(this->dmac.drcr[channel])
+		{
+			case DRCR_RXI:
+				return (scr & SCR_RIE) && (ssr & SSR_RDRF) && this->dmac.sar[channel] == SCI_RDR_ADDRESS;
+			case DRCR_TXI:
+				return (scr & SCR_TIE) && (scr & SCR_TE) && (ssr & SSR_TDRE) && this->dmac.dar[channel] == SCI_TDR_ADDRESS;
+		}
+		return false;
+	}
+
+	// Serves the requests that stand, channel 0 first (the fixed priority, 9.3.3, p. 249).
+	//? Round-robin (DMAOR's PR) between the two channels is not modelled for them.
+	// It ends: an RXI transfer takes RDRF down, and a TXI one leaves TDRE at 0 once TSR is busy.
+	void Sh2::_dmaSci()
+	{
+		while(true)
+		{
+			const int channel = this->_dmaSciAsks(0) ? 0 : this->_dmaSciAsks(1) ? 1 : -1;
+			if(channel < 0) return;
+			this->_dmaTransfer(channel, true);
+			this->_onchipLines();   // the flag's line is down, and the channel's may be up
+			this->idle = false;     // memory or SSR changed under a proven idle loop
+		}
+	}
+
+	void Sh2::_dmaTransfer(int channel, bool sciRequest)
 	{
 		const uint32_t chcr = this->dmac.chcr[channel];
 		if(!(chcr & 0x2))   // TE off: there is transfer left to do
@@ -3247,6 +3313,11 @@ uint32_t Sh2::_dmacValue(uint32_t off) const
 			uint32_t dar = this->dmac.dar[channel];
 			const uint32_t cnt = this->dmac.tcr[channel];
 			uint32_t left = 0;
+			// A request of the SCI's moves one unit (#352); TCR 0 stands for 16,777,216 (9.2.3, p. 236).
+			const uint32_t units = sciRequest ? 1 : cnt;
+			if(sciRequest) left = (cnt - 1) & 0x00FFFFFF;
+			const bool fromRdr = sciRequest && this->dmac.drcr[channel] == DRCR_RXI;
+			const bool toTdr = sciRequest && !fromRdr;
 			// The CD block's board (#313): each of the transfer's accesses of it runs it to that access's cycle, and a
 			// data port access the FIFO can't serve holds the DMAC, and this CPU with it, until DREQ1's unit (Bus::slotWait).
 			//? The DMAC's own cycles are not modelled (above): the accesses fall at the instruction that started it, one
@@ -3258,7 +3329,7 @@ uint32_t Sh2::_dmacValue(uint32_t off) const
 				const int64_t now = this->cycles * 100 + this->busWait;
 				this->busWait += this->bus.slotWait(addr, static_cast<uint32_t>(size), write, now + this->busClock * 100);
 			};
-			for(uint32_t i = 0; i < cnt; i++)
+			for(uint32_t i = 0; i < units; i++)
 			{
 				// Table 4.6 holds for the DMAC as bus master too (16-byte transfers are longword accesses,
 				// note 2). The transfer with the error is still made, read and write, and SAR, DAR and TCR
@@ -3267,7 +3338,25 @@ uint32_t Sh2::_dmacValue(uint32_t off) const
 				const bool errs = accessErrs(sar, static_cast<uint32_t>(width)) || accessErrs(dar, static_cast<uint32_t>(width));
 				boardWait(sar, static_cast<uint32_t>(width), false);
 				boardWait(dar, static_cast<uint32_t>(width), true);
-				if(this->ubc.dma)
+				if(sciRequest)
+				{
+					// RDR and TDR are on the chip, not on the bus (#352).
+					uint8_t* b = this->internalRegs.data();
+					const uint8_t v = fromRdr ? b[SCI_RDR] : this->bus.readByte(sar);
+					if(this->ubc.dma)
+					{
+						this->_ubcCycle(sar, 1, false, false, true, v);
+						this->_ubcCycle(dar, 1, true, false, true, v);
+					}
+					const uint8_t flag = fromRdr ? SSR_RDRF : SSR_TDRE;
+					if(!toTdr) this->bus.writeByte(dar, v);
+					else b[SCI_TDR] = v;
+					b[SCI_SSR] &= static_cast<uint8_t>(~flag);
+					this->sci.flagsRead &= static_cast<uint8_t>(~flag);
+					// TSR free takes TDR at once, as when the CPU clears TDRE.
+					if(toTdr && this->sci.tsrUntil == 0 && this->_sciMaySend()) this->_sciLoadTsr(this->cycles);
+				}
+				else if(this->ubc.dma)
 				{
 					// The DMAC's read and write are peripheral cycles for the UBC (6.2.3, p. 112; #67), each a
 					// data access of the transfer's size (the size the CPU/DMAC data access operand
