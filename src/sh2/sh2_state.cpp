@@ -2,9 +2,9 @@
  *    Name:         sh2_state.cpp
  *    Description:  The SH-2's part of the save state (#91): the registers, the bus timing, the interrupts, the cache
  *                  and the on-chip modules, walked in one order for saving and loading (machine/state_io.h).
- *    Version:      0.2.5
+ *    Version:      0.2.6
  *    Created:      29-11-2026
- *    Modified:     26-12-2026 (0.2.5: #307, the bus record), 08-12-2026
+ *    Modified:     26-12-2026 (0.2.6: #348, the SCI receiver's character), 26-12-2026 (0.2.5: #307, the bus record), 08-12-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -130,6 +130,8 @@ namespace saturn
 		s.io(sci.cyclesChar);
 		s.io(sci.tsr);
 		s.io(sci.flagsRead);
+		s.io(sci.rxStart);
+		s.io(sci.rxDue);
 		s.io(internalRegs);
 		s.io(ubc.bara);
 		s.io(ubc.bamra);
@@ -151,6 +153,7 @@ namespace saturn
 		// saved is the saved run's, whose sciFlush gave it at that frame's end, so this run doesn't give it again
 		// (#144).
 		if(s.loading) sciFlushed = _sciEnded(nullptr);
+		if(s.loading) _sciDueRecalc();
 		// bus.refreshEvery, bus.refreshTakes: worked out again from MCR, RTCSR and RTCOR (#125)
 		if(s.loading) _refreshRecalc();
 		// warnFolded, warnIndex, warnLast: diagnostic, the folded warnings' counts

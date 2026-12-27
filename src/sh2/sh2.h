@@ -5,9 +5,9 @@
  *                  A line-for-line port of htmlsaturn's sh2.js: the comments there carry the
  *                  hardware facts and are kept in sh2.cpp. The user break controller is not in
  *                  sh2.js: it is written from section 6 of the SH7604 hardware manual (#67).
- *    Version:      0.1.21
+ *    Version:      0.1.22
  *    Created:      16-11-2026
- *    Modified:     26-12-2026 (0.1.21: #307, the bus record the two SH-2s share); 21-12-2026 (0.1.20: #229 and #292, counters); 16-12-2026 (0.1.18: #164, accessHook; 0.1.19: #280,
+ *    Modified:     26-12-2026 (0.1.22: #348, the SCI's receiver and its line), 26-12-2026 (0.1.21: #307, the bus record the two SH-2s share); 21-12-2026 (0.1.20: #229 and #292, counters); 16-12-2026 (0.1.18: #164, accessHook; 0.1.19: #280,
  *                  interruptWaiting)
  *    Author:       Sebastian Toyos
  */
@@ -15,6 +15,7 @@
 
 #include "bus.h"
 #include "sh2/sh2_counters.h"
+#include "sh2/sci_line.h"
 
 #include <array>
 #include <cstdint>
@@ -318,7 +319,22 @@ public:
 		int64_t cyclesChar;
 		uint8_t tsr;   // the character in TSR, taken from TDR when it was loaded (#31)
 		uint8_t flagsRead;   // SSR's TDRE, RDRF, ORER, FER and PER read while they were 1: a 0 clears them (13.2.7; #140)
+		// The receiver (#348): the character it is receiving, or the next one it will find on the line. rxStart, the
+		// cycle of its start bit's edge; rxDue, of the sample that ends it, 0 when there is none.
+		int64_t rxStart;
+		int64_t rxDue;
 	} sci;
+	// The earliest of sci.tsrUntil and sci.rxDue, INT64_MAX with neither: step()'s one comparison. Not saved.
+	int64_t sciDue = INT64_MAX;
+	// What drives RxD (#348): null, nothing connected, and the line stays at mark. It survives reset().
+	SciLineIn* sciIn = nullptr;
+	// Looks at sciIn again: called when the front end has put something new on the line (debug/sci_serial.h).
+	void sciRxRefresh();
+	// The format SMR and BRR set now.
+	SciFormat sciFormat() const;
+	// The other end of TxD (#348): called with each character as TSR starts to shift it out. It only records, as
+	// sciOut. Empty: nothing is called. It survives reset().
+	std::function<void(const Sh2& cpu, const SciChar& c)> sciLine;
 	// --sci-out (#31): called with each character the SCI finished shifting out of TxD and the cycle of
 	// this CPU's counter at which its last stop bit ended. Empty: nothing is called. It survives reset().
 	// It only records: it is called in the middle of _sciPutToDay, so it must not touch the CPU's registers.
