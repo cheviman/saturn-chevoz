@@ -91,8 +91,8 @@ int main(int argc, char** argv)
 
 	draw(nullptr);
 	std::string error;
+	core.startPaused();      // a pause asked for after start() comes frames late where the core thread is quick (Linux)
 	expect(core.start(bios, disc, 0, true, error), "the disc starts: " + error);
-	core.setPaused(true);
 	expect(!core.framesWatched(), "control: no panel drawn, no reader");
 
 	expect(waitFor([&] { draw(&core); return !panel.rows.empty(); }), "the panel puts the reader there: " + panel.error);
