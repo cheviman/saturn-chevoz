@@ -55,6 +55,11 @@ class Bus
 public:
 	virtual ~Bus() = default;
 
+	// The alerts' conditions met inside the machine (#92, debug/event_watch.h), null without a watch: the kind, the
+	// address it is about (0 for none), its bytes and what happened, a static string. It only reads. "dma-write"
+	// (a DMA into VDP1 VRAM) and "register-write" (a VDP1 or VDP2 register) are no alerts of their own.
+	static inline void (*alertHook)(const char* kind, uint32_t a, uint32_t size, const char* what) = nullptr;
+
 	virtual uint8_t readByte(uint32_t addr) = 0;
 	virtual uint16_t readWord(uint32_t addr) = 0;
 	virtual uint32_t readLong(uint32_t addr) = 0;

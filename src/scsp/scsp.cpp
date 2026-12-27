@@ -1054,6 +1054,8 @@ template<bool WATCHED> void ScspEngine::_executeDsp()
 			addr &= maskRing;
 		}
 		this->dspRwAddr = (addr + baseRing) & 0x7FFFF;
+		if(SystemBus::alertHook && (f & (DSPF_MRT | DSPF_MWT)) && this->dspRwAddr >= 0x40000)
+			SystemBus::alertHook("sound-ram-overrun", this->dspRwAddr * 2, 2, "the SCSP's DSP addresses past sound RAM's 512 KB");
 
 		if(f & DSPF_MRT) this->dspReadsPending = (f & DSPF_NOFL) ? 2 : 1;
 		if(f & DSPF_MWT)

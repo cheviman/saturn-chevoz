@@ -361,7 +361,7 @@ public:
     // The drawing catches up with `now`: every table whose fetch starts by then is read and drawn, COPR at the last.
     void walkTo(int64_t now);
     void _beginDrawing(int64_t now);
-    void _cutDrawing(int64_t now);
+    void _cutDrawing(int64_t now, bool atChange = false);
     void _plotWhole();
 
     // State of the drawing IN PROGRESS

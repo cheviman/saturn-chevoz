@@ -608,6 +608,9 @@ if(Python3_Interpreter_FOUND)
 	# loops that go on left alone, the machine the same with the annotator off, on, absent and slow.
 	add_test(NAME debug_alerts COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/debug/alerts.py
 		$<TARGET_FILE:chevoz_headless> ${CMAKE_CURRENT_BINARY_DIR}/debug-alerts-test)
+	# #92: each kind of alert raised by a boot ROM of the script's own, and not by the one nearest to it.
+	add_test(NAME debug_alert_kinds COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/debug/alert_kinds.py
+		$<TARGET_FILE:chevoz_headless> ${CMAKE_CURRENT_BINARY_DIR}/debug-alert-kinds-test)
 	# #6: a state saved at a frame gives, loaded into the same machine, a fresh one and held inside a frame, the frames
 	# of the run that never stopped; a step back of one instruction of each processor and of one frame lands where the
 	# step came from; a rewind over a scheduled button replays it. The control: a state with the scheduler's clock left

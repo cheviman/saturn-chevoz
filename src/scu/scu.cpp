@@ -705,6 +705,7 @@ void ScuDspEngine::_executeAlu(std::uint32_t inst)
 
 		default:
 			//? undefined ALU sub-opcode (7, C, D, E): no-op
+			if(SystemBus::alertHook) SystemBus::alertHook("scu-dsp-undefined", 0, 0, "an SCU DSP ALU operation there is none of");
 			break;
 	}
 }
@@ -810,7 +811,7 @@ void ScuDspEngine::_executeLoadImm(std::uint32_t inst)
 			case 0x23: ok = this->flagZ() || this->flagS(); break;    // ZS
 			case 0x24: ok = this->flagC() != false; break;                   // C
 			case 0x28: ok = this->flagT0() != false; break;                  // T0
-			default: ok = false; break;                              //? undefined condition
+			default: ok = false; if(SystemBus::alertHook) SystemBus::alertHook("scu-dsp-undefined", 0, 0, "an SCU DSP load condition there is none of"); break;   //? undefined condition
 		}
 		if (ok)
 			this->_writeLoadImm(dst, static_cast<int32_t>(imm19));
@@ -851,7 +852,7 @@ void ScuDspEngine::_executeOthers(std::uint32_t inst)
 				case 0x63: jumps = this->flagZ() || this->flagS(); break;  // JMP ZS
 				case 0x64: jumps = this->flagC() != false; break;                 // JMP C
 				case 0x68: jumps = this->flagT0() != false; break;                // JMP T0
-				default: jumps = false; break;                            //? unrecognized JMP
+				default: jumps = false; if(SystemBus::alertHook) SystemBus::alertHook("scu-dsp-undefined", 0, 0, "an SCU DSP jump condition there is none of"); break;   //? unrecognized JMP
 			}
 			if (jumps)
 			{
@@ -911,6 +912,7 @@ void ScuDspEngine::_executeOthers(std::uint32_t inst)
 
 		default:
 			//? undefined "Other" sub-command
+			if(SystemBus::alertHook) SystemBus::alertHook("scu-dsp-undefined", 0, 0, "an SCU DSP command there is none of");
 			break;
 	}
 }

@@ -3002,6 +3002,16 @@ uint32_t Sh2::_dmacValue(uint32_t off) const
 	void Sh2::_dmaTransfer(int channel)
 	{
 		const uint32_t chcr = this->dmac.chcr[channel];
+		if(this->bus.alertHook && !(chcr & 0x2))
+		{
+			const uint32_t to = this->dmac.dar[channel] & 0x07FFFFFF;
+			if(to >= 0x05C00000 && to < 0x05C80000)
+			{
+				// TS (CHCR bits 11-10, p. 232): 1, 2 and 4 bytes a count, 16 as four counts of 4.
+				const uint32_t ts = (chcr >> 10) & 3;
+				this->bus.alertHook("dma-write", to, this->dmac.tcr[channel] * (ts == 0 ? 1u : ts == 1 ? 2u : 4u), "SH-2 DMAC");
+			}
+		}
 		if(!(chcr & 0x2))   // TE off: there is transfer left to do
 		{
 			// SM (bits 13-12) and DM (bits 15-14): 0 = fixed, 1 = increment, 2 = decrement.
@@ -3061,6 +3071,7 @@ uint32_t Sh2::_dmacValue(uint32_t off) const
 					if(!(this->dmac.dmaor & DMAOR_AE)) this->dmac.dmaorRead &= static_cast<uint8_t>(~DMAOR_AE);   // raised: not read (#140)
 					this->dmac.dmaor |= DMAOR_AE;
 					this->aeDma = true;
+					if(this->bus.alertHook) this->bus.alertHook("dma-bad-transfer", sar - incSrc, width, "an SH-2 DMAC address error");
 					if(this->alertAddressError != Alert::Off)
 					{
 						char head[128];

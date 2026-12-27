@@ -2262,6 +2262,7 @@ std::array<int, 3> M68kCore::I_CHK(IPar& p) {
 }
 
 std::array<int, 3> M68kCore::I_ILLEGAL(IPar& p) {
+    if (illegalHook) illegalHook(fault.pc, fault.op);
     uint16_t op = fault.op;
     uint32_t pc = fault.pc;
 

@@ -36,6 +36,9 @@ class M68k;
 
 class M68kCore {
 public:
+	// The alerts' (#92, debug/event_watch.h): each code no instruction has, A-line and F-line among them, as its
+	// exception is taken. Null without a watch; it only reads.
+	static inline void (*illegalHook)(uint32_t pc, uint16_t op) = nullptr;
 	// The save state's walk (#91): every member that changes while the machine runs, saved and loaded in one order.
 	void serialize(StateIo& s);
     // Nested structs for records

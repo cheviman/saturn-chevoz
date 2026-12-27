@@ -1301,6 +1301,7 @@ void SystemBus::_scuDmaStep(ScuDmaRun& r)
 // where the stretch starts.
 void SystemBus::_scuDmaStretch(ScuDmaRun& r, uint32_t src, uint32_t dst, uint32_t cnt)
 {
+	if(alertHook && dst >= 0x05C00000 && dst < 0x05C80000) alertHook("dma-write", dst, cnt, "SCU DMA");
 	r.src = src;
 	r.dst = dst;
 	r.cnt = cnt;
@@ -1345,6 +1346,7 @@ void SystemBus::_scuDmaEntry(ScuDmaRun& r)
 void SystemBus::_scuDmaHold(ScuDmaRun& r)
 {
 	r.held = 1;
+	if(alertHook) alertHook("dma-bad-transfer", r.dst, r.cnt, "an indirect SCU DMA entry between areas the engine refuses: the engine and the master are held");
 	if(this->cpuMaster) this->cpuMaster->halted = true;
 }
 
@@ -1464,6 +1466,7 @@ void SystemBus::_scuDmaAdvance(int64_t now)
 			}
 			if(this->_scuDmaIllegal(r))
 			{
+				if(alertHook) alertHook("dma-bad-transfer", r.dst, r.cnt, "an SCU DMA between areas the engine refuses (the DMA-illegal interrupt)");
 				// Refused: nothing is written and no end interrupt; the next transfer on standby begins now.
 				this->scuDmaRuns.erase(this->scuDmaRuns.begin());
 				if(!this->scuDmaRuns.empty() && this->scuDmaRuns.front().at < r.at) this->scuDmaRuns.front().at = r.at;
@@ -2831,6 +2834,7 @@ void SystemBus::_cdTranslateToc()
 void SystemBus::_cdIrq(uint16_t bits)
 {
 	if(this->traceEvents) this->_traceMmio('i', 0x05890008, 2, bits);   // --events: HIRQ bits the CD block raises
+	if(alertHook && (bits & CD_HIRQ_BFUL) && !(this->cdHirq & CD_HIRQ_BFUL)) alertHook("cd-buffer-full", 0x05890008, 2, "the CD block's buffer is full (BFUL)");
 	this->cdHirq |= (bits & 0xFFFF);
 	this->_cdUpdateIrq();
 	// Wake the pollers RIGHT NOW: a CD event (sector delivered, transfer
@@ -5210,6 +5214,7 @@ case 0x55:   // Exec FAD Search: searches for a sector by FAD within a partition
 				// could not run what it was asked. It still fires CMOK — not answering it
 				// would hang the game waiting for the end-of-command interrupt.
 				// It also stays on the "what is missing" radar.
+				if(alertHook) alertHook("unknown-command", 0x05890018, 2, "a CD block command there is none of");
 				if(this->logging)
 				{
 					char buf[8];
@@ -6999,7 +7004,7 @@ void SystemBus::writeByte(uint32_t addr, uint8_t value)
 	uint32_t a = addr & 0x07FFFFFF;
 	auto& e = this->pages[a >> 16];
 	// A read-only page (the ROM cart's, all of CS0) drops the write; the debug port still sees it (#62).
-	if(e.buf) { if(!e.ro) { uint32_t o = a & e.mask; e.buf[o] = value & 0xFF; if(e.cram && this->cramMirror) e.buf[o ^ 0x800] = value & 0xFF; if(e.backup) this->backupDirty = true; } else if(a == MEDNAFEN_DEBUG_ADDR && this->mednafenDebugOut) this->mednafenDebugOut(value); else if(this->ringWatch || this->writeRecord) this->_watchedWrite(a, value, 1); return; }
+	if(e.buf) { if(!e.ro) { uint32_t o = a & e.mask; e.buf[o] = value & 0xFF; if(e.cram && this->cramMirror) e.buf[o ^ 0x800] = value & 0xFF; if(e.backup) this->backupDirty = true; } else if(a == MEDNAFEN_DEBUG_ADDR && this->mednafenDebugOut) this->mednafenDebugOut(value); else { if(alertHook) this->_romWrite(a, 1); if(this->ringWatch || this->writeRecord) this->_watchedWrite(a, value, 1); } return; }
 	// The debug port (#62): seen, and the write goes on to the A-bus as it did without the option.
 	if(a == MEDNAFEN_DEBUG_ADDR && this->mednafenDebugOut) this->mednafenDebugOut(value);
 	this->_mmioWrite(a, value & 0xFF, 1);
@@ -7009,7 +7014,7 @@ void SystemBus::writeWord(uint32_t addr, uint16_t value)
 {
 	uint32_t a = addr & 0x07FFFFFF;
 	auto& e = this->pages[a >> 16];
-	if(e.buf) { if(!e.ro) { uint8_t* b = e.buf; uint32_t m = e.mask; uint32_t o = a & m; uint32_t o1 = (a + 1) & m; b[o] = (value >> 8) & 0xFF; b[o1] = value & 0xFF; if(e.cram && this->cramMirror) { b[o ^ 0x800] = (value >> 8) & 0xFF; b[o1 ^ 0x800] = value & 0xFF; } if(e.backup) this->backupDirty = true; } else if(this->ringWatch || this->writeRecord) this->_watchedWrite(a, value, 2); return; }
+	if(e.buf) { if(!e.ro) { uint8_t* b = e.buf; uint32_t m = e.mask; uint32_t o = a & m; uint32_t o1 = (a + 1) & m; b[o] = (value >> 8) & 0xFF; b[o1] = value & 0xFF; if(e.cram && this->cramMirror) { b[o ^ 0x800] = (value >> 8) & 0xFF; b[o1 ^ 0x800] = value & 0xFF; } if(e.backup) this->backupDirty = true; } else { if(alertHook) this->_romWrite(a, 2); if(this->ringWatch || this->writeRecord) this->_watchedWrite(a, value, 2); } return; }
 	this->_mmioWrite(a, value & 0xFFFF, 2);
 }
 
@@ -7017,7 +7022,7 @@ void SystemBus::writeLong(uint32_t addr, uint32_t value)
 {
 	uint32_t a = addr & 0x07FFFFFF;
 	auto& e = this->pages[a >> 16];
-	if(e.buf) { if(!e.ro) { uint8_t* b = e.buf; uint32_t m = e.mask; uint32_t o = a & m; uint32_t o1 = (a + 1) & m; uint32_t o2 = (a + 2) & m; uint32_t o3 = (a + 3) & m; b[o] = (value >> 24) & 0xFF; b[o1] = (value >> 16) & 0xFF; b[o2] = (value >> 8) & 0xFF; b[o3] = value & 0xFF; if(e.cram && this->cramMirror) { b[o ^ 0x800] = (value >> 24) & 0xFF; b[o1 ^ 0x800] = (value >> 16) & 0xFF; b[o2 ^ 0x800] = (value >> 8) & 0xFF; b[o3 ^ 0x800] = value & 0xFF; } if(e.backup) this->backupDirty = true; } else if(this->ringWatch || this->writeRecord) this->_watchedWrite(a, value, 4); return; }
+	if(e.buf) { if(!e.ro) { uint8_t* b = e.buf; uint32_t m = e.mask; uint32_t o = a & m; uint32_t o1 = (a + 1) & m; uint32_t o2 = (a + 2) & m; uint32_t o3 = (a + 3) & m; b[o] = (value >> 24) & 0xFF; b[o1] = (value >> 16) & 0xFF; b[o2] = (value >> 8) & 0xFF; b[o3] = value & 0xFF; if(e.cram && this->cramMirror) { b[o ^ 0x800] = (value >> 24) & 0xFF; b[o1 ^ 0x800] = (value >> 16) & 0xFF; b[o2 ^ 0x800] = (value >> 8) & 0xFF; b[o3 ^ 0x800] = value & 0xFF; } if(e.backup) this->backupDirty = true; } else { if(alertHook) this->_romWrite(a, 4); if(this->ringWatch || this->writeRecord) this->_watchedWrite(a, value, 4); } return; }
 	this->_mmioWrite(a, value, 4);
 }
 
@@ -7035,6 +7040,7 @@ uint32_t SystemBus::_mmioRead(uint32_t a, int size)
 void SystemBus::_mmioWrite(uint32_t a, uint32_t value, int size)
 {
 	this->_mmioWriteDevice(a, value, size);
+	if(alertHook) this->_alertRegisterWrite(a, size);
 	if(this->traceEvents) this->_traceMmio('w', a, size, value);
 }
 
@@ -7674,6 +7680,7 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 					//? the radar) breaks nothing: both games work. If the source ever turns up,
 					//? the piece goes here.
 					default:
+						if(alertHook) alertHook("unknown-command", 0x2010001F, 1, "an SMPC command outside the emulated table");
 						if(this->logging) this->_registerUnknown("W", 0x2010001F, 1);
 						break;
 				}
@@ -7999,7 +8006,11 @@ void SystemBus::_cdCommandRequest()
 {
 	// One at a time: if another one was unanswered, the firmware finishes it before accepting
 	// this one. It runs with ITS parameters, not with the ones just written.
-	if(this->cdCmdPending >= 0) this->_cdResolveCommand();
+	if(this->cdCmdPending >= 0)
+	{
+		if(alertHook) alertHook("cd-command-overlap", 0x05890024, 2, "a CD block command written before the one before it was answered");
+		this->_cdResolveCommand();
+	}
 	// THE REQUEST IS CAPTURED HERE. The SH-1 reads CR1-CR4 at the moment it accepts the
 	// command; after that the host can write whatever it wants, it no longer changes what was
 	// requested. Without this capture, a command arriving while another one was pending
@@ -8036,6 +8047,27 @@ void SystemBus::_cdResolveCommand()
 // address CHANGES, or when someone reads the radar (the mmioUnknown getter flushes first).
 // The radar loses nothing: the total per address is the same.
 void (*SystemBus::unknownWriteHook)(uint32_t a, int size) = nullptr;
+
+namespace
+{
+	// The boot ROM's area, and the registers a program can only read (ST-013-R3 4.6-4.9: EDSR, LOPR, COPR, MODR;
+	// ST-058-R2 2: TVSTAT, HCNT, VCNT). No ROM cartridge is emulated.
+	constexpr uint32_t BOOT_ROM_END = 0x00100000;
+	struct BusRange { uint32_t at, end; };
+	constexpr BusRange READ_ONLY[] = { { 0x05D00010, 0x05D00018 }, { 0x05F80004, 0x05F80006 }, { 0x05F80008, 0x05F8000C } };
+}
+
+void SystemBus::_romWrite(uint32_t a, int size)
+{
+	if(a < BOOT_ROM_END) alertHook("rom-write", a, size, "a write to the boot ROM");
+}
+
+void SystemBus::_alertRegisterWrite(uint32_t a, int size)
+{
+	for(const BusRange& r : READ_ONLY)
+		if(a < r.end && a + size > r.at) alertHook("rom-write", a, size, "a write to a read-only register");
+	if((a >= 0x05D00000 && a < 0x05D00018) || (a >= 0x05F80000 && a < 0x05F80120)) alertHook("register-write", a, size, "");
+}
 std::atomic<void (*)(const std::string&, uint32_t, int)> SystemBus::radarHook{ nullptr };
 std::atomic<void (*)(const uint16_t[4])> SystemBus::cdCommandHook{ nullptr };
 
