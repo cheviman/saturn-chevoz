@@ -132,6 +132,9 @@ def through_mcp(headless, discs, bios, work, record, stop):
 			want = union(client.data("vram_map", {"memory": memory})["regions"])
 			if row.pop(name) != want:
 				raise Failure("MCP: %s in use is not vram_map's %d bytes" % (name, want))
+		# Recorded from this call's first frame on: the probe writes no sound RAM, so the CD boot's, before, isn't counted.
+		if not 0 <= row.pop("soundRam", -1) <= 0x80000:
+			raise Failure("MCP: no sound RAM figure with video")
 		if row != record["frames"][-1] or answer["live"] != record["live"]:
 			raise Failure("MCP: heaps gives %s %s, the headless's record %s %s" % (row, answer["live"], record["frames"][-1], record["live"]))
 		print("ok   the MCP's heaps gives the record's row and blocks, and vram_map's bytes in use")

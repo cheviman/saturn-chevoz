@@ -1,9 +1,9 @@
 /**
  *    Name:         system_bus.h
  *    Description:  Sega Saturn System Bus (memory map, MMIO, SCU, SMPC, CD Block, SCSP, VDP); a line-for-line port of htmlsaturn's bus.js.
- *    Version:      0.1.40
+ *    Version:      0.1.41
  *    Created:      16-11-2026
- *    Modified:     26-12-2026 (0.1.40: #313, the SCU's DMA and the DMAC at the CD block board), 22-12-2026 (0.1.39: #329, vdp1EraseManual is a rig's; 0.1.38: #329, VDP1_VBE_TAKEN_AT and VBE's level kept; 0.1.37: #284, CD_SEEK_CONSOLE_US and the seek's report; 0.1.36: #328, ringWatch and initiator), 21-12-2026 (0.1.35: #314, scuDmaEndKept; 0.1.34: #299, cdDriveNext and _cdDriveSwap; 0.1.28: #273, HCOUNT_SYNC_AT and _hCounterOfDot; 0.1.29: #161, vdp1EraseDisplayManual; 0.1.30: #267, doorbellBurstCycles' comment: the burst's cycles are the slave's time; 0.1.31: #269, rtcWeekdayOffset; 0.1.32: #171, smpcEvent and SmpcPending's at; the INTBACK's times less intback_display's own path; 0.1.33: #270, SMPC_TIME_INTBACK_STATUS_US and SMPC_VBLANK_IN_BUSY_US), 18-12-2026 (0.1.27: #297, vblankOutInterrupt), 17-12-2026 (0.1.25: #280, scuRisePassed; 0.1.26: main's 0.1.24 merged, #285, CD_PEND_LATE_SECTORS and
+ *    Modified:     26-12-2026 (0.1.41: #333, CD_SAROO_SPEED), 26-12-2026 (0.1.40: #313, the SCU's DMA and the DMAC at the CD block board), 22-12-2026 (0.1.39: #329, vdp1EraseManual is a rig's; 0.1.38: #329, VDP1_VBE_TAKEN_AT and VBE's level kept; 0.1.37: #284, CD_SEEK_CONSOLE_US and the seek's report; 0.1.36: #328, ringWatch and initiator), 21-12-2026 (0.1.35: #314, scuDmaEndKept; 0.1.34: #299, cdDriveNext and _cdDriveSwap; 0.1.28: #273, HCOUNT_SYNC_AT and _hCounterOfDot; 0.1.29: #161, vdp1EraseDisplayManual; 0.1.30: #267, doorbellBurstCycles' comment: the burst's cycles are the slave's time; 0.1.31: #269, rtcWeekdayOffset; 0.1.32: #171, smpcEvent and SmpcPending's at; the INTBACK's times less intback_display's own path; 0.1.33: #270, SMPC_TIME_INTBACK_STATUS_US and SMPC_VBLANK_IN_BUSY_US), 18-12-2026 (0.1.27: #297, vblankOutInterrupt), 17-12-2026 (0.1.25: #280, scuRisePassed; 0.1.26: main's 0.1.24 merged, #285, CD_PEND_LATE_SECTORS and
  *                  pendLateRest), 16-12-2026 (#232: OREG31 by its name; #250: the DSP's DMA waits for the SCU DMA engine; 0.1.20: #142,
  *                  a Play or Seek position's codes by name; 0.1.21: cheviman/saturn-fullset#688, slaveBurstStep; 0.1.22: #272, a DMA run's step
  *                  takes three values; 0.1.23: #204, AIACK as written; #173, Get Hardware Info's answer by name;
@@ -702,12 +702,17 @@ public:
     // since 15-12-2026; or, when true, an ODE in its place, the native's drive until then (--drive ode).
     bool cdDriveOde = false;
     // --drive saroo (#333): a SAROO in the block's place. Set with cdDriveOde: the seeks and the authentication are the
-    // ODE's, and on top of them nine commands leave CR1-CR4 as they were (_cdCommand) and data sectors come 7 times
-    // as fast (_cdStepCost).
+    // ODE's, and on top of them nine commands leave CR1-CR4 as they were (_cdCommand), and data sectors (_cdStepCost)
+    // and command answers (_cdCommandRequest) come 7 times as fast.
     bool cdDriveSaroo = false;
     // 7 times a 2x drive, 1050 sectors a second: cheviman/saturn-fullset's runs (#34; 1 MB in 867 ms, #995).
     //? How it varies with the file or the card isn't measured, nor audio's: CD-DA keeps its own 75 a second.
-    static constexpr double CD_SAROO_DATA_SPEED = 7;
+    //? A command's answer time on a SAROO isn't measured: it is taken as CD_CMD_LATENCY over the same 7, the one reading
+    //? under which saturn-fullset's audio_stream disc two does what the console did (#995: its 1 MB read 867 ms with one
+    //? underrun before the fix, 1,371 ms with none after; here 914 and 1,552). At the block's own firmware's 13 us it
+    //? read 811 and 1,335 ms and lost the underrun; at CD_CMD_LATENCY, 1,500 and 2,968. A disc that times a command to
+    //? its CMOK with the FRT on a console with a SAROO would settle it.
+    static constexpr double CD_SAROO_SPEED = 7;
     
     Sh2* cpuMaster = nullptr;
     Sh2* cpuSlave = nullptr;
@@ -852,7 +857,7 @@ public:
     WriteRecord* writeRecord = nullptr;
     void recordWrites(WriteRecord* record);
     // The writer the bus sees now.
-    void _writerNow(uint8_t& level, uint32_t& pc) const;
+    void _writerNow(uint8_t& level, uint32_t& pc, uint32_t& ret) const;
     void _watchedWrite(uint32_t a, uint32_t value, int size);
     // Who makes the accesses that reach the bus now, for ringWatch: the frame loop says which SH-2 it steps, and the
     // SCU's DMA and its DSP say it's them for as long as they run, then put back who it was. NONE between two frames.

@@ -1084,7 +1084,30 @@ namespace
 		{
 			std::string name = w.who + (w.level >= 0 ? " " + std::to_string(w.level) : "");
 			const std::string function = symbols && w.who != "68000" ? symbols->functionAt(w.pc) : std::string();
-			return name + " " + (function.empty() ? hexAddress(w.pc) : function);
+			// The source's functions at an address: what GCC inlined there, the innermost first, in the symbol's one.
+			const auto source = [symbols](uint32_t at, const std::string& outer)
+			{
+				std::string text;
+				std::string last;
+				for (const std::string& inlined : symbols->inlinedAt(at))
+				{
+					// A function inlined into its own wrapper of the same name is said once.
+					if (inlined != last && inlined != outer)
+						text += inlined + " in ";
+					last = inlined;
+				}
+				return text + outer;
+			};
+			name += " " + (function.empty() ? hexAddress(w.pc) : source(w.pc, function));
+			// Who asked for the load: a copy or a DMA routine writes for its caller, where PR says it returns to. The
+			// call is the instruction two before it, past the delay slot. A PR inside the writing function says nothing
+			// (it has called something since), and with no ELF no function is told apart.
+			if (function.empty() || !w.ret)
+				return name;
+			const std::string caller = symbols->functionAt(w.ret - 4);
+			if (caller != function)
+				name += " from " + (caller.empty() ? hexAddress(w.ret - 4) : source(w.ret - 4, caller));
+			return name;
 		};
 		auto regions = debug::vramMap(memory, namer);
 		std::vector<Json> out;

@@ -266,6 +266,10 @@ of it goes into the repository). The emulator's own log never has them.
   load reads, the function a branch goes to) and `function` when there is an ELF. `disassemble` starts six
   instructions before the PC unless `address` says where; `trace` is the last 16 PCs, oldest first. In the window's
   server the ELF is checked against the BIOS and the disc's 1st-read file.
+- **A writer in `vram_map` is named as the source names it** (#321): the functions the compiler inlined at the
+  writing instruction, innermost first, then the symbol's (`_sprites_set in _main`); and `from` the caller, where the
+  SH-2's PR says the function returns to, when that is another function (`_memcpy from _ponesound_load_driver in
+  _main`). A function that has called another since has no caller to tell. With no ELF, the address alone.
 - **`propose_issue` writes what is missing** (#7): a title, a milestone, what was needed, where it came up and its
   Done when, in a new folder with the evidence of the moment (both SH-2s' registers and last PCs, a screenshot, the
   memory ranges asked for). With `file`, and only in a server started with `--gh <full path of gh> --gh-repo <owner/name>`,
@@ -294,8 +298,11 @@ of it goes into the repository). The emulator's own log never has them.
 - **`heaps`** (#263) reads the program's heaps from outside it, by its ELF's symbols and Janus's `mm/mm_layout.h`:
   per heap (high and low work RAM, the RAM cartridge) the used and free bytes, the largest free block and the block
   counts, and each block in use with the function that asked for it (seen at the allocator's entry and return, from
-  the first call on). With `video`, the bytes of VDP1 VRAM, VDP2 VRAM and colour RAM the chips read. `file` writes
+  the first call on). With `video`, the bytes of VDP1 VRAM, VDP2 VRAM and colour RAM the chips read, and of sound RAM written since the write record began (`soundRam`; the record only observes). `file` writes
   the record as JSON. The headless's `--heaps` writes the same record for a run.
+- **The window's "Heaps" panel** (development layer, #263) graphs the same figures frame by frame and lists the blocks
+  by the function that asked. Open, a reader on the core's thread gathers every frame (the video memories only with
+  its box, which slows the game); closed, nothing is read.
 
 ### The gdb stub (`chevoz_headless --gdb <port>`, cheviman/saturn-fullset#688)
 

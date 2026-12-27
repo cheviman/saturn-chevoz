@@ -1,9 +1,9 @@
 /**
  *    Name:         system_bus.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.3.42
+ *    Version:      0.3.43
  *    Created:      17-11-2026
- *    Modified:     26-12-2026 (0.3.42: #313, the SCU's DMA and the DMAC at the CD block board), 26-12-2026 (0.3.41: #337, the CPUs write TEMP and MEMS, their words' order; #332, a change of MSLC takes a while
+ *    Modified:     26-12-2026 (0.3.43: #333, a SAROO's command answers), 26-12-2026 (0.3.42: #313, the SCU's DMA and the DMAC at the CD block board), 26-12-2026 (0.3.41: #337, the CPUs write TEMP and MEMS, their words' order; #332, a change of MSLC takes a while
  *                  to show), 22-12-2026 (0.3.40: #189, the line fills outside high work RAM and the 4 MB RAM cartridge's accesses, the console's;
  *                  0.3.39: #329, the V blank's erase is made at V-Blank-OUT, comments; 0.3.38: #329, VBE's level is the one it had at the first H-Blank-IN after V-Blank-IN;
  *                  0.3.37: #284, #253, the console drive's seek by its distance, its FAD and BUSY, and the same start again
@@ -3694,7 +3694,7 @@ double SystemBus::_cdStepCost()
 {
 	const uint32_t cost = this->_cdCostSector();
 	// Only the data sectors a play reads: the spin-up's and the seek's steps and audio keep their time.
-	if(this->cdDriveSaroo && this->cd->phase == "playing" && cost == 1) return 1 / CD_SAROO_DATA_SPEED;
+	if(this->cdDriveSaroo && this->cd->phase == "playing" && cost == 1) return 1 / CD_SAROO_SPEED;
 	return static_cast<double>(cost);
 }
 
@@ -6936,14 +6936,19 @@ void SystemBus::recordWrites(WriteRecord* record)
 }
 
 // Who makes the bus's write now: the SCU DMA's level, or a CPU's instruction.
-void SystemBus::_writerNow(uint8_t& level, uint32_t& pc) const
+void SystemBus::_writerNow(uint8_t& level, uint32_t& pc, uint32_t& ret) const
 {
 	level = 0;
 	pc = 0;
+	ret = 0;
 	if(this->initiator == Initiator::SCU_DMA)
 	{
 		level = static_cast<uint8_t>(this->scuDmaRuns.front().level);
-		if(this->writeRecord) pc = this->writeRecord->dmaStarter[level];
+		if(this->writeRecord)
+		{
+			pc = this->writeRecord->dmaStarter[level];
+			ret = this->writeRecord->dmaStarterReturn[level];
+		}
 	}
 	else if(this->initiator == Initiator::MASTER || this->initiator == Initiator::SLAVE)
 	{
@@ -6951,6 +6956,7 @@ void SystemBus::_writerNow(uint8_t& level, uint32_t& pc) const
 		// Inside the instruction the PC is past it already: the last of the ring of PCs is its own (a delay slot's is
 		// its branch's). The ring is kept with Sh2::tracing, which chevoz_headless and a debugging session set.
 		pc = cpu.tracing ? static_cast<uint32_t>(cpu.histPc[(cpu.histIdx - 1) & 15]) : cpu.pc;
+		ret = static_cast<uint32_t>(cpu.pr);
 	}
 }
 
@@ -6968,7 +6974,7 @@ void SystemBus::_watchedWrite(uint32_t a, uint32_t value, int size)
 	const Page& e = this->pages[a >> 16];
 	RingWatch::Writer by;
 	by.who = this->initiator;
-	this->_writerNow(by.level, by.pc);
+	this->_writerNow(by.level, by.pc, by.ret);
 	for(int i = 0; i < size; i++)
 	{
 		const uint32_t o = (a + i) & e.mask;
@@ -7877,7 +7883,7 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 				if(this->writeRecord && (this->initiator == Initiator::MASTER || this->initiator == Initiator::SLAVE))
 				{
 					uint8_t level = 0;
-					this->_writerNow(level, this->writeRecord->dmaStarter[c]);
+					this->_writerNow(level, this->writeRecord->dmaStarter[c], this->writeRecord->dmaStarterReturn[c]);
 				}
 				const uint32_t en = static_cast<uint32_t>(this->_readRegBE(this->scuRegs.data(), enOff, 4));
 				const uint32_t md = static_cast<uint32_t>(this->_readRegBE(this->scuRegs.data(), enOff - SCU_DXEN + SCU_DXMD, 4));
@@ -8001,7 +8007,9 @@ void SystemBus::_cdCommandRequest()
 	for(uint32_t i = 0; i < 4; i++) this->cdCmdCr[i] = this->_readRegBE(this->cdHostCr.data(), i * 4, 2);
 	this->cdHirq &= ~CD_HIRQ_CMOK;   // busy
 	this->_cdUpdateIrq();
-	this->cdCmdPending = CD_CMD_LATENCY;
+	// A SAROO's microcontroller answers in the block's place, sooner (CD_SAROO_SPEED): a read spends commands on every
+	// sector, and with the block's wait a disc's 1 MB took 2.2 times the console's (#333).
+	this->cdCmdPending = this->cdDriveSaroo ? CD_CMD_LATENCY / CD_SAROO_SPEED : CD_CMD_LATENCY;
 }
 
 // Runs the pending command with the parameters captured when it was accepted.

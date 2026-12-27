@@ -38,6 +38,8 @@ FILES = [
 	"tools/sym/dwarf_line.c",                       # and its .debug_line's rows, for file:line (#291)
 	"tools/sym/dwarf_line.h",
 	"tools/sym/cursor.h",
+	"tools/sym/dwarf_info.c",                       # and .debug_info's inlined calls, to name who wrote (#321)
+	"tools/sym/dwarf_info.h",
 	"tools/cmake/sources_stamp.cmake",              # chevoz_headless.sources (cheviman/saturn-fullset#748)
 	"tools/third_party/stb/stb_image.h",            # the window's gallery pictures
 	"sdk/tests/vdp1_timing/vdp1_timing_test.h",     # tests/vdp1/draw_time.cpp

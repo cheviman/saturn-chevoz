@@ -172,6 +172,7 @@ namespace debug
 		std::string who;            // "master", "slave", "68000", "scu-dma", "scu-dsp"
 		int level = -1;             // the SCU DMA's
 		uint32_t pc = 0;            // the instruction: an SH-2's (for scu-dma, the one that enabled the level), the 68000's
+		uint32_t ret = 0;           // an SH-2's PR then: its function's return address, to name who asked for the load
 	};
 	using WriterNamer = std::function<std::string(const VramWriter&)>;
 	std::vector<VramRegion> vramMap(const std::string& memory, const WriterNamer& namer = nullptr);

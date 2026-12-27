@@ -36,6 +36,8 @@ namespace
 	constexpr uint32_t HANDLE_AT = 0x06070000;
 	constexpr uint32_t OUT_AT = 0x06070010;
 	constexpr uint32_t CONTROL_AT = 0x06080000;
+	// Sound RAM, cache-through (SCU User's Manual, figure 1.3, p. 4).
+	constexpr uint32_t SOUND_AT = 0x25A00000;
 
 	// The blocks laid out: two in use and a free one.
 	constexpr uint32_t SIZE_A = 1000, SIZE_B = 2000, SIZE_FREE = 500;
@@ -81,11 +83,14 @@ namespace
 		emit(movlPc(1, at, pool + 4));
 		emit(0x410B);
 		emit(0x0009);
+		emit(movlPc(2, at, pool + 12));
+		emit(0x2221);                       // MOV.W R2,@R2: two bytes of sound RAM
 		emit(0xAFFE);                       // BRA here
 		emit(0x0009);
 		putLong(rom, pool, MALLOC_AT);
 		putLong(rom, pool + 4, POSIX_AT);
 		putLong(rom, pool + 8, OUT_AT);
+		putLong(rom, pool + 12, SOUND_AT);
 
 		// malloc: MOV.L =BLOCK_A,R0; RTS.
 		putWord(rom, MALLOC_AT, movlPc(0, MALLOC_AT, MALLOC_AT + 0x20));
@@ -142,20 +147,22 @@ namespace
 		std::vector<LiveBlock> live;
 		uint32_t state = 0;
 		std::string json;
+		int64_t soundRam = -1;
 	};
 
 	// `layout` empty: no reader watches.
-	Run run(Session& s, const LoadOptions& options, const HeapLayout* layout)
+	Run run(Session& s, const LoadOptions& options, const HeapLayout* layout, bool sound = false)
 	{
 		s.load(options);
 		layOut();
 		std::unique_ptr<HeapTracker> tracker;
 		if(layout) tracker = std::make_unique<HeapTracker>(*layout);
+		if(sound) tracker->watchSoundRam();
 		Run out;
 		for(int f = 1; f <= 3; f++)
 		{
 			s.run(1);
-			if(tracker) tracker->sample(f);
+			if(tracker) out.soundRam = tracker->sample(f).soundRam;
 		}
 		if(tracker)
 		{
@@ -190,6 +197,10 @@ int main(int argc, char* argv[])
 	const Run plain = run(s, options, nullptr);
 	const HeapLayout layout = layoutOf(rom);
 	const Run watched = run(s, options, &layout);
+	const Run heard = run(s, options, &layout, true);
+	check(heard.soundRam == 2, "sound RAM's two bytes written are counted: " + std::to_string(heard.soundRam));
+	check(watched.soundRam == -1, "control: not asked, there is no figure");
+	check(heard.state == plain.state, "recording sound RAM's writes changes nothing");
 
 	const HeapReading& r = watched.reading;
 	check(r.present, "the heap is read");

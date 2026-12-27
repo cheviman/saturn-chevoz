@@ -142,7 +142,7 @@ endif()
 # satsym's ELF and .debug_line readers (#291): the debugging core's symbols and file:line, with the reader the SDK's
 # crash screen and Janus use, not a second one.
 set(SATSYM_DIR ${FULLSET_COPIES}/tools/sym)
-add_library(satsym_read STATIC ${SATSYM_DIR}/elf.c ${SATSYM_DIR}/dwarf_line.c)
+add_library(satsym_read STATIC ${SATSYM_DIR}/elf.c ${SATSYM_DIR}/dwarf_line.c ${SATSYM_DIR}/dwarf_info.c)
 set_target_properties(satsym_read PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
 target_include_directories(satsym_read PUBLIC ${SATSYM_DIR})
 if(MSVC)
@@ -699,6 +699,10 @@ if(Python3_Interpreter_FOUND)
 		add_test(NAME debug_heaps_probe COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/debug/heaps_probe.py
 			$<TARGET_FILE:chevoz_headless> ${CHEVOZ_HEAPS_PROBE} ${CHEVOZ_TEST_BIOS}
 			${CMAKE_CURRENT_BINARY_DIR}/debug-heaps-probe-test)
+		if(TARGET test_app_heaps_panel)
+			add_test(NAME app_heaps_panel_probe COMMAND test_app_heaps_panel ${CMAKE_CURRENT_BINARY_DIR}
+				${CHEVOZ_HEAPS_PROBE} ${CHEVOZ_TEST_BIOS})
+		endif()
 	endif()
 endif()
 
@@ -863,6 +867,11 @@ endif()
 # with all those stops resumed equal to the run's without them. Needs the toolchain's gcc and gdb besides binutils.
 find_program(CHEVOZ_SH_GCC sh2eb-elf-gcc HINTS ${SATURN_TOOLCHAIN}/bin NO_DEFAULT_PATH)
 find_program(CHEVOZ_SH_GDB sh2eb-elf-gdb HINTS ${SATURN_TOOLCHAIN}/bin NO_DEFAULT_PATH)
+# vram_map's writers by the source's functions (#321), on a program built here with what it inlines.
+if(Python3_Interpreter_FOUND AND CHEVOZ_SH_GCC AND CHEVOZ_SH_OBJCOPY)
+	add_test(NAME debug_who COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/debug/who.py
+		$<TARGET_FILE:chevoz_headless> ${CHEVOZ_SH_GCC} ${CHEVOZ_SH_OBJCOPY} ${CMAKE_CURRENT_BINARY_DIR}/debug-who-test)
+endif()
 if(Python3_Interpreter_FOUND AND CHEVOZ_SH_GCC AND CHEVOZ_SH_OBJCOPY AND CHEVOZ_SH_GDB)
 	add_test(NAME debug_gdb COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/debug/gdb.py
 		$<TARGET_FILE:chevoz_headless> ${CHEVOZ_SH_GCC} ${CHEVOZ_SH_OBJCOPY} ${CHEVOZ_SH_GDB} ${CMAKE_CURRENT_BINARY_DIR}/debug-gdb-test)
@@ -1190,7 +1199,7 @@ if(CHEVOZ_WINDOW)
 			$<TARGET_FILE:chevoz> ${CMAKE_CURRENT_BINARY_DIR}/game-cart-test)
 	endif()
 	if(CHEVOZ_DEV_LAYER)
-		target_sources(chevoz PRIVATE src/app/ui_dev.cpp src/app/ui_video.cpp src/app/ui_debug.cpp)
+		target_sources(chevoz PRIVATE src/app/ui_dev.cpp src/app/ui_video.cpp src/app/ui_debug.cpp src/app/ui_heaps.cpp)
 		target_compile_definitions(chevoz PRIVATE CHEVOZ_DEV_LAYER=1)
 	endif()
 
@@ -1279,6 +1288,14 @@ if(CHEVOZ_WINDOW)
 	target_compile_definitions(test_app_debug_panel PRIVATE "IMGUI_USER_CONFIG=\"app/imgui_test_config.h\"")
 	target_link_libraries(test_app_debug_panel PRIVATE chevoz_machine SDL3::SDL3-static)
 	add_test(NAME app_debug_panel COMMAND test_app_debug_panel ${CMAKE_CURRENT_BINARY_DIR})
+	add_executable(test_app_heaps_panel tests/app/heaps_panel.cpp src/app/ui_heaps.cpp src/app/core_thread.cpp
+		src/app/state_slots.cpp src/app/log_file.cpp src/app/pad_input.cpp src/app/settings.cpp src/headless/replay.cpp
+		src/headless/frame_io.cpp ${IMGUI_DIR}/imgui.cpp ${IMGUI_DIR}/imgui_draw.cpp ${IMGUI_DIR}/imgui_tables.cpp
+		${IMGUI_DIR}/imgui_widgets.cpp ${IMGUI_DIR}/backends/imgui_impl_null.cpp)
+	target_include_directories(test_app_heaps_panel PRIVATE src tests ${IMGUI_DIR} ${IMGUI_DIR}/backends)
+	target_compile_definitions(test_app_heaps_panel PRIVATE "IMGUI_USER_CONFIG=\"app/imgui_test_config.h\"")
+	target_link_libraries(test_app_heaps_panel PRIVATE chevoz_machine SDL3::SDL3-static)
+	add_test(NAME app_heaps_panel COMMAND test_app_heaps_panel ${CMAKE_CURRENT_BINARY_DIR})
 endif()
 
 # The CD block's conformance cases (#208), written from spec/cdblock, against the high-level block: the failures are
