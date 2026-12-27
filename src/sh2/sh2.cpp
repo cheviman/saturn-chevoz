@@ -609,6 +609,7 @@ void Sh2::requestInterrupt(int32_t level, int32_t vector)
 		this->aeLate = late;
 		this->aePc = at;
 		this->aeNext = this->executing && !this->inSlot && (at & 2) == 0 && late == AE_LATE_ACCESS;
+		if(addressErrorHook) addressErrorHook(*this, addr, size);
 		// The same error at the same PC as the last one is counted without its head (#71).
 		if(this->alertAddressError != Alert::Off && !this->_warnAgain(what, size, addr, 0) && !this->_warnCapped(what))
 		{
@@ -1046,6 +1047,7 @@ static const uint32_t WDT_SHIFT[8] = { 1, 6, 7, 8, 9, 10, 12, 13 };
 		// Thanks to that the software can read
 		// WOVF=1 at boot and know it was woken by the watchdog and not by the reset button.
 		uint32_t rstcsr = b[0x83];
+		if(watchdogHook) watchdogHook(*this);
 		this->reset();
 		this->internalRegs[0x83] = rstcsr;
 	}
@@ -2061,6 +2063,8 @@ void Sh2::busSegmentEnd()
 //ok, 22-11-2026 (#16)
 void (*Sh2::accessHook)(Sh2& c, uint32_t addr, uint32_t size, bool write, uint32_t value) = nullptr;
 void (*Sh2::illegalHook)(Sh2& c, uint16_t op, uint32_t address, uint32_t vector) = nullptr;
+void (*Sh2::addressErrorHook)(Sh2& c, uint32_t address, uint32_t size) = nullptr;
+void (*Sh2::watchdogHook)(Sh2& c) = nullptr;
 Sh2Counters* Sh2::counters[2] = { nullptr, nullptr };
 
 uint8_t Sh2::readByte(uint32_t addr)  { if(accessHook) accessHook(*this, addr, 1, false, 0); if(this->aeNext) this->_aeNextAccess(); if(this->ubc.data) return static_cast<uint8_t>(this->_ubcRead(addr, 1)); if(accessErrs(addr, 1)) this->_addressError(addr, 1, "byte read", this->_aeLate(addr, 1, false)); if(this->isInternalReg(addr)){ if(this->_isInternalCounter(addr)) this->readInternalReg = true; return this->readInternal(addr, 1) & 0xFF; }   return static_cast<uint8_t>(this->_memRead(addr, 1)); }

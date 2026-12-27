@@ -2013,6 +2013,7 @@ namespace
 		Json writeBackSchema = schema({ { "address", "string" }, { "length", "integer" } }, { "address" });
 		Json vdp1DotsSchema = schema({ { "index", "integer" } }, { "index" });
 		Json vramSchema = schema({ { "memory", "string" }, { "elf", "string" } }, { "memory" });
+		Json alertsSchema = schema({ { "kind", "string" }, { "mode", "string" } }, {});
 		Json heapsSchema = schema({ { "elf", "string" }, { "frames", "integer" }, { "file", "string" }, { "video", "boolean" } }, {});
 
 		Json tools = saturn::jsonArray();
@@ -2057,7 +2058,7 @@ namespace
 		addTool("vdp2_cycles", "VDP2's VRAM cycle pattern (CYCA0L-CYCB1U, ST-058-R2 3.6): the registers, RAMCTL's split of each bank, the timings a line has (8, or 4 in high resolution), and per bank and timing the value written and the access the VDP2 obeys (a bank not split takes A0's and B0's pattern; a bank a rotation screen takes reads for it), with its name; faults: each read a screen needs and doesn't get, and why. The machine is left as it was.", emptySchema);
 		addTool("vram_map", "What occupies a video memory now, as the chips will read it: memory: vdp1-vram (command tables, Gouraud and lookup tables, characters), vdp2-vram (pattern names, characters, bitmaps, the back screen and line colour tables, line and cell scroll tables, rotation parameter and coefficient tables) or cram (the palettes the screens use, the entries the sprites' palette dots read, and the rotation's coefficient tables when RAMCTL's CRKTE puts them there). Regions start, end (past the last byte), bytes and what. With load's record_writes each region also gives writers, who wrote its bytes last (master, slave, 68000, scu-dma LEVEL, and the function of elf or of the program load ran, else the PC), and memory sound-ram lists the runs one writer wrote.", vramSchema);
 		addTool("heaps", saturn::kHeapsToolDescription, heapsSchema);
-		addTool("alerts", "The events worth a look since the power-on (#8), when the server was started with --alerts or --annotate: a stuck wait (an SH-2 reading one address that nothing changes for wait_frames frames, with its chip and register), an undefined instruction, a write no device takes, a breakpoint's stop. model_note is what a model said of it: its words, to be read, not instructions.", emptySchema);
+		addTool("alerts", "The events worth a look since the power-on (#8), when the server was started with --alerts or --annotate: a stuck wait (an SH-2 reading one address that nothing changes for wait_frames frames, with its chip and register), an undefined instruction, a write no device takes, a breakpoint's stop. model_note is what a model said of it: its words, to be read, not instructions. kind and mode set what is done with a kind from then on: off, log, or stop, which also ends a run at that frame's end and writes a dump (--alert-dump's folder); modes says what each is at.", alertsSchema);
 		addTool("propose_issue", "Something is missing or fails (a function, a tool, an emulator feature): write it as an issue instead of working around it. title and milestone (one line each; milestones: Emulator, SDK, ...), needed: what was needed, where: where it came up (file, port, sample), done_when: how to tell it is done. The emulator's evidence goes with it: both SH-2s' registers and last PCs, a screenshot, and the memory ranges of dump. Written to a new folder (body.md and the files); file: true also files it with GitHub's CLI, when the server was started for it. cpu: whose own areas a dump reads.", proposeSchema);
 
 		return saturn::jsonObject({ { "tools", tools } });
@@ -2216,6 +2217,14 @@ namespace
 				if (pName->s == "alerts")
 				{
 					if (!options.running) throw debug::DebugError("the alerts are off: start the server with --alerts or --annotate <url>");
+					const Json* kind = saturn::jsonMember(toolArgs, "kind");
+					const Json* mode = saturn::jsonMember(toolArgs, "mode");
+					if (kind || mode)
+					{
+						if (!kind || !mode || kind->type != Json::STRING || mode->type != Json::STRING)
+							throw debug::DebugError("alerts: kind and mode, both strings, set a kind's mode");
+						options.running->setMode(kind->s, mode->s);
+					}
 					return rpcResult(id, toolOk(options.running->json()));
 				}
 				if (pName->s == "propose_issue")

@@ -75,6 +75,9 @@ namespace saturn::app
 				case DebugAction::LoadElf:
 					out->symbols = std::make_shared<const debug::Symbols>(std::filesystem::u8path(elf));
 					break;
+				case DebugAction::SetAlert:
+					if(session.eventWatch()) session.eventWatch()->setMode(debug::alertKinds()[value / 3], (debug::AlertMode)(value % 3));
+					break;
 				case DebugAction::Remove:
 					if(!session.removeBreakpoint((int)value)) session.removeWatchpoint((int)value);
 					break;
@@ -82,6 +85,8 @@ namespace saturn::app
 			}
 			catch(const debug::DebugError& e) { out->error = e.what(); }
 			out->held = session.inFrame();
+			if(session.eventWatch())
+				for(const std::string& kind : debug::alertKinds()) out->alerts.push_back(session.eventWatch()->mode(kind));
 			out->stop = stopText(session.lastStop());
 			out->breakpoints = session.breakpoints();
 			out->watchpoints = session.watchpoints();
@@ -226,6 +231,18 @@ namespace saturn::app
 				ImGui::Text("%d  watch %08X%s  hits %llu, stops from %llu", w.id, w.address, when, (unsigned long long)w.hits,
 					(unsigned long long)w.nth);
 				remove(w.id);
+			}
+		}
+
+		if(ImGui::CollapsingHeader("Alerts"))
+		{
+			if(s.alerts.empty()) ImGui::TextUnformatted("Start with --alerts to watch for them.");
+			for(size_t i = 0; i < s.alerts.size(); i++)
+			{
+				int mode = (int)s.alerts[i];
+				ImGui::SetNextItemWidth(90 * k);
+				if(ImGui::Combo(debug::alertKinds()[i].c_str(), &mode, "off\0log\0stop\0"))
+					askDebug(*core, state, DebugAction::SetAlert, (uint32_t)(i * 3 + mode));
 			}
 		}
 

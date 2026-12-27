@@ -14,6 +14,7 @@
 #include <array>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <set>
 #include <string>
 #include <tuple>
@@ -33,6 +34,15 @@ namespace debug
 	// The most events of one power-on: each costs a context, and with an annotator a request.
 	constexpr size_t EVENTS_MOST = 32;
 
+	// What is done with a kind of alert (#92, docs/debug-contract.md section 5): nothing, a line, or a line and the
+	// run stops at that frame's end.
+	enum class AlertMode { Off, Log, Stop };
+	// The kinds that can be set; a breakpoint's event is a stop already.
+	const std::vector<std::string>& alertKinds();
+	// "off", "log", "stop".
+	const char* alertModeName(AlertMode mode);
+	bool parseAlertMode(const std::string& text, AlertMode& mode);
+
 	// The chip and the register of an SH-2's address, by the memory map's regions (debugger.cpp) and the registers'
 	// offsets of each chip's manual. `name` is "" for memory and for a register not listed.
 	struct AddressName
@@ -48,7 +58,8 @@ namespace debug
 	struct Event
 	{
 		int number = 0;             // from 1, in the order met
-		std::string kind;           // "stuck-wait", "illegal-opcode", "unknown-write", "breakpoint"
+		// "stuck-wait", "illegal-opcode", "unknown-write", "address-error", "watchdog-reset", "breakpoint"
+		std::string kind;
 		int64_t frame = 0;
 		std::string cpu;            // "master", "slave", "dma"
 		std::string summary;        // one line: what, on which register and chip, at which PC
@@ -68,8 +79,10 @@ namespace debug
 			bool context = false;       // gather each event's context (only a reader of it needs it)
 			bool code = false;          // with the instructions around the PC: the program's own code
 			bool screenshot = false;
+			std::map<std::string, AlertMode> modes;    // by kind; one not named is Log
 		};
-		// One at a time: it takes Sh2::illegalHook and SystemBus::unknownWriteHook while it lives.
+		// One at a time: it takes Sh2's illegalHook, addressErrorHook and watchdogHook and
+		// SystemBus::unknownWriteHook while it lives.
 		explicit EventWatch(const Options& options);
 		~EventWatch();
 		EventWatch(const EventWatch&) = delete;
@@ -85,6 +98,16 @@ namespace debug
 		void illegal(Sh2& c, uint16_t opcode, uint32_t address, uint32_t vector);
 		void unknownWrite(uint32_t address, int size);
 		void breakpoint(Sh2& c, int id);
+		// The SH-2's address error (SH7604 hardware manual, table 4.6), and its watchdog's overflow with a reset.
+		void addressError(Sh2& c, uint32_t address, uint32_t size);
+		void watchdogReset(Sh2& c);
+
+		AlertMode mode(const std::string& kind) const;
+		// From the next event on; a stop gathers its context and screen for the dump.
+		void setMode(const std::string& kind, AlertMode mode) { options_.modes[kind] = mode; }
+		// The event of a kind set to Stop that was delivered since the last call, 0 for none: whoever runs the
+		// frames asks after each frameEnd and stops there.
+		int takeStop() { const int due = stopDue_; stopDue_ = 0; return due; }
 		// After each frame, `frame` the frames run since the power-on.
 		void frameEnd(int64_t frame);
 		// A replay of frames already run (a step back): nothing is looked at, and the waits start again.
@@ -135,6 +158,7 @@ namespace debug
 		int64_t frame_ = 0;         // frames run: the one running is frame_ + 1
 		bool muted_ = false;
 		int raised_ = 0;
+		int stopDue_ = 0;
 		std::set<std::tuple<std::string, int, uint32_t, uint32_t>> told_;    // kind, cpu, pc, address
 		std::vector<Event> events_;
 		std::vector<Event> pending_;    // met inside a frame, delivered at its end

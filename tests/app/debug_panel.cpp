@@ -119,6 +119,7 @@ int main(int argc, char** argv)
 	std::strcpy(panel.watchValue, "5A");
 	expect(does(DebugAction::AddWatch, 0x06000010) && panel.shown.watchpoints.size() == 2 && panel.shown.watchpoints[1].condition.set
 		&& panel.shown.watchpoints[1].condition.value == 0x5A && panel.shown.watchpoints[1].nth == 7, "a watchpoint with a value, from its 7th hit");
+	expect(panel.shown.alerts.empty(), "a run with no watch lists no alert");
 	std::strcpy(panel.elf, "no-such.elf");
 	expect(does(DebugAction::LoadElf) && !panel.shown.symbols && !panel.shown.error.empty(), "control: an ELF that isn't there says why");
 	panel.processor = 2;    // the 68000, before SNDON

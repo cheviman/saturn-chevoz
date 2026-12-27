@@ -288,9 +288,10 @@ namespace debug
 		Breakpoint,
 		Watchpoint,
 		Limit,          // a step's frames ran out before the processor ran an instruction (asleep, held, halted)
-		Fault           // a chip threw: fault() says what
+		Fault,          // a chip threw: fault() says what
+		Alert           // an alert set to stop (#92, debug/event_watch.h); between two frames
 	};
-	const char* stopKindName(StopKind k);   // "frames", "step", "line", "breakpoint", "watchpoint", "limit", "fault"
+	const char* stopKindName(StopKind k);   // "frames", "step", "line", "breakpoint", "watchpoint", "limit", "fault", "alert"
 	struct Stop
 	{
 		StopKind kind = StopKind::Frames;
@@ -453,6 +454,7 @@ namespace debug
 		// #8: the session feeds `watch` the frames it runs (not a step back's replays), its breakpoints' stops and its
 		// power-ons. It observes; null takes it off. The caller keeps it alive while set.
 		void setEventWatch(EventWatch* watch) { eventWatch_ = watch; }
+		EventWatch* eventWatch() const { return eventWatch_; }
 
 		// The thread the frames run on (debugger.cpp), the chips' hooks with it.
 		struct Core;

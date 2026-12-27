@@ -778,7 +778,7 @@ namespace debug
 
 	const char* stopKindName(StopKind k)
 	{
-		static const char* const NAMES[] = { "frames", "step", "line", "breakpoint", "watchpoint", "limit", "fault" };
+		static const char* const NAMES[] = { "frames", "step", "line", "breakpoint", "watchpoint", "limit", "fault", "alert" };
 		return NAMES[static_cast<int>(k)];
 	}
 
@@ -899,7 +899,17 @@ namespace debug
 					drainAudio(bus.scspEngine, audio);
 				}
 				framesLeft--;
-				if(s.eventWatch_) s.eventWatch_->frameEnd(framesEmulated);
+				if(s.eventWatch_)
+				{
+					s.eventWatch_->frameEnd(framesEmulated);
+					if(const int due = s.eventWatch_->takeStop())
+					{
+						Stop alert;
+						alert.kind = StopKind::Alert;
+						alert.id = due;
+						return alert;
+					}
+				}
 			}
 			Stop done;
 			done.kind = stepWhat >= 0 || line ? StopKind::Limit : StopKind::Frames;
@@ -1134,6 +1144,11 @@ namespace debug
 				break;
 			}
 			host_->afterFrame();
+			if(at.kind == StopKind::Alert)
+			{
+				host_->setHostPaused(true);
+				break;
+			}
 		}
 		keepArmed_ = false;
 		return at;

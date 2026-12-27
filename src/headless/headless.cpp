@@ -266,6 +266,7 @@ int main(int argc, char** argv)
 			std::cerr << "  --record <file>: the run's input written as it goes, one JSON line per frame whose input changed: the fields --input set and what the SMPC hands the program for each port, its peripheral IDs and data (ST-169-R1 figure 3.10), after a header with the disc, the BIOS, the emulator and the state the run started from (headless/replay.h has the format) (#261)" << std::endl;
 			std::cerr << "  --replay <file>: the input of a --record file fed back in its frames, through --input's fields, instead of --input's; every frame, the bytes the SMPC hands are checked against the recording's, and a difference is a FAIL; a recording made from a state needs the same --load-state (#261)" << std::endl;
 			std::cerr << "  --alerts: a line of the run's log (--log, the MCP's log, Saturn Explorer's) for each SH-2 that waits on an address nothing changes for --alert-wait-frames frames (300 by default), with its chip and register, for each undefined instruction and for each write no device takes, one for each PC and address, 32 at most; the program sees the same machine with or without it (#8)" << std::endl;
+			std::cerr << "  --alert <kind>=off|log|stop: what is done with a kind of alert (stuck-wait, illegal-opcode, unknown-write, address-error, watchdog-reset; log by default), and --alerts on; stop ends the run at that frame's end (a debugging session pauses) and writes a dump of the machine into --alert-dump's folder, alert-dumps by default (#92)" << std::endl;
 			std::cerr << "  --annotate <url>: with --alerts, each event's context sent to an OpenAI-style server on this machine (http://127.0.0.1:<port>[/v1/chat/completions]; no other host is taken) and its answer written to the log, never run; --annotate-timeout seconds for each (120), --annotate-model its \"model\", --annotate-no-image without the screenshot. --annotate-code adds the instructions around the PC: with a commercial game loaded that is the game's own code (#8)" << std::endl;
 			std::cerr << "  --scsp-keys: every key on and off a slot takes, and every write of a sounding slot's pitch, level or place (cheviman/saturn-fullset#203), keyed on or in its release, and every release's end (cheviman/saturn-fullset#208), one text line \"<frame> <sample> <on|off|set|end> <slot> <the slot's 16 register words>\", sample being the index in --audio's WAV of the first sample after it (scsp_keys.h has the format) (#61)" << std::endl;
 			std::cerr << "  --dsp-ring-notices: a line on stderr when the SCSP's DSP writes its ring buffer over sound RAM that a CPU or the SCU's DMA wrote since the DSP's program (MPRO) or its RBP and RBL were set, once for each program and ring: the frame, the byte, who had written it and the ring; the run's end says how many there were (#328)" << std::endl;
@@ -954,7 +955,8 @@ int main(int argc, char** argv)
 
 		// A loaded state starts at its frame (#91). --sci-until (cheviman/saturn-fullset#621): the frame the line came in is run to its end,
 		// all of it as any other frame, and the next one isn't.
-		for(int f = static_cast<int>(framesEmulated); f < maxFrames && sciOut.lineFrame() < 0; f++)
+		bool alertStop = false;
+		for(int f = static_cast<int>(framesEmulated); f < maxFrames && sciOut.lineFrame() < 0 && !alertStop; f++)
 		{
 			bus.traceEvents = cpu->traceEvents = f >= eventFrom && f <= eventTo;
 			recorder.before(bus);
@@ -980,7 +982,15 @@ int main(int argc, char** argv)
 			catch(const M68kCore::Exception23& e) { std::cerr << "DIAG frame " << f << ": Exception23 " << e.num << std::endl; throw; }
 			catch(const std::exception& e) { std::cerr << "DIAG frame " << f << ": " << e.what() << std::endl; throw; }
 			catch(...) { std::cerr << "DIAG frame " << f << ": unknown exception" << std::endl; throw; }
-			if(alerts) alerts->watch().frameEnd(framesEmulated);
+			if(alerts)
+			{
+				alerts->watch().frameEnd(framesEmulated);
+				if(alerts->watch().takeStop())
+				{
+					std::cerr << "HEADLESS: an alert set to stop ended the run at frame " << framesEmulated << std::endl;
+					alertStop = true;       // once this frame's lines and files are written
+				}
+			}
 			if(!sciOutPath.empty()) sciOut.endFrame(*cpu, *cpuSlave);
 			if(logLines) debug::SciLog::flush();
 			if(cpuCounts.counting()) cpuCounts.endFrame(framesEmulated);

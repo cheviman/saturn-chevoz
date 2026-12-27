@@ -117,6 +117,12 @@ From htmlsaturn's probes, which find these without knowing which game it is:
 The native emulator has `dsp-ring-overwrite` as `chevoz_headless --dsp-ring-notices` and `load`'s `dsp_ring_notices` (#328,
 `src/scsp/ring_watch.h`): off or logged, once for each program and ring; it doesn't stop the run.
 
+The native emulator sets each of `stuck-wait`, `illegal-opcode`, `unknown-mmio` (its `unknown-write`),
+`address-error` (the CPU's, not a DMA's) and `watchdog-reset` to off, log or stop: `--alert <kind>=<mode>`, or the
+MCP's `alerts` with `kind` and `mode` (#92). Stop ends the run at that frame's end, pausing a debugging session, and
+writes a folder under `--alert-dump`'s (`alert.txt`, `screen.png`, the chips' memories and both work RAMs). The rest of
+this section's table is not built.
+
 The native emulator has `stuck-wait` for the SH-2s as `chevoz_headless --alerts` (#8, `src/debug/event_watch.h`): one
 instruction reading one address that gives the same value for 300 frames (`--alert-wait-frames`), in passes all alike
 (the same registers at each read, the same accesses and the same values written between two). So a loop that counts, in
