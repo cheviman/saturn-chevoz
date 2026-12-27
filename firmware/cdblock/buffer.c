@@ -26,10 +26,16 @@ void cdfw_init_filter(uint8_t n)
 void cdfw_buffer_reset(void)
 {
 	int i;
-	/* Every slot but the two the read holds. */
+	/* Every slot but the two the read holds. The sector's interrupt swaps them: read with it in between, both reads
+	 * give one slot and the other goes to the free list, to be filled while a partition holds it. A swap after the
+	 * two reads leaves the same two. */
+	const uint32_t was = hal_irq_off();
+	const uint8_t intake = hal_read_slot(&cdfw.intake);
+	const uint8_t spare = hal_read_slot(&cdfw.spare);
+	hal_irq_restore(was);
 	cdfw.free_head = NONE;
 	for (i = SLOTS - 1; i >= 0; i--)
-		if (i != cdfw.intake && i != cdfw.spare)
+		if (i != intake && i != spare)
 		{
 			cdfw.next[i] = cdfw.free_head;
 			cdfw.free_head = (uint8_t)i;

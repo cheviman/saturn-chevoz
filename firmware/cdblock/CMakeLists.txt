@@ -13,6 +13,9 @@ set(CDFW_LOGIC core.c buffer.c commands.c transfer.c drive.c play.c auth.c files
 add_executable(test_cdfw_compare tests/compare.cpp tests/fake_hal.c ${CDFW_LOGIC})
 target_link_libraries(test_cdfw_compare PRIVATE chevoz_core)
 add_test(NAME cdfw_compare COMMAND test_cdfw_compare)
+# The sector's interrupt against the code outside it that reads the two slots it swaps.
+add_executable(test_cdfw_intake tests/intake.c tests/fake_hal.c ${CDFW_LOGIC})
+add_test(NAME cdfw_intake COMMAND test_cdfw_intake)
 
 find_program(CHEVOZ_SH_OBJDUMP sh2eb-elf-objdump HINTS ${SATURN_TOOLCHAIN}/bin NO_DEFAULT_PATH)
 if(NOT (CHEVOZ_SH_GCC AND CHEVOZ_SH_OBJCOPY AND CHEVOZ_SH_OBJDUMP AND CHEVOZ_SH_AS))

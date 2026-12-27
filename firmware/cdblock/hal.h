@@ -49,6 +49,8 @@ void hal_sector_arm(uint8_t *p);
 int hal_sector_done(void);
 uint8_t hal_sector_status(void);   /* the decoder's status of the sector moved */
 void hal_sector_stop(void);
+/* One of the two slot numbers the sector's interrupt swaps (cdfw.intake, cdfw.spare), read outside it. */
+uint8_t hal_read_slot(const uint8_t *p);
 
 /* The interrupts: DMA channel 1's end, COMREQ's strobe and the link's received byte call cdfw_isr_xfer,
  * cdfw_isr_strobe and cdfw_isr_byte (cdfw.h). Started once the state is set up. */

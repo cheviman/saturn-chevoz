@@ -304,6 +304,11 @@ void hal_sector_arm(uint8_t *p)
 	DMAC_CHCR0 = CHCR_SECTOR;
 }
 
+uint8_t hal_read_slot(const uint8_t *p)
+{
+	return *(const volatile uint8_t *)p;
+}
+
 int hal_sector_done(void)
 {
 	return DMAC_CHCR0 & CHCR_TE;

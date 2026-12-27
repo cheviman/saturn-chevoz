@@ -31,5 +31,8 @@ const uint8_t *fake_sent(void);       /* the 13 bytes the firmware sent in the l
 void fake_sector(const uint8_t *bytes, uint8_t status);
 int fake_sector_armed(void);
 int fake_decoder_mode(void);
+/* A sector moves into the armed slot just after the next hal_read_slot: its interrupt is taken at once, or at
+ * hal_irq_restore with them off. */
+void fake_interrupt_next_slot_read(void);
 
 #endif

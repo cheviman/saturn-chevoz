@@ -22,6 +22,7 @@ static uint8_t link_in[13], link_out[13], link_byte;
 static int link_at = 13, link_ready;
 static uint8_t *sector_to, sector_status;
 static int sector_done, header_seen, decoder_mode;
+static int masked, at_slot_read, held;
 
 static void pump(void)
 {
@@ -58,6 +59,7 @@ void fake_reset(void)
 	link_ready = 0;
 	sector_to = 0;
 	sector_done = header_seen = decoder_mode = 0;
+	masked = at_slot_read = held = 0;
 }
 
 void fake_command(const uint16_t cr[4])
@@ -293,12 +295,43 @@ void hal_irq_start(void)
 
 uint32_t hal_irq_off(void)
 {
-	return 0;
+	const uint32_t was = (uint32_t)masked;
+	masked = 1;
+	return was;
 }
 
 void hal_irq_restore(uint32_t was)
 {
-	(void)was;
+	masked = (int)was;
+	if (!masked && held)
+	{
+		held = 0;
+		if (sector_done)
+			cdfw_isr_sector();
+	}
+}
+
+void fake_interrupt_next_slot_read(void)
+{
+	at_slot_read = 1;
+}
+
+uint8_t hal_read_slot(const uint8_t *p)
+{
+	const uint8_t value = *p;
+	if (at_slot_read)
+	{
+		at_slot_read = 0;
+		if (sector_to && !sector_done)
+		{
+			sector_done = 1;
+			if (masked)
+				held = 1;
+			else
+				cdfw_isr_sector();
+		}
+	}
+	return value;
 }
 
 /* The handlers, in place of the SH-1's interrupts. */
