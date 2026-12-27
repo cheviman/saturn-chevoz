@@ -1,9 +1,9 @@
 /**
  *    Name:         system_bus.h
  *    Description:  Sega Saturn System Bus (memory map, MMIO, SCU, SMPC, CD Block, SCSP, VDP); a line-for-line port of htmlsaturn's bus.js.
- *    Version:      0.1.43
+ *    Version:      0.1.44
  *    Created:      16-11-2026
- *    Modified:     27-12-2026 (0.1.43: #354, the seek table and the auth's wait in cd/cd_drive_times.h), 27-12-2026 (0.1.42: #351, PortHandshake), 26-12-2026 (0.1.41: #333, CD_SAROO_SPEED), 26-12-2026 (0.1.40: #313, the SCU's DMA and the DMAC at the CD block board), 22-12-2026 (0.1.39: #329, vdp1EraseManual is a rig's; 0.1.38: #329, VDP1_VBE_TAKEN_AT and VBE's level kept; 0.1.37: #284, CD_SEEK_CONSOLE_US and the seek's report; 0.1.36: #328, ringWatch and initiator), 21-12-2026 (0.1.35: #314, scuDmaEndKept; 0.1.34: #299, cdDriveNext and _cdDriveSwap; 0.1.28: #273, HCOUNT_SYNC_AT and _hCounterOfDot; 0.1.29: #161, vdp1EraseDisplayManual; 0.1.30: #267, doorbellBurstCycles' comment: the burst's cycles are the slave's time; 0.1.31: #269, rtcWeekdayOffset; 0.1.32: #171, smpcEvent and SmpcPending's at; the INTBACK's times less intback_display's own path; 0.1.33: #270, SMPC_TIME_INTBACK_STATUS_US and SMPC_VBLANK_IN_BUSY_US), 18-12-2026 (0.1.27: #297, vblankOutInterrupt), 17-12-2026 (0.1.25: #280, scuRisePassed; 0.1.26: main's 0.1.24 merged, #285, CD_PEND_LATE_SECTORS and
+ *    Modified:     27-12-2026 (0.1.44: #359, the VDP2 memory writes made under the display, by line), 27-12-2026 (0.1.43: #354, the seek table and the auth's wait in cd/cd_drive_times.h), 27-12-2026 (0.1.42: #351, PortHandshake), 26-12-2026 (0.1.41: #333, CD_SAROO_SPEED), 26-12-2026 (0.1.40: #313, the SCU's DMA and the DMAC at the CD block board), 22-12-2026 (0.1.39: #329, vdp1EraseManual is a rig's; 0.1.38: #329, VDP1_VBE_TAKEN_AT and VBE's level kept; 0.1.37: #284, CD_SEEK_CONSOLE_US and the seek's report; 0.1.36: #328, ringWatch and initiator), 21-12-2026 (0.1.35: #314, scuDmaEndKept; 0.1.34: #299, cdDriveNext and _cdDriveSwap; 0.1.28: #273, HCOUNT_SYNC_AT and _hCounterOfDot; 0.1.29: #161, vdp1EraseDisplayManual; 0.1.30: #267, doorbellBurstCycles' comment: the burst's cycles are the slave's time; 0.1.31: #269, rtcWeekdayOffset; 0.1.32: #171, smpcEvent and SmpcPending's at; the INTBACK's times less intback_display's own path; 0.1.33: #270, SMPC_TIME_INTBACK_STATUS_US and SMPC_VBLANK_IN_BUSY_US), 18-12-2026 (0.1.27: #297, vblankOutInterrupt), 17-12-2026 (0.1.25: #280, scuRisePassed; 0.1.26: main's 0.1.24 merged, #285, CD_PEND_LATE_SECTORS and
  *                  pendLateRest), 16-12-2026 (#232: OREG31 by its name; #250: the DSP's DMA waits for the SCU DMA engine; 0.1.20: #142,
  *                  a Play or Seek position's codes by name; 0.1.21: cheviman/saturn-fullset#688, slaveBurstStep; 0.1.22: #272, a DMA run's step
  *                  takes three values; 0.1.23: #204, AIACK as written; #173, Get Hardware Info's answer by name;
@@ -512,6 +512,14 @@ public:
         double takeRest = 0;   // sectors left in which a Change or Read Directory can still be replaced (#180)
     };
 
+    // HIRQ bits the firmware raises some time after the command's answer (#180), and the sectors left before it does.
+    struct CdLate {
+        double rest = 0;
+        uint16_t bits = 0;
+    };
+    // The most kept: far above what a host's commands leave pending, a bound for a loaded state.
+    static constexpr size_t CD_LATE_MOST = 128;
+
     // A copy or move under way, a sector at a time after its command's answer (spec/cdblock/buffer.md 0x65, #180).
     struct CdCopy {
         bool active = false;
@@ -575,9 +583,10 @@ public:
         } fadSearch;
         uint8_t authType;
         CdDt dt;
-        // HIRQ bits the firmware raises some time after the command's answer (#180): sectors left for each bit, 0 none.
-        std::array<double, 16> lateRest = {};
-        double settingRest = 0;   // sectors left before the last setting or search is carried out: one more waits
+        // The flags still to come, in the order they were asked for (#180): two of one bit can be pending, and each rises.
+        std::vector<CdLate> late;
+        double settingRest = 0;   // sectors left before the settings and searches taken are carried out: one more waits
+        double dataRest = 0;      // the same for the last 61 to 64
         bool requestFresh = false;   // a 10 or 11 since the drive's last report: 02 or 20 now loses it
         CdCopy copy;
         uint8_t getSecLen;
@@ -644,6 +653,29 @@ public:
     std::vector<uint8_t> vdp1Fb;
     std::vector<uint8_t> vdp2Vram;
     std::vector<uint8_t> cram;
+
+    // THE VDP2'S MEMORY AS EACH DISPLAY LINE HAD IT (#359). The frame is composed at its end, and the VDP2 reads VRAM
+    // and colour RAM as the beam goes: what a program writes below the lines already shown doesn't change them. Each
+    // word a write changes while the display is under way is kept, with the first line that sees it, and composeOn()
+    // takes the writes back to draw the lines above. A frame with none costs nothing: the VDP2's pages are read-only
+    // for the write path's fast case only while the log is on, so the other writes don't ask.
+    struct BeamWrite {
+        uint32_t at{};      // the word's byte offset in VRAM, or BEAM_CRAM plus it in colour RAM
+        uint16_t value{};   // what it held before the write (composeOn() swaps it with the memory's and back)
+        uint16_t line{};    // the first display line that reads the write
+    };
+    static constexpr uint32_t BEAM_CRAM = 0x80000000u;
+    // The log's bound. A field is under 2^20 cycles (ST-058-R2's largest line totals at 28.6364 MHz), and a write that
+    // changes a word takes at least one: the log can't reach it. 8 MB at the most.
+    static constexpr uint32_t BEAM_MAX = 1u << 20;
+    std::vector<BeamWrite> beamLog;
+    bool beamOn = false;        // the display is under way: VDP2 memory writes are kept
+    uint16_t beamLine = 0;      // the first line that will see a write made now
+    void beamClear();           // the frame starts: nothing kept, the log off
+    void beamStop();            // the frame ends: the log off, what it holds stays for composing it
+    void beamLineBegins(int32_t line, int64_t now);   // display line `line` takes what the memory holds (its HBlank-IN)
+    void beamForget(uint32_t addr, uint32_t size);    // a debugger's write: it shows on every line, as before
+    void beamSwap(BeamWrite& w);                      // the word's value in memory and the one kept, exchanged
     
     // MMIO Registers
     std::vector<uint8_t> vdp2Regs;
@@ -885,6 +917,8 @@ public:
     // The writer the bus sees now.
     void _writerNow(uint8_t& level, uint32_t& pc, uint32_t& ret) const;
     void _watchedWrite(uint32_t a, uint32_t value, int size);
+	bool _beamWrite(uint32_t a, uint32_t value, int size);   // #359: a VDP2 memory write while the log is on
+	void _beamPages();                                        // the VDP2's pages off the fast path for the log, or back
     // Who makes the accesses that reach the bus now, for ringWatch: the frame loop says which SH-2 it steps, and the
     // SCU's DMA and its DSP say it's them for as long as they run, then put back who it was. NONE between two frames.
     Initiator initiator = Initiator::NONE;
@@ -1128,9 +1162,7 @@ public:
     // Whether a command taken still has something to come: a late flag, a setting under way or a copy (#180).
     bool cdPending() const
     {
-        for(const double rest : cd->lateRest)
-            if(rest > 0) return true;
-        return cd->settingRest > 0 || cd->copy.active;
+        return !cd->late.empty() || cd->settingRest > 0 || cd->dataRest > 0 || cd->copy.active;
     }
     void cdPeriodic();     // once a field: a block CDON released coming up (#103)
     void _cdOpenTray();    // the tray opened by 05

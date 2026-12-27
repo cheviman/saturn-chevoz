@@ -2727,7 +2727,7 @@ void Vdp2::rotationFrameStart()
 // next line. Kept only when it differs from the line above's.
 //? When the chip takes each register isn't in ST-058-R2 one by one, nor measured: some may be taken only at the V
 //? blank, or later in the line than here. All of them are taken line by line, TVMD apart (the frame's end).
-//? Writes to color RAM and VRAM during the display still change the whole frame: composing reads them at its end.
+// VRAM and colour RAM are taken at the same point (SystemBus::beamLineBegins, #359).
 void Vdp2::latchRegisterLine(int line)
 {
 	if(line < 0 || (line > 0 && this->lineRegisters.empty())) return;

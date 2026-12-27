@@ -160,6 +160,12 @@ namespace saturn
 		s.require(end <= cdBufferWords(cd, dt.list[dt.currentIdx], dt.writing), "CD transfer's words");
 	}
 
+	static void walkCdLate(StateIo& s, SystemBus::CdLate& v)
+	{
+		s.io(v.rest);
+		s.io(v.bits);
+	}
+
 	static void walkCdCopy(StateIo& s, SystemBus::CdCopy& v)
 	{
 		s.io(v.active);
@@ -253,8 +259,9 @@ namespace saturn
 		s.io(v.fadSearch.spos);
 		s.io(v.authType);
 		walkCdDt(s, v.dt);
-		s.io(v.lateRest);   // #180, version 64, with the three after it
+		s.ioEachMax(v.late, walkCdLate, SystemBus::CD_LATE_MOST, "CD flags to come");   // #180, version 66
 		s.io(v.settingRest);
+		s.io(v.dataRest);   // #180, version 66
 		s.io(v.requestFresh);
 		walkCdCopy(s, v.copy);
 		s.io(v.getSecLen);
@@ -454,6 +461,14 @@ namespace saturn
 		s.require(vdp2TimingsPerCycle == 4 || vdp2TimingsPerCycle == 8, "VDP2 access timings a cycle");
 		s.ioMax(vdp2WriteDone, VDP2_WRITE_BUFFER_WORDS, "VDP2 write buffer");
 		s.io(vdp2WriteLast);
+		// #359, version 66: what the display lines had of VRAM and colour RAM. A frame's end keeps it for composing
+		// that frame; a state saved under the display also goes on logging.
+		s.ioMax(beamLog, BEAM_MAX, "VDP2 writes under the display");
+		s.io(beamOn);
+		s.io(beamLine);
+		if(s.loading)
+			for(const BeamWrite& w : beamLog)
+				s.require((w.at & 1) == 0 && ((w.at & BEAM_CRAM) ? (w.at & ~BEAM_CRAM) < cram.size() : w.at < vdp2Vram.size()), "VDP2 write's address");
 		// smpcSystemResetDue, smpcVdpResetDue: taken by the machine as smpcTick returns, false between two frames.
 		// bootRom, logging, traceEvents: config (set at startup, not by the machine running).
 		// cdReader, cpuMaster, cpuSlave, scuDsp, scspEngine, cart, mednafenDebugOut, plan, vdp2, slaveBurstStep, ringWatch: wiring (connected by the machine's build,

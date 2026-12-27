@@ -3,7 +3,7 @@
  *    Description:  Ported from htmlsaturn (comments kept).
  *    Version:      0.3.46
  *    Created:      17-11-2026
- *    Modified:     27-12-2026 (0.3.46: #180, the CD block's command times, late flags of the file system, the disc check and Initialize, a replaced command, a 10 or 11 lost to 02 or 20, DRDY, ESEL, EHST and the copy after the answer), 27-12-2026 (#355: the NetLink modem's UART, SMPC 0AH/0BH and interrupt), 27-12-2026 (0.3.45: #354, the seek table in cd/cd_drive_times.h and the board's drive's --drive ode), 27-12-2026 (0.3.44: #351, the 3-line handshake in SH-2 direct mode), 26-12-2026 (0.3.43: #333, a SAROO's command answers), 26-12-2026 (0.3.42: #313, the SCU's DMA and the DMAC at the CD block board), 26-12-2026 (0.3.41: #337, the CPUs write TEMP and MEMS, their words' order; #332, a change of MSLC takes a while
+ *    Modified:     27-12-2026 (#359: beamLineBegins and the VDP2 memory writes under the display), 27-12-2026 (0.3.46: #180, the CD block's command times, late flags of the file system, the disc check and Initialize, a replaced command, a 10 or 11 lost to 02 or 20, DRDY, ESEL, EHST and the copy after the answer), 27-12-2026 (#355: the NetLink modem's UART, SMPC 0AH/0BH and interrupt), 27-12-2026 (0.3.45: #354, the seek table in cd/cd_drive_times.h and the board's drive's --drive ode), 27-12-2026 (0.3.44: #351, the 3-line handshake in SH-2 direct mode), 26-12-2026 (0.3.43: #333, a SAROO's command answers), 26-12-2026 (0.3.42: #313, the SCU's DMA and the DMAC at the CD block board), 26-12-2026 (0.3.41: #337, the CPUs write TEMP and MEMS, their words' order; #332, a change of MSLC takes a while
  *                  to show), 22-12-2026 (0.3.40: #189, the line fills outside high work RAM and the 4 MB RAM cartridge's accesses, the console's;
  *                  0.3.39: #329, the V blank's erase is made at V-Blank-OUT, comments; 0.3.38: #329, VBE's level is the one it had at the first H-Blank-IN after V-Blank-IN;
  *                  0.3.37: #284, #253, the console drive's seek by its distance, its FAD and BUSY, and the same start again
@@ -748,6 +748,8 @@ namespace
 	// VDP1 VRAM, 80000H bytes of the B-bus (ST-013-R3 5.4; SCU manual, Figure 1.3, p. 4)
 	constexpr uint32_t SCU_VDP1_VRAM_FIRST = 0x05C00000;
 	constexpr uint32_t SCU_VDP1_VRAM_END = 0x05C80000;
+	constexpr uint32_t SCU_VDP2_FIRST = 0x05E00000;   // the VDP2's VRAM and colour RAM
+	constexpr uint32_t SCU_VDP2_END = 0x05F80000;
 	// The A-bus's CS2 space (Figure 1.3, p. 4), where DxWA 000B or 010B is effective (p. 43)
 	constexpr uint32_t SCU_CS2_FIRST = 0x05800000;
 	constexpr uint32_t SCU_CS2_END = 0x05900000;
@@ -2794,8 +2796,9 @@ void SystemBus::_cdSoftReset()
 	cd->driveConn = 0xFF;
 	cd->lastDest = 0xFF;
 	// Nothing the commands before had left to happen.
-	cd->lateRest = {};
+	cd->late.clear();
 	cd->settingRest = 0;
+	cd->dataRest = 0;
 	cd->requestFresh = false;
 	cd->copy = CdCopy();
 	cd->dt.active = false;
@@ -2973,8 +2976,11 @@ void SystemBus::_cdIrq(uint16_t bits)
 void SystemBus::_cdIrqLate(uint16_t bits, double cycles)
 {
 	if(this->cdDriveSaroo || cycles <= 0) { this->_cdIrq(bits); return; }
-	for(int i = 0; i < 16; i++)
-		if(bits & (1u << i)) this->cd->lateRest[i] = cycles / CD_CYCLES_PER_SECTOR;
+	// The firmware only ever sets flags (spec/cdblock/interface.md 2): one asked for while the same one is pending
+	// takes nothing from it, and each rises at its own time.
+	std::vector<CdLate>& late = this->cd->late;
+	if(late.size() < CD_LATE_MOST) late.push_back({ cycles / CD_CYCLES_PER_SECTOR, bits });
+	else late.back().bits |= bits;
 }
 
 // The block's cycles from the CR4 write to CMOK for the command in `cr`, from an idle firmware
@@ -3035,13 +3041,14 @@ void SystemBus::_cdLateStep(double sectors)
 {
 	CdState& cd = *this->cd;
 	uint16_t bits = 0;
-	for(int i = 0; i < 16; i++)
+	for(CdLate& flag : cd.late)
 	{
-		if(cd.lateRest[i] <= 0) continue;
-		cd.lateRest[i] -= sectors;
-		if(cd.lateRest[i] <= 0) { cd.lateRest[i] = 0; bits |= static_cast<uint16_t>(1u << i); }
+		flag.rest -= sectors;
+		if(flag.rest <= 0) bits |= flag.bits;
 	}
+	cd.late.erase(std::remove_if(cd.late.begin(), cd.late.end(), [](const CdLate& flag) { return flag.rest <= 0; }), cd.late.end());
 	if(cd.settingRest > 0) cd.settingRest -= sectors;
+	if(cd.dataRest > 0) cd.dataRest -= sectors;
 	if(cd.fls.takeRest > 0) cd.fls.takeRest -= sectors;
 	if(bits) this->_cdIrq(bits);
 	if(!cd.copy.active) return;
@@ -4478,6 +4485,18 @@ void SystemBus::_cdExecute()
 		this->_cdRespStatus(false, CD_ST_WAIT);
 		return;
 	}
+	// So are 61 to 64 among themselves, 62 right after 62 as well (buffer.md "The commands").
+	//? When the firmware takes one up, for this and for the settings, isn't given: here it waits until its flag.
+	if(cd.dataRest > 0 && cmd >= 0x61 && cmd <= 0x64)
+	{
+		this->_cdRespStatus(false, CD_ST_WAIT);
+		return;
+	}
+	const auto data = [&](uint16_t bit, double cycles)
+	{
+		fromCommand(bit, cycles);
+		if(!this->cdDriveSaroo) cd.dataRest = (cycles - took) / CD_CYCLES_PER_SECTOR;
+	};
 	// A 02 or 20 type 0 before the report that follows a 10 or 11 loses it: the drive gets no command and the status
 	// stays 0 with the old position (spec/cdblock/play.md 11, native.md play#27; the firmware's own quirk).
 	if(cd.requestFresh && !this->cdDriveSaroo && (cmd == 0x02 || (cmd == 0x20 && !(cr[0] & 0xFF))))
@@ -4772,7 +4791,15 @@ case 0x12:   // Scan: fast forward (0) / rewind (1)
 				if(pnum == cd.copy.dst) this->_cdCopyCut();
 				this->_cdSetConnectionDrive(pnum);
 				this->_cdRespStatus(false, 0);
-				fromCommand(CD_HIRQ_ESEL, 1085);   // ESEL 930..1240 (buffer.md 0x30)
+				// ESEL 930..1240 (buffer.md 0x30). 30 isn't among those that answer WAIT: behind a setting still under
+				// way it takes its turn, as they are carried out one at a time, and its ESEL comes after that one's.
+				//? That 30 queues, and doesn't run beside the other, isn't said.
+				if(cd.settingRest > 0)
+				{
+					cd.settingRest += (1085 - took) / CD_CYCLES_PER_SECTOR;
+					this->_cdIrqLate(CD_HIRQ_ESEL, cd.settingRest * CD_CYCLES_PER_SECTOR);
+				}
+				else fromCommand(CD_HIRQ_ESEL, 1085);
 				break;
 
 			case 0x31:   // Get CD Device Connection
@@ -5157,7 +5184,7 @@ case 0x55:   // Exec FAD Search: searches for a sector by FAD within a partition
 					this->cd->part[pnum].erase(this->cd->part[pnum].begin() + static_cast<int32_t>(offs), this->cd->part[pnum].begin() + static_cast<int32_t>(offs) + static_cast<int32_t>(numsec));
 					for(int32_t b : list) this->_cdBufFree(b);
 					this->_cdRespStatus(false, 0);
-					fromCommand(CD_HIRQ_EHST, 1300);   // 1230..1370 (buffer.md 0x62)
+					data(CD_HIRQ_EHST, 1300);   // 1230..1370 (buffer.md 0x62)
 					this->_cdVerifyResume();
 					break;
 				}
@@ -5176,7 +5203,7 @@ case 0x55:   // Exec FAD Search: searches for a sector by FAD within a partition
 				}
 				this->_cdRespStatus(false, CD_ST_DTREQ);
 				this->_cdDtInit(list, -1, cmd == 0x63);
-				fromCommand(CD_HIRQ_DRDY, cmd == 0x63 ? 1775 : 1575);   // buffer.md 0x61, 0x63
+				data(CD_HIRQ_DRDY, cmd == 0x63 ? 1775 : 1575);   // buffer.md 0x61, 0x63
 				break;
 			}
 
@@ -5207,7 +5234,7 @@ case 0x55:   // Exec FAD Search: searches for a sector by FAD within a partition
 				// native.md buffer#6): a put shorter than 2352 leaves them zero, not the last sector's.
 				for(const int32_t b : list) std::memset(this->cd->data.data() + b * CD_SECTOR_SIZE, 0, CD_HEADER_BYTES);
 				this->_cdDtInitWrite(list, static_cast<int32_t>(fnum));
-				fromCommand(CD_HIRQ_DRDY, 1620);   // 1510..1730 (buffer.md 0x64)
+				data(CD_HIRQ_DRDY, 1620);   // 1510..1730 (buffer.md 0x64)
 				break;
 			}
 
@@ -6768,8 +6795,8 @@ void SystemBus::_buildPages()
 	const bool recorded = this->writeRecord != nullptr;   // #321: their writes go to _watchedWrite
 	set(0x05C00000, 0x05C80000, this->vdp1Vram.data(), 0x7FFFF, recorded);  // VDP1 VRAM
 	set(0x05C80000, 0x05D00000, this->vdp1Fb.data(),   0x3FFFF, false);  // VDP1 framebuffer
-	set(0x05E00000, 0x05E80000, this->vdp2Vram.data(), 0x7FFFF, recorded);  // VDP2 VRAM
-	set(0x05F00000, 0x05F80000, this->cram.data(),     0xFFF,   recorded);  // Color RAM
+	set(0x05E00000, 0x05E80000, this->vdp2Vram.data(), 0x7FFFF, recorded || this->beamOn);  // VDP2 VRAM (#359)
+	set(0x05F00000, 0x05F80000, this->cram.data(),     0xFFF,   recorded || this->beamOn);  // Color RAM (#359)
 	set(0x06000000, 0x08000000, this->wramHigh.data(), 0xFFFFF, false);  // WRAM High (1MB mirror)
 
 	// Mark the Backup RAM pages: their writes set backupDirty so
@@ -7288,12 +7315,130 @@ void SystemBus::_watchedWrite(uint32_t a, uint32_t value, int size)
 	else this->ringWatch->wrote(a, size, by);
 }
 
+void SystemBus::_beamPages()
+{
+	const bool ro = this->beamOn || this->writeRecord != nullptr;
+	for(uint32_t p = 0x05E00000 >> 16; p < (0x05E80000 >> 16); p++) this->pages[p].ro = ro;
+	for(uint32_t p = 0x05F00000 >> 16; p < (0x05F80000 >> 16); p++) this->pages[p].ro = ro;
+}
+
+void SystemBus::beamClear()
+{
+	this->beamLog.clear();
+	this->beamStop();
+}
+
+void SystemBus::beamStop()
+{
+	if(!this->beamOn) return;
+	this->beamOn = false;
+	this->_beamPages();
+}
+
+// #359. Display line `line` is read with the memory as it is at its HBlank-IN, the point its registers are taken at
+// (#339): what is written from then on is the next line's. The SCU DMA's writes are owed until something brings the
+// DMA to the clock (#126), so it is brought there first, when a transfer queued can write the VDP2: one that can't
+// stays where it was, so that keeping the log moves no other transfer's writes (Daytona's frames 2021 and 2027
+// changed with the engine brought up on every line).
+//? ST-058-R2 gives the VRAM cycles of a line's accesses (the cycle patterns), not which dot of the raster each column's
+//? read falls on, nor that of the tables: the whole line takes the memory at one point. Not measured on a console.
+void SystemBus::beamLineBegins(int32_t line, int64_t now)
+{
+	if(line < 0) return;
+	for(const ScuDmaRun& r : this->scuDmaRuns)
+		if((r.mode & SCU_DXMD_MOD) || (r.dst >= SCU_VDP2_FIRST && r.dst < SCU_VDP2_END))   // indirect: any entry may
+		{
+			this->scuDmaCatchUp(now);
+			break;
+		}
+	if(line == 0)
+	{
+		this->beamLog.clear();
+		this->beamOn = true;
+		this->_beamPages();
+	}
+	this->beamLine = static_cast<uint16_t>(line + 1);
+}
+
+void SystemBus::beamSwap(BeamWrite& w)
+{
+	uint8_t* b = (w.at & BEAM_CRAM) ? this->cram.data() : this->vdp2Vram.data();
+	const uint32_t o = w.at & ~BEAM_CRAM;
+	const uint16_t now = static_cast<uint16_t>((b[o] << 8) | b[o + 1]);
+	b[o] = static_cast<uint8_t>(w.value >> 8);
+	b[o + 1] = static_cast<uint8_t>(w.value);
+	w.value = now;
+}
+
+// The words of [addr, addr + size) take their present value on every line: what the debugger writes is seen in the
+// whole frame, as before the log. The colour RAM's mirror goes with it.
+void SystemBus::beamForget(uint32_t addr, uint32_t size)
+{
+	const uint32_t a = addr & 0x07FFFFFF;
+	uint32_t space;
+	const uint8_t* b;
+	uint32_t mask;
+	if(a >= 0x05E00000 && a < 0x05E80000) { space = 0; b = this->vdp2Vram.data(); mask = 0x7FFFF; }
+	else if(a >= 0x05F00000 && a < 0x05F80000) { space = BEAM_CRAM; b = this->cram.data(); mask = 0xFFF; }
+	else return;
+	for(uint32_t i = 0; i < size; i++)
+	{
+		const uint32_t o = (a + i) & mask & ~1u;
+		for(BeamWrite& w : this->beamLog)
+		{
+			const bool mirror = space == BEAM_CRAM && this->cramMirror && w.at == (space | (o ^ 0x800));
+			if(w.at == (space | o) || mirror)
+			{
+				const uint32_t at = w.at & ~BEAM_CRAM;
+				w.value = static_cast<uint16_t>((b[at] << 8) | b[at + 1]);
+			}
+		}
+	}
+}
+
+// A write to VDP2 VRAM or colour RAM while the log is on: made as the fast path makes it, and each word it changes
+// kept with what it held. false: not one of those memories.
+bool SystemBus::_beamWrite(uint32_t a, uint32_t value, int size)
+{
+	const bool isVram = a >= 0x05E00000 && a < 0x05E80000;
+	const bool isCram = a >= 0x05F00000 && a < 0x05F80000;
+	if(!isVram && !isCram) return false;
+	uint8_t* const b = isVram ? this->vdp2Vram.data() : this->cram.data();
+	const uint32_t mask = isVram ? 0x7FFFF : 0xFFF;
+	const uint32_t space = isVram ? 0 : BEAM_CRAM;
+	const int copies = isCram && this->cramMirror ? 2 : 1;
+	// The words touched, before the write: a byte or a word is in one, a longword in two.
+	const int words = size == 4 ? 2 : 1;
+	uint32_t at[4];
+	uint16_t before[4];
+	int n = 0;
+	for(int c = 0; c < copies; c++)
+		for(int i = 0; i < words; i++)
+		{
+			at[n] = (((a + 2 * i) & mask) ^ (c ? 0x800u : 0u)) & ~1u;
+			before[n] = static_cast<uint16_t>((b[at[n]] << 8) | b[at[n] + 1]);
+			n++;
+		}
+	for(int i = 0; i < size; i++)
+	{
+		const uint32_t o = (a + i) & mask;
+		const uint8_t byte = static_cast<uint8_t>(value >> (8 * (size - 1 - i)));
+		b[o] = byte;
+		if(copies == 2) b[o ^ 0x800] = byte;
+	}
+	for(int k = 0; k < n; k++)
+		if(before[k] != static_cast<uint16_t>((b[at[k]] << 8) | b[at[k] + 1]) && this->beamLog.size() < BEAM_MAX)
+			this->beamLog.push_back({ space | at[k], before[k], this->beamLine });
+	if(this->writeRecord) this->_watchedWrite(a, value, size);   // #321: it writes the same bytes and tells who
+	return true;
+}
+
 void SystemBus::writeByte(uint32_t addr, uint8_t value)
 {
 	uint32_t a = addr & 0x07FFFFFF;
 	auto& e = this->pages[a >> 16];
 	// A read-only page (the ROM cart's, all of CS0) drops the write; the debug port still sees it (#62).
-	if(e.buf) { if(!e.ro) { uint32_t o = a & e.mask; e.buf[o] = value & 0xFF; if(e.cram && this->cramMirror) e.buf[o ^ 0x800] = value & 0xFF; if(e.backup) this->backupDirty = true; } else if(a == MEDNAFEN_DEBUG_ADDR && this->mednafenDebugOut) this->mednafenDebugOut(value); else { if(alertHook) this->_romWrite(a, 1); if(this->ringWatch || this->writeRecord) this->_watchedWrite(a, value, 1); } return; }
+	if(e.buf) { if(!e.ro) { uint32_t o = a & e.mask; e.buf[o] = value & 0xFF; if(e.cram && this->cramMirror) e.buf[o ^ 0x800] = value & 0xFF; if(e.backup) this->backupDirty = true; } else if(a == MEDNAFEN_DEBUG_ADDR && this->mednafenDebugOut) this->mednafenDebugOut(value); else if(!this->beamOn || !this->_beamWrite(a, value, 1)) { if(alertHook) this->_romWrite(a, 1); if(this->ringWatch || this->writeRecord) this->_watchedWrite(a, value, 1); } return; }
 	// The debug port (#62): seen, and the write goes on to the A-bus as it did without the option.
 	if(a == MEDNAFEN_DEBUG_ADDR && this->mednafenDebugOut) this->mednafenDebugOut(value);
 	this->_mmioWrite(a, value & 0xFF, 1);
@@ -7303,7 +7448,7 @@ void SystemBus::writeWord(uint32_t addr, uint16_t value)
 {
 	uint32_t a = addr & 0x07FFFFFF;
 	auto& e = this->pages[a >> 16];
-	if(e.buf) { if(!e.ro) { uint8_t* b = e.buf; uint32_t m = e.mask; uint32_t o = a & m; uint32_t o1 = (a + 1) & m; b[o] = (value >> 8) & 0xFF; b[o1] = value & 0xFF; if(e.cram && this->cramMirror) { b[o ^ 0x800] = (value >> 8) & 0xFF; b[o1 ^ 0x800] = value & 0xFF; } if(e.backup) this->backupDirty = true; } else { if(alertHook) this->_romWrite(a, 2); if(this->ringWatch || this->writeRecord) this->_watchedWrite(a, value, 2); } return; }
+	if(e.buf) { if(!e.ro) { uint8_t* b = e.buf; uint32_t m = e.mask; uint32_t o = a & m; uint32_t o1 = (a + 1) & m; b[o] = (value >> 8) & 0xFF; b[o1] = value & 0xFF; if(e.cram && this->cramMirror) { b[o ^ 0x800] = (value >> 8) & 0xFF; b[o1 ^ 0x800] = value & 0xFF; } if(e.backup) this->backupDirty = true; } else if(!this->beamOn || !this->_beamWrite(a, value, 2)) { if(alertHook) this->_romWrite(a, 2); if(this->ringWatch || this->writeRecord) this->_watchedWrite(a, value, 2); } return; }
 	this->_mmioWrite(a, value & 0xFFFF, 2);
 }
 
@@ -7311,7 +7456,7 @@ void SystemBus::writeLong(uint32_t addr, uint32_t value)
 {
 	uint32_t a = addr & 0x07FFFFFF;
 	auto& e = this->pages[a >> 16];
-	if(e.buf) { if(!e.ro) { uint8_t* b = e.buf; uint32_t m = e.mask; uint32_t o = a & m; uint32_t o1 = (a + 1) & m; uint32_t o2 = (a + 2) & m; uint32_t o3 = (a + 3) & m; b[o] = (value >> 24) & 0xFF; b[o1] = (value >> 16) & 0xFF; b[o2] = (value >> 8) & 0xFF; b[o3] = value & 0xFF; if(e.cram && this->cramMirror) { b[o ^ 0x800] = (value >> 24) & 0xFF; b[o1 ^ 0x800] = (value >> 16) & 0xFF; b[o2 ^ 0x800] = (value >> 8) & 0xFF; b[o3 ^ 0x800] = value & 0xFF; } if(e.backup) this->backupDirty = true; } else { if(alertHook) this->_romWrite(a, 4); if(this->ringWatch || this->writeRecord) this->_watchedWrite(a, value, 4); } return; }
+	if(e.buf) { if(!e.ro) { uint8_t* b = e.buf; uint32_t m = e.mask; uint32_t o = a & m; uint32_t o1 = (a + 1) & m; uint32_t o2 = (a + 2) & m; uint32_t o3 = (a + 3) & m; b[o] = (value >> 24) & 0xFF; b[o1] = (value >> 16) & 0xFF; b[o2] = (value >> 8) & 0xFF; b[o3] = value & 0xFF; if(e.cram && this->cramMirror) { b[o ^ 0x800] = (value >> 24) & 0xFF; b[o1 ^ 0x800] = (value >> 16) & 0xFF; b[o2 ^ 0x800] = (value >> 8) & 0xFF; b[o3 ^ 0x800] = value & 0xFF; } if(e.backup) this->backupDirty = true; } else if(!this->beamOn || !this->_beamWrite(a, value, 4)) { if(alertHook) this->_romWrite(a, 4); if(this->ringWatch || this->writeRecord) this->_watchedWrite(a, value, 4); } return; }
 	this->_mmioWrite(a, value, 4);
 }
 

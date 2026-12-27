@@ -511,6 +511,7 @@ namespace machine
 				const int32_t display = line - (fieldLines - static_cast<int32_t>(bus.linesVisibleTv()));
 				vdp2->latchRotationLine(display);
 				vdp2->latchRegisterLine(display);   // #339: and its registers, at the same point
+				bus.beamLineBegins(display, plan.cycle);   // #359: and its VRAM and colour RAM
 				bus.hblankIn(line);
 				if(frameHooks) frameHooks->lineBegun(line);
 				break;
@@ -583,6 +584,7 @@ namespace machine
 		// sync to, and it leaves the whole frame ahead for their work.
 		bus.vblankIn();
 		vdp2->rotationFrameStart();   // #26: none of this frame's lines has read the rotation tables yet
+		bus.beamClear();   // #359: nothing written under this frame's display yet
 		// The VISIBLE lines come from the TVMD's VRESO, not from a per-region constant: with 240
 		// or 256 the V blank lasts less and VBlank-OUT lands earlier. See bus.linesVisibleTv().
 		plan.bootFrame(fieldCycles, fieldLines, bus.linesVisibleTv());
@@ -656,6 +658,7 @@ namespace machine
 		// the V-Blank-IN event ran before the game's handler could make it (25-07-2026: Street Fighter Alpha fell into
 		// the BootROM at ~750 frames). Since the write starts the drawing itself, that reason is gone.
 		if(biosLoaded) vdp2->configureResolution();   // cfgVideo is always null in the headless
+		bus.beamStop();   // #359: the display is over; what was written under it stays for composing the frame
 
 		bus.cdPeriodic();
 		framesEmulated++;

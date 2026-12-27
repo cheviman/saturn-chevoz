@@ -5,9 +5,12 @@ Description:  chevoz_headless --cart netlink --modem-line (#355): this test is t
               and a boot ROM written here is the program that dials it. The ROM powers the modem (SMPC 0x0A), sets the
               16550 at 115200 8N1, dials with ATDT, takes 577 bytes the peer sends at once, timing them with the FRT,
               sends 16 it gets echoed, escapes with +++ and hangs up; its receive interrupt (vector 0x5C) is taken once.
-              The byte rate is 8N1 arithmetic on the line's rate, the lag a lower bound of the times. Controls: an empty
+              The byte rate is 8N1 arithmetic on the line's rate, timed from the 17th of the peer's bytes: when the PC's
+              bytes reach the modem is the host's time, and ones already there at the carrier wait behind the CONNECT
+              line at the UART's rate. The lag is a lower bound of the times; the first byte's from the dial, since a byte
+              may come less than the lag after the CONNECT line has been read. Controls: an empty
               slot, a modem with no line, a port nobody listens on, and a state taken in the call loaded with no line.
-Version:      0.1.0
+Version:      0.2.0
 Created:      27-12-2026
 Modified:     27-12-2026
 Author:       Sebastian Toyos
@@ -39,13 +42,15 @@ FRT_TCR, FRT_FRC = 0xFFFFFE16, 0xFFFFFE12
 VDP1_VRAM = 0x25C00000               # every byte received, in order, from its start
 RESULTS_AT = 0x2000
 RESULTS = VDP1_VRAM + RESULTS_AT     # longwords, by NAMES
-NAMES = ("lsr", "scr", "dial", "connect", "msr", "first", "last", "echo_from", "echo_to", "msr_after", "irqs", "iir", "done")
+NAMES = ("lsr", "scr", "dial", "connect", "msr", "first", "last", "echo_from", "echo_to", "msr_after", "irqs", "iir", "done", "from")
 HANDLER_AT, CODE_AT = 0x300, 0x400
 VECTOR = 0x5C
 # FRT at phi/128, the machine booted at NTSC's 320-mode clock (SMPC manual): 26.8741 MHz.
 TICKS_PER_S = 26874100 / 128
-BYTES = 576                          # intervals between the 577 bytes
-GREETING = bytes((i * 7 + 3) & 0xFF for i in range(BYTES + 1))
+# The CONNECT line takes 1.5 ms of the UART at 115200, five bytes of the line at 28800: 16 are past it.
+SKIP = 16                            # the peer's bytes read before the timed ones
+BYTES = 560                          # intervals timed, between the 17th of the 577 bytes and the last
+GREETING = bytes((i * 7 + 3) & 0xFF for i in range(SKIP + BYTES + 1))
 ECHO = bytes(0x30 + i for i in range(16))
 
 failures = []
@@ -114,6 +119,7 @@ def rom():
 	main += now("dial") + say("dial") + lines(2) + now("connect") + reg_read(MSR) + keep("msr")
 	main += [mcp.MOVI(MSR, 0), movb_from_r0(9, 0), 0xC880, ("bt", "end")]
 	main += reg_write(IER, 1) + call("getc") + now("first")
+	main += [mcp.MOVI(SKIP, 14), ("label", "skip")] + call("getc") + [0x4E10, ("bf", "skip")] + now("from")
 	main += [("lit", 14, BYTES), ("label", "data")] + call("getc") + [0x4E10, ("bf", "data")] + now("last")
 	# The 16 bytes out and back.
 	main += now("echo_from") + [mcp.MOVI(ECHO[0], 4), mcp.MOVI(len(ECHO), 14), ("label", "out")] + call("putc") + [0x7401, 0x4E10, ("bf", "out")]
@@ -236,12 +242,15 @@ def main():
 		check(r["msr"] & 0xB0 == 0xB0 and r["msr_after"] & 0x80 == 0, name + ": CTS, DSR and DCD in the call, no DCD after", str(r))
 		check(r["irqs"] == 1 and r["iir"] == 0xC4, name + ": the receive interrupt comes by vector 0x5C", str(r))
 		# 10 bit times a byte (8N1) at the line's rate, within 0.5 %.
-		taken, wanted = since(r, "first", "last"), BYTES * 10 / rate
+		taken, wanted = since(r, "from", "last"), BYTES * 10 / rate
 		check(abs(taken - wanted) <= 0.005 * wanted, "%s: %d bytes take %.4f s at %d bit/s" % (name, BYTES, wanted, rate),
 			"%.4f s" % taken)
 		times = (since(r, "dial", "connect"), since(r, "connect", "first"), since(r, "echo_from", "echo_to"))
-		low = (2 * lag / 1000, lag / 1000, 2 * lag / 1000 + 2 * len(ECHO) * 10 / rate * 0.5)
-		check(all(t >= l for t, l in zip(times, low)), "%s: carrier, first byte and echo after %d ms of lag" % (name, lag), str(times))
+		# The carrier after the dial's way there and back, the first byte one way more, the echo there and back. The
+		# first byte counts from the dial: "connect" is taken 1.5 ms after the carrier, when the CONNECT line is read.
+		late = (times[0], times[0] + times[1], times[2])
+		low = (2 * lag / 1000, 3 * lag / 1000, 2 * lag / 1000 + 2 * len(ECHO) * 10 / rate * 0.5)
+		check(all(t >= l for t, l in zip(late, low)), "%s: carrier, first byte and echo after %d ms of lag" % (name, lag), str(times))
 		if not lag:
 			check(times[0] < 0.01, name + ": with no lag the carrier comes within 10 ms of the dial", str(times))
 
