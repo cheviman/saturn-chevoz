@@ -679,10 +679,10 @@ int main(int argc, char** argv)
 {
 	const char* casesPath = nullptr;
 	const char* knownPath = nullptr;
-	std::string only;
+	std::set<std::string> only;     // --only, once for each case
 	for(int i = 1; i < argc; i++)
 	{
-		if(!std::strcmp(argv[i], "--only") && i + 1 < argc) only = argv[++i];
+		if(!std::strcmp(argv[i], "--only") && i + 1 < argc) only.insert(argv[++i]);
 		else if(!std::strcmp(argv[i], "--firmware") && i + 1 < argc)
 		{
 			std::ifstream in(argv[++i], std::ios::binary);
@@ -718,7 +718,7 @@ int main(int argc, char** argv)
 	for(const Case& c : cases)
 	{
 		if(!names.insert(c.name).second) { std::printf("conformance: two cases named %s\n", c.name.c_str()); return 2; }
-		if(!only.empty() && c.name != only) continue;
+		if(!only.empty() && !only.count(c.name)) continue;
 		const std::string fails = run(c, images);
 		const bool ok = fails.empty();
 		if(!c.control.empty())

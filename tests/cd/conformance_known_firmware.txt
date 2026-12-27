@@ -1,0 +1,34 @@
+# Name:         conformance_known_firmware.txt
+# Description:  The conformance cases our CD block firmware fails on the SH-1 board (#180), each with why. The run
+#               passes when its failures are exactly these: a fix takes its lines out.
+#                 time     the answer is right and its time isn't the console's: it is our code's run time, and no
+#                          delay is put in to match
+#                 no-ring  the case wants a disc without a security ring, and the board's drive is given none for any
+#                          image: what it reads there is the model's
+#                 not-done a file command sent before the one before it is taken up doesn't replace it (files.md)
+# Version:      0.1.0
+# Created:      26-12-2026
+# Modified:     26-12-2026
+# Author:       Sebastian Toyos
+
+time-cmok-ff time
+time-cmok-00 time
+time-cmok-01 time
+time-cmok-rejected-code time
+time-cmok-04 time
+time-cmok-06-nothing-open time
+time-cmok-wait time
+time-cmok-02 time
+boot-time time
+init-reset-sets-its-hirq time
+end-transfer-one-sector-whole time
+transfer-open-answer-and-drdy time
+get-connection time
+get-sector-data time
+fs-abort-idle time
+auth-audio-disc time
+auth-no-disc time
+fs-read-directory-0-reads-nothing time
+auth-header-without-ring no-ring
+auth-refused-header-closes-the-gate no-ring
+fs-second-command-replaces-the-first not-done

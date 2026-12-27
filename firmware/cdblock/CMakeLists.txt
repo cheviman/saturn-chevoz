@@ -58,6 +58,19 @@ add_executable(test_cdfw_board_disc tests/board_disc.cpp)
 target_link_libraries(test_cdfw_board_disc PRIVATE chevoz_core)
 add_dependencies(test_cdfw_board_disc cdblock_fw_image)
 add_test(NAME cdfw_board_disc COMMAND test_cdfw_board_disc ${CMAKE_CURRENT_BINARY_DIR}/cdblock_fw.bin)
+# The conformance cases on the board (tests/cd/conformance.cases), failing exactly as the firmware's known list: a
+# short set here, all of them (about 10 minutes) with `ctest -C slow -L slow`.
+set(CDFW_CASES ${PROJECT_SOURCE_DIR}/tests/cd/conformance.cases)
+set(CDFW_KNOWN ${PROJECT_SOURCE_DIR}/tests/cd/conformance_known_firmware.txt)
+set(CDFW_SHORT)
+foreach(case report-seek-shows-the-target report-stopped-has-no-position report-tray-open-has-no-position toc-data-disc toc-audio-disc get-connection play-data-into-the-audio-pregap subcode-q-in-a-pregap seek-then-toc-loses-the-seek report-no-disc toc-no-disc play-with-no-disc init-standby-time flags-tray-by-hand-efls-after-dchg fs-second-command-replaces-the-first auth-header-without-ring)
+	list(APPEND CDFW_SHORT --only ${case})
+endforeach()
+add_test(NAME cdfw_conformance COMMAND test_cd_conformance ${CDFW_CASES} ${CDFW_KNOWN}
+	--firmware ${CMAKE_CURRENT_BINARY_DIR}/cdblock_fw.bin ${CDFW_SHORT})
+add_test(NAME cdfw_conformance_all COMMAND test_cd_conformance ${CDFW_CASES} ${CDFW_KNOWN}
+	--firmware ${CMAKE_CURRENT_BINARY_DIR}/cdblock_fw.bin CONFIGURATIONS slow)
+set_tests_properties(cdfw_conformance_all PROPERTIES LABELS slow TIMEOUT 3600)
 # #320 on the board: the debugger's cd_drive against the firmware's periodic reports.
 if(Python3_Interpreter_FOUND)
 	add_test(NAME debug_cd_drive_board COMMAND Python3::Interpreter ${PROJECT_SOURCE_DIR}/tests/debug/cd_drive.py
