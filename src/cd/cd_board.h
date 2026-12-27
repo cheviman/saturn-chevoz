@@ -140,6 +140,7 @@ private:
 	// `until`.
 	int awaitFifo(bool write, size_t words, uint64_t until = UINT64_MAX);
 	static int sectorProvider(void* user, uint32_t frameAddress, uint8_t* raw);
+	static int subcodeProvider(void* user, uint32_t frameAddress, uint8_t symbols[96]);
 	static int audioSink(void* user, uint32_t frameAddress, const uint8_t* raw, int speed);
 };
 

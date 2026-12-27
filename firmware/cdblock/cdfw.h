@@ -132,7 +132,7 @@ typedef struct
 {
 	uint8_t action;
 	uint8_t data, reading, locking, headers, arrived;   /* a read: its track's kind, the decoder's lock */
-	uint8_t startup, settled, quiet, take_fad, scan_direction;
+	uint8_t startup, settled, quiet, efls_next, take_fad, scan_direction;
 	uint8_t count, max, retries;                        /* repeats made and asked, reads again */
 	uint8_t want_track, want_index;                     /* a target by the Q */
 	uint8_t kept_valid;
@@ -140,6 +140,7 @@ typedef struct
 	uint16_t reports;
 	uint32_t start, end, next, target;                  /* the play range (end not included), the frame needed */
 	uint32_t rel;                                       /* the Q's time in the track */
+	cdfw_report before;   /* the report as it was before the last 10 or 11 */
 } cdfw_play;
 
 /* The file system's request under way and its table (files.c). */
@@ -227,6 +228,7 @@ void cdfw_play_pause(void);
 void cdfw_play_initialize(void);
 /* The standby timer (play.md section 10), once a turn of the main loop. */
 void cdfw_standby_step(void);
+void cdfw_play_lose(void);
 void cdfw_play_report(const uint8_t *r);
 void cdfw_play_step(void);
 void cdfw_play_read(uint32_t from);
