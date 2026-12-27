@@ -4,9 +4,9 @@ Name:         mcp_files.py
 Description:  The files an MCP client names (#357): only the project's, or --files', through chevoz_headless --mcp, on a
               boot ROM of mcp.py's. What is refused is neither read nor written. The cases are saturn-fullset's
               tools/tests/console_files_test.py's (cheviman/saturn-fullset#900), on each path the server takes
-Version:      0.1.0
+Version:      0.1.1
 Created:      27-12-2026
-Modified:     27-12-2026
+Modified:     27-12-2026 (0.1.1: a link to a file is removed as one on Windows)
 Author:       Sebastian Toyos
 
     python3 tests/debug/mcp_files.py <chevoz_headless> <work folder>
@@ -53,8 +53,10 @@ def tree(folder):
 
 
 def remove_link(path):
+	"""The link alone. Windows removes one to a folder, and a junction, as a folder, and one to a file as a file."""
 	if os.path.lexists(path):
-		os.rmdir(path) if os.name == "nt" else os.unlink(path)
+		folder = os.name == "nt" and os.lstat(path).st_file_attributes & 0x10   # FILE_ATTRIBUTE_DIRECTORY, the link's own
+		os.rmdir(path) if folder else os.unlink(path)
 
 
 def joined(at, target, link):
