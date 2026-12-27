@@ -30,6 +30,8 @@ namespace saturn::app
 		~McpWindow();
 		// The alerts the window was started with (#8), for the alerts tool; null without them.
 		void setAlerts(Alerts* alerts) { options.running = alerts; }
+		// The folder the client's files are in (headless/mcp_files.h): none until it is set.
+		void setFiles(const std::filesystem::path& folder) { options.files = folder; }
 		// A line the client sent.
 		void push(std::string line) { lines.push_back(std::move(line)); }
 		// Once an interface frame: the answer that is ready is written and the next message is handed to the core.

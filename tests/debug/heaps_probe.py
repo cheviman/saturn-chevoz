@@ -116,7 +116,7 @@ def through_mcp(headless, discs, bios, work, record, stop):
 	"""The MCP's heaps tool over the same run: its rows and blocks are the record's, and its video figures are what
 	vram_map (#262) gives at that point."""
 	disc = os.path.join(discs, "heaps_probe.cue")
-	client = mcp.Client(headless, os.path.join(work, "heaps_mcp.log"))
+	client = mcp.Client(headless, os.path.join(work, "heaps_mcp.log"), ["--files", os.path.commonpath([os.path.abspath(p) for p in (work, bios, discs)])])
 	try:
 		client.tool("load", {"bios": bios, "disc": disc, "cart": "ram-4m"})
 		elf = os.path.join(discs, "heaps_probe.elf")

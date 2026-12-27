@@ -450,6 +450,7 @@ int main(int argc, char** argv)
 		std::vector<std::string> answers;
 		std::string asked;
 		McpWindow mcp([&](const std::string& line) { answers.push_back(line); }, [&](const std::string& disc) { asked = disc; });
+		mcp.setFiles(folder);
 		int id = 0;
 		const auto tool = [&](const std::string& name, const std::string& args = "{}") -> std::string
 		{
@@ -473,6 +474,8 @@ int main(int argc, char** argv)
 
 		std::string a = tool("status");
 		expect(has(a, "loaded\\\":false"), "with no game, status says nothing is loaded: " + a);
+		a = tool("load", "{\"disc\":\"../outside.cue\"}");
+		expect(has(a, "isn't taken") && asked.empty() && !core.started(), "a disc outside the files folder isn't given to the window: " + a);
 		std::string disc;
 		for(const char c : second) disc += c == '\\' ? std::string("/") : std::string(1, c);
 		a = tool("load", "{\"disc\":\"" + disc + "\"}");

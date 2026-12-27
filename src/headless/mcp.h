@@ -13,6 +13,7 @@
 
 #include <cstdio>
 #include <deque>
+#include <filesystem>
 #include <memory>
 #include <mutex>
 #include <condition_variable>
@@ -28,6 +29,7 @@ namespace saturn
 		std::string bios, cart;                 // when not "", what a load without them takes
 		std::string proposals = "proposals";    // the folder propose_issue writes into
 		std::string gh, ghRepo;                 // GitHub's CLI and owner/name: both, or propose_issue files nothing
+		std::filesystem::path files;            // the folder the client's files are in (mcp_files.h); empty: none
 		AlertsOptions alerts;                   // --alerts, --annotate (#8): the alerts tool's
 		Alerts* running = nullptr;              // runMcp sets it when they are on
 	};

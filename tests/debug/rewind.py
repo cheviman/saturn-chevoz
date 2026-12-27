@@ -31,9 +31,12 @@ CHUNK = 36000                       # run's most frames
 HASH_CHUNK = 3600                   # run's most frames with hashes
 
 
+GAME = []   # --bios's and --disc's paths, which the server takes beside the work folder's
+
+
 def start(headless, work, name):
 	"""A connected machine whose stdout goes to work/name.log."""
-	c = mcp.Client(headless, os.path.join(work, name + ".log"))
+	c = mcp.Client(headless, os.path.join(work, name + ".log"), ["--files", os.path.commonpath([work] + GAME)])
 	c.request("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
 		"clientInfo": {"name": "rewind.py", "version": "0.1.0"}})
 	return c
@@ -140,6 +143,7 @@ def run(options):
 		n = options.at if options.at is not None else 120
 	else:
 		bios, disc = os.path.abspath(options.bios), os.path.abspath(options.disc)
+		GAME.extend([bios, disc])
 		n = options.at if options.at is not None else 1200
 	frames = options.frames
 

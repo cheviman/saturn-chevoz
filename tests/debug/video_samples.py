@@ -302,7 +302,7 @@ def walk(client, calls, stop=None):
 
 def run_primitives(headless, bios, cue, fullset, work, log):
 	"""One disc: its FAIL lines and the call it failed at, or the index of the last call."""
-	client = mcp.Client(headless, os.path.join(work, log))
+	client = mcp.Client(headless, os.path.join(work, log), ["--files", os.path.commonpath([os.path.abspath(p) for p in (work, bios, cue)])])
 	try:
 		client.data("load", {"bios": bios, "disc": cue})
 		client.data("run", {"frames": FRAMES})
@@ -442,7 +442,7 @@ def run_tiles(headless, bios, build_dir, fullset, work):
 	if missing:
 		return ["FAIL tiles: the sources give no %s" % ", ".join(missing)]
 
-	client = mcp.Client(headless, os.path.join(work, "tiles.log"))
+	client = mcp.Client(headless, os.path.join(work, "tiles.log"), ["--files", os.path.commonpath([os.path.abspath(p) for p in (work, bios, build_dir)])])
 	try:
 		client.data("load", {"bios": bios, "disc": os.path.join(build_dir, "samples", "tiles", "tiles.cue")})
 		client.data("run", {"frames": FRAMES})

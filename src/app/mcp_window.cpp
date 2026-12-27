@@ -9,6 +9,7 @@
 #include "app/mcp_window.h"
 
 #include "debug/debugger.h"
+#include "headless/mcp_files.h"
 #include "machine/json.h"
 
 #include <chrono>
@@ -88,12 +89,15 @@ namespace saturn::app
 			{
 				const Json* args = jsonMember(*params, "arguments");
 				const Json* disc = args ? jsonMember(*args, "disc") : nullptr;
+				std::string why;
 				if(!disc || disc->s.empty() || args->members.size() != 1)
 					error("load: the window takes disc alone: its BIOS, cartridge and region are its settings'");
+				else if(Json checked = *args; !mcpCheckPaths("load", checked, options.files, why))
+					error("load: " + why);
 				else
 				{
 					core.startPaused();
-					load(disc->s);
+					load(jsonMember(checked, "disc")->s);
 					loading = true;
 				}
 				return true;

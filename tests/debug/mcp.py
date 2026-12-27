@@ -248,6 +248,9 @@ class Client:
 	def __init__(self, headless, log, options=(), cwd=None):
 		self.log = open(log, "wb")
 		program = [headless] if isinstance(headless, str) else list(headless)
+		# The files a call names are inside one folder (#357): the log's, where the tests write theirs.
+		if "--files" not in options and cwd is None:
+			options = ["--files", os.path.dirname(os.path.abspath(log))] + list(options)
 		self.process = subprocess.Popen(program + ["--mcp"] + list(options), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
 			stderr=self.log, cwd=cwd)
 		self.lines = queue.Queue()
@@ -425,7 +428,7 @@ def check_filing(headless, work, bios, disc):
 	with open(os.path.join(where, "issue"), "w", encoding="utf-8") as f:
 		f.write(FAKE_GH)
 	client = Client(headless, os.path.join(work, "mcp-gh.log"),
-		["--proposals", "out", "--gh", sys.executable, "--gh-repo", "owner/name"], where)
+		["--files", work, "--proposals", "out", "--gh", sys.executable, "--gh-repo", "owner/name"], where)
 	try:
 		client.data("load", {"bios": bios, "disc": disc})
 		client.data("run", {"frames": 2})
@@ -947,7 +950,9 @@ def run(options):
 
 	proposals = os.path.join(work, "proposals")
 	shutil.rmtree(proposals, ignore_errors=True)
-	client = Client(headless, os.path.join(work, "mcp.log"), ["--proposals", proposals])
+	# With --bios and --disc, a game's files too.
+	files = work if synthetic else os.path.commonpath([work, bios, disc])
+	client = Client(headless, os.path.join(work, "mcp.log"), ["--files", files, "--proposals", proposals])
 	try:
 		hello = client.request("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
 			"clientInfo": {"name": "mcp.py", "version": "0.1.0"}})["result"]
