@@ -8,9 +8,9 @@
  *                  and a run read before every frame ends in the state of one nobody looked at. The VDP2's layer switches
  *                  (#92) change the picture and not the state, and recompose a paused frame, and a program's SCI
  *                  lines reach the run's log with their source.
- *    Version:      0.1.3
+ *    Version:      0.1.4
  *    Created:      29-11-2026
- *    Modified:     26-12-2026 (0.1.3: the layer switches, #92), 21-12-2026 (0.1.2: the video viewers' read, #262)
+ *    Modified:     27-12-2026 (0.1.4: a pause is told by the core's own answer), 26-12-2026 (0.1.3: the layer switches, #92), 21-12-2026 (0.1.2: the video viewers' read, #262)
  *    Author:       Sebastian Toyos
  */
 
@@ -100,15 +100,12 @@ static int64_t runAndPause(CoreThread& core, Frame& shown)
 {
 	if(!waitFor([&core] { return core.frameCount() >= STEPS; })) return -1;
 	core.setPaused(true);
-	// The frame being run when the pause came ends after it: the count stands still once it has.
-	int64_t last = -1;
-	if(!waitFor([&core, &last] {
-		const int64_t now = core.frameCount();
-		const bool still = now == last;
-		last = now;
-		std::this_thread::sleep_for(std::chrono::milliseconds(50));
-		return still && core.frameCount() == now;
-	})) return -1;
+	// The frame being run when the pause came ends after it. The video viewers' read is served between two frames, with
+	// the one before composed and counted: asked for once paused, its answer says that no frame is left to come. (A count
+	// standing still for 50 ms said it before, and on a loaded machine a frame takes longer.)
+	core.requestVideo();
+	VideoView between;
+	if(!waitFor([&core, &between] { return core.takeVideo(between); })) return -1;
 	core.takeFrame(shown);
 	return shown.number;
 }
