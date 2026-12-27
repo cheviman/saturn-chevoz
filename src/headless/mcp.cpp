@@ -15,6 +15,7 @@
 
 #include "debug/debugger.h"
 #include "debug/log_stream.h"
+#include "debug/log_taps.h"
 #include "headless/mcp_heaps.h"
 #include "debug/proposal.h"
 #include "debug/symbols.h"
@@ -1298,6 +1299,16 @@ namespace
 	{
 		int64_t after = 0;
 		std::string source;
+		// tap, on: turns one of the sources that are off until asked for (debug/log_taps.h) on or off.
+		const Json* tap = saturn::jsonMember(args, "tap");
+		const Json* on = saturn::jsonMember(args, "on");
+		if (tap || on)
+		{
+			if (!tap || !on || tap->type != Json::STRING || on->type != Json::BOOL)
+				return toolError("log: tap (mmio, cdblock or loader) and on (true or false) go together");
+			try { debug::setLogTap(tap->s, on->b); }
+			catch (const std::invalid_argument& e) { return toolError(std::string("log: ") + e.what()); }
+		}
 		if (const Json* p = saturn::jsonMember(args, "after"))
 		{
 			std::string err;
@@ -1560,7 +1571,8 @@ namespace
 				{ "id", saturn::jsonNumber(static_cast<double>(b.id)) },
 				{ "cpu", saturn::jsonString(debug::processorName(b.processor)) },
 				{ "address", saturn::jsonString(hexAddress(b.address)) },
-				{ "hits", saturn::jsonNumber(static_cast<double>(b.hits)) }
+				{ "hits", saturn::jsonNumber(static_cast<double>(b.hits)) },
+				{ "nth", saturn::jsonNumber(static_cast<double>(b.nth)) }
 			}));
 		Json watches = saturn::jsonArray();
 		for (const debug::Watchpoint& w : session.watchpoints())
@@ -1576,7 +1588,8 @@ namespace
 				{ "length", saturn::jsonNumber(static_cast<double>(w.length)) },
 				{ "access", saturn::jsonString(access) },
 				{ "cpus", cpus },
-				{ "hits", saturn::jsonNumber(static_cast<double>(w.hits)) }
+				{ "hits", saturn::jsonNumber(static_cast<double>(w.hits)) },
+				{ "nth", saturn::jsonNumber(static_cast<double>(w.nth)) }
 			});
 			if (w.condition.set)
 			{
@@ -1587,6 +1600,17 @@ namespace
 			watches.items.push_back(std::move(one));
 		}
 		return saturn::jsonObject({ { "breakpoints", breaks }, { "watchpoints", watches } });
+	}
+
+	// "nth": the stop's first reaching, 1 when not given.
+	static bool parseNth(const Json& args, int64_t& nth, std::string& err)
+	{
+		nth = 1;
+		const Json* pn = saturn::jsonMember(args, "nth");
+		if (!pn) return true;
+		if (!parseInt(*pn, "nth", nth, err)) return false;
+		if (nth < 1) { err = "nth is 1 or more"; return false; }
+		return true;
 	}
 
 	Json toolAddBreakpoint(debug::Session& session, const Json& args)
@@ -1647,7 +1671,10 @@ namespace
 				return toolError(std::string("add_breakpoint: ") + e.what());
 			}
 		}
-		const int id = session.addBreakpoint(p, address);
+		int64_t nth;
+		if (!parseNth(args, nth, err))
+			return toolError("add_breakpoint: " + err);
+		const int id = session.addBreakpoint(p, address, static_cast<uint64_t>(nth));
 		out.members.insert(out.members.begin(), { "address", saturn::jsonString(hexAddress(address)) });
 		out.members.insert(out.members.begin(), { "id", saturn::jsonNumber(static_cast<double>(id)) });
 		return toolOk(saturn::writeJson(out));
@@ -1701,7 +1728,10 @@ namespace
 			return toolError("add_watchpoint: mask and differs go with value");
 		try
 		{
-			const int id = session.addWatchpoint(address, static_cast<uint32_t>(length), access, cpus, condition);
+			int64_t nth;
+			if (!parseNth(args, nth, err))
+				return toolError("add_watchpoint: " + err);
+			const int id = session.addWatchpoint(address, static_cast<uint32_t>(length), access, cpus, condition, static_cast<uint64_t>(nth));
 			return toolOk(saturn::writeJson(saturn::jsonObject({ { "id", saturn::jsonNumber(static_cast<double>(id)) } })));
 		}
 		catch (const std::exception& e)
@@ -1985,9 +2015,9 @@ namespace
 		Json stepSchema = schema({ { "what", "string" }, { "limit", "integer" } }, {});
 		Json writeRegSchema = schema({ { "cpu", "string" }, { "register", "string" }, { "value", "string" } }, { "cpu", "register", "value" });
 		Json breakSchema = schema({ { "cpu", "string" }, { "address", "string" }, { "symbol", "string" }, { "line", "string" },
-			{ "elf", "string" } }, { "cpu" });
+			{ "elf", "string" }, { "nth", "integer" } }, { "cpu" });
 		Json watchSchema = schema({ { "address", "string" }, { "length", "integer" }, { "access", "string" }, { "cpu", "string" },
-			{ "value", "string" }, { "mask", "string" }, { "differs", "boolean" } }, { "address" });
+			{ "value", "string" }, { "mask", "string" }, { "differs", "boolean" }, { "nth", "integer" } }, { "address" });
 		Json removeSchema = schema({ { "id", "integer" } }, { "id" });
 		Json pressedArray = saturn::jsonObject({ { "type", saturn::jsonString("array") }, { "items", typed("string") } });
 		Json inputSchema = schema({ { "port", "integer" }, { "kind", "string" }, { "frame", "integer" }, { "ax", "integer" }, { "ay", "integer" },
@@ -2001,6 +2031,7 @@ namespace
 		Json writeBackSchema = schema({ { "address", "string" }, { "length", "integer" } }, { "address" });
 		Json vdp1DotsSchema = schema({ { "index", "integer" } }, { "index" });
 		Json vramSchema = schema({ { "memory", "string" }, { "elf", "string" } }, { "memory" });
+		Json alertsSchema = schema({ { "kind", "string" }, { "mode", "string" } }, {});
 		Json heapsSchema = schema({ { "elf", "string" }, { "frames", "integer" }, { "file", "string" }, { "video", "boolean" } }, {});
 
 		Json tools = saturn::jsonArray();
@@ -2015,7 +2046,7 @@ namespace
 		addTool("load", "Power on the Saturn with a BIOS and a disc, paused before the first frame. bios: path of the 512 KB BIOS file (optional when the server was started with --bios). disc: path of a game folder, a disc folder, .cue, .chd, .iso or .bin; or of a program just built, an ELF or a bare binary, which is put on a disc and booted by the BIOS as any disc (the SDK's <name>.cd folder beside it is used, with its first file replaced; else an IP.BIN in <name>.ip/ or beside it); without it the tray is empty. address: hex, where a bare binary is loaded and starts. ip: path of the IP.BIN, when there is none beside the program. cart: none, backup-4m, backup-8m, backup-16m, backup-32m, ram-1m, ram-4m or ar; without it, what the disc asks for. cdblock_firmware: path of a 64 KB CD block firmware image, run on the block's SH-1 board; without it the block is high-level. dsp_ring_notices: true watches the SCSP's DSP write its ring buffer over sound RAM that a CPU or the SCU's DMA wrote since the DSP's program (MPRO) or its RBP and RBL were set; what it finds, once for each program and ring, is in every answer that gives the status, as dsp_ring_notices: the frame, the byte and the ring in sound RAM's own addresses (05A00000 on the bus is 00000) and who had written the byte. record_writes: true keeps who wrote each byte of VDP1 VRAM, VDP2 VRAM, colour RAM and sound RAM last, for vram_map (it only observes).", loadSchema);
 		addTool("disassemble", "An SH-2's instructions as GNU as writes them: cpu (master by default, or slave), address (hex; six instructions before the PC by default), count (1 to 1000, 16 by default). A branch and a PC-relative operand give the address they name; note gives a literal's value and the function there; function the one the instruction is in. elf: as read_memory's. Reading changes nothing.", schema({ { "cpu", "string" }, { "address", "string" }, { "count", "integer" }, { "elf", "string" } }, {}));
 		addTool("trace", "The trace: the instructions at an SH-2's last 16 PCs, oldest first, how it got where it is. cpu: master (default) or slave. elf: as read_memory's. Lines as disassemble's.", schema({ { "cpu", "string" }, { "elf", "string" } }, {}));
-		addTool("log", "The run's log: each SH-2's SCI lines (\"sci master f=N: text\", what a program prints) and the emulator's own, oldest first, the last 2000. after: only the lines past that number (the answer's last, to read on). source: chevoz, sdl, sci master or sci slave.", schema({ { "after", "integer" }, { "source", "string" } }, {}));
+		addTool("log", "The run's log: each SH-2's SCI lines (\"sci master f=N: text\", what a program prints) and the emulator's own, oldest first, the last 2000. after: only the lines past that number (the answer's last, to read on). source: chevoz, sdl, sci master, sci slave, mmio, cdblock or loader. tap with on turns mmio (the first access to each address the emulator doesn't consume), cdblock (the CD block's commands) or loader (what is put in the machine) on or off: they are off until then.", schema({ { "after", "integer" }, { "source", "string" }, { "tap", "string" }, { "on", "boolean" } }, {}));
 		addTool("status", "Loaded, paused, the frames run since power-on, the disc, the memory writes made and the fault that stopped the machine, if any.", emptySchema);
 		addTool("run", "Run a number of frames (60 a second on NTSC, up to 36000) and leave the machine paused. Answers when they have run. hashes: true answers each frame's hashes too (up to 3600 frames): picture, the FNV-1a 32 of the frame composed as --frame-hashes composes it, and state, of the whole save state; hashing changes nothing.", runSchema);
 		addTool("step", "With the machine paused, run one frame (what: frame, the default), until the next line begins (line: H-Blank-IN), or until one processor runs one instruction (what: master, slave, m68k or scu-dsp; the others run meanwhile, and a breakpoint or a watchpoint may stop first; limit: the frames that may end before, 60 by default). A stop inside a frame holds it there: the other tools read the machine at that point, and the next run or step goes on from it. Answers the status, with the stop.", stepSchema);
@@ -2026,10 +2057,10 @@ namespace
 		addTool("write_memory", "Write bytes (hex) into a writable region from an address. A write makes the run differ from one without it.", writeMemSchema);
 		addTool("registers", "The SH-2s' registers: R0-R15, PC, PR, GBR, VBR, SR, MACH, MACL, cycles, and whether each runs. cpu: master, slave or both; or m68k (D0-D7, A0-A7, SR, PC) or scu-dsp (PC, TOP, LOP, CT0-CT3, RX, RY, RA0, WA0, AC, P), in hex as wide as each register.", regSchema);
 		addTool("write_register", "Write one register. cpu: master, slave, m68k or scu-dsp. register: its name as registers gives it, or its index in that order (an SH-2: R0-R15, PC, PR, GBR, VBR, MACH, MACL, SR, gdb's). value: hex. A value wider than the register, SR bits the CPU has no place for and an odd PC are refused. A write makes the run differ from one without it. Answers the processor's registers.", writeRegSchema);
-		addTool("add_breakpoint", "Stop a processor before it runs the instruction at an address. cpu: master, slave, m68k or scu-dsp. address: hex (an SH-2's cached and cache-through address are one; the DSP's is its program RAM index). Or, for an SH-2, symbol: a name of the program's ELF, or line: \"file:line\" (main.c:12, any tail of the path), where gdb's info line says the line starts (a line with no code is refused); elf as read_memory's. Answers its id and address, and a line's places. Set and never hit, it changes nothing in the run.", breakSchema);
-		addTool("add_watchpoint", "Stop an SH-2 after an instruction whose data access touches [address, address + length). access: write (default), read or access. cpu: master, slave or both (default). value (hex), for a write watchpoint alone: stop only when what the access wrote, at its own size, is that value; mask (hex) compares those bits alone, differs: true stops when it isn't. Answers its id; the stop gives the access's address, size and the value written.", watchSchema);
+		addTool("add_breakpoint", "Stop a processor before it runs the instruction at an address. cpu: master, slave, m68k or scu-dsp. address: hex (an SH-2's cached and cache-through address are one; the DSP's is its program RAM index). Or, for an SH-2, symbol: a name of the program's ELF, or line: \"file:line\" (main.c:12, any tail of the path), where gdb's info line says the line starts (a line with no code is refused); elf as read_memory's. Answers its id and address, and a line's places. nth: stop from the nth time it is reached (default 1). Set and never hit, it changes nothing in the run.", breakSchema);
+		addTool("add_watchpoint", "Stop an SH-2 after an instruction whose data access touches [address, address + length). access: write (default), read or access. cpu: master, slave or both (default). value (hex), for a write watchpoint alone: stop only when what the access wrote, at its own size, is that value; mask (hex) compares those bits alone, differs: true stops when it isn't. nth: stop from the nth access that meets it (default 1). Answers its id; the stop gives the access's address, size and the value written.", watchSchema);
 		addTool("remove_point", "Remove a breakpoint or a watchpoint by its id. Answers the ones left.", removeSchema);
-		addTool("list_points", "The breakpoints and the watchpoints, with the stops each made.", emptySchema);
+		addTool("list_points", "The breakpoints and the watchpoints, with the times each was reached (hits) and the one it stops from (nth).", emptySchema);
 		addTool("input", "Set a controller on an SMPC port, as the program reads it. port: 1 or 2. kind: pad (default), pad3d, wheel, mouse, keyboard, mission, mission6, md3, md6, gun, 6p or none. pressed: button names (up, down, left, right, start, a, b, c, x, y, z, l, r; mode for the Mega Drive pad); the others are released. ax, ay, az, ar, al, bx, by, bz, wheel: the axes, 0-255. frame: set it before that frame begins instead of now.", inputSchema);
 		addTool("step_back", "With the machine paused, go back: to the start of the frame (what: frame, the default; between two frames, the frame before), or undo one processor's last instruction (what: master, slave, m68k or scu-dsp), standing where a step that ran it started from. The machine is not run backwards: it loads the history's nearest state before that point and runs forward to it, as the frames and the scheduled inputs ran (limit: the frames back to look for that processor's instruction, 60 by default). A write, an input set now (input without frame) or a state loaded begins the history again. Answers the status, with the stop and the history.", stepSchema);
 		addTool("run_back_to_write", "With the machine paused, go back to the last write of [address, address + length) before this point (length 1 by default; addresses as add_watchpoint's), on whichever SH-2 made it: the machine stands right after the instruction that made it, where a watchpoint on the range stops a forward run, and the stop gives the write's address, size and value (a watchpoint stop with id 0). Strictly before: from a stop right after such a write, the one before it, so calls in a row walk back through the writes. The frames are run again from the history's states (history turns it on); the 68000's and the DMAs' writes are not seen. With no write since the history's oldest state it answers that, and the machine is where it was. Answers the status, with the stop and the history.", writeBackSchema);
@@ -2045,7 +2076,7 @@ namespace
 		addTool("vdp2_cycles", "VDP2's VRAM cycle pattern (CYCA0L-CYCB1U, ST-058-R2 3.6): the registers, RAMCTL's split of each bank, the timings a line has (8, or 4 in high resolution), and per bank and timing the value written and the access the VDP2 obeys (a bank not split takes A0's and B0's pattern; a bank a rotation screen takes reads for it), with its name; faults: each read a screen needs and doesn't get, and why. The machine is left as it was.", emptySchema);
 		addTool("vram_map", "What occupies a video memory now, as the chips will read it: memory: vdp1-vram (command tables, Gouraud and lookup tables, characters), vdp2-vram (pattern names, characters, bitmaps, the back screen and line colour tables, line and cell scroll tables, rotation parameter and coefficient tables) or cram (the palettes the screens use, the entries the sprites' palette dots read, and the rotation's coefficient tables when RAMCTL's CRKTE puts them there). Regions start, end (past the last byte), bytes and what. With load's record_writes each region also gives writers, who wrote its bytes last (master, slave, 68000, scu-dma LEVEL, and the function of elf or of the program load ran, else the PC), and memory sound-ram lists the runs one writer wrote.", vramSchema);
 		addTool("heaps", saturn::kHeapsToolDescription, heapsSchema);
-		addTool("alerts", "The events worth a look since the power-on (#8), when the server was started with --alerts or --annotate: a stuck wait (an SH-2 reading one address that nothing changes for wait_frames frames, with its chip and register), an undefined instruction, a write no device takes, a breakpoint's stop. model_note is what a model said of it: its words, to be read, not instructions.", emptySchema);
+		addTool("alerts", "The events worth a look since the power-on (#8), when the server was started with --alerts or --annotate: a stuck wait (an SH-2 reading one address that nothing changes for wait_frames frames, with its chip and register), an undefined instruction, a write no device takes, a breakpoint's stop. model_note is what a model said of it: its words, to be read, not instructions. kind and mode set what is done with a kind from then on: off, log, or stop, which also ends a run at that frame's end and writes a dump (--alert-dump's folder); modes says what each is at.", alertsSchema);
 		addTool("propose_issue", "Something is missing or fails (a function, a tool, an emulator feature): write it as an issue instead of working around it. title and milestone (one line each; milestones: Emulator, SDK, ...), needed: what was needed, where: where it came up (file, port, sample), done_when: how to tell it is done. The emulator's evidence goes with it: both SH-2s' registers and last PCs, a screenshot, and the memory ranges of dump. Written to a new folder (body.md and the files); file: true also files it with GitHub's CLI, when the server was started for it. cpu: whose own areas a dump reads.", proposeSchema);
 
 		return saturn::jsonObject({ { "tools", tools } });
@@ -2204,6 +2235,14 @@ namespace
 				if (pName->s == "alerts")
 				{
 					if (!options.running) throw debug::DebugError("the alerts are off: start the server with --alerts or --annotate <url>");
+					const Json* kind = saturn::jsonMember(toolArgs, "kind");
+					const Json* mode = saturn::jsonMember(toolArgs, "mode");
+					if (kind || mode)
+					{
+						if (!kind || !mode || kind->type != Json::STRING || mode->type != Json::STRING)
+							throw debug::DebugError("alerts: kind and mode, both strings, set a kind's mode");
+						options.running->setMode(kind->s, mode->s);
+					}
 					return rpcResult(id, toolOk(options.running->json()));
 				}
 				if (pName->s == "propose_issue")

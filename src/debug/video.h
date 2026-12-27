@@ -15,6 +15,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -88,6 +89,13 @@ namespace debug
 	//? since shows that one. A list past a field (transfer-over, ST-013-R3 4.6) is drawn whole: `start` and `cycles`
 	//? say how far the field's time reached.
 	Vdp1List vdp1List(std::vector<std::vector<uint32_t>>* dots = nullptr);
+
+	// Calls `compose` with the VDP1's list drawn again without what `off` names (Vdp1::VIEW_*), shown in place of
+	// the frame on screen, and puts the chips back: the machine never sees it (docs/debug-contract.md section 8).
+	// `off` 0: only `compose`. Between two frames, with no composition in hand. Throws DebugError.
+	//? The list is VRAM's now, as vdp1List's: a program that wrote the next one since shows that one. A frame that
+	//? drew over what the last left (no erase) shows the list alone.
+	void withVdp1Off(unsigned off, const std::function<void()>& compose);
 
 	// The frame as screenshot composes it, with the dots table `index` wrote tinted: a PNG. A bank dot (x, y) is the
 	// frame's dot (x, y).

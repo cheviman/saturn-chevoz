@@ -148,6 +148,24 @@ namespace debug
 		return (chip.empty() ? std::string("unmapped") : chip) + (name.empty() ? "" : " " + name) + " (" + hex(address) + ")";
 	}
 
+	const std::vector<std::string>& alertKinds()
+	{
+		static const std::vector<std::string> kinds = { "stuck-wait", "illegal-opcode", "unknown-write", "address-error", "watchdog-reset" };
+		return kinds;
+	}
+
+	const char* alertModeName(AlertMode mode)
+	{
+		return mode == AlertMode::Off ? "off" : mode == AlertMode::Log ? "log" : "stop";
+	}
+
+	bool parseAlertMode(const std::string& text, AlertMode& mode)
+	{
+		for(AlertMode m : { AlertMode::Off, AlertMode::Log, AlertMode::Stop })
+			if(text == alertModeName(m)) { mode = m; return true; }
+		return false;
+	}
+
 	AddressName nameAddress(uint32_t address)
 	{
 		AddressName out;
@@ -179,6 +197,8 @@ namespace debug
 			if(active) active->illegal(c, op, address, vector);
 		};
 		SystemBus::unknownWriteHook = +[](uint32_t address, int size) { if(active) active->unknownWrite(address, size); };
+		Sh2::addressErrorHook = +[](Sh2& c, uint32_t address, uint32_t size) { if(active) active->addressError(c, address, size); };
+		Sh2::watchdogHook = +[](Sh2& c) { if(active) active->watchdogReset(c); };
 	}
 
 	EventWatch::~EventWatch()
@@ -187,6 +207,8 @@ namespace debug
 		active = nullptr;
 		Sh2::illegalHook = nullptr;
 		SystemBus::unknownWriteHook = nullptr;
+		Sh2::addressErrorHook = nullptr;
+		Sh2::watchdogHook = nullptr;
 		Sh2::accessHook = nullptr;
 	}
 
@@ -283,6 +305,39 @@ namespace debug
 		raise(std::move(e), c);
 	}
 
+	void EventWatch::addressError(Sh2& c, uint32_t address, uint32_t size)
+	{
+		if(muted_) return;
+		Event e;
+		e.kind = "address-error";
+		e.cpu = c.slave ? "slave" : "master";
+		e.pc = c.pc - 2;
+		e.address = address;
+		e.size = size;
+		const AddressName name = nameAddress(address);
+		e.chip = name.chip;
+		e.reg = name.name;
+		e.summary = e.cpu + ": address error, " + std::to_string(size) + " byte(s) at " + name.text() + ", PC " + hex(e.pc);
+		raise(std::move(e), &c);
+	}
+
+	void EventWatch::watchdogReset(Sh2& c)
+	{
+		if(muted_) return;
+		Event e;
+		e.kind = "watchdog-reset";
+		e.cpu = c.slave ? "slave" : "master";
+		e.pc = c.pc;
+		e.summary = e.cpu + ": the watchdog overflowed with RSTE set and resets the SH-2, PC " + hex(c.pc);
+		raise(std::move(e), &c);
+	}
+
+	AlertMode EventWatch::mode(const std::string& kind) const
+	{
+		const auto at = options_.modes.find(kind);
+		return at == options_.modes.end() ? AlertMode::Log : at->second;
+	}
+
 	void EventWatch::breakpoint(Sh2& c, int id)
 	{
 		if(muted_) return;
@@ -298,11 +353,12 @@ namespace debug
 	// One event for each kind, CPU, PC and address of a power-on.
 	void EventWatch::raise(Event event, Sh2* c)
 	{
+		if(mode(event.kind) == AlertMode::Off) return;
 		if(events_.size() + pending_.size() >= EVENTS_MOST) return;
 		if(!told_.emplace(event.kind, c ? c->slave : 2, event.pc, event.address).second) return;
 		event.number = ++raised_;
 		event.frame = frame_ + 1;
-		if(options_.context) gather(event, c);
+		if(options_.context || mode(event.kind) == AlertMode::Stop) gather(event, c);
 		pending_.push_back(std::move(event));
 	}
 
@@ -346,7 +402,7 @@ namespace debug
 		due.swap(pending_);
 		for(Event& e : due)
 		{
-			if(options_.screenshot)
+			if(options_.screenshot || mode(e.kind) == AlertMode::Stop)
 			{
 				// Composed with the composing thread's frame done; refused inside a held frame, and then there is none.
 				try
@@ -357,6 +413,7 @@ namespace debug
 				catch(const std::exception&) {}
 			}
 			events_.push_back(e);
+			if(mode(e.kind) == AlertMode::Stop) stopDue_ = e.number;
 			if(onEvent) onEvent(events_.back());
 		}
 	}
@@ -439,6 +496,7 @@ namespace debug
 		recentCount_ = 0;
 		frame_ = 0;
 		raised_ = 0;
+		stopDue_ = 0;
 		told_.clear();
 		events_.clear();
 		pending_.clear();

@@ -24,6 +24,7 @@
 #include "cd/cd.h"
 #include "cart/cart.h"
 
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
@@ -87,6 +88,9 @@ namespace machine
 	extern std::unique_ptr<CdReader> driveDisc;
 	extern std::unique_ptr<Cartridge> cart;
 	extern int64_t framesEmulated;
+	// What the loader puts in the machine, a line each, for the log's "loader" source (#92, debug/log_taps.h): the
+	// BIOS, the disc and its cartridge, a disc put in the drive. Null while that is off.
+	extern std::atomic<void (*)(const std::string& what)> loaderHook;
 	extern RegionInfo REGIONS_ntsc;
 	extern RegionInfo REGIONS_pal;
 	extern bool m68kDied;

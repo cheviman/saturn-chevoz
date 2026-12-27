@@ -99,6 +99,10 @@ public:
 	// The debugging core's illegal-opcode event (#8, debug/event_watch.h): each undefined instruction, whatever
 	// alertIllegal says. Null when nobody looks. Static and observing, as accessHook.
 	static void (*illegalHook)(Sh2& c, uint16_t op, uint32_t address, uint32_t vector);
+	// The same for each address error of the CPU's (table 4.6), and for a watchdog overflow that resets the chip,
+	// before it does (#92's alerts).
+	static void (*addressErrorHook)(Sh2& c, uint32_t address, uint32_t size);
+	static void (*watchdogHook)(Sh2& c);
 
 	// --- SR flags ---
 	bool flagT() const;

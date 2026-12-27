@@ -157,7 +157,7 @@ add_library(chevoz_machine STATIC src/machine/machine.cpp src/machine/chd_disc.c
 	src/headless/disc_folder.cpp src/headless/audio_out.cpp src/debug/debugger.cpp src/debug/program.cpp
 	src/debug/proposal.cpp src/debug/symbols.cpp src/debug/gdb_stub.cpp src/debug/gdb_socket.cpp src/debug/se_live.cpp
 	src/debug/se_live_channel.cpp src/debug/video.cpp src/debug/heaps.cpp src/debug/sh2_disasm.cpp src/machine/json.cpp
-	src/debug/event_watch.cpp src/debug/annotator.cpp
+	src/debug/event_watch.cpp src/debug/annotator.cpp src/debug/log_taps.cpp
 	src/vdp2_worker/vdp2_worker.cpp)
 find_package(Threads REQUIRED)
 target_link_libraries(chevoz_machine PUBLIC chevoz_core satdisc_iso Threads::Threads)

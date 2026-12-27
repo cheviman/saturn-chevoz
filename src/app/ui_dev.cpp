@@ -13,6 +13,7 @@
 #include "app/ui_video.h"
 #include "app/ui_debug.h"
 #include "app/ui_heaps.h"
+#include "debug/log_taps.h"
 
 #include <imgui.h>
 #include <deque>
@@ -114,6 +115,16 @@ namespace app
 				ImGui::SameLine();
 				if(ImGui::Checkbox(LOG_SOURCES[i], &shown)) hidden[i] = !shown;
 			}
+			// The sources that are off until asked for (debug/log_taps.h): a box on writes them from here on.
+			ImGui::TextUnformatted("Record");
+			for(const char* tap : debug::LOG_TAPS)
+			{
+				bool on = debug::logTap(tap);
+				ImGui::SameLine();
+				ImGui::PushID("record");
+				if(ImGui::Checkbox(tap, &on)) debug::setLogTap(tap, on);
+				ImGui::PopID();
+			}
 			ImGui::BeginChild("lines", ImVec2(0, 0), ImGuiChildFlags_Borders, ImGuiWindowFlags_HorizontalScrollbar);
 			ImGui::PushFont(app.fonts.mono);
 			const bool atEnd = ImGui::GetScrollY() >= ImGui::GetScrollMaxY();
@@ -200,6 +211,15 @@ namespace app
 				bool shown = !(off >> i & 1);
 				if(i % 3) ImGui::SameLine();
 				if(ImGui::Checkbox(LABELS[i], &shown)) app.core->setLayersOff(off ^= 1u << i);
+			}
+			// The VDP1's (#92): a box off redraws its list without that, for the screen only.
+			static const char* const VDP1[] = { "Textures", "Gouraud", "Mesh", "Half transparency" };
+			unsigned without = app.core->vdp1Off();
+			for(int i = 0; i < 4; i++)
+			{
+				bool shown = !(without >> i & 1);
+				if(i % 2) ImGui::SameLine();
+				if(ImGui::Checkbox(VDP1[i], &shown)) app.core->setVdp1Off(without ^= 1u << i);
 			}
 		}
 

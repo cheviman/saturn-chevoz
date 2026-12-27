@@ -26,6 +26,7 @@ namespace saturn
 		std::string url, model;         // --annotate; "" asks no model
 		int timeoutSeconds = 120;
 		bool imageless = false;
+		std::string dumpDir = "alert-dumps";    // where a stop writes its dump (--alert-dump)
 	};
 
 	// Where the alerts' lines go (#92's log).
@@ -46,10 +47,14 @@ namespace saturn
 		~Alerts();
 
 		debug::EventWatch& watch() { return *watch_; }
+		// Sets a kind's mode by name. Throws DebugError. Call it where the frames run, or while they wait.
+		void setMode(const std::string& kind, const std::string& mode);
 		// The events of this power-on, each with its note when it has come, as JSON text.
 		std::string json() const;
 
 	private:
+		std::string dump(const debug::Event& e);
+
 		AlertsOptions options_;
 		AlertLine write_;       // before annotator_: its thread writes until it goes
 		std::unique_ptr<debug::Annotator> annotator_;

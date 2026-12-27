@@ -4193,6 +4193,7 @@ void SystemBus::_cdExecute()
 	const uint16_t cr[4] = { static_cast<uint16_t>(this->cdCmdCr[0]), static_cast<uint16_t>(this->cdCmdCr[1]),
 		             static_cast<uint16_t>(this->cdCmdCr[2]), static_cast<uint16_t>(this->cdCmdCr[3]) };
 	const uint8_t cmd = (cr[0] >> 8) & 0xFF;
+	if(const auto heard = cdCommandHook.load(std::memory_order_relaxed)) heard(cr);
 	// Many commands carry the filter/partition number in the high byte of CR3.
 	const uint8_t pnum = (cr[2] >> 8) & 0xFF;
 	auto& fls = cd.fls;
@@ -8037,10 +8038,13 @@ void SystemBus::_cdResolveCommand()
 // address CHANGES, or when someone reads the radar (the mmioUnknown getter flushes first).
 // The radar loses nothing: the total per address is the same.
 void (*SystemBus::unknownWriteHook)(uint32_t a, int size) = nullptr;
+std::atomic<void (*)(const std::string&, uint32_t, int)> SystemBus::radarHook{ nullptr };
+std::atomic<void (*)(const uint16_t[4])> SystemBus::cdCommandHook{ nullptr };
 
 void SystemBus::_registerUnknown(const std::string& type, uint32_t a, int size)
 {
 	if(unknownWriteHook && type == "W") unknownWriteHook(a, size);
+	if(const auto radar = radarHook.load(std::memory_order_relaxed)) radar(type, a, size);
 	if(!this->logging) return;
 	a = static_cast<uint32_t>(a);
 	if(a == this->_descAddr && type == this->_descType){ this->_descN++; return; }

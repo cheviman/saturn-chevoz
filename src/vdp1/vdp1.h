@@ -213,6 +213,11 @@ public:
         std::vector<uint32_t> dots;
     };
     DotRecord* dotRecord = nullptr;
+    // What a viewer's redraw leaves out (#92, docs/debug-contract.md section 8; debug::withVdp1Off sets it around its
+    // own walk and nothing else does): texture and fill, so that sprites and polygons are their four edges in white;
+    // Gouraud (CMDPMOD bit 2); the mesh (bit 8); and half transparency (colour calculation 3 and 7). 0 in a run.
+    static constexpr unsigned VIEW_NO_TEXTURE = 1, VIEW_NO_GOURAUD = 2, VIEW_NO_MESH = 4, VIEW_NO_HALF = 8;
+    unsigned viewOff = 0;
 
     // --- Constructor / Destructor ---
     Vdp1(SystemBus* bus);

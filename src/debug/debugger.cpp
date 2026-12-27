@@ -779,7 +779,7 @@ namespace debug
 
 	const char* stopKindName(StopKind k)
 	{
-		static const char* const NAMES[] = { "frames", "step", "line", "breakpoint", "watchpoint", "limit", "fault" };
+		static const char* const NAMES[] = { "frames", "step", "line", "breakpoint", "watchpoint", "limit", "fault", "alert" };
 		return NAMES[static_cast<int>(k)];
 	}
 
@@ -900,7 +900,17 @@ namespace debug
 					drainAudio(bus.scspEngine, audio);
 				}
 				framesLeft--;
-				if(s.eventWatch_) s.eventWatch_->frameEnd(framesEmulated);
+				if(s.eventWatch_)
+				{
+					s.eventWatch_->frameEnd(framesEmulated);
+					if(const int due = s.eventWatch_->takeStop())
+					{
+						Stop alert;
+						alert.kind = StopKind::Alert;
+						alert.id = due;
+						return alert;
+					}
+				}
 			}
 			Stop done;
 			done.kind = stepWhat >= 0 || line ? StopKind::Limit : StopKind::Frames;
@@ -921,7 +931,7 @@ namespace debug
 		const Breakpoint* breakAt(Processor p, uint32_t key)
 		{
 			for(Breakpoint& b : s.breakpoints_)
-				if(b.processor == p && b.address == key) { b.hits++; return &b; }
+				if(b.processor == p && b.address == key && ++b.hits >= b.nth) return &b;
 			return nullptr;
 		}
 
@@ -1071,7 +1081,7 @@ namespace debug
 				if(!(w.processors & (1u << i)) || !(static_cast<int>(w.access) & (write ? 2 : 1))) continue;
 				if(from >= static_cast<uint64_t>(w.address) + w.length || w.address >= to) continue;
 				if(!w.condition.met(value)) continue;
-				w.hits++;
+				if(++w.hits < w.nth) continue;
 				Stop& at = watchStop[i];
 				at = Stop();
 				at.kind = StopKind::Watchpoint;
@@ -1135,6 +1145,11 @@ namespace debug
 				break;
 			}
 			host_->afterFrame();
+			if(at.kind == StopKind::Alert)
+			{
+				host_->setHostPaused(true);
+				break;
+			}
 		}
 		keepArmed_ = false;
 		return at;
@@ -1398,17 +1413,18 @@ namespace debug
 		return true;
 	}
 
-	int Session::addBreakpoint(Processor p, uint32_t address)
+	int Session::addBreakpoint(Processor p, uint32_t address, uint64_t nth)
 	{
 		Breakpoint b;
 		b.id = nextId_++;
 		b.processor = p;
 		b.address = breakKey(p, address);
+		b.nth = nth ? nth : 1;
 		breakpoints_.push_back(b);
 		return b.id;
 	}
 
-	int Session::addWatchpoint(uint32_t address, uint32_t length, Access access, unsigned processors, const WatchCondition& condition)
+	int Session::addWatchpoint(uint32_t address, uint32_t length, Access access, unsigned processors, const WatchCondition& condition, uint64_t nth)
 	{
 		if(condition.set && access != Access::Write) throw DebugError("a watchpoint's condition is on the value written: access must be write");
 		const unsigned sh2s = (1u << static_cast<int>(Processor::Master)) | (1u << static_cast<int>(Processor::Slave));
@@ -1421,6 +1437,7 @@ namespace debug
 		w.access = access;
 		w.processors = processors;
 		w.condition = condition;
+		w.nth = nth ? nth : 1;
 		watchpoints_.push_back(w);
 		return w.id;
 	}

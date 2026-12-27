@@ -15,6 +15,7 @@ Usage: alerts.py <chevoz_headless> <work folder>
 """
 
 import re
+import shutil
 import json
 import socket
 import struct
@@ -236,6 +237,31 @@ def nobody():
 	return a.rom()
 
 
+def misaligned():
+	"""Reads a long at an odd address (SH7604 hardware manual, table 4.6)."""
+	a = Asm()
+	a.load(1, FLAG + 1)
+	a.read(4, 1, 0)
+	a.label("end")
+	a.branch(0xA000, "end")
+	return a.rom()
+
+
+def watchdog():
+	"""Sets RSTE (RSTCSR, written as 5AH and the bits) and starts the watchdog at P0/2 (WTCSR, written as A5H and
+	the bits; SH7604 hardware manual 12.2), then never feeds it."""
+	a = Asm()
+	a.load(1, 0xFFFFFE82)
+	a.load(0, 0x5A40)
+	a.write(2, 0, 1)
+	a.load(1, 0xFFFFFE80)
+	a.load(0, 0xA578)
+	a.write(2, 0, 1)
+	a.label("end")
+	a.branch(0xA000, "end")
+	return a.rom()
+
+
 class Stub(BaseHTTPRequestHandler):
 	"""An OpenAI-style server of our own: `mode` says how it answers."""
 	mode = "good"
@@ -289,7 +315,8 @@ def main():
 	roms = {"sf": poll(SMPC_SF, 1, 1), "edsr": poll(VDP1_EDSR, 2, 2), "flag": poll(FLAG, 1, 1),
 		"counts-in-memory": counting(True), "counts-in-register": counting(False), "walks": walking(),
 		"changes": changing(), "crowded": crowded(), "slave-parked": slave_polls(FTCSR), "slave-flag": slave_polls(FLAG),
-		"master-capture": poll(FTCSR, 1, 0x80), "undefined": undefined(), "nobody": nobody()}
+		"master-capture": poll(FTCSR, 1, 0x80), "undefined": undefined(), "nobody": nobody(), "misaligned": misaligned(),
+		"watchdog": watchdog()}
 	for name, rom in roms.items():
 		(work / f"{name}.bin").write_bytes(rom)
 	server = ThreadingHTTPServer(("127.0.0.1", 0), Stub)
@@ -342,6 +369,31 @@ def main():
 		"an undefined instruction is told", log)
 	alerts, log, _ = run("nobody", ["--alerts"], "nobody")
 	check(len(alerts) == 1 and "unknown-write" in alerts[0] and "(05000000)" in alerts[0], "a write no device takes is told", log)
+
+	alerts, log, _ = run("misaligned", ["--alerts"], "misaligned")
+	check(len(alerts) == 1 and "address-error: master: address error, 4 byte(s) at work RAM high (26010001)" in alerts[0],
+		"an address error is told", log)
+	alerts, log, _ = run("watchdog", ["--alerts"], "watchdog")
+	check(len(alerts) == 1 and "watchdog-reset: master" in alerts[0], "a watchdog's reset is told", log)
+
+	# Off, log and stop (#92). Off says nothing and changes nothing; stop ends the run at that frame and dumps.
+	_, _, plain_nobody = run("nobody", [], "nobody-plain")
+	alerts, log, result = run("nobody", ["--alert", "unknown-write=off"], "nobody-off")
+	check(not alerts and result == plain_nobody, "a kind set to off is not told, and the machine is the same", log)
+	dumps = work / "dumps"
+	shutil.rmtree(dumps, ignore_errors=True)
+	done = subprocess.run([str(emulator), str(cue), str(FRAMES), str(work / "sf.bin"), "--frame-hashes", str(work / "stop.hashes"),
+		"--log", *watch, "--alert", "stuck-wait=stop", "--alert-dump", str(dumps)], capture_output=True, text=True, errors="replace",
+		timeout=300)
+	folder = dumps / f"alert-1-stuck-wait-f{WAIT}"
+	check(done.returncode == 0 and f"ended the run at frame {WAIT}" in done.stderr
+		and len((work / "stop.hashes").read_text().splitlines()) == WAIT, "stop: the run ends at the alert's frame", done.stderr)
+	check(folder.is_dir() and {"alert.txt", "screen.png", "wram-high.bin", "wram-low.bin", "vdp1-vram.bin", "vdp2-vram.bin",
+		"sound-ram.bin"} <= {p.name for p in folder.iterdir()} and "master SH-2: PC=" in (folder / "alert.txt").read_text()
+		and (folder / "wram-high.bin").stat().st_size == 0x100000, "stop: and dumps the machine", done.stderr)
+	done = subprocess.run([str(emulator), str(cue), "1", str(work / "sf.bin"), "--alert", "stuck-wait=halt"], capture_output=True,
+		text=True, timeout=60)
+	check(done.returncode == 2 and "off|log|stop" in done.stderr, "control: a mode there isn't is refused", done.stderr)
 
 	# The alerts are the log's lines: without --log, a run says only where they are.
 	done = subprocess.run([str(emulator), str(cue), str(FRAMES), str(work / "sf.bin"), *watch], capture_output=True, text=True,
@@ -396,7 +448,7 @@ def main():
 	# The MCP: the alerts tool, the note in it, and a breakpoint's stop.
 	Stub.mode, Stub.got = "good", []
 	mcp = subprocess.Popen([str(emulator), "--mcp", "--bios", str(work / "sf.bin"), "--alert-wait-frames", str(WAIT), "--annotate",
-		url], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, encoding="utf-8")
+		url, "--alert-dump", str(work / "mcp-dumps")], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, encoding="utf-8")
 
 	def call(name, arguments):
 		mcp.stdin.write(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
@@ -419,6 +471,14 @@ def main():
 		check([a["kind"] for a in told] == ["stuck-wait", "breakpoint"] and told[0]["chip"] == "SMPC"
 			and told[0]["register"] == "SF" and "waits on a bit" in told[0]["model_note"],
 			"mcp: the wait with its chip and register, the breakpoint and the notes", json.dumps(told))
+		# A kind set to stop over the MCP ends a run and leaves the session paused at that frame.
+		call("remove_point", {"id": 1})
+		told = json.loads(call("alerts", {"kind": "stuck-wait", "mode": "stop"}))
+		check(told["modes"]["stuck-wait"] == "stop" and told["modes"]["unknown-write"] == "log", "mcp: the modes", json.dumps(told))
+		call("load", {"disc": str(cue)})
+		state = json.loads(call("run", {"frames": WAIT + 20}))
+		check(state["stop"]["kind"] == "alert" and state["frame"] == WAIT and not state["in_frame"], "mcp: stop ends the run", json.dumps(state))
+		call("alerts", {"kind": "stuck-wait", "mode": "log"})
 		lines = [line["text"] for line in json.loads(call("log", {}))["lines"]]
 		check(any(line.startswith(f"chevoz f={WAIT}: alert 1, stuck-wait") for line in lines)
 			and any(line.startswith("chevoz: alert 1 | ") for line in lines), "mcp: the log has the alert and the note", str(lines))

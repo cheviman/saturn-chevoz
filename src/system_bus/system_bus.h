@@ -20,6 +20,7 @@
 #include <string>
 #include <functional>
 #include <memory>
+#include <atomic>
 #include <map>
 
 #include "bus.h"
@@ -1211,6 +1212,10 @@ public:
     // The debugging core's write nobody takes (#8, debug/event_watch.h), whether `logging` is on or not: the map above
     // is in the save state, so turning it on isn't observing. Null when nobody looks.
     static void (*unknownWriteHook)(uint32_t a, int size);
+    // The log's sources (#92, debug/log_taps.h), null while off: the radar's accesses, reads and writes, and each
+    // command the CD block runs with what the host wrote in CR1-CR4. They only read.
+    static std::atomic<void (*)(const std::string& type, uint32_t a, int size)> radarHook;
+    static std::atomic<void (*)(const uint16_t cr[4])> cdCommandHook;
     void _descDump();
     std::map<std::string, int32_t>& mmioUnknown(); // the JS getter: flushes the accumulator first
     
