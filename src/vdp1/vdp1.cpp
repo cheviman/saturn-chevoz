@@ -1,9 +1,9 @@
 /**
  *    Name:         vdp1.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.23
+ *    Version:      0.1.24
  *    Created:      17-11-2026
- *    Modified:     27-12-2026 (0.1.23: the 1-cycle erase goes by the EWDR, EWLR and EWRR of the change that displayed the bank); 26-12-2026 (0.1.22: #304, the change on its measured cycle; 0.1.21: #343, the erase at 8 bits a dot: X1 in 16 dots and EWDR's two bytes; 0.1.20: #318, in the rotation and HDTV modes every erase stops at the V blank's dots), 22-12-2026 (0.1.19: #329, the V blank's erase made at the blank's end, on the display bank, and no longer at the next drawing's start; 0.1.18: #329, the V blank's erase goes by VBE as of the first H-Blank-IN after V-Blank-IN; 0.1.17: #315, the V blank's erase reaches the rows the console's does, past Table 4.5's),
+ *    Modified:     27-12-2026 (0.1.24: #143, the per-dot calls inline; 0.1.23: the 1-cycle erase goes by the EWDR, EWLR and EWRR of the change that displayed the bank); 26-12-2026 (0.1.22: #304, the change on its measured cycle; 0.1.21: #343, the erase at 8 bits a dot: X1 in 16 dots and EWDR's two bytes; 0.1.20: #318, in the rotation and HDTV modes every erase stops at the V blank's dots), 22-12-2026 (0.1.19: #329, the V blank's erase made at the blank's end, on the display bank, and no longer at the next drawing's start; 0.1.18: #329, the V blank's erase goes by VBE as of the first H-Blank-IN after V-Blank-IN; 0.1.17: #315, the V blank's erase reaches the rows the console's does, past Table 4.5's),
  *                  21-12-2026 (0.1.16: #262, the walk's record for the video viewers; #315: the V blank's erase stops where its dots run out; #161: the manual erase, of the display bank in the field after V-Blank-OUT takes it),
  *                  18-12-2026 (#207: every part takes the time the console gives it)
  *    Author:       Sebastian Toyos
@@ -232,17 +232,25 @@ uint16_t Vdp1::_ewrr()
 	return _reg(0x0A);
 }
 
+// Inline in the per-dot path: the frame buffer's read and write, and what _pixelDraw asks of each dot it walks. Out
+// of line, as MSVC's /O2 left them, they were five calls a dot (#143).
+#if defined(_MSC_VER)
+#define VDP1_DOT_INLINE __forceinline
+#else
+#define VDP1_DOT_INLINE inline __attribute__((always_inline))
+#endif
+
 // The bank is the caller's, as in vdp1.js (_fbRead(buf, i)): the pixel writes go to the draw bank
 // (bus.vdp1Fb) and the compose reads the display bank (_fbDisplay). The port had dropped the parameter
 // and wired both to _fbDisplay, so every sprite was drawn into the bank on screen and the next swap sent
 // it to the draw bank, where the erase took it: Sonic 3D Blast's frame 1200 came out black (#35).
-uint16_t Vdp1::_fbRead(const std::vector<uint8_t>& buf, uint32_t i)
+VDP1_DOT_INLINE uint16_t Vdp1::_fbRead(const std::vector<uint8_t>& buf, uint32_t i)
 {
 	const uint32_t o = i * 2;
 	return static_cast<uint16_t>(((buf[o] << 8) | buf[o + 1]) & 0xFFFF);
 }
 
-void Vdp1::_fbWrite(std::vector<uint8_t>& buf, uint32_t i, uint16_t v)
+VDP1_DOT_INLINE void Vdp1::_fbWrite(std::vector<uint8_t>& buf, uint32_t i, uint16_t v)
 {
 	const uint32_t o = i * 2;
 	buf[o] = (v >> 8) & 0xFF;
@@ -1634,7 +1642,7 @@ int32_t Vdp1::_figureDot(int32_t k, int32_t n, int32_t m)
 // the output, same as on the HW. The command's invariants come already precomputed
 // in _precomputeCommand (this._gpXxx); here only what depends on the pixel.
 // Returns true if it detected an END CODE (the pixel is not drawn and the line is cut).
-bool Vdp1::_getpixel(int32_t numLine, int32_t lineIndex)
+VDP1_DOT_INLINE bool Vdp1::_getpixel(int32_t numLine, int32_t lineIndex)
 {
 	uint32_t mode = this->_gpMode;
 
@@ -1745,7 +1753,7 @@ bool Vdp1::_getpixel(int32_t numLine, int32_t lineIndex)
 	return false;
 }
 // ==== chunk vdp1_04 ====
-uint32_t Vdp1::_readPattern16(uint32_t base, uint32_t offset)
+VDP1_DOT_INLINE uint32_t Vdp1::_readPattern16(uint32_t base, uint32_t offset)
 {
 	uint8_t dot = this->_r8(base + (offset >> 1));
 	return (offset & 1) ? (dot & 0xF) : (dot >> 4);
@@ -1785,7 +1793,7 @@ bool Vdp1::_checkDil(int32_t y)
 }
 
 // --- Pixel write to the draw bank (equivalent to putpixel) ---
-void Vdp1::_putpixel(const Command& cmd, int32_t x, int32_t y)
+VDP1_DOT_INLINE void Vdp1::_putpixel(const Command& cmd, int32_t x, int32_t y)
 {
 	// EXACT BUDGET CHARGING. The hardware does not estimate the list's cost in advance:
 	// it draws 1 pixel at a time and stops when it runs out of time. So the
@@ -2132,7 +2140,7 @@ bool Vdp1::_pixelDraw(int32_t x, int32_t y, int32_t i)
 // The character's column the line's dot i takes, before inversion (_getpixel mirrors it): a quad's line takes its
 // character's dots by Figure 6.5's rules (p.82), high-speed shrink changes only lines to be reduced (p.81), and a
 // line or polyline (_lineGouraud) has no character and keeps its step, 0.
-int32_t Vdp1::_lineColumn(int32_t i)
+VDP1_DOT_INLINE int32_t Vdp1::_lineColumn(int32_t i)
 {
 	if(this->_drawTexLength <= 0) return static_cast<int32_t>(i * this->_drawStepTex);
 	if(this->_gpHss && this->_drawTexLength < static_cast<int32_t>(this->_charWidth)) return this->_hssColumn(i);
