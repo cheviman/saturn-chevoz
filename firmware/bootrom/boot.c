@@ -3,10 +3,11 @@
  * Description: chevoz's own boot ROM, for the checks alone (#335): it sets the SH-2's on-chip registers, puts up
  *              the services libjanus calls, reads IP.BIN and the root's first file off the disc through the CD
  *              block and starts that program. It is NOT the console's BIOS, which stays the judge of the start: no
- *              logo, no security code (the IP.BIN's is not run), no region check, no backup library, no CD player.
- * Version:     0.1.0
+ *              logo, no security code (the IP.BIN's is not run), no region check, no CD player. Its backup library is its
+ *              own (backup.c).
+ * Version:     0.2.0
  * Created:     26-12-2026
- * Modified:    26-12-2026
+ * Modified:    27-12-2026
  * Author:      Sebastian Toyos
  *
  * Sources: the SH7604 hardware manual and the SH C ABI; the SCU, SMPC (ST-169-R1) and VDP2 (ST-058-R2) manuals; spec/cdblock for the
@@ -105,6 +106,7 @@
 extern void rte_entry(void);
 extern void exception_entry(void);
 extern const char scu_stubs[];
+extern void backup_init(void *library, void *work, uint8_t *devices);
 void scu_dispatch(uint32_t source) __attribute__((used));
 extern void __attribute__((noreturn)) enter(uint32_t pc, uint32_t stack, uint32_t sr, uint32_t vbr);
 void fail(uint32_t why) __attribute__((noreturn, used));
@@ -558,7 +560,7 @@ static void work_ram_services(void)
 	REG32(SVC_SCU_MASK_SET) = (uint32_t)scu_mask_set;
 	REG32(SVC_SCU_MASK_CHANGE) = (uint32_t)scu_mask_change;
 	REG32(SVC_CD_PLAYER) = (uint32_t)no_service;
-	REG32(SVC_BACKUP_INIT) = (uint32_t)no_service;
+	REG32(SVC_BACKUP_INIT) = (uint32_t)backup_init;
 }
 
 void __attribute__((noreturn)) reset_c(void)

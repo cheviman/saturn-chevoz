@@ -4,7 +4,7 @@
  *              services, and the failures the ROM shows.
  * Version:     0.1.0
  * Created:     26-12-2026
- * Modified:    26-12-2026
+ * Modified:    27-12-2026
  * Author:      Sebastian Toyos
  */
 #ifndef CHEVOZ_BOOTROM_H
@@ -35,7 +35,9 @@
 #define SVC_SCU_MASK_SET	0x06000340
 #define SVC_SCU_MASK_CHANGE	0x06000344
 #define SVC_SCU_MASK		0x06000348
-/* The backup library's BUP_Init (saturn-fullset docs/decisions.md: Jo calls through it). */
+/* The backup library (backup.c): where its init leaves its table of functions, and the init itself (libjanus's
+ * bup.c; saturn-fullset docs/decisions.md: Jo calls through it). */
+#define SVC_BACKUP_TABLE	0x06000354
 #define SVC_BACKUP_INIT		0x06000358
 /* libjanus's __BIOS_DEFAULT_HANDLER (bios-internal.h): the SCU handler nothing has set, a function. */
 #define DEFAULT_HANDLER		0x0600083C

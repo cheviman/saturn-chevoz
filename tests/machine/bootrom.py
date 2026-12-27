@@ -39,14 +39,20 @@ CHECKS = ["start", "file", "IP.BIN at 06002000", "clock mode and mask at start",
 	"a handler's own mask change stays"]
 
 
-def program(gcc, objcopy, work):
-	"""The first file: the program, with main first (its .text.startup), and the pattern at PATTERN_AT."""
+def compile_program(gcc, objcopy, work, source):
+	"""A program of this folder linked at PROGRAM_AT, its main first (.text.startup): the bytes."""
 	(work / "program.ld").write_text(LINKER, encoding="ascii")
 	elf, binary = work / "program.elf", work / "program.bin"
-	subprocess.run([gcc, "-m2", "-mb", "-Os", "-ffreestanding", "-nostdlib", "-Wall", "-I", str(ROM_SOURCES),
-		"-T", str(work / "program.ld"), str(HERE / "bootrom_program.c"), "-lgcc", "-o", str(elf)], check=True)
+	subprocess.run([gcc, "-m2", "-mb", "-Os", "-ffreestanding", "-nostdlib", "-fno-tree-loop-distribute-patterns",
+		"-Wall", "-I", str(ROM_SOURCES), "-T", str(work / "program.ld"), str(HERE / source), "-lgcc", "-o", str(elf)],
+		check=True)
 	subprocess.run([objcopy, "-O", "binary", str(elf), str(binary)], check=True)
-	code = binary.read_bytes()
+	return binary.read_bytes()
+
+
+def program(gcc, objcopy, work):
+	"""The first file: the program and the pattern at PATTERN_AT."""
+	code = compile_program(gcc, objcopy, work, "bootrom_program.c")
 	assert len(code) <= PATTERN_AT - PROGRAM_AT
 	words = b"".join(struct.pack(">I", i * PATTERN_STEP & 0xFFFFFFFF) for i in range(PATTERN_WORDS))
 	return code.ljust(PATTERN_AT - PROGRAM_AT, b"\0") + words
@@ -102,11 +108,11 @@ def disc(folder, name, header, file):
 	return cue
 
 
-def boot(headless, rom, cue, last):
-	"""The run's SCI text and log: to the SCI's line `last`, or FRAMES frames."""
+def boot(headless, rom, cue, last, extra=()):
+	"""The run's SCI text and log: to the SCI's line `last`, or FRAMES frames; `extra`: more options."""
 	sci = cue.with_suffix(".sci")
 	sci.unlink(missing_ok=True)
-	r = subprocess.run([headless, str(cue), str(FRAMES), rom, "--sci-out", str(sci), "--sci-until", last],
+	r = subprocess.run([headless, str(cue), str(FRAMES), rom, "--sci-out", str(sci), "--sci-until", last, *extra],
 		capture_output=True, text=True, errors="replace")
 	# --sci-out has a line a character: the frame, the SH-2, its cycle and the byte in hex.
 	rows = sci.read_text(encoding="ascii").split("\n") if sci.is_file() else []
