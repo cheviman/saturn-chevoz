@@ -117,11 +117,47 @@ From htmlsaturn's probes, which find these without knowing which game it is:
 The native emulator has `dsp-ring-overwrite` as `chevoz_headless --dsp-ring-notices` and `load`'s `dsp_ring_notices` (#328,
 `src/scsp/ring_watch.h`): off or logged, once for each program and ring; it doesn't stop the run.
 
-The native emulator sets each of `stuck-wait`, `illegal-opcode`, `unknown-mmio` (its `unknown-write`),
-`address-error` (the CPU's, not a DMA's) and `watchdog-reset` to off, log or stop: `--alert <kind>=<mode>`, or the
-MCP's `alerts` with `kind` and `mode` (#92). Stop ends the run at that frame's end, pausing a debugging session, and
-writes a folder under `--alert-dump`'s (`alert.txt`, `screen.png`, the chips' memories and both work RAMs). The rest of
-this section's table is not built.
+The native emulator sets each kind below to off, log or stop: `--alert <kind>=<mode>`, the MCP's `alerts` with `kind`
+and `mode`, or the window's Debugger panel (#92). Stop ends the run at that frame's end, pausing a debugging session,
+and writes a folder under `--alert-dump`'s (`alert.txt`, `screen.png`, the chips' memories and both work RAMs). Every
+kind is `log` by default but `pulse`, which a program does on purpose. A condition the machine meets is told four
+times a kind at most.
+
+| kind | raised when |
+|---|---|
+| `stuck-wait` | below |
+| `illegal-opcode` | an SH-2's or the 68000's code no instruction has |
+| `address-error` | an SH-2's, by its own access (a DMAC's is `dma-bad-transfer`) |
+| `watchdog-reset` | as above |
+| `unknown-write` | `unknown-mmio`, for writes alone (reads: `--log-source mmio`) |
+| `vdp1-bad-command` | a command of type CH-FH ends the list, or a list loops past the VRAM's tables |
+| `vdp1-overload` | the frame buffer changes with the list's end not fetched |
+| `dma-vdp1-list` | an SCU or SH-2 DMA starts into a command table the drawing in progress has still to read (#2) |
+| `vram-out-of-range` | the back screen's, the line screen's or the rotation parameters' table starts past a 4 Mbit VRAM |
+| `scu-dsp-undefined` | an ALU operation, a load or jump condition or a command there is none of |
+| `dma-bad-transfer` | an SCU DMA the engine refuses (DMA-illegal, or an indirect entry's hold), a DMAC address error |
+| `rom-write` | a write to the boot ROM, or to EDSR, LOPR, COPR, MODR, TVSTAT, HCNT or VCNT |
+| `sound-ram-overrun` | the 68000 or the SCSP's DSP addresses past the 512 KB |
+| `cd-command-overlap` | a CD block command written before the one before it was answered |
+| `cd-buffer-full` | HIRQ's BFUL rises |
+| `unknown-command` | an SMPC or CD block command outside the emulated table |
+| `cpu-halted-or-asleep` | an SH-2 halted, or asleep for the stuck wait's frames with no data access |
+| `68k-dead` | the sound 68000 halted, or running past sound RAM |
+| `pulse` | a VDP1 or VDP2 register written and put back within a frame |
+
+Left out, each for what isn't known or isn't an event of one run:
+
+- `vdp2-bad-pattern`: which cycle patterns the chip cannot serve is a set of timing rules this emulator does not
+  model and nobody has measured; an alert would be a guess.
+- #2's VRAM access out of the drawing window: neither #2 nor the manuals define an access that is not allowed (the
+  chips make the CPU wait).
+- `self-modifying-code`: it needs a mark on each cache line of whether the CPU fetched from it, on the fetch's path.
+- `audio-underrun`: the host's audio device running dry, not the machine.
+- `dsp-ring-overwrite`: exists apart (`--dsp-ring-notices`), logged once, with no stop.
+- `divergence`: needs a reference run; `--frame-hashes` compares two.
+- `orphan`: a property of the emulator's source.
+- The planes', characters' and coefficients' addresses past VRAM, the zero or unaligned DMA count (both legal to the
+  SCU) and a ROM cartridge's writes (none is emulated).
 
 The native emulator has `stuck-wait` for the SH-2s as `chevoz_headless --alerts` (#8, `src/debug/event_watch.h`): one
 instruction reading one address that gives the same value for 300 frames (`--alert-wait-frames`), in passes all alike

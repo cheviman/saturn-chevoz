@@ -401,7 +401,7 @@ void Vdp1::plot()   //!wip, 03-12-2026
         // (Step 9, 3.1, p. 29: framing restarts the drawing).
         //? Whether the console stops the drawing at the change or lets it run on into the bank now displayed is not
         //? in the manual in so many words and not measured: the BEF text is read as the drawing ending there.
-        this->_cutDrawing(now);
+        this->_cutDrawing(now, true);
         // BEF <- CEF and CEF <- 0 "when the frame buffer is changed", LOPR <- COPR with them (4.6, 4.7, p. 52-54).
         this->_setReg(VDP1_EDSR, this->_reg(VDP1_EDSR) >> 1);
         this->_setReg(VDP1_LOPR, this->_reg(VDP1_COPR));
@@ -558,10 +558,12 @@ void Vdp1::_beginDrawing(int64_t now)
 
 // The drawing in progress ends at `now` without its draw end: a frame change, a new start or ENDR. COPR keeps the
 // table it was at (4.8, p. 55); CEF stays 0 and no interrupt comes.
-void Vdp1::_cutDrawing(int64_t now)
+void Vdp1::_cutDrawing(int64_t now, bool atChange)
 {
 	if(!this->_activeDraw) return;
 	this->walkTo(now);   // the tables fetched before the cut are drawn
+	if(atChange && SystemBus::alertHook && this->_activeDraw && (this->_drawEndAt < 0 || this->_drawEndAt > now))
+		SystemBus::alertHook("vdp1-overload", 0x05C00000 + this->_drawAddr, 32, "the VDP1's list was not drawn by the frame's change");
 	this->bus->plan->cancel(EV_VDP1_END);
 	this->_drawEndAt = -1;
 	this->_activeDraw = false;
@@ -1141,6 +1143,7 @@ bool Vdp1::_drawCommands(double budget, int64_t until)
 		// mode left it past any limit (#172).
 		if(timed && guard >= VDP1_VRAM_TABLES)
 		{
+			if(SystemBus::alertHook) SystemBus::alertHook("vdp1-bad-command", 0x05C00000 + addr, 32, "a VDP1 command list that loops");
 			this->_drawAddr = addr; this->_drawGuard = guard; this->_drawReturn = addrReturn;
 			this->_drawAt = this->_drawUntil;
 			return false;
@@ -1228,6 +1231,7 @@ bool Vdp1::_drawCommands(double budget, int64_t until)
 					// The drawing FINISHED (badly): without CEF and without Draw End, but finished — if
 					// it stayed active, the next segment would resume it and walk it again.
 					// On the clock its COPR was set at its fetch, and drawEnded stays -1.
+					if(SystemBus::alertHook) SystemBus::alertHook("vdp1-bad-command", 0x05C00000 + tableAt, 32, "a VDP1 command of an undefined type ends its list");
 					if(this->dotRecord) this->_recordTable(tableAt);
 					this->_activeDraw = false;
 					return true;

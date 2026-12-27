@@ -108,6 +108,13 @@ namespace
 // The environment variable that gives the drive when no --drive does (#235, #283).
 #define CHEVOZ_DRIVE_ENV "CHEVOZ_DRIVE"
 
+// --log-chip and --log-frames (#92): what of the log's lines stderr gets.
+static debug::LogFilter stderrLines;
+static void printLogLine(const std::string& line)
+{
+	if(stderrLines.passes(debug::logLineOf(debug::LogLevel::INFO, line))) std::cerr << line << std::endl;
+}
+
 int main(int argc, char** argv)
 {
 	// --log-source <mmio|cdblock|loader> (#92), with any mode, taken out before the mode reads its options: its lines
@@ -119,6 +126,23 @@ int main(int argc, char** argv)
 		int kept = 1;
 		for(int i = 1; i < argc; i++)
 		{
+			if(std::string(argv[i]) == "--log-chip")
+			{
+				stderrLines.chip = i + 1 < argc ? argv[++i] : "";
+				bool known = false;
+				for(const char* chip : debug::LOG_CHIPS) known = known || stderrLines.chip == chip;
+				if(!known) { std::cerr << "HEADLESS: --log-chip is master, slave, 68000, SCU, VDP1, VDP2, SCSP, SMPC or \"CD block\"" << std::endl; return 2; }
+				continue;
+			}
+			if(std::string(argv[i]) == "--log-frames")
+			{
+				long long from = -1, to = -1;
+				const char* range = i + 1 < argc ? argv[++i] : "";
+				if(std::sscanf(range, "%lld-%lld", &from, &to) < 1 || from < 0) { std::cerr << "HEADLESS: --log-frames is <first>[-<last>]" << std::endl; return 2; }
+				stderrLines.from = from;
+				stderrLines.to = to;
+				continue;
+			}
 			if(std::string(argv[i]) != "--log-source") { argv[kept++] = argv[i]; continue; }
 			try
 			{
@@ -127,7 +151,7 @@ int main(int argc, char** argv)
 			catch(const std::invalid_argument& e) { std::cerr << "HEADLESS: --log-source: " << e.what() << std::endl; return 2; }
 			if(!mcp) debug::setLogTapWriter([](const std::string& line)
 			{
-				std::cerr << line << std::endl;
+				printLogLine(line);
 				debug::runLog().add(debug::LogLevel::INFO, line);
 			});
 		}
@@ -243,7 +267,7 @@ int main(int argc, char** argv)
 			if(alertsOptions.on)
 				alerts = std::make_unique<Alerts>(alertsOptions, false, [logLines](const std::string& line) {
 					debug::runLog().add(debug::LogLevel::INFO, line);
-					if(logLines) std::cerr << line << std::endl;
+					if(logLines) printLogLine(line);
 				});
 			debug::Session session;
 			if(alerts) session.setEventWatch(&alerts->watch());
@@ -295,8 +319,9 @@ int main(int argc, char** argv)
 			std::cerr << "  --record <file>: the run's input written as it goes, one JSON line per frame whose input changed: the fields --input set and what the SMPC hands the program for each port, its peripheral IDs and data (ST-169-R1 figure 3.10), after a header with the disc, the BIOS, the emulator and the state the run started from (headless/replay.h has the format) (#261)" << std::endl;
 			std::cerr << "  --replay <file>: the input of a --record file fed back in its frames, through --input's fields, instead of --input's; every frame, the bytes the SMPC hands are checked against the recording's, and a difference is a FAIL; a recording made from a state needs the same --load-state, and one made with other backup memories the same images (--backup, --cart-backup, --cart-flash); its cartridge and region are taken from it when --cart says nothing (#261)" << std::endl;
 			std::cerr << "  --log-source mmio|cdblock|loader (once each, any mode): that source's lines on stderr as they happen (off without it): the radar's first access to each address the emulator doesn't consume, the CD block's commands, and what the loader puts in the machine (#92)" << std::endl;
+			std::cerr << "  --log-chip <chip>, --log-frames <first>[-<last>]: of the log's lines on stderr, those that name the chip (master, slave, 68000, SCU, VDP1, VDP2, SCSP, SMPC, \"CD block\") and those of those frames (#92)" << std::endl;
 			std::cerr << "  --alerts: a line of the run's log (--log, the MCP's log, Saturn Explorer's) for each SH-2 that waits on an address nothing changes for --alert-wait-frames frames (300 by default), with its chip and register, for each undefined instruction and for each write no device takes, one for each PC and address, 32 at most; the program sees the same machine with or without it (#8)" << std::endl;
-			std::cerr << "  --alert <kind>=off|log|stop: what is done with a kind of alert (stuck-wait, illegal-opcode, unknown-write, address-error, watchdog-reset; log by default), and --alerts on; stop ends the run at that frame's end (a debugging session pauses) and writes a dump of the machine into --alert-dump's folder, alert-dumps by default (#92)" << std::endl;
+			std::cerr << "  --alert <kind>=off|log|stop: what is done with a kind of alert (stuck-wait, illegal-opcode, unknown-write, address-error, watchdog-reset, vdp1-bad-command, vdp1-overload, dma-vdp1-list, vram-out-of-range, scu-dsp-undefined, dma-bad-transfer, rom-write, sound-ram-overrun, cd-command-overlap, cd-buffer-full, unknown-command, cpu-halted-or-asleep, 68k-dead, pulse; log by default, pulse off), and --alerts on; stop ends the run at that frame's end (a debugging session pauses) and writes a dump of the machine into --alert-dump's folder, alert-dumps by default (#92)" << std::endl;
 			std::cerr << "  --annotate <url>: with --alerts, each event's context sent to an OpenAI-style server on this machine (http://127.0.0.1:<port>[/v1/chat/completions]; no other host is taken) and its answer written to the log, never run; --annotate-timeout seconds for each (120), --annotate-model its \"model\", --annotate-no-image without the screenshot. --annotate-code adds the instructions around the PC: with a commercial game loaded that is the game's own code (#8)" << std::endl;
 			std::cerr << "  --scsp-keys: every key on and off a slot takes, and every write of a sounding slot's pitch, level or place (cheviman/saturn-fullset#203), keyed on or in its release, and every release's end (cheviman/saturn-fullset#208), one text line \"<frame> <sample> <on|off|set|end> <slot> <the slot's 16 register words>\", sample being the index in --audio's WAV of the first sample after it (scsp_keys.h has the format) (#61)" << std::endl;
 			std::cerr << "  --dsp-ring-notices: a line on stderr when the SCSP's DSP writes its ring buffer over sound RAM that a CPU or the SCU's DMA wrote since the DSP's program (MPRO) or its RBP and RBL were set, once for each program and ring: the frame, the byte, who had written it and the ring; the run's end says how many there were (#328)" << std::endl;
@@ -798,7 +823,7 @@ int main(int argc, char** argv)
 		for(int i = 4; i < argc; i++)
 			if(std::string(argv[i]) == "--log") logLines = true;
 		debug::SciLog sciLog;
-		if(logLines) sciLog.attach(*cpu, *cpuSlave, [](const std::string& line) { std::cerr << line << std::endl; });
+		if(logLines) sciLog.attach(*cpu, *cpuSlave, [](const std::string& line) { printLogLine(line); });
 		// The Mednafen debug port (#62): the bus's own hook, which reset() doesn't touch.
 		MednafenDebugWriter mednafenDebug;
 		if(!mednafenDebugPath.empty())
@@ -1013,7 +1038,7 @@ int main(int argc, char** argv)
 			// Lines of the run's log, on stderr with --log as the programs' are.
 			alerts = std::make_unique<Alerts>(alertsOptions, true, [logLines](const std::string& line) {
 				debug::runLog().add(debug::LogLevel::INFO, line);
-				if(logLines) std::cerr << line << std::endl;
+				if(logLines) printLogLine(line);
 			});
 			if(!logLines) std::cerr << "HEADLESS: the alerts are lines of the run's log: --log prints them" << std::endl;
 		}

@@ -47,13 +47,20 @@ M68k::M68k(SystemBus* bus) : bus(bus)
 	auto& R = bus->soundRam;
 	const uint32_t M = 0x7FFFF;   // sound RAM: 512 KB
 
+	// The alerts' sound-ram-overrun (#92): the 512 KB repeat up to the SCSP's registers at 100000H, so an address past
+	// them there reads and writes the RAM again.
+	const auto past = [](uint32_t a, uint32_t size)
+	{
+		if((a & 0x180000) == 0x080000 && SystemBus::alertHook) SystemBus::alertHook("sound-ram-overrun", a, size, "the 68000 addresses past sound RAM's 512 KB");
+	};
+
 	// Memory interface EstyJs expects (big-endian, like the 68000).
-	this->memory.readByte  = [this, bus, &R, M](uint32_t a) -> uint32_t { return (a & 0x100000) ? bus->scspRead68k(a, 1, this->cpu->tot_cycles) : R[a & M]; };
-	this->memory.readWord  = [this, bus, &R, M](uint32_t a) -> uint32_t { return (a & 0x100000) ? bus->scspRead68k(a, 2, this->cpu->tot_cycles) : ((static_cast<uint32_t>(R[a & M]) << 8) | R[(a + 1) & M]); };
-	this->memory.readLong  = [this, bus, &R, M](uint32_t a) -> uint32_t { return (a & 0x100000) ? bus->scspRead68k(a, 4, this->cpu->tot_cycles) : ((static_cast<uint32_t>(R[a & M]) << 24) | (static_cast<uint32_t>(R[(a + 1) & M]) << 16) | (static_cast<uint32_t>(R[(a + 2) & M]) << 8) | R[(a + 3) & M]); };
-	this->memory.writeByte = [this, bus, &R, M](uint32_t a, uint32_t v) { if(a & 0x100000) bus->scspWrite68k(a, v, 1, this->cpu->tot_cycles); else R[a & M] = v & 0xFF; };
-	this->memory.writeWord = [this, bus, &R, M](uint32_t a, uint32_t v) { if(a & 0x100000) bus->scspWrite68k(a, v, 2, this->cpu->tot_cycles); else { R[a & M] = (v >> 8) & 0xFF; R[(a + 1) & M] = v & 0xFF; } };
-	this->memory.writeLong = [this, bus, &R, M](uint32_t a, uint32_t v) { if(a & 0x100000) bus->scspWrite68k(a, v, 4, this->cpu->tot_cycles); else { R[a & M] = (v >> 24) & 0xFF; R[(a + 1) & M] = (v >> 16) & 0xFF; R[(a + 2) & M] = (v >> 8) & 0xFF; R[(a + 3) & M] = v & 0xFF; } };
+	this->memory.readByte  = [this, bus, &R, M, past](uint32_t a) -> uint32_t { past(a, 1); return (a & 0x100000) ? bus->scspRead68k(a, 1, this->cpu->tot_cycles) : R[a & M]; };
+	this->memory.readWord  = [this, bus, &R, M, past](uint32_t a) -> uint32_t { past(a, 2); return (a & 0x100000) ? bus->scspRead68k(a, 2, this->cpu->tot_cycles) : ((static_cast<uint32_t>(R[a & M]) << 8) | R[(a + 1) & M]); };
+	this->memory.readLong  = [this, bus, &R, M, past](uint32_t a) -> uint32_t { past(a, 4); return (a & 0x100000) ? bus->scspRead68k(a, 4, this->cpu->tot_cycles) : ((static_cast<uint32_t>(R[a & M]) << 24) | (static_cast<uint32_t>(R[(a + 1) & M]) << 16) | (static_cast<uint32_t>(R[(a + 2) & M]) << 8) | R[(a + 3) & M]); };
+	this->memory.writeByte = [this, bus, &R, M, past](uint32_t a, uint32_t v) { past(a, 1); if(a & 0x100000) bus->scspWrite68k(a, v, 1, this->cpu->tot_cycles); else R[a & M] = v & 0xFF; };
+	this->memory.writeWord = [this, bus, &R, M, past](uint32_t a, uint32_t v) { past(a, 2); if(a & 0x100000) bus->scspWrite68k(a, v, 2, this->cpu->tot_cycles); else { R[a & M] = (v >> 8) & 0xFF; R[(a + 1) & M] = v & 0xFF; } };
+	this->memory.writeLong = [this, bus, &R, M, past](uint32_t a, uint32_t v) { past(a, 4); if(a & 0x100000) bus->scspWrite68k(a, v, 4, this->cpu->tot_cycles); else { R[a & M] = (v >> 24) & 0xFF; R[(a + 1) & M] = (v >> 16) & 0xFF; R[(a + 2) & M] = (v >> 8) & 0xFF; R[(a + 3) & M] = v & 0xFF; } };
 
 	// With the DSP's ring watched (#328) each write to sound RAM is told to the watch after it is made; without it, the
 	// writes are the ones above, which ask nothing. Chosen as the 68000 is made; the watch may be let go of after.

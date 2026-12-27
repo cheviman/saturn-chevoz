@@ -33,6 +33,8 @@ namespace debug
 	constexpr int STUCK_WAIT_FRAMES = 300;
 	// The most events of one power-on: each costs a context, and with an annotator a request.
 	constexpr size_t EVENTS_MOST = 32;
+	// The most of one kind among the machine's conditions: a loop that walks past a memory would take them all.
+	constexpr int EVENTS_OF_A_KIND = 4;
 
 	// What is done with a kind of alert (#92, docs/debug-contract.md section 5): nothing, a line, or a line and the
 	// run stops at that frame's end.
@@ -58,10 +60,10 @@ namespace debug
 	struct Event
 	{
 		int number = 0;             // from 1, in the order met
-		// "stuck-wait", "illegal-opcode", "unknown-write", "address-error", "watchdog-reset", "breakpoint"
+		// One of alertKinds(), or "breakpoint"
 		std::string kind;
 		int64_t frame = 0;
-		std::string cpu;            // "master", "slave", "dma"
+		std::string cpu;            // "master", "slave", "68000", "dma", or the device's own ("vdp1", "cd", ...)
 		std::string summary;        // one line: what, on which register and chip, at which PC
 		// The stuck wait's: what it reads. 0 and "" for the others but the address of a write.
 		uint32_t address = 0, value = 0, size = 0, pc = 0;
@@ -81,8 +83,7 @@ namespace debug
 			bool screenshot = false;
 			std::map<std::string, AlertMode> modes;    // by kind; one not named is Log
 		};
-		// One at a time: it takes Sh2's illegalHook, addressErrorHook and watchdogHook and
-		// SystemBus::unknownWriteHook while it lives.
+		// One at a time: it takes the hooks of Sh2, M68kCore and SystemBus while it lives.
 		explicit EventWatch(const Options& options);
 		~EventWatch();
 		EventWatch(const EventWatch&) = delete;
@@ -101,6 +102,9 @@ namespace debug
 		// The SH-2's address error (SH7604 hardware manual, table 4.6), and its watchdog's overflow with a reset.
 		void addressError(Sh2& c, uint32_t address, uint32_t size);
 		void watchdogReset(Sh2& c);
+		// A condition the machine met (SystemBus::alertHook), and a 68000's code no instruction has.
+		void machine(const char* kind, uint32_t address, uint32_t size, const char* what);
+		void illegal68k(uint32_t pc, uint16_t opcode);
 
 		AlertMode mode(const std::string& kind) const;
 		// From the next event on; a stop gathers its context and screen for the dump.
@@ -144,11 +148,17 @@ namespace debug
 		{
 			std::unordered_map<uint64_t, Poll> polls;    // by (pc << 32) | address
 			uint64_t sum = 0, count = 0;
+			uint64_t countAtFrame = 0;      // `count` as the last frame ended
+			int asleep = 0;                 // frames in a row asleep with no access
 		};
 		static constexpr size_t RECENT = 64;
 
 		void raise(Event event, Sh2* c);
 		void gather(Event& event, Sh2* c);
+		void pulse(uint32_t address, uint32_t size);
+		void dmaOverList(uint32_t address, uint32_t size, const char* by);
+		// What a frame's end alone shows: the processors stopped and the tables outside VRAM.
+		void frameState();
 		void deliver();
 
 		Options options_;
@@ -162,6 +172,11 @@ namespace debug
 		std::set<std::tuple<std::string, int, uint32_t, uint32_t>> told_;    // kind, cpu, pc, address
 		std::vector<Event> events_;
 		std::vector<Event> pending_;    // met inside a frame, delivered at its end
+		// The pulse's: each VDP register word written in the frame, what it held when the frame began and whether it
+		// has held anything else since. `held_` is the registers as the last frame left them.
+		std::map<uint32_t, bool> written_;
+		std::map<std::string, int> raisedOf_;     // the machine's conditions, by kind
+		std::array<std::vector<uint8_t>, 2> held_;
 	};
 }
 }
