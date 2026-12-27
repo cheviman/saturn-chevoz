@@ -1,7 +1,7 @@
 /*
  * Name:         play_end.cpp
- * Description:  A data play's end with the drive taking its time (#180, #354): a Play from a pause, the seek's length
- *               swept over two sector periods, and at every one the Pause reaches the drive and the block reports the
+ * Description:  A data play's end with the drive taking its time (#180, #354): a Play from a pause, with the console's
+ *               seek or, with `sweep` (the slow tests), the seek's length swept over two sector periods; at every one the Pause reaches the drive and the block reports the
  *               pause at the frame after the range. The image runs on the SH-1 board alone, its drive's own disc.
  *               Also counted: strobes the SH-1 did not answer in time within a command's own bytes, which the drive
  *               drops the command for. And that the checksum and the answer leave their strobes as soon as a command
@@ -17,6 +17,7 @@
 #include <cstdio>
 #include <fstream>
 #include <iterator>
+#include <string>
 #include <vector>
 
 namespace
@@ -183,9 +184,10 @@ namespace
 
 int main(int argc, char** argv)
 {
-	if(argc != 2)
+	const bool sweep = argc == 3 && std::string(argv[2]) == "sweep";
+	if(argc != 2 && !sweep)
 	{
-		std::printf("usage: %s cdblock_fw.bin\n", argv[0]);
+		std::printf("usage: %s cdblock_fw.bin [sweep]\n", argv[0]);
 		return 2;
 	}
 	std::ifstream in(argv[1], std::ios::binary);
@@ -235,7 +237,8 @@ int main(int argc, char** argv)
 
 	int runs = 0, failed = 0;
 	unsigned missed = 0;
-	for(uint32_t more = 0; more < 2 * PERIOD; more += STEP, runs++)
+	// Without `sweep`, the console's seek alone.
+	for(uint32_t more = 0; more < (sweep ? 2 * PERIOD : STEP); more += STEP, runs++)
 	{
 		cdblock_board* b = cdblock_clone(boot);
 		seekCycles = SEEK + more;
