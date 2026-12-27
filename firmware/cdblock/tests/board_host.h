@@ -52,17 +52,29 @@ namespace
 		saturn::CdReader reader;
 		std::unique_ptr<saturn::SystemBus> bus = std::make_unique<saturn::SystemBus>();
 
+		// Without the board, the high-level CD block on its own time: 150 drive steps a second (2x), a report each field.
+		bool high = false;
+		double field = 0;
+
+		void segment()
+		{
+			const int64_t cycles = bus->clockHz() / SEGMENTS_A_SECOND;
+			bus->smpcTick(cycles);
+			if(!high) { bus->cdBoardRun(cycles); return; }
+			bus->cdTick(150.0 / SEGMENTS_A_SECOND);
+			field += 60.0 / SEGMENTS_A_SECOND;
+			while(field >= 1) { bus->cdPeriodic(); field -= 1; }
+		}
+
 		void run(double seconds)
 		{
-			const int64_t segment = bus->clockHz() / SEGMENTS_A_SECOND;
-			for(double t = 0; t < seconds; t += 1.0 / SEGMENTS_A_SECOND) bus->cdBoardRun(segment);
+			for(double t = 0; t < seconds; t += 1.0 / SEGMENTS_A_SECOND) segment();
 		}
 
 		bool until(uint16_t flags, double seconds)
 		{
-			const int64_t segment = bus->clockHz() / SEGMENTS_A_SECOND;
 			for(double t = 0; t < seconds && (bus->readWord(HIRQ) & flags) != flags; t += 1.0 / SEGMENTS_A_SECOND)
-				bus->cdBoardRun(segment);
+				segment();
 			return (bus->readWord(HIRQ) & flags) == flags;
 		}
 

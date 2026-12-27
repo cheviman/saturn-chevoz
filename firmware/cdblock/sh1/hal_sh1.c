@@ -48,7 +48,7 @@
 #define DMAC_DAR0 REG32(0x05ffff44u)
 #define DMAC_TCR0 REG16(0x05ffff4au)
 #define DMAC_CHCR0 REG16(0x05ffff4eu)
-#define CHCR_SECTOR 0x4309
+#define CHCR_SECTOR 0x430d    /* with its end's interrupt */
 #define SECTOR_WORDS 1170
 
 /* DMAC channel 1. */
@@ -88,12 +88,17 @@
 #define ITU_TSTR REG8(0x05ffff00u)
 #define ITU0_TCR REG8(0x05ffff04u)
 #define ITU0_TSR REG8(0x05ffff07u)
+#define ITU0_TCNT REG16(0x05ffff08u)
 #define ITU0_GRA REG16(0x05ffff0au)
 #define TCR_CLEAR_ON_GRA_PHI_8 0x23
-#define TICK_COUNTS 25000
 
 /* The levels of spec/cdblock/board.md section 5: the DMA channels at 8, so that a host reading is not held behind the
  * link's, which are at 6, both, as they share the frame's state. */
+__attribute__((interrupt_handler)) void cdfw_vector_dma0(void)
+{
+	cdfw_isr_sector();
+}
+
 __attribute__((interrupt_handler)) void cdfw_vector_dma1(void)
 {
 	cdfw_isr_xfer();
@@ -163,8 +168,13 @@ void hal_init(void)
 	SCI_SCR = 0x30;
 	ITU3_TIOR = 0x50;
 	ITU0_TCR = TCR_CLEAR_ON_GRA_PHI_8;
-	ITU0_GRA = TICK_COUNTS - 1;
+	ITU0_GRA = HAL_COUNTS - 1;
 	ITU_TSTR = (uint8_t)(ITU_TSTR | 0x01);
+}
+
+uint16_t hal_now(void)
+{
+	return ITU0_TCNT;
 }
 
 int hal_tick(void)
@@ -292,6 +302,11 @@ void hal_sector_arm(uint8_t *p)
 	DMAC_TCR0 = SECTOR_WORDS;
 	hal_decoder_mode(7);
 	DMAC_CHCR0 = CHCR_SECTOR;
+}
+
+uint8_t hal_read_slot(const uint8_t *p)
+{
+	return *(const volatile uint8_t *)p;
 }
 
 int hal_sector_done(void)

@@ -132,7 +132,7 @@ typedef struct
 {
 	uint8_t action;
 	uint8_t data, reading, locking, headers, arrived;   /* a read: its track's kind, the decoder's lock */
-	uint8_t startup, settled, quiet, efls_next, take_fad, scan_direction;
+	uint8_t startup, settled, quiet, efls_next, at_end, ready, ready_status, take_fad, scan_direction;
 	uint8_t count, max, retries;                        /* repeats made and asked, reads again */
 	uint8_t want_track, want_index;                     /* a target by the Q */
 	uint8_t kept_valid;
@@ -150,6 +150,9 @@ typedef struct
 {
 	uint8_t request, filter, table, root_known, last;
 	uint8_t fresh, append, stored;   /* the directory read under way */
+	uint8_t posted, posted_filter;   /* a 70 answered and not yet taken up */
+	uint16_t posted_at;
+	uint32_t posted_fad, posted_sectors;
 	uint16_t count, offset, next_offset;
 	uint32_t first;                  /* the window's first ID */
 	uint32_t root_fad, root_sectors, dir_fad, dir_sectors;
@@ -229,6 +232,7 @@ void cdfw_play_initialize(void);
 /* The standby timer (play.md section 10), once a turn of the main loop. */
 void cdfw_standby_step(void);
 void cdfw_play_lose(void);
+void cdfw_isr_sector(void);   /* a sector has moved into its slot */
 void cdfw_play_report(const uint8_t *r);
 void cdfw_play_step(void);
 void cdfw_play_read(uint32_t from);
@@ -241,6 +245,7 @@ void cdfw_fs_delivered(uint8_t part);
 void cdfw_fs_forget(void);
 void cdfw_fs_abort(void);
 void cdfw_fs_drop(void);
+void cdfw_fs_step(void);
 
 /* auth.c */
 void cdfw_auth_command(const uint16_t cr[4]);   /* E0, E1, E2 */

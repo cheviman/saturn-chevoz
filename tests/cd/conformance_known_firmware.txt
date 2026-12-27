@@ -5,7 +5,6 @@
 #                          delay is put in to match
 #                 no-ring  the case wants a disc without a security ring, and the board's drive is given none for any
 #                          image: what it reads there is the model's
-#                 not-done a file command sent before the one before it is taken up doesn't replace it (files.md)
 # Version:      0.1.0
 # Created:      26-12-2026
 # Modified:     26-12-2026
@@ -31,4 +30,3 @@ auth-no-disc time
 fs-read-directory-0-reads-nothing time
 auth-header-without-ring no-ring
 auth-refused-header-closes-the-gate no-ring
-fs-second-command-replaces-the-first not-done

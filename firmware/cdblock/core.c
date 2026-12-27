@@ -213,6 +213,7 @@ void cdfw_step(void)
 		return;
 	}
 	cdfw_play_step();
+	cdfw_fs_step();
 	cdfw_standby_step();
 	cdfw_run_pending();
 	cdfw_job_step();
@@ -248,7 +249,7 @@ void cdfw_boot(void)
 	cdfw_buffer_reset();
 	cdfw.play.action = ACT_NONE;
 	cdfw.play.reading = cdfw.play.locking = cdfw.play.startup = cdfw.play.kept_valid = 0;
-	cdfw.play.quiet = cdfw.play.count = cdfw.play.efls_next = 0;
+	cdfw.play.quiet = cdfw.play.count = cdfw.play.efls_next = cdfw.play.at_end = cdfw.play.ready = 0;
 	cdfw.standby_left = 0;
 	cdfw_play_reset();
 	cdfw_fs_forget();

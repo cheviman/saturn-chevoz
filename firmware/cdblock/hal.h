@@ -49,6 +49,8 @@ void hal_sector_arm(uint8_t *p);
 int hal_sector_done(void);
 uint8_t hal_sector_status(void);   /* the decoder's status of the sector moved */
 void hal_sector_stop(void);
+/* One of the two slot numbers the sector's interrupt swaps (cdfw.intake, cdfw.spare), read outside it. */
+uint8_t hal_read_slot(const uint8_t *p);
 
 /* The interrupts: DMA channel 1's end, COMREQ's strobe and the link's received byte call cdfw_isr_xfer,
  * cdfw_isr_strobe and cdfw_isr_byte (cdfw.h). Started once the state is set up. */
@@ -61,6 +63,9 @@ void hal_events(void);
 
 /* 1 once for each 10 ms gone by. */
 int hal_tick(void);
+/* A free count of 0.4 us, from 0 to HAL_COUNTS - 1 and round. */
+#define HAL_COUNTS 25000
+uint16_t hal_now(void);
 
 /* The drive link (drive.md sections 1 and 2). */
 int hal_link_strobe(void);        /* a falling edge of COMREQ since the last call */

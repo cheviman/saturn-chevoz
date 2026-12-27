@@ -102,10 +102,30 @@ static void pause_pend(void)
 
 static void stop_intake(void)
 {
+	const uint32_t was = hal_irq_off();
 	PLAY->reading = 0;
 	PLAY->locking = 0;
+	PLAY->at_end = 0;
+	PLAY->ready = 0;
 	hal_sector_stop();
 	hal_decoder_mode(0);
+	hal_irq_restore(was);
+}
+
+/* A sector has moved into the intake slot: the channel goes to the other one here, as the next sector's header may
+ * be tens of microseconds away, and a command being answered takes longer. With the one before not yet taken the
+ * channel is armed over this one, which is then missed like any sector not read. */
+void cdfw_isr_sector(void)
+{
+	if (!PLAY->ready)
+	{
+		const uint8_t filled = cdfw.intake;
+		PLAY->ready_status = hal_sector_status();
+		cdfw.intake = cdfw.spare;
+		cdfw.spare = filled;
+		PLAY->ready = 1;
+	}
+	hal_sector_arm(cdfw_slot(cdfw.intake) + 12);
 }
 
 /* The position of the target while the drive goes to it (interface.md 4.2). */
@@ -642,6 +662,11 @@ static void playing(const uint8_t *r)
 			PLAY->headers = 0;
 		}
 	}
+	if (PLAY->at_end)
+	{
+		range_done();
+		return;
+	}
 	if (r[0] & 0x04)
 	{
 		take_q(r, !PLAY->data);
@@ -870,7 +895,13 @@ static void take_sector(uint8_t filled, uint8_t status)
 	if (PLAY->action != ACT_PLAY)
 		return;
 	if (host && PLAY->next >= range_end())
-		range_done();
+	{
+		/* The end is found as the drive passes it, a sector period on: until then the status is still PLAY, and the
+		 * PEND that follows the pause comes about as late as the console's (play.md 0x10; cd_wait on the console,
+		 * 12,461 FRT ticks after the last CSCT). */
+		hal_sector_stop();
+		PLAY->at_end = 1;
+	}
 	else if (!cdfw.free_count)
 		full();
 }
@@ -896,13 +927,10 @@ void cdfw_play_step(void)
 		}
 		return;
 	}
-	if (hal_sector_done())
+	if (PLAY->ready)
 	{
-		/* The channel first: the next sector's header may be a few microseconds away. */
-		const uint8_t filled = cdfw.intake, status = hal_sector_status();
-		cdfw.intake = cdfw.spare;
-		cdfw.spare = filled;
-		hal_sector_arm(cdfw_slot(cdfw.intake) + 12);
-		take_sector(filled, status);
+		/* The slot taken is the spare: nothing else moves into it while the next sector moves into the intake. */
+		take_sector(cdfw.spare, PLAY->ready_status);
+		PLAY->ready = 0;
 	}
 }
