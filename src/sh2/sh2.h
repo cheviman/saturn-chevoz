@@ -5,9 +5,9 @@
  *                  A line-for-line port of htmlsaturn's sh2.js: the comments there carry the
  *                  hardware facts and are kept in sh2.cpp. The user break controller is not in
  *                  sh2.js: it is written from section 6 of the SH7604 hardware manual (#67).
- *    Version:      0.1.21
+ *    Version:      0.1.22
  *    Created:      16-11-2026
- *    Modified:     26-12-2026 (0.1.21: #307, the bus record the two SH-2s share); 21-12-2026 (0.1.20: #229 and #292, counters); 16-12-2026 (0.1.18: #164, accessHook; 0.1.19: #280,
+ *    Modified:     26-12-2026 (0.1.22: #347, the CCR writes that wait; 0.1.21: #307, the bus record the two SH-2s share); 21-12-2026 (0.1.20: #229 and #292, counters); 16-12-2026 (0.1.18: #164, accessHook; 0.1.19: #280,
  *                  interruptWaiting)
  *    Author:       Sebastian Toyos
  */
@@ -262,9 +262,18 @@ public:
 	std::array<uint8_t, 64> cacheLru;        // each entry's six bits of LRU information (8.4.5, p. 222)
 	bool cacheOn;                            // CCR's CE as the last write to CCR landed
 	uint8_t cacheCcr;                        // CCR as it landed: W1-W0, TW, OD, ID, CE
-	uint32_t ccrDelay = 0;                   // at most the instructions left before a CCR write lands (cheviman/saturn-fullset#242, #154); 0: none pending
+	// The CCR writes that haven't landed yet (cheviman/saturn-fullset#242, #154), oldest first: each lands at its own
+	// time (CCR_LAND_HIT_LONGWORDS), none is dropped because another came (#347).
+	struct CcrPending
+	{
+		uint8_t value = 0;	// what was written
+		uint8_t hits = 0;	// the cache hits of another longword since (#154)
+		uint8_t left = 0;	// at most the instructions left before it lands
+	};
+	static constexpr uint32_t CCR_PENDING = 16;	// CCR_LAND_CAP: no more can wait with one write an instruction
+	std::array<CcrPending, CCR_PENDING> ccrQueue{};
+	uint32_t ccrPending = 0;                 // how many of them wait
 	uint32_t ccrLong = 0;                    // the longword of the last fetch since a CCR write waits (#154)
-	uint32_t ccrHits = 0;                    // the cache hits of another longword since that write (#154)
 	bool cacheThroughRead = false;           // TAS.B's read: cache-through whatever its partition (8.4.4, p. 221)
 	int32_t icLastLine;                      // the fetch shortcut: the last line a fetch hit (addr >> 4), -1 for none
 	// #75: what the last instructions' accesses owe a fetch three on (8 bits each, the last one fetched before

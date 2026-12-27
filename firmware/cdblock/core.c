@@ -112,7 +112,8 @@ static void initialize(const uint16_t cr[4])
 		reset_settings();
 		cdfw_fs_abort();
 		cdfw_play_reset();
-		hal_hirq(HIRQ_INIT_RESET);
+		/* CMOK is in these flags: not while a command sent during the reset still has no answer. */
+		hal_hirq((uint16_t)(hal_command_pending() ? HIRQ_INIT_RESET & ~0x0001 : HIRQ_INIT_RESET));
 	}
 	cdfw_play_initialize();
 }
@@ -212,6 +213,7 @@ void cdfw_step(void)
 		return;
 	}
 	cdfw_play_step();
+	cdfw_standby_step();
 	cdfw_run_pending();
 	cdfw_job_step();
 }
@@ -246,7 +248,8 @@ void cdfw_boot(void)
 	cdfw_buffer_reset();
 	cdfw.play.action = ACT_NONE;
 	cdfw.play.reading = cdfw.play.locking = cdfw.play.startup = cdfw.play.kept_valid = 0;
-	cdfw.play.quiet = cdfw.play.count = 0;
+	cdfw.play.quiet = cdfw.play.count = cdfw.play.efls_next = 0;
+	cdfw.standby_left = 0;
 	cdfw_play_reset();
 	cdfw_fs_forget();
 	cdfw_drive_init();

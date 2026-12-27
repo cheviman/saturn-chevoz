@@ -1,7 +1,9 @@
 """
  *    Name:         cd_drive.py
  *    Description:  The CD block's drive as the debugging core reads it (#320), through chevoz_headless --mcp's cd_drive,
- *                  on the high-level CD block. A boot ROM asks for the status until the drive pauses, sends a Play of a FAD range and
+ *                  on the high-level CD block, or with --firmware
+ *                  on the SH-1 board running that image (#320's other half): there the FAD is the pickup's, within AHEAD sectors of the
+ *                  report's while it plays. A boot ROM asks for the status until the drive pauses, sends a Play of a FAD range and
  *                  then reads CR4 for ever, so the block's periodic reports keep coming. Against those reports, read
  *                  from CR1-CR4 at the same point (the status code and the FAD in CR1 and CR3-CR4): cd_drive's status and
  *                  FAD are the report's, its range the one the Play asked for. A run that reads the drive at every frame
@@ -27,6 +29,8 @@ PERIODIC = 0x20                      # CR1's bit 13: a periodic report
 PAUSE, PLAY = 1, 3                   # status codes, CR1's bits 11-8
 FIRST_FAD, COUNT = 0xA6, 0x400       # the Play's start and its count of sectors
 FRAMES = 420
+AHEAD = 2
+BOARD_FRAMES = 480                   # the board's block takes its startup first
 STATUS = ["busy", "pause", "standby", "play", "seek", "scan", "open", "nodisc", "retry", "error", "fatal"]
 
 
@@ -61,19 +65,31 @@ def run(options):
 	bios = os.path.join(work, "cd-rom.bin")
 	with open(bios, "wb") as f:
 		f.write(boot_rom())
+	frames = BOARD_FRAMES if options.firmware else FRAMES
+	model = "board" if options.firmware else "high-level"
 	disc = os.path.join(work, "cd-disc")
 	mcp.disc_folder(disc)
 	with open(os.path.join(disc, "ABS.TXT"), "wb") as f:    # sectors for the Play to run over
 		f.write(bytes(0x200000))
-	reference = mcp.plain_state(options.headless, work, bios, disc, FRAMES, "cd-plain")
+	load = {"bios": bios, "disc": disc}
+	if options.firmware:
+		load["cdblock_firmware"] = os.path.abspath(options.firmware)
+		reference = None
+	else:
+		reference = mcp.plain_state(options.headless, work, bios, disc, FRAMES, "cd-plain")
 
 	client = mcp.Client(options.headless, os.path.join(work, "mcp-cd.log"))
 	try:
 		listed = {t["name"] for t in client.request("tools/list")["result"]["tools"]}
 		check("cd_drive" in listed, "tools/list has cd_drive")
-		client.data("load", {"bios": bios, "disc": disc})
-		drives, compared, apart = [], [], []
-		for frame in range(1, FRAMES + 1):
+		if reference is None:
+			# The plain run of the board: the same load, run in one go.
+			client.data("load", load)
+			client.data("run", {"frames": frames})
+			reference = mcp.saved(client, os.path.join(work, "cd-plain.state"))
+		client.data("load", load)
+		drives, compared, apart, ahead = [], [], [], set()
+		for frame in range(1, frames + 1):
 			client.data("run", {"frames": 1})
 			d = client.data("cd_drive")
 			drives.append(d)
@@ -82,20 +98,30 @@ def run(options):
 			if status & PERIODIC:
 				fad = (cr[2] & 0xFF) << 16 | cr[3]
 				compared.append((frame, status & 0x0F, fad))
-				if status & 0x0F != d["status_code"] or fad != d["fad"]:
+				if options.firmware:
+					# The board's FAD is the pickup's, the report's the firmware's, up to a report old: while playing the
+					# pickup is there or a few sectors on; on a seek the report gives the target and isn't compared.
+					differs = status & 0x0F == PLAY and not 0 <= d["fad"] - fad <= AHEAD
+					if status & 0x0F == PLAY:
+						ahead.add(d["fad"] - fad)
+				else:
+					differs = fad != d["fad"]
+				if status & 0x0F != d["status_code"] or differs:
 					apart.append((frame, "%04X %04X %04X %04X" % tuple(cr), d["status_code"], d["fad"]))
 		check(mcp.saved(client, os.path.join(work, "cd-read.state")) == reference,
 			"read at every frame, the run ends in the plain run's state, byte for byte")
 	finally:
 		client.close()
 
+	if ahead:
+		print("the pickup ahead of the report while playing, in sectors: %s" % sorted(ahead))
 	playing = [c for c in compared if c[1] == PLAY]
 	check(len(compared) > 100 and len(playing) > 30 and not apart,
 		"%d periodic reports (%d playing): cd_drive's status and FAD are each one's" % (len(compared), len(playing)),
 		"%d reports, apart %s" % (len(compared), apart[:5]))
 	check(len({c[2] for c in playing}) > 30, "the FAD advances while it plays", str(playing[:3]))
 	last = drives[-1]
-	check(last["present"] and last["model"] == "high-level" and not last["audio"] and
+	check(last["present"] and last["model"] == model and not last["audio"] and
 		last["status"] == STATUS[last["status_code"]] and last["play_start"] == {"fad": FIRST_FAD} and
 		last["play_end"] == {"fad": FIRST_FAD + COUNT}, "the range is the Play's, on a data track", json.dumps(last))
 	check(drives[0]["play_start"] == {} and drives[0]["play_end"] == {}, "no range before the Play", json.dumps(drives[0]))
@@ -105,6 +131,7 @@ def main():
 	parser = argparse.ArgumentParser()
 	parser.add_argument("headless")
 	parser.add_argument("work")
+	parser.add_argument("--firmware")
 	options = parser.parse_args()
 	try:
 		run(options)

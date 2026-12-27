@@ -2,9 +2,9 @@
  *    Name:         sh2.cpp
  *    Description:  The SH-2, ported line for line from htmlsaturn's sh2.js (comments kept). Its instructions'
  *                  code is in sh2-ops.h, one handler each, which execute() dispatches to (cheviman/saturn-recomp#4).
- *    Version:      0.2.25
+ *    Version:      0.2.26
  *    Created:      16-11-2026
- *    Modified:     26-12-2026 (0.2.25: #307, the slave takes the bus from the master's recorded cycles; 0.2.24: #313, the SCU's DMA and the DMAC at the CD block board), 22-12-2026 (0.2.23: #189, the comment on what a fetch and a line fill are charged);
+ *    Modified:     26-12-2026 (0.2.26: #347, each CCR write that waits lands; 0.2.25: #307, the slave takes the bus from the master's recorded cycles; 0.2.24: #313, the SCU's DMA and the DMAC at the CD block board), 22-12-2026 (0.2.23: #189, the comment on what a fetch and a line fill are charged);
  *                  21-12-2026 (0.2.22: #323, a module write's late error; 0.2.21: #229 and #292, counters); 16-12-2026
  *                  (0.2.19: #164, accessHook; 0.2.20: #280, interruptWaiting)
  *    Author:       Sebastian Toyos
@@ -780,7 +780,7 @@ void Sh2::requestInterrupt(int32_t level, int32_t vector)
 		this->_frtRecalc(); this->_wdtRecalc(); this->_rtcRecalc();
 		// The cache: CCR is H'00 after a reset (table 8.1, p. 214), the cache off and no CCR write pending. The
 		// arrays are not initialized by a reset (8.5.1, p. 226): the lines stay as they were.
-		this->cacheCcr = 0; this->cacheOn = false; this->ccrDelay = 0; this->icLastLine = -1;
+		this->cacheCcr = 0; this->cacheOn = false; this->ccrPending = 0; this->icLastLine = -1;
 		this->busWait = 0; this->busCarry = 0; this->busFree = 0; this->writeBufFree = 0;   // the cycle counter starts again (#23)
 		this->busHolds.clear(); this->busRan.clear(); this->busRanDone = 0;
 		// And the fetch page shortcut: between the reset and now the memory map could have
@@ -1410,7 +1410,7 @@ uint16_t Sh2::readInstr(uint32_t addr)
 	this->cacheOwedHistory = (this->cacheOwedHistory << CACHE_OWED_BITS) | this->cacheOwedThis;
 	this->cacheOwedThis = 0;
 	// A CCR write not landed yet: a fetch that starts another longword counts (CCR_LAND_HIT_LONGWORDS).
-	if(this->ccrDelay != 0 && (addr & ~CACHE_LONGWORD_MASK) != this->ccrLong) this->_ccrFetch(addr);
+	if(this->ccrPending != 0 && (addr & ~CACHE_LONGWORD_MASK) != this->ccrLong) this->_ccrFetch(addr);
 	const bool sequential = addr == this->lastFetchAddr + CACHE_FETCH_STEP;
 	this->lastFetchAddr = addr;
 	// A fetch that starts a longword in sequence meets the memory access of three instructions before (#75).
@@ -1681,30 +1681,47 @@ void Sh2::_addressArrayWrite(uint32_t addr, uint32_t value, uint32_t size)
 }
 
 // A write to CCR (writeInternal): the reserved bit reads 0 (p. 214) and the write lands with the fetches after it
-// (CCR_LAND_HIT_LONGWORDS). The last fetch is the writing instruction's (or its delay slot's).
+// (CCR_LAND_HIT_LONGWORDS), in the order written. The last fetch is the writing instruction's (or its delay slot's).
+// A write made before an earlier one has landed waits behind it and takes its own time: a flush's CCR off, purge and
+// restore, one after the other, purge (#347: with one pending write, the restore took the purge's place and a stack
+// line stayed stale, so an RTE returned to what the line held).
+//? #154's record (ccr_way 0.1.0) has one write at a time: how two closer than a longword land isn't measured.
+//? The console's row for it: a line read and then changed through the cache-through area; CCR = 0, CCR = 0x10 and
+//? CCR = 1 in three MOV.B with nothing between, from the cache; eight NOPs; the line read: the new value.
 void Sh2::_ccrWrite()
 {
 	this->internalRegs[CCR_OFF] &= static_cast<uint8_t>(~CCR_RESERVED);
-	this->ccrDelay = CCR_LAND_CAP;
+	static_assert(CCR_PENDING == CCR_LAND_CAP, "one write an instruction, and each lands within the cap");
+	// Writes made with no instruction run between them (a test's) fill the queue: the oldest has landed.
+	if(this->ccrPending == CCR_PENDING) this->_ccrLand();
+	this->ccrQueue[this->ccrPending++] = { static_cast<uint8_t>(this->internalRegs[CCR_OFF]), 0, CCR_LAND_CAP };
 	this->ccrLong = this->lastFetchAddr & ~CACHE_LONGWORD_MASK;
-	this->ccrHits = 0;
 }
 
-// A fetch of another longword while a CCR write waits: one that reaches the bus (the cache off as CCR stands, or the
-// cache-through partition) lands it, a cache hit counts towards CCR_LAND_HIT_LONGWORDS (#154). Called before the
-// fetch is made, so the instruction it fetches runs with the write landed.
+// A fetch of another longword while CCR writes wait: one that reaches the bus (the cache off as CCR stands, or the
+// cache-through partition) lands them, a cache hit counts towards each one's CCR_LAND_HIT_LONGWORDS (#154). Called
+// before the fetch is made, so the instruction it fetches runs with what lands here.
 void Sh2::_ccrFetch(uint32_t addr)
 {
 	this->ccrLong = addr & ~CACHE_LONGWORD_MASK;
-	if(!this->cacheOn || (addr >> 29) != 0 || ++this->ccrHits >= CCR_LAND_HIT_LONGWORDS) this->_ccrChange();
+	for(uint32_t k = 0; k < this->ccrPending; k++) this->ccrQueue[k].hits++;
+	while(this->ccrPending != 0 && (!this->cacheOn || (addr >> 29) != 0 || this->ccrQueue[0].hits >= CCR_LAND_HIT_LONGWORDS))
+		this->_ccrLand();
 }
 
-// A write to CCR lands: CE, ID, OD, TW and the way take effect, and CP purges the whole cache: the valid bits and
-// the LRU information go to 0 (8.4.6, p. 224), and the bit reads 0 again (p. 214).
+// Every write that waits lands: a read of CCR.
 void Sh2::_ccrChange()
 {
-	this->ccrDelay = 0;
-	const uint8_t ccr = static_cast<uint8_t>(this->internalRegs[CCR_OFF]);
+	while(this->ccrPending != 0) this->_ccrLand();
+}
+
+// The oldest write that waits lands: CE, ID, OD, TW and the way take effect, and CP purges the whole cache: the valid
+// bits and the LRU information go to 0 (8.4.6, p. 224), and the bit reads 0 again (p. 214).
+void Sh2::_ccrLand()
+{
+	const uint8_t ccr = this->ccrQueue[0].value;
+	for(uint32_t k = 1; k < this->ccrPending; k++) this->ccrQueue[k - 1] = this->ccrQueue[k];
+	this->ccrPending--;
 	this->cacheCcr = static_cast<uint8_t>(ccr & ~CCR_CP);
 	this->cacheOn = (ccr & CCR_CE) != 0;
 	if(ccr & CCR_CP)
@@ -1712,7 +1729,7 @@ void Sh2::_ccrChange()
 		for(uint32_t& t : this->cacheTags) t &= ~CACHE_TAG_VALID;
 		this->cacheLru.fill(0);
 		this->icLastLine = -1;
-		this->internalRegs[CCR_OFF] = static_cast<uint8_t>(ccr & ~CCR_CP);
+		this->internalRegs[CCR_OFF] &= static_cast<uint8_t>(~CCR_CP);
 	}
 }
 
@@ -2352,7 +2369,7 @@ uint32_t Sh2::readInternal(uint32_t addr, uint32_t size)
 		}
 		if(off == FRT_FRCL || off == FRT_FICRL) return this->frt.temp;
 		// A read of CCR waits for a write to it that hasn't landed (7.11.2, pp. 210-211; CCR_LAND_HIT_LONGWORDS).
-		if(this->ccrDelay != 0 && off <= CCR_OFF && off + size > CCR_OFF) this->_ccrChange();
+		if(this->ccrPending != 0 && off <= CCR_OFF && off + size > CCR_OFF) this->_ccrChange();
 		// SSR: it is the only point through which the transmitter is observed. See _sciPutToDay. The flags it shows at 1
 		// are the ones a 0 can clear (13.2.7, p. 342; #140).
 		if(off == SCI_SSR)
@@ -3353,7 +3370,11 @@ SH2_STEP_INLINE void Sh2::_stepEnd(const StepFrame& frame, uint16_t op)
 {
 	this->_aeCount(frame.aeWaits);
 	// A CCR write with no fetch of another longword after it lands after CCR_LAND_CAP instructions.
-	if(this->ccrDelay != 0 && --this->ccrDelay == 0) this->_ccrChange();
+	if(this->ccrPending != 0)
+	{
+		for(uint32_t k = 0; k < this->ccrPending; k++) this->ccrQueue[k].left--;
+		while(this->ccrPending != 0 && this->ccrQueue[0].left == 0) this->_ccrLand();
+	}
 	// REAL cost of the instruction (see SH2_CYCLES above), not a fixed 1. The
 	// conditionals that branch add their extra from group8(), so here the table is read
 	// AFTER executing: if it were added before, group8's += would be overwritten.

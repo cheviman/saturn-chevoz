@@ -62,6 +62,7 @@ namespace debug
 		// The ranges are the ones the bus decodes (SystemBus::_buildPages and _mmioReadDevice), whose addresses are the
 		// Saturn's memory map (SCU User's Manual, Figure 1.3, p. 4; ST-169-R1 for the SMPC's).
 		constexpr uint32_t BIOS_AT = 0x00000000, BIOS_BYTES = 0x80000;
+		constexpr size_t CD_FIRMWARE_BYTES = 0x10000;    // the CD block's SH-1 mask ROM (#179)
 		constexpr uint32_t SMPC_AT = 0x00100000, SMPC_RANGE = 0x80000;
 		constexpr uint32_t BACKUP_AT = 0x00180000, BACKUP_RANGE = 0x80000;
 		constexpr uint32_t WRAM_LOW_AT = 0x00200000, WRAM_BYTES = 0x100000;
@@ -1313,6 +1314,15 @@ namespace debug
 		else if(options.hasAddress) throw DebugError("`address` goes with a bare binary in `disc`");
 		// chevoz_headless's order (headless.cpp), so a session's frames are its frames: the machine, the BIOS, the
 		// disc with its cartridge.
+		std::vector<uint8_t> firmware;
+		if(!options.cdblockFirmware.empty())
+		{
+			std::ifstream in(std::filesystem::u8path(options.cdblockFirmware), std::ios::binary);
+			firmware.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+			// The mask ROM's size, so that a client can't have any other file run or read through it.
+			if(firmware.size() != CD_FIRMWARE_BYTES) throw DebugError("not a CD block firmware image (64 KB): " + options.cdblockFirmware);
+		}
+		cdblockFirmware = firmware;
 		build();
 		// The bus is a new one, without the last load's watch (#328).
 		ringWatch_ = options.dspRingNotices ? std::make_unique<RingWatch>() : nullptr;

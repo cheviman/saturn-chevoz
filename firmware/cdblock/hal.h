@@ -59,6 +59,9 @@ void hal_irq_restore(uint32_t was);
 /* A hosted backend calls the handlers from here, once a turn of the main loop; on the SH-1 this is nothing. */
 void hal_events(void);
 
+/* 1 once for each 10 ms gone by. */
+int hal_tick(void);
+
 /* The drive link (drive.md sections 1 and 2). */
 int hal_link_strobe(void);        /* a falling edge of COMREQ since the last call */
 int hal_link_first(void);         /* COMSYNC low: this strobe starts a frame */

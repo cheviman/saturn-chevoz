@@ -367,6 +367,12 @@ namespace
 				return toolError("load: disc must be a string");
 			opts.disc = p->s;
 		}
+		if (const Json* p = saturn::jsonMember(args, "cdblock_firmware"))
+		{
+			if (p->type != Json::STRING)
+				return toolError("load: cdblock_firmware must be a string");
+			opts.cdblockFirmware = p->s;
+		}
 		if (const Json* p = saturn::jsonMember(args, "cart"))
 		{
 			if (p->type != Json::STRING)
@@ -1923,6 +1929,7 @@ namespace
 				{ "bios", saturn::jsonObject({ { "type", saturn::jsonString("string") } }) },
 				{ "disc", saturn::jsonObject({ { "type", saturn::jsonString("string") } }) },
 				{ "cart", saturn::jsonObject({ { "type", saturn::jsonString("string") } }) },
+				{ "cdblock_firmware", saturn::jsonObject({ { "type", saturn::jsonString("string") } }) },
 				{ "address", saturn::jsonObject({ { "type", saturn::jsonString("string") } }) },
 				{ "ip", saturn::jsonObject({ { "type", saturn::jsonString("string") } }) },
 				{ "dsp_ring_notices", saturn::jsonObject({ { "type", saturn::jsonString("boolean") } }) },
@@ -2036,7 +2043,7 @@ namespace
 				{ "inputSchema", schema }
 			}));
 		};
-		addTool("load", "Power on the Saturn with a BIOS and a disc, paused before the first frame. bios: path of the 512 KB BIOS file (optional when the server was started with --bios). disc: path of a game folder, a disc folder, .cue, .chd, .iso or .bin; or of a program just built, an ELF or a bare binary, which is put on a disc and booted by the BIOS as any disc (the SDK's <name>.cd folder beside it is used, with its first file replaced; else an IP.BIN in <name>.ip/ or beside it); without it the tray is empty. address: hex, where a bare binary is loaded and starts. ip: path of the IP.BIN, when there is none beside the program. cart: none, backup-4m, backup-8m, backup-16m, backup-32m, ram-1m, ram-4m or ar; without it, what the disc asks for. dsp_ring_notices: true watches the SCSP's DSP write its ring buffer over sound RAM that a CPU or the SCU's DMA wrote since the DSP's program (MPRO) or its RBP and RBL were set; what it finds, once for each program and ring, is in every answer that gives the status, as dsp_ring_notices: the frame, the byte and the ring in sound RAM's own addresses (05A00000 on the bus is 00000) and who had written the byte. record_writes: true keeps who wrote each byte of VDP1 VRAM, VDP2 VRAM, colour RAM and sound RAM last, for vram_map (it only observes).", loadSchema);
+		addTool("load", "Power on the Saturn with a BIOS and a disc, paused before the first frame. bios: path of the 512 KB BIOS file (optional when the server was started with --bios). disc: path of a game folder, a disc folder, .cue, .chd, .iso or .bin; or of a program just built, an ELF or a bare binary, which is put on a disc and booted by the BIOS as any disc (the SDK's <name>.cd folder beside it is used, with its first file replaced; else an IP.BIN in <name>.ip/ or beside it); without it the tray is empty. address: hex, where a bare binary is loaded and starts. ip: path of the IP.BIN, when there is none beside the program. cart: none, backup-4m, backup-8m, backup-16m, backup-32m, ram-1m, ram-4m or ar; without it, what the disc asks for. cdblock_firmware: path of a 64 KB CD block firmware image, run on the block's SH-1 board; without it the block is high-level. dsp_ring_notices: true watches the SCSP's DSP write its ring buffer over sound RAM that a CPU or the SCU's DMA wrote since the DSP's program (MPRO) or its RBP and RBL were set; what it finds, once for each program and ring, is in every answer that gives the status, as dsp_ring_notices: the frame, the byte and the ring in sound RAM's own addresses (05A00000 on the bus is 00000) and who had written the byte. record_writes: true keeps who wrote each byte of VDP1 VRAM, VDP2 VRAM, colour RAM and sound RAM last, for vram_map (it only observes).", loadSchema);
 		addTool("disassemble", "An SH-2's instructions as GNU as writes them: cpu (master by default, or slave), address (hex; six instructions before the PC by default), count (1 to 1000, 16 by default). A branch and a PC-relative operand give the address they name; note gives a literal's value and the function there; function the one the instruction is in. elf: as read_memory's. Reading changes nothing.", schema({ { "cpu", "string" }, { "address", "string" }, { "count", "integer" }, { "elf", "string" } }, {}));
 		addTool("trace", "The trace: the instructions at an SH-2's last 16 PCs, oldest first, how it got where it is. cpu: master (default) or slave. elf: as read_memory's. Lines as disassemble's.", schema({ { "cpu", "string" }, { "elf", "string" } }, {}));
 		addTool("log", "The run's log: each SH-2's SCI lines (\"sci master f=N: text\", what a program prints) and the emulator's own, oldest first, the last 2000. after: only the lines past that number (the answer's last, to read on). source: chevoz, sdl, sci master, sci slave, mmio, cdblock or loader. tap with on turns mmio (the first access to each address the emulator doesn't consume), cdblock (the CD block's commands) or loader (what is put in the machine) on or off: they are off until then.", schema({ { "after", "integer" }, { "source", "string" }, { "tap", "string" }, { "on", "boolean" } }, {}));

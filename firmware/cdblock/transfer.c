@@ -283,7 +283,10 @@ static void get_toc(void)
 	if (cdfw.xfer.kind || ((!cdfw.drive.disc_known || cdfw.play.startup) && status != ST_OPEN && status != ST_NODISC))
 		cdfw_wait();
 	else
+	{
+		cdfw_play_lose();
 		cdfw_get_block(DRAM_TOC, TOC_WORDS, TOC_WORDS);
+	}
 }
 
 /* 20 (play.md): the Q as five words. R-W packs are not collected (//? the decoder's subcode interrupt is not set up),
@@ -292,6 +295,9 @@ static void get_subcode(uint8_t type)
 {
 	uint8_t *q = hal_dram() + DRAM_SUBCODE;
 	const uint8_t status = cdfw.report.status;
+
+	if (!type)
+		cdfw_play_lose();
 	int i;
 
 	if (type > 1)

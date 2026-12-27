@@ -461,6 +461,7 @@ void CdBoard::setDisc()
 	// The sectors come from the image as the drive reads them (the provider), not copied into the board, so the
 	// state holds no disc (cdblock.h, state).
 	cdblock_drive_disc_sector_provider(this->b, &CdBoard::sectorProvider, this);
+	cdblock_drive_disc_subcode_provider(this->b, &CdBoard::subcodeProvider, this);
 }
 
 void CdBoard::mount(CdReader* r)
@@ -489,6 +490,17 @@ void CdBoard::mount(CdReader* r)
 	cdblock_drive_disc_tray(this->b, 0);
 }
 
+void CdBoard::emptyTray()
+{
+	cdblock_drive_disc_sector_provider(this->b, nullptr, nullptr);
+	cdblock_drive_disc_subcode_provider(this->b, nullptr, nullptr);
+	// Out with the lid open, then closed on nothing: the drive looks for a disc and reports none.
+	cdblock_drive_disc_tray(this->b, 1);
+	cdblock_drive_disc_present(this->b, 0);
+	cdblock_drive_disc_tray(this->b, 0);
+	this->reader = nullptr;
+}
+
 void CdBoard::eject()
 {
 	cdblock_drive_disc_sector_provider(this->b, nullptr, nullptr);
@@ -513,6 +525,51 @@ int CdBoard::sectorProvider(void* user, uint32_t frameAddress, uint8_t* raw)
 	}
 	const auto sector = self->reader->readSectorRaw2352(lba);
 	std::memcpy(raw, sector.data(), sector.size());
+	return 0;
+}
+
+// The disc's images have no subcode, and the Q the drive builds from the tracks has no pregap: in an INDEX 00 span
+// of the image, the Q is written here, as the high-level block's (system_bus.cpp, play.md 0x20): the next track's,
+// index 0, the relative time counting down to 0 at the last frame before its start. Elsewhere it is left as given,
+// and the drive builds it.
+int CdBoard::subcodeProvider(void* user, uint32_t frameAddress, uint8_t symbols[96])
+{
+	CdBoard* self = static_cast<CdBoard*>(user);
+	if (!self->reader || frameAddress < FRAME_ADDRESS_FIRST)
+	{
+		return 0;
+	}
+	const uint32_t lba = frameAddress - FRAME_ADDRESS_FIRST;
+	for (const CdReader::Track& t : self->reader->tracks)
+	{
+		if (lba < t.lbaPregap || lba >= t.lbaStart || t.number > 99)
+		{
+			continue;
+		}
+		const auto bcd = [](uint32_t v) { return static_cast<uint8_t>(v / 10 << 4 | v % 10); };
+		const uint32_t relative = t.lbaStart - lba - 1;
+		uint8_t q[12] = {
+			t.type == "audio" ? CONTROL_AUDIO : CONTROL_DATA, bcd(t.number), 0,
+			bcd(relative / 4500), bcd(relative / 75 % 60), bcd(relative % 75), 0,
+			bcd(frameAddress / 4500), bcd(frameAddress / 75 % 60), bcd(frameAddress % 75), 0, 0 };
+		// The Q's CRC (IEC 60908): x^16 + x^12 + x^5 + 1, stored inverted.
+		uint16_t crc = 0;
+		for (int i = 0; i < 10; i++)
+		{
+			crc = static_cast<uint16_t>(crc ^ q[i] << 8);
+			for (int bit = 0; bit < 8; bit++)
+			{
+				crc = static_cast<uint16_t>(crc & 0x8000 ? crc << 1 ^ 0x1021 : crc << 1);
+			}
+		}
+		q[10] = static_cast<uint8_t>(~crc >> 8);
+		q[11] = static_cast<uint8_t>(~crc);
+		for (int i = 0; i < 96; i++)
+		{
+			symbols[i] = static_cast<uint8_t>((q[i / 8] >> (7 - i % 8) & 1) << 6);   // Q is a symbol's bit 6
+		}
+		return 0;
+	}
 	return 0;
 }
 

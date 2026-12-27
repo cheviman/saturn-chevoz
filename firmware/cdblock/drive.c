@@ -215,8 +215,23 @@ void cdfw_session_info(const uint16_t cr[4])
 static void disc_gone(void)
 {
 	cdfw_drive *d = &cdfw.drive;
-	if (cdfw.report.status != ST_OPEN && d->disc_known)
-		hal_hirq(HIRQ_DCHG | HIRQ_EFLS);
+	/* DCHG when the disc goes away or a request finds none; EFLS with it after 05, a report later when the tray is
+	 * opened by hand (play.md section 4). */
+	if (cdfw.report.status != ST_OPEN && (d->disc_known || cdfw.play.action == ACT_TRAY))
+	{
+		if (cdfw.play.action == ACT_TRAY)
+			hal_hirq(HIRQ_DCHG | HIRQ_EFLS);
+		else
+		{
+			hal_hirq(HIRQ_DCHG);
+			cdfw.play.efls_next = 1;
+		}
+	}
+	else if (cdfw.play.efls_next)
+	{
+		cdfw.play.efls_next = 0;
+		hal_hirq(HIRQ_EFLS);
+	}
 	cdfw_play_abort();
 	cdfw_auth_abort();
 	cdfw_fs_forget();

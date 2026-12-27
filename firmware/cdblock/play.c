@@ -19,6 +19,7 @@
 #define CMD_SCAN 0x0a
 #define CMD_STOP 0x04
 #define CMD_STANDBY_READ_TOC 0x03
+#define CMD_STANDBY 0x05
 #define CMD_TRAY 0x0c
 
 #define LIMIT_REPORTS 150   /* reports without reaching the target (drive.md section 6) */
@@ -202,10 +203,9 @@ void cdfw_play_abort(void)
 /* A file system request's end: the drive is paused where it is (files.md), with no PEND. */
 void cdfw_play_end_internal(void)
 {
-	/* The status stays as it was until the drive reports the pause. */
-	const uint8_t status = cdfw.report.status;
 	cdfw_play_pause();
-	cdfw.report.status = status;
+	/* The host finds the drive paused from the request's EFLS on. */
+	cdfw.report.status = ST_PAUSE;
 	PLAY->quiet = 1;
 }
 
@@ -410,6 +410,15 @@ void cdfw_play_pause(void)
 	PLAY->action = ACT_PAUSE;
 	PLAY->quiet = 0;
 	PLAY->take_fad = (uint8_t)!reading;
+	if (cdfw.report.status == ST_STANDBY && cdfw.report.fad != 0xffffff)
+	{
+		/* From standby: a seek to the kept position (play.md, 0x11). */
+		cdfw.report.status = ST_BUSY;
+		cdfw.report.flags = PLAY->count;
+		PLAY->quiet = 0;
+		seek_to(cdfw.report.fad, ACT_SEEK);
+		return;
+	}
 	cdfw.report.status = ST_BUSY;
 	cdfw.report.flags = PLAY->count;
 	cdfw_drive_send(CMD_PAUSE, 0, speed_of(track_of(cdfw.report.fad)));
@@ -428,6 +437,44 @@ static int internal(void)
 	return cdfw.auth.running || cdfw.fs.request != FS_NONE;
 }
 
+/* Each pause starts the standby time, anything else stops it; at its end the drive is put in standby with the
+ * position kept (play.md section 10, drive.md "Standby timer"). */
+void cdfw_standby_step(void)
+{
+	const int ticked = hal_tick();
+	if (cdfw.report.status != ST_PAUSE || PLAY->action != ACT_NONE || internal())
+	{
+		cdfw.standby_left = 0;
+		return;
+	}
+	if (!cdfw.standby_left)
+	{
+		cdfw.standby_left = (uint32_t)cdfw.standby * 100 + 1;   /* the tick under way is not a whole one */
+		return;
+	}
+	if (ticked && !--cdfw.standby_left)
+	{
+		PLAY->action = ACT_STANDBY;
+		cdfw.report.status = ST_BUSY;   /* one report before STANDBY */
+		cdfw_drive_send(CMD_STANDBY, 0, 0);
+	}
+}
+
+/* 02 or 20 before the drive has been told of a 10 or 11 loses the request: status BUSY stays until the next one
+ * (play.md section 11). */
+void cdfw_play_lose(void)
+{
+	const uint32_t was = hal_irq_off();
+	if (cdfw.drive.command_pending && !PLAY->startup && (PLAY->action == ACT_SEEK || PLAY->action == ACT_PLAY))
+	{
+		cdfw.drive.command_pending = 0;
+		PLAY->action = ACT_NONE;
+		cdfw.report = PLAY->before;
+		cdfw.report.status = ST_BUSY;
+	}
+	hal_irq_restore(was);
+}
+
 static int ready(void)
 {
 	return cdfw.drive.disc_known && !PLAY->startup;
@@ -441,6 +488,8 @@ void cdfw_play_command(const uint16_t cr[4])
 	uint16_t words[4];
 	int i;
 
+	if (code == 0x10 || code == 0x11)
+		PLAY->before = cdfw.report;   /* given back if 02 or 20 loses the request (section 11) */
 	if (code == 0x10)
 	{
 		const uint32_t start = (uint32_t)(cr[0] & 0xff) << 16 | cr[1];
@@ -481,6 +530,7 @@ void cdfw_play_command(const uint16_t cr[4])
 	}
 	if (status == ST_NODISC)
 	{
+		PLAY->action = ACT_TRAY;
 		cdfw_position_lost(ST_BUSY);
 		cdfw_drive_send(CMD_TRAY, 0, 0);
 		return;
@@ -564,7 +614,10 @@ static void range_done(void)
 	cdfw.report.fad = range_end();
 	/* Audio's PEND comes with the end, a data read's with the pause (play.md, 0x10). */
 	if (!PLAY->data && !repeats_left())
+	{
+		cdfw_periodic();
 		hal_hirq(HIRQ_PEND);
+	}
 	cdfw_drive_send(CMD_PAUSE, 0, speed_of(track_of(PLAY->start)));
 }
 
@@ -637,6 +690,11 @@ void cdfw_play_report(const uint8_t *r)
 	{
 		if (PLAY->action == ACT_STOPPED)
 			cdfw_position_lost(ST_STANDBY);
+		else if (PLAY->action == ACT_STANDBY)
+		{
+			PLAY->action = ACT_NONE;
+			cdfw.report.status = ST_STANDBY;
+		}
 		else if (cdfw.report.status == ST_PAUSE || cdfw.report.status == ST_PLAY || cdfw.report.status == ST_SEEK
 		         || cdfw.report.status == ST_SCAN)
 		{
