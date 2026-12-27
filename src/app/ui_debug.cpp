@@ -50,7 +50,7 @@ namespace saturn::app
 		state.askedHeld = core.heldInFrame();
 		state.askedFrame = core.frameCount();
 		state.asked = core.call([action, value, out = state.answer, processor = (debug::Processor)state.processor,
-			at = hexOf(state.memoryAt), watched = std::string(state.watchValue), elf = std::string(state.elf),
+			at = hexOf(state.memoryAt), watched = std::string(state.watchValue), nth = std::strtoull(state.stopAt, nullptr, 10), elf = std::string(state.elf),
 			symbols = state.shown.symbols](debug::Session& session)
 		{
 			out->symbols = symbols;
@@ -62,14 +62,14 @@ namespace saturn::app
 				case DebugAction::StepInstruction: session.step(processor); break;
 				case DebugAction::StepLine: session.stepLine(); break;
 				case DebugAction::StepFrame: session.run(1); break;
-				case DebugAction::AddBreak: session.addBreakpoint(processor, value); break;
+				case DebugAction::AddBreak: session.addBreakpoint(processor, value, nth); break;
 				case DebugAction::AddWatch:
 				{
 					debug::WatchCondition condition;
 					condition.set = !watched.empty();
 					condition.value = hexOf(watched.c_str());
 					session.addWatchpoint(value, 1, debug::Access::Write, 1u << (int)debug::Processor::Master | 1u << (int)debug::Processor::Slave,
-						condition);
+						condition, nth);
 					break;
 				}
 				case DebugAction::LoadElf:
@@ -203,6 +203,9 @@ namespace saturn::app
 			ImGui::SameLine();
 			ImGui::SetNextItemWidth(90 * k);
 			ImGui::InputText("value", state.watchValue, sizeof state.watchValue, ImGuiInputTextFlags_CharsHexadecimal);
+			ImGui::SameLine();
+			ImGui::SetNextItemWidth(50 * k);
+			ImGui::InputText("on hit", state.stopAt, sizeof state.stopAt, ImGuiInputTextFlags_CharsDecimal);
 			const auto remove = [&](int id)
 			{
 				ImGui::SameLine();
@@ -212,14 +215,16 @@ namespace saturn::app
 			};
 			for(const debug::Breakpoint& b : s.breakpoints)
 			{
-				ImGui::Text("%d  break %s %08X  hits %llu", b.id, debug::processorName(b.processor), b.address, (unsigned long long)b.hits);
+				ImGui::Text("%d  break %s %08X  hits %llu, stops from %llu", b.id, debug::processorName(b.processor), b.address,
+					(unsigned long long)b.hits, (unsigned long long)b.nth);
 				remove(b.id);
 			}
 			for(const debug::Watchpoint& w : s.watchpoints)
 			{
 				char when[16] = "";
 				if(w.condition.set) std::snprintf(when, sizeof when, " = %X", w.condition.value);
-				ImGui::Text("%d  watch %08X%s  hits %llu", w.id, w.address, when, (unsigned long long)w.hits);
+				ImGui::Text("%d  watch %08X%s  hits %llu, stops from %llu", w.id, w.address, when, (unsigned long long)w.hits,
+					(unsigned long long)w.nth);
 				remove(w.id);
 			}
 		}

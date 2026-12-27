@@ -1554,7 +1554,8 @@ namespace
 				{ "id", saturn::jsonNumber(static_cast<double>(b.id)) },
 				{ "cpu", saturn::jsonString(debug::processorName(b.processor)) },
 				{ "address", saturn::jsonString(hexAddress(b.address)) },
-				{ "hits", saturn::jsonNumber(static_cast<double>(b.hits)) }
+				{ "hits", saturn::jsonNumber(static_cast<double>(b.hits)) },
+				{ "nth", saturn::jsonNumber(static_cast<double>(b.nth)) }
 			}));
 		Json watches = saturn::jsonArray();
 		for (const debug::Watchpoint& w : session.watchpoints())
@@ -1570,7 +1571,8 @@ namespace
 				{ "length", saturn::jsonNumber(static_cast<double>(w.length)) },
 				{ "access", saturn::jsonString(access) },
 				{ "cpus", cpus },
-				{ "hits", saturn::jsonNumber(static_cast<double>(w.hits)) }
+				{ "hits", saturn::jsonNumber(static_cast<double>(w.hits)) },
+				{ "nth", saturn::jsonNumber(static_cast<double>(w.nth)) }
 			});
 			if (w.condition.set)
 			{
@@ -1581,6 +1583,17 @@ namespace
 			watches.items.push_back(std::move(one));
 		}
 		return saturn::jsonObject({ { "breakpoints", breaks }, { "watchpoints", watches } });
+	}
+
+	// "nth": the stop's first reaching, 1 when not given.
+	static bool parseNth(const Json& args, int64_t& nth, std::string& err)
+	{
+		nth = 1;
+		const Json* pn = saturn::jsonMember(args, "nth");
+		if (!pn) return true;
+		if (!parseInt(*pn, "nth", nth, err)) return false;
+		if (nth < 1) { err = "nth is 1 or more"; return false; }
+		return true;
 	}
 
 	Json toolAddBreakpoint(debug::Session& session, const Json& args)
@@ -1641,7 +1654,10 @@ namespace
 				return toolError(std::string("add_breakpoint: ") + e.what());
 			}
 		}
-		const int id = session.addBreakpoint(p, address);
+		int64_t nth;
+		if (!parseNth(args, nth, err))
+			return toolError("add_breakpoint: " + err);
+		const int id = session.addBreakpoint(p, address, static_cast<uint64_t>(nth));
 		out.members.insert(out.members.begin(), { "address", saturn::jsonString(hexAddress(address)) });
 		out.members.insert(out.members.begin(), { "id", saturn::jsonNumber(static_cast<double>(id)) });
 		return toolOk(saturn::writeJson(out));
@@ -1695,7 +1711,10 @@ namespace
 			return toolError("add_watchpoint: mask and differs go with value");
 		try
 		{
-			const int id = session.addWatchpoint(address, static_cast<uint32_t>(length), access, cpus, condition);
+			int64_t nth;
+			if (!parseNth(args, nth, err))
+				return toolError("add_watchpoint: " + err);
+			const int id = session.addWatchpoint(address, static_cast<uint32_t>(length), access, cpus, condition, static_cast<uint64_t>(nth));
 			return toolOk(saturn::writeJson(saturn::jsonObject({ { "id", saturn::jsonNumber(static_cast<double>(id)) } })));
 		}
 		catch (const std::exception& e)
@@ -1978,9 +1997,9 @@ namespace
 		Json stepSchema = schema({ { "what", "string" }, { "limit", "integer" } }, {});
 		Json writeRegSchema = schema({ { "cpu", "string" }, { "register", "string" }, { "value", "string" } }, { "cpu", "register", "value" });
 		Json breakSchema = schema({ { "cpu", "string" }, { "address", "string" }, { "symbol", "string" }, { "line", "string" },
-			{ "elf", "string" } }, { "cpu" });
+			{ "elf", "string" }, { "nth", "integer" } }, { "cpu" });
 		Json watchSchema = schema({ { "address", "string" }, { "length", "integer" }, { "access", "string" }, { "cpu", "string" },
-			{ "value", "string" }, { "mask", "string" }, { "differs", "boolean" } }, { "address" });
+			{ "value", "string" }, { "mask", "string" }, { "differs", "boolean" }, { "nth", "integer" } }, { "address" });
 		Json removeSchema = schema({ { "id", "integer" } }, { "id" });
 		Json pressedArray = saturn::jsonObject({ { "type", saturn::jsonString("array") }, { "items", typed("string") } });
 		Json inputSchema = schema({ { "port", "integer" }, { "kind", "string" }, { "frame", "integer" }, { "ax", "integer" }, { "ay", "integer" },
@@ -2019,10 +2038,10 @@ namespace
 		addTool("write_memory", "Write bytes (hex) into a writable region from an address. A write makes the run differ from one without it.", writeMemSchema);
 		addTool("registers", "The SH-2s' registers: R0-R15, PC, PR, GBR, VBR, SR, MACH, MACL, cycles, and whether each runs. cpu: master, slave or both; or m68k (D0-D7, A0-A7, SR, PC) or scu-dsp (PC, TOP, LOP, CT0-CT3, RX, RY, RA0, WA0, AC, P), in hex as wide as each register.", regSchema);
 		addTool("write_register", "Write one register. cpu: master, slave, m68k or scu-dsp. register: its name as registers gives it, or its index in that order (an SH-2: R0-R15, PC, PR, GBR, VBR, MACH, MACL, SR, gdb's). value: hex. A value wider than the register, SR bits the CPU has no place for and an odd PC are refused. A write makes the run differ from one without it. Answers the processor's registers.", writeRegSchema);
-		addTool("add_breakpoint", "Stop a processor before it runs the instruction at an address. cpu: master, slave, m68k or scu-dsp. address: hex (an SH-2's cached and cache-through address are one; the DSP's is its program RAM index). Or, for an SH-2, symbol: a name of the program's ELF, or line: \"file:line\" (main.c:12, any tail of the path), where gdb's info line says the line starts (a line with no code is refused); elf as read_memory's. Answers its id and address, and a line's places. Set and never hit, it changes nothing in the run.", breakSchema);
-		addTool("add_watchpoint", "Stop an SH-2 after an instruction whose data access touches [address, address + length). access: write (default), read or access. cpu: master, slave or both (default). value (hex), for a write watchpoint alone: stop only when what the access wrote, at its own size, is that value; mask (hex) compares those bits alone, differs: true stops when it isn't. Answers its id; the stop gives the access's address, size and the value written.", watchSchema);
+		addTool("add_breakpoint", "Stop a processor before it runs the instruction at an address. cpu: master, slave, m68k or scu-dsp. address: hex (an SH-2's cached and cache-through address are one; the DSP's is its program RAM index). Or, for an SH-2, symbol: a name of the program's ELF, or line: \"file:line\" (main.c:12, any tail of the path), where gdb's info line says the line starts (a line with no code is refused); elf as read_memory's. Answers its id and address, and a line's places. nth: stop from the nth time it is reached (default 1). Set and never hit, it changes nothing in the run.", breakSchema);
+		addTool("add_watchpoint", "Stop an SH-2 after an instruction whose data access touches [address, address + length). access: write (default), read or access. cpu: master, slave or both (default). value (hex), for a write watchpoint alone: stop only when what the access wrote, at its own size, is that value; mask (hex) compares those bits alone, differs: true stops when it isn't. nth: stop from the nth access that meets it (default 1). Answers its id; the stop gives the access's address, size and the value written.", watchSchema);
 		addTool("remove_point", "Remove a breakpoint or a watchpoint by its id. Answers the ones left.", removeSchema);
-		addTool("list_points", "The breakpoints and the watchpoints, with the stops each made.", emptySchema);
+		addTool("list_points", "The breakpoints and the watchpoints, with the times each was reached (hits) and the one it stops from (nth).", emptySchema);
 		addTool("input", "Set a controller on an SMPC port, as the program reads it. port: 1 or 2. kind: pad (default), pad3d, wheel, mouse, keyboard, mission, mission6, md3, md6, gun, 6p or none. pressed: button names (up, down, left, right, start, a, b, c, x, y, z, l, r; mode for the Mega Drive pad); the others are released. ax, ay, az, ar, al, bx, by, bz, wheel: the axes, 0-255. frame: set it before that frame begins instead of now.", inputSchema);
 		addTool("step_back", "With the machine paused, go back: to the start of the frame (what: frame, the default; between two frames, the frame before), or undo one processor's last instruction (what: master, slave, m68k or scu-dsp), standing where a step that ran it started from. The machine is not run backwards: it loads the history's nearest state before that point and runs forward to it, as the frames and the scheduled inputs ran (limit: the frames back to look for that processor's instruction, 60 by default). A write, an input set now (input without frame) or a state loaded begins the history again. Answers the status, with the stop and the history.", stepSchema);
 		addTool("run_back_to_write", "With the machine paused, go back to the last write of [address, address + length) before this point (length 1 by default; addresses as add_watchpoint's), on whichever SH-2 made it: the machine stands right after the instruction that made it, where a watchpoint on the range stops a forward run, and the stop gives the write's address, size and value (a watchpoint stop with id 0). Strictly before: from a stop right after such a write, the one before it, so calls in a row walk back through the writes. The frames are run again from the history's states (history turns it on); the 68000's and the DMAs' writes are not seen. With no write since the history's oldest state it answers that, and the machine is where it was. Answers the status, with the stop and the history.", writeBackSchema);

@@ -49,6 +49,7 @@ namespace saturn::app
 		int processor = 0;                  // debug::Processor: whose registers, steps and breakpoints
 		char breakAt[9] = "";
 		char watchValue[9] = "";            // "": the watchpoint stops at any write
+		char stopAt[6] = "";                // the hit a new break or watch stops from; "": the first
 		char elf[512] = "";                 // the program's ELF, for its names
 		char memoryAt[9] = "06000000";
 		std::future<void> asked;

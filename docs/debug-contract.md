@@ -281,7 +281,8 @@ of it goes into the repository). The emulator's own log never has them.
   last stop. `save_state` and `screenshot` are refused inside a held frame; `run 1` ends it.
 - **`add_breakpoint`, `add_watchpoint`, `remove_point`, `list_points`** (#164): an execution breakpoint per processor;
   a watchpoint on an SH-2's data accesses (read, write or both) over an address range, on either SH-2 or both. An
-  SH-2's cached and cache-through addresses are one. Set and never hit, they change nothing in the run.
+  SH-2's cached and cache-through addresses are one. Each counts the times it was reached, and with `nth` stops from
+  the nth on. Set and never hit, they change nothing in the run.
 - **`registers` and `write_register` serve the 68000 and the SCU DSP too** (#164), each in a fixed order
   (`debug::registerLayout`): gdb's for the SH-2 and the 68000.
 - **`input`** sets a controller on an SMPC port, now or before a given frame (#164); **`save_state` and `load_state`**

@@ -247,7 +247,8 @@ namespace debug
 		int id = 0;
 		Processor processor = Processor::Master;
 		uint32_t address = 0;
-		uint64_t hits = 0;      // the stops it made
+		uint64_t hits = 0;      // the times it was reached
+		uint64_t nth = 1;       // it stops at the nth of them and at every one after (#92)
 	};
 	// A watchpoint stops an SH-2 once it made a data access that overlaps [address, address + length) (gdb's Z2 write,
 	// Z3 read, Z4 access): after the instruction that made it, with its PC past that instruction, as a gdb stub reports
@@ -272,7 +273,8 @@ namespace debug
 		uint32_t length = 1;
 		Access access = Access::Write;
 		unsigned processors = (1u << static_cast<int>(Processor::Master)) | (1u << static_cast<int>(Processor::Slave));
-		uint64_t hits = 0;
+		uint64_t hits = 0;      // the accesses that met it
+		uint64_t nth = 1;       // as a breakpoint's
 		WatchCondition condition;
 	};
 
@@ -385,9 +387,9 @@ namespace debug
 
 		// Breakpoints and watchpoints: each gets an id, never reused in the session's life. Cost nothing the machine
 		// sees: a run with them that never hit is the run without them, byte for byte.
-		int addBreakpoint(Processor p, uint32_t address);
+		int addBreakpoint(Processor p, uint32_t address, uint64_t nth = 1);
 		// A condition goes with access Write alone. Throws DebugError.
-		int addWatchpoint(uint32_t address, uint32_t length, Access access, unsigned processors, const WatchCondition& condition = {});
+		int addWatchpoint(uint32_t address, uint32_t length, Access access, unsigned processors, const WatchCondition& condition = {}, uint64_t nth = 1);
 		// False when there was none with that id.
 		bool removeBreakpoint(int id);
 		bool removeWatchpoint(int id);
