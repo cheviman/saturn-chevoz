@@ -6,9 +6,10 @@
  *                  and cue commands as functions, and a disc's kit made into its image (#918), so a host program
  *                  (a game's disc maker) compiles the whole image step in. MIT, as the rest of tools/; emu/ (GPL v2
  *                  or later) compiles it as it is, since the GPL takes MIT code.
- *    Version:      0.5.0
+ *    Version:      0.6.0
  *    Created:      29-11-2026
- *    Modified:     24-12-2026 (0.5.0: SatdiscOrder, the files laid out in the order the game reads them, #912);
+ *    Modified:     27-12-2026 (0.6.0: satdisc_kit_image_without, #1099);
+ *                  24-12-2026 (0.5.0: SatdiscOrder, the files laid out in the order the game reads them, #912);
  *                  21-12-2026 (0.4.0: satdisc_track_file, satdisc_cue_file and satdisc_kit_image, #918); 30-11-2026
  *    Author:       Sebastian Toyos
  */
@@ -131,6 +132,12 @@ int satdisc_cue_file(const char *cue_path, const char *image_name, const char *a
    Not reentrant, as satdisc_iso_write. */
 int satdisc_kit_image(const char *kit_dir, const char *cd_dir, time_t date, const char *out_dir, const char *name,
 	char *error, size_t error_size);
+
+/* The same with some of the kit's "player" files left out, for a file the player may not have and the game does without
+   (#1099): without[] names without_count of them, as the kit does. They aren't looked for, and an "order" line that
+   names one is passed over. A name that isn't a "player" file of the kit's is refused. */
+int satdisc_kit_image_without(const char *kit_dir, const char *cd_dir, time_t date, const char *out_dir,
+	const char *name, const char *const *without, int without_count, char *error, size_t error_size);
 
 #ifdef __cplusplus
 }

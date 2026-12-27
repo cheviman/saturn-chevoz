@@ -6,9 +6,10 @@
  *                  ending the process. The audio tracks' files and the cue, moved from satdisc.c, and a disc's kit
  *                  made into its image (#918), for a game's disc maker that compiles these sources in. MIT, as the
  *                  rest of tools/ (satdisc_iso.h).
- *    Version:      0.9.0
+ *    Version:      0.10.0
  *    Created:      17-11-2026
- *    Modified:     24-12-2026 (0.9.0: the files in the order the game reads them, and a root file that would be read
+ *    Modified:     27-12-2026 (0.10.0: satdisc_kit_image_without, #1099);
+ *                  24-12-2026 (0.9.0: the files in the order the game reads them, and a root file that would be read
  *                  as the program refused, #912);
  *                  21-12-2026 (0.8.0: a WAV's samples for an audio track, not its header, #494);
  *                  21-12-2026 (0.7.0: satdisc_track_file, satdisc_cue_file and satdisc_kit_image, #918; their first
@@ -1414,6 +1415,18 @@ static void kit_error(char *error, size_t error_size, const char *fmt, ...) {
  * finishes the disc with files of the player's own. */
 int satdisc_kit_image(const char *kit_dir, const char *cd_dir, time_t date, const char *out_dir, const char *name,
 	char *error, size_t error_size) {
+	return satdisc_kit_image_without(kit_dir, cd_dir, date, out_dir, name, NULL, 0, error, error_size);
+}
+
+static int kit_named(const char *name, const char *const *names, int count) {
+	for (int i = 0; i < count; i++)
+		if (strcmp(names[i], name) == 0) return 1;
+	return 0;
+}
+
+/* The same, some of the player's files left out (#1099). */
+int satdisc_kit_image_without(const char *kit_dir, const char *cd_dir, time_t date, const char *out_dir,
+	const char *name, const char *const *without, int without_count, char *error, size_t error_size) {
 	char kit_path[SATDISC_ERROR_MAX], cd[SATDISC_ERROR_MAX], path[SATDISC_ERROR_MAX], ip[SATDISC_ERROR_MAX];
 	char iso[SATDISC_ERROR_MAX], audio_dir[SATDISC_ERROR_MAX], cue_path[SATDISC_ERROR_MAX];
 	char iso_name[SATDISC_ERROR_MAX], audio_name[SATDISC_ERROR_MAX];
@@ -1517,6 +1530,23 @@ int satdisc_kit_image(const char *kit_dir, const char *cd_dir, time_t date, cons
 		kit_error(error, error_size, first ? "%s: empty, not a disc kit" : "%s: no names line (level1 or full)",
 			kit_path);
 		goto done;
+	}
+
+	/* The files left out go from the kit's lists, so a name that isn't in them was meant for another kit. */
+	for (int i = 0; i < without_count; i++)
+		if (!kit_named(without[i], (const char *const *)players, player_count)) {
+			kit_error(error, error_size, "%s: %s, left out, is not one of its player files", kit_path, without[i]);
+			goto done;
+		}
+	if (without_count) {
+		int kept = 0;
+		for (int i = 0; i < player_count; i++)
+			if (!kit_named(players[i], without, without_count)) players[kept++] = players[i];
+		player_count = kept;
+		kept = 0;
+		for (int i = 0; i < order_count; i++)
+			if (!kit_named(order[i], without, without_count)) order[kept++] = order[i];
+		order_count = kept;
 	}
 
 	/* The disc folder: the kit's cd/, or the caller's copy of it, where the player's files have been added. */
