@@ -1,9 +1,9 @@
 /**
  *    Name:         ui_heaps.cpp
  *    Description:  The "Heaps" panel (ui_heaps.h).
- *    Version:      0.1.0
+ *    Version:      0.1.1
  *    Created:      26-12-2026
- *    Modified:     26-12-2026
+ *    Modified:     27-12-2026 (0.1.1: a paused machine gives its row once), 26-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "app/ui_heaps.h"
@@ -89,8 +89,9 @@ namespace saturn::app
 				out->fresh = true;
 			}
 			reader->video = video;
-			// Paused since the reader came, no frame has ended: the machine as it stands is its first row.
-			if(!session.inFrame() && reader->tracker->frames().empty()) reader->frameEnded(machine::framesEmulated);
+			// Paused since the reader came, no frame has ended: the machine as it stands is its first row. Only then: the
+			// rows handed over are forgotten, and a pause would give its frame again at every answer.
+			if(out->fresh && !session.inFrame()) reader->frameEnded(machine::framesEmulated);
 			out->rows = reader->tracker->frames();
 			reader->tracker->forgetFrames();
 			out->error = reader->error;

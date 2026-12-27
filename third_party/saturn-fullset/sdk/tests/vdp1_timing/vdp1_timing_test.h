@@ -5,16 +5,16 @@
  *                  master's FRT. Shared by main.c and sdk/tests/vdp1_timing.py, which parses this file. With
  *                  VT_PARTS at 1 the cases are the second disc's (#524, vdp1_timing_parts.h); the kinds, the
  *                  CMDPMOD bits and the record serve both.
- *    Version:      0.2.0
+ *    Version:      0.3.0
  *    Created:      03-12-2026
- *    Modified:     18-12-2026
+ *    Modified:     26-12-2026
  *    Author:       Sebastian Toyos
  */
 
 #ifndef VDP1_TIMING_TEST_H
 #define VDP1_TIMING_TEST_H
 
-// 1 builds the second disc (#524).
+// 1 builds the second disc (#524); 2 the third (saturn-chevoz#226, #296).
 #ifndef VT_PARTS
 #define VT_PARTS		0
 #endif
@@ -56,7 +56,9 @@
 #define VT_PMOD_HALF_TRANS	0x0003	// 011B
 #define VT_PMOD_GOURAUD		0x0004	// 100B
 
-#if VT_PARTS
+#if VT_PARTS == 2
+#include "vdp1_timing_shrink.h"
+#elif VT_PARTS
 #include "vdp1_timing_parts.h"
 #else
 #define VT_CASES(CASE) \

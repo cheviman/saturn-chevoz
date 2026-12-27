@@ -5,9 +5,9 @@
  *                  asked, the blocks summed by caller, and no reader on the machine once it closes. The program is a
  *                  boot ROM that writes two bytes of sound RAM. Given saturn-fullset's sdk/tests/heaps_probe, built,
  *                  and a BIOS, its heaps and the function that leaks are shown too.
- *    Version:      0.1.0
+ *    Version:      0.1.1
  *    Created:      26-12-2026
- *    Modified:     26-12-2026
+ *    Modified:     27-12-2026 (0.1.1: a pause adds no row; it waits for an answer, not for no question standing), 26-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "app/ui_heaps.h"
@@ -88,6 +88,19 @@ int main(int argc, char** argv)
 	{
 		return waitFor([&] { draw(&core); return !panel.rows.empty() && panel.rows.back().frame >= frame; });
 	};
+	// Draws until an answer to a question asked from now on was taken. The panel asks again as it is drawn, every 100 ms:
+	// a draw that takes longer always leaves one asked, so none standing is not the sign to wait for.
+	const auto answered = [&]
+	{
+		const auto from = std::chrono::steady_clock::now();
+		std::chrono::steady_clock::time_point asked{};
+		return waitFor([&]
+		{
+			draw(&core);
+			if(asked == std::chrono::steady_clock::time_point{} && panel.askedAt >= from) asked = panel.askedAt;
+			return asked != std::chrono::steady_clock::time_point{} && (!panel.asked.valid() || panel.askedAt != asked);
+		});
+	};
 
 	draw(nullptr);
 	std::string error;
@@ -98,6 +111,8 @@ int main(int argc, char** argv)
 	expect(waitFor([&] { draw(&core); return !panel.rows.empty(); }), "the panel puts the reader there: " + panel.error);
 	expect(core.framesWatched() && panel.rows.size() == 1 && panel.rows[0].frame == 0 && panel.rows[0].soundRam == 0
 		&& panel.rows[0].video[0] == -1, "paused before the first frame: one row, nothing written, the video memories not read");
+	const bool twice = answered() && answered();
+	expect(twice && panel.rows.size() == 1, "still paused, no row is added: " + std::to_string(panel.rows.size()));
 	for(int i = 0; i < 4; i++) core.stepFrame();
 	expect(reaches(4), "the frames stepped arrive");
 	bool each = panel.rows.size() == 5;
@@ -106,9 +121,7 @@ int main(int argc, char** argv)
 	expect(panel.rows.back().soundRam == 2, "sound RAM's two bytes written: " + std::to_string(panel.rows.back().soundRam));
 
 	panel.video = true;
-	expect(waitFor([&] { draw(&core); return !panel.asked.valid(); }), "answered");
-	askHeaps(core, panel);
-	expect(waitFor([&] { draw(&core); return !panel.asked.valid(); }), "answered with the video memories asked");
+	expect(answered(), "answered with the video memories asked");
 	core.stepFrame();
 	expect(reaches(5) && panel.rows.back().video[0] >= 0 && panel.rows.back().video[1] >= 0 && panel.rows.back().video[2] >= 0,
 		"the next row has the video memories");
