@@ -58,6 +58,10 @@ add_executable(test_cdfw_board_disc tests/board_disc.cpp)
 target_link_libraries(test_cdfw_board_disc PRIVATE chevoz_core)
 add_dependencies(test_cdfw_board_disc cdblock_fw_image)
 add_test(NAME cdfw_board_disc COMMAND test_cdfw_board_disc ${CMAKE_CURRENT_BINARY_DIR}/cdblock_fw.bin)
+# Play, files and the disc check, the same steps on the high-level block and on the image on the board.
+add_executable(test_cdfw_compare_disc tests/compare_disc.cpp)
+target_link_libraries(test_cdfw_compare_disc PRIVATE chevoz_core)
+add_test(NAME cdfw_compare_disc COMMAND test_cdfw_compare_disc ${CMAKE_CURRENT_BINARY_DIR}/cdblock_fw.bin)
 # The conformance cases on the board (tests/cd/conformance.cases), failing exactly as the firmware's known list: a
 # short set here, all of them (about 10 minutes) with `ctest -C slow -L slow`.
 set(CDFW_CASES ${PROJECT_SOURCE_DIR}/tests/cd/conformance.cases)
