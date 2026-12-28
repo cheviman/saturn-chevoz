@@ -7,9 +7,9 @@
  *                  a changed disc is read again. Every disc it lists is the one a run mounts. The IP.BIN layout is
  *                  Sega's (ST-040-R4 is not among the manuals the repo allows: the offsets are
  *                  CdReader::parseHeader's, the reader the run uses).
- *    Version:      0.3.0
+ *    Version:      0.3.1
  *    Created:      29-11-2026
- *    Modified:     16-12-2026 (0.3.0: folders linked into the library, a link to an ancestor and a folder reached by two links, #282)
+ *    Modified:     27-12-2026 (0.3.1: cover.png, #368), 16-12-2026 (0.3.0: folders linked into the library, a link to an ancestor and a folder reached by two links, #282)
  *    Author:       Sebastian Toyos
  */
 #include "app/library.h"
@@ -224,6 +224,43 @@ int main(int argc, char** argv)
 			try { saturn::machine::reader = saturn::machine::loadDiscFromCue(fs::u8path(discs[0].path)); }
 			catch(const saturn::machine::DiscError& e) { std::printf("  %s\n", e.what()); check(false, "and its disc mounts"); }
 		}
+	}
+	{
+		// cover.png (#368): the picture of the game its folder holds, all its discs, over the game's last screen; a
+		// picture named as the disc comes first; in a folder of several games it is nobody's.
+		const fs::path root = work / "games6";
+		write(root / "Two" / "disc1.iso", image(header("T-0008G", "TWO DISCS"), SECTOR_USER, true));
+		write(root / "Two" / "disc2.iso", image(header("T-0008G", "TWO DISCS B"), SECTOR_USER, true));
+		write(root / "Two" / "Cover.PNG", std::vector<uint8_t>(8, 0));
+		write(root / "Own" / "own.iso", image(header("T-0009G", "OWN"), SECTOR_USER, true));
+		write(root / "Own" / "own.png", std::vector<uint8_t>(8, 0));
+		write(root / "Own" / "cover.png", std::vector<uint8_t>(8, 0));
+		write(root / "Mixed" / "a.iso", image(header("T-0010G", "MIXED A"), SECTOR_USER, true));
+		write(root / "Mixed" / "b.iso", image(header("T-0011G", "MIXED B"), SECTOR_USER, true));
+		write(root / "Mixed" / "cover.png", std::vector<uint8_t>(8, 0));
+		Library library((work / "data6").string() + "/");
+		library.folders = { root.string() };
+		std::vector<Disc> discs = scanned(library);
+		auto pictureOf = [&](const char* title)
+		{
+			const Disc* d = find(discs, title);
+			return d ? fs::path(d->picture()).filename().string() : std::string("no disc");
+		};
+		check(discs.size() == 5, "five discs with their covers");
+		check(pictureOf("TWO DISCS") == "Cover.PNG" && pictureOf("TWO DISCS B") == "Cover.PNG", "cover.png is on every disc of its folder's game");
+		check(pictureOf("OWN") == "own.png", "a picture named as the disc comes before cover.png");
+		check(pictureOf("MIXED A").empty() && pictureOf("MIXED B").empty(), "cover.png among several games is nobody's");
+		// Added while the program runs: the game had its last screen, and the next scan puts the cover over it.
+		write(root / "Late" / "late.iso", image(header("T-0012G", "LATE"), SECTOR_USER, true));
+		discs = scanned(library);
+		const Disc* late = find(discs, "LATE");
+		check(late != nullptr, "a disc added is there after another scan");
+		if(late) write(late->framePicture, std::vector<uint8_t>(8, 0));
+		discs = scanned(library);
+		check(find(discs, "LATE") && find(discs, "LATE")->pictureSource() == PictureSource::FRAME, "the last screen without a cover");
+		write(root / "Late" / "cover.png", std::vector<uint8_t>(8, 0));
+		discs = scanned(library);
+		check(pictureOf("LATE") == "cover.png" && find(discs, "LATE")->pictureSource() == PictureSource::USER, "cover.png over the last screen");
 	}
 	{
 		// Links (#282): the user's games linked into a library folder, as #279's run on macOS did. A folder linked into

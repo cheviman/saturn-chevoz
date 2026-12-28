@@ -5,9 +5,9 @@
  *                  on-screen keyboard and the settings panel. Every size below is the frame's, in points at a scale
  *                  of 1 (a 1280x720 window). And the first screen of a run with no BIOS or no library (#137), which
  *                  has no frame in the file: it is made of the gallery's bars, buttons, sizes and colours.
- *    Version:      0.2.1
+ *    Version:      0.2.2
  *    Created:      29-11-2026
- *    Modified:     27-12-2026 (0.2.1: paths taken as UTF-8, #356), 22-12-2026 (#137: the set up screen), 30-11-2026
+ *    Modified:     27-12-2026 (0.2.2: Start on the first screen, #367; the button that reads the folders again, #368), 27-12-2026 (0.2.1: paths taken as UTF-8, #356), 22-12-2026 (#137: the set up screen), 30-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "app/ui_gallery.h"
@@ -76,6 +76,7 @@ namespace app
 	constexpr float SEARCH_MIN_WIDTH = 160.0f;   // a narrow window (960 points since fea136d) shrinks the search
 	constexpr float SEARCH_HEIGHT = 38.0f;
 	constexpr float BAR_GAP = 24.0f;
+	constexpr float BUTTON_GAP = 8.0f;           // the folder's two buttons, side by side
 	constexpr float PAD_PILL_X = 12.0f;          // the pad status's padding inside its outline
 	constexpr float PAD_PILL_Y = 6.0f;
 	// The hint bar's glyphs: a ring 24 across with the button's letter.
@@ -227,7 +228,7 @@ namespace app
 		}
 		case PictureSource::FRAME: return "The game's last screen";
 		case PictureSource::DOWNLOADED: return "Downloaded \xC2\xB7 libretro-thumbnails";
-		default: return "No picture yet: play it once, or put one beside the disc";
+		default: return "No picture yet: play it once, or put a cover.png beside it";
 		}
 	}
 
@@ -588,6 +589,11 @@ namespace app
 		if(boxButton("folder", ICON_FOLDER_OPEN, ImVec2(SEARCH_HEIGHT * k, SEARCH_HEIGHT * k), theme::SURFACE, theme::MUTED, app.fonts.ui, SIZE_VALUE, k))
 			actions.chooseFolder = true;
 		tooltip(app, "Add a library folder", k);
+		right -= BUTTON_GAP * k + SEARCH_HEIGHT * k;
+		ImGui::SetCursorPos(ImVec2(right, (TOP_BAR_HEIGHT - SEARCH_HEIGHT) * 0.5f * k));
+		if(boxButton("rescan", ICON_ROTATE, ImVec2(SEARCH_HEIGHT * k, SEARCH_HEIGHT * k), theme::SURFACE, theme::MUTED, app.fonts.ui, SIZE_VALUE, k))
+			actions.rescan = true;
+		tooltip(app, "Look for new discs and covers (F5)", k);
 		// The search takes the room between the tabs and the buttons, up to the design's width.
 		const float searchW = std::max(SEARCH_MIN_WIDTH * k, std::min(SEARCH_WIDTH * k, right - BAR_GAP * k - x));
 		right -= BAR_GAP * k + searchW;
@@ -712,6 +718,7 @@ namespace app
 			if(ImGui::IsKeyPressed(ImGuiKey_GamepadL1, false)) { state.tab = (state.tab + GALLERY_TABS - 1) % GALLERY_TABS; state.focusGrid = true; }
 			if(ImGui::IsKeyPressed(ImGuiKey_GamepadR1, false)) { state.tab = (state.tab + 1) % GALLERY_TABS; state.focusGrid = true; }
 			if(ImGui::IsKeyPressed(ImGuiKey_GamepadStart, false)) actions.settings = true;
+			if(ImGui::IsKeyPressed(ImGuiKey_F5, false)) actions.rescan = true;
 			if(ImGui::IsKeyPressed(ImGuiKey_GamepadBack, false)) state.keyboardOpen = true;
 			if(ImGui::IsKeyPressed(ImGuiKey_GamepadFaceLeft, false)) state.focusDetails = true;
 			// B from the details goes back to the card (drawDetails); from the grid it clears the search.
@@ -729,6 +736,14 @@ namespace app
 
 		const std::vector<const Disc*> shown = galleryView(model, state.tab, state.search);
 		state.shown = (int)shown.size();
+		// A new scan empties the grid and fills it again: the disc that was selected is selected again once it ends.
+		if(actions.rescan && !model.scanning) state.selectAfterScan = state.selectedPath;
+		else if(!model.scanning && !state.selectAfterScan.empty())
+		{
+			for(const Disc* d : shown)
+				if(d->path == state.selectAfterScan) { state.selectedPath = d->path; state.focusGrid = true; }
+			state.selectAfterScan.clear();
+		}
 		const float bodyH = view->WorkSize.y - (TOP_BAR_HEIGHT + HINT_BAR_HEIGHT) * k;
 		const float gridW = view->WorkSize.x - DETAILS_WIDTH * k;
 
@@ -978,14 +993,15 @@ namespace app
 		row = SetupRow();
 		row.id = "disc";
 		row.icon = ICON_COMPACT_DISC;
-		row.title = "A single disc";
+		// With a folder chosen this step read as one more to do before going on (Sebas, 27-12-2026, #367).
+		row.title = library && !disc ? "A single disc (optional)" : "A single disc";
 		row.text = disc ? fileName(model.discPath) : "To play one without a folder: a .cue, .chd, .iso, .bin or .img.";
 		row.detail = model.discPath;
 		row.done = disc;
 		if(drawSetupRow(app, row, ImVec2(left, y), width, true, k)) actions.chooseDisc = true;
 		y += (SETUP_ROW + DETAILS_PAD) * k;
 
-		// The way out: the disc, the library, or both. Until something is missing, a line that says what.
+		// The way out: Start, to the library or else to the disc; with both, the disc has a button of its own. Until something is missing, a line that says what.
 		ImGui::SetCursorPos(ImVec2(left, y));
 		if(!ready)
 		{
@@ -1002,14 +1018,14 @@ namespace app
 			const ImVec2 size(w, ACTION_HEIGHT * k);
 			if(library)
 			{
-				if(boxButton("library", ICON_FOLDER_OPEN "  Open the library", size, theme::ACCENT, theme::ON_ACCENT, app.fonts.uiBold, SIZE_VALUE, k))
+				if(boxButton("library", ICON_PLAY "  Start", size, theme::ACCENT, theme::ON_ACCENT, app.fonts.uiBold, SIZE_VALUE, k))
 					actions.openLibrary = true;
 				focusHere(SETUP_GO);
 			}
 			if(disc)
 			{
 				if(library) ImGui::SameLine(0.0f, ACTION_GAP * k);
-				if(boxButton("play", ICON_PLAY "  Play the disc", size, library ? theme::RAISED : theme::ACCENT,
+				if(boxButton("play", library ? ICON_COMPACT_DISC "  Play the disc" : ICON_PLAY "  Start", size, library ? theme::RAISED : theme::ACCENT,
 					library ? theme::TEXT : theme::ON_ACCENT, app.fonts.uiBold, SIZE_VALUE, k))
 					actions.playDisc = true;
 				if(!library) focusHere(SETUP_GO);

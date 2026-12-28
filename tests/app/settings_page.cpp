@@ -10,9 +10,9 @@
  *                  back after a restart: the sound, the controller's kind and bindings, backup RAM, region and BIOS,
  *                  cartridge, the folder list that stands for the system's file window, and a game's own value,
  *                  which shows for that game only.
- *    Version:      0.3.0
+ *    Version:      0.3.1
  *    Created:      29-11-2026
- *    Modified:     26-12-2026 (0.3.0: every item, and the per-game override through the page, #91), 29-11-2026
+ *    Modified:     27-12-2026 (0.3.1: the X, #369; the frame rate in the title, #370), 26-12-2026 (0.3.0: every item, and the per-game override through the page, #91), 29-11-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -350,6 +350,9 @@ static void everyItemCheck(App& app, const fs::path& folder)
 	chooseOther(app, KEY_FILTER, "nearest");
 	down(app, 1);
 	press(app, ImGuiKey_GamepadFaceDown);
+	expect(app.settings.getBool(KEY_TITLE_RATE, false), "A on the Frames per second row turns it on");
+	down(app, 1);
+	press(app, ImGuiKey_GamepadFaceDown);
 	expect(!app.settings.getBool(KEY_VSYNC, true), "A on the Vsync row turns it off");
 	down(app, 1);
 	chooseOther(app, KEY_GPU_BACKEND, "auto");
@@ -479,7 +482,7 @@ static void everyItemCheck(App& app, const fs::path& folder)
 	expect(app.settingsForGame, "the pad puts the page on the game's own values (" + where(focused()) + ")");
 	press(app, ImGuiKey_GamepadDpadDown);
 	press(app, ImGuiKey_GamepadDpadRight);
-	down(app, 5);
+	down(app, 6);
 	press(app, ImGuiKey_GamepadFaceDown);
 	expect(app.settings.gameOverrides(KEY_VSYNC) && app.settings.getBool(KEY_VSYNC, false),
 		"A on Vsync there turns it on for this game (" + where(focused()) + ")");
@@ -567,6 +570,24 @@ int main(int argc, char** argv)
 	// B closes the page.
 	press(app, ImGuiKey_GamepadFaceRight);
 	expect(!app.settingsPageOpen, "B closes the page");
+
+	// The X at the top right closes it too, from every section (#369): 38 across, 14 from the window's edges.
+	for(int section = 0; section < SECTION_COUNT; section++)
+	{
+		openSettingsPage(app, section);
+		for(int i = 0; i < SETTLE_FRAMES; i++) frame(app);
+		ImGuiIO& mouse = ImGui::GetIO();
+		mouse.AddMousePosEvent(DISPLAY_W - 14.0f - 19.0f, 14.0f + 19.0f);
+		frame(app);
+		expect(app.settingsPageOpen, "the pointer on the X alone leaves the page open");
+		mouse.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+		frame(app);
+		mouse.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+		frame(app);
+		expect(!app.settingsPageOpen, "the X closes section " + std::to_string(section));
+		mouse.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
+		frame(app);
+	}
 
 	// What the pad set survives a restart.
 	expect(app.requests.saveSettings, "the page asked for the file to be saved");

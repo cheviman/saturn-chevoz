@@ -4,9 +4,9 @@
  *                  game's details beside it and the pad's hints below, as Sebas's pen.dev frame "Gallery"
  *                  (local/ui.pen). Driven by the pad alone (Dear ImGui's gamepad navigation, an on-screen keyboard
  *                  for the search) as well as by the mouse and the keyboard.
- *    Version:      0.1.1
+ *    Version:      0.1.2
  *    Created:      29-11-2026
- *    Modified:     22-12-2026 (#137: the set up screen), 29-11-2026
+ *    Modified:     27-12-2026 (0.1.2: reading the folders again, #368), 22-12-2026 (#137: the set up screen), 29-11-2026
  *    Author:       Sebastian Toyos
  */
 #pragma once
@@ -41,6 +41,7 @@ namespace app
 		// lit up when either was selected (Sebas, 30-11-2026: "cuando te parás en la anteúltima, marca la última").
 		// What a game keeps (time played, favourite, picture) stays by its key, the copies share it.
 		std::string selectedPath;
+		std::string selectAfterScan;     // the card selected when a new scan was asked for, taken back once it ends (#368)
 		int litCards = 0;                // the cards drawn with the accent's ring in the last frame: one, the test's check
 		// Read by the pad script (main.cpp): what the grid shows this frame.
 		int shown = 0;
@@ -65,6 +66,7 @@ namespace app
 		std::string start;               // a disc's path to start
 		std::string favourite;           // a disc's key whose favourite mark flips
 		bool chooseFolder = false;       // add a library folder (the folder dialog)
+		bool rescan = false;             // read the folders and their pictures again (#368)
 		bool settings = false;           // open the Settings page (ui_settings.h) on its Library section
 	};
 

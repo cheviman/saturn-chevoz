@@ -3,9 +3,9 @@
  *    Description:  chevoz's game library (#90): the folders the user picked, scanned in the background for discs
  *                  identified by their IP.BIN, cached so a second start opens no disc, and what the user did with
  *                  each game (favourite, time played, last played).
- *    Version:      0.2.1
+ *    Version:      0.2.2
  *    Created:      29-11-2026
- *    Modified:     27-12-2026 (0.2.1: paths taken as UTF-8, #356), 16-12-2026 (0.2.0: folders linked into a root are walked, each folder and file once by its real path, #282)
+ *    Modified:     27-12-2026 (0.2.2: a cover.png beside a game, #368), 27-12-2026 (0.2.1: paths taken as UTF-8, #356), 16-12-2026 (0.2.0: folders linked into a root are walked, each folder and file once by its real path, #282)
  *    Author:       Sebastian Toyos
  */
 #include "app/library.h"
@@ -48,6 +48,7 @@ namespace app
 	static const char* EXT_IMG = ".img";
 	static const char* EXT_CHD = ".chd";   // #89: the loader mounts a CD CHD as the .cue and .bin it came from
 	static const char* COVER_DIR_NAME = "covers";
+	static const char* COVER_NAME = "cover";       // the picture of the only game of its folder
 	static const char* PNG_EXT = ".png";
 
 	std::string Disc::key() const
@@ -480,6 +481,30 @@ namespace app
 		{
 			if(quit) break;
 			if(referenced.count(realKey(pathFromUtf8(img))) == 0) process(img);
+		}
+
+		// The picture named cover beside a disc is the folder's game's (#368): a disc of several has one product number
+		// or one title. In a folder with several games it would be on all of them, so it is nobody's. A picture named as
+		// the disc comes first.
+		{
+			std::lock_guard<std::mutex> guard(lock);
+			std::map<std::string, std::vector<Disc*>> folders;
+			for(Disc& d : found) folders[utf8Of(pathFromUtf8(d.path).parent_path().lexically_normal())].push_back(&d);
+			for(auto& [folder, discs] : folders)
+			{
+				auto cover = picturesBeside.find({folder, COVER_NAME});
+				if(cover == picturesBeside.end()) continue;
+				const Disc& first = *discs[0];
+				bool sameProduct = !first.product.empty(), sameTitle = !first.title.empty();
+				for(const Disc* d : discs)
+				{
+					sameProduct = sameProduct && d->product == first.product;
+					sameTitle = sameTitle && d->title == first.title;
+				}
+				if(discs.size() > 1 && !sameProduct && !sameTitle) continue;
+				for(Disc* d : discs)
+					if(d->userPicture.empty()) d->userPicture = cover->second;
+			}
 		}
 
 		// g. Write cache

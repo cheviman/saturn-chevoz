@@ -3,9 +3,9 @@
  *    Description:  chevoz's game library (#90): the folders the user picked, scanned in the background for discs
  *                  identified by their IP.BIN, cached so a second start opens no disc, and what the user did with
  *                  each game (favourite, time played, last played).
- *    Version:      0.1.0
+ *    Version:      0.1.1
  *    Created:      29-11-2026
- *    Modified:     29-11-2026
+ *    Modified:     27-12-2026 (0.1.1: a cover.png beside a game, #368), 29-11-2026
  *    Author:       Sebastian Toyos
  */
 #pragma once
@@ -38,7 +38,7 @@ namespace app
 		uint64_t trackSize = 0;     // trackFile's, the same way (equal to size/mtime for an image)
 		int64_t trackMtime = 0;
 		std::string title, product, version, date, device, region, peripherals, maker;
-		std::string userPicture;    // an image beside the disc or in a covers folder, named as the disc; empty if none
+		std::string userPicture;    // an image named as the disc, beside it or in a covers folder, or its folder's cover.png; empty if none
 		// The game's own frame (<data>/frames/<key>.png) and the downloaded cover (<data>/covers/<key>.png): the
 		// paths, set whether the file exists or not; frameExists/coverExists say whether it does.
 		std::string framePicture, coverPicture;

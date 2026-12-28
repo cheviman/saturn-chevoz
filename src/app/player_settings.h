@@ -24,6 +24,7 @@ namespace app
 	const char* const KEY_INTEGER_SCALE = "video.integer_scale";  // true / false
 	const char* const KEY_ASPECT = "video.aspect";                // tv / square / stretch
 	const char* const KEY_FILTER = "video.filter";                // nearest / linear
+	const char* const KEY_TITLE_RATE = "video.title_rate";        // true / false: the frames per second in the window's title
 	const char* const KEY_VSYNC = "video.vsync";                  // true / false
 	const char* const KEY_GPU_BACKEND = "video.gpu_backend";      // auto / direct3d12 / vulkan / metal (at the next start)
 	const char* const KEY_GPU_ADAPTER = "video.gpu_adapter";      // auto / hardware / warp: Direct3D 12's adapter (#293, at the next start)

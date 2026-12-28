@@ -1,9 +1,9 @@
 /**
  *    Name:         gallery.cpp
  *    Description:  Drives the gallery (ui_gallery.h) with gamepad keys alone, headless, and checks what it shows.
- *    Version:      0.1.1
+ *    Version:      0.1.2
  *    Created:      29-11-2026
- *    Modified:     22-12-2026 (#137: the set up screen), 29-11-2026
+ *    Modified:     27-12-2026 (0.1.2: reading the folders again, #368), 22-12-2026 (#137: the set up screen), 29-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "app/ui_gallery.h"
@@ -67,6 +67,7 @@ namespace
 				a.favourite = f.favourite;
 			a.chooseFolder    |= f.chooseFolder;
 			a.settings        |= f.settings;
+			a.rescan          |= f.rescan;
 		}
 		return a;
 	}
@@ -335,6 +336,35 @@ int main()
 		checkStr("19. a click selects the first copy", discs[0].path, state.selectedPath);
 		checkInt("19. one card is lit, not the copy too", 1, state.litCards);
 		checkStr("19. the copies share one key", discs[0].key(), copy.key());
+	}
+
+	// 20. Reading the folders again (#368): the button left of the folder's, and F5. The grid empties while the scan
+	// runs, and the disc that was selected is selected again once it ends, with a new one before it.
+	{
+		click(24 + 3 * 178 + 80, cardY, false);
+		const std::string chosen = state.selectedPath;
+		const std::vector<saturn::app::Disc> before = model.discs;
+		io.AddMousePosEvent(1280 - 24 - 84 - 24 - 38 - 24 - 38 - 8 - 19, 32);
+		frame();
+		io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+		frame();
+		io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+		m = frame();
+		checkInt("20. a click on the arrows asks for a new scan", 1, m.rescan && !m.chooseFolder && !m.settings ? 1 : 0);
+		model.discs.clear();                             // as main.cpp: the scan runs from the frame that asked for it
+		model.scanning = true;
+		io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
+		for(int i = 0; i < 3; i++) frame();
+		saturn::app::Disc added = before[0];
+		added.path = "/games/aardvark.cue";
+		added.title = "AARDVARK";
+		model.discs.push_back(added);
+		for(int i = 0; i < 3; i++) frame();
+		model.discs.insert(model.discs.end(), before.begin(), before.end());
+		model.scanning = false;
+		for(int i = 0; i < 5; i++) frame();
+		checkStr("20. the disc selected before is selected again", chosen, state.selectedPath);
+		checkInt("20. F5 asks for it too", 1, press(ImGuiKey_F5).rescan ? 1 : 0);
 	}
 
 	ImGui_ImplNullRender_Shutdown();

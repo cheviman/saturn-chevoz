@@ -68,6 +68,7 @@ namespace app
 		bool toggleFullscreen = false;
 		bool stop = false;           // end the run and go back to the first screen or the gallery
 		bool chooseLibrary = false;  // choose a library folder (#90)
+		bool rescanLibrary = false;  // the library's folders and their pictures read again (#368)
 		bool openLogFolder = false;  // the system's file browser on the log's folder (#91)
 		bool applyWindowSize = false;
 		bool reopenAudio = false;    // the audio device or its latency changed

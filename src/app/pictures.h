@@ -2,9 +2,9 @@
  *    Name:         pictures.h
  *    Description:  The gallery's pictures as GPU textures (#90): each image file decoded once by stb_image on a
  *                  thread of its own and uploaded to an SDL_GPU texture that Dear ImGui draws.
- *    Version:      0.1.2
+ *    Version:      0.1.3
  *    Created:      29-11-2026
- *    Modified:     27-12-2026 (0.1.2: paths taken as UTF-8, #356), 18-12-2026 (0.1.1: moveTo, the GPU device replaced at the start, #293), 29-11-2026
+ *    Modified:     27-12-2026 (0.1.3: forgetAll, #368), 27-12-2026 (0.1.2: paths taken as UTF-8, #356), 18-12-2026 (0.1.1: moveTo, the GPU device replaced at the start, #293), 29-11-2026
  *    Author:       Sebastian Toyos
  */
 #pragma once
@@ -42,6 +42,9 @@ namespace app
 		void upload(SDL_GPUCommandBuffer* cmd);
 		// The file changed (a new frame of the game was written): it is decoded again on the next get().
 		void forget(const std::string& path);
+		// Every file is read again on its next get(), a failed one too: the user changed some of them (#368). Called
+		// before the frame's interface is drawn: the next upload() releases the textures.
+		void forgetAll();
 		// The GPU device replaced (#293): the uploaded textures are released on the old device and their files
 		// forgotten, so the next get() decodes them again for `next`; what is still queued or decoded waits as it was.
 		void moveTo(SDL_GPUDevice* next);

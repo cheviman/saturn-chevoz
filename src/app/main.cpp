@@ -3,9 +3,9 @@
  *    Description:  chevoz, the native emulator with a window (#88): SDL3 for the window, audio, gamepads and file
  *                  dialogs, SDL_GPU to present, Dear ImGui for the menus; the machine runs on its own thread. The
  *                  gallery (#90) is the first screen once a library folder is chosen; before, the set up screen (#137).
- *    Version:      0.5.3
+ *    Version:      0.5.4
  *    Created:      29-11-2026
- *    Modified:     27-12-2026 (0.5.3: the in-game bar's strip above the picture, #366), 27-12-2026 (0.5.2: paths taken as UTF-8, #356), 26-12-2026 (0.5.1: --sci-port, #348), 22-12-2026 (#137: the set up screen), 18-12-2026 (0.4.8: the open stall after the new-window fallback, #293; 0.4.7: Direct3D 12's software
+ *    Modified:     27-12-2026 (0.5.4: reading the library again, #368; the frame rate in the title, #370), 27-12-2026 (0.5.3: the in-game bar's strip above the picture, #366), 27-12-2026 (0.5.2: paths taken as UTF-8, #356), 26-12-2026 (0.5.1: --sci-port, #348), 22-12-2026 (#137: the set up screen), 18-12-2026 (0.4.8: the open stall after the new-window fallback, #293; 0.4.7: Direct3D 12's software
  *                  adapter, WARP, on request or when the GPU fails before the first frame, #293; 0.4.6: a lost GPU
  *                  device ends the window with a message, not a crash, #293),
  *                  17-12-2026 (0.4.5: the window opens without sound when SDL's audio can't start, cheviman/saturn-fullset#866),
@@ -69,6 +69,7 @@
 // columns of the design's five with its top bar squeezed (Sebas, 30-11-2026: "no se ve como el pencil"; #137).
 // While a game runs in a window the window narrows to 4:3 at its height (960x720 is 320x240 three times), so the
 // picture fills it edge to edge, and it takes the gallery's size back when the game ends.
+#define WINDOW_TITLE       "chevoz"
 #define WINDOW_WIDTH       1280
 #define WINDOW_HEIGHT      720
 // 4:3: every Saturn width shows 4:3 on a TV (present.h).
@@ -358,6 +359,7 @@ namespace app
 	//   minimise              (the window; nothing after it runs: a minimised window's script waits)
 	//   open <disc>           (the open dialog's answer, as File > Open disc gives it: the disc powers the machine on,
 	//                         the game going closed first, #130)
+	//   folder <path>         (the folder dialog's answer: added to the library, #367)
 	//   wait-game <frames>    (until the game going has run that many frames of its own)
 	//   expect selected <text>   expect running|settings|keyboard|setup <0|1>   expect tab <n>   expect notice <text>
 	// "focus" matches the focused card's title, any case; "favourite" a disc's title marked favourite; "opened" and
@@ -526,6 +528,11 @@ namespace app
 				if(what.empty()) { say(head + line + " FAIL no disc"); failed = true; return; }
 				disc = what;
 			}
+			else if(verb == "folder")
+			{
+				if(what.empty()) { say(head + line + " FAIL no folder"); failed = true; return; }
+				folder = what;
+			}
 			else if(verb == "wait-game") waitGame = std::max(0, std::atoi(what.c_str()));
 			else if(verb == "quit") app.requests.quit = true;
 			else { say(head + line + " FAIL unknown line"); failed = true; return; }
@@ -535,6 +542,7 @@ namespace app
 		bool ok() const { return !failed; }
 		// The disc an "open" line asked for, taken by the loop as the open dialog's (empty: none).
 		std::string disc;
+		std::string folder;
 
 		// After the SDL3 backend's NewFrame, before ImGui's: the script's mouse wins over the real cursor.
 		void inject(ImGuiIO& io)
@@ -777,7 +785,7 @@ namespace app
 		// ui_*.cpp files). The window is sized by that scale, or the design's 1280 points don't fit in it: the gallery
 		// showed four columns of its five (seen 30-11-2026, #137).
 		const float uiScale = (float)(int)(theme::FONT_SIZE * scale + 0.5f) / theme::FONT_SIZE;
-		SDL_Window* window = SDL_CreateWindow("chevoz", (int)(WINDOW_WIDTH * uiScale + 0.5f), (int)(WINDOW_HEIGHT * uiScale + 0.5f),
+		SDL_Window* window = SDL_CreateWindow(WINDOW_TITLE, (int)(WINDOW_WIDTH * uiScale + 0.5f), (int)(WINDOW_HEIGHT * uiScale + 0.5f),
 			SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN | SDL_WINDOW_HIGH_PIXEL_DENSITY);
 		if(!window) { std::fprintf(stderr, "chevoz: SDL_CreateWindow: %s\n", SDL_GetError()); return 1; }
 		SDL_SetWindowPosition(window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
@@ -896,6 +904,7 @@ namespace app
 			GalleryState gallery;
 			Playing playing;
 			SetupState setup;
+			std::string titleShown = WINDOW_TITLE;
 			// A disc asked for (the command line, the open dialog or the gallery), started on the next turn of the loop.
 			std::string wanted = app.discPath;
 			// --mcp (#92): the client's lines are read on a thread of their own and served once an interface frame.
@@ -979,7 +988,7 @@ namespace app
 					int x = 0, y = 0, w = 0, h = 0;
 					SDL_GetWindowPosition(window, &x, &y);
 					SDL_GetWindowSize(window, &w, &h);
-					SDL_Window* fresh = SDL_CreateWindow("chevoz", w, h, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+					SDL_Window* fresh = SDL_CreateWindow(WINDOW_TITLE, w, h, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN | SDL_WINDOW_HIGH_PIXEL_DENSITY);
 					if(!fresh || !SDL_ClaimWindowForGPUDevice(device, fresh))
 					{
 						gpuError += "; the software (WARP) device can't take the window (" + refused + ") nor a new one: " + SDL_GetError();
@@ -1145,6 +1154,15 @@ namespace app
 					if(std::find(folders.begin(), folders.end(), path) == folders.end()) folders.push_back(path);
 					setLibraryFolders(app, folders);
 				}
+				if(app.requests.rescanLibrary)
+				{
+					// The pictures too: a texture is kept by its file's path, so a cover replaced stayed the old one (#368).
+					// Here, before the interface is drawn, and not with the requests after it: the frame drawn names the
+					// textures, and the upload that comes before its render pass releases the forgotten ones (it crashed).
+					pictures.forgetAll();
+					library.scan();
+					app.requests.rescanLibrary = false;
+				}
 				if(!wanted.empty() && app.biosPath.empty())
 				{
 					app.discPath = wanted;   // the command line's disc with no BIOS: the first screen names it
@@ -1214,11 +1232,28 @@ namespace app
 						aspectStrip = barStrip;
 					}
 				}
+				// The title (#370): the frames the machine ran in its last second, which the core counts once a second. A
+				// paused core counts nothing and would leave its last figure standing.
+				std::string title = WINDOW_TITLE;
+				if(core.started() && !core.finished() && app.settings.getBool(KEY_TITLE_RATE, false))
+				{
+					char rate[32];
+					std::snprintf(rate, sizeof rate, " \xC2\xB7 %.1f fps", core.rate());
+					title += core.paused() ? " \xC2\xB7 paused" : rate;
+				}
+				if(title != titleShown && SDL_SetWindowTitle(window, title.c_str())) titleShown = title;
 				app.setupOpen = setupShown(app.setupOpen, core.started(), !app.biosPath.empty(), !library.folders.empty());
 				app.galleryShown = !core.started() && !app.setupOpen;
 #if CHEVOZ_DEV_LAYER
 				if(scripted) script.step(app, library, &covers, gallery, core, uiFrame);
 				if(scripted && !script.disc.empty()) { wanted = script.disc; script.disc.clear(); }
+				if(scripted && !script.folder.empty())
+				{
+					std::vector<std::string> folders = library.folders;
+					folders.push_back(script.folder);
+					setLibraryFolders(app, folders);
+					script.folder.clear();
+				}
 #endif
 
 				ImGui_ImplSDLGPU3_NewFrame();
@@ -1244,6 +1279,7 @@ namespace app
 					if(!actions.favourite.empty()) library.setFavourite(actions.favourite, !library.state(actions.favourite).favourite);
 					if(actions.settings) openSettingsPage(app, SECTION_LIBRARY);
 					if(actions.chooseFolder) app.requests.chooseLibrary = true;
+					if(actions.rescan) app.requests.rescanLibrary = true;
 					if(!actions.start.empty()) wanted = actions.start;
 				}
 				else if(app.setupOpen && !app.guideOpen && !app.settingsPageOpen)

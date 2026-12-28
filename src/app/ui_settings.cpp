@@ -4,9 +4,9 @@
  *                  switch, and each section's groups of rows (toggles, segmented choices, pickers, sliders), as
  *                  the design's "Settings · Video" and "Settings · Controllers" (local/ui.pen) draw them. Every row
  *                  reads and writes settings.ini through player_settings.h's keys; the pad alone reaches all of it.
- *    Version:      0.2.4
+ *    Version:      0.2.5
  *    Created:      29-11-2026
- *    Modified:     26-12-2026 (0.2.4: a folder list a gamepad walks, for the first BIOS or library folder, and the
+ *    Modified:     27-12-2026 (0.2.5: the X that closes the page, #369; the frame rate in the title, #370), 26-12-2026 (0.2.4: a folder list a gamepad walks, for the first BIOS or library folder, and the
  *                  binding capture, taken from main.cpp so a test drives it, #91), 21-12-2026 (0.2.3: the Action Replay in Expansion, #295), 18-12-2026 (0.2.2: the GPU adapter row and the one in use, #293), 16-12-2026 (0.2.1: the port's kind, SATURN pad, 3D Control Pad or Arcade Racer, #260)
  *    Author:       Sebastian Toyos
  */
@@ -52,7 +52,11 @@ namespace app
 	constexpr float NAV_BAR_WIDTH = 3.0f;          // the selected section's accent bar
 	constexpr float NAV_BAR_HEIGHT = 20.0f;
 	constexpr float CONTENT_PAD_X = 40.0f;
-	constexpr float CONTENT_PAD_Y = 28.0f;
+	constexpr float CONTENT_PAD_TOP = 4.0f;        // under the X's strip
+	constexpr float CLOSE_SIZE = 38.0f;            // the X, as big as the gallery's square buttons
+	constexpr float CLOSE_MARGIN = 14.0f;          // to the window's top and right
+	constexpr float CLOSE_ICON = 20.0f;
+	constexpr float CLOSE_ROUNDING = 10.0f;
 	constexpr float CONTENT_GAP = 22.0f;           // between the head and each group
 	constexpr float CONTENT_MAX_WIDTH = 920.0f;    // the groups' width in the design; a wider window centres them
 	constexpr float SUBTITLE_SIZE = 13.0f;
@@ -645,6 +649,10 @@ namespace app
 			{
 				if(ImGui::IsItemFocused()) app.settingsPageFocus = false;
 				else ImGui::SetFocusID(ImGui::GetItemID(), ImGui::GetCurrentWindow());
+				// As the gallery's: ImGui drops the pad's A while the nav cursor is hidden, which a click leaves it, so
+				// once the mouse had been used A on a section's name did nothing (app_settings_page, after the X's clicks).
+				if(app.pads[0] || app.pads[1] || ImGui::GetCurrentContext()->NavInputSource == ImGuiInputSource_Gamepad)
+					ImGui::SetNavCursorVisible(true);
 			}
 			// From a row, ImGui's own move lands on the name level with it, which may be another section's: it goes back
 			// to the name of the section the row is of.
@@ -682,13 +690,31 @@ namespace app
 		}
 
 		// How to leave, at the bottom of the side bar.
-		const float hintY = ImGui::GetWindowHeight() - NAV_PAD_Y * k - theme::FONT_SIZE_SMALL * k;
+		const float hintY = ImGui::GetWindowHeight() - NAV_PAD_Y * k - theme::FONT_SIZE * k;
 		ImGui::SetCursorPos(ImVec2(NAV_PAD_X * k + NAV_HEAD_PAD_X * k, std::max(ImGui::GetCursorPosY(), hintY)));
-		ImGui::PushFont(app.fonts.ui, theme::FONT_SIZE_SMALL * k);
-		ImGui::PushStyleColor(ImGuiCol_Text, theme::DIM);
-		ImGui::TextUnformatted(ICON_XMARK "  B or Esc closes");
+		ImGui::PushFont(app.fonts.ui, theme::FONT_SIZE * k);
+		ImGui::PushStyleColor(ImGuiCol_Text, theme::TEXT);
+		ImGui::TextUnformatted("Esc or B closes");
 		ImGui::PopStyleColor();
 		ImGui::PopFont();
+	}
+
+	// The page's X at the top right of the window, over every section and never scrolled (#369: Sebas, 27-12-2026,
+	// didn't find how to leave: Esc was said in small grey text alone). True when it was pressed.
+	static bool closeButton(const Page& p, float width)
+	{
+		const float k = p.k, size = CLOSE_SIZE * k;
+		ImGui::SetCursorPos(ImVec2(width - (CLOSE_MARGIN + CLOSE_SIZE) * k, CLOSE_MARGIN * k));
+		const ImVec2 lo = ImGui::GetCursorScreenPos(), hi(lo.x + size, lo.y + size);
+		const bool pressed = ImGui::InvisibleButton("##close", ImVec2(size, size), NAV_BUTTON);
+		const bool hot = ImGui::IsItemHovered() || ImGui::IsItemFocused();
+		ImDrawList* draw = ImGui::GetWindowDrawList();
+		draw->AddRectFilled(lo, hi, hot ? theme::ACCENT : theme::RAISED, CLOSE_ROUNDING * k);
+		draw->AddRect(lo, hi, hot ? theme::ACCENT : theme::MUTED, CLOSE_ROUNDING * k);
+		const ImVec2 icon = p.app.fonts.ui->CalcTextSizeA(CLOSE_ICON * k, FLT_MAX, 0.0f, ICON_XMARK);
+		draw->AddText(p.app.fonts.ui, CLOSE_ICON * k, ImVec2(lo.x + (size - icon.x) * 0.5f, lo.y + (size - icon.y) * 0.5f),
+			hot ? theme::ON_ACCENT : theme::TEXT, ICON_XMARK);
+		return pressed;
 	}
 
 	void drawSettingsPage(App& app)
@@ -729,9 +755,10 @@ namespace app
 			ImGui::BeginChild("##nav", ImVec2(NAV_WIDTH * k, 0.0f), ImGuiChildFlags_NavFlattened, ImGuiWindowFlags_None);
 			drawNav(p);
 			ImGui::EndChild();
-			ImGui::SameLine(0.0f, 0.0f);
+			// The X has a strip of its own above the section, which scrolls under it.
+			ImGui::SetCursorPos(ImVec2(NAV_WIDTH * k, (CLOSE_MARGIN + CLOSE_SIZE) * k));
 			ImGui::PushStyleColor(ImGuiCol_ChildBg, theme::BG);
-			ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(CONTENT_PAD_X * k, CONTENT_PAD_Y * k));
+			ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(CONTENT_PAD_X * k, CONTENT_PAD_TOP * k));
 			ImGui::BeginChild("##content", ImVec2(0.0f, 0.0f), ImGuiChildFlags_NavFlattened | ImGuiChildFlags_AlwaysUseWindowPadding,
 				ImGuiWindowFlags_None);
 			const float avail = ImGui::GetContentRegionAvail().x;
@@ -757,6 +784,7 @@ namespace app
 			ImGui::EndChild();
 			ImGui::PopStyleVar();
 			ImGui::PopStyleColor();
+			if(closeButton(p, ImGui::GetWindowWidth())) closeSettingsPage(app);
 		}
 		listWasOpen = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup);
 		ImGui::End();
@@ -798,6 +826,7 @@ namespace app
 		rowBool(p, KEY_INTEGER_SCALE, false, "Integer scaling", "Whole multiples of the console's lines only");
 		rowChoice(p, KEY_ASPECT, "tv", ASPECT_VALUES, ASPECT_NAMES, 3, "Aspect", "The picture's shape");
 		rowChoice(p, KEY_FILTER, "nearest", FILTER_VALUES, FILTER_NAMES, 2, "Filter", "How the picture is scaled");
+		rowBool(p, KEY_TITLE_RATE, false, "Frames per second", "In the window's title bar while a game runs");
 		groupEnd(p);
 
 		// The GPU backends SDL_GPU has on each platform.
@@ -1329,7 +1358,7 @@ namespace app
 				openBrowse(app, App::BROWSE_LIBRARY, folders.empty() ? std::string() : folders.back());
 			const bool scanning = app.library->scanning();
 			const std::string discs = std::to_string(app.library->discs().size()) + (scanning ? " so far, looking..." : " found");
-			if(rowInfo(p, "Discs", discs, folders.empty() || scanning ? nullptr : "Look again")) app.library->scan();
+			if(rowInfo(p, "Discs", discs, folders.empty() || scanning ? nullptr : "Look again")) app.requests.rescanLibrary = true;
 			groupEnd(p);
 			if(remove >= 0)
 			{
