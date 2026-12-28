@@ -5,7 +5,7 @@
  *                  expected is the console's: cd_seek 0.3.0's two cases (22-12-2026), cd_play 0.1.2's times and cd_replay's
  *                  rule (16-12-2026), US Model 2, Daytona USA's pressed disc. And SCDQ's rate, one a sector period (#331),
  *                  and a Play sent as the one before it ends (#375).
- *    Version:      0.1.1
+ *    Version:      0.1.2
  *    Created:      22-12-2026
  *    Modified:     28-12-2026
  *    Author:       Sebastian Toyos
@@ -180,12 +180,13 @@ int main()
 		within("again", "sectors held at the end:", static_cast<double>(d.held()), 19, 19);
 	}
 	{
-		// #375: the next piece of a file, a Play from the FAD where the one before it ended, takes the console's time at
-		// distance 0 (131.1 ms from a pause, the median of cd_play 0.1.2's nine, and a drive step on each side) wherever in
-		// the end it is sent: right behind the last sector, in the end's report of status 0, or from the pause.
-		// //? The console's own time in the first two wasn't measured.
-		const struct { const char* name; double after; uint8_t status; } sent[] = {
-			{ "piece, last sector", 0, ST_PLAY }, { "piece, end's report", 7, ST_BUSY }, { "piece, pause", 30, ST_PAUSE } };
+		// #375: the next piece of a file, a Play from the FAD where the one before it ended. From the pause it takes the
+		// console's time at distance 0 (131.1 ms, the median of cd_play 0.1.2's nine, and a drive step on each side), and
+		// so it does in the end's report of status 0. Right behind the last sector the drive is still in PLAY and reads
+		// on: one step and the sector. //? The console's own time in these two wasn't measured (#377).
+		const struct { const char* name; double after; uint8_t status; double low, high; } sent[] = {
+			{ "piece, last sector", 0, ST_PLAY, 6, 21 }, { "piece, end's report", 7, ST_BUSY, 124, 138 },
+			{ "piece, pause", 30, ST_PAUSE, 124, 138 } };
 		for(const auto& s : sent)
 		{
 			Drive d(reader, 0x0C88, false);
@@ -194,7 +195,7 @@ int main()
 			d.wait(d.ms + s.after);
 			within(s.name, "the status the drive is in:", d.bus->cd->pos.status, s.status, s.status);
 			d.play(0x0B7F + 4, 4);
-			within(s.name, "the next sector, ms:", d.untilHeld(5, 1000), 124, 138);
+			within(s.name, "the next sector, ms:", d.untilHeld(5, 1000), s.low, s.high);
 		}
 		// The control: a Play 8 sectors ahead while the range goes on is reached by reading on (#284), 53 ms at 2x.
 		Drive d(reader, 0x0C88, false);

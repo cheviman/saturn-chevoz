@@ -1,9 +1,9 @@
 /**
  *    Name:         system_bus.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.3.47
+ *    Version:      0.3.48
  *    Created:      17-11-2026
- *    Modified:     28-12-2026 (0.3.47: #375, a Play sent once its range has ended seeks as from the pause), 27-12-2026 (#365: a CD setting behind another is taken), 27-12-2026 (#359: beamLineBegins and the VDP2 memory writes under the display), 27-12-2026 (0.3.46: #180, the CD block's command times, late flags of the file system, the disc check and Initialize, a replaced command, a 10 or 11 lost to 02 or 20, DRDY, ESEL, EHST and the copy after the answer), 27-12-2026 (#355: the NetLink modem's UART, SMPC 0AH/0BH and interrupt), 27-12-2026 (0.3.45: #354, the seek table in cd/cd_drive_times.h and the board's drive's --drive ode), 27-12-2026 (0.3.44: #351, the 3-line handshake in SH-2 direct mode), 26-12-2026 (0.3.43: #333, a SAROO's command answers), 26-12-2026 (0.3.42: #313, the SCU's DMA and the DMAC at the CD block board), 26-12-2026 (0.3.41: #337, the CPUs write TEMP and MEMS, their words' order; #332, a change of MSLC takes a while
+ *    Modified:     28-12-2026 (0.3.48: #375, a Play sent in a play's report of status 0 seeks as from the pause), 27-12-2026 (#365: a CD setting behind another is taken), 27-12-2026 (#359: beamLineBegins and the VDP2 memory writes under the display), 27-12-2026 (0.3.46: #180, the CD block's command times, late flags of the file system, the disc check and Initialize, a replaced command, a 10 or 11 lost to 02 or 20, DRDY, ESEL, EHST and the copy after the answer), 27-12-2026 (#355: the NetLink modem's UART, SMPC 0AH/0BH and interrupt), 27-12-2026 (0.3.45: #354, the seek table in cd/cd_drive_times.h and the board's drive's --drive ode), 27-12-2026 (0.3.44: #351, the 3-line handshake in SH-2 direct mode), 26-12-2026 (0.3.43: #333, a SAROO's command answers), 26-12-2026 (0.3.42: #313, the SCU's DMA and the DMAC at the CD block board), 26-12-2026 (0.3.41: #337, the CPUs write TEMP and MEMS, their words' order; #332, a change of MSLC takes a while
  *                  to show), 22-12-2026 (0.3.40: #189, the line fills outside high work RAM and the 4 MB RAM cartridge's accesses, the console's;
  *                  0.3.39: #329, the V blank's erase is made at V-Blank-OUT, comments; 0.3.38: #329, VBE's level is the one it had at the first H-Blank-IN after V-Blank-IN;
  *                  0.3.37: #284, #253, the console drive's seek by its distance, its FAD and BUSY, and the same start again
@@ -3644,12 +3644,12 @@ int32_t SystemBus::_cdSeekSteps(uint32_t dest, bool readsOn)
 void SystemBus::_cdInitSeek(uint32_t dest, uint32_t end, uint8_t repeat, uint16_t irqEnd, bool noMovePickup)
 {
 	auto& cd = *this->cd;
-	// A play whose range has ended reads no further, though the phase is still "playing" until the pause: first for the
-	// step after its last sector, then for its report of status 0 (#208). A Play sent then has no sectors to read on
-	// through and takes the seek's time as from the pause (#375): taken as one that reads on, a file read in 61 pieces
-	// paid one step a piece and not the console's 131 ms. Looked at here, before the new range replaces the old one.
-	// //? The console's time for a Play sent between the last sector and the pause wasn't measured.
-	const bool readsOn = cd.phase == "playing" && !this->_cdEndReached();
+	// A play that has shown its end (the report of status 0, #208) reads no further, though the phase is still "playing"
+	// until the pause: a Play sent then takes the seek's time as from the pause (#375). Taken as one that reads on, a
+	// file read in 61 pieces paid one step a piece and not the console's 131 ms. Looked at before endShown is cleared.
+	// In the step before, right behind the last sector, the drive is still in PLAY with the next sector coming, and a
+	// Play from there reads on like any other. //? The console's time wasn't measured in either of the two (#377).
+	const bool readsOn = cd.phase == "playing" && !cd.endShown;
 	cd.repetitionsDone = 0;
 	cd.playStart = dest;
 	cd.playEnd = end;
