@@ -1,9 +1,9 @@
 /**
  *    Name:         vdp1.h
  *    Description:  The Saturn's VDP1: sprite and polygon processor. A line-for-line port of htmlsaturn's vdp1.js.
- *    Version:      0.1.21
+ *    Version:      0.1.22
  *    Created:      16-11-2026
- *    Modified:     27-12-2026 (0.1.21: _eraseShown, the erase registers of the last change), 26-12-2026 (0.1.20: #304, VDP1_CHANGE_CYCLES; 0.1.19: #318, in the rotation and HDTV modes every erase stops at the V blank's dots), 22-12-2026 (0.1.18: #329, _eraseVBlank, the V blank's erase on the display bank; 0.1.17: #315, the V blank's erase reaches the rows the console's does),
+ *    Modified:     28-12-2026 (0.1.22: #376, VDP1_SHRINK_ROWS_PART_COST), 27-12-2026 (0.1.21: _eraseShown, the erase registers of the last change), 26-12-2026 (0.1.20: #304, VDP1_CHANGE_CYCLES; 0.1.19: #318, in the rotation and HDTV modes every erase stops at the V blank's dots), 22-12-2026 (0.1.18: #329, _eraseVBlank, the V blank's erase on the display bank; 0.1.17: #315, the V blank's erase reaches the rows the console's does),
  *                  21-12-2026 (0.1.16: #262, dotRecord, what a walk drew table by table; #315: the V blank's erase stops where its dots run out; #161: the manual erase, of the display bank in the next field),
  *                  18-12-2026 (#207: the time of every part, from the second disc the console timed)
  *    Author:       Sebastian Toyos
@@ -109,9 +109,8 @@ constexpr int64_t VDP1_SPRITE_SHORT_16_COST = 97000;
 // SCL_W16 and SCL_W8 430 cycles off) and VDP1_SHRINK_STEP_COST for each drawn dot that has any before it. A drawn line
 // shorter than VDP1_SHRINK_SHORT_DOTS takes VDP1_SHRINK_SHORT_COST less for each dot it is short (SCL_W8, SCL_W8_HS).
 // With high-speed shrink (6.2, p. 81) the line reads every other dot, so the character is half as wide: 64 drawn 32
-// wide isn't shrunk at all (SCL_W32_HS, 52,552). Rows left out when a sprite is drawn shorter cost nothing (SCL_H32),
-// and drawing it larger costs the dots drawn and nothing else (SCL_W128, SCL_H128, SCL_128, SCL_96_48: the last one
-// was kept out of the fit and came within it).
+// wide isn't shrunk at all (SCL_W32_HS, 52,552). Drawing it larger costs the dots drawn and nothing else
+// (SCL_W128, SCL_H128, SCL_128, SCL_96_48: the last one was kept out of the fit and came within it).
 //? Measured drawn at 1/2, 1/4 and 1/8 of the width only: between those and the whole width (64 drawn 60 wide) the
 //? "drawn dots with a dot passed over before them" is the reading that joins the two ends, not a measurement, and so is
 //? the straight line between the 8 and 16 dots' figures (#296).
@@ -121,6 +120,15 @@ constexpr int64_t VDP1_SHRINK_SKIP_COST = 10152;
 constexpr int64_t VDP1_SHRINK_STEP_COST = 20345;
 constexpr int64_t VDP1_SHRINK_SHORT_COST = 5209;
 constexpr int32_t VDP1_SHRINK_SHORT_DOTS = 16;
+// A sprite drawn with fewer lines than its character has takes this more, once a part (#376). A case's draw end lies
+// between its longest run less a pass of the poll loop and its shortest, and in SCL_64, SCL_H32 and SCL_32 those two are
+// 12, 4 and 4 cycles apart (in the first two they cross, by the runs' own jitter). So SCL_H32 takes 45,220 to 45,236
+// cycles less than SCL_64 and SCL_32 15,032 to 15,048, where the lines and dots alone give 45,317 and 15,130: 81 to 98
+// too many over 16 parts. SCL_ZP32 and SCL_96_48, whose figures are looser, allow it too; no sprite drawn at its
+// character's height or taller asks for it.
+//? Both tight cases leave out 32 of 64 rows, so a part's cost isn't separated from a row's (0.17 each); SCL_96_48,
+//? 16 rows left out, allows either. No distorted sprite drawn shorter was measured: it is taken as a scaled one.
+constexpr int64_t VDP1_SHRINK_ROWS_PART_COST = 53500;
 // Gouraud shading: the part's (its 8-byte table, 3.1 step 5, and what it sets up) and each line's, from a polygon of 64
 // lines (POLY64_GOUR, 306 cycles over POLY_64) and a line command (LINE_GOUR, 23.4 over LINE_H64).
 //? A line's or a dot's (0.07) is not separated, both cases' lines having 64 dots; a line's is taken, as the shading's

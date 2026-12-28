@@ -1,9 +1,9 @@
 /**
  *    Name:         vdp1.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.24
+ *    Version:      0.1.25
  *    Created:      17-11-2026
- *    Modified:     27-12-2026 (0.1.24: #143, the per-dot calls inline; 0.1.23: the 1-cycle erase goes by the EWDR, EWLR and EWRR of the change that displayed the bank); 26-12-2026 (0.1.22: #304, the change on its measured cycle; 0.1.21: #343, the erase at 8 bits a dot: X1 in 16 dots and EWDR's two bytes; 0.1.20: #318, in the rotation and HDTV modes every erase stops at the V blank's dots), 22-12-2026 (0.1.19: #329, the V blank's erase made at the blank's end, on the display bank, and no longer at the next drawing's start; 0.1.18: #329, the V blank's erase goes by VBE as of the first H-Blank-IN after V-Blank-IN; 0.1.17: #315, the V blank's erase reaches the rows the console's does, past Table 4.5's),
+ *    Modified:     28-12-2026 (0.1.25: #376, a sprite drawn shorter than its character), 27-12-2026 (0.1.24: #143, the per-dot calls inline; 0.1.23: the 1-cycle erase goes by the EWDR, EWLR and EWRR of the change that displayed the bank); 26-12-2026 (0.1.22: #304, the change on its measured cycle; 0.1.21: #343, the erase at 8 bits a dot: X1 in 16 dots and EWDR's two bytes; 0.1.20: #318, in the rotation and HDTV modes every erase stops at the V blank's dots), 22-12-2026 (0.1.19: #329, the V blank's erase made at the blank's end, on the display bank, and no longer at the next drawing's start; 0.1.18: #329, the V blank's erase goes by VBE as of the first H-Blank-IN after V-Blank-IN; 0.1.17: #315, the V blank's erase reaches the rows the console's does, past Table 4.5's),
  *                  21-12-2026 (0.1.16: #262, the walk's record for the video viewers; #315: the V blank's erase stops where its dots run out; #161: the manual erase, of the display bank in the field after V-Blank-OUT takes it),
  *                  18-12-2026 (#207: every part takes the time the console gives it)
  *    Author:       Sebastian Toyos
@@ -2290,6 +2290,8 @@ void Vdp1::_drawQuad(const Command& cmd, int32_t tlx, int32_t tly, int32_t blx, 
 
 	const int32_t total = std::max(totalLeft, totalRight);
 	if(total <= 0) return;
+	if((cmd.ctrl & CTRL_COMMAND) < COMMAND_POLYGON && total < static_cast<int32_t>(this->_charHeight))
+		this->_drawCost += VDP1_SHRINK_ROWS_PART_COST;
 
 	// Gouraud: A->D (left) and B->C (right) over "total" scanlines, then each row from its left to its right.
 	const bool gouraud = (cmd.pmod & 0x4) != 0;

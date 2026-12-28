@@ -10,6 +10,8 @@
  *                    figure less SKIP_16's, within the two cases' poll spacing on the console (their cycles over
  *                    their reads): what the console's poll loop can't tell apart. The difference cancels the poll
  *                    loop's own latency, which the native's CPU sets, not its VDP1;
+ *                  - SCL_32's and SCL_H32's times less SCL_64's, within the few cycles the console's three runs hold
+ *                    them to (#376), which the check above, two passes wide, doesn't see;
  *                  - a list longer than its field is cut at the change: ten polygons the size of the screen, in
  *                    1-cycle mode, leave BEF at 0 ("transfer-over", 4.6, p. 52-53) and no draw end;
  *                  - a list whose table links to itself has no draw end to fetch: CEF stays 0 (4.6, p. 53), and the
@@ -22,9 +24,10 @@
  *                  The control: the same test on the native before #207 (9c1ec2dc), which charged only #157's parts:
  *                  it fails 56 of the checks (POLY_32 of the first disc, 55 of the second's 66 compared) and passes the
  *                  rest.
- *    Version:      0.4.1
+ *    Version:      0.4.2
  *    Created:      03-12-2026
- *    Modified:     21-12-2026 (0.4.1: the discs' header from chevoz's copy of saturn-fullset's, #300),
+ *    Modified:     28-12-2026 (0.4.2: #376, the sprites drawn shorter than their character),
+ *                  21-12-2026 (0.4.1: the discs' header from chevoz's copy of saturn-fullset's, #300),
  *                  18-12-2026 (#207: the second disc's 72 cases)
  *    Author:       Sebastian Toyos
  */
@@ -671,6 +674,32 @@ int main()
 			std::to_string(console) + " (within " + std::to_string(tolerance) + ")";
 		if(!c.fitted) { std::printf("not fitted (vdp1.h) %s, off by %lld\n", what.c_str(), static_cast<long long>(native - console)); continue; }
 		check(std::llabs(native - console) <= tolerance, what);
+	}
+
+	// Sprites drawn with half their character's rows, against the same sprite whole (#376). A draw end lies between the
+	// longest of a case's runs less a pass of the poll loop and the shortest: with the console's 91,960-92,072 for
+	// SCL_64, 76,928-77,024 for SCL_32 and 46,736-46,840 for SCL_H32, and passes of 100.06, 100.17 and 100.08 cycles,
+	// those two are 12, 4 and 4 cycles apart, and the differences are held to 16. Without
+	// VDP1_SHRINK_ROWS_PART_COST both are 81 or more under.
+	{
+		const auto timeOf = [](const char* name) -> int64_t
+		{
+			for(const Part& p : PARTS)
+			{
+				if(std::string(p.name) != name) continue;
+				const std::vector<Field> f = run(listOf(p), fbcrOf(p), FRAMES_CASE, Endr::NEVER, tvmrOf(p));
+				return f.back().ended < 0 ? -1 : f.back().ended - f.back().started;
+			}
+			return -1;
+		};
+		const struct { const char* name; int64_t least, most; } SHORTER[] = { { "SCL_32", -15048, -15032 }, { "SCL_H32", -45236, -45220 } };
+		const int64_t whole = timeOf("SCL_64");
+		for(const auto& s : SHORTER)
+		{
+			const int64_t t = timeOf(s.name), over = t - whole;
+			check(whole >= 0 && t >= 0 && over >= s.least - 1 && over <= s.most + 1, std::string(s.name) + ": " + std::to_string(over) +
+				" cycles over SCL_64, the console's " + std::to_string(s.least) + " to " + std::to_string(s.most));
+		}
 	}
 
 	// The second disc's, the same way against its own SKIP_16 (#207).
