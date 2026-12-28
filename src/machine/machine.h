@@ -102,6 +102,9 @@ namespace machine
 	// scheduler's events only, the grain before #201: the control of tests/machine/scsp_sample_grain.cpp. Not machine
 	// state: powerOff leaves it as the caller set it.
 	extern bool scspSampleGrain;
+	// The waits that count their looks (Sh2::runCounted, #372) taken in one go, true from the start; false runs them
+	// whole: the control of tests/machine/dual_bus.cpp. The caller's setting, as scspSampleGrain.
+	extern bool countedWaits;
 	// The CD block's SH-1 firmware (#179, --cdblock-firmware): the 64 KB ROM image the board runs, empty for the
 	// high-level CD block, the default. The caller's setting, as cartOverride: build() makes the board from it.
 	extern std::vector<uint8_t> cdblockFirmware;

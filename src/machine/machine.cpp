@@ -1,9 +1,9 @@
 /**
  *    Name:         machine.cpp
  *    Description:  The emulated console as one machine (machine.h), moved out of headless.cpp as it was (#88).
- *    Version:      0.4.30
+ *    Version:      0.4.31
  *    Created:      29-11-2026
- *    Modified:     28-12-2026 (0.4.30: #378, the two SH-2s take turns inside the segment), 26-12-2026 (0.4.29: #348, a SYSRES keeps the SCI's lines; 0.4.28: #304, FBCR taken at the change; 0.4.27: #307, no average shares to clear for a stopped slave; 0.4.26: #93, insertDisc, insideFolder for the libretro core's .m3u, a disc taken out stays out over a SYSRES, and an image with no sector refused), 22-12-2026 (0.4.25: #328, which SH-2 runs, and the ring's watch over a SYSRES), 21-12-2026 (0.4.22: #299, the drive's second disc, kept across a SYSRES; readDisc out of loadDiscFromCue; 0.4.17: #256, a SYSRES hands the SCSP's samples not yet drained to the new engine;
+ *    Modified:     28-12-2026 (0.4.31: #372, a counted wait taken in one go, and its slave spared the turns; 0.4.30: #378, the two SH-2s take turns inside the segment), 26-12-2026 (0.4.29: #348, a SYSRES keeps the SCI's lines; 0.4.28: #304, FBCR taken at the change; 0.4.27: #307, no average shares to clear for a stopped slave; 0.4.26: #93, insertDisc, insideFolder for the libretro core's .m3u, a disc taken out stays out over a SYSRES, and an image with no sector refused), 22-12-2026 (0.4.25: #328, which SH-2 runs, and the ring's watch over a SYSRES), 21-12-2026 (0.4.22: #299, the drive's second disc, kept across a SYSRES; readDisc out of loadDiscFromCue; 0.4.17: #256, a SYSRES hands the SCSP's samples not yet drained to the new engine;
  *                  0.4.18: #266, a state loaded where it is, uncopied, and saved into a stream reserved once; 0.4.19: #267, the doorbell burst's cycles come off the slave's part of the segment; 0.4.20: #269, a SYSRES keeps SETTIME's day of the week; 0.4.21: #171, EV_SMPC dispatched, a SYSRES's power-on at its cycle; 0.4.23: #295, the Action Replay's DRAM cleared and its flash's modes left at power-on; 0.4.24: #261, biosHash and fnv1a are machine.h's, a recording names the BIOS by them),
  *                  18-12-2026 (0.4.16: #297, V-Blank-OUT's interrupt before its line 0), 13-12-2026 (#232: a SYSRES keeps OREG31, its code, for the boot ROM it starts; #251: and the SCSP's and SCU DSP's hooks;
  *                  0.4.12: #233, a path that is neither a disc nor a folder is refused, not taken as its folder;
@@ -84,6 +84,10 @@ namespace machine
 	// the field has: 447,522.99 against the 447,443 it was given, measured with sdk/tests/field_length.
 	static int64_t masterAhead = 0;
 	static int64_t slaveAhead = 0;
+	// Inside a segment only: where the master stood at the last of the turns the slave was spared (stepsBlock, #372), 0
+	// for none, and the slave's cycles as the master's turn started.
+	static int64_t slaveOwes = 0;
+	static int64_t slaveTurnFrom = 0;
 
 	RegionInfo REGIONS_ntsc;
 	RegionInfo REGIONS_pal;
@@ -100,6 +104,10 @@ namespace machine
 	// The SH-2s see the SCSP at sample grain (#201): every segment ends at the next sample, so the chip steps between
 	// the CPUs' cycles. False cuts the segments at the scheduler's events only, as before #201: the tests' control.
 	bool scspSampleGrain = true;
+
+	// A wait that counts its looks is taken in one go, and the slave in one is spared the turns that would only count
+	// (#372). False runs every pass of it: the tests' control.
+	bool countedWaits = true;
 
 	// The SH-2 cycles from the clock's position to the SCSP's next sample: the cycle at which advancePeripherals's
 	// count of the 68000's clock reaches the sample's end (the chip's samples are on that clock since #195). At least 1,
@@ -138,6 +146,24 @@ namespace machine
 		slaveStep(slave);
 	}
 
+	// The turns the slave was spared (stepsBlock), run before the master's write reaches it: a doorbell, or the SMPC
+	// turning it on or off. It makes no access in them, so the bus knows nothing of it.
+	static void slaveCatchUp()
+	{
+		if(slaveOwes == 0) return;
+		const Initiator writer = bus.initiator;
+		bus.initiator = Initiator::SLAVE;
+		while(slaveAhead < slaveOwes && !cpuSlave->halted)
+		{
+			const int64_t before = cpuSlave->cycles;
+			if(!cpuSlave->counted || cpuSlave->runCounted(static_cast<int32_t>(slaveOwes - slaveAhead)) == 0) cpuSlave->step();
+			slaveAhead += cpuSlave->cycles - before;
+		}
+		bus.initiator = writer;
+		slaveOwes = 0;
+		slaveTurnFrom = cpuSlave->cycles;
+	}
+
 	// Returns the cycles the segment ran: n, or less when the bus put an event inside it (an SCU DMA's end, #126),
 	// which the master stops at so the event lands on its cycle and not at the end of the line.
 	static int32_t stepsBlock(int32_t n)
@@ -151,6 +177,8 @@ namespace machine
 		// of 7,371 bit 10 edges, each where an event cut the chunk a cycle before a sample. The next back-branch now
 		// takes a fresh snapshot, and only a pass made wholly inside the chunk proves the loop idle.
 		cpu->idleBackPC = -1; if(cpuSlave) cpuSlave->idleBackPC = -1;
+		// A counted wait's proof (Sh2::counted) is the chunk's too
+		cpu->countedForget(); if(cpuSlave) cpuSlave->countedForget();
 		// By CYCLES, not by steps (faithful copy of index.html: see the long comment there).
 		// It is counted RELATIVE: the cycle counter goes back to zero on cpu.reset(), and against an
 		// absolute target that reset left the while spinning. The `d <= 0` covers the CPU
@@ -172,6 +200,8 @@ namespace machine
 		//? A dry jump (runDry) charges no bus time: a CPU spinning on a cache-through flag takes the bus from the
 		//? other on the console, and not here.
 		const bool slaveRuns = bus.smpcSlaveOn && cpuSlave;
+		// A debugger sees every pass of a counted wait
+		const bool jumps = countedWaits && !frameObserver && !frameHooks;
 		// An event put inside the segment cuts it there (#126).
 		const auto cut = [&n]()
 		{
@@ -185,10 +215,12 @@ namespace machine
 			more = false;
 			// The slave's counter as the master's turn starts: what it has grown by when the slave's starts, the
 			// doorbell's burst ran (#267).
-			const int64_t slaveBefore = cpuSlave ? cpuSlave->cycles : 0;
+			slaveTurnFrom = cpuSlave ? cpuSlave->cycles : 0;
+			// Where the slave would stand, the turns it was spared run
+			int64_t slaveStands = slaveAhead;
 			// The beam's clock (#76): the segment starts at plan.cycle, and each CPU stands past it by what it already ran.
 			cpu->busSegmentBegin(slaveRuns ? cpuSlave.get() : nullptr, plan.cycle + masterAhead);
-			const size_t met = cpu->busHolds.size();
+			size_t met = cpu->busHolds.size();
 			bus.initiator = Initiator::MASTER;
 			while(masterAhead < n && !cpu->halted)
 			{
@@ -199,6 +231,16 @@ namespace machine
 				{
 					const int32_t jump = cpu->runDry(static_cast<int32_t>(n - masterAhead));
 					if(jump > 0){ masterAhead += jump; continue; }
+				}
+				else if(cpu->counted && jumps)
+				{
+					const int32_t jump = cpu->runCounted(static_cast<int32_t>(n - masterAhead));
+					if(jump > 0)
+					{
+						historyPcWritten = cpu->countedTrail(pcHistory, historyPcWritten, jump / cpu->countedCost);
+						masterAhead += jump;
+						continue;
+					}
 				}
 				if(frameObserver) frameObserver->sh2Before(*cpu);
 				if(frameHooks) frameHooks->sh2Before(*cpu);
@@ -219,9 +261,20 @@ namespace machine
 					if(masterAhead >= n) break;
 				}
 				// The slave's turn: not before the master is past where the slave's next access can have the bus.
-				if(slaveRuns && cpu->busHolds.size() > met && masterAhead < n && masterAhead > slaveAhead + cpuSlave->busAhead()
+				if(slaveRuns && cpu->busHolds.size() > met && masterAhead < n && masterAhead > slaveStands + cpuSlave->busAhead()
 					&& !cpuSlave->idle && !cpuSlave->sleeping)
 				{
+					// Janus's slave waits for work counting its looks (#372): until its count or a timer ends it makes no
+					// access, and all its turns would do is count. The master runs on and the slave makes them up in one go,
+					// before a doorbell reaches it (slaveCatchUp) or in its next turn, and stands where they would have left it.
+					const int64_t at = cpuSlave->cycles + masterAhead - slaveAhead;
+					if(jumps && at <= cpuSlave->countedQuiet)
+					{
+						slaveOwes = masterAhead;
+						slaveStands = slaveAhead + cpuSlave->countedStop(at) - cpuSlave->cycles;
+						met = cpu->busHolds.size();
+						continue;
+					}
 					more = true;
 					break;
 				}
@@ -235,10 +288,12 @@ namespace machine
 			// and the next busSegmentBegin put its busClock back by as much, so its cycles + busClock went backwards
 			// inside a frame: --zones' slave slices overlapped. Not below 0: a SSHON's reset of the slave in the
 			// master's part (Sh2::reset, cycles 0) is no burst.
-			slaveAhead += std::max<int64_t>(0, cpuSlave->cycles - slaveBefore);
+			slaveAhead += std::max<int64_t>(0, cpuSlave->cycles - slaveTurnFrom);
 			cpuSlave->busSegmentBegin(cpu.get(), plan.cycle + slaveAhead);
 			bus.initiator = Initiator::SLAVE;
-			const int64_t until = more ? masterAhead : n;
+			// A cut can leave the segment's end behind a turn it was spared
+			const int64_t until = std::max<int64_t>(more ? masterAhead : n, slaveOwes);
+			slaveOwes = 0;
 			while(slaveAhead < until && !cpuSlave->halted)
 			{
 				// A write in its buffer keeps the bus past the instruction (7.11.2), and the next access would take it
@@ -248,6 +303,11 @@ namespace machine
 				if(cpuSlave->idle || cpuSlave->sleeping)
 				{
 					const int32_t jump = cpuSlave->runDry(static_cast<int32_t>(until - slaveAhead));
+					if(jump > 0){ slaveAhead += jump; continue; }
+				}
+				else if(cpuSlave->counted && jumps)
+				{
+					const int32_t jump = cpuSlave->runCounted(static_cast<int32_t>(until - slaveAhead), static_cast<int32_t>(std::max<int64_t>(0, n - slaveAhead)));
 					if(jump > 0){ slaveAhead += jump; continue; }
 				}
 				const int64_t d = slaveStep(*cpuSlave);
@@ -306,6 +366,7 @@ namespace machine
 		plan.connectCpu(cpu.get());   // its progress interpolates the clock within each segment
 		cpuSlave = std::make_unique<Sh2>(bus, "slave");
 		bus.connectCpuSlave(cpuSlave.get());
+		bus.slaveCatchUp = slaveCatchUp;   // the turns a waiting slave was spared, before a write of the master's reaches it (#372)
 		bus.slaveBurstStep = slaveBurstStep;   // the doorbell's burst steps the slave as stepsBlock does (cheviman/saturn-fullset#688)
 		vdp2 = new Vdp2(&bus);
 		bus.connectVdp2(vdp2);   // its cycle patterns grant the CPU's VRAM accesses (#76)
@@ -418,6 +479,7 @@ namespace machine
 		fieldCycles = 0;
 		masterAhead = 0;
 		slaveAhead = 0;
+		slaveOwes = 0;
 		remainder68k = 0;
 		m68kDied = false;
 
@@ -1194,6 +1256,7 @@ namespace machine
 		fieldCycles = 0;
 		masterAhead = 0;
 		slaveAhead = 0;
+		slaveOwes = 0;
 		REGIONS_ntsc = RegionInfo();
 		REGIONS_pal = RegionInfo();
 		remainder68k = 0;

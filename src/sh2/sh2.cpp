@@ -2,9 +2,9 @@
  *    Name:         sh2.cpp
  *    Description:  The SH-2, ported line for line from htmlsaturn's sh2.js (comments kept). Its instructions'
  *                  code is in sh2-ops.h, one handler each, which execute() dispatches to (cheviman/saturn-recomp#4).
- *    Version:      0.2.30
+ *    Version:      0.2.31
  *    Created:      16-11-2026
- *    Modified:     28-12-2026 (0.2.30: #378, the bus record by turns), 27-12-2026 (0.2.29: #143, the timers' count inline on every instruction; 0.2.28: #352, the DMAC started by the SCI's RXI and TXI), 26-12-2026 (0.2.27: #348, the SCI's receiver; 0.2.26: #347, each CCR write that waits lands; 0.2.25: #307, the slave takes the bus from the master's recorded cycles; 0.2.24: #313, the SCU's DMA and the DMAC at the CD block board), 22-12-2026 (0.2.23: #189, the comment on what a fetch and a line fill are charged);
+ *    Modified:     28-12-2026 (0.2.31: #372, the wait that counts its looks and the break channels' addresses compared first; 0.2.30: #378, the bus record by turns), 27-12-2026 (0.2.29: #143, the timers' count inline on every instruction; 0.2.28: #352, the DMAC started by the SCI's RXI and TXI), 26-12-2026 (0.2.27: #348, the SCI's receiver; 0.2.26: #347, each CCR write that waits lands; 0.2.25: #307, the slave takes the bus from the master's recorded cycles; 0.2.24: #313, the SCU's DMA and the DMAC at the CD block board), 22-12-2026 (0.2.23: #189, the comment on what a fetch and a line fill are charged);
  *                  21-12-2026 (0.2.22: #323, a module write's late error; 0.2.21: #229 and #292, counters); 16-12-2026
  *                  (0.2.19: #164, accessHook; 0.2.20: #280, interruptWaiting)
  *    Author:       Sebastian Toyos
@@ -302,6 +302,8 @@ static const std::array<uint8_t, 65536> SH2_CYCLES = []()
 // ICF bit 7, OCIAE and OCFA bit 3, OCIBE and OCFB bit 2, OVIE and OVF bit 1.
 #define FRT_TIER		0x10
 #define FRT_ICF			0x80
+/// FTCSR's address (table 11.2, SH7604 hardware manual 11.1.4).
+#define FTCSR_ADDRESS		0xFFFFFE11u
 #define FRT_OCF			0x0C	// OCFA and OCFB: one OCI line (table 5.4)
 #define FRT_OVF			0x02
 #define CHCR_IE			0x4	// CHCR bit 2: the transfer end interrupt (9.2.4, p. 240)
@@ -706,6 +708,7 @@ void Sh2::requestInterrupt(int32_t level, int32_t vector)
 		this->pr = 0; this->gbr = 0; this->vbr = 0; this->mach = 0; this->macl = 0;
 
 		this->pc = this->readLong(0x00000000);
+		this->countedForget();
 		this->idle = false; this->idleBackPC = -1; this->writeOnWrap = false; this->readInternalReg = false;   // the PC jumped to the vector: cut idle detection
 		this->r[15] = static_cast<int32_t>(this->readLong(0x00000004));
 		this->sr = 0x000000F0;                // IMASK = 15 (interrupts masked)
@@ -841,6 +844,7 @@ void Sh2::inputCapture()
 		auto& b = this->internalRegs;
 		this->_ftcsrSet(0x80);                 // ICF (Input Capture Flag)
 		b[0x18] = b[0x12]; b[0x19] = b[0x13];  // FICR = copy of the current FRC
+		this->countedForget();                 // the wait that polls ICF has its answer (#372)
 		// It also interrupts if TIER has ICIE (bit 7) enabled: _ftcsrSet's line (#94). The slave's dispatcher
 		// leaves it OFF (TIER=0x01) and polls the flag. Level = IPRB>>8 (0x60), vector = VCRC>>8 (0x66).
 	}
@@ -1301,6 +1305,7 @@ static const uint32_t WDT_SHIFT[8] = { 1, 6, 7, 8, 9, 10, 12, 13 };
 // ---- from fix_d.cpp.txt ----
 void Sh2::turnOn()
 {
+	this->countedForget();
 	this->pc = this->readLong(this->vbr);
 	this->r[15] = static_cast<int32_t>(this->readLong((this->vbr + 4)));
 }
@@ -2126,18 +2131,18 @@ void (*Sh2::addressErrorHook)(Sh2& c, uint32_t address, uint32_t size) = nullptr
 void (*Sh2::watchdogHook)(Sh2& c) = nullptr;
 Sh2Counters* Sh2::counters[2] = { nullptr, nullptr };
 
-uint8_t Sh2::readByte(uint32_t addr)  { if(accessHook) accessHook(*this, addr, 1, false, 0); if(this->aeNext) this->_aeNextAccess(); if(this->ubc.data) return static_cast<uint8_t>(this->_ubcRead(addr, 1)); if(accessErrs(addr, 1)) this->_addressError(addr, 1, "byte read", this->_aeLate(addr, 1, false)); if(this->isInternalReg(addr)){ if(this->_isInternalCounter(addr)) this->readInternalReg = true; return this->readInternal(addr, 1) & 0xFF; }   return static_cast<uint8_t>(this->_memRead(addr, 1)); }
-uint16_t Sh2::readWord(uint32_t addr)  { if(accessHook) accessHook(*this, addr, 2, false, 0); if(this->aeNext) this->_aeNextAccess(); if(this->ubc.data) return static_cast<uint16_t>(this->_ubcRead(addr, 2)); if(accessErrs(addr, 2)) this->_addressError(addr, 2, "word read", this->_aeLate(addr, 2, false)); if(this->isInternalReg(addr)){ if(this->_isInternalCounter(addr)) this->readInternalReg = true; return this->readInternal(addr, 2) & 0xFFFF; } return static_cast<uint16_t>(this->_memRead(addr, 2)); }
-uint32_t Sh2::readLong(uint32_t addr)  { if(accessHook) accessHook(*this, addr, 4, false, 0); if(this->aeNext) this->_aeNextAccess(); if(this->ubc.data) return this->_ubcRead(addr, 4); if(accessErrs(addr, 4)) this->_addressError(addr, 4, "longword read", this->_aeLate(addr, 4, false)); if(this->isInternalReg(addr)){ if(this->_isInternalCounter(addr)) this->readInternalReg = true; return this->readInternal(addr, 4); }    return this->_memRead(addr, 4); }
+uint8_t Sh2::readByte(uint32_t addr)  { if(accessHook) accessHook(*this, addr, 1, false, 0); if(this->aeNext) this->_aeNextAccess(); if(this->ubc.data && this->ubc.mayMatch(addr)) return static_cast<uint8_t>(this->_ubcRead(addr, 1)); if(accessErrs(addr, 1)) this->_addressError(addr, 1, "byte read", this->_aeLate(addr, 1, false)); if(this->isInternalReg(addr)){ if(this->_isInternalCounter(addr)) this->readInternalReg = true; return this->readInternal(addr, 1) & 0xFF; }   return static_cast<uint8_t>(this->_memRead(addr, 1)); }
+uint16_t Sh2::readWord(uint32_t addr)  { if(accessHook) accessHook(*this, addr, 2, false, 0); if(this->aeNext) this->_aeNextAccess(); if(this->ubc.data && this->ubc.mayMatch(addr)) return static_cast<uint16_t>(this->_ubcRead(addr, 2)); if(accessErrs(addr, 2)) this->_addressError(addr, 2, "word read", this->_aeLate(addr, 2, false)); if(this->isInternalReg(addr)){ if(this->_isInternalCounter(addr)) this->readInternalReg = true; return this->readInternal(addr, 2) & 0xFFFF; } return static_cast<uint16_t>(this->_memRead(addr, 2)); }
+uint32_t Sh2::readLong(uint32_t addr)  { if(accessHook) accessHook(*this, addr, 4, false, 0); if(this->aeNext) this->_aeNextAccess(); if(this->ubc.data && this->ubc.mayMatch(addr)) return this->_ubcRead(addr, 4); if(accessErrs(addr, 4)) this->_addressError(addr, 4, "longword read", this->_aeLate(addr, 4, false)); if(this->isInternalReg(addr)){ if(this->_isInternalCounter(addr)) this->readInternalReg = true; return this->readInternal(addr, 4); }    return this->_memRead(addr, 4); }
 
 // this.writeOnWrap marks that the loop pass touched memory: if it wrote, it is NOT
 // an idle loop (it moves state forward outside the registers), so it is not skipped.
 // Writes from THIS CPU write a line of its cache that holds the address (_memWrite), and those to the purge area
 // clear the mirrored line. Those from the OTHER CPU and from the DMA reach no line: that non-coherence is what
 // saves the SF Alpha's slave (see the constructor).
-void Sh2::writeByte(uint32_t addr, uint32_t value) { if(accessHook) accessHook(*this, addr, 1, true, value); if(this->aeNext) this->_aeNextAccess(); if(this->ubc.data) this->_ubcCycle(addr, 1, true, false, false, value & 0xFF); if(accessErrs(addr, 1) && !isSdramMode(addr)) this->_addressError(addr, 1, "byte write", this->_aeLate(addr, 1, true)); this->writeOnWrap = true; if(this->isInternalReg(addr)) this->writeInternal(addr, value, 1); else this->_memWrite(addr, value & 0xFF, 1); }
-void Sh2::writeWord(uint32_t addr, uint32_t value) { if(accessHook) accessHook(*this, addr, 2, true, value); if(this->aeNext) this->_aeNextAccess(); if(this->ubc.data) this->_ubcCycle(addr, 2, true, false, false, value & 0xFFFF); if(accessErrs(addr, 2) && !isSdramMode(addr)) this->_addressError(addr, 2, "word write", this->_aeLate(addr, 2, true)); this->writeOnWrap = true; if(this->isInternalReg(addr)) this->writeInternal(addr, value, 2); else this->_memWrite(addr, value & 0xFFFF, 2); }
-void Sh2::writeLong(uint32_t addr, uint32_t value) { if(accessHook) accessHook(*this, addr, 4, true, value); if(this->aeNext) this->_aeNextAccess(); if(this->ubc.data) this->_ubcCycle(addr, 4, true, false, false, value); if(accessErrs(addr, 4) && !isSdramMode(addr)) this->_addressError(addr, 4, "longword write", this->_aeLate(addr, 4, true)); this->writeOnWrap = true; if(this->isInternalReg(addr)) this->writeInternal(addr, value, 4); else this->_memWrite(addr, value, 4); }
+void Sh2::writeByte(uint32_t addr, uint32_t value) { if(accessHook) accessHook(*this, addr, 1, true, value); if(this->aeNext) this->_aeNextAccess(); if(this->ubc.data && this->ubc.mayMatch(addr)) this->_ubcCycle(addr, 1, true, false, false, value & 0xFF); if(accessErrs(addr, 1) && !isSdramMode(addr)) this->_addressError(addr, 1, "byte write", this->_aeLate(addr, 1, true)); this->writeOnWrap = true; if(this->isInternalReg(addr)) this->writeInternal(addr, value, 1); else this->_memWrite(addr, value & 0xFF, 1); }
+void Sh2::writeWord(uint32_t addr, uint32_t value) { if(accessHook) accessHook(*this, addr, 2, true, value); if(this->aeNext) this->_aeNextAccess(); if(this->ubc.data && this->ubc.mayMatch(addr)) this->_ubcCycle(addr, 2, true, false, false, value & 0xFFFF); if(accessErrs(addr, 2) && !isSdramMode(addr)) this->_addressError(addr, 2, "word write", this->_aeLate(addr, 2, true)); this->writeOnWrap = true; if(this->isInternalReg(addr)) this->writeInternal(addr, value, 2); else this->_memWrite(addr, value & 0xFFFF, 2); }
+void Sh2::writeLong(uint32_t addr, uint32_t value) { if(accessHook) accessHook(*this, addr, 4, true, value); if(this->aeNext) this->_aeNextAccess(); if(this->ubc.data && this->ubc.mayMatch(addr)) this->_ubcCycle(addr, 4, true, false, false, value); if(accessErrs(addr, 4) && !isSdramMode(addr)) this->_addressError(addr, 4, "longword write", this->_aeLate(addr, 4, true)); this->writeOnWrap = true; if(this->isInternalReg(addr)) this->writeInternal(addr, value, 4); else this->_memWrite(addr, value, 4); }
 
 // The SCI's registers (offsets from H'FFFFFE00) and the bits the transmitter uses: SH7604 hardware
 // manual, section 13.2, table 13.2 (p. 335) for the addresses, 13.2.5 SMR (p. 336), 13.2.6 SCR
@@ -3742,11 +3747,12 @@ SH2_STEP_INLINE void Sh2::_stepEnd(const StepFrame& frame, uint16_t op)
 	//? Do NOT raise it "just in case": at 64 the SF Alpha sinks -29.1% from that same cost,
 	//? and the Daytona gains nothing more (its loop already fits in 44). The limit is raised when
 	//? there is a measured loop that does not fit, not before.
+	if(this->countedWatch) this->_countedWatch(frame, op, held);
 	if(delta != 0 && delta <= 44)
 	{
 		if(this->pc == this->idleBackPC && !this->writeOnWrap && !this->readInternalReg && this->_snapEqual())
 			this->idle = true;
-		else { this->idleBackPC = (int32_t)this->pc; this->_saveSnap(); }
+		else { this->_countedPass(op); this->idleBackPC = (int32_t)this->pc; this->_saveSnap(); }
 		this->writeOnWrap = false;
 		this->readInternalReg = false;
 	}
@@ -3788,6 +3794,15 @@ void Sh2::stepEnd(const StepFrame& frame, uint16_t op) { this->_stepEnd(frame, o
 // It can only be called by someone who knows the CPU is not going to execute instructions: idle
 // (spin-loop proven by _snapEqual) or sleeping (SLEEP waiting for an IRQ).
 int32_t Sh2::runDry(int32_t cyclesMax)
+{
+	const int32_t k = this->_dryCap(cyclesMax);
+	if(k <= 0) return 0;
+	this->_dryPass(k);
+	return k;
+}
+
+// The cycles that can go by, cyclesMax at most, before anything but the time changes: 0 when step() has something to do.
+int32_t Sh2::_dryCap(int32_t cyclesMax)
 {
 	if(cyclesMax <= 0) return 0;
 	// With something pending to serve NOTHING is skipped: step() handles that right away,
@@ -3888,7 +3903,12 @@ int32_t Sh2::runDry(int32_t cyclesMax)
 		if(until < static_cast<int64_t>(k)) k = static_cast<uint32_t>(until);
 	}
 
-	if(k <= 0) return 0;
+	return static_cast<int32_t>(k);
+}
+
+// k cycles go by, no more than _dryCap's.
+void Sh2::_dryPass(uint32_t k)
+{
 	// The time that goes by holds instructions a spinning CPU would have run: the hold of the last one is over (#149).
 	this->irqHold = false;
 	// The timers advance anyway (they keep counting in SLEEP: the built-in peripheral
@@ -3898,8 +3918,136 @@ int32_t Sh2::runDry(int32_t cyclesMax)
 	this->_wdtRun(k);
 	this->_rtcRun(k);
 	this->cycles += k;
-	if(Sh2Counters* counted = counters[this->slave]) counted->idled(this->pc, k);   // #229, #292
-	return k;
+	if(Sh2Counters* counters_ = counters[this->slave]) counters_->idled(this->pc, k);   // #229, #292
+}
+
+// ---------- The wait that counts its looks ----------
+// Janus's slave waits for work polling ICF, and once in 256 looks reads another flag through the bus, so that its wait
+// doesn't hold the master's. It counts them down with DT: no two passes leave the same state, the idle proof above never
+// holds, and the slave ran its wait whole, 219,000 instructions a field of the 290,000 it runs (driver1-saturn, #372).
+// The pass is as provable: all it does is take 1 from a register nothing else of it reads. Unlike the idle skip,
+// which spends cycles standing on the loop's first instruction, whole passes are taken here, so the CPU leaves the wait on
+// the instruction and the cycle it would have.
+
+// An instruction a counted wait may have, reg being the register it counts in: none that reads or writes reg but its DT,
+// and no access but FTCSR's byte, which no bus carries and which changes by an event only (_isInternalCounter).
+bool Sh2::_countedAllowed(uint16_t op, int32_t reg) const
+{
+	const int32_t n = (op >> 8) & 0xF, m = (op >> 4) & 0xF;
+
+	if(op == 0x0009) return true;                                     // NOP
+	switch(op & 0xFF00)
+	{
+		case 0x8900: case 0x8B00: case 0x8D00: case 0x8F00: return true;	// BT, BF, BT/S, BF/S
+		case 0x8800: case 0xC800: return reg != 0;                       // CMP/EQ #imm,R0; TST #imm,R0
+		case 0x8400:                                                     // MOV.B @(disp,Rm),R0
+			return reg != 0 && m != 0 && m != reg && static_cast<uint32_t>(this->r[m]) + (op & 0xF) == FTCSR_ADDRESS;
+	}
+	switch(op & 0xF0FF)
+	{
+		case 0x4010: case 0x4011: case 0x4015: return (op & 0xFF) == 0x10 ? n == reg : n != reg;	// DT; CMP/PZ; CMP/PL
+	}
+	if((op & 0xF00F) == 0x2008) return n != reg && m != reg;           // TST Rm,Rn
+	if((op & 0xF00F) == 0x6000)                                        // MOV.B @Rm,Rn
+		return n != reg && m != reg && n != m && static_cast<uint32_t>(this->r[m]) == FTCSR_ADDRESS;
+	return false;
+}
+
+// Each instruction of a watched pass, once run.
+void Sh2::_countedWatch(const StepFrame& frame, uint16_t op, uint32_t held)
+{
+	if(!this->countedClean) return;
+	if(this->countedSteps < this->countedEnds.size()) this->countedEnds[this->countedSteps] = static_cast<int32_t>(this->cycles - this->countedFrom);
+	this->countedSteps++;
+	if((op & 0xF0FF) == 0x4010) this->countedDts++;
+	// Run in line but for the branch that closes the pass, which has no slot: what a slot held isn't seen here
+	const bool inLine = this->pc == ((frame.pcBefore + 2) & 0xFFFFFFFF);
+	const bool closes = static_cast<int32_t>(this->pc) == this->idleBackPC && ((op & 0xFD00) == 0x8900);
+	// A whole cycle of the bus's: something of the pass went out to it
+	if(held >= 100 || !(inLine || closes) || !this->_countedAllowed(op, this->countedReg)) this->countedClean = false;
+}
+
+// A short backward branch whose pass wasn't idle: whether it was one of a counted wait, against _saveSnap's state.
+void Sh2::_countedPass(uint16_t op)
+{
+	int32_t reg = -1;
+
+	if(this->pc == static_cast<uint32_t>(this->idleBackPC) && !this->writeOnWrap && !this->readInternalReg && (op & 0xFD00) == 0x8900)
+		reg = this->_snapCounted();
+	const int64_t cost = this->cycles - this->countedFrom;
+	this->counted = reg >= 0 && this->countedWatch && this->countedClean && reg == this->countedReg && this->countedDts == 1 &&
+		this->countedSteps <= this->histPc.size() &&
+		cost == this->countedCost && this->busCarry == this->countedCarry;
+	this->countedWatch = this->countedClean = reg >= 0;
+	this->countedReg = reg;
+	this->countedDts = 0;
+	this->countedPass = this->countedSteps;
+	this->countedSteps = 0;
+	this->countedCost = cost;
+	this->countedCarry = this->busCarry;
+	this->countedFrom = this->cycles;
+}
+
+// The one register that went down by 1 since _saveSnap, with the rest as it was; or -1.
+int32_t Sh2::_snapCounted() const
+{
+	const auto& s = this->idleSnap;
+	int32_t reg = -1;
+
+	for(int32_t k = 0; k < 16; k++)
+	{
+		if(s[k] == this->r[k]) continue;
+		if(reg >= 0 || static_cast<uint32_t>(s[k]) - 1u != static_cast<uint32_t>(this->r[k])) return -1;
+		reg = k;
+	}
+	return (s[16] == (int32_t)this->sr && s[17] == (int32_t)this->gbr && s[18] == (int32_t)this->vbr && s[19] == (int32_t)this->pr &&
+		s[20] == this->mach && s[21] == this->macl) ? reg : -1;
+}
+
+int32_t Sh2::runCounted(int32_t cyclesMax, int32_t quietMax)
+{
+	// Once a proof: the pass that comes next runs, and proves it again
+	this->counted = false;
+	// What the slave's turn left the master to wait (#378) goes with the next instruction
+	if(this->busWait != 0) return 0;
+	// A user break channel that matched one of the pass's cycles matched in the ones before too: its flag is up, and an
+	// interrupt it asked for is _dryCap's to see
+	if(accessHook) return 0;
+	const int64_t cost = this->countedCost;
+	// The pass that takes the register to 0 leaves the loop: it is run
+	const int64_t left = static_cast<uint32_t>(this->r[this->countedReg]) - 1u;
+	int64_t cap;
+	if(quietMax > 0 && this->busAhead() == 0 && this->busRanDone == this->busRan.size())
+	{
+		// A pass more, for the one quietMax ends in
+		cap = this->_dryCap(static_cast<int32_t>(quietMax + cost));
+		this->countedHead = this->cycles;
+		this->countedQuiet = this->cycles + std::min<int64_t>(cap / cost, left) * cost;
+		cap = std::min<int64_t>(cap, cyclesMax);
+	}
+	else cap = this->_dryCap(cyclesMax);
+	const int64_t passes = std::min<int64_t>(cap / cost, left);
+	if(passes <= 0) return 0;
+	const uint32_t k = static_cast<uint32_t>(passes * cost);
+	this->_dryPass(k);
+	this->r[this->countedReg] = static_cast<int32_t>(static_cast<uint32_t>(this->r[this->countedReg]) - static_cast<uint32_t>(passes));
+	this->idleSnap[this->countedReg] = this->r[this->countedReg];
+	// The trail of PCs as the passes would have left it: its last countedPass are the pass's
+	if(this->tracing)
+	{
+		this->histIdx = static_cast<int32_t>(this->countedTrail(this->histPc, static_cast<uint32_t>(this->histIdx), passes) &
+			(this->histPc.size() - 1));
+	}
+	this->countedFrom = this->cycles;
+	return static_cast<int32_t>(k);
+}
+
+int64_t Sh2::countedStop(int64_t at) const
+{
+	const int64_t pass = (at - this->countedHead) / this->countedCost, into = (at - this->countedHead) % this->countedCost;
+	int64_t end = 0;
+	for(uint32_t k = 0; end < into; k++) end = this->countedEnds[k];
+	return this->countedHead + pass * this->countedCost + end;
 }
 
 // Snapshot of the complete architectural state (R0-15 + SR, GBR, VBR, PR, MACH, MACL).

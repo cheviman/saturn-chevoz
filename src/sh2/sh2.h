@@ -5,9 +5,9 @@
  *                  A line-for-line port of htmlsaturn's sh2.js: the comments there carry the
  *                  hardware facts and are kept in sh2.cpp. The user break controller is not in
  *                  sh2.js: it is written from section 6 of the SH7604 hardware manual (#67).
- *    Version:      0.1.24
+ *    Version:      0.1.25
  *    Created:      16-11-2026
- *    Modified:     28-12-2026 (0.1.24: #378, the two SH-2s' turns on the bus), 26-12-2026 (0.1.23: #348, the SCI's receiver and its line; 0.1.22: #347, the CCR writes that wait; 0.1.21: #307, the bus record the two SH-2s share); 21-12-2026 (0.1.20: #229 and #292, counters); 16-12-2026 (0.1.18: #164, accessHook; 0.1.19: #280,
+ *    Modified:     28-12-2026 (0.1.25: #372, the wait that counts its looks; 0.1.24: #378, the two SH-2s' turns on the bus), 26-12-2026 (0.1.23: #348, the SCI's receiver and its line; 0.1.22: #347, the CCR writes that wait; 0.1.21: #307, the bus record the two SH-2s share); 21-12-2026 (0.1.20: #229 and #292, counters); 16-12-2026 (0.1.18: #164, accessHook; 0.1.19: #280,
  *                  interruptWaiting)
  *    Author:       Sebastian Toyos
  */
@@ -17,6 +17,7 @@
 #include "sh2/sh2_counters.h"
 #include "sh2/sci_line.h"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <functional>
@@ -63,6 +64,25 @@ public:
 	void execute(uint16_t op);
 
 	int32_t runDry(int32_t cyclesMax);
+	/// The whole passes of a counted wait (counted) that fit in cyclesMax, in one go: the cycles gone by, or 0. With
+	/// quietMax, countedQuiet is set too, looking that far ahead.
+	int32_t runCounted(int32_t cyclesMax, int32_t quietMax = 0);
+	/// The first cycle at `at` or past it, up to countedQuiet, where an instruction of the wait ends.
+	int64_t countedStop(int64_t at) const;
+	/// A ring of addresses, one an instruction and `next` the slot of the one to come (masked here), as `passes` more
+	/// passes of the wait leave it: its last countedPass entries are a pass's. Returns the slot after them.
+	template<class Ring> uint32_t countedTrail(Ring& ring, uint32_t next, int64_t passes) const
+	{
+		const uint32_t size = static_cast<uint32_t>(ring.size()), len = this->countedPass;
+		const int64_t added = passes * len;
+		std::array<int32_t, 16> pass{};
+
+		for(uint32_t i = 0; i < len; i++) pass[i] = ring[(next - len + i) & (size - 1)];
+		for(int64_t i = std::max<int64_t>(0, added - size); i < added; i++) ring[(next + static_cast<uint32_t>(i)) & (size - 1)] = pass[i % len];
+		return next + static_cast<uint32_t>(added);
+	}
+	/// What was known of a counted wait is no longer: something outside the CPU's own program reached it.
+	void countedForget() { this->counted = this->countedWatch = false; this->countedQuiet = 0; }
 	void reset();
 	void turnOn();
 	void requestInterrupt(int32_t level, int32_t vector);
@@ -213,6 +233,24 @@ public:
 	bool writeOnWrap;
 	bool readInternalReg;
 	std::array<int32_t, 22> idleSnap;
+	/// A wait that counts its looks: a short loop that polls FTCSR and whose pass changes nothing but one register, which
+	/// DT takes down by 1. Proven by two passes in a row of the same cost and only instructions _countedAllowed knows;
+	/// runCounted then takes its passes in one go. It never outlives a segment (stepsBlock), so it isn't in a state.
+	bool counted = false;
+	bool countedWatch = false;		// a pass is being watched
+	bool countedClean = false;		// and so far has only allowed instructions
+	int32_t countedReg = -1;		// the register it counts in
+	uint32_t countedDts = 0;		// the DTs of the pass
+	uint32_t countedSteps = 0;		// its instructions
+	uint32_t countedPass = 0;		// and the ones of the pass before
+	int64_t countedFrom = 0;		// the cycle the pass began on
+	int64_t countedCost = 0;		// what the pass before took
+	uint32_t countedCarry = 0;		// and the bus's hundredths it left
+	std::array<int32_t, 16> countedEnds{};	// the cycle of the pass each of its instructions ends on
+	// What the scheduler asks of a slave that waits (#378's turns): up to the cycle countedQuiet, 0 for none, it goes on
+	// with the wait whose pass began on countedHead, with no access to the bus.
+	int64_t countedHead = 0;
+	int64_t countedQuiet = 0;
 
 	// --- PC history ---
 	bool tracing;
@@ -401,6 +439,10 @@ public:
 		bool fetch;             // a channel can match an instruction fetch
 		bool dma;               // a channel can match a cycle of the on-chip DMAC
 		bool seqA;              // sequential condition: channel A matched in an earlier bus cycle (6.3.7 item 2)
+		// Janus guards the end of its stack with channel A (cpu_ubc.c), so data is true all along in every program made on
+		// it, and each access went through _ubcChannel twice. An address that is neither channel's, whatever the access's
+		// size (6.2.2, table 6.3), can't match: this looks at that alone (#372).
+		bool mayMatch(uint32_t addr) const { return ((addr ^ bara) & ~(bamra | 3u)) == 0 || ((addr ^ barb) & ~(bamrb | 3u)) == 0; }
 	} ubc;
 
 	// --- Folded warnings (#59) ---

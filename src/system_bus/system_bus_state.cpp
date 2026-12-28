@@ -471,7 +471,7 @@ namespace saturn
 				s.require((w.at & 1) == 0 && ((w.at & BEAM_CRAM) ? (w.at & ~BEAM_CRAM) < cram.size() : w.at < vdp2Vram.size()), "VDP2 write's address");
 		// smpcSystemResetDue, smpcVdpResetDue: taken by the machine as smpcTick returns, false between two frames.
 		// bootRom, logging, traceEvents: config (set at startup, not by the machine running).
-		// cdReader, cpuMaster, cpuSlave, scuDsp, scspEngine, cart, mednafenDebugOut, plan, vdp2, slaveBurstStep, ringWatch: wiring (connected by the machine's build,
+		// cdReader, cpuMaster, cpuSlave, scuDsp, scspEngine, cart, mednafenDebugOut, plan, vdp2, slaveBurstStep, slaveCatchUp, ringWatch: wiring (connected by the machine's build,
 		// or by who asked for it).
 		// _mmioUnknown, _descAddr, _descType, _descN: diagnostics (--desc), not part of the run.
 		// segmentCut, scuDmaAdvancing, initiator: scratch. The first is cleared as each segment starts and ends (stepsBlock),

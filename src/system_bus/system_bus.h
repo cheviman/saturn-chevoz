@@ -724,6 +724,9 @@ public:
     // a debugger never saw: a breakpoint in a slave job started by the doorbell never stopped. Null (a test's rig
     // with no frame loop) steps the slave bare.
     void (*slaveBurstStep)(Sh2& slave) = nullptr;
+    // The frame loop's: a slave that only waits is left behind the master (#372), and what the master's write does to it
+    // has to find it where it stands. Called before a doorbell and before the SMPC turns it on or off.
+    void (*slaveCatchUp)() = nullptr;
     
     // Zero at power-on, as bus.js's new Uint8Array leaves them; the port left them uninitialized, so a register nothing
     // had written (the CD block's holes between CR1-CR4, 0x1A or 0x26) read whatever the heap held: on Linux the core

@@ -7763,6 +7763,7 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 			if(size == 2)
 			{
 				Sh2* dest = (a < 0x01800000) ? this->cpuSlave : this->cpuMaster;
+				if(dest == this->cpuSlave && this->slaveCatchUp) this->slaveCatchUp();
 				if(dest) dest->inputCapture();
 				// If the doorbell is for the SLAVE, run it RIGHT NOW until it goes back to
 				// idle (or a cap). On the real HW both CPUs run IN PARALLEL and the
@@ -7932,6 +7933,7 @@ void SystemBus::_mmioWriteDevice(uint32_t a, uint32_t value, int size)
 				//? Which commands the slave SH-2 may issue is limited (SSHON, SSHOFF, CKCHG352, CKCHG320 and INTBACK
 				//? only from the master, ST-169-R1 Table 2.5, p.20), but what the SMPC does when the slave issues one
 				//? is not stated; the bus doesn't know which SH-2 wrote, and executes it.
+				if(this->slaveCatchUp) this->slaveCatchUp();
 				switch(cmd)
 				{
 					// MSHON (master SH-2 on): the master is always running here.
