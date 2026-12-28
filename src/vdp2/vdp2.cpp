@@ -2518,10 +2518,12 @@ Vdp2::LayerConfig Vdp2::_configRBG0(int colorMode, bool vramBig)
 	{
 		layer.bitmap = true;
 		this->_readSizeBitmap(layer, chctlb >> 10, 0x1);       // R0BMSZ
-		// MPOFR: parameter A uses bits 0-2 (x0x20000), B uses bits 4-6 (x0x2000)
-		layer.charBase = (which == 0)
-			? (this->_r(0x3E) & 0x7) * 0x20000
-			: (this->_r(0x3E) & 0x70) * 0x2000;
+		// MPOFR (18003EH): each parameter's bitmap has its own address, RAMP8-6 in bits 2-0 and RBMP8-6 in bits 6-4, in
+		// units of 20000H (ST-058-R2, map offset register). RPMD 2 and 3 take A's and hold B's beside it (#381).
+		//? Not measured on a console with the two different, in RPMD 2 or 3.
+		const uint32_t addressA = (this->_r(0x3E) & 0x7) * 0x20000, addressB = (this->_r(0x3E) & 0x70) * 0x2000;
+		layer.charBase = (which == 0) ? addressA : addressB;
+		layer.charBaseB = addressB;
 		layer.paladdr = (this->_r(0x2E) & 0x7) << 8;          // BMPNB
 		layer.bmSpecPr = (this->_r(VDP2_REG_BMPNB) & VDP2_BMP_SPR) != 0;   // R0BMPR, R0BMCC (p.111, #97)
 		layer.bmSpecCc = (this->_r(VDP2_REG_BMPNB) & VDP2_BMP_SCC) != 0;
@@ -3090,7 +3092,7 @@ void Vdp2::_renderRBG(const LayerConfig& layer)
 			if(layer.bitmap)
 			{
 				this->_pix.specPr = layer.bmSpecPr; this->_pix.specCc = layer.bmSpecCc;   // BMPNB (p.111, #97)
-				color = this->_fetchPixelCell(layer, layer.charBase, x, y, layer.paladdr, layer.cellw);
+				color = this->_fetchPixelCell(layer, useB ? layer.charBaseB : layer.charBase, x, y, layer.paladdr, layer.cellw);
 			}
 			else if(over)
 				color = this->_pixelOfName(layer, false, cur->overPattern, 0,

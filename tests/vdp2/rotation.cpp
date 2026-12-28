@@ -18,9 +18,11 @@
  *                  #379: RPMD 2 and 3 with parameter A's plane size different from B's (RAPLSZ, RBPLSZ, p.80): each
  *                  parameter's pages and screen-over limits are its own size's; on the VDP2 before it, which mapped B
  *                  with A's size, the eight cases with two sizes fail and the four with one size pass.
- *    Version:      0.5.0
+ *                  #381: RPMD 2 and 3 with a bitmap: parameter B's dots come from MPOFR's RBMP address; on the VDP2 before
+ *                  it, which read them from A's, the four cases with two addresses fail and the two with one pass.
+ *    Version:      0.6.0
  *    Created:      22-11-2026
- *    Modified:     28-12-2026 (0.5.0: #379), 26-12-2026 (0.4.0: #194; 0.3.0: #199; 0.2.0: #344), 22-11-2026
+ *    Modified:     28-12-2026 (0.6.0: #381; 0.5.0: #379), 26-12-2026 (0.4.0: #194; 0.3.0: #199; 0.2.0: #344), 22-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "system_bus/system_bus.h"
@@ -31,6 +33,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace
@@ -94,6 +97,11 @@ namespace
 	constexpr int MAP_PLANES = 4;                    // a rotation map is 4 x 4 planes
 	constexpr uint8_t PAGE_CHAR[4] = { 2, 4, 6, 8 };
 	constexpr uint8_t PAGE_IDX[4] = { 1, 2, 3, 5 };
+	// #381: CHCTLB's R0BMEN (bit 9), a 512 x 256 bitmap with R0BMSZ 0 (p.60); a map offset places it at x 20000H
+	constexpr uint16_t CHCTLB_R0_BITMAP = 0x0200;
+	constexpr uint32_t BITMAP_UNIT = 0x20000u;
+	constexpr int BITMAP_W = 512, BITMAP_H = 256;
+	constexpr int MPOFR_B_SHIFT = 4;                 // RBMP in bits 6-4, RAMP in bits 2-0
 	constexpr uint16_t PRIORITY_7 = 7;               // PRIR bits 2-0
 	constexpr uint16_t BGON_R0 = 0x1010;             // R0ON (bit 4) + R0TPON (bit 12): dot 0 is drawn
 
@@ -727,9 +735,38 @@ namespace
 		return PAGE_IDX[((y / PAGE_DOTS) % p.h) * p.w + (x / PAGE_DOTS) % p.w];
 	}
 
-	// Both parameters identity from (xst, yst), so the screen straddles a page's edge both ways. In RPMD 2 parameter
-	// A's coefficient, one a line, has its msb set on every other 8 lines, which B shows; in RPMD 3 W0 gives B the
-	// left half of the screen.
+	// The dots parameter B shows: in RPMD 2 every other 8 lines, in RPMD 3 the left half of the screen
+	bool showsB(int rpmd, int x, int y)
+	{
+		return rpmd == RPMD_COEF ? ((y / 8) & 1) != 0 : x < FRAME_W / 2;
+	}
+
+	// RPMD 2 or 3 set so that showsB() holds: in mode 2 parameter A's coefficient, one a line, has its msb set on B's
+	// lines; in mode 3 W0 gives B the left half
+	void splitParameters(Scene& s, int rpmd)
+	{
+		reg(s.bus, REG_RPMD, static_cast<uint16_t>(rpmd));
+		if(rpmd == RPMD_COEF)
+		{
+			w32(s.bus, ROT_TABLE + ROT_DKAST, ONE);
+			reg(s.bus, REG_KTAOF, KTAOF_1);
+			reg(s.bus, REG_KTCTL, KTCTL_RAKTE);
+			for(int j = 0; j < FRAME_H; j++)
+				w32(s.bus, COEF_TABLE + static_cast<uint32_t>(j) * 4, showsB(rpmd, 0, j) ? COEF_MSB : COEF_KX_KY_ONE);
+		}
+		else
+		{
+			// W0 in the normal mode's horizontal units, two a dot (p.183)
+			reg(s.bus, REG_WPSX0, 0);
+			reg(s.bus, REG_WPSY0, 0);
+			reg(s.bus, REG_WPEX0, static_cast<uint16_t>(2 * (FRAME_W / 2 - 1)));
+			reg(s.bus, REG_WPEY0, FRAME_H - 1);
+			reg(s.bus, REG_WCTLD, WCTLD_RPW0_INSIDE);
+		}
+	}
+
+	// Both parameters identity from (xst, yst), so the screen straddles a page's edge both ways, each showing its part
+	// of the screen (splitParameters).
 	void casePlaneSizes(int rpmd, const Pages& a, const Pages& b, bool edge)
 	{
 		constexpr int XST = PAGE_DOTS - FRAME_W / 2;
@@ -761,32 +798,38 @@ namespace
 		}
 		reg(s.bus, REG_PLSZ, static_cast<uint16_t>((a.bits << PLSZ_A_SHIFT) | (b.bits << PLSZ_B_SHIFT) |
 			PLSZ_OVR_CLEAR_AB));
-		reg(s.bus, REG_RPMD, static_cast<uint16_t>(rpmd));
-		if(rpmd == RPMD_COEF)
-		{
-			w32(s.bus, ROT_TABLE + ROT_DKAST, ONE);
-			reg(s.bus, REG_KTAOF, KTAOF_1);
-			reg(s.bus, REG_KTCTL, KTCTL_RAKTE);
-			for(int j = 0; j < FRAME_H; j++)
-				w32(s.bus, COEF_TABLE + static_cast<uint32_t>(j) * 4, ((j / 8) & 1) ? COEF_MSB : COEF_KX_KY_ONE);
-		}
-		else
-		{
-			// W0 in the normal mode's horizontal units, two a dot (p.183)
-			reg(s.bus, REG_WPSX0, 0);
-			reg(s.bus, REG_WPSY0, 0);
-			reg(s.bus, REG_WPEX0, static_cast<uint16_t>(2 * (FRAME_W / 2 - 1)));
-			reg(s.bus, REG_WPEY0, FRAME_H - 1);
-			reg(s.bus, REG_WCTLD, WCTLD_RPW0_INSIDE);
-		}
+		splitParameters(s, rpmd);
 
 		std::unique_ptr<saturn::Vdp2::Vdp2Config> cfg(s.vdp2->configFromRegisters());
 		s.vdp2->render(cfg.get());
 		const std::string name = std::string("plsz_rpmd") + std::to_string(rpmd) + "_a" + std::to_string(a.w) + "x" +
 			std::to_string(a.h) + "_b" + std::to_string(b.w) + "x" + std::to_string(b.h) + (edge ? "_edge" : "");
 		check(name, s.vdp2.get(), [=](int x, int y) -> int {
-			const bool isB = rpmd == RPMD_COEF ? ((y / 8) & 1) != 0 : x < FRAME_W / 2;
-			return planeIndex(isB ? b : a, XST + x, yst + y);
+			return planeIndex(showsB(rpmd, x, y) ? b : a, XST + x, yst + y);
+		});
+	}
+
+	// #381: a bitmap at A's map offset, all IDX_EVEN, and at B's, all IDX_ODD, the screen split between the
+	// parameters as in casePlaneSizes: in RPMD 2 B shows every other 8 lines, in RPMD 3 the left half. The offsets
+	// are 0 and 3: a bitmap at 1 or 2 would cover the rotation table or the coefficients.
+	void caseBitmaps(int rpmd, int offsetA, int offsetB)
+	{
+		Scene s = makeScene();
+		for(const auto& [offset, index] : { std::pair<int, uint8_t>{ offsetB, IDX_ODD }, { offsetA, IDX_EVEN } })
+			for(int i = 0; i < BITMAP_W * BITMAP_H; i++)
+				s.bus->vdp2Vram[offset * BITMAP_UNIT + i] = index;
+		reg(s.bus, REG_CHCTLB, CHCTLB_R0_256 | CHCTLB_R0_BITMAP);
+		reg(s.bus, REG_MPOFR, static_cast<uint16_t>(offsetA | (offsetB << MPOFR_B_SHIFT)));
+		for(const uint32_t at : { ROT_DYST, ROT_DX, ROT_A, ROT_E, ROT_KX, ROT_KY })
+			w32(s.bus, ROT_TABLE + ROT_B_TABLE + at, ONE);
+		splitParameters(s, rpmd);
+		std::unique_ptr<saturn::Vdp2::Vdp2Config> cfg(s.vdp2->configFromRegisters());
+		s.vdp2->render(cfg.get());
+		const std::string name = std::string("bitmap_rpmd") + std::to_string(rpmd) + "_a" + std::to_string(offsetA) +
+			"_b" + std::to_string(offsetB);
+		// with one address for both, B's bitmap is A's, written last
+		check(name, s.vdp2.get(), [=](int x, int y) -> int {
+			return (offsetA != offsetB && showsB(rpmd, x, y)) ? IDX_ODD : IDX_EVEN;
 		});
 	}
 
@@ -840,6 +883,14 @@ int main()
 	for(const int rpmd : { RPMD_COEF, RPMD_WINDOW })
 		for(const Pages& size : { PAGES_2X1, PAGES_2X2 })
 			casePlaneSizes(rpmd, size, size, true);
+
+	// #381: a bitmap's two addresses, in different VRAM banks; one address for both is the control
+	for(const int rpmd : { RPMD_COEF, RPMD_WINDOW })
+	{
+		caseBitmaps(rpmd, 0, 3);
+		caseBitmaps(rpmd, 3, 0);
+		caseBitmaps(rpmd, 3, 3);
+	}
 
 	return gAllPass ? 0 : 1;
 }

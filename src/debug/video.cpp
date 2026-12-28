@@ -556,8 +556,14 @@ namespace debug
 			{
 				if(l->bitmap)
 				{
-					if(vram) add(*vram, l->charBase, static_cast<uint32_t>(l->cellw * l->cellh * dotBits(l->colornumber) / 8),
-						VDP2_VRAM_BYTES, l->name + " bitmap");
+					if(vram)
+					{
+						const uint32_t bytes = static_cast<uint32_t>(l->cellw * l->cellh * dotBits(l->colornumber) / 8);
+						add(*vram, l->charBase, bytes, VDP2_VRAM_BYTES, l->name + " bitmap");
+						// parameter B's, where the screen switches parameters (RPMD 2 and 3, #381)
+						if(l->rotMode && l->charBaseB != l->charBase)
+							add(*vram, l->charBaseB, bytes, VDP2_VRAM_BYTES, l->name + " bitmap B");
+					}
 					const int entries = l->colornumber == 0 ? 16 : l->colornumber == 1 ? 256 : l->colornumber == 2 ? 2048 : 0;
 					const uint32_t entryBytes = l->colorMode == 2 ? 4 : 2;
 					if(cram && entries)

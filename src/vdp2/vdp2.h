@@ -360,6 +360,7 @@ public:
         RotationParams rot2{};
         std::vector<uint32_t> planetbl2;
         PlaneSize sizeB{};   // parameter B's, for planetbl2
+        uint32_t charBaseB{};   // parameter B's bitmap, when the screen switches parameters (#381)
     };
 
     struct WindowClip {
