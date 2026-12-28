@@ -1,9 +1,9 @@
 /**
  *    Name:         system_bus.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.3.46
+ *    Version:      0.3.47
  *    Created:      17-11-2026
- *    Modified:     27-12-2026 (#365: a CD setting behind another is taken), 27-12-2026 (#359: beamLineBegins and the VDP2 memory writes under the display), 27-12-2026 (0.3.46: #180, the CD block's command times, late flags of the file system, the disc check and Initialize, a replaced command, a 10 or 11 lost to 02 or 20, DRDY, ESEL, EHST and the copy after the answer), 27-12-2026 (#355: the NetLink modem's UART, SMPC 0AH/0BH and interrupt), 27-12-2026 (0.3.45: #354, the seek table in cd/cd_drive_times.h and the board's drive's --drive ode), 27-12-2026 (0.3.44: #351, the 3-line handshake in SH-2 direct mode), 26-12-2026 (0.3.43: #333, a SAROO's command answers), 26-12-2026 (0.3.42: #313, the SCU's DMA and the DMAC at the CD block board), 26-12-2026 (0.3.41: #337, the CPUs write TEMP and MEMS, their words' order; #332, a change of MSLC takes a while
+ *    Modified:     28-12-2026 (0.3.47: #375, a Play sent once its range has ended seeks as from the pause), 27-12-2026 (#365: a CD setting behind another is taken), 27-12-2026 (#359: beamLineBegins and the VDP2 memory writes under the display), 27-12-2026 (0.3.46: #180, the CD block's command times, late flags of the file system, the disc check and Initialize, a replaced command, a 10 or 11 lost to 02 or 20, DRDY, ESEL, EHST and the copy after the answer), 27-12-2026 (#355: the NetLink modem's UART, SMPC 0AH/0BH and interrupt), 27-12-2026 (0.3.45: #354, the seek table in cd/cd_drive_times.h and the board's drive's --drive ode), 27-12-2026 (0.3.44: #351, the 3-line handshake in SH-2 direct mode), 26-12-2026 (0.3.43: #333, a SAROO's command answers), 26-12-2026 (0.3.42: #313, the SCU's DMA and the DMAC at the CD block board), 26-12-2026 (0.3.41: #337, the CPUs write TEMP and MEMS, their words' order; #332, a change of MSLC takes a while
  *                  to show), 22-12-2026 (0.3.40: #189, the line fills outside high work RAM and the 4 MB RAM cartridge's accesses, the console's;
  *                  0.3.39: #329, the V blank's erase is made at V-Blank-OUT, comments; 0.3.38: #329, VBE's level is the one it had at the first H-Blank-IN after V-Blank-IN;
  *                  0.3.37: #284, #253, the console drive's seek by its distance, its FAD and BUSY, and the same start again
@@ -3616,8 +3616,8 @@ int32_t SystemBus::_cdSeekConsoleSteps(uint32_t distance)
 // The steps a seek from cd.seekFromFad to `dest` takes. The ODE (Sebas's decision of 25-07-2026): one, the phase alone.
 // The console's own drive: its first Play after the spin-up, from the pause it came to, took 127-160 ms before its
 // first sector (cd_auth, after CDON, #235), and any other seek takes what was measured at its distance (#284,
-// system_bus.h), or, while it plays, the sectors up to a FAD ahead when reading on is sooner.
-int32_t SystemBus::_cdSeekSteps(uint32_t dest)
+// system_bus.h), or, while it reads on (`readsOn`), the sectors up to a FAD ahead when that is sooner.
+int32_t SystemBus::_cdSeekSteps(uint32_t dest, bool readsOn)
 {
 	auto& cd = *this->cd;
 	if(this->cdDriveOde) return CD_SEEK_ODE_STEPS;
@@ -3635,7 +3635,7 @@ int32_t SystemBus::_cdSeekSteps(uint32_t dest)
 	const uint32_t from = cd.seekFromFad;
 	const uint32_t distance = (to >= from) ? to - from : from - to;
 	int32_t steps = _cdSeekConsoleSteps(distance);
-	if(cd.phase == "playing" && to >= from && static_cast<int32_t>(distance) < steps)
+	if(readsOn && to >= from && static_cast<int32_t>(distance) < steps)
 		steps = static_cast<int32_t>(distance);
 	return (steps < CD_SEEK_ODE_STEPS) ? CD_SEEK_ODE_STEPS : steps;
 }
@@ -3644,6 +3644,12 @@ int32_t SystemBus::_cdSeekSteps(uint32_t dest)
 void SystemBus::_cdInitSeek(uint32_t dest, uint32_t end, uint8_t repeat, uint16_t irqEnd, bool noMovePickup)
 {
 	auto& cd = *this->cd;
+	// A play whose range has ended reads no further, though the phase is still "playing" until the pause: first for the
+	// step after its last sector, then for its report of status 0 (#208). A Play sent then has no sectors to read on
+	// through and takes the seek's time as from the pause (#375): taken as one that reads on, a file read in 61 pieces
+	// paid one step a piece and not the console's 131 ms. Looked at here, before the new range replaces the old one.
+	// //? The console's time for a Play sent between the last sector and the pause wasn't measured.
+	const bool readsOn = cd.phase == "playing" && !this->_cdEndReached();
 	cd.repetitionsDone = 0;
 	cd.playStart = dest;
 	cd.playEnd = end;
@@ -3680,7 +3686,7 @@ void SystemBus::_cdInitSeek(uint32_t dest, uint32_t end, uint8_t repeat, uint16_
 	// The console's drive: the seek's time by its distance (#235, #284; _cdSeekSteps).
 	// //? A Play during a seek: where the pickup is by then wasn't measured, and is taken as where that seek began.
 	if(cd.phase != "seeking") cd.seekFromFad = cd.pos.fad;
-	cd.seekRemaining = this->_cdSeekSteps(dest);
+	cd.seekRemaining = this->_cdSeekSteps(dest, readsOn);
 	cd.seekBusyRest = CD_SEEK_BUSY_STEPS;
 	cd.seekReportRest = CD_SEEK_REPORT_MS * CD_SECTORS_PER_SEC / CD_MS_PER_S;
 	if(this->traceEvents)   // --events (#29, #284): the seek, from the phase and the FAD it starts at, its steps

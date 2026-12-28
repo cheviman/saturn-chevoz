@@ -1,9 +1,9 @@
 /**
  *    Name:         system_bus.h
  *    Description:  Sega Saturn System Bus (memory map, MMIO, SCU, SMPC, CD Block, SCSP, VDP); a line-for-line port of htmlsaturn's bus.js.
- *    Version:      0.1.44
+ *    Version:      0.1.45
  *    Created:      16-11-2026
- *    Modified:     27-12-2026 (0.1.44: #359, the VDP2 memory writes made under the display, by line), 27-12-2026 (0.1.43: #354, the seek table and the auth's wait in cd/cd_drive_times.h), 27-12-2026 (0.1.42: #351, PortHandshake), 26-12-2026 (0.1.41: #333, CD_SAROO_SPEED), 26-12-2026 (0.1.40: #313, the SCU's DMA and the DMAC at the CD block board), 22-12-2026 (0.1.39: #329, vdp1EraseManual is a rig's; 0.1.38: #329, VDP1_VBE_TAKEN_AT and VBE's level kept; 0.1.37: #284, CD_SEEK_CONSOLE_US and the seek's report; 0.1.36: #328, ringWatch and initiator), 21-12-2026 (0.1.35: #314, scuDmaEndKept; 0.1.34: #299, cdDriveNext and _cdDriveSwap; 0.1.28: #273, HCOUNT_SYNC_AT and _hCounterOfDot; 0.1.29: #161, vdp1EraseDisplayManual; 0.1.30: #267, doorbellBurstCycles' comment: the burst's cycles are the slave's time; 0.1.31: #269, rtcWeekdayOffset; 0.1.32: #171, smpcEvent and SmpcPending's at; the INTBACK's times less intback_display's own path; 0.1.33: #270, SMPC_TIME_INTBACK_STATUS_US and SMPC_VBLANK_IN_BUSY_US), 18-12-2026 (0.1.27: #297, vblankOutInterrupt), 17-12-2026 (0.1.25: #280, scuRisePassed; 0.1.26: main's 0.1.24 merged, #285, CD_PEND_LATE_SECTORS and
+ *    Modified:     28-12-2026 (0.1.45: #375, _cdSeekSteps' readsOn), 27-12-2026 (0.1.44: #359, the VDP2 memory writes made under the display, by line), 27-12-2026 (0.1.43: #354, the seek table and the auth's wait in cd/cd_drive_times.h), 27-12-2026 (0.1.42: #351, PortHandshake), 26-12-2026 (0.1.41: #333, CD_SAROO_SPEED), 26-12-2026 (0.1.40: #313, the SCU's DMA and the DMAC at the CD block board), 22-12-2026 (0.1.39: #329, vdp1EraseManual is a rig's; 0.1.38: #329, VDP1_VBE_TAKEN_AT and VBE's level kept; 0.1.37: #284, CD_SEEK_CONSOLE_US and the seek's report; 0.1.36: #328, ringWatch and initiator), 21-12-2026 (0.1.35: #314, scuDmaEndKept; 0.1.34: #299, cdDriveNext and _cdDriveSwap; 0.1.28: #273, HCOUNT_SYNC_AT and _hCounterOfDot; 0.1.29: #161, vdp1EraseDisplayManual; 0.1.30: #267, doorbellBurstCycles' comment: the burst's cycles are the slave's time; 0.1.31: #269, rtcWeekdayOffset; 0.1.32: #171, smpcEvent and SmpcPending's at; the INTBACK's times less intback_display's own path; 0.1.33: #270, SMPC_TIME_INTBACK_STATUS_US and SMPC_VBLANK_IN_BUSY_US), 18-12-2026 (0.1.27: #297, vblankOutInterrupt), 17-12-2026 (0.1.25: #280, scuRisePassed; 0.1.26: main's 0.1.24 merged, #285, CD_PEND_LATE_SECTORS and
  *                  pendLateRest), 16-12-2026 (#232: OREG31 by its name; #250: the DSP's DMA waits for the SCU DMA engine; 0.1.20: #142,
  *                  a Play or Seek position's codes by name; 0.1.21: cheviman/saturn-fullset#688, slaveBurstStep; 0.1.22: #272, a DMA run's step
  *                  takes three values; 0.1.23: #204, AIACK as written; #173, Get Hardware Info's answer by name;
@@ -1153,7 +1153,7 @@ public:
     int32_t _cdFilterBuffer(int32_t fnum, int32_t b);   // the partition that took the sector, 0xFF if none
     void _cdPositionFrom(uint32_t playStart);
     void _cdInitSeek(uint32_t dest, uint32_t end, uint8_t repeat, uint16_t irqEnd, bool noMovePickup);
-    int32_t _cdSeekSteps(uint32_t dest);
+    int32_t _cdSeekSteps(uint32_t dest, bool readsOn);
     static int32_t _cdSeekConsoleSteps(uint32_t distance);
     void _cdInitScan(int8_t mode);
     bool _cdEndReached();
