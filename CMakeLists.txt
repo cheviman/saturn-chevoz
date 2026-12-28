@@ -21,6 +21,12 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+# MSVC's runtime inside each program (#374): a folder given to someone needs no VC++ DLL and no redistributable, as
+# saturn-fullset's package already builds the emulator. The default policy reaches the submodules that ask for an
+# older CMake, whose objects would otherwise want the DLL's runtime.
+set(CMAKE_POLICY_DEFAULT_CMP0091 NEW)
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
 if(MSVC)
 	add_compile_options(/W4 /permissive- /utf-8)
 else()
@@ -1294,7 +1300,7 @@ if(CHEVOZ_WINDOW)
 	add_executable(chevoz WIN32 src/app/main.cpp src/app/core_thread.cpp src/headless/replay.cpp src/headless/frame_io.cpp src/app/present.cpp src/app/pad_input.cpp
 	src/app/ui_theme.cpp src/app/ui_hints.cpp src/app/ui_user.cpp src/app/ui_settings.cpp src/app/settings.cpp src/app/player_settings.cpp
 	src/app/state_slots.cpp src/app/log_file.cpp src/app/texture_cache.cpp src/app/library.cpp src/app/covers.cpp
-	src/app/pictures.cpp src/app/ui_gallery.cpp src/app/gpu_watch.cpp
+	src/app/pictures.cpp src/app/ui_gallery.cpp src/app/gpu_watch.cpp src/app/start_report.cpp
 	src/app/mcp_window.cpp src/headless/mcp.cpp src/headless/mcp_heaps.cpp src/headless/alerts_run.cpp $<TARGET_OBJECTS:chevoz_stb_image> ${FONTS_CPP} ${FONT_FILES})
 	target_include_directories(chevoz PRIVATE ${FULLSET_COPIES}/tools/third_party/stb)
 	target_link_libraries(chevoz PRIVATE chevoz_machine chevoz_imgui satdsp_dis)
@@ -1302,6 +1308,14 @@ if(CHEVOZ_WINDOW)
 	if(Python3_Interpreter_FOUND)
 		add_test(NAME app_host_names_window COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/app/host_names.py
 			$<TARGET_FILE:chevoz> ${CMAKE_CURRENT_BINARY_DIR}/host-names-window-test)
+	endif()
+	# What the window says when it can't start or crashes (#374), by the window's program and one that crashes.
+	add_executable(test_app_start_report tests/app/start_report.cpp src/app/start_report.cpp src/app/log_file.cpp src/machine/host_text.cpp)
+	target_include_directories(test_app_start_report PRIVATE src)
+	target_link_libraries(test_app_start_report PRIVATE SDL3::SDL3-static Threads::Threads)
+	if(Python3_Interpreter_FOUND)
+		add_test(NAME app_start_failures COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/app/start_failures.py
+			$<TARGET_FILE:chevoz> $<TARGET_FILE:test_app_start_report> ${CMAKE_CURRENT_BINARY_DIR}/start-failures-test)
 	endif()
 	# A game's own cartridge (#91), by the window's program without a window: --frames with --data.
 	if(Python3_Interpreter_FOUND)

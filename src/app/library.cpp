@@ -3,9 +3,9 @@
  *    Description:  chevoz's game library (#90): the folders the user picked, scanned in the background for discs
  *                  identified by their IP.BIN, cached so a second start opens no disc, and what the user did with
  *                  each game (favourite, time played, last played).
- *    Version:      0.2.2
+ *    Version:      0.2.3
  *    Created:      29-11-2026
- *    Modified:     27-12-2026 (0.2.2: a cover.png beside a game, #368), 27-12-2026 (0.2.1: paths taken as UTF-8, #356), 16-12-2026 (0.2.0: folders linked into a root are walked, each folder and file once by its real path, #282)
+ *    Modified:     28-12-2026 (0.2.3: a spoilt cache line is skipped, #374), 27-12-2026 (0.2.2: a cover.png beside a game, #368), 27-12-2026 (0.2.1: paths taken as UTF-8, #356), 16-12-2026 (0.2.0: folders linked into a root are walked, each folder and file once by its real path, #282)
  *    Author:       Sebastian Toyos
  */
 #include "app/library.h"
@@ -16,6 +16,7 @@
 #include <cstdio>
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -37,6 +38,15 @@ namespace app
 	static const char* FRAMES_DIR = "frames";
 	static const char* COVERS_DIR = "covers";
 	static const char* CACHE_VERSION = "saturn-library-cache 2";   // 2: the disc paths in UTF-8 (#356)
+
+	// The whole of `text` as a number of `value`'s type; false when it isn't one or doesn't fit.
+	template<class T> static bool parseNumber(const std::string& text, T& value)
+	{
+		const char* const end = text.data() + text.size();
+		const std::from_chars_result r = std::from_chars(text.data(), end, value);
+		return r.ec == std::errc() && r.ptr == end;
+	}
+
 	static const char* KEY_SEP = "|";
 	static const char* FILE_SEP = "\x1f";
 	static const char* PICTURE_PNG = ".png";
@@ -248,12 +258,12 @@ namespace app
 						}
 						fields.push_back(cur);
 						if(fields.size() < 16) continue;
+						// A line another version wrote or a write cut short: its disc is read again (#374). An exception
+						// here, on the scan's thread, would end the program.
 						CacheEntry e;
-						e.size = std::stoull(fields[1]);
-						e.mtime = std::stoll(fields[2]);
+						if(!parseNumber(fields[1], e.size) || !parseNumber(fields[2], e.mtime) || !parseNumber(fields[4], e.trackSize) ||
+							!parseNumber(fields[5], e.trackMtime)) continue;
 						e.trackFile = fields[3];
-						e.trackSize = std::stoull(fields[4]);
-						e.trackMtime = std::stoll(fields[5]);
 						e.saturn = (fields[6] == "1");
 						if(!fields[7].empty())
 						{

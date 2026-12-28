@@ -3,9 +3,10 @@
  *    Description:  chevoz, the native emulator with a window (#88): SDL3 for the window, audio, gamepads and file
  *                  dialogs, SDL_GPU to present, Dear ImGui for the menus; the machine runs on its own thread. The
  *                  gallery (#90) is the first screen once a library folder is chosen; before, the set up screen (#137).
- *    Version:      0.5.5
+ *    Version:      0.5.6
  *    Created:      29-11-2026
- *    Modified:     27-12-2026 (0.5.5: the pad in use, #371), 27-12-2026 (0.5.4: reading the library again, #368; the frame rate in the title, #370), 27-12-2026 (0.5.3: the in-game bar's strip above the picture, #366), 27-12-2026 (0.5.2: paths taken as UTF-8, #356), 26-12-2026 (0.5.1: --sci-port, #348), 22-12-2026 (#137: the set up screen), 18-12-2026 (0.4.8: the open stall after the new-window fallback, #293; 0.4.7: Direct3D 12's software
+ *    Modified:     28-12-2026 (0.5.6: a start that fails and a crash said in a message and the log, WARP when the GPU gives no
+ *                  device, #374), 27-12-2026 (0.5.5: the pad in use, #371), 27-12-2026 (0.5.4: reading the library again, #368; the frame rate in the title, #370), 27-12-2026 (0.5.3: the in-game bar's strip above the picture, #366), 27-12-2026 (0.5.2: paths taken as UTF-8, #356), 26-12-2026 (0.5.1: --sci-port, #348), 22-12-2026 (#137: the set up screen), 18-12-2026 (0.4.8: the open stall after the new-window fallback, #293; 0.4.7: Direct3D 12's software
  *                  adapter, WARP, on request or when the GPU fails before the first frame, #293; 0.4.6: a lost GPU
  *                  device ends the window with a message, not a crash, #293),
  *                  17-12-2026 (0.4.5: the window opens without sound when SDL's audio can't start, cheviman/saturn-fullset#866),
@@ -30,6 +31,7 @@
 #include "app/player_settings.h"
 #include "app/present.h"
 #include "app/region_check.h"
+#include "app/start_report.h"
 #include "app/texture_cache.h"
 #include "app/ui_gallery.h"
 #include "app/ui_hints.h"
@@ -145,6 +147,8 @@ namespace app
 			"    the player does, paused; the window closes when stdin does\n"
 			"  --files <folder>: --mcp's: the folder the client's files are in; without it, the current folder when it holds a\n"
 			"    CMakeLists.txt, and else none (#357)\n"
+			"  A window that can't start or crashes says why in a message box and in the log; with CHEVOZ_NO_MESSAGE_BOX set,\n"
+			"    or with --pad-script or --mcp, in the log and on stderr only (#374)\n"
 			"  --rate-log: a line a second with the frame, the rate and the audio queued ahead (#143)\n"
 			"  --gpu-adapter <auto|hardware|warp>: Direct3D 12's adapter for this run, over Settings > Video (#293): auto, the\n"
 			"    GPU, and Windows' software renderer (WARP) when the GPU fails before the first frame; hardware, the GPU only;\n"
@@ -167,7 +171,7 @@ namespace app
 			"  --lose-gpu <n>:<when>: the Direct3D 12 device is removed in the interface's frame n (1: the first), a probe\n"
 			"    of what chevoz does on a lost device (#293). <when>: start, before the frame's command buffer; draw,\n"
 			"    once it has its swapchain texture, before chevoz asks the device; late, after it asked, before anything\n"
-			"    draws (the window the question leaves)\n"
+			"    draws (the window the question leaves); create, the GPU gives no device at the start\n"
 #endif
 			, program, program);
 	}
@@ -742,18 +746,18 @@ namespace app
 		return url;
 	}
 
+	// What the window says in its notice goes to the log too, once each (#374): a report from another machine then
+	// says what was on its screen.
+	static void logNotice(const App& app, std::string& logged)
+	{
+		if(app.notice == logged) return;
+		logged = app.notice;
+		if(!logged.empty()) std::clog << "chevoz: notice: " << logged << std::endl;
+	}
+
 	static int runWindow(App& app, const Options& options)
 	{
-		if(!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) { std::fprintf(stderr, "chevoz: SDL_Init: %s\n", SDL_GetError()); return 1; }
-		// Audio on its own (cheviman/saturn-fullset#866): on a Linux without ALSA's library SDL's audio can't start ("Failed loading
-		// libasound.so.2", cheviman/saturn-fullset#740's clean run), and asked together with the video it took the window down. Without it
-		// the window runs without sound, as when the library loads and no device answers.
-		std::string audioError;
-		if(!SDL_InitSubSystem(SDL_INIT_AUDIO))
-		{
-			audioError = SDL_GetError();
-			std::fprintf(stderr, "chevoz: no audio: %s\n", audioError.c_str());
-		}
+		// The data folder and its log first (#374): whatever fails from here is in the log.
 		// The data folder (#91): the settings, the log, the save states, the backup memories and the library's files.
 		std::string dataFolder = options.data;
 		if(!dataFolder.empty())
@@ -770,8 +774,25 @@ namespace app
 		std::string logError;
 		if(app.log.open(dataFolder, logError)) SDL_SetLogOutputFunction(logSdl, &app.log);
 		else app.notice = "No log file: " + logError;
-		if(!audioError.empty()) app.log.write("SDL: no audio: " + audioError);
+		reportTo(&app.log, !options.padScript.empty() || options.mcp);
+		catchCrashes();
 		std::clog << "chevoz: data folder " << (dataFolder.empty() ? std::string("(none)") : dataFolder) << std::endl;
+		std::clog << "chevoz: " << machineLine() << std::endl;
+		if(!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD))
+		{
+			reportFailure("can't start SDL (video and gamepads): " + std::string(SDL_GetError()));
+			return 1;
+		}
+		// Audio on its own (cheviman/saturn-fullset#866): on a Linux without ALSA's library SDL's audio can't start ("Failed loading
+		// libasound.so.2", cheviman/saturn-fullset#740's clean run), and asked together with the video it took the window down. Without it
+		// the window runs without sound, as when the library loads and no device answers.
+		std::string audioError;
+		if(!SDL_InitSubSystem(SDL_INIT_AUDIO))
+		{
+			audioError = SDL_GetError();
+			std::fprintf(stderr, "chevoz: no audio: %s\n", audioError.c_str());
+		}
+		if(!audioError.empty()) app.log.write("SDL: no audio: " + audioError);
 		if(!app.settings.load(dataFolder)) app.notice = "Can't read the settings file " + app.settings.path();
 		else if(importLibraryIni(app.settings)) app.requests.saveSettings = true;
 		applySettings(app);
@@ -781,6 +802,8 @@ namespace app
 			app.biosPath.clear();
 			chooseBios(app, chosen, false);
 		}
+		std::string noticeLogged;
+		logNotice(app, noticeLogged);
 		float scale = SDL_GetDisplayContentScale(SDL_GetPrimaryDisplay());
 		if(scale <= 0.0f) scale = 1.0f;
 		// The interface's own scale: Dear ImGui draws a font at a whole number of pixels, so the design's 14 points at
@@ -790,7 +813,11 @@ namespace app
 		const float uiScale = (float)(int)(theme::FONT_SIZE * scale + 0.5f) / theme::FONT_SIZE;
 		SDL_Window* window = SDL_CreateWindow(WINDOW_TITLE, (int)(WINDOW_WIDTH * uiScale + 0.5f), (int)(WINDOW_HEIGHT * uiScale + 0.5f),
 			SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN | SDL_WINDOW_HIGH_PIXEL_DENSITY);
-		if(!window) { std::fprintf(stderr, "chevoz: SDL_CreateWindow: %s\n", SDL_GetError()); return 1; }
+		if(!window)
+		{
+			reportFailure("can't open the window: " + std::string(SDL_GetError()));
+			return 1;
+		}
 		SDL_SetWindowPosition(window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
 		// SPIR-V for Vulkan, DXIL for Direct3D 12, MSL and metallib for Metal: the formats ImGui's backend carries.
 		// The backend the player chose (Settings, Video), or SDL's choice when it has none or it can't be made.
@@ -817,14 +844,42 @@ namespace app
 			onWarp = false;
 			device = createGpuDevice(formats, nullptr, false);
 		}
+#if CHEVOZ_DEV_LAYER
+		// --lose-gpu <n>:create: the GPU gives no device at the start (#374).
+		if(device && options.loseGpuWhen == "create" && !onWarp)
+		{
+			SDL_DestroyGPUDevice(device);
+			device = nullptr;
+			SDL_SetError("--lose-gpu: no device given");
+		}
+#endif
 		if(device)
 		{
 			app.gpuInUse = gpuInUse(device);
 			std::clog << "chevoz: GPU " << app.gpuInUse << std::endl;
 		}
-		if(!device || !SDL_ClaimWindowForGPUDevice(device, window))
+		bool claimed = device && SDL_ClaimWindowForGPUDevice(device, window);
+		// A GPU that gives no device at all, or one that can't take the window: the software device too, as for one lost
+		// at the first frame (#374).
+		if(!claimed && warpFallback && !onWarp)
 		{
-			std::fprintf(stderr, "chevoz: no GPU device: %s\n", SDL_GetError());
+			const std::string why = SDL_GetError();
+			std::clog << "chevoz: no GPU device (" << why << "), trying Direct3D 12's software adapter (WARP)" << std::endl;
+			if(device) SDL_DestroyGPUDevice(device);
+			device = createGpuDevice(formats, "direct3d12", true);
+			claimed = device && SDL_ClaimWindowForGPUDevice(device, window);
+			if(claimed)
+			{
+				onWarp = true;
+				app.gpuInUse = gpuInUse(device);
+				std::clog << "chevoz: GPU " << app.gpuInUse << std::endl;
+				app.notice = "The GPU gave no device (" + why + "): chevoz runs on Windows' software renderer (WARP), slower.";
+			}
+		}
+		if(!claimed)
+		{
+			reportFailure("no GPU device: " + std::string(SDL_GetError()) +
+				"\nchevoz needs Direct3D 12, Vulkan or Metal. An updated graphics driver may give it one.");
 			return EXIT_GPU_FAILED;
 		}
 		// The device-lost question (#293), where it can be asked: Direct3D 12. Elsewhere the loss is seen when an SDL call
@@ -1025,6 +1080,7 @@ namespace app
 			};
 			while(!done)
 			{
+				logNotice(app, noticeLogged);
 				SDL_Event event;
 				while(SDL_PollEvent(&event))
 				{
@@ -1488,8 +1544,7 @@ namespace app
 			if(gpuLost)
 			{
 				if(gpuError.empty()) gpuError = "SDL gave no error";
-				std::fprintf(stderr, "chevoz: the GPU device was lost: %s\n", gpuError.c_str());
-				app.log.write("chevoz: the GPU device was lost: " + gpuError);
+				reportFailure("the GPU device was lost: " + gpuError);
 				endedBy = "the GPU device lost";
 				exitCode = EXIT_GPU_FAILED;
 			}
@@ -1577,7 +1632,7 @@ int main(int argc, char** argv)
 			const size_t colon = value.find(':');
 			options.loseGpuAt = std::atoll(value.substr(0, colon).c_str());
 			options.loseGpuWhen = colon == std::string::npos ? std::string() : value.substr(colon + 1);
-			if(options.loseGpuAt <= 0 || (options.loseGpuWhen != "start" && options.loseGpuWhen != "draw" && options.loseGpuWhen != "late")) { usage(argv[0]); return 2; }
+			if(options.loseGpuAt <= 0 || (options.loseGpuWhen != "start" && options.loseGpuWhen != "draw" && options.loseGpuWhen != "late" && options.loseGpuWhen != "create")) { usage(argv[0]); return 2; }
 		}
 #endif
 		else if(std::string error; saturn::takeAlertOption(argc, argv, i, options.alerts, error))

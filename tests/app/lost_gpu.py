@@ -12,11 +12,12 @@ Description:  chevoz on a lost GPU device (#293). With the GPU adapter on "hardw
               The device removed after chevoz's check and before the frame's draw (late) is the window the check
               leaves: SDL and Dear ImGui then make nothing and write through NULL, which the patches in
               emu/third_party/patches guard, so the frame draws nothing and the next frame's check ends the window
-              (or, in frame 1 on "auto", moves it to WARP). Run by hand on Windows: it needs a display and a Direct3D
+              (or, in frame 1 on "auto", moves it to WARP). A GPU that gives no device at all (create, #374) is WARP's on "auto"
+              too, and ends "hardware" with 1. Run by hand on Windows: it needs a display and a Direct3D
               12 adapter, which no CI runner has.
-Version:      0.3.0
+Version:      0.4.0
 Created:      18-12-2026
-Modified:     18-12-2026 (0.3.0: the late cases judged, after the SDL and Dear ImGui patches' guards; 0.2.0: the
+Modified:     28-12-2026 (0.4.0: no device given at the start, #374), 18-12-2026 (0.3.0: the late cases judged, after the SDL and Dear ImGui patches' guards; 0.2.0: the
               adapter setting's cases, the fallback to WARP in the first frame)
 Author:       Sebastian Toyos
 
@@ -71,6 +72,10 @@ LATE_CASES = (("hardware, frame 1, late", "hardware", "1:late", ENDS_LOST),
 	("auto, frame 1, late", "auto", "1:late", ENDS_FALLBACK),
 	("auto, frame 120, late", "auto", "120:late", ENDS_LOST),
 	("warp, frame 120, late", "warp", "120:late", ENDS_LOST))
+# No device given at the start (--lose-gpu 1:create, #374): the software adapter's, or the end.
+CREATE_CASES = (("auto, no device at the start", "auto", "1:create", ENDS_FALLBACK),
+	("hardware, no device at the start", "hardware", "1:create", ENDS_LOST))
+NO_DEVICE_LINE = "chevoz: no GPU device"
 # main.cpp's EXIT_GPU_FAILED.
 EXIT_GPU_FAILED = 1
 # Windows' access violation, the crash #293 found, as a process's exit code.
@@ -108,6 +113,11 @@ def judge(name, frame, ends, code, err, fails):
 		return
 	if code == ACCESS_VIOLATION:
 		fails.append(f"{name}: chevoz crashed (access violation)")
+	if frame is not None and frame.endswith(":create"):
+		want = 0 if ends == ENDS_FALLBACK else EXIT_GPU_FAILED
+		if code != want or NO_DEVICE_LINE not in err:
+			fails.append(f"{name}: chevoz ended with {hex(code)} (wanted {want}), saying it had no device: {NO_DEVICE_LINE in err}")
+		return
 	if not any(line.startswith(GPU_LINE) for line in err.splitlines()):
 		fails.append(f"{name}: chevoz did not say its device's adapter")
 	if frame is not None:
@@ -141,7 +151,7 @@ def main(argv):
 	if args.disc is not None:
 		rounds.append(("disc", ["--bios", str(args.bios), "--disc", str(args.disc)]))
 	fails = []
-	for (where, game), (case, adapter, frame, ends) in [(r, c) for r in rounds for c in CASES + LATE_CASES]:
+	for (where, game), (case, adapter, frame, ends) in [(r, c) for r in rounds for c in CASES + LATE_CASES + CREATE_CASES]:
 		name = f"{where}, {case}"
 		script = FALLBACK_SCRIPT if ends == ENDS_FALLBACK else PAD_SCRIPT
 		code, err = run_case(args.chevoz, adapter, frame, script, game, args.timeout)

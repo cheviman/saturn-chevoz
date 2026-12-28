@@ -7,9 +7,9 @@
  *                  a changed disc is read again. Every disc it lists is the one a run mounts. The IP.BIN layout is
  *                  Sega's (ST-040-R4 is not among the manuals the repo allows: the offsets are
  *                  CdReader::parseHeader's, the reader the run uses).
- *    Version:      0.3.1
+ *    Version:      0.3.2
  *    Created:      29-11-2026
- *    Modified:     27-12-2026 (0.3.1: cover.png, #368), 16-12-2026 (0.3.0: folders linked into the library, a link to an ancestor and a folder reached by two links, #282)
+ *    Modified:     28-12-2026 (0.3.2: a spoilt cache line, #374), 27-12-2026 (0.3.1: cover.png, #368), 16-12-2026 (0.3.0: folders linked into the library, a link to an ancestor and a folder reached by two links, #282)
  *    Author:       Sebastian Toyos
  */
 #include "app/library.h"
@@ -22,6 +22,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <string>
 #include <thread>
 #include <vector>
@@ -143,6 +144,25 @@ int main(int argc, char** argv)
 		}
 		const Disc* alpha = find(discs, "ALPHA STORY");
 		check(alpha && alpha->files.size() == 2 && fs::path(alpha->trackFile).filename() == "Alpha (Track 01).bin", "the cue's files from the cache");
+	}
+	{
+		// A cache line whose size is no number, as another version or a write cut short leaves it (#374): its disc is
+		// read again and the rest come from the cache. It ended the program, on the scan's thread.
+		const fs::path cacheFile = fs::path(dataDir) / "library-cache.tsv";
+		std::ifstream in(cacheFile, std::ios::binary);
+		std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+		in.close();
+		const size_t beta = text.find("beta.iso\t");   // beta's own line: one file to open
+		const size_t line = beta == std::string::npos ? 0 : text.rfind('\n', beta) + 1;
+		const size_t size = text.find('\t', line) + 1;
+		check(line > 0 && size > line, "the cache has a disc's line");
+		text.replace(size, text.find('\t', size) - size, "cut");
+		writeText(cacheFile, text);
+		Library library(dataDir);
+		library.folders = { games.string() };
+		const std::vector<Disc> discs = scanned(library);
+		check(discs.size() == 3, "a spoilt cache line: the same discs");
+		check(library.discFilesOpened() == 1, "a spoilt cache line: its disc read again, only it");
 	}
 	{
 		// beta changes (another size): read again; the rest from the cache. A disc taken away is gone.

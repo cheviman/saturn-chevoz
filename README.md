@@ -53,6 +53,15 @@ saturn-fullset are in `third_party/saturn-fullset`, byte for byte, and `py tools
 <saturn-fullset tree>` compares them with a saturn-fullset tree or takes them again from one (#300). Inside
 saturn-fullset, as its `emu/`, the ctest `fullset_copies` fails while they differ.
 
+The package of the window given to people is one command, built with profile-guided optimisation from training runs
+on your discs (#374); the folder and its `.zip` come out in `build-package/package`, with `FILES.txt` (size and
+SHA-256 of each file), and no disc or BIOS in them. On Windows the MSVC runtime is inside the program, so it needs no
+redistributable. A window that can't start says why in a message box and in `logs/chevoz.log`.
+
+```
+py tools/window_package.py --bios <bios> --train <disc> [--train <disc>...]
+```
+
 The differential cases are generated, not stored (48 MB), and so are the VDP2 scenes with
 htmlsaturn's frames (7.5 MB) and the SCU DSP programs with what htmlsaturn left (120 KB):
 
