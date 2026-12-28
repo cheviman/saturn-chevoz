@@ -15,9 +15,12 @@
  *                  picture, the one its entries say; on the VDP2 before it the colour RAM half of each pair fails.
  *                  #194: with no VRAM bank for the coefficients a table is read per line, delta KAx moving nothing (p.163);
  *                  on the VDP2 before it the two _nobank cases fail.
- *    Version:      0.4.0
+ *                  #379: RPMD 2 and 3 with parameter A's plane size different from B's (RAPLSZ, RBPLSZ, p.80): each
+ *                  parameter's pages and screen-over limits are its own size's; on the VDP2 before it, which mapped B
+ *                  with A's size, the eight cases with two sizes fail and the four with one size pass.
+ *    Version:      0.5.0
  *    Created:      22-11-2026
- *    Modified:     26-12-2026 (0.4.0: #194; 0.3.0: #199; 0.2.0: #344), 22-11-2026
+ *    Modified:     28-12-2026 (0.5.0: #379), 26-12-2026 (0.4.0: #194; 0.3.0: #199; 0.2.0: #344), 22-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "system_bus/system_bus.h"
@@ -73,6 +76,24 @@ namespace
 	constexpr uint16_t KTCTL_RAKLCE = 0x0010;        // line colour screen data in the coefficient data used (p.168)
 	constexpr uint16_t LNCLEN_R0LCEN = 0x0010;       // insert the line colour screen where RBG0 is on top (p.230)
 	constexpr uint16_t CCCTL_ADD_R0 = 0x0110;        // CCMD (bit 8) = add the second image, R0CCEN (bit 4)
+	// #379: the planes of each parameter. PLSZ 01 is 2 x 1 pages and 11 is 2 x 2, A's in bits 9-8 and B's in 13-12,
+	// RAOVR in bits 11-10 and RBOVR in 15-14 (p.80, p.81); 10: transparent outside the display area (p.81)
+	constexpr uint16_t PLSZ_2X1 = 1, PLSZ_2X2 = 3;
+	constexpr int PLSZ_A_SHIFT = 8, PLSZ_B_SHIFT = 12;
+	constexpr uint16_t PLSZ_OVR_CLEAR_AB = 0x8800;
+	constexpr uint16_t REG_WPSX0 = 0xC0, REG_WPSY0 = 0xC2, REG_WPEX0 = 0xC4, REG_WPEY0 = 0xC6, REG_WCTLD = 0xD6;
+	constexpr uint16_t RPMD_COEF = 2, RPMD_WINDOW = 3;   // p.160
+	// RPW0E with RPW0A 0: inside W0 is the transparent-processed part, which shows parameter B (Figure 6.5)
+	constexpr uint16_t WCTLD_RPW0_INSIDE = 0x0002;
+	constexpr uint16_t MAP_PLANES_AT_4 = 0x0404;
+	// map value 4 puts a 2 x 1 plane (4 >> 1) x 0x8000 and a 2 x 2 one (4 >> 2) x 0x10000: both at 0x10000, pages
+	// of 0x4000 one after another (p.83-85); page k is filled with character PAGE_CHAR[k]
+	constexpr uint32_t PAGES_AT = 0x10000u;
+	constexpr uint32_t PAGE_BYTES = 0x4000u;
+	constexpr int PAGE_DOTS = 512;
+	constexpr int MAP_PLANES = 4;                    // a rotation map is 4 x 4 planes
+	constexpr uint8_t PAGE_CHAR[4] = { 2, 4, 6, 8 };
+	constexpr uint8_t PAGE_IDX[4] = { 1, 2, 3, 5 };
 	constexpr uint16_t PRIORITY_7 = 7;               // PRIR bits 2-0
 	constexpr uint16_t BGON_R0 = 0x1010;             // R0ON (bit 4) + R0TPON (bit 12): dot 0 is drawn
 
@@ -662,6 +683,85 @@ namespace
 		}, FRAME_W, FRAME_H << ((tvmd & TVMD_DOUBLE_DENSITY) ? 1 : 0));
 	}
 
+	// #379: a plane's size in pages
+	struct Pages
+	{
+		int w, h;
+		uint16_t bits;
+	};
+	constexpr Pages PAGES_2X1 = { 2, 1, PLSZ_2X1 }, PAGES_2X2 = { 2, 2, PLSZ_2X2 };
+
+	// The dot (x, y) of a parameter's map: page k of the plane is k = down x pages across + across. Outside the map,
+	// 4 planes each way, the dot is transparent (screen-over 10) and the back screen, black here, shows.
+	int planeIndex(const Pages& p, int x, int y)
+	{
+		if(x >= MAP_PLANES * p.w * PAGE_DOTS || y >= MAP_PLANES * p.h * PAGE_DOTS) return IDX_BLACK;
+		return PAGE_IDX[((y / PAGE_DOTS) % p.h) * p.w + (x / PAGE_DOTS) % p.w];
+	}
+
+	// Both parameters identity from (xst, yst), so the screen straddles a page's edge both ways. In RPMD 2 parameter
+	// A's coefficient, one a line, has its msb set on every other 8 lines, which B shows; in RPMD 3 W0 gives B the
+	// left half of the screen.
+	void casePlaneSizes(int rpmd, const Pages& a, const Pages& b, bool edge)
+	{
+		constexpr int XST = PAGE_DOTS - FRAME_W / 2;
+		// the middle line on the second page, or on the first line past a 2 x 1 map's 4 planes
+		const int yst = (edge ? MAP_PLANES * PAGE_DOTS : PAGE_DOTS) - FRAME_H / 2;
+		Scene s = makeScene();
+		for(int k = 0; k < 4; k++)
+		{
+			for(int i = 0; i < CELL_BYTES; i++)
+				s.bus->vdp2Vram[PAGE_CHAR[k] * CHAR_UNIT + i] = PAGE_IDX[k];
+			setCram(s.bus, PAGE_IDX[k], static_cast<uint16_t>(CRAM_BLUE | PAGE_IDX[k]));
+			for(uint32_t e = 0; e < PAGE_BYTES; e += 4)
+			{
+				w16(s.bus, PAGES_AT + k * PAGE_BYTES + e, 0);
+				w16(s.bus, PAGES_AT + k * PAGE_BYTES + e + 2, PAGE_CHAR[k]);
+			}
+		}
+		for(int i = 0; i < MAP_REGS; i++)
+		{
+			reg(s.bus, static_cast<uint16_t>(REG_MPABRA + 2 * i), MAP_PLANES_AT_4);
+			reg(s.bus, static_cast<uint16_t>(REG_MPABRB + 2 * i), MAP_PLANES_AT_4);
+		}
+		for(const uint32_t table : { ROT_TABLE, ROT_TABLE + ROT_B_TABLE })
+		{
+			for(const uint32_t at : { ROT_DYST, ROT_DX, ROT_A, ROT_E, ROT_KX, ROT_KY })
+				w32(s.bus, table + at, ONE);
+			w32(s.bus, table + ROT_XST, static_cast<uint32_t>(XST) * ONE);
+			w32(s.bus, table + ROT_YST, static_cast<uint32_t>(yst) * ONE);
+		}
+		reg(s.bus, REG_PLSZ, static_cast<uint16_t>((a.bits << PLSZ_A_SHIFT) | (b.bits << PLSZ_B_SHIFT) |
+			PLSZ_OVR_CLEAR_AB));
+		reg(s.bus, REG_RPMD, static_cast<uint16_t>(rpmd));
+		if(rpmd == RPMD_COEF)
+		{
+			w32(s.bus, ROT_TABLE + ROT_DKAST, ONE);
+			reg(s.bus, REG_KTAOF, KTAOF_1);
+			reg(s.bus, REG_KTCTL, KTCTL_RAKTE);
+			for(int j = 0; j < FRAME_H; j++)
+				w32(s.bus, COEF_TABLE + static_cast<uint32_t>(j) * 4, ((j / 8) & 1) ? COEF_MSB : COEF_KX_KY_ONE);
+		}
+		else
+		{
+			// W0 in the normal mode's horizontal units, two a dot (p.183)
+			reg(s.bus, REG_WPSX0, 0);
+			reg(s.bus, REG_WPSY0, 0);
+			reg(s.bus, REG_WPEX0, static_cast<uint16_t>(2 * (FRAME_W / 2 - 1)));
+			reg(s.bus, REG_WPEY0, FRAME_H - 1);
+			reg(s.bus, REG_WCTLD, WCTLD_RPW0_INSIDE);
+		}
+
+		std::unique_ptr<saturn::Vdp2::Vdp2Config> cfg(s.vdp2->configFromRegisters());
+		s.vdp2->render(cfg.get());
+		const std::string name = std::string("plsz_rpmd") + std::to_string(rpmd) + "_a" + std::to_string(a.w) + "x" +
+			std::to_string(a.h) + "_b" + std::to_string(b.w) + "x" + std::to_string(b.h) + (edge ? "_edge" : "");
+		check(name, s.vdp2.get(), [=](int x, int y) -> int {
+			const bool isB = rpmd == RPMD_COEF ? ((y / 8) & 1) != 0 : x < FRAME_W / 2;
+			return planeIndex(isB ? b : a, XST + x, yst + y);
+		});
+	}
+
 } // anonymous namespace
 
 int main()
@@ -700,6 +800,17 @@ int main()
 	caseCoefficientDots("coef_dots_704", TVMD_704, 1);
 	caseCoefficientLines("coef_lines_320_control", 0, 0);
 	caseCoefficientLines("coef_lines_double_density", TVMD_DOUBLE_DENSITY, 1);
+
+	// #379: two plane sizes, both ways round, in modes 2 and 3; the same size in both is the control
+	for(const int rpmd : { RPMD_COEF, RPMD_WINDOW })
+		for(const bool edge : { false, true })
+		{
+			casePlaneSizes(rpmd, PAGES_2X2, PAGES_2X1, edge);
+			casePlaneSizes(rpmd, PAGES_2X1, PAGES_2X2, edge);
+		}
+	for(const int rpmd : { RPMD_COEF, RPMD_WINDOW })
+		for(const Pages& size : { PAGES_2X1, PAGES_2X2 })
+			casePlaneSizes(rpmd, size, size, true);
 
 	return gAllPass ? 0 : 1;
 }

@@ -445,8 +445,15 @@ namespace debug
 		void cellScreenMap(const Vdp2::LayerConfig& l, std::vector<VramRegion>* vram, std::vector<VramRegion>* cram)
 		{
 			const Vdp2Screen s = screenOf(l, true);
-			std::vector<uint32_t> planes = l.planetbl;
-			planes.insert(planes.end(), l.planetbl2.begin(), l.planetbl2.end());
+			// each plane with its bytes: parameter B's planes have B's size (RBPLSZ, #379)
+			std::vector<std::pair<uint32_t, uint32_t>> planes;
+			for(uint32_t at : l.planetbl) planes.push_back({ at, s.planeBytes });
+			if(!l.planetbl2.empty())
+			{
+				const uint32_t bytesB = s.planeBytes / static_cast<uint32_t>(l.planew * l.planeh)
+					* static_cast<uint32_t>(l.sizeB.planew * l.sizeB.planeh);
+				for(uint32_t at : l.planetbl2) planes.push_back({ at, bytesB });
+			}
 			std::sort(planes.begin(), planes.end());
 			planes.erase(std::unique(planes.begin(), planes.end()), planes.end());
 			const uint32_t nameBytes = static_cast<uint32_t>(l.patterndatasize) * 2;
@@ -456,10 +463,10 @@ namespace debug
 			const uint32_t entryBytes = l.colorMode == 2 ? 4 : 2;
 			std::vector<std::pair<uint32_t, uint32_t>> characters, palettes;
 			const Vdp2& chip = *vdp2;
-			for(uint32_t plane : planes)
+			for(const auto& [plane, planeBytes] : planes)
 			{
-				if(vram) add(*vram, plane, s.planeBytes, VDP2_VRAM_BYTES, l.name + " pattern names");
-				for(uint32_t at = plane; at < plane + s.planeBytes; at += nameBytes)
+				if(vram) add(*vram, plane, planeBytes, VDP2_VRAM_BYTES, l.name + " pattern names");
+				for(uint32_t at = plane; at < plane + planeBytes; at += nameBytes)
 				{
 					const int t1 = word(bus.vdp2Vram, at, VDP2_VRAM_BYTES);
 					const int t2 = nameBytes == 4 ? word(bus.vdp2Vram, at + 2, VDP2_VRAM_BYTES) : 0;

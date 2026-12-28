@@ -239,7 +239,23 @@ public:
     // no line scroll, no mosaic). Left uninitialized here, NBG2 and NBG3 (which have no zoom or line
     // scroll registers) got stack garbage: coordincy 4.9e-324 made every line read row 0 of the map and
     // lineScroll -1976479763 read tables that were never built, so hello's text never reached the frame.
-    struct LayerConfig {
+    // What a plane's size (PLSZ, 18003AH) gives: the pages, the plane's dots and the map's limits. A bitmap screen
+    // uses only the limits, its bitmap's. A layer is one; a rotation screen that switches parameters has a second
+    // for B (sizeB), since RAPLSZ and RBPLSZ are two settings (ST-058-R2 p.80, #379).
+    struct PlaneSize {
+        int planew{};
+        int planew_bits{};
+        int planeh{};
+        int planeh_bits{};
+        int planepixelwidth_bits{};
+        int planepixelwidth_mask{};
+        int planepixelheight_bits{};
+        int planepixelheight_mask{};
+        int xmask{};
+        int ymask{};
+    };
+
+    struct LayerConfig : PlaneSize {
         std::string name;
         std::string type;
         int order{};
@@ -288,11 +304,7 @@ public:
         int vcscStep{};
         int vcscSlot{};
         
-        // Plane/Pattern Data
-        int planew{};
-        int planew_bits{};
-        int planeh{};
-        int planeh_bits{};
+        // Plane/Pattern Data (the plane's size is PlaneSize's)
         int patterndatasize{};
         int patterndatasize_bits{};
         int patternwh{};
@@ -305,14 +317,8 @@ public:
         bool bitmap{};
         int cellw{};
         int cellh{};
-        int xmask{};
-        int ymask{};
         
         // Tile Layer specifics
-        int planepixelwidth_bits{};
-        int planepixelwidth_mask{};
-        int planepixelheight_bits{};
-        int planepixelheight_mask{};
         int mapwh{};
         uint32_t charBase{};
         uint32_t paladdr{};
@@ -353,6 +359,7 @@ public:
         } rot{};
         RotationParams rot2{};
         std::vector<uint32_t> planetbl2;
+        PlaneSize sizeB{};   // parameter B's, for planetbl2
     };
 
     struct WindowClip {
@@ -654,7 +661,8 @@ public:
     };
     PatternName patternName(const LayerConfig& layer, bool twoWords, int t1, int t2) const;
     // the pixel's colour, as the JS: the pixel inside the cell is worked out here, 16x16 sub-cells included (#11)
-    std::array<int, 3> _pixelTile(const LayerConfig& layer, int x, int y, const std::vector<uint32_t>& planetbl);
+    std::array<int, 3> _pixelTile(const LayerConfig& layer, const PlaneSize& size, int x, int y,
+        const std::vector<uint32_t>& planetbl);
     std::array<int, 3> _fetchPixelCell(const LayerConfig& layer, uint32_t charaddr, int x, int y, uint32_t paladdr, int cellw);
     
     // --- Debug ---

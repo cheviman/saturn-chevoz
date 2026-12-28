@@ -2527,14 +2527,22 @@ Vdp2::LayerConfig Vdp2::_configRBG0(int colorMode, bool vramBig)
 	{
 		layer.bitmap = false;
 		layer.mapwh = 4;
-		// PLSZ: parameter A bits 8-9, B bits 12-13. Yabause uses the size of the
-		// primary parameter for the secondary one too in RPMD 2/3, so
-		// both tables share masks and only change base address.
+		// PLSZ (18003AH): RAPLSZ is bits 9-8 and RBPLSZ bits 13-12, each parameter's own plane size (ST-058-R2 p.80),
+		// which its plane addresses, its map's limits and so its screen-over go by (#379).
+		//? Not measured on a console with the two different, in RPMD 2 or 3.
 		this->_readSizePlane(layer, this->_r(0x3A) >> (which == 0 ? 8 : 12));
 		this->_readPatternData(layer, this->_r(0x38), chctlb & 0x100);   // PNCR, R0CHSZ
 		this->_prepareLayerTile(layer);
 		layer.planetbl = this->_tablePlanesRot(layer, which);
-		if(layer.rotMode) layer.planetbl2 = this->_tablePlanesRot(layer, 1 - which);
+		if(layer.rotMode)
+		{
+			// RPMD 2 and 3 take A first, so the other parameter is B
+			LayerConfig b = layer;
+			this->_readSizePlane(b, this->_r(0x3A) >> 12);
+			this->_prepareLayerTile(b);
+			layer.sizeB = b;
+			layer.planetbl2 = this->_tablePlanesRot(b, 1 - which);
+		}
 	}
 
 	this->_configCommon(layer, 0x10, this->_r(0x10C) & 0x1F, this->_r(0xD4));  // CCRR, WCTLC
@@ -2862,7 +2870,7 @@ void Vdp2::_renderNBG(const LayerConfig& layer)
 				color = this->_fetchPixelCell(layer, layer.charBase, x, yy, layer.paladdr, layer.cellw);
 			}
 			else
-				color = this->_pixelTile(layer, x, yy, layer.planetbl);   // vdp2.js:1577
+				color = this->_pixelTile(layer, layer, x, yy, layer.planetbl);   // vdp2.js:1577
 			if(color[0] < 0) continue;
 
 			// Color calculation window: where the window test passes the pixel is
@@ -3027,6 +3035,9 @@ void Vdp2::_renderRBG(const LayerConfig& layer)
 				cur = &p; curPre = &pre; curLin = &lin; tbl = &layer.planetbl;
 			}
 
+			// the plane the parameter's table maps; a bitmap has one size for both (R0BMSZ)
+			const PlaneSize& size = (useB && !layer.bitmap) ? layer.sizeB : static_cast<const PlaneSize&>(layer);
+
 			int x = static_cast<int>(std::floor(cur->kx * (curLin->Xsp + curPre->dX * hcnt) + cur->Xp));
 			int y = static_cast<int>(std::floor(cur->ky * (curLin->Ysp + curPre->dY * hcnt) + cur->Yp));
 
@@ -3040,15 +3051,15 @@ void Vdp2::_renderRBG(const LayerConfig& layer)
 			bool over = false;
 			if(cur->screenover == 0 || (cur->screenover == VDP2_OVER_PATTERN && layer.bitmap))
 			{
-				x &= layer.xmask; y &= layer.ymask;
+				x &= size.xmask; y &= size.ymask;
 			}
 			else if(cur->screenover == VDP2_OVER_PATTERN)
 			{
-				over = (x < 0 || x > layer.xmask || y < 0 || y > layer.ymask);
+				over = (x < 0 || x > size.xmask || y < 0 || y > size.ymask);
 			}
 			else if(cur->screenover == 2)
 			{
-				if(x < 0 || x > layer.xmask || y < 0 || y > layer.ymask) continue;
+				if(x < 0 || x > size.xmask || y < 0 || y > size.ymask) continue;
 			}
 			else
 			{
@@ -3063,9 +3074,9 @@ void Vdp2::_renderRBG(const LayerConfig& layer)
 			}
 			else if(over)
 				color = this->_pixelOfName(layer, false, cur->overPattern, 0,
-					x & layer.planepixelwidth_mask, y & layer.planepixelheight_mask);
+					x & size.planepixelwidth_mask, y & size.planepixelheight_mask);
 			else
-				color = this->_pixelTile(layer, x, y, *tbl);   // vdp2.js:1707
+				color = this->_pixelTile(layer, size, x, y, *tbl);   // vdp2.js:1707
 			if(color == std::array<int, 3>{-1, -1, -1}) continue;
 
 			// Line colour from the coefficient (RxKLCE, p.168): a 2-word coefficient's 7-bit line
@@ -3224,20 +3235,21 @@ void Vdp2::_readCoef(LayerConfig::RotationParams& rot, int idx)
 // B's table for rotated backgrounds with RPMD 2/3.
 // Returns [r,g,b] or null (transparent).
 // ---------------------------------------------------------------------------
-std::array<int, 3> Vdp2::_pixelTile(const LayerConfig& layer, int x, int y, const std::vector<uint32_t>& planetbl)
+std::array<int, 3> Vdp2::_pixelTile(const LayerConfig& layer, const PlaneSize& size, int x, int y,
+	const std::vector<uint32_t>& planetbl)
 {
 	const std::vector<uint32_t>& tbl = planetbl.empty() ? layer.planetbl : planetbl;
 
 	// --- Vdp2MapCalcXY: locate plane, page and cell ---
 	const int cellwh = 2 + layer.patternwh;                      // 3 (8x8) or 4 (16x16)
 	const int pagesize_bits = layer.pagewh_bits * 2;
-	const int planenum = ((y >> layer.planepixelheight_bits) * layer.mapwh) +
-	                 (x >> layer.planepixelwidth_bits);
-	const int lx = x & layer.planepixelwidth_mask;
-	const int ly = y & layer.planepixelheight_mask;
+	const int planenum = ((y >> size.planepixelheight_bits) * layer.mapwh) +
+	                 (x >> size.planepixelwidth_bits);
+	const int lx = x & size.planepixelwidth_mask;
+	const int ly = y & size.planepixelheight_mask;
 
 	int32_t addr = tbl[planenum] | 0;
-	addr += ((((ly >> 9) << pagesize_bits) << layer.planew_bits) +
+	addr += ((((ly >> 9) << pagesize_bits) << size.planew_bits) +
 	         ((lx >> 9) << pagesize_bits) +
 	         (((ly & 511) >> cellwh) << layer.pagewh_bits) +
 	         ((lx & 511) >> cellwh)) << (layer.patterndatasize_bits + 1);
