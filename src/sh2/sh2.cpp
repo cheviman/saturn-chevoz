@@ -2,9 +2,9 @@
  *    Name:         sh2.cpp
  *    Description:  The SH-2, ported line for line from htmlsaturn's sh2.js (comments kept). Its instructions'
  *                  code is in sh2-ops.h, one handler each, which execute() dispatches to (cheviman/saturn-recomp#4).
- *    Version:      0.2.29
+ *    Version:      0.2.30
  *    Created:      16-11-2026
- *    Modified:     27-12-2026 (0.2.29: #143, the timers' count inline on every instruction; 0.2.28: #352, the DMAC started by the SCI's RXI and TXI), 26-12-2026 (0.2.27: #348, the SCI's receiver; 0.2.26: #347, each CCR write that waits lands; 0.2.25: #307, the slave takes the bus from the master's recorded cycles; 0.2.24: #313, the SCU's DMA and the DMAC at the CD block board), 22-12-2026 (0.2.23: #189, the comment on what a fetch and a line fill are charged);
+ *    Modified:     28-12-2026 (0.2.30: #378, the bus record by turns), 27-12-2026 (0.2.29: #143, the timers' count inline on every instruction; 0.2.28: #352, the DMAC started by the SCI's RXI and TXI), 26-12-2026 (0.2.27: #348, the SCI's receiver; 0.2.26: #347, each CCR write that waits lands; 0.2.25: #307, the slave takes the bus from the master's recorded cycles; 0.2.24: #313, the SCU's DMA and the DMAC at the CD block board), 22-12-2026 (0.2.23: #189, the comment on what a fetch and a line fill are charged);
  *                  21-12-2026 (0.2.22: #323, a module write's late error; 0.2.21: #229 and #292, counters); 16-12-2026
  *                  (0.2.19: #164, accessHook; 0.2.20: #280, interruptWaiting)
  *    Author:       Sebastian Toyos
@@ -1941,7 +1941,7 @@ void Sh2::_busWaitAdd(uint32_t addr, uint32_t size, bool write)
 		if(e.sdram) start = this->_refreshed(start);
 		if(e.slots) start += this->bus.slotWait(addr, size, true, start + this->busClock * 100);
 		if(this->slave) start = this->_busSlave(start + base, e.hold[i]) - base;
-		if(this->busRecords) this->_busRecord(start + base, e.hold[i], now + base, true);
+		if(this->busRecords) this->_busRecord(start + base, e.hold[i], now + base, e.sdram ? BUS_WRITE_SDRAM : BUS_WRITE);
 		this->busFree = start + e.hold[i];
 		this->writeBufFree = e.sdram ? start : this->busFree;
 	}
@@ -1954,7 +1954,7 @@ void Sh2::_busWaitAdd(uint32_t addr, uint32_t size, bool write)
 			const int64_t want = now + base + wait + this->busArbitration;
 			wait += static_cast<uint32_t>(this->_busSlave(want, e.read[i] + 100) - want);
 		}
-		if(this->busRecords) this->_busRecord(now + base + wait, e.read[i] + 100, now + base, false);
+		if(this->busRecords) this->_busRecord(now + base + wait, e.read[i] + 100, now + base, BUS_READ);
 		this->busWait += wait + e.read[i] + this->busArbitration;
 	}
 }
@@ -1982,49 +1982,57 @@ void Sh2::_busFetchAdd(uint32_t addr, bool fill)
 		const int64_t want = now + base + wait + request;
 		wait += static_cast<uint32_t>(this->_busSlave(want, cost + 100) - want);
 	}
-	if(this->busRecords) this->_busRecord(now + base + wait, cost + 100, now + base, false);
+	if(this->busRecords) this->_busRecord(now + base + wait, cost + 100, now + base, BUS_READ);
 	this->busWait += wait + cost + request;
 }
 
-// The master's cycle on the bus. A write before it that left idle bus behind it is what a push can be taken up by:
-// after a read or a fetch the CPU had stalled, and all it does later moves with it.
-void Sh2::_busRecord(int64_t start, uint32_t hold, int64_t request, bool buffered)
+// The master's cycle on the bus. One asked for while the slave had it is the next (_busGrant), though the slave's turn
+// was over before the master asked (#378): without it a slave writing in a row took two writes to each of the master's
+// reads, 16.76 cycles a read for the 13.3 of a read and a write with its hand-back. A write before it that left idle
+// bus behind it is what a push can be taken up by: after a read or a fetch the CPU had stalled, and all it does later
+// moves with it.
+void Sh2::_busRecord(int64_t start, uint32_t hold, int64_t request, BusBuffer buffer)
 {
 	uint32_t absorb = 0;
-	if(!this->busHolds.empty() && this->busHolds.back().buffered && request > this->busHolds.back().end)
+	if(!this->busHolds.empty() && this->busHolds.back().buffer != BUS_READ && request > this->busHolds.back().end)
 		absorb = static_cast<uint32_t>(request - this->busHolds.back().end);
-	this->busHolds.push_back({ start, start + hold, absorb, buffered ? 1u : 0u });
+	this->busHolds.push_back({ start, start + hold, absorb, static_cast<uint16_t>(buffer),
+		static_cast<uint16_t>(request < this->busTaken && start >= this->busTaken) });
 }
 
-// The slave is past the master's cycle at busCursor: on to the next one.
+// The slave is past the master's cycle at busCursor: on to the next one. The idle bus before that one takes up what
+// moved the bus and not the CPU: a CPU that stalled asks for its next cycle as much later.
 void Sh2::_busPass()
 {
 	std::vector<BusHold>& h = this->busOther->busHolds;
 	BusHold& e = h[this->busCursor++];
 	e.start += this->busPush;
 	e.end += this->busPush;
-	if(this->busCursor < h.size()) this->busPush = std::max<int64_t>(0, this->busPush - h[this->busCursor].absorb);
+	if(e.buffer == BUS_READ) this->busStall = this->busPush;
+	if(this->busCursor == h.size()) return;
+	const int64_t left = std::max<int64_t>(this->busStall, this->busPush - h[this->busCursor].absorb);
+	h[this->busCursor].absorb -= static_cast<uint32_t>(this->busPush - left);
+	this->busPush = left;
 }
 
 // The slave wants the bus at `want` for `hold`: when it gets it. A master's cycle running then ends first; one that
 // would start before the slave lets go starts when it does.
 int64_t Sh2::_busGrant(int64_t want, uint32_t hold)
 {
-	const std::vector<BusHold>& h = this->busOther->busHolds;
+	std::vector<BusHold>& h = this->busOther->busHolds;
 	while(this->busCursor < h.size() && h[this->busCursor].end + this->busPush <= want) this->_busPass();
 	// The master's cycle goes first when it is running, or when it waited out the slave's last one: a slave releases
 	// the bus as each access ends (7.10, p. 201), however soon it wants it again.
-	if(this->busCursor < h.size() && (this->busOwed || h[this->busCursor].start + this->busPush < want))
+	if(this->busCursor < h.size() && (h[this->busCursor].owed || h[this->busCursor].start + this->busPush < want))
 	{
 		want = std::max(want, h[this->busCursor].end + this->busPush);
 		this->_busPass();
 	}
-	this->busOwed = false;
 	this->busDone = want + hold + SH2_BUS_HAND_BACK;
 	if(this->busCursor < h.size() && h[this->busCursor].start + this->busPush < this->busDone)
 	{
 		this->busPush = this->busDone - h[this->busCursor].start;
-		this->busOwed = true;
+		h[this->busCursor].owed = 1;
 	}
 	return want;
 }
@@ -2035,12 +2043,12 @@ int64_t Sh2::_busGrant(int64_t want, uint32_t hold)
 int64_t Sh2::_busSlave(int64_t want, uint32_t hold)
 {
 	if(this->busOther) return this->_busGrant(want, hold);
-	if(this->busRan.size() < BUS_HOLDS_MOST) this->busRan.push_back({ want, want + hold, 0, 0 });
+	if(this->busRan.size() < BUS_HOLDS_MOST) this->busRan.push_back({ want, want + hold, 0, 0, 0 });
 	return want;
 }
 
-// Called by the scheduler around each CPU's run. other: the master's segment takes the slave that runs after it, the
-// slave's takes the master; nullptr when this CPU is alone.
+// Called by the scheduler around each CPU's turn (#378). other: the master's turn takes the slave that runs after it,
+// the slave's takes the master; nullptr when this CPU is alone.
 //? Against a B-bus access (VDP2 VRAM with the display off) the console differs from the model by 11% (#78): the
 //? master is held off the bus for the slave's whole figure, and when the C-bus is let go inside it is not measured.
 void Sh2::busSegmentBegin(Sh2* other, int64_t clock)
@@ -2056,8 +2064,8 @@ void Sh2::busSegmentBegin(Sh2* other, int64_t clock)
 	if(!other) return;
 	this->busCursor = 0;
 	this->busPush = 0;
+	this->busStall = 0;
 	this->busDone = 0;
-	this->busOwed = false;
 	// The accesses it made ahead of the master, while the master has a cycle recorded for them to meet. Past the last
 	// one, those over by where the master stands meet none, and the rest wait for the cycles of its next segment, which
 	// come after what these pushed it.
@@ -2085,15 +2093,27 @@ void Sh2::busSegmentEnd()
 	if(!this->busOther) return;
 	Sh2& m = *this->busOther;
 	// The master's cycles over by where the slave stands are done with; what it has not reached stays for its next
-	// segment, at its pushed times.
+	// turn, at its pushed times.
 	const int64_t at = (this->cycles + this->busClock) * 100 + this->busWait;
 	while(this->busCursor < m.busHolds.size() && m.busHolds[this->busCursor].end + this->busPush <= at) this->_busPass();
 	const size_t reached = this->busCursor;
 	while(this->busCursor < m.busHolds.size()) this->_busPass();
+	// A write it left in the buffer went out as late as it was pushed: what comes next finds the buffer and the bus
+	// free that much later (7.11.2, p. 211).
+	if(!m.busHolds.empty() && m.busHolds.back().buffer != BUS_READ)
+	{
+		const BusHold& w = m.busHolds.back();
+		m.busFree = std::max(m.busFree, w.end - m.busClock * 100);
+		m.writeBufFree = std::max(m.writeBufFree, (w.buffer == BUS_WRITE_SDRAM ? w.start : w.end) - m.busClock * 100);
+	}
 	m.busHolds.erase(m.busHolds.begin(), m.busHolds.begin() + static_cast<ptrdiff_t>(reached));
-	// The master waited as long as its last cycle was pushed, and the bus is the slave's until it lets go.
-	m.busWait += static_cast<uint32_t>(this->busPush);
-	if(this->busDone) m.busFree = std::max(m.busFree, this->busDone - m.busClock * 100);
+	// The master waited as long as its last read or fetch was pushed, and the bus is the slave's until it lets go.
+	m.busWait += static_cast<uint32_t>(this->busStall);
+	if(this->busDone)
+	{
+		m.busFree = std::max(m.busFree, this->busDone - m.busClock * 100);
+		m.busTaken = this->busDone;
+	}
 	this->busOther = nullptr;
 }
 

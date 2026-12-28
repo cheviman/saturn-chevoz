@@ -5,9 +5,9 @@
  *                  A line-for-line port of htmlsaturn's sh2.js: the comments there carry the
  *                  hardware facts and are kept in sh2.cpp. The user break controller is not in
  *                  sh2.js: it is written from section 6 of the SH7604 hardware manual (#67).
- *    Version:      0.1.23
+ *    Version:      0.1.24
  *    Created:      16-11-2026
- *    Modified:     26-12-2026 (0.1.23: #348, the SCI's receiver and its line; 0.1.22: #347, the CCR writes that wait; 0.1.21: #307, the bus record the two SH-2s share); 21-12-2026 (0.1.20: #229 and #292, counters); 16-12-2026 (0.1.18: #164, accessHook; 0.1.19: #280,
+ *    Modified:     28-12-2026 (0.1.24: #378, the two SH-2s' turns on the bus), 26-12-2026 (0.1.23: #348, the SCI's receiver and its line; 0.1.22: #347, the CCR writes that wait; 0.1.21: #307, the bus record the two SH-2s share); 21-12-2026 (0.1.20: #229 and #292, counters); 16-12-2026 (0.1.18: #164, accessHook; 0.1.19: #280,
  *                  interruptWaiting)
  *    Author:       Sebastian Toyos
  */
@@ -141,21 +141,34 @@ public:
 	// The bus state controller's write buffer, one level (SH7604 manual 7.11.2, p. 211, #125): when it is free for
 	// the next write, on busFree's scale: as the bus starts an SDRAM write, as any other write ends (_busWaitAdd).
 	int64_t writeBufFree = 0;
-	// The other SH-2 on the same bus (#23, #307). The two run one after the other inside a scheduler segment, the
+	// The other SH-2 on the same bus (#23, #307). The two take turns inside a scheduler segment, the
 	// master first: it records when each of its accesses has the bus (busHolds, hundredths on the system clock), and
 	// the slave then takes each of its own against that record. A slave asks for the bus (busArbitration) while the
 	// master's cycle may still be running, gets it as that cycle ends even when the master wants it again (SH7604
 	// manual 7.10, pp. 201-202: the bus is granted at the end of the bus cycle, an external request before the CPU),
-	// and what it holds it pushes the master's later cycles back. That push is the master's wait, charged to it as the
-	// slave's segment ends; the cycles the slave has not reached yet stay in the record, at their new times.
-	// A master that waited has it back SH2_BUS_HAND_BACK after the slave's access, and the next cycle is its own.
-	//? The master pays its wait up to a segment late. In the doorbell's burst the slave runs ahead of the master and
-	//? its accesses meet no bus time of the master's: the master waits for them, never the slave.
+	// and what it holds it pushes the master's later cycles back. The cycles the slave has not reached yet stay in the
+	// record, at their new times. A master that waited has it back SH2_BUS_HAND_BACK after the slave's access, and the
+	// next cycle is its own.
+	// The push of a read or a fetch is the master's wait, charged to it as the slave's turn ends; the push of a write
+	// moves the write in its buffer, and the master waits for that only when it needs the buffer or the bus again
+	// (7.11.2, p. 211). The slave's turn comes after each of the master's accesses (machine.cpp, #378), so the master
+	// never pays at once more than the accesses it made wait.
+	//? The wait is charged with the master's next instruction, not with the one that waited. The slave's turn ends with
+	//? the instruction it is in, so an access of its last instruction may take the bus before one the master asked for
+	//? a few cycles sooner. In the doorbell's burst the slave runs ahead of the master and its accesses meet no bus
+	//? time of the master's: the master waits for them, never the slave.
+	enum BusBuffer : uint32_t
+	{
+		BUS_READ = 0,           // a read or a fetch: the CPU stalls for it
+		BUS_WRITE = 1,          // a write in the buffer, which is free again as the write ends
+		BUS_WRITE_SDRAM = 2     // and to SDRAM, as it starts (_busWaitAdd)
+	};
 	struct BusHold
 	{
 		int64_t start, end;
 		uint32_t absorb;     // idle bus before it that takes up a push: a buffered write's CPU went on meanwhile
-		uint32_t buffered;   // a write: the CPU doesn't stall for it
+		uint16_t buffer;     // a BusBuffer
+		uint16_t owed;       // the master waited out a slave's access for it: the next cycle on the bus is this one
 	};
 	static constexpr size_t BUS_HOLDS_MOST = 1 << 20;   // a state's limit
 	std::vector<BusHold> busHolds;   // the master's
@@ -163,9 +176,10 @@ public:
 	Sh2* busOther = nullptr;         // the slave's, set while it runs its segment
 	size_t busCursor = 0;            // the slave's place in busOther's record
 	int64_t busPush = 0;             // how far the slave has pushed what follows busCursor
+	int64_t busStall = 0;            // and how much of it the master's CPU stalled for
 	int64_t busDone = 0;             // when the master can have the bus after the slave's last access
-	bool busOwed = false;            // the master waited for that access: the next cycle is its own
-	void _busRecord(int64_t start, uint32_t hold, int64_t request, bool buffered);
+	int64_t busTaken = 0;            // the master's: that time as of the slave's last turn, on the system clock
+	void _busRecord(int64_t start, uint32_t hold, int64_t request, BusBuffer buffer);
 	int64_t _busGrant(int64_t want, uint32_t hold);
 	std::vector<BusHold> busRan;     // the slave's accesses made ahead of the master (_busSlave)
 	size_t busRanDone = 0;           // those already met: dropped half a list at a time
@@ -181,6 +195,12 @@ public:
 	// ran of it).
 	void busSegmentBegin(Sh2* other, int64_t clock);
 	void busSegmentEnd();
+	// The whole cycles from where this CPU stands to where its write in the buffer lets go of the bus.
+	int64_t busAhead() const
+	{
+		const int64_t left = this->busFree - this->cycles * 100 - this->busWait;
+		return left > 0 ? left / 100 : 0;
+	}
 	bool halted;
 	bool sleeping;
 	bool nmiPending;

@@ -2,9 +2,9 @@
  *    Name:         sh2_state.cpp
  *    Description:  The SH-2's part of the save state (#91): the registers, the bus timing, the interrupts, the cache
  *                  and the on-chip modules, walked in one order for saving and loading (machine/state_io.h).
- *    Version:      0.2.7
+ *    Version:      0.2.8
  *    Created:      29-11-2026
- *    Modified:     26-12-2026 (0.2.7: #348, the SCI receiver's character; 0.2.6: #347, the CCR writes that wait; 0.2.5: #307, the bus record), 08-12-2026
+ *    Modified:     28-12-2026 (0.2.8: #378, when the slave last let go of the bus), 26-12-2026 (0.2.7: #348, the SCI receiver's character; 0.2.6: #347, the CCR writes that wait; 0.2.5: #307, the bus record), 08-12-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -47,6 +47,7 @@ namespace saturn
 		s.ioMax(busHolds, BUS_HOLDS_MOST, "bus record");
 		s.ioMax(busRan, BUS_HOLDS_MOST, "slave's accesses ahead");
 		s.ioCount(busRanDone, busRan.size(), "slave's accesses met");
+		s.io(busTaken);
 		s.io(busArbitration);
 		s.io(busClock);
 		s.io(halted);

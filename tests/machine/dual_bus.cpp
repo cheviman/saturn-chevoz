@@ -7,15 +7,22 @@
  *                  expected values are the console's (bus_timing 0.1.0, US Model 2 with SAROO, 27-11-2026 and again
  *                  21-12-2026), within the disc's 5% for a pair; the slave's alone, with the master off the bus, is
  *                  the control.
+ *                  Then an interrupt's delay with the slave on the bus all the time (#378): the master reads past the
+ *                  cache in a loop, the slave adds one to a longword of low work RAM past it, as saturn-fullset's
+ *                  pc_link_guest, and the FRT's compare match asks for an interrupt every 1,208 cycles. From the match
+ *                  to the handler's second instruction there is room for the accesses made in between, each behind one
+ *                  of the slave's, and no more. Control: the same with the slave off, under the same sum without its
+ *                  accesses.
  *                  Controls: with the average shares before #307 the slave reading against a reading master gave 15.79
  *                  against 17.31, and both writing 5.58 against 8.89.
- *    Version:      0.1.0
+ *    Version:      0.2.0
  *    Created:      26-12-2026
- *    Modified:     26-12-2026
+ *    Modified:     28-12-2026 (0.2.0: #378, an interrupt's delay; the slave on after the master's first frame)
  *    Author:       Sebastian Toyos
  */
 #include "machine/machine.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -64,6 +71,12 @@ namespace
 		void cmpEq(int n, int m) { op(static_cast<uint16_t>(0x3000 | (n << 8) | (m << 4))); }
 		void dt(int n) { op(static_cast<uint16_t>(0x4010 | (n << 8))); }
 		void nop() { op(0x0009); }
+		void storeW(int n, int m) { op(static_cast<uint16_t>(0x2001 | (n << 8) | (m << 4))); }
+		void loadB(int n, int m) { op(static_cast<uint16_t>(0x6000 | (n << 8) | (m << 4))); }
+		void addi(int n, int imm) { op(static_cast<uint16_t>(0x7000 | (n << 8) | (imm & 0xFF))); }
+		void ldcSr(int m) { op(static_cast<uint16_t>(0x400E | (m << 8))); }
+		void rte() { op(0x002B); }
+		void bra(size_t to) { op(static_cast<uint16_t>(0xA000 | ((static_cast<int>(to) - static_cast<int>(at()) - 2) & 0xFFF))); }
 		static uint16_t disp8(size_t from, size_t to) { return static_cast<uint16_t>((static_cast<int>(to) - static_cast<int>(from) - 2) & 0xFF); }
 		void bfs(size_t to) { op(static_cast<uint16_t>(0x8F00 | disp8(at(), to))); }
 		void kernel(const Side& s)
@@ -87,6 +100,28 @@ namespace
 		}
 	};
 
+	// The program at PROGRAM_AT, its literals after it, and the vectors both CPUs start by.
+	std::vector<uint8_t> romOf(Asm& a)
+	{
+		std::vector<uint8_t> rom(ROM_BYTES, 0);
+		putLong(rom, 0, PROGRAM_AT);
+		putLong(rom, 4, STACK);
+		uint32_t pool = (PROGRAM_AT + 2 * static_cast<uint32_t>(a.code.size()) + 3) & ~3u;
+		for(const auto& l : a.literals)
+		{
+			const uint32_t from = PROGRAM_AT + 2 * static_cast<uint32_t>(l.first);
+			a.code[l.first] |= static_cast<uint16_t>((pool - ((from & ~3u) + 4)) / 4);
+			putLong(rom, pool, l.second);
+			pool += 4;
+		}
+		for(size_t i = 0; i < a.code.size(); i++)
+		{
+			rom[PROGRAM_AT + 2 * i] = static_cast<uint8_t>(a.code[i] >> 8);
+			rom[PROGRAM_AT + 2 * i + 1] = static_cast<uint8_t>(a.code[i]);
+		}
+		return rom;
+	}
+
 	// Both CPUs boot the same ROM: the first to arrive, the master, writes `magic` to the flag and runs its side, and
 	// the slave, which finds it there, runs its own.
 	std::vector<uint8_t> programRom(const Side& master, const Side& slave, uint32_t magic)
@@ -106,23 +141,7 @@ namespace
 		a.code[bt] |= Asm::disp8(bt, a.at());
 		a.kernel(slave);
 
-		std::vector<uint8_t> rom(ROM_BYTES, 0);
-		putLong(rom, 0, PROGRAM_AT);
-		putLong(rom, 4, STACK);
-		uint32_t pool = (PROGRAM_AT + 2 * static_cast<uint32_t>(a.code.size()) + 3) & ~3u;
-		for(const auto& l : a.literals)
-		{
-			const uint32_t from = PROGRAM_AT + 2 * static_cast<uint32_t>(l.first);
-			a.code[l.first] |= static_cast<uint16_t>((pool - ((from & ~3u) + 4)) / 4);
-			putLong(rom, pool, l.second);
-			pool += 4;
-		}
-		for(size_t i = 0; i < a.code.size(); i++)
-		{
-			rom[PROGRAM_AT + 2 * i] = static_cast<uint8_t>(a.code[i] >> 8);
-			rom[PROGRAM_AT + 2 * i + 1] = static_cast<uint8_t>(a.code[i]);
-		}
-		return rom;
+		return romOf(a);
 	}
 
 	struct Taken { int count = 0; int64_t first = 0, last = 0; };
@@ -158,9 +177,15 @@ namespace
 		places[0] = master.at; places[1] = slave.at;
 		taken[0] = Taken(); taken[1] = Taken();
 		Sh2::accessHook = onAccess;
-		for(int f = 0; f < FRAMES; f++)
+		// The master's frame before the slave is on, which writes the flag. Out of the loop: with the switch inside it,
+		// as `if(f == 1)`, MSVC 18 at /O2 starts the loop at 1 and drops frame 0 (seen in its disassembly), and the two
+		// CPUs then raced for the flag, the master winning by the whole segment it ran first before #378.
+		taking = false;
+		runFrame();
+		bus.smpcSlaveOn = true;
+		cpuSlave->turnOn();
+		for(int f = 1; f < FRAMES; f++)
 		{
-			if(f == 1) { bus.smpcSlaveOn = true; cpuSlave->turnOn(); }
 			taking = f >= SKIP_FRAMES;
 			runFrame();
 		}
@@ -168,6 +193,97 @@ namespace
 		for(int s = 0; s < 2; s++)
 			figure[s] = taken[s].count > TAKEN
 				? (static_cast<double>(taken[s].last - taken[s].first) * ACCESSES / TAKEN - FRAME_STATES) / ACCESSES : 0;
+	}
+
+	// ---------- An interrupt's delay (#378) ----------
+	// The FRT and its interrupt (SH7604 manual, sections 11 and 5): the match clears the count, so the count in the
+	// handler is the time since the match, in ticks of 8 cycles.
+	constexpr uint32_t TIER = 0xFFFFFE10, FTCSR = 0xFFFFFE11, OCRA = 0xFFFFFE14, IPRB = 0xFFFFFE60, VCRC = 0xFFFFFE66;
+	constexpr int TIER_OCIAE = 0x09, FTCSR_CCLRA = 0x01, FRT_LEVEL = 0x0F00, FRC_AT = 0x12;
+	constexpr int TICK_CYCLES = 8, MATCH_TICKS = 150;
+	constexpr uint32_t MATCH_VECTOR = 0x41;
+	// The accesses between a match and the handler's second instruction, in cycles, the bus's own (system_bus.cpp's
+	// WAIT_AREAS, the console's figures): the loop's read of high work RAM the match finds running and the two writes
+	// of the stacking. The vector and the code come from the cache.
+	constexpr double READ_HIGH = 8.30, WRITE_HIGH = 4.10;
+	// A refresh may fall in it (7.5.7), and what is not on the bus: the acceptance's 10 states (table 5.8), the loop's
+	// other instruction with its taken branch and the handler's first.
+	constexpr double REFRESH = 6, STATES = 10 + 4 + 1;
+	constexpr double BOUND_ALONE = READ_HIGH + 2 * WRITE_HIGH + REFRESH + STATES + TICK_CYCLES;
+	// The slave's longest access, its longword read of low work RAM, and the cycle the bus takes to come back. Each of
+	// the master's three waits for one at most (7.10), and the wait of the access before them is charged with the first.
+	constexpr double SLAVE_ACCESS = 15.50 + 1;
+	constexpr double BOUND = BOUND_ALONE + (3 + 1) * SLAVE_ACCESS;
+	constexpr int MATCHES_LEAST = 1500;   // of the 1,850 or so of the five frames taken
+
+	int matches = 0, longest = 0;
+
+	void onHandler(Sh2& c, uint32_t addr, uint32_t, bool write, uint32_t)
+	{
+		if(c.slave || write || addr != FTCSR || !taking) return;
+		const int ticks = (c.internalRegs[FRC_AT] << 8) | c.internalRegs[FRC_AT + 1];
+		matches++;
+		longest = std::max(longest, ticks * TICK_CYCLES);
+	}
+
+	// The longest delay in cycles, with the slave on the bus or off.
+	int delay(bool slaveOn)
+	{
+		Asm a;
+		a.movl(1, CCR); a.movi(0, CCR_ON); a.storeB(1, 0);
+		a.movl(1, FLAG); a.movl(2, ++magicOfRun); a.loadL(0, 1); a.cmpEq(0, 2);
+		const size_t bt = a.at();
+		a.op(0x8900);                        // BT to the slave's side
+		a.storeL(1, 2);
+		a.movl(1, OCRA); a.movi(0, MATCH_TICKS); a.op(0x600C);   // EXTU.B R0,R0
+		a.storeW(1, 0);
+		a.movl(1, VCRC); a.movl(0, MATCH_VECTOR); a.storeW(1, 0);
+		a.movl(1, IPRB); a.movl(0, FRT_LEVEL); a.storeW(1, 0);
+		a.movl(8, FTCSR); a.movi(9, FTCSR_CCLRA); a.storeB(8, 9);
+		a.movl(1, TIER); a.movi(0, TIER_OCIAE); a.storeB(1, 0);
+		a.movl(5, HIGH_M);
+		a.movi(0, 0); a.ldcSr(0);
+		const size_t loop = a.at();
+		a.loadL(3, 5);
+		a.bra(loop); a.addi(4, 1);           // the count keeps the loop from being an idle one
+		const size_t handler = a.at();
+		a.nop();
+		a.loadB(10, 8);                      // OCFA read at 1, for its clear (11.2.5)
+		a.storeB(8, 9);
+		a.loadB(10, 1);                      // TIER: the clear has landed before the return
+		a.rte(); a.nop();
+		a.code[bt] |= Asm::disp8(bt, a.at());
+		a.movl(5, LOW_S);
+		const size_t add = a.at();
+		a.loadL(0, 5); a.addi(0, 1); a.storeL(5, 0);
+		a.bra(add); a.nop();
+
+		build();
+		std::vector<uint8_t> rom = romOf(a);
+		putLong(rom, MATCH_VECTOR * 4, PROGRAM_AT + 2 * static_cast<uint32_t>(handler));
+		applyBios("dual_bus.bin", rom.data(), rom.size());
+		matches = longest = 0;
+		Sh2::accessHook = onHandler;
+		taking = false;
+		runFrame();
+		if(slaveOn) { bus.smpcSlaveOn = true; cpuSlave->turnOn(); }
+		taking = true;
+		for(int f = 1; f < FRAMES; f++) runFrame();
+		Sh2::accessHook = nullptr;
+		return longest;
+	}
+
+	void delays()
+	{
+		const int alone = delay(false);
+		check(matches >= MATCHES_LEAST && alone > 0 && alone <= BOUND_ALONE, "control, the slave off: " + std::to_string(matches) +
+			" interrupts, the longest delay " + std::to_string(alone) + " cycles, at most " + std::to_string(BOUND_ALONE));
+		const uint32_t before = bus.readLong(LOW_S);
+		const int both = delay(true);
+		const uint32_t added = bus.readLong(LOW_S);
+		check(added > 10000, "control: the slave added " + std::to_string(added) + " times (" + std::to_string(before) + " with it off)");
+		check(matches >= MATCHES_LEAST && both > alone && both <= BOUND, "the slave on the bus all the time: " + std::to_string(matches) +
+			" interrupts, the longest delay " + std::to_string(both) + " cycles, at most " + std::to_string(BOUND));
 	}
 
 	void pair(const std::string& name, double got, double console)
@@ -189,6 +305,7 @@ int main()
 	pair("the master writing against the slave writing", f[0], 8.89);
 	run({ Kernel::READ, HIGH_M }, { Kernel::READ, LOW_S }, f);
 	pair("the master reading against the slave reading low work RAM", f[0], 23.78);
+	delays();
 	powerOff();
 	std::printf(failures ? "FAILED: %d\n" : "all passed\n", failures);
 	return failures ? 1 : 0;

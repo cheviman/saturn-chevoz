@@ -1,9 +1,9 @@
 /**
  *    Name:         machine.cpp
  *    Description:  The emulated console as one machine (machine.h), moved out of headless.cpp as it was (#88).
- *    Version:      0.4.29
+ *    Version:      0.4.30
  *    Created:      29-11-2026
- *    Modified:     26-12-2026 (0.4.29: #348, a SYSRES keeps the SCI's lines; 0.4.28: #304, FBCR taken at the change; 0.4.27: #307, no average shares to clear for a stopped slave; 0.4.26: #93, insertDisc, insideFolder for the libretro core's .m3u, a disc taken out stays out over a SYSRES, and an image with no sector refused), 22-12-2026 (0.4.25: #328, which SH-2 runs, and the ring's watch over a SYSRES), 21-12-2026 (0.4.22: #299, the drive's second disc, kept across a SYSRES; readDisc out of loadDiscFromCue; 0.4.17: #256, a SYSRES hands the SCSP's samples not yet drained to the new engine;
+ *    Modified:     28-12-2026 (0.4.30: #378, the two SH-2s take turns inside the segment), 26-12-2026 (0.4.29: #348, a SYSRES keeps the SCI's lines; 0.4.28: #304, FBCR taken at the change; 0.4.27: #307, no average shares to clear for a stopped slave; 0.4.26: #93, insertDisc, insideFolder for the libretro core's .m3u, a disc taken out stays out over a SYSRES, and an image with no sector refused), 22-12-2026 (0.4.25: #328, which SH-2 runs, and the ring's watch over a SYSRES), 21-12-2026 (0.4.22: #299, the drive's second disc, kept across a SYSRES; readDisc out of loadDiscFromCue; 0.4.17: #256, a SYSRES hands the SCSP's samples not yet drained to the new engine;
  *                  0.4.18: #266, a state loaded where it is, uncopied, and saved into a stream reserved once; 0.4.19: #267, the doorbell burst's cycles come off the slave's part of the segment; 0.4.20: #269, a SYSRES keeps SETTIME's day of the week; 0.4.21: #171, EV_SMPC dispatched, a SYSRES's power-on at its cycle; 0.4.23: #295, the Action Replay's DRAM cleared and its flash's modes left at power-on; 0.4.24: #261, biosHash and fnv1a are machine.h's, a recording names the BIOS by them),
  *                  18-12-2026 (0.4.16: #297, V-Blank-OUT's interrupt before its line 0), 13-12-2026 (#232: a SYSRES keeps OREG31, its code, for the boot ROM it starts; #251: and the SCSP's and SCU DSP's hooks;
  *                  0.4.12: #233, a path that is neither a disc nor a folder is refused, not taken as its folder;
@@ -156,55 +156,78 @@ namespace machine
 		// absolute target that reset left the while spinning. The `d <= 0` covers the CPU
 		// asleep (SLEEP, it consumes no cycles) and the reset.
 		// Each CPU runs the segment less what it already ran of it (#60): its cycles and the clock's stay one count.
-		int64_t spentM = 0;
+		// masterAhead and slaveAhead are where each stands past plan.cycle, from here to the segment's end.
 		// The bus the two SH-2 share (#23, #307): the master records its cycles, the slave takes its own against them
 		// and what it holds the master waits for (Sh2::busSegmentBegin).
+		// They take turns inside the segment (#378): once the master has had the bus, the slave runs up to where the
+		// master stands, so the master pays what that one access waited before its next instruction. With the whole
+		// segment run first, the slave's pushes over it were charged to a single instruction of the master's, up to
+		// 3,095 cycles with no interrupt taken; on the chip the bus goes to the other CPU as each cycle ends (SH7604
+		// manual 7.10, pp. 201-202), so an access waits for one of the other's. Paying the same total later in pieces
+		// of an access was measured and dropped: with both CPUs writing, each access brings as much as it can pay, and
+		// the master was 16,800 cycles in debt after six frames.
+		// A slave asleep or in a proven idle loop has no access to make, so the master runs on.
+		//? One that its own timer wakes inside that stretch meets the master's accesses of it all at once: up to a
+		//? segment, once per wake.
 		//? A dry jump (runDry) charges no bus time: a CPU spinning on a cache-through flag takes the bus from the
 		//? other on the console, and not here.
 		const bool slaveRuns = bus.smpcSlaveOn && cpuSlave;
-		// The slave's counter as the master's part starts: what it has grown by when the slave's part starts, the
-		// doorbell's burst ran (#267).
-		const int64_t slaveBefore = cpuSlave ? cpuSlave->cycles : 0;
-		// The beam's clock (#76): the segment starts at plan.cycle, and each CPU stands past it by what it already ran.
-		cpu->busSegmentBegin(slaveRuns ? cpuSlave.get() : nullptr, plan.cycle + masterAhead);
-		bus.initiator = Initiator::MASTER;
-		while(spentM < n - masterAhead && !cpu->halted)
+		// An event put inside the segment cuts it there (#126).
+		const auto cut = [&n]()
 		{
-			// Dry jump (see SH2.runDry): 58-74% of the steps are idle-skip, i.e.
-			// iterations that only make time pass. They are charged in one go up to the cycle before
-			// the next timer event, without changing anything of what happens.
-			if(cpu->idle || cpu->sleeping)
-			{
-				const int32_t jump = cpu->runDry(static_cast<int32_t>(n - masterAhead - spentM));
-				if(jump > 0){ spentM += jump; continue; }
-			}
-			if(frameObserver) frameObserver->sh2Before(*cpu);
-			if(frameHooks) frameHooks->sh2Before(*cpu);
-			pcHistory[historyPcWritten++ & (HISTORY_PC_SIZE - 1)] = static_cast<int32_t>(cpu->pc);
-			int64_t before = cpu->cycles;
-			const uint32_t pcBefore = cpu->pc;
-			// step() returns 1 for a cycle spent asleep or in a proven idle loop too: an instruction ran when the PC
-			// moved, or when the CPU wasn't resting both before and after the step.
-			const bool resting = cpu->sleeping || cpu->idle;
-			const int32_t ran = cpu->step();
-			int64_t d = cpu->cycles - before;
-			spentM += d > 0 ? d : 1;
-			if(frameHooks) frameHooks->sh2After(*cpu, cpu->pc != pcBefore || (ran == 1 && !(resting && (cpu->sleeping || cpu->idle))));
-			// An event the step put inside the segment cuts it there (#126); the slave and the chips run the same cut.
-			if(bus.segmentCut)
-			{
-				bus.segmentCut = false;
-				const int64_t next = plan.nextCycle() - plan.cycle;
-				if(next > 0 && next < n) { n = static_cast<int32_t>(next); }
-				if(spentM >= n - masterAhead) break;
-			}
-		}
-		const int64_t targetM = n - masterAhead;
-		// A halted CPU owes nothing: time goes on without it.
-		masterAhead = std::max<int64_t>(0, spentM - targetM);
-		cpu->busSegmentEnd();
-		if(slaveRuns)
+			bus.segmentCut = false;
+			const int64_t next = plan.nextCycle() - plan.cycle;
+			if(next > 0 && next < n) n = static_cast<int32_t>(next);
+		};
+		bool more = true;
+		while(more)
 		{
+			more = false;
+			// The slave's counter as the master's turn starts: what it has grown by when the slave's starts, the
+			// doorbell's burst ran (#267).
+			const int64_t slaveBefore = cpuSlave ? cpuSlave->cycles : 0;
+			// The beam's clock (#76): the segment starts at plan.cycle, and each CPU stands past it by what it already ran.
+			cpu->busSegmentBegin(slaveRuns ? cpuSlave.get() : nullptr, plan.cycle + masterAhead);
+			const size_t met = cpu->busHolds.size();
+			bus.initiator = Initiator::MASTER;
+			while(masterAhead < n && !cpu->halted)
+			{
+				// Dry jump (see SH2.runDry): 58-74% of the steps are idle-skip, i.e.
+				// iterations that only make time pass. They are charged in one go up to the cycle before
+				// the next timer event, without changing anything of what happens.
+				if(cpu->idle || cpu->sleeping)
+				{
+					const int32_t jump = cpu->runDry(static_cast<int32_t>(n - masterAhead));
+					if(jump > 0){ masterAhead += jump; continue; }
+				}
+				if(frameObserver) frameObserver->sh2Before(*cpu);
+				if(frameHooks) frameHooks->sh2Before(*cpu);
+				pcHistory[historyPcWritten++ & (HISTORY_PC_SIZE - 1)] = static_cast<int32_t>(cpu->pc);
+				int64_t before = cpu->cycles;
+				const uint32_t pcBefore = cpu->pc;
+				// step() returns 1 for a cycle spent asleep or in a proven idle loop too: an instruction ran when the PC
+				// moved, or when the CPU wasn't resting both before and after the step.
+				const bool resting = cpu->sleeping || cpu->idle;
+				const int32_t ran = cpu->step();
+				int64_t d = cpu->cycles - before;
+				masterAhead += d > 0 ? d : 1;
+				if(frameHooks) frameHooks->sh2After(*cpu, cpu->pc != pcBefore || (ran == 1 && !(resting && (cpu->sleeping || cpu->idle))));
+				// The slave and the chips run the same cut.
+				if(bus.segmentCut)
+				{
+					cut();
+					if(masterAhead >= n) break;
+				}
+				// The slave's turn: not before the master is past where the slave's next access can have the bus.
+				if(slaveRuns && cpu->busHolds.size() > met && masterAhead < n && masterAhead > slaveAhead + cpuSlave->busAhead()
+					&& !cpuSlave->idle && !cpuSlave->sleeping)
+				{
+					more = true;
+					break;
+				}
+			}
+			cpu->busSegmentEnd();
+			if(!slaveRuns) break;
 			// The doorbell's burst (system_bus.cpp, cheviman/saturn-fullset#688) ran the slave inside the master's write,
 			// from where the slave stood: those cycles are its own time, gone by as they were for the master, and its
 			// part of the segment is that much shorter (#267). Counted beside its time instead, the slave ran each
@@ -215,29 +238,35 @@ namespace machine
 			slaveAhead += std::max<int64_t>(0, cpuSlave->cycles - slaveBefore);
 			cpuSlave->busSegmentBegin(cpu.get(), plan.cycle + slaveAhead);
 			bus.initiator = Initiator::SLAVE;
-			const int64_t targetS = n - slaveAhead;
-			int64_t spentS = 0;
-			while(spentS < targetS && !cpuSlave->halted)
+			const int64_t until = more ? masterAhead : n;
+			while(slaveAhead < until && !cpuSlave->halted)
 			{
+				// A write in its buffer keeps the bus past the instruction (7.11.2), and the next access would take it
+				// from there: that is the master's to ask for first when it hasn't run up to there. Both writing, a turn
+				// that went on by the slave's own cycles gave the master 10.31 cycles a write, the console's 8.89.
+				if(more && slaveAhead + cpuSlave->busAhead() >= until) break;
 				if(cpuSlave->idle || cpuSlave->sleeping)
 				{
-					const int32_t jump = cpuSlave->runDry(static_cast<int32_t>(targetS - spentS));
-					if(jump > 0){ spentS += jump; continue; }
+					const int32_t jump = cpuSlave->runDry(static_cast<int32_t>(until - slaveAhead));
+					if(jump > 0){ slaveAhead += jump; continue; }
 				}
 				const int64_t d = slaveStep(*cpuSlave);
-				spentS += d > 0 ? d : 1;
+				slaveAhead += d > 0 ? d : 1;
 			}
-			slaveAhead = std::max<int64_t>(0, spentS - targetS);
 			cpuSlave->busSegmentEnd();
+			// The slave's SMPC command and SCU DMA are timed from its own write (#305, SystemBus::_writerCycle). An
+			// event of it that falls inside this segment, a short DMA's end, cuts what is left of it.
+			//? In the segment's last turn the master has run to the end already: the event is dispatched there, and its
+			//? interrupt reaches the master up to that turn late; DSTA reads right before it.
+			if(more && bus.segmentCut)
+			{
+				cut();
+				more = masterAhead < n;
+			}
 		}
-		else
-		{
-			slaveAhead = 0;
-		}
-		// The slave's SMPC command and SCU DMA are timed from its own write (#305, SystemBus::_writerCycle). An event
-		// of it that falls inside this segment, a short DMA's end, is dispatched at the segment's end: the master has
-		// run past it.
-		//? Its interrupt reaches the master up to a segment late then, a line at most; DSTA reads right before it.
+		// A halted CPU owes nothing: time goes on without it.
+		masterAhead = std::max<int64_t>(0, masterAhead - n);
+		slaveAhead = slaveRuns ? std::max<int64_t>(0, slaveAhead - n) : 0;
 		bus.segmentCut = false;
 		bus.initiator = Initiator::NONE;
 		return n;
