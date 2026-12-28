@@ -4,13 +4,14 @@
  *                  switch, and each section's groups of rows (toggles, segmented choices, pickers, sliders), as
  *                  the design's "Settings · Video" and "Settings · Controllers" (local/ui.pen) draw them. Every row
  *                  reads and writes settings.ini through player_settings.h's keys; the pad alone reaches all of it.
- *    Version:      0.2.5
+ *    Version:      0.2.6
  *    Created:      29-11-2026
- *    Modified:     27-12-2026 (0.2.5: the X that closes the page, #369; the frame rate in the title, #370), 26-12-2026 (0.2.4: a folder list a gamepad walks, for the first BIOS or library folder, and the
+ *    Modified:     27-12-2026 (0.2.6: the marks of the device in use, #371; the design's head, rows and switches, #373), 27-12-2026 (0.2.5: the X that closes the page, #369; the frame rate in the title, #370), 26-12-2026 (0.2.4: a folder list a gamepad walks, for the first BIOS or library folder, and the
  *                  binding capture, taken from main.cpp so a test drives it, #91), 21-12-2026 (0.2.3: the Action Replay in Expansion, #295), 18-12-2026 (0.2.2: the GPU adapter row and the one in use, #293), 16-12-2026 (0.2.1: the port's kind, SATURN pad, 3D Control Pad or Arcade Racer, #260)
  *    Author:       Sebastian Toyos
  */
 #include "app/ui_settings.h"
+#include "app/ui_hints.h"
 #include "machine/host_text.h"
 #include "app/ui_theme.h"
 #include "app/ui_user.h"
@@ -52,11 +53,7 @@ namespace app
 	constexpr float NAV_BAR_WIDTH = 3.0f;          // the selected section's accent bar
 	constexpr float NAV_BAR_HEIGHT = 20.0f;
 	constexpr float CONTENT_PAD_X = 40.0f;
-	constexpr float CONTENT_PAD_TOP = 4.0f;        // under the X's strip
-	constexpr float CLOSE_SIZE = 38.0f;            // the X, as big as the gallery's square buttons
-	constexpr float CLOSE_MARGIN = 14.0f;          // to the window's top and right
-	constexpr float CLOSE_ICON = 20.0f;
-	constexpr float CLOSE_ROUNDING = 10.0f;
+	constexpr float CONTENT_PAD_TOP = 28.0f;       // to the title
 	constexpr float CONTENT_GAP = 22.0f;           // between the head and each group
 	constexpr float CONTENT_MAX_WIDTH = 920.0f;    // the groups' width in the design; a wider window centres them
 	constexpr float SUBTITLE_SIZE = 13.0f;
@@ -156,42 +153,53 @@ namespace app
 		ImGui::PopFont();
 	}
 
-	// A section's title and the line under it.
-	static void sectionHead(const Page& p, const char* title, const char* subtitle)
+	// A group: rows inside one rounded border, a line between each two. The rows draw on the second channel; the one with
+	// the pad's focus or the pointer is painted under them at groupEnd, which knows the first and the last: theirs has
+	// the border's corners.
+	struct Group
 	{
-		textAt(p.app.fonts.uiBold, theme::FONT_SIZE_TITLE, theme::TEXT, title, p.k);
-		ImGui::Dummy(ImVec2(0.0f, HEAD_GAP * p.k - ImGui::GetStyle().ItemSpacing.y));
-		ImGui::PushFont(p.app.fonts.ui, SUBTITLE_SIZE * p.k);
-		ImGui::PushStyleColor(ImGuiCol_Text, theme::DIM);
-		ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + p.width);
-		ImGui::TextUnformatted(subtitle);
-		ImGui::PopTextWrapPos();
-		ImGui::PopStyleColor();
-		ImGui::PopFont();
-		ImGui::Dummy(ImVec2(0.0f, CONTENT_GAP * p.k - ImGui::GetStyle().ItemSpacing.y));
-	}
-
-	// A group: rows inside one rounded border. The border is drawn at groupEnd, around what the rows took.
-	static ImVec2 groupTop;
+		ImVec2 top;
+		ImVec2 hotMin, hotMax;
+		bool hot = false;
+		bool empty = true;
+	};
+	static Group group;
 
 	static void groupBegin(const Page& p)
 	{
-		groupTop = ImGui::GetCursorScreenPos();
+		group = Group{};
+		group.top = ImGui::GetCursorScreenPos();
+		ImGui::GetWindowDrawList()->ChannelsSplit(2);
+		ImGui::GetWindowDrawList()->ChannelsSetCurrent(1);
 		(void)p;
 	}
 
 	static void groupEnd(const Page& p)
 	{
 		const ImVec2 bottom = ImGui::GetCursorScreenPos();
-		ImGui::GetWindowDrawList()->AddRect(groupTop, ImVec2(groupTop.x + p.width, bottom.y), theme::LINE,
-			GROUP_ROUNDING * p.k);
+		ImDrawList* draw = ImGui::GetWindowDrawList();
+		draw->ChannelsSetCurrent(0);
+		const float rounding = GROUP_ROUNDING * p.k;
+		const bool first = group.hotMin.y <= group.top.y, last = group.hotMax.y >= bottom.y;
+		const ImDrawFlags corners = first && last ? ImDrawFlags_RoundCornersAll : first ? ImDrawFlags_RoundCornersTop
+			: last ? ImDrawFlags_RoundCornersBottom : ImDrawFlags_RoundCornersNone;
+		if(group.hot) draw->AddRectFilled(group.hotMin, group.hotMax, theme::ZEBRA, rounding, corners);
+		draw->ChannelsMerge();
+		draw->AddRect(group.top, ImVec2(group.top.x + p.width, bottom.y), theme::LINE, rounding);
+		// The bar over the border, which hid a third of it.
+		if(group.hot)
+		{
+			ImGui::PushClipRect(group.hotMin, ImVec2(group.hotMin.x + ROW_FOCUS_BAR * p.k, group.hotMax.y), true);
+			draw->AddRectFilled(group.hotMin, group.hotMax, theme::ACCENT, rounding, corners);
+			ImGui::PopClipRect();
+		}
 		ImGui::Dummy(ImVec2(0.0f, CONTENT_GAP * p.k - ImGui::GetStyle().ItemSpacing.y));
 	}
 
 	// One row of a group: its label and help on the left, a control `controlW` by `controlH` points on the right.
-	// rowBegin draws the left side and leaves the cursor where the control goes; rowEnd moves under the row and
-	// paints its background under what was drawn: the zebra and the accent bar when the pad's focus or the mouse
-	// is on it, as the design's focused "Integer scaling" row.
+	// rowBegin draws the left side and leaves the cursor where the control goes; rowEnd moves under the row and tells
+	// the group when the pad's focus or the mouse is on it, for the zebra and the accent bar, as the design's focused
+	// "Integer scaling" row.
 	struct Row
 	{
 		ImVec2 min, max;
@@ -199,15 +207,13 @@ namespace app
 	};
 
 	static Row rowBegin(Page& p, const char* key, const char* label, const char* help, float controlW, float controlH,
-		bool monoHelp = false)
+		bool monoHelp = false, const char* note = nullptr)
 	{
 		Row r;
-		ImDrawList* draw = ImGui::GetWindowDrawList();
-		draw->ChannelsSplit(2);
-		draw->ChannelsSetCurrent(1);
-
 		const float k = p.k;
 		r.min = ImGui::GetCursorScreenPos();
+		if(!group.empty) ImGui::GetWindowDrawList()->AddLine(r.min, ImVec2(r.min.x + p.width, r.min.y), theme::LINE);
+		group.empty = false;
 		ImFont* helpFont = monoHelp ? p.app.fonts.mono : p.app.fonts.ui;
 		// The help wraps in what the control leaves; a long path takes several lines and the row grows.
 		const float labelW = p.width - 2.0f * ROW_PAD_X * k - (controlW > 0.0f ? ROW_CONTROL_GAP * k + controlW * k : 0.0f);
@@ -216,6 +222,12 @@ namespace app
 		{
 			ImGui::PushFont(helpFont, theme::FONT_SIZE_SMALL * k);
 			helpH = ROW_LABEL_GAP * k + ImGui::CalcTextSize(help, nullptr, false, labelW).y;
+			ImGui::PopFont();
+		}
+		if(note && note[0])
+		{
+			ImGui::PushFont(p.app.fonts.ui, theme::FONT_SIZE_SMALL * k);
+			helpH += ROW_LABEL_GAP * k + ImGui::CalcTextSize(note, nullptr, false, labelW).y;
 			ImGui::PopFont();
 		}
 		const float labelH = theme::FONT_SIZE * k + helpH;
@@ -233,16 +245,19 @@ namespace app
 			ImGui::SameLine();
 			textAt(p.app.fonts.uiBold, theme::FONT_SIZE_SMALL, theme::ACCENT, "This game", k);
 		}
-		if(help && help[0])
+		const auto line = [&](ImFont* font, const char* text)
 		{
-			ImGui::PushFont(helpFont, theme::FONT_SIZE_SMALL * k);
+			if(!text || !text[0]) return;
+			ImGui::PushFont(font, theme::FONT_SIZE_SMALL * k);
 			ImGui::PushStyleColor(ImGuiCol_Text, theme::DIM);
 			ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + labelW);
-			ImGui::TextUnformatted(help);
+			ImGui::TextUnformatted(text);
 			ImGui::PopTextWrapPos();
 			ImGui::PopStyleColor();
 			ImGui::PopFont();
-		}
+		};
+		line(helpFont, help);
+		line(p.app.fonts.ui, note);
 		ImGui::PopStyleVar();
 		ImGui::EndGroup();
 
@@ -252,15 +267,12 @@ namespace app
 
 	static void rowEnd(Page& p, Row& r)
 	{
-		ImDrawList* draw = ImGui::GetWindowDrawList();
-		r.hot = r.hot || ImGui::IsMouseHoveringRect(r.min, r.max);
-		draw->ChannelsSetCurrent(0);
-		if(r.hot)
+		if(r.hot || (!p.app.hintPad && ImGui::IsMouseHoveringRect(r.min, r.max)))
 		{
-			draw->AddRectFilled(r.min, r.max, theme::ZEBRA);
-			draw->AddRectFilled(r.min, ImVec2(r.min.x + ROW_FOCUS_BAR * p.k, r.max.y), theme::ACCENT);
+			group.hot = true;
+			group.hotMin = r.min;
+			group.hotMax = r.max;
 		}
-		draw->ChannelsMerge();
 		ImGui::SetCursorScreenPos(ImVec2(r.min.x, r.max.y));
 		ImGui::Dummy(ImVec2(p.width, 0.0f));
 		ImGui::SetCursorScreenPos(ImVec2(r.min.x, r.max.y));
@@ -311,7 +323,7 @@ namespace app
 	}
 
 	// A segmented control: `count` segments in a track, `selected` in the accent. Returns the segment pressed, or
-	// -1. Its width for layout: segmentedWidth.
+	// -1. Its width for layout: segmentedWidth. `quiet`: the selected one raised, as the pen's scope switch.
 	static float segmentedWidth(const Page& p, const char* const* names, int count)
 	{
 		ImGui::PushFont(p.app.fonts.ui, theme::FONT_SIZE_SMALL * p.k);
@@ -321,7 +333,7 @@ namespace app
 		return w / p.k;
 	}
 
-	static int segmented(Page& p, const char* id, const char* const* names, int count, int selected, Row* row = nullptr)
+	static int segmented(Page& p, const char* id, const char* const* names, int count, int selected, Row* row = nullptr, bool quiet = false)
 	{
 		const float k = p.k;
 		int pressed = -1;
@@ -331,6 +343,7 @@ namespace app
 		const float trackH = SEG_HEIGHT * k + 2.0f * SEG_PAD * k;
 		ImDrawList* draw = ImGui::GetWindowDrawList();
 		draw->AddRectFilled(at, ImVec2(at.x + trackW, at.y + trackH), theme::BG, TRACK_ROUNDING * k);
+		draw->AddRect(at, ImVec2(at.x + trackW, at.y + trackH), theme::LINE, TRACK_ROUNDING * k);
 		ImGui::PushFont(p.app.fonts.ui, theme::FONT_SIZE_SMALL * k);
 		float x = at.x + SEG_PAD * k;
 		for(int i = 0; i < count; i++)
@@ -343,11 +356,11 @@ namespace app
 			if(row) rowNoteItem(*row);
 			const bool hover = ImGui::IsItemHovered() || ImGui::IsItemFocused();
 			ImGui::PopID();
-			if(i == selected) draw->AddRectFilled(lo, hi, theme::ACCENT, SEG_ROUNDING * k);
+			if(i == selected) draw->AddRectFilled(lo, hi, quiet ? theme::RAISED : theme::ACCENT, SEG_ROUNDING * k);
 			else if(hover) draw->AddRectFilled(lo, hi, theme::RAISED, SEG_ROUNDING * k);
 			const ImVec2 ts = ImGui::CalcTextSize(names[i]);
 			draw->AddText(ImVec2(lo.x + (w - ts.x) * 0.5f, lo.y + (SEG_HEIGHT * k - ts.y) * 0.5f),
-				i == selected ? theme::ON_ACCENT : theme::MUTED, names[i]);
+				i != selected ? theme::MUTED : quiet ? theme::TEXT : theme::ON_ACCENT, names[i]);
 			x += w + SEG_GAP * k;
 		}
 		ImGui::PopFont();
@@ -370,7 +383,7 @@ namespace app
 		const ImVec2 cursor = ImGui::GetCursorScreenPos();
 		ImGui::SetCursorScreenPos(r.min);
 		ImGui::SetNextItemAllowOverlap();
-		if(ImGui::InvisibleButton("##row", ImVec2(r.max.x - r.min.x, r.max.y - r.min.y), NAV_BUTTON))
+		if(theme::navButton("##row", ImVec2(r.max.x - r.min.x, r.max.y - r.min.y)))
 			changed(p.app, key, on ? "false" : "true");
 		rowNoteItem(r);
 		ImGui::SetCursorScreenPos(cursor);
@@ -524,12 +537,15 @@ namespace app
 	}
 
 	// A row that shows a value (a path, a file's name, a state) and may have one button: returns whether it was
-	// pressed. The value is in the mono font, dimmed, wrapped under the label.
+	// pressed. The value is dimmed and wrapped under the label: a path in the mono font, words in the interface's, as
+	// those of a second line are.
 	static bool rowInfo(Page& p, const char* label, const std::string& value, const char* button)
 	{
 		ImGui::PushID(label);
-		Row r = rowBegin(p, nullptr, label, value.c_str(), button ? buttonWidth(p, button) : 0.0f,
-			button ? BUTTON_HEIGHT : 0.0f, true);
+		const size_t cut = value.find('\n');
+		const std::string first = value.substr(0, cut), note = cut == std::string::npos ? std::string() : value.substr(cut + 1);
+		Row r = rowBegin(p, nullptr, label, first.c_str(), button ? buttonWidth(p, button) : 0.0f,
+			button ? BUTTON_HEIGHT : 0.0f, first.find_first_of("/\\") != std::string::npos, note.c_str());
 		bool pressed = false;
 		if(button)
 		{
@@ -620,11 +636,11 @@ namespace app
 		if(game.empty() && running) game = app.core->discProduct();
 		const char* scope[2] = { "Global", running ? game.c_str() : "No game" };
 		ImGui::BeginDisabled(!running);
-		const int pick = segmented(p, "##scope", scope, 2, app.settingsForGame ? 1 : 0);
+		const int pick = segmented(p, "##scope", scope, 2, app.settingsForGame ? 1 : 0, nullptr, true);
 		ImGui::EndDisabled();
 		if(pick >= 0) app.settingsForGame = pick == 1;
 		ImGui::EndGroup();
-		ImGui::Dummy(ImVec2(0.0f, NAV_HEAD_BOTTOM * k));
+		ImGui::Dummy(ImVec2(0.0f, (NAV_HEAD_BOTTOM + NAV_ITEM_GAP) * k - 2.0f * ImGui::GetStyle().ItemSpacing.y));
 
 		// The sections: the selected one raised with the accent bar; the pad's focus on one shows it. While the focus is
 		// on its way to the selected one's name, the name that had it before doesn't select its own section: without
@@ -679,7 +695,8 @@ namespace app
 			}
 			ImGui::PushFont(selected ? app.fonts.uiBold : app.fonts.ui, theme::FONT_SIZE * k);
 			const float textY = lo.y + (NAV_ITEM_HEIGHT * k - ImGui::GetFontSize()) * 0.5f;
-			draw->AddText(ImVec2(lo.x + NAV_ITEM_PAD_X * k, textY), selected ? theme::ACCENT : theme::MUTED, SECTION_ICONS[i]);
+			theme::drawIcon(draw, app.fonts.ui, NAV_ICON_SLOT * k, ImVec2(lo.x + (NAV_ITEM_PAD_X + NAV_ICON_SLOT * 0.5f) * k, lo.y + NAV_ITEM_HEIGHT * 0.5f * k),
+				selected ? theme::ACCENT : theme::DIM, SECTION_ICONS[i]);
 			draw->AddText(ImVec2(lo.x + (NAV_ITEM_PAD_X + NAV_ICON_SLOT + NAV_ICON_GAP) * k, textY),
 				selected ? theme::TEXT : theme::MUTED, SECTION_NAMES[i]);
 			ImGui::PopFont();
@@ -690,30 +707,59 @@ namespace app
 		}
 
 		// How to leave, at the bottom of the side bar.
-		const float hintY = ImGui::GetWindowHeight() - NAV_PAD_Y * k - theme::FONT_SIZE * k;
+		const float hintY = ImGui::GetWindowHeight() - NAV_PAD_Y * k - HINT_MARK * k;
 		ImGui::SetCursorPos(ImVec2(NAV_PAD_X * k + NAV_HEAD_PAD_X * k, std::max(ImGui::GetCursorPosY(), hintY)));
-		ImGui::PushFont(app.fonts.ui, theme::FONT_SIZE * k);
-		ImGui::PushStyleColor(ImGuiCol_Text, theme::TEXT);
-		ImGui::TextUnformatted("Esc or B closes");
-		ImGui::PopStyleColor();
-		ImGui::PopFont();
+		const HintMark mark = app.hintPad ? padMark(app.hintPad, PadButton::EAST) : keyMark("Esc");
+		const ImVec2 at = ImGui::GetCursorScreenPos();
+		const float cy = at.y + HINT_MARK * k * 0.5f;
+		app.hintsShown.clear();
+		const float x = at.x + drawMark(app, draw, ImVec2(at.x, cy), mark, k) + HINT_MARK_GAP * k;
+		const ImVec2 ts = app.fonts.ui->CalcTextSizeA(HINT_TEXT * k, FLT_MAX, 0.0f, "Close");
+		draw->AddText(app.fonts.ui, HINT_TEXT * k, ImVec2(x, cy - ts.y * 0.5f), theme::TEXT, "Close");
+		ImGui::Dummy(ImVec2(x + ts.x - at.x, HINT_MARK * k));
 	}
 
-	// The page's X at the top right of the window, over every section and never scrolled (#369: Sebas, 27-12-2026,
-	// didn't find how to leave: Esc was said in small grey text alone). True when it was pressed.
-	static bool closeButton(const Page& p, float width)
+	// The sections' lines under their titles, in SettingsSection's order.
+	static const char* const SECTION_LINES[SECTION_COUNT] = {
+		"The core draws the frame on the CPU; the GPU only scales and presents it, so nothing here changes the frame hash.",
+		"The machine's sound is never touched: the volume is the speakers', after the SCSP, so the sound hash stays the machine's.",
+		"Mapped per device from SDL3's gamepad database, saved by its name.",
+		"The whole machine, every chip, written between two frames. F2 saves the quick slot and F4 loads it; the pause guide's States tab has every slot.",
+		"The console's internal memory and a backup cartridge's, kept as files: written a second after the game writes them, and when the run ends.",
+		"The BIOS file the console starts with, and the area code the SMPC reports.",
+		"The cartridge slot. By disc puts in the cartridge the disc's product number asks for; the others put that one in for every disc, or for this game. At the next start of a disc.",
+		"The SAROO board in the cartridge slot, running the firmware chosen.",
+		"The folders of your discs, their covers, and where chevoz keeps its own files.",
+		"What chevoz prints, kept in a file: the last run's and the one before it." };
+
+	// The section's title and its line, and the X at their right (#369: Sebas, 27-12-2026, didn't find how to leave). They
+	// stay while the rows scroll under them. True when the X was pressed.
+	static bool pageHead(Page& p, float left)
 	{
-		const float k = p.k, size = CLOSE_SIZE * k;
-		ImGui::SetCursorPos(ImVec2(width - (CLOSE_MARGIN + CLOSE_SIZE) * k, CLOSE_MARGIN * k));
-		const ImVec2 lo = ImGui::GetCursorScreenPos(), hi(lo.x + size, lo.y + size);
-		const bool pressed = ImGui::InvisibleButton("##close", ImVec2(size, size), NAV_BUTTON);
-		const bool hot = ImGui::IsItemHovered() || ImGui::IsItemFocused();
-		ImDrawList* draw = ImGui::GetWindowDrawList();
-		draw->AddRectFilled(lo, hi, hot ? theme::ACCENT : theme::RAISED, CLOSE_ROUNDING * k);
-		draw->AddRect(lo, hi, hot ? theme::ACCENT : theme::MUTED, CLOSE_ROUNDING * k);
-		const ImVec2 icon = p.app.fonts.ui->CalcTextSizeA(CLOSE_ICON * k, FLT_MAX, 0.0f, ICON_XMARK);
-		draw->AddText(p.app.fonts.ui, CLOSE_ICON * k, ImVec2(lo.x + (size - icon.x) * 0.5f, lo.y + (size - icon.y) * 0.5f),
-			hot ? theme::ON_ACCENT : theme::TEXT, ICON_XMARK);
+		App& app = p.app;
+		const float k = p.k, close = theme::ICON_BUTTON * k;
+		const float right = ImGui::GetWindowWidth() - CONTENT_PAD_X * k;
+		std::string title = SECTION_NAMES[app.settingsSection], line = SECTION_LINES[app.settingsSection];
+		if(app.browse != App::BROWSE_NONE)
+		{
+			title = app.browse == App::BROWSE_BIOS ? "Choose the BIOS" : "Add a folder";
+			line = app.hintPad ? padMark(app.hintPad, PadButton::SOUTH).name + " chooses, " + padMark(app.hintPad, PadButton::EAST).name + " goes back."
+				: std::string("Enter or a click chooses, Esc closes the settings.");
+		}
+		ImGui::SetCursorPos(ImVec2(right - close, CONTENT_PAD_TOP * k + (theme::FONT_SIZE_TITLE * k - close) * 0.5f));
+		const bool pressed = theme::iconButton("##close", ICON_XMARK, app.fonts.ui, ImVec2(close, close), theme::ICON_BUTTON_ICON * k,
+			theme::ROUNDING * k, theme::RAISED, theme::TEXT, k);
+		theme::tooltip(app.fonts.ui, app.hintPad ? "Close" : "Close (Esc)", k);
+		ImGui::SetCursorPos(ImVec2(left, CONTENT_PAD_TOP * k));
+		textAt(app.fonts.uiBold, theme::FONT_SIZE_TITLE, theme::TEXT, title.c_str(), k);
+		ImGui::SetCursorPos(ImVec2(left, (CONTENT_PAD_TOP + theme::FONT_SIZE_TITLE + HEAD_GAP) * k));
+		ImGui::PushFont(app.fonts.ui, SUBTITLE_SIZE * k);
+		ImGui::PushStyleColor(ImGuiCol_Text, theme::DIM);
+		ImGui::PushTextWrapPos(std::min(left + p.width, right - close - ROW_CONTROL_GAP * k));
+		ImGui::TextUnformatted(line.c_str());
+		ImGui::PopTextWrapPos();
+		ImGui::PopStyleColor();
+		ImGui::PopFont();
 		return pressed;
 	}
 
@@ -742,6 +788,7 @@ namespace app
 		ImGui::SetNextWindowSize(view->WorkSize);
 		ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
 		ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
+		ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 0.0f);
 		ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
 		ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(CONTROL_SPACING * k, CONTROL_SPACING * k));
 		ImGui::PushStyleColor(ImGuiCol_WindowBg, theme::BG);
@@ -755,15 +802,18 @@ namespace app
 			ImGui::BeginChild("##nav", ImVec2(NAV_WIDTH * k, 0.0f), ImGuiChildFlags_NavFlattened, ImGuiWindowFlags_None);
 			drawNav(p);
 			ImGui::EndChild();
-			// The X has a strip of its own above the section, which scrolls under it.
-			ImGui::SetCursorPos(ImVec2(NAV_WIDTH * k, (CLOSE_MARGIN + CLOSE_SIZE) * k));
+			ImGui::GetWindowDrawList()->AddLine(ImVec2(view->WorkPos.x + NAV_WIDTH * k, view->WorkPos.y), ImVec2(view->WorkPos.x + NAV_WIDTH * k, view->WorkPos.y + view->WorkSize.y), theme::LINE);
+			// The rows' width: the scroll bar, when there is one, is in the right padding and moves nothing.
+			const float avail = view->WorkSize.x - (NAV_WIDTH + 2.0f * CONTENT_PAD_X) * k;
+			p.width = std::min(avail, CONTENT_MAX_WIDTH * k);
+			const float left = (NAV_WIDTH + CONTENT_PAD_X) * k + (avail - p.width) * 0.5f;
+			const bool closed = pageHead(p, left);
+			ImGui::SetCursorPos(ImVec2(NAV_WIDTH * k + 1.0f, ImGui::GetCursorPosY() + CONTENT_GAP * k - ImGui::GetStyle().ItemSpacing.y));
 			ImGui::PushStyleColor(ImGuiCol_ChildBg, theme::BG);
-			ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(CONTENT_PAD_X * k, CONTENT_PAD_TOP * k));
+			ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(CONTENT_PAD_X * k, 1.0f));
 			ImGui::BeginChild("##content", ImVec2(0.0f, 0.0f), ImGuiChildFlags_NavFlattened | ImGuiChildFlags_AlwaysUseWindowPadding,
 				ImGuiWindowFlags_None);
-			const float avail = ImGui::GetContentRegionAvail().x;
-			p.width = std::min(avail, CONTENT_MAX_WIDTH * k);
-			ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (avail - p.width) * 0.5f);
+			ImGui::SetCursorPosX(left - NAV_WIDTH * k - 1.0f);
 			ImGui::BeginGroup();
 			if(app.settingsRowsFocus)
 			{
@@ -778,18 +828,18 @@ namespace app
 			static ImGuiID leftFrom = 0;
 			app.settingsInRows = ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows);
 			if(leftFrom && app.settingsInRows && ImGui::GetFocusID() == leftFrom) app.settingsPageFocus = true;
-			const bool left = ImGui::IsKeyPressed(ImGuiKey_GamepadDpadLeft) || ImGui::IsKeyPressed(ImGuiKey_GamepadLStickLeft)
+			const bool toLeft = ImGui::IsKeyPressed(ImGuiKey_GamepadDpadLeft) || ImGui::IsKeyPressed(ImGuiKey_GamepadLStickLeft)
 				|| ImGui::IsKeyPressed(ImGuiKey_LeftArrow);
-			leftFrom = left && app.settingsInRows && !ImGui::IsAnyItemActive() ? ImGui::GetFocusID() : 0;
+			leftFrom = toLeft && app.settingsInRows && !ImGui::IsAnyItemActive() ? ImGui::GetFocusID() : 0;
 			ImGui::EndChild();
 			ImGui::PopStyleVar();
 			ImGui::PopStyleColor();
-			if(closeButton(p, ImGui::GetWindowWidth())) closeSettingsPage(app);
+			if(closed) closeSettingsPage(app);
 		}
 		listWasOpen = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup);
 		ImGui::End();
 		ImGui::PopStyleColor(2);
-		ImGui::PopStyleVar(4);
+		ImGui::PopStyleVar(5);
 	}
 
 	// The Saturn's 320x240 mode: the window's size is a multiple of it, in points.
@@ -798,8 +848,6 @@ namespace app
 
 	static void sectionVideo(Page& p)
 	{
-		sectionHead(p, "Video", "The core draws the frame on the CPU; the GPU only scales and presents it, so nothing here "
-			"changes the frame hash.");
 
 		// "As you left it", then 1x to WINDOW_SCALE_MAX; the names say the size in points.
 		static std::vector<std::string> scaleValues, scaleNames;
@@ -862,8 +910,6 @@ namespace app
 
 	static void sectionAudio(Page& p)
 	{
-		sectionHead(p, "Audio", "The machine's sound is never touched: the volume is the speakers', after the SCSP, so the "
-			"sound hash stays the machine's.");
 
 		std::vector<std::string> values { "" }, names { "System default" };
 		int count = 0;
@@ -889,7 +935,6 @@ namespace app
 	}
 
 	// local/ui.pen, "Settings · Controllers": the device card, the mapping's columns and rows, the chips.
-	constexpr float CTRL_PORTS_TOP = 14.0f;         // the port switch's offset down the head
 	constexpr float CTRL_DEVICE_HEIGHT = 68.0f;
 	constexpr float CTRL_DEVICE_PAD_X = 18.0f;
 	constexpr float CTRL_ICON_BOX = 40.0f;
@@ -899,7 +944,7 @@ namespace app
 	constexpr float CTRL_NAME_GAP = 2.0f;           // the name and its line
 	constexpr float CTRL_COLUMN_GAP = 20.0f;
 	constexpr float CTRL_HEAD_HEIGHT = 33.0f;
-	constexpr float CTRL_HEAD_SIZE = 11.0f;
+	constexpr float CTRL_HEAD_SIZE = 12.0f;
 	constexpr float CTRL_ROW_HEIGHT = 44.0f;
 	constexpr float CTRL_ROW_PAD_X = 16.0f;
 	constexpr float CTRL_CHIP_HEIGHT = 24.0f;
@@ -925,18 +970,14 @@ namespace app
 		const int port = app.controllersPort;
 		SDL_Gamepad* pad = app.pads[port];
 
-		// The head: the port switch on the right of the title.
+		// The port switch, over the device it is of: the pen has it at the head's right, where the X is.
 		static const char* const PORTS[] = { "Port 1", "Port 2" };
-		const ImVec2 top = ImGui::GetCursorScreenPos();
-		ImGui::SetCursorScreenPos(ImVec2(top.x + p.width - segmentedWidth(p, PORTS, 2) * k, top.y + CTRL_PORTS_TOP * k));
 		const int picked = segmented(p, "##ports", PORTS, 2, port);
 		if(picked >= 0)
 		{
 			app.controllersPort = picked;
 			app.padCapture = -1;
 		}
-		ImGui::SetCursorScreenPos(top);
-		sectionHead(p, "Controllers", "Mapped per device from SDL3's gamepad database, saved by its name.");
 
 		// The device card.
 		const ImVec2 card = ImGui::GetCursorScreenPos();
@@ -944,11 +985,7 @@ namespace app
 		draw->AddRectFilled(card, cardEnd, theme::SURFACE, GROUP_ROUNDING * k);
 		const ImVec2 box(card.x + CTRL_DEVICE_PAD_X * k, card.y + (CTRL_DEVICE_HEIGHT - CTRL_ICON_BOX) * 0.5f * k);
 		draw->AddRectFilled(box, ImVec2(box.x + CTRL_ICON_BOX * k, box.y + CTRL_ICON_BOX * k), theme::ACCENT_SOFT, CTRL_ICON_ROUNDING * k);
-		ImGui::PushFont(app.fonts.uiBold, CTRL_ICON_SIZE * k);
-		const ImVec2 iconSize = ImGui::CalcTextSize(ICON_GAMEPAD);
-		draw->AddText(ImVec2(box.x + (CTRL_ICON_BOX * k - iconSize.x) * 0.5f, box.y + (CTRL_ICON_BOX * k - iconSize.y) * 0.5f),
-			theme::ACCENT, ICON_GAMEPAD);
-		ImGui::PopFont();
+		theme::drawIcon(draw, app.fonts.ui, CTRL_ICON_SIZE * k, ImVec2(box.x + CTRL_ICON_BOX * 0.5f * k, box.y + CTRL_ICON_BOX * 0.5f * k), theme::ACCENT, ICON_GAMEPAD);
 
 		std::string name, line;
 		if(pad)
@@ -1035,9 +1072,10 @@ namespace app
 				const ImDrawFlags corners = r == col.count - 1 ? ImDrawFlags_RoundCornersBottom : ImDrawFlags_RoundCornersNone;
 				if(capturing || hot)
 					draw->AddRectFilled(rLo, rHi, capturing ? theme::ACCENT_SOFT : theme::ZEBRA, GROUP_ROUNDING * k, corners);
+				if(r) draw->AddLine(rLo, ImVec2(rHi.x, rLo.y), theme::LINE);
 				drawText(p, app.fonts.ui, theme::FONT_SIZE, ImVec2(rLo.x + CTRL_ROW_PAD_X * k, rLo.y + (CTRL_ROW_HEIGHT - theme::FONT_SIZE) * 0.5f * k),
 					theme::TEXT, padBindingLabel(button));
-				const std::string bound = capturing ? std::string("Press a button\xE2\x80\xA6") : bindingName(app.padMaps[port].bind[button]);
+				const std::string bound = capturing ? std::string("Press a button\xE2\x80\xA6") : bindingLabel(pad, app.padMaps[port].bind[button]);
 				ImGui::PushFont(app.fonts.ui, theme::FONT_SIZE_SMALL * k);
 				const ImVec2 bs = ImGui::CalcTextSize(bound.c_str());
 				ImGui::PopFont();
@@ -1059,16 +1097,17 @@ namespace app
 		ImGui::TextUnformatted(ICON_CIRCLE_DOT);
 		ImGui::SameLine();
 		const PadKind kind = app.padMaps[port].kind;
+		const std::string choose = "Choose a button with " + (app.hintPad ? padMark(app.hintPad, PadButton::SOUTH).name : std::string("a click or Enter")) + ", then press the pad's button for it. ";
 		if(app.padCapture == PB_WHEEL)
 			ImGui::TextUnformatted("Turn the wheel, or push the stick, to the right. Back cancels.");
 		else if(app.padCapture >= 0)
 			ImGui::Text("Press the pad's button for %s, or move a stick or a trigger. Back cancels.", padBindingLabel(app.padCapture));
 		else if(kind == PAD_KIND_PAD3D)
-			ImGui::TextUnformatted("Choose a button with A, then press the pad's button for it. In analog mode the left stick and the triggers are the 3D pad's; the switch changes the mode.");
+			ImGui::TextUnformatted((choose + "In analog mode the left stick and the triggers are the 3D pad's; the switch changes the mode.").c_str());
 		else if(kind == PAD_KIND_WHEEL)
-			ImGui::TextUnformatted("Choose a button with A, then press the pad's button for it. The wheel is the axis bound to it, its centre 127.");
+			ImGui::TextUnformatted((choose + "The wheel is the axis bound to it, its centre 127.").c_str());
 		else
-			ImGui::TextUnformatted("Choose a button with A, then press the pad's button for it. The left stick always moves the directions too.");
+			ImGui::TextUnformatted((choose + "The left stick always moves the directions too.").c_str());
 		ImGui::PopStyleColor();
 		ImGui::PopFont();
 		ImGui::Dummy(ImVec2(0.0f, CONTROL_SPACING * k));
@@ -1084,8 +1123,6 @@ namespace app
 
 	static void sectionStates(Page& p)
 	{
-		sectionHead(p, "Save states", "The whole machine, every chip, written between two frames. F2 saves the quick slot and "
-			"F4 loads it; the pause guide's States tab has every slot.");
 		const std::string folder = p.app.settings.folder() + "/" + STATES_FOLDER;
 		groupBegin(p);
 		if(rowInfo(p, "Folder", folder, "Open")) openFolder(folder);
@@ -1102,8 +1139,6 @@ namespace app
 
 	static void sectionBackup(Page& p)
 	{
-		sectionHead(p, "Backup RAM", "The console's internal memory and a backup cartridge's, kept as files: written a second "
-			"after the game writes them, and when the run ends.");
 		static const char* const MODE_VALUES[] = { "per-game", "shared" };
 		static const char* const MODE_NAMES[] = { "Per game", "Shared" };
 		groupBegin(p);
@@ -1127,14 +1162,13 @@ namespace app
 
 	static void sectionBios(Page& p)
 	{
-		sectionHead(p, "BIOS and region", "The BIOS file the console starts with, and the area code the SMPC reports.");
 		static const char* const REGION_VALUES[] = { "bios", "disc", "japan", "north-america", "europe" };
 		static const char* const REGION_NAMES[] = { "BIOS", "Disc", "Japan", "N. America", "Europe" };
 		std::string bios = p.app.biosPath.empty() ? std::string("None chosen") : p.app.biosPath;
 		if(!p.app.biosName.empty()) bios += "\n" + p.app.biosName;
 		groupBegin(p);
 		if(rowInfo(p, "BIOS", bios, "Choose...")) p.app.requests.openBios = true;
-		if(rowInfo(p, "Choose with the gamepad", "A list of folders here, in place of the system's window", "Browse"))
+		if((p.app.pads[0] || p.app.pads[1]) && rowInfo(p, "Choose with the gamepad", "A list of folders here, in place of the system's window", "Browse"))
 		{
 			const size_t cut = p.app.biosPath.find_last_of("/\\");
 			openBrowse(p.app, App::BROWSE_BIOS, cut == std::string::npos ? std::string() : p.app.biosPath.substr(0, cut));
@@ -1182,8 +1216,6 @@ namespace app
 
 	static void sectionExpansion(Page& p)
 	{
-		sectionHead(p, "Expansion", "The cartridge slot. By disc puts in the cartridge the disc's product number asks for; the "
-			"others put that one in for every disc, or for this game. At the next start of a disc.");
 		static const char* values[CART_COUNT + 1];
 		static const char* names[CART_COUNT + 1];
 		if(!values[0])
@@ -1203,7 +1235,6 @@ namespace app
 
 	static void sectionSaroo(Page& p)
 	{
-		sectionHead(p, "SAROO", "The SAROO board in the cartridge slot, running the firmware chosen.");
 		//? cheviman/saroo-clone#3, cheviman/saroo-clone#7: no SAROO in the native emulator yet; the section says so instead of offering settings that do nothing.
 		note(p, "chevoz doesn't emulate a SAROO yet: the board and its firmware are cheviman/saroo-clone#3, and launching a game from the gallery "
 			"through it is cheviman/saroo-clone#7. This section chooses the firmware and the SD card's folder once they come.");
@@ -1281,7 +1312,6 @@ namespace app
 	{
 		App& app = p.app;
 		const bool bios = app.browse == App::BROWSE_BIOS;
-		sectionHead(p, bios ? "Choose the BIOS" : "Add a folder", "A chooses, B goes back.");
 		// Read when the folder changes, not every frame.
 		static std::string listedFor;
 		static int listedWhat = App::BROWSE_NONE;
@@ -1340,7 +1370,6 @@ namespace app
 	static void sectionLibrary(Page& p)
 	{
 		App& app = p.app;
-		sectionHead(p, "Library", "The folders of your discs, their covers, and where chevoz keeps its own files.");
 		if(app.library)
 		{
 			// The gallery's folders (#90): the path under each one's name, and the button that takes it out.
@@ -1354,7 +1383,7 @@ namespace app
 				ImGui::PopID();
 			}
 			if(rowInfo(p, "Add a folder", "The folders inside it are looked in too", "Choose...")) app.requests.chooseLibrary = true;
-			if(rowInfo(p, "Add with the gamepad", "A list of folders here, in place of the system's window", "Browse"))
+			if((app.pads[0] || app.pads[1]) && rowInfo(p, "Add with the gamepad", "A list of folders here, in place of the system's window", "Browse"))
 				openBrowse(app, App::BROWSE_LIBRARY, folders.empty() ? std::string() : folders.back());
 			const bool scanning = app.library->scanning();
 			const std::string discs = std::to_string(app.library->discs().size()) + (scanning ? " so far, looking..." : " found");
@@ -1403,7 +1432,6 @@ namespace app
 
 	static void sectionLog(Page& p)
 	{
-		sectionHead(p, "Log", "What chevoz prints, kept in a file: the last run's and the one before it.");
 		groupBegin(p);
 		if(rowInfo(p, "Log file", p.app.log.isOpen() ? p.app.log.path() : std::string("No log file: the data folder can't be written"),
 			"Open the folder"))

@@ -2,12 +2,13 @@
  *    Name:         ui_user.cpp
  *    Description:  chevoz's user layer (#88): the in-game bar, the starting state, the notice, the
  *                  pause guide and the notice.
- *    Version:      0.3.1
+ *    Version:      0.4.0
  *    Created:      29-11-2026
- *    Modified:     27-12-2026 (0.3.1: the in-game bar keeps its strip in a window, #366), 22-12-2026 (#137: the set up screen), 14-12-2026
+ *    Modified:     27-12-2026 (0.4.0: the marks of the device in use, #371; the guide and the bar as the design's, #373), 27-12-2026 (0.3.1: the in-game bar keeps its strip in a window, #366), 22-12-2026 (#137: the set up screen), 14-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "app/ui_user.h"
+#include "app/ui_hints.h"
 #include "app/ui_theme.h"
 #include "app/icons.h"
 #include "app/player_settings.h"
@@ -38,6 +39,7 @@ namespace app
 	constexpr float NOTICE_WRAP_WIDTH = 520.0f;
 	// The notice's distance above the viewport's bottom edge in points (local/ui.pen).
 	constexpr float NOTICE_BOTTOM_GAP = 24.0f;
+	constexpr float NOTICE_BUTTON = 28.0f;
 	// The pause guide (local/ui.pen, "Pause guide (full screen)"): its width, corners and paddings in points, the
 	// scrim over the game, the title's size and the port ring's.
 	constexpr float GUIDE_WIDTH = 880.0f;
@@ -47,22 +49,11 @@ namespace app
 	constexpr float GUIDE_BODY_HEIGHT = 230.0f;     // the tallest tab's rows (Settings: four toggles), so switching tabs doesn't jump
 	constexpr ImU32 GUIDE_SCRIM = IM_COL32(0x14, 0x14, 0x13, 0xB3);   // the design's scrim: 70% of the dark BG
 	constexpr float GUIDE_TITLE_SIZE = 18.0f;
-	// The design's chips and glyphs (local/ui.pen, "Pause guide (full screen)"): LB and RB on a raised chip of
-	// 10-point bold with 3 by 7 of padding and a radius of 5; a hint's letter in a 22-point circle; the hints at
-	// 12 points, 22 apart; the pad's name at 12 and the clock at 15, 14 apart; the last word at 11.
-	constexpr float CHIP_SIZE = 10.0f;
-	constexpr float CHIP_PAD_X = 7.0f;
-	constexpr float CHIP_PAD_Y = 3.0f;
-	constexpr float CHIP_ROUNDING = 5.0f;
-	constexpr float HINT_GLYPH = 22.0f;
-	constexpr float HINT_GLYPH_LINE = 1.5f;
-	constexpr float HINT_GLYPH_GAP = 8.0f;
-	constexpr float HINT_SIZE = 12.0f;
-	constexpr float HINT_SPACING = 22.0f;
+	// The pad's name at 12 points and the clock at 15, 14 apart (local/ui.pen, "Pause guide (full screen)"). The marks and
+	// what they do are ui_hints.h's: the pen's 10 to 12 points couldn't be read (#371).
 	constexpr float STATUS_SIZE = 12.0f;
 	constexpr float CLOCK_SIZE = 15.0f;
 	constexpr float STATUS_GAP = 14.0f;
-	constexpr float SIZE_FOOT = 11.0f;
 	// The starting state over the BIOS's black, in the dark tokens: a ring as the guide's, one arc of it turning.
 	constexpr float START_RING_RADIUS = 18.0f;
 	constexpr float START_RING_SPEED = 4.0f;        // radians a second
@@ -74,17 +65,19 @@ namespace app
 	constexpr float RING_ARC_FIRST = 3.40f;         // port 1's lit quarter, upper left as on the 360's ring (radians)
 	constexpr float RING_ARC_LAST = 4.71f;
 	constexpr int RING_SEGMENTS = 32;
-	constexpr float TAB_UNDERLINE = 3.0f;
+	constexpr float TAB_UNDERLINE = 2.0f;
+	constexpr float TAB_HEIGHT = 38.0f;
+	constexpr float TAB_PAD_X = 16.0f;
+	constexpr float TAB_ICON_GAP = 8.0f;
+	constexpr float TAB_GAP = 4.0f;
 	constexpr float GUIDE_BUTTON_HEIGHT = 40.0f;
-	constexpr float HINT_GAP = 1.5f;                // between one hint and the next, in font heights
 	constexpr int CLOCK_TEXT_SIZE = 8;              // "HH:MM" and its terminator
 	constexpr int GUIDE_TEXT_SIZE = 128;
 
 	enum GuideTab { GUIDE_GAME, GUIDE_STATES, GUIDE_SETTINGS, GUIDE_CONTROLLERS, GUIDE_SYSTEM, GUIDE_TABS };
 	// The design's five tabs (local/ui.pen): States and Controllers came with #91's save states and mapping.
-	static const char* const GUIDE_TAB_LABELS[GUIDE_TABS] = {
-		ICON_PLAY "  Game", ICON_FLOPPY_DISK "  States", ICON_SLIDERS "  Settings", ICON_GAMEPAD "  Controllers",
-		ICON_POWER_OFF "  System" };
+	static const char* const GUIDE_TAB_LABELS[] = { "Game", "States", "Settings", "Controllers", "System" };
+	static const char* const GUIDE_TAB_ICONS[] = { ICON_PLAY, ICON_FLOPPY_DISK, ICON_SLIDERS, ICON_GAMEPAD, ICON_POWER_OFF };
 
 	void toggleGuide(App& app)
 	{
@@ -117,51 +110,33 @@ namespace app
 		return pressed;
 	}
 
-	// A gamepad glyph and what it does, for the guide's hint strip: the letter in a circle as the design draws it, a
-	// wider one as bold text. True when the pointer clicked it: the strip names the pad's buttons, and a player with
-	// a mouse does what a hint says by clicking it (Sebas, 30-11-2026: "lo hiciste pensado en control nada más", "no
-	// tenés forma de volver"). The pad's focus never stops on a hint.
-	static bool guideHint(App& app, float k, const char* glyph, ImU32 colour, const char* what)
+	// A button and what it does, for the guide's hint strip. True when the pointer clicked it: a player with a mouse does
+	// what a hint says by clicking it (Sebas, 30-11-2026: "lo hiciste pensado en control nada más", "no tenés forma de
+	// volver"). The pad's focus never stops on a hint.
+	static bool guideHint(App& app, float k, const HintMark& mark, const char* what)
 	{
 		ImDrawList* dl = ImGui::GetWindowDrawList();
 		const ImVec2 at = ImGui::GetCursorScreenPos();
-		const float d = HINT_GLYPH * k;
-		const ImVec2 gs = app.fonts.uiBold->CalcTextSizeA(CHIP_SIZE * k, FLT_MAX, 0.0f, glyph);
-		const ImVec2 ws = app.fonts.ui->CalcTextSizeA(HINT_SIZE * k, FLT_MAX, 0.0f, what);
-		const bool round = gs.x <= d - 2.0f * HINT_GLYPH_LINE * k;
-		const float glyphW = round ? d : gs.x;
-		ImGui::Dummy(ImVec2(glyphW + HINT_GLYPH_GAP * k + ws.x, d));
+		const float d = HINT_MARK * k, markW = markWidth(app, mark, k);
+		const ImVec2 ws = app.fonts.ui->CalcTextSizeA(HINT_TEXT * k, FLT_MAX, 0.0f, what);
+		ImGui::Dummy(ImVec2(markW + HINT_MARK_GAP * k + ws.x, d));
 		const bool hovered = ImGui::IsItemHovered();
-		if(round) dl->AddCircle(ImVec2(at.x + d * 0.5f, at.y + d * 0.5f), d * 0.5f - HINT_GLYPH_LINE * k * 0.5f, colour, 0, HINT_GLYPH_LINE * k);
-		dl->AddText(app.fonts.uiBold, CHIP_SIZE * k, ImVec2(at.x + (glyphW - gs.x) * 0.5f, at.y + (d - gs.y) * 0.5f), colour, glyph);
-		dl->AddText(app.fonts.ui, HINT_SIZE * k, ImVec2(at.x + glyphW + HINT_GLYPH_GAP * k, at.y + (d - ws.y) * 0.5f), hovered ? theme::TEXT : theme::MUTED, what);
+		drawMark(app, dl, ImVec2(at.x, at.y + d * 0.5f), mark, k);
+		dl->AddText(app.fonts.ui, HINT_TEXT * k, ImVec2(at.x + markW + HINT_MARK_GAP * k, at.y + (d - ws.y) * 0.5f), hovered ? theme::ACCENT : theme::TEXT, what);
 		if(hovered) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
 		const bool clicked = hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
 		ImGui::SameLine(0.0f, HINT_SPACING * k);
 		return clicked;
 	}
 
-	// LB or RB on its raised chip, beside the guide's tabs. True when the pointer clicked it.
-	static bool shoulderChip(App& app, float k, const char* name)
-	{
-		ImDrawList* dl = ImGui::GetWindowDrawList();
-		const ImVec2 ts = app.fonts.uiBold->CalcTextSizeA(CHIP_SIZE * k, FLT_MAX, 0.0f, name);
-		const ImVec2 size(ts.x + 2.0f * CHIP_PAD_X * k, ts.y + 2.0f * CHIP_PAD_Y * k);
-		ImVec2 at = ImGui::GetCursorScreenPos();
-		at.y += (ImGui::GetTextLineHeight() - size.y) * 0.5f;
-		ImGui::Dummy(ImVec2(size.x, ImGui::GetTextLineHeight()));
-		const bool hovered = ImGui::IsItemHovered();
-		dl->AddRectFilled(at, ImVec2(at.x + size.x, at.y + size.y), theme::RAISED, CHIP_ROUNDING * k);
-		dl->AddText(app.fonts.uiBold, CHIP_SIZE * k, ImVec2(at.x + CHIP_PAD_X * k, at.y + CHIP_PAD_Y * k), hovered ? theme::TEXT : theme::DIM, name);
-		if(hovered) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-		return hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
-	}
-
 	// The States tab's slot card (local/ui.pen, "Pause guide (full screen)"): its size, corners and inset, and how
 	// much of its height the thumbnail takes; the selected card's border is drawn thicker.
-	constexpr float STATE_CARD_WIDTH = 160.0f;
-	constexpr float STATE_CARD_HEIGHT = 150.0f;
-	constexpr float STATE_CARD_ROUNDING = 6.0f;
+	constexpr int STATE_CARDS_SHOWN = 5;             // whole cards in the panel's width; the rest scroll
+	constexpr float STATE_CARD_GAP = 14.0f;
+	constexpr float STATE_CARD_HEIGHT = 158.0f;
+	constexpr float STATE_CARD_ROUNDING = 12.0f;
+	constexpr float STATE_THUMB_ROUNDING = 8.0f;
+	constexpr float STATE_EMPTY_ICON = 22.0f;
 	constexpr float STATE_CARD_BORDER_SELECTED = 2.0f;
 	constexpr float STATE_CARD_PAD = 8.0f;
 	constexpr float STATE_THUMB_SHARE = 0.66f;
@@ -235,6 +210,9 @@ namespace app
 		return text;
 	}
 
+	constexpr float EDGE_LINE = 2.0f;            // the guide's body past its last button, whose right border it cut
+	constexpr float STATE_BAR_GAP = 6.0f;        // the cards and their scroll bar
+
 	static void drawStatesTab(App& app, float k, float inner)
 	{
 		const bool running = app.core && app.core->started();
@@ -245,17 +223,18 @@ namespace app
 		}
 		refreshSlots(app);
 
-		ImGui::BeginChild("##slots", ImVec2(inner, STATE_CARD_HEIGHT * k + ImGui::GetStyle().ScrollbarSize),
-			0, ImGuiWindowFlags_HorizontalScrollbar | ImGuiWindowFlags_NoBackground);
+		// NavFlattened, as the body: down from the tabs stopped on the strip, a ring around the five cards.
+		ImGui::BeginChild("##slots", ImVec2(inner + EDGE_LINE * k, (STATE_CARD_HEIGHT + STATE_BAR_GAP) * k + ImGui::GetStyle().ScrollbarSize),
+			ImGuiChildFlags_NavFlattened, ImGuiWindowFlags_HorizontalScrollbar | ImGuiWindowFlags_NoBackground);
 		for(int slot = 0; slot < STATE_SLOTS; slot++)
 		{
 			ImGui::PushID(slot);
-			if(slot) ImGui::SameLine();
-			const float w = STATE_CARD_WIDTH * k;
+			if(slot) ImGui::SameLine(0.0f, STATE_CARD_GAP * k);
+			const float w = (inner - (STATE_CARDS_SHOWN - 1) * STATE_CARD_GAP * k) / STATE_CARDS_SHOWN;
 			const float h = STATE_CARD_HEIGHT * k;
 			const ImVec2 at = ImGui::GetCursorScreenPos();
 			const bool selected = app.slotSelected == slot;
-			const bool clicked = ImGui::Selectable("##card", selected, 0, ImVec2(w, h));
+			const bool clicked = theme::navButton("##card", ImVec2(w, h));
 			if(clicked || ImGui::IsItemFocused()) app.slotSelected = slot;
 			ImDrawList* draw = ImGui::GetWindowDrawList();
 			draw->AddRectFilled(at, ImVec2(at.x + w, at.y + h), theme::RAISED, STATE_CARD_ROUNDING * k);
@@ -276,15 +255,13 @@ namespace app
 					draw->AddImage((ImTextureID)(intptr_t)tex, picMin, picMax);
 				else
 				{
-					draw->AddRectFilled(picMin, picMax, theme::ZEBRA, STATE_CARD_ROUNDING * k);
-					const float iconSize = theme::FONT_SIZE_SMALL * k;
-					const ImVec2 iconCenter(at.x + w * 0.5f, at.y + pad + picH * 0.5f);
-					draw->AddText(ImGui::GetFont(), theme::FONT_SIZE_SMALL * k, ImVec2(iconCenter.x - iconSize * 0.5f, iconCenter.y - iconSize * 0.5f), theme::DIM, ICON_FLOPPY_DISK);
+					draw->AddRectFilled(picMin, picMax, theme::BG, STATE_THUMB_ROUNDING * k);
+					theme::drawIcon(draw, app.fonts.ui, STATE_EMPTY_ICON * k, ImVec2(at.x + w * 0.5f, picMin.y + picH * 0.5f), theme::DIM, ICON_FLOPPY_DISK);
 				}
 			}
 			else
 			{
-				draw->AddRectFilled(picMin, picMax, theme::ZEBRA, STATE_CARD_ROUNDING * k);
+				draw->AddRectFilled(picMin, picMax, theme::BG, STATE_THUMB_ROUNDING * k);
 			}
 			const StateSlot& info = (slot < (int)app.slots.size()) ? app.slots[slot] : StateSlot();
 			const float textY = at.y + pad + picH + pad * 0.5f;
@@ -297,9 +274,9 @@ namespace app
 				snprintf(nameBuf, sizeof(nameBuf), "Slot %d", slot);
 				name = nameBuf;
 			}
-			draw->AddText(ImGui::GetFont(), theme::FONT_SIZE * k, ImVec2(at.x + pad, textY), theme::TEXT, name);
+			draw->AddText(app.fonts.uiBold, theme::FONT_SIZE * k, ImVec2(at.x + pad, textY), theme::TEXT, name);
 			const std::string date = info.exists ? slotDateText(info.savedAt, static_cast<int64_t>(std::time(nullptr))) : "Empty";
-			draw->AddText(ImGui::GetFont(), theme::FONT_SIZE_SMALL * k, ImVec2(at.x + pad, textY + theme::FONT_SIZE * k), theme::DIM, date.c_str());
+			draw->AddText(ImGui::GetFont(), theme::FONT_SIZE_SMALL * k, ImVec2(at.x + pad, textY + (theme::FONT_SIZE + 2.0f) * k), theme::DIM, date.c_str());
 			ImGui::PopID();
 		}
 		ImGui::EndChild();
@@ -446,45 +423,61 @@ namespace app
 		if(SDL_GetCurrentTime(&now) && SDL_TimeToDateTime(now, &local, true)) snprintf(clock, sizeof clock, "%02d:%02d", local.hour, local.minute);
 		// The status at the head's right: port 1's pad by its name, then the clock.
 		const char* padName = app.pads[0] ? SDL_GetGamepadName(app.pads[0]) : nullptr;
-		const std::string status = app.pads[0] ? std::string(ICON_GAMEPAD "  ") + (padName ? padName : "Gamepad") : std::string();
+		const std::string status = app.pads[0] ? std::string(padName ? padName : "Gamepad") : std::string();
 		const ImVec2 cs = app.fonts.mono->CalcTextSizeA(CLOCK_SIZE * k, FLT_MAX, 0.0f, clock);
 		const ImVec2 ss = app.fonts.ui->CalcTextSizeA(STATUS_SIZE * k, FLT_MAX, 0.0f, status.c_str());
 		draw->AddText(app.fonts.mono, CLOCK_SIZE * k, ImVec2(origin.x + padX + inner - cs.x, centre.y - cs.y * 0.5f), theme::TEXT, clock);
 		if(!status.empty())
-			draw->AddText(app.fonts.ui, STATUS_SIZE * k, ImVec2(origin.x + padX + inner - cs.x - STATUS_GAP * k - ss.x, centre.y - ss.y * 0.5f), theme::MUTED, status.c_str());
+		{
+			const float nameX = origin.x + padX + inner - cs.x - STATUS_GAP * k - ss.x;
+			draw->AddText(app.fonts.ui, STATUS_SIZE * k, ImVec2(nameX, centre.y - ss.y * 0.5f), theme::MUTED, status.c_str());
+			theme::drawIcon(draw, app.fonts.ui, CLOCK_SIZE * k, ImVec2(nameX - (6.0f + CLOCK_SIZE * 0.5f) * k, centre.y), theme::OK, ICON_GAMEPAD);
+		}
 
-		// The tabs between the shoulders' glyphs, the selected one underlined in the accent.
-		ImGui::Dummy(ImVec2(0.0f, padY * 0.5f));
-		ImGui::SetCursorPosX(padX);
-		if(shoulderChip(app, k, "LB")) app.guideTab = (app.guideTab + GUIDE_TABS - 1) % GUIDE_TABS;
+		// The tabs, the selected one underlined in the accent on the rule, then the shoulders that go through them. The pen
+		// has a shoulder at each side: with no pad in use there is none, and the tabs would move under the pointer.
+		ImGui::SetCursorPosY(ImGui::GetCursorPosY() + padY * 0.5f);
+		app.hintsShown.clear();
+		const ImVec2 tabs(origin.x + padX, ImGui::GetCursorScreenPos().y);
+		const float tabH = TAB_HEIGHT * k, ruleY = tabs.y + tabH;
+		draw->AddLine(ImVec2(origin.x, ruleY), ImVec2(origin.x + width, ruleY), theme::LINE);
+		float tabX = tabs.x;
 		for(int tab = 0; tab < GUIDE_TABS; tab++)
 		{
-			ImGui::SameLine(0.0f, ImGui::GetFontSize());
 			const bool on = app.guideTab == tab;
+			ImFont* const font = on ? app.fonts.uiBold : app.fonts.ui;
+			const ImVec2 ts = font->CalcTextSizeA(theme::FONT_SIZE * k, FLT_MAX, 0.0f, GUIDE_TAB_LABELS[tab]);
+			const ImVec2 lo(tabX, tabs.y), hi(tabX + (2.0f * TAB_PAD_X + theme::FONT_SIZE + TAB_ICON_GAP) * k + ts.x, ruleY);
+			ImGui::SetCursorScreenPos(lo);
 			if(on && tabBefore != app.guideTab) ImGui::SetKeyboardFocusHere();
-			ImGui::PushStyleColor(ImGuiCol_Text, on ? theme::TEXT : theme::MUTED);
-			ImGui::PushFont(on ? app.fonts.uiBold : app.fonts.ui, 0.0f);
-			if(ImGui::Selectable(GUIDE_TAB_LABELS[tab], false, 0, ImGui::CalcTextSize(GUIDE_TAB_LABELS[tab]))) app.guideTab = tab;
-			ImGui::PopFont();
-			ImGui::PopStyleColor();
-			if(on)
-			{
-				const ImVec2 lo = ImGui::GetItemRectMin(), hi = ImGui::GetItemRectMax();
-				draw->AddRectFilled(ImVec2(lo.x, hi.y + TAB_UNDERLINE * k), ImVec2(hi.x, hi.y + 2.0f * TAB_UNDERLINE * k), theme::ACCENT, TAB_UNDERLINE * k);
-			}
+			ImGui::PushID(tab);
+			if(theme::navButton("##tab", ImVec2(hi.x - lo.x, hi.y - lo.y))) app.guideTab = tab;
+			ImGui::PopID();
+			const bool hot = ImGui::IsItemHovered() || ImGui::IsItemFocused();
+			if(hot) draw->AddRectFilled(ImVec2(lo.x, lo.y + 2.0f * k), ImVec2(hi.x, hi.y - 4.0f * k), theme::RAISED, theme::ROUNDING_ROW * k);
+			if(ImGui::IsItemFocused() && app.hintPad)
+				draw->AddRect(ImVec2(lo.x, lo.y + 2.0f * k), ImVec2(hi.x, hi.y - 4.0f * k), theme::ACCENT, theme::ROUNDING_ROW * k, 0, theme::FOCUS_RING * k);
+			const float cy = (lo.y + hi.y) * 0.5f - k;
+			theme::drawIcon(draw, app.fonts.ui, theme::FONT_SIZE * k, ImVec2(lo.x + (TAB_PAD_X + theme::FONT_SIZE * 0.5f) * k, cy), on ? theme::ACCENT : theme::DIM, GUIDE_TAB_ICONS[tab]);
+			draw->AddText(font, theme::FONT_SIZE * k, ImVec2(lo.x + (TAB_PAD_X + theme::FONT_SIZE + TAB_ICON_GAP) * k, cy - ts.y * 0.5f), on ? theme::TEXT : theme::MUTED, GUIDE_TAB_LABELS[tab]);
+			if(on) draw->AddRectFilled(ImVec2(lo.x, hi.y - TAB_UNDERLINE * k), hi, theme::ACCENT);
+			tabX = hi.x + TAB_GAP * k;
 		}
-		ImGui::SameLine(0.0f, ImGui::GetFontSize());
-		if(shoulderChip(app, k, "RB")) app.guideTab = (app.guideTab + 1) % GUIDE_TABS;
-		ImGui::Dummy(ImVec2(0.0f, 3.0f * TAB_UNDERLINE * k));
-		const float ruleY = ImGui::GetCursorScreenPos().y;
-		draw->AddLine(ImVec2(origin.x, ruleY), ImVec2(origin.x + width, ruleY), theme::LINE);
+		if(app.hintPad)
+		{
+			const float cy = tabs.y + tabH * 0.5f - k;
+			tabX += HINT_MARK_GAP * k;
+			tabX += drawMark(app, draw, ImVec2(tabX, cy), padMark(app.hintPad, PadButton::LEFT_SHOULDER), k) + HINT_MARK_GAP * 0.5f * k;
+			drawMark(app, draw, ImVec2(tabX, cy), padMark(app.hintPad, PadButton::RIGHT_SHOULDER), k);
+		}
+		ImGui::SetCursorScreenPos(ImVec2(origin.x, ruleY));
 
 		// The selected tab's body, at a fixed height.
 		ImGui::SetCursorPos(ImVec2(padX, ImGui::GetCursorPosY() + padY));
 		// NavFlattened: the dpad goes from the tabs down into the body. ImGui scores a child's items for a move only
 		// when the child is flattened (imgui.cpp, ItemAdd), so the pad stayed on the tabs and reached no button
 		// (app_guide fails without it).
-		ImGui::BeginChild("##tab", ImVec2(inner, GUIDE_BODY_HEIGHT * k), ImGuiChildFlags_NavFlattened, ImGuiWindowFlags_NoBackground);
+		ImGui::BeginChild("##tab", ImVec2(inner + EDGE_LINE * k, GUIDE_BODY_HEIGHT * k), ImGuiChildFlags_NavFlattened, ImGuiWindowFlags_NoBackground);
 		if(app.guideTab == GUIDE_GAME)
 		{
 			if(running)
@@ -527,36 +520,48 @@ namespace app
 
 		// The hint strip at the foot, on the header colour, with the panel's lower corners.
 		const float footY = ImGui::GetCursorScreenPos().y;
-		const float footHeight = HINT_GLYPH * k + padY;
+		const float footHeight = HINT_MARK * k + padY;
 		draw->AddRectFilled(ImVec2(origin.x, footY), ImVec2(origin.x + width, footY + footHeight), theme::HEADER, GUIDE_ROUNDING * k, ImDrawFlags_RoundCornersBottom);
 		draw->AddLine(ImVec2(origin.x, footY), ImVec2(origin.x + width, footY), theme::LINE);
 		ImGui::SetCursorPos(ImVec2(padX, ImGui::GetCursorPosY() + padY * 0.5f));
-		guideHint(app, k, "A", theme::OK, "Select");
-		if(guideHint(app, k, "B", theme::BAD, "Back")) closeAsked = true;
-		// A click on it does nothing: the States tab's button beside says the same.
-		if(app.guideTab == GUIDE_STATES && running) guideHint(app, k, "X", theme::INFO, "Save here");
-		if(guideHint(app, k, ICON_HOUSE, theme::MUTED, "Resume")) closeAsked = true;
-		// The design's last word, at the strip's right.
-		static const char* const GUIDE_FOOT = "Home or Esc opens and closes this guide";
-		const ImVec2 fs = app.fonts.ui->CalcTextSizeA(SIZE_FOOT * k, FLT_MAX, 0.0f, GUIDE_FOOT);
-		draw->AddText(app.fonts.ui, SIZE_FOOT * k, ImVec2(origin.x + padX + inner - fs.x, ImGui::GetCursorScreenPos().y + (HINT_GLYPH * k - fs.y) * 0.5f), theme::DIM, GUIDE_FOOT);
-		ImGui::NewLine();
-		ImGui::Dummy(ImVec2(0.0f, padY * 0.5f));
+		// What the player is using, not a pad always (Sebas, 27-12-2026, #371). With the mouse the tabs and buttons say what
+		// they do, and only the key that leaves is worth naming.
+		if(app.hintPad)
+		{
+			guideHint(app, k, padMark(app.hintPad, PadButton::SOUTH), "Select");
+			if(guideHint(app, k, padMark(app.hintPad, PadButton::EAST), "Back")) closeAsked = true;
+			// A click on it does nothing: the States tab's button beside says the same.
+			if(app.guideTab == GUIDE_STATES && running) guideHint(app, k, padMark(app.hintPad, PadButton::WEST), "Save here");
+			if(guideHint(app, k, padMark(app.hintPad, PadButton::GUIDE), "Opens and closes this guide")) closeAsked = true;
+		}
+		else if(guideHint(app, k, keyMark("Esc"), "Opens and closes this guide")) closeAsked = true;
+		// The panel ends where the strip does: the item spacing left a band of the panel's colour under it (seen 27-12-2026).
+		ImGui::SetCursorScreenPos(ImVec2(origin.x, footY + footHeight));
+		ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.0f, 0.0f));
+		ImGui::Dummy(ImVec2(0.0f, 0.0f));
+		ImGui::PopStyleVar();
 		ImGui::End();
 		ImGui::PopStyleVar(2);
 		ImGui::PopStyleColor();
 		if(closeAsked && app.guideOpen) toggleGuide(app);
 	}
 
-	// One icon button of the in-game bar: no frame until the pointer is on it, its name as a tooltip.
-	static bool barButton(const char* icon, const char* tip, bool on = false)
+	// The in-game bar's measures in points (local/ui.pen, "In game (window)").
+	constexpr float GAME_BAR_HEIGHT = 40.0f;
+	constexpr float GAME_BAR_PAD = 8.0f;
+	constexpr float GAME_BAR_GAP = 4.0f;
+	constexpr float BAR_BUTTON_WIDTH = 32.0f;
+	constexpr float BAR_BUTTON_HEIGHT = 30.0f;
+	constexpr float BAR_BUTTON_ROUNDING = 6.0f;
+	constexpr float BAR_BUTTON_ICON = 15.0f;
+
+	// One icon button of the in-game bar, `x` points from its left: no box until the pointer is on it, its name as a tooltip.
+	static bool barButton(App& app, float k, float x, const char* icon, const char* tip, bool on = false)
 	{
-		ImGui::PushStyleColor(ImGuiCol_Button, on ? theme::ACCENT_SOFT : theme::HEADER);
-		ImGui::PushStyleColor(ImGuiCol_ButtonHovered, theme::RAISED);
-		ImGui::PushStyleColor(ImGuiCol_Text, on ? theme::ACCENT : theme::MUTED);
-		const bool pressed = ImGui::Button(icon);
-		ImGui::PopStyleColor(3);
-		ImGui::SetItemTooltip("%s", tip);
+		ImGui::SetCursorPos(ImVec2(x * k, (GAME_BAR_HEIGHT - BAR_BUTTON_HEIGHT) * 0.5f * k));
+		const bool pressed = theme::iconButton(tip, icon, app.fonts.ui, ImVec2(BAR_BUTTON_WIDTH * k, BAR_BUTTON_HEIGHT * k), BAR_BUTTON_ICON * k,
+			BAR_BUTTON_ROUNDING * k, on ? theme::ACCENT_SOFT : theme::HEADER, on ? theme::ACCENT : theme::MUTED, k);
+		theme::tooltip(app.fonts.ui, tip, k);
 		return pressed;
 	}
 
@@ -571,38 +576,37 @@ namespace app
 	// in the pause guide (Home or Esc).
 	static void drawGameBar(App& app)
 	{
+		const float k = ImGui::GetFontSize() / theme::FONT_SIZE;
 		static double lastMoved = 0.0;
 		const ImGuiIO& io = ImGui::GetIO();
 		const double now = ImGui::GetTime();
 		const bool pointerMoved = io.MouseDelta.x != 0.0f || io.MouseDelta.y != 0.0f;
-		const bool pointerOnBar = io.MousePos.y >= 0.0f && io.MousePos.y < ImGui::GetFrameHeight() * 2.0f;
+		const bool pointerOnBar = io.MousePos.y >= 0.0f && io.MousePos.y < GAME_BAR_HEIGHT * k;
 		if(pointerMoved || pointerOnBar || app.core->paused()) lastMoved = now;
 		if(app.present.fullscreen && now - lastMoved > GAME_BAR_IDLE_SECONDS) return;
-		if(!ImGui::BeginMainMenuBar()) return;
+		// ImGui's bar is a frame high: the design's height is given as its padding.
+		ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(ImGui::GetStyle().FramePadding.x, (GAME_BAR_HEIGHT * k - ImGui::GetFontSize()) * 0.5f));
+		const bool open = ImGui::BeginMainMenuBar();
+		ImGui::PopStyleVar();
+		if(!open) return;
+		constexpr float STEP = BAR_BUTTON_WIDTH + GAME_BAR_GAP;
 		const bool paused = app.core->paused();
-		if(barButton(paused ? ICON_PLAY : ICON_PAUSE, paused ? "Play (Space)" : "Pause (Space)")) app.core->setPaused(!paused);
-		if(barButton(ICON_STOP, "Stop: end the run")) app.requests.stop = true;
-		const ImGuiStyle& style = ImGui::GetStyle();
-		const float button = ImGui::CalcTextSize(ICON_EXPAND).x + 2.0f * style.FramePadding.x;
+		if(barButton(app, k, GAME_BAR_PAD, paused ? ICON_PLAY : ICON_PAUSE, paused ? "Play (Space)" : "Pause (Space)")) app.core->setPaused(!paused);
+		if(barButton(app, k, GAME_BAR_PAD + STEP, ICON_STOP, "Stop: end the run")) app.requests.stop = true;
+		const float right = ImGui::GetWindowWidth() / k - GAME_BAR_PAD - BAR_BUTTON_WIDTH;
 #if CHEVOZ_DEV_LAYER
-		const int rightButtons = 4;
-#else
-		const int rightButtons = 2;
+		if(barButton(app, k, right - 3.0f * STEP, ICON_BUG, "Development panels (F12)", app.devVisible)) app.devVisible = !app.devVisible;
+		if(barButton(app, k, right - 2.0f * STEP, ICON_LAYER_GROUP, "Video viewers", videoViewersShown())) videoViewersShown() = !videoViewersShown();
 #endif
-		ImGui::SameLine(ImGui::GetWindowWidth() - rightButtons * (button + style.ItemSpacing.x) - style.WindowPadding.x);
-#if CHEVOZ_DEV_LAYER
-		if(barButton(ICON_BUG, "Development panels (F12)", app.devVisible)) app.devVisible = !app.devVisible;
-		if(barButton(ICON_LAYER_GROUP, "Video viewers", videoViewersShown())) videoViewersShown() = !videoViewersShown();
-#endif
-		if(barButton(ICON_GEAR, "Settings")) openSettingsPage(app, SECTION_VIDEO);
-		if(barButton(ICON_EXPAND, "Full screen (Alt+Enter)")) app.requests.toggleFullscreen = true;
+		if(barButton(app, k, right - STEP, ICON_GEAR, "Settings")) openSettingsPage(app, SECTION_VIDEO);
+		if(barButton(app, k, right, ICON_EXPAND, app.present.fullscreen ? "Leave full screen (Alt+Enter)" : "Full screen (Alt+Enter)")) app.requests.toggleFullscreen = true;
 		ImGui::EndMainMenuBar();
 	}
 
 	float gameBarHeight(const App& app)
 	{
 		const bool strip = app.core && app.core->started() && !app.present.fullscreen;
-		return strip ? ImGui::GetFrameHeight() : 0.0f;
+		return strip ? GAME_BAR_HEIGHT * ImGui::GetFontSize() / theme::FONT_SIZE : 0.0f;
 	}
 
 	void drawUserLayer(App& app)
@@ -651,7 +655,8 @@ namespace app
 			ImGui::TextUnformatted(app.notice.c_str());
 			ImGui::PopTextWrapPos();
 			ImGui::SameLine();
-			if(ImGui::SmallButton(ICON_XMARK))
+			if(theme::iconButton("##dismiss", ICON_XMARK, app.fonts.ui, ImVec2(NOTICE_BUTTON * k, NOTICE_BUTTON * k), theme::FONT_SIZE * k,
+				theme::ROUNDING_ROW * k, theme::SURFACE, theme::TEXT, k))
 				app.notice.clear();
 			ImGui::End();
 			ImGui::PopStyleColor();

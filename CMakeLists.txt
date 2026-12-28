@@ -1287,7 +1287,7 @@ if(CHEVOZ_WINDOW)
 	# The font files are sources of chevoz's too, though nothing compiles them: fonts.cpp is generated, so CMake's file
 	# API would not say what is inside it, and the package asks it whose licences the program needs (saturn-fullset#878).
 	add_executable(chevoz WIN32 src/app/main.cpp src/app/core_thread.cpp src/headless/replay.cpp src/headless/frame_io.cpp src/app/present.cpp src/app/pad_input.cpp
-	src/app/ui_theme.cpp src/app/ui_user.cpp src/app/ui_settings.cpp src/app/settings.cpp src/app/player_settings.cpp
+	src/app/ui_theme.cpp src/app/ui_hints.cpp src/app/ui_user.cpp src/app/ui_settings.cpp src/app/settings.cpp src/app/player_settings.cpp
 	src/app/state_slots.cpp src/app/log_file.cpp src/app/texture_cache.cpp src/app/library.cpp src/app/covers.cpp
 	src/app/pictures.cpp src/app/ui_gallery.cpp src/app/gpu_watch.cpp
 	src/app/mcp_window.cpp src/headless/mcp.cpp src/headless/mcp_heaps.cpp src/headless/alerts_run.cpp $<TARGET_OBJECTS:chevoz_stb_image> ${FONTS_CPP} ${FONT_FILES})
@@ -1315,13 +1315,13 @@ if(CHEVOZ_WINDOW)
 
 	# The gallery driven by gamepad keys alone, headless: Dear ImGui's null backends (no window, no GPU), the
 	# interface's real fonts, the grid's columns from the design's sizes (#90).
-	add_executable(test_app_gallery tests/app/gallery.cpp src/app/ui_gallery.cpp src/app/library.cpp src/app/ui_theme.cpp
+	add_executable(test_app_gallery tests/app/gallery.cpp src/app/ui_gallery.cpp src/app/library.cpp src/app/ui_theme.cpp src/app/ui_hints.cpp src/app/pad_input.cpp
 		src/app/settings.cpp src/app/log_file.cpp
 		${IMGUI_DIR}/backends/imgui_impl_null.cpp ${FONTS_CPP})
 	target_link_libraries(test_app_gallery PRIVATE chevoz_machine chevoz_imgui)
 	add_test(NAME app_gallery COMMAND test_app_gallery)
 	# The first screen (#137), the same way: its three steps by the pad and by the pointer, and when it is shown.
-	add_executable(test_app_setup tests/app/setup.cpp src/app/ui_gallery.cpp src/app/library.cpp src/app/ui_theme.cpp
+	add_executable(test_app_setup tests/app/setup.cpp src/app/ui_gallery.cpp src/app/library.cpp src/app/ui_theme.cpp src/app/ui_hints.cpp src/app/pad_input.cpp
 		src/app/settings.cpp src/app/log_file.cpp
 		${IMGUI_DIR}/backends/imgui_impl_null.cpp ${FONTS_CPP})
 	target_link_libraries(test_app_setup PRIVATE chevoz_machine chevoz_imgui)
@@ -1363,7 +1363,7 @@ if(CHEVOZ_WINDOW)
 	add_test(NAME app_bios_region COMMAND test_app_bios_region ${CMAKE_CURRENT_BINARY_DIR})
 	# The Settings page driven by the pad alone (#91): the user layer on ImGui's null backends, with ImGui built
 	# again with assertions that fail in every build type (tests/app/imgui_test_config.h).
-	set(PAGE_TEST_SOURCES src/app/core_thread.cpp src/headless/replay.cpp src/headless/frame_io.cpp src/app/pad_input.cpp src/app/ui_theme.cpp src/app/ui_user.cpp
+	set(PAGE_TEST_SOURCES src/app/core_thread.cpp src/headless/replay.cpp src/headless/frame_io.cpp src/app/pad_input.cpp src/app/ui_theme.cpp src/app/ui_hints.cpp src/app/ui_user.cpp
 		src/app/ui_settings.cpp src/app/settings.cpp src/app/player_settings.cpp src/app/state_slots.cpp src/app/log_file.cpp
 		src/app/texture_cache.cpp src/app/library.cpp src/app/covers.cpp ${FONTS_CPP})
 	add_executable(test_app_settings_page tests/app/settings_page.cpp ${PAGE_TEST_SOURCES}

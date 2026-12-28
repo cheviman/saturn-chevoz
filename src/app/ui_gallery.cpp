@@ -5,12 +5,13 @@
  *                  on-screen keyboard and the settings panel. Every size below is the frame's, in points at a scale
  *                  of 1 (a 1280x720 window). And the first screen of a run with no BIOS or no library (#137), which
  *                  has no frame in the file: it is made of the gallery's bars, buttons, sizes and colours.
- *    Version:      0.2.2
+ *    Version:      0.2.3
  *    Created:      29-11-2026
- *    Modified:     27-12-2026 (0.2.2: Start on the first screen, #367; the button that reads the folders again, #368), 27-12-2026 (0.2.1: paths taken as UTF-8, #356), 22-12-2026 (#137: the set up screen), 30-11-2026
+ *    Modified:     27-12-2026 (0.2.3: the marks of the device in use, #371; the design's buttons, #373), 27-12-2026 (0.2.2: Start on the first screen, #367; the button that reads the folders again, #368), 27-12-2026 (0.2.1: paths taken as UTF-8, #356), 22-12-2026 (#137: the set up screen), 30-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "app/ui_gallery.h"
+#include "app/ui_hints.h"
 #include "machine/host_text.h"
 #include "app/icons.h"
 #include "app/region_check.h"
@@ -53,11 +54,8 @@ namespace app
 	constexpr float BADGE = 24.0f;                // the picture source's badge, at 8,8
 	constexpr float BADGE_INSET = 8.0f;
 	constexpr float BADGE_ROUNDING = 6.0f;
-	constexpr float STAR_INSET = 12.0f;           // the favourite's star from the cover's top right
-	constexpr float FOCUS_RING = 2.0f;
 	constexpr ImU32 FALLBACK_TOP = IM_COL32(0xEC, 0xEA, 0xE6, 0xFF);    // the cover's gradient with no picture
 	constexpr ImU32 FALLBACK_BOTTOM = IM_COL32(0xDC, 0xDA, 0xD5, 0xFF);
-	constexpr ImU32 TEST_DISC_ICON = IM_COL32(0xA3, 0xAB, 0xB9, 0xFF);  // the design's compact-disc on a test disc
 	// The details panel: its padding, the hero picture, the IP.BIN table's rows, the stats, the actions.
 	constexpr float DETAILS_PAD = 20.0f;
 	constexpr float HERO_HEIGHT = 112.0f;
@@ -79,9 +77,6 @@ namespace app
 	constexpr float BUTTON_GAP = 8.0f;           // the folder's two buttons, side by side
 	constexpr float PAD_PILL_X = 12.0f;          // the pad status's padding inside its outline
 	constexpr float PAD_PILL_Y = 6.0f;
-	// The hint bar's glyphs: a ring 24 across with the button's letter.
-	constexpr float GLYPH = 12.0f;
-	constexpr float HINT_GAP = 28.0f;
 	// Type sizes in points.
 	// The first screen (#137). The pen has no frame for it: the margins, the radius and the type sizes are the
 	// gallery's and the Settings page's; the card's width leaves the same air at its sides as the Settings rows.
@@ -102,8 +97,8 @@ namespace app
 	constexpr float SIZE_VALUE = 15.0f;
 	constexpr float SIZE_CARD = 13.0f;
 	constexpr float SIZE_SMALL = 12.0f;
-	constexpr float SIZE_META = 11.0f;
-	constexpr float SIZE_FALLBACK = 10.0f;
+	constexpr float SIZE_META = 12.0f;
+	constexpr float SIZE_FALLBACK = 12.0f;
 	// The on-screen keyboard: its keys and its rows, a key's size.
 	// A key is 48 by 48 points with 8 between keys: a pad's focus and a pointer both need targets that size, apart
 	// (ui-ux-pro-max: 44-48 points, at least 8 between; Sebas, 29-11-2026: "tenes los botones pegados").
@@ -232,16 +227,8 @@ namespace app
 		}
 	}
 
-	// A button this file draws, focus ring included: ImGui's own nav cursor isn't drawn on it, or with a pad there
-	// were two rings, one inside the other (seen 30-11-2026). EnableNav: ImGui 1.92 leaves an InvisibleButton out of
-	// the pad's navigation otherwise (ImGuiItemFlags_NoNav).
-	static bool navButton(const char* id, ImVec2 size)
-	{
-		ImGui::PushStyleColor(ImGuiCol_NavCursor, IM_COL32_BLACK_TRANS);
-		const bool pressed = ImGui::InvisibleButton(id, size, ImGuiButtonFlags_EnableNav);
-		ImGui::PopStyleColor();
-		return pressed;
-	}
+	using theme::navButton;
+	using theme::FOCUS_RING;
 
 	// The design's panels: the bars and the grid have no fill of their own, the window's BG shows (the theme gives
 	// every child SURFACE, and the whole gallery was the details panel's colour, #137), and no panel has corners.
@@ -315,14 +302,13 @@ namespace app
 		// The picture's source, a badge at the top left; the favourite's star at the top right.
 		const ImVec2 ba(a.x + BADGE_INSET * k, a.y + BADGE_INSET * k), bb(ba.x + BADGE * k, ba.y + BADGE * k);
 		dl->AddRectFilled(ba, bb, theme::SURFACE, BADGE_ROUNDING * k);
-		const char* icon = sourceIcon(d.pictureSource());
-		const ImVec2 is = app.fonts.ui->CalcTextSizeA(SIZE_SMALL * k, FLT_MAX, 0.0f, icon);
-		textAt(dl, app.fonts.ui, SIZE_SMALL, k, ImVec2(ba.x + (BADGE * k - is.x) * 0.5f, ba.y + (BADGE * k - is.y) * 0.5f),
-			d.testDisc() && d.pictureSource() == PictureSource::NONE ? TEST_DISC_ICON : theme::MUTED, icon);
+		theme::drawIcon(dl, app.fonts.ui, SIZE_SMALL * k, ImVec2((ba.x + bb.x) * 0.5f, (ba.y + bb.y) * 0.5f), theme::MUTED, sourceIcon(d.pictureSource()));
 		if(st.favourite)
 		{
-			const ImVec2 ss = app.fonts.ui->CalcTextSizeA(SIZE_VALUE * k, FLT_MAX, 0.0f, ICON_STAR);
-			textAt(dl, app.fonts.ui, SIZE_VALUE, k, ImVec2(b.x - STAR_INSET * k - ss.x, a.y + STAR_INSET * k), theme::ACCENT, ICON_STAR);
+			// On a badge as the source's: the pen's bare star in the accent was lost on a blue cover (seen 27-12-2026).
+			const ImVec2 sa(b.x - (BADGE_INSET + BADGE) * k, ba.y), sb(b.x - BADGE_INSET * k, bb.y);
+			dl->AddRectFilled(sa, sb, theme::SURFACE, BADGE_ROUNDING * k);
+			theme::drawIcon(dl, app.fonts.ui, SIZE_CARD * k, ImVec2((sa.x + sb.x) * 0.5f, (sa.y + sb.y) * 0.5f), theme::ACCENT, ICON_STAR);
 		}
 		textAt(dl, app.fonts.uiBold, SIZE_CARD, k, ImVec2(a.x, a.y + CARD_TITLE_Y * k), theme::TEXT, d.title.c_str(), CARD_WIDTH * k);
 		const std::string meta = (d.testDisc() ? std::string("Test disc") : d.region) + " \xC2\xB7 " + playedText(st.playedSeconds);
@@ -346,32 +332,9 @@ namespace app
 		dl->AddText(app.fonts.mono, size, ImVec2(at.x + width - ROW_INSET * k - w, y), theme::TEXT, cut.c_str());
 	}
 
-	// A tooltip of the gallery's: a charcoal pill with light text, the design's small size, padded and rounded,
-	// shown after the pointer rests on the item (Sebas, 29-11-2026: "el tooltip esta feo", ImGui's default box).
-	constexpr float TIP_PAD_X = 10.0f;
-	constexpr float TIP_PAD_Y = 6.0f;
-	constexpr float TIP_ROUNDING = 8.0f;
-	constexpr float TIP_OFFSET = 10.0f;        // under the item, not under the pointer
-
-	static void tooltip(App& app, const char* text, float k)
+	static bool iconButton(App& app, const char* id, const char* icon, float side, ImU32 fill, ImU32 colour, float k)
 	{
-		if(!ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) return;
-		const ImVec2 item = ImGui::GetItemRectMin(), itemMax = ImGui::GetItemRectMax();
-		ImGui::SetNextWindowPos(ImVec2((item.x + itemMax.x) * 0.5f, itemMax.y + TIP_OFFSET * k), ImGuiCond_Always, ImVec2(0.5f, 0.0f));
-		ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(TIP_PAD_X * k, TIP_PAD_Y * k));
-		ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, TIP_ROUNDING * k);
-		ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize, 0.0f);
-		ImGui::PushStyleColor(ImGuiCol_PopupBg, theme::TEXT);
-		ImGui::PushStyleColor(ImGuiCol_Text, theme::ON_ACCENT);
-		if(ImGui::BeginTooltip())
-		{
-			ImGui::PushFont(app.fonts.ui, SIZE_SMALL * k);
-			ImGui::TextUnformatted(text);
-			ImGui::PopFont();
-			ImGui::EndTooltip();
-		}
-		ImGui::PopStyleColor(2);
-		ImGui::PopStyleVar(3);
+		return theme::iconButton(id, icon, app.fonts.ui, ImVec2(side * k, side * k), theme::ICON_BUTTON_ICON * k, theme::ROUNDING * k, fill, colour, k);
 	}
 
 	// A button of the design's: a rounded box filled with `fill`, its label centred. Nav-focusable.
@@ -433,8 +396,8 @@ namespace app
 		{
 			const ImVec2 sa(at.x + i * (sw + STAT_GAP * k), at.y);
 			dl->AddRectFilled(sa, ImVec2(sa.x + sw, sa.y + STAT_HEIGHT * k), theme::RAISED, theme::ROUNDING * k);
-			const std::string value = std::string(stats[i].icon) + "  " + stats[i].value;
-			textAt(dl, app.fonts.uiBold, SIZE_VALUE, k, ImVec2(sa.x + 10 * k, sa.y + 9 * k), theme::TEXT, value.c_str(), sw - 20 * k);
+			theme::drawIcon(dl, app.fonts.ui, theme::FONT_SIZE * k, ImVec2(sa.x + 17 * k, sa.y + 9 * k + SIZE_VALUE * 0.5f * k), theme::ACCENT, stats[i].icon);
+			textAt(dl, app.fonts.uiBold, SIZE_VALUE, k, ImVec2(sa.x + 32 * k, sa.y + 9 * k), theme::TEXT, stats[i].value.c_str(), sw - 42 * k);
 			textAt(dl, app.fonts.ui, SIZE_META, k, ImVec2(sa.x + 10 * k, sa.y + 33 * k), theme::DIM, stats[i].label);
 		}
 		at.y += (STAT_HEIGHT + 14.0f) * k;
@@ -448,8 +411,9 @@ namespace app
 		const ImGuiID play = ImGui::GetItemID();
 		const bool onPlay = ImGui::IsItemFocused();
 		ImGui::SameLine(0.0f, ACTION_GAP * k);
-		if(boxButton("favourite", ICON_STAR, ImVec2(fav, fav), theme::RAISED, st.favourite ? theme::ACCENT : theme::DIM, app.fonts.ui, SIZE_VALUE, k))
+		if(iconButton(app, "favourite", ICON_STAR, ACTION_HEIGHT, theme::RAISED, st.favourite ? theme::ACCENT : theme::DIM, k))
 			actions.favourite = d->key();
+		theme::tooltip(app.fonts.ui, st.favourite ? "Take out of the favourites" : "Add to the favourites", k);
 		const ImGuiID star = ImGui::GetItemID();
 		const bool onStar = ImGui::IsItemFocused();
 		state.inDetails = onPlay || onStar;
@@ -466,31 +430,13 @@ namespace app
 		else if((onPlay || onStar) && ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false)) state.focusGrid = true;
 	}
 
-	static void glyph(ImDrawList* dl, App& app, ImVec2 centre, float k, const char* letter, ImU32 colour)
+	// One hint of a bottom bar, at `x`: the pad's button and what it does. Returns where the next one goes.
+	static float drawHint(ImDrawList* dl, App& app, float x, float cy, float k, PadButton button, const char* what)
 	{
-		dl->AddCircle(centre, GLYPH * k, colour, 0, 1.5f * k);
-		const ImVec2 ts = app.fonts.uiBold->CalcTextSizeA(SIZE_META * k, FLT_MAX, 0.0f, letter);
-		dl->AddText(app.fonts.uiBold, SIZE_META * k, ImVec2(centre.x - ts.x * 0.5f, centre.y - ts.y * 0.5f), colour, letter);
-	}
-
-	// One hint of a bottom bar, at `x`: the button's glyph (a name longer than an icon as text) and what it does.
-	// Returns where the next one goes.
-	static float drawHint(ImDrawList* dl, App& app, float x, float cy, float k, const char* letter, ImU32 colour, const char* what)
-	{
-		if(std::strlen(letter) > 3)
-		{
-			const ImVec2 ls = app.fonts.uiBold->CalcTextSizeA(SIZE_META * k, FLT_MAX, 0.0f, letter);
-			dl->AddText(app.fonts.uiBold, SIZE_META * k, ImVec2(x, cy - ls.y * 0.5f), colour, letter);
-			x += ls.x + 8 * k;
-		}
-		else
-		{
-			glyph(dl, app, ImVec2(x + GLYPH * k, cy), k, letter, colour);
-			x += 2 * GLYPH * k + 8 * k;
-		}
-		const ImVec2 ts = app.fonts.ui->CalcTextSizeA(SIZE_CARD * k, FLT_MAX, 0.0f, what);
-		dl->AddText(app.fonts.ui, SIZE_CARD * k, ImVec2(x, cy - ts.y * 0.5f), theme::MUTED, what);
-		return x + ts.x + HINT_GAP * k;
+		x += drawMark(app, dl, ImVec2(x, cy), padMark(app.hintPad, button), k) + HINT_MARK_GAP * k;
+		const ImVec2 ts = app.fonts.ui->CalcTextSizeA(HINT_TEXT * k, FLT_MAX, 0.0f, what);
+		dl->AddText(app.fonts.ui, HINT_TEXT * k, ImVec2(x, cy - ts.y * 0.5f), theme::TEXT, what);
+		return x + ts.x + HINT_SPACING * k;
 	}
 
 	static void drawHints(App& app, const GalleryModel& model, int count, ImVec2 a, ImVec2 b, float k)
@@ -498,23 +444,30 @@ namespace app
 		ImDrawList* dl = ImGui::GetWindowDrawList();
 		dl->AddRectFilled(a, b, theme::BG);
 		dl->AddLine(a, ImVec2(b.x, a.y), theme::LINE);
-		const struct { const char* letter; ImU32 colour; const char* what; } hints[] = {
-			{ "A", theme::OK, "Play" }, { "X", theme::ACCENT, "Details" }, { "Y", theme::ACCENT, "Favourite" },
-			{ "B", theme::BAD, "Back" }, { ICON_BARS, theme::MUTED, "Settings" }, { ICON_WINDOW_RESTORE, theme::MUTED, "Search" },
-			{ "LB RB", theme::MUTED, "Tabs" } };
+		const struct { PadButton button; const char* what; } hints[] = {
+			{ PadButton::SOUTH, "Play" }, { PadButton::WEST, "Details" }, { PadButton::NORTH, "Favourite" }, { PadButton::EAST, "Back" },
+			{ PadButton::MENU, "Settings" }, { PadButton::VIEW, "Search" } };
 		float x = a.x + EDGE * k;
 		const float cy = (a.y + b.y) * 0.5f;
-		// The pad's buttons are explained only while a pad is connected (Sebas, 29-11-2026): with the mouse they are
-		// noise; the count and the folder stay.
-		for(const auto& h : hints)
+		app.hintsShown.clear();
+		// The pad's buttons are explained only while a pad is in use (Sebas, 29-11-2026: with the mouse they are noise;
+		// 27-12-2026, #371: a pad plugged in isn't one in use); the count and the folder stay.
+		if(app.hintPad)
 		{
-			if(!model.padConnected) break;
-			x = drawHint(dl, app, x, cy, k, h.letter, h.colour, h.what);
+			for(const auto& h : hints) x = drawHint(dl, app, x, cy, k, h.button, h.what);
+			x += drawMark(app, dl, ImVec2(x, cy), padMark(app.hintPad, PadButton::LEFT_SHOULDER), k) + HINT_MARK_GAP * 0.5f * k;
+			x = drawHint(dl, app, x, cy, k, PadButton::RIGHT_SHOULDER, "Tabs");
 		}
 		char right[512];
 		const std::string folder = app.library && !app.library->folders.empty() ? app.library->folders[0] : std::string();
 		std::snprintf(right, sizeof right, "%s%d discs \xC2\xB7 %s", model.scanning ? "Scanning... " : "", count, folder.c_str());
 		const ImVec2 rs = app.fonts.mono->CalcTextSizeA(SIZE_SMALL * k, FLT_MAX, 0.0f, right);
+		const float room = b.x - EDGE * k - x;
+		if(rs.x > room)
+		{
+			if(room > 0.0f) textAt(dl, app.fonts.mono, SIZE_SMALL, k, ImVec2(x, cy - rs.y * 0.5f), theme::DIM, right, room);
+			return;
+		}
 		dl->AddText(app.fonts.mono, SIZE_SMALL * k, ImVec2(b.x - EDGE * k - rs.x, cy - rs.y * 0.5f), theme::DIM, right);
 	}
 
@@ -540,9 +493,9 @@ namespace app
 		dl->AddText(app.fonts.ui, SIZE_SMALL * k, ImVec2(o.x + right + PAD_PILL_X * k, cy - ps.y * 0.5f), padConnected ? theme::MUTED : theme::DIM, pad);
 		right -= BAR_GAP * k + SEARCH_HEIGHT * k;
 		ImGui::SetCursorPos(ImVec2(right, (TOP_BAR_HEIGHT - SEARCH_HEIGHT) * 0.5f * k));
-		if(boxButton("settings", ICON_GEAR, ImVec2(SEARCH_HEIGHT * k, SEARCH_HEIGHT * k), theme::SURFACE, theme::MUTED, app.fonts.ui, SIZE_VALUE, k))
+		if(iconButton(app, "settings", ICON_GEAR, SEARCH_HEIGHT, theme::SURFACE, theme::MUTED, k))
 			settings = true;
-		tooltip(app, "Settings (Menu)", k);
+		theme::tooltip(app.fonts.ui, "Settings", k);
 		return right;
 	}
 
@@ -586,14 +539,14 @@ namespace app
 		float right = drawPadAndGear(dl, app, o, cy, width, model.padConnected, k, actions.settings);
 		right -= BAR_GAP * k + SEARCH_HEIGHT * k;
 		ImGui::SetCursorPos(ImVec2(right, (TOP_BAR_HEIGHT - SEARCH_HEIGHT) * 0.5f * k));
-		if(boxButton("folder", ICON_FOLDER_OPEN, ImVec2(SEARCH_HEIGHT * k, SEARCH_HEIGHT * k), theme::SURFACE, theme::MUTED, app.fonts.ui, SIZE_VALUE, k))
+		if(iconButton(app, "folder", ICON_FOLDER_OPEN, SEARCH_HEIGHT, theme::SURFACE, theme::MUTED, k))
 			actions.chooseFolder = true;
-		tooltip(app, "Add a library folder", k);
+		theme::tooltip(app.fonts.ui, "Add a library folder", k);
 		right -= BUTTON_GAP * k + SEARCH_HEIGHT * k;
 		ImGui::SetCursorPos(ImVec2(right, (TOP_BAR_HEIGHT - SEARCH_HEIGHT) * 0.5f * k));
-		if(boxButton("rescan", ICON_ROTATE, ImVec2(SEARCH_HEIGHT * k, SEARCH_HEIGHT * k), theme::SURFACE, theme::MUTED, app.fonts.ui, SIZE_VALUE, k))
+		if(iconButton(app, "rescan", ICON_ROTATE, SEARCH_HEIGHT, theme::SURFACE, theme::MUTED, k))
 			actions.rescan = true;
-		tooltip(app, "Look for new discs and covers (F5)", k);
+		theme::tooltip(app.fonts.ui, "Look for new discs and covers (F5)", k);
 		// The search takes the room between the tabs and the buttons, up to the design's width.
 		const float searchW = std::max(SEARCH_MIN_WIDTH * k, std::min(SEARCH_WIDTH * k, right - BAR_GAP * k - x));
 		right -= BAR_GAP * k + searchW;
@@ -606,7 +559,7 @@ namespace app
 		dl->AddRect(sa, sb, hot ? theme::ACCENT : theme::LINE, theme::ROUNDING * k, 0, hot ? FOCUS_RING * k : 1.0f);
 		const std::string shown = state.search.empty() ? "Search title, product number..." : state.search;
 		const ImVec2 qs = app.fonts.ui->CalcTextSizeA(SIZE_CARD * k, FLT_MAX, 0.0f, ICON_MAGNIFYING_GLASS);
-		dl->AddText(app.fonts.ui, SIZE_CARD * k, ImVec2(sa.x + 14 * k, sa.y + (SEARCH_HEIGHT * k - qs.y) * 0.5f), theme::DIM, ICON_MAGNIFYING_GLASS);
+		theme::drawIcon(dl, app.fonts.ui, SIZE_VALUE * k, ImVec2(sa.x + 21.5f * k, (sa.y + sb.y) * 0.5f), theme::DIM, ICON_MAGNIFYING_GLASS);
 		textAt(dl, app.fonts.ui, SIZE_CARD, k, ImVec2(sa.x + 39 * k, sa.y + (SEARCH_HEIGHT * k - qs.y) * 0.5f),
 			state.search.empty() ? theme::DIM : theme::TEXT, shown.c_str(), searchW - 50 * k);
 	}
@@ -705,8 +658,12 @@ namespace app
 		ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
 		ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.0f, 0.0f));
 		ImGui::PushStyleColor(ImGuiCol_WindowBg, theme::BG);
+		// The whole window: no corners or border of its own, which showed black at the window's.
+		ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
+		ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
 		ImGui::Begin("gallery", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings
 			| ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+		ImGui::PopStyleVar(2);
 		// Back from the Settings page, the guide or a game: the focus goes to the selected card.
 		if(ImGui::IsWindowAppearing()) state.focusGrid = true;
 		const bool modal = state.keyboardOpen;
@@ -877,8 +834,7 @@ namespace app
 
 		const char* mark = row.done && !row.warn ? ICON_CIRCLE_CHECK : row.warn ? ICON_TRIANGLE_EXCLAMATION : row.icon;
 		const ImU32 markColour = row.warn ? theme::BAD : row.done ? theme::OK : theme::MUTED;
-		const ImVec2 ms = app.fonts.ui->CalcTextSizeA(SIZE_BRAND * k, FLT_MAX, 0.0f, mark);
-		dl->AddText(app.fonts.ui, SIZE_BRAND * k, ImVec2(at.x + SETUP_MARK_X * k - ms.x * 0.5f, at.y + (h - ms.y) * 0.5f), markColour, mark);
+		theme::drawIcon(dl, app.fonts.ui, SIZE_BRAND * k, ImVec2(at.x + SETUP_MARK_X * k, at.y + h * 0.5f), markColour, mark);
 
 		const float buttonX = width - DETAILS_PAD * k - SETUP_BUTTON_WIDTH * k;
 		const float textW = buttonX - SETUP_TEXT_X * k - DETAILS_PAD * k;
@@ -908,8 +864,12 @@ namespace app
 		ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
 		ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.0f, 0.0f));
 		ImGui::PushStyleColor(ImGuiCol_WindowBg, theme::BG);
+		// The whole window: no corners or border of its own, which showed black at the window's.
+		ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
+		ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
 		ImGui::Begin("setup", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings
 			| ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoScrollWithMouse);
+		ImGui::PopStyleVar(2);
 		if(ImGui::IsWindowAppearing()) state.target = -1;
 		if(ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && ImGui::IsKeyPressed(ImGuiKey_GamepadStart, false))
 			actions.settings = true;
@@ -1046,12 +1006,13 @@ namespace app
 		const ImVec2 ha(view->WorkPos.x, view->WorkPos.y + view->WorkSize.y - HINT_BAR_HEIGHT * k);
 		const ImVec2 hb(ha.x + view->WorkSize.x, ha.y + HINT_BAR_HEIGHT * k);
 		bar->AddRectFilled(ha, hb, theme::BG);
-		bar->AddLine(ha, ImVec2(hb.x, ha.y), theme::LINE);
-		if(model.padConnected)
+		app.hintsShown.clear();
+		if(app.hintPad)
 		{
+			bar->AddLine(ha, ImVec2(hb.x, ha.y), theme::LINE);
 			const float cy = (ha.y + hb.y) * 0.5f;
-			const float x = drawHint(bar, app, ha.x + EDGE * k, cy, k, "A", theme::OK, "Select");
-			drawHint(bar, app, x, cy, k, ICON_BARS, theme::MUTED, "Settings");
+			const float x = drawHint(bar, app, ha.x + EDGE * k, cy, k, PadButton::SOUTH, "Select");
+			drawHint(bar, app, x, cy, k, PadButton::MENU, "Settings");
 		}
 		ImGui::End();
 		ImGui::PopStyleColor();

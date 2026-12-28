@@ -1,9 +1,9 @@
 /**
  *    Name:         gallery.cpp
  *    Description:  Drives the gallery (ui_gallery.h) with gamepad keys alone, headless, and checks what it shows.
- *    Version:      0.1.2
+ *    Version:      0.1.3
  *    Created:      29-11-2026
- *    Modified:     27-12-2026 (0.1.2: reading the folders again, #368), 22-12-2026 (#137: the set up screen), 29-11-2026
+ *    Modified:     27-12-2026 (0.1.3: the marks, #371), 27-12-2026 (0.1.2: reading the folders again, #368), 22-12-2026 (#137: the set up screen), 29-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "app/ui_gallery.h"
@@ -365,6 +365,31 @@ int main()
 		for(int i = 0; i < 5; i++) frame();
 		checkStr("20. the disc selected before is selected again", chosen, state.selectedPath);
 		checkInt("20. F5 asks for it too", 1, press(ImGuiKey_F5).rescan ? 1 : 0);
+	}
+
+	// 21. The bottom bar names a pad's buttons only while one is in use (#371): the model has had a pad connected all along.
+	{
+		frame();
+		checkStr("21. a pad plugged in and not used: no pad buttons", "", app.hintsShown);
+		SDL_InitSubSystem(SDL_INIT_GAMEPAD);
+		SDL_VirtualJoystickDesc desc;
+		SDL_INIT_INTERFACE(&desc);
+		desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+		desc.vendor_id = 0x054C;                         // a PlayStation 5's
+		desc.product_id = 0x0CE6;
+		desc.naxes = SDL_GAMEPAD_AXIS_COUNT;
+		desc.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
+		const SDL_JoystickID id = SDL_AttachVirtualJoystick(&desc);
+		SDL_Gamepad* pad = id ? SDL_OpenGamepad(id) : nullptr;
+		checkInt("21. a virtual pad opens", 1, pad ? 1 : 0);
+		app.hintPad = pad;
+		frame();
+		checkStr("21. the pad in use, by its own names", "Cross Square Triangle Circle Options Create L1 R1", app.hintsShown);
+		app.hintPad = nullptr;
+		frame();
+		checkStr("21. the mouse again: none", "", app.hintsShown);
+		if(pad) SDL_CloseGamepad(pad);
+		SDL_Quit();
 	}
 
 	ImGui_ImplNullRender_Shutdown();

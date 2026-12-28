@@ -10,9 +10,9 @@
  *                  back after a restart: the sound, the controller's kind and bindings, backup RAM, region and BIOS,
  *                  cartridge, the folder list that stands for the system's file window, and a game's own value,
  *                  which shows for that game only.
- *    Version:      0.3.1
+ *    Version:      0.3.2
  *    Created:      29-11-2026
- *    Modified:     27-12-2026 (0.3.1: the X, #369; the frame rate in the title, #370), 26-12-2026 (0.3.0: every item, and the per-game override through the page, #91), 29-11-2026
+ *    Modified:     27-12-2026 (0.3.2: the marks, #371; the X's place, #373), 27-12-2026 (0.3.1: the X, #369; the frame rate in the title, #370), 26-12-2026 (0.3.0: every item, and the per-game override through the page, #91), 29-11-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -216,8 +216,8 @@ static void libraryCheck(App& app, const fs::path& folder)
 		+ std::to_string(library.folders.size()) + " left)");
 	expect(fs::exists(games), "its files stay on the disk");
 
-	// Down from the folder left: "Add a folder" (its A only asks for the dialog, which the main loop opens), the
-	// gamepad's "Browse", "Look again", then the downloads' switch, a whole row: wider than any button, so it is known before A is pressed.
+	// Down from the folder left: "Add a folder" (its A only asks for the dialog, which the main loop opens),
+	// "Look again", then the downloads' switch, a whole row: wider than any button, so it is known before A is pressed.
 	press(app, ImGuiKey_GamepadDpadLeft);
 	press(app, ImGuiKey_GamepadDpadRight);
 	expect(focused().Min.y == first.Min.y, "Right on Library's name is back on its first row (" + where(focused()) + ")");
@@ -228,9 +228,9 @@ static void libraryCheck(App& app, const fs::path& folder)
 	app.requests.chooseLibrary = false;
 	press(app, ImGuiKey_GamepadDpadDown);
 	press(app, ImGuiKey_GamepadDpadDown);
-	press(app, ImGuiKey_GamepadDpadDown);
 	const ImRect toggle = focused();
-	expect(toggle.GetWidth() >= SWITCH_WIDTH, "three rows down, the downloads' switch (" + where(toggle) + ")");
+	expect(app.hintsShown == "Esc", "no pad in use: the page names Esc, not \"" + app.hintsShown + "\"");
+	expect(toggle.GetWidth() >= SWITCH_WIDTH, "two rows down, with no row for a gamepad that isn't there, the downloads' switch (" + where(toggle) + ")");
 	expect(!library.downloads, "downloads are off until then");
 	// The library is one for every game: even with the page writing a game's values, the switch writes the global one.
 	app.settings.setGame("T-1234G");
@@ -343,6 +343,16 @@ static void everyItemCheck(App& app, const fs::path& folder)
 	const SDL_JoystickID id = SDL_AttachVirtualJoystick(&desc);
 	app.pads[0] = id ? SDL_OpenGamepad(id) : nullptr;
 	expect(app.pads[0] != nullptr, "a virtual pad is port 1's");
+	frame(app);
+	openSettingsPage(app, SECTION_VIDEO);
+	for(int i = 0; i < SETTLE_FRAMES; i++) frame(app);
+	expect(app.hintsShown == "Esc", "a pad plugged in and not used: Esc, not \"" + app.hintsShown + "\"");
+	app.hintPad = app.pads[0];
+	frame(app);
+	expect(app.hintsShown == "B", "the pad in use: B, not \"" + app.hintsShown + "\"");
+	app.hintPad = nullptr;
+	closeSettingsPage(app);
+	for(int i = 0; i < SETTLE_FRAMES; i++) frame(app);
 
 	// Video: the filter, then the vsync group (the four rows above are main()'s).
 	enter(app, SECTION_VIDEO);
@@ -571,13 +581,13 @@ int main(int argc, char** argv)
 	press(app, ImGuiKey_GamepadFaceRight);
 	expect(!app.settingsPageOpen, "B closes the page");
 
-	// The X at the top right closes it too, from every section (#369): 38 across, 14 from the window's edges.
+	// The X at the top right closes it too, from every section (#369): 38 across, level with the title, 40 from the window's right.
 	for(int section = 0; section < SECTION_COUNT; section++)
 	{
 		openSettingsPage(app, section);
 		for(int i = 0; i < SETTLE_FRAMES; i++) frame(app);
 		ImGuiIO& mouse = ImGui::GetIO();
-		mouse.AddMousePosEvent(DISPLAY_W - 14.0f - 19.0f, 14.0f + 19.0f);
+		mouse.AddMousePosEvent(DISPLAY_W - 40.0f - 19.0f, 28.0f + 11.0f);
 		frame(app);
 		expect(app.settingsPageOpen, "the pointer on the X alone leaves the page open");
 		mouse.AddMouseButtonEvent(ImGuiMouseButton_Left, true);

@@ -1,15 +1,19 @@
 /**
  *    Name:         ui_theme.cpp
  *    Description:  chevoz's look in Dear ImGui (#88): the design's colour tokens, its spacing, and the fonts.
- *    Version:      0.1.0
+ *    Version:      0.2.0
  *    Created:      29-11-2026
- *    Modified:     29-11-2026
+ *    Modified:     27-12-2026 (0.2.0: icon buttons and tooltips, icons centred by their ink, #373), 29-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "app/ui_theme.h"
 #include "app/icons.h"
 
 #include <imgui.h>
+#include <imgui_internal.h>
+
+#include <cfloat>
+#include <cmath>
 
 // The embedded font byte arrays (generated from the .otf files in the repo).
 extern const unsigned char font_inter_regular[];
@@ -123,6 +127,15 @@ namespace
 	}
 }
 
+// Font Awesome draws an icon round 0.375 of its size above the baseline, and Inter's capitals have their middle at 0.300
+// of theirs: merged as they come, every icon of the window stood that much above the words beside it (#371).
+constexpr float ICON_DROP = 0.375f - 0.300f;
+
+constexpr float TIP_PAD_X = 10.0f;
+constexpr float TIP_PAD_Y = 6.0f;
+constexpr float TIP_ROUNDING = 8.0f;
+constexpr float TIP_OFFSET = 10.0f;        // under the item, not under the pointer
+
 Fonts loadFonts(float scale)
 {
 	ImFontAtlas* fonts = ImGui::GetIO().Fonts;
@@ -140,6 +153,7 @@ Fonts loadFonts(float scale)
 	icons.FontDataOwnedByAtlas = false;
 	icons.PixelSnapH = true;
 	icons.GlyphMinAdvanceX = FONT_SIZE * scale;
+	icons.GlyphOffset.y = ICON_DROP * FONT_SIZE * scale;
 	static const ImWchar range[] = { ICON_RANGE_FIRST, ICON_RANGE_LAST, 0 };
 	fonts->AddFontFromMemoryTTF((void*)font_fa_solid, (int)font_fa_solid_size, FONT_SIZE * scale, &icons, range);
 
@@ -153,6 +167,7 @@ Fonts loadFonts(float scale)
 	icons.FontDataOwnedByAtlas = false;
 	icons.PixelSnapH = true;
 	icons.GlyphMinAdvanceX = FONT_SIZE * scale;
+	icons.GlyphOffset.y = ICON_DROP * FONT_SIZE * scale;
 	fonts->AddFontFromMemoryTTF((void*)font_fa_solid, (int)font_fa_solid_size, FONT_SIZE * scale, &icons, range);
 
 	// JetBrains Mono.
@@ -165,9 +180,67 @@ Fonts loadFonts(float scale)
 	icons.FontDataOwnedByAtlas = false;
 	icons.PixelSnapH = true;
 	icons.GlyphMinAdvanceX = FONT_SIZE * scale;
+	icons.GlyphOffset.y = ICON_DROP * FONT_SIZE * scale;
 	fonts->AddFontFromMemoryTTF((void*)font_fa_solid, (int)font_fa_solid_size, FONT_SIZE * scale, &icons, range);
 
 	return result;
+}
+
+void drawIcon(ImDrawList* dl, ImFont* font, float size, ImVec2 centre, ImU32 colour, const char* icon)
+{
+	unsigned int code = 0;
+	ImTextCharFromUtf8(&code, icon, nullptr);
+	ImFontBaked* baked = font->GetFontBaked(size);
+	const ImFontGlyph* g = baked->FindGlyph((ImWchar)code);
+	const float s = size / baked->Size;
+	dl->AddText(font, size, ImVec2(std::round(centre.x - (g->X0 + g->X1) * 0.5f * s), std::round(centre.y - (g->Y0 + g->Y1) * 0.5f * s)), colour, icon);
+}
+
+bool navButton(const char* id, ImVec2 size)
+{
+	ImGui::PushStyleColor(ImGuiCol_NavCursor, IM_COL32_BLACK_TRANS);
+	const bool pressed = ImGui::InvisibleButton(id, size, ImGuiButtonFlags_EnableNav);
+	ImGui::PopStyleColor();
+	return pressed;
+}
+
+bool iconButton(const char* id, const char* icon, ImFont* font, ImVec2 size, float iconSize, float rounding, ImU32 fill, ImU32 colour, float k)
+{
+	const ImVec2 at = ImGui::GetCursorScreenPos(), end(at.x + size.x, at.y + size.y);
+	const bool pressed = navButton(id, size);
+	ImDrawList* dl = ImGui::GetWindowDrawList();
+	dl->AddRectFilled(at, end, ImGui::IsItemActive() ? LINE : fill, rounding);
+	if(ImGui::IsItemHovered() || ImGui::IsItemFocused()) dl->AddRect(at, end, ACCENT, rounding, 0, FOCUS_RING * k);
+	drawIcon(dl, font, iconSize, ImVec2(at.x + size.x * 0.5f, at.y + size.y * 0.5f), colour, icon);
+	return pressed;
+}
+
+void tooltip(ImFont* font, const char* text, float k)
+{
+	if(!ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) return;
+	const ImVec2 item = ImGui::GetItemRectMin(), itemMax = ImGui::GetItemRectMax();
+	// Centred under the item, and inside the window for one at its edge.
+	const ImVec2 ts = font->CalcTextSizeA(FONT_SIZE_SMALL * k, FLT_MAX, 0.0f, text);
+	const ImGuiViewport* view = ImGui::GetMainViewport();
+	const float half = ts.x * 0.5f + (TIP_PAD_X + TIP_OFFSET) * k;
+	const float x = ImClamp((item.x + itemMax.x) * 0.5f, view->Pos.x + half, ImMax(view->Pos.x + half, view->Pos.x + view->Size.x - half));
+	ImGui::SetNextWindowPos(ImVec2(x, itemMax.y + TIP_OFFSET * k), ImGuiCond_Always, ImVec2(0.5f, 0.0f));
+	ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(TIP_PAD_X * k, TIP_PAD_Y * k));
+	// A tooltip is a window of its own to Dear ImGui, not a popup: the pages' square windows made it square.
+	ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, TIP_ROUNDING * k);
+	ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+	ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize, 0.0f);
+	ImGui::PushStyleColor(ImGuiCol_PopupBg, TEXT);
+	ImGui::PushStyleColor(ImGuiCol_Text, ON_ACCENT);
+	if(ImGui::BeginTooltip())
+	{
+		ImGui::PushFont(font, FONT_SIZE_SMALL * k);
+		ImGui::TextUnformatted(text);
+		ImGui::PopFont();
+		ImGui::EndTooltip();
+	}
+	ImGui::PopStyleColor(2);
+	ImGui::PopStyleVar(4);
 }
 
 void apply(float scale)

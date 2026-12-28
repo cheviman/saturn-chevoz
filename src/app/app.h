@@ -2,9 +2,9 @@
  *    Name:         app.h
  *    Description:  What chevoz's window shares between its main loop and its interface layers (#88): the running
  *                  machine, the presentation settings and the requests the menus make of the main loop.
- *    Version:      0.2.4
+ *    Version:      0.2.5
  *    Created:      29-11-2026
- *    Modified:     22-12-2026 (#137: the set up screen), 18-12-2026 (0.2.3: gpuAdapter, the adapter in use, #293), 16-12-2026 (0.2.2: each port's pad state, the 3D pad's mode, #260)
+ *    Modified:     27-12-2026 (0.2.5: the pad in use, #371), 22-12-2026 (#137: the set up screen), 18-12-2026 (0.2.3: gpuAdapter, the adapter in use, #293), 16-12-2026 (0.2.2: each port's pad state, the 3D pad's mode, #260)
  *    Author:       Sebastian Toyos
  */
 #pragma once
@@ -103,6 +103,9 @@ namespace app
 		bool guideOpen = false;
 		bool guideResumes = false;   // the game ran when the guide opened, so closing it resumes
 		int guideTab = 0;
+		// The screens' button marks (ui_hints.h, #371): the pad the player is using, none with the keyboard and mouse.
+		SDL_Gamepad* hintPad = nullptr;
+		std::string hintsShown;      // the marks the last screen drew, by name: the tests' check
 		// The seconds the running game was played, this run's included, for the guide's head; -1 when not kept (a
 		// disc that isn't the library's).
 		int64_t playedSeconds = -1;

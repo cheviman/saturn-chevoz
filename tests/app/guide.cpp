@@ -7,9 +7,9 @@
  *                  bar's Stop is the pointer's. B closes the guide with the game going again. On the build before,
  *                  the pad stayed on the tabs (the body wasn't NavFlattened) and the guide had no Stop. The
  *                  pointer switches the tabs too: a click on a tab's label selects it.
- *    Version:      0.1.1
+ *    Version:      0.2.0
  *    Created:      30-11-2026
- *    Modified:     30-11-2026
+ *    Modified:     27-12-2026 (0.2.0: the marks, #371; the icons' centres, #373), 30-11-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -18,6 +18,7 @@
 #include "app/icons.h"
 #include "app/test_discs.h"
 #include "app/ui_theme.h"
+#include "app/ui_hints.h"
 #include "app/ui_user.h"
 
 #include <imgui.h>
@@ -25,7 +26,9 @@
 #include <imgui_impl_null.h>
 #include <ctime>
 
+#include <cfloat>
 #include <chrono>
+#include <cmath>
 #include <cstring>
 #include <filesystem>
 #include <functional>
@@ -150,6 +153,100 @@ static ImGuiID bodyButton(const char* label)
 	return 0;
 }
 
+// An icon alone is centred by what is drawn of it, and one beside words has its middle at the capitals' (#371): the X of
+// the Settings page was centred by its line's box and sat up in its button.
+constexpr float HALF_PIXEL = 0.51f;
+constexpr float ICON_SIZES[] = { 15.0f, 17.0f, 21.86f, 34.0f };
+
+static void iconsCentred(ImFont* font)
+{
+	static const char* const ICONS[] = { ICON_XMARK, ICON_GEAR, ICON_FOLDER_OPEN, ICON_ROTATE, ICON_STAR, ICON_PLAY, ICON_PAUSE, ICON_STOP,
+		ICON_EXPAND, ICON_BUG, ICON_LAYER_GROUP, ICON_GAMEPAD, ICON_FLOPPY_DISK, ICON_HOUSE };
+	ImDrawList* dl = ImGui::GetForegroundDrawList();
+	const ImVec2 centre(300.0f, 200.0f);
+	for(const float size : ICON_SIZES)
+		for(size_t i = 0; i < sizeof ICONS / sizeof ICONS[0]; i++)
+		{
+			const int first = dl->VtxBuffer.Size;
+			theme::drawIcon(dl, font, size, centre, theme::TEXT, ICONS[i]);
+			ImRect r(ImVec2(FLT_MAX, FLT_MAX), ImVec2(-FLT_MAX, -FLT_MAX));
+			for(int v = first; v < dl->VtxBuffer.Size; v++) r.Add(dl->VtxBuffer[v].pos);
+			const ImVec2 c = r.GetCenter();
+			expect(std::fabs(c.x - centre.x) <= HALF_PIXEL && std::fabs(c.y - centre.y) <= HALF_PIXEL,
+				"icon " + std::to_string(i) + " at " + std::to_string(size) + " is centred: " + std::to_string(c.x - centre.x) + ", " + std::to_string(c.y - centre.y));
+		}
+	ImFontBaked* baked = font->GetFontBaked(56.0f);
+	const ImFontGlyph h = *baked->FindGlyph('H');
+	unsigned int code = 0;
+	ImTextCharFromUtf8(&code, ICON_STOP, nullptr);
+	const ImFontGlyph stop = *baked->FindGlyph((ImWchar)code);
+	const float off = (stop.Y0 + stop.Y1 - h.Y0 - h.Y1) * 0.5f;
+	expect(std::fabs(off) <= 1.0f, "an icon beside words has its middle at the capitals', at 56 pixels: " + std::to_string(off));
+}
+
+// A virtual pad of a maker's, by its USB ids: SDL knows the names of its buttons by them.
+static SDL_Gamepad* padOf(Uint16 vendor, Uint16 product)
+{
+	SDL_VirtualJoystickDesc desc;
+	SDL_INIT_INTERFACE(&desc);
+	desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+	desc.vendor_id = vendor;
+	desc.product_id = product;
+	desc.naxes = SDL_GAMEPAD_AXIS_COUNT;
+	desc.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
+	const SDL_JoystickID id = SDL_AttachVirtualJoystick(&desc);
+	return id ? SDL_OpenGamepad(id) : nullptr;
+}
+
+// The open guide names the buttons of what the player is using: a key with none, each pad's own names with one (#371).
+static void hints(App& app)
+{
+	expect(SDL_InitSubSystem(SDL_INIT_GAMEPAD), "SDL's gamepads start");
+	frame(app);
+	expect(app.hintsShown == "Esc", "no pad in use: the guide names Esc alone, not \"" + app.hintsShown + "\"");
+	const struct { Uint16 vendor, product; const char* what; std::string shown; } PADS[] = {
+		{ 0x045E, 0x0B12, "an Xbox pad", std::string("LB RB A B ") + ICON_HOUSE },
+		{ 0x054C, 0x0CE6, "a PlayStation pad", "L1 R1 Cross Circle PS" },
+		{ 0x057E, 0x2009, "a Switch pad", std::string("L R B A ") + ICON_HOUSE } };
+	for(const auto& p : PADS)
+	{
+		SDL_Gamepad* pad = padOf(p.vendor, p.product);
+		expect(pad != nullptr, std::string("a virtual pad is ") + p.what);
+		if(!pad) continue;
+		app.pads[0] = pad;
+		std::string names;
+		for(const PadBinding& b : defaultPadMap().bind) names += bindingLabel(pad, b) + ",";
+		expect(names.find("dp") == std::string::npos && names.find("trigger") == std::string::npos && names.find("shoulder") == std::string::npos
+			&& names.find("D-pad up,") != std::string::npos, std::string(p.what) + "'s bindings are in words: " + names);
+		// Plugged in and not touched, or a trigger resting at its end: still the keyboard's (Sebas, 27-12-2026: "seguis
+		// dejando los botones como si estuviera un control conectado").
+		SDL_Event event{};
+		event.type = SDL_EVENT_GAMEPAD_ADDED;
+		event.gdevice.which = SDL_GetGamepadID(pad);
+		hintDevice(app, event);
+		event = SDL_Event{};
+		event.type = SDL_EVENT_GAMEPAD_AXIS_MOTION;
+		event.gaxis.which = SDL_GetGamepadID(pad);
+		event.gaxis.axis = SDL_GAMEPAD_AXIS_RIGHT_TRIGGER;
+		event.gaxis.value = 32767;
+		hintDevice(app, event);
+		frame(app);
+		expect(app.hintsShown == "Esc", std::string(p.what) + " plugged in and not used: \"" + app.hintsShown + "\"");
+		event = SDL_Event{};
+		event.type = SDL_EVENT_GAMEPAD_BUTTON_DOWN;
+		event.gbutton.which = SDL_GetGamepadID(pad);
+		hintDevice(app, event);
+		frame(app);
+		expect(app.hintsShown == p.shown, std::string(p.what) + "'s names: \"" + app.hintsShown + "\"");
+		event.type = SDL_EVENT_MOUSE_MOTION;
+		hintDevice(app, event);
+		frame(app);
+		expect(app.hintsShown == "Esc", "the mouse moved: the keyboard's again");
+		app.pads[0] = nullptr;
+		SDL_CloseGamepad(pad);
+	}
+}
+
 int main(int argc, char** argv)
 {
 	const fs::path folder = fs::path(argc > 1 ? argv[1] : ".") / "guide";
@@ -183,6 +280,12 @@ int main(int argc, char** argv)
 	expect(app.guideOpen && core.paused(), "the guide opens and the game pauses");
 	const ImRect tab = focused();
 	expect(tab.GetWidth() > 0.0f, "the pad's focus is in the guide (" + where(tab) + ")");
+	hints(app);
+	ImGui_ImplNull_NewFrame();
+	ImGui::NewFrame();
+	iconsCentred(app.fonts.ui);
+	ImGui::Render();
+	for(int i = 0; i < SETTLE_FRAMES; i++) frame(app);
 
 	// The pointer switches the tab too (Sebas, 30-11-2026: "en el menú de pausa no podés alternar las opciones con
 	// el mouse"): RB puts the guide on its second tab, and a click on the first tab's label brings it back.

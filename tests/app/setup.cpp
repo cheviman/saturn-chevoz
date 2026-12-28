@@ -3,9 +3,9 @@
  *    Description:  The first screen (ui_gallery.h's drawSetup, #137) on ImGui's null backends with the real fonts:
  *                  the BIOS, the folder and the disc can all be set, in either order, without the screen leaving;
  *                  only its own buttons leave it. Driven by the pad alone and by the pointer alone.
- *    Version:      0.1.0
+ *    Version:      0.1.1
  *    Created:      30-11-2026
- *    Modified:     22-12-2026 (over the window of today)
+ *    Modified:     27-12-2026 (0.1.1: the marks, #371), 22-12-2026 (over the window of today)
  *    Author:       Sebastian Toyos
  */
 
@@ -214,6 +214,31 @@ int main()
 		s.settle();
 		const SetupActions a = s.click(COLUMN_X + COLUMN_W * 0.25f, GO_Y);
 		expect(a.playDisc && count(a) == 1, "4. a BIOS and a disc: the one button plays it");
+	}
+
+	// 5. The bottom bar names a pad's buttons only while one is in use (#371).
+	{
+		Screen s{app};
+		s.model.padConnected = true;
+		s.settle();
+		expect(app.hintsShown.empty(), "5. a pad plugged in and not used: no pad buttons, not \"" + app.hintsShown + "\"");
+		SDL_InitSubSystem(SDL_INIT_GAMEPAD);
+		SDL_VirtualJoystickDesc desc;
+		SDL_INIT_INTERFACE(&desc);
+		desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+		desc.vendor_id = 0x054C;                         // a PlayStation 5's
+		desc.product_id = 0x0CE6;
+		desc.naxes = SDL_GAMEPAD_AXIS_COUNT;
+		desc.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
+		const SDL_JoystickID id = SDL_AttachVirtualJoystick(&desc);
+		SDL_Gamepad* pad = id ? SDL_OpenGamepad(id) : nullptr;
+		expect(pad != nullptr, "5. a virtual pad opens");
+		app.hintPad = pad;
+		s.settle();
+		expect(app.hintsShown == "Cross Options", "5. the pad in use, by its own names: \"" + app.hintsShown + "\"");
+		app.hintPad = nullptr;
+		if(pad) SDL_CloseGamepad(pad);
+		SDL_Quit();
 	}
 
 	ImGui_ImplNullRender_Shutdown();

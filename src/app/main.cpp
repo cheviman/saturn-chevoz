@@ -3,9 +3,9 @@
  *    Description:  chevoz, the native emulator with a window (#88): SDL3 for the window, audio, gamepads and file
  *                  dialogs, SDL_GPU to present, Dear ImGui for the menus; the machine runs on its own thread. The
  *                  gallery (#90) is the first screen once a library folder is chosen; before, the set up screen (#137).
- *    Version:      0.5.4
+ *    Version:      0.5.5
  *    Created:      29-11-2026
- *    Modified:     27-12-2026 (0.5.4: reading the library again, #368; the frame rate in the title, #370), 27-12-2026 (0.5.3: the in-game bar's strip above the picture, #366), 27-12-2026 (0.5.2: paths taken as UTF-8, #356), 26-12-2026 (0.5.1: --sci-port, #348), 22-12-2026 (#137: the set up screen), 18-12-2026 (0.4.8: the open stall after the new-window fallback, #293; 0.4.7: Direct3D 12's software
+ *    Modified:     27-12-2026 (0.5.5: the pad in use, #371), 27-12-2026 (0.5.4: reading the library again, #368; the frame rate in the title, #370), 27-12-2026 (0.5.3: the in-game bar's strip above the picture, #366), 27-12-2026 (0.5.2: paths taken as UTF-8, #356), 26-12-2026 (0.5.1: --sci-port, #348), 22-12-2026 (#137: the set up screen), 18-12-2026 (0.4.8: the open stall after the new-window fallback, #293; 0.4.7: Direct3D 12's software
  *                  adapter, WARP, on request or when the GPU fails before the first frame, #293; 0.4.6: a lost GPU
  *                  device ends the window with a message, not a crash, #293),
  *                  17-12-2026 (0.4.5: the window opens without sound when SDL's audio can't start, cheviman/saturn-fullset#866),
@@ -32,6 +32,7 @@
 #include "app/region_check.h"
 #include "app/texture_cache.h"
 #include "app/ui_gallery.h"
+#include "app/ui_hints.h"
 #include "app/ui_theme.h"
 #include "app/ui_settings.h"
 #include "app/ui_user.h"
@@ -479,6 +480,7 @@ namespace app
 				else if(kind == "notice") ok = value.empty() ? app.notice.empty() : lowerText(app.notice).find(lowerText(value)) != std::string::npos;
 				else if(kind == "settings") ok = app.settingsPageOpen == (value == "1");
 				else if(kind == "keyboard") ok = gallery.keyboardOpen == (value == "1");
+				else if(kind == "hints") ok = app.hintsShown == value;   // "" for none, "Esc", a pad's marks
 				else if(kind == "tab") ok = gallery.tab == std::atoi(value.c_str());
 				else if(kind == "favourite")
 				{
@@ -504,6 +506,7 @@ namespace app
 				mouseX = x * (scale > 0.0f ? scale : 1.0f);
 				mouseY = y * (scale > 0.0f ? scale : 1.0f);
 				mouseOwned = true;
+				app.hintPad = nullptr;   // as hintDevice after SDL's own mouse event
 				wait = PRESS_GAP;
 			}
 			else if(verb == "click" || verb == "dclick")
@@ -1026,6 +1029,7 @@ namespace app
 				while(SDL_PollEvent(&event))
 				{
 					ImGui_ImplSDL3_ProcessEvent(&event);
+					hintDevice(app, event);
 					// SDL's quit after the window's close request is the window closing; alone, a signal (SIGINT, SIGTERM).
 					if(event.type == SDL_EVENT_QUIT) { done = true; if(std::strcmp(endedBy, "the window closed") != 0) endedBy = "SDL's quit event (a signal, or the system)"; }
 					if(event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED && event.window.windowID == SDL_GetWindowID(window)) { done = true; endedBy = "the window closed"; }
