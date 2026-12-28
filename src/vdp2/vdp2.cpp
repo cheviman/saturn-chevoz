@@ -214,6 +214,9 @@ void Vdp2::copyComposeInput(const Vdp2& from)
 	this->_resize(from.width, from.height);
 	this->_rotLatch = from._rotLatch;
 	this->lineRegisters = from.lineRegisters;
+	this->_rotLatchBefore = from._rotLatchBefore;
+	this->lineRegistersBefore = from.lineRegistersBefore;
+	this->lineField = from.lineField;
 	this->layersOff = from.layersOff;
 	this->ignorePriority = from.ignorePriority;
 	this->bandStart = from.bandStart;
@@ -2617,6 +2620,8 @@ Vdp2::LayerConfig Vdp2::_configRBG1(int colorMode, bool vramBig)
 #define VDP2_BGON_ROTATION 0x30
 // TVMD LSMD (180000H bits 7-6, TV screen mode register; p.16): 3 = double-density interlace, as render() tests it
 #define VDP2_TVMD_LSMD_DOUBLE 3
+// TVSTAT (180004H) ODD, bit 1: the field being scanned is the odd one (p.22)
+#define VDP2_TVSTAT_ODD 0x0002
 
 Vdp2::LayerConfig::RotationParams Vdp2::_readTableRotation(int which)
 {
@@ -2722,11 +2727,14 @@ Vdp2::LayerConfig::RotationParams Vdp2::_readTableRotation(int which)
 	return rot;
 }
 
-// #26. The frame starts (VBlank-IN): no line of it has read the rotation tables yet.
+// #26. The frame starts (VBlank-IN): no line of it has read the rotation tables yet. What the last frame's lines read
+// is kept for the other field of double-density interlace (#360).
 //ok, 22-11-2026
 void Vdp2::rotationFrameStart()
 {
+	this->_rotLatchBefore.swap(this->_rotLatch);
 	for(RotationLatch& lt : this->_rotLatch) lt.valid = false;
+	this->lineRegistersBefore.swap(this->lineRegisters);
 	this->lineRegisters.clear();
 }
 
@@ -2740,7 +2748,14 @@ void Vdp2::latchRegisterLine(int line)
 {
 	if(line < 0 || (line > 0 && this->lineRegisters.empty())) return;
 	const uint8_t* now = this->bus->vdp2Regs.data() + VDP2_LINE_REGS_FIRST;
-	if(line == 0) this->lineRegisters.clear();
+	if(line == 0)
+	{
+		this->lineRegisters.clear();
+		// #360: in double density the V counter's line is 2 x V + VCT0, and VCT0 is 0 in the odd field (ST-058-R2,
+		// VCNT), which TVSTAT's ODD names (p.22): the odd field scans the picture's lines 0, 2, 4...
+		//? Not measured on a console, nor which field comes first (SystemBus::vblankOut).
+		this->lineField = (this->bus->tvstat & VDP2_TVSTAT_ODD) ? 0 : 1;
+	}
 	else if(!std::memcmp(this->lineRegisters.back().regs.data(), now, VDP2_LINE_REGS_END - VDP2_LINE_REGS_FIRST)) return;
 	this->lineRegisters.push_back({line, {}});
 	std::memcpy(this->lineRegisters.back().regs.data(), now, VDP2_LINE_REGS_END - VDP2_LINE_REGS_FIRST);
@@ -2779,23 +2794,28 @@ void Vdp2::latchRotationLine(int line)
 //? or reset, p.157), so it is read on every line here. Mednafen (ss/vdp2.c, FetchRotParams) instead
 //? clears it after each line's read, so a write reaches one line only, and reloads the three at line 0
 //? the same way; until the console says which, the manual's reading is the one taken.
-//? Double-density interlace is left out (false: the frame-end read, as before #26): which latch is
-//? which line of the 448 is not modelled.
+// In double-density interlace a latch is a field's line, two of the picture's: the field this render() draws takes
+// this frame's latches when the display scanned it, and the last frame's otherwise (#360), indexed by the field's line
+// as Vcnt is (_renderRBG).
 //ok, 22-11-2026
 bool Vdp2::_rotationRows(std::vector<LayerConfig::RotationParams> rows[2])
 {
-	if(((this->_r(0x00) >> 6) & 0x3) == VDP2_TVMD_LSMD_DOUBLE) return false;
-	if(static_cast<int>(this->_rotLatch.size()) < this->height) return false;
-	for(int j = 0; j < this->height; j++)
-		if(!this->_rotLatch[j].valid) return false;
+	const int tvmd = this->_r(0x00);
+	const bool doubleDensity = !(tvmd & VDP2_TVMD_HRESO_EXCLUSIVE) && ((tvmd >> 6) & 0x3) == VDP2_TVMD_LSMD_DOUBLE;
+	const int lines = this->height >> (doubleDensity ? 1 : 0);
+	const std::vector<RotationLatch>& latch =
+		(doubleDensity && (this->_fieldStart & 1) != this->lineField) ? this->_rotLatchBefore : this->_rotLatch;
+	if(static_cast<int>(latch.size()) < lines) return false;
+	for(int j = 0; j < lines; j++)
+		if(!latch[j].valid) return false;
 
 	double accX[2] = {}, accY[2] = {}, kaSum[2] = {};
 	uint32_t kaBase[2] = {};
-	rows[0].resize(this->height);
-	rows[1].resize(this->height);
-	for(int j = 0; j < this->height; j++)
+	rows[0].resize(lines);
+	rows[1].resize(lines);
+	for(int j = 0; j < lines; j++)
 	{
-		const RotationLatch& lt = this->_rotLatch[j];
+		const RotationLatch& lt = latch[j];
 		for(int k = 0; k < 2; k++)
 		{
 			LayerConfig::RotationParams r = lt.p[k];
@@ -2985,9 +3005,9 @@ void Vdp2::_renderRBG(const LayerConfig& layer)
 	{
 		if(perLine)
 		{
-			p = rows[layer.rot.which][j];
+			p = rows[layer.rot.which][j >> vcntShift];
 			pre = this->_preRotation(p);
-			if(hasP2) { p2 = rows[layer.rot2.which][j]; pre2 = this->_preRotation(p2); }
+			if(hasP2) { p2 = rows[layer.rot2.which][j >> vcntShift]; pre2 = this->_preRotation(p2); }
 		}
 		else
 		{

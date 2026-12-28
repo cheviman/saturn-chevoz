@@ -125,6 +125,10 @@ namespace saturn
 		// latchRotationLine grows it to the display line it reads.
 		s.ioEachMax(_rotLatch, walkRotationLatch, VDP2_MAX_HEIGHT, "VDP2 rotation latches");
 		s.ioEachMax(lineRegisters, walkLineRegisters, VDP2_MAX_HEIGHT, "VDP2 registers by line");
+		// #360: the last frame's, for double density's other field
+		s.ioEachMax(_rotLatchBefore, walkRotationLatch, VDP2_MAX_HEIGHT, "VDP2 rotation latches before");
+		s.ioEachMax(lineRegistersBefore, walkLineRegisters, VDP2_MAX_HEIGHT, "VDP2 registers by line before");
+		s.ioIndex(lineField, 2, "VDP2 lines' field");
 		// bus: wiring (machine::reset connects the bus again).
 		// spriteDots, _spriteLayer: cache (composeFrame publishes the dots from the VDP1's banks and render builds the
 		// sprite's config from the registers before every frame, #117).

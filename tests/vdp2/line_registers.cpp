@@ -8,9 +8,14 @@
  *                  V-Blank-OUT and counts H-Blank-INs (SCU User's Manual), so the Nth is the one before line N.
  *                  Controls: each register alone changes the picture; a compare value the counter never reaches
  *                  leaves the first values' frame. The composing thread (#162) gives the same frame.
- *    Version:      0.1.0
+ *                  #360: the same at 320x448, double-density interlace. A field's line N is the picture's lines 2N and
+ *                  2N + 1, one of each field. With both fields written the picture splits at 2 x 105; written in the odd
+ *                  field only (TVSTAT's ODD), the odd field's lines (0, 2, 4...) split and the others are the first
+ *                  values', whichever field the last frame scanned. The core before fails both: the picture whole
+ *                  with the registers of the frame's end.
+ *    Version:      0.2.0
  *    Created:      26-12-2026
- *    Modified:     26-12-2026
+ *    Modified:     28-12-2026 (0.2.0: #360), 26-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "machine/machine.h"
@@ -36,6 +41,10 @@ namespace
 	// (bit 0 enables both timers), the interrupt status, whose bit a write of 0 clears.
 	constexpr uint32_t T0C = 0x25FE0090, T1MD = 0x25FE0098, IST = 0x25FE00A4;
 	constexpr uint8_t IST_VBLANK_IN = 0x01, IST_TIMER0 = 0x08;
+	// TVSTAT's ODD, bit 1 (ST-058-R2 p.22), and TVMD for 320x224 and, LSMD 11B, 320x448 (p.16)
+	constexpr uint32_t TVSTAT = 0x04;
+	constexpr uint8_t TVSTAT_ODD = 0x02;
+	constexpr uint16_t TV_224 = 0x8000, TV_448 = 0x80C0;
 
 	// VDP2 registers, ST-058-R2
 	constexpr uint32_t VDP2 = 0x25F80000;
@@ -114,8 +123,10 @@ namespace
 		}
 	};
 
-	// The program: every frame, `blank` at V-Blank-IN and `display` when timer 0 reaches `line`.
-	std::vector<uint8_t> rom(uint32_t line, const std::array<uint16_t, 5>& blank, const std::array<uint16_t, 5>& display)
+	// The program: every frame, `blank` at V-Blank-IN and `display` when timer 0 reaches `line`; with `oddOnly`, in the
+	// odd field only.
+	std::vector<uint8_t> rom(uint32_t line, const std::array<uint16_t, 5>& blank, const std::array<uint16_t, 5>& display,
+		bool oddOnly)
 	{
 		std::vector<uint8_t> out(ROM_BYTES, 0);
 		const uint32_t vectors[2] = { CODE_AT, RESET_SP };
@@ -131,7 +142,18 @@ namespace
 		if(line != NEVER)
 		{
 			p.wait(IST_TIMER0);
+			size_t skip = 0;
+			if(oddOnly)
+			{
+				p.load(1, VDP2 + TVSTAT);
+				p.code.push_back(0x6011);                                              // MOV.W @R1,R0
+				p.code.push_back(static_cast<uint16_t>(0xC800 | TVSTAT_ODD));          // TST #bit,R0: T when it is 0
+				skip = p.code.size();
+				p.code.push_back(0x8900);                                              // BT past the writes
+			}
 			for(size_t i = 0; i < WRITES.size(); i++) p.word(VDP2 + WRITES[i].reg, display[i]);
+			// BT's target is PC + 4 + 2 x disp
+			if(oddOnly) p.code[skip] |= static_cast<uint16_t>(p.code.size() - skip - 2);
 		}
 		const int back = static_cast<int>(top) - static_cast<int>(p.code.size()) - 2;
 		p.code.push_back(static_cast<uint16_t>(0xA000 | (back & 0xFFF)));   // BRA to the top
@@ -146,12 +168,12 @@ namespace
 		v[at + 1] = static_cast<uint8_t>(w & 0xFF);
 	}
 
-	// A 320x224 screen: NBG0 a 256 color 512x256 bitmap of vertical and slanted stripes over two pages of color RAM,
+	// A 320x224 or 320x448 screen: NBG0 a 256 color 512x256 bitmap of vertical and slanted stripes over two pages of color RAM,
 	// color offset B redder, and a sprite dot column in the VDP1's display bank.
-	void scene()
+	void scene(uint16_t tvmd)
 	{
 		const auto reg = [](uint32_t r, uint16_t v) { bus.writeWord(VDP2 + r, v); };
-		reg(TVMD, 0x8000);
+		reg(TVMD, tvmd);
 		reg(RAMCTL, 0x1000);           // CRMD 1: 2048 colors of 5 bits a channel
 		reg(CYCA0L, 0x44FF);           // NBG0's bitmap of 256 colors: two reads (Table 3.3)
 		reg(CYCA0L + 2, 0xFFFF);
@@ -187,14 +209,15 @@ namespace
 
 	struct Frame { std::vector<uint8_t> here, apart; };
 
-	// The third frame of the program, composed on this thread and on the composing thread.
-	Frame run(uint32_t line, const std::array<uint16_t, 5>& blank, const std::array<uint16_t, 5>& display)
+	// The last of `frames` of the program, the third by default, composed on this thread and on the composing thread.
+	Frame run(uint32_t line, const std::array<uint16_t, 5>& blank, const std::array<uint16_t, 5>& display,
+		uint16_t tvmd = TV_224, bool oddOnly = false, int frames = 3)
 	{
 		build();
-		const std::vector<uint8_t> program = rom(line, blank, display);
+		const std::vector<uint8_t> program = rom(line, blank, display, oddOnly);
 		applyBios("line_registers.bin", program.data(), program.size());
-		scene();
-		for(int f = 0; f < 3; f++) runFrame();
+		scene(tvmd);
+		for(int f = 0; f < frames; f++) runFrame();
 		sprite();
 		Frame out;
 		std::string error;
@@ -204,6 +227,22 @@ namespace
 			throw std::runtime_error(error);
 		out.here = vdp2->fb;
 		return out;
+	}
+
+	// A 448-line picture: `split`'s line y from `from` on where its field (y & 1) is one of `fields`' bits, `first`'s line
+	// anywhere else.
+	bool woven(const std::vector<uint8_t>& got, const std::vector<uint8_t>& first, const std::vector<uint8_t>& split,
+		int from, int fields)
+	{
+		constexpr size_t ROW = WIDTH * RGBA;
+		if(got.size() != 2 * HEIGHT * ROW || first.size() != got.size() || split.size() != got.size()) return false;
+		for(int y = 0; y < 2 * HEIGHT; y++)
+		{
+			const std::vector<uint8_t>& want = (y >= from && (fields & (1 << (y & 1)))) ? split : first;
+			if(std::memcmp(got.data() + static_cast<size_t>(y) * ROW, want.data() + static_cast<size_t>(y) * ROW, ROW))
+				return false;
+		}
+		return true;
 	}
 
 	bool rows(const std::vector<uint8_t>& a, const std::vector<uint8_t>& b, int first, int end)
@@ -241,6 +280,25 @@ int main()
 
 		// A second frame composed by parts and then one without a write: nothing of the parts is left.
 		check(rows(run(NEVER, first, first).here, a.here, 0, HEIGHT), "a frame without writes after one by parts is whole");
+
+		// #360: double-density interlace
+		const Frame da = run(NEVER, first, first, TV_448);
+		const Frame db = run(NEVER, then, then, TV_448);
+		check(woven(db.here, da.here, db.here, 0, 3) && !woven(da.here, db.here, db.here, 0, 0),
+			"448 lines: the two sets of values give two pictures");
+		check(woven(run(NEVER, first, then, TV_448).here, da.here, db.here, 0, 0),
+			"448 lines, control: a timer that never comes leaves the first values' picture");
+		const Frame both = run(TIMER_LINE, first, then, TV_448);
+		check(woven(both.here, da.here, db.here, 2 * n, 3), "448 lines: both fields split at line 210");
+		check(both.apart == both.here, "448 lines: the composing thread gives the same frame");
+		// two frame counts one apart, so the last frame's display scans each field once
+		for(int frames = 4; frames <= 5; frames++)
+		{
+			const Frame odd = run(TIMER_LINE, first, then, TV_448, true, frames);
+			const std::string at = "448 lines, " + std::to_string(frames) + " frames: ";
+			check(woven(odd.here, da.here, db.here, 2 * n, 1), at + "written in the odd field, only its lines split");
+			check(odd.apart == odd.here, at + "the composing thread gives the same frame");
+		}
 	}
 	catch(const std::exception& e)
 	{

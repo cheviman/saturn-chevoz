@@ -521,6 +521,12 @@ public:
         std::array<uint8_t, VDP2_LINE_REGS_END - VDP2_LINE_REGS_FIRST> regs{};
     };
     std::vector<LineRegisters> lineRegisters;
+    // #360: in double-density interlace a frame's display scans one field, and the picture's lines of the other keep
+    // what the frame before had at each of its lines: its registers and rotation tables, here. lineField is the
+    // parity (y & 1) of the picture's lines this frame's display scanned, so lineRegisters' and _rotLatch's.
+    std::vector<LineRegisters> lineRegistersBefore;
+    std::vector<RotationLatch> _rotLatchBefore;
+    int lineField = 0;
     // the VDP2 takes its registers for display line `line` (its HBlank-IN)
     void latchRegisterLine(int line);
     // The display lines render() draws, [lineFirst, lineEnd): all of them unless composeOn() draws the frame by

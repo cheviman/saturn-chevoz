@@ -611,6 +611,34 @@ namespace
 		});
 	}
 
+	// #360: in double density each field's lines take the tables as the frame that scanned it read them at that field's
+	// line: the last frame's lines all with Xst 0, this one's (TVSTAT's ODD: the picture's lines 0, 2, 4...) with Xst
+	// 8 from the field's line 112 on, RAXSTRE reading it each line.
+	void caseFieldTables()
+	{
+		Scene s = makeScene();
+		reg(s.bus, REG_TVMD, TVMD_320X224 | TVMD_DOUBLE_DENSITY);
+		reg(s.bus, REG_RPRCTL, RPRCTL_RAXSTRE);
+		for(int frame = 0; frame < 2; frame++)
+		{
+			w32(s.bus, ROT_TABLE + ROT_XST, 0);
+			s.vdp2->rotationFrameStart();
+			for(int j = 0; j < FRAME_H; j++)
+			{
+				if(frame == 1 && j == SPLIT_LINE) w32(s.bus, ROT_TABLE + ROT_XST, 8 * ONE);
+				s.vdp2->latchRotationLine(j);
+				s.vdp2->latchRegisterLine(j);
+			}
+		}
+		std::unique_ptr<saturn::Vdp2::Vdp2Config> cfg(s.vdp2->configFromRegisters());
+		s.vdp2->render(cfg.get());
+		s.vdp2->render(cfg.get());
+		check("rprctl_xst_double_density", s.vdp2.get(), [](int x, int y) -> int {
+			const bool moved = !(y & 1) && (y >> 1) >= SPLIT_LINE;
+			return ((((moved ? x + 8 : x) >> 3) & 1) == 0) ? IDX_EVEN : IDX_ODD;
+		}, FRAME_W, 2 * FRAME_H);
+	}
+
 	// #199: the frame of a screen mode; a double-density one is rasterized a field per render()
 	void renderMode(Scene& s, uint16_t tvmd)
 	{
@@ -778,6 +806,7 @@ int main()
 	caseScreenover0Control();
 	caseRprctlXst();
 	caseRprctlOffControl();
+	caseFieldTables();
 	// case 5: RAKLCE on, 2-word coefficients: line y's colour RAM address is the table's bits 10-7 and y's 7 bits
 	caseLineColour("coef_linecolour", KTCTL_RAKTE | KTCTL_RAKLCE, [](int, int y) -> int {
 		return static_cast<int>((LNCL_CRAM & LNCL_HIGH_MASK) | (static_cast<uint32_t>(y) & COEF_LC_MASK));

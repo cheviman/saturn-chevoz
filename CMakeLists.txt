@@ -457,7 +457,8 @@ endif()
 
 # VDP2 rotation against the manual's rules, with no case file (#26): screen-over 1 draws OVPNRA outside the
 # plane, a table changed between lines moves the lines below when RPRCTL reads Xst again, and a 2-word
-# coefficient's line colour data colours each line; each with its control.
+# coefficient's line colour data colours each line; each with its control. Each parameter's own plane size (#379) and,
+# in double-density interlace, each field's own tables (#360).
 add_executable(test_vdp2_rotation tests/vdp2/rotation.cpp)
 target_link_libraries(test_vdp2_rotation PRIVATE chevoz_core)
 add_test(NAME vdp2_rotation COMMAND test_vdp2_rotation)
@@ -483,7 +484,8 @@ add_executable(test_vdp2_line_tables tests/vdp2/line_tables.cpp)
 target_link_libraries(test_vdp2_line_tables PRIVATE chevoz_core)
 add_test(NAME vdp2_line_tables COMMAND test_vdp2_line_tables)
 # The VDP2's registers written during the display (#339): an SH-2 program writes five of them from the SCU's timer 0,
-# and the frame splits on that line; the controls and the composing thread.
+# and the frame splits on that line; the controls and the composing thread. In double-density interlace, each field's
+# lines with that field's registers (#360).
 add_executable(test_vdp2_line_registers tests/vdp2/line_registers.cpp)
 target_link_libraries(test_vdp2_line_registers PRIVATE chevoz_machine)
 add_test(NAME vdp2_line_registers COMMAND test_vdp2_line_registers)

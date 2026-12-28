@@ -3,9 +3,10 @@
  *    Description:  The frame's composition on a thread apart from the core (#162). htmlsaturn's vdp2-worker.js split
  *                  the VDP2's lines among web workers; here one thread takes the whole composition: the sprite's dots
  *                  and the VDP2's frame over them.
- *    Version:      0.3.0
+ *    Version:      0.4.0
  *    Created:      17-11-2026
- *    Modified:     27-12-2026 (#359: each line with the VDP2 memory it had)
+ *    Modified:     28-12-2026 (0.4.0: #360, double density's fields each with its lines' registers), 27-12-2026 (#359:
+ *                  each line with the VDP2 memory it had)
  *    Author:       Sebastian Toyos
  */
 
@@ -43,8 +44,9 @@ namespace vdp2_worker
 		return true;
 	}
 
-	// One run of display lines, [vdp2.lineFirst, vdp2.lineEnd), with the registers and memory the machine holds.
-	static bool composeRange(Vdp2& vdp2, Vdp1& vdp1, bool doubleDensity, bool& displayOff, std::string& error)
+	// One run of display lines, [vdp2.lineFirst, vdp2.lineEnd), with the registers and memory the machine holds; in double
+	// density the picture's lines of one field (y & 1), or of both at -1.
+	static bool composeRange(Vdp2& vdp2, Vdp1& vdp1, bool doubleDensity, int field, bool& displayOff, std::string& error)
 	{
 		std::unique_ptr<Vdp2::Vdp2Config> cfg(vdp2.configFromRegisters());
 		displayOff = cfg->displayOff;
@@ -55,10 +57,12 @@ namespace vdp2_worker
 		if(doubleDensity)
 		{
 			const int forced = vdp2.fieldForced;
-			vdp2.fieldForced = 0;
-			vdp2.render(cfg.get());
-			vdp2.fieldForced = 1;
-			vdp2.render(cfg.get());
+			for(int f = 0; f < 2; f++)
+			{
+				if(field >= 0 && f != field) continue;
+				vdp2.fieldForced = f;
+				vdp2.render(cfg.get());
+			}
 			vdp2.fieldForced = forced;
 		}
 		else
@@ -69,17 +73,16 @@ namespace vdp2_worker
 	// #339 and #359: a frame in whose display the program wrote registers, VRAM or colour RAM: each run of lines is
 	// composed with what its lines were given (Vdp2::latchRegisterLine, SystemBus::beamLineBegins). From the bottom up:
 	// the machine holds the last lines' memory, and each run above takes back the writes its lines did not see. The
-	// registers and the memory are left as they were found, and the log with them.
-	//? In double-density interlace the registers are the frame's end's, as before #339: which latch is which line of
-	//? the two fields is not modelled (as the rotation tables, #26). The memory is taken by the field's line, both lines
-	//? of the picture it becomes: the other field's lines are the last field's on a TV, not modelled either.
-	static bool composeByLines(Vdp2& vdp2, Vdp1& vdp1, bool doubleDensity, bool& displayOff, std::string& error)
+	// registers and the memory are left as they were found, and the log with them. `regs` are the runs' registers and
+	// `field` the lines of double density drawn (composeRange).
+	//? In double density the memory is taken by the display's field line, for both lines of the picture it becomes: the
+	//? memory the other field's lines had, on a TV the last field's, is not kept.
+	static bool composeByLines(Vdp2& vdp2, Vdp1& vdp1, bool doubleDensity, int field,
+		const std::vector<Vdp2::LineRegisters>& regs, bool& displayOff, std::string& error)
 	{
 		SystemBus& bus = *vdp2.bus;
 		std::vector<uint8_t>& bank = bus.vdp2Regs;
 		const std::vector<uint8_t> end = bank;
-		static const std::vector<Vdp2::LineRegisters> none;
-		const std::vector<Vdp2::LineRegisters>& regs = doubleDensity ? none : vdp2.lineRegisters;
 		std::vector<SystemBus::BeamWrite>& log = bus.beamLog;
 
 		// The display lines a run starts at, in order.
@@ -107,7 +110,7 @@ namespace vdp2_worker
 			vdp2.lineFirst = top;
 			vdp2.lineEnd = below;
 			bool off = false;
-			ok = composeRange(vdp2, vdp1, doubleDensity, off, error);
+			ok = composeRange(vdp2, vdp1, doubleDensity, field, off, error);
 			if(first) displayOff = off;
 			first = false;
 			below = top;
@@ -122,14 +125,33 @@ namespace vdp2_worker
 	bool composeOn(Vdp2& vdp2, Vdp1& vdp1, bool& displayOff, std::string& error)
 	{
 		const bool doubleDensity = ((vdp2._r(TVMD_AT) >> TVMD_LSMD_SHIFT) & TVMD_LSMD_MASK) == TVMD_LSMD_DOUBLE;
-		const std::vector<Vdp2::LineRegisters>& lines = vdp2.lineRegisters;
-		const bool registersMoved = !doubleDensity && !lines.empty() && (lines.size() > 1 ||
-			!std::equal(lines[0].regs.begin(), lines[0].regs.end(), vdp2.bus->vdp2Regs.begin() + VDP2_LINE_REGS_FIRST));
+		// whether some line was drawn with other registers than the frame's end's
+		const auto moved = [&vdp2](const std::vector<Vdp2::LineRegisters>& lines) {
+			return !lines.empty() && (lines.size() > 1 ||
+				!std::equal(lines[0].regs.begin(), lines[0].regs.end(), vdp2.bus->vdp2Regs.begin() + VDP2_LINE_REGS_FIRST));
+		};
+		// #360: double density's two fields have their lines' registers apart: the one this frame's display scanned, and
+		// the other, the last frame's. Each is composed by itself when either differs from the end's.
+		if(doubleDensity && (moved(vdp2.lineRegisters) || moved(vdp2.lineRegistersBefore)))
+		{
+			bool ok = true;
+			for(int f = 0; ok && f < 2; f++)
+			{
+				const bool scanned = f == vdp2.lineField;
+				bool off = false;
+				ok = composeByLines(vdp2, vdp1, doubleDensity, f, scanned ? vdp2.lineRegisters : vdp2.lineRegistersBefore,
+					off, error);
+				if(scanned) displayOff = off;
+			}
+			return ok;
+		}
+		static const std::vector<Vdp2::LineRegisters> none;
+		const bool registersMoved = !doubleDensity && moved(vdp2.lineRegisters);
 		if(registersMoved || !vdp2.bus->beamLog.empty())
-			return composeByLines(vdp2, vdp1, doubleDensity, displayOff, error);
+			return composeByLines(vdp2, vdp1, doubleDensity, -1, doubleDensity ? none : vdp2.lineRegisters, displayOff, error);
 
 		vdp1.publishSpriteWindow();   // the VDP2 reads the sprite window from the VDP1's display bank (#27)
-		return composeRange(vdp2, vdp1, doubleDensity, displayOff, error);
+		return composeRange(vdp2, vdp1, doubleDensity, -1, displayOff, error);
 	}
 
 	FrameComposer::FrameComposer() = default;
