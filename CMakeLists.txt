@@ -695,11 +695,12 @@ if(Python3_Interpreter_FOUND)
 	add_test(NAME cart_netlink COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/cart/netlink.py
 		$<TARGET_FILE:chevoz_headless> ${CMAKE_CURRENT_BINARY_DIR}/cart-netlink-test)
 	# The NetLink's save state (#355): every mode saved and loaded goes on the same, every value the code can't have
-	# saved is refused, and no loaded one keeps run() from ending; the timeout is that failure's.
+	# saved is refused, and no loaded one keeps run() from ending; the timeout is that failure's, past the 804 s a
+	# 2-core Mac of 2014 takes (35 s on the development PC).
 	add_executable(test_cart_netlink_state tests/cart/netlink_state.cpp)
 	target_link_libraries(test_cart_netlink_state PRIVATE chevoz_machine)
 	add_test(NAME cart_netlink_state COMMAND test_cart_netlink_state ${CMAKE_CURRENT_BINARY_DIR})
-	set_tests_properties(cart_netlink_state PROPERTIES TIMEOUT 600)
+	set_tests_properties(cart_netlink_state PROPERTIES TIMEOUT 1800)
 	# #319: the SCSP's slots as the chip runs them, through the MCP, on a boot ROM that keys one on and off: its level
 	# against the console's envelope rates and its position, segment and level against $408's. Reading at every frame
 	# leaves the plain run's state.
