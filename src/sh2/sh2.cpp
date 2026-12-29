@@ -11,6 +11,7 @@
  */
 #include "sh2/sh2-ops.h"
 
+#include <cstddef>
 #include <cstdio>
 #include <cstring>
 #include <cmath>

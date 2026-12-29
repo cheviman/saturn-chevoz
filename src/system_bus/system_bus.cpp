@@ -43,6 +43,7 @@
 #include "vdp2/vdp2.h"
 #include "vdp2_worker/vdp2_worker.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <iostream>

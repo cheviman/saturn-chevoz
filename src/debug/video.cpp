@@ -15,6 +15,7 @@
 #include "vdp1/vdp1.h"
 #include "vdp2/vdp2.h"
 
+#include <cstddef>
 #include <algorithm>
 #include <map>
 #include <memory>

@@ -131,8 +131,9 @@ def play(exe, bios, disc, frames, hashes, env, cwd=None):
 	"""One run with no window: the frames composed as the window composes them."""
 	run([exe, "--bios", bios, "--disc", disc, "--frames", str(frames), "--frame-hashes", hashes], env, cwd=cwd)
 	said = hashes.read_bytes()
-	if said.count(b"\n") != frames:
-		raise PackageError(f"{disc}: {said.count(b'\n')} frames of {frames}")
+	lines = said.count(b"\n")   # apart: Python before 3.12 takes no backslash in an f-string
+	if lines != frames:
+		raise PackageError(f"{disc}: {lines} frames of {frames}")
 	return said
 
 
