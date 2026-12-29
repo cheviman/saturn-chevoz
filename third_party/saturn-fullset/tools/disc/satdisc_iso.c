@@ -6,9 +6,12 @@
  *                  ending the process. The audio tracks' files and the cue, moved from satdisc.c, and a disc's kit
  *                  made into its image (#918), for a game's disc maker that compiles these sources in. MIT, as the
  *                  rest of tools/ (satdisc_iso.h).
- *    Version:      0.10.0
+ *    Version:      0.13.0
  *    Created:      17-11-2026
- *    Modified:     27-12-2026 (0.10.0: satdisc_kit_image_without, #1099);
+ *    Modified:     28-12-2026 (0.13.0: a kit's packed files and audio tracks of the player's, #1101);
+ *                  28-12-2026 (0.12.0: the kit lists its files and they are checked, #1103);
+ *                  28-12-2026 (0.11.0: the tracks beside the cue, <disc>-NN.bin, #1116);
+ *                  27-12-2026 (0.10.0: satdisc_kit_image_without, #1099);
  *                  24-12-2026 (0.9.0: the files in the order the game reads them, and a root file that would be read
  *                  as the program refused, #912);
  *                  21-12-2026 (0.8.0: a WAV's samples for an audio track, not its header, #494);
@@ -25,7 +28,6 @@
 #include <stdint.h>
 #include <stdarg.h>
 #include <setjmp.h>
-#include <errno.h>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -1157,14 +1159,6 @@ static int plain_is_file(const char *path) {
 	return attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY);
 }
 
-static int plain_make_dir(const char *path) {
-	wchar_t *w = plain_to_wide(path);
-	if (!w) return -1;
-	int r = _wmkdir(w);
-	free(w);
-	return r;
-}
-
 static void plain_remove(const char *path) {
 	wchar_t *w = plain_to_wide(path);
 	if (w) {
@@ -1180,10 +1174,6 @@ static FILE *plain_open(const char *path, const char *mode) {
 static int plain_is_file(const char *path) {
 	struct stat st;
 	return stat(path, &st) == 0 && S_ISREG(st.st_mode);
-}
-
-static int plain_make_dir(const char *path) {
-	return mkdir(path, 0777);
 }
 
 static void plain_remove(const char *path) {
@@ -1341,16 +1331,49 @@ int satdisc_track_file(const char *in_path, const char *out_path, char *error, s
 	return 0;
 }
 
+/* A track the player's tool left out (#1101): silence after the pregap, so the tracks after it keep their numbers. It
+   is 4 seconds long, the shortest a CD's track may be (IEC 60908). */
+static int track_silence(const char *out_path, char *error, size_t error_size) {
+	static const unsigned char silence[SATDISC_AUDIO_SECTOR_SIZE] = { 0 };
+	FILE *f = plain_open(out_path, PLAIN_MODE_WRITE);
+	if (!f) {
+		if (error && error_size) snprintf(error, error_size, "cannot create %s", out_path);
+		return 1;
+	}
+	int failed = 0;
+	for (int i = 0; i < SATDISC_AUDIO_PREGAP_SECTORS + SATDISC_AUDIO_SILENT_SECTORS; i++)
+		failed |= fwrite(silence, 1, sizeof(silence), f) != sizeof(silence);
+	failed |= fclose(f) != 0;
+	if (failed) {
+		plain_remove(out_path);
+		if (error && error_size) snprintf(error, error_size, "cannot write %s", out_path);
+		return 1;
+	}
+	return 0;
+}
+
+int satdisc_track_name(const char *disc, int number, char *out, size_t size) {
+	const int n = snprintf(out, size, "%s-%02d.bin", disc, number);
+	return n < 0 || (size_t)n >= size;
+}
+
 /* The cue as satdisc's cue command wrote it (#177): track 1 the image, then the audio files in their order, each
  * with its pregap. LF line ends on every system, so the file is opened in binary mode. */
-int satdisc_cue_file(const char *cue_path, const char *image_name, const char *audio_name,
-	const char *const *tracks, int track_count, char *error, size_t error_size) {
+int satdisc_cue_file(const char *cue_path, const char *image_name, const char *const *tracks, int track_count,
+	char *error, size_t error_size) {
 	if (track_count < 0 || track_count > SATDISC_AUDIO_TRACKS_MAX) {
 		if (error && error_size)
 			snprintf(error, error_size, "%d audio tracks; a disc holds tracks 1 to 99, so 98 at most",
 				track_count);
 		return 1;
 	}
+	/* Looked at before the cue is opened: a refusal leaves the one there was. */
+	for (int i = 0; i < track_count; i++)
+		if (strchr(tracks[i], '/') || strchr(tracks[i], '\\')) {
+			if (error && error_size)
+				snprintf(error, error_size, "%s: a track is a file beside the cue, not a path", tracks[i]);
+			return 1;
+		}
 	FILE *f = plain_open(cue_path, PLAIN_MODE_WRITE);
 	if (!f) {
 		if (error && error_size) snprintf(error, error_size, "cannot create %s", cue_path);
@@ -1363,7 +1386,7 @@ int satdisc_cue_file(const char *cue_path, const char *image_name, const char *a
 	char gap[16];
 	cue_pregap_time(gap, sizeof(gap));
 	for (int i = 0; i < track_count; i++) {
-		failed |= fprintf(f, "FILE \"%s/%s\" BINARY\n", audio_name, tracks[i]) < 0;
+		failed |= fprintf(f, "FILE \"%s\" BINARY\n", tracks[i]) < 0;
 		failed |= fprintf(f, "  TRACK %02d AUDIO\n", i + 2) < 0;
 		failed |= fprintf(f, "    INDEX 00 00:00:00\n") < 0;
 		failed |= fprintf(f, "    INDEX 01 %s\n", gap) < 0;
@@ -1406,16 +1429,320 @@ static void kit_error(char *error, size_t error_size, const char *fmt, ...) {
 	va_end(args);
 }
 
-/* The kit's file is a few lines: one past this is not a kit of these sources. */
-#define KIT_FILE_MAX 65536
+/* A track's file name, <disc>-NN.bin: a file name is 255 bytes at most on the file systems a disc is built on. */
+#define SATDISC_TRACK_NAME_MAX 256
+/* One past this is not a kit of these sources: a line for each of the disc's MAX_FILES files, of 256 bytes at most. */
+#define KIT_FILE_MAX (256 * MAX_FILES)
 /* The player's files one kit names: the disc's own limit, satdisc_iso.c's MAX_FILES. */
 #define KIT_PLAYERS_MAX MAX_FILES
+/* The files one kit lists: the disc folder's and the audio tracks' sources. */
+#define KIT_FILES_MAX (MAX_FILES + SATDISC_AUDIO_TRACKS_MAX)
+/* The reversed polynomial of CRC-32 (the one a .zip and zlib give). */
+#define CRC32_POLYNOMIAL 0xEDB88320u
+/* What a kit's file is read in. */
+#define KIT_BLOCK 65536
 
 /* A disc's kit as saturn_add_disc's <name>_kit target writes it (#918): the image step, for a player's tool that
  * finishes the disc with files of the player's own. */
 int satdisc_kit_image(const char *kit_dir, const char *cd_dir, time_t date, const char *out_dir, const char *name,
 	char *error, size_t error_size) {
 	return satdisc_kit_image_without(kit_dir, cd_dir, date, out_dir, name, NULL, 0, error, error_size);
+}
+
+uint32_t satdisc_crc32(uint32_t crc, const void *bytes, size_t size) {
+	const unsigned char *data = (const unsigned char *)bytes;
+	uint32_t table[256];
+	for (uint32_t i = 0; i < 256; i++) {
+		uint32_t c = i;
+		for (int bit = 0; bit < 8; bit++) c = c & 1 ? CRC32_POLYNOMIAL ^ (c >> 1) : c >> 1;
+		table[i] = c;
+	}
+	crc = ~crc;
+	for (size_t i = 0; i < size; i++) crc = table[(crc ^ data[i]) & 0xFF] ^ (crc >> 8);
+	return ~crc;
+}
+
+/* A file's size, and its CRC-32 when crc isn't NULL. Returns 0, or 1 when it isn't a file that can be read. */
+int satdisc_file_stamp(const char *path, unsigned long long *size, uint32_t *crc) {
+	if (!plain_is_file(path)) return 1;
+	FILE *f = plain_open(path, PLAIN_MODE_READ);
+	if (!f) return 1;
+	unsigned char *block = (unsigned char *)malloc(KIT_BLOCK);
+	unsigned long long total = 0;
+	uint32_t sum = 0;
+	size_t got;
+	int failed = !block;
+	/* (the size is counted too: ftell's long holds no file of 2 GB on Windows) */
+	while (!failed && (got = fread(block, 1, KIT_BLOCK, f)) > 0) {
+		total += got;
+		if (crc) sum = satdisc_crc32(sum, block, got);
+	}
+	failed |= ferror(f);
+	fclose(f);
+	free(block);
+	if (failed) return 1;
+	*size = total;
+	if (crc) *crc = sum;
+	return 0;
+}
+
+/* A kit's image.txt, read and taken apart: the pointers are into text. */
+typedef struct KitFile {
+	const char *path;       /* "cd/..." or "audio/...", as the line has it */
+	unsigned long long size;
+	uint32_t crc;
+} KitFile;
+
+/* "player audio/NN.raw NAME": a track of the audio tracks' that the player's tool adds, NN.raw, and the name the
+   game's list knows it by. */
+typedef struct KitPlayerTrack {
+	const char *file, *name;
+	int silent;             /* left out: written as silence */
+} KitPlayerTrack;
+
+typedef struct Kit {
+	unsigned char *text;
+	char **players, **tracks, **order;
+	KitFile *files;
+	KitPlayerTrack player_tracks[SATDISC_AUDIO_TRACKS_MAX];
+	int player_count, track_count, order_count, file_count, player_track_count;
+	SatdiscNames names;
+} Kit;
+
+static void kit_free(Kit *kit) {
+	free(kit->text);
+	free(kit->players);
+	free(kit->tracks);
+	free(kit->order);
+	free(kit->files);
+	memset(kit, 0, sizeof *kit);
+}
+
+/* A listed path: a file under cd/ or audio/, and no way out of them. */
+static int kit_listed_path(const char *path) {
+	if (strncmp(path, "cd/", 3) != 0 && strncmp(path, "audio/", 6) != 0) return 0;
+	if (strchr(path, '\\') || strstr(path, "//") || path[strlen(path) - 1] == '/') return 0;
+	for (const char *part = path; part; part = strchr(part, '/')) {
+		if (*part == '/') part++;
+		if (!strncmp(part, "..", 2) && (part[2] == '/' || !part[2])) return 0;
+	}
+	return 1;
+}
+
+/* "file <size> <crc32> <path>", the value after "file ". */
+static int kit_file_line(char *value, KitFile *file) {
+	char *end = NULL;
+	if (*value < '0' || *value > '9') return 1;
+	file->size = strtoull(value, &end, 10);
+	if (*end != ' ') return 1;
+	char *sum = end + 1;
+	if (strlen(sum) < 10 || sum[8] != ' ' || strspn(sum, "0123456789abcdef") != 8) return 1;
+	file->crc = (uint32_t)strtoul(sum, NULL, 16);
+	file->path = sum + 9;
+	return !kit_listed_path(file->path);
+}
+
+/* The kit's image.txt into *kit. Returns 0, or 1 with the reason in error, which starts with the file's name; the
+   caller frees *kit either way. */
+static int kit_read(const char *kit_dir, Kit *kit, char *error, size_t error_size) {
+	char kit_path[SATDISC_ERROR_MAX];
+	memset(kit, 0, sizeof *kit);
+	if (plain_fits(sizeof kit_path, snprintf(kit_path, sizeof kit_path, "%s/%s", kit_dir, SATDISC_KIT_NAME),
+		"the kit's file", error, error_size))
+		return 1;
+	FILE *f = plain_open(kit_path, PLAIN_MODE_READ);
+	if (!f) {
+		kit_error(error, error_size, "%s not found: not a disc kit (saturn_add_disc's <name>_kit target writes it)",
+			SATDISC_KIT_NAME);
+		return 1;
+	}
+	kit->text = (unsigned char *)malloc(KIT_FILE_MAX + 1);
+	kit->players = (char **)malloc(KIT_PLAYERS_MAX * sizeof(char *));
+	kit->tracks = (char **)malloc(SATDISC_AUDIO_TRACKS_MAX * sizeof(char *));
+	kit->order = (char **)malloc(MAX_FILES * sizeof(char *));
+	kit->files = (KitFile *)malloc(KIT_FILES_MAX * sizeof(KitFile));
+	if (!kit->text || !kit->players || !kit->tracks || !kit->order || !kit->files) {
+		fclose(f);
+		kit_error(error, error_size, "out of memory");
+		return 1;
+	}
+	size_t n = fread(kit->text, 1, KIT_FILE_MAX + 1, f);
+	int read_failed = ferror(f);
+	fclose(f);
+	if (read_failed || n > KIT_FILE_MAX) {
+		kit_error(error, error_size, read_failed ? "%s: cannot read it" : "%s: too long for a kit's file",
+			SATDISC_KIT_NAME);
+		return 1;
+	}
+	kit->text[n] = '\0';
+
+	/* The lines in the order they come. */
+	int have_names = 0, first = 1, ended = 0;
+	uint32_t sum = 0;
+	for (char *line = (char *)kit->text, *next; *line; line = next) {
+		char *nl = strchr(line, '\n');
+		next = nl ? nl + 1 : line + strlen(line);
+		if (nl) *nl = '\0';
+		size_t len = strlen(line);
+		/* CR LF too: a kit that went through an editor or git on Windows reads the same. */
+		if (len && line[len - 1] == '\r') line[--len] = '\0';
+		if (!len) continue;
+		if (ended) {
+			kit_error(error, error_size, "%s is cut or changed: lines after its end", SATDISC_KIT_NAME);
+			return 1;
+		}
+		/* "end" sums the lines before it, each with a LF, so it is taken before the line is split. */
+		const uint32_t before = sum;
+		sum = satdisc_crc32(satdisc_crc32(sum, line, len), "\n", 1);
+		char *value = NULL;
+		char *key = kit_split(line, &value);
+		if (first) {
+			/* The first line says which sources wrote the kit. Version 1 didn't list its files, so one that is missing
+			   or cut couldn't be seen: it is refused rather than passed (#1103). */
+			first = 0;
+			char *end = NULL;
+			long version = key && strcmp(key, "satdisc-kit") == 0 ? strtol(value, &end, 10) : 0;
+			if (!end || end == value || *end || version < 1) {
+				kit_error(error, error_size, "%s: not a disc kit (its first line is not satdisc-kit)", SATDISC_KIT_NAME);
+				return 1;
+			}
+			if (version < SATDISC_KIT_VERSION) {
+				kit_error(error, error_size, "%s: a kit of an older Janus, which doesn't list its files: build the kit "
+					"again", SATDISC_KIT_NAME);
+				return 1;
+			}
+			if (version > SATDISC_KIT_VERSION) {
+				kit_error(error, error_size, "%s: a newer Janus's kit needs its sources", SATDISC_KIT_NAME);
+				return 1;
+			}
+		} else if (key && strcmp(key, "names") == 0) {
+			if (have_names) {
+				kit_error(error, error_size, "%s: two names lines", SATDISC_KIT_NAME);
+				return 1;
+			}
+			have_names = 1;
+			if (strcmp(value, "level1") == 0) {
+				kit->names = SATDISC_NAMES_LEVEL1;
+			} else if (strcmp(value, "full") == 0) {
+				kit->names = SATDISC_NAMES_FULL;
+			} else {
+				kit_error(error, error_size, "%s: names \"%s\" is not level1 or full", SATDISC_KIT_NAME, value);
+				return 1;
+			}
+		} else if (key && strcmp(key, "order") == 0) {
+			/* A path of the disc folder: whether it is a file there, the image says. */
+			if (kit->order_count >= MAX_FILES) {
+				kit_error(error, error_size, "%s: more than %d order lines", SATDISC_KIT_NAME, MAX_FILES);
+				return 1;
+			}
+			kit->order[kit->order_count++] = value;
+		} else if (key && strcmp(key, "player") == 0 && strncmp(value, "audio/", 6) == 0) {
+			char *const file = value + 6;
+			char *const space = strchr(file, ' ');
+			if (space) *space = '\0';
+			if (!space || !kit_plain_name(file) || !kit_plain_name(space + 1) ||
+				kit->player_track_count >= SATDISC_AUDIO_TRACKS_MAX) {
+				kit_error(error, error_size, "%s: player \"%s\" is not a track of audio/ and its name, or one past %d",
+					SATDISC_KIT_NAME, value, SATDISC_AUDIO_TRACKS_MAX);
+				return 1;
+			}
+			kit->player_tracks[kit->player_track_count].file = file;
+			kit->player_tracks[kit->player_track_count++].name = space + 1;
+		} else if (key && strcmp(key, "player") == 0) {
+			/* A file the build packs (COMPRESSED) is a file of the root as any other to the image. */
+			if (strncmp(value, "packed/", 7) == 0) value += 7;
+			if (!kit_plain_name(value) || kit->player_count >= KIT_PLAYERS_MAX) {
+				kit_error(error, error_size, "%s: player \"%s\" is not a file of the disc folder's root, or one past %d",
+					SATDISC_KIT_NAME, value, KIT_PLAYERS_MAX);
+				return 1;
+			}
+			kit->players[kit->player_count++] = value;
+		} else if (key && strcmp(key, "track") == 0) {
+			if (!kit_plain_name(value) || kit->track_count >= SATDISC_AUDIO_TRACKS_MAX) {
+				kit_error(error, error_size, "%s: track \"%s\" is not a file of audio/, or one past %d", SATDISC_KIT_NAME,
+					value, SATDISC_AUDIO_TRACKS_MAX);
+				return 1;
+			}
+			kit->tracks[kit->track_count++] = value;
+		} else if (key && strcmp(key, "file") == 0) {
+			if (kit->file_count >= KIT_FILES_MAX || kit_file_line(value, &kit->files[kit->file_count])) {
+				kit_error(error, error_size, "%s is cut or changed: a file line that isn't one", SATDISC_KIT_NAME);
+				return 1;
+			}
+			kit->file_count++;
+		} else if (key && strcmp(key, "end") == 0) {
+			if (strlen(value) != 8 || strspn(value, "0123456789abcdef") != 8 || (uint32_t)strtoul(value, NULL, 16) != before) {
+				kit_error(error, error_size, "%s is cut or changed", SATDISC_KIT_NAME);
+				return 1;
+			}
+			ended = 1;
+		} else {
+			kit_error(error, error_size, "%s: \"%s%s%s\": these sources don't know this line: a newer Janus's kit needs "
+				"its sources", SATDISC_KIT_NAME, line, key ? " " : "", key ? value : "");
+			return 1;
+		}
+	}
+	if (first) {
+		kit_error(error, error_size, "%s: empty, not a disc kit", SATDISC_KIT_NAME);
+		return 1;
+	}
+	if (!ended) {
+		kit_error(error, error_size, "%s is cut or changed: it has no end line", SATDISC_KIT_NAME);
+		return 1;
+	}
+	if (!have_names) {
+		kit_error(error, error_size, "%s: no names line (level1 or full)", SATDISC_KIT_NAME);
+		return 1;
+	}
+	for (int i = 0; i < kit->player_track_count; i++) {
+		int at = 0;
+		while (at < kit->track_count && strcmp(kit->tracks[at], kit->player_tracks[i].file) != 0) at++;
+		if (at == kit->track_count) {
+			kit_error(error, error_size, "%s: player audio/%s has no track line", SATDISC_KIT_NAME,
+				kit->player_tracks[i].file);
+			return 1;
+		}
+	}
+	return 0;
+}
+
+/* Each file the kit lists: there, of its size and, with contents, of its CRC-32. The disc folder's are looked for in
+   cd_dir and the audio's in audio_dir; NULL for the kit's own. */
+static int kit_files_check(const Kit *kit, const char *kit_dir, const char *cd_dir, const char *audio_dir, int contents,
+	char *error, size_t error_size) {
+	for (int i = 0; i < kit->file_count; i++) {
+		const KitFile *file = &kit->files[i];
+		const char *folder = kit_dir, *within = file->path;
+		if (cd_dir && strncmp(within, "cd/", 3) == 0) {
+			folder = cd_dir;
+			within += 3;
+		} else if (audio_dir && strncmp(within, "audio/", 6) == 0) {
+			folder = audio_dir;
+			within += 6;
+		}
+		char path[SATDISC_ERROR_MAX];
+		if (plain_fits(sizeof path, snprintf(path, sizeof path, "%s/%s", folder, within), file->path, error, error_size))
+			return 1;
+		unsigned long long size = 0;
+		uint32_t crc = 0;
+		if (!plain_is_file(path)) {
+			kit_error(error, error_size, "%s is missing", file->path);
+			return 1;
+		}
+		if (satdisc_file_stamp(path, &size, contents ? &crc : NULL) || size != file->size || (contents && crc != file->crc)) {
+			kit_error(error, error_size, "%s is cut or changed", file->path);
+			return 1;
+		}
+	}
+	return 0;
+}
+
+int satdisc_kit_check(const char *kit_dir, int contents, char *error, size_t error_size) {
+	Kit kit;
+	const int failed = kit_read(kit_dir, &kit, error, error_size) ||
+		kit_files_check(&kit, kit_dir, NULL, NULL, contents, error, error_size);
+	kit_free(&kit);
+	return failed;
 }
 
 static int kit_named(const char *name, const char *const *names, int count) {
@@ -1427,186 +1754,125 @@ static int kit_named(const char *name, const char *const *names, int count) {
 /* The same, some of the player's files left out (#1099). */
 int satdisc_kit_image_without(const char *kit_dir, const char *cd_dir, time_t date, const char *out_dir,
 	const char *name, const char *const *without, int without_count, char *error, size_t error_size) {
-	char kit_path[SATDISC_ERROR_MAX], cd[SATDISC_ERROR_MAX], path[SATDISC_ERROR_MAX], ip[SATDISC_ERROR_MAX];
-	char iso[SATDISC_ERROR_MAX], audio_dir[SATDISC_ERROR_MAX], cue_path[SATDISC_ERROR_MAX];
-	char iso_name[SATDISC_ERROR_MAX], audio_name[SATDISC_ERROR_MAX];
-	unsigned char *buf = NULL;
-	char **players = NULL, **tracks = NULL, **order = NULL;
+	return satdisc_kit_image_player(kit_dir, cd_dir, NULL, date, out_dir, name, without, without_count, error,
+		error_size);
+}
+
+/* The same, the audio tracks looked for in a folder of the caller's (#1101). */
+int satdisc_kit_image_player(const char *kit_dir, const char *cd_dir, const char *audio_dir, time_t date,
+	const char *out_dir, const char *name, const char *const *without, int without_count, char *error,
+	size_t error_size) {
+	char cd[SATDISC_ERROR_MAX], path[SATDISC_ERROR_MAX], ip[SATDISC_ERROR_MAX];
+	char audio[SATDISC_ERROR_MAX];
+	char iso[SATDISC_ERROR_MAX], cue_path[SATDISC_ERROR_MAX];
+	char iso_name[SATDISC_ERROR_MAX];
+	char why[SATDISC_ERROR_MAX];
+	Kit kit;
 	int result = 1;
 
-	if (plain_fits(sizeof kit_path, snprintf(kit_path, sizeof kit_path, "%s/%s", kit_dir, SATDISC_KIT_NAME),
-		"the kit's file", error, error_size))
-		goto done;
-	FILE *f = plain_open(kit_path, PLAIN_MODE_READ);
-	if (!f) {
-		kit_error(error, error_size, "%s not found: not a disc kit (saturn_add_disc's %s_kit target writes it)",
-			kit_path, name);
-		goto done;
-	}
-	buf = (unsigned char *)malloc(KIT_FILE_MAX + 1);
-	players = (char **)malloc(KIT_PLAYERS_MAX * sizeof(char *));
-	tracks = (char **)malloc(SATDISC_AUDIO_TRACKS_MAX * sizeof(char *));
-	order = (char **)malloc(MAX_FILES * sizeof(char *));
-	if (!buf || !players || !tracks || !order) {
-		fclose(f);
-		kit_error(error, error_size, "out of memory");
-		goto done;
-	}
-	size_t n = fread(buf, 1, KIT_FILE_MAX + 1, f);
-	int read_failed = ferror(f);
-	fclose(f);
-	if (read_failed || n > KIT_FILE_MAX) {
-		kit_error(error, error_size, read_failed ? "cannot read %s" : "%s: too long for a kit's file", kit_path);
-		goto done;
-	}
-	buf[n] = '\0';
-
-	/* The lines in the order they come: the pointers are into buf, freed at the end. */
-	int player_count = 0, track_count = 0, order_count = 0, have_names = 0, first = 1;
-	SatdiscNames names = SATDISC_NAMES_LEVEL1;
-	for (char *line = (char *)buf, *next; *line; line = next) {
-		char *nl = strchr(line, '\n');
-		next = nl ? nl + 1 : line + strlen(line);
-		if (nl) *nl = '\0';
-		size_t len = strlen(line);
-		/* CR LF too: a kit that went through an editor or git on Windows reads the same. */
-		if (len && line[len - 1] == '\r') line[--len] = '\0';
-		if (!len) continue;
-		char *value = NULL;
-		char *key = kit_split(line, &value);
-		if (first) {
-			/* The first line says which sources wrote the kit: an older version is read as it was written, a newer
-			   one would carry what these sources can't do. */
-			first = 0;
-			char *end = NULL;
-			long version = key && strcmp(key, "satdisc-kit") == 0 ? strtol(value, &end, 10) : 0;
-			if (!end || end == value || *end || version < 1 || version > SATDISC_KIT_VERSION) {
-				kit_error(error, error_size, "%s: not a kit of these sources (its first line is not satdisc-kit 1 to %d): "
-					"a newer Janus's kit needs its sources", kit_path, SATDISC_KIT_VERSION);
-				goto done;
-			}
-		} else if (key && strcmp(key, "names") == 0) {
-			if (have_names) {
-				kit_error(error, error_size, "%s: two names lines", kit_path);
-				goto done;
-			}
-			have_names = 1;
-			if (strcmp(value, "level1") == 0) {
-				names = SATDISC_NAMES_LEVEL1;
-			} else if (strcmp(value, "full") == 0) {
-				names = SATDISC_NAMES_FULL;
-			} else {
-				kit_error(error, error_size, "%s: names \"%s\" is not level1 or full", kit_path, value);
-				goto done;
-			}
-		} else if (key && strcmp(key, "order") == 0) {
-			/* A path of the disc folder: whether it is a file there, the image says. */
-			if (order_count >= MAX_FILES) {
-				kit_error(error, error_size, "%s: more than %d order lines", kit_path, MAX_FILES);
-				goto done;
-			}
-			order[order_count++] = value;
-		} else if (key && strcmp(key, "player") == 0) {
-			if (!kit_plain_name(value) || player_count >= KIT_PLAYERS_MAX) {
-				kit_error(error, error_size, "%s: player \"%s\" is not a file of the disc folder's root, or one past %d",
-					kit_path, value, KIT_PLAYERS_MAX);
-				goto done;
-			}
-			players[player_count++] = value;
-		} else if (key && strcmp(key, "track") == 0) {
-			if (!kit_plain_name(value) || track_count >= SATDISC_AUDIO_TRACKS_MAX) {
-				kit_error(error, error_size, "%s: track \"%s\" is not a file of audio/, or one past %d", kit_path, value,
-					SATDISC_AUDIO_TRACKS_MAX);
-				goto done;
-			}
-			tracks[track_count++] = value;
-		} else {
-			kit_error(error, error_size, "%s: \"%s%s%s\": these sources don't know this line: a newer Janus's kit needs "
-				"its sources", kit_path, line, key ? " " : "", key ? value : "");
-			goto done;
-		}
-	}
-	if (first || !have_names) {
-		kit_error(error, error_size, first ? "%s: empty, not a disc kit" : "%s: no names line (level1 or full)",
-			kit_path);
+	if (kit_read(kit_dir, &kit, why, sizeof why)) {
+		kit_error(error, error_size, "%s/%s", kit_dir, why);
 		goto done;
 	}
 
 	/* The files left out go from the kit's lists, so a name that isn't in them was meant for another kit. */
-	for (int i = 0; i < without_count; i++)
-		if (!kit_named(without[i], (const char *const *)players, player_count)) {
-			kit_error(error, error_size, "%s: %s, left out, is not one of its player files", kit_path, without[i]);
+	for (int i = 0; i < without_count; i++) {
+		int is_track = 0;
+		for (int t = 0; t < kit.player_track_count; t++)
+			if (strcmp(kit.player_tracks[t].name, without[i]) == 0) is_track = kit.player_tracks[t].silent = 1;
+		if (!is_track && !kit_named(without[i], (const char *const *)kit.players, kit.player_count)) {
+			kit_error(error, error_size, "%s/%s: %s, left out, is not one of its player files or tracks", kit_dir,
+				SATDISC_KIT_NAME, without[i]);
 			goto done;
 		}
+	}
 	if (without_count) {
 		int kept = 0;
-		for (int i = 0; i < player_count; i++)
-			if (!kit_named(players[i], without, without_count)) players[kept++] = players[i];
-		player_count = kept;
+		for (int i = 0; i < kit.player_count; i++)
+			if (!kit_named(kit.players[i], without, without_count)) kit.players[kept++] = kit.players[i];
+		kit.player_count = kept;
 		kept = 0;
-		for (int i = 0; i < order_count; i++)
-			if (!kit_named(order[i], without, without_count)) order[kept++] = order[i];
-		order_count = kept;
+		for (int i = 0; i < kit.order_count; i++)
+			if (!kit_named(kit.order[i], without, without_count)) kit.order[kept++] = kit.order[i];
+		kit.order_count = kept;
 	}
 
 	/* The disc folder: the kit's cd/, or the caller's copy of it, where the player's files have been added. */
 	if (plain_fits(sizeof cd, cd_dir ? snprintf(cd, sizeof cd, "%s", cd_dir) : snprintf(cd, sizeof cd, "%s/cd", kit_dir),
-		"the disc folder", error, error_size))
+		"the disc folder", error, error_size) ||
+		plain_fits(sizeof audio,
+			audio_dir ? snprintf(audio, sizeof audio, "%s", audio_dir) : snprintf(audio, sizeof audio, "%s/audio", kit_dir),
+			"the audio's folder", error, error_size))
 		goto done;
+	/* Every file the kit lists, whole (#1103): where the image reads them. */
+	if (kit_files_check(&kit, kit_dir, cd, audio, 1, why, sizeof why)) {
+		kit_error(error, error_size, "%s: %s", kit_dir, why);
+		goto done;
+	}
 	/* Every file the player's tool adds has to be there: without one the disc would build and lack it, and the game
 	   fail later on the console. Nothing is written. */
-	for (int i = 0; i < player_count; i++) {
-		if (plain_fits(sizeof path, snprintf(path, sizeof path, "%s/%s", cd, players[i]), players[i], error,
+	for (int i = 0; i < kit.player_count; i++) {
+		if (plain_fits(sizeof path, snprintf(path, sizeof path, "%s/%s", cd, kit.players[i]), kit.players[i], error,
 			error_size))
 			goto done;
 		if (!plain_is_file(path)) {
 			kit_error(error, error_size, "%s lacks %s, a file the player's tool adds (PLAYER_FILES): the image would not "
-				"be the game's", cd, players[i]);
+				"be the game's", cd, kit.players[i]);
 			goto done;
 		}
 	}
 
-	/* The names the cue gives the image and the tracks' folder, beside it as the build's are (#177). */
+	/* Each track of the player's too: without one the disc would play silence or nothing where the game asks for it.
+	   One that isn't whole stereo samples is refused as it is written. */
+	for (int i = 0; i < kit.player_track_count; i++) {
+		if (kit.player_tracks[i].silent) continue;
+		if (plain_fits(sizeof path, snprintf(path, sizeof path, "%s/%s", audio, kit.player_tracks[i].file),
+			kit.player_tracks[i].file, error, error_size))
+			goto done;
+		if (!plain_is_file(path)) {
+			kit_error(error, error_size, "%s lacks %s (%s), a track the player's tool adds (PLAYER_TRACKS): the disc would "
+				"not be the game's", audio, kit.player_tracks[i].file, kit.player_tracks[i].name);
+			goto done;
+		}
+	}
+
+	/* The names the cue gives the image and the tracks, beside it as the build's are (#1116). */
 	if (plain_fits(sizeof ip, snprintf(ip, sizeof ip, "%s/%s", cd, SATDISC_IP_NAME), "the disc folder's IP.BIN",
 			error, error_size) ||
 		plain_fits(sizeof iso_name, snprintf(iso_name, sizeof iso_name, "%s.iso", name), "the image's name", error,
 			error_size) ||
-		plain_fits(sizeof audio_name, snprintf(audio_name, sizeof audio_name, "%s.audio", name), "the audio folder's name",
-			error, error_size) ||
 		plain_fits(sizeof iso, snprintf(iso, sizeof iso, "%s/%s", out_dir, iso_name), "the image", error, error_size) ||
-		plain_fits(sizeof audio_dir, snprintf(audio_dir, sizeof audio_dir, "%s/%s", out_dir, audio_name),
-			"the audio folder", error, error_size) ||
 		plain_fits(sizeof cue_path, snprintf(cue_path, sizeof cue_path, "%s/%s.cue", out_dir, name), "the cue", error,
 			error_size))
 		goto done;
-	SatdiscOrder files = { (const char *const *)order, order_count };
-	if (satdisc_iso_file_ordered(cd, ip, date, names, &files, iso, error, error_size) != 0)
+	SatdiscOrder files = { (const char *const *)kit.order, kit.order_count };
+	if (satdisc_iso_file_ordered(cd, ip, date, kit.names, &files, iso, error, error_size) != 0)
 		goto done;
 
-	/* The audio tracks in the kit's order, NN.bin from 01 as saturn_add_disc names them, and the cue that names them. */
-	char bin_bufs[SATDISC_AUDIO_TRACKS_MAX][8];
+	/* The audio tracks in the kit's order, numbered from 01 as saturn_add_disc numbers them, and the cue that names
+	   them. */
+	char bin_bufs[SATDISC_AUDIO_TRACKS_MAX][SATDISC_TRACK_NAME_MAX];
 	const char *bin_names[SATDISC_AUDIO_TRACKS_MAX];
-	if (track_count && plain_make_dir(audio_dir) != 0 && errno != EEXIST) {
-		kit_error(error, error_size, "cannot create %s", audio_dir);
-		goto done;
-	}
-	for (int i = 0; i < track_count; i++) {
+	for (int i = 0; i < kit.track_count; i++) {
 		char src[SATDISC_ERROR_MAX], dst[SATDISC_ERROR_MAX];
-		snprintf(bin_bufs[i], sizeof bin_bufs[i], "%02d.bin", i + 1);
+		if (satdisc_track_name(name, i + 1, bin_bufs[i], sizeof bin_bufs[i])) {
+			kit_error(error, error_size, "a track's name is too long: %s", name);
+			goto done;
+		}
 		bin_names[i] = bin_bufs[i];
-		if (plain_fits(sizeof src, snprintf(src, sizeof src, "%s/audio/%s", kit_dir, tracks[i]), tracks[i], error,
+		int silent = 0;
+		for (int t = 0; t < kit.player_track_count; t++)
+			if (kit.player_tracks[t].silent && strcmp(kit.player_tracks[t].file, kit.tracks[i]) == 0) silent = 1;
+		if (plain_fits(sizeof src, snprintf(src, sizeof src, "%s/%s", audio, kit.tracks[i]), kit.tracks[i], error,
 				error_size) ||
-			plain_fits(sizeof dst, snprintf(dst, sizeof dst, "%s/%s", audio_dir, bin_names[i]), audio_dir, error,
+			plain_fits(sizeof dst, snprintf(dst, sizeof dst, "%s/%s", out_dir, bin_names[i]), bin_names[i], error,
 				error_size) ||
-			satdisc_track_file(src, dst, error, error_size) != 0)
+			(silent ? track_silence(dst, error, error_size) : satdisc_track_file(src, dst, error, error_size)) != 0)
 			goto done;
 	}
-	result = satdisc_cue_file(cue_path, iso_name, audio_name, bin_names, track_count, error, error_size);
+	result = satdisc_cue_file(cue_path, iso_name, bin_names, kit.track_count, error, error_size);
 
 done:
-	free(buf);
-	free(players);
-	free(order);
-	free(tracks);
+	kit_free(&kit);
 	return result;
 }

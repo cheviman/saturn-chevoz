@@ -8,9 +8,9 @@ Description:  A path that is neither a disc nor a folder (#233): chevoz_headless
               was mastered from, so a refusal is the path's, not a broken disc or headless. The disc is satdisc's
               iso and cue (as the SDK masters one) of mcp.py's disc folder; the BIOS is mcp.py's boot ROM, which
               never reads the disc.
-Version:      0.1.0
+Version:      0.1.1
 Created:      10-12-2026
-Modified:     10-12-2026
+Modified:     29-12-2026 (0.1.1: satdisc cue's arguments since cheviman/saturn-fullset#1116)
 Author:       Sebastian Toyos
 
 Usage: not_a_disc.py <chevoz_headless> <satdisc> <work folder>
@@ -58,10 +58,9 @@ def main():
 	source = os.path.join(work, "game.cd")
 	mcp.disc_folder(source)
 	disc = os.path.join(work, "disc")
-	audio = os.path.join(disc, "audio")   # empty: the cue holds the data track alone
-	os.makedirs(audio)
+	os.makedirs(disc)
 	for cmd in ([satdisc, "iso", source, os.path.join(source, "IP.BIN"), disc, "game"],
-			[satdisc, "cue", audio, os.path.join(disc, "game.iso")]):
+			[satdisc, "cue", os.path.join(disc, "game.iso")]):   # no track named: the data track alone
 		made = subprocess.run(cmd, capture_output=True, text=True, errors="replace")
 		if made.returncode != 0:
 			print("FAIL %s exited %d: %s" % (" ".join(cmd), made.returncode, made.stderr.strip()))
