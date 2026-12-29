@@ -17,10 +17,11 @@ Janus program is tested on.
 
 ## Get it
 
-- **With Janus:** [the 0.1.0 package](https://github.com/cheviman/saturn-fullset/releases/tag/v0.1.0) has chevoz inside,
-  for Windows, Linux and macOS. It is `chevoz` in the `bin` folder. What is here is newer: 0.1.0's window has fewer
-  menus.
-- **From this repository:** in [Building](#building).
+- **On its own:** [chevoz 0.1.0](https://github.com/cheviman/saturn-chevoz/releases/tag/v0.1.0), for Windows, Linux and
+  macOS (Intel). Unpack it and open `chevoz`.
+- **With Janus:** [the SDK's package](https://github.com/cheviman/saturn-fullset/releases/tag/v0.1.0) has chevoz inside,
+  in the `bin` folder, with `chevoz_headless`. Its window is older than the one above.
+- **From this repository:** in [Building](#building), with `chevoz_headless` and the libretro core.
 
 You need a Saturn BIOS image dumped from your own console. The first time it opens, chevoz asks for it and for the
 folder of your discs.
