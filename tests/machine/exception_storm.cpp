@@ -16,27 +16,52 @@
  *                  With the log's bound taken out the log passes LOG_BOUND in the first block, and the run stops
  *                  there rather than write gigabytes; with the bursts' budget taken out a block past frame 890
  *                  takes hundreds of times the first one.
- *    Version:      0.1.0
+ *                  The time is the thread's own on the processor, not the clock's: beside other programs a block
+ *                  of frames that waited its turn read 104 ms a frame against the first one's 6.7 and failed.
+ *    Version:      0.1.1
  *    Created:      03-12-2026
- *    Modified:     03-12-2026
+ *    Modified:     30-12-2026 (0.1.1: the thread's processor time, not the clock's)
  *    Author:       Sebastian Toyos
  */
 #include "machine/machine.h"
 
 #include <algorithm>
-#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <string>
 #include <vector>
 
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 namespace
 {
 	using namespace saturn::machine;
+
+	// The milliseconds this thread has had the processor. Windows counts them by its clock tick, 15.6 ms: a block of
+	// frames is some 200 ms or more.
+	double threadMs()
+	{
+#if defined(_WIN32)
+		FILETIME created, ended, kernel, user;
+		if(!GetThreadTimes(GetCurrentThread(), &created, &ended, &kernel, &user)) return 0.0;
+		const auto units = [](const FILETIME& t) { return (static_cast<uint64_t>(t.dwHighDateTime) << 32) | t.dwLowDateTime; };
+		return static_cast<double>(units(kernel) + units(user)) / 1e4;   // from units of 100 ns
+#else
+		timespec t{};
+		if(clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t) != 0) return 0.0;
+		return static_cast<double>(t.tv_sec) * 1e3 + static_cast<double>(t.tv_nsec) / 1e6;
+#endif
+	}
 
 	// The boot ROM's size (512 KB, 00000000H-0007FFFFH) and the vector table's (SH7604 manual, table 4.3: 4 bytes a
 	// vector, vectors 0-127 here). Power-on reset takes PC from vector 0 and SP from vector 1 (table 4.4).
@@ -106,15 +131,14 @@ int main(int argc, char** argv)
 
 	std::vector<double> blocks;
 	bool bounded = true;
-	auto blockStart = std::chrono::steady_clock::now();
+	double blockStart = threadMs();
 	for(int f = 0; f < frames && bounded; f++)
 	{
 		if(f == SLAVE_ON_FRAME) { bus.smpcSlaveOn = true; cpuSlave->turnOn(); }
 		runFrame();
 		if((f + 1) % BLOCK_FRAMES == 0)
 		{
-			const auto now = std::chrono::steady_clock::now();
-			blocks.push_back(std::chrono::duration<double, std::milli>(now - blockStart).count() / BLOCK_FRAMES);
+			blocks.push_back((threadMs() - blockStart) / BLOCK_FRAMES);
 			std::fflush(stderr);
 			const uintmax_t written = std::filesystem::file_size(logPath);
 			std::printf("frames %5d-%5d: %9.3f ms/frame, %llu bytes of alerts, master R15=%08X, slave R15=%08X\n",
@@ -122,7 +146,7 @@ int main(int argc, char** argv)
 				static_cast<unsigned>(cpu->r[15]), static_cast<unsigned>(cpuSlave->r[15]));
 			std::fflush(stdout);
 			bounded = written <= LOG_BOUND;
-			blockStart = std::chrono::steady_clock::now();
+			blockStart = threadMs();
 		}
 	}
 	check(!cpu->halted && !cpuSlave->halted, "control: both SH-2s still run their exception loops");
@@ -143,6 +167,7 @@ int main(int argc, char** argv)
 			"control: the storm's address errors were met, and some counted without their head");
 		const double first = blocks.empty() ? 0.0 : blocks.front();
 		const double slowest = blocks.empty() ? 0.0 : *std::max_element(blocks.begin(), blocks.end());
+		check(first > 0.0, "control: the first block's time was read");
 		check(!blocks.empty() && slowest <= first * FLAT_FACTOR, "the slowest block of " + std::to_string(BLOCK_FRAMES) +
 			" frames takes " + std::to_string(slowest) + " ms a frame, at most " + std::to_string(FLAT_FACTOR) +
 			" times the first one's " + std::to_string(first));
