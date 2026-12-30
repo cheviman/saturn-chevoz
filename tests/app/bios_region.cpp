@@ -4,9 +4,9 @@
  *                  name, the console's area from the Region setting, the notice when the disc isn't for it, the
  *                  one-colour frame and the no-picture notice, and the BIOSes of a folder. Pure functions over
  *                  synthetic headers and frames, and a folder the test writes.
- *    Version:      0.2.0
+ *    Version:      0.3.0
  *    Created:      30-11-2026
- *    Modified:     30-11-2026
+ *    Modified:     30-12-2026 (saturn-bios, by its own name)
  *    Author:       Sebastian Toyos
  */
 
@@ -58,6 +58,13 @@ int main(int argc, char** argv)
 		"a header the hash list doesn't know: accepted by it, with its area and no note");
 	c = checkBios(zeros.data(), zeros.size());
 	expect(c.verdict == BiosVerdict::NOT_A_BIOS && c.area == 0, "zeros: refused, no area");
+	std::vector<uint8_t> open = zeros;
+	std::memcpy(open.data() + 0x3A074, OPEN_BIOS_TEXT, std::strlen(OPEN_BIOS_TEXT));
+	c = checkBios(open.data(), open.size(), "saturn-bios.bin");
+	expect(c.verdict == BiosVerdict::OPEN_BIOS && c.name == "saturn-bios" && c.area == 0 && c.note.empty(),
+		"saturn-bios: taken by its own name, with no area");
+	open[0x3A074] = 0;
+	expect(checkBios(open.data(), open.size(), "saturn-bios.bin").verdict == BiosVerdict::NOT_A_BIOS, "its file name alone: refused");
 	c = checkBios(j.data(), 100);
 	expect(c.verdict == BiosVerdict::NOT_A_BIOS, "not 512 KB: refused");
 	int notes = 0;

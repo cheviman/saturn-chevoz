@@ -154,7 +154,7 @@ namespace
 	}
 
 	// The BIOS of `system` for the disc: among the dumps whose area the disc names, a measured one that draws first;
-	// without one, the first that draws. Empty path when the folder has none.
+	// without one, saturn-bios, which starts discs of every area, and then the first that draws. Empty path when the folder has none.
 	app::BiosFile chooseBios(const std::string& system, const std::string& discAreas)
 	{
 		app::BiosFile best;
@@ -163,6 +163,7 @@ namespace
 		{
 			int score = 0;
 			if(discAreas.find(f.check.area) != std::string::npos) score += 4;
+			if(f.check.verdict == app::BiosVerdict::OPEN_BIOS) score += 3;
 			if(f.check.note.empty()) score += 2;
 			if(f.check.verdict == app::BiosVerdict::KNOWN) score += 1;
 			if(score > bestScore) { bestScore = score; best = f; }

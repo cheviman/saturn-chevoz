@@ -5,7 +5,8 @@ instruction, over the Saturn's own chips and registers. It is for playing, and f
 chip is doing, stops where you ask, and lets gdb or an AI agent drive it. Windows, Linux and macOS.
 
 It is the emulator of [Janus](https://github.com/cheviman/saturn-fullset), the open SDK for the Saturn, and what every
-Janus program is tested on.
+Janus program is tested on. With [saturn-bios](https://github.com/cheviman/saturn-bios), an open boot ROM, it needs no BIOS from
+a console.
 
 ![chevoz's gallery with three games: Diablo, Sonic 2 and Sonic Rush](docs/img/gallery.png)
 
@@ -23,8 +24,20 @@ Janus program is tested on.
   in the `bin` folder, with `chevoz_headless`. Its window is older than the one above.
 - **From this repository:** in [Building](#building), with `chevoz_headless` and the libretro core.
 
-You need a Saturn BIOS image dumped from your own console. The first time it opens, chevoz asks for it and for the
-folder of your discs.
+You need a BIOS: [saturn-bios](https://github.com/cheviman/saturn-bios), [our own](#a-bios-of-our-own), or an image dumped from your
+console. The first time it opens, chevoz asks for it and for the folder of your discs.
+
+### A BIOS of our own
+
+**[saturn-bios](https://github.com/cheviman/saturn-bios)** is an open boot ROM for the Saturn, with none of Sega's code in it. It
+starts discs of every region, and has a menu of its own: saves, controllers, a music player and settings, in six languages.
+Download [`saturn-bios.bin`](https://github.com/cheviman/saturn-bios/releases) and give it to chevoz as its BIOS.
+
+![saturn-bios's menu in chevoz: six cubes on the water, the controllers' one raised](docs/img/saturn-bios.png)
+
+It is new: one commercial game has been tried on it, and [its page](https://github.com/cheviman/saturn-bios#what-starts-on-it) says what
+starts. **chevoz 0.1.0 takes it only in `chevoz_headless`:** its window and the libretro core say it isn't a Saturn BIOS. This
+repository's code takes it in the three, and so will the next version.
 
 ## Playing
 

@@ -706,6 +706,7 @@ namespace app
 		app.biosArea = check.area;
 		app.biosNote = check.note;
 		app.biosName = check.verdict == BiosVerdict::KNOWN ? check.name + " (a dump the emulator was measured with)"
+			: check.verdict == BiosVerdict::OPEN_BIOS ? check.name + " (the open boot ROM: discs of every region)"
 			: check.name + " (a Saturn BIOS, not one the emulator was measured with)";
 		// A dump games don't boot on says so the moment it is chosen (#130: Sebas chose 1.003 (J) by its file name,
 		// "Sega Saturn BIOS (Oct 12, 1994)", and every game stayed black with no word from the window, 30-11-2026).

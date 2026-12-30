@@ -3,10 +3,11 @@
  *    Description:  The BIOS the player supplies (#91, cheviman/saturn-recomp#5: an executable can't carry Sega's): recognised as one of
  *                  the dumps the emulator was measured with, or as a Saturn BIOS by its own header, or refused;
  *                  with the console's area its header gives and what the emulator showed with it (#130), and the
- *                  BIOSes of a folder, for the Settings page to offer them (Sebas, 30-11-2026).
- *    Version:      0.3.0
+ *                  BIOSes of a folder, for the Settings page to offer them (Sebas, 30-11-2026). saturn-bios, the open boot
+ *                  ROM, is one of them, by its own name in it: it has no header of Sega's (30-12-2026).
+ *    Version:      0.4.0
  *    Created:      29-11-2026
- *    Modified:     30-11-2026
+ *    Modified:     30-12-2026
  *    Author:       Sebastian Toyos
  */
 #pragma once
@@ -34,6 +35,10 @@ namespace app
 	const size_t BIOS_HEADER_AT = 0x800;
 	const size_t BIOS_VERSION_LENGTH = 10;   // "BTR_1.000U": the header as a version string
 	const size_t BIOS_AREA_AT = 0x809;       // 'U' on the US/EU dumps, 'J' on the Japanese ones
+	// What saturn-bios (github.com/cheviman/saturn-bios) writes first on the serial port, in the ROM since its 0.1.0.
+	// It has nothing at 800H that says what it is, and it looks at no disc's area: its own area is none.
+	const char* const OPEN_BIOS_TEXT = "saturn-bios: ";
+	const char* const OPEN_BIOS_NAME = "saturn-bios";
 	const uint32_t BIOS_FNV_BASIS = 0x811C9DC5u;   // FNV-1a 32, as --frame-hashes
 	const uint32_t BIOS_FNV_PRIME = 0x01000193u;
 
@@ -62,13 +67,13 @@ namespace app
 		{ 0xE6AE580Du, "GameNavi Hi-Saturn 1.03 (J)", "" },
 	};
 
-	enum class BiosVerdict { KNOWN, SATURN_HEADER, NOT_A_BIOS };
+	enum class BiosVerdict { KNOWN, SATURN_HEADER, OPEN_BIOS, NOT_A_BIOS };
 
 	struct BiosCheck
 	{
 		BiosVerdict verdict = BiosVerdict::NOT_A_BIOS;
 		std::string name;      // the known dump's name, or the header's version string, or why it was refused
-		char area = 0;         // the console's area the dump gives (biosArea), 0 when refused
+		char area = 0;         // the console's area the dump gives (biosArea), 0 when refused and for OPEN_BIOS
 		std::string note;      // KNOWN_BIOSES' note, empty for a dump games boot on
 	};
 
@@ -111,7 +116,14 @@ namespace app
 			result.area = biosArea(data, size, fileName);
 			return result;
 		}
-		result.name = "no Saturn BIOS header at 800H";
+		const std::string text = OPEN_BIOS_TEXT;
+		if(std::search(data, data + size, text.begin(), text.end()) != data + size)
+		{
+			result.verdict = BiosVerdict::OPEN_BIOS;
+			result.name = OPEN_BIOS_NAME;
+			return result;
+		}
+		result.name = "no Saturn BIOS header at 800H, and not saturn-bios";
 		return result;
 	}
 

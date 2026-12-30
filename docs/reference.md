@@ -21,7 +21,8 @@ How each chip stands and what checked it, every option of the programs, the test
 
 The build also makes `chevoz_libretro.dll`, `.so` or `.dylib` with `chevoz_libretro.info` beside it (#93,
 `CHEVOZ_LIBRETRO`, on by default): the same machine for RetroArch and the frontends built on libretro. Copy a 512 KB
-Saturn BIOS, under any name, into the frontend's system folder; the core takes the one for the disc's area. It loads
+Saturn BIOS, under any name, into the frontend's system folder; the core takes the one for the disc's area, and without
+one saturn-bios, which starts discs of every area. It loads
 `.cue`, `.iso`, `.bin`, `.img`, `.chd` and `.m3u` (multi-disc, changed with the frontend's disk control), with two
 digital pads (RetroPad B, A, R, Y, X, L, L2, R2 are the Saturn's A, B, C, X, Y, Z, L, R), save states, the backup
 memory in the frontend's saves and, for a backup cartridge, in `<content>.cart.bkr` beside it. Core options: region,

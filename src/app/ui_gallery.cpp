@@ -901,7 +901,7 @@ namespace app
 		const ImVec2 head = ImGui::GetCursorScreenPos();
 		dl->AddText(app.fonts.uiBold, SIZE_NAME * k, head, theme::TEXT, "Set up chevoz");
 		textAt(dl, app.fonts.ui, SIZE_CARD, k, ImVec2(head.x, head.y + SETUP_SUBTITLE_Y * k), theme::MUTED,
-			"chevoz runs your own BIOS and your own discs: it carries neither. Choose a BIOS, and a folder, a disc or both.", width);
+			"chevoz carries no BIOS and no discs. Choose a BIOS, saturn-bios or one dumped from your console, and a folder, a disc or both.", width);
 		y += SETUP_HEAD * k;
 
 		ImGui::SetCursorPos(ImVec2(left, y));

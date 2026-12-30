@@ -1197,9 +1197,11 @@ namespace app
 			{
 				const BiosFile& f = listed[i];
 				const bool current = f.path == p.app.biosPath || f.file == p.app.biosPath.substr(p.app.biosPath.find_last_of("/\\") + 1);
-				const std::string label = f.check.name + "  -  " + areaName(f.check.area);
+				const bool open = f.check.verdict == BiosVerdict::OPEN_BIOS;
+				const std::string label = f.check.name + "  -  " + (open ? "every region" : areaName(f.check.area));
 				std::string value = f.file;
 				if(!f.check.note.empty()) value += "\n" + f.check.note;
+				else if(open) value += "\nThe open boot ROM, with none of Sega's code";
 				else if(f.check.verdict != BiosVerdict::KNOWN) value += "\nA Saturn BIOS, not one the emulator was measured with";
 				ImGui::PushID(static_cast<int>(i));
 				if(rowInfo(p, label.c_str(), value, current ? nullptr : "Use")) p.app.requests.useBios = f.path;
