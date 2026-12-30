@@ -82,6 +82,16 @@ heavy queue's three slots.
   three platforms, every SDK disc's hashes against the reference headless (the reference run once), the games A/B,
   and each check the rounds asked for. What passes is pushed and its issues closed; what fails goes back to its
   issue.
+- **What didn't change isn't tested again** (30-12-2026, Sebas: "que sean optimos y no retesteen cosas o prueben cosas
+  que no se cambiaron"):
+  - `ctest` at the join and at the close goes through `py tools/tests_needed.py <build> --run`: it runs the tests whose
+    programs, scripts or data changed since they passed, and says why each one runs. What it can't tell, it runs.
+  - Linux and macOS: GitHub's CI runs its tests on the three systems at every push. By hand they need only the ones it
+    doesn't have, `--not-in-ci`.
+  - The games A/B and the discs' hashes run only when `chevoz_headless` executes something else than the reference, and
+    a reference already run is kept, not run again. A change of the window alone runs neither.
+  - A red with a known cause is fixed or has its issue; it isn't run round after round to be written down as known.
+  - Each heavy test ends with what each part cost, what it found, and what ran for nothing.
 
 ## WHERE THE STATE IS
 
