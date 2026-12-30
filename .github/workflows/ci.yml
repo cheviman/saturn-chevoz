@@ -1,9 +1,9 @@
 # Name:         ci.yml
 # Description:  chevoz on its own (#300): a clone with nothing beside it configures, builds the headless, the window
 #               and the tests, and passes ctest on Windows, Linux and macOS, on every push and pull request.
-# Version:      0.1.0
+# Version:      0.1.1
 # Created:      21-12-2026
-# Modified:     21-12-2026
+# Modified:     30-12-2026 (0.1.1: a push of documents only builds nothing)
 # Author:       Sebastian Toyos
 #
 # The repository is public, so the standard runners cost nothing and this runs on every push. Never uploaded, in any
@@ -16,9 +16,20 @@
 
 name: CI
 
+# No test reads these files, so a push that changes only them would build and test the same programs again.
 on:
   push:
+    paths-ignore:
+      - README.md
+      - CREDITS.md
+      - CLAUDE.md
+      - docs/**
   pull_request:
+    paths-ignore:
+      - README.md
+      - CREDITS.md
+      - CLAUDE.md
+      - docs/**
   workflow_dispatch:
 
 concurrency:
