@@ -1,9 +1,9 @@
 /**
  *    Name:         machine.cpp
  *    Description:  The emulated console as one machine (machine.h), moved out of headless.cpp as it was (#88).
- *    Version:      0.4.31
+ *    Version:      0.4.32
  *    Created:      29-11-2026
- *    Modified:     28-12-2026 (0.4.31: #372, a counted wait taken in one go, and its slave spared the turns; 0.4.30: #378, the two SH-2s take turns inside the segment), 26-12-2026 (0.4.29: #348, a SYSRES keeps the SCI's lines; 0.4.28: #304, FBCR taken at the change; 0.4.27: #307, no average shares to clear for a stopped slave; 0.4.26: #93, insertDisc, insideFolder for the libretro core's .m3u, a disc taken out stays out over a SYSRES, and an image with no sector refused), 22-12-2026 (0.4.25: #328, which SH-2 runs, and the ring's watch over a SYSRES), 21-12-2026 (0.4.22: #299, the drive's second disc, kept across a SYSRES; readDisc out of loadDiscFromCue; 0.4.17: #256, a SYSRES hands the SCSP's samples not yet drained to the new engine;
+ *    Modified:     30-12-2026 (0.4.32: #388, a running slave gets its turn though the master makes no access), 28-12-2026 (0.4.31: #372, a counted wait taken in one go, and its slave spared the turns; 0.4.30: #378, the two SH-2s take turns inside the segment), 26-12-2026 (0.4.29: #348, a SYSRES keeps the SCI's lines; 0.4.28: #304, FBCR taken at the change; 0.4.27: #307, no average shares to clear for a stopped slave; 0.4.26: #93, insertDisc, insideFolder for the libretro core's .m3u, a disc taken out stays out over a SYSRES, and an image with no sector refused), 22-12-2026 (0.4.25: #328, which SH-2 runs, and the ring's watch over a SYSRES), 21-12-2026 (0.4.22: #299, the drive's second disc, kept across a SYSRES; readDisc out of loadDiscFromCue; 0.4.17: #256, a SYSRES hands the SCSP's samples not yet drained to the new engine;
  *                  0.4.18: #266, a state loaded where it is, uncopied, and saved into a stream reserved once; 0.4.19: #267, the doorbell burst's cycles come off the slave's part of the segment; 0.4.20: #269, a SYSRES keeps SETTIME's day of the week; 0.4.21: #171, EV_SMPC dispatched, a SYSRES's power-on at its cycle; 0.4.23: #295, the Action Replay's DRAM cleared and its flash's modes left at power-on; 0.4.24: #261, biosHash and fnv1a are machine.h's, a recording names the BIOS by them),
  *                  18-12-2026 (0.4.16: #297, V-Blank-OUT's interrupt before its line 0), 13-12-2026 (#232: a SYSRES keeps OREG31, its code, for the boot ROM it starts; #251: and the SCSP's and SCU DSP's hooks;
  *                  0.4.12: #233, a path that is neither a disc nor a folder is refused, not taken as its folder;
@@ -109,6 +109,15 @@ namespace machine
 	// (#372). False runs every pass of it: the tests' control.
 	bool countedWaits = true;
 
+	// The most the master runs ahead of a running slave while it makes no access on the bus, in SH-2 cycles (#388).
+	// The two run at once on the chip, and what one does to the other needs no bus cycle of the reader: a doorbell
+	// raises FTCSR's ICF, which the master reads on the chip. With turns given after the master's accesses only, a
+	// master in a cached loop read that flag before the slave had run at all: in saturn-fullset's notify_lost none of
+	// 2,048 doorbells fell before the read, and all but one after the window. At 48, 16 fall before the read and 137
+	// inside the window there; with turns an instruction apart, 22 and 154; at 64, 9 and 139. It costs 1 to 8 % more
+	// turns in six games. A large value leaves the turns by accesses alone: the tests' control.
+	int64_t slaveLeadMost = 48;
+
 	// The SH-2 cycles from the clock's position to the SCSP's next sample: the cycle at which advancePeripherals's
 	// count of the 68000's clock reaches the sample's end (the chip's samples are on that clock since #195). At least 1,
 	// so a remainder the doubles left a hair short of a whole sample ends in a 1-cycle segment and not in an empty one.
@@ -194,7 +203,11 @@ namespace machine
 		// manual 7.10, pp. 201-202), so an access waits for one of the other's. Paying the same total later in pieces
 		// of an access was measured and dropped: with both CPUs writing, each access brings as much as it can pay, and
 		// the master was 16,800 cycles in debt after six frames.
+		// A master that makes no access for slaveLeadMost cycles gives the slave its turn too (#388).
 		// A slave asleep or in a proven idle loop has no access to make, so the master runs on.
+		//? One in a proven idle loop that reads a word the master writes sees it from the next segment on, not when it is
+		//? written: in notify_lost its doorbell then answers within the window 137 times of 2,048, and woken at the
+		//? master's writes, 685. Waking it at every write gives back most of what the idle skip saves.
 		//? One that its own timer wakes inside that stretch meets the master's accesses of it all at once: up to a
 		//? segment, once per wake.
 		//? A dry jump (runDry) charges no bus time: a CPU spinning on a cache-through flag takes the bus from the
@@ -234,7 +247,12 @@ namespace machine
 				}
 				else if(cpu->counted && jumps)
 				{
-					const int32_t jump = cpu->runCounted(static_cast<int32_t>(n - masterAhead));
+					// Its passes stop where the slave's turn comes (#388), as they would be run one by one; a slave that only
+					// counts has no turn to take until its own count ends.
+					int64_t reach = n;
+					if(slaveRuns && !cpuSlave->idle && !cpuSlave->sleeping)
+						reach = std::min<int64_t>(n, std::max(slaveStands + slaveLeadMost, cpuSlave->countedQuiet - cpuSlave->cycles + slaveAhead));
+					const int32_t jump = cpu->runCounted(static_cast<int32_t>(std::max<int64_t>(0, reach - masterAhead)));
 					if(jump > 0)
 					{
 						historyPcWritten = cpu->countedTrail(pcHistory, historyPcWritten, jump / cpu->countedCost);
@@ -260,9 +278,10 @@ namespace machine
 					cut();
 					if(masterAhead >= n) break;
 				}
-				// The slave's turn: not before the master is past where the slave's next access can have the bus.
-				if(slaveRuns && cpu->busHolds.size() > met && masterAhead < n && masterAhead > slaveStands + cpuSlave->busAhead()
-					&& !cpuSlave->idle && !cpuSlave->sleeping)
+				// The slave's turn: not before the master is past where the slave's next access can have the bus, and, with
+				// no access of the master's, not before the master is slaveLeadMost cycles ahead (#388).
+				if(slaveRuns && masterAhead < n && ((cpu->busHolds.size() > met && masterAhead > slaveStands + cpuSlave->busAhead())
+					|| masterAhead - slaveStands > slaveLeadMost) && !cpuSlave->idle && !cpuSlave->sleeping)
 				{
 					// Janus's slave waits for work counting its looks (#372): until its count or a timer ends it makes no
 					// access, and all its turns would do is count. The master runs on and the slave makes them up in one go,

@@ -105,6 +105,8 @@ namespace machine
 	// The waits that count their looks (Sh2::runCounted, #372) taken in one go, true from the start; false runs them
 	// whole: the control of tests/machine/dual_bus.cpp. The caller's setting, as scspSampleGrain.
 	extern bool countedWaits;
+	// How far the master runs ahead of a running slave with no access on the bus (#388, machine.cpp).
+	extern int64_t slaveLeadMost;
 	// The CD block's SH-1 firmware (#179, --cdblock-firmware): the 64 KB ROM image the board runs, empty for the
 	// high-level CD block, the default. The caller's setting, as cartOverride: build() makes the board from it.
 	extern std::vector<uint8_t> cdblockFirmware;
