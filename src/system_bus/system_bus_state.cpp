@@ -3,9 +3,9 @@
  *    Description:  The System Bus's part of the save state (#91): the memory, the MMIO registers, the CD block,
  *                  the SMPC, the SCSP, the input ports and the video timing, walked in one order for saving and
  *                  loading (machine/state_io.h).
- *    Version:      0.3.16
+ *    Version:      0.3.17
  *    Created:      29-11-2026
- *    Modified:     31-12-2026 (0.3.16: #390, the sections' names for a test), 27-12-2026 (0.3.15: #351, the direct-mode handshake), 22-12-2026 (0.3.14: #284, the seek's report), 21-12-2026 (0.3.10: #161, vdp1EraseDisplayManual; 0.3.11: #269, rtcWeekdayOffset; 0.3.12: #171, SmpcPending's at; 0.3.13: #314, scuDmaEndKept), 17-12-2026 (0.3.8: #280, scuRisePassed; 0.3.9: main's 0.3.7 merged, the late PEND's wait, #285), 16-12-2026 (0.3.7: #280, scuHeld; 0.3.6: the drive's first Play lock and the auth's wait, #235,
+ *    Modified:     31-12-2026 (0.3.17: #391, SmpcPending's emplace with clang), 31-12-2026 (0.3.16: #390, the sections' names for a test), 27-12-2026 (0.3.15: #351, the direct-mode handshake), 22-12-2026 (0.3.14: #284, the seek's report), 21-12-2026 (0.3.10: #161, vdp1EraseDisplayManual; 0.3.11: #269, rtcWeekdayOffset; 0.3.12: #171, SmpcPending's at; 0.3.13: #314, scuDmaEndKept), 17-12-2026 (0.3.8: #280, scuRisePassed; 0.3.9: main's 0.3.7 merged, the late PEND's wait, #285), 16-12-2026 (0.3.7: #280, scuHeld; 0.3.6: the drive's first Play lock and the auth's wait, #235,
  *                  #254), 09-12-2026
  *    Author:       Sebastian Toyos
  */
@@ -423,7 +423,10 @@ namespace saturn
 		if(s.loading && !hasSmpcPending) smpcPending.reset();
 		if(hasSmpcPending)
 		{
-			if(s.loading) smpcPending.emplace();
+			// SmpcPending{} and not emplace() (#391): the struct is nested and its `at` has a default member initializer, which is
+			// read only once SystemBus is complete (C++17 [class.mem], complete-class context). libstdc++'s optional asks inside
+			// SystemBus whether it is default constructible, clang 18 answers no and keeps that answer, and emplace() is refused.
+			if(s.loading) smpcPending.emplace(SmpcPending{});
 			walkSmpcPending(s, *smpcPending);
 		}
 		s.io(intbackBit7);
