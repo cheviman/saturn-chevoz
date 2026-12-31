@@ -200,7 +200,7 @@ namespace app
 			return;
 		}
 
-		// The GPU only scales the frame the machine composed; the frame hash is taken before it (docs/decisions.md,
+		// The GPU scales the frame composed, by it (#383) or by the machine; the frame hash is taken before it (docs/decisions.md,
 		// #88), and the blit needs no shader of ours.
 		SDL_GPUBlitInfo blit = {};
 		blit.source.texture = from;
