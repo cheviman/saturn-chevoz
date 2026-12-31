@@ -55,12 +55,14 @@
 #include <algorithm>
 #include <cctype>
 #include <cfloat>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <iostream>
 #include <iterator>
 #include <mutex>
@@ -1011,15 +1013,25 @@ namespace app
 			// on, as the no-picture notice looks at the pixels until then. `gpuRefused`: it couldn't, said once, and the
 			// processor draws until the row is turned off and on.
 			bool gpuDrawing = false, gpuRefused = false;
+			// The composer opens on a thread of its own: the driver took 2.0 s with the shader the first time on
+			// Direct3D 12 and 1.5 s on Vulkan (0.01 s from its cache after that, RTX 3090, 31-12-2026). The processor
+			// draws meanwhile. Nothing else touches the composer until it is done.
+			std::string gpuOpenWhy;
+			std::future<bool> gpuOpening;
 			auto stopGpu = [&]()
 			{
 				core.setGpu({});
 				gpuDrawing = false;
 			};
-			auto refuseGpu = [&](const std::string& why)
+			auto closeGpu = [&]()
 			{
 				stopGpu();
+				if(gpuOpening.valid()) gpuOpening.get();
 				gpuComposer.close();
+			};
+			auto refuseGpu = [&](const std::string& why)
+			{
+				closeGpu();
 				gpuRefused = true;
 				const std::string line = "The GPU can't draw the game's picture (" + why + "): the processor draws it.";
 				app.log.write("chevoz: " + line);
@@ -1033,8 +1045,16 @@ namespace app
 				else if(gpuDrawing && !wantsGpu) stopGpu();
 				else if(!gpuDrawing && wantsGpu)
 				{
-					std::string why;
-					if(!gpuComposer.isOpen() && !gpuComposer.open(device, why)) { refuseGpu(why); return; }
+					if(gpuOpening.valid())
+					{
+						if(gpuOpening.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
+						if(!gpuOpening.get()) { refuseGpu(gpuOpenWhy); return; }
+					}
+					else if(!gpuComposer.isOpen())
+					{
+						gpuOpening = std::async(std::launch::async, [&gpuComposer, &gpuOpenWhy, on = device]() { return gpuComposer.open(on, gpuOpenWhy); });
+						return;
+					}
 					core.setGpu([&gpuComposer, said = false](Vdp2& vdp2, Vdp1& vdp1, bool& displayOff) mutable
 					{
 						std::string reason;
@@ -1061,8 +1081,7 @@ namespace app
 				// reference to it lives: with the old device still up, SDL said "SDL_HINT_GPU_DRIVER direct3d12
 				// unsupported!" (measured with --lose-gpu 1:start, 18-12-2026).
 				// The game's picture goes back to the processor (#383): the software device is slower at it.
-				stopGpu();
-				gpuComposer.close();
+				closeGpu();
 				gpuRefused = true;
 				SDL_WaitForGPUIdle(device);
 				ImGui_ImplSDLGPU3_Shutdown();
@@ -1605,8 +1624,7 @@ namespace app
 
 			core.stop();
 			core.takeLast(frame);
-			core.setGpu({});
-			gpuComposer.close();
+			closeGpu();
 			endPlay(playing, library, &pictures, frame);
 			if(device) SDL_WaitForGPUIdle(device);   // none when the software device couldn't be made (#293)
 			thumbs.clear();
