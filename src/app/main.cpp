@@ -5,7 +5,7 @@
  *                  gallery (#90) is the first screen once a library folder is chosen; before, the set up screen (#137).
  *    Version:      0.5.6
  *    Created:      29-11-2026
- *    Modified:     28-12-2026 (0.5.6: a start that fails and a crash said in a message and the log, WARP when the GPU gives no
+ *    Modified:     31-12-2026 (the GPU adapter named as the window's, #382), 28-12-2026 (0.5.6: a start that fails and a crash said in a message and the log, WARP when the GPU gives no
  *                  device, #374), 27-12-2026 (0.5.5: the pad in use, #371), 27-12-2026 (0.5.4: reading the library again, #368; the frame rate in the title, #370), 27-12-2026 (0.5.3: the in-game bar's strip above the picture, #366), 27-12-2026 (0.5.2: paths taken as UTF-8, #356), 26-12-2026 (0.5.1: --sci-port, #348), 22-12-2026 (#137: the set up screen), 18-12-2026 (0.4.8: the open stall after the new-window fallback, #293; 0.4.7: Direct3D 12's software
  *                  adapter, WARP, on request or when the GPU fails before the first frame, #293; 0.4.6: a lost GPU
  *                  device ends the window with a message, not a crash, #293),
@@ -150,9 +150,10 @@ namespace app
 			"  A window that can't start or crashes says why in a message box and in the log; with CHEVOZ_NO_MESSAGE_BOX set,\n"
 			"    or with --pad-script or --mcp, in the log and on stderr only (#374)\n"
 			"  --rate-log: a line a second with the frame, the rate and the audio queued ahead (#143)\n"
-			"  --gpu-adapter <auto|hardware|warp>: Direct3D 12's adapter for this run, over Settings > Video (#293): auto, the\n"
-			"    GPU, and Windows' software renderer (WARP) when the GPU fails before the first frame; hardware, the GPU only;\n"
-			"    warp, the software renderer only\n"
+			"  --gpu-adapter <auto|hardware|warp>: for this run, over Settings > Video > Window's GPU adapter (#293): the\n"
+			"    Direct3D 12 adapter that shows the finished picture in the window; the game's speed doesn't depend on it.\n"
+			"    auto, the GPU, and Windows' software renderer (WARP) when the GPU fails before the first frame; hardware,\n"
+			"    the GPU only; warp, the software renderer only\n"
 			"  --load-state without --frames: the window's first game starts from the state\n"
 			"  --record <file>: the first game's input written as it is played (the pads or the keyboard), frame by frame,\n"
 			"    in chevoz_headless --record's format; chevoz_headless --replay plays it back (#261). From a --load-state,\n"
@@ -874,7 +875,7 @@ namespace app
 				onWarp = true;
 				app.gpuInUse = gpuInUse(device);
 				std::clog << "chevoz: GPU " << app.gpuInUse << std::endl;
-				app.notice = "The GPU gave no device (" + why + "): chevoz runs on Windows' software renderer (WARP), slower.";
+				app.notice = "The GPU gave no device (" + why + "): Windows' software renderer (WARP) shows the window, slower.";
 			}
 		}
 		if(!claimed)
@@ -1075,8 +1076,8 @@ namespace app
 					gpuError + "); the window goes on with " + app.gpuInUse;
 				std::clog << line << std::endl;
 				app.log.write(line);
-				app.notice = "The GPU (" + lostOne + ") failed at the start: chevoz runs on Windows' software renderer (WARP), "
-					"slower. Settings > Video > GPU adapter chooses.";
+				app.notice = "The GPU (" + lostOne + ") failed at the start: Windows' software renderer (WARP) shows the window, "
+					"slower. Settings > Video > Window's GPU adapter chooses.";
 				return true;
 			};
 			while(!done)

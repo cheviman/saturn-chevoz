@@ -6,7 +6,7 @@
  *                  reads and writes settings.ini through player_settings.h's keys; the pad alone reaches all of it.
  *    Version:      0.2.6
  *    Created:      29-11-2026
- *    Modified:     27-12-2026 (0.2.6: the marks of the device in use, #371; the design's head, rows and switches, #373), 27-12-2026 (0.2.5: the X that closes the page, #369; the frame rate in the title, #370), 26-12-2026 (0.2.4: a folder list a gamepad walks, for the first BIOS or library folder, and the
+ *    Modified:     31-12-2026 (the GPU rows say they are the window's, #382), 27-12-2026 (0.2.6: the marks of the device in use, #371; the design's head, rows and switches, #373), 27-12-2026 (0.2.5: the X that closes the page, #369; the frame rate in the title, #370), 26-12-2026 (0.2.4: a folder list a gamepad walks, for the first BIOS or library folder, and the
  *                  binding capture, taken from main.cpp so a test drives it, #91), 21-12-2026 (0.2.3: the Action Replay in Expansion, #295), 18-12-2026 (0.2.2: the GPU adapter row and the one in use, #293), 16-12-2026 (0.2.1: the port's kind, SATURN pad, 3D Control Pad or Arcade Racer, #260)
  *    Author:       Sebastian Toyos
  */
@@ -877,6 +877,9 @@ namespace app
 		rowBool(p, KEY_TITLE_RATE, false, "Frames per second", "In the window's title bar while a game runs");
 		groupEnd(p);
 
+		// The two GPU rows only choose what puts the finished picture in the window (present.cpp blits it), and read as
+		// if they chose what draws the game: a player of a slow one picked "GPU only" for speed (#382).
+		static const char* const WINDOW_GPU_HELP = "Only shows the finished picture in the window; the game's speed doesn't depend on it. Applies on restart";
 		// The GPU backends SDL_GPU has on each platform.
 #if defined(_WIN32)
 		static const char* const GPU_VALUES[] = { "auto", "direct3d12", "vulkan" };
@@ -891,15 +894,15 @@ namespace app
 		groupBegin(p);
 		rowBool(p, KEY_VSYNC, true, "Vsync", "The picture waits for the screen; the sound sets the speed either way");
 		rowChoice(p, KEY_GPU_BACKEND, "auto", GPU_VALUES, GPU_NAMES, static_cast<int>(sizeof GPU_VALUES / sizeof GPU_VALUES[0]),
-			"GPU backend", "Applies on restart");
+			"Window's GPU backend", WINDOW_GPU_HELP);
 #if defined(_WIN32)
 		// Direct3D 12's adapter (#293): Windows' software one (WARP) runs where a GPU's device is lost, as Windows
 		// Sandbox's paravirtualized GPU is; Auto falls back to it only when the GPU fails before the first frame.
 		static const char* const ADAPTER_VALUES[] = { "auto", "hardware", "warp" };
 		static const char* const ADAPTER_NAMES[] = { "Auto", "GPU only", "Software" };
-		const std::string adapterHelp = "Applies on restart. Now: " + (p.app.gpuInUse.empty() ? std::string("?") : p.app.gpuInUse);
+		const std::string adapterHelp = std::string(WINDOW_GPU_HELP) + ". Now: " + (p.app.gpuInUse.empty() ? std::string("?") : p.app.gpuInUse);
 		rowChoice(p, KEY_GPU_ADAPTER, "auto", ADAPTER_VALUES, ADAPTER_NAMES, static_cast<int>(sizeof ADAPTER_VALUES / sizeof ADAPTER_VALUES[0]),
-			"GPU adapter", adapterHelp.c_str());
+			"Window's GPU adapter", adapterHelp.c_str());
 #endif
 		groupEnd(p);
 	}
