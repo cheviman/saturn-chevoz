@@ -1,9 +1,9 @@
 <!--
 	Name:         README.md
 	Description:  What spec/cdblock is: the CD block firmware's behaviour, as the host and the board see it (#180)
-	Version:      0.1.1
+	Version:      0.1.2
 	Created:      05-12-2026
-	Modified:     21-12-2026 (0.1.1: in saturn-chevoz, its paths and citations this repository's, #180)
+	Modified:     31-12-2026 (0.1.2: the [console] tag, #208)
 	Author:       Sebastian Toyos
 -->
 # spec/cdblock: the CD block's firmware, as behaviour
@@ -49,6 +49,8 @@ Every fact carries its source in brackets:
   of that name, `[LW:board]` and `[LW:overview]` for its board page and its front page. Spec side only.
 - `[srg320:<file>]`: a logic analyser capture or a sheet of srg320's Saturn_hw (saturn-fullset's `docs/research.md`), taken on a
   console. Spec side only.
+- `[console]`: measured on a console by the project's test programs. Where it disagrees with the
+  bench, the console is right and the text says both.
 - `[native]`: our emulator's code, at cheviman/saturn-fullset@1129befd. Only in `native.md` and the disagreements.
 
 When a guide and a measurement disagree, the measurement wins, and the sentence says so.

@@ -1,9 +1,9 @@
 <!--
 	Name:         auth.md
 	Description:  Disc and MPEG card authentication (E0 E1 E2) and the MPEG commands (#180)
-	Version:      0.1.0
+	Version:      0.1.1
 	Created:      05-12-2026
-	Modified:     05-12-2026
+	Modified:     31-12-2026 (0.1.1: the conformance suite on the bench, #208)
 	Author:       Sebastian Toyos
 -->
 # Authentication: disc check, MPEG card check and the MPEG commands
@@ -90,7 +90,7 @@ Order of events for 0xE0 subcode 0 with partition p, on a disc that passes [meas
 
 1. Ready test. If the drive is not ready (its status is BUSY, OPEN or NO DISC, as before the table of contents
    has been read), the request ends at once with result 0, EFLS, and nothing is sent to the drive. Measured
-   with no disc after reset: EFLS 948 cycles after E0.
+   with no disc after reset: EFLS 805 to 950 cycles after E0, by the point of the report period.
 2. Data track test. If the first track's control field does not mark data, the request ends at once with
    result 1 and EFLS, nothing sent to the drive [measured: 893 cycles].
 3. The gate opens and a 20 s timer starts.
@@ -264,6 +264,9 @@ Timing [measured, bench]:
   E0, ring passes at 11.15 M, 13.82 M and 16.48 M, EFLS at 16.92 M (0.846 s). Each retried special seek adds
   about 1.6 M cycles. The 20 s limit and the 3.5 s remembered-maker delay are the firmware's own; the rest
   scales with the drive's seek and sector timing.
+- On a console the whole disc check took 268 to 283 video fields (about 4.5 to 4.7 s) [console],
+  against 0.85 s on the bench: the bench's seeks and reads are the model drive's. //? Which of its
+  steps take the difference.
 - Subcode 1: MPED 10.06 M cycles (0.50 s) after E0 with the board's card model; the card checks take nearly
   all of it. //? A real card's timing is unknown.
 
