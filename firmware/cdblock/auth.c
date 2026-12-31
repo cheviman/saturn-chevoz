@@ -3,17 +3,19 @@
  * Description:  The disc check the host asks with E0 and its result, E1 (spec/cdblock/auth.md) (#180): the ready and
  *               data track tests, the header read and its scan, and the delivery gate.
  *               One ring seek is sent, the ring itself is not read (RING_RESULT_OF_AN_ORIGINAL below). No MPEG card: E0 subcode 1
- *               and E2 are rejected. //? The 20 s limit is not kept (no timer set up): a header area that cannot be
- *               read ends by the read's own limits.
- * Version:      0.1.0
+ *               and E2 are rejected. The check ends at its 20 s limit, counted in hal_tick's 10 ms.
+ * Version:      0.1.1
  * Created:      26-12-2026
- * Modified:     26-12-2026
+ * Modified:     31-12-2026 (0.1.1: #380, the standby time and the disc check's 20 s limit)
  * Author:       Sebastian Toyos
  */
 #include "cdfw.h"
 
 #define HEADER_FRAMES 15
 #define START_FAD 150
+/* auth.md, "The 20 s limit": from the gate's opening (step 3). */
+#define LIMIT_SECONDS 20
+#define RESULT_NOT_CHECKED 0
 
 /* //? ONE RING SEEK AND NO RING READ. The console makes four ring seeks, scores their answers and reads the ring
  * //? three times (auth.md, steps 7 to 9); their targets and the ring's pattern are not in the specification. A
@@ -115,6 +117,19 @@ int cdfw_auth_read_failed(void)
 	return 1;
 }
 
+/* The limit ran out: result 0 before the header was recognized and 3 after it, and the gate closed either way
+ * (auth.md, "The authenticated state" and "The 20 s limit"). The count holds one tick more than the limit: the one
+ * under way when it starts is not a whole one. */
+void cdfw_auth_step(int ticked)
+{
+	uint8_t result;
+	if (!cdfw.auth.running || !ticked || --cdfw.auth.ticks_left)
+		return;
+	result = cdfw.auth.ringing ? RESULT_NO_RING : RESULT_NOT_CHECKED;
+	cdfw.auth.ringing = 0;
+	complete(result, 0);
+}
+
 /* The tray (05) ends a check: result 0 before the header. */
 void cdfw_auth_cut(void)
 {
@@ -178,5 +193,6 @@ void cdfw_auth_command(const uint16_t cr[4])
 	cdfw.auth.part = part;
 	cdfw.auth.scanned = 0;
 	cdfw.auth.ringing = 0;
+	cdfw.auth.ticks_left = LIMIT_SECONDS * HAL_TICKS_PER_SECOND + 1;
 	cdfw_play_read(START_FAD);
 }

@@ -2,9 +2,9 @@
  * Name:         core.c
  * Description:  Boot, the command handshake, the status report and the commands of spec/cdblock/interface.md
  *               (00 01 04 FF; 06 is in transfer.c), and the main loop (#180).
- * Version:      0.1.0
+ * Version:      0.1.1
  * Created:      26-12-2026
- * Modified:     26-12-2026
+ * Modified:     31-12-2026 (0.1.1: #380, the standby time and the disc check's 20 s limit)
  * Author:       Sebastian Toyos
  */
 #include "cdfw.h"
@@ -204,6 +204,7 @@ int cdfw_busy(void)
  * work, so one sent before a setting was carried out finds it pending and answers WAIT (buffer.md). */
 void cdfw_step(void)
 {
+	int ticked;
 	cdfw_drive_poll();
 	if (hal_command_pending())
 	{
@@ -214,7 +215,10 @@ void cdfw_step(void)
 	}
 	cdfw_play_step();
 	cdfw_fs_step();
-	cdfw_standby_step();
+	/* One look at the tick for both timers: a tick is told once. */
+	ticked = hal_tick();
+	cdfw_auth_step(ticked);
+	cdfw_standby_step(ticked);
 	cdfw_run_pending();
 	cdfw_job_step();
 }

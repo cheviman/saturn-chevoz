@@ -2,9 +2,9 @@
  * Name:         fake_hal.h
  * Description:  The hardware layer's backend for the host tests (#180): the interface chip's registers, FIFO and DMA
  *               channel 1 as spec/cdblock/board.md section 4 gives them, and a drive link the test feeds frames.
- * Version:      0.1.0
+ * Version:      0.1.1
  * Created:      26-12-2026
- * Modified:     26-12-2026
+ * Modified:     31-12-2026 (0.1.1: #380, the standby time and the disc check's 20 s limit)
  * Author:       Sebastian Toyos
  */
 #ifndef CDFW_FAKE_HAL_H
@@ -25,6 +25,8 @@ void fake_write_word(uint16_t word);
 void fake_frame(const uint8_t report[11]);
 int fake_frame_over(void);
 const uint8_t *fake_sent(void);       /* the 13 bytes the firmware sent in the last frame */
+/* 10 ms go by: the next hal_tick says so. No other time passes. */
+void fake_tick(void);
 
 /* A sector at the decoder, from its header on (2340 bytes), with its status: the header pulse, and the move into
  * the slot if the channel was armed before it. */

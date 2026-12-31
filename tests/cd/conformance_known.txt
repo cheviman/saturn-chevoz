@@ -1,9 +1,9 @@
 # Name:         conformance_known.txt
 # Description:  The conformance cases the high-level CD block fails (#208), each with its item of spec/cdblock/native.md
 #               (section#number). cd_conformance passes when its failures are exactly these: a fix takes its lines out.
-# Version:      0.2.1
+# Version:      0.2.2
 # Created:      26-12-2026
-# Modified:     27-12-2026 (0.2.1: #365, a setting behind a setting), 27-12-2026 (0.2.0: #180, the 25 cases the block now passes; why each one left stays)
+# Modified:     31-12-2026 (0.2.2: #380, what would settle the FIFO's depth), 27-12-2026 (0.2.1: #365, a setting behind a setting), 27-12-2026 (0.2.0: #180, the 25 cases the block now passes; why each one left stays)
 # Author:       Sebastian Toyos
 
 # 01's CR2 is 0001H in the specification (the firmware of the board's model). The console's own CD block answers
@@ -11,7 +11,9 @@
 hardware-info-paused interface#9
 hardware-info-before-the-first-report interface#9
 hardware-info-tray-open interface#9
-# 06 counts 6 words more than the host read: the depth of the model's FIFO. A console's isn't known (buffer.md 0x61).
+# 06 counts 6 words more than the host read: the depth of the model's FIFO. It is the interface chip's, so no disc
+# image holds it, and the console's isn't measured yet: 06's count after reading 0, 10 and 100 words of an open
+# transfer would give it (board.md section 4.4; #380).
 end-transfer-toc-10-words interface#15
 end-transfer-stopped-at-100-words interface#15
 end-transfer-nothing-read interface#15

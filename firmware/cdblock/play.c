@@ -3,12 +3,13 @@
  * Description:  The host's drive requests (play, seek, pause, stop, scan, open tray: spec/cdblock/play.md 0x05 to 0x12),
  *               what the drive's reports do to them (drive.md sections 6 and 7), and the sectors a read brings from the
  *               decoder through the drive's filter into the buffer (drive.md section 8, buffer.md) (#180).
- *               Not here: the standby timer (//? no timer of the SH-1 is set up, so the drive is never put in standby),
- *               the timing of the header pulses at lock (same: two pulses are waited for, their period is not checked),
+ *               The standby timer counts hal_tick's 10 ms.
+ *               Not here: the timing of the header pulses at lock (same: two pulses are waited for, their period is not
+ *               checked),
  *               and the P and Q correction of a bad sector (//? it goes straight to the retry rule).
- * Version:      0.1.0
+ * Version:      0.1.1
  * Created:      26-12-2026
- * Modified:     26-12-2026
+ * Modified:     31-12-2026 (0.1.1: #380, the standby time and the disc check's 20 s limit)
  * Author:       Sebastian Toyos
  */
 #include "cdfw.h"
@@ -469,9 +470,8 @@ static int internal(void)
 
 /* Each pause starts the standby time, anything else stops it; at its end the drive is put in standby with the
  * position kept (play.md section 10, drive.md "Standby timer"). */
-void cdfw_standby_step(void)
+void cdfw_standby_step(int ticked)
 {
-	const int ticked = hal_tick();
 	if (cdfw.report.status != ST_PAUSE || PLAY->action != ACT_NONE || internal())
 	{
 		cdfw.standby_left = 0;
@@ -479,7 +479,7 @@ void cdfw_standby_step(void)
 	}
 	if (!cdfw.standby_left)
 	{
-		cdfw.standby_left = (uint32_t)cdfw.standby * 100 + 1;   /* the tick under way is not a whole one */
+		cdfw.standby_left = (uint32_t)cdfw.standby * HAL_TICKS_PER_SECOND + 1;   /* the tick under way is not a whole one */
 		return;
 	}
 	if (ticked && !--cdfw.standby_left)
