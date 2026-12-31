@@ -1091,6 +1091,12 @@ add_test(NAME scu_dma_levels COMMAND test_scu_dma_levels)
 add_executable(test_scu_interrupts tests/scu/interrupts.cpp)
 target_link_libraries(test_scu_interrupts PRIVATE chevoz_core)
 add_test(NAME scu_interrupts COMMAND test_scu_interrupts)
+# ASR0's A-bus settings and a cartridge that holds WAIT, which only this test has (#228): the console's reads of
+# cheviman/saturn-fullset#29. Its control is the source before #228, which gives the right data with the external wait
+# off too.
+add_executable(test_scu_abus tests/scu/abus.cpp)
+target_link_libraries(test_scu_abus PRIVATE chevoz_core)
+add_test(NAME scu_abus COMMAND test_scu_abus)
 add_executable(test_scu_timers tests/scu/timers.cpp)
 target_link_libraries(test_scu_timers PRIVATE chevoz_core)
 add_test(NAME scu_timers COMMAND test_scu_timers)

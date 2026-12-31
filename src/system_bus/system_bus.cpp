@@ -1,9 +1,9 @@
 /**
  *    Name:         system_bus.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.3.49
+ *    Version:      0.3.50
  *    Created:      17-11-2026
- *    Modified:     31-12-2026 (0.3.49: #390, the backup RAM zeroed before its signature), 28-12-2026 (0.3.48: #375, a Play sent in a play's report of status 0 seeks as from the pause), 27-12-2026 (#365: a CD setting behind another is taken), 27-12-2026 (#359: beamLineBegins and the VDP2 memory writes under the display), 27-12-2026 (0.3.46: #180, the CD block's command times, late flags of the file system, the disc check and Initialize, a replaced command, a 10 or 11 lost to 02 or 20, DRDY, ESEL, EHST and the copy after the answer), 27-12-2026 (#355: the NetLink modem's UART, SMPC 0AH/0BH and interrupt), 27-12-2026 (0.3.45: #354, the seek table in cd/cd_drive_times.h and the board's drive's --drive ode), 27-12-2026 (0.3.44: #351, the 3-line handshake in SH-2 direct mode), 26-12-2026 (0.3.43: #333, a SAROO's command answers), 26-12-2026 (0.3.42: #313, the SCU's DMA and the DMAC at the CD block board), 26-12-2026 (0.3.41: #337, the CPUs write TEMP and MEMS, their words' order; #332, a change of MSLC takes a while
+ *    Modified:     31-12-2026 (0.3.50: #228, a cartridge that holds WAIT read under ASR0's external wait), 31-12-2026 (0.3.49: #390, the backup RAM zeroed before its signature), 28-12-2026 (0.3.48: #375, a Play sent in a play's report of status 0 seeks as from the pause), 27-12-2026 (#365: a CD setting behind another is taken), 27-12-2026 (#359: beamLineBegins and the VDP2 memory writes under the display), 27-12-2026 (0.3.46: #180, the CD block's command times, late flags of the file system, the disc check and Initialize, a replaced command, a 10 or 11 lost to 02 or 20, DRDY, ESEL, EHST and the copy after the answer), 27-12-2026 (#355: the NetLink modem's UART, SMPC 0AH/0BH and interrupt), 27-12-2026 (0.3.45: #354, the seek table in cd/cd_drive_times.h and the board's drive's --drive ode), 27-12-2026 (0.3.44: #351, the 3-line handshake in SH-2 direct mode), 26-12-2026 (0.3.43: #333, a SAROO's command answers), 26-12-2026 (0.3.42: #313, the SCU's DMA and the DMAC at the CD block board), 26-12-2026 (0.3.41: #337, the CPUs write TEMP and MEMS, their words' order; #332, a change of MSLC takes a while
  *                  to show), 22-12-2026 (0.3.40: #189, the line fills outside high work RAM and the 4 MB RAM cartridge's accesses, the console's;
  *                  0.3.39: #329, the V blank's erase is made at V-Blank-OUT, comments; 0.3.38: #329, VBE's level is the one it had at the first H-Blank-IN after V-Blank-IN;
  *                  0.3.37: #284, #253, the console drive's seek by its distance, its FAD and BUSY, and the same start again
@@ -29,6 +29,7 @@
  */
 #include "sh2/sh2.h"
 #include "cart/cart.h"
+#include "scu/abus.h"
 #include "cd/cd.h"
 #include "m68k/m68k.h"
 #include "m68k_core/m68k_core.h"
@@ -7729,7 +7730,15 @@ uint32_t SystemBus::_mmioReadDevice(uint32_t a, int size)
 	// (0x04FFFFFF) and the tail of the backup cart. Whatever is plain RAM was already resolved by the
 	// page table and never gets here. See "HOW TO HOOK IT UP" in cart.js.
 	if(this->cart && a >= 0x02000000 && a < 0x05000000)
+	{
+		// A cartridge that holds WAIT (#228): ASR0 says whether the SCU listens, CS0's bit or CS1's (scu/abus.h).
+		if(this->cart->holdsWait)
+		{
+			const uint32_t asr0 = this->_readRegBE(this->scuRegs.data(), SCU_ASR0_AT, 4);
+			return this->cart->readWait(a, size, scuAbusSpace(asr0, a >= CART_CS1_START).externalWait);
+		}
 		return this->cart->readMmio(a, size);
+	}
 
 	// A-Bus, MINIT/SINIT: not modeled yet -> they return 0.
 	this->_registerUnknown("R", a, size);
