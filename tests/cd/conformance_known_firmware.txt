@@ -6,7 +6,7 @@
 #                 no-ring  the case wants a disc without a security ring, and the board's drive is given none for any
 #                          image: what it reads there is the model's
 #                 fast     the case sends a command while the one before is still running and wants WAIT; ours has
-#                          ended by then. //? Not traced
+#                          ended by then: a 62 deletes within the step that answers it, not after it
 #                 drive    the case's figure is paced by the bench's drive, 1/15 s a seek (files.md, "Timings"), and
 #                          the board's drive takes the console's time (#354): with 66.7 ms a seek the case passes
 # Version:      0.2.0
@@ -31,6 +31,7 @@ get-sector-data time
 auth-audio-disc time
 auth-no-disc time
 connect-drive time
+connect-behind-a-reset-keeps-both-esel time
 auth-data-disc-without-header time
 auth-header-without-ring no-ring
 auth-refused-header-closes-the-gate no-ring

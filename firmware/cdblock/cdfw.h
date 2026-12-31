@@ -107,6 +107,8 @@ typedef struct
 {
 	uint8_t command;   /* 0: none */
 	uint16_t cr[4];
+	uint8_t connect;       /* a 30 sent behind a 44, 46 or 48, carried out after it */
+	uint16_t connect_cr3;
 } cdfw_pending;
 
 typedef struct
