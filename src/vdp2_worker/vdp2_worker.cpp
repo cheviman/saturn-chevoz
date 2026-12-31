@@ -3,9 +3,10 @@
  *    Description:  The frame's composition on a thread apart from the core (#162). htmlsaturn's vdp2-worker.js split
  *                  the VDP2's lines among web workers; here one thread takes the whole composition: the sprite's dots
  *                  and the VDP2's frame over them.
- *    Version:      0.4.0
+ *    Version:      0.5.0
  *    Created:      17-11-2026
- *    Modified:     28-12-2026 (0.4.0: #360, double density's fields each with its lines' registers), 27-12-2026 (#359:
+ *    Modified:     31-12-2026 (0.5.0: #383, the walk apart from who draws, and a frame drawn by another composer),
+ *                  28-12-2026 (0.4.0: #360, double density's fields each with its lines' registers), 27-12-2026 (#359:
  *                  each line with the VDP2 memory it had)
  *    Author:       Sebastian Toyos
  */
@@ -70,6 +71,20 @@ namespace vdp2_worker
 		return true;
 	}
 
+	// The processor's drawing of the runs.
+	class Composed : public LineRuns
+	{
+	public:
+		void begin(Vdp2&, Vdp1& vdp1) override
+		{
+			vdp1.publishSpriteWindow();   // the VDP2 reads the sprite window from the VDP1's display bank (#27)
+		}
+		bool run(Vdp2& vdp2, Vdp1& vdp1, bool doubleDensity, int field, bool& displayOff, std::string& error) override
+		{
+			return composeRange(vdp2, vdp1, doubleDensity, field, displayOff, error);
+		}
+	};
+
 	// #339 and #359: a frame in whose display the program wrote registers, VRAM or colour RAM: each run of lines is
 	// composed with what its lines were given (Vdp2::latchRegisterLine, SystemBus::beamLineBegins). From the bottom up:
 	// the machine holds the last lines' memory, and each run above takes back the writes its lines did not see. The
@@ -77,7 +92,7 @@ namespace vdp2_worker
 	// `field` the lines of double density drawn (composeRange).
 	//? In double density the memory is taken by the display's field line, for both lines of the picture it becomes: the
 	//? memory the other field's lines had, on a TV the last field's, is not kept.
-	static bool composeByLines(Vdp2& vdp2, Vdp1& vdp1, bool doubleDensity, int field,
+	static bool walkByLines(Vdp2& vdp2, Vdp1& vdp1, LineRuns& lines, bool doubleDensity, int field,
 		const std::vector<Vdp2::LineRegisters>& regs, bool& displayOff, std::string& error)
 	{
 		SystemBus& bus = *vdp2.bus;
@@ -93,7 +108,7 @@ namespace vdp2_worker
 		starts.erase(std::unique(starts.begin(), starts.end()), starts.end());
 
 		const int scale = doubleDensity ? 2 : 1;   // lines of the picture to a display line
-		vdp1.publishSpriteWindow();
+		lines.begin(vdp2, vdp1);
 		size_t taken = log.size();   // log[taken..] are taken back
 		size_t r = regs.size();
 		bool ok = true, first = true;
@@ -110,7 +125,7 @@ namespace vdp2_worker
 			vdp2.lineFirst = top;
 			vdp2.lineEnd = below;
 			bool off = false;
-			ok = composeRange(vdp2, vdp1, doubleDensity, field, off, error);
+			ok = lines.run(vdp2, vdp1, doubleDensity, field, off, error);
 			if(first) displayOff = off;
 			first = false;
 			below = top;
@@ -123,6 +138,20 @@ namespace vdp2_worker
 	}
 
 	bool composeOn(Vdp2& vdp2, Vdp1& vdp1, bool& displayOff, std::string& error)
+	{
+		// What a pixel leaves only where a rule needs it (its coefficient's line colour, the gradation's dot) and the
+		// last pixel's own: from 0 each frame, so that what a save state holds of them is this frame's, whoever drew the
+		// ones before it (#383). Nothing reads them but on a dot of this frame that wrote them.
+		std::fill(vdp2._lncOfPixel.begin(), vdp2._lncOfPixel.end(), uint8_t(0));
+		std::fill(vdp2._gradDots.begin(), vdp2._gradDots.end(), uint8_t(0));
+		std::fill(vdp2.spriteLineColor.begin(), vdp2.spriteLineColor.end(), uint8_t(0));
+		vdp2._pix = Vdp2::PixelInfo();
+		vdp1._spi = Vdp1::SpriteInfo();
+		Composed composed;
+		return walkFrame(vdp2, vdp1, composed, displayOff, error);
+	}
+
+	bool walkFrame(Vdp2& vdp2, Vdp1& vdp1, LineRuns& lines, bool& displayOff, std::string& error)
 	{
 		const bool doubleDensity = ((vdp2._r(TVMD_AT) >> TVMD_LSMD_SHIFT) & TVMD_LSMD_MASK) == TVMD_LSMD_DOUBLE;
 		// whether some line was drawn with other registers than the frame's end's
@@ -139,7 +168,7 @@ namespace vdp2_worker
 			{
 				const bool scanned = f == vdp2.lineField;
 				bool off = false;
-				ok = composeByLines(vdp2, vdp1, doubleDensity, f, scanned ? vdp2.lineRegisters : vdp2.lineRegistersBefore,
+				ok = walkByLines(vdp2, vdp1, lines, doubleDensity, f, scanned ? vdp2.lineRegisters : vdp2.lineRegistersBefore,
 					off, error);
 				if(scanned) displayOff = off;
 			}
@@ -148,10 +177,10 @@ namespace vdp2_worker
 		static const std::vector<Vdp2::LineRegisters> none;
 		const bool registersMoved = !doubleDensity && moved(vdp2.lineRegisters);
 		if(registersMoved || !vdp2.bus->beamLog.empty())
-			return composeByLines(vdp2, vdp1, doubleDensity, -1, doubleDensity ? none : vdp2.lineRegisters, displayOff, error);
+			return walkByLines(vdp2, vdp1, lines, doubleDensity, -1, doubleDensity ? none : vdp2.lineRegisters, displayOff, error);
 
-		vdp1.publishSpriteWindow();   // the VDP2 reads the sprite window from the VDP1's display bank (#27)
-		return composeRange(vdp2, vdp1, doubleDensity, -1, displayOff, error);
+		lines.begin(vdp2, vdp1);
+		return lines.run(vdp2, vdp1, doubleDensity, -1, displayOff, error);
 	}
 
 	FrameComposer::FrameComposer() = default;
@@ -216,6 +245,12 @@ namespace vdp2_worker
 	{
 		std::unique_lock<std::mutex> guard(lock);
 		waitIdle(guard);
+		if(owed && undrawn)
+		{
+			bool displayOff = false;
+			if(!composeOn(*shadowVdp2, *shadowVdp1, displayOff, error)) failure = error;
+			undrawn = false;
+		}
 		if(owed)
 		{
 			vdp2.copyOutput(*shadowVdp2);
@@ -233,7 +268,15 @@ namespace vdp2_worker
 		waitIdle(guard);
 		seeded = false;
 		owed = false;
+		undrawn = false;
 		failure.clear();
+	}
+
+	void FrameComposer::setDrawer(FrameDrawer* next)
+	{
+		std::unique_lock<std::mutex> guard(lock);
+		waitIdle(guard);
+		drawer = next;
 	}
 
 	void FrameComposer::stop()
@@ -260,17 +303,27 @@ namespace vdp2_worker
 			if(!busy) return;
 			const int64_t number = jobNumber;
 			const FrameDone done = std::move(jobDone);
+			FrameDrawer* const draws = drawer;
 			guard.unlock();
 			std::string error;
+			bool drawn = false;
 			// A failure here is the core thread's to report: nothing may escape the thread.
 			try
 			{
 				bool displayOff = false;
-				if(composeOn(*shadowVdp2, *shadowVdp1, displayOff, error) && done) done(*shadowVdp2, number, displayOff);
+				if(draws)
+				{
+					// The processor's composition, now or in sync(), starts from the size the machine's VDP2 had.
+					const int width = shadowVdp2->width, height = shadowVdp2->height;
+					drawn = draws->draw(*shadowVdp2, *shadowVdp1, number);
+					shadowVdp2->_resize(width, height);
+				}
+				if(!drawn && composeOn(*shadowVdp2, *shadowVdp1, displayOff, error) && done) done(*shadowVdp2, number, displayOff);
 			}
 			catch(const std::exception& e) { error = e.what(); }
 			guard.lock();
 			if(!error.empty()) failure = error;
+			undrawn = drawn;
 			busy = false;
 			finished.notify_all();
 		}

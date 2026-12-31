@@ -889,8 +889,11 @@ namespace app
 		groupEnd(p);
 
 		// The two GPU rows only choose what puts the finished picture in the window (present.cpp blits it), and read as
-		// if they chose what draws the game: a player of a slow one picked "GPU only" for speed (#382).
-		static const char* const WINDOW_GPU_HELP = "Only shows the finished picture in the window; the game's speed doesn't depend on it. Applies on restart";
+		// if they chose what draws the game: a player of a slow one picked "GPU only" for speed (#382). With the last row
+		// on (#383) the same GPU draws the picture too, and they say so.
+		const char* const WINDOW_GPU_HELP = p.app.settings.getBool(KEY_GPU_DRAWS, false)
+			? "Shows the picture in the window, and draws it while the row below is on. Applies on restart"
+			: "Only shows the finished picture in the window; the game's speed doesn't depend on it. Applies on restart";
 		// The GPU backends SDL_GPU has on each platform.
 #if defined(_WIN32)
 		static const char* const GPU_VALUES[] = { "auto", "direct3d12", "vulkan" };
@@ -915,6 +918,8 @@ namespace app
 		rowChoice(p, KEY_GPU_ADAPTER, "auto", ADAPTER_VALUES, ADAPTER_NAMES, static_cast<int>(sizeof ADAPTER_VALUES / sizeof ADAPTER_VALUES[0]),
 			"Window's GPU adapter", adapterHelp.c_str());
 #endif
+		rowBool(p, KEY_GPU_DRAWS, false, "The GPU draws the picture",
+			"The window's GPU puts the screens and the sprites together, the same dots. One that can't leaves it to the processor");
 		groupEnd(p);
 	}
 

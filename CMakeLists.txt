@@ -536,6 +536,9 @@ add_test(NAME vdp2_hcounter COMMAND test_vdp2_hcounter)
 add_executable(test_vdp2_compose_thread tests/vdp2/compose_thread.cpp)
 target_link_libraries(test_vdp2_compose_thread PRIVATE chevoz_machine)
 add_test(NAME vdp2_compose_thread COMMAND test_vdp2_compose_thread)
+# The GPU composer's shaders in the repository are the ones of their source (#383); the control is changed copies of them.
+add_test(NAME vdp2_gpu_shaders COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/vdp2_gpu/shaders.py
+	${CMAKE_CURRENT_BINARY_DIR}/vdp2-gpu-shaders-test)
 # The VDP2's read-only registers keep no write (#141): different writes to TVSTAT, VER, HCNT and VCNT leave the same
 # register bank (what --dump writes), and reads of any size give the status; the control is a writable register.
 add_executable(test_vdp2_read_only_regs tests/vdp2/read_only_regs.cpp)
@@ -1293,6 +1296,52 @@ if(CHEVOZ_WINDOW)
 		COMMENT "Embedding chevoz's fonts"
 		VERBATIM)
 
+	# The GPU's composer (#383): the frame written down for a compute shader, and the shader, compiled beforehand for
+	# Direct3D 12, Vulkan and Metal (tools/gpu_shaders.py), inside the program.
+	set(COMPOSE_SHADERS ${CMAKE_CURRENT_SOURCE_DIR}/src/vdp2_gpu/compiled/compose.dxbc
+		${CMAKE_CURRENT_SOURCE_DIR}/src/vdp2_gpu/compiled/compose.spv ${CMAKE_CURRENT_SOURCE_DIR}/src/vdp2_gpu/compiled/compose.metal)
+	set(COMPOSE_SHADERS_CPP ${CMAKE_CURRENT_BINARY_DIR}/generated/compose_shaders.cpp)
+	add_custom_command(OUTPUT ${COMPOSE_SHADERS_CPP}
+		COMMAND ${CMAKE_COMMAND} "-DOUT=${COMPOSE_SHADERS_CPP}" "-DNAMES=compose_dxbc;compose_spv;compose_metal"
+			"-DFILES=${COMPOSE_SHADERS}" -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed.cmake
+		DEPENDS ${COMPOSE_SHADERS} ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed.cmake
+		COMMENT "Embedding the GPU composer's shaders"
+		VERBATIM)
+	add_library(chevoz_vdp2_gpu STATIC src/vdp2_gpu/frame_plan.cpp src/vdp2_gpu/gpu_composer.cpp ${COMPOSE_SHADERS_CPP})
+	target_link_libraries(chevoz_vdp2_gpu PUBLIC chevoz_machine SDL3::SDL3-static)
+
+	# The GPU's pictures against the processor's, dot by dot, on every GPU the computer lends (77, no GPU: skipped).
+	# Frames made up from seeds; the control, the same with shaders that have a rule broken, has to differ.
+	add_executable(test_vdp2_gpu_random tests/vdp2_gpu/random.cpp tests/vdp2_gpu/compare.cpp)
+	target_link_libraries(test_vdp2_gpu_random PRIVATE chevoz_vdp2_gpu)
+	add_test(NAME vdp2_gpu_random COMMAND test_vdp2_gpu_random)
+	add_test(NAME vdp2_gpu_random_control COMMAND test_vdp2_gpu_random --control)
+	set_tests_properties(vdp2_gpu_random_control PROPERTIES
+		ENVIRONMENT "CHEVOZ_GPU_SHADERS=${CMAKE_CURRENT_SOURCE_DIR}/tests/vdp2_gpu/control")
+	set(VDP2_GPU_TESTS vdp2_gpu_random vdp2_gpu_random_control)
+	# The vdp2_* tests' own scenes: each test built again, unchanged, with a Vdp2 that shows every render() to the GPU.
+	foreach(scene compose sprite_layer window_offset rotation cells display_off line_tables cycles)
+		add_executable(test_vdp2_gpu_${scene} tests/vdp2/${scene}.cpp src/vdp2/vdp2.cpp tests/vdp2_gpu/seen.cpp tests/vdp2_gpu/compare.cpp)
+		target_compile_definitions(test_vdp2_gpu_${scene} PRIVATE VDP2_RENDER_SEEN)
+		if(MSVC)
+			target_compile_options(test_vdp2_gpu_${scene} PRIVATE "/FI${CMAKE_CURRENT_SOURCE_DIR}/tests/vdp2_gpu/seen.h")
+		else()
+			target_compile_options(test_vdp2_gpu_${scene} PRIVATE "SHELL:-include \"${CMAKE_CURRENT_SOURCE_DIR}/tests/vdp2_gpu/seen.h\"")
+		endif()
+		target_link_libraries(test_vdp2_gpu_${scene} PRIVATE chevoz_vdp2_gpu)
+		if(NOT scene STREQUAL cells)
+			add_test(NAME vdp2_gpu_${scene} COMMAND test_vdp2_gpu_${scene})
+			list(APPEND VDP2_GPU_TESTS vdp2_gpu_${scene})
+		elseif(EXISTS ${CMAKE_CURRENT_BINARY_DIR}/vdp2-cells.txt)
+			add_test(NAME vdp2_gpu_cells COMMAND test_vdp2_gpu_cells ${CMAKE_CURRENT_BINARY_DIR}/vdp2-cells.txt)
+			list(APPEND VDP2_GPU_TESTS vdp2_gpu_cells)
+		endif()
+	endforeach()
+	set_tests_properties(${VDP2_GPU_TESTS} PROPERTIES SKIP_RETURN_CODE 77)
+	# And a game's frames, with both composers' times: run by hand (bench_vdp2_gpu <disc> <frames> <BIOS>).
+	add_executable(bench_vdp2_gpu tests/vdp2_gpu/bench.cpp tests/vdp2_gpu/compare.cpp src/headless/frame_io.cpp)
+	target_link_libraries(bench_vdp2_gpu PRIVATE chevoz_vdp2_gpu)
+
 	# stb_image decodes the gallery's pictures (#90): the SDK's copy of the header (saturn-fullset's
 	# tools/third_party/stb, public domain or MIT, #300), built as third-party code with no warnings of ours, PNG and
 	# JPEG only.
@@ -1312,7 +1361,7 @@ if(CHEVOZ_WINDOW)
 	src/app/pictures.cpp src/app/ui_gallery.cpp src/app/gpu_watch.cpp src/app/start_report.cpp
 	src/app/mcp_window.cpp src/headless/mcp.cpp src/headless/mcp_heaps.cpp src/headless/alerts_run.cpp $<TARGET_OBJECTS:chevoz_stb_image> ${FONTS_CPP} ${FONT_FILES})
 	target_include_directories(chevoz PRIVATE ${FULLSET_COPIES}/tools/third_party/stb)
-	target_link_libraries(chevoz PRIVATE chevoz_machine chevoz_imgui satdsp_dis)
+	target_link_libraries(chevoz PRIVATE chevoz_machine chevoz_vdp2_gpu chevoz_imgui satdsp_dis)
 	# The window's program on files under a folder named with letters no one code page writes (#356).
 	if(Python3_Interpreter_FOUND)
 		add_test(NAME app_host_names_window COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/app/host_names.py

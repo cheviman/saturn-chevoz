@@ -3,10 +3,11 @@
  *    Description:  The composition on its own thread (#162): the frame handed over is composeOn()'s of the state
  *                  submit() copied. A write the core makes after submit() never reaches it; the control, the same
  *                  write made before submit() (the thread handed a state one write apart), changes the hash. Frames
- *                  arrive in order, sync() gives the buffers back, and the thread starts again after stop().
- *    Version:      0.1.0
+ *                  arrive in order, sync() gives the buffers back, and the thread starts again after stop(). A frame
+ *                  a drawer keeps (#383) isn't handed over, and sync() gives the processor's all the same.
+ *    Version:      0.2.0
  *    Created:      04-12-2026
- *    Modified:     04-12-2026
+ *    Modified:     31-12-2026 (0.2.0: #383, the drawer)
  *    Author:       Sebastian Toyos
  */
 
@@ -71,6 +72,18 @@ namespace
 		return fnv1a(m.vdp2.fb);
 	}
 
+	// A drawer that takes the frame (`takes`) or leaves it to the processor, and what it was asked.
+	struct Drawer : saturn::vdp2_worker::FrameDrawer
+	{
+		bool takes = true;
+		std::vector<int64_t> asked;
+		bool draw(saturn::Vdp2&, saturn::Vdp1&, int64_t number) override
+		{
+			asked.push_back(number);
+			return takes;
+		}
+	};
+
 	int failed = 0;
 
 	void check(const char* name, bool ok)
@@ -125,6 +138,23 @@ int main()
 	m.back(RED);
 	const bool again = composer.submit(*m.bus, m.vdp2, m.vdp1, 0, done, error) && composer.sync(*m.bus, m.vdp2, m.vdp1, error);
 	check("after stop(), submit() starts the thread again", again && hashes.size() == 1 && hashes[0] == red);
+
+	// #383: a frame the drawer takes: nobody else gets it, and the machine's VDP2 gets the processor's at sync()
+	Drawer drawer;
+	composer.setDrawer(&drawer);
+	hashes.clear();
+	m.back(GREEN);
+	const bool drawn = composer.submit(*m.bus, m.vdp2, m.vdp1, 7, done, error) && composer.sync(*m.bus, m.vdp2, m.vdp1, error);
+	check("a frame the drawer takes isn't handed over", drawn && hashes.empty() && drawer.asked == std::vector<int64_t>{7});
+	check("and sync() gives the processor's", fnv1a(m.vdp2.fb) == green);
+	drawer.takes = false;
+	m.back(RED);
+	const bool left = composer.submit(*m.bus, m.vdp2, m.vdp1, 8, done, error) && composer.sync(*m.bus, m.vdp2, m.vdp1, error);
+	check("a frame the drawer leaves is the processor's", left && drawer.asked.size() == 2 && hashes.size() == 1 && hashes[0] == red);
+	composer.setDrawer(nullptr);
+	m.back(GREEN);
+	const bool without = composer.submit(*m.bus, m.vdp2, m.vdp1, 9, done, error) && composer.sync(*m.bus, m.vdp2, m.vdp1, error);
+	check("without it nobody is asked", without && drawer.asked.size() == 2 && hashes.size() == 2 && hashes[1] == green);
 
 	return failed ? 1 : 0;
 }

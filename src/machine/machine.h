@@ -290,6 +290,9 @@ namespace machine
 	// copied what it reads, having waited for the frame before, and `done` gets the frame there. The core goes on
 	// meanwhile; vdp2->fb is not the frame until finishFrames(). saveState() calls that itself.
 	bool composeFrameApart(vdp2_worker::FrameDone done, std::string& error);
+	// Who is asked first to draw the frames composed apart (#383, vdp2_worker::FrameComposer::setDrawer); null, nobody.
+	// It stays over powerOff().
+	void setFrameDrawer(vdp2_worker::FrameDrawer* drawer);
 	// Waits for the frames composed apart and leaves the VDPs' buffers as composing them in line would have.
 	bool finishFrames(std::string& error);
 	// Waits for the frame in hand without giving anything back: before what its `done` writes into goes away.

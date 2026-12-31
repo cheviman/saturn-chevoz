@@ -28,6 +28,7 @@ namespace app
 	const char* const KEY_VSYNC = "video.vsync";                  // true / false
 	const char* const KEY_GPU_BACKEND = "video.gpu_backend";      // auto / direct3d12 / vulkan / metal (at the next start)
 	const char* const KEY_GPU_ADAPTER = "video.gpu_adapter";      // auto / hardware / warp: Direct3D 12's adapter (#293, at the next start)
+	const char* const KEY_GPU_DRAWS = "video.gpu_draws";          // true / false: the GPU composes the VDP2's picture (#383)
 	const char* const KEY_AUDIO_DEVICE = "audio.device";          // a playback device's name; empty: the default
 	const char* const KEY_VOLUME = "audio.volume";                // 0-100
 	const char* const KEY_LATENCY = "audio.latency_frames";       // 1-8 frames queued ahead

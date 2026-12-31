@@ -55,6 +55,7 @@ namespace app
 		// Windows (#293): "auto", the GPU, and Direct3D 12's software adapter (WARP) when the GPU's device is lost before
 		// the window's first frame is done; "hardware", the GPU only; "warp", the software adapter only.
 		std::string gpuAdapter = "auto";
+		bool gpuDraws = false;       // the window's GPU puts the VDP2's picture together, not the processor (#383)
 	};
 
 	// What a menu asks of the main loop, done there after the interface is drawn: the file dialogs and the

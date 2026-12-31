@@ -7,10 +7,11 @@
  *                  no disc is refused with the reason (#233). The video viewers' read (#262) is made between two frames,
  *                  and a run read before every frame ends in the state of one nobody looked at. The VDP2's layer switches
  *                  (#92) change the picture and not the state, and recompose a paused frame, and a program's SCI
- *                  lines reach the run's log with their source.
- *    Version:      0.1.4
+ *                  lines reach the run's log with their source. A frame somebody else draws (#383) reaches the window
+ *                  as that picture, and its pixels are the processor's where they are needed.
+ *    Version:      0.1.5
  *    Created:      29-11-2026
- *    Modified:     27-12-2026 (0.1.4: a pause is told by the core's own answer), 26-12-2026 (0.1.3: the layer switches, #92), 21-12-2026 (0.1.2: the video viewers' read, #262)
+ *    Modified:     31-12-2026 (0.1.5: frames drawn by the GPU, #383), 27-12-2026 (0.1.4: a pause is told by the core's own answer), 26-12-2026 (0.1.3: the layer switches, #92), 21-12-2026 (0.1.2: the video viewers' read, #262)
  *    Author:       Sebastian Toyos
  */
 
@@ -22,6 +23,7 @@
 #include "debug/event_watch.h"
 #include "machine/machine.h"
 #include "test_discs.h"
+#include "vdp2_gpu/gpu_composer.h"
 
 #include <chrono>
 #include <filesystem>
@@ -557,6 +559,41 @@ int main(int argc, char** argv)
 			"and it is SF's, on the window's machine");
 		expect(ends[0] == ends[1] && hashes[0] == hashes[1] && !hashes[0].empty(), "watched or not, the same frames and end state");
 		core.setEventWatch(nullptr);
+	}
+
+	// Frames the GPU draws (#383), with a drawer that has none: the picture it gives is what the window takes, with no
+	// pixels; a state saved then has its thumbnail, a run's end its last pixels, and they are the processor's (the ROM
+	// draws nothing, so every frame is the first run's). A drawer that gives no picture leaves the processor's frame.
+	{
+		int drawn = 0;
+		bool draws = true;
+		core.setGpu([&drawn, &draws](saturn::Vdp2& vdp2, saturn::Vdp1&, bool&)
+		{
+			std::shared_ptr<saturn::vdp2_gpu::Picture> picture;
+			if(!draws) return picture;
+			drawn++;
+			picture = std::make_shared<saturn::vdp2_gpu::Picture>();
+			picture->width = vdp2.width;
+			picture->height = vdp2.height;
+			return picture;
+		});
+		Frame frame;
+		expect(core.start(bios, first, 0, true, error), "a disc starts with the GPU drawing: " + error);
+		expect(waitFor([&] { return core.takeFrame(frame); }) && frame.picture && frame.rgba.empty() && frame.width > 0,
+			"the window takes the GPU's picture, with no pixels");
+		core.setPaused(true);
+		core.saveState((folder / "gpu.state").string(), 0);
+		expect(waitFor([&] { return core.takeStateResult(ok, message); }) && ok, "a state is saved over a frame the GPU drew: " + message);
+		core.stop();
+		core.takeLast(frame);
+		expect(drawn > 0 && frame.rgba.size() == static_cast<size_t>(frame.width) * frame.height * 4 && frame.hash == savedHash,
+			"the run's last frame has the processor's pixels");
+		draws = false;
+		Frame other;
+		expect(core.start(bios, first, 0, true, error), "a disc starts with a GPU that draws nothing: " + error);
+		expect(waitFor([&] { return core.takeFrame(other); }) && !other.picture && other.hash == savedHash, "its frames are the processor's");
+		core.stop();
+		core.setGpu({});
 	}
 
 	if(failures) std::cerr << failures << " failed" << std::endl;
