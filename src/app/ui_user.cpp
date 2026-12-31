@@ -4,7 +4,7 @@
  *                  pause guide and the notice.
  *    Version:      0.4.0
  *    Created:      29-11-2026
- *    Modified:     27-12-2026 (0.4.0: the marks of the device in use, #371; the guide and the bar as the design's, #373), 27-12-2026 (0.3.1: the in-game bar keeps its strip in a window, #366), 22-12-2026 (#137: the set up screen), 14-12-2026
+ *    Modified:     31-12-2026 (the guide's buttons, underline and cards as the design's, #137), 27-12-2026 (0.4.0: the marks of the device in use, #371; the guide and the bar as the design's, #373), 27-12-2026 (0.3.1: the in-game bar keeps its strip in a window, #366), 22-12-2026 (#137: the set up screen), 14-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "app/ui_user.h"
@@ -65,12 +65,14 @@ namespace app
 	constexpr float RING_ARC_FIRST = 3.40f;         // port 1's lit quarter, upper left as on the 360's ring (radians)
 	constexpr float RING_ARC_LAST = 4.71f;
 	constexpr int RING_SEGMENTS = 32;
-	constexpr float TAB_UNDERLINE = 2.0f;
+	constexpr float TAB_UNDERLINE = 3.0f;
 	constexpr float TAB_HEIGHT = 38.0f;
 	constexpr float TAB_PAD_X = 16.0f;
 	constexpr float TAB_ICON_GAP = 8.0f;
 	constexpr float TAB_GAP = 4.0f;
 	constexpr float GUIDE_BUTTON_HEIGHT = 40.0f;
+	constexpr float GUIDE_BUTTON_PAD_X = 16.0f;
+	constexpr float GUIDE_BUTTON_ROUNDING = 10.0f;
 	constexpr int CLOCK_TEXT_SIZE = 8;              // "HH:MM" and its terminator
 	constexpr int GUIDE_TEXT_SIZE = 128;
 
@@ -94,8 +96,11 @@ namespace app
 	}
 
 	// A button of the guide's body: the primary one in the accent, the others raised with a border.
-	static bool guideButton(const char* label, bool primary, float k)
+	static bool guideButton(App& app, const char* label, bool primary, float k)
 	{
+		ImGui::PushFont(app.fonts.uiBold, theme::FONT_SIZE * k);
+		ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(GUIDE_BUTTON_PAD_X * k, ImGui::GetStyle().FramePadding.y));
+		ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, GUIDE_BUTTON_ROUNDING * k);
 		if(primary)
 		{
 			ImGui::PushStyleColor(ImGuiCol_Button, theme::ACCENT);
@@ -105,8 +110,9 @@ namespace app
 		}
 		ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, primary ? 0.0f : 1.0f);
 		const bool pressed = ImGui::Button(label, ImVec2(0.0f, GUIDE_BUTTON_HEIGHT * k));
-		ImGui::PopStyleVar();
+		ImGui::PopStyleVar(3);
 		if(primary) ImGui::PopStyleColor(4);
+		ImGui::PopFont();
 		return pressed;
 	}
 
@@ -137,7 +143,8 @@ namespace app
 	constexpr float STATE_CARD_ROUNDING = 12.0f;
 	constexpr float STATE_THUMB_ROUNDING = 8.0f;
 	constexpr float STATE_EMPTY_ICON = 22.0f;
-	constexpr float STATE_CARD_BORDER_SELECTED = 2.0f;
+	constexpr float STATE_CARD_BORDER_SELECTED = 2.5f;
+	constexpr float STATE_NAME_SIZE = 13.0f;
 	constexpr float STATE_CARD_PAD = 8.0f;
 	constexpr float STATE_THUMB_SHARE = 0.66f;
 
@@ -274,9 +281,9 @@ namespace app
 				snprintf(nameBuf, sizeof(nameBuf), "Slot %d", slot);
 				name = nameBuf;
 			}
-			draw->AddText(app.fonts.uiBold, theme::FONT_SIZE * k, ImVec2(at.x + pad, textY), theme::TEXT, name);
+			draw->AddText(app.fonts.uiBold, STATE_NAME_SIZE * k, ImVec2(at.x + pad, textY), theme::TEXT, name);
 			const std::string date = info.exists ? slotDateText(info.savedAt, static_cast<int64_t>(std::time(nullptr))) : "Empty";
-			draw->AddText(ImGui::GetFont(), theme::FONT_SIZE_SMALL * k, ImVec2(at.x + pad, textY + (theme::FONT_SIZE + 2.0f) * k), theme::DIM, date.c_str());
+			draw->AddText(ImGui::GetFont(), theme::FONT_SIZE_SMALL * k, ImVec2(at.x + pad, textY + (STATE_NAME_SIZE + 2.0f) * k), theme::DIM, date.c_str());
 			ImGui::PopID();
 		}
 		ImGui::EndChild();
@@ -292,15 +299,15 @@ namespace app
 		const std::string saveLabel = ICON_FLOPPY_DISK "  " + (selExists ? "Save over " + slotName : std::string("Save here")) + "###save";
 		if(!busy && ImGui::IsKeyPressed(ImGuiKey_GamepadFaceLeft, false)) app.core->saveState(path, sel);
 		ImGui::BeginDisabled(busy || !selExists);
-		if(guideButton(loadLabel.c_str(), true, k)) app.core->loadState(path);
+		if(guideButton(app, loadLabel.c_str(), true, k)) app.core->loadState(path);
 		ImGui::EndDisabled();
 		ImGui::SameLine();
 		ImGui::BeginDisabled(busy);
-		if(guideButton(saveLabel.c_str(), false, k)) app.core->saveState(path, sel);
+		if(guideButton(app, saveLabel.c_str(), false, k)) app.core->saveState(path, sel);
 		ImGui::EndDisabled();
 		ImGui::SameLine();
 		ImGui::BeginDisabled(busy || !selExists);
-		if(guideButton(ICON_XMARK "  Delete", false, k))
+		if(guideButton(app, ICON_XMARK "  Delete", false, k))
 		{
 			deleteStateSlot(path);
 			app.slotsStale = true;
@@ -358,7 +365,7 @@ namespace app
 			ImGui::PopStyleColor();
 		}
 		ImGui::Spacing();
-		if(guideButton(ICON_SLIDERS "  Map the buttons", true, k)) openSettingsPage(app, SECTION_CONTROLLERS);
+		if(guideButton(app, ICON_SLIDERS "  Map the buttons", true, k)) openSettingsPage(app, SECTION_CONTROLLERS);
 	}
 
 	// The pause guide: a panel over the paused game with its tabs, driven by the pad (A selects, B closes, the
@@ -487,19 +494,19 @@ namespace app
 				ImGui::PopStyleColor();
 				ImGui::Spacing();
 			}
-			if(guideButton(ICON_PLAY "  Resume", true, k)) toggleGuide(app);
+			if(guideButton(app, ICON_PLAY "  Resume", true, k)) toggleGuide(app);
 			ImGui::SameLine();
 			ImGui::BeginDisabled(!running);
-			if(guideButton(ICON_FORWARD_STEP "  Step one frame", false, k)) app.core->stepFrame();
+			if(guideButton(app, ICON_FORWARD_STEP "  Step one frame", false, k)) app.core->stepFrame();
 			ImGui::EndDisabled();
 			ImGui::SameLine();
-			if(guideButton(app.present.fullscreen ? ICON_EXPAND "  Leave full screen" : ICON_EXPAND "  Full screen", false, k))
+			if(guideButton(app, app.present.fullscreen ? ICON_EXPAND "  Leave full screen" : ICON_EXPAND "  Full screen", false, k))
 				app.requests.toggleFullscreen = true;
 			// The pad's way out of a game (#90, #130): the in-game bar's Stop is the pointer's, and the guide had
 			// none, so a player with a pad alone couldn't go back to the gallery or change the game.
 			ImGui::SameLine();
 			ImGui::BeginDisabled(!running);
-			if(guideButton(ICON_STOP "  Stop", false, k)) app.requests.stop = true;
+			if(guideButton(app, ICON_STOP "  Stop", false, k)) app.requests.stop = true;
 			ImGui::EndDisabled();
 		}
 		else if(app.guideTab == GUIDE_STATES) drawStatesTab(app, k, inner);
@@ -514,7 +521,7 @@ namespace app
 			ImGui::PopStyleColor();
 			ImGui::PopFont();
 			ImGui::Spacing();
-			if(guideButton(ICON_POWER_OFF "  Quit chevoz", false, k)) app.requests.quit = true;
+			if(guideButton(app, ICON_POWER_OFF "  Quit chevoz", false, k)) app.requests.quit = true;
 		}
 		ImGui::EndChild();
 
