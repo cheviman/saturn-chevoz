@@ -12,9 +12,12 @@
  *               //? as DRAM with refresh, board.md section 2) and the pin function controller (PA7 to release the
  *               //? interface chip, DREQ/DACK, the serial and capture pins). The board in the native needs neither,
  *               //? and the manual's register values are not written from memory.
- * Version:      0.1.0
+ *               The timer, serial and interrupt values are named below. Where one has a section of the manual
+ *               (REJ09B0272), it is as third_party/cdblock/src/sh7034 cites it; no page of them has been read
+ *               here, and //? marks the ones with no citation at all.
+ * Version:      0.1.1
  * Created:      26-12-2026
- * Modified:     26-12-2026
+ * Modified:     31-12-2026 (0.1.1: #380, the timer, serial and interrupt values named; the same code)
  * Author:       Sebastian Toyos
  */
 #include "../cdfw.h"
@@ -83,14 +86,28 @@
 #define INTC_IPRC REG16(0x05ffff88u)   /* DMAC0 and DMAC1 in bits 15-12 */
 #define INTC_IPRD REG16(0x05ffff8au)   /* ITU3 in bits 11-8, SCI0 in bits 3-0 */
 #define SCR_RIE 0x40
+/* The levels, four bits a source. //? The nibbles are the model's (Table 5.3), not read in the manual. */
+#define IPRC_DMAC_LEVEL_8 0x8000
+#define IPRD_ITU3_AND_SCI0_LEVEL_6 0x0606
+/* SMR's C/A, clocked synchronous (section 13); BRR 99 is 50,000 bit/s at 20 MHz (Table 13.4); SCR's TE and RE. */
+#define SMR_CLOCKED_SYNCHRONOUS 0x80
+#define BRR_50000_BIT_S 99
+#define SCR_TE_RE 0x30
+/* TIOR's IOB 101 in bits 6-4: GRB captures falling edges (section 10.2.10). */
+#define TIOR_CAPTURE_B_FALLING 0x50
+/* //? DMAOR's DME, the DMAC's master enable (section 9). */
+#define DMAOR_DME 0x0001
 /* ITU channel 0, the 10 ms of hal_tick: phi/8 is 2.5 MHz, so GRA at 24999 clears the counter every 25000 counts.
- * //? Registers and bits as third_party/cdblock's SH7034 model has them. */
+ * A TSR flag clears by a 0 written after it read 1 (section 10.2.11).
+ * //? TCR's and TSTR's bits as third_party/cdblock's SH7034 model has them, with no section cited. */
 #define ITU_TSTR REG8(0x05ffff00u)
 #define ITU0_TCR REG8(0x05ffff04u)
 #define ITU0_TSR REG8(0x05ffff07u)
 #define ITU0_TCNT REG16(0x05ffff08u)
 #define ITU0_GRA REG16(0x05ffff0au)
 #define TCR_CLEAR_ON_GRA_PHI_8 0x23
+#define TSTR_STR0 0x01
+#define TSR_IMFA 0x01
 
 /* The levels of spec/cdblock/board.md section 5: the DMA channels at 8, so that a host reading is not held behind the
  * link's, which are at 6, both, as they share the frame's state. */
@@ -117,8 +134,8 @@ __attribute__((interrupt_handler)) void cdfw_vector_serial(void)
 void hal_irq_start(void)
 {
 	const uint32_t open = 0;
-	INTC_IPRC = 0x8000;
-	INTC_IPRD = 0x0606;
+	INTC_IPRC = IPRC_DMAC_LEVEL_8;
+	INTC_IPRD = IPRD_ITU3_AND_SCI0_LEVEL_6;
 	SCI_SCR = (uint8_t)(SCI_SCR | SCR_RIE);
 	ITU3_TIER = TIER_IMIEB;
 	__asm__ volatile("ldc %0, sr" : : "r"(open) : "memory");
@@ -157,19 +174,19 @@ void hal_init(void)
 
 	DMAC_CHCR0 = 0;
 	DMAC_CHCR1 = 0;
-	DMAC_OR = 1;
+	DMAC_OR = DMAOR_DME;
 	CHIP_DECODER_CONTROL = DECODER_SET_UP;
 
 	/* 50,000 bit/s, clocked synchronous on the internal clock: a byte takes 32 * (BRR + 1) cycles = 3,200
 	 * (drive.md section 1). ITU3 sets IMFB at COMREQ's falling edge. */
 	SCI_SCR = 0;
-	SCI_SMR = 0x80;
-	SCI_BRR = 99;
-	SCI_SCR = 0x30;
-	ITU3_TIOR = 0x50;
+	SCI_SMR = SMR_CLOCKED_SYNCHRONOUS;
+	SCI_BRR = BRR_50000_BIT_S;
+	SCI_SCR = SCR_TE_RE;
+	ITU3_TIOR = TIOR_CAPTURE_B_FALLING;
 	ITU0_TCR = TCR_CLEAR_ON_GRA_PHI_8;
 	ITU0_GRA = HAL_COUNTS - 1;
-	ITU_TSTR = (uint8_t)(ITU_TSTR | 0x01);
+	ITU_TSTR = (uint8_t)(ITU_TSTR | TSTR_STR0);
 }
 
 uint16_t hal_now(void)
@@ -180,9 +197,9 @@ uint16_t hal_now(void)
 int hal_tick(void)
 {
 	const uint8_t tsr = ITU0_TSR;
-	if (!(tsr & 0x01))
+	if (!(tsr & TSR_IMFA))
 		return 0;
-	ITU0_TSR = (uint8_t)(tsr & ~0x01);
+	ITU0_TSR = (uint8_t)(tsr & ~TSR_IMFA);
 	return 1;
 }
 
