@@ -1,9 +1,9 @@
 <!--
 	Name:         play.md
 	Description:  Moving and describing the disc: commands 02 03 05 10 11 12 20, status and report (#180)
-	Version:      0.1.0
+	Version:      0.1.1
 	Created:      05-12-2026
-	Modified:     05-12-2026
+	Modified:     31-12-2026 (0.1.1: the conformance suite on the bench, #208)
 	Author:       Sebastian Toyos
 -->
 # Moving and describing the disc
@@ -90,11 +90,12 @@ What the host sees in the periodic report, as sequences of drive status [measure
 - **PEND**: set once when a play ends for good, and when any pause lands outside the play range
   with no repeat left (section 9). Not set by a stop or by an error [measured].
 - **CSCT**: set for each data sector delivered by a play; not during audio [measured].
-- **DCHG**: set at the first report after the disc goes away: the tray opens by command or by
-  hand, or a drive request finds no disc [measured]. Not set when the tray closes or at startup
+- **DCHG**: set when the disc goes away: the tray opens by command or by hand, or a drive request
+  finds no disc [measured]. After 05 it comes about 1,800 cycles after CMOK, without waiting for a
+  report; by hand, at the first report [measured]. Not set when the tray closes or at startup
   [measured].
-- **EFLS**: set with DCHG by 05 (same report) [measured]; when the tray is opened by hand it comes
-  one report after DCHG [measured]. It marks that the file system state was reset. //? Whether EFLS
+- **EFLS**: after 05 it follows DCHG by about 10,000 cycles [measured]; when the tray is opened by
+  hand it comes one report after DCHG [measured]. It marks that the file system state was reset. //? Whether EFLS
   can come later than one report on a real drive is not known.
 - **SCDQ**: set at each periodic report (section 2).
 
@@ -106,7 +107,8 @@ What the host sees in the periodic report, as sequences of drive status [measure
    the TOC; about 6 reports in the bench.
 2. Status 0 with the position of FAD 150 (track 1, index 1 on a disc whose first track is at 150)
    during the seek to 150; about 13 reports.
-3. Status 1 at FAD 150. About 2.72M cycles from the close to the pause in the bench.
+3. Status 1 at FAD 150. About 2.72M cycles from the close to the pause in the bench. A console took
+   3.12 s from the signature to the pause [console]: the bench's drive is faster than a real one.
 
 - If the first track starts after 150, the pause at 150 reports track 1, index 0 [measured].
 - No DCHG and no EFLS at any step [measured].
@@ -175,7 +177,8 @@ What the host sees in the periodic report, as sequences of drive status [measure
 
 **Timing** [measured]
 
-- CMOK 209-402 cycles after the command; DRDY 422-758 cycles after CMOK.
+- CMOK 190-400 cycles after the command (209-251 from an idle firmware); DRDY 419-758 cycles after
+  CMOK.
 
 **Sources**
 
@@ -240,7 +243,10 @@ What the host sees in the periodic report, as sequences of drive status [measure
 **HIRQ**
 
 - CMOK at once.
-- At the next report: DCHG and EFLS together, with the report `20ff ffff ffff ffff` [measured].
+- DCHG about 1,800 cycles later and EFLS about 10,000 cycles after it, at any point of the report
+  period [measured].
+- The report `20ff ffff ffff ffff` comes with the next periodic report, which may be before or after
+  EFLS; CR1-CR4 keep the old words until then [measured].
 
 **Effects**
 
@@ -413,8 +419,9 @@ What the host sees in the periodic report, as sequences of drive status [measure
   - While scanning: a seek back to the current frame, then 1.
   - From standby: a seek to the kept position, then 1.
   - From a stop: a seek to 150, then 1.
-- **Stop (0)**: status 0, then 2 with the position unknown, `22ff ffff ffff ffff`. Later command
-  answers carry `00ff ffff ffff ffff`.
+- **Stop (0)**: status 0, then 2 with the position unknown, `22ff ffff ffff ffff`. Command answers
+  carry `00ff ffff ffff ffff` until the stop is reported and `02ff ffff ffff ffff` after it
+  [measured].
 - The play range is not changed by a seek. PEND is set only if the pause lands outside it with no
   repeat left.
 
@@ -523,8 +530,8 @@ What the host sees in the periodic report, as sequences of drive status [measure
   tray open or no disc: all five words 0xffff.
 - Type 1, twelve words: the 24 symbols of one pack, two per word, first symbol in the high byte
   [LW:subcode] [measured].
-  - R-W packs are collected only after 04 turned on R-W subcode (CR1 bit 1). See the 04 section
-    in the other drafts.
+  - R-W packs are collected only after 04 turned on R-W subcode (CR1 bit 1). See
+    section 8 here and 04 in [`interface.md`](interface.md#0x04-initialize-cd-block).
   - Four packs a sector reach the host.
   - Packs are corrected before they are queued (Reed-Solomon over the pack, [LW:subcode]). A pack
     that could not be corrected is still delivered, with CR4 bit 0 set.
@@ -569,6 +576,8 @@ What the host sees in the periodic report, as sequences of drive status [measure
   - a play or seek clamped to the lead-out.
 - A pause inside the range (an 11 pause, a seek inside the range) does not set it [measured].
 - A stop (11 0) does not set it. An error (status 9) does not set it [measured].
+- A pause (11 `ffffff`) sent while already paused outside the range does not set it again
+  [measured: after a play past its end and after a seek outside the range].
 
 ## 10. Standby
 
@@ -583,11 +592,15 @@ What the host sees in the periodic report, as sequences of drive status [measure
 
 ## 11. A request followed at once by 02 or 20
 
-- If a 10 or 11 is followed, before the next periodic report, by a 02 or a 20 type 0, the request
-  is lost [measured]:
+- A 10 or 11 followed at once by a 02 or a 20 type 0 can be lost. It depends on where in the report
+  period they come: on the bench the request was lost when written 83 to 333 cycles before the next
+  periodic report, and ran at every other point tried (57 of 59 tries ran, for 10 and for 11) [measured]. When
+  it is lost:
   - the drive gets no command;
   - the status stays 0 with the old position, report after report (41 reports seen);
   - this lasts until the next drive request, which works normally.
+- A host cannot know where it is in the period, so this is a risk after any 10 or 11. //? The window
+  on a console.
 - Controls [measured]:
   - 10 alone, and 10 followed at once by 03, run normally;
   - 10 followed by 02 after one report runs normally;

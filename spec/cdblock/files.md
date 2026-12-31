@@ -1,9 +1,9 @@
 <!--
 	Name:         files.md
 	Description:  File system: commands 70-75 (#180)
-	Version:      0.1.0
+	Version:      0.1.1
 	Created:      05-12-2026
-	Modified:     05-12-2026
+	Modified:     31-12-2026 (0.1.1: the conformance suite on the bench, #208)
 	Author:       Sebastian Toyos
 -->
 # File system: commands 0x70-0x75
@@ -45,8 +45,14 @@ The firmware keeps one file system state for the whole disc. The host sees it on
   0x72 answers reject, not wait [measured, with the read held before E0].
 - A command is only seen by the state once the firmware takes it up, a few hundred cycles after its answer.
   A second file system command sent in that gap is checked against the old state, and if it posts work of its
-  own it replaces the first, which then never runs and never sets EFLS [measured: 0x70 into a directory
-  followed at once by 0x73 left the old table and no EFLS for 1.5 s; followed by 0x72 the 0x70 ran normally].
+  own it replaces the first. What happens to the first depends on the file ID of the second and on the
+  moment [measured, 0x70 into a directory followed at once by 0x73; followed by 0x72 the 0x70 ran
+  normally]:
+  - at one point of the report period neither ran: the old table and no EFLS for 1.5 s;
+  - elsewhere the pending 0x70 ran with the 0x73's file ID, without the directory check: with ID 0 it
+    read nothing and set EFLS about 1,100 cycles after the 0x70; with ID 1, 2 or 9 it read at that
+    record's frames, a file's too;
+  - with ID 0xFFFFFF the 0x70 ran as sent.
   //? How long the gap is on hardware. On the bench the 0x70 was taken up after its answer and before
   ~1,000 cycles.
 
@@ -159,7 +165,9 @@ Every directory read and every Read File uses filter f and partition f, and leav
 - The drive is told to read from the start frame on. It is not stopped at the end of the range: if the request
   has not ended there, the drive goes on reading sectors that fail the filter [measured: frames past the
   range were delivered while a Read File waited for sectors that never passed].
-- At the end of every request the drive is paused [LW:file-system].
+- At the end of every request the drive is paused [LW:file-system]. EFLS comes before the pause is
+  reported: after a directory read or a Read File, answers kept status 0 (busy; or 4 and 3 while the
+  drive still moved) for about 300,000 cycles after EFLS, then showed 1 [measured, paced by the drive].
 - CSCT is set for each sector that reaches the partition, as for any read [measured].
 
 ## Commands
@@ -183,7 +191,8 @@ Effects:
   record 0, window at first ID 2. Accepted in any state but "aborting": during a directory read it replaces
   that read (the new request starts over, filter f is set up again) [measured, 120 ms to EFLS]; during a Read
   File it replaces the file read and partition f is emptied [measured].
-- ID 0: reads nothing. Only EFLS; the table and window stay [measured, ~1,900-2,000 cycles to EFLS].
+- ID 0: reads nothing. Only EFLS; the table and window stay [measured, about 610 cycles from the CR4
+  write to EFLS with the drive paused, ~1,900-2,000 while it still reads].
 - ID 1 or an ID in the window: reads the directory that record names (its frame and its length rounded down)
   into the table from record 0, window at first ID 2 [measured: ID 1 returns to the parent].
 - After the read the window holds the directory's first files: count = min(254, files), first ID 2. A
@@ -266,7 +275,8 @@ Rejection and errors:
 
 Timing (bench):
 - CMOK: 250-470 cycles.
-- Only EFLS: 750-2,000 cycles.
+- Only EFLS: about 590 cycles from the CR4 write with the drive paused (up to ~1,100 when a drive
+  report comes meanwhile), 750-2,000 while it still reads.
 - Moving the window without a read: 11,500-15,000 cycles.
 - Read-on from the kept record (the last two sectors): ~2.53-2.54 M cycles (127 ms).
 - Re-read of the whole directory: ~3.05-3.19 M cycles (153-160 ms).
@@ -368,6 +378,9 @@ Effects:
   short: its end falls before the file's end, a mode 1 disc lets the gaps inside that range through the filter,
   and the sectors past the range never arrive [measured: unit 2, gap 1, 6 sectors at frames 260..267 gave 260..265, gaps 262 and 265 included,
   266 and 267 missing; with offset 3, 264..266]. This is how the firmware behaves, and a compatible one does the same.
+  That example has file number 0. With a file number, mode 0x41 passes no mode 1 sector (it has no
+  subheader): the read never ends [measured: a file with number 1 on a mode 1 disc, no sector and no
+  EFLS in 2 s].
 - On mode 2 sectors the file number filter drops other files' sectors. When fewer than count sectors in the
   range pass, the request never ends (no EFLS) until 0x75 or another request [measured: a file of 4 sectors
   whose range held two sectors of its number and two of another number: 2 sectors, no EFLS in 1.5 s, then
@@ -417,8 +430,10 @@ Data transfer: none.
 Rejection and errors: none seen. //? 0x75 while an abort is in progress posts nothing more
 [LW:file-system]; the abort is too short to probe on the bench.
 
-Timing (bench): CMOK 220-340 cycles. EFLS ~1,900-2,450 cycles after an idle 0x75, ~960-1,400 during
-a Read File, ~7,400-7,600 during a directory read.
+Timing (bench): CMOK 220-340 cycles. EFLS, from the CR4 write: about 520 cycles with nothing running
+and the drive paused (up to ~1,150 when a drive report comes meanwhile), ~1,900-2,450 with nothing
+running while the drive still reads; ~960-1,400 during a Read File, ~7,400-7,600 during a directory
+read.
 
 Sources: [LW:file-system] Ending and aborting; [measured] files_a, files_b, files_d, files_e, files_i.
 

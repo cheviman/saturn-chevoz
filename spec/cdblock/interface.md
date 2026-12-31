@@ -1,9 +1,9 @@
 <!--
 	Name:         interface.md
 	Description:  The host interface: registers, handshake, status report, boot, commands 00 01 04 06 FF (#180)
-	Version:      0.1.0
+	Version:      0.1.1
 	Created:      05-12-2026
-	Modified:     05-12-2026
+	Modified:     31-12-2026 (0.1.1: the conformance suite on the bench, #208)
 	Author:       Sebastian Toyos
 -->
 # CD block: the host interface
@@ -82,7 +82,7 @@ Time to CMOK, from an idle firmware [measured, bench]:
 | 04 | 212..219 |
 | 06 ending a transfer | 223..254 |
 | Data command answered WAIT | 232..248 |
-| 02, 20 accepted | 191..211 |
+| 02, 20 accepted | 191..251 |
 | 64 accepted | 331 |
 | 61, 63 accepted | 368 |
 
@@ -90,6 +90,9 @@ Time to CMOK, from an idle firmware [measured, bench]:
   again (about 820 for 04 without its reset bit, about 16,000 for 04 with it). A command sent in
   that time is taken as soon as the firmware can, and its CMOK comes later by that much: the
   rejected codes above took 363..374 cycles when sent right after the previous CMOK. [measured]
+- An accepted data command keeps the firmware busy longer, arming the transfer: a second 02 sent
+  as soon as the first was answered got its CMOK in 485 cycles, 232 once 2,000 cycles had passed.
+  [measured]
 - Commands that need more work (drive, buffer, transfer) answer first and finish later; the later
   events show in HIRQ and in the status report.
 
@@ -171,13 +174,14 @@ report carry the same eight bytes. [LW:drive] [measured]
 | Word | High byte | Low byte |
 | --- | --- | --- |
 | CR1 | Status byte | Repeat count and flags |
-| CR2 | Control/ADR of the current position | Track (BCD, `0xaa` for the lead-out) |
+| CR2 | Control/ADR of the current position | Track (binary: track 12 reads `0x0c`; `0xaa` for the lead-out) [measured] |
 | CR3 | Index | Frame address (FAD) bits 23..16 |
 | CR4 | FAD bits 15..8 | FAD bits 7..0 |
 
 - The repeat count is in bits 3..0 of CR1's low byte. Bit 7 of that byte read 1 while a data read
-  was marked, with the FAD then the last sector delivered; a pause cleared it. [measured: `4180
-  4101 0100 00a0` after reading frames 150..159, `0000 4101 0100 0096` after the pause] //? What
+  was marked, with the FAD then the last sector delivered. The pause at the end of a data play and a
+  pause by 11 during one keep it; a seek to another position cleared it. [measured: `2180 4101 0100
+  00d2` paused after a play of frames 200..209, `2100 4101 0100 02bc` after a seek to 700] //? What
   the other bits of that byte carry.
 - The position comes from the drive's last report, or while the drive seeks, from the target:
   during an 11 seek to frame 20000 the report showed FAD `0x004e20` from the first report on.
@@ -218,7 +222,8 @@ report carry the same eight bytes. [LW:drive] [measured]
   433.1 ms. Most of it is the startup checks. //? A console's time differs by the bench's
   2..4% and the unmodelled refresh; the card test waits on the card, so a console with a card may
   differ more.
-- From then on commands are taken.
+- From then on commands are taken. A command written before the signature is never answered: the
+  CMOK seen then is the boot value's, and CR1..CR4 hold the signature. [measured]
 - The signature stays in CR1..CR4 until the host has read CR4: drive reports meanwhile set SCDQ but
   do not overwrite it. The first report after the host read CR4 replaces it. [measured: signature
   kept through 30 reports, 196 ms; replaced at the next report after the CR4 read]
@@ -319,6 +324,11 @@ status 0 while a drive request waits for the drive.
 
 [LW:host-commands] [measured: `0000 0001 0000 ff00` before any report, `0100 0001 0000 0000`
 paused on a disc, `0600 0001 0000 0000` tray open, no card]
+
+A console does not answer the same CR2: with no disc and no card a US Model 2 answered `0002` in CR2
+(hardware flag 0, version 2), `0000` in CR3 and `ff00` in CR4 [console], and a logic analyser capture
+of another console shows CR2 `0002` too [srg320: Get Hardware Info capture]. The version is the
+firmware's; the figures above are the firmware this spec follows.
 
 - The version is the firmware's own: other revisions answer 0 or 2 there. [LW:firmware-revisions]
   A new firmware chooses its own and documents it. //? Which value the BIOS and games need: the
@@ -496,7 +506,7 @@ zeros]
   report. [LW:host-commands] [measured]
 - One transfer at a time. Until 06 the other data commands answer WAIT ([6.2](#62-refused-while-something-runs)).
 - The firmware then arms the data, separately from the answer, and sets DRDY. [measured, cycles
-  from CMOK to DRDY: 02 419, 20 429, 61 one sector 979, 64 one sector 1057]
+  from CMOK to DRDY: 02 419..526, 20 429, 61 one sector 979, 64 one sector 1057]
 - The host waits for DRDY before it touches the data register, and clears DRDY before it sends
   the command: the firmware never clears it, so one left from an earlier transfer would end the
   wait before the new data are armed. [LW:data-transfer]

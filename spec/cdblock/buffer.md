@@ -1,9 +1,9 @@
 <!--
 	Name:         buffer.md
 	Description:  Sector buffer, filters, partitions and connections: commands 30-32 40-48 50-56 60-67 (#180)
-	Version:      0.1.0
+	Version:      0.1.1
 	Created:      05-12-2026
-	Modified:     05-12-2026
+	Modified:     31-12-2026 (0.1.1: the conformance suite on the bench, #208)
 	Author:       Sebastian Toyos
 -->
 # Sector buffer, filters, partitions and connections
@@ -203,7 +203,8 @@ Common rules:
   answer, one at a time. One sent before the previous one has been taken answers WAIT [measured:
   `44` right after `40`, `55` right after `52`]. Likewise for `61..64` among themselves (`62` right
   after `62`) and for `65`/`66` (`66` right after `65`) [measured]. `60` right after `48` is
-  accepted [measured].
+  accepted [measured]. So is `30` right after `44`, `46` or `48`: it is not answered WAIT and is
+  carried out after them [measured].
 - Data commands (`61`, `63`, `64`, with `02`, `20`, `73`) answer WAIT while a transfer is open,
   until `06` [measured]. Every other command of this area is accepted while a transfer is open:
   `30`, `40`, `48`, `52`, `54`, `55`, `60`, `62`, `65`, `66` [measured].
@@ -236,8 +237,8 @@ Rejection and errors
 - Accepted while a transfer is open [measured].
 
 Timing
-- CMOK ~300..450 cycles. ESEL ~930..1240 cycles with the drive idle, up to ~2400 while a disc read
-  runs [measured].
+- CMOK ~300..450 cycles. ESEL ~880..1240 cycles from the CR4 write with the drive idle, up to ~2400
+  while a disc read runs [measured].
 
 Sources
 - [LW:host-commands], [LW:sector-reads], [measured].
@@ -553,13 +554,19 @@ Effects
 | --- | --- |
 | 0, 1 | Nothing [measured] |
 | 2 | Empties every partition [measured] |
-| 3 | Disconnects every partition's reader: an open get stops sending at its next sector and `06` then answers `ffffff`; a running copy or move ends with error 1 (`67`). The sectors stay [measured] |
+| 3 | Disconnects every partition's reader: an open get stops at its next sector (below); a running copy or move ends with error 1 (`67`). The sectors stay [measured] |
 | 4 | Initializes every filter: range, subheader values and mode 0. Connections are kept [measured] |
 | 5 | Disconnects every filter's input: the drive (`31` answers `ff`) and every false output, since each false output is the input of the filter it names (`47` answers `ff` for them) [measured] |
 | 6 | Every filter's true output goes back to the partition of the same number [measured] |
 | 7 | Every false output goes to nothing; the drive stays connected [measured] |
 
 - Flags `0xfc` restore the startup state of filters, connections and partitions [measured].
+- An open get cut by bit 3 (or by 52 at get length 0): `06` answers the words moved while the host is
+  still inside the current sector (`00006a` after 100 words) and `ffffff` once the firmware has gone
+  for the next one (after 1024 words) [measured].
+- A copy or move that has not started is not cut: with 48 written right after 66's answer (within
+  about 300 cycles) all 60 sectors moved and `67` answered 0; from 1,000 cycles on it was cut and
+  answered 1 [measured].
 - Freeing sectors this way lets a drive paused on a full buffer go on.
 
 Data transfer
