@@ -1,9 +1,9 @@
 /**
  *    Name:         cart.cpp
  *    Description:  Ported from htmlsaturn (comments kept); the Action Replay's flash and Comms Link (#295) are chevoz's.
- *    Version:      0.4.0
+ *    Version:      0.6.0
  *    Created:      17-11-2026
- *    Modified:     27-12-2026 (#355: 0.5.0: the NetLink), 26-12-2026 (0.4.0: the flash's image, #316, and the Comms Link's PC side, #317), 21-12-2026 (0.3.0: the Action Replay, #295), 29-11-2026
+ *    Modified:     31-12-2026 (0.6.0: a cartridge that holds WAIT, #228), 27-12-2026 (#355: 0.5.0: the NetLink), 26-12-2026 (0.4.0: the flash's image, #316, and the Comms Link's PC side, #317), 21-12-2026 (0.3.0: the Action Replay, #295), 29-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "sh2/sh2.h"
@@ -132,6 +132,9 @@ std::vector<Cartridge::PageEntry> Cartridge::pages() const
 {
 	std::vector<PageEntry> result;
 
+	// A cartridge that holds WAIT gives no page: what a read gets depends on the access (#228, readWait).
+	if(this->holdsWait) return result;
+
 	// --- 4 MB RAM cart: 4 contiguous MB at 0x02400000-0x027FFFFF ---
 	// Yabause DRAM32MBITCs0*: case 0x04..0x07 -> dram[addr & 0x3FFFFF].
 	// Mednafen extram.c: ExtRAM_Mask = 0x3FFFFE (the same, word-aligned).
@@ -199,6 +202,31 @@ uint32_t Cartridge::readMmio(uint32_t addr, int size)
 void Cartridge::writeMmio(uint32_t addr, uint32_t val, int size)
 {
 	this->_write(addr, val, size);
+}
+
+// The console's case (cheviman/saturn-fullset#29, sdk/tests/cart_reads 0.2 on a SAROO): with CS0's external wait off,
+// the first read after a jump came back with the previous read's lower half in its upper half and its lower half
+// right, 00000002 read as 802A0002 after B444802A. So the held cycle doesn't wait and takes the last half-word the
+// cartridge gave, and the cycle after, which the cartridge doesn't hold, takes its own. 98 % of the console's wrong
+// reads were of that kind.
+//? The other 2 %, seen only with the slave reading the disc, aren't modelled: the CD block's reads on the same bus may
+//? change what is on the lines, and here only the cartridge's reads do (not the CD block's, nor any write).
+//? Only longword reads were measured: a held word takes the last half-word, a held byte its lane of it.
+//? The SAROO alone was measured, on CS0: CS1 and any other cartridge that holds WAIT are taken to do the same.
+uint32_t Cartridge::readWait(uint32_t addr, int size, bool externalWait)
+{
+	const uint32_t first = addr & ~1u;
+	uint32_t value = 0;
+	for(int done = 0; done < size; done += 2)
+	{
+		const uint32_t at = first + static_cast<uint32_t>(done);
+		const uint16_t data = static_cast<uint16_t>(this->_read(at, 2));
+		const bool held = this->holdsWait(at);
+		if(externalWait || !held) this->heldData = data;
+		value = (value << 16) | this->heldData;
+	}
+	if(size == 1) return (addr & 1) ? (value & 0xFF) : (value >> 8);
+	return value;
 }
 
 uint32_t Cartridge::_read(uint32_t addr, int size)
@@ -372,6 +400,7 @@ void Cartridge::powerOn()
 	this->linkInput = 0;
 	this->linkOutput = 0;
 	this->linkByteReady = false;
+	this->heldData = 0;
 	if(this->netlink) this->netlink->reset();
 }
 

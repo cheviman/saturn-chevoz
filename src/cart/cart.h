@@ -1,9 +1,9 @@
 /**
  *    Name:         cart.h
  *    Description:  Sega Saturn A-bus cartridge emulation (DRAM, Backup RAM, ROM); a line-for-line port of htmlsaturn's cart.js.
- *    Version:      0.4.0
+ *    Version:      0.6.0
  *    Created:      16-11-2026
- *    Modified:     27-12-2026 (#355: 0.5.0: the NetLink), 26-12-2026 (0.4.0: the flash's image, #316, and the Comms Link's PC side, #317), 21-12-2026 (0.3.0: the Action Replay, #295), 23-11-2026
+ *    Modified:     31-12-2026 (0.6.0: a cartridge that holds WAIT, #228), 27-12-2026 (#355: 0.5.0: the NetLink), 26-12-2026 (0.4.0: the flash's image, #316, and the Comms Link's PC side, #317), 21-12-2026 (0.3.0: the Action Replay, #295), 23-11-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -178,6 +178,19 @@ public:
     void writeMmio(uint32_t addr, uint32_t val, int size);
 
     // ==================================================================
+    //   WAIT (#228)
+    // ==================================================================
+
+    // Whether the cartridge holds the A-bus's WAIT low on the 16-bit read cycle at this address, asked once for each
+    // cycle, in order: a longword is two. The timing is the holder's. Empty in every cartridge the machine makes: only
+    // a test sets it, before putCartridge. With it set no page is given, so that every read passes here.
+    //? Which reads a SAROO holds, and for how long, is its FPGA's (tpunix/SAROO FPGA/cachebus.v): cheviman/saroo-clone#3.
+    std::function<bool(uint32_t)> holdsWait;
+    // A read of a cartridge with holdsWait, under the SCU's external wait of its space (scu/abus.h). With it effective
+    // the SCU waits and the read gets the data; without it the SCU takes what is on the data lines meanwhile.
+    uint32_t readWait(uint32_t addr, int size, bool externalWait);
+
+    // ==================================================================
     //   Core Read/Write
     // ==================================================================
 
@@ -247,6 +260,10 @@ public:
     const uint8_t* rom;  // Alias for buf if kind is "rom".
     
     bool dirty;          // Flag indicating backup RAM has been modified and needs persistence.
+
+    // The last half-word this cartridge gave a read (#228): what stays on the data lines while it holds WAIT.
+    //? 0 before the first read: not measured.
+    uint16_t heldData = 0;
 
     // ==================================================================
     //   Action Replay (#295)
