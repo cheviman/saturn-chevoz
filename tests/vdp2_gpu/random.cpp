@@ -28,7 +28,7 @@ namespace
 	using namespace saturn;
 
 	// The registers named here are ST-058-R2's, by their offset
-	constexpr uint32_t TVMD = 0x00, RAMCTL = 0x0E, CYCA0L = 0x10, BGON = 0x20, CHCTLA = 0x28, CHCTLB = 0x2A, PLSZ = 0x3A;
+	constexpr uint32_t TVMD = 0x00, RAMCTL = 0x0E, CYCA0L = 0x10, CYCB0L = 0x18, CYCB1L = 0x1C, BGON = 0x20, CHCTLA = 0x28, CHCTLB = 0x2A, PLSZ = 0x3A, SCRCTL = 0x9A;
 	constexpr uint32_t ZMXIN0 = 0x78, ZMXIN1 = 0x88, ZOOM_BYTES = 8, ZMCTL = 0x98, RPMD = 0xB0, KTCTL = 0xB4, RPTAU = 0xBC;
 	constexpr uint32_t WPSX0 = 0xC0, WINDOW_BYTES = 0x10, PRISA = 0xF0, PRIR = 0xFC;
 	constexpr uint32_t REGS_FIRST = 0x0E, REGS_END = 0x120;
@@ -36,6 +36,7 @@ namespace
 	constexpr uint16_t BGON_RBG0 = 0x10, BGON_RBG1 = 0x20;
 	constexpr uint16_t KTCTL_BOTH = 0x0101;       // RAKTE and RBKTE
 	constexpr uint16_t CYCLES_NONE = 0xFFFF;
+	constexpr uint16_t SCRCTL_VCSC = 0x0101;   // NBG1's and NBG0's vertical cell scroll
 	constexpr uint32_t VRAM_BYTES = 0x80000, CRAM_BYTES = 0x1000;
 	constexpr uint32_t ROTATION_TABLE = 0x7FE00;  // A's; B's is 80H further
 	constexpr uint32_t ONE = 0x10000;             // the rotation table's 1.0
@@ -116,10 +117,24 @@ namespace
 			reg(TVMD, static_cast<uint16_t>((one(20) ? 0 : TVMD_DISP) | (one(2) ? 0x100 : 0) | interlace[below(5)] | (below(3) << 4) | (one(4) ? below(8) : below(4))));
 
 			const bool rotation = one(2);
-			// PNCN's banks: the pattern names of each screen in one timing of the first bank and the characters in one of
-			// every bank, which is what sixteen colours unreduced take (ST-058-R2 pp.29-36)
+			// One pattern name and one character read a screen, which is what sixteen colours unreduced take, and the two
+			// vertical cell scrolls' (ST-058-R2 pp.29-36). Each in a timing high resolution has too, T0 to T3
 			uint16_t shown = static_cast<uint16_t>(1 + below(15));
-			for(uint32_t at = CYCA0L; at < CYCA0L + 0x10; at += 4) { reg(at, at == CYCA0L ? 0x0123 : CYCLES_NONE); reg(at + 2, 0x4567); }
+			for(uint32_t at = CYCA0L; at < CYCA0L + 0x10; at += 2) reg(at, CYCLES_NONE);
+			if(rotation)
+			{
+				// RAMCTL's 39H below leaves the rotation screens all but the last bank: high resolution has room for two
+				const bool four = (reg(TVMD) & 2) != 0;
+				reg(CYCB1L, four ? 0x0145 : 0x0123);
+				reg(CYCB1L + 2, four ? CYCLES_NONE : 0x4567);
+				if(!one(4)) reg(SCRCTL, static_cast<uint16_t>(reg(SCRCTL) & ~SCRCTL_VCSC));
+			}
+			else
+			{
+				reg(CYCA0L, 0x0123);
+				reg(CYCB0L, 0x4567);
+				reg(CYCB1L, 0xCDFF);
+			}
 			if(one(3))
 			{
 				// One screen with all the reads there are: every depth, cells or bitmap, zoom and vertical cell scroll
