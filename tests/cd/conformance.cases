@@ -3,9 +3,9 @@
 #               buffer.md, files.md and auth.md. Every expected value is the specification's, or computed from the
 #               generated images described below. Read by tests/cd/conformance.cpp (the native) and by
 #               tools/cdblock_sections.py (the coverage of the spec's sections).
-# Version:      0.1.0
+# Version:      0.2.0
 # Created:      26-12-2026
-# Modified:     26-12-2026
+# Modified:     31-12-2026 (0.2.0: #208, the cases the bench showed wrong or behind the spec's text)
 # Author:       Sebastian Toyos
 #
 # FORMAT. One directive a line, '#' starts a comment line. Register words, data words and HIRQ masks are hexadecimal
@@ -184,6 +184,8 @@ end
 case time-cmok-wait
 section interface:2. Sending a command
 cmd 0200 0000 0000 0000
+# the block at rest again: back to back it is busy arming the transfer
+wait 2000
 cmd 0200 0000 0000 0000
 within 232 248
 end
@@ -546,6 +548,8 @@ section interface:0x04 Initialize CD Block
 put 0 500 1 0 0 0 0
 sel 3000 0000 0300 0000
 sel 4440 0000 0000 0000
+# the flags boot left would end the wait at once
+clear ffff
 cmd 0401 ffff 0000 ffff
 waithirq 0bc0 2000000
 cmd 3100 0000 0000 0000
@@ -559,6 +563,8 @@ end
 case init-reset-restores-sector-lengths
 section interface:0x04 Initialize CD Block
 sel 6003 0300 0000 0000
+# the flags boot left would end the wait at once
+clear ffff
 cmd 0401 ffff 0000 ffff
 waithirq 0bc0 2000000
 cmd 6400 0000 0000 0001
@@ -573,6 +579,8 @@ end
 case init-reset-closes-a-transfer
 section interface:0x04 Initialize CD Block
 cmd 0200 0000 0000 0000
+# the flags boot left would end the wait at once
+clear ffff
 cmd 0401 ffff 0000 ffff
 waithirq 0bc0 2000000
 waitreport 21.0 4101 0100 0096 10000000
@@ -776,7 +784,8 @@ clear 0220
 wait 2000000
 hirq 0000 0220
 cmd 0500 0000 0000 0000
-waithirq 0020
+# EFLS follows DCHG by about 10,000 cycles
+waithirq 0220
 hirq 0220 0000
 end
 
@@ -859,7 +868,7 @@ clear 0220
 cmd 0500 0000 0000 0000
 ans 00.0 4101 0100 0096
 waithirq 0220
-peek 20ff ffff ffff ffff
+waitreport 20ff ffff ffff ffff 40000000
 waitreport 26ff ffff ffff ffff 40000000
 clear 0020
 cmd 0500 0000 0000 0000
@@ -1248,6 +1257,10 @@ end
 
 case seek-then-toc-loses-the-seek
 section play:11. A request followed at once by 02 or 20
+# lost when written 83 to 333 cycles before a periodic report: 133000 after the last one
+clear 0400
+waithirq 0400
+wait 133000
 cmd 1180 02bc 0000 0000
 cmd 0200 0000 0000 0000
 cmd 0600 0000 0000 0000
@@ -1576,6 +1589,7 @@ clear 0002
 cmd 6400 0000 0000 0001
 waithirq 0002
 write 1024 3333
+clear 0080
 cmd 0600 0000 0000 0000
 waithirq 0080
 cmd 5400 0000 0000 0000
@@ -1672,7 +1686,8 @@ end
 case last-destination
 section buffer:0x32 Get Last Buffer Destination
 cmd 3200 0000 0000 0000
-ans 0100 0000 ff00 0000
+# the disc check that start auth ran delivered to partition 0
+ans 0100 0000 0000 0000
 start auth
 sel 3000 0000 0000 0000
 sel 4601 05ff 0000 0000
@@ -2048,7 +2063,8 @@ cmd 7000 0000 0000 0002
 ans ff.. .... .... ....
 clear 0200
 cmd 7000 0000 0000 0006
-ans 01.. .... .... ....
+# status 0: busy still, right after the EFLS before
+ans 0... .... .... ....
 waithirq 0200 100000000
 cmd 7200 0000 0000 0000
 ans 0... 0000 0100 0000
@@ -2167,8 +2183,10 @@ section files:0x75 Abort File
 clear 0200
 cmd 7500 0000 0000 0000
 ans 01.0 4101 0100 0096
+# 520 from the CR4 write with the drive paused, up to 1150 when a drive report comes meanwhile
+fromcmd
 waithirq 0200 2000000
-about 1900 2450
+about 520 1150
 end
 
 case fs-read-file
@@ -2184,7 +2202,8 @@ waithirq 0200 100000000
 cmd 3100 0000 0000 0000
 ans 0... 0000 0200 0000
 cmd 4500 0000 0200 0000
-ans 0141 0000 0200 0000
+# busy still: EFLS comes before the pause is reported
+ans 0041 0000 0200 0000
 cmd 4100 0000 0200 0000
 ans 0... 00b4 0200 0003
 cmd 4700 0000 0200 0000
@@ -2291,7 +2310,7 @@ cmd e000 0000 0000 0000
 ans 07ff ffff ffff ffff
 fromcmd
 waithirq 0200 500000000
-within 948
+within 805 950
 cmd e100 0000 0000 0000
 ans 0700 0000 0000 0000
 end
@@ -2490,7 +2509,7 @@ cmd 1080 00c8 0280 000a
 waitreport 2.81 4101 0100 00.. 40000000
 cmd 10ff ffff 7fff ffff
 waithirq 0010 100000000
-waitreport 2102 4101 0100 00d2 2000000
+waitreport 2182 4101 0100 00d2 2000000
 end
 
 case play-audio-pend-before-the-pause
@@ -2498,7 +2517,8 @@ section play:0x10 CD Play
 clear 0010
 cmd 1080 03e8 0080 000a
 waithirq 0010 40000000
-peek 20.. .... .... ....
+# CR1-CR4 keep the report written before PEND until the next one
+waitreport 20.. .... .... ....
 end
 
 case scan-over-data-reads-0-in-the-low-byte
@@ -2518,14 +2538,16 @@ cmd 6400 0000 0000 0001
 waithirq 0002
 # put length 1, from byte 16: byte 18 (the second word) with bit 5 set, mode byte left 0
 write 1168 2828
+clear 0080
 cmd 0600 0000 0000 0000
 waithirq 0080
 sel 6000 ff00 0000 0000
 clear 0002
 cmd 6100 0000 0000 0001
 waithirq 0002
-# 1162 words asked for: a form 2 sector would give them all
-skip 1162
+# the sector's 1024 words; a form 2 sector would give 1162, and 06 would count them. What reads past a
+# transfer's end is not specified
+skip 1024
 cmd 0600 0000 0000 0000
 ans 0... 0400 0000 0000
 end
@@ -2541,6 +2563,7 @@ clear 0002
 cmd 6400 0000 0000 0001
 waithirq 0002
 write 1024 3333
+clear 0080
 cmd 0600 0000 0000 0000
 waithirq 0080
 cmd 5400 0000 0000 0000
@@ -2568,7 +2591,8 @@ clear 0002
 cmd 6100 0000 0000 0003
 waithirq 0002
 sel 4808 0000 0000 0000
-skip 100
+# past the current sector, or 06 answers the words moved
+skip 1024
 cmd 0600 0000 0000 0000
 ans 0... ffff 0000 0000
 end
@@ -2581,7 +2605,8 @@ clear 0002
 cmd 6100 0000 0000 0003
 waithirq 0002
 sel 5200 0000 0000 0003
-skip 100
+# past the current sector, or 06 answers the words moved
+skip 1024
 cmd 0600 0000 0000 0000
 ans 0... ffff 0000 0000
 end
@@ -2637,6 +2662,8 @@ section buffer:0x67 Get Copy Error
 putn 0 500 60
 clear 0100
 cmd 6601 0000 0000 ffff
+# a copy that has not started is not cut
+wait 3000
 sel 4808 0000 0000 0000
 waithirq 0100
 cmd 6700 0000 0000 0000
@@ -2676,8 +2703,10 @@ waithirq 0200 100000000
 clear 0200
 cmd 7000 0000 0000 0004
 cmd 7300 0000 0000 0000
+# whether EFLS is set depends on the moment (the 70 may run with the 73's ID 0): the table stays
 wait 30000000
-hirq 0000 0200
+cmd 7200 0000 0000 0000
+ans 0... 0009 0100 0002
 end
 
 case fs-xa-area-without-the-signature
@@ -2709,8 +2738,10 @@ cmd 7100 0000 0000 0064
 waithirq 0200 100000000
 clear 0200
 cmd 7100 0000 0000 0000
+# 590 from the CR4 write, up to 1100 when a drive report comes meanwhile
+fromcmd
 waithirq 0200 100000000
-within 750 2000
+about 590 1100
 cmd 7200 0000 0000 0000
 ans 0... 00ca 0100 0064
 end
