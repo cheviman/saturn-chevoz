@@ -225,9 +225,8 @@ void cdfw_play_abort(void)
 /* A file system request's end: the drive is paused where it is (files.md), with no PEND. */
 void cdfw_play_end_internal(void)
 {
+	/* The status stays busy until the drive reports the pause: EFLS comes before it (files.md). */
 	cdfw_play_pause();
-	/* The host finds the drive paused from the request's EFLS on. */
-	cdfw.report.status = ST_PAUSE;
 	PLAY->quiet = 1;
 }
 
@@ -801,7 +800,8 @@ void cdfw_play_report(const uint8_t *r)
 		}
 		PLAY->action = ACT_NONE;
 		cdfw.report.status = ST_PAUSE;
-		cdfw.report.flags = PLAY->count;
+		/* A data play's pause keeps bit 7 (play.md section 1). */
+		cdfw.report.flags = (uint8_t)((PLAY->data ? 0x80 : 0) | PLAY->count);
 		/* The frame after the last one played, in the track it belongs to. */
 		show_target(range_end());
 		if (PLAY->data)
@@ -887,6 +887,7 @@ static void take_sector(uint8_t filled, uint8_t status)
 	if (cdfw.auth.running)
 	{
 		hal_hirq(HIRQ_CSCT);
+		cdfw.last_dest = cdfw.auth.part;   /* 32 answers the check's partition (auth.md, step 3) */
 		cdfw_auth_sector(s);
 		return;
 	}

@@ -5,9 +5,9 @@
  *                  console with the same disc. After each step the answer, the HIRQ flags and the words read agree.
  *                  Times aren't compared: each side is waited for. The disc is one data track, with and without a Saturn
  *                  header.
- *    Version:      0.1.0
+ *    Version:      0.1.1
  *    Created:      26-12-2026
- *    Modified:     26-12-2026
+ *    Modified:     31-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "board_host.h"
@@ -72,7 +72,9 @@ namespace
 				if(then >= 0) check(settle(*h, static_cast<uint16_t>(then)), name + (h->high ? ": the high-level block" : ": ours") + " settles");
 				h->run(0.05);
 				flags[i] = static_cast<uint16_t>(h->bus->readWord(HIRQ) & COMPARED);
-				a[i][0] &= 0xdfff;
+				// Without the periodic bit; nor CR1's bit 7, which the high-level block clears at a data play's pause and
+				// ours keeps, as spec/cdblock says (conformance_known.txt, play#16).
+				a[i][0] &= 0xdf7f;
 				i++;
 			}
 			check(a[0] == a[1], name + ": answers: high level " + show(a[0]) + ", ours " + show(a[1]));

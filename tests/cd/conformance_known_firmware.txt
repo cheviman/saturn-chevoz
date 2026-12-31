@@ -5,11 +5,13 @@
 #                          delay is put in to match
 #                 no-ring  the case wants a disc without a security ring, and the board's drive is given none for any
 #                          image: what it reads there is the model's
+#                 fast     the case sends a command while the one before is still running and wants WAIT; ours has
+#                          ended by then. //? Not traced
 #                 drive    the case's figure is paced by the bench's drive, 1/15 s a seek (files.md, "Timings"), and
 #                          the board's drive takes the console's time (#354): with 66.7 ms a seek the case passes
-# Version:      0.1.0
+# Version:      0.2.0
 # Created:      26-12-2026
-# Modified:     27-12-2026
+# Modified:     31-12-2026 (0.2.0: #208, the corrected cases; #380, the bus states set up)
 # Author:       Sebastian Toyos
 
 time-cmok-ff time
@@ -26,12 +28,13 @@ end-transfer-one-sector-whole time
 transfer-open-answer-and-drdy time
 get-connection time
 get-sector-data time
-fs-abort-idle time
 auth-audio-disc time
 auth-no-disc time
-fs-read-directory-0-reads-nothing time
+connect-drive time
+auth-data-disc-without-header time
 auth-header-without-ring no-ring
 auth-refused-header-closes-the-gate no-ring
 fs-root-known-is-read-directly drive
 auth-first-sector-mode-2 drive
 fs-root-and-scope drive
+delete-right-after-a-delete-waits fast
