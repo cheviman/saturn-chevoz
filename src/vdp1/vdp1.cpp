@@ -1,9 +1,9 @@
 /**
  *    Name:         vdp1.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.25
+ *    Version:      0.1.26
  *    Created:      17-11-2026
- *    Modified:     28-12-2026 (0.1.25: #376, a sprite drawn shorter than its character), 27-12-2026 (0.1.24: #143, the per-dot calls inline; 0.1.23: the 1-cycle erase goes by the EWDR, EWLR and EWRR of the change that displayed the bank); 26-12-2026 (0.1.22: #304, the change on its measured cycle; 0.1.21: #343, the erase at 8 bits a dot: X1 in 16 dots and EWDR's two bytes; 0.1.20: #318, in the rotation and HDTV modes every erase stops at the V blank's dots), 22-12-2026 (0.1.19: #329, the V blank's erase made at the blank's end, on the display bank, and no longer at the next drawing's start; 0.1.18: #329, the V blank's erase goes by VBE as of the first H-Blank-IN after V-Blank-IN; 0.1.17: #315, the V blank's erase reaches the rows the console's does, past Table 4.5's),
+ *    Modified:     31-12-2026 (0.1.26: #374, what a part's dots share worked out once a part and Figure 6.5's rule without a division a dot), 28-12-2026 (0.1.25: #376, a sprite drawn shorter than its character), 27-12-2026 (0.1.24: #143, the per-dot calls inline; 0.1.23: the 1-cycle erase goes by the EWDR, EWLR and EWRR of the change that displayed the bank); 26-12-2026 (0.1.22: #304, the change on its measured cycle; 0.1.21: #343, the erase at 8 bits a dot: X1 in 16 dots and EWDR's two bytes; 0.1.20: #318, in the rotation and HDTV modes every erase stops at the V blank's dots), 22-12-2026 (0.1.19: #329, the V blank's erase made at the blank's end, on the display bank, and no longer at the next drawing's start; 0.1.18: #329, the V blank's erase goes by VBE as of the first H-Blank-IN after V-Blank-IN; 0.1.17: #315, the V blank's erase reaches the rows the console's does, past Table 4.5's),
  *                  21-12-2026 (0.1.16: #262, the walk's record for the video viewers; #315: the V blank's erase stops where its dots run out; #161: the manual erase, of the display bank in the field after V-Blank-OUT takes it),
  *                  18-12-2026 (#207: every part takes the time the console gives it)
  *    Author:       Sebastian Toyos
@@ -32,7 +32,7 @@
 #include <string>
 #include <vector>
 
-// Where a line's walk is against the clipping area (_pixelDraw, _lineCost; #157): before it entered, inside, or left
+// Where a line's walk is against the clipping area (_drawLine, _lineCost; #157): before it entered, inside, or left
 // after being inside (a second end code leaves it too, #207).
 #define LINE_BEFORE	0
 #define LINE_INSIDE	1
@@ -233,7 +233,7 @@ uint16_t Vdp1::_ewrr()
 	return _reg(0x0A);
 }
 
-// Inline in the per-dot path: the frame buffer's read and write, and what _pixelDraw asks of each dot it walks. Out
+// Inline in the per-dot path: the frame buffer's read and write, and what _drawLine asks of each dot it walks. Out
 // of line, as MSVC's /O2 left them, they were five calls a dot (#143).
 #if defined(_MSC_VER)
 #define VDP1_DOT_INLINE __forceinline
@@ -249,14 +249,6 @@ VDP1_DOT_INLINE uint16_t Vdp1::_fbRead(const std::vector<uint8_t>& buf, uint32_t
 {
 	const uint32_t o = i * 2;
 	return static_cast<uint16_t>(((buf[o] << 8) | buf[o + 1]) & 0xFFFF);
-}
-
-VDP1_DOT_INLINE void Vdp1::_fbWrite(std::vector<uint8_t>& buf, uint32_t i, uint16_t v)
-{
-	const uint32_t o = i * 2;
-	buf[o] = (v >> 8) & 0xFF;
-	buf[o + 1] = v & 0xFF;
-	if(this->dotRecord && &buf == &this->bus->vdp1Fb) this->dotRecord->dots.push_back(i);   // #262: the viewers' redraw
 }
 
 // A color RAM entry as 8 bits a channel (0-255). The VDP2 reads palette sprites from the same color RAM as the
@@ -1153,7 +1145,7 @@ bool Vdp1::_drawCommands(double budget, int64_t until)
 	uint32_t addr = this->_drawAddr;
 	uint32_t guard = this->_drawGuard;
 	int32_t addrReturn = this->_drawReturn;
-	this->_pxSegment = 0;   // pixels put in THIS segment (charged by _putpixel)
+	this->_pxSegment = 0;   // pixels put in THIS segment (charged by _drawLine)
 	//? Yabause cuts at 2000 commands and marks it as "fix me"; we keep the
 	//? 4000 limit this file already had so as not to truncate long lists.
 	// On the system clock there is no such limit: a list that links to itself is walked until a change cuts it, its
@@ -1181,13 +1173,13 @@ bool Vdp1::_drawCommands(double budget, int64_t until)
 		// Budget exhausted and the list did NOT finish: the state is saved and we exit WITHOUT
 		// raising CEF and WITHOUT Draw End, which is correct — CEF is set when
 		// the walk has FETCHED the draw end command, and it has not got that far yet.
-		// The budget is measured in PIXELS ACTUALLY PUT (_pxSegment, which _putpixel
+		// The budget is measured in PIXELS ACTUALLY PUT (_pxSegment, which _drawLine
 		// increments). It is checked BETWEEN commands, so a segment can overshoot by what
 		// the last one costs — which is what the hardware does: it does not split a command in half.
 		//
 		// ⚠ AND IN WORKER MODE THIS CHARGING CANNOT WORK, which is the architectural
 		// limitation of the spreading: there the draw commands do NOT rasterize on this thread
-		// (the pixels are put by the worker), so _putpixel is not called and _pxSegment stays
+		// (the pixels are put by the worker), so _drawLine is not called and _pxSegment stays
 		// at 0. With a finite budget the walk would never cut.
 		// It is not papered over with the area estimate: it was measured and it underestimates the peaks at 14-40%
 		// (see _commandCost). A budget that underestimates is worse than none.
@@ -1393,7 +1385,7 @@ void Vdp1::_userClipping(const Command& cmd)
 //? were caught by orphans.mjs). They were not a lost clip: they were a copy of Yabause, which
 //? has the same dead pair (vdp1.h:48-49; written in vidsoft.c:2384-2385 and
 //? 3431-3432 and NEVER read, because its IsSystemClipped compares against the literal
-//? 0 just like our _sysClipped, vidsoft.c:2691-2696). Mednafen simply
+//? 0 just like _partSetup, vidsoft.c:2691-2696). Mednafen simply
 //? does not have them: only VDP1_SysClipX/SysClipY, which are the lower-right corner
 //? (md_vdp1.c:291-294). Deleted: connecting them to the clip would have encoded a model
 //? of false HW (that the corner can move) to silence the detector. //ok, 16-07-2026
@@ -1542,9 +1534,8 @@ uint32_t Vdp1::_gouraudAdjust(uint32_t colorIn, int32_t tableValue)
 
 // Precomputes everything that depends ONLY on the command (not on the pixel): type, color mode,
 // SPD, end codes, flip, texture address, bank and LUT, mesh, MSBON, blend
-// sub-mode. It is called ONCE per scanline from _drawLine -the only entry point to
-// per-pixel drawing-, instead of being recomputed a million times per pixel inside
-// _getpixel/_putpixel. It is the hoisting of the hot path's invariants.
+// sub-mode. It is called ONCE per part from _partSetup (every line of it before #374), instead of being
+// recomputed a million times per pixel inside _getpixel/_putpixel. It is the hoisting of the hot path's invariants.
 // High-speed shrink (#28), VDP1 User's Manual ST-013-R3. HSS is bit 12 of CMDPMOD (p.79, described on p.81)
 // and is valid only for the scaled and distorted sprite commands (p.81: the other drawing commands must
 // write 0); FBCR's EOS, bit 4 (p.44), picks the even or the odd coordinates.
@@ -1607,12 +1598,10 @@ void Vdp1::_precomputeCommand(const Command& cmd)
 // Parity is the character's own (the original picture's coordinates): with horizontal flip, which
 // _getpixel applies after this, the column handed over is the mirror's, so the dot read keeps EOS's parity.
 //? Whether flip keeps the parity of the character or of the drawing order, untested (cheviman/saturn-link#1-cheviman/saturn-link#3).
-int32_t Vdp1::_hssColumn(int32_t i)
+// The column is twice the figure's dot over the character's half, plus this parity (_drawLine).
+int32_t Vdp1::_hssParity() const
 {
-	const int32_t m = static_cast<int32_t>(this->_charWidth >> 1);
-	const int32_t s = _figureDot(i, this->_drawTexLength, m);
-	const uint32_t parity = (this->_gpFlip & 1) ? (this->_gpEos ^ 1) : this->_gpEos;
-	return 2 * s + static_cast<int32_t>(parity);
+	return static_cast<int32_t>((this->_gpFlip & 1) ? (this->_gpEos ^ 1) : this->_gpEos);
 }
 
 // Figure 6.5's two rules (ST-013-R3 p.82), the dot k of an m-dot line drawn n dots wide takes: reduced (n <= m),
@@ -1637,16 +1626,97 @@ int32_t Vdp1::_figureDot(int32_t k, int32_t n, int32_t m)
 	return std::min(std::max(s, 0), m - 1);
 }
 
-// --- Texture sampling and color format (equivalent to getpixel) ---
-// Leaves the RAW 16-bit value in this._pixel and whether the dot is drawn
-// in this._pixOpaque. It does NOT resolve the color against CRAM: that happens only at
-// the output, same as on the HW. The command's invariants come already precomputed
-// in _precomputeCommand (this._gpXxx); here only what depends on the pixel.
-// Returns true if it detected an END CODE (the pixel is not drawn and the line is cut).
-VDP1_DOT_INLINE bool Vdp1::_getpixel(int32_t numLine, int32_t lineIndex)
+// Figure 6.5's rule (_figureDot) along a line, dot after dot with no division (#374): the value of the dot the walk is at and
+// what is left of its division, to which each dot adds the same. Also counted from the line's end (`from` the last dot, `step`
+// -1), as a Gouraud channel that falls is (_gouraudStep). Between two dots the figure's numerator grows by the same amount, so
+// this is the same division with its remainder kept, never an approximation.
+struct Vdp1::FigureWalk
 {
-	uint32_t mode = this->_gpMode;
+	int32_t value = 0, rest = 0, whole = 0, part = 0, den = 1;
 
+	FigureWalk() = default;
+
+	// Over an m-dot line drawn n dots wide. `base` is added to every value.
+	FigureWalk(int32_t base, int32_t from, int32_t step, int32_t n, int32_t m) : value(base)
+	{
+		if(m <= 1 || n <= 0) return;   // one dot, or none: always dot 0
+		int32_t num, add;
+		if(n <= m) { num = (2 * from + 1) * m; add = 2 * m * step; this->den = 2 * n; }
+		else { num = 2 * from * (m - 1) + n - 2; add = 2 * (m - 1) * step; this->den = 2 * (n - 1); }
+		this->value += num / this->den;
+		this->rest = num % this->den;
+		this->whole = add / this->den;
+		this->part = add % this->den;
+		if(this->part < 0) { this->part += this->den; this->whole--; }
+	}
+
+	VDP1_DOT_INLINE void next()
+	{
+		this->value += this->whole;
+		this->rest += this->part;
+		if(this->rest >= this->den) { this->rest -= this->den; this->value++; }
+	}
+};
+
+// What a part's dots share, worked out once a part (_partSetup), and what a line's do (#374). It is a local on purpose: the dots
+// are written through a byte pointer, which may be to any member as far as the compiler knows, so a member used by each dot was
+// read again for each.
+struct Vdp1::LineDraw
+{
+	// The chip's memories, and the viewers' record of the dots written (#262)
+	const uint8_t* vram;
+	uint8_t* fb;
+	DotRecord* record;
+
+	// The command (_precomputeCommand)
+	bool textured, spd, endsOn, mesh, msbOn, mirrored;
+	uint32_t mode, colorbank, colorlut, submode;
+	uint32_t rowBytes;        // a row of the character
+	uint32_t row;             // the address of the one this line reads
+	int32_t lastColumn;       // charWidth - 1, what a mirrored line's columns are counted from
+
+	// The area where the line's time counts its dots as inside: the system's clipping and the user's window when the part draws
+	// inside it (#157, #207). Both ends are in it.
+	int32_t areaX1, areaY1, areaX2, areaY2;
+	// The user's window when the part draws outside it (Cmod 1)
+	bool outsideWindow;
+	int32_t userX1, userY1, userX2, userY2;
+
+	// The bank
+	bool bytes;               // 8 bits a dot
+	int32_t fbWidth, fbHeight;
+	uint32_t rowShift;        // 1 in double interlace: two lines of the picture for one of the bank
+	int32_t skipLine;         // the parity of the lines the other field draws, -1 with no double interlace
+
+	// The dot being drawn: its word, whether it is there, and its Gouraud entries
+	uint32_t pixel;
+	bool opaque;
+	FigureWalk red, green, blue;
+
+	VDP1_DOT_INLINE uint8_t r8(uint32_t a) const { return this->vram[a & 0x7FFFF]; }
+	VDP1_DOT_INLINE uint16_t r16(uint32_t a) const { return static_cast<uint16_t>((this->r8(a) << 8) | this->r8(a + 1)); }
+	VDP1_DOT_INLINE uint8_t pattern16(uint32_t offset) const
+	{
+		const uint8_t dot = this->r8(this->row + (offset >> 1));
+		return (offset & 1) ? (dot & 0xF) : (dot >> 4);
+	}
+	VDP1_DOT_INLINE uint16_t read(uint32_t i) const { return static_cast<uint16_t>((this->fb[i * 2] << 8) | this->fb[i * 2 + 1]); }
+	VDP1_DOT_INLINE void write(uint32_t i, uint32_t v)
+	{
+		this->fb[i * 2] = static_cast<uint8_t>(v >> 8);
+		this->fb[i * 2 + 1] = static_cast<uint8_t>(v);
+		if(this->record) this->record->dots.push_back(i);   // #262: the viewers' redraw
+	}
+};
+
+// --- Texture sampling and color format (equivalent to getpixel) ---
+// Leaves the RAW 16-bit value in line.pixel and whether the dot is drawn
+// in line.opaque. It does NOT resolve the color against CRAM: that happens only at
+// the output, same as on the HW. The command's invariants come already precomputed
+// in _precomputeCommand and the line's in LineDraw; here only what depends on the pixel.
+// Returns true if it detected an END CODE (the pixel is not drawn and the line is cut).
+VDP1_DOT_INLINE bool Vdp1::_getpixel(LineDraw& line, int32_t column)
+{
 	// Polygon / polyline / line: the colour comes flat from CMDCOLR and no texture is read, and every dot is drawn,
 	// whatever CMDCOLR holds and whatever SPD says. The transparent pixel and SPD belong to the character pattern
 	// (CMDPMOD bit 6, p.79, decides whether the character pattern's transparent pixel gets turned off;
@@ -1656,47 +1726,39 @@ VDP1_DOT_INLINE bool Vdp1::_getpixel(int32_t numLine, int32_t lineIndex)
 	// (RGB black) and FC00H (RGB blue); the comment kept with it said games expect it, naming none (#105).
 	// The console agrees (#105's disc, sdk/tests/vdp1_transp, 04-12-2026): CMDCOLR 8000H, FC00H and 0000H in colour
 	// mode 000 are written as they are with SPD 0 and with SPD 1.
-	if(!this->_gpIsTextured)
+	if(!line.textured)
 	{
-		this->_pixel = this->_gpColorbank;
-		this->_pixOpaque = true;
+		line.pixel = line.colorbank;
+		line.opaque = true;
 		return false;
 	}
 
-	bool SPD = this->_gpSPD;
-	bool endsOn = this->_gpEndsOn;
-	int32_t li = lineIndex;
-	int32_t ln = numLine;
-	uint32_t flip = this->_gpFlip;
-	// Horizontal inversion: the dot at drawing column li is the character's li-th from its right end, and the end
+	const bool SPD = line.spd;
+	const bool endsOn = line.endsOn;
+	// Horizontal inversion: the dot at drawing column `column` is the character's from its right end, and the end
 	// codes are met in the line's order, the character's right end first (_drawLine, measured on the console, #106).
-	if(flip == 1) li = static_cast<int32_t>(this->_charWidth) - li - 1;
-	else if(flip == 2) ln = static_cast<int32_t>(this->_charHeight) - ln - 1;
-	else if(flip == 3) { ln = static_cast<int32_t>(this->_charHeight) - ln - 1; li = static_cast<int32_t>(this->_charWidth) - li - 1; }
-
-	uint32_t addrChar = this->_gpAddrChar;
-	uint32_t colorbank = this->_gpColorbank;
-	uint32_t colorlut = this->_gpColorlut;
+	const uint32_t li = static_cast<uint32_t>(line.mirrored ? line.lastColumn - column : column);
+	const uint32_t colorbank = line.colorbank;
 	uint32_t raw;
 
-	switch(mode)
+	switch(line.mode)
 	{
 		case 0x0:  // 16 colors, color bank (4 bpp)
-			raw = this->_readPattern16(addrChar + static_cast<uint32_t>(ln) * (this->_charWidth >> 1), static_cast<uint32_t>(li));
+			raw = line.pattern16(li);
 			if(endsOn && raw == 0xF) return true;
-			this->_pixOpaque = SPD || raw != 0;
-			if(this->_pixOpaque) raw = (colorbank & 0xFFF0) | raw;
-			this->_pixel = raw;
+			line.opaque = SPD || raw != 0;
+			if(line.opaque) raw = (colorbank & 0xFFF0) | raw;
+			line.pixel = raw;
 			return false;
 
 		case 0x1:  // 16 colors, lookup table in VRAM (4 bpp)
-			raw = this->_readPattern16(addrChar + static_cast<uint32_t>(ln) * (this->_charWidth >> 1), static_cast<uint32_t>(li));
+			raw = line.pattern16(li);
 			if(endsOn && raw == 0xF) return true;
 			// The code decides the transparent pixel; the table's word, 0000H too, is written as it is (Figure 6.18,
 			// p.101): the palette bank code and the RGB code are not treated differently (#96)
-			this->_pixOpaque = SPD || raw != 0;
-			if(this->_pixOpaque) raw = this->_r16((raw * 2 + colorlut) & 0x7FFFF);
-			this->_pixel = raw;
+			line.opaque = SPD || raw != 0;
+			if(line.opaque) raw = line.r16(raw * 2 + line.colorlut);
+			line.pixel = raw;
 			return false;
 
 		case 0x2:  // 64 colors (8 bpp), bank
@@ -1706,37 +1768,37 @@ VDP1_DOT_INLINE bool Vdp1::_getpixel(int32_t numLine, int32_t lineIndex)
 			// in 64 colours 3FH, 7FH and BFH draw colour 3FH with ECD 0 and FFH ends the line; with ECD 1 FFH draws
 			// 3FH. The native compared the masked dot, as Yabause does, which made all four end codes (and
 			// Yabause's workaround turned code 63 transparent).
-			raw = this->_r8(addrChar + static_cast<uint32_t>(ln) * this->_charWidth + static_cast<uint32_t>(li));
+			raw = line.r8(line.row + li);
 			if(endsOn && raw == END_CODE_8BPP) return true;
 			raw &= 0x3F;
-			this->_pixOpaque = SPD || raw != 0;
-			if(this->_pixOpaque) raw = (colorbank & 0xFFC0) | raw;
-			this->_pixel = raw;
+			line.opaque = SPD || raw != 0;
+			if(line.opaque) raw = (colorbank & 0xFFC0) | raw;
+			line.pixel = raw;
 			return false;
 
 		case 0x3:  // 128 colors (8 bpp), bank
 			// The end code is the byte FFH before the upper bit is ignored, as in 64 colours: on the console 3FH,
 			// 7FH and BFH draw 3FH, 7FH and 3FH and FFH ends the line with ECD 0 (#106's disc). The native compared
 			// the 7-bit dot with FFH and never found one.
-			raw = this->_r8(addrChar + static_cast<uint32_t>(ln) * this->_charWidth + static_cast<uint32_t>(li));
+			raw = line.r8(line.row + li);
 			if(endsOn && raw == END_CODE_8BPP) return true;
 			raw &= 0x7F;
-			this->_pixOpaque = SPD || raw != 0;
-			if(this->_pixOpaque) raw = (colorbank & 0xFF80) | raw;   // Dead or Alive needs the masking
-			this->_pixel = raw;
+			line.opaque = SPD || raw != 0;
+			if(line.opaque) raw = (colorbank & 0xFF80) | raw;   // Dead or Alive needs the masking
+			line.pixel = raw;
 			return false;
 
 		case 0x4:  // 256 colors (8 bpp), bank
-			raw = this->_r8(addrChar + static_cast<uint32_t>(ln) * this->_charWidth + static_cast<uint32_t>(li)) & 0xFF;
+			raw = line.r8(line.row + li);
 			if(endsOn && raw == END_CODE_8BPP) return true;
-			this->_pixOpaque = SPD || raw != 0;
-			if(this->_pixOpaque) raw = (colorbank & 0xFF00) | raw;
-			this->_pixel = raw;
+			line.opaque = SPD || raw != 0;
+			if(line.opaque) raw = (colorbank & 0xFF00) | raw;
+			line.pixel = raw;
 			return false;
 
 		case 0x5:  // Direct 16-bit RGB
 		case 0x6:  // forbidden, behaves like 0x5 (used by Beach de Reach)
-			raw = this->_r16(addrChar + static_cast<uint32_t>(ln) * this->_charWidth * 2 + static_cast<uint32_t>(li) * 2);
+			raw = line.r16(line.row + li * 2);
 			if(endsOn && raw == 0x7FFF) return true;
 			// With SPD 0, a word with bits 15 and 14 both 0 is transparent: not 0000H alone, as p.147 reads, and not
 			// every word without the MSB, as Yabause and the native took it. The console left 0000H, 0001H and 1234H
@@ -1744,105 +1806,110 @@ VDP1_DOT_INLINE bool Vdp1::_getpixel(int32_t numLine, int32_t lineIndex)
 			// With SPD 1 every word is written as it is, on the console too.
 			//? The disc had no word with bit 13 set and bit 14 clear (2000H-3FFFH): whether those are drawn, i.e.
 			//? whether the console tests bits 15-14 or bits 15-13, is not measured (#177).
-			this->_pixOpaque = SPD || (raw & RGB_OPAQUE_BITS) != 0;
-			this->_pixel = raw;
+			line.opaque = SPD || (raw & RGB_OPAQUE_BITS) != 0;
+			line.pixel = raw;
 			return false;
 	}
 
-	this->_pixel = 0;
-	this->_pixOpaque = SPD;
+	line.pixel = 0;
+	line.opaque = SPD;
 	return false;
 }
 // ==== chunk vdp1_04 ====
-VDP1_DOT_INLINE uint32_t Vdp1::_readPattern16(uint32_t base, uint32_t offset)
+// --- What a part's dots share ---
+void Vdp1::_partSetup(LineDraw& line, const Command& cmd)
 {
-	uint8_t dot = this->_r8(base + (offset >> 1));
-	return (offset & 1) ? (dot & 0xF) : (dot >> 4);
-}
+	this->_drawCmd = const_cast<Command*>(&cmd);
+	this->_precomputeCommand(cmd);   // hoists the command's invariants out of the pixel loop
+	line.vram = this->bus->vdp1Vram.data();
+	line.fb = this->bus->vdp1Fb.data();   // the draw bank, as vdp1.js:1144: the VDP1 draws where the CPU sees, never into the bank on screen (#35)
+	line.record = this->dotRecord;
+	line.textured = this->_gpIsTextured;
+	line.spd = this->_gpSPD;
+	line.endsOn = this->_gpEndsOn;
+	line.mesh = this->_gpMesh;
+	line.msbOn = this->_gpMsbon != 0;
+	line.mode = this->_gpMode;
+	line.colorbank = this->_gpColorbank;
+	line.colorlut = this->_gpColorlut;
+	line.submode = this->_gpSubmode;
+	line.pixel = this->_pixel;
+	line.opaque = this->_pixOpaque;
+	line.rowBytes = line.mode <= 1 ? this->_charWidth >> 1 : line.mode <= 4 ? this->_charWidth : this->_charWidth * 2;
+	line.mirrored = (this->_gpFlip & 1) != 0;
+	line.lastColumn = static_cast<int32_t>(this->_charWidth) - 1;
 
-// --- Clipping ---
-
-// User clipping DOES have both corners (CMDXA/YA and CMDXC/YC).
-bool Vdp1::_userClipped(int32_t x, int32_t y) { return !(x >= this->userX1 && x <= this->userX2 && y >= this->userY1 && y <= this->userY2); }
-// System clipping does NOT: its upper-left corner is FIXED at (0,0) by HW
-// (see _systemClipping), hence the literal 0. Coordinates that lie on the clip
-// boundary count as inside and get rendered:
-bool Vdp1::_sysClipped(int32_t x, int32_t y)  { return !(x >= 0 && x <= this->sysX2 && y >= 0 && y <= this->sysY2); }
-
-bool Vdp1::_estaClipped(const Command& cmd, int32_t x, int32_t y)
-{
-	if(cmd.pmod & 0x0400)   // user clipping enabled
+	// System clipping: its upper-left corner is FIXED at (0,0) by HW (see _systemClipping), hence the literal 0.
+	// Coordinates that lie on the clip boundary count as inside and get rendered. User clipping DOES have both corners
+	// (CMDXA/YA and CMDXC/YC).
+	line.areaX1 = 0; line.areaY1 = 0; line.areaX2 = this->sysX2; line.areaY2 = this->sysY2;
+	line.userX1 = this->userX1; line.userY1 = this->userY1; line.userX2 = this->userX2; line.userY2 = this->userY2;
+	if((cmd.pmod & PMOD_USER_MODE) == PMOD_USER_INSIDE)
 	{
-		bool uc = this->_userClipped(x, y);
-		// Outside mode (Cmod 1, p.84): the rectangle's lines are not drawn. p.84's own text says the opposite of
-		// both modes (with Cmod = 0 the area leaves the lines out), against 7.2, which says the lines appear in the
-		// inside drawing mode and are omitted in the outside drawing mode (p.113), which Figure 7.3 and the system
-		// clipping's rule (p.111) agree with: p.113 is taken (#96, docs/decisions.md)
-		if(((cmd.pmod >> 9) & 0x3) == 0x3) uc = !uc;
-		return uc || this->_sysClipped(x, y);
+		line.areaX1 = std::max(line.areaX1, line.userX1); line.areaY1 = std::max(line.areaY1, line.userY1);
+		line.areaX2 = std::min(line.areaX2, line.userX2); line.areaY2 = std::min(line.areaY2, line.userY2);
 	}
-	return this->_sysClipped(x, y);
-}
+	// Outside mode (Cmod 1, p.84): the rectangle's lines are not drawn. p.84's own text says the opposite of
+	// both modes (with Cmod = 0 the area leaves the lines out), against 7.2, which says the lines appear in the
+	// inside drawing mode and are omitted in the outside drawing mode (p.113), which Figure 7.3 and the system
+	// clipping's rule (p.111) agree with: p.113 is taken (#96, docs/decisions.md)
+	line.outsideWindow = (cmd.pmod & PMOD_USER_MODE) == PMOD_USER_MODE;
 
-// CheckDil: in double interlace (FBCR bit 3 = DIE) only every other line is drawn
-// (one field); DIL (bit 2) picks which, as the last switch latched it (#48).
-bool Vdp1::_checkDil(int32_t y)
-{
-	if(this->_interlaced != 2) return false;
-	const uint32_t dil = (this->_fbcrSwitch & FBCR_DIL) ? 1 : 0;
-	return dil ? ((y & 1) == 0) : ((y & 1) != 0);
+	line.bytes = this->_fbBpp == 1;
+	line.fbWidth = static_cast<int32_t>(this->_fbWidth);
+	line.fbHeight = static_cast<int32_t>(this->_fbHeight);
+	// In double interlace (FBCR bit 3 = DIE) only every other line is drawn (one field); DIL (bit 2) picks which, as
+	// the last switch latched it (#48).
+	line.rowShift = this->_interlaced == 2 ? 1 : 0;
+	line.skipLine = this->_interlaced != 2 ? -1 : (this->_fbcrSwitch & FBCR_DIL) ? 0 : 1;
+
+	// A part with no Gouraud of its own keeps the last entries
+	line.red.value = static_cast<int32_t>(this->_colLeft.r);
+	line.green.value = static_cast<int32_t>(this->_colLeft.g);
+	line.blue.value = static_cast<int32_t>(this->_colLeft.b);
 }
 
 // --- Pixel write to the draw bank (equivalent to putpixel) ---
-VDP1_DOT_INLINE void Vdp1::_putpixel(const Command& cmd, int32_t x, int32_t y)
+VDP1_DOT_INLINE void Vdp1::_putpixel(LineDraw& line, int32_t x, int32_t y)
 {
-	// EXACT BUDGET CHARGING. The hardware does not estimate the list's cost in advance:
-	// it draws 1 pixel at a time and stops when it runs out of time. So the
-	// budget is charged HERE, per pixel actually put — which also includes the
-	// OVERDRAW of the rasterizing by quad scanlines, which the hardware also pays and which
-	// an area estimate cannot see (measured: it underestimated the peaks at 14-40%).
-	//? This is on the hot path and its cost is NOT MEASURABLE on this machine: the A/B gives
-	//? 11.48 against 10.72 ms minimum (7%), but runs of the SAME branch spread apart
-	//? 15-25%, i.e. much more than the effect. And the repo rule says the criterion is the
-	//? counterbalanced rep-by-rep SIGN, not the difference of minimums. What IS
-	//? verified is that it does not change behavior: the bench-video hash stays identical
-	//? (6b95c45d). It is an integer increment with no allocation; if some day the VDP1 becomes
-	//? the measurable bottleneck, it is a candidate to revisit.
-	this->_pxSegment++;
-	const int32_t yOrig = y;
-	if(this->_checkDil(y)) return;
-	y = (y / this->_interlaced) | 0;
+	if(!line.opaque) return;
+	if((y & 1) == line.skipLine) return;   // the other field's
 
 	//? Yabause only checks the buffer's upper limit and lets an out-of-range x
 	//? spill into the next row. Here we bound it to the bank
 	//? geometry: it is equivalent when clipping is set up right and it avoids garbage.
-	if(x < 0 || y < 0 || x >= static_cast<int32_t>(this->_fbWidth) || y >= static_cast<int32_t>(this->_fbHeight)) return;
-	if(this->_gpMesh && ((x ^ y) & 1)) return;    // mesh (checkerboard pattern)
-	if(this->_estaClipped(cmd, x, yOrig)) return;
+	const int32_t row = y >> line.rowShift;   // never below 0: the dot is inside the system's area
+	if(x >= line.fbWidth || row >= line.fbHeight) return;
+	if(line.mesh && ((x ^ row) & 1)) return;    // mesh (checkerboard pattern)
+	if(line.outsideWindow && x >= line.userX1 && x <= line.userX2 && y >= line.userY1 && y <= line.userY2) return;
 
-	const uint32_t idx = static_cast<uint32_t>(y) * this->_fbWidth + static_cast<uint32_t>(x);
-	if(this->_fbBpp == 1) { this->_putpixel8(cmd, idx); return; }
+	const uint32_t idx = static_cast<uint32_t>(row) * static_cast<uint32_t>(line.fbWidth) + static_cast<uint32_t>(x);
 
-	// The draw bank, as vdp1.js:1144: the VDP1 draws where the CPU sees, never into the bank on screen (#35)
-	auto& fb = this->bus->vdp1Fb;
+	// 8-bit framebuffer (TVMR TVM0=1): the lower 8 bits are written (Figure 6.17, p.99), of every opaque dot (#96)
+	//? Yabause resolves every blend mode as "replace" in 8bpp: there is no
+	//? MSB to build shadow or half-transparency on.
+	if(line.bytes)
+	{
+		line.fb[idx] = static_cast<uint8_t>(line.pixel & 0xFF);
+		if(line.record) line.record->dots.push_back(idx);   // #262: the viewers' redraw
+		return;
+	}
 
-	const uint16_t pix = this->_pixel;
+	const uint16_t pix = static_cast<uint16_t>(line.pixel);
 
 	// MSBON (CMDPMOD bit 15): writes no color, only sets the MSB of the pixel that
 	// was already in the framebuffer. That MSB is what later enables shadow and
 	// half-transparency, and what the VDP2 reads as "sprite shadow" in sprite types
 	// 2-7. It is the first stage of the VDP1->VDP2 shadow pipeline.
-	if(this->_gpMsbon)
+	if(line.msbOn)
 	{
 		// a textured part's dot is there unless it is transparent or an end code (p.97), its word 0000H too (#96);
 		// a non-textured part's every dot is there (_getpixel), since per p.97 the drawing ignores the
 		// non-textured color: its CMDCOLR, 0000H too, doesn't decide where the MSB is set (#105).
 		// The console agrees (#105's disc, 04-12-2026): MSB on with colour 0000H turned the fill 0123H into 8123H.
-		if(this->_pixOpaque) this->_fbWrite(fb, idx, this->_fbRead(fb, idx) | 0x8000);
+		line.write(idx, line.read(idx) | 0x8000);
 		return;
 	}
-
-	if(!this->_pixOpaque) return;
 
 	// THE FRAMEBUFFER PIXEL (dst) IS READ ONLY WHERE IT IS USED. Three of the
 	// eight sub-modes use it —shadow (1), half-transparent (3) and gouraud+half-transparent
@@ -1850,62 +1917,62 @@ VDP1_DOT_INLINE void Vdp1::_putpixel(const Command& cmd, int32_t x, int32_t y)
 	// call per pixel thrown away in 100% of the Sonic video: measured,
 	// 28,253,344 pixels in 300 frames, of which 76.1% replace and 23.9% gouraud
 	// and ZERO needing dst (diag/vdp1-bench.mjs).
-	switch(this->_gpSubmode)   // blend sub-mode
+	switch(line.submode)   // blend sub-mode
 	{
 		case 0:  // replace: an opaque dot is written as it is, a lookup table's 0000H too (#96)
-			this->_fbWrite(fb, idx, pix);
+			line.write(idx, pix);
 			break;
 
 		case 1:  // shadow: darkens by half the pixel already in the
 		         // framebuffer, and ONLY if it has the MSB set (that is, if it is
 		         // an RGB color and not a palette index).
 		{
-			const uint16_t dst = this->_fbRead(fb, idx);
-			if(dst & 0x8000) this->_fbWrite(fb, idx, this->_mix555(dst, 0) | 0x8000);
+			const uint16_t dst = line.read(idx);
+			if(dst & 0x8000) line.write(idx, _mix555(dst, 0) | 0x8000);
 			break;
 		}
 
 		case 2:  // half luminance: half the brightness of the source color. The mask
 		         // ~0x8421 drops the low bit of each component before the shift
 		         // so that it does not leak into the neighboring component.
-			this->_fbWrite(fb, idx, ((pix & ~0x8421) >> 1) | 0x8000);
+			line.write(idx, ((pix & ~0x8421) >> 1) | 0x8000);
 			break;
 
 		case 3:  // half transparent: 50% blend with what is already in the bank,
 		         // only if that pixel has the MSB. Since the bank persists between
 		         // frames, it now really blends against the previous frame.
 		{
-			const uint16_t dst = this->_fbRead(fb, idx);
-			if(dst & 0x8000) this->_fbWrite(fb, idx, this->_mix555(dst, pix) | 0x8000);
-			else this->_fbWrite(fb, idx, pix);
+			const uint16_t dst = line.read(idx);
+			if(dst & 0x8000) line.write(idx, _mix555(dst, pix) | 0x8000);
+			else line.write(idx, pix);
 			break;
 		}
 
 		case 4:  // gouraud
-			this->_fbWrite(fb, idx, this->_gouraudPixel(pix));
+			line.write(idx, _gouraudPixel(line, pix));
 			break;
 
 		//? 5 is FORBIDDEN (the combination does not exist among the encodings of
 		//? bits 2-0) and there is no HW data: the closest DEFINED one is gouraud alone.
 		case 5:
-			this->_fbWrite(fb, idx, this->_gouraudPixel(pix));
+			line.write(idx, _gouraudPixel(line, pix));
 			break;
 
 		case 6:  // gouraud + half-luminance: FIRST the gouraud on the texture
 		         // pixel, THEN half the brightness. This used to
 		         // blend 50% the FLAT gouraud color against the texture — something else:
 		         // the hardware chains the two operations on the same pixel.
-			this->_fbWrite(fb, idx, ((this->_gouraudPixel(pix) & ~0x8421) >> 1) | 0x8000);
+			line.write(idx, ((_gouraudPixel(line, pix) & ~0x8421) >> 1) | 0x8000);
 			break;
 
 		default:  // 7: gouraud + half-transparent: the gouraud on the pixel and
 		          // THEN the average against the framebuffer ONLY if the destination has
 		          // the MSB (same rule as the pure half-transparent of case 3).
 		{
-			const uint16_t g = this->_gouraudPixel(pix);
-			const uint16_t dst = this->_fbRead(fb, idx);
-			if(dst & 0x8000) this->_fbWrite(fb, idx, this->_mix555(dst, g) | 0x8000);
-			else this->_fbWrite(fb, idx, g);
+			const uint16_t g = _gouraudPixel(line, pix);
+			const uint16_t dst = line.read(idx);
+			if(dst & 0x8000) line.write(idx, _mix555(dst, g) | 0x8000);
+			else line.write(idx, g);
 			break;
 		}
 	}
@@ -1913,27 +1980,21 @@ VDP1_DOT_INLINE void Vdp1::_putpixel(const Command& cmd, int32_t x, int32_t y)
 
 // Applies the current column's gouraud to an RGB555 pixel. Shared by
 // sub-modes 4, 5 (forbidden, it falls here), 6 and 7.
-uint16_t Vdp1::_gouraudPixel(uint16_t pix)
+VDP1_DOT_INLINE uint16_t Vdp1::_gouraudPixel(const LineDraw& line, uint16_t pix)
 {
 	// Special case of the SGL "chrome" demo: in color bank modes, if green
 	// and blue are left unused the INDEX is adjusted and not the RGB.
-	const uint32_t colorMode = this->_gpMode;
-	if(colorMode != 5 && colorMode != 1 && (static_cast<int32_t>(this->_colLeft.g)) == 16 && (static_cast<int32_t>(this->_colLeft.b)) == 16)
+	const uint32_t colorMode = line.mode;
+	if(colorMode != 5 && colorMode != 1 && line.green.value == 16 && line.blue.value == 16)
 	{
-		int32_t c = _gouraudEntry(this->_colLeft.r) - 0x10;
+		int32_t c = line.red.value - 0x10;
 		if(c < 0) c = 0;
 		return (pix + c) & 0xFFFF;
 	}
-	return this->_color555(
-		this->_gouraudAdjust(pix & 0x001F, _gouraudEntry(this->_colLeft.r)),
-		this->_gouraudAdjust((pix & 0x03E0) >> 5, _gouraudEntry(this->_colLeft.g)),
-		this->_gouraudAdjust((pix & 0x7C00) >> 10, _gouraudEntry(this->_colLeft.b)));
-}
-
-// A channel's table entry as _gouraudStep gave it: a whole number held in a double.
-int32_t Vdp1::_gouraudEntry(double v)
-{
-	return static_cast<int32_t>(v);
+	return _color555(
+		_gouraudAdjust(pix & 0x001F, line.red.value),
+		_gouraudAdjust((pix & 0x03E0) >> 5, line.green.value),
+		_gouraudAdjust((pix & 0x7C00) >> 10, line.blue.value));
 }
 
 // The entry dot k of an n-dot walk takes between two entries, measured on the console (#108, sdk/tests/vdp1_gouraud,
@@ -1955,15 +2016,12 @@ int32_t Vdp1::_gouraudStep(double from, double to, int32_t n, int32_t k)
 	return b + _figureDot(n - 1 - k, n, u);
 }
 
-// 8-bit framebuffer (TVMR TVM0=1).
-//? Yabause resolves every blend mode as "replace" in 8bpp: there is no
-//? MSB to build shadow or half-transparency on.
-void Vdp1::_putpixel8(const Command& cmd, uint32_t idx)
+// _gouraudStep over the whole line, dot after dot.
+Vdp1::FigureWalk Vdp1::_gouraudWalk(double from, double to, int32_t n)
 {
-	// with 8 bits a dot the lower 8 bits are written (Figure 6.17, p.99), of every opaque dot (#96)
-	if(!this->_pixOpaque) return;
-	this->bus->vdp1Fb[idx] = static_cast<uint8_t>(this->_pixel & 0xFF);
-	if(this->dotRecord) this->dotRecord->dots.push_back(idx);   // #262: the viewers' redraw
+	const int32_t a = static_cast<int32_t>(from), b = static_cast<int32_t>(to);
+	if(b >= a) return FigureWalk(a, 0, 1, n, b - a + 1);
+	return FigureWalk(b, n - 1, -1, n, a - b + 1);
 }
 
 // Whether a line is longer than any between two vertices inside their range (VDP1_LINE_SPAN_MAX): it isn't
@@ -1980,60 +2038,37 @@ static inline bool lineTooLong(int32_t dx, int32_t dy)
 	return std::abs(dx) > VDP1_LINE_SPAN_MAX || std::abs(dy) > VDP1_LINE_SPAN_MAX;
 }
 
-// --- Line rasterizing (Bresenham, equivalent to iterateOverLine) ---
-// If cb is null, it only counts pixels and returns the length. greedy fills gaps.
-int32_t Vdp1::_iterateLine(int32_t x1, int32_t y1, int32_t x2, int32_t y2, bool greedy, const std::function<int32_t(int32_t, int32_t, int32_t)>& cb)
+// The dots of a line's walk, 0x7FFFFFFF for one that isn't drawn: one a step of its longer side and its first, and in a greedy
+// walk one more for each step of the shorter side, all of which are taken by the time the longer one ends (_drawLine).
+static inline int32_t lineDots(int32_t x1, int32_t y1, int32_t x2, int32_t y2, bool greedy)
 {
-	int32_t i = 0, a = 0;
-	int32_t dx = x2 - x1, dy = y2 - y1;
-	const int32_t ax = (dx >= 0) ? 1 : -1;
-	const int32_t ay = (dy >= 0) ? 1 : -1;
-
+	const int32_t dx = std::abs(x2 - x1), dy = std::abs(y2 - y1);
 	if(lineTooLong(dx, dy)) return 0x7FFFFFFF;
+	return std::max(dx, dy) + 1 + (greedy ? std::min(dx, dy) : 0);
+}
 
-	if(std::abs(dx) > std::abs(dy))
+// --- Line rasterizing (Bresenham, equivalent to iterateOverLine) ---
+// A quad's edge: the coordinates of each of its dots, up to VDP1_LINE_DOTS_MAX of them. Returns how many they are (lineDots,
+// the walk that isn't greedy).
+static int32_t edgeDots(int32_t x1, int32_t y1, int32_t x2, int32_t y2, std::array<int32_t, VDP1_LINE_DOTS_MAX>& xs, std::array<int32_t, VDP1_LINE_DOTS_MAX>& ys)
+{
+	const int32_t dots = lineDots(x1, y1, x2, y2, false);
+	if(dots == 0x7FFFFFFF) return dots;
+	const int32_t dx = x2 - x1, dy = y2 - y1;
+	const int32_t ax = (dx >= 0) ? 1 : -1, ay = (dy >= 0) ? 1 : -1;
+	const bool wide = std::abs(dx) > std::abs(dy);
+	const int32_t longer = wide ? std::abs(dx) : std::abs(dy), shorter = wide ? std::abs(dy) : std::abs(dx);
+	int32_t x = x1, y = y1, owed = 0;
+	for(int32_t i = 0; i < std::min(dots, VDP1_LINE_DOTS_MAX); i++)
 	{
-		if(ax != ay) dx = -dx;
-		for(; x1 != x2; x1 += ax, i++)
-		{
-			if(cb && cb(x1, y1, i) != 0) return i + 1;
-			a += dy;
-			if(std::abs(a) >= std::abs(dx))
-			{
-				a -= dx; y1 += ay;
-				if(greedy)
-				{
-					i++;
-					if(ax == ay) { if(cb && cb(x1 + ax, y1 - ay, i) != 0) return i + 1; }
-					else { if(cb && cb(x1, y1, i) != 0) return i + 1; }
-				}
-			}
-		}
-		if(cb) cb(x2, y2, i);
-		i++;
+		xs[i] = x; ys[i] = y;
+		owed += shorter;
+		const bool both = owed >= longer;
+		if(both) owed -= longer;
+		if(wide || both) x += ax;
+		if(!wide || both) y += ay;
 	}
-	else
-	{
-		if(ax != ay) dy = -dy;
-		for(; y1 != y2; y1 += ay, i++)
-		{
-			if(cb && cb(x1, y1, i) != 0) return i + 1;
-			a += dx;
-			if(std::abs(a) >= std::abs(dy))
-			{
-				a -= dy; x1 += ax;
-				if(greedy)
-				{
-					i++;
-					if(ay == ax) { if(cb && cb(x1, y1, i) != 0) return i + 1; }
-					else { if(cb && cb(x1 - ax, y1 + ay, i) != 0) return i + 1; }
-				}
-			}
-		}
-		if(cb) cb(x2, y2, i);
-		i++;
-	}
-	return i;
+	return dots;
 }
 
 double Vdp1::_interp(double start, double end, double steps)
@@ -2042,11 +2077,10 @@ double Vdp1::_interp(double start, double end, double steps)
 	return (end - start) / steps;
 }
 // ==== chunk vdp1_05 ====
-void Vdp1::_drawLine(const Command& cmd, int32_t x1, int32_t y1, int32_t x2, int32_t y2, bool greedy, int32_t numLine, double stepTex)
+void Vdp1::_drawLine(LineDraw& line, int32_t x1, int32_t y1, int32_t x2, int32_t y2, bool greedy, int32_t numLine, double stepTex)
 {
-	this->_drawCmd = const_cast<Command*>(&cmd); this->_drawNumLine = static_cast<int32_t>(numLine); this->_drawStepTex = stepTex;
+	this->_drawNumLine = static_cast<int32_t>(numLine); this->_drawStepTex = stepTex;
 	this->_drawPreviousStep = NO_STEP; this->_drawEnds = 0;
-	this->_precomputeCommand(cmd);   // hoists the command's invariants out of the pixel loop
 	// The end codes are met in the order the line is walked, from its first vertex: with horizontal inversion the
 	// character is read from its right end (_getpixel), so the first end code from the character's right is the
 	// transparent one and the second stops the line. Measured on the console (#106's disc, 04-12-2026): a normal
@@ -2054,98 +2088,98 @@ void Vdp1::_drawLine(const Command& cmd, int32_t x1, int32_t y1, int32_t x2, int
 	// 1, in 16, 64, 128 and 256 colours; Figure 6.10's picture text (p.87), read as the character's order, was wrong.
 	//? The disc drew normal sprites only: a scaled or distorted sprite whose vertices are mirrored walks from the
 	//? other end of the screen line, and whether the console then meets the codes in that order is unmeasured.
-	int32_t i = 0, a = 0;
-	int32_t dx = x2 - x1, dy = y2 - y1;
-	const int32_t ax = (dx >= 0) ? 1 : -1, ay = (dy >= 0) ? 1 : -1;
-	if(lineTooLong(dx, dy)) return;
-	if(std::abs(dx) > std::abs(dy))
-	{
-		if(ax != ay) dx = -dx;
-		for(; x1 != x2; x1 += ax, i++)
-		{
-			if(this->_pixelDraw(x1, y1, i)) return;
-			a += dy;
-			if(std::abs(a) >= std::abs(dx))
-			{
-				a -= dx; y1 += ay;
-				if(greedy) { i++; if(ax == ay) { if(this->_pixelDraw(x1 + ax, y1 - ay, i)) return; } else { if(this->_pixelDraw(x1, y1, i)) return; } }
-			}
-		}
-		this->_pixelDraw(x2, y2, i);
-	}
-	else
-	{
-		if(ax != ay) dy = -dy;
-		for(; y1 != y2; y1 += ay, i++)
-		{
-			if(this->_pixelDraw(x1, y1, i)) return;
-			a += dx;
-			if(std::abs(a) >= std::abs(dy))
-			{
-				a -= dy; x1 += ax;
-				if(greedy) { i++; if(ay == ax) { if(this->_pixelDraw(x1, y1, i)) return; } else { if(this->_pixelDraw(x1 - ax, y1 + ay, i)) return; } }
-			}
-		}
-		this->_pixelDraw(x2, y2, i);
-	}
-}
-
-// Per-pixel draw body (FIXED method -> monomorphic -> V8 inlines it). Takes the
-// dot's Gouraud entries, samples the texture and writes the pixel. Returns true to
-// cut the line when the texture's 2 end-codes were detected.
-bool Vdp1::_pixelDraw(int32_t x, int32_t y, int32_t i)
-{
-	// The line's walk against the clipping area, for its time (_lineCost, #157): the system's, and the user's window
-	// when the part draws inside it (#207).
-	if(this->_lineState != LINE_LEFT)
-	{
-		const bool inside = !this->_sysClipped(x, y) &&
-			!((this->_drawCmd->pmod & PMOD_USER_MODE) == PMOD_USER_INSIDE && this->_userClipped(x, y));
-		if(this->_lineState == LINE_BEFORE)
-		{
-			if(inside) { this->_lineState = LINE_INSIDE; this->_lineIn = 1; }
-			else this->_lineOut++;
-		}
-		else if(inside) this->_lineIn++;
-		else this->_lineState = LINE_LEFT;
-	}
-	// Gouraud: dot i's entry on the line's walk (_gouraudStep, #108)
+	const int32_t dots = lineDots(x1, y1, x2, y2, greedy);
+	if(dots == 0x7FFFFFFF) return;
+	// The character's row, vertical inversion counted from its last one
+	const int32_t ln = (this->_gpFlip & 2) ? static_cast<int32_t>(this->_charHeight) - numLine - 1 : numLine;
+	line.row = this->_gpAddrChar + static_cast<uint32_t>(ln) * line.rowBytes;
+	// Gouraud: each channel's walk over the line's dots (_gouraudStep, #108)
 	if(this->_drawGrd)
 	{
-		const int32_t n = this->_drawGrdDots;
-		this->_colLeft.r = _gouraudStep(this->_drawGrdFrom.r, this->_drawGrdTo.r, n, i);
-		this->_colLeft.g = _gouraudStep(this->_drawGrdFrom.g, this->_drawGrdTo.g, n, i);
-		this->_colLeft.b = _gouraudStep(this->_drawGrdFrom.b, this->_drawGrdTo.b, n, i);
+		line.red = _gouraudWalk(this->_drawGrdFrom.r, this->_drawGrdTo.r, this->_drawGrdDots);
+		line.green = _gouraudWalk(this->_drawGrdFrom.g, this->_drawGrdTo.g, this->_drawGrdDots);
+		line.blue = _gouraudWalk(this->_drawGrdFrom.b, this->_drawGrdTo.b, this->_drawGrdDots);
 	}
-	// The dot's character column is _lineColumn's.
+
+	// The character's column each dot takes, before inversion (_getpixel mirrors it): a quad's line takes its
+	// character's dots by Figure 6.5's rules (p.82), high-speed shrink changes only lines to be reduced (p.81), and a
+	// line or polyline (_lineGouraud) has no character.
 	//? Only X: the rows a sprite drawn taller or shorter than its character shows are still floor(i * H / total)
 	//? (_drawQuad), which the figure doesn't show: the console with the link (cheviman/saturn-link#1-cheviman/saturn-link#3).
-	const int32_t currentStep = this->_lineColumn(i);
-	if(this->_getpixel(this->_drawNumLine, currentStep))
+	const int32_t charDots = static_cast<int32_t>(this->_charWidth);
+	const bool shrink = this->_gpHss && this->_drawTexLength > 0 && this->_drawTexLength < charDots;
+	const int32_t parity = this->_hssParity();
+	FigureWalk column(0, 0, 1, line.textured ? this->_drawTexLength : 0, shrink ? charDots >> 1 : charDots);
+
+	// The walk: a step of the longer side for each dot, and one of the shorter side each time what it owes reaches the longer
+	// one. A greedy walk (a quad's rows) then draws the corner too, so that two rows leave no hole between them: past the
+	// longer side's step when the two go the same way, past the shorter's when they don't.
+	const int32_t dx = x2 - x1, dy = y2 - y1;
+	const int32_t ax = (dx >= 0) ? 1 : -1, ay = (dy >= 0) ? 1 : -1;
+	const bool wide = std::abs(dx) > std::abs(dy);
+	const int32_t longer = wide ? std::abs(dx) : std::abs(dy), shorter = wide ? std::abs(dy) : std::abs(dx);
+	const int32_t longX = wide ? ax : 0, longY = wide ? 0 : ay, shortX = wide ? 0 : ax, shortY = wide ? ay : 0;
+	// from the dot before a corner to it, and from the corner to the dot after
+	const int32_t toX = ax == ay ? ax : 0, toY = ax == ay ? 0 : ay;
+	const int32_t onX = ax - toX, onY = ay - toY;
+	int32_t x = x1, y = y1, owed = 0;
+	bool corner = false;
+	uint32_t put = 0, before = this->_lineOut, within = this->_lineIn;
+	uint8_t state = this->_lineState;
+
+	for(int32_t i = 0; ; )
 	{
-		// an end code: the first the line meets is transparent, the second stops it (_drawLine)
-		if(currentStep != this->_drawPreviousStep)
+		// The line's walk against the clipping area, for its time (_lineCost, #157): the system's, and the user's window
+		// when the part draws inside it (#207).
+		const bool inside = x >= line.areaX1 && x <= line.areaX2 && y >= line.areaY1 && y <= line.areaY2;
+		if(state == LINE_INSIDE)
 		{
-			this->_drawPreviousStep = currentStep;
-			if(++this->_drawEnds == 2)
+			if(inside) within++;
+			else state = LINE_LEFT;
+		}
+		else if(state == LINE_BEFORE)
+		{
+			if(inside) { state = LINE_INSIDE; within = 1; }
+			else before++;
+		}
+
+		if(_getpixel(line, shrink ? 2 * column.value + parity : column.value))
+		{
+			// an end code: the first the line meets is transparent, the second stops it
+			const int32_t currentStep = shrink ? 2 * column.value + parity : column.value;
+			if(currentStep != this->_drawPreviousStep)
 			{
-				if(this->_lineState == LINE_INSIDE) this->_lineState = LINE_LEFT;   // stopped, as at the area's edge (#207)
-				return true;
+				this->_drawPreviousStep = currentStep;
+				if(++this->_drawEnds == 2)
+				{
+					if(state == LINE_INSIDE) state = LINE_LEFT;   // stopped, as at the area's edge (#207)
+					break;
+				}
 			}
 		}
-	}
-	else this->_putpixel(*this->_drawCmd, x, y);
-	return false;
-}
+		else
+		{
+			put++;
+			if(inside) _putpixel(line, x, y);
+		}
 
-// The character's column the line's dot i takes, before inversion (_getpixel mirrors it): a quad's line takes its
-// character's dots by Figure 6.5's rules (p.82), high-speed shrink changes only lines to be reduced (p.81), and a
-// line or polyline (_lineGouraud) has no character and keeps its step, 0.
-VDP1_DOT_INLINE int32_t Vdp1::_lineColumn(int32_t i)
-{
-	if(this->_drawTexLength <= 0) return static_cast<int32_t>(i * this->_drawStepTex);
-	if(this->_gpHss && this->_drawTexLength < static_cast<int32_t>(this->_charWidth)) return this->_hssColumn(i);
-	return _figureDot(i, this->_drawTexLength, static_cast<int32_t>(this->_charWidth));
+		if(++i == dots) break;
+		column.next();
+		if(this->_drawGrd) { line.red.next(); line.green.next(); line.blue.next(); }
+		if(corner) { corner = false; x += onX; y += onY; continue; }
+		owed += shorter;
+		if(owed < longer) { x += longX; y += longY; continue; }
+		owed -= longer;
+		if(greedy) { corner = true; x += toX; y += toY; }
+		else { x += longX + shortX; y += longY + shortY; }
+	}
+
+	// What the line leaves: the dots put, which are the list's budget (_drawCommands), its walk for _lineCost, and the last dot
+	this->_pxSegment += put;
+	this->_lineOut = before; this->_lineIn = within; this->_lineState = state;
+	this->_pixel = line.pixel; this->_pixOpaque = line.opaque;
+	if(this->_drawGrd)
+		this->_colLeft = { static_cast<double>(line.red.value), static_cast<double>(line.green.value), static_cast<double>(line.blue.value) };
 }
 
 // Line with gouraud between two vertices of the table (for polyline/line): "two points in the case of lines" (p.64),
@@ -2156,10 +2190,12 @@ void Vdp1::_lineGouraud(const Command& cmd, int32_t x1, int32_t y1, int32_t x2, 
 {
 	this->_drawGrd = true;
 	this->_drawGrdFrom = table1; this->_drawGrdTo = table2;
-	this->_drawGrdDots = this->_iterateLine(x1, y1, x2, y2, false, nullptr);
-	this->_drawTexLength = 0;   // no character: _pixelDraw keeps the step, not the last quad's line (#47)
+	this->_drawGrdDots = lineDots(x1, y1, x2, y2, false);
+	this->_drawTexLength = 0;   // no character: every dot takes column 0, not the last quad's line (#47)
 	this->_lineOut = 0; this->_lineIn = 0; this->_lineState = LINE_BEFORE;
-	this->_drawLine(cmd, x1, y1, x2, y2, false, 0, 0);
+	LineDraw line;
+	this->_partSetup(line, cmd);
+	this->_drawLine(line, x1, y1, x2, y2, false, 0, 0);
 	this->_drawCost += this->_lineCost(cmd);
 }
 
@@ -2193,7 +2229,7 @@ int64_t Vdp1::_shrinkCost(int32_t first, int32_t dots) const
 {
 	const int32_t length = this->_drawTexLength;
 	int32_t width = static_cast<int32_t>(this->_charWidth);
-	if(this->_gpHss && length < width) width >>= 1;   // high-speed shrink reads every other dot (_hssColumn)
+	if(this->_gpHss && length < width) width >>= 1;   // high-speed shrink reads every other dot (_drawLine)
 	if(dots <= 0 || length >= width) return 0;
 	const int32_t start = first > 0 ? _figureDot(first, length, width) : 0;
 	const int32_t skipped = _figureDot(first + dots - 1, length, width) - start + 1 - dots;
@@ -2212,7 +2248,7 @@ static int64_t shortLineCost(int64_t dots, int64_t at8, int64_t at16)
 	return at8 + (at16 - at8) * (dots - VDP1_SHORT_DOTS_8) / (VDP1_SHORT_DOTS_16 - VDP1_SHORT_DOTS_8);
 }
 
-// A line's time (#157, #207, vdp1.h's figures), from what _pixelDraw met on its walk: the dots walked, and what a short
+// A line's time (#157, #207, vdp1.h's figures), from what _drawLine met on its walk: the dots walked, and what a short
 // or a shrunk line takes besides; with pre-clipping on (Pclp 0) the dots before the area aren't walked and a line that
 // never enters costs its outside time; a line that left the area, or that a second end code stopped, is not walked
 // further.
@@ -2267,8 +2303,8 @@ void Vdp1::_drawQuad(const Command& cmd, int32_t tlx, int32_t tly, int32_t blx, 
 	// VDP1_LINE_OUTSIDE_COST; with it off the lines are walked dot by dot (below), drawing nothing.
 	if(!(cmd.pmod & PMOD_PCLP) && this->_preClipped(tlx, tly, blx, bly, trx, try_, brx, bry))
 	{
-		const int32_t left = this->_iterateLine(tlx, tly, blx, bly, false, nullptr);
-		const int32_t right = this->_iterateLine(trx, try_, brx, bry, false, nullptr);
+		const int32_t left = lineDots(tlx, tly, blx, bly, false);
+		const int32_t right = lineDots(trx, try_, brx, bry, false);
 		if(left != 0x7FFFFFFF && right != 0x7FFFFFFF)
 			this->_drawCost += static_cast<int64_t>(std::max(left, right)) * (VDP1_LINE_OUTSIDE_COST + ((cmd.pmod & PMOD_GOURAUD) ? VDP1_GOURAUD_LINE_COST : 0));
 		return;
@@ -2278,15 +2314,8 @@ void Vdp1::_drawQuad(const Command& cmd, int32_t tlx, int32_t tly, int32_t blx, 
 	this->_charHeight = cmd.size & 0xFF;
 
 	// Walks and stores the coordinates of the left and right edges.
-	int32_t ni = 0, nd = 0;
-	const int32_t totalLeft = this->_iterateLine(tlx, tly, blx, bly, false, [this, &ni](int32_t x, int32_t y, int32_t i) -> int32_t
-	{
-		if(i < VDP1_LINE_DOTS_MAX) { this->_xLeft[i] = x; this->_yLeft[i] = y; } ni = i; return 0;
-	});
-	const int32_t totalRight = this->_iterateLine(trx, try_, brx, bry, false, [this, &nd](int32_t x, int32_t y, int32_t i) -> int32_t
-	{
-		if(i < VDP1_LINE_DOTS_MAX) { this->_xRight[i] = x; this->_yRight[i] = y; } nd = i; return 0;
-	});
+	const int32_t totalLeft = edgeDots(tlx, tly, blx, bly, this->_xLeft, this->_yLeft);
+	const int32_t totalRight = edgeDots(trx, try_, brx, bry, this->_xRight, this->_yRight);
 	if(totalLeft == 0x7FFFFFFF || totalRight == 0x7FFFFFFF) return;
 
 	const int32_t total = std::max(totalLeft, totalRight);
@@ -2318,6 +2347,8 @@ void Vdp1::_drawQuad(const Command& cmd, int32_t tlx, int32_t tly, int32_t blx, 
 	if(total == totalLeft && totalLeft != totalRight) stepRightLine = static_cast<double>(totalRight) / totalLeft;
 	else if(totalLeft != totalRight) stepLeftLine = static_cast<double>(totalLeft) / totalRight;
 
+	LineDraw line;
+	this->_partSetup(line, cmd);
 	for(int32_t i = 0; i < total; i++)
 	{
 		const int32_t iLeft = std::min(VDP1_LINE_DOTS_MAX - 1, static_cast<int32_t>(i * stepLeftLine));
@@ -2326,7 +2357,7 @@ void Vdp1::_drawQuad(const Command& cmd, int32_t tlx, int32_t tly, int32_t blx, 
 		const int32_t xR = this->_xRight[iRight], yR = this->_yRight[iRight];
 
 		// Scanline length and texture steps.
-		const int32_t length = this->_iterateLine(xL, yL, xR, yR, true, [](int32_t, int32_t, int32_t) -> int32_t { return 0; });
+		const int32_t length = lineDots(xL, yL, xR, yR, true);
 		const double stepTexX = this->_interp(0, this->_charWidth, length);
 		const double stepTexY = this->_interp(0, this->_charHeight, total);
 
@@ -2341,7 +2372,7 @@ void Vdp1::_drawQuad(const Command& cmd, int32_t tlx, int32_t tly, int32_t blx, 
 
 		this->_drawTexLength = length;
 		this->_lineOut = 0; this->_lineIn = 0; this->_lineState = LINE_BEFORE;
-		this->_drawLine(cmd, xL, yL, xR, yR, true, static_cast<int32_t>(stepTexY * i), stepTexX);
+		this->_drawLine(line, xL, yL, xR, yR, true, static_cast<int32_t>(stepTexY * i), stepTexX);
 		this->_drawCost += this->_lineCost(cmd);
 	}
 }
@@ -2436,7 +2467,7 @@ std::array<uint8_t, 8>& Vdp1::_readRatiosSprite(const std::vector<uint8_t>* regs
 // normal modes (320/352 x 224/240) touch nothing because they never exceed the bank. Sebas saw it missing in Sega
 // Touring Car (translated): "the broken pixels showing 3d".
 // #68: a capture in double-density interlace whose two banks were each drawn with DIE takes, for each VDP2 line,
-// the bank whose DIL is the line's field (DIL 1 draws the odd lines, _checkDil); the drawing bank is whole by then,
+// the bank whose DIL is the line's field (DIL 1 draws the odd lines, _partSetup); the drawing bank is whole by then,
 // its frame drawn. Otherwise the display bank, as always.
 //? Without VDP2 registers (a test bus) SPCLMD=1 and type 0 are taken, the most permissive: RGB sprites show
 //? without depending on the VDP2 config.
