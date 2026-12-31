@@ -193,6 +193,11 @@ CDBLOCK_EXPORT size_t cdblock_state_size(cdblock_board *board);
 CDBLOCK_EXPORT int cdblock_state_save(cdblock_board *board, uint8_t *out, size_t size);
 CDBLOCK_EXPORT int cdblock_state_load(cdblock_board *board, const uint8_t *in, size_t size);
 
+/* The part of a saved state the byte at offset belongs to (the CPU, the disc drive...), a text that lasts as long as
+   the library, and in *into (when given) the offset within that part; null when the state ends before offset. For a
+   test that compares two states to say where they differ (chevoz #390). */
+const char *cdblock_state_part(cdblock_board *b, size_t offset, size_t *into);
+
 /* Running. cdblock_run stops before the instruction at a stop address, its first boundary included,
  * so a run that starts on a stop returns at once, unless an interrupt is accepted at that boundary
  * first: the run then goes on from its handler. cdblock_run_from_stop ignores the stops at its

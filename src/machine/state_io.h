@@ -2,9 +2,9 @@
  *    Name:         state_io.h
  *    Description:  The save state's stream (#91): one function per chip walks its members in order, and the same
  *                  walk writes them or reads them back, so a member saved and a member loaded can't drift apart.
- *    Version:      0.2.2
+ *    Version:      0.2.3
  *    Created:      29-11-2026
- *    Modified:     21-12-2026 (0.2.2: #266, a load that reads the caller's bytes uncopied), 12-12-2026 (0.2.1: #6, arrays of plain values copied in one go)
+ *    Modified:     31-12-2026 (0.2.3: #390, part(), a section's name for a test), 21-12-2026 (0.2.2: #266, a load that reads the caller's bytes uncopied), 12-12-2026 (0.2.1: #6, arrays of plain values copied in one go)
  *    Author:       Sebastian Toyos
  */
 #pragma once
@@ -225,6 +225,14 @@ namespace saturn
 			if(loading) { fits(n); s.resize(static_cast<size_t>(n)); }
 			if(n) raw(&s[0], static_cast<size_t>(n));
 		}
+
+		// Names what the members from here on are, for a test that says where two states differ (#390). Nothing is
+		// written; with no `parts` it is not kept.
+		void part(const char* name)
+		{
+			if(parts) parts->emplace_back(data.size(), name);
+		}
+		std::vector<std::pair<size_t, const char*>>* parts = nullptr;
 
 		// A section's name, written before its members: a load that meets another name stops there and says where
 		// the two builds part, instead of reading one chip's bytes into the next.

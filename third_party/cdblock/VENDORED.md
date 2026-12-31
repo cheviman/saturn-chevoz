@@ -141,6 +141,9 @@ from `spec/cdblock` alone. A copy carries only what the native builds and tests.
 - A read for a debugger (chevoz #320): `cdblock_drive_disc_position`, the drive's frame address: `src/drive/disc.h`,
   `src/api.cpp`, `include/cdblock.h`. It doesn't change the board. Not offered upstream.
 
+- A state's parts named (chevoz #390): `cdblock_state_part` says which part of a saved state a byte belongs to, for
+  a test that finds two states different: `include/cdblock.h`, `src/api.cpp`, `src/state.h` and
+  `src/board/{board.h,board.cpp}`. The state is unchanged. Not offered upstream.
 - Seek times from the caller (chevoz #354): `include/cdblock.h` and `src/api.cpp` add
   `cdblock_drive_disc_seek_provider`, and `src/drive/{disc.h,disc.cpp}` ask it as the drive starts a seek, play or
   ring seek, for the cycles until a play's target sector, or a seek's arrival; 0, or no provider, keeps

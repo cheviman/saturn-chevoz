@@ -3,9 +3,9 @@
  *    Description:  The System Bus's part of the save state (#91): the memory, the MMIO registers, the CD block,
  *                  the SMPC, the SCSP, the input ports and the video timing, walked in one order for saving and
  *                  loading (machine/state_io.h).
- *    Version:      0.3.15
+ *    Version:      0.3.16
  *    Created:      29-11-2026
- *    Modified:     27-12-2026 (0.3.15: #351, the direct-mode handshake), 22-12-2026 (0.3.14: #284, the seek's report), 21-12-2026 (0.3.10: #161, vdp1EraseDisplayManual; 0.3.11: #269, rtcWeekdayOffset; 0.3.12: #171, SmpcPending's at; 0.3.13: #314, scuDmaEndKept), 17-12-2026 (0.3.8: #280, scuRisePassed; 0.3.9: main's 0.3.7 merged, the late PEND's wait, #285), 16-12-2026 (0.3.7: #280, scuHeld; 0.3.6: the drive's first Play lock and the auth's wait, #235,
+ *    Modified:     31-12-2026 (0.3.16: #390, the sections' names for a test), 27-12-2026 (0.3.15: #351, the direct-mode handshake), 22-12-2026 (0.3.14: #284, the seek's report), 21-12-2026 (0.3.10: #161, vdp1EraseDisplayManual; 0.3.11: #269, rtcWeekdayOffset; 0.3.12: #171, SmpcPending's at; 0.3.13: #314, scuDmaEndKept), 17-12-2026 (0.3.8: #280, scuRisePassed; 0.3.9: main's 0.3.7 merged, the late PEND's wait, #285), 16-12-2026 (0.3.7: #280, scuHeld; 0.3.6: the drive's first Play lock and the auth's wait, #235,
  *                  #254), 09-12-2026
  *    Author:       Sebastian Toyos
  */
@@ -346,12 +346,14 @@ namespace saturn
 	void SystemBus::serialize(StateIo& s)
 	{
 		s.tag("system_bus");
+		s.part("work RAM, backup RAM, sound RAM");
 		s.io(wramLow);
 		s.io(wramHigh);
 		s.io(backupRam);
 		s.io(backupDirty);
 		s.io(cdBootRest);
 		s.io(soundRam);
+		s.part("VDP1 and VDP2 memory and registers");
 		s.ioSized(vdp1Vram, STATE_VDP1_VRAM_BYTES, "VDP1 VRAM");
 		s.ioSized(vdp1Fb, STATE_VDP1_FB_BYTES, "VDP1 frame buffer");
 		s.ioSized(vdp2Vram, STATE_VDP2_VRAM_BYTES, "VDP2 VRAM");
@@ -365,6 +367,7 @@ namespace saturn
 		s.io(vdp1EraseDisplayManual);
 		s.io(vdp1PlotRequest);
 		s.io(_doorbellInBurst);
+		s.part("SCU, SMPC and CD block registers");
 		s.io(scuRegs);
 		s.io(smpc);
 		s.io(cdRegs);
@@ -376,6 +379,7 @@ namespace saturn
 		if(s.loading && hasCd && !cd) cd = std::make_unique<CdState>();
 		if(s.loading && !hasCd) cd.reset();
 		if(hasCd) walkCdState(s, *cd);
+		s.part("SCU interrupts, timers and DMA");
 		s.ioEachFixed(scuInts, walkScuDspInt, "SCU interrupt table");
 		s.io(scuTimer0);
 		s.io(scuTimer1Count);
@@ -387,6 +391,7 @@ namespace saturn
 		// A transfer in flight between two frames (#126), with where it is (#145): without it its end interrupt never
 		// comes in the loaded run, its data stops moving, and the engine would be free before it is.
 		s.ioEach(scuDmaRuns, walkScuDmaRun);
+		s.part("CD block command");
 		s.io(cdHirqMask);
 		s.io(cdCmdPending);
 		s.io(cdCmdCr);
@@ -398,7 +403,8 @@ namespace saturn
 		s.io(hasBoard);
 		if(s.loading && hasBoard != (cdBoard != nullptr))
 			throw StateError(hasBoard ? "the state has the CD block's SH-1 board, this run the high-level CD block" : "the state has the high-level CD block, this run the SH-1 board");
-		if(cdBoard) cdBoard->serialize(s);
+		if(cdBoard) { s.part("CD block board"); cdBoard->serialize(s); s.part("after the board"); }
+		s.part("controllers");
 		for(auto& p : ports) walkController(s, p);
 		for(auto& tap : tapConnectors)
 			for(auto& connector : tap) walkController(s, connector);
@@ -408,6 +414,7 @@ namespace saturn
 			s.io(h.tr);
 			s.io(h.changes);
 		}
+		s.part("SMPC and clock");
 		s.io(intbackPeriphPending);
 		s.io(intbackStream);
 		s.ioCount(intbackStreamSent, intbackStream.size(), "INTBACK's position in its collection");
@@ -439,8 +446,10 @@ namespace saturn
 		s.io(rtcMs);
 		s.io(rtcRemainderMs);
 		s.io(rtcWeekdayOffset);   // #269, version 43
+		s.part("SCSP");
 		s.io(scspRam);
 		walkScspState(s, scsp);
+		s.part("video timing and writes");
 		s.io(reset68k);
 		s.io(tvstat);
 		// latchFieldTiming's only values: the line's 427 or 455 dots; NTSC's field, its short one in interlace (#334)
