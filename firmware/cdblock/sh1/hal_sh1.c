@@ -3,21 +3,13 @@
  * Description:  The hardware layer on the SH-1 (#180): the interface chip (spec/cdblock/board.md section 4), DMA
  *               channel 1, and the drive link on SCI0, ITU3's capture of COMREQ and PB2 (drive.md section 1), with
  *               channel 1's end, the strobe and the received byte as interrupts.
- *               The interrupt controller's registers, levels' nibbles and vectors are as third_party/cdblock's SH7034
- *               model has them (src/sh7034/registers.h, its Table 5.3). //? Not read against the manual's text.
- *               On-chip register addresses: SH7032/SH7034 Hardware Manual (REJ09B0272), Tables A.1 and A.2, as
- *               tests/cdblock/host_board.s names them for SCI0, ITU3, DMAC and PBDR; channel 1's registers follow
- *               channel 0's by 10H.
- *               //? Not set up here, and needed before this runs on a console: the bus state controller (the buffer
- *               //? as DRAM with refresh, board.md section 2) and the pin function controller (PA7 to release the
- *               //? interface chip, DREQ/DACK, the serial and capture pins). The board in the native needs neither,
- *               //? and the manual's register values are not written from memory.
- *               The timer, serial and interrupt values are named below. Where one has a section of the manual
- *               (REJ09B0272), it is as third_party/cdblock/src/sh7034 cites it; no page of them has been read
- *               here, and //? marks the ones with no citation at all.
- * Version:      0.1.1
+ *               Every page below is the SH7032/SH7034 Hardware Manual's (REJ09B0272-0700, Rev. 7.00), as printed. The
+ *               interrupt vectors are third_party/cdblock's (its Table 5.3).
+ *               The bus state controller and the pin function controller are set up here for spec/cdblock/board.md's
+ *               map and pins; what it doesn't say is marked //?. None of it has run on a console.
+ * Version:      0.2.0
  * Created:      26-12-2026
- * Modified:     31-12-2026 (0.1.1: #380, the timer, serial and interrupt values named; the same code)
+ * Modified:     31-12-2026 (0.1.1: #380, the timer, serial and interrupt values named; 0.2.0: the bus state and pin function controllers, DREQ0 by its edge, the reserved bits of TIOR and TIER written 1)
  * Author:       Sebastian Toyos
  */
 #include "../cdfw.h"
@@ -51,7 +43,8 @@
 #define DMAC_DAR0 REG32(0x05ffff44u)
 #define DMAC_TCR0 REG16(0x05ffff4au)
 #define DMAC_CHCR0 REG16(0x05ffff4eu)
-#define CHCR_SECTOR 0x430d    /* with its end's interrupt */
+/* DM 01, RS 0011, DS 1 (DREQ0 by its falling edge), TS 1, IE 1, DE 1 (CHCR, pp. 186-190). */
+#define CHCR_SECTOR 0x432d
 #define SECTOR_WORDS 1170
 
 /* DMAC channel 1. */
@@ -82,24 +75,25 @@
 #define TSR_IMFB 0x02
 #define PB_COMSYNC 0x04
 #define ITU3_TIER REG8(0x05ffff24u)
-#define TIER_IMIEB 0x02
+#define TIER_IMIEB 0x7a        /* IMIEB; bits 6-3 are reserved and written 1 (p. 251) */
 #define INTC_IPRC REG16(0x05ffff88u)   /* DMAC0 and DMAC1 in bits 15-12 */
 #define INTC_IPRD REG16(0x05ffff8au)   /* ITU3 in bits 11-8, SCI0 in bits 3-0 */
 #define SCR_RIE 0x40
-/* The levels, four bits a source. //? The nibbles are the model's (Table 5.3), not read in the manual. */
+/* The levels, four bits a source: DMAC0/1 in IPRC's bits 15-12, ITU3 in IPRD's 11-8 and SCI0 in its 3-0 (Table 5.4,
+ * p. 74). */
 #define IPRC_DMAC_LEVEL_8 0x8000
 #define IPRD_ITU3_AND_SCI0_LEVEL_6 0x0606
-/* SMR's C/A, clocked synchronous (section 13); BRR 99 is 50,000 bit/s at 20 MHz (Table 13.4); SCR's TE and RE. */
+/* SMR's C/A, clocked synchronous (p. 358); BRR 99 is 50,000 bit/s at 20 MHz (Table 13.4); SCR's TE and RE. */
 #define SMR_CLOCKED_SYNCHRONOUS 0x80
 #define BRR_50000_BIT_S 99
 #define SCR_TE_RE 0x30
-/* TIOR's IOB 101 in bits 6-4: GRB captures falling edges (section 10.2.10). */
-#define TIOR_CAPTURE_B_FALLING 0x50
-/* //? DMAOR's DME, the DMAC's master enable (section 9). */
+/* TIOR's IOB 101 in bits 6-4: GRB captures falling edges; bit 3 is reserved and written 1 (p. 248). */
+#define TIOR_CAPTURE_B_FALLING 0x58
+/* DMAOR's DME, the DMAC's master enable, with PR 00, the fixed priority (p. 190). */
 #define DMAOR_DME 0x0001
 /* ITU channel 0, the 10 ms of hal_tick: phi/8 is 2.5 MHz, so GRA at 24999 clears the counter every 25000 counts.
- * A TSR flag clears by a 0 written after it read 1 (section 10.2.11).
- * //? TCR's and TSTR's bits as third_party/cdblock's SH7034 model has them, with no section cited. */
+ * TCR: CCLR 01 clears on GRA, TPSC 011 is phi/8 (pp. 245-247); STR0 starts it (p. 234). A TSR flag clears by a 0
+ * written after it read 1 (p. 249). */
 #define ITU_TSTR REG8(0x05ffff00u)
 #define ITU0_TCR REG8(0x05ffff04u)
 #define ITU0_TSR REG8(0x05ffff07u)
@@ -108,6 +102,91 @@
 #define TCR_CLEAR_ON_GRA_PHI_8 0x23
 #define TSTR_STR0 0x01
 #define TSR_IMFA 0x01
+
+/* The bus state controller (pp. 109-126), for board.md section 2's map. */
+#define BSC_BCR REG16(0x05ffffa0u)
+#define BSC_WCR1 REG16(0x05ffffa2u)
+#define BSC_WCR2 REG16(0x05ffffa4u)
+#define BSC_WCR3 REG16(0x05ffffa6u)
+#define BSC_DCR REG16(0x05ffffa8u)
+#define BSC_RCR REG16(0x05ffffacu)
+#define BSC_RTCSR REG16(0x05ffffaeu)
+#define BSC_RTCNT REG16(0x05ffffb0u)
+#define BSC_RTCOR REG16(0x05ffffb2u)
+/* DRAME: area 1 is DRAM. Multiplexed I/O, warp mode, RD's short duty and the byte strobes stay off (pp. 109-110). */
+#define BCR_DRAM 0x8000
+/* DCR (pp. 117-119): dual CAS (CW2 0), RAS down, a 2-state precharge, burst, CAS duty 50%, rows and columns
+ * multiplexed, 9 column bits (MXC 01). A row hit is then 2 states and a miss 5 (board.md section 2).
+ * //? board.md doesn't name the CAS method: CASCR's reset gives the CS1 and CS3 pins to CASH and CASL, dual CAS. */
+#define DCR_DRAM 0x7500
+/* WCR1 (pp. 111-112): RW1 and WW1, the DRAM's long pitch (2 states a column); the WAIT pin sampled nowhere else
+ * (board.md: it is not used); the reserved bits 1. */
+#define WCR1_WAITS 0x02ff
+/* WCR2 (pp. 113-115): DRW1 and DWW1, the same for a single address DMA cycle, the only area the DMAC's DACK reaches. */
+#define WCR2_WAITS 0x0202
+/* WCR3 (pp. 115-116): no pull-up on WAIT, areas 0 and 2 one long wait (2 states), area 6 four (5 states). */
+#define WCR3_WAITS 0x1800
+/* The refresh (pp. 119-123, 158-159): each of its registers takes a word with its password (p. 126). CAS before RAS
+ * with one wait (RLW 00); phi/2 and RTCOR 127, a refresh every 256 cycles.
+ * //? p. 159 has RTCNT cleared with the match, not whether RTCOR's own count lasts a tick: third_party/cdblock takes
+ * RTCOR + 1 counts, as here. */
+#define RCR_CAS_BEFORE_RAS 0x5a80
+#define RTCOR_256_CYCLES 0x967f
+#define RTCNT_CLEARED 0x6900
+#define RTCSR_PHI_2 0xa508
+
+/* The pin function controller (Table 15.2, p. 431) and port A's data (p. 448). */
+#define PADR REG16(0x05ffffc0u)
+#define PAIOR REG16(0x05ffffc4u)
+#define PBIOR REG16(0x05ffffc6u)
+#define PACR1 REG16(0x05ffffc8u)
+#define PACR2 REG16(0x05ffffcau)
+#define PBCR1 REG16(0x05ffffccu)
+#define PBCR2 REG16(0x05ffffceu)
+#define CASCR REG16(0x05ffffeeu)
+#define PA7_CHIP_RELEASED 0x0080   /* the interface chip's reset, low holds it (board.md section 1) */
+/* PA7 and PA9 outputs (board.md section 7). */
+#define PAIOR_OUTPUTS 0x0280
+/* DREQ1, DACK1, DREQ0 and DACK0 (PA15-PA12, pp. 432-433), PA11-PA8 ports, the reserved bit 1. */
+#define PACR1_PINS 0xff02
+/* PA7 and PA3 ports (PA3 is WAIT's pin, tied high), RD, WRH and WRL, CS6 (the card's ROM), RAS, and TIOCA0 where
+ * the card's request comes in; the reserved bits 1 (pp. 435-437). */
+#define PACR2_PINS 0xbf1a
+/* SCK0 (PB12), TxD0 (PB9) and RxD0 (PB8) (pp. 438-441). IRQ6 and IRQ7 are not taken: this firmware polls both. */
+#define PBCR1_PINS 0x020a
+/* TIOCB3 (PB3), the drive's COMREQ; PB2 (COMSYNC) a port (pp. 441-443). */
+#define PBCR2_PINS 0x0080
+/* SCK0 is an output (p. 437). //? PB6, the de-emphasis output, is left an input: this firmware doesn't drive it. */
+#define PBIOR_OUTPUTS 0x1000
+#define CASCR_CASH_CASL 0x5fff   /* its reset value (pp. 444-445) */
+
+/* The buses and the pins, the interface chip still held in reset, and the DRAM's refresh last (board.md section 2).
+ * //? MPEG's pins (DPH and DPL, TIOCA1, IRQs) stay as reset leaves them: this firmware has no card. */
+static void board_setup(void)
+{
+	BSC_BCR = BCR_DRAM;
+	BSC_DCR = DCR_DRAM;
+	BSC_WCR1 = WCR1_WAITS;
+	BSC_WCR2 = WCR2_WAITS;
+	BSC_WCR3 = WCR3_WAITS;
+
+	PADR = 0;
+	PAIOR = PAIOR_OUTPUTS;
+	PACR1 = PACR1_PINS;
+	PACR2 = PACR2_PINS;
+	PBCR1 = PBCR1_PINS;
+	PBCR2 = PBCR2_PINS;
+	PBIOR = PBIOR_OUTPUTS;
+	CASCR = CASCR_CASH_CASL;
+
+	BSC_RCR = RCR_CAS_BEFORE_RAS;
+	BSC_RTCOR = RTCOR_256_CYCLES;
+	BSC_RTCNT = RTCNT_CLEARED;
+	BSC_RTCSR = RTCSR_PHI_2;
+
+	/* //? How long PA7 must stay low is not known. */
+	PADR = PA7_CHIP_RELEASED;
+}
 
 /* The levels of spec/cdblock/board.md section 5: the DMA channels at 8, so that a host reading is not held behind the
  * link's, which are at 6, both, as they share the frame's state. */
@@ -161,6 +240,8 @@ void hal_events(void)
 
 void hal_init(void)
 {
+	board_setup();
+
 	/* board.md section 8: the chip's registers reset. */
 	CHIP_TRANSFER = 2;
 	CHIP_TRANSFER = 8;
