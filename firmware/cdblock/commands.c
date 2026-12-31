@@ -49,6 +49,15 @@ static void queue(const uint16_t cr[4])
 	int i;
 	if (cdfw.pending.command)
 	{
+		const uint8_t held = cdfw.pending.command;
+		/* A 30 right behind a 44, 46 or 48 is taken and carried out after it (buffer.md, "The commands"). */
+		if ((cr[0] >> 8) == 0x30 && (held == 0x44 || held == 0x46 || held == 0x48) && !cdfw.pending.connect)
+		{
+			cdfw.pending.connect = 1;
+			cdfw.pending.connect_cr3 = cr[2];
+			cdfw_answer_status(0);
+			return;
+		}
 		cdfw_wait();
 		return;
 	}
@@ -222,6 +231,13 @@ void cdfw_run_pending(void)
 		break;
 	}
 	cdfw.pending.command = 0;
+	if (cdfw.pending.connect)
+	{
+		/* Taken next, with an ESEL of its own. */
+		cdfw.pending.connect = 0;
+		cdfw.pending.command = 0x30;
+		cdfw.pending.cr[2] = cdfw.pending.connect_cr3;
+	}
 	hal_hirq(HIRQ_ESEL);
 }
 

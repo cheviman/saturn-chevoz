@@ -108,7 +108,7 @@ static void initialize(const uint16_t cr[4])
 	{
 		cdfw_xfer_close();
 		cdfw_buffer_reset();
-		cdfw.pending.command = 0;
+		cdfw.pending.command = cdfw.pending.connect = 0;
 		reset_settings();
 		cdfw_fs_abort();
 		cdfw_play_reset();
@@ -245,7 +245,7 @@ void cdfw_boot(void)
 	cdfw.xfer.running = 0;
 	cdfw.job.kind = JOB_NONE;
 	cdfw.job.result = 0;
-	cdfw.pending.command = 0;
+	cdfw.pending.command = cdfw.pending.connect = 0;
 	reset_settings();
 	cdfw.auth.running = cdfw.auth.result = cdfw.auth.gate = cdfw.auth.maker_known = 0;
 	cdfw.intake = SECTORS;
