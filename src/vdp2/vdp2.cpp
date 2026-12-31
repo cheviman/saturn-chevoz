@@ -1,9 +1,9 @@
 /**
  *    Name:         vdp2.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.1.18
+ *    Version:      0.1.19
  *    Created:      17-11-2026
- *    Modified:     26-12-2026 (0.1.18: #194, a table read per line takes no delta KAx; 0.1.17: #344, the coefficient table in color RAM with CRKTE), 21-12-2026 (0.1.16: #262, patternName split out of _pixelOfName; the back and line screens' table
+ *    Modified:     31-12-2026 (0.1.19: #383, render()'s decoding in functions, for the GPU's composer), 26-12-2026 (0.1.18: #194, a table read per line takes no delta KAx; 0.1.17: #344, the coefficient table in color RAM with CRKTE), 21-12-2026 (0.1.16: #262, patternName split out of _pixelOfName; the back and line screens' table
  *                  addresses kept), 10-12-2026 (#259 asks whether the console's OR is per cell)
  *    Author:       Sebastian Toyos
  */
@@ -555,16 +555,10 @@ bool Vdp2::cramMsb(const std::vector<uint8_t>& cram, int index, int mode)
 //ok, 28-11-2026
 void Vdp2::_resolveImages(const Vdp2Config& cfg)
 {
-	const uint16_t ccctl = this->_r(VDP2_REG_CCCTL);
 	const int ccMode = cfg.ccMode;
-	const int hreso = this->_r(0x00) & VDP2_TVMD_HRESO_MASK;
-	// BOKEN set to 1 causes this bit to be disregarded; applies only in normal modes (p.241)
-	const bool extended = (ccctl & VDP2_CCCTL_EXCCEN) && !(ccctl & VDP2_CCCTL_BOKEN) && hreso <= VDP2_TVMD_HRESO_NORMAL_LAST;
-	const int cramMode = (this->_r(VDP2_REG_RAMCTL) >> VDP2_RAMCTL_CRMD_SHIFT) & VDP2_RAMCTL_CRMD_MASK;
-	// The gradation calculation, in the normal modes with color RAM mode 0 only (p.238)
-	const bool gradation = (ccctl & VDP2_CCCTL_BOKEN) && hreso <= VDP2_TVMD_HRESO_NORMAL_LAST && cramMode == 0;
-	const bool lnclCc = (ccctl & VDP2_CCCTL_LCCCEN) != 0;
-	const bool backShadow = (this->_r(0xE2) & 0x20) != 0;   // SDCTL BKSDEN, bit 5 (p.259)
+	const ImageRules rules = this->_imageRules();
+	const bool extended = rules.extended, gradation = rules.gradation, lnclCc = rules.lineColorCc, backShadow = rules.backShadow;
+	const int cramMode = rules.cramMode;
 
 	struct Image { std::array<int, 3> rgb; bool cc; bool rgbFormat; bool present; };
 	// An image's screen color calculation enable bit and its format, as Table 12.2 reads them. The back screen has
@@ -721,6 +715,22 @@ void Vdp2::_resolveImages(const Vdp2Config& cfg)
 			out[0] = static_cast<uint8_t>(r); out[1] = static_cast<uint8_t>(g); out[2] = static_cast<uint8_t>(b); out[3] = VDP2_CHANNEL_MAX;
 		}
 	}
+}
+
+// The registers that say how the images become a color (_resolveImages; its comments name each rule).
+Vdp2::ImageRules Vdp2::_imageRules()
+{
+	ImageRules rules;
+	const uint16_t ccctl = this->_r(VDP2_REG_CCCTL);
+	const int hreso = this->_r(0x00) & VDP2_TVMD_HRESO_MASK;
+	// BOKEN set to 1 causes this bit to be disregarded; applies only in normal modes (p.241)
+	rules.extended = (ccctl & VDP2_CCCTL_EXCCEN) && !(ccctl & VDP2_CCCTL_BOKEN) && hreso <= VDP2_TVMD_HRESO_NORMAL_LAST;
+	rules.cramMode = (this->_r(VDP2_REG_RAMCTL) >> VDP2_RAMCTL_CRMD_SHIFT) & VDP2_RAMCTL_CRMD_MASK;
+	// The gradation calculation, in the normal modes with color RAM mode 0 only (p.238)
+	rules.gradation = (ccctl & VDP2_CCCTL_BOKEN) && hreso <= VDP2_TVMD_HRESO_NORMAL_LAST && rules.cramMode == 0;
+	rules.lineColorCc = (ccctl & VDP2_CCCTL_LCCCEN) != 0;
+	rules.backShadow = (this->_r(0xE2) & 0x20) != 0;   // SDCTL BKSDEN, bit 5 (p.259)
+	return rules;
 }
 
 // The color calculation mode CCCTL picks (p.240): CCMD adds, and with it the ratio mode does not count (the add
@@ -966,6 +976,15 @@ int Vdp2::_testWindow(int wctl, int maskEnable, int maskInOut, const WindowClip&
 	return 3;
 }
 
+// Whether SPCTL gives a sprite window: SPWINEN on, all palette data, a type from 2 to 7 (_testWindowSprite).
+bool Vdp2::_spriteWindowObtained()
+{
+	const int spctl = this->_r(VDP2_REG_SPCTL);
+	const int type = spctl & VDP2_SPCTL_TYPE_MASK;
+	return (spctl & VDP2_SPCTL_SPWINEN) && !(spctl & VDP2_SPCTL_SPCLMD)
+		&& type >= VDP2_SPWIN_TYPE_FIRST && type <= VDP2_SPWIN_TYPE_LAST;
+}
+
 	// Sprite window (#27): the window is derived from the most significant bit of the pixel data, taken
 	// only when the sprite's frame buffer words are all palette format data and its type is 2 through 7;
 	// where that bit is set the pixel counts as inside, and the rest of the area counts as outside (ST-058-R2 p.187,
@@ -979,10 +998,7 @@ int Vdp2::_testWindow(int wctl, int maskEnable, int maskInOut, const WindowClip&
 int Vdp2::_testWindowSprite(int wctl, int x, int y)
 {
 	if(!(wctl & 0x20)) return 3;
-	const int spctl = this->_r(VDP2_REG_SPCTL);
-	const int type = spctl & VDP2_SPCTL_TYPE_MASK;
-	const bool obtained = (spctl & VDP2_SPCTL_SPWINEN) && !(spctl & VDP2_SPCTL_SPCLMD)
-		&& type >= VDP2_SPWIN_TYPE_FIRST && type <= VDP2_SPWIN_TYPE_LAST;
+	const bool obtained = this->_spriteWindowObtained();
 	const std::vector<uint8_t>& m = this->bus->vdp2SpriteWin;
 	const size_t k = static_cast<size_t>(y) * this->width + x;
 	const int mask = (obtained && m.size() > k) ? m[k] : 0;
@@ -1235,36 +1251,7 @@ void Vdp2::render(Vdp2Config* cfg)
 	// mixed. The one that knows how many frames went by is the main thread, so the field
 	// is decided by it and travels in the message.
 	// With -1 (the default) it toggles on its own, exactly as always.
-	const bool interlaced = ((this->_r(0x00) >> 6) & 0x3) == 3;
-	int fieldStart;
-	if(interlaced) {
-		if(this->fieldForced >= 0) {
-			fieldStart = this->fieldForced;
-		} else {
-			this->_field ^= 1;
-			fieldStart = this->_field;
-		}
-	} else {
-		fieldStart = 0;
-	}
-	const int fieldStep = interlaced ? 2 : 1;
-
-	// --- BAND: THE SAME MECHANISM, TO SPLIT THE RENDER AMONG SEVERAL THREADS ---
-	//
-	// The walk above already knows how to rasterize a SUBSET of lines (it is what
-	// interlacing does). Splitting the render among N threads is exactly the same thing with another
-	// step: thread k does lines k, k+N, k+2N... It COMPOSES with the field, it does not
-	// replace it — an interlaced game split across 2 threads ends up with step 4.
-        //
-	// Interleaved and not contiguous bands on purpose: lines do not all cost the same
-	// (one with three layers costs much more than one of sky), so splitting into contiguous
-	// halves would unbalance the threads. Alternating, each thread gets an even
-	// sample of the frame without having to measure anything.
-	//
-	// bandStep = 1 (the default value) is the usual walk: bit-identical output.
-	this->_fieldStart = fieldStart + this->bandStart * fieldStep;
-	this->_fieldStep = fieldStep * this->bandStep;
-	while(this->_fieldStart < this->lineFirst) this->_fieldStart += this->_fieldStep;   // #339
+	this->_chooseLines();
 
 	// The back screen is the lowest image at every pixel of the field's lines (#97): one color, or one per line
 	// (BKTAU bit 15, p.176). The other field's lines keep the previous frame's, as the CRT does.
@@ -1297,12 +1284,7 @@ void Vdp2::render(Vdp2Config* cfg)
 	// #117: the sprite layer as one of the screens: its color calculation enable (SPCCEN, CCCTL bit 6, p.240), the
 	// line color screen inserted under it (SPLCEN, p.231) and its color offset (SPCOEN/SPCOSL, pp.251-252); its
 	// priority numbers and ratios are per dot (spriteDots)
-	this->_spriteLayer = LayerConfig();
-	this->_spriteLayer.name = "sprite";
-	this->_spriteLayer.order = VDP2_ORDER_SPRITE;
-	this->_spriteLayer.ccEnable = (this->_r(VDP2_REG_CCCTL) & VDP2_SPRITE_LAYER_BIT) != 0;
-	this->_spriteLayer.lncEnable = (this->_r(0xE8) & VDP2_LNCLEN_SPLCEN) != 0;
-	this->_spriteLayer.offsetColor = this->_readColorOffset(VDP2_SPRITE_LAYER_BIT);
+	this->_spriteLayer = this->_configSpriteLayer();
 
 
 	// The screens, each pixel put among the images at its place by its priority number and, at equal numbers, by
@@ -1315,19 +1297,7 @@ void Vdp2::render(Vdp2Config* cfg)
 	// A screen whose priority register is 0 is not displayed (p.224), unless the special priority function can give
 	// its pixels an LSB of 1 (p.227, #97): _putPixelLayer() leaves out each pixel whose number is 0.
 	// The screens are still drawn sorted, so most pixels go on top of what is there; the order no longer decides it.
-	std::vector<LayerConfig> layers;
-	for(const auto& l : cfg->layers) {
-		if(this->ignorePriority || l.priority > 0 || l.sprMode == VDP2_SPRM_CHARACTER || l.sprMode == VDP2_SPRM_DOT) {
-			if(this->layersOff.find(l.name) == this->layersOff.end()) {
-				layers.push_back(l);
-			}
-		}
-	}
-
-	std::sort(layers.begin(), layers.end(), [](const LayerConfig& a, const LayerConfig& b) {
-		if(a.priority != b.priority) return a.priority < b.priority;
-		return a.order < b.order;
-	});
+	std::vector<LayerConfig> layers = this->_shownLayers(*cfg);
 	this->_layerTab.clear();
 	for(size_t k = 0; k < layers.size(); k++)
 	{
@@ -1353,6 +1323,76 @@ void Vdp2::render(Vdp2Config* cfg)
 	this->_applyColorOffset();
 	// The sprite layer's shadows over the finished frame (#115, #117)
 	if(!spritesOff) this->_spriteShadows();
+#if defined(VDP2_RENDER_SEEN)
+	vdp2RenderSeen(*this, *cfg);
+#endif
+}
+
+// The lines this render() draws, _fieldStart on by _fieldStep: the field's in double-density interlace, this thread's
+// band of them, from lineFirst (render()'s comments say why each).
+void Vdp2::_chooseLines()
+{
+	const bool interlaced = ((this->_r(0x00) >> 6) & 0x3) == 3;
+	int fieldStart;
+	if(interlaced) {
+		if(this->fieldForced >= 0) {
+			fieldStart = this->fieldForced;
+		} else {
+			this->_field ^= 1;
+			fieldStart = this->_field;
+		}
+	} else {
+		fieldStart = 0;
+	}
+	const int fieldStep = interlaced ? 2 : 1;
+
+	// --- BAND: THE SAME MECHANISM, TO SPLIT THE RENDER AMONG SEVERAL THREADS ---
+	//
+	// The walk above already knows how to rasterize a SUBSET of lines (it is what
+	// interlacing does). Splitting the render among N threads is exactly the same thing with another
+	// step: thread k does lines k, k+N, k+2N... It COMPOSES with the field, it does not
+	// replace it — an interlaced game split across 2 threads ends up with step 4.
+        //
+	// Interleaved and not contiguous bands on purpose: lines do not all cost the same
+	// (one with three layers costs much more than one of sky), so splitting into contiguous
+	// halves would unbalance the threads. Alternating, each thread gets an even
+	// sample of the frame without having to measure anything.
+	//
+	// bandStep = 1 (the default value) is the usual walk: bit-identical output.
+	this->_fieldStart = fieldStart + this->bandStart * fieldStep;
+	this->_fieldStep = fieldStep * this->bandStep;
+	while(this->_fieldStart < this->lineFirst) this->_fieldStart += this->_fieldStep;   // #339
+}
+
+// The sprite layer as one of the screens (#117; render() says which registers).
+Vdp2::LayerConfig Vdp2::_configSpriteLayer()
+{
+	LayerConfig layer;
+	layer.name = "sprite";
+	layer.order = VDP2_ORDER_SPRITE;
+	layer.ccEnable = (this->_r(VDP2_REG_CCCTL) & VDP2_SPRITE_LAYER_BIT) != 0;
+	layer.lncEnable = (this->_r(0xE8) & VDP2_LNCLEN_SPLCEN) != 0;
+	layer.offsetColor = this->_readColorOffset(VDP2_SPRITE_LAYER_BIT);
+	return layer;
+}
+
+// The screens a frame shows, in the order they are drawn (render()).
+std::vector<Vdp2::LayerConfig> Vdp2::_shownLayers(const Vdp2Config& cfg) const
+{
+	std::vector<LayerConfig> layers;
+	for(const auto& l : cfg.layers) {
+		if(this->ignorePriority || l.priority > 0 || l.sprMode == VDP2_SPRM_CHARACTER || l.sprMode == VDP2_SPRM_DOT) {
+			if(this->layersOff.find(l.name) == this->layersOff.end()) {
+				layers.push_back(l);
+			}
+		}
+	}
+
+	std::sort(layers.begin(), layers.end(), [](const LayerConfig& a, const LayerConfig& b) {
+		if(a.priority != b.priority) return a.priority < b.priority;
+		return a.order < b.order;
+	});
+	return layers;
 }
 
 // ---------------------------------------------------------------------------
@@ -2844,9 +2884,6 @@ void Vdp2::_renderNBG(const LayerConfig& layer)
 	if(layer.lineScroll) lsTables = this->_tablesLineScroll(layer);
 	std::vector<int> vcs = this->_tableVerticalCellScroll(layer);
 	const int mzx = layer.mosaicX ? layer.mosaicX : 1;
-	const int mzy = layer.mosaicY ? layer.mosaicY : 1;
-	const double incx0 = (layer.coordincx != 0) ? layer.coordincx : 1.0;
-	const double incy = (layer.coordincy != 0) ? layer.coordincy : 1.0;
 	// With no windows configured the test always gives the same result: it is evaluated once.
 	const int winFixed = this->_noWindows(win) ? this->_testBothWindows(win, 0, 0) : -1;
 	const bool ccFixed = this->_noWindows(winCC) ? (this->_testBothWindows(winCC, 0, 0) != 0) : false;
@@ -2854,20 +2891,9 @@ void Vdp2::_renderNBG(const LayerConfig& layer)
 
 	for(int j = this->_fieldStart; j < this->_drawEnd(); j += this->_fieldStep)
 	{
-		const int jm = (mzy > 1) ? (static_cast<int>(std::floor(static_cast<double>(j) / mzy)) * mzy) : j;
-
-		// Vertical scroll: per line (table) or the layer's fixed one, with zoom. Every line of a mosaic block
-		// takes its top line's (jm) table entries, so the block is the top-left dot's colour (4.11, p. 117; #66).
-		double yf = (layer.lineScroll & 0x2) ? lsTables.y[jm] : (layer.scrollY + incy * jm);
-		const int y = static_cast<int>(std::floor(yf)) & layer.ymask;
-
-		const double incx = (layer.lineScroll & 0x4) ? lsTables.zoom[jm] : incx0;
-		// The table's horizontal scroll, a whole number added after the plane's mask and wrapped at 1024.
-		//? Figure 5.4 (p. 132) gives the table 8 fraction bits and the display area wraps a bit map at its
-		//? width (Table 4.12, p. 114), but Street Fighter Alpha's CAPCOM logo (frame 1200, a 512-wide bit map of
-		//? 16,770,000 colours, offsets of 64 k) is drawn whole only this way, the reading the native had before
-		//? (from Yabause): taking the manual's broke 2,964 of its dots (#63). The console can say.
-		const int offsetX = (layer.lineScroll & 0x1) ? static_cast<int>(lsTables.x[jm]) : 0;
+		const ScrollLine at = this->_scrollLine(layer, lsTables, j);
+		const int y = at.y, offsetX = at.offsetX;
+		const double incx = at.incx;
 
 		if(win.lineFlags) this->_clipOfLine(win, j);
 		if(winCC.lineFlags) this->_clipOfLine(winCC, j);
@@ -2903,6 +2929,31 @@ void Vdp2::_renderNBG(const LayerConfig& layer)
 		}
 	}
 }
+
+// What a line of a scroll screen reads: its line of the map, its horizontal increment and the table's scroll.
+Vdp2::ScrollLine Vdp2::_scrollLine(const LayerConfig& layer, const LineScrollTables& lsTables, int j) const
+{
+	ScrollLine at;
+	const int mzy = layer.mosaicY ? layer.mosaicY : 1;
+	const double incx0 = (layer.coordincx != 0) ? layer.coordincx : 1.0;
+	const double incy = (layer.coordincy != 0) ? layer.coordincy : 1.0;
+	const int jm = (mzy > 1) ? (static_cast<int>(std::floor(static_cast<double>(j) / mzy)) * mzy) : j;
+
+	// Vertical scroll: per line (table) or the layer's fixed one, with zoom. Every line of a mosaic block
+	// takes its top line's (jm) table entries, so the block is the top-left dot's colour (4.11, p. 117; #66).
+	double yf = (layer.lineScroll & 0x2) ? lsTables.y[jm] : (layer.scrollY + incy * jm);
+	at.y = static_cast<int>(std::floor(yf)) & layer.ymask;
+
+	at.incx = (layer.lineScroll & 0x4) ? lsTables.zoom[jm] : incx0;
+	// The table's horizontal scroll, a whole number added after the plane's mask and wrapped at 1024.
+	//? Figure 5.4 (p. 132) gives the table 8 fraction bits and the display area wraps a bit map at its
+	//? width (Table 4.12, p. 114), but Street Fighter Alpha's CAPCOM logo (frame 1200, a 512-wide bit map of
+	//? 16,770,000 colours, offsets of 64 k) is drawn whole only this way, the reading the native had before
+	//? (from Yabause): taking the manual's broke 2,964 of its dots (#63). The console can say.
+	at.offsetX = (layer.lineScroll & 0x1) ? static_cast<int>(lsTables.x[jm]) : 0;
+	return at;
+}
+
 // ==== chunk vdp2_06 ====
 Vdp2::LineScrollTables Vdp2::_tablesLineScroll(const LayerConfig& layer)
 {
@@ -2996,10 +3047,8 @@ void Vdp2::_renderRBG(const LayerConfig& layer)
 	//? Engine's "demo - fighters" at 704x480 (#199): every dot of RBG0 doubled across, the engine writing dX and delta
 	//? Yst as 2.0 for it. Not measured on a console (cheviman/saturn-chevoz#258), nor the exclusive monitor's hi-res
 	//? modes, left at one count per dot.
-	const int tvmd = this->_r(0x00);
-	const bool exclusive = (tvmd & VDP2_TVMD_HRESO_EXCLUSIVE) != 0;
-	const int hcntShift = (!exclusive && (tvmd & VDP2_TVMD_HRESO_MASK) > VDP2_TVMD_HRESO_NORMAL_LAST) ? 1 : 0;
-	const int vcntShift = (!exclusive && ((tvmd >> VDP2_TVMD_LSMD_SHIFT) & VDP2_TVMD_LSMD_MASK) == VDP2_TVMD_LSMD_DOUBLE_DENSITY) ? 1 : 0;
+	const RotationCounters counters = this->_rotationCounters();
+	const int hcntShift = counters.hcntShift, vcntShift = counters.vcntShift;
 	// the line colour a pixel takes from its coefficient (#26), alive across _putPixelLayer()
 	std::array<int, 3> lcPixel;
 
@@ -3127,6 +3176,17 @@ void Vdp2::_renderRBG(const LayerConfig& layer)
 			this->_lncPixel = nullptr;
 		}
 	}
+}
+
+// How far TVMD shifts the picture's dot and line to give the rotation's Hcnt and Vcnt (_renderRBG says why).
+Vdp2::RotationCounters Vdp2::_rotationCounters()
+{
+	const int tvmd = this->_r(0x00);
+	const bool exclusive = (tvmd & VDP2_TVMD_HRESO_EXCLUSIVE) != 0;
+	RotationCounters counters;
+	counters.hcntShift = (!exclusive && (tvmd & VDP2_TVMD_HRESO_MASK) > VDP2_TVMD_HRESO_NORMAL_LAST) ? 1 : 0;
+	counters.vcntShift = (!exclusive && ((tvmd >> VDP2_TVMD_LSMD_SHIFT) & VDP2_TVMD_LSMD_MASK) == VDP2_TVMD_LSMD_DOUBLE_DENSITY) ? 1 : 0;
+	return counters;
 }
 
 // CalculateRotationValues: precomputes Xp/Yp and the dX/dY increments of a

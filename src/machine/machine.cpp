@@ -1222,6 +1222,11 @@ namespace machine
 		return composer.submit(bus, *vdp2, *vdp1, framesEmulated, std::move(done), error);
 	}
 
+	void setFrameDrawer(vdp2_worker::FrameDrawer* drawer)
+	{
+		composer.setDrawer(drawer);
+	}
+
 	void abandonFrames()
 	{
 		composer.invalidate();

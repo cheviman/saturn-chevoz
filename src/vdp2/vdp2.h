@@ -1,9 +1,9 @@
 /**
  *    Name:         vdp2.h
  *    Description:  Sega Saturn VDP2 background/layer processor and final video composition; a line-for-line port of htmlsaturn's vdp2.js.
- *    Version:      0.1.13
+ *    Version:      0.1.14
  *    Created:      16-11-2026
- *    Modified:     26-12-2026 (0.1.13: #344, CRKTE), 21-12-2026 (0.1.12: #262, patternName out of _pixelOfName, and the back and line screens' table
+ *    Modified:     31-12-2026 (0.1.14: #383, render()'s decoding in functions of its own), 26-12-2026 (0.1.13: #344, CRKTE), 21-12-2026 (0.1.12: #262, patternName out of _pixelOfName, and the back and line screens' table
  *                  addresses, for the video viewers), 04-12-2026 (#117: the sprite layer as one of the images)
  *    Author:       Sebastian Toyos
  */
@@ -588,6 +588,7 @@ public:
     void _clipOfLine(WindowState& v, int j);
     int _testWindow(int wctl, int maskEnable, int maskInOut, const WindowClip& clip, int x, int y);
     int _testWindowSprite(int wctl, int x, int y);
+    bool _spriteWindowObtained();
     int _logicWindow(int wctl, int w0, int w1);
     bool _noWindows(const WindowState& v);
     int _testBothWindows(const WindowState& v, int x, int y);
@@ -602,6 +603,18 @@ public:
     // --- Rendering ---
     void render(Vdp2Config* cfg);
     Vdp2Config* configFromRegisters();
+    // render()'s decoding, in functions so that the GPU's composer (#383, vdp2_gpu/frame_plan.cpp) reads it too
+    void _chooseLines();
+    LayerConfig _configSpriteLayer();
+    std::vector<LayerConfig> _shownLayers(const Vdp2Config& cfg) const;
+    struct ImageRules {
+        bool extended{};       // the extended color calculation is done
+        bool gradation{};      // the gradation calculation is done
+        bool lineColorCc{};    // CCCTL's LCCCEN
+        bool backShadow{};     // SDCTL's BKSDEN
+        int cramMode{};
+    };
+    ImageRules _imageRules();
     
     // --- Config Helpers ---
     BackScreen _readBackScreen(int colorMode, bool vramBig);
@@ -642,11 +655,15 @@ public:
         std::vector<double> zoom;
     };
     LineScrollTables _tablesLineScroll(const LayerConfig& layer);
+    struct ScrollLine { int y{}; double incx{}; int offsetX{}; };
+    ScrollLine _scrollLine(const LayerConfig& layer, const LineScrollTables& lsTables, int j) const;
     std::vector<int> _tableVerticalCellScroll(const LayerConfig& layer);
     void _renderRBG(const LayerConfig& layer);
     // What the JS returns as {dX, dY} and {Xsp, Ysp}.
     struct RotationPre { double dX; double dY; };
     struct RotationLine { double Xsp; double Ysp; };
+    struct RotationCounters { int hcntShift{}; int vcntShift{}; };
+    RotationCounters _rotationCounters();
     RotationPre _preRotation(LayerConfig::RotationParams& p);   // also sets p.Xp, p.Yp
     RotationLine _lineRotation(const LayerConfig::RotationParams& p, int j);
     void _coefOfPixel(LayerConfig::RotationParams& p, int i, int j); // sets p.msb, as the JS
@@ -675,5 +692,10 @@ public:
     // --- Debug ---
     Vdp2Config sceneOfTest();   // builds the test scene and returns the ready cfg
 };
+
+#if defined(VDP2_RENDER_SEEN)
+// The vdp2_* tests built again over the GPU's composer (#383, tests/vdp2_gpu/seen.cpp): each render() ends in it.
+void vdp2RenderSeen(Vdp2& vdp2, Vdp2::Vdp2Config& cfg);
+#endif
 
 } // namespace saturn

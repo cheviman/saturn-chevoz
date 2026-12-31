@@ -963,6 +963,8 @@ kernel void compose(uint3 id [[thread_position_in_grid]], constant Push& push [[
 {
 	uint y = push.firstRow + id.y;
 	if(id.x >= push.columns || y >= push.endRow) return;
+	// A line of another dispatch (frame_plan.cpp, finish)
+	if(paramData[push.linesAt + y * LINE_WORDS + LINE_RUN] == 0u) return;
 	Composer composer = { vramData, bankData, paramData, push };
 	uint c = composer.composeDot(push.linesAt, id.x, y);
 	picture.write(float4(float(c & 0xFFu), float((c >> 8) & 0xFFu), float((c >> 16) & 0xFFu), 255.0) / 255.0, uint2(id.x, y));
@@ -973,6 +975,7 @@ void compose(uint3 id : SV_DispatchThreadID)
 {
 	uint y = firstRow + id.y;
 	if(id.x >= columns || y >= endRow) return;
+	if(param(linesAt + y * LINE_WORDS + LINE_RUN) == 0u) return;   // a line of another dispatch
 	uint c = composeDot(linesAt, id.x, y);
 	picture[uint2(id.x, y)] = float4(float(c & 0xFFu), float((c >> 8) & 0xFFu), float((c >> 16) & 0xFFu), 255.0) / 255.0;
 }
