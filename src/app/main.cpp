@@ -1568,7 +1568,7 @@ namespace app
 #if CHEVOZ_DEV_LAYER
 						loseGpuProbe(options, watch, uiFrame, "late");
 #endif
-						// The frame first, under the interface. The GPU only scales the frame the machine composed: the
+						// The frame first, under the interface. The GPU scales the frame composed, by it (#383) or by the machine: the
 						// frame hash is taken before it (docs/decisions.md, #88). In a window the picture starts below
 						// the in-game bar's strip; the swapchain is in pixels, the strip in the window's units.
 						const int top = (int)(barStrip * (float)height / draw->DisplaySize.y + 0.5f);

@@ -6,7 +6,7 @@
  *                  reads and writes settings.ini through player_settings.h's keys; the pad alone reaches all of it.
  *    Version:      0.2.6
  *    Created:      29-11-2026
- *    Modified:     31-12-2026 (outlines, chevron, line heights as the design's, #137), 31-12-2026 (the GPU rows say they are the window's, #382), 27-12-2026 (0.2.6: the marks of the device in use, #371; the design's head, rows and switches, #373), 27-12-2026 (0.2.5: the X that closes the page, #369; the frame rate in the title, #370), 26-12-2026 (0.2.4: a folder list a gamepad walks, for the first BIOS or library folder, and the
+ *    Modified:     31-12-2026 (the Video page's line, now that the GPU may draw, #383), 31-12-2026 (outlines, chevron, line heights as the design's, #137), 31-12-2026 (the GPU rows say they are the window's, #382), 27-12-2026 (0.2.6: the marks of the device in use, #371; the design's head, rows and switches, #373), 27-12-2026 (0.2.5: the X that closes the page, #369; the frame rate in the title, #370), 26-12-2026 (0.2.4: a folder list a gamepad walks, for the first BIOS or library folder, and the
  *                  binding capture, taken from main.cpp so a test drives it, #91), 21-12-2026 (0.2.3: the Action Replay in Expansion, #295), 18-12-2026 (0.2.2: the GPU adapter row and the one in use, #293), 16-12-2026 (0.2.1: the port's kind, SATURN pad, 3D Control Pad or Arcade Racer, #260)
  *    Author:       Sebastian Toyos
  */
@@ -731,7 +731,7 @@ namespace app
 
 	// The sections' lines under their titles, in SettingsSection's order.
 	static const char* const SECTION_LINES[SECTION_COUNT] = {
-		"The core draws the frame on the CPU; the GPU only scales and presents it, so nothing here changes the frame hash.",
+		"How the picture is shown and, with the last row, what draws it. What the game does and the frame hashes stay the same.",
 		"The machine's sound is never touched: the volume is the speakers', after the SCSP, so the sound hash stays the machine's.",
 		"Mapped per device from SDL3's gamepad database, saved by its name.",
 		"The whole machine, every chip, written between two frames. F2 saves the quick slot and F4 loads it; the pause guide's States tab has every slot.",
