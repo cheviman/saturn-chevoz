@@ -2,9 +2,9 @@
 # Description:  Our firmware for the CD block's SH-1 (#180), written from spec/cdblock: the logic built natively for
 #               the host tests, and the 64 KB ROM image built with sh2eb-elf-gcc -m1 when the toolchain is there
 #               (CHEVOZ_SH_GCC, found by the root file).
-# Version:      0.1.0
+# Version:      0.1.1
 # Created:      26-12-2026
-# Modified:     26-12-2026
+# Modified:     31-12-2026 (0.1.1: #380, the standby time and the disc check's 20 s limit)
 # Author:       Sebastian Toyos
 
 set(CDFW_LOGIC core.c buffer.c commands.c transfer.c drive.c play.c auth.c files.c)
@@ -13,6 +13,9 @@ set(CDFW_LOGIC core.c buffer.c commands.c transfer.c drive.c play.c auth.c files
 add_executable(test_cdfw_compare tests/compare.cpp tests/fake_hal.c ${CDFW_LOGIC})
 target_link_libraries(test_cdfw_compare PRIVATE chevoz_core)
 add_test(NAME cdfw_compare COMMAND test_cdfw_compare)
+# The standby time and the disc check's 20 s limit, with the fake hardware's tick.
+add_executable(test_cdfw_timers tests/timers.c tests/fake_hal.c ${CDFW_LOGIC})
+add_test(NAME cdfw_timers COMMAND test_cdfw_timers)
 # The sector's interrupt against the code outside it that reads the two slots it swaps.
 add_executable(test_cdfw_intake tests/intake.c tests/fake_hal.c ${CDFW_LOGIC})
 add_test(NAME cdfw_intake COMMAND test_cdfw_intake)

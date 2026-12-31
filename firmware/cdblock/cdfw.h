@@ -2,9 +2,9 @@
  * Name:         cdfw.h
  * Description:  Our firmware for the CD block's SH-1 (#180), written from spec/cdblock: its state and the parts of
  *               its logic. Freestanding C: the same code runs on the SH-1 and in the host tests.
- * Version:      0.1.0
+ * Version:      0.1.1
  * Created:      26-12-2026
- * Modified:     26-12-2026
+ * Modified:     31-12-2026 (0.1.1: #380, the standby time and the disc check's 20 s limit)
  * Author:       Sebastian Toyos
  */
 #ifndef CDFW_H
@@ -166,6 +166,7 @@ typedef struct
 	uint8_t running, part, scanned, result, gate;
 	uint8_t maker_known, maker[8];   /* a SEGASYSTEM disc that passed; kept until the CD block resets */
 	uint8_t ringing;   /* the result to give when the ring seek is answered, 0 none sent */
+	uint16_t ticks_left;   /* 10 ms ticks to the check's limit */
 } cdfw_auth;
 
 typedef struct
@@ -231,8 +232,8 @@ void cdfw_play_startup(void);   /* the TOC is whole: the seek to the disc's star
 void cdfw_play_command(const uint16_t cr[4]);   /* 05, 10, 11, 12 */
 void cdfw_play_pause(void);
 void cdfw_play_initialize(void);
-/* The standby timer (play.md section 10), once a turn of the main loop. */
-void cdfw_standby_step(void);
+/* The standby timer (play.md section 10), once a turn of the main loop; ticked, 10 ms went by (hal_tick). */
+void cdfw_standby_step(int ticked);
 void cdfw_play_lose(void);
 void cdfw_isr_sector(void);   /* a sector has moved into its slot */
 void cdfw_play_report(const uint8_t *r);
@@ -252,6 +253,7 @@ void cdfw_fs_step(void);
 
 /* auth.c */
 void cdfw_auth_command(const uint16_t cr[4]);   /* E0, E1, E2 */
+void cdfw_auth_step(int ticked);                 /* the check's 20 s limit, once a turn of the main loop */
 void cdfw_auth_sector(const uint8_t *sector);
 void cdfw_auth_ring(void);                 /* the drive answered the ring seek */
 int cdfw_auth_read_failed(void);

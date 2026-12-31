@@ -4,9 +4,9 @@
  *               interface chip of spec/cdblock/board.md section 4, the buffer DRAM, DMA channels 0 and 1 and the drive
  *               link of spec/cdblock/drive.md section 1). Two backends: sh1/hal_sh1.c for the SH-1 and
  *               tests/fake_hal.c for the host tests.
- * Version:      0.1.0
+ * Version:      0.1.1
  * Created:      26-12-2026
- * Modified:     26-12-2026
+ * Modified:     31-12-2026 (0.1.1: #380, the standby time and the disc check's 20 s limit)
  * Author:       Sebastian Toyos
  */
 #ifndef CDFW_HAL_H
@@ -62,6 +62,7 @@ void hal_irq_restore(uint32_t was);
 void hal_events(void);
 
 /* 1 once for each 10 ms gone by. */
+#define HAL_TICKS_PER_SECOND 100
 int hal_tick(void);
 /* A free count of 0.4 us, from 0 to HAL_COUNTS - 1 and round. */
 #define HAL_COUNTS 25000

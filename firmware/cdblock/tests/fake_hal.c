@@ -1,9 +1,9 @@
 /*
  * Name:         fake_hal.c
  * Description:  See fake_hal.h (#180).
- * Version:      0.1.0
+ * Version:      0.1.1
  * Created:      26-12-2026
- * Modified:     26-12-2026
+ * Modified:     31-12-2026 (0.1.1: #380, the standby time and the disc check's 20 s limit)
  * Author:       Sebastian Toyos
  */
 #include <string.h>
@@ -345,10 +345,19 @@ void hal_events(void)
 		cdfw_isr_sector();
 }
 
-/* No time passes in the host tests. */
+static int ticked;
+
+void fake_tick(void)
+{
+	ticked = 1;
+}
+
+/* Time passes only as the test says (fake_tick). */
 int hal_tick(void)
 {
-	return 0;
+	const int was = ticked;
+	ticked = 0;
+	return was;
 }
 
 /* Each look finds 40 us gone by. */
