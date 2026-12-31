@@ -6,9 +6,9 @@ Description:  The events worth a look and a model's notes on them (#8, debug/eve
               loops that go on aren't, an undefined instruction, a write no device takes and a breakpoint are told, a
               stub server of this script gets the context and its note comes back, and the frame hashes and the final
               state are the same with the annotator off, on, absent, slow or answering rubbish.
-Version:      0.1.0
+Version:      0.1.1
 Created:      26-12-2026
-Modified:     26-12-2026
+Modified:     31-12-2026 (0.1.1: what the context says of the wait, #8), 26-12-2026
 Author:       Sebastian Toyos
 
 Usage: alerts.py <chevoz_headless> <work folder>
@@ -426,7 +426,13 @@ def main():
 			context = text_of(Stub.got[0])
 			check(Stub.got[0][0] == "/v1/chat/completions" and "SMPC SF (20100063)" in context and "master SH-2: PC=" in context
 				and "Last data accesses" in context, "noted: the server gets the context", context)
-			check("Instructions around" not in context, "noted: no instruction of the program unless asked", context)
+			check("Instructions around" not in context and "The program's instructions are not included." in context,
+				"noted: no instruction of the program unless asked", context)
+			check("\nSMPC SF: bit 0 is 1 while the SMPC carries out a command" in context and "(interrupt mask 15)" in context
+				and "\nslave SH-2: off\n" in context and "\nBits that are 1 in the value read, 00: none.\n" in context,
+				"noted: what the register's bits say and which are set, the mask, the slave off", context)
+			check(re.search(r"\(20100063\) x\d+\n", context) is not None and "older ones are not kept" in context,
+				"noted: the accesses kept, their repeats folded", context)
 			check(Stub.got[0][1]["messages"][1]["content"][1]["image_url"]["url"].startswith("data:image/png;base64,"),
 				"noted: with the screen", context)
 		if tag == "imageless-server":
@@ -434,6 +440,11 @@ def main():
 				"imageless-server: asked again with no image", log)
 		if tag == "slow":
 			check(took < 60, f"slow: the run ends ({took:.1f} s)")
+	# A wait on memory has no register to explain: what can write it is said instead.
+	Stub.mode, Stub.got = "good", []
+	run("flag", watch + ["--annotate", url, "--annotate-no-image"], "flag-noted")
+	context = text_of(Stub.got[0]) if Stub.got else ""
+	check("It is memory, not a chip's register" in context and "SMPC SF:" not in context, "a wait on memory is said to be one", context)
 	Stub.mode, Stub.got = "good", []
 	run("sf", watch + ["--annotate", url, "--annotate-code", "--annotate-no-image"], "coded")
 	context = text_of(Stub.got[0]) if Stub.got else ""
