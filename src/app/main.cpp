@@ -5,7 +5,7 @@
  *                  gallery (#90) is the first screen once a library folder is chosen; before, the set up screen (#137).
  *    Version:      0.5.6
  *    Created:      29-11-2026
- *    Modified:     31-12-2026 (the GPU adapter named as the window's, #382), 28-12-2026 (0.5.6: a start that fails and a crash said in a message and the log, WARP when the GPU gives no
+ *    Modified:     31-12-2026 (#383: the GPU draws the game's picture when Settings > Video says so; the GPU adapter named as the window's, #382), 28-12-2026 (0.5.6: a start that fails and a crash said in a message and the log, WARP when the GPU gives no
  *                  device, #374), 27-12-2026 (0.5.5: the pad in use, #371), 27-12-2026 (0.5.4: reading the library again, #368; the frame rate in the title, #370), 27-12-2026 (0.5.3: the in-game bar's strip above the picture, #366), 27-12-2026 (0.5.2: paths taken as UTF-8, #356), 26-12-2026 (0.5.1: --sci-port, #348), 22-12-2026 (#137: the set up screen), 18-12-2026 (0.4.8: the open stall after the new-window fallback, #293; 0.4.7: Direct3D 12's software
  *                  adapter, WARP, on request or when the GPU fails before the first frame, #293; 0.4.6: a lost GPU
  *                  device ends the window with a message, not a crash, #293),
@@ -40,6 +40,7 @@
 #include "app/ui_user.h"
 #include "machine/machine.h"
 #include "machine/png.h"
+#include "vdp2_gpu/gpu_composer.h"
 #if CHEVOZ_DEV_LAYER
 #include "app/ui_dev.h"
 #endif
@@ -644,6 +645,7 @@ namespace app
 	static void closeGame(App& app, Library& library, Pictures& pictures, Presenter& presenter, Frame& frame, Playing& playing)
 	{
 		app.core->stop();
+		app.core->takeLast(frame);
 		endPlay(playing, library, &pictures, frame);
 		presenter.forget();
 		frame = Frame{};
@@ -928,6 +930,7 @@ namespace app
 		int exitCode = 0;
 		std::unique_ptr<saturn::Alerts> alerts;     // outlives the core's thread, which feeds it
 		{
+			vdp2_gpu::GpuComposer gpuComposer;      // outlives the core's thread, which draws with it (#383)
 			CoreThread core(sound);
 			alerts = watchRuns(core, options);
 			core.setSciPort(options.sciPort);
@@ -1004,6 +1007,49 @@ namespace app
 			// paravirtualized GPU is lost there: "Could not create buffer! 0x887A0006" (DXGI_ERROR_DEVICE_HUNG) at the
 			// first frame, seen with the diag build of 18-12-2026. A device lost later ends the window as before.
 			bool firstFramePending = true;
+			// The VDP2's picture on the window's GPU (#383), Settings > Video's last row: from the game's first picture
+			// on, as the no-picture notice looks at the pixels until then. `gpuRefused`: it couldn't, said once, and the
+			// processor draws until the row is turned off and on.
+			bool gpuDrawing = false, gpuRefused = false;
+			auto stopGpu = [&]()
+			{
+				core.setGpu({});
+				gpuDrawing = false;
+			};
+			auto refuseGpu = [&](const std::string& why)
+			{
+				stopGpu();
+				gpuComposer.close();
+				gpuRefused = true;
+				const std::string line = "The GPU can't draw the game's picture (" + why + "): the processor draws it.";
+				app.log.write("chevoz: " + line);
+				if(app.notice.empty()) app.notice = line;
+			};
+			auto chooseDrawer = [&]()
+			{
+				if(!app.present.gpuDraws) gpuRefused = false;
+				const bool wantsGpu = app.present.gpuDraws && !gpuRefused && hashFrames == 0 && core.started() && playing.pictureSeen;
+				if(gpuDrawing && gpuComposer.failed()) refuseGpu("an error of the GPU's: the log has it");
+				else if(gpuDrawing && !wantsGpu) stopGpu();
+				else if(!gpuDrawing && wantsGpu)
+				{
+					std::string why;
+					if(!gpuComposer.isOpen() && !gpuComposer.open(device, why)) { refuseGpu(why); return; }
+					core.setGpu([&gpuComposer, said = false](Vdp2& vdp2, Vdp1& vdp1, bool& displayOff) mutable
+					{
+						std::string reason;
+						std::shared_ptr<vdp2_gpu::Picture> picture = gpuComposer.draw(vdp2, vdp1, displayOff, reason);
+						// A frame left to the processor is as good a frame: the log says the first one's reason
+						if(!picture && !said)
+						{
+							said = true;
+							std::clog << "chevoz: the GPU left a frame to the processor: " << reason << std::endl;
+						}
+						return picture;
+					});
+					gpuDrawing = true;
+				}
+			};
 			// The window's device made again on WARP: what was made on the lost device is released there and made
 			// again on the new one (the frame, the gallery's pictures, the States tab's thumbnails, Dear ImGui's
 			// textures). False with gpuError extended when it can't be, and then the window ends as for any loss.
@@ -1014,6 +1060,10 @@ namespace app
 				// adapter's (D3D12_PrepareDriver), and Direct3D 12 hands back the lost device for that adapter while any
 				// reference to it lives: with the old device still up, SDL said "SDL_HINT_GPU_DRIVER direct3d12
 				// unsupported!" (measured with --lose-gpu 1:start, 18-12-2026).
+				// The game's picture goes back to the processor (#383): the software device is slower at it.
+				stopGpu();
+				gpuComposer.close();
+				gpuRefused = true;
 				SDL_WaitForGPUIdle(device);
 				ImGui_ImplSDLGPU3_Shutdown();
 				presenter.moveTo(nullptr);
@@ -1251,6 +1301,7 @@ namespace app
 						if(app.notice.empty()) app.notice = noPictureNotice(app.biosName, NO_PICTURE_SECONDS, app.biosNote);
 					}
 				}
+				chooseDrawer();
 				if(!core.failure().empty() && app.notice.empty()) app.notice = core.failure();
 				// The starting state (#130): from Play until the first frame with a picture the screen is the BIOS's
 				// black, and nothing said the game was coming (Sebas, 30-11-2026: "no sabés si se colgó o no"). The user
@@ -1545,6 +1596,7 @@ namespace app
 			}
 			if(gpuLost)
 			{
+				stopGpu();   // the game goes on behind the message below, on the processor
 				if(gpuError.empty()) gpuError = "SDL gave no error";
 				reportFailure("the GPU device was lost: " + gpuError);
 				endedBy = "the GPU device lost";
@@ -1552,6 +1604,9 @@ namespace app
 			}
 
 			core.stop();
+			core.takeLast(frame);
+			core.setGpu({});
+			gpuComposer.close();
 			endPlay(playing, library, &pictures, frame);
 			if(device) SDL_WaitForGPUIdle(device);   // none when the software device couldn't be made (#293)
 			thumbs.clear();

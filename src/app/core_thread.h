@@ -3,9 +3,9 @@
  *    Description:  The machine on its own thread for chevoz's window (#88): it runs frames paced by the audio,
  *                  has each one composed on the composing thread (#162) and the newest handed to the interface,
  *                  which draws it on the GPU.
- *    Version:      0.3.6
+ *    Version:      0.3.7
  *    Created:      29-11-2026
- *    Modified:     26-12-2026 (0.3.6: --sci-port, #348; 0.3.5: the run's input recorded and replayed, #261), 21-12-2026 (0.3.4: the video viewers' read, VideoView, between two frames, #262),
+ *    Modified:     31-12-2026 (0.3.7: #383, frames drawn by the GPU), 26-12-2026 (0.3.6: --sci-port, #348; 0.3.5: the run's input recorded and replayed, #261), 21-12-2026 (0.3.4: the video viewers' read, VideoView, between two frames, #262),
  *                  16-12-2026 (0.3.3: PadBytes carries the kind and the 3D pad's and wheel's axes, #260)
  *    Author:       Sebastian Toyos
  */
@@ -36,7 +36,9 @@
 namespace saturn
 {
 namespace debug { class Session; class EventWatch; }
+class Vdp1;
 class Vdp2;
+namespace vdp2_gpu { struct Picture; }
 
 namespace app
 {
@@ -59,9 +61,12 @@ namespace app
 	};
 
 	// One composed frame: RGBA as machine::composeFrame leaves it in the VDP2's buffer.
+	// One the GPU drew (#383, CoreThread::setGpu) has it in `picture` instead, with rgba empty and hash 0 until somebody
+	// needs its pixels (CoreThread::finishFrame): the processor composes those, and the two are the same dots.
 	struct Frame
 	{
 		std::vector<uint8_t> rgba;
+		std::shared_ptr<vdp2_gpu::Picture> picture;
 		int width = 0;
 		int height = 0;
 		int64_t number = -1;      // the machine's frame count after it ran (machine::framesEmulated)
@@ -135,6 +140,14 @@ namespace app
 
 		// Copies the newest frame into `out` when it was handed over after it (Frame::order). False when there is none.
 		bool takeFrame(Frame& out);
+		// Once stop() returned: the run's last frame with its pixels, when `out` is one the GPU drew.
+		void takeLast(Frame& out);
+		// Who draws the frames from the next one on (#383): `draw` gets the composing thread's copy of the machine, on
+		// that thread, and gives the picture, or null for the processor to compose the frame. Empty, the processor
+		// always, as at the start and in a run of a set number of frames (its hashes are of pixels). It waits for the
+		// frame in hand: the `draw` before isn't in use when it returns. From the interface's thread.
+		using GpuDraw = std::function<std::shared_ptr<vdp2_gpu::Picture>(Vdp2&, Vdp1&, bool& displayOff)>;
+		void setGpu(GpuDraw draw);
 		// Why the run stopped by itself (a compose error), empty while it runs.
 		std::string failure() const;
 		// The machine's frame count, once that frame was handed over: takeFrame() then has it or a later one.
@@ -258,6 +271,8 @@ namespace app
 
 	private:
 		struct Debugger;    // the Session and its host (core_thread.cpp)
+		struct GpuDrawer;   // asked by the composing thread before each frame (core_thread.cpp)
+		std::unique_ptr<GpuDrawer> gpu;
 		void run();
 		void attachDebugger();
 		void serveDebugger();

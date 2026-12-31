@@ -418,6 +418,12 @@ static void everyItemCheck(App& app, const fs::path& folder)
 	down(app, 1);
 	chooseOther(app, KEY_GPU_ADAPTER, "auto");
 #endif
+	expect(!app.present.gpuDraws, "the processor draws the picture to begin with (#383)");
+	down(app, 1);
+	press(app, ImGuiKey_GamepadFaceDown);
+	expect(app.settings.getBool(KEY_GPU_DRAWS, false) && app.present.gpuDraws, "A on the last Video row gives it to the GPU");
+	press(app, ImGuiKey_GamepadFaceDown);
+	expect(!app.settings.getBool(KEY_GPU_DRAWS, true) && !app.present.gpuDraws, "and again back to the processor");
 
 	// Audio: the device's picker (A opens it, down, A), volume and latency.
 	enter(app, SECTION_AUDIO);

@@ -1355,7 +1355,7 @@ if(CHEVOZ_WINDOW)
 	src/app/pictures.cpp src/app/ui_gallery.cpp src/app/gpu_watch.cpp src/app/start_report.cpp
 	src/app/mcp_window.cpp src/headless/mcp.cpp src/headless/mcp_heaps.cpp src/headless/alerts_run.cpp $<TARGET_OBJECTS:chevoz_stb_image> ${FONTS_CPP} ${FONT_FILES})
 	target_include_directories(chevoz PRIVATE ${FULLSET_COPIES}/tools/third_party/stb)
-	target_link_libraries(chevoz PRIVATE chevoz_machine chevoz_imgui satdsp_dis)
+	target_link_libraries(chevoz PRIVATE chevoz_machine chevoz_vdp2_gpu chevoz_imgui satdsp_dis)
 	# The window's program on files under a folder named with letters no one code page writes (#356).
 	if(Python3_Interpreter_FOUND)
 		add_test(NAME app_host_names_window COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/app/host_names.py

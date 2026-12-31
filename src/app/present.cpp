@@ -2,12 +2,14 @@
  *    Name:         present.cpp
  *    Description:  The composed frame on the GPU for chevoz's window (#88): uploaded to a texture and blitted to the
  *                  swapchain at the size the presentation settings ask for. No shader of ours: SDL_BlitGPUTexture.
- *    Version:      0.1.0
+ *    Version:      0.1.1
  *    Created:      29-11-2026
- *    Modified:     29-11-2026
+ *    Modified:     31-12-2026 (0.1.1: #383, a frame the GPU drew), 29-11-2026
  *    Author:       Sebastian Toyos
  */
 #include "app/present.h"
+
+#include "vdp2_gpu/gpu_composer.h"
 
 #include <cstring>
 
@@ -82,6 +84,7 @@ namespace app
 
 	void Presenter::release()
 	{
+		picture.reset();
 		if(texture != nullptr)
 		{
 			SDL_ReleaseGPUTexture(device, texture);
@@ -102,11 +105,17 @@ namespace app
 		{
 			return;
 		}
+		if(frame.picture && frame.picture->texture)
+		{
+			picture = frame.picture;
+			return;
+		}
 		size_t needed = (size_t)frame.width * frame.height * 4;
 		if(frame.rgba.size() < needed)
 		{
 			return;
 		}
+		picture.reset();
 
 		if(texture == nullptr || frame.width != width || frame.height != height)
 		{
@@ -177,12 +186,15 @@ namespace app
 			SDL_EndGPURenderPass(pass);
 		}
 
-		if(texture == nullptr)
+		SDL_GPUTexture* from = picture ? picture->texture : texture;
+		const int frameW = picture ? picture->width : width;
+		const int frameH = picture ? picture->height : height;
+		if(from == nullptr)
 		{
 			return;
 		}
 
-		SDL_Rect r = frameRect(width, height, targetW, targetH, top, present.integerScale, present.aspect);
+		SDL_Rect r = frameRect(frameW, frameH, targetW, targetH, top, present.integerScale, present.aspect);
 		if(r.w <= 0)
 		{
 			return;
@@ -191,9 +203,9 @@ namespace app
 		// The GPU only scales the frame the machine composed; the frame hash is taken before it (docs/decisions.md,
 		// #88), and the blit needs no shader of ours.
 		SDL_GPUBlitInfo blit = {};
-		blit.source.texture = texture;
-		blit.source.w = width;
-		blit.source.h = height;
+		blit.source.texture = from;
+		blit.source.w = frameW;
+		blit.source.h = frameH;
 		blit.destination.texture = target;
 		blit.destination.x = r.x;
 		blit.destination.y = r.y;

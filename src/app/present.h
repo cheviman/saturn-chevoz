@@ -1,10 +1,11 @@
 /**
  *    Name:         present.h
  *    Description:  The composed frame on the GPU for chevoz's window (#88): uploaded to a texture and blitted to the
- *                  swapchain at the size the presentation settings ask for. No shader of ours: SDL_BlitGPUTexture.
- *    Version:      0.1.1
+ *                  swapchain at the size the presentation settings ask for. No shader of ours: SDL_BlitGPUTexture. A frame
+ *                  the GPU drew (#383) is there already, and is blitted from where it is.
+ *    Version:      0.1.2
  *    Created:      29-11-2026
- *    Modified:     18-12-2026 (0.1.1: moveTo, the GPU device replaced at the start, #293), 29-11-2026
+ *    Modified:     31-12-2026 (0.1.2: #383, a frame the GPU drew), 18-12-2026 (0.1.1: moveTo, the GPU device replaced at the start, #293), 29-11-2026
  *    Author:       Sebastian Toyos
  */
 #pragma once
@@ -13,6 +14,8 @@
 #include "app/core_thread.h"
 
 #include <SDL3/SDL.h>
+
+#include <memory>
 
 namespace saturn
 {
@@ -33,9 +36,10 @@ namespace app
 		Presenter& operator=(const Presenter&) = delete;
 
 		// Copies `frame` into the texture through a copy pass on `cmd`, making the texture and its transfer
-		// buffer again when the frame's size changed. Call before any render pass of `cmd`.
+		// buffer again when the frame's size changed. Call before any render pass of `cmd`. A frame the GPU drew is
+		// only kept, no copy made.
 		void upload(SDL_GPUCommandBuffer* cmd, const Frame& frame);
-		bool hasFrame() const { return texture != nullptr; }
+		bool hasFrame() const { return texture != nullptr || picture != nullptr; }
 		// Forgets the frame, so draw() only clears: the run was stopped.
 		void forget() { release(); }
 		// The GPU device replaced (#293: lost at the start, made again on WARP): what was made on the old one is
@@ -54,6 +58,7 @@ namespace app
 		SDL_GPUTransferBuffer* transfer = nullptr;
 		int width = 0;
 		int height = 0;
+		std::shared_ptr<vdp2_gpu::Picture> picture;   // the frame, when the GPU drew it; the texture above is then an older one's
 	};
 }
 }

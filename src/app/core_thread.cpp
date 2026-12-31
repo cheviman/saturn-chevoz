@@ -2,9 +2,9 @@
  *    Name:         core_thread.cpp
  *    Description:  The machine on its own thread for chevoz's window (#88): audio-led pacing, the frame handed over
  *                  composed, the pad applied before each frame.
- *    Version:      0.3.7
+ *    Version:      0.3.8
  *    Created:      29-11-2026
- *    Modified:     27-12-2026 (0.3.7: paths taken as UTF-8, #356; the lead is not read from the first sound after a start, a pause or a load, #143), 27-12-2026 (0.3.6: a question is answered once the held frame is up to date, #92), 26-12-2026 (0.3.5: --sci-port, #348; 0.3.4: the run's input recorded and replayed, #261), 21-12-2026 (0.3.3: the video viewers' read between two frames, #262),
+ *    Modified:     31-12-2026 (0.3.8: #383, frames drawn by the GPU), 27-12-2026 (0.3.7: paths taken as UTF-8, #356; the lead is not read from the first sound after a start, a pause or a load, #143), 27-12-2026 (0.3.6: a question is answered once the held frame is up to date, #92), 26-12-2026 (0.3.5: --sci-port, #348; 0.3.4: the run's input recorded and replayed, #261), 21-12-2026 (0.3.3: the video viewers' read between two frames, #262),
  *                  16-12-2026 (0.3.2: the port's kind and axes, not only the pad's bytes, #260)
  *    Author:       Sebastian Toyos
  */
@@ -18,6 +18,8 @@
 #include "app/state_slots.h"
 #include "machine/machine.h"
 #include "system_bus/write_record.h"
+#include "vdp2_gpu/gpu_composer.h"
+#include "vdp2_worker/vdp2_worker.h"
 #include "headless/audio_out.h"
 
 #include <cctype>
@@ -156,6 +158,33 @@ namespace app
 		debug::Session session;     // goes first: it ends a held frame through the host
 	};
 
+	// #383: a frame the GPU draws goes to the interface as the picture it is.
+	struct CoreThread::GpuDrawer : vdp2_worker::FrameDrawer
+	{
+		GpuDrawer(CoreThread& core, GpuDraw draw) : core(core), drawFrame(std::move(draw)) {}
+
+		bool draw(Vdp2& vdp2, Vdp1& vdp1, int64_t number) override
+		{
+			if(core.maxFrames > 0) return false;
+			Frame made;
+			made.picture = drawFrame(vdp2, vdp1, made.displayOff);
+			if(!made.picture) return false;
+			made.width = made.picture->width;
+			made.height = made.picture->height;
+			made.number = number;
+			{
+				std::lock_guard<std::mutex> guard(core.lock);
+				made.order = ++core.published;
+				std::swap(core.newest, made);
+			}
+			core.frames = number;
+			return true;
+		}
+
+		CoreThread& core;
+		GpuDraw drawFrame;
+	};
+
 	CoreThread::CoreThread(SDL_AudioStream* audio) : audio(audio)
 	{
 		// The log sources a run turns on (#92) write to std::clog, which the log file and so the panel take.
@@ -226,9 +255,25 @@ namespace app
 		held = false;
 	}
 
+	void CoreThread::setGpu(GpuDraw draw)
+	{
+		setFrameDrawer(nullptr);
+		gpu.reset();
+		if(!draw) return;
+		gpu = std::make_unique<GpuDrawer>(*this, std::move(draw));
+		setFrameDrawer(gpu.get());
+	}
+
+	void CoreThread::takeLast(Frame& out)
+	{
+		std::lock_guard<std::mutex> guard(lock);
+		if(out.picture && !newest.rgba.empty()) out = newest;
+	}
+
 	CoreThread::~CoreThread()
 	{
 		stop();
+		setGpu({});
 	}
 
 	bool CoreThread::start(const std::string& biosPath, const std::string& discPath, int64_t frameCap, bool noPacing,
@@ -615,6 +660,7 @@ namespace app
 	// The composed frame handed to the interface as the newest.
 	void CoreThread::publishFrame(const Vdp2& frame, int64_t number, bool displayOff, Frame& made)
 	{
+		made.picture.reset();
 		made.rgba = frame.fb;
 		made.width = frame.width;
 		made.height = frame.height;
@@ -658,8 +704,19 @@ namespace app
 	bool CoreThread::finishFrame()
 	{
 		std::string error;
-		if(finishFrames(error)) return true;
+		const bool composed = finishFrames(error);
 		std::lock_guard<std::mutex> guard(lock);
+		if(composed)
+		{
+			// A frame the GPU drew gets its pixels here, where a state's thumbnail or the game's card may want them:
+			// the machine's VDP2 has the processor's composition of it now (FrameComposer::sync).
+			if(newest.picture && newest.rgba.empty() && vdp2 && newest.number == framesEmulated)
+			{
+				newest.rgba = vdp2->fb;
+				newest.hash = fnv1a(newest.rgba.data(), newest.rgba.size());
+			}
+			return true;
+		}
 		failureText = "VDP1 compose: " + error;
 		return false;
 	}
