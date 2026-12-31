@@ -1,9 +1,9 @@
 /**
  *    Name:         netlink.cpp
  *    Description:  The NetLink modem in the cartridge slot (#355; netlink.h names the sources).
- *    Version:      0.1.1
+ *    Version:      0.2.0
  *    Created:      27-12-2026
- *    Modified:     27-12-2026
+ *    Modified:     31-12-2026 (0.2.0: #364, an incoming call), 27-12-2026
  *    Author:       Sebastian Toyos
  */
 
@@ -35,12 +35,19 @@ static constexpr uint32_t BAUD_AT_DIVISOR_1 = 115200;
 
 // ---- The modem ----
 // S registers (joengine's list and its defaults); S3 to S5 are Hayes' CR, LF and backspace.
-static constexpr int S_ESCAPE = 2, S_CR = 3, S_LF = 4, S_BS = 5, S_CARRIER_WAIT = 7, S_GUARD = 12, S_DTR_TIME = 25;
+static constexpr int S_AUTO_ANSWER = 0, S_RINGS = 1, S_ESCAPE = 2, S_CR = 3, S_LF = 4, S_BS = 5, S_CARRIER_WAIT = 7, S_GUARD = 12, S_DTR_TIME = 25;
 static constexpr int64_t GUARD_UNIT_MS = 20, DTR_UNIT_MS = 10;
 static constexpr uint8_t ESCAPE_OFF_FROM = 128;
 static constexpr int ESCAPE_CHARS = 3;
 // Result codes (joengine's list).
-static constexpr uint8_t RESULT_OK = 0, RESULT_CONNECT = 1, RESULT_NO_CARRIER = 3, RESULT_ERROR = 4, RESULT_NO_DIALTONE = 6;
+static constexpr uint8_t RESULT_OK = 0, RESULT_CONNECT = 1, RESULT_RING = 2, RESULT_NO_CARRIER = 3, RESULT_ERROR = 4,
+	RESULT_NO_DIALTONE = 6;
+// The ringing and the count of its rings (netlink.h's sources).
+static constexpr int64_t RING_ON_MS = 2000, RING_OFF_MS = 4000, RING_COUNT_MS = 8000;
+// How often the modem looks for a caller, so how late at most the ringing begins and ends.
+//? How long the real modem takes to tell a ring from noise, and when in the burst it says RING, are not measured: it
+//? says it as the burst begins.
+static constexpr int64_t CALLER_LOOK_MS = 100;
 static constexpr uint32_t FLOW_RTS_CTS = 3;
 // The command line kept, and the bytes read ahead of the line before the far end is left to wait.
 static constexpr size_t COMMAND_MAX = 255;
@@ -62,6 +69,8 @@ void NetLink::reset()
 	this->on = false;
 	this->clockAt = 0;
 	this->clockRate = 0;
+	this->callerLookAt = this->ringCountAt = -1;
+	this->_stopRinging();
 	this->_factoryProfile();
 	this->_uartReset();
 }
@@ -77,6 +86,8 @@ void NetLink::power(bool powerOn, int64_t now, uint32_t hz)
 	this->_updateMsr();
 	// The lines as they stand at power on are not changes.
 	this->msr &= MSR_LINES;
+	// A powered modem watches its line: its first look is one period on.
+	if(this->on) this->callerLookAt = now + this->_ms(CALLER_LOOK_MS);
 }
 
 // The profile AT&F and ATZ give: Hayes' and the Rockwell controller's defaults.
@@ -178,7 +189,10 @@ bool NetLink::takeInterrupt()
 	return rose;
 }
 
-// The modem's lines: CTS and DSR on, DCD the carrier (AT&C1) or always (AT&C0), RI never (no call comes in). In
+// The modem's lines: CTS and DSR on, DCD the carrier (AT&C1) or always (AT&C0), RI during each burst of the ringing,
+// so TERI is set as each burst ends ("Modem Status Register"). In
+//? Whether the board wires the controller's ring indication to the UART's RI, and whether it follows the ringing's
+//? bursts, needs a NetLink on a line: taken as a PC modem's. In
 // loopback the MCR's outputs come back as them ("Modem Control Register").
 void NetLink::_updateMsr()
 {
@@ -195,6 +209,7 @@ void NetLink::_updateMsr()
 		//? CTS never falls: the modem's buffer toward the line is taken as one that never fills (its size isn't known).
 		lines = MSR_CTS | MSR_DSR;
 		if(!this->dcdMode || this->mode == ONLINE || this->mode == ONLINE_COMMAND) lines |= MSR_DCD;
+		if(this->ringOn) lines |= MSR_RI;
 	}
 	const uint8_t changed = static_cast<uint8_t>((this->msr ^ lines) & MSR_LINES);
 	uint8_t delta = static_cast<uint8_t>(this->msr & ~MSR_LINES);
@@ -264,12 +279,55 @@ void NetLink::_hangUp()
 	this->escapeCount = 0;
 }
 
+void NetLink::_stopRinging()
+{
+	this->ringEdgeAt = -1;
+	this->ringOn = false;
+}
+
+// A burst begins: RI rises, S1 counts it and RING is said; at S0's count the modem answers, unless AT&D2 or &D3 see
+// DTR off.
+void NetLink::_ring(int64_t at)
+{
+	this->ringOn = true;
+	this->ringEdgeAt = at + this->_ms(RING_ON_MS);
+	if(this->s[S_RINGS] < MAX_S_VALUE) this->s[S_RINGS]++;
+	this->ringCountAt = at + this->_ms(RING_COUNT_MS);
+	this->_say("RING", RESULT_RING, at);
+	const bool dtrRefuses = this->dtrMode >= 2 && !(this->mcr & MCR_DTR);
+	if(this->s[S_AUTO_ANSWER] && this->s[S_RINGS] >= this->s[S_AUTO_ANSWER] && !dtrRefuses) this->_answer(at);
+}
+
+// Only a modem on hook in command mode hears the line ring.
+void NetLink::_lookForCaller(int64_t at)
+{
+	this->callerLookAt = at + this->_ms(CALLER_LOOK_MS);
+	if(this->mode != COMMAND) return;
+	const bool calling = this->lineRinging && this->lineRinging();
+	if(!calling) this->_stopRinging();
+	else if(this->ringEdgeAt < 0) this->_ring(at);
+}
+
+// Off hook on the call that comes in: the carrier comes after the lag there and back.
+//? The time the two modems take to train is not modelled, as in _dial. With nobody calling it gives NO CARRIER at
+//? once; a real modem sends its answer tone and waits S7's seconds.
+void NetLink::_answer(int64_t at)
+{
+	if(this->mode != COMMAND) { this->_say("ERROR", RESULT_ERROR, at); return; }
+	if(!this->lineRinging || !this->lineRinging()) { this->_say("NO CARRIER", RESULT_NO_CARRIER, at); return; }
+	this->_stopRinging();
+	this->mode = ANSWERING;
+	this->dialAt = at + 2 * this->_ms(this->lagMs);
+}
+
 // ATD: whatever number, the line has one far end. The carrier comes after the lag there and back.
 //? The time a call takes to ring and train (V.34's is seconds) is not modelled. A dial not answered gives NO CARRIER
 //? then, not after S7's seconds.
 void NetLink::_dial(int64_t at)
 {
 	if(this->mode != COMMAND) { this->_say("ERROR", RESULT_ERROR, at); return; }
+	//? Dialling while a call rings: a real line would join the two. Here the number is dialled, and the caller waits.
+	this->_stopRinging();
 	if(!this->lineDial)
 	{
 		// No phone line in the socket: X2 and X4 look for the dial tone.
@@ -308,12 +366,7 @@ void NetLink::_command(const std::string& line, int64_t at)
 		const char c = upper(line[i++]);
 		if(c == ' ') continue;
 		if(c == 'D') { this->_dial(at); return; }
-		if(c == 'A')
-		{
-			//? No call comes in: the far end is the one that answers.
-			this->_say("NO CARRIER", RESULT_NO_CARRIER, at);
-			return;
-		}
+		if(c == 'A') { this->_answer(at); return; }
 		if(c == 'O')
 		{
 			number();
@@ -395,9 +448,9 @@ void NetLink::_fromDte(uint8_t byte, int64_t at)
 		this->_toLine(this->toPeer, this->lineTxFree, byte);
 		return;
 	}
-	if(this->mode == DIALING)
+	if(this->mode == DIALING || this->mode == ANSWERING)
 	{
-		// A character aborts the dial; the LF of a CR LF does not.
+		// A character aborts the dial or the answer; the LF of a CR LF does not.
 		if(byte == this->s[S_LF]) return;
 		this->mode = COMMAND;
 		this->dialAt = -1;
@@ -440,6 +493,9 @@ int64_t NetLink::nextEvent() const
 	at(this->escapeAt);
 	at(this->dtrDropAt);
 	at(this->lostAt);
+	at(this->callerLookAt);
+	at(this->ringEdgeAt);
+	at(this->ringCountAt);
 	if(!this->toPeer.empty()) at(this->toPeer.front().first);
 	// The far end's bytes wait while the modem is in command mode.
 	if(this->mode == ONLINE && !this->fromPeer.empty()) at(this->fromPeer.front().first);
@@ -453,6 +509,7 @@ void NetLink::run(int64_t now, uint32_t hz)
 	// EV_NETLINK runs the modem at each look at the line, so the next one is never long past: a state that says
 	// otherwise (its clock behind the machine's) would be caught up a byte time at a step, for as long as it is behind.
 	if(this->pollAt >= 0 && this->pollAt < now - MAX_CLOCK_HZ) this->pollAt = now;
+	if(this->callerLookAt >= 0 && this->callerLookAt < now - MAX_CLOCK_HZ) this->callerLookAt = now;
 	while(true)
 	{
 		int64_t t = this->nextEvent();
@@ -495,7 +552,8 @@ void NetLink::run(int64_t now, uint32_t hz)
 		if(due(this->dialAt))
 		{
 			this->dialAt = -1;
-			if(this->lineDial && this->lineDial())
+			const auto& take = this->mode == ANSWERING ? this->lineAnswer : this->lineDial;
+			if(take && take())
 			{
 				this->_online(t);
 				this->_sayConnect(t);
@@ -505,6 +563,22 @@ void NetLink::run(int64_t now, uint32_t hz)
 				this->mode = COMMAND;
 				this->_say("NO CARRIER", RESULT_NO_CARRIER, t);
 			}
+		}
+		if(due(this->ringCountAt))
+		{
+			this->ringCountAt = -1;
+			this->s[S_RINGS] = 0;
+		}
+		if(due(this->callerLookAt)) this->_lookForCaller(t);
+		if(due(this->ringEdgeAt))
+		{
+			if(this->ringOn)
+			{
+				this->ringOn = false;
+				this->ringEdgeAt = t + this->_ms(RING_OFF_MS);
+			}
+			else if(this->lineRinging && this->lineRinging()) this->_ring(t);
+			else this->_stopRinging();
 		}
 		if(due(this->pollAt))
 		{
@@ -685,6 +759,7 @@ void NetLink::serialize(StateIo& io)
 	io.io(this->dialAt); io.io(this->pollAt); io.io(this->escapeAt); io.io(this->dtrDropAt); io.io(this->lostAt);
 	io.io(this->lastDteByte);
 	io.io(this->escapeCount);
+	io.io(this->callerLookAt); io.io(this->ringEdgeAt); io.io(this->ringCountAt); io.io(this->ringOn);
 	io.io(this->clockAt); io.io(this->clockRate);
 	if(io.loading) this->_checkLoaded(io);
 }
@@ -701,7 +776,7 @@ void NetLink::_checkLoaded(StateIo& io) const
 	const size_t fifo = this->_fifoOn() ? FIFO_BYTES : 1;
 	io.require(this->rxFifo.size() <= fifo, "modem's receive FIFO");
 	io.require(this->txFifo.size() <= fifo, "modem's send FIFO");
-	io.require(this->mode <= ONLINE_COMMAND, "modem's mode");
+	io.require(this->mode <= ANSWERING, "modem's mode");
 	io.require(this->echo <= 1, "modem's ATE");
 	io.require(this->verbose <= 1, "modem's ATV");
 	io.require(this->quiet <= 1, "modem's ATQ");
@@ -735,6 +810,11 @@ void NetLink::_checkLoaded(StateIo& io) const
 	timer(this->escapeAt, ms(MAX_S_VALUE * GUARD_UNIT_MS), "modem's escape time");
 	timer(this->dtrDropAt, ms(MAX_S_VALUE * DTR_UNIT_MS), "modem's DTR time");
 	timer(this->lostAt, farIn, "modem's carrier loss");
+	timer(this->callerLookAt, ms(CALLER_LOOK_MS), "modem's look for a caller");
+	io.require(!this->on || this->callerLookAt >= 0, "modem's look for a caller");
+	timer(this->ringEdgeAt, ms(RING_OFF_MS), "modem's ringing");
+	io.require(!this->ringOn || this->ringEdgeAt >= 0, "modem's ring signal");
+	timer(this->ringCountAt, ms(RING_COUNT_MS), "modem's ring count");
 	io.require(this->rxFreeAt >= 0 && this->rxFreeAt <= now, "modem's receiver time");
 	io.require(this->lastDteByte >= 0 && this->lastDteByte <= now, "modem's last byte time");
 	io.require(this->lineTxFree >= 0 && this->lineTxFree <= now + farOut, "modem's line time out");

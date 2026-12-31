@@ -2,16 +2,18 @@
  *    Name:         netlink_state.cpp
  *    Description:  The NetLink's part of the save state (#355), on the whole machine: the modem driven through its
  *                  UART, its line a script here. States taken in every mode, with bytes queued both ways and at the
- *                  carrier's loss, all load and go on as without saving; every value the code can't have saved is
+ *                  carrier's loss, and while a call rings and is answered, all load and go on as without saving. An incoming
+ *                  call (#364): RING 2 s of every 6, RI in the burst, S1 and its clearing, ATA, S0, AT&D2 with DTR off,
+ *                  a caller that gives up and a character that aborts the answer. Every every value the code can't have saved is
  *                  refused with the machine left as it was; a state of bytes out of order no longer keeps run() from
  *                  ending, and a clock left far behind is not caught up a byte time at a step. No Sega code or disc:
  *                  the BIOS is a loop written here and the disc is zeros.
  *                  The control is the netlink.cpp before the checks: the bytes out of order load, and the next frame
  *                  never ends (ctest's timeout).
  *    Usage:        test_cart_netlink_state DIR
- *    Version:      0.1.0
+ *    Version:      0.2.0
  *    Created:      27-12-2026
- *    Modified:     27-12-2026
+ *    Modified:     31-12-2026 (0.2.0: #364, the incoming call), 27-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "machine/machine.h"
@@ -57,6 +59,8 @@ namespace
 		std::deque<std::string> incoming;
 		std::string sent, heard;   // heard: what the UART's receiver gave the program
 		bool gone = false;
+		bool calling = false;      // someone is calling
+		int answers = 0;           // calls taken
 		int looks = 0;
 	} line;
 
@@ -73,6 +77,12 @@ namespace
 			return true;
 		};
 		modem.lineHangUp = [] {};
+		modem.lineRinging = [] { return line.calling; };
+		modem.lineAnswer = []
+		{
+			if(line.calling) line.answers++;
+			return line.calling;
+		};
 	}
 
 	void uart(int reg, int value) { bus.writeByte(UART + 4 * reg, static_cast<uint8_t>(value)); }
@@ -115,6 +125,29 @@ namespace
 	// The bytes read as they come, a FIFO a turn: `turns` turns of one frame.
 	void listen(int turns) { for(int i = 0; i < turns; i++) { frames(1); drain(); } }
 
+	// Time that passes with no state saved: the ringing's gaps are seconds, and a save and a load a frame of each
+	// would make the test minutes longer.
+	void idle(int turns)
+	{
+		const bool was = saving;
+		saving = false;
+		listen(turns);
+		saving = was;
+	}
+
+	// How often `text` came since the program had heard `from` bytes.
+	int heard(const std::string& text, size_t from)
+	{
+		int n = 0;
+		for(size_t at = line.heard.find(text, from); at != std::string::npos; at = line.heard.find(text, at + 1)) n++;
+		return n;
+	}
+
+	bool ri() { return (uart(MSR) & 0x40) != 0; }
+	bool carrier() { return (uart(MSR) & 0x80) != 0; }
+	// AT&D2's hang up: DTR low past S25, then high again.
+	void hangUpByDtr() { uart(MCR, 0x0A); listen(10); uart(MCR, 0x0B); listen(2); }
+
 	void divisor(int value, int lcr)
 	{
 		uart(LCR, 0x80);
@@ -137,12 +170,13 @@ namespace saturn
 struct NetLinkFields
 {
 	static NetLink& modem() { return *machine::cart->netlink; }
-	static bool states[4], queued[3], lost, escape, dtr, timeout, sending, commandHalf;
+	static bool states[5], rang, queued[3], lost, escape, dtr, timeout, sending, commandHalf;
 
 	static void note()
 	{
 		const NetLink& m = modem();
 		states[m.mode] = true;
+		rang |= m.ringEdgeAt >= 0;
 		queued[0] |= !m.toDte.empty();
 		queued[1] |= !m.toPeer.empty();
 		queued[2] |= !m.fromPeer.empty();
@@ -264,9 +298,119 @@ struct NetLinkFields
 			send("x");
 			listen(3);
 		});
+		// An incoming call (#364). The frames are NTSC's 59.94 a second; the modem looks every 100 ms.
+		step("a call rings, 2 s of every 6", [] {
+			modem().lagMs = 0;
+			modem().lineRate = 28800;
+			listen(5);
+			const size_t from = line.heard.size();
+			line.calling = true;
+			listen(10);
+			check(heard("RING", from) == 1 && ri(), "RING as the call comes, RI in the burst");
+			idle(105);
+			listen(15);
+			check(heard("RING", from) == 1 && !ri(), "2 s on, RI falls");
+			idle(215);
+			check(heard("RING", from) == 1, "no second RING before 6 s");
+			listen(25);
+			check(heard("RING", from) == 2 && ri(), "the second RING at 6 s");
+			send("ATS1?\r");
+			listen(3);
+			check(heard("002", from) == 1, "S1 counts the rings");
+		});
+		step("the caller gives up", [] {
+			const size_t from = line.heard.size();
+			line.calling = false;
+			listen(10);
+			check(!ri(), "nobody calling, RI falls");
+			idle(600);
+			send("ATS1?\r");
+			listen(3);
+			check(heard("RING", from) == 0 && heard("000", from) == 1, "no more RING, and S1 is cleared after 8 s");
+		});
+		step("answered with ATA, 200 ms of lag", [] {
+			modem().lagMs = 200;
+			const size_t from = line.heard.size();
+			const int answers = line.answers;
+			line.calling = true;
+			listen(10);
+			send("ATA\r");
+			listen(40);
+			check(heard("CONNECT", from) == 1 && line.answers == answers + 1 && carrier() && !ri(),
+				"ATA takes the call: CONNECT, DCD and no RI");
+			line.calling = false;
+			hangUpByDtr();
+			check(!carrier(), "the call is hung up");
+		});
+		step("S0 answers at the second ring", [] {
+			modem().lagMs = 0;
+			idle(600);
+			const size_t from = line.heard.size();
+			const int answers = line.answers;
+			send("ATS0=2\r");
+			line.calling = true;
+			listen(10);
+			check(heard("RING", from) == 1 && line.answers == answers, "S0=2: the first ring is not answered");
+			idle(345);
+			listen(25);
+			check(heard("RING", from) == 2 && heard("CONNECT", from) == 1 && line.answers == answers + 1,
+				"the second is, with no ATA");
+			line.calling = false;
+			hangUpByDtr();
+		});
+		step("AT&D2 with DTR off: S0 doesn't answer", [] {
+			idle(600);
+			const size_t from = line.heard.size();
+			const int answers = line.answers;
+			uart(MCR, 0x0A);
+			line.calling = true;
+			listen(10);
+			idle(370);
+			check(heard("RING", from) == 2 && line.answers == answers, "two rings with DTR off, no answer");
+			uart(MCR, 0x0B);
+			idle(340);
+			listen(25);
+			check(heard("RING", from) == 3 && line.answers == answers + 1, "with DTR on again, the next ring is answered");
+			line.calling = false;
+			hangUpByDtr();
+		});
+		step("the caller gone before the carrier", [] {
+			modem().lagMs = 500;
+			send("ATS0=0\r");
+			const size_t from = line.heard.size();
+			const int answers = line.answers;
+			line.calling = true;
+			listen(10);
+			send("ATA\r");
+			listen(10);
+			line.calling = false;
+			listen(70);
+			check(heard("NO CARRIER", from) == 1 && line.answers == answers && !carrier(), "NO CARRIER, no call taken");
+		});
+		step("a character aborts the answer", [] {
+			const size_t from = line.heard.size();
+			const int answers = line.answers;
+			line.calling = true;
+			listen(10);
+			send("ATA\r");
+			listen(10);
+			send("x");
+			listen(10);
+			check(heard("NO CARRIER", from) == 1 && line.answers == answers, "NO CARRIER, the call not taken");
+			line.calling = false;
+			listen(10);
+		});
+		step("powered off while it rings", [] {
+			modem().lagMs = 0;
+			line.calling = true;
+			listen(10);
+			smpc(0x0B);
+			frames(2);
+			line.calling = false;
+		});
 		step("powered off again", [] { smpc(0x0B); frames(2); });
 
-		check(states[0] && states[1] && states[2] && states[3] && queued[0] && queued[1] && queued[2] && lost && escape && dtr
+		check(states[0] && states[1] && states[2] && states[3] && states[4] && rang && queued[0] && queued[1] && queued[2] && lost && escape && dtr
 			&& timeout && sending && commandHalf, "the states saved covered every mode, queue and timer");
 		check(line.heard.find("NO CARRIER") != std::string::npos && line.heard.find("CONNECT") != std::string::npos,
 			"the program was given CONNECT and NO CARRIER");
@@ -320,7 +464,7 @@ struct NetLinkFields
 		BAD("modem's send FIFO", "17 bytes to send", m.txFifo.assign(17, 0));
 		BAD("modem's receive FIFO", "2 bytes received, no FIFO", m.fcr = 0; m.txFifo.clear(); m.rxFifo.assign(2, 0));
 		BAD("modem's send FIFO", "2 bytes to send, no FIFO", m.fcr = 0; m.rxFifo.clear(); m.txFifo.assign(2, 0));
-		BAD("modem's mode", "mode", m.mode = 4);
+		BAD("modem's mode", "mode", m.mode = 5);
 		BAD("modem's ATE", "ATE", m.echo = 2);
 		BAD("modem's ATV", "ATV", m.verbose = 2);
 		BAD("modem's ATQ", "ATQ", m.quiet = 2);
@@ -344,6 +488,11 @@ struct NetLinkFields
 		TIMER("modem's escape time", escapeAt);
 		TIMER("modem's DTR time", dtrDropAt);
 		TIMER("modem's carrier loss", lostAt);
+		TIMER("modem's look for a caller", callerLookAt);
+		TIMER("modem's ringing", ringEdgeAt);
+		TIMER("modem's ring count", ringCountAt);
+		BAD("modem's look for a caller", "powered, not looking", m.callerLookAt = -1);
+		BAD("modem's ring signal", "in a burst with no ringing", m.ringOn = true; m.ringEdgeAt = -1);
 #define PAST(field, member) \
 		BAD(field, #member " negative", m.member = -1); \
 		BAD(field, #member " too far", m.member = m.clockAt + FAR)
@@ -377,7 +526,9 @@ struct NetLinkFields
 		machine::loadState(rich);
 		for(int i = 0; i < 100; i++) frames(1);
 		NetLink& m = modem();
-		m.clockAt = m.pollAt = m.rxFreeAt = m.lastDteByte = m.lineTxFree = m.lineRxFree = 0;
+		m.clockAt = m.pollAt = m.callerLookAt = m.rxFreeAt = m.lastDteByte = m.lineTxFree = m.lineRxFree = 0;
+		m.ringEdgeAt = m.ringCountAt = -1;
+		m.ringOn = false;
 		m.txEnd = m.rxEnd = m.rxTimeoutAt = m.dialAt = m.escapeAt = m.dtrDropAt = m.lostAt = -1;
 		m.toDte.clear(); m.toPeer.clear(); m.fromPeer.clear();
 		m.lineRate = 28800;
@@ -389,7 +540,7 @@ struct NetLinkFields
 		check(line.looks <= 100, "a modem whose clock is far behind looks at the line " + std::to_string(line.looks) + " times in a frame");
 	}
 };
-bool NetLinkFields::states[4], NetLinkFields::queued[3], NetLinkFields::lost, NetLinkFields::escape, NetLinkFields::dtr,
+bool NetLinkFields::states[5], NetLinkFields::rang, NetLinkFields::queued[3], NetLinkFields::lost, NetLinkFields::escape, NetLinkFields::dtr,
 	NetLinkFields::timeout, NetLinkFields::sending, NetLinkFields::commandHalf;
 }
 

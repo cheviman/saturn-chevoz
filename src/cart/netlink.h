@@ -2,9 +2,9 @@
  *    Name:         netlink.h
  *    Description:  The NetLink modem in the cartridge slot (#355): a 16550 UART on the A-bus and, behind it, a modem
  *                  that takes Hayes AT commands and carries the call's bytes to the line the host gives it.
- *    Version:      0.1.1
+ *    Version:      0.2.0
  *    Created:      27-12-2026
- *    Modified:     27-12-2026
+ *    Modified:     31-12-2026 (0.2.0: #364, an incoming call: RING, RI, ATA and S0), 27-12-2026
  *    Author:       Sebastian Toyos
  *
  * Sega publishes no manual of it. What is public, third parties' own code and notes (facts only, nothing taken):
@@ -16,6 +16,14 @@
  *  - "saturn-libs": R11/saturn-libs, saturn-io/include/saturn_io/uart.h (MIT): SMPC commands 0AH (NetLink on) and
  *    0BH (off), after CyberWarriorX on SegaXtreme; without the power the registers don't answer; vector 5CH.
  * The UART is the PC16550D's (National Semiconductor / TI data sheet): its registers, FIFOs and interrupts.
+ * An incoming call (#364), from public sources too:
+ *  - the ringing: 2 s on and 4 s off, North America's (Bellcore GR-506-CORE's first pattern, as AudioCodes' manual
+ *    lists it; ITU-T E.180 gives the caller's tone the same), where the NetLink was sold.
+ *  - the Hayes command set (en.wikipedia.org/wiki/Hayes_AT_command_set, "Modem S register definitions"): S0 the rings
+ *    before auto-answer, 0 (never) by default; S1 the rings counted; A answers. joengine: RING is result 2.
+ *  - S1 is cleared after 8 s with no ring (HelpPC 2.10, "Hayes modem info"; a Black Box modem's manual). Other
+ *    makers' say 6 s; what the NetLink's controller does is not measured.
+ *  - AT&D2 and &D3: no auto-answer with DTR off (Wikibooks, "Serial Programming/Modems and AT Commands/& Commands").
  */
 
 #pragma once
@@ -70,6 +78,12 @@ public:
 
 	NetLink() { this->reset(); }
 
+	// An incoming call (#364), the host's wiring too: ringing gives whether someone is calling, and goes on giving it
+	// until the call is answered or the caller gives up; answer takes that call (false: the caller has gone), and from
+	// there lineSend, lineReceive and lineHangUp are its. Without ringing nobody calls.
+	std::function<bool()> lineRinging;
+	std::function<bool()> lineAnswer;
+
 	// The console's power on: the modem unpowered, its call dropped.
 	void reset();
 	// The SMPC's commands: on, the UART's reset values and the modem's factory profile; off, the call dropped.
@@ -90,8 +104,9 @@ public:
 
 private:
 	friend struct NetLinkFields;       // tests/cart/netlink_state.cpp sets what a state is made of
-	// Modem states. ONLINE_COMMAND: back in command mode by +++ with the call still up.
-	static constexpr uint8_t COMMAND = 0, DIALING = 1, ONLINE = 2, ONLINE_COMMAND = 3;
+	// Modem states. ONLINE_COMMAND: back in command mode by +++ with the call still up. ANSWERING: off hook on an
+	// incoming call, before its carrier.
+	static constexpr uint8_t COMMAND = 0, DIALING = 1, ONLINE = 2, ONLINE_COMMAND = 3, ANSWERING = 4;
 	static constexpr int S_REGISTERS = 256;
 	using Timed = std::deque<std::pair<int64_t, uint8_t>>;   // a byte and the cycle it is ready at
 
@@ -118,6 +133,10 @@ private:
 	int64_t dialAt, pollAt, escapeAt, dtrDropAt, lostAt;   // -1: not pending
 	int64_t lastDteByte;               // for the escape's guard time
 	uint8_t escapeCount;
+	// The incoming call (#364): the next look for a caller (-1 with the modem off), the next edge of the ringing
+	// (-1: nobody calling), whether the ring signal is in its burst, and when S1 is cleared.
+	int64_t callerLookAt, ringEdgeAt, ringCountAt;
+	bool ringOn;
 
 	int64_t clockAt;                   // the last cycle run() reached
 	uint32_t clockRate;
@@ -141,6 +160,10 @@ private:
 	void _command(const std::string& line, int64_t at);
 	void _dial(int64_t at);
 	void _online(int64_t at);
+	void _answer(int64_t at);
+	void _ring(int64_t at);            // a burst of the ringing begins
+	void _stopRinging();
+	void _lookForCaller(int64_t at);
 	void _sayConnect(int64_t at);
 	void _hangUp();
 	void _toLine(Timed& queue, int64_t at, uint8_t byte);

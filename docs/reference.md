@@ -141,7 +141,11 @@ to OUTPUT is sent to the program.
 powers, with a modem behind it that takes Hayes AT commands. `--modem-line <port>` is its phone line: whatever number
 is dialled is answered by the PC program listening on TCP 127.0.0.1:<port>, and the call's bytes are that
 connection's. `--modem-rate <bit/s>` (28800) and `--modem-lag <ms>` (0, each way) set the line, a byte taking 10 bit
-times. Without `--modem-line` there is no line (NO DIALTONE). The registers, the power command and the AT table come
+times. `--modem-call <port>` (0: the system picks one, said on stderr) is a call that comes in (#364): the PC program
+that connects to 127.0.0.1:<port> is the caller, which the run waits for before it starts. The modem says RING and
+raises RI for 2 s of every 6 while the connection stays open, answers on `ATA` or at S0's count, and the call's bytes
+are that connection's, what the caller sent while it rang first. The caller closing the connection is its hang up;
+when it does is the host's time. Without `--modem-line` and `--modem-call` there is no line (NO DIALTONE). The registers, the power command and the AT table come
 from third parties' open code, named in `src/cart/netlink.h`; Sega publishes no manual, and none of it is measured
 here on a console. A save state taken in a call, loaded with no line, gives NO CARRIER.
 

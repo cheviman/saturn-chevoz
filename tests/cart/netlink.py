@@ -10,15 +10,19 @@ Description:  chevoz_headless --cart netlink --modem-line (#355): this test is t
               line at the UART's rate. The lag is a lower bound of the times; the first byte's from the dial, since a byte
               may come less than the lag after the CONNECT line has been read. Controls: an empty
               slot, a modem with no line, a port nobody listens on, and a state taken in the call loaded with no line.
-Version:      0.2.0
+              --modem-call (#364): this test is the caller. A ROM sees RING and RI and answers with ATA; another sets
+              S0 to 2 and sees RI fall between the two rings and the modem answer by itself; a third only listens, and
+              a state taken while it rings goes on ringing with a caller there and stops with one that has hung up.
+Version:      0.3.0
 Created:      27-12-2026
-Modified:     27-12-2026
+Modified:     31-12-2026 (0.3.0: the incoming call, #364), 27-12-2026
 Author:       Sebastian Toyos
 
 Usage: netlink.py <chevoz_headless> <work folder>
 """
 
 import os
+import re
 import shutil
 import socket
 import struct
@@ -33,6 +37,11 @@ import mcp  # noqa: E402
 FRAMES = 600
 SECONDS = 120
 SAVE_FRAME = 6                       # in the middle of the peer's 577 bytes (0.2 s of line from the first frame)
+# The ringing (netlink.h): 2 s on, 4 s off, from the modem's first look, 100 ms after its power is on, at NTSC's 60
+# frames a second. A state at RING_SAVE is in the first burst; loaded and run to frame RING_LOAD, it reaches the
+# second, at about frame 366, and not the third.
+RING_SAVE, RING_LOAD = 60, 400
+HELLO = b"HELLO, SATURN"              # the caller's bytes, sent while the call still rings
 # The UART's eight registers, one every 4 bytes (netlink.h's sources), cache-through.
 UART, STROBE = 0x25895001, 0x2582503D
 IER, IIR, LCR, MCR, LSR, MSR, SCR = 0x04, 0x08, 0x0C, 0x10, 0x14, 0x18, 0x1C
@@ -42,7 +51,8 @@ FRT_TCR, FRT_FRC = 0xFFFFFE16, 0xFFFFFE12
 VDP1_VRAM = 0x25C00000               # every byte received, in order, from its start
 RESULTS_AT = 0x2000
 RESULTS = VDP1_VRAM + RESULTS_AT     # longwords, by NAMES
-NAMES = ("lsr", "scr", "dial", "connect", "msr", "first", "last", "echo_from", "echo_to", "msr_after", "irqs", "iir", "done", "from")
+NAMES = ("lsr", "scr", "dial", "connect", "msr", "first", "last", "echo_from", "echo_to", "msr_after", "irqs", "iir", "done", "from",
+	"msr_ring", "msr_fall")
 HANDLER_AT, CODE_AT = 0x300, 0x400
 VECTOR = 0x5C
 # FRT at phi/128, the machine booted at NTSC's 320-mode clock (SMPC manual): 26.8741 MHz.
@@ -66,7 +76,9 @@ def slot(name):
 	return RESULTS + 4 * NAMES.index(name)
 
 
-def rom():
+def rom(incoming=None):
+	"""The boot ROM: it dials, or with `incoming` it waits for the call that comes in and answers it with ATA ("ata"),
+	leaves it to S0 ("s0") or only listens ("listen")."""
 	def movb_at_r0(m, n):            # MOV.B Rm,@(R0,Rn)
 		return 0x0004 | n << 8 | m << 4
 
@@ -95,7 +107,8 @@ def rom():
 		return call("frt") + keep(name)
 
 	# The commands, after the code.
-	texts = {"echo_off": b"ATE0\r", "guard": b"ATS12=5\r", "dial": b"ATW2DT5551234\r", "escape": b"+++", "hang": b"ATH0\r"}
+	texts = {"echo_off": b"ATE0\r", "guard": b"ATS12=5\r", "dial": b"ATW2DT5551234\r", "escape": b"+++", "hang": b"ATH0\r",
+		"rings": b"ATS0=2\r", "answer": b"ATA\r"}
 	strings, data = {}, b""
 	strings_at = 0x1000
 	for label, text in texts.items():
@@ -113,21 +126,37 @@ def rom():
 	main += reg_write(SCR, 0x5A) + reg_read(SCR) + keep("scr")
 	main += [("lit", 1, FRT_TCR), mcp.MOVI(2, 0), mcp.MOVB(0, 1)]
 	main += say("echo_off") + lines(2) + say("guard") + lines(2)
-	# A-bus interrupts unmasked and acknowledged, SR at 0.
-	main += [("lit", 1, SCU_IMS), ("lit", 0, 0x3FFF), mcp.MOVL(0, 1), ("lit", 1, SCU_AIACK), mcp.MOVI(1, 0), mcp.MOVL(0, 1),
-		mcp.MOVI(0, 0), 0x400E]
-	main += now("dial") + say("dial") + lines(2) + now("connect") + reg_read(MSR) + keep("msr")
-	main += [mcp.MOVI(MSR, 0), movb_from_r0(9, 0), 0xC880, ("bt", "end")]
-	main += reg_write(IER, 1) + call("getc") + now("first")
-	main += [mcp.MOVI(SKIP, 14), ("label", "skip")] + call("getc") + [0x4E10, ("bf", "skip")] + now("from")
-	main += [("lit", 14, BYTES), ("label", "data")] + call("getc") + [0x4E10, ("bf", "data")] + now("last")
+	# +++, its OK, ATH0 and its OK, after 25,000 ticks of silence, past S12's 100 ms.
+	hang_up = call("frt") + [0x6703, ("lit", 6, 25000), ("label", "silence")] + call("frt") + [0x3078, 0x600D, 0x3062, ("bf", "silence")]
+	hang_up += say("escape") + lines(2) + say("hang") + lines(2) + reg_read(MSR) + keep("msr_after")
+	hang_up += [mcp.MOVI(1, 0)] + keep("done")
 	# The 16 bytes out and back.
-	main += now("echo_from") + [mcp.MOVI(ECHO[0], 4), mcp.MOVI(len(ECHO), 14), ("label", "out")] + call("putc") + [0x7401, 0x4E10, ("bf", "out")]
-	main += [mcp.MOVI(len(ECHO), 14), ("label", "back")] + call("getc") + [0x4E10, ("bf", "back")] + now("echo_to")
-	# 25,000 ticks of silence, past S12's 100 ms; +++; its OK; ATH0; its OK.
-	main += call("frt") + [0x6703, ("lit", 6, 25000), ("label", "silence")] + call("frt") + [0x3078, 0x600D, 0x3062, ("bf", "silence")]
-	main += say("escape") + lines(2) + say("hang") + lines(2) + reg_read(MSR) + keep("msr_after")
-	main += [mcp.MOVI(1, 0)] + keep("done")
+	echo = [mcp.MOVI(ECHO[0], 4), mcp.MOVI(len(ECHO), 14), ("label", "out")] + call("putc") + [0x7401, 0x4E10, ("bf", "out")]
+	echo += [mcp.MOVI(len(ECHO), 14), ("label", "back")] + call("getc") + [0x4E10, ("bf", "back")]
+	# The call that comes in: RING's two line ends, and RI as the burst goes on.
+	call_in = say("rings") + lines(2) if incoming == "s0" else []
+	call_in += lines(2) + reg_read(MSR) + keep("msr_ring")
+	if incoming == "listen":
+		call_in += [("label", "hear")] + call("getc") + [("bra", "hear"), 0x0009]
+	elif incoming:
+		if incoming == "s0":
+			# RI's fall (TERI), then the second RING.
+			call_in += [("label", "fall")] + reg_read(MSR) + [0xC804, ("bt", "fall")] + keep("msr_fall") + lines(2)
+		else:
+			call_in += say("answer")
+		call_in += lines(2) + reg_read(MSR) + keep("msr")
+		call_in += [mcp.MOVI(len(HELLO), 14), ("label", "hello")] + call("getc") + [0x4E10, ("bf", "hello")]
+		call_in += echo + hang_up
+	# A-bus interrupts unmasked and acknowledged, SR at 0.
+	dialled = [("lit", 1, SCU_IMS), ("lit", 0, 0x3FFF), mcp.MOVL(0, 1), ("lit", 1, SCU_AIACK), mcp.MOVI(1, 0), mcp.MOVL(0, 1),
+		mcp.MOVI(0, 0), 0x400E]
+	dialled += now("dial") + say("dial") + lines(2) + now("connect") + reg_read(MSR) + keep("msr")
+	dialled += [mcp.MOVI(MSR, 0), movb_from_r0(9, 0), 0xC880, ("bt", "end")]
+	dialled += reg_write(IER, 1) + call("getc") + now("first")
+	dialled += [mcp.MOVI(SKIP, 14), ("label", "skip")] + call("getc") + [0x4E10, ("bf", "skip")] + now("from")
+	dialled += [("lit", 14, BYTES), ("label", "data")] + call("getc") + [0x4E10, ("bf", "data")] + now("last")
+	dialled += now("echo_from") + echo + now("echo_to") + hang_up
+	main += call_in if incoming else dialled
 	main += [("label", "end"), ("bra", "end"), 0x0009]
 	# putc: R4 once the holding register is empty.
 	main += [("label", "putc"), mcp.MOVI(LSR, 0), movb_from_r0(9, 0), 0xC820, ("bt", "putc"), mcp.MOVB(4, 9), 0x000B, 0x0009]
@@ -160,6 +189,38 @@ def rom():
 		image[at:at + len(body)] = body
 	image[strings_at:strings_at + len(data)] = data
 	return bytes(image)
+
+
+class Caller(threading.Thread):
+	"""The PC program that calls: it connects, sends HELLO at once, echoes the 16 bytes that come and keeps what comes
+	until the modem hangs up."""
+
+	def __init__(self, port, hang_up_at_once=False):
+		super().__init__(daemon=True)
+		self.link = socket.create_connection(("127.0.0.1", port), timeout=SECONDS)
+		self.link.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+		self.got = b""
+		self.closed = False
+		if hang_up_at_once:
+			self.link.close()
+		else:
+			self.link.sendall(HELLO)
+			self.start()
+
+	def run(self):
+		try:
+			echoed = False
+			while True:
+				more = self.link.recv(4096)
+				if not more:
+					self.closed = True
+					return
+				self.got += more
+				if not echoed and len(self.got) >= len(ECHO):
+					self.link.sendall(self.got[:len(ECHO)])
+					echoed = True
+		except OSError as e:
+			print("caller: %s" % e)
 
 
 class Peer(threading.Thread):
@@ -210,17 +271,41 @@ def main():
 	disc = os.path.join(work, "game.cd")
 	mcp.disc_folder(disc)
 
-	def run(name, *options, frames=FRAMES, cart="netlink"):
+	def run(name, *options, frames=FRAMES, cart="netlink", image=bios):
 		dump = os.path.join(work, name)
-		done = subprocess.run([binary, disc, str(frames), bios, "--cart", cart, "--dump", dump] + list(options),
+		done = subprocess.run([binary, disc, str(frames), image, "--cart", cart, "--dump", dump] + list(options),
 			stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", timeout=SECONDS)
+		return (done,) + results(dump, done.returncode)
+
+	def results(dump, code):
 		data, result = b"", dict.fromkeys(NAMES, 0)
-		if done.returncode == 0:
+		if code == 0:
 			with open(os.path.join(dump, "vdp1-vram.bin"), "rb") as f:
 				vram = f.read(RESULTS_AT + 4 * len(NAMES))
 			result = dict(zip(NAMES, struct.unpack_from(">%dI" % len(NAMES), vram, RESULTS_AT)))
 			data = vram[:RESULTS_AT].rstrip(b"\0")
-		return done, data, result
+		return data, result
+
+	def called(name, image, *options, frames=FRAMES, hang_up_at_once=False):
+		"""A run that is called: its exit code, the caller (None: no call could be made), the bytes, results and log."""
+		dump = os.path.join(work, name)
+		process = subprocess.Popen([binary, disc, str(frames), image, "--cart", "netlink", "--dump", dump,
+			"--modem-call", "0"] + list(options), stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, errors="replace")
+		watchdog = threading.Timer(SECONDS, process.kill)
+		watchdog.start()
+		caller, log = None, ""
+		for line in process.stderr:
+			log += line
+			found = re.search(r"modem: listening on 127\.0\.0\.1:(\d+)", line)
+			if found:
+				caller = Caller(int(found.group(1)), hang_up_at_once)
+				break
+		log += process.communicate()[1]
+		watchdog.cancel()
+		if caller and not hang_up_at_once:
+			caller.join(SECONDS)
+		data, result = results(dump, process.returncode)
+		return process.returncode, caller, data, result, log[-300:]
 
 	def since(result, a, b):
 		return ((result[b] - result[a]) & 0xFFFF) / TICKS_PER_S
@@ -275,6 +360,39 @@ def main():
 	done, loaded, r = run("load", "--load-state", state, frames=60)
 	check(done.returncode == 0 and loaded.startswith(data) and b"\r\nNO CARRIER\r\n" in loaded,
 		"loaded with no line, the call is dropped: NO CARRIER", "%r, %s" % (loaded[-60:], done.stdout[-300:]))
+
+	# The call that comes in (#364).
+	images = {}
+	for name in ("ata", "s0", "listen"):
+		images[name] = os.path.join(work, "modem-rom-%s.bin" % name)
+		with open(images[name], "wb") as f:
+			f.write(rom(name))
+	rang = said + b"\r\nRING\r\n"
+	answered = b"\r\nCONNECT 115200\r\n" + HELLO + ECHO + b"\r\nOK\r\n" + b"\r\nOK\r\n"
+	for name, wanted, how in (("ata", rang + answered, "ATA"),
+			("s0", said + b"\r\nOK\r\n" + b"\r\nRING\r\n" + b"\r\nRING\r\n" + answered, "S0 at the second ring")):
+		code, caller, data, r, log = called(name, images[name])
+		check(code == 0 and r["done"] == 1 and data == wanted, "%s: RING, answered by %s, and the call goes both ways" % (name, how),
+			"%r, %r, %s" % (r, data, log))
+		check(caller is not None and caller.got == ECHO + b"+++" and caller.closed,
+			name + ": the caller gets the bytes and the hang up", repr(caller and caller.got))
+		check(r["msr_ring"] & 0xC0 == 0x40 and r["msr"] & 0xC0 == 0x80 and r["msr_after"] & 0xC0 == 0,
+			name + ": RI while it rings, DCD in the call, neither after", str(r))
+		if name == "s0":
+			check(r["msr_fall"] & 0x44 == 0x04, "s0: RI falls between the rings and sets TERI", str(r))
+
+	done, data, r = run("uncalled", frames=60, image=images["ata"])
+	check(done.returncode == 0 and data == said and r["msr_ring"] == 0, "control: without --modem-call nothing rings", repr(data))
+
+	ringing = os.path.join(work, "ringing.state")
+	code, caller, data, r, log = called("ring-save", images["listen"], "--save-state", "%d:%s" % (RING_SAVE, ringing),
+		frames=RING_SAVE)
+	check(code == 0 and os.path.exists(ringing) and data == rang, "a state is taken while the call rings", "%r, %s" % (data, log))
+	code, caller, data, r, log = called("ring-load", images["listen"], "--load-state", ringing, frames=RING_LOAD)
+	check(code == 0 and data == rang + b"\r\nRING\r\n", "loaded with a caller there, it goes on ringing", "%r, %s" % (data, log))
+	code, caller, data, r, log = called("ring-drop", images["listen"], "--load-state", ringing, frames=RING_LOAD,
+		hang_up_at_once=True)
+	check(code == 0 and data == rang, "the caller hung up: it rings no more", "%r, %s" % (data, log))
 
 	if failures:
 		print("%d failed" % len(failures))
