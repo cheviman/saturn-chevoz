@@ -64,6 +64,8 @@ class Board final : public Sh1Port, public DrivePort
     // that does not fit the bytes, a board that differs in what the state was saved from, or a
     // value the board cannot hold.
     void load_state(const uint8_t *in, size_t size);
+    // The part of a saved state the byte at offset belongs to, and into the offset within it; null past the end.
+    const char *state_part(size_t offset, size_t &into);
 
     void reset();
     // Passes at most budget instruction boundaries, until a stop address, the boundary after a write

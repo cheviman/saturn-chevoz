@@ -1,9 +1,9 @@
 /**
  *    Name:         system_bus.cpp
  *    Description:  Ported from htmlsaturn (comments kept).
- *    Version:      0.3.48
+ *    Version:      0.3.49
  *    Created:      17-11-2026
- *    Modified:     28-12-2026 (0.3.48: #375, a Play sent in a play's report of status 0 seeks as from the pause), 27-12-2026 (#365: a CD setting behind another is taken), 27-12-2026 (#359: beamLineBegins and the VDP2 memory writes under the display), 27-12-2026 (0.3.46: #180, the CD block's command times, late flags of the file system, the disc check and Initialize, a replaced command, a 10 or 11 lost to 02 or 20, DRDY, ESEL, EHST and the copy after the answer), 27-12-2026 (#355: the NetLink modem's UART, SMPC 0AH/0BH and interrupt), 27-12-2026 (0.3.45: #354, the seek table in cd/cd_drive_times.h and the board's drive's --drive ode), 27-12-2026 (0.3.44: #351, the 3-line handshake in SH-2 direct mode), 26-12-2026 (0.3.43: #333, a SAROO's command answers), 26-12-2026 (0.3.42: #313, the SCU's DMA and the DMAC at the CD block board), 26-12-2026 (0.3.41: #337, the CPUs write TEMP and MEMS, their words' order; #332, a change of MSLC takes a while
+ *    Modified:     31-12-2026 (0.3.49: #390, the backup RAM zeroed before its signature), 28-12-2026 (0.3.48: #375, a Play sent in a play's report of status 0 seeks as from the pause), 27-12-2026 (#365: a CD setting behind another is taken), 27-12-2026 (#359: beamLineBegins and the VDP2 memory writes under the display), 27-12-2026 (0.3.46: #180, the CD block's command times, late flags of the file system, the disc check and Initialize, a replaced command, a 10 or 11 lost to 02 or 20, DRDY, ESEL, EHST and the copy after the answer), 27-12-2026 (#355: the NetLink modem's UART, SMPC 0AH/0BH and interrupt), 27-12-2026 (0.3.45: #354, the seek table in cd/cd_drive_times.h and the board's drive's --drive ode), 27-12-2026 (0.3.44: #351, the 3-line handshake in SH-2 direct mode), 26-12-2026 (0.3.43: #333, a SAROO's command answers), 26-12-2026 (0.3.42: #313, the SCU's DMA and the DMAC at the CD block board), 26-12-2026 (0.3.41: #337, the CPUs write TEMP and MEMS, their words' order; #332, a change of MSLC takes a while
  *                  to show), 22-12-2026 (0.3.40: #189, the line fills outside high work RAM and the 4 MB RAM cartridge's accesses, the console's;
  *                  0.3.39: #329, the V blank's erase is made at V-Blank-OUT, comments; 0.3.38: #329, VBE's level is the one it had at the first H-Blank-IN after V-Blank-IN;
  *                  0.3.37: #284, #253, the console drive's seek by its distance, its FAD and BUSY, and the same start again
@@ -112,6 +112,10 @@ saturn::SystemBus::SystemBus() {
 	// this.cdBootRest = 0;
 	// Freshly created it is all zeros, which for a game is "unformatted memory". It is made
 	// usable by formatBackup(), which is what the BIOS does at boot.
+	// The zeros are written here: formatBackup() writes only the signature, and a bus built on the heap kept in the
+	// other 65,472 bytes what the memory held before, and saved it in its states (#390). The machine's bus is in zeroed
+	// storage (buildAnew), so it read zeros already.
+	this->backupRam.fill(0);
 	formatBackup();
 	// THE RAMS' POWER-ON CONTENT (#118). The std::array members have no initializer, so a bus built anywhere but in
 	// static storage (a test's make_unique, a frontend's heap) got whatever the allocator handed back: dma_levels.cpp

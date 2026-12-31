@@ -81,6 +81,15 @@ class StateIo
             value = Enum(byte);
     }
 
+    // Names what the fields from here on are, for Board::state_part: nothing is written.
+    void part(const char *name)
+    {
+        if (parts)
+            parts->emplace_back(at, name);
+    }
+    // Where part() records each name with the position it was given at; with none it is not kept.
+    std::vector<std::pair<size_t, const char *>> *parts = nullptr;
+
     // The count of a sequence whose items take at least item_size bytes each. A load refuses one
     // the rest of the state cannot hold.
     size_t count(size_t current, size_t item_size);

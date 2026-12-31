@@ -268,8 +268,10 @@ size_t Board::save_state(uint8_t *out)
     StateIo io = StateIo::writer(out);
     uint32_t sum = 0;
     uint64_t size = 0;
+    io.part("size and CRC-32");
     io.u64(size);
     io.u32(sum);
+    io.part("identity");
     identify(io);
     exchange(io);
     if (out)
@@ -282,6 +284,31 @@ size_t Board::save_state(uint8_t *out)
         start.u32(sum);
     }
     return io.position();
+}
+
+const char *Board::state_part(size_t offset, size_t &into)
+{
+    std::vector<std::pair<size_t, const char *>> parts;
+    StateIo io = StateIo::writer(nullptr);
+    io.parts = &parts;
+    uint32_t sum = 0;
+    uint64_t size = 0;
+    io.part("size and CRC-32");
+    io.u64(size);
+    io.u32(sum);
+    io.part("identity");
+    identify(io);
+    exchange(io);
+    into = offset;
+    const char *name = nullptr;
+    for (const auto &[at, part] : parts)
+    {
+        if (at > offset || offset >= io.position())
+            break;
+        name = part;
+        into = offset - at;
+    }
+    return name;
 }
 
 void Board::load_state(const uint8_t *in, size_t size)
@@ -339,20 +366,34 @@ void Board::identify(StateIo &io)
 
 void Board::exchange(StateIo &io)
 {
+    io.part("on-chip RAM");
     io.bytes(ram.data(), ram.size());
+    io.part("DRAM buffer");
     io.bytes(buffer.data(), buffer.size());
+    io.part("probe");
     io.bytes(probe, sizeof probe);
+    io.part("CPU");
     cpu.exchange(io);
+    io.part("pipeline");
     pipeline_.exchange(io);
+    io.part("SH7034 peripherals");
     sh7034_.exchange(io);
+    io.part("interface chip");
     iface.exchange(io);
     // A board without a card has no card state: the memory and the words the caller gave it are
     // out of the SH-1's reach there.
     if (card_.present())
+    {
+        io.part("card");
         card_.exchange(io);
+    }
+    io.part("drive link");
     link_.exchange(io);
+    io.part("serial line");
     serial_.exchange(io);
+    io.part("disc drive");
     drive_.drive->exchange(io);
+    io.part("board clock and sector");
     io.u64(executed);
     io.u64(next_card_tick);
     io.u64(card_video_due);

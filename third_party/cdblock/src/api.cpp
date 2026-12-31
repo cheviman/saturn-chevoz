@@ -203,6 +203,15 @@ int cdblock_state_load(cdblock_board *b, const uint8_t *in, size_t size)
     }
 }
 
+const char *cdblock_state_part(cdblock_board *b, size_t offset, size_t *into)
+{
+    size_t within = 0;
+    const char *name = b->board->state_part(offset, within);
+    if (into)
+        *into = within;
+    return name;
+}
+
 int cdblock_reset(cdblock_board *b)
 {
     return caught(b, [&] {

@@ -5,13 +5,13 @@
  *                  external interrupt 0 follow (with the mask, and not without it: the control), a sector of a test
  *                  image reaches the host through the data port at 0x25818000 by the board's drive, decoder and DMA,
  *                  the board's state saved mid-read and loaded into another bus ends the read the same, a state
- *                  of another firmware or of the high-level CD block is refused, CDOFF holds the board (FFFF,
+ *                  of another firmware or of the high-level CD block is refused, a bus built on used memory has the same state, CDOFF holds the board (FFFF,
  *                  writes lost) until CDON restarts it, and a data port read of an empty FIFO waits for the word
  *                  DREQ1's unit brings, as the A-bus waits on AWAIT (#308). The expected words are the test image's own bytes and the
  *                  firmware's own protocol (host_board.s), not what the emulator gives.
- *    Version:      0.2.0
+ *    Version:      0.2.1
  *    Created:      06-12-2026
- *    Modified:     26-12-2026 (0.2.0: #320, the debugger's reads; 0.1.2: #313, the SCU's DMA and the DMAC at the CD block board), 21-12-2026 (0.1.1: #308, the data port read that waits for DREQ1's word)
+ *    Modified:     31-12-2026 (0.2.1: #390, a bus on used memory has the same state, and where two states differ), 26-12-2026 (0.2.0: #320, the debugger's reads; 0.1.2: #313, the SCU's DMA and the DMAC at the CD block board), 21-12-2026 (0.1.1: #308, the data port read that waits for DREQ1's word)
  *    Author:       Sebastian Toyos
  */
 #include "system_bus/system_bus.h"
@@ -25,9 +25,11 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <fstream>
 #include <iterator>
 #include <memory>
+#include <new>
 #include <string>
 #include <vector>
 
@@ -180,6 +182,73 @@ namespace
 		return s.data;
 	}
 
+	// A bus built where `fill` was in memory before, as one built on a heap block another object left (#390): every byte
+	// of its state is then either the constructor's or `fill`.
+	struct BusOnUsedMemory
+	{
+		void* memory;
+		saturn::SystemBus* bus;
+		explicit BusOnUsedMemory(uint8_t fill) : memory(::operator new(sizeof(saturn::SystemBus)))
+		{
+			std::memset(memory, fill, sizeof(saturn::SystemBus));
+			bus = new(memory) saturn::SystemBus;   // not SystemBus(), which would be free to zero what it is built on
+		}
+		~BusOnUsedMemory()
+		{
+			bus->~SystemBus();
+			::operator delete(memory);
+		}
+		BusOnUsedMemory(const BusOnUsedMemory&) = delete;
+		BusOnUsedMemory& operator=(const BusOnUsedMemory&) = delete;
+	};
+
+	// Where two buses' states differ: the first offset, the part it falls in (the board's library names its own), the
+	// two bytes and how many differ in all. A failure seen once on a CI machine (#390) can't be asked again.
+	void whereDiffer(saturn::SystemBus& a, saturn::SystemBus& b)
+	{
+		std::vector<std::pair<size_t, const char*>> parts;
+		saturn::StateIo x, y;
+		x.parts = &parts;
+		a.serialize(x);
+		b.serialize(y);
+		const size_t common = std::min(x.data.size(), y.data.size());
+		size_t first = common, count = 0;
+		for(size_t i = 0; i < common; i++)
+			if(x.data[i] != y.data[i]) { if(first == common) first = i; count++; }
+		if(first == common && x.data.size() == y.data.size()) return;
+		std::printf("  states of %zu and %zu bytes, %zu differ, the first at offset %zu", x.data.size(), y.data.size(), count, first);
+		if(first == common) { std::printf("\n"); return; }
+		std::printf(": %02x and %02x", x.data[first], y.data[first]);
+		const char* name = "before the first part";
+		size_t at = 0;
+		for(const auto& p : parts)
+			if(p.first <= first) { at = p.first; name = p.second; }
+		std::printf(", %s + %zu", name, first - at);
+		// The library's state is the last the board writes: found by its own bytes, so that its parts are named too.
+		saturn::StateIo board;
+		a.cdBoard->serialize(board);
+		std::vector<uint8_t> library(cdblock_state_size(a.cdBoard->board()));
+		cdblock_state_save(a.cdBoard->board(), library.data(), library.size());
+		const size_t host = board.data.size() - library.size();
+		const size_t from = static_cast<size_t>(std::search(x.data.begin(), x.data.end(), board.data.begin(), board.data.end()) - x.data.begin());
+		if(from < x.data.size() && first >= from && first < from + board.data.size())
+		{
+			size_t into = 0;
+			if(first < from + host) std::printf(" (the host side's registers, byte %zu)", first - from);
+			else if(const char* part = cdblock_state_part(a.cdBoard->board(), first - from - host, &into))
+				std::printf(" (the library's %s + %zu)", part, into);
+		}
+		std::printf("\n");
+	}
+
+	// Whether the two buses' states are the same, with where they differ printed under the check when not.
+	void checkSameState(saturn::SystemBus& a, saturn::SystemBus& b, const std::string& what)
+	{
+		const bool same = stateOf(a) == stateOf(b);
+		check(same, what);
+		if(!same) whereDiffer(a, b);
+	}
+
 	// Channel 1 armed with two words of the board's buffer past the sector's, 1234 5678: SAR1, TCR1 2, CHCR1 (from
 	// memory to the FIFO with DACK, source incremented, burst, words, IE, DE: SH7032/SH7034 manual, section 9.2.4) and
 	// DMAOR's DME. Nothing moves until the transfer toward the host is enabled.
@@ -292,6 +361,17 @@ int main(int argc, char** argv)
 	if(firmware.empty()) { std::printf("FAIL %s: no firmware of at most 64 KB\n", argv[1]); return 1; }
 	const std::vector<uint8_t> image = testImage();
 	const uint16_t echo[4] = { CMD_ECHO, 0x1234, 0x5678, 0x9ABC };
+
+	// 0. A bus's state is what its constructor and the run wrote, not what its memory held: parts 6 and 7 compare two
+	// buses' states, and the backup RAM, which the constructor gave only the format's signature, made one differ once on
+	// a CI machine, where the second bus got the block another had freed (#390). Built over 00 and over A5.
+	{
+		const BusOnUsedMemory zero(0x00), used(0xA5);
+		std::string error;
+		check(zero.bus->useCdBoard(firmware, error) && used.bus->useCdBoard(firmware, error), "the boards on the two buses");
+		if(!zero.bus->cdBoard || !used.bus->cdBoard) return 1;
+		checkSameState(*zero.bus, *used.bus, "a bus on used memory has the state of one on zeroed memory");
+	}
 
 	// 1. A command and its answer, HIRQ, and the SCU interrupt with the mask; the control has the mask clear.
 	for(const bool masked : { false, true })
@@ -434,7 +514,7 @@ int main(int argc, char** argv)
 			given = peekWord(*seen.bus, PEEK_HIRQ, w) && peekWord(*seen.bus, PEEK_DATA_PORT, w) && given;
 		}
 		check(given, "CR1-CR4, HIRQ and the data port are given with the board on");
-		check(stateOf(*seen.bus) == stateOf(*unseen.bus), "the peeked board's state is the unpeeked one's, byte for byte");
+		checkSameState(*seen.bus, *unseen.bus, "the peeked board's state is the unpeeked one's, byte for byte");
 		check(cr4 == static_cast<uint16_t>(~echo[3]), "the peeked CR4 is the firmware's answer");
 		check(unseen.bus->readWord(CR[3]) == cr4, "as the program reads it");
 		check(stateOf(*seen.bus) != stateOf(*unseen.bus), "a program's read of CR4 changes the state (control)");
@@ -456,7 +536,7 @@ int main(int argc, char** argv)
 		check((early.bus->readWord(HIRQ) & HIRQ_ANSWER) != 0, "the access ran the board to its cycle: the answer is there");
 		early.bus->cdBoardRun(segment);
 		whole.bus->cdBoardRun(segment);
-		check(stateOf(*early.bus) == stateOf(*whole.bus), "the segment's end then runs what is left: the same state as one run");
+		checkSameState(*early.bus, *whole.bus, "the segment's end then runs what is left: the same state as one run");
 	}
 
 	// 8. A read of the empty FIFO costs the SH-2 the board's cycles to the word (#313): MOV.W @R1,R0 (6011H) run from
