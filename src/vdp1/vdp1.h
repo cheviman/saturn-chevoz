@@ -1,9 +1,9 @@
 /**
  *    Name:         vdp1.h
  *    Description:  The Saturn's VDP1: sprite and polygon processor. A line-for-line port of htmlsaturn's vdp1.js.
- *    Version:      0.1.22
+ *    Version:      0.1.23
  *    Created:      16-11-2026
- *    Modified:     28-12-2026 (0.1.22: #376, VDP1_SHRINK_ROWS_PART_COST), 27-12-2026 (0.1.21: _eraseShown, the erase registers of the last change), 26-12-2026 (0.1.20: #304, VDP1_CHANGE_CYCLES; 0.1.19: #318, in the rotation and HDTV modes every erase stops at the V blank's dots), 22-12-2026 (0.1.18: #329, _eraseVBlank, the V blank's erase on the display bank; 0.1.17: #315, the V blank's erase reaches the rows the console's does),
+ *    Modified:     31-12-2026 (0.1.23: #374, FigureWalk and LineDraw), 28-12-2026 (0.1.22: #376, VDP1_SHRINK_ROWS_PART_COST), 27-12-2026 (0.1.21: _eraseShown, the erase registers of the last change), 26-12-2026 (0.1.20: #304, VDP1_CHANGE_CYCLES; 0.1.19: #318, in the rotation and HDTV modes every erase stops at the V blank's dots), 22-12-2026 (0.1.18: #329, _eraseVBlank, the V blank's erase on the display bank; 0.1.17: #315, the V blank's erase reaches the rows the console's does),
  *                  21-12-2026 (0.1.16: #262, dotRecord, what a walk drew table by table; #315: the V blank's erase stops where its dots run out; #161: the manual erase, of the display bank in the next field),
  *                  18-12-2026 (#207: the time of every part, from the second disc the console timed)
  *    Author:       Sebastian Toyos
@@ -211,8 +211,8 @@ public:
     // #262: what a walk of the list drew, table by table, for the debugging core's video viewers (debug/video.cpp),
     // which redraw the list with it set and the machine put back after. Each table the walk fetches, in the walk's
     // order (CALL and RETURN followed, SKIP tables too, the draw end left out): its address, the end of its dots in
-    // `dots` and its time past the fetch (_drawCost). `dots`: the frame buffer dots written (_fbWrite of the draw bank,
-    // _putpixel8), as indices of the bank's dots, in the order written. A dot the table read and left as it was (a
+    // `dots` and its time past the fetch (_drawCost). `dots`: the frame buffer dots written (_putpixel,
+    // in the draw bank), as indices of the bank's dots, in the order written. A dot the table read and left as it was (a
     // shadow on a dot without its MSB) is not written. Null in a run: then nothing is kept and nothing changes.
     struct DotRecord {
         std::vector<uint32_t> tables;
@@ -269,7 +269,7 @@ public:
     uint32_t _charWidth;
     uint32_t _charHeight;
 
-    // The Gouraud table entry of the dot being drawn, per channel (_pixelDraw, #108)
+    // The Gouraud table entry of the last dot drawn, per channel (_drawLine, #108)
     ColorRGB _colLeft;
 
     // State of the rasterization hot path
@@ -416,15 +416,14 @@ public:
 
     // Framebuffer Access
     uint16_t _fbRead(const std::vector<uint8_t>& buf, uint32_t idx);   // the bank is the caller's, as in vdp1.js (#35)
-    void _fbWrite(std::vector<uint8_t>& buf, uint32_t idx, uint16_t v);
 
     // Color Helpers
     ColorRGB _cramColor(uint32_t idx);
     bool _cramMsb(uint32_t idx);
     ColorRGB colorCram(uint32_t idx);
     ColorRGB colorOf(uint16_t w);
-    uint16_t _color555(uint32_t r, uint32_t g, uint32_t b);
-    uint16_t _mix555(uint16_t d, uint16_t s);
+    static uint16_t _color555(uint32_t r, uint32_t g, uint32_t b);
+    static uint16_t _mix555(uint16_t d, uint16_t s);
 
     // Command Reading
     Command _readCommand(uint32_t addr);
@@ -506,29 +505,23 @@ public:
     void _polyline(const Command& cmd);
     void _line(const Command& cmd);
     void _loadGouraud(const Command& cmd);
-    uint32_t _gouraudAdjust(uint32_t color, int32_t tableValue);
-    static int32_t _gouraudEntry(double v);
+    static uint32_t _gouraudAdjust(uint32_t color, int32_t tableValue);
     static int32_t _gouraudStep(double from, double to, int32_t n, int32_t k);
     void _precomputeCommand(const Command& cmd);
-    bool _getpixel(int32_t numLine, int32_t lineIndex);
-    int32_t _lineColumn(int32_t i);
-    int32_t _hssColumn(int32_t i);
+    // What the dots of a part and of a line share (#374), in vdp1.cpp
+    struct FigureWalk;
+    struct LineDraw;
+    static FigureWalk _gouraudWalk(double from, double to, int32_t n);
+    void _partSetup(LineDraw& line, const Command& cmd);
+    static bool _getpixel(LineDraw& line, int32_t column);
+    int32_t _hssParity() const;
     static int32_t _figureDot(int32_t k, int32_t n, int32_t m);
-    uint32_t _readPattern16(uint32_t base, uint32_t offset);
-    bool _userClipped(int32_t x, int32_t y);
-    bool _sysClipped(int32_t x, int32_t y);
-    bool _estaClipped(const Command& cmd, int32_t x, int32_t y);
-    bool _checkDil(int32_t y);
-    void _putpixel(const Command& cmd, int32_t x, int32_t y);
+    static void _putpixel(LineDraw& line, int32_t x, int32_t y);
 
     // Rasterization Helpers
-    uint16_t _gouraudPixel(uint16_t pix);
-    void _putpixel8(const Command& cmd, uint32_t idx);
-    // cb(x, y, i) != 0 stops the walk; an empty cb is the JS null. Returns the steps (0x7FFFFFFF for a giant shape)
-    int32_t _iterateLine(int32_t x1, int32_t y1, int32_t x2, int32_t y2, bool greedy, const std::function<int32_t(int32_t, int32_t, int32_t)>& cb);
+    static uint16_t _gouraudPixel(const LineDraw& line, uint16_t pix);
     double _interp(double start, double end, double steps);
-    void _drawLine(const Command& cmd, int32_t x1, int32_t y1, int32_t x2, int32_t y2, bool greedy, int32_t numLine, double stepTex);
-    bool _pixelDraw(int32_t x, int32_t y, int32_t i);
+    void _drawLine(LineDraw& line, int32_t x1, int32_t y1, int32_t x2, int32_t y2, bool greedy, int32_t numLine, double stepTex);
     void _lineGouraud(const Command& cmd, int32_t x1, int32_t y1, int32_t x2, int32_t y2, const ColorRGB& table1, const ColorRGB& table2);
     bool _preClipped(int32_t tlx, int32_t tly, int32_t blx, int32_t bly, int32_t trx, int32_t try_, int32_t brx, int32_t bry);
     void _drawQuad(const Command& cmd, int32_t tlx, int32_t tly, int32_t blx, int32_t bly, int32_t trx, int32_t try_, int32_t brx, int32_t bry);
