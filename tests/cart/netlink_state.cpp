@@ -347,16 +347,21 @@ struct NetLinkFields
 			idle(600);
 			const size_t from = line.heard.size();
 			const int answers = line.answers;
+			// 4800 for this step: at the second ring RING and CONNECT come together, 26 bytes, and at 115200 they all
+			// arrive within one frame, past the 16 of the FIFO this test empties once a frame.
+			divisor(24, 3);
 			send("ATS0=2\r");
 			line.calling = true;
 			listen(10);
 			check(heard("RING", from) == 1 && line.answers == answers, "S0=2: the first ring is not answered");
 			idle(345);
 			listen(25);
-			check(heard("RING", from) == 2 && heard("CONNECT", from) == 1 && line.answers == answers + 1,
-				"the second is, with no ATA");
+			check(heard("RING", from) == 2, "the second RING comes");
+			check(heard("CONNECT", from) == 1, "the second is answered with no ATA: CONNECT");
+			check(line.answers == answers + 1, "the call is taken once");
 			line.calling = false;
 			hangUpByDtr();
+			divisor(1, 3);
 		});
 		step("AT&D2 with DTR off: S0 doesn't answer", [] {
 			idle(600);
