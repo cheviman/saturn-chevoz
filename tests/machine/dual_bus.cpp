@@ -15,14 +15,17 @@
  *                  accesses.
  *                  Controls: with the average shares before #307 the slave reading against a reading master gave 15.79
  *                  against 17.31, and both writing 5.58 against 8.89.
+ *                  Then what the slave does while the master makes no access (#388): the slave rings the master's doorbell
+ *                  all the time, and the master takes ICF down, runs a DT loop from its cache for about 120 cycles and
+ *                  reads it. Control: with the turns given by the master's accesses alone the flag stays down.
  *                  Last, a slave that waits for work counting its looks, as Janus's (#372): the turns it is spared leave
  *                  the machine as running them does, every byte of its save state, with a master that reads and writes
  *                  past the cache, rings the doorbell at uneven moments, waits in a DT loop of its own and reads what
  *                  the slave made. Controls: most of the slave's
  *                  instructions are saved, and without its catching up before a doorbell the two runs differ.
- *    Version:      0.3.0
+ *    Version:      0.4.0
  *    Created:      26-12-2026
- *    Modified:     28-12-2026 (0.3.0: #372, the turns a waiting slave is spared; 0.2.0: #378, an interrupt's delay; the slave on after the master's first frame)
+ *    Modified:     30-12-2026 (0.4.0: #388, the slave's turns while the master makes no access), 28-12-2026 (0.3.0: #372, the turns a waiting slave is spared; 0.2.0: #378, an interrupt's delay; the slave on after the master's first frame)
  *    Author:       Sebastian Toyos
  */
 #include "machine/machine.h"
@@ -294,6 +297,68 @@ namespace
 			" interrupts, the longest delay " + std::to_string(both) + " cycles, at most " + std::to_string(BOUND));
 	}
 
+	// ---------- The slave's turns while the master makes no access (#388) ----------
+	constexpr uint32_t MASTER_DOORBELL = 0x21800000;
+	constexpr int LOOKS_TAKEN = 1000, LOOP_TURNS = 30;    // the DT and BF loop, 4 cycles a turn
+
+	// The looks at ICF, of LOOKS_TAKEN, that found it set.
+	uint32_t rung(int64_t lead)
+	{
+		Asm a;
+		a.movl(1, CCR); a.movi(0, CCR_ON); a.storeB(1, 0);
+		a.movl(1, FLAG); a.movl(2, ++magicOfRun); a.loadL(0, 1); a.cmpEq(0, 2);
+		const size_t bt = a.at();
+		a.op(0x8900);                        // BT to the slave's side
+		a.storeL(1, 2);
+		a.movl(8, FTCSR); a.movi(9, 0); a.movi(6, 0); a.movl(5, LOOKS_TAKEN);
+		const size_t first = a.at();         // the looks start once the slave has rung
+		a.loadB(0, 8);
+		a.op(0xC880);                        // TST #H'80,R0
+		a.op(static_cast<uint16_t>(0x8900 | Asm::disp8(a.at(), first)));   // BT
+		const size_t look = a.at();
+		a.loadB(0, 8); a.storeB(8, 9);       // ICF read, then written 0 (11.2.5)
+		a.movl(4, LOOP_TURNS);
+		const size_t spin = a.at();
+		a.dt(4);
+		a.op(static_cast<uint16_t>(0x8B00 | Asm::disp8(a.at(), spin)));   // BF
+		a.loadB(0, 8);
+		a.op(0xC880);                        // TST #H'80,R0
+		const size_t none = a.at();
+		a.op(0x8900);                        // BT past the count
+		a.addi(6, 1);
+		a.code[none] |= Asm::disp8(none, a.at());
+		a.dt(5);
+		a.op(static_cast<uint16_t>(0x8B00 | Asm::disp8(a.at(), look)));
+		a.movl(1, HIGH_M); a.storeL(1, 6);
+		a.kernel({ Kernel::NONE, 0 });
+		a.code[bt] |= Asm::disp8(bt, a.at());
+		a.movl(1, MASTER_DOORBELL); a.movi(0, 0);
+		const size_t ring = a.at();
+		a.storeW(1, 0);                      // its writes keep the loop from being an idle one
+		a.bra(ring); a.nop();
+
+		build();
+		const std::vector<uint8_t> rom = romOf(a);
+		applyBios("dual_bus.bin", rom.data(), rom.size());
+		bus.writeLong(HIGH_M, 0xFFFFFFFF);
+		slaveLeadMost = lead;
+		runFrame();
+		bus.smpcSlaveOn = true;
+		cpuSlave->turnOn();
+		for(int f = 1; f < FRAMES; f++) runFrame();
+		return bus.readLong(HIGH_M);
+	}
+
+	void unasked()
+	{
+		const int64_t lead = slaveLeadMost;
+		const uint32_t on = rung(lead), accesses = rung(INT32_MAX);
+		slaveLeadMost = lead;
+		const std::string of = " of " + std::to_string(LOOKS_TAKEN) + " looks found ICF set";
+		check(on > LOOKS_TAKEN * 9 / 10 && on <= LOOKS_TAKEN, "the slave ringing while the master makes no access: " + std::to_string(on) + of);
+		check(accesses < LOOKS_TAKEN / 2, "control, turns by the master's accesses alone: " + std::to_string(accesses) + of);
+	}
+
 	// ---------- The turns a waiting slave is spared (#372) ----------
 	constexpr uint32_t FRT_BASE = 0xFFFFFE10, DOORBELL = 0x21000000;
 	constexpr uint32_t MULTIPLIER = 0x41C64E6D;       // an ordinary linear congruential generator's
@@ -440,6 +505,7 @@ int main()
 	run({ Kernel::READ, HIGH_M }, { Kernel::READ, LOW_S }, f);
 	pair("the master reading against the slave reading low work RAM", f[0], 23.78);
 	delays();
+	unasked();
 	spared();
 	powerOff();
 	std::printf(failures ? "FAILED: %d\n" : "all passed\n", failures);
