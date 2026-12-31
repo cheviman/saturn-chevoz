@@ -4,7 +4,7 @@
  *                  by chevoz_headless and chevoz's window (#88: one loader, not two).
  *    Version:      0.4.38
  *    Created:      29-11-2026
- *    Modified:     28-12-2026 (#360: STATE_VERSION 69; #378: STATE_VERSION 68), 27-12-2026 (#359: STATE_VERSION 66), 27-12-2026 (#355: --cart netlink and STATE_VERSION 64), 27-12-2026 (0.4.38: STATE_VERSION 63, the VDP1's erase registers as of the last change; 0.4.37: #351, STATE_VERSION 62), 26-12-2026 (0.4.36: #348, STATE_VERSION 61; 0.4.35: #347, STATE_VERSION 60; 0.4.34: #208, STATE_VERSION 59; 0.4.33: #307, STATE_VERSION 58; 0.4.32: #344, STATE_VERSION 57; 0.4.31: #93, insertDisc), 22-12-2026 (0.4.30: #284, STATE_VERSION 49), 21-12-2026 (0.4.25: #299, driveDisc, readDisc and putDriveDisc; 0.4.22: #161, STATE_VERSION 43; 0.4.23: #269, STATE_VERSION 44; 0.4.24: #171, STATE_VERSION 45;
+ *    Modified:     31-12-2026 (#364: STATE_VERSION 70), 28-12-2026 (#360: STATE_VERSION 69; #378: STATE_VERSION 68), 27-12-2026 (#359: STATE_VERSION 66), 27-12-2026 (#355: --cart netlink and STATE_VERSION 64), 27-12-2026 (0.4.38: STATE_VERSION 63, the VDP1's erase registers as of the last change; 0.4.37: #351, STATE_VERSION 62), 26-12-2026 (0.4.36: #348, STATE_VERSION 61; 0.4.35: #347, STATE_VERSION 60; 0.4.34: #208, STATE_VERSION 59; 0.4.33: #307, STATE_VERSION 58; 0.4.32: #344, STATE_VERSION 57; 0.4.31: #93, insertDisc), 22-12-2026 (0.4.30: #284, STATE_VERSION 49), 21-12-2026 (0.4.25: #299, driveDisc, readDisc and putDriveDisc; 0.4.22: #161, STATE_VERSION 43; 0.4.23: #269, STATE_VERSION 44; 0.4.24: #171, STATE_VERSION 45;
  *                  0.4.26: #295, the Action Replay, --cart ar and STATE_VERSION 46; 0.4.27: #261, fnv1a and biosHash; 0.4.28: #308, STATE_VERSION 47; 0.4.29: #314, STATE_VERSION 48), 18-12-2026 (#297, STATE_VERSION 42), 17-12-2026 (0.4.20: #280, STATE_VERSION 40; 0.4.21: main's #285 merged, STATE_VERSION 41),
  *                  16-12-2026 (#285's 39 on main; 0.4.19: #280, STATE_VERSION 39; 0.4.18: cdDriveOde and STATE_VERSION 38, #235, #254),
  *                  12-12-2026 (#195: STATE_VERSION 32; #182, #183: 33 and 34; #244, #245: 35; #246-#248: 36;
@@ -265,7 +265,8 @@ namespace machine
 	// 67: the VDP2 memory writes made under the display, by line (#359).
 	// 68: the shared bus's record says which cycle is the master's next, and when the slave last let go (#378).
 	// 69: the last frame's VDP2 registers and rotation tables by line, for double density's other field (#360).
-	const uint32_t STATE_VERSION = 69;
+	// 70: the NetLink's incoming call, its ringing and the look for a caller (#364).
+	const uint32_t STATE_VERSION = 70;
 	std::vector<uint8_t> saveState();
 	void loadState(const std::vector<uint8_t>& bytes);
 	// The product number a state was saved with, without loading it ("" when the bytes aren't a state).

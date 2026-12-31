@@ -1,9 +1,9 @@
 /**
  *    Name:         headless.cpp
  *    Description:  Runs the native emulator without a window, frame by frame; a line-for-line port of htmlsaturn's headless.mjs.
- *    Version:      0.26.0
+ *    Version:      0.27.0
  *    Created:      17-11-2026
- *    Modified:     27-12-2026 (0.26.0: --backup-keep, and a changed backup image said on stderr, #358), 27-12-2026 (0.25.1: arguments and paths as UTF-8, #356), 27-12-2026 (0.25.0: --modem-line, --modem-rate and --modem-lag, #355), 26-12-2026 (0.24.0: --sci-in, --sci-port and --sci-link, #348; 0.23.0: --comms-link, #317; 0.22.0: --cart-flash, #316), 22-12-2026 (0.21.0: --dsp-ring-notices, #328), 21-12-2026 (0.20.0: --se-live, Saturn Explorer's live protocol, #34; 0.19.0: --record and --replay, and machine.h's fnv1a in place of this file's copy, #261; 0.18.1: --cart ar, #295; 0.18.0: --drive-disc, #299; 0.17.0: --sci-until-prefix and --sci-until-then, and --sci-until given more than
+ *    Modified:     31-12-2026 (0.27.0: --modem-call, a call that comes in, #364), 27-12-2026 (0.26.0: --backup-keep, and a changed backup image said on stderr, #358), 27-12-2026 (0.25.1: arguments and paths as UTF-8, #356), 27-12-2026 (0.25.0: --modem-line, --modem-rate and --modem-lag, #355), 26-12-2026 (0.24.0: --sci-in, --sci-port and --sci-link, #348; 0.23.0: --comms-link, #317; 0.22.0: --cart-flash, #316), 22-12-2026 (0.21.0: --dsp-ring-notices, #328), 21-12-2026 (0.20.0: --se-live, Saturn Explorer's live protocol, #34; 0.19.0: --record and --replay, and machine.h's fnv1a in place of this file's copy, #261; 0.18.1: --cart ar, #295; 0.18.0: --drive-disc, #299; 0.17.0: --sci-until-prefix and --sci-until-then, and --sci-until given more than
  *                  once, #257; 0.16.0: --counts, #292, and --profile, #229);
  *                  16-12-2026 (0.15.1: #280, scuHeld in the SCU line; 0.15.0: --drive console|ode, and CHEVOZ_DRIVE for
  *                  the run that doesn't give it, the MCP's too, #235);
@@ -65,6 +65,7 @@
 #include <cstdlib>
 #include <iomanip>
 #include <chrono>
+#include <thread>
 #include <algorithm>
 #include <cctype>
 
@@ -295,7 +296,7 @@ int main(int argc, char** argv)
 		}
 		if(argc < 4)
 		{
-			std::cerr << "Usage: " << argv[0] << " <game folder, .cue or .chd> <frames> <bios file> [--trace [dumpFrame]] [--events=F0-F1] [--png <file>] [--input <file.json>] [--dump <dir>] [--audio <file.wav>] [--smem <8 hex digits>] [--smem-file <file>] [--cart none|backup-4m|backup-8m|backup-16m|backup-32m|ram-1m|ram-4m|ar|netlink] [--backup <file>] [--cart-backup <file>] [--cart-flash <file>] [--backup-keep] [--comms-link <port>] [--modem-line <port> [--modem-rate <bit/s>] [--modem-lag <ms>]] [--unformatted] [--full-names] [--sci-in <file> | --sci-port master:<port>[,slave:<port>] | --sci-link listen:<port>|connect:<port>] [--sci-out <file> [--sci-until <line> | --sci-until-prefix <start> [--sci-until-then <line>]...]...] [--mednafen-debug <file>] [--zones <file>] [--heaps <file> --heaps-elf <elf> [--heaps-video on]] [--counts <file>] [--profile <frame>:<file>] [--vdp2-reads <file>] [--scsp-keys <file>] [--dsp-ring-notices] [--frame-hashes <file> [--compose-inline]] [--scu-dsp-trace <file>] [--scu-dsp-trace-max <lines>] [--scu-dsp-break <pc, hex>[:<word, hex>]] [--scu-dsp-from <frame>] [--save-state <frame>:<file>] [--load-state <file>] [--power-on-first <disc>:<frames>] [--cdblock-firmware <file>] [--drive console|ode|saroo] [--drive-disc <disc>] [--record <file>] [--replay <file>] [--log]" << std::endl;
+			std::cerr << "Usage: " << argv[0] << " <game folder, .cue or .chd> <frames> <bios file> [--trace [dumpFrame]] [--events=F0-F1] [--png <file>] [--input <file.json>] [--dump <dir>] [--audio <file.wav>] [--smem <8 hex digits>] [--smem-file <file>] [--cart none|backup-4m|backup-8m|backup-16m|backup-32m|ram-1m|ram-4m|ar|netlink] [--backup <file>] [--cart-backup <file>] [--cart-flash <file>] [--backup-keep] [--comms-link <port>] [--modem-line <port>] [--modem-call <port>] [--modem-rate <bit/s>] [--modem-lag <ms>] [--unformatted] [--full-names] [--sci-in <file> | --sci-port master:<port>[,slave:<port>] | --sci-link listen:<port>|connect:<port>] [--sci-out <file> [--sci-until <line> | --sci-until-prefix <start> [--sci-until-then <line>]...]...] [--mednafen-debug <file>] [--zones <file>] [--heaps <file> --heaps-elf <elf> [--heaps-video on]] [--counts <file>] [--profile <frame>:<file>] [--vdp2-reads <file>] [--scsp-keys <file>] [--dsp-ring-notices] [--frame-hashes <file> [--compose-inline]] [--scu-dsp-trace <file>] [--scu-dsp-trace-max <lines>] [--scu-dsp-break <pc, hex>[:<word, hex>]] [--scu-dsp-from <frame>] [--save-state <frame>:<file>] [--load-state <file>] [--power-on-first <disc>:<frames>] [--cdblock-firmware <file>] [--drive console|ode|saroo] [--drive-disc <disc>] [--record <file>] [--replay <file>] [--log]" << std::endl;
 			std::cerr << "       " << argv[0] << " --mcp [--bios <file>] [--cart <name>] [--files <folder>] [--proposals <dir>] [--gh <full path of gh> --gh-repo <owner/name>] [--alerts] [--annotate <url> ...]: speak the Model Context Protocol over stdio, the debugging contract's calls as its tools; propose_issue writes into --proposals and files with --gh only when both are given (#7); the files a client names are inside --files, or the current folder when it holds a CMakeLists.txt (#357)" << std::endl;
 			std::cerr << "       " << argv[0] << " --gdb <port> --bios <file> [--disc <disc, folder or ELF>] [--ip <IP.BIN>] [--address <hex>] [--cart <name>] [--host <IPv4>]: serve gdb's remote protocol on that TCP port (0: the system picks one, said on stderr), on 127.0.0.1 unless --host says otherwise; the SH-2s are threads 1 (master) and 2 (slave); monitor frame, run-to <frame> and hash (cheviman/saturn-fullset#688)" << std::endl;
 			std::cerr << "       " << argv[0] << " --se-live [<pipe name or socket path> | default] --bios <file> [--disc <disc, folder or ELF>] [--ip <IP.BIN>] [--address <hex>] [--cart <name>] [--frames <n>] [--frame-hashes <file>] [--paused] [--max-speed] [--log] [--alerts] [--annotate <url> ...]: serve Saturn Explorer's live protocol (v25, its release v1.4) for its client to attach to, on \\\\.\\pipe\\SaturnExplorer (Windows) or /tmp/saturn_explorer.sock by default; frames at the machine's rate unless --max-speed; --frames ends after that many and says the hashes; --frame-hashes writes --frame-hashes' line with the state's hash after it (#34)" << std::endl;
@@ -307,7 +308,8 @@ int main(int argc, char** argv)
 			std::cerr << "  --backup-keep: the images of --backup, --cart-backup and --cart-flash are loaded and never written, so the next run starts from the same memories (#358)" << std::endl;
 			std::cerr << "  --cart-flash: with --cart ar, the Action Replay's 256 KB of flash (the even byte chip 0), loaded from the image at power-on when the file exists and written to it at the end when a program cycle changed it (#316)" << std::endl;
 			std::cerr << "  --comms-link: with --cart ar, the PC side of the Comms Link on TCP 127.0.0.1:<port> (0: the system picks one, said on stderr), which the run waits for before it starts: each byte the PC program sends is one the PC writes to the card, the next one after the Saturn answers, and each byte the Saturn writes to OUTPUT is sent to it; when its bytes arrive is the host's time, so two runs needn't be equal (#317)" << std::endl;
-			std::cerr << "  --modem-line: with --cart netlink, the modem's phone line: a number dialled is answered by the PC program listening on TCP 127.0.0.1:<port> (nothing listening: NO CARRIER), and the call's bytes are that connection's; --modem-rate: the line's rate in bit/s (28800), a byte taking 10 bit times; --modem-lag: its delay in each direction, in ms (0). The bytes go at these times in the machine's time, but when the PC's arrive is the host's, so two runs needn't be equal. Without --modem-line there is no line: NO DIALTONE (#355)" << std::endl;
+			std::cerr << "  --modem-line: with --cart netlink, the modem's phone line: a number dialled is answered by the PC program listening on TCP 127.0.0.1:<port> (nothing listening: NO CARRIER), and the call's bytes are that connection's; --modem-rate: the line's rate in bit/s (28800), a byte taking 10 bit times; --modem-lag: its delay in each direction, in ms (0). The bytes go at these times in the machine's time, but when the PC's arrive is the host's, so two runs needn't be equal. Without --modem-line and --modem-call there is no line: NO DIALTONE (#355)" << std::endl;
+			std::cerr << "  --modem-call: with --cart netlink, a call that comes in: the PC program that connects to TCP 127.0.0.1:<port> (0: the system picks one, said on stderr) is the caller, which the run waits for before it starts; the modem says RING until it answers (ATA, or S0's count) or the program closes the connection, what it sent before the answer waiting for it; when it closes is the host's time (#364)" << std::endl;
 			std::cerr << "  --unformatted: both backup memories start as nothing has formatted them, so formatting them is the BIOS's own work (#32)" << std::endl;
 			std::cerr << "  --full-names: a disc folder's image takes full ISO 9660 names in its primary volume, as satdisc iso --full-names writes it (saturn_add_disc's ISO9660_FULL_NAMES); without it, Level 1 (cheviman/saturn-fullset#248)" << std::endl;
 			std::cerr << "  --sci-out: each character the SH-2s' SCI shifts out, one text line \"<frame> <master|slave> <cycle> <byte>\": the cycle its last stop bit ended on that CPU's counter (--trace's mc=/sc=), the byte in hex; text, so a diff or a grep reads it and one file keeps both CPUs apart (#31)" << std::endl;
@@ -393,7 +395,7 @@ int main(int argc, char** argv)
 		// (headless/replay.h). They are read and written around --input's steps, so --record records a scripted
 		// --input run as well as a replay, and a replay feeds the bus through the same fields --input sets.
 		std::string recordPath, replayPath;
-		std::string inputPath, dumpDir, audioPath, smemArg, smemPath, cartName, backupPath, cartBackupPath, cartFlashPath, commsLinkArg, modemLineArg, modemRateArg, modemLagArg, sciOutPath, sciInPath, sciPortArg, sciLinkArg, mednafenDebugPath, zonesPath, vdp2ReadsPath, scspKeysPath, frameHashesPath, saveStateArg, loadStatePath, heapsPath, heapsElfPath, heapsVideoArg;
+		std::string inputPath, dumpDir, audioPath, smemArg, smemPath, cartName, backupPath, cartBackupPath, cartFlashPath, commsLinkArg, modemLineArg, modemCallArg, modemRateArg, modemLagArg, sciOutPath, sciInPath, sciPortArg, sciLinkArg, mednafenDebugPath, zonesPath, vdp2ReadsPath, scspKeysPath, frameHashesPath, saveStateArg, loadStatePath, heapsPath, heapsElfPath, heapsVideoArg;
 		// --power-on-first <disc>:<frames> (#130): before this run, the same process powers the machine on with another
 		// disc and the same BIOS and runs it that many frames, quietly; then this run powers on (machine::build takes
 		// that machine apart) and runs as it does in a fresh process. What it prints must be a fresh process's, byte for
@@ -428,6 +430,7 @@ int main(int argc, char** argv)
 			else if(std::string(argv[i]) == "--cart-flash") cartFlashPath = argv[i + 1];
 			else if(std::string(argv[i]) == "--comms-link") commsLinkArg = argv[i + 1];
 			else if(std::string(argv[i]) == "--modem-line") modemLineArg = argv[i + 1];
+			else if(std::string(argv[i]) == "--modem-call") modemCallArg = argv[i + 1];
 			else if(std::string(argv[i]) == "--modem-rate") modemRateArg = argv[i + 1];
 			else if(std::string(argv[i]) == "--modem-lag") modemLagArg = argv[i + 1];
 			else if(std::string(argv[i]) == "--smem") smemArg = argv[i + 1];
@@ -570,7 +573,7 @@ int main(int argc, char** argv)
 		// A run that writes the frame, the dump, a backup image, the SCI's output, the profiling zones (cheviman/saturn-fullset#693), the VDP2's reads or the SCSP's keys wants the state at exactly frame N, as frame.mjs
 		// runs it: no hang detection, no wall clock, and stdout keeps only frame.mjs's lines (input, dump, FAIL).
 		const bool frameMode = !pngPath.empty() || !inputPath.empty() || !dumpDir.empty() || !audioPath.empty()
-			|| !backupPath.empty() || !cartBackupPath.empty() || !cartFlashPath.empty() || !commsLinkArg.empty() || !sciOutPath.empty() || !sciInPath.empty() || !sciPortArg.empty() || !sciLinkArg.empty() || !zonesPath.empty() || !vdp2ReadsPath.empty() || !scspKeysPath.empty() || !frameHashesPath.empty() || !scuDspTracePath.empty()
+			|| !backupPath.empty() || !cartBackupPath.empty() || !cartFlashPath.empty() || !commsLinkArg.empty() || !modemCallArg.empty() || !sciOutPath.empty() || !sciInPath.empty() || !sciPortArg.empty() || !sciLinkArg.empty() || !zonesPath.empty() || !vdp2ReadsPath.empty() || !scspKeysPath.empty() || !frameHashesPath.empty() || !scuDspTracePath.empty()
 			|| !saveStateArg.empty() || !loadStatePath.empty() || !countsPath.empty() || !profileArg.empty()
 			|| !recordPath.empty() || !replayPath.empty() || !heapsPath.empty();
 		if(frameMode && maxFrames < 1) { std::cerr << "HEADLESS: <frames> must be a positive integer" << std::endl; return 2; }
@@ -774,7 +777,13 @@ int main(int argc, char** argv)
 
 		// --modem-line (#355): the NetLink's phone line, a connection to 127.0.0.1:<port> for each call it dials.
 		debug::GdbSocket modemLine;
-		if(!modemLineArg.empty() || !modemRateArg.empty() || !modemLagArg.empty())
+		// --modem-call (#364): the callers, one at a time, each its connection. What one sends while its call rings is
+		// held for the answer, which also lets its hang up be seen behind those bytes.
+		debug::GdbSocket modemCalls;
+		std::string modemHeld;
+		bool modemCallTaken = false;      // the call that is up is one that came in
+		constexpr size_t MODEM_HELD_MAX = 65536;
+		if(!modemLineArg.empty() || !modemCallArg.empty() || !modemRateArg.empty() || !modemLagArg.empty())
 		{
 			const auto number = [](const std::string& text, long least, long most, long& value)
 			{
@@ -782,25 +791,73 @@ int main(int argc, char** argv)
 				value = std::strtol(text.c_str(), &end, 10);
 				return !text.empty() && *end == 0 && value >= least && value <= most;
 			};
-			long port = 0, rate = NetLink::MAX_LINE_RATE, lag = 0;
+			long port = 0, callPort = 0, rate = NetLink::MAX_LINE_RATE, lag = 0;
 			std::string wrong;
 			if(!(cart && cart->netlink)) wrong = "the slot has no modem (--cart netlink)";
-			else if(!number(modemLineArg, 1, 0xFFFF, port)) wrong = "--modem-line takes the port of the PC program that answers";
+			else if((modemCallArg.empty() || !modemLineArg.empty()) && !number(modemLineArg, 1, 0xFFFF, port)) wrong = "--modem-line takes the port of the PC program that answers";
+			else if(!modemCallArg.empty() && !number(modemCallArg, 0, 0xFFFF, callPort)) wrong = "--modem-call takes the port to listen on";
 			else if(!modemRateArg.empty() && !number(modemRateArg, NetLink::MIN_LINE_RATE, NetLink::MAX_LINE_RATE, rate)) wrong = "--modem-rate takes 300 to 28800 bit/s";
 			else if(!modemLagArg.empty() && !number(modemLagArg, 0, NetLink::MAX_LAG_MS, lag)) wrong = "--modem-lag takes 0 to 10000 ms";
 			if(!wrong.empty())
 			{
-				std::cerr << "HEADLESS: --modem-line: " << wrong << std::endl;
+				std::cerr << "HEADLESS: " << (modemLineArg.empty() && !modemCallArg.empty() ? "--modem-call" : "--modem-line") << ": " << wrong << std::endl;
 				delete vdp2; delete vdp1;
 				return 2;
 			}
 			NetLink& modem = *cart->netlink;
 			modem.lineRate = static_cast<uint32_t>(rate);
 			modem.lagMs = static_cast<uint32_t>(lag);
-			modem.lineDial = [&modemLine, port]() { return modemLine.connect("127.0.0.1", static_cast<uint16_t>(port), 1000); };
-			modem.lineSend = [&modemLine](uint8_t byte) { modemLine.send(std::string(1, static_cast<char>(byte))); };
-			modem.lineReceive = [&modemLine](std::string& bytes) { return modemLine.receive(bytes, 0) >= 0; };
-			modem.lineHangUp = [&modemLine]() { modemLine.close(); };
+			// With --modem-call alone the line has a dial tone and nobody to answer.
+			modem.lineDial = [&modemLine, port]() { return port && modemLine.connect("127.0.0.1", static_cast<uint16_t>(port), 1000); };
+			modem.lineSend = [&](uint8_t byte) { (modemCallTaken ? modemCalls : modemLine).send(std::string(1, static_cast<char>(byte))); };
+			modem.lineReceive = [&](std::string& bytes)
+			{
+				if(!modemCallTaken) return modemLine.receive(bytes, 0) >= 0;
+				if(modemHeld.empty()) return modemCalls.receive(bytes, 0) >= 0;
+				const size_t n = std::min(modemHeld.size(), NetLink::LINE_RECEIVE_MAX);
+				bytes.append(modemHeld, 0, n);
+				modemHeld.erase(0, n);
+				return true;
+			};
+			modem.lineHangUp = [&]()
+			{
+				if(!modemCallTaken) { modemLine.close(); return; }
+				modemCalls.dropClient();
+				modemHeld.clear();
+				modemCallTaken = false;
+			};
+			if(!modemCallArg.empty())
+			{
+				if(!modemCalls.listen("127.0.0.1", static_cast<uint16_t>(callPort)))
+				{
+					std::cerr << "HEADLESS: --modem-call: " << modemCalls.error() << std::endl;
+					delete vdp2; delete vdp1;
+					return 2;
+				}
+				const auto ringing = [&]()
+				{
+					if(modemCallTaken) return false;
+					modemCalls.pollAccept();
+					if(!modemCalls.connected()) return false;
+					if(modemHeld.size() < MODEM_HELD_MAX && modemCalls.receive(modemHeld, 0) < 0)
+					{
+						modemCalls.dropClient();
+						modemHeld.clear();
+						return false;
+					}
+					return true;
+				};
+				modem.lineRinging = ringing;
+				modem.lineAnswer = [&modemCallTaken, ringing]()
+				{
+					if(!ringing()) return false;
+					modemCallTaken = true;
+					return true;
+				};
+				std::cerr << "HEADLESS: modem: listening on 127.0.0.1:" << modemCalls.port() << std::endl;
+				// The first caller is waited for, so that the call is there from the first frame (--comms-link's way).
+				while(!modemCalls.pollAccept()) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+			}
 		}
 
 		// Slave tracing from now on: when X-Men stops the slave (halted), its histPc
