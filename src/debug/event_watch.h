@@ -4,9 +4,9 @@
  *                  on an address nothing changes, an undefined instruction, a write no device takes and a
  *                  breakpoint's stop, each with its context. It only observes: with it on, the machine runs as
  *                  without it. The stuck wait needs no model; debug/annotator.h is the optional one.
- *    Version:      0.1.0
+ *    Version:      0.1.1
  *    Created:      26-12-2026
- *    Modified:     26-12-2026
+ *    Modified:     31-12-2026 (0.1.1: a model is told what the waited register's bits say, #8), 26-12-2026
  *    Author:       Sebastian Toyos
  */
 #pragma once
@@ -51,6 +51,7 @@ namespace debug
 	{
 		std::string chip;       // "VDP1", "SMPC", ..., "work RAM high"; "" where the map serves nothing
 		std::string name;       // "EDSR", "SF", ...
+		std::string what;       // what its bits say, "" for one not waited on as a rule
 		bool registers = false;
 		std::string text() const;       // "VDP1 EDSR (05D00010)"
 		uint32_t address = 0;

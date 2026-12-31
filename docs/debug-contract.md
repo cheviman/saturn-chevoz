@@ -262,8 +262,10 @@ own with a time limit (`--annotate-timeout`, 120 s), so the frames never wait; t
 The answer goes to the run's log, each line marked as the model's, and is given by the MCP's `alerts`. It is text: nothing
 in it is run or obeyed. A server that is absent, slow or answers rubbish costs one line.
 
-What is sent: the alert's line, both SH-2s' registers, the last PCs, the last 64 data accesses (address, register, value
-written) and the screen as a PNG (`--annotate-no-image` leaves it out; a server that refuses it is asked again without).
+What is sent: the alert's line; for a stuck wait, what the register's bits say and which are 1 in the value read (SF, EDSR, TVSTAT,
+HIRQ, FTCSR, CHCR) or, for memory, what can write it; both SH-2s' registers with the interrupt mask (a slave that is off is said to be), the
+last PCs, the last 64 data accesses (address, register, value written; equal ones in a row counted) and the screen as a
+PNG (`--annotate-no-image` leaves it out; a server that refuses it is asked again without).
 **With a commercial game loaded, its screen, registers and data are in it.** The instructions around the PC are the
 game's own code and are not sent unless `--annotate-code` says so (with a game, only to a model on this PC, and nothing
 of it goes into the repository). The emulator's own log never has them.

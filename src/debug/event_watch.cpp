@@ -7,9 +7,9 @@
  *                  //? A value is read from the memory as it stands, not through the SH-2's cache: a loop that reads a
  *                  //? stale cached line of an address another master writes is seen as changing, and isn't reported.
  *                  //? The 68000's and the SCU DSP's waits aren't looked at.
- *    Version:      0.1.0
+ *    Version:      0.1.1
  *    Created:      26-12-2026
- *    Modified:     26-12-2026
+ *    Modified:     31-12-2026 (0.1.1: the context a model is given, #8), 26-12-2026
  *    Author:       Sebastian Toyos
  */
 #include "debug/event_watch.h"
@@ -73,27 +73,47 @@ namespace debug
 			return v ^ (v >> 31);
 		}
 
-		struct RegisterName { const char* region; uint32_t at, width; const char* name; };
+		struct RegisterName { const char* region; uint32_t at, width; const char* name; const char* what = nullptr; };
+		// What the bits a program waits on say, for a model that would otherwise make them up (#8: asked about EDSR with
+		// none of this it named a draw start register at an address that isn't one).
+		constexpr const char* SF_SAYS = "bit 0 is 1 while the SMPC carries out a command: the program sets it before the "
+			"command and the SMPC clears it at the end";                                     // ST-169-R1, SF
+		constexpr const char* EDSR_SAYS = "the drawing's end status: bit 1 CEF is set once the draw end command of this "
+			"frame's list has been fetched, bit 0 BEF says the same of the frame before";      // ST-013-R3 4.6
+		constexpr const char* TVSTAT_SAYS = "the screen's status: bit 3 VBLANK is 1 in the vertical retrace, bit 2 HBLANK "
+			"in the horizontal one, bit 1 ODD in an odd field";                               // ST-058-R2, TVSTAT
+		constexpr const char* HIRQ_SAYS = "the CD block's flags: bit 0 CMOK (it takes a command), 1 DRDY (data to transfer), "
+			"2 CSCT (a sector read), 3 BFUL (buffers full), 4 PEND (play ended), 5 DCHG (disc changed), 6 ESEL (selector done), "
+			"7 EHST (host transfer done), 8 ECPY (copy done), 9 EFLS (file system done)";   // system_bus.h's CD_HIRQ_*
+		constexpr const char* FTCSR_SAYS = "the free-running timer's status: bit 7 ICF input capture (a write to this SH-2's "
+			"input capture area sets it, which is how one SH-2 signals the other), bit 3 OCFA and bit 2 OCFB compare match, "
+			"bit 1 OVF overflow";                                                   // SH7604 hardware manual 11.2.5
+		constexpr const char* CHCR_SAYS = "a DMA channel of the SH-2: bit 1 TE is set when its transfer has ended, "
+			"bit 0 DE enables it";                                                  // SH7604 hardware manual 9.2.4
+		// A wait on memory: what can end it (the second half is the //? at the top of this file).
+		constexpr const char* MEMORY_SAYS = "It is memory, not a chip's register: its value changes only when a processor or "
+			"a DMA writes it (an interrupt handler, the other SH-2); a read through an SH-2's cache can go on giving the old "
+			"value after another of them wrote it.";
 		// Offsets within each chip's registers: ST-169-R1 (SMPC), ST-013-R3 4 (VDP1), ST-058-R2 2 (VDP2), the SCU
 		// User's Manual 3 (SCU), ST-077-R2 (SCSP), the SH7604 hardware manual (the on-chip modules, at their address)
 		// and system_bus.h's CD_REG_* (the CD block).
 		constexpr RegisterName REGISTERS[] = {
-			{ "smpc-regs", 0x1F, 1, "COMREG" }, { "smpc-regs", 0x61, 1, "SR" }, { "smpc-regs", 0x63, 1, "SF" },
+			{ "smpc-regs", 0x1F, 1, "COMREG" }, { "smpc-regs", 0x61, 1, "SR" }, { "smpc-regs", 0x63, 1, "SF", SF_SAYS },
 			{ "smpc-regs", 0x75, 1, "PDR1" }, { "smpc-regs", 0x77, 1, "PDR2" },
 			{ "vdp1-regs", 0x00, 2, "TVMR" }, { "vdp1-regs", 0x02, 2, "FBCR" }, { "vdp1-regs", 0x04, 2, "PTMR" },
-			{ "vdp1-regs", 0x10, 2, "EDSR" }, { "vdp1-regs", 0x12, 2, "LOPR" }, { "vdp1-regs", 0x14, 2, "COPR" },
+			{ "vdp1-regs", 0x10, 2, "EDSR", EDSR_SAYS }, { "vdp1-regs", 0x12, 2, "LOPR" }, { "vdp1-regs", 0x14, 2, "COPR" },
 			{ "vdp1-regs", 0x16, 2, "MODR" },
-			{ "vdp2-regs", 0x00, 2, "TVMD" }, { "vdp2-regs", 0x02, 2, "EXTEN" }, { "vdp2-regs", 0x04, 2, "TVSTAT" },
+			{ "vdp2-regs", 0x00, 2, "TVMD" }, { "vdp2-regs", 0x02, 2, "EXTEN" }, { "vdp2-regs", 0x04, 2, "TVSTAT", TVSTAT_SAYS },
 			{ "vdp2-regs", 0x06, 2, "VRSIZE" }, { "vdp2-regs", 0x08, 2, "HCNT" }, { "vdp2-regs", 0x0A, 2, "VCNT" },
 			{ "scu-regs", 0x7C, 4, "DSTA" }, { "scu-regs", 0x80, 4, "PPAF" }, { "scu-regs", 0x90, 4, "T0C" },
 			{ "scu-regs", 0xA0, 4, "IMS" }, { "scu-regs", 0xA4, 4, "IST" },
 			{ "scsp-regs", 0x404, 2, "MIDI in" }, { "scsp-regs", 0x408, 2, "MSLC/CA" }, { "scsp-regs", 0x416, 2, "DMA control" },
 			{ "scsp-regs", 0x418, 2, "TIMA" }, { "scsp-regs", 0x420, 2, "SCIPD" }, { "scsp-regs", 0x42C, 2, "MCIPD" },
-			{ "cd-regs", 0x08, 2, "HIRQ" }, { "cd-regs", 0x0C, 2, "HIRQ mask" }, { "cd-regs", 0x18, 2, "CR1" },
+			{ "cd-regs", 0x08, 2, "HIRQ", HIRQ_SAYS }, { "cd-regs", 0x0C, 2, "HIRQ mask" }, { "cd-regs", 0x18, 2, "CR1" },
 			{ "cd-regs", 0x1C, 2, "CR2" }, { "cd-regs", 0x20, 2, "CR3" }, { "cd-regs", 0x24, 2, "CR4" },
-			{ "sh2-onchip", 0xFFFFFE04, 1, "SCI SSR" }, { "sh2-onchip", 0xFFFFFE11, 1, "FRT FTCSR" },
-			{ "sh2-onchip", 0xFFFFFE80, 1, "WDT WTCSR" }, { "sh2-onchip", 0xFFFFFF8C, 4, "DMAC CHCR0" },
-			{ "sh2-onchip", 0xFFFFFF9C, 4, "DMAC CHCR1" }, { "sh2-onchip", 0xFFFFFF08, 4, "DIVU DVCR" },
+			{ "sh2-onchip", 0xFFFFFE04, 1, "SCI SSR" }, { "sh2-onchip", 0xFFFFFE11, 1, "FRT FTCSR", FTCSR_SAYS },
+			{ "sh2-onchip", 0xFFFFFE80, 1, "WDT WTCSR" }, { "sh2-onchip", 0xFFFFFF8C, 4, "DMAC CHCR0", CHCR_SAYS },
+			{ "sh2-onchip", 0xFFFFFF9C, 4, "DMAC CHCR1", CHCR_SAYS }, { "sh2-onchip", 0xFFFFFF08, 4, "DIVU DVCR" },
 		};
 
 		struct ChipName { const char* region; const char* chip; };
@@ -151,8 +171,9 @@ namespace debug
 
 		void registersText(std::string& out, const char* name, const Sh2& c)
 		{
-			out += std::string(name) + ": PC=" + hex(c.pc) + " PR=" + hex(c.pr) + " SR=" + hex(c.sr) + " GBR=" + hex(c.gbr) +
-				" VBR=" + hex(c.vbr) + (c.halted ? " halted" : "") + (c.sleeping ? " sleeping" : "") + "\n";
+			// The mask said apart: a model read SR=000000F1 as the M bit.
+			out += std::string(name) + ": PC=" + hex(c.pc) + " PR=" + hex(c.pr) + " SR=" + hex(c.sr) + " (interrupt mask " +
+				std::to_string((c.sr >> 4) & 15) + ") GBR=" + hex(c.gbr) + " VBR=" + hex(c.vbr) + (c.halted ? " halted" : "") + (c.sleeping ? " sleeping" : "") + "\n";
 			for(int i = 0; i < 16; i++)
 				out += (i % 8 == 0 ? std::string(" R") + std::to_string(i) + ": " : std::string(" ")) +
 					hex(static_cast<uint32_t>(c.r[i])) + (i % 8 == 7 ? "\n" : "");
@@ -202,7 +223,11 @@ namespace debug
 			// The CD block's registers repeat every 40H; the SCSP's are decoded on the low 12 bits (scspWrite).
 			if(std::string(r.name) == "scsp-regs") offset = at & 0xFFF;
 			for(const RegisterName& n : REGISTERS)
-				if(std::string(n.region) == r.name && offset >= n.at && offset < n.at + n.width) out.name = n.name;
+				if(std::string(n.region) == r.name && offset >= n.at && offset < n.at + n.width)
+				{
+					out.name = n.name;
+					out.what = n.what ? n.what : "";
+				}
 			break;
 		}
 		return out;
@@ -563,9 +588,29 @@ namespace debug
 	void EventWatch::gather(Event& event, Sh2* c)
 	{
 		std::string out = "Sega Saturn emulator event: " + event.kind + "\nframe " + std::to_string(event.frame) + ", " +
-			event.summary + "\n\nRegisters:\n";
+			event.summary + "\n";
+		if(event.kind == "stuck-wait")
+		{
+			const AddressName name = nameAddress(event.address);
+			if(!name.what.empty())
+			{
+				// The bits worked out: told that SF's bit 0 is 1 while a command runs, a model said it was 1 of a 00 read.
+				std::string set;
+				for(int bit = static_cast<int>(event.size * 8) - 1; bit >= 0; bit--)
+					if(event.value >> bit & 1) set += (set.empty() ? "" : ", ") + std::to_string(bit);
+				out += name.chip + " " + name.name + ": " + name.what + ".\nBits that are 1 in the value read, " +
+					hex(event.value, event.size * 2) + ": " + (set.empty() ? "none" : set) + ".\n";
+			}
+			else if(name.chip.rfind("work RAM", 0) == 0) out += std::string(MEMORY_SAYS) + "\n";
+		}
+		out += "\nRegisters:\n";
 		if(machine::cpu) registersText(out, "master SH-2", *machine::cpu);
-		if(machine::cpuSlave) registersText(out, "slave SH-2", *machine::cpuSlave);
+		// A slave that is off keeps its reset registers, which a model takes for a slave that hung.
+		if(machine::cpuSlave)
+		{
+			if(bus.smpcSlaveOn) registersText(out, "slave SH-2", *machine::cpuSlave);
+			else out += "slave SH-2: off\n";
+		}
 		if(c)
 		{
 			out += std::string("\nLast PCs of the ") + event.cpu + ", oldest first:";
@@ -583,14 +628,32 @@ namespace debug
 				}
 			}
 		}
-		out += "\nLast data accesses of the SH-2s, oldest first (cpu, PC, read or write, bytes, chip, register, address, value written):\n";
+		// The ring's size said, and its repeats folded: a model took its 64 entries for all the reads of 300 frames.
 		const size_t held = static_cast<size_t>(std::min<uint64_t>(recentCount_, RECENT));
-		for(size_t k = 0; k < held; k++)
+		if(!held) out += "\nThe SH-2s' data accesses were not recorded.\n";
+		else
 		{
-			const Access& a = recent_[(recentCount_ - held + k) % RECENT];
-			out += std::string(a.cpu ? "slave " : "master ") + hex(a.pc) + (a.write ? " W " : " R ") + std::to_string(a.size) + " " +
-				nameAddress(a.address).text() + (a.write ? " = " + hex(a.value, a.size * 2) : "") + "\n";
+			out += "\nLast data accesses of the SH-2s kept, " + std::to_string(held) + ", oldest first (older ones are not kept, so "
+				"their number says nothing of how often; cpu, PC, read or write, bytes, chip, register, address, value written; "
+				"xN: N in a row):\n";
+			std::string line;
+			int times = 0;
+			const auto flush = [&out, &line, &times] {
+				if(times) out += line + (times > 1 ? " x" + std::to_string(times) : std::string()) + "\n";
+			};
+			for(size_t k = 0; k < held; k++)
+			{
+				const Access& a = recent_[(recentCount_ - held + k) % RECENT];
+				std::string next = std::string(a.cpu ? "slave " : "master ") + hex(a.pc) + (a.write ? " W " : " R ") + std::to_string(a.size) +
+					" " + nameAddress(a.address).text() + (a.write ? " = " + hex(a.value, a.size * 2) : "");
+				if(times && next == line) { times++; continue; }
+				flush();
+				line = std::move(next);
+				times = 1;
+			}
+			flush();
 		}
+		if(!options_.code) out += "\nThe program's instructions are not included.\n";
 		event.context = std::move(out);
 	}
 
