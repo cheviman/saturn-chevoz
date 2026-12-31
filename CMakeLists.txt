@@ -536,6 +536,9 @@ add_test(NAME vdp2_hcounter COMMAND test_vdp2_hcounter)
 add_executable(test_vdp2_compose_thread tests/vdp2/compose_thread.cpp)
 target_link_libraries(test_vdp2_compose_thread PRIVATE chevoz_machine)
 add_test(NAME vdp2_compose_thread COMMAND test_vdp2_compose_thread)
+# The GPU composer's shaders in the repository are the ones of their source (#383); the control is changed copies of them.
+add_test(NAME vdp2_gpu_shaders COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/vdp2_gpu/shaders.py
+	${CMAKE_CURRENT_BINARY_DIR}/vdp2-gpu-shaders-test)
 # The VDP2's read-only registers keep no write (#141): different writes to TVSTAT, VER, HCNT and VCNT leave the same
 # register bank (what --dump writes), and reads of any size give the status; the control is a writable register.
 add_executable(test_vdp2_read_only_regs tests/vdp2/read_only_regs.cpp)

@@ -9,6 +9,8 @@
 *.pdf binary
 *.wav binary
 *.bin binary
+*.dxbc binary
+*.spv binary
 *.chd binary
 *.o binary
 *.glb binary
